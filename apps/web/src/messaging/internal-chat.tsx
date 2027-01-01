@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { base64Of } from '../conversations/composer.tsx';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
@@ -43,7 +43,7 @@ function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted: (id: 
       api.cache.invalidate(...READS);
       onStarted(chat.id);
     } catch (error) {
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -90,7 +90,7 @@ function FileChip({ file }: { file: ChatFile }) {
       else window.location.assign(link.url);
     } catch (error) {
       tab?.close();
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
     }
   };
   return (
@@ -115,7 +115,7 @@ function ChatSettings({ chat, onClose, onLeft }: { chat: Chat; onClose: () => vo
       api.cache.invalidate(...READS);
       done?.();
     } catch (error) {
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -187,7 +187,7 @@ function Thread({ chatId, onLeft }: { chatId: string; onLeft: () => void }) {
         const up = await api.call('conversations.team-chats.files.upload', { chatId, fileName: file.name, contentType: file.type || 'application/octet-stream', contentBase64: await base64Of(file) });
         setFiles((list) => [...list, up]);
       } catch (error) {
-        toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+        toast({ message: errorOf(error).message, tone: 'danger' });
       } finally {
         setUploading((n) => n - 1);
       }
@@ -203,7 +203,7 @@ function Thread({ chatId, onLeft }: { chatId: string; onLeft: () => void }) {
       setFiles([]);
       api.cache.invalidate(...READS);
     } catch (error) {
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
     } finally {
       setBusy(false);
     }

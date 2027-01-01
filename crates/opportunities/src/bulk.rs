@@ -8,11 +8,11 @@ use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, same_value};
-use madops_base::record::{BulkApplied, BulkOutcome, KindBulk, Place, bump_versions, db_of, find_records, invalid, state_of};
+use madops_base::record::{BulkApplied, BulkOutcome, KindBulk, Place, bump_versions, db_of, find_records, invalid, place_today, state_of};
 use madops_base::shared::js;
 use serde_json::{Value, json};
 
-use crate::opportunity::{MetricSide, checked_value, event, metric_events, moved, today};
+use crate::opportunity::{MetricSide, checked_value, metric_events, moved, stage_event, status_event};
 use crate::schemas::{local_date, source, status as status_schema, value_input};
 use crate::store::{
     KIND, PipelineRow, Typed, admin_here, hold_pipelines, load_pipelines, load_rows, lock_contacts_open, open_for, opportunity_snapshot, sees_pipeline, settings_of, with_slips, write_typed,
@@ -27,7 +27,7 @@ fn status_of(value: &Value) -> Result<(String, Option<String>), Error> {
         Value::String(s) => json!({ "status": s }),
         other => other.clone(),
     };
-    let refused = || invalid("action.value", "Give the status as { status, lostReason? }, with status open, won, lost or abandoned.");
+    let refused = || invalid("action.value", "Choose a status: open, won, lost or abandoned.").with_next("Give { status, lostReason? }.");
     if !v.is_object() {
         return Err(refused().into());
     }
@@ -55,7 +55,7 @@ fn text_of(field: &str, value: &Value) -> Result<Option<String>, Error> {
         Ok(Value::String(s)) => Ok(Some(s)),
         _ => Err(invalid(
             "action.value",
-            if field == "source" { "Give the source as text of up to 300 characters, or null to clear it." } else { "Give the expected close date as YYYY-MM-DD, or null to clear it." },
+            if field == "source" { "The source is at most 300 characters." } else { "Give the expected close date as YYYY-MM-DD, or null to clear it." },
         )
         .into()),
     }
@@ -72,10 +72,10 @@ async fn check(ctx: Ctx, place: Place, field: String, value: Value) -> Result<()
         return Ok(());
     }
     if field == "stageId" {
-        let Some(stage) = value.as_str() else { return Err(invalid("action.value", "Give the id of the stage to move them to.").into()) };
+        let Some(stage) = value.as_str() else { return Err(invalid("action.value", "Choose the stage to move them to.").with_next("Give the stage's id, from pipelines.list.").into()) };
         let p = pipeline_of_stage(db, &place, stage).await?;
         let seen = match &p {
-            Some(p) => sees_pipeline(p, ctx.visibility.viewer_id.as_deref(), admin_here(&ctx, &place).await?),
+            Some(p) => sees_pipeline(p, &ctx.visibility, admin_here(&ctx, &place).await?),
             None => false,
         };
         if !seen {
@@ -128,6 +128,7 @@ async fn apply(db: Db, place: Place, ids: Vec<String>, field: String, value: Val
     let given = status.as_ref().and_then(|(_, r)| r.as_deref()).map(js::to_lower);
     let reason = given.and_then(|g| settings.lost_reasons.iter().find(|r| js::to_lower(r) == g).cloned());
     let at = iso_ms(now);
+    let day = place_today(db, place, now).await?;
     let mut changes: Vec<(String, Typed, Typed)> = Vec::new();
     if !settings.several_open {
         let into = target.as_ref().map(|t| t.id.clone());
@@ -154,15 +155,15 @@ async fn apply(db: Db, place: Place, ids: Vec<String>, field: String, value: Val
         }
         let was = &row.typed;
         let next: Typed = if field == "stageId" {
-            let (Some(t), Some(stage)) = (&target, &stage_value) else {
+            let Some((t, stage)) = target.as_ref().and_then(|t| Some((t, t.state.stages.iter().find(|s| Some(&s.id) == stage_value.as_ref())?))) else {
                 applied.outcomes.insert(id.clone(), outcome("failed", Some("The stage was removed since the job started.")));
                 continue;
             };
-            if was.pipeline_id == t.id && &was.stage_id == stage {
+            if was.pipeline_id == t.id && was.stage_id == stage.id {
                 applied.outcomes.insert(id.clone(), outcome("skipped", Some("Nothing to change.")));
                 continue;
             }
-            moved(was, &t.id, stage, &at)
+            moved(was, &t.id, stage, &at, &day)
         } else if let Some((status, _)) = &status {
             let mut next = was.clone();
             next.status = status.clone();
@@ -171,7 +172,7 @@ async fn apply(db: Db, place: Place, ids: Vec<String>, field: String, value: Val
             next.closed_on = if closes {
                 match &was.closed_on {
                     Some(on) if was.status == "won" || was.status == "lost" => Some(on.clone()),
-                    _ => Some(today(now)),
+                    _ => Some(day.clone()),
                 }
             } else {
                 None
@@ -226,18 +227,10 @@ async fn apply(db: Db, place: Place, ids: Vec<String>, field: String, value: Val
         ));
         applied.outcomes.insert(id.clone(), outcome("done", None));
         if before.stage_id != after.stage_id {
-            applied.events.push(event(
-                "opportunities.stage-changed",
-                id,
-                json!({ "opportunityId": id, "fromPipelineId": before.pipeline_id, "fromStageId": before.stage_id, "pipelineId": after.pipeline_id, "stageId": after.stage_id }),
-            ));
+            applied.events.push(stage_event(id, before, after));
         }
         if before.status != after.status {
-            applied.events.push(event(
-                "opportunities.status-changed",
-                id,
-                json!({ "opportunityId": id, "from": before.status, "status": after.status, "lostReason": after.lost_reason, "closedOn": after.closed_on }),
-            ));
+            applied.events.push(status_event(id, before, after));
         }
         applied.events.extend(metric_events(id, &MetricSide::new(Some(before.clone()), false), &MetricSide::new(Some(after.clone()), false), record.owner_id.as_deref()));
     }

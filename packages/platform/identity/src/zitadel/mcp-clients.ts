@@ -63,7 +63,7 @@ export function redirectMatches(registered: readonly string[], given: string): b
 
 export const plainName = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
-  // eslint-disable-next-line no-control-regex -- control characters are exactly what is taken out
+  // eslint-disable-next-line no-control-regex
   const name = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 100);
   return name === '' ? null : name;
 };

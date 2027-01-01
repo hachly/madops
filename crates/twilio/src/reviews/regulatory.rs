@@ -301,7 +301,7 @@ impl Twilio {
         &self,
         account: &str,
         d: &Value,
-        r: &mut Value,
+        asked_as: &str,
     ) -> Result<Filed, TwilioError> {
         let Some(email) = self.settings.notices_email.as_deref() else {
             return Ok(Filed::not_set_up("regulatory bundles"));
@@ -345,10 +345,8 @@ impl Twilio {
                 .await?,
             "BU",
         )?;
-        r["bundle"] = json!(bundle);
         let user=sid_of(call.post("numbers","/v2/RegulatoryCompliance/EndUsers",json!({"FriendlyName":short(name),"Type":"business","Attributes":stringify(&details)})).await?,"IT")?;
-        let address = self.address_in(account, name, &d["address"]).await?;
-        r["address"] = json!(address);
+        let address = self.address_in(account, name, &d["address"], false).await?;
         let mut items = vec![user];
         let mut filed = HashSet::new();
         let path = "/v2/RegulatoryCompliance/SupportingDocuments";
@@ -417,8 +415,10 @@ impl Twilio {
                 failed.first().map(|f| bundle_field(f.1)),
             ));
         }
+        let made = json!({"bundle":bundle,"address":address});
+        self.handing_over(BUNDLE, account, asked_as, &made).await?;
         call.post("numbers", &path, json!({"Status":"pending-review"}))
             .await?;
-        Ok(Filed::kept(r.take()))
+        Ok(Filed::kept(made))
     }
 }

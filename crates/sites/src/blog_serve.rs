@@ -9,11 +9,15 @@ use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::front::{Answer, Incoming};
 use madops_base::js::encode_uri_component;
+use madops_base::shared::wall_clock::date_of;
 use madops_base::params;
+use madops_base::shared::html::html_language;
+use madops_base::shared::words::words;
 use regex::Regex;
 use serde_json::Value;
 
 use crate::serve::{Headers, decode_component, failed, origin_of, respond, with};
+pub use crate::html::escaped as esc;
 
 #[derive(Clone, Debug)]
 pub struct BlogPlace {
@@ -21,12 +25,13 @@ pub struct BlogPlace {
     pub account_id: String,
     pub project_id: String,
     pub name: String,
+    pub language: &'static str,
     pub feed: bool,
+    pub zone: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct LivePost {
-    pub id: String,
     pub slug: String,
     pub title: String,
     pub html: String,
@@ -60,7 +65,6 @@ pub async fn live_posts(db: &Db, blog: &BlogPlace, now: &str) -> Result<Vec<Live
             let text = |key: &str| live.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
             let maybe = |key: &str| live.get(key).and_then(Value::as_str).map(str::to_owned);
             LivePost {
-                id: r.string("id"),
                 slug: text("slug"),
                 title: text("title"),
                 html: text("html"),
@@ -76,10 +80,6 @@ pub async fn live_posts(db: &Db, blog: &BlogPlace, now: &str) -> Result<Vec<Live
         .collect())
 }
 
-pub fn esc(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
 fn same_category(a: &str, b: &str) -> bool {
     madops_base::shared::js::trim(a).to_lowercase() == madops_base::shared::js::trim(b).to_lowercase()
 }
@@ -88,17 +88,17 @@ fn in_category(post: &LivePost, category: &str) -> bool {
     post.categories.iter().any(|c| same_category(c, category))
 }
 
-pub fn post_list(posts: &[LivePost], category: &str, limit: usize) -> String {
+fn post_list(language: &str, posts: &[LivePost], category: &str, limit: usize, zone: &str) -> String {
     let shown: Vec<&LivePost> = posts.iter().filter(|p| category.is_empty() || in_category(p, category)).take(limit).collect();
     if shown.is_empty() {
-        return "<p>No posts yet</p>".into();
+        return format!("<p>{}</p>", esc(&words(language, "server.blog.none", &[])));
     }
     let items: String = shown
         .iter()
         .map(|p| {
             let image = p.image.as_deref().filter(|i| !i.is_empty()).map(|i| format!("<img src=\"{}\" alt=\"\" loading=\"lazy\" style=\"max-width:100%\">", esc(i))).unwrap_or_default();
             let description = p.description.as_deref().filter(|d| !d.is_empty()).map(|d| format!("<p>{}</p>", esc(d))).unwrap_or_default();
-            let day: String = p.published_at.chars().take(10).collect();
+            let day = madops_base::js::date_parse(&p.published_at).map(|at| date_of(at, zone).into_string()).unwrap_or_default();
             format!(
                 "<li><article>{image}<h2><a href=\"/blog/{}\">{}</a></h2><p><time datetime=\"{}\">{}</time></p>{description}</article></li>",
                 esc(&p.slug),
@@ -113,7 +113,7 @@ pub fn post_list(posts: &[LivePost], category: &str, limit: usize) -> String {
 
 static POSTS_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<!--ps-posts:([^:>]*):(\d+)-->").unwrap_or_else(|_| unreachable!()));
 
-pub fn fill_posts(html: &str, posts: &[LivePost]) -> Result<String, Error> {
+pub fn fill_posts(html: &str, blog: &BlogPlace, posts: &[LivePost]) -> Result<String, Error> {
     let mut out = String::new();
     let mut last = 0;
     for caps in POSTS_MARK.captures_iter(html) {
@@ -121,7 +121,7 @@ pub fn fill_posts(html: &str, posts: &[LivePost]) -> Result<String, Error> {
         out.push_str(&html[last..whole.start]);
         let category = decode_component(caps.get(1).map_or("", |m| m.as_str())).ok_or_else(|| failed("URI malformed"))?;
         let limit = caps.get(2).map_or("0", |m| m.as_str()).parse::<f64>().unwrap_or(0.0);
-        out.push_str(&post_list(posts, &category, if limit.is_finite() && limit > 0.0 { limit as usize } else { 0 }));
+        out.push_str(&post_list(blog.language, posts, &category, if limit.is_finite() && limit > 0.0 { limit as usize } else { 0 }, &blog.zone));
         last = whole.end;
     }
     out.push_str(&html[last..]);
@@ -131,11 +131,12 @@ pub fn fill_posts(html: &str, posts: &[LivePost]) -> Result<String, Error> {
 fn listing(blog: &BlogPlace, title: &str, posts: &[LivePost], category: &str) -> String {
     let feed = if category.is_empty() { String::new() } else { format!("/category/{}", encode_uri_component(category)) };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed{feed}\" title=\"{}\"><style>body{{font-family:system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px 16px}}.ps-post-list{{list-style:none;padding:0}}</style></head><body><main><h1>{}</h1>{}</main></body></html>",
+        "<!doctype html><html {}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed{feed}\" title=\"{}\"><style>body{{font-family:system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px 16px}}.ps-post-list{{list-style:none;padding:0}}</style></head><body><main><h1>{}</h1>{}</main></body></html>",
+        html_language(blog.language),
         esc(title),
         esc(&blog.name),
         esc(title),
-        post_list(posts, category, 100)
+        post_list(blog.language, posts, category, 100, &blog.zone)
     )
 }
 

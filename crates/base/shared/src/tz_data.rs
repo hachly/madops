@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-pub const TZ_VERSION: &str = "2026e";
-
 #[derive(Debug)]
 pub(crate) struct TzZone {
     pub at: &'static [i64],

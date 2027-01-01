@@ -92,6 +92,7 @@ export interface SenderVerdicts {
 export interface FakeSes {
   readonly name: string;
   signingSecret(ref: string): string;
+  signed(body: string): boolean;
   report(
     email: { id: string; subAccountId?: string },
     event: 'delivered' | 'deferred' | 'bounced' | 'complained' | 'opened' | 'clicked',
@@ -117,10 +118,6 @@ const sesRunKey = (): string => {
   return run === undefined ? PROCESS_SES_KEY : hex('the fake SES of the run', run).slice(0, 48);
 };
 const SES_RUN_REFS: string[] = [];
-
-export function sesRefs(): readonly string[] {
-  return SES_RUN_REFS;
-}
 
 export function adoptSesRefs(refs: readonly string[]): void {
   for (const ref of refs) if (!SES_RUN_REFS.includes(ref)) SES_RUN_REFS.push(ref);
@@ -409,6 +406,10 @@ export function createFakeEmailProviders(sender: () => WebhookSender | null, now
       rawFailNext = true;
     },
     signingSecret: secretFor,
+    signed(body) {
+      const { connection, payload, signature } = JSON.parse(body) as { connection: string; payload: string; signature: string };
+      return hex(secretFor(connection), payload) === signature;
+    },
     async report(email, event, options = {}) {
       const eventId = id('EV');
       const at = options.at ?? new Date(now() + (options.scanner ? 500 : 0)).toISOString();

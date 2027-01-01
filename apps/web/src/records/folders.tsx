@@ -4,7 +4,6 @@
 
 import { Button, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger } from '@mados/ui';
 import { ChevronRight, Ellipsis, Folder, FolderInput } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { useApp } from '../app-context.tsx';
 
 export interface FolderNode {
@@ -71,14 +70,13 @@ export function FolderNameForm({ value, onChange, onSave, onCancel, testId }: { 
   );
 }
 
-export function FolderItem({ folder, onOpen, onRename, onDelete, deleteLabel, testId, children }: {
+export function FolderItem({ folder, onOpen, onRename, onDelete, deleteLabel, testId }: {
   folder: FolderNode;
   onOpen: () => void;
   onRename: (() => void) | null;
   onDelete: (() => void) | null;
   deleteLabel: string;
   testId: string;
-  children?: ReactNode;
 }) {
   const { t } = useApp();
   return (
@@ -87,7 +85,6 @@ export function FolderItem({ folder, onOpen, onRename, onDelete, deleteLabel, te
       <button type="button" className="min-w-0 flex-1 truncate text-start text-body text-text hover:underline" onClick={onOpen} data-testid={`${testId}-open`}>
         {folder.name}
       </button>
-      {children}
       {onRename || onDelete ? (
         <Menu>
           <MenuTrigger asChild>

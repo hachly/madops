@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. Classify the identifiers and destinations shown to buyers and partners.
 INSERT INTO secrets.plain_columns (relation, column_name, why, bearer) VALUES
   ('partners.cloud_requests', 'cloud_url', 'The public address of the Cloud Partner Program. Joining requires separate Owner approval.', false),
   ('partners.partners', 'code', 'Public referral identifier for links and signup.', false),

@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, Checkbox, Dialog, DialogContent, Icon, Label, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { Badge, Button, Card, Checkbox, Dialog, DialogContent, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { CalendarClock, Ellipsis, Plus, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { today } from '../../i18n/format.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
@@ -13,7 +14,7 @@ import type { MessageKey } from '../../i18n/translator.ts';
 import { PersonName, PersonPicker } from '../../shared/people.tsx';
 import { newRepeat, RepeatEditor, useRepeatText, type Repeat } from '../../shared/repeat-editor.tsx';
 import { useBusinessZone } from '../../shared/business-zone.ts';
-import { todayIn, useAct } from '../common.tsx';
+import { useAct } from '../common.tsx';
 import type { ReportScope } from './reports.tsx';
 import { REPORTS_READS, type Recipients, type Report, type Schedule } from './types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
@@ -25,7 +26,7 @@ const emailsOf = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).m
 
 type Listed = ToolOutput<'reports.schedules.list'>['schedules'][number];
 
-const recipientsIn = (r: Listed['recipients']): Recipients => ({ userIds: r.userIds, emails: r.emails.filter((e): e is string => typeof e === 'string') });
+const recipientsIn = (r: Listed['recipients']): Recipients => ({ userIds: r.userIds, emails: r.emails.filter((e): e is string => typeof e === 'string'), admins: r.admins === true });
 const scheduleOf = (s: Listed): Schedule => ({ ...s, recipients: recipientsIn(s.recipients), clients: s.clients ? s.clients.map((c) => ({ clientId: c.clientId, recipients: recipientsIn(c.recipients) })) : null });
 
 export function ReportSchedules({ report, scope }: { report: Report; scope: ReportScope }) {
@@ -73,6 +74,7 @@ function RecipientsLine({ schedule, scope }: { schedule: Schedule; scope: Report
   const clientName = useClientName();
   const people: ReactNode[] = scope === 'account' ? (schedule.recipients.userIds.length ? [t('money.schedules.userCount', { count: schedule.recipients.userIds.length })] : []) : schedule.recipients.userIds.map((id) => <PersonName key={id} userId={id} />);
   const parts: ReactNode[] = [];
+  if (schedule.recipients.admins) parts.push(<span key="admins">{t('money.schedules.admins')}</span>);
   if (people.length) parts.push(<span key="people" className="inline-flex flex-wrap gap-x-1">{people.flatMap((p, i) => (i ? [', ', p] : [p]))}</span>);
   if (schedule.recipients.emails.length) parts.push(<span key="emails">{schedule.recipients.emails.join(', ')}</span>);
   if (schedule.clientIds) parts.push(<span key="rollup">{t('money.schedules.rollupOf', { names: schedule.clientIds.map(clientName).join(', ') })}</span>);
@@ -162,10 +164,22 @@ function ScheduleRow({ schedule, scope, onEdit, onRuns }: { schedule: Schedule; 
   );
 }
 
-function RecipientsEditor({ value, onChange, idPrefix, people = true }: { value: { userIds: string[]; emails: string }; onChange: (next: { userIds: string[]; emails: string }) => void; idPrefix: string; people?: boolean }) {
+interface RecipientsDraft {
+  userIds: string[];
+  emails: string;
+  admins: boolean;
+}
+
+function RecipientsEditor({ value, onChange, idPrefix, people = true }: { value: RecipientsDraft; onChange: (next: RecipientsDraft) => void; idPrefix: string; people?: boolean }) {
   const { t } = useApp();
   return (
     <div className="flex flex-col gap-2">
+      {people ? (
+        <label className="flex items-center gap-1.5 text-body text-text">
+          <Checkbox checked={value.admins} onCheckedChange={(on) => onChange({ ...value, admins: on === true })} data-testid={`${idPrefix}-admins`} />
+          {t('money.schedules.admins')}
+        </label>
+      ) : null}
       {people ? (
         <div className="flex flex-col gap-1">
           <span className="text-small-medium text-text-secondary">{t('money.schedules.users')}</span>
@@ -194,10 +208,17 @@ function RecipientsEditor({ value, onChange, idPrefix, people = true }: { value:
   );
 }
 
-const draftOf = (r: Recipients | undefined) => ({ userIds: r?.userIds ?? [], emails: (r?.emails ?? []).join(', ') });
-const recipientsOf = (d: { userIds: string[]; emails: string }): Recipients => ({ userIds: d.userIds, emails: emailsOf(d.emails) });
+const draftOf = (r: Recipients | undefined): RecipientsDraft => ({ userIds: r?.userIds ?? [], emails: (r?.emails ?? []).join(', '), admins: r?.admins === true });
+const recipientsOf = (d: RecipientsDraft): Recipients => ({ userIds: d.userIds, emails: emailsOf(d.emails), ...(d.admins ? { admins: true } : {}) });
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
-const sameRecipients = (a: Recipients, b: Recipients) => sameSet(a.userIds, b.userIds) && sameSet(a.emails, b.emails);
+const sameRecipients = (a: Recipients, b: Recipients) => sameSet(a.userIds, b.userIds) && sameSet(a.emails, b.emails) && (a.admins === true) === (b.admins === true);
+
+const MONTHS: readonly unknown[] = ['last-month', 'this-month'];
+
+function firstRepeat(report: Report, zone: string): Repeat {
+  const repeat = newRepeat(zone, today(zone), '08:00');
+  return 'preset' in report.period && MONTHS.includes(report.period.preset) ? { ...repeat, rule: 'FREQ=MONTHLY;BYMONTHDAY=1' } : repeat;
+}
 
 function ScheduleDialog({ report, schedule, scope, onClose }: { report: Report; schedule: Schedule | null; scope: ReportScope; onClose: () => void }) {
   const { t } = useApp();
@@ -206,9 +227,10 @@ function ScheduleDialog({ report, schedule, scope, onClose }: { report: Report; 
   const clients = api.session.subAccounts;
   const { zone } = useBusinessZone();
   const [chosenRepeat, setRepeat] = useState<Repeat | null>(schedule?.rule ?? null);
-  const repeat = chosenRepeat ?? newRepeat(zone, todayIn(zone), '08:00');
+  const repeat = chosenRepeat ?? firstRepeat(report, zone);
   const [recipients, setRecipients] = useState(draftOf(schedule?.recipients));
-  const [mode, setMode] = useState<Mode>(schedule?.clients?.length ? 'each' : 'rollup');
+  const [mode, setMode] = useState<Mode>(!schedule || schedule.clients?.length ? 'each' : 'rollup');
+  const [admins, setAdmins] = useState(schedule?.clients ? schedule.clients.some((c) => c.recipients.admins === true) : true);
   const [chosen, setChosen] = useState<string[]>(schedule?.clientIds ?? schedule?.clients?.map((c) => c.clientId) ?? clients.map((c) => c.id));
   const [perClient, setPerClient] = useState<Record<string, string>>(() => Object.fromEntries((schedule?.clients ?? []).map((c) => [c.clientId, c.recipients.emails.join(', ')])));
   const [error, setError] = useState<ToolCallError | null>(null);
@@ -224,8 +246,8 @@ function ScheduleDialog({ report, schedule, scope, onClose }: { report: Report; 
     }
     if (account && mode === 'rollup') who.clientIds = chosen;
     if (account && mode === 'each') {
-      const each = chosen.map((clientId) => ({ clientId, recipients: { userIds: [], emails: emailsOf(perClient[clientId] ?? '') } }));
       const before = schedule?.clients ?? [];
+      const each = chosen.map((clientId) => ({ clientId, recipients: recipientsOf({ ...draftOf(before.find((c) => c.clientId === clientId)?.recipients), emails: perClient[clientId] ?? '', admins }) }));
       const same = before.length === each.length && each.every((c) => before.some((b) => b.clientId === c.clientId && sameRecipients(b.recipients, c.recipients)));
       if (!schedule || !same) who.clients = each;
     }
@@ -275,8 +297,18 @@ function ScheduleDialog({ report, schedule, scope, onClose }: { report: Report; 
                   </SelectItem>
                 </SelectContent>
               </Select>
+              {mode === 'each' ? (
+                <label className="flex items-center gap-1.5 text-body text-text">
+                  <Checkbox checked={admins} onCheckedChange={(on) => setAdmins(on === true)} data-testid="schedule-each-admins" />
+                  {t('money.schedules.eachAdmins')}
+                </label>
+              ) : null}
               <fieldset className="flex flex-col gap-2">
                 <legend className="text-small-medium text-text-secondary">{t('money.schedules.clients')}</legend>
+                <label className="flex items-center gap-1.5 text-body text-text">
+                  <Checkbox checked={clients.every((c) => chosen.includes(c.id))} onCheckedChange={(on) => setChosen(on === true ? clients.map((c) => c.id) : [])} data-testid="schedule-client-all" />
+                  {t('money.schedules.allClients')}
+                </label>
                 {clients.map((c) => (
                   <div key={c.id} className="flex flex-col gap-1">
                     <label className="flex items-center gap-1.5 text-body text-text">
@@ -284,10 +316,9 @@ function ScheduleDialog({ report, schedule, scope, onClose }: { report: Report; 
                       {c.name}
                     </label>
                     {mode === 'each' && chosen.includes(c.id) ? (
-                      <Textarea
-                        rows={1}
+                      <Input
                         aria-label={t('money.schedules.clientEmails', { name: c.name })}
-                        placeholder={t('money.schedules.emailsPlaceholder')}
+                        placeholder={t(admins ? 'money.schedules.moreEmails' : 'money.schedules.emailsPlaceholder')}
                         value={perClient[c.id] ?? ''}
                         onChange={(e) => setPerClient({ ...perClient, [c.id]: e.target.value })}
                         data-testid={`schedule-client-emails-${c.name}`}

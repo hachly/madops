@@ -13,24 +13,14 @@ use madops_base::seams::engine::take_due;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, ToolScope, UndoRule, estimate_at, handler};
 
-use crate::gateway::{AgentRef, CALL_KIND, GatewayAnswer, GatewayRequest, FLASH_ITEM, IMAGE_ITEM, TOKENS_ITEM, TOKENS_PRO_ITEM, TurnAsk, VIDEO_ITEM, VIDEO_SECONDS};
+use crate::gateway::{AgentRef, CALL_KIND, EMBED_ITEM, GatewayAnswer, GatewayRequest, FLASH_ITEM, IMAGE_ITEM, SPEECH_ITEM, TOKENS_ITEM, TurnAsk, VIDEO_ITEM, video_seconds};
+use crate::models::LEVELS;
 use crate::ports::{ModelFile, ModelMessage, ModelToolSpec};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
+use madops_base::json::string_of as text_of;
 
 pub const GATEWAY_TOOL: &str = "ai.gateway.call";
-
-fn text_of(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn phone_reply(input: &Value) -> bool {
-    input["feature"] == "live-agents"
-        && input["agent"]["kind"] == "live-ai-agent"
-        && input["voice"].is_string()
-        && input.get("turn").is_none()
-        && matches!(input["kind"].as_str(), None | Some("text"))
-}
 
 pub fn request_of(input: &Value) -> GatewayRequest {
     GatewayRequest {
@@ -38,7 +28,7 @@ pub fn request_of(input: &Value) -> GatewayRequest {
         kind: text_of(input, "kind"),
         messages: input["messages"]
             .as_array()
-            .map(|m| m.iter().map(|m| ModelMessage::new(m["role"].as_str().unwrap_or_default(), m["content"].as_str().unwrap_or_default())).collect())
+            .map(|m| m.iter().map(|m| ModelMessage { files: files_of(&m["files"]).unwrap_or_default(), ..ModelMessage::new(m["role"].as_str().unwrap_or_default(), m["content"].as_str().unwrap_or_default()) }).collect())
             .unwrap_or_default(),
         tools: input.get("tools").and_then(Value::as_array).map(|tools| {
             tools
@@ -46,30 +36,22 @@ pub fn request_of(input: &Value) -> GatewayRequest {
                 .map(|t| ModelToolSpec { name: t["name"].as_str().unwrap_or_default().to_owned(), description: text_of(t, "description"), input_schema: t.get("inputSchema").cloned() })
                 .collect()
         }),
-        files: input.get("files").and_then(Value::as_array).map(|files| {
-            files
-                .iter()
-                .map(|f| ModelFile {
-                    name: text_of(f, "name"),
-                    content_type: f["contentType"].as_str().unwrap_or_default().to_owned(),
-                    content_base64: f["contentBase64"].as_str().unwrap_or_default().to_owned(),
-                })
-                .collect()
-        }),
+        files: files_of(&input["files"]),
         agent: input.get("agent").filter(|a| a.is_object()).map(|a| AgentRef {
             kind: a["kind"].as_str().unwrap_or_default().to_owned(),
             id: a["id"].as_str().unwrap_or_default().to_owned(),
             name: a["name"].as_str().unwrap_or_default().to_owned(),
         }),
         turn: input.get("turn").filter(|t| t.is_object()).map(|t| TurnAsk { id: t["id"].as_str().unwrap_or_default().to_owned(), max_calls: t["maxCalls"].as_i64().unwrap_or(1), hold: None }),
-        phone: phone_reply(input),
         tier: text_of(input, "tier"),
+        model: text_of(input, "model"),
         cache_source: text_of(input, "cacheSource"),
         voice: text_of(input, "voice"),
         seconds: input.get("seconds").and_then(Value::as_f64),
         response_schema: input.get("responseSchema").cloned(),
         timeout_ms: input.get("timeoutMs").and_then(Value::as_i64),
-        thinking: None,
+        thinking: text_of(input, "thinking"),
+        words: input["words"] == true,
     }
 }
 
@@ -79,8 +61,7 @@ pub fn answer_value(answer: &GatewayAnswer) -> Value {
 
 async fn ai_gateway_call(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ai = crate::state::ai_of(&ctx)?;
-    let mut request = request_of(&input);
-    request.phone &= ctx.tenant.principal.kind == PrincipalKind::LiveAiAgent;
+    let request = request_of(&input);
     let answer = ai.gateway.call(&ctx, &request, false).await?;
     Ok(answer_value(&answer))
 }
@@ -88,13 +69,16 @@ async fn ai_gateway_call(input: Value, ctx: Ctx) -> Result<Value, Error> {
 fn ai_gateway_call_estimate(input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
     let kind = input.get("kind").and_then(Value::as_str);
     let ask: (&str, f64) = if kind == Some("video") {
-        (VIDEO_ITEM, input.get("seconds").and_then(Value::as_f64).unwrap_or(VIDEO_SECONDS))
+        (VIDEO_ITEM, video_seconds(input.get("seconds").and_then(Value::as_f64)) as f64)
     } else if kind == Some("image") {
         (IMAGE_ITEM, 1.0)
-    } else if phone_reply(input) || matches!(kind, Some("transcribe" | "embed" | "speech")) {
+    } else if kind == Some("embed") {
+        (EMBED_ITEM, 1_000.0)
+    } else if kind == Some("speech") {
+        let messages = input["messages"].as_array().into_iter().flatten();
+        (SPEECH_ITEM, messages.filter_map(|m| m["content"].as_str()).map(|said| said.chars().count() as f64).sum())
+    } else if kind == Some("transcribe") {
         (FLASH_ITEM, 1.0)
-    } else if input.get("tier").and_then(Value::as_str) == Some("pro") {
-        (TOKENS_PRO_ITEM, 1.0)
     } else {
         (TOKENS_ITEM, 1.0)
     };
@@ -135,19 +119,31 @@ async fn ai_turns_settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "settled": settled }))
 }
 
+fn files_of(files: &Value) -> Option<Vec<ModelFile>> {
+    let one = |f: &Value| ModelFile { name: text_of(f, "name"), content_type: f["contentType"].as_str().unwrap_or_default().to_owned(), content_base64: f["contentBase64"].as_str().unwrap_or_default().to_owned() };
+    files.as_array().map(|files| files.iter().map(one).collect())
+}
+
+pub fn file() -> Schema {
+    z::object([("name", z::string().optional()), ("contentType", z::string().min(1)), ("contentBase64", z::string())])
+}
+
 fn ai_gateway_call_input() -> Schema {
     z::object([
-        ("feature", z::enumeration(&["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "computer-use", "web-search", "media"])),
+        ("feature", z::enumeration(&["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "web-search", "media"])),
         ("kind", z::enumeration(&["text", "image", "transcribe", "speech", "embed", "video"]).optional()),
-        ("messages", z::array(z::object([("role", z::enumeration(&["system", "user", "assistant", "tool"])), ("content", z::string().max(4000000))])).min(1).max(5000)),
+        ("messages", z::array(z::object([("role", z::enumeration(&["system", "user", "assistant", "tool"])), ("content", z::string().max(4000000)), ("files", z::array(file()).max(10).optional())])).min(1).max(5000)),
         ("tools", z::array(z::object([("name", z::string().min(1).max(200)), ("description", z::string().max(4000).optional()), ("inputSchema", z::unknown().optional())])).max(200).optional()),
-        ("files", z::array(z::object([("name", z::string().optional()), ("contentType", z::string().min(1)), ("contentBase64", z::string())])).max(10).optional()),
+        ("files", z::array(file()).max(crate::files::MOST_FILES).optional()),
         ("agent", z::object([("kind", z::enumeration(&["live-ai-agent", "routine"])), ("id", z::uuid()), ("name", z::string().max(200))]).optional()),
         ("turn", z::object([("id", z::string().min(1).max(200)), ("maxCalls", z::int().gte(1).lte(50))]).optional()),
         ("tier", z::internal_field(z::enumeration(&["pro"]), &["assistant.messages.send"]).optional()),
+        ("model", z::string().min(1).max(200).optional().describe("A text model live-ai-agents.options lists; one no longer offered answers on the recommended model.")),
+        ("thinking", z::enumeration(&LEVELS).optional().describe("How long the model thinks before it answers; more costs more.")),
         ("cacheSource", z::string().min(1).max(500).optional()),
         ("voice", z::string().min(1).max(200).optional()),
         ("seconds", z::int().gte(1).lte(60).optional()),
+        ("words", z::boolean().optional().describe("With kind transcribe, at most 15 minutes of sound: also when each word is said.")),
         ("responseSchema", z::record(z::string(), z::unknown()).optional()),
         ("timeoutMs", z::int().gte(1000).lte(600000).optional()),
     ])
@@ -230,7 +226,7 @@ fn ai_turns_settle_tool() -> Tool {
     Tool {
         name: "ai.turns.settle",
         title: "Settle a held model turn",
-        description: "Only as part of drafting a project with AI (or undoing an AI studio ask that went on as a run): settles a held turn (its model calls shared one Wallet hold and no answer ended it). With charge, what its calls used is charged once, as a turn's last call is; without, the hold is released with nothing charged and its calls are waived (a draft that stopped or was discarded). With callId and no charge, that one call of the turn alone is waived (the answer of a step that lost its run): the turn stays held, and is charged without it.",
+        description: "Only as part of drafting a project with AI: settles a held turn (its model calls shared one Wallet hold and no answer ended it). With charge, what its calls used is charged once, as a turn's last call is; without, the hold is released with nothing charged and its calls are waived (a draft that stopped or was discarded). With callId and no charge, that one call of the turn alone is waived (the answer of a step that lost its run): the turn stays held, and is charged without it.",
         input: ai_turns_settle_input(),
         output: ai_turns_settle_output(),
         scope: ToolScope::SubAccount,
@@ -250,7 +246,7 @@ fn ai_turns_settle_tool() -> Tool {
         ],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Charging for model calls, not setup.") },
         examples: vec![json!({ "turnId": "sites.generation:00000000-0000-7000-8000-000000000000:1", "charge": true })],
-        nested_in: Some(vec!["sites.projects.generate", "sites.generations.step", "sites.work.step", "sites.generations.finish", "sites.generations.discard", "activity-log.undo"]),
+        nested_in: Some(vec!["sites.projects.generate", "sites.generations.step", "sites.work.step", "sites.generations.finish", "sites.generations.discard"]),
         handler: handler(ai_turns_settle),
         ..Tool::default()
     }
@@ -280,7 +276,7 @@ impl crate::assistant::turn::TurnDriver for DraftRound<'_> {
         Ok(true)
     }
 
-    fn continue_after(&mut self, _: i64) -> bool {
+    fn continue_after(&mut self) -> bool {
         false
     }
 }
@@ -299,7 +295,7 @@ async fn draft_round(input: Value, ctx: Ctx) -> Result<Value, Error> {
     request.timeout_ms = Some(150_000);
     use crate::assistant::turn::TurnDriver;
     let mut round = DraftRound { ctx: &ctx, request, result: Value::Null, queue: Vec::new() };
-    let reply = round.run_rounds(Some(1)).await?;
+    let reply = round.run_rounds().await?;
     round.result["text"] = json!(reply);
     round.result["queue"] = Value::Array(round.queue);
     Ok(round.result)
@@ -317,7 +313,7 @@ fn draft_round_tool() -> Tool {
                 "messages",
                 z::array(z::object([("role", z::enumeration(&["system", "user", "assistant", "tool"])), ("content", z::string().max(400000))]))
                     .min(1)
-                    .max(500),
+                    .max(5000),
             ),
             (
                 "tools",

@@ -5,7 +5,8 @@
 use madops_base::front::http_client::{FetchOptions, fetch};
 use madops_base::js::js_keys;
 use madops_base::json::{js_number, normalize_numbers, stringify};
-use madops_base::seams::payment_providers::{PROVIDER_BUSY, ProviderError, ProviderRefusal};
+use madops_base::seams::payment_providers::{ACCESS_REVOKED, CARD_DECLINED, KEYS_REFUSED, PAYER_MUST_APPROVE, PROVIDER_BUSY, PROVIDER_UNAVAILABLE, ProviderError, ProviderRefusal};
+use madops_base::shared::money::{charge_step, minor_unit};
 use madops_base::url::form_urlencoded::Serializer;
 use serde_json::{Value, json};
 
@@ -23,6 +24,17 @@ pub fn id_of(v: &Value) -> Option<&str> {
 
 pub fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
+}
+
+pub fn prorates(line: &Value) -> bool {
+    line["parent"]["subscription_item_details"]["proration"] == true || line["parent"]["invoice_item_details"]["proration"] == true
+}
+
+pub fn paid_until(lines: &[Value]) -> Option<f64> {
+    let charged = lines.iter().filter(|line| line["parent"]["subscription_item_details"]["proration_details"]["credited_items"].is_null());
+    let mut periods: Vec<(f64, f64)> = charged.filter_map(|line| Some((line["period"]["start"].as_f64().unwrap_or(0.0), line["period"]["end"].as_f64()?))).collect();
+    periods.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    periods.last().map(|(_, end)| *end)
 }
 
 pub fn has_id(prefix: &str, id: &str) -> bool {
@@ -50,26 +62,32 @@ pub fn decline_code(error: &Value) -> Option<&str> {
     text(&error["decline_code"]).or_else(|| text(&error["code"]))
 }
 
+pub fn why_failed<'a>(error: &'a Value, unsaid: &'a str) -> &'a str {
+    match text(&error["code"]) {
+        Some("payment_intent_authentication_failure" | "setup_intent_authentication_failure") => "The bank did not confirm this payment. Try again, or use another card.",
+        _ => text(&error["message"]).unwrap_or(unsaid),
+    }
+}
+
 pub fn authentication_required(error: &Value) -> bool {
     error["code"] == "authentication_required" || error["decline_code"] == "authentication_required"
 }
 
 fn unit(code: &str) -> i64 {
     match code {
-        "BIF" | "CLP" | "DJF" | "GNF" | "JPY" | "KMF" | "KRW" | "MGA" | "PYG" | "RWF" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 1_000_000,
-        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 1_000,
-        _ => 10_000,
+        "ISK" | "UGX" => 10_000,
+        "MGA" => 1_000_000,
+        _ => minor_unit(code),
     }
 }
 
 pub fn to_stripe_amount(micros: i64, currency: &str) -> Result<i64, ProviderError> {
     let code = currency.to_uppercase();
-    let unit = unit(&code);
-    if !(1..=MAX_SAFE).contains(&micros) || micros % unit.max(10_000) != 0 {
+    if !(1..=MAX_SAFE).contains(&micros) || micros % charge_step(&code) != 0 {
         let shown = js_number(micros as f64 / 1_000_000.0);
         return Err(refused("invalid_amount", format!("The payment provider cannot take {shown} {code} exactly.")));
     }
-    Ok(micros / unit)
+    Ok(micros / unit(&code))
 }
 
 pub fn safe_integer(value: &Value) -> Option<i64> {
@@ -126,7 +144,8 @@ fn error_of(status: u16, error: &Value) -> ProviderError {
     }
     let code = decline_code(error);
     match status {
-        401 | 403 => refused(code.unwrap_or("provider_unavailable"), "Payments are not set up correctly on this server; nothing was charged."),
+        403 if code == Some("account_invalid") => refused(ACCESS_REVOKED, "This Payment account is no longer connected; nothing was charged."),
+        401 | 403 => refused(PROVIDER_UNAVAILABLE, KEYS_REFUSED),
         429 => refused(PROVIDER_BUSY, "The payment provider is busy; nothing was charged. Try again in a moment."),
         400 | 402 | 404 => refused(code.unwrap_or("invalid_request"), text(&error["message"]).unwrap_or("The payment provider refused.")),
         _ => ProviderError::failed(format!("Stripe answered {status}")),
@@ -142,6 +161,7 @@ enum Request<'a> {
 
 impl Stripe {
     async fn request(&self, ask: Request<'_>, account: &str, path: &str, fields: Value) -> Result<Value, ProviderError> {
+        madops_base::outside::my_turn().await;
         let mut headers =
             vec![("authorization".into(), format!("Bearer {}", self.options.secret_key)), ("stripe-version".into(), self.options.version.clone())];
         if account != PLATFORM {
@@ -169,15 +189,26 @@ impl Stripe {
                 ("POST", Some(stripe_form(&fields).into_bytes()))
             }
         };
-        let answer =
-            fetch(&url, FetchOptions { method: Some(method.to_owned()), headers, body, timeout_ms: Some(self.options.timeout_ms), ..Default::default() })
-                .await
-                .map_err(|e| ProviderError::failed(e.to_string()))?;
-        let parsed = serde_json::from_str::<Value>(&answer.text()).map(normalize_numbers).unwrap_or(Value::Null);
+        let mut tries = 0;
+        let (answer, parsed) = loop {
+            let options =
+                FetchOptions { method: Some(method.to_owned()), headers: headers.clone(), body: body.clone(), timeout_ms: Some(self.options.timeout_ms), ..Default::default() };
+            let answer = fetch(&url, options).await.map_err(|e| ProviderError::failed(e.to_string()))?;
+            let parsed = serde_json::from_str::<Value>(&answer.text()).map(normalize_numbers).unwrap_or(Value::Null);
+            tries += 1;
+            if tries == 6 || parsed["error"]["code"] != "idempotency_key_in_use" {
+                break (answer, parsed);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(tries * 300)).await;
+        };
         if (200..300).contains(&answer.status) {
             return Ok(if parsed.is_object() { parsed } else { json!({}) });
         }
         let error = &parsed["error"];
+        if answer.status == 402 && path.starts_with("/v1/subscriptions/") {
+            let asks = error["code"] == "subscription_payment_intent_requires_action" || authentication_required(error);
+            return Err(refused(if asks { PAYER_MUST_APPROVE } else { CARD_DECLINED }, text(&error["message"]).unwrap_or("The card was declined.")));
+        }
         let held = &error["payment_intent"];
         if answer.status == 402 && authentication_required(error) && text(&held["id"]).is_some() {
             if method == "POST" && path == "/v1/payment_intents" {
@@ -200,7 +231,7 @@ impl Stripe {
         self.read(account, path).await.map_err(|e| match e {
             ProviderError::Refusal(_) => e,
             ProviderError::Failed(_) => {
-                refused("provider_unavailable", "The payment provider could not be reached, so nothing was charged or refunded. Try again in a moment.")
+                refused(PROVIDER_UNAVAILABLE, "The payment provider could not be reached, so nothing was charged or refunded. Try again in a moment.")
             }
         })
     }

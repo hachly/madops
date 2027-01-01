@@ -24,7 +24,7 @@ impl NetworkIssue {
     }
 
     pub fn never_sent(&self) -> bool {
-        static CONNECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u)\bconnect (ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b|\bgetaddrinfo (EAI_AGAIN|ENOTFOUND)\b").expect("connection error"));
+        static CONNECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u)\bconnect (ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EPROTO)\b|\bgetaddrinfo (EAI_AGAIN|ENOTFOUND)\b").expect("connection error"));
         std::iter::successors(Some(self), |at| at.cause.as_deref()).take(4).any(|at| {
             matches!(at.code.as_deref(), Some("ECONNREFUSED" | "EHOSTUNREACH" | "ENETUNREACH" | "EAI_AGAIN" | "ENOTFOUND")) || CONNECT.is_match(&at.message)
         })

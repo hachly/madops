@@ -7,13 +7,13 @@ import { createRoute, lazyRouteComponent } from '@tanstack/react-router';
 import { rootRoute, subAccountRoute } from '../routes/base.tsx';
 import { validateDocumentSearch, validatePaymentsSearch, validateReportingSearch, validateReviewFormSearch } from './search.ts';
 
-
 const parent = () => subAccountRoute;
 
 const payments = createRoute({ getParentRoute: parent, path: 'payments', validateSearch: validatePaymentsSearch, component: lazyRouteComponent(screens.payments, 'PaymentsScreen') });
 const invoice = createRoute({ getParentRoute: parent, path: 'payments/invoices/$invoiceId', validateSearch: validateDocumentSearch, component: lazyRouteComponent(() => import('./payments/invoice-page.tsx'), 'InvoiceScreen') });
 const product = createRoute({ getParentRoute: parent, path: 'payments/products/$productId', component: lazyRouteComponent(() => import('./payments/product-page.tsx'), 'ProductScreen') });
 const estimate = createRoute({ getParentRoute: parent, path: 'payments/estimates/$estimateId', validateSearch: validateDocumentSearch, component: lazyRouteComponent(() => import('./payments/estimate-editor.tsx'), 'EstimateScreen') });
+const documentDraft = createRoute({ getParentRoute: parent, path: 'payments/documents/$documentId', component: lazyRouteComponent(() => import('./payments/document-editor.tsx'), 'DocumentEditorScreen') });
 const documentTemplate = createRoute({ getParentRoute: parent, path: 'payments/documents/templates/$templateId', component: lazyRouteComponent(() => import('./payments/document-editor.tsx'), 'DocumentEditorScreen') });
 
 const emailTemplates = createRoute({ getParentRoute: parent, path: 'email-templates', component: lazyRouteComponent(() => import('./email/templates-page.tsx'), 'EmailTemplatesScreen') });
@@ -26,6 +26,8 @@ const media = createRoute({ getParentRoute: parent, path: 'media', component: la
 const planCheckout = createRoute({ getParentRoute: () => rootRoute, path: '/plans/$planId', component: lazyRouteComponent(() => import('./payments/plan-checkout.tsx'), 'PlanCheckoutScreen') });
 
 const cardSave = createRoute({ getParentRoute: () => rootRoute, path: '/cards/$token', component: lazyRouteComponent(() => import('./payments/card-save.tsx'), 'CardSaveScreen') });
+
+const trialPage = createRoute({ getParentRoute: () => rootRoute, path: '/trials/$token', component: lazyRouteComponent(() => import('./payments/trial-page.tsx'), 'TrialPageScreen') });
 
 const checkoutPay = createRoute({ getParentRoute: () => rootRoute, path: '/checkouts/$checkoutId', component: lazyRouteComponent(() => import('./payments/checkout-pay.tsx'), 'CheckoutPayScreen') });
 
@@ -41,5 +43,5 @@ const purchaseReview = createRoute({ getParentRoute: () => rootRoute, path: '/pu
 
 const productReview = createRoute({ getParentRoute: () => rootRoute, path: '/product-review/$productId', validateSearch: validateReviewFormSearch, component: lazyRouteComponent(() => import('./payments/review-form.tsx'), 'ProductReviewScreen') });
 
-export const routes = [payments, invoice, documentTemplate, media, emailTemplates, emailTemplate, reporting, product, estimate] as const;
-export const rootRoutes = [planCheckout, cardSave, checkoutPay, paymentLink, invoicePay, estimatePage, documentSign, purchaseReview, productReview] as const;
+export const routes = [payments, invoice, documentTemplate, documentDraft, media, emailTemplates, emailTemplate, reporting, product, estimate] as const;
+export const rootRoutes = [planCheckout, cardSave, trialPage, checkoutPay, paymentLink, invoicePay, estimatePage, documentSign, purchaseReview, productReview] as const;

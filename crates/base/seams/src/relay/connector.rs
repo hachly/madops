@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use madops_base_core::clock::{SharedClock, SystemClock};
@@ -96,10 +97,11 @@ fn failure_of(value: &Value) -> RelayFailure {
 }
 
 impl HttpConnector {
-    async fn post(&self, call: &RelayCall, id: &str) -> Result<Map<String, Value>, RelayError> {
+    async fn post(&self, call: &RelayCall, id: &str, limit: Option<Duration>) -> Result<Map<String, Value>, RelayError> {
         let body = stringify(&serde_json::to_value(call).unwrap_or(Value::Null));
-        let request = FetchRequest::new("POST", self.address.clone(), sign_relay(&self.key, id, self.now.now(), &body), Some(body.as_bytes()));
-        let response = self.fetch.fetch(request).await.map_err(|_| RelayError::uncertain("The relay did not answer."))?;
+        let mut request = FetchRequest::new("POST", self.address.clone(), sign_relay(&self.key, id, self.now.now(), &body), Some(body.as_bytes()));
+        request.limit = limit;
+        let response = self.fetch.fetch(request).await.map_err(|e| RelayError::uncertain("The relay did not answer.", e.before))?;
         let fields = match serde_json::from_str::<Value>(&response.body) {
             Ok(Value::Object(map)) => map,
             _ => Map::new(),
@@ -112,7 +114,7 @@ impl HttpConnector {
             return Err(RelayError::refusal(status, reason, fields.get("code").and_then(Value::as_str).map(str::to_owned)));
         }
         if status != 200 || !fields.get("ok").is_some_and(Value::is_boolean) {
-            return Err(RelayError::uncertain(format!("The relay answered {status} with no answer to the call.")));
+            return Err(RelayError::uncertain(format!("The relay answered {status} with no answer to the call."), false));
         }
         Ok(fields)
     }
@@ -124,7 +126,7 @@ impl RelayConnector for HttpConnector {
         let sub_account_id = options.sub_account.as_ref().and_then(|of| of(method, &args));
         let id = options.key.as_ref().and_then(|of| of(method, &args)).unwrap_or_else(random_uuid);
         let call = RelayCall { seam: seam.name.clone(), method: method.to_owned(), args, sub_account_id };
-        let answer = self.post(&call, &id).await?;
+        let answer = self.post(&call, &id, seam.limit).await?;
         if answer.get("ok") == Some(&Value::Bool(false)) {
             return Err(RelayError::Failed(failure_of(answer.get("error").unwrap_or(&Value::Null))));
         }

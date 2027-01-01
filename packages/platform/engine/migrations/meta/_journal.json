@@ -372,6 +372,83 @@
       "when": 1799300400000,
       "tag": "0053_moved_steps_keep_their_cause",
       "breakpoints": false
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1799304000000,
+      "tag": "0054_events_wait_for_their_place",
+      "breakpoints": false
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1799308000000,
+      "tag": "0055_a_retry_goes_at_once",
+      "breakpoints": false
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1799308000050,
+      "tag": "0061_ninety_days_in_the_trash",
+      "breakpoints": false
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1799308000100,
+      "tag": "0062_event_retry_told",
+      "breakpoints": false
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1799312100000,
+      "tag": "0063_apps_publish_with_their_own_rights",
+      "breakpoints": false
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1799313000000,
+      "tag": "0064_due_events_keep_their_time",
+      "breakpoints": false
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1799316600000,
+      "tag": "0065_a_run_follows_its_appointment",
+      "breakpoints": false
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1799317500000,
+      "tag": "0066_people_inside_follow_the_live_version",
+      "breakpoints": false
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1799318400000,
+      "tag": "0067_an_undo_puts_back_its_publisher",
+      "breakpoints": false
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1799318401000,
+      "tag": "0068_what_goes_live_again_takes_the_limits_of_now",
+      "breakpoints": false
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1799403200000,
+      "tag": "0069_restored_events",
+      "breakpoints": false
     }
   ]
 }

@@ -204,6 +204,76 @@
       "when": 1797902200000,
       "tag": "0029_cloud_setup",
       "breakpoints": false
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797902200100,
+      "tag": "0030_cloud_workflows_detail",
+      "breakpoints": false
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797902200200,
+      "tag": "0031_lost_jobs",
+      "breakpoints": false
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798042440000,
+      "tag": "0032_turns",
+      "breakpoints": false
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798042450000,
+      "tag": "0033_run_about",
+      "breakpoints": false
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798042550000,
+      "tag": "0034_attention_open",
+      "breakpoints": false
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1799600000000,
+      "tag": "0035_approvals_asked",
+      "breakpoints": false
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1799600100000,
+      "tag": "0036_inbound_once",
+      "breakpoints": false
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1799701100000,
+      "tag": "0037_erased_runs_about_her",
+      "breakpoints": false
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1799701100001,
+      "tag": "0038_runs_by_contact",
+      "breakpoints": false
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1799701200000,
+      "tag": "0039_draft_points",
+      "breakpoints": false
     }
   ]
 }

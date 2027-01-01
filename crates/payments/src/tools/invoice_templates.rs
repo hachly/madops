@@ -6,18 +6,18 @@ use madops_base::context::{Ctx, kept};
 use madops_base::error::{Error, ToolError};
 use madops_base::json::{iso_ms, same_value, stringify};
 use madops_base::params;
-use madops_base::record::Place;
+use madops_base::record::{Place, place_today};
 use madops_base::shared::templates::{Keyset, TEMPLATE_PAGE_SIZE, TemplateCard, card_matches, keyset_cursor, keyset_of, query_words, query_words_sql, template_cards_page, template_list_input_with, text_preview};
-use madops_base::tool::{ActionClass, CopyRule, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, CopyRule, RoleAction, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::common::{RowPlace, call_error, db_of, invalid, log_row, not_found, pay_tool, place_of, snap, sql_one, sql_rows, today};
+use crate::common::{RowPlace, call_error, db_of, invalid, log_row, not_found, pay_tool, place_of, snap, sql_one, sql_rows};
 use crate::invoice_terms::{discount_given, discount_input, discount_out, discount_stored, late_fee_given, late_fee_input, late_fee_out, late_fee_stored, tips_given, tips_input, tips_out, tips_stored};
 use crate::money::format;
-use crate::pricing::{inputs_of, price_lines, with_line_currency};
-use crate::schemas::{EXAMPLE_ID, discount, estimate, id, instant, invoice, late_fee, line_given, line_input, local_date, tips, usd};
-use crate::store::invoice_row;
+use crate::pricing::{inputs_of, paid_once, price_lines, with_line_currency};
+use crate::schemas::{EXAMPLE_ID, discount, estimate, id, instant, invoice, late_fee, line_given, line_input, local_date, pick_one, tips, usd};
+use crate::store::{follow_prices, invoice_row};
 use crate::tax::{TaxBookOptions, no_buyer, tax_book};
 use crate::tools::invoices::visible_contact_or_missing;
 use crate::tools::sales::seen;
@@ -26,9 +26,9 @@ use crate::util::{arr, b, day, get, iso, js_string, n, s, st};
 const DAY_MS: i64 = 86_400_000;
 const INVOICE_CREATE: &str = "payments.invoices.create";
 const ESTIMATE_CREATE: &str = "payments.estimates.create";
-const TERM_KEYS: [&str; 9] = ["terms", "discount", "tips", "lateFee", "paymentSchedule", "dueDays", "allowPartial", "expiryDays", "convertToInvoice"];
+const TERM_KEYS: [&str; 11] = ["title", "terms", "discount", "tips", "lateFee", "paymentSchedule", "dueDays", "allowPartial", "expiryDays", "convertToInvoice", "deposit"];
 const INVOICE_KEYS: [&str; 7] = ["terms", "discount", "tips", "lateFee", "paymentSchedule", "dueDays", "allowPartial"];
-const ESTIMATE_KEYS: [&str; 2] = ["expiryDays", "convertToInvoice"];
+const ESTIMATE_KEYS: [&str; 5] = ["title", "terms", "expiryDays", "convertToInvoice", "deposit"];
 
 fn template_kind() -> Schema {
     z::enumeration(&["invoice", "estimate"])
@@ -44,6 +44,7 @@ fn template_part() -> Schema {
 
 fn template_terms() -> Vec<(&'static str, Schema)> {
     vec![
+        ("title", z::string().trim().max(100).nullable().optional().describe("The title of an estimate from it.")),
         ("terms", z::string().max(20_000).nullable().optional()),
         ("discount", discount_input().nullable().optional()),
         ("tips", tips_input().nullable().optional()),
@@ -53,6 +54,7 @@ fn template_terms() -> Vec<(&'static str, Schema)> {
         ("allowPartial", z::boolean().nullable().optional()),
         ("expiryDays", z::whole_number_in(Some(1.0), Some(3650.0)).nullable().optional().describe("An estimate from it expires so many days after it is made.")),
         ("convertToInvoice", z::boolean().nullable().optional()),
+        ("deposit", discount_input().nullable().optional().describe("What an estimate from it asks for when it is accepted: an amount, or a share (bps) of its total.")),
     ]
 }
 
@@ -62,7 +64,8 @@ pub fn invoice_template() -> Schema {
         ("type", template_kind()),
         ("name", z::string()),
         ("currency", z::string()),
-        ("lines", z::array(line_given())),
+        ("lines", z::array(line_given().extend([pick_one()]))),
+        ("title", z::string().nullable()),
         ("terms", z::string().nullable()),
         ("discount", discount().nullable()),
         ("tips", tips().nullable()),
@@ -72,13 +75,14 @@ pub fn invoice_template() -> Schema {
         ("allowPartial", z::boolean().nullable()),
         ("expiryDays", z::number().int().nullable()),
         ("convertToInvoice", z::boolean().nullable()),
+        ("deposit", discount().nullable()),
         ("createdAt", instant()),
         ("updatedAt", instant()),
     ])
 }
 
 fn invoice_template_read() -> Schema {
-    invoice_template().extend([("portableLines", z::array(line_given()))])
+    invoice_template().extend([("portableLines", z::array(line_given().extend([pick_one()])))])
 }
 
 fn template_out(row: &Value) -> Result<Value, Error> {
@@ -93,6 +97,7 @@ fn template_out(row: &Value) -> Result<Value, Error> {
         "name": get(row, "name"),
         "currency": currency,
         "lines": get(d, "lines"),
+        "title": some("title").cloned().unwrap_or(Value::Null),
         "terms": some("terms").cloned().unwrap_or(Value::Null),
         "discount": discount_out(discount_stored(some("discount")).as_ref(), &currency),
         "tips": tips_out(tips_stored(some("tips"), &currency, "tips")?.as_ref(), &currency),
@@ -102,6 +107,7 @@ fn template_out(row: &Value) -> Result<Value, Error> {
         "allowPartial": some("allowPartial").cloned().unwrap_or(Value::Null),
         "expiryDays": some("expiryDays").cloned().unwrap_or(Value::Null),
         "convertToInvoice": some("convertToInvoice").cloned().unwrap_or(Value::Null),
+        "deposit": discount_out(discount_stored(some("deposit")).as_ref(), &currency),
         "createdAt": if created.is_null() { json!("") } else { created },
         "updatedAt": if updated.is_null() { json!("") } else { updated },
     }))
@@ -136,13 +142,15 @@ fn template_card(row: &Value) -> Value {
 }
 
 async fn template_row(ctx: &Ctx, place: &Place, id: &str, lock: bool) -> Result<Value, Error> {
-    sql_one(
+    let mut row = sql_one(
         db_of(ctx)?,
         &format!("SELECT * FROM payments.invoice_templates WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND deleted_at IS NULL{}", if lock { " FOR UPDATE" } else { "" }),
         params![place.sub_account_id.as_str(), place.account_id.as_str(), id],
     )
     .await?
-    .ok_or_else(|| not_found().into())
+    .ok_or_else(not_found)?;
+    follow_prices(db_of(ctx)?, place, row["definition"]["lines"].as_array_mut().into_iter().flatten().collect()).await?;
+    Ok(row)
 }
 
 fn definition_of(kind: &str, lines: Value, given: &Map<String, Value>, current: Option<&Value>, currency: &str) -> Result<Value, ToolError> {
@@ -163,15 +171,17 @@ fn definition_of(kind: &str, lines: Value, given: &Map<String, Value>, current: 
         return Err(invalid(
             *refused,
             if kind == "invoice" {
-                "An invoice template has no expiry: that is an estimate template's."
+                "An invoice template has no title, no expiry and no deposit: those are an estimate template's."
             } else {
-                "An estimate template keeps its lines, its expiry days and whether accepting makes an invoice; the rest is an invoice template's."
+                "An estimate template keeps its title, its lines, its terms, its expiry days, its deposit and whether accepting makes an invoice; the rest is an invoice template's."
             },
         ));
     }
-    if let Some(given_currency) = all["discount"].get("amount").and_then(|a| a.get("currency")).and_then(Value::as_str) {
-        if given_currency != currency {
-            return Err(invalid("discount.amount", format!("This template's lines are in {currency}, so its discount cannot be in {given_currency}.")));
+    for key in ["discount", "deposit"] {
+        if let Some(given_currency) = all[key].get("amount").and_then(|a| a.get("currency")).and_then(Value::as_str) {
+            if given_currency != currency {
+                return Err(invalid(format!("{key}.amount"), format!("This template's lines are in {currency}, so its {key} cannot be in {given_currency}.")));
+            }
         }
     }
     tips_stored(Some(&all["tips"]).filter(|v| !v.is_null()), currency, "tips")?;
@@ -214,6 +224,7 @@ async fn checked_lines(ctx: &Ctx, place: &Place, lines: &[Value]) -> Result<(Val
 }
 
 async fn insert(ctx: &Ctx, place: &Place, kind: &str, name: &str, currency: &str, definition: &Value) -> Result<Value, Error> {
+    paid_once(db_of(ctx)?, place, arr(definition, "lines"), "lines", "a saved template").await?;
     let id = madops_base::ids::new_id();
     db_of(ctx)?
         .execute(
@@ -282,8 +293,10 @@ async fn get_template(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let Ok(priced) = price_lines(db, &place, std::slice::from_ref(line), &no_buyer(), &book, "lines", None, None).await else { continue };
         let Some(sold) = priced.lines.first() else { continue };
         let mut out = json!({ "description": get(sold, "description"), "quantity": get(sold, "quantity"), "unitAmount": { "amountMicros": get(sold, "unitMicros"), "currency": priced.currency } });
-        if b(sold, "optional") {
-            out["optional"] = json!(true);
+        for key in ["optional", "pickOne", "noTax"] {
+            if b(sold, key) {
+                out[key] = json!(true);
+            }
         }
         portable.push(out);
     }
@@ -312,7 +325,10 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let current = get(&row, "definition").clone();
     let (lines, currency) = match get(&input, "lines").as_array() {
         None => (get(&current, "lines").clone(), st(&row, "currency")),
-        Some(given) => checked_lines(&ctx, &place, given).await?,
+        Some(given) => {
+            paid_once(db, &place, given, "lines", "a saved template").await?;
+            checked_lines(&ctx, &place, given).await?
+        }
     };
     let definition = definition_of(&kind, lines, &given_of(&input), Some(&current), &currency)?;
     let name = s(&input, "name").unwrap_or_else(|| st(&row, "name"));
@@ -370,8 +386,10 @@ fn given_lines(lines: &[Value], currency: &str) -> Value {
                 if let Some(rate) = l.get("taxRateId") {
                     out.insert("taxRateId".into(), rate.clone());
                 }
-                if b(&l, "optional") {
-                    out.insert("optional".into(), json!(true));
+                for key in ["optional", "pickOne", "noTax"] {
+                    if b(&l, key) {
+                        out.insert(key.into(), json!(true));
+                    }
                 }
                 Value::Object(out)
             })
@@ -389,7 +407,7 @@ async fn save(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let name = st(&input, "name");
     if let Some(invoice_id) = invoice_id {
-        let row = invoice_row(db, &place, &invoice_id, false).await?.filter(|r| st(r, "kind") != "payment-link").ok_or_else(not_found)?;
+        let row = invoice_row(db, &place, &invoice_id, false).await?.ok_or_else(not_found)?;
         visible_contact_or_missing(&ctx, &place, &st(&row, "contact_id"), "contact", true).await?;
         let issued = madops_base::js::date_parse(&format!("{}T00:00:00Z", day(get(&row, "issued_on")))).unwrap_or(0);
         let days_after = |date: &Value| -> i64 {
@@ -430,7 +448,10 @@ async fn save(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let currency = st(&row, "currency");
     let mut given = Map::new();
+    given.insert("title".into(), get(&row, "title").clone());
+    given.insert("terms".into(), get(&row, "terms").clone());
     given.insert("convertToInvoice".into(), get(&row, "convert_to_invoice").clone());
+    given.insert("deposit".into(), discount_given(Some(get(&row, "deposit"))).unwrap_or(Value::Null));
     let definition = definition_of("estimate", given_lines(arr(&row, "lines"), &currency), &given, None, &currency)?;
     template_out(&insert(&ctx, &place, "estimate", &name, &currency, &definition).await?)
 }
@@ -439,13 +460,14 @@ async fn use_template(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx)?;
     let row = template_row(&ctx, &place, &st(&input, "id"), false).await?;
     let d = get(&row, "definition");
+    let today = place_today(db_of(&ctx)?, &place, ctx.now()).await?;
     let set = |key: &str| d.get(key).filter(|v| !v.is_null());
     if st(&row, "kind") == "invoice" {
         if !get(&input, "expiresOn").is_null() {
             return Err(invalid("expiresOn", "This is an invoice template: an invoice has a due date, not an expiry. Leave expiresOn out.").into());
         }
         let Some(contact_id) = s(&input, "contactId") else { return Err(invalid("contactId", "Give the Contact the invoice is for.").into()) };
-        let issued_on = s(&input, "issuedOn").unwrap_or_else(|| today(ctx.now()));
+        let issued_on = s(&input, "issuedOn").unwrap_or_else(|| today.clone());
         let mut call = Map::new();
         call.insert("contactId".into(), json!(contact_id));
         call.insert("lines".into(), get(d, "lines").clone());
@@ -479,10 +501,12 @@ async fn use_template(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(expires) = s(&input, "expiresOn") {
         call.insert("expiresOn".into(), json!(expires));
     } else if let Some(days) = set("expiryDays") {
-        call.insert("expiresOn".into(), json!(add_days(&today(ctx.now()), days.as_i64().unwrap_or(0))));
+        call.insert("expiresOn".into(), json!(add_days(&today, days.as_i64().unwrap_or(0))));
     }
-    if let Some(convert) = set("convertToInvoice") {
-        call.insert("convertToInvoice".into(), convert.clone());
+    for key in ["title", "terms", "convertToInvoice", "deposit"] {
+        if let Some(value) = set(key) {
+            call.insert(key.into(), value.clone());
+        }
     }
     let made = call_error(ctx.tools().call(ESTIMATE_CREATE, Value::Object(call)).await?)?;
     Ok(json!({ "invoice": null, "estimate": made }))
@@ -490,9 +514,9 @@ async fn use_template(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn tools() -> Vec<Tool> {
     let terms = template_terms();
-    let mut create_input: Vec<(&'static str, Schema)> = vec![("type", template_kind()), ("name", template_name()), ("lines", z::array(line_input()).min(1).max(200))];
+    let mut create_input: Vec<(&'static str, Schema)> = vec![("type", template_kind()), ("name", template_name()), ("lines", z::array(line_input().extend([pick_one()])).min(1).max(200))];
     create_input.extend(terms.clone());
-    let mut update_input: Vec<(&'static str, Schema)> = vec![("id", id()), ("name", template_name().optional()), ("lines", z::array(line_input()).min(1).max(200).optional())];
+    let mut update_input: Vec<(&'static str, Schema)> = vec![("id", id()), ("name", template_name().optional()), ("lines", z::array(line_input().extend([pick_one()])).min(1).max(200).optional())];
     update_input.extend(terms);
     let settings_tool = |name: &'static str, title: &'static str, description: &'static str, input: Schema, output: Schema, examples: Vec<Value>, h: madops_base::tool::Handler| {
         pay_tool(
@@ -536,7 +560,7 @@ pub fn tools() -> Vec<Tool> {
         settings_tool(
             "payments.invoice-templates.create",
             "Make an invoice or estimate template",
-            "Makes a template to start invoices or estimates from: its lines (catalogue prices or typed amounts, in one currency) and, for an invoice, its terms, discount, tips, late fee, payment schedule as shares, due days and part payments; for an estimate, its expiry days and whether accepting makes an invoice. A catalogue line keeps no amount: a document started from it takes the price the catalogue has then.",
+            "Makes a template to start invoices or estimates from: its lines (catalogue prices or typed amounts, in one currency) and, for an invoice, its terms, discount, tips, late fee, payment schedule as shares, due days and part payments; for an estimate, its expiry days, its deposit and whether accepting makes an invoice. A catalogue line keeps no amount: a document started from it takes the price the catalogue has then.",
             z::object(create_input),
             invoice_template(),
             vec![json!({ "type": "invoice", "name": "Monthly retainer", "lines": [{ "description": "Retainer", "unitAmount": usd(1500.0), "quantity": 1 }] })],
@@ -551,15 +575,18 @@ pub fn tools() -> Vec<Tool> {
             vec![json!({ "id": EXAMPLE_ID, "name": "Quarterly retainer" })],
             handler(update),
         ),
-        settings_tool(
-            "payments.invoice-templates.delete",
-            "Delete an invoice or estimate template",
-            "Deletes a template. Invoices and estimates started from it stay as they are.",
-            z::object([("id", id())]),
-            z::object([("id", id()), ("deleted", z::boolean())]),
-            vec![json!({ "id": EXAMPLE_ID })],
-            handler(remove),
-        ),
+        Tool {
+            takes_away: TakesAway::Yes,
+            ..settings_tool(
+                "payments.invoice-templates.delete",
+                "Delete an invoice or estimate template",
+                "Deletes a template. Invoices and estimates started from it stay as they are.",
+                z::object([("id", id())]),
+                z::object([("id", id()), ("deleted", z::boolean())]),
+                vec![json!({ "id": EXAMPLE_ID })],
+                handler(remove),
+            )
+        },
         settings_tool(
             "payments.invoice-templates.save",
             "Save an invoice or estimate as a template",

@@ -13,6 +13,7 @@ import { contactKind } from '../../../records/kinds.ts';
 import { useKindConfigs } from '../../../records/page/links.tsx';
 import { allFields } from '../../../records/values.tsx';
 import { caretAfter, MergeFieldPicker, textBox, withMergeFieldAt } from '../../../shared/merge-fields.tsx';
+import { ListedPickers, WORKFLOWS } from '../../../shared/listed-picker.tsx';
 import { PeoplePicker, PersonPicker } from '../../../shared/people.tsx';
 import { TagsPicker } from '../../../shared/tag-picker.tsx';
 import { Choice, Field, ids, num, obj, str, SwitchRow, TextField, type FormProps } from './fields.tsx';
@@ -61,9 +62,13 @@ function Assignee({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'rea
         onChange={(w) => set(w === 'owner' ? { assignee: 'owner', otherwise: session.userId } : { assignee: w === 'user' ? { userId: '' } : { turns: [] }, otherwise: undefined }, false)}
       />
       {who === 'user' ? (
-        <PersonPicker label={t('automation.panel.assignee.user')} value={str(v['userId']) || null} disabled={readOnly} onChange={(userId) => set({ assignee: userId ? { userId } : { userId: '' } }, false)} />
+        <Field label={t('automation.panel.assignee.user')}>
+          {(id) => <PersonPicker id={id} label={t('automation.panel.assignee.user')} value={str(v['userId']) || null} disabled={readOnly} onChange={(userId) => set({ assignee: userId ? { userId } : { userId: '' } }, false)} />}
+        </Field>
       ) : null}
-      {who === 'turns' ? <PeoplePicker label={t('automation.panel.assignee.turnsLabel')} value={ids(v['turns'])} disabled={readOnly} onChange={(turns) => set({ assignee: { turns } }, false)} /> : null}
+      {who === 'turns' ? (
+        <Field label={t('automation.panel.assignee.turnsLabel')}>{(id) => <PeoplePicker id={id} label={t('automation.panel.assignee.turnsLabel')} value={ids(v['turns'])} disabled={readOnly} onChange={(turns) => set({ assignee: { turns } }, false)} />}</Field>
+      ) : null}
       {who === 'owner' ? (
         <Field label={t('automation.panel.assignee.otherwise')}>
           {(id) => (
@@ -147,7 +152,7 @@ export function NotifyForm({ step, set, readOnly }: FormProps) {
         <legend className="text-small-medium text-text">{t('automation.panel.notify.to')}</legend>
         <SwitchRow label={t('automation.panel.notify.owner')} checked={owner} disabled={readOnly} onChange={(on) => write({ owner: on })} />
         <SwitchRow label={t('automation.panel.notify.followers')} checked={followers} disabled={readOnly} onChange={(on) => write({ followers: on })} />
-        <PeoplePicker label={t('automation.panel.notify.users')} value={users} disabled={readOnly} onChange={(next) => write({ users: next })} />
+        <Field label={t('automation.panel.notify.users')}>{(id) => <PeoplePicker id={id} label={t('automation.panel.notify.users')} value={users} disabled={readOnly} onChange={(next) => write({ users: next })} />}</Field>
         {to.length === 0 ? <p className="text-caption text-danger">{t('automation.panel.notify.none')}</p> : null}
       </fieldset>
       <TextField label={t('automation.panel.notifyTitle')} value={str(step['title'])} readOnly={readOnly} onChange={(title, soon) => set({ title }, soon)} />
@@ -158,6 +163,8 @@ export function NotifyForm({ step, set, readOnly }: FormProps) {
 }
 
 const OPS = ['set', 'clear', 'copy'] as const;
+const COUNTING_OPS = ['set', 'plus', 'take', 'clear', 'copy'] as const;
+const written = (value: unknown): string => (typeof value === 'number' ? String(value) : str(value));
 interface Change {
   field: string;
   op: string;
@@ -174,7 +181,8 @@ export function UpdateForm({ step, set, readOnly }: FormProps) {
   const custom = useToolQuery('custom-fields.list', { kind: kind.kind }).data?.fields;
   const fields = allFields(kind, custom ?? [])
     .filter((ref) => ref.source === 'custom' || ref.field.editable)
-    .map((ref) => ({ id: ref.field.key, label: ref.source === 'standard' ? t(ref.field.label) : ref.field.name }));
+    .map((ref) => ({ id: ref.field.key, label: ref.source === 'standard' ? t(ref.field.label) : ref.field.name, counts: ['number', 'money'].includes(ref.field.type) }));
+  const counts = (key: string) => fields.some((f) => f.id === key && f.counts);
   const changes = (Array.isArray(step['changes']) ? step['changes'] : []) as Change[];
   const write = (next: Change[], soon = false) => set({ changes: next }, soon);
   const at = (i: number, change: Partial<Change>, soon = false) => write(changes.map((c, n) => (n === i ? { ...c, ...change } : c)), soon);
@@ -182,7 +190,7 @@ export function UpdateForm({ step, set, readOnly }: FormProps) {
     <Combobox
       options={fields}
       value={value || null}
-      valueLabel={value}
+      {...(custom ? { valueLabel: t('automation.trigger.gone') } : {})}
       disabled={readOnly}
       onValueChange={(key) => (key ? onPick(key) : undefined)}
       text={{ label, placeholder: t('automation.panel.cond.pickField'), search: t('automation.panel.cond.searchFields'), empty: t('automation.panel.cond.noFields') }}
@@ -193,38 +201,41 @@ export function UpdateForm({ step, set, readOnly }: FormProps) {
       <TargetPicker value={step['target']} readOnly={readOnly} onChange={(target) => set({ target }, false)} />
       <div className="flex flex-col gap-2" data-testid="update-changes">
         {changes.map((change, i) => {
-          const op = (OPS as readonly string[]).includes(change.op) ? change.op : 'set';
+          const taken = change.op === 'add' && written(change.value).startsWith('-');
+          const op = change.op === 'add' ? (taken ? 'take' : 'plus') : (OPS as readonly string[]).includes(change.op) ? change.op : 'set';
+          const value = taken ? written(change.value).slice(1) : written(change.value);
+          const setValue = (next: string, soon = false) => at(i, { value: `${taken ? '-' : ''}${next}` }, soon);
           return (
             <div key={i} className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-2" data-testid="update-change">
               <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">{fieldPick(t('automation.panel.field'), change.field, (field) => at(i, { field }))}</div>
+                <div className="min-w-0 flex-1">{fieldPick(t('automation.panel.field'), change.field, (field) => at(i, change.op === 'add' && !counts(field) ? { field, op: 'set', value: '' } : { field }))}</div>
                 {!readOnly && changes.length > 1 ? (
                   <Button size="icon-sm" variant="ghost" aria-label={t('automation.panel.update.remove')} onClick={() => write(changes.filter((_, n) => n !== i))}>
                     <Icon icon={Trash2} size="sm" />
                   </Button>
                 ) : null}
               </div>
-              <Select value={op} disabled={readOnly} onValueChange={(next) => at(i, next === 'clear' ? { op: next, value: undefined, from: undefined } : next === 'copy' ? { op: next, value: undefined, from: change.from ?? '' } : { op: next, from: undefined, value: str(change.value) })}>
+              <Select value={op} disabled={readOnly} onValueChange={(next) => at(i, next === 'clear' ? { op: next, value: undefined, from: undefined } : next === 'copy' ? { op: next, value: undefined, from: change.from ?? '' } : next === 'set' ? { op: next, from: undefined, value } : { op: 'add', from: undefined, value: `${next === 'take' ? '-' : ''}${value || 1}` })}>
                 <SelectTrigger className="bg-surface" aria-label={t('automation.panel.update.op')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {OPS.map((o) => (
+                  {(counts(change.field) || change.op === 'add' ? COUNTING_OPS : OPS).map((o) => (
                     <SelectItem key={o} value={o}>
                       {t(`automation.panel.update.${o}` as MessageKey)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              {op === 'set' ? (
+              {op !== 'clear' && op !== 'copy' ? (
                 <>
-                  <Input id={`${baseId}-value-${i}`} aria-label={t('automation.panel.value')} value={str(change.value)} readOnly={readOnly} onChange={(e) => at(i, { value: e.target.value }, true)} />
+                  <Input id={`${baseId}-value-${i}`} aria-label={t('automation.panel.value')} value={value} readOnly={readOnly} onChange={(e) => setValue(e.target.value, true)} />
                   {!readOnly ? (
                     <MergeFieldPicker
                       onPick={(field) => {
                         const box = textBox(`${baseId}-value-${i}`);
-                        const put = withMergeFieldAt(str(change.value), field, box);
-                        at(i, { value: put.text });
+                        const put = withMergeFieldAt(value, field, box);
+                        setValue(put.text);
                         caretAfter(box, put.caret);
                       }}
                     />
@@ -266,10 +277,14 @@ export function AssignForm({ step, set, readOnly }: FormProps) {
         options={ASSIGN}
         disabled={readOnly}
         words={(a) => t(ASSIGN_WORDS[a])}
-        onChange={(a) => set({ action: a, ...(a === 'clear-owner' ? { userIds: undefined, turns: undefined, keepExisting: undefined } : {}), ...(a === 'owner' ? {} : { turns: undefined }) }, false)}
+        onChange={(a) => set({ action: a, ...(a === 'clear-owner' ? { userIds: undefined, keepExisting: undefined } : {}) }, false)}
       />
-      {action !== 'clear-owner' ? <PeoplePicker label={t('automation.panel.assignTo')} value={users} disabled={readOnly} onChange={(next) => set({ userIds: next }, false)} /> : null}
-      {action === 'owner' && users.length > 1 ? <SwitchRow label={t('automation.panel.assign.turns')} checked={step['turns'] === true} disabled={readOnly} onChange={(on) => set({ turns: on }, false)} /> : null}
+      {action !== 'clear-owner' ? (
+        <Field label={t(action === 'owner' ? 'automation.panel.assignTo' : 'automation.panel.presets.followers')}>
+          {(id) => <PeoplePicker id={id} label={t(action === 'owner' ? 'automation.panel.assignTo' : 'automation.panel.presets.followers')} value={users} disabled={readOnly} onChange={(next) => set({ userIds: next }, false)} />}
+        </Field>
+      ) : null}
+      {action === 'owner' && users.length > 1 ? <p className="text-caption text-text-muted">{t('automation.panel.assign.inTurn')}</p> : null}
       {action === 'owner' ? <SwitchRow label={t('automation.panel.assign.keep')} checked={step['keepExisting'] === true} disabled={readOnly} onChange={(on) => set({ keepExisting: on }, false)} /> : null}
     </>
   );
@@ -284,10 +299,7 @@ const WORKFLOW_ACTION_WORDS = {
 
 export function WorkflowForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const workflows = useToolQuery('workflows.list', { limit: 200 });
   const action = (WORKFLOW_ACTIONS as readonly string[]).includes(str(step['action'])) ? (str(step['action']) as (typeof WORKFLOW_ACTIONS)[number]) : 'add';
-  const chosen = ids(step['workflowIds']);
-  const list = workflows.data?.workflows ?? [];
   return (
     <>
       <Choice
@@ -300,28 +312,7 @@ export function WorkflowForm({ step, set, readOnly }: FormProps) {
       />
       {action !== 'remove-from-all-others' ? (
         <Field label={t('automation.panel.workflows')}>
-          {(id) => (
-            <div className="flex flex-col gap-2">
-              {chosen.map((w) => (
-                <div key={w} className="flex items-center justify-between gap-2 rounded-md border border-border px-2 py-1 text-body text-text">
-                  <span className="truncate">{list.find((x) => x.id === w)?.name ?? t('automation.trigger.gone')}</span>
-                  {!readOnly ? (
-                    <Button size="icon-sm" variant="ghost" aria-label={t('automation.panel.removeWorkflow')} onClick={() => set({ workflowIds: chosen.filter((x) => x !== w) }, false)}>
-                      <Icon icon={Trash2} size="sm" />
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
-              <Combobox
-                id={id}
-                options={list.filter((w) => !chosen.includes(w.id)).map((w) => ({ id: w.id, label: w.name }))}
-                value={null}
-                disabled={readOnly}
-                onValueChange={(w) => (w ? set({ workflowIds: [...chosen, w] }, false) : undefined)}
-                text={{ label: t('automation.panel.workflows'), placeholder: t('automation.panel.addWorkflow'), search: t('automation.panel.findWorkflow'), empty: t('automation.panel.noWorkflow') }}
-              />
-            </div>
-          )}
+          {(id) => <ListedPickers of={WORKFLOWS} id={id} label={t('automation.panel.workflows')} placeholder={t('automation.panel.addWorkflow')} value={ids(step['workflowIds'])} disabled={readOnly} onChange={(workflowIds) => set({ workflowIds }, false)} />}
         </Field>
       ) : null}
       <TargetPicker value={step['target']} readOnly={readOnly} onChange={(target) => set({ target }, false)} />

@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none new functions, which the release before never calls
-
 CREATE FUNCTION public.workflows_scrubbed_log(p_log jsonb) RETURNS jsonb
   LANGUAGE sql IMMUTABLE
   SET search_path = pg_catalog, pg_temp

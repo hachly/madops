@@ -15,30 +15,31 @@ import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { ScriptMenuLinks } from '../extensions/host.tsx';
-import { DEFAULT_GROUPS, DEFAULT_LAYOUT, OTHER_GROUP_ICON, brandMenuKeys, menuLinks, moduleIcons, moduleIds, moduleText, moduleTools, type LayoutEntries, type LayoutEntry, type ModuleId } from '../menu.ts';
+import { DEFAULT_LAYOUT, menuLinks, moduleIcons, moduleIds, moduleText, moduleTools, type LayoutEntries, type LayoutEntry, type ModuleId } from '../menu.ts';
 import { commandToolsHere } from '../areas/index.ts';
-import { modulePages, pageKeyAt, pageOf, type MenuPage } from './menu-pages.ts';
+import { modulePages, pageKeyAt, pageOf, opensWith, type MenuPage } from './menu-pages.ts';
+import { menuView, type BrandLinkItem, type MenuEntry, type MenuGroup } from './menu-view.ts';
 import { useRecentPages } from './recent-pages.ts';
 import { CommunityLink } from './community.tsx';
-import { useParkedPage } from './parked.tsx';
+import { useCustomObjects } from './custom-objects.tsx';
+import { useParkedPage, useSwitchedOff } from './parked.tsx';
 import { AccountScope } from './scope.tsx';
-import { mayShow, useMay } from '../shared/may.tsx';
+import { mayShow, useMay, type May } from '../shared/may.tsx';
 import { SettingsMenuSlot } from './slots.tsx';
 
 const { View: MenuEditor, prepare: prepareEditor } = preloadable(async () => (await import('./menu-editor.tsx')).MenuEditor);
 
+const mayOpen = (may: May, page: MenuPage) => opensWith(page, (tool) => mayShow(may, tool));
+
 const MENU_TOOLS = [...commandToolsHere, ...Object.values(moduleTools), ...menuLinks.map((l) => l.tool), 'menu.pins.set'];
 
 export type BrandMenu = ToolOutput<'brands.menu.get'>;
-type BrandMenuItem = BrandMenu['items'][number];
-type BrandLinkItem = BrandMenuItem & { link: NonNullable<BrandMenuItem['link']> };
 
 export const menuLinkPath = (key: string) => `link/${encodeURIComponent(key)}`;
 
 function UnreadConversations({ label }: { label: string }) {
   const onInbox = useMatch({ from: '/s/$subAccountId/conversations', shouldThrow: false, select: () => true });
   const [state] = useInboxState();
-  // Every inbox filter returns the unread total for the entire inbox.
   const page = useToolQuery('conversations.list', onInbox ? inboxInput(state) : null, false);
   const badge = useInboxTotals(!onInbox || page.error !== null);
   const query = onInbox && !page.error ? page : badge;
@@ -58,7 +59,6 @@ function useModuleIntent(module: ModuleId | null, href: string | undefined, curr
   const { prefs: { timeZone } } = useApp();
   const prepare = useCallback(() => {
     if (current || !module || !api || href !== `/s/${api.subAccountId}/${module}`) return;
-    // Calendar needs the bookings first to request the names on the grid.
     if (module === 'calendars') {
       prepareIntent(module, api, timeZone);
       loadScreen(module);
@@ -127,25 +127,7 @@ function CustomLink({ subAccountId, item, current }: { subAccountId: string; ite
   );
 }
 
-function brandView(items: readonly BrandMenuItem[] | undefined) {
-  const listed = new Map<string, string | undefined>();
-  for (const item of items ?? []) {
-    const known = keyOf(item);
-    if (known?.shows) listed.set(known.shows, item.label !== known.label ? item.label : undefined);
-  }
-  return {
-    keeps: (id: string) => items === undefined || !keyed(id) || listed.has(id),
-    renamed: (id: string) => listed.get(id),
-  };
-}
-
-const defaultLabel = (id: string) => DEFAULT_LAYOUT.flatMap((e) => (e.type === 'group' && e.id === id ? [e.label] : []))[0];
-
 const moduleKeysInOrder: string[] = moduleIds.filter((m) => m !== 'settings');
-
-const keyed = (id: string) => brandMenuKeys.some((k) => k.shows === id);
-const keyOf = (item: BrandMenuItem) => (item.link ? undefined : brandMenuKeys.find((k) => k.key === item.key));
-const isLink = (item: BrandMenuItem): item is BrandLinkItem => item.link !== undefined;
 
 const openKey = (userId: string) => `madops.menu-groups.${userId}`;
 
@@ -196,16 +178,25 @@ export interface SubAccountMenuProps {
   onLayoutSaved?: () => void;
 }
 
-interface Shown {
-  page: MenuPage;
-  label: string;
+interface Shown extends MenuEntry {
   href: string;
+  current?: boolean;
+}
+
+function objectRows(entry: MenuEntry, subAccountId: string, { objects, here }: Pick<ReturnType<typeof useCustomObjects>, 'objects' | 'here'>): Shown[] {
+  return objects.map((o) => ({ ...entry, label: o.plural, href: `/s/${subAccountId}/${entry.page.path}?object=${encodeURIComponent(o.key)}`, current: o.id === here?.id }));
+}
+
+function besideObjects(entry: LayoutEntry): string[] | null {
+  const keys = entry.type === 'item' ? [entry.key] : entry.items.flatMap((i) => (i.hidden ? [] : [i.key]));
+  return keys.includes('custom-objects') ? keys.filter((k) => k !== 'custom-objects') : null;
 }
 
 export function SubAccountMenu({ subAccountId, current, path, search = '', onAssistant, settingsInMenu = false, brandMenu, layout, pins, userId = null, editLayouts = null, placeName = '', onLayoutSaved }: SubAccountMenuProps) {
   const { t } = useApp();
   const api = useOptionalApi();
   const { may, probe } = useMay(MENU_TOOLS);
+  const { objects, here: objectHere, probe: objectsProbe } = useCustomObjects(path, search);
   const collapsed = useContext(MenuCollapsed);
   const recent = useRecentPages(userId, subAccountId);
   const [openGroups, setOpenGroup] = useOpenGroups(userId);
@@ -213,6 +204,7 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
   const [editing, setEditing] = useState(false);
   const editIntent = usePrepareOnIntent(prepareEditor);
   const parked = useParkedPage();
+  const switchedOff = useSwitchedOff();
   const onAllPages = () => setAllOpen(true);
   if (settingsInMenu && current === 'settings') return <SettingsMenu backHref={`/s/${subAccountId}/home`} label={t('nav.label')} />;
   if (editing && editLayouts && !collapsed) {
@@ -226,21 +218,21 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
   }
 
   const here = pageKeyAt(path, search);
-  const brand = brandView(brandMenu?.items);
   const mayPage = (page: MenuPage) => {
+    if (switchedOff(page.path) !== null) return false;
     if (page.shows === null || page.shows === 'settings') return true;
-    const link = menuLinks.find((l) => l.id === page.shows);
-    const tool = link ? link.tool : moduleTools[page.shows as ModuleId];
-    return may === undefined || mayShow(may, tool);
+    if (page.shows === 'custom-objects' && objects.length === 0) return false;
+    return may === undefined || mayOpen(may, page);
   };
-  const shown = (key: string, named?: string): Shown | null => {
-    const page = pageOf(key);
-    if (!page || (page.tool && !may?.has(page.tool))) return null;
-    const own = page.key === here || (page.module !== null && page.key === page.module && page.module === current);
-    const owner = page.shows ?? '';
-    if ((parked(page.key) && !own) || !mayPage(page) || (!own && owner !== '' && !brand.keeps(owner))) return null;
-    const label = (page.key === owner ? brand.renamed(owner) : undefined) ?? named ?? t(page.label);
-    return { page, label, href: `/s/${subAccountId}/${page.path}` };
+  const opens = (page: MenuPage) => {
+    if ((page.tool && !may?.has(page.tool)) || !mayPage(page)) return false;
+    return page.key === here || (page.module !== null && page.key === page.module && page.module === current) ? 'here' : !parked(page.key);
+  };
+  const view = menuView({ items: brandMenu?.items, layout, t, opens });
+  const placed = (entry: MenuEntry): Shown[] => (entry.page.shows === 'custom-objects' ? objectRows(entry, subAccountId, { objects, here: objectHere }) : [{ ...entry, href: `/s/${subAccountId}/${entry.page.path}` }]);
+  const shown = (key: string): Shown[] => {
+    const entry = view.entry(key);
+    return entry ? placed(entry) : [];
   };
   const entries = (layout ?? DEFAULT_LAYOUT).filter((e) => !e.hidden);
   const listed = new Set(entries.flatMap((e) => (e.type === 'item' ? [e.key] : e.items.filter((i) => !i.hidden).map((i) => i.key))));
@@ -249,15 +241,18 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
   if (pins?.toggle && may !== undefined && !mayShow(may, 'menu.pins.set')) pins = { pins: pins.pins };
 
   const row = (s: Shown, depth: 0 | 1 = 0) => (
-    <PageRow key={s.page.key} subAccountId={subAccountId} shown={s} current={isCurrent(s.page)} depth={depth} counted={s.page.key === 'conversations' && api !== null && may !== undefined && mayShow(may, moduleTools.conversations)} pin={pins?.toggle ? { on: pinned.has(s.page.key), toggle: pins.toggle } : undefined} />
+    <PageRow key={s.href} subAccountId={subAccountId} shown={s} current={s.current ?? isCurrent(s.page)} depth={depth} counted={s.page.key === 'conversations' && api !== null && may !== undefined && mayShow(may, moduleTools.conversations)} pin={pins?.toggle && s.current === undefined ? { on: pinned.has(s.page.key), toggle: pins.toggle } : undefined} />
   );
 
-  const order = (brandMenu?.items ?? []).flatMap((item) => {
-    const known = keyOf(item);
-    return known ? [brandMenuKeys.indexOf(known)] : [];
-  });
-  const reordered = order.some((n, i) => i > 0 && n < (order[i - 1] ?? 0));
-  const brandOrdered = !layout && reordered && brandMenu !== undefined;
+  const asksObjects =
+    allOpen ||
+    view.ordered ||
+    [here, ...recent, ...pinned].includes('custom-objects') ||
+    entries.some((e) => {
+      const rest = besideObjects(e)?.flatMap(shown);
+      return rest !== undefined && (rest.length < 2 || collapsed || (e.type === 'group' && openGroups.has(e.id)) || rest.some((s) => isCurrent(s.page)));
+    });
+  const link = (item: BrandLinkItem) => <CustomLink key={`custom:${item.key}`} subAccountId={subAccountId} item={item} current={path === menuLinkPath(item.key)} />;
   return (
     <nav aria-label={t('nav.label')} className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-px scrollbar-quiet overflow-y-auto px-2 pb-2" data-testid="menu-scroll">
@@ -270,52 +265,30 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
             </button>
           </NavItem>
         ) : null}
-        {brandOrdered
-          ? brandMenu.items.flatMap((item) => {
-              if (isLink(item)) return [<CustomLink key={`custom:${item.key}`} subAccountId={subAccountId} item={item} current={path === menuLinkPath(item.key)} />];
-              const shows = keyOf(item)?.shows;
-              const key = shows ?? null;
-              const s = key ? shown(key) : null;
-              const after = key ? menuLinks.filter((l) => l.after === key && !keyed(l.id)).flatMap((l) => shown(l.id) ?? []) : [];
-              return [...(s ? [row(s)] : []), ...after.map((a) => row(a))];
-            })
-          : null}
-        {brandOrdered ? null : entries.map((entry) => {
-          if (entry.type === 'item') {
-            const s = shown(entry.key, entry.label);
-            return s ? row(s) : null;
-          }
-          const children = entry.items.filter((i) => !i.hidden).flatMap((i) => shown(i.key, i.label) ?? []);
-          const only = children.length === 1 && children[0]?.page.module !== null && children[0]?.page.key === children[0]?.page.module ? children[0] : null;
-          if (children.length === 0) return null;
-          const holdsHere = children.some((c) => isCurrent(c.page));
-          const defaults = DEFAULT_GROUPS[entry.id];
-          const label = defaults && entry.label === defaultLabel(entry.id) ? t(defaults.label) : entry.label;
+        {view.rows.map((r) => {
+          if (r.kind === 'link') return link(r.item);
+          if (r.kind === 'page') return placed(r.entry).map((s) => row(s));
+          const holdsHere = r.pages.some((p) => isCurrent(p.page));
           return (
             <MenuGroupRow
-              key={`group:${entry.id}`}
-              id={entry.id}
-              label={label}
-              icon={defaults?.icon ?? OTHER_GROUP_ICON}
-              open={holdsHere || openGroups.has(entry.id)}
+              key={`group:${r.id}`}
+              id={r.id}
+              label={r.label}
+              icon={r.icon}
+              open={holdsHere || openGroups.has(r.id)}
               current={holdsHere}
               collapsed={collapsed}
-              onOpen={(now) => setOpenGroup(entry.id, now)}
-              items={children}
+              onOpen={(now) => setOpenGroup(r.id, now)}
+              items={r.pages.flatMap(placed)}
               row={(s) => row(s, 1)}
-              {...(only ? { home: only } : {})}
+              home={r.home ? placed(r.home)[0] : undefined}
             />
           );
         })}
       </NavGroup>
-      {brandMenu && !brandOrdered && brandMenu.items.some(isLink) ? (
-        <NavGroup>
-          {brandMenu.items.filter(isLink).map((item) => (
-            <CustomLink key={`custom:${item.key}`} subAccountId={subAccountId} item={item} current={path === menuLinkPath(item.key)} />
-          ))}
-        </NavGroup>
-      ) : null}
+      {view.links.length ? <NavGroup>{view.links.map(link)}</NavGroup> : null}
       {api ? probe : null}
+      {api && asksObjects ? objectsProbe : null}
       {api ? <ScriptMenuLinks /> : null}
       </div>
       <div className="flex shrink-0 flex-col border-t border-border px-2 py-1.5" data-testid="menu-foot">
@@ -338,18 +311,18 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
           ) : null}
         </div>
       </div>
-      <AllPages open={allOpen} onOpenChange={setAllOpen} recent={recent} entries={entries} shown={shown} pins={pins} />
+      <AllPages open={allOpen} onOpenChange={setAllOpen} recent={recent} entries={entries} groups={view.grouped} shown={shown} pins={pins} />
     </nav>
   );
 }
 
-function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: boolean; onOpenChange: (open: boolean) => void; recent: readonly string[]; entries: LayoutEntries; shown: (key: string) => Shown | null; pins: MenuPins | undefined }) {
+function AllPages({ open, onOpenChange, recent, entries, groups, shown, pins }: { open: boolean; onOpenChange: (open: boolean) => void; recent: readonly string[]; entries: LayoutEntries; groups: ReturnType<typeof menuView>['grouped']; shown: (key: string) => Shown[]; pins: MenuPins | undefined }) {
   const { t } = useApp();
   const navigate = useNavigate();
   if (!open) return null;
   const placed = new Set<string>();
   const sections: { id: string; label: string; rows: Shown[] }[] = [];
-  const recentRows = recent.flatMap((k) => shown(k) ?? []);
+  const recentRows = recent.flatMap(shown);
   if (recentRows.length > 0) sections.push({ id: 'recent', label: t('shell.menu.recent'), rows: recentRows });
   const add = (id: string, label: string, keys: string[]) => {
     const rows = keys.flatMap((k) => {
@@ -359,7 +332,7 @@ function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: 
       const own = page?.module && page.key === page.module ? modulePages(page.module).map((p) => p.key) : [k];
       return own.flatMap((key) => {
         placed.add(key);
-        return shown(key) ?? [];
+        return shown(key);
       });
     });
     if (rows.length > 0) sections.push({ id, label, rows });
@@ -367,7 +340,7 @@ function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: 
   for (const e of entries) {
     if (e.hidden) continue;
     if (e.type === 'item') add(`item:${e.key}`, '', [e.key]);
-    else add(e.id, DEFAULT_GROUPS[e.id] && e.label === defaultLabel(e.id) ? t(DEFAULT_GROUPS[e.id]?.label ?? 'nav.label') : e.label, e.items.map((i) => i.key));
+    else add(e.id, groups.flatMap((g) => (g.kind === 'group' && g.id === e.id ? [g.label] : []))[0] ?? e.label, e.items.map((i) => i.key));
   }
   add('other', t('shell.menu.otherPages'), [...moduleKeysInOrder, ...menuLinks.map((l) => l.id)]);
   const pinned = new Set(pins?.pins ?? []);
@@ -379,7 +352,7 @@ function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: 
             <section key={section.id} aria-label={section.label || undefined} className="flex flex-col pt-3">
               {section.label ? <p className="px-2 pb-1 text-caption-medium text-text-muted">{section.label}</p> : null}
               {section.rows.map((s) => (
-                <div key={`${section.id}:${s.page.key}`} className="group/row relative">
+                <div key={`${section.id}:${s.href}`} className="group/row relative">
                   <button
                     type="button"
                     onClick={() => {
@@ -413,41 +386,43 @@ function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: 
   );
 }
 
-export function ModuleCrumb({ subAccountId, module, layout, title }: { subAccountId: string; module: ModuleId; layout: LayoutEntries | null | undefined; title: string }) {
+export function ModuleCrumb({ subAccountId, module, brandMenu, layout, title }: { subAccountId: string; module: ModuleId; brandMenu: BrandMenu | undefined; layout: LayoutEntries | null | undefined; title: string }) {
   const { t } = useApp();
   const navigate = useNavigate();
-  const { may, probe } = useMay(MENU_TOOLS);
+  const { may, probe: mayProbe } = useMay(MENU_TOOLS);
+  const { objects, here: objectHere, probe: objectsProbe } = useCustomObjects();
   const parked = useParkedPage();
+  const switchedOff = useSwitchedOff();
   const entries = (layout ?? DEFAULT_LAYOUT).filter((e) => !e.hidden);
-  const mayKey = (key: string) => {
-    const page = pageOf(key);
-    if (!page || (page.tool && !may?.has(page.tool)) || (parked(page.key) && page.key !== module)) return null;
-    const link = menuLinks.find((l) => l.id === page.shows);
-    const tool = link ? link.tool : page.shows === null || page.shows === 'settings' ? null : moduleTools[page.shows as ModuleId];
-    return page.key === module || may === undefined || tool === null || tool === undefined || mayShow(may, tool) ? page : null;
+  const opens = (page: MenuPage) => {
+    if (page.key === module) return 'here';
+    if ((page.tool && !may?.has(page.tool)) || parked(page.key) || switchedOff(page.path) !== null || (page.shows === 'custom-objects' && objects.length === 0)) return false;
+    return may === undefined || mayOpen(may, page);
   };
-  const groupLabel = (e: Extract<LayoutEntry, { type: 'group' }>) => {
-    const defaults = DEFAULT_GROUPS[e.id];
-    return defaults && e.label === defaultLabel(e.id) ? t(defaults.label) : e.label;
-  };
-  const heading = (inner: ReactNode = title) => <h1 className="min-w-0 truncate text-heading text-text" data-testid="module-title">{inner}</h1>;
-  const group = entries.find((e): e is Extract<LayoutEntry, { type: 'group' }> => e.type === 'group' && e.items.some((i) => !i.hidden && i.key === module));
+  const view = menuView({ items: brandMenu?.items, layout, t, opens });
+  const name = view.entry(module)?.label ?? title;
+  const heading = (inner: ReactNode = name) => <h1 className="min-w-0 truncate text-heading text-text" data-testid="module-title">{inner}</h1>;
+  const group = view.grouped.find((r): r is MenuGroup => r.kind === 'group' && r.pages.some((p) => p.page.key === module));
+  const asksObjects = entries.some((e) => {
+    const rest = besideObjects(e);
+    return rest !== null && ((e.type === 'group' && e.id === group?.id) || !rest.some((key) => view.entry(key)));
+  });
+  const probe = <>{mayProbe}{asksObjects ? objectsProbe : null}</>;
   if (!group) return <>{probe}{heading()}</>;
-  const label = groupLabel(group);
-  const siblings = group.items.filter((i) => !i.hidden).flatMap((i) => mayKey(i.key) ?? []);
-  const places = entries.flatMap((e) => {
-    const page = (e.type === 'item' ? [e.key] : e.items.filter((i) => !i.hidden).map((i) => i.key)).map(mayKey).find((p) => p !== null);
-    if (!page) return [];
-    return [{ id: e.type === 'item' ? e.key : e.id, label: e.type === 'item' ? (e.label ?? t(page.label)) : groupLabel(e), icon: e.type === 'item' ? page.icon : (DEFAULT_GROUPS[e.id]?.icon ?? OTHER_GROUP_ICON), page, here: e === group }];
+  const { label, pages: siblings } = group;
+  const places = view.grouped.flatMap((r) => {
+    if (r.kind === 'page') return [{ id: r.entry.page.key, label: r.entry.label, icon: r.entry.page.icon, page: r.entry.page, here: false }];
+    const page = r.pages[0]?.page;
+    return page ? [{ id: r.id, label: r.label, icon: r.icon, page, here: r === group }] : [];
   });
   const go = (page: MenuPage) => void navigate({ href: `/s/${subAccountId}/${page.path}` });
-  const siblingItems = siblings.map((page) => (
-    <MenuItem key={page.key} onSelect={() => go(page)} className={cn(page.key === module && 'text-text-accent')} data-crumb-page={page.key}>
+  const siblingItems = siblings.flatMap((entry): Shown[] => (entry.page.shows === 'custom-objects' ? objectRows(entry, subAccountId, { objects, here: objectHere }) : [{ ...entry, href: `/s/${subAccountId}/${entry.page.path}` }])).map(({ page, label: sibling, href }) => (
+    <MenuItem key={href} onSelect={() => void navigate({ href })} className={cn(page.key === module && 'text-text-accent')} data-crumb-page={page.key}>
       <Icon icon={page.icon} size="sm" />
-      <span className="flex-1 truncate">{t(page.label)}</span>
+      <span className="flex-1 truncate">{sibling}</span>
     </MenuItem>
   ));
-  const merged = title === label || group.items.filter((i) => !i.hidden).length === 1;
+  const merged = name === label || entries.some((e) => e.type === 'group' && e.id === group.id && e.items.filter((i) => !i.hidden).length === 1);
   const crumbLook = 'inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-sm px-1 hover:bg-hover hover:text-text pointer-coarse:min-h-control';
   return (
     <>
@@ -488,7 +463,7 @@ export function ModuleCrumb({ subAccountId, module, layout, title }: { subAccoun
               {heading(
                 <MenuTrigger asChild>
                   <button type="button" className={crumbLook} data-testid="module-crumb">
-                    {title}
+                    {name}
                     <Icon icon={ChevronDown} size="xs" />
                   </button>
                 </MenuTrigger>,
@@ -538,7 +513,7 @@ function PageRow({ subAccountId, shown, current, depth, counted, pin }: { subAcc
   );
 }
 
-function MenuGroupRow({ id, label, icon, open, current, collapsed, onOpen, items, row, home }: { id: string; label: string; icon: LucideIcon; open: boolean; current: boolean; collapsed: boolean; onOpen: (open: boolean) => void; items: Shown[]; row: (s: Shown) => ReactNode; home?: Shown }) {
+function MenuGroupRow({ id, label, icon, open, current, collapsed, onOpen, items, row, home }: { id: string; label: string; icon: LucideIcon; open: boolean; current: boolean; collapsed: boolean; onOpen: (open: boolean) => void; items: Shown[]; row: (s: Shown) => ReactNode; home: Shown | undefined }) {
   const navigate = useNavigate();
   const intent = useModuleIntent(home?.page.module ?? null, home?.href, current);
   if (home && home.page.module) {
@@ -565,7 +540,7 @@ function MenuGroupRow({ id, label, icon, open, current, collapsed, onOpen, items
         <MenuContent side="right" align="start" className="min-w-56">
           <MenuLabel>{label}</MenuLabel>
           {items.map((s) => (
-            <MenuItem key={s.page.key} onSelect={() => void navigate({ href: s.href })} data-menu-link={s.page.key}>
+            <MenuItem key={s.href} onSelect={() => void navigate({ href: s.href })} data-menu-link={s.page.key}>
               <Icon icon={s.page.icon} size="sm" />
               <span className="flex-1 truncate">{s.label}</span>
             </MenuItem>
@@ -587,12 +562,12 @@ function MenuGroupRow({ id, label, icon, open, current, collapsed, onOpen, items
   );
 }
 
-function Recents({ pins, recent, shown, onAllPages, top }: { pins: MenuPins | undefined; recent: readonly string[]; shown: (key: string) => Shown | null; onAllPages: (() => void) | undefined; top: ReadonlySet<string> }) {
+function Recents({ pins, recent, shown, onAllPages, top }: { pins: MenuPins | undefined; recent: readonly string[]; shown: (key: string) => Shown[]; onAllPages: (() => void) | undefined; top: ReadonlySet<string> }) {
   const { t } = useApp();
   const collapsed = useContext(MenuCollapsed);
-  const pinnedRows = (pins?.pins ?? []).flatMap((k) => shown(k) ?? []);
+  const pinnedRows = (pins?.pins ?? []).flatMap(shown);
   const pinnedKeys = new Set(pinnedRows.map((r) => r.page.key));
-  const recentRows = recent.filter((k) => !pinnedKeys.has(k) && !top.has(k)).flatMap((k) => shown(k) ?? []).slice(0, 3);
+  const recentRows = recent.filter((k) => !pinnedKeys.has(k) && !top.has(k)).flatMap(shown).filter((s) => s.current === undefined).slice(0, 3);
   const named = (s: Shown) => (s.page.module && s.page.module !== 'settings' && s.page.key !== s.page.module ? `${t(moduleText(s.page.module).name)} › ${s.label}` : s.label);
   if (collapsed) {
     if (!onAllPages) return null;
@@ -614,7 +589,7 @@ function Recents({ pins, recent, shown, onAllPages, top }: { pins: MenuPins | un
   }
   if (pinnedRows.length === 0 && recentRows.length === 0 && !onAllPages) return null;
   const line = (s: Shown, pinnedRow: boolean) => (
-    <div key={`recent:${s.page.key}`} className="group/row relative">
+    <div key={`recent:${s.href}`} className="group/row relative">
       <AppLink
         href={s.href}
         className="flex h-nav-item items-center gap-2 rounded-sm px-2 text-body-medium text-text-secondary transition-colors hover:bg-sidebar-control hover:text-text"

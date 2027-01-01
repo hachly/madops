@@ -13,12 +13,14 @@ use madops_base::front::log::{Severity, log};
 use madops_base::ids::random_uuid;
 use madops_base::seams::declared::platform::{MailSent, OutgoingEmail, PlatformMail};
 use madops_base::seams::engine::{DEFAULT_SEND_TIMEOUT_MS, MessageTracking, SendMedia, SendOptions, SendRequest, SendResult};
+use madops_base::shared::email::AUTO_GENERATED;
 use madops_base::shared::js;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::notices::{Notice, parse_notice};
+use madops_base::ids::unique;
 
 pub const PLATFORM_MAIL_CONNECTION: &str = "ses:platform";
 pub const UNDETERMINED_LIMIT: i64 = 3;
@@ -26,7 +28,6 @@ const UNDETERMINED_DAYS: i64 = 14;
 
 pub struct PlatformMailSuppression {
     pub reason: String,
-    pub bounce_kind: Option<String>,
     pub at: String,
 }
 
@@ -37,16 +38,6 @@ pub async fn platform_mail_notice(system: &Db, payload: &str, html_text: &(dyn F
         }
     }
     Ok(())
-}
-
-fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
 }
 
 pub async fn suppress_platform_mail(system: &Db, notice: &Notice) -> Result<usize, Error> {
@@ -110,11 +101,11 @@ pub async fn platform_mail_suppressed(system: &Db, addresses: &[String]) -> Resu
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let found = system.query("SELECT address, reason, bounce_kind, at FROM public.email_platform_mail_suppressions WHERE address = ANY ($1::text[])", &[Param::array(&wanted)]).await?;
+    let found = system.query("SELECT address, reason, at FROM public.email_platform_mail_suppressions WHERE address = ANY ($1::text[])", &[Param::array(&wanted)]).await?;
     let mut out: Vec<(String, PlatformMailSuppression)> = Vec::new();
     for r in found {
         let address = r.string("address");
-        let entry = PlatformMailSuppression { reason: r.string("reason"), bounce_kind: r.str("bounce_kind"), at: r.string("at") };
+        let entry = PlatformMailSuppression { reason: r.string("reason"), at: r.string("at") };
         match out.iter_mut().find(|(a, _)| *a == address) {
             Some(slot) => slot.1 = entry,
             None => out.push((address, entry)),
@@ -186,7 +177,7 @@ impl PlatformMail for OwnPlatformMail {
                 purpose: "transactional".into(),
                 tracking: Some(MessageTracking { opens: false, clicks: false }),
                 sub_account_id: mail.sub_account_id.clone(),
-                headers: mail.headers.as_ref().map(|h| h.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()),
+                headers: Some(mail.headers.iter().flatten().map(|(k, v)| (k.as_str(), v.as_str())).chain([AUTO_GENERATED]).map(|(k, v)| (k.to_owned(), json!(v))).collect()),
                 media: mail.attachments.as_ref().map(|list| {
                     list.iter()
                         .map(|a| SendMedia { file_name: a.file_name.clone(), content_type: a.content_type.clone(), content_base64: a.content_base64.clone(), url: None })

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use madops_base::context::{Ctx, kept};
@@ -10,15 +11,17 @@ use madops_base::error::{Error, NeedsPerson};
 use madops_base::ids::new_id;
 use madops_base::kit::AGENT_BULK_LIMIT;
 use madops_base::record::{
-    AGENT_PRINCIPALS, EXAMPLE_ID, ID, Place, SaveOptions, StateChange, TAG, TagRow, changed, configuration, db_of, ensure_tags, find_records, invalid, not_found, place_of, record_lines,
-    record_tool, require_kind_right, rows, save_states, state_of, tag_names, tag_out, tags_by_ids, tags_by_name, text, to_tag, VisibleOptions, visible_record,
+    AGENT_PRINCIPALS, EXAMPLE_ID, ID, Place, SaveOptions, StateChange, TAG, TagRow, changed, configuration, db_of, ensure_tags, find_records, invalid, kind_hidden, not_found, place_of, record_lines,
+    record_tool, require_kind_right, rows, save_states, state_of, tag_names, tag_out, tags_by_ids, tags_by_name, tags_called, text, to_tag, VisibleOptions, visible_record,
 };
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
 use crate::types::Records;
+use madops_base::json::strings;
+use madops_base::json::text_of as str_of;
 
 fn tag_snapshot(tag: &TagRow) -> Value {
     let mut out = tag_out(tag);
@@ -59,14 +62,6 @@ pub fn record_tags_out() -> Schema {
     z::object([("recordId", ID.clone()), ("tags", z::array(TAG.clone()))])
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-}
-
-fn str_of<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
 async fn tags_out(db: &Db, place: &Place, ids: &[String]) -> Result<Value, Error> {
     Ok(Value::Array(tags_by_ids(db, place, ids, false).await?.iter().map(tag_out).collect()))
 }
@@ -101,7 +96,7 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let names = tag_names(&strings(input.get("tags")), "tags")?;
     let record = visible_record(&ctx, &place, str_of(&input, "recordId"), VisibleOptions { lock: true, trash: false }).await?;
     require_kind_right(&ctx, &place, &record.kind, RoleAction::Edit, None, None).await?;
-    let gone: Vec<String> = tags_by_name(db, &place, &names).await?.values().map(|t| t.id.clone()).collect();
+    let gone: Vec<String> = tags_called(db, &place, &names).await?.values().map(|t| t.id.clone()).collect();
     let mut next = state_of(&record.shared());
     next.tag_ids.retain(|id| !gone.contains(id));
     let ids = next.tag_ids.clone();
@@ -229,15 +224,17 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let found = rows(
         db,
-        "SELECT t.id, t.name, t.color, t.category, t.version, t.deleted_at,
-                (SELECT jsonb_object_agg(kind, n) FROM (
-                   SELECT r.kind, count(*)::int AS n FROM record_tags rt
-                   JOIN records r ON r.sub_account_id = rt.sub_account_id AND r.account_id = rt.account_id AND r.id = rt.record_id AND r.deleted_at IS NULL
-                   WHERE rt.sub_account_id = t.sub_account_id AND rt.account_id = t.account_id AND rt.tag_id = t.id
-                     AND (NOT $3::boolean OR ($4::uuid IS NOT NULL AND (
-                       EXISTS (SELECT 1 FROM record_state s WHERE s.sub_account_id = r.sub_account_id AND s.account_id = r.account_id AND s.record_id = r.id AND s.owner_id = $4::uuid)
-                       OR EXISTS (SELECT 1 FROM record_followers f WHERE f.sub_account_id = r.sub_account_id AND f.account_id = r.account_id AND f.record_id = r.id AND f.user_id = $4::uuid))))
-                   GROUP BY r.kind) u) AS usage
+        "WITH used AS MATERIALIZED (
+           SELECT rt.tag_id, r.kind, count(*)::int AS n FROM record_tags rt
+             JOIN records r ON r.sub_account_id = rt.sub_account_id AND r.account_id = rt.account_id AND r.id = rt.record_id AND r.deleted_at IS NULL
+            WHERE rt.sub_account_id = $1 AND rt.account_id = $2
+              AND (NOT $3::boolean OR ($4::uuid IS NOT NULL AND (
+                EXISTS (SELECT 1 FROM record_state s WHERE s.sub_account_id = r.sub_account_id AND s.account_id = r.account_id AND s.record_id = r.id AND s.owner_id = $4::uuid)
+                OR EXISTS (SELECT 1 FROM record_followers f WHERE f.sub_account_id = r.sub_account_id AND f.account_id = r.account_id AND f.record_id = r.id AND f.user_id = $4::uuid))))
+            GROUP BY rt.tag_id, r.kind)
+         SELECT t.id, t.name, t.color, t.category, t.version, t.deleted_at,
+                (SELECT jsonb_object_agg(u.kind, u.n) FROM used u WHERE u.tag_id = t.id) AS usage,
+                ARRAY(SELECT n FROM unnest(t.former_names) n WHERE public.tag_called($1, $2, n) = t.id) AS former_names
          FROM tags t WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.deleted_at IS NULL ORDER BY lower(t.name)",
         &[
             text(&place.sub_account_id),
@@ -247,16 +244,28 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
         ],
     )
     .await?;
+    let mut hidden: HashMap<String, bool> = HashMap::new();
+    for kind in found.iter().filter_map(|row| row.value("usage").as_object().cloned()).flat_map(|usage| usage.into_iter().map(|(kind, _)| kind)) {
+        if !hidden.contains_key(&kind) {
+            let hides = kind_hidden(&ctx, &place, &kind).await?;
+            hidden.insert(kind, hides);
+        }
+    }
     let tags: Vec<Value> = found
         .iter()
         .map(|row| {
             let mut out = tag_out(&to_tag(row));
             let usage = match row.value("usage") {
-                Value::Object(map) => Value::Object(map),
+                Value::Object(map) => Value::Object(map.into_iter().filter(|(kind, _)| hidden.get(kind) == Some(&false)).collect()),
                 _ => Value::Object(Map::new()),
             };
             if let Value::Object(map) = &mut out {
                 map.insert("usage".into(), usage);
+                if let former @ Value::Array(names) = &row.value("former_names")
+                    && !names.is_empty()
+                {
+                    map.insert("formerNames".into(), former.clone());
+                }
             }
             out
         })
@@ -268,6 +277,7 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
     let add = record_tool(Tool {
         name: "records.tags.add",
         title: "Tag a Record",
+        asked_as: vec!["add a tag", "tag a contact", "tag a customer"],
         description: "Use this to add tags to a Contact or other Record. A new tag name joins the Sub-account's tags (tags.list), and names match in any letter case. For an Opportunity, use opportunities.tags.add.",
         input: record_tags(),
         output: record_tags_out(),
@@ -336,6 +346,7 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
         output: z::object([("id", ID.clone()), ("removedFrom", z::number().int())]),
         tables: vec!["tags", "record_tags", "record_state"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: "contacts", action: RoleAction::ManageSettings },
         copy: configuration(),
         examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -346,12 +357,13 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
         name: "tags.list",
         title: "List tags",
         mcp_core: true,
-        description: "Use this to see the Sub-account's tags, with how many Contacts and other Records carry each.",
+        description: "Use this to see the Sub-account's tags, with how many Contacts and other Records carry each. A renamed tag still answers to its earlier names (formerNames).",
         input: z::object([]),
-        output: z::object([("tags", z::array(TAG.clone().extend([("usage", z::record(z::string(), z::number().int()))])))]),
+        output: z::object([("tags", z::array(TAG.clone().extend([("usage", z::record(z::string(), z::number().int())), ("formerNames", z::array(z::string()).optional())])))]),
         tables: Vec::new(),
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
+        any_role: true,
         examples: vec![json!({})],
         handler: handler(list),
         ..Tool::default()

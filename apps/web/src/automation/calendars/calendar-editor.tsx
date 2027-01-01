@@ -4,8 +4,8 @@
 
 import type { FieldType, FormField } from '@mados/shared/form-fields';
 import { Badge, Button, Checkbox, EditorGroup, EditorPage, FieldRow, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Textarea, cn, type EditorSection } from '@mados/ui';
-import { Link, useBlocker, useNavigate, useParams } from '@tanstack/react-router';
-import { Ban, Bell, CalendarSync, ClipboardList, Clock, Copy, CreditCard, ExternalLink, MapPin, Plus, Settings2, SlidersHorizontal, Trash2, Users } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Ban, Bell, CalendarSync, ClipboardList, Clock, CreditCard, MapPin, Plus, Settings2, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { track } from '../../api/analytics.ts';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
@@ -13,27 +13,36 @@ import { useBootSession } from '../../api/boot.ts';
 import type { ToolInput, ToolName, ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useCustomerWords } from '../../i18n/customer-words.ts';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { WalletSendNotice } from '../../conversations/not-sent.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { ReadError, ReadOnlyNotice, useSettingsChange } from '../../settings/access.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
-import { PeoplePicker, PersonPicker } from '../../shared/people.tsx';
+import { PeoplePicker, PersonPicker, usePeople } from '../../shared/people.tsx';
 import { QuestionsEditor } from '../../shared/questions/questions-editor.tsx';
 import { CustomLinkField, bookingLink, customSlugInput } from './custom-link.tsx';
-import { ChannelAccountPicker, REMINDER_CHANNELS, ResourceNeedPicker, useChannelName } from './extras.tsx';
+import { AskToConfirm, ChannelAccountPicker, MessageText, NO_TEMPLATE, REMINDER_CHANNELS, ResourceNeedPicker, useChannelName, wordsInput, type ResourceNeed } from './extras.tsx';
+import type { CalendarEditorSearch } from './settings-search.ts';
 import { DateOverrides, WeeklyWindows, ZonePicker } from './hours-editor.tsx';
-import { REFRESH, officeHours, pageUrl } from './parts.tsx';
+import { useOfficeHours } from './office-hours.tsx';
+import { usualWeek } from './opening-hours.ts';
+import { CALENDAR_SENDS, REFRESH, pageUrl } from './parts.tsx';
 import { HoursNarrowed } from './hours-narrowed.tsx';
 import { providerName } from './sync.tsx';
-import { useCopy } from './share-dialog.tsx';
+import { AddressRow } from './share-dialog.tsx';
 import type { BusinessHours } from './types.ts';
 import { paymentAccountNames } from '../../shared/payment-account-name.ts';
+import { ListedPicker, PRODUCTS } from '../../shared/listed-picker.tsx';
+import { LinkField } from '../../shared/link-field.tsx';
+import { accentHex } from '../../shared/colour-input.tsx';
 
 type Cal = ToolOutput<'calendars.get'>;
 
 const SECTION_IDS = ['basics', 'team', 'location', 'availability', 'rules', 'form', 'payments', 'notifications', 'sync'] as const;
 type SectionId = (typeof SECTION_IDS)[number];
+const SAVE_ORDER: readonly SectionId[] = ['payments', ...SECTION_IDS.filter((id) => id !== 'payments')];
 
 interface Registry {
   report: (id: SectionId, dirty: boolean, save: () => Promise<boolean>) => void;
@@ -96,10 +105,12 @@ function useSectionChange() {
   return { error, run };
 }
 
+const intoView = (notice: HTMLElement | null) => notice?.scrollIntoView({ block: 'center' });
+
 function Refused({ error, fields = [] }: { error: ToolCallError | null; fields?: readonly string[] }) {
   const { t } = useApp();
   const message = error ? (fields.length ? error.beyond(...fields) : error.message) : null;
-  return message ? <Notice tone="danger" title={t('settings.refusedTitle')} description={message} className="mt-4" /> : null;
+  return message ? <Notice ref={intoView} tone="danger" title={t('settings.refusedTitle')} description={message} className="mt-4" /> : null;
 }
 
 export function CalendarEditorScreen() {
@@ -118,7 +129,8 @@ function CalendarEditor({ id }: { id: string }) {
   const navigate = useNavigate();
   const { subAccountId } = useParams({ strict: false });
   const query = useToolQuery('calendars.get', { id });
-  const [open, setOpen] = useState<SectionId>('basics');
+  const { section: asked }: CalendarEditorSearch = useSearch({ strict: false });
+  const [open, setOpen] = useState<SectionId>(SECTION_IDS.find((s) => s === asked) ?? 'basics');
   const [dirty, setDirty] = useState<Partial<Record<SectionId, boolean>>>({});
   const [busy, setBusy] = useState(false);
   const saves = useRef(new Map<SectionId, () => Promise<boolean>>());
@@ -134,13 +146,13 @@ function CalendarEditor({ id }: { id: string }) {
     [],
   );
   const changed = () => [...dirtyNow.current.values()].some(Boolean);
-  const blocker = useBlocker({ shouldBlockFn: ({ current, next }) => changed() && current.pathname !== next.pathname, enableBeforeUnload: changed, withResolver: true });
+  const guard = useLeaveGuard(changed);
   const back = () => {
     if (subAccountId) void navigate({ to: '/s/$subAccountId/calendars/settings', params: { subAccountId } });
   };
   const saveAll = async () => {
     setBusy(true);
-    for (const section of SECTION_IDS) {
+    for (const section of SAVE_ORDER) {
       const save = saves.current.get(section);
       if (!dirty[section] || !save) continue;
       if (!(await save())) {
@@ -158,26 +170,8 @@ function CalendarEditor({ id }: { id: string }) {
   return (
     <EditorContext.Provider value={registry}>
       <ReadOnlyNotice />
+      {guard.question}
       <EditorPage
-        banner={
-          blocker.status === 'blocked' ? (
-        <Notice
-          tone="warning"
-          title={t('calendars.editor.leaveTitle')}
-          action={
-            <div className="flex gap-2">
-              <Button size="sm" variant="ghost" onClick={() => blocker.reset?.()} data-testid="editor-keep">
-                {t('calendars.editor.keep')}
-              </Button>
-              <Button size="sm" variant="danger" onClick={() => blocker.proceed?.()} data-testid="editor-discard">
-                {t('calendars.editor.discard')}
-              </Button>
-            </div>
-          }
-          data-testid="editor-leave"
-        />
-          ) : null
-        }
         title={cal.name}
         titleExtra={!cal.active ? <Badge>{t('calendars.settings.off')}</Badge> : null}
         backLabel={t('calendars.editor.back')}
@@ -235,7 +229,7 @@ function NumberField({ id, label, value, onChange, error, min = 0, step = 1, suf
 }
 
 function Basics({ cal }: { cal: Cal }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const { error, run } = useSectionChange();
   const saved = { name: cal.name, description: cal.description ?? '', color: cal.color ?? '', durationMinutes: cal.durationMinutes, extra: cal.durations.filter((d) => d !== cal.durationMinutes), active: cal.active, customSlug: cal.customSlug ?? '' };
   const { value, set } = useSection('basics', saved, (d) =>
@@ -256,11 +250,11 @@ function Basics({ cal }: { cal: Cal }) {
           <Input id="cal-name" value={value.name} onChange={(e) => set({ ...value, name: e.target.value })} />
         </FieldRow>
         <FieldRow label={t('calendars.editor.basics.link')} htmlFor="cal-link">
-          <LinkRow id="cal-link" url={pageUrl(bookingLink(cal))} testId="cal-link" />
+          <AddressRow id="cal-link" url={pageUrl(bookingLink(cal))} testId="cal-link" />
         </FieldRow>
         {cal.customSlug ? (
           <FieldRow label={t('calendars.editor.basics.permanentLink')} htmlFor="cal-permanent-link">
-            <LinkRow id="cal-permanent-link" url={pageUrl(cal.link)} testId="cal-permanent-link" />
+            <AddressRow id="cal-permanent-link" url={pageUrl(cal.link)} testId="cal-permanent-link" />
           </FieldRow>
         ) : null}
         <CustomLinkField id="cal-custom-link" value={value.customSlug} onChange={(customSlug) => set({ ...value, customSlug })} error={error?.fieldMessage('customSlug') ?? null} />
@@ -302,8 +296,8 @@ function Basics({ cal }: { cal: Cal }) {
           <ul className="flex flex-wrap gap-2" aria-label={t('calendars.editor.basics.more')}>
             {value.extra.map((m) => (
               <li key={m} className="flex items-center gap-1 rounded-md border border-border ps-2">
-                <Mono>{t('calendars.minutes', { count: m })}</Mono>
-                <Button size="icon-sm" variant="ghost" aria-label={t('calendars.editor.basics.removeLength', { count: m })} onClick={() => set({ ...value, extra: value.extra.filter((x) => x !== m) })}>
+                <Mono>{format.length(m)}</Mono>
+                <Button size="icon-sm" variant="ghost" aria-label={t('calendars.editor.basics.removeLength', { length: format.length(m) })} onClick={() => set({ ...value, extra: value.extra.filter((x) => x !== m) })}>
                   <Icon icon={Trash2} size="sm" />
                 </Button>
               </li>
@@ -335,44 +329,44 @@ function colourHex(value: string): string | null {
   return HEX.test(paint.fillStyle) ? paint.fillStyle : null;
 }
 
-function accentHex(): string {
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
-  return HEX.test(accent) ? accent : '';
-}
-
-function LinkRow({ id, url, testId }: { id: string; url: string; testId: string }) {
-  const { t } = useApp();
-  const copy = useCopy();
-  return (
-    <div className="flex gap-2">
-      <Input id={id} readOnly value={url} className="font-mono text-mono-small" data-testid={testId} />
-      <Button size="icon" variant="secondary" aria-label={t('calendars.settings.copyLink')} onClick={() => copy(url)}>
-        <Icon icon={Copy} size="sm" />
-      </Button>
-      <Button asChild size="icon" variant="secondary" aria-label={t('calendars.settings.openPage')}>
-        <a href={url} target="_blank" rel="noreferrer">
-          <Icon icon={ExternalLink} size="sm" />
-        </a>
-      </Button>
-    </div>
-  );
-}
-
-const MODES = ['one', 'round-robin', 'collective'] as const;
+const NOBODY = 'nobody';
+const MODES = ['one', 'round-robin', 'collective', NOBODY] as const;
 
 function Team({ cal }: { cal: Cal }) {
   const { t } = useApp();
   const { error, run } = useSectionChange();
-  const saved = { assignment: cal.assignment, seats: cal.seats, resources: cal.resources };
-  const { value, set } = useSection('team', saved, (d) => run('calendars.update', { id: cal.id, assignment: d.assignment, seats: d.seats, resources: d.resources }, cal.name));
+  const saved = { assignment: cal.assignment, tellUserIds: cal.tellUserIds, seats: cal.seats, resources: cal.resources as ResourceNeed };
+  const [refused, setRefused] = useState(false);
+  const { value, set } = useSection('team', saved, async ({ resources, ...d }) => {
+    const pick = resources?.pick;
+    setRefused(Boolean(resources && !pick));
+    if (resources && !pick) return false;
+    return run('calendars.update', { id: cal.id, ...d, resources: resources && pick ? { ...resources, pick } : null }, cal.name);
+  });
   const a = value.assignment;
-  const setMode = (mode: (typeof MODES)[number]) => set({ ...value, assignment: { ...a, mode, userIds: mode === 'one' ? a.userIds.slice(0, 1) : a.userIds } });
+  const [picking, setPicking] = useState(false);
+  const stored = JSON.stringify(saved);
+  useEffect(() => setPicking(false), [stored]);
+  const mode = a.mode === 'one' && a.userIds.length === 0 && !picking ? NOBODY : a.mode;
+  const setMode = (next: (typeof MODES)[number]) => {
+    setPicking(next === 'one');
+    set({ ...value, assignment: { ...a, mode: next === NOBODY ? 'one' : next, userIds: next === NOBODY ? [] : next === 'one' ? a.userIds.slice(0, 1) : a.userIds } });
+  };
+  const gone = a.userIds.filter((id) => cal.goneUserIds?.includes(id));
+  const { byId, namesLoading } = usePeople(gone.length > 0 ? 'all' : 'none');
   return (
     <div data-testid="calendar-team">
       <Refused error={error} fields={['assignment', 'seats', 'resources']} />
       <EditorGroup title={t('calendars.editor.team.who')}>
+        {gone.length > 0 && !namesLoading ? (
+          <Notice
+            tone="warning"
+            title={gone.length === a.userIds.length ? t('calendars.editor.team.nobody') : t('calendars.editor.team.gone', { names: gone.map((id) => byId(id)?.name ?? t('shared.person.someone')).join(', ') })}
+            data-testid="cal-team-gone"
+          />
+        ) : null}
         <FieldRow label={t('calendars.editor.team.mode')} htmlFor="cal-mode">
-          <Select value={a.mode} onValueChange={(m) => setMode(m as (typeof MODES)[number])}>
+          <Select value={mode} onValueChange={(m) => setMode(m as (typeof MODES)[number])}>
             <SelectTrigger id="cal-mode" className="w-full sm:w-72" data-testid="cal-mode">
               <SelectValue />
             </SelectTrigger>
@@ -385,14 +379,20 @@ function Team({ cal }: { cal: Cal }) {
             </SelectContent>
           </Select>
         </FieldRow>
-        {a.mode === 'one' ? (
+        {mode === NOBODY ? null : mode === 'one' ? (
           <PersonPicker label={t('calendars.settings.teamMember')} value={a.userIds[0] ?? null} onChange={(id) => set({ ...value, assignment: { ...a, userIds: id ? [id] : [] } })} />
         ) : (
           <FieldRow label={t('calendars.settings.teamMembers')} error={error?.fieldMessage('assignment') ?? null}>
             <PeoplePicker label={t('calendars.settings.teamMembers')} value={a.userIds} onChange={(userIds) => set({ ...value, assignment: { ...a, userIds } })} />
           </FieldRow>
         )}
-        {a.mode === 'round-robin' ? (
+        {mode === NOBODY || value.tellUserIds.length ? (
+          <FieldRow label={t('calendars.editor.team.tell')} error={error?.fieldMessage('tellUserIds') ?? null}>
+            <PeoplePicker label={t('calendars.editor.team.tell')} value={value.tellUserIds} onChange={(tellUserIds) => set({ ...value, tellUserIds })} />
+            {value.tellUserIds.length === 0 && cal.notifyStaff ? <p className="text-small text-text-muted">{t('calendars.editor.team.tellNobody')}</p> : null}
+          </FieldRow>
+        ) : null}
+        {mode === 'round-robin' ? (
           <div className="flex items-center justify-between gap-4">
             <Label htmlFor="cal-booker-picks">{t('calendars.editor.team.bookerPicks')}</Label>
             <Switch id="cal-booker-picks" checked={a.bookerPicks} onCheckedChange={(bookerPicks) => set({ ...value, assignment: { ...a, bookerPicks } })} />
@@ -401,9 +401,10 @@ function Team({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup title={t('calendars.editor.team.seats')}>
         <NumberField id="cal-seats" bare label={t('calendars.editor.team.seatsLabel')} value={value.seats} min={1} onChange={(seats) => set({ ...value, seats })} error={error?.fieldMessage('seats') ?? null} />
+        <p className="text-small text-text-muted">{t('calendars.editor.team.seatsHint')}</p>
       </EditorGroup>
       <EditorGroup title={t('calendars.extras.resources')}>
-        <ResourceNeedPicker value={value.resources} onChange={(resources) => set({ ...value, resources })} />
+        <ResourceNeedPicker value={value.resources} onChange={(resources) => (setRefused(false), set({ ...value, resources }))} error={refused && value.resources && !value.resources.pick ? t('shared.questions.pick') : null} />
       </EditorGroup>
     </div>
   );
@@ -411,7 +412,7 @@ function Team({ cal }: { cal: Cal }) {
 
 type Place = Cal['locations'][number];
 const ANY_PROVIDER = 'any';
-const KINDS = ['address', 'phone', 'video'] as const;
+const KINDS = ['address', 'customer', 'phone', 'video'] as const;
 
 function Location({ cal }: { cal: Cal }) {
   const { t } = useApp();
@@ -467,16 +468,38 @@ function Location({ cal }: { cal: Cal }) {
 function Availability({ cal }: { cal: Cal }) {
   const { t } = useApp();
   const { error, run } = useSectionChange();
-  const saved = { timeZone: cal.timeZone, hours: cal.hours };
-  const { value, set } = useSection('availability', saved, (d) => run('calendars.update', { id: cal.id, timeZone: d.timeZone, hours: d.hours }, cal.name));
+  const { subAccountId } = useParams({ strict: false });
+  const business = useOfficeHours();
+  const saved = { follows: cal.followsBusiness && cal.hours === null, timeZone: cal.timeZone, hours: cal.hours, onClosedDays: cal.opensOnClosedDays };
+  const { value, set } = useSection('availability', saved, (d) => run('calendars.update', { id: cal.id, followsBusiness: d.follows, hours: d.hours, opensOnClosedDays: d.onClosedDays, ...(d.follows ? {} : { timeZone: d.timeZone }) }, cal.name));
   const custom = value.hours !== null;
-  const hours: BusinessHours = value.hours ?? officeHours(value.timeZone);
+  const hours: BusinessHours = value.hours ?? usualWeek(value.timeZone);
   const setHours = (next: BusinessHours) => set({ ...value, hours: next });
+  const own = (opening: BusinessHours) => set({ ...value, follows: false, hours: { ...opening, timeZone: value.timeZone } });
+  const follow = (follows: boolean) => (follows ? set({ ...value, follows, hours: null }) : business.take(own));
+  const businessHours = <EditorGroup title={t('calendars.settings.businessHours')} {...(value.follows && business.text ? { description: business.text } : {})} aside={<Switch id="business-hours" checked={value.follows} onCheckedChange={follow} aria-label={t('calendars.settings.businessHours')} data-testid="cal-business-hours" />}>
+    {value.follows && business.hours === null ? <Button className="self-start" onClick={() => business.take(() => undefined)} data-testid="when-open-ask">{t('profile.hours.add')}</Button> : null}
+    {subAccountId ? <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'business-profile' }} className="self-start text-small text-text-accent hover:underline" data-testid="cal-closed-days">{t('profile.closed.title')}</Link> : null}
+  </EditorGroup>;
+  const closedDays = value.onClosedDays || business.hours?.exceptions.some((x) => x.windows.length === 0) ? (
+    <EditorGroup title={t('calendars.settings.onClosedDays')} aside={<Switch checked={value.onClosedDays} onCheckedChange={(onClosedDays) => set({ ...value, onClosedDays })} aria-label={t('calendars.settings.onClosedDays')} data-testid="cal-on-closed-days" />} />
+  ) : null;
+  if (value.follows) {
+    return (
+      <div data-testid="availability">
+        <Refused error={error} fields={['timeZone']} />
+        {businessHours}
+        {closedDays}
+        {business.question}
+      </div>
+    );
+  }
   return (
     <div data-testid="availability">
       <Refused error={error} fields={['timeZone']} />
+      {businessHours}
       <EditorGroup title={t('calendars.hours.zone')}>
-        <ZonePicker id="cal-zone" value={value.timeZone} onChange={(timeZone) => set({ timeZone, hours: value.hours ? { ...value.hours, timeZone } : null })} label={t('calendars.hours.zone')} testId="cal-zone" />
+        <ZonePicker id="cal-zone" value={value.timeZone} onChange={(timeZone) => set({ ...value, timeZone, hours: value.hours ? { ...value.hours, timeZone } : null })} label={t('calendars.hours.zone')} testId="cal-zone" />
         {error?.fieldMessage('timeZone') ? (
           <p role="alert" className="text-small text-danger">
             {error.fieldMessage('timeZone')}
@@ -485,7 +508,7 @@ function Availability({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup
         title={t('calendars.settings.customHours')}
-        aside={<Switch id="custom-hours" checked={custom} onCheckedChange={(on) => set({ ...value, hours: on ? officeHours(value.timeZone) : null })} aria-label={t('calendars.settings.customHours')} />}
+        aside={<Switch id="custom-hours" checked={custom} onCheckedChange={(on) => (on ? business.take(own) : set({ ...value, hours: null }))} aria-label={t('calendars.settings.customHours')} />}
       >
         {custom ? <WeeklyWindows hours={hours} onChange={setHours} schedule={t('calendars.hours.calendar', { name: cal.name })} idPrefix="cal-day" /> : null}
         <HoursNarrowed cal={cal} />
@@ -495,6 +518,8 @@ function Availability({ cal }: { cal: Cal }) {
           <DateOverrides hours={hours} onChange={setHours} schedule={t('calendars.hours.calendar', { name: cal.name })} idPrefix="cal-date" />
         </EditorGroup>
       ) : null}
+      {closedDays}
+      {business.question}
     </div>
   );
 }
@@ -542,7 +567,10 @@ function Rules({ cal }: { cal: Cal }) {
         aside={<Switch checked={value.selfServiceUntilHours !== null} onCheckedChange={(on) => set({ ...value, selfServiceUntilHours: on ? 24 : null })} aria-label={t('calendars.editor.rules.selfService')} data-testid="rule-self-service" />}
       >
         {value.selfServiceUntilHours !== null ? (
-          <NumberField id="rule-selfServiceUntilHours" label={t('calendars.editor.rules.selfServiceUntilHours')} value={value.selfServiceUntilHours} onChange={(n) => set({ ...value, selfServiceUntilHours: n })} suffix={t('calendars.editor.unit.hoursBefore')} error={error?.fieldMessage('selfServiceUntilHours') ?? null} />
+          <>
+            <NumberField id="rule-selfServiceUntilHours" label={t('calendars.editor.rules.selfServiceUntilHours')} value={value.selfServiceUntilHours} onChange={(n) => set({ ...value, selfServiceUntilHours: n })} suffix={t('calendars.editor.unit.hoursBefore')} error={error?.fieldMessage('selfServiceUntilHours') ?? null} />
+            <p className="text-small text-text-muted" data-testid="rule-self-service-hint">{t('calendars.editor.rules.selfServiceHint')}</p>
+          </>
         ) : null}
       </EditorGroup>
     </div>
@@ -559,6 +587,7 @@ function isBookingField(field: FormField): field is FormField & BookingField {
 
 function FormAndPage({ cal }: { cal: Cal }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const { error, run } = useSectionChange();
   const published = cal.published;
   const saved = { form: cal.form, fixedTimeZone: cal.fixedTimeZone, published, redirectUrl: cal.redirectUrl, allowGuests: cal.allowGuests };
@@ -601,7 +630,7 @@ function FormAndPage({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.form.consent')}
-        aside={<Switch checked={consent !== null} onCheckedChange={(on) => set({ ...value, form: { ...value.form, consent: on ? { wording: t('calendars.editor.form.consentDefault'), purpose: 'marketing' } : null } })} aria-label={t('calendars.editor.form.consent')} data-testid="form-consent" />}
+        aside={<Switch checked={consent !== null} onCheckedChange={(on) => set({ ...value, form: { ...value.form, consent: on ? { wording: forCustomers('calendars.editor.form.consentDefault'), purpose: 'marketing' } : null } })} aria-label={t('calendars.editor.form.consent')} data-testid="form-consent" />}
       >
         {consent ? (
           <FieldRow label={t('calendars.editor.form.consentWording')} htmlFor="form-consent-wording">
@@ -620,7 +649,7 @@ function FormAndPage({ cal }: { cal: Cal }) {
       >
         {value.redirectUrl !== null ? (
           <FieldRow label={t('calendars.editor.form.redirectUrl')} htmlFor="form-redirect-url" error={error?.fieldMessage('redirectUrl') ?? null}>
-            <Input id="form-redirect-url" type="url" inputMode="url" value={value.redirectUrl} onChange={(e) => set({ ...value, redirectUrl: e.target.value })} placeholder={t('calendars.editor.form.redirectUrlHint')} data-testid="form-redirect-url" />
+            <LinkField id="form-redirect-url" label={t('calendars.editor.form.redirectUrl')} value={value.redirectUrl} onChange={(redirectUrl) => set({ ...value, redirectUrl })} placeholder={t('calendars.editor.form.redirectUrlHint')} testId="form-redirect-url" />
           </FieldRow>
         ) : null}
       </EditorGroup>
@@ -633,8 +662,11 @@ function FormAndPage({ cal }: { cal: Cal }) {
 }
 
 type Payment = NonNullable<Cal['payment']>;
-const NO_PRODUCT = 'none';
+const oncePrice = (product: { prices: readonly { active: boolean; recurring: unknown; amount: { amountMicros: number; currency: string } }[] }) => product.prices.find((price) => price.active && price.recurring === null)?.amount;
 const RENTAL = 'rental';
+type Priced = Pick<Cal, 'payment' | 'rental'> & { productId: string | null };
+const asks = (...prices: (Payment['price'] | undefined)[]) => prices.some((price) => (price?.amountMicros ?? 0) > 0);
+const hasPrice = ({ payment, productId, rental }: Priced) => (rental ? asks(rental.perHour, rental.perDay, ...rental.addOns.map((a) => a.price)) : productId !== null || asks(payment?.price ?? payment?.deposit));
 
 function Payments({ cal }: { cal: Cal }) {
   const { t } = useApp();
@@ -642,23 +674,28 @@ function Payments({ cal }: { cal: Cal }) {
   const { error, run } = useSectionChange();
   const accounts = useToolQuery('payments.accounts.list', {});
   const usable = (accounts.data?.accounts ?? []).filter((a) => a.status !== 'disconnected');
-  const { value: draft, set: setDraft } = useSection('payments', { payment: cal.payment, productId: cal.product?.id ?? null, rental: cal.rental }, (d) =>
-    run('calendars.update', { id: cal.id, payment: d.payment, ...(d.productId !== (cal.product?.id ?? null) ? { productId: d.productId } : {}), ...(d.rental !== cal.rental ? { rental: d.rental } : {}) }, cal.name),
-  );
+  const menu = useToolQuery('calendars.menus.get', {});
+  const services = menu.data?.menu?.categories.flatMap((c) => c.services) ?? [];
+  const onMenu = services.some((s) => s.calendarId === cal.id) && services.some((s) => asks(s.price, ...s.addOns.map((a) => a.price)));
+  const unpriced = (d: Priced) => d.payment !== null && menu.data !== undefined && !onMenu && !hasPrice(d);
+  const [refused, setRefused] = useState(false);
+  const { value: draft, set: setDraft } = useSection('payments', { payment: cal.payment, productId: cal.product?.id ?? null, rental: cal.rental }, async (d) => {
+    setRefused(unpriced(d));
+    if (unpriced(d)) return false;
+    return run('calendars.update', { id: cal.id, payment: d.payment, ...(d.productId !== (cal.product?.id ?? null) ? { productId: d.productId } : {}), ...(d.rental !== cal.rental ? { rental: d.rental } : {}) }, cal.name);
+  });
+  const noPrice = refused && unpriced(draft) ? t('calendars.editor.payments.noPrice') : null;
   const rental = draft.rental;
   const value = draft.payment;
   const set = (payment: Payment | null) => setDraft({ ...draft, payment });
-  const products = useToolQuery('payments.products.list', { limit: 200 });
-  const sellable = (products.data?.products ?? []).flatMap((p) => {
-    const price = p.prices.find((x) => x.active && x.recurring === null);
-    return price ? [{ id: p.id, name: p.name, price: price.amount }] : [];
-  });
   const { format } = useApp();
   const first = usable.find((a) => a.isDefault) ?? usable[0];
+  const ready = usable.filter((a) => a.status === 'ready');
+  const account = value?.paymentAccountId ?? (ready.find((a) => a.isDefault) ?? ready[0])?.id;
   const own = useBootSession().data?.currency ?? null;
   const listed = first?.currencies.map((c) => c.toUpperCase()) ?? [];
   const fresh = own === null ? null : listed.length === 0 || listed.includes(own) ? own : (listed[0] ?? own);
-  const start = (): Payment | null => (first && fresh ? { price: { amountMicros: 0, currency: fresh }, deposit: null, paymentAccountId: first.id, holdSeconds: 900, refundFullHoursBefore: null, chargeRestHoursBefore: null } : null);
+  const start = (): Payment | null => (first && fresh ? { price: null, deposit: null, paymentAccountId: first.id, holdSeconds: 900, refundFullHoursBefore: null, chargeRestHoursBefore: null } : null);
   const kept = value?.price?.currency ?? value?.deposit?.currency ?? null;
   const currency = kept ?? fresh ?? 'USD';
   return (
@@ -669,7 +706,7 @@ function Payments({ cal }: { cal: Cal }) {
         aside={<Switch checked={value !== null} disabled={value === null && (!first || !fresh)} onCheckedChange={(on) => set(on ? start() : null)} aria-label={t('calendars.editor.payments.take')} data-testid="pay-on" />}
       >
         {accounts.error ? <ReadError error={accounts.error} onRetry={() => void accounts.refresh()} /> : null}
-        {accounts.data && usable.length === 0 && value === null ? (
+        {accounts.data && (value ? !account : usable.length === 0) ? (
           <Notice
             tone="info"
             title={t('calendars.editor.payments.noAccount')}
@@ -686,22 +723,24 @@ function Payments({ cal }: { cal: Cal }) {
         ) : null}
         {value ? (
           <>
-            <FieldRow label={t('calendars.editor.payments.account')} htmlFor="pay-account">
-              <Select value={value.paymentAccountId} onValueChange={(paymentAccountId) => set({ ...value, paymentAccountId })}>
-                <SelectTrigger id="pay-account" className="w-full sm:w-72">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {!usable.some((a) => a.id === value.paymentAccountId) ? <SelectItem value={value.paymentAccountId}>{t('calendars.editor.payments.savedAccount')}</SelectItem> : null}
-                  {usable.map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.name === null ? t('calendars.editor.payments.accountName', { provider: a.provider, id: a.providerAccountId }) : paymentAccountNames(usable)(a)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FieldRow>
-            <FieldRow label={t('calendars.editor.payments.price')} htmlFor="pay-price">
+            {account ? (
+              <FieldRow label={t('calendars.editor.payments.account')} htmlFor="pay-account">
+                <Select value={account} onValueChange={(paymentAccountId) => set({ ...value, paymentAccountId })}>
+                  <SelectTrigger id="pay-account" className="w-full sm:w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {!usable.some((a) => a.id === account) ? <SelectItem value={account}>{t('calendars.editor.payments.savedAccount')}</SelectItem> : null}
+                    {usable.map((a) => (
+                      <SelectItem key={a.id} value={a.id}>
+                        {a.name === null ? t('calendars.editor.payments.accountName', { provider: a.provider, id: a.providerAccountId }) : paymentAccountNames(usable)(a)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FieldRow>
+            ) : null}
+            <FieldRow label={t('calendars.editor.payments.price')} htmlFor="pay-price" error={rental ? null : noPrice}>
               <MoneyInput id="pay-price" className="w-40" value={value.price?.amountMicros ?? null} currency={currency} onChange={(m) => set({ ...value, price: m === null ? null : { amountMicros: m, currency } })} />
             </FieldRow>
             <FieldRow label={t('calendars.editor.payments.deposit')} htmlFor="pay-deposit">
@@ -711,23 +750,20 @@ function Payments({ cal }: { cal: Cal }) {
         ) : null}
       </EditorGroup>
       <EditorGroup title={t('calendars.editor.payments.product')}>
-        {products.error ? <ReadError error={products.error} onRetry={() => void products.refresh()} /> : null}
-        <Select value={draft.productId ?? NO_PRODUCT} onValueChange={(v) => setDraft({ ...draft, productId: v === NO_PRODUCT ? null : v })}>
-          <SelectTrigger className="w-full sm:w-96" aria-label={t('calendars.editor.payments.product')} data-testid="pay-product">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NO_PRODUCT}>{t('calendars.editor.payments.noProduct')}</SelectItem>
-            {cal.product && !sellable.some((p) => p.id === cal.product?.id) ? (
-              <SelectItem value={cal.product.id}>{t('calendars.editor.payments.productAt', { name: cal.product.name, price: format.micros(cal.product.price.amountMicros, cal.product.price.currency) })}</SelectItem>
-            ) : null}
-            {sellable.map((p) => (
-              <SelectItem key={p.id} value={p.id}>
-                {t('calendars.editor.payments.productAt', { name: p.name, price: format.micros(p.price.amountMicros, p.price.currency) })}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <ListedPicker
+          of={PRODUCTS}
+          value={draft.productId}
+          onChange={(productId) => setDraft({ ...draft, productId })}
+          label={t('calendars.editor.payments.product')}
+          none={t('calendars.editor.payments.noProduct')}
+          only={(product) => oncePrice(product) !== undefined}
+          hint={(product) => {
+            const price = oncePrice(product);
+            return price && format.micros(price.amountMicros, price.currency);
+          }}
+          className="sm:w-96"
+          testId="pay-product"
+        />
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.payments.rental')}
@@ -743,7 +779,7 @@ function Payments({ cal }: { cal: Cal }) {
       >
         {rental ? (
           <>
-            <FieldRow label={t('calendars.editor.payments.perHour')} htmlFor="pay-per-hour" error={error?.fieldMessage('rental.perHour') ?? null}>
+            <FieldRow label={t('calendars.editor.payments.perHour')} htmlFor="pay-per-hour" error={error?.fieldMessage('rental.perHour') ?? noPrice}>
               <MoneyInput id="pay-per-hour" className="w-40" value={rental.perHour.amountMicros} currency={rental.perHour.currency} onChange={(m) => setDraft({ ...draft, rental: { ...rental, perHour: { amountMicros: m ?? 0, currency: rental.perHour.currency } } })} />
             </FieldRow>
             <FieldRow label={t('calendars.editor.payments.perDay')} htmlFor="pay-per-day" error={error?.fieldMessage('rental.perDay') ?? null}>
@@ -781,13 +817,7 @@ function OptionalHours({ id, label, value, onChange }: { id: string; label: stri
   );
 }
 
-type ReminderRule = { minutesBefore: number; channel: string; channelAccountId: string | null; body: string };
-
-function reminderAccount(r: Cal['reminders'][number]): string | null {
-  return 'channelAccountId' in r && typeof r.channelAccountId === 'string' ? r.channelAccountId : null;
-}
-
-const CALENDAR_SENDS = [{ channel: 'email' }, { channel: 'sms' }] as const;
+type ReminderRule = Cal['reminders'][number];
 
 const NOTIFY_WORDS = {
   cancellations: { title: 'calendars.editor.notify.cancelled', body: 'calendars.editor.notify.cancelledBody' },
@@ -826,7 +856,8 @@ function ChannelSelect({ value, onChange, label, testId }: { value: string; onCh
 
 type Message = Cal['confirmations'][number];
 
-const messageInput = (m: Message) => ({ channel: m.channel, body: m.body.trim(), ...(m.channelAccountId ? { channelAccountId: m.channelAccountId } : {}), ...(m.from ? { from: m.from } : {}), ...(m.subject ? { subject: m.subject } : {}) });
+const messageInput = (m: Message) => ({ ...wordsInput(m), ...(m.from ? { from: m.from } : {}), ...(m.subject ? { subject: m.subject } : {}) });
+const emailMessage = (body: string): Message => ({ channel: 'email', channelAccountId: null, from: null, subject: null, body, ...NO_TEMPLATE });
 
 function MessageList({ messages, onChange, idPrefix, defaultBody, empty }: { messages: readonly Message[]; onChange: (next: Message[]) => void; idPrefix: string; defaultBody: string; empty?: string }) {
   const { t } = useApp();
@@ -838,18 +869,18 @@ function MessageList({ messages, onChange, idPrefix, defaultBody, empty }: { mes
         {messages.map((c, i) => (
           <div key={i} className="flex flex-col gap-2 py-3" data-testid={`${idPrefix}-${i}`}>
             <div className="flex flex-wrap items-center gap-2">
-              <ChannelSelect value={c.channel} onChange={(channel) => setRow(i, { ...c, channel, channelAccountId: null, ...(channel === 'email' ? {} : { subject: null, from: null }) })} label={t('calendars.editor.notify.channel', { n: i + 1 })} testId={`${idPrefix}-${i}-channel`} />
-              <ChannelAccountPicker channel={c.channel} value={c.channelAccountId} onChange={(channelAccountId) => setRow(i, { ...c, channelAccountId })} label={t('calendars.editor.notify.account', { n: i + 1 })} />
+              <ChannelSelect value={c.channel} onChange={(channel) => setRow(i, { ...c, ...NO_TEMPLATE, channel, channelAccountId: null, ...(channel === 'email' ? {} : { subject: null, from: null }) })} label={t('calendars.editor.notify.channel', { n: i + 1 })} testId={`${idPrefix}-${i}-channel`} />
+              <ChannelAccountPicker channel={c.channel} value={c.channelAccountId} onChange={(channelAccountId) => setRow(i, { ...c, ...NO_TEMPLATE, channelAccountId })} label={t('calendars.editor.notify.account', { n: i + 1 })} />
               <Button size="icon-sm" variant="ghost" className="ms-auto" aria-label={t('calendars.editor.notify.remove', { n: i + 1 })} onClick={() => onChange(messages.filter((_, j) => j !== i))}>
                 <Icon icon={Trash2} size="sm" />
               </Button>
             </div>
             {c.channel === 'email' ? <Input aria-label={t('calendars.editor.notify.subject', { n: i + 1 })} placeholder={t('calendars.editor.notify.subjectPlaceholder')} value={c.subject ?? ''} onChange={(e) => setRow(i, { ...c, subject: e.target.value || null })} /> : null}
-            <Textarea aria-label={t('calendars.editor.notify.body', { n: i + 1 })} value={c.body} onChange={(e) => setRow(i, { ...c, body: e.target.value })} data-testid={`${idPrefix}-${i}-body`} />
+            <MessageText value={c} onChange={(next) => setRow(i, { ...c, ...next })} label={t('calendars.editor.notify.body', { n: i + 1 })} testId={`${idPrefix}-${i}`} />
           </div>
         ))}
       </div>
-      <Button size="sm" variant="ghost" className="self-start" onClick={() => onChange([...messages, { channel: 'email', channelAccountId: null, from: null, subject: null, body: defaultBody }])} data-testid={`${idPrefix}-add`}>
+      <Button size="sm" variant="ghost" className="self-start" onClick={() => onChange([...messages, emailMessage(defaultBody)])} data-testid={`${idPrefix}-add`}>
         <Icon icon={Plus} size="sm" />
         {t('calendars.editor.notify.add')}
       </Button>
@@ -877,6 +908,7 @@ function EmailsInput({ id, value, onChange }: { id: string; value: readonly stri
 
 function Messages({ cal, children }: { cal: Cal; children: ReactNode }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const { error, run } = useSectionChange();
   const saved = { confirmations: cal.confirmations, notifyStaff: cal.notifyStaff, notifyEmails: cal.notifyEmails, cancellations: cal.cancellationMessages, reschedules: cal.rescheduleMessages, followUp: cal.followUp };
   const { value, set, dirty, begin, committed } = useDraft(saved);
@@ -899,14 +931,14 @@ function Messages({ cal, children }: { cal: Cal; children: ReactNode }) {
     return ok;
   };
   useSubSection('notifications', 'messages', dirty, write);
-  const own = (key: 'cancellations' | 'reschedules', body: string) => (on: boolean) => set({ ...value, [key]: on ? [{ channel: 'email', channelAccountId: null, from: null, subject: null, body }] : null });
+  const own = (key: 'cancellations' | 'reschedules', body: string) => (on: boolean) => set({ ...value, [key]: on ? [emailMessage(body)] : null });
   const follow = value.followUp;
   const unit = follow ? unitOf(follow.minutesAfter) : 'days';
   return (
     <>
       <EditorGroup title={t('calendars.editor.notify.booked')}>
         <Refused error={error} />
-        <MessageList messages={value.confirmations} onChange={(confirmations) => set({ ...value, confirmations })} idPrefix="confirmation" defaultBody={t('calendars.editor.notify.defaultBody')} empty={t('calendars.editor.notify.noBooked')} />
+        <MessageList messages={value.confirmations} onChange={(confirmations) => set({ ...value, confirmations })} idPrefix="confirmation" defaultBody={forCustomers('calendars.editor.notify.defaultBody')} empty={t('calendars.editor.notify.noBooked')} />
         <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
           <Label htmlFor="notify-staff">{t('calendars.editor.notify.staff')}</Label>
           <Switch id="notify-staff" checked={value.notifyStaff} onCheckedChange={(notifyStaff) => set({ ...value, notifyStaff })} />
@@ -924,17 +956,22 @@ function Messages({ cal, children }: { cal: Cal; children: ReactNode }) {
           <EditorGroup
             key={key}
             title={title}
-            {...(list === null ? { description: t('calendars.editor.notify.cancelledHint') } : {})}
-            aside={<Switch checked={list !== null} onCheckedChange={own(key, t(words.body))} aria-label={title} data-testid={`notify-own-${key}`} />}
+            {...(list === null ? { description: t(value.confirmations.length ? 'calendars.editor.notify.standardText' : 'calendars.editor.notify.noneOwn') } : {})}
+            aside={
+              <>
+                <Label htmlFor={`notify-own-${key}`}>{t('calendars.editor.notify.ownText')}</Label>
+                <Switch id={`notify-own-${key}`} checked={list !== null} onCheckedChange={own(key, forCustomers(words.body))} aria-label={`${title}: ${t('calendars.editor.notify.ownText')}`} data-testid={`notify-own-${key}`} />
+              </>
+            }
           >
-            {list !== null ? <MessageList messages={list} onChange={(next) => set({ ...value, [key]: next })} idPrefix={key === 'cancellations' ? 'cancellation' : 'reschedule'} defaultBody={t(words.body)} empty={t('calendars.editor.notify.noneOwn')} /> : null}
+            {list !== null ? <MessageList messages={list} onChange={(next) => set({ ...value, [key]: next })} idPrefix={key === 'cancellations' ? 'cancellation' : 'reschedule'} defaultBody={forCustomers(words.body)} empty={t('calendars.editor.notify.noneOwn')} /> : null}
           </EditorGroup>
         );
       })}
       {children}
       <EditorGroup
         title={t('calendars.editor.notify.followUp')}
-        aside={<Switch checked={follow !== null} onCheckedChange={(on) => set({ ...value, followUp: on ? { minutesAfter: 1440, messages: [{ channel: 'email', channelAccountId: null, from: null, subject: null, body: t('calendars.editor.notify.followUpBody') }] } : null })} aria-label={t('calendars.editor.notify.followUp')} data-testid="notify-follow-up" />}
+        aside={<Switch checked={follow !== null} onCheckedChange={(on) => set({ ...value, followUp: on ? { minutesAfter: 1440, messages: [emailMessage(forCustomers('calendars.editor.notify.followUpBody'))] } : null })} aria-label={t('calendars.editor.notify.followUp')} data-testid="notify-follow-up" />}
       >
         {follow ? (
           <>
@@ -954,7 +991,7 @@ function Messages({ cal, children }: { cal: Cal; children: ReactNode }) {
               </Select>
               <span className="text-body text-text-muted">{t('calendars.editor.notify.followUpAfterEnd')}</span>
             </div>
-            <MessageList messages={follow.messages} onChange={(messages) => set({ ...value, followUp: { ...follow, messages } })} idPrefix="follow-up" defaultBody={t('calendars.editor.notify.followUpBody')} empty={t('calendars.editor.notify.noneOwn')} />
+            <MessageList messages={follow.messages} onChange={(messages) => set({ ...value, followUp: { ...follow, messages } })} idPrefix="follow-up" defaultBody={forCustomers('calendars.editor.notify.followUpBody')} empty={t('calendars.editor.notify.noneOwn')} />
           </>
         ) : null}
       </EditorGroup>
@@ -986,12 +1023,13 @@ const unitOf = (minutes: number): Unit => (minutes % 1440 === 0 ? 'days' : minut
 
 function RemindersGroup({ cal }: { cal: Cal }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const { error, run } = useSectionChange();
-  const saved = { reminders: cal.reminders.map((r): ReminderRule => ({ minutesBefore: r.minutesBefore, channel: r.channel, channelAccountId: reminderAccount(r), body: r.body })), window: cal.reminderWindow };
+  const saved = { reminders: cal.reminders, window: cal.reminderWindow };
   const { value, set: setDraft, dirty, begin, committed } = useDraft(saved);
   const write = async () => {
     const at = begin();
-    const ok = await run('calendars.reminders.set', { calendarId: cal.id, reminders: value.reminders.map((r) => ({ minutesBefore: r.minutesBefore, channel: r.channel, ...(r.channelAccountId ? { channelAccountId: r.channelAccountId } : {}), body: r.body.trim() })), window: value.window }, cal.name);
+    const ok = await run('calendars.reminders.set', { calendarId: cal.id, reminders: value.reminders.map((r) => ({ minutesBefore: r.minutesBefore, confirm: r.confirm, ...wordsInput(r) })), window: value.window }, cal.name);
     if (ok) committed(at);
     return ok;
   };
@@ -1020,18 +1058,19 @@ function RemindersGroup({ cal }: { cal: Cal }) {
                   </SelectContent>
                 </Select>
                 <span className="text-body text-text-muted">{t('calendars.extras.beforeBy')}</span>
-                <ChannelSelect value={r.channel} onChange={(channel) => setRow(i, { ...r, channel, channelAccountId: null })} label={t('calendars.extras.channel', { n: i + 1 })} testId={`reminder-${i}-channel`} />
-                <ChannelAccountPicker channel={r.channel} value={r.channelAccountId} onChange={(channelAccountId) => setRow(i, { ...r, channelAccountId })} label={t('calendars.extras.account', { n: i + 1 })} testId={`reminder-${i}-account`} />
+                <ChannelSelect value={r.channel} onChange={(channel) => setRow(i, { ...r, ...NO_TEMPLATE, channel, channelAccountId: null })} label={t('calendars.extras.channel', { n: i + 1 })} testId={`reminder-${i}-channel`} />
+                <ChannelAccountPicker channel={r.channel} value={r.channelAccountId} onChange={(channelAccountId) => setRow(i, { ...r, ...NO_TEMPLATE, channelAccountId })} label={t('calendars.extras.account', { n: i + 1 })} testId={`reminder-${i}-account`} />
                 <Button size="icon-sm" variant="ghost" className="ms-auto" aria-label={t('calendars.extras.removeReminder', { n: i + 1 })} onClick={() => setDraft({ ...value, reminders: value.reminders.filter((_, j) => j !== i) })}>
                   <Icon icon={Trash2} size="sm" />
                 </Button>
               </div>
-              <Textarea aria-label={t('calendars.extras.message', { n: i + 1 })} value={r.body} onChange={(e) => setRow(i, { ...r, body: e.target.value })} data-testid={`reminder-${i}-body`} />
+              <MessageText value={r} onChange={(next) => setRow(i, { ...r, ...next })} label={t('calendars.extras.message', { n: i + 1 })} testId={`reminder-${i}`} />
+              <AskToConfirm value={r} confirm={r.confirm} onChange={(confirm) => setRow(i, { ...r, confirm })} testId={`reminder-${i}`} />
             </div>
           );
         })}
       </div>
-      <Button size="sm" variant="ghost" className="self-start" onClick={() => setDraft({ ...value, reminders: [...value.reminders, { minutesBefore: 1440, channel: 'email', channelAccountId: null, body: t('calendars.extras.defaultBody') }] })} data-testid="reminder-add">
+      <Button size="sm" variant="ghost" className="self-start" onClick={() => setDraft({ ...value, reminders: [...value.reminders, { minutesBefore: 1440, channel: 'email', channelAccountId: null, body: forCustomers('calendars.extras.defaultBody'), confirm: false, ...NO_TEMPLATE }] })} data-testid="reminder-add">
         <Icon icon={Plus} size="sm" />
         {t('calendars.extras.addReminder')}
       </Button>

@@ -8,24 +8,22 @@ use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, parse_instant_ms};
 use madops_base::params;
+use madops_base::record::country::place_language;
 use madops_base::record::{Place, forbidden, not_found, one, rows};
+use madops_base::shared::words::language_of;
 use madops_base::tool::PublicToken;
 use regex::Regex;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::format::{Files, site_of};
 use crate::store::{LoadOptions, ProjectRow, load_project};
 use crate::url::{WebUrl, parse};
 use crate::visitors::place::{CLICK_KEPT_MS, Click, CLICK_KINDS, click_of};
+pub use madops_base::digest::sha256_hex as device_hash;
 
 pub const SITE_TOKEN: &str = "sites.site";
 pub const TRACKING_TOKEN: &str = "sites.tracking";
 pub const TRACKING_PREFIX: &str = "trk_";
-
-pub fn device_hash(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z0-9]{8,40}$").expect("site key"));
 
@@ -63,6 +61,24 @@ impl Where {
         match self {
             Self::Site { url, .. } | Self::Outside { url, .. } => url,
         }
+    }
+}
+
+impl Where {
+    pub async fn language(&self, db: &Db, place: &Place) -> Result<&'static str, Error> {
+        let Self::Site { url, files, .. } = self else { return page_language(db, place, None).await };
+        let site = site_of(files);
+        let first = url.pathname.split('/').nth(1).unwrap_or("").to_lowercase();
+        let others = site.pointer("/languages/others").and_then(Value::as_array);
+        let own = others.into_iter().flatten().filter_map(Value::as_str).find(|l| *l == first);
+        page_language(db, place, own.or_else(|| site.pointer("/languages/default").and_then(Value::as_str))).await
+    }
+}
+
+pub async fn page_language(db: &Db, place: &Place, page: Option<&str>) -> Result<&'static str, Error> {
+    match language_of(page) {
+        "en" => place_language(db, place).await,
+        language => Ok(language),
     }
 }
 
@@ -147,17 +163,17 @@ pub struct DeviceContact {
     pub verified: bool,
 }
 
-pub async fn contact_of_device(db: &Db, place: &Place, hash: &str) -> Result<Option<DeviceContact>, Error> {
+pub async fn contact_of_device(db: &Db, place: &Place, hash: &str, captured: bool) -> Result<Option<DeviceContact>, Error> {
     let found = one(
         db,
         "SELECT contact_id, verified FROM (
        (SELECT contact_id, created_at AS at, true AS verified, 0 AS rank FROM sites_submissions
-         WHERE sub_account_id = $1 AND account_id = $2 AND device_hash = $3 AND contact_id IS NOT NULL AND status = 'finished' AND deleted_at IS NULL
+         WHERE sub_account_id = $1 AND account_id = $2 AND device_hash = $3 AND $4::boolean AND contact_id IS NOT NULL AND status = 'finished' AND deleted_at IS NULL
          ORDER BY created_at DESC, id DESC LIMIT 1)
        UNION ALL
        (SELECT contact_id, at, verified, 1 AS rank FROM sites_device_contacts WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3)
      ) d ORDER BY at DESC, rank LIMIT 1",
-        params![&place.sub_account_id, &place.account_id, hash],
+        params![&place.sub_account_id, &place.account_id, hash, captured],
     )
     .await?;
     Ok(found.map(|r| DeviceContact { contact_id: r.string("contact_id"), verified: r.bool("verified").unwrap_or(false) }))
@@ -167,7 +183,7 @@ pub async fn join_device(db: &Db, place: &Place, hash: &str, contact_id: &str, v
     let joined = db
         .execute(
             "UPDATE sites_visits SET contact_id = $4, unverified = NOT $5::boolean
-      WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 AND contact_id IS NULL AND ($5::boolean OR kind = 'event')",
+      WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 AND contact_id IS NULL AND project_id IS NULL AND ($5::boolean OR kind = 'event')",
             params![&place.sub_account_id, &place.account_id, hash, contact_id, verified],
         )
         .await?;
@@ -187,6 +203,11 @@ pub async fn last_click(db: &Db, place: &Place, hash: &str, now: &str) -> Result
         let kind = r.string("click_kind");
         CLICK_KINDS.iter().find(|k| **k == kind).map(|kind| Click { id: r.string("click_id"), kind })
     }))
+}
+
+pub async fn visit_now(db: &Db, place: &Place, hash: &str) -> Result<Option<String>, Error> {
+    let last = one(db, "SELECT visit_id FROM sites_visits WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 ORDER BY at DESC LIMIT 1", params![&place.sub_account_id, &place.account_id, hash]).await?;
+    Ok(last.map(|r| r.string("visit_id")))
 }
 
 pub async fn submission_source(db: &Db, place: &Place, page_url: Option<&str>, referrer: Option<&str>, device: Option<&str>, now: &str) -> Result<Value, Error> {

@@ -12,17 +12,23 @@ use madops_base::js::date_parse;
 use madops_base::json::{js_cmp, num};
 use madops_base::kit::{right_in_words, tool_name};
 use madops_base::record::{acting_user, db_of, forbidden, invalid, not_found, rows};
+use madops_base::roles::reaches_user;
 use madops_base::seams::engine::mark_grant_revoked;
 use madops_base::staff_mcp;
 use madops_base::tenant::{INTERNAL_AGENTS, PrincipalKind};
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Surface, Tool, ToolScope, UndoBy, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use super::common::{GRANT, is_admin_here, money, reachable, strings, unique};
 use super::grant_spent::grant_spent_sql;
-use crate::store::{IN_LIVE_PLACE, NewObject, PlatformObject, create, find_here, list, save};
+use crate::store::{FindOptions, IN_LIVE_PLACE, NewObject, PlatformObject, create, find, find_here, list, save};
 use crate::util::{EXAMPLE_ID, PEOPLE, defaults, id, instant, may, migrator, omit, platform_tool, platform_of, require_user};
+use madops_base::json::str_of as text_of;
+use crate::util::permissions;
+use crate::util::with;
+
+const APPROVALS: [&str; 2] = ["at-once", "ask"];
 
 pub fn grant() -> z::Schema {
     z::object([
@@ -36,15 +42,12 @@ pub fn grant() -> z::Schema {
         ("spent", money()),
         ("expiresAt", instant().nullable()),
         ("sendLimit", z::enumeration(&["inherit", "on", "off"])),
+        ("approvals", z::enumeration(&APPROVALS)),
         ("status", z::enumeration(&["active", "expired", "revoked", "ended"])),
         ("tools", z::array(z::string()).nullable()),
         ("accountScope", z::boolean()),
         ("heldSince", instant().nullable().optional()),
     ])
-}
-
-fn permissions() -> Option<Sensitivity> {
-    Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments))
 }
 
 pub fn grant_status(g: &PlatformObject, now: i64) -> String {
@@ -73,6 +76,7 @@ pub async fn grants_out(ctx: &Ctx, grants: &[PlatformObject]) -> Result<Vec<Valu
                     out.insert(key, value);
                 }
             }
+            out.entry("approvals").or_insert_with(|| json!("ask"));
             let amount = spent.get(&g.id).copied().unwrap_or(0.0);
             let currency = g.get("spendingCap").and_then(|cap| cap.get("currency")).filter(|c| !c.is_null()).cloned().unwrap_or_else(|| json!("USD"));
             out.insert("spent".into(), json!({ "amountMicros": num(0f64.max(amount)), "currency": currency }));
@@ -120,27 +124,17 @@ async fn refuse_wider_tools(ctx: &Ctx, tools: &[String]) -> Result<(), Error> {
     Err(ToolError::new(ErrorCode::InvalidInput, message).with_fields(fields.into_iter().map(|(_, f)| f).collect()).into())
 }
 
+fn sponsor_reached() -> String {
+    format!("(tenancy.sub_account_id() IS NOT NULL OR o.sub_account_id IS NOT NULL OR {})", reaches_user("o.data->>'sponsorId'"))
+}
+
 pub async fn visible_grant(ctx: &Ctx, id: &str, lock: bool) -> Result<PlatformObject, Error> {
     let g = find_here(ctx, GRANT, id, lock, false).await?;
+    let reached = !list(db_of(ctx)?, GRANT, &format!("o.id = $2 AND {}", sponsor_reached()), &[Param::from(id)]).await?.is_empty();
     match g {
-        Some(g) if grant_reaches(&g, ctx.tenant.sub_account_id.as_deref()) => Ok(g),
+        Some(g) if reached && grant_reaches(&g, ctx.tenant.sub_account_id.as_deref()) => Ok(g),
         _ => Err(not_found().into()),
     }
-}
-
-fn text_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
-
-fn with(data: &Value, entries: Vec<(&str, Value)>) -> Value {
-    let mut map = match data {
-        Value::Object(map) => map.clone(),
-        _ => Map::new(),
-    };
-    for (key, value) in entries {
-        map.insert(key.to_owned(), value);
-    }
-    Value::Object(map)
 }
 
 async fn grant_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -187,6 +181,7 @@ async fn grant_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("spendingCap".into(), input.get("spendingCap").cloned().unwrap_or(Value::Null));
     data.insert("expiresAt".into(), input.get("expiresAt").cloned().unwrap_or(Value::Null));
     data.insert("sendLimit".into(), input.get("sendLimit").cloned().unwrap_or_else(|| json!("inherit")));
+    data.insert("approvals".into(), input.get("approvals").cloned().unwrap_or_else(|| json!("at-once")));
     data.insert("status".into(), json!("active"));
     if let Some(tools) = tools {
         data.insert("tools".into(), json!(unique(tools)));
@@ -209,7 +204,7 @@ async fn grant_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let me = grant_holder(&ctx)?;
     let admin = ctx.tenant.principal.kind != PrincipalKind::Operator && is_admin_here(&ctx).await?;
     let here = ctx.tenant.sub_account_id.as_deref();
-    let all = list(db_of(&ctx)?, GRANT, IN_LIVE_PLACE, &[]).await?;
+    let all = list(db_of(&ctx)?, GRANT, &format!("({IN_LIVE_PLACE}) AND {}", sponsor_reached()), &[]).await?;
     let user_id = text_of(&input, "userId");
     let grants: Vec<PlatformObject> = all
         .into_iter()
@@ -235,11 +230,39 @@ async fn grant_state(input: Value, ctx: Ctx) -> Result<Value, Error> {
     grant_out(&ctx, &g).await
 }
 
+fn for_in_app_assistant(g: &PlatformObject) -> bool {
+    g.text("clientId") == Some(Surface::InAppAssistant.as_str())
+}
+
+fn own_by_hand(ctx: &Ctx, g: &PlatformObject) -> bool {
+    let principal = &ctx.tenant.principal;
+    principal.kind == PrincipalKind::User
+        && g.text("sponsorId") == Some(principal.id.as_str())
+        && principal.on_behalf_of.is_none()
+        && ctx.surface == Surface::Web
+        && ctx.grant_id.is_none()
+        && ctx.through_code.is_none()
+        && ctx.via.is_empty()
+}
+
+pub async fn may_undo_grant(ctx: &Ctx, id: &str) -> Result<(), Error> {
+    match find(db_of(ctx)?, GRANT, id, FindOptions { deleted: true, ..FindOptions::default() }).await? {
+        Some(g) if (for_in_app_assistant(&g) || ctx.not_by_a_person()) && !own_by_hand(ctx, &g) => {
+            Err(forbidden("Only the User whose assistant this is may undo a change to its Grant, signed in to the app.", None).into())
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn grant_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let me = require_user(&ctx.tenant)?;
     let g = visible_grant(&ctx, text_of(&input, "id").unwrap_or_default(), true).await?;
     if g.text("sponsorId") != Some(me.as_str()) {
-        return Err(forbidden("You may change only your own Grants, not another User's.", None).into());
+        let only_cap = input.get("spendingCap").is_some_and(Value::is_object) && input.as_object().is_some_and(|i| i.keys().all(|key| key == "id" || key == "spendingCap"));
+        if !only_cap || ctx.tenant.principal.kind == PrincipalKind::Operator || !is_admin_here(&ctx).await? {
+            return Err(forbidden("You may change only your own Grants. An Admin may lower the spending cap of another User's, or revoke it.", None).into());
+        }
+        ctx.activity.needed("users", RoleAction::ManageSettings, ctx.tenant.sub_account_id.clone());
     }
     let status = grant_status(&g, ctx.now());
     if status != "active" {
@@ -259,10 +282,13 @@ async fn grant_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => g.get("withoutTools").cloned().unwrap_or(Value::Null),
     };
     let cap_of = |value: Option<&Value>| value.filter(|v| v.is_object()).and_then(|v| v.get("amountMicros")).and_then(Value::as_f64);
-    if let (Some(asked), Some(held)) = (cap_of(input.get("spendingCap")), cap_of(g.get("spendingCap"))) {
-        if asked > held {
-            return Err(invalid("spendingCap", "That raises the spending cap; a Grant can only be narrowed.").into());
+    if let (Some(asked), Some(held)) = (input.get("spendingCap"), cap_of(g.get("spendingCap"))) {
+        if cap_of(Some(asked)).is_none_or(|asked| asked > held) && !own_by_hand(&ctx, &g) {
+            return Err(invalid("spendingCap", "That raises the spending cap, which only the User whose assistant this is may do, signed in to the app.").into());
         }
+    }
+    if text_of(&input, "approvals") == Some("at-once") && g.text("approvals") != Some("at-once") && !own_by_hand(&ctx, &g) {
+        return Err(invalid("approvals", "Only the User whose assistant this is lets it act at once, signed in to the app.").into());
     }
     let mut entries = Vec::new();
     if named.is_none() && g.get("accountScope") == Some(&Value::Bool(true)) {
@@ -272,6 +298,9 @@ async fn grant_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     entries.push(("subAccountIds", input.get("subAccountIds").or_else(|| g.get("subAccountIds")).cloned().unwrap_or(Value::Null)));
     entries.push(("spendingCap", input.get("spendingCap").or_else(|| g.get("spendingCap")).cloned().unwrap_or(Value::Null)));
     entries.push(("sendLimit", input.get("sendLimit").or_else(|| g.get("sendLimit")).cloned().unwrap_or(Value::Null)));
+    if let Some(approvals) = input.get("approvals") {
+        entries.push(("approvals", approvals.clone()));
+    }
     let next = with(&omit(&g.data, &["accountScope"]), entries);
     let saved = save(&ctx, &g, next).await?;
     if saved == g {
@@ -292,7 +321,6 @@ async fn grant_revoke(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, out));
     }
     let saved = save(&ctx, &g, with(&g.data, vec![("status", json!("revoked"))])).await?;
-    // Staff assistants cannot publish workflows.
     if ctx.tenant.principal.kind != PrincipalKind::Operator {
         mark_grant_revoked(db_of(&ctx)?, &g.id).await?;
     }
@@ -390,11 +418,13 @@ pub fn tools() -> Vec<Tool> {
                 ("spendingCap", money().optional()),
                 ("expiresAt", instant().optional()),
                 ("sendLimit", z::enumeration(&["inherit", "on", "off"]).optional()),
+                ("approvals", z::enumeration(&APPROVALS).optional()),
                 ("tools", z::array(tool_name(None)).min(1).optional()),
             ]),
             output: grant(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
             sensitive: permissions(),
             permission: Permission { module: "contacts", action: RoleAction::View },
             examples: vec![json!({ "clientId": "https://assistant.example/client-metadata.json" })],
@@ -480,18 +510,20 @@ pub fn tools() -> Vec<Tool> {
         }),
         platform_tool(Tool {
             name: "grants.update",
-            title: "Narrow a Grant",
-            description: "Narrows one of your Grants: takes tools or Sub-accounts out of it (naming Sub-accounts on a Grant for the whole Account leaves it those alone, no longer at Account scope), lowers its spending cap or changes its Send limit. A Grant never gains anything.",
+            title: "Change a Grant",
+            description: "Narrows one of your Grants: takes tools or Sub-accounts out of it (naming Sub-accounts on a Grant for the whole Account leaves it those alone, no longer at Account scope), lowers its spending cap or changes its Send limit. A Grant never gains anything, but for one thing: a User signed in to the app may raise their own in-app assistant's spending cap, or clear it with null. An Admin may lower the spending cap of any Grant in their Sub-account.",
             input: z::object([
                 ("id", id()),
                 ("withoutTools", z::array(z::string()).optional()),
                 ("subAccountIds", z::array(id()).optional()),
-                ("spendingCap", money().optional()),
+                ("spendingCap", money().nullable().optional()),
                 ("sendLimit", z::enumeration(&["inherit", "on", "off"]).optional()),
+                ("approvals", z::enumeration(&APPROVALS).optional()),
             ]),
             output: grant(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            undo: UndoRule::none("Change it back instead, or connect the assistant again to give back what was taken out."),
             sensitive: permissions(),
             principals: PEOPLE.to_vec(),
             permission: Permission { module: "contacts", action: RoleAction::View },

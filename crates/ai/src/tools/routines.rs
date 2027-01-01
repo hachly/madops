@@ -22,14 +22,19 @@ use madops_base::record::state::{RecordUndoTarget, Restored, find_records};
 use madops_base::record::tags::tags_by_ids;
 use madops_base::record::{Place, acting_user, changed, db_of, invalid, not_found, one, place_of};
 use madops_base::secrets::{PutSecret, secrets};
-use madops_base::seams::engine::{self, LISTENER_EVENT, cancel_events, drop_trigger_listeners, take_due};
+use madops_base::seams::engine::{self, LISTENER_EVENT, backoff, cancel_events, drop_trigger_listeners, take_due};
 use madops_base::shared::js::{number, to_lower, trim as js_trim};
 use madops_base::shared::money::format_currency_en;
+use madops_base::shared::recurrence::LAST_DAY_WORDS;
+use madops_base::shared::wall_clock::time_zone;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, IngressAddress, IngressRequest, Permission, RoleAction, RunsAs, SensitiveKind, Sensitivity, SignedIngress, Tool, ToolScope, UndoRule, VerifiedEvent, handler};
+use madops_base::tool::{ActionClass, CopyRule, IngressAddress, IngressRequest, Permission, RoleAction, RunsAs, SensitiveKind, Sensitivity, SignedIngress, Tool, ToolScope, UndoBy, UndoRule, VerifiedEvent, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
+use crate::agents::prompt::{business_zone, it_is};
+use crate::agents::turn::for_channel;
+use crate::assistant::agent::{EVERYDAY, not_offered};
 use crate::gateway::{AgentRef, GatewayRequest, TurnAsk, reads_ai_cost};
 use crate::items::{AiPlace, ai_place_of, in_place};
 use crate::ports::{ModelMessage, ModelToolSpec};
@@ -37,16 +42,20 @@ use crate::refusals::js_slice;
 use crate::routines::runner::{RunSubject, execute_run};
 use crate::routines::store::{
     DUE_EVENT, HOOK_PROVIDER, HOOK_SECRET_PURPOSE, ROUTINE_KIND, RUN_KIND, RoutineRow, RunRow, SIGNATURE_HEADER, STEP_TOOL, due_key, due_tool_in, hook_secret, keep_listener, keep_schedule,
-    next_run_of, queue_run, routine_by_hook, routine_row, routine_rows, routine_state, run_out, run_row, run_rows, spent_on, takeover_key,
+    model_calls, next_run_of, queue_run, queued_key, routine_by_hook, routine_row, routine_rows, routine_state, run_out, run_row, run_rows, spent_on, takeover_key, unanswered_key,
 };
 use crate::shapes::MODULE;
 use crate::state::ai_of;
 use crate::tools::connectors::{CONNECTOR_CALL, connected_specs};
+use madops_base::json::object_of as obj;
+use crate::agents::store::ids_of as strings_of;
 
 pub const HOOK_PATH: &str = "/hooks/routines/:hookId";
 const ACCOUNT_GRANT_STATE: &str = "grants.account.state";
 const BACK_FROM_TRASH: &str = "Brought back from the trash; resume it to run again.";
 const SPONSOR_LEFT: &str = "The person who set it up no longer works here; an Admin must take it over.";
+const LOST_AFTER_MS: i64 = 60 * 60_000;
+const LOST: &str = "It was cut off partway by a problem on our side. What it had done by then stands and is in the Activity log.";
 const NO_TIME_LEFT: &str = "This schedule has no time left to run; give one that repeats from now on.";
 
 fn connections() -> ConnectionGate {
@@ -57,19 +66,8 @@ fn money(micros: f64, currency: &str) -> Result<String, Error> {
     format_currency_en(micros / 1_000_000.0, currency).ok_or_else(|| Error::other(format!("Invalid currency code : {currency}")))
 }
 
-fn obj(v: Value) -> Map<String, Value> {
-    match v {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    }
-}
-
 fn has_webhook(row: &RoutineRow) -> bool {
     row.triggers.as_array().into_iter().flatten().any(|t| t["kind"] == "webhook")
-}
-
-fn strings_of(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 fn hex_secret() -> String {
@@ -164,6 +162,7 @@ async fn routine_out(ctx: &Ctx, row: &RoutineRow) -> Result<Value, Error> {
         "spent": { "amountMicros": num(spent), "currency": currency },
         "expiresAt": field("expiresAt"),
         "sendLimit": field("sendLimit").as_str().unwrap_or("inherit"),
+        "approvals": field("approvals").as_str().unwrap_or("ask"),
         "status": field("status").as_str().unwrap_or("ended"),
     });
     let spent_here = if reads_ai_cost(ctx).await? {
@@ -289,7 +288,7 @@ async fn grant_made(ctx: &Ctx, routine_id: &str, grant: &Value, path: &str) -> R
         }
     }
     input.insert("tools".into(), json!(tools));
-    for key in ["spendingCap", "expiresAt", "sendLimit"] {
+    for key in ["spendingCap", "expiresAt", "sendLimit", "approvals"] {
         if let Some(v) = grant.get(key) {
             input.insert(key.into(), v.clone());
         }
@@ -346,19 +345,20 @@ async fn finish(ctx: &Ctx, row: &RoutineRow, run_id: &str, outcome: &Value, look
     let reason = outcome["reason"].as_str();
     let waits = if status == "waiting" { outcome.get("resume").filter(|r| r.is_object()) } else { None };
     let again = matches!((waits, looked), (Some(w), Some(l)) if l["approvalId"] == w["approvalId"]);
+    let tries = waits.and_then(|w| w["tries"].as_i64());
     let held = waits.map(|w| {
         let mut h = w.clone();
         h["looks"] = json!(if again { looked.map_or(0, |l| l["looks"].as_i64().unwrap_or(0)) + 1 } else { 0 });
         h
     });
     if let Some(looked) = looked {
-        if held.as_ref().is_none_or(|h| h["approvalId"] != looked["approvalId"]) {
+        if let Some(asked) = looked["approvalId"].as_str().filter(|asked| held.as_ref().is_none_or(|h| h["approvalId"] != *asked)) {
             let why = if status == "done" {
                 "The run it was asked for finished without it.".to_owned()
             } else {
                 format!("The run it was asked for {} without it: {}", if status == "waiting" { "went on" } else { "stopped" }, reason.unwrap_or(status))
             };
-            withdraw_request(db, looked["approvalId"].as_str().unwrap_or_default(), &why).await?;
+            withdraw_request(db, asked, &why).await?;
         }
     }
     db.query(
@@ -383,8 +383,12 @@ async fn finish(ctx: &Ctx, row: &RoutineRow, run_id: &str, outcome: &Value, look
     )
     .await?;
     if let Some(held) = &held {
-        queue_run(ctx, run_id, Some(approval_look_at(held["looks"].as_i64().unwrap_or(0), ctx.now()))).await?;
-        if again {
+        let at = match tries {
+            Some(tries) => ctx.now() + (backoff(tries, None) * 1000.0) as i64,
+            None => approval_look_at(held["looks"].as_i64().unwrap_or(0), ctx.now()),
+        };
+        queue_run(ctx, run_id, at, None).await?;
+        if again || tries.is_some_and(|tries| tries > 1) {
             ctx.activity.keep();
             return Ok(());
         }
@@ -407,14 +411,19 @@ async fn finish(ctx: &Ctx, row: &RoutineRow, run_id: &str, outcome: &Value, look
         pause(ctx, row, "sponsor", SPONSOR_LEFT).await?;
         return Ok(());
     }
+    if tries.is_some() {
+        return Ok(());
+    }
     let body = if status == "done" {
         let summary = outcome["summary"].as_str().unwrap_or_default();
         summary.to_owned()
     } else if let Some(held) = &held {
-        let what = if held["think"] == true { "its next model call, past its spending cap,".to_owned() } else { held["queue"][0]["tool"].as_str().unwrap_or("a call").to_owned() };
-        format!("Approve {what} in Approvals")
+        match held["asks"].as_str() {
+            Some(asks) => format!("{asks}. Approve or reject it in Approvals."),
+            None => "Approve its next model call, past its spending cap, in Approvals".to_owned(),
+        }
     } else {
-        reason.unwrap_or_default().to_owned()
+        [reason.unwrap_or_default(), outcome["summary"].as_str().unwrap_or_default()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
     };
     let title = if status == "done" {
         format!("Routine '{}' finished", row.name)
@@ -423,7 +432,20 @@ async fn finish(ctx: &Ctx, row: &RoutineRow, run_id: &str, outcome: &Value, look
     } else {
         format!("Routine '{}' did not finish", row.name)
     };
-    let data = json!({ "routineId": row.id, "status": status, "notify": { "userIds": [row.sponsor_id], "kind": "workflow", "title": title, "body": js_slice(&body, 2_000), "recordId": row.id, "recordKind": "routine" } });
+    let mut data = json!({ "routineId": row.id, "status": status, "notify": { "userIds": [row.sponsor_id], "kind": "workflow", "title": title, "body": js_slice(&for_channel(&body, "email"), 2_000), "recordId": row.id, "recordKind": "routine" } });
+    if outcome["unanswered"] == true {
+        data["attention"] = json!({
+            "key": unanswered_key(&row.id),
+            "kind": "ai-routine",
+            "title": title,
+            "detail": body,
+            "fix": { "label": "Run it again", "tool": "routines.run", "input": { "id": row.id }, "url": null },
+            "about": { "kind": ROUTINE_KIND, "id": row.id },
+            "right": { "module": MODULE, "action": "create" },
+        });
+    } else if status == "done" {
+        data["attentionResolved"] = json!(unanswered_key(&row.id));
+    }
     ctx.activity.event(BusinessEventInput { record_kind: Some(RUN_KIND.into()), record_id: Some(run_id.to_owned()), ..BusinessEventInput::new("ai.routine.ran", obj(data)) });
     Ok(())
 }
@@ -472,6 +494,7 @@ async fn perform(ctx: &Ctx, row: &RoutineRow, cause: &Value, queued: Option<Stri
     }
     let started_at = ctx.now();
     let run_id = queued.clone().unwrap_or_else(new_id);
+    queue_run(ctx, &run_id, started_at + LOST_AFTER_MS, Some(&json!({ "routineId": row.id, "cause": cause, "startedAt": started_at }))).await?;
     let place = ai_place_of(&ctx.tenant);
     let platform = ai_of(ctx)?.platform.clone();
     let subject = RunSubject {
@@ -486,21 +509,65 @@ async fn perform(ctx: &Ctx, row: &RoutineRow, cause: &Value, queued: Option<Stri
         cause: cause.clone(),
     };
     let given = resume.clone();
+    let began = run_id.clone();
     let ran = ctx
         .services
         .outside(
-            Box::new(move |_tools| Box::pin(async move { execute_run(&platform, &subject, given.as_ref()).await })),
+            Box::new(move |_tools| Box::pin(async move { Ok(json!({ "runId": began, "ended": execute_run(&platform, &subject, given.as_ref()).await? })) })),
             Some(OutsideOptions {
                 limit_seconds: None,
                 again: Err("a Routine's run asks its model and runs the tools it picks under new operation ids each time, so run again it could act twice".to_owned()),
             }),
         )
-        .await?;
+        .await;
+    let watched = run_id;
+    if cause["kind"] == "manual" {
+        drop_watch_if_nothing_stands(ctx, &watched);
+    }
+    let ran = ran?;
+    let run_id = ran["runId"].as_str().unwrap_or(&watched).to_owned();
+    for id in [&watched, &run_id] {
+        cancel_events(db_of(ctx)?, &queued_key(id)).await?;
+    }
     if queued.is_none() {
         insert_run(ctx, row, cause, "running", None, Some((run_id.clone(), started_at))).await?;
     }
-    finish(ctx, row, &run_id, &ran, resume.as_ref()).await?;
+    finish(ctx, row, &run_id, &ran["ended"], resume.as_ref()).await?;
     Ok(Some(run_id))
+}
+
+fn drop_watch_if_nothing_stands(ctx: &Ctx, run_id: &str) {
+    let (place, run_id) = (ai_place_of(&ctx.tenant), run_id.to_owned());
+    ctx.keep(Box::new(move |db| {
+        Box::pin(async move {
+            if run_row(&db, &place, &run_id, false).await?.is_none() && model_calls(&db, &place, &run_id).await?.1.is_none() {
+                cancel_events(&db, &queued_key(&run_id)).await?;
+            }
+            Ok(())
+        })
+    }));
+}
+
+async fn close_lost(ctx: &Ctx, run_id: &str, run: Option<RunRow>, begun: &Value) -> Result<Value, Error> {
+    let db = db_of(ctx)?;
+    let place = ai_place_of(&ctx.tenant);
+    let answer = json!({ "runId": run_id });
+    let row = routine_row(db, &place, begun["routineId"].as_str().unwrap_or_default(), false, true).await?;
+    let Some(row) = row.filter(|_| run.as_ref().is_none_or(|r| r.status == "running")) else { return Ok(kept(ctx, answer)) };
+    let (spent, last_at) = model_calls(db, &place, run_id).await?;
+    if let Some(next) = last_at.map(|at| at + LOST_AFTER_MS).filter(|next| *next > ctx.now()) {
+        queue_run(ctx, run_id, next, Some(begun)).await?;
+        return Ok(kept(ctx, answer));
+    }
+    let ended = match run {
+        Some(run) => outcome("failed", Some(LOST), run.tool_calls, num(spent.max(number(&run.cost_micros))), json!(run.currency)),
+        None => {
+            insert_run(ctx, &row, &begun["cause"], "running", None, Some((run_id.to_owned(), begun["startedAt"].as_i64().unwrap_or_else(|| ctx.now())))).await?;
+            outcome("failed", Some(LOST), json!([]), num(spent), json!("USD"))
+        }
+    };
+    finish(ctx, &row, run_id, &ended, None).await?;
+    Ok(answer)
 }
 
 async fn on_tag(ctx: &Ctx, input: &Value) -> Result<Option<String>, Error> {
@@ -553,6 +620,13 @@ fn routine_input(input: &Value) -> &str {
     input["id"].as_str().unwrap_or_default()
 }
 
+fn check_schedule(schedule: &Value, now: i64) -> Result<(), Error> {
+    if !schedule.is_null() && next_run_of(schedule, now)?.is_none() {
+        return Err(invalid("schedule", NO_TIME_LEFT).into());
+    }
+    Ok(())
+}
+
 async fn routines_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ai = ai_of(&ctx)?;
     ai.gateway.require_feature(&ctx, "routines").await?;
@@ -560,9 +634,7 @@ async fn routines_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(ToolError::forbidden("A Routine works for a person: only a User, or an agent acting for one, sets one up.").into());
     };
     let schedule = input.get("schedule").cloned().unwrap_or(Value::Null);
-    if !schedule.is_null() && next_run_of(&schedule, ctx.now())?.is_none() {
-        return Err(invalid("schedule", NO_TIME_LEFT).into());
-    }
+    check_schedule(&schedule, ctx.now())?;
     let id = new_id();
     let grant = make_grant(&ctx, &id, &input["grant"], "grant").await?;
     let place = ai_place_of(&ctx.tenant);
@@ -597,11 +669,7 @@ async fn routines_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => sponsor_only(&ctx, &row, "change it without giving it a new Grant")?,
         Some(_) => sponsor_or_admin(&ctx, &row, "change").await?,
     }
-    if let Some(schedule) = input.get("schedule").filter(|s| !s.is_null()) {
-        if next_run_of(schedule, ctx.now())?.is_none() {
-            return Err(invalid("schedule", NO_TIME_LEFT).into());
-        }
-    }
+    check_schedule(input.get("schedule").unwrap_or(&Value::Null), ctx.now())?;
     let mut next = row.clone();
     let mut patched = false;
     if let Some(name) = input["name"].as_str().filter(|n| *n != row.name) {
@@ -617,7 +685,11 @@ async fn routines_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         patched = true;
     }
     if let Some(grant) = grant {
-        let made = make_grant(&ctx, &row.id, grant, "grant").await?;
+        let mut grant = grant.clone();
+        if let (None, Some(old)) = (grant.get("approvals"), grant_of(&ctx, &row.grant_id).await?) {
+            grant["approvals"] = old["approvals"].clone();
+        }
+        let made = make_grant(&ctx, &row.id, &grant, "grant").await?;
         if let CallResult::Err(error) = ctx.tools().call("grants.revoke", json!({ "id": row.grant_id })).await? {
             if error.code != ErrorCode::NotFound {
                 return Err(error.into());
@@ -723,6 +795,7 @@ async fn routines_webhook_receive(input: Value, ctx: Ctx) -> Result<Value, Error
 
 fn routines_webhook_receive_ingress() -> SignedIngress {
     SignedIngress {
+        verify_all: None,
         verify: Arc::new(|input: Value, request: IngressRequest| {
             Box::pin(async move {
                 let Some(platform) = crate::state::held_platform() else { return Ok(None) };
@@ -764,13 +837,13 @@ fn routines_webhook_receive_ingress() -> SignedIngress {
     }
 }
 
-async fn routines_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn routines_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let admin = is_admin(&ctx).await?;
     let me = acting_user(&ctx.tenant);
     if !admin && me.is_none() {
         return Ok(json!({ "routines": [] }));
     }
-    let found = routine_rows(db_of(&ctx)?, &ai_place_of(&ctx.tenant), if admin { None } else { me.as_deref() }).await?;
+    let found = routine_rows(db_of(&ctx)?, &ai_place_of(&ctx.tenant), if admin { None } else { me.as_deref() }, input["trash"] == true).await?;
     let mut routines = Vec::new();
     for row in &found {
         routines.push(routine_out(&ctx, row).await?);
@@ -848,6 +921,45 @@ async fn routines_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(out)
 }
 
+async fn routines_restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let row = routine_row(db, &ai_place_of(&ctx.tenant), routine_input(&input), true, true).await?.ok_or_else(not_found)?;
+    sponsor_or_admin(&ctx, &row, "restore").await?;
+    if row.deleted_at.is_none() || !row.trashed {
+        return Err(invalid("id", "This Routine is not in the trash.").into());
+    }
+    let mut next = RoutineRow { status: "paused".into(), trashed: false, ..row.clone() };
+    if row.paused_for.as_deref() != Some("sponsor") {
+        next.paused_for = Some("person".into());
+        next.paused_reason = Some(BACK_FROM_TRASH.into());
+    }
+    let saved = save(&ctx, &row, next, Some(false)).await?;
+    db.query("UPDATE ai_routines SET trashed = false WHERE sub_account_id IS NOT DISTINCT FROM tenancy.sub_account_id() AND account_id = tenancy.account_id() AND id = $1", params![&row.id]).await?;
+    schedule_kept(&ctx, &saved, None).await?;
+    let now = routine_row(db, &ai_place_of(&ctx.tenant), &row.id, false, false).await?.unwrap_or(saved);
+    routine_out(&ctx, &now).await
+}
+
+async fn routines_tools_search(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let elsewhere = if ctx.tenant.sub_account_id.is_none() { ToolScope::SubAccount } else { ToolScope::Account };
+    let ai = ai_of(&ctx)?;
+    let usable: Vec<&Tool> = ai
+        .platform
+        .runtime()
+        .registry()
+        .tools()
+        .iter()
+        .map(|tool| &**tool)
+        .filter(|tool| tool.principals.contains(&PrincipalKind::Routine) && tool.scope != elsewhere && !kit::unlisted(tool) && !not_offered(tool.name))
+        .collect();
+    let names: Vec<String> = usable.iter().map(|tool| tool.name.to_owned()).collect();
+    let may = ctx.services.callable(&names).await?;
+    let usable: Vec<&Tool> = usable.into_iter().filter(|tool| may.iter().any(|name| name == tool.name)).collect();
+    let limit = input.get("limit").and_then(Value::as_f64).unwrap_or(30.0);
+    let found = kit::search_common_first(&usable, input["query"].as_str().unwrap_or_default(), limit, &EVERYDAY);
+    Ok(json!({ "tools": found.iter().map(|tool| json!({ "name": tool.name, "title": tool.title, "description": tool.description })).collect::<Vec<_>>() }))
+}
+
 async fn routines_takeover(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let row = routine_here(&ctx, routine_input(&input)).await?;
     let old = grant_of(&ctx, &row.grant_id).await?;
@@ -870,8 +982,10 @@ async fn routines_takeover(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if old["spendingCap"].is_object() {
             asked.insert("spendingCap".into(), old["spendingCap"].clone());
         }
-        if let Some(limit) = old.get("sendLimit") {
-            asked.insert("sendLimit".into(), limit.clone());
+        for key in ["sendLimit", "approvals"] {
+            if let Some(kept) = old.get(key) {
+                asked.insert(key.into(), kept.clone());
+            }
         }
     }
     let grant = match grant_made(&ctx, &row.id, &Value::Object(asked), "tools").await? {
@@ -929,7 +1043,7 @@ async fn routines_runs_step(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let target = json!({ "kind": "routine", "routineId": row.id });
     let connected = match &place.sub_account_id {
         None => Vec::new(),
-        Some(_) => connected_specs(db, &place, &target, &ai.servers().await?).await?,
+        Some(_) => connected_specs(db, &place, &target).await?,
     };
     let step = input["step"].as_str().unwrap_or_default();
     if step == "connector" {
@@ -964,13 +1078,10 @@ async fn routines_runs_step(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let mut lacking: Vec<String> = Vec::new();
         for name in &tools {
-            match registry.get(name) {
-                None => lacking.push(format!("{name} is no longer a tool")),
-                Some(tool) => {
-                    if !ctx.services.may_do(tool.permission.module, tool.permission.action).await? {
-                        lacking.push(format!("{} in {} ({name})", tool.permission.action.as_str(), tool.permission.module));
-                    }
-                }
+            if let Some(tool) = registry.get(name)
+                && !ctx.services.may_do(tool.permission.module, tool.permission.action).await?
+            {
+                lacking.push(format!("{} in {} ({name})", tool.permission.action.as_str(), tool.permission.module));
             }
         }
         if !lacking.is_empty() {
@@ -983,6 +1094,7 @@ async fn routines_runs_step(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let mut out = step_out(true, None, &tools);
         out["connected"] = json!(connected.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+        out["now"] = json!(it_is(ctx.now(), &business_zone(&ctx).await?));
         return Ok(kept(&ctx, out));
     }
     let mut specs: Vec<ModelToolSpec> = tools
@@ -1004,7 +1116,8 @@ async fn routines_runs_step(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let request = GatewayRequest {
         feature: "routines".into(),
         messages,
-        tools: Some(specs),
+        files: serde_json::from_value(input["files"].clone()).ok(),
+        tools: (input["last"] != true).then_some(specs),
         agent: Some(AgentRef { kind: "routine".into(), id: row.id.clone(), name: js_slice(&row.name, 200) }),
         turn: Some(TurnAsk { id: input["runId"].as_str().unwrap_or_default().to_owned(), max_calls: 1, hold: None }),
         ..GatewayRequest::default()
@@ -1028,7 +1141,10 @@ fn kept_resume(v: &Value) -> Option<Value> {
         q.get("id")?.as_str()?;
         q.get("tool")?.as_str()?;
     }
-    o.get("approvalId")?.as_str()?;
+    let tries = o.get("tries");
+    if tries.is_some_and(|t| !whole(t)) || !(o.get("approvalId")?.is_string() || tries.is_some()) {
+        return None;
+    }
     if o.get("think").is_some_and(|t| t != &Value::Bool(true)) {
         return None;
     }
@@ -1058,7 +1174,7 @@ fn kept_resume(v: &Value) -> Option<Value> {
     }
     o.get("currency")?.as_str()?;
     let mut out = Map::new();
-    for key in ["messages", "queue", "approvalId", "think", "round", "toolCalls", "untrusted", "costMicros", "currency", "looks"] {
+    for key in ["messages", "queue", "approvalId", "think", "tries", "round", "toolCalls", "untrusted", "costMicros", "currency", "looks"] {
         if let Some(value) = o.get(key) {
             out.insert(key.into(), value.clone());
         }
@@ -1080,6 +1196,9 @@ async fn due(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     if let Some(queued_id) = input["data"]["runId"].as_str() {
         let queued = run_row(db, &place, queued_id, true).await?;
+        if input["data"]["begun"].is_object() {
+            return close_lost(&ctx, queued_id, queued, &input["data"]["begun"]).await;
+        }
         let waiting = queued.as_ref().is_some_and(|q| q.status == "waiting");
         let row = match &queued {
             Some(q) => routine_row(db, &place, &q.routine_id, false, waiting).await?,
@@ -1101,7 +1220,11 @@ async fn due(input: Value, ctx: Ctx) -> Result<Value, Error> {
             };
             if row.deleted_at.is_some() || row.status != "active" {
                 let why = if row.deleted_at.is_some() { "deleted" } else { "paused" };
-                let reason = format!("It was {why} while a call waited for a person, so it stopped there; that call was not made.");
+                let reason = if resume["tries"].is_null() {
+                    format!("It was {why} while a call waited for a person, so it stopped there; that call was not made.")
+                } else {
+                    format!("It was {why} while it waited for AI to answer, so it stopped there.")
+                };
                 finish(&ctx, &row, queued_id, &so("stopped", &reason), Some(&resume)).await?;
                 return Ok(json!({ "runId": queued_id }));
             }
@@ -1129,7 +1252,11 @@ async fn due(input: Value, ctx: Ctx) -> Result<Value, Error> {
     schedule_kept(&ctx, &row, Some(ctx.now() + 1)).await?;
     let cause = json!({ "kind": "schedule", "detail": "Its schedule", "recordId": null, "input": null });
     if input["missed"] == true {
-        let reason = "Not run: its Sub-account was in the trash or paused when it was due. It goes on from its next time.";
+        let reason = if input["data"]["lost"] == true {
+            "Not run: its timer was lost. It goes on from its next time."
+        } else {
+            "Not run: its Sub-account was in the trash or paused when it was due. It goes on from its next time."
+        };
         let run_id = insert_run(&ctx, &row, &cause, "refused", Some(reason), None).await?;
         finish(&ctx, &row, &run_id, &outcome("refused", Some(reason), json!([]), json!(0), json!("USD")), None).await?;
         return Ok(json!({ "runId": run_id }));
@@ -1157,14 +1284,14 @@ impl RecordUndoTarget for RoutineUndo {
         Ok(routine_row(db, &AiPlace::from(place), record_id, true, true).await?.as_ref().map(version_of))
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let place = AiPlace::from(place);
         let Some(row) = routine_row(db, &place, record_id, true, true).await? else { return Err(not_found().into()) };
         let version = version_of(&row) + 1;
         let id = record_id;
-        if state.is_null() {
+        if state.is_null() || state["deletedAt"].is_string() {
             db.query(
-                &format!("UPDATE ai_routines SET deleted_at = now(), version = $4 WHERE {} AND account_id = $2 AND id = $3", in_place(1)),
+                &format!("UPDATE ai_routines SET deleted_at = now(), trashed = {}, version = $4 WHERE {} AND account_id = $2 AND id = $3", !state.is_null(), in_place(1)),
                 params![place.sub_account_id.clone(), &place.account_id, id, version.to_string()],
             )
             .await?;
@@ -1174,9 +1301,13 @@ impl RecordUndoTarget for RoutineUndo {
         }
         let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_owned);
         let from_trash = row.deleted_at.is_some() && row.trashed;
-        let status = if from_trash { "paused".to_owned() } else { text("status").unwrap_or_else(|| row.status.clone()) };
-        let reason = if from_trash { Some(BACK_FROM_TRASH.to_owned()) } else { text("pausedReason") };
-        let why = if from_trash { Some("person".to_owned()) } else { text("pausedFor") };
+        let (status, reason, why) = if from_trash {
+            ("paused".to_owned(), Some(BACK_FROM_TRASH.to_owned()), Some("person".to_owned()))
+        } else if was.is_some_and(|was| was["status"] == state["status"]) {
+            (row.status.clone(), row.paused_reason.clone(), row.paused_for.clone())
+        } else {
+            (text("status").unwrap_or_else(|| row.status.clone()), text("pausedReason"), text("pausedFor"))
+        };
         let schedule = state.get("schedule").cloned().unwrap_or_else(|| row.schedule.clone());
         db.query(
             &format!(
@@ -1229,21 +1360,32 @@ pub fn routine_undo_targets() -> Vec<(String, Arc<dyn RecordUndoTarget>)> {
     vec![(ROUTINE_KIND.to_owned(), Arc::new(RoutineUndo) as Arc<dyn RecordUndoTarget>)]
 }
 
-fn schedule() -> Schema {
+fn schedule(time_zone: Schema) -> Schema {
     z::object([
-        ("rule", z::string().regex(r#"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$"#, None)),
-        ("timeZone", z::string().min(1).max(64)),
+        ("rule", z::string().regex(r#"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$"#, None).describe(LAST_DAY_WORDS)),
+        ("timeZone", time_zone),
         ("startsOn", z::bounded_local_date()),
         ("startsAt", z::string().regex(r#"^([01]\d|2[0-3]):[0-5]\d$"#, None).optional()),
     ])
 }
 
+fn task() -> Schema {
+    z::string().trim().min(1).max(20000).describe("What each run does. A run knows only this and what its tools show it, so say everything, such as how long before the same person may be written to again.")
+}
+
 fn grant() -> Schema {
     z::object([
-        ("tools", z::array(kit::tool_name(Some(z::string().min(1).max(200)))).min(1).max(200)),
+        (
+            "tools",
+            z::array(kit::tool_name(Some(z::string().min(1).max(200))))
+                .min(1)
+                .max(200)
+                .describe("Every tool the task needs: those that act, and those that read what it must check first, such as earlier messages when it must not write to someone twice."),
+        ),
         ("spendingCap", z::object([("amountMicros", z::int().gte(0).lte(9007199254740991_i64)), ("currency", z::string().regex(r#"^[A-Z]{3}$"#, None))]).optional()),
         ("expiresAt", z::bounded_offset_instant().optional()),
         ("sendLimit", z::enumeration(&["inherit", "on", "off"]).optional()),
+        ("approvals", z::enumeration(&["at-once", "ask"]).optional().describe("at-once (a new Routine's own way): it acts without waiting for a person's approval. ask: exports, deletes, sends to many and settings wait for one.")),
     ])
 }
 
@@ -1259,6 +1401,7 @@ fn grant_2() -> Schema {
         ("spent", z::object([("amountMicros", z::int()), ("currency", z::string().length(3))])),
         ("expiresAt", z::bounded_offset_instant().nullable()),
         ("sendLimit", z::enumeration(&["inherit", "on", "off"])),
+        ("approvals", z::enumeration(&["at-once", "ask"])),
         ("status", z::enumeration(&["active", "expired", "revoked", "ended"])),
     ])
 }
@@ -1268,7 +1411,7 @@ fn routines_create_output_shape() -> Schema {
         ("id", z::uuid()),
         ("name", z::string()),
         ("task", z::string()),
-        ("schedule", schedule().nullable()),
+        ("schedule", schedule(z::string()).nullable()),
         (
             "triggers",
             z::array(z::discriminated_union(
@@ -1291,7 +1434,7 @@ fn cause() -> Schema {
 }
 
 fn tool_calls_item() -> Schema {
-    z::object([("tool", z::string()), ("ok", z::boolean()), ("cost", z::object([("amountMicros", z::int()), ("currency", z::string().length(3))]).nullable()), ("approvalId", z::string().nullable())])
+    z::object([("tool", z::string()), ("ok", z::boolean()), ("reason", z::string().nullable().optional()), ("cost", z::object([("amountMicros", z::int()), ("currency", z::string().length(3))]).nullable()), ("approvalId", z::string().nullable())])
 }
 
 fn tool_calls() -> Schema {
@@ -1314,7 +1457,7 @@ fn runs_item() -> Schema {
 }
 
 fn routines_create_input() -> Schema {
-    z::object([("name", z::string().trim().min(1).max(200)), ("task", z::string().trim().min(1).max(20000)), ("schedule", schedule().optional()), ("grant", grant())])
+    z::object([("name", z::string().trim().min(1).max(200)), ("task", task()), ("schedule", schedule(time_zone()).optional()), ("grant", grant())])
 }
 
 fn routines_create_output() -> Schema {
@@ -1331,6 +1474,7 @@ fn routines_create_tool() -> Tool {
         scope: ToolScope::Either,
         tables: vec!["ai_routines", "platform_objects"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "ai", action: RoleAction::Create },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
@@ -1350,8 +1494,8 @@ fn routines_update_input() -> Schema {
     z::object([
         ("id", z::uuid()),
         ("name", z::string().trim().min(1).max(200).optional()),
-        ("task", z::string().trim().min(1).max(20000).optional()),
-        ("schedule", schedule().nullable().optional()),
+        ("task", task().optional()),
+        ("schedule", schedule(time_zone()).nullable().optional()),
         ("grant", grant().optional()),
     ])
 }
@@ -1411,6 +1555,7 @@ fn routines_triggers_set_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["ai_routines"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "ai", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
@@ -1484,7 +1629,7 @@ fn routines_webhook_receive_tool() -> Tool {
 }
 
 fn routines_list_input() -> Schema {
-    z::object([])
+    z::object([("trash", z::union(vec![z::boolean(), z::enumeration(&["true", "false"]).transform(|v| Value::Bool(v == "true"))]).optional())])
 }
 
 fn routines_list_output() -> Schema {
@@ -1495,7 +1640,7 @@ fn routines_list_tool() -> Tool {
     Tool {
         name: "routines.list",
         title: "List Routines",
-        description: "Your own Routines; an Admin sees every Routine in the Sub-account (at Account scope, the Account's own), each with its schedule, Grant, sponsor and spending.",
+        description: "Your own Routines; an Admin sees every Routine in the Sub-account (at Account scope, the Account's own), each with its schedule, Grant, sponsor and spending; with trash, the ones in the trash instead.",
         input: routines_list_input(),
         output: routines_list_output(),
         scope: ToolScope::Either,
@@ -1522,7 +1667,7 @@ fn routines_get_output() -> Schema {
         ("id", z::uuid()),
         ("name", z::string()),
         ("task", z::string()),
-        ("schedule", schedule().nullable()),
+        ("schedule", schedule(z::string()).nullable()),
         (
             "triggers",
             z::array(z::discriminated_union(
@@ -1581,6 +1726,7 @@ fn routines_pause_tool() -> Tool {
         scope: ToolScope::Either,
         tables: vec!["ai_routines"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "ai", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
@@ -1611,6 +1757,7 @@ fn routines_resume_tool() -> Tool {
         scope: ToolScope::Either,
         tables: vec!["ai_routines"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "ai", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
@@ -1671,6 +1818,7 @@ fn routines_delete_tool() -> Tool {
         scope: ToolScope::Either,
         tables: vec!["ai_routines"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         undo: UndoRule::Tool {
             tool: "activity-log.undo",
             restores_paused: Some(BTreeMap::from([
@@ -1679,6 +1827,7 @@ fn routines_delete_tool() -> Tool {
                 ("nextRunAt".to_owned(), None),
             ])),
             remade_as: None,
+            leaves: Vec::new(),
         },
         permission: Permission { module: "ai", action: RoleAction::Delete },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
@@ -1687,6 +1836,65 @@ fn routines_delete_tool() -> Tool {
         not_shown_once: vec!["webhook.secret"],
         includes: vec!["grants.get"],
         handler: handler(routines_delete),
+        ..Tool::default()
+    }
+}
+
+fn routines_restore_input() -> Schema {
+    z::object([("id", z::uuid())])
+}
+
+fn routines_restore_output() -> Schema {
+    routines_create_output_shape()
+}
+
+fn routines_restore_tool() -> Tool {
+    Tool {
+        name: "routines.restore",
+        title: "Restore a Routine",
+        description: "Brings a Routine back from the trash with its runs, paused until someone resumes it. The times it missed do not run.",
+        input: routines_restore_input(),
+        output: routines_restore_output(),
+        scope: ToolScope::Either,
+        tables: vec!["ai_routines"],
+        action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
+        undo: UndoRule::by("activity-log.undo"),
+        permission: Permission { module: "ai", action: RoleAction::Delete },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("AI usage and keys are the Sub-account's own, not setup a Snapshot copies.") },
+        examples: vec![json!({ "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        not_shown_once: vec!["webhook.secret"],
+        includes: vec!["grants.get"],
+        handler: handler(routines_restore),
+        ..Tool::default()
+    }
+}
+
+fn routines_tools_search_input() -> Schema {
+    z::object([("query", z::string().trim().min(1).max(200)), ("limit", z::coerce_number().int().gte(1).lte(50).optional())])
+}
+
+fn routines_tools_search_output() -> Schema {
+    z::object([("tools", z::array(z::object([("name", z::string()), ("title", z::string()), ("description", z::string())])))])
+}
+
+fn routines_tools_search_tool() -> Tool {
+    Tool {
+        name: "routines.tools.search",
+        title: "Find actions for a Routine",
+        description: "Finds the tools a Routine you set up may be given in its Grant, by words such as \"text a customer\", best first.",
+        input: routines_tools_search_input(),
+        output: routines_tools_search_output(),
+        scope: ToolScope::Either,
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "ai", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("AI usage and keys are the Sub-account's own, not setup a Snapshot copies.") },
+        examples: vec![json!({ "query": "text a customer" })],
+        handler: handler(routines_tools_search),
         ..Tool::default()
     }
 }
@@ -1727,7 +1935,9 @@ fn routines_runs_step_input() -> Schema {
         ("routineId", z::uuid()),
         ("runId", z::uuid()),
         ("step", z::enumeration(&["begin", "think", "connector"])),
-        ("messages", z::array(z::object([("role", z::enumeration(&["system", "user", "assistant", "tool"])), ("content", z::string().max(400000))])).max(200).optional()),
+        ("messages", z::array(z::object([("role", z::enumeration(&["system", "user", "assistant", "tool"])), ("content", z::string().max(400000))])).max(5000).optional()),
+        ("last", z::boolean().optional()),
+        ("files", z::array(crate::tools::gateway::file()).max(crate::files::MOST_FILES).optional()),
         ("call", z::object([("name", z::string().min(3).max(300)), ("input", z::record(z::string(), z::unknown()).optional())]).optional()),
     ])
 }
@@ -1740,6 +1950,7 @@ fn routines_runs_step_output() -> Schema {
         ("reply", crate::schemas::reply().nullable()),
         ("usage", crate::schemas::usage().nullable()),
         ("connected", z::array(z::string()).optional()),
+        ("now", z::string().optional()),
         ("answer", z::string().optional()),
     ])
 }
@@ -1777,7 +1988,7 @@ fn routines_due_tool() -> Tool {
     Tool {
         name: "routines.due",
         title: "Run a Routine when it is due",
-        description: "For the engine's timers only: runs a Routine at its scheduled time, and a run a webhook or an event queued; then sets its next scheduled run. A scheduled time that passed while its Sub-account was in the trash or paused runs nothing: only its next run is set.",
+        description: "For the engine's timers only: runs a Routine at its scheduled time, and a run a webhook or an event queued; then sets its next scheduled run. A run cut off by a stopped server is closed as failed once an hour passed since its last model call. A scheduled time that passed while its Sub-account was in the trash or paused runs nothing: only its next run is set.",
         input: routines_due_input(),
         output: routines_due_output(),
         scope: ToolScope::SubAccount,
@@ -1808,7 +2019,7 @@ fn routines_account_due_tool() -> Tool {
     Tool {
         name: "routines.account.due",
         title: "Run an Account's Routine when it is due",
-        description: "For the engine's timers only: runs a Routine at its scheduled time, and a run a webhook or an event queued; then sets its next scheduled run. A scheduled time that passed while its Sub-account was in the trash or paused runs nothing: only its next run is set.",
+        description: "For the engine's timers only: runs a Routine at its scheduled time, and a run a webhook or an event queued; then sets its next scheduled run. A run cut off by a stopped server is closed as failed once an hour passed since its last model call. A scheduled time that passed while its Sub-account was in the trash or paused runs nothing: only its next run is set.",
         input: routines_account_due_input(),
         output: routines_account_due_output(),
         scope: ToolScope::Account,
@@ -1840,6 +2051,8 @@ pub fn routine_tools() -> Vec<Tool> {
         routines_resume_tool(),
         routines_run_tool(),
         routines_delete_tool(),
+        routines_restore_tool(),
+        routines_tools_search_tool(),
         routines_takeover_tool(),
         routines_runs_step_tool(),
         routines_due_tool(),

@@ -38,7 +38,7 @@ fn forbidden(message: impl Into<String>) -> Error {
 }
 
 impl CallServices {
-    async fn authorize(&self, name: &str, gate: bool) -> Result<(), Error> {
+    async fn authorize(&self, name: &str, gate: bool, asked: bool) -> Result<(), Error> {
         let Some(target) = self.rt.registry().get(name) else { return Ok(()) };
         let call = &self.call;
         let kind = call.tenant().principal.kind;
@@ -79,7 +79,8 @@ impl CallServices {
         request.sensitive = sensitive && !by_person;
         request.db = self.scope.db().cloned();
         request.queued = call.held_to_rights_now;
-        match self.rt.0.permissions.check(&request).await? {
+        request.asked = asked;
+        match self.rt.decide(call, &request).await? {
             PermissionDecision::Deny { as_: Some(madops_base_core::permission::DenyAs::NotFound), .. } => return Err(Error::Tool(ToolError::not_found("Not found."))),
             PermissionDecision::Deny { reason, .. } => return Err(forbidden(reason)),
             PermissionDecision::ApprovalRequired { .. } => return Err(forbidden(format!("{name} needs a person's approval; ask for this call with it."))),
@@ -134,7 +135,7 @@ impl CallServices {
 #[async_trait]
 impl Services for CallServices {
     fn now(&self) -> i64 {
-        self.rt.now()
+        self.call.as_of.unwrap_or_else(|| self.rt.now())
     }
 
     fn tenant(&self) -> TenantContext {
@@ -174,19 +175,23 @@ impl Services for CallServices {
     }
 
     async fn may_do(&self, module: &str, action: RoleAction) -> Result<bool, Error> {
-        Ok(self.rt.may_do_all(&self.call, &self.scope, false, &[(module.to_owned(), action)]).await.map_err(crate::call::Fail::into_error)?.first() == Some(&true))
+        Ok(self.rt.may_do_all(&self.call, &self.scope, false, false, &[(module.to_owned(), action)]).await.map_err(crate::call::Fail::into_error)?.first() == Some(&true))
+    }
+
+    async fn may_do_to_record(&self, module: &str, action: RoleAction) -> Result<bool, Error> {
+        Ok(self.rt.may_do_all(&self.call, &self.scope, false, true, &[(module.to_owned(), action)]).await.map_err(crate::call::Fail::into_error)?.first() == Some(&true))
     }
 
     async fn may_take(&self, module: &str, action: RoleAction) -> Result<bool, Error> {
-        Ok(self.rt.may_do_all(&self.call, &self.scope, true, &[(module.to_owned(), action)]).await.map_err(crate::call::Fail::into_error)?.first() == Some(&true))
+        Ok(self.rt.may_do_all(&self.call, &self.scope, true, false, &[(module.to_owned(), action)]).await.map_err(crate::call::Fail::into_error)?.first() == Some(&true))
     }
 
     async fn may_do_all(&self, rights: &[(String, RoleAction)]) -> Result<Vec<bool>, Error> {
-        self.rt.may_do_all(&self.call, &self.scope, false, rights).await.map_err(crate::call::Fail::into_error)
+        self.rt.may_do_all(&self.call, &self.scope, false, false, rights).await.map_err(crate::call::Fail::into_error)
     }
 
     fn keep(&self, write: KeptWrite) {
-        lock(&self.scope.kept).push(Kept { tenant: self.call.tenant(), tool: self.call.tool.name.to_owned(), write });
+        lock(&self.scope.kept).push(Kept { tenant: self.call.tenant(), tool: self.call.tool.name.to_owned(), claims: lock(&self.call.live).claims.all(), write });
     }
 
     fn tools(&self) -> Caller {
@@ -256,7 +261,7 @@ impl Services for CallServices {
     }
 
     async fn authorize_as(&self, tool: &str) -> Result<(), Error> {
-        self.authorize(tool, true).await
+        self.authorize(tool, true, true).await
     }
 
     async fn authorize_change(&self, tools: &[String]) -> Result<(), Error> {
@@ -275,12 +280,12 @@ impl Services for CallServices {
             .collect();
         if made.is_empty() {
             if let Some(outermost) = known.first() {
-                self.authorize(outermost, false).await?;
+                self.authorize(outermost, false, false).await?;
             }
             return Ok(());
         }
         for name in &made {
-            self.authorize(name, true).await?;
+            self.authorize(name, true, false).await?;
         }
         let parts: Vec<String> = callers.iter().filter(|name| !made.contains(name)).cloned().collect();
         let Some(db) = self.scope.db() else { return Ok(()) };
@@ -298,12 +303,16 @@ impl Services for CallServices {
 
     async fn claim_in(&self, db: &Db) -> Result<(), Error> {
         if self.call.tool.changes() {
-            Claim::Call(self.call.tool.name.to_owned()).apply(db).await?;
+            let claims = lock(&self.call.live).claims.all();
+            for claim in claims {
+                claim.apply(db).await?;
+            }
         }
         Ok(())
     }
 
     async fn outside(&self, work: OutsideWork, options: Option<OutsideOptions>) -> Result<Value, Error> {
+        madops_base_core::outside::leave().await;
         let call = &self.call;
         let name = call.tool.name;
         {
@@ -316,7 +325,7 @@ impl Services for CallServices {
             }
         }
         let detach = self.scope.detacher().filter(|_| call.via.is_empty() || call.detached);
-        let Some(detach) = detach else { return work(self.tools()).await };
+        let Some(detach) = detach else { return madops_base_core::outside::in_time(name, work(self.tools())).await };
         if self.recorder.as_ref().is_some_and(|recorder| recorder.held().recorded()) {
             return Err(Error::other(format!("{name} recorded a change before working outside its transaction; record changes after.")));
         }
@@ -326,6 +335,7 @@ impl Services for CallServices {
 
     async fn reserve(&self, ask: ReserveRequest) -> Result<Option<HeldReservation>, Error> {
         self.write_only("reserves Wallet money")?;
+        madops_base_core::outside::leave().await;
         let Some(recorder) = &self.recorder else { return Ok(None) };
         let Some(reservations) = self.rt.0.seams.find::<dyn Reservations>() else { return Ok(None) };
         let tenant = self.call.tenant();

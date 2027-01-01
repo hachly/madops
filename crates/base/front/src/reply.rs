@@ -4,7 +4,7 @@
 
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
-use madops_base_core::error::{OutsideToolError, ToolError};
+use madops_base_core::error::ToolError;
 use madops_base_core::json::{js_number, stringify};
 use serde_json::{Value, json};
 
@@ -58,13 +58,6 @@ impl Reply {
             }
         }
         response
-    }
-
-    pub fn outside_error(mut self, error: &OutsideToolError) -> Answer {
-        if let Some(seconds) = error.retry_after_seconds() {
-            self.header("Retry-After", js_number(seconds));
-        }
-        self.json(error.status(), &json!({ "error": error.body() }))
     }
 
     pub fn error(mut self, error: &ToolError) -> Answer {

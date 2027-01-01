@@ -7,18 +7,19 @@ use std::sync::Arc;
 use base64::Engine;
 use madops_base::context::{Ctx, kept};
 use madops_base::db::{Db, Param, Row, database_now};
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::node_base64;
 use madops_base::json::iso_ms;
 use madops_base::record::attachments::FilePut;
+use madops_base::record::exports::{EXPORT_KINDS, export_is_over};
 use madops_base::record::{
-    EXAMPLE_ID, ID, PRINCIPALS, Place, RecordInfo, SaveOptions, StateChange, VisibleOptions, changed, db_of, forbidden, hidden_file_fields, invalid, iso, load_field, may_do, not_found, one,
-    place_of, record_lines, record_tool, require_kind_right, rows, save_states, state_of, text, visible_record,
+    EXAMPLE_ID, ID, PRINCIPALS, Place, RecordInfo, SaveOptions, StateChange, VisibleOptions, changed, db_of, forbidden, hidden_file_fields, hidden_files, invalid, iso, load_field, may_do, names_shown, not_found, one,
+    place_of, record_lines, record_tool, require_kind_right, rows, save_states, seen_live_ids, state_of, text, visible_record,
 };
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::words::right_in_words;
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -26,6 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::files::{FILE_SIZE_LIMIT_BYTES, base64_size, issue_link};
 use crate::schemas::{file_folder, record_file};
 use crate::types::Records;
+use madops_base::json::str_of;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileRow {
@@ -37,12 +39,14 @@ pub struct FileRow {
     pub folder_id: Option<String>,
     pub field_id: Option<String>,
     pub note_id: Option<String>,
+    pub original_id: Option<String>,
+    pub erased: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
     pub version: i64,
 }
 
-const COLUMNS: &str = "id, record_id, name, content_type, size, folder_id, field_id, note_id, created_at, deleted_at, version";
+const COLUMNS: &str = "id, record_id, name, content_type, size, folder_id, field_id, note_id, original_id, erased_at IS NOT NULL AS erased, created_at, deleted_at, version";
 
 fn to_file(row: &Row) -> FileRow {
     FileRow {
@@ -54,6 +58,8 @@ fn to_file(row: &Row) -> FileRow {
         folder_id: row.str("folder_id"),
         field_id: row.str("field_id"),
         note_id: row.str("note_id"),
+        original_id: row.str("original_id"),
+        erased: row.bool("erased") == Some(true),
         created_at: row.string("created_at"),
         deleted_at: iso(&row.value("deleted_at")),
         version: row.i64("version").unwrap_or(0),
@@ -61,7 +67,7 @@ fn to_file(row: &Row) -> FileRow {
 }
 
 pub fn file_out(f: &FileRow) -> Value {
-    json!({
+    let mut out = json!({
         "id": f.id,
         "recordId": f.record_id,
         "name": f.name,
@@ -70,7 +76,11 @@ pub fn file_out(f: &FileRow) -> Value {
         "folderId": f.folder_id,
         "fieldId": f.field_id,
         "deletedAt": f.deleted_at,
-    })
+    });
+    if f.erased {
+        out["erased"] = json!(true);
+    }
+    out
 }
 
 fn file_snapshot(f: &FileRow) -> Value {
@@ -106,7 +116,7 @@ pub async fn files_of_notes(db: &Db, place: &Place, note_ids: &[String]) -> Resu
     }
     let found = rows(
         db,
-        &format!("SELECT {COLUMNS} FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND note_id = ANY ($3::uuid[]) ORDER BY created_at, id"),
+        &format!("SELECT {COLUMNS} FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND note_id = ANY ($3::uuid[]) AND deleted_at IS NULL ORDER BY created_at, id"),
         &[text(&place.sub_account_id), text(&place.account_id), Param::array(note_ids)],
     )
     .await?;
@@ -242,15 +252,18 @@ async fn visible_file(ctx: &Ctx, place: &Place, file_id: &str, lock: bool) -> Re
         _ => return Err(not_found().into()),
     };
     let record = visible_record(ctx, place, &file.record_id, VisibleOptions { lock, trash: false }).await?;
-    if let Some(field_id) = &file.field_id {
-        if hidden_file_fields(ctx, place, &record.kind).await?.contains(field_id) {
-            return Err(not_found().into());
-        }
-    }
-    if file.note_id.is_some() && !may_do(ctx, place, "notes", RoleAction::View).await? {
+    if !hidden_files(ctx, place, std::slice::from_ref(&file.id)).await?.is_empty() {
         return Err(not_found().into());
     }
     Ok((file, record))
+}
+
+async fn readable_file(ctx: &Ctx, place: &Place, file_id: &str, lock: bool) -> Result<(FileRow, RecordInfo), Error> {
+    let found = visible_file(ctx, place, file_id, lock).await?;
+    if found.0.erased {
+        return Err(invalid("fileId", "This file was erased with the person it belonged to.").into());
+    }
+    Ok(found)
 }
 
 fn opt(value: Option<&str>) -> Param {
@@ -268,31 +281,44 @@ async fn set_file_columns(db: &Db, place: &Place, id: &str, folder_id: Param, de
     Ok(to_file(&saved))
 }
 
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
+async fn goes_on(ctx: &Ctx, place: &Place, input: &Value) -> Result<(RecordInfo, Option<String>, Option<String>), Error> {
+    let db = db_of(ctx)?;
+    let record = visible_record(ctx, place, str_of(input, "recordId").unwrap_or(""), VisibleOptions { lock: true, trash: false }).await?;
+    require_kind_right(ctx, place, &record.kind, RoleAction::Edit, None, None).await?;
+    let folder_id = str_of(input, "folderId").map(str::to_owned);
+    let field_id = str_of(input, "fieldId").map(str::to_owned);
+    if let Some(folder_id) = &folder_id {
+        folder_of(db, place, &record.id, folder_id, "folderId").await?;
+    }
+    if let Some(field_id) = &field_id {
+        let def = load_field(db, place, field_id, false).await?;
+        let refused = match &def {
+            None => true,
+            Some(def) => def.deleted_at.is_some() || def.kind != record.kind || def.type_ != "file" || hidden_file_fields(ctx, place, &record.kind).await?.contains(&def.id),
+        };
+        if refused {
+            return Err(invalid("fieldId", "There is no file field of this kind with that id.").into());
+        }
+    }
+    Ok((record, folder_id, field_id))
+}
+
+async fn fill_field(ctx: &Ctx, place: &Place, record: &RecordInfo, field_id: Option<&str>, file_id: &str) -> Result<(), Error> {
+    let Some(field_id) = field_id else { return Ok(()) };
+    let db = db_of(ctx)?;
+    let mut next = state_of(&record.shared());
+    next.fields.insert(field_id.to_owned(), Value::String(file_id.to_owned()));
+    let defs_of = Records::defs_of(db, place);
+    let lines = save_states(db, place, &[StateChange { record: record.clone(), next }], &defs_of, SaveOptions::default()).await?;
+    record_lines(ctx, &lines, None);
+    Ok(())
 }
 
 async fn upload(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let content = check_size(str_of(&input, "contentBase64").unwrap_or(""), "contentBase64")?;
-    let record = visible_record(&ctx, &place, str_of(&input, "recordId").unwrap_or(""), VisibleOptions { lock: true, trash: false }).await?;
-    require_kind_right(&ctx, &place, &record.kind, RoleAction::Edit, None, None).await?;
-    let folder_id = str_of(&input, "folderId").map(str::to_owned);
-    let field_id = str_of(&input, "fieldId").map(str::to_owned);
-    if let Some(folder_id) = &folder_id {
-        folder_of(db, &place, &record.id, folder_id, "folderId").await?;
-    }
-    if let Some(field_id) = &field_id {
-        let def = load_field(db, &place, field_id, false).await?;
-        let refused = match &def {
-            None => true,
-            Some(def) => def.deleted_at.is_some() || def.kind != record.kind || def.type_ != "file" || hidden_file_fields(&ctx, &place, &record.kind).await?.contains(&def.id),
-        };
-        if refused {
-            return Err(invalid("fieldId", "There is no file field of this kind with that id.").into());
-        }
-    }
+    let (record, folder_id, field_id) = goes_on(&ctx, &place, &input).await?;
     let file = save_file(
         &records,
         db,
@@ -303,20 +329,91 @@ async fn upload(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, 
             name: str_of(&input, "name").unwrap_or(""),
             content_type: str_of(&input, "contentType").unwrap_or(""),
             content: &content,
-            folder_id: folder_id.clone(),
+            folder_id,
             field_id: field_id.clone(),
             note_id: None,
         },
     )
     .await?;
-    if let Some(field_id) = &field_id {
-        let mut next = state_of(&record.shared());
-        next.fields.insert(field_id.clone(), Value::String(file.id.clone()));
-        let defs_of = Records::defs_of(db, &place);
-        let lines = save_states(db, &place, &[StateChange { record: record.clone(), next }], &defs_of, SaveOptions::default()).await?;
-        record_lines(&ctx, &lines, None);
-    }
+    fill_field(&ctx, &place, &record, field_id.as_deref(), &file.id).await?;
     Ok(file_out(&file))
+}
+
+async fn attach(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let (source, from) = readable_file(&ctx, &place, str_of(&input, "fileId").unwrap_or(""), true).await?;
+    let (record, folder_id, field_id) = goes_on(&ctx, &place, &input).await?;
+    if record.id == from.id {
+        return Err(invalid("fileId", "This file is already on that Record.").into());
+    }
+    let original = source.original_id.as_deref().unwrap_or(&source.id);
+    let there = one(
+        db,
+        &format!(
+            "SELECT {COLUMNS} FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND (id = $4 OR original_id = $4)
+       AND field_id IS NOT DISTINCT FROM $5 AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1"
+        ),
+        &[text(&place.sub_account_id), text(&place.account_id), text(&record.id), text(original), opt(field_id.as_deref())],
+    )
+    .await?;
+    let file = match &there {
+        Some(there) => to_file(there),
+        None => {
+            let made = one(
+                db,
+                &format!(
+                    "INSERT INTO record_files (sub_account_id, account_id, id, record_id, name, content_type, size, folder_id, field_id, storage_key, original_id, created_by_kind, created_by_id)
+     SELECT sub_account_id, account_id, $4, $5, name, content_type, size, $6, $7, storage_key, $8, $9, $10
+       FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING {COLUMNS}"
+                ),
+                &[
+                    text(&place.sub_account_id),
+                    text(&place.account_id),
+                    text(&source.id),
+                    text(new_id()),
+                    text(&record.id),
+                    opt(folder_id.as_deref()),
+                    opt(field_id.as_deref()),
+                    text(original),
+                    text(ctx.tenant.principal.kind.as_str()),
+                    text(&ctx.tenant.principal.id),
+                ],
+            )
+            .await?
+            .ok_or_else(|| Error::other("an inserted file came back empty"))?;
+            let made = to_file(&made);
+            log_file(&ctx, None, &made);
+            made
+        }
+    };
+    fill_field(&ctx, &place, &record, field_id.as_deref(), &file.id).await?;
+    let out = file_out(&file);
+    Ok(if ctx.activity.recorded() { out } else { kept(&ctx, out) })
+}
+
+async fn owned_file(records: &Records, ctx: &Ctx, place: &Place, file_id: &str) -> Result<Row, Error> {
+    let owned = one(
+        db_of(ctx)?,
+        "SELECT owner_kind, owner_id, name, content_type, storage_key, deleted_at IS NOT NULL AS gone FROM owned_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND (deleted_at IS NULL OR owner_kind = ANY ($4::text[]) AND name <> 'erased')",
+        &[text(&place.sub_account_id), text(&place.account_id), text(file_id), Param::array(&EXPORT_KINDS)],
+    )
+    .await?;
+    let Some(owned) = owned else { return Err(not_found().into()) };
+    let owners = records.file_owners();
+    let Some(owner) = owners.get(&owned.string("owner_kind")) else { return Err(not_found().into()) };
+    if !owner.can_open(ctx, place, &owned.string("owner_id"), Some(file_id)).await? {
+        return Err(not_found().into());
+    }
+    if let Some((module, action)) = owner.right() {
+        if !may_do(ctx, place, &module, action).await? {
+            return Err(forbidden(format!("Your Role does not allow you to {}, which opening this file needs.", right_in_words(&module, action.as_str())), None).into());
+        }
+    }
+    if owned.bool("gone") == Some(true) {
+        return Err(ToolError::new(ErrorCode::NotFound, export_is_over()).into());
+    }
+    Ok(owned)
 }
 
 async fn link(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -324,26 +421,10 @@ async fn link(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
     let db = db_of(&ctx)?;
     let file_id = str_of(&input, "fileId").unwrap_or("");
     if load_file(db, &place, file_id, false).await?.is_none() {
-        let owned = one(
-            db,
-            "SELECT owner_kind, owner_id FROM owned_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND deleted_at IS NULL",
-            &place_params(&place, file_id),
-        )
-        .await?;
-        let Some(owned) = owned else { return Err(not_found().into()) };
-        let owners = records.file_owners();
-        let Some(owner) = owners.get(&owned.string("owner_kind")) else { return Err(not_found().into()) };
-        if !owner.can_open(&ctx, &place, &owned.string("owner_id"), Some(file_id)).await? {
-            return Err(not_found().into());
-        }
-        if let Some((module, action)) = owner.right() {
-            if !may_do(&ctx, &place, &module, action).await? {
-                return Err(forbidden(format!("Your Role does not allow you to {}, which opening this file needs.", right_in_words(&module, action.as_str())), None).into());
-            }
-        }
+        owned_file(&records, &ctx, &place, file_id).await?;
         return Ok(serde_json::to_value(issue_link(&*records.links(), &place, file_id)).unwrap_or(Value::Null));
     }
-    let (file, _) = visible_file(&ctx, &place, file_id, false).await?;
+    let (file, _) = readable_file(&ctx, &place, file_id, false).await?;
     Ok(serde_json::to_value(issue_link(&*records.links(), &place, &file.id)).unwrap_or(Value::Null))
 }
 
@@ -355,50 +436,61 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let now = iso_ms(database_now(db).await?);
     let after = set_file_columns(db, &place, &file.id, opt(file.folder_id.as_deref()), text(now)).await?;
     log_file(&ctx, Some(&file), &after);
-    Ok(file_out(&after))
+    let others = rows(
+        db,
+        "SELECT DISTINCT record_id FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND (id = $3 OR original_id = $3) AND record_id <> $4 AND deleted_at IS NULL",
+        &[text(&place.sub_account_id), text(&place.account_id), text(file.original_id.as_deref().unwrap_or(&file.id)), text(&record.id)],
+    )
+    .await?;
+    let seen = seen_live_ids(&ctx, &place, &others.iter().map(|r| r.string("record_id")).collect::<Vec<_>>()).await?;
+    let names = names_shown(&ctx, &place, &seen).await?;
+    let mut out = file_out(&after);
+    out["alsoOn"] = names.values().filter(|name| !name.is_empty()).cloned().collect();
+    Ok(out)
 }
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let record = visible_record(&ctx, &place, str_of(&input, "recordId").unwrap_or(""), VisibleOptions::default()).await?;
-    let files = rows(
+    let files: Vec<FileRow> = rows(
         db,
         &format!("SELECT {COLUMNS} FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND deleted_at IS NULL ORDER BY created_at, id"),
         &place_params(&place, &record.id),
     )
-    .await?;
+    .await?
+    .iter()
+    .map(to_file)
+    .collect();
     let folders = rows(
         db,
         &format!("SELECT {FOLDER_COLUMNS} FROM record_file_folders WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND deleted_at IS NULL ORDER BY lower(name)"),
         &place_params(&place, &record.id),
     )
     .await?;
-    let hidden = hidden_file_fields(&ctx, &place, &record.kind).await?;
-    let notes = may_do(&ctx, &place, "notes", RoleAction::View).await?;
-    let files: Vec<Value> = files
-        .iter()
-        .map(to_file)
-        .filter(|f| f.field_id.as_ref().is_none_or(|id| !hidden.contains(id)) && (notes || f.note_id.is_none()))
-        .map(|f| file_out(&f))
-        .collect();
-    let folders: Vec<Value> = folders.iter().map(|r| folder_out(&to_folder(r))).collect();
+    let hidden = hidden_files(&ctx, &place, &files.iter().map(|f| f.id.clone()).collect::<Vec<_>>()).await?;
+    let folders: Vec<FolderRow> = folders.iter().map(to_folder).collect();
+    let listed = |id: Option<String>| id.filter(|id| folders.iter().any(|f| f.id == *id));
+    let files: Vec<Value> = files.iter().filter(|f| !hidden.contains(&f.id)).map(|f| file_out(&FileRow { folder_id: listed(f.folder_id.clone()), ..f.clone() })).collect();
+    let folders: Vec<Value> = folders.iter().map(|f| folder_out(&FolderRow { parent_id: listed(f.parent_id.clone()), ..f.clone() })).collect();
     Ok(json!({ "files": files, "folders": folders }))
 }
 
 async fn content(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
-    let (file, _) = visible_file(&ctx, &place, str_of(&input, "fileId").unwrap_or(""), false).await?;
-    let key = one(db_of(&ctx)?, "SELECT storage_key FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &place_params(&place, &file.id)).await?;
-    let bytes = match key {
-        Some(key) => records.files().get_at(&place, &key.string("storage_key")).await?,
-        None => None,
+    let db = db_of(&ctx)?;
+    let file_id = str_of(&input, "fileId").unwrap_or("");
+    let file = if load_file(db, &place, file_id, false).await?.is_some() {
+        readable_file(&ctx, &place, file_id, false).await?;
+        one(db, "SELECT name, content_type, storage_key FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &place_params(&place, file_id)).await?.ok_or_else(not_found)?
+    } else {
+        owned_file(&records, &ctx, &place, file_id).await?
     };
-    let Some(bytes) = bytes else { return Err(not_found().into()) };
+    let Some(bytes) = records.files().get_at(&place, &file.string("storage_key")).await? else { return Err(not_found().into()) };
     Ok(json!({
-        "id": file.id,
-        "name": file.name,
-        "contentType": file.content_type,
+        "id": file_id,
+        "name": file.string("name"),
+        "contentType": file.string("content_type"),
         "size": bytes.len(),
         "contentBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
     }))
@@ -541,11 +633,25 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         ..Tool::default()
     });
 
+    let attach_tool = record_tool(Tool {
+        name: "records.files.attach",
+        title: "Put a file on another Record too",
+        description: "Puts a file that is already on one Record, such as a photo the Contact sent, on another Record too, optionally into one of its folders or one of its file custom fields. It stays one stored file: deleting it on one Record leaves it on the other, and erasing the person it belongs to erases it on both.",
+        input: z::object([("fileId", ID.clone()), ("recordId", ID.clone()), ("folderId", ID.clone().optional()), ("fieldId", ID.clone().optional())]),
+        output: record_file(),
+        tables: vec!["record_files", "record_state"],
+        action_class: ActionClass::Reversible,
+        permission: EDIT,
+        examples: vec![json!({ "fileId": EXAMPLE_ID, "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c" })],
+        handler: handler(attach),
+        ..Tool::default()
+    });
+
     let linking = records.clone();
     let link_tool = record_tool(Tool {
         name: "records.files.link",
         title: "Open a file",
-        description: "A short-lived link (at most 15 minutes) to one file, on the file host, issued after checking that the caller may see its Record, or, for a file of another object (an import's rejected rows, an export), that object.",
+        description: "A short-lived link (at most 15 minutes) to one file, on the file host, issued after checking that the caller may see its Record, or, for a file of another object (an import's rejected rows, an export), that object. An export's file is kept for 30 days.",
         input: z::object([("fileId", ID.clone())]),
         output: z::object([("url", z::url()), ("expiresAt", z::bounded_instant())]),
         tables: Vec::new(),
@@ -559,11 +665,12 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
     let remove_tool = record_tool(Tool {
         name: "records.files.delete",
         title: "Delete a file",
-        description: "Moves a file to the trash, where it can be restored for 30 days.",
+        description: "Moves a file to the trash, where it can be restored for 90 days. Where the same file is also on other Records, it stays there (alsoOn: their names).",
         input: z::object([("fileId", ID.clone())]),
-        output: record_file(),
+        output: record_file().extend([("alsoOn", z::array(z::string()))]),
         tables: vec!["record_files"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: EDIT,
         examples: vec![json!({ "fileId": EXAMPLE_ID })],
         handler: handler(remove),
@@ -590,14 +697,14 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
     let content_tool = record_tool(Tool {
         name: "records.files.content",
         title: "Read a Record file's bytes",
-        description: "The bytes of a file on a Record the caller sees, for a tool that works on them (an AI agent reading a photo the Contact sent); it runs only inside those tools. A file in the trash is not found.",
+        description: "The bytes of a file on a Record the caller sees, or of a file sent with an email they see, for a tool that works on them (an AI agent reading a photo the Contact sent); it runs only inside those tools. A file in the trash is not found.",
         input: z::object([("fileId", ID.clone())]),
         output: z::object([("id", ID.clone()), ("name", z::string()), ("contentType", z::string()), ("size", z::number().int().nonnegative()), ("contentBase64", z::string())]),
         tables: Vec::new(),
         action_class: ActionClass::Read,
         permission: VIEW,
         principals,
-        nested_in: Some(vec!["live-ai-agents.turns.run", "ai.generate"]),
+        nested_in: Some(vec!["live-ai-agents.turns.run", "ai.generate", "ai.text.draft"]),
         examples: vec![json!({ "fileId": EXAMPLE_ID })],
         handler: handler(move |input, ctx| content(reading.clone(), input, ctx)),
         ..Tool::default()
@@ -639,6 +746,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         output: z::object([("id", ID.clone()), ("movedFileIds", z::array(ID.clone()))]),
         tables: vec!["record_file_folders", "record_files"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: EDIT,
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(folder_delete),
@@ -659,7 +767,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         ..Tool::default()
     });
 
-    vec![upload_tool, link_tool, remove_tool, list_tool, content_tool, folder_create_tool, folder_update_tool, folder_delete_tool, move_tool]
+    vec![upload_tool, attach_tool, link_tool, remove_tool, list_tool, content_tool, folder_create_tool, folder_update_tool, folder_delete_tool, move_tool]
 }
 
 async fn restore_file_folder(db: &Db, place: &Place, id: &str, name: Param, parent_id: Param, deleted_at: Param) -> Result<FolderRow, Error> {

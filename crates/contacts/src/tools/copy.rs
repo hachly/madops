@@ -10,6 +10,7 @@ use madops_base::record::visitor_fields::carry_visitor_fields;
 use madops_base::record::{EXAMPLE_ID, FieldDef, ID, LoadFields, Place, db_of, hidden_keys, invalid, load_fields, not_found, record_tool, text};
 use madops_base::seams::copying::{CopyAsk, copy_target};
 use madops_base::shared::js;
+use madops_base::shared::wall_clock::is_full_time_zone_name;
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -97,8 +98,9 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     put("companyName", get("companyName"));
     put("dateOfBirth", get("dateOfBirth"));
     put("address", get("address"));
-    put("timeZone", get("timeZone"));
+    put("timeZone", get("timeZone").filter(|zone| zone.as_str().is_some_and(is_full_time_zone_name)));
     put("source", get("source"));
+    put("unconfirmed", get("unconfirmed"));
     put("dnd", (!dnd.is_empty()).then(|| Value::Array(dnd.clone())));
     put("tags", Some(Value::Array(source.get("tags").and_then(Value::as_array).into_iter().flatten().map(|t| t.get("name").cloned().unwrap_or(Value::Null)).collect())));
     put("fields", Some(Value::Object(fields)));

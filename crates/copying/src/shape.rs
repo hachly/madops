@@ -7,9 +7,12 @@ use std::sync::LazyLock;
 use madops_base::error::{Error, ToolError};
 use madops_base::js::js_keys;
 use madops_base::json::{JsonObject, stringify};
-use madops_base::seams::copying::{BindingKind, BindingNeed, CallFailed, Change, Made, Ref, SetupError, canonical};
+use madops_base::seams::copying::{BindingKind, BindingNeed, CallFailed, Change, Made, Ref, SetupCaller, SetupError, SetupKind, canonical};
 use madops_base::shared::js::trim;
 use serde_json::Value;
+
+use crate::Kind;
+pub use madops_base::json::object_of as object;
 
 pub trait Fields {
     fn field(&self, key: &str) -> &Value;
@@ -39,13 +42,6 @@ impl Fields for Value {
 pub fn fields(value: &Value) -> &JsonObject {
     static EMPTY: LazyLock<JsonObject> = LazyLock::new(JsonObject::new);
     value.as_object().unwrap_or(&EMPTY)
-}
-
-pub fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
 }
 
 pub fn select(from: &JsonObject, keys: &[&str]) -> JsonObject {
@@ -89,6 +85,17 @@ pub fn reference(kind: &str, id: &str) -> Ref {
 
 pub fn made(id: &str) -> Made {
     Made { id: id.to_owned(), enabled: true, parts: Default::default(), warnings: None }
+}
+
+pub async fn goes_live(kind: Kind, c: &SetupCaller, out: &mut Made) -> Result<(), SetupError> {
+    let went = kind.switch_on(c, &out.id).await;
+    out.enabled = went.is_ok();
+    match went {
+        Err(SetupError::Failed(failed)) => out.warnings.get_or_insert_default().push(format!("Its new version is not live yet: {}", failed.error.message)),
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    Ok(())
 }
 
 pub fn warnings(got: &Value) -> Option<Vec<String>> {

@@ -325,7 +325,6 @@ async fn statistics_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn email_stats_tools() -> Vec<Tool> {
     vec![
-        // email-campaigns.statistics.get
         record_tool(Tool {
             name: "email-campaigns.statistics.get",
             title: "Read email Campaigns' statistics",

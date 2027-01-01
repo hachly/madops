@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Su cita de {{booking.calendar}} en {{business.name}} del {{booking.start}} se canceló.",
+  "calendars.editor.notify.rescheduledBody": "Su cita de {{booking.calendar}} en {{business.name}} pasó al {{booking.start}}. Para cambiarla: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Gracias por su visita. Esperamos que todo haya ido bien.",
+  "calendars.editor.notify.defaultBody": "Tiene una cita en {{business.name}} el {{booking.start}}.\n{{booking.location}}\nPara cambiarla o cancelarla: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Le recordamos su cita en {{business.name}} del {{booking.start}}.\n{{booking.location}}\nPara cambiarla: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "Acepto recibir mensajes sobre mi cita y ofertas.",
+  "sites.chat.style.returningDefault": "¡Hola de nuevo, {{name}}! ¿En qué podemos ayudarle hoy?",
+  "sites.chat.window.noticeDefault": "Usamos los datos que comparte para responderle. Pueden aplicarse tarifas de mensajes y datos.",
+  "sites.chat.window.liveWelcomeDefault": "Ahora está chateando con nuestro equipo.",
+  "ads.editor.form.greetingDefault": "Escríbanos",
+  "ads.editor.form.greetingTextDefault": "Deje sus datos y le responderemos.",
+  "ads.editor.form.thanksDefault": "Gracias, ya está todo listo",
+  "ads.editor.form.thanksTextDefault": "Le escribiremos pronto.",
+  "ads.editor.form.buttonDefault": "Visite nuestro sitio web",
+  "money.email.blankText": "Hola, {{contact.first_name|qué tal}}:",
+  "money.email.source.startHeading": "Hola, {{contact.first_name|qué tal}}:",
+  "money.email.starter.heading": "Tu título",
+  "money.email.starter.text": "Escribe aquí tu mensaje. Lo leerá {{contact.first_name|tu contacto}}.",
+  "money.email.starter.button": "Más información",
+  "money.email.starter.question": "¿Cuál es su horario?",
+  "money.email.starter.answer": "De lunes a viernes, de 9:00 a 18:00, y los sábados por la mañana."
+}

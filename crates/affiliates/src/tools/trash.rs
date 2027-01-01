@@ -9,7 +9,7 @@ use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::record::{db_of, place_of, record_tool, rows};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -55,6 +55,7 @@ pub fn tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         on_events: vec![PURGED],
+        when_paused: Some(WhenPaused::Hold),
         examples: vec![json!({ "eventId": "00000000-0000-7000-8000-000000000000", "type": PURGED, "recordKind": null, "recordId": null })],
         handler: handler(apply),
         ..Tool::default()

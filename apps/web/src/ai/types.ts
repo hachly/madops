@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import type { AiFeature } from '@mados/shared';
+import type { } from '@mados/shared';
 import type { Money } from '../money/common.tsx';
+import type { Hearing } from './agents/catalogue.ts';
+import type { Level, ListedModel, TextLevel } from './models.ts';
 
 export type AgentStatus = 'draft' | 'live' | 'unpublished';
 export type FlowStepKind = 'ask' | 'say' | 'branch' | 'book' | 'handoff' | 'end';
@@ -22,14 +24,6 @@ export interface Goal {
   field?: string;
   then: 'end' | 'continue';
   workflowId?: string | null;
-}
-
-export interface HttpAction {
-  key: string;
-  name: string;
-  method: 'GET' | 'POST';
-  url: string;
-  params: { name: string; description?: string }[];
 }
 
 export interface TextAction {
@@ -57,6 +51,8 @@ export interface FollowUps {
   purpose: string;
 }
 
+export const USUAL_SILENCE = { seconds: 12, prompt: 'Are you still there?' };
+
 export interface VoiceSettings {
   on: boolean;
   voiceId: string;
@@ -64,19 +60,29 @@ export interface VoiceSettings {
   otherLanguages?: string[];
   interruptions: 'allow' | 'finish-sentence';
   silence: { seconds: number; prompt: string } | null;
+  silenceOff?: boolean;
   recording: boolean;
   transcripts: boolean;
   aiNotice: string | null;
   recordingNotice: string | null;
-  maxMinutes: number;
+  maxMinutes: number | null;
   engine?: string;
   flow?: 'booking';
-  hearing?: string;
+  hearing?: Hearing;
   brain?: string;
+  thinking?: Level | null;
   elevenVoiceId?: string;
+  talker?: string;
+  talkerVoiceId?: string;
   testDirection?: 'inbound' | 'outbound';
   callOpening?: string;
   voicemail?: string | null;
+  callsAnyTime?: boolean;
+}
+
+export interface AfterCall {
+  fields: { key: string; hint: string | null }[];
+  workflowId: string | null;
 }
 
 export interface AgentNeed {
@@ -95,20 +101,23 @@ export interface LiveAgent {
   greeting: string | null;
   instructions: { prompt: string | null; flow: { start: string; steps: FlowStep[]; off?: boolean } | null; goals: Goal[] };
   model: string;
+  thinking?: TextLevel | null;
   ownKeyId: string | null;
   knowledgeBaseIds: string[];
   tools: string[];
   calendarIds: string[];
   workflowIds: string[];
-  httpActions: HttpAction[];
   textActions: TextAction[];
   settableFields: string[];
   settableTags: string[];
+  afterCall?: AfterCall | null;
+  transfer?: { userId: string } | { number: string } | null;
   visibleFields: string[];
   choices: { name: string; options: string[] }[];
-  handoff: { userId: string | null; agentIds: string[]; ticket?: { assigneeId: string | null } | null };
+  handoff: { on?: boolean; userId: string | null; agentIds: string[]; ticket?: { assigneeId: string | null } | null };
   workingHours: WorkingHours | null;
   outsideHours: 'reply' | 'silent';
+  backAfterMinutes?: number;
   mode: 'auto' | 'suggest';
   followUps: FollowUps | null;
   voice: VoiceSettings | null;
@@ -117,20 +126,6 @@ export interface LiveAgent {
   sharedItemId: string | null;
   createdAt: string;
   deletedAt: string | null;
-}
-
-export interface AgentLimits {
-  agentId: string;
-  dailyCap: Money | null;
-  spentToday: Money;
-  resetsAt: string;
-  capped: boolean;
-}
-
-export interface AgentVersion {
-  version: number;
-  publishedAt: string;
-  publishedBy: { kind: string; id: string };
 }
 
 export interface ToolCallShown {
@@ -146,16 +141,6 @@ export interface KnowledgeUsed {
   sourceId: string;
   title: string;
   text: string;
-}
-
-export interface TestTurn {
-  sessionId: string;
-  mode: 'chat' | 'voice';
-  replies: string[];
-  toolCalls: ToolCallShown[];
-  knowledge: KnowledgeUsed[];
-  room: { name: string; token: string; url?: string } | null;
-  logEntryId: string;
 }
 
 export interface LogEntry {
@@ -180,16 +165,18 @@ export interface LogEntry {
   handoffs: { to: string; at: string }[];
   cost: Money;
   timeline?: TimelineLine[];
+  ran?: Partial<Pick<VoiceSettings, 'engine' | 'hearing' | 'brain' | 'thinking' | 'voiceId' | 'elevenVoiceId' | 'talker' | 'talkerVoiceId'>> & { pricePerMinute: Money | null };
 }
 
 export interface TimelineLine {
   at: string;
-  kind: 'turn' | 'tool' | 'error';
+  kind: 'turn' | 'tool' | 'error' | 'warning';
   latencyMs?: number;
   tool?: string;
   ms?: number;
   outcome?: string | null;
   error?: string;
+  warning?: string;
   link?: string;
 }
 
@@ -200,24 +187,7 @@ export interface KnowledgeGap {
   addTo: { knowledgeBaseId: string; name: string }[];
 }
 
-export interface AgentReview {
-  id: string;
-  agentId: string;
-  messageId: string;
-  conversationId: string;
-  note: string | null;
-  flaggedBy: { kind: string; id: string };
-  flaggedAt: string;
-}
-
-export interface AgentLog {
-  entries: LogEntry[];
-  cursor: string | null;
-  knowledgeGaps: KnowledgeGap[];
-  reviews: AgentReview[];
-}
-
-export type SourceKind = 'document' | 'text' | 'qa' | 'site' | 'table';
+export type SourceKind = 'document' | 'text' | 'qa' | 'site' | 'table' | 'products' | 'records';
 export type Refresh = 'daily' | 'weekly' | 'monthly' | 'never';
 
 export interface KnowledgeSource {
@@ -255,24 +225,6 @@ export interface SitePage {
   fetchedAt: string;
 }
 
-export interface KnowledgeTable {
-  id: string;
-  knowledgeBaseId: string;
-  name: string;
-  columns: string[];
-  rows: string[][];
-  updatedAt: string;
-}
-
-export interface Passage {
-  knowledgeBaseId: string;
-  sourceId: string;
-  pageId: string | null;
-  title: string;
-  text: string;
-  score: number;
-}
-
 export type SendLimit = 'inherit' | 'on' | 'off';
 export type GrantStatus = 'active' | 'expired' | 'revoked' | 'ended';
 
@@ -292,6 +244,7 @@ export interface RoutineGrant {
   spent: Money;
   expiresAt: string | null;
   sendLimit: SendLimit;
+  approvals: 'at-once' | 'ask';
   status: GrantStatus;
 }
 
@@ -304,7 +257,7 @@ export interface RoutineRun {
   cause: { kind: 'schedule' | 'manual' | 'event' | 'webhook'; detail: string; recordId: string | null; input: unknown };
   reason: string | null;
   summary: string;
-  toolCalls: { tool: string; ok: boolean; cost: Money | null; approvalId: string | null }[];
+  toolCalls: { tool: string; ok: boolean; reason?: string | null; cost: Money | null; approvalId: string | null }[];
   cost: Money | null;
 }
 
@@ -324,12 +277,6 @@ export interface Routine {
   runs?: RoutineRun[];
 }
 
-export interface AiSettings {
-  features: { feature: AiFeature; on: boolean; setBy: 'account' | 'sub-account' | 'default'; subAccountMayChange: boolean }[];
-  ownKey: OwnKey | null;
-  ownKeyWording: { version: string; text: string };
-}
-
 export interface OwnKey {
   provider: string;
   last4: string;
@@ -337,25 +284,10 @@ export interface OwnKey {
   connectedAt: string;
   wordingVersion: string;
   status: 'working' | 'failing';
-}
-
-export interface UsageLine {
-  day: string;
-  subAccountId: string;
-  feature: AiFeature | 'media';
-  agent: { kind: 'live-ai-agent' | 'routine'; id: string; name: string; url: string } | null;
-  inputTokens: number;
-  outputTokens: number;
-  minutes: number;
-  searches: number;
-  cost: Money | null;
-  ownKey: boolean;
-}
-
-export interface AssistantSettings {
-  previewOnly: boolean;
-  previewOnlyUsers: string[];
-  previewOnlyNote: string;
+  models: ListedModel[];
+  textModel: string;
+  recommendedModel: string;
+  thinking: TextLevel | null;
 }
 
 export interface Project {
@@ -383,49 +315,4 @@ export interface Skill {
   fileIds: string[];
   scope: 'mine' | 'sub-account' | 'account';
   ownerId: string | null;
-}
-
-export type ConnectorTarget = { kind: 'in-app-assistant' } | { kind: 'live-ai-agent'; agentId: string } | { kind: 'routine'; routineId: string };
-
-export interface Connector {
-  id: string;
-  server: string;
-  target: ConnectorTarget;
-  tools: string[];
-  hasKey: boolean;
-  termsAccepted: { version: string; by: string; at: string };
-}
-
-export interface CatalogServer {
-  key: string;
-  name: string;
-  tools: { name: string; description: string }[];
-  needsKey: boolean;
-  terms: { version: string; url: string; summary: string };
-}
-
-export interface ChannelAccount {
-  id: string;
-  channel: string;
-  name: string;
-  address: string | null;
-  status: 'healthy' | 'failing' | 'revoked' | 'disconnected';
-  statusReason: string | null;
-  displayName: string | null;
-}
-
-export interface Grant {
-  id: string;
-  sponsorId: string;
-  clientId: string;
-  subAccountIds: string[];
-  access: 'read-draft' | 'full';
-  withoutTools: string[];
-  spendingCap: Money | null;
-  spent: Money;
-  expiresAt: string | null;
-  sendLimit: SendLimit;
-  status: GrantStatus;
-  tools: string[] | null;
-  accountScope: boolean;
 }

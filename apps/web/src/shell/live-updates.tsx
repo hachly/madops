@@ -3,14 +3,15 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { useEffect } from 'react';
-import { useApi } from '../api/api-context.tsx';
+import { useApi, useSession } from '../api/api-context.tsx';
 import { liveRefresh } from '../api/live-refresh.ts';
 import { followLive } from '../api/live.ts';
 
 export function LiveUpdates() {
   const { call, cache, subAccountId } = useApi();
+  const userId = useSession().session?.userId;
   useEffect(() => {
-    const refresh = liveRefresh(cache, () => document.hidden);
+    const refresh = liveRefresh(cache, () => document.hidden, userId);
     document.addEventListener('visibilitychange', refresh.shown);
     const stop = followLive({
       tokens: () => call('live-updates.token', {}),
@@ -25,6 +26,6 @@ export function LiveUpdates() {
       refresh.stop();
       document.removeEventListener('visibilitychange', refresh.shown);
     };
-  }, [call, cache, subAccountId]);
+  }, [call, cache, subAccountId, userId]);
   return null;
 }

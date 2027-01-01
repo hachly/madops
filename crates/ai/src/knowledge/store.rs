@@ -4,18 +4,14 @@
 
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
-use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::ids::new_id;
-use madops_base::json::{iso_ms, js_number};
+use madops_base::error::Error;
+use madops_base::json::iso_ms;
 use madops_base::params;
 use madops_base::record::{Place, not_found, one, rows};
 use madops_base::shared::js::trim as js_trim;
-use madops_base::shared::native::embedding_scores;
 use serde_json::{Map, Value, json};
 
-use crate::gateway::GatewayRequest;
-use crate::ports::ModelMessage;
-use crate::refusals::{js_len, js_slice};
+use crate::refusals::js_len;
 use crate::state::ai_of;
 
 pub const SOURCE_KIND: &str = "ai-knowledge-source";
@@ -30,6 +26,10 @@ fn version_of(row: &Row) -> i64 {
 
 fn iso_of(row: &Row, column: &str) -> Option<String> {
     row.ms(column).map(iso_ms)
+}
+
+pub fn list_of(row: &Row) -> Option<Value> {
+    serde_json::from_str(&row.string("body")).ok().filter(|_| row.string("kind") == "table")
 }
 
 pub struct BaseRow {
@@ -64,7 +64,7 @@ impl SourceRow {
         Self {
             id: row.string("id"),
             knowledge_base_id: row.string("knowledge_base_id"),
-            kind: row.string("kind"),
+            kind: list_of(row).and_then(|list| list["kind"].as_str().map(str::to_owned)).unwrap_or_else(|| row.string("kind")),
             name: row.string("name"),
             question: row.str("question"),
             answer: row.str("answer"),
@@ -119,6 +119,14 @@ impl PageRow {
 }
 
 pub async fn load_base(db: &Db, place: &Place, id: &str, lock: bool) -> Result<BaseRow, Error> {
+    let base = load_base_anywhere(db, place, id, lock).await?;
+    if base.deleted_at.is_some() {
+        return Err(not_found().into());
+    }
+    Ok(base)
+}
+
+pub async fn load_base_anywhere(db: &Db, place: &Place, id: &str, lock: bool) -> Result<BaseRow, Error> {
     let row = one(
         db,
         &format!("SELECT id, name, version::text, created_at, deleted_at FROM ai_knowledge_bases WHERE sub_account_id = $1 AND account_id = $2 AND id = $3{}", if lock { " FOR UPDATE" } else { "" }),
@@ -126,11 +134,7 @@ pub async fn load_base(db: &Db, place: &Place, id: &str, lock: bool) -> Result<B
     )
     .await?;
     let Some(row) = row else { return Err(not_found().into()) };
-    let base = BaseRow { id: row.string("id"), name: row.string("name"), version: version_of(&row), created_at: iso_of(&row, "created_at").unwrap_or_default(), deleted_at: iso_of(&row, "deleted_at") };
-    if base.deleted_at.is_some() {
-        return Err(not_found().into());
-    }
-    Ok(base)
+    Ok(BaseRow { id: row.string("id"), name: row.string("name"), version: version_of(&row), created_at: iso_of(&row, "created_at").unwrap_or_default(), deleted_at: iso_of(&row, "deleted_at") })
 }
 
 pub async fn sources_of(db: &Db, place: &Place, base_id: &str) -> Result<Vec<SourceRow>, Error> {
@@ -317,7 +321,7 @@ pub fn cut(text: &str, size: usize) -> Vec<String> {
 
 pub const KNOWLEDGE_FEATURES: [&str; 2] = ["live-agents", "drafting"];
 
-async fn knowledge_feature(ctx: &Ctx, asked: Option<&str>) -> Result<String, Error> {
+pub(super) async fn knowledge_feature(ctx: &Ctx, asked: Option<&str>) -> Result<String, Error> {
     if let Some(feature) = asked {
         return Ok(feature.to_owned());
     }
@@ -328,169 +332,6 @@ async fn knowledge_feature(ctx: &Ctx, asked: Option<&str>) -> Result<String, Err
         }
     }
     Ok(KNOWLEDGE_FEATURES[0].to_owned())
-}
-
-pub async fn embed(ctx: &Ctx, texts: &[String], feature: Option<&str>) -> Result<Vec<Vec<f64>>, Error> {
-    let ai = ai_of(ctx)?;
-    let feature = knowledge_feature(ctx, feature).await?;
-    let mut out = Vec::new();
-    for batch in texts.chunks(100) {
-        let request = GatewayRequest {
-            feature: feature.clone(),
-            kind: Some("embed".into()),
-            messages: batch.iter().map(|content| ModelMessage::new("user", js_slice(content, 8_000))).collect(),
-            ..GatewayRequest::default()
-        };
-        let answer = ai.gateway.call(ctx, &request, true).await?;
-        let reply = &answer.reply.0;
-        let vectors = reply["vectors"].as_array().cloned().unwrap_or_default();
-        if reply["kind"] != "embedding" || vectors.len() != batch.len() {
-            return Err(ToolError::new(ErrorCode::Internal, "The model gave no embedding for some passages; try again.").into());
-        }
-        for item in vectors {
-            out.push(item.as_array().map(|v| v.iter().map(|n| n.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default());
-        }
-    }
-    Ok(out)
-}
-
-fn embedding_text(vector: &[f64]) -> String {
-    format!("{{{}}}", vector.iter().map(|v| js_number(*v)).collect::<Vec<_>>().join(","))
-}
-
-pub struct SourceAt<'a> {
-    pub id: &'a str,
-    pub base_id: &'a str,
-}
-
-pub async fn keep_passages(ctx: &Ctx, db: &Db, place: &Place, source: &SourceAt<'_>, passages: &[(String, String)], page_id: Option<&str>) -> Result<(), Error> {
-    let mut deleting = vec![Param::from(&place.sub_account_id), Param::from(&place.account_id), Param::from(source.id)];
-    if let Some(page) = page_id {
-        deleting.push(Param::from(page));
-    }
-    db.query(
-        &format!("DELETE FROM ai_knowledge_passages WHERE sub_account_id = $1 AND account_id = $2 AND source_id = $3 AND {}", if page_id.is_none() { "page_id IS NULL" } else { "page_id = $4" }),
-        &deleting,
-    )
-    .await?;
-    if passages.is_empty() {
-        return Ok(());
-    }
-    let texts: Vec<String> = passages.iter().map(|(title, text)| format!("{title}\n{text}")).collect();
-    let vectors = embed(ctx, &texts, None).await?;
-    let fixed = || vec![Param::from(&place.sub_account_id), Param::from(&place.account_id), Param::from(source.base_id), Param::from(source.id), Param::from(page_id)];
-    let mut params = fixed();
-    let mut values: Vec<String> = Vec::new();
-    let mut dimensions = 0;
-    for (i, (title, text)) in passages.iter().enumerate() {
-        let vector = vectors.get(i).cloned().unwrap_or_default();
-        let offset = params.len();
-        params.push(Param::from(new_id()));
-        params.push(Param::from(title));
-        params.push(Param::from(text));
-        params.push(Param::from(embedding_text(&vector)));
-        values.push(format!("($1, $2, $3, $4, $5, ${}, ${}, ${}, ${}::real[])", offset + 1, offset + 2, offset + 3, offset + 4));
-        dimensions += vector.len();
-        if i + 1 < passages.len() && values.len() < 100 && dimensions < 64_000 {
-            continue;
-        }
-        db.query(&format!("INSERT INTO ai_knowledge_passages (sub_account_id, account_id, knowledge_base_id, source_id, page_id, id, title, text, embedding) VALUES {}", values.join(", ")), &params).await?;
-        params = fixed();
-        values.clear();
-        dimensions = 0;
-    }
-    Ok(())
-}
-
-fn js_hypot(values: &[f64]) -> f64 {
-    let mut max = 0.0_f64;
-    let mut nan = false;
-    for v in values {
-        let a = v.abs();
-        if a == f64::INFINITY {
-            return f64::INFINITY;
-        }
-        if a.is_nan() {
-            nan = true;
-        } else if a > max {
-            max = a;
-        }
-    }
-    if nan {
-        return f64::NAN;
-    }
-    if max == 0.0 {
-        return 0.0;
-    }
-    let mut sum = 0.0;
-    let mut compensation = 0.0;
-    for v in values {
-        let n = v.abs() / max;
-        let summand = n * n - compensation;
-        let preliminary = sum + summand;
-        compensation = (preliminary - sum) - summand;
-        sum = preliminary;
-    }
-    sum.sqrt() * max
-}
-
-fn or_one(value: f64) -> f64 {
-    if value == 0.0 || value.is_nan() { 1.0 } else { value }
-}
-
-fn parse_embedding(text: &str) -> Vec<f64> {
-    let inner = text.trim().trim_start_matches('{').trim_end_matches('}');
-    if inner.is_empty() {
-        return Vec::new();
-    }
-    inner.split(',').map(|field| field.trim_matches('"').parse::<f64>().unwrap_or(f64::NAN)).collect()
-}
-
-fn score_of(text: &str, vector: &[f64], norm: f64) -> f64 {
-    let v = parse_embedding(text);
-    if v.len() != vector.len() {
-        return 0.0;
-    }
-    let dot = v.iter().enumerate().fold(0.0, |n, (i, x)| n + x * vector.get(i).copied().unwrap_or(0.0));
-    dot / (or_one(js_hypot(&v)) * norm)
-}
-
-pub async fn nearest(ctx: &Ctx, db: &Db, place: &Place, ids: &[String], query: &str, limit: usize, feature: Option<&str>) -> Result<Vec<Value>, Error> {
-    let vectors = embed(ctx, &[query.to_owned()], feature).await?;
-    let Some(vector) = vectors.into_iter().next() else { return Ok(Vec::new()) };
-    let found = rows(
-        db,
-        "SELECT p.knowledge_base_id, p.source_id, p.page_id, p.title, p.text, p.embedding::text AS embedding FROM ai_knowledge_passages p
-       JOIN ai_knowledge_sources s ON s.sub_account_id = p.sub_account_id AND s.account_id = p.account_id AND s.id = p.source_id AND s.removed_at IS NULL
-       LEFT JOIN ai_knowledge_pages g ON g.sub_account_id = p.sub_account_id AND g.account_id = p.account_id AND g.id = p.page_id
-      WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.knowledge_base_id = ANY ($3::uuid[])
-        AND (p.page_id IS NULL OR (g.excluded = false AND g.removed_at IS NULL))",
-        params![&place.sub_account_id, &place.account_id, Param::array(ids)],
-    )
-    .await?;
-    let norm = or_one(js_hypot(&vector));
-    let texts: Vec<String> = found.iter().map(|r| r.string("embedding")).collect();
-    let scores = embedding_scores(vector.clone(), norm, &texts);
-    let mut ranked: Vec<(f64, Value)> = found
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let score = scores.as_ref().and_then(|s| s.get(i).copied()).unwrap_or_else(|| score_of(&texts[i], &vector, norm));
-            (
-                score,
-                json!({
-                    "knowledgeBaseId": p.value("knowledge_base_id"),
-                    "sourceId": p.value("source_id"),
-                    "pageId": p.value("page_id"),
-                    "title": p.value("title"),
-                    "text": p.value("text"),
-                    "score": madops_base::json::num(score),
-                }),
-            )
-        })
-        .collect();
-    ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(ranked.into_iter().take(limit).map(|(_, passage)| passage).collect())
 }
 
 fn snap(r: &SourceRow) -> Map<String, Value> {
@@ -509,5 +350,10 @@ fn snap(r: &SourceRow) -> Map<String, Value> {
 }
 
 pub fn source_line(ctx: &Ctx, before: Option<&SourceRow>, after: &SourceRow) {
-    ctx.activity.change(ChangeLine::new(SOURCE_KIND, &after.id, before.map(snap), Some(snap(after)), before.map(|b| b.version), after.version));
+    let (mut was, mut now) = (before.map(snap), snap(after));
+    if let (Some(before), Some(was)) = (before.filter(|b| b.body != after.body), &mut was) {
+        was.insert("text".into(), json!(before.body));
+        now.insert("text".into(), json!(after.body));
+    }
+    ctx.activity.change(ChangeLine::new(SOURCE_KIND, &after.id, was, Some(now), before.map(|b| b.version), after.version));
 }

@@ -27,6 +27,7 @@ use crate::store::{LoadOptions, MODULE, require_project, version_of};
 use crate::tools::chat_widgets::widget_channel_of;
 use crate::tools::tracking::own_networks;
 use crate::visitors::place::valid_network;
+use madops_base::ids::unique_of as unique;
 
 const WIDGET_STATS: &str = "live-chat.widgets.stats";
 const WIDGET_FIGURES: [&str; 9] = ["opens", "chats", "withDetails", "replied", "medianFirstReplySeconds", "byPerson", "byAgent", "ratedUp", "ratedDown"];
@@ -47,7 +48,7 @@ fn column(breakdown: &str) -> &'static str {
         "city" => "v.city",
         "page" => "v.path",
         "version" => "v.version",
-        "day" => "to_char(v.at AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
+        "day" => "to_char(v.at AT TIME ZONE coalesce((SELECT c.time_zone FROM client_settings c WHERE c.sub_account_id = $1), 'UTC'), 'YYYY-MM-DD')",
         _ => "v.host",
     }
 }
@@ -55,7 +56,10 @@ fn column(breakdown: &str) -> &'static str {
 const VALUES: &str = "count(DISTINCT v.visit_id)::int AS visits,
   count(*) FILTER (WHERE v.kind = 'page-view')::int AS views,
   count(DISTINCT coalesce(v.visitor_hash, v.visit_id::text))::int AS unique_visitors,
-  count(DISTINCT v.visit_id) FILTER (WHERE EXISTS (
+  count(DISTINCT v.visit_id) FILTER (WHERE v.at <= ((
+    SELECT jsonb_object_agg(s.source->'visit'->>'id', s.source->'visit'->'at' ORDER BY s.source->'visit'->>'at') FROM sites_submissions s
+     WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.status = 'finished' AND s.deleted_at IS NULL
+      AND (s.source->'visit'->>'at')::timestamptz >= $4::timestamptz AND (s.source->'visit'->>'at')::timestamptz < $5::timestamptz)->>v.visit_id::text)::timestamptz OR EXISTS (
     SELECT 1 FROM sites_submissions s WHERE s.sub_account_id = v.sub_account_id AND s.account_id = v.account_id AND v.visitor_hash IS NOT NULL
       AND s.device_hash = v.visitor_hash AND s.status = 'finished' AND s.deleted_at IS NULL AND s.created_at >= v.at AND s.created_at < $5::timestamptz))::int AS conversions,
   coalesce(round(avg(v.seconds_on_page)), 0)::int AS avg_seconds";
@@ -70,16 +74,6 @@ async fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Result<Value, madop
         CallResult::Ok { data, .. } => Ok(data),
         CallResult::Err(error) => Err(error),
     })
-}
-
-fn unique(items: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if !out.contains(item) {
-            out.push(item.clone());
-        }
-    }
-    out
 }
 
 async fn widget_figures(ctx: &Ctx, place: &Place, widget_id: &str, from: &str, to: &str, asked: &[String], csv: bool) -> Result<Value, Error> {
@@ -562,7 +556,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.funnels.stats",
             title: "Read a funnel's figures by step",
-            description: "Use this to read a funnel's figures per step for a period (views, opt-ins, orders, sales). One row per step in the funnel's order, then any step the live funnel still serves that the draft took out, and under a step one row per split test version (a, b) for what its test was served: views and uniqueViews (visitors counted once), optIns (finished form, survey or quiz submissions on the step that name a Contact; an appointment alone is not counted) and optInRate (optIns ÷ uniqueViews), orders (paid orders placed on the step), salesRate (orders ÷ uniqueViews), quantity (items in those orders), and per currency sales (the orders' totals with tax as ordered: a refund later does not lower them), averageCart (sales ÷ orders), earningsPerView and earningsPerUniqueView. A rate with nothing to divide by is null. A step removed from the funnel since (in neither the draft nor the live version) keeps its figures in a row with removed true and no name; an order counts on the step the visitor sent it from, even if the payment came after the step changed. These are Reporting's Metrics (sites.page-views, sites.unique-visitors, sites.opt-ins, sites.orders, sites.items-sold, sites.sales) filtered to the funnel, so every report agrees with them; a view or sale shows here moments after it happens.",
+            description: "Use this to read a funnel's figures per step for a period (views, opt-ins, orders, sales). One row per step in the funnel's order, then any step the live funnel still serves that the draft took out, and under a step one row per split test version (a, b) for what its test was served: views and uniqueViews (visitors counted once), optIns (finished form, survey or quiz submissions on the step that name a Contact; an appointment alone is not counted) and optInRate (optIns ÷ uniqueViews), orders (paid orders placed on the step), salesRate (orders ÷ uniqueViews), quantity (items in those orders), and per currency sales (every payment of what was bought on the step, an accepted upsell and later renewals with it, less refunds), averageCart (sales ÷ orders), earningsPerView and earningsPerUniqueView. A rate with nothing to divide by is null. A step removed from the funnel since (in neither the draft nor the live version) keeps its figures in a row with removed true and no name; an order counts on the step the visitor sent it from, even if the payment came after the step changed. These are Reporting's Metrics (sites.page-views, sites.unique-visitors, sites.opt-ins, sites.orders, sites.items-sold, sites.sales) filtered to the funnel, so every report agrees with them; a view or sale shows here moments after it happens.",
             input: z::object([("projectId", ID.clone()), ("from", z::bounded_offset_instant()), ("to", z::bounded_offset_instant())]),
             output: z::object([("steps", z::array(step_figures()))]),
             action_class: ActionClass::Read,

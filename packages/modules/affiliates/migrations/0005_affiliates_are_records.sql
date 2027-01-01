@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none widening the kind checks only lets more kinds in, and the release before writes no affiliate Record
-
 ALTER TABLE records DROP CONSTRAINT records_kind_check;
 ALTER TABLE records ADD CONSTRAINT records_kind_check CHECK (
   kind ~ '^(contact|company|opportunity|task|project|ticket|booking|product|prospect|affiliate|custom:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'

@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use madops_base_core::error::Error;
 use serde::{Deserialize, Serialize};
@@ -45,16 +46,22 @@ pub struct Seam {
     pub open: Option<OpenRule>,
     pub identity: Option<MethodRule<Value>>,
     pub handles: Option<SeamHandles>,
+    pub limit: Option<Duration>,
 }
 
 impl Seam {
+    pub fn answers_within(mut self, limit: Duration) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
     pub fn has(&self, method: &str) -> bool {
         self.methods.iter().any(|m| m == method)
     }
 }
 
 pub fn define_seam(name: &str, methods: &[&str], rules: SeamRules) -> Seam {
-    Seam { name: name.to_owned(), methods: methods.iter().map(|m| (*m).to_owned()).collect(), open: rules.open, identity: rules.identity, handles: rules.handles }
+    Seam { name: name.to_owned(), methods: methods.iter().map(|m| (*m).to_owned()).collect(), open: rules.open, identity: rules.identity, handles: rules.handles, limit: None }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,7 +102,7 @@ pub enum RelayAnswer {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RelayError {
     Refusal { status: u16, reason: String, code: Option<String> },
-    Uncertain { message: String },
+    Uncertain { message: String, before: bool },
     Failed(RelayFailure),
     Other(String),
 }
@@ -105,14 +112,14 @@ impl RelayError {
         Self::Refusal { status, reason: reason.into(), code }
     }
 
-    pub fn uncertain(message: impl Into<String>) -> Self {
-        Self::Uncertain { message: message.into() }
+    pub fn uncertain(message: impl Into<String>, before: bool) -> Self {
+        Self::Uncertain { message: message.into(), before }
     }
 
     pub fn message(&self) -> &str {
         match self {
             Self::Refusal { reason, .. } => reason,
-            Self::Uncertain { message } | Self::Other(message) => message,
+            Self::Uncertain { message, .. } | Self::Other(message) => message,
             Self::Failed(failure) => &failure.message,
         }
     }

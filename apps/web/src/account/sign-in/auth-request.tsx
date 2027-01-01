@@ -6,6 +6,7 @@ import { Button, Input, Label, Notice, Separator, Skeleton } from '@mados/ui';
 import { Link, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { readSignInInfo, takeHandover } from '../../api/oidc.ts';
+import { justDisconnected } from '../../api/session.ts';
 import { visitorClient } from '../../api/visitor.ts';
 import { passkeysAvailable, signWithPasskey } from '../../api/webauthn.ts';
 import { useApp } from '../../app-context.tsx';
@@ -51,10 +52,13 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  const [firstFactor, setFirstFactor] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [disconnected] = useState(justDisconnected);
   const seconds = useSecondsLeft(problem?.until ?? null);
   const paused = seconds > 0;
+  const proven = firstFactor === null ? { email: email.trim(), password } : { firstFactor };
 
   const signIn = async (proofs: Record<string, unknown>) => {
     setBusy(true);
@@ -66,6 +70,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
         window.location.assign(made.callbackUrl);
         return;
       }
+      if (made.firstFactor !== undefined) setFirstFactor(made.firstFactor);
       if (made.needs === 'second-factor') setStep({ kind: 'code' });
       else if (made.needs === 'set-up-second-factor') setStep({ kind: 'set-up', secret: made.secret ?? null, recoveryCodes: made.recoveryCodes ?? [] });
       else if (made.needs === 'identity-provider') setStep({ kind: 'identity-provider' });
@@ -75,7 +80,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
       else setStep({ kind: 'gone' });
     } catch (error) {
       setProblem(problemOf(error, t('signIn.failedDescription')));
-      if (external !== undefined || proofs['handover'] !== undefined) setStep({ kind: 'password' });
+      if (proofs['external'] !== undefined || proofs['handover'] !== undefined) setStep({ kind: 'password' });
     } finally {
       setBusy(false);
     }
@@ -153,10 +158,11 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
   };
   const submitCode = (event: FormEvent) => {
     event.preventDefault();
-    void signIn({ email: email.trim(), password, code: code.trim() });
+    void signIn({ ...proven, code: code.trim() });
   };
   const backToPassword = () => {
     setCode('');
+    setFirstFactor(null);
     setProblem(null);
     setStep({ kind: 'password' });
   };
@@ -213,7 +219,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
         {settingUp && step.secret === null ? (
           <>
             <ProblemNotice problem={problem} seconds={seconds} />
-            <Button size="lg" className="w-full text-heading" type="button" variant="primary" disabled={busy || paused} onClick={() => void signIn({ email: email.trim(), password, setUp: 'authenticator' })} data-testid="sign-in-set-up">
+            <Button size="lg" className="w-full text-heading" type="button" variant="primary" disabled={busy || paused} onClick={() => void signIn({ ...proven, setUp: 'authenticator' })} data-testid="sign-in-set-up">
               {busy ? t('signIn.checking') : t('signIn.setUpStart')}
             </Button>
             <Button size="lg" className="w-full text-heading" type="button" variant="ghost" onClick={backToPassword}>
@@ -273,6 +279,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
     );
   }
 
+  const whyHere = disconnected === null ? null : <Notice title={t('signIn.companyDisconnected', { host: disconnected.host, domains: disconnected.domains.join(', ') })} data-testid="sign-in-company-disconnected" />;
   const providerNames = { google: t('signIn.google'), microsoft: t('signIn.microsoft'), apple: t('signIn.apple') };
   const signBackButtons = (signBack?.providers ?? [])
     .filter((p) => !outside.social.includes(p))
@@ -290,6 +297,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
   if (passkeyOnly) {
     return (
       <SignInFrame title={t('signIn.title')} testId="sign-in">
+        {whyHere}
         {offerSignup ? (
           <div className="flex flex-col items-start gap-2 border-b border-border pb-4">
             <Link reloadDocument to="/sign-up" className="self-start text-body-medium text-text-accent hover:underline">
@@ -362,7 +370,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
   ];
   return (
     <SignInFrame title={t('signIn.title')} testId="sign-in">
-      {forWhom}
+      {forWhom ?? whyHere}
       <form className="flex flex-col gap-3" onSubmit={submitPassword} noValidate>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="sign-in-email">{t('signIn.email')}</Label>
@@ -430,7 +438,7 @@ export function AuthRequestSignIn({ authRequest, external }: { authRequest: stri
 
 function NewAuthenticator({ secret, recoveryCodes, email }: { secret: string; recoveryCodes: string[]; email: string }) {
   const { t, brand } = useApp();
-  const label = encodeURIComponent(`${brand.name}:${email}`);
+  const label = encodeURIComponent(email === '' ? brand.name : `${brand.name}:${email}`);
   const link = `otpauth://totp/${label}?secret=${encodeURIComponent(secret)}&issuer=${encodeURIComponent(brand.name)}`;
   return (
     <div className="flex flex-col gap-3" data-testid="sign-in-new-authenticator">

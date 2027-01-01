@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+mod texts;
+
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -59,6 +61,7 @@ fn modules() -> Vec<madops_base::Module> {
 }
 
 fn main() {
+    texts::give();
     #[cfg(feature = "harness")]
     if std::env::args().nth(1).as_deref() == Some("price-book") {
         let prices = match std::env::args_os().nth(2) {

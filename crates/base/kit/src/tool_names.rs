@@ -23,6 +23,11 @@ pub fn remember_tool_names<'a>(names: impl IntoIterator<Item = &'a str>) {
     }
 }
 
+pub fn is_tool_name(name: &str) -> bool {
+    let held = BY_MCP_NAME.read().unwrap_or_else(PoisonError::into_inner);
+    held.as_ref().and_then(|map| map.get(&mcp_name(name))).is_some_and(|tool| tool == name)
+}
+
 pub fn tool_name(schema: Option<Schema>) -> Schema {
     schema.unwrap_or_else(|| z::string().min(1).max(200)).overwrite(|value| match value {
         Value::String(name) if name.contains('_') => {

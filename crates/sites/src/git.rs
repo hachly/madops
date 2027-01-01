@@ -138,6 +138,7 @@ pub fn app_tenant(account_id: &str, sub_account_id: &str, app_id: &str) -> Tenan
         staff_mcp: false,
         workflow_contact_copy: None,
         talking_to: None,
+        answering: None,
         contact_proven: None,
         started_on: None,
         limited_to: None,

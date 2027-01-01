@@ -71,6 +71,41 @@
       "when": 1799300000000,
       "tag": "0010_slack_names_and_ids",
       "breakpoints": false
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1799308300000,
+      "tag": "0011_any_work_app",
+      "breakpoints": false
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1799308400000,
+      "tag": "0012_places_matched_to_companies",
+      "breakpoints": false
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1799316500000,
+      "tag": "0013_linked_results",
+      "breakpoints": false
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1799320000000,
+      "tag": "0017_places_lost",
+      "breakpoints": false
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1799324000000,
+      "tag": "0018_more_places_and_notes",
+      "breakpoints": false
     }
   ]
 }

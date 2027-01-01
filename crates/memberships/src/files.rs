@@ -2,28 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
-use madops_base::record::attachments::FileOwner;
-use madops_base::record::fields::hidden_file_fields;
+use madops_base::record::attachments::{FileOwner, PORTAL_FILES, hidden_files};
+use madops_base::record::exports::EXPORT_KINDS;
 use madops_base::record::state::Restored;
-use madops_base::record::{Place, RecordUndoTarget, json_object, not_found, one, rows, text};
+use madops_base::record::{Place, RecordUndoTarget, invalid, json_object, not_found, one, rows, text};
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Value, json};
 
+use crate::access::opened_for;
 use crate::members::{is_member, member_row};
 use crate::portal::{part_on, portal_of_place};
-use crate::util::{at, big, iso_value, ms_of};
+use crate::tools::common::visible_contacts;
+use crate::util::{at, big, iso_value, ms_of, string_of};
 
 pub const SHARE_LINE: &str = "membership-file-share";
 pub const SHARE_OWNER: &str = "membership-share";
@@ -91,13 +88,21 @@ pub async fn contact_file(db: &Db, place: &Place, contact_id: &str, kind: &str, 
     Ok(one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(id)]).await?.map(|r| (r.string("id"), r.string("name"))))
 }
 
-async fn files_covered(db: &Db, place: &Place, share: &ShareRow) -> Result<Vec<Row>, Error> {
+async fn files_covered(ctx: &Ctx, db: &Db, place: &Place, share: &ShareRow) -> Result<Vec<Row>, Error> {
     let sql = if share.kind == "file" {
         "SELECT f.id, f.name, f.content_type, f.size, f.storage_key, NULL::text AS folder FROM record_files f\n          WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.record_id = $3 AND f.id = $4 AND f.deleted_at IS NULL"
     } else {
         "WITH RECURSIVE inside AS (\n           SELECT d.id, d.name::text AS path FROM record_file_folders d WHERE d.sub_account_id = $1 AND d.account_id = $2 AND d.record_id = $3 AND d.id = $4 AND d.deleted_at IS NULL\n           UNION ALL\n           SELECT d.id, inside.path || ' / ' || d.name FROM record_file_folders d JOIN inside ON d.parent_id = inside.id\n            WHERE d.sub_account_id = $1 AND d.account_id = $2 AND d.record_id = $3 AND d.deleted_at IS NULL\n         )\n         SELECT f.id, f.name, f.content_type, f.size, f.storage_key, inside.path AS folder FROM record_files f JOIN inside ON f.folder_id = inside.id\n          WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.record_id = $3 AND f.deleted_at IS NULL ORDER BY inside.path, f.name, f.id"
     };
-    rows(db, sql, &[text(&place.sub_account_id), text(&place.account_id), text(&share.contact_id), text(&share.target_id)]).await
+    let mut found = rows(db, sql, &[text(&place.sub_account_id), text(&place.account_id), text(&share.contact_id), text(&share.target_id)]).await?;
+    let hidden = hidden_files(ctx, place, &found.iter().map(|f| f.string("id")).collect::<Vec<_>>()).await?;
+    found.retain(|f| !hidden.contains(&f.string("id")));
+    Ok(found)
+}
+
+pub async fn sent_files(db: &Db, place: &Place, contact_id: &str) -> Result<Vec<Row>, Error> {
+    let sql = format!("SELECT id, name, content_type, size, created_at FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND created_by_kind = '{PORTAL_FILES}' AND deleted_at IS NULL ORDER BY created_at DESC, id DESC");
+    rows(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(contact_id)]).await
 }
 
 pub struct NewShare {
@@ -135,7 +140,7 @@ pub async fn insert_share(ctx: &Ctx, db: &Db, place: &Place, init: NewShare) -> 
     .map(|r| ShareRow::from_row(&r))
     .ok_or_else(|| Error::other("a file share came back empty"))?;
     let mut files = Vec::new();
-    for f in files_covered(db, place, &row).await? {
+    for f in files_covered(ctx, db, place, &row).await? {
         let owned = new_id();
         db.query(
             "INSERT INTO owned_files (sub_account_id, account_id, id, owner_kind, owner_id, name, content_type, size, storage_key, created_by_kind, created_by_id, created_at)\n       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
@@ -176,6 +181,16 @@ pub async fn end_share(ctx: &Ctx, db: &Db, place: &Place, share: &ShareRow) -> R
     Ok(after)
 }
 
+pub async fn no_exports(db: &Db, place: &Place, attachments: &Value) -> Result<(), Error> {
+    let ids: Vec<&str> = attachments.as_array().into_iter().flatten().filter_map(|a| a["fileId"].as_str()).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let sql = "SELECT 1 FROM owned_files WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[]) AND owner_kind = ANY ($4::text[]) LIMIT 1";
+    let export = one(db, sql, &[text(&place.sub_account_id), text(&place.account_id), Param::array(&ids), Param::array(&EXPORT_KINDS)]).await?;
+    export.map_or(Ok(()), |_| Err(invalid("attachments", "An export's file is deleted after a while, so it can't be attached here.").into()))
+}
+
 enum Gone {
     At(i64),
     Now,
@@ -206,7 +221,7 @@ async fn set_owned_gone(db: &Db, place: &Place, share_id: &str, gone: Gone) -> R
 #[derive(Clone, Debug, PartialEq)]
 pub struct SharedFile {
     pub id: String,
-    pub share_id: String,
+    pub share_id: Option<String>,
     pub source_file_id: String,
     pub name: String,
     pub content_type: String,
@@ -231,7 +246,7 @@ pub async fn shared_files(db: &Db, place: &Place, contact_id: &str) -> Result<Ve
         .iter()
         .map(|f| SharedFile {
             id: f.string("id"),
-            share_id: f.string("owner_id"),
+            share_id: f.str("owner_id"),
             source_file_id: f.str("source").unwrap_or_default(),
             name: f.string("name"),
             content_type: f.string("content_type"),
@@ -241,21 +256,30 @@ pub async fn shared_files(db: &Db, place: &Place, contact_id: &str) -> Result<Ve
         .collect())
 }
 
-pub async fn hidden_sources(ctx: &Ctx, db: &Db, place: &Place, ids: &[String]) -> Result<BTreeSet<String>, Error> {
-    let named: Vec<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
-    let hidden = if named.is_empty() { BTreeSet::new() } else { hidden_file_fields(ctx, place, "contact").await? };
-    if hidden.is_empty() {
-        return Ok(BTreeSet::new());
+pub async fn library_file(ctx: &Ctx, id: &str) -> Result<Option<Value>, Error> {
+    let found = ctx.tools().call("media.files.get", json!({ "id": id })).await?;
+    Ok(found.data().filter(|f| !f.get("deletedAt").is_some_and(madops_base::js::truthy)).cloned())
+}
+
+pub async fn offered_files(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str) -> Result<Vec<SharedFile>, Error> {
+    let opened = opened_for(db, place, contact_id, ctx.now()).await?;
+    let mut out = Vec::new();
+    for id in opened.items.get("file").into_iter().flatten() {
+        let Some(f) = library_file(ctx, id).await? else { continue };
+        out.push(SharedFile {
+            id: id.clone(),
+            share_id: None,
+            source_file_id: id.clone(),
+            name: string_of(&f, "name"),
+            content_type: string_of(&f, "contentType"),
+            size_bytes: f["size"].as_f64().unwrap_or(0.0),
+            folder: None,
+        });
     }
-    let found = rows(db, "SELECT id, field_id FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])", &[text(&place.sub_account_id), text(&place.account_id), Param::array(&named)]).await?;
-    Ok(found.iter().filter(|f| f.str("field_id").is_some_and(|field| hidden.contains(&field))).map(|f| f.string("id")).collect())
+    Ok(out)
 }
 
-pub type CanSeeContact = Arc<dyn for<'a> Fn(&'a Ctx, &'a Place, &'a str) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> + Send + Sync>;
-
-pub struct ShareFileOwner {
-    pub can_see_contact: CanSeeContact,
-}
+pub struct ShareFileOwner;
 
 #[async_trait]
 impl FileOwner for ShareFileOwner {
@@ -270,9 +294,9 @@ impl FileOwner for ShareFileOwner {
                 return Ok(false);
             }
             let portal = portal_of_place(db, place, false).await?;
-            return Ok(portal.enabled() && portal.published && part_on(&portal, "files"));
+            return Ok(part_on(&portal, "files"));
         }
-        if !(self.can_see_contact)(ctx, place, &contact_id).await? {
+        if !visible_contacts(ctx, db, place, std::slice::from_ref(&contact_id)).await?.contains(&contact_id) {
             return Ok(false);
         }
         let wanted = file_id.map(js::to_lower);
@@ -281,7 +305,7 @@ impl FileOwner for ShareFileOwner {
             .as_array()
             .and_then(|files| files.iter().find(|f| f.get("id").and_then(Value::as_str).map(js::to_lower) == wanted).and_then(|f| f.get("source")).and_then(Value::as_str).map(str::to_owned));
         let Some(source) = source else { return Ok(false) };
-        Ok(!hidden_sources(ctx, db, place, std::slice::from_ref(&source)).await?.contains(&source))
+        Ok(hidden_files(ctx, place, &[source]).await?.is_empty())
     }
 }
 

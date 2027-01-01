@@ -8,13 +8,14 @@ use std::sync::{Arc, LazyLock, Mutex};
 use async_trait::async_trait;
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, js_number, stringify};
+use madops_base::shared::words::long_date;
 use madops_base::seams::networks::{SignIn, SignInPlace, app_secret_proof};
 use rand::RngExt;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::grants::{GrantPlace, KeepInput, Keeper, OnError, Opened, RefreshPolicy, Tokens, fingerprint};
+use super::grants::{Grant, GrantPlace, KeepInput, Keeper, META_OWN, META_OWN_PENDING, OnError, Opened, RefreshPolicy, Tokens, fingerprint};
 use super::http::{Answer, Call, CallError, Caller, Method, Trouble, TroubleKind, cut, kind_of_status, num, obj, refusal_of, retry_after, str};
 use super::live::{AdDeps, AppCredentials, Ordered, graph_next};
 use super::http::{pairs, search_string, set_pair};
@@ -26,6 +27,10 @@ const NAME: &str = "meta-ads";
 const LABEL: &str = "Meta (Facebook and Instagram)";
 const SCOPES: [&str; 8] = ["ads_management", "ads_read", "business_management", "leads_retrieval", "pages_manage_ads", "pages_manage_metadata", "pages_read_engagement", "pages_show_list"];
 const SYSTEM_USER: &str = "system-user";
+const OWN: &str = "own";
+static TRACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", trace [^)\s]+").expect("a fixed pattern"));
+const PICK_MS: i64 = 15 * 60_000;
+const PICK_GONE: &str = "That sign-in is not waiting here any more; sign in to Facebook again.";
 const ADS_ONLY: [&str; 4] = ["ads_management", "ads_read", "leads_retrieval", "pages_manage_ads"];
 const DAY_MS: i64 = 86_400_000;
 const WINDOW_DAYS: i64 = 37;
@@ -36,7 +41,8 @@ const MAX_PAGES: usize = 200;
 const BATCH: usize = 10_000;
 const BIG: usize = 8 * 1024 * 1024;
 const TOO_MUCH: &str = "100/1487534";
-const REVOKED_SUBCODES: [f64; 7] = [458.0, 459.0, 460.0, 463.0, 464.0, 467.0, 492.0];
+const REVOKED_SUBCODES: [f64; 6] = [458.0, 459.0, 460.0, 463.0, 464.0, 467.0];
+const NO_ROLE_ON_PAGE: f64 = 492.0;
 const THROTTLED: [f64; 5] = [4.0, 17.0, 32.0, 341.0, 613.0];
 
 const OBJECTIVES: [(&str, &str, &str); 4] = [
@@ -217,8 +223,24 @@ fn refusal_kind(fail: &Fail, kinds: &[TroubleKind]) -> bool {
     fail.trouble_kind().is_some_and(|k| kinds.contains(&k))
 }
 
+fn role_lost(fail: &Fail) -> bool {
+    fail.trouble().and_then(|t| t.code.as_deref()).is_some_and(|code| code.ends_with("/492"))
+}
+
+pub fn page_lost(name: &str) -> String {
+    format!("Leads from the Page \"{name}\" no longer arrive: whoever connected this ad account no longer has a role on the Page. Give them the role back, or let somebody who has one connect the ad account.")
+}
+
 fn ok_false(reason: impl Into<String>) -> Value {
     json!({ "ok": false, "reason": reason.into() })
+}
+
+fn not_shared(reason: &str) -> Value {
+    json!({ "ok": false, "reason": reason, "refused": false })
+}
+
+fn not_listed(reason: &str) -> Value {
+    not_shared(&format!("Meta would not show the ad accounts of this sign-in. That is not your client's fault. Sign in again and allow everything Facebook asks for; if it happens again, contact support. Meta's answer: {reason}"))
 }
 
 const WHOLE_UNITS: [&str; 11] = ["CLP", "COP", "CRC", "HUF", "ISK", "IDR", "JPY", "KRW", "PYG", "TWD", "VND"];
@@ -362,22 +384,43 @@ fn review_reason(item: &Map<String, Value>) -> Option<String> {
 
 fn delivery_of(item: &Map<String, Value>) -> (&'static str, Option<String>) {
     let status = item.get("effective_status").and_then(|v| str(v)).or_else(|| item.get("status").and_then(|v| str(v))).unwrap_or("").to_owned();
+    let off = item.get("status").and_then(|v| str(v)) == Some("PAUSED");
     match status.as_str() {
-        "ACTIVE" => ("active", None),
-        "PAUSED" => ("paused", None),
-        "CAMPAIGN_PAUSED" => ("paused", Some("Its Ad campaign is paused.".into())),
-        "ADSET_PAUSED" => ("paused", Some("Its Ad set is paused.".into())),
+        "ARCHIVED" | "DELETED" | "DISAPPROVED" => {}
+        "" | "PAUSED" => return ("paused", None),
+        _ if off => return ("paused", None),
+        _ => {}
+    }
+    match status.as_str() {
+        "ACTIVE" | "CAMPAIGN_PAUSED" | "ADSET_PAUSED" => ("active", None),
         "PENDING_REVIEW" | "IN_PROCESS" | "PREAPPROVED" => ("in-review", None),
         "DISAPPROVED" => ("rejected", Some(review_reason(item).unwrap_or_else(|| format!("{LABEL} rejected the ad and gave no reason.")))),
         "ARCHIVED" | "DELETED" => ("ended", None),
-        "PENDING_BILLING_INFO" => ("paused", Some(format!("{LABEL} holds it until the ad account has a way to pay."))),
+        "PENDING_BILLING_INFO" => ("held", Some(format!("{LABEL} holds it until the ad account has a way to pay."))),
         "WITH_ISSUES" => {
             let issues = items(item.get("issues_info").unwrap_or(&Value::Null));
             let said = issues.first().and_then(|issue| issue.get("error_message").and_then(|v| str(v)).or_else(|| issue.get("error_summary").and_then(|v| str(v))));
-            ("paused", Some(said.map(str::to_owned).unwrap_or_else(|| format!("{LABEL} reports a problem that keeps it from running; Ads Manager says which."))))
+            ("held", Some(said.map(str::to_owned).unwrap_or_else(|| format!("{LABEL} reports a problem that keeps it from running; Ads Manager says which."))))
         }
-        _ => ("paused", if status.is_empty() { None } else { Some(format!("{LABEL} reports it as {}.", status.to_lowercase().replace('_', " "))) }),
+        _ => ("held", Some(format!("{LABEL} reports it as {}.", status.to_lowercase().replace('_', " ")))),
     }
+}
+
+fn account_hold(account: &Map<String, Value>) -> Option<String> {
+    let code = |key: &str| account.get(key).and_then(num).unwrap_or(0.0) as i64;
+    let why = match code("account_status") {
+        0 | 1 | 8 | 9 | 201 => return None,
+        3 => "The ad account has an unpaid balance",
+        7 => "Meta is reviewing the ad account's payments",
+        100 | 101 | 202 => "The ad account is closed at Meta",
+        _ => match code("disable_reason") {
+            3 => "Meta disabled the ad account over its payments",
+            15 => "Meta disabled the ad account because it may have been broken into",
+            1 | 2 | 6 | 11 | 12 => "Meta disabled the ad account for breaking its rules",
+            _ => "Meta disabled the ad account",
+        },
+    };
+    Some(format!("{why}, so none of its ads show. Ads Manager says what settles it."))
 }
 
 fn action_count(row: &Map<String, Value>, kind: &str) -> f64 {
@@ -423,6 +466,10 @@ fn rows_of(people: &Value) -> Vec<Value> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn payload_of(rows: &[Value]) -> String {
+    stringify(&json!({ "schema": ["EMAIL", "PHONE"], "data": rows }))
 }
 
 static OBJECT_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_]{1,64}$").expect("object id"));
@@ -646,14 +693,17 @@ fn check_shape(creative: &Value, lead: bool, dynamic: Option<bool>) -> Result<()
     Ok(())
 }
 
+fn lead_form_of(part: &Map<String, Value>) -> Option<String> {
+    obj(obj(part.get("call_to_action").unwrap_or(&Value::Null)).get("value").unwrap_or(&Value::Null)).get("lead_gen_form_id").and_then(|v| str(v)).map(str::to_owned)
+}
+
 fn form_ref_of(story: &Map<String, Value>) -> Option<String> {
     let data = obj(story.get("link_data").unwrap_or(&Value::Null));
-    let lead_form = |v: &Value| obj(obj(obj(v).get("call_to_action").unwrap_or(&Value::Null)).get("value").unwrap_or(&Value::Null)).get("lead_gen_form_id").and_then(|v| str(v)).map(str::to_owned);
-    if let Some(direct) = lead_form(&Value::Object(data.clone())) {
+    if let Some(direct) = lead_form_of(data) {
         return Some(direct);
     }
     for card in data.get("child_attachments").and_then(Value::as_array).into_iter().flatten() {
-        if let Some(id) = lead_form(card) {
+        if let Some(id) = lead_form_of(obj(card)) {
             return Some(id);
         }
     }
@@ -664,6 +714,7 @@ fn form_ref_of(story: &Map<String, Value>) -> Option<String> {
 struct Kept {
     link: Option<String>,
     image: Vec<(String, String)>,
+    cards: Vec<String>,
 }
 
 fn kept_of(creative: &Map<String, Value>) -> Kept {
@@ -681,7 +732,8 @@ fn kept_of(creative: &Map<String, Value>) -> Kept {
         (None, Some(picture)) => vec![("picture".to_owned(), picture)],
         _ => Vec::new(),
     };
-    Kept { link, image }
+    let cards = items(data.get("child_attachments").unwrap_or(&Value::Null)).iter().map(|c| c.get("link").and_then(|v| str(v)).unwrap_or_default().to_owned()).collect();
+    Kept { link, image, cards }
 }
 
 fn thank_you_of(thanks: &Value, link: &str) -> Result<Map<String, Value>, Fail> {
@@ -710,7 +762,6 @@ pub struct MetaAdsApp {
     pub config_id: Option<String>,
     pub create_paused: bool,
 }
-
 
 struct Ask {
     method: Method,
@@ -758,7 +809,7 @@ impl RefreshPolicy for MetaPolicy {
     }
 
     fn due(&self, tokens: &Tokens, now: i64) -> bool {
-        tokens.expires_at.is_some_and(|at| at <= now)
+        !is_own(tokens) && tokens.expires_at.is_some_and(|at| at <= now)
     }
 
     async fn refresh(&self, _tokens: &Tokens) -> Result<Tokens, CallError> {
@@ -770,6 +821,7 @@ struct TokenRead {
     system_user: bool,
     kind: String,
     expires_at: Option<i64>,
+    data_ends: Option<i64>,
     scopes: Vec<String>,
 }
 
@@ -799,8 +851,8 @@ struct Inner {
     status: &'static str,
     on_error: Option<OnError>,
     policy: Arc<dyn RefreshPolicy>,
-    pixels: Mutex<HashMap<String, (Option<String>, i64)>>,
     form_pages: Mutex<HashMap<String, Option<String>>>,
+    ad_forms: Mutex<HashMap<String, (Option<String>, i64)>>,
     wordings: Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -838,13 +890,16 @@ fn failure(answer: &Answer, what: &str) -> Trouble {
     if code == Some(31.0) && sub == Some(3_858_385.0) {
         return made(TroubleKind::Refused, format!("{LABEL} refused {what}: Meta is refusing new and changed ads from the Facebook profile that connected this ad account. Retrying will not help; Meta's business support can say why and when it ends, given this code and trace ({named})."), retry);
     }
+    if sub == Some(NO_ROLE_ON_PAGE) {
+        return made(TroubleKind::Refused, format!("{LABEL} refused {what}: the person who connected this ad account has no role on the Page any more ({said})."), retry);
+    }
     if code == Some(190.0) || code == Some(102.0) || sub.is_some_and(|s| REVOKED_SUBCODES.contains(&s)) {
         return made(TroubleKind::Revoked, format!("{LABEL} no longer accepts this sign-in ({said}). Connect the ad account again."), retry);
     }
     if let Some(c) = code
         && (THROTTLED.contains(&c) || (80000.0..=80014.0).contains(&c))
     {
-        return made(TroubleKind::Unavailable, format!("{LABEL} is holding our calls for now ({said}); try again later."), Some(retry.unwrap_or(300)));
+        return made(TroubleKind::Throttled, format!("{LABEL} is holding our calls for now ({said}); try again later."), Some(retry.unwrap_or(300)));
     }
     if code == Some(1.0) || code == Some(2.0) || e.get("is_transient") == Some(&Value::Bool(true)) {
         return made(TroubleKind::Unavailable, format!("{LABEL} failed on its side: {said}"), Some(retry.unwrap_or(60)));
@@ -979,6 +1034,19 @@ impl Inner {
         }
     }
 
+    async fn user_of(&self, reference: &str) -> Result<String, Fail> {
+        let tokens = self.tokens_of(reference).await?;
+        self.user_in(&tokens)
+    }
+
+    fn user_in(&self, tokens: &Tokens) -> Result<String, Fail> {
+        if is_own(tokens) && tokens.expires_at.is_some_and(|at| at <= self.now()) {
+            let until = tokens.extra("dataEnds").and_then(|at| at.parse().ok()).map(|at| format!(" by {}", long_date("en", at))).unwrap_or_default();
+            return Err(trouble(TroubleKind::Revoked, format!("The Facebook sign-in ended, as it does after about 60 days. Leads still arrive for now: sign in again{until} so they don't stop.")));
+        }
+        Ok(tokens.access.clone())
+    }
+
     async fn token_read(&self, token: &str) -> Result<Option<TokenRead>, Fail> {
         let app_token = format!("{}|{}", self.app.credentials.client_id, self.app.credentials.client_secret);
         let mut got: Option<Map<String, Value>> = None;
@@ -1024,6 +1092,7 @@ impl Inner {
                 Some(a) if a == 0.0 => None,
                 Some(a) => Some((a * 1000.0) as i64),
             },
+            data_ends: data.get("data_access_expires_at").and_then(num).filter(|a| *a > 0.0).map(|a| (a * 1000.0) as i64),
             scopes,
         }))
     }
@@ -1031,25 +1100,58 @@ impl Inner {
     async fn client_business_of(&self, token: &str) -> Result<Option<String>, Fail> {
         match self.get("/me", token, pairs(&[("fields", "id,client_business_id".into())]), "reading whose key it is", More::default()).await {
             Ok(me) => Ok(me.get("client_business_id").and_then(|v| str(v)).map(str::to_owned)),
-            Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => Ok(None),
+            Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone, TroubleKind::Revoked]) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
     async fn pages_of(&self, user: &str) -> Result<Vec<PageAccess>, Fail> {
+        Ok(self.pages_and_barred(user).await?.0.into_values())
+    }
+
+    async fn pages_and_barred(&self, user: &str) -> Result<(Ordered<PageAccess>, BTreeSet<String>), Fail> {
         let mut out: Ordered<PageAccess> = Ordered::new();
+        let mut barred = BTreeSet::new();
         let read = self.all("/me/accounts", user, pairs(&[("fields", "id,name,access_token,tasks".into())]), "reading the Pages shared", Reading { complete: Some(false), ..Reading::default() }).await?;
         for p in read {
-            let id = p.get("id").and_then(|v| str(v));
-            let token = p.get("access_token").and_then(|v| str(v));
             let tasks: Option<Vec<String>> = p.get("tasks").and_then(Value::as_array).map(|t| t.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect());
-            let (Some(id), Some(token)) = (id, token) else { continue };
+            let Some(page) = page_in(&p) else { continue };
             if tasks.as_ref().is_some_and(|t| !t.iter().any(|x| x == "ADVERTISE") && !t.iter().any(|x| x == "MANAGE")) {
+                barred.insert(page.id);
                 continue;
             }
-            out.insert(id.to_owned(), PageAccess { id: id.to_owned(), name: p.get("name").and_then(|v| str(v)).unwrap_or(id).to_owned(), token: token.to_owned() });
+            out.insert(page.id.clone(), page);
         }
-        Ok(out.into_values())
+        Ok((out, barred))
+    }
+
+    async fn reach_of(&self, user: &str, granted: &str) -> Result<(Vec<AdAccount>, Vec<PageAccess>, Option<String>), Fail> {
+        let (accounts, refused) = self.ad_accounts_of(user).await?;
+        let (mut pages, barred) = self.pages_and_barred(user).await?;
+        if !has_scope(granted, "business_management") {
+            return Ok((accounts, pages.into_values(), refused));
+        }
+        let some = || Reading { complete: Some(false), ..Reading::default() };
+        let businesses = match self.all("/me/businesses", user, pairs(&[("fields", "id".into())]), "listing the businesses", some()).await {
+            Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => Vec::new(),
+            other => other?,
+        };
+        for b in businesses {
+            let Some(id) = b.get("id").and_then(|v| str(v)) else { continue };
+            for edge in ["owned_pages", "client_pages"] {
+                let path = format!("/{}/{edge}", id_of(id)?);
+                let listed = match self.all(&path, user, pairs(&[("fields", "id,name,access_token".into())]), "listing a business's Pages", some()).await {
+                    Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => continue,
+                    other => other?,
+                };
+                for page in listed.iter().filter_map(page_in).filter(|p| !barred.contains(&p.id)) {
+                    if !pages.has(&page.id) {
+                        pages.insert(page.id.clone(), page);
+                    }
+                }
+            }
+        }
+        Ok((accounts, pages.into_values(), refused))
     }
 
     async fn tasks_on(&self, user: &str, account_ref: &str) -> Result<Option<Vec<String>>, Fail> {
@@ -1104,9 +1206,10 @@ impl Inner {
         Ok(out)
     }
 
-    async fn ad_accounts_of(&self, user: &str) -> Result<Vec<AdAccount>, Fail> {
+    async fn ad_accounts_of(&self, user: &str) -> Result<(Vec<AdAccount>, Option<String>), Fail> {
         let fields = "id,account_id,name,currency,timezone_name,account_status";
         let mut found: Ordered<AdAccount> = Ordered::new();
+        let mut refused = None;
         let take = |found: &mut Ordered<AdAccount>, list: Vec<Map<String, Value>>| {
             for a in list {
                 let number = a.get("account_id").and_then(|v| str(v));
@@ -1131,6 +1234,7 @@ impl Inner {
         match self.all("/me/adaccounts", user, pairs(&[("fields", fields.into())]), "listing the ad accounts", Reading { complete: Some(false), ..Reading::default() }).await {
             Ok(list) => take(&mut found, list),
             Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => {
+                refused = Some(error.message());
                 for b in self.all("/me/businesses", user, pairs(&[("fields", "id".into())]), "listing the businesses", Reading { complete: Some(false), ..Reading::default() }).await? {
                     let Some(id) = b.get("id").and_then(|v| str(v)) else { continue };
                     for edge in ["owned_ad_accounts", "client_ad_accounts"] {
@@ -1148,7 +1252,7 @@ impl Inner {
             }
             Err(error) => return Err(error),
         }
-        Ok(found.into_values())
+        Ok((found.into_values(), refused))
     }
 
     async fn lead_form_of(&self, page: &str, page_token: &str, spec: &Value, form: &Value, link: &str) -> Result<String, Fail> {
@@ -1362,20 +1466,6 @@ impl Inner {
         Ok(out)
     }
 
-    async fn pixel_of(&self, user: &str, account_ref: &str) -> Result<Option<String>, Fail> {
-        if let Some((id, at)) = lock(&self.pixels).get(account_ref).cloned()
-            && self.now() - at < 60 * 60_000
-        {
-            return Ok(id);
-        }
-        let got = self.get(&format!("{}/adspixels", act_of(account_ref)?), user, pairs(&[("fields", "id".into()), ("limit", "1".into())]), "reading the ad account's datasets", More::default()).await?;
-        let id = items(got.get("data").unwrap_or(&Value::Null)).first().and_then(|d| d.get("id")).and_then(|v| str(v)).map(str::to_owned);
-        if let Some(id) = &id {
-            lock(&self.pixels).insert(account_ref.to_owned(), (Some(id.clone()), self.now()));
-        }
-        Ok(id)
-    }
-
     async fn upload(&self, user: &str, audience: &str, edge: &str, rows: &[Value]) -> Result<(), Fail> {
         let session: i64 = rand::rng().random_range(1..(1i64 << 47));
         let mut seq = 1;
@@ -1383,7 +1473,7 @@ impl Inner {
         while i < rows.len() {
             let batch = &rows[i..rows.len().min(i + BATCH)];
             let sent = vec![
-                ("payload".to_owned(), stringify(&json!({ "schema": ["EMAIL", "PHONE"], "data": batch }))),
+                ("payload".to_owned(), payload_of(batch)),
                 ("session".to_owned(), stringify(&json!({ "session_id": session, "batch_seq": seq, "last_batch_flag": i + BATCH >= rows.len(), "estimated_num_total": rows.len() }))),
             ];
             self.post(&format!("/{}/{edge}", id_of(audience)?), user, sent, "sending the audience", More { timeout_ms: Some(120_000), ..More::default() }).await?;
@@ -1444,10 +1534,8 @@ impl Inner {
         if let Some(checkbox) = checkbox {
             let wording = self.wording_of(token, form_ref).await?;
             let checked = checkbox.get("is_checked").cloned().unwrap_or(Value::Null);
-            if let Some(wording) = wording {
-                let accepted = checked == json!(true) || checked == json!("1") || checked.as_f64() == Some(1.0) || checked == json!("true");
-                consent = json!({ "wording": wording, "accepted": accepted });
-            }
+            let accepted = checked == json!(true) || checked == json!("1") || checked.as_f64() == Some(1.0) || checked == json!("true");
+            consent = json!({ "wording": wording, "accepted": accepted });
         }
         Ok(json!({
             "id": id,
@@ -1459,8 +1547,24 @@ impl Inner {
         }))
     }
 
-    async fn subscribe_pages(&self, extra: Option<&Map<String, Value>>) -> Result<(), Fail> {
-        let Some(extra) = extra else { return Ok(()) };
+    async fn subscribe(&self, page: &str, token: &str, install: bool) -> Result<bool, Fail> {
+        let path = format!("/{}/subscribed_apps", id_of(page)?);
+        let apps = self.all(&path, token, Vec::new(), "reading the Page's app subscriptions", Reading::default()).await?;
+        let ours = apps.iter().find(|a| a.get("id").and_then(|v| str(v)) == Some(self.app.credentials.client_id.as_str()));
+        if ours.is_none() && !install {
+            return Ok(false);
+        }
+        let had: Vec<String> = ours.and_then(|o| o.get("subscribed_fields")).and_then(Value::as_array).map(|f| f.iter().map(madops_base::z::value_string).collect()).unwrap_or_default();
+        if had.iter().any(|f| f == "leadgen") {
+            return Ok(true);
+        }
+        let mut fields = had;
+        fields.push("leadgen".into());
+        self.post(&path, token, vec![("subscribed_fields".into(), fields.join(","))], "subscribing the Page to lead ads", More::default()).await?;
+        Ok(true)
+    }
+
+    async fn subscribe_pages(&self, extra: &Map<String, Value>) -> Result<(), Fail> {
         if !extra.get("scope").and_then(Value::as_str).is_some_and(|s| s.split(',').any(|x| x == "leads_retrieval")) {
             return Ok(());
         }
@@ -1470,27 +1574,38 @@ impl Inner {
             }
             let page = id_of(&key[5..])?;
             let token = token.as_str().unwrap_or("").to_owned();
-            let result: Result<(), Fail> = async {
-                let path = format!("/{page}/subscribed_apps");
-                let now = self.get(&path, &token, Vec::new(), "reading the Page's app subscriptions", More::default()).await?;
-                let data = items(now.get("data").unwrap_or(&Value::Null));
-                let ours = data.iter().find(|a| a.get("id").and_then(|v| str(v)) == Some(self.app.credentials.client_id.as_str()));
-                let had: Vec<String> = ours.and_then(|o| o.get("subscribed_fields")).and_then(Value::as_array).map(|f| f.iter().map(madops_base::z::value_string).collect()).unwrap_or_default();
-                if had.iter().any(|f| f == "leadgen") {
-                    return Ok(());
-                }
-                let mut fields = had;
-                fields.push("leadgen".into());
-                self.post(&path, &token, vec![("subscribed_fields".into(), fields.join(","))], "subscribing the Page to lead ads", More::default()).await?;
-                Ok(())
-            }
-            .await;
-            if let Err(error) = result {
+            if let Err(error) = self.subscribe(&page, &token, true).await {
                 self.report(&error);
             }
         }
         Ok(())
     }
+}
+
+fn is_own(tokens: &Tokens) -> bool {
+    tokens.extra("kind") == Some(OWN)
+}
+
+fn has_scope(scopes: &str, scope: &str) -> bool {
+    scopes.split(',').any(|s| s == scope)
+}
+
+fn page_in(p: &Map<String, Value>) -> Option<PageAccess> {
+    let id = p.get("id").and_then(|v| str(v))?;
+    let token = p.get("access_token").and_then(|v| str(v))?;
+    Some(PageAccess { id: id.to_owned(), name: p.get("name").and_then(|v| str(v)).unwrap_or(id).to_owned(), token: token.to_owned() })
+}
+
+fn pages_in(tokens: &Tokens) -> Vec<PageAccess> {
+    tokens
+        .extra
+        .iter()
+        .flatten()
+        .filter_map(|(key, token)| {
+            let id = key.strip_prefix("page:")?;
+            Some(PageAccess { id: id.to_owned(), name: tokens.extra(&format!("called:{id}")).unwrap_or(id).to_owned(), token: token.as_str()?.to_owned() })
+        })
+        .collect()
 }
 
 fn page_token_of(tokens: &Tokens, page: &str) -> Option<String> {
@@ -1541,8 +1656,10 @@ fn creative_body(creative: &Value, cta: &str, form_ref: Option<&str>, page: &str
         data.insert("link".into(), json!(if form_ref.is_none() { link.clone() } else { LEAD_LINK.to_owned() }));
         let attachments: Vec<Value> = cards
             .iter()
-            .map(|card| {
-                let to = str(&card["link"]).map_or_else(|| link.clone(), str::to_owned);
+            .enumerate()
+            .map(|(i, card)| {
+                let kept = keep.cards.get(i).filter(|l| !l.is_empty());
+                let to = str(&card["link"]).map(str::to_owned).or_else(|| kept.cloned()).unwrap_or_else(|| link.clone());
                 let description = card.get("description").and_then(Value::as_str).map(crate::objects::js_trim).unwrap_or_default();
                 let mut out = Map::new();
                 out.insert("link".into(), json!(if form_ref.is_none() { to.clone() } else { LEAD_LINK.to_owned() }));
@@ -1601,39 +1718,262 @@ fn what_of(level: &str) -> &'static str {
     }
 }
 
+fn grant_place_of(place: &Value) -> GrantPlace {
+    GrantPlace { account_id: place["accountId"].as_str().unwrap_or("").to_owned(), sub_account_id: place["subAccountId"].as_str().unwrap_or("").to_owned() }
+}
+
 fn first_creative(creatives: &Value) -> Option<Value> {
     creatives.get("feed").filter(|c| !c.is_null()).cloned().or_else(|| creatives.as_object().and_then(|m| m.values().next().cloned()))
 }
 
 impl Inner {
     fn authorize(&self, place: &Value, origin: Option<&str>) -> Result<String, Fail> {
+        let own = place["access"].as_str() == Some(OWN);
         let place: SignInPlace = serde_json::from_value(place.clone()).map_err(|error| plain(format!("The sign-in place is not valid: {error}")))?;
-        let state = self.sign_in.state(&place, NAME, origin, None);
+        if own && place.user_id.is_none() {
+            return refuse("A person's own Facebook access is connected by that person, signed in here.");
+        }
+        let state = self.sign_in.state(&place, NAME, origin, own.then_some(OWN));
         let mut query = pairs(&[
             ("client_id", self.app.credentials.client_id.clone()),
             ("redirect_uri", self.sign_in.redirect_uri(NAME)),
             ("response_type", "code".into()),
             ("state", state),
         ]);
-        match self.app.config_id.as_deref().filter(|c| !c.is_empty()) {
+        match self.app.config_id.as_deref().filter(|c| !c.is_empty() && !own) {
             Some(config) => query.push(("config_id".into(), config.to_owned())),
             None => query.push(("scope".into(), SCOPES.join(","))),
+        }
+        if own {
+            query.push(("auth_type".into(), "rerequest".into()));
         }
         Ok(format!("https://www.facebook.com/{}/dialog/oauth?{}", self.version, search_string(&query)))
     }
 
+    fn own_state(&self, state: &str) -> bool {
+        self.sign_in.read(state).and_then(|s| s.object).as_deref() == Some(OWN)
+    }
+
     fn check_state(&self, state: &str, place: &Value) -> bool {
-        serde_json::from_value::<SignInPlace>(place.clone()).is_ok_and(|place| self.sign_in.check(state, &place, NAME, None))
+        let Ok(mut place) = serde_json::from_value::<SignInPlace>(place.clone()) else { return false };
+        let own = self.own_state(state);
+        if !own {
+            place.user_id = None;
+        }
+        (!own || place.user_id.is_some()) && self.sign_in.check(state, &place, NAME, own.then_some(OWN))
     }
 
     async fn connect(&self, code: &str, context: &Value, account_id: Option<&str>) -> Value {
         if !madops_base::js::truthy(context) {
             return ok_false(format!("Connect {LABEL} through its sign-in link."));
         }
-        match self.connect_signed(code, context, account_id).await {
-            Ok(answer) => answer,
-            Err(error) => error.refusal(),
+        let own = context["state"].as_str().is_some_and(|state| self.own_state(state));
+        answered(if own { self.connect_own(code, context, account_id).await } else { self.connect_signed(code, context, account_id).await })
+    }
+
+    async fn connect_own(&self, code: &str, context: &Value, account_id: Option<&str>) -> Result<Value, Fail> {
+        let creds = &self.app.credentials;
+        let place = &context["place"];
+        let Some(starter) = place["userId"].as_str() else { return Ok(ok_false(PICK_GONE)) };
+        let ours = || vec![("client_id".to_owned(), creds.client_id.clone()), ("client_secret".to_owned(), creds.client_secret.clone())];
+        let mut asked = ours();
+        asked.extend(pairs(&[("redirect_uri", self.sign_in.redirect_uri(NAME)), ("code", code.to_owned())]));
+        let first = self.bare("/oauth/access_token", asked, "the sign-in").await?;
+        let Some(short) = first.get("access_token").and_then(|v| str(v)).map(str::to_owned) else { return Ok(ok_false(format!("{LABEL} handed back no token."))) };
+        let read = self.token_read(&short).await?;
+        if read.as_ref().is_some_and(|r| r.system_user) || self.client_business_of(&short).await?.is_some() {
+            return Ok(not_shared("Facebook handed back a business portfolio's key, not your own access. Start again and use a business portfolio instead."));
         }
+        let mut asked = ours();
+        asked.extend(pairs(&[("grant_type", "fb_exchange_token".into()), ("fb_exchange_token", short.clone())]));
+        let long = self.bare("/oauth/access_token", asked, "the long-lived sign-in").await?;
+        let Some(user) = long.get("access_token").and_then(|v| str(v)).map(str::to_owned) else { return Ok(ok_false(format!("{LABEL} handed back no long-lived token."))) };
+        let expires_at = long.get("expires_in").and_then(num).map(|s| self.now() + (s * 1000.0) as i64);
+        let me = self.get("/me", &user, pairs(&[("fields", "id".into())]), "reading who signed in", More::default()).await?;
+        let Some(subject) = me.get("id").and_then(|v| str(v)).map(str::to_owned) else { return Ok(ok_false(format!("{LABEL} did not say who signed in."))) };
+        let app = fingerprint(&creds.client_id);
+        let (keeper, person, of, on_error) = (self.keeper.clone(), subject.clone(), app.clone(), self.on_error.clone());
+        tokio::spawn(async move {
+            if let Err(error) = keeper.read_others_now(&person, &of).await
+                && let Some(on_error) = on_error
+            {
+                on_error(&error);
+            }
+        });
+        let granted = self
+            .all("/me/permissions", &user, Vec::new(), "reading what the sign-in granted", Reading { complete: Some(false), ..Reading::default() })
+            .await?
+            .into_iter()
+            .filter(|p| p.get("status").and_then(Value::as_str) == Some("granted"))
+            .filter_map(|p| p.get("permission").and_then(|v| str(v)).map(str::to_owned))
+            .collect::<Vec<_>>()
+            .join(",");
+        if !has_scope(&granted, "ads_management") && !has_scope(&granted, "ads_read") {
+            return Ok(ok_false("The sign-in did not allow managing ads. Sign in again and allow everything Facebook asks for."));
+        }
+        let (mut accounts, pages, refused) = self.reach_of(&user, &granted).await?;
+        if accounts.is_empty() && let Some(reason) = &refused {
+            return Ok(not_listed(reason));
+        }
+        if accounts.is_empty() {
+            return Ok(not_shared("Facebook shared no ad account. Ask your client to share it with you, then sign in again, or connect through a business portfolio."));
+        }
+        if let Some(id) = account_id {
+            accounts.retain(|a| a.ref_ == format!("act_{id}"));
+            if accounts.is_empty() {
+                return Ok(not_shared("Facebook did not grant access to the requested ad account. Check the account ID and sign in again."));
+            }
+        }
+        if pages.is_empty() {
+            return Ok(not_shared("Facebook shared no Page you can advertise for. Sign in again and tick the Page, ask your client to share it, or connect through a business portfolio."));
+        }
+        let until = self.now() + PICK_MS;
+        let leads = has_scope(&granted, "leads_retrieval");
+        let mut extra = Map::new();
+        for (key, value) in [("kind", OWN.to_owned()), ("scope", granted), ("user", starter.to_owned()), ("until", until.to_string())] {
+            extra.insert(key.into(), json!(value));
+        }
+        if let Some(at) = read.and_then(|r| r.data_ends) {
+            extra.insert("dataEnds".into(), json!(at.to_string()));
+        }
+        let at = grant_place_of(place);
+        self.keeper.drop_older(&at, META_OWN_PENDING, PICK_MS).await?;
+        let pending = self
+            .keeper
+            .keep(&at, KeepInput { network: META_OWN_PENDING.into(), subject, refs: vec!["pending".into()], tokens: Tokens { access: user, refresh: None, expires_at, refresh_expires_at: None, extra: Some(extra) }, app })
+            .await?;
+        let accounts: Vec<Value> = accounts.iter().map(|a| json!({ "ref": a.ref_, "name": a.name })).collect();
+        let pages: Vec<Value> = pages.iter().map(|p| json!({ "ref": p.id, "name": p.name })).collect();
+        Ok(json!({ "ok": true, "pending": pending, "until": until, "accounts": accounts, "pages": pages, "leads": leads }))
+    }
+
+    async fn choose(&self, pending: &str, place: &Value, account_ref: &str, page_refs: &[String]) -> Result<Value, Fail> {
+        let Some((grant, tokens)) = self.keeper.waiting(pending, META_OWN_PENDING).await? else { return Ok(ok_false(PICK_GONE)) };
+        let in_time = tokens.extra("until").and_then(|at| at.parse::<i64>().ok()).is_some_and(|at| at > self.now());
+        if grant.place != grant_place_of(place) || place["userId"].as_str().is_none_or(|u| tokens.extra("user") != Some(u)) || !in_time {
+            return Ok(ok_false(PICK_GONE));
+        }
+        let Some(owner) = self.keeper.hold(&grant).await? else { return Ok(ok_false("This sign-in is being connected already.")) };
+        let answer = self.choose_held(&grant, &tokens, account_ref, page_refs).await;
+        let done = if answer.as_ref().is_ok_and(|a| a["ok"] == true) { self.keeper.drop_one(&grant).await } else { self.keeper.let_go(&grant, &owner).await };
+        if let Err(error) = done {
+            self.report(&error.into());
+        }
+        answer
+    }
+
+    async fn choose_held(&self, waiting: &Grant, tokens: &Tokens, account_ref: &str, page_refs: &[String]) -> Result<Value, Fail> {
+        let user = tokens.access.clone();
+        let granted = tokens.extra("scope").unwrap_or("").to_owned();
+        let (accounts, pages, _) = self.reach_of(&user, &granted).await?;
+        let account = accounts.into_iter().find(|a| a.ref_ == account_ref);
+        let wanted: BTreeSet<&String> = page_refs.iter().collect();
+        let pages: Vec<PageAccess> = pages.into_iter().filter(|p| wanted.contains(&p.id)).collect();
+        let Some(account) = account.filter(|_| !pages.is_empty() && pages.len() == wanted.len()) else {
+            return Ok(ok_false("Choose among the ad accounts and Pages the sign-in listed."));
+        };
+        let making = has_scope(&granted, "ads_management");
+        let tasks = if making { self.tasks_on(&user, &account.ref_).await? } else { None };
+        let advertises = tasks.map(|t| t.iter().any(|x| x == "ADVERTISE" || x == "MANAGE"));
+        let mut rights: Vec<&str> = match (making, advertises) {
+            (false, _) | (_, Some(false)) => Vec::new(),
+            (true, Some(true)) => vec!["ads"],
+            (true, None) => vec!["ads-unverified"],
+        };
+        rights.push("ads-read");
+        let row_rights = rights.clone();
+        if has_scope(&granted, "leads_retrieval") {
+            for page in &pages {
+                if let Some(reason) = self.leads_barred(page, &waiting.subject).await? {
+                    return Ok(ok_false(reason));
+                }
+            }
+            for (i, page) in pages.iter().enumerate() {
+                if let Err(error) = self.subscribe(&page.id, &page.token, true).await {
+                    self.leave_all(waiting, &pages[..i]).await;
+                    return Err(error);
+                }
+            }
+            rights.push("leads");
+        }
+        let refs = vec![account.ref_.clone()];
+        let before = self.keeper.meta_held(&waiting.place, &refs).await?;
+        let mut extra = tokens.extra.clone().unwrap_or_default();
+        extra.retain(|key, _| key != "user" && key != "until");
+        for page in &pages {
+            extra.insert(format!("page:{}", page.id), json!(page.token));
+            extra.insert(format!("called:{}", page.id), json!(page.name));
+        }
+        let token = self
+            .keeper
+            .keep(&waiting.place, KeepInput { network: META_OWN.into(), subject: waiting.subject.clone(), refs, tokens: Tokens { extra: Some(extra), ..tokens.clone() }, app: waiting.app.clone() })
+            .await?;
+        self.leave_dropped(&token, &before, &pages).await?;
+        let shown: Vec<Value> = pages.iter().map(|p| json!({ "ref": p.id, "name": p.name })).collect();
+        let accounts = json!([{ "ref": account.ref_, "name": account.name, "currency": account.currency, "timeZone": account.time_zone, "rights": row_rights }]);
+        Ok(json!({ "ok": true, "accounts": accounts, "pages": shown, "token": token, "rights": rights }))
+    }
+
+    async fn leave_dropped(&self, token: &str, before: &[Tokens], pages: &[PageAccess]) -> Result<(), Fail> {
+        let Some(own) = self.keeper.grant(token).await? else { return Ok(()) };
+        for old in before {
+            let gone: Vec<PageAccess> = pages_in(old).into_iter().filter(|p| !pages.iter().any(|n| n.id == p.id)).collect();
+            self.leave_all(&own, &gone).await;
+        }
+        Ok(())
+    }
+
+    async fn leave_all(&self, own: &Grant, pages: &[PageAccess]) {
+        for page in pages {
+            if let Err(error) = self.leave_page(own, &page.id, &page.token).await {
+                self.report(&error);
+            }
+        }
+    }
+
+    async fn leads_barred(&self, page: &PageAccess, person: &str) -> Result<Option<String>, Fail> {
+        let field = format!("has_lead_access.app_id({}).user_id({})", self.app.credentials.client_id, id_of(person)?);
+        let read = match self.get(&format!("/{}", id_of(&page.id)?), &page.token, vec![("fields".into(), field)], "reading who may take the Page's leads", More::default()).await {
+            Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone, TroubleKind::Revoked]) => return Ok(None),
+            other => other?,
+        };
+        let access = obj(read.get("has_lead_access").unwrap_or(&Value::Null));
+        if access.get("enabled_lead_access_manager") != Some(&json!(true)) || access.get("can_access_lead") != Some(&json!(false)) {
+            return Ok(None);
+        }
+        let said: Vec<&str> = ["failure_reason", "failure_resolution"].iter().filter_map(|k| access.get(*k).and_then(|v| str(v))).collect();
+        Ok(Some(format!("Leads Access Manager at Meta keeps the leads of the Page \"{}\" from us. Ask the Page's owner to allow it there. {}", page.name, said.join(" ")).trim_end().to_owned()))
+    }
+
+    async fn check(&self, token: &str) -> Result<Value, Fail> {
+        let tokens = self.tokens_of(token).await?;
+        if !is_own(&tokens) {
+            return Ok(json!({ "own": false }));
+        }
+        let mut lost = Vec::new();
+        let mut unsure = false;
+        if has_scope(tokens.extra("scope").unwrap_or(""), "leads_retrieval") {
+            let person = self.keeper.grant(token).await?.map(|g| g.subject).unwrap_or_default();
+            for page in pages_in(&tokens) {
+                let found = match self.subscribe(&page.id, &page.token, false).await {
+                    Ok(true) => self.leads_barred(&page, &person).await,
+                    Ok(false) => Ok(Some(format!("Our app was taken off the Page \"{}\" at Meta, so its leads no longer arrive.", page.name))),
+                    Err(error) => Err(error),
+                };
+                match found {
+                    Ok(reason) => lost.extend(reason),
+                    Err(error) if role_lost(&error) => lost.push(page_lost(&page.name)),
+                    Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone, TroubleKind::Revoked]) => {
+                        lost.push(format!("Leads from the Page \"{}\" no longer arrive: {}", page.name, TRACE.replace(&error.message(), "")));
+                    }
+                    Err(error) => {
+                        unsure = true;
+                        self.report(&error);
+                    }
+                }
+            }
+        }
+        Ok(json!({ "own": true, "unsure": unsure, "endsAt": tokens.expires_at, "lost": if lost.is_empty() { Value::Null } else { json!(lost.join(" ")) } }))
     }
 
     async fn connect_signed(&self, code: &str, context: &Value, account_id: Option<&str>) -> Result<Value, Fail> {
@@ -1649,6 +1989,9 @@ impl Inner {
         let read = self.token_read(&short).await?;
         let business = if read.as_ref().is_some_and(|r| r.system_user) { None } else { self.client_business_of(&short).await? };
         let system_user = read.as_ref().is_some_and(|r| r.system_user) || business.is_some();
+        if !system_user && self.app.config_id.is_some() {
+            return Ok(ok_false("Facebook handed back a person's own access, not a business portfolio's. Go back and sign in with Meta."));
+        }
         let user: String;
         let expires_at: Option<i64>;
         let mut granted: Vec<String>;
@@ -1686,7 +2029,7 @@ impl Inner {
             let probe: Result<bool, Fail> = async {
                 Ok(match account_id {
                     Some(id) => self.get(&format!("/act_{id}"), &user, pairs(&[("fields", "id,account_status".into())]), "reading the ad account", More::default()).await?.contains_key("id"),
-                    None => !self.ad_accounts_of(&user).await?.is_empty(),
+                    None => !self.ad_accounts_of(&user).await?.0.is_empty(),
                 })
             }
             .await;
@@ -1721,7 +2064,7 @@ impl Inner {
                 if shown.is_empty() { "nothing".to_owned() } else { shown.join(", ") }
             )));
         }
-        let mut shared = self.ad_accounts_of(&user).await?;
+        let (mut shared, refused) = self.ad_accounts_of(&user).await?;
         if system_user
             && let Some(id) = account_id
             && !shared.iter().any(|a| a.ref_ == format!("act_{id}"))
@@ -1743,6 +2086,9 @@ impl Inner {
         };
         if account_id.is_some() && chosen.is_empty() {
             return Ok(ok_false("Facebook did not grant access to the requested ad account. Check the account ID and sign in again."));
+        }
+        if chosen.is_empty() && let Some(reason) = &refused {
+            return Ok(not_listed(reason));
         }
         if chosen.is_empty() {
             return Ok(ok_false("The sign-in shared no ad account. Sign in again and choose the ad accounts to connect."));
@@ -1782,10 +2128,12 @@ impl Inner {
                 extra.insert(format!("page:{}", p.id), json!(p.token));
             }
         }
-        self.subscribe_pages(Some(&extra)).await?;
+        self.subscribe_pages(&extra).await?;
         let shown: Vec<Value> = pages.iter().map(|p| json!({ "ref": p.id, "name": p.name })).collect();
         let place = &context["place"];
-        let grant_place = GrantPlace { account_id: place["accountId"].as_str().unwrap_or("").to_owned(), sub_account_id: place["subAccountId"].as_str().unwrap_or("").to_owned() };
+        let grant_place = grant_place_of(place);
+        let refs: Vec<String> = accounts.iter().map(|(a, _)| a.ref_.clone()).collect();
+        let replaced: Vec<Tokens> = self.keeper.meta_held(&grant_place, &refs).await?.into_iter().filter(is_own).collect();
         let token = self
             .keeper
             .keep(
@@ -1793,17 +2141,54 @@ impl Inner {
                 KeepInput {
                     network: NAME.into(),
                     subject,
-                    refs: accounts.iter().map(|(a, _)| a.ref_.clone()).collect(),
+                    refs,
                     tokens: Tokens { access: user, refresh: None, expires_at, refresh_expires_at: None, extra: Some(extra) },
                     app: fingerprint(&creds.client_id),
                 },
             )
             .await?;
+        self.leave_dropped(&token, &replaced, &pages).await?;
         let accounts: Vec<Value> = accounts.into_iter().map(|(a, rights)| json!({ "ref": a.ref_, "name": a.name, "currency": a.currency, "timeZone": a.time_zone, "rights": rights })).collect();
         Ok(json!({ "ok": true, "accounts": accounts, "pages": shown, "token": token, "rights": rights }))
     }
 
+    async fn leave_page(&self, own: &Grant, page: &str, token: &str) -> Result<(), Fail> {
+        let page = id_of(page)?;
+        let mut channels = Vec::new();
+        if self.app.shared_messaging_app {
+            let read = self.get(&format!("/{page}"), token, vec![("fields".into(), "instagram_business_account".into())], "reading the Page", More::default()).await?;
+            channels.extend(read.get("instagram_business_account").and_then(|i| i.get("id")).and_then(|v| str(v)).map(str::to_owned));
+            channels.push(page.clone());
+        }
+        if self.keeper.page_used(own, &page, &channels).await? {
+            return Ok(());
+        }
+        let app = format!("{}|{}", self.app.credentials.client_id, self.app.credentials.client_secret);
+        self.delete(&format!("/{page}/subscribed_apps"), &app, Some(15_000), "taking the app off the Page").await?;
+        Ok(())
+    }
+
+    async fn leave_pages(&self, token: &str) -> Result<(), Fail> {
+        let Some(own) = self.keeper.grant(token).await? else { return Ok(()) };
+        let tokens = self.tokens_of(token).await?;
+        for (key, token) in tokens.extra.iter().flatten() {
+            if let (Some(page), Some(token)) = (key.strip_prefix("page:"), token.as_str())
+                && let Err(error) = self.leave_page(&own, page, token).await
+            {
+                self.report(&error);
+            }
+        }
+        Ok(())
+    }
+
     async fn revoke(&self, token: &str) -> Result<(), Fail> {
+        if let Err(error) = self.leave_pages(token).await {
+            self.report(&error);
+        }
+        self.give_back(token).await
+    }
+
+    async fn give_back(&self, token: &str) -> Result<(), Fail> {
         self.keeper
             .release(token, |tokens: Tokens| async move {
                 let system = tokens.extra("kind") == Some(SYSTEM_USER);
@@ -1850,7 +2235,7 @@ impl Inner {
 
     async fn publish_here(&self, token: &str, account_ref: &str, spec: &Value, made: &mut Map<String, Value>) -> Result<Value, Fail> {
         let tokens = self.tokens_of(token).await?;
-        let user = tokens.access.clone();
+        let user = self.user_in(&tokens)?;
         let act = act_of(account_ref)?;
         let objective = spec["objective"].as_str().unwrap_or("");
         let Some(&(_, meant_objective, meant_goal)) = OBJECTIVES.iter().find(|o| o.0 == objective) else {
@@ -1900,6 +2285,9 @@ impl Inner {
         let Some(page) = spec.get("pageRef").and_then(Value::as_str).map(str::to_owned).or_else(|| first_page(&tokens)) else {
             return Ok(ok_false(format!("{LABEL} runs an ad as a Page, and the sign-in shared none. Sign in again and choose a Page.")));
         };
+        if is_own(&tokens) && page_token_of(&tokens, &page).is_none() {
+            return Ok(ok_false("That Page is not one connected here. Connect the ad account again and choose it."));
+        }
         let page_token = if form_present { page_token_of(&tokens, &page) } else { None };
         if form_present && page_token.is_none() {
             return Ok(ok_false("The sign-in here does not cover the Page this ad runs as, which its lead form needs. Sign in again and choose that Page."));
@@ -2052,14 +2440,14 @@ impl Inner {
         ];
         let ad_ref = self.create(&format!("{act}/ads"), &user, ad_form, "ad", &key, "making the ad", "ad").await?;
         let mut delivery: (&str, Option<String>) = (if self.app.create_paused { "paused" } else { "in-review" }, None);
-        if let Ok(read) = self.get(&format!("/{ad_ref}"), &user, pairs(&[("fields", "effective_status,ad_review_feedback".into())]), "reading the new ad", More::default()).await {
+        if let Ok(read) = self.get(&format!("/{ad_ref}"), &user, pairs(&[("fields", "status,effective_status,ad_review_feedback,issues_info".into())]), "reading the new ad", More::default()).await {
             delivery = delivery_of(&read);
         }
         Ok(json!({ "ok": true, "ref": ad_ref, "status": delivery.0, "reason": delivery.1, "leadFormRef": lead_form_ref, "campaignRef": campaign_ref, "adSetRef": ad_set_ref }))
     }
 
     async fn update(&self, token: &str, account_ref: &str, ref_: &str, change: &Value, level: &str) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let id = id_of(ref_)?;
         let has = |k: &str| change.get(k).is_some();
         if level == "campaign" {
@@ -2120,7 +2508,8 @@ impl Inner {
             };
             let form_ref = form_ref_of(old);
             let old_types: Vec<Value> = old_feed.get("call_to_action_types").and_then(Value::as_array).cloned().unwrap_or_default();
-            let old_cta = obj(old_link.get("call_to_action").unwrap_or(&Value::Null)).get("type").and_then(|v| str(v)).map(str::to_owned).or_else(|| old_types.iter().find_map(|t| str(t).map(str::to_owned)));
+            let first_card = items(old_link.get("child_attachments").unwrap_or(&Value::Null)).first().copied().unwrap_or(old_link);
+            let old_cta = obj(old_link.get("call_to_action").or_else(|| first_card.get("call_to_action")).unwrap_or(&Value::Null)).get("type").and_then(|v| str(v)).map(str::to_owned).or_else(|| old_types.iter().find_map(|t| str(t).map(str::to_owned)));
             let cta = creative.get("callToAction").and_then(Value::as_str).map(str::to_owned).or(old_cta).unwrap_or_else(|| if form_ref.is_none() { "LEARN_MORE".into() } else { "SIGN_UP".into() });
             if form_ref.is_some() && !LEAD_CALLS.contains(&cta.as_str()) {
                 return Ok(ok_false(format!("A lead ad at {LABEL} takes the calls to action {}.", LEAD_CALLS.join(", "))));
@@ -2150,14 +2539,14 @@ impl Inner {
     }
 
     async fn set_status(&self, token: &str, ref_: &str, want: &str, level: &str) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let doing = if want == "active" { "resuming" } else { "pausing" };
         self.post(&format!("/{}", id_of(ref_)?), &user, vec![("status".into(), (if want == "active" { "ACTIVE" } else { "PAUSED" }).into())], &format!("{doing} {}", what_of(level)), More::default()).await?;
         Ok(json!({ "ok": true }))
     }
 
     async fn remove(&self, token: &str, ref_: &str, level: &str) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let id = id_of(ref_)?;
         let what = what_of(level);
         let now = self.get(&format!("/{id}"), &user, pairs(&[("fields", "status,effective_status".into())]), &format!("reading {what}"), More::default()).await?;
@@ -2169,7 +2558,7 @@ impl Inner {
 
     async fn remove_audience(&self, token: &str, ref_: &str) -> Value {
         let result: Result<(), Fail> = async {
-            let user = self.tokens_of(token).await?.access;
+            let user = self.user_of(token).await?;
             self.delete(&format!("/{}", id_of(ref_)?), &user, None, "removing the audience").await?;
             Ok(())
         }
@@ -2182,7 +2571,7 @@ impl Inner {
     }
 
     async fn search_targeting(&self, token: &str, account_ref: &str, kind: &str, query: &str) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         act_of(account_ref)?;
         let q = cut(&crate::objects::js_trim(query), 100);
         if q.is_empty() {
@@ -2237,15 +2626,38 @@ impl Inner {
     }
 
     async fn datasets(&self, token: &str, account_ref: &str) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let list = self.all(&format!("{}/adspixels", act_of(account_ref)?), &user, pairs(&[("fields", "id,name".into())]), "listing the ad account's datasets", Reading { complete: Some(false), ..Reading::default() }).await?;
         let datasets: Vec<Value> = list.iter().filter_map(|d| d.get("id").and_then(|v| str(v)).map(|r| json!({ "ref": r, "name": d.get("name").and_then(|v| str(v)).unwrap_or(r), "kind": "pixel" }))).collect();
         Ok(json!({ "ok": true, "datasets": datasets }))
     }
 
+    async fn source_held(&self, token: &str, account_ref: &str, kind: &str, source: &str) -> Result<bool, Fail> {
+        let tokens = self.tokens_of(token).await?;
+        if !is_own(&tokens) {
+            return Ok(true);
+        }
+        match kind {
+            "page" => Ok(page_token_of(&tokens, source).is_some()),
+            "website" => Ok(self.datasets(token, account_ref).await?["datasets"].as_array().is_some_and(|d| d.iter().any(|d| d["ref"].as_str() == Some(source)))),
+            _ => {
+                for page in pages_in(&tokens) {
+                    let forms = self.lead_forms(token, account_ref, &page.id).await?;
+                    if forms["forms"].as_array().is_some_and(|f| f.iter().any(|f| f["ref"].as_str() == Some(source))) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
     async fn create_source_audience(&self, token: &str, account_ref: &str, name: &str, source: &Value) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let kind = source["kind"].as_str().unwrap_or("");
+        if !self.source_held(token, account_ref, kind, source["ref"].as_str().unwrap_or("")).await? {
+            return Ok(ok_false("That source is not part of what is connected here."));
+        }
         let most = source_days(kind);
         let what = match kind {
             "website" => "a dataset's visitors",
@@ -2280,7 +2692,7 @@ impl Inner {
         let Some(page_token) = page_token_of(&tokens, &page) else {
             return Ok(ok_false("The sign-in here does not cover that Page, whose lead forms are read with its own access. Sign in again and choose that Page."));
         };
-        let list = self.all(&format!("/{page}/leadgen_forms"), &page_token, pairs(&[("fields", "id,name,status".into())]), "reading the Page's lead forms", Reading { complete: Some(false), ..Reading::default() }).await?;
+        let list = self.all(&format!("/{page}/leadgen_forms"), &page_token, pairs(&[("fields", "id,name,status,questions".into())]), "reading the Page's lead forms", Reading { complete: Some(false), size: Some(50), ..Reading::default() }).await?;
         let mut forms = Vec::new();
         for f in list {
             let state = f.get("status").and_then(|v| str(v)).unwrap_or("ACTIVE").to_lowercase();
@@ -2288,31 +2700,42 @@ impl Inner {
             if state == "deleted" {
                 continue;
             }
+            let questions: Vec<Value> = items(f.get("questions").unwrap_or(&Value::Null))
+                .into_iter()
+                .filter_map(|q| {
+                    let key = q.get("key").and_then(|v| str(v)).map(str::to_owned).or_else(|| q.get("type").and_then(|v| str(v)).map(str::to_lowercase))?;
+                    Some(json!({ "key": key, "label": q.get("label").and_then(|v| str(v)).unwrap_or(&key) }))
+                })
+                .collect();
             lock(&self.form_pages).insert(r.to_owned(), Some(page.clone()));
-            forms.push(json!({ "ref": r, "name": f.get("name").and_then(|v| str(v)).unwrap_or(r), "status": state }));
+            forms.push(json!({ "ref": r, "name": f.get("name").and_then(|v| str(v)).unwrap_or(r), "status": state, "questions": questions }));
         }
         Ok(json!({ "ok": true, "forms": forms }))
     }
 
     async fn ads(&self, token: &str, account_ref: &str) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let act = act_of(account_ref)?;
-        let account = self.get(&act, &user, pairs(&[("fields", "currency,timezone_name".into())]), "reading the ad account", More::default()).await?;
+        let account = self.get(&act, &user, pairs(&[("fields", "currency,timezone_name,account_status,disable_reason".into())]), "reading the ad account", More::default()).await?;
+        let hold = account_hold(&account);
         let currency = account.get("currency").and_then(|v| str(v)).unwrap_or("USD").to_owned();
         let at = self.now();
         let now_iso = iso_ms(at);
         let from = at - WINDOW_DAYS * DAY_MS;
         let labels = "adlabels{name}";
-        let campaigns = self.level_items(&user, &format!("{act}/campaigns"), &format!("id,name,objective,effective_status,daily_budget,lifetime_budget,updated_time,{labels}"), from, false, "the Ad campaigns").await?;
-        let sets = self.level_items(&user, &format!("{act}/adsets"), &format!("id,name,campaign_id,effective_status,start_time,end_time,created_time,daily_budget,lifetime_budget,updated_time,{labels}"), from, true, "the Ad sets").await?;
+        let campaigns = self.level_items(&user, &format!("{act}/campaigns"), &format!("id,name,objective,status,effective_status,daily_budget,lifetime_budget,updated_time,{labels}"), from, false, "the Ad campaigns").await?;
+        let sets = self.level_items(&user, &format!("{act}/adsets"), &format!("id,name,campaign_id,status,effective_status,start_time,end_time,created_time,daily_budget,lifetime_budget,updated_time,{labels}"), from, true, "the Ad sets").await?;
         let ads = self
-            .level_items(&user, &format!("{act}/ads"), &format!("id,name,adset_id,campaign_id,effective_status,created_time,updated_time,ad_review_feedback,issues_info,creative{{object_story_spec}},{labels}"), from, true, "the ads")
+            .level_items(&user, &format!("{act}/ads"), &format!("id,name,adset_id,campaign_id,status,effective_status,created_time,updated_time,ad_review_feedback,issues_info,creative{{object_story_spec}},{labels}"), from, true, "the ads")
             .await?;
         let mut out_campaigns: Vec<Value> = Vec::new();
         let mut campaign_by_id: HashMap<String, Value> = HashMap::new();
         for c in &campaigns {
             let Some(r) = c.get("id").and_then(|v| str(v)) else { continue };
-            let (delivery, reason) = delivery_of(c);
+            let (delivery, reason) = match (delivery_of(c), &hold) {
+                (("active" | "in-review" | "held", _), Some(why)) => ("held", Some(why.clone())),
+                (seen, _) => seen,
+            };
             let objective_text = c.get("objective").and_then(|v| str(v)).unwrap_or("");
             let out = json!({
                 "ref": r,
@@ -2381,7 +2804,8 @@ impl Inner {
             let (seen, reason) = delivery_of(a);
             let finished = seen == "active" && held.is_some_and(|h| h["status"].as_str() == Some("ended"));
             let story = obj(obj(a.get("creative").unwrap_or(&Value::Null)).get("object_story_spec").unwrap_or(&Value::Null));
-            let form_ref = form_ref_of(story);
+            let video = obj(story.get("video_data").unwrap_or(&Value::Null));
+            let form_ref = form_ref_of(story).or_else(|| lead_form_of(video));
             if let (Some(form_ref), Some(page)) = (&form_ref, story.get("page_id").and_then(|v| str(v))) {
                 lock(&self.form_pages).insert(form_ref.clone(), Some(page.to_owned()));
             }
@@ -2404,11 +2828,43 @@ impl Inner {
                 "adSetRef": a.get("adset_id").and_then(|v| str(v)).unwrap_or(""),
             }));
         }
+        self.forms_by_lead(&user, &mut out_ads).await;
         Ok(json!({ "ok": true, "ads": out_ads, "campaigns": out_campaigns, "adSets": out_sets }))
     }
 
+    async fn forms_by_lead(&self, user: &str, ads: &mut [Value]) {
+        let now = self.now();
+        let mut unknown: Vec<&mut Value> = Vec::new();
+        for ad in ads.iter_mut().filter(|a| a["leadFormRef"].is_null() && a["objective"] == "leads") {
+            match lock(&self.ad_forms).get(ad["ref"].as_str().unwrap_or("")) {
+                Some((form, at)) if now - at < DAY_MS && (form.is_some() || ad["status"] != "active") => ad["leadFormRef"] = json!(form),
+                _ => unknown.push(ad),
+            }
+        }
+        for part in unknown.chunks_mut(50) {
+            let ids = part.iter().map(|a| a["ref"].as_str().unwrap_or("")).collect::<Vec<_>>().join(",");
+            let got = match self.get("/", user, pairs(&[("ids", ids), ("fields", "leads.limit(1){form_id}".into())]), "reading the forms of the lead ads", More::default()).await {
+                Ok(got) => got,
+                Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => Map::new(),
+                Err(_) => return,
+            };
+            for ad in part.iter_mut() {
+                let ad_ref = ad["ref"].as_str().unwrap_or("").to_owned();
+                let leads = obj(obj(got.get(&ad_ref).unwrap_or(&Value::Null)).get("leads").unwrap_or(&Value::Null));
+                let form = items(leads.get("data").unwrap_or(&Value::Null)).first().and_then(|l| l.get("form_id")).and_then(|v| str(v)).map(str::to_owned);
+                ad["leadFormRef"] = json!(form);
+                lock(&self.ad_forms).insert(ad_ref, (form, now));
+            }
+        }
+    }
+
+    async fn ad_is_of(&self, tokens: &Tokens, ad: &str, account_ref: &str) -> Result<bool, Fail> {
+        let found = self.get(&format!("/{}", id_of(ad)?), &self.user_in(tokens)?, pairs(&[("fields", "account_id".into())]), "reading whose ad it is", More::default()).await?;
+        Ok(found.get("account_id").and_then(|v| str(v)).is_some_and(|id| id.trim_start_matches("act_") == account_ref.trim_start_matches("act_")))
+    }
+
     async fn create_audience(&self, token: &str, account_ref: &str, name: &str, people: &Value) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let rows = rows_of(people);
         let made = self
             .post(&format!("{}/customaudiences", act_of(account_ref)?), &user, vec![("name".into(), cut(name, 200)), ("subtype".into(), "CUSTOM".into()), ("customer_file_source".into(), "USER_PROVIDED_ONLY".into())], "making the audience", More::default())
@@ -2423,18 +2879,27 @@ impl Inner {
         Ok(json!({ "ok": true, "ref": r }))
     }
 
-    async fn replace_audience(&self, token: &str, ref_: &str, people: &Value) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+    async fn replace_audience(&self, token: &str, ref_: &str, people: &Value, leaving: &Value) -> Result<Value, Fail> {
+        let user = self.user_of(token).await?;
         let rows = rows_of(people);
-        if rows.is_empty() {
-            return Ok(ok_false(format!("None of these people has an email or phone {LABEL} can match.")));
+        if !rows.is_empty() {
+            self.upload(&user, ref_, "usersreplace", &rows).await?;
+            return Ok(json!({ "ok": true }));
         }
-        self.upload(&user, ref_, "usersreplace", &rows).await?;
+        let rows = rows_of(leaving);
+        for batch in rows.chunks(BATCH) {
+            let form = vec![("payload".to_owned(), payload_of(batch))];
+            let ask = Ask { token: Some(user.clone()), form: Some(form), timeout_ms: Some(120_000), ..Ask::new(Method::Delete, format!("/{}/users", id_of(ref_)?)) };
+            self.call(ask, "taking the last people out of the audience").await?;
+        }
+        if rows.is_empty() || leaving.as_array().is_some_and(|all| all.len() > rows.len()) {
+            return Ok(ok_false(format!("Nobody may be in this audience any more, but some of its last people can no longer be taken out at {LABEL}: the hashes that takes are not kept longer than 30 days. Delete the audience in Meta Ads Manager to take them out.")));
+        }
         Ok(json!({ "ok": true }))
     }
 
     async fn lookalike(&self, token: &str, account_ref: &str, source_ref: &str, country: &Value, percent: f64) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
+        let user = self.user_of(token).await?;
         let ratio = 0.2_f64.min(0.01_f64.max(percent / 100.0));
         let name = format!("Lookalike {}% ({}) of {source_ref}", js_number(percent), madops_base::z::value_string(country));
         let made = self
@@ -2452,8 +2917,8 @@ impl Inner {
         })
     }
 
-    async fn send_conversion(&self, token: &str, account_ref: &str, event: &Value) -> Value {
-        match self.send_conversion_here(token, account_ref, event).await {
+    async fn send_conversion(&self, token: &str, event: &Value) -> Value {
+        match self.send_conversion_here(token, event).await {
             Ok(answer) => answer,
             Err(error) => {
                 let mut refusal = error.refusal();
@@ -2465,13 +2930,9 @@ impl Inner {
         }
     }
 
-    async fn send_conversion_here(&self, token: &str, account_ref: &str, event: &Value) -> Result<Value, Fail> {
-        let user = self.tokens_of(token).await?.access;
-        let pixel = match event.get("datasetRef") {
-            Some(given) => given.as_str().map(str::to_owned),
-            None => self.pixel_of(&user, account_ref).await?,
-        };
-        let Some(pixel) = pixel else { return Ok(ok_false(format!("The ad account has no {LABEL} dataset (pixel) to send conversions to; make one in Events Manager."))) };
+    async fn send_conversion_here(&self, token: &str, event: &Value) -> Result<Value, Fail> {
+        let user = self.user_of(token).await?;
+        let Some(pixel) = event["datasetRef"].as_str() else { return Ok(ok_false(crate::marketing::ads::conversions::NO_DATASET)) };
         let Some(at) = madops_base::js::date_parse(event["at"].as_str().unwrap_or("")) else { return Ok(ok_false("The conversion has no time.")) };
         static ALL_DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+$").expect("digits"));
         let lead_ref = event.get("leadRef");
@@ -2509,7 +2970,7 @@ impl Inner {
             data.insert("custom_data".into(), Value::Object(custom));
         }
         let reply = self
-            .post(&format!("/{}/events", id_of(&pixel)?), &user, vec![("data".into(), stringify(&json!([Value::Object(data)])))], "the conversion", More { timeout_ms: Some(20_000), ..More::default() })
+            .post(&format!("/{}/events", id_of(pixel)?), &user, vec![("data".into(), stringify(&json!([Value::Object(data)])))], "the conversion", More { timeout_ms: Some(20_000), ..More::default() })
             .await?;
         let messages: Vec<Value> = reply.get("messages").and_then(Value::as_array).map(|m| m.iter().map(|x| json!(match x { Value::String(s) => s.clone(), other => stringify(other) })).collect()).unwrap_or_default();
         let mut out = json!({ "ok": true, "messages": messages });
@@ -2524,6 +2985,16 @@ impl Inner {
 
     async fn lead(&self, token: &str, notice: &Value) -> Result<Value, Fail> {
         let tokens = self.tokens_of(token).await?;
+        if let Some(account_ref) = notice["adOf"].as_str() {
+            let ours = match self.ad_is_of(&tokens, notice["adId"].as_str().unwrap_or(""), account_ref).await {
+                Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => false,
+                Err(error) if refusal_kind(&error, &[TroubleKind::Revoked]) => notice["alone"].as_bool() == Some(true),
+                said => said?,
+            };
+            if !ours {
+                return Ok(Value::Null);
+            }
+        }
         let page = notice["pageId"].as_str().unwrap_or("");
         let Some(access) = page_token_of(&tokens, page).filter(|a| !a.is_empty()) else { return Err(plain("The Meta sign-in does not cover the lead's Page.")) };
         let lead_id = notice["leadId"].as_str().unwrap_or("");
@@ -2536,11 +3007,38 @@ impl Inner {
         if read["adRef"].is_null() {
             read["adRef"] = notice.get("adId").cloned().unwrap_or(Value::Null);
         }
+        if notice["named"].as_bool() == Some(true)
+            && let Ok(form) = self.get(&format!("/{}", id_of(form_id)?), &access, pairs(&[("fields", "name".into())]), "reading the lead form's name", More::default()).await
+        {
+            read["formName"] = json!(form.get("name").and_then(|v| str(v)));
+        }
         Ok(read)
+    }
+
+    async fn own_leads(&self, tokens: &Tokens, form_ref: &str) -> Result<Value, Fail> {
+        let form = id_of(form_ref)?;
+        let known = lock(&self.form_pages).get(&form).cloned().flatten();
+        let mut ended = None;
+        for page in pages_in(tokens).into_iter().filter(|p| known.as_ref().is_none_or(|k| *k == p.id)) {
+            let read = self.all(&format!("/{form}/leads"), &page.token, pairs(&[("fields", LEAD_FIELDS.into())]), "reading the lead form's answers", Reading { complete: Some(false), size: Some(200), ..Reading::default() }).await;
+            match read {
+                Ok(answers) => {
+                    lock(&self.form_pages).insert(form.clone(), Some(page.id));
+                    return self.decoded(answers, form_ref, &page.token).await;
+                }
+                Err(error) if refusal_kind(&error, &[TroubleKind::Refused, TroubleKind::Gone]) => {}
+                Err(error) if refusal_kind(&error, &[TroubleKind::Revoked]) => ended = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        ended.map_or_else(|| Ok(json!({ "ok": true, "leads": [] })), Err)
     }
 
     async fn leads(&self, token: &str, form_ref: &str) -> Result<Value, Fail> {
         let tokens = self.tokens_of(token).await?;
+        if is_own(&tokens) {
+            return self.own_leads(&tokens, form_ref).await;
+        }
         let user = tokens.access.clone();
         let form = id_of(form_ref)?;
         let known = lock(&self.form_pages).contains_key(&form);
@@ -2565,14 +3063,20 @@ impl Inner {
                 if page_token.is_none() || error.trouble_kind() != Some(TroubleKind::Refused) {
                     return Err(error);
                 }
-                read(user.clone()).await?
+                match (read(user.clone()).await, &page) {
+                    (Err(second), Some(page)) if role_lost(&error) && refusal_kind(&second, &[TroubleKind::Refused, TroubleKind::Gone]) => return Ok(json!({ "ok": false, "pageLost": page, "reason": error.message() })),
+                    (answers, _) => answers?,
+                }
             }
         };
-        let access = page_token.unwrap_or(user);
+        self.decoded(answers, form_ref, &page_token.unwrap_or(user)).await
+    }
+
+    async fn decoded(&self, answers: Vec<Map<String, Value>>, form_ref: &str, access: &str) -> Result<Value, Fail> {
         let mut out = Vec::new();
         for l in answers {
             let Some(id) = l.get("id").and_then(|v| str(v)).map(str::to_owned) else { continue };
-            out.push(self.decode_lead(&id, form_ref, &l, &access).await?);
+            out.push(self.decode_lead(&id, form_ref, &l, access).await?);
         }
         out.sort_by(|a, b| {
             madops_base::collate::locale_compare(a["at"].as_str().unwrap_or(""), b["at"].as_str().unwrap_or("")).then_with(|| madops_base::collate::locale_compare(a["id"].as_str().unwrap_or(""), b["id"].as_str().unwrap_or("")))
@@ -2602,6 +3106,18 @@ impl Provider for MetaAds {
             "signIn.authorize" => json!(me.authorize(&arg(&args, 0), args.get(1).and_then(Value::as_str)).map_err(Fail::thrown)?),
             "signIn.checkState" => json!(me.check_state(&arg_str(&args, 0), &arg(&args, 1))),
             "connect" => me.connect(&arg_str(&args, 0), &arg(&args, 1), args.get(2).and_then(Value::as_str)).await,
+            "choose" => {
+                let pages: Vec<String> = strings(&arg(&args, 3));
+                answered(me.choose(&arg_str(&args, 0), &arg(&args, 1), &arg_str(&args, 2), &pages).await)
+            }
+            "check" => answered(me.check(&arg_str(&args, 0)).await),
+            "endPick" => {
+                let pending = arg_str(&args, 0);
+                if me.keeper.waiting(&pending, META_OWN_PENDING).await.map_err(|e| Fail::from(e).thrown())?.is_some() {
+                    me.give_back(&pending).await.map_err(Fail::thrown)?;
+                }
+                Value::Null
+            }
             "revoke" => {
                 me.revoke(&arg_str(&args, 0)).await.map_err(Fail::thrown)?;
                 Value::Null
@@ -2617,20 +3133,9 @@ impl Provider for MetaAds {
             "leadForms" => answered(me.lead_forms(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2)).await),
             "ads" => answered(me.ads(&arg_str(&args, 0), &arg_str(&args, 1)).await),
             "createAudience" => answered(me.create_audience(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3)).await),
-            "replaceAudience" => answered(me.replace_audience(&arg_str(&args, 0), &arg_str(&args, 2), &arg(&args, 3)).await),
+            "replaceAudience" => answered(me.replace_audience(&arg_str(&args, 0), &arg_str(&args, 2), &arg(&args, 3), &arg(&args, 4)).await),
             "lookalike" => answered(me.lookalike(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3), arg(&args, 4).as_f64().unwrap_or(f64::NAN)).await),
-            "sendConversion" => me.send_conversion(&arg_str(&args, 0), &arg_str(&args, 1), &arg(&args, 2)).await,
-            "subscribeLeadPages" => {
-                let done: Result<(), Fail> = async {
-                    let tokens = me.tokens_of(&arg_str(&args, 0)).await?;
-                    me.subscribe_pages(tokens.extra.as_ref()).await
-                }
-                .await;
-                if let Err(error) = done {
-                    me.report(&error);
-                }
-                Value::Null
-            }
+            "sendConversion" => me.send_conversion(&arg_str(&args, 0), &arg(&args, 2)).await,
             "lead" => me.lead(&arg_str(&args, 0), &arg(&args, 1)).await.map_err(Fail::thrown)?,
             "leads" => answered(me.leads(&arg_str(&args, 0), &arg_str(&args, 2)).await),
             other => return Err(Thrown::error(format!("{NAME} has no method {other}"))),
@@ -2638,10 +3143,13 @@ impl Provider for MetaAds {
     }
 }
 
-const METHODS: [&str; 21] = [
+const METHODS: [&str; 23] = [
     "signIn.authorize",
     "signIn.checkState",
     "connect",
+    "choose",
+    "check",
+    "endPick",
     "revoke",
     "publish",
     "update",
@@ -2657,7 +3165,6 @@ const METHODS: [&str; 21] = [
     "replaceAudience",
     "lookalike",
     "sendConversion",
-    "subscribeLeadPages",
     "lead",
     "leads",
 ];
@@ -2667,11 +3174,13 @@ pub fn meta_ads(app: MetaAdsApp, deps: AdDeps, version: Option<&str>, on_error: 
     let facts = json!({
         "name": NAME,
         "label": LABEL,
+        "utmSource": "facebook",
         "signInUrl": format!("https://www.facebook.com/{version}/dialog/oauth"),
         "closedToOutsideAgents": false,
         "clickKinds": ["fbclid"],
         "rules": rules(app.create_paused),
         "methods": METHODS,
+        "access": if app.config_id.is_some() { json!(["own", "portfolio"]) } else { json!([]) },
     });
     let inner = Inner {
         policy: Arc::new(MetaPolicy { app: fingerprint(&app.credentials.client_id) }),
@@ -2684,8 +3193,8 @@ pub fn meta_ads(app: MetaAdsApp, deps: AdDeps, version: Option<&str>, on_error: 
         version,
         on_error,
         app,
-        pixels: Mutex::new(HashMap::new()),
         form_pages: Mutex::new(HashMap::new()),
+        ad_forms: Mutex::new(HashMap::new()),
         wordings: Mutex::new(HashMap::new()),
     };
     Net::new(facts, Arc::new(MetaAds(Arc::new(inner))))

@@ -1,0 +1,60 @@
+[
+  {
+    "label": "Contacts",
+    "modules": [
+      "watchContacts",
+      "createOrUpdateContact",
+      "getContact",
+      "listContacts",
+      "addTags"
+    ]
+  },
+  {
+    "label": "Opportunities",
+    "modules": [
+      "watchOpportunities",
+      "createOpportunity",
+      "moveOpportunity"
+    ]
+  },
+  {
+    "label": "Messages",
+    "modules": [
+      "watchMessages",
+      "sendMessage"
+    ]
+  },
+  {
+    "label": "Appointments",
+    "modules": [
+      "watchAppointments",
+      "listAppointments"
+    ]
+  },
+  {
+    "label": "Tasks and notes",
+    "modules": [
+      "watchTasks",
+      "createTask",
+      "addNote"
+    ]
+  },
+  {
+    "label": "Payments",
+    "modules": [
+      "watchPayments"
+    ]
+  },
+  {
+    "label": "Forms",
+    "modules": [
+      "watchFormSubmissions"
+    ]
+  },
+  {
+    "label": "Other",
+    "modules": [
+      "makeApiCall"
+    ]
+  }
+]

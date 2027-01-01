@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
+import { Button, Input, Notice, Textarea } from '@mados/ui';
 import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useAllowed } from '../api/boot.ts';
@@ -10,11 +10,11 @@ import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { useAct } from './act.tsx';
+import { KNOWLEDGE, ListedPicker } from './listed-picker.tsx';
 
 type Drafted = ToolOutput<'ai.text.draft'>;
 export type DraftSource = Drafted['sources'][number];
 export type DraftGap = Drafted['gaps'][number];
-export type DraftSkipped = Drafted['skipped'][number];
 
 export const GAP_MARKER = /\[add:\s*[^\]\n]{1,160}\]/i;
 
@@ -41,22 +41,14 @@ export function UnfilledGaps({ onFix, onSendAnyway, testId }: { onFix: () => voi
 
 const SAVE_TOOLS = ['knowledge-bases.sources.add', 'knowledge-bases.create'] as const;
 
-export function DraftSources({ sources, skipped, testId }: { sources: readonly DraftSource[]; skipped: readonly DraftSkipped[]; testId: string }) {
+export function DraftSources({ sources, testId }: { sources: readonly DraftSource[]; testId: string }) {
   const { t } = useApp();
   const words = [...new Set(sources.map((source) => t(`shared.writeAi.source.${source.kind}` as MessageKey, { name: source.label })))];
+  if (words.length === 0) return null;
   return (
-    <>
-      {words.length > 0 ? (
-        <p className="text-small text-text-muted" data-testid={`${testId}-sources`}>
-          <span className="text-text-secondary">{t('shared.writeAi.sources')}</span> {words.join(' · ')}
-        </p>
-      ) : null}
-      {skipped.map((left) => (
-        <p key={left.kind} className="text-small text-warning" data-testid={`${testId}-skipped`}>
-          {t('shared.writeAi.skippedKnowledge', { reason: left.reason })}
-        </p>
-      ))}
-    </>
+    <p className="text-small text-text-muted" data-testid={`${testId}-sources`}>
+      <span className="text-text-secondary">{t('shared.writeAi.sources')}</span> {words.join(' · ')}
+    </p>
   );
 }
 
@@ -113,12 +105,12 @@ function AnswerForm({ gap, maySeed, onCancel, onSaved, testId }: { gap: DraftGap
   const { t } = useApp();
   const act = useAct();
   const bases = useToolQuery('knowledge-bases.list', { limit: 200 });
-  const live = (bases.data?.knowledgeBases ?? []).filter((base) => base.deletedAt === null);
+  const listed = bases.data?.knowledgeBases ?? [];
   const [question, setQuestion] = useState(gap.question.trim() || gap.missing);
   const [answer, setAnswer] = useState('');
-  const [chosen, setChosen] = useState('');
+  const [chosen, setChosen] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const base = live.find((b) => b.id === chosen) ?? live[0];
+  const base = chosen ?? listed[0];
   const fresh = t('shared.writeAi.newBaseName');
   const source = { kind: 'qa' as const, question: question.trim(), answer: answer.trim() };
   const ready = source.question !== '' && source.answer !== '' && bases.data !== undefined && (base !== undefined || maySeed) && !busy;
@@ -135,19 +127,8 @@ function AnswerForm({ gap, maySeed, onCancel, onSaved, testId }: { gap: DraftGap
       <Input aria-label={t('shared.writeAi.question')} placeholder={t('shared.writeAi.question')} value={question} maxLength={500} onChange={(e) => setQuestion(e.target.value)} data-testid={`${testId}-answer-question`} />
       <Textarea aria-label={t('shared.writeAi.answer')} placeholder={t('shared.writeAi.answer')} rows={3} value={answer} maxLength={4_000} onChange={(e) => setAnswer(e.target.value)} autoFocus data-testid={`${testId}-answer-text`} />
       <div className="flex flex-wrap items-center gap-2">
-        {live.length > 1 ? (
-          <Select value={base?.id ?? ''} onValueChange={setChosen}>
-            <SelectTrigger className="h-control-sm w-auto min-w-0 max-w-56 text-control-sm" aria-label={t('shared.writeAi.addTo')}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {live.map((b) => (
-                <SelectItem key={b.id} value={b.id}>
-                  {b.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        {listed.length > 1 ? (
+          <ListedPicker of={KNOWLEDGE} value={base?.id ?? null} onChange={(_, row) => setChosen(row)} label={t('shared.writeAi.addTo')} className="h-control-sm w-auto max-w-56 text-control-sm" />
         ) : bases.data !== undefined ? (
           <span className="min-w-0 text-small text-text-muted">{base ? t('shared.writeAi.addsTo', { name: base.name }) : t('shared.writeAi.newBase', { name: fresh })}</span>
         ) : null}

@@ -33,8 +33,8 @@ export function SubHeader<T extends string>({ title, tabs, current, onTab, actio
   return (
     <div className="flex min-h-10 flex-wrap items-end gap-x-6 gap-y-2 border-b border-border bg-surface px-4 md:px-6">
       <h2 className={named ? 'sr-only' : 'pb-2 text-heading text-text'}>{title}</h2>
-      <div role="tablist" aria-label={label} className="flex items-end gap-2">
-        {tabs.map((tab) => (
+      <div role={tabs.length > 1 ? 'tablist' : undefined} aria-label={tabs.length > 1 ? label : undefined} className="flex items-end gap-2">
+        {(tabs.length > 1 ? tabs : []).map((tab) => (
           <button
             key={tab.id}
             type="button"
@@ -149,16 +149,10 @@ export function Segmented<T extends string>({ value, onChange, options, label }:
   );
 }
 
-export function SectionCard({ title, description, actions, children, testId, className }: { title: string; description?: string; actions?: ReactNode; children: ReactNode; testId?: string; className?: string }) {
+export function SectionCard({ title, children, testId }: { title: string; children: ReactNode; testId?: string }) {
   return (
-    <section className={cn('flex min-w-0 flex-col gap-4 border-b border-border py-6 last:border-b-0', className)} {...(testId ? { 'data-testid': testId } : {})}>
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="text-heading text-text">{title}</h2>
-          {description ? <p className="text-body text-text-muted">{description}</p> : null}
-        </div>
-        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
-      </header>
+    <section className="flex min-w-0 flex-col gap-4 border-b border-border py-6 last:border-b-0" {...(testId ? { 'data-testid': testId } : {})}>
+      <h2 className="text-heading text-text">{title}</h2>
       {children}
     </section>
   );

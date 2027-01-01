@@ -8,8 +8,6 @@ import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, Pie, Pie
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { usePeople } from '../../shared/people.tsx';
-import { usePipelines } from '../../shared/pipeline-picker.tsx';
 import { isNothing, shownComparison, type Figure, type MetricResult, type Unit } from './types.ts';
 
 export const CHART_COLOURS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)'] as const;
@@ -90,36 +88,18 @@ export function useChangeText(): (change: number) => string {
   return (change) => new Intl.NumberFormat(prefs.locale, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' }).format(change);
 }
 
-export const rowLabel = (key: Record<string, string | null>, none: string) => Object.values(key).map((v) => v ?? none).join(' · ') || none;
+type RowKey = Pick<MetricResult['rows'][number], 'key' | 'names'>;
 
 const PERSON_KEYS = new Set(['userId', 'ownerId']);
 const SOURCE_KEYS = new Set(['source', 'latestSource', 'firstSource', 'utmSource', 'utmCampaign']);
 
-function useValueLabel(fields: readonly string[] = [], metric: string | null = null): (field: string, value: string | null) => string {
+function useValueLabel(metric: string | null): (field: string, row: RowKey) => string {
   const { t } = useApp();
-  const { byId } = usePeople();
-  const calendars = useToolQuery('calendars.list', fields.includes('calendarId') ? {} : null);
-  const pipelines = usePipelines([], fields.includes('pipelineId'));
-  const numbers = useToolQuery('phone-numbers.list', fields.includes('numberId') ? {} : null);
-  const adCampaigns = useToolQuery('ad-campaigns.list', fields.includes('adCampaignId') ? { limit: 200 } : null);
-  const adSets = useToolQuery('ad-sets.list', fields.includes('adSetId') ? { limit: 200 } : null);
-  const ads = useToolQuery('ads.list', fields.includes('adId') ? { limit: 200 } : null);
   const noneNames = useNoneNames(metric);
-  return (field, value) => {
-    if (value === null) return noneNames[field] ?? t(PERSON_KEYS.has(field) ? 'money.report.unassigned' : SOURCE_KEYS.has(field) ? 'money.report.noSource' : 'money.report.none');
-    if (PERSON_KEYS.has(field)) return byId(value)?.name ?? value;
-    const said = t(`money.report.value.${field}.${value}` as MessageKey);
-    if (said) return said;
-    if (field === 'calendarId') return calendars.data?.calendars.find((c) => c.id === value)?.name ?? value;
-    if (field === 'pipelineId') return pipelines.find(value)?.name ?? value;
-    if (field === 'adCampaignId') return adCampaigns.data?.adCampaigns.find((c) => c.id === value)?.name ?? value;
-    if (field === 'adSetId') return adSets.data?.adSets.find((c) => c.id === value)?.name ?? value;
-    if (field === 'adId') return ads.data?.ads.find((c) => c.id === value)?.name ?? value;
-    if (field === 'numberId') {
-      const found = numbers.data?.numbers.find((n) => n.id === value);
-      return found ? found.name || found.number : value;
-    }
-    return value;
+  return (field, row) => {
+    const value = row.key[field] ?? null;
+    if (value === null) return row.names?.[field] ?? noneNames[field] ?? t(PERSON_KEYS.has(field) ? 'money.report.unassigned' : SOURCE_KEYS.has(field) ? 'money.report.noSource' : 'money.report.none');
+    return t(`money.report.value.${field}.${value}` as MessageKey) || (row.names?.[field] ?? value);
   };
 }
 
@@ -128,21 +108,19 @@ export function useNoneNames(metric: string | null): Readonly<Record<string, str
   return metrics.data?.metrics.find((m) => m.key === metric)?.noneNames ?? {};
 }
 
-const fieldsOf = (result: MetricResult | null) => Object.keys(result?.rows[0]?.key ?? {});
-
-export function useRowLabel(result: MetricResult | null = null): (key: Record<string, string | null>) => string {
+export function useRowLabel(result: MetricResult | null = null): (row: RowKey) => string {
   const { t } = useApp();
-  const valueLabel = useValueLabel(fieldsOf(result), result?.metric ?? null);
-  return (key) => Object.entries(key).map(([k, v]) => valueLabel(k, v)).join(' · ') || t('money.report.none');
+  const valueLabel = useValueLabel(result?.metric ?? null);
+  return (row) => Object.keys(row.key).map((field) => valueLabel(field, row)).join(' · ') || t('money.report.none');
 }
 
 function useDateLabel(byMonth: boolean): { short: (date: string) => string; long: (date: string) => string } {
-  const { prefs, format } = useApp();
+  const { format } = useApp();
   return useMemo(() => {
-    const at = (date: string) => new Date(`${date}T12:00:00`);
-    const short = new Intl.DateTimeFormat(prefs.dateLocale, byMonth ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' });
-    return { short: (d) => short.format(at(d)), long: (d) => format.date(at(d)) };
-  }, [prefs.dateLocale, byMonth, format]);
+    const at = (date: string) => new Date(`${date}T12:00:00Z`);
+    const short = new Intl.DateTimeFormat(format.dateLocale, { timeZone: 'UTC', ...(byMonth ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' }) });
+    return { short: (d) => short.format(at(d)), long: (d) => format.calendarDate(at(d)) };
+  }, [byMonth, format]);
 }
 
 function HiddenTable({ caption, rows }: { caption: string; rows: { label: string; value: string }[] }) {
@@ -259,27 +237,27 @@ export function KpiTile({ label, note, result, riseIsGood, testId, loading = fal
     <div className="flex h-full min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-surface p-4" data-testid={testId} data-slot="kpi">
       {note ? (
         <span className="flex shrink-0 flex-col">
-          <span className="truncate text-small text-text-secondary">{label}</span>
+          <span className="truncate text-small text-text-secondary" title={result?.note}>{label}</span>
           <span className="truncate text-caption text-text-muted" data-testid="kpi-note">
             {note}
           </span>
         </span>
       ) : (
-        <span className="shrink-0 truncate text-small text-text-secondary">{label}</span>
+        <span className="shrink-0 truncate text-small text-text-secondary" title={result?.note}>{label}</span>
       )}
       {loading || !result ? (
         <span aria-busy className="h-8 w-28 shrink-0 animate-pulse rounded-sm bg-chip" />
       ) : (
-        <span className="shrink-0 truncate text-figure text-text tabular-nums" data-testid="kpi-value">
-          {figure(result.total, result.unit)}
+        <span className="@container block shrink-0" style={{ '--most': 'var(--text-figure)' } as CSSProperties}>
+          <span className="block whitespace-nowrap text-figure text-text tabular-nums" style={{ '--text-figure': `min(var(--most), ${160 / figure(result.total, result.unit).length}cqi)` } as CSSProperties} data-testid="kpi-value">
+            {figure(result.total, result.unit)}
+          </span>
         </span>
       )}
       {previous ? (
         <span className="flex min-w-0 shrink-0 items-center gap-2 text-small text-text-muted">
           <ChangePill change={previous.change} trend={previous.trend} riseIsGood={riseIsGood} testId="kpi-change" />
-          <span className="min-w-0 truncate tabular-nums" title={t(vsKey(previous), { value: figure(previous.total, result?.unit ?? 'count') })}>
-            {t(vsKey(previous), { value: figure(previous.total, result?.unit ?? 'count') })}
-          </span>
+          <span className="min-w-0 tabular-nums">{t(vsKey(previous), { value: figure(previous.total, result?.unit ?? 'count') })}</span>
         </span>
       ) : null}
       {result && result.series.length > 1 && !result.series.every(isNothing) ? (
@@ -461,7 +439,7 @@ interface Slice {
 function useSlices(result: MetricResult): { slices: Slice[]; total: number } {
   const labelOf = useRowLabel(result);
   return useMemo(() => {
-    const rows = result.rows.map((r) => ({ label: labelOf(r.key), value: r.value ?? 0 })).filter((r) => r.value > 0);
+    const rows = result.rows.map((r) => ({ label: labelOf(r), value: r.value ?? 0 })).filter((r) => r.value > 0);
     rows.sort((a, b) => b.value - a.value);
     const total = rows.reduce((sum, r) => sum + r.value, 0);
     const shown = rows.length > MAX_SERIES ? rows.slice(0, MAX_SERIES - 1) : rows;
@@ -486,8 +464,8 @@ export function DonutChart({ result, caption }: { result: MetricResult; caption:
   const share = useShare();
   const name = (s: Slice) => (s.label === OTHER ? t('money.report.chart.other') : s.label);
   return (
-    <figure className="flex h-full flex-col gap-4 sm:flex-row sm:items-center" data-testid="donut-chart">
-      <div className="relative mx-auto size-40 shrink-0" aria-hidden="true">
+    <figure className="@container flex h-full flex-col gap-4 sm:flex-row sm:items-center" data-testid="donut-chart">
+      <div className="relative mx-auto size-40 shrink-0 sm:@max-sm:size-28" aria-hidden="true">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart accessibilityLayer={false}>
             <Pie data={slices} dataKey="value" nameKey="label" innerRadius="72%" outerRadius="100%" stroke="var(--surface)" strokeWidth={2} startAngle={90} endAngle={-270} {...motion(slices.length)}>
@@ -499,7 +477,7 @@ export function DonutChart({ result, caption }: { result: MetricResult; caption:
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
           <span className="text-caption text-text-muted">{t('money.report.chart.total')}</span>
-          <span className="max-w-28 truncate text-heading text-text tabular-nums" title={figure(result.total, result.unit)}>
+          <span className="max-w-28 truncate text-heading text-text tabular-nums sm:@max-sm:max-w-20" title={figure(result.total, result.unit)}>
             {centre}
           </span>
         </div>
@@ -510,7 +488,7 @@ export function DonutChart({ result, caption }: { result: MetricResult; caption:
             <span className={cn('size-2.5 shrink-0 rounded-xs', slotBg(s.slot))} aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate text-text-secondary">{name(s)}</span>
             <span className="text-text tabular-nums">{show(s.value, result.unit, result.total.currency)}</span>
-            <span className="w-12 text-end text-text-muted tabular-nums">{share(s.value, total)}</span>
+            <span className="min-w-9 text-end text-text-muted tabular-nums">{share(s.value, total)}</span>
           </li>
         ))}
       </ul>
@@ -530,7 +508,7 @@ export function Leaderboard({ result, caption, ranked = true, testId = 'leaderbo
   const share = useShare();
   const labelOf = useRowLabel(result);
   const rows = useMemo(
-    () => result.rows.map((r) => ({ label: labelOf(r.key), value: r.value, currency: r.currency ?? result.total.currency })).sort((a, b) => (b.value ?? Number.NEGATIVE_INFINITY) - (a.value ?? Number.NEGATIVE_INFINITY)),
+    () => result.rows.map((r) => ({ label: labelOf(r), value: r.value, currency: r.currency ?? result.total.currency })).sort((a, b) => (b.value ?? Number.NEGATIVE_INFINITY) - (a.value ?? Number.NEGATIVE_INFINITY)),
     [result, labelOf],
   );
   const top = rows[0]?.value ?? 0;
@@ -578,7 +556,7 @@ export function FunnelChart({ result, caption }: { result: MetricResult; caption
   const show = useMetricValue();
   const share = useShare();
   const labelOf = useRowLabel(result);
-  const stages = useMemo(() => result.rows.map((r) => ({ label: labelOf(r.key), value: r.value ?? 0 })).sort((a, b) => b.value - a.value), [result, labelOf]);
+  const stages = useMemo(() => result.rows.map((r) => ({ label: labelOf(r), value: r.value ?? 0 })).sort((a, b) => b.value - a.value), [result, labelOf]);
   const first = stages[0]?.value ?? 0;
   return (
     <figure className="flex flex-col gap-0.5" data-testid="funnel-chart">
@@ -620,14 +598,14 @@ export function FunnelChart({ result, caption }: { result: MetricResult; caption
 export function StackedBars({ result, caption }: { result: MetricResult; caption: string }) {
   const { t } = useApp();
   const show = useMetricValue();
-  const valueLabel = useValueLabel(fieldsOf(result), result.metric);
+  const valueLabel = useValueLabel(result.metric);
   const [outer, inner] = Object.keys(result.rows[0]?.key ?? {});
   const model = useMemo(() => {
     const parts = new Map<string, number>();
     const bars = new Map<string, Map<string, number>>();
     for (const r of result.rows) {
-      const a = valueLabel(outer ?? '', r.key[outer ?? ''] ?? null);
-      const b = valueLabel(inner ?? '', r.key[inner ?? ''] ?? null);
+      const a = valueLabel(outer ?? '', r);
+      const b = valueLabel(inner ?? '', r);
       const v = r.value ?? 0;
       parts.set(b, (parts.get(b) ?? 0) + v);
       const bar = bars.get(a) ?? new Map<string, number>();
@@ -688,15 +666,15 @@ export function StackedBars({ result, caption }: { result: MetricResult; caption
 export function Heatmap({ result, caption }: { result: MetricResult; caption: string }) {
   const { t } = useApp();
   const show = useMetricValue();
-  const valueLabel = useValueLabel(fieldsOf(result), result.metric);
+  const valueLabel = useValueLabel(result.metric);
   const [rowKey, colKey] = Object.keys(result.rows[0]?.key ?? {});
   const model = useMemo(() => {
     const cells = new Map<string, number>();
     const rowTotals = new Map<string, number>();
     const colTotals = new Map<string, number>();
     for (const r of result.rows) {
-      const a = valueLabel(rowKey ?? '', r.key[rowKey ?? ''] ?? null);
-      const b = colKey === undefined ? t('money.report.chart.total') : valueLabel(colKey, r.key[colKey] ?? null);
+      const a = valueLabel(rowKey ?? '', r);
+      const b = colKey === undefined ? t('money.report.chart.total') : valueLabel(colKey, r);
       const v = r.value ?? 0;
       cells.set(`${a}\u0000${b}`, (cells.get(`${a}\u0000${b}`) ?? 0) + v);
       rowTotals.set(a, (rowTotals.get(a) ?? 0) + v);

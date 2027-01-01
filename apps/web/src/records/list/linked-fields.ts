@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { useAllowed } from '../../api/boot.ts';
 import type { Translate } from '../../i18n/translator.ts';
 import type { CustomField } from '../types.ts';
 
@@ -21,14 +22,16 @@ function field(kind: string, via: string, name: string, of = 'name'): CustomFiel
   return { id: of === 'name' ? `linked:${via}` : `linked:${via}:${of}`, key: `linked.${via}.${of}`, kind, name, type: 'multiple-choice', folderId: LINKED_FOLDER, required: false, options: [], formula: null, condition: null };
 }
 
-function contactFields(t: Translate, kind: string): CustomField[] {
+export const useReadsContacts = (): boolean => useAllowed(['contacts.list']).allowed?.has('contacts.list') ?? true;
+
+function contactFields(t: Translate, kind: string, readsContacts: boolean): CustomField[] {
   if (kind !== 'opportunity') return [];
-  return (['name', 'email', 'phone', 'tags'] as const).map((of) => field(kind, 'contact', t(`records.linked.contact.${of}`), of));
+  return (readsContacts ? (['name', 'email', 'phone', 'tags'] as const) : (['name'] as const)).map((of) => field(kind, 'contact', t(`records.linked.contact.${of}`), of));
 }
 
-export function linkedFields(t: Translate, kind: string, labels: readonly LinkLabel[]): CustomField[] {
+export function linkedFields(t: Translate, kind: string, labels: readonly LinkLabel[], readsContacts: boolean): CustomField[] {
   if (kind === 'company') return [];
-  const contact = contactFields(t, kind);
+  const contact = contactFields(t, kind, readsContacts);
   const out = [field(kind, 'primary-company', t('records.linked.primaryCompany')), field(kind, 'company', t('records.linked.anyCompany'))];
   const seen = new Set(['company', 'primary-company']);
   for (const label of labels) {

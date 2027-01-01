@@ -12,15 +12,24 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { PROJECT_READS } from '../common.tsx';
+import { PROJECT_READS, PartHeader } from '../common.tsx';
 import { FontsCard } from './fonts.tsx';
 import type { Project } from '../types.ts';
 import { DesignGallery, type DesignStarter } from '../design-gallery.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
+import { plainKey } from '../../shared/plain-key.ts';
 
-function PartHeader({ title }: { title: string }) {
-  return <h2 className="text-title-sm text-text">{title}</h2>;
-}
+const TOKEN_NAMES: Readonly<Record<string, MessageKey>> = {
+  'colour.primary': 'sites.design.primary',
+  'colour.accent': 'sites.design.accent',
+  'colour.background': 'sites.design.page',
+  'colour.text': 'sites.design.text',
+  'colour.button-text': 'sites.design.buttonText',
+  'font.heading': 'sites.design.headingFont',
+  'font.body': 'sites.design.bodyFont',
+  'radius.button': 'sites.design.buttonCorners',
+  'button.radius': 'sites.design.buttonCorners',
+};
 
 const onErrorInto = (set: (e: ToolCallError | null) => void) => (refused: ToolCallError) => {
   set(refused);
@@ -57,10 +66,12 @@ export function StylesPart({ project }: { project: Project }) {
             .map((name) => {
               const value = tokens[name] ?? '';
               const colour = /^#[0-9a-f]{6}$/i.test(value);
+              const key = TOKEN_NAMES[name];
+              const label = key ? t(key) : plainKey(name.replace(/[.-]/g, ' '));
               return (
-                <FieldRow key={name} label={<Mono className="text-mono-meta">{name}</Mono>} htmlFor={`token-${name}`} error={error?.fieldMessage(`tokens.${name}`) ?? null}>
+                <FieldRow key={name} label={label} htmlFor={`token-${name}`} error={error?.fieldMessage(`tokens.${name}`) ?? null}>
                   <div className="flex items-center gap-2">
-                    {colour ? <input type="color" aria-label={name} value={value} onChange={(e) => setTokens({ ...tokens, [name]: e.target.value })} className="size-control shrink-0 cursor-pointer rounded-md border border-border bg-surface" /> : null}
+                    {colour ? <input type="color" aria-label={label} value={value} onChange={(e) => setTokens({ ...tokens, [name]: e.target.value })} className="size-control shrink-0 cursor-pointer rounded-md border border-border bg-surface" /> : null}
                     <Input id={`token-${name}`} className="font-mono" value={value} onChange={(e) => setTokens({ ...tokens, [name]: e.target.value })} />
                   </div>
                 </FieldRow>
@@ -318,8 +329,11 @@ export function DomainPart({ project }: { project: Project }) {
   const [flatten, setFlatten] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
   const refresh = ['sites.domains.list', ...PROJECT_READS];
-  const add = async () => {
-    const made = await act({ tool: 'sites.domains.add', input: { projectId: project.id, host: host.trim(), ...(flatten ? { flatten } : {}) }, done: (d) => t('sites.domain.added', { host: d.host }), refresh, onError: onErrorInto(setError) });
+  const elsewhere = error?.body.reason === 'domain-on-another-site';
+  const everywhere = useToolQuery('sites.domains.list', error?.body.reason === 'domain-on-deleted-site' ? {} : null);
+  const held = everywhere.data?.domains.find((d) => error?.message.startsWith(`${d.host} `));
+  const add = async (move = false) => {
+    const made = await act({ tool: 'sites.domains.add', input: { projectId: project.id, host: host.trim(), ...(flatten ? { flatten } : {}), ...(move ? { move } : {}) }, done: (d) => t(d.status === 'verified' ? 'sites.domain.verified' : 'sites.domain.added', { host: d.host }), refresh, onError: onErrorInto(setError) });
     if (made) {
       setHost('');
       setError(null);
@@ -345,7 +359,25 @@ export function DomainPart({ project }: { project: Project }) {
           {t('sites.domain.connect')}
         </Button>
       </form>
-      {error ? <Notice tone="danger" title={t('sites.domain.notConnected')} description={error.message} data-testid="domain-error" /> : null}
+      {error ? (
+        <Notice
+          tone="danger"
+          title={t('sites.domain.notConnected')}
+          description={error.message}
+          action={
+            elsewhere ? (
+              <Button size="sm" onClick={() => void add(true)} data-testid="domain-move">
+                {t('sites.domain.moveHere')}
+              </Button>
+            ) : held ? (
+              <Button size="sm" onClick={() => void act({ tool: 'sites.domains.remove', input: { id: held.id }, done: () => t('sites.domain.removed', { host: held.host }), refresh, onError: onErrorInto(setError) }).then((freed) => (freed ? add() : undefined))} data-testid="domain-free">
+                {t('sites.domain.free', { host: held.host })}
+              </Button>
+            ) : null
+          }
+          data-testid="domain-error"
+        />
+      ) : null}
       {list.error ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
       {(list.data?.domains ?? []).map((d) => (
         <Card

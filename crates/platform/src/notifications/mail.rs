@@ -120,6 +120,7 @@ pub fn unsendable(email: &OutgoingEmail) -> Option<String> {
     None
 }
 
+#[cfg(feature = "harness")]
 const PASSING_FAILURES: [&str; 6] = ["throttled", "Throttling", "unavailable", "temporarily_unavailable", "ServiceUnavailable", "timeout"];
 
 pub async fn send_mail(platform: &Platform, email: &OutgoingEmail) -> Result<Value, Error> {
@@ -147,6 +148,7 @@ pub struct WordedAt<'a> {
     pub account_id: &'a str,
     pub brand_id: &'a str,
     pub look: &'a EmailBrand,
+    pub language: &'static str,
 }
 
 pub async fn worded(platform: &Platform, at: WordedAt<'_>, kind: SystemEmailKind, values: &HashMap<String, String>, fallback: OutgoingEmail) -> OutgoingEmail {
@@ -167,7 +169,7 @@ pub async fn worded(platform: &Platform, at: WordedAt<'_>, kind: SystemEmailKind
     let mut next = OutgoingEmail { subject: if subject.is_empty() { fallback.subject.clone() } else { subject }, ..fallback.clone() };
     if let Some(body) = own.body {
         let link = values.get(SYSTEM_EMAIL_LINK).cloned().unwrap_or_default();
-        let laid = worded_sign_in_email(at.look, kind, &next.subject, &body, values);
+        let laid = worded_sign_in_email(at.look, at.language, kind, &next.subject, &body, values);
         if laid.text.contains(&link) {
             next = OutgoingEmail { text: laid.text, html: laid.html, ..next };
         }

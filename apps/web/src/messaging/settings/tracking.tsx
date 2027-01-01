@@ -11,9 +11,9 @@ import { SettingsToggle } from '../../settings/section.tsx';
 import { useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 
 type Read = ToolOutput<'settings.get'>;
-export type Switchable = 'opens' | 'clicks' | 'marketingOpens' | 'marketingClicks';
+export type Switchable = 'opens' | 'clicks' | 'marketingOpens' | 'marketingClicks' | 'emailAddress' | 'marketingUnsubscribe' | 'bulkUnsubscribe';
 
-const BUILT_IN: Record<Switchable, boolean> = { opens: false, clicks: false, marketingOpens: true, marketingClicks: true };
+const BUILT_IN: Record<Switchable, boolean> = { opens: false, clicks: false, marketingOpens: true, marketingClicks: true, emailAddress: true, marketingUnsubscribe: true, bulkUnsubscribe: false };
 const BASE_OF: Partial<Record<Switchable, Switchable>> = { marketingOpens: 'opens', marketingClicks: 'clicks' };
 export const TRACKING_FIELDS: readonly Switchable[] = ['marketingOpens', 'marketingClicks', 'opens', 'clicks'];
 

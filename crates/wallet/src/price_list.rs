@@ -57,9 +57,12 @@ pub fn book_of(book: &Value) -> Book {
 pub fn price_list(env: &BTreeMap<String, String>, environment: &str) -> Result<(Book, SupplierPricing), Error> {
     let list = price_list_from(env, environment, None)?;
     let supplier = &list.supplier;
+    let or_usage = |kind: &str| whole(supplier["marginBps"].get(kind).filter(|v| !v.is_null()).unwrap_or(&supplier["marginBps"]["usage"]));
     let pricing = SupplierPricing {
         usage_bps: whole(&supplier["marginBps"]["usage"]),
         fees_bps: whole(&supplier["marginBps"]["fees"]),
+        ai_bps: or_usage("ai"),
+        texts_bps: or_usage("texts"),
         fresh_for_ms: whole(&supplier["freshForMs"]),
         every_ms: whole(&supplier["everyMs"]),
     };

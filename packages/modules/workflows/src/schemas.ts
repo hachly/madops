@@ -2,4 +2,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-export const FORMAT = 1;
+export const FORMAT = 2;

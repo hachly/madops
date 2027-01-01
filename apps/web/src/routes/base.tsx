@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createRootRoute, createRoute, lazyRouteComponent, notFound, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router';
-import { useEffect, useRef } from 'react';
+import { createRootRoute, createRoute, lazyRouteComponent, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useSession } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { loadShell } from './screens.ts';
@@ -11,7 +11,9 @@ import { preparePage } from '../api/route-reads.ts';
 import { readSession } from '../api/session.ts';
 import { PREVIEW_SUB_ACCOUNT } from '../menu.ts';
 import { NotFound } from '../pages/not-found.tsx';
+import { isPublicPath } from '../preferences.ts';
 import { HostBrandLook } from '../shell/brand-look.tsx';
+import { LostConnection } from '../shell/lost-connection.tsx';
 
 function FollowSessionEnd() {
   const { session } = useSession();
@@ -35,13 +37,27 @@ function FollowPage() {
   return null;
 }
 
+function KeepAppUntranslated() {
+  const signedIn = useSession().session !== null;
+  const app = useRouterState({
+    select: ({ location: { pathname }, matches }) => !isPublicPath(pathname) || (signedIn && (pathname === '/handover' || matches.length === 1)),
+  });
+  useLayoutEffect(() => {
+    if (app) document.documentElement.setAttribute('translate', 'no');
+    else document.documentElement.removeAttribute('translate');
+  }, [app]);
+  return null;
+}
+
 function Root() {
   return (
     <>
       <FollowPage />
+      <KeepAppUntranslated />
       <FollowSessionEnd />
       <HostBrandLook>
         <Outlet />
+        <LostConnection />
       </HostBrandLook>
     </>
   );
@@ -55,10 +71,8 @@ export const subAccountRoute = createRoute({
   beforeLoad: ({ params, location, preload }) => {
     if (params.subAccountId === PREVIEW_SUB_ACCOUNT) return;
     const session = readSession();
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!session) throw redirect({ to: '/sign-in', search: { next: location.href } });
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
-    if (!session.subAccounts.some((sub) => sub.id === params.subAccountId)) throw notFound();
     if (!preload) preparePage(session, location.pathname, location.searchStr);
   },
   component: lazyRouteComponent(loadShell, 'AppShell'),

@@ -91,7 +91,6 @@ export function AiComposer({
   const listening = voice.state === 'listening';
   const transcribing = voice.state === 'writing';
 
-
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;

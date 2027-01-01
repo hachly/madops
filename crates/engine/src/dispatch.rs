@@ -20,7 +20,7 @@ use madops_base::runtime::operations::PostgresOperationStore;
 use madops_base::runtime::{BatchCall, CallOptions, Runtime, RuntimeOptions, WalletRefusal};
 use madops_base::seams::engine::{
     DEFAULT_SEND_TIMEOUT_MS, DispatchSender, LookupOptions, LookupResult, SendProvider,
-    SendRequest, SendResult, WEBHOOK_CHANNEL, dispatch_prepared, dispatch_sender, send_provider,
+    SENDER_REFUSED, SendRequest, SendResult, WEBHOOK_CHANNEL, backoff, dispatch_prepared, dispatch_sender, send_provider,
     send_providers,
 };
 use madops_base::shared::{EmailsInText, replace_emails, wallet_refused};
@@ -31,10 +31,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    backoff,
     bound::{Answer, Window},
     harness, lock, log,
-    queue::frozen,
+    queue::{away, frozen},
     state, system,
     watchdog::Watchdog,
 };
@@ -195,7 +194,7 @@ enum Action {
         resent: bool,
     },
     Park(String),
-    Drop,
+    Drop { release: bool },
     Fenced,
 }
 
@@ -273,6 +272,7 @@ pub async fn run(p: &Platform) -> Result<usize, Error> {
     if let Some(prev) = &previous {
         args.push(Param::from(prev))
     }
+    let away = away("d.account_id", "d.sub_account_id");
     let rows=system(p).await?.query(&format!(r#"WITH held AS (SELECT engine.held_purposes() AS purposes),
        {next}
        c AS (
@@ -288,7 +288,7 @@ pub async fn run(p: &Platform) -> Result<usize, Error> {
        RETURNING d.sub_account_id, d.account_id, d.id, d.module, d.channel, d.purpose, d.reservation_id, d.sender, d.contact_id, d.fence::text AS fence,
                  (extract(epoch FROM d.created_at) * 1000000)::bigint::text AS queued_us, d.attempts,
                  d.send_state, d.send_started_at, d.send_quarantine_s, d.outcome, d.source, d.resends, now() AS db_now, d.lease_until,
-                 engine.place_frozen(d.account_id, d.sub_account_id) AS frozen,
+                 {away} AS frozen,
                  CASE WHEN d.last_error ->> 'code' = 'rate_slot' THEN d.last_error ->> 'bucket' END AS "rateBucket",
                  CASE WHEN d.last_error ->> 'code' = 'missed' THEN coalesce(d.last_error ->> 'why', 'paused') END AS missed"#),&args).await?;
     let Some(first) = rows.first() else {
@@ -376,7 +376,7 @@ impl Claim {
     }
     fn retry(&self, e: ToolError) -> Action {
         match e.code {
-            ErrorCode::NotFound | ErrorCode::UnknownTool => Action::Drop,
+            ErrorCode::NotFound | ErrorCode::UnknownTool => Action::Drop { release: false },
             ErrorCode::InvalidInput | ErrorCode::OperationConflict => {
                 self.fail(format!("It could not be prepared: {}", e.message))
             }
@@ -480,16 +480,10 @@ impl Claim {
         sender: &DispatchSender,
     ) -> Result<Option<Action>, Error> {
         let Some(tool) = p.runtime().registry().get(&sender.tool) else {
-            return Ok(Some(Action::Settle(
-                self.stop(
-                    "cancelled",
-                    &format!(
-                        "Not sent: {}, which it was queued with, no longer exists.",
-                        sender.tool
-                    ),
-                ),
-                None,
-            )));
+            return Ok(Some(self.sender_gone(&format!(
+                "Not sent: {}, which it was queued with, no longer exists.",
+                sender.tool
+            ))));
         };
         let checked = CheckedTool {
             name: tool.name.into(),
@@ -500,10 +494,17 @@ impl Claim {
         let mut request =
             PermissionRequest::new(self.tenant(Some(sender)), Surface::Workflow, checked);
         request.queued = true;
+        request.started_with = sender.started_with.clone();
         if let PermissionDecision::Deny { reason, .. } = p.permissions().check(&request).await? {
-            return Ok(Some(Action::Settle(self.stop("cancelled",&format!("Not sent: cancelled as it was leaving, because whoever scheduled it may no longer send it. {reason}")),None)));
+            return Ok(Some(self.sender_gone(&format!("Not sent: cancelled as it was leaving, because whoever scheduled it may no longer send it. {reason}"))));
         }
         Ok(None)
+    }
+
+    fn sender_gone(&self, reason: &str) -> Action {
+        let mut stop = self.stop("cancelled", reason);
+        stop["code"] = json!(SENDER_REFUSED);
+        Action::Settle(stop, None)
     }
 
     async fn consent(&self, p: &Platform, consent: &Value) -> Option<Action> {
@@ -511,6 +512,12 @@ impl Claim {
             let mut input = json!({"destination":check["destination"],"channel":consent["channel"],"purpose":consent["purpose"]});
             if let Some(contact) = check["contactId"].as_str().or(self.contact_id.as_deref()) {
                 input["contactId"] = json!(contact)
+            }
+            if consent["ai"] == true {
+                input["ai"] = json!(true)
+            }
+            if consent["trashed"] == true {
+                input["trashed"] = json!(true)
             }
             let result = p
                 .runtime()
@@ -537,7 +544,12 @@ impl Claim {
                     stop
                 }
                 Err(e) => {
-                    let mut stop=self.stop("blocked",&format!("Not sent: the consent check could not run as it was leaving ({}), and nothing is sent without it.",e.message));
+                    let reason = if e.code == ErrorCode::NotFound {
+                        "Not sent: this Contact was deleted.".to_owned()
+                    } else {
+                        format!("Not sent: the consent check could not run as it was leaving ({}), and nothing is sent without it.", e.message)
+                    };
+                    let mut stop = self.stop("blocked", &reason);
                     stop["code"] = json!("consent-unchecked");
                     stop
                 }
@@ -638,6 +650,18 @@ impl Claim {
         }
     }
 
+    async fn let_go(&self, p: &Platform) -> Result<(), Error> {
+        let (Some(wallet), Some(id), 0) = (p.seams.find::<dyn Reservations>(), &self.reservation_id, self.resends) else {
+            return Ok(());
+        };
+        let (tenant, sub) = (self.tenant(None), Some(self.sub_account_id.as_str()));
+        if let Some(held) = wallet.held(&tenant, sub, id).await.transpose()?.flatten() {
+            let key = format!("send:{}:{id}", self.id);
+            wallet.release(HoldRef { tenant: &tenant, sub_account_id: sub, key: &key, id, item: &held.item }).await?;
+        }
+        Ok(())
+    }
+
     async fn fresh(
         &mut self,
         p: &Platform,
@@ -676,7 +700,7 @@ impl Claim {
             return Ok(Action::Settle(settlement, None));
         }
         if answer.get("gone").is_some() {
-            return Ok(Action::Drop);
+            return Ok(Action::Drop { release: true });
         }
         if let Some(later) = answer.get("later") {
             let at = later["at"]
@@ -998,8 +1022,11 @@ impl Claim {
           WHERE sub_account_id = $1 AND account_id = $2 AND state = 0 AND run_at <= now() AND lease_until < now()
             AND NOT ($3::text = 'paused' AND module = $4 AND channel = $5)"#,params![sub,account,why,"webhooks",WEBHOOK_CHANNEL]).await?;
             }
-            Action::Drop => {
-                system(p).await?.execute("DELETE FROM engine.dispatch WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND fence = $4 AND state = 0",params![sub,account,id,fence]).await?;
+            Action::Drop { release } => {
+                let dropped = system(p).await?.execute("DELETE FROM engine.dispatch WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND fence = $4 AND state = 0",params![sub,account,id,fence]).await?;
+                if release && dropped == 1 {
+                    self.let_go(p).await?;
+                }
             }
             Action::Defer {
                 delay,

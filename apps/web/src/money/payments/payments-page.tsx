@@ -7,6 +7,7 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { ChevronDown, FileText, Plus, Receipt, Settings } from 'lucide-react';
 import { Suspense, useState } from 'react';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { useAllowed } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
@@ -14,8 +15,10 @@ import { preloadable } from '../../routes/intent.ts';
 import { paymentTabs } from '../../routes/tabs.ts';
 import { SetupCard } from '../../shared/setup-card.tsx';
 import { useContactPage } from '../../shared/contact-page.ts';
-import { ContactLabel, ContactName, useAct, useLocalDate, useMoney, LoadingRows } from '../common.tsx';
-import { DateRange, Figures, ListBody, ListCard, Pager, SearchBox, Segments, sumByCurrency, useListState, type Segment } from './list-parts.tsx';
+import { IfMay } from '../../shared/may.tsx';
+import { ContactLabel, ContactName, EstimateAnswer, useAct, useLocalDate, useMoney, LoadingRows } from '../common.tsx';
+import { DateRange, Figures, ListBody, ListCard, SearchBox, Segments, sumByCurrency, useListState, type Segment } from './list-parts.tsx';
+import { Pager, useWholeList } from '../../shared/pages.tsx';
 import { useBusiness } from './invoice-preview.tsx';
 import { INVOICE_STATUSES, PAYMENT_READS, TONE, type Estimate } from './types.ts';
 import { useEmailPick } from './send-to.tsx';
@@ -43,6 +46,8 @@ export function PaymentsScreen() {
   return <Payments key={subAccountId} subAccountId={subAccountId} />;
 }
 
+const PAGE_READS = ['payments.invoices.list', 'payments.orders.list'] as const;
+
 const OWN_NEW: Partial<Record<PaymentType, MessageKey>> = {
   recurring: 'money.recurring.new',
   documents: 'money.document.new',
@@ -59,11 +64,13 @@ function Payments({ subAccountId }: { subAccountId: string }) {
   const { t } = useApp();
   const navigate = useNavigate();
   const search: PaymentsSearch = useSearch({ strict: false });
-  const type = search.type ?? 'invoices';
+  const { allowed } = useAllowed(PAGE_READS);
+  const seesPayments = allowed?.has('payments.invoices.list') !== false;
+  const type = search.type ?? (seesPayments ? 'invoices' : 'orders');
   const [creating, setCreating] = useState<PaymentType | null>(null);
   const made = (kind: PaymentType) => ({ creating: creating === kind, onNew: () => setCreating(kind), onClosed: () => setCreating(null) });
   const go = (next: PaymentType) => void navigate({ to: '/s/$subAccountId/payments', params: { subAccountId }, search: { type: next } });
-  const accounts = useToolQuery('payments.accounts.list', {});
+  const accounts = useToolQuery('payments.accounts.list', seesPayments ? {} : null);
   const newInvoice = () => void navigate({ to: '/s/$subAccountId/payments/invoices/$invoiceId', params: { subAccountId, invoiceId: 'new' } });
   const newEstimate = () => void navigate({ to: '/s/$subAccountId/payments/estimates/$estimateId', params: { subAccountId, estimateId: 'new' } });
   const newProduct = () => void navigate({ to: '/s/$subAccountId/payments/products/$productId', params: { subAccountId, productId: 'new' } });
@@ -71,52 +78,56 @@ function Payments({ subAccountId }: { subAccountId: string }) {
 
   const actions = (
     <>
-      <Button asChild>
-        <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: SETTINGS_OF[type] ?? 'payment-accounts' }} aria-label={t('money.payments.settingsLink')} data-testid="payments-settings">
-          <Icon icon={Settings} size="sm" />
-          <span className="hidden sm:inline">{t('money.payments.settings')}</span>
-        </Link>
-      </Button>
-      {type === 'invoices' ? (
-        <Menu onOpenChange={(open) => { if (open) paymentTabs.recurring.prepare(); }}>
-          <MenuTrigger asChild>
-            <Button variant="primary" data-testid="new-menu">
-              <Icon icon={Plus} size="sm" />
-              {t('money.payments.new')}
-              <Icon icon={ChevronDown} size="sm" />
-            </Button>
-          </MenuTrigger>
-          <MenuContent>
-            <NewItem title={t('money.invoice.new')} onSelect={newInvoice} testId="new-invoice" />
-            <NewItem
-              title={t('money.recurring.new')}
-              onSelect={() => {
-                go('recurring');
-                setCreating('recurring');
-              }}
-              testId="new-recurring-invoice"
-            />
-          </MenuContent>
-        </Menu>
-      ) : type === 'estimates' ? (
-        <Button variant="primary" onClick={newEstimate} data-testid="new-estimate">
-          <Icon icon={Plus} size="sm" />
-          {t('money.estimate.new')}
-        </Button>
-      ) : type === 'products' || type === 'inventory' ? (
-        <>
-          {type === 'products' ? <Suspense fallback={null}><ImportProducts /></Suspense> : null}
-          <Button variant="primary" onClick={newProduct} data-testid="new-product">
-            <Icon icon={Plus} size="sm" />
-            {t('money.product.new')}
-          </Button>
-        </>
-      ) : own ? (
-        <Button variant="primary" onClick={() => setCreating(type)} data-testid={`new-${type}`}>
-          <Icon icon={Plus} size="sm" />
-          {t(own)}
+      {seesPayments ? (
+        <Button asChild>
+          <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: SETTINGS_OF[type] ?? 'payment-accounts' }} aria-label={t('money.payments.settingsLink')} data-testid="payments-settings">
+            <Icon icon={Settings} size="sm" />
+            <span className="hidden sm:inline">{t('money.payments.settings')}</span>
+          </Link>
         </Button>
       ) : null}
+      <IfMay tool="payments.invoices.create">
+        {type === 'invoices' ? (
+          <Menu onOpenChange={(open) => { if (open) paymentTabs.recurring.prepare(); }}>
+            <MenuTrigger asChild>
+              <Button variant="primary" data-testid="new-menu">
+                <Icon icon={Plus} size="sm" />
+                {t('money.payments.new')}
+                <Icon icon={ChevronDown} size="sm" />
+              </Button>
+            </MenuTrigger>
+            <MenuContent>
+              <NewItem title={t('money.invoice.new')} onSelect={newInvoice} testId="new-invoice" />
+              <NewItem
+                title={t('money.recurring.new')}
+                onSelect={() => {
+                  go('recurring');
+                  setCreating('recurring');
+                }}
+                testId="new-recurring-invoice"
+              />
+            </MenuContent>
+          </Menu>
+        ) : type === 'estimates' ? (
+          <Button variant="primary" onClick={newEstimate} data-testid="new-estimate">
+            <Icon icon={Plus} size="sm" />
+            {t('money.estimate.new')}
+          </Button>
+        ) : type === 'products' || type === 'inventory' ? (
+          <>
+            {type === 'products' ? <Suspense fallback={null}><ImportProducts /></Suspense> : null}
+            <Button variant="primary" onClick={newProduct} data-testid="new-product">
+              <Icon icon={Plus} size="sm" />
+              {t('money.product.new')}
+            </Button>
+          </>
+        ) : own ? (
+          <Button variant="primary" onClick={() => setCreating(type)} data-testid={`new-${type}`}>
+            <Icon icon={Plus} size="sm" />
+            {t(own)}
+          </Button>
+        ) : null}
+      </IfMay>
     </>
   );
 
@@ -213,11 +224,11 @@ function InvoicesList({ subAccountId, onNew }: { subAccountId: string; onNew: ()
           empty={(d) => d.invoices.length === 0}
           icon={FileText}
           emptyTitle={query || filter ? t('money.payments.noMatch') : t('money.invoice.empty')}
-          emptyAction={query || filter ? undefined : <Button variant="primary" onClick={onNew}>{t('money.invoice.new')}</Button>}
+          emptyAction={query || filter ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.invoice.new')}</Button></IfMay>}
           testId="invoices"
         >
           {(d) => (
-            <Table data-testid="invoices-table">
+            <Table phone={[2, 6, 7]} data-testid="invoices-table">
               <TableHeader>
                 <TableRow>
                   <TableHead {...state.sortOf('number')}>{t('money.invoice.number')}</TableHead>
@@ -252,7 +263,7 @@ function InvoicesList({ subAccountId, onNew }: { subAccountId: string; onNew: ()
                       <ContactLabel id={inv.contactId} row={inv.contactId ? buyers.rows.get(inv.contactId) : undefined} loading={buyers.loading} />
                     </TableCell>
                     <TableCell>{localDate(inv.issuedOn)}</TableCell>
-                    <TableCell>{localDate(inv.dueOn)}</TableCell>
+                    <TableCell>{localDate(inv.nextDueOn)}</TableCell>
                     <TableCell className="text-end">
                       <Mono>{money(inv.total)}</Mono>
                     </TableCell>
@@ -290,10 +301,12 @@ function EstimatesList({ subAccountId, onNew }: { subAccountId: string; onNew: (
   const [view, setView] = useState<EstimateView>(ALL);
   const state = useListState(view);
   const query = state.narrowed;
-  const counts = useToolQuery('payments.estimates.list', { limit: 200 });
+  const counts = useWholeList('payments.estimates.list', 'estimates', {});
   const all = counts.data?.estimates ?? [];
   const status = view === ALL || view === 'invoiced' ? undefined : view;
-  const list = useToolQuery('payments.estimates.list', { ...state.input, ...(status ? { status } : {}) });
+  const page = useToolQuery('payments.estimates.list', view === 'invoiced' ? null : { ...state.input, ...(status ? { status } : {}) });
+  const invoiced = useWholeList('payments.estimates.list', 'estimates', view === 'invoiced' ? state.input : null);
+  const list = view === 'invoiced' ? invoiced : page;
   const { pick, picker } = useEmailPick();
   const send = (e: Estimate) =>
     void pick({
@@ -332,11 +345,11 @@ function EstimatesList({ subAccountId, onNew }: { subAccountId: string; onNew: (
           empty={(d) => shown(d.estimates).length === 0}
           icon={Receipt}
           emptyTitle={view !== ALL || query ? t('money.payments.noMatch') : t('money.estimate.empty')}
-          emptyAction={view !== ALL || query ? undefined : <Button variant="primary" onClick={onNew}>{t('money.estimate.new')}</Button>}
+          emptyAction={view !== ALL || query ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.estimate.new')}</Button></IfMay>}
           testId="estimates"
         >
           {(d) => (
-            <Table data-testid="estimates-table">
+            <Table phone={[2, 4, 5, 6]} data-testid="estimates-table">
               <TableHeader>
                 <TableRow>
                   <TableHead {...state.sortOf('number')}>{t('money.estimate.number')}</TableHead>
@@ -375,12 +388,17 @@ function EstimatesList({ subAccountId, onNew }: { subAccountId: string; onNew: (
                     </TableCell>
                     <TableCell>{localDate(e.expiresOn)}</TableCell>
                     <TableCell className="text-end">
-                      <Mono>{money(e.total)}</Mono>
+                      <Mono>{e.startsFrom ? t('money.estimate.from', { amount: money(e.startsFrom) }) : money(e.total)}</Mono>
                     </TableCell>
                     <TableCell>
                       <span className="flex flex-wrap items-center gap-1.5">
                         <Badge tone={TONE[e.status] ?? 'neutral'}>{t(`money.status.${e.status}` as MessageKey)}</Badge>
                         {e.invoiceId ? <Badge tone="accent">{t('money.estimate.view.invoiced')}</Badge> : null}
+                        {e.answeredBy ? (
+                          <span className="text-small text-text-muted" data-testid="estimate-answer">
+                            <EstimateAnswer estimate={e} />
+                          </span>
+                        ) : null}
                       </span>
                     </TableCell>
                     <TableCell className="text-end" onClick={(ev) => ev.stopPropagation()} onKeyDown={(ev) => ev.stopPropagation()}>

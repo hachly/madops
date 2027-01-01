@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use madops_base::context::CallResult;
+use madops_base::error::ErrorCode;
 use madops_base::shared::ai::AI_REPLY_ESTIMATE;
 use madops_base::tool::CostEstimate;
+use madops_base::json::strings;
 use serde_json::Value;
+pub use madops_base::json::object_of as obj;
 
 pub const MODULE: &str = "ai";
 
@@ -20,10 +24,6 @@ pub fn image_estimate() -> CostEstimate {
     estimate(40_000, "One AI image")
 }
 
-pub fn embed_estimate() -> CostEstimate {
-    estimate(1_000, "Embedding the text through the AI gateway")
-}
-
 pub fn video_estimate() -> CostEstimate {
     estimate(2_000_000, "A short AI video, a few seconds long")
 }
@@ -34,13 +34,6 @@ pub fn js_round(value: f64) -> f64 {
 
 pub fn number_of(text: Option<&str>) -> Value {
     madops_base::json::num(text.map(madops_base::shared::js::number).unwrap_or(0.0))
-}
-
-pub fn obj(value: Value) -> serde_json::Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => serde_json::Map::new(),
-    }
 }
 
 pub async fn called(ctx: &madops_base::context::Ctx, tool: &str, input: Value) -> Result<Value, madops_base::error::Error> {
@@ -123,4 +116,15 @@ pub fn js_collapse_space(text: &str) -> String {
         }
     }
     out
+}
+
+pub(crate) fn unique(values: Option<&Value>) -> Vec<String> {
+    madops_base::ids::unique(strings(values))
+}
+
+pub(crate) fn approval_of(result: &CallResult) -> Option<String> {
+    match result {
+        CallResult::Err(error) if error.code == ErrorCode::ApprovalRequired => error.approval.as_ref().map(|a| a.id.clone()),
+        _ => None,
+    }
 }

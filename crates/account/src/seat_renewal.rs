@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::plan_store::SubscriptionRow;
 use crate::store::event;
+use crate::tools::plan_events::account_event;
 
 pub const SEAT_RECOVERY_TABLE: &str = "client_plan_pending_seat_renewals";
 const MINUTE: i64 = 60_000;
@@ -130,25 +131,24 @@ pub async fn record_seat_renewal_failure(ctx: &Ctx, sub: &SubscriptionRow, clien
     Ok(())
 }
 
-pub async fn report_unconfirmed_seat_payment(ctx: &Ctx, sub: &SubscriptionRow, payment_id: &str, amount_micros: i64, currency: &str) -> Result<(), Error> {
+pub async fn report_unconfirmed_seat_payment(ctx: &Ctx, sub: &SubscriptionRow, client_name: &str, payment_id: &str, amount_micros: i64, currency: &str) -> Result<(), Error> {
     let Some(pending) = pending_seat_renewal(db_of(ctx)?, sub).await? else { return Ok(()) };
     let Some(end) = &sub.current_period_end else { return Ok(()) };
     if pending.payment_account_id != sub.payment_account_id || date_parse(end).is_some_and(|end| pending.period_end_ms > end) {
         return Ok(());
     }
     let amount = format(amount_micros, currency);
-    ctx.activity.event(event(
+    ctx.activity.event(account_event(
         "client-plans.seat-renewal.payment-review",
-        Some(&sub.sub_account_id),
-        None,
         json!({
             "subscriptionId": sub.id,
             "paymentId": payment_id,
             "attention": {
                 "key": format!("client-plans:seat-payment:{}:{payment_id}", sub.id),
                 "kind": "client-plans",
+                "news": true,
                 "title": "Review a collected payment after an unconfirmed seat change",
-                "detail": format!("The provider took {amount} before confirming {} seats. Decide whether the customer needs a credit.", pending.desired_seats),
+                "detail": format!("The provider took {amount} from {client_name} before confirming {} seats. Decide whether they need a credit.", pending.desired_seats),
                 "about": { "kind": "plan-subscription", "id": sub.id },
                 "right": { "module": "client-plans", "action": "edit" },
             },

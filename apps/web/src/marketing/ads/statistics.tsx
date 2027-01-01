@@ -16,22 +16,22 @@ import { AdSummary, AdTrends, PAGE_METRICS, useAdMetrics } from './statistics-su
 import { StatTable, useFigureColumns, type StatColumn } from './statistics-table.tsx';
 import { useSaleColumns } from './statistics-sales.tsx';
 import type { AdsSearch } from './search.ts';
+import { useWholeList } from '../../shared/pages.tsx';
 
 const ALL = 'all';
-const LIMIT = 200;
 
 export function StatisticsTab(props: AdTabProps) {
   return props.search.campaign ? <CampaignStatistics {...props} campaignId={props.search.campaign} /> : <AllStatistics {...props} />;
 }
 
 function AllStatistics({ subAccountId, search, set }: AdTabProps) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const label = useNetworkLabel();
   const period = useAdPeriod(search);
   const accounts = useToolQuery('ad-accounts.list', {});
   const networks = useMemo(() => [...new Set((accounts.data?.adAccounts ?? []).map((a) => a.network))], [accounts.data]);
   const network = search.networks?.length === 1 ? search.networks[0] : undefined;
-  const list = useToolQuery('ad-campaigns.list', { ...(network ? { networks: [network] } : {}), from: period.from, to: period.to, limit: LIMIT });
+  const list = useWholeList('ad-campaigns.list', 'adCampaigns', { ...(network ? { networks: [network] } : {}), from: period.from, to: period.to });
   const reads = useAdMetrics(PAGE_METRICS, period, network ? { field: 'network', op: 'is', value: network } : undefined);
   const [q, setQ] = useState(search.q ?? '');
   const figureColumns = useFigureColumns<AdCampaignRow>();
@@ -127,7 +127,6 @@ function AllStatistics({ subAccountId, search, set }: AdTabProps) {
                 emptyText={list.data === undefined ? t('ads.statistics.loading') : rows.length === 0 ? t('ads.statistics.noCampaigns') : t('ads.statistics.noMatch')}
                 testId="ads-statistics-campaigns"
               />
-              {rows.length >= LIMIT ? <p className="mt-2 text-small text-text-muted">{t('ads.campaigns.capped', { count: format.number(LIMIT) })}</p> : null}
             </div>
           </section>
         </>

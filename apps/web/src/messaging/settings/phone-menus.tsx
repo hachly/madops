@@ -33,8 +33,11 @@ import { useRef, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useOfficeHours } from '../../automation/calendars/office-hours.tsx';
+import { useOpeningHours, windowsFor } from '../../automation/calendars/opening-hours.ts';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { useBusinessZone } from '../../shared/business-zone.ts';
+import { OpenTimes } from '../../shared/open-times.tsx';
 import { ZonePicker } from '../../shared/zone-picker.tsx';
 import { base64Of } from '../../conversations/composer.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
@@ -42,6 +45,7 @@ import { SettingsCard, SettingsList, SettingsSection } from '../../settings/sect
 import { numberLabel, ownName, type PhoneNumber } from '../phone/types.ts';
 import { TargetPicker, TargetText, targetComplete, type Target } from '../phone/target-picker.tsx';
 import { displayPhone } from '@mados/shared/phone';
+import { useWholeList } from '../../shared/pages.tsx';
 
 interface Upload {
   fileName: string;
@@ -57,7 +61,7 @@ interface OpenWindow {
   closes: string;
 }
 
-interface Hours {
+export interface Hours {
   timeZone: string;
   weekly: { day: Day; windows: OpenWindow[] }[];
   exceptions: { date: string; windows: OpenWindow[] }[];
@@ -77,6 +81,7 @@ interface Ivr {
   id: string;
   numberId: string;
   name: string;
+  answers: boolean;
   draft: PhoneMenu;
   live: PhoneMenu | null;
   liveVersion: number | null;
@@ -99,17 +104,21 @@ function canonical(value: unknown): string {
 
 const sameMenu = (a: PhoneMenu | null, b: PhoneMenu | null) => canonical(a) === canonical(b);
 
-function stateOf(ivr: Ivr): 'draft' | 'live' | 'changed' {
+const openedFrom = (ivr: Ivr, menus: readonly Ivr[], numbers: readonly PhoneNumber[]) =>
+  canonical([menus.filter((m) => m.id !== ivr.id).map((m) => [m.draft, m.live]), numbers.map((n) => [n.routing.ring, n.routing.unanswered, n.routing.outsideHours])]).includes(ivr.id);
+
+function stateOf(ivr: Ivr, menus: readonly Ivr[], numbers: readonly PhoneNumber[]): 'draft' | 'live' | 'changed' | 'replaced' {
   if (ivr.live === null) return 'draft';
+  if (!ivr.answers && !openedFrom(ivr, menus, numbers)) return 'replaced';
   return sameMenu(ivr.draft, ivr.live) ? 'live' : 'changed';
 }
 
-function MenuState({ ivr }: { ivr: Ivr }) {
+function MenuState({ ivr, menus, numbers }: { ivr: Ivr; menus: readonly Ivr[]; numbers: readonly PhoneNumber[] }) {
   const { t } = useApp();
-  const state = stateOf(ivr);
+  const state = stateOf(ivr, menus, numbers);
   return (
     <Badge tone={state === 'live' ? 'success' : state === 'changed' ? 'warning' : 'neutral'} data-testid="ivr-state" data-state={state}>
-      {state === 'draft' ? t('messaging.ivr.state.draft') : state === 'live' ? t('messaging.ivr.state.live', { version: ivr.liveVersion ?? 0 }) : t('messaging.ivr.state.changed')}
+      {state === 'live' ? t('messaging.ivr.state.live', { version: ivr.liveVersion ?? 0 }) : t(`messaging.ivr.state.${state}`)}
     </Badge>
   );
 }
@@ -176,8 +185,9 @@ function NewMenuDialog({ open, onClose, numbers, onMade }: { open: boolean; onCl
   );
 }
 
-function HoursEditor({ hours, onChange, disabled }: { hours: Hours; onChange: (next: Hours) => void; disabled: boolean }) {
+export function HoursEditor({ hours, onChange, disabled }: { hours: Hours; onChange: (next: Hours) => void; disabled: boolean }) {
   const { t } = useApp();
+  const business = useOpeningHours();
   const windowsOf = (day: Day) => hours.weekly.find((w) => w.day === day)?.windows ?? null;
   const setDay = (day: Day, windows: OpenWindow[] | null) => {
     const others = hours.weekly.filter((w) => w.day !== day);
@@ -195,7 +205,7 @@ function HoursEditor({ hours, onChange, disabled }: { hours: Hours; onChange: (n
           return (
             <li key={day} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center" data-testid="ivr-day">
               <label className="flex w-28 shrink-0 items-center gap-2 text-small text-text">
-                <Switch checked={windows !== null} disabled={disabled} onCheckedChange={(on) => setDay(day, on ? [{ opens: '09:00', closes: '17:00' }] : null)} aria-label={t(`messaging.ivr.day.${day}` as MessageKey)} />
+                <Switch checked={windows !== null} disabled={disabled} onCheckedChange={(on) => setDay(day, on ? windowsFor(day, hours, business.hours) : null)} aria-label={t(`messaging.ivr.day.${day}` as MessageKey)} />
                 {t(`messaging.ivr.day.${day}` as MessageKey)}
               </label>
               {windows === null ? (
@@ -204,8 +214,7 @@ function HoursEditor({ hours, onChange, disabled }: { hours: Hours; onChange: (n
                 <div className="flex flex-wrap items-center gap-2">
                   {windows.map((w, i) => (
                     <span key={i} className="flex items-center gap-1">
-                      <Input type="time" className="w-28 font-mono" disabled={disabled} aria-label={t('messaging.ivr.opens')} value={w.opens} onChange={(e) => setDay(day, windows.map((x, n) => (n === i ? { ...x, opens: e.target.value } : x)))} />
-                      <Input type="time" className="w-28 font-mono" disabled={disabled} aria-label={t('messaging.ivr.closes')} value={w.closes === '24:00' ? '23:59' : w.closes} onChange={(e) => setDay(day, windows.map((x, n) => (n === i ? { ...x, closes: e.target.value } : x)))} />
+                      <OpenTimes className="w-28 font-mono" disabled={disabled} value={w} onChange={(next) => setDay(day, windows.map((x, n) => (n === i ? next : x)))} opens={t('messaging.ivr.opens')} closes={t('messaging.ivr.closes')} />
                       {windows.length > 1 ? (
                         <Button size="icon-sm" variant="ghost" disabled={disabled} aria-label={t('messaging.ivr.removeWindow')} onClick={() => setDay(day, windows.filter((_, n) => n !== i))}>
                           <Icon icon={Trash2} size="sm" />
@@ -226,21 +235,20 @@ function HoursEditor({ hours, onChange, disabled }: { hours: Hours; onChange: (n
   );
 }
 
-const WEEKDAYS: Hours['weekly'] = (['mon', 'tue', 'wed', 'thu', 'fri'] as const).map((day) => ({ day, windows: [{ opens: '09:00', closes: '17:00' }] }));
-
 function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: readonly Ivr[]; numbers: readonly PhoneNumber[]; readOnly: boolean; onBack: () => void }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
-  const { zone: businessZone } = useBusinessZone();
+  const office = useOfficeHours();
   const [draft, setDraft] = useState<PhoneMenu>(ivr.draft);
   const [problem, setProblem] = useState<string | null>(null);
   const audioInput = useRef<HTMLInputElement>(null);
   const others = menus.filter((m) => m.id !== ivr.id).map((m) => ({ id: m.id, name: m.name }));
   const number = numbers.find((n) => n.id === ivr.numberId);
   const dirty = !sameMenu(draft, ivr.draft);
+  const guard = useLeaveGuard(() => dirty);
   const incomplete = draft.options.find((o) => !targetComplete(o.target)) ?? null;
   const ready = !incomplete && targetComplete(draft.noInput) && (draft.outsideHours === null || targetComplete(draft.outsideHours));
-  const state = stateOf(ivr);
+  const state = stateOf(ivr, menus, numbers);
   const onError = (error: ToolCallError) => {
     setProblem(error.message);
     return true;
@@ -260,6 +268,15 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
     const restored = await change({ tool: 'ivr.versions.restore', input: { id: ivr.id, version }, done: () => t('messaging.ivr.restored', { version }), refresh: READS, onError });
     if (restored.ok) setDraft(restored.value.draft);
   };
+  const unpublish = async () => {
+    setProblem(null);
+    await change({ tool: 'ivr.unpublish', input: { id: ivr.id }, done: () => t('messaging.ivr.unpublished', { name: ivr.name }), refresh: READS, onError });
+  };
+  const remove = async () => {
+    setProblem(null);
+    const gone = await change({ tool: 'ivr.delete', input: { id: ivr.id }, done: () => t('messaging.ivr.deleted', { name: ivr.name }), refresh: READS, onError });
+    if (gone.ok) onBack();
+  };
   const nextKey = KEYS.find((k) => !draft.options.some((o) => o.key === k));
   const setOption = (i: number, patch: Partial<PhoneMenu['options'][number]>) => set({ options: draft.options.map((o, n) => (n === i ? { ...o, ...patch } : o)) });
   const pickAudio = async (file: File | undefined) => {
@@ -270,15 +287,16 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
 
   return (
     <SettingsSection width="form" data-testid="ivr-builder">
+      {guard.question}
       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
         <div className="flex min-w-0 items-start gap-2">
-          <Button size="icon-sm" variant="ghost" aria-label={t('messaging.ivr.back')} onClick={onBack} data-testid="ivr-back">
+          <Button size="icon-sm" variant="ghost" aria-label={t('messaging.ivr.back')} onClick={() => guard.ask(onBack)} data-testid="ivr-back">
             <Icon icon={ArrowLeft} size="sm" className="rtl:-scale-x-100" />
           </Button>
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="flex flex-wrap items-center gap-2">
               <h2 className="truncate text-title-sm text-text">{ivr.name}</h2>
-              <MenuState ivr={ivr} />
+              <MenuState ivr={ivr} menus={menus} numbers={numbers} />
             </span>
             {number ? (
               <span className="flex items-center gap-2 text-small text-text-muted">
@@ -289,6 +307,14 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button size="icon" variant="ghost" disabled={readOnly} aria-label={t('messaging.ivr.delete', { name: ivr.name })} onClick={() => void remove()} data-testid="ivr-delete">
+            <Icon icon={Trash2} size="sm" />
+          </Button>
+          {ivr.live ? (
+            <Button variant="ghost" disabled={readOnly} onClick={() => void unpublish()} data-testid="ivr-unpublish">
+              {t('messaging.ivr.unpublish')}
+            </Button>
+          ) : null}
           {ivr.versions.length ? (
             <Menu>
               <MenuTrigger asChild>
@@ -362,7 +388,7 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
               <Icon icon={Upload} size="sm" />
               {draft.greeting.audio ? t('messaging.ivr.replaceRecording') : t('messaging.ivr.uploadRecording')}
             </Button>
-            <input ref={audioInput} type="file" accept="audio/*" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => void pickAudio(e.target.files?.[0]).then(() => (e.target.value = ''))} />
+            <input ref={audioInput} type="file" accept=".mp3,.wav" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => void pickAudio(e.target.files?.[0]).then(() => (e.target.value = ''))} />
           </div>
         </div>
       </SettingsCard>
@@ -438,11 +464,12 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
             <Switch
               checked={draft.hours !== null}
               disabled={readOnly}
-              onCheckedChange={(on) => set(on ? { hours: { timeZone: businessZone, weekly: WEEKDAYS, exceptions: [] }, outsideHours: draft.outsideHours ?? { kind: 'voicemail' } } : { hours: null, outsideHours: null })}
+              onCheckedChange={(on) => (on ? office.take((hours) => set({ hours, outsideHours: draft.outsideHours ?? { kind: 'voicemail' } })) : set({ hours: null, outsideHours: null }))}
               data-testid="ivr-hours"
             />
             {t('messaging.ivr.useHours')}
           </label>
+          {office.question}
           {draft.hours ? (
             <>
               <HoursEditor hours={draft.hours} disabled={readOnly} onChange={(hours) => set({ hours })} />
@@ -457,24 +484,17 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
   );
 }
 
-function answering(menus: readonly Ivr[]): Set<string> {
-  const first = new Map<string, Ivr>();
-  for (const m of menus) if (m.live !== null) first.set(m.numberId, m);
-  return new Set([...first.values()].map((m) => m.id));
-}
-
 export function PhoneMenusSection() {
   const { t } = useApp();
   const { refused } = useSettingsAccess();
   const readOnly = refused !== null;
-  const list = useToolQuery('ivr.list', { limit: 100 });
+  const list = useWholeList('ivr.list', 'menus', {});
   const numbersRead = useToolQuery('phone-numbers.list', {});
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const menus = list.data?.menus ?? [];
   const numbers = (numbersRead.data?.numbers ?? []).filter((n) => n.status === 'active' && n.abilities.includes('voice'));
   const open = menus.find((m) => m.id === openId) ?? null;
-  const live = answering(menus);
 
   return (
     <SettingsSection data-testid="settings-phone-menus">
@@ -508,11 +528,11 @@ export function PhoneMenusSection() {
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-body-medium text-text">{m.name}</span>
-                          <MenuState ivr={m} />
+                          <MenuState ivr={m} menus={menus} numbers={numbersRead.data?.numbers ?? []} />
                         </span>
                         <span className="flex flex-wrap items-center gap-x-2 text-small text-text-muted">
                           {number ? <Mono className="text-mono-meta">{displayPhone(number.number)}</Mono> : null}
-                          <span>{live.has(m.id) ? t('messaging.ivr.answers') : m.live ? t('messaging.ivr.subMenu') : t('messaging.ivr.notAnswering')}</span>
+                          <span>{m.answers ? t('messaging.ivr.answers') : m.live && openedFrom(m, menus, numbersRead.data?.numbers ?? []) ? t('messaging.ivr.subMenu') : t('messaging.ivr.notAnswering')}</span>
                           <span>{t('messaging.ivr.optionCount', { count: m.draft.options.length })}</span>
                         </span>
                         {m.draft.options.length ? (

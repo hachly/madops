@@ -104,7 +104,7 @@ const MAX_RESPONSE_SIZE: usize = 1024 * 1024;
 
 impl SmtpConnection {
     pub async fn connect(options: SmtpOptions<'_>) -> Result<Self, SmtpError> {
-        madops_base_core::outside::before_host(options.host).await;
+        madops_base_core::outside::leave().await;
         let mut connection = timeout(Duration::from_secs(30), async {
             let stream = TcpStream::connect((options.host, options.port)).await?;
             let out = Self {
@@ -328,22 +328,15 @@ impl SmtpConnection {
             };
             return Err(reply.error("EENVELOPE", reason));
         }
-        let mut accepted = false;
-        let mut refused = None;
-        for recipient in recipients {
+        for (at, recipient) in recipients.iter().enumerate() {
             let reply = if pipelined {
                 self.reply().await?
             } else {
                 self.command(&rcpt(recipient)).await?
             };
-            if reply.ok() {
-                accepted = true;
-            } else if refused.as_ref().is_none_or(|r: &Reply| r.status >= 500) {
-                refused = Some(reply);
+            if at == 0 && !reply.ok() {
+                return Err(reply.error("EENVELOPE", "Can't send mail - the recipient was rejected"));
             }
-        }
-        if !accepted && let Some(reply) = refused {
-            return Err(reply.error("EENVELOPE", "Can't send mail - all recipients were rejected"));
         }
         let reply = if pipelined { self.reply().await? } else { self.command("DATA").await? };
         if !matches!(reply.status / 100, 2 | 3) {

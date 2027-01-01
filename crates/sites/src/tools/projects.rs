@@ -5,11 +5,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use madops_base::Module;
+use madops_base::{Module, Platform};
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::Param;
 use madops_base::error::Error;
+use madops_base::front::erasing::{PORTION_ROWS, Pass, SITE_DOMAINS, SITE_UPLOADS, SITES, erase_in_portions};
+use madops_base::json::iso_ms;
 use madops_base::kit::{AGENT_BULK_LIMIT, COPIES_LIST};
+use madops_base::params;
+use madops_base::record::references::{INSERTS, WORKFLOW_USAGE, inserts_pattern};
 use madops_base::record::schemas::ID;
 use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, changed, db_of, place_of, record_tool, rows};
 use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
@@ -20,14 +24,18 @@ use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
 use crate::deps::{deps, now_iso, project_out, site_url};
-use crate::format::PROJECT_TYPES;
+use crate::format::{PROJECT_TYPES, UPLOADED};
 use crate::forms::definition::FORM_KINDS;
+use crate::gone::{ADS_USING, anyway, asked_in_use};
 use crate::new_project::{NewProject, brand_styles, insert_new_project, require_site_room};
 use crate::save::{checked, refuse_one};
 use crate::schemas::{LIST_TYPES, instant, list_item, page_input, project, project_type};
-use crate::starters::{Business, StartPage, TEMPLATES, Template, TemplateForm, start_files, template, template_pages};
-use crate::store::{ListFilter, LoadOptions, MODULE, PROJECT_KIND, ProjectRow, change_project, list_projects, purge_at_from, require_project, state_of};
+use crate::starters::{StartPage, TEMPLATES, Template, TemplateForm, person_fields, sign_up_form, start_files, store_pages, template, template_pages};
+use crate::store::{ListFilter, LoadOptions, MODULE, PROJECT_KIND, ProjectRow, change_project, list_projects, purge_at_from, require_project, start_settings, state_of};
+use crate::visitors::consent::with_banner;
+use madops_base::json::str_of as text;
 
+pub const EMPTIED: &str = "sites.trash.emptied";
 const TEMPLATE_ITEM_KINDS: [&str; 2] = ["site", "form"];
 
 fn form_creator(kind: &str) -> &'static str {
@@ -97,10 +105,6 @@ fn start_schema() -> Schema {
             z::object([("kind", z::literal(json!("shared-item"))), ("id", ID.clone().describe("The id of a card sites.templates.list answers with source shared-item."))]),
         ],
     )
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 async fn shared_template_cards(ctx: &Ctx) -> Result<Vec<TemplateCard>, Error> {
@@ -181,10 +185,17 @@ async fn from_shared_template(ctx: &Ctx, type_: &str, name: &str, id: &str) -> R
             Some(Value::Object(definition)) => definition.get("site"),
             _ => None,
         };
+        let banner = site.and_then(|s| s.get("banner"));
         let (work_type, files, warnings) = crate::tools::share::copied_work_of(ctx, db, &place, site, type_).await?;
+        if let Some(raw) = files.get(UPLOADED).and_then(Value::as_str) {
+            return Ok((crate::tools::publish::copy_upload(ctx, &*deps(ctx)?, raw, None, name, banner).await?, warnings));
+        }
         checked(&renderer, &files, None).await?;
         let project_id = madops_base::ids::new_id();
         insert_new_project(ctx, db, &place, &project_id, NewProject { name, type_: &work_type, origin: json!({ "kind": "copy" }) }, &files, &now).await?;
+        if let Some(settings) = with_banner(&Value::Null, banner, &now) {
+            start_settings(db, &place, &project_id, &settings).await?;
+        }
         return Ok((require_project(db, &place, &project_id, &now, LoadOptions::default()).await?, warnings));
     }
     match crate::tools::forms::copy_shared_form(ctx, db, &place, id, type_, name).await? {
@@ -245,8 +256,12 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Ok((notes, pages)) => start_files(type_, name, &id, &tokens, None, &notes, Some(pages)),
         }
     } else if let Some(from) = from {
-        let pages = template_start(&ctx, from, name).await?;
+        let pages = template_start(&ctx, from).await?;
         start_files(type_, name, &id, &tokens, Some(from), &[], Some(pages))
+    } else if type_ == "store" {
+        let form_id = contact_form(&ctx).await?;
+        let pages = store_pages(name, form_id.as_deref());
+        start_files(type_, name, &id, &tokens, None, &[], Some(pages))
     } else {
         start_files(type_, name, &id, &tokens, None, &[], None)
     };
@@ -264,36 +279,36 @@ fn filled(value: &Value) -> Option<String> {
     value.as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
-pub async fn template_start(ctx: &Ctx, from: &Template, name: &str) -> Result<Vec<StartPage>, Error> {
+pub async fn new_form(ctx: &Ctx, name: &str, submit: &str, extra: Vec<Value>) -> Result<Option<String>, Error> {
+    let mut fields = person_fields("en");
+    fields.extend(extra);
     let place = place_of(&ctx.tenant)?;
-    let mut business = Business { name: name.to_owned(), ..Business::default() };
-    if let CallResult::Ok { data, .. } = ctx.tools().call("clients.get", json!({ "id": place.sub_account_id })).await? {
-        business.phone = filled(&data["phone"]).map(|phone| madops_base::shared::phone::display_phone(&phone, data["country"].as_str()));
-        business.email = filled(&data["email"]);
-        let address = &data["address"];
-        let parts: Vec<String> = address["lines"].as_array().into_iter().flatten().chain([&address["city"], &address["postalCode"]]).filter_map(filled).collect();
-        business.address = (!parts.is_empty()).then(|| parts.join(", "));
+    let taken: Vec<String> = rows(db_of(ctx)?, "SELECT name FROM sites_forms WHERE sub_account_id = $1 AND account_id = $2 AND starts_with(name, $3)", params![&place.sub_account_id, &place.account_id, name]).await?.iter().map(|r| r.string("name")).collect();
+    let name = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|name| !taken.contains(name)).unwrap_or_default();
+    match ctx.tools().call("sites.forms.create", json!({ "name": name, "fields": fields, "submitText": submit })).await? {
+        CallResult::Ok { data, .. } => Ok(filled(&data["id"])),
+        CallResult::Err(error) => Err(error.into()),
     }
+}
+
+async fn contact_form(ctx: &Ctx) -> Result<Option<String>, Error> {
+    let more = vec![
+        json!({ "key": "phone", "label": "Phone", "type": "phone", "mapTo": "contact.phone", "required": false }),
+        json!({ "key": "message", "label": "How can we help?", "type": "text", "multiline": true, "mapTo": null, "required": true }),
+    ];
+    new_form(ctx, "Contact form", "Send message", more).await
+}
+
+pub async fn template_start(ctx: &Ctx, from: &Template) -> Result<Vec<StartPage>, Error> {
     let form_id = match from.form {
         None => None,
-        Some(kind) => {
-            let (label, submit) = if kind == TemplateForm::Contact { ("contact", "Send message") } else { ("sign-up", "Send me the guide") };
-            let mut fields = vec![
-                json!({ "key": "name", "label": "Your name", "type": "text", "mapTo": "contact.name", "required": true }),
-                json!({ "key": "email", "label": "Email", "type": "email", "mapTo": "contact.email", "required": true }),
-            ];
-            if kind == TemplateForm::Contact {
-                fields.push(json!({ "key": "phone", "label": "Phone", "type": "phone", "mapTo": "contact.phone", "required": false }));
-                fields.push(json!({ "key": "message", "label": "How can we help?", "type": "text", "multiline": true, "mapTo": null, "required": true }));
-            }
-            let input = json!({ "name": js::slice(&format!("{name}: {label}"), 0, Some(255)), "fields": fields, "submitText": submit });
-            match ctx.tools().call("sites.forms.create", input).await? {
-                CallResult::Ok { data, .. } => filled(&data["id"]),
-                CallResult::Err(error) => return Err(error.into()),
-            }
-        }
+        Some(TemplateForm::Contact) => contact_form(ctx).await?,
+        Some(TemplateForm::SignUp) => match sign_up_form("opt-in") {
+            Some((name, submit)) => new_form(ctx, name, submit, vec![]).await?,
+            None => None,
+        },
     };
-    Ok(template_pages(from.id, &business, form_id.as_deref()))
+    Ok(template_pages(from.id, form_id.as_deref(), ctx.now()))
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -335,7 +350,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let by_name = if query.is_empty() || query_type.is_some() { None } else { Some(query.clone()) };
     let status = input.get("status").and_then(Value::as_str);
     let trash = input.get("trash").and_then(Value::as_bool).unwrap_or(false);
-    let key = list_key(&json!({ "list": "sites.projects.list", "type": type_, "query": query, "status": status, "trash": trash }));
+    let key = list_key(&json!({ "list": "sites.projects.list", "type": type_, "query": query, "status": status, "trash": trash, "inserts": input.get("inserts") }));
     let offset = match text(&input, "cursor") {
         None => 0,
         Some(cursor) => read_cursor(cursor, &key)?,
@@ -345,7 +360,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if want == Some("chat-widget") || want == Some("qr-code") {
         return Ok(json!({ "projects": [], "cursor": null }));
     }
-    let filter = ListFilter { types: want.map(|w| vec![w.to_owned()]), published: status.map(|s| s == "published"), search: by_name, trash };
+    let filter = ListFilter { types: want.map(|w| vec![w.to_owned()]), published: status.map(|s| s == "published"), search: by_name, trash, inserts: text(&input, "inserts").map(inserts_pattern) };
     let found = list_projects(db_of(&ctx)?, &place_of(&ctx.tenant)?, &now_iso(&ctx), &filter, limit, offset).await?;
     let all_deps = deps(&ctx)?;
     let projects: Vec<Value> = found.iter().take(limit as usize).map(|row| item(&all_deps, row)).collect();
@@ -384,6 +399,7 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if live.is_empty() {
         return Ok(kept(&ctx, answer(&found)));
     }
+    asked_in_use(&ctx, &live, input["anyway"] == true).await?;
     let purge_at = purge_at_from(ctx.now());
     let mut done: HashMap<String, ProjectRow> = HashMap::new();
     for row in live {
@@ -413,6 +429,11 @@ async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
     next["live"] = Value::Null;
     next["deletedAt"] = Value::Null;
     next["purgeAt"] = Value::Null;
+    db.query(
+        "UPDATE sites_versions SET deleted_at = NULL WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND deleted_at = $4::timestamptz",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(row.id.as_str()), Param::from(row.deleted_at.clone())],
+    )
+    .await?;
     let restored = change_project(&ctx, db, &place, &row, &next, &now).await?;
     out(&ctx, &restored).await
 }
@@ -482,6 +503,12 @@ async fn empty(input: Value, ctx: Ctx) -> Result<Value, Error> {
             )
             .await?;
         }
+        db.query(
+            "DELETE FROM sites_form_uploads u USING sites_forms f
+              WHERE u.sub_account_id = $1 AND u.account_id = $2 AND f.sub_account_id = u.sub_account_id AND f.account_id = u.account_id AND f.id = u.form_id AND f.project_id = ANY ($3::uuid[])",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::array(&purged_ids)],
+        )
+        .await?;
     }
     for p in &purged {
         let state = p.value("state");
@@ -491,8 +518,73 @@ async fn empty(input: Value, ctx: Ctx) -> Result<Value, Error> {
         changed(&ctx, PROJECT_KIND, &p.string("id"), Some((&state, version)), (&after, version + 1));
     }
     let data = json!({ "purged": purged.len(), "projectIds": purged_ids });
-    ctx.activity.event(BusinessEventInput::new("sites.trash.emptied", data.as_object().cloned().unwrap_or_default()));
+    ctx.activity.event(BusinessEventInput::new(EMPTIED, data.as_object().cloned().unwrap_or_default()));
     Ok(json!({ "purged": purged.len(), "names": purged.iter().map(|p| p.string("name")).collect::<Vec<_>>() }))
+}
+
+pub const TRASH_WORKER: &str = "sites.trash";
+
+pub async fn purge_due(platform: Platform, pass: Pass) -> Result<(), Error> {
+    let now = iso_ms(platform.now());
+    let over = "p.deleted_at IS NOT NULL AND p.purged_at IS NULL AND p.purge_at <= $1::timestamptz
+              AND EXISTS (SELECT 1 FROM sub_accounts s JOIN accounts a ON a.id = s.account_id AND a.closed_at IS NULL WHERE s.account_id = p.account_id AND s.id = p.sub_account_id AND s.deleted_at IS NULL)";
+    let due = format!(
+        "SELECT p.sub_account_id, p.account_id, p.id, 0 AS hours, 'its time in the trash is over' AS because,
+           (SELECT coalesce(sum(pg_column_size(x.files)), 0) FROM (
+              SELECT v.files FROM sites_versions v WHERE v.sub_account_id = p.sub_account_id AND v.account_id = p.account_id AND v.project_id = p.id
+              UNION ALL SELECT b.files FROM sites_builds b WHERE b.sub_account_id = p.sub_account_id AND b.account_id = p.account_id AND b.project_id = p.id
+              UNION ALL SELECT w.files FROM sites_previews w WHERE w.sub_account_id = p.sub_account_id AND w.account_id = p.account_id AND w.project_id = p.id) x)
+           + (SELECT coalesce(sum(octet_length(u.content)), 0) FROM sites_forms f JOIN sites_form_uploads u ON u.sub_account_id = f.sub_account_id AND u.account_id = f.account_id AND u.form_id = f.id
+               WHERE f.sub_account_id = p.sub_account_id AND f.account_id = p.account_id AND f.project_id = p.id) AS bytes
+         FROM sites_projects p WHERE {over} ORDER BY p.purge_at"
+    );
+    let emptied = ["versions", "builds", "previews"]
+        .map(|table| format!("{table} AS (UPDATE sites_{table} x SET files = '{{}}'::jsonb FROM gone WHERE x.sub_account_id = gone.sub_account_id AND x.account_id = gone.account_id AND x.project_id = gone.id)"))
+        .join(", ");
+    let erase = format!(
+        "WITH {PORTION_ROWS}, gone AS (
+            UPDATE sites_projects p SET purged_at = now(), version = p.version + 1 FROM due
+             WHERE p.sub_account_id = due.sub_account_id AND p.account_id = due.account_id AND p.id = due.id AND p.deleted_at IS NOT NULL AND p.purged_at IS NULL AND p.purge_at <= '{now}'::timestamptz
+            RETURNING p.sub_account_id, p.account_id, p.id), {emptied},
+          unsent AS (DELETE FROM sites_form_uploads u USING gone, sites_forms f
+             WHERE f.sub_account_id = gone.sub_account_id AND f.account_id = gone.account_id AND f.project_id = gone.id
+               AND u.sub_account_id = f.sub_account_id AND u.account_id = f.account_id AND u.form_id = f.id)
+          INSERT INTO outbox_events (event_id, account_id, sub_account_id, kind, event_type, schema_version, data)
+          SELECT gen_random_uuid(), account_id, sub_account_id, 'business', '{EMPTIED}', 1, jsonb_build_object('purged', count(*), 'projectIds', jsonb_agg(id)) FROM gone GROUP BY account_id, sub_account_id"
+    );
+    let at = [Param::from(now)];
+    erase_in_portions(&platform.database, pass, SITES, &due, &at, &erase).await?;
+    let uploads = format!(
+        "SELECT f.sub_account_id, f.account_id, f.id, f.size AS bytes, 0 AS hours, 'their Site is purged' AS because
+         FROM owned_files f
+         JOIN sites_projects p ON p.sub_account_id = f.sub_account_id AND p.account_id = f.account_id AND p.id = f.owner_id AND (p.purged_at IS NOT NULL OR {over})
+         JOIN record_file_blobs b ON b.sub_account_id = f.sub_account_id AND b.account_id = f.account_id AND b.storage_key = f.storage_key AND octet_length(b.content) > 0
+        WHERE f.owner_kind = 'site-upload' AND NOT EXISTS (
+          SELECT 1 FROM sites_versions v JOIN sites_projects o ON o.sub_account_id = v.sub_account_id AND o.account_id = v.account_id AND o.id = v.project_id AND o.purged_at IS NULL
+           WHERE v.account_id = f.account_id AND v.project_id <> f.owner_id AND v.hosting_bytes > 0 AND strpos(v.files ->> 'static.upload', f.id::text) > 0)"
+    );
+    let erase = format!(
+        r"WITH {PORTION_ROWS}, gone AS (
+            UPDATE owned_files f SET deleted_at = coalesce(f.deleted_at, now()), version = f.version + 1 FROM due, sites_projects p
+             WHERE f.sub_account_id = due.sub_account_id AND f.account_id = due.account_id AND f.id = due.id
+               AND p.sub_account_id = f.sub_account_id AND p.account_id = f.account_id AND p.id = f.owner_id AND p.purged_at IS NOT NULL
+            RETURNING f.sub_account_id, f.account_id, f.storage_key)
+          UPDATE record_file_blobs b SET content = '\x'::bytea FROM gone
+           WHERE b.sub_account_id = gone.sub_account_id AND b.account_id = gone.account_id AND b.storage_key = gone.storage_key"
+    );
+    erase_in_portions(&platform.database, pass, SITE_UPLOADS, &uploads, &at, &erase).await?;
+    let held = format!(
+        "SELECT d.sub_account_id, d.account_id, d.id, 0 AS bytes, 0 AS hours, 'their Site is purged' AS because
+           FROM sites_domains d JOIN sites_projects p ON p.sub_account_id = d.sub_account_id AND p.account_id = d.account_id AND p.id = d.project_id AND p.purged_at < $1::timestamptz - interval '1 hour'
+          WHERE d.purpose = 'site' AND d.status IN ('pending', 'verified')
+            AND NOT EXISTS (SELECT 1 FROM outbox_events e WHERE e.kind = 'business' AND e.event_type = '{EMPTIED}' AND e.created_at > $1::timestamptz - interval '1 day' AND e.sub_account_id = d.sub_account_id)"
+    );
+    let say = format!(
+        "WITH {PORTION_ROWS}
+          INSERT INTO outbox_events (event_id, account_id, sub_account_id, kind, event_type, schema_version, data)
+          SELECT gen_random_uuid(), account_id, sub_account_id, 'business', '{EMPTIED}', 1, jsonb_build_object('purged', 0, 'projectIds', '[]'::jsonb) FROM due GROUP BY account_id, sub_account_id"
+    );
+    erase_in_portions(&platform.database, pass, SITE_DOMAINS, &held, &at, &say).await
 }
 
 async fn empty_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -555,7 +647,7 @@ fn tools() -> Vec<Tool> {
             permission: Permission { module: MODULE, action: RoleAction::Create },
             mcp_core: true,
             asked_as: vec!["start a website", "create a website", "make a website", "build a website", "start a website from a template", "new website"],
-            includes: vec!["brands.theme.get", "custom-fields.list", "sending-businesses.list", COPIES_LIST, ACCOUNT_PLAN_LIMIT, "clients.get", "sites.forms.create"],
+            includes: vec!["brands.theme.get", "custom-fields.list", "sending-businesses.list", COPIES_LIST, ACCOUNT_PLAN_LIMIT, "sites.forms.create", "calendars.list"],
             examples: vec![
                 json!({"type": "funnel", "name": "Spring sale"}),
                 json!({"type": "website", "name": "Acme home", "start": {"kind": "template", "templateId": "local-business"}}),
@@ -585,6 +677,7 @@ fn tools() -> Vec<Tool> {
                 ("query", z::string().max(200).optional()),
                 ("status", z::enumeration(&["draft", "published"]).optional()),
                 ("trash", z::query_boolean().optional()),
+                ("inserts", INSERTS.clone()),
             ])),
             output: z::object([("projects", z::array(list_item())), ("cursor", z::string().nullable())]),
             action_class: ActionClass::Read,
@@ -597,12 +690,13 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.projects.delete",
             title: "Delete projects",
-            description: "Moves projects (id, or ids) to the trash for 30 days, unpublishing each at once, with their pages, versions and submissions; their domains stay reserved for them. Restore one with sites.projects.restore. An internal agent deleting more than 20 in one call waits for a person.",
-            input: z::object([("id", id().optional()), ("ids", ids_input())]),
+            description: "Moves projects (id, or ids) to the trash for 90 days, unpublishing each at once, with their pages, versions and submissions; what a Contact sent stays readable at the Contact, and their domains stay reserved for them. Restore one with sites.projects.restore. An internal agent deleting more than 20 in one call waits for a person.",
+            input: z::object([("id", id().optional()), ("ids", ids_input()), ("anyway", anyway())]),
             output: z::object([("deleted", z::array(z::object([("id", id()), ("deletedAt", instant()), ("purgeAt", instant())])))]),
             tables: vec!["sites_projects"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Delete },
+            includes: vec![ADS_USING, WORKFLOW_USAGE],
             sensitive: Some(Sensitivity { applies_to: Some(Arc::new(|input: &Value| ids_of(input).len() > AGENT_BULK_LIMIT as usize)), ..Sensitivity::always(SensitiveKind::BulkDelete) }),
             examples: vec![json!({"id": EXAMPLE_ID}), json!({"ids": [EXAMPLE_ID]})],
             handler: handler(remove),
@@ -611,10 +705,10 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.projects.restore",
             title: "Restore a project from the trash",
-            description: "Brings a project back from the trash, within 30 days of its delete, as an unpublished draft with its pages, versions, submissions and domain; publishing it serves its addresses again. A website, funnel or store past the Account's Plan's Site limit is refused, as sites.projects.create is.",
+            description: "Brings a project back from the trash, within 90 days of its delete, as an unpublished draft with its pages, versions, submissions and domain; publishing it serves its addresses again. A form, survey or quiz that was open when it was deleted takes answers again at once. A website, funnel or store past the Account's Plan's Site limit is refused, as sites.projects.create is.",
             input: z::object([("id", id())]),
             output: project(),
-            tables: vec!["sites_projects"],
+            tables: vec!["sites_projects", "sites_versions"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Delete },
             includes: vec![ACCOUNT_PLAN_LIMIT],
@@ -638,10 +732,10 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.trash.empty",
             title: "Empty the sites trash",
-            description: "Purges the projects in the trash now (all of them, or the ones named), for good, with their pages, versions and builds: none can be restored afterwards. An internal agent waits for a person, who sees which projects go.",
+            description: "Purges the projects in the trash now (all of them, or the ones named), for good, with their pages, versions, builds and the files a visitor added to their form and never sent: none can be restored afterwards, and their domains are given back. An internal agent waits for a person, who sees which projects go.",
             input: z::object([("ids", ids_input())]),
             output: z::object([("purged", z::number().int().nonnegative()), ("names", z::array(z::string()))]),
-            tables: vec!["sites_projects", "sites_versions", "sites_builds", "owned_files", "sites_previews"],
+            tables: vec!["sites_projects", "sites_versions", "sites_builds", "owned_files", "sites_previews", "sites_form_uploads"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Purged projects are gone for good."),
             permission: Permission { module: MODULE, action: RoleAction::Delete },

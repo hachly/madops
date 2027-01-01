@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
+import { DateTimeInput } from '../../shared/date-input.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import type { Course, Lesson, Release, ReleaseNeeds } from '../types.ts';
@@ -32,15 +33,8 @@ export function useReleaseText(): (release: Release, course: Course) => string {
   };
 }
 
-function localInput(at: string): string {
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 export function ReleaseEditor({ value, onChange, before, idPrefix }: { value: Release; onChange: (next: Release) => void; before: readonly Lesson[]; idPrefix: string }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const pick = (kind: (typeof KINDS)[number]) => {
     if (kind === value.kind) return;
     if (kind === 'immediate' || kind === 'after-previous') onChange({ kind });
@@ -66,15 +60,12 @@ export function ReleaseEditor({ value, onChange, before, idPrefix }: { value: Re
         </SelectContent>
       </Select>
       {value.kind === 'date' ? (
-        <Input
-          type="datetime-local"
+        <DateTimeInput
+          zone={prefs.timeZone}
           className="w-full sm:w-72"
           aria-label={t('portal.release.date')}
-          value={localInput(value.at)}
-          onChange={(e) => {
-            const at = new Date(e.target.value);
-            if (!Number.isNaN(at.getTime())) onChange({ kind: 'date', at: at.toISOString() });
-          }}
+          value={value.at}
+          onChange={(at) => (at ? onChange({ kind: 'date', at }) : undefined)}
           data-testid={`${idPrefix}-release-date`}
         />
       ) : null}

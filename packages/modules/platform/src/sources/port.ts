@@ -8,7 +8,6 @@ export type SourceName = (typeof SOURCES)[number];
 export interface SourceCredential {
   token: string;
   businessId?: string;
-  parentId?: string;
 }
 
 export interface SourceBusiness {
@@ -16,9 +15,9 @@ export interface SourceBusiness {
   name: string;
 }
 
-export type ConnectAnswer = { ok: true; business: SourceBusiness } | { ok: true; choose: SourceBusiness[] } | { ok: false; reason: string };
+export type ConnectAnswer = { ok: true; business: SourceBusiness } | { ok: false; reason: string };
 
-export const SOURCE_KINDS = ['company', 'contact', 'opportunity', 'appointment', 'note', 'task'] as const;
+export const SOURCE_KINDS = ['company', 'contact', 'opportunity', 'appointment', 'note', 'task', 'message', 'call', 'recording'] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
 
 export interface SourceUser {
@@ -27,14 +26,14 @@ export interface SourceUser {
   email: string | null;
 }
 
-export const SOURCE_FIELD_TYPES = ['text', 'long-text', 'number', 'money', 'date', 'checkbox', 'single-choice', 'multiple-choice', 'phone', 'email', 'link'] as const;
+export const SOURCE_FIELD_TYPES = ['text', 'long-text', 'number', 'money', 'date', 'datetime', 'checkbox', 'single-choice', 'multiple-choice', 'phone', 'email', 'link'] as const;
 export type SourceFieldType = (typeof SOURCE_FIELD_TYPES)[number];
 
 export interface SourceField {
   id: string;
   object: 'contact' | 'company' | 'opportunity';
   name: string;
-  type: SourceFieldType;
+  type: SourceFieldType | null;
   options: string[];
 }
 
@@ -71,8 +70,10 @@ export interface SourceSetup {
   pipelines: SourcePipeline[];
   calendars: SourceCalendar[];
   customValues: SourceCustomValue[];
+  lostReasons?: { id: string; name: string }[];
   kinds: SourceKind[];
   totals: Partial<Record<SourceKind, number>>;
+  unread?: { kind: SourceKind; permission: string }[];
 }
 
 export interface SourceAddress {
@@ -83,7 +84,7 @@ export interface SourceAddress {
   country: string | null;
 }
 
-export const DND_CHANNELS = ['sms', 'email', 'call', 'whatsapp', 'facebook'] as const;
+export const DND_CHANNELS = ['sms', 'email', 'email:marketing', 'call', 'whatsapp', 'facebook'] as const;
 export type DndChannel = (typeof DND_CHANNELS)[number];
 
 export interface SourceContact {
@@ -93,8 +94,11 @@ export interface SourceContact {
   lastName: string | null;
   email: string | null;
   phone: string | null;
+  emails?: { value: string }[];
+  phones?: { value: string; label: string | null }[];
+  type?: string | null;
   companyName: string | null;
-  companyId: string | null;
+  companyIds: string[];
   tags: string[];
   fields: Record<string, unknown>;
   ownerId: string | null;
@@ -131,6 +135,10 @@ export interface SourceOpportunity {
   companyId: string | null;
   ownerId: string | null;
   closeDate: string | null;
+  closedAt?: string | null;
+  lostReason?: string | null;
+  probability?: number | null;
+  source?: string | null;
   fields: Record<string, unknown>;
   createdAt: string | null;
 }
@@ -139,7 +147,8 @@ export interface SourceAppointment {
   kind: 'appointment';
   id: string;
   calendarId: string;
-  contactId: string;
+  contactId: string | null;
+  ownerId?: string | null;
   title: string | null;
   startsAt: string;
   endsAt: string | null;
@@ -171,7 +180,44 @@ export interface SourceTask {
   about: SourceRef[];
 }
 
-export type SourceObject = SourceCompany | SourceContact | SourceOpportunity | SourceAppointment | SourceNote | SourceTask;
+export interface SourceMessage {
+  kind: 'message';
+  id: string;
+  contactId: string | null;
+  channel: 'sms' | 'email' | 'whatsapp' | 'facebook' | 'instagram' | 'live-chat';
+  direction: 'inbound' | 'outbound';
+  lost: 'unsent' | 'failed' | 'unread' | 'internal' | null;
+  from: string | null;
+  to: string[];
+  subject?: string | null;
+  html?: string | null;
+  body: string;
+  at: string | null;
+}
+
+export interface SourceCall {
+  kind: 'call';
+  id: string;
+  contactId: string | null;
+  lost?: 'unfinished';
+  direction: 'inbound' | 'outbound';
+  from: string | null;
+  to: string | null;
+  voicemail: boolean;
+  result: string;
+  seconds: number | null;
+  ownerId: string | null;
+  at: string | null;
+}
+
+export interface SourceRecording {
+  kind: 'recording';
+  id: string;
+  contentType: string | null;
+  contentBase64: string | null;
+}
+
+export type SourceObject = (SourceCompany | SourceContact | SourceOpportunity | SourceAppointment | SourceNote | SourceTask | SourceMessage | SourceCall | SourceRecording) & { left?: string[] };
 
 export interface SourcePage {
   items: SourceObject[];

@@ -11,15 +11,18 @@ use madops_base::context::CallResult;
 use madops_base::front::{Answer, Incoming};
 use madops_base::json::stringify;
 use madops_base::params;
+use madops_base::record::Place;
 use madops_base::runtime::CallOptions;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::Surface;
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::deps::Deps;
+use crate::embed::speak;
 use crate::serve::{Headers, headers_of, respond};
+use crate::visitors::site::page_language;
 
 pub const REVIEW_WIDGET_TOKEN: &str = "marketing.review-widget";
 const KEEP_MS: u128 = 5_000;
@@ -89,6 +92,11 @@ impl ReviewEmbed {
             .flatten()
     }
 
+    async fn language(&self, token: &str, page: Option<String>) -> &'static str {
+        let Some((sub, account)) = self.place_of(token).await else { return "en" };
+        self.platform.database.system(move |db| async move { page_language(&db, &Place::new(sub, account), page.as_deref()).await }).await.unwrap_or("en")
+    }
+
     async fn shown_json(&self, token: &str) -> Option<String> {
         let at = Instant::now();
         if let Ok(kept) = self.kept.lock()
@@ -134,6 +142,15 @@ impl ReviewEmbed {
                 return plain(404, "No such review widget.");
             }
             let Some(body) = self.shown_json(&token).await else { return plain(404, "No such review widget.") };
+            let page = request.url.query_pairs().find(|(k, _)| k == "lang").map(|(_, v)| v.into_owned());
+            let body = match self.language(&token, page).await {
+                "en" => body,
+                language => {
+                    let mut shown = serde_json::from_str(&body).unwrap_or_default();
+                    speak(&mut shown, language, "reviews");
+                    stringify(&Value::Object(shown))
+                }
+            };
             let headers = headers_of(&[("content-type", "application/json; charset=utf-8"), ("cache-control", "public, max-age=5"), ("access-control-allow-origin", "*"), ("x-content-type-options", "nosniff")]);
             return respond(200, &headers, Some(body.into_bytes()));
         }

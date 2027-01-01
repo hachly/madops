@@ -6,16 +6,11 @@ use std::collections::HashSet;
 
 use madops_base::context::Ctx;
 use madops_base::error::Error;
-use madops_base::record::{Place, call_reach, db_of, forbidden, may_do, not_found, rows};
+use madops_base::record::{Place, call_reach, db_of, forbidden, live_reach, may_do, not_found, rows};
 use madops_base::tool::RoleAction;
 
 pub async fn reach_of(ctx: &Ctx) -> Result<HashSet<String>, Error> {
-    let found = rows(
-        db_of(ctx)?,
-        "SELECT r.id::text AS id FROM (SELECT unnest(tenancy.sub_account_ids()) AS id) r WHERE tenancy.sub_account_live((SELECT tenancy.account_id()), r.id)",
-        &[],
-    )
-    .await?;
+    let found = rows(db_of(ctx)?, concat!("SELECT unnest(", live_reach!(), ")::text AS id"), &[]).await?;
     Ok(found.iter().map(|r| r.string("id")).collect())
 }
 

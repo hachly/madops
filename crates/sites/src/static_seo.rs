@@ -24,6 +24,16 @@ pub fn uploaded_pages(files: &Files) -> Option<Vec<Value>> {
     }
 }
 
+pub fn unheard_forms(files: &Files, domain: Option<&str>) -> Vec<Value> {
+    let pages = uploaded_pages(files).unwrap_or_default();
+    let bare = |host: &str| host.trim_start_matches("www.").to_owned();
+    let of = |page: &Value| -> Vec<Value> {
+        let forms = page["forms"].as_array().into_iter().flatten();
+        forms.filter(|f| f["host"].as_str().is_none_or(|host| Some(bare(host)) == domain.map(bare))).map(|f| json!({ "page": page["name"], "form": f["form"] })).collect()
+    };
+    pages.iter().flat_map(of).collect()
+}
+
 fn page_id(key: &str, name: &str) -> String {
     let hash: String = Sha256::digest(format!("{key}/{name}")).iter().map(|b| format!("{b:02x}")).collect();
     format!("{}-{}-8{}-a{}-{}", &hash[..8], &hash[8..12], &hash[13..16], &hash[17..20], &hash[20..32])
@@ -53,6 +63,8 @@ pub fn static_pages(files: &Map<String, Value>, key: &str) -> Vec<Value> {
         let mut ids = HashSet::new();
         let mut seen = HashSet::new();
         let mut links = Vec::new();
+        let mut forms = Vec::new();
+        let mut scripted = false;
         let mut in_title = false;
         let mut skipped = 0;
         let bytes = node_base64(file["body"].as_str().unwrap_or(""));
@@ -87,6 +99,9 @@ pub fn static_pages(files: &Map<String, Value>, key: &str) -> Vec<Value> {
                                 _ => {}
                             }
                         }
+                        "form" if el.attr("role") != Some("search") => forms.push(el),
+                        "input" if el.attr("type") == Some("search") => drop(forms.pop_if(|form| form.attr("method").is_none_or(|m| !m.eq_ignore_ascii_case("post")))),
+                        "script" => scripted |= el.attr("type").is_none_or(|t| !t.contains("json")),
                         "h1" => headings += 1,
                         "img" if el.attr("src").is_some_and(|src| !src.is_empty()) && el.attr("alt").is_none() => missing_alt += 1,
                         "a" => {
@@ -104,6 +119,7 @@ pub fn static_pages(files: &Map<String, Value>, key: &str) -> Vec<Value> {
             }
         }
         let mut broken = Vec::new();
+        let mut unheard = Vec::new();
         if let Ok(address) = Url::parse(&format!("https://site.invalid{path}")) {
             let root = base.and_then(|base| urls::join(&address, base).ok());
             let current = decode_component(&path);
@@ -120,11 +136,31 @@ pub fn static_pages(files: &Map<String, Value>, key: &str) -> Vec<Value> {
                     broken.push(link);
                 }
             }
+            for form in forms {
+                let action = js::trim(form.attr("action").unwrap_or(""));
+                let method = form.attr("method").unwrap_or("").to_ascii_lowercase();
+                let Ok(url) = urls::join(root.as_ref().unwrap_or(&address), action) else { continue };
+                let own = url.origin() == address.origin();
+                let to_itself = matches!(action, "" | "#");
+                let dead = match js::trim(&method) {
+                    "post" => !(to_itself && (scripted || form.attr("onsubmit").is_some())) || form.attr("data-netlify").or(form.attr("netlify")).is_some(),
+                    "" | "get" => {
+                        let local = decode_component(url.path()).unwrap_or_default();
+                        let local = local.trim_matches('/');
+                        !to_itself && own && !local.is_empty() && !files.contains_key(local) && !files.contains_key(&format!("{local}/index.html"))
+                    }
+                    _ => false,
+                };
+                if dead && matches!(url.scheme(), "http" | "https") {
+                    let label = ["aria-label", "name", "id"].iter().filter_map(|key| form.attr(key)).map(js::trim).find(|name| !name.is_empty());
+                    unheard.push(json!({ "form": label, "host": if own { None } else { url.host_str() } }));
+                }
+            }
         }
         pages.push(json!({
             "id": page_id(key, name), "name": name, "path": path, "title": js::trim(&title), "description": description,
             "canonical": canonical, "base": base, "noindex": noindex, "nofollow": nofollow, "headings": headings,
-            "missingAlt": missing_alt, "broken": broken,
+            "missingAlt": missing_alt, "broken": broken, "forms": unheard,
         }));
     }
     pages

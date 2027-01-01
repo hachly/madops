@@ -449,6 +449,125 @@
       "when": 1799204000000,
       "tag": "0064_operator_grant_revocation",
       "breakpoints": false
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1799204100000,
+      "tag": "0065_webhook_and_developer_app_writers",
+      "breakpoints": false
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1799204200000,
+      "tag": "0066_everyone_changes_their_own_name",
+      "breakpoints": false
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1799204300000,
+      "tag": "0067_customers_keep_their_language",
+      "breakpoints": false
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1799204400000,
+      "tag": "0068_company_sign_in_disconnects",
+      "breakpoints": false
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1799204500000,
+      "tag": "0069_own_provider_healthy_with_a_problem",
+      "breakpoints": false
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1799205000000,
+      "tag": "0070_own_provider_numbers",
+      "breakpoints": false
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1799205100000,
+      "tag": "0071_notification_fix",
+      "breakpoints": false
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1799205200000,
+      "tag": "0072_import_links_by_record",
+      "breakpoints": false
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1799290900000,
+      "tag": "0073_data_export_parts",
+      "breakpoints": false
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1799291000000,
+      "tag": "0074_invitation_days",
+      "breakpoints": false
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1799291200000,
+      "tag": "0075_invitation_keeps_its_sender",
+      "breakpoints": false
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1799292000000,
+      "tag": "0076_join_second_client",
+      "breakpoints": false
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1799293000000,
+      "tag": "0077_key_by_its_hash",
+      "breakpoints": false
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1799294000000,
+      "tag": "0078_invite_an_existing_user",
+      "breakpoints": false
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1799295000000,
+      "tag": "0079_invite_a_removed_user",
+      "breakpoints": false
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1799295600000,
+      "tag": "0080_a_move_gives_removed_staff_nothing",
+      "breakpoints": false
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1799299200000,
+      "tag": "0081_dead_invitations_take_no_seat",
+      "breakpoints": false
     }
   ]
 }

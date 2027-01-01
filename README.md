@@ -1,6 +1,19 @@
 <p align="center">
+  <a href="README.md"><img src=".github/readme/flags/en.svg" alt="" height="14">&nbsp;English</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.es.md"><img src=".github/readme/flags/es.svg" alt="" height="14">&nbsp;Español</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.pt.md"><img src=".github/readme/flags/pt.svg" alt="" height="14">&nbsp;Português</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.fr.md"><img src=".github/readme/flags/fr.svg" alt="" height="14">&nbsp;Français</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.de.md"><img src=".github/readme/flags/de.svg" alt="" height="14">&nbsp;Deutsch</a><br>
+  <a href=".github/readme/README.it.md"><img src=".github/readme/flags/it.svg" alt="" height="14">&nbsp;Italiano</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.nl.md"><img src=".github/readme/flags/nl.svg" alt="" height="14">&nbsp;Nederlands</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.uk.md"><img src=".github/readme/flags/uk.svg" alt="" height="14">&nbsp;Українська</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.ru.md">Русский</a>&nbsp;&nbsp;
+  <a href=".github/readme/README.ar.md"><img src=".github/readme/flags/ar.svg" alt="" height="14">&nbsp;العربية</a>
+</p>
+
+<p align="center">
   <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=hero">
-    <img src=".github/readme/hero.png" alt="madOps: run every client's business from one platform. CRM, inbox, calls, bookings, automations, AI agents, sites and payments, under your own brand." width="100%">
+    <img src=".github/readme/hero.en.webp" alt="madOps: run every client's business from one platform. CRM, inbox, calls, bookings, automations, AI agents, sites and payments, under your own brand." width="100%">
   </a>
 </p>
 
@@ -15,10 +28,10 @@
 </p>
 
 <p align="center">
-  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-cloud.png" alt="Get started on madOps Cloud" height="46"></a>&nbsp;
-  <a href="https://madops.ai/pricing?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-pricing.png" alt="See pricing" height="46"></a>&nbsp;
-  <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-developers.png" alt="API, MCP and CLI" height="46"></a>&nbsp;
-  <a href="#run-it-yourself"><img src=".github/readme/btn-selfhost.png" alt="Self-host it" height="46"></a>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-cloud.en.webp" alt="Get started on madOps Cloud" height="46"></a>&nbsp;
+  <a href="https://madops.ai/pricing?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-pricing.en.webp" alt="See pricing" height="46"></a>&nbsp;
+  <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-developers.en.webp" alt="API, MCP and CLI" height="46"></a>&nbsp;
+  <a href="#run-it-yourself"><img src=".github/readme/btn-selfhost.en.webp" alt="Self-host it" height="46"></a>
 </p>
 
 <p align="center">
@@ -31,11 +44,11 @@
 <br>
 
 <p align="center">
-  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=channels"><img src=".github/readme/channels.png" alt="Every channel in one inbox: SMS, calls, email, WhatsApp, Instagram, Messenger, Telegram, TikTok and live chat" width="100%"></a>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=channels"><img src=".github/readme/channels.en.webp" alt="Every channel in one inbox: SMS, calls, email, WhatsApp, Instagram, Messenger, Telegram, TikTok and live chat" width="100%"></a>
 </p>
 
 <p align="center">
-  <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=agents"><img src=".github/readme/agents.png" alt="Every action is also a tool for Claude, ChatGPT, Gemini, Cursor, MCP clients, n8n, Zapier, the REST API and the CLI" width="100%"></a>
+  <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=agents"><img src=".github/readme/agents.en.webp" alt="Every action is also a tool for Claude, ChatGPT, Gemini, Cursor, MCP clients, n8n, Zapier, the REST API and the CLI" width="100%"></a>
 </p>
 
 <br>
@@ -83,19 +96,19 @@
 
 ## Everything a local business runs on
 
-Every client account comes with all of it, and nothing is held back for a higher plan's code.
+Every client account comes with all of it.
 
 | Module | What it covers |
 |---|---|
 | **Conversations** | SMS, MMS, email, calls, WhatsApp, Messenger, Instagram, Telegram, TikTok and live chat in one inbox |
 | **Phone** | Numbers, porting, a softphone in the browser, call recordings, transcripts and voicemail |
 | **AI agents** | Agents that answer chats, texts and calls, book appointments and hand over to a person |
-| **Workflows** | A visual canvas with versions and rollback, built by hand or by describing what you want |
+| **Workflows** | A visual canvas with versions, undo and rollback, built by hand or by describing what you want |
 | **Calendars** | Booking pages, team calendars, reminders, Google and Outlook sync |
 | **CRM** | Contacts, companies, opportunities and pipelines, custom fields and objects |
 | **Sites and funnels** | Websites, funnels, forms and surveys on your own domains |
 | **Payments** | Invoices, estimates, payment links, subscriptions and products |
-| **Marketing** | Email and SMS campaigns, social posts and ads |
+| **Marketing** | Email and SMS campaigns from a template or your own HTML, social posts and ads |
 | **Reputation** | Review requests, every review in one place, AI replies |
 | **Client portal** | Memberships, courses and a portal for your customers |
 | **Helpdesk and reporting** | Tickets, help articles, dashboards and reports |
@@ -103,9 +116,9 @@ Every client account comes with all of it, and nothing is held back for a higher
 ## Built for agencies
 
 - **A sub-account per client.** Each client business gets its own contacts, inbox, workflows, calendars and sites, and your team moves between them in one click.
-- **Snapshots.** Copy a client's whole setup to another account, keep every account that uses it up to date, or sell your snapshots to other agencies.
+- **Snapshots and shared items.** Copy a client's whole setup to another account, or change a workflow once and update it for every client, each with their own number, calendar and staff.
 - **Your brand, not ours.** Run several Brands from one account, each with its own name, look, domains and sending domain.
-- **Move in from GoHighLevel or HubSpot.** Connect a client's account with its key and madOps brings over their contacts, companies, pipelines and opportunities, bookings, notes, tasks and custom fields, without sending a message or charging anyone.
+- **Move in from GoHighLevel or HubSpot.** Connect a client's account with its key and madOps brings over their contacts, companies, pipelines and opportunities, notes, tasks and custom fields, and from GoHighLevel their bookings, messages, calls and recordings too. Nobody gets a message and nobody is charged.
 - **Rebilling with your markup.** Each client has a wallet for texts, calls and AI, billed at your price, with spending caps and automatic top-ups.
 
 <p align="center"><a href="https://madops.ai/pricing?utm_source=github&utm_medium=readme&utm_content=agencies"><b>See agency pricing »</b></a></p>
@@ -115,7 +128,7 @@ Every client account comes with all of it, and nothing is held back for a higher
 Turn madOps into your own product for one industry, such as dental practices, estate agents or tradespeople, without building a CRM and automation engine from scratch.
 
 - **Your name, your prices.** Sell Client plans at your own prices, on your own domain and in your own look. Your customers never see ours.
-- **Your own features.** Change the code, or build on the REST API, webhooks, SDKs and MCP server: an AI receptionist for your niche, your own onboarding, the integrations your industry needs.
+- **Your own features.** Change the code, or build on the REST API, webhooks and MCP server: an AI receptionist for your niche, your own onboarding, the integrations your industry needs.
 - **Yours to keep.** Under madOps's [additional permission](LICENSE-EXCEPTION.md), apps and integrations that only connect through those published interfaces are yours, on any licence, closed or open. Changes to madOps's own code are shared under the AGPL.
 - **The hard parts done.** CRM, inbox, calls, bookings, workflows, AI agents, sites, payments and billing work from day one, so you spend your time on what makes your product different.
 
@@ -186,15 +199,15 @@ This repository holds all of madOps, including the multi-agency layer, white-lab
 | **Price** | Free plan, then per agency | Free forever under AGPL-3.0 |
 
 <p align="center">
-  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=compare"><img src=".github/readme/btn-cloud.png" alt="Get started on madOps Cloud" height="46"></a>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=compare"><img src=".github/readme/btn-cloud.en.webp" alt="Get started on madOps Cloud" height="46"></a>
 </p>
 
 ## Built to run in production
 
-- **Every client's data kept apart.** Each query runs inside one client account or agency, and Postgres's forced row-level security limits every read and write to it. Outside that, the app's database role sees no rows at all.
-- **Tested on every change.** 5,400 acceptance steps across 781 written feature specs, and 8,500 attack tests that try to break it with bad input, races and the wrong permissions.
-- **Model-checked where it counts.** The workflow engine, the event outbox and the wallet are specified in TLA+ and model-checked, so a crash or a retry doesn't lose work or do it twice.
-- **Backups you can restore.** Back up the database with your settings and restore it on a new machine, or bring a single client account back from a backup without touching the others.
+- **Every client's data kept apart.** Each query runs inside one client account or agency, and Postgres's forced row-level security limits every read and write to it.
+- **Tested before every release.** Nearly 25,000 automated tests check the product, including races, bad input and the wrong permissions.
+- **Model-checked where it counts.** The workflow engine, the event outbox and the wallet are specified in TLA+ and model-checked, so a crash or a retry doesn't lose work or repeat it.
+- **Backups you can restore.** Restore the whole install on a new machine, or bring a single client account back without touching the others.
 - **Email that lands.** Each Brand sends from its own domain, new domains are warmed up, and bounces and complaints are handled for you.
 
 ## Run it yourself
@@ -210,12 +223,20 @@ curl -k https://localhost/health
 
 Open https://localhost and sign in with the Owner email you set and the generated `MADOS_FIRST_RUN_OWNER_PASSWORD` in `selfhost/.env`. `selfhost/.env.example` explains every setting. A self-hosted install has every feature in this repository, and nobody bills you for it.
 
+<details>
+<summary><b>Add AI agents on phone calls</b></summary>
+
 For AI agents on phone calls, add LiveKit and the voice worker: append `selfhost/livekit.env.example` to `selfhost/.env`, fill it in, set `VERTEX_PROJECT` and `MADOS_GOOGLE_CREDENTIALS_FILE` for the voice models, and start with the overlays.
 
 ```sh
 docker compose --env-file selfhost/.env -f selfhost/compose.yaml \
   -f selfhost/compose.livekit.yaml -f selfhost/compose.voice.yaml -f selfhost/compose.voice-google.yaml up --build -d
 ```
+
+</details>
+
+<details>
+<summary><b>Back up, restore and upgrade</b></summary>
 
 To back up, keep a copy of `selfhost/.env` and run:
 
@@ -235,31 +256,33 @@ docker compose -f selfhost/compose.yaml --env-file selfhost/.env up --build -d
 
 To upgrade, back up first, pull, then run the same `up --build -d` command with `--force-recreate --remove-orphans` added.
 
+</details>
+
 ## Develop
 
-You need Docker, Node 24.12 or later in the 24.x series (see `.nvmrc`), Rust 1.100.1 and, for the TLA+ checks in the full suite, Java 11 or later.
+You need Docker, Node 24.15 or later in the 24.x series (see `.nvmrc`) and Rust 1.100.1. The TLA+ specs (`pnpm tla`) also need Java 11 or later.
 
 ```sh
 corepack enable
 pnpm install
 pnpm db:up               # the database for local work
 pnpm db:worktree create  # new checkout only: replaces this checkout's database
-pnpm check               # types, lint, tests and the repository's own checks
+pnpm check               # types, lint and tests
 pnpm demo:fast           # the app on this machine with sample data and fake providers
 ```
 
-Later, `pnpm db:migrate` brings that database up to date and keeps its data. Every pull request runs `pnpm check --all --no-e2e`; the full end-to-end suite runs with `pnpm check --all`. `tools/feature-lists/terms.json` holds the words we use on screen.
+Later, `pnpm db:migrate` brings that database up to date and keeps its data. Every pull request runs `pnpm check`. `tools/feature-lists/terms.json` holds the words we use on screen.
 
 ## Licence
 
-The product is [AGPL-3.0-only](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) for work that only connects to madOps through its APIs and for what you create in it. The SDKs, CLI and other tools named in [NOTICE](NOTICE) are [MIT](LICENSE-MIT). The madOps name and logos are covered by [TRADEMARKS.md](TRADEMARKS.md).
+The product is [AGPL-3.0-only](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) for work that only connects to madOps through its APIs and for what you create in it. The CLI and other tools named in [NOTICE](NOTICE) are [MIT](LICENSE-MIT). The madOps name and logos are covered by [TRADEMARKS.md](TRADEMARKS.md).
 
 ## Join the community
 
 Ask questions, share what you built and tell us what to make next.
 
 <p align="center">
-  <a href="https://discord.gg/Q69wuvfr7d"><img src=".github/readme/btn-discord.png" alt="Join us on Discord" height="46"></a>
+  <a href="https://discord.gg/Q69wuvfr7d"><img src=".github/readme/btn-discord.en.webp" alt="Join us on Discord" height="46"></a>
 </p>
 
 ## Contributing and security

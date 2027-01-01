@@ -5,14 +5,14 @@
 pub(crate) mod digest;
 
 use std::any::{Any, TypeId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use madops_base_core::context::{Caller, CheckFor, CheckedFor, Ctx, NestedCallOptions};
 use madops_base_core::error::{Error, ErrorCode, FieldProblem, ToolError};
-use madops_base_core::json::{JsonObject, js_cmp, js_ordered, stringify};
+use madops_base_core::json::{JsonObject, js_cmp, stringify};
 use madops_base_core::tool::SensitiveKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ pub enum BindingKind {
     ChannelAccount,
     CalendarConnection,
     SendingDomain,
+    CustomValue,
 }
 
 impl BindingKind {
@@ -39,12 +40,10 @@ impl BindingKind {
             Self::ChannelAccount => "channel-account",
             Self::CalendarConnection => "calendar-connection",
             Self::SendingDomain => "sending-domain",
+            Self::CustomValue => "custom-value",
         }
     }
 }
-
-pub const BINDING_KINDS: [BindingKind; 6] =
-    [BindingKind::PhoneNumber, BindingKind::PaymentAccount, BindingKind::User, BindingKind::ChannelAccount, BindingKind::CalendarConnection, BindingKind::SendingDomain];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingNeed {
@@ -67,6 +66,8 @@ pub struct Exported {
     pub definition: JsonObject,
     pub refs: Vec<Ref>,
     pub bindings: Vec<BindingNeed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,10 +169,26 @@ pub fn setting_id(sub_account_id: &str, key: &str) -> String {
     stable_id(&["setting", sub_account_id, key])
 }
 
+pub fn banner_print(definition: &JsonObject) -> Option<String> {
+    definition.get("site")?.get("banner").filter(|b| !b.is_null()).map(|b| digest::sha256_hex(&canonical(b)))
+}
+
+pub fn without_banner(definition: &JsonObject) -> JsonObject {
+    let mut out = definition.clone();
+    if let Some(site) = out.get_mut("site").and_then(Value::as_object_mut) {
+        site.shift_remove("banner");
+    }
+    out
+}
+
 pub fn fingerprint(name: &str, definition: &JsonObject) -> String {
     let mut whole = JsonObject::new();
     whole.insert("name".into(), Value::String(name.to_owned()));
-    whole.insert("definition".into(), Value::Object(definition.clone()));
+    let mut definition = without_banner(definition);
+    for variant in definition.get_mut("variants").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        variant.shift_remove("key");
+    }
+    whole.insert("definition".into(), Value::Object(definition));
     digest::sha256_hex(&canonical(&Value::Object(whole)))
 }
 
@@ -180,7 +197,7 @@ pub fn copy_print(kind: &str, definition: &JsonObject) -> Option<String> {
     if !found.tells_copies(definition) {
         return None;
     }
-    let work: JsonObject = definition.iter().filter(|(key, _)| key.as_str() != "name").map(|(k, v)| (k.clone(), v.clone())).collect();
+    let work: JsonObject = without_banner(definition).into_iter().filter(|(key, _)| key.as_str() != "name").collect();
     let mut whole = JsonObject::new();
     whole.insert("kind".into(), Value::String(kind.to_owned()));
     whole.insert("work".into(), Value::Object(work));
@@ -191,96 +208,46 @@ pub fn part_prints(definition: &JsonObject) -> BTreeMap<String, String> {
     definition.iter().map(|(key, value)| (key.clone(), digest::sha256_hex(&canonical(value)))).collect()
 }
 
-const REF_FIELDS: [(&str, &str); 12] = [
-    ("pipelineId", "pipeline"),
-    ("calendarId", "calendar"),
-    ("formId", "form"),
-    ("surveyId", "form"),
-    ("quizId", "form"),
-    ("emailTemplateId", "email-template"),
-    ("snippetId", "snippet"),
-    ("linkId", "trigger-link"),
-    ("agentId", "live-ai-agent"),
-    ("liveAgentId", "live-ai-agent"),
-    ("customValueId", "custom-value"),
-    ("workflowIds", "workflow"),
-];
+static ID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}").expect("id pattern"));
 
-fn walk(value: &Value, visit: &mut dyn FnMut(&str, &Value, &JsonObject, Option<&JsonObject>), holder: Option<&JsonObject>) {
+fn find_ids(value: &Value, key: &str, named: &mut Vec<String>, carried: &mut Vec<String>) {
     match value {
-        Value::Array(items) => {
-            for item in items {
-                walk(item, visit, holder);
-            }
+        Value::String(text) => {
+            let into = if key == "id" { carried } else { named };
+            into.extend(ID.find_iter(text).map(|found| found.as_str().to_owned()));
         }
-        Value::Object(map) => {
-            for (key, item) in map {
-                visit(key, item, map, holder);
-                walk(item, visit, Some(map));
-            }
-        }
+        Value::Array(items) => items.iter().for_each(|item| find_ids(item, key, named, carried)),
+        Value::Object(map) => map.iter().for_each(|(key, item)| find_ids(item, key, named, carried)),
         _ => {}
     }
 }
 
-fn str_of(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str)
+pub fn ids_in(definition: &JsonObject) -> Vec<String> {
+    let (mut named, mut carried) = (Vec::new(), Vec::new());
+    definition.iter().for_each(|(key, value)| find_ids(value, key, &mut named, &mut carried));
+    let mut seen: HashSet<String> = carried.into_iter().collect();
+    named.retain(|id| seen.insert(id.clone()));
+    named
 }
 
-fn ref_kind_of(key: &str, owner: &JsonObject, holder: Option<&JsonObject>) -> Option<&'static str> {
-    if key != "templateId" {
-        return REF_FIELDS.iter().find(|(k, _)| *k == key).map(|(_, kind)| *kind);
-    }
-    if owner.get("kind").and_then(Value::as_str) == Some("send") {
-        return (owner.get("channel").and_then(Value::as_str) == Some("email")).then_some("email-template");
-    }
-    let trigger = str_of(holder.and_then(|h| h.get("kind"))).unwrap_or("");
-    if trigger.starts_with("email.") {
-        return Some("email-template");
-    }
-    if trigger.starts_with("document.") {
-        return Some("document-template");
-    }
-    None
-}
-
-fn ids_in(value: &Value) -> Vec<String> {
+fn move_ids(value: &mut Value, ids: &BTreeMap<String, String>) {
     match value {
-        Value::String(id) => vec![id.clone()],
-        Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn put_ref(out: &mut Vec<Ref>, found: Ref) {
-    match out.iter_mut().find(|r| r.kind == found.kind && r.id == found.id) {
-        Some(slot) => *slot = found,
-        None => out.push(found),
-    }
-}
-
-fn refs_in(definition: &Value) -> Vec<Ref> {
-    let mut out: Vec<Ref> = Vec::new();
-    let ordered = js_ordered(definition.clone());
-    walk(
-        &ordered,
-        &mut |key, value, owner, holder| {
-            if let Some(kind) = ref_kind_of(key, owner, holder) {
-                for id in ids_in(value) {
-                    put_ref(&mut out, Ref { kind: kind.to_owned(), id });
-                }
+        Value::String(text) => {
+            if let std::borrow::Cow::Owned(next) = ID.replace_all(text, |found: &regex::Captures| ids.get(&found[0]).cloned().unwrap_or_else(|| found[0].to_owned())) {
+                *text = next;
             }
-        },
-        None,
-    );
-    out
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| move_ids(item, ids)),
+        Value::Object(map) => map.values_mut().for_each(|item| move_ids(item, ids)),
+        _ => {}
+    }
 }
 
-pub fn refs_of(refs: &[Ref], definition: &JsonObject) -> Vec<Ref> {
-    let mut out = refs_in(&Value::Object(definition.clone()));
-    for found in refs {
-        put_ref(&mut out, found.clone());
-    }
+pub const CUSTOM_VALUE_NAMES: &str = "customValues";
+
+pub fn moved(definition: &JsonObject, ids: &BTreeMap<String, String>) -> JsonObject {
+    let mut out = definition.clone();
+    out.values_mut().for_each(|value| move_ids(value, ids));
     out
 }
 
@@ -456,6 +423,10 @@ pub fn is_switched_off(error: &SetupError) -> bool {
     matches!(error, SetupError::Failed(failed) if failed.error.code == ErrorCode::Forbidden && SWITCHED_OFF.is_match(&failed.error.message))
 }
 
+pub fn is_forbidden(error: &SetupError) -> bool {
+    matches!(error, SetupError::Failed(failed) if failed.error.code == ErrorCode::Forbidden)
+}
+
 pub fn is_missing_object(error: &SetupError) -> bool {
     matches!(error, SetupError::Failed(failed) if failed.error.code == ErrorCode::NotFound)
 }
@@ -508,6 +479,13 @@ pub struct AsksPerson {
     pub reason: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InPlace {
+    Chosen,
+    Unset,
+    Same,
+}
+
 #[async_trait]
 pub trait SetupKind: Send + Sync {
     fn kind(&self) -> &str;
@@ -519,8 +497,33 @@ pub trait SetupKind: Send + Sync {
     async fn export(&self, c: &SetupCaller, id: &str) -> Result<Exported, SetupError>;
     async fn create(&self, c: &SetupCaller, name: &str, definition: &JsonObject, at: &Placement) -> Result<Made, SetupError>;
     async fn replace(&self, c: &SetupCaller, id: &str, name: &str, definition: &JsonObject, at: &Placement) -> Result<Made, SetupError>;
+    async fn is_on(&self, _c: &SetupCaller, _id: &str) -> Result<Option<bool>, SetupError> {
+        Ok(None)
+    }
+    async fn switched_off(&self, _c: &SetupCaller, _id: &str, _was_on: bool) -> Result<bool, SetupError> {
+        Ok(false)
+    }
+    async fn switch_on(&self, _c: &SetupCaller, _id: &str) -> Result<(), SetupError> {
+        Ok(())
+    }
     async fn lacks(&self, _c: &SetupCaller, _name: &str, _definition: &JsonObject) -> Result<Vec<String>, SetupError> {
         Ok(Vec::new())
+    }
+    async fn taken(&self, _from: &SetupCaller, exported: Exported) -> Result<Exported, SetupError> {
+        Ok(exported)
+    }
+    fn carried(&self, _definition: &mut JsonObject) {}
+    fn sends_to(&self, _definition: &JsonObject) -> Vec<String> {
+        Vec::new()
+    }
+    async fn portable(&self, _from: &SetupCaller, definition: JsonObject) -> Result<JsonObject, SetupError> {
+        Ok(definition)
+    }
+    async fn fitted(&self, _c: &SetupCaller, definition: &JsonObject) -> Result<(JsonObject, Vec<String>), SetupError> {
+        Ok((definition.clone(), Vec::new()))
+    }
+    async fn in_place(&self, _c: &SetupCaller, _id: &str, _wanted: &JsonObject) -> Result<InPlace, SetupError> {
+        Ok(InPlace::Chosen)
     }
     fn differences(&self, current: &JsonObject, wanted: &JsonObject) -> Vec<Change>;
     fn touched(&self, _sub_account_id: &str, _change: &TouchedChange) -> Vec<String> {
@@ -538,6 +541,9 @@ pub trait SetupKind: Send + Sync {
     fn tells_copies(&self, _definition: &JsonObject) -> bool {
         false
     }
+    fn untold(&self, _current: &JsonObject, _wanted: &JsonObject) -> JsonObject {
+        JsonObject::new()
+    }
     fn part_overrides(&self) -> bool {
         false
     }
@@ -550,6 +556,11 @@ pub trait SetupKind: Send + Sync {
     fn needs_person(&self, _definition: &JsonObject) -> Option<AsksPerson> {
         None
     }
+}
+
+#[async_trait]
+pub trait ProtectedSetup: Send + Sync {
+    async fn placed(&self, account_id: &str, sub_account_id: &str) -> Result<HashSet<String>, Error>;
 }
 
 static SETUP_KINDS: RwLock<Vec<Arc<dyn SetupKind>>> = RwLock::new(Vec::new());

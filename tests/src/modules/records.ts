@@ -39,6 +39,9 @@ export default defineHarnessModule({
     };
     return {
       tools: records.tools,
+      exampleFills: {
+        'records.files.attach': async ({ call }) => ({ recordId: idOf(await call('contacts.create', { firstName: 'Second', lastName: `Record ${next++} ${newId().slice(-8)}` })) }),
+      },
       makers: { 'records.links:label': label, 'records.links:from': end, 'records.links:to': end, 'records.links.primary:other': linked },
       records,
     };

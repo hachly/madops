@@ -70,8 +70,10 @@ export function stepNeeds(fields: unknown, step: Readonly<Record<string, unknown
 
 const LEFT_TO_THE_TOOL = new Set(['mapping', 'list', 'boolean']);
 
-export function triggerNeeds(spec: TriggerKind, options: Readonly<Record<string, unknown>> | undefined, words: string): FieldProblem[] {
+export function triggerNeeds(spec: TriggerKind, trigger: Readonly<Record<string, unknown>>, words: string): FieldProblem[] {
+  const options = isObject(trigger['options']) ? trigger['options'] : undefined;
+  const nobody = spec.kind === 'schedule' && !trigger['filter'];
   return spec.options
-    .filter((option) => option.required && !LEFT_TO_THE_TOOL.has(option.type) && options?.[option.name] === undefined)
+    .filter((option) => (option.required || (nobody && option.name === 'smartListId')) && !LEFT_TO_THE_TOOL.has(option.type) && options?.[option.name] === undefined)
     .map((option) => ({ path: `options.${option.name}`, message: words }));
 }

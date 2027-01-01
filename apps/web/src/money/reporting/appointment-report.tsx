@@ -8,7 +8,7 @@ import { useState, type ReactNode } from 'react';
 import { useApi, useToolQuery, type Query } from '../../api/api-context.tsx';
 import { useMetric } from '../../api/metric-reads.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { useContacts, useStaffLine, type ListedBooking } from '../../automation/calendars/booking-names.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -28,8 +28,8 @@ const TILES = [
   { id: 'confirmed', metric: 'calendars.bookings', status: 'confirmed', riseIsGood: true },
   { id: 'showed', metric: 'calendars.bookings', status: 'showed', riseIsGood: true },
   { id: 'no-show', metric: 'calendars.bookings', status: 'no-show', riseIsGood: false },
-  { id: 'cancelled', metric: 'calendars.cancellations', status: null, riseIsGood: false },
-  { id: 'rescheduled', metric: 'calendars.reschedules', status: null, riseIsGood: false },
+  { id: 'cancelled', metric: 'calendars.bookings', status: 'cancelled', riseIsGood: false },
+  { id: 'rescheduled', metric: 'calendars.bookings', status: null, rescheduled: true, riseIsGood: false },
   { id: 'show-rate', metric: 'calendars.show-rate', status: null, riseIsGood: true },
   { id: 'no-show-rate', metric: 'calendars.no-show-rate', status: null, riseIsGood: false },
 ] as const;
@@ -44,10 +44,11 @@ const CHARTS = [
 const ALL = 'all';
 const PAGE = 50;
 
-function filterOf(calendar: string | undefined, status: string | null): Filter | undefined {
+function filterOf(calendar: string | undefined, status: string | null, rescheduled = false): Filter | undefined {
   const parts: Filter[] = [];
   if (calendar) parts.push({ field: 'calendarId', op: 'is', value: calendar });
   if (status) parts.push({ field: 'status', op: 'is', value: status });
+  if (rescheduled) parts.push({ field: 'rescheduled', op: 'is', value: true });
   if (parts.length === 0) return undefined;
   return parts.length === 1 ? parts[0] : { all: parts };
 }
@@ -62,7 +63,7 @@ export function AppointmentReport({ search, go }: { search: ReportingSearch; go:
   const compare = search.compare ?? 'previous-period';
   const interval = span && 'from' in span ? intervalOf(span) : 'day';
   const tiles = TILES.map((tile) => {
-    const filter = filterOf(search.calendar, tile.status);
+    const filter = filterOf(search.calendar, tile.status, 'rescheduled' in tile);
     return useMetric(base ? { ...base, metric: tile.metric, compare, interval, ...(filter ? { filter } : {}) } : null, { immediate: tile === TILES[0] });
   });
   const charts = CHARTS.map((chart) => {
@@ -180,7 +181,7 @@ function AppointmentTable({ from, to, zone, dateBy, calendar }: { from: string; 
       toast({ message: t('calendars.list.exported', { count: format.number(data.count) }) });
       window.location.assign(link.url);
     } catch (caught) {
-      toast({ message: caught instanceof ToolCallError ? caught.message : String(caught), tone: 'danger' });
+      toast({ message: errorOf(caught).message, tone: 'danger' });
     } finally {
       setExporting(false);
     }
@@ -254,12 +255,12 @@ function MoreButton({ cursor, cursors, filters, onMore }: { cursor: string; curs
 
 function Rows({ bookings, zone, calendarName }: { bookings: readonly ListedBooking[]; zone: string; calendarName: (id: string) => string }) {
   const shown = bookings.filter((b) => b.status !== 'held');
-  const contact = useContacts(shown.map((b) => b.contactId));
+  const contact = useContacts(shown);
   const noSource = useNoneNames('calendars.bookings')['source'] ?? '—';
   return (
     <>
       {shown.map((b) => (
-        <Row key={b.id} booking={b} zone={zone} calendar={calendarName(b.calendarId)} contact={contact(b.contactId).name} noSource={noSource} />
+        <Row key={b.id} booking={b} zone={zone} calendar={calendarName(b.calendarId)} contact={contact(b).name} noSource={noSource} />
       ))}
     </>
   );

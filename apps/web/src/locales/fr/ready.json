@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Votre rendez-vous {{booking.calendar}} du {{booking.start}} chez {{business.name}} est annulé.",
+  "calendars.editor.notify.rescheduledBody": "Votre rendez-vous {{booking.calendar}} chez {{business.name}} est déplacé au {{booking.start}}. Pour le modifier : {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Merci de votre visite. Nous espérons que tout s'est bien passé.",
+  "calendars.editor.notify.defaultBody": "Votre rendez-vous est confirmé : {{booking.start}}, chez {{business.name}}.\n{{booking.location}}\nPour modifier ou annuler : {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Rappel de votre rendez-vous du {{booking.start}} chez {{business.name}}.\n{{booking.location}}\nPour le modifier : {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "J'accepte de recevoir des messages sur mon rendez-vous et des offres.",
+  "sites.chat.style.returningDefault": "Ravi de vous revoir, {{name}} ! Comment pouvons-nous vous aider aujourd'hui ?",
+  "sites.chat.window.noticeDefault": "Nous utilisons les informations que vous partagez pour vous répondre. Des frais de message et de données peuvent s'appliquer.",
+  "sites.chat.window.liveWelcomeDefault": "Vous discutez maintenant avec notre équipe.",
+  "ads.editor.form.greetingDefault": "Contactez-nous",
+  "ads.editor.form.greetingTextDefault": "Laissez vos coordonnées et nous vous recontacterons.",
+  "ads.editor.form.thanksDefault": "Merci, c'est envoyé",
+  "ads.editor.form.thanksTextDefault": "Nous vous contacterons bientôt.",
+  "ads.editor.form.buttonDefault": "Visiter notre site web",
+  "money.email.blankText": "Bonjour {{contact.first_name|à vous}},",
+  "money.email.source.startHeading": "Bonjour {{contact.first_name|à vous}},",
+  "money.email.starter.heading": "Votre titre",
+  "money.email.starter.text": "Écrivez votre message ici. {{contact.first_name|Votre contact}} le lira.",
+  "money.email.starter.button": "En savoir plus",
+  "money.email.starter.question": "Quels sont vos horaires d'ouverture ?",
+  "money.email.starter.answer": "Du lundi au vendredi de 9 h à 18 h, et le samedi matin."
+}

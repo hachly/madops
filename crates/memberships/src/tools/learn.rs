@@ -6,36 +6,41 @@ use madops_base::context::{Ctx, NestedCallOptions, kept};
 use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode};
 use madops_base::event_jobs::event_job_input;
+use madops_base::record::country::place_language;
 use madops_base::record::kinds::standard_values;
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, forbidden, hold_records, lock_key, not_found, one, place_of, record_tool, text};
-use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, forbidden, hold_records, lock_key, not_found, one, place_of, record_tool, rows, text};
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
 
-use super::assessments::{latest_attempt, latest_attempt_schema};
+use super::assessments::{latest_attempt, latest_attempt_schema, quiz_tries_left};
 use super::certificates::issue_certificate;
 use super::common::{ID, MEMBER, instant, require_contacts};
-use super::entitlements::ENTITLEMENT_GRANTED;
+use super::files::staff_of;
 use super::portal::{business_name, member_part};
 use crate::access::{held_member_here, member_here, opened_for, opens};
-use crate::courses::{LESSON_KINDS, LessonStates, MemberProgress, Outline, course_data, lesson_data, lesson_states, outline_of, plain_question, progress_of};
-use crate::members::{is_member, live_member, member_row};
+use crate::courses::{LESSON_KINDS, LessonStates, MemberProgress, Outline, TO_FINISH, course_data, lesson_data, lesson_states, outline_of, plain_question, progress_of};
+use crate::files::library_file;
+use crate::members::{is_member, live_member, member_name, member_row};
+use crate::openings::OPENED;
 use crate::pages::{PAGE_LINK, published_page_link};
 use crate::points::{AwardOptions, Moment, award, award_by_rule};
 use crate::portal::{PORTAL_URL_CALLS, portal_action, portal_url};
-use crate::progress::{LessonPlace, ProgressWrite, log_progress, put_progress, start_lesson, take_progress};
-use crate::store::{Find, ListOptions, MEMBERSHIPS, ObjectRow, find_object, list_objects, member_data};
-use crate::util::{at, event, iso, iso_value};
+use crate::progress::{LessonPlace, ProgressWrite, log_progress, put_progress, record_completion, start_lesson, take_progress};
+use crate::store::{Find, ListOptions, ObjectRow, find_object, list_objects, member_data};
+use crate::util::{at, event, iso_value};
+use crate::store::permission;
 
 pub const COURSE_COMPLETED: &str = "memberships.course.completed";
 pub const LESSON_COMPLETED: &str = "memberships.lesson.completed";
 pub const MODULE_COMPLETED: &str = "memberships.module.completed";
+const CERTIFICATE_FAILED: &str = "memberships.certificate.failed";
 const COURSE_COMPLETION: &str = "memberships.course-completion";
-const LESSONS_OPENING: &str = "memberships.lessons.opening";
-const LESSONS_TELL_TOOL: &str = "memberships.lessons.tell";
+pub const LESSONS_CHANGED: &str = "memberships.course.lessons-changed";
+pub const LESSONS_ANNOUNCE: &str = "memberships.lessons.announce";
 const LESSONS_PURPOSE: &str = "informational:portal-lessons";
 
 fn lesson_progress_schema() -> Schema {
@@ -55,6 +60,8 @@ fn course_progress_schema() -> Schema {
     z::object([
         ("id", ID.clone()),
         ("name", z::string()),
+        ("description", z::string()),
+        ("coverUrl", z::string().nullable()),
         ("lessons", z::number().int()),
         ("completed", z::number().int()),
         ("completedAt", instant().nullable()),
@@ -62,24 +69,9 @@ fn course_progress_schema() -> Schema {
     ])
 }
 
-async fn course_of_lesson(db: &Db, place: &Place, lesson: &ObjectRow) -> Result<Option<ObjectRow>, Error> {
+pub async fn course_of_lesson(db: &Db, place: &Place, lesson: &ObjectRow) -> Result<Option<ObjectRow>, Error> {
     let Some(module) = find_object(db, place, "module", lesson.parent_id.as_deref().unwrap_or(""), Find::default()).await? else { return Ok(None) };
     find_object(db, place, "course", module.parent_id.as_deref().unwrap_or(""), Find::default()).await
-}
-
-async fn plan_next_opening(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, course_id: &str) -> Result<(), Error> {
-    let Ok(reached) = course_for_member(ctx, db, place, contact_id, course_id).await else { return Ok(()) };
-    let now = ctx.now();
-    let next = reached.states.0.iter().filter_map(|(_, s)| s.opens_at.filter(|at| !s.open && *at > now)).min();
-    let Some(next) = next else { return Ok(()) };
-    let mut due = ScheduledEventInput::new(format!("{LESSONS_OPENING}:{contact_id}:{course_id}"), LESSONS_OPENING, next);
-    due.record_kind = Some("contact".to_owned());
-    due.record_id = Some(contact_id.to_owned());
-    due.data = Some(madops_base::record::json_object(&json!({ "courseId": course_id, "plannedAt": iso(now) })));
-    due.now = Some(now);
-    due.tool = Some(LESSONS_TELL_TOOL.to_owned());
-    schedule_event(db, &due).await?;
-    Ok(())
 }
 
 pub struct Reached {
@@ -162,6 +154,8 @@ fn progress_out(outline: &Outline, states: &LessonStates, progress: &MemberProgr
     json!({
         "id": outline.course.id,
         "name": outline.course.name,
+        "description": course_data(&outline.course)["description"],
+        "coverUrl": course_data(&outline.course)["coverUrl"],
         "lessons": outline.lessons.len(),
         "completed": outline.lessons.iter().filter(|l| progress.completed.contains_key(&l.id)).count(),
         "completedAt": iso_value(completed_at),
@@ -171,6 +165,40 @@ fn progress_out(outline: &Outline, states: &LessonStates, progress: &MemberProgr
 
 pub fn lesson_place(lesson: &ObjectRow, outline: &Outline) -> LessonPlace {
     LessonPlace { lesson_id: lesson.id.clone(), module_id: lesson.parent_id.clone().unwrap_or_default(), course_id: outline.course.id.clone() }
+}
+
+async fn certify(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, course: &ObjectRow) -> Result<(), Error> {
+    let data = course_data(course);
+    let Some(template_id) = data["certificateTemplateId"].as_str() else { return Ok(()) };
+    let Some(template) = find_object(db, place, "certificate-template", template_id, Find::default()).await? else { return Ok(()) };
+    let had = one(
+        db,
+        "SELECT 1 AS found FROM membership_certificates WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND course_id = $4 AND source = 'course' LIMIT 1",
+        &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(&course.id)],
+    )
+    .await?;
+    if had.is_some() {
+        return Ok(());
+    }
+    match issue_certificate(ctx, db, place, &template, contact_id, "course", Some(&course.id)).await {
+        Err(Error::Tool(error)) if error.code == ErrorCode::InvalidInput => {
+            let who = member_name(db, place, contact_id).await?.unwrap_or_else(|| "a Member".to_owned());
+            let staff = staff_of(db, place, contact_id).await?;
+            event(
+                ctx,
+                CERTIFICATE_FAILED,
+                Some(("contact", contact_id)),
+                json!({
+                    "contactId": contact_id,
+                    "courseId": course.id,
+                    "templateId": template.id,
+                    "notify": { "userIds": staff.theirs, "others": staff.others, "title": format!("{}: no certificate for {who}", course.name), "body": error.message, "recordId": contact_id },
+                }),
+            );
+            Ok(())
+        }
+        issued => issued.map(|_| ()),
+    }
 }
 
 pub struct Completed {
@@ -215,33 +243,22 @@ pub async fn complete_lesson(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str
             event(ctx, MODULE_COMPLETED, on, json!({ "contactId": contact_id, "courseId": course_id, "moduleId": module_id }));
         }
     }
-    let all = outline.lessons.iter().all(|l| progress.completed.contains_key(&l.id));
-    let mut course_completed = false;
-    if all {
-        let made = one(
-            db,
-            "INSERT INTO membership_completions (sub_account_id, account_id, contact_id, course_id, completed_at) VALUES ($1, $2, $3, $4, $5)\n       ON CONFLICT DO NOTHING RETURNING course_id",
-            &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(&course_id), at(at_ms)],
-        )
-        .await?;
-        if made.is_some() {
-            course_completed = true;
-            event(ctx, COURSE_COMPLETED, on, json!({ "contactId": contact_id, "courseId": course_id }));
-            award_by_rule(ctx, db, place, contact_id, Moment::CourseCompleted(course_id.clone())).await?;
-            let template = match course_data(&outline.course)["certificateTemplateId"].as_str() {
-                None => None,
-                Some(id) => find_object(db, place, "certificate-template", id, Find::default()).await?,
-            };
-            if let Some(template) = template {
-                match issue_certificate(ctx, db, place, &template, contact_id, "course", Some(&course_id)).await {
-                    Ok(_) => {}
-                    Err(Error::Tool(error)) if error.code == ErrorCode::InvalidInput => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
+    let course_completed = complete_course(ctx, db, place, contact_id, outline, &progress, at_ms).await?;
     Ok(Completed { changed: true, course_completed })
+}
+
+async fn complete_course(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, outline: &Outline, progress: &MemberProgress, at_ms: i64) -> Result<bool, Error> {
+    let course_id = &outline.course.id;
+    if outline.lessons.is_empty() || !outline.lessons.iter().all(|l| progress.completed.contains_key(&l.id)) {
+        return Ok(false);
+    }
+    let made = record_completion(db, place, contact_id, course_id, at(at_ms)).await?;
+    if made {
+        event(ctx, COURSE_COMPLETED, Some(("contact", contact_id)), json!({ "contactId": contact_id, "courseId": course_id }));
+        award_by_rule(ctx, db, place, contact_id, Moment::CourseCompleted(course_id.clone())).await?;
+    }
+    certify(ctx, db, place, contact_id, &outline.course).await?;
+    Ok(made)
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -249,11 +266,16 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     member_part(db, &place, "courses").await?;
     let contact_id = held_member_here(&ctx, db, &place, &[]).await?;
-    let OpenedLesson { lesson, outline, .. } = open_lesson(&ctx, db, &place, &contact_id, input["lessonId"].as_str().unwrap_or("")).await?;
+    let OpenedLesson { lesson, outline, progress, .. } = open_lesson(&ctx, db, &place, &contact_id, input["lessonId"].as_str().unwrap_or("")).await?;
     let complete = input.get("videoEnded") == Some(&Value::Bool(true)) || input.get("completed") == Some(&Value::Bool(true));
     let mut changed = false;
     let mut course_completed = false;
     if complete {
+        let left = progress.to_finish(&lesson);
+        if !left.is_empty() && !progress.completed.contains_key(&lesson.id) {
+            let needs: Vec<&str> = left.iter().map(|part| if *part == "quiz" { "you pass its quiz" } else { "its assignment is approved" }).collect();
+            return Err(forbidden(format!("You can finish this lesson once {}.", needs.join(" and ")), None).into());
+        }
         let done = complete_lesson(&ctx, db, &place, &contact_id, &lesson, &outline).await?;
         changed = done.changed;
         course_completed = done.course_completed;
@@ -363,10 +385,7 @@ async fn lesson(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let mut files = Vec::new();
     for file_id in d["fileIds"].as_array().cloned().unwrap_or_default() {
-        let Some(f) = ctx.tools().call("media.files.get", json!({ "id": file_id })).await?.data().cloned() else { continue };
-        if f.get("deletedAt").is_some_and(madops_base::js::truthy) {
-            continue;
-        }
+        let Some(f) = library_file(&ctx, file_id.as_str().unwrap_or("")).await? else { continue };
         files.push(json!({ "id": f["id"], "name": f["name"], "contentType": f["contentType"], "url": f["link"]["url"], "expiresAt": f["link"]["expiresAt"] }));
     }
     let quiz = if d["quiz"].is_null() {
@@ -380,7 +399,7 @@ async fn lesson(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .map(plain_question)
             .map(|q| json!({ "id": q.id, "text": q.text, "choices": q.choices, "multiple": q.multiple }))
             .collect();
-        json!({ "questions": questions, "passPercent": d["quiz"]["passPercent"], "retakes": d["quiz"]["retakes"] })
+        json!({ "questions": questions, "passPercent": d["quiz"]["passPercent"], "retakes": d["quiz"]["retakes"], "attemptsLeft": quiz_tries_left(db, &place, &contact_id, &row.id, &d["quiz"]).await? })
     };
     let kind = d["kind"].as_str().unwrap_or("");
     let attempt = if kind == "quiz" || kind == "assignment" || !d["quiz"].is_null() || !d["assignment"].is_null() { latest_attempt(db, &place, &contact_id, &row.id).await? } else { Value::Null };
@@ -398,6 +417,7 @@ async fn lesson(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "completedAt": iso_value(progress.completed.get(&row.id).copied()),
         "comments": course_data(&course)["comments"],
         "attempt": attempt,
+        "toFinish": progress.to_finish(&row),
         "page": page,
         "files": files,
     }))
@@ -414,82 +434,113 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(if started.started { out } else { kept(&ctx, out) })
 }
 
-async fn plan(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn finish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let record_id = input.get("recordId").and_then(Value::as_str);
-    let Some(contact_id) = record_id.filter(|_| input["recordKind"] == "contact") else { return Ok(kept(&ctx, json!({ "courses": 0 }))) };
-    if !is_member(member_row(db, &place, contact_id, false).await?.as_ref()) {
-        return Ok(kept(&ctx, json!({ "courses": 0 })));
+    let course_id = input.get("recordId").and_then(Value::as_str).unwrap_or("");
+    let left = rows(
+        db,
+        "SELECT DISTINCT p.contact_id FROM membership_progress p
+          WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.course_id = $3::uuid AND p.completed_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM membership_completions c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.contact_id = p.contact_id AND c.course_id = p.course_id)
+            AND NOT EXISTS (SELECT 1 FROM membership_objects m
+                              JOIN membership_objects l ON l.sub_account_id = $1 AND l.account_id = $2 AND l.parent_id = m.id AND l.kind = 'lesson' AND l.deleted_at IS NULL
+                             WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.parent_id = p.course_id AND m.kind = 'module' AND m.deleted_at IS NULL
+                               AND NOT EXISTS (SELECT 1 FROM membership_progress d WHERE d.sub_account_id = $1 AND d.account_id = $2 AND d.contact_id = p.contact_id AND d.lesson_id = l.id AND d.completed_at IS NOT NULL))
+          ORDER BY p.contact_id",
+        &[text(&place.sub_account_id), text(&place.account_id), text(course_id)],
+    )
+    .await?;
+    let ids: Vec<String> = left.iter().map(|r| r.string("contact_id")).collect();
+    hold_records(db, &place, &ids).await?;
+    let mut completed = 0;
+    for contact_id in &ids {
+        if !is_member(member_row(db, &place, contact_id, false).await?.as_ref()) {
+            continue;
+        }
+        lock_key(db, &[COURSE_COMPLETION, &place.sub_account_id, contact_id, course_id]).await?;
+        let Ok(reached) = course_for_member(&ctx, db, &place, contact_id, course_id).await else { continue };
+        completed += i64::from(complete_course(&ctx, db, &place, contact_id, &reached.outline, &reached.progress, ctx.now()).await?);
     }
-    let courses: Vec<String> = opened_for(db, &place, contact_id, ctx.now()).await?.items.get("course").map(|s| s.iter().cloned().collect()).unwrap_or_default();
-    for course_id in &courses {
-        plan_next_opening(&ctx, db, &place, contact_id, course_id).await?;
-    }
-    Ok(kept(&ctx, json!({ "courses": courses.len() })))
+    let out = json!({ "completed": completed });
+    Ok(if completed == 0 { kept(&ctx, out) } else { out })
 }
 
-async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn announce(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let nothing = |skipped: &str| Ok(kept(&ctx, json!({ "sent": false, "lessons": 0, "skipped": skipped })));
-    let event_id = input["eventId"].as_str().unwrap_or("").to_owned();
-    if !take_due(db, &event_id).await? {
-        return nothing("Not due, or taken already.");
-    }
-    let course_id = input["data"].get("courseId").and_then(Value::as_str);
-    let planned_at = input["data"].get("plannedAt").and_then(Value::as_str).and_then(madops_base::js::date_parse);
-    let contact_id = input.get("recordId").and_then(Value::as_str);
-    let (Some(contact_id), Some(course_id), Some(planned_at)) = (contact_id.filter(|_| input["recordKind"] == "contact"), course_id, planned_at) else {
-        return nothing("The event names no Member and course.");
-    };
+    let nothing = |skipped: &str| Ok(kept(&ctx, json!({ "lessons": 0, "skipped": skipped })));
+    let Some(contact_id) = input.get("recordId").and_then(Value::as_str).filter(|_| input["recordKind"] == "contact") else { return nothing("The event names no Member.") };
     hold_records(db, &place, &[contact_id.to_owned()]).await?;
-    if !is_member(member_row(db, &place, contact_id, false).await?.as_ref()) {
-        return nothing("They are no longer a Member.");
-    }
+    let now = ctx.now();
+    let told = one(
+        db,
+        "UPDATE membership_members m SET lessons_told_at = $4
+           FROM (SELECT contact_id, lessons_told_at FROM membership_members WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND status IN ('invited', 'active') FOR UPDATE) was
+          WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.contact_id = was.contact_id RETURNING was.lessons_told_at",
+        &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), at(now)],
+    )
+    .await?;
+    let Some(told) = told.and_then(|r| r.ms("lessons_told_at")) else { return nothing("They are no longer a Member.") };
     let Ok(portal) = member_part(db, &place, "courses").await else { return nothing("The portal shows no courses.") };
-    let Ok(reached) = course_for_member(&ctx, db, &place, contact_id, course_id).await else { return nothing("They no longer hold the course.") };
-    let since = opened_for(db, &place, contact_id, ctx.now()).await?.since.get(course_id).copied();
-    let before = lesson_states(&reached.outline, &reached.progress, planned_at, since);
-    let opened: Vec<&ObjectRow> = reached.outline.lessons.iter().filter(|l| reached.states.get(&l.id).is_some_and(|s| s.open) && !before.get(&l.id).is_some_and(|s| s.open)).collect();
-    plan_next_opening(&ctx, db, &place, contact_id, course_id).await?;
-    if opened.is_empty() {
+    let held = opened_for(db, &place, contact_id, now).await?;
+    let mut news: Vec<(Outline, Vec<String>)> = Vec::new();
+    for course_id in held.items.get("course").into_iter().flatten() {
+        let Ok(reached) = course_for_member(&ctx, db, &place, contact_id, course_id).await else { continue };
+        let since = held.since.get(course_id).copied();
+        let before = lesson_states(&reached.outline, &reached.progress, since.map_or(told, |since| told.max(since)), since);
+        let open = |states: &LessonStates, id: &str| states.get(id).is_some_and(|s| s.open);
+        let opened: Vec<String> = reached.outline.lessons.iter().filter(|l| open(&reached.states, &l.id) && !open(&before, &l.id) && !reached.progress.completed.contains_key(&l.id)).map(|l| l.name.clone()).collect();
+        if !opened.is_empty() {
+            news.push((reached.outline, opened));
+        }
+    }
+    if news.is_empty() {
         return nothing("No lesson opened since.");
     }
     let reach = standard_values(db, &place, "contact", &[contact_id.to_owned()], &["email".to_owned()], false).await?;
-    let email = reach.get(contact_id).and_then(|r| r.get("email")).and_then(Value::as_str).unwrap_or("");
-    if email.is_empty() {
+    if reach.get(contact_id).and_then(|r| r.get("email")).and_then(Value::as_str).unwrap_or("").is_empty() {
         return nothing("They have no email.");
     }
     let name = business_name(&ctx, &portal).await?;
     let url = portal_url(&ctx, &portal).await?.unwrap_or_default();
     let base = url.strip_suffix('/').unwrap_or(&url);
-    let list = opened.iter().map(|l| format!("- {}", l.name)).collect::<Vec<_>>().join("\n");
-    let body = format!("New in \"{}\" from {name}:\n\n{list}\n\nStart learning: {base}", reached.course.name);
-    let subject = if opened.len() == 1 { format!("New lesson: {}", opened[0].name) } else { format!("{} new lessons in {}", opened.len(), reached.course.name) };
-    let sent = ctx
-        .tools()
-        .call_with(
-            "conversations.send",
-            json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": LESSONS_PURPOSE, "system": portal_action(base, "Start learning") }),
-            NestedCallOptions { key: Some(format!("lessons-opened-{event_id}")), ..NestedCallOptions::default() },
-        )
-        .await?;
-    match sent.into_result() {
-        Ok(_) => Ok(json!({ "sent": true, "lessons": opened.len(), "skipped": null })),
-        Err(error) => Ok(json!({ "sent": false, "lessons": opened.len(), "skipped": error.message })),
+    let language = place_language(db, &place).await?;
+    let start = words::labelled(language, &words::words(language, "server.portal.lessonsAction", &[]), base);
+    let mut lessons = 0;
+    let mut skipped = None;
+    for (outline, opened) in &news {
+        let course = &outline.course;
+        let list = opened.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n");
+        let body = format!("{}\n\n{list}\n\n{start}", words::words(language, "server.portal.lessons", &[("course", &course.name), ("business", &name)]));
+        let subject = match opened.as_slice() {
+            [lesson] => words::words(language, "server.portal.lessonSubject", &[("lesson", lesson)]),
+            _ => words::counted(language, "server.portal.lessonsSubject", opened.len() as u64, &[("course", &course.name)]),
+        };
+        let sent = ctx
+            .tools()
+            .call_with(
+                "conversations.send",
+                json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": LESSONS_PURPOSE, "system": portal_action(language, base, "server.portal.lessonsAction") }),
+                NestedCallOptions { key: Some(format!("lessons-opened-{contact_id}-{}-{told}", course.id)), ..NestedCallOptions::default() },
+            )
+            .await?;
+        match sent.into_result() {
+            Ok(_) => lessons += opened.len(),
+            Err(error) => skipped = Some(error.message),
+        }
     }
-}
-
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
+    if lessons == 0 {
+        return nothing(skipped.as_deref().unwrap_or(""));
+    }
+    Ok(json!({ "lessons": lessons, "skipped": skipped }))
 }
 
 pub fn tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "memberships.progress.update",
         title: "Mark a lesson complete",
-        description: "A Member marks a lesson complete (or not), saves where they stopped in its video, or has it completed when the video ends. Only a lesson their entitlements and the course's schedule open; a lesson never started is started by it (as memberships.lessons.start does), and a course's last lesson completes the course, which raises its one event. Answers the next open lesson when the course moves on by itself.",
+        description: "A Member marks a lesson complete (or not), saves where they stopped in its video, or has it completed when the video ends. Only a lesson their entitlements and the course's schedule open; one with a quiz not passed or an assignment not approved is refused, saying which; a lesson never started is started by it (as memberships.lessons.start does), and a course's last lesson completes the course, which raises its one event. Answers the next open lesson when the course moves on by itself.",
         input: z::object([("lessonId", ID.clone()), ("completed", z::boolean().optional()), ("positionSeconds", z::number().int().min(0).max(1_000_000).optional()), ("videoEnded", z::boolean().optional())]),
         output: z::object([
             ("lessonId", ID.clone()),
@@ -526,7 +577,7 @@ pub fn tools() -> Vec<Tool> {
     let lesson_tool = record_tool(Tool {
         name: "memberships.lessons.get",
         title: "Open a lesson",
-        description: "A lesson as a Member opens it: its text, files and page (each with a short-lived link), video and quiz questions (never the answers), with their own latest attempt and its review, only while their entitlement and the course's schedule open it. A locked lesson is refused, saying when it opens; its content and media links are never given out.",
+        description: "A lesson as a Member opens it: its text, files and page (each with a short-lived link), video and quiz questions (never the answers), with how many attempts at the quiz they have left and their own latest attempt and its review, what must still be done before it can be completed (toFinish: its quiz passed, its assignment approved), only while their entitlement and the course's schedule open it. A locked lesson is refused, saying when it opens; its content and media links are never given out.",
         input: z::object([("id", ID.clone())]),
         output: z::object([
             ("id", ID.clone()),
@@ -543,6 +594,7 @@ pub fn tools() -> Vec<Tool> {
                     ("questions", z::array(z::object([("id", z::string()), ("text", z::string()), ("choices", z::array(z::string())), ("multiple", z::boolean())]))),
                     ("passPercent", z::number().int()),
                     ("retakes", z::number().int()),
+                    ("attemptsLeft", z::number().int()),
                 ])
                 .nullable(),
             ),
@@ -550,6 +602,7 @@ pub fn tools() -> Vec<Tool> {
             ("completedAt", instant().nullable()),
             ("comments", z::boolean()),
             ("attempt", latest_attempt_schema().nullable()),
+            ("toFinish", z::array(z::enumeration(&TO_FINISH))),
             ("page", z::object([("url", z::string()), ("expiresAt", instant())]).nullable()),
             ("files", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("contentType", z::string()), ("url", z::string()), ("expiresAt", instant())]))),
         ]),
@@ -579,47 +632,41 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(start),
         ..Tool::default()
     });
-    let plan_tool = record_tool(Tool {
-        name: "memberships.lessons.plan",
-        title: "Plan the emails for a Member's lessons that open later",
-        description: "The platform's own job: once a Member is granted an Offer, plans for each course it opens the next moment a lesson opens for them on a date or some days after their access began, when memberships.lessons.tell emails them.",
+    let finish_tool = record_tool(Tool {
+        name: "memberships.courses.finish",
+        title: "Complete a course for Members with nothing left in it",
+        description: "The platform's own job, once a lesson is taken out of a course or the course is published: each Member who holds it and has finished every lesson left in it completes it, with its one event, badge and certificate.",
         input: event_job_input(),
-        output: z::object([("courses", z::number().int())]),
-        tables: vec!["engine.scheduled_event"],
+        output: z::object([("completed", z::number().int())]),
+        tables: vec!["membership_completions", "membership_certificates"],
         action_class: ActionClass::Irreversible,
-        undo: UndoRule::none("A plan is replaced by the next; nothing to put back."),
+        undo: UndoRule::none("A completed course stays completed."),
         principals: vec![PrincipalKind::System],
         permission: permission(RoleAction::View),
         copy: member_data(),
-        on_events: vec![ENTITLEMENT_GRANTED],
-        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ENTITLEMENT_GRANTED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
-        handler: handler(plan),
+        on_events: vec![LESSONS_CHANGED],
+        when_paused: Some(WhenPaused::Hold),
+        includes: vec!["contacts.get"],
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": LESSONS_CHANGED, "recordKind": "membership-course", "recordId": EXAMPLE_ID })],
+        handler: handler(finish),
         ..Tool::default()
     });
-    let tell_tool = record_tool(Tool {
-        name: LESSONS_TELL_TOOL,
+    let announce_tool = record_tool(Tool {
+        name: LESSONS_ANNOUNCE,
         title: "Tell a Member lessons opened",
-        description: "The platform's own job, when lessons of a course open for a Member on a date or some days after their access began: emails them which lessons are open now, with a link to their portal, in its own informational category (portal lessons) they can turn off, then plans the next opening. A Member who lost the course or left the portal gets none.",
-        input: due_event(),
-        output: z::object([("sent", z::boolean()), ("lessons", z::number().int()), ("skipped", z::string().nullable())]),
-        tables: vec!["messages", "engine.scheduled_event"],
+        description: "The platform's own job, when lessons a Member holds have opened on a date or some days after their access began: emails them once which are open now, one email for each course, with a link to their portal, in its own informational category (portal lessons) they can turn off. What opened before their access began, or was told already, is left out.",
+        input: event_job_input(),
+        output: z::object([("lessons", z::number().int()), ("skipped", z::string().nullable())]),
+        tables: vec!["messages", "membership_members"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A message sent cannot be taken back."),
         principals: vec![PrincipalKind::System],
         permission: permission(RoleAction::View),
         copy: member_data(),
         platform_calls: [&["conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
-        examples: vec![json!({
-            "eventId": EXAMPLE_ID,
-            "type": LESSONS_OPENING,
-            "recordKind": "contact",
-            "recordId": EXAMPLE_ID,
-            "data": { "courseId": EXAMPLE_ID, "plannedAt": "2026-11-09T09:00:00.000Z" },
-            "activityId": null,
-            "occurredAt": "2026-11-16T09:00:00.000Z"
-        })],
-        handler: handler(tell),
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": OPENED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
+        handler: handler(announce),
         ..Tool::default()
     });
-    vec![update_tool, get_tool, lesson_tool, start_tool, plan_tool, tell_tool]
+    vec![update_tool, get_tool, lesson_tool, start_tool, finish_tool, announce_tool]
 }

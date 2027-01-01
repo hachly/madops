@@ -27,13 +27,16 @@ pub async fn follow(database: &Database) -> Result<(), Error> {
             &[text(CONSUMER)],
         )
         .await?;
+    let mut done = Ok(());
     for event in events {
         let event_id = event.string("event_id");
         let account_id = event.string("account_id");
         let sub_account_id = event.str("sub_account_id");
         let contact_id = event.str("contact_id");
         let reference = EventRef { event_id: event_id.clone(), account_id: account_id.clone(), sub_account_id: sub_account_id.clone() };
-        apply_once(pool, CONSUMER, &reference, |tx| async move {
+        let applied = apply_once(pool, CONSUMER, &reference, |tx| async move {
+            let now_in = tx.query_opt("SELECT s.account_id FROM sub_accounts s WHERE s.id = $1 FOR KEY SHARE", &[Param::from(sub_account_id.as_deref())]).await?;
+            let account_id = now_in.map_or(account_id, |s| s.string("account_id"));
             let erased = match (&contact_id, &sub_account_id) {
                 (Some(contact), Some(sub)) if UUID.is_match(contact) => tx
                     .query("SELECT public.contact_erasure_recorded($1, $2, $3) AS erased", &[text(sub), text(&account_id), text(contact)])
@@ -56,26 +59,35 @@ pub async fn follow(database: &Database) -> Result<(), Error> {
                 );
                 return Ok(());
             }
+            let accounts = "ARRAY(SELECT $1::uuid UNION SELECT from_account_id FROM handovers UNION SELECT to_account_id FROM handovers)";
             let params = [text(&account_id), Param::from(contact_id.as_deref()), Param::from(sub_account_id.as_deref())];
             tx.query(
-                "UPDATE consent_confirmations c SET reply = NULL FROM consent_entries e
-             WHERE c.account_id = e.account_id AND c.entry_id = e.id AND e.account_id = $1 AND e.contact_id = $2 AND e.recorded_in = $3",
+                &format!(
+                    "UPDATE consent_confirmations c SET reply = NULL FROM consent_entries e
+             WHERE c.account_id = e.account_id AND c.entry_id = e.id AND e.account_id = ANY ({accounts}) AND e.contact_id = $2 AND e.recorded_in = $3"
+                ),
                 &params,
             )
             .await?;
             tx.query(
-                "UPDATE consent_entries SET contact_id = NULL, destination = NULL, words = NULL, note = NULL, erased = true,
+                &format!(
+                    "UPDATE consent_entries SET contact_id = NULL, destination = NULL, words = NULL, note = NULL, erased = true,
                evidence = CASE WHEN evidence ? 'confirmation' AND evidence->'confirmation' <> 'null'::jsonb
-                 THEN jsonb_build_object('confirmation', (evidence->'confirmation') || '{\"reply\": null}'::jsonb) ELSE '{}'::jsonb END
-             WHERE account_id = $1 AND contact_id = $2 AND recorded_in = $3",
+                 THEN jsonb_build_object('confirmation', (evidence->'confirmation') || '{{\"reply\": null}}'::jsonb) ELSE '{{}}'::jsonb END
+                 || CASE WHEN evidence ? 'startedTicked' THEN jsonb_build_object('startedTicked', evidence->'startedTicked') ELSE '{{}}'::jsonb END
+             WHERE account_id = ANY ({accounts}) AND contact_id = $2 AND recorded_in = $3"
+                ),
                 &params,
             )
             .await?;
             Ok(())
         })
-        .await?;
+        .await;
+        if let Err(error) = applied {
+            done = Err(error);
+        }
     }
-    Ok(())
+    done
 }
 
 #[cfg(feature = "harness")]

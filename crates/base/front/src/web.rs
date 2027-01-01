@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
 
 use axum::body::Bytes;
 use reqwest::Url;
@@ -17,6 +16,7 @@ pub const HSTS: &str = "max-age=86400";
 pub const PERMISSIONS_POLICY: &str = "camera=(self), microphone=(self), display-capture=(self), geolocation=(), usb=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()";
 
 pub const WAITING_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><meta http-equiv=\"refresh\" content=\"2\"><title>One moment</title></head><body style=\"font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem\"><h1 style=\"font-size:1.25rem\">Getting your account ready</h1><p>The page opens by itself</p></body></html>";
+pub const AWAY_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><meta http-equiv=\"refresh\" content=\"2\"><title>One moment</title></head><body style=\"font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem\"><h1 style=\"font-size:1.25rem\">This page cannot open right now</h1><p>It tries again by itself</p></body></html>";
 
 const TYPES: [(&str, &str); 15] = [
     (".html", "text/html; charset=utf-8"),
@@ -148,6 +148,16 @@ pub fn signup_document(pathname: &str) -> bool {
     pathname == "/sign-up" || pathname == "/sign-up/"
 }
 
+pub fn linked_document(pathname: &str) -> bool {
+    signup_document(pathname) || pathname == "/sign-in" || pathname == "/sign-in/"
+}
+
+fn signup_html(page: &[u8], product: &str) -> Vec<u8> {
+    let product = madops_base_shared::html::escape_html(product);
+    let head = format!("<title>Create your Account · {product}</title><meta name=\"description\" content=\"Create your {product} account.\" />");
+    String::from_utf8_lossy(page).replacen("<title></title>", &head, 1).into_bytes()
+}
+
 fn extname(file: &str) -> String {
     let base = file.rsplit('/').next().unwrap_or(file);
     match base.rfind('.') {
@@ -167,7 +177,13 @@ enum Encoding {
     Gzip,
 }
 
-fn preferred(header: &str) -> Option<Encoding> {
+struct Weights {
+    br: f32,
+    gzip: f32,
+    identity: f32,
+}
+
+fn weights(header: &str) -> Option<Weights> {
     let mut br = None;
     let mut gzip = None;
     let mut other = 0.0f32;
@@ -193,6 +209,11 @@ fn preferred(header: &str) -> Option<Encoding> {
     }
     let br = br.unwrap_or(other);
     let gzip = gzip.unwrap_or(other);
+    Some(Weights { br, gzip, identity })
+}
+
+fn preferred(header: &str) -> Option<Encoding> {
+    let Weights { br, gzip, identity } = weights(header)?;
     if br > 0.0 && br >= gzip && br >= identity {
         Some(Encoding::Brotli)
     } else if gzip > 0.0 && gzip >= identity {
@@ -200,6 +221,10 @@ fn preferred(header: &str) -> Option<Encoding> {
     } else {
         None
     }
+}
+
+pub fn takes_gzip(header: &str) -> bool {
+    weights(header).is_some_and(|w| w.gzip > 0.0 && w.gzip >= w.identity)
 }
 
 fn brotli_bytes(body: &[u8], quality: u32) -> std::io::Result<Vec<u8>> {
@@ -338,7 +363,6 @@ pub struct Web {
     web_headers: Headers,
     signup_headers: Headers,
     booking_headers: Headers,
-    analytics_index: OnceLock<Option<Vec<u8>>>,
     signup_hosts: Vec<String>,
 }
 
@@ -364,7 +388,7 @@ impl Web {
         let web_headers = web_page_headers(options.analytics.as_ref().map(|a| a.origin.as_str()), options.connect.as_deref());
         let signup_headers = signup_page_headers(&web_headers, options.turnstile_enabled);
         let booking_headers = booking_page_headers(options.connect.as_deref());
-        Self { root, assets, analytics: options.analytics, web_headers, signup_headers, booking_headers, analytics_index: OnceLock::new(), signup_hosts: options.signup_hosts }
+        Self { root, assets, analytics: options.analytics, web_headers, signup_headers, booking_headers, signup_hosts: options.signup_hosts }
     }
 
     pub fn none() -> Self {
@@ -413,7 +437,11 @@ impl Web {
         reply.body(200, None, body.to_vec())
     }
 
-    pub async fn serve(&self, url: &Url, accept_encoding: &str, html: bool) -> Option<Answer> {
+    pub fn signup_page(&self, url: &Url) -> bool {
+        signup_document(url.path()) && self.signup_hosts.contains(&madops_base_identity::request::js_host(url).to_lowercase())
+    }
+
+    pub async fn serve(&self, url: &Url, accept_encoding: &str, html: bool, product: Option<&str>) -> Option<Answer> {
         let pathname = url.path();
         let immutable = pathname.starts_with("/assets/");
         if immutable {
@@ -429,21 +457,19 @@ impl Web {
         if !html {
             return None;
         }
-        let host = madops_base_identity::request::js_host(url).to_lowercase();
-        let signup = signup_document(pathname) && self.signup_hosts.contains(&host);
+        let signup = self.signup_page(url);
+        let product = product.filter(|_| signup);
         let booking = booking_page(pathname);
         let headers = if signup { &self.signup_headers } else if booking { &self.booking_headers } else { &self.web_headers };
-        let index = root.join("index.html");
+        let html = tokio::fs::read(root.join("index.html")).await.ok()?;
+        let mut tags = format!("<meta name=\"web-version\" content=\"{}\" />", *crate::log::VERSION);
         if let Some(analytics) = self.analytics.as_ref().filter(|_| !booking) {
-            let page = self.analytics_index.get_or_init(|| {
-                let html = std::fs::read(&index).ok()?;
-                let html = String::from_utf8_lossy(&html).into_owned();
-                let tags = format!("<meta name=\"analytics-origin\" content=\"{}\" /><meta name=\"analytics-website\" content=\"{}\" />", analytics.origin, analytics.website_id);
-                Some(html.replacen("</head>", &format!("{tags}</head>"), 1).into_bytes())
-            });
-            return page.as_ref().map(|page| Self::send_page(page, headers));
+            tags += &format!("<meta name=\"analytics-origin\" content=\"{}\" /><meta name=\"analytics-website\" content=\"{}\" />", analytics.origin, analytics.website_id);
         }
-        let bytes = tokio::fs::read(&index).await.ok()?;
-        Some(self.send_file("index.html", bytes.into(), false, headers, None))
+        let page = String::from_utf8_lossy(&html).replacen("</head>", &format!("{tags}</head>"), 1).into_bytes();
+        Some(match product {
+            Some(product) => Self::send_page(&signup_html(&page, product), headers),
+            None => Self::send_page(&page, headers),
+        })
     }
 }

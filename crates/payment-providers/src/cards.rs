@@ -48,7 +48,7 @@ fn invalid_card() -> ProviderError {
 
 fn setup_error(setup: &Value) -> ProviderError {
     let error = &setup["last_setup_error"];
-    refused(decline_code(error).unwrap_or("card_declined"), text(&error["message"]).unwrap_or("The card was declined."))
+    refused(decline_code(error).unwrap_or("card_declined"), why_failed(error, "The card was declined."))
 }
 
 pub fn waits_for_payer(intent: &Value) -> bool {
@@ -62,14 +62,27 @@ fn payment_methods() -> Value {
     json!({"enabled": true, "allow_redirects": "never"})
 }
 
-fn matches_payment(row: &Value, account: &str, key: &str, expected: &PaymentMatch, amount: i64) -> bool {
+fn held_under(row: &Value, account: &str, key: &str, expected: &PaymentMatch, amount: Option<i64>) -> Result<bool, ProviderError> {
     let meta = &row["metadata"];
-    text(&row["id"]).is_some()
-        && text(&meta["mados_key"]) == Some(key)
-        && row["amount"].as_i64() == Some(amount)
+    if text(&row["id"]).is_none() || text(&meta["mados_key"]) != Some(key) {
+        return Ok(false);
+    }
+    let customer = expected.customer.as_deref();
+    let same_customer = text(&meta["mados_customer"]).is_none_or(|held| customer.is_none_or(|asked| held == asked));
+    let same = amount.is_none_or(|amount| row["amount"].as_i64() == Some(amount))
         && text(&row["currency"]).is_some_and(|currency| currency.eq_ignore_ascii_case(&expected.currency))
-        && text(&meta["mados_customer"]) == expected.customer.as_deref()
-        && (account != PLATFORM || expected.customer.as_deref().is_some_and(|customer| text(&meta["mados_account"]) == Some(customer)))
+        && same_customer
+        && (account != PLATFORM || customer.is_some_and(|customer| text(&meta["mados_account"]) == Some(customer)));
+    if same { Ok(true) } else { Err(ProviderError::failed("Stripe holds something else under this key.")) }
+}
+
+fn first_held<'a>(rows: &'a [Value], held: impl Fn(&Value) -> Result<bool, ProviderError>) -> Result<Option<&'a Value>, ProviderError> {
+    for row in rows {
+        if held(row)? {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 impl Stripe {
@@ -87,7 +100,7 @@ impl Stripe {
         let customer = id_of(&pm["customer"]);
         let created = pm["created"].as_f64().unwrap_or(0.0) * 1000.0;
         if customer.is_some() && self.now() as f64 - created > 3_600_000.0 {
-            return Err(refused("invalid_card", "This card was not just entered; enter it again."));
+            return Err(refused(CARD_TOO_OLD, "This card was not just entered; enter it again."));
         }
         Ok((card, customer.map(str::to_owned)))
     }
@@ -106,12 +119,12 @@ impl Stripe {
     fn intent_state(&self, intent: &Value, account: &str) -> Result<FoundCharge, ProviderError> {
         let id = required_id(intent, "payment")?;
         Ok(match text(&intent["status"]) {
-            Some("succeeded") => FoundCharge::Succeeded { id },
+            Some("succeeded") => FoundCharge::Succeeded { id, took_micros: Some(from_stripe_amount(&intent["amount"], text(&intent["currency"]).unwrap_or("usd")) as i64) },
             Some("requires_action") => FoundCharge::ActionRequired { check: self.check_link(account, &id), id },
             _ if waits_for_payer(intent) => FoundCharge::ActionRequired { check: self.check_link(account, &id), id },
             Some("requires_payment_method" | "canceled") => {
                 let fallback = if intent["status"] == "canceled" { "The payment was cancelled." } else { "The card was declined." };
-                let reason = text(&intent["last_payment_error"]["message"]).unwrap_or(fallback).to_owned();
+                let reason = why_failed(&intent["last_payment_error"], fallback).to_owned();
                 FoundCharge::Failed { id, reason }
             }
             _ => FoundCharge::Processing { id },
@@ -159,10 +172,13 @@ impl Stripe {
             "mados_setup": o.keep_card.as_ref().filter(|_| o.card.is_some()).map(|keep| &keep.setup_id),
             "mados_wallet": o.wallet_top_up.then_some("topup"),
         });
+        if let Some(invoice) = &o.invoice_id {
+            form["metadata"]["mados_invoice"] = json!(invoice);
+        }
         let answer = self.post(account, "/v1/payment_intents", Some(&o.idempotency_key), form).await?;
         let intent = self.fresh(answer, account, false).await;
         match self.intent_state(&intent, account)? {
-            FoundCharge::Succeeded { id } => Ok(ChargeAnswer::Succeeded { id }),
+            FoundCharge::Succeeded { id, .. } => Ok(ChargeAnswer::Succeeded { id }),
             FoundCharge::Processing { id } => Ok(ChargeAnswer::Processing { id }),
             FoundCharge::ActionRequired { id, check } => Ok(ChargeAnswer::ActionRequired { id, check }),
             FoundCharge::Failed { reason, .. } => {
@@ -278,15 +294,15 @@ impl Stripe {
 
     pub async fn find_charge(&self, o: FindChargeRequest) -> Result<Option<FoundCharge>, ProviderError> {
         let account = &o.provider_account_id;
-        let amount = to_stripe_amount(o.expected.amount_micros, &o.expected.currency)?;
-        let matches = |intent: &Value| matches_payment(intent, account, &o.idempotency_key, &o.expected, amount);
+        let amount = if o.any_amount { None } else { Some(to_stripe_amount(o.expected.amount_micros, &o.expected.currency)?) };
+        let held = |intent: &Value| held_under(intent, account, &o.idempotency_key, &o.expected, amount);
         if let Some(id) = o.payment_id {
             let path = format!("/v1/payment_intents/{}", stripe_id("pi", &id)?);
             let intent = match self.read(account, &path).await {
                 Err(e) if e.refusal().is_some_and(|r| r.code == "resource_missing") => return Ok(None),
                 answer => answer?,
             };
-            if text(&intent["id"]) != Some(&id) || !matches(&intent) {
+            if text(&intent["id"]) != Some(&id) || !held(&intent)? {
                 return Ok(None);
             }
             return self.intent_state(&intent, account).map(Some);
@@ -296,7 +312,7 @@ impl Stripe {
         let mut seen = HashSet::new();
         loop {
             let found = self.get(account, "/v1/payment_intents/search", json!({"query": query, "limit": 100, "page": page})).await?;
-            if let Some(intent) = list(&found["data"]).iter().find(|intent| matches(intent)) {
+            if let Some(intent) = first_held(list(&found["data"]), held)? {
                 return self.intent_state(intent, account).map(Some);
             }
             if found["has_more"] != true {
@@ -318,9 +334,8 @@ impl Stripe {
             let form = json!({"payment_intent": payment, "limit": 100, "starting_after": after});
             let listed = self.get(&o.provider_account_id, "/v1/refunds", form).await?;
             let data = list(&listed["data"]);
-            if let Some(refund) = data.iter().find(|r| {
-                id_of(&r["payment_intent"]) == Some(payment) && matches_payment(r, &o.provider_account_id, &o.idempotency_key, &o.expected, amount)
-            }) {
+            let held = |r: &Value| Ok(id_of(&r["payment_intent"]) == Some(payment) && held_under(r, &o.provider_account_id, &o.idempotency_key, &o.expected, Some(amount))?);
+            if let Some(refund) = first_held(data, held)? {
                 let Some(id) = text(&refund["id"]) else { return Ok(None) };
                 let status = match text(&refund["status"]) {
                     Some("succeeded") => RefundStatus::Succeeded,
@@ -343,7 +358,7 @@ impl Stripe {
         let account = &o.provider_account_id;
         let id = stripe_id("pi", &o.payment_id)?;
         let path = format!("/v1/payment_intents/{id}");
-        let intent = match self.post(account, &format!("{path}/cancel"), Some(&format!("cancel:{id}")), json!({})).await {
+        let intent = match self.post(account, &format!("{path}/cancel"), None, json!({})).await {
             Err(e) if e.refusal().is_some_and(|r| r.code == "payment_intent_unexpected_state") => self.read(account, &path).await?,
             other => other?,
         };

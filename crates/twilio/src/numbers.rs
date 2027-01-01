@@ -30,7 +30,7 @@ use crate::{
 };
 
 const SUBACCOUNT_NAME: &str = "mados ";
-const NOT_HELD: &str = "The carrier does not hold this number for us.";
+pub(crate) const NOT_HELD: &str = "The carrier does not hold this number for us.";
 const HOOK_FIELDS: [(&str, &str, &str); 3] = [
     ("sms_url", "SmsUrl", "SmsMethod"),
     ("voice_url", "VoiceUrl", "VoiceMethod"),
@@ -147,23 +147,12 @@ impl Twilio {
                 return Ok(Some(n));
             }
         }
-        let Some(NumberRow {
-            number_sid: Some(sid),
-            account_sid,
-            ..
-        }) = self.number(number).await?
-        else {
+        let Some(row) = self.number(number).await? else {
             return Ok(None);
         };
-        let path = format!("/2010-04-01/Accounts/{account_sid}/IncomingPhoneNumbers/{sid}.json");
-        let mut mine = match self.request(Call::new("GET", path)).await {
-            Ok(Value::Null) => return Ok(None),
-            Ok(value @ Value::Object(_)) => value,
-            Ok(_) => json!({}),
-            Err(e) if e.status == 404 => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let Some(mut mine) = self.number_in(&row.account_sid, number).await? else {
+            return Ok(None);
         };
-        mine["phone_number"] = json!(number);
         mine["iso_country"] = json!(country);
         match offer(&mine, types[0]) {
             Some(offered) => Ok(Some(self.priced(offered).await?)),
@@ -171,17 +160,18 @@ impl Twilio {
         }
     }
 
+    pub(crate) async fn number_in(&self, account: &str, number: &str) -> Result<Option<Value>, TwilioError> {
+        let path = format!("/2010-04-01/Accounts/{account}/IncomingPhoneNumbers.json");
+        let mut held = self.request(Call::new("GET", path).query(json!({"PhoneNumber":number}))).await?;
+        let held = held["incoming_phone_numbers"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        Ok(held.into_iter().find(|n| n["phone_number"] == number))
+    }
+
     async fn purchase(&self, number: &str, account: &str, bundle_ref: Option<&str>) -> Result<(String, bool), TwilioError> {
         let path = format!("/2010-04-01/Accounts/{account}/IncomingPhoneNumbers");
-        let held = self.request(Call::new("GET", format!("{path}.json")).query(json!({"PhoneNumber":number}))).await?;
-        let mine = held["incoming_phone_numbers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|n| n["phone_number"] == number)
-            .find_map(|n| n["sid"].as_str());
         let hooks = number_hooks(&self.hook_base);
-        if let Some(sid) = mine {
+        self.wanted_again(number).await?;
+        if let Some(sid) = self.number_in(account, number).await?.as_ref().and_then(|n| n["sid"].as_str()) {
             self.request(Call::new("POST", format!("{path}/{sid}.json")).form(hooks)).await?;
             return Ok((sid.into(), false));
         }
@@ -193,7 +183,20 @@ impl Twilio {
             form["BundleSid"] = json!(reference);
             form["AddressSid"] = json!(self.bundle_address(reference).await?);
         }
-        let made = self.request(Call::new("POST", format!("{path}.json")).form(form)).await?;
+        self.maybe_bought(number, account).await?;
+        let made = match self.request(Call::new("POST", format!("{path}.json")).form(form)).await {
+            Err(e) if e.unanswered() => match self.number_in(account, number).await {
+                Ok(Some(bought)) => bought,
+                _ => return Err(e),
+            },
+            Err(e) => {
+                if let Ok(won) = self.number_in(account, number).await {
+                    self.number_refused(number, account, won.as_ref().and_then(|n| n["sid"].as_str())).await?;
+                }
+                return Err(e);
+            }
+            Ok(made) => made,
+        };
         let sid = made["sid"]
             .as_str()
             .ok_or_else(|| TwilioError::new(502, "The carrier did not say which number it sold.", None))?;
@@ -222,20 +225,25 @@ impl Twilio {
         Ok(carrier_ref(&reference))
     }
 
-    async fn release_number(&self, path: &str) -> Result<(), TwilioError> {
+    pub(crate) async fn clear_emergency(&self, path: &str) -> Result<(), TwilioError> {
         let mine = self.request(Call::new("GET", path)).await?;
         if mine["emergency_address_sid"].as_str().is_some_and(|s| !s.is_empty()) {
             self.request(Call::new("POST", path).form(json!({"EmergencyAddressSid":""}))).await?;
         }
+        Ok(())
+    }
+
+    async fn release_number(&self, path: &str) -> Result<(), TwilioError> {
+        self.clear_emergency(path).await?;
         self.request(Call::new("DELETE", path)).await?;
         Ok(())
     }
 
     pub(crate) async fn release(&self, reference: &str) -> Result<(), Error> {
-        let Some(mut held) = self.number_by_ref(reference).await? else {
+        let Some(held) = self.number_by_ref(reference).await? else {
             return Ok(());
         };
-        let Some(sid) = held.number_sid.take() else {
+        let Some(sid) = held.number_sid else {
             return Ok(());
         };
         let path = format!("/2010-04-01/Accounts/{}/IncomingPhoneNumbers/{sid}.json", held.account_sid);
@@ -244,7 +252,7 @@ impl Twilio {
         {
             return Err(e.into());
         }
-        self.keep_number(&held, false).await
+        self.number_released(&held.number, &sid).await
     }
 
     pub(crate) async fn restore(&self, reference: &str, options: Option<&RestoreOptions>) -> Result<bool, Error> {
@@ -252,6 +260,7 @@ impl Twilio {
             return Ok(false);
         };
         if held.number_sid.is_some() {
+            self.wanted_again(&held.number).await?;
             return Ok(true);
         }
         let bundle = options.and_then(|o| o.bundle_ref.as_deref());
@@ -281,54 +290,14 @@ impl Twilio {
             held.account_sid,
             held.number_sid.as_deref().unwrap_or_default()
         );
-        if let Err(e) = self.request(Call::new("POST", path).form(json!({"AccountSid":account}))).await {
+        if let Err(e) = self.request(Call::new("POST", path).form(json!({"AccountSid":account}))).await
+            && !matches!(self.number_in(account, &held.number).await, Ok(Some(_)))
+        {
             return Ok(refused(&e));
         }
         held.account_sid = account.into();
         self.keep_number(&held, false).await?;
         Ok(carrier_ref(reference))
-    }
-
-    pub(crate) async fn emergency_address(&self, reference: &str, address: &Value) -> Result<Done<Nothing>, Error> {
-        let Some(NumberRow {
-            account_sid,
-            number_sid: Some(sid),
-            ..
-        }) = self.number_by_ref(reference).await?
-        else {
-            return Ok(Done::refused(NOT_HELD));
-        };
-        let (Some(lines), Some(city), Some(country)) = (address["lines"].as_array(), address["city"].as_str(), address["country"].as_str()) else {
-            return Ok(Done::refused("The address needs its street, city and country."));
-        };
-        let secondary = lines
-            .iter()
-            .skip(1)
-            .map(|line| if line.is_null() { String::new() } else { madops_base::z::value_string(line) })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let field = |v: &Value| if v.is_null() { json!("") } else { v.clone() };
-        let form = json!({
-            "CustomerName":address["name"].as_str().filter(|s|!s.is_empty()).unwrap_or("Business location"),
-            "Street":field(&address["lines"][0]),
-            "StreetSecondary":(!secondary.is_empty()).then_some(secondary),
-            "City":city,"Region":field(&address["region"]),
-            "PostalCode":field(&address["postalCode"]),
-            "IsoCountry":country,"EmergencyEnabled":true,"AutoCorrectAddress":false,
-        });
-        let prefix = format!("/2010-04-01/Accounts/{account_sid}");
-        let saved = match self.request(Call::new("POST", format!("{prefix}/Addresses.json")).form(form)).await {
-            Ok(saved) => saved,
-            Err(e) => return Ok(Done::refused(carrier_words(&e, None))),
-        };
-        let Some(address_sid) = saved["sid"].as_str() else {
-            return Ok(Done::refused("The carrier did not keep the address."));
-        };
-        let path = format!("{prefix}/IncomingPhoneNumbers/{sid}.json");
-        Ok(match self.request(Call::new("POST", path).form(json!({"EmergencyAddressSid":address_sid}))).await {
-            Ok(_) => Done::Ok(Nothing {}),
-            Err(e) => Done::refused(carrier_words(&e, None)),
-        })
     }
 
     pub(crate) async fn lookup(&self, phone: &str) -> Result<LineLookup, Error> {

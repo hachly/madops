@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the kinds check only widens, and the new booking-text check binds only rows of the new kind; no deployed release writes either.
 ALTER TABLE ai_agent_work DROP CONSTRAINT ai_agent_work_kind_check;
 ALTER TABLE ai_agent_work ADD CONSTRAINT ai_agent_work_kind_check CHECK (kind IN ('reply', 'follow-up', 'rest', 'outbound', 'booking-text'));
 ALTER TABLE ai_agent_work ADD COLUMN data jsonb;

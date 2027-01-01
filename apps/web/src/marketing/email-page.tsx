@@ -3,34 +3,46 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Card, Dialog, DialogContent, FieldRow, Icon, Input, Label, Mono, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { sameValue } from '@mados/shared';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { ArrowLeft, Ban, CalendarClock, Eye, FlaskConical, Mail, Pause, Play, RotateCcw, Save, Send, Tags, Trash2 } from 'lucide-react';
+import { ArrowLeft, Ban, CalendarClock, Eye, FlaskConical, Mail, Pause, PencilLine, Play, RotateCcw, Save, Send, Tags, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { DateTimeInput, ZoneNote } from '../shared/date-input.tsx';
 import { useApi, useOptionalApi, useSession, useToolQuery } from '../api/api-context.tsx';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { MergeFieldPicker, UnknownMergeFields, useMergeCheck, withMergeField } from '../shared/merge-fields.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { fromZonedInput, toZonedInput } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
-import { ContactName, ReadState, errorOf, useAct } from '../money/common.tsx';
+import { ContactName, ReadState, blocksIn, errorOf, useAct, useIntent } from '../money/common.tsx';
+import { TEMPLATE_READS, type Template } from '../money/email/templates-page.tsx';
+import { ConfirmDialog } from '../money/payments/list-parts.tsx';
 import { lineAdapter } from '../money/email/write-adapters.ts';
 import { WriteWithAi, textareaAdapter } from '../shared/write-with-ai.tsx';
 import { contactKind } from '../records/kinds.ts';
+import { NotDone } from '../records/list/not-done.tsx';
 import { BulkDialog } from '../records/list/bulk-actions.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
-import { useDraft } from '../shared/drafts.ts';
-import { PostalAddressNotice, useMissingAddress } from './postal-address.tsx';
-import { ApprovalBadge, ApprovalCard, ApprovalRequired, StatusBadge, useZone, useZonedFormat } from './common.tsx';
-import { AudienceCard, SenderSelect, TemplateSelect, audienceDraft, audienceInput, emptyAudience, useTemplates, type AudienceDraft, type Named } from './email-parts.tsx';
-import { CAMPAIGN_READS, NOT_GONE, type ApprovalRequest, type ApprovalState, type CampaignStatus } from './types.ts';
+import { useDraft, useFormKey, withServer } from '../shared/drafts.ts';
+import { EMAIL_LIST_READS } from './email-list.tsx';
+import { ApprovalBadge, ApprovalCard, ApprovalRequired, EmailStatusBadge, useZone, useZonedFormat } from './common.tsx';
+import { AudienceCard, SenderSelect, TemplateSelect, audienceDraft, audienceInput, emptyAudience, type AudienceDraft, type Named } from './email-parts.tsx';
+import { CAMPAIGN_READS, NOT_GONE, type ApprovalRequest, type ApprovalState, type CampaignStatus, type SentTo } from './types.ts';
+import { EMAIL_TEMPLATES, ListedPicker } from '../shared/listed-picker.tsx';
+
+type JudgeBy = 'opens' | 'clicks' | 'replies';
+
+const isPlain = (document: unknown): boolean => {
+  const [only, ...more] = blocksIn(document);
+  return more.length === 0 && only?.type === 'text' && only.props?.['plain'] === true;
+};
 
 interface AbTest {
   variant: { subject: string | null; previewText: string | null; templateId: string | null; templateName: string | null };
   testPercent: number;
   waitHours: number;
-  judgeBy: 'opens' | 'clicks';
+  judgeBy: JudgeBy;
   status: 'draft' | 'testing' | 'decided' | 'cancelled' | 'failed';
   winner: 'a' | 'b' | null;
   decideAt: string | null;
@@ -58,6 +70,7 @@ interface EmailCampaign {
   approval: ApprovalState;
   approvalComment: string | null;
   contentVersion: number;
+  sentTo?: SentTo;
   approvalRequest?: ApprovalRequest | null;
 }
 
@@ -75,7 +88,7 @@ interface Draft extends AudienceDraft {
   windowTo: string;
   recipientTimeZone: boolean;
   notes: string;
-  at: string;
+  at: string | null;
   batch: boolean;
   batchSize: number;
   batchMinutes: number;
@@ -96,7 +109,7 @@ const blank: Draft = {
   recipientTimeZone: false,
   ...emptyAudience,
   notes: '',
-  at: '',
+  at: null,
   batch: false,
   batchSize: 500,
   batchMinutes: 60,
@@ -104,7 +117,7 @@ const blank: Draft = {
 
 const WEEK = [1, 2, 3, 4, 5, 6, 0] as const;
 
-function draftOf(c: EmailCampaign, zone: string): Draft {
+function draftOf(c: EmailCampaign): Draft {
   return {
     ...blank,
     name: c.name,
@@ -121,58 +134,73 @@ function draftOf(c: EmailCampaign, zone: string): Draft {
     recipientTimeZone: c.recipientTimeZone,
     ...audienceDraft(c.audience),
     notes: c.notes,
-    at: c.scheduledAt ? toZonedInput(c.scheduledAt, zone) : '',
+    at: c.scheduledAt,
   };
 }
 
-const refusedOnSend = new Map<string, ToolCallError>();
-
-const NONE = 'none';
+const subjectOfTemplate = new Map<string, string>();
 
 const GOING: readonly CampaignStatus[] = ['scheduled', 'sending', 'paused', 'publishing'];
 
 export function EmailCampaignScreen() {
   const { subAccountId, campaignId } = useParams({ strict: false });
   const api = useOptionalApi();
+  const { key, becomes } = useFormKey(`${String(subAccountId)}:${String(campaignId)}`);
   if (!api || !subAccountId || !campaignId) return <ModulePage module="marketing" />;
-  return <EmailCampaignPage key={`${subAccountId}:${campaignId}`} subAccountId={subAccountId} campaignId={campaignId} />;
+  return <EmailCampaignPage key={key} subAccountId={subAccountId} campaignId={campaignId} onMade={(id) => becomes(`${subAccountId}:${id}`)} />;
 }
 
-function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string; campaignId: string }) {
+function EmailCampaignPage({ subAccountId, campaignId, onMade }: { subAccountId: string; campaignId: string; onMade: (id: string) => void }) {
   const { t, format } = useApp();
   const navigate = useNavigate();
+  const api = useApi();
   const act = useAct();
   const zone = useZone();
   const zf = useZonedFormat(zone);
   const isNew = campaignId === 'new';
   const campaign = useToolQuery('email-campaigns.get', isNew ? null : { id: campaignId });
-  const templates = useTemplates();
   const kept = useDraft<Draft>('email-campaign-new');
   const [draft, setDraft] = useState<Draft>(() => (isNew ? (kept.start ?? blank) : blank));
-  const [loaded, setLoaded] = useState<string | null>(null);
-  const [error, setError] = useState<ToolCallError | null>(() => {
-    const carried = refusedOnSend.get(campaignId) ?? null;
-    refusedOnSend.delete(campaignId);
-    return carried;
-  });
+  const server = useRef(blank);
+  const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
   const [spam, setSpam] = useState<{ score: number; warnings: { message: string }[] } | null>(null);
   const merge = useMergeCheck();
+  const [deadButton, setDeadButton] = useState<{ message: string; templateId: string | null } | null>(null);
   const pendingLater = useRef(false);
   const [made, setMade] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirming, setConfirming] = useState<{ what: 'send' | 'resend'; id: string; count: number } | null>(null);
+  const resending = useIntent();
+  const [published, setPublished] = useState(0);
   const c = campaign.data;
+  const scheduled = c?.status === 'scheduled';
+  const open = isNew || (c !== undefined && NOT_GONE.includes(c.status) && !scheduled && !c.sentTo?.count);
+  const variantTemplateId = c?.abTest?.variant.templateId ?? null;
+  const template = useToolQuery('email-templates.get', open && draft.templateId ? { id: draft.templateId } : null).data;
+  const variantTemplate = useToolQuery('email-templates.get', open && variantTemplateId ? { id: variantTemplateId } : null).data;
+  const unpublished = [template, variantTemplate].filter((x) => x !== undefined).filter((x) => x.draft !== null);
   const deletable = c !== undefined && !GOING.includes(c.status) && c.status !== 'sent';
   useEffect(() => {
     if (!c) return;
-    const key = `${c.id}:${String(c.contentVersion)}:${c.status}`;
-    if (key !== loaded) {
-      setDraft(draftOf(c, zone));
-      setLoaded(key);
-    }
-  }, [c, zone, loaded]);
-  const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
+    const was = server.current;
+    const now = draftOf(c);
+    server.current = now;
+    setDraft((d) => {
+      const next = withServer(d, was, now);
+      return open ? next : { ...now, at: next.at };
+    });
+  }, [c, open]);
+  const templateSubject = template?.subject;
+  useEffect(() => {
+    const was = subjectOfTemplate.get(campaignId);
+    if (was === undefined || templateSubject === undefined || templateSubject === was || (!isNew && !c)) return;
+    subjectOfTemplate.delete(campaignId);
+    setDraft((d) => (d.subject === was ? { ...d, subject: templateSubject } : d));
+  }, [campaignId, isNew, c, templateSubject]);
+  const set = (change: Partial<Draft>) => (scheduling ? undefined : setDraft((d) => ({ ...d, ...change })));
   useEffect(() => {
     if (isNew) kept.keep(draft);
   }, [isNew, kept, draft]);
@@ -187,38 +215,49 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
     draftNow.current = { ...draftNow.current, ...change };
     set(change);
   };
-  const open = isNew || (c !== undefined && NOT_GONE.includes(c.status));
-  const missingAddress = useMissingAddress(subAccountId, open && (c?.purpose ?? 'marketing') === 'marketing');
   const fail = (e: ToolCallError) => {
     setError(e);
     return true;
   };
 
-  const input = (picked?: { templateId: string; subject?: string | undefined }) => ({
-    templateId: picked?.templateId ?? draft.templateId,
-    name: draft.name.trim(),
-    subject: picked?.subject ?? draft.subject,
-    previewText: draft.previewText,
-    from: draft.from || null,
-    fromName: draft.fromName.trim() || null,
-    replyTo: draft.replyTo.trim() || null,
-    sendWindow: draft.windowOn ? { days: draft.days, from: draft.windowFrom, to: draft.windowTo } : null,
-    recipientTimeZone: draft.recipientTimeZone,
-    audience: audienceInput(draft),
-    notes: draft.notes,
+  const input = (d: Draft) => ({
+    templateId: d.templateId,
+    name: d.name.trim(),
+    subject: d.subject,
+    previewText: d.previewText,
+    from: d.from || null,
+    fromName: d.fromName.trim() || null,
+    replyTo: d.replyTo.trim() || null,
+    sendWindow: d.windowOn ? { days: d.days, from: d.windowFrom, to: d.windowTo } : null,
+    recipientTimeZone: d.recipientTimeZone,
+    audience: audienceInput(d),
+    notes: d.notes,
+    scheduledAt: d.at,
   });
 
-  const openCampaign = (id: string, refusal?: ToolCallError) => {
-    if (refusal) refusedOnSend.set(id, refusal);
+  const openCampaign = (id: string) => {
+    if (isNew) onMade(id);
     void navigate({ to: '/s/$subAccountId/marketing/emails/$campaignId', params: { subAccountId, campaignId: id }, replace: true });
   };
 
+  const hold = (r: EmailCampaign) => api.cache.update<EmailCampaign>('email-campaigns.get', (held) => (held.id === r.id ? { ...held, ...r } : held));
+
   const save = async (openPage = true, picked?: { templateId: string; subject?: string | undefined }): Promise<string | null> => {
     setError(null);
+    const sent: Draft = { ...draft, templateId: picked?.templateId ?? draft.templateId, subject: picked?.subject ?? draft.subject };
+    const apply = () => {
+      const { batch, batchSize, batchMinutes } = server.current;
+      server.current = { ...sent, batch, batchSize, batchMinutes };
+    };
+    const took = (r: EmailCampaign) => {
+      apply();
+      hold(r);
+    };
     if (isNew && made === null) {
-      const created = await act({ tool: 'email-campaigns.create', input: input(picked), done: () => t('marketing.email.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
+      const created = await act({ tool: 'email-campaigns.create', input: input(sent), apply, done: () => t('marketing.email.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
       if (!created) return null;
       kept.clear();
+      api.cache.set(`email-campaigns.get ${JSON.stringify({ id: created.id })}`, created);
       if (openPage) openCampaign(created.id);
       else setMade(created.id);
       return created.id;
@@ -226,14 +265,15 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
     const id = isNew ? made : (c?.id ?? null);
     if (id === null) return null;
     if (!isNew && !open) return id;
-    const done = await act({ tool: 'email-campaigns.update', input: { id, ...input(picked) }, done: () => t('marketing.email.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
+    const done = await act({ tool: 'email-campaigns.update', input: { id, ...input(sent) }, apply: took, done: () => t('marketing.email.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
     if (done && isNew && openPage) openCampaign(id);
     return done ? id : null;
   };
 
-  const openEditor = async (templateId: string, subject?: string) => {
-    const id = open ? await save(false, { templateId, subject }) : (c?.id ?? null);
-    if (!id) return;
+  const toEditor = async (id: string, templateId: string, subject: string | null) => {
+    const before = await api.call('email-templates.get', { id: templateId }).catch(() => null);
+    if (before && before.subject === subject) subjectOfTemplate.set(id, subject);
+    else subjectOfTemplate.delete(id);
     void navigate({
       to: '/s/$subAccountId/email-templates/$templateId',
       params: { subAccountId, templateId },
@@ -241,14 +281,70 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
     });
   };
 
-  const send = async (later: boolean, anyway = false) => {
+  const openEditor = async (templateId: string, subject?: string) => {
+    const id = open ? await save(false, { templateId, subject }) : (c?.id ?? null);
+    if (id) await toEditor(id, templateId, subject ?? draft.subject);
+  };
+
+  const reviewChanges = async (templateId: string) => {
+    const id = await save(false);
+    if (id) await toEditor(id, templateId, templateId === draft.templateId ? draft.subject : null);
+  };
+
+  const publish = async (shown: Template) => {
     setBusy(true);
     try {
-      const moveTo = later && c?.status === 'scheduled' && c.scheduledAt !== null ? fromZonedInput(draft.at, zone) : null;
-      if (moveTo && c?.scheduledAt && Date.parse(c.scheduledAt) !== Date.parse(moveTo)) {
-        await act({ tool: 'campaigns.reschedule', input: { id: c.id, scheduledAt: moveTo }, done: () => t('marketing.moved', { when: zf.dateTime(new Date(moveTo)) }), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail });
-        return;
-      }
+      const latest = await api.call('email-templates.get', { id: shown.id });
+      if (latest.draft && latest.draft.version === latest.version) {
+        if (latest.id === draft.templateId && latest.subject === draft.subject) subjectOfTemplate.set(campaignId, latest.subject);
+        const { name, subject, document } = latest.draft;
+        const done = await act({ tool: 'email-templates.update', input: { id: latest.id, name, subject, document: blocksIn(document) }, done: (r) => t('money.email.saved', { version: r.version }), refresh: TEMPLATE_READS, onError: fail });
+        if (done) setPublished((n) => n + 1);
+      } else api.cache.invalidate(...TEMPLATE_READS);
+    } catch (caught) {
+      setError(errorOf(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const start = async (id: string, at: string | null) => {
+    const sent = await act({
+      tool: 'email-campaigns.schedule',
+      input: { id, ...(at ? { at } : {}), ...(draft.batch ? { batch: { size: draft.batchSize, everyMinutes: draft.batchMinutes } } : {}) },
+      done: (r) => t(r.approval === 'requested' ? 'marketing.approval.sent' : at ? 'marketing.email.scheduled' : 'marketing.email.sending'),
+      refresh: [...CAMPAIGN_READS, 'email-campaigns.results.get'],
+      undoable: false,
+      apply: hold,
+      onError: fail,
+    });
+    if (sent) setSpam(sent.spam);
+    if (isNew) openCampaign(id);
+  };
+
+  const ask = async (what: 'send' | 'resend', id: string) => {
+    setError(null);
+    try {
+      const count = what === 'send' ? (await api.call('email-campaigns.preview', { id })).recipients : (await api.call('email-campaigns.results.contacts', { id, event: 'not-opened' })).contactIds.length;
+      setConfirming({ what, id, count });
+    } catch (caught) {
+      setError(errorOf(caught));
+    }
+  };
+
+  const during = async (work: () => Promise<unknown>, schedules = false) => {
+    setBusy(true);
+    setScheduling(schedules);
+    try {
+      await work();
+    } finally {
+      setBusy(false);
+      setScheduling(false);
+    }
+  };
+
+  const send = (later: boolean, anyway = false) =>
+    during(async () => {
       const id = await save(false);
       if (!id) return;
       if (!anyway && (await merge.stops({ texts: [draft.subject, draft.previewText], ...(draft.templateId ? { emailTemplateId: draft.templateId } : {}) }))) {
@@ -256,33 +352,37 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
         return;
       }
       merge.clear();
-      const at = later ? fromZonedInput(draft.at, zone) : null;
-      const caught: { refusal: ToolCallError | null } = { refusal: null };
-      const sent = await act({
-        tool: 'email-campaigns.schedule',
-        input: { id, ...(at ? { at } : {}), ...(draft.batch ? { batch: { size: draft.batchSize, everyMinutes: draft.batchMinutes } } : {}) },
-        done: () => (at ? t('marketing.email.scheduled') : t('marketing.email.sending')),
-        refresh: [...CAMPAIGN_READS, 'email-campaigns.results.get'],
-        undoable: false,
-        onError: (e) => {
-          caught.refusal = e;
-          return fail(e);
-        },
-      });
-      if (!sent) {
-        if (isNew && caught.refusal) openCampaign(id, caught.refusal);
-        return;
-      }
-      setSpam(sent.spam);
-      if (isNew) openCampaign(id);
-    } finally {
-      setBusy(false);
-    }
-  };
+      const checked = await Promise.all([draft.templateId, variantTemplateId].map(async (templateId) => (templateId ? api.call('email.spam-check', { templateId }).catch(() => null) : null)));
+      const which = checked.findIndex((check) => check?.warnings.some((w) => w.code === 'button-link'));
+      const dead = checked[which]?.warnings.find((w) => w.code === 'button-link');
+      setDeadButton(dead ? { message: dead.message, templateId: which === 0 ? draft.templateId : null } : null);
+      if (dead) return;
+      if (!later) return ask('send', id);
+      if (draft.at) await start(id, draft.at);
+    }, later);
+
+  const confirmed = () =>
+    during(async () => {
+      if (!confirming) return;
+      if (confirming.what === 'send') {
+        if (sameValue(input(draft), input(server.current)) || (await save(false)) !== null) await start(confirming.id, null);
+      } else await act({ tool: 'email-campaigns.resend', input: { id: confirming.id }, intent: resending, done: (r) => t(r.approval === 'requested' ? 'marketing.approval.sent' : 'marketing.email.resent'), refresh: [...CAMPAIGN_READS, 'email-campaigns.results.get', 'email-campaigns.results.contacts'], undoable: false, onError: fail });
+      setConfirming(null);
+    });
+
+  const move = (at: string) =>
+    during(() => act({ tool: 'campaigns.reschedule', input: { id: campaignId, scheduledAt: at }, done: (r) => (r.approval === 'requested' ? t('marketing.approval.sent') : t('marketing.moved', { when: zf.dateTime(new Date(at)) })), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail }));
+
+  const editCopy = () =>
+    during(async () => {
+      const stopped = await act({ tool: 'email-campaigns.cancel', input: { id: campaignId }, done: () => t('marketing.email.cancelled'), refresh: [...EMAIL_LIST_READS], undoable: false, onError: fail });
+      if (!stopped || stopped.sends.some((x) => x.done > 0)) return;
+      const copy = await act({ tool: 'email-campaigns.duplicate', input: { id: campaignId }, done: () => t('marketing.emails.duplicated'), refresh: [...EMAIL_LIST_READS], undoable: false, onError: fail });
+      if (copy) openCampaign(copy.id);
+    });
   const cancel = () => void act({ tool: 'email-campaigns.cancel', input: { id: campaignId }, done: () => t('marketing.email.cancelled'), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail });
   const pause = () => void act({ tool: 'email-campaigns.pause', input: { id: campaignId }, done: () => t('marketing.email.paused'), refresh: [...CAMPAIGN_READS, 'email-campaigns.results.get', 'email-campaigns.list'], undoable: false, onError: fail });
   const resume = () => void act({ tool: 'email-campaigns.resume', input: { id: campaignId }, done: () => t('marketing.email.resumed'), refresh: [...CAMPAIGN_READS, 'email-campaigns.results.get', 'email-campaigns.list'], undoable: false, onError: fail });
-  const resend = () => void act({ tool: 'email-campaigns.resend', input: { id: campaignId }, done: () => t('marketing.email.resent'), refresh: [...CAMPAIGN_READS, 'email-campaigns.results.get'], undoable: false, onError: fail });
   const remove = async () => {
     setBusy(true);
     try {
@@ -293,16 +393,62 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
       setBusy(false);
     }
   };
+  const moveTo = scheduled && c.scheduledAt && draft.at !== c.scheduledAt ? draft.at : null;
   const body = (
     <div className="grid gap-4 px-6 py-4 lg:grid-cols-3" data-testid="email-editor">
       <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
         <ApprovalRequired error={error} />
-        {missingAddress ? <PostalAddressNotice subAccountId={subAccountId} missing={missingAddress} /> : null}
-        {error && error.code !== 'approval_required' && !(missingAddress && 'setup' in error.body && error.body.setup === true) ? <Notice tone="danger" title={error.message} data-testid="email-error" /> : null}
+        {error && error.code !== 'approval_required' ? <Notice tone="danger" title={error.message} data-testid="email-error" /> : null}
+        {deadButton ? (
+          <Notice
+            tone="danger"
+            title={deadButton.message}
+            action={
+              deadButton.templateId ? (
+                <Button size="sm" onClick={() => void openEditor(draft.templateId)}>
+                  {t('marketing.email.editEmail')}
+                </Button>
+              ) : undefined
+            }
+            data-testid="email-dead-button"
+          />
+        ) : null}
         {spam && spam.warnings.length ? <Notice tone="warning" title={t('marketing.email.spam', { score: spam.score })} description={spam.warnings.map((w) => w.message).join(' · ')} /> : null}
+        {scheduled ? (
+          <Notice
+            tone="info"
+            title={t('marketing.email.locked')}
+            description={t('marketing.email.lockedHint')}
+            data-testid="email-locked"
+            action={
+              <Button size="sm" disabled={busy} onClick={() => void editCopy()} data-testid="email-edit-copy">
+                <Icon icon={PencilLine} size="sm" />
+                {t('marketing.email.editCopy')}
+              </Button>
+            }
+          />
+        ) : null}
+        {unpublished.map((x) => {
+          const older = x.draft?.version !== x.version;
+          return (
+            <Notice
+              key={x.id}
+              tone="warning"
+              title={t('marketing.email.unpublished', { name: x.name })}
+              description={older ? t('marketing.email.unpublishedOlder') : t('money.email.unsavedDescription')}
+              data-testid="email-unpublished"
+              action={
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => void (older ? reviewChanges(x.id) : publish(x))} data-testid="email-publish">
+                  {older ? t('marketing.email.editEmail') : t('marketing.email.publish')}
+                </Button>
+              }
+            />
+          );
+        })}
         {merge.unknown ? (
           <UnknownMergeFields
             fields={merge.unknown}
+            held={merge.held}
             goAhead={t('shared.mergeFields.sendAnyway')}
             onGoAhead={() => {
               merge.clear();
@@ -311,7 +457,8 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
             onBack={merge.clear}
           />
         ) : null}
-        {c && !open ? <ResultsCard id={c.id} sentAt={c.scheduledAt} /> : null}
+        {c && !open && !scheduled ? <ResultsCard id={c.id} sentAt={c.scheduledAt} /> : null}
+        {c?.status === 'failed' && open ? <NotSent id={c.id} /> : null}
         <Card title={t('marketing.email.details')}>
           <div className="grid gap-3 p-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1 sm:col-span-2">
@@ -360,17 +507,21 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
           </div>
         </Card>
         <AudienceCard value={draft} onChange={(a) => set(a)} open={open} />
-        {c && !isNew ? <Preview id={c.id} /> : null}
-        {c && !isNew && (open || c.abTest) ? <AbTestCard campaign={c} open={open} onError={fail} templates={templates.data?.templates ?? []} /> : null}
+        {c && !isNew ? <Preview key={published} id={c.id} before={async () => !open || (await save(false)) !== null} refused={error?.message ?? null} /> : null}
+        {c && !isNew && (open || c.abTest) ? <AbTestCard campaign={c} open={open} onError={fail} /> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-4">
         <Card title={t('marketing.post.when')}>
           <div className="flex flex-col gap-2 p-3">
-            {c?.scheduledAt && !open ? <p className="text-body">{format.dateTime(new Date(c.scheduledAt))}</p> : null}
+            {c?.scheduledAt && !open && !scheduled ? <p className="text-body">{format.dateTime(new Date(c.scheduledAt))}</p> : null}
+            {open || scheduled ? (
+              <>
+                <Label htmlFor="email-at">{t('marketing.post.time')}</Label>
+                <DateTimeInput id="email-at" zone={zone} value={draft.at} onChange={(at) => set({ at })} data-testid="email-at" />
+              </>
+            ) : null}
             {open ? (
               <>
-                <Label htmlFor="email-at">{t('marketing.post.time', { zone })}</Label>
-                <Input id="email-at" type="datetime-local" value={draft.at} onChange={(e) => set({ at: e.target.value })} data-testid="email-at" />
                 <label className="flex items-center gap-2 text-body text-text-secondary">
                   <Switch checked={draft.batch} onCheckedChange={(on) => set({ batch: on })} />
                   {t('marketing.email.batch')}
@@ -414,7 +565,7 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
                   <span className="text-text-muted">{t('marketing.email.windowTo')}</span>
                   <Input className="w-28" type="time" aria-label={t('marketing.email.windowToLabel')} value={draft.windowTo} readOnly={!open} onChange={(e) => set({ windowTo: e.target.value })} data-testid="email-window-to" />
                 </div>
-                {open ? null : <p className="text-small text-text-muted">{t('marketing.zone', { zone })}</p>}
+                {open ? null : <ZoneNote zone={zone} />}
               </div>
             ) : null}
             <label className="flex items-center gap-2 text-body text-text-secondary">
@@ -423,7 +574,7 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
             </label>
           </div>
         </Card>
-        {c && !isNew ? <ApprovalCard campaignId={c.id} request={c.approvalRequest} contentVersion={c.contentVersion} open={open} beforeAsk={async () => (await save()) !== null} /> : null}
+        {c && !isNew && (open || c.approvalRequest) ? <ApprovalCard campaignId={c.id} request={c.approvalRequest} contentVersion={c.contentVersion} open={open} beforeAsk={async () => (await save()) !== null} /> : null}
         <Card title={t('marketing.post.notes')}>
           <div className="flex items-start gap-1 p-3">
             <Textarea ref={notesField} aria-label={t('marketing.post.notes')} rows={3} className="flex-1" value={draft.notes} readOnly={!open} onChange={(e) => set({ notes: e.target.value })} />
@@ -443,7 +594,7 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
               <Icon icon={ArrowLeft} size="sm" className="rtl:-scale-x-100" />
             </Button>
             {isNew ? t('marketing.email.new') : c?.name || t('marketing.email.title')}
-            {c ? <StatusBadge status={c.status} /> : null}
+            {c ? <EmailStatusBadge item={c} /> : null}
             {c && c.status !== 'waiting-approval' ? <ApprovalBadge approval={c.approval} /> : null}
           </span>
         }
@@ -473,15 +624,21 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
                   <Icon icon={Save} size="sm" />
                   {t('marketing.post.saveDraft')}
                 </Button>
-                <Button disabled={busy || !draft.templateId || missingAddress !== null} onClick={() => void send(false)} data-testid="email-send-now">
+                <Button disabled={busy || !draft.templateId} onClick={() => void send(false)} data-testid="email-send-now">
                   <Icon icon={Send} size="sm" />
                   {t('marketing.email.sendNow')}
                 </Button>
-                <Button variant="primary" disabled={busy || !draft.templateId || !draft.at || missingAddress !== null} onClick={() => void send(true)} data-testid="email-schedule">
+                <Button variant="primary" disabled={busy || !draft.templateId || !draft.at} onClick={() => void send(true)} data-testid="email-schedule">
                   <Icon icon={CalendarClock} size="sm" />
                   {t('marketing.post.schedule')}
                 </Button>
               </>
+            ) : null}
+            {scheduled ? (
+              <Button variant="primary" disabled={busy || !moveTo} onClick={() => (moveTo ? void move(moveTo) : undefined)} data-testid="email-move">
+                <Icon icon={CalendarClock} size="sm" />
+                {t('marketing.email.move')}
+              </Button>
             ) : null}
             {c && (c.status === 'scheduled' || c.status === 'sending') ? (
               <Button onClick={pause} data-testid="email-pause">
@@ -502,7 +659,7 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
               </Button>
             ) : null}
             {c && c.status === 'sent' ? (
-              <Button onClick={resend} data-testid="email-resend">
+              <Button disabled={busy} onClick={() => void during(() => ask('resend', campaignId))} data-testid="email-resend">
                 <Icon icon={RotateCcw} size="sm" />
                 {t('marketing.email.resend')}
               </Button>
@@ -510,13 +667,33 @@ function EmailCampaignPage({ subAccountId, campaignId }: { subAccountId: string;
           </>
         }
       />
-      {isNew ? (
+      {isNew || c ? (
         body
       ) : (
         <ReadState query={campaign} empty={() => false} icon={Mail} emptyTitle="" testId="email">
           {() => body}
         </ReadState>
       )}
+      <ConfirmDialog
+        open={confirming !== null}
+        title={
+          !confirming
+            ? ''
+            : confirming.count === 0
+              ? t(confirming.what === 'send' ? 'marketing.email.sendNoOne' : 'marketing.email.resendNoOne')
+              : t(confirming.what === 'send' ? 'marketing.email.sendConfirm' : 'marketing.email.resendConfirm', { count: format.number(confirming.count) })
+        }
+        {...(confirming?.count ? { description: t('marketing.email.skipsOptedOut') } : {})}
+        confirm={confirming?.what === 'resend' ? t('marketing.email.resendNow') : t('marketing.email.sendNow')}
+        keep={t('records.cancel')}
+        tone="primary"
+        busy={busy || !confirming?.count}
+        onConfirm={() => void confirmed()}
+        onClose={() => setConfirming(null)}
+        testId="email-send"
+      >
+        {confirming?.what === 'send' && confirming.count > 0 ? unpublished.map((x) => <Notice key={x.id} tone="warning" title={t('marketing.email.unpublished', { name: x.name })} description={t('money.email.unsavedDescription')} />) : null}
+      </ConfirmDialog>
       {c && !isNew ? <TestSendDialog open={testing} campaignId={c.id} onClose={() => setTesting(false)} /> : null}
       {c && !isNew ? (
         <Dialog open={deleting} onOpenChange={setDeleting}>
@@ -609,14 +786,19 @@ function TestSendDialog({ open, campaignId, onClose }: { open: boolean; campaign
   );
 }
 
-function Preview({ id }: { id: string }) {
+function Preview({ id, before, refused }: { id: string; before: () => Promise<boolean>; refused: string | null }) {
   const { t, format } = useApp();
   const api = useApi();
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [shown, setShown] = useState<{ html: string; recipients: number; subject: string; spam: { score: number; warnings: { message: string }[] } | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [stopped, setStopped] = useState(false);
+  const problem = error ?? (stopped ? refused : null);
   const load = async (d = device) => {
     setError(null);
+    const saved = await before();
+    setStopped(!saved);
+    if (!saved) return setShown(null);
     try {
       setShown(await api.call('email-campaigns.preview', { id, device: d }));
     } catch (caught) {
@@ -650,9 +832,9 @@ function Preview({ id }: { id: string }) {
         </>
       }
     >
-      {error || shown ? (
+      {problem || shown ? (
         <div className="flex flex-col gap-2 p-3">
-          {error ? <Notice tone="danger" title={error} /> : null}
+          {problem ? <Notice tone="danger" title={problem} /> : null}
           {shown ? (
             <>
               <p className="text-body text-text-muted">
@@ -668,7 +850,7 @@ function Preview({ id }: { id: string }) {
   );
 }
 
-function AbTestCard({ campaign, open, onError, templates }: { campaign: EmailCampaign; open: boolean; onError: (e: ToolCallError) => boolean; templates: Named[] }) {
+function AbTestCard({ campaign, open, onError }: { campaign: EmailCampaign; open: boolean; onError: (e: ToolCallError) => boolean }) {
   const { t } = useApp();
   const act = useAct();
   const ab = campaign.abTest;
@@ -680,7 +862,11 @@ function AbTestCard({ campaign, open, onError, templates }: { campaign: EmailCam
   const [templateId, setTemplateId] = useState(ab?.variant.templateId ?? '');
   const [percent, setPercent] = useState(ab?.testPercent ?? 20);
   const [hours, setHours] = useState(ab?.waitHours ?? 4);
-  const [judgeBy, setJudgeBy] = useState<'opens' | 'clicks'>(ab?.judgeBy ?? 'opens');
+  const [picked, setPicked] = useState<JudgeBy>(ab?.judgeBy ?? 'opens');
+  const first = useToolQuery('email-templates.get', campaign.templateId ? { id: campaign.templateId } : null);
+  const second = useToolQuery('email-templates.get', templateId ? { id: templateId } : null);
+  const plain = open && [first.data, second.data].some((one) => one && isPlain(one.document));
+  const judgeBy = plain ? 'replies' : open ? picked : (ab?.judgeBy ?? picked);
   const apply = (variant: object | null) =>
     void act({
       tool: 'email-campaigns.ab-test.set',
@@ -730,19 +916,7 @@ function AbTestCard({ campaign, open, onError, templates }: { campaign: EmailCam
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="ab-template">{t('marketing.ab.template')}</Label>
-              <Select value={templateId || NONE} disabled={!open} onValueChange={(v) => setTemplateId(v === NONE ? '' : v)}>
-                <SelectTrigger id="ab-template">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NONE}>{t('marketing.ab.sameTemplate')}</SelectItem>
-                  {templates.map((x) => (
-                    <SelectItem key={x.id} value={x.id}>
-                      {x.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ListedPicker of={EMAIL_TEMPLATES} id="ab-template" label={t('marketing.ab.template')} value={templateId || null} none={t('marketing.ab.sameTemplate')} disabled={!open} onChange={(id) => setTemplateId(id ?? '')} />
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="ab-percent">{t('marketing.ab.percent')}</Label>
@@ -754,15 +928,25 @@ function AbTestCard({ campaign, open, onError, templates }: { campaign: EmailCam
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="ab-judge">{t('marketing.ab.judgeBy')}</Label>
-              <Select value={judgeBy} disabled={!open} onValueChange={(v) => setJudgeBy(v as 'opens' | 'clicks')}>
-                <SelectTrigger id="ab-judge">
+              <Select value={judgeBy} disabled={!open} onValueChange={(v) => setPicked(v as JudgeBy)}>
+                <SelectTrigger id="ab-judge" aria-describedby={plain ? 'ab-judge-plain' : undefined}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="opens">{t('marketing.ab.opens')}</SelectItem>
-                  <SelectItem value="clicks">{t('marketing.ab.clicks')}</SelectItem>
+                  <SelectItem value="opens" disabled={plain}>
+                    {t('marketing.ab.opens')}
+                  </SelectItem>
+                  <SelectItem value="clicks" disabled={plain}>
+                    {t('marketing.ab.clicks')}
+                  </SelectItem>
+                  <SelectItem value="replies">{t('marketing.ab.replies')}</SelectItem>
                 </SelectContent>
               </Select>
+              {plain ? (
+                <p id="ab-judge-plain" className="text-small text-text-muted">
+                  {t('marketing.ab.plain')}
+                </p>
+              ) : null}
             </div>
             {open ? (
               <div className="flex items-end justify-end">
@@ -798,11 +982,25 @@ function resultsState(r: Results, sentAt: string | null): 'sending' | 'counting'
 
 const FIGURE_LABEL = { delivered: 'marketing.results.delivered', opened: 'marketing.results.opened', clicked: 'marketing.results.clicked', bounced: 'marketing.results.bounced', unsubscribed: 'marketing.results.unsubscribed', complained: 'marketing.results.complained' } as const;
 
+function useSendCounts(): (s: Results['sends'][number]) => string {
+  const { t, format } = useApp();
+  return (s) => t('marketing.results.send', { done: format.number(s.done), total: format.number(s.total), skipped: format.number(s.skipped), failed: format.number(s.failed) });
+}
+
+function NotSent({ id }: { id: string }) {
+  const { t } = useApp();
+  const counts = useSendCounts();
+  const sends = useToolQuery('email-campaigns.results.get', { id }).data?.sends ?? [];
+  const why = sends.find((s) => s.waitingFor)?.waitingFor?.detail;
+  return sends.length ? <Notice tone="danger" title={why ?? t('marketing.email.notSent')} description={sends.map(counts).join(' · ')} action={sends.map((s) => <NotDone key={s.jobId} jobId={s.jobId} count={s.skipped + s.failed} />)} data-testid="email-not-sent" /> : null;
+}
+
 function ResultsCard({ id, sentAt }: { id: string; sentAt: string | null }) {
   const { t, format } = useApp();
   const api = useApi();
   const results = useToolQuery('email-campaigns.results.get', { id });
   const [behind, setBehind] = useState<{ event: ResultEvent; url?: string } | null>(null);
+  const counts = useSendCounts();
   const state = results.data ? resultsState(results.data, sentAt) : null;
   const moving = state === 'sending' || (results.data?.sends.some((s) => s.status === 'waiting') ?? false);
   useEffect(() => {
@@ -853,6 +1051,12 @@ function ResultsCard({ id, sentAt }: { id: string; sentAt: string | null }) {
                     </div>
                   );
                 })}
+                {r.sales ? (
+                  <div className="col-span-2 rounded-md border border-border p-2 sm:col-span-3" data-testid="email-figure-sales">
+                    <p className="text-small text-text-muted">{t('marketing.results.sales')}</p>
+                    <p className="font-mono text-mono text-text">{format.micros(r.sales.amountMicros, r.sales.currency)}</p>
+                  </div>
+                ) : null}
               </div>
               {r.openTracking ? (
                 <Button size="sm" variant="ghost" className="self-start" onClick={() => setBehind({ event: 'not-opened' })} data-testid="email-not-opened">
@@ -861,8 +1065,9 @@ function ResultsCard({ id, sentAt }: { id: string; sentAt: string | null }) {
               ) : null}
               {r.sends.map((s) => (
                 <p key={s.jobId} className="text-small text-text-muted">
-                  {t('marketing.results.send', { done: format.number(s.done), total: format.number(s.total), skipped: format.number(s.skipped), failed: format.number(s.failed) })}
+                  {counts(s)}
                   {s.waitingFor ? ` · ${s.waitingFor.detail}` : ''}
+                  <NotDone jobId={s.jobId} count={s.skipped + s.failed} />
                 </p>
               ))}
               {r.versions.length ? (
@@ -873,6 +1078,7 @@ function ResultsCard({ id, sentAt }: { id: string; sentAt: string | null }) {
                       <TableHead>{t('marketing.email.subject')}</TableHead>
                       <TableHead className="text-end">{t('marketing.results.opened')}</TableHead>
                       <TableHead className="text-end">{t('marketing.results.clicked')}</TableHead>
+                      {r.versions.some((v) => v.replied !== null) ? <TableHead className="text-end">{t('marketing.ab.replies')}</TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -888,6 +1094,11 @@ function ResultsCard({ id, sentAt }: { id: string; sentAt: string | null }) {
                         <TableCell className="text-end">
                           <Mono>{pct(v.clickRate)}</Mono>
                         </TableCell>
+                        {r.versions.some((v) => v.replied !== null) ? (
+                          <TableCell className="text-end">
+                            <Mono>{v.replied === null ? '–' : format.number(v.replied)}</Mono>
+                          </TableCell>
+                        ) : null}
                       </TableRow>
                     ))}
                   </TableBody>

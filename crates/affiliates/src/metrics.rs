@@ -91,7 +91,7 @@ fn revenue(d: &Map<String, Value>, _at: &str) -> Option<FactOf> {
         value: Some(num_of(d.get("saleMicros")).unwrap_or(0.0)),
         currency: Some(str_of(d.get("currency"))),
         contact_id: Some(who.contact_id.clone()),
-        dims: who.dims(vec![("kind", json!("sale"))]),
+        dims: who.dims(vec![("kind", json!(if d.get("saleKind").and_then(Value::as_str) == Some("refund-failed") { "refund" } else { "sale" }))]),
         ..FactOf::default()
     })
 }
@@ -160,7 +160,7 @@ fn paid(d: &Map<String, Value>, _at: &str) -> Option<FactOf> {
 }
 
 fn projection(event: &str, fact: &str, project: fn(&Map<String, Value>, &str) -> Option<FactOf>) -> Projection {
-    Projection { event: event.into(), fact: fact.into(), project: Arc::new(project) }
+    Projection { event: event.into(), fact: fact.into(), each: None, project: Arc::new(project) }
 }
 
 const FIELDS: [&str; 2] = ["programId", "affiliateId"];
@@ -169,6 +169,7 @@ fn facts(fact: &str, measure: Measure, filter_where: Option<(&str, &str)>) -> Me
     MetricSource::Facts(FactSource {
         fact: fact.into(),
         measure,
+        running: false,
         site_totals: false,
         filter_where: filter_where.map(|(k, v)| [(k.to_owned(), json!(v))].into_iter().collect()),
         contact_fields: None,

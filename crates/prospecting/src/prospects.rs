@@ -9,6 +9,7 @@ use madops_base::db::{Db, Row};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
+use madops_base::kit::list_query::Page;
 use madops_base::params;
 use madops_base::record::{Place, changed, db_of, invalid, one, place_of, seen_live_ids, unseen_ids};
 use madops_base::shared::js::trim;
@@ -138,8 +139,8 @@ pub async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub async fn linked_contact(db: &Db, place: &Place, id: &str) -> Result<Option<String>, Error> {
     let row = one(db, "SELECT CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AS other FROM record_links l
-        JOIN records o ON o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id AND o.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END
-        WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.deleted_at IS NULL AND (l.from_id = $3 OR l.to_id = $3) AND o.kind = 'contact' AND o.deleted_at IS NULL
+        CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND r.kind = 'contact' AND r.deleted_at IS NULL OFFSET 0) o
+        WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.deleted_at IS NULL AND (l.from_id = $3 OR l.to_id = $3)
         ORDER BY l.created_at, l.id LIMIT 1", params![&place.sub_account_id,&place.account_id,id]).await?;
     Ok(row.and_then(|r| r.str("other")))
 }
@@ -184,7 +185,8 @@ pub async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let visibility = &ctx.visibility;
-    let found = db
+    let page = Page::of(&input, 200);
+    let mut found = db
         .query(
             "SELECT p.id FROM prospects p JOIN records r ON r.sub_account_id = p.sub_account_id AND r.account_id = p.account_id AND r.id = p.id
              WHERE p.sub_account_id = $1 AND p.account_id = $2 AND r.deleted_at IS NULL
@@ -192,7 +194,7 @@ pub async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                AND (NOT $5::boolean OR r.id::text = ANY ($6::text[])
                  OR EXISTS (SELECT 1 FROM record_state s WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.record_id = r.id AND s.owner_id = $7::uuid)
                  OR EXISTS (SELECT 1 FROM record_followers f WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.record_id = r.id AND f.user_id = $7::uuid))
-             ORDER BY r.created_at DESC, p.id DESC LIMIT $8",
+             ORDER BY r.created_at DESC, p.id DESC LIMIT $8 OFFSET $9",
             params![
                 &place.sub_account_id,
                 &place.account_id,
@@ -201,14 +203,16 @@ pub async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 visibility.only_assigned,
                 visibility.record_ids.as_deref().unwrap_or_default(),
                 if visibility.only_assigned { visibility.viewer_id.as_deref() } else { None },
-                input["limit"].as_i64().unwrap_or(200)
+                page.limit + 1,
+                page.offset
             ],
         )
         .await?;
+    let cursor = page.cursor_after(&mut found);
     let ids: Vec<_> = found.iter().map(|r| r.string("id")).collect();
     let ids = seen_live_ids(&ctx, &place, &ids).await?;
     let prospects = store::read(db, &place, &ids).await?;
-    Ok(json!({"prospects":prospects, "providerSearchAvailable":provider(&ctx).await?.available}))
+    Ok(json!({"prospects":prospects, "cursor":cursor, "providerSearchAvailable":provider(&ctx).await?.available}))
 }
 
 pub async fn save_draft(input: Value, ctx: Ctx) -> Result<Value, Error> {

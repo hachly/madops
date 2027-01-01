@@ -36,6 +36,7 @@ pub const TOKEN_PURPOSE: &str = "mail-sync.refresh-token";
 pub const LIMIT_WAIT: i64 = 30_000;
 const OUTAGE_WAIT: i64 = 5_000;
 const SEND_ANSWER: i64 = 120_000;
+const FILE_TRIES: u32 = 3;
 
 #[derive(Clone)]
 pub struct SignIn {
@@ -91,9 +92,10 @@ pub struct State {
     pub in_flight: HashSet<String>,
     pub again: HashSet<String>,
     pub watch_retry: HashMap<String, i64>,
+    file_tries: HashMap<String, u32>,
     pub sessions: HashMap<String, crate::imap::Running>,
     pub session_retry: HashMap<String, i64>,
-    pub pumping: bool,
+    pub pumps: usize,
     pub tasks: Vec<JoinHandle<()>>,
 }
 
@@ -106,6 +108,7 @@ pub struct Inner {
     hook_base: String,
     pub state: Mutex<State>,
     notice_key: String,
+    pub gmail_turn: tokio::sync::RwLock<()>,
 }
 
 impl Deref for Service {
@@ -142,6 +145,7 @@ impl Service {
             hook_base: platform.settings()?.hook_base.clone(),
             state: Mutex::default(),
             notice_key: b64url(&platform.key("mail-sync-notices")?),
+            gmail_turn: tokio::sync::RwLock::default(),
         })))
     }
 
@@ -387,6 +391,19 @@ impl SendHooks<'_> {
         (self.options.may_write)()
     }
 
+    pub async fn left(&self) -> Result<Option<String>, Error> {
+        let row = self
+            .service
+            .system()
+            .await?
+            .query_opt(
+                "SELECT substr(match, 4) AS id FROM mail_sync.sends WHERE sign_in = $1 AND ref = $2 AND match LIKE 'id:%' AND provider_id IS NULL",
+                params![self.sign_in, self.reference],
+            )
+            .await?;
+        Ok(row.and_then(|row| row.str("id")))
+    }
+
     pub async fn discard(&self, key: &str) -> Result<(), Error> {
         self.service
             .system()
@@ -506,6 +523,42 @@ impl MailSync for Service {
         }
     }
 
+    async fn files(&self, reference: &str, at: &str) -> Result<Option<Vec<MailFile>>, Error> {
+        let Some(row) = self.load(reference).await?.filter(|row| row.status == "live") else { return Ok(None) };
+        let found = match self.apps().named(&row.provider) {
+            Some(provider) => self.with_access(&row, |token| async move { provider.files(&token, at, self.now()).await }).await,
+            None => match self.imap_session(&row).await {
+                Ok(session) => session.files(at, self.now()).await,
+                Err(e) => Err(e),
+            },
+        };
+        let mail = format!("{reference} {at}");
+        let failed = match found {
+            Ok(files) => {
+                self.state.lock().unwrap().file_tries.remove(&mail);
+                return Ok(Some(files));
+            }
+            Err(e) => e,
+        };
+        if matches!(failed.kind, Kind::RateLimited | Kind::Unavailable) {
+            let tries = {
+                let mut state = self.state.lock().unwrap();
+                let tries = state.file_tries.entry(mail.clone()).or_default();
+                *tries += 1;
+                *tries
+            };
+            if tries < FILE_TRIES {
+                self.limit(reference, failed.wait_ms(LIMIT_WAIT)).await?;
+                return Err(failed.into());
+            }
+        }
+        self.state.lock().unwrap().file_tries.remove(&mail);
+        if failed.kind != Kind::Gone {
+            report_error("mail-sync", &failed.message);
+        }
+        Ok(None)
+    }
+
     async fn release(&self, reference: &str) -> Result<(), Error> {
         if self.load(reference).await?.is_none_or(|r| r.status == "released") {
             return Ok(());
@@ -514,9 +567,14 @@ impl MailSync for Service {
         {
             let mut state = self.state.lock().unwrap();
             state.queue.shift_remove(reference);
+            state.again.remove(reference);
             state.tokens.remove(reference);
         }
         self.cleanups(self.now(), Some(reference)).await
+    }
+
+    async fn sync_again(&self, reference: &str) -> Result<(), Error> {
+        self.owed(reference).await.map(|_| ())
     }
 
     fn backlog(&self, reference: &str) -> i64 {
@@ -591,6 +649,10 @@ impl MailSync for Service {
             }
             Err(e) if e.kind == Kind::Other => Err(e.into()),
             Err(e) if e.kind == Kind::RateLimited => Ok(e.throttled()),
+            Err(e) if e.kind == Kind::Ours => {
+                report_error("mail-sync", &e.message);
+                Ok(SendOutcome::Unavailable { retry_after_seconds: Some(e.wait_ms(LIMIT_WAIT) / 1000), reason: format!("{} did not accept this server", if row.provider == "gmail" { "Google" } else { "Microsoft" }) })
+            }
             Err(_) => Ok(SendOutcome::NotWritten),
         }
     }

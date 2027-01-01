@@ -9,7 +9,7 @@ import { AuthRequestSignIn } from '../account/sign-in/auth-request.tsx';
 import { SignInFrame } from '../account/sign-in/frame.tsx';
 import { useSession } from '../api/api-context.tsx';
 import { devSignIn, devSignInAvailable, devUsers, type DevUser } from '../api/dev-sign-in.ts';
-import { keepHandover, portalRequestPage, signInInfo, startSignIn } from '../api/oidc.ts';
+import { keepHandover, keptPage, portalRequestPage, signInInfo, startSignIn } from '../api/oidc.ts';
 import { useApp } from '../app-context.tsx';
 
 export function SignInPage() {
@@ -38,12 +38,13 @@ function StartSignIn({ next, handover, connect }: { next: string | null; handove
   useEffect(() => {
     let live = true;
     if (handover !== null) keepHandover(handover);
+    const page = next ?? (handover === null ? null : keptPage());
     signInInfo()
       .then(async (info) => {
         if (!live) return;
         if (info !== null && connect !== null && handover !== null && info.connectHost) {
           window.location.replace(`https://${info.connectHost}/oauth/mcp/continue?request=${encodeURIComponent(connect)}&workspace=${encodeURIComponent(window.location.host)}`);
-        } else if (info !== null) await startSignIn(info, next, null, (path) => void navigate({ href: path, replace: true }));
+        } else if (info !== null) await startSignIn(info, page, null, (path) => void navigate({ href: path, replace: true }));
         else setMode(devSignInAvailable ? 'dev' : 'unavailable');
       })
       .catch(() => {

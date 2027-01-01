@@ -4,12 +4,14 @@
 
 import { Button, cn, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@mados/ui';
 import { ArrowDown, ArrowUp, ImagePlus, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { MediaPicker } from '../../money/media-picker.tsx';
+import { takenBack, type BlockWords } from '../../shared/replace-undo.ts';
 import { WriteWithAi, type WriteAdapter } from '../../shared/write-with-ai.tsx';
 import type { SiteNode } from '../types.ts';
+import { LinkField } from '../../shared/link-field.tsx';
 
 const WRAPPERS: ReadonlySet<string> = new Set(['section', 'container']);
 
@@ -110,11 +112,25 @@ const textBlocks = (text: string): SiteNode[] =>
       return { type: 'text', props: { text: p } };
     });
 
+const BLOCKS: BlockWords<BodyBlock> = {
+  same: (a, b) => a.key === b.key && JSON.stringify(a.node) === JSON.stringify(b.node),
+  words: ({ node }) => (WORDS.has(node.type) ? str(node.props?.['text']) : null),
+  cut: (block, from, to) => ({ ...block, node: { ...block.node, props: { ...block.node.props, text: str(block.node.props?.['text']).slice(from, to).trim() } } }),
+};
+
 export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (draft: BodyDraft) => void }) {
   const { t } = useApp();
   const { blocks } = draft;
   const set = (next: BodyBlock[], wrappers = draft.wrappers) => onChange({ blocks: next, wrappers });
   const [focus, setFocus] = useState<string | null>(null);
+  const list = useRef<HTMLOListElement>(null);
+  const added = useRef<string | null>(null);
+  const write = (e: Event) => {
+    if (added.current === null) return;
+    e.preventDefault();
+    list.current?.querySelector<HTMLElement>(`[data-block="${added.current}"] :is(textarea, input)`)?.focus();
+    added.current = null;
+  };
 
   const place = (after: number, nodes: readonly SiteNode[]): BodyBlock[] => {
     const before = blocks[after];
@@ -134,7 +150,9 @@ export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (dra
   };
   const insert = (after: number, type: Writable) => {
     const [block] = place(after, [starter(type)]);
-    if (block) setFocus(block.key);
+    if (!block) return;
+    setFocus(block.key);
+    added.current = block.key;
   };
   const writer: WriteAdapter = {
     read: () =>
@@ -151,11 +169,14 @@ export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (dra
       const at = blocks[first];
       if (!at) {
         place(blocks.length - 1, textBlocks(text));
-        return;
+        return null;
       }
       const added = textBlocks(text).map((node): BodyBlock => ({ key: keyOf(), group: at.group, node }));
-      set(blocks.flatMap((b, i) => (i === first ? added : WORDS.has(b.node.type) ? [] : [b])));
+      const next = blocks.flatMap((b, i) => (i === first ? added : WORDS.has(b.node.type) ? [] : [b]));
+      set(next);
+      return { before: blocks, after: next };
     },
+    undo: ({ before, after }) => set(takenBack(before as BodyBlock[], after as BodyBlock[], blocks, BLOCKS)),
   };
   const move = (i: number, by: -1 | 1) => {
     const j = i + by;
@@ -180,7 +201,7 @@ export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (dra
           {label}
         </Button>
       </MenuTrigger>
-      <MenuContent align="start">
+      <MenuContent align="start" onCloseAutoFocus={write}>
         {WRITABLE.map((type) => (
           <MenuItem key={type} onSelect={() => insert(after, type)} data-testid={`post-add-${type}`}>
             {t(`sites.postBody.type.${type}` as MessageKey)}
@@ -192,9 +213,9 @@ export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (dra
 
   return (
     <div className="flex flex-col gap-1" data-testid="post-body">
-      <ol className="flex flex-col gap-1">
+      <ol ref={list} className="flex flex-col gap-1">
         {blocks.map((block, i) => (
-          <li key={block.key} className="group relative flex items-start gap-1 rounded-md" data-testid="post-block" data-block-type={block.node.type}>
+          <li key={block.key} className="group relative flex items-start gap-1 rounded-md" data-testid="post-block" data-block={block.key} data-block-type={block.node.type}>
             <div className="min-w-0 flex-1">
               <BlockEditor node={block.node} autoFocus={focus === block.key} onChange={(props) => change(i, props)} />
             </div>
@@ -205,7 +226,7 @@ export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (dra
                     <Icon icon={MoreHorizontal} size="sm" />
                   </Button>
                 </MenuTrigger>
-                <MenuContent align="end">
+                <MenuContent align="end" onCloseAutoFocus={write}>
                   {block.node.type === 'heading'
                     ? ([2, 3, 4] as const).map((level) => (
                         <MenuItem key={level} disabled={Number(block.node.props?.['level'] ?? 1) === level} onSelect={() => change(i, { ...(block.node.props ?? {}), level })}>
@@ -325,7 +346,7 @@ function BlockEditor({ node, autoFocus, onChange }: { node: SiteNode; autoFocus:
       return (
         <div className="flex flex-col gap-2 rounded-md border border-border p-2 sm:flex-row">
           <Input autoFocus={autoFocus} aria-label={t('sites.postBody.buttonText')} placeholder={t('sites.postBody.buttonText')} value={str(props['text'])} onChange={(e) => put('text', e.target.value)} data-testid="post-block-button" />
-          <Input type="url" aria-label={t('sites.postBody.buttonLink')} placeholder={t('sites.postBody.buttonLink')} value={str(props['href'])} onChange={(e) => put('href', e.target.value.trim())} />
+          <LinkField label={t('sites.postBody.buttonLink')} value={str(props['href'])} onChange={(url) => put('href', url.trim())} />
         </div>
       );
     case 'divider':

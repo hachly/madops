@@ -87,26 +87,19 @@ function ConnectForm({ available, onDone, canClose }: { available: readonly Avai
   const [source, setSource] = useState<Available['source'] | ''>(available[0]?.source ?? '');
   const [token, setToken] = useState('');
   const [businessId, setBusinessId] = useState('');
-  const [parentId, setParentId] = useState('');
-  const [choices, setChoices] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const chosen = available.find((a) => a.source === source);
 
-  const connect = async (business: string) => {
+  const connect = async () => {
     if (source === '') return;
     setBusy(true);
     setError(null);
     try {
-      const input = { source, token: token.trim(), ...(business ? { businessId: business } : {}), ...(chosen?.parentId && parentId.trim() ? { parentId: parentId.trim() } : {}) };
-      const done = await api.change('imports.sources.connect', input);
-      if (done.data.connection === null) setChoices(done.data.businesses);
-      else {
-        api.cache.invalidate('imports.sources.list');
-        setToken('');
-        setChoices([]);
-        onDone();
-      }
+      await api.change('imports.sources.connect', { source, token: token.trim(), ...(businessId.trim() ? { businessId: businessId.trim() } : {}) });
+      api.cache.invalidate('imports.sources.list');
+      setToken('');
+      onDone();
     } catch (caught) {
       setError(errorOf(caught));
     }
@@ -116,7 +109,7 @@ function ConnectForm({ available, onDone, canClose }: { available: readonly Avai
   return (
     <div className="flex flex-col gap-5" data-testid="import-crm-form">
       <SettingsField label={t('imports.crm.source')} htmlFor="import-crm-source" hint={chosen?.hint}>
-        <Select value={source} onValueChange={(v) => { setSource(available.find((a) => a.source === v)?.source ?? ''); setChoices([]); }}>
+        <Select value={source} onValueChange={(v) => setSource(available.find((a) => a.source === v)?.source ?? '')}>
           <SelectTrigger id="import-crm-source" data-testid="import-crm-source">
             <SelectValue />
           </SelectTrigger>
@@ -137,24 +130,9 @@ function ConnectForm({ available, onDone, canClose }: { available: readonly Avai
           <Input id="import-crm-business" value={businessId} onChange={(e) => setBusinessId(e.target.value)} data-testid="import-crm-business" />
         </SettingsField>
       ) : null}
-      {chosen?.parentId ? (
-        <SettingsField label={t('imports.crm.parentId')} htmlFor="import-crm-parent">
-          <Input id="import-crm-parent" value={parentId} onChange={(e) => setParentId(e.target.value)} placeholder={t('imports.crm.parentIdHint')} data-testid="import-crm-parent" />
-        </SettingsField>
-      ) : null}
       {error && !error.fieldMessage('token') && !error.fieldMessage('businessId') ? <Notice tone="danger" title={t('account.refused')} description={error.message} data-testid="import-crm-refused" /> : null}
-      {choices.length > 0 ? (
-        <div className="flex flex-col gap-1" data-testid="import-crm-choices">
-          <p className="text-small text-text-secondary">{t('imports.crm.chooseBusiness')}</p>
-          {choices.map((b) => (
-            <Button key={b.id} size="sm" variant="ghost" className="justify-start" disabled={busy} onClick={() => void connect(b.id)} data-testid="import-crm-choice">
-              {b.name}
-            </Button>
-          ))}
-        </div>
-      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" disabled={busy || source === '' || token.trim().length < 8} onClick={() => void connect(businessId.trim())} data-testid="import-crm-submit">
+        <Button variant="primary" disabled={busy || source === '' || token.trim().length < 8} onClick={() => void connect()} data-testid="import-crm-submit">
           {t('imports.crm.connectSubmit')}
         </Button>
         {canClose ? (
@@ -189,7 +167,7 @@ function PlanForm({ connection, onStarted }: { connection: Connection; onStarted
   const preview = useToolQuery('imports.sources.preview', { connectionId: connection.id });
   const [users, setUsers] = useState<Record<string, string | null>>({});
   const [actions, setActions] = useState<Record<string, Action>>({});
-  const [left, setLeft] = useState<Kind[]>([]);
+  const [left, setLeft] = useState<Kind[]>(['recording']);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const act = (group: string, sourceId: string, proposed: Action) => actions[`${group}:${sourceId}`] ?? proposed;
@@ -221,6 +199,9 @@ function PlanForm({ connection, onStarted }: { connection: Connection; onStarted
     <Loaded query={preview} rows={3}>
       {(p) => (
         <div className="flex flex-col gap-3" data-testid="import-crm-preview">
+          {p.notes?.map((note) => (
+            <Notice key={note} tone="warning" title={note} data-testid="import-crm-note" />
+          ))}
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {p.kinds.map((k) => (
               <label key={k.kind} className="inline-flex items-center gap-2 text-small text-text-secondary">
@@ -274,7 +255,7 @@ function PlanForm({ connection, onStarted }: { connection: Connection; onStarted
           />
           {error ? <Notice tone="danger" title={t('account.refused')} description={error.message} data-testid="import-crm-start-refused" /> : null}
           <div>
-            <Button variant="primary" disabled={busy || left.length === p.kinds.length} onClick={() => void start(p)} data-testid="import-crm-start">
+            <Button variant="primary" disabled={busy || p.kinds.every((k) => left.includes(k.kind))} onClick={() => void start(p)} data-testid="import-crm-start">
               {t('imports.crm.start')}
             </Button>
           </div>

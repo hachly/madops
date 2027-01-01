@@ -101,6 +101,12 @@ pub enum SendResult {
     },
 }
 
+impl SendResult {
+    pub fn unconnected(name: &str) -> Self {
+        Self::Unavailable { retry_after_seconds: None, reason: Some(format!("{name} could not be reached.")) }
+    }
+}
+
 #[derive(Clone)]
 pub struct SendOptions {
     pub timeout_ms: i64,
@@ -485,6 +491,10 @@ impl SendProvider for RelaySend {
                 let status = error.status().unwrap_or(0);
                 let code = if status == 403 && self.ended(&prepared).await { "revoked".to_owned() } else { format!("relay_{status}") };
                 return Ok(SendResult::Refused { reason: error.message().to_owned(), code: Some(code) });
+            }
+            Err(RelayError::Uncertain { message, before: true }) if self.retry_without_receipt() == Some(false) => {
+                self.release(&ids, false).await;
+                return Ok(SendResult::Unavailable { retry_after_seconds: None, reason: Some(message) });
             }
             Err(RelayError::Uncertain { .. }) => return Ok(SendResult::Uncertain),
             Err(error) => return Err(error.into()),

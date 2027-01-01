@@ -10,7 +10,7 @@ import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import { SaveAsTemplateDialog } from '../../shared/templates/save-as-template.tsx';
-import { AD_READS, DeliveryChip, useAdCan, useAdMoney, useNetworkLabel, useObjectiveLabel, type AdCampaignRow } from './common.tsx';
+import { AD_READS, DeliveryChip, switchOf, useAdCan, useAdMoney, useNetworkLabel, useObjectiveLabel, useSwitched, type AdCampaignRow } from './common.tsx';
 import { NetworkMark, useFigureText, useFigureWords, type AdPeriod, type FigureKey } from './campaigns-parts.tsx';
 
 const STRIP: readonly FigureKey[] = ['spend', 'leads', 'clicks', 'costPerLead', 'ctr', 'cpc', 'results', 'impressions', 'cpm'];
@@ -111,7 +111,7 @@ function FigureStrip({ campaign: c, period }: { campaign: AdCampaignRow; period:
   const { t, format } = useApp();
   const words = useFigureWords();
   const text = useFigureText();
-  const day = (d: string) => format.date(new Date(`${d}T12:00:00`));
+  const day = (d: string) => format.calendarDate(new Date(`${d}T12:00:00Z`));
   return (
     <div className="flex flex-col gap-3">
       <p className="text-small text-text-muted" data-testid="ads-campaign-figures-period">
@@ -138,10 +138,10 @@ function RowMenu({ subAccountId, campaign: c }: { subAccountId: string; campaign
   const [template, setTemplate] = useState(false);
   const [removing, setRemoving] = useState(false);
   const remove = () => void act({ tool: 'ad-campaigns.delete', input: { id: c.id }, done: (r) => t('ads.campaigns.deleted', { name: r.name }), refresh: AD_READS, undoable: false });
-  const canPause = (c.delivery === 'active' || c.delivery === 'in-review') && can('ad-campaigns.pause');
-  const canResume = c.delivery === 'paused' && can('ad-campaigns.pause');
+  const turn = can('ad-campaigns.pause') ? switchOf(c) : null;
+  const switched = useSwitched();
   const pause = (paused: boolean) =>
-    void act({ tool: 'ad-campaigns.pause', input: { id: c.id, paused }, done: (r) => (paused ? t('ads.campaigns.paused', { name: r.name }) : t('ads.campaigns.resumed', { name: r.name })), refresh: AD_READS });
+    void act({ tool: 'ad-campaigns.pause', input: { id: c.id, paused }, done: (r) => switched(paused, r), refresh: AD_READS });
   return (
     <>
       <Menu>
@@ -155,13 +155,13 @@ function RowMenu({ subAccountId, campaign: c }: { subAccountId: string; campaign
             <Icon icon={Pencil} size="sm" />
             {t('ads.campaigns.edit')}
           </MenuItem>
-          {canPause ? (
+          {turn === 'pause' ? (
             <MenuItem onSelect={() => pause(true)} data-testid="ads-campaign-pause">
               <Icon icon={Pause} size="sm" />
               {t('ads.campaigns.pause')}
             </MenuItem>
           ) : null}
-          {canResume ? (
+          {turn === 'resume' ? (
             <MenuItem onSelect={() => pause(false)} data-testid="ads-campaign-resume">
               <Icon icon={Play} size="sm" />
               {t('ads.campaigns.resume')}

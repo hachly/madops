@@ -95,24 +95,174 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the CLI
-        run: pnpm --filter @mados/cli build
+        run: pnpm --filter madops build
 
       - name: The package, as the tag names it
         working-directory: tools/cli
         run: |
-          npm pkg set version="${GITHUB_REF_NAME#v}" repository.type=git repository.url="git+https://github.com/${GITHUB_REPOSITORY}.git" repository.directory=tools/cli
+          npm pkg set version="${GITHUB_REF_NAME#v}"
           npm pkg delete private
-          cp ../../LICENSE-MIT LICENSE
-          pnpm pack --pack-destination "$RUNNER_TEMP"
+          pnpm pack --out "$RUNNER_TEMP/madops.tgz"
+          tar -tzf "$RUNNER_TEMP/madops.tgz" | sort
+          tar -tzf "$RUNNER_TEMP/madops.tgz" | grep -vE '^package/(dist/.+|README\.md|LICENSE|package\.json)$' && { echo "::error::The package holds more than it should."; exit 1; } || true
 
-      - name: Is there an npm token
+      - name: It installs and runs
+        run: |
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          npm init -y > /dev/null
+          npm install "$RUNNER_TEMP/madops.tgz"
+          npx --no-install madops --help
+          test "$(npx --no-install madops --version)" = "${GITHUB_REF_NAME#v}"
+
+      - name: Is this version still to be published
         id: npm
-        run: if [ -n "$TOKEN" ]; then echo "present=yes" >> "$GITHUB_OUTPUT"; fi
-        env:
-          TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          status() { curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/$1"; }
+          package=$(status madops)
+          version=$(status "madops/${GITHUB_REF_NAME#v}")
+          case "$package $version" in
+            '200 404') echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
+            '200 200') echo "::notice::madops ${GITHUB_REF_NAME#v} is on npm already." ;;
+            '404 404') echo "::warning::madops is not on npm yet. Publish the first version by hand, then add this workflow as its trusted publisher." ;;
+            *) echo "::error::npm answered $package and $version"; exit 1 ;;
+          esac
 
       - name: Publish to npm
-        if: steps.npm.outputs.present == 'yes'
-        run: npm publish "$RUNNER_TEMP"/mados-cli-*.tgz --provenance --access public
+        if: steps.npm.outputs.publish == 'yes'
+        run: |
+          case "${GITHUB_REF_NAME#v}" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish "$RUNNER_TEMP/madops.tgz" --access public --tag "$tag"
+
+  n8n-node:
+    needs: selfhost
+    if: github.event_name == 'push' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Is this version on npm already
+        id: npm
+        working-directory: tools/n8n-node
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          status=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/n8n-nodes-madops/$version")
+          case $status in
+            200) echo "n8n-nodes-madops $version is published already: raise version in tools/n8n-node/package.json to publish again" ;;
+            404) echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
+            *) echo "npm answered $status"; exit 1 ;;
+          esac
+
+      - name: Use the pnpm version pinned in package.json
+        if: steps.npm.outputs.publish == 'yes'
+        run: corepack enable pnpm
+
+      - name: Install
+        if: steps.npm.outputs.publish == 'yes'
+        run: pnpm install --frozen-lockfile --filter n8n-nodes-madops...
+
+      - name: Build and check against n8n's rules
+        if: steps.npm.outputs.publish == 'yes'
+        run: |
+          pnpm --filter n8n-nodes-madops build
+          pnpm --filter n8n-nodes-madops scan
+
+      - name: Pack
+        if: steps.npm.outputs.publish == 'yes'
+        working-directory: tools/n8n-node
+        run: |
+          npm pkg delete private
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Publish to npm
+        if: steps.npm.outputs.publish == 'yes'
+        run: npm publish "$RUNNER_TEMP"/n8n-nodes-madops-*.tgz --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: The published package passes n8n's scanner
+        if: steps.npm.outputs.publish == 'yes'
+        working-directory: tools/n8n-node
+        run: |
+          for i in $(seq 1 10); do
+            sleep 30
+            if pnpm exec scan-community-package "n8n-nodes-madops@$VERSION"; then exit 0; fi
+          done
+          exit 1
+        env:
+          VERSION: ${{ steps.npm.outputs.version }}
+
+  activepieces-piece:
+    needs: selfhost
+    if: github.event_name == 'push' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Use the pnpm version pinned in package.json
+        run: corepack enable pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the piece
+        run: pnpm --filter piece-madops build
+
+      - name: The package, as the tag names it
+        working-directory: tools/activepieces-piece
+        run: |
+          npm pkg set version="${GITHUB_REF_NAME#v}"
+          npm pkg delete private
+          pnpm pack --out "$RUNNER_TEMP/piece-madops.tgz"
+          tar -tzf "$RUNNER_TEMP/piece-madops.tgz" | sort
+          tar -tzf "$RUNNER_TEMP/piece-madops.tgz" | grep -vE '^package/(dist/.+|README\.md|LICENSE|package\.json)$' && { echo "::error::The package holds more than it should."; exit 1; } || true
+
+      - name: It installs and loads
+        run: |
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          npm init -y > /dev/null
+          npm install "$RUNNER_TEMP/piece-madops.tgz"
+          node -e 'const { madops } = require("piece-madops"); if (!madops.getAction("custom_api_call") || !madops.getTrigger("contact_created")) process.exit(1)'
+
+      - name: Is this version still to be published
+        id: npm
+        run: |
+          status() { curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/$1"; }
+          package=$(status piece-madops)
+          version=$(status "piece-madops/${GITHUB_REF_NAME#v}")
+          case "$package $version" in
+            '200 404') echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
+            '200 200') echo "::notice::piece-madops ${GITHUB_REF_NAME#v} is on npm already." ;;
+            '404 404') echo "::warning::piece-madops is not on npm yet. Publish the first version by hand, then add this workflow as its trusted publisher." ;;
+            *) echo "::error::npm answered $package and $version"; exit 1 ;;
+          esac
+
+      - name: Publish to npm
+        if: steps.npm.outputs.publish == 'yes'
+        run: |
+          case "${GITHUB_REF_NAME#v}" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish "$RUNNER_TEMP/piece-madops.tgz" --access public --tag "$tag"

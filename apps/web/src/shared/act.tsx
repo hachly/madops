@@ -5,12 +5,10 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import type { ToolInput, ToolName, ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError, newOperationId } from '../api/tools.ts';
+import { type ToolCallError, mayHaveGone, newOperationId, errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { undoEntry } from '../records/undo.ts';
 import { useToast, type ToastMessage } from '../shell/toasts.tsx';
-
-export const errorOf = (caught: unknown): ToolCallError => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: caught instanceof Error ? caught.message : String(caught) }));
+import { useUndoEntry } from './undo-ahead.tsx';
 
 export interface Intent {
   operationFor(input: unknown): string;
@@ -18,8 +16,6 @@ export interface Intent {
   pending(): { id: string; input: unknown } | null;
   forget(): void;
 }
-
-const MAY_HAVE_GONE: ReadonlySet<ToolCallError['code']> = new Set(['network', 'internal', 'operation_in_progress', 'approval_required']);
 
 export function useIntent(resumed: { id: string; input: unknown } | null = null): Intent {
   const held = useRef<{ input: string; id: string } | null>(resumed === null ? null : { input: JSON.stringify(resumed.input), id: resumed.id });
@@ -31,7 +27,7 @@ export function useIntent(resumed: { id: string; input: unknown } | null = null)
         return held.current.id;
       },
       after(error) {
-        if (error === undefined || !MAY_HAVE_GONE.has(error.code)) held.current = null;
+        if (!mayHaveGone(error)) held.current = null;
       },
       pending() {
         const now = held.current;
@@ -57,10 +53,53 @@ export interface ActOptions<N extends ToolName> {
   intent?: Intent;
 }
 
+const REASONS_SHOWN = 3;
+
+export function undoneWords(t: ReturnType<typeof useApp>['t'], reasons: readonly string[]): string {
+  const left = [...new Set(reasons)];
+  const more = left.length - REASONS_SHOWN;
+  return left.length ? t('records.undoConflict', { reason: [...left.slice(0, REASONS_SHOWN), ...(more > 0 ? [t('records.undoMore', { count: more })] : [])].join(' ') }) : t('records.undone');
+}
+
+export function useUndo() {
+  const { t } = useApp();
+  const api = useApi();
+  const toast = useToast();
+  const undoEntry = useUndoEntry();
+  return useCallback(
+    async (entryIds: readonly string[], refresh: readonly string[] | (() => Promise<void>), tool?: string): Promise<boolean> => {
+      const left: string[] = [];
+      let undone = 0;
+      let refusal = '';
+      for (const entryId of entryIds) {
+        try {
+          const result = await undoEntry(api, entryId, tool);
+          if (!result) break;
+          for (const conflict of result.conflicts) left.push(conflict.reason);
+          undone += 1;
+        } catch (caught) {
+          const error = errorOf(caught);
+          const reason = error.fieldMessage('entryId') ?? error.message;
+          refusal ||= reason;
+          left.push(reason);
+          if (error.code !== 'invalid_input') break;
+        }
+      }
+      if (typeof refresh === 'function') await refresh();
+      else api.cache.invalidate(...refresh);
+      if (undone === 0 && !refusal) return false;
+      toast(undone === 0 ? { message: refusal, tone: 'danger' } : { message: undoneWords(t, left) });
+      return undone > 0;
+    },
+    [api, t, toast, undoEntry],
+  );
+}
+
 export function useAct() {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
+  const undo = useUndo();
   return useCallback(
     async <N extends ToolName>(options: ActOptions<N>): Promise<ToolOutput<N> | null> => {
       try {
@@ -71,28 +110,16 @@ export function useAct() {
         const confirm = options.onDone ?? toast;
         confirm({
           message: options.done(data),
-          ...(entryId && options.undoable !== false
-            ? {
-                actionLabel: t('records.undo'),
-                onAction: () =>
-                  void undoEntry(api, entryId).then(
-                    (result) => {
-                      api.cache.invalidate(...options.refresh);
-                      toast({ message: result.conflicts.length ? t('records.undoConflict', { reason: result.conflicts.map((c) => c.reason).join(' ') }) : t('records.undone') });
-                    },
-                    (caught: unknown) => toast({ message: errorOf(caught).message, tone: 'danger' }),
-                  ),
-              }
-            : {}),
+          ...(entryId && options.undoable !== false ? { actionLabel: t('records.undo'), onAction: () => void undo([entryId], options.refresh, options.tool) } : {}),
         });
         return data;
       } catch (caught) {
         const error = errorOf(caught);
         options.intent?.after(error);
-        if (!options.onError?.(error)) toast({ message: error.message, tone: 'danger' });
+        if (!options.onError?.(error)) toast({ message: error.message, tone: 'danger', reason: error.body.reason });
         return null;
       }
     },
-    [api, t, toast],
+    [api, t, toast, undo],
   );
 }

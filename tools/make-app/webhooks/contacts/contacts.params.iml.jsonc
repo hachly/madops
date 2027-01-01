@@ -1,0 +1,27 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Contact created",
+        "value": "contact.created"
+      },
+      {
+        "label": "Contact updated",
+        "value": "contact.updated"
+      },
+      {
+        "label": "Contact deleted (tells only its ID)",
+        "value": "contact.deleted"
+      }
+    ],
+    "default": [
+      "contact.created"
+    ],
+    "help": "What starts the scenario. Leave out **Contact updated** in a scenario that changes Contacts, or it starts itself again and again. The API key needs the right to view **Contacts**."
+  }
+]

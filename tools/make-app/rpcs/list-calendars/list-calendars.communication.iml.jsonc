@@ -1,0 +1,11 @@
+{
+  "url": "/calendars/list",
+  "method": "GET",
+  "response": {
+    "iterate": "{{body.data.calendars}}",
+    "output": {
+      "label": "{{item.name}}",
+      "value": "{{item.id}}"
+    }
+  }
+}

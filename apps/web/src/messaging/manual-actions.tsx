@@ -6,9 +6,9 @@ import { Badge, Button, Card, Dialog, DialogContent, EmptyState, Icon, Mono, Not
 import { Link, useParams } from '@tanstack/react-router';
 import { CheckCircle2, MessageSquareMore, Phone, Play, SkipForward } from 'lucide-react';
 import { useState } from 'react';
-import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi, useOptionalApi } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { ContactLabel } from '../conversations/contact-name.tsx';
 import { useConversationChange } from '../conversations/change.ts';
@@ -18,6 +18,8 @@ import { useContactPage } from '../shared/contact-page.ts';
 import { PersonName, PersonPicker } from '../shared/people.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { useDial } from './phone/dial.ts';
+import { ListedPicker, useListed, WORKFLOWS } from '../shared/listed-picker.tsx';
+import { usePagedList } from '../shared/pages.tsx';
 
 type Action = ToolOutput<'conversations.manual-actions.list'>['actions'][number];
 type Status = 'pending' | 'done' | 'skipped';
@@ -55,7 +57,7 @@ function Runner({ actions: listed, subAccountId, onClose }: { actions: readonly 
       api.cache.invalidate(...READS);
       await settle('conversations.manual-actions.complete');
     } catch (error) {
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -115,19 +117,17 @@ function ManualActions({ subAccountId }: { subAccountId: string }) {
   const run = useConversationChange();
   const [status, setStatus] = useState<Status>('pending');
   const [kind, setKind] = useState<'call' | 'sms' | typeof ANY>(ANY);
-  const [workflowId, setWorkflowId] = useState<string>(ANY);
+  const [workflowId, setWorkflowId] = useState<string | null>(null);
   const [assignee, setAssignee] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
-  const list = useToolQuery('conversations.manual-actions.list', {
+  const list = usePagedList('conversations.manual-actions.list', {
     status,
-    limit: 200,
     ...(kind === ANY ? {} : { kind }),
-    ...(workflowId === ANY ? {} : { workflowId }),
+    ...(workflowId === null ? {} : { workflowId }),
     ...(assignee === null ? {} : { assigneeId: assignee }),
   });
-  const workflows = useToolQuery('workflows.list', { limit: 200 });
-  const names = new Map((workflows.data?.workflows ?? []).map((w) => [w.id, w.name]));
   const actions = list.data?.actions ?? [];
+  const workflows = useListed(WORKFLOWS, [...new Set(actions.flatMap((a) => a.workflowId ?? []))]);
   const contacts = useContactPage(actions.map(action => action.contactId));
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6" data-testid="manual-actions">
@@ -158,19 +158,7 @@ function ManualActions({ subAccountId }: { subAccountId: string }) {
             <SelectItem value="sms">{t('messaging.manual.kind.sms')}</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={workflowId} onValueChange={setWorkflowId}>
-          <SelectTrigger className="w-56" aria-label={t('messaging.manual.workflow')} data-testid="manual-workflow">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>{t('messaging.manual.anyWorkflow')}</SelectItem>
-            {(workflows.data?.workflows ?? []).map((w) => (
-              <SelectItem key={w.id} value={w.id}>
-                {w.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <ListedPicker of={WORKFLOWS} value={workflowId} onChange={setWorkflowId} label={t('messaging.manual.workflow')} none={t('messaging.manual.anyWorkflow')} className="w-56" testId="manual-workflow" />
         <div className="w-56">
           <PersonPicker value={assignee} onChange={setAssignee} label={t('messaging.manual.assignee')} placeholder={t('messaging.manual.anyone')} clearable />
         </div>
@@ -182,7 +170,7 @@ function ManualActions({ subAccountId }: { subAccountId: string }) {
         <EmptyState icon={CheckCircle2} title={status === 'pending' ? t('messaging.manual.allDone') : t('messaging.manual.none')} data-testid="manual-empty" />
       ) : (
         <Card className="overflow-hidden p-0">
-          <Table data-testid="manual-table">
+          <Table phone={[1, 6]} data-testid="manual-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('messaging.manual.contact')}</TableHead>
@@ -203,7 +191,7 @@ function ManualActions({ subAccountId }: { subAccountId: string }) {
                       <ContactLabel row={contacts.rows.get(a.contactId)} loading={contacts.loading} />
                     </Link>
                   </TableCell>
-                  <TableCell className="text-text-secondary">{a.workflowId ? (names.get(a.workflowId) ?? t('messaging.manual.aWorkflow')) : '—'}</TableCell>
+                  <TableCell className="text-text-secondary">{a.workflowId ? (workflows.name(a.workflowId) ?? t('messaging.manual.aWorkflow')) : '—'}</TableCell>
                   <TableCell className="text-text-secondary">{a.assigneeId ? <PersonName userId={a.assigneeId} /> : t('messaging.manual.anyone')}</TableCell>
                   <TableCell>
                     <Badge tone={a.kind === 'call' ? 'accent' : 'neutral'}>{t(`messaging.manual.kind.${a.kind}` as MessageKey)}</Badge>
@@ -229,6 +217,7 @@ function ManualActions({ subAccountId }: { subAccountId: string }) {
               ))}
             </TableBody>
           </Table>
+          {list.pager}
         </Card>
       )}
       {running ? <Runner actions={actions} subAccountId={subAccountId} onClose={() => setRunning(false)} /> : null}

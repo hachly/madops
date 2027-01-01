@@ -64,6 +64,13 @@
       "when": 1798100000000,
       "tag": "0008_covers",
       "breakpoints": false
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1799308200000,
+      "tag": "0009_secrets_out_of_requests",
+      "breakpoints": false
     }
   ]
 }

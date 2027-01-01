@@ -9,17 +9,15 @@ use madops_base::json::iso_ms;
 use madops_base::record::{db_of, forbidden, invalid, not_found, rows};
 use madops_base::roles::{BuiltInRole, Rights, Role, RoleShape, built_in_role, find_role, widening_reason};
 use madops_base::roles::RoleRef;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use super::common::{KEY, key_out, key_schema, revoke_reach, strings, user_reaches_whole_account};
+use super::subscriptions::end_subscriptions;
 use crate::store::{IN_LIVE_PLACE, PlatformObject, find_here, list, save};
 use crate::util::{EXAMPLE_ID, defaults, hash, id, instant, omit, platform_tool, require_user, role_here, secret};
-
-fn permissions() -> Option<Sensitivity> {
-    Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments))
-}
+use crate::util::permissions;
 
 async fn live_key(ctx: &Ctx, input: &Value) -> Result<PlatformObject, Error> {
     let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -71,7 +69,7 @@ async fn refuse_wider_sight(ctx: &Ctx, key: &Value) -> Result<(), Error> {
 
 async fn key_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let keys = list(db_of(&ctx)?, KEY, IN_LIVE_PLACE, &[]).await?;
-    let out: Vec<Value> = keys.iter().enumerate().map(|(n, k)| key_out(k, i64::try_from(n).unwrap_or(i64::MAX))).collect();
+    let out: Vec<Value> = keys.iter().map(|k| key_out(k, ctx.now())).collect();
     Ok(json!({ "keys": out }))
 }
 
@@ -84,6 +82,7 @@ async fn key_revoke(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut data = k.data_map();
     data.insert("status".into(), json!("revoked"));
     let saved = save(&ctx, &k, Value::Object(data)).await?;
+    end_subscriptions(&ctx, &k.id).await?;
     let mut event = Map::new();
     event.insert("keyId".into(), json!(k.id));
     ctx.activity.event(BusinessEventInput::new("keys.revoked", event));
@@ -158,7 +157,7 @@ pub fn tools() -> Vec<Tool> {
             name: "keys.revoke",
             ends_access: Some(("journaled", "keys.revoked")),
             title: "Revoke a key",
-            description: "Revokes a key at once: its next request is refused. This cannot be undone; make a new key instead.",
+            description: "Revokes a key at once: its next request is refused and its webhook subscriptions end. This cannot be undone; make a new key instead.",
             input: id_input(),
             output: key_schema(),
             tables: vec!["platform_objects"],

@@ -15,7 +15,13 @@ export default defineHarnessModule({
       makers: {
         'contacts:fromSubAccount': () => Promise.resolve(harness().world.subAccount('Acme').id),
         'contacts:toSubAccount': () => Promise.resolve(harness().world.subAccount('Birch').id),
+        'contacts.merge.previews:preview': async ({ call }) => {
+          const keep = await call('contacts.create', { firstName: 'Ada', lastName: 'Kept' });
+          const other = await call('contacts.create', { firstName: 'Ada', lastName: 'Merged' });
+          return String((await call('contacts.merge.preview', { keepId: keep['id'], mergeId: other['id'] }))['id']);
+        },
       },
+      exampleFills: { 'contacts.merge.many': ({ input }) => Promise.resolve({ pick: { firstName: (input['mergeIds'] as string[])[0] } }) },
     };
   },
 });

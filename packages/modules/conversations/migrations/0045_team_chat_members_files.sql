@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the new checks allow everything the running release writes (two or more members, a message with words and no files), and the new column has a default it need not name.
 ALTER TABLE team_chats DROP CONSTRAINT team_chats_member_ids_check;
 ALTER TABLE team_chats ADD CONSTRAINT team_chats_member_ids_check CHECK (cardinality(member_ids) BETWEEN 1 AND 50);
 

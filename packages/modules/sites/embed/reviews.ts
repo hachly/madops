@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { inPageLanguage, say, sayCount, speak, spokenAs, spokenIn } from './api.ts';
+
 type Layout = 'list' | 'grid' | 'masonry' | 'carousel' | 'slider' | 'badge' | 'classic';
 const LAYOUTS: readonly Layout[] = ['list', 'grid', 'masonry', 'carousel', 'slider', 'badge', 'classic'];
 const COLOR_KEYS = ['widgetPrimary', 'widgetSecondary', 'widgetBackground', 'reviewPrimary', 'reviewSecondary', 'reviewBackground', 'star', 'border', 'aiSummary', 'button', 'buttonText', 'avatarBackground', 'avatarText'] as const;
@@ -219,6 +221,8 @@ const LEFT = ['M15 6l-6 6 6 6'];
 const RIGHT = ['M9 6l6 6-6 6'];
 const CLOSE = ['M6 6l12 12M18 6L6 18'];
 
+const tenths = (n: number) => (spokenIn() === '' ? n.toFixed(1) : n.toLocaleString(spokenIn(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+
 function stars(rating: number, size: number): HTMLElement {
   const row = (filled: boolean) => {
     const span = el('span', { class: filled ? 'st-on' : 'st-off' });
@@ -227,7 +231,7 @@ function stars(rating: number, size: number): HTMLElement {
   };
   const on = row(true);
   on.style.width = `${Math.max(0, Math.min(100, (rating / 5) * 100))}%`;
-  return el('span', { class: 'st', role: 'img', 'aria-label': `Rated ${Number.isInteger(rating) ? rating : rating.toFixed(1)} out of 5` }, row(false), on);
+  return el('span', { class: 'st', role: 'img', 'aria-label': say('Rated {rating} out of 5', { rating: Number.isInteger(rating) ? rating : tenths(rating) }) }, row(false), on);
 }
 
 function initials(name: string): string {
@@ -240,13 +244,11 @@ function dateOf(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   try {
-    return date.toLocaleDateString(document.documentElement.lang || navigator.language || 'en', { year: 'numeric', month: 'short', day: 'numeric' });
+    return date.toLocaleDateString(spokenIn() || document.documentElement.lang || navigator.language || 'en', { year: 'numeric', month: 'short', day: 'numeric' });
   } catch {
     return date.toDateString();
   }
 }
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 function css(d: Design, mode: Mode): string {
   const c = d.theme === 'custom' ? d.colors : d.theme === 'dark' ? DARK : LIGHT;
@@ -278,7 +280,7 @@ a{color:inherit}
 .card{display:flex;flex-direction:column;background:var(--reviewBackground);color:var(--reviewPrimary);border:1px solid var(--border);border-radius:14px;box-shadow:0 5px 10px rgba(0,0,0,.1);padding:20px 18px 16px;min-width:0}
 .rt{display:flex;align-items:center;gap:6px}
 .num{font-size:21px;line-height:24px;font-weight:600;color:var(--star)}
-.dt{margin-left:auto;font-size:12.25px;color:var(--reviewSecondary);white-space:nowrap}
+.dt{margin-inline-start:auto;font-size:12.25px;color:var(--reviewSecondary);white-space:nowrap}
 .tx{margin:14px 0 0;font-size:12.6px;line-height:22.7px;color:var(--reviewPrimary);white-space:pre-line;overflow-wrap:anywhere}
 .clamp .tx,.clamp .sumt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
 .open .tx,.open .sumt{display:block;-webkit-line-clamp:unset}
@@ -286,11 +288,11 @@ a{color:inherit}
 .ft{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:18px;min-width:0}
 .av{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:var(--avatarBackground);color:var(--avatarText);font-size:11px;font-weight:600;flex-shrink:0}
 .nm{font-size:12.25px;font-weight:500;color:var(--reviewSecondary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.src{margin-left:auto;font-size:11px;color:var(--reviewSecondary);white-space:nowrap}
+.src{margin-inline-start:auto;font-size:11px;color:var(--reviewSecondary);white-space:nowrap}
 .sum{gap:0}
 .sumh{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;color:var(--aiSummary)}
 .sumt{margin:12px 0 0;font-size:14px;line-height:22px;color:var(--reviewPrimary);white-space:pre-line}
-.sumt ul{margin:0;padding-left:18px}
+.sumt ul{margin:0;padding-inline-start:18px}
 .list{display:flex;flex-direction:column;gap:16px}
 .grid{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:16px;align-items:stretch}
 .mas{column-count:var(--cols);column-gap:16px}
@@ -320,7 +322,7 @@ a{color:inherit}
 .cr>span{font-size:11px;color:var(--widgetSecondary)}
 .cl{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:40px}
 .ci .top2{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--reviewSecondary)}
-.ci .top2 .dt{margin-left:auto}
+.ci .top2 .dt{margin-inline-start:auto}
 .ci .tx{margin-top:20px}
 .cn{display:flex;align-items:center;justify-content:space-between;margin-top:32px}
 .cn .ar{color:var(--button)}
@@ -334,7 +336,7 @@ a{color:inherit}
 .bdc .num{font-size:16px;line-height:20px}
 .bdc .tx{margin:0;font-size:12px;line-height:18px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .bdc .ft{padding-top:0}
-.bdc .x{position:absolute;top:6px;right:6px;display:inline-flex;width:22px;height:22px;align-items:center;justify-content:center;border-radius:50%;color:var(--reviewSecondary)}
+.bdc .x{position:absolute;top:6px;inset-inline-end:6px;display:inline-flex;width:22px;height:22px;align-items:center;justify-content:center;border-radius:50%;color:var(--reviewSecondary)}
 .bdw{position:relative}
 .pv{position:relative;min-height:360px;background:transparent}
 @container (max-width:999px){.in{--px:32px}}
@@ -366,7 +368,7 @@ function columnsFor(width: number): number {
 function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
   const root = host.attachShadow({ mode: 'closed' });
   const style = el('style');
-  const wrap = el('div', { class: `w ${mode}` });
+  const wrap = el('div', { class: `w ${mode}`, ...spokenAs() });
   root.append(style, wrap);
   let shown = first;
   let page = 0;
@@ -394,16 +396,16 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
 
   function pager(pages: number, look: 'numbers' | 'dots', extra = ''): HTMLElement | null {
     if (pages <= 1) return null;
-    const nav = el('nav', { class: `pg ${extra}`, 'aria-label': 'Pages' });
-    const prev = el('button', { class: 'ar', type: 'button', 'aria-label': 'Previous' }, icon(LEFT, 18, { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    const nav = el('nav', { class: `pg ${extra}`, 'aria-label': say('Pages') });
+    const prev = el('button', { class: 'ar', type: 'button', 'aria-label': say('Previous') }, icon(LEFT, 18, { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
     prev.addEventListener('click', () => go(page - 1, pages));
     nav.append(prev);
     for (let i = 0; i < pages; i++) {
-      const b = el('button', { class: `${look === 'dots' ? 'd' : 'n'}${i === page ? ' on' : ''}`, type: 'button', 'aria-label': `Page ${i + 1}`, ...(i === page ? { 'aria-current': 'true' } : {}) }, look === 'dots' ? '' : String(i + 1));
+      const b = el('button', { class: `${look === 'dots' ? 'd' : 'n'}${i === page ? ' on' : ''}`, type: 'button', 'aria-label': say('Page {page}', { page: i + 1 }), ...(i === page ? { 'aria-current': 'true' } : {}) }, look === 'dots' ? '' : String(i + 1));
       b.addEventListener('click', () => go(i, pages));
       nav.append(b);
     }
-    const next = el('button', { class: 'ar', type: 'button', 'aria-label': 'Next' }, icon(RIGHT, 18, { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    const next = el('button', { class: 'ar', type: 'button', 'aria-label': say('Next') }, icon(RIGHT, 18, { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
     next.addEventListener('click', () => go(page + 1, pages));
     nav.append(next);
     return nav;
@@ -411,7 +413,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
 
   function more(card: HTMLElement, id: string): void {
     card.classList.add(opened.has(id) ? 'open' : 'clamp');
-    const button = el('button', { class: 'more', type: 'button' }, opened.has(id) ? 'Less' : 'More');
+    const button = el('button', { class: 'more', type: 'button' }, say(opened.has(id) ? 'Less' : 'More'));
     button.hidden = true;
     button.addEventListener('click', () => {
       if (opened.has(id)) opened.delete(id);
@@ -427,7 +429,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
 
   function summaryCard(clamp: boolean): HTMLElement | null {
     if (shown.summary === null) return null;
-    const card = el('section', { class: 'card sum', 'aria-label': 'AI summary' }, el('div', { class: 'sumh' }, icon(SPARKLE, 18, { fill: 'currentColor' }), 'AI summary'));
+    const card = el('section', { class: 'card sum', 'aria-label': say('AI summary') }, el('div', { class: 'sumh' }, icon(SPARKLE, 18, { fill: 'currentColor' }), say('AI summary')));
     const body = el('div', { class: 'sumt' });
     const lines = shown.summary.split('\n').map((l) => l.trim()).filter(Boolean);
     if (shown.design.summaryType === 'action-points' || lines.every((l) => /^[-•*]\s/.test(l))) {
@@ -447,7 +449,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
       { class: 'card rv' },
       el('div', { class: 'rt' }, el('span', { class: 'num' }, String(Math.round(r.rating))), stars(r.rating, 16), d.showDate ? el('time', { class: 'dt', datetime: r.leftAt }, dateOf(r.leftAt)) : null),
       r.body.trim() !== '' ? el('p', { class: 'tx' }, r.body) : null,
-      el('div', { class: 'ft' }, d.showAvatar ? el('span', { class: 'av', 'aria-hidden': 'true' }, initials(r.author || 'Anonymous')) : null, el('span', { class: 'nm' }, r.author || 'Anonymous'), el('span', { class: 'src' }, r.site === 'manual' ? 'Added by hand' : r.siteLabel)),
+      el('div', { class: 'ft' }, d.showAvatar ? el('span', { class: 'av', 'aria-hidden': 'true' }, initials(r.author || say('Anonymous'))) : null, el('span', { class: 'nm' }, r.author || say('Anonymous')), el('span', { class: 'src' }, r.siteLabel || say('Added by hand'))),
     );
     if (clamp && r.body.trim() !== '') more(card, r.id);
     return card;
@@ -461,27 +463,27 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
 
   function header(): HTMLElement | null {
     const d = shown.design;
-    const title = d.title.trim() !== '' ? el('h2', {}, d.title) : null;
+    const title = d.title.trim() !== '' ? el('h2', {}, say(d.title)) : null;
     const description = d.description.trim() !== '' ? el('p', {}, d.description) : null;
-    const count = plural(shown.reviewCount, 'review', 'reviews');
+    const count = sayCount(shown.reviewCount, '{count} review', '{count} reviews');
     const score =
       d.showRating || d.showCount
         ? el(
             'div',
             { class: 'sc' },
-            d.showRating && shown.averageRating !== null ? el('div', { class: 'avg' }, shown.averageRating.toFixed(1)) : null,
+            d.showRating && shown.averageRating !== null ? el('div', { class: 'avg' }, tenths(shown.averageRating)) : null,
             el('div', { class: 'sub' }, d.showRating ? stars(shown.averageRating ?? 0, 16) : null, d.showRating && d.showCount ? el('span', { class: 'bar', 'aria-hidden': 'true' }) : null, d.showCount ? el('span', {}, count) : null),
           )
         : null;
     const href = d.showWriteReview ? shown.writeReviewUrl : null;
-    const button = href !== null ? el('a', { class: 'btn', href, target: '_blank', rel: 'noopener noreferrer' }, 'Write a review') : null;
+    const button = href !== null ? el('a', { class: 'btn', href, target: '_blank', rel: 'noopener noreferrer' }, say('Write a review')) : null;
     if (title === null && description === null && score === null && button === null) return null;
     return el('header', { class: 'hd' }, el('div', { class: 'tt' }, title, description), el('div', { class: 'hr' }, score, button));
   }
 
   function powered(): HTMLElement | null {
     if (!shown.design.poweredBy || shown.brandName === null) return null;
-    return el('div', { class: 'pw' }, 'Powered by ', el('b', {}, shown.brandName));
+    return el('div', { class: 'pw' }, `${say('Powered by')} `, el('b', {}, shown.brandName));
   }
 
   function footer(nav: HTMLElement | null): HTMLElement | null {
@@ -506,13 +508,13 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
       el(
         'div',
         { class: 'ch' },
-        el('div', {}, d.title.trim() !== '' ? el('h2', {}, d.title) : null, d.description.trim() !== '' ? el('p', {}, d.description) : null),
+        el('div', {}, d.title.trim() !== '' ? el('h2', {}, say(d.title)) : null, d.description.trim() !== '' ? el('p', {}, d.description) : null),
         d.showRating || d.showCount
           ? el(
               'div',
               { class: 'cr' },
-              d.showRating ? el('div', { class: 'big' }, shown.averageRating === null ? '' : shown.averageRating.toFixed(1), stars(shown.averageRating ?? 0, 18)) : null,
-              d.showCount ? el('span', {}, `from ${plural(shown.reviewCount, 'review', 'reviews')}`) : null,
+              d.showRating ? el('div', { class: 'big' }, shown.averageRating === null ? '' : tenths(shown.averageRating), stars(shown.averageRating ?? 0, 18)) : null,
+              d.showCount ? el('span', {}, sayCount(shown.reviewCount, 'from {count} review', 'from {count} reviews')) : null,
             )
           : null,
       ),
@@ -530,7 +532,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
           el(
             'div',
             { class: 'ci' },
-            el('div', { class: 'top2' }, el('span', {}, r.author || 'Anonymous'), d.showDate ? el('span', { class: 'dt' }, dateOf(r.leftAt)) : null, stars(r.rating, 16)),
+            el('div', { class: 'top2' }, el('span', {}, r.author || say('Anonymous')), d.showDate ? el('span', { class: 'dt' }, dateOf(r.leftAt)) : null, stars(r.rating, 16)),
             r.body.trim() !== '' ? el('p', { class: 'tx' }, r.body) : null,
           ),
         );
@@ -559,20 +561,20 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
     if (page >= list.length) page = 0;
     const r = list[page];
     if (r === undefined) return;
-    const close = el('button', { class: 'x', type: 'button', 'aria-label': 'Close' }, icon(CLOSE, 14, { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }));
+    const close = el('button', { class: 'x', type: 'button', 'aria-label': say('Close') }, icon(CLOSE, 14, { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }));
     close.addEventListener('click', () => {
       dismissed = true;
       paint();
     });
     const card = el(
       'aside',
-      { class: 'card bdc', 'aria-label': shown.name || 'Reviews', 'aria-live': 'polite' },
+      { class: 'card bdc', 'aria-label': shown.name || say('Reviews'), 'aria-live': 'polite' },
       el(
         'div',
         { class: 'bx' },
         el('div', { class: 'rt' }, el('span', { class: 'num' }, String(Math.round(r.rating))), stars(r.rating, 14)),
         r.body.trim() !== '' ? el('p', { class: 'tx' }, r.body) : null,
-        el('div', { class: 'ft' }, shown.design.showAvatar ? el('span', { class: 'av', 'aria-hidden': 'true' }, initials(r.author || 'Anonymous')) : null, el('span', { class: 'nm' }, r.author || 'Anonymous')),
+        el('div', { class: 'ft' }, shown.design.showAvatar ? el('span', { class: 'av', 'aria-hidden': 'true' }, initials(r.author || say('Anonymous'))) : null, el('span', { class: 'nm' }, r.author || say('Anonymous'))),
       ),
       close,
     );
@@ -588,7 +590,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
     wrap.className = `w ${mode}${cols === 1 ? ' one' : ''}${shown.layout === 'badge' ? ' bdg' : ''}`;
     wrap.style.setProperty('--cols', String(cols));
     wrap.setAttribute('role', 'region');
-    wrap.setAttribute('aria-label', d.title || shown.name || 'Reviews');
+    wrap.setAttribute('aria-label', say(d.title) || shown.name || say('Reviews'));
     wrap.replaceChildren();
     const layout = shown.layout;
     if (layout === 'badge') {
@@ -614,7 +616,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
       if (sum !== null) body.append(el('div', { class: 'top' }, sum));
     }
     if (none) {
-      body.append(el('p', { class: 'empty' }, d.reviewType === 'videos' ? 'No videos yet' : 'No reviews yet'));
+      body.append(el('p', { class: 'empty' }, say(d.reviewType === 'videos' ? 'No videos yet' : 'No reviews yet')));
       const end = footer(null);
       if (end !== null) body.append(end);
       return;
@@ -680,9 +682,11 @@ async function fetchShown(script: HTMLScriptElement, token: string): Promise<Sho
   try {
     const src = new URL(script.src);
     const base = src.pathname.replace(/\/_ps\/reviews\.js$/, '');
-    const response = await fetch(`${src.origin}${base}/_ps/reviews?widget=${encodeURIComponent(token)}`, { credentials: 'omit' });
+    const response = await fetch(`${src.origin}${base}/_ps/reviews?widget=${encodeURIComponent(token)}${inPageLanguage()}`, { credentials: 'omit' });
     if (!response.ok) return null;
-    return shownOf(await response.json());
+    const answer = (await response.json()) as { language?: unknown; words?: unknown };
+    speak(answer);
+    return shownOf(answer);
   } catch {
     return null;
   }

@@ -101,7 +101,7 @@ impl Default for ReqwestFetch {
 #[async_trait]
 impl Fetch for ReqwestFetch {
     async fn fetch(&self, request: reqwest::Request) -> Result<reqwest::Response, FetchError> {
-        madops_base_core::outside::before(request.url().as_str()).await;
+        madops_base_core::outside::leave().await;
         Ok(self.client.execute(request).await?)
     }
 }
@@ -400,14 +400,6 @@ pub struct Extra<'a> {
 }
 
 impl ZitadelClient {
-    pub fn url(&self) -> String {
-        origin_of(&self.base)
-    }
-
-    pub fn base(&self) -> &Url {
-        &self.base
-    }
-
     fn system_token(&self) -> Result<String, Error> {
         let now = Instant::now();
         let mut held = self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

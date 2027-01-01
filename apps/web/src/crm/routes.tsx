@@ -19,6 +19,7 @@ const contactsTrash = createRoute({ getParentRoute: parent, path: 'contacts/tras
 const companies = createRoute({ getParentRoute: parent, path: 'companies', component: lazyRouteComponent(screens.companies, 'CompaniesScreen') });
 const company = createRoute({ getParentRoute: parent, path: 'companies/$recordId', component: lazyRouteComponent(details.company, 'CompanyScreen') });
 const companyDuplicates = createRoute({ getParentRoute: parent, path: 'companies/duplicates', component: lazyRouteComponent(screens['companies/duplicates'], 'CompanyDuplicatesScreen') });
+const companiesTrash = createRoute({ getParentRoute: parent, path: 'companies/trash', component: lazyRouteComponent(() => import('./record-trash.tsx'), 'CompaniesTrashScreen') });
 
 const opportunities = createRoute({ getParentRoute: parent, path: 'opportunities', validateSearch: validateOpportunitiesSearch, component: lazyRouteComponent(screens.opportunities, 'OpportunitiesScreen') });
 const opportunitiesBulk = createRoute({ getParentRoute: parent, path: 'opportunities/bulk-actions', component: lazyRouteComponent(() => import('./bulk-history.tsx'), 'OpportunitiesBulkHistoryScreen') });
@@ -40,6 +41,7 @@ const project = createRoute({ getParentRoute: parent, path: 'tasks/projects/$rec
 
 const objects = createRoute({ getParentRoute: parent, path: 'objects', validateSearch: validateObjectsSearch, component: lazyRouteComponent(() => import('./objects-pages.tsx'), 'ObjectsScreen') });
 const objectRecord = createRoute({ getParentRoute: parent, path: 'objects/$recordId', component: lazyRouteComponent(() => import('./objects-pages.tsx'), 'ObjectRecordScreen') });
+const objectsTrash = createRoute({ getParentRoute: parent, path: 'objects/trash', validateSearch: validateObjectsSearch, component: lazyRouteComponent(() => import('./record-trash.tsx'), 'ObjectsTrashScreen') });
 
-export const routes = [contacts, contact, contactDuplicates, contactsBulk, contactsTrash, companies, company, companyDuplicates, opportunities, opportunitiesBulk, opportunitiesTrash, opportunityPipelines, opportunity, tasks, task, project, objects, objectRecord] as const;
+export const routes = [contacts, contact, contactDuplicates, contactsBulk, contactsTrash, companies, company, companyDuplicates, companiesTrash, opportunities, opportunitiesBulk, opportunitiesTrash, opportunityPipelines, opportunity, tasks, task, project, objects, objectRecord, objectsTrash] as const;
 export const rootRoutes = [] as const;

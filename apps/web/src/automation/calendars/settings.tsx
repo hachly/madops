@@ -16,7 +16,8 @@ import { CalendarMenu, GroupsList, ResourcesList, TrashList } from './extras.tsx
 import { bookingLink } from './custom-link.tsx';
 import { MyAvailability } from './my-availability.tsx';
 import { NewCalendarDialog } from './new-calendar.tsx';
-import { pageUrl } from './parts.tsx';
+import { useOfficeHours } from './office-hours.tsx';
+import { pagePath, pageUrl } from './parts.tsx';
 import { ServiceMenu } from './service-menu.tsx';
 import { SHOWN, type CalendarSettingsSearch, type Shown } from './settings-search.ts';
 import { ShareDialog, type ShareTab } from './share-dialog.tsx';
@@ -25,12 +26,13 @@ import { CalendarConnections } from './sync.tsx';
 const NEW_LABEL: Record<Shown, MessageKey | null> = { calendars: 'calendars.settings.new', groups: 'calendars.extras.newGroup', resources: 'calendars.extras.newResource', menu: null, availability: null, connections: null, trash: null };
 
 export function CalendarsSection() {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const navigate = useNavigate();
   const { subAccountId } = useParams({ strict: false });
   const search: CalendarSettingsSearch = useSearch({ strict: false });
   const shown: Shown = search.show ?? 'calendars';
   const query = useToolQuery('calendars.list', {});
+  const office = useOfficeHours();
   const [creating, setCreating] = useState<Shown | null>(null);
   const [sharing, setSharing] = useState<{ id: string; tab: ShareTab } | null>(null);
   const list = query.data?.calendars ?? [];
@@ -60,8 +62,9 @@ export function CalendarsSection() {
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   );
+  const create = () => (shown === 'resources' ? office.take(() => setCreating(shown)) : setCreating(shown));
   const newButton = label ? (
-    <Button variant="primary" onClick={() => setCreating(shown)} data-testid={shown === 'calendars' ? 'create-calendar' : `create-${shown}`}>
+    <Button variant="primary" onClick={create} data-testid={shown === 'calendars' ? 'create-calendar' : `create-${shown}`}>
       <Icon icon={Plus} size="sm" />
       {t(label)}
     </Button>
@@ -74,7 +77,7 @@ export function CalendarsSection() {
       {shown !== 'menu' && shown !== 'availability' && shown !== 'connections' ? header(newButton) : null}
       <ReadOnlyNotice />
       {shown === 'groups' ? <GroupsList calendars={list} creating={creating === 'groups'} onClosed={() => setCreating(null)} /> : null}
-      {shown === 'resources' ? <ResourcesList creating={creating === 'resources'} onClosed={() => setCreating(null)} /> : null}
+      {shown === 'resources' ? <ResourcesList creating={creating === 'resources'} onNew={create} onClosed={() => setCreating(null)} /> : null}
       {shown === 'trash' ? <TrashList /> : null}
       {shown === 'calendars' && query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {shown === 'calendars' && !query.error && (query.loading || list.length > 0) ? (
@@ -100,15 +103,16 @@ export function CalendarsSection() {
                       <button type="button" className="flex items-center gap-2 text-body-medium text-text hover:underline" onClick={() => edit(cal.id)}>
                         {cal.name}
                         {!cal.active ? <Badge>{t('calendars.settings.off')}</Badge> : null}
+                        {cal.visibleTo ? <Badge>{t('settings.pipelines.limited', { count: format.number(cal.visibleTo.length) })}</Badge> : null}
                       </button>
                     </TableCell>
                     <TableCell className="hidden sm:table-cell">
-                      <Mono>{t('calendars.minutes', { count: cal.durationMinutes })}</Mono>
+                      <Mono>{format.length(cal.durationMinutes)}</Mono>
                     </TableCell>
                     <TableCell className="hidden text-text-secondary lg:table-cell">{cal.timeZone}</TableCell>
                     <TableCell className="hidden md:table-cell">
                       <a href={pageUrl(bookingLink(cal))} target="_blank" rel="noreferrer" className="font-mono text-mono-small text-text-accent hover:underline">
-                        {bookingLink(cal)}
+                        {pagePath(bookingLink(cal))}
                       </a>
                     </TableCell>
                     <TableCell className="pe-4 text-end">
@@ -126,6 +130,7 @@ export function CalendarsSection() {
           ) : null}
         </SettingsList>
       ) : null}
+      {office.question}
       <NewCalendarDialog open={creating === 'calendars'} onClose={() => setCreating(null)} onCreated={edit} onMenu={() => setShown('menu')} />
       <ShareDialog cal={shared} tab={sharing?.tab ?? 'link'} onTab={(tab) => setSharing((s) => (s ? { ...s, tab } : s))} onClose={() => setSharing(null)} />
     </SettingsSection>

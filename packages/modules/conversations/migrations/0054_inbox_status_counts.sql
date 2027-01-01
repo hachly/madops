@@ -2,11 +2,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- Drain writers that lock a conversation FOR UPDATE before inserting a message.
 LOCK TABLE public.conversations IN EXCLUSIVE MODE;
 ALTER TABLE public.conversation_counts ADD COLUMN status text NOT NULL DEFAULT 'open';
 
--- Split the existing totals without changing what earlier releases sum.
 WITH moved AS (
   SELECT sub_account_id, account_id, status, count(*) AS shown, count(*) FILTER (WHERE unread_count > 0) AS unread
   FROM public.conversations

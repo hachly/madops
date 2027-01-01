@@ -2,21 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays, instantAt } from '@mados/shared/local-time';
 import { Button, Checkbox, ChoiceCards, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, type ChoiceCardOption } from '@mados/ui';
-import { addDays, dateOf, instantAt, isTimeZone, offsetAt, type LocalDate } from '@mados/shared/local-time';
-import { Calendar, CalendarCheck, CalendarClock, CalendarPlus, Clock, Hourglass, ListChecks, ListFilter, MailOpen, MessageSquare, MousePointerClick, Repeat, UserCheck } from 'lucide-react';
+import { Banknote, Calendar, CalendarCheck, CalendarClock, CalendarPlus, Clock, Hourglass, ListChecks, ListFilter, MailOpen, MessageSquare, MousePointerClick, Receipt, Repeat, Ticket, UserCheck } from 'lucide-react';
 import { useState } from 'react';
+import { today } from '../../../i18n/format.ts';
+import { useWorkflowZone } from '../merge-values.tsx';
+import { DateTimeInput } from '../../../shared/date-input.tsx';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
-import type { Branch } from '../types.ts';
+import { ListedPicker, TRIGGER_LINKS } from '../../../shared/listed-picker.tsx';
+import { useDateFields } from '../names.ts';
+import type { Branch, Definition } from '../types.ts';
 import { changeQuestion, stepsGoneWith, useConfirm } from '../confirm.tsx';
-import { filterOf, SegmentsEditor, segmentsOf, useConditionFields } from './conditions.tsx';
-import { Choice, Field, num, NumberField, obj, str, SwitchRow, type FormProps } from './fields.tsx';
+import { SegmentsEditor, filterOf, runRecordKind, segmentsOf, useConditionFields } from './conditions.tsx';
+import { Choice, Field, Named, NumberField, SwitchRow, num, obj, str, type FormProps } from './fields.tsx';
 
-const MODES = ['period', 'date', 'recurring', 'appointment', 'reply', 'user-reply', 'link-click', 'conditions', 'weekday', 'field', 'email-open', 'task-completed', 'appointment-booked'] as const;
+const MODES = ['period', 'date', 'recurring', 'appointment', 'reply', 'user-reply', 'link-click', 'conditions', 'weekday', 'field', 'email-open', 'task-completed', 'appointment-booked', 'visits-ended', 'deposit-paid', 'invoice-paid'] as const;
 type Mode = (typeof MODES)[number];
-const EVENTS: readonly Mode[] = ['reply', 'email-open', 'task-completed', 'appointment-booked', 'user-reply', 'link-click'];
+const EVENTS: readonly Mode[] = ['reply', 'email-open', 'task-completed', 'appointment-booked', 'user-reply', 'link-click', 'visits-ended', 'deposit-paid', 'invoice-paid'];
 const TWO_PATHS: readonly Mode[] = [...EVENTS, 'conditions'];
 const TIMED: readonly Mode[] = ['period', 'date', 'weekday', 'field', 'appointment'];
 const ICONS = {
@@ -33,8 +38,10 @@ const ICONS = {
   'email-open': MailOpen,
   'task-completed': ListChecks,
   'appointment-booked': CalendarPlus,
+  'visits-ended': Ticket,
+  'deposit-paid': Banknote,
+  'invoice-paid': Receipt,
 } as const;
-const MET_ID: Readonly<Record<string, string>> = { reply: 'replied', 'email-open': 'opened', 'task-completed': 'completed', 'appointment-booked': 'booked' };
 const EVERY = ['day', 'week', 'month'] as const;
 
 const UNITS = ['minutes', 'hours', 'days'] as const;
@@ -74,19 +81,6 @@ function modeOf(step: FormProps['step']): Mode | null {
   return null;
 }
 
-function localOf(at: string, zone: string): string {
-  const ms = Date.parse(at);
-  if (Number.isNaN(ms)) return '';
-  return new Date(ms + offsetAt(ms, zone)).toISOString().slice(0, 16);
-}
-
-function instantOf(local: string, zone: string): string | null {
-  const [date, time] = local.split('T');
-  if (!date || !time || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  const ms = instantAt(date as LocalDate, time.slice(0, 5), zone);
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
-
 function splitMinutes(minutes: number): { amount: number; unit: Unit; after: boolean } {
   const size = Math.abs(minutes);
   const unit: Unit = size !== 0 && size % 1440 === 0 ? 'days' : size !== 0 && size % 60 === 0 ? 'hours' : 'minutes';
@@ -94,14 +88,10 @@ function splitMinutes(minutes: number): { amount: number; unit: Unit; after: boo
 }
 
 export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: FormProps) {
-  const { t, prefs, format } = useApp();
+  const { t, format } = useApp();
   const mode = modeOf(step);
   const [choosing, setChoosing] = useState(mode === null);
-  const settingsZone = str(definition.settings.timeZone);
-  const placeZone = useToolQuery('settings.get', settingsZone === 'sub-account' ? { key: 'general.time-zone' } : null);
-  const waitingForZone = settingsZone === 'sub-account' && placeZone.loading;
-  const subAccountZone = str(placeZone.data?.value);
-  const zone = isTimeZone(settingsZone) ? settingsZone : settingsZone === 'sub-account' && isTimeZone(subAccountZone) ? subAccountZone : prefs.timeZone;
+  const { zone, loading: waitingForZone } = useWorkflowZone(definition);
   const cards: ChoiceCardOption[] = MODES.map((m) => ({ value: m, icon: ICONS[m], title: t(`automation.panel.wait.type.${m}` as MessageKey) }));
   const branches = step.branches ?? [];
 
@@ -114,16 +104,16 @@ export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: Fo
     const change: Record<string, unknown> = { for: undefined, until: undefined, event: undefined, conditions: undefined };
     if (!TIMED.includes(next)) change['advanceWindow'] = undefined;
     if (next === 'period') change['for'] = { amount: 1, unit: 'days' };
-    if (next === 'date') change['until'] = { at: instantOf(`${addDays(dateOf(Date.now(), zone), 1)}T09:00`, zone) ?? undefined };
+    if (next === 'date') change['until'] = { at: new Date(instantAt(addDays(today(zone), 1), '09:00', zone)).toISOString() };
     if (next === 'weekday') change['until'] = { weekday: 'mon', time: '09:00' };
-    if (next === 'field') change['until'] = { field: { name: 'dateOfBirth', offsetDays: 0 }, time: '09:00' };
+    if (next === 'field') change['until'] = { field: { name: { contact: 'dateOfBirth', opportunity: 'expectedCloseDate' }[runRecordKind(definition) ?? 'contact'] ?? '', offsetDays: 0 }, time: '09:00' };
     if (next === 'appointment') change['until'] = { appointment: { offsetMinutes: -60 } };
     if (next === 'recurring') change['until'] = { recurring: { every: 'day', time: '09:00' } };
     if (EVENTS.includes(next)) change['event'] = { kind: next, within: { amount: 1, unit: 'days' } };
     if (next === 'conditions') change['conditions'] = { filter: { field: 'tags', op: 'contains', value: '' }, within: { amount: 1, unit: 'days' } };
     if (TWO_PATHS.includes(next)) {
       if (branches.length < 2) {
-        const met: Branch = { id: MET_ID[next] ?? 'happened', name: t(`automation.panel.wait.met.${next}` as MessageKey) || t('automation.panel.wait.happened'), next: step.next ?? branches[0]?.next ?? null };
+        const met: Branch = { id: 'happened', name: t(`automation.panel.wait.met.${next}` as MessageKey) || t('automation.panel.wait.happened'), next: step.next ?? branches[0]?.next ?? null };
         const timeout: Branch = { id: 'timed-out', name: t('automation.panel.wait.timedOut'), next: null };
         change['branches'] = [met, timeout];
         change['next'] = undefined;
@@ -171,18 +161,9 @@ export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: Fo
       </div>
       {mode === 'period' ? <PeriodFields step={step} set={set} readOnly={readOnly} /> : null}
       {mode === 'date' ? (
-        <Field label={t('automation.panel.wait.dateTime')} hint={waitingForZone ? t('shared.loading') : t('automation.panel.wait.zoneHint', { zone })}>
+        <Field label={t('automation.panel.wait.dateTime')} {...(waitingForZone ? { hint: t('shared.loading') } : {})}>
           {(id) => waitingForZone ? <Skeleton id={id} className="h-control w-full" /> : (
-            <Input
-              id={id}
-              type="datetime-local"
-              value={until.at ? localOf(until.at, zone) : ''}
-              readOnly={readOnly}
-              onChange={(e) => {
-                const at = instantOf(e.target.value, zone);
-                if (at) setUntil({ at });
-              }}
-            />
+            <DateTimeInput id={id} zone={zone} value={until.at ?? null} readOnly={readOnly} onChange={(at) => (at ? setUntil({ at: at.replace('.000Z', 'Z') }) : undefined)} />
           )}
         </Field>
       ) : null}
@@ -199,11 +180,14 @@ export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: Fo
           <TimeField label={t('automation.panel.wait.time')} value={until.time ?? ''} readOnly={readOnly} onChange={(time) => setUntil({ time })} />
         </div>
       ) : null}
-      {mode === 'field' ? <FieldDateFields until={until} setUntil={setUntil} readOnly={readOnly} /> : null}
-      {mode === 'appointment' ? <AppointmentOffset minutes={until.appointment?.offsetMinutes ?? 0} readOnly={readOnly} onChange={(offsetMinutes) => setUntil({ appointment: { offsetMinutes } })} /> : null}
+      {mode === 'field' ? <FieldDateFields definition={definition} until={until} setUntil={setUntil} readOnly={readOnly} /> : null}
+      {mode === 'appointment' ? <AppointmentOffset minutes={until.appointment?.offsetMinutes ?? 0} time={until.time} readOnly={readOnly} onChange={(offsetMinutes, time) => setUntil({ appointment: { offsetMinutes }, time })} /> : null}
       {mode === 'recurring' ? <RecurringFields value={until.recurring ?? { every: 'day', time: '09:00' }} readOnly={readOnly} onChange={(recurring, soon) => setUntil({ recurring }, soon)} /> : null}
-      {mode === 'weekday' || mode === 'field' || mode === 'appointment' || mode === 'recurring' ? <p className="text-caption text-text-muted">{t('automation.panel.wait.contactZone')}</p> : null}
+      {mode === 'weekday' || mode === 'field' || mode === 'recurring' ? <p className="text-caption text-text-muted">{t('automation.panel.wait.contactZone')}</p> : null}
+      {mode === 'field' ? <p className="text-caption text-text-muted">{t('automation.panel.wait.noDate')}</p> : null}
+      {mode === 'appointment' ? <p className="text-caption text-text-muted">{t('automation.panel.wait.eachDate')}</p> : null}
       {mode === 'link-click' ? <LinkPick step={step} set={set} readOnly={readOnly} /> : null}
+      {mode === 'visits-ended' ? <OfferPick step={step} set={set} readOnly={readOnly} /> : null}
       {mode === 'conditions' ? <ConditionsFields step={step} definition={definition} set={set} readOnly={readOnly} /> : null}
       {EVENTS.includes(mode) ? <EventFields step={step} set={set} readOnly={readOnly} /> : null}
       {TIMED.includes(mode) ? <AdvanceWindow step={step} set={set} readOnly={readOnly} /> : null}
@@ -253,30 +237,21 @@ function RecurringFields({ value, onChange, readOnly }: { value: Recurring; onCh
 
 function LinkPick({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'readOnly'>) {
   const { t } = useApp();
-  const links = useToolQuery('links.list', { kind: 'trigger', limit: 200 }).data?.links ?? [];
   const event = obj(step['event']);
   const linkId = str(event['linkId']);
   const label = t('automation.panel.wait.link');
   return (
     <Field label={label}>
-      {(id) => (
-        <Select value={linkId || ANY} disabled={readOnly} onValueChange={(v) => set({ event: { ...event, linkId: v === ANY ? undefined : v } }, false)}>
-          <SelectTrigger id={id} aria-label={label}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>{t('automation.panel.wait.anyLink')}</SelectItem>
-            {linkId && !links.some((l) => l.id === linkId) ? <SelectItem value={linkId}>{t('automation.trigger.gone')}</SelectItem> : null}
-            {links.map((l) => (
-              <SelectItem key={l.id} value={l.id}>
-                {l.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
+      {(id) => <ListedPicker of={TRIGGER_LINKS} id={id} label={label} value={linkId || null} none={t('automation.panel.wait.anyLink')} disabled={readOnly} onChange={(chosen) => set({ event: { ...event, linkId: chosen ?? undefined } }, false)} />}
     </Field>
   );
+}
+
+function OfferPick({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'readOnly'>) {
+  const { t } = useApp();
+  const event = obj(step['event']);
+  const offers = useToolQuery('memberships.offers.list', {}).data?.offers;
+  return <Named label={t('automation.trigger.option.offerId')} value={str(event['offerId'])} items={offers} none={t('automation.panel.wait.anyOffer')} readOnly={readOnly} onChange={(offerId) => set({ event: { ...event, offerId } }, false)} />;
 }
 
 function ConditionsFields({ step, definition, set, readOnly }: Pick<FormProps, 'step' | 'definition' | 'set' | 'readOnly'>) {
@@ -328,8 +303,8 @@ function AdvanceWindow({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' |
   );
 }
 
-function TimeField({ label, value, onChange, readOnly }: { label: string; value: string; onChange: (time: string | undefined) => void; readOnly: boolean }) {
-  return <Field label={label}>{(id) => <Input id={id} type="time" value={value} readOnly={readOnly} onChange={(e) => onChange(/^\d{2}:\d{2}/.test(e.target.value) ? e.target.value.slice(0, 5) : undefined)} />}</Field>;
+function TimeField({ label, hint, value, onChange, readOnly }: { label: string; hint?: string; value: string; onChange: (time: string | undefined) => void; readOnly: boolean }) {
+  return <Field label={label} {...(hint ? { hint } : {})}>{(id) => <Input id={id} type="time" value={value} readOnly={readOnly} onChange={(e) => onChange(/^\d{2}:\d{2}/.test(e.target.value) ? e.target.value.slice(0, 5) : undefined)} />}</Field>;
 }
 
 function PeriodFields({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'readOnly'>) {
@@ -362,10 +337,9 @@ function SideSelect({ label, after, onChange, readOnly }: { label: string; after
   );
 }
 
-function FieldDateFields({ until, setUntil, readOnly }: { until: Until; setUntil: (change: { [K in keyof Until]?: Until[K] | undefined }, soon?: boolean) => void; readOnly: boolean }) {
+function FieldDateFields({ definition, until, setUntil, readOnly }: { definition: Definition; until: Until; setUntil: (change: { [K in keyof Until]?: Until[K] | undefined }, soon?: boolean) => void; readOnly: boolean }) {
   const { t } = useApp();
-  const custom = useToolQuery('custom-fields.list', { kind: 'contact' }).data?.fields ?? [];
-  const fields = [{ id: 'dateOfBirth', name: t('automation.panel.wait.birthday') }, ...custom.filter((f) => f.type === 'date').map((f) => ({ id: f.key, name: f.name }))];
+  const fields = useDateFields(runRecordKind(definition) ?? 'contact');
   const field = until.field ?? { name: '', offsetDays: 0 };
   const days = Math.abs(field.offsetDays);
   return (
@@ -377,8 +351,8 @@ function FieldDateFields({ until, setUntil, readOnly }: { until: Until; setUntil
               <SelectValue placeholder={t('automation.panel.choose')} />
             </SelectTrigger>
             <SelectContent>
-              {fields.some((f) => f.id === field.name) || field.name === '' ? null : <SelectItem value={field.name}>{field.name}</SelectItem>}
-              {fields.map((f) => (
+              {fields && field.name !== '' && !fields.some((f) => f.id === field.name) ? <SelectItem value={field.name}>{t('automation.trigger.gone')}</SelectItem> : null}
+              {fields?.map((f) => (
                 <SelectItem key={f.id} value={f.id}>
                   {f.name}
                 </SelectItem>
@@ -400,21 +374,24 @@ function FieldDateFields({ until, setUntil, readOnly }: { until: Until; setUntil
   );
 }
 
-function AppointmentOffset({ minutes, onChange, readOnly }: { minutes: number; onChange: (minutes: number) => void; readOnly: boolean }) {
+function AppointmentOffset({ minutes, time, onChange, readOnly }: { minutes: number; time: string | undefined; onChange: (minutes: number, time: string | undefined) => void; readOnly: boolean }) {
   const { t } = useApp();
-  const [shown, setShown] = useState(() => splitMinutes(minutes));
+  const [shown, setShown] = useState<ReturnType<typeof splitMinutes>>(() => (time !== undefined && minutes === 0 ? { amount: 0, unit: 'days', after: false } : splitMinutes(minutes)));
   const write = (next: typeof shown) => {
     setShown(next);
-    onChange(Math.trunc(next.amount) * MINUTES[next.unit] * (next.after ? 1 : -1));
+    onChange(Math.trunc(next.amount) * MINUTES[next.unit] * (next.after ? 1 : -1) || 0, next.unit === 'days' ? time : undefined);
   };
   return (
-    <div className="grid grid-cols-3 gap-2">
-      <Field label={t('automation.panel.wait.amount')}>
-        {(id) => <Input id={id} type="number" min={0} value={shown.amount} readOnly={readOnly} onChange={(e) => write({ ...shown, amount: Math.abs(Number(e.target.value)) || 0 })} />}
-      </Field>
-      <Choice label={t('automation.panel.unit')} value={shown.unit} options={UNITS} disabled={readOnly} words={(u) => t(`automation.unit.${u}` as MessageKey)} onChange={(unit) => write({ ...shown, unit })} />
-      <Field label={t('automation.panel.wait.side')}>{() => <SideSelect label={t('automation.panel.wait.side')} after={shown.after} readOnly={readOnly} onChange={(after) => write({ ...shown, after })} />}</Field>
-    </div>
+    <>
+      <div className="grid grid-cols-3 gap-2">
+        <Field label={t('automation.panel.wait.amount')}>
+          {(id) => <Input id={id} type="number" min={0} value={shown.amount} readOnly={readOnly} onChange={(e) => write({ ...shown, amount: Math.abs(Number(e.target.value)) || 0 })} />}
+        </Field>
+        <Choice label={t('automation.panel.unit')} value={shown.unit} options={UNITS} disabled={readOnly} words={(u) => t(`automation.unit.${u}` as MessageKey)} onChange={(unit) => write({ ...shown, unit })} />
+        <Field label={t('automation.panel.wait.side')}>{() => <SideSelect label={t('automation.panel.wait.side')} after={shown.after} readOnly={readOnly} onChange={(after) => write({ ...shown, after })} />}</Field>
+      </div>
+      {shown.unit === 'days' ? <TimeField label={t('automation.panel.wait.atTime')} hint={t('automation.panel.wait.appointmentHour')} value={time ?? ''} readOnly={readOnly} onChange={(at) => onChange(minutes, at)} /> : null}
+    </>
   );
 }
 

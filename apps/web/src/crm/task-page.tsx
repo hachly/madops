@@ -11,8 +11,9 @@ import { useApp } from '../app-context.tsx';
 import { projectKind } from '../records/kinds.ts';
 import { ViewSwitch } from '../records/list/view-switch.tsx';
 import { RecordPage } from '../records/page/record-page.tsx';
+import { RecordLinkText } from '../records/page/side-cards.tsx';
 import { useTaskDone, type Project, type Task } from '../tasks/shared.tsx';
-import { AssigneesCard, RemindersCard, RepeatCard, StatusCard, WaitsCard } from '../tasks/task-cards.tsx';
+import { RemindersCard, RepeatCard, StatusCard, WaitsCard } from '../tasks/task-cards.tsx';
 import { TaskTable } from '../tasks/task-table.tsx';
 import { TaskBoard } from '../tasks/board.tsx';
 import { SaveTemplateButton } from '../tasks/templates.tsx';
@@ -33,7 +34,7 @@ function TaskPage({ subAccountId, recordId }: { subAccountId: string; recordId: 
   const { kind, projects } = useTaskChoices();
   const getKey = `tasks.get ${JSON.stringify({ id: recordId })}`;
   const saved = (result: Task | null) => {
-    if (result) api.cache.set(getKey, result);
+    if (result) api.cache.set(getKey, { ...api.cache.get<Task>(getKey)?.data, ...result });
   };
   const { toggle, canToggle } = useTaskDone(saved);
 
@@ -49,6 +50,16 @@ function TaskPage({ subAccountId, recordId }: { subAccountId: string; recordId: 
           return (
             <>
               {task.done ? <Badge tone="success">{t('tasks.state.done')}</Badge> : task.overdue ? <Badge tone="danger">{t('tasks.state.overdue')}</Badge> : null}
+              {task.about?.map((record) => (
+                <span key={record.id} data-testid="task-about">
+                  <RecordLinkText kind={record.kind} id={record.id} name={record.name || t('records.unnamed')} subAccountId={subAccountId} />
+                </span>
+              ))}
+              {task.about && task.recordIds?.some((id) => !task.about?.some((record) => record.id === id)) ? (
+                <span className="text-text-muted" data-testid="task-about-hidden">
+                  {t('shared.record.hidden')}
+                </span>
+              ) : null}
               {project ? (
                 <Link to="/s/$subAccountId/tasks/projects/$recordId" params={{ subAccountId, recordId: project.id }} className="text-text-accent hover:underline" data-testid="task-project">
                   {project.name}
@@ -92,7 +103,6 @@ function TaskPage({ subAccountId, recordId }: { subAccountId: string; recordId: 
         side={(row) => (
           <>
             <StatusCard task={row as Task} onSaved={saved} />
-            <AssigneesCard task={row as Task} onSaved={saved} />
             <RemindersCard task={row as Task} onSaved={saved} />
             <RepeatCard task={row as Task} />
           </>

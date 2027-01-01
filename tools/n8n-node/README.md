@@ -5,7 +5,11 @@ appointments, and **Any Action** runs anything else madOps can do. **madOps Trig
 workflow when something happens in madOps.
 
 Each node calls the madOps API with an API key, as the `madops` CLI does: the same tools, rights,
-operation ids and Activity log.
+operation ids and Activity log. The package is made by Hachly Limited, who make madOps, and depends
+on nothing else. It needs n8n 1.88 or later.
+
+[Install](#install) · [Credentials](#credentials-madops-api) · [The madOps node](#the-madops-node) ·
+[The madOps Trigger](#the-madops-trigger) · [Example workflow](#example-workflow) · [Versions](#versions)
 
 ## Install
 
@@ -20,7 +24,7 @@ On the machine or in the container that runs n8n:
 
 ```sh
 mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes
-npm install n8n-nodes-madops
+npm install --omit=peer n8n-nodes-madops
 ```
 
 Restart n8n. With Docker, run the same commands in the container (`docker exec -it <container> sh`),
@@ -33,7 +37,7 @@ or mount a volume at `/home/node/.n8n` that holds `nodes/node_modules/n8n-nodes-
 corepack enable && pnpm install
 pnpm --filter n8n-nodes-madops build
 cd tools/n8n-node && npm pack        # makes n8n-nodes-madops-<version>.tgz
-cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-madops-<version>.tgz
+cd ~/.n8n/nodes && npm install --omit=peer /path/to/n8n-nodes-madops-<version>.tgz
 ```
 
 Restart n8n.
@@ -42,23 +46,23 @@ Restart n8n.
 
 | Field | What to enter |
 |---|---|
-| App Address | The address you open madOps at, such as `https://app.youragency.com`. For a self-hosted madOps, your server's address. It must be `https://` (`http://` only for `localhost`). |
+| App Address | Leave it as it is, unless you host madOps yourself: then give your server's address. It must be `https://` (`http://` only for `localhost`). |
 | API Key | A key made in madOps under **Settings, API keys** (`psk_...`). |
-| Sub-account ID | Only for a key that reaches several Sub-accounts: the one its calls act in unless a node names another. Leave it empty for a key made for one Sub-account, or for a master key. |
+| Sub-Account ID | Only for a key that reaches several Sub-accounts: the one its calls act in unless a node names another. Leave it empty for a key made for one Sub-account, or for a master key. |
 
-**Test** reads who the key is (`session.get`). Only the madOps nodes send the key, and only to the
-App Address. The key acts with the rights and Sub-accounts given to it:
+Saving the credential tests it: it reads who the key is (`session.get`). The key is only ever sent to
+the App Address, also when n8n's HTTP Request node uses this credential. The key acts with the rights and Sub-accounts given to it:
 
 - Each operation needs the matching right, such as create in Contacts or send in Conversations.
-- The trigger needs the Apps right to manage settings. Each event it subscribes to also needs
-  view in that event's module.
+- The trigger needs view in the module of each event it subscribes to, and no other right.
 - A master key lists every Sub-account in the nodes' Sub-account field. Any other key acts in its
   own Sub-account or the one the credential names.
 
 ## The madOps node
 
-Every node has a **Sub-account** field. It defaults to the credential's Sub-account, or the
-key's own.
+Every node has a **Sub-Account** field. It defaults to the credential's Sub-account, or the
+key's own. Choose a Contact, Opportunity, Task or appointment **From List**, where you can search, or
+**By ID**.
 
 | Resource | Operation | madOps tool |
 |---|---|---|
@@ -66,19 +70,24 @@ key's own.
 | Contact | Create or Update (by email or phone) | `contacts.upsert` |
 | Contact | Update | `contacts.update` |
 | Contact | Get | `contacts.get` |
-| Contact | Find by email or phone | `contacts.list` with a filter |
+| Contact | Find by email or phone, Get Many | `contacts.list` with a filter |
+| Contact | Delete | `contacts.delete` |
 | Contact | Add Tag, Remove Tag | `records.tags.add`, `records.tags.remove` |
 | Opportunity | Create, Update, Get | `opportunities.create`, `.update`, `.get` |
+| Opportunity | Get Many, Delete | `opportunities.list`, `.delete` |
 | Opportunity | Move to Stage | `opportunities.move` |
 | Opportunity | Set Status (open, won, lost, abandoned) | `opportunities.status.set` |
 | Message | Send Text, Send Email (to a Contact) | `conversations.send` |
 | Note | Create (on a Contact or other Record) | `records.notes.create` |
 | Task | Create, Update, Complete, Get | `tasks.create`, `.update`, `.complete`, `.get` |
+| Task | Get Many, Delete | `tasks.list`, `.delete` |
 | Appointment | Book, Get, Get Many | `calendars.bookings.create`, `.get`, `.list` |
+| Appointment | Reschedule, Cancel | `calendars.bookings.reschedule`, `.cancel` |
 | Any Action | Run | any tool the key may call |
 
 Pipelines, stages, Users, Calendars and Sub-accounts are loaded from madOps into the dropdowns.
-Each node's output is the tool's answer. A list gives one item per Contact or appointment.
+Each node's output is the tool's answer. A list gives one item per result, and a delete gives
+`{ "deleted": true }`. Reads give the main fields only; turn **Simplify** off for everything.
 
 Notes on some operations:
 
@@ -91,6 +100,9 @@ Notes on some operations:
   are days in the workflow's time zone.
 - **Task Update**: Assignees and Related Record IDs replace the whole list. Add one of them
   empty to remove every assignee or link.
+- **Delete** moves the Contact, Opportunity or Task to madOps's trash, where it can be restored for
+  90 days.
+- **Task, Get Many** returns open Tasks unless you add the filter **Show**.
 - **Any Action**: choose a tool and give its input as JSON, as the madOps API docs describe it.
   The list holds only what the key may call. A read is sent as a GET and a change as a POST, as
   the tool says.
@@ -162,26 +174,41 @@ The workflow gets the event as madOps sends it:
 `data` holds only what the key may see. madOps tries a failed delivery again for 24 hours with the
 same event `id`, so use the `id` to drop a repeat.
 
+## Example workflow
+
+[`examples/welcome-new-contacts.json`](https://github.com/hachly/madops/blob/main/tools/n8n-node/examples/welcome-new-contacts.json)
+starts when a Contact is created, tags them `new-lead` and makes a Task to call them tomorrow. To use
+it, copy the file's text and paste it onto an empty n8n canvas, or choose **Import from File** in the
+workflow's menu. Then choose your madOps credential in each madOps node and publish the workflow (older
+n8n: activate it).
+
+## Versions
+
+- **0.2.0**: Get Many and Delete for Contacts, Opportunities and Tasks; Reschedule and Cancel for
+  appointments; **From List** and **Simplify**; clearer errors; dark and light icons; keeps working when
+  the App Address moves. Nodes already in a
+  workflow stay on node version 1 and give the output they gave before. A node you add now is version
+  1.1, with From List, Simplify, and a Find limit of 50 instead of 10.
+- **0.1.0**: the first release.
+
+Questions and faults: [open an issue](https://github.com/hachly/madops/issues) or write to
+hello@madops.ai.
+
 ## Development
 
 - `pnpm --filter n8n-nodes-madops build` compiles to `dist/` as CommonJS, which n8n loads.
+- `pnpm --filter n8n-nodes-madops lint` lints the package, then runs n8n's own scanner over it.
 - `pnpm check` type-checks and lints the package.
-- The package depends on nothing. `n8n.ts` declares the parts of n8n's node interface it uses.
 
 ## Publishing (maintainers)
 
-The package is `private` in this repository, so nothing publishes it by accident. To publish a
-release from a clean checkout:
+Raise `version` in `package.json`. The next `v*` tag on the public repository runs
+`.github/workflows/release.yml`, whose `n8n-node` job builds the package, checks it with n8n's scanner
+and publishes it to npm with provenance. A version npm already has is skipped. Never publish from a
+computer: n8n verifies only a package that GitHub Actions published.
 
-```sh
-pnpm --filter n8n-nodes-madops build
-cd tools/n8n-node
-npm pkg set version=<version>
-npm pkg delete private
-npm pkg set peerDependencies.n8n-workflow="*"
-npm publish --access public
-```
+On npm, the job needs the package's Trusted Publisher set to repository `hachly/madops` and workflow
+`release.yml`, or an `NPM_TOKEN` secret in the repository.
 
-n8n's Community Nodes screen installs any published package by its name. n8n lists a
-package in its nodes panel, including on n8n Cloud, once it verifies it: submit the published
-package through n8n's creator portal.
+The package is `private` in this repository, so nothing publishes it by accident. n8n verifies each
+version: submit it in n8n's [Creator Portal](https://creators.n8n.io/nodes).

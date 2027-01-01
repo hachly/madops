@@ -25,6 +25,14 @@ interface Started {
   warnings?: { contactId: string; warning: string }[];
 }
 
+function PerContact({ rows }: { rows: { contactId: string; words: string }[] }) {
+  return rows.map((row, i) => (
+    <span key={`${row.contactId}:${i}`} className="block">
+      <ContactName id={row.contactId} />: {row.words}
+    </span>
+  ));
+}
+
 export function ReachOutSection({ agent }: { agent: LiveAgent }) {
   const { t } = useApp();
   const api = useApi();
@@ -37,6 +45,7 @@ export function ReachOutSection({ agent }: { agent: LiveAgent }) {
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const fitting = (accounts.data?.channelAccounts ?? []).filter((a) => agent.channelAccountIds.includes(a.id) && a.channel === channel);
+  const warnings = (result?.warnings ?? []).filter((w) => result?.started.some((s) => s.contactId === w.contactId));
   const start = async () => {
     setBusy(true);
     setError(null);
@@ -57,19 +66,13 @@ export function ReachOutSection({ agent }: { agent: LiveAgent }) {
       {result ? (
         <Notice
           tone={result.skipped.length ? 'warning' : 'success'}
-          title={t(result.skipped.length ? 'ai.agent.reachOut.skippedTitle' : 'ai.agent.reachOut.started', { count: result.started.length })}
-          description={
-            result.skipped.length ? (
-              <ul className="flex flex-col gap-0.5">
-                {result.skipped.map((s) => (
-                  <li key={s.contactId}>
-                    <ContactName id={s.contactId} />: {s.reason}
-                  </li>
-                ))}
-              </ul>
-            ) : null
-          }
+          title={t(!result.skipped.length ? 'ai.agent.reachOut.started' : result.started.length ? 'ai.agent.reachOut.skippedTitle' : 'ai.agent.reachOut.noneStarted', { count: result.started.length })}
+          description={result.skipped.length ? <PerContact rows={result.skipped.map((s) => ({ contactId: s.contactId, words: s.reason }))} /> : null}
+          data-testid="reach-out-result"
         />
+      ) : null}
+      {warnings.length ? (
+        <Notice tone="warning" title={t('ai.agent.reachOut.warnings')} description={<PerContact rows={warnings.map((w) => ({ contactId: w.contactId, words: w.warning }))} />} data-testid="reach-out-warnings" />
       ) : null}
       <Field label={t('ai.agent.reachOut.contacts')} htmlFor="reach-contact">
         <RecordPicker id="reach-contact" kind={contactKind} label={t('ai.agent.reachOut.add')} value={null} onChange={(id) => id && !contactIds.includes(id) && setContactIds([...contactIds, id])} />

@@ -11,6 +11,7 @@ import { useBoot } from '../../api/boot.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import { useAct } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { AgentTab, MessagingTab, StyleTab, WindowTab } from './builder-tabs.tsx';
@@ -74,6 +75,7 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
   const [wordpress, setWordpress] = useState(false);
   const [version, setVersion] = useState(0);
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const guard = useLeaveGuard(() => dirty);
   const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
   const setDesign = (patch: Partial<Design>) => setDraft((d) => ({ ...d, design: { ...d.design, ...patch } }));
   const problem = (key: string) => error?.fieldMessage(key) ?? null;
@@ -102,9 +104,8 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
         .filter(Boolean),
       preChat: draft.preChat,
       projectIds: draft.projectIds,
-      officeHours: draft.officeHours,
-      agentId: draft.agentId,
-      agentMode: mode,
+      ...(JSON.stringify(draft.officeHours) !== JSON.stringify(saved.officeHours) ? { officeHours: draft.officeHours } : {}),
+      ...(draft.agentId !== saved.agentId || mode !== modeOf(saved) ? { agentId: draft.agentId, agentMode: mode } : {}),
       aiNotice: mode !== 'off' && draft.aiNotice.trim() !== '' ? draft.aiNotice.trim() : null,
       spam: draft.spam,
       spamAction: draft.spamAction,
@@ -115,7 +116,7 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
       tool: 'sites.chat-widgets.update',
       input,
       done: () => t('sites.widgets.saved'),
-      refresh: CHAT_READS,
+      refresh: [...CHAT_READS, 'live-ai-agents.get', 'live-ai-agents.list'],
       onError: (refused) => {
         setError(refused);
         return true;
@@ -142,6 +143,7 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
   const current: Widget = { ...widget, design: draft.design };
   return (
     <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-surface" data-testid="widget-page" data-widget-id={widget.id}>
+      {guard.question}
       <div className="flex min-h-16 shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-2">
         <div className="flex items-center gap-3">
           <BackLink subAccountId={subAccountId} />

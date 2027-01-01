@@ -13,8 +13,10 @@ use madops_base::shared::js::{len16, trim};
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::agents::language::language_of;
 use super::direct::{Direct, Payload, Provider, array, rejected, token_count, unavailable};
-use crate::ports::{ModelError, ModelFile, ModelMessage, ModelRequest};
+use crate::ports::{ModelError, ModelFile, ModelMessage, ModelRequest, words_to_speak};
+use crate::refusals::js_slice;
 
 fn audio_seconds(bytes: &[u8]) -> f64 {
     if bytes.len() >= 44 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
@@ -103,6 +105,9 @@ impl Direct {
             .as_ref()
             .and_then(|f| f.first())
             .ok_or_else(|| rejected("There is no audio to transcribe."))?;
+        if req.words && self.provider == Provider::Vertex {
+            return self.timed_words(req, file).await;
+        }
         let bytes = node_base64(&file.content_base64);
         let seconds = audio_seconds(&bytes);
         let style = req
@@ -129,7 +134,9 @@ impl Direct {
                     || req.model.starts_with("gpt-transcribe-");
                 form.text("response_format", if short { "json" } else { "verbose_json" });
                 form.text("temperature", "0");
-                form.text("timestamp_granularities[]", "segment");
+                if !short {
+                    form.text("timestamp_granularities[]", "segment");
+                }
             }
             let result = self.form(req, "audio/transcriptions", form.finish()).await?;
             let text = result["text"].as_str().ok_or_else(|| unavailable("Invalid JSON response"))?;
@@ -166,15 +173,47 @@ impl Direct {
         Ok(json!({"kind":"transcript","text":text,"seconds":duration,"usage":usage}))
     }
 
+    async fn timed_words(&self, req: &ModelRequest, file: &ModelFile) -> Result<Value, ModelError> {
+        let audio = json!({"inlineData":{"mimeType":file.content_type,"data":file.content_base64}});
+        let body = json!({"contents":[{"role":"user","parts":[audio]}],"generationConfig":{"audioTranscriptionConfig":{"wordTimestamp":true}}});
+        let answer = self.post(req, "generateContent", body).await?;
+        let seconds = |at: &Value| at.as_str().and_then(|at| at.trim_end_matches('s').parse::<f64>().ok()).unwrap_or(0.0);
+        let (mut text, mut words) = (String::new(), Vec::new());
+        for part in array(&answer["candidates"][0]["content"]["parts"]) {
+            let mut rest = part["audioTranscription"]["text"].as_str().or(part["text"].as_str()).unwrap_or_default();
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(rest);
+            for said in array(&part["audioTranscription"]["words"]) {
+                let word = said["word"].as_str().unwrap_or_default();
+                let mut spaced = true;
+                if let Some(at) = rest.find(word) {
+                    spaced = at > 0;
+                    rest = &rest[at + word.len()..];
+                }
+                words.push(json!({"text":if spaced { format!(" {word}") } else { word.to_owned() },"start":seconds(&said["startOffset"]),"end":seconds(&said["endOffset"])}));
+            }
+        }
+        if words.is_empty() && !trim(&text).is_empty() {
+            return Err(unavailable("The words came without their times."));
+        }
+        let usage = &answer["usageMetadata"];
+        let mut reply = json!({
+            "kind":"transcript",
+            "text":trim(&text),
+            "seconds":words.last().map_or(0.0, |word| word["end"].as_f64().unwrap_or(0.0)),
+            "usage":{"input":token_count(&usage["promptTokenCount"]),"output":token_count(&usage["candidatesTokenCount"])},
+            "words":words,
+        });
+        if let Some(language) = language_of(&text).await {
+            reply["language"] = json!(language);
+        }
+        Ok(reply)
+    }
+
     pub(super) async fn speech(&self, req: &ModelRequest) -> Result<Value, ModelError> {
-        let joined = req
-            .messages
-            .iter()
-            .filter(|m| m.role == "user")
-            .map(|m| m.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let text = trim(&joined);
+        let text = words_to_speak(&req.messages);
         if text.is_empty() {
             return Err(rejected("There is nothing to say."));
         }
@@ -195,7 +234,7 @@ impl Direct {
             (audio_type(&bytes, "audio/mp3"), STANDARD.encode(&bytes), audio_seconds(&bytes))
         };
         Ok(
-            json!({"kind":"speech","audio":{"name":"speech.wav","contentType":mime,"contentBase64":data},"seconds":seconds,"usage":{"input":len16(text).div_ceil(4),"output":0}}),
+            json!({"kind":"speech","audio":{"name":"speech.wav","contentType":mime,"contentBase64":data},"seconds":seconds,"usage":{"input":len16(&text).div_ceil(4),"output":0}}),
         )
     }
 
@@ -295,35 +334,20 @@ impl Direct {
 
     pub(super) async fn video(&self, req: &ModelRequest) -> Result<Value, ModelError> {
         let seconds = req.seconds.unwrap_or(8);
-        let payload = json!({"instances":[{"prompt":prompt(req)}],"parameters":{"sampleCount":1,"durationSeconds":seconds}});
-        let mut op = self.post(req, "predictLongRunning", payload).await?;
-        let name = op["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| unavailable("No operation name returned from API"))?
-            .to_owned();
-        let start = tokio::time::Instant::now();
-        while op["done"] != true {
-            if start.elapsed() > Duration::from_secs(600) {
-                return Err(unavailable("Video generation timed out after 600000ms"));
-            }
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            op = self.post(req, "fetchPredictOperation", json!({"operationName":name})).await?;
-        }
-        if let Some(message) = op["error"]["message"].as_str() {
-            return Err(unavailable(format!("Video generation failed: {message}")));
-        }
-        let videos = array(&op["response"]["videos"]);
-        if videos.is_empty() {
-            return Err(unavailable(format!("No videos in response. Response: {}", stringify(&op))));
-        }
-        let item = videos
+        let payload = json!({
+            "model": req.model,
+            "store": false,
+            "input": [{ "type": "text", "text": prompt(req) }],
+            "response_format": [{ "type": "video", "delivery": "inline", "duration": format!("{seconds}s") }],
+            "generation_config": { "video_config": { "task": "text_to_video" } },
+        });
+        let made = tokio::time::timeout(Duration::from_secs(600), self.post(req, "interactions", payload)).await.map_err(|_| ModelError::new("timeout", "Video generation timed out"))??;
+        let video = array(&made["steps"])
             .iter()
-            .find(|v| v["bytesBase64Encoded"].as_str().is_some_and(|s| !s.is_empty()))
-            .ok_or_else(|| unavailable("No valid videos in response"))?;
-        let mime = item["mimeType"].as_str().filter(|s| !s.is_empty()).unwrap_or("video/mp4");
-        Ok(
-            json!({"kind":"video","video":{"name":"video","contentType":mime,"contentBase64":item["bytesBase64Encoded"]},"seconds":seconds,"usage":{"input":0,"output":0}}),
-        )
+            .flat_map(|step| array(&step["content"]))
+            .find(|part| part["type"] == "video" && part["data"].as_str().is_some_and(|data| !data.is_empty()))
+            .ok_or_else(|| unavailable(format!("No video in the answer: {}", js_slice(&stringify(&made), 300))))?;
+        let mime = video["mime_type"].as_str().filter(|s| !s.is_empty()).unwrap_or("video/mp4");
+        Ok(json!({"kind":"video","video":{"name":"video","contentType":mime,"contentBase64":video["data"]},"seconds":seconds,"usage":{"input":0,"output":0}}))
     }
 }

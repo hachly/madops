@@ -15,7 +15,8 @@ use madops_base::record::exports::{ExportFound, FindExport, MadeBy, export_owner
 use madops_base::tool::RoleAction;
 use madops_base::record::hooks::{KindHooks, register_kind_hooks};
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
-use madops_base::record::{db_of, invalid};
+use madops_base::record::db_of;
+use madops_base::seams::live::CONVERSATION_READ;
 use madops_base::seams::search::register_search_source;
 use madops_base::tool::BoxFuture;
 use madops_base::visibility::RecordVisibility;
@@ -23,30 +24,35 @@ use madops_base::{Module, Platform};
 use serde_json::Value;
 
 use axum::http::Method as HttpMethod;
+use madops_base::front::erasing::{ERASE_EVERY_MS, Pass};
 use madops_base::front::routes::routes;
 use madops_base::seams::declared::conversations::add_own_channel;
 use madops_base::seams::declared::relay::add_relay_event_receiver;
 use madops_base::seams::engine::add_send_provider;
 
 use crate::deps::{Deps, deps_of, ingress_deps};
-use crate::fold::{restore_fold, restore_summary};
+use crate::history::{SOUND_OWNER, seen_entry};
+use crate::fold::{FOLDED, restore_fold, restore_summary};
 use crate::relay_channels::{ChannelEvents, add_channel_senders};
 use crate::page_fields::{PAGE_FIELDS_WORKER, TICK_MS, page_fields_tick};
+use crate::standing::{EVERY_MS, FIRST_MS, STANDING_WORKER, standing_tick};
 use crate::telegram::{LiveChatSender, TELEGRAM_PATH, TelegramConnector, TelegramSender, is_hook_host, telegram_update};
+use crate::leaving::{CONVERSATIONS, MANUAL_ACTIONS, TICKETS, leaving};
+use crate::moving::{JOINED, JoinedUndo, PLACED, PlacedUndo, moved_event};
 use crate::objects::{
-    CHANNEL_ACCOUNT, CONVERSATION, DRAFT, MESSAGE, OBJECT_SPECS, ObjectUndo, TEAM_CHAT, TEAM_CHAT_MESSAGE, VIEW, describe_object,
+    CHANNEL_ACCOUNT, CONVERSATION, DRAFT, MANUAL_ACTION, MESSAGE, OBJECT_SPECS, ObjectUndo, TEAM_CHAT, TEAM_CHAT_MESSAGE, VIEW, describe_object,
     drafts_seen, load_object, restore_object,
 };
+use crate::tools::messages::{MAIL_FILE_OWNER, sees_mail_file};
 use crate::tools::snippets::hide_on_network;
 use crate::tools::team_chats::{TEAM_CHAT_FILE_OWNER, after_undo_team_chat, in_team_chat, may_undo_team_chat, may_undo_team_chat_message, team_chats_seen};
-use crate::volume::text_volume;
 use crate::store::MODULE;
 use crate::tools::inbox::EXPORT_OWNER;
-use crate::store::{follow_contact, follow_contact_merge, message_logged_as};
+use crate::store::{check_messages_merge, conversations_seen, follow_contact, follow_contact_merge, message_logged_as, seen_message_ids};
 use crate::tickets::{TICKET_KIND, TicketUndo, tickets_seen};
-use crate::timeline::{conversation_timeline, linkable_conversations};
+use crate::timeline::{contact_names, conversation_timeline, linkable_conversations};
 use crate::tools::channels::ChannelAccountUndo;
-use crate::util::version;
+use crate::util::{strings, version};
 
 struct ConversationUndo;
 
@@ -95,6 +101,18 @@ impl RecordUndoTarget for ConversationUndo {
     ) -> Result<Option<String>, Error> {
         describe_object(&CONVERSATION, db, place, record_id).await
     }
+
+    async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        let db = db_of(ctx)?;
+        for item in items {
+            let Some(folded) = item.was.as_ref().and_then(|was| was.get(FOLDED)) else { continue };
+            let from = load_object(db, place, &CONVERSATION, folded["into"].as_str().unwrap_or_default(), false).await?;
+            if let (Some(from), Some(into)) = (from, load_object(db, place, &CONVERSATION, &item.record_id, false).await?) {
+                ctx.activity.event(moved_event(&strings(&folded["messageIds"]), &from, &into));
+            }
+        }
+        Ok(())
+    }
 }
 
 struct MessageUndo;
@@ -128,30 +146,6 @@ impl RecordUndoTarget for MessageUndo {
 
     async fn describe(&self, db: &Db, place: &Place, record_id: &str, _visibility: &RecordVisibility) -> Result<Option<String>, Error> {
         describe_object(&MESSAGE, db, place, record_id).await
-    }
-
-    async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
-        let db = db_of(ctx)?;
-        for item in items {
-            if item.was.as_ref().and_then(|w| w.get("status")).and_then(Value::as_str) != Some("cancelled") {
-                continue;
-            }
-            let dispatch = crate::util::one_of(
-                db,
-                "SELECT d.due_at FROM message_dispatches d JOIN messages m ON m.sub_account_id = d.sub_account_id AND m.account_id = d.account_id AND m.id = d.message_id
-            WHERE d.sub_account_id = $1 AND d.account_id = $2 AND d.message_id = $3 AND d.state = 'pending' AND d.text_cap IS NOT NULL AND m.status = 'scheduled'",
-                &[crate::util::p(place.sub_account_id.as_str()), crate::util::p(place.account_id.as_str()), crate::util::p(item.record_id.as_str())],
-            )
-            .await?;
-            let Some(dispatch) = dispatch else { continue };
-            let ramp = deps_of(ctx)?.text_ramp().await?;
-            let Some(volume) = text_volume(db, &ramp).await? else { continue };
-            if volume.place(crate::util::ms(&dispatch, "due_at").unwrap_or(0)).wait_until.is_none() {
-                continue;
-            }
-            return Err(invalid("entryId", "This text's day has no room left. Send it again, and it goes on the first day with room.").into());
-        }
-        Ok(())
     }
 }
 
@@ -211,6 +205,51 @@ impl FileOwner for TeamChatFiles {
     }
 }
 
+struct MessageFiles;
+
+#[async_trait]
+impl FileOwner for MessageFiles {
+    async fn can_open(&self, ctx: &Ctx, place: &Place, owner_id: &str, _file_id: Option<&str>) -> Result<bool, Error> {
+        Ok(seen_message_ids(ctx, db_of(ctx)?, place, &[owner_id.to_owned()]).await?.contains(owner_id))
+    }
+
+    async fn opens(&self, ctx: &Ctx, place: &Place, files: &[(String, String)]) -> Result<HashSet<String>, Error> {
+        let messages: Vec<String> = files.iter().map(|(message, _)| message.clone()).collect();
+        let seen = seen_message_ids(ctx, db_of(ctx)?, place, &messages).await?;
+        Ok(files.iter().filter(|(message, _)| seen.contains(message)).map(|(_, file)| file.clone()).collect())
+    }
+
+    fn right(&self) -> Option<(String, RoleAction)> {
+        Some((MODULE.to_owned(), RoleAction::View))
+    }
+}
+
+struct MailFiles;
+
+#[async_trait]
+impl FileOwner for MailFiles {
+    async fn can_open(&self, ctx: &Ctx, place: &Place, owner_id: &str, _file_id: Option<&str>) -> Result<bool, Error> {
+        sees_mail_file(ctx, place, owner_id).await
+    }
+
+    fn right(&self) -> Option<(String, RoleAction)> {
+        Some((MODULE.to_owned(), RoleAction::View))
+    }
+}
+
+struct ImportedSounds;
+
+#[async_trait]
+impl FileOwner for ImportedSounds {
+    async fn can_open(&self, ctx: &Ctx, place: &Place, owner_id: &str, _file_id: Option<&str>) -> Result<bool, Error> {
+        Ok(seen_entry(ctx, db_of(ctx)?, place, owner_id).await?.is_some())
+    }
+
+    fn right(&self) -> Option<(String, RoleAction)> {
+        Some((MODULE.to_owned(), RoleAction::View))
+    }
+}
+
 fn register_hooks() {
     register_kind_hooks(
         TICKET_KIND,
@@ -219,6 +258,7 @@ fn register_hooks() {
                 Box::pin(async move { follow_contact_merge(&ctx, &place, &merge).await })
                     as BoxFuture<Result<(), Error>>
             })),
+            merge_check: Some(Arc::new(|ctx: Ctx, place: Place, merge| Box::pin(async move { check_messages_merge(&ctx, &place, &merge).await }))),
             sees: Some(Arc::new(
                 |ctx: Ctx, place: Place, records: Vec<madops_base::record::state::RecordInfo>| {
                     Box::pin(async move {
@@ -227,6 +267,7 @@ fn register_hooks() {
                     }) as BoxFuture<Result<HashSet<String>, Error>>
                 },
             )),
+            leaving: Some(leaving(&TICKETS)),
             ..KindHooks::default()
         },
         "",
@@ -247,6 +288,19 @@ fn register_hooks() {
                     })
                 },
             )),
+            notification_names: Some(Arc::new(|ctx: Ctx, place: Place, ids: Vec<String>| Box::pin(async move { contact_names(&ctx, &place, &ids).await }))),
+            leaving: Some(leaving(&CONVERSATIONS)),
+            ..KindHooks::default()
+        },
+        "",
+    );
+    register_kind_hooks(MANUAL_ACTION.kind, KindHooks { leaving: Some(leaving(&MANUAL_ACTIONS)), ..KindHooks::default() }, "");
+    register_kind_hooks(
+        CONVERSATION_READ,
+        KindHooks {
+            sees_objects: Some(Arc::new(|ctx: Ctx, place: Place, ids: Vec<String>| {
+                Box::pin(async move { conversations_seen(&ctx, &place, &ids).await })
+            })),
             ..KindHooks::default()
         },
         "",
@@ -356,7 +410,9 @@ pub fn module(module: Module) -> Module {
         .routes(|platform: &Platform| {
             let tested = platform.clone();
             let given = platform.clone();
+            let pictures = platform.clone();
             routes(platform)
+                .on(HttpMethod::GET, "/mail-pictures/*", None, move |request| crate::mail_pictures::fetch(pictures.clone(), request))
                 .on(
                     HttpMethod::POST,
                     &format!("{TELEGRAM_PATH}/:bot"),
@@ -366,18 +422,32 @@ pub fn module(module: Module) -> Module {
                 .done()
         })
         .worker(PAGE_FIELDS_WORKER, TICK_MS, page_fields_tick)
+        .worker_after(STANDING_WORKER, FIRST_MS, EVERY_MS, standing_tick)
         .worker("conversations.same-account", TICK_MS, crate::tools::same_account::merge_once)
         .worker(crate::erasures::WORKER, 5_000, |platform| async move { crate::erasures::pass(&platform, true).await })
-        .worker(crate::erasures::CATCH_UP, 600_000, |platform| async move { crate::erasures::pass(&platform, false).await });
+        .worker(crate::erasures::CATCH_UP, 600_000, |platform| async move { crate::erasures::pass(&platform, false).await })
+        .worker(crate::erasures::TRASH_WORKER, ERASE_EVERY_MS, |platform| crate::erasures::purge_trash(platform, Pass::Worker));
     #[cfg(feature = "harness")]
     {
         module = module
+            .at_start("channels through the relay", |platform| async move {
+                use madops_base::seams::declared::platform::{RelayProvider, starts_relayed};
+                if harnessed(&platform) && starts_relayed(&platform.seams, RelayProvider::Networks).await? {
+                    add_channel_senders(&platform.seams);
+                }
+                Ok(())
+            })
+            .harness("standing", |platform, _input| async move {
+                crate::standing::standing_pass(&platform, &[]).await?;
+                Ok(serde_json::json!({}))
+            })
             .harness("settle", |platform, _input| async move {
                 crate::erasures::pass(&platform, true).await?;
                 Ok(serde_json::json!({}))
             })
             .harness("advance", |platform, _input| async move {
                 crate::erasures::pass(&platform, false).await?;
+                crate::erasures::purge_trash(platform, Pass::Now).await?;
                 Ok(serde_json::json!({}))
             });
     }
@@ -389,6 +459,8 @@ pub fn module(module: Module) -> Module {
     }
     module
         .keyed::<dyn RecordUndoTarget>(MESSAGE.kind, Arc::new(MessageUndo))
+        .keyed::<dyn RecordUndoTarget>(PLACED, Arc::new(PlacedUndo))
+        .keyed::<dyn RecordUndoTarget>(JOINED, Arc::new(JoinedUndo))
         .keyed::<dyn RecordUndoTarget>(CONVERSATION.kind, Arc::new(ConversationUndo))
         .keyed::<dyn RecordUndoTarget>(CHANNEL_ACCOUNT.kind, Arc::new(ChannelAccountUndo))
         .keyed::<dyn RecordUndoTarget>(TICKET_KIND, Arc::new(TicketUndo))
@@ -396,4 +468,7 @@ pub fn module(module: Module) -> Module {
         .keyed::<dyn RecordUndoTarget>(TEAM_CHAT.kind, Arc::new(TeamChatUndo))
         .keyed::<dyn FileOwner>(EXPORT_OWNER, export_owner(MODULE, RoleAction::Export, Arc::new(ExportFinder)))
         .keyed::<dyn FileOwner>(TEAM_CHAT_FILE_OWNER, Arc::new(TeamChatFiles))
+        .keyed::<dyn FileOwner>(MESSAGE.kind, Arc::new(MessageFiles))
+        .keyed::<dyn FileOwner>(MAIL_FILE_OWNER, Arc::new(MailFiles))
+        .keyed::<dyn FileOwner>(SOUND_OWNER, Arc::new(ImportedSounds))
 }

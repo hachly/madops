@@ -1,0 +1,20 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000002",
+  "name": "New website",
+  "status": "open",
+  "pipelineId": "01890a5d-ac96-774b-bcce-b30200000003",
+  "stageId": "01890a5d-ac96-774b-bcce-b30200000004",
+  "stageEnteredAt": "2027-01-14T09:30:00.000Z",
+  "value": {
+    "amountMicros": 2500000000,
+    "currency": "USD"
+  },
+  "contactId": "01890a5d-ac96-774b-bcce-b30200000001",
+  "companyId": null,
+  "ownerId": "01890a5d-ac96-774b-bcce-b30200000005",
+  "expectedCloseDate": "2027-02-28",
+  "closedOn": null,
+  "lostReason": null,
+  "source": "webinar",
+  "tags": []
+}

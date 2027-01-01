@@ -6,6 +6,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Settings } from 'lucide-react';
 import { areaCommands } from '../areas/index.ts';
 import { settingsSectionText, type AreaCommand } from '../areas/types.ts';
+import { moduleTools } from '../api/shell-tools.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { isModuleId, menuLinks, moduleIcons, moduleText, type ModuleId } from '../menu.ts';
 
@@ -16,6 +17,7 @@ export interface MenuPage {
   icon: LucideIcon;
   path: string;
   tool?: AreaCommand['tool'];
+  reads?: AreaCommand['reads'];
   shows: ModuleId | (typeof menuLinks)[number]['id'] | null;
 }
 
@@ -26,13 +28,13 @@ const moduleOf = (path: string): ModuleId | null => {
 
 const commandPage = (c: AreaCommand): MenuPage => {
   const module = moduleOf(c.path) ?? (c.tabOf && isModuleId(c.tabOf) ? c.tabOf : null);
-  return { key: `p.${c.id}`, label: c.label, module, icon: c.icon, path: c.path, tool: c.tool, shows: module };
+  return { key: `p.${c.id}`, label: c.label, module, icon: c.icon, path: c.path, tool: c.tool, reads: c.reads, shows: module };
 };
 
 export function pageOf(key: string): MenuPage | null {
   if (isModuleId(key)) return { key, label: moduleText(key).name, module: key, icon: moduleIcons[key], path: key, shows: key };
   const link = menuLinks.find((l) => l.id === key);
-  if (link) return { key, label: link.label, module: null, icon: link.icon, path: link.path, shows: link.id };
+  if (link) return { key, label: link.label, module: null, icon: link.icon, path: link.path, tool: link.tool, shows: link.id };
   if (key.startsWith('p.')) {
     const command = areaCommands.find((c) => c.id === key.slice(2));
     return command && command.atAccount === undefined ? commandPage(command) : null;
@@ -104,8 +106,28 @@ export function pageKeyAt(path: string, search: string): string | null {
   for (const c of areaCommands) {
     if (c.atAccount !== undefined || isModuleId(c.path)) continue;
     const score = coverOf(c, path, query);
-    if (score > (under?.score ?? 0)) under = { key: `p.${c.id}`, score };
+    if (score > (under?.score ?? 0)) under = { key: menuLinks.find((l) => l.path === c.path)?.id ?? `p.${c.id}`, score };
   }
   if (under) return under.key;
   return isModuleId(head) ? head : null;
+}
+
+export function toolsOf(page: MenuPage): readonly string[] {
+  if (page.tool) return [page.tool];
+  const own = menuLinks.find((l) => l.id === page.shows)?.tool ?? (page.module ? moduleTools[page.module] : undefined);
+  return own === undefined ? [] : page.key === 'payments' ? [own, 'payments.orders.list'] : [own];
+}
+
+export const commandTools = (c: AreaCommand): readonly string[] => [...toolsOf(commandPage(c)), ...(c.reads ?? [])];
+
+export function opensWith(page: MenuPage, may: (tool: string) => boolean): boolean {
+  return [toolsOf(page), page.reads ?? []].every((tools) => tools.length === 0 || tools.some(may));
+}
+
+export const commandOpens = (c: AreaCommand, may: (tool: string) => boolean): boolean => opensWith(commandPage(c), may);
+
+export function pageNeeding(path: string, search: string): { name: MessageKey; tools: readonly string[]; label: MessageKey; reads: readonly string[] } | null {
+  const page = path.startsWith('settings') ? null : pageOf(pageKeyAt(path, search) ?? '');
+  const tools = page ? toolsOf(page) : [];
+  return page && tools.length > 0 ? { name: page.tool || !page.module ? page.label : moduleText(page.module).name, tools, label: page.label, reads: page.reads ?? [] } : null;
 }

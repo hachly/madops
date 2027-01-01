@@ -11,7 +11,7 @@ use madops_base_core::db::{Database, Db, Param, Row};
 use madops_base_core::error::Error;
 use madops_base_core::json::{iso_ms, stringify};
 use madops_base_runtime::JournalFlush;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::watch;
 
 use super::store::JournalStore;
@@ -28,15 +28,6 @@ pub fn heartbeat_prefix(cell: &str) -> String {
 
 pub fn heartbeat_name(cell: &str, position: i64, at_ms: i64) -> String {
     format!("{}{position:0>20}-{at_ms:0>15}.json", heartbeat_prefix(cell))
-}
-
-pub async fn latest_heartbeat(store: &dyn JournalStore, cell: &str) -> Result<Option<Value>, Error> {
-    let names = store.list(&heartbeat_prefix(cell)).await?;
-    let Some(newest) = names.last() else { return Ok(None) };
-    match store.get(newest).await? {
-        None => Ok(None),
-        Some(body) => Ok(Some(serde_json::from_str(&body)?)),
-    }
 }
 
 fn seq_text(row: &Row, column: &str) -> String {

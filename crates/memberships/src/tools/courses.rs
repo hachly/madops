@@ -9,19 +9,25 @@ use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::json::same_value;
 use madops_base::kit::at_account_price;
-use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, one, place_of, record_tool, text};
+use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, names_shown, not_found, one, place_of, record_tool, rows, text};
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, Spends, Tool, handler};
+use madops_base::tool::{ActionClass, CostEstimate, RoleAction, Spends, Tool, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
 
-use super::common::{ID, instant, name_of, require_contacts};
+use super::common::{ID, instant, name_of, require_contacts, visible_contacts};
+use super::covers::{cover_input, cover_out};
+use super::learn::LESSONS_CHANGED;
+use crate::access::{opened_for_each, opens};
 use crate::courses::{LESSON_KINDS, Outline, assignment, check_waits_on_earlier, course_data, default_course, default_lesson, default_module, lesson_data, module_data, outline_of, quiz, quiz_input, quiz_key, release};
 use crate::members::live_member;
 use crate::progress::{ProgressWrite, lock_progress, log_progress, put_progress};
-use crate::store::{Find, ListOptions, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, list_objects, log_object, member_data, patch_holds, update_object};
-use crate::util::{iso, iso_value, spread};
+use crate::store::{Find, ListOptions, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, list_objects, log_object, member_data, patch_holds, update_object};
+use crate::util::{event, iso, iso_value, spread};
+use crate::store::permission;
+use crate::util::given_or;
+use crate::util::present_or;
 
 pub fn lesson_out_schema() -> Schema {
     z::object([
@@ -49,6 +55,7 @@ pub fn course_out_schema() -> Schema {
         ("id", ID.clone()),
         ("name", z::string()),
         ("description", z::string()),
+        ("coverUrl", cover_out()),
         ("status", z::enumeration(&["draft", "published"])),
         ("comments", z::boolean()),
         ("autoAdvance", z::boolean()),
@@ -97,6 +104,7 @@ pub fn course_out(outline: &Outline) -> Value {
         "id": outline.course.id,
         "name": outline.course.name,
         "description": c["description"],
+        "coverUrl": c["coverUrl"],
         "status": if outline.course.status == "published" { "published" } else { "draft" },
         "comments": c["comments"],
         "autoAdvance": c["autoAdvance"],
@@ -167,20 +175,6 @@ pub async fn check_lesson_refs(ctx: &Ctx, db: &Db, place: &Place, input: &Value,
         }
     }
     Ok(())
-}
-
-fn given_or(input: &Value, key: &str, base: &Value) -> Value {
-    match input.get(key) {
-        None | Some(Value::Null) => base[key].clone(),
-        Some(v) => v.clone(),
-    }
-}
-
-fn present_or(input: &Value, key: &str, base: &Value) -> Value {
-    match input.get(key) {
-        None => base[key].clone(),
-        Some(v) => v.clone(),
-    }
 }
 
 pub fn lesson_from(input: &Value, base: Option<&Value>) -> Value {
@@ -265,6 +259,7 @@ async fn make_course(ctx: &Ctx, input: &Value) -> Result<Outline, Error> {
     let at_ms = ctx.now();
     let mut data = default_course();
     data["description"] = input.get("description").cloned().unwrap_or(json!(""));
+    data["coverUrl"] = present_or(input, "coverUrl", &data);
     data["comments"] = input.get("comments").cloned().unwrap_or(json!(true));
     data["autoAdvance"] = input.get("autoAdvance").cloned().unwrap_or(json!(true));
     let course = insert_object(db, &place, at_ms, NewObject { name: Some(name_of(input["name"].as_str().unwrap_or(""), "name")?), status: Some("draft".to_owned()), ..NewObject::new("course", data) }).await?;
@@ -301,18 +296,22 @@ fn generate_estimate() -> CostEstimate {
     CostEstimate { amount_micros: 60_000, currency: "USD".to_owned(), description: "One AI course draft: a few long replies, at most some cents".to_owned() }
 }
 
-const GENERATE_RULES: &str = "You draft online courses for a business to edit before it publishes them.\nAnswer with the course as JSON in the shape asked for: its name, a description, and its modules, each with lessons and a short quiz.\nEach lesson body is the lesson text in plain paragraphs. A question's \"answer\" is the index of the right choice. Give 3 or 4 choices per question; a module with no quiz has no questions";
+const GENERATE_SYSTEM: &str = "You draft online courses for a business to edit before it publishes them. A lesson's body is the whole lesson as its student reads it, in plain paragraphs. A question's \"answer\" is the index of the right choice.";
 
 fn language_of(input: &Value) -> Option<&str> {
     input.get("language").and_then(Value::as_str).filter(|l| !l.is_empty())
 }
 
+fn language_name(code: &str) -> String {
+    madops_base::language_name("en", code, "none").unwrap_or_else(|| code.to_owned())
+}
+
 fn generate_brief(input: &Value) -> String {
     let lessons = input.get("lessons").and_then(Value::as_i64).unwrap_or(6);
     let level = input.get("level").and_then(Value::as_str).unwrap_or("beginner");
-    let language = language_of(input).map(|l| format!(" in {l}")).unwrap_or_default();
-    let quizzes = if input.get("quizzes") == Some(&Value::Bool(false)) { ", without quizzes" } else { ", with a short quiz for each module" };
-    format!("Draft a {level} course with {lessons} lessons{language}{quizzes}.\n\nWhat the course is about:\n{}\n\n{GENERATE_RULES}", input["description"].as_str().unwrap_or(""))
+    let language = language_of(input).map(|l| format!(" in {}", language_name(l))).unwrap_or_default();
+    let quizzes = if input.get("quizzes") == Some(&Value::Bool(false)) { ", with no quiz questions" } else { ", with a short quiz for each module" };
+    format!("Draft a {level} course with {lessons} lessons{language}{quizzes}.\n\nWhat the course is about:\n{}", input["description"].as_str().unwrap_or(""))
 }
 
 static OUTLINE_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
@@ -390,12 +389,7 @@ fn drafted_schema() -> Schema {
 }
 
 fn drafted_outline(text: &str) -> Option<Value> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    let raw: Value = serde_json::from_str(&text[start..=end]).ok()?;
+    let raw: Value = serde_json::from_str(text).ok()?;
     let parsed = drafted_schema().parse(&raw).ok()?;
     let modules: Vec<Value> = parsed["modules"]
         .as_array()
@@ -431,24 +425,9 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let answer = ctx.tools().call("ai.text.draft", json!({ "action": "draft", "brief": generate_brief(&input), "responseSchema": *OUTLINE_SCHEMA })).await?.into_result()?;
-    let text = answer.get("suggestion").and_then(Value::as_str).map(|s| js::trim(s).to_owned()).unwrap_or_default();
-    if text.is_empty() {
+    let answer = ctx.tools().call("ai.text.draft", json!({ "action": "draft", "system": GENERATE_SYSTEM, "brief": generate_brief(&input), "responseSchema": *OUTLINE_SCHEMA })).await?.into_result()?;
+    let Some(outline) = answer.get("suggestion").and_then(Value::as_str).and_then(drafted_outline) else {
         return Err(ToolError::new(ErrorCode::Internal, "AI could not draft a course just now. Nothing was saved; please try again in a moment.").into());
-    }
-    let outline = match drafted_outline(&text) {
-        Some(outline) => outline,
-        None => {
-            let description = js::trim(input["description"].as_str().unwrap_or(""));
-            let first = description.split('\n').next().unwrap_or("");
-            let units: Vec<u16> = first.encode_utf16().take(120).collect();
-            let cut = String::from_utf16_lossy(&units);
-            json!({
-                "name": if cut.is_empty() { "New course".to_owned() } else { cut },
-                "description": "",
-                "modules": [{ "name": "Lessons", "lessons": [{ "name": "Lesson 1", "kind": "text", "body": text }] }],
-            })
-        }
     };
     Ok(course_out(&make_course(&ctx, &outline).await?))
 }
@@ -460,7 +439,7 @@ async fn generate_preview(input: Value, _ctx: Ctx) -> Result<Value, Error> {
     let outline = format!(
         "A private draft {level} course of {lessons} text lesson{}{}{}, on: {}",
         if lessons == 1 { "" } else { "s" },
-        language_of(&input).map(|l| format!(" in {l}")).unwrap_or_default(),
+        language_of(&input).map(|l| format!(" in {}", language_name(l))).unwrap_or_default(),
         if quizzes { ", with a short quiz for each module" } else { "" },
         js::trim(input["description"].as_str().unwrap_or(""))
     );
@@ -482,6 +461,10 @@ async fn trash(ctx: &Ctx, db: &Db, place: &Place, row: &ObjectRow, at_ms: i64) -
     Ok(())
 }
 
+fn lessons_changed(ctx: &Ctx, course_id: &str) {
+    event(ctx, LESSONS_CHANGED, Some(("membership-course", course_id)), json!({ "courseId": course_id }));
+}
+
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -493,6 +476,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let mut data = was.clone();
     data["description"] = given_or(&input, "description", &was);
+    data["coverUrl"] = present_or(&input, "coverUrl", &was);
     data["comments"] = given_or(&input, "comments", &was);
     data["autoAdvance"] = given_or(&input, "autoAdvance", &was);
     data["certificateTemplateId"] = present_or(&input, "certificateTemplateId", &was);
@@ -505,7 +489,8 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         log_object(&ctx, Some(&course), &after);
         course = after;
     }
-    for (i, op) in input.get("operations").and_then(Value::as_array).cloned().unwrap_or_default().iter().enumerate() {
+    let operations = input.get("operations").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (i, op) in operations.iter().enumerate() {
         let path = format!("operations.{i}");
         let id = op.get("id").and_then(Value::as_str).unwrap_or("");
         let position = op.get("position").and_then(Value::as_i64);
@@ -624,6 +609,9 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
             _ => {}
         }
     }
+    if operations.iter().any(|op| op["op"] == "delete-lesson" || op["op"] == "delete-module") {
+        lessons_changed(&ctx, &course.id);
+    }
     let outline = outline_of(db, &place, course).await?;
     Ok(if ctx.activity.recorded() { course_out(&outline) } else { kept(&ctx, course_out(&outline)) })
 }
@@ -642,6 +630,7 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let after = update_object(db, &place, &before, ctx.now(), ObjectPatch { status: Some(status.to_owned()), ..ObjectPatch::default() }).await?;
     log_object(&ctx, Some(&before), &after);
+    lessons_changed(&ctx, &after.id);
     outline.course = after;
     Ok(course_out(&outline))
 }
@@ -654,6 +643,14 @@ async fn kind_of(db: &Db, place: &Place, id: &str, kinds: &str) -> Result<String
     )
     .await?;
     row.map(|r| r.string("kind")).ok_or_else(|| not_found().into())
+}
+
+async fn course_id_of(db: &Db, place: &Place, part: &ObjectRow) -> Result<String, Error> {
+    let parent = part.parent_id.clone().unwrap_or_default();
+    if part.kind == "module" {
+        return Ok(parent);
+    }
+    Ok(get_object(db, place, "module", &parent, Find::default()).await?.parent_id.unwrap_or_default())
 }
 
 fn kind_static(kind: &str) -> &'static str {
@@ -687,6 +684,9 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     trash(&ctx, db, &place, &target, at_ms).await?;
+    if kind != "course" {
+        lessons_changed(&ctx, &course_id_of(db, &place, &target).await?);
+    }
     Ok(json!({ "id": target.id, "kind": kind, "deletedAt": iso(at_ms) }))
 }
 
@@ -717,12 +717,7 @@ async fn schedule(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = input["id"].as_str().unwrap_or("");
     let kind = kind_static(&kind_of(db, &place, id, "'module', 'lesson'").await?);
     let before = get_object(db, &place, kind, id, Find { lock: true, trash: false }).await?;
-    let course_id = if kind == "module" {
-        before.parent_id.clone()
-    } else {
-        get_object(db, &place, "module", before.parent_id.as_deref().unwrap_or(""), Find::default()).await?.parent_id
-    };
-    let course = course_row(db, &place, course_id.as_deref().unwrap_or(""), Find::default()).await?;
+    let course = course_row(db, &place, &course_id_of(db, &place, &before).await?, Find::default()).await?;
     let rule = &input["release"];
     if let Some(problem) = check_waits_on_earlier(&outline_of(db, &place, course).await?, &before.id, rule) {
         return Err(invalid("release", problem).into());
@@ -782,8 +777,26 @@ async fn unlock(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "contactId": contact_id, "lessonIds": opened }))
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
+async fn members(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let course = course_row(db, &place, input["id"].as_str().unwrap_or(""), Find::default()).await?;
+    let found = rows(
+        db,
+        "SELECT DISTINCT m.contact_id FROM membership_members m
+           JOIN membership_entitlements e ON e.sub_account_id = m.sub_account_id AND e.account_id = m.account_id AND e.contact_id = m.contact_id AND e.ended_at IS NULL
+          WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.status IN ('invited', 'active')",
+        &[text(&place.sub_account_id), text(&place.account_id)],
+    )
+    .await?;
+    let ids: Vec<String> = found.iter().map(|r| r.string("contact_id")).collect();
+    let opened = opened_for_each(db, &place, &ids, ctx.now()).await?;
+    let holders: Vec<String> = ids.into_iter().filter(|id| opened.get(id).is_some_and(|o| opens(o, "course", &course.id))).collect();
+    let seen: Vec<String> = visible_contacts(&ctx, db, &place, &holders).await?.into_iter().collect();
+    let names = names_shown(&ctx, &place, &seen).await?;
+    let mut members: Vec<Value> = seen.iter().map(|id| json!({ "contactId": id, "name": names.get(id) })).collect();
+    members.sort_by_key(|m| m["name"].as_str().unwrap_or("").to_lowercase());
+    Ok(json!({ "members": members }))
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -794,6 +807,7 @@ pub fn tools() -> Vec<Tool> {
         input: z::object([
             ("name", z::string().max(200)),
             ("description", z::string().max(10_000).optional()),
+            ("coverUrl", cover_input()),
             ("comments", z::boolean().optional()),
             ("autoAdvance", z::boolean().optional()),
             ("modules", z::array(module_input()).max(100).optional()),
@@ -810,11 +824,12 @@ pub fn tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "memberships.courses.update",
         title: "Change a course",
-        description: "Changes a course's name, description, comments and next-lesson setting, and its outline through operations applied in order: add, rename, move or delete a module; add, change, move (to another module too), duplicate or delete a lesson. A deleted lesson or module goes to the trash and its Members' progress stays. Changes to a published course reach Members at once.",
+        description: "Changes a course's name, description, cover picture, comments and next-lesson setting, and its outline through operations applied in order: add, rename, move or delete a module; add, change, move (to another module too), duplicate or delete a lesson. A deleted lesson or module goes to the trash and its Members' progress stays. Changes to a published course reach Members at once.",
         input: z::object([
             ("id", ID.clone()),
             ("name", z::string().max(200).optional()),
             ("description", z::string().max(10_000).optional()),
+            ("coverUrl", cover_input()),
             ("comments", z::boolean().optional()),
             ("autoAdvance", z::boolean().optional()),
             ("certificateTemplateId", ID.clone().nullable().optional()),
@@ -951,5 +966,19 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(unlock),
         ..Tool::default()
     });
-    vec![create_tool, update_tool, generate_tool, generate_preview_tool, publish_tool, remove_tool, get_tool, list_tool, schedule_tool, unlock_tool]
+    let members_tool = record_tool(Tool {
+        name: "memberships.courses.members",
+        title: "List a course's Members",
+        description: "The Members who have a course now, through an Offer or on its own, by name. Only Contacts the caller's Role shows them are listed.",
+        input: z::object([("id", ID.clone())]),
+        output: z::object([("members", z::array(z::object([("contactId", ID.clone()), ("name", z::string().nullable())])))]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::View),
+        copy: member_data(),
+        examples: vec![json!({ "id": EXAMPLE_ID })],
+        handler: handler(members),
+        ..Tool::default()
+    });
+    vec![create_tool, update_tool, generate_tool, generate_preview_tool, publish_tool, remove_tool, get_tool, list_tool, schedule_tool, unlock_tool, members_tool]
 }

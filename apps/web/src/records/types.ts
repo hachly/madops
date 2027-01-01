@@ -4,8 +4,9 @@
 
 import type { ComponentType } from 'react';
 import type { MessageKey } from '../i18n/translator.ts';
+import type { FactOf } from '../shared/fact-picker.tsx';
 
-export type Operator = 'is' | 'is_not' | 'contains' | 'starts_with' | 'empty' | 'not_empty' | 'more_than' | 'less_than' | 'between' | 'before' | 'after' | 'in_last_days';
+export type Operator = 'is' | 'is_not' | 'contains' | 'starts_with' | 'empty' | 'not_empty' | 'more_than' | 'less_than' | 'between' | 'before' | 'after' | 'in_last_days' | 'in_next_days' | 'more_than_days_ago' | 'overdue';
 
 export interface Condition {
   field: string;
@@ -68,6 +69,7 @@ export interface CustomField {
   required: boolean;
   options: string[];
   optionImages?: OptionImages;
+  formerOptions?: Record<string, string>;
   formula: { op: string; fieldIds: string[] } | null;
   condition: { fieldId: string; op: 'is' | 'not_empty' | 'more_than'; value?: unknown } | null;
 }
@@ -80,16 +82,6 @@ export interface FieldFolder {
   isDefault: boolean;
 }
 
-export interface ActivityEntry {
-  id: string;
-  at: string;
-  action: string;
-  actionClass: 'reversible' | 'compensatable' | 'irreversible';
-  principal: { kind: string; id: string };
-  undoOf: string | null;
-  lines: { recordKind: string; recordId: string }[];
-}
-
 export interface RecordFile {
   id: string;
   recordId: string;
@@ -99,39 +91,14 @@ export interface RecordFile {
   folderId: string | null;
   fieldId: string | null;
   deletedAt: string | null;
-}
-
-export interface FileFolder {
-  id: string;
-  recordId: string;
-  name: string;
-  parentId: string | null;
-}
-
-export interface RecordLink {
-  id: string;
-  labelId: string | null;
-  label: string | null;
-  other: { id: string; kind: string; name: string };
-}
-
-export interface BulkJob {
-  id: string;
-  kind: string;
-  status: 'queued' | 'running' | 'waiting' | 'finished' | 'cancelled';
-  total: number;
-  done: number;
-  skipped: number;
-  failed: number;
-  notStarted: number;
-  progress: number;
+  erased?: boolean | undefined;
 }
 
 export type BulkAction =
   | { type: 'tags.add'; tags: string[] }
   | { type: 'tags.remove'; tags: string[] }
   | { type: 'update'; field: string; value: unknown }
-  | { type: 'delete' }
+  | { type: 'delete'; appointments?: 'cancel' | 'keep'; appointmentsShown?: string[] }
   | { type: 'send'; channel: 'sms' | 'email'; body: string; subject?: string }
   | { type: 'enrol'; workflowId: string }
   | { type: 'review-request' };
@@ -154,8 +121,10 @@ export type StandardFieldType =
   | 'owner'
   | 'assignees'
   | 'followers'
+  | 'records'
   | 'tags'
-  | 'created';
+  | 'created'
+  | 'fact';
 
 export type ChoiceLabel = MessageKey | { text: string };
 
@@ -164,6 +133,7 @@ export interface StandardField {
   label: MessageKey;
   type: StandardFieldType;
   options?: { value: string; label: ChoiceLabel }[];
+  fact?: { of: FactOf; words: string };
   editable: boolean;
   defaultColumn: boolean;
   sortable: boolean;
@@ -194,6 +164,7 @@ export interface RecordKindConfig {
     delete: string;
     layout?: { get: string; set: string };
     create?: string;
+    restore?: 'contacts.restore' | 'companies.restore' | 'opportunities.restore' | 'custom-objects.records.restore';
     export?: { start: string; get: string; linked?: string };
     duplicates?: { list: string; dismiss: string; preview: string; apply: string; many?: string };
   };
@@ -202,9 +173,11 @@ export interface RecordKindConfig {
   names?: { one: string; many: string };
   rowsKey: string;
   standardFields: StandardField[];
-  searchFields: string[];
+  nameField: string;
   identifiedBy?: string[];
-  name: (row: RecordRow) => string;
+  name: (row: Readonly<Record<string, unknown>>) => string;
+  about?: (row: RecordRow) => string;
+  nameFields?: (row: RecordRow) => string[];
   headerFields: string[];
   hasOwner?: false;
   timelineTold?: readonly string[];

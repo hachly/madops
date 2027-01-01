@@ -7,12 +7,14 @@ import { BOOT_INPUT, bootTools } from './shell-tools.ts';
 import { ReadCache, useApi, useCachedToolRead, useToolQuery, type Api, type Query } from './api-context.tsx';
 import type { ToolOutput } from './tools.generated.ts';
 
-export { bootTools } from './shell-tools.ts';
-
 export type Boot = ToolOutput<'session.boot'>;
 
 export function useBoot(recheck = false): Query<Boot> {
   return useToolQuery('session.boot', BOOT_INPUT, recheck);
+}
+
+export function useOwnCurrency(): string | undefined {
+  return useBoot().data?.session.currency ?? undefined;
 }
 
 export function useBootSession(recheck = false): { data: Boot['session'] | undefined; error: Query<Boot>['error']; refresh: () => Promise<void> } {
@@ -68,6 +70,6 @@ export function useAllowed(tools: readonly string[] | null): { allowed: Readonly
 
 export function keepSession(cache: ReadCache, fresh: ToolOutput<'session.get'>): void {
   cache.set(ReadCache.key('session.get', {}), fresh);
-  const { principal, user, account, brand, subAccountId, country, currency, subAccounts, grant } = fresh;
-  cache.update<Boot>('session.boot', (boot) => ({ ...boot, session: { principal, user, account, brand, subAccountId, country, currency, subAccounts, grant } }));
+  const { principal, user, account, brand, subAccountId, country, currency, timeZone, subAccounts, grant } = fresh;
+  cache.update<Boot>('session.boot', (boot) => ({ ...boot, session: { principal, user, account, brand, subAccountId, country, currency, timeZone, subAccounts, grant } }));
 }

@@ -33,7 +33,7 @@ export function ContactPaymentActions({ contactId, subAccountId, may }: { contac
   );
   return (
     <Card title={t('money.contactPay.title')} data-testid="contact-payment-actions">
-      <div className="grid grid-cols-2 gap-1 p-2">
+      <div className="flex flex-wrap gap-1 p-2">
         {addCard ? action('card', CreditCard, t('money.contactPay.addCard')) : null}
         {may.has('payments.cards.charge') && may.has('payments.cards.list') ? action('charge', HandCoins, t('money.contactPay.charge')) : null}
         {may.has('payments.subscriptions.create') ? action('subscription', Repeat, t('money.contactPay.subscription')) : null}
@@ -181,7 +181,7 @@ function CardsDialog({ open, contactId, onClose, onAddCard, canRemove }: { canRe
   const { t, format } = useApp();
   const act = useAct();
   const cardLabel = useCardLabel();
-  const cards = useToolQuery('payments.cards.list', open ? { contactId } : null);
+  const cards = useToolQuery('payments.cards.list', open ? { contactId, alsoKept: true } : null);
   const saved = (cards.data?.cards ?? []).filter((c) => c.removedAt === null);
   const [removing, setRemoving] = useState<(typeof saved)[number] | null>(null);
   const remove = async () => {

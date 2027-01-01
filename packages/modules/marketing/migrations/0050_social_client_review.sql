@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none both foreign keys and the checks apply only to new nullable columns. Earlier releases omit these columns, so their inserts and updates still satisfy every constraint.
-
 ALTER TABLE campaigns ADD COLUMN approved_request_id uuid,
   ADD FOREIGN KEY (sub_account_id, account_id, approved_request_id)
     REFERENCES campaign_approvals (sub_account_id, account_id, id);

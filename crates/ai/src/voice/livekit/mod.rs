@@ -32,7 +32,6 @@ pub(crate) struct LiveKit {
     trunk: Option<String>,
     worker: Option<String>,
     dev: bool,
-    handover: bool,
 }
 
 pub(crate) struct SetupFailure(pub Error);
@@ -65,7 +64,6 @@ pub fn install(platform: &Platform) -> Result<Option<Arc<LiveKit>>, Error> {
             .map(str::to_owned),
         worker: platform.env("VOICE_WORKER_URL").map(str::to_owned),
         dev: platform.env("MADOS_ENVIRONMENT") == Some("staging"),
-        handover: platform.env("VOICE_HANDOVER") == Some("1"),
     });
     carrier::install(platform, rooms.clone())?;
     platform.seams.put(rooms.clone());
@@ -99,14 +97,11 @@ impl LiveKit {
         format!("sip:{room}@{}", self.domain)
     }
 
-    async fn join(&self, room: &str, metadata: &Value, again: bool) -> Result<(), Error> {
+    async fn join(&self, room: &str, metadata: &Value) -> Result<(), Error> {
         let Some(worker) = &self.worker else { return Ok(()) };
         let mut data = json!({"room":room,"token":self.client.join(room,"agent",true)?});
         if self.dev && metadata["worker"] == "dev" {
             data["agent"] = json!("mados-voice-dev");
-        }
-        if again {
-            data["again"] = json!(true);
         }
         let body = stringify(&data).into_bytes();
         let signature = hex(&hmac_sha256(self.event_secret.as_bytes(), &body));
@@ -210,7 +205,7 @@ impl LiveKit {
                         .rpc("CreateRoom", json!({"name":first,"emptyTimeout":120,"metadata":metadata}))
                         .await?;
                     let name = room["name"].as_str().unwrap_or_default();
-                    self.join(name, second, false).await?;
+                    self.join(name, second).await?;
                     Ok::<_, Error>(json!({"room":name}))
                 };
                 let (room, door) = tokio::join!(create, self.open_door(first, args.get(2)));
@@ -224,11 +219,7 @@ impl LiveKit {
                     values(&answer["participants"]).iter().filter(|p| participant_kind(p) == Some(4)).count()
                 ));
             }
-            "rejoin" if self.handover => self.join(first, second, true).await?,
-            "enginesOff" => {
-                let data = self.worker_data("engines").await?;
-                return Ok(data.get("off").filter(|v| !v.is_null()).cloned().unwrap_or(json!([])));
-            }
+            "engines" => return self.worker_data("engines").await,
             "elevenVoices" => {
                 let data = self.worker_data("voices/elevenlabs").await?;
                 let voices: Vec<_> = values(&data["voices"])
@@ -241,9 +232,10 @@ impl LiveKit {
                 let query = form_urlencoded::Serializer::new(String::new())
                     .append_pair("voice", first)
                     .append_pair("language", text)
+                    .append_pair("engine", args.get(2).and_then(Value::as_str).unwrap_or_default())
                     .finish();
                 let r = self
-                    .worker_get(&format!("sample?{query}"), 10000)
+                    .worker_get(&format!("sample?{query}"), 30000)
                     .await?
                     .ok_or_else(|| Error::other("no voice worker is set up"))?;
                 if !(200..300).contains(&r.status) {
@@ -251,23 +243,11 @@ impl LiveKit {
                 }
                 return Ok(json!({"type":"Buffer","data":r.body}));
             }
-            "say" | "signal" => {
-                let data = if method == "say" {
-                    stringify(&json!({"say":second}))
-                } else {
-                    stringify(second)
-                };
-                let mut body = json!({"room":first,"data":STANDARD.encode(data),"topic":format!("agent.{method}")});
-                if method == "say" {
-                    body["destinationIdentities"] = json!(["agent"]);
-                }
-                body["nonce"] = json!(STANDARD.encode(random_bytes(16)));
+            "signal" => {
+                let body = json!({"room":first,"data":STANDARD.encode(stringify(second)),"topic":"agent.signal","nonce":STANDARD.encode(random_bytes(16))});
                 self.client.rpc("SendData", body).await?;
             }
             "invite" => {
-                if let Some(id) = second["userId"].as_str() {
-                    return Ok(json!({"identity":format!("user:{id}")}));
-                }
                 let trunk = self
                     .trunk
                     .as_ref()
@@ -312,16 +292,15 @@ impl RoomsPort for LiveKit {
                 | "canDial"
                 | "createRoom"
                 | "agentsIn"
-                | "enginesOff"
+                | "engines"
                 | "elevenVoices"
                 | "voiceSample"
-                | "say"
                 | "signal"
                 | "invite"
                 | "remove"
                 | "recording"
                 | "close"
-        ) || method == "rejoin" && self.handover)
+        ))
     }
     async fn call(&self, method: &str, args: Vec<Value>) -> Result<Value, RoomsError> {
         self.invoke(method, args).await.map_err(Into::into)

@@ -5,14 +5,16 @@
 use std::sync::LazyLock;
 
 use madops_base::Platform;
-use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
+use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::{Database, Param};
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::front::{Answer, Incoming, Reply};
+use madops_base::kit::bare_token;
 use madops_base::record::{Place, db_of, not_found, place_of, record_tool};
 use madops_base::runtime::CallOptions;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Surface, Tool, UndoRule, handler};
+use madops_base::user_agent::is_mail_scanner;
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -37,14 +39,14 @@ pub async fn review_link_answer(platform: Platform, request: Incoming) -> Answer
         return plain(405, "Method not allowed.");
     }
     let path = request.url.path();
-    let slug = path.strip_prefix(REVIEW_LINK_PATH).unwrap_or("");
+    let slug = bare_token(path.strip_prefix(REVIEW_LINK_PATH).unwrap_or(""));
     if !SLUG.is_match(slug) {
         return plain(404, "No such review link.");
     }
     let found = async {
         let db = Database::borrow(&platform.database.migrator).await?;
         db.query(
-            "SELECT sub_account_id::text, account_id::text FROM public.review_requests
+            "SELECT sub_account_id::text, account_id::text, link_url FROM public.review_requests
           WHERE slug = $1 AND link_url IS NOT NULL AND collector_id IS NULL AND tenancy.sub_account_live(account_id, sub_account_id) LIMIT 2",
             &[Param::from(slug)],
         )
@@ -53,17 +55,17 @@ pub async fn review_link_answer(platform: Platform, request: Incoming) -> Answer
     .await;
     let Ok(rows) = found else { return plain(500, "Internal Server Error") };
     let Some(found) = (rows.len() == 1).then(|| row_of(&rows[0])) else { return plain(404, "No such review link.") };
-    let runtime = platform.runtime();
-    let tenant = TenantContext::new(
-        text(field(&found, "account_id")),
-        Some(text(field(&found, "sub_account_id"))),
-        Principal { kind: PrincipalKind::System, id: "marketing.review-link".into(), on_behalf_of: None },
-        1,
-    );
-    let out = runtime.run(OPEN_TOOL, json!({ "request": slug }), CallOptions::new(tenant, Surface::Workflow)).await;
-    let url = match &out {
-        CallResult::Ok { data, .. } => data.get("url").and_then(Value::as_str).map(str::to_owned),
-        CallResult::Err(_) => None,
+    let url = if request.method == "HEAD" || is_mail_scanner(&request.header("user-agent").unwrap_or_default()) {
+        Some(text(field(&found, "link_url")))
+    } else {
+        let tenant = TenantContext::new(
+            text(field(&found, "account_id")),
+            Some(text(field(&found, "sub_account_id"))),
+            Principal { kind: PrincipalKind::System, id: "marketing.review-link".into(), on_behalf_of: None },
+            1,
+        );
+        let Ok(opened) = platform.runtime().run(OPEN_TOOL, json!({ "request": slug }), CallOptions::new(tenant, Surface::Workflow)).await.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden]) else { return plain(500, "Internal Server Error") };
+        opened.and_then(|data| data["url"].as_str().map(str::to_owned))
     };
     let Some(url) = url.filter(|u| u.starts_with("http://") || u.starts_with("https://")) else { return plain(404, "No such review link.") };
     let mut reply = Reply::default();
@@ -108,7 +110,6 @@ async fn review_requests_open(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn review_link_tools() -> Vec<Tool> {
     vec![
-        // review-requests.open
         record_tool(Tool {
             name: "review-requests.open",
             title: "Open a tracked review link",

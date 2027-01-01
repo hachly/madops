@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none earlier subscriptions have no restart predecessor; only replacement payments require this receipt.
 ALTER TABLE public.plan_subscriptions ADD COLUMN restart_activation_event text;
 
 CREATE OR REPLACE FUNCTION account_resume_paid_restart(p_business uuid, p_subscription uuid, p_provider text, p_event text) RETURNS text

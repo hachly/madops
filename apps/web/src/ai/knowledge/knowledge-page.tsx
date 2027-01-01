@@ -4,25 +4,29 @@
 
 import { Badge, Button, Card, EmptyState, FileDrop, Icon, Input, Mono, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Switch, Textarea } from '@mados/ui';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { ArrowLeft, BookOpen, FileText, Globe, MessageCircleQuestion, Search, Table2, Trash2, Type } from 'lucide-react';
+import { ArrowLeft, BookOpen, FileText, Globe, List, MessageCircleQuestion, Package, Pencil, Table2, Trash2, Type } from 'lucide-react';
 import { useState } from 'react';
 import { ReadCache, useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput, ToolName, ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { errorOf, fileToBase64, useAct } from '../../money/common.tsx';
+import { fileToBase64, useAct } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
-import { Field, Refusal } from '../common.tsx';
-import type { KnowledgeBase, KnowledgeSource, Passage, Refresh, SitePage, SourceKind } from '../types.ts';
+import { CheckList, Field, Refusal } from '../common.tsx';
+import type { KnowledgeBase, KnowledgeSource, Refresh, SitePage, SourceKind } from '../types.ts';
+import { SourceEditor } from './source-editor.tsx';
 import { TableEditor } from './table-editor.tsx';
+import { csvText } from '../../shared/csv-text.ts';
+import { usePagedList } from '../../shared/pages.tsx';
 
 const KB_READS = ['knowledge-bases.get', 'knowledge-bases.list'] as const;
 const REFRESHES: readonly Refresh[] = ['daily', 'weekly', 'monthly', 'never'];
-const KIND_ICON = { document: FileText, text: Type, qa: MessageCircleQuestion, site: Globe, table: Table2 } as const;
-const ADD_KINDS = ['document', 'text', 'qa', 'site', 'table'] as const satisfies readonly SourceKind[];
+const KIND_ICON = { document: FileText, text: Type, qa: MessageCircleQuestion, site: Globe, table: Table2, products: Package, records: List } as const;
+const ADD_KINDS = ['document', 'text', 'qa', 'site', 'products', 'records', 'table'] as const satisfies readonly SourceKind[];
 type NewSource = ToolInput<'knowledge-bases.sources.add'>['sources'][number];
-const DOCUMENT_TYPES = '.pdf,.txt,.md,.markdown,.html,.htm,.csv,application/pdf,text/plain,text/markdown,text/html,text/csv';
+const DOCUMENT_TYPES = '.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.odt,.ods,.odp,.txt,.md,.markdown,.html,.htm,.csv,application/pdf,text/plain,text/markdown,text/html,text/csv,image/*';
 
 export function KnowledgeBaseScreen() {
   const { subAccountId, knowledgeBaseId } = useParams({ strict: false });
@@ -38,6 +42,9 @@ function KnowledgeBasePage({ subAccountId, id }: { subAccountId: string; id: str
   const found = useToolQuery('knowledge-bases.get', { id });
   const [pagesOf, setPagesOf] = useState<KnowledgeSource | null>(null);
   const [tableOf, setTableOf] = useState<KnowledgeSource | null>(null);
+  const [editing, setEditing] = useState<KnowledgeSource | null>(null);
+  const [sourceDirty, setSourceDirty] = useState(false);
+  const guard = useLeaveGuard(() => sourceDirty);
   const base = found.data;
   const back = (
     <Button size="sm" variant="ghost" asChild>
@@ -57,6 +64,7 @@ function KnowledgeBasePage({ subAccountId, id }: { subAccountId: string; id: str
   }
   return (
     <div className="flex min-h-full flex-col" data-testid="knowledge-base">
+      {guard.question}
       <PageHeader
         title={base.name}
         description={base.usedBy.length ? t('ai.list.usedBy', { names: base.usedBy.map((a) => a.name).join(', ') }) : t('ai.list.unused')}
@@ -84,11 +92,10 @@ function KnowledgeBasePage({ subAccountId, id }: { subAccountId: string; id: str
           {base.sources.length === 0 ? <p className="p-3 text-body text-text-muted">{t('ai.kb.empty')}</p> : null}
           <ul className="flex flex-col divide-y divide-border">
             {base.sources.map((source) => (
-              <SourceRow key={source.id} base={base} source={source} onPages={() => setPagesOf(source)} onTable={() => setTableOf(source)} />
+              <SourceRow key={source.id} base={base} source={source} onPages={() => setPagesOf(source)} onTable={() => setTableOf(source)} onEdit={() => setEditing(source)} />
             ))}
           </ul>
         </Card>
-        <Tester base={base} />
       </div>
       <Sheet open={pagesOf !== null} onOpenChange={(next) => (next ? null : setPagesOf(null))}>
         <SheetContent title={t('ai.kb.pages.title')} description={pagesOf?.site?.url} closeLabel={t('shell.close')} className="max-sm:w-full sm:w-140" data-testid="site-pages">
@@ -100,13 +107,18 @@ function KnowledgeBasePage({ subAccountId, id }: { subAccountId: string; id: str
           {tableOf?.tableId ? <TableEditor tableId={tableOf.tableId} onDone={() => setTableOf(null)} /> : null}
         </SheetContent>
       </Sheet>
+      <Sheet open={editing !== null} onOpenChange={(next) => (next ? null : guard.ask(() => setEditing(null)))}>
+        <SheetContent title={t(editing?.kind === 'qa' ? 'ai.kb.addKind.qa' : 'ai.kb.addKind.text')} closeLabel={t('shell.close')} className="max-sm:w-full sm:w-140" data-testid="source-editor">
+          {editing ? <SourceEditor sourceId={editing.id} onDone={() => setEditing(null)} onDirty={setSourceDirty} /> : null}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }
 
 const STATUS_TONE = { processing: 'accent', ready: 'success', failed: 'danger' } as const;
 
-function SourceRow({ base, source, onPages, onTable }: { base: KnowledgeBase; source: KnowledgeSource; onPages: () => void; onTable: () => void }) {
+function SourceRow({ base, source, onPages, onTable, onEdit }: { base: KnowledgeBase; source: KnowledgeSource; onPages: () => void; onTable: () => void; onEdit: () => void }) {
   const { t, format } = useApp();
   const act = useAct();
   return (
@@ -127,7 +139,15 @@ function SourceRow({ base, source, onPages, onTable }: { base: KnowledgeBase; so
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ps-6 text-small text-text-muted">
         {source.kind === 'qa' && source.answer ? <span className="line-clamp-1 min-w-0 flex-1">{source.answer}</span> : null}
-        <Mono className="text-mono-meta">{format.dateTime(new Date(source.updatedAt))}</Mono>
+        {source.kind === 'products' || source.kind === 'records' ? (
+          source.status === 'ready' ? (
+            <span>{t('ai.kb.list.live')}</span>
+          ) : null
+        ) : source.kind === 'table' ? (
+          <span>{t('ai.kb.table.copied', { at: format.dateTime(new Date(source.updatedAt)) })}</span>
+        ) : (
+          <Mono className="text-mono-meta">{format.dateTime(new Date(source.updatedAt))}</Mono>
+        )}
         {source.statusDetail ? <span className={source.status === 'failed' ? 'text-danger' : ''}>{source.statusDetail}</span> : null}
       </div>
       {source.site ? (
@@ -167,6 +187,14 @@ function SourceRow({ base, source, onPages, onTable }: { base: KnowledgeBase; so
           </Button>
         </div>
       ) : null}
+      {source.kind === 'text' || source.kind === 'qa' ? (
+        <div className="ps-6">
+          <Button size="sm" variant="ghost" onClick={onEdit} data-testid="source-open">
+            <Icon icon={Pencil} size="sm" />
+            {t('ai.kb.source.open')}
+          </Button>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -183,6 +211,11 @@ function AddSource({ base }: { base: KnowledgeBase }) {
   const [url, setUrl] = useState('');
   const [pageLimit, setPageLimit] = useState(50);
   const [refresh, setRefresh] = useState<Refresh>('weekly');
+  const [objectKey, setObjectKey] = useState('');
+  const [leftOut, setLeftOut] = useState<string[]>([]);
+  const objects = useToolQuery('custom-objects.list', {}).data?.objects ?? [];
+  const list = objects.find((o) => o.key === objectKey);
+  const listFields = list?.fields.map((f) => f.key).filter((key) => !leftOut.includes(key)) ?? [];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
   const clear = () => {
@@ -191,6 +224,8 @@ function AddSource({ base }: { base: KnowledgeBase }) {
     setText('');
     setAnswer('');
     setUrl('');
+    setObjectKey('');
+    setLeftOut([]);
     setError(null);
   };
   const run = async <N extends ToolName>(tool: N, input: ToolInput<N>, done: string, baseOf: (answer: ToolOutput<N>) => KnowledgeBase | null) => {
@@ -220,12 +255,14 @@ function AddSource({ base }: { base: KnowledgeBase }) {
     }
     if (kind === 'text') return run('knowledge-bases.sources.add', { id: base.id, sources: [{ kind: 'text', name, text }] }, t('ai.kb.added'), (kb) => kb);
     if (kind === 'qa') return run('knowledge-bases.sources.add', { id: base.id, sources: [{ kind: 'qa', question: text, answer }] }, t('ai.kb.added'), (kb) => kb);
+    if (kind === 'products') return run('knowledge-bases.sources.add', { id: base.id, sources: [{ kind: 'products' }] }, t('ai.kb.added'), (kb) => kb);
+    if (kind === 'records') return run('knowledge-bases.sources.add', { id: base.id, sources: [{ kind: 'records', object: objectKey, fields: listFields }] }, t('ai.kb.added'), (kb) => kb);
     if (kind === 'site') return run('knowledge-bases.crawl.start', { id: base.id, url, pageLimit, refresh }, t('ai.kb.site.started'), (started) => started.knowledgeBase);
-    const csv = files[0] ? await files[0].text() : text;
+    const csv = files[0] ? await csvText(files[0]) : text;
     return run('knowledge-bases.tables.import', { id: base.id, name, csv }, t('ai.kb.table.imported'), () => null);
   };
   const ready =
-    kind === 'document' ? files.length > 0 : kind === 'text' ? name.trim() !== '' && text.trim() !== '' : kind === 'qa' ? text.trim() !== '' && answer.trim() !== '' : kind === 'site' ? url.trim() !== '' : name.trim() !== '' && (files.length > 0 || text.trim() !== '');
+    kind === 'products' || (kind === 'records' ? listFields.length > 0 : kind === 'document' ? files.length > 0 : kind === 'text' ? name.trim() !== '' && text.trim() !== '' : kind === 'qa' ? text.trim() !== '' && answer.trim() !== '' : kind === 'site' ? url.trim() !== '' : name.trim() !== '' && (files.length > 0 || text.trim() !== ''));
   return (
     <Card title={t('ai.kb.add')} data-testid="kb-add">
       <form
@@ -247,7 +284,7 @@ function AddSource({ base }: { base: KnowledgeBase }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {ADD_KINDS.map((k) => (
+              {ADD_KINDS.filter((k) => (k === 'records' ? objects.length > 0 : k !== 'products' || !base.sources.some((source) => source.kind === 'products'))).map((k) => (
                 <SelectItem key={k} value={k}>
                   {t(`ai.kb.addKind.${k}` as MessageKey)}
                 </SelectItem>
@@ -256,6 +293,35 @@ function AddSource({ base }: { base: KnowledgeBase }) {
           </Select>
         </Field>
         <Refusal error={error} />
+        {kind === 'records' ? (
+          <Field label={t('ai.kb.list.which')} htmlFor="kb-add-list">
+            <Select
+              value={objectKey}
+              onValueChange={(next) => {
+                setObjectKey(next);
+                setLeftOut([]);
+              }}
+            >
+              <SelectTrigger id="kb-add-list" className="sm:w-72" data-testid="kb-add-list">
+                <SelectValue placeholder={t('ai.kb.list.choose')} />
+              </SelectTrigger>
+              <SelectContent>
+                {objects.map((o) => (
+                  <SelectItem key={o.key} value={o.key}>
+                    {o.plural}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        ) : null}
+        {list ? (
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1.5 text-body-medium text-text">{t('ai.kb.list.fields')}</legend>
+            <CheckList columns idPrefix="kb-list-field" options={list.fields.map((f) => ({ id: f.key, label: f.name }))} value={listFields} onChange={(next) => setLeftOut(list.fields.map((f) => f.key).filter((key) => !next.includes(key)))} />
+          </fieldset>
+        ) : null}
+        {kind === 'products' || list ? <p className="text-small text-text-muted">{t('ai.kb.list.told')}</p> : null}
         {kind === 'document' ? (
           <FileDrop multiple accept={DOCUMENT_TYPES} onFiles={setFiles} text={{ choose: t('ai.kb.document.choose'), hint: t('ai.kb.document.hint') }}>
             {files.length ? <p className="text-small text-text-secondary">{files.map((f) => f.name).join(', ')}</p> : null}
@@ -332,116 +398,64 @@ function AddSource({ base }: { base: KnowledgeBase }) {
 function SitePages({ sourceId }: { sourceId: string }) {
   const { t, format } = useApp();
   const act = useAct();
-  const pages = useToolQuery('knowledge-bases.pages.list', { sourceId, limit: 200 });
+  const pages = usePagedList('knowledge-bases.pages.list', { sourceId, limit: 50 });
   const [editing, setEditing] = useState<SitePage | null>(null);
   const [text, setText] = useState('');
   if (!pages.data) return pages.error ? <Refusal error={pages.error} /> : <Skeleton className="h-row w-full" />;
   if (pages.data.pages.length === 0) return <p className="text-body text-text-muted">{t('ai.kb.pages.none')}</p>;
   return (
-    <ul className="flex min-h-0 flex-col divide-y divide-border overflow-y-auto">
-      {pages.data.pages.map((page) => (
-        <li key={page.id} className="flex flex-col gap-1 py-2" data-testid="site-page">
-          <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-body text-text">{page.title || page.url}</span>
-            {page.edited ? <Badge>{t('ai.kb.pages.edited')}</Badge> : null}
-            <label className="flex items-center gap-1.5 text-small text-text-secondary">
-              <Switch
-                checked={!page.excluded}
-                onCheckedChange={(on) => void act({ tool: 'knowledge-bases.pages.update', input: { id: page.id, excluded: !on }, done: () => t(on ? 'ai.kb.pages.included' : 'ai.kb.pages.excluded'), refresh: ['knowledge-bases.pages.list'] })}
-                aria-label={t('ai.kb.pages.use', { title: page.title || page.url })}
-              />
-              {t('ai.kb.pages.used')}
-            </label>
-          </div>
-          <span className="truncate font-mono text-mono-meta text-text-muted">{page.url}</span>
-          <span className="text-small text-text-muted">{t('ai.kb.site.lastRead', { at: format.dateTime(new Date(page.fetchedAt)) })}</span>
-          {editing?.id === page.id ? (
-            <div className="flex flex-col gap-2">
-              <Textarea rows={8} aria-label={t('ai.kb.pages.text')} value={text} onChange={(e) => setText(e.target.value)} />
-              <div className="flex justify-end gap-2">
-                <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-                  {t('records.cancel')}
-                </Button>
+    <div className="flex min-h-0 flex-col">
+      <ul className="flex min-h-0 flex-col divide-y divide-border overflow-y-auto">
+        {pages.data.pages.map((page) => (
+          <li key={page.id} className="flex flex-col gap-1 py-2" data-testid="site-page">
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-body text-text">{page.title || page.url}</span>
+              {page.edited ? <Badge>{t('ai.kb.pages.edited')}</Badge> : null}
+              <label className="flex items-center gap-1.5 text-small text-text-secondary">
+                <Switch
+                  checked={!page.excluded}
+                  onCheckedChange={(on) => void act({ tool: 'knowledge-bases.pages.update', input: { id: page.id, excluded: !on }, done: () => t(on ? 'ai.kb.pages.included' : 'ai.kb.pages.excluded'), refresh: ['knowledge-bases.pages.list'] })}
+                  aria-label={t('ai.kb.pages.use', { title: page.title || page.url })}
+                />
+                {t('ai.kb.pages.used')}
+              </label>
+            </div>
+            <span className="truncate font-mono text-mono-meta text-text-muted">{page.url}</span>
+            <span className="text-small text-text-muted">{t('ai.kb.site.lastRead', { at: format.dateTime(new Date(page.fetchedAt)) })}</span>
+            {editing?.id === page.id ? (
+              <div className="flex flex-col gap-2">
+                <Textarea rows={8} aria-label={t('ai.kb.pages.text')} value={text} onChange={(e) => setText(e.target.value)} />
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
+                    {t('records.cancel')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void act({ tool: 'knowledge-bases.pages.update', input: { id: page.id, text }, done: () => t('ai.kb.pages.saved'), refresh: ['knowledge-bases.pages.list'] }).then((ok) => ok && setEditing(null))}
+                  >
+                    {t('ai.save')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div>
                 <Button
                   size="sm"
-                  variant="primary"
-                  onClick={() => void act({ tool: 'knowledge-bases.pages.update', input: { id: page.id, text }, done: () => t('ai.kb.pages.saved'), refresh: ['knowledge-bases.pages.list'] }).then((ok) => ok && setEditing(null))}
+                  variant="ghost"
+                  onClick={() => {
+                    setEditing(page);
+                    setText(page.text);
+                  }}
                 >
-                  {t('ai.save')}
+                  {t('ai.kb.pages.edit')}
                 </Button>
               </div>
-            </div>
-          ) : (
-            <div>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setEditing(page);
-                  setText(page.text);
-                }}
-              >
-                {t('ai.kb.pages.edit')}
-              </Button>
-            </div>
-          )}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Tester({ base }: { base: KnowledgeBase }) {
-  const { t, format } = useApp();
-  const api = useApi();
-  const [query, setQuery] = useState('');
-  const [passages, setPassages] = useState<Passage[] | null>(null);
-  const [error, setError] = useState<ToolCallError | null>(null);
-  const [busy, setBusy] = useState(false);
-  const search = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const { data } = await api.change('knowledge-bases.search', { ids: [base.id], query, limit: 5 });
-      setPassages(data.passages);
-    } catch (caught) {
-      setError(errorOf(caught));
-    }
-    setBusy(false);
-  };
-  return (
-    <Card title={t('ai.kb.tester.title')} data-testid="kb-tester">
-      <div className="flex flex-col gap-3 p-3">
-        <p className="text-body text-text-muted">{t('ai.kb.tester.description')}</p>
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (query.trim()) void search();
-          }}
-        >
-          <Input aria-label={t('ai.kb.tester.question')} placeholder={t('ai.kb.tester.question')} value={query} onChange={(e) => setQuery(e.target.value)} data-testid="kb-tester-query" />
-          <Button type="submit" disabled={!query.trim() || busy}>
-            <Icon icon={Search} size="sm" />
-            {t('ai.kb.tester.search')}
-          </Button>
-        </form>
-        <Refusal error={error} />
-        {passages && passages.length === 0 ? <p className="text-body text-text-muted">{t('ai.kb.tester.none')}</p> : null}
-        {passages ? (
-          <ol className="flex flex-col gap-2">
-            {passages.map((p, i) => (
-              <li key={`${p.sourceId}-${i}`} className="flex flex-col gap-0.5 rounded-md border border-border px-2.5 py-2" data-testid="kb-passage">
-                <span className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-body-medium text-text">{p.title}</span>
-                  <Mono className="text-mono-meta text-text-muted">{format.number(Math.round(p.score * 100) / 100)}</Mono>
-                </span>
-                <p className="line-clamp-3 text-small text-text-secondary">{p.text}</p>
-              </li>
-            ))}
-          </ol>
-        ) : null}
-      </div>
-    </Card>
+            )}
+          </li>
+        ))}
+      </ul>
+      {pages.pager}
+    </div>
   );
 }

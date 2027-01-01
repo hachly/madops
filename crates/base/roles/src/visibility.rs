@@ -2,14 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base_core::db::Db;
-use madops_base_core::error::Error;
 use madops_base_core::json::JsonObject;
-use madops_base_core::tenant::TenantContext;
 use madops_base_shared::with_other_forms;
 
 use crate::rights::Role;
-use crate::store::{acting_user_id, role_of_user};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visibility {
@@ -32,12 +28,6 @@ pub fn visibility_of(role: &Role, viewer_id: Option<String>) -> Visibility {
         }
     }
     Visibility { viewer_id, only_assigned: role.only_assigned, hidden_fields }
-}
-
-pub async fn visibility_for(db: &Db, ctx: &TenantContext) -> Result<Option<Visibility>, Error> {
-    let Some(user_id) = acting_user_id(ctx) else { return Ok(None) };
-    let role = role_of_user(db, ctx.sub_account_id.as_deref(), &user_id).await?;
-    Ok(role.map(|role| visibility_of(&role, Some(user_id))))
 }
 
 pub fn can_see_record(visibility: &Visibility, record: &Assignment) -> bool {

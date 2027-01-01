@@ -3,63 +3,30 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Icon, Input } from '@mados/ui';
-import { Room, RoomEvent, Track } from 'livekit-client';
-import { Phone, PhoneOff } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Phone } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { errorOf } from '../../money/common.tsx';
-import type { LiveAgent } from '../types.ts';
-import { ReplyText } from './markdown.tsx';
-import { ToolCalls } from './versions-log.tsx';
+import { errorOf, useAct, type Money } from '../../money/common.tsx';
+import type { LiveAgent, LogEntry } from '../types.ts';
+import { Bubbles, Duration, type Said } from './bubbles.tsx';
+import { changesOf, chosenOf, minutePrice, modelOf, namesOf, partsOf, setupOf, withParts, type Catalogue, type Chosen, type Parts, type Setup } from './catalogue.ts';
+import { useBuilder } from './drafts.ts';
+import { VOICE_READS } from './section.tsx';
+import { LiveTest, lookupOf, noteOf, saidAndDone, type LiveCall } from './test-live.tsx';
+import { TestResults, useSetupWords, useTestRuns, type TestRun } from './test-results.tsx';
+import { micProblem, microphoneAllowed, openMicrophone, openRoom, type Running, type TestRoom } from './test-room.ts';
+import { Timeline, ToolCalls } from './versions-log.tsx';
+import { useVoiceCatalogue, VoicePickers } from './voice-mode.tsx';
 
 type Direction = 'inbound' | 'outbound';
 
-type Speaking = { who: 'agent' | 'you'; level: number } | null;
+type Phase = 'idle' | 'starting' | 'live' | 'ended' | 'failed' | 'ringing';
 
-type Phase = 'idle' | 'starting' | 'connecting' | 'live' | 'ended' | 'failed' | 'ringing';
+type Heard = Said & { id: string };
 
-function AudioRoom({ url, token, onLive, onFail, onEnd, onSpeaking }: { url: string; token: string; onLive: () => void; onFail: (why: 'microphone' | 'connect', detail: string) => void; onEnd: () => void; onSpeaking: (who: Speaking) => void }) {
-  const sounds = useRef<HTMLDivElement>(null);
-  const told = useRef({ onLive, onFail, onEnd, onSpeaking });
-  told.current = { onLive, onFail, onEnd, onSpeaking };
-  useEffect(() => {
-    const room = new Room();
-    let left = false;
-    room.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === Track.Kind.Audio) sounds.current?.append(track.attach());
-    });
-    room.on(RoomEvent.Disconnected, () => {
-      if (!left) told.current.onEnd();
-    });
-    room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
-      const loudest = speakers[0];
-      told.current.onSpeaking(loudest ? { who: loudest.isLocal ? 'you' : 'agent', level: loudest.audioLevel } : null);
-    });
-    room.connect(url, token).then(
-      () =>
-        room.localParticipant.setMicrophoneEnabled(true).then(
-          () => !left && told.current.onLive(),
-          (caught: unknown) => {
-            if (left) return;
-            left = true;
-            void room.disconnect();
-            told.current.onFail('microphone', caught instanceof Error ? caught.message : String(caught));
-          },
-        ),
-      (caught: unknown) => !left && told.current.onFail('connect', caught instanceof Error ? caught.message : String(caught)),
-    );
-    return () => {
-      left = true;
-      room.removeAllListeners();
-      void room.disconnect();
-    };
-  }, [url, token]);
-  return <div ref={sounds} hidden data-testid="voice-test-room" />;
-}
-
-export function Segmented<V extends string>({ label, value, options, onChange, disabled = false, testId }: { label: string; value: V; options: readonly { value: V; label: string }[]; onChange: (next: V) => void; disabled?: boolean; testId: string }) {
+export function Segmented<V extends string>({ label, value, options, onChange, disabled = false, testId }: { label: string; value: V; options: readonly { value: V; label: ReactNode }[]; onChange: (next: V) => void; disabled?: boolean; testId: string }) {
   return (
     <div className="flex gap-0.5 rounded-md bg-surface-subtle p-0.5" role="radiogroup" aria-label={label}>
       {options.map((o) => (
@@ -80,203 +47,283 @@ export function Segmented<V extends string>({ label, value, options, onChange, d
   );
 }
 
-export interface Said {
-  from: 'contact' | 'agent' | 'user';
-  text: string;
-  at?: string | undefined;
+function ran(setup: Setup, running: Running | null, catalogue: Catalogue): Setup {
+  if (!running) return setup;
+  const nameOf = namesOf(catalogue);
+  const talks = running.talks ? nameOf(running.talks) : setup.talks;
+  const thinks = running.thinks ? nameOf(running.thinks) : talks === setup.talks ? setup.thinks : null;
+  return { ...setup, talks, thinks, thinking: running.thinking ?? setup.thinking };
 }
 
-export function Bubbles({ lines }: { lines: readonly Said[] }) {
-  const { format } = useApp();
-  return (
-    <ol className="flex flex-col gap-3" data-testid="test-bubbles">
-      {lines.map((line, i) => {
-        const agent = line.from === 'agent';
-        return (
-          <li key={i} className={`flex flex-col gap-1 ${agent ? 'items-start pe-8' : 'items-end ps-8'}`}>
-            <div className={`rounded-lg px-3 py-2 text-message ${agent ? 'rounded-ss-sm bg-surface-subtle text-text' : 'rounded-se-sm bg-primary text-primary-text'}`}>{agent ? <ReplyText text={line.text} /> : line.text}</div>
-            {line.at ? <span className="px-1 text-caption text-text-muted">{format.time(new Date(line.at))}</span> : null}
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
+const repliesOf = (entry: LogEntry) => (entry.timeline ?? []).flatMap((line) => (line.kind === 'turn' && line.latencyMs !== undefined ? [line.latencyMs] : []));
 
-function Timer({ from }: { from: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const tick = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(tick);
-  }, []);
-  return <Duration seconds={Math.max(0, Math.floor((now - from) / 1000))} live />;
-}
+const metMachine = (entry: LogEntry) => (entry.timeline ?? []).some((line) => line.tool === 'answering-machine-detection');
 
-export function Duration({ seconds, live = false }: { seconds: number; live?: boolean }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 font-mono text-mono text-text" data-testid="call-duration">
-      <span className={`size-1.5 rounded-full ${live ? 'bg-success' : 'bg-text-muted'}`} />
-      {`${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`}
-    </span>
-  );
-}
+const pickedUp = (entry: LogEntry) => entry.transcript.length > 0 || metMachine(entry) || (entry.timeline ?? []).some((line) => line.kind === 'turn' || line.tool === 'opening');
 
-function Level({ speaking }: { speaking: Speaking }) {
-  const { t } = useApp();
-  const level = speaking?.level ?? 0;
-  return (
-    <span className="inline-flex items-center gap-2 text-small text-text-secondary" data-testid="voice-test-level">
-      <span className="flex h-3.5 items-end gap-0.5" aria-hidden>
-        {[0.15, 0.35, 0.6, 0.85].map((at) => (
-          <span key={at} className={`w-1 rounded-full transition-all ${level > at ? (speaking?.who === 'agent' ? 'h-3.5 bg-accent' : 'h-3.5 bg-text') : 'h-1 bg-border-strong'}`} />
-        ))}
-      </span>
-      {speaking ? t(speaking.who === 'agent' ? 'ai.agent.test.call.agentSpeaking' : 'ai.agent.test.call.youSpeaking') : t('ai.agent.test.call.quiet')}
-    </span>
-  );
-}
-
-export function VoiceTest({ agent, contact }: { agent: LiveAgent; contact: () => Promise<string> }) {
-  const { t } = useApp();
+export function VoiceTest({ agent, contact, testingAs, onRunning }: { agent: LiveAgent; contact: () => Promise<string>; testingAs: ReactNode; onRunning: (running: boolean) => void }) {
+  const { t, format } = useApp();
   const api = useApi();
+  const act = useAct();
+  const { saveScreen } = useBuilder();
+  const words = useSetupWords();
+  const [runs, changeRuns] = useTestRuns(agent.id);
   const [where, setWhere] = useState<'browser' | 'phone'>('browser');
-  const [direction, setDirection] = useState<Direction>(agent.voice?.testDirection ?? 'outbound');
+  const [picked, setDirection] = useState<Direction | undefined>(agent.voice?.testDirection);
+  const direction = picked ?? (agent.voice?.on ? 'inbound' : 'outbound');
   const [phone, setPhone] = useState('');
-  const [room, setRoom] = useState<{ url: string; token: string } | null>(null);
+  const [tried, setTried] = useState<Chosen | null>(null);
+  const catalogue = useVoiceCatalogue(agent.id, tried);
+  const [choosing, setChoosing] = useState(false);
   const [entryId, setEntryId] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [problem, setProblem] = useState<string | null>(null);
-  const [liveSince, setLiveSince] = useState<number | null>(null);
+  const [call, setCall] = useState<LiveCall | null>(null);
+  const [heard, setHeard] = useState<Heard[]>([]);
+  const [running, setRunning] = useState<Running | null>(null);
+  const [price, setPrice] = useState<Money | null>(null);
+  const [seconds, setSeconds] = useState<number | null>(null);
   const [details, setDetails] = useState(false);
-  const [speaking, setSpeaking] = useState<Speaking>(null);
-  const log = useToolQuery('live-ai-agents.log.list', entryId ? { id: agent.id, test: true, limit: 5 } : null);
-  const entry = log.data?.entries.find((e) => e.id === entryId) ?? null;
+  const [saving, setSaving] = useState(false);
+  const attempt = useRef(0);
+  const room = useRef<TestRoom | null>(null);
+
+  const language = agent.voice?.languages[0] ?? '';
+  const saved = useMemo(() => (catalogue ? chosenOf(agent.voice, catalogue) : null), [agent.voice, catalogue]);
+  const now = tried ?? saved;
+  const setup = catalogue && now ? setupOf(catalogue, now) : null;
+  const parts = useMemo(() => (catalogue && now ? partsOf(catalogue, now) : null), [catalogue, now]);
+  const savedParts = useMemo(() => (catalogue && saved ? partsOf(catalogue, saved) : null), [catalogue, saved]);
+  const shown = setup && catalogue ? ran(setup, running, catalogue) : null;
+
+  const log = useToolQuery('live-ai-agents.log.get', entryId ? { id: entryId } : null);
+  const entry: LogEntry | null = log.data ?? null;
   const { refresh } = log;
+  const settled = entry?.endedAt != null;
+  const calls = useToolQuery('calls.list', phase === 'ringing' && entry?.contactId ? { contactId: entry.contactId, limit: 5 } : null);
+  const { refresh: refreshCalls } = calls;
+  const onPhone = calls.data?.calls.find((c) => c.id === entry?.callId);
+  const answeredAt = onPhone?.answeredAt ?? null;
+  const reached = answeredAt !== null || (entry !== null && pickedUp(entry));
+  const unreached = !reached && (onPhone ? onPhone.endedAt !== null : settled && (entry.callId === null || calls.data !== undefined || calls.error !== null));
   useEffect(() => {
-    if (room === null && phase !== 'ringing') return;
-    const every = window.setInterval(() => void refresh(), 2_000);
+    if (entryId === null || (phase !== 'live' && phase !== 'ringing' && (phase !== 'ended' || settled))) return;
+    const every = window.setInterval(() => {
+      void refresh();
+      void refreshCalls();
+    }, 2_000);
     return () => window.clearInterval(every);
-  }, [room, phase, refresh]);
-  const answered = phase === 'ringing' && (entry?.transcript.length ?? 0) > 0;
+  }, [entryId, phase, settled, refresh, refreshCalls]);
+
+  useEffect(
+    () => () => {
+      attempt.current++;
+      room.current?.hangUp();
+      room.current = null;
+    },
+    [],
+  );
+
+  const inCall = phase === 'live' || phase === 'ringing';
   useEffect(() => {
-    if (phase !== 'ringing' || !entry?.endedAt) return;
-    if (entry.transcript.length > 0) setPhase('ended');
-    else {
+    onRunning(inCall);
+    return () => onRunning(false);
+  }, [inCall, onRunning]);
+
+  useEffect(() => {
+    if (phase !== 'ended' || !entry?.endedAt || !entry.ran || !catalogue) return;
+    const { pricePerMinute, ...voice } = entry.ran;
+    const chosen = chosenOf({ languages: [language], ...voice }, catalogue);
+    const run: TestRun = { id: entry.id, parts: partsOf(catalogue, chosen), setup: { ...setupOf(catalogue, chosen), price: pricePerMinute }, replies: repliesOf(entry), voicemail: metMachine(entry) };
+    changeRuns((all) => [run, ...all.filter((r) => r.id !== run.id)]);
+  }, [phase, entry, catalogue, language, changeRuns]);
+  useEffect(() => {
+    if (phase !== 'ringing' || !entry) return;
+    if (reached && entry.endedAt) {
+      setPhase('ended');
+      setSeconds(Math.max(1, Math.round((Date.parse(entry.endedAt) - Date.parse(answeredAt ?? entry.startedAt)) / 1000)));
+    } else if (unreached) {
       setPhase('failed');
       setProblem(t('ai.agent.test.call.notReached', { reason: entry.summary ?? t('ai.agent.test.call.noAnswer') }));
     }
-  }, [phase, entry, t]);
+  }, [phase, entry, answeredAt, reached, unreached, t]);
+
+  const failed = (words: string) => {
+    setPhase('failed');
+    setProblem(words);
+  };
 
   const start = async () => {
+    const mine = ++attempt.current;
+    const stale = () => attempt.current !== mine;
+    const changes = parts && savedParts ? changesOf(savedParts, parts) : {};
+    const voice = Object.keys(changes).length > 0 ? { voice: changes } : {};
+    const savedFirst = async () => {
+      const refused = await saveScreen('draft');
+      if (refused !== null && !stale()) failed(t('ai.agent.test.call.couldNot', { reason: refused }));
+      return refused === null && !stale();
+    };
     setProblem(null);
     setDetails(false);
+    setChoosing(false);
+    setEntryId(null);
+    setHeard([]);
+    setRunning(null);
+    setPrice(null);
+    setSeconds(null);
     setPhase('starting');
-    try {
-      if (where === 'phone') {
-        const { data: { contact: mine } } = await api.change('contacts.upsert', { phone: phone.trim() });
-        const { data } = await api.change('live-ai-agents.test', { id: agent.id, contactId: mine.id, mode: 'voice', direction, onPhone: true });
+    if (where === 'phone') {
+      try {
+        if (!(await savedFirst())) return;
+        const { data: { contact: me } } = await api.change('contacts.upsert', { phone: phone.trim() });
+        const { data } = await api.change('live-ai-agents.test', { id: agent.id, contactId: me.id, mode: 'voice', direction, onPhone: true, ...voice });
+        if (stale()) return;
         setEntryId(data.logEntryId);
         setPhase('ringing');
-      } else {
-        const { data } = await api.change('live-ai-agents.test', { id: agent.id, contactId: await contact(), mode: 'voice', direction });
-        setEntryId(data.logEntryId);
-        if (data.room?.url) {
-          setPhase('connecting');
-          setRoom({ url: data.room.url, token: data.room.token });
-        } else {
-          setPhase('failed');
-          setProblem(t('ai.agent.test.call.noRooms'));
-        }
+      } catch (caught) {
+        if (!stale()) failed(t('ai.agent.test.call.couldNot', { reason: errorOf(caught).message }));
       }
+      return;
+    }
+    const opening = openMicrophone();
+    opening.catch(() => undefined);
+    const drop = () => void opening.then((track) => track.stop(), () => undefined);
+    try {
+      if (!(await savedFirst())) return drop();
+      if (!(await microphoneAllowed())) await opening;
+      const contactId = await contact();
+      if (stale()) return drop();
+      const { data } = await api.change('live-ai-agents.test', { id: agent.id, contactId, mode: 'voice', direction, ...voice });
+      if (stale()) return drop();
+      const microphone = await opening;
+      setEntryId(data.logEntryId);
+      if (!data.room?.url) {
+        drop();
+        return failed(t('ai.agent.test.call.noRooms'));
+      }
+      const perMinute = data.pricePerMinute ?? setup?.price ?? null;
+      setPrice(perMinute);
+      const since = Date.now();
+      let live: Omit<LiveCall, 'room'> = { since, state: 'connecting', lookup: null, replies: [], soundBlocked: false, reconnecting: false };
+      let over = false;
+      const patch = (change: Partial<typeof live>) => {
+        live = { ...live, ...change };
+        if (room.current) setCall({ ...live, room: room.current });
+      };
+      const finish = () => {
+        over = true;
+        room.current = null;
+        setCall(null);
+        setSeconds(Math.max(1, Math.round((Date.now() - since) / 1000)));
+        setPhase('ended');
+        void refresh();
+      };
+      const opened = await openRoom(data.room.url, data.room.token, microphone, {
+        ended: finish,
+        state: (state) => patch(state === 'speaking' ? { state, lookup: null } : { state }),
+        words: ({ id, from, text }) => setHeard((all) => (all.some((l) => l.id === id) ? all.map((l) => (l.id === id ? { id, from, text } : l)) : [...all, { id, from, text }])),
+        running: setRunning,
+        tool: (name, outcome) => {
+          const lookup = lookupOf(name);
+          if (!lookup) return;
+          patch({ lookup: outcome === null ? lookup : null });
+          const note = outcome === null ? null : noteOf(name, outcome, t);
+          if (note) setHeard((all) => [...all, { ...note, id: `note-${all.length}` }]);
+        },
+        replied: (ms) => patch({ replies: [...live.replies, ms] }),
+        soundBlocked: (soundBlocked) => patch({ soundBlocked }),
+        reconnecting: (reconnecting) => patch({ reconnecting }),
+      });
+      if (stale()) return opened.hangUp();
+      if (over) return;
+      const hangUp = () => {
+        opened.hangUp();
+        finish();
+      };
+      room.current = { ...opened, hangUp };
+      patch({});
+      setPhase('live');
     } catch (caught) {
-      setPhase('failed');
-      setProblem(t('ai.agent.test.call.couldNot', { reason: errorOf(caught).message }));
+      drop();
+      if (stale()) return;
+      const microphone = await opening.then(() => null, micProblem);
+      failed(microphone ? t(`ai.agent.test.call.microphone.${microphone}`) : t('ai.agent.test.call.couldNot', { reason: errorOf(caught).message }));
     }
   };
 
-  const end = useCallback(() => {
-    setRoom(null);
-    setPhase((was) => (was === 'live' ? 'ended' : was === 'connecting' ? 'failed' : was));
-    setProblem((was) => was ?? t('ai.agent.test.call.closedEarly'));
-    void refresh();
-  }, [refresh, t]);
-  const hangUp = useCallback(() => {
-    setRoom(null);
-    setPhase('ended');
-    setProblem(null);
-    void refresh();
-  }, [refresh]);
-  const live = useCallback(() => {
-    setPhase('live');
-    setLiveSince(Date.now());
-  }, []);
-  const fail = useCallback(
-    (why: 'microphone' | 'connect', detail: string) => {
-      setRoom(null);
-      setPhase('failed');
-      setProblem(why === 'microphone' ? t('ai.agent.test.call.microphone') : t('ai.agent.test.call.couldNot', { reason: detail }));
-    },
-    [t],
-  );
+  const use = async (chosen: Parts, name: string) => {
+    setSaving(true);
+    const done = await act({ tool: 'live-ai-agents.voice.set', input: { id: agent.id, ...changesOf(savedParts ?? {}, chosen) }, done: () => t('ai.builder.savedVoiceChoice', { name }), refresh: VOICE_READS });
+    if (done) setTried(null);
+    setSaving(false);
+  };
 
-  const lines = entry?.transcript ?? [];
-  const inCall = room !== null;
-  const status = phase === 'failed' ? (problem ?? t('ai.agent.test.call.failed')) : answered ? t('ai.agent.test.call.phase.live') : t(`ai.agent.test.call.phase.${phase}` as MessageKey);
+  const written: Said[] = entry?.transcript.length ? saidAndDone(entry, t, format) : [];
+  const oneSided = written.some((l) => l.from === 'contact') && !heard.some((l) => l.from === 'contact');
+  const lines = written.length === 0 || (heard.length > 0 && !settled && !oneSided) ? heard : written;
+  const answered = phase === 'ringing' && reached;
+  const perMinute = setup?.price ? t('ai.builder.perMinute', { price: minutePrice(format, setup.price) }) : null;
+  const status = phase === 'failed' ? (problem ?? t('ai.agent.test.call.failed')) : t(`ai.agent.test.call.phase.${answered ? 'live' : phase === 'ended' && entry && metMachine(entry) ? 'voicemail' : phase}` as MessageKey);
   const disabled = phase === 'starting' || phase === 'ringing' || (where === 'phone' && phone.trim() === '');
+  const results = <TestResults runs={runs} saved={savedParts} busy={saving} onUse={(run) => void use(run.parts, modelOf(run.setup))} />;
 
-  if (inCall || lines.length > 0 || phase === 'ringing') {
+  if (call) {
+    return <LiveTest call={call} lines={lines} running={shown ? words.setup(shown) : ''} price={price} onHangUp={() => room.current?.hangUp()} />;
+  }
+
+  if (choosing && catalogue && now) {
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="voice-test">
-        <div className="flex min-h-7 items-center gap-2 pb-3">
-          {phase === 'live' && inCall ? (
-            <Level speaking={speaking} />
-          ) : (
-            <span className={`text-small ${phase === 'failed' ? 'text-danger' : 'text-text-secondary'}`} data-testid="voice-test-status">
-              {status}
-            </span>
-          )}
-          {liveSince !== null && inCall ? (
-            <span className="ms-auto">
-              <Timer from={liveSince} />
-            </span>
-          ) : null}
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="voice-test-transcript">
-          {lines.length ? <Bubbles lines={lines} /> : <p className="py-10 text-center text-body text-text-muted">{t('ai.agent.test.call.listening')}</p>}
-          {details && entry ? (
-            <div className="mt-4 flex flex-col gap-2 border-t border-border pt-3 text-small text-text-secondary" data-testid="voice-test-details">
-              {(entry.timeline ?? []).map((line, i) => (
-                <span key={i}>
-                  {line.kind === 'turn'
-                    ? t('ai.agent.log.timeline.turn', { ms: String(line.latencyMs ?? 0) })
-                    : line.kind === 'tool'
-                      ? t('ai.agent.log.timeline.tool', { tool: line.tool ?? '', ms: String(line.ms ?? 0), outcome: line.outcome ?? '' })
-                      : t('ai.agent.log.timeline.error', { error: line.error ?? '' })}
-                </span>
-              ))}
-              <ToolCalls calls={entry.toolCalls} />
-            </div>
-          ) : null}
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+          <VoicePickers catalogue={catalogue} now={now} language={language} others={agent.voice?.otherLanguages ?? []} stacked onSet={(set) => setTried(withParts(catalogue, language, now, set))} />
+          {perMinute ? <p className="text-small text-text-secondary" data-testid="voice-test-price">{perMinute}</p> : null}
+          {runs.length > 0 ? <div className="mt-2 border-t border-border pt-4">{results}</div> : null}
         </div>
         <div className="flex items-center gap-2 pt-3">
-          {entry ? (
-            <Button size="sm" variant="ghost" onClick={() => setDetails(!details)} aria-expanded={details} data-testid="voice-test-details-toggle">
+          <Button variant="ghost" onClick={() => setChoosing(false)} data-testid="voice-test-back">{t('ai.agent.test.call.back')}</Button>
+          <Button variant="primary" className="ms-auto" onClick={() => void start()} disabled={disabled} data-testid="voice-test-start">
+            <Icon icon={Phone} size="sm" />
+            {t('ai.agent.test.call.start')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'ended' || phase === 'ringing') {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="voice-test">
+        <div className="flex min-h-8 items-center gap-2.5 pb-3">
+          <span className="min-w-0 flex-1 truncate text-body text-text" role="status" data-testid="voice-test-status">{status}</span>
+          {phase === 'ended' && seconds !== null ? <Duration seconds={seconds} /> : null}
+          {settled && entry.cost.amountMicros > 0 ? <span className="font-mono text-mono text-text-secondary" data-testid="voice-test-charged">{format.micros(entry.cost.amountMicros, entry.cost.currency)}</span> : null}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="voice-test-transcript">
+          {phase === 'ended' && runs.length > 0 ? <div className="mb-5">{results}</div> : null}
+          {lines.length ? <Bubbles lines={lines} /> : phase === 'ended' ? <p className="py-10 text-center text-body text-text-muted">{entry?.summary ?? t(where === 'phone' && !agent.voice?.transcripts ? 'ai.agent.test.notKept' : 'ai.agent.test.nothingSaid')}</p> : null}
+          {details && entry ? (
+            <div className="mt-4 flex flex-col gap-4 border-t border-border pt-3" data-testid="voice-test-details">
+              <ToolCalls calls={entry.toolCalls} />
+              <Timeline lines={entry.timeline ?? []} calls={entry.toolCalls} />
+            </div>
+          ) : null}
+          {phase === 'ended' && entry ? (
+            <Button size="sm" variant="ghost" className="mt-3" onClick={() => setDetails(!details)} aria-expanded={details} data-testid="voice-test-details-toggle">
               {t(details ? 'ai.agent.test.call.hideDetails' : 'ai.agent.test.call.details')}
             </Button>
           ) : null}
-          {inCall ? (
-            <Button variant="danger" className="ms-auto" onClick={hangUp} data-testid="voice-test-hang-up">
-              <Icon icon={PhoneOff} size="sm" />
-              {t('ai.agent.test.call.end')}
+        </div>
+        {phase === 'ended' ? (
+          <div className="flex items-center gap-2 pt-3">
+            <Button className="flex-1" onClick={() => setChoosing(true)} disabled={!catalogue} data-testid="voice-test-another">
+              {t('ai.agent.test.call.another')}
             </Button>
-          ) : (
-            <Button variant="primary" className="ms-auto" onClick={() => void start()} disabled={disabled} data-testid="voice-test-start">
+            <Button variant="primary" className="flex-1" onClick={() => void start()} disabled={disabled} data-testid="voice-test-start">
               <Icon icon={Phone} size="sm" />
               {t('ai.agent.test.call.again')}
             </Button>
-          )}
-        </div>
-        {room ? <AudioRoom url={room.url} token={room.token} onLive={live} onFail={fail} onEnd={end} onSpeaking={setSpeaking} /> : null}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -287,6 +334,7 @@ export function VoiceTest({ agent, contact }: { agent: LiveAgent; contact: () =>
         label={t('ai.agent.test.call.where')}
         value={where}
         onChange={setWhere}
+        disabled={phase === 'starting'}
         testId="voice-test"
         options={[
           { value: 'browser', label: t('ai.agent.test.call.browser') },
@@ -297,6 +345,7 @@ export function VoiceTest({ agent, contact }: { agent: LiveAgent; contact: () =>
         label={t('ai.agent.test.call.direction')}
         value={direction}
         onChange={setDirection}
+        disabled={phase === 'starting'}
         testId="voice-test-direction"
         options={[
           { value: 'inbound', label: t('ai.agent.test.call.inbound') },
@@ -315,10 +364,22 @@ export function VoiceTest({ agent, contact }: { agent: LiveAgent; contact: () =>
         >
           <Icon icon={Phone} className="size-8" />
         </button>
-        <p className={`max-w-64 text-center text-small ${phase === 'failed' ? 'text-danger' : 'text-text-secondary'}`} data-testid="voice-test-status">
+        <p className={`max-w-64 text-center text-small text-balance ${phase === 'failed' ? 'text-danger' : 'text-text-secondary'}`} role="status" data-testid="voice-test-status">
           {status}
         </p>
       </div>
+      {setup ? (
+        <div className="flex items-end gap-3 pb-1" data-testid="voice-test-setup">
+          <p className="flex min-w-0 flex-1 flex-col text-small text-text-secondary">
+            <span className="text-text">{words.setup(setup)}</span>
+            <span>{[setup.sound, perMinute].filter(Boolean).join(' · ')}</span>
+          </p>
+          <button type="button" className="shrink-0 text-small text-text-accent hover:underline disabled:opacity-50" disabled={phase === 'starting'} onClick={() => setChoosing(true)} data-testid="voice-test-change">
+            {t('ai.agent.test.call.change')}
+          </button>
+        </div>
+      ) : null}
+      {testingAs}
     </div>
   );
 }

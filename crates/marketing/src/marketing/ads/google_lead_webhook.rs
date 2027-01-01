@@ -256,7 +256,6 @@ async fn webhook_receive(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn google_lead_tools() -> Vec<Tool> {
     vec![
-        // ad-leads.webhook.prepare
         record_tool(Tool {
             name: "ad-leads.webhook.prepare",
             title: "Show the Google Ads lead webhook",
@@ -274,7 +273,6 @@ pub fn google_lead_tools() -> Vec<Tool> {
             handler: handler(webhook_prepare),
             ..Tool::default()
         }),
-        // ad-leads.webhook.receive
         record_tool(Tool {
             name: "ad-leads.webhook.receive",
             title: "Receive a Google Ads form submission",

@@ -14,7 +14,7 @@ export interface FakeSlack {
   approve(workspace: string): { code: string };
   cancel(): { error: string };
   post(workspace: string, channel: string, text: string, from?: string): Promise<{ status: number }>;
-  readonly posted: { workspace: string; channel: string; text: string; link: string }[];
+  readonly posted: { workspace: string; channel: string; text: string; link: string; button?: { label: string; url: string } }[];
   revoke(workspace: string): void;
   api: SlackApi;
   reset(): void;
@@ -38,11 +38,11 @@ export function createFakeSlack(sender: () => WebhookSender | null, now: () => n
       tokens.set(token, workspace);
       return Promise.resolve({ workspace, channels: [...CHANNELS], token });
     },
-    post(token, channel, text) {
+    post(token, channel, text, button) {
       const workspace = tokens.get(token);
       if (workspace === undefined) return Promise.resolve({ revoked: true as const });
       const link = `https://${workspace}.slack.test/archives/${channel.slice(1)}/p${now()}${posted.length}`;
-      posted.push({ workspace, channel, text, link });
+      posted.push({ workspace, channel, text, link, ...(button ? { button } : {}) });
       return Promise.resolve({ link });
     },
     revoke(token) {

@@ -9,7 +9,7 @@ use madops_base::ids::is_uuid;
 use madops_base::json::str_of;
 use madops_base::record::{EXAMPLE_ID, invalid, kept, not_found};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -56,6 +56,7 @@ pub fn tools() -> Vec<Tool> {
             undo: UndoRule::none("Buying the app again and installing it brings it back."),
             permission: Permission { module: "apps", action: RoleAction::ManageSettings },
             on_events: vec![SUBSCRIPTION_CHANGED],
+            when_paused: Some(WhenPaused::Hold),
             platform_calls: vec!["reselling.products.list", "apps.list", "apps.uninstall"],
             handler: handler(ended),
             ..market(ActionClass::Irreversible)

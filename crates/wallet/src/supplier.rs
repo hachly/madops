@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::seams::declared::wallet::{RateMargin, SupplierRead};
+use madops_base::shared::text_segments::TEXT_ITEM;
 use serde_json::{Value, json};
 
 use crate::money::{M, ceil_div};
@@ -12,6 +13,8 @@ use crate::prices::Route;
 pub struct SupplierPricing {
     pub usage_bps: i64,
     pub fees_bps: i64,
+    pub ai_bps: i64,
+    pub texts_bps: i64,
     pub fresh_for_ms: i64,
     pub every_ms: i64,
 }
@@ -95,7 +98,7 @@ pub fn price_at(cost: M, margin_bps: i64) -> M {
 
 fn item_name(item: &str) -> bool {
     let b = item.as_bytes();
-    !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'.' || *c == b'-')
+    !b.is_empty() && b.len() <= 96 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'.' || *c == b'-')
 }
 
 fn prefix(p: &str) -> bool {
@@ -174,8 +177,10 @@ pub fn stage(read: &SupplierRead, pricing: SupplierPricing) -> Result<Vec<Staged
             }
         }
         let (margin, margin_bps) = match r.margin {
+            RateMargin::Usage if r.item == TEXT_ITEM => ("usage", pricing.texts_bps),
             RateMargin::Usage => ("usage", pricing.usage_bps),
             RateMargin::Fees => ("fees", pricing.fees_bps),
+            RateMargin::Ai => ("ai", pricing.ai_bps),
         };
         let price = price_at(cost, margin_bps);
         rates.push(StagedRate {

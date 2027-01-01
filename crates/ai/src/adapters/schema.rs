@@ -13,6 +13,26 @@ pub(super) fn vertex(schema: &Value) -> Result<Option<Value>, ModelError> {
     convert(schema, schema, true, &mut Vec::new())
 }
 
+pub(super) fn vertex_answer(schema: &Value) -> Result<Option<Value>, ModelError> {
+    fn ordered(shape: &mut Value) {
+        match shape {
+            Value::Object(map) => {
+                map.values_mut().for_each(ordered);
+                if map.get("type").is_some_and(|t| t == "object")
+                    && let Some(names) = map.get("properties").and_then(Value::as_object).map(|p| p.keys().cloned().collect::<Vec<_>>())
+                {
+                    map.insert("propertyOrdering".into(), json!(names));
+                }
+            }
+            Value::Array(list) => list.iter_mut().for_each(ordered),
+            _ => {}
+        }
+    }
+    let mut shape = vertex(schema)?;
+    shape.iter_mut().for_each(ordered);
+    Ok(shape)
+}
+
 fn convert(s: &Value, root: &Value, first: bool, refs: &mut Vec<String>) -> Result<Option<Value>, ModelError> {
     if s.is_null() {
         return Ok(None);
@@ -244,6 +264,9 @@ pub(super) fn openai(schema: &Value) -> Value {
                 "items" | "additionalProperties" => walk(v, false),
                 _ => v.clone(),
             };
+        }
+        if out["type"] == "object" && out.get("additionalProperties").is_none() {
+            out["additionalProperties"] = json!(false);
         }
         if let [item] = array(&out["allOf"])
             && item.as_object().is_some_and(|m| m.len() == 1)

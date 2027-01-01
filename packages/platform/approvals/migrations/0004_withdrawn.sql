@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the status check only takes one more value, and a new definer
-
 ALTER TABLE approvals DROP CONSTRAINT approvals_status_check;
 ALTER TABLE approvals ADD CONSTRAINT approvals_status_check CHECK (status IN ('waiting', 'approved', 'rejected', 'used', 'withdrawn'));
 

@@ -4,11 +4,10 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
-use std::sync::{LazyLock, Mutex};
 
 use async_trait::async_trait;
 use indexmap::{IndexMap, IndexSet};
-use madops_base_core::context::{BusinessEventInput, ChangeLine, Ctx};
+use madops_base_core::context::{BusinessEventInput, ChangeLine, Ctx, FollowOn};
 use madops_base_core::db::{Db, Param};
 use madops_base_core::error::{Error, ErrorCode, ToolError};
 use madops_base_core::json::{JsonObject, same_value};
@@ -513,6 +512,12 @@ pub trait RecordUndoTarget: Send + Sync {
     fn judges_itself(&self) -> bool {
         false
     }
+    fn only_whole(&self, _before: &Value, _after: &Value) -> Result<bool, Error> {
+        Ok(false)
+    }
+    fn goes_with(&self, _after: &Value) -> Option<String> {
+        None
+    }
     async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error>;
     async fn provider(&self, _db: &Db, _place: &Place, _record_id: &str, _state: &Value, _ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
         Ok(None)
@@ -738,10 +743,11 @@ pub async fn save_states(db: &Db, place: &Place, changes: &[StateChange], defs_o
         let defs = defs_of(kind.clone()).await?;
         reindex(db, place, &kind, &list, &defs).await?;
     }
-    let lines: Vec<ChangeLine> = real
+    Ok(real
         .iter()
-        .map(|c| {
-            ChangeLine::new(
+        .map(|c| ChangeLine {
+            follow_on: followed.get(&c.record.id).cloned(),
+            ..ChangeLine::new(
                 c.record.kind.clone(),
                 c.record.id.clone(),
                 Some(snapshot(&c.record.shared())),
@@ -750,41 +756,7 @@ pub async fn save_states(db: &Db, place: &Place, changes: &[StateChange], defs_o
                 versions.get(&c.record.id).copied().unwrap_or(c.record.version + 1),
             )
         })
-        .collect();
-    for line in &lines {
-        if let Some(added) = followed.get(&line.record_id) {
-            remember_follow_on(line, added.clone());
-        }
-    }
-    Ok(lines)
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct FollowOn {
-    followers: Vec<String>,
-    owner_id: Option<String>,
-}
-
-type LineKey = (String, String, i64, Option<i64>);
-
-static FOLLOW_ONS: LazyLock<Mutex<IndexMap<LineKey, FollowOn>>> = LazyLock::new(|| Mutex::new(IndexMap::new()));
-const FOLLOW_ONS_KEPT: usize = 4096;
-
-fn line_key(line: &ChangeLine) -> LineKey {
-    (line.record_kind.clone(), line.record_id.clone(), line.version_after, line.version_before)
-}
-
-fn remember_follow_on(line: &ChangeLine, added: FollowOn) {
-    let mut held = FOLLOW_ONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    held.shift_remove(&line_key(line));
-    held.insert(line_key(line), added);
-    while held.len() > FOLLOW_ONS_KEPT {
-        held.shift_remove_index(0);
-    }
-}
-
-fn follow_on_of(line: &ChangeLine) -> Option<FollowOn> {
-    FOLLOW_ONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&line_key(line)).cloned()
+        .collect())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -873,12 +845,8 @@ pub fn follow_on_followers(lines: &[ChangeLine]) -> Vec<FollowOnLine> {
     lines
         .iter()
         .flat_map(|line| {
-            follow_on_of(line)
-                .map(|f| f.followers)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|user_id| FollowOnLine { record_kind: line.record_kind.clone(), record_id: line.record_id.clone(), user_id })
-                .collect::<Vec<_>>()
+            let followers = line.follow_on.iter().flat_map(|f| &f.followers);
+            followers.map(|user_id| FollowOnLine { record_kind: line.record_kind.clone(), record_id: line.record_id.clone(), user_id: user_id.clone() })
         })
         .collect()
 }
@@ -887,7 +855,7 @@ pub fn follow_on_owners(lines: &[ChangeLine]) -> Vec<FollowOnLine> {
     lines
         .iter()
         .filter_map(|line| {
-            let user_id = follow_on_of(line)?.owner_id?;
+            let user_id = line.follow_on.as_ref()?.owner_id.clone()?;
             Some(FollowOnLine { record_kind: line.record_kind.clone(), record_id: line.record_id.clone(), user_id })
         })
         .collect()

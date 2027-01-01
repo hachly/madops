@@ -5,26 +5,32 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use madops_base::context::{Ctx, kept};
+use madops_base::context::{Ctx, NestedCallOptions, kept};
 use madops_base::db::Db;
 use madops_base::error::Error;
+use madops_base::event_jobs::event_job_input;
 use madops_base::ids::new_id;
-use madops_base::json::iso_ms;
+use madops_base::json::{iso_ms, js_number};
 use madops_base::kit::db::{NewPublicToken, add_public_token};
-use madops_base::record::{
+use madops_base::record::{reads_contacts,
     EXAMPLE_ID, Place, VisibleOptions, db_of, find_records, invalid, lock_key, not_found, one, opt_text, place_of, record_tool, tags_by_ids, text, unseen_ids, visible_record,
 };
 use madops_base::shared::js::{nfkd, to_lower};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool};
+use madops_base::shared::money::format_currency_en;
+use madops_base::tenant::PrincipalKind;
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, UndoRule, WhenPaused};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
 use crate::deps::{Deps, first_names, links_of, totals_of};
+use super::programs::commission_terms;
 use crate::schemas::{affiliate, affiliate_status, id};
 use crate::store::{
-    AFFILIATE_KIND, AffiliateFilter, AffiliateRow, AffiliateState, MODULE, REF_TOKEN_KIND, Take, add_affiliate, affiliate_state_of, change_affiliate, list_affiliates, load_affiliate, load_program,
+    AFFILIATE_KIND, AffiliateFilter, AffiliateRow, AffiliateState, LINK_READY, MODULE, REF_TOKEN_KIND, Take, add_affiliate, affiliate_state_of, change_affiliate, list_affiliates, load_affiliate, load_program,
     new_token, str_of, take_referenced, unique, with_place, would_loop,
 };
+
+const SEND_MESSAGE: &str = "conversations.send";
 
 fn coupon() -> Schema {
     z::string().trim().min(1).max(64).regex("^[A-Za-z0-9_-]+$", Some("A coupon code is letters, digits, dashes and underscores."))
@@ -107,6 +113,7 @@ pub async fn affiliates_out(ctx: &Ctx, deps: &Deps, found: &[AffiliateRow]) -> R
     let records = find_records(db, &place, &ids, false).await?;
     let tag_ids = unique(records.values().flat_map(|r| r.tag_ids.iter().cloned()));
     let tags: HashMap<String, String> = tags_by_ids(db, &place, &tag_ids, false).await?.into_iter().filter(|t| t.deleted_at.is_none()).map(|t| (t.id, t.name)).collect();
+    let reads = reads_contacts(ctx, &place).await?;
     let mut out = Vec::new();
     for a in found {
         let links = links_of(deps, &place, a).await;
@@ -123,7 +130,7 @@ pub async fn affiliates_out(ctx: &Ctx, deps: &Deps, found: &[AffiliateRow]) -> R
             "recruitUrl": links.recruit_url,
             "coupon": a.coupon,
             "parentAffiliateId": a.parent_affiliate_id,
-            "payoutEmail": a.payout_email,
+            "payoutEmail": a.payout_email.as_ref().filter(|_| reads),
             "ownerId": record.and_then(|r| r.owner_id.clone()),
             "tags": record.map_or_else(Vec::new, |r| r.tag_ids.iter().filter_map(|tag| tags.get(tag).cloned()).collect::<Vec<String>>()),
             "sales": t.map_or(0, |t| t.sales),
@@ -210,7 +217,7 @@ async fn create(input: Value, ctx: Ctx, deps: Arc<Deps>) -> Result<Value, Error>
         payout_email: input_str(&input, "payoutEmail").map(str::to_owned),
     };
     let token = new_token();
-    add_public_token(db, &NewPublicToken { kind: REF_TOKEN_KIND.into(), value: Some(token.clone()), expires_at: None, uuid: false }).await?;
+    add_public_token(db, &NewPublicToken { kind: REF_TOKEN_KIND.into(), value: Some(token.clone()), expires_at: None, plain: true }).await?;
     let row = add_affiliate(&ctx, db, &place, &id, &state, &token, &now_iso(&ctx)).await?;
     affiliate_out(&ctx, &deps, &row).await
 }
@@ -292,11 +299,77 @@ async fn list(input: Value, ctx: Ctx, deps: Arc<Deps>) -> Result<Value, Error> {
     Ok(json!({ "affiliates": affiliates_out(&ctx, &deps, &found).await? }))
 }
 
+fn earns(commission: &Value) -> String {
+    let whole = |v: &Value| js_number(v.as_f64().unwrap_or(0.0));
+    let rate = match commission["type"].as_str() {
+        Some("percent") => format!("{}%", whole(&commission["percent"])),
+        _ => {
+            let amount = &commission["amount"];
+            let currency = amount["currency"].as_str().unwrap_or("USD");
+            let units = amount["amountMicros"].as_f64().unwrap_or(0.0) / 1e6;
+            format_currency_en(units, currency).unwrap_or_else(|| format!("{units:.2} {currency}"))
+        }
+    };
+    match (commission["type"].as_str(), commission["per"].as_str()) {
+        (Some("percent"), _) => format!("{rate} of each sale it brings"),
+        (_, Some("contact")) => format!("{rate} for each new customer it brings"),
+        _ => format!("{rate} for each sale it brings"),
+    }
+}
+
+async fn tell(input: Value, ctx: Ctx, deps: Arc<Deps>) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let nothing = |why: &str| Ok(kept(&ctx, json!({ "sent": false, "skipped": why })));
+    let row = load_affiliate(db, &place, input_str(&input, "recordId").unwrap_or(""), false).await?;
+    let Some(row) = row.filter(|a| a.deleted_at.is_none() && a.status == "active") else { return nothing("They are no affiliate now.") };
+    let Some(program) = load_program(db, &place, &row.program_id, false).await?.filter(|p| p.deleted_at.is_none()) else { return nothing("The program is gone.") };
+    let business = one(db, "SELECT name FROM sub_accounts WHERE account_id = $2 AND id = $1", &with_place(&place, vec![])).await?.map(|r| r.string("name")).unwrap_or_default();
+    let link = links_of(&deps, &place, &row).await.referral_url;
+    let sent = ctx
+        .tools()
+        .call_with(
+            SEND_MESSAGE,
+            json!({
+                "contactId": row.contact_id,
+                "channel": "email",
+                "subject": format!("Your affiliate link from {business}"),
+                "body": format!("You are now an affiliate of {business}. Share your link and earn {}:\n\n{link}", earns(&commission_terms(&program))),
+                "purpose": "informational:affiliates",
+                "system": {},
+            }),
+            NestedCallOptions { key: Some(format!("affiliate-link-{}", row.id)), ..NestedCallOptions::default() },
+        )
+        .await?;
+    match sent.into_result() {
+        Ok(_) => Ok(json!({ "sent": true, "skipped": null })),
+        Err(error) => Ok(json!({ "sent": false, "skipped": error.message })),
+    }
+}
+
 pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
+    let tell = record_tool(Tool {
+        name: "affiliates.link.tell",
+        title: "Email an affiliate their link",
+        description: "The platform's own job: once a Contact is added to an affiliate program, emails them their referral link and what each sale earns them, once.",
+        input: event_job_input(),
+        output: z::object([("sent", z::boolean()), ("skipped", z::string().nullable())]),
+        tables: vec!["messages"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("A message sent cannot be taken back."),
+        principals: vec![PrincipalKind::System],
+        permission: Permission { module: MODULE, action: RoleAction::View },
+        on_events: vec![LINK_READY],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec![SEND_MESSAGE],
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": LINK_READY, "recordKind": AFFILIATE_KIND, "recordId": EXAMPLE_ID })],
+        handler: with_deps!(deps, tell),
+        ..Tool::default()
+    });
     let create = record_tool(Tool {
         name: "affiliates.create",
         title: "Add an affiliate",
-        description: "Makes a Contact an affiliate in a program: an affiliate Record linked to the Contact, with a referral link, a recruiting link (for sub-affiliates) and a coupon code reserved to them (one is made when none is given; a payment that uses it credits them once Payments has a coupon with that code). parentAffiliateId names the affiliate who recruited them, in the same program. A Contact already in the program is answered as they are.",
+        description: "Makes a Contact an affiliate in a program: an affiliate Record linked to the Contact, with a referral link, a recruiting link (for sub-affiliates) and a coupon code reserved to them (one is made when none is given; a payment that uses it credits them once Payments has a coupon with that code). They are emailed their referral link. parentAffiliateId names the affiliate who recruited them, in the same program. A Contact already in the program is answered as they are.",
         input: z::object([("programId", id()), ("contactId", id()), ("coupon", coupon().optional()), ("parentAffiliateId", id().optional()), ("payoutEmail", email().optional())]),
         output: affiliate(),
         tables: vec!["records", "record_state", "affiliates", "link_labels", "record_links"],
@@ -333,6 +406,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         output: affiliate(),
         tables: vec!["affiliates"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: with_deps!(deps, remove),
@@ -364,5 +438,5 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         handler: with_deps!(deps, list),
         ..Tool::default()
     });
-    vec![create, update, remove, get, list]
+    vec![create, update, remove, get, list, tell]
 }

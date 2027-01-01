@@ -7,13 +7,17 @@ use std::collections::BTreeSet;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
+use madops_base::front::erasing::{CALL_RECORDINGS, is_on};
 use madops_base::js::{date_parse, truthy};
 use madops_base::json::{JsonObject, stringify};
 use madops_base::kit::{USAGE_RECORDED, USAGE_SCHEMA_VERSION, usage_record};
 use madops_base::record::Place;
+use madops_base::record::access::staff_here;
+use madops_base::record::util::maker_of;
 use madops_base::reservations::{ReservationRoutes, Reservations};
 use madops_base::seams::declared::records::FilePlace;
 use madops_base::seams::engine::{EventAt, ScheduledEventInput, cancel_events, schedule_event};
+use madops_base::shared::html::escape_html;
 use madops_base::shared::js::{is_space, number_string, trim, trim_end};
 use madops_base::shared::phone::phone_country;
 use madops_base::shared::{HIDDEN_ADDRESS, hidden_addresses, wallet_stopped, without_addresses};
@@ -21,8 +25,10 @@ use madops_base::tool::{GuidePrice, HeldReservation, ReserveRequest};
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Map, Value, json};
 
-use crate::common::{Deps, GreetingLinks, PRICE_CALL_BLOCK_MINUTES, PRICE_CALL_MINUTE, charge, event, js_number_value, not_found};
-use crate::store::{LoadOptions, Obj, Where, by_key, load};
+use crate::common::{Deps, GreetingLinks, PRICE_CALL_BLOCK_MINUTES, PRICE_CALL_MINUTE, charge, event, here, js_number_value, not_found};
+use crate::numbers::NUMBER;
+use crate::store::{LoadOptions, Obj, Where, by_key, line_kind, load};
+use madops_base::json::object_of as object;
 
 pub const CALL: &str = "call";
 pub const SOURCE: &str = "source";
@@ -64,7 +70,7 @@ fn legs_of(d: &JsonObject) -> &[Value] {
     d.get("legs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
-fn segments_of(d: &JsonObject) -> Vec<Value> {
+pub fn segments_of(d: &JsonObject) -> Vec<Value> {
     d.get("segments").and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
@@ -96,13 +102,6 @@ fn number_of(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(f64::NAN)
 }
 
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
-}
-
 pub async fn voicemail_greeting(db: &Db, where_: &Where, number_id: Option<&str>, user_id: Option<&str>, links: Option<GreetingLinks>) -> Result<JsonObject, Error> {
     let mut keys = Vec::new();
     if let Some(user_id) = user_id {
@@ -132,7 +131,7 @@ pub async fn voicemail_greeting(db: &Db, where_: &Where, number_id: Option<&str>
         return Ok(out);
     }
     let mut out = JsonObject::new();
-    out.insert("greeting".into(), Value::Null);
+    out.insert("greeting".into(), json!("Please leave a message after the tone."));
     out.insert("greetingRecording".into(), Value::Null);
     Ok(out)
 }
@@ -238,9 +237,49 @@ pub fn no_voicemail(call: &JsonObject) -> bool {
         && !(call.get("recordingFailed") == Some(&Value::Bool(true)) && state_of(call, "recording") == "off")
 }
 
+pub fn was_answered(call: &JsonObject) -> bool {
+    let talked = |leg: &Value| leg.get("kind").and_then(Value::as_str) == Some("forward") && leg.get("seconds").and_then(Value::as_f64).is_some_and(|s| s > 0.0);
+    !is_null(call.get("answeredAt")) || legs_of(call).iter().any(talked)
+}
+
+pub fn result_of(call: &JsonObject) -> &str {
+    let ended = !is_null(call.get("endedAt"));
+    match text(call, "status") {
+        "voicemail" if no_voicemail(call) => "missed",
+        "in-progress" => "answered",
+        "completed" => if was_answered(call) { "answered" } else { "missed" },
+        "forwarded" if ended => if was_answered(call) { "answered" } else { "missed" },
+        status => status,
+    }
+}
+
+pub async fn with_audio(db: &Db, where_: &Where, call: &JsonObject) -> Result<JsonObject, Error> {
+    let mut call = call.clone();
+    if !is_on(CALL_RECORDINGS) {
+        return Ok(call);
+    }
+    let (Some(sub), Some(file)) = (where_.sub_account_id.as_deref(), nn(call.get("recordingFileId")).and_then(Value::as_str)) else { return Ok(call) };
+    let sql = "SELECT deleted_at IS NULL AS there FROM owned_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3";
+    let found = db.query(sql, &[Param::from(sub), Param::from(where_.account_id.as_str()), Param::from(file)]).await?;
+    let state = state_of(&call, "recording");
+    let shown = match found.first().and_then(|row| row.bool("there")) {
+        Some(true) if state == "expired" => match text(&call, "status") {
+            "voicemail" => "off",
+            _ if is_null(call.get("recordingStoppedAt")) => "recording",
+            _ => "stopped",
+        },
+        Some(false) if state != "not-consented" => "expired",
+        _ => return Ok(call),
+    };
+    if let Some(Value::Object(recording)) = call.get_mut("recording") {
+        recording.insert("state".into(), json!(shown));
+    }
+    Ok(call)
+}
+
 async fn call_read(db: &Db, obj: &Obj) -> Result<JsonObject, Error> {
-    let d = &obj.data;
     let where_ = obj.where_();
+    let d = &with_audio(db, &where_, &obj.data).await?;
     let none = no_voicemail(d);
     let mut out = JsonObject::new();
     out.insert("id".into(), Value::String(obj.id.clone()));
@@ -252,6 +291,7 @@ async fn call_read(db: &Db, obj: &Obj) -> Result<JsonObject, Error> {
     } else {
         put(&mut out, "status", d.get("status"));
     }
+    out.insert("result".into(), json!(result_of(d)));
     for k in [
         "statusDetail",
         "blockedReason",
@@ -278,6 +318,7 @@ async fn call_read(db: &Db, obj: &Obj) -> Result<JsonObject, Error> {
     out.insert("transcription".into(), transcription_out(d));
     put(&mut out, "source", d.get("source"));
     out.insert("byAiAgent".into(), Value::Bool(by_ai_agent(d)));
+    out.insert("aiAgentName".into(), d.get("aiAgentName").cloned().unwrap_or(Value::Null));
     if none {
         out.insert("noVoicemail".into(), Value::Bool(true));
     }
@@ -293,7 +334,6 @@ pub fn default_settings() -> JsonObject {
         "optOutFooter": true,
         "highRiskCountries": [],
         "callCountries": [],
-        "recordingRetentionDays": 365,
     }) else {
         return JsonObject::new();
     };
@@ -332,7 +372,16 @@ pub fn high_risk_off(number: &str, settings: &JsonObject) -> Option<String> {
 }
 
 pub fn by_ai_agent(call: &JsonObject) -> bool {
-    call.get("callType").and_then(Value::as_str) == Some("ai") || nn(call.get("aiAgentId")).is_some()
+    let users = text(call, "direction") == "inbound" && nn(call.get("answeredBy")).is_some();
+    call.get("callType").and_then(Value::as_str) == Some("ai") || (nn(call.get("aiAgentId")).is_some() && !users)
+}
+
+pub fn agent_leg(leg: &Value) -> bool {
+    nn(leg.get("userId")).is_none() && leg.get("kind").and_then(Value::as_str) == Some("original")
+}
+
+pub fn agent_writes(call: &JsonObject) -> bool {
+    by_ai_agent(call) && !on(call, "voicemailWords")
 }
 
 fn segment_text(segment: &Value) -> &str {
@@ -354,6 +403,14 @@ fn no_delivered_transcript() -> Value {
 pub fn heard_words(call: &JsonObject) -> bool {
     segments_of(call).iter().any(|s| !trim(segment_text(s)).is_empty())
         || !trim(nn(call.get("voicemail")).and_then(|v| nn(v.get("words"))).and_then(Value::as_str).unwrap_or("")).is_empty()
+}
+
+pub fn left_words(call: &JsonObject) -> String {
+    let segments = segments_of(call);
+    if segments.is_empty() {
+        return trim(nn(call.get("voicemail")).and_then(|v| nn(v.get("words"))).and_then(Value::as_str).unwrap_or("")).to_owned();
+    }
+    segments.iter().map(|s| trim(segment_text(s))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 pub fn summary_of(words: &str) -> String {
@@ -384,7 +441,8 @@ pub fn transcription_out(call: &JsonObject) -> Value {
     if legacy_without_words(call) {
         return no_delivered_transcript();
     }
-    let keeps = if state == "ready" { heard_words(call) } else { call.contains_key("nativeTranscript") && !by_ai_agent(call) };
+    let recorded = on(call, "recordingFileId") || (!on(call, "recordingFailed") && (was_answered(call) || on(call, "voicemail")));
+    let keeps = if state == "ready" { heard_words(call) } else { call.contains_key("nativeTranscript") && !by_ai_agent(call) && recorded };
     if keeps {
         return transcription;
     }
@@ -535,13 +593,18 @@ pub async fn call_waits(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -
 
 pub const BLOCK_LEAD_MS: i64 = 30_000;
 
+fn metered_from(call: &JsonObject) -> Option<&Value> {
+    let from = if call.get("callType").and_then(Value::as_str) == Some("ai") { "answererLeftAt" } else { "answeredAt" };
+    nn(call.get(from))
+}
+
 pub fn metered(call: &JsonObject, leg: Option<usize>) -> bool {
     if on(call, "emergency") || on(call, "logged") || call.get("ownCarrier") == Some(&Value::Bool(true)) {
         return false;
     }
     let Some(n) = leg else {
         return call.get("direction").and_then(Value::as_str) == Some("outbound")
-            && call.get("callType").and_then(Value::as_str) != Some("ai")
+            && (call.get("callType").and_then(Value::as_str) != Some("ai") || (metered_from(call).is_some() && others_on(call, None)))
             && nn(call.get("reservationId")).is_some();
     };
     let legs = legs_of(call);
@@ -563,7 +626,7 @@ pub fn covered_seconds(call: &JsonObject, leg: Option<usize>) -> i64 {
 
 pub fn covered_until(call: &JsonObject, leg: Option<usize>) -> Option<f64> {
     let from = match leg {
-        None => call.get("answeredAt").cloned(),
+        None => metered_from(call).cloned(),
         Some(n) => Some(legs_of(call).get(n).and_then(|l| nn(l.get("at"))).cloned().unwrap_or(Value::Null)),
     };
     if is_null(from.as_ref()) {
@@ -603,16 +666,13 @@ pub async fn plan_block(ctx: &Ctx, db: &Db, id: &str, call: &JsonObject, phase: 
 pub async fn call_blocks(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -> Result<(), Error> {
     let next = &after.data;
     let was = before.map(|b| &b.data);
-    if metered(next, None) {
-        if over(next) {
-            if let Some(was) = was
-                && !over(was)
-            {
-                cancel_events(db, &block_key(&after.id, None)).await?;
-            }
-        } else if !is_null(next.get("answeredAt")) && nn(was.and_then(|w| w.get("answeredAt"))).is_none() {
-            plan_block(ctx, db, &after.id, next, "reserve", None).await?;
+    let runs = |call: &JsonObject| metered(call, None) && !over(call) && metered_from(call).is_some();
+    match (was.is_some_and(runs), runs(next)) {
+        (false, true) => plan_block(ctx, db, &after.id, next, "reserve", None).await?,
+        (true, false) => {
+            cancel_events(db, &block_key(&after.id, None)).await?;
         }
+        _ => {}
     }
     for n in 0..legs_of(next).len() {
         let paying = metered(next, Some(n)) && !over(next);
@@ -651,10 +711,6 @@ pub fn block_item(value: &Value) -> String {
 
 pub fn block_guide_with(guide: Option<&GuidePrice>, item: &str) -> f64 {
     quote_with(guide, item, PRICE_CALL_BLOCK_MINUTES as f64, (PRICE_CALL_MINUTE * PRICE_CALL_BLOCK_MINUTES) as f64)
-}
-
-pub fn block_guide(deps: &Deps, item: &str) -> f64 {
-    block_guide_with(deps.guide_price().as_ref(), item)
 }
 
 pub const UNPRICED_CALL: &str = "voice.out.unpriced";
@@ -736,9 +792,75 @@ pub fn call_in_item(deps: &Deps, to: &str, country: Option<&str>, type_: Option<
     })
 }
 
+pub fn is_recorded(call: &JsonObject) -> bool {
+    state_of(call, "recording") == "recording" || (on(call, "nativeTranscript") && state_of(call, "transcription") == "pending")
+}
+
+const NOTICE_VOICES: [(&str, &str, &str); 9] = [
+    ("en", "en-US", "Telnyx.KokoroTTS.af"),
+    ("ar", "arb", "AWS.Polly.Zeina"),
+    ("de", "de-DE", "AWS.Polly.Marlene"),
+    ("es", "es-ES", "AWS.Polly.Conchita"),
+    ("fr", "fr-FR", "AWS.Polly.Celine"),
+    ("it", "it-IT", "AWS.Polly.Carla"),
+    ("nl", "nl-NL", "AWS.Polly.Lotte"),
+    ("pt", "pt-BR", "AWS.Polly.Vitoria"),
+    ("ru", "ru-RU", "AWS.Polly.Tatyana"),
+];
+
+pub fn notice_languages() -> Vec<&'static str> {
+    NOTICE_VOICES.iter().map(|(language, ..)| *language).collect()
+}
+
+pub fn notice_kept(recording: &Value) -> Value {
+    let is = |key: &str| recording.get(key).is_some_and(truthy);
+    match recording.get("noticeWords") {
+        Some(words) => words.clone(),
+        None if is("record") => json!({ "text": "This call is recorded.", "language": "en" }),
+        None if is("transcribe") => json!({ "text": "This call is transcribed.", "language": "en" }),
+        None => Value::Null,
+    }
+}
+
+pub fn notice_words(number: &JsonObject) -> Value {
+    let Some(recording) = number.get("recording") else { return Value::Null };
+    if ["record", "transcribe"].iter().any(|key| recording.get(key).is_some_and(truthy)) { notice_kept(recording) } else { Value::Null }
+}
+
+pub struct Notice<'a> {
+    pub text: &'a str,
+    pub language: &'static str,
+    pub voice: &'static str,
+}
+
+pub fn notice_said(notice: Option<&Value>) -> Option<Notice<'_>> {
+    let text = match notice? {
+        Value::Bool(true) => "This call is recorded.",
+        words => words.get("text")?.as_str().filter(|text| !text.is_empty())?,
+    };
+    let asked = notice?.get("language").and_then(Value::as_str);
+    let (_, language, voice) = NOTICE_VOICES.iter().find(|(name, ..)| Some(*name) == asked).unwrap_or(&NOTICE_VOICES[0]);
+    Some(Notice { text, language, voice })
+}
+
+pub fn notice_twiml(notice: Option<&Value>) -> Option<String> {
+    let said = notice_said(notice)?;
+    let language = match said.language {
+        "en-US" => String::new(),
+        "arb" => " language=\"arb\" voice=\"Polly.Zeina\"".to_owned(),
+        language => format!(" language=\"{language}\""),
+    };
+    Some(format!("<Say{language}>{}</Say>", escape_html(said.text)))
+}
+
 pub fn recording_out(call: &JsonObject) -> Value {
     let recording = call.get("recording").cloned().unwrap_or(Value::Null);
     let state = state_of(call, "recording");
+    if state == "stopped" && on(call, "endedAt") && !on(call, "recordingFileId") && nn(call.get("recordingStoppedAt")).is_some_and(|at| number_of(Some(at)) == 0.0) {
+        let mut out = object(recording);
+        out.insert("state".into(), json!("off"));
+        return Value::Object(out);
+    }
     if !on(call, "recordingFailed") || on(call, "recordingFileId") || state == "expired" || state == "not-consented" {
         return recording;
     }
@@ -751,20 +873,15 @@ pub fn recording_out(call: &JsonObject) -> Value {
 pub const CALLS_ADD: &str = "conversations.calls.add";
 
 pub async fn call_in_conversation(ctx: &Ctx, id: &str, d: &JsonObject) -> Result<Option<String>, Error> {
+    let here = here(ctx)?;
+    let d = &with_audio(here.db, &here.where_, d).await?;
     let conversation = || d.get("conversationId").and_then(Value::as_str).map(str::to_owned);
     let status = text(d, "status");
     if is_null(d.get("contactId")) || status == "blocked" || status == "queued" {
         return Ok(conversation());
     }
     let none = no_voicemail(d);
-    let answered_none = is_null(d.get("answeredAt"));
-    let result = if none || (status == "completed" && answered_none) {
-        "missed"
-    } else if status == "completed" || status == "in-progress" {
-        "answered"
-    } else {
-        status
-    };
+    let result = result_of(d);
     let recording = recording_out(d);
     let recording_state = recording.get("state").and_then(Value::as_str).unwrap_or("");
     let unavailable = recording.get("unavailable").is_some_and(truthy);
@@ -785,6 +902,7 @@ pub async fn call_in_conversation(ctx: &Ctx, id: &str, d: &JsonObject) -> Result
     call.insert("result".into(), json!(result));
     put(&mut call, "durationSeconds", d.get("durationSeconds"));
     put(&mut call, "answeredBy", d.get("answeredBy"));
+    put(&mut call, "answeredAt", nn(d.get("answeredAt")));
     if d.get("direction").and_then(Value::as_str) == Some("outbound") {
         put(&mut call, "placedBy", d.get("userId"));
     } else {
@@ -793,6 +911,9 @@ pub async fn call_in_conversation(ctx: &Ctx, id: &str, d: &JsonObject) -> Result
     call.insert("recording".into(), Value::Bool(has_recording));
     call.insert("transcript".into(), transcript);
     put(&mut call, "outcome", d.get("outcome"));
+    if let Some(notes) = nn(d.get("notes")).filter(|n| truthy(n)) {
+        call.insert("notes".into(), notes.clone());
+    }
     put(&mut call, "spam", d.get("spam"));
     put(&mut call, "logged", d.get("logged"));
     if unavailable {
@@ -812,11 +933,15 @@ pub async fn call_in_conversation(ctx: &Ctx, id: &str, d: &JsonObject) -> Result
     });
     put(&mut call, "transcriptNote", d.get("transcription").and_then(|t| t.get("reason")));
     call.insert("byAiAgent".into(), Value::Bool(by_ai_agent(d)));
+    if let Some(name) = nn(d.get("aiAgentName")) {
+        call.insert("aiAgentName".into(), name.clone());
+    }
     let mut input = Map::new();
     put(&mut input, "contactId", d.get("contactId"));
     if !is_null(d.get("channelAccountId")) {
         put(&mut input, "channelAccountId", d.get("channelAccountId"));
     }
+    put(&mut input, "fromChatId", d.get("fromChatId"));
     input.insert("kind".into(), json!(if status == "voicemail" && !none { "voicemail" } else { "call" }));
     let from = [d.get("from"), d.get("callerId")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or_else(|| json!("unknown"));
     input.insert("from".into(), from);
@@ -869,8 +994,6 @@ pub async fn drop_in_conversation(ctx: &Ctx, drop: &DropEntry<'_>) -> Result<Opt
     }
 }
 
-pub const TOLL_FREE: &str = r"^\+18(00|33|44|55|66|77|88)";
-
 pub fn is_toll_free(to: &str) -> bool {
     to.strip_prefix("+18").is_some_and(|rest| ["00", "33", "44", "55", "66", "77", "88"].iter().any(|p| rest.starts_with(p)))
 }
@@ -893,12 +1016,7 @@ pub fn transcript_at_end(call: &JsonObject) -> JsonObject {
     } else {
         call.get("transcription").cloned().unwrap_or(Value::Null)
     };
-    let segments = segments_of(call);
-    let words = if !segments.is_empty() {
-        segments.iter().map(|s| trim(segment_text(s)).to_owned()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
-    } else {
-        nn(call.get("voicemail")).and_then(|v| nn(v.get("words"))).and_then(Value::as_str).unwrap_or("").to_owned()
-    };
+    let words = left_words(call);
     let mut out = JsonObject::new();
     out.insert("transcription".into(), transcription);
     if ready {
@@ -907,6 +1025,54 @@ pub fn transcript_at_end(call: &JsonObject) -> JsonObject {
         put(&mut out, "summary", call.get("summary"));
     }
     out
+}
+
+pub fn is_agent_leg(leg: &Value) -> bool {
+    leg.get("to").and_then(Value::as_str).is_some_and(|to| to.starts_with("sip:"))
+}
+
+pub fn joined_later(leg: &Value) -> bool {
+    matches!(leg.get("kind").and_then(Value::as_str), Some("transfer" | "participant"))
+}
+
+pub fn agent_left_second(call: &JsonObject) -> Option<f64> {
+    let [answered, left, ended] = ["answeredAt", "answererLeftAt", "endedAt"].map(|key| nn(call.get(key)).map(|at| parse_ms(Some(at))));
+    let stayed = legs_of(call).iter().any(|leg| joined_later(leg) && matches!(leg.get("state").and_then(Value::as_str), Some("connected" | "ended")));
+    (agent_writes(call) && stayed && ended? - left? > 2000.0).then_some(js_max(0.0, js_round((left? - answered?) / 1000.0)))
+}
+
+pub fn agents_ring(call: &JsonObject, now: i64) -> Option<&Value> {
+    let rung = |leg: &&Value| parse_ms(leg.get("ringsUntil")) > now as f64 && leg.get("seconds").is_none() && matches!(leg.get("state").and_then(Value::as_str), Some("ringing" | "connected"));
+    legs_of(call).iter().find(rung).filter(|_| nn(call.get("conferenceAt")).is_none() && is_null(call.get("endedAt")))
+}
+
+pub fn others_on(call: &JsonObject, leaving: Option<&str>) -> bool {
+    let contact = call.get("to").and_then(Value::as_str);
+    legs_of(call).iter().any(|leg| {
+        let to = leg.get("to").and_then(Value::as_str);
+        let state = leg.get("state").and_then(Value::as_str);
+        let later = joined_later(leg);
+        (leaving.is_none() || to != leaving) && (later || to != contact) && (leg.get("ringsUntil").is_none() || leg.get("at").is_some()) && (state == Some("connected") || (later && state == Some("ringing")))
+    })
+}
+
+pub fn only_agent_on(call: &JsonObject) -> bool {
+    let agent = legs_of(call).into_iter().find(|leg| is_agent_leg(leg) && leg.get("state").and_then(Value::as_str) == Some("connected"));
+    agent.is_some_and(|leg| !others_on(call, leg.get("to").and_then(Value::as_str)))
+}
+
+pub fn left_by(call: &JsonObject, to: &str, now: &str) -> JsonObject {
+    let mut next = call.clone();
+    for leg in next.get_mut("legs").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        if leg.get("to").and_then(Value::as_str) == Some(to) && leg.get("state").and_then(Value::as_str) == Some("connected") {
+            leg.insert("state".into(), json!("ended"));
+        }
+    }
+    let answerer = |leg: &Value| !joined_later(leg) && leg.get("to").and_then(Value::as_str) == Some(to) && leg.get("state").and_then(Value::as_str) == Some("connected");
+    if nn(call.get("answererLeftAt")).is_none() && legs_of(call).iter().any(answerer) {
+        next.insert("answererLeftAt".into(), json!(now));
+    }
+    next
 }
 
 pub fn end_patch(call: &JsonObject, now: &str, talked: f64) -> JsonObject {
@@ -929,7 +1095,7 @@ pub fn end_patch(call: &JsonObject, now: &str, talked: f64) -> JsonObject {
             _ => leg,
         })
         .collect();
-    let duration = if !is_null(call.get("answeredAt")) {
+    let duration = if was_answered(call) {
         js_number_value(talked)
     } else {
         nn(call.get("voicemail")).and_then(|v| nn(v.get("seconds"))).cloned().unwrap_or(json!(0))
@@ -946,12 +1112,12 @@ pub fn end_patch(call: &JsonObject, now: &str, talked: f64) -> JsonObject {
 }
 
 fn metric_status(call: &JsonObject) -> Value {
-    match call.get("status").and_then(Value::as_str) {
-        Some("voicemail") => json!(if is_null(call.get("voicemail")) { "missed" } else { "voicemail" }),
-        Some("busy") | Some("failed") | Some("blocked") => call.get("status").cloned().unwrap_or(Value::Null),
-        Some("rejected") => json!("blocked"),
-        _ => json!(if is_null(call.get("answeredAt")) { "missed" } else { "answered" }),
-    }
+    json!(match result_of(call) {
+        "voicemail" if is_null(call.get("voicemail")) => "missed",
+        "rejected" => "blocked",
+        result @ ("answered" | "voicemail" | "busy" | "failed" | "blocked") => result,
+        _ => "missed",
+    })
 }
 
 fn over(call: &JsonObject) -> bool {
@@ -997,7 +1163,7 @@ async fn call_fact(db: &Db, obj: &Obj) -> Result<JsonObject, Error> {
     out.insert("source".into(), source);
     put(&mut out, "numberId", call.get("channelAccountId"));
     put(&mut out, "userId", nn(call.get("answeredBy")).or(call.get("userId")));
-    if is_null(call.get("answeredAt")) {
+    if !was_answered(call) {
         out.insert("talkSeconds".into(), json!(0));
     } else {
         put(&mut out, "talkSeconds", call.get("talkedSeconds"));
@@ -1027,11 +1193,68 @@ fn text_param(v: Option<&Value>) -> Param {
     }
 }
 
+pub async fn voicemail_users(db: &Db, where_: &Where, call: &JsonObject) -> Result<Vec<String>, Error> {
+    let legs: Vec<String> = legs_of(call).iter().filter_map(|l| l.get("userId").and_then(Value::as_str).map(str::to_owned)).collect();
+    let place = Place { account_id: where_.account_id.clone(), sub_account_id: where_.sub_account_id.clone().unwrap_or_default() };
+    let rang: Vec<String> = staff_here(db, &place, &legs).await?.into_iter().map(|(id, _)| id).collect();
+    let number = match call.get("channelAccountId").and_then(Value::as_str) {
+        None => None,
+        Some(id) => load(db, where_, NUMBER, id, LoadOptions::default()).await?,
+    };
+    let ring = number.as_ref().and_then(|n| n.data.get("routing")).and_then(|r| r.get("ring"));
+    let routed: Vec<String> = match ring.and_then(|r| r.get("kind")).and_then(Value::as_str) {
+        Some("user") => ring.and_then(|r| r.get("userId")).and_then(Value::as_str).map(|u| vec![u.to_owned()]).unwrap_or_default(),
+        Some("users") => ring.and_then(|r| r.get("userIds")).and_then(Value::as_array).map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+        _ => ring.and_then(|r| r.get("told")).and_then(Value::as_array).map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+    };
+    let routing = number.as_ref().and_then(|n| n.data.get("routing"));
+    let steps = ["ring", "unanswered", "outsideHours"].iter().filter_map(|step| nn(routing?.get(step)));
+    let rung = steps.filter(|step| step.get("number").is_some_and(|to| legs_of(call).iter().any(|leg| leg.get("to") == Some(to))));
+    let told: Vec<String> = rung.filter_map(|step| step.get("told")?.as_array()).flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let numbers: Vec<String> = number.as_ref().and_then(|n| n.data.get("userIds")).and_then(Value::as_array).map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for user in (if rang.is_empty() { routed } else { rang }).into_iter().chain(told).chain(numbers) {
+        if !out.contains(&user) {
+            out.push(user);
+        }
+    }
+    Ok(out)
+}
+
+fn missed(call: &JsonObject) -> bool {
+    let rang_out = |leg: &Value| leg.get("state").and_then(Value::as_str) == Some("no-answer");
+    call.get("direction").and_then(Value::as_str) == Some("inbound")
+        && !on(call, "logged")
+        && match call.get("status").and_then(Value::as_str) {
+            Some("voicemail") => !was_answered(call) && legs_of(call).iter().any(rang_out),
+            _ => result_of(call) == "missed" && (!by_ai_agent(call) || sip_call(nn(call.get("carrierRef")).and_then(Value::as_str)) || legs_of(call).iter().any(|leg| nn(leg.get("userId")).is_some() || leg.get("kind").and_then(Value::as_str) == Some("forward"))),
+        }
+}
+
+fn told_late(ctx: &Ctx, call: &JsonObject) -> bool {
+    call.get("endedAt").and_then(Value::as_str).and_then(date_parse).is_some_and(|at| ctx.now() - at > 3_600_000)
+}
+
+async fn missed_call(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -> Result<(), Error> {
+    if !missed(&after.data) || told_late(ctx, &after.data) || before.is_some_and(|was| missed(&was.data)) {
+        return Ok(());
+    }
+    let users = voicemail_users(db, &after.where_(), &after.data).await?;
+    let notify = json!({ "userIds": users, "module": "phone", "kind": "message.new", "title": "Missed call", "recordId": after.id, "recordKind": CALL });
+    event(ctx, "phone.call.missed", json!({ "callId": after.id, "userIds": users, "contactId": after.get("contactId"), "notify": notify }), Some(&after.id));
+    Ok(())
+}
+
 fn call_event(ctx: &Ctx, type_: &str, id: &str, data: JsonObject) {
     let mut input = BusinessEventInput::new(type_, data);
     input.record_kind = Some(CALL.into());
     input.record_id = Some(id.to_owned());
     ctx.activity.event(input);
+}
+
+async fn called_by(db: &Db, call: &Obj) -> Result<Value, Error> {
+    let Some(sub_account_id) = call.sub_account_id.clone() else { return Ok(Value::Null) };
+    maker_of(db, &Place { sub_account_id, account_id: call.account_id.clone() }, &line_kind(CALL), &call.id).await
 }
 
 pub async fn call_facts(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -> Result<(), Error> {
@@ -1049,7 +1272,12 @@ pub async fn call_facts(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -
         call_event(ctx, "calls.updated", &after.id, fact);
         return Ok(());
     }
-    call_event(ctx, "calls.ended", &after.id, fact);
+    let mut ended = fact;
+    ended.insert("by".into(), called_by(db, after).await?);
+    if told_late(ctx, &after.data) {
+        ended.insert("late".into(), json!(true));
+    }
+    call_event(ctx, "calls.ended", &after.id, ended);
     Ok(())
 }
 
@@ -1082,20 +1310,36 @@ pub async fn source_call_facts(ctx: &Ctx, db: &Db, after: &Obj) -> Result<(), Er
     Ok(())
 }
 
-pub fn transcript_ready(ctx: &Ctx, before: Option<&Obj>, after: &Obj) {
+fn spoken_lines(call: &JsonObject) -> String {
+    let mut lines: Vec<(&str, Value, String)> = Vec::new();
+    for segment in segments_of(call) {
+        let who = match segment["speaker"].as_str() {
+            Some("contact") => "Contact: ",
+            Some("user") => "Team: ",
+            _ if agent_writes(call) => "AI agent: ",
+            _ => "",
+        };
+        let (user, text) = (segment["userId"].clone(), js_text(segment.get("text")));
+        match lines.last_mut() {
+            Some((last, by, said)) if *last == who && *by == user => *said = format!("{said} {text}"),
+            _ => lines.push((who, user, text)),
+        }
+    }
+    lines.iter().map(|(who, _, said)| format!("{who}{said}")).collect::<Vec<_>>().join("\n")
+}
+
+pub async fn transcript_ready(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -> Result<(), Error> {
     let next = &after.data;
     if state_of(next, "transcription") != "ready" || before.is_some_and(|b| state_of(&b.data, "transcription") == "ready") {
-        return;
+        return Ok(());
     }
-    let transcript = segments_of(next).iter().map(|s| js_text(s.get("text"))).collect::<Vec<_>>().join(" ");
     let mut data = JsonObject::new();
     data.insert("callId".into(), json!(after.id));
     put(&mut data, "contactId", next.get("contactId"));
-    data.insert("transcript".into(), Value::String(transcript));
-    let mut input = BusinessEventInput::new("calls.transcript-ready", data);
-    input.record_kind = Some(CALL.into());
-    input.record_id = Some(after.id.clone());
-    ctx.activity.event(input);
+    data.insert("transcript".into(), Value::String(spoken_lines(next)));
+    data.insert("by".into(), called_by(db, after).await?);
+    call_event(ctx, "calls.transcript-ready", &after.id, data);
+    Ok(())
 }
 
 pub fn native_dial_ended(ctx: &Ctx, before: Option<&Obj>, after: &Obj) {
@@ -1107,7 +1351,8 @@ pub fn native_dial_ended(ctx: &Ctx, before: Option<&Obj>, after: &Obj) {
 
 pub async fn after_call_write(ctx: &Ctx, db: &Db, before: Option<&Obj>, after: &Obj) -> Result<(), Error> {
     call_facts(ctx, db, before, after).await?;
-    transcript_ready(ctx, before, after);
+    missed_call(ctx, db, before, after).await?;
+    transcript_ready(ctx, db, before, after).await?;
     native_dial_ended(ctx, before, after);
     call_blocks(ctx, db, before, after).await?;
     call_waits(ctx, db, before, after).await
@@ -1119,7 +1364,7 @@ pub fn ended_event(ctx: &Ctx, id: &str, call: &JsonObject, status: &str, talked:
     data.insert("status".into(), json!(status));
     put(&mut data, "direction", call.get("direction"));
     data.insert("talkSeconds".into(), js_number_value(talked));
-    data.insert("answered".into(), Value::Bool(!is_null(call.get("answeredAt"))));
+    data.insert("answered".into(), Value::Bool(was_answered(call)));
     put(&mut data, "contactId", call.get("contactId"));
     put(&mut data, "outcome", call.get("outcome"));
     event(ctx, "phone.call.ended", Value::Object(data), Some(id));
@@ -1140,9 +1385,14 @@ pub async fn pay_transcript(ctx: &Ctx, id: &str, before: &JsonObject, next: Json
     if state_of(&next, "transcription") != "ready" || state_of(before, "transcription") == "ready" || on(&next, "logged") {
         return Ok(next);
     }
-    let live = next.contains_key("liveTranscript") && !by_ai_agent(&next);
+    let live = next.contains_key("liveTranscript") && !agent_writes(&next);
     let item = if live { LIVE_TRANSCRIPT_ITEM } else { TRANSCRIPT_ITEM };
     let talked = number_of(next.get("talkedSeconds"));
+    let talked = if agent_writes(&next) && nn(next.get("answeredAt")).is_some() && nn(next.get("endedAt")).is_some() {
+        seconds_between(next.get("answeredAt"), nn(next.get("answererLeftAt")).or(next.get("endedAt")), talked)
+    } else {
+        talked
+    };
     let transcribing = if live && !is_null(next.get("endedAt")) {
         let ended = parse_ms(next.get("endedAt"));
         let began = parse_ms(nn(next.get("liveTranscript")).or(next.get("endedAt")));
@@ -1178,12 +1428,31 @@ pub async fn pay_transcript(ctx: &Ctx, id: &str, before: &JsonObject, next: Json
     Ok(next)
 }
 
-pub fn awaiting_end(call: &JsonObject, kinds: &[&str], to: Option<&str>) -> Option<usize> {
+pub const RECORDING_ITEM: &str = "voice.recording";
+
+pub fn pay_recording(ctx: &Ctx, id: &str, call: &JsonObject, file: &str, seconds: f64) -> Result<(), Error> {
+    let mut minutes = minutes_f(seconds);
+    let first = nn(call.get("recordingFileSeconds")).filter(|_| nn(call.get("recordingFileId")).and_then(Value::as_str).is_some_and(|kept| kept != file)).map_or(0.0, |s| number_of(Some(s)));
+    let end = nn(call.get("endedAt")).map_or(ctx.now() as f64, |at| parse_ms(Some(at)));
+    let lasted = (end - parse_ms(nn(call.get("startedAt")))) / 1000.0;
+    if first > 0.0 && first + seconds > lasted + 5.0 {
+        minutes = minutes.min((minutes_f(lasted.max(first)) - minutes_f(first)).max(0.0));
+    }
+    if minutes == 0.0 || on(call, "emergency") || on(call, "logged") {
+        return Ok(());
+    }
+    let mut paid = usage(vec![("item", json!(RECORDING_ITEM)), ("quantity", js_number_value(minutes))]);
+    own_and_direction(call, &mut paid);
+    charge(ctx, &format!("call:{id}:recording:{file}"), paid, None)
+}
+
+pub fn awaiting_end(call: &JsonObject, kinds: &[&str], to: Option<&str>, line: Option<&str>) -> Option<usize> {
     legs_of(call).iter().rposition(|leg| {
         leg.get("kind").and_then(Value::as_str).is_some_and(|k| kinds.contains(&k))
             && (leg.get("item").is_some() || !is_null(leg.get("userId")))
             && leg.get("seconds").is_none()
             && to.is_none_or(|to| leg.get("to").and_then(Value::as_str) == Some(to))
+            && (leg.get("ringsUntil").is_none() || (line.is_some() && leg.get("ref").and_then(Value::as_str) == line))
     })
 }
 
@@ -1247,9 +1516,15 @@ pub fn leg_ended(ctx: &Ctx, id: &str, call: &JsonObject, n: usize, end: &LegEnd<
         }
     } else if minutes > 0.0 && !on(call, "emergency") && !on(call, "logged") {
         let mut paid = usage(vec![("item", json!(APP_LEG)), ("quantity", js_number_value(minutes))]);
+        put(&mut paid, "providerRef", nn(reference.as_ref()));
         own_and_direction(call, &mut paid);
         charge(ctx, &format!("call:{id}:leg:{n}:app"), paid, None)?;
     }
+    let minutes = match leg.get("at") {
+        _ if leg.get("ringsUntil").is_none() => minutes,
+        None => 0.0,
+        Some(at) => minutes_f(seconds_between(Some(at), Some(&json!(madops_base::json::iso_ms(ctx.now()))), end.seconds)),
+    };
     if matches!(leg.get("kind").and_then(Value::as_str), Some("transfer") | Some("participant")) && minutes > 0.0 {
         let mut paid = usage(vec![("item", json!(conference_item(end.conference_region))), ("quantity", js_number_value(minutes))]);
         own_and_direction(call, &mut paid);
@@ -1297,7 +1572,8 @@ pub fn settle_out(ctx: &Ctx, id: &str, call: &JsonObject, seconds: f64, conferen
         charge(ctx, &format!("call:{id}:amd"), paid, None)?;
     }
     if call.contains_key("ringFirst") && !is_null(call.get("answeredAt")) && minutes > 0.0 {
-        for key in [format!("call:{id}:conference"), format!("call:{id}:conference:contact")] {
+        let own = nn(call.get("answererLeftAt")).map(|left| js_max(1.0, minutes_f(seconds_between(call.get("answeredAt"), Some(left), seconds)))).unwrap_or(minutes);
+        for (key, minutes) in [(format!("call:{id}:conference"), own), (format!("call:{id}:conference:contact"), minutes)] {
             let mut paid = usage(vec![("item", json!(conference_item(conference_region))), ("quantity", js_number_value(minutes))]);
             own_only(call, &mut paid);
             charge(ctx, &key, paid, None)?;
@@ -1335,13 +1611,14 @@ pub fn settle_own_end(ctx: &Ctx, id: &str, call: &mut JsonObject, end: &OwnEnd<'
     }
     let inbound = call.get("direction").and_then(Value::as_str) == Some("inbound");
     let end_at = json!(end.at);
-    let user_end = if inbound { nn(call.get("answererLeftAt")).cloned().unwrap_or_else(|| end_at.clone()) } else { end_at.clone() };
+    let left = nn(call.get("ownLeft"));
+    let user_end = nn(call.get("answererLeftAt")).cloned().unwrap_or_else(|| end_at.clone());
     let app = if !end.completed || !end.leg_apart {
         0.0
     } else if inbound {
         if !is_null(call.get("answeredBy")) && !is_null(call.get("answeredAt")) { seconds_between(call.get("answeredAt"), Some(&user_end), end.seconds) } else { 0.0 }
     } else if end.contact_leg == "child" || end.contact_leg == "participant" {
-        end.seconds
+        left.and_then(|l| l.get("seconds")).and_then(Value::as_f64).unwrap_or(end.seconds)
     } else {
         0.0
     };
@@ -1364,7 +1641,7 @@ pub fn settle_own_end(ctx: &Ctx, id: &str, call: &mut JsonObject, end: &OwnEnd<'
         _ => 0.0,
     };
     if conference > 0.0 {
-        let mut paid = usage(vec![("item", json!(conference_item(end.conference_region))), ("quantity", js_number_value(conference))]);
+        let mut paid = usage(vec![("item", json!(conference_item(end.conference_region.or_else(|| left.and_then(|l| l.get("region")).and_then(Value::as_str))))), ("quantity", js_number_value(conference))]);
         with_both(&mut paid);
         charge(ctx, &format!("call:{id}:conference"), paid, None)?;
     }

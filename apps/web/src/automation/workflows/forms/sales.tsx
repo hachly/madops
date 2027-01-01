@@ -49,7 +49,9 @@ export function OpportunityForm({ step, set, readOnly }: FormProps) {
       <Field label={t('automation.panel.dealValue')}>
         {(id) => <MoneyInput id={id} value={saved ?? null} {...(currency ? { currency } : {})} disabled={readOnly} onChange={(micros) => set({ value: micros === null ? undefined : { amountMicros: micros } }, true)} />}
       </Field>
-      <PersonPicker label={t('automation.panel.dealOwner')} value={str(step['ownerId']) || null} clearable disabled={readOnly} onChange={(id) => set({ ownerId: id ?? undefined }, false)} />
+      <Field label={t('automation.panel.dealOwner')}>
+        {(id) => <PersonPicker id={id} label={t('automation.panel.dealOwner')} value={str(step['ownerId']) || null} clearable disabled={readOnly} onChange={(userId) => set({ ownerId: userId ?? undefined }, false)} />}
+      </Field>
       <Choice label={t('automation.panel.opportunityStatus')} value={status} options={STATUSES} disabled={readOnly} words={(v) => (v === 'keep' ? t('automation.panel.statusKeep') : t(`records.opportunity.status.${v}`))} onChange={(v) => set({ status: v === 'keep' ? undefined : v }, false)} />
       <SwitchRow label={t('automation.panel.allowSeveral')} checked={step['allowSeveral'] === true} disabled={readOnly} onChange={(on) => set({ allowSeveral: on }, false)} />
     </>
@@ -113,10 +115,15 @@ export function AppointmentForm({ step, definition, set, readOnly }: FormProps) 
       </>
     );
   }
-  const which = str(step['appointment']) === 'next' ? 'next' : 'trigger';
+  const startsFromOne = definition.triggers.some((tr) => tr.kind.startsWith('appointment.') || ['inbound-webhook', 'app.event'].includes(tr.kind));
+  const which = str(step['appointment']) === 'next' || !startsFromOne ? 'next' : 'trigger';
   return (
     <>
-      <Choice label={t('automation.panel.whichAppointment')} value={which} options={WHICH_APPOINTMENT} disabled={readOnly} words={(v) => t(`automation.whichAppointment.${v}` as MessageKey)} onChange={(v) => set({ appointment: v, calendarId: undefined }, false)} />
+      {startsFromOne ? (
+        <Choice label={t('automation.panel.whichAppointment')} value={which} options={WHICH_APPOINTMENT} disabled={readOnly} words={(v) => t(`automation.whichAppointment.${v}` as MessageKey)} onChange={(v) => set({ appointment: v, calendarId: undefined }, false)} />
+      ) : (
+        <p className="text-caption text-text-muted">{t('automation.panel.nextAppointment')}</p>
+      )}
       {which === 'next' ? calendarPick(true) : null}
       {which === 'next' && !readOnly ? newCalendar.dialog : null}
       {statusPick(str(step['status']))}

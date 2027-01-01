@@ -3,14 +3,15 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { mayUndo } from '../records/undo.ts';
 import { draftsBelongTo } from '../shared/drafts.ts';
 import { cacheFor, clearCaches, FRESH_MS, ReadCache } from './read-cache.ts';
-import { endSession, renewSession } from './oidc.ts';
+import { endSession, renewSession, type SessionStore } from './oidc.ts';
 import { readSession, sameSessionUser, SESSION_KEY, writeSession, type Session } from './session.ts';
 import type { ToolInput, ToolName, ToolOutput } from './tools.generated.ts';
-import { createToolClient, ToolCallError, type CallOptions, type ChangeResult, type ToolClient } from './tools.ts';
+import { createToolClient, errorOf, type ToolCallError, type CallOptions, type ChangeResult, type ToolClient, type ToolClientOptions } from './tools.ts';
 
-export { ReadCache, forgetUnobservedEverywhere, type LiveChangeScope } from './read-cache.ts';
+export { ReadCache, forgetUnobservedEverywhere } from './read-cache.ts';
 
 interface SessionValue {
   session: Session | null;
@@ -75,36 +76,43 @@ export interface Api {
 
 const ApiContext = createContext<Api | null>(null);
 
-export function useScopedApi(session: Session, subAccountId: string | null, onExpired?: () => void): Api {
+export interface MemberStore extends SessionStore {
+  end: () => void;
+}
+
+export function useScopedApi(session: Session, subAccountId: string | null, member?: MemberStore): Api {
   const { setSession, isCurrent } = useSession();
-  const expired = useRef(onExpired);
-  expired.current = onExpired;
+  const own = useRef(member);
+  own.current = member;
   const current = useRef(session);
   current.current = session;
   return useMemo<Api>(() => {
     const cache = cacheFor(session, subAccountId);
-    const tools = createToolClient({
+    const options: ToolClientOptions = {
       baseUrl: `${window.location.origin}/api`,
-      session: () => onExpired || isCurrent() ? current.current : null,
+      session: () => own.current || isCurrent() ? current.current : null,
       subAccountId,
       renew: async () => {
-        if (expired.current) {
-          expired.current();
-          return null;
-        }
         const previous = current.current;
-        const renewed = await renewSession(previous);
-        if (!isCurrent() || !sameSessionUser(current.current, session)) return null;
+        const store = own.current;
+        const renewed = await renewSession(previous, store);
+        if ((!store && !isCurrent()) || !sameSessionUser(current.current, session)) return null;
         if (renewed) current.current = renewed;
-        else if (readSession()?.token === previous.token) setSession(null);
+        else if (store) {
+          if ((store.read() ?? previous).token === previous.token) store.end();
+        } else if (readSession()?.token === previous.token) setSession(null);
         return renewed;
       },
       ended: () => {
         endSession(current.current);
+        if (own.current) return own.current.end();
         writeSession(null);
         setSession(null);
       },
-    });
+      mayUndo: (tool) => mayUndo(cache, tool),
+      waits: true,
+    };
+    const tools = createToolClient(options);
     return {
       session,
       subAccountId: subAccountId ?? '',
@@ -119,8 +127,8 @@ export function useScopedApi(session: Session, subAccountId: string | null, onEx
   }, [session.userId, session.host, session.via, session.operator, subAccountId, setSession]);
 }
 
-export function ApiProvider({ session, subAccountId, children, onExpired }: { session: Session; subAccountId: string | null; children: ReactNode; onExpired?: () => void }) {
-  const value = useScopedApi(session, subAccountId, onExpired);
+export function ApiProvider({ session, subAccountId, children, member }: { session: Session; subAccountId: string | null; children: ReactNode; member?: MemberStore }) {
+  const value = useScopedApi(session, subAccountId, member);
   return <ApiContext.Provider key={JSON.stringify([session.userId, session.host, session.via, session.operator])} value={value}>{children}</ApiContext.Provider>;
 }
 
@@ -142,7 +150,7 @@ export interface Query<T> {
   refresh: () => Promise<void>;
 }
 
-const FRESH_ON_OPEN: ReadonlySet<string> = new Set(['conversations.get', 'memberships.lessons.get', 'memberships.pages.open', 'memberships.portal.home']);
+const FRESH_ON_OPEN: ReadonlySet<string> = new Set(['client-plans.change.preview', 'conversations.get', 'knowledge-bases.sources.get', 'memberships.lessons.get', 'memberships.pages.open', 'memberships.portal.home', 'memberships.visits.refund-check', 'payments.payments.get', 'sentry.projects.list', 'sites.chat-widgets.get']);
 
 export function useToolQuery<N extends ToolName>(name: N, input: ToolInput<N> | null, refreshOnJoin = true): Query<ToolOutput<N>> {
   return useNamedToolQuery<ToolOutput<N>>(name, input, refreshOnJoin);
@@ -184,7 +192,7 @@ export function useCachedToolRead<I extends object, T>(name: string, input: I | 
         }
       }
     } catch (caught) {
-      if (latest()) setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      if (latest()) setError(errorOf(caught));
     } finally {
       if (latest()) setRefreshing(false);
     }
@@ -218,4 +226,12 @@ export function useLiveChange(refresh: () => void): void {
   const latest = useRef(refresh);
   latest.current = refresh;
   useEffect(() => api?.cache.onLive(() => latest.current()), [api]);
+}
+
+export function useEvery(running: boolean, refresh: () => Promise<void> | void, ms = 2_000): void {
+  useEffect(() => {
+    if (!running) return;
+    const every = window.setInterval(() => void refresh(), ms);
+    return () => window.clearInterval(every);
+  }, [running, refresh, ms]);
 }

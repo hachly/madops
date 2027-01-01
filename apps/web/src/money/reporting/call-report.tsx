@@ -229,7 +229,7 @@ function BreakdownTable({ id, breakdown, columns, base, direction, number }: { i
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={String(keyOf(row.key))} data-testid={`call-report-row-${id}`}>
-                  <TableCell className="max-w-64 truncate">{label(row.key)}</TableCell>
+                  <TableCell className="max-w-64 truncate">{label(row)}</TableCell>
                   {shownColumns.map((c) => {
                     const result = results[COLUMNS.findIndex((x) => x.id === c.id)];
                     const match = result?.rows.find((r) => keyOf(r.key) === keyOf(row.key));

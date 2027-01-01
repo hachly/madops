@@ -24,8 +24,9 @@ function hasRemoteImages(html: string): boolean {
   return /<img[^>]+src\s*=\s*["']?\s*https?:|url\(\s*["']?\s*https?:|background\s*=\s*["']?\s*https?:/i.test(html);
 }
 
-export function frameHeight(text: string): string {
-  const lines = text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 90)), 0);
+function frameHeight(text: string): string {
+  const across = Math.min(90, Math.floor(window.innerWidth / 9));
+  const lines = text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / across)), 0);
   return `${String(Math.min(480, Math.max(96, lines * 22 + 32)))}px`;
 }
 

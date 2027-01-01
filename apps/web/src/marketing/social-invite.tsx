@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Input, Label, Notice } from '@mados/ui';
+import { Button, Input, Label, Notice } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { ToolCallError, errorOf } from '../api/tools.ts';
 import { visitorForLink, type VisitorClient } from '../api/visitor.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { approvalOf, openSignInWindow, type SignInWindow } from '../shared/sign-in-window.ts';
+import { approvalOf } from '../shared/sign-in-window.ts';
+import { BusyIcon, CONNECTING, useSignInWait } from '../shared/sign-in-wait.tsx';
 import { googleFeatureOf, useGoogleDisclosure, YOUTUBE_TERMS_URL } from '../shared/google-disclosure.tsx';
 import { StatusBadge } from './common.tsx';
 import { Loading, PublicFrame } from './public-pages.tsx';
@@ -43,9 +44,13 @@ export function SocialInviteScreen() {
   const [pending, setPending] = useState<Pending | null>(null);
   const disclosure = useGoogleDisclosure();
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [asked, setAsked] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const open = useRef<SignInWindow | null>(null);
+  const wait = useSignInWait();
+  const said = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (pending !== null || error !== null) said.current?.scrollIntoView({ block: 'nearest' });
+  }, [pending, error]);
 
   useEffect(() => {
     let live = true;
@@ -62,7 +67,6 @@ export function SocialInviteScreen() {
       live = false;
     };
   }, [token]);
-  useEffect(() => () => open.current?.cancel(), []);
 
   const refused = (caught: unknown) => {
     const why = stoppedBy(caught);
@@ -71,29 +75,30 @@ export function SocialInviteScreen() {
       setStopped(why);
       return;
     }
-    setError(caught instanceof Error ? caught.message : String(caught));
+    setError(errorOf(caught).message);
   };
 
   const finish = async (network: Network, got: { code: string; state?: string }) => {
-    if (!client) return;
-    setBusy(true);
+    if (!client) return false;
+    const live = wait.connect();
     setError(null);
     try {
       await client.call('social-accounts.invites.connect', { invite: token, network: network.name, code: got.code, ...(got.state === undefined ? {} : { state: got.state }) });
-      setPending(null);
-      setCode('');
+      if (live()) setPending(null);
+      if (live()) setCode('');
       setInvite(await client.call('social-accounts.invites.open', { invite: token }));
     } catch (caught) {
       refused(caught);
     } finally {
-      setBusy(false);
+      if (live()) wait.rest();
     }
+    return live();
   };
 
-  const start = (network: Network) => {
+  const start = async (network: Network) => {
     setError(null);
-    open.current?.cancel();
-    open.current = null;
+    setAsked(network.name);
+    wait.stop();
     if (approvalOf(network.signInUrl) === null) {
       window.open(network.signInUrl, '_blank', 'noopener');
       setCode('');
@@ -102,7 +107,8 @@ export function SocialInviteScreen() {
     }
     const on = client;
     if (on === null) return;
-    const signIn = openSignInWindow({
+    setPending({ kind: 'window', network, blocked: null });
+    const outcome = await wait.signIn({
       name: SIGN_IN_WINDOW,
       type: 'social-sign-in',
       ask: async () => {
@@ -112,24 +118,16 @@ export function SocialInviteScreen() {
         return approval;
       },
       accept: (data) => data['network'] === network.name,
-      onBlocked: (url) => {
-        if (open.current === signIn) setPending({ kind: 'window', network, blocked: url });
-      },
+      onBlocked: (url) => setPending({ kind: 'window', network, blocked: url }),
     });
-    open.current = signIn;
-    setPending({ kind: 'window', network, blocked: null });
-    void signIn.result.then(async (outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      if (outcome.kind === 'code') {
-        await finish(network, { code: outcome.code, state: outcome.state });
-        setPending((now) => (now?.kind === 'window' ? null : now));
-        return;
-      }
-      setPending(null);
-      if (outcome.kind === 'refused') setError(t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }));
-      else if (outcome.kind === 'failed') refused(outcome.error);
-    });
+    if (outcome === null) return;
+    if (outcome.kind === 'code') {
+      if (await finish(network, { code: outcome.code, state: outcome.state })) setPending(null);
+      return;
+    }
+    setPending(null);
+    if (outcome.kind === 'refused') setError(t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }));
+    else if (outcome.kind === 'failed') refused(outcome.error);
   };
 
   const openBlocked = (network: Network, url: string) => {
@@ -157,11 +155,11 @@ export function SocialInviteScreen() {
 
           <section className="flex flex-col gap-2" data-testid="social-invite-networks">
             {inv.networks.map((n) => (
-              <Button key={n.name} variant="secondary" className="justify-between" disabled={busy} onClick={() => disclosure.ask(googleFeatureOf(n.name), () => start(n))} data-testid={`social-invite-network-${n.name}`}>
+              <Button key={n.name} variant="secondary" className="justify-between" disabled={wait.busy} aria-busy={(wait.busy && asked === n.name) || undefined} onClick={() => disclosure.ask(googleFeatureOf(n.name), () => void start(n))} data-testid={`social-invite-network-${n.name}`}>
                 <span className="min-w-0 truncate">
                   {t('marketing.accounts.signIn', { network: n.label })} <span className="text-text-muted">· {t(`marketing.accounts.kind.${n.kind}` as MessageKey)}</span>
                 </span>
-                <Icon icon={ExternalLink} size="sm" />
+                <BusyIcon busy={wait.busy && asked === n.name} icon={ExternalLink} />
               </Button>
             ))}
             {inv.networks.length === 0 ? <p className="text-body text-text-muted">{t('public.socialInvite.noNetworks')}</p> : null}
@@ -173,42 +171,45 @@ export function SocialInviteScreen() {
                 </a>
               </p>
             ) : null}
-            {pending?.kind === 'window' && pending.blocked !== null ? (
-              <Notice
-                tone="warning"
-                title={t('public.socialInvite.blocked')}
-                action={
-                  <Button size="sm" onClick={() => openBlocked(pending.network, pending.blocked ?? '')} data-testid="social-invite-open-window">
-                    {t('public.socialInvite.openWindow')}
-                  </Button>
-                }
-              />
-            ) : null}
-            {pending?.kind === 'window' && pending.blocked === null ? <Notice title={t('marketing.accounts.waitingSignIn')} data-testid="social-invite-waiting" /> : null}
-            {pending?.kind === 'code' ? (
-              <form
-                className="flex flex-col gap-2 rounded-md border border-border p-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (code.trim()) void finish(pending.network, { code: code.trim() });
-                }}
-              >
-                <p className="text-body text-text-muted">
-                  {t('marketing.accounts.codeHelp')}{' '}
-                  <a href={pending.network.signInUrl} target="_blank" rel="noreferrer" className="text-text-accent">
-                    {t('marketing.accounts.openSignIn')}
-                  </a>
-                </p>
-                <Label htmlFor="social-invite-code">{t('marketing.accounts.code')}</Label>
-                <div className="flex gap-2">
-                  <Input id="social-invite-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" data-testid="social-invite-code" />
-                  <Button type="submit" variant="primary" disabled={busy || !code.trim()} data-testid="social-invite-finish">
-                    {t('marketing.accounts.finish')}
-                  </Button>
-                </div>
-              </form>
-            ) : null}
-            {error !== null ? <Notice tone="danger" title={error} data-testid="social-invite-error" /> : null}
+            <div ref={said} className="flex flex-col gap-2 empty:hidden">
+              {pending?.kind === 'window' && pending.blocked !== null && wait.phase !== 'connecting' ? (
+                <Notice
+                  tone="warning"
+                  title={t('public.socialInvite.blocked')}
+                  action={
+                    <Button size="sm" onClick={() => openBlocked(pending.network, pending.blocked ?? '')} data-testid="social-invite-open-window">
+                      {t('public.socialInvite.openWindow')}
+                    </Button>
+                  }
+                />
+              ) : null}
+              {wait.phase === 'connecting' || (pending?.kind === 'window' && pending.blocked === null) ? <Notice title={t(wait.phase === 'connecting' ? CONNECTING : 'marketing.accounts.waitingSignIn')} data-testid="social-invite-waiting" /> : null}
+              {pending?.kind === 'code' ? (
+                <form
+                  className="flex flex-col gap-2 rounded-md border border-border p-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (code.trim()) void finish(pending.network, { code: code.trim() });
+                  }}
+                >
+                  <p className="text-body text-text-muted">
+                    {t('marketing.accounts.codeHelp')}{' '}
+                    <a href={pending.network.signInUrl} target="_blank" rel="noreferrer" className="text-text-accent">
+                      {t('marketing.accounts.openSignIn')}
+                    </a>
+                  </p>
+                  <Label htmlFor="social-invite-code">{t('marketing.accounts.code')}</Label>
+                  <div className="flex gap-2">
+                    <Input id="social-invite-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" data-testid="social-invite-code" />
+                    <Button type="submit" variant="primary" disabled={wait.busy || !code.trim()} aria-busy={wait.busy || undefined} data-testid="social-invite-finish">
+                      <BusyIcon busy={wait.busy} />
+                      {t('marketing.accounts.finish')}
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
+              {error !== null ? <Notice tone="danger" title={error} data-testid="social-invite-error" /> : null}
+            </div>
           </section>
 
           {inv.accounts.length ? (

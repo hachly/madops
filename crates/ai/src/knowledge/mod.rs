@@ -3,5 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub mod crawl;
+pub mod reading;
+pub mod scans;
 pub mod store;
 pub mod tools;

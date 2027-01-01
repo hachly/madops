@@ -26,7 +26,7 @@ const defaultEmailOf = (definition: Definition): string => {
   const senders = definition.settings['senders'];
   return typeof senders === 'object' && senders !== null ? textOf((senders as Record<string, unknown>)['email']) : '';
 };
-export { TriggerPanel, type TriggerPanelProps } from './forms/trigger.tsx';
+export { TriggerPanel } from './forms/trigger.tsx';
 
 export interface StepPanelProps {
   step: Step;
@@ -39,12 +39,13 @@ export interface StepPanelProps {
   onClose: () => void;
   refusal: Held | null;
   problem: string | null;
+  warning: { message: string; note?: true } | null;
   readOnly: boolean;
   onInsertBefore?: (choiceId: string) => string | null;
   note?: { text: string | null; onSave: (text: string | null) => void };
 }
 
-export function StepPanel({ step, definition, workflowId, onChange, onLeave, onDelete, onRemoveBranch, onClose, refusal, problem, readOnly, note, onInsertBefore }: StepPanelProps) {
+export function StepPanel({ step, definition, workflowId, onChange, onLeave, onDelete, onRemoveBranch, onClose, refusal, problem, warning, readOnly, note, onInsertBefore }: StepPanelProps) {
   const { t } = useApp();
   const { accountScope } = useApi();
   const name = t(panelKindName(step));
@@ -63,6 +64,7 @@ export function StepPanel({ step, definition, workflowId, onChange, onLeave, onD
             />
           ) : null}
           {!refusal && problem ? <Notice tone="warning" title={t('automation.panel.problem')} description={problem} /> : null}
+          {!refusal && !problem && warning ? <Notice title={t(warning.note ? 'automation.editor.noFallback' : 'automation.editor.warnings')} description={warning.message} data-testid="step-warning" /> : null}
           {!accountScope && step.kind === 'send' ? <WalletSendNotice sends={[{ channel: textOf(step['channel']) || 'sms', from: textOf(step['from']) || defaultEmailOf(definition) }]} /> : null}
           <Field label={t('automation.panel.name')}>{(id) => <Input id={id} value={step.name ?? ''} placeholder={name} readOnly={readOnly} onChange={(e) => onChange({ ...step, name: e.target.value }, true)} />}</Field>
           <StepPlace.Provider value={onInsertBefore ? { stepId: step.id, insertBefore: onInsertBefore } : null}>
@@ -81,7 +83,7 @@ export function StepPanel({ step, definition, workflowId, onChange, onLeave, onD
       {!readOnly ? (
         <Button variant="danger" onClick={onDelete} className="self-start" data-testid="delete-step">
           <Icon icon={Trash2} size="sm" />
-          {step.branches && step.branches.length > 0 ? t('automation.panel.deleteWithBranches') : t('automation.panel.deleteStep')}
+          {t('automation.panel.deleteStep')}
         </Button>
       ) : null}
     </PanelFrame>

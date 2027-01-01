@@ -4,7 +4,7 @@
 
 import { Parser } from 'htmlparser2';
 import { MAX_FILES, MAX_PROJECT_BYTES } from '../format.ts';
-import { consentHead } from '../visitors/consent.ts';
+import { PERSON_LOADER, consentHead } from '../visitors/consent.ts';
 import { unpackArchives } from './archive.ts';
 import type { BuiltFile } from './render.ts';
 
@@ -104,11 +104,11 @@ export function staticFiles(input: UploadSource, key: string, origin: string, pr
     else if (!contentType) problems.push(`${path} has an unsupported file type.`);
     else if (program(bytes)) problems.push(`${path} looks like an executable or installer.`);
     else {
-      if (input.analytics && contentType.startsWith('text/html')) {
-        const loader = consentHead(key, `${origin}/_ps/consent.js`);
+      if (contentType.startsWith('text/html')) {
         const html = bytes.toString('utf8');
+        const loader = input.analytics ? consentHead(key, `${origin}/_ps/consent.js`) : /<iframe\b/i.test(html) ? `<script>${PERSON_LOADER}</script>` : '';
         const head = /<head(?:\s[^>]*)?>/i;
-        bytes = Buffer.from(head.test(html) ? html.replace(head, (s) => s + loader) : loader + html);
+        if (loader) bytes = Buffer.from(head.test(html) ? html.replace(head, (s) => s + loader) : loader + html);
       }
       size += bytes.length;
       if (size > MAX_PROJECT_BYTES) {

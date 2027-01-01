@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use super::canvas::{render, stale, text};
+use super::canvas::{DRAWN_WITH, render, require_same_page, stale, text};
 use super::editor::project_of_input;
 use super::publish::{hash_token, preview_token};
 use crate::deps::{deps, now_iso};
@@ -11,7 +11,7 @@ use madops_base::context::{Ctx, kept};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::stringify;
-use madops_base::kit::{NewPublicToken, add_public_token, remove_public_token};
+use madops_base::kit::{NewPublicToken, add_public_token, bare_token, bearer_text, remove_public_token};
 use madops_base::record::{EXAMPLE_ID, changed, db_of, not_found, one, place_of, record_tool, schemas::ID};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
@@ -75,9 +75,10 @@ async fn link(input: Value, ctx: Ctx, write:bool) -> Result<Value, Error> {
     if action.is_empty() {
         return Ok(json!({"link":null}));
     }
-    if action != "create" || input["expectedVersion"] != row.draft_version {
+    if action != "create" {
         return Err(stale());
     }
+    require_same_page(db, &place, &row, &input, page, "").await?;
     let id = new_id();
     let secret = token(&ctx, &id)?;
     let version = row.draft_version;
@@ -95,6 +96,7 @@ async fn link(input: Value, ctx: Ctx, write:bool) -> Result<Value, Error> {
         &NewPublicToken {
             kind: TOKEN.into(),
             value: Some(secret.clone()),
+            plain: true,
             ..Default::default()
         },
     )
@@ -115,7 +117,7 @@ async fn guest(input: Value, ctx: Ctx, write:bool) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
 
     let lock = if write { " FOR UPDATE OF r" } else { "" };
-    let current=one(db,&format!("SELECT r.snapshot,r.id::text,r.project_id::text,r.page_id::text,r.revision::text FROM sites_page_reviews r JOIN sites_projects p ON (p.sub_account_id,p.account_id,p.id)=(r.sub_account_id,r.account_id,r.project_id) WHERE r.sub_account_id=$1 AND r.account_id=$2 AND r.token_sha256=$3 AND r.snapshot IS NOT NULL AND p.deleted_at IS NULL AND p.purged_at IS NULL{lock}"),params![&place.sub_account_id,&place.account_id,hash_token(text(&input,"token"))]).await?.ok_or_else(not_found)?;
+    let current=one(db,&format!("SELECT r.snapshot,r.id::text,r.project_id::text,r.page_id::text,r.revision::text FROM sites_page_reviews r JOIN sites_projects p ON (p.sub_account_id,p.account_id,p.id)=(r.sub_account_id,r.account_id,r.project_id) WHERE r.sub_account_id=$1 AND r.account_id=$2 AND r.token_sha256=$3 AND r.snapshot IS NOT NULL AND p.deleted_at IS NULL AND p.purged_at IS NULL{lock}"),params![&place.sub_account_id,&place.account_id,hash_token(bare_token(text(&input,"token")))]).await?.ok_or_else(not_found)?;
     let snapshot = current.value("snapshot");
     if !write {
         return Ok(json!({"canvas":snapshot}));
@@ -154,7 +156,7 @@ fn visitor() -> Tool {
             token: Arc::new(|input| {
                 Some(PublicToken {
                     kind: TOKEN.into(),
-                    value: text(input, "token").into(),
+                    value: bare_token(text(input, "token")).into(),
                 })
             }),
             host: false,
@@ -182,10 +184,10 @@ pub fn wire(module: Module) -> Module {
         action: RoleAction::Edit,
     };
     let output = z::object([("link", z::unknown().nullable())]);
-    let secret = z::string().length(48);
+    let secret = bearer_text(z::string().min(48).max(56));
     module.tools(vec![
         record_tool(Tool{name:"sites.reviews.get",title:"Read a Site review link",description:"Read the current private review link for this page. Share only with intended reviewers.",input:z::object(scope),output:output.clone(),permission:permission(),limited_object:project_of_input(),action_class:ActionClass::Read,examples:vec![json!({"projectId":EXAMPLE_ID,"pageId":EXAMPLE_ID})],handler:handler(|input,ctx|link(input,ctx,false)),..Tool::default()}),
-        record_tool(Tool{name:"sites.reviews.share",title:"Share a page for review",description:"Create a view and comment link for this page at expectedVersion, or revoke the current link by reviewId. The snapshot stays on this version.",input:z::object(sharing),output,permission:permission(),limited_object:project_of_input(),action_class:ActionClass::Irreversible,tables:vec!["sites_page_reviews","tenancy.public_tokens"],undo:UndoRule::none("Revoke the link to stop further access."),examples:vec![json!({"projectId":EXAMPLE_ID,"pageId":EXAMPLE_ID,"action":"create","expectedVersion":1})],handler:handler(|input,ctx|link(input,ctx,true)),..Tool::default()}),
+        record_tool(Tool{name:"sites.reviews.share",title:"Share a page for review",description:"Create a view and comment link for this page at expectedVersion, or revoke the current link by reviewId. The snapshot stays on this version.",input:z::object(sharing),output,includes:DRAWN_WITH.to_vec(),permission:permission(),limited_object:project_of_input(),action_class:ActionClass::Irreversible,tables:vec!["sites_page_reviews","tenancy.public_tokens"],undo:UndoRule::none("Revoke the link to stop further access."),examples:vec![json!({"projectId":EXAMPLE_ID,"pageId":EXAMPLE_ID,"action":"create","expectedVersion":1})],handler:handler(|input,ctx|link(input,ctx,true)),..Tool::default()}),
         record_tool(Tool{name:"sites.reviews.open",title:"View a shared page",description:"Open a read-only page snapshot using its review token.",input:z::object([("token",secret.clone())]),output:z::object([("canvas",z::unknown())]),action_class:ActionClass::Read,examples:vec![json!({"token":"a".repeat(48)})],handler:handler(|input,ctx|guest(input,ctx,false)),..visitor()}),
         record_tool(Tool{name:"sites.reviews.comment",title:"Leave feedback on a shared page",description:"Pin feedback to an element of a single shared page revision. Only the Site team can read the discussion.",input:z::object([("token",secret),("target",z::string().min(1).max(250)),("body",z::string().trim().min(1).max(2000))]),output:z::object([("sent",z::boolean())]),tables:vec!["sites_page_comments"],action_class:ActionClass::Irreversible,undo:UndoRule::none("The Site team can resolve the comment."),examples:vec![json!({"token":"a".repeat(48),"target":"heading","body":"Use the shorter heading."})],handler:handler(|input,ctx|guest(input,ctx,true)),..visitor()})
     ])

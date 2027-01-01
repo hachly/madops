@@ -20,6 +20,7 @@ pub const TURN_DRAFT: &str = "ai.turns.draft";
 const REPLY_MICROS: i64 = 30_000;
 const IMAGE_MICROS: i64 = 40_000;
 use madops_base::pricing::{NEON_ITEM, text_item};
+use crate::page_draft::cut as trimmed_text;
 
 fn items(text: &'static str, answers: i64, images: i64) -> Vec<(&'static str, f64)> {
     let mut asks = vec![(text, answers as f64)];
@@ -54,7 +55,7 @@ pub async fn draft_cost(ctx: &Ctx, answers: i64, images: i64) -> Result<Value, E
 pub async fn hold_run(ctx: &Ctx, answers: i64) -> Result<Option<String>, Error> {
     let held = ctx.services.reserve(ReserveRequest { item: text_item(ctx).await?.to_owned(), units: answers as f64, sub_account_id: None, hold_days: None }).await?;
     match held {
-        Some(HeldReservation::Refused { message, .. }) => Err(ToolError::new(ErrorCode::QuotaExceeded, message).into()),
+        Some(HeldReservation::Refused { reason, message, .. }) => Err(ToolError::wallet_refused(reason, message).into()),
         Some(HeldReservation::Reserved { id, .. }) => Ok(Some(id)),
         None => Ok(None),
     }
@@ -81,12 +82,11 @@ pub struct Turn {
 
 #[derive(Clone, Debug, Default)]
 pub struct ModelAsk {
+    pub system: String,
     pub brief: String,
     pub schema: Option<Value>,
     pub turn: Option<Turn>,
     pub platform: bool,
-    pub file_ids: Vec<String>,
-    pub images: Vec<Value>,
     pub timeout_ms: Option<i64>,
     pub thinking: Option<&'static str>,
     pub key: Option<String>,
@@ -98,12 +98,10 @@ pub async fn ask_model(ctx: &Ctx, ask: &ModelAsk) -> Result<Value, Error> {
 
 pub async fn ask_model_by(tools: &Caller, ask: &ModelAsk) -> Result<Value, Error> {
     let mut input = Map::new();
+    input.insert("system".into(), json!(ask.system));
     input.insert("brief".into(), json!(ask.brief));
     if let Some(schema) = &ask.schema {
         input.insert("responseSchema".into(), schema.clone());
-    }
-    if !ask.file_ids.is_empty() {
-        input.insert("fileIds".into(), json!(ask.file_ids));
     }
     if let Some(ms) = ask.timeout_ms {
         input.insert("timeoutMs".into(), json!(ms));
@@ -124,9 +122,6 @@ pub async fn ask_model_by(tools: &Caller, ask: &ModelAsk) -> Result<Value, Error
             let mut sent = Map::new();
             sent.insert("action".into(), json!("draft"));
             sent.extend(input);
-            if !ask.images.is_empty() {
-                sent.insert("images".into(), Value::Array(ask.images.clone()));
-            }
             if let Some(turn) = &ask.turn {
                 let mut given = Map::new();
                 given.insert("id".into(), json!(turn.id));
@@ -150,12 +145,8 @@ pub fn suggestion_of(answer: &Value) -> &str {
     answer.get("suggestion").and_then(Value::as_str).unwrap_or("")
 }
 
-pub async fn ask_draft(ctx: &Ctx, ask: &ModelAsk) -> Result<Value, Error> {
-    answer_json(suggestion_of(&ask_model(ctx, ask).await?))
-}
-
-pub async fn draft_json(ctx: &Ctx, brief: &str, schema: Value, turn: Option<Turn>) -> Result<Value, Error> {
-    let ask = ModelAsk { brief: brief.to_owned(), schema: Some(schema), turn, ..ModelAsk::default() };
+pub async fn draft_json(ctx: &Ctx, system: String, brief: String, schema: Value) -> Result<Value, Error> {
+    let ask = ModelAsk { system, brief, schema: Some(schema), ..ModelAsk::default() };
     let answer = match ask_model(ctx, &ask).await {
         Ok(answer) => answer,
         Err(error) => return Err(match error.as_tool() {
@@ -191,13 +182,6 @@ pub fn answer_json(suggestion: &str) -> Result<Value, Error> {
 pub struct DraftedPage {
     pub title: String,
     pub sections: Vec<(String, String)>,
-}
-
-fn trimmed_text(value: Option<&Value>, most: i64) -> String {
-    match value {
-        Some(Value::String(text)) => js::slice(js::trim(text), 0, Some(most)),
-        _ => String::new(),
-    }
 }
 
 pub fn drafted_page(value: &Value) -> Result<DraftedPage, Error> {

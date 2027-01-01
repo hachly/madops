@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { today } from '../i18n/format.ts';
 import { bookingLines } from '../automation/calendars/calendar-layout.ts';
 import { initialRange, PAGE, visibleAppointments } from '../automation/calendars/initial-range.ts';
-import { campaignRange, localDay } from '../marketing/date-range.ts';
+import { threadInput } from '../conversations/types.ts';
+import { campaignRange } from '../marketing/date-range.ts';
 import { myOpenTasks } from '../crm/task-filter.ts';
 import { weekStartHere } from '../i18n/device-clock.ts';
 import { detailPath, softphone } from '../routes/screens.ts';
 import type { Api } from './api-context.tsx';
-import { cacheFor, FRESH_MS, ReadCache } from './read-cache.ts';
+import { cacheFor, ReadCache } from './read-cache.ts';
 import { READ_TOOLS } from './reads.generated.ts';
+import { renewSession } from './oidc.ts';
 import { readSession, type Session } from './session.ts';
 import { BOOT_INPUT } from './shell-tools.ts';
 import { createToolClient } from './tools.ts';
@@ -21,7 +24,7 @@ function reader(session: Session, subAccountId: string | null, cache = cacheFor(
     baseUrl: `${window.location.origin}/api`,
     session: () => session,
     subAccountId,
-    renew: () => Promise.resolve(null),
+    renew: () => renewSession(session),
   });
   return <N extends ToolName>(name: N, input: ToolInput<N>, after?: (data: ToolOutput<N>) => void) => {
     if (!READ_TOOLS.has(name) || (may && !may.includes(name))) return;
@@ -74,20 +77,13 @@ function prepareView(page: string, read: ReturnType<typeof reader>, cache: ReadC
     read('memberships.portal.get', {});
   }
   if (page === 'marketing') {
-    const input = { key: 'general.time-zone' };
-    const plan = (data: ToolOutput<'settings.get'>) => {
-      if (!preferences) return;
-      const zone = typeof data.value === 'string' && data.value !== '' ? data.value : preferences.timeZone;
-      const today = localDay(new Date().toISOString(), zone);
-      read('campaigns.list', campaignRange(today, 'month', preferences.firstDay, zone).period);
-    };
-    const saved = cache.get<ToolOutput<'settings.get'>>(ReadCache.key('settings.get', input));
-    if (saved?.at && Date.now() - saved.at <= FRESH_MS) plan(saved.data);
-    else read('settings.get', input, plan);
+    if (preferences) {
+      const { timeZone, firstDay } = preferences;
+      read('campaigns.list', campaignRange(today(timeZone), 'month', firstDay, timeZone).period);
+    }
     read('social-accounts.list', {});
   }
   if (page === 'reputation') {
-    read('settings.get', { key: 'general.time-zone' });
     read('review-sources.list', {});
   }
   if (page === 'media') read('media.files.list', { limit: 200, folderId: null });
@@ -99,8 +95,7 @@ function prepareDetail(page: string, search: string, read: ReturnType<typeof rea
   if (!match) return;
   const { path, id } = match;
   if (path === 'conversations') {
-    // conversations.get marks a thread read and must wait for the actual open.
-    read('conversations.messages.list', { conversationId: id, limit: 200 });
+    read('conversations.messages.list', threadInput(id));
     return;
   }
   if (path === 'automation/workflows') {
@@ -121,7 +116,7 @@ export function prepareIntent(page: string, { cache, subAccountId, session }: Ap
   if (!boot?.at || boot.data.session.subAccountId !== subAccountId) return;
   const read = reader(session, subAccountId, cache, boot.data.may);
   const firstDay = weekStartHere(boot.data.session.country);
-  prepareView(page, read, cache, session.userId, { timeZone, firstDay });
+  prepareView(page, read, cache, session.userId, { timeZone: boot.data.session.timeZone ?? timeZone, firstDay });
   if (page === 'calendars') {
     const { view, ...range } = initialRange(timeZone, firstDay);
     read('calendars.bookings.list', { filter: 'all', view, ...range, expand: 'occurrences', limit: PAGE }, (data) => {

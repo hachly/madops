@@ -32,6 +32,7 @@ import type { MessageKey } from '../i18n/translator.ts';
 import type { TagRef } from '../records/types.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from './access.tsx';
 import { SettingsList, SettingsSearch, SettingsSection } from './section.tsx';
+import { WorkflowUses } from './workflow-uses.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
 
 interface LibraryTag extends TagRef {
@@ -177,6 +178,7 @@ function DeleteTagDialog({ tag, onClose }: { tag: LibraryTag | null; onClose: ()
           <p className="text-body text-text" data-testid="tag-delete-count">
             {t('settings.tags.deleteCount', { count: format.number(tag ? total(tag) : 0) })}
           </p>
+          {tag ? <WorkflowUses kind="tag" reference={tag.id} /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}

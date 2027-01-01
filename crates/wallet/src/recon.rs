@@ -5,10 +5,11 @@
 use std::collections::HashSet;
 
 use madops_base::db::{Param, Row};
+use madops_base::ids::new_id;
 use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::json::iso_ms;
 
-use crate::db::{R, Tx, at, int, m, pm, text, with_tx};
+use crate::db::{R, Tx, at, flag, int, m, opt, pm, text, with_tx};
 use crate::ledger::{Posting, USD, code, post};
 use crate::money::M;
 use crate::prices::billed_items;
@@ -20,13 +21,14 @@ pub struct CostRecord {
     pub r#ref: String,
     pub cost: M,
     pub parent: Option<String>,
+    pub app_leg: bool,
+    pub unpriced: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct FeeCharge {
     pub sub_account_id: String,
     pub item: String,
-    pub day: String,
     pub cost: M,
 }
 
@@ -38,30 +40,21 @@ pub struct FeeDifference {
     pub booked: M,
 }
 
-#[derive(Clone, Debug)]
-pub struct BelowCost {
-    pub r#ref: String,
-    pub charged: M,
-    pub cost: M,
-    pub shortfall: M,
-}
-
-#[derive(Clone, Debug)]
-pub struct LossChecked {
-    pub charges: i64,
-    pub below_cost: Vec<BelowCost>,
-    pub unattributed: M,
-}
-
 impl Wallet {
-    pub async fn reconcile_provider(&self, provider: &str, day: &str, records: &[CostRecord], op_key: &str) -> R<(M, M, Vec<String>)> {
+    pub async fn reconcile_provider(&self, provider: &str, day: &str, records: &[CostRecord], before: &[CostRecord], op_key: &str) -> R<(M, M, Vec<String>)> {
+        let root = |rec: &CostRecord| rec.parent.clone().unwrap_or_else(|| rec.r#ref.clone());
+        let refs: Vec<String> = records.iter().flat_map(|rec| [rec.r#ref.clone(), root(rec)]).collect();
         let ours = self
             .pool
             .query(
-                "select provider_ref, item, price_version, quantity::text, quantity_out::text from wallet.usage_event
-        where provider = $1 and happened_at >= $2::date and happened_at < $2::date + 1 and provider_ref is not null
-          and outcome in ('settled', 'charged', 'charged_late', 'deferred')",
-                &[Param::from(provider), Param::from(day)],
+                "select u.provider_ref, u.item, u.price_version, u.quantity::text, u.quantity_out::text,
+               u.happened_at >= $2::date and u.happened_at < $2::date + 1 as today, l.item as leg_item, l.price_version as leg_version, l.quantity::text as leg_quantity
+          from wallet.usage_event u
+          left join wallet.usage_event l on l.sub_account_id = u.sub_account_id and l.op_id = u.op_id || ':app' and l.provider = u.provider and l.provider_ref is null
+           and l.outcome in ('settled', 'charged', 'charged_late', 'deferred')
+         where u.provider = $1 and (u.happened_at >= $2::date and u.happened_at < $2::date + 1 or u.provider_ref = any($3::text[])) and u.provider_ref is not null
+           and u.outcome in ('settled', 'charged', 'charged_late', 'deferred')",
+                &[Param::from(provider), Param::from(day), arr(&refs)],
             )
             .await?;
         let by_ref: IndexMap<String, &Row> = ours.iter().map(|r| (text(r, "provider_ref"), r)).collect();
@@ -70,8 +63,28 @@ impl Wallet {
         let mut absorbed: M = 0;
         let mut seen: HashSet<String> = HashSet::new();
         let mut unattributed: Vec<String> = Vec::new();
+        let calls: IndexMap<String, &Row> = records
+            .iter()
+            .flat_map(|rec| [rec.r#ref.clone(), root(rec)].map(|r| (root(rec), r)))
+            .filter_map(|(call, r)| Some((call, *by_ref.get(&r)?)))
+            .filter(|(_, u)| opt(u, "leg_item").is_some())
+            .collect();
+        let app_legs: HashSet<&str> = records.iter().chain(before).filter(|rec| rec.app_leg).map(|rec| rec.r#ref.as_str()).collect();
+        let mut legs: HashSet<String> = HashSet::new();
         for rec in records {
+            if rec.unpriced {
+                seen.insert(rec.r#ref.clone());
+                continue;
+            }
             let Some(u) = by_ref.get(&rec.r#ref) else {
+                if rec.cost > 0
+                    && let Some(call) = calls.get(&root(rec))
+                    && rec.app_leg != app_legs.contains(text(call, "provider_ref").as_str())
+                    && legs.insert(root(rec))
+                {
+                    adjust += rec.cost - book.cost(&text(call, "leg_item"), m(call, "leg_quantity"), int(call, "leg_version"))?;
+                    continue;
+                }
                 absorbed += rec.cost;
                 unattributed.push(rec.r#ref.clone());
                 continue;
@@ -83,7 +96,8 @@ impl Wallet {
             }
             adjust += rec.cost - booked;
         }
-        let missing: Vec<String> = by_ref.keys().filter(|r| !seen.contains(*r)).cloned().collect();
+        seen.extend(before.iter().map(|rec| rec.r#ref.clone()));
+        let missing: Vec<String> = by_ref.iter().filter(|(r, u)| flag(u, "today") && !seen.contains(*r)).map(|(r, _)| r.clone()).collect();
         let (unattributed_ref, missing_ref) = (&unattributed, &missing);
         with_tx(&self.pool, |tx: Tx| async move {
             let now = iso_ms(self.now());
@@ -92,6 +106,9 @@ impl Wallet {
             }
             for r in missing_ref {
                 tx.q("insert into wallet.reconciliation_open (provider, provider_ref, day, reason) values ($1, $2, $3, 'missing at provider') on conflict do nothing", &[Param::from(provider), Param::from(r.as_str()), Param::from(day)]).await?;
+            }
+            for r in records.iter().filter(|r| r.unpriced) {
+                tx.q("insert into wallet.reconciliation_open (provider, provider_ref, day, reason) values ($1, $2, $3, 'never priced') on conflict do nothing", &[Param::from(provider), Param::from(r.r#ref.as_str()), Param::from(day)]).await?;
             }
             let posting = |key: String, kind: &str, debit: String, credit: String, amount: M| Posting { op_key: key, ledger: USD.into(), kind: kind.into(), debit, credit, amount, ..Posting::default() };
             if adjust > 0 {
@@ -129,7 +146,7 @@ impl Wallet {
         let r = self
             .pool
             .query(
-                "select sub_account_id::text, item, to_char((happened_at at time zone 'UTC')::date, 'YYYY-MM-DD') as day, price_version, quantity::text, quantity_out::text
+                "select sub_account_id::text, item, price_version, quantity::text, quantity_out::text
          from wallet.usage_event
         where provider = $1 and provider_ref is null and outcome in ('settled', 'charged', 'charged_late', 'deferred')
           and happened_at >= $2::date::timestamp at time zone 'UTC' and happened_at < ($3::date + 1)::timestamp at time zone 'UTC'
@@ -145,7 +162,7 @@ impl Wallet {
             for (b_item, b_units) in billed_items(&item, m(u, "quantity"), m(u, "quantity_out")) {
                 cost += book.cost(&b_item, b_units, int(u, "price_version"))?;
             }
-            out.push(FeeCharge { sub_account_id: text(u, "sub_account_id"), item, day: text(u, "day"), cost });
+            out.push(FeeCharge { sub_account_id: text(u, "sub_account_id"), item, cost });
         }
         Ok(out)
     }
@@ -183,7 +200,7 @@ impl Wallet {
         .await
     }
 
-    pub async fn loss_check(&self, provider: &str, day: &str, records: &[CostRecord], aggregate: Option<M>) -> R<LossChecked> {
+    pub async fn loss_check(&self, provider: &str, day: &str, records: &[CostRecord], aggregate: Option<M>) -> R<()> {
         let mut unique: IndexMap<String, &CostRecord> = IndexMap::new();
         for r in records {
             unique.insert(r.r#ref.clone(), r);
@@ -225,9 +242,12 @@ impl Wallet {
                 Vec::new()
             } else {
                 tx.q(
-                    "select id, account_id, sub_account_id, op_id, provider_ref, item, price_version from wallet.usage_event
-              where provider = $1 and provider_ref = any($2::text[]) and outcome in ('settled', 'charged', 'charged_late', 'deferred', 'released')
-              order by happened_at, id",
+                    "select l.id, l.account_id, l.sub_account_id, l.op_id, u.provider_ref, l.item, l.price_version from wallet.usage_event u
+               join wallet.usage_event l on l.id = u.id
+                 or l.sub_account_id = u.sub_account_id and l.op_id = u.op_id || ':app' and l.provider = u.provider and l.provider_ref is null
+              where u.provider = $1 and u.provider_ref = any($2::text[])
+                and u.outcome in ('settled', 'charged', 'charged_late', 'deferred', 'released') and l.outcome in ('settled', 'charged', 'charged_late', 'deferred', 'released')
+              order by u.happened_at, u.id, l.provider_ref is null, l.id",
                     &[Param::from(provider), arr(&all_refs)],
                 )
                 .await?
@@ -251,7 +271,7 @@ impl Wallet {
             let charged_of: IndexMap<String, M> = charges.iter().map(|c| (text(c, "id"), m(c, "charged"))).collect();
             let mut unattributed = aggregate.unwrap_or(0);
             let mut counted = 0;
-            let mut below_cost = Vec::new();
+            let mut below_cost = 0;
             for (root, (cost, refs)) in &trees {
                 let mut uniq: IndexMap<String, &Row> = IndexMap::new();
                 for r in refs {
@@ -296,7 +316,7 @@ impl Wallet {
                     )
                     .await?;
                 if shortfall > 0 {
-                    below_cost.push(crate::recon::BelowCost { r#ref: root.clone(), charged, cost: *cost, shortfall });
+                    below_cost += 1;
                 }
                 if shortfall > m(&row, "alerted") {
                     self.alert(
@@ -325,10 +345,19 @@ impl Wallet {
                 "insert into wallet.loss_checked_day (provider, day, checked_at, records, charges, below_cost, unattributed) values ($1, $2, $3, $4, $5, $6, $7)
          on conflict (provider, day) do update set checked_at = excluded.checked_at, records = excluded.records, charges = excluded.charges,
            below_cost = excluded.below_cost, unattributed = excluded.unattributed",
-                &[Param::from(provider), Param::from(day), at(now), Param::from(records.len()), Param::from(counted), Param::from(below_cost.len()), pm(unattributed)],
+                &[Param::from(provider), Param::from(day), at(now), Param::from(records.len()), Param::from(counted), Param::from(below_cost), pm(unattributed)],
             )
             .await?;
-            Ok(LossChecked { charges: counted, below_cost, unattributed })
+            tx.q(
+                "insert into wallet.internal_alert (id, kind, account_id, sub_account_id, detail, created_at)
+         select $1, 'day_below_cost', null, null, jsonb_build_object('provider', $2::text, 'day', $3::text, 'shortfall', sum(c.shortfall)::text), $4
+           from wallet.loss_check c where c.provider = $2::text and c.day = $3::text::date and c.shortfall > 0
+         having sum(c.shortfall) > 1000000
+            and not exists (select 1 from wallet.internal_alert a where a.kind = 'day_below_cost' and a.detail ->> 'provider' = $2::text and a.detail ->> 'day' = $3::text)",
+                &[Param::from(new_id()), Param::from(provider), Param::from(day), at(now)],
+            )
+            .await?;
+            Ok(())
         })
         .await
     }

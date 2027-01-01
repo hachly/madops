@@ -12,6 +12,7 @@ import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadState, useAct } from '../../money/common.tsx';
+import { PictureInput } from '../../money/picture-input.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { PersonName, PersonPicker } from '../../shared/people.tsx';
 import { QuestionsEditor, freshKey } from '../../shared/questions/questions-editor.tsx';
@@ -58,7 +59,7 @@ function CommunityPage({ subAccountId, communityId }: { subAccountId: string; co
       <ReadState query={community} empty={() => false} icon={UsersRound} emptyTitle="" testId="community">
         {(d) => (
           <SectionList sections={sections} open={open} picked={search.section !== undefined} onOpen={go} label={t('portal.community.sections')}>
-            {open === 'posts' ? <PostsSection community={d} /> : null}
+            {open === 'posts' ? <PostsSection key={search.channel} community={d} opened={search.channel} /> : null}
             {open === 'channels' ? <ChannelsSection community={d} /> : null}
             {open === 'members' ? <GroupMembersSection community={d} /> : null}
             {open === 'moderation' ? <ModerationSection community={d} /> : null}
@@ -172,6 +173,7 @@ function GroupSettings({ community }: { community: Community }) {
   const act = useAct();
   const [name, setName] = useState(community.name);
   const [description, setDescription] = useState(community.description);
+  const [cover, setCover] = useState(community.coverUrl ?? '');
   const [joinPolicy, setJoinPolicy] = useState(community.joinPolicy);
   const [questions, setQuestions] = useState<JoinQuestion[]>(community.fields);
   const [listed, setListed] = useState(community.listed);
@@ -184,6 +186,7 @@ function GroupSettings({ community }: { community: Community }) {
   const input = {
     ...(name.trim() !== community.name ? { name: name.trim() } : {}),
     ...(description.trim() !== community.description ? { description: description.trim() } : {}),
+    ...(cover !== (community.coverUrl ?? '') ? { coverUrl: cover || null } : {}),
     ...(joinPolicy !== community.joinPolicy ? { joinPolicy } : {}),
     ...(JSON.stringify(questions) !== JSON.stringify(community.fields) ? { questions } : {}),
     ...(listed !== community.listed ? { listed } : {}),
@@ -218,6 +221,9 @@ function GroupSettings({ community }: { community: Community }) {
         </FieldRow>
         <FieldRow label={t('portal.course.descriptionLabel')} htmlFor="group-description">
           <Textarea id="group-description" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </FieldRow>
+        <FieldRow label={t('portal.cover')} htmlFor="group-cover" error={error?.fieldMessage('coverUrl') ?? null}>
+          <PictureInput id="group-cover" value={cover} onChange={setCover} testId="group-cover" />
         </FieldRow>
         <FieldRow label={t('portal.community.joining')}>
           <Select value={joinPolicy} onValueChange={(v) => setJoinPolicy(v as (typeof JOIN_POLICIES)[number])}>

@@ -12,10 +12,9 @@ import { useApp } from '../app-context.tsx';
 import { addMicros } from '../i18n/format.ts';
 import type { Pipeline } from '../opportunities/shared.tsx';
 import { OPPORTUNITY_STATUSES, type OpportunityStatus } from '../records/kinds.ts';
+import { useBusinessToday } from '../shared/business-zone.ts';
 
 type Money = { amountMicros: number; currency: string };
-
-const SHOWN = 5;
 
 const BAR: Record<OpportunityStatus, string> = { open: 'bg-chart-1', won: 'bg-success', lost: 'bg-danger', abandoned: 'bg-warning' };
 
@@ -26,10 +25,9 @@ const unweighted = (p: Pipeline) => !p.ownProbability && p.stages.every((s) => !
 
 export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipeline: Pipeline | null; pipelines: readonly Pipeline[]; subAccountId: string; top: ReactNode }) {
   const { t, format } = useApp();
+  const today = useBusinessToday();
   const [tab, setTab] = useState('summary');
   const forecast = useToolQuery('opportunities.forecast', pipeline ? { pipelineId: pipeline.id } : {});
-  const openFilter = pipeline ? { all: [{ field: 'pipelineId', op: 'is', value: pipeline.id }, { field: 'status', op: 'is', value: 'open' }] } : { field: 'status', op: 'is', value: 'open' };
-  const open = useToolQuery('opportunities.list', { filter: openFilter, limit: 200 });
   const data = forecast.data;
   const datesHidden = data !== undefined && data.months === undefined;
   const months = data?.months ?? [];
@@ -44,12 +42,7 @@ export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipel
     const currency = amounts[0]?.currency ?? 'USD';
     return format.micros(addMicros(...amounts.filter((m) => m.currency === currency).map((m) => m.amountMicros)), currency);
   };
-  const thisMonth = new Date().toISOString().slice(0, 7);
-  const today = new Date().toISOString().slice(0, 10);
-  const rows = open.data?.opportunities ?? [];
-  const noDate = rows.filter((o) => o.expectedCloseDate === null);
-  const noValue = rows.filter((o) => o.value?.amountMicros === 0);
-  const overdue = rows.filter((o) => typeof o.expectedCloseDate === 'string' && o.expectedCloseDate < today);
+  const thisMonth = today.slice(0, 7);
   const monthName = (month: string) => format.month(new Date(`${month}-15T12:00:00Z`));
   const expectedNow = data ? sum(months.filter((m) => m.month === thisMonth).map((m) => m.weighted)) : '';
 
@@ -139,11 +132,11 @@ export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipel
                     </div>
                   </li>
                 ) : (
-                  <FixRow icon={CalendarX} title={t('opportunities.forecast.noDate')} items={noDate} loading={!open.data} subAccountId={subAccountId} testId="forecast-no-date" />
+                  <FixRow icon={CalendarX} title={t('opportunities.forecast.noDate')} group={data?.toFix.noDate} subAccountId={subAccountId} testId="forecast-no-date" />
                 )}
-                <FixRow icon={CircleDollarSign} title={t('opportunities.forecast.noValue')} items={noValue} loading={!open.data} subAccountId={subAccountId} testId="forecast-no-value" />
+                <FixRow icon={CircleDollarSign} title={t('opportunities.forecast.noValue')} group={data?.toFix.noValue} subAccountId={subAccountId} testId="forecast-no-value" />
                 {datesHidden ? null : (
-                  <FixRow icon={CalendarClock} title={t('opportunities.forecast.overdue')} items={overdue} loading={!open.data} subAccountId={subAccountId} testId="forecast-overdue" />
+                  <FixRow icon={CalendarClock} title={t('opportunities.forecast.overdue')} group={data?.toFix.overdue} subAccountId={subAccountId} testId="forecast-overdue" />
                 )}
               </ul>
             </Card>
@@ -164,10 +157,8 @@ export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipel
                     icon={RISK_ICONS[tier]}
                     title={t(`opportunities.forecast.risk.${tier}`)}
                     hint={hint}
-                    items={answer?.opportunities ?? []}
-                    count={answer?.count ?? 0}
+                    group={answer}
                     {...(answer && answer.count > 0 ? { detail: t('opportunities.forecast.riskValue', { amount: format.micros(answer.value.amountMicros, answer.value.currency) }) } : {})}
-                    loading={!data}
                     subAccountId={subAccountId}
                     testId={`forecast-risk-${tier}`}
                   />
@@ -248,26 +239,22 @@ function FixRow({
   icon,
   title,
   hint,
-  items,
-  count,
+  group,
   detail,
-  loading,
   subAccountId,
   testId,
 }: {
   icon: LucideIcon;
   title: string;
   hint?: string;
-  items: readonly { id: string; name: string }[];
-  count?: number;
+  group: { count: number; opportunities: readonly { id: string; name: string }[] } | undefined;
   detail?: string;
-  loading: boolean;
   subAccountId: string;
   testId: string;
 }) {
   const { t, format } = useApp();
-  const total = count ?? items.length;
-  const shown = items.slice(0, SHOWN);
+  const total = group?.count ?? 0;
+  const shown = group?.opportunities ?? [];
   return (
     <li className="flex gap-3 py-3" data-testid={testId}>
       <span className={cn('inline-flex size-8 shrink-0 items-center justify-center rounded-full', total ? 'bg-warning-soft text-warning' : 'bg-chip text-text-muted')}>
@@ -276,7 +263,7 @@ function FixRow({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-baseline justify-between gap-3">
           <span className="text-body-medium text-text">{title}</span>
-          {loading ? <Skeleton className="w-6" /> : <span className="text-body-medium text-text tabular-nums">{format.number(total)}</span>}
+          {!group ? <Skeleton className="w-6" /> : <span className="text-body-medium text-text tabular-nums">{format.number(total)}</span>}
         </div>
         {hint ? <span className="text-small text-text-muted">{hint}</span> : null}
         {detail ? <span className="text-small text-text tabular-nums">{detail}</span> : null}

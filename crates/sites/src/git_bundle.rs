@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use madops_base::error::Error;
 use madops_base::front::compression::deflate;
 use madops_base::identity::crypto::sha1;
+use madops_base::digest::hex;
 
 pub struct BundleCommit<'a> {
     pub files: Vec<(String, Vec<u8>)>,
@@ -39,10 +40,6 @@ impl Kind {
             Self::Blob => 3,
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn unhex(text: &str) -> Vec<u8> {

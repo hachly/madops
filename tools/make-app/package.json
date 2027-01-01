@@ -1,0 +1,20 @@
+{
+  "name": "madops-make-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The source of the madOps app for Make (make.com), with a stand-in for Make that tries it against a madOps server.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "try": "node --test test/app.ts",
+    "typecheck": "tsc -p . --pretty false",
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs ."
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "typescript": "catalog:"
+  },
+  "homepage": "https://madops.ai",
+  "author": "Hachly Limited"
+}

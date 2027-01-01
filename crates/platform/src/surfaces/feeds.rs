@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use super::live::{live_config, own_feeds_of};
 use super::scripts::{ALL_SCRIPTS, SCRIPT};
 use crate::store::line_kind;
+use crate::util::bridged as harnessed;
 
 #[derive(Default)]
 struct Started {
@@ -25,15 +26,6 @@ struct Feeds(Mutex<Started>);
 
 fn report(error: &Error) {
     madops_base::front::log::report_error("platform.worker", &error.to_string());
-}
-
-fn harnessed(platform: &Platform) -> bool {
-    #[cfg(feature = "harness")]
-    if madops_base::harness::bridge(&platform.seams).is_some() {
-        return true;
-    }
-    let _ = platform;
-    false
 }
 
 fn started_or_reported<T>(made: Result<T, Error>) -> Option<T> {
@@ -69,7 +61,7 @@ async fn started(platform: &Platform) -> (Option<Arc<dyn SearchFeed>>, Option<Ar
                         let options = LiveFeedOptions {
                             publisher,
                             idle_ms: harness.then_some(50),
-                            account_wide: vec![line_kind(SCRIPT), line_kind(ALL_SCRIPTS)],
+                            account_wide: [SCRIPT, ALL_SCRIPTS, "role", "user", "user-role", "user-name", "user-reach"].map(line_kind).to_vec(),
                             own_feeds: Some(own_feeds_of(platform.clone(), on_error.clone())),
                             on_error: Some(on_error.clone()),
                             log: None,

@@ -218,6 +218,62 @@
       "when": 1798600801300,
       "tag": "0031_cloud_setup",
       "breakpoints": false
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798600801400,
+      "tag": "0032_cloud_calendars_detail",
+      "breakpoints": false
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798600801500,
+      "tag": "0033_googles_own_calendars",
+      "breakpoints": false
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798600802300,
+      "tag": "0034_waiting_lists",
+      "breakpoints": false
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1799290700000,
+      "tag": "0035_calendar_counts_once_bookable",
+      "breakpoints": false
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1799290700100,
+      "tag": "0036_holds_booked_by_payment",
+      "breakpoints": false
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1799290700200,
+      "tag": "0037_booked_for",
+      "breakpoints": false
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1799290700300,
+      "tag": "0038_move_days",
+      "breakpoints": false
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1799290700400,
+      "tag": "0039_ai_steps_book",
+      "breakpoints": false
     }
   ]
 }

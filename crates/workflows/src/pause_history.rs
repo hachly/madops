@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::js::wall_parts;
 use crate::store::WorkflowRow;
+use madops_base::ids::unique;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PauseCause {
@@ -147,16 +148,6 @@ fn who_words(who: &Value, users: &HashMap<String, String>, ranges: &HashMap<Stri
     }
 }
 
-fn unique(list: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in list {
-        if !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
-}
-
 pub async fn pause_lines(ctx: &Ctx, db: &Db, account_id: &str, workflow_id: &str) -> Result<Vec<PauseLine>, Error> {
     let rows = db
         .query("SELECT paused_at, paused_by, resumed_at, resumed_by FROM workflow_pauses WHERE account_id = $1 AND workflow_id = $2 ORDER BY paused_at, id", madops_base::params![account_id, workflow_id])
@@ -176,10 +167,9 @@ pub async fn pause_lines(ctx: &Ctx, db: &Db, account_id: &str, workflow_id: &str
         whos.iter()
             .flat_map(|w| [if w.get("kind").and_then(Value::as_str) == Some("user") { text(w.get("id")) } else { None }, text(w.get("onBehalfOf"))])
             .flatten()
-            .filter(|id| UUID.is_match(id))
-            .collect(),
+            .filter(|id| UUID.is_match(id)),
     );
-    let range_ids = unique(whos.iter().filter_map(|w| text(w.get("rangeId"))).filter(|id| UUID.is_match(id)).collect());
+    let range_ids = unique(whos.iter().filter_map(|w| text(w.get("rangeId"))).filter(|id| UUID.is_match(id)));
     let mut users: HashMap<String, String> = HashMap::new();
     if !user_ids.is_empty() {
         let found = db.query("SELECT id, name FROM users WHERE account_id = $1 AND id = ANY ($2::uuid[])", &[Param::from(account_id), Param::array(&user_ids)]).await?;

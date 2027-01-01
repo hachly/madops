@@ -7,10 +7,12 @@ import { Check, ListChecks, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { useOpeningHours, windowsFor } from '../../automation/calendars/opening-hours.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsList, SettingsSection } from '../../settings/section.tsx';
 import { PRIORITIES, type Priority } from '../../conversations/types.ts';
+import { OpenTimes } from '../../shared/open-times.tsx';
 import { ZonePicker } from '../../shared/zone-picker.tsx';
 
 export interface Outcome {
@@ -170,6 +172,7 @@ function SlaForm({ policy, readOnly }: { policy: SlaPolicy; readOnly: boolean })
       return [p, { response: text(found?.responseMinutes), resolution: text(found?.resolutionMinutes) }];
     })) as Record<Priority, { response: string; resolution: string }>,
   );
+  const business = useOpeningHours();
   const [zone, setZone] = useState(policy.hours.timeZone);
   const [week, setWeek] = useState<Record<Day, Window | null>>(() =>
     Object.fromEntries(DAYS.map((d) => [d, policy.hours.weekly.find((w) => w.day === d)?.windows[0] ?? null])) as Record<Day, Window | null>,
@@ -304,22 +307,11 @@ function SlaForm({ policy, readOnly }: { policy: SlaPolicy; readOnly: boolean })
             return (
               <div key={day} className="flex min-h-control flex-wrap items-center gap-3" data-testid={`sla-day-${day}`}>
                 <label className="flex w-36 items-center gap-2 text-body text-text">
-                  <Switch checked={w !== null} disabled={readOnly} onCheckedChange={(on) => setWeek({ ...week, [day]: on ? { opens: '09:00', closes: '17:00' } : null })} />
+                  <Switch checked={w !== null} disabled={readOnly} onCheckedChange={(on) => setWeek({ ...week, [day]: on ? (windowsFor(day, policy.hours, business.hours)[0] ?? null) : null })} />
                   {t(`messaging.sla.day.${day}` as MessageKey)}
                 </label>
                 {w ? (
-                  <>
-                    <Input type="time" className="w-36" aria-label={t('messaging.sla.opens')} value={w.opens} disabled={readOnly} onChange={(e) => setWeek({ ...week, [day]: { ...w, opens: e.target.value } })} />
-                    <span className="text-small text-text-muted">{t('messaging.sla.to')}</span>
-                    <Input
-                      type="time"
-                      className="w-36"
-                      aria-label={t('messaging.sla.closes')}
-                      value={w.closes === '24:00' ? '23:59' : w.closes}
-                      disabled={readOnly}
-                      onChange={(e) => setWeek({ ...week, [day]: { ...w, closes: e.target.value === '23:59' ? '24:00' : e.target.value } })}
-                    />
-                  </>
+                  <OpenTimes className="w-36" value={w} disabled={readOnly} onChange={(next) => setWeek({ ...week, [day]: next })} opens={t('messaging.sla.opens')} closes={t('messaging.sla.closes')} />
                 ) : (
                   <span className="text-small text-text-muted">{t('messaging.sla.closed')}</span>
                 )}

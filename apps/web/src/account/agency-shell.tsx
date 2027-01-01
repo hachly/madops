@@ -4,7 +4,7 @@
 
 import { Button, CommandMenu, EmptyState, NavGroup, NavItem, NavItemBody, Notice, TooltipProvider, rankCommands, shortcutLabel } from '@mados/ui';
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
-import { Building2, Camera, Handshake, ChartColumn, CreditCard, FileBarChart, Layers, LayoutTemplate, LayoutDashboard, LogOut, Moon, Package, Settings, Share2, Workflow, ShieldAlert, Sun, Wallet, type LucideIcon } from 'lucide-react';
+import { Building2, Camera, Handshake, ChartColumn, CreditCard, FileBarChart, Layers, LayoutTemplate, LayoutDashboard, LogOut, Moon, Package, Pause, Settings, Share2, Workflow, ShieldAlert, Sun, Wallet, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { readSession, subAccountRef } from '../api/session.ts';
 import { RELAY_SETUP_FLAG, useRelaySection } from './relay-settings.tsx';
@@ -32,7 +32,7 @@ import { deviceIsApple, SHORTCUTS, shortcutFor } from '../shell/shortcuts.ts';
 import { ToastProvider } from '../shell/toasts.tsx';
 import { CommunityLink } from '../shell/community.tsx';
 import { MenuSearch, ShellFrame, useFrameMenu, useWideMenu } from '../shell/frame.tsx';
-import { ParkedFromBoot } from '../shell/parked.tsx';
+import { PageNeeds, ParkedFromBoot } from '../shell/parked.tsx';
 import { SettingsMenu } from '../shell/sidebar.tsx';
 import { ShellSlotsProvider } from '../shell/slots.tsx';
 import { SubAccountSwitcher } from '../shell/switcher.tsx';
@@ -42,6 +42,7 @@ import { TopBar } from '../shell/top-bar.tsx';
 import { WalletBalance } from '../shell/wallet-balance.tsx';
 import { BILLING_HREF, CHOOSE_PLAN_HREF } from './billing-settings.tsx';
 import { ClosedAccount } from './close-settings.tsx';
+import { OfferBanner } from './offer-banner.tsx';
 import { AppLink, SkeletonRows } from './parts.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
 
@@ -66,7 +67,6 @@ const AGENCY_GROUPS: readonly { id: string; label: MessageKey | null; pages: rea
   { id: 'accounts', label: 'agency.group.accounts', pages: ['clients', 'workflows', 'snapshots', 'templates', 'shared-items', 'reports'] },
   { id: 'saas', label: 'agency.group.saas', pages: ['plans', 'reselling', 'rebilling', 'wallet', 'partners'] },
 ];
-
 
 const PAGE_TOOLS = {
   plans: 'client-plans.list',
@@ -138,6 +138,7 @@ function AgencyFrame() {
   const closedToStaff = closedStanding && accountState.error !== null;
   const closedUnread = closedStanding && accountState.data === undefined && accountState.error === null;
   const suspended = staff === false && billing.data?.suspended === true;
+  const stopped = clients.error?.body.standing === undefined ? undefined : clients.error.body;
   const onBilling = pathname.startsWith(BILLING_HREF);
   const lifted = staff === false && billing.data?.suspended === false;
   const refreshClients = clients.refresh;
@@ -149,6 +150,7 @@ function AgencyFrame() {
     if (reopened) void refreshClients();
   }, [reopened, refreshClients]);
   const me = useBootSession();
+  const agencyName = me.data?.account.name ?? session?.account?.name ?? t('shell.subAccount.agency');
   const api = useApi();
   const fresh = me.data?.subAccounts;
   const singleKind = me.data?.account.kind === 'single-business';
@@ -165,7 +167,7 @@ function AgencyFrame() {
   const partnerVisible = (partner.data?.visible === true || partner.data?.cloudAvailable === true) && !partner.error;
   const section = /^\/agency\/settings\/([a-z0-9-]+)/.exec(pathname)?.[1];
   const target = section !== undefined && settingsSection(section) && settingsSection(section)?.agencyOnly !== true ? section : pathname.startsWith('/agency/settings') ? 'billing' : null;
-  const twin = /^\/agency\/(wallet|snapshots)\/?$/.exec(pathname)?.[1];
+  const twin = /^\/agency\/(wallet|snapshots|approvals)\/?$/.exec(pathname)?.[1];
   const searchStr = useRouterState({ select: (state) => state.location.searchStr });
   const making = useRef(false);
   const [makeFailed, setMakeFailed] = useState<string | null>(null);
@@ -189,13 +191,17 @@ function AgencyFrame() {
     if (staff !== true) return;
     if (making.current) return;
     making.current = true;
-    const name = me.data.account.name;
+    const { name } = me.data.account;
     void (async () => {
       try {
+        if ((await api.call('handovers.offered', {})).offers.length > 0) {
+          void navigate({ to: '/handover', search: {}, replace: true });
+          return;
+        }
         const country = deviceCountry();
-        const accountZone = await api.call('settings.get', { key: 'general.time-zone' }).catch(() => null);
-        const zone = accountZone?.source === 'account' ? null : deviceTimeZone();
-        const made = await api.call('clients.create', { name, ...(zone !== null && isNamedTimeZone(zone) ? { timeZone: zone } : {}), ...(country ? { country } : {}) });
+        const accountZone = await api.call('settings.get', { key: 'general.time-zone' });
+        const zone = accountZone.source === 'account' ? String(accountZone.value) : deviceTimeZone();
+        const made = await api.call('clients.create', { name, ...(isNamedTimeZone(zone) ? { timeZone: zone } : {}), ...(country ? { country } : {}) });
         const fresh = await api.call('session.get', {});
         keepSession(api.cache, fresh);
         setSession({ ...session, subAccounts: fresh.subAccounts.map(subAccountRef) });
@@ -249,19 +255,19 @@ function AgencyFrame() {
   const shownPage = (p: (typeof AGENCY_PAGES)[number]) => p.id === 'partners' ? partnerVisible : !(p.id in PAGE_TOOLS) || mayShow(pageMay.may, PAGE_TOOLS[p.id as keyof typeof PAGE_TOOLS]);
   const commands = useMemo<ShellCommand[]>(
     () => [
-      ...AGENCY_PAGES.filter(shownPage).map((p) => ({ id: `agency-${p.id}`, label: t(agencyText(p.id).name), keywords: keywords(t(agencyText(p.id).keywords)), icon: p.icon, hint: t('shell.subAccount.agency'), run: () => void navigate({ href: p.path }) })),
-      ...(pageMay.may?.has('clients.create') ? [{ id: 'agency-create', label: t('agency.clients.create'), keywords: ['new', 'add', 'sub-account', 'location', 'client'], icon: Building2, run: () => void navigate({ href: '/agency/sub-accounts?create=1' }) }] : []),
-      ...(pageMay.may?.has('wallet.get') && pageMay.may.has('wallet.topups.create') ? [{ id: 'agency-top-up', label: t('wallet.topUp.title'), keywords: ['wallet', 'credit', 'add funds'], icon: CreditCard, run: () => void navigate({ href: '/agency/wallet?topUp=1' }) }] : []),
-      ...(pageMay.may?.has('billing.get') ? [{ id: 'agency-billing', label: t('settings.section.billing'), keywords: keywords(t('settings.section.billing.keywords')), icon: CreditCard, hint: t('shell.subAccount.agency'), run: () => void navigate({ href: BILLING_HREF }) }] : []),
+      ...AGENCY_PAGES.filter(shownPage).map((p) => ({ id: `agency-${p.id}`, label: t(agencyText(p.id).name), keywords: keywords(t(agencyText(p.id).keywords)), icon: p.icon, hint: agencyName, run: () => void navigate({ href: p.path }) })),
+      ...(pageMay.may?.has('clients.create') ? [{ id: 'agency-create', label: t('agency.clients.create'), keywords: keywords(t('agency.clients.create.keywords')), icon: Building2, run: () => void navigate({ href: '/agency/sub-accounts?create=1' }) }] : []),
+      ...(pageMay.may?.has('wallet.get') && pageMay.may.has('wallet.topups.create') ? [{ id: 'agency-top-up', label: t('wallet.topUp.title'), keywords: keywords(t('wallet.topUp.keywords')), icon: CreditCard, run: () => void navigate({ href: '/agency/wallet?topUp=1' }) }] : []),
+      ...(pageMay.may?.has('billing.get') ? [{ id: 'agency-billing', label: t('settings.section.billing'), keywords: keywords(t('settings.section.billing.keywords')), icon: CreditCard, hint: agencyName, run: () => void navigate({ href: BILLING_HREF }) }] : []),
       ...(pageMay.may?.has('billing.get') && pageMay.may.has('billing.subscription.start') ? [{ id: 'agency-choose-plan', label: t('account.billing.choose'), keywords: keywords(t('account.billing.choose.keywords')), icon: CreditCard, run: () => void navigate({ href: CHOOSE_PLAN_HREF }) }] : []),
       ...(settingsList ?? [])
         .filter((s) => s.tools.some((tool) => settingsMay?.has(tool)) && (s.id !== 'activity' || settingsMay?.has('keys.list')) && (s.id !== 'relay' || relayShown))
         .map((s) => ({ id: `agency-settings-${s.id}`, section: t('shell.search.section.settings'), label: t(settingsSectionText(s.id).name), keywords: keywords(t(settingsSectionText(s.id).keywords)), icon: s.icon, run: () => void navigate({ to: '/agency/settings/$section', params: { section: s.id } }) })),
       ...(session?.subAccounts ?? []).map((sub) => ({ id: `switch-${sub.id}`, label: t('shell.command.switchTo', { name: sub.name }), keywords: [sub.name], icon: Building2, run: () => openClient(sub.id) })),
       { id: 'action-theme', label: shownTheme(prefs.theme) === 'dark' ? t('shell.command.light') : t('shell.command.dark'), keywords: keywords(t('shell.command.theme.keywords')), icon: shownTheme(prefs.theme) === 'dark' ? Sun : Moon, run: () => setPrefs({ theme: shownTheme(prefs.theme) === 'dark' ? 'light' : 'dark' }) },
-      { id: 'action-sign-out', label: t('shell.account.signOut'), keywords: ['log out'], icon: LogOut, run: signOut },
+      { id: 'action-sign-out', label: t('shell.account.signOut'), keywords: keywords(t('shell.account.signOut.keywords')), icon: LogOut, run: signOut },
     ],
-    [t, navigate, session, prefs.theme, setPrefs, pageMay.may, settingsList, settingsMay, relayShown, partnerVisible],
+    [t, agencyName, navigate, session, prefs.theme, setPrefs, pageMay.may, settingsList, settingsMay, relayShown, partnerVisible],
   );
 
   return (
@@ -273,7 +279,7 @@ function AgencyFrame() {
         menuLabel={t('agency.nav.label')}
         menuTop={
           <>
-            <SubAccountSwitcher currentId={null} label={me.data?.account.name ?? t('shell.subAccount.agency')} detail={t('shell.subAccount.agency')} onSwitch={openClient} />
+            <SubAccountSwitcher currentId={null} label={agencyName} onSwitch={openClient} />
             <MenuSearch onSearch={() => setSearchOpen(true)} shortcut={shortcutLabel(SHORTCUTS.search, apple)} apple={apple} />
           </>
         }
@@ -362,6 +368,8 @@ function AgencyFrame() {
           ) : (
             <Suspended message={clients.error?.message ?? ''} />
           )
+        ) : staff === false && stopped !== undefined ? (
+          <EmptyState size="page" icon={Pause} title={stopped.standing?.kind === 'account-suspended' ? t('account.billing.standing.suspended') : stopped.message} data-testid="stopped-page" />
         ) : staff === false ? (
           <EmptyState size="page" icon={ShieldAlert} title={t('agency.forbidden.title')} description={t('agency.forbidden.description')} />
         ) : staff === null ? (
@@ -372,8 +380,11 @@ function AgencyFrame() {
           <>
             {single && makeFailed !== null ? <Notice tone="danger" className="mx-4 mt-4 md:mx-6" title={t('agency.single.notMade')} description={makeFailed} data-testid="single-business-not-made" /> : null}
             <ConfirmEmailBanner />
+            <OfferBanner />
             <AnnouncementBanners subAccountId={null} />
-            <Outlet />
+            <PageNeeds tools={current in PAGE_TOOLS ? [PAGE_TOOLS[current as keyof typeof PAGE_TOOLS]] : []} name={screen}>
+              <Outlet />
+            </PageNeeds>
           </>
         )}
       </ShellFrame>

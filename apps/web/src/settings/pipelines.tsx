@@ -50,11 +50,12 @@ import { ModulePage } from '../pages/module-page.tsx';
 import { DealOwners } from './deal-owners.tsx';
 import { SmartTagsSettings } from '../opportunities/smart-tags.tsx';
 import { DealRisk } from './deal-risk.tsx';
-import { usePeople } from '../shared/people.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from './access.tsx';
 import { SettingsCard, SettingsList, SettingsSearch, SettingsSection, SettingsToggle } from './section.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
+import { VisibilityDialog } from './visibility-dialog.tsx';
+import { WorkflowUses } from './workflow-uses.tsx';
 
 interface Stage {
   id: string;
@@ -62,6 +63,7 @@ interface Stage {
   color: string | null;
   probability: number | null;
   inReports: boolean;
+  won: boolean;
   position: number;
 }
 
@@ -82,6 +84,7 @@ interface DraftStage {
   color: string | null;
   probability: string;
   inReports: boolean;
+  won: boolean;
 }
 
 const NO_COLOUR = 'none';
@@ -128,7 +131,7 @@ export function PipelinesSection() {
   const duplicate = (pipeline: Pipeline) =>
     void change({
       tool: 'pipelines.create',
-      input: { name: t('settings.pipelines.copyName', { name: pipeline.name }).slice(0, 200), stages: pipeline.stages.map((s) => ({ name: s.name, ...(s.color ? { color: s.color } : {}), probability: s.probability, inReports: s.inReports })) },
+      input: { name: t('settings.pipelines.copyName', { name: pipeline.name }).slice(0, 200), stages: pipeline.stages.map((s) => ({ name: s.name, ...(s.color ? { color: s.color } : {}), probability: s.probability, inReports: s.inReports, won: s.won })) },
       manage: true,
       done: (saved) => t('settings.pipelines.added', { name: saved.name }),
       refresh: REFRESH,
@@ -190,7 +193,6 @@ export function PipelinesSection() {
               <tr>
                 <TableHead className="w-12 text-end">{t('settings.pipelines.number')}</TableHead>
                 <TableHead className="w-64">{t('settings.pipelines.name')}</TableHead>
-                <TableHead className="w-32">{t('settings.pipelines.stageCount')}</TableHead>
                 <TableHead>{t('settings.pipelines.stages')}</TableHead>
                 <TableHead className="w-36">
                   <span className="sr-only">{t('settings.actions')}</span>
@@ -210,15 +212,12 @@ export function PipelinesSection() {
                     </span>
                   </TableCell>
                   <TableCell>
-                    <Mono className="text-text-secondary">{format.number(pipeline.stages.length)}</Mono>
-                  </TableCell>
-                  <TableCell>
-                    <ol className="flex min-w-0 items-center gap-1 overflow-hidden text-text-secondary" aria-label={t('settings.pipelines.stages')} title={pipeline.stages.map((stage) => stage.name).join(' › ')}>
+                    <ol className="flex min-w-0 flex-wrap items-center gap-1 py-1 text-text-secondary" aria-label={t('settings.pipelines.stages')}>
                       {pipeline.stages.map((stage, index) => (
-                        <li key={stage.id} className="flex shrink-0 items-center gap-1" data-testid="pipeline-stage" data-in-reports={stage.inReports ? undefined : 'false'}>
-                          {index > 0 ? <Icon icon={ChevronRight} size="xs" className="text-text-muted rtl:-scale-x-100" /> : null}
+                        <li key={stage.id} className="flex max-w-full items-center gap-1" data-testid="pipeline-stage" data-in-reports={stage.inReports ? undefined : 'false'}>
                           {stage.color ? <Tag colour={stage.color}>{stage.name}</Tag> : <span>{stage.name}</span>}
                           {stage.probability === null ? null : <Mono className="text-text-muted">{`${format.number(stage.probability)}%`}</Mono>}
+                          {index < pipeline.stages.length - 1 ? <Icon icon={ChevronRight} size="xs" className="text-text-muted rtl:-scale-x-100" /> : null}
                         </li>
                       ))}
                     </ol>
@@ -274,7 +273,12 @@ export function PipelinesSection() {
       <DealOwners readOnly={readOnly} />
       <PipelineDialog pipeline={editing} onClose={() => setEditing(null)} />
       <DeletePipelineDialog pipeline={deleting} onClose={() => setDeleting(null)} />
-      <VisibilityDialog pipeline={visibility} onClose={() => setVisibility(null)} />
+      <VisibilityDialog
+        of={visibility}
+        description={t('settings.pipelines.visibilityDescription')}
+        save={(pipeline, userIds) => change({ tool: 'pipelines.visibility.set', input: { id: pipeline.id, userIds }, manage: true, done: () => t('settings.pipelines.visibilitySaved', { name: pipeline.name }), refresh: REFRESH })}
+        onClose={() => setVisibility(null)}
+      />
       {panel ? <AddPanelDialog pipeline={panel} onClose={() => setPanel(null)} /> : null}
         </TabsContent>
       </Tabs>
@@ -301,8 +305,8 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
     setOwnProbability(current?.ownProbability === true);
     setStages(
       current
-        ? current.stages.map((s) => ({ key: s.id, id: s.id, name: s.name, color: s.color, probability: s.probability === null ? '' : String(s.probability), inReports: s.inReports }))
-        : [t('settings.pipelines.defaultStage.new'), t('settings.pipelines.defaultStage.won')].map((stageName) => ({ key: draftKey(), name: stageName, color: null, probability: '', inReports: true })),
+        ? current.stages.map((s) => ({ key: s.id, id: s.id, name: s.name, color: s.color, probability: s.probability === null ? '' : String(s.probability), inReports: s.inReports, won: s.won }))
+        : [t('settings.pipelines.defaultStage.new'), t('settings.pipelines.defaultStage.won')].map((stageName, i) => ({ key: draftKey(), name: stageName, color: null, probability: '', inReports: true, won: i === 1 })),
     );
     setMoveTo({});
     setError(null);
@@ -329,7 +333,7 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
     const input = {
       ...(current ? { id: current.id, version: current.version } : {}),
       name: name.trim(),
-      stages: stages.map((d) => ({ ...(d.id ? { id: d.id } : {}), name: d.name.trim(), color: d.color, probability: d.probability.trim() === '' ? null : Number(d.probability), inReports: d.inReports })),
+      stages: stages.map((d) => ({ ...(d.id ? { id: d.id } : {}), name: d.name.trim(), color: d.color, probability: d.probability.trim() === '' ? null : Number(d.probability), inReports: d.inReports, won: d.won })),
       ...(current && Object.keys(moveTo).length ? { moveTo } : {}),
       ...(current ? { ownProbability } : {}),
     };
@@ -371,17 +375,18 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
             />
           ) : null}
           <div className="flex flex-col gap-1">
-            <div className="grid grid-cols-12 gap-2 px-1 text-small text-text-muted">
+            <div className="grid grid-cols-13 gap-2 px-1 text-small text-text-muted">
               <span className="col-span-4">{t('settings.pipelines.stage')}</span>
               <span className="col-span-2">{t('settings.pipelines.colour')}</span>
               <span className="col-span-2">{t('settings.pipelines.probability')}</span>
-              <span className="col-span-1">{t('settings.pipelines.inReports')}</span>
+              <span className="col-span-1 -mx-1 text-center">{t('settings.pipelines.inReports')}</span>
+              <span className="col-span-1 -mx-1 text-center">{t('settings.pipelines.won')}</span>
             </div>
             <ol className="flex flex-col gap-1" aria-label={t('settings.pipelines.stages')}>
               {stages.map((stage, index) => (
                 <li
                   key={stage.key}
-                  className={cn('grid grid-cols-12 items-center gap-2 rounded-sm', dragging === index && 'bg-hover')}
+                  className={cn('grid grid-cols-13 items-center gap-2 rounded-sm', dragging === index && 'bg-hover')}
                   data-testid="stage-row"
                   draggable={grabbed === stage.key}
                   onDragStart={() => setDragging(index)}
@@ -442,6 +447,9 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
                   <span className="col-span-1 flex justify-center">
                     <Checkbox checked={stage.inReports} onCheckedChange={(v) => set(stage.key, { inReports: v === true })} aria-label={t('settings.pipelines.inReportsOf', { stage: stage.name })} data-testid="stage-in-reports" />
                   </span>
+                  <span className="col-span-1 flex justify-center">
+                    <Checkbox checked={stage.won} onCheckedChange={(v) => set(stage.key, { won: v === true })} aria-label={t('settings.pipelines.wonOf', { stage: stage.name })} data-testid="stage-won" />
+                  </span>
                   <span className="col-span-3 flex items-center justify-end gap-0.5">
                     <Button type="button" variant="ghost" size="icon-sm" aria-label={t('settings.pipelines.up', { stage: stage.name })} disabled={index === 0} onClick={() => shift(index, -1)}>
                       <Icon icon={ArrowUp} size="sm" />
@@ -456,13 +464,13 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
                 </li>
               ))}
             </ol>
-            <Button type="button" variant="ghost" size="sm" className="w-fit" onClick={() => setStages((list) => [...list, { key: draftKey(), name: '', color: null, probability: '', inReports: true }])} data-testid="add-stage">
+            <Button type="button" variant="ghost" size="sm" className="w-fit" onClick={() => setStages((list) => [...list, { key: draftKey(), name: '', color: null, probability: '', inReports: true, won: false }])} data-testid="add-stage">
               <Icon icon={Plus} size="sm" />
               {t('settings.pipelines.addStage')}
             </Button>
           </div>
           {removed.length && kept.length ? (
-            <div className="flex flex-col gap-1 rounded-md border border-border p-2">
+            <div className="flex flex-col gap-1 rounded-md border border-border p-2" data-testid="removed-stages">
               {removed.map((stage) => (
                 <FieldRow key={stage.id} label={t('settings.pipelines.moveFrom', { stage: stage.name })}>
                   <Select value={moveTo[stage.id] ?? ''} onValueChange={(to) => setMoveTo((m) => ({ ...m, [stage.id]: to }))}>
@@ -477,6 +485,7 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
                       ))}
                     </SelectContent>
                   </Select>
+                  <WorkflowUses kind="stage" reference={stage.id} />
                 </FieldRow>
               ))}
             </div>
@@ -535,78 +544,6 @@ function DeletePipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | null
             </Button>
             <Button variant="danger" disabled={!preview} onClick={() => void remove()} data-testid="pipeline-delete">
               {t('settings.pipelines.delete')}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function VisibilityDialog({ pipeline, onClose }: { pipeline: Pipeline | null; onClose: () => void }) {
-  const { t } = useApp();
-  const { change } = useSettingsChange();
-  const { people } = usePeople();
-  const [everyone, setEveryone] = useState(true);
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
-
-  useEffect(() => {
-    if (!pipeline) return;
-    setEveryone(pipeline.visibleTo === null);
-    setChosen(new Set(pipeline.visibleTo ?? []));
-  }, [pipeline?.id]);
-
-  const save = async () => {
-    if (!pipeline) return;
-    const result = await change({
-      tool: 'pipelines.visibility.set',
-      input: { id: pipeline.id, userIds: everyone ? null : [...chosen] },
-      manage: true,
-      done: () => t('settings.pipelines.visibilitySaved', { name: pipeline.name }),
-      refresh: REFRESH,
-    });
-    if (result.ok) onClose();
-  };
-
-  return (
-    <Dialog open={pipeline !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={t('settings.pipelines.visibilityTitle', { name: pipeline?.name ?? '' })} description={t('settings.pipelines.visibilityDescription')} closeLabel={t('shell.close')}>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pipeline-everyone" className="flex items-center gap-2 text-body text-text">
-            <Checkbox id="pipeline-everyone" checked={everyone} onCheckedChange={(v) => setEveryone(v === true)} />
-            {t('settings.pipelines.everyone')}
-          </label>
-          {everyone ? null : (
-            <ul className="flex max-h-64 flex-col overflow-y-auto rounded-md border border-border p-1">
-              {people
-                .filter((p) => p.status === 'active')
-                .map((person) => (
-                  <li key={person.id}>
-                    <label htmlFor={`see-${person.id}`} className="flex h-row items-center gap-2 rounded-sm px-2 text-body text-text hover:bg-hover">
-                      <Checkbox
-                        id={`see-${person.id}`}
-                        checked={chosen.has(person.id)}
-                        onCheckedChange={(v) =>
-                          setChosen((set) => {
-                            const next = new Set(set);
-                            if (v === true) next.add(person.id);
-                            else next.delete(person.id);
-                            return next;
-                          })
-                        }
-                      />
-                      {person.name}
-                    </label>
-                  </li>
-                ))}
-            </ul>
-          )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={onClose}>
-              {t('records.cancel')}
-            </Button>
-            <Button variant="primary" onClick={() => void save()}>
-              {t('crm.save')}
             </Button>
           </div>
         </div>

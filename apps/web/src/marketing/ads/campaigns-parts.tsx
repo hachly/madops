@@ -3,11 +3,11 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Icon, cn } from '@mados/ui';
-import { addDays, addMonths, dateOf, firstDateOf, type LocalDate } from '@mados/shared/local-time';
+import { addDays, addMonths, firstDateOf, type LocalDate } from '@mados/shared/local-time';
 import { Globe } from 'lucide-react';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import { microsToDecimal } from '../../i18n/format.ts';
+import { microsToDecimal, today as todayIn } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { PeriodSelect, type CompareChoice } from '../../money/reporting/dashboard-part.tsx';
 import { PRESETS, type Preset } from '../../money/reporting/types.ts';
@@ -71,7 +71,7 @@ export function useAdPeriod(search: PeriodAddress): AdPeriod {
   if (search.from && search.to) return { from: search.from, to: search.to, preset: null, chosen: true, zone };
   const named = presetOf(search.period);
   const preset = named ?? DEFAULT_PRESET;
-  return { ...daysOf(preset, dateOf(Date.now(), zone)), preset, chosen: named !== undefined && named !== DEFAULT_PRESET, zone };
+  return { ...daysOf(preset, todayIn(zone)), preset, chosen: named !== undefined && named !== DEFAULT_PRESET, zone };
 }
 
 export interface AdFilter {

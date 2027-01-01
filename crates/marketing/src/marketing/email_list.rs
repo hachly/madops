@@ -8,13 +8,14 @@ use madops_base::error::Error;
 use madops_base::record::schemas::{ID, list_param};
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool};
 use madops_base::shared::templates::{Keyset, keyset_cursor, keyset_of};
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::marketing::approval_state::{overdue_attention, watch_approval};
-use crate::marketing::common::{CAMPAIGN, approval_state, campaign_status, instant, live_campaign};
-use crate::marketing::email_campaigns::{email_content_of, email_out, jobs_of, live_email_statuses, no_hidden_fields};
+use crate::marketing::common::{CAMPAIGN, approval_state, campaign_status, instant, live_campaign, sent_to_schema};
+use crate::marketing::email_outcome::not_sent_attention;
+use crate::marketing::email_campaigns::{email_content_of, email_out, jobs_of, live_email_statuses, no_hidden_fields, sent_to};
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_slice, log_change, number, obj, principal_of, row_of, rows_of, str_list, text};
 
 pub static EMAIL_FOLDER: ObjectKind = ObjectKind { stamped: true, ..ObjectKind::new("email-campaign-folder", "email_campaign_folders", &["name", "deleted_at"], Remove::Trash) };
@@ -106,6 +107,7 @@ fn item_out(row: &Row, status: &str) -> Value {
         "scheduledAt": iso_or_null(field(row, "scheduled_at")),
         "approval": field(row, "approval").clone(),
         "abTest": !c["abTest"].is_null(),
+        "sentTo": sent_to(row),
         "tags": or_empty(field(row, "tags")),
         "createdAt": iso_or_null(field(row, "created_at")).unwrap_or_else(|| madops_base::json::iso_ms(0)),
         "updatedAt": iso_or_null(field(row, "updated_at")).unwrap_or_else(|| madops_base::json::iso_ms(0)),
@@ -357,23 +359,23 @@ async fn email_campaigns_delete(input: Value, ctx: Ctx) -> Result<Value, Error> 
     }
     let (row, _) = change_row(&ctx, db, &place, &CAMPAIGN, &before, &obj(vec![("deleted_at", json!(madops_base::json::iso_ms(ctx.now())))]), false).await?;
     watch_approval(db, &row, ctx.now()).await?;
-    let mut data = obj(vec![("campaignId", json!(id_of(&row)))]);
+    let mut settled = vec![not_sent_attention(&id_of(&row))];
     if stored == "waiting-approval" {
-        data.insert("attentionResolved".into(), json!(overdue_attention(&id_of(&row))));
+        settled.push(overdue_attention(&id_of(&row)));
     }
+    let data = obj(vec![("campaignId", json!(id_of(&row))), ("attentionResolved", json!(settled))]);
     ctx.activity.event(BusinessEventInput::new("marketing.email-campaign.deleted", data));
     email_out(&ctx, &row, None).await
 }
 
 pub fn email_list_tools() -> Vec<Tool> {
     vec![
-        // email-campaigns.list
         record_tool(Tool {
             name: "email-campaigns.list",
             title: "List email Campaigns",
-            description: "Every email Campaign of the Sub-account, newest change first, a page at a time (cursor): by status as its send stands (draft, waiting-approval, scheduled, sending, paused, sent, failed, cancelled; one whose every email went reads sent), by folder (folderId, or none for those in no folder), and searched by name or subject (q).",
+            description: "Every email Campaign of the Sub-account, newest change first, a page at a time (cursor): by status as its send stands (draft, waiting-approval, scheduled, sending, paused, sent, failed, cancelled; one whose send reached nobody reads failed), by folder (folderId, or none for those in no folder), and searched by name or subject (q).",
             input: madops_base::kit::list_query::with_query(z::object([("statuses", list_param(z::enumeration(&["draft", "waiting-approval", "scheduled", "sending", "paused", "sent", "failed", "cancelled"])).optional()), ("folderId", z::union(vec![ID.clone(), z::literal(json!("none"))]).optional()), ("q", z::string().trim().max(200).optional()), ("limit", z::coerce_number().int().gte(1).lte(100).optional()), ("cursor", z::string().max(200).optional())]), "q"),
-            output: z::object([("campaigns", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("status", campaign_status()), ("subject", z::string()), ("templateName", z::string()), ("folderId", ID.clone().nullable()), ("scheduledAt", instant().nullable()), ("approval", approval_state()), ("abTest", z::boolean().describe("Whether it tests a second version.")), ("tags", z::array(z::string())), ("createdAt", instant()), ("updatedAt", instant())]))), ("nextCursor", z::string().nullable())]),
+            output: z::object([("campaigns", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("status", campaign_status()), ("subject", z::string()), ("templateName", z::string()), ("folderId", ID.clone().nullable()), ("scheduledAt", instant().nullable()), ("approval", approval_state()), ("abTest", z::boolean().describe("Whether it tests a second version.")), ("sentTo", sent_to_schema()), ("tags", z::array(z::string())), ("createdAt", instant()), ("updatedAt", instant())]))), ("nextCursor", z::string().nullable())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -383,7 +385,6 @@ pub fn email_list_tools() -> Vec<Tool> {
             handler: madops_base::kit::list_query::query_as("q", handler(email_campaigns_list)),
             ..Tool::default()
         }),
-        // email-campaigns.folders.list
         record_tool(Tool {
             name: "email-campaigns.folders.list",
             title: "List email Campaign folders",
@@ -398,7 +399,6 @@ pub fn email_list_tools() -> Vec<Tool> {
             handler: handler(folders_list),
             ..Tool::default()
         }),
-        // email-campaigns.folders.create
         record_tool(Tool {
             name: "email-campaigns.folders.create",
             title: "Add an email Campaign folder",
@@ -413,7 +413,6 @@ pub fn email_list_tools() -> Vec<Tool> {
             handler: handler(folders_create),
             ..Tool::default()
         }),
-        // email-campaigns.folders.update
         record_tool(Tool {
             name: "email-campaigns.folders.update",
             title: "Rename an email Campaign folder",
@@ -428,7 +427,6 @@ pub fn email_list_tools() -> Vec<Tool> {
             handler: handler(folders_update),
             ..Tool::default()
         }),
-        // email-campaigns.folders.delete
         record_tool(Tool {
             name: "email-campaigns.folders.delete",
             title: "Delete an email Campaign folder",
@@ -437,13 +435,13 @@ pub fn email_list_tools() -> Vec<Tool> {
             output: z::object([("id", ID.clone()), ("moved", z::array(ID.clone()).describe("The Campaigns that moved to the top level."))]),
             tables: vec!["email_campaign_folders", "campaigns"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: Permission { module: "marketing", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(folders_delete),
             ..Tool::default()
         }),
-        // email-campaigns.move
         record_tool(Tool {
             name: "email-campaigns.move",
             title: "File email Campaigns in a folder",
@@ -458,13 +456,12 @@ pub fn email_list_tools() -> Vec<Tool> {
             handler: handler(email_campaigns_move),
             ..Tool::default()
         }),
-        // email-campaigns.duplicate
         record_tool(Tool {
             name: "email-campaigns.duplicate",
             title: "Duplicate an email Campaign",
             description: "Copies an email Campaign, whatever its status, as a new draft in the same folder: its template, subject, preview text, sender, reply-to, audience, Purpose, A/B test, tags and notes, named \"<name> (copy)\" unless name is given. Its time, approval, sends and results are not copied.",
             input: z::object([("id", ID.clone()), ("name", z::string().trim().min(1).max(200).optional())]),
-            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks", "replies"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["campaigns"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -473,13 +470,12 @@ pub fn email_list_tools() -> Vec<Tool> {
             handler: handler(email_campaigns_duplicate),
             ..Tool::default()
         }),
-        // email-campaigns.delete
         record_tool(Tool {
             name: "email-campaigns.delete",
             title: "Delete an email Campaign",
-            description: "Use this to put an email Campaign in the trash (off the list, its folder and the calendar) when no email of it went out and none is set to go: a draft, one waiting for approval, or one cancelled or failed before any email went. One scheduled, sending, paused, or with emails waiting (held for a later day by a warming domain, though it reads sent) is refused: cancel it first (email-campaigns.cancel). One from which any email went out, even one cancelled or failed partway, is refused: file it in a folder (email-campaigns.move). Its delivery and unsubscribe history stay. An approval asked for it no longer opens, and Undo puts it back as it was. When Email cannot say whether any went out or waits, it is refused.",
+            description: "Use this to put an email Campaign in the trash (off the list, its folder and the calendar) when no email of it went out and none is set to go: a draft, one waiting for approval, or one cancelled or failed before any email went. One scheduled, sending, paused, or with emails waiting (held, though it reads sent) is refused: cancel it first (email-campaigns.cancel). One from which any email went out, even one cancelled or failed partway, is refused: file it in a folder (email-campaigns.move). Its delivery and unsubscribe history stay. An approval asked for it no longer opens, and Undo puts it back as it was. When Email cannot say whether any went out or waits, it is refused.",
             input: z::object([("id", ID.clone())]),
-            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks", "replies"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["campaigns"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Delete },

@@ -12,6 +12,7 @@ import type { MessageKey } from '../i18n/translator.ts';
 import { ReadState, errorOf, saveBlob, useAct } from '../money/common.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useNavigate, useParams } from '@tanstack/react-router';
+import { csvText } from '../shared/csv-text.ts';
 import { CreateFooter } from '../shared/create-dialog.tsx';
 import { TemplatePickerButton } from '../shared/templates/template-picker.tsx';
 import { CAMPAIGN_READS, type SocialAccount } from './types.ts';
@@ -431,7 +432,7 @@ export function ImportDialog({ open, onClose }: { open: boolean; onClose: () => 
                 onFiles={(files) => {
                   const file = files[0];
                   if (file)
-                    void file.text().then((text) => {
+                    void csvText(file).then((text) => {
                       setCsv({ text, name: file.name });
                       setResult(null);
                       setError(null);

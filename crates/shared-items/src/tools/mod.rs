@@ -5,13 +5,10 @@
 use madops_base::indexmap::IndexSet;
 use madops_base::tool::Tool;
 use serde_json::Value;
+pub(crate) use madops_base::json::str_of;
 
 pub mod items;
 pub mod pushes;
-
-pub(crate) fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
 
 pub(crate) fn bool_of(input: &Value, key: &str) -> bool {
     input.get(key) == Some(&Value::Bool(true))

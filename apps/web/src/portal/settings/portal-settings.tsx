@@ -9,8 +9,10 @@ import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
+import { ConfirmDialog } from '../../money/payments/list-parts.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsChange } from '../../settings/access.tsx';
 import { PORTAL_PARTS, type Portal, type PortalPart } from '../types.ts';
+import { AGENTS, ListedPicker } from '../../shared/listed-picker.tsx';
 
 const READS = ['memberships.portal.get'] as const;
 
@@ -66,8 +68,19 @@ function PortalForms({ portal }: { portal: Portal }) {
 function PublishCard({ portal }: { portal: Portal }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const publish = (published: boolean) =>
-    void change({ tool: 'memberships.portal.publish', input: { published }, done: () => t(published ? 'portal.settings.published' : 'portal.settings.unpublished'), refresh: READS });
+  const [paying, setPaying] = useState<string | null>(null);
+  const publish = (published: boolean, evenIfPaying = false) =>
+    void change({
+      tool: 'memberships.portal.publish',
+      input: { published, ...(evenIfPaying ? { evenIfPaying } : {}) },
+      done: () => t(published ? 'portal.settings.published' : 'portal.settings.unpublished'),
+      refresh: READS,
+      onError: (refused) => {
+        const warned = refused.fieldMessage('evenIfPaying');
+        setPaying(warned);
+        return warned !== null;
+      },
+    });
   return (
     <Card title={t('portal.settings.publishing')} data-testid="portal-publish">
       <div className="flex flex-wrap items-center gap-3 p-3">
@@ -90,6 +103,19 @@ function PublishCard({ portal }: { portal: Portal }) {
           )}
         </span>
       </div>
+      <ConfirmDialog
+        open={paying !== null}
+        title={t('portal.settings.unpublishTitle')}
+        {...(paying ? { description: paying } : {})}
+        confirm={t('portal.unpublish')}
+        keep={t('portal.settings.unpublishKeep')}
+        onClose={() => setPaying(null)}
+        onConfirm={() => {
+          setPaying(null);
+          publish(false, true);
+        }}
+        testId="portal-unpublish-dialog"
+      />
     </Card>
   );
 }
@@ -243,29 +269,13 @@ function EmailsCard({ portal, update }: { portal: Portal; update: Update }) {
 function AssistantCard({ portal }: { portal: Portal }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const agents = useToolQuery('live-ai-agents.list', { limit: 200 });
-  const pick = (agentId: string) =>
-    void change({ tool: 'memberships.portal.assistant.update', input: { agentId: agentId === NONE ? null : agentId }, done: () => t(agentId === NONE ? 'portal.settings.assistantOff' : 'portal.settings.assistantOn'), refresh: READS });
+  const pick = (agentId: string | null) =>
+    void change({ tool: 'memberships.portal.assistant.update', input: { agentId }, done: () => t(agentId === null ? 'portal.settings.assistantOff' : 'portal.settings.assistantOn'), refresh: READS });
   return (
     <Card title={t('portal.settings.assistant')} data-testid="portal-assistant">
       <div className="flex flex-col gap-2 p-3">
         <p className="text-body text-text-muted">{t('portal.settings.assistantHint')}</p>
-        {agents.error ? <p className="text-small text-text-muted">{agents.error.message}</p> : null}
-        <Select value={portal.assistantAgentId ?? NONE} onValueChange={pick}>
-          <SelectTrigger className="w-full sm:w-72" aria-label={t('portal.settings.assistant')} data-testid="portal-assistant-agent">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>{t('portal.settings.noAssistant')}</SelectItem>
-            {(agents.data?.agents ?? [])
-              .filter((a) => a.status === 'live' || a.id === portal.assistantAgentId)
-              .map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {a.name}
-                </SelectItem>
-              ))}
-          </SelectContent>
-        </Select>
+        <ListedPicker of={AGENTS} value={portal.assistantAgentId} onChange={pick} label={t('portal.settings.assistant')} none={t('portal.settings.noAssistant')} only={(a) => a.status === 'live'} className="sm:w-72" testId="portal-assistant-agent" />
       </div>
     </Card>
   );

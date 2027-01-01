@@ -1,0 +1,111 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Payment or invoice ID"
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "contactId",
+        "type": "text",
+        "label": "Contact ID"
+      },
+      {
+        "name": "amount",
+        "type": "collection",
+        "label": "Amount paid (payment received)",
+        "spec": [
+          {
+            "name": "amountMicros",
+            "type": "number",
+            "label": "Amount in millionths (1,000,000 is 1.00)"
+          },
+          {
+            "name": "currency",
+            "type": "text",
+            "label": "Currency"
+          }
+        ]
+      },
+      {
+        "name": "paidAt",
+        "type": "date",
+        "label": "Paid at (payment received)"
+      },
+      {
+        "name": "paymentId",
+        "type": "text",
+        "label": "Payment ID (payment received)"
+      },
+      {
+        "name": "opportunityId",
+        "type": "text",
+        "label": "Opportunity ID (payment received)"
+      },
+      {
+        "name": "total",
+        "type": "collection",
+        "label": "Invoice total (invoice paid)",
+        "spec": [
+          {
+            "name": "amountMicros",
+            "type": "number",
+            "label": "Amount in millionths (1,000,000 is 1.00)"
+          },
+          {
+            "name": "currency",
+            "type": "text",
+            "label": "Currency"
+          }
+        ]
+      },
+      {
+        "name": "invoiceId",
+        "type": "text",
+        "label": "Invoice ID (invoice paid)"
+      },
+      {
+        "name": "productIds",
+        "type": "array",
+        "label": "Product IDs (invoice paid)",
+        "spec": {
+          "type": "text"
+        }
+      }
+    ]
+  }
+]

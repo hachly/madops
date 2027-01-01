@@ -4,18 +4,21 @@
 
 import { Button, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { Plus, Trash2 } from 'lucide-react';
-import { useToolQuery } from '../../../api/api-context.tsx';
 import { useState } from 'react';
 import { useApp } from '../../../app-context.tsx';
+import { useAiPrice } from '../../../shared/ai-price.ts';
 import type { MessageKey } from '../../../i18n/translator.ts';
+import { AGENTS, ListedPicker } from '../../../shared/listed-picker.tsx';
 import { newKey } from '../steps.ts';
 import type { Branch } from '../types.ts';
-import { changeQuestion, filled, useConfirm } from '../confirm.tsx';
+import { changeQuestion, filled, stepsGoneWith, useConfirm } from '../confirm.tsx';
 import { Choice, ContactFieldPicker, Field, num, NumberField, obj, str, SwitchRow, TextField, type FormProps } from './fields.tsx';
 
 const AI_TASKS = ['write', 'summarise', 'translate', 'classify', 'extract', 'decide', 'agent', 'media'] as const;
 type Task = (typeof AI_TASKS)[number];
 const AI_TARGETS = ['note', 'field'] as const;
+const READS = ['latest-message', 'latest-conversation', 'record', 'other'] as const;
+const READS_NOTHING: readonly Task[] = ['write', 'agent', 'media'];
 const FIELD_TYPES = ['text', 'number', 'date', 'money'] as const;
 const MEDIA = ['image', 'video', 'describe'] as const;
 const FIXED = ['success', 'failure', 'unsure'];
@@ -100,21 +103,30 @@ function ExtractFields({ value, onChange, readOnly }: { value: Extracted[]; onCh
 export function AiForm({ step, definition, set, readOnly, onRemoveBranch }: FormProps) {
   const { t, format } = useApp();
   const task: Task = (AI_TASKS as readonly string[]).includes(str(step['task'])) ? (str(step['task']) as Task) : 'write';
-  const agents = useToolQuery('live-ai-agents.list', task === 'agent' ? { limit: 200 } : null).data?.agents ?? [];
   const target = str(step['writeTo']);
   const [choosingField, setChoosingField] = useState(false);
   const where = target !== 'note' && target !== '' ? 'field' : choosingField ? 'field' : 'note';
+  const source = str(step['source']);
+  const [typing, setTyping] = useState(false);
+  const branches = step.branches ?? [];
+  const decides = task === 'decide' || (task === 'classify' && branches.some((b) => !FIXED.includes(b.id.toLowerCase())));
+  const reads = typing ? 'other' : source === '' ? (decides ? 'latest-conversation' : 'record') : (READS.find((r) => r === source) ?? 'other');
   const agent = obj(step['agent']);
   const media = obj(step['media']);
-  const branches = step.branches ?? [];
+  const seconds = Math.min(15, Math.max(3, num(media['seconds']) ?? 8));
+  const making = task !== 'media' || media['mode'] === 'describe' ? null : media['mode'] === 'video' ? 'videoSecond' : 'picture';
+  const price = useAiPrice(making)(making === 'videoSecond' ? seconds : 1);
   const confirm = useConfirm();
   const pick = async (next: Task) => {
     const change: Record<string, unknown> = { task: next };
     if (next !== 'extract') change['fields'] = undefined;
-    if (next !== 'agent') change['agent'] = undefined;
+    if (next !== 'agent') change['agent'] = change['approvals'] = undefined;
     if (next !== 'media') change['media'] = undefined;
-    if (next !== task && Object.keys(change).some((key) => change[key] === undefined && filled(step[key])) && !(await confirm.ask(changeQuestion(definition, t('automation.confirm.ai.title'), [], t, format.list)))) return;
-    if (next === 'agent') change['agent'] = { tools: [], mcpServerIds: [], webSearch: false, skillIds: [], maxToolCalls: 20 };
+    if (!READS_NOTHING.includes(next) && next !== 'decide' && source === '') change['source'] = 'latest-message';
+    const choices = next === 'decide' ? [] : branches.filter((b) => !FIXED.includes(b.id.toLowerCase()));
+    const gone = stepsGoneWith(definition, step.id, choices.map((b) => b.id));
+    if (next !== task && (gone.length > 0 || Object.keys(change).some((key) => change[key] === undefined && filled(step[key]))) && !(await confirm.ask(changeQuestion(definition, t('automation.confirm.ai.title'), gone, t, format.list)))) return;
+    if (next === 'agent') Object.assign(change, { agent: { tools: [], mcpServerIds: [], skillIds: [], maxToolCalls: 100 }, approvals: 'at-once' });
     if (next === 'media') change['media'] = { mode: 'image' };
     if (next === 'decide' && !branches.some((b) => !FIXED.includes(b.id.toLowerCase()))) {
       change['branches'] = [
@@ -124,7 +136,10 @@ export function AiForm({ step, definition, set, readOnly, onRemoveBranch }: Form
       ];
       change['next'] = undefined;
     }
-    set(change, false);
+    const last = choices.pop();
+    if (!last) return set(change, false);
+    for (const choice of choices) onRemoveBranch(choice.id, undefined, true);
+    onRemoveBranch(last.id, { ...change, branches: undefined, next: branches.find((b) => b.id === 'unsure')?.next ?? null }, true);
   };
   return (
     <>
@@ -133,34 +148,33 @@ export function AiForm({ step, definition, set, readOnly, onRemoveBranch }: Form
       {task === 'agent' ? (
         <>
           <Field label={t('automation.panel.ai.agent')}>
-            {(id) => (
-              <Select value={str(agent['liveAgentId']) || 'none'} disabled={readOnly} onValueChange={(v) => set({ agent: { ...agent, liveAgentId: v === 'none' ? undefined : v } }, false)}>
-                <SelectTrigger id={id} aria-label={t('automation.panel.ai.agent')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{t('automation.panel.ai.noAgent')}</SelectItem>
-                  {agents.map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
+            {(id) => <ListedPicker of={AGENTS} id={id} label={t('automation.panel.ai.agent')} value={str(agent['liveAgentId']) || null} none={t('automation.panel.ai.noAgent')} disabled={readOnly} onChange={(liveAgentId) => set({ agent: { ...agent, liveAgentId: liveAgentId ?? undefined } }, false)} />}
           </Field>
-          <NumberField label={t('automation.panel.ai.maxToolCalls')} min={1} value={num(agent['maxToolCalls']) ?? 20} readOnly={readOnly} onChange={(n) => set({ agent: { ...agent, maxToolCalls: Math.max(1, n ?? 20) } })} />
-          <SwitchRow label={t('automation.panel.ai.webSearch')} checked={agent['webSearch'] === true} disabled={readOnly} onChange={(on) => set({ agent: { ...agent, webSearch: on } }, false)} />
+          <NumberField label={t('automation.panel.ai.maxToolCalls')} min={1} value={num(agent['maxToolCalls']) ?? 100} readOnly={readOnly} onChange={(n) => set({ agent: { ...agent, maxToolCalls: Math.max(1, n ?? 100) } })} />
+          <Choice label={t('assistants.approvals')} value={step['approvals'] === 'at-once' ? 'at-once' : 'ask'} options={['at-once', 'ask']} disabled={readOnly} hint={t(step['approvals'] === 'at-once' ? 'assistants.autoHint' : 'assistants.askHint')} words={(v) => t(v === 'ask' ? 'assistant.mode.ask' : 'assistant.mode.auto')} onChange={(approvals) => set({ approvals }, false)} />
         </>
       ) : null}
       {task === 'media' ? (
         <>
-          <Choice label={t('automation.panel.ai.media')} value={(MEDIA as readonly string[]).includes(str(media['mode'])) ? (str(media['mode']) as (typeof MEDIA)[number]) : 'image'} options={MEDIA} disabled={readOnly} words={(m) => t(`automation.panel.ai.mediaMode.${m}` as MessageKey)} onChange={(mode) => set({ media: { mode, ...(mode === 'video' ? { seconds: num(media['seconds']) ?? 8 } : {}) } }, false)} />
-          {media['mode'] === 'video' ? <NumberField label={t('automation.panel.ai.seconds')} min={1} value={num(media['seconds'])} readOnly={readOnly} onChange={(seconds) => set({ media: { ...media, seconds: seconds === undefined ? undefined : Math.max(1, seconds) } })} /> : null}
+          <Choice label={t('automation.panel.ai.media')} value={(MEDIA as readonly string[]).includes(str(media['mode'])) ? (str(media['mode']) as (typeof MEDIA)[number]) : 'image'} options={MEDIA} disabled={readOnly} {...(price === null ? {} : { hint: t('automation.panel.ai.mediaPrice', { price }) })} words={(m) => t(`automation.panel.ai.mediaMode.${m}` as MessageKey)} onChange={(mode) => set({ media: { mode, ...(mode === 'video' ? { seconds: num(media['seconds']) ?? 8 } : {}) } }, false)} />
+          {media['mode'] === 'video' ? <NumberField label={t('automation.panel.ai.seconds')} min={3} max={15} value={num(media['seconds'])} readOnly={readOnly} onChange={(seconds) => set({ media: { ...media, seconds: seconds === undefined ? undefined : Math.min(15, Math.max(1, seconds)) } })} /> : null}
         </>
       ) : null}
       <TextField label={t('automation.panel.aiPrompt')} value={str(step['prompt'])} multiline readOnly={readOnly} onChange={(prompt, soon) => set({ prompt }, soon)} />
-      {task !== 'write' && task !== 'agent' ? <TextField label={t('automation.panel.aiSource')} value={str(step['source'])} placeholder={t('automation.panel.aiSourceHint')} readOnly={readOnly} onChange={(source, soon) => set({ source }, soon)} /> : null}
+      {!READS_NOTHING.includes(task) ? (
+        <Choice
+          label={t('automation.panel.aiSource')}
+          value={reads}
+          options={READS}
+          disabled={readOnly}
+          words={(v) => t(`automation.panel.ai.reads.${v}` as MessageKey)}
+          onChange={(v) => {
+            setTyping(v === 'other');
+            if (v !== 'other') set({ source: v }, false);
+          }}
+        />
+      ) : null}
+      {task === 'media' || (reads === 'other' && !READS_NOTHING.includes(task)) ? <TextField label={t('automation.panel.ai.text')} value={(READS as readonly string[]).includes(source) ? '' : source} readOnly={readOnly} onChange={(next, soon) => set({ source: next }, soon)} /> : null}
       {task === 'extract' ? <ExtractFields value={(Array.isArray(step['fields']) ? step['fields'] : []) as Extracted[]} readOnly={readOnly} onChange={(fields, soon) => set({ fields }, soon)} /> : null}
       {task === 'decide' ? <Choices branches={branches} set={set} onRemoveBranch={onRemoveBranch} readOnly={readOnly} /> : null}
       {task !== 'decide' && task !== 'extract' ? (

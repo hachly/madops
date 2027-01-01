@@ -12,13 +12,14 @@
       "table": "__tools_migrations",
       "after": [
         "@mados/db",
-        "@mados/outbox"
+        "@mados/outbox",
+        "@mados/roles"
       ]
     }
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
+    "lint": "eslint --max-warnings 0 --format ../../../tools/dev/eslint-formatter.cjs ."
   },
   "dependencies": {
     "@mados/db": "workspace:*",

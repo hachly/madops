@@ -5,7 +5,7 @@
 export { cn } from './cn.ts';
 export { isApple, matchesShortcut, shortcutLabel, type KeyLike } from './keys.ts';
 export { avatarSlot, initials } from './theme/avatar.ts';
-export { brandStyleSheet, checkBrandColours, chosenAccent, contrastRatio, readableAccentText, type BrandColours, type BrandProblem, type BrandThemeColours, type Theme } from './theme/brand.ts';
+export { brandStyleSheet, checkBrandColours, chosenAccent, contrastRatio, readableAccentText, themeAccent, type BrandColours, type BrandProblem, type BrandThemeColours, type Theme } from './theme/brand.ts';
 export { colourNames, defaultDensity, density, typeStyleNames } from './tokens.generated.ts';
 
 export { Button, buttonStyles, type ButtonProps } from './components/button.tsx';

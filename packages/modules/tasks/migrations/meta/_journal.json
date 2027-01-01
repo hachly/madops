@@ -15,6 +15,13 @@
       "when": 1794451600000,
       "tag": "0002_move_rules",
       "breakpoints": false
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1799300200002,
+      "tag": "0003_erased_contacts",
+      "breakpoints": false
     }
   ]
 }

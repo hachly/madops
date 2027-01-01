@@ -4,8 +4,9 @@
 
 import { Avatar, Badge, Button, Dialog, DialogContent, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Separator, Skeleton, Switch, Textarea } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowRight, EllipsisVertical, MessageSquareReply, MessageSquareX, Pencil, Plus, RefreshCw, Search, Send, Sparkles } from 'lucide-react';
+import { ArrowRight, EllipsisVertical, MessageSquareReply, MessageSquareX, Pencil, Plus, RefreshCw, Search, Send, Sparkles, Star } from 'lucide-react';
 import { useRef, useState, type CSSProperties } from 'react';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
@@ -24,10 +25,10 @@ import { REVIEW_READS, type Review } from './types.ts';
 import { DictateButton } from '../shared/ai-box.tsx';
 import { WriteWithAi, textareaAdapter } from '../shared/write-with-ai.tsx';
 import { GAP_MARKER, UnfilledGaps } from '../shared/write-with-ai-sources.tsx';
+import { usePagedList } from '../shared/pages.tsx';
 
 export { AskDialog } from './ask-dialog.tsx';
 export { RequestsTab } from './requests.tsx';
-export { Stars } from './parts.tsx';
 
 const ALL = 'all';
 
@@ -90,7 +91,7 @@ export function ReviewsTab() {
 }
 
 function ReviewFilters({ search, set }: { search: ReputationSearch; set: SetSearch }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const sources = useToolQuery('review-sources.list', {});
   const [typed, setTyped] = useState(search.q ?? '');
   const sites = [...new Map((sources.data?.sources ?? []).map((s) => [s.site, s.siteLabel])).entries()];
@@ -128,6 +129,7 @@ function ReviewFilters({ search, set }: { search: ReputationSearch; set: SetSear
         <Icon icon={ArrowRight} size="sm" className="shrink-0 text-text-muted rtl:-scale-x-100" />
         <Input className="w-36 border-0" type="date" aria-label={t('marketing.figures.to')} value={search.to ?? ''} min={search.from} onChange={(e) => set({ to: e.target.value || undefined })} data-testid="review-to" />
       </div>
+      {search.from || search.to ? <ZoneNote zone={prefs.timeZone} /> : null}
       <Select value={search.replied ?? ALL} onValueChange={(v) => set({ replied: v === 'yes' || v === 'no' ? v : undefined })}>
         <SelectTrigger className="w-40" aria-label={t('reputation.replyFilter')} data-testid="review-reply-filter">
           <SelectValue />
@@ -171,6 +173,7 @@ function SummaryCard() {
   const { t } = useApp();
   const act = useAct();
   const summary = useToolQuery('reviews.summary.get', {});
+  const some = (useToolQuery('reviews.list', summary.data?.on && summary.data.summary === null ? { spam: false, limit: 1 } : null).data?.count ?? 0) > 0;
   const [writing, setWriting] = useState(false);
   const d = summary.data;
   if (!d?.on) return null;
@@ -186,7 +189,7 @@ function SummaryCard() {
           <Icon icon={Sparkles} size="sm" />
           {t('reputation.summary.title')}
         </span>
-        {d.summary !== null || (d.reviews ?? 0) > 0 ? (
+        {d.summary !== null || some ? (
           <Button size="sm" variant="ghost" disabled={writing} onClick={() => void write()} data-testid="reviews-summary-refresh">
             <Icon icon={RefreshCw} size="sm" />
             {d.summary === null ? t('reputation.summary.write') : t('reputation.summary.rewrite')}
@@ -200,7 +203,7 @@ function SummaryCard() {
           </p>
           {d.stale ? <p className="text-small text-text-muted">{t('reputation.summary.stale')}</p> : null}
         </>
-      ) : (d.reviews ?? 0) > 0 ? (
+      ) : some ? (
         <p className="text-body text-text-secondary">{t('reputation.summary.none')}</p>
       ) : (
         <p className="text-body text-text-secondary">
@@ -244,9 +247,9 @@ function AverageCard({ search }: { search: ReputationSearch }) {
           const share = total ? Math.round(((query.data?.count ?? 0) / total) * 100) : 0;
           return (
             <li key={stars} className="flex items-center gap-3 text-body">
-              <span className="flex w-8 shrink-0 items-center gap-0.5 text-text-secondary">
+              <span className="flex w-8 shrink-0 items-center gap-0.5 text-text-secondary tabular-nums">
                 {format.number(stars)}
-                <Stars rating={1} />
+                <Icon icon={Star} size="sm" fill="currentColor" className="text-warning" />
               </span>
               <span className="h-4 min-w-0 flex-1 overflow-hidden rounded-full bg-chip" role="img" aria-label={t('reputation.average.share', { stars, share })}>
                 <span className="block h-full w-(--bar) rounded-full bg-warning" style={{ '--bar': `${String(share)}%` } as CSSProperties} />
@@ -262,9 +265,8 @@ function AverageCard({ search }: { search: ReputationSearch }) {
 
 function ReviewList({ search }: { search: ReputationSearch }) {
   const { t } = useApp();
-  const [limit, setLimit] = useState(50);
   const sites = useToolQuery('review-sources.sites', {});
-  const list = useToolQuery('reviews.list', { limit, ...useListFilters(search), ...(search.rating ? { minRating: search.rating, maxRating: search.rating } : {}) });
+  const list = usePagedList('reviews.list', { limit: 50, ...useListFilters(search), ...(search.rating ? { minRating: search.rating, maxRating: search.rating } : {}) });
   const contacts = useContactPage((list.data?.reviews ?? []).flatMap(review => review.contactId ? [review.contactId] : []));
   const filtered = search.site !== undefined || search.rating !== undefined || search.replied !== undefined || search.q !== undefined || search.from !== undefined || search.to !== undefined;
   return (
@@ -296,11 +298,7 @@ function ReviewList({ search }: { search: ReputationSearch }) {
               reasons={sites.data?.sites.find((s) => s.name === r.site)?.reportReasons ?? []}
             />
           ))}
-          {d.cursor ? (
-            <Button className="self-center" onClick={() => setLimit((n) => Math.min(200, n + 50))} disabled={limit >= 200}>
-              {t('reputation.more')}
-            </Button>
-          ) : null}
+          {list.pager}
         </div>
       )}
     </ReadState>
@@ -318,6 +316,7 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
   const [editingReply, setEditingReply] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [linking, setLinking] = useState(false);
+  const couldBe = useToolQuery('reviews.get', linking && !r.contactId ? { id: r.id } : null).data?.suggestedContacts ?? [];
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gapsHeld, setGapsHeld] = useState(false);
@@ -325,6 +324,10 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
   const fail = (e: ToolCallError) => {
     setError(e.message);
     return true;
+  };
+  const link = (contactId: string) => {
+    setLinking(false);
+    void act({ tool: 'reviews.link-contact', input: { id: r.id, contactId }, done: () => t('reputation.linked'), refresh });
   };
   const suggest = async () => {
     const out = await act({ tool: 'reviews.reply.suggest', input: { id: r.id }, done: () => t('reputation.suggested'), refresh, undoable: false, onError: fail });
@@ -445,6 +448,14 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
           </div>
         </div>
       ) : null}
+      {r.replyRefused !== null && !r.reply ? (
+        <Notice
+          tone="warning"
+          title={r.replyRefused ? t('reputation.replyRefusedWhy', { site: r.siteLabel, why: r.replyRefused }) : t('reputation.replyRefused', { site: r.siteLabel })}
+          {...(open || !r.replyDraft ? {} : { description: r.replyDraft })}
+          data-testid="review-reply-refused"
+        />
+      ) : null}
       {!r.reply && !open && !r.removed ? (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => setReplying(true)} data-testid="review-reply-open">
@@ -529,11 +540,19 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
             kind={contactKind}
             value={r.contactId}
             label={t('reputation.contact')}
-            onChange={(id) => {
-              setLinking(false);
-              if (id) void act({ tool: 'reviews.link-contact', input: { id: r.id, contactId: id }, done: () => t('reputation.linked'), refresh });
-            }}
+            onChange={(id) => (id ? link(id) : setLinking(false))}
           />
+          {couldBe.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2" data-testid="review-could-be">
+              <span className="text-body text-text-muted">{t('reputation.couldBe')}</span>
+              {couldBe.map((c) => (
+                <Button key={c.id} size="sm" onClick={() => link(c.id)}>
+                  {c.name}
+                  {c.email ? <span className="text-text-muted">{c.email}</span> : null}
+                </Button>
+              ))}
+            </div>
+          ) : null}
         </DialogContent>
       </Dialog>
     </article>

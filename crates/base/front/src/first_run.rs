@@ -14,6 +14,7 @@ use crate::compose::Composed;
 use crate::config::Config;
 use crate::install::{ensure_install, wake_hosts};
 use crate::rest::{OPERATION_ID_HEADER, rest_route};
+use crate::sign_in::trimmed;
 
 struct Answer {
     ok: bool,
@@ -42,10 +43,6 @@ async fn call(composed: &Composed, host: &str, tool: &str, input: Value) -> Resu
     };
     let code = body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str).map(str::to_owned);
     Ok(Answer { ok: (200..300).contains(&status), status, data, code })
-}
-
-fn trimmed(value: Option<&str>) -> String {
-    crate::log::js_trim(value.unwrap_or("")).to_owned()
 }
 
 pub async fn first_run(composed: &Composed, config: &Config) -> Result<&'static str, Error> {

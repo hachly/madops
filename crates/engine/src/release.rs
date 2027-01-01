@@ -8,7 +8,7 @@ use madops_base::error::Error;
 use madops_base::identity::crypto::sha256_hex;
 use madops_base::seams::declared::platform::require_relay_link;
 use madops_base::seams::engine::{
-    RELAY_RELEASE_DUE, RELAY_RELEASE_TOOL, ReleaseLater, due_event, release_later, take_due,
+    RELAY_RELEASE_DUE, RELAY_RELEASE_TOOL, ReleaseLater, cancel_events, due_event, relay_release_key, release_later, take_due,
 };
 use madops_base::seams::relay::{RelaySignInPort, SignInHandle, refusal_stands};
 use madops_base::tenant::PrincipalKind;
@@ -60,7 +60,27 @@ async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let seams = ctx.services.seams();
     let link = require_relay_link(&seams)?;
     let sign_in = seams.find::<dyn RelaySignInPort>().or_else(|| link.sign_in());
+    let failed = tries.saturating_add(1);
     let ended = if let Some(sign_in) = sign_in {
+        if tries < RELEASE_TRIES {
+            let wait = match tries {
+                0 => 1,
+                1 => 5,
+                2 => 15,
+                _ => 30,
+            };
+            release_later(
+                ctx.db()?,
+                &ReleaseLater {
+                    handle: handle.into(),
+                    name: name.map(String::from),
+                    tries: Some(failed),
+                    now: ctx.now(),
+                    after_ms: Some(wait * 60_000),
+                },
+            )
+            .await?;
+        }
         let ask = SignInHandle {
             handle: handle.to_owned(),
         };
@@ -88,6 +108,7 @@ async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let key = format!("relay-sign-in:{}", &sha256_hex(handle)[..32]);
     if ended {
+        cancel_events(ctx.db()?, &relay_release_key(handle)).await?;
         if tries < 3 {
             return Ok(kept(&ctx, json!({"ended":true})));
         }
@@ -99,28 +120,8 @@ async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
         ));
         return Ok(json!({"ended":true}));
     }
-    let failed = tries.saturating_add(1);
-    if tries < RELEASE_TRIES {
-        let wait = match tries {
-            0 => 1,
-            1 => 5,
-            2 => 15,
-            _ => 30,
-        };
-        release_later(
-            ctx.db()?,
-            &ReleaseLater {
-                handle: handle.into(),
-                name: name.map(String::from),
-                tries: Some(failed),
-                now: ctx.now(),
-                after_ms: Some(wait * 60_000),
-            },
-        )
-        .await?;
-        if failed < 3 {
-            return Ok(kept(&ctx, json!({"ended":false})));
-        }
+    if tries < RELEASE_TRIES && failed < 3 {
+        return Ok(kept(&ctx, json!({"ended":false})));
     }
     let which = name.filter(|n| !n.is_empty()).unwrap_or("An account");
     let attention = json!({

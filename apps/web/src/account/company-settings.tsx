@@ -8,6 +8,7 @@ import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
+import { LanguageLabel } from '../i18n/language-label.tsx';
 import { languageName, locales } from '../i18n/translator.ts';
 import { ReadError, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { examplePhone } from '@mados/shared/phone';
@@ -16,7 +17,6 @@ import { CountryPicker } from '../shared/country-picker.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { CopyValue, SettingsCard, SettingsCardBody, SettingsColumns, SettingsField, SettingsSection } from '../settings/section.tsx';
 import { ZonePicker } from '../shared/zone-picker.tsx';
-import { dateOrderOf, type DateOrder } from '@mados/shared/local-time';
 import { SkeletonRows } from './parts.tsx';
 import { laterLines, linesFrom } from './address-lines.ts';
 
@@ -42,7 +42,7 @@ export function CompanySection() {
         </div>
         <div className="flex min-w-0 flex-col gap-6">
           {p ? <AddressCard key={JSON.stringify([p.address, p.country])} profile={p} /> : profile.error ? null : <SkeletonRows rows={5} />}
-          <RegionalCard country={p?.address?.country ?? p?.country ?? null} />
+          <RegionalCard />
         </div>
       </SettingsColumns>
     </SettingsSection>
@@ -204,30 +204,23 @@ function AddressCard({ profile }: { profile: Profile }) {
   );
 }
 
-const REGIONAL = ['general.time-zone', 'general.date-format', 'general.language', 'general.number-format'] as const;
+const REGIONAL = ['general.time-zone', 'general.language'] as const;
 type RegionalKey = (typeof REGIONAL)[number];
-const DATE_FORMATS = ['month-day-year', 'day-month-year', 'year-month-day'] as const;
-const DATE_FORMAT_OF: Record<DateOrder, (typeof DATE_FORMATS)[number]> = { dmy: 'day-month-year', mdy: 'month-day-year', ymd: 'year-month-day' };
 const GENERAL_TOOLS = ['settings.general.set'] as const;
 
-function useRegional(country: string | null) {
+function useRegional() {
   const zone = useToolQuery('settings.get', { key: 'general.time-zone' });
-  const date = useToolQuery('settings.get', { key: 'general.date-format' });
   const language = useToolQuery('settings.get', { key: 'general.language' });
-  const numbers = useToolQuery('settings.get', { key: 'general.number-format' });
-  const reads = [zone, date, language, numbers];
+  const reads = [zone, language];
   const error = reads.find((r) => r.error)?.error ?? null;
   const text = (value: unknown) => (typeof value === 'string' ? value : '');
-  const order = date.data?.source === 'default' ? dateOrderOf(country) : null;
   const values: Record<RegionalKey, string> | undefined =
-    zone.data && date.data && language.data && numbers.data
-      ? { 'general.time-zone': text(zone.data.value), 'general.date-format': order !== null ? DATE_FORMAT_OF[order] : text(date.data.value), 'general.language': text(language.data.value), 'general.number-format': text(numbers.data.value) }
-      : undefined;
+    zone.data && language.data ? { 'general.time-zone': text(zone.data.value), 'general.language': text(language.data.value) } : undefined;
   return { values, error, retry: () => reads.forEach((r) => void r.refresh()) };
 }
 
-function RegionalCard({ country }: { country: string | null }) {
-  const { values, error, retry } = useRegional(country);
+function RegionalCard() {
+  const { values, error, retry } = useRegional();
   if (error) return <ReadError error={error} onRetry={retry} />;
   if (!values) return <SkeletonRows rows={4} />;
   return <RegionalForm key={JSON.stringify(values)} saved={values} />;
@@ -253,7 +246,7 @@ function RegionalForm({ saved }: { saved: Record<RegionalKey, string> }) {
       await change({
         tool: 'settings.general.set',
         input: { key, value: values[key] },
-        refresh: ['settings.get'],
+        refresh: ['settings.get', 'session.get'],
         manage: false,
         done: () => t('agency.company.regional.saved'),
         onError: (refused) => {
@@ -271,8 +264,8 @@ function RegionalForm({ saved }: { saved: Record<RegionalKey, string> }) {
       </SelectTrigger>
       <SelectContent>
         {options.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
-            {o.label}
+          <SelectItem key={o.value} value={o.value} textValue={o.label}>
+            {key === 'general.language' ? <LanguageLabel locale={o.value} /> : o.label}
           </SelectItem>
         ))}
       </SelectContent>
@@ -296,22 +289,8 @@ function RegionalForm({ saved }: { saved: Record<RegionalKey, string> }) {
           <SettingsField label={t('agency.company.regional.timeZone')} htmlFor="company-general.time-zone" error={errors['general.time-zone'] ?? null}>
             <ZonePicker id="company-general.time-zone" value={values['general.time-zone']} onChange={set('general.time-zone')} disabled={!mayChange} label={t('agency.company.regional.timeZone')} testId="company-general.time-zone" />
           </SettingsField>
-          <SettingsField half label={t('agency.company.regional.dateFormat')} htmlFor="company-general.date-format" error={errors['general.date-format'] ?? null}>
-            {select(
-              'general.date-format',
-              DATE_FORMATS.map((f) => ({ value: f, label: t(`agency.company.regional.dateFormat.${f}`) })),
-            )}
-          </SettingsField>
-          <SettingsField half label={t('agency.company.regional.language')} htmlFor="company-general.language" error={errors['general.language'] ?? null}>
+          <SettingsField label={t('agency.company.regional.language')} htmlFor="company-general.language" error={errors['general.language'] ?? null}>
             {select('general.language', languages(values['general.language']).map((l) => ({ value: l, label: languageName(l) })))}
-          </SettingsField>
-          <SettingsField
-            label={t('agency.company.regional.numberFormat')}
-            htmlFor="company-general.number-format-input"
-            hint={t('agency.company.regional.numberFormat.hint')}
-            error={errors['general.number-format'] ?? null}
-          >
-            <Input id="company-general.number-format-input" value={values['general.number-format']} onChange={(e) => set('general.number-format')(e.target.value)} disabled={!mayChange} autoComplete="off" />
           </SettingsField>
         </SettingsCardBody>
       </SettingsCard>

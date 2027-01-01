@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { Badge, Button, EmptyState, FieldRow, Icon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { Plus, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
@@ -35,9 +36,24 @@ const SOURCES = ['portal', 'phone', 'email', 'letter', 'other'] as const;
 function ContactName({ id }: { id: string }) {
   const { t } = useApp();
   const contact = useNamedToolQuery<RecordRow>(contactKind.tools.get, { id });
-  if (contact.error) return <span className="text-text-muted">{t('privacy.erasure.gone')}</span>;
+  if (contact.error?.code === 'not_found') return <span className="text-text-muted">{t('privacy.erasure.gone')}</span>;
   return <>{contact.data ? contactKind.name(contact.data) || t('records.unnamed') : '…'}</>;
 }
+
+function Person({ id }: { id: string }) {
+  const contact = useNamedToolQuery<RecordRow>(contactKind.tools.get, { id }).data;
+  const email = contact?.['email'];
+  const phone = contact?.['phone'];
+  return (
+    <div className="flex min-w-0 flex-col" data-testid="erasure-person">
+      <span className="text-body-medium wrap-anywhere text-text">
+        <ContactName id={id} />
+      </span>
+      <span className="text-small wrap-anywhere text-text-muted"><bdi>{typeof email === 'string' ? email : typeof phone === 'string' ? displayPhone(phone) : null}</bdi></span>
+    </div>
+  );
+}
+
 const READS = ['erasure-requests.list', 'retention.get', 'needs-attention.list'] as const;
 
 export const AGENCY_PRIVACY_TOOLS = ['data-exports.start', 'settings.get', 'retention.get'] as const;
@@ -104,6 +120,7 @@ function GeminiSearch() {
 
 function Retention({ editable }: { editable: boolean }) {
   const { t, format } = useApp();
+  const api = useApi();
   const { change } = useSettingsChange();
   const retention = useToolQuery('retention.get', {});
   const keepText = (k: Keep) => (k === 'kept' ? t('privacy.keep.forever') : t('privacy.keep.days', { days: format.number(k) }));
@@ -115,7 +132,10 @@ function Retention({ editable }: { editable: boolean }) {
             <ul className="flex flex-col">
               {data.settings.map((row) => (
                 <li key={row.kind} className="flex flex-col gap-2 border-t border-border py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between" data-retention={row.kind}>
-                  <span className="text-body text-text">{t(`privacy.kind.${row.kind}` as MessageKey)}</span>
+                  <span className="flex flex-col">
+                    <span className="text-body text-text">{t(`privacy.kind.${row.kind}` as MessageKey)}</span>
+                    {row.source === 'account' && !api.accountScope ? <span className="text-small text-text-muted">{t('privacy.retention.fromAccount')}</span> : null}
+                  </span>
                   <div className="w-full sm:w-48">
                     <Select
                       value={String(row.keep)}
@@ -263,7 +283,7 @@ function Erasures() {
           }
         }}
       >
-        {() => null}
+        {() => (erasing ? <Person id={erasing.contactId} /> : null)}
       </FormDialog>
       <DeclineDialog request={declining} onClose={() => setDeclining(null)} onDone={(r, reason) => void change({ tool: 'erasure-requests.decline', input: { id: r.id, ...(reason ? { reason } : {}) }, refresh: READS, manage: false, done: () => t('privacy.erasure.declined') })} />
     </SettingsCard>
@@ -287,9 +307,12 @@ function DeclineDialog({ request, onClose, onDone }: { request: ErasureRequest |
       }}
     >
       {() => (
-        <FieldRow label={t('privacy.erasure.reason')} htmlFor="erasure-reason">
-          <Textarea id="erasure-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} />
-        </FieldRow>
+        <>
+          {request ? <Person id={request.contactId} /> : null}
+          <FieldRow label={t('privacy.erasure.reason')} htmlFor="erasure-reason">
+            <Textarea id="erasure-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} />
+          </FieldRow>
+        </>
       )}
     </FormDialog>
   );

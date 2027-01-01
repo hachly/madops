@@ -39,6 +39,7 @@ pub fn stage() -> Schema {
         ("color", z::string().nullable()),
         ("probability", z::number().min(0.0).max(100.0).nullable()),
         ("inReports", z::boolean()),
+        ("won", z::boolean()),
         ("position", z::number().int()),
     ])
 }
@@ -75,6 +76,12 @@ pub fn stage_input() -> Schema {
             "inReports",
             z::boolean().optional().describe(
                 "Whether the stage counts in the conversion report (opportunities.report); false leaves out a stage such as \"Archive\". Left out keeps it, true for a new stage.",
+            ),
+        ),
+        (
+            "won",
+            z::boolean().optional().describe(
+                "Whether the stage counts as won: an open Opportunity moved or added to it is marked won. Those already there stay as they are. Left out keeps it, false for a new stage.",
             ),
         ),
     ])
@@ -204,10 +211,6 @@ pub fn new_values() -> Vec<(&'static str, Schema)> {
     ]
 }
 
-pub fn new_values_field(key: &str) -> Schema {
-    new_values().into_iter().find(|(k, _)| *k == key).map(|(_, s)| s).expect("a new value field")
-}
-
 pub fn new_contact() -> Schema {
     z::object([
         ("firstName", z::string().trim().max(200).optional()),
@@ -266,6 +269,10 @@ pub fn risk_tier() -> Schema {
             ])),
         ),
     ])
+}
+
+pub fn fix_group() -> Schema {
+    z::object([("count", z::number().int()), ("opportunities", z::array(z::object([("id", ID.clone()), ("name", z::string())])))])
 }
 
 pub fn import_job() -> Schema {

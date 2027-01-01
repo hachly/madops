@@ -17,7 +17,6 @@ const typeCommands: AreaCommand[] = LIST_TYPES.map((type) => ({
   icon: TYPE_ICONS[type],
 }));
 
-
 export const area: Area = {
   settings: [
     { id: 'external-tracking', group: 'integrations', icon: Code2, needsApi: true, tool: 'sites.tracking.settings.get', component: lazyPart(async () => (await import('./settings/tracking-section.tsx')).ExternalTrackingSection) },

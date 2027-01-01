@@ -4,7 +4,6 @@
 
 use std::sync::{Arc, LazyLock};
 
-use madops_base::attention::mask_app_links;
 use madops_base::context::{CallResult, Ctx};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
@@ -12,33 +11,40 @@ use madops_base::ids::new_id;
 use madops_base::json::{iso_ms, parse_instant_ms};
 use madops_base::kit::db::{NewPublicToken, add_public_token};
 use madops_base::kit::errors::setup_problem;
-use madops_base::kit::signed::claims_part;
 use madops_base::kit::usage::{UsageWhere, record_usage};
+use madops_base::kit::{HIDDEN, claims_part, hide_secrets, hide_secrets_in, with_code};
 use madops_base::params;
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, invalid, kept, not_found, one, place_of, record_tool, rows};
-use madops_base::seams::engine::{EnqueueSend, SEND_LIMIT_CHECK, enqueue_send, hold_outside_send_limit, scheduled_by, withdraw_sends};
-use madops_base::seams::pages::html_text;
-use madops_base::shared::email::{AUTO_GENERATED, normalise_email};
+use madops_base::record::country::place_language;
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, empty_merge_fields_words, invalid, kept, not_found, one, place_of, place_zone, record_tool, rows};
+use madops_base::seams::engine::{DispatchSender, EnqueueSend, SEND_LIMIT_CHECK, enqueue_send, hold_outside_send_limit, scheduled_by, withdraw_sends};
+use madops_base::seams::pages::{clean_email_html, html_text};
+use madops_base::shared::email::{AUTO_GENERATED, MAX_EMAIL_HTML, normalise_email};
 use madops_base::shared::hidden_addresses::{CopyRole, copy_stopped};
+use madops_base::shared::html_text::{HtmlNode, body_end, end_tags, parse_html, text_content};
 use madops_base::shared::html::escape_html;
 use madops_base::shared::js;
 use madops_base::shared::links::{LinkPlace, link_origin};
 use madops_base::shared::still_due::STILL_DUE_TOOLS;
-use madops_base::shared::wallet_refusal::{wallet_not_sent, wallet_refused};
-use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, Tool, UndoRule, WhenRefused, estimate_at, handler};
+use madops_base::shared::wall_clock::date_of;
+use madops_base::shared::wallet_refusal::{is_wallet_stop, wallet_not_sent, wallet_refused, wallet_stop};
+use madops_base::shared::still_due::told_in_trash;
+use madops_base::shared::words;
+use madops_base::tenant::{PrincipalKind, is_ai};
+use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, TakesAway, Tool, UndoRule, WhenRefused, estimate_at, handler};
+use madops_base::visit_source::campaign_links;
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::common::{address_at, address_key, call_tool, contact_of, pass_up, sees_contact, sender_name, sub_account_name, user_of};
-use crate::document::is_plain;
+use crate::common::{address_at, address_key, call_tool, pass_up, sees_contact, sender_name, sub_account_name, user_of};
+use crate::document::{is_plain, link_works, placeholder_link};
 use crate::objects::{EMAIL, load_row, log_change_json};
 use crate::providers::email;
-use crate::schemas::{ONE_LINE, attachment, email_record, header_text, id, instant, purpose, template_values};
+use crate::schemas::{ONE_LINE, attachment, email_record, header_text, id, instant, purpose, run_values, template_values};
 use crate::system_email::{FramedEmail, SystemFrame, frame_system_email, system_allowed, system_email};
 use crate::tokens::{LINK_TOKEN_KIND, LinkClaims, link_expiry, link_url, sign_link};
-use crate::tools::domains::{can_send, connect_sending, default_sender, live_domain, sender_by_address, verified_reply_to, warm_up_place};
+use crate::tools::domains::{can_send, connect_sending, default_sender, live_domain, ready_sender, sender_by_address, verified_reply_to};
+use crate::tools::events::tracked_email_id;
 use crate::tools::settings::{Checked, check_address, validation_settings};
 use crate::tools::templates::{RenderOptions, at_version, live_template, render_template};
 
@@ -49,10 +55,12 @@ const CAP_RETRY_SECONDS: u64 = 15 * 60;
 const BY_MACHINE: [PrincipalKind; 3] = [PrincipalKind::System, PrincipalKind::Workflow, PrincipalKind::LiveAiAgent];
 pub const EMAIL_TRACKING: &str = "tracking.email.get";
 const ADDRESSES: &str = "contacts.addresses.get";
+const CONSENT_CHECK: &str = "consent.check";
 const PERSONALIZE: &str = "links.personalize";
 const BRAND_THEME: &str = "brands.theme.get";
+pub const PUBLIC_PROFILE: &str = "clients.public-profile.get";
+pub const PUBLIC_IMAGE: &str = "media.files.public-link";
 const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
-const MASKED: &str = "••••";
 pub const CANCELLED_DETAIL: &str = "Not sent: its send was cancelled before it went.";
 
 static ONE_LINE_TEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(ONE_LINE).expect("a fixed pattern"));
@@ -96,7 +104,7 @@ pub fn email_out(row: &Value) -> Value {
         "contactId": field("contact_id"),
         "from": field("from_address"),
         "to": field("to_addresses"),
-        "subject": field("subject"),
+        "subject": hide_secrets_in(&field("subject")),
         "purpose": field("purpose"),
         "topic": field("topic"),
         "status": field("status"),
@@ -121,6 +129,7 @@ pub fn email_out(row: &Value) -> Value {
 #[derive(Clone, Debug, Default)]
 pub struct NewEmail {
     pub id: Option<String>,
+    pub code: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
@@ -189,19 +198,14 @@ pub fn dispatch_channel(via: &str, own_provider: Option<&str>) -> String {
 }
 
 async fn own_provider_for(ctx: &Ctx, domain_id: &str) -> Result<Option<(String, String)>, Error> {
-    let listed = ctx.tools().call("own-providers.list", json!({ "kind": "email" })).await?;
-    let CallResult::Ok { data, .. } = listed else { return Ok(None) };
+    let data = ctx.tools().call("own-providers.list", json!({ "kind": "email" })).await?.into_result()?;
     let found = data.get("providers").and_then(Value::as_array).and_then(|list| {
         list.iter().find(|p| s(p, "status") != "disconnected" && strings(p.get("domainIds")).iter().any(|d| d == domain_id)).cloned()
     });
     Ok(found.map(|p| (s(&p, "id").to_owned(), s(&p, "provider").to_owned())))
 }
 
-pub async fn insert_email(ctx: &Ctx, db: &Db, place: &Place, e: NewEmail) -> Result<Value, Error> {
-    insert_for_domain(ctx, db, place, e, None).await
-}
-
-async fn insert_for_domain(ctx: &Ctx, db: &Db, place: &Place, mut e: NewEmail, warming: Option<(&madops_base::db::Row, i64)>) -> Result<Value, Error> {
+pub async fn insert_email(ctx: &Ctx, db: &Db, place: &Place, mut e: NewEmail) -> Result<Value, Error> {
     let id = e.id.clone().unwrap_or_else(new_id);
     if !ONE_LINE_TEXT.is_match(&e.subject) {
         return Err(invalid("subject", "The subject must be one line: no line breaks or other control characters.").into());
@@ -209,16 +213,12 @@ async fn insert_for_domain(ctx: &Ctx, db: &Db, place: &Place, mut e: NewEmail, w
     if e.from_name.as_deref().is_some_and(|name| !ONE_LINE_TEXT.is_match(name)) {
         return Err(invalid("fromName", "The sender's name must be one line: no line breaks or other control characters.").into());
     }
-    let gate = gate_of(ctx, db, place, &e.status, GateInput { to: &e.to, cc: &e.cc, bcc: &e.bcc, contact_id: e.contact_id.as_deref(), purpose: &e.purpose, topic: e.topic.as_deref(), leaving: false }).await?;
-    let warm_up = match warming {
-        Some((domain, now)) if gate.stop.is_none() && e.status == "queued" && e.purpose == "marketing" => warm_up_stop(db, place, domain, now).await?,
-        _ => None,
-    };
-    if let Some(stop) = gate.stop.as_ref().or(warm_up.as_ref()) {
+    let gate = gate_of(ctx, db, place, &e.status, GateInput { to: &e.to, cc: &e.cc, bcc: &e.bcc, contact_id: e.contact_id.as_deref(), purpose: &e.purpose, topic: e.topic.as_deref(), leaving: false, trashed: told_in_trash(e.still_due.as_ref()) }).await?;
+    if let Some(stop) = &gate.stop {
         e.status = stop.status.to_owned();
         e.block_reason = Some(stop.reason.to_owned());
         e.status_detail = Some(stop.detail.clone());
-        e.due_at = stop.due_at.clone();
+        e.due_at = None;
     }
     let not_sent_to = if gate.stop.is_some() { Vec::new() } else { not_sent_of(&gate.dropped) };
     if !not_sent_to.is_empty() {
@@ -227,12 +227,19 @@ async fn insert_for_domain(ctx: &Ctx, db: &Db, place: &Place, mut e: NewEmail, w
         e.bcc = bcc;
     }
     let queued = e.status == "queued" || (e.status == "held" && e.due_at.is_some());
-    let keeps = queued || (e.status == "blocked" && e.block_reason.as_deref() == Some("wallet-empty"));
-    let html = e.html.as_deref().map(mask_app_links);
-    let text = e.text.as_deref().map(mask_app_links);
-    let send_html = if keeps && html != e.html { e.html.clone() } else { None };
-    let send_text = if keeps && text != e.text { e.text.clone() } else { None };
+    let keeps = queued || (e.status == "blocked" && is_wallet_stop(e.block_reason.as_deref()));
+    let html = e.html.as_deref().map(hide_secrets);
+    let text = e.text.as_deref().map(hide_secrets);
+    let subject = if keeps { e.subject.clone() } else { hide_secrets(&e.subject) };
+    let whole = |given: &Option<String>, shown: &Option<String>| given.as_deref().map(|t| with_code(t, e.code.as_deref())).filter(|t| keeps && shown.as_ref() != Some(t));
+    let (send_html, send_text) = (whole(&e.html, &html), whole(&e.text, &text));
     let now = ctx.now();
+    let sender = &ctx.tenant.principal;
+    let author = match &sender.on_behalf_of {
+        _ if !is_ai(sender.kind) || ctx.written_by_ai() => (sender.kind, &sender.id),
+        Some(user) => (PrincipalKind::User, user),
+        None => (PrincipalKind::System, &sender.id),
+    };
     let opt_json = |v: &Option<Value>| v.as_ref().map_or(Param::Null, Param::json);
     db.query(
         "INSERT INTO email_messages (sub_account_id, account_id, id, message_id, contact_id, mailbox_id, template_id, from_address, from_name, to_addresses, cc_addresses,
@@ -251,7 +258,7 @@ async fn insert_for_domain(ctx: &Ctx, db: &Db, place: &Place, mut e: NewEmail, w
             Param::from(e.from_name.clone()),
             Param::array(&e.to),
             Param::array(&e.cc),
-            Param::from(e.subject.as_str()),
+            Param::from(subject),
             Param::from(html.clone()),
             Param::from(text.clone()),
             Param::json(&Value::Array(e.attachments.clone())),
@@ -265,8 +272,8 @@ async fn insert_for_domain(ctx: &Ctx, db: &Db, place: &Place, mut e: NewEmail, w
             Param::from(e.via.as_str()),
             Param::from(e.test),
             Param::from(e.due_at.clone()),
-            Param::from(ctx.tenant.principal.kind.as_str()),
-            Param::from(ctx.tenant.principal.id.as_str()),
+            Param::from(author.0.as_str()),
+            Param::from(author.1.as_str()),
             Param::from(iso_ms(now)),
             Param::array(&e.bcc),
             Param::from(e.own_provider.as_ref().map(|(_, provider)| provider.clone())),
@@ -340,7 +347,7 @@ async fn queue_email(ctx: &Ctx, db: &Db, e: Queue<'_>) -> Result<(), Error> {
             purpose: e.purpose.to_owned(),
             after_seconds,
             reservation_id: if e.status == "queued" { e.reservation_id.map(str::to_owned) } else { None },
-            sender: if waits { scheduled_by(&ctx.tenant, "email.send") } else { None },
+            sender: scheduled_by(&ctx.tenant, "email.send").filter(|_| waits).map(|sender| DispatchSender { started_with: Some(ctx.listed_as.clone()), ..sender }),
             contact_id: e.contact_id.map(str::to_owned),
         },
     )
@@ -353,12 +360,11 @@ pub struct Stop {
     pub status: &'static str,
     pub reason: &'static str,
     pub detail: String,
-    pub due_at: Option<String>,
     pub why: Option<String>,
 }
 
 fn stop(status: &'static str, reason: &'static str, detail: String) -> Stop {
-    Stop { status, reason, detail, due_at: None, why: None }
+    Stop { status, reason, detail, why: None }
 }
 
 fn health_stop(domain: &Value) -> Stop {
@@ -366,20 +372,9 @@ fn health_stop(domain: &Value) -> Stop {
     stop("held", "health-paused", js::trim(&detail).to_owned())
 }
 
-async fn warm_up_stop(db: &Db, place: &Place, domain: &madops_base::db::Row, now: i64) -> Result<Option<Stop>, Error> {
-    let Some(wait) = warm_up_place(db, place, domain, now).await? else { return Ok(None) };
-    let day = wait.due_at.get(..10).unwrap_or(&wait.due_at).to_owned();
-    Ok(Some(Stop {
-        status: "held",
-        reason: "warm-up",
-        detail: format!("Held: {} is warming up and has sent its {} emails for today; it goes on {day}.", domain.string("domain"), wait.daily_limit),
-        due_at: Some(wait.due_at),
-        why: None,
-    }))
-}
-
-fn day(value: &str) -> String {
-    madops_base::js::date_parse(value).map(|ms| iso_ms(ms as i64)[..10].to_owned()).unwrap_or_default()
+async fn day(db: &Db, place: &Place, value: &str) -> Result<String, Error> {
+    let Some(at) = madops_base::js::date_parse(value) else { return Ok(String::new()) };
+    Ok(date_of(at, &place_zone(db, place).await?).into_string())
 }
 
 pub async fn suppression_stop(db: &Db, place: &Place, to: &str, purpose: &str, topic: Option<&str>, now: i64) -> Result<Option<Stop>, Error> {
@@ -392,7 +387,7 @@ pub async fn suppression_stop(db: &Db, place: &Place, to: &str, purpose: &str, t
     if let Some(found) = platform {
         return Ok(Some(Stop {
             why: Some("bounced".into()),
-            ..stop("blocked", "suppressed", format!("Not sent: email to {to} bounced on {} because the mailbox does not exist, so no business can email it for now.", day(&found.string("at"))))
+            ..stop("blocked", "suppressed", format!("Not sent: email to {to} bounced on {} because the mailbox does not exist, so no business can email it for now.", day(db, place, &found.string("at")).await?))
         }));
     }
     let own = rows(
@@ -406,29 +401,23 @@ pub async fn suppression_stop(db: &Db, place: &Place, to: &str, purpose: &str, t
     if let Some(bounce) = find("bounce") {
         return Ok(Some(Stop {
             why: Some("bounced".into()),
-            ..stop("blocked", "suppressed", format!("Not sent: email to {to} bounced on {}. An Admin may clear the bounce in the suppression list.", day(&bounce.string("at"))))
+            ..stop("blocked", "suppressed", format!("Not sent: email to {to} bounced on {}. An Admin may clear the bounce in the suppression list.", day(db, place, &bounce.string("at")).await?))
         }));
     }
     if let Some(complaint) = find("complaint") {
         return Ok(Some(Stop {
             why: Some("marked as spam".into()),
-            ..stop("blocked", "suppressed", format!("Not sent: {to} marked an email from this business as spam on {}.", day(&complaint.string("at"))))
+            ..stop("blocked", "suppressed", format!("Not sent: {to} marked an email from this business as spam on {}.", day(db, place, &complaint.string("at")).await?))
         }));
     }
     if purpose != "marketing" {
         return Ok(None);
     }
-    if let Some(unsubscribed) = find("unsubscribe") {
-        return Ok(Some(Stop {
-            why: Some("unsubscribed".into()),
-            ..stop("blocked", "unsubscribed", format!("Not sent: {to} unsubscribed from this business's marketing email on {}.", day(&unsubscribed.string("at"))))
-        }));
-    }
     let prefs = one(db, "SELECT topics FROM email_preferences WHERE sub_account_id = $1 AND account_id = $2 AND address = $3", params![place.sub_account_id.as_str(), place.account_id.as_str(), to]).await?;
     if let Some(Value::Array(topics)) = prefs.map(|p| p.value("topics")) {
         let topics: Vec<String> = topics.iter().filter_map(Value::as_str).map(str::to_owned).collect();
-        if topic.is_none_or(|t| !topics.iter().any(|x| x == t)) {
-            let kept_topics = if topics.is_empty() { "no".to_owned() } else { topics.join(", ") };
+        if !topics.is_empty() && topic.is_none_or(|t| !topics.iter().any(|x| x == t)) {
+            let kept_topics = topics.join(", ");
             let not = match topic {
                 Some(t) if !t.is_empty() => format!(", not {t}"),
                 _ => String::new(),
@@ -442,7 +431,7 @@ pub async fn suppression_stop(db: &Db, place: &Place, to: &str, purpose: &str, t
     Ok(None)
 }
 
-async fn consent_stop(ctx: &Ctx, contact_id: Option<&str>, to: &str, purpose: &str) -> Result<Option<Stop>, Error> {
+async fn consent_stop(ctx: &Ctx, contact_id: Option<&str>, to: &str, purpose: &str, trashed: bool) -> Result<Option<Stop>, Error> {
     let mut input = Map::new();
     if let Some(contact_id) = contact_id {
         input.insert("contactId".into(), json!(contact_id));
@@ -450,7 +439,9 @@ async fn consent_stop(ctx: &Ctx, contact_id: Option<&str>, to: &str, purpose: &s
     input.insert("destination".into(), json!({ "email": to }));
     input.insert("channel".into(), json!("email"));
     input.insert("purpose".into(), json!(purpose));
-    let decision = match call_tool(ctx, "consent.check", Value::Object(input), None).await? {
+    input.insert("ai".into(), json!(ctx.written_by_ai()));
+    input.insert("trashed".into(), json!(trashed));
+    let decision = match call_tool(ctx, CONSENT_CHECK, Value::Object(input), None).await? {
         CallResult::Err(error) if error.code == ErrorCode::UnknownTool => {
             return Ok(Some(Stop {
                 why: Some("consent could not be checked".into()),
@@ -478,8 +469,8 @@ pub fn consent_why(refusal: Option<&str>) -> String {
     }
 }
 
-async fn personalized(ctx: &Ctx, words: &str, contact_id: &str) -> Result<String, Error> {
-    if !words.contains("/go/") {
+async fn personalized(ctx: &Ctx, words: &str, contact_id: &str, to: &str) -> Result<String, Error> {
+    if (!words.contains("/go/") && !words.contains("/links/")) || !holds_email(ctx, contact_id, to, false).await? {
         return Ok(words.to_owned());
     }
     match call_tool(ctx, PERSONALIZE, json!({ "text": words, "contactId": contact_id }), None).await? {
@@ -488,12 +479,16 @@ async fn personalized(ctx: &Ctx, words: &str, contact_id: &str) -> Result<String
     }
 }
 
-async fn holds_email(ctx: &Ctx, contact_id: &str, address: &str) -> Result<bool, Error> {
-    let contact = match call_tool(ctx, ADDRESSES, json!({ "id": contact_id }), Some(format!("addresses:{contact_id}"))).await? {
-        CallResult::Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
-        CallResult::Err(error) => return Err(pass_up(error)),
-        CallResult::Ok { data, .. } => data,
-    };
+async fn addresses_of(ctx: &Ctx, contact_id: &str, trashed: bool) -> Result<Option<Value>, Error> {
+    match call_tool(ctx, ADDRESSES, json!({ "id": contact_id, "trashed": trashed }), Some(format!("addresses:{contact_id}"))).await? {
+        CallResult::Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+        CallResult::Err(error) => Err(pass_up(error)),
+        CallResult::Ok { data, .. } => Ok(Some(data)),
+    }
+}
+
+async fn holds_email(ctx: &Ctx, contact_id: &str, address: &str, trashed: bool) -> Result<bool, Error> {
+    let Some(contact) = addresses_of(ctx, contact_id, trashed).await? else { return Ok(false) };
     let wanted = js::to_lower(js::trim(address));
     let mut own: Vec<Option<String>> = vec![text_of(&contact, "email")];
     for e in contact.get("emails").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -510,6 +505,7 @@ pub struct GateInput<'a> {
     pub purpose: &'a str,
     pub topic: Option<&'a str>,
     pub leaving: bool,
+    pub trashed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -569,11 +565,11 @@ pub async fn send_gate(ctx: &Ctx, db: &Db, place: &Place, input: GateInput<'_>) 
         return Ok(Gate { stop: None, dropped });
     }
     let contact_id = match (input.contact_id, input.to.first()) {
-        (Some(contact_id), Some(first)) if holds_email(ctx, contact_id, first).await? => Some(contact_id),
+        (Some(contact_id), Some(first)) if holds_email(ctx, contact_id, first, input.trashed).await? => Some(contact_id),
         _ => None,
     };
     for (index, address) in input.to.iter().enumerate() {
-        if let Some(found) = consent_stop(ctx, if index == 0 { contact_id } else { None }, address, input.purpose).await? {
+        if let Some(found) = consent_stop(ctx, if index == 0 { contact_id } else { None }, address, input.purpose, input.trashed).await? {
             return Ok(Gate { stop: Some(found), dropped });
         }
     }
@@ -581,7 +577,7 @@ pub async fn send_gate(ctx: &Ctx, db: &Db, place: &Place, input: GateInput<'_>) 
         if dropped.iter().any(|d| d.role == *role && &d.address == address) {
             continue;
         }
-        if let Some(found) = consent_stop(ctx, None, address, input.purpose).await? {
+        if let Some(found) = consent_stop(ctx, None, address, input.purpose, false).await? {
             copy_stop(&mut dropped, *role, address, found);
         }
     }
@@ -610,7 +606,8 @@ pub fn email_consent(row: &Value) -> Value {
             all
         }
     };
-    json!({ "channel": "email", "purpose": row.get("purpose"), "checks": checks })
+    let ai = row.get("created_by_kind").and_then(Value::as_str).and_then(PrincipalKind::parse).is_some_and(is_ai);
+    json!({ "channel": "email", "purpose": row.get("purpose"), "ai": ai, "trashed": told_in_trash(row.get("still_due")), "checks": checks })
 }
 
 pub fn email_charge(row: &Value) -> Value {
@@ -625,8 +622,64 @@ pub fn email_charge(row: &Value) -> Value {
     json!({ "item": EMAIL_ITEM, "units": recipients_of(row).max(1) })
 }
 
+pub async fn business_logo(ctx: &Ctx) -> Result<Option<String>, Error> {
+    let CallResult::Ok { data: profile, .. } = call_tool(ctx, PUBLIC_PROFILE, json!({}), Some("system-email-business".into())).await? else { return Ok(None) };
+    let Some(file) = str_in(&profile, "logoFileId") else { return Ok(None) };
+    let CallResult::Ok { data: image, .. } = call_tool(ctx, PUBLIC_IMAGE, json!({ "id": file }), Some("system-email-logo".into())).await? else { return Ok(None) };
+    Ok(str_in(&image, "publicUrl").map(str::to_owned))
+}
+
+async fn footer_of(ctx: &Ctx, purpose: &str) -> Result<(bool, bool), Error> {
+    Ok(match call_tool(ctx, EMAIL_TRACKING, json!({ "purpose": purpose }), Some("tracking:footer".into())).await? {
+        CallResult::Ok { data, .. } => (data["address"] == true, data["unsubscribe"] == true),
+        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => (true, purpose == "marketing"),
+        CallResult::Err(error) => return Err(pass_up(error)),
+    })
+}
+
+const UNSUBSCRIBE_WORDS: [&str; 14] = [
+    "unsubscribe", "abmelden", "abbestellen", "désabonn", "désinscri", "darse de baja", "darme de baja", "disiscriv", "descadastr", "afmelden", "uitschrijven", "отписаться", "відписатися", "إلغاء الاشتراك",
+];
+
+fn unsubscribes_itself(html: Option<&str>, text: Option<&str>) -> bool {
+    static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://[^\s<>()\[\]]+").unwrap());
+    static UNSUBSCRIBE_ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[/.?&=]unsub(scribe)?([/.?&=#]|$)").unwrap());
+    static LEFT_EMPTY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[?&;][^=&]+=(&|#|$)").unwrap());
+    let counts = |href: &str, words: &dyn Fn() -> String| {
+        let named = || {
+            let words = words().to_lowercase();
+            UNSUBSCRIBE_WORDS.iter().any(|word| words.contains(word))
+        };
+        !href.contains("{{") && !LEFT_EMPTY.is_match(href) && link_works(href) && !placeholder_link(href) && (UNSUBSCRIBE_ADDRESS.is_match(href) || named())
+    };
+    match html {
+        Some(html) => {
+            let nodes = parse_html(html);
+            let mut pending: Vec<&HtmlNode> = nodes.iter().collect();
+            while let Some(node) = pending.pop() {
+                let HtmlNode::Element(element) = node else { continue };
+                if element.name == "a" && element.ended && element.attr("href").is_some_and(|href| counts(js::trim(href), &|| text_content(&element.children))) {
+                    return true;
+                }
+                if element.name != "blockquote" {
+                    pending.extend(&element.children);
+                }
+            }
+            false
+        }
+        None => text.unwrap_or_default().lines().filter(|line| !line.trim_start().starts_with('>')).any(|line| {
+            let mut from = 0;
+            URL.find_iter(line).any(|url| {
+                let words = line[from..url.start()].rsplit(['.', '!', '?', ',']).next().unwrap_or_default();
+                from = url.end();
+                counts(url.as_str().trim_end_matches(['.', ',', ';', '!']), &|| words.to_owned())
+            })
+        }),
+    }
+}
+
 async fn footer_address(ctx: &Ctx, place: &Place) -> Result<Option<String>, Error> {
-    let CallResult::Ok { data, .. } = call_tool(ctx, "sending-businesses.list", json!({ "limit": 200 }), None).await? else { return Ok(None) };
+    let data = call_tool(ctx, "sending-businesses.list", json!({ "limit": 200 }), None).await?.into_result()?;
     let list = data.get("sendingBusinesses").and_then(Value::as_array).cloned().unwrap_or_default();
     let Some(mine) = list.iter().find(|b| strings(b.get("subAccountIds")).iter().any(|id| *id == place.sub_account_id)) else { return Ok(None) };
     let Some(address) = mine.get("postalAddress").filter(|a| a.is_object()) else { return Ok(None) };
@@ -648,7 +701,7 @@ pub fn tracked_reply_to(email_id: &str, reply_domain: &str) -> String {
 pub async fn link_token(db: &Db, claims: &LinkClaims) -> Result<String, Error> {
     let token = sign_link(email().link_key(), claims);
     let expiry = link_expiry(&claims.purpose, claims.at);
-    add_public_token(db, &NewPublicToken { kind: LINK_TOKEN_KIND.into(), value: Some(claims_part(&token).to_owned()), expires_at: expiry.map(|e| e as i64), uuid: false }).await?;
+    add_public_token(db, &NewPublicToken { kind: LINK_TOKEN_KIND.into(), value: Some(claims_part(&token).to_owned()), expires_at: expiry.map(|e| e as i64), plain: false }).await?;
     Ok(token)
 }
 
@@ -666,7 +719,11 @@ pub struct MarketingLinks {
     pub html: String,
 }
 
-pub async fn marketing_links(ctx: &Ctx, db: &Db, place: &Place, email_id: &str, to: &str, address: Option<&str>) -> Result<MarketingLinks, Error> {
+fn footer_labels(language: &str) -> [String; 2] {
+    ["server.email.unsubscribe", "server.email.preferences"].map(|key| words::words(language, key, &[]))
+}
+
+async fn marketing_links(ctx: &Ctx, db: &Db, place: &Place, email_id: &str, to: &str, address: Option<&str>) -> Result<MarketingLinks, Error> {
     let claims = |purpose: &str| LinkClaims {
         purpose: purpose.into(),
         account_id: place.account_id.clone(),
@@ -681,12 +738,23 @@ pub async fn marketing_links(ctx: &Ctx, db: &Db, place: &Place, email_id: &str, 
     let mut headers = Map::new();
     headers.insert("List-Unsubscribe".into(), json!(format!("<{unsubscribe}>")));
     headers.insert("List-Unsubscribe-Post".into(), json!("List-Unsubscribe=One-Click"));
-    let text = format!("\n\n--\n{}Unsubscribe: {unsubscribe}\nEmail preferences: {preferences}", address.map_or_else(String::new, |a| format!("{a}\n")));
+    let language = place_language(db, place).await?;
+    let [leave, choose] = footer_labels(language);
+    let text = format!("\n\n--\n{}{}\n{}", address.map_or_else(String::new, |a| format!("{a}\n")), words::labelled(language, &leave, &unsubscribe), words::labelled(language, &choose, &preferences));
     let html = format!(
-        "<p style=\"font-family:Arial,sans-serif;font-size:12px;color:#6b7280\">{}<a href=\"{unsubscribe}\">Unsubscribe</a> &middot; <a href=\"{preferences}\">Email preferences</a></p>",
-        address.map_or_else(String::new, |a| format!("{}<br>", escape_html(a)))
+        "{}<a href=\"{unsubscribe}\">{}</a> &middot; <a href=\"{preferences}\">{}</a>",
+        address.map_or_else(String::new, |a| format!("{}<br>", escape_html(a))),
+        escape_html(&leave),
+        escape_html(&choose)
     );
     Ok(MarketingLinks { unsubscribe, preferences, headers, text, html })
+}
+
+fn with_footer(html: &str, words: &str) -> String {
+    let style = "font-family:Arial,sans-serif;font-size:12px;line-height:18px;color:#6b7280";
+    let Some(end) = body_end(html) else { return format!("{html}{}<p style=\"{style}\">{words}</p>", end_tags(html)) };
+    let row = format!("<table role=\"presentation\" align=\"center\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;max-width:600px;margin:0 auto\"><tr><td align=\"center\" style=\"padding:16px 24px 32px;text-align:center;{style}\">{words}</td></tr></table>");
+    format!("{}{}{row}{}", &html[..end], end_tags(&html[..end]), &html[end..])
 }
 
 struct Answered {
@@ -695,12 +763,16 @@ struct Answered {
     thread: Value,
 }
 
-async fn answered_through(db: &Db, place: &Place, user_id: &str, ids: &[String]) -> Result<Option<Answered>, Error> {
+async fn answered_through(ctx: &Ctx, db: &Db, place: &Place, ids: &[String]) -> Result<Option<Answered>, Error> {
+    let user_id = user_of(ctx);
+    if ids.is_empty() || user_id.is_none() && ctx.tenant.principal.kind != PrincipalKind::LiveAiAgent {
+        return Ok(None);
+    }
     let found = rows(
         db,
         "SELECT mm.conversation_message_id, mm.mailbox_id, mb.address, mm.provider_id, mm.thread_id, mm.rfc_message_id, mm.references_ids
      FROM email_mailbox_mail mm JOIN email_mailboxes mb ON mb.sub_account_id = mm.sub_account_id AND mb.account_id = mm.account_id AND mb.id = mm.mailbox_id
-     WHERE mm.sub_account_id = $1 AND mm.account_id = $2 AND mm.conversation_message_id = ANY ($3::uuid[]) AND mb.owner_id = $4 AND mb.status <> 'disconnected'",
+     WHERE mm.sub_account_id = $1 AND mm.account_id = $2 AND mm.conversation_message_id = ANY ($3::uuid[]) AND (mb.owner_id = $4 OR mb.visibility = 'shared') AND mb.status <> 'disconnected'",
         &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::array(ids), Param::from(user_id)],
     )
     .await?;
@@ -723,13 +795,52 @@ async fn answered_through(db: &Db, place: &Place, user_id: &str, ids: &[String])
     Ok(None)
 }
 
+async fn sends_from(db: &Db, place: &Place, user_id: Option<&str>, came_to: &[String], answered: Option<&Answered>) -> Result<Option<String>, Error> {
+    for address in came_to {
+        let address = match tracked_email_id(address) {
+            None => Some(address.to_lowercase()),
+            Some(tracked) => {
+                one(db, "SELECT from_address FROM email_messages WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![place.sub_account_id.as_str(), place.account_id.as_str(), tracked.as_str()])
+                    .await?
+                    .and_then(|r| r.str("from_address"))
+            }
+        };
+        if let Some(address) = address
+            && let Some(sender) = sender_by_address(db, place, &address).await?
+            && can_send(live_domain(db, place, &sender.string("domain_id"), false).await?.as_ref())
+        {
+            return Ok(Some(address));
+        }
+    }
+    if let Some(answered) = answered {
+        return Ok(Some(answered.address.clone()));
+    }
+    let sender = match ready_sender(db, place, user_id).await? {
+        None => default_sender(db, place, user_id).await?,
+        ready => ready,
+    };
+    Ok(sender.map(|r| r.string("address")))
+}
+
+pub async fn pick_sender(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let user_id = user_of(&ctx);
+    let answered = answered_through(&ctx, db, &place, &strings(input.get("answers"))).await?;
+    let from = match sends_from(db, &place, user_id.as_deref(), &strings(input.get("cameTo")), answered.as_ref()).await? {
+        Some(from) => from,
+        None => email().neutral_from().await?,
+    };
+    Ok(json!({ "from": from }))
+}
+
 fn str_in<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str)
 }
 
-fn quota(message: String, capped: bool) -> Error {
-    let mut error = ToolError::new(ErrorCode::QuotaExceeded, message);
-    if capped {
+fn quota(reason: &str, why: &str) -> Error {
+    let mut error = ToolError::wallet_refused(reason, format!("{}{why}", wallet_refused(reason, None)));
+    if reason == "daily_cap" || reason == "monthly_cap" {
         error.retry_after_seconds = Some(CAP_RETRY_SECONDS);
     }
     error.into()
@@ -766,7 +877,9 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let input_purpose = str_in(&input, "purpose").unwrap_or_default().to_owned();
     let bulk = input.get("bulk") == Some(&Value::Bool(true));
-    if (input_purpose == "marketing" || bulk) && cc.len() + bcc.len() > 0 {
+    let to_many = input_purpose == "marketing" || bulk;
+    let (shows_address, unsubscribe_on) = if to_many || input.get("system").is_some() { footer_of(&ctx, &input_purpose).await? } else { (true, false) };
+    if (input_purpose == "marketing" || bulk && unsubscribe_on) && cc.len() + bcc.len() > 0 {
         return Err(setup_problem(invalid(
             if !cc.is_empty() { "cc" } else { "bcc" },
             "A marketing or bulk email goes to its one recipient alone: its unsubscribe link is theirs, so it takes no Cc or Bcc.",
@@ -774,28 +887,20 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .into());
     }
     let contact_id = str_in(&input, "contactId").map(str::to_owned);
+    let trashed = ctx.tenant.principal.kind == PrincipalKind::System && told_in_trash(input.get("stillDue"));
     let contact = match &contact_id {
         None => None,
-        Some(id) => Some(contact_of(&ctx, id).await?.ok_or_else(not_found)?),
+        Some(id) => Some(addresses_of(&ctx, id, trashed).await?.ok_or_else(not_found)?),
     };
     let user_id = user_of(&ctx);
-    let answers = strings(input.get("answers"));
-    let answered = match &user_id {
-        Some(user) if !answers.is_empty() => answered_through(db, &place, user, &answers).await?,
-        _ => None,
-    };
     let from_input = str_in(&input, "from").map(str::to_owned);
-    let chosen = match from_input.clone().or_else(|| answered.as_ref().map(|a| a.address.clone())) {
-        Some(chosen) => Some(chosen),
-        None => default_sender(db, &place, user_id.as_deref()).await?.map(|r| r.string("address")),
+    let answers = strings(input.get("answers"));
+    let answered = answered_through(&ctx, db, &place, &answers).await?;
+    let chosen = match &from_input {
+        Some(from) => Some(from.clone()),
+        None => sends_from(db, &place, user_id.as_deref(), &strings(input.get("cameTo")), answered.as_ref()).await?,
     };
-    let neutral = chosen.is_none()
-        && one(db, "SELECT 1 FROM email_domains WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND status = 'verified' LIMIT 1", params![place.sub_account_id.as_str(), place.account_id.as_str()])
-            .await?
-            .is_none();
-    if chosen.is_none() && !neutral {
-        return Err(setup_problem(invalid("from", "An email needs a verified sender address in \"from\", and this Sub-account has no default sender.")).into());
-    }
+    let neutral = chosen.is_none();
     let from = match &chosen {
         None => deps.neutral_from().await?,
         Some(chosen) => address_key(chosen),
@@ -803,16 +908,14 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if neutral {
         connect_sending(db, &place).await?;
     }
-    let mailbox = match &user_id {
-        None => None,
-        Some(user) => one(
-            db,
-            "SELECT * FROM email_mailboxes WHERE sub_account_id = $1 AND account_id = $2 AND owner_id = $3 AND address = $4 AND status <> 'disconnected' ORDER BY connected_at DESC LIMIT 1",
-            params![place.sub_account_id.as_str(), place.account_id.as_str(), user.as_str(), from.as_str()],
-        )
-        .await?
-        .map(|r| r.to_json()),
-    };
+    let through = answered.as_ref().map(|a| a.mailbox_id.clone());
+    let mailbox = one(
+        db,
+        "SELECT * FROM email_mailboxes WHERE sub_account_id = $1 AND account_id = $2 AND (id = $3 OR owner_id = $4) AND address = $5 AND status <> 'disconnected' ORDER BY id IS NOT DISTINCT FROM $3 DESC, connected_at DESC LIMIT 1",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(through), Param::from(user_id.clone()), Param::from(from.as_str())],
+    )
+    .await?
+    .map(|r| r.to_json());
     let mut sender = None;
     let mut domain = None;
     if let Some(mailbox) = &mailbox {
@@ -841,10 +944,12 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => None,
     };
 
-    let mut html = str_in(&input, "html").map(str::to_owned);
+    let mut html = str_in(&input, "html").filter(|html| !js::trim(html).is_empty()).map(|html| clean_email_html(&deps.platform()?.seams, html)).transpose()?;
     let mut text = str_in(&input, "text").map(str::to_owned);
     let mut subject = str_in(&input, "subject").map(str::to_owned);
+    let mut without: Vec<String> = Vec::new();
     if let Some(template_id) = str_in(&input, "templateId") {
+        let by_itself = bulk || ctx.tenant.principal.kind == PrincipalKind::Workflow;
         let template = live_template(db, &place, template_id, false).await?.ok_or_else(not_found)?;
         let shown = at_version(&template, input.get("templateVersion").and_then(Value::as_i64));
         let rendered = render_template(
@@ -853,14 +958,21 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
             &place,
             &shown,
             RenderOptions {
-                contact_id: contact_id.as_deref(),
+                contact_id: str_in(&input, "aboutContactId").or(contact_id.as_deref()),
                 values: crate::schemas::values_of(input.get("values").unwrap_or(&Value::Null)),
+                run_values: input.get("runValues"),
                 preview_text: str_in(&input, "previewText"),
                 device: "desktop",
                 mode: "light",
+                whole: by_itself,
+                as_written: false,
             },
         )
         .await?;
+        if rendered.held || !(by_itself || rendered.empty.is_empty()) {
+            return Err(invalid("templateId", empty_merge_fields_words(&rendered.empty)).into());
+        }
+        without = rendered.empty.clone();
         if !is_plain(&shown.get("document").and_then(Value::as_array).cloned().unwrap_or_default()) && html.is_none() {
             html = Some(rendered.html.clone());
         }
@@ -875,13 +987,19 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if html.is_none() && text.is_none() {
         return Err(invalid("text", "An email needs a body: give text, html or a template.").into());
     }
+    let shows_link = unsubscribe_on && !unsubscribes_itself(html.as_deref(), text.as_deref());
     if let Some(contact) = &contact_id {
         if let Some(h) = &html {
-            html = Some(personalized(&ctx, h, contact).await?);
+            html = Some(personalized(&ctx, h, contact, &to).await?);
         }
         if let Some(t) = &text {
-            text = Some(personalized(&ctx, t, contact).await?);
+            text = Some(personalized(&ctx, t, contact, &to).await?);
         }
+    }
+    let named = |key: &str| input.get("values").and_then(|v| v.get(key)).and_then(Value::as_str);
+    if let (true, Some(name), Some(campaign)) = (bulk, named("campaign.name"), named("campaign.id")) {
+        html = html.map(|h| campaign_links(&h, true, name, campaign));
+        text = text.map(|t| campaign_links(&t, false, name, campaign));
     }
     let mut text = match text {
         Some(t) => t,
@@ -890,6 +1008,7 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Some(h) => html_text(&deps.platform()?.seams, h)?,
         },
     };
+    let words = if str_in(&input, "text").is_none() { json!(hide_secrets(&text)) } else { Value::Null };
     let attachments = input.get("attachments").and_then(Value::as_array).cloned().unwrap_or_default();
     let bytes: usize = attachments.iter().map(|a| base64_len(s(a, "contentBase64"))).sum();
     if bytes > MAX_ATTACHMENT_BYTES {
@@ -899,12 +1018,11 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ours = mailbox.is_none() && own.is_none();
     let held = ctx.reservation.clone();
     if let (true, Some(HeldReservation::Refused { reason, .. }), true) = (ours, &held, bulk) {
-        let capped = reason == "daily_cap" || reason == "monthly_cap";
-        let checks = if validation_settings(db, &place).await?.enabled { " It also pays for each address check before its email goes." } else { "" };
-        return Err(quota(format!("{}{checks}", wallet_refused(reason, None)), capped));
+        let checks = if validation_settings(db, &place).await?.enabled { " Each address check before an email is a paid service too." } else { "" };
+        return Err(quota(reason, checks));
     }
     let mut stopped: Option<Stop> = match (&held, ours) {
-        (Some(HeldReservation::Refused { reason, .. }), true) => Some(stop("blocked", "wallet-empty", wallet_not_sent(reason, None))),
+        (Some(HeldReservation::Refused { reason, .. }), true) => Some(stop("blocked", wallet_stop(reason), wallet_not_sent(reason, None))),
         _ => None,
     };
     if stopped.is_none() {
@@ -934,10 +1052,7 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let settings = validation_settings(db, &place).await?;
         if settings.enabled {
             match check_address(&ctx, db, &place, &to, settings.recheck_after_days, now).await? {
-                Checked::Refused { reason, .. } => {
-                    let capped = reason == "daily_cap" || reason == "monthly_cap";
-                    return Err(quota(format!("{} It pays for each address check before its email goes.", wallet_refused(&reason, None)), capped));
-                }
+                Checked::Refused { reason, .. } => return Err(quota(&reason, " It pays for each address check before its email goes.")),
                 Checked::Result { result, checked_at, .. } => {
                     let checked_iso = madops_base::js::date_parse(&checked_at).map_or(checked_at.clone(), |ms| iso_ms(ms as i64));
                     validation = Some(json!({ "result": result, "checkedAt": checked_iso }));
@@ -963,7 +1078,7 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let system = match (asked, &contact_id) {
         (Some(mut asked), Some(contact)) if asked.action.is_some() => {
             if let Some(action) = asked.action.as_mut() {
-                action.url = personalized(&ctx, &action.url, contact).await?;
+                action.url = personalized(&ctx, &action.url, contact, &to).await?;
             }
             Some(asked)
         }
@@ -971,30 +1086,39 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let mut footer_links: Vec<(String, String)> = Vec::new();
     let mut postal: Option<String> = None;
-    if input_purpose == "marketing" || bulk {
-        postal = footer_address(&ctx, &place).await?;
-        let links = marketing_links(&ctx, db, &place, &id, &to, postal.as_deref()).await?;
-        headers = links.headers.clone();
+    if to_many {
+        if shows_address {
+            postal = footer_address(&ctx, &place).await?;
+        }
+        let links = if unsubscribe_on || input_purpose == "marketing" && ours { Some(marketing_links(&ctx, db, &place, &id, &to, postal.as_deref()).await?) } else { None };
+        if let Some(links) = &links {
+            headers = links.headers.clone();
+        }
+        let line = links.filter(|_| shows_link);
         if system.is_some() {
-            footer_links.push(("Unsubscribe".into(), links.unsubscribe.clone()));
-            footer_links.push(("Email preferences".into(), links.preferences.clone()));
-        } else {
-            text = format!("{text}{}", links.text);
+            if let Some(links) = line {
+                let [leave, choose] = footer_labels(place_language(db, &place).await?);
+                footer_links.push((leave, links.unsubscribe));
+                footer_links.push((choose, links.preferences));
+            }
+        } else if let Some((plain, marked)) = line.map(|links| (links.text, links.html)).or_else(|| postal.as_deref().map(|a| (format!("\n\n--\n{a}"), escape_html(a)))) {
+            text = format!("{text}{plain}");
             if let Some(h) = &html {
-                html = Some(if h.contains("</body>") { h.replacen("</body>", &format!("{}</body>", links.html), 1) } else { format!("{h}{}", links.html) });
+                html = Some(with_footer(h, &marked));
             }
         }
     } else if let Some(unsubscribe) = str_in(&input, "unsubscribe") {
+        let language = place_language(db, &place).await?;
+        let [leave, _] = footer_labels(language);
         headers = Map::new();
         headers.insert("List-Unsubscribe".into(), json!(format!("<{unsubscribe}>")));
         headers.insert("List-Unsubscribe-Post".into(), json!("List-Unsubscribe=One-Click"));
         if system.is_some() {
-            footer_links.push(("Unsubscribe".into(), unsubscribe.to_owned()));
+            footer_links.push((leave, unsubscribe.to_owned()));
         } else {
-            text = format!("{text}\n\n--\nUnsubscribe: {unsubscribe}");
+            text = format!("{text}\n\n--\n{}", words::labelled(language, &leave, unsubscribe));
             if let Some(h) = &html {
-                let footer = format!("<p style=\"font-family:Arial,sans-serif;font-size:12px;color:#6b7280\"><a href=\"{}\">Unsubscribe</a></p>", escape_html(unsubscribe));
-                html = Some(if h.contains("</body>") { h.replacen("</body>", &format!("{footer}</body>"), 1) } else { format!("{h}{footer}") });
+                html = Some(with_footer(h, &format!("<a href=\"{}\">{}</a>", escape_html(unsubscribe), escape_html(&leave))));
             }
         }
     }
@@ -1008,18 +1132,18 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
             CallResult::Ok { data, .. } => data.get("colours").and_then(|c| c.get("primary")).and_then(Value::as_str).map(str::to_owned),
             CallResult::Err(_) => None,
         };
-        if postal.is_none() {
+        if postal.is_none() && shows_address {
             postal = footer_address(&ctx, &place).await?;
         }
         let framed = frame_system_email(
             system,
             FramedEmail { subject: &subject, html: html.as_deref(), text: &text },
-            SystemFrame { business: business.clone(), colour, from: vec![postal.clone().unwrap_or_else(|| business.clone())], links: footer_links },
+            SystemFrame { business: business.clone(), logo: business_logo(&ctx).await?, colour, from: vec![postal.clone().unwrap_or_else(|| business.clone())], links: footer_links },
         );
         html = Some(framed.html);
         text = framed.text;
     }
-    if mailbox.is_none() && (BY_MACHINE.contains(&ctx.tenant.principal.kind) || ctx.not_by_a_person()) {
+    if (mailbox.is_none() || ctx.tenant.principal.kind == PrincipalKind::LiveAiAgent) && (BY_MACHINE.contains(&ctx.tenant.principal.kind) || ctx.not_by_a_person()) {
         headers.insert(AUTO_GENERATED.0.into(), json!(AUTO_GENERATED.1));
     }
     let country = contact
@@ -1047,9 +1171,9 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         about.or(own_reply).or(sender_reply)
     } else {
         own_reply.or(sender_reply).or_else(|| match &domain {
-            Some(d) => Some(tracked_reply_to(&id, &d.string("reply_domain"))),
-            None if neutral => Some(tracked_reply_to(&id, &deps.zones().neutral_reply_domain)),
-            None => None,
+            Some(d) if !d.value("records").as_array().is_some_and(|all| all.iter().any(|r| r["kind"] == "mx" && r["status"] != "verified")) => Some(tracked_reply_to(&id, &d.string("reply_domain"))),
+            None if !neutral => None,
+            _ => Some(tracked_reply_to(&id, &deps.zones().neutral_reply_domain)),
         })
     };
     let reserved_id = match &held {
@@ -1058,6 +1182,7 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let new = NewEmail {
         id: Some(id.clone()),
+        code: str_in(&input, "code").map(str::to_owned),
         to: vec![to.clone()],
         cc,
         bcc,
@@ -1077,17 +1202,14 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         status: if scheduled.is_some() { "held".into() } else { stopped.as_ref().map_or("queued", |s| s.status).to_owned() },
         block_reason: if scheduled.is_some() { None } else { stopped.as_ref().map(|s| s.reason.to_owned()) },
         status_detail: match scheduled {
-            Some(at) => Some(format!("Scheduled for {}; consent, suppression and warm-up are checked again when it goes.", iso_ms(at))),
+            Some(at) => Some(format!("Scheduled for {}; consent and suppression are checked again when it goes.", iso_ms(at))),
             None => stopped.as_ref().map(|s| s.detail.clone()),
         },
         reply_to,
         via: if mailbox.is_some() { "mailbox".into() } else if own.is_some() { "own-provider".into() } else { "ours".into() },
         own_provider: own.clone(),
         test: false,
-        due_at: match scheduled {
-            Some(at) => Some(iso_ms(at)),
-            None => stopped.as_ref().and_then(|s| s.due_at.clone()),
-        },
+        due_at: scheduled.map(iso_ms),
         reply_thread: match (&mailbox, &answered) {
             (Some(m), Some(a)) if a.mailbox_id == s(m, "id") => Some(a.thread.clone()),
             _ => None,
@@ -1099,13 +1221,18 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         reservation_id: if ours { reserved_id.clone() } else { None },
         tracking: Some(tracking),
     };
-    let row = insert_for_domain(&ctx, db, &place, new, domain.as_ref().map(|d| (d, now))).await?;
+    let row = insert_email(&ctx, db, &place, new).await?;
     if let Some(reserved) = &reserved_id {
         if !ours || s(&row, "status") != "queued" {
             release_usage(&ctx, format!("email:release:{id}"), reserved)?;
         }
     }
-    Ok(email_out(&row))
+    let mut out = email_out(&row);
+    out["text"] = words;
+    if !without.is_empty() {
+        out["without"] = json!(without);
+    }
+    Ok(out)
 }
 
 fn send_estimate(input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
@@ -1125,21 +1252,23 @@ pub fn send_tool() -> Tool {
     record_tool(Tool {
         name: "email.send",
         title: "Send an email",
-        description: "Sends one email through our sending (or the caller's connected mailbox when \"from\" is its address), from a verified sender address; without \"from\", a reply goes through the caller's own connected mailbox only when the conversation's email came through it; otherwise it goes from their own default sender, else the Sub-account's, never silently from a personal mailbox. Suppression, unsubscribes, consent, a paused marketing stream and warm-up do not refuse the call: the email is recorded as \"blocked\" (never sent) or \"held\" (goes later), saying why. Marketing email carries a one-click unsubscribe and, in its footer, the business's postal address when it has one.",
+        description: "Sends one email through our sending (or the caller's connected mailbox when \"from\" is its address), from a verified sender address; without \"from\", a reply goes through the connected mailbox the conversation's email came through, when it is the caller's own or shared with the team; otherwise it goes from their own default sender, else the Sub-account's, else its first ready one, or ours when it has none, never silently from a personal mailbox. Suppression, unsubscribes, consent and a paused marketing stream do not refuse the call: the email is recorded as \"blocked\" (never sent) or \"held\" (goes later), saying why. Marketing email carries a one-click unsubscribe and, in its footer, our unsubscribe link and the business's postal address when it has one; tracking.set turns either off.",
         input: z::object([
             ("to", z::string()),
             ("contactId", id().optional()),
+            ("aboutContactId", z::internal_field(id(), &["conversations.send"]).optional()),
             ("from", z::string().optional()),
             ("fromName", header_text().trim().min(1).optional()),
             ("replyTo", z::string().max(320).optional()),
             ("notice", z::object([("replyTo", z::string().max(320).optional())]).optional()),
             ("subject", header_text().min(1).optional()),
-            ("html", z::string().optional()),
+            ("html", z::string().max(MAX_EMAIL_HTML).optional()),
             ("text", z::string().optional()),
             ("templateId", id().optional()),
             ("templateVersion", z::number().int().positive().optional()),
             ("previewText", z::string().max(500).optional()),
             ("values", template_values().optional()),
+            ("runValues", z::internal_field(run_values(), &["conversations.send"]).optional()),
             ("purpose", purpose()),
             ("topic", z::string().optional()),
             ("cc", z::array(z::string()).optional()),
@@ -1147,20 +1276,22 @@ pub fn send_tool() -> Tool {
             ("attachments", z::array(attachment()).optional()),
             ("messageId", id().optional()),
             ("answers", z::array(id()).max(50).optional()),
+            ("cameTo", z::internal_field(z::array(z::string()), &["conversations.send"]).optional()),
             ("bulk", z::boolean().optional()),
             ("bulkJobId", z::internal_field(id(), &["conversations.send"]).optional()),
+            ("code", z::internal_field(z::string().regex("^[0-9]{6}$", None), &["conversations.send"]).optional()),
             ("unsubscribe", z::url().optional()),
             ("stillDue", still_due.optional()),
             ("scheduledAt", instant().optional()),
             ("system", system_email().optional()),
         ]),
-        output: email_record(),
+        output: email_record().extend([("text", z::string().nullable().describe("The words a template or the html gave the email, without its footer; null when the text was given."))]).extend([("without", z::array(z::string()).optional())]),
         tables: vec!["email_messages"],
         action_class: ActionClass::Irreversible,
         principals: PRINCIPALS.to_vec(),
         consent: true,
         permission: Permission { module: "conversations", action: RoleAction::Send },
-        includes: vec!["sending-businesses.list", EMAIL_TRACKING, SEND_LIMIT_CHECK, ADDRESSES, PERSONALIZE, BRAND_THEME],
+        includes: vec!["sending-businesses.list", "own-providers.list", EMAIL_TRACKING, SEND_LIMIT_CHECK, CONSENT_CHECK, ADDRESSES, PERSONALIZE, BRAND_THEME, PUBLIC_PROFILE, PUBLIC_IMAGE, "custom-values.list", "phone-numbers.list"],
         spends: Some(Spends {
             estimate: Arc::new(send_estimate),
             reserve: Some(Arc::new(|input: &Value| {
@@ -1194,14 +1325,14 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if s(&email_row, "status") != "blocked" {
         return Ok(kept(&ctx, email_out(&email_row)));
     }
-    if s(&email_row, "block_reason") != "wallet-empty" {
+    if !is_wallet_stop(email_row.get("block_reason").and_then(Value::as_str)) {
         return Err(invalid("messageId", "This email was stopped by something other than the Wallet, which sending it again does not fix; its status says why.").into());
     }
     let send_html = text_of(&email_row, "send_html");
     let send_text = text_of(&email_row, "send_text");
     let html = text_of(&email_row, "html");
     let text = text_of(&email_row, "text");
-    if send_html.is_none() && send_text.is_none() && [&html, &text].iter().any(|part| part.as_deref().is_some_and(|p| p.contains(MASKED))) {
+    if send_html.is_none() && send_text.is_none() && [&html, &text].iter().any(|part| part.as_deref().is_some_and(|p| p.contains(HIDDEN))) {
         return Err(invalid("messageId", "Its whole email was not kept, so its links would not open: send it as a new email.").into());
     }
     let words_html = send_html.or(html).unwrap_or_default();
@@ -1218,7 +1349,7 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None
     };
     let mut stopped = match &held {
-        Some(HeldReservation::Refused { reason, .. }) => Some(stop("blocked", "wallet-empty", wallet_not_sent(reason, None))),
+        Some(HeldReservation::Refused { reason, .. }) => Some(stop("blocked", wallet_stop(reason), wallet_not_sent(reason, None))),
         _ => None,
     };
     let sender = if s(&email_row, "via") == "ours" { sender_by_address(db, &place, s(&email_row, "from_address")).await? } else { None };
@@ -1247,12 +1378,10 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
             purpose: &purpose_of,
             topic: email_row.get("topic").and_then(Value::as_str),
             leaving: false,
+            trashed: told_in_trash(email_row.get("still_due")),
         },
     )
     .await?;
-    if gate.stop.is_none() && stopped.is_none() && purpose_of == "marketing" && let Some(d) = &domain {
-        stopped = warm_up_stop(db, &place, d, now).await?;
-    }
     let final_stop = gate.stop.clone().or(stopped);
     let (copies_cc, copies_bcc) = if gate.stop.is_none() { without_dropped(&cc, &bcc, &gate.dropped) } else { (cc.clone(), bcc.clone()) };
     let mut not_sent_to = email_row.get("copies_not_sent").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1261,7 +1390,6 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let detail = final_stop.as_ref().map(|s| s.detail.clone());
     let status = final_stop.as_ref().map_or("queued", |s| s.status);
-    let due_at = final_stop.as_ref().and_then(|s| s.due_at.clone());
     if status == "blocked" && final_stop.as_ref().map(|s| s.reason) == email_row.get("block_reason").and_then(Value::as_str) && detail.as_deref() == email_row.get("status_detail").and_then(Value::as_str) {
         return Ok(kept(&ctx, email_out(&email_row)));
     }
@@ -1271,11 +1399,11 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
             release_usage(&ctx, format!("email:release:{email_id}:{hold_id}"), hold_id)?;
         }
     }
-    let forgets = status == "blocked" && final_stop.as_ref().map(|s| s.reason) != Some("wallet-empty");
+    let forgets = status == "blocked" && !is_wallet_stop(final_stop.as_ref().map(|s| s.reason));
     db.query(
-        "UPDATE email_messages SET status = $4, block_reason = $5, status_detail = $6, due_at = $7,
-           send_html = CASE WHEN $8 THEN NULL ELSE send_html END, send_text = CASE WHEN $8 THEN NULL ELSE send_text END, cc_addresses = $9, bcc_addresses = $10,
-           copies_not_sent = $11::jsonb, version = version + 1
+        "UPDATE email_messages SET status = $4, block_reason = $5, status_detail = $6, due_at = NULL,
+           subject = CASE WHEN $7 THEN $11 ELSE subject END, send_html = CASE WHEN $7 THEN NULL ELSE send_html END, send_text = CASE WHEN $7 THEN NULL ELSE send_text END, cc_addresses = $8, bcc_addresses = $9,
+           copies_not_sent = $10::jsonb, version = version + 1
          WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
         &[
             Param::from(place.sub_account_id.as_str()),
@@ -1284,17 +1412,17 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Param::from(status),
             Param::from(final_stop.as_ref().map(|s| s.reason)),
             Param::from(detail.clone()),
-            Param::from(due_at.clone()),
             Param::from(forgets),
             Param::array(&copies_cc),
             Param::array(&copies_bcc),
             Param::json(&Value::Array(not_sent_to)),
+            Param::from(hide_secrets(s(&email_row, "subject"))),
         ],
     )
     .await?;
     let after = load_row(db, &place, &EMAIL, &email_id, false).await?.ok_or_else(|| Error::other(format!("the email {email_id} is gone")))?.to_json();
     log_change_json(&ctx, &EMAIL, Some(&email_row), &after);
-    if status == "queued" || (status == "held" && due_at.is_some()) {
+    if status == "queued" {
         let reserved = match &held {
             Some(HeldReservation::Reserved { id, .. }) => Some(id.as_str()),
             _ => None,
@@ -1305,7 +1433,7 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Queue {
                 id: &email_id,
                 status,
-                due_at: due_at.as_deref(),
+                due_at: None,
                 via: s(&email_row, "via"),
                 own_provider: email_row.get("own_provider").and_then(Value::as_str),
                 purpose: &purpose_of,
@@ -1322,7 +1450,7 @@ pub fn retry_tool() -> Tool {
     record_tool(Tool {
         name: "email.retry",
         title: "Send again an email the Wallet stopped",
-        description: "For Conversations' retry of a message only (conversations.messages.retry): the email of that message, which our sending recorded as not sent because the Wallet could not cover it (blocked, wallet-empty), goes through the send path again from its own record, with the whole email it was written with: the Wallet's hold per recipient, a paused marketing stream and warm-up, where an agent may send, the send gate (suppressions, unsubscribes, preferences, consent) and the dispatcher. The answer is the email as it now stands: queued, held for later, or blocked again saying why. One that went on already is answered as it is.",
+        description: "For Conversations' retry of a message only (conversations.messages.retry): the email of that message, which our sending recorded as not sent because the Wallet stopped it, goes through the send path again from its own record, with the whole email it was written with: the Wallet's hold per recipient, a paused marketing stream, where an agent may send, the send gate (suppressions, unsubscribes, preferences, consent) and the dispatcher. The answer is the email as it now stands: queued, held for later, or blocked again saying why. One that went on already is answered as it is.",
         input: z::object([("messageId", id())]),
         output: email_record(),
         tables: vec!["email_messages"],
@@ -1332,7 +1460,7 @@ pub fn retry_tool() -> Tool {
         consent: true,
         permission: Permission { module: "conversations", action: RoleAction::Send },
         nested_in: Some(vec!["conversations.messages.retry"]),
-        includes: vec![SEND_LIMIT_CHECK, ADDRESSES],
+        includes: vec![SEND_LIMIT_CHECK, CONSENT_CHECK, ADDRESSES],
         spends: Some(Spends {
             estimate: Arc::new(|_input, price| {
                 estimate_at(
@@ -1399,11 +1527,12 @@ pub fn bulk_cancel_tool() -> Tool {
     record_tool(Tool {
         name: "email.bulk.cancel",
         title: "Cancel a bulk send's emails not yet gone",
-        description: "For an email Campaign's cancel (email-campaigns.cancel) and a bulk send's (conversations.bulk.cancel, inside records.bulk.cancel) only: the emails of its bulk sends (records.bulk.start's jobs) that have not left, queued, held for a later day while a domain warms up, scheduled, or held until sending resumes or a person approves, are cancelled, so none of them goes. Emails already sent stay sent. Answers how many were cancelled, and the conversation messages of those that were.",
+        description: "For an email Campaign's cancel (email-campaigns.cancel) and a bulk send's (conversations.bulk.cancel, inside records.bulk.cancel) only: the emails of its bulk sends (records.bulk.start's jobs) that have not left, queued, scheduled, or held until sending resumes or a person approves, are cancelled, so none of them goes. Emails already sent stay sent. Answers how many were cancelled, and the conversation messages of those that were.",
         input: z::object([("bulkJobIds", z::array(id()).min(1).max(50))]),
         output: z::object([("cancelled", z::number().int()), ("messageIds", z::array(id()))]),
         tables: vec!["email_messages"],
         action_class: ActionClass::Irreversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::none("A cancelled email is not sent; send the Campaign again as a copy to reach its readers."),
         permission: Permission { module: "email", action: RoleAction::Send },
         nested_in: Some(vec!["email-campaigns.cancel", "conversations.bulk.cancel"]),

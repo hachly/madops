@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::Datelike;
 use madops_base::context::{CallResult, Ctx, OutsideOptions};
-use madops_base::db::{Param, database_now};
+use madops_base::db::{Db, Param, database_now};
 use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError, fields_in_words};
 use madops_base::front::start::whatwg_url;
 use madops_base::ids::new_id;
@@ -16,30 +16,41 @@ use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
 use madops_base::kit::secrets;
 use madops_base::record::Place;
-use madops_base::record::access::user_in_sub_account;
+use madops_base::record::changes::field_label;
 use madops_base::record::fields::{LoadFields, check_value, hidden_keys, load_fields};
-use madops_base::record::filter::{FilterEnvOptions, QueryOptions, Reader, filter_env, query_records};
-use madops_base::record::merge::MergeSpot;
+use madops_base::record::filter::{FilterEnvOptions, QueryOptions, Reader, filter_env, is_money_field, operators_for, query_records, value_holds};
+use madops_base::record::merge::{MergeSpot, fill_blank};
+use madops_base::record::merge_fields::{INSTANT, contact_phone_field, custom_value_field};
+use madops_base::record::search::says;
+use madops_base::record::tags::tags_called;
+use madops_base::record::util::place_of;
 use madops_base::secrets::PutSecret;
-use madops_base::seams::code_runtime::{FetchAnswer, FetchRequest, Reach, reach_out};
+use madops_base::seams::code_runtime::{FetchAnswer, FetchRequest, NetworkIssue, Reach, ReachFailure, reach_out_detailed};
+use madops_base::shared::only_merge_field;
 use madops_base::shared::local_time::{LocalUnit, add_days, date_of, instant_at, is_local_date, is_time_zone, next_first_date, offset_at, weekday_of};
-use madops_base::shared::phone::contact_zone;
+use madops_base::shared::phone::{contact_zone, zone_from_home};
 use madops_base::url::form_urlencoded;
-use madops_base::z::{self, number_string};
+use madops_base::z::{self, js_trim, number_string};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::approvals::{APPROVAL_COLUMNS, ApprovalRow, log_approval};
+use crate::approvals::{APPROVAL_COLUMNS, ApprovalRow, answerers, log_approval, names_of_users, tell_answerers};
 use crate::catalogue::POST_APPROVAL_TOOL;
-use crate::definition::{conditions, merge_fields, render, render_deep};
-use crate::enrollments::{EnrollmentRow, StepRuns, enrollments_here};
+use crate::definition::{FlatCondition, StepValues, WORKFLOW_FIELDS, choice_path, conditions, merge_fields, met_path, render, render_deep, steps_of};
+use crate::enrollments::{ALREADY_ACTIVE, EnrollmentRow, StepRuns, enrollments_here};
 use crate::js::{Obj, text as as_text};
+use crate::listen::PAID_WAITS;
 use crate::program::{HELD, LONGEST_WAIT_MS, Pinned, SEND_BRANCH, waits_for_send};
 use crate::store::db_of;
 use crate::timed::timed_now;
-use crate::tools::acting::{Done, Refused, act, ask_person, data_of, plain};
+use crate::tools::appointments::{AppointmentNow, CANCELLED, GIVEN, NO_DATE, fact_start, known_since, tied_minutes, tied_offset, WAITED_FOR, waited_for};
+use crate::tools::acting::{Done, Refused, act, ask_person, data_of, plain, refuse};
 use crate::tools::common::{catalogue, network};
+use crate::tools::plans::answering;
+use crate::tools::plans::none_linked;
 use crate::tools::windows::{in_words, window_shut};
+use madops_base::js::truthy;
+use madops_base::json::str_of as s;
 
 pub type Values = Arc<dyn Fn(&str, Option<&MergeSpot>) -> Option<Value> + Send + Sync>;
 pub type Untrusted = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -49,17 +60,20 @@ pub struct StepRun {
     pub row: EnrollmentRow,
     pub pinned: Arc<Pinned>,
     pub record: Obj,
+    pub contact: Obj,
+    pub contact_id: Option<String>,
     pub values: Values,
     pub untrusted: Untrusted,
     pub facts: Obj,
+    pub unproven: bool,
     pub log: Arc<[Value]>,
     pub check: bool,
+    pub test: bool,
     pub held: Option<StepRuns>,
+    pub appointment: Option<AppointmentNow>,
 }
 
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
+pub const UNPROVEN: &str = "The person hasn't proved who they are, so the answer was not sent.";
 
 fn n(value: &Value, key: &str) -> Option<f64> {
     value.get(key).and_then(Value::as_f64)
@@ -85,13 +99,8 @@ fn iso(ms: i64) -> String {
     iso_ms(ms)
 }
 
-fn branch_of(branches: Option<&Value>, names: &[&str], at: usize) -> Option<Value> {
-    let list = branches.and_then(Value::as_array)?;
-    let wanted: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-    list.iter()
-        .find(|b| wanted.contains(&s(b, "id").unwrap_or("").to_lowercase()) || wanted.contains(&s(b, "name").unwrap_or("").to_lowercase()))
-        .or_else(|| list.get(at))
-        .cloned()
+pub fn path_of<'a>(step: &'a Value, id: &str) -> Option<&'a Value> {
+    step.get("branches")?.as_array()?.iter().find(|b| s(b, "id") == Some(id))
 }
 
 fn wait_until(run: &StepRun, step: &Value, until: i64, waiting: Option<Value>, output: Obj, reason: &str) -> Done {
@@ -149,54 +158,42 @@ fn waiting_on(kind: &str, reason: &str, request_id: Option<&str>) -> Value {
     json!({ "kind": kind, "reason": reason, "requestId": request_id })
 }
 
-
-pub fn holds_on(value: Option<&Value>, op: &str, want: Option<&Value>) -> bool {
-    let list: Option<Vec<String>> = match value {
-        Some(Value::Array(items)) => Some(
-            items
-                .iter()
-                .map(|v| match v {
-                    Value::Object(o) if o.contains_key("name") => as_text(o.get("name")),
-                    other => as_text(Some(other)),
-                })
-                .collect(),
-        ),
-        _ => None,
-    };
-    let text_of = match &list {
-        Some(list) => list.join(","),
-        None => as_text(value),
-    };
-    let w = as_text(want).to_lowercase();
-    let has = |w: &str| match &list {
-        Some(list) => list.iter().any(|v| v.to_lowercase() == w),
-        None => text_of.to_lowercase() == w,
-    };
-    let micros = match value {
-        Some(Value::Object(o)) => o.get("amountMicros").and_then(Value::as_f64),
-        _ => None,
-    };
-    let n = micros.unwrap_or_else(|| crate::js::number(value));
-    let m = crate::js::number(want);
-    match op {
-        "is" => match micros {
-            None => has(&w),
-            Some(micros) => !w.is_empty() && micros == m,
-        },
-        "is_not" => match micros {
-            None => !has(&w),
-            Some(micros) => w.is_empty() || micros != m,
-        },
-        "contains" => text_of.to_lowercase().contains(&w),
-        "starts_with" => text_of.to_lowercase().starts_with(&w),
-        "empty" | "is_empty" => text_of.is_empty(),
-        "not_empty" => !text_of.is_empty(),
-        "more_than" => !text_of.is_empty() && n.is_finite() && m.is_finite() && n > m,
-        "less_than" => !text_of.is_empty() && n.is_finite() && m.is_finite() && n < m,
-        "before" => matches!((date_parse(&text_of), date_parse(&as_text(want))), (Some(a), Some(b)) if a < b),
-        "after" => matches!((date_parse(&text_of), date_parse(&as_text(want))), (Some(a), Some(b)) if a > b),
-        _ => false,
+fn is_written(definition: &Value, field: &str) -> bool {
+    match field.strip_prefix("steps.").and_then(|output| output.split_once('.')) {
+        Some((id, "comment")) => steps_of(definition).iter().any(|step| id_of(step) == id && s(step, "kind") == Some("interactive")),
+        _ => matches!(field.strip_prefix("trigger.").unwrap_or(field), "body" | "text" | "transcript"),
     }
+}
+
+pub async fn fact_holds(db: &Db, place: &Place, definition: &Value, value: Option<&Value>, leaf: &FlatCondition) -> Result<bool, Error> {
+    if let (true, "contains", Some(Value::String(said))) = (is_written(definition, &leaf.field), leaf.op.as_str(), value) {
+        let phrases = match &leaf.value {
+            Some(Value::String(phrase)) => vec![phrase.clone()],
+            list => crate::js::strings(list.as_ref()),
+        };
+        if phrases.iter().any(|p| !js_trim(p).is_empty()) {
+            return Ok(phrases.iter().any(|phrase| !js_trim(phrase).is_empty() && says(said, phrase)));
+        }
+    }
+    value_holds(db, place, value, &leaf.field, &leaf.op, leaf.value.as_ref()).await
+}
+
+fn unjudged(field: &str, why: &str) -> Error {
+    Refused { message: format!("The condition on {field} cannot be judged: {why}"), setup: true, code: String::new() }.into_error()
+}
+
+fn compared(run: &StepRun, want: &Value, millionths: bool) -> Value {
+    let values = |name: &str, spot: Option<&MergeSpot>| -> Option<Value> {
+        let fact = name.strip_suffix(".money").filter(|fact| millionths && fact.starts_with("trigger."));
+        let amount = fact.and_then(|fact| (run.values)(fact, None)).filter(|v| v.is_number() || v.get("amountMicros").is_some());
+        amount.or_else(|| (run.values)(name, spot))
+    };
+    let field = want.as_str().and_then(|text| only_merge_field(text, WORKFLOW_FIELDS)).filter(|only| only.fallback.is_none());
+    let value = match field {
+        Some(only) => values(&only.field, None).unwrap_or(json!("")),
+        None => render_deep(want, &values),
+    };
+    value.get("amountMicros").cloned().unwrap_or(value)
 }
 
 fn condition_holds<'a>(run: &'a StepRun, condition: Option<&'a Value>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Error>> + Send + 'a>> {
@@ -218,35 +215,46 @@ fn condition_holds<'a>(run: &'a StepRun, condition: Option<&'a Value>) -> std::p
             }
             return Ok(false);
         }
-        let Some(leaf) = conditions(node).into_iter().next() else { return Ok(false) };
-        if leaf.field.starts_with("trigger.") || leaf.field.starts_with("steps.") {
-            return Ok(holds_on((run.values)(&leaf.field, None).as_ref(), &leaf.op, leaf.value.as_ref()));
-        }
+        let Some(mut leaf) = conditions(node).into_iter().next() else { return Ok(false) };
+        let want = leaf.value.take();
         let row = &run.row;
-        let (Some(record_id), Some(record_kind)) = (&row.record_id, &row.record_kind) else { return Ok(false) };
-        let db = db_of(&run.ctx)?;
         let place = Place { sub_account_id: row.sub_account_id.clone(), account_id: row.account_id.clone() };
-        let env = filter_env(db, &place, record_kind, Reader::Context(&run.ctx), FilterEnvOptions::default()).await?;
-        let field = leaf.field.strip_prefix("fields.").unwrap_or(&leaf.field).to_owned();
-        if env.hidden.contains(&field) {
-            return Err(Error::Tool(ToolError::new(
-                ErrorCode::Forbidden,
-                format!("The publisher's Role hides the field \"{field}\", so this step cannot read it to choose a branch. Someone whose Role sees it must publish the workflow again."),
-            )));
+        if leaf.field.starts_with("trigger.") || leaf.field.starts_with("steps.") {
+            let amount = (run.values)(&leaf.field, Some(&MergeSpot { as_data: true, as_money: true, ..MergeSpot::default() })).is_some_and(|v| v.get("amountMicros").is_some());
+            leaf.value = want.map(|want| compared(run, &want, amount && !leaf.field.ends_with(".money")));
+            return match fact_holds(db_of(&run.ctx)?, &place, &run.pinned.definition, (run.values)(&leaf.field, None).as_ref(), &leaf).await {
+                Err(Error::Tool(error)) if error.code == ErrorCode::InvalidInput => Err(unjudged(&leaf.field, &error.message)),
+                judged => judged,
+            };
         }
-        let mut filter = Map::new();
-        filter.insert("field".into(), json!(field));
-        filter.insert("op".into(), json!(leaf.op));
-        if let Some(value) = &leaf.value {
-            filter.insert("value".into(), value.clone());
+        let db = db_of(&run.ctx)?;
+        let gone = || "the field no longer exists.".to_owned();
+        let mut why: Option<String> = None;
+        let own = row.record_kind.as_deref().zip(row.record_id.as_deref()).filter(|(kind, _)| *kind != "contact");
+        for (kind, id) in run.contact_id.as_deref().map(|id| ("contact", id)).into_iter().chain(own) {
+            let Some(field) = leaf.field_on(kind, row.record_kind.as_deref() == Some(kind)).map(str::to_owned) else { continue };
+            let mut filter = json!({ "field": field, "op": leaf.op });
+            let env = filter_env(db, &place, kind, Reader::Context(&run.ctx), FilterEnvOptions::default()).await?;
+            if env.hidden.contains(&field) {
+                return Err(Error::Tool(ToolError::new(
+                    ErrorCode::Forbidden,
+                    format!("The publisher's Role hides the field \"{field}\", so this step cannot read it to choose a branch. Someone whose Role sees it must publish the workflow again."),
+                )));
+            }
+            if let Some(want) = &want {
+                filter["value"] = compared(run, want, is_money_field(&env, &field, "field").unwrap_or(false));
+            }
+            let options = QueryOptions { filter: Some(&filter), ids: Some(vec![id.to_owned()]), limit: Some(1), ..QueryOptions::default() };
+            match query_records(db, &env, &run.ctx.visibility, &options).await {
+                Ok(found) if !found.broken.is_empty() => why = why.or_else(|| Some(gone())),
+                Ok(found) => return Ok(found.ids.iter().any(|found| found == id)),
+                Err(Error::Tool(error)) if error.code == ErrorCode::InvalidInput => {
+                    why = if operators_for(&env, &field, "field").is_ok() { Some(error.message) } else { why.or_else(|| Some(gone())) };
+                }
+                Err(error) => return Err(error),
+            }
         }
-        let filter = Value::Object(filter);
-        let options = QueryOptions { filter: Some(&filter), ids: Some(vec![record_id.clone()]), limit: Some(1), ..QueryOptions::default() };
-        match query_records(db, &env, &run.ctx.visibility, &options).await {
-            Ok(found) => Ok(found.broken.is_empty() && found.ids.contains(record_id)),
-            Err(Error::Tool(error)) if error.code == ErrorCode::InvalidInput => Ok(false),
-            Err(error) => Err(error),
-        }
+        why.map_or(Ok(false), |why| Err(unjudged(&leaf.field, &why)))
     })
 }
 
@@ -288,7 +296,7 @@ pub fn router(run: &StepRun, step: &Value) -> Done {
     let branches = branches_of(step);
     let taken = branches
         .iter()
-        .find(|b| crate::js::strings(b.get("values")).iter().any(|v| v.to_lowercase() == value))
+        .find(|b| crate::js::strings(b.get("values")).iter().any(|v| render(v, &*run.values, true).to_lowercase() == value))
         .or_else(|| branches.iter().find(|b| b.get("values").is_none()));
     let Some(taken) = taken else {
         return Done { stops: Some(true), ..plain(None, "skipped", Some(format!("No branch takes the value \"{value}\"."))) };
@@ -444,12 +452,13 @@ pub async fn formatter(run: &StepRun, step: &Value) -> Result<Done, Error> {
     let next = s(step, "next");
     let op = s(step, "op").unwrap_or("");
     let inputs: Vec<Value> = step.get("inputs").and_then(Value::as_array).map(|l| l.iter().map(|i| render_deep(i, &*run.values)).collect()).unwrap_or_default();
-    let options = step.get("options").and_then(Value::as_object).cloned().unwrap_or_default();
-    let shown = json!({ "inputs": inputs, "options": step.get("options").cloned().unwrap_or_else(|| json!({})) });
+    let options = render_deep(step.get("options").unwrap_or(&json!({})), &*run.values).as_object().cloned().unwrap_or_default();
+    let shown = json!({ "inputs": inputs, "options": options });
     if op.starts_with("number.")
         && let Some(bad) = inputs.iter().find(|v| !empty(Some(v)) && !js_number(Some(v)).is_finite())
     {
         return Ok(Done {
+            refused: true,
             input: shown,
             ..plain(next, "skipped", Some(format!("\"{}\" is not a number, so {op} cannot use it; nothing was written.", as_text(Some(bad)))))
         });
@@ -459,7 +468,7 @@ pub async fn formatter(run: &StepRun, step: &Value) -> Result<Done, Error> {
     } else {
         match format(op, &inputs, &options) {
             Ok(value) => value,
-            Err(message) => return Ok(Done { input: shown, ..plain(next, "skipped", Some(message)) }),
+            Err(message) => return Ok(Done { refused: true, input: shown, ..plain(next, "skipped", Some(message)) }),
         }
     };
     let overflow = op.starts_with("number.") && value.is_null();
@@ -468,7 +477,7 @@ pub async fn formatter(run: &StepRun, step: &Value) -> Result<Done, Error> {
         && (overflow || !empty(Some(&value)))
     {
         if overflow {
-            return Ok(plain(next, "skipped", Some(overflow_reason(run, kind, id, write_to).await?)));
+            return Ok(Done { refused: true, ..plain(next, "skipped", Some(overflow_reason(run, kind, id, write_to).await?)) });
         }
         let step_id = id_of(step);
         if kind == "contact" {
@@ -567,98 +576,68 @@ fn unit_ms(unit: &str) -> Option<f64> {
     }
 }
 
-fn for_ms(unit: &str) -> Option<f64> {
+pub fn for_ms(unit: &str) -> Option<f64> {
     if unit == "seconds" { Some(1_000.0) } else { unit_ms(unit) }
 }
 
 const WEEKDAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-fn fact_start(facts: &Obj) -> Option<i64> {
-    let start = [facts.get("startTime"), facts.get("start"), facts.get("startsAt")].into_iter().flatten().find(|v| !v.is_null());
-    start.and_then(Value::as_str).and_then(date_parse)
+async fn appointment_zone(run: &StepRun) -> Result<String, Error> {
+    match &run.appointment {
+        Some(AppointmentNow::On(visit)) => Ok(visit.zone.clone()),
+        _ => window_zone(&run.ctx, &run.contact, &run.pinned).await,
+    }
 }
-
-enum AppointmentNow {
-    Cancelled,
-    Start(i64),
-}
-
-async fn appointment_now(run: &StepRun) -> Result<Option<AppointmentNow>, Error> {
-    let id = run.facts.get("bookingId").and_then(Value::as_str).filter(|i| !i.is_empty());
-    let date = run.facts.get("occurrenceDate").and_then(Value::as_str).filter(|d| !d.is_empty());
-    let named = date.is_some();
-    let (Some(id), Some("contact"), Some(record_id)) = (id, run.row.record_kind.as_deref(), run.row.record_id.as_deref()) else { return Ok(None) };
-    let mut ask = Map::new();
-    ask.insert("id".into(), json!(id));
-    if let Some(date) = date {
-        ask.insert("occurrenceDate".into(), json!(date));
-    }
-    let booking = match run.ctx.tools().call("calendars.bookings.get", Value::Object(ask)).await? {
-        CallResult::Ok { data, .. } => data,
-        CallResult::Err(error) => {
-            return Ok((error.code == ErrorCode::NotFound || (named && error.code == ErrorCode::InvalidInput)).then_some(AppointmentNow::Cancelled));
-        }
-    };
-    if booking.get("contactId").and_then(Value::as_str) != Some(record_id) {
-        return Ok(None);
-    }
-    if s(&booking, "status") == Some("cancelled") {
-        return Ok(Some(AppointmentNow::Cancelled));
-    }
-    let mut start = s(&booking, "start").and_then(date_parse);
-    if !named
-        && booking.get("series").is_some_and(|series| !series.is_null())
-        && let Some(occurrences) = booking.get("occurrences").and_then(Value::as_array)
-    {
-        let Some(from) = fact_start(&run.facts) else { return Ok(None) };
-        let day = s(&booking, "timeZone").filter(|z| is_time_zone(z)).map(|z| date_of(from, z).into_string());
-        let start_of = |o: &Value| s(o, "start").and_then(date_parse);
-        let gone = |o: &Value| s(o, "state") == Some("cancelled") || s(o, "status") == Some("cancelled");
-        let wanted_day = match &day {
-            Some(d) => json!(d),
-            None => Value::Null,
-        };
-        let own = occurrences.iter().find(|o| o.get("originalDate") == Some(&wanted_day)).or_else(|| occurrences.iter().find(|o| !gone(o) && start_of(o).is_some_and(|at| at >= from)));
-        let Some(own) = own.filter(|o| !gone(o)) else { return Ok(Some(AppointmentNow::Cancelled)) };
-        start = start_of(own);
-    }
-    Ok(start.map(AppointmentNow::Start))
-}
-
-const CANCELLED: &str = "appointment cancelled";
 
 pub async fn late_send(run: &StepRun, step: &Value) -> Result<Option<Done>, Error> {
     let steps = crate::definition::steps_of(&run.pinned.definition);
-    let tied_of = |id: Option<&str>| -> Option<Value> {
-        let found = steps.iter().find(|s| id.is_some() && s.get("id").and_then(Value::as_str) == id)?;
-        if found.get("kind").and_then(Value::as_str) != Some("wait") {
-            return None;
-        }
-        found.get("until").and_then(|u| u.get("appointment")).cloned()
-    };
-    let Some(latest) = run.log.iter().rev().find(|entry| tied_of(s(entry, "stepId")).is_some()) else { return Ok(None) };
-    let booking = appointment_now(run).await?;
+    let tied_of = |entry: &Value| steps.iter().find(|w| s(w, "id") == s(entry, "stepId") && tied_minutes(w).is_some());
+    let Some((latest, tied)) = run.log.iter().rev().find_map(|entry| Some((entry, tied_of(entry)?))) else { return Ok(None) };
     let next = s(step, "next");
-    if matches!(booking, Some(AppointmentNow::Cancelled)) {
+    if matches!(run.appointment, Some(AppointmentNow::Cancelled)) {
         return Ok(Some(Done {
             next: None,
             ended: Some(CANCELLED.to_owned()),
             ..plain(next, "skipped", Some("Not sent: the appointment was cancelled, so the Enrollment ended.".to_owned()))
         }));
     }
-    let start = match booking {
-        Some(AppointmentNow::Start(at)) => Some(at),
-        _ => fact_start(&run.facts),
-    };
-    let offset = tied_of(s(latest, "stepId")).and_then(|a| n(&a, "offsetMinutes")).unwrap_or(0.0);
-    if offset < 0.0
-        && let Some(start) = start
-        && start <= timed_now()
-    {
-        let zone = window_zone(&run.ctx, &run.record, &run.pinned).await?;
+    if matches!(run.appointment, Some(AppointmentNow::Given)) {
+        return Ok(Some(Done {
+            next: None,
+            ended: Some(GIVEN.to_owned()),
+            ..plain(next, "skipped", Some("Not sent: the appointment is another Contact's now, so the Enrollment ended.".to_owned()))
+        }));
+    }
+    let Some(start) = fact_start(&run.facts) else { return Ok(None) };
+    let offset = tied_offset(tied, start, &appointment_zone(run).await?).unwrap_or(0);
+    if offset < 0 && start <= timed_now() {
+        let zone = window_zone(&run.ctx, &run.contact, &run.pinned).await?;
         return Ok(Some(plain(next, "skipped", Some(format!("Not sent: the appointment had already started ({}), so this reminder before it was skipped.", in_words(start, &zone))))));
     }
+    if offset < 0
+        && let Some(entered) = known_since(&run.log)
+        && start + offset <= entered
+        && !run.log.iter().rev().take_while(|entry| !std::ptr::eq(*entry, latest)).any(|entry| steps.iter().any(|w| s(w, "kind") == Some("wait") && s(w, "id") == s(entry, "stepId")))
+    {
+        return Ok(Some(plain(next, "skipped", Some("Not sent: the time for this reminder had passed when the appointment was booked or moved.".to_owned()))));
+    }
     Ok(None)
+}
+
+pub async fn no_date_words(ctx: &Ctx, row: &EnrollmentRow, field: &str) -> Result<String, Error> {
+    let defs = load_fields(db_of(ctx)?, &place_of(&ctx.tenant)?, row.record_kind.as_deref(), LoadFields::default()).await?;
+    Ok(format!("The field {} is empty, so the Enrollment stopped here. It goes on once a date is filled in.", field_label(&defs, field)))
+}
+
+fn day_in(run: &StepRun, field: &Value, zone: &str) -> Option<String> {
+    let name = s(field, "name").unwrap_or("");
+    let raw = (run.values)(&format!("record.{name}"), None).filter(|v| !v.is_null()).or_else(|| (run.values)(&format!("record.fields.{name}"), None));
+    let text = as_text(raw.as_ref());
+    if let Some(at) = date_parse(&text).filter(|_| INSTANT.is_match(&text)) {
+        return Some(date_of(at, zone).into_string());
+    }
+    let day: String = text.chars().take(10).collect();
+    is_local_date(&day).then_some(day)
 }
 
 fn until_of(run: &StepRun, step: &Value, now: i64, zone: &str) -> Result<Option<i64>, String> {
@@ -668,18 +647,12 @@ fn until_of(run: &StepRun, step: &Value, now: i64, zone: &str) -> Result<Option<
         return Ok(at.as_str().and_then(date_parse));
     }
     if let Some(field) = until.get("field") {
-        let name = s(field, "name").unwrap_or("");
-        let raw = (run.values)(&format!("record.{name}"), None).filter(|v| !v.is_null()).or_else(|| (run.values)(&format!("record.fields.{name}"), None));
-        let day: String = as_text(raw.as_ref()).chars().take(10).collect();
-        if !is_local_date(&day) {
-            return Err(format!("The field {name} holds no date to wait for."));
-        }
+        let Some(day) = day_in(run, field, zone) else { return Err("There is no date to wait for.".to_owned()) };
         let offset = n(field, "offsetDays").unwrap_or(0.0) as i64;
         return Ok(Some(instant_at(&add_days(&day, offset), s(until, "time").unwrap_or("09:00"), zone)));
     }
-    if let Some(appointment) = until.get("appointment") {
-        let Some(at) = fact_start(&run.facts) else { return Err("There is no appointment to wait for.".to_owned()) };
-        return Ok(Some(at + (n(appointment, "offsetMinutes").unwrap_or(0.0) * 60_000.0) as i64));
+    if until.get("appointment").is_some() {
+        return Err("There is no appointment to wait for.".to_owned());
     }
     let mut day = date_of(now, zone).into_string();
     for _ in 0..9 {
@@ -698,6 +671,47 @@ fn until_of(run: &StepRun, step: &Value, now: i64, zone: &str) -> Result<Option<
     Err("The wait names no time to wait for.".to_owned())
 }
 
+async fn invoice_awaited(run: &StepRun, kind: &str) -> Result<Value, Error> {
+    if run.test {
+        return Ok(json!({ "state": "unpaid" }));
+    }
+    let steps = steps_of(&run.pinned.definition);
+    let made = run.log.iter().rev().find_map(|entry| {
+        let by = steps.iter().find(|step| step.get("id") == entry.get("stepId"))?;
+        let link = s(by, "tool") == Some("payments.payment-link.send");
+        let makes = link || s(by, "kind") == Some("invoice") || s(by, "tool") == Some("payments.invoices.create");
+        let output = entry.get("output").filter(|_| makes && s(by, "document") != Some("estimate"))?;
+        s(if link { output.get("invoice")? } else { output }, "id").map(str::to_owned)
+    });
+    let fact = |name: &str| s_of(&run.facts, name);
+    let deal = run.row.record_id.clone().filter(|_| run.row.record_kind.as_deref() == Some("opportunity"));
+    let mut ask = Map::new();
+    ask.insert("part".into(), json!(if kind == "deposit-paid" { "deposit" } else { "all" }));
+    ask.insert("since".into(), json!(run.row.started_at));
+    for (name, id) in [("invoiceId", made.or_else(|| fact("invoiceId"))), ("opportunityId", deal.or_else(|| fact("opportunityId"))), ("contactId", run.contact_id.clone())] {
+        if let Some(id) = id {
+            ask.insert(name.into(), json!(id));
+        }
+    }
+    data_of(run.ctx.tools().call("payments.invoices.awaited", Value::Object(ask)).await?)
+}
+
+async fn visits_used_up(run: &StepRun, event: &Value) -> Result<bool, Error> {
+    let Some(contact_id) = run.contact_id.clone().filter(|_| !run.test) else { return Ok(false) };
+    let CallResult::Ok { data: found, .. } = run.ctx.tools().call("memberships.visits.list", json!({ "contactIds": [contact_id], "history": true })).await? else { return Ok(false) };
+    let now = &found["balances"][0];
+    let last = found["history"].as_array().into_iter().flatten().find(|entry| s(entry, "kind") != Some("grant"));
+    Ok(now["left"] == 0
+        && now["unlimited"] == false
+        && last.is_some_and(|last| {
+            s(last, "kind") == Some("used") && s(last, "at").and_then(date_parse) >= date_parse(&run.row.started_at) && event.get("offerId").is_none_or(|id| last["offerId"] == *id)
+        }))
+}
+
+fn s_of(facts: &Obj, name: &str) -> Option<String> {
+    facts.get(name).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_owned)
+}
+
 fn event_words(kind: &str) -> &'static str {
     match kind {
         "reply" => "a reply",
@@ -706,16 +720,20 @@ fn event_words(kind: &str) -> &'static str {
         "appointment-booked" => "an appointment",
         "user-reply" => "a User's reply to the Contact",
         "link-click" => "a click on the link",
+        "visits-ended" => "the end of the class visits",
+        "deposit-paid" => "the deposit",
+        "invoice-paid" => "the invoice to be paid",
         _ => "undefined",
     }
 }
 
-pub async fn window_zone(ctx: &Ctx, record: &Obj, pinned: &Pinned) -> Result<String, Error> {
+pub async fn window_zone(ctx: &Ctx, contact: &Obj, pinned: &Pinned) -> Result<String, Error> {
     let named = pinned.definition.get("settings").and_then(|s| s.get("timeZone")).and_then(Value::as_str).unwrap_or("");
     if named != "contact" && named != "sub-account" && is_time_zone(named) {
         return Ok(named.to_owned());
     }
-    let own = if named == "sub-account" { None } else { contact_zone(record.get("timeZone").and_then(Value::as_str), record.get("phone").and_then(Value::as_str), ctx.now()) };
+    let phone = contact.get("phone").and_then(Value::as_str).filter(|_| named != "sub-account");
+    let own = if named == "sub-account" { None } else { contact_zone(contact.get("timeZone").and_then(Value::as_str), phone, ctx.now()) };
     if let Some(own) = own {
         return Ok(own);
     }
@@ -724,7 +742,7 @@ pub async fn window_zone(ctx: &Ctx, record: &Obj, pinned: &Pinned) -> Result<Str
         CallResult::Ok { data, .. } => data.get("value").and_then(Value::as_str).map(str::to_owned),
         CallResult::Err(_) => None,
     };
-    Ok(value.filter(|v| is_time_zone(v)).unwrap_or_else(|| "UTC".to_owned()))
+    Ok(zone_from_home(phone, contact.get("address"), &value.filter(|v| is_time_zone(v)).unwrap_or_else(|| "UTC".to_owned()), ctx.now()))
 }
 
 pub fn days_later(now: i64, days: i64, zone: &str) -> i64 {
@@ -833,10 +851,9 @@ async fn wait_for_conditions(run: &StepRun, step: &Value, conditions: &Value) ->
             None => now + (n(within, "amount").unwrap_or(0.0) * unit_ms(s(within, "unit").unwrap_or("")).unwrap_or(f64::NAN)) as i64,
         },
     };
-    let branches = step.get("branches");
     if condition_holds(run, conditions.get("filter")).await? {
         let reason = if run.check { "The Record now meets the conditions, so the Enrollment went on." } else { "The Record already met the conditions, so the Enrollment went on at once." };
-        return Ok(go_on(run, step, "done", Some(reason.to_owned()), branch_of(branches, &["happened", "met", "yes"], 0).as_ref(), None, Some(json!({ "met": true }))));
+        return Ok(go_on(run, step, "done", Some(reason.to_owned()), path_of(step, met_path(step)), None, Some(json!({ "met": true }))));
     }
     if let Some(within) = within
         && now >= until
@@ -846,7 +863,7 @@ async fn wait_for_conditions(run: &StepRun, step: &Value, conditions: &Value) ->
             step,
             "done",
             Some(format!("The Record did not meet the conditions within {}, so the Enrollment went on without them.", within_words(within))),
-            branch_of(branches, &["timed-out", "timeout", "not-met", "no"], 1).as_ref(),
+            path_of(step, "timed-out"),
             None,
             Some(json!({ "met": false })),
         ));
@@ -855,7 +872,7 @@ async fn wait_for_conditions(run: &StepRun, step: &Value, conditions: &Value) ->
         None => "Waiting until the Record meets the conditions; it is looked at again each time the Record changes.".to_owned(),
         Some(_) => format!(
             "Waiting until the Record meets the conditions, at the latest until {}; it is looked at again each time the Record changes.",
-            in_words(until, &window_zone(&run.ctx, &run.record, &run.pinned).await?)
+            in_words(until, &window_zone(&run.ctx, &run.contact, &run.pinned).await?)
         ),
     };
     let mut output = Obj::new();
@@ -869,10 +886,9 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
         return wait_for_conditions(run, step, conditions).await;
     }
     let step_id = id_of(step);
-    let branches = step.get("branches");
-    let first = branches.and_then(Value::as_array).and_then(|b| b.first()).cloned();
+    let first = path_of(step, met_path(step));
     if let Some(recurring) = step.get("until").and_then(|u| u.get("recurring")) {
-        let zone = window_zone(&run.ctx, &run.record, &run.pinned).await?;
+        let zone = window_zone(&run.ctx, &run.contact, &run.pinned).await?;
         let planned = if run.check { kept(run, step_id).get("until").and_then(Value::as_str).map(str::to_owned) } else { None };
         if let Some(planned) = planned.and_then(|p| date_parse(&p))
             && planned > now + 1_000
@@ -883,13 +899,13 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
             return Ok(wait_until(run, step, planned, Some(waiting_on("wait", &reason, None)), output, &reason));
         }
         if run.check {
-            return Ok(go_on(run, step, "done", Some(format!("The window ({}, {zone} time) opened, so the Enrollment went on.", window_words(recurring))), first.as_ref(), None, None));
+            return Ok(go_on(run, step, "done", Some(format!("The window ({}, {zone} time) opened, so the Enrollment went on.", window_words(recurring))), first, None, None));
         }
         let Some((at, open)) = next_window(recurring, &zone, now) else {
-            return Ok(go_on(run, step, "skipped", Some(format!("The window ({}) never opens, so the Enrollment went on.", window_words(recurring))), first.as_ref(), None, None));
+            return Ok(go_on(run, step, "skipped", Some(format!("The window ({}) never opens, so the Enrollment went on.", window_words(recurring))), first, None, None));
         };
         if open {
-            return Ok(go_on(run, step, "done", Some(format!("The window ({}, {zone} time) was open, so the Enrollment went on at once.", window_words(recurring))), first.as_ref(), None, None));
+            return Ok(go_on(run, step, "done", Some(format!("The window ({}, {zone} time) was open, so the Enrollment went on at once.", window_words(recurring))), first, None, None));
         }
         let reason = format!("Waiting for the window ({}) to open: {}.", window_words(recurring), in_words(at, &zone));
         let mut output = Obj::new();
@@ -905,33 +921,57 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
         };
         let kind = s(event, "kind").unwrap_or("");
         let what = event_words(kind);
-        if let Some(met) = state.get("met").filter(|m| !m.is_null()) {
+        let mut on_its_way = None;
+        if PAID_WAITS.contains(&kind) {
+            let invoice = invoice_awaited(run, kind).await?;
+            let named = s(&invoice, "number").map_or_else(|| "the invoice".to_owned(), |number| format!("invoice {number}"));
+            let part = if kind == "deposit-paid" { format!("The deposit of {named}") } else { format!("{}{}", named[..1].to_uppercase(), &named[1..]) };
+            match s(&invoice, "state") {
+                Some("paid") => return Ok(go_on(run, step, "done", Some(format!("{part} is paid.")), first, None, None)),
+                Some(over @ ("voided" | "closed")) => {
+                    let replaces = waiting_at(&run.log, step_id).map(|at| at as i64);
+                    return Ok(Done { ended: Some(format!("invoice {over}")), replaces, ..plain(None, "done", Some(format!("{part} will not be paid: the invoice was {over}, so the Enrollment ended."))) });
+                }
+                Some("on-its-way") => on_its_way = Some(format!("{part} is on its way from the bank, so the Enrollment waits for it.")),
+                found if now >= until => {
+                    let why = if found == Some("none") { "This Contact and their Opportunity have no open invoice, so nothing was paid in time.".to_owned() } else { format!("{part} was not paid in time.") };
+                    return Ok(go_on(run, step, "done", Some(why), path_of(step, "timed-out"), None, None));
+                }
+                _ => {}
+            }
+        } else if let Some(met) = state.get("met").filter(|m| !m.is_null()) {
             return Ok(go_on(
                 run,
                 step,
                 "done",
                 Some(format!("Got {what} in time.")),
-                branch_of(branches, &["happened", "replied", "yes", "opened", "completed", "booked", "clicked"], 0).as_ref(),
+                path_of(step, met_path(step)),
                 None,
                 Some(json!({ "met": met })),
             ));
         }
+        if kind == "visits-ended" && !run.check && visits_used_up(run, event).await? {
+            return Ok(go_on(run, step, "done", Some("The class visits were used up already, so the Enrollment went on at once.".to_owned()), first, None, None));
+        }
+        if let Some(why) = on_its_way.filter(|_| now >= until) {
+            return Ok(wait_until(run, step, now + 86_400_000, Some(waiting_on("event", &why, None)), state, &why));
+        }
         if now >= until {
-            let bare = what.strip_prefix("a ").or_else(|| what.strip_prefix("the ")).unwrap_or(what);
-            return Ok(go_on(run, step, "done", Some(format!("No {bare} came in time.")), branch_of(branches, &["timed-out", "no-reply", "no", "timeout", "not-opened", "not-clicked"], 1).as_ref(), None, None));
+            let bare = ["a ", "an ", "the "].iter().find_map(|article| what.strip_prefix(article)).unwrap_or(what);
+            return Ok(go_on(run, step, "done", Some(format!("No {bare} came in time.")), path_of(step, "timed-out"), None, None));
         }
         let since = match state.get("since").and_then(Value::as_str) {
             Some(since) => since.to_owned(),
             None => iso(database_now(db_of(&run.ctx)?).await?),
         };
-        let by = in_words(until, &window_zone(&run.ctx, &run.record, &run.pinned).await?);
+        let by = in_words(until, &window_zone(&run.ctx, &run.contact, &run.pinned).await?);
         let mut output = Obj::new();
         output.insert("since".into(), json!(since));
         output.insert("event".into(), json!(kind));
         return Ok(wait_until(run, step, until, Some(waiting_on("event", &format!("Waiting for {what} until {by}."), None)), output, &format!("Waits for {what} until {by}.")));
     }
     let state = if run.check { kept(run, step_id) } else { Obj::new() };
-    let zone = window_zone(&run.ctx, &run.record, &run.pinned).await?;
+    let zone = window_zone(&run.ctx, &run.contact, &run.pinned).await?;
     let until_spec = step.get("until");
     let timed: Option<i64> = match (until_spec, step.get("for")) {
         (None, Some(for_)) => {
@@ -942,12 +982,10 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
         _ => None,
     };
     let tied = until_spec.and_then(|u| u.get("appointment"));
-    let appointment = if tied.is_none() { None } else { state.get("appointment").cloned() };
-    let booking = if tied.is_none() { None } else { appointment_now(run).await? };
-    let cancelled = match &booking {
+    let cancelled = match &run.appointment {
         Some(AppointmentNow::Cancelled) => true,
-        Some(AppointmentNow::Start(_)) => false,
-        None => appointment.as_ref().and_then(|a| a.get("cancelled")) == Some(&Value::Bool(true)),
+        Some(AppointmentNow::On(_) | AppointmentNow::Given) => false,
+        None => state.get("cancelled") == Some(&Value::Bool(true)),
     };
     if cancelled {
         let replaces = waiting_at(&run.log, step_id);
@@ -957,17 +995,27 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
             ..plain(None, "done", Some("The appointment was cancelled, so the Enrollment ended.".to_owned()))
         });
     }
-    let heard = appointment.as_ref().and_then(|a| a.get("start")).and_then(Value::as_str).and_then(date_parse);
-    let start = match tied {
+    if matches!(run.appointment, Some(AppointmentNow::Given)) {
+        return Ok(Done {
+            ended: Some(GIVEN.to_owned()),
+            replaces: waiting_at(&run.log, step_id).map(|r| r as i64),
+            ..plain(None, "done", Some("The appointment is another Contact's now, so the Enrollment ended.".to_owned()))
+        });
+    }
+    if !run.check && waited_for(run, step).await? {
+        return Ok(Done { ended: Some(WAITED_FOR.to_owned()), ..plain(None, "done", Some("Another Enrollment already waits for this appointment here, so this one ended and what follows is done once.".to_owned())) });
+    }
+    if let Some(field) = until_spec.and_then(|u| u.get("field")).filter(|field| day_in(run, field, &zone).is_none()) {
+        return Ok(Done {
+            ended: Some(NO_DATE.to_owned()),
+            replaces: waiting_at(&run.log, step_id).map(|r| r as i64),
+            ..plain(None, "done", Some(no_date_words(&run.ctx, &run.row, s(field, "name").unwrap_or("")).await?))
+        });
+    }
+    let start = tied.and_then(|_| fact_start(&run.facts));
+    let moved = match start {
+        Some(start) => tied_offset(step, start, &appointment_zone(run).await?).map(|offset| start + offset),
         None => None,
-        Some(_) => match booking {
-            Some(AppointmentNow::Start(at)) => Some(at),
-            _ => heard.or_else(|| fact_start(&run.facts)),
-        },
-    };
-    let moved = match (tied, start) {
-        (Some(tied), Some(start)) => Some(start + (n(tied, "offsetMinutes").unwrap_or(0.0) * 60_000.0) as i64),
-        _ => None,
     };
     let until: Result<Option<i64>, String> = match moved {
         Some(moved) => Ok(Some(moved)),
@@ -984,15 +1032,15 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
     };
     let until = match until {
         Ok(Some(until)) => until,
-        Ok(None) => return Ok(go_on(run, step, "skipped", Some("The wait names no time to wait for. The Enrollment went on.".to_owned()), first.as_ref(), None, None)),
-        Err(none) => return Ok(go_on(run, step, "skipped", Some(format!("{none} The Enrollment went on.")), first.as_ref(), None, None)),
+        Ok(None) => return Ok(go_on(run, step, "skipped", Some("The wait names no time to wait for. The Enrollment went on.".to_owned()), first, None, None)),
+        Err(none) => return Ok(go_on(run, step, "skipped", Some(format!("{none} The Enrollment went on.")), first, None, None)),
     };
     if until <= now + 1_000 {
-        if let (Some(tied), Some(start)) = (tied, start)
-            && n(tied, "offsetMinutes").unwrap_or(0.0) < 0.0
+        if let Some(start) = start
+            && until < start
             && start <= now
         {
-            return Ok(go_on(run, step, "skipped", Some(format!("The appointment had already started ({}), so the wait before it was skipped.", in_words(start, &zone))), first.as_ref(), None, None));
+            return Ok(go_on(run, step, "skipped", Some(format!("The appointment had already started ({}), so the wait before it was skipped.", in_words(start, &zone))), first, None, None));
         }
         if let Some(advance) = step.get("advanceWindow") {
             let recurring = advance_of(advance);
@@ -1005,14 +1053,10 @@ pub async fn wait_for(run: &StepRun, step: &Value) -> Result<Done, Error> {
             }
         }
         let reason = if run.check { "The wait is over.".to_owned() } else { format!("The date had passed ({}), so the Enrollment went on at once.", in_words(until, &zone)) };
-        return Ok(go_on(run, step, "done", Some(reason), first.as_ref(), None, None));
-    }
-    let mut output = Obj::new();
-    if let Some(appointment) = appointment.filter(truthy) {
-        output.insert("appointment".into(), appointment);
+        return Ok(go_on(run, step, "done", Some(reason), first, None, None));
     }
     let words = in_words(until, &zone);
-    Ok(wait_until(run, step, until, Some(waiting_on("wait", &format!("Waiting until {words}."), None)), output, &format!("Waits until {words}.")))
+    Ok(wait_until(run, step, until, Some(waiting_on("wait", &format!("Waiting until {words}."), None)), Obj::new(), &format!("Waits until {words}.")))
 }
 
 pub async fn drip(run: &StepRun, step: &Value) -> Result<Done, Error> {
@@ -1027,7 +1071,7 @@ pub async fn drip(run: &StepRun, step: &Value) -> Result<Done, Error> {
         let planned = kept(run, id_of(step)).get("release").and_then(Value::as_str).and_then(date_parse);
         if let Some(at) = planned {
             if at > now + 1_000 {
-                let reason = format!("Waiting for its batch ({pace}), let on {}.", in_words(at, &window_zone(&run.ctx, &run.record, &run.pinned).await?));
+                let reason = format!("Waiting for its batch ({pace}), let on {}.", in_words(at, &window_zone(&run.ctx, &run.contact, &run.pinned).await?));
                 let mut output = Obj::new();
                 output.insert("release".into(), json!(iso(at)));
                 return Ok(wait_until(run, step, at, Some(waiting_on("wait", &reason, None)), output, &reason));
@@ -1041,7 +1085,7 @@ pub async fn drip(run: &StepRun, step: &Value) -> Result<Done, Error> {
     if at <= now + 1_000 {
         return Ok(go_on(run, step, "done", Some(format!("Let on at once with its batch ({pace}).")), None, None, Some(json!({ "release": iso(at) }))));
     }
-    let reason = format!("Waiting for its batch ({pace}), let on {}.", in_words(at, &window_zone(&run.ctx, &run.record, &run.pinned).await?));
+    let reason = format!("Waiting for its batch ({pace}), let on {}.", in_words(at, &window_zone(&run.ctx, &run.contact, &run.pinned).await?));
     let mut output = Obj::new();
     output.insert("release".into(), json!(iso(at)));
     Ok(wait_until(run, step, at, Some(waiting_on("wait", &reason, None)), output, &reason))
@@ -1071,65 +1115,119 @@ async fn batch_place(run: &StepRun, step: &Value, now: i64, interval: i64) -> Re
     Ok(at)
 }
 
-pub fn choice_of(step: &Value, body: Option<&Value>) -> Option<usize> {
-    let text = crate::js::js_lower_trim(&as_text(body));
-    if text.is_empty() {
+fn takes_numbers(choices: &[String]) -> bool {
+    let mut own = std::collections::HashSet::new();
+    let number = |choice: &str| choice.split_whitespace().next()?.trim_end_matches(['.', ')', ':', ',']).parse::<f64>().ok();
+    !choices.iter().all(|choice| number(choice).is_some_and(|n| own.insert(n.to_bits())))
+}
+
+pub fn reply_of(channel: Option<&str>, choices: &[String], body: Option<&Value>) -> Option<(usize, String)> {
+    let text = as_text(body);
+    let mut said: Vec<(usize, usize, String)> = Vec::new();
+    for (at, c) in text.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+        match said.last_mut() {
+            Some((_, end, word)) if *end == at => {
+                word.push(c);
+                *end = at + c.len_utf8();
+            }
+            _ => said.push((at, at + c.len_utf8(), c.to_string())),
+        }
+    }
+    let lower = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let words: Vec<String> = said.iter().map(|(_, _, word)| word.to_lowercase()).collect();
+    let numbers = channel != Some("live-chat") && takes_numbers(choices);
+    let whole = crate::js::js_lower_trim(&text);
+    if let Some(at) = choices.iter().position(|choice| !whole.is_empty() && crate::js::js_lower_trim(choice) == whole) {
+        return Some((at, String::new()));
+    }
+    let choices: Vec<Vec<String>> = choices.iter().map(|choice| lower(choice)).collect();
+    let set_off = |at: usize| said.get(at + 1).is_none_or(|(next, _, _)| text[said[at].1..*next].contains(|c: char| c == '\n' || !c.is_whitespace()));
+    let named = |from: usize| -> Option<(usize, usize)> {
+        let rest = words.get(from..)?;
+        let numbered = rest.first()?.parse::<usize>().ok().filter(|n| numbers && (1..=choices.len()).contains(n)).map(|n| n - 1);
+        if let Some(at) = numbered.filter(|at| !choices[*at].is_empty() && rest[1..].starts_with(&choices[*at])) {
+            return Some((at, 1 + choices[at].len()));
+        }
+        let begins = (0..choices.len()).filter(|at| !choices[*at].is_empty() && rest.starts_with(&choices[*at])).max_by_key(|at| choices[*at].len());
+        begins.map(|at| (at, choices[at].len())).or(numbered.filter(|_| set_off(from)).map(|at| (at, 1)))
+    };
+    let Some((at, len)) = named(0) else {
+        let mut meant = (0..choices.len()).filter(|at| !words.is_empty() && choices[*at].starts_with(&words));
+        return meant.next().filter(|_| meant.next().is_none()).map(|at| (at, String::new()));
+    };
+    let Some((next, _, _)) = said.get(len) else { return Some((at, String::new())) };
+    let end = said[len - 1].1;
+    let gap = &text[end..*next];
+    let digits = |word: &String| word.starts_with(|c: char| c.is_ascii_digit());
+    let highest = choices.iter().filter_map(|choice| choice.first()?.parse::<usize>().ok()).max();
+    let out_of = gap == "/" && highest.is_some() && words[len].parse::<usize>().ok() == highest;
+    let other = |from: usize| named(from).filter(|(other, _)| *other != at);
+    let two = other(len).is_some_and(|(_, more)| len + more == words.len())
+        || gap.trim().is_empty() && other(len + 1).is_some()
+        || !gap.contains(char::is_whitespace) && digits(&words[len - 1]) && digits(&words[len]);
+    if two && !out_of {
         return None;
     }
-    let choices: Vec<String> = crate::js::strings(step.get("choices"));
-    if text.chars().all(|c| c.is_ascii_digit())
-        && let Ok(n) = text.parse::<f64>()
-        && n >= 1.0
-        && n <= choices.len() as f64
-    {
-        return Some(n as usize - 1);
-    }
-    choices.iter().position(|choice| crate::js::js_lower_trim(choice) == text)
+    Some((at, text[end..].trim_start_matches(|c: char| c.is_whitespace() || ".,;:!)-\u{2013}\u{2014}".contains(c)).trim_end().to_owned()))
+}
+
+pub fn choices_asked(step: &Value, state: &Obj) -> Vec<String> {
+    crate::js::strings(state.get("choices").or_else(|| step.get("choices")))
 }
 
 pub async fn interactive(run: &StepRun, step: &Value) -> Result<Done, Error> {
     let now = timed_now();
     let step_id = id_of(step);
-    let choices = crate::js::strings(step.get("choices"));
-    let branches = step.get("branches");
-    let no_answer = || branch_of(branches, &["no-answer", "no answer", "timeout", "none"], choices.len());
+    let choices = choices_asked(step, &kept(run, step_id));
+    let no_answer = path_of(step, "no-answer");
     let wait_minutes = n(step, "waitMinutes").unwrap_or(f64::NAN);
     let held = run.check && kept(run, step_id).get("window") == Some(&Value::Bool(true));
     if run.check && !held {
         let state = kept(run, step_id);
-        let index = state.get("met").filter(|m| m.is_object()).and_then(|m| m.get("index")).and_then(Value::as_f64);
+        let met = state.get("met").filter(|m| m.is_object());
+        let index = met.and_then(|m| m.get("index")).and_then(Value::as_f64);
         if let Some(index) = index
             && index >= 0.0
             && index.fract() == 0.0
             && let Some(choice) = choices.get(index as usize)
         {
+            let comment = met.and_then(|m| s(m, "comment")).unwrap_or("");
+            let added = if comment.is_empty() { String::new() } else { format!(" They added: {comment}") };
             return Ok(go_on(
                 run,
                 step,
                 "done",
-                Some(format!("The answer was {choice}.")),
-                branch_of(branches, &[choice.as_str()], index as usize).as_ref(),
+                Some(format!("The answer was {choice}.{added}")),
+                path_of(step, &choice_path(index as usize)),
                 None,
-                Some(json!({ "choice": choice })),
+                Some(json!({ "choice": choice, "comment": comment })),
             ));
         }
         let until = state.get("until").and_then(Value::as_str).map_or(now, |u| date_parse(u).unwrap_or(now));
         if now >= until {
-            return Ok(go_on(run, step, "done", Some(format!("No answer came within {} minutes.", num(wait_minutes))), no_answer().as_ref(), None, None));
+            let within = [(1440.0, "days"), (60.0, "hours"), (1.0, "minutes")].into_iter().find(|(size, _)| wait_minutes % size == 0.0);
+            let within = within.map_or(json!({}), |(size, unit)| json!({ "amount": wait_minutes / size, "unit": unit }));
+            return Ok(go_on(run, step, "done", Some(format!("No answer came within {}.", within_words(&within))), no_answer, None, None));
         }
-        let by = in_words(until, &window_zone(&run.ctx, &run.record, &run.pinned).await?);
+        let by = in_words(until, &window_zone(&run.ctx, &run.contact, &run.pinned).await?);
         return Ok(wait_until(run, step, until, Some(waiting_on("event", &format!("Waiting for an answer until {by}."), None)), state, &format!("Waits for an answer until {by}.")));
     }
     let row = &run.row;
-    let (Some("contact"), Some(contact_id)) = (row.record_kind.as_deref(), row.record_id.as_deref()) else {
-        return Ok(go_on(run, step, "skipped", Some("There is no Contact to ask.".to_owned()), no_answer().as_ref(), None, None));
+    let Some(contact_id) = &run.contact_id else {
+        return Ok(go_on(run, step, "skipped", Some("There is no Contact to ask.".to_owned()), no_answer, None, None));
     };
-    if let Some(shut) = window_shut(&run.ctx, row, &run.pinned, &run.record).await? {
+    if let Some(shut) = window_shut(&run.ctx, row, run.contact_id.as_deref(), &run.pinned).await? {
         let mut output = Obj::new();
         output.insert("window".into(), json!(true));
         return Ok(wait_until(run, step, date_parse(&shut.until).unwrap_or(now), Some(waiting_on("send-window", &shut.reason, None)), output, &shut.reason));
     }
     let body = render(s(step, "body").unwrap_or(""), &*run.values, false);
+    let written = choices;
+    let choices: Vec<String> = written.iter().map(|choice| render(choice, &*run.values, false)).collect();
+    let blank = |words: &String| js_trim(words).is_empty();
+    if run.unproven && (blank(&body) || choices.iter().all(blank)) {
+        return Ok(go_on(run, step, "skipped", Some(UNPROVEN.to_owned()), no_answer, None, None));
+    }
     let channel = s(step, "channel").unwrap_or("");
     let buttons = channel == "live-chat";
     let channel_account_id = step
@@ -1142,42 +1240,42 @@ pub async fn interactive(run: &StepRun, step: &Value) -> Result<Done, Error> {
     input.insert("channel".into(), json!(channel));
     if buttons {
         input.insert("body".into(), json!(body));
-        input.insert("buttons".into(), json!(choices.iter().map(|c| json!({ "text": c, "value": c })).collect::<Vec<_>>()));
+        input.insert("buttons".into(), json!(choices.iter().filter(|c| !run.unproven || !blank(c)).map(|c| json!({ "text": c, "value": c })).collect::<Vec<_>>()));
     } else {
         let mut lines = vec![body.clone()];
-        lines.extend(choices.iter().enumerate().map(|(n, c)| format!("{} {c}", n + 1)));
+        let numbers = takes_numbers(&choices);
+        lines.extend(choices.iter().enumerate().map(|(n, c)| if numbers { format!("{} {c}", n + 1) } else { c.clone() }));
         input.insert("body".into(), json!(lines.join("\n")));
         input.insert("replies".into(), json!(true));
     }
     if let Some(id) = channel_account_id.filter(truthy) {
         input.insert("channelAccountId".into(), id);
     }
+    if let Some(id) = step.get("fallbackTemplateId").filter(|id| truthy(id)) {
+        let filled = step["variables"].as_object().into_iter().flatten().map(|(name, words)| (name.clone(), json!(fill_blank(words.as_str().unwrap_or(""), render(words.as_str().unwrap_or(""), &*run.values, false))))).collect();
+        input.insert("fallbackTemplateId".into(), id.clone());
+        input.insert("variables".into(), filled);
+    }
     if !run.pinned.type_.is_empty() {
         input.insert("purpose".into(), json!(run.pinned.type_));
     }
     let input = Value::Object(input);
-    let message = act(&run.ctx, "conversations.send", input.clone(), step_id, None, None).await?;
+    let message = act(&run.ctx, "conversations.send", answering(input.clone(), &run.facts), step_id, None, None).await?;
     let message_id = message.get("id").and_then(Value::as_str).map(str::to_owned);
     let until = now + (wait_minutes * 60_000.0) as i64;
     let since = iso(database_now(db_of(&run.ctx)?).await?);
-    let by = in_words(until, &window_zone(&run.ctx, &run.record, &run.pinned).await?);
+    let by = in_words(until, &window_zone(&run.ctx, &run.contact, &run.pinned).await?);
     let mut output = Obj::new();
     output.insert("since".into(), json!(since));
     output.insert("messageId".into(), json!(message_id));
+    if choices != written {
+        output.insert("choices".into(), json!(choices));
+    }
     Ok(Done {
         input,
         message_id,
         ..wait_until(run, step, until, Some(waiting_on("event", &format!("Waiting for an answer until {by}."), None)), output, &format!("Asked; waits for an answer until {by}."))
     })
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
 }
 
 fn has_tag(run: &StepRun, tag: &str) -> bool {
@@ -1191,19 +1289,27 @@ fn has_tag(run: &StepRun, tag: &str) -> bool {
     })
 }
 
-pub fn goal(run: &StepRun, step: &Value) -> Done {
+pub async fn goal(run: &StepRun, step: &Value) -> Result<Done, Error> {
     let condition = step.get("condition").cloned().unwrap_or(Value::Null);
-    let tag = s(&condition, "tag");
+    let named = match s(&condition, "tag") {
+        None => None,
+        Some(tag) => {
+            let place = Place { sub_account_id: run.row.sub_account_id.clone(), account_id: run.row.account_id.clone() };
+            let called = tags_called(db_of(&run.ctx)?, &place, &[tag.to_owned()]).await?;
+            Some(called.into_values().next().map_or_else(|| tag.to_owned(), |t| t.name))
+        }
+    };
+    let tag = named.as_deref();
     let met = tag.is_some_and(|t| has_tag(run, t));
     let step_id = id_of(step);
     if met || (run.check && kept(run, step_id).contains_key("met")) {
-        return go_on(run, step, "done", Some("The goal is met.".to_owned()), None, None, None);
+        return Ok(go_on(run, step, "done", Some("The goal is met.".to_owned()), None, None, None));
     }
     let what = match tag {
         Some(tag) => format!("the tag {tag}"),
         None => format!("a {}", s(&condition, "event").unwrap_or("goal event")),
     };
-    match s(step, "whenUnmet") {
+    Ok(match s(step, "whenUnmet") {
         Some("continue") => go_on(run, step, "done", Some(format!("The goal ({what}) is not met; the Enrollment went on.")), None, None, None),
         Some("end") => Done {
             engine_branch: Some(HELD.end.to_owned()),
@@ -1212,7 +1318,7 @@ pub fn goal(run: &StepRun, step: &Value) -> Done {
             ..plain(None, "done", Some(format!("The goal ({what}) is not met, so the Enrollment ended.")))
         },
         _ => wait_until(run, step, timed_now() + LONGEST_WAIT_MS, Some(waiting_on("event", &format!("Waiting until the goal is met: {what}."), None)), Obj::new(), &format!("Waits until the goal is met: {what}.")),
-    }
+    })
 }
 
 fn approval_out(r: &ApprovalRow) -> Obj {
@@ -1233,29 +1339,20 @@ pub async fn approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
     let place = Place { sub_account_id: row.sub_account_id.clone(), account_id: row.account_id.clone() };
     let step_id = id_of(step);
     let wait_hours = n(step, "waitHours").unwrap_or(f64::NAN);
-    let branches = step.get("branches");
     if !run.check {
         let approvers = crate::js::strings(step.get("approverIds"));
-        let mut left: Vec<String> = Vec::new();
-        for id in &approvers {
-            let user = user_in_sub_account(db, &place, id).await?;
-            if !user.ok {
-                left.push(if user.name.is_empty() { id.clone() } else { user.name });
-            }
-        }
-        if left.len() == approvers.len() {
-            return Ok(Done {
-                stops: Some(true),
-                ..plain(None, "skipped", Some(format!("No approver this step names is still a User of this Sub-account ({}), so there is no one to ask.", left.join(", "))))
-            });
+        let asked = answerers(db, &place, &approvers).await?;
+        if asked.is_empty() {
+            return Ok(Done { setup: true, stops: Some(true), ..plain(None, "skipped", Some("Nobody this step names, and no Owner or Admin, can answer here, so there is no one to ask.".to_owned())) });
         }
         let request = act(&run.ctx, "workflows.approvals.request", json!({ "enrollmentId": row.id, "stepId": step_id }), step_id, None, None).await?;
         let request_id = as_text(request.get("id"));
+        tell_answerers(&run.ctx, &[(request_id.clone(), row)], "userIds").await?;
         let until = timed_now() + (wait_hours * 3_600_000.0) as i64;
         let subject = render(s(step, "subject").unwrap_or(""), &*run.values, false);
         let mut output = Obj::new();
         output.insert("requestId".into(), request.get("id").cloned().unwrap_or(Value::Null));
-        return Ok(wait_until(run, step, until, Some(waiting_on("approval", &format!("Waiting for approval: {subject}"), Some(&request_id))), output, &format!("Asked for approval: {subject}")));
+        return Ok(wait_until(run, step, until, Some(waiting_on("approval", "", Some(&request_id))), output, &format!("Asked for approval: {subject}")));
     }
     let state = kept(run, step_id);
     let request_id = state.get("requestId").and_then(Value::as_str).map(str::to_owned);
@@ -1268,26 +1365,29 @@ pub async fn approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
         .await?;
     let request = rows.first().map(ApprovalRow::from_row);
     if let Some(request) = &request {
+        let by: Vec<String> = s(&request.decided_by, "id").map(str::to_owned).into_iter().collect();
+        let by = names_of_users(db, &row.account_id, &by).await?.into_values().next().map(|name| format!(" by {name}")).unwrap_or_default();
         if request.status == "approved" {
-            return Ok(go_on(run, step, "done", Some("Approved.".to_owned()), branch_of(branches, &["approved", "approve", "yes"], 0).as_ref(), None, Some(Value::Object(approval_out(request)))));
+            return Ok(go_on(run, step, "done", Some(format!("Approved{by}.")), path_of(step, "approved"), None, Some(Value::Object(approval_out(request)))));
         }
         if request.status == "rejected" {
             let reason = match request.comment.as_deref().filter(|c| !c.is_empty()) {
-                Some(comment) => format!("Rejected: {comment}"),
-                None => "Rejected.".to_owned(),
+                Some(comment) => format!("Rejected{by}: {comment}"),
+                None => format!("Rejected{by}."),
             };
-            return Ok(go_on(run, step, "done", Some(reason), branch_of(branches, &["rejected", "reject", "no"], 1).as_ref(), None, Some(Value::Object(approval_out(request)))));
+            return Ok(go_on(run, step, "done", Some(reason), path_of(step, "rejected"), None, Some(Value::Object(approval_out(request)))));
         }
         if request.status == "waiting" && timed_now() < until {
+            let subject = render(s(step, "subject").unwrap_or(""), &*run.values, false);
             let mut output = Obj::new();
             output.insert("requestId".into(), json!(request.id));
             return Ok(wait_until(
                 run,
                 step,
                 until,
-                Some(waiting_on("approval", &format!("Waiting for approval: {}", request.subject), Some(&request.id))),
+                Some(waiting_on("approval", "", Some(&request.id))),
                 output,
-                &format!("Asked for approval: {}", request.subject),
+                &format!("Asked for approval: {subject}"),
             ));
         }
         if request.status == "waiting" {
@@ -1310,16 +1410,15 @@ pub async fn approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
         }
         None => Value::Null,
     };
-    Ok(go_on(run, step, "done", Some(format!("Nobody answered within {} hours.", num(wait_hours))), branch_of(branches, &["no-answer", "expired", "timeout"], 2).as_ref(), None, Some(output)))
+    Ok(go_on(run, step, "done", Some(format!("Nobody answered within {} hours.", num(wait_hours))), path_of(step, "no-answer"), None, Some(output)))
 }
 
 async fn post_approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
     let step_id = id_of(step);
     let wait_hours = n(step, "waitHours").unwrap_or(f64::NAN);
-    let branches = step.get("branches");
     if !run.check {
         let Some(post_id) = run.facts.get("postId").and_then(Value::as_str).map(str::to_owned) else {
-            return Ok(Done { stops: Some(true), ..plain(None, "skipped", Some("This run has no social post to approve: its trigger is not a social post trigger.".to_owned())) });
+            return Ok(Done { refused: true, stops: Some(true), ..plain(None, "skipped", Some("This run has no social post to approve: its trigger is not a social post trigger.".to_owned())) });
         };
         let subject = render(s(step, "subject").unwrap_or(""), &*run.values, false);
         let request = act(&run.ctx, POST_APPROVAL_TOOL, json!({ "id": post_id, "approverIds": step.get("approverIds").cloned().unwrap_or(Value::Null), "message": subject }), step_id, None, None).await?;
@@ -1355,7 +1454,7 @@ async fn post_approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
     };
     let decision = decided.as_ref().and_then(|d| d.get("decision")).and_then(Value::as_str);
     if decision == Some("approved") {
-        return Ok(go_on(run, step, "done", Some("The post was approved.".to_owned()), branch_of(branches, &["approved", "approve", "yes"], 0).as_ref(), None, Some(out("approved"))));
+        return Ok(go_on(run, step, "done", Some("The post was approved.".to_owned()), path_of(step, "approved"), None, Some(out("approved"))));
     }
     if decision == Some("rejected") {
         let comment = decided.as_ref().and_then(|d| d.get("comment")).and_then(Value::as_str).filter(|c| !c.is_empty());
@@ -1363,7 +1462,7 @@ async fn post_approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
             Some(comment) => format!("The post was rejected: {comment}"),
             None => "The post was rejected.".to_owned(),
         };
-        return Ok(go_on(run, step, "done", Some(reason), branch_of(branches, &["rejected", "reject", "no"], 1).as_ref(), None, Some(out("rejected"))));
+        return Ok(go_on(run, step, "done", Some(reason), path_of(step, "rejected"), None, Some(out("rejected"))));
     }
     if timed_now() < until {
         let subject = match state.get("subject").and_then(Value::as_str) {
@@ -1383,14 +1482,21 @@ async fn post_approval(run: &StepRun, step: &Value) -> Result<Done, Error> {
             &format!("Asked for approval of the post: {subject}"),
         ));
     }
-    Ok(go_on(run, step, "done", Some(format!("Nobody decided on the post within {} hours.", num(wait_hours))), branch_of(branches, &["no-answer", "expired", "timeout"], 2).as_ref(), None, Some(out("waiting"))))
+    Ok(go_on(run, step, "done", Some(format!("Nobody decided on the post within {} hours.", num(wait_hours))), path_of(step, "no-answer"), None, Some(out("waiting"))))
+}
+
+async fn turned_away(run: &StepRun, workflow_id: &str, out: &Value) -> Result<String, Error> {
+    let found = db_of(&run.ctx)?.query_opt("SELECT name FROM workflows WHERE account_id = $1 AND id = $2", &[Param::from(&run.row.account_id), Param::from(workflow_id)]).await?;
+    let name = found.and_then(|row| row.str("name")).unwrap_or_default();
+    let why = out.get("skipped").and_then(Value::as_array).and_then(|skipped| s(skipped.first()?, "reason")).unwrap_or("");
+    Ok(format!("Not added to {name}: {}.", if why == ALREADY_ACTIVE { "already in it" } else { why }))
 }
 
 pub async fn other_workflows(run: &StepRun, step: &Value, targets: &[(String, String)]) -> Result<Done, Error> {
     let next = s(step, "next");
     let row = &run.row;
     if targets.is_empty() {
-        return Ok(plain(next, "skipped", Some("There is no linked Record to act on.".to_owned())));
+        return Ok(plain(next, "skipped", Some(none_linked(&run.ctx, &Place::new(row.sub_account_id.clone(), row.account_id.clone()), step, "act on").await)));
     }
     let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
     let step_id = id_of(step);
@@ -1398,14 +1504,15 @@ pub async fn other_workflows(run: &StepRun, step: &Value, targets: &[(String, St
     if s(step, "action") == Some("add") {
         let mut done: Vec<Value> = Vec::new();
         let mut refused: Vec<String> = Vec::new();
-        let mut setup = false;
+        let (mut fault, mut setup) = (false, false);
         for (n, workflow_id) in workflow_ids.iter().enumerate() {
             match act(&run.ctx, "workflows.enrol", json!({ "workflowId": workflow_id, "recordIds": ids }), &format!("{step_id}.{n}"), None, None).await {
+                Ok(out) if out.get("enrolled").and_then(Value::as_array).is_some_and(Vec::is_empty) => refused.push(turned_away(run, workflow_id, &out).await?),
                 Ok(out) => done.push(out),
                 Err(error) => {
                     let Some(refusal) = Refused::of(&error) else { return Err(error) };
                     refused.push(refusal.message);
-                    setup = setup || refusal.setup;
+                    (fault, setup) = (true, setup || refusal.setup);
                 }
             }
         }
@@ -1413,7 +1520,7 @@ pub async fn other_workflows(run: &StepRun, step: &Value, targets: &[(String, St
         if done.is_empty() {
             let joined = refused.join(" ");
             let reason = if joined.is_empty() { "The step names no workflow.".to_owned() } else { joined };
-            return Ok(Done { input, setup, ..plain(next, "skipped", Some(reason)) });
+            return Ok(Done { input, setup, refused: fault, ..plain(next, "skipped", Some(reason)) });
         }
         let output = if done.len() == 1 { done.remove(0) } else { Value::Array(done) };
         return Ok(Done { input, output, ..plain(next, "done", if refused.is_empty() { None } else { Some(refused.join(" ")) }) });
@@ -1506,19 +1613,18 @@ fn token_of(answer: &FetchAnswer) -> Result<(String, Option<f64>), String> {
     }
 }
 
-static NOT_CONNECTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bconnect (ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b|\bgetaddrinfo (EAI_AGAIN|ENOTFOUND)\b").expect("not connected"));
-static PRIVATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)private|loopback|link-local").expect("private"));
-static REFUSED_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)refused|not a web address|https only|user name|does not resolve|not one of the hosts").expect("refused words"));
-static CONNECTION_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)ECONNREFUSED|connection").expect("connection words"));
-static TIMEOUT_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)timed? ?out|abort").expect("timeout words"));
-
-fn answer_value(answer: &FetchAnswer) -> Value {
-    json!({ "status": answer.status, "headers": answer.headers, "body": STANDARD.encode(&answer.body) })
+fn answer_value(answer: Result<FetchAnswer, ReachFailure>) -> Value {
+    match answer {
+        Ok(answer) => json!({ "status": answer.status, "headers": answer.headers, "body": STANDARD.encode(&answer.body) }),
+        Err(failure) => json!({ "failure": failure.into_issue() }),
+    }
 }
 
-fn answer_of(value: &Value) -> FetchAnswer {
-    FetchAnswer {
+fn answer_of(value: &Value) -> Result<FetchAnswer, NetworkIssue> {
+    if let Some(failure) = value.get("failure") {
+        return Err(serde_json::from_value(failure.clone()).unwrap_or_else(|e| NetworkIssue::new("Error", e.to_string())));
+    }
+    Ok(FetchAnswer {
         status: value.get("status").and_then(Value::as_u64).unwrap_or(0) as u16,
         status_text: String::new(),
         headers: value
@@ -1527,7 +1633,7 @@ fn answer_of(value: &Value) -> FetchAnswer {
             .map(|l| l.iter().filter_map(|h| Some((h.get(0)?.as_str()?.to_owned(), h.get(1)?.as_str()?.to_owned()))).collect())
             .unwrap_or_default(),
         body: value.get("body").and_then(Value::as_str).and_then(|b| STANDARD.decode(b).ok()).unwrap_or_default(),
-    }
+    })
 }
 
 fn reach_for(to: &str) -> Option<Reach> {
@@ -1543,26 +1649,41 @@ fn reach_for(to: &str) -> Option<Reach> {
     })
 }
 
-pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
-    let branches = step.get("branches");
-    let success = branch_of(branches, &["success", "ok"], 0);
-    let failure = branch_of(branches, &["failure", "failed", "error"], 1);
-    let step_id = id_of(step);
-    let state = if run.check { kept(run, step_id) } else { Obj::new() };
-    let tries = state.get("tries").and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
-    let event_id = state.get("eventId").and_then(Value::as_str).map_or_else(new_id, str::to_owned);
-    let url = render(s(step, "url").unwrap_or(""), &*run.values, false);
-    let body = step.get("body").map(|b| stringify(&render_deep(b, &*run.values)));
+pub struct WebhookRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
+pub fn handed_on<'a>(values: StepValues<'a>) -> impl Fn(&str, Option<&MergeSpot>) -> Option<Value> + 'a {
+    move |name, spot| {
+        let plain = !custom_value_field(name) && !contact_phone_field(name);
+        values(name, spot.map(|s| MergeSpot { as_data: s.as_data || plain, ..*s }).as_ref())
+    }
+}
+
+pub fn webhook_request(step: &Value, values: StepValues) -> WebhookRequest {
+    let values: StepValues = &handed_on(values);
+    let body = step.get("body").map(|b| stringify(&render_deep(b, values)));
     let mut headers: Vec<(String, String)> = step
         .get("headers")
         .and_then(Value::as_object)
-        .map(|h| h.iter().map(|(name, value)| (name.to_lowercase(), render(value.as_str().unwrap_or(""), &*run.values, true))).collect())
+        .map(|h| h.iter().map(|(name, value)| (name.to_lowercase(), render(value.as_str().unwrap_or(""), values, true))).collect())
         .unwrap_or_default();
     if body.is_some() && !headers.iter().any(|(name, _)| name == "content-type") {
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
     }
+    WebhookRequest { method: s(step, "method").unwrap_or("").to_owned(), url: render(s(step, "url").unwrap_or(""), values, false), headers, body }
+}
+
+pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
+    let step_id = id_of(step);
+    let state = if run.check { kept(run, step_id) } else { Obj::new() };
+    let tries = state.get("tries").and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
+    let event_id = state.get("eventId").and_then(Value::as_str).map_or_else(new_id, str::to_owned);
+    let WebhookRequest { method, url, mut headers, body } = webhook_request(step, &*run.values);
     headers.push(("webhook-id".to_owned(), event_id.clone()));
-    let method = s(step, "method").unwrap_or("").to_owned();
     let mut masked = Map::new();
     for (name, _) in &headers {
         masked.insert(name.clone(), json!(MASK));
@@ -1575,7 +1696,7 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
         shown.insert("body".into(), serde_json::from_str(body).unwrap_or(Value::Null));
     }
     let shown = Value::Object(shown);
-    let failed = |reason: String| go_on(run, step, "failed", Some(reason), failure.as_ref(), Some(shown.clone()), None);
+    let failed = |reason: String| go_on(run, step, "failed", Some(reason), path_of(step, "failure"), Some(shown.clone()), None);
     if network().is_none() {
         return Ok(failed("Webhook steps cannot reach the internet here.".to_owned()));
     }
@@ -1628,7 +1749,10 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
                                     .into_bytes(),
                             ),
                         };
-                        let answer = reach_out(&reach, request).await.map_err(|e| Error::other(e.message()))?;
+                        let answer = match reach_out_detailed(&reach, request).await {
+                            Ok(answer) => answer,
+                            failed => return Ok(answer_value(failed)),
+                        };
                         let got = token_of(&answer).map_err(|problem| Refused { message: problem, setup: false, code: String::new() }.into_error())?;
                         secret = Some(got.0.clone());
                         if let Ok(mut held) = work_fresh.lock() {
@@ -1641,8 +1765,7 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
                     }
                     let reach = reach_for(&work_url).ok_or_else(|| Error::other("Webhook steps cannot reach the internet here."))?;
                     let request = FetchRequest { url: work_url.clone(), method: work_method.clone(), headers: sent, body: work_body.map(String::into_bytes) };
-                    let answer = reach_out(&reach, request).await.map_err(|e| Error::other(e.message()))?;
-                    Ok(answer_value(&answer))
+                    Ok(answer_value(reach_out_detailed(&reach, request).await))
                 })
             }),
             Some(OutsideOptions {
@@ -1656,11 +1779,8 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
         )
         .await;
     let answer = match outcome {
-        Ok(value) => Ok(answer_of(&value)),
-        Err(error) => match Refused::of(&error) {
-            Some(refused) => return Ok(failed(refused.message)),
-            None => Err(error),
-        },
+        Ok(value) => answer_of(&value),
+        Err(error) => return Refused::of(&error).map(|refused| failed(refused.message)).ok_or(error),
     };
     let renewed = fresh.lock().ok().and_then(|held| held.clone());
     if let (Some((token, expires_in)), Some(credential)) = (renewed, &credential) {
@@ -1673,6 +1793,9 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
         .await?;
     }
     let again = |reason: String| -> Done {
+        if run.test || run.row.about.as_deref().is_some_and(|about| about.starts_with("tool:")) {
+            return failed(reason);
+        }
         if tries >= WEBHOOK_TRIES as f64 {
             return failed(format!("{reason} It was tried {WEBHOOK_TRIES} times."));
         }
@@ -1685,21 +1808,14 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
     };
     let answer = match answer {
         Ok(answer) => answer,
-        Err(error) => {
-            let message = match &error {
-                Error::Tool(e) => e.message.clone(),
-                other => other.to_string(),
-            };
-            if PRIVATE.is_match(&message) {
-                return Ok(failed(format!("Private address not allowed: {host} points at a private address, which webhook steps never reach.")));
+        Err(issue) => {
+            if issue.name == "Refused" {
+                return Ok(failed(issue.message));
             }
-            if REFUSED_WORDS.is_match(&message) && !CONNECTION_WORDS.is_match(&message) {
-                return Ok(failed(message));
+            if issue.never_sent() {
+                return Ok(again(format!("{host} could not be reached ({}).", issue.message)));
             }
-            if NOT_CONNECTED.is_match(&message) {
-                return Ok(again(format!("{host} could not be reached ({message}).")));
-            }
-            let what = if TIMEOUT_WORDS.is_match(&message) { "did not answer in time".to_owned() } else { format!("cut the connection ({message})") };
+            let what = if issue.timed_out() { "did not answer in time".to_owned() } else { format!("cut the connection ({})", issue.message) };
             return Ok(if safe { again(format!("{host} {what}.")) } else { failed(format!("{host} {what}. Its outcome is unknown: the request may have arrived, so it is not sent again.")) });
         }
     };
@@ -1715,9 +1831,9 @@ pub async fn webhook(run: &StepRun, step: &Value) -> Result<Done, Error> {
         return Ok(again(format!("{host} answered {}.", answer.status)));
     }
     if answer.status >= 400 {
-        return Ok(go_on(run, step, "failed", Some(format!("{host} answered {}.", answer.status)), failure.as_ref(), Some(shown.clone()), Some(output)));
+        return Ok(go_on(run, step, "failed", Some(format!("{host} answered {}.", answer.status)), path_of(step, "failure"), Some(shown.clone()), Some(output)));
     }
-    Ok(go_on(run, step, "done", None, success.as_ref(), Some(shown.clone()), Some(output)))
+    Ok(go_on(run, step, "done", None, path_of(step, "success"), Some(shown.clone()), Some(output)))
 }
 
 pub async fn comment_reply(run: &StepRun, step: &Value) -> Result<Done, Error> {
@@ -1726,7 +1842,7 @@ pub async fn comment_reply(run: &StepRun, step: &Value) -> Result<Done, Error> {
     let conversation_id = facts.get("conversationId").and_then(Value::as_str);
     let comment_id = facts.get("commentId").and_then(Value::as_str);
     let (Some(conversation_id), Some(comment_id)) = (conversation_id, comment_id) else {
-        return Ok(plain(next, "skipped", Some("There is no comment to reply to: the run did not start from a comment.".to_owned())));
+        return Err(refuse("There is no comment to reply to: the run did not start from a comment.", false));
     };
     let mut base = Map::new();
     base.insert("conversationId".into(), json!(conversation_id));
@@ -1748,7 +1864,7 @@ pub async fn comment_reply(run: &StepRun, step: &Value) -> Result<Done, Error> {
         parts.push(("private", render(private, &*run.values, false)));
     }
     if parts.is_empty() {
-        return Ok(plain(next, "skipped", Some("The step has no reply to send.".to_owned())));
+        return Err(refuse("The step has no reply to send.", true));
     }
     let step_id = id_of(step);
     let mut sent: Vec<Value> = Vec::new();
@@ -1777,7 +1893,7 @@ pub async fn comment_reply(run: &StepRun, step: &Value) -> Result<Done, Error> {
             .collect(),
     );
     if sent.is_empty() {
-        return Ok(Done { input, ..plain(next, "skipped", Some(refused.join(" "))) });
+        return Ok(Done { refused: true, input, ..plain(next, "skipped", Some(refused.join(" "))) });
     }
     let queued = sent.iter().find(|m| s(m, "status") == Some("queued") && m.get("id").is_some_and(Value::is_string)).and_then(|m| s(m, "id")).map(str::to_owned);
     let output = if sent.len() == 1 { sent[0].clone() } else { Value::Array(sent) };
@@ -1796,26 +1912,17 @@ pub async fn comment_reply(run: &StepRun, step: &Value) -> Result<Done, Error> {
     Ok(Done { input, output, ..plain(next, "done", if refused.is_empty() { None } else { Some(refused.join(" ")) }) })
 }
 
-fn js_max(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }
-}
-
 pub async fn channel_window(run: &StepRun, step: &Value) -> Result<Done, Error> {
-    let row = &run.row;
-    let facts = &run.facts;
-    let branches = step.get("branches");
-    let open = branch_of(branches, &["open"], 0);
-    let closed = branch_of(branches, &["closed"], 1);
-    let contact_id = if row.record_kind.as_deref() == Some("contact") { row.record_id.clone() } else { facts.get("contactId").and_then(Value::as_str).map(str::to_owned) };
+    let contact_id = run.contact_id.clone();
     let channel = s(step, "channel").unwrap_or("");
     let listed = data_of(run.ctx.tools().call("channels.list", json!({ "channel": channel })).await?)?;
     let rules = listed.get("channels").and_then(Value::as_array).and_then(|l| l.first()).cloned();
     let hours = rules.as_ref().and_then(|r| r.get("replyWindowHours")).and_then(Value::as_f64);
     let Some(hours) = hours else {
-        return Ok(go_on(run, step, "done", Some(format!("{channel} has no reply window.")), open.as_ref(), None, None));
+        return Ok(go_on(run, step, "done", Some(format!("{channel} has no reply window.")), path_of(step, "open"), None, None));
     };
     let Some(contact_id) = contact_id else {
-        return Ok(go_on(run, step, "done", Some("There is no Contact whose window to check.".to_owned()), closed.as_ref(), None, None));
+        return Ok(go_on(run, step, "done", Some("There is no Contact whose window to check.".to_owned()), path_of(step, "closed"), None, None));
     };
     let account_id: Option<String> = match step.get("channelAccountId").filter(|v| !v.is_null()) {
         Some(id) => id.as_str().map(str::to_owned),
@@ -1829,51 +1936,24 @@ pub async fn channel_window(run: &StepRun, step: &Value) -> Result<Done, Error> 
             .and_then(Value::as_str)
             .map(str::to_owned),
     };
-    let mut filter = Map::new();
-    filter.insert("contactId".into(), json!(contact_id));
-    filter.insert("channel".into(), json!(channel));
-    if let Some(account) = account_id.as_ref().filter(|a| !a.is_empty()) {
-        filter.insert("channelAccountId".into(), json!(account));
+    let listed = data_of(run.ctx.tools().call("conversations.list", json!({ "filter": { "contactId": contact_id }, "limit": 1 })).await?)?;
+    let mut replies = Vec::new();
+    if let Some(id) = listed["conversations"][0]["id"].as_str() {
+        let conversation = data_of(run.ctx.tools().call("conversations.get", json!({ "id": id, "markRead": false })).await?)?;
+        replies = conversation["replies"].as_array().cloned().unwrap_or_default();
+        replies.retain(|r| s(r, "channel") == Some(channel) && account_id.as_deref().is_none_or(|a| s(r, "channelAccountId") == Some(a)));
     }
-    let listed = data_of(run.ctx.tools().call("conversations.list", json!({ "filter": filter, "limit": 50 })).await?)?;
-    let mut last = f64::NEG_INFINITY;
-    for conversation in listed.get("conversations").and_then(Value::as_array).cloned().unwrap_or_default() {
-        let mut cursor: Option<String> = None;
-        for _ in 0..10 {
-            let mut ask = Map::new();
-            ask.insert("conversationId".into(), conversation.get("id").cloned().unwrap_or(Value::Null));
-            ask.insert("limit".into(), json!(200));
-            if let Some(cursor) = cursor.as_ref().filter(|c| !c.is_empty()) {
-                ask.insert("cursor".into(), json!(cursor));
-            }
-            let got = data_of(run.ctx.tools().call("conversations.messages.list", Value::Object(ask)).await?)?;
-            for m in got.get("messages").and_then(Value::as_array).cloned().unwrap_or_default() {
-                let from_account = match &account_id {
-                    None => true,
-                    Some(account) => s(&m, "channelAccountId") == Some(account.as_str()),
-                };
-                if s(&m, "direction") == Some("inbound") && m.get("comment") == Some(&Value::Null) && from_account {
-                    let at = s(&m, "at").and_then(date_parse).map_or(f64::NAN, |at| at as f64);
-                    last = js_max(last, at);
-                }
-            }
-            let next = got.get("cursor");
-            cursor = next.and_then(Value::as_str).map(str::to_owned);
-            if next == Some(&Value::Null) {
-                break;
-            }
-        }
-    }
-    let age = timed_now() as f64 - last;
-    let input = json!({ "channel": channel, "channelAccountId": account_id, "lastWrote": if last.is_finite() { json!(iso(last as i64)) } else { Value::Null } });
+    let newest = |key: &str| replies.iter().filter_map(|r| s(r, key).and_then(date_parse)).max();
+    let last = newest("wroteAt");
+    let input = json!({ "channel": channel, "channelAccountId": account_id, "lastWrote": last.map(iso) });
     let hours_text = num(hours);
-    if age <= hours * 3_600_000.0 {
-        return Ok(go_on(run, step, "done", Some(format!("The {hours_text}-hour window is open.")), open.as_ref(), Some(input), None));
+    if newest("openUntil").is_some_and(|until| timed_now() <= until) {
+        return Ok(go_on(run, step, "done", Some(format!("The {hours_text}-hour window is open.")), path_of(step, "open"), Some(input), None));
     }
-    let reason = if last.is_finite() {
+    let reason = if last.is_some() {
         format!("The {hours_text}-hour window is closed: the person last wrote more than {hours_text} hours ago.")
     } else {
         format!("The {hours_text}-hour window is closed: the person never wrote.")
     };
-    Ok(go_on(run, step, "done", Some(reason), closed.as_ref(), Some(input), None))
+    Ok(go_on(run, step, "done", Some(reason), path_of(step, "closed"), Some(input), None))
 }

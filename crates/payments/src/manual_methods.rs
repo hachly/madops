@@ -10,10 +10,44 @@ use madops_base::seams::engine::{ScheduledEventInput, schedule_event};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
-use crate::common::{payable_on, settings_of};
+use crate::common::{invalid, payable_on, settings_of};
 use crate::util::{get, ms_of, s};
 
 pub const MANUAL_METHODS: [&str; 3] = ["cash", "check", "bank-transfer"];
+
+pub const RECORDED_METHODS: [&str; 5] = ["cash", "card-in-person", "check", "bank-transfer", "other"];
+pub const METHOD_NAME_MAX: usize = 40;
+
+pub fn recorded_method() -> Schema {
+    z::enumeration(&RECORDED_METHODS)
+}
+
+pub fn method_name() -> Schema {
+    z::string().trim().min(1).max(METHOD_NAME_MAX as f64)
+}
+
+pub fn method_name_input() -> Schema {
+    method_name().optional().describe("With method other: one of the business's own names (ownNames of payments.manual-methods.get).")
+}
+
+pub fn own_names_in(stored: &Value) -> Vec<String> {
+    stored.as_array().map(|list| list.iter().filter(|m| s(m, "method").as_deref() == Some("other")).filter_map(|m| s(m, "name")).collect()).unwrap_or_default()
+}
+
+pub async fn named_method(db: &Db, place: &Place, input: &Value) -> Result<Option<String>, Error> {
+    let Some(given) = s(input, "methodName") else { return Ok(None) };
+    if s(input, "method").as_deref() != Some("other") {
+        return Err(invalid("methodName", "Give methodName with method other.").into());
+    }
+    let own = own_names_in(get(&settings_of(db, place, false).await?, "manual_methods"));
+    match own.iter().find(|name| name.to_lowercase() == given.to_lowercase()) {
+        Some(name) => Ok(Some(name.clone())),
+        None => {
+            let list = if own.is_empty() { "none yet".to_owned() } else { own.join(", ") };
+            Err(invalid("methodName", format!("{given} is not one of this business's own ways to pay ({list}). payments.manual-methods.update adds it.")).into())
+        }
+    }
+}
 
 pub fn manual_method_kind() -> Schema {
     z::enumeration(&MANUAL_METHODS)
@@ -79,7 +113,7 @@ pub const RELEASE_TOOL: &str = "payments.orders.release-unpaid";
 pub const RELEASE_EVENT: &str = "payments.order-unpaid-due";
 pub const RELEASE_DAYS_DEFAULT: i64 = 7;
 pub const RELEASE_DAYS_MAX: i64 = 365;
-const DAY_MS: i64 = 86_400_000;
+pub const DAY_MS: i64 = 86_400_000;
 
 pub fn release_key(order_id: &str) -> String {
     format!("payments.order-release:{order_id}")

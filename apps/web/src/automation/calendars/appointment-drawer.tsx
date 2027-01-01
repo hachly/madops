@@ -2,38 +2,54 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { dateOf } from '@mados/shared/local-time';
 import { displayPhone } from '@mados/shared/phone';
-import { Badge, Button, FieldRow, Icon, Input, Mono, Notice, ScopeDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Tabs, TabsList, TabsTrigger, Textarea, cn } from '@mados/ui';
+import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Mono, Notice, ScopeDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Tabs, TabsList, TabsTrigger, Textarea, cn } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { addressText } from '@mados/shared';
 import { CalendarClock, Mail, MapPin, Maximize2, Phone, Video, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { toZonedInput, today } from '../../i18n/format.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
+import { useShownContact } from '../../shared/contact-page.ts';
+import { useReadsContacts } from '../../records/list/linked-fields.ts';
+import { paidBy, PaidBySelect, usePaidByWord, type PaidBy } from '../../shared/paid-by.tsx';
+import { WalletSendNotice } from '../../conversations/not-sent.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { contactKind, opportunityKind } from '../../records/kinds.ts';
+import { IfMay, mayShow, useMay } from '../../shared/may.tsx';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import { RecordAvatar } from '../../shared/contact-avatar.tsx';
-import { PersonName } from '../../shared/people.tsx';
+import { PersonName, PersonPicker } from '../../shared/people.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { useStaffLine } from './booking-names.ts';
-import { SlotPicker, today } from './booking-parts.tsx';
-import { DateInput } from './date-input.tsx';
+import { actionWords } from '../../shared/actions.ts';
+import { AddressField, contactAddress, directionsTo } from './address-field.tsx';
+import { useContact, useStaffLine, type ShownContact } from './booking-names.ts';
+import { SlotPicker } from './booking-parts.tsx';
+import { DateInput, ZoneNote } from '../../shared/date-input.tsx';
+import { instantOf, minutesOfTime } from './calendar-layout.ts';
+import { useCancelMoney } from './cancel-money.tsx';
+import { useTell } from './tell-customer.tsx';
 import { LOOK_DOT, lookOf, useCalendarWords } from './calendar-words.ts';
 import { useChannelName } from './extras.tsx';
+import { CALENDAR_SENDS } from './parts.tsx';
 import { CANCEL_SCOPES, MOVE_SCOPES, offeredStatuses, statusScopes, type SeriesScope } from './occurrence.ts';
-import type { CalendarRow, Slot } from './types.ts';
+import { wentBack, type CalendarRow, type Slot } from './types.ts';
+import { usePagedList } from '../../shared/pages.tsx';
+import { useAct } from '../../shared/act.tsx';
+import { useVisitTime } from '../../shared/visit-time.ts';
 
 const SOURCES: ReadonlySet<string> = new Set(['booking-page', 'embed', 'staff', 'ai-agent', 'workflow', 'client-portal', 'app', 'import']);
 
 const OPPORTUNITY = opportunityKind([]);
 
-type ChangeTool = 'calendars.bookings.update' | 'calendars.bookings.reschedule' | 'calendars.bookings.cancel';
+type ChangeTool = 'calendars.bookings.update' | 'calendars.bookings.mark-paid' | 'calendars.bookings.mark-unpaid' | 'calendars.bookings.reschedule' | 'calendars.bookings.cancel';
 
-export function BookingSheet({ id, occurrenceDate = null, at, calendars, onClose }: { id: string | null; occurrenceDate?: string | null; at?: string; calendars: readonly CalendarRow[]; onClose: () => void }) {
+export function BookingSheet({ id, occurrenceDate = null, at, calendars, onClose }: { id: string | null; occurrenceDate?: string | null; at?: string; calendars: readonly CalendarRow[] | undefined; onClose: () => void }) {
   const { t } = useApp();
   const { subAccountId } = useParams({ strict: false });
   return (
@@ -57,13 +73,16 @@ function pickOccurrence(occurrences: readonly { originalDate: string; state: str
   return found?.originalDate ?? null;
 }
 
+const ASKED = ['calendars.bookings.update', 'payments.refunds.create'] as const;
+
 type Asking = { kind: 'status'; status: string } | { kind: 'move' } | { kind: 'cancel' };
 
-export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, onGone }: { id: string; occurrenceDate?: string | null; at?: string; calendars: readonly CalendarRow[]; onGone?: () => void }) {
+export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, onGone }: { id: string; occurrenceDate?: string | null; at?: string; calendars: readonly CalendarRow[] | undefined; onGone?: () => void }) {
   const { t, format, prefs } = useApp();
-  const api = useApi();
-  const toast = useToast();
+  const act = useAct();
   const words = useCalendarWords();
+  const visitTime = useVisitTime();
+  const paidByWord = usePaidByWord();
   const whole = useToolQuery('calendars.bookings.get', occurrenceDate ? null : { id });
   const occurrenceOn = occurrenceDate ?? (whole.data?.series ? pickOccurrence(whole.data.occurrences, at) : null);
   const one = useToolQuery('calendars.bookings.get', occurrenceOn ? { id, occurrenceDate: occurrenceOn } : null);
@@ -74,51 +93,55 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
   const [moving, setMoving] = useState(false);
   const [moveScope, setMoveScope] = useState<'this' | 'following'>('this');
   const [cancelling, setCancelling] = useState(false);
-  const [date, setDate] = useState(today(prefs.timeZone));
+  const [paying, setPaying] = useState(false);
+  const [date, setDate] = useState<string>(today(prefs.timeZone));
   const [slot, setSlot] = useState<Slot | null>(null);
   const [moveMode, setMoveMode] = useState<'slots' | 'custom'>('slots');
   const [moveTime, setMoveTime] = useState('09:00');
   const [error, setError] = useState<string | null>(null);
+  const { may, probe } = useMay(ASKED);
   const b = booking.data;
+  const moveAt = moving ? (moveMode === 'slots' ? slot?.start : instantOf(date, minutesOfTime(moveTime), prefs.timeZone)) : null;
+  const moveTo = b && moveAt ? visitTime(b.calendarId, moveAt) : null;
+  const asksCancel = cancelling || asking?.kind === 'cancel';
+  const tell = useTell(
+    !b || b.status === 'held' || b.status === 'cancelled' || !(asksCancel || movingAll || moveAt)
+      ? null
+      : { calendarId: b.calendarId, change: asksCancel ? 'cancelled' : 'moved', ...(asksCancel ? { start: b.start } : moveAt ? { start: moveAt } : {}), who: { contactId: b.contactId, bookingId: b.id } },
+  );
+  const money = useCancelMoney(b, may !== undefined && mayShow(may, 'payments.refunds.create'));
   const staff = useStaffLine(b?.userIds ?? []);
-  const calendar = calendars.find((c) => c.id === b?.calendarId);
+  const calendar = calendars?.find((c) => c.id === b?.calendarId);
   const shown = { start: b?.start ?? '', end: b?.end ?? '' };
-  const seatsOf = calendars.find((c) => c.id === b?.calendarId)?.seats ?? 1;
-  const day = shown.start ? today(prefs.timeZone, new Date(shown.start)) : '';
+  const two = b ? visitTime(b.calendarId, b.start, b.end) : null;
+  const seatsOf = calendars?.find((c) => c.id === b?.calendarId)?.seats ?? 1;
+  const day = shown.start ? dateOf(Date.parse(shown.start), prefs.timeZone) : '';
   const upcoming = shown.start !== '' && Date.parse(shown.start) > Date.now();
   const seatSlots = useToolQuery('calendars.slots.list', b && seatsOf > 1 && upcoming && b.status !== 'cancelled' ? { calendarId: b.calendarId, from: day, to: day, timeZone: prefs.timeZone, durationMinutes: Math.max(1, Math.round((Date.parse(shown.end) - Date.parse(shown.start)) / 60_000)) } : null);
   const seatsLeft = seatSlots.data ? (seatSlots.data.slots.find((s) => s.start === shown.start)?.seatsLeft ?? 0) : null;
 
   const change = async <N extends ChangeTool>(tool: N, input: ToolInput<N>, done: MessageKey, after?: (data: ToolOutput<N>) => void) => {
     setError(null);
-    try {
-      const { data, entryId } = await api.change(tool, input);
-      api.cache.invalidate('calendars.bookings.list', 'calendars.bookings.get', 'calendars.slots.list', 'activity-log.list');
-      toast({
-        message: t(done),
-        ...(entryId
-          ? {
-              actionLabel: t('records.undo'),
-              onAction: () =>
-                void api.call('activity-log.undo', { entryId }).then(
-                  (result) => {
-                    api.cache.invalidate('calendars.bookings.list', 'calendars.bookings.get', 'calendars.slots.list', 'activity-log.list');
-                    toast({ message: result.conflicts.length ? t('records.undoConflict', { reason: result.conflicts.map((c) => c.reason).join(' ') }) : t('records.undone') });
-                  },
-                  (caught: unknown) => toast({ message: caught instanceof ToolCallError ? caught.message : String(caught), tone: 'danger' }),
-                ),
-            }
-          : {}),
-      });
-      after?.(data);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof ToolCallError ? caught.message : String(caught));
-      return false;
-    }
+    const data = await act({
+      tool,
+      input,
+      done: () => t(done),
+      refresh: ['calendars.bookings.list', 'calendars.classes.list', 'calendars.bookings.get', 'calendars.slots.list', 'activity-log.list', 'payments.payments.list', 'payments.orders.list'],
+      onError: (error) => {
+        setError(error.message);
+        return true;
+      },
+    });
+    if (data === null) return false;
+    after?.(data);
+    return true;
   };
 
   const cancelled = b?.status === 'cancelled';
+  const mayUpdate = may !== undefined && mayShow(may, 'calendars.bookings.update');
+  const mayGive = mayUpdate && !cancelled && calendar !== undefined && (seatsOf === 1 || Boolean(calendar.rental));
+  const price = b?.total?.amountMicros ? b.total : null;
+  const owed = b && price && !cancelled && (['none', 'pending', 'part-paid'].includes(b.payment.status) || (b.payment.status === 'refunded' && b.payment.due !== null));
   const fields = calendar?.form.fields ?? [];
   const answers = b ? Object.entries(b.answers).map(([k, v]) => [k, answerText(v)] as const).filter(([, v]) => v.trim() !== '') : [];
   const statusNames = offeredStatuses((statuses.data?.statuses ?? []).map((s) => s.name).filter((n) => n !== 'cancelled' && n !== 'held'), { start: shown.start, occurrenceDate: occurrenceOn });
@@ -131,8 +154,8 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
     setMoveScope(following ? 'following' : 'this');
     setMovingAll(all);
     setMoveMode('slots');
-    setDate(today(prefs.timeZone, new Date(Math.max(Date.parse(b.start), Date.now()))));
-    setMoveTime(new Intl.DateTimeFormat('en-GB', { timeZone: all ? b.timeZone : prefs.timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(b.start)));
+    setDate(dateOf(Math.max(Date.parse(b.start), Date.now()), prefs.timeZone));
+    setMoveTime(toZonedInput(b.start, all && b.series ? b.series.timeZone : prefs.timeZone).slice(11));
     setSlot(null);
   };
   const look = lookOf(b?.status ?? 'booked');
@@ -140,17 +163,19 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
 
   return (
     <>
+        {probe}
         {booking.error ? <ReadNotice title={t('calendars.booking.readError')} error={booking.error} /> : null}
         {booking.loading ? <Skeleton className="h-32 w-full" /> : null}
         {b ? (
           <div className="flex flex-col gap-5">
-            <TitleLine bookingId={b.id} title={b.title} onSave={(next) => change('calendars.bookings.update', { id: b.id, title: next }, 'calendars.drawer.titleSaved')} />
-            <ContactCard contactId={b.contactId} />
+            <TitleLine bookingId={b.id} title={b.title} fallback={calendar?.name ?? t('calendars.booking.details')} onSave={(next) => change('calendars.bookings.update', { id: b.id, title: next }, 'calendars.drawer.titleSaved')} />
+            <ContactCard contactId={b.contactId} booked={b.contact ?? null} series={Boolean(b.series)} owesRest={Boolean(b.payment.restHoursBefore && b.payment.due && !wentBack(b.payment) && !b.payment.restInvoiceId)} onGive={cancelled || b.status === 'held' ? null : (contactId) => change('calendars.bookings.update', { id: b.id, contactId }, 'calendars.drawer.given')} />
+            {upcoming && !cancelled ? <WalletSendNotice sends={CALENDAR_SENDS} /> : null}
 
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={cancelled ? 'danger' : look === 'showed' ? 'success' : look === 'no-show' ? 'warning' : 'accent'} data-testid="booking-status">
                 <span aria-hidden className={cn('size-2 shrink-0 rounded-full', LOOK_DOT[look])} />
-                {words.status(b.status)}
+                {words.status(b.status, b.holdExpiresAt)}
               </Badge>
               {b.series ? <Badge tone="neutral">{t('calendars.drawer.repeats')}</Badge> : null}
             </div>
@@ -165,39 +190,56 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                     {format.zonedTime(new Date(shown.end))}
                   </Mono>
                 </span>
-                {b.timeZone !== prefs.timeZone ? <span className="text-small text-text-muted">{t('calendars.drawer.bookedIn', { zone: b.timeZone.replace(/_/g, ' ') })}</span> : null}
+                {two ? <Mono data-testid="booking-time-there">{two.there}</Mono> : null}
+                {b.timeZone !== prefs.timeZone && !(two && b.timeZone === calendar?.timeZone) ? <span className="text-small text-text-muted">{t('calendars.drawer.bookedIn', { zone: b.timeZone.replace(/_/g, ' ') })}</span> : null}
               </Fact>
               {seriesPlace ? (
                 <Fact label={t('calendars.drawer.series')}>
                   <span data-testid="booking-series">{seriesPlace}</span>
                 </Fact>
               ) : null}
-              <Fact label={t('calendars.booking.calendar')}>{calendar?.name ?? t('calendars.drawer.calendarGone')}</Fact>
-              {b.userIds.length ? (
+              <Fact label={t('calendars.booking.calendar')}>{calendar?.name ?? (calendars ? t('calendars.drawer.calendarGone') : '')}</Fact>
+              {mayGive || b.userIds.length ? (
                 <Fact label={t('calendars.drawer.team')}>
-                  <span data-testid="booking-staff">{staff || <PersonName userId={b.userIds[0] ?? ''} />}</span>
+                  {mayGive ? (
+                    <span className="flex flex-col gap-1" data-testid="booking-staff">
+                      {(b.userIds.length ? b.userIds : [null]).map((userId) => (
+                        <PersonPicker
+                          key={userId ?? ''}
+                          label={t('calendars.drawer.team')}
+                          value={userId}
+                          exclude={b.userIds.filter((other) => other !== userId)}
+                          {...(calendar ? { onCalendar: calendar.assignment.userIds } : {})}
+                          onChange={(next) => {
+                            if (next !== null && next !== userId) void change('calendars.bookings.update', { id: b.id, userIds: b.userIds.length ? b.userIds.map((was) => (was === userId ? next : was)) : [next] }, 'calendars.drawer.given');
+                          }}
+                        />
+                      ))}
+                    </span>
+                  ) : (
+                    <span data-testid="booking-staff">{staff || <PersonName userId={b.userIds[0] ?? ''} />}</span>
+                  )}
                 </Fact>
               ) : null}
-              {b.location.kind !== 'none' ? (
-                <Fact label={t('calendars.dialog.location')}>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Icon icon={b.location.kind === 'video' ? Video : MapPin} size="sm" className="shrink-0 text-text-muted" />
-                    {b.location.videoUrl ? (
-                      <a href={b.location.videoUrl} target="_blank" rel="noreferrer" className="truncate text-text-accent hover:underline">
-                        {b.location.videoUrl}
-                      </a>
-                    ) : (
-                      <span className="truncate">{b.location.address ?? (b.location.phone ? displayPhone(b.location.phone) : t(`calendars.location.${b.location.kind}` as MessageKey))}</span>
-                    )}
-                  </span>
+              {b.resourceIds.length ? (
+                <Fact label={t('calendars.drawer.resource')}>
+                  <Resources ids={b.resourceIds} among={calendar?.resources?.pick === 'one-of' ? calendar.resources.resourceIds : null} onMove={cancelled || seatsOf > 1 || !mayUpdate ? null : (resourceIds) => void change('calendars.bookings.update', { id: b.id, resourceIds }, 'calendars.drawer.resourceChanged')} />
                 </Fact>
               ) : null}
+              <Fact label={t('calendars.dialog.location')}>
+                <Place key={b.location.address ?? ''} location={b.location} contactId={b.contactId} onSave={cancelled ? null : (address) => change('calendars.bookings.update', { id: b.id, address }, 'calendars.drawer.addressSaved')} />
+              </Fact>
               {seatsOf > 1 ? (
                 <Fact label={t('calendars.drawer.seats')}>
                   <span data-testid="booking-seats">
                     {t('calendars.drawer.seatsTaken', { count: format.number(b.seats) })}
                     {seatsLeft !== null ? ` · ${t('calendars.slots.seatsLeft', { count: format.number(seatsLeft) })}` : ''}
                   </span>
+                </Fact>
+              ) : null}
+              {b.bookedFor ? (
+                <Fact label={t('calendars.drawer.bookedFor')}>
+                  <span data-testid="booking-booked-for">{b.bookedFor}</span>
                 </Fact>
               ) : null}
               {b.guests.length ? (
@@ -216,30 +258,49 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                   <span className="whitespace-pre-wrap">{value}</span>
                 </Fact>
               ))}
-              {b.payment.status !== 'none' || b.total ? (
+              {b.payment.status !== 'none' || b.total || b.payment.visit ? (
                 <Fact label={t('calendars.drawer.payment')}>
                   <span data-testid="booking-payment">
-                    {t(`calendars.drawer.paid.${b.payment.status}` as MessageKey)}
+                    {b.payment.visit ? t('calendars.drawer.paid.visit') : b.payment.status === 'none' && owed ? t('calendars.drawer.paid.open', { amount: format.micros(price.amountMicros, price.currency) }) : t(`calendars.drawer.paid.${wentBack(b.payment) ? 'refunded' : b.payment.status}` as MessageKey)}
+                    {b.payment.byHand && b.payment.status !== 'refunded' ? ` · ${paidByWord(b.payment.byHand)}` : ''}
                     {b.payment.paid ? ` · ${t('calendars.drawer.paidAmount', { amount: format.micros(b.payment.paid.amountMicros, b.payment.paid.currency) })}` : ''}
                     {b.payment.due && b.payment.status !== 'paid' ? ` · ${t('calendars.drawer.dueAmount', { amount: format.micros(b.payment.due.amountMicros, b.payment.due.currency) })}` : ''}
                     {b.payment.refunded ? ` · ${t('calendars.drawer.refundedAmount', { amount: format.micros(b.payment.refunded.amountMicros, b.payment.refunded.currency) })}` : ''}
                   </span>
+                  {b.lines.some((line) => line.each) && !b.payment.visit ? <span className="text-small text-text-muted">{t('calendars.scope.all')}</span> : null}
+                  {owed ? (
+                    <IfMay tool="payments.orders.mark-paid">
+                      <button type="button" className="self-start text-small text-text-accent hover:underline" onClick={() => setPaying(true)} data-testid="booking-mark-paid">
+                        {t('calendars.drawer.markPaid')}
+                      </button>
+                    </IfMay>
+                  ) : null}
+                  {b.payment.byHand && ['paid', 'part-paid'].includes(b.payment.status) && !b.payment.refunded ? (
+                    <IfMay tool="payments.refunds.create">
+                      <button type="button" className="self-start text-small text-text-accent hover:underline" onClick={() => void change('calendars.bookings.mark-unpaid', { id: b.id }, 'calendars.drawer.markedUnpaid')} data-testid="booking-mark-unpaid">
+                        {t('calendars.drawer.markUnpaid')}
+                      </button>
+                    </IfMay>
+                  ) : null}
                 </Fact>
               ) : null}
-              <Fact label={t('calendars.dialog.opportunity')}>
-                <OpportunityLink
-                  id={b.opportunityId}
-                  onChange={(opportunityId) => void change('calendars.bookings.update', { id: b.id, opportunityId }, opportunityId ? 'calendars.drawer.linked' : 'calendars.drawer.unlinked')}
-                />
-              </Fact>
+              <IfMay tool="opportunities.list">
+                <Fact label={t('calendars.dialog.opportunity')}>
+                  <OpportunityLink
+                    id={b.opportunityId}
+                    onChange={(opportunityId) => void change('calendars.bookings.update', { id: b.id, opportunityId }, opportunityId ? 'calendars.drawer.linked' : 'calendars.drawer.unlinked')}
+                  />
+                </Fact>
+              </IfMay>
               <Fact label={t('calendars.drawer.source')}>
                 <span data-testid="booking-source">{b.source === null ? t('calendars.drawer.from.other') : SOURCES.has(b.source) ? t(`calendars.drawer.from.${b.source}` as MessageKey) : b.source}</span>
               </Fact>
-              {b.bookedAs ? (
+              {b.bookedAs && !b.bookedFor ? (
                 <Fact label={t('calendars.drawer.bookedAs')}>
                   <span data-testid="booking-booked-as">{[b.bookedAs.firstName, b.bookedAs.lastName].filter(Boolean).join(' ')}</span>
                 </Fact>
               ) : null}
+              {b.bookedAs?.phone ? <Fact label={t('calendars.drawer.phoneGiven')}><bdi data-testid="booking-phone-given">{displayPhone(b.bookedAs.phone)}</bdi></Fact> : null}
               {b.reschedules > 0 ? <Fact label={t('calendars.drawer.moved')}>{t('calendars.drawer.movedTimes', { count: format.number(b.reschedules) })}</Fact> : null}
               <Fact label={t('calendars.drawer.added')}>{format.dateTime(new Date(b.createdAt))}</Fact>
             </dl>
@@ -280,31 +341,34 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                   </TabsList>
                 </Tabs>
                 {moveMode === 'slots' ? (
-                  <SlotPicker calendarId={b.calendarId} date={date} onDate={(d) => { setDate(d); setSlot(null); }} value={slot} onPick={setSlot} />
+                  <SlotPicker calendarId={b.calendarId} booking={{ bookingId: b.id, ...onOccurrence }} date={date} onDate={(d) => { setDate(d); setSlot(null); }} value={slot} onPick={setSlot} />
                 ) : (
                   <>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid gap-x-3 sm:grid-cols-2">
                       <FieldRow label={t('calendars.booking.date')} htmlFor="move-date">
                         <DateInput id="move-date" value={date} onDate={setDate} data-testid="reschedule-date" />
                       </FieldRow>
                       <FieldRow label={t('calendars.dialog.startTime')} htmlFor="move-time">
                         <Input id="move-time" type="time" step={300} value={moveTime} onChange={(e) => setMoveTime(e.target.value)} data-testid="reschedule-time" />
+                        <ZoneNote zone={prefs.timeZone} at={b.start} className="block pt-1" />
                       </FieldRow>
                     </div>
+                    {moveTo ? <p className="text-body text-text" data-testid="reschedule-both">{moveTo.day}</p> : null}
                   </>
                 )}
+                {tell.question}
                 <div className="flex justify-end gap-2">
                   <Button variant="ghost" onClick={() => setMoving(false)}>
                     {t('records.cancel')}
                   </Button>
                   <Button
                     variant="primary"
-                    disabled={moveMode === 'slots' ? !slot : !/^\d{2}:\d{2}$/.test(moveTime)}
+                    disabled={moveMode === 'slots' ? !slot : date === '' || !/^\d{2}:\d{2}$/.test(moveTime)}
                     data-testid="reschedule-submit"
                     onClick={() =>
                       void (moveMode === 'slots'
-                        ? slot && change('calendars.bookings.reschedule', { id: b.id, start: slot.start, ...onOccurrence, ...movesFollowing }, 'calendars.booking.rescheduled').then((ok) => ok && setMoving(false))
-                        : change('calendars.bookings.reschedule', { id: b.id, local: { date, time: moveTime }, timeZone: prefs.timeZone, ...onOccurrence, ...movesFollowing }, 'calendars.booking.rescheduled').then((ok) => ok && setMoving(false)))
+                        ? slot && change('calendars.bookings.reschedule', { id: b.id, start: slot.start, ...onOccurrence, ...movesFollowing, ...tell.answer }, 'calendars.booking.rescheduled').then((ok) => ok && setMoving(false))
+                        : change('calendars.bookings.reschedule', { id: b.id, local: { date, time: moveTime }, timeZone: prefs.timeZone, ...onOccurrence, ...movesFollowing, ...tell.answer }, 'calendars.booking.rescheduled').then((ok) => ok && setMoving(false)))
                     }
                   >
                     {t('calendars.booking.moveHere')}
@@ -316,8 +380,9 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
               <div className="flex flex-col gap-3 border-t border-border pt-3" data-testid="reschedule-series">
                 <FieldRow label={t('calendars.drawer.seriesTime')} htmlFor="move-series-time">
                   <Input id="move-series-time" type="time" step={300} value={moveTime} onChange={(e) => setMoveTime(e.target.value)} data-testid="reschedule-series-time" />
+                  <ZoneNote zone={b.series?.timeZone ?? b.timeZone} at={b.start} className="block pt-1" />
                 </FieldRow>
-                <p className="text-small text-text-muted">{t('calendars.drawer.seriesTimeHint', { zone: b.timeZone.replace(/_/g, ' ') })}</p>
+                {tell.question}
                 <div className="flex justify-end gap-2">
                   <Button variant="ghost" onClick={() => setMovingAll(false)}>
                     {t('records.cancel')}
@@ -326,7 +391,7 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                     variant="primary"
                     disabled={!/^\d{2}:\d{2}$/.test(moveTime)}
                     data-testid="reschedule-series-submit"
-                    onClick={() => void change('calendars.bookings.reschedule', { id: b.id, seriesStartsAt: moveTime }, 'calendars.drawer.seriesMoved').then((ok) => ok && setMovingAll(false))}
+                    onClick={() => void change('calendars.bookings.reschedule', { id: b.id, seriesStartsAt: moveTime, ...tell.answer }, 'calendars.drawer.seriesMoved').then((ok) => ok && setMovingAll(false))}
                   >
                     {t('calendars.drawer.moveSeries')}
                   </Button>
@@ -336,11 +401,18 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
             {cancelling ? (
               <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="cancel-confirm">
                 <p className="text-body text-text">{t('calendars.drawer.cancelSure')}</p>
-                <div className="flex justify-end gap-2">
+                {money.said()}
+                {tell.question}
+                <div className="flex flex-wrap justify-end gap-2">
                   <Button variant="ghost" onClick={() => setCancelling(false)}>
                     {t('calendars.drawer.keep')}
                   </Button>
-                  <Button variant="danger" data-testid="booking-cancel-confirm" onClick={() => void change('calendars.bookings.cancel', { id: b.id }, 'calendars.booking.cancelled').then((ok) => ok && setCancelling(false))}>
+                  {b.seats > 1 && b.series === null ? (
+                    <Button data-testid="booking-place-back" onClick={() => void change('calendars.bookings.cancel', { id: b.id, keepSeats: b.seats - 1, ...money.answer(), ...tell.answer }, 'calendars.drawer.placeBack').then((ok) => ok && setCancelling(false))}>
+                      {money.ofAPlace ? t('calendars.drawer.givePlaceBack', { amount: money.ofAPlace }) : t('booking.manageGiveBack')}
+                    </Button>
+                  ) : null}
+                  <Button variant="danger" data-testid="booking-cancel-confirm" onClick={() => void change('calendars.bookings.cancel', { id: b.id, ...money.answer(), ...tell.answer }, 'calendars.booking.cancelled').then((ok) => ok && setCancelling(false))}>
                     {t('calendars.booking.cancel')}
                   </Button>
                 </div>
@@ -359,6 +431,7 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
               </div>
             ) : null}
 
+            {paying ? <MarkPaid rest={b.payment.status === 'pending' ? (b.rest?.amount ?? null) : null} onClose={() => setPaying(false)} onPaid={(by, paidOn) => change('calendars.bookings.mark-paid', { id: b.id, ...by, ...(paidOn ? { paidOn } : {}) }, 'calendars.drawer.markedPaid')} /> : null}
             <ScopeDialog
               open={asking !== null}
               title={asking?.kind === 'cancel' ? t('calendars.scope.cancelTitle') : asking?.kind === 'move' ? t('calendars.scope.moveTitle') : t('calendars.scope.statusTitle', { status: asking?.kind === 'status' ? words.status(asking.status) : '' })}
@@ -379,14 +452,23 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                 else if (asked?.kind === 'cancel')
                   void change(
                     'calendars.bookings.cancel',
-                    scope === 'all' ? { id: b.id } : { id: b.id, ...onOccurrence, ...(scope === 'following' ? { scope } : {}) },
+                    { id: b.id, ...(scope === 'all' ? {} : onOccurrence), ...(scope === 'following' ? { scope } : {}), ...money.answer(scope), ...tell.answer },
                     scope === 'this' ? 'calendars.booking.cancelled' : scope === 'following' ? 'calendars.drawer.followingCancelled' : 'calendars.drawer.seriesCancelled',
                     (done) => {
                       if (occurrenceOn && !done.occurrences.some((o) => o.originalDate === occurrenceOn)) onGone?.();
                     },
                   );
               }}
-            />
+            >
+              {asking?.kind === 'cancel'
+                ? (scope) => (
+                    <>
+                      {money.said(scope)}
+                      {tell.question}
+                    </>
+                  )
+                : null}
+            </ScopeDialog>
 
             <Notes bookingId={b.id} noteIds={b.noteIds} />
             <History bookingId={b.id} />
@@ -404,15 +486,15 @@ function answerText(value: unknown): string {
   return addressText(value) ?? JSON.stringify(value);
 }
 
-function TitleLine({ bookingId, title, onSave }: { bookingId: string; title: string | null; onSave: (title: string | null) => Promise<boolean> }) {
+function TitleLine({ bookingId, title, fallback, onSave }: { bookingId: string; title: string | null; fallback: string; onSave: (title: string | null) => Promise<boolean> }) {
   const { t } = useApp();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(title ?? '');
   if (!editing) {
     return (
       <div className="flex min-w-0 items-center gap-2">
-        <h3 className={cn('min-w-0 truncate text-title-sm', title ? 'text-text' : 'text-text-muted')} data-testid="booking-title">
-          {title ?? t('calendars.drawer.noTitle')}
+        <h3 className="min-w-0 truncate text-title-sm text-text" data-testid="booking-title">
+          {title ?? fallback}
         </h3>
         <Button size="sm" variant="ghost" onClick={() => { setText(title ?? ''); setEditing(true); }} data-testid="booking-title-edit">
           {t('calendars.drawer.change')}
@@ -439,6 +521,65 @@ function TitleLine({ bookingId, title, onSave }: { bookingId: string; title: str
   );
 }
 
+function Place({ location, contactId, onSave }: { location: ToolOutput<'calendars.bookings.get'>['location']; contactId: string; onSave: ((address: string) => Promise<boolean>) | null }) {
+  const { t } = useApp();
+  const theirs = contactAddress(useContact(contactId).row);
+  const hidden = location.address === 'hidden';
+  const address = hidden ? null : (location.address ?? (location.kind === 'customer' ? theirs : null));
+  const [typed, setTyped] = useState<string | null>(null);
+  if (typed !== null && onSave) {
+    return (
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void onSave(typed.trim()).then((ok) => ok && setTyped(null));
+        }}
+      >
+        <AddressField id="booking-address" value={typed} onChange={setTyped} theirs={theirs} />
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={() => setTyped(null)}>
+            {t('records.cancel')}
+          </Button>
+          <Button type="submit" size="sm" variant="primary" disabled={!typed.trim()} data-testid="booking-address-save">
+            {t('records.save')}
+          </Button>
+        </div>
+      </form>
+    );
+  }
+  return (
+    <>
+      {location.kind !== 'none' || address ? (
+        <span className="flex min-w-0 items-start gap-2" data-testid="booking-place">
+          <Icon icon={location.kind === 'video' ? Video : MapPin} size="sm" className="mt-0.5 shrink-0 text-text-muted" />
+          {location.videoUrl ? (
+            <a href={location.videoUrl} target="_blank" rel="noreferrer" className="truncate text-text-accent hover:underline">
+              {location.videoUrl}
+            </a>
+          ) : (
+            <span className="min-w-0 break-words"><bdi>{address ?? (hidden ? t('calendars.drawer.addressHidden') : location.phone ? displayPhone(location.phone) : t(`calendars.location.${location.kind}` as MessageKey))}</bdi></span>
+          )}
+        </span>
+      ) : null}
+      <span className="flex flex-wrap gap-x-4 text-small">
+        {address ? (
+          <a href={directionsTo(address)} target="_blank" rel="noreferrer" className="text-text-accent hover:underline" data-testid="booking-directions">
+            {t('calendars.drawer.directions')}
+          </a>
+        ) : null}
+        {onSave ? (
+          <IfMay tool="calendars.bookings.update">
+            <button type="button" className="text-text-accent hover:underline" onClick={() => setTyped(address ?? '')} data-testid="booking-address-edit">
+              {t(address || hidden ? 'calendars.drawer.changeAddress' : 'calendars.drawer.addAddress')}
+            </button>
+          </IfMay>
+        ) : null}
+      </span>
+    </>
+  );
+}
+
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-3 gap-3 py-2">
@@ -448,20 +589,120 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function ContactCard({ contactId }: { contactId: string }) {
+function MarkPaid({ rest, onPaid, onClose }: { rest: { amountMicros: number; currency: string } | null; onPaid: (by: PaidBy, paidOn: string) => Promise<boolean>; onClose: () => void }) {
+  const { t, prefs, format } = useApp();
+  const now = today(prefs.timeZone);
+  const [method, setMethod] = useState('cash');
+  const [paidOn, setPaidOn] = useState<string>(now);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
+      <DialogContent title={t('calendars.drawer.markPaid')} closeLabel={t('shell.close')} data-testid="booking-paid-dialog">
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setBusy(true);
+            void onPaid(paidBy(method), paidOn === now ? '' : paidOn).then(onClose);
+          }}
+        >
+          <FieldRow label={t('calendars.drawer.paidBy')} htmlFor="booking-paid-by">
+            <PaidBySelect id="booking-paid-by" value={method} onChange={setMethod} />
+          </FieldRow>
+          <FieldRow label={t('calendars.drawer.paidOn')} htmlFor="booking-paid-on">
+            <DateInput id="booking-paid-on" value={paidOn} max={now} onDate={setPaidOn} />
+          </FieldRow>
+          {rest ? (
+            <p className="text-small text-text-muted" data-testid="booking-paid-rest">
+              {t('calendars.drawer.depositRest', { rest: format.micros(rest.amountMicros, rest.currency) })}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              {t('records.cancel')}
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy || !paidOn} data-testid="booking-paid-save">
+              {t('calendars.drawer.markPaid')}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Resources({ ids, among, onMove }: { ids: readonly string[]; among: readonly string[] | null; onMove: ((ids: string[]) => void) | null }) {
+  const { t } = useApp();
+  const { data } = useToolQuery('calendars.resources.list', {});
+  const all = data?.resources ?? [];
+  const nameOf = (id: string) => all.find((r) => r.id === id)?.name ?? '';
+  if (!data) return <Skeleton className="h-8 w-full" />;
+  if (!onMove) return <span data-testid="booking-resource">{ids.map(nameOf).filter(Boolean).join(', ')}</span>;
+  return (
+    <span className="flex flex-col gap-1">
+      {ids.map((id) => (
+        <Select key={id} value={id} onValueChange={(next) => (next === id ? null : onMove(ids.map((was) => (was === id ? next : was))))}>
+          <SelectTrigger aria-label={t('calendars.drawer.resource')} data-testid="booking-resource">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {all
+              .filter((r) => r.id === id || (!ids.includes(r.id) && (among === null || among.includes(r.id))))
+              .map((r) => (
+                <SelectItem key={r.id} value={r.id}>
+                  {r.name}
+                </SelectItem>
+              ))}
+          </SelectContent>
+        </Select>
+      ))}
+    </span>
+  );
+}
+
+function ContactCard({ contactId, booked, series, owesRest, onGive }: { contactId: string; booked: ShownContact['row']; series: boolean; owesRest: boolean; onGive: ((contactId: string) => Promise<boolean>) | null }) {
   const { t } = useApp();
   const { subAccountId } = useParams({ strict: false });
-  const contact = useToolQuery('contacts.get', { id: contactId });
-  const row = contact.data;
+  const contact = useShownContact(contactId);
+  const opens = useReadsContacts();
+  const [giving, setGiving] = useState(false);
+  const [next, setNext] = useState<string | null>(null);
+  const row = contact.data ?? booked;
   if (contact.loading) return <Skeleton className="h-12 w-full" />;
   const name = row ? contactKind.name(row) || t('shared.record.unnamed') : t('automation.history.someone');
   const email = row && typeof row['email'] === 'string' ? row['email'] : '';
   const phone = row && typeof row['phone'] === 'string' ? row['phone'] : '';
+  if (giving && onGive) {
+    return (
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (next) void onGive(next).then((ok) => ok && setGiving(false));
+        }}
+        data-testid="booking-give"
+      >
+        <RecordPicker kind={contactKind} value={next} onChange={setNext} label={t('calendars.drawer.giveTo')} placeholder={t('calendars.drawer.giveTo')} hint={(r) => (typeof r['email'] === 'string' ? r['email'] : undefined)} />
+        <p className="text-small text-text-muted">
+          {t(series ? 'calendars.drawer.giveSeriesHint' : 'calendars.drawer.giveHint')}
+          {owesRest ? ` ${t('calendars.drawer.giveRestByInvoice')}` : ''}
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={() => setGiving(false)}>
+            {t('records.cancel')}
+          </Button>
+          <Button type="submit" size="sm" variant="primary" disabled={!next || next === contactId} data-testid="booking-give-save">
+            {t('calendars.drawer.give')}
+          </Button>
+        </div>
+      </form>
+    );
+  }
   return (
     <div className="flex items-start gap-3" data-testid="booking-contact">
-      <RecordAvatar row={row ?? null} name={name} size={44} />
+      <RecordAvatar row={row} name={name} size={44} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {row && subAccountId ? (
+        {contact.data && opens && subAccountId ? (
           <Link to="/s/$subAccountId/contacts/$recordId" params={{ subAccountId, recordId: contactId }} className="truncate text-heading text-text hover:underline" data-testid="booking-contact-link">
             {name}
           </Link>
@@ -477,10 +718,17 @@ function ContactCard({ contactId }: { contactId: string }) {
         {phone ? (
           <a href={`tel:${phone}`} className="flex min-w-0 items-center gap-1.5 text-small text-text-secondary hover:text-text">
             <Icon icon={Phone} size="xs" className="shrink-0 text-text-muted" />
-            <span className="truncate">{displayPhone(phone)}</span>
+            <span className="truncate"><bdi>{displayPhone(phone)}</bdi></span>
           </a>
         ) : null}
       </div>
+      {onGive ? (
+        <IfMay tool="calendars.bookings.update">
+          <Button size="sm" variant="ghost" aria-label={t('calendars.drawer.giveTo')} onClick={() => { setNext(null); setGiving(true); }} data-testid="booking-give-open">
+            {t('calendars.drawer.change')}
+          </Button>
+        </IfMay>
+      ) : null}
     </div>
   );
 }
@@ -544,7 +792,7 @@ function Notes({ bookingId, noteIds }: { bookingId: string; noteIds: readonly st
       setBody('');
       api.cache.invalidate('calendars.bookings.get', 'activity-log.list');
     } catch (caught) {
-      toast({ message: caught instanceof ToolCallError ? caught.message : String(caught), tone: 'danger' });
+      toast({ message: errorOf(caught).message, tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -609,7 +857,7 @@ function History({ bookingId }: { bookingId: string }) {
   const { t, format } = useApp();
   const words = useCalendarWords();
   const channelName = useChannelName();
-  const log = useToolQuery('activity-log.list', { recordId: bookingId, limit: 20 });
+  const log = usePagedList('activity-log.list', { recordId: bookingId, limit: 20 });
   const entries = log.data?.entries ?? [];
   if (log.error) return null;
   const said = (action: string, line: { before: unknown; after: unknown } | undefined): string => {
@@ -635,13 +883,14 @@ function History({ bookingId }: { bookingId: string }) {
       const set = occurrencesIn(line?.after).filter((o) => was.has(o.originalDate) && was.get(o.originalDate) !== o.status);
       const first = set[0];
       if (first) {
-        const date = format.date(new Date(first.start ?? `${first.originalDate}T12:00:00Z`));
+        const date = first.start ? format.date(new Date(first.start)) : format.calendarDate(new Date(`${first.originalDate}T12:00:00Z`));
         return t(set.length === 1 ? 'calendars.drawer.did.statusOn' : 'calendars.drawer.did.statusFrom', { status: words.status(first.status), date });
       }
+      if (textOf(line?.before, 'contactId') !== textOf(line?.after, 'contactId')) return t('calendars.drawer.did.person');
       return t('calendars.drawer.did.update');
     }
-    const known = ['create', 'reschedule', 'cancel', 'undo', 'add'];
-    return known.includes(tail) ? t(`calendars.drawer.did.${tail}` as MessageKey) : action;
+    const known = ['create', 'reschedule', 'cancel', 'undo', 'add', 'hand-over', 'complete', 'mark-paid', 'mark-unpaid'];
+    return known.includes(tail) ? t(`calendars.drawer.did.${tail}` as MessageKey) : actionWords(action, t);
   };
   return (
     <section className="flex flex-col gap-2 border-t border-border pt-4" aria-label={t('calendars.drawer.history')} data-testid="booking-history">
@@ -660,6 +909,7 @@ function History({ bookingId }: { bookingId: string }) {
           </li>
         ))}
       </ol>
+      {log.pager}
     </section>
   );
 }

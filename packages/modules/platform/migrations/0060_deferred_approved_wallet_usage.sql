@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the nullable fields let earlier releases keep their existing accounting
-
 ALTER TABLE platform_grant_spends
   ADD COLUMN approved_ceiling_micros bigint,
   ADD COLUMN wallet_open_micros bigint,

@@ -18,7 +18,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use madops_base::js::{encode_uri_component, node_base64};
 use madops_base::json::stringify;
 use madops_base::seams::declared::email::{AwsAnswer, AwsCall, AwsOutcome, require_aws_transport};
-use madops_base::seams::declared::platform::{OwnProviderCheck, OwnProviderChecked, OwnProviderKind, OwnProviderVerdict, add_own_provider_check};
+use madops_base::seams::declared::platform::{OwnProviderCheck, OwnProviderChecked, OwnProviderKind, OwnProviderVerdict, add_own_provider_check, own_provider_silent, says_nothing_of_keys};
 use madops_base::seams::engine::{LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult, WriteFailure, add_send_provider, failed_after_write};
 use madops_base::shared::js::{number, trim};
 use madops_base::{Platform, error::Error};
@@ -248,7 +248,10 @@ impl OwnProviderCheck for OwnEmail {
     async fn verify(&self, _: &str, keys: &Keys, _: Option<&str>) -> Result<OwnProviderVerdict, Error> {
         let name = self.provider.name();
         let Some(region) = self.provider.region(keys) else { return Ok(OwnProviderVerdict::refused(format!("Check the {name} region."))) };
-        let AwsOutcome::Answered(a) = self.ask(keys, &region, None).await? else { return Ok(OwnProviderVerdict::refused(format!("Could not reach {name}. Check again shortly."))) };
+        let AwsOutcome::Answered(a) = self.ask(keys, &region, None).await? else { return Err(own_provider_silent(name)) };
+        if says_nothing_of_keys(a.status) {
+            return Err(own_provider_silent(name));
+        }
         if a.status != 200 {
             let permission = match self.provider {
                 Provider::Ses => "ses:GetAccount",

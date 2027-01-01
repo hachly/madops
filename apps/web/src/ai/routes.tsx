@@ -17,7 +17,7 @@ const assistant = createRoute({
   getParentRoute: parent,
   path: 'ai-agents/assistant',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals a redirect by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect({ to: '/s/$subAccountId/settings/$section', params: { subAccountId: params.subAccountId, section: 'assistant' }, replace: true });
   },
 });

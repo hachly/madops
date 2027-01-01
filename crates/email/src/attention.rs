@@ -34,7 +34,7 @@ pub fn marketing_paused(ctx: &Ctx, id: &str, domain: &str, reason: &str) {
                 "key": paused_key(id),
                 "kind": "email-marketing-paused",
                 "title": format!("Marketing email from {domain} is paused"),
-                "detail": format!("{reason} Transactional email still goes. Remove addresses that bounce or complain before you resume."),
+                "detail": format!("{reason} Other email still goes."),
                 "about": { "kind": "email-domain", "id": id },
                 "fix": { "label": "Resume marketing email", "tool": "email-health.resume", "input": { "domainId": id }, "url": null },
                 "right": { "module": "email", "action": "manage-settings" },

@@ -1,0 +1,19 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Form submitted",
+        "value": "form.submitted"
+      }
+    ],
+    "default": [
+      "form.submitted"
+    ],
+    "help": "What starts the scenario. The API key needs the right to view **Sites**."
+  }
+]

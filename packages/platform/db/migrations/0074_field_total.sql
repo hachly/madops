@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- Keep the live index's left-to-right arithmetic and leave non-finite totals unindexed.
 CREATE FUNCTION tenancy.field_total(terms double precision[], subtract boolean) RETURNS double precision
   LANGUAGE plpgsql IMMUTABLE STRICT
   SET search_path = pg_catalog, pg_temp

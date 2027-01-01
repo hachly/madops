@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the new check allows every status the old one did and one more, so the release still running during a deploy writes nothing it refuses
-
 ALTER TABLE payments.account_sales DROP CONSTRAINT account_sales_status_check;
 ALTER TABLE payments.account_sales ADD CONSTRAINT account_sales_status_check CHECK (status IN ('paid', 'pending', 'failed'));
 

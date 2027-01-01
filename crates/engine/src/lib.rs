@@ -17,16 +17,16 @@ mod versions;
 mod watchdog;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use madops_base::db::{Database, Db, on_released};
 use madops_base::error::Error;
 use madops_base::front::log::{Severity, log as write_log};
+use madops_base::kit::lanes::Lanes;
 use madops_base::kit::outbox::{SnapshotRelay, prune_outbox, prune_receipts};
 use madops_base::permission::WriteHolds;
-use madops_base::seams::engine::{DISPATCHER_WAKE, ENGINE_WAKE};
+use madops_base::seams::engine::{DISPATCHER_WAKE, ENGINE_WAKE, RunsNow};
 use madops_base::{Module, Platform};
-pub use maintenance::charge_hold_gate;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -40,7 +40,9 @@ struct Engine {
     relay: OnceLock<SnapshotRelay>,
     promote: Notify,
     active: Mutex<steps::Active>,
-    finished: Notify,
+    alone: Lanes,
+    due: triggers::Due,
+    events: triggers::Events,
     work: Notify,
     dispatch: Notify,
     sender: dispatch::Dispatcher,
@@ -64,6 +66,15 @@ impl Engine {
         self.relay
             .get()
             .ok_or_else(|| Error::other("the relay did not start"))
+    }
+}
+
+struct Now(Platform);
+
+#[async_trait::async_trait]
+impl RunsNow for Now {
+    async fn run_now(&self, run: (&str, &str, &str), until: Instant, held: Arc<dyn Send + Sync>) -> Result<bool, Error> {
+        steps::run_now(&self.0, run, until, held).await
     }
 }
 
@@ -137,6 +148,7 @@ pub fn module() -> Module {
             let s = engine.clone();
             on_released(DISPATCHER_WAKE, Arc::new(move || s.dispatch.notify_one()));
             p.seams.put(engine);
+            p.seams.put::<dyn RunsNow>(Arc::new(Now(p.clone())));
             p.seams.put::<dyn WriteHolds>(Arc::new(maintenance::Holds {
                 database: p.database.clone(),
                 cache: Default::default(),
@@ -185,6 +197,10 @@ pub fn module() -> Module {
         .worker_after("engine.redeliver", 0, 1000, |p| async move {
             while triggers::redeliver(&p).await? > 0 {}
             Ok(())
+        })
+        .worker_after("engine.release", 0, 1000, |p| async move {
+            while triggers::release(&p).await? > 0 {}
+            Ok(())
         });
     for name in [
         "engine.work0",
@@ -230,11 +246,6 @@ pub fn module() -> Module {
     #[cfg(feature = "harness")]
     let module = hooks::wire(module);
     module
-}
-
-fn backoff(attempts: i64, hint: Option<f64>) -> f64 {
-    hint.unwrap_or_default()
-        .max(2f64.powi(attempts.clamp(1, 9) as i32).min(300.))
 }
 
 fn worker_id(p: &Platform, _part: &str) -> String {

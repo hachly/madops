@@ -6,9 +6,10 @@ import { Button, Notice } from '@mados/ui';
 import { useEffect, useState } from 'react';
 import { useApi, useNamedToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
-import { errorOf, useIntent } from '../shared/act.tsx';
+import { useIntent } from '../shared/act.tsx';
 import { useProgram } from './context.tsx';
 import { CopyButton, CopyLink, Field } from './shared.tsx';
+import { errorOf } from '../api/tools.ts';
 
 interface Pair {
   id: string;

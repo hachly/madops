@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use madops_base::context::{Ctx, kept};
@@ -11,16 +11,17 @@ use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::same_value;
 use madops_base::record::{
-    EXAMPLE_ID, FILTER, FilterEnvOptions, ID, Place, RECORD_KIND, Reader, SMART_LIST, SMART_LIST_COLUMNS, SORT, SmartListRow, Sort, acting_user, changed, check_fields, db_of, filter_env,
-    forbidden, invalid, is_admin, list_out, list_viewer, load_smart_list, not_found, one, owner_of, place_of, record_tool, require_staff, row_version, rows, saved_filter_env, sees_list, text,
-    to_smart_list,
+    EXAMPLE_ID, FILTER, FilterEnv, FilterEnvOptions, ID, Place, RECORD_KIND, Reader, SMART_LIST, SMART_LIST_COLUMNS, SORT, SmartListRow, Sort, acting_user, changed, check_fields, db_of, fields_read, filter_env, filter_read,
+    forbidden, invalid, is_admin, list_out, list_viewer, load_smart_list, needs_a_value, not_found, one, owner_of, place_of, record_tool, require_staff, row_version, rows, saved_filter_env, sees_list, text,
+    to_smart_list, without_value,
 };
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::types::Records;
+use madops_base::json::strings;
 
 async fn visible_list(ctx: &Ctx, place: &Place, id: &str, lock: bool) -> Result<SmartListRow, Error> {
     match load_smart_list(db_of(ctx)?, place, id, lock).await? {
@@ -37,6 +38,14 @@ async fn may_change(ctx: &Ctx, place: &Place, list: &SmartListRow) -> Result<(),
         return Ok(());
     }
     Err(forbidden("Only the User who saved this smart list, or an Admin, may change it. Save your own copy instead.", None).into())
+}
+
+async fn shown_out(ctx: &Ctx, place: &Place, list: &SmartListRow) -> Result<Value, Error> {
+    let mut out = list_out(list);
+    if let Some(filter) = &list.filter {
+        out["filter"] = filter_read(fields_read(ctx, place, &list.kind).await?.as_ref(), filter);
+    }
+    Ok(out)
 }
 
 fn log(ctx: &Ctx, before: Option<&SmartListRow>, after: &SmartListRow) {
@@ -63,10 +72,6 @@ fn saved(row: Option<madops_base::db::Row>) -> Result<SmartListRow, Error> {
     row.as_ref().map(to_smart_list).ok_or_else(|| Error::other("Cannot read properties of undefined (reading 'id')"))
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-}
-
 async fn save(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -90,6 +95,11 @@ async fn save(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let broken = check_fields(&env, Some(&filter).filter(|f| !f.is_null()), &columns, &sorts, "filter")?;
     if !broken.is_empty() {
         return Err(invalid("filter", format!("These fields were deleted: {}.", broken.join(", "))).into());
+    }
+    let known = stored.as_ref().and_then(|s| s.filter.as_ref()).map(without_value).unwrap_or_default();
+    if let Some(lacking) = without_value(&filter).into_iter().find(|lacking| !known.iter().any(|kept| same_value(kept, lacking))) {
+        let word = |key: &str| lacking.get(key).and_then(Value::as_str).unwrap_or("");
+        return Err(needs_a_value(word("op"), word("field")).into());
     }
     let Some(id) = id else {
         name_free(db, &place, &owner_id, &kind, &name, None).await?;
@@ -165,7 +175,7 @@ async fn share(input: Value, ctx: Ctx) -> Result<Value, Error> {
     user_ids.sort_by(|a, b| js::cmp16(a, b));
     let whole = input.get("wholeSubAccount").and_then(Value::as_bool).unwrap_or(false);
     if same_value(&json!(user_ids), &json!(before.shared_user_ids)) && whole == before.shared_sub_account {
-        return Ok(kept(&ctx, list_out(&before)));
+        return Ok(kept(&ctx, shown_out(&ctx, &place, &before).await?));
     }
     let row = one(
         db,
@@ -178,7 +188,7 @@ async fn share(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     let after = saved(row)?;
     log(&ctx, Some(&before), &after);
-    Ok(list_out(&after))
+    shown_out(&ctx, &place, &after).await
 }
 
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -194,13 +204,12 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     let after = saved(row)?;
     log(&ctx, Some(&before), &after);
-    Ok(list_out(&after))
+    shown_out(&ctx, &place, &after).await
 }
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let Some(user_id) = acting_user(&ctx.tenant) else { return Ok(json!({ "smartLists": [] })) };
     let found = rows(
         db,
         &format!(
@@ -208,15 +217,28 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
            AND (owner_id = $4 OR shared_sub_account OR $4 = ANY (shared_user_ids))
          ORDER BY lower(name), id"
         ),
-        &[text(&place.sub_account_id), text(&place.account_id), input.get("kind").and_then(Value::as_str).map_or(Param::Null, text), text(&user_id)],
+        &[text(&place.sub_account_id), text(&place.account_id), input.get("kind").and_then(Value::as_str).map_or(Param::Null, text), Param::from(acting_user(&ctx.tenant))],
     )
     .await?;
-    Ok(json!({ "smartLists": found.iter().map(|r| list_out(&to_smart_list(r))).collect::<Vec<_>>() }))
+    let mut read: HashMap<String, Option<FilterEnv>> = HashMap::new();
+    let mut lists = Vec::new();
+    for list in found.iter().map(to_smart_list) {
+        let mut out = list_out(&list);
+        if let Some(filter) = &list.filter {
+            if !read.contains_key(&list.kind) {
+                read.insert(list.kind.clone(), fields_read(&ctx, &place, &list.kind).await?);
+            }
+            out["filter"] = filter_read(read.get(&list.kind).and_then(Option::as_ref), filter);
+        }
+        lists.push(out);
+    }
+    Ok(json!({ "smartLists": lists }))
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
-    Ok(list_out(&visible_list(&ctx, &place, input.get("id").and_then(Value::as_str).unwrap_or(""), false).await?))
+    let list = visible_list(&ctx, &place, input.get("id").and_then(Value::as_str).unwrap_or(""), false).await?;
+    shown_out(&ctx, &place, &list).await
 }
 
 pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
@@ -266,6 +288,7 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
         output: SMART_LIST.clone(),
         tables: vec!["smart_lists"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: view,
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(remove),

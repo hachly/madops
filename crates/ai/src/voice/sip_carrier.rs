@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use madops_base::shared::js::trim as js_trim;
-use madops_base::shared::sip_carriers::{SIP_CARRIERS, SipAuth, SipCarrier};
+use madops_base::shared::sip_carriers::{SIP_CARRIERS, SipAuth};
 
 pub const SIP_CARRIER: &str = "sip";
 
@@ -40,7 +40,6 @@ pub fn sub_account_of_sip_room(room: &str) -> Option<String> {
 }
 
 pub struct SipKeys {
-    pub carrier: SipCarrier,
     pub numbers: Vec<String>,
     pub username: String,
     pub password: String,
@@ -75,5 +74,5 @@ pub fn sip_keys(keys: &[(String, String)]) -> Result<SipKeys, String> {
         return Err(format!("give the SIP username and password (at least 12 characters) you also set at {} for its calls to us.", carrier.name));
     }
     let addresses = carrier.signalling.clone();
-    Ok(SipKeys { carrier, numbers, username, password, addresses })
+    Ok(SipKeys { numbers, username, password, addresses })
 }

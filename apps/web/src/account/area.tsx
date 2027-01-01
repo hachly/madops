@@ -2,13 +2,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { ArrowLeftRight, Bell, Blocks, Bot, Braces, Cable, Building2, Camera, Code2, CreditCard, DoorClosed, FileInput, Fingerprint, Hand, Hash, History, KeyRound, LifeBuoy, ListChecks, LockKeyhole, Palette, ShieldCheck, ShieldHalf, SlidersHorizontal, Store, Users, UsersRound, Wallet, Webhook } from 'lucide-react';
+import { ArrowLeftRight, Bell, Blocks, Bot, Braces, Cable, Building2, Camera, Code2, CreditCard, DoorClosed, FileInput, Fingerprint, Hand, History, KeyRound, LifeBuoy, ListChecks, LockKeyhole, Palette, ShieldCheck, ShieldHalf, SlidersHorizontal, Store, Users, UsersRound, Wallet, Webhook } from 'lucide-react';
+import { createElement } from 'react';
 import { lazyPart } from '../areas/lazy.ts';
 import type { Area, SettingsSection } from '../areas/types.ts';
+import { WORK_APPS, type WorkApp } from './work-apps.ts';
+
+const workAppPage = (id: WorkApp['id']): Pick<SettingsSection, 'icon' | 'tool' | 'component'> => {
+  const app = WORK_APPS[id];
+  const component = lazyPart(async () => {
+    const { WorkAppSection } = await import('./work-app-settings.tsx');
+    return () => createElement(WorkAppSection, { app });
+  });
+  return { icon: app.icon, tool: `${id}.connections.list`, component };
+};
 
 export const clientBillingSection: SettingsSection = {
   id: 'billing', group: 'business', icon: CreditCard, needsApi: true, tool: 'client-plans.subscription.get',
   component: lazyPart(async () => (await import('./client-plan-billing.tsx')).ClientPlanBilling),
+};
+
+export const clientHandoverSection: SettingsSection = {
+  id: 'handover', group: 'business', icon: ArrowLeftRight, needsApi: true, tool: 'handovers.start',
+  component: lazyPart(async () => (await import('./handover-settings.tsx')).ClientHandoverSection),
 };
 
 export const area: Area = {
@@ -21,10 +37,16 @@ export const area: Area = {
     { id: 'roles', group: 'business', icon: ShieldCheck, needsApi: true, tool: 'roles.list', component: lazyPart(async () => (await import('./team-settings.tsx')).RolesSection) },
     { id: 'privacy', group: 'business', icon: ShieldHalf, needsApi: true, tool: 'retention.get', component: lazyPart(async () => (await import('./privacy-settings.tsx')).PrivacySection) },
     { id: 'imports', group: 'business', icon: FileInput, needsApi: true, tool: 'imports.list', component: lazyPart(async () => (await import('./imports-settings.tsx')).ImportsSection) },
-    { id: 'activity', group: 'business', icon: History, needsApi: true, tool: 'activity-log.list', component: lazyPart(async () => (await import('./team-settings.tsx')).ActivitySection) },
+    { id: 'activity', group: 'business', icon: History, needsApi: true, tool: 'activity-log.export', component: lazyPart(async () => (await import('./team-settings.tsx')).ActivitySection) },
     { id: 'operator-access', group: 'business', icon: LifeBuoy, needsApi: true, tool: 'operator-access.list', component: lazyPart(async () => (await import('./operator-access-settings.tsx')).OperatorAccessSection) },
     { id: 'connections', group: 'integrations', icon: Cable, needsApi: true, tool: 'channel-accounts.list', component: lazyPart(async () => (await import('./connections-overview.tsx')).ConnectionsSection) },
-    { id: 'slack', group: 'integrations', icon: Hash, needsApi: true, tool: 'slack.connections.list', component: lazyPart(async () => (await import('./slack-settings.tsx')).SlackSection) },
+    { id: 'slack', group: 'integrations', needsApi: true, ...workAppPage('slack') },
+    { id: 'sentry', group: 'integrations', needsApi: true, ...workAppPage('sentry') },
+    { id: 'linear', group: 'integrations', needsApi: true, ...workAppPage('linear') },
+    { id: 'notion', group: 'integrations', needsApi: true, ...workAppPage('notion') },
+    { id: 'discord', group: 'integrations', needsApi: true, ...workAppPage('discord') },
+    { id: 'asana', group: 'integrations', needsApi: true, ...workAppPage('asana') },
+    { id: 'basecamp', group: 'integrations', needsApi: true, ...workAppPage('basecamp') },
     { id: 'connected-assistants', group: 'integrations', icon: Bot, needsApi: true, tool: 'grants.list', component: lazyPart(async () => (await import('./assistants-settings.tsx')).ConnectedAssistantsSection) },
     { id: 'send-limit', group: 'integrations', icon: Hand, needsApi: true, tool: 'send-limits.get', component: lazyPart(async () => (await import('./assistants-settings.tsx')).SendLimitSection) },
     { id: 'apps', group: 'integrations', icon: Blocks, needsApi: true, tool: 'apps.list', component: lazyPart(async () => (await import('./apps-settings.tsx')).AppsSection) },

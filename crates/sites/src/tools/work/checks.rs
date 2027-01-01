@@ -100,7 +100,7 @@ async fn service(origin: &str, body: Vec<u8>) -> Option<Vec<u8>> {
 
 fn issue(finding: &Value) -> Option<String> {
     let label = text(finding, "label");
-    let link = if label.is_empty() || !plain(label) {
+    let link = if label.is_empty() {
         "A link".to_owned()
     } else {
         format!("The “{label}” link")

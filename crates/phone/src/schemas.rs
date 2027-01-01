@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::record::ID;
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::record::{ID, typed_phone};
+use madops_base::shared::wall_clock::known_time_zone;
 use madops_base::z::{self, Schema};
 use serde_json::Value;
 
@@ -43,10 +43,6 @@ pub fn postal_address() -> Schema {
     ])
 }
 
-fn time_zone() -> Schema {
-    z::string().refine(|v: &Value| v.as_str().is_some_and(is_named_time_zone), "a named IANA time zone, such as Europe/London")
-}
-
 fn local_time() -> Schema {
     z::string().regex(r"^([01]\d|2[0-3]):[0-5]\d$", None)
 }
@@ -59,9 +55,9 @@ fn open_window() -> Schema {
     z::object([("opens", local_time()), ("closes", z::union(vec![local_time(), z::literal("24:00")]))])
 }
 
-pub fn business_hours() -> Schema {
+pub fn business_hours(time_zone: Schema) -> Schema {
     z::object([
-        ("timeZone", time_zone()),
+        ("timeZone", time_zone),
         ("weekly", z::array(z::object([("day", weekday()), ("windows", z::array(open_window()).min(1))]))),
         ("exceptions", z::array(z::object([("date", z::bounded_local_date()), ("windows", z::array(open_window()))])).default(Value::Array(Vec::new()))),
     ])
@@ -109,22 +105,59 @@ pub fn target() -> Schema {
     )
 }
 
-pub fn routing() -> Schema {
+fn tried_first() -> Schema {
+    z::array(z::discriminated_union(
+        "kind",
+        vec![
+            z::object([("kind", z::literal("agent")), ("agentId", id())]).describe("A Live AI agent, while it is live, has its voice on and is in its own working hours."),
+            z::object([("kind", z::literal("owner"))]).describe("The caller's own person: the User who owns the Contact calling."),
+            z::object([("kind", z::literal("menu")), ("ivrId", id())]).describe("A phone menu, while it is live."),
+            z::object([("kind", z::literal("number")), ("number", z::string())]),
+        ],
+    ))
+    .max(20)
+    .optional()
+    .describe("Who is tried before it, in order: an AI agent that is off, a Contact with no owner, an owner or number that does not answer and a menu that is not live each pass the call on.")
+}
+
+pub fn answering() -> Schema {
+    let with = |mut fields: Vec<(&'static str, Schema)>| {
+        fields.push(("first", tried_first()));
+        z::object(fields)
+    };
+    z::discriminated_union(
+        "kind",
+        vec![
+            with(vec![("kind", z::literal("user")), ("userId", id())]),
+            with(vec![("kind", z::literal("users")), ("userIds", z::array(id()).min(1)), ("mode", z::enumeration(&["all-at-once", "round-robin"]))]),
+            with(vec![("kind", z::literal("voicemail"))]),
+            with(vec![("kind", z::literal("number")), ("number", z::string()), ("told", z::array(id()).optional().describe("The Users told of a missed call or a voicemail; one who no longer reaches the Sub-account is left out."))]),
+            with(vec![("kind", z::literal("menu")), ("ivrId", id())]),
+            with(vec![("kind", z::literal("reject"))]),
+        ],
+    )
+}
+
+pub fn routing(time_zone: Schema) -> Schema {
     z::object([
-        ("ring", target()),
+        ("ring", answering().describe("Calls go to.")),
         ("ringSeconds", z::number().int().positive()),
-        ("unanswered", target()),
-        ("hours", business_hours().nullable()),
-        ("outsideHours", target().nullable()),
+        ("unanswered", answering().describe("If nobody answers.")),
+        ("hours", business_hours(time_zone).nullable()),
+        ("outsideHours", answering().nullable().describe("Where calls go outside working hours; voicemail when null.")),
     ])
 }
 
 pub fn forwarding() -> Schema {
-    z::object([("to", z::string()), ("when", z::enumeration(&["unanswered", "always"])), ("afterSeconds", z::number().int().positive().nullable())])
+    z::object([("to", z::string()), ("when", z::enumeration(&["unanswered", "always"]))])
+}
+
+pub fn notice_words() -> Schema {
+    z::object([("text", z::string().trim().min(1).max(300)), ("language", z::enumeration(&crate::calls::notice_languages()))])
 }
 
 pub fn recording_settings() -> Schema {
-    z::object([("record", z::boolean()), ("transcribe", z::boolean()), ("notice", z::boolean())])
+    z::object([("record", z::boolean()), ("transcribe", z::boolean()), ("noticeWords", notice_words().nullable())])
 }
 
 pub fn emergency_address() -> Schema {
@@ -145,9 +178,19 @@ pub fn phone_number_record() -> Schema {
         ("releasedAt", instant().nullable()),
         ("monthlyPrice", money().nullable().describe("Its month as the caller reads prices: none in a Sub-account its Account rebills, but not numbers.")),
         ("emergencyAddress", emergency_address().nullable()),
+        ("channel", z::enumeration(&["call", "whatsapp"]).describe("whatsapp: the number of a WhatsApp account, for its WhatsApp calls.")),
         ("canCall", z::boolean()),
-        ("routing", routing()),
-        ("forwarding", forwarding().nullable()),
+        (
+            "cannotText",
+            z::object([
+                ("title", z::string()),
+                ("detail", z::string()),
+                ("fix", z::object([("label", z::string()), ("tool", z::string().nullable()), ("input", z::record(z::string(), z::unknown()).nullable()), ("url", z::string().nullable())])),
+            ])
+            .nullable()
+            .describe("Why the US carriers refuse a US or Canadian number's texts for now, and what lets them through; null once it can text."),
+        ),
+        ("routing", routing(known_time_zone())),
         ("recording", recording_settings()),
         ("campaignId", id().nullable()),
         ("displayName", z::object([("name", z::string()), ("status", review_status())]).nullable()),
@@ -255,8 +298,22 @@ pub fn brand_contact() -> Schema {
     z::object([
         ("name", z::string()),
         ("email", z::string()),
-        ("phone", phone_number()),
+        ("phone", typed_phone()),
         ("title", z::string().trim().min(1).optional().describe("The contact's job title, which the carrier asks of a standard brand's representative.")),
+    ])
+}
+
+pub fn draft_contact() -> Schema {
+    z::object([("name", z::string().default("")), ("email", z::string().default("")), ("phone", z::string().max(40).default("")), ("title", z::string().optional())])
+}
+
+pub fn draft_address() -> Schema {
+    z::object([
+        ("lines", z::array(z::string()).default(Value::Array(Vec::new()))),
+        ("city", z::string().default("")),
+        ("region", z::string().nullable().default(Value::Null)),
+        ("postalCode", z::string().nullable().default(Value::Null)),
+        ("country", z::string().default("")),
     ])
 }
 
@@ -291,9 +348,9 @@ pub fn brand() -> Schema {
         ("type", brand_type()),
         ("legalName", z::string()),
         ("taxId", z::string().nullable().describe("The tax number filed; null to a caller who may not manage phone settings.")),
-        ("address", postal_address().nullable().describe("The business's address as filed; null to a caller who may not manage phone settings.")),
+        ("address", draft_address().nullable().describe("The business's address as filed; null to a caller who may not manage phone settings.")),
         ("website", z::string().nullable()),
-        ("contact", brand_contact().nullable().describe("Who the carriers contact about the brand; null to a caller who may not manage phone settings.")),
+        ("contact", draft_contact().nullable().describe("Who the carriers contact about the brand; null to a caller who may not manage phone settings.")),
         ("entityType", brand_entity_type().nullable()),
         ("industry", brand_industry().nullable()),
         ("stock", brand_stock().nullable()),
@@ -428,6 +485,8 @@ pub fn campaign() -> Schema {
         ("problems", z::array(campaign_problem()).describe("Each problem the carrier found when it failed the campaign, in its words with the fields it names; empty otherwise.")),
         ("limits", z::array(campaign_limit()).describe("The carriers' limits on its texts once approved; empty before.")),
         ("filings", z::number().int().nonnegative().describe("How many times it was filed with the carriers; each was vetted again.")),
+        ("filesItself", z::boolean().describe("A draft that files itself once the carriers approve its brand.")),
+        ("addNumbers", z::boolean().describe("Whether the US texting numbers in no campaign join it by themselves once it is approved.")),
         (
             "maxNumbers",
             z::number().int().positive().nullable().describe(
@@ -473,6 +532,7 @@ pub fn call() -> Schema {
         ("id", id()),
         ("conversationId", id().nullable()),
         ("contactId", id().nullable()),
+        ("contactName", z::string().nullable().optional().describe("Who it is with, when it rang you or you took it and the Contact is not one you may open.")),
         ("channel", z::enumeration(&["call", "whatsapp"])),
         ("channelAccountId", id().nullable()),
         ("direction", z::enumeration(&["inbound", "outbound"])),
@@ -480,6 +540,7 @@ pub fn call() -> Schema {
         ("to", z::string()),
         ("callerId", z::string()),
         ("status", call_status()),
+        ("result", z::enumeration(&["answered", "missed", "voicemail", "forwarded", "ringing", "queued", "blocked", "rejected", "failed", "busy"])),
         ("statusDetail", z::string().nullable()),
         ("blockedReason", z::string().nullable()),
         ("userId", id().nullable()),
@@ -497,7 +558,7 @@ pub fn call() -> Schema {
         ("outcome", z::string().nullable()),
         ("notes", z::string().nullable()),
         ("menuOption", z::string().nullable()),
-        ("legs", z::array(z::object([("to", z::string()), ("userId", id().nullable()), ("state", z::string()), ("kind", leg_kind())]))),
+        ("legs", z::array(z::object([("to", z::string()), ("userId", id().nullable()), ("state", z::string()), ("kind", leg_kind()), ("muted", z::boolean().optional())]))),
         (
             "recording",
             z::object([
@@ -509,6 +570,7 @@ pub fn call() -> Schema {
         ("transcription", z::object([("state", z::enumeration(&["off", "pending", "ready", "stopped", "skipped"])), ("reason", z::string().nullable())])),
         ("source", z::object([("poolId", id()), ("source", z::string().nullable()), ("page", z::string().nullable()), ("uncertain", z::boolean())]).nullable()),
         ("byAiAgent", z::boolean()),
+        ("aiAgentName", z::string().nullable()),
         ("noVoicemail", z::literal(true).optional()),
     ])
 }
@@ -541,6 +603,7 @@ pub fn transcript_out() -> Schema {
         ),
         ("summary", z::string().nullable()),
         ("coversUntilSecond", z::number().nonnegative().nullable()),
+        ("agentLeftAtSecond", z::number().nonnegative().nullable()),
     ])
 }
 
@@ -557,7 +620,6 @@ pub fn phone_settings() -> Schema {
         ("optOutFooter", z::boolean()),
         ("highRiskCountries", z::array(country_code())),
         ("callCountries", z::array(country_code())),
-        ("recordingRetentionDays", z::number().int().positive()),
     ])
 }
 
@@ -596,7 +658,7 @@ pub fn block() -> Schema {
 }
 
 pub fn list_page() -> Vec<(&'static str, Schema)> {
-    vec![("cursor", z::string().optional()), ("limit", z::coerce_number().int().min(1.0).max(100.0).optional())]
+    vec![("cursor", z::string().optional()), ("limit", z::coerce_number().int().min(1.0).max(200.0).optional())]
 }
 
 pub fn lookup() -> Schema {
@@ -616,6 +678,7 @@ pub fn verified_number() -> Schema {
         ("status", z::enumeration(&["pending", "verified", "failed"])),
         ("attemptsLeft", z::number().int().nonnegative()),
         ("calls", z::number().int().nonnegative()),
+        ("version", z::number().int().positive()),
         ("flow", z::enumeration(&["spoken", "keypad"])),
         ("code", z::string().nullable()),
         ("reason", z::string().nullable()),
@@ -626,14 +689,14 @@ pub fn menu_option() -> Schema {
     z::object([("key", z::string().regex(r"^[0-9*#]$", None)), ("target", target())])
 }
 
-pub fn menu() -> Schema {
+pub fn menu(time_zone: Schema) -> Schema {
     z::object([
         ("greeting", z::object([("text", z::string().optional()), ("audio", upload().optional())])),
         ("options", z::array(menu_option())),
         ("holdMusic", z::boolean()),
         ("retries", z::number().int().nonnegative()),
         ("noInput", target()),
-        ("hours", business_hours().nullable()),
+        ("hours", business_hours(time_zone).nullable()),
         ("outsideHours", target().nullable()),
     ])
 }
@@ -643,15 +706,16 @@ pub fn ivr() -> Schema {
         ("id", id()),
         ("numberId", id()),
         ("name", z::string()),
-        ("draft", menu()),
-        ("live", menu().nullable()),
+        ("answers", z::boolean().describe("Whether the number's calls reach it first; another live menu is opened from a menu.")),
+        ("draft", menu(known_time_zone())),
+        ("live", menu(known_time_zone()).nullable()),
         ("liveVersion", z::number().int().positive().nullable()),
         ("versions", z::array(z::object([("version", z::number().int().positive()), ("publishedAt", instant())]))),
     ])
 }
 
 pub fn pool() -> Schema {
-    z::object([("id", id()), ("name", z::string()), ("numberIds", z::array(id())), ("ring", target()), ("script", z::string())])
+    z::object([("id", id()), ("name", z::string()), ("numberIds", z::array(id())), ("ring", answering()), ("allowedHosts", z::array(z::string())), ("script", z::string())])
 }
 
 pub fn tracking_source() -> Schema {

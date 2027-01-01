@@ -1,4 +1,4 @@
-name: mados
+name: mados-dev
 
 services:
   postgres:

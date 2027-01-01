@@ -8,7 +8,6 @@ import { hiddenFrom } from './hidden.ts';
 import { type PrincipalKind } from './shared-shapes.ts';
 import { distances, registerCatalogue, searchTools } from './search.ts';
 
-
 export interface Registry {
   readonly tools: readonly AnyTool[];
   get(name: string): AnyTool | undefined;

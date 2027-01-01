@@ -35,11 +35,6 @@ import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSetting
 import { DeleteFieldsDialog, FieldDialog, fieldTypeText, FolderDialog } from './field-dialogs.tsx';
 import { SettingsList, SettingsSearch, SettingsSection } from './section.tsx';
 
-export interface FieldsAnswer {
-  fields: CustomField[];
-  folders: FieldFolder[];
-}
-
 export function useMoveFolder(folders: readonly FieldFolder[]) {
   const { t } = useApp();
   const toast = useToast();

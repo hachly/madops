@@ -5,6 +5,7 @@
 use madops_base::json::stringify;
 use madops_base::z::{number_string, string_to_number, value_string};
 use serde_json::{Map, Value};
+pub use madops_base::json::strings;
 
 pub type Obj = Map<String, Value>;
 
@@ -41,28 +42,6 @@ pub fn is_object(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Object(_)))
 }
 
-pub fn obj(value: Option<&Value>) -> Option<&Obj> {
-    value.and_then(Value::as_object)
-}
-
-pub fn present(value: Option<&Value>) -> Option<&Value> {
-    value.filter(|v| !v.is_null())
-}
-
-pub fn nonempty_str(value: Option<&Value>) -> Option<String> {
-    match value {
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        _ => None,
-    }
-}
-
-pub fn or_null(value: Option<&Value>) -> Value {
-    match value {
-        None | Some(Value::Null) => Value::Null,
-        Some(v) => v.clone(),
-    }
-}
-
 pub fn type_of(value: Option<&Value>) -> &'static str {
     match value {
         None => "undefined",
@@ -75,10 +54,6 @@ pub fn type_of(value: Option<&Value>) -> &'static str {
 
 pub fn num_value(x: f64) -> Value {
     madops_base::z::number_value(x)
-}
-
-pub fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 pub fn js_lower_trim(text: &str) -> String {

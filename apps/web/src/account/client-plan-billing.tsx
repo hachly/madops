@@ -9,21 +9,25 @@ import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { SectionHeader } from '../settings/access.tsx';
 import { useAct } from '../shared/act.tsx';
-import { Loaded } from './parts.tsx';
+import { IfMay } from '../shared/may.tsx';
+import { AccountScope } from '../shell/scope.tsx';
+import { BILLING_HREF } from './billing-settings.tsx';
+import { AppLink, Loaded } from './parts.tsx';
 
 export function ClientPlanBilling() {
   const { t, format } = useApp();
   const api = useApi();
   const current = useToolQuery('client-plans.subscription.get', {});
+  const own = useToolQuery('clients.get', { id: api.subAccountId }).data?.operatingBusiness === true;
   const change = useAct();
   const [confirmation, setConfirmation] = useState<{ id: string; action: 'cancel' | 'restart' } | null>(null);
   const [checkout, setCheckout] = useState<{ id: string; url: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = current.data?.subscription;
-  const awaitingRestartPayment = pending?.status === 'awaiting-payment' && Boolean(pending.restartSubscriptionId);
+  const awaitingPayment = (pending?.status === 'awaiting-payment' || pending?.status === 'past-due') && Boolean(pending.restartSubscriptionId);
   const refresh = current.refresh;
   useEffect(() => {
-    if (!awaitingRestartPayment) return;
+    if (!awaitingPayment) return;
     const checkPayment = () => { if (!document.hidden) void refresh(); };
     window.addEventListener('focus', checkPayment);
     document.addEventListener('visibilitychange', checkPayment);
@@ -33,15 +37,34 @@ export function ClientPlanBilling() {
       document.removeEventListener('visibilitychange', checkPayment);
       window.clearInterval(timer);
     };
-  }, [awaitingRestartPayment, refresh]);
+  }, [awaitingPayment, refresh]);
   return (
     <section className="flex max-w-184 flex-col gap-4">
       <SectionHeader title={t('settings.section.billing')} />
       <Loaded query={current}>{({ subscription }) => {
-        if (!subscription) return <EmptyState icon={CreditCard} title={t('agency.plan.none')} data-testid="client-plan-billing" />;
+        if (!subscription) {
+          return own ? (
+            <EmptyState
+              icon={CreditCard}
+              title={t('agency.plan.own')}
+              action={
+                <AccountScope>
+                  <IfMay tool="billing.get">
+                    <Button asChild variant="secondary">
+                      <AppLink href={BILLING_HREF}>{t('account.billing.open')}</AppLink>
+                    </Button>
+                  </IfMay>
+                </AccountScope>
+              }
+              data-testid="client-plan-billing"
+            />
+          ) : (
+            <EmptyState icon={CreditCard} title={t('agency.plan.none')} data-testid="client-plan-billing" />
+          );
+        }
         const end = subscription.cancelAt ?? subscription.currentPeriodEnd;
         const date = end ? format.date(new Date(end)) : null;
-        const endsNow = subscription.status === 'awaiting-payment' || !date;
+        const endsNow = subscription.status === 'awaiting-payment' || !date || (subscription.status === 'past-due' && new Date(end ?? 0) <= new Date());
         const amount = subscription.status === 'ended' ? subscription.unitPrice : subscription.recurringTotal;
         const price = amount ? format.micros(amount.amountMicros, amount.currency) : null;
         const rate = price === null ? t('agency.plan.confirmRenewalRate') : t(subscription.interval === 'month' ? 'agency.plan.businessMonthly' : 'agency.plan.businessYearly', { price });
@@ -50,10 +73,12 @@ export function ClientPlanBilling() {
         const discounted = seat && subscription.recurringTotal && subscription.recurringTotal.amountMicros < seat.amountMicros * subscription.quantity;
         const cancelling = subscription.status === 'cancelling';
         const pendingCheckout = subscription.status === 'awaiting-payment';
-        const actionLabel = cancelling ? t('agency.plan.keepSubscription') : pendingCheckout ? t('agency.plan.openCheckout') : t('agency.plan.restartSubscription');
+        const restartId = subscription.restartSubscriptionId;
+        const late = subscription.status === 'past-due';
+        const payNow = late || (pendingCheckout && restartId === subscription.id);
+        const actionLabel = cancelling ? t('agency.plan.keepSubscription') : payNow ? t('agency.plan.payNow') : pendingCheckout ? t('agency.plan.openCheckout') : t('agency.plan.restartSubscription');
         const cancelDescription = pendingCheckout ? t('agency.plan.cancelUnpaid') : endsNow ? t('agency.plan.cancelNow') : t('agency.plan.cancelAfter', { date });
         const restartDescription = cancelling ? undefined : t('agency.plan.restartDescription');
-        const restartId = subscription.restartSubscriptionId;
         const paymentUrl = pendingCheckout && restartId && checkout?.id === subscription.id ? checkout.url : null;
         const run = async (action = confirmation) => {
           if (!action || busy) return;
@@ -74,6 +99,7 @@ export function ClientPlanBilling() {
               if (result) {
                 const { paymentRequestUrl, subscription: changed } = result;
                 setCheckout(paymentRequestUrl ? { id: changed.id, url: paymentRequestUrl } : null);
+                if (payNow && paymentRequestUrl) window.location.assign(paymentRequestUrl);
                 setConfirmation(null);
               }
             }
@@ -86,7 +112,7 @@ export function ClientPlanBilling() {
         return (
           <Card title={subscription.planName} data-testid="client-plan-billing">
             <div className="flex flex-col items-start gap-3 p-4">
-              <Badge tone={subscription.status === 'active' || subscription.status === 'trialing' ? 'success' : 'neutral'}>
+              <Badge tone={subscription.status === 'active' || subscription.status === 'trialing' ? 'success' : late ? 'danger' : 'neutral'}>
                 {subscription.status === 'ended' ? t('account.billing.status.ended') : t(`agency.clients.billing.${subscription.status}`)}
               </Badge>
               <p className="text-title-md text-text">{subscription.status === 'ended' ? t(subscription.perSeat ? 'agency.plan.previousSeatRate' : 'agency.plan.previousRate', { rate }) : rate}</p>
@@ -96,18 +122,18 @@ export function ClientPlanBilling() {
                   {seatRate ? <> · {t(discounted ? 'agency.plan.businessSeatRateBeforeDiscount' : 'agency.plan.businessSeatRate', { price: seatRate })}</> : null}
                 </p>
               ) : null}
-              {date ? <p className="text-body text-text-secondary">{t(subscription.status === 'ended' ? 'agency.plan.endedOn' : subscription.cancelAt ? 'agency.plan.endsOn' : 'agency.plan.renews', { date })}</p> : null}
-              {subscription.canCancel ? (
-                <Button variant="secondary" onClick={() => setConfirmation({ id: subscription.id, action: 'cancel' })} data-testid="client-plan-cancel-open">{t('agency.plan.cancelSubscription')}</Button>
-              ) : null}
+              {date && !late ? <p className="text-body text-text-secondary">{t(subscription.status === 'ended' ? 'agency.plan.endedOn' : subscription.cancelAt ? 'agency.plan.endsOn' : 'agency.plan.renews', { date })}</p> : null}
               {paymentUrl ? (
                 <Button asChild variant="primary"><a href={paymentUrl} data-testid="client-plan-checkout">{t('agency.plan.openCheckout')}</a></Button>
               ) : restartId ? (
                 <Button variant="primary" disabled={busy} onClick={() => {
                   const action = { id: restartId, action: 'restart' as const };
-                  if (pendingCheckout) void run(action);
+                  if (pendingCheckout || late) void run(action);
                   else setConfirmation(action);
                 }} data-testid="client-plan-restart-open">{actionLabel}</Button>
+              ) : null}
+              {subscription.canCancel ? (
+                <Button variant="secondary" onClick={() => setConfirmation({ id: subscription.id, action: 'cancel' })} data-testid="client-plan-cancel-open">{t('agency.plan.cancelSubscription')}</Button>
               ) : null}
               <Dialog open={confirmCancel || confirmRestart} onOpenChange={open => { if (!open && !busy) setConfirmation(null); }}>
                 <DialogContent title={confirmCancel ? t('agency.plan.cancelNamed', { name: subscription.planName }) : actionLabel} closeLabel={t('shell.close')}

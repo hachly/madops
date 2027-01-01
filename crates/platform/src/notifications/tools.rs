@@ -5,32 +5,33 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use madops_base::context::{ChangeLine, Ctx, kept};
+use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, kept};
 use madops_base::db::{Param, Row};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
-use madops_base::js::truthy;
-use madops_base::kit::{fix_page, reader_as};
-use madops_base::record::{acting_user, db_of, forbidden, invalid, not_found, one, rows};
+use madops_base::kit::{app_link, fix_page, reader_as};
+use madops_base::record::{acting_user, db_of, forbidden, invalid, json_object, not_found, one, rows};
+use madops_base::seams::declared::brands::brands;
+use madops_base::shared::domain_name::routable;
 use madops_base::tenant::{Principal, PrincipalKind};
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, ToolScope, handler};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::notify::{ABOUT, CHOICES_KIND, DEFAULTS_KEY, NOTIFICATION_KINDS, SITE_REVIEW, WAYS, choice_for, choices_for_realm, choices_id, defaults_in, spread, titled, with_own};
+use super::notify::{ABOUT, CHOICES_KIND, DEFAULTS_KEY, NOTIFICATION_KINDS, SITE_REVIEW, WAITING, WAYS, choice_for, choices_for_realm, choices_id, defaults_in, spread, titled, with_own};
 use super::notify_now;
-use super::subjects::{AboutRow, MAIL_SUBJECT, SUBJECT_READS, Seen, Subject, notification_body, subject_page, subjects_of};
-use super::texts::{SENDING_NUMBER_READS, TextSend, text_outcome, text_users};
+use super::subjects::{AboutRow, MAIL_SUBJECT, SUBJECT_READS, Seen, Subject, kind_page, notification_body, subject_page, subjects_of};
+use super::texts::{TEXTING_READS, TextSend, text_outcome, text_users};
 use super::version_of;
 use crate::access::common::GRANT;
 use crate::settings::{own_setting, write_setting};
 use crate::store::{FindOptions, NewObject, create, find, save_as};
 use crate::util::{EXAMPLE_ID, PEOPLE, defaults, id, instant, migrator, platform_of, platform_tool, require_user, same};
 
-pub(crate) const ALL: &str = "(SELECT n.account_id, n.id, n.sub_account_id, n.user_id, n.kind, n.record_id, n.record_kind, n.created_at, n.title, n.body, n.in_app, r.read_at, r.version
-   FROM (SELECT account_id, id, sub_account_id, user_id, kind, record_id, record_kind, created_at, title, body, in_app FROM platform_notifications
-         UNION ALL SELECT account_id, id, sub_account_id, user_id, kind, record_id, record_kind, created_at, title, body, in_app FROM platform_inbox) n
+pub(crate) const ALL: &str = "(SELECT n.account_id, n.id, n.sub_account_id, n.user_id, n.kind, n.record_id, n.record_kind, n.created_at, n.title, n.body, n.fix, n.in_app, r.read_at, r.version
+   FROM (SELECT account_id, id, sub_account_id, user_id, kind, record_id, record_kind, created_at, title, body, NULL::jsonb AS fix, in_app FROM platform_notifications
+         UNION ALL SELECT account_id, id, sub_account_id, user_id, kind, record_id, record_kind, created_at, title, body, fix, in_app FROM platform_inbox) n
    LEFT JOIN platform_notification_reads r ON r.account_id = n.account_id AND r.notification_id = n.id
    WHERE n.account_id = tenancy.account_id())";
 
@@ -107,7 +108,7 @@ struct Window {
 async fn groups(ctx: &Ctx, user_id: &str, window: Window) -> Result<Vec<Row>, Error> {
     let sql = format!(
         "SELECT g.* FROM (
-           SELECT a.id, a.kind, a.sub_account_id, a.record_id, a.record_kind, a.created_at, a.title, a.body,
+           SELECT a.id, a.kind, a.sub_account_id, a.record_id, a.record_kind, a.created_at, a.title, a.body, a.fix,
              row_number() OVER (PARTITION BY {GROUP} ORDER BY a.created_at DESC, a.id DESC) AS nth,
              (count(*) FILTER (WHERE a.read_at IS NULL) OVER (PARTITION BY {GROUP}))::int AS unread
            FROM {recent} a) g
@@ -195,8 +196,15 @@ fn notification_out(row: &Row, ids: Vec<String>, seen: Option<&Seen>, grant: Opt
             notification_body(&kind, row.string("body"), Some(subject.name.as_str())),
             subject.page.clone().or_else(|| subject_page(Some(&subject.kind), Some(subject.sub_account_id.as_str()), &subject.id)),
         ),
-        (None, None) => (titled(&title, None), notification_body(&kind, row.string("body"), None), None),
+        (None, None) => (
+            titled(&title, None),
+            notification_body(&kind, row.string("body"), None),
+            row.str("record_id")
+                .and_then(|id| subject_page(row.str("record_kind").as_deref(), row.str("sub_account_id").as_deref(), &id))
+                .or_else(|| kind_page(&kind, row.str("sub_account_id").as_deref()).map(|(page, _)| page)),
+        ),
     };
+    let url = row.value("fix")["url"].as_str().map(str::to_owned).or(url);
     let mut out = Map::new();
     out.insert("id".into(), json!(row.string("id")));
     out.insert("count".into(), json!(ids.len()));
@@ -214,6 +222,9 @@ fn notification_out(row: &Row, ids: Vec<String>, seen: Option<&Seen>, grant: Opt
 }
 
 fn left_out(row: &Row, seen: Option<&Seen>) -> bool {
+    if row.string("title").is_empty() && row.string("body").is_empty() {
+        return true;
+    }
     match seen {
         Some(Seen::Unseen) => true,
         Some(Seen::Subject(_)) => false,
@@ -221,11 +232,13 @@ fn left_out(row: &Row, seen: Option<&Seen>) -> bool {
     }
 }
 
-pub(crate) async fn unread_of(ctx: &Ctx, user_id: &str, until: bool) -> Result<i64, Error> {
-    let found = groups(ctx, user_id, Window { unread: true, until, ..Window::default() }).await?;
+pub(crate) async fn unread_of(ctx: &Ctx, user_id: &str, until: bool, shown: &HashSet<String>) -> Result<i64, Error> {
+    let mut found = groups(ctx, user_id, Window { unread: true, until, ..Window::default() }).await?;
+    let unread = found.len();
+    found.retain(|row| !shown.contains(&row.string("id")));
     let about: Vec<AboutRow> = found.iter().map(about_row).collect();
-    let subjects = subjects_of(ctx, &about, false).await?;
-    Ok(found.iter().filter(|row| !left_out(row, subjects.get(&row.string("id")))).count() as i64)
+    let subjects = subjects_of(ctx, &about, false, false).await?;
+    Ok((unread - found.iter().filter(|row| left_out(row, subjects.get(&row.string("id")))).count()) as i64)
 }
 
 struct GrantWords {
@@ -380,7 +393,8 @@ async fn list_notifications(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(Value::String(cursor)) => js_to_number(cursor),
         _ => 0.0,
     };
-    let mut at = if offset.is_finite() && offset > 0.0 { offset as usize } else { 0 };
+    let start = if offset.is_finite() && offset > 0.0 { offset as usize } else { 0 };
+    let mut at = start;
     let unread = input.get("unread") == Some(&Value::Bool(true));
     let mut page: Vec<(Row, Option<Seen>)> = Vec::new();
     let mut more = false;
@@ -390,7 +404,7 @@ async fn list_notifications(input: Value, ctx: Ctx) -> Result<Value, Error> {
         more = found.len() > want;
         let taken: Vec<Row> = found.into_iter().take(want).collect();
         let about: Vec<AboutRow> = taken.iter().map(about_row).collect();
-        let mut subjects = subjects_of(&ctx, &about, true).await?;
+        let mut subjects = subjects_of(&ctx, &about, true, true).await?;
         for row in taken {
             at += 1;
             let seen = subjects.remove(&row.string("id"));
@@ -415,7 +429,12 @@ async fn list_notifications(input: Value, ctx: Ctx) -> Result<Value, Error> {
         })
         .collect();
     let cursor = if more { json!(at.to_string()) } else { Value::Null };
-    Ok(json!({ "notifications": notifications, "unread": unread_of(&ctx, &user_id, false).await?, "cursor": cursor }))
+    let unread = if start == 0 && !more {
+        page.iter().filter(|(row, _)| unread_in(row) > 0).count() as i64
+    } else {
+        unread_of(&ctx, &user_id, false, &page.iter().map(|(row, _)| row.string("id")).collect()).await?
+    };
+    Ok(json!({ "notifications": notifications, "unread": unread, "cursor": cursor }))
 }
 
 async fn mark_read(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -448,7 +467,7 @@ async fn mark_read(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let unread: Vec<&Row> = target.iter().filter(|n| n.value("read_at").is_null()).collect();
     if unread.is_empty() {
-        return Ok(kept(&ctx, json!({ "unread": unread_of(&ctx, &user_id, true).await? })));
+        return Ok(kept(&ctx, json!({ "unread": unread_of(&ctx, &user_id, true, &HashSet::new()).await? })));
     }
     let at = iso_ms(ctx.now());
     for n in unread {
@@ -469,7 +488,7 @@ async fn mark_read(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let version_before = if n.value("version").is_null() { 0 } else { version_of(n) };
         ctx.activity.change(ChangeLine::new(super::NOTIFICATION_LINE, id, Some(before), Some(after), Some(version_before), row.map_or(0, |r| version_of(&r))));
     }
-    Ok(json!({ "unread": unread_of(&ctx, &user_id, true).await? }))
+    Ok(json!({ "unread": unread_of(&ctx, &user_id, true, &HashSet::new()).await? }))
 }
 
 fn check_kinds(choices: &[Value]) -> Result<(), Error> {
@@ -600,13 +619,21 @@ async fn set_defaults(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "defaults": shown }))
 }
 
+async fn conversation_link(ctx: &Ctx, conversation_id: Option<&str>) -> Result<Option<String>, Error> {
+    let (Some(id), Some(brands)) = (conversation_id, brands(&ctx.services.seams())) else { return Ok(None) };
+    let sub_account_id = ctx.tenant.sub_account_id.as_deref();
+    let host = brands.app_host(&ctx.tenant.account_id, sub_account_id, true).await?.filter(|h| routable(h));
+    host.map(|host| app_link(&host, &fix_page(sub_account_id, &format!("conversations/{id}")))).transpose()
+}
+
 async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if input["kind"] == SITE_REVIEW {
         return Err(invalid("kind", "Site review is for Operators only.").into());
     }
     let db = db_of(&ctx)?;
     let sub_account_id = ctx.tenant.sub_account_id.clone();
-    let user_ids: Vec<String> = input.get("userIds").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+    let ids_in = |key: &str| -> Vec<String> { input.get(key).and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default() };
+    let user_ids = ids_in("userIds");
     let staff = rows(
         db,
         "SELECT u.id FROM users u WHERE u.account_id = tenancy.account_id() AND u.id = ANY ($1::uuid[]) AND u.deactivated_at IS NULL
@@ -622,6 +649,8 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let title = input.get("title").and_then(Value::as_str).unwrap_or("").to_owned();
     let body = input.get("body").and_then(Value::as_str).unwrap_or("").to_owned();
     let record_id = input.get("recordId").and_then(Value::as_str).map(str::to_owned);
+    let waiting = kind == WAITING;
+    let about = waiting.then_some("conversation");
     let mut out: Vec<(String, String)> = Vec::new();
     let mut seen: Vec<&String> = Vec::new();
     for user_id in &user_ids {
@@ -629,24 +658,38 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
             continue;
         }
         seen.push(user_id);
-        let id = notify_now(&ctx, user_id, &kind, &title, &body, record_id.as_deref(), None).await?;
+        let id = notify_now(&ctx, user_id, &kind, &title, &body, record_id.as_deref(), about).await?;
         out.push((user_id.clone(), id));
     }
-    if input.get("sms") != Some(&Value::Bool(true)) {
-        return Ok(json!({ "notifications": out.iter().map(|(user_id, id)| json!({ "userId": user_id, "id": id })).collect::<Vec<Value>>() }));
+    let others = ids_in("others");
+    if !others.is_empty() {
+        let shown = json!({ "notify": { "others": others, "kind": kind, "title": title, "body": body, "recordId": record_id, "recordKind": about } });
+        ctx.activity.event(BusinessEventInput::new("notifications.shown", json_object(&shown)));
     }
     let mut sends = Vec::new();
+    let mut unreached: Vec<&String> = Vec::new();
     for (user_id, id) in &out {
         let choice = choice_for(db, &ctx.tenant.account_id, sub_account_id.as_deref(), user_id, &kind).await?;
-        sends.push(TextSend { user_id: user_id.clone(), notification_id: id.clone(), wants: truthy(choice.way("sms")) });
+        if ["inApp", "email"].iter().all(|way| !choice.wants(way)) {
+            unreached.push(user_id);
+        }
+        if input.get("sms") == Some(&Value::Bool(true)) {
+            sends.push(TextSend { user_id: user_id.clone(), notification_id: id.clone(), wants: choice.wants("sms") });
+        }
     }
-    let texts = text_users(&ctx, &sends, &title, &body).await?;
-    Ok(json!({
-        "notifications": out
-            .iter()
-            .map(|(user_id, id)| json!({ "userId": user_id, "id": id, "sms": texts.get(user_id).map_or(Value::Null, |t| t.to_json()) }))
-            .collect::<Vec<Value>>()
-    }))
+    let said = if waiting { conversation_link(&ctx, record_id.as_deref()).await?.unwrap_or_default() } else { body };
+    let texts = text_users(&ctx, &sends, &title, &said).await?;
+    let told = out.iter().map(|(user_id, id)| {
+        let mut one = json!({ "userId": user_id, "id": id });
+        if unreached.contains(&user_id) {
+            one["off"] = json!(true);
+        }
+        if let Some(text) = texts.get(user_id) {
+            one["sms"] = text.to_json();
+        }
+        one
+    });
+    Ok(json!({ "notifications": told.collect::<Vec<Value>>() }))
 }
 
 async fn mail_subject(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -657,7 +700,7 @@ async fn mail_subject(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let principal = Principal { kind: PrincipalKind::User, id: user_id, on_behalf_of: None };
     let Some(reader) = reader_as(&ctx, principal, "notifications.list").await? else { return Ok(json!({ "seen": "unseen", "name": null })) };
     let about = [AboutRow { id: record_id.clone(), sub_account_id: Some(sub_account_id), record_id: Some(record_id.clone()), record_kind }];
-    Ok(match subjects_of(&reader, &about, false).await?.get(&record_id) {
+    Ok(match subjects_of(&reader, &about, true, false).await?.get(&record_id) {
         None => json!({ "seen": "kept", "name": null }),
         Some(Seen::Unseen) => json!({ "seen": "unseen", "name": null }),
         Some(Seen::Subject(subject)) => json!({ "seen": "named", "name": if subject.name.is_empty() { Value::Null } else { json!(subject.name) } }),
@@ -676,6 +719,7 @@ pub fn notification_tools() -> Vec<Tool> {
         tables: vec![],
         action_class: ActionClass::Read,
         permission: CONTACTS_VIEW,
+        any_role: true,
         calls: Some(Calls::Only(SUBJECT_READS.to_vec())),
         examples: vec![json!({})],
         handler: handler(list_notifications),
@@ -691,6 +735,7 @@ pub fn notification_tools() -> Vec<Tool> {
         action_class: ActionClass::Reversible,
         principals: PEOPLE.to_vec(),
         permission: CONTACTS_VIEW,
+        any_role: true,
         examples: vec![json!({ "all": true })],
         handler: handler(mark_read),
         ..defaults()
@@ -698,14 +743,15 @@ pub fn notification_tools() -> Vec<Tool> {
     let preferences = platform_tool(Tool {
         name: "notifications.preferences.set",
         title: "Choose your Notifications",
-        description: "Chooses, per kind, whether your Notifications reach you in the app, by email, by push and, for those sent as texts, by SMS to your phone. Kinds you do not choose follow the defaults. Nobody changes another User\u{2019}s choices.",
+        description: "Chooses, per kind, whether your Notifications reach you in the app, by email, by push and, for those sent as texts, by SMS to your phone. Sent as texts are only a workflow\u{2019}s notifications (kind workflow) and a customer who waits for a person (kind conversation.waiting), so to be texted about some things only, change which workflows text you. Kinds you do not choose follow the defaults. Nobody changes another User\u{2019}s choices.",
         input: z::object([("userId", id().optional()), ("choices", z::array(choice_in()).min(1))]),
         output: choices_out(),
         tables: vec!["platform_objects"],
         action_class: ActionClass::Reversible,
-        principals: vec![PrincipalKind::User, PrincipalKind::Operator],
+        principals: vec![PrincipalKind::User, PrincipalKind::InAppAssistant, PrincipalKind::Operator],
         operator_own: true,
         permission: CONTACTS_VIEW,
+        any_role: true,
         examples: vec![
             json!({ "choices": [{ "kind": "message.new", "email": false }] }),
             json!({ "choices": [{ "kind": "mention", "push": false }] }),
@@ -717,14 +763,15 @@ pub fn notification_tools() -> Vec<Tool> {
     let preferences_get = platform_tool(Tool {
         name: "notifications.preferences.get",
         title: "Read your Notification choices",
-        description: "Every kind of Notification with how it reaches you, in the app, by email and by push: your own choice, or the default it follows (own is false).",
+        description: "Every kind of Notification with how it reaches you, in the app, by email, by push and by SMS: your own choice, or the default it follows (own is false).",
         input: z::object([]),
         output: choices_out(),
         tables: vec![],
         action_class: ActionClass::Read,
-        principals: vec![PrincipalKind::User, PrincipalKind::Operator],
+        principals: vec![PrincipalKind::User, PrincipalKind::InAppAssistant, PrincipalKind::Operator],
         operator_own: true,
         permission: CONTACTS_VIEW,
+        any_role: true,
         examples: vec![json!({})],
         handler: handler(get_preferences),
         ..defaults()
@@ -749,21 +796,22 @@ pub fn notification_tools() -> Vec<Tool> {
     let send_tool = platform_tool(Tool {
         name: "notifications.send",
         title: "Send Users a Notification",
-        description: "Sends staff Users of this Sub-account a Notification, such as a workflow's internal notification. Each reaches the User in the app, by email or by push as they chose for its kind. With sms, it is also texted to each User's own phone, from the number or sender name the sending order picks for that phone, as an internal notification, not a conversation: it needs no Contact or consent, the Send limit does not hold it, each text is charged to the Wallet, and a User who turned texts off for its kind, or has no phone, is not texted, nor is one whose text the send check stops before the carrier, such as from a US number in no approved A2P campaign (sms in the answer says why).",
+        description: "Sends staff Users of this Sub-account a Notification, such as a workflow's internal notification. Each reaches the User in the app or by email as they chose for its kind. With sms, it is also texted to each User's own phone (the one in their profile, else the mobile they confirmed for their texts), from the number or sender name the sending order picks for that phone, as an internal notification, not a conversation: it needs no Contact or consent, the Send limit does not hold it, each text is charged to the Wallet, and a User who turned texts off for its kind, or has no phone, is not texted, nor is one whose text the send check stops before the carrier, such as from a US number in no approved A2P campaign (sms in the answer says why). off in the answer: the User turned this kind off in the app and by email.",
         input: z::object([
             ("userIds", z::array(id()).min(1)),
+            ("others", z::array(id()).optional().describe("Users who may see it too: they find it in the app, and get no email, push or text.")),
             ("kind", z::string().min(1)),
             ("title", z::string()),
             ("body", z::string()),
             ("recordId", id().optional()),
             ("sms", z::boolean().optional()),
         ]),
-        output: z::object([("notifications", z::array(z::object([("userId", id()), ("id", id()), ("sms", text_outcome().nullable().optional())])))]),
+        output: z::object([("notifications", z::array(z::object([("userId", id()), ("id", id()), ("off", z::boolean().optional()), ("sms", text_outcome().nullable().optional())])))]),
         tables: vec!["platform_notifications", "platform_objects"],
         action_class: ActionClass::Irreversible,
         scope: ToolScope::SubAccount,
         permission: Permission { module: "contacts", action: RoleAction::Edit },
-        includes: SENDING_NUMBER_READS.to_vec(),
+        includes: TEXTING_READS.to_vec(),
         examples: vec![
             json!({ "userIds": [EXAMPLE_ID], "kind": "workflow", "title": "A lead is waiting", "body": "Call Ada back today." }),
             json!({ "userIds": [EXAMPLE_ID], "kind": "workflow", "title": "A lead is waiting", "body": "Call Ada back today.", "sms": true }),

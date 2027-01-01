@@ -2,12 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-pub mod broker;
-pub mod connect;
 pub mod events;
-pub mod files;
 mod rates;
-pub mod service;
 pub mod upload;
 
 use std::sync::Arc;

@@ -7,10 +7,11 @@ import { Link } from '@tanstack/react-router';
 import { ChevronLeft, ChevronRight, LogIn, Search, SearchX, type LucideIcon } from 'lucide-react';
 import { Suspense, useContext, useState, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useOfferedApps } from '../account/offered-apps.tsx';
 import { useOptionalApi, useSession } from '../api/api-context.tsx';
 import { isSingleBusiness } from '../api/session.ts';
 import { useApp } from '../app-context.tsx';
-import { SETTINGS_PAGES, settingsPageOf, settingsSection, settingsTabsOf } from '../areas/index.ts';
+import { clientSettingsSections, SETTINGS_PAGES, settingsPageOf, settingsTabsOf } from '../areas/index.ts';
 import { useShownSections } from '../areas/shown-sections.tsx';
 import { SETTINGS_GROUPS, settingsSectionText } from '../areas/types.ts';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -21,7 +22,7 @@ import { AccountScope, useAccountStaff } from '../shell/scope.tsx';
 import { useSettingsMenuSlot } from '../shell/slots.tsx';
 
 export function isSettingsSection(value: string): boolean {
-  return settingsSection(value) !== null;
+  return clientSettingsSections.some((s) => s.id === value);
 }
 
 export { settingsSectionText };
@@ -69,7 +70,9 @@ export function useSettingsList<S extends { id: string }>(sections: readonly S[]
 export function SettingsPage({ subAccountId, section }: { subAccountId: string; section?: string }) {
   const { t } = useApp();
   const api = useOptionalApi();
-  const { shown: allowed, sections, probe: mayProbe } = useShownSections();
+  const { shown: mine, sections, probe: mayProbe } = useShownSections();
+  const { offers, probe: offerProbe } = useOfferedApps(api !== null);
+  const allowed = mine.filter((s) => s.id === section || offers(s.id));
   const list = useSettingsList(
     allowed.filter((s) => s.home === undefined),
     undefined,
@@ -122,6 +125,7 @@ export function SettingsPage({ subAccountId, section }: { subAccountId: string; 
         <PageHeader className={cn(picked && 'max-md:sr-only')} title={t(moduleText('settings').name)} />
       )}
       {mayProbe}
+      {offerProbe}
       <div className="flex min-h-0 flex-1">
         {inMenu ? createPortal(nav, slot) : nav}
         <div key={open.id} className={cn('min-w-0 flex-1 px-4 pt-4 pb-10 md:block md:overflow-y-auto md:px-6 md:pt-6', picked ? 'block' : 'hidden')} data-testid={`settings-section-${open.id}`}>
@@ -270,7 +274,7 @@ export function SettingsNav<G extends string, S extends { id: string; icon: Luci
   );
 }
 
-const ACCOUNT_TWINS: ReadonlySet<string> = new Set(['staff', 'roles', 'send-windows', 'api-keys', 'developer-apps', 'apps', 'connected-assistants', 'send-limit', 'privacy', 'operator-access', 'activity']);
+const ACCOUNT_TWINS: ReadonlySet<string> = new Set(['staff', 'roles', 'send-windows', 'api-keys', 'developer-apps', 'apps', 'connected-assistants', 'send-limit', 'privacy', 'operator-access', 'activity', 'handovers']);
 
 function AccountTwin({ section }: { section: string }) {
   const { t } = useApp();

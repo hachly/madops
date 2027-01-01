@@ -7,6 +7,8 @@ import { Plus, X } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { timeZoneNames } from '@mados/shared/local-time';
 import { addressLines } from '@mados/shared';
+import { displayPhone } from '@mados/shared/phone';
+import { useBootSession } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
 import { CountryPicker, useCountryName } from '../../shared/country-picker.tsx';
 import type { RecordRow } from '../types.ts';
@@ -24,14 +26,14 @@ interface ContactValue {
   primary: boolean;
 }
 
-function addressOf(row: RecordRow): Address | null {
+export function addressOf(row: RecordRow): Address | null {
   const a = row['address'];
   if (typeof a !== 'object' || a === null) return null;
   const v = a as Partial<Address>;
   return { lines: Array.isArray(v.lines) ? v.lines : [], city: v.city ?? '', region: v.region ?? null, postalCode: v.postalCode ?? null, country: v.country ?? '' };
 }
 
-function valuesOf(row: RecordRow, key: 'emails' | 'phones'): ContactValue[] {
+export function valuesOf(row: RecordRow, key: 'emails' | 'phones'): ContactValue[] {
   const list = row[key];
   return Array.isArray(list) ? list.filter((v): v is ContactValue => typeof v === 'object' && v !== null && typeof (v as ContactValue).value === 'string') : [];
 }
@@ -70,20 +72,38 @@ export function ContactGeneral({ row, onSave, readOnly }: ContactGeneralProps) {
   );
 }
 
-function AddressItem({ address, onSave, readOnly }: { readOnly: boolean; address: Address | null; onSave: (next: Address | null) => Promise<boolean> }) {
+export function CompanyAddress({ row, onSave, readOnly }: ContactGeneralProps) {
+  const { t } = useApp();
+  const city = typeof row['city'] === 'string' ? row['city'] : '';
+  const stored = addressOf(row);
+  return (
+    <AddressItem
+      readOnly={readOnly}
+      address={stored && { ...stored, city }}
+      city={city}
+      onSave={(next) => {
+        const { city: town = null, ...address } = next ?? {};
+        return onSave({ address: next && address, city: town }, t('records.contact.field.address'));
+      }}
+    />
+  );
+}
+
+function AddressItem({ address, city = '', onSave, readOnly }: { readOnly: boolean; address: Address | null; city?: string; onSave: (next: Address | null) => Promise<boolean> }) {
   const { t } = useApp();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ street: '', city: '', region: '', postalCode: '', country: '' });
   const countryName = useCountryName();
   const countryId = useId();
+  const home = useBootSession().data?.country ?? '';
 
   const open = () => {
     setDraft({
       street: address?.lines.join(', ') ?? '',
-      city: address?.city ?? '',
+      city: address?.city ?? city,
       region: address?.region ?? '',
       postalCode: address?.postalCode ?? '',
-      country: address?.country ?? '',
+      country: address?.country ?? home,
     });
     setEditing(true);
   };
@@ -99,7 +119,7 @@ function AddressItem({ address, onSave, readOnly }: { readOnly: boolean; address
   const shown = address ? addressLines(address, countryName) : [];
 
   if (readOnly || !editing) {
-    const lines = shown.length ? shown.map((line) => <span key={line} className="block">{line}</span>) : <span className="text-text-muted">–</span>;
+    const lines = shown.length ? shown.map((line) => <span key={line} className="block"><bdi>{line}</bdi></span>) : <span className="text-text-muted">–</span>;
     return (
       <div className="flex flex-col gap-1" data-testid="field-address">
         <span className="text-small text-text-muted">{t('records.contact.field.address')}</span>
@@ -145,6 +165,7 @@ function ValuesItem({ kind, values, onSave, readOnly }: { readOnly: boolean; kin
   const { t } = useApp();
   const [adding, setAdding] = useState('');
   const others = values.filter((v) => !v.primary);
+  const shown = kind === 'phones' ? displayPhone : String;
   const label = kind === 'emails' ? t('records.contact.field.emails') : t('records.contact.field.phones');
   const keep = (list: ContactValue[]) => list.map((v) => ({ value: v.value, label: v.label, primary: v.primary }));
   const add = async () => {
@@ -157,9 +178,14 @@ function ValuesItem({ kind, values, onSave, readOnly }: { readOnly: boolean; kin
       <span className="text-small text-text-muted">{label}</span>
       {others.map((v) => (
         <div key={v.value} className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 wrap-anywhere text-body text-text">{v.value}</span>
+          <span className="min-w-0 flex-1 wrap-anywhere text-body text-text">{shown(v.value)}</span>
           {!readOnly ? (
-            <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" aria-label={t('records.contact.removeValue', { value: v.value })} onClick={() => void onSave(keep(values.filter((x) => x.value !== v.value)))}>
+            <Button variant="ghost" size="sm" aria-label={`${t('records.contact.makeMain')}: ${shown(v.value)}`} onClick={() => void onSave(keep(values.map((x) => ({ ...x, primary: x.value === v.value }))))} data-testid={`make-main-${kind}`}>
+              {t('records.contact.makeMain')}
+            </Button>
+          ) : null}
+          {!readOnly ? (
+            <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" aria-label={t('records.contact.removeValue', { value: shown(v.value) })} onClick={() => void onSave(keep(values.filter((x) => x.value !== v.value)))}>
               <Icon icon={X} size="sm" />
             </Button>
           ) : null}

@@ -18,26 +18,6 @@ pub struct Calls {
     pub(super) token: String,
 }
 
-impl Calls {
-    pub async fn enable(&self, business: &str, hostname: &str, port: Option<u16>) -> Result<Done<Nothing>, Error> {
-        let Some(number) = self.meta.by_display(business).await? else {
-            return Ok(Done::refused(format!("{business} is not a WhatsApp number connected here.")));
-        };
-        let mut server = json!({"hostname":hostname});
-        if let Some(port) = port {
-            server["port"] = json!(port);
-        }
-        let req = Request::post(format!("/{}/settings", number.id)).within(15_000).json(json!({
-            "calling": {"status":"ENABLED", "call_icon_visibility":"DEFAULT", "sip":{"status":"ENABLED", "servers":[server]}}
-        }));
-        let answer = self.meta.request(req, &self.token).await.map_err(error)?;
-        Ok(match failure(&answer) {
-            None => Done::Ok(Nothing {}),
-            Some(e) => Done::refused(format!("WhatsApp did not turn calling on for {business}: {}", e.said)),
-        })
-    }
-}
-
 #[async_trait]
 impl WhatsAppCalls for Calls {
     async fn permission(&self, user: &str, business: &str) -> Result<bool, Error> {

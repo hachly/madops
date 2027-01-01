@@ -8,20 +8,24 @@ use madops_base::attention::app_link;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
-use madops_base::kit::{NewPublicToken, add_public_token};
+use madops_base::kit::{NewPublicToken, add_public_token, bearer_text};
+use madops_base::record::country::place_language;
 use madops_base::record::schemas::ID;
-use madops_base::record::{EXAMPLE_ID, Place, acting_user, db_of, forbidden, invalid, not_found, place_of, record_tool, user_in_sub_account};
+use madops_base::record::{EXAMPLE_ID, Place, acting_user, db_of, forbidden, invalid, not_found, place_of, place_zone, record_tool, user_in_sub_account};
+use madops_base::shared::words;
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
 use madops_base::typed_secrets::not_a_guess;
 use madops_base::z;
+use madops_base::shared::wall_clock::date_of;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::marketing::accounts::{connect_accounts, place_json, sign_in_link};
 use crate::marketing::common::{account_out, instant, networks_of, social_account};
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, log_change, obj, principal_of, row_of, rows_of, text};
+use madops_base::digest::sha256_hex as sha256;
+use madops_base::record::place_params;
 
 pub static INVITE: ObjectKind = ObjectKind::new(
     "social-account-invite",
@@ -36,14 +40,6 @@ const SEND: &str = "email.send";
 const INVITE_DAYS: i64 = 7;
 const EXPIRED_GRACE_DAYS: i64 = 30;
 const DAY: i64 = 86_400_000;
-
-fn sha256(value: &str) -> String {
-    Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
 
 async fn invite_out(db: &Db, place: &Place, row: &Row, now: i64) -> Result<Value, Error> {
     let mut params = place_params(place);
@@ -90,7 +86,7 @@ async fn invite_by_token(db: &Db, place: &Place, token: &str, now: i64, lock: bo
     let Some(row) = row.filter(|r| field(r, "status").as_str() == Some("active")) else { return Err(not_found().into()) };
     let end = field(&row, "expires_at").as_str().and_then(madops_base::js::date_parse).unwrap_or(0);
     if end <= now {
-        let day: String = madops_base::json::iso_ms(end).chars().take(10).collect();
+        let day = date_of(end, &place_zone(db, place).await?).into_string();
         return Err(forbidden(format!("This invite expired on {day}. Ask whoever sent it for a new one."), None).into());
     }
     Ok(row)
@@ -139,17 +135,18 @@ async fn invites_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => String::new(),
         Some(id) => user_in_sub_account(db, &place, id).await?.name,
     };
-    let token = add_public_token(db, &NewPublicToken { kind: INVITE_TOKEN.into(), value: None, expires_at: Some(now + (INVITE_DAYS + EXPIRED_GRACE_DAYS) * DAY), uuid: false }).await?;
+    let token = add_public_token(db, &NewPublicToken { kind: INVITE_TOKEN.into(), value: None, expires_at: Some(now + (INVITE_DAYS + EXPIRED_GRACE_DAYS) * DAY), plain: false }).await?;
     let url = invite_url(&ctx, &token).await?;
-    let who = if requester.is_empty() { "We".to_owned() } else { requester.clone() };
+    let language = place_language(db, &place).await?;
+    let connect = words::words(language, "server.social.inviteAction", &[]);
     let mut lines = Vec::new();
     if let Some(message) = input.get("message").and_then(Value::as_str)
         && !madops_base::z::js_trim(message).is_empty()
     {
         lines.extend([madops_base::z::js_trim(message).to_owned(), String::new()]);
     }
-    lines.extend([format!("Connect your accounts: {url}"), String::new(), format!("The link works for {INVITE_DAYS} days.")]);
-    let subject = format!("{} your social accounts", if who == "We" { "Connect".to_owned() } else { format!("{who} asks you to connect") });
+    lines.extend([words::labelled(language, &connect, &url), String::new(), words::counted(language, "server.social.inviteNote", INVITE_DAYS.unsigned_abs(), &[])]);
+    let subject = words::words(language, if requester.is_empty() { "server.social.inviteSubjectNoName" } else { "server.social.inviteSubject" }, &[("name", &requester)]);
     let sent = ctx
         .tools()
         .call(
@@ -159,7 +156,7 @@ async fn invites_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "subject": subject,
                 "text": lines.join("\n"),
                 "purpose": "informational:social-invite",
-                "system": { "action": { "label": "Connect your accounts", "url": url } },
+                "system": { "lang": language, "action": { "label": connect, "url": url } },
             }),
         )
         .await?;
@@ -299,7 +296,6 @@ async fn invites_connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn invite_tools() -> Vec<Tool> {
     vec![
-        // social-accounts.invites.create
         record_tool(Tool {
             name: "social-accounts.invites.create",
             title: "Invite a client to connect its social accounts",
@@ -316,7 +312,6 @@ pub fn invite_tools() -> Vec<Tool> {
             handler: handler(invites_create),
             ..Tool::default()
         }),
-        // social-accounts.invites.revoke
         record_tool(Tool {
             name: "social-accounts.invites.revoke",
             title: "Revoke an invite to connect social accounts",
@@ -332,7 +327,6 @@ pub fn invite_tools() -> Vec<Tool> {
             handler: handler(invites_revoke),
             ..Tool::default()
         }),
-        // social-accounts.invites.list
         record_tool(Tool {
             name: "social-accounts.invites.list",
             title: "List invites to connect social accounts",
@@ -347,12 +341,11 @@ pub fn invite_tools() -> Vec<Tool> {
             handler: handler(invites_list),
             ..Tool::default()
         }),
-        // social-accounts.invites.open
         record_tool(Tool {
             name: "social-accounts.invites.open",
             title: "Open an invite to connect social accounts",
             description: "What a client's invite link opens, with no sign-in: who asked, the networks they can connect through each one's own sign-in, those coming soon (not available yet), the accounts already connected through it, and until when it works. An expired or revoked invite is refused.",
-            input: z::object([("invite", z::string().min(22).max(512))]),
+            input: z::object([("invite", bearer_text(z::string().min(22).max(512)))]),
             output: z::object([("requesterName", z::string()), ("email", z::string()), ("expiresAt", instant()), ("networks", z::array(z::object([("name", z::string()), ("label", z::string()), ("kind", z::string()), ("signInUrl", z::string())]))), ("comingSoon", z::array(z::object([("name", z::string()), ("label", z::string()), ("kind", z::string())]))), ("accounts", z::array(social_account()))]),
             tables: vec![],
             action_class: ActionClass::Read,
@@ -364,12 +357,11 @@ pub fn invite_tools() -> Vec<Tool> {
             handler: handler(invites_open),
             ..Tool::default()
         }),
-        // social-accounts.invites.connect
         record_tool(Tool {
             name: "social-accounts.invites.connect",
             title: "Connect social accounts through an invite",
             description: "What the client's sign-in through an invite does: without code it answers the network's sign-in link; with the code the sign-in handed back it connects the accounts the client chose (which must grant posting) to the invite's Sub-account, naming the invite, and the requester gets a Notification. Only while the invite works.",
-            input: z::object([("invite", z::string().min(22).max(512)), ("network", z::string().min(1).max(63)), ("code", not_a_guess(z::string().min(1).max(4000)).optional()), ("state", z::string().min(1).max(2000).optional().describe("The state the network's sign-in handed back with the code, for a network whose link carries one."))]),
+            input: z::object([("invite", bearer_text(z::string().min(22).max(512))), ("network", z::string().min(1).max(63)), ("code", not_a_guess(z::string().min(1).max(4000)).optional()), ("state", z::string().min(1).max(2000).optional().describe("The state the network's sign-in handed back with the code, for a network whose link carries one."))]),
             output: z::object([("accounts", z::array(social_account())), ("signInUrl", z::string().nullable())]),
             tables: vec!["social_accounts", "campaign_targets"],
             action_class: ActionClass::Compensatable,

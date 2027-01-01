@@ -22,13 +22,19 @@ use uuid::Uuid;
 use crate::error::Error;
 #[cfg(feature = "harness")]
 use crate::harness::RuntimeFault;
+use crate::ids::is_uuid;
 use crate::json::{iso_ms, normalize_numbers, num};
 use crate::tenant::TenantContext;
+
+pub const NO_CONNECTION: &str = "53300";
+pub const CONFLICT: &str = "40001";
+const WAITS_TURN: &str = "MDT01";
 
 #[derive(Clone, Debug)]
 pub struct DbError {
     code: Option<String>,
     message: String,
+    table: Option<String>,
     constraint: Option<String>,
     detail: Option<String>,
     tenant_access: bool,
@@ -36,11 +42,23 @@ pub struct DbError {
 
 impl DbError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { code: None, message: message.into(), constraint: None, detail: None, tenant_access: false }
+        Self { code: None, message: message.into(), table: None, constraint: None, detail: None, tenant_access: false }
     }
 
     pub fn tenant_access(message: impl Into<String>) -> Self {
         Self { tenant_access: true, ..Self::new(message) }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self { code: Some(CONFLICT.to_owned()), ..Self::new(message) }
+    }
+
+    pub(crate) fn waits_turn() -> Self {
+        Self { code: Some(WAITS_TURN.to_owned()), ..Self::new("Too many calls wait for a payment provider.") }
+    }
+
+    pub(crate) fn is_waiting_turn(&self) -> bool {
+        self.code() == Some(WAITS_TURN)
     }
 
     pub fn code(&self) -> Option<&str> {
@@ -49,6 +67,10 @@ impl DbError {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn table(&self) -> Option<&str> {
+        self.table.as_deref()
     }
 
     pub fn constraint(&self) -> Option<&str> {
@@ -74,14 +96,13 @@ impl std::fmt::Display for DbError {
     }
 }
 
-impl std::error::Error for DbError {}
-
 impl From<tokio_postgres::Error> for DbError {
     fn from(error: tokio_postgres::Error) -> Self {
         match error.as_db_error() {
             Some(db) => Self {
                 code: Some(db.code().code().to_owned()),
                 message: db.message().to_owned(),
+                table: db.table().map(|table| db.schema().map_or_else(|| table.to_owned(), |schema| format!("{schema}.{table}"))),
                 constraint: db.constraint().map(str::to_owned),
                 detail: db.detail().map(str::to_owned),
                 tenant_access: false,
@@ -95,11 +116,14 @@ impl From<deadpool_postgres::PoolError> for DbError {
     fn from(error: deadpool_postgres::PoolError) -> Self {
         match error {
             deadpool_postgres::PoolError::Backend(inner) => inner.into(),
-            deadpool_postgres::PoolError::Timeout(stage) => Self::new(match stage {
-                TimeoutType::Wait => "Timed out waiting for a free database connection.",
-                TimeoutType::Create => "Timed out connecting to the database.",
-                TimeoutType::Recycle => "Timed out recycling a database connection.",
-            }),
+            deadpool_postgres::PoolError::Timeout(stage) => Self {
+                code: Some(NO_CONNECTION.to_owned()),
+                ..Self::new(match stage {
+                    TimeoutType::Wait => "Timed out waiting for a free database connection.",
+                    TimeoutType::Create => "Timed out connecting to the database.",
+                    TimeoutType::Recycle => "Timed out recycling a database connection.",
+                })
+            },
             other => Self::new(other.to_string()),
         }
     }
@@ -479,6 +503,7 @@ const CONNECTION_WAIT: Duration = Duration::from_secs(3);
 
 struct Inner {
     conn: Mutex<Option<Object>>,
+    each_from: Option<Pool>,
     open: AtomicBool,
     marks: std::sync::Mutex<Vec<&'static str>>,
 }
@@ -515,8 +540,6 @@ impl PartialEq for ConnectionId {
         self.0.ptr_eq(&other.0)
     }
 }
-
-impl Eq for ConnectionId {}
 
 #[cfg(feature = "harness")]
 async fn observe_query(
@@ -555,7 +578,7 @@ pub struct Db {
 
 impl Db {
     fn new(conn: Object) -> Self {
-        Self::of(Inner { conn: Mutex::new(Some(conn)), open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) })
+        Self::of(Inner { conn: Mutex::new(Some(conn)), each_from: None, open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) })
     }
 
     fn of(inner: Inner) -> Self {
@@ -573,7 +596,11 @@ impl Db {
 
     #[doc(hidden)]
     pub fn unbound() -> Self {
-        Self::of(Inner { conn: Mutex::new(None), open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) })
+        Self::of(Inner { conn: Mutex::new(None), each_from: None, open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) })
+    }
+
+    pub fn each_query(pool: &Pool) -> Self {
+        Self::of(Inner { conn: Mutex::new(None), each_from: Some(pool.clone()), open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) })
     }
 
     #[doc(hidden)]
@@ -584,7 +611,7 @@ impl Db {
 
     #[doc(hidden)]
     pub fn unbind(&self) {
-        *self.cell.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(Inner { conn: Mutex::new(None), open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) });
+        *self.cell.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(Inner { conn: Mutex::new(None), each_from: None, open: AtomicBool::new(false), marks: std::sync::Mutex::new(Vec::new()) });
     }
 
     pub fn is_bound(&self) -> bool {
@@ -593,6 +620,16 @@ impl Db {
 
     async fn on_connection<T>(&self, run: impl AsyncFnOnce(&Object) -> Result<T, DbError>) -> Result<T, DbError> {
         let inner = self.current();
+        if let Some(pool) = &inner.each_from {
+            let conn = pool.get().await?;
+            return match timeout(self.query_timeout, run(&conn)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    drop(Object::take(conn));
+                    Err(DbError::new("Timed out waiting for the database to respond."))
+                }
+            };
+        }
         let mut guard = timeout(CONNECTION_WAIT, inner.conn.lock()).await
             .map_err(|_| DbError::new("Timed out waiting for the database connection."))?;
         let conn = guard.as_ref().ok_or_else(|| DbError::new("This database connection was already given back."))?;
@@ -611,7 +648,6 @@ impl Db {
         #[cfg(feature = "harness")]
         let Some(sql) = RuntimeFault::active().query(sql) else { return Ok(Vec::new()) };
         self.on_connection(async |conn| {
-            // FETCH inherits the current cursor's columns, even when the SQL is unchanged.
             let statement = if sql.split_ascii_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("FETCH")) {
                 conn.prepare(sql).await?
             } else {
@@ -632,7 +668,12 @@ impl Db {
             if erasure && let Some(bridge) = observer {
                 observe_query(bridge, conn, sql, params, statement.params(), &[]).await?;
             }
-            let rows: Vec<_> = conn.query(&statement, &refs).await?.into_iter().map(Row).collect();
+            let rows = if sql.as_bytes().windows(2).any(|w| w[1] == b'*' && w[0] != b'(') {
+                conn.query_typed(sql, &refs.into_iter().zip(statement.params().iter().cloned()).collect::<Vec<_>>()).await?
+            } else {
+                conn.query(&statement, &refs).await?
+            };
+            let rows: Vec<_> = rows.into_iter().map(Row).collect();
             #[cfg(feature = "harness")]
             if !erasure && let Some(bridge) = observer {
                 observe_query(bridge, conn, sql, params, statement.params(), &rows).await?;
@@ -715,6 +756,9 @@ impl Db {
     }
 
     pub async fn begin(&self, sql: &str) -> Result<(), DbError> {
+        if self.current().each_from.is_some() {
+            return Err(DbError::new("A transaction needs one connection of its own."));
+        }
         self.current().open.store(true, Ordering::SeqCst);
         self.batch(sql).await
     }
@@ -722,15 +766,12 @@ impl Db {
     pub fn connection_id(&self) -> ConnectionId {
         ConnectionId(Arc::downgrade(&self.current()))
     }
-
-    pub fn same(&self, other: &Db) -> bool {
-        Arc::ptr_eq(&self.current(), &other.current())
-    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TxOptions {
     pub snapshot: bool,
+    pub on_side: bool,
     pub request_host: Option<String>,
 }
 
@@ -744,7 +785,7 @@ pub fn request_host() -> Option<String> {
 
 impl TxOptions {
     pub fn on_request() -> Self {
-        Self { snapshot: false, request_host: request_host() }
+        Self { request_host: request_host(), ..Self::default() }
     }
 }
 
@@ -763,25 +804,21 @@ pub fn pool(url: &str, size: usize, application_name: &str) -> Result<Pool, DbEr
 pub fn pool_waiting(url: &str, size: usize, application_name: &str, wait: Duration) -> Result<Pool, DbError> {
     let mut config: tokio_postgres::Config = url.parse().map_err(DbError::from)?;
     config.application_name(application_name);
+    let given = config.get_options().map_or(String::new(), |options| format!("{options} "));
+    config.options(format!("{given}-c jit=off"));
     let manager = Manager::from_config(config, NoTls, ManagerConfig { recycling_method: RecyclingMethod::Fast });
     Pool::builder(manager)
         .max_size(size)
         .runtime(deadpool_postgres::Runtime::Tokio1)
         .wait_timeout(Some(wait))
-        .create_timeout(Some(wait))
-        .recycle_timeout(Some(wait))
+        .create_timeout(Some(wait.min(CONNECTION_WAIT)))
+        .recycle_timeout(Some(wait.min(CONNECTION_WAIT)))
         .build()
         .map_err(|e| DbError::new(e.to_string()))
 }
 
 const ENTER: &str = "SELECT tenancy.enter($1::uuid, $2::uuid, $3, $4, $5, $6::uuid)";
 const ENTER_REQUEST: &str = "SELECT tenancy.enter($1::uuid, $2::uuid, $3, $4, $5, $6::uuid), set_config('mados.request_host', $7, true)";
-
-fn is_uuid(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { c.is_ascii_digit() || (b'a'..=b'f').contains(c) })
-}
 
 fn check_context(tenant: &TenantContext) -> Result<(), DbError> {
     if !is_uuid(&tenant.account_id) {
@@ -838,7 +875,6 @@ impl Database {
         false
     }
 
-    /// The fingerprint the migrate job last recorded in this database (drizzle.__migrated), if any.
     pub async fn migrated(&self) -> Option<String> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let Ok(Ok(client)) = timeout_at(deadline, self.health.get()).await else { return None };
@@ -853,7 +889,11 @@ impl Database {
     }
 
     pub async fn borrow(pool: &Pool) -> Result<Db, DbError> {
-        Ok(Db::new(pool.get().await?))
+        let db = Db::new(pool.get().await?);
+        if crate::outside::rehearsing() {
+            db.begin("BEGIN READ ONLY").await?;
+        }
+        Ok(db)
     }
 
     pub async fn with_tenant<T, F, Fut>(&self, tenant: &TenantContext, options: &TxOptions, work: F) -> Result<T, Error>

@@ -7,13 +7,13 @@ use std::ops::Bound::{Included, Unbounded};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
+use madops_base::error::Error;
 use madops_base::indexmap::IndexSet;
 use madops_base::json::JsonObject;
-use madops_base::seams::search::{IndexName, IndexQuery, MeiliError, OneSearch, SearchIndex, SourceIndex};
+use madops_base::seams::search::{IndexQuery, SearchFilter, SearchIndex, SourceIndex};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::filter::Filter;
 use crate::removals::Removals;
 use crate::terms::{MAX_TERMS, Term, after_prefix, for_each_word, terms};
 
@@ -146,23 +146,23 @@ struct Rank {
 }
 
 impl Document {
-    fn allowed(&self, filter: &Filter) -> bool {
+    fn allowed(&self, filter: &SearchFilter) -> bool {
         match &self.data {
-            Metadata::Record { kind, seers } => filter.allows_record(kind, seers),
-            Metadata::Message { channel, at } => filter.allows_message(channel, *at),
+            Metadata::Record { kind, seers } => filter.free.contains(kind) || (filter.assigned.contains(kind) && filter.viewer.as_ref().is_some_and(|v| seers.contains(v))),
+            Metadata::Message { channel, at } => filter.channel.as_ref().is_none_or(|c| c == channel) && filter.from.is_none_or(|from| *at >= from) && filter.to.is_none_or(|to| *at <= to),
         }
     }
 
-    fn project(&self, retrieve: &[String]) -> JsonObject {
+    fn project(&self, retrieve: &[&str]) -> JsonObject {
         let mut out = JsonObject::new();
         for key in retrieve {
-            let value = match (key.as_str(), &self.data) {
+            let value = match (*key, &self.data) {
                 ("id", _) => self.id.to_string(),
                 ("sub", _) => self.sub.to_string(),
                 ("kind", Metadata::Record { kind, .. }) => kind.clone(),
                 _ => continue,
             };
-            out.insert(key.clone(), Value::String(value));
+            out.insert((*key).to_owned(), Value::String(value));
         }
         out
     }
@@ -371,11 +371,11 @@ impl Corpus {
         self.documents.insert(slot, Document { id, sub, data, fields });
     }
 
-    fn search(&self, name: IndexName, queries: &[IndexQuery], limit: usize, retrieve: &[String]) -> Result<Vec<JsonObject>, MeiliError> {
+    fn search(&self, queries: &[IndexQuery], limit: usize, retrieve: &[&str]) -> Vec<JsonObject> {
         let mut top = BTreeSet::new();
         let mut scores = HashMap::new();
         for (order, query) in queries.iter().enumerate() {
-            let filter = Filter::parse(name, &query.filter)?;
+            let filter = &query.filter;
             let terms = terms(&query.q);
             let attributes = query
                 .attributes_to_search_on
@@ -398,7 +398,7 @@ impl Corpus {
                             continue;
                         }
                         let doc = &self.documents[&slot];
-                        if !doc.allowed(&filter) {
+                        if !doc.allowed(filter) {
                             continue;
                         }
                         let Some(mut rank) = doc.rank(variant, &attributes, &exact) else {
@@ -426,10 +426,7 @@ impl Corpus {
                 }
             }
         }
-        Ok(top
-            .into_iter()
-            .map(|(_, _, slot)| self.documents[&slot].project(retrieve))
-            .collect())
+        top.into_iter().map(|(_, _, slot)| self.documents[&slot].project(retrieve)).collect()
     }
 }
 
@@ -523,39 +520,19 @@ impl Index {
     }
 }
 
-fn source(name: IndexName) -> Result<SourceIndex, MeiliError> {
-    match name {
-        IndexName::Records => Ok(SourceIndex::Records),
-        IndexName::Messages => Ok(SourceIndex::Messages),
-        IndexName::State => Err(MeiliError::new(404, "index_not_found", "Index not found")),
-    }
-}
-
 #[async_trait]
 impl SearchIndex for Index {
-    async fn search(&self, name: IndexName, query: OneSearch) -> Result<Vec<JsonObject>, MeiliError> {
-        let part = IndexQuery {
-            q: query.q,
-            filter: query.filter,
-            attributes_to_search_on: query.attributes_to_search_on,
-        };
-        self.multi_search(name, &[part], query.limit, &query.attributes_to_retrieve).await
-    }
-
-    async fn multi_search(
-        &self,
-        name: IndexName,
-        queries: &[IndexQuery],
-        limit: usize,
-        retrieve: &[String],
-    ) -> Result<Vec<JsonObject>, MeiliError> {
-        let index = self.corpus(source(name)?);
+    async fn search(&self, index: SourceIndex, queries: &[IndexQuery], limit: usize, retrieve: &[&str]) -> Result<Vec<JsonObject>, Error> {
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let index = self.corpus(index);
         loop {
             let mut pending = match madops_base::front::blocking(|| {
                 let corpus = index.read().unwrap_or_else(PoisonError::into_inner);
                 match *corpus.readiness.borrow() {
-                    Readiness::Ready => Ok(corpus.search(name, queries, limit, retrieve)),
-                    Readiness::Failed => Ok(Err(MeiliError::new(503, "index_unavailable", "Search index is unavailable"))),
+                    Readiness::Ready => Ok(Ok(corpus.search(queries, limit, retrieve))),
+                    Readiness::Failed => Ok(Err(Error::other("Search index is unavailable"))),
                     Readiness::Building => Err(corpus.readiness.subscribe()),
                 }
             }) {
@@ -566,15 +543,14 @@ impl SearchIndex for Index {
         }
     }
 
-    async fn delete_documents(&self, name: IndexName, ids: &[String]) -> Result<(), MeiliError> {
-        let source = source(name)?;
-        if let Some(removals) = &self.removals {
-            removals
-                .send(source, ids)
-                .await
-                .map_err(|error| MeiliError::new(500, "unknown", error.to_string()))?;
+    async fn delete_documents(&self, index: SourceIndex, ids: &[String]) -> Result<(), Error> {
+        if ids.is_empty() {
+            return Ok(());
         }
-        self.write(source, Vec::new(), ids);
+        if let Some(removals) = &self.removals {
+            removals.send(index, ids).await?;
+        }
+        self.write(index, Vec::new(), ids);
         Ok(())
     }
 }

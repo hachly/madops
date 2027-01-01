@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub mod limits;
+mod plan_changes;
 mod partner_cloud;
 mod partner_tracking;
 pub mod plan_setup;
@@ -52,7 +53,8 @@ pub fn module() -> madops_base::Module {
                 setup.pass(&platform, &plan_setup::report).await;
                 Ok(())
             }
-        });
+        })
+        .worker("account.signup-steps", 3_600_000, |platform| async move { tools::creating::forget_old_steps(&platform).await });
     harness(tools::register(module), setup)
 }
 

@@ -30,9 +30,9 @@ const indexRoute = createRoute({
   path: '/',
   beforeLoad: async () => {
     const landing = await landingOf(readSession());
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if ('href' in landing) throw redirect({ href: landing.href });
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect(landing);
   },
 });
@@ -135,7 +135,7 @@ const moduleRoute = createRoute({
   getParentRoute: () => subAccountRoute,
   path: '$module',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!isModuleId(params.module)) throw notFound();
   },
   component: ModuleScreen,
@@ -145,10 +145,10 @@ const settingsSectionRoute = createRoute({
   getParentRoute: () => subAccountRoute,
   path: 'settings/$section',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!isSettingsSection(params.section)) throw notFound();
     const home = settingsSection(params.section)?.home;
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals a redirect by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (home) throw redirect({ href: `/s/${params.subAccountId}/${home}`, replace: true });
   },
   component: SettingsSectionScreen,
@@ -164,7 +164,7 @@ const moduleSettingsRoute = createRoute({
   getParentRoute: () => subAccountRoute,
   path: '$module/settings/$section',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!isModuleId(params.module) || !moduleSettingsSection(params.module, params.section)) throw notFound();
   },
   component: ModuleSettingsScreen,
@@ -174,7 +174,7 @@ const subAccountIndexRoute = createRoute({
   getParentRoute: () => subAccountRoute,
   path: '/',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect({ to: '/s/$subAccountId/$module', params: { subAccountId: params.subAccountId, module: 'home' } });
   },
 });
@@ -185,7 +185,7 @@ const toolLinkRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/l/$link',
   beforeLoad: ({ location }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!readSession()) throw redirect({ to: '/sign-in', search: { next: location.href } });
   },
   component: lazyRouteComponent(() => import('./pages/tool-link-page.tsx'), 'ToolLinkPage'),

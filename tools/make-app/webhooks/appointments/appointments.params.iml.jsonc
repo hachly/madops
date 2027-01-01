@@ -1,0 +1,31 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Appointment booked",
+        "value": "appointment.booked"
+      },
+      {
+        "label": "Appointment cancelled",
+        "value": "appointment.cancelled"
+      },
+      {
+        "label": "Appointment rescheduled",
+        "value": "appointment.rescheduled"
+      },
+      {
+        "label": "Appointment status changed",
+        "value": "appointment.status-changed"
+      }
+    ],
+    "default": [
+      "appointment.booked"
+    ],
+    "help": "What starts the scenario. The API key needs the right to view **Calendars**."
+  }
+]

@@ -16,6 +16,7 @@ madops-base-identity = { path = "../identity" }
 madops-base-roles = { path = "../roles" }
 madops-base-runtime = { path = "../runtime" }
 madops-base-kit = { path = "../kit" }
+madops-base-record = { path = "../record" }
 madops-base-shared = { path = "../shared" }
 async-trait.workspace = true
 axum.workspace = true

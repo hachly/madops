@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, MenuItem, MenuLabel, MenuTrigger, cn } from '@mados/ui';
+import { Icon, MenuItem, MenuLabel } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
-import { BookOpen, Check, ChevronDown, LifeBuoy, MessageSquareQuote, MessagesSquare, ListTodo, Phone, type LucideIcon } from 'lucide-react';
+import { BookOpen, Check, LifeBuoy, MessageSquareQuote, MessagesSquare, ListTodo, Phone, type LucideIcon } from 'lucide-react';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { UnreadBadge, useTeamChatUnread } from './inbox-rail.tsx';
@@ -38,17 +38,5 @@ export function MessagingPageItems({ subAccountId, current, skipInbox = false }:
         </MenuItem>
       ))}
     </>
-  );
-}
-
-export function MenuTriggerButton({ icon, label, testId, className }: { icon: LucideIcon; label: string; testId: string; className?: string }) {
-  return (
-    <MenuTrigger asChild>
-      <Button variant="ghost" size="sm" className={cn('min-w-0 gap-1.5 px-2', className)} data-testid={testId}>
-        <Icon icon={icon} size="sm" className="shrink-0 text-text-muted" />
-        <span className="truncate text-body-medium text-text">{label}</span>
-        <Icon icon={ChevronDown} size="sm" className="shrink-0 text-text-muted" />
-      </Button>
-    </MenuTrigger>
   );
 }

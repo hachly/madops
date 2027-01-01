@@ -2,32 +2,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashSet;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx};
 use madops_base::db::Db;
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::json::iso_ms;
 use madops_base::kit::{UsageWhere, record_usage};
 use madops_base::record::util::EXAMPLE_ID;
 use madops_base::record::{Place, db_of, place_of, record_tool};
 use madops_base::secrets::secrets;
-use madops_base::seams::engine::{WEBHOOK_CHANNEL, dispatch_prepared, dispatch_ref, dispatch_settlement, dispatch_wait, sign_delivery};
-use madops_base::shared::still_due::{STILL_DUE_TOOLS, StillDue, still_due_stop};
+use madops_base::seams::engine::{SENDER_REFUSED, WEBHOOK_CHANNEL, dispatch_prepared, dispatch_ref, dispatch_settlement, dispatch_wait, sign_delivery};
+use madops_base::shared::still_due::{STILL_DUE_TOOLS, StillDue, still_due_stop, told_in_trash};
 use madops_base::shared::wallet_refusal::{is_wallet_refusal, wallet_not_sent, wallet_stop};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
-use crate::calls::{SMS_ESTIMATE, call_tool, consent_channel, destination_for};
+use crate::calls::{SMS_ESTIMATE, call_tool, consent_channel, contact_of, destination_for, is_own_address, reached_at};
 use crate::catalogue::{COMMENT_GONE, FAILED_FEE_EXEMPT, FAILED_TEXT, PRECHECK_BILLED, carrier_block_code, carrier_blocked, mms_as_link, rules_of};
 use crate::deps::deps_of;
 use crate::objects::{CHANNEL_ACCOUNT, MESSAGE, change_object, load_object};
 use crate::providers::channels_of;
+use crate::send_hours::{BULK_SENDING, SEND_WINDOWS, SETTINGS_GET, Wait, WaitAsk, window_wait};
 use crate::store::{Take, forget_send_text, message_row, send_text_of, set_status, take_message};
+use crate::tools::bulk::CANCELLED;
 use crate::tools::channels::{APP_CHANNEL_PREFIX, SIGNING_SECRET_PURPOSE, account_key, apply_account_report, json_map};
-use crate::tools::messages::{TEXTING_HELD, wallet_item};
+use crate::tools::messages::{OUTCOME_UNKNOWN, TEXTING_HELD, wallet_item};
 use crate::util::{Row, get, id_of, one_of, p, pv, rows_of, s, str_of, strings, text};
 
 const MODULE: &str = "conversations";
@@ -47,6 +52,8 @@ fn consent_of(message: &Row, to: &str) -> Value {
     json!({
         "channel": consent_channel(&channel),
         "purpose": text(message, "purpose").unwrap_or_else(|| "informational:conversation".to_owned()),
+        "ai": get(message, "written_by_ai") == &Value::Bool(true),
+        "trashed": told_in_trash(Some(get(message, "still_due"))),
         "checks": [check],
     })
 }
@@ -77,7 +84,7 @@ async fn sender_of(db: &Db, place: &Place, id: &str) -> Result<Option<Value>, Er
     let [sub, account] = place_ids(place);
     let row = one_of(
         db,
-        "SELECT principal_kind, principal_id, on_behalf_of FROM message_dispatches WHERE sub_account_id = $1 AND account_id = $2 AND message_id = $3",
+        "SELECT principal_kind, principal_id, on_behalf_of, started_with FROM message_dispatches WHERE sub_account_id = $1 AND account_id = $2 AND message_id = $3",
         &[sub, account, p(id)],
     )
     .await?;
@@ -89,7 +96,23 @@ async fn sender_of(db: &Db, place: &Place, id: &str) -> Result<Option<Value>, Er
         out.insert("onBehalfOf".into(), json!(on_behalf_of));
     }
     out.insert("tool".into(), json!("conversations.send"));
+    if let Some(started_with) = text(&row, "started_with") {
+        out.insert("startedWith".into(), json!(started_with));
+    }
     Ok(Some(Value::Object(out)))
+}
+
+async fn shut_now(ctx: &Ctx, db: &Db, place: &Place, message: &Row) -> Result<Option<Wait>, Error> {
+    let (Some(contact_id), "marketing") = (text(message, "contact_id"), s(message, "purpose").as_str()) else { return Ok(None) };
+    let bulk = text(message, "bulk_job_id");
+    if bulk.is_none() && sender_of(db, place, &id_of(message)).await?.is_none_or(|by| by["kind"] == PrincipalKind::User.as_str()) {
+        return Ok(None);
+    }
+    let contact = match (contact_of(ctx, &contact_id).await?, strings(get(message, "to_addresses")).first()) {
+        (Some(contact), Some(to)) => Some(reached_at(&contact, to)),
+        (contact, _) => contact,
+    };
+    window_wait(ctx, db, place, &WaitAsk { purpose: "marketing", contact: contact.as_ref(), capped: false, quiet: &HashSet::new(), bulk_job_id: bulk.as_deref(), at: ctx.now() }).await
 }
 
 async fn files_of(db: &Db, place: &Place, ids: &[String]) -> Result<Vec<Value>, Error> {
@@ -280,14 +303,23 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(not_due) = not_due {
         return Ok(stop("cancelled", &not_due));
     }
+    let sent_again = get(&message, "status_history").as_array().is_some_and(|h| h.iter().any(|x| x["status"] == "blocked"));
+    if let (Some(job), Some(contact), false) = (text(&message, "bulk_job_id"), text(&message, "contact_id"), sent_again)
+        && let Some(job) = call_tool(&ctx, BULK_SENDING, json!({ "jobId": job, "recordId": contact }), None).await?.answered_or(&[ErrorCode::NotFound])?
+        && job["status"] == "cancelled"
+    {
+        return Ok(stop("cancelled", CANCELLED));
+    }
+    if let Some(shut) = shut_now(&ctx, db, &place, &message).await? {
+        return Ok(json!({ "dispatch": { "later": { "at": iso_ms(shut.until), "reason": shut.reason } } }));
+    }
     if let Some(found) = account.as_ref().filter(|a| s(a, "channel") == "sms" && (channel == "sms" || channel == "mms")) {
         let mms = wallet_item(Some(&channel), "", attachment_count(&message), Some(&to), None, None).is_some_and(|(item, _)| item.starts_with("mms.out"));
         let mut ask = json!({ "body": "", "channelAccountId": id_of(found), "to": to });
         if mms {
             ask["mms"] = json!(true);
         }
-        let judged = call_tool(&ctx, SMS_ESTIMATE, ask, None).await?;
-        if let CallResult::Ok { data, .. } = &judged {
+        if let Some(data) = call_tool(&ctx, SMS_ESTIMATE, ask, None).await?.answered()? {
             if let Some(reason) = data.get("stop").and_then(|s| s.get("reason")).and_then(Value::as_str) {
                 return Ok(json!({ "dispatch": { "stop": { "status": "blocked", "reason": reason, "code": TEXTING_HELD } } }));
             }
@@ -380,6 +412,12 @@ fn given(input: &Value, key: &str) -> Option<String> {
 }
 
 #[allow(clippy::too_many_lines)]
+async fn not_sent_here(db: &Db, place: &Place, conversation_id: &str) -> Result<bool, Error> {
+    let [sub, account] = place_ids(place);
+    let found = db.execute("SELECT 1 FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND conversation_id::text = $3 AND status = 'cancelled' AND status_reason = $4 LIMIT 1", &[sub, account, p(conversation_id), p(SENDER_REFUSED)]).await?;
+    Ok(found > 0)
+}
+
 async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
@@ -458,6 +496,7 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 ));
             } else {
                 detail = Some(reason_given.clone().unwrap_or_else(|| "We cannot tell whether it reached the provider, so it is not sent again.".to_owned()));
+                reason = pending.then(|| OUTCOME_UNKNOWN.to_owned());
             }
         }
         "stopped" => {
@@ -471,6 +510,8 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 reason = Some(wallet_stop(code).to_owned());
             } else if let (true, Some(code)) = (status == "blocked", code.as_deref()) {
                 reason = Some(if code == TEXTING_HELD { TEXTING_HELD.to_owned() } else { "consent".to_owned() });
+            } else if code.as_deref() == Some(SENDER_REFUSED) {
+                reason = Some(SENDER_REFUSED.to_owned());
             }
         }
         _ => {}
@@ -519,11 +560,14 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if wallet_item(Some(&message_channel), "", 0, None, None, None).is_some() {
             let mut ask = Map::new();
             ask.insert("destination".into(), json!({ "phone": to }));
-            if let Some(contact_id) = &contact_id {
+            if let Some(contact_id) = &contact_id
+                && let Some(contact) = contact_of(&ctx, contact_id).await?
+                && is_own_address(&contact, to)
+            {
                 ask.insert("contactId".into(), json!(contact_id));
             }
             ask.insert("note".into(), json!(format!("The carrier refused a text with error {block}: the person replied STOP and must text START to get texts again.")));
-            call_tool(&ctx, "consent.dispatch.block", Value::Object(ask), None).await?;
+            call_tool(&ctx, "consent.dispatch.block", Value::Object(ask), None).await?.answered()?;
         }
     }
     if outcome == "refused" && code.as_deref() == Some("revoked") {
@@ -601,20 +645,36 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
             record_usage(&ctx.activity, &json!({ "key": format!("conversations:refused:{}", id_of(&message)), "item": FAILED_TEXT, "quantity": 1 }), UsageWhere::default())?;
         }
     }
+    let mut told = json!({
+        "messageId": id_of(&message),
+        "status": s(&after, "status"),
+        "errorCode": code,
+        "contactId": get(&message, "contact_id"),
+        "channel": message_channel,
+        "reason": detail,
+    });
+    for (key, value) in json_map(super::messages::whose(&message, &s(&after, "status"))) {
+        told[key] = value;
+    }
+    let conversation_id = s(&message, "conversation_id");
+    let not_sent_key = format!("message-not-sent:{conversation_id}");
+    if reason.as_deref() == Some(SENDER_REFUSED) {
+        told["attention"] = json!({
+            "key": not_sent_key,
+            "kind": "message-not-sent",
+            "title": "A scheduled message was not sent",
+            "detail": "Whoever scheduled it can no longer send messages here. Send it again yourself if it is still needed.",
+            "about": { "kind": "conversation", "id": conversation_id },
+            "fix": { "label": "Open the conversation", "tool": null, "input": null, "url": fix_page(Some(&place.sub_account_id), &format!("conversations/{conversation_id}")) },
+            "right": { "module": MODULE, "action": "send" },
+        });
+    } else if sent && not_sent_here(db, &place, &conversation_id).await? {
+        told["attentionResolved"] = json!(not_sent_key);
+    }
     ctx.activity.event(BusinessEventInput {
         record_kind: contact_id.as_ref().map(|_| "contact".to_owned()),
         record_id: contact_id.clone(),
-        ..BusinessEventInput::new(
-            "conversations.message.status",
-            json_map(json!({
-                "messageId": id_of(&message),
-                "status": s(&after, "status"),
-                "errorCode": code,
-                "contactId": get(&message, "contact_id"),
-                "channel": message_channel,
-                "reason": detail,
-            })),
-        )
+        ..BusinessEventInput::new("conversations.message.status", json_map(told))
     });
     Ok(json!({ "id": id_of(&message), "status": s(&after, "status") }))
 }
@@ -684,7 +744,7 @@ fn take_tool(name: &'static str, title: &'static str, description: &'static str,
 
 #[allow(clippy::too_many_lines)]
 pub fn tools() -> Vec<Tool> {
-    let mut platform_calls = vec![FILE_LINK, SMS_ESTIMATE];
+    let mut platform_calls = vec![FILE_LINK, SMS_ESTIMATE, "contacts.get", BULK_SENDING, SEND_WINDOWS, SETTINGS_GET];
     platform_calls.extend(STILL_DUE_TOOLS);
     vec![
         record_tool(Tool {
@@ -708,11 +768,12 @@ pub fn tools() -> Vec<Tool> {
             description: "For the dispatcher only: what the provider answered when the message was handed over, recorded on the message: sent (with the provider's id, delivery not yet confirmed), refused, failed, unknown, or stopped as it left (blocked by consent, or failed). A Channel account whose sign-in the provider refused as taken back (revoked) stops sending and waits to be connected again, with a Needs attention item. Email's dispatcher settlement reports here for a conversation's email.",
             input: dispatch_settlement(),
             output: z::object([("id", z::uuid()), ("status", z::string())]),
-            tables: vec!["messages", "message_dispatches", "channel_accounts", "channel_handles"],
+            tables: vec!["messages", "message_dispatches", "channel_accounts", "channel_handles", "conversations"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("What a provider answered stays what it answered."),
             permission: sends(),
             principals: vec![PrincipalKind::System],
+            platform_calls: vec!["contacts.get"],
             examples: vec![json!({ "id": EXAMPLE_ID, "outcome": "sent", "providerId": "SM0001" })],
             handler: handler(settle),
             ..Tool::default()

@@ -1,7 +1,0 @@
-Your table is booked
-
-We have you down for Friday at seven, a table for four by the fire.
-
-See your booking: https://oldmill.example/receipts/1042
-
-Old Mill Kitchen & Bakery

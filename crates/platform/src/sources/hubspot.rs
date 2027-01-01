@@ -9,10 +9,11 @@ use async_trait::async_trait;
 use madops_base::Platform;
 use serde_json::{Map, Value, json};
 
-use super::http::{Ask, arr, ask_json, country, day, instant, num, obj, plain_text, str_of};
-use super::port::{HUBSPOT, ImportSource, SourceError};
+use super::http::{Ask, arr, ask_json, country, day, domain, instant, num, obj, plain_text, str_of};
+use super::port::{HUBSPOT, ImportSource, SourceError, lacks};
 
 const PAGE: i64 = 100;
+const ZONE: &str = "UTC";
 
 struct Listed {
     path: &'static str,
@@ -25,7 +26,7 @@ fn listed(kind: &str) -> Listed {
         "company" => Listed { path: "companies", props: &["name", "domain", "phone", "address", "city", "state", "zip", "country", "hubspot_owner_id"], with: &[] },
         "contact" => Listed {
             path: "contacts",
-            props: &["email", "firstname", "lastname", "phone", "mobilephone", "company", "address", "city", "state", "zip", "country", "date_of_birth", "hs_timezone", "hubspot_owner_id", "hs_email_optout", "createdate"],
+            props: &["email", "firstname", "lastname", "phone", "mobilephone", "company", "address", "city", "state", "zip", "country", "date_of_birth", "hs_timezone", "hubspot_owner_id", "hs_email_optout", "hs_additional_emails", "lifecyclestage", "createdate"],
             with: &["companies"],
         },
         "opportunity" => Listed {
@@ -57,20 +58,34 @@ fn field_type(p: &Map<String, Value>) -> Option<&'static str> {
         }),
         Some("bool") => Some("checkbox"),
         Some("number") => Some(if p.get("showCurrencySymbol") == Some(&Value::Bool(true)) { "money" } else { "number" }),
-        Some("date" | "datetime") => Some("date"),
+        Some("date") => Some("date"),
+        Some("datetime") => Some("datetime"),
         _ if kind.as_deref() == Some("phone_number") || input.as_deref() == Some("phonenumber") => Some("phone"),
-        Some("string") => Some(if input.as_deref() == Some("textarea") { "long-text" } else { "text" }),
+        Some("string") if input.as_deref() == Some("file") => None,
+        Some("string") => Some(if matches!(input.as_deref(), Some("textarea" | "html")) { "long-text" } else { "text" }),
         _ => None,
     }
 }
 
+const COMMON: [&str; 10] = ["jobtitle", "website", "hs_lead_status", "industry", "numberofemployees", "annualrevenue", "description", "dealtype", "closed_lost_reason", "salutation"];
+
+const OPT_OUT: &str = "hs_email_optout";
+
+fn one_type(property: &str) -> bool {
+    property.strip_prefix(OPT_OUT).and_then(|rest| rest.strip_prefix('_')).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn opted_out(mark: &Value) -> bool {
+    mark == &Value::Bool(true) || str_of(Some(mark)).is_some_and(|mark| !mark.eq_ignore_ascii_case("false"))
+}
+
 pub struct Hubspot {
     platform: Platform,
-    custom: Mutex<HashMap<String, Vec<Value>>>,
+    properties: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 pub fn hubspot_source(platform: Platform) -> Hubspot {
-    Hubspot { platform, custom: Mutex::new(HashMap::new()) }
+    Hubspot { platform, properties: Mutex::new(HashMap::new()) }
 }
 
 fn query(pairs: &[(&str, Option<String>)]) -> Vec<(String, Option<String>)> {
@@ -106,9 +121,11 @@ fn field_values(p: &Map<String, Value>, fields: &[Value]) -> Value {
             Some(Value::String(s)) if s.is_empty() => continue,
             Some(value) => value,
         };
-        let multiple = f.get("type").and_then(Value::as_str) == Some("multiple-choice");
-        let shown = match (multiple, value) {
-            (true, Value::String(s)) => json!(s.split(';').filter(|v| !v.is_empty()).collect::<Vec<_>>()),
+        let labels = obj(f.get("labels"));
+        let label = |v: &str| labels.get(v).cloned().unwrap_or_else(|| json!(v));
+        let shown = match (f.get("type").and_then(Value::as_str), value) {
+            (Some("multiple-choice"), Value::String(s)) => s.split(';').filter(|v| !v.is_empty()).map(label).collect(),
+            (Some("single-choice"), Value::String(s)) => label(s),
             _ => value.clone(),
         };
         out.insert(id.to_owned(), shown);
@@ -123,10 +140,17 @@ fn object_of(kind: &str, o: &Map<String, Value>, fields: &[Value]) -> Result<Opt
     Ok(match kind {
         "company" => {
             let Some(name) = s("name").or_else(|| s("domain")) else { return Ok(None) };
-            Some(json!({ "kind": "company", "id": id, "name": name, "domain": s("domain"), "phone": s("phone"), "email": null, "address": address(&p), "fields": field_values(&p, fields), "ownerId": s("hubspot_owner_id") }))
+            let website = domain(p.get("domain"));
+            Some(json!({ "kind": "company", "id": id, "name": name, "domain": website.as_ref().ok(), "website": website.as_ref().err(), "phone": s("phone"), "email": null, "address": address(&p), "fields": field_values(&p, fields), "ownerId": s("hubspot_owner_id") }))
         }
         "contact" => {
-            let dnd: Vec<&str> = if s("hs_email_optout").as_deref() == Some("true") { vec!["email"] } else { vec![] };
+            let dnd: Vec<&str> = if p.get(OPT_OUT).is_some_and(opted_out) {
+                vec!["email"]
+            } else if p.iter().any(|(name, value)| one_type(name) && opted_out(value)) {
+                vec!["email:marketing"]
+            } else {
+                vec![]
+            };
             Some(json!({
                 "kind": "contact",
                 "id": id,
@@ -134,17 +158,20 @@ fn object_of(kind: &str, o: &Map<String, Value>, fields: &[Value]) -> Result<Opt
                 "lastName": s("lastname"),
                 "email": s("email"),
                 "phone": s("phone").or_else(|| s("mobilephone")),
+                "emails": s("hs_additional_emails").iter().flat_map(|all| all.split(';')).map(|e| json!({ "value": e })).collect::<Vec<_>>(),
+                "phones": s("phone").and(s("mobilephone")).map(|p| json!({ "value": p, "label": "Mobile" })).into_iter().collect::<Vec<_>>(),
+                "type": s("lifecyclestage").filter(|stage| matches!(&**stage, "customer" | "evangelist")).map(|_| "customer"),
                 "companyName": s("company"),
-                "companyId": associated(o, "companies").first(),
+                "companyIds": associated(o, "companies"),
                 "tags": [],
                 "fields": field_values(&p, fields),
                 "ownerId": s("hubspot_owner_id"),
                 "source": null,
                 "address": address(&p),
                 "dateOfBirth": day(p.get("date_of_birth")),
-                "timeZone": s("hs_timezone"),
+                "timeZone": s("hs_timezone").map(|zone| zone.replace("_slash_", "/")),
                 "dnd": { "all": false, "channels": dnd },
-                "createdAt": instant(p.get("createdate")),
+                "createdAt": instant(p.get("createdate"), ZONE),
             }))
         }
         "opportunity" => {
@@ -164,8 +191,9 @@ fn object_of(kind: &str, o: &Map<String, Value>, fields: &[Value]) -> Result<Opt
                 "companyId": associated(o, "companies").first(),
                 "ownerId": s("hubspot_owner_id"),
                 "closeDate": day(p.get("closedate")),
+                "closedAt": instant(p.get("closedate"), ZONE),
                 "fields": field_values(&p, fields),
-                "createdAt": instant(p.get("createdate")),
+                "createdAt": instant(p.get("createdate"), ZONE),
             }))
         }
         "note" => {
@@ -174,7 +202,7 @@ fn object_of(kind: &str, o: &Map<String, Value>, fields: &[Value]) -> Result<Opt
             if body.is_empty() {
                 return Ok(None);
             }
-            Some(json!({ "kind": "note", "id": id, "body": body, "about": refs(o), "ownerId": s("hubspot_owner_id"), "at": instant(p.get("hs_timestamp")) }))
+            Some(json!({ "kind": "note", "id": id, "body": body, "about": refs(o), "ownerId": s("hubspot_owner_id"), "at": instant(p.get("hs_timestamp"), ZONE) }))
         }
         _ => {
             let Some(title) = s("hs_task_subject") else { return Ok(None) };
@@ -188,7 +216,7 @@ fn object_of(kind: &str, o: &Map<String, Value>, fields: &[Value]) -> Result<Opt
                 "id": id,
                 "title": cut,
                 "body": body,
-                "dueAt": instant(p.get("hs_timestamp")),
+                "dueAt": instant(p.get("hs_timestamp"), ZONE),
                 "done": s("hs_task_status").as_deref() == Some("COMPLETED"),
                 "ownerId": s("hubspot_owner_id"),
                 "about": refs(o),
@@ -210,25 +238,39 @@ impl Hubspot {
 
     async fn properties(&self, token: &str, object: &str) -> Result<Vec<Value>, SourceError> {
         let key = format!("{token}:{object}");
-        if let Some(held) = self.custom.lock().ok().and_then(|held| held.get(&key).cloned()) {
+        if let Some(held) = self.properties.lock().ok().and_then(|held| held.get(&key).cloned()) {
             return Ok(held);
         }
         let answer = self.get(token, &format!("/crm/v3/properties/{}", with_fields(object)), vec![]).await?;
+        let found = arr(obj(Some(&answer)).get("results"));
+        if let Ok(mut held) = self.properties.lock() {
+            held.insert(key, found.clone());
+        }
+        Ok(found)
+    }
+
+    async fn fields(&self, token: &str, object: &str) -> Result<Vec<Value>, SourceError> {
         let mut fields = Vec::new();
-        for item in arr(obj(Some(&answer)).get("results")) {
+        for item in self.properties(token, object).await? {
             let p = obj(Some(&item));
             let name = str_of(p.get("name"));
             let label = str_of(p.get("label")).or_else(|| name.clone());
             let kind = field_type(&p);
-            let (Some(name), Some(label), Some(kind)) = (name, label, kind) else { continue };
-            if p.get("hubspotDefined") == Some(&Value::Bool(true)) || p.get("calculated") == Some(&Value::Bool(true)) {
+            let (Some(name), Some(label)) = (name, label) else { continue };
+            if (p.get("hubspotDefined") == Some(&Value::Bool(true)) && !COMMON.contains(&&*name)) || p.get("calculated") == Some(&Value::Bool(true)) {
                 continue;
             }
-            let options: Vec<String> = arr(p.get("options")).iter().filter_map(|o| str_of(obj(Some(o)).get("label")).or_else(|| str_of(obj(Some(o)).get("value")))).collect();
-            fields.push(json!({ "id": name, "object": object, "name": label, "type": kind, "options": options }));
-        }
-        if let Ok(mut held) = self.custom.lock() {
-            held.insert(key, fields.clone());
+            let labels: Vec<(String, String)> = arr(p.get("options"))
+                .iter()
+                .map(|o| obj(Some(o)))
+                .filter_map(|o| {
+                    let value = str_of(o.get("value"));
+                    let label = str_of(o.get("label")).or_else(|| value.clone())?;
+                    Some((value.unwrap_or_else(|| label.clone()), label))
+                })
+                .collect();
+            let options: Vec<&String> = labels.iter().map(|(_, label)| label).collect();
+            fields.push(json!({ "id": name, "object": object, "name": label, "type": kind, "options": options, "labels": labels.iter().cloned().collect::<HashMap<_, _>>() }));
         }
         Ok(fields)
     }
@@ -248,6 +290,7 @@ impl ImportSource for Hubspot {
         match self.account(&token_of(credential)).await {
             Ok((id, name, _)) => Ok(json!({ "ok": true, "business": { "id": id, "name": name } })),
             Err(SourceError::Refusal(reason)) => Ok(json!({ "ok": false, "reason": reason })),
+            Err(SourceError::Lacks(permission)) => Ok(json!({ "ok": false, "reason": lacks(&permission) })),
             Err(error) => Err(error),
         }
     }
@@ -272,9 +315,9 @@ impl ImportSource for Hubspot {
                 break;
             }
         }
-        let mut fields = self.properties(&token, "contact").await?;
-        fields.extend(self.properties(&token, "company").await?);
-        fields.extend(self.properties(&token, "opportunity").await?);
+        let mut fields = self.fields(&token, "contact").await?;
+        fields.extend(self.fields(&token, "company").await?);
+        fields.extend(self.fields(&token, "opportunity").await?);
         let mut pipelines = Vec::new();
         for item in arr(obj(Some(&self.get(&token, "/crm/v3/pipelines/deals", vec![]).await?)).get("results")) {
             let p = obj(Some(&item));
@@ -291,6 +334,13 @@ impl ImportSource for Hubspot {
                 .collect();
             pipelines.push(json!({ "id": pid, "name": str_of(p.get("label")).unwrap_or_else(|| pid.clone()), "stages": shown }));
         }
+        let kinds = ["company", "contact", "opportunity", "note", "task"];
+        let mut unread = Vec::new();
+        for kind in kinds {
+            if let Err(SourceError::Lacks(permission)) = self.get(&token, &format!("/crm/v3/objects/{}", listed(kind).path), query(&[("limit", Some("1".to_owned()))])).await {
+                unread.push(json!({ "kind": kind, "permission": permission }));
+            }
+        }
         Ok(json!({
             "business": { "id": id, "name": name },
             "currency": currency,
@@ -299,8 +349,9 @@ impl ImportSource for Hubspot {
             "pipelines": pipelines,
             "calendars": [],
             "customValues": [],
-            "kinds": ["company", "contact", "opportunity", "note", "task"],
+            "kinds": kinds,
             "totals": {},
+            "unread": unread,
         }))
     }
 
@@ -309,10 +360,18 @@ impl ImportSource for Hubspot {
             return Ok(json!({ "items": [], "next": null }));
         }
         let token = token_of(credential);
+        if cursor.is_none()
+            && let Ok(mut held) = self.properties.lock()
+        {
+            held.remove(&format!("{token}:{kind}"));
+        }
         let object = listed(kind);
-        let fields = if matches!(kind, "company" | "contact" | "opportunity") { self.properties(&token, kind).await? } else { Vec::new() };
+        let fields = if matches!(kind, "company" | "contact" | "opportunity") { self.fields(&token, kind).await? } else { Vec::new() };
         let mut props: Vec<String> = object.props.iter().map(|p| (*p).to_owned()).collect();
         props.extend(fields.iter().filter_map(|f| f.get("id").and_then(Value::as_str)).map(str::to_owned));
+        if kind == "contact" {
+            props.extend(self.properties(&token, kind).await?.iter().filter_map(|p| str_of(p.get("name"))).filter(|name| one_type(name)));
+        }
         let mut asked = query(&[("limit", Some(PAGE.to_string())), ("after", cursor.map(str::to_owned)), ("properties", Some(props.join(",")))]);
         if !object.with.is_empty() {
             asked.push(("associations".into(), Some(object.with.join(","))));

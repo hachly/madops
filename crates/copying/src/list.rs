@@ -12,6 +12,21 @@ use crate::{
     sites::{FORM_KINDS, SITE_TYPES},
 };
 
+pub const FIELD_RECORDS: [(&str, &str); 7] =
+    [("contact", ""), ("opportunity", " (Opportunity)"), ("company", " (Company)"), ("task", " (Task)"), ("project", " (Project)"), ("ticket", " (Ticket)"), ("product", " (Product)")];
+
+pub async fn fields_of(c: &SetupCaller, (record, called): (&str, &str)) -> Result<Vec<Value>, SetupError> {
+    let got = match c.call_value("custom-fields.list", json!({"kind": record}), Some(&format!("list:{record}"))).await {
+        Err(SetupError::Failed(_)) if record != "contact" => return Ok(vec![]),
+        got => got?,
+    };
+    let mut out = rows(got, "fields");
+    for field in &mut out {
+        field["name"] = json!(format!("{}{called}", field.text("name").unwrap_or_default()));
+    }
+    Ok(out)
+}
+
 pub const REVIEW_NAME: &str = "Review settings";
 
 fn rows(mut data: Value, key: &str) -> Vec<Value> {
@@ -22,8 +37,14 @@ fn rows(mut data: Value, key: &str) -> Vec<Value> {
 }
 
 pub async fn single(kind: Kind, c: &SetupCaller) -> Result<Vec<Value>, SetupError> {
+    if kind == CustomField {
+        let mut out = vec![];
+        for record in FIELD_RECORDS {
+            out.extend(fields_of(c, record).await?);
+        }
+        return Ok(out);
+    }
     let key = match kind {
-        CustomField => "fields",
         Tag => "tags",
         Pipeline => "pipelines",
         Calendar => "calendars",
@@ -42,7 +63,6 @@ pub async fn single(kind: Kind, c: &SetupCaller) -> Result<Vec<Value>, SetupErro
         _ => unreachable!(),
     };
     let (input, call_key) = match kind {
-        CustomField => (json!({"kind": "contact"}), "list:contact"),
         LiveAgent => (json!({"limit": 200}), "list"),
         _ => (json!({}), "list"),
     };
@@ -95,6 +115,13 @@ async fn pages(kind: Kind, c: &SetupCaller, form: Option<&str>) -> Result<Vec<Va
     Ok(out)
 }
 
+pub async fn products(c: &SetupCaller) -> Result<Vec<Value>, SetupError> {
+    let mut products = pages(Product, c, None).await?;
+    let of_offers = catalogue::products_of_offers(c).await?;
+    products.retain(|p| !of_offers.contains(p.text("id").unwrap_or_default()));
+    Ok(products)
+}
+
 pub async fn list(kind: Kind, c: &SetupCaller) -> Result<Vec<Listed>, SetupError> {
     let entries = match kind {
         Setting => return Ok(settings::list(&c.sub_account_id)),
@@ -109,12 +136,7 @@ pub async fn list(kind: Kind, c: &SetupCaller) -> Result<Vec<Listed>, SetupError
             }
             out
         }
-        Product => {
-            let mut products = pages(kind, c, None).await?;
-            let of_offers = catalogue::products_of_offers(c).await?;
-            products.retain(|p| !of_offers.contains(p.text("id").unwrap_or_default()));
-            products
-        }
+        Product => products(c).await?,
         Site | Workflow | EmailTemplate | InvoiceTemplate | KnowledgeBase | HelpArticle | TriggerLink | ChatWidget => pages(kind, c, None).await?,
         _ => single(kind, c).await?,
     };

@@ -14,6 +14,7 @@ pub mod common;
 pub mod communities;
 pub mod course_copy;
 pub mod courses;
+pub mod covers;
 pub mod deletion;
 pub mod dms;
 pub mod entitlements;
@@ -29,6 +30,7 @@ pub mod points;
 pub mod portal;
 pub mod posts;
 pub mod videos;
+pub mod visits;
 
 use madops_base::tool::Tool;
 
@@ -36,11 +38,13 @@ pub fn all() -> Vec<Tool> {
     [
         portal::tools(),
         members::tools(),
+        crate::headcount::tools(),
         offers::tools(),
         offer_copy::tools(),
         entitlements::tools(),
         courses::tools(),
         course_copy::tools(),
+        covers::tools(),
         learn::tools(),
         videos::tools(),
         communities::tools(),
@@ -60,6 +64,7 @@ pub fn all() -> Vec<Tool> {
         bookings::tools(),
         pages::tools(),
         app::tools(),
+        visits::tools(),
     ]
     .into_iter()
     .flatten()

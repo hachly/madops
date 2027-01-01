@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use madops_base_core::bearer::{hide_secrets, hide_secrets_in};
 use madops_base_core::db::{Db, Param, Row};
 use madops_base_core::error::Error;
 use madops_base_core::json::{JsonObject, iso_ms};
 use madops_base_schema as z;
 use serde_json::{Map, Value, json};
+
+use super::source::Shown;
 
 pub const APPROVAL_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const APPROVAL_KIND: &str = "approval";
@@ -20,6 +23,16 @@ pub(crate) const COLUMNS: &str = "account_id, sub_account_id, id, principal_kind
 
 fn amount() -> z::Schema {
     z::object([("amountMicros", z::number().int()), ("currency", z::string()), ("description", z::string())])
+}
+
+pub fn details_schema() -> z::Schema {
+    let edit = z::object([
+        ("path", z::array(z::string()).min(1).max(2)),
+        ("kind", z::enumeration(&["text", "long-text", "number", "money", "time", "date", "yes-no", "choice", "list"])),
+        ("options", z::array(z::object([("value", z::string()), ("label", z::string())])).optional()),
+        ("unit", z::string().optional()),
+    ]);
+    z::array(z::object([("label", z::string()), ("value", z::string()), ("edit", edit.nullable())]))
 }
 
 pub fn approval_schema() -> z::Schema {
@@ -46,6 +59,9 @@ pub fn approval_schema() -> z::Schema {
         ("usedAt", z::bounded_instant().nullable()),
         ("requester", z::object([("assistant", z::string().nullable()), ("person", z::string().nullable())]).nullable().optional()),
         ("decider", z::string().nullable().optional()),
+        ("button", z::string().optional()),
+        ("note", z::string().nullable().optional()),
+        ("details", details_schema().optional()),
         (
             "selection",
             z::object([
@@ -160,7 +176,7 @@ fn number(n: f64) -> Value {
     madops_base_core::json::num(n)
 }
 
-pub fn to_approval(row: &ApprovalRow, now: i64) -> JsonObject {
+pub fn to_approval(row: &ApprovalRow, now: i64, shown: &Shown) -> JsonObject {
     let amount = match (&row.amount_micros, &row.currency) {
         (Some(_), Some(currency)) => json!({ "amountMicros": number(row.amount_number().unwrap_or(f64::NAN)), "currency": currency, "description": row.cost_description.clone().unwrap_or_default() }),
         _ => Value::Null,
@@ -178,10 +194,10 @@ pub fn to_approval(row: &ApprovalRow, now: i64) -> JsonObject {
     out.insert("requestedBy".into(), json!({ "kind": row.principal_kind, "id": row.principal_id }));
     out.insert("onBehalfOf".into(), json!(row.on_behalf_of));
     out.insert("through".into(), json!(row.through));
-    out.insert("input".into(), row.input.clone());
+    out.insert("input".into(), hide_secrets_in(&shown(&row.tool, &row.input)));
     out.insert("inputHidden".into(), Value::Bool(false));
     out.insert("summary".into(), json!(summary_of(&row.tool, row.record_count)));
-    out.insert("reason".into(), json!(row.reason));
+    out.insert("reason".into(), json!(hide_secrets(&row.reason)));
     out.insert("amount".into(), amount);
     out.insert("covers".into(), covers);
     out.insert("createdAt".into(), json!(iso_ms(row.created_at)));
@@ -193,8 +209,8 @@ pub fn to_approval(row: &ApprovalRow, now: i64) -> JsonObject {
     out
 }
 
-pub fn as_record(row: &ApprovalRow) -> JsonObject {
-    to_approval(row, row.created_at)
+pub fn as_record(row: &ApprovalRow, shown: &Shown) -> JsonObject {
+    to_approval(row, row.created_at, shown)
 }
 
 pub(crate) fn is_uuid_text(id: &str) -> bool {

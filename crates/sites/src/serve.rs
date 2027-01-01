@@ -14,13 +14,15 @@ use fancy_regex::Regex as FancyRegex;
 use madops_base::Platform;
 use madops_base::context::CallResult;
 use madops_base::db::Param;
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::front::hosts::LiveHosts;
 use madops_base::front::{Answer, Incoming, Reply};
-use madops_base::identity::hosts::portal_hosts_of;
+use madops_base::identity::hosts::{app_hosts_of, portal_hosts_of};
 use madops_base::identity::request::js_host;
 use madops_base::js::node_base64;
 use madops_base::json::{iso_ms, stringify};
+use madops_base::record::Place;
+use madops_base::record::country::{place_language, place_zone};
 use madops_base::runtime::CallOptions;
 use madops_base::seams::declared::sites::SiteDrawing;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
@@ -32,15 +34,21 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::blog_serve::{BlogPlace, LivePost, blog_answer, fill_posts, live_posts, post_urls};
+use crate::booking_block::{has_booking_frame, own_booking_frames};
 use crate::browser_scripts::{browser_response, embedded};
+use crate::business_name::{in_build, in_html};
 use crate::deps::Deps;
+use crate::gone::{Gone, gone_page};
 use crate::embed::{CHAT_PREVIEW_PAGE, api_for, chat_test_page};
+use crate::page_fields::{PageFields, VALUES, fields_of, language_of};
 use crate::seo_files::{LlmsPage, default_llms, served_robots};
 use crate::split_tests::{ServedSplit, served_splits};
-use crate::store_serve::{Asked, PRODUCT_PATH, REVIEW_PHOTO_PATH, fill_products, product_page, review_query};
+use crate::store_serve::{Asked, REVIEW_PHOTO_PATH, fill_products, product_at, product_page, product_path, review_query, shows_products, store_language, with_cart};
 use crate::tools::publish::hash_token;
+use crate::visitors::consent::PERSON_LOADER;
 use crate::visitors::site::TRACKING_PREFIX;
 use crate::webinar_serve::{ServedWebinar, fill_webinar, served_webinar};
+use crate::html::escaped as xml;
 
 pub type Headers = Vec<(String, String)>;
 
@@ -128,10 +136,6 @@ fn is_head(request: &Incoming) -> bool {
 
 fn non_null<'a>(value: Option<&'a Value>) -> Option<&'a Value> {
     value.filter(|v| !v.is_null())
-}
-
-fn xml(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn ld_json(data: &Value) -> String {
@@ -280,13 +284,22 @@ fn sitemap(origin: &str, meta: &Value, more: &[(String, String)]) -> String {
 
 #[derive(Default)]
 pub struct StoreFound {
-    pub products: Vec<Value>,
+    pub products: Option<Vec<Value>>,
     pub reviews: Option<Value>,
     pub photo: Option<String>,
+    pub language: &'static str,
+    pub zone: String,
+}
+
+impl StoreFound {
+    fn products(&self) -> Result<&[Value], Error> {
+        self.products.as_deref().ok_or_else(|| failed("the shop's products could not be read"))
+    }
 }
 
 #[derive(Default)]
 pub struct Found {
+    pub site_key: Option<String>,
     pub meter: Option<(String, String)>,
     pub files: Map<String, Value>,
     pub meta: Value,
@@ -294,6 +307,7 @@ pub struct Found {
     pub store: Option<StoreFound>,
     pub webinar: Option<ServedWebinar>,
     pub splits: Option<Vec<ServedSplit>>,
+    pub business: Option<(Place, String)>,
 }
 
 pub struct MemberServe {
@@ -310,15 +324,6 @@ pub struct Serve {
 
 const PREVIEW_STYLE: &str = "<style>.ps-preview-note{display:block;padding:48px 24px;text-align:center;color:#475569;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:12px;font:500 15px/1.5 system-ui,sans-serif}</style>";
 
-const PREVIEW_PICKER: &str = concat!(
-    "<style>.ps-picking [data-ps-path]{cursor:crosshair}.ps-picked-hover{outline:2px solid #155eef!important;outline-offset:-2px}</style>",
-    "<script>(function(){var on=false,lit=null;function part(t){return t&&t.closest?t.closest(\"[data-ps-path]\"):null}",
-    "addEventListener(\"message\",function(e){if(e.source!==parent)return;var d=e.data||{};if(d.type===\"mados-pick\"){on=!!d.on;document.documentElement.classList.toggle(\"ps-picking\",on);if(!on&&lit){lit.classList.remove(\"ps-picked-hover\");lit=null}}});",
-    "document.addEventListener(\"mouseover\",function(e){if(!on)return;var t=part(e.target);if(lit&&lit!==t)lit.classList.remove(\"ps-picked-hover\");lit=t;if(t)t.classList.add(\"ps-picked-hover\")},true);",
-    "document.addEventListener(\"click\",function(e){if(!on)return;var t=part(e.target);if(!t)return;e.preventDefault();e.stopPropagation();",
-    "parent.postMessage({type:\"mados-picked\",path:t.getAttribute(\"data-ps-path\"),tag:t.tagName.toLowerCase(),text:(t.innerText||\"\").replace(/\\s+/g,\" \").trim().slice(0,60)},\"*\")},true)})();</script>"
-);
-
 static WATCH_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/watch/[A-Za-z0-9_-]{20,200}/?$").unwrap_or_else(|_| unreachable!()));
 static MEMBER_ASSETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(["'(=\s,])/assets/"#).unwrap_or_else(|_| unreachable!()));
 static REWRITTEN_TYPES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(text/(html|css|javascript)|application/(javascript|json))").unwrap_or_else(|_| unreachable!()));
@@ -333,6 +338,28 @@ fn unchanged(asked: Option<String>, tag: &str) -> bool {
         let t = madops_base::shared::js::trim(one);
         t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag
     })
+}
+
+async fn details(deps: &Deps, found: &Found, html: &str, home: bool) -> Option<(PageFields, Value)> {
+    let mut used = fields_of(file_text(&found.files, "_site.json").unwrap_or(""));
+    used.extend(fields_of(html));
+    let (place, name) = found.business.as_ref().filter(|_| !used.is_empty())?;
+    let profile = home && found.meta["business"].is_object();
+    let tenant = TenantContext::new(place.account_id.clone(), Some(place.sub_account_id.clone()), Principal::new(PrincipalKind::System, "sites.fields"), 1);
+    let answer = match deps.platform.runtime().run(VALUES, json!({ "fields": used, "language": language_of(html), "profile": profile }), CallOptions::new(tenant, Surface::Workflow)).await {
+        CallResult::Ok { data, .. } => data,
+        CallResult::Err(error) => {
+            eprintln!("sites: a page is shown without the business's details: {}", error.message);
+            Value::Null
+        }
+    };
+    let fields = PageFields::read(name, &answer);
+    let mut meta = found.meta.clone();
+    fields.in_meta(&mut meta);
+    if answer["business"].is_object() {
+        meta["business"] = answer["business"].clone();
+    }
+    Some((fields, meta))
 }
 
 pub async fn answer(deps: &Deps, request: &Incoming, found: &Found, options: &Serve) -> Answer {
@@ -399,6 +426,8 @@ async fn answer_of(deps: &Deps, request: &Incoming, found: &Found, options: &Ser
         let text = match file_text(files, "llms.txt") {
             Some(text) => text.to_owned(),
             None => {
+                let now = details(deps, found, "", false).await;
+                let meta = now.as_ref().map_or(meta, |(_, meta)| meta);
                 let pages = meta_pages(meta);
                 let name = non_null(meta.get("name")).or_else(|| non_null(pages.first().and_then(|p| p.get("title")))).map_or_else(|| "Website".to_owned(), text_of);
                 let listed: Vec<LlmsPage> = pages
@@ -416,7 +445,7 @@ async fn answer_of(deps: &Deps, request: &Incoming, found: &Found, options: &Ser
             more.extend(post_urls(&main, posts));
         }
         if let Some(store) = &found.store {
-            more.extend(store.products.iter().map(|p| (format!("{main}/products/{}", p.get("id").and_then(Value::as_str).unwrap_or("")), String::new())));
+            more.extend(store.products()?.iter().map(|p| (format!("{main}{}", product_path(p)), String::new())));
         }
         return Ok(respond(200, &with(&base, &[("content-type", "application/xml; charset=utf-8")]), body_of(sitemap(&main, meta, &more))));
     }
@@ -433,6 +462,8 @@ async fn answer_of(deps: &Deps, request: &Incoming, found: &Found, options: &Ser
         pathname.clone()
     };
     if let Some((place, posts)) = &found.blog {
+        let now = details(deps, found, "", false).await;
+        let meta = now.as_ref().map_or(meta, |(_, meta)| meta);
         let finish = |html: &str, path: &str| head_extras(html, &main, path, meta);
         let answered = blog_answer(request, place, posts, &base, if live { Some(&finish) } else { None });
         if let Some(answered) = answered
@@ -441,28 +472,23 @@ async fn answer_of(deps: &Deps, request: &Incoming, found: &Found, options: &Ser
             return Ok(answered);
         }
     }
-    if let Some(store) = &found.store {
+    if let Some(store) = found.store.as_ref().filter(|_| pathname.starts_with("/products/")) {
+        let products = store.products()?;
         if let Some(pictured) = REVIEW_PHOTO_PATH.captures(&pathname) {
             let product_id = pictured.get(1).map_or("", |m| m.as_str());
-            let photo = if store.products.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(product_id)) { store.photo.as_deref() } else { None };
+            let photo = if products.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(product_id)) { store.photo.as_deref() } else { None };
             let Some(photo) = photo else { return Ok(plain(404, "Not found.", &with(&base, &[("x-robots-tag", "noindex")]))) };
             return Ok(respond(200, &with(&base, &[("content-type", "image/jpeg"), ("content-security-policy", "default-src 'none'")]), if head { None } else { Some(node_base64(photo)) }));
         }
-        if let Some(product_id) = PRODUCT_PATH.captures(&pathname).and_then(|c| c.get(1)).map(|m| m.as_str().to_owned()) {
-            let Some(product) = store.products.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(product_id.as_str())) else {
-                return Ok(match files.get("404.html") {
-                    Some(missing) => respond(
-                        404,
-                        &with(&base, &[("content-type", missing.get("contentType").and_then(Value::as_str).unwrap_or("")), ("x-robots-tag", "noindex")]),
-                        body_of(missing.get("body").and_then(Value::as_str).unwrap_or("").to_owned()),
-                    ),
-                    None => plain(404, "Not found.", &base),
-                });
-            };
+        if let Some(product) = product_at(products, &pathname) {
             let asked: Asked = review_query(|name| param(request, name));
-            let address = format!("{main}/products/{product_id}");
-            let page = product_page(product, file_text(files, "index.html"), &address, store.reviews.as_ref(), &asked);
-            let shown = if live { head_extras(&page, &main, &format!("/products/{product_id}"), meta) } else { page };
+            let path = product_path(product);
+            let home = file_text(files, "index.html");
+            let language = store_language(home, store.language);
+            let page = with_cart(&product_page(language, product, home, &format!("{main}{path}"), store.reviews.as_ref(), &asked, &store.zone), language);
+            let now = details(deps, found, &page, false).await;
+            let (page, meta) = now.as_ref().map_or((page.clone(), meta), |(fields, meta)| (fields.in_page(&page), meta));
+            let shown = if live { head_extras(&page, &main, &path, meta) } else { page };
             return Ok(respond(200, &with(&base, &[("content-type", "text/html; charset=utf-8")]), body_of(shown)));
         }
     }
@@ -502,24 +528,43 @@ async fn answer_of(deps: &Deps, request: &Incoming, found: &Found, options: &Ser
     }
     let file = second.or_else(|| (!path.is_empty()).then(|| files.get(&path).cloned()).flatten());
     let not_found = file.is_none();
-    let Some(served) = file.or_else(|| files.get("404.html").cloned()) else { return Ok(plain(404, "Not found.", &base)) };
+    let Some(served) = file.or_else(|| files.get("404.html").cloned()) else {
+        return match &found.site_key {
+            Some(key) if live => gone_page(deps, Gone::Site, key, &base, head).await,
+            _ => Ok(plain(404, "Not found.", &base)),
+        };
+    };
     let content_type = served.get("contentType").and_then(Value::as_str).unwrap_or("").to_owned();
     let encoded = served.get("base64").is_some_and(madops_base::js::truthy);
     let mut body = served.get("body").and_then(Value::as_str).unwrap_or("").to_owned();
     if !encoded && content_type.starts_with("text/html") {
         body = apply_conditions(&body, request)?;
-        if let Some((_, posts)) = &found.blog {
-            body = fill_posts(&body, posts)?;
+        let now = if uploaded { None } else { details(deps, found, &body, live && pathname == "/").await };
+        let meta = now.as_ref().map_or(meta, |(_, meta)| meta);
+        if let Some((fields, _)) = &now {
+            body = fields.in_page(&body);
+        }
+        if let Some((blog, posts)) = &found.blog {
+            body = fill_posts(&body, blog, posts)?;
         }
         if let Some(store) = &found.store {
-            body = fill_products(&body, &store.products, path == "index.html");
+            let home = path == "index.html";
+            if shows_products(&body, home) {
+                body = fill_products(&body, store.products()?, home, store.language, |name| param(request, name));
+            }
+            body = with_cart(&body, store.language);
         }
         if let Some(webinar) = &found.webinar {
             let part = deps.renderer.facts().await?.webinar_part;
             body = fill_webinar(&body, webinar, &part);
         }
+        if has_booking_frame(&body) {
+            let account = found.business.as_ref().map(|(place, _)| place.account_id.clone()).unwrap_or_default();
+            let hosts = deps.platform.database.system(move |db| async move { app_hosts_of(&db, &account).await }).await.unwrap_or_default();
+            body = own_booking_frames(&body, &hosts);
+        }
         if options.preview {
-            body = body.replacen("<head>", &format!("<head><meta name=\"robots\" content=\"noindex, nofollow\">{PREVIEW_STYLE}"), 1).replacen("</body>", &format!("{PREVIEW_PICKER}</body>"), 1);
+            body = body.replacen("<head>", &format!("<head><meta name=\"robots\" content=\"noindex, nofollow\">{PREVIEW_STYLE}"), 1).replacen("</body>", &format!("<script>{PERSON_LOADER}</script></body>"), 1);
         } else if !not_found && !personal && live {
             body = head_extras(&body, &main, &canonical_path, meta);
         }
@@ -563,12 +608,21 @@ async fn answer_of(deps: &Deps, request: &Incoming, found: &Found, options: &Ser
     Ok(respond(if not_found { 404 } else { 200 }, &headers, if head { None } else { Some(bytes) }))
 }
 
+fn files_in(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(files) => files,
+        _ => Map::new(),
+    }
+}
+
 fn meta_of(files: &Map<String, Value>) -> Value {
     match crate::jsjson::js_parse(file_text(files, "_site.json").unwrap_or("")) {
         Ok(meta) => meta,
         Err(_) => json!({ "pages": [], "redirects": [] }),
     }
 }
+
+const BUSINESS_NAME: &str = "(SELECT s.name FROM public.sub_accounts s WHERE s.id = p.sub_account_id AND s.account_id = p.account_id) AS business";
 
 const PRIMARY_HOST: &str = "(SELECT CASE WHEN m.root_mode = 'redirect-to-www' THEN 'www.' || m.host ELSE m.host END FROM sites_domains m
       WHERE m.sub_account_id = p.sub_account_id AND m.account_id = p.account_id AND m.project_id = p.id AND m.status = 'verified' AND m.purpose = 'site' ORDER BY m.created_at LIMIT 1) AS primary_host";
@@ -773,16 +827,17 @@ pub struct LiveRow {
     pub id: String,
     pub type_: String,
     pub name: String,
+    pub site_key: String,
     pub settings: Value,
+    pub business: String,
 }
 
 impl LiveRow {
     fn of(row: &madops_base::db::Row) -> Self {
+        let business = row.string("business");
         Self {
-            files: match row.value("files") {
-                Value::Object(files) => files,
-                _ => Map::new(),
-            },
+            files: in_build(files_in(row.value("files")), &business),
+            business,
             primary_host: row.str("primary_host"),
             build_id: row.str("build_id"),
             sub_account_id: row.string("sub_account_id"),
@@ -790,6 +845,7 @@ impl LiveRow {
             id: row.string("id"),
             type_: row.string("type"),
             name: row.string("name"),
+            site_key: row.string("site_key"),
             settings: row.value("settings"),
         }
     }
@@ -851,7 +907,8 @@ impl Hosts {
         let scheme = scheme_of(&self.deps);
         if path == "/_ps/api" {
             let key = param(request, "key").unwrap_or_default();
-            let found = self.platform.database.system(move |db| async move { api_for(&db, scheme, &key, None).await }).await?;
+            let page = param(request, "lang");
+            let found = self.platform.database.system(move |db| async move { api_for(&db, scheme, &key, None, page.as_deref()).await }).await?;
             let Some(found) = found else { return Ok(plain(404, "This key names nothing here.", &headers_of(&[("access-control-allow-origin", "*")]))) };
             let mut headers = shared_headers();
             if found.get("design").is_some() {
@@ -877,7 +934,7 @@ impl Hosts {
             let key = param(request, "key").unwrap_or_default();
             let found = if CHAT_KEY.is_match(&key) {
                 let asked = key.clone();
-                self.platform.database.system(move |db| async move { api_for(&db, scheme, &asked, None).await }).await?
+                self.platform.database.system(move |db| async move { api_for(&db, scheme, &asked, None, None).await }).await?
             } else {
                 None
             };
@@ -899,24 +956,32 @@ impl Hosts {
     async fn with_blog(&self, row: LiveRow, request: &Incoming) -> Result<Found, Error> {
         let now = iso_ms(self.deps.now());
         let (sub, account, id, build) = (row.sub_account_id.clone(), row.account_id.clone(), row.id.clone(), row.build_id.clone());
-        let splits = self.platform.database.system(move |db| async move { served_splits(&db, &sub, &account, &id, build.as_deref()).await }).await?;
-        let mut found = Found { meter: Some((row.sub_account_id.clone(), row.account_id.clone())), meta: meta_of(&row.files), files: row.files.clone(), splits: Some(splits), ..Found::default() };
+        let splits = match build {
+            Some(build) => self.platform.database.system(move |db| async move { served_splits(&db, &sub, &account, &id, Some(&build)).await }).await?,
+            None => Vec::new(),
+        };
+        let splits = splits.into_iter().map(|split| ServedSplit { html: in_html(&split.html, &row.business), ..split }).collect();
+        let mut found = Found { meter: Some((row.sub_account_id.clone(), row.account_id.clone())), meta: meta_of(&row.files), files: row.files.clone(), splits: Some(splits), business: Some((Place::new(row.sub_account_id.clone(), row.account_id.clone()), row.business.clone())), ..Found::default() };
         if row.type_ == "store" {
+            let place = Place::new(row.sub_account_id.clone(), row.account_id.clone());
+            let (language, zone) = self.platform.database.system(move |db| async move { Ok((place_language(&db, &place).await?, place_zone(&db, &place).await?)) }).await?;
             let products = match self.run_as_store("sites.store.catalogue", json!({ "projectId": row.id }), &row.sub_account_id, &row.account_id, "sites.store").await {
-                CallResult::Ok { data, .. } => data.get("products").and_then(Value::as_array).cloned().unwrap_or_default(),
-                CallResult::Err(_) => Vec::new(),
+                CallResult::Ok { data, .. } => data.get("products").and_then(Value::as_array).cloned(),
+                CallResult::Err(error) if error.code == ErrorCode::Forbidden => Some(Vec::new()),
+                CallResult::Err(_) => None,
             };
+            let shown = products.as_deref().unwrap_or_default();
             let pathname = request.url.path().to_owned();
             let pictured = REVIEW_PHOTO_PATH.captures(&pathname).map(|c| (c.get(1).map_or("", |m| m.as_str()).to_owned(), c.get(2).map_or("", |m| m.as_str()).to_owned()));
-            let product_id = PRODUCT_PATH.captures(&pathname).and_then(|c| c.get(1)).map(|m| m.as_str().to_owned());
-            let sold = |id: Option<&str>| id.is_some_and(|id| products.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id) && p.get("reviews").is_some_and(|r| !r.is_null())));
+            let product_id = product_at(shown, &pathname).and_then(|p| p.get("id")).and_then(Value::as_str).map(str::to_owned);
+            let sold = |id: Option<&str>| id.is_some_and(|id| shown.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id) && p.get("reviews").is_some_and(|r| !r.is_null())));
             if let Some((product, review)) = pictured.as_ref().filter(|(p, _)| sold(Some(p))) {
                 let out = self.run_as_store("sites.store.review-photo", json!({ "projectId": row.id, "productId": product, "reviewId": review }), &row.sub_account_id, &row.account_id, "sites.store").await;
                 let photo = match out {
                     CallResult::Ok { data, .. } => data.get("contentBase64").and_then(Value::as_str).map(str::to_owned),
                     CallResult::Err(_) => None,
                 };
-                found.store = Some(StoreFound { products, reviews: None, photo });
+                found.store = Some(StoreFound { products, reviews: None, photo, language, zone });
                 return Ok(found);
             }
             if let Some(product) = product_id.as_deref().filter(|p| sold(Some(p))) {
@@ -929,10 +994,10 @@ impl Hosts {
                     CallResult::Ok { data, .. } => Some(data),
                     CallResult::Err(_) => None,
                 };
-                found.store = Some(StoreFound { products, reviews, photo: None });
+                found.store = Some(StoreFound { products, reviews, photo: None, language, zone });
                 return Ok(found);
             }
-            found.store = Some(StoreFound { products, reviews: None, photo: None });
+            found.store = Some(StoreFound { products, reviews: None, photo: None, language, zone });
             return Ok(found);
         }
         if row.type_ == "webinar" {
@@ -944,12 +1009,16 @@ impl Hosts {
         if row.type_ != "blog" {
             return Ok(found);
         }
+        let at = Place::new(row.sub_account_id.clone(), row.account_id.clone());
+        let (language, zone) = self.platform.database.system(move |db| async move { Ok((place_language(&db, &at).await?, place_zone(&db, &at).await?)) }).await?;
         let place = BlogPlace {
+            language,
             sub_account_id: row.sub_account_id.clone(),
             account_id: row.account_id.clone(),
             project_id: row.id.clone(),
             name: row.name.clone(),
             feed: row.settings.get("feed") != Some(&Value::Bool(false)),
+            zone,
         };
         let asked = place.clone();
         let posts = self.platform.database.system(move |db| async move { live_posts(&db, &asked, &now).await }).await?;
@@ -962,7 +1031,7 @@ impl Hosts {
         let found = system_rows(
             &self.platform,
             format!(
-                "SELECT v.files, v.account_id::text, v.sub_account_id::text FROM sites_previews v
+                "SELECT v.files, v.account_id::text, v.sub_account_id::text, {BUSINESS_NAME} FROM sites_previews v
          JOIN sites_projects p ON p.sub_account_id = v.sub_account_id AND p.account_id = v.account_id AND p.id = v.project_id
         WHERE v.token_hash = $1 AND v.expires_at > $2 AND p.site_key = $3 AND p.deleted_at IS NULL AND p.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended) AND {ONE_PAGE} AND tenancy.sub_account_live(v.account_id, v.sub_account_id)"
             ),
@@ -971,6 +1040,7 @@ impl Hosts {
         .await?;
         let Some(found) = found.first() else { return Ok(gone()) };
         let (account, sub) = (found.string("account_id"), found.string("sub_account_id"));
+        let business = (Place::new(sub.clone(), account.clone()), found.string("business"));
         let hosts = self.platform.database.system(move |db| async move { portal_hosts_of(&db, &account, &sub).await }).await?;
         let scheme = scheme_of(&self.deps);
         let ancestors: Vec<String> = if self.local() {
@@ -984,11 +1054,8 @@ impl Hosts {
         let mut inner = request.clone();
         let Ok(url) = urls::join(&request.url, &format!("{rest}{}", search_of(request))) else { return Ok(thrown()) };
         inner.url = url;
-        let files = match found.value("files") {
-            Value::Object(files) => files,
-            _ => Map::new(),
-        };
-        let found = Found { meta: meta_of(&files), files, ..Found::default() };
+        let files = in_build(files_in(found.value("files")), &business.1);
+        let found = Found { meta: meta_of(&files), files, business: Some(business), ..Found::default() };
         Ok(answer(&self.deps, &inner, &found, &Serve { preview: false, primary: None, member: Some(MemberServe { prefix: format!("/_ps/member/{token}"), ancestors }) }).await)
     }
 
@@ -1020,17 +1087,21 @@ impl Hosts {
         let found = system_rows(
             &self.platform,
             format!(
-                "SELECT b.files, p.live->>'buildId' AS build_id, p.sub_account_id::text, p.account_id::text, p.id::text, p.type, p.name, p.settings, {PRIMARY_HOST} FROM sites_projects p
+                "SELECT b.files, p.live->>'buildId' AS build_id, p.sub_account_id::text, p.account_id::text, p.id::text, p.type, p.name, p.site_key, p.settings, {BUSINESS_NAME}, {PRIMARY_HOST} FROM sites_projects p
            JOIN sites_builds b ON b.sub_account_id = p.sub_account_id AND b.account_id = p.account_id AND b.id = (p.live->>'buildId')::uuid
            WHERE p.site_key = $1 AND p.deleted_at IS NULL AND p.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended) AND p.live IS NOT NULL AND tenancy.sub_account_live(p.account_id, p.sub_account_id)"
             ),
             vec![Param::from(key.as_str())],
         )
         .await?;
-        let Some(row) = found.first() else { return Ok(plain(404, "Not found.", &Vec::new())) };
+        let Some(row) = found.first() else { return gone_page(&self.deps, Gone::Site, &key, &Vec::new(), is_head(request)).await };
         let row = LiveRow::of(row);
         let primary = row.primary_host.clone();
-        let found = self.with_blog(row, request).await?;
+        if let Some(domain) = primary.as_deref().filter(|_| request.header("sec-fetch-dest").as_deref() == Some("document")) {
+            let location = format!("https://{domain}{}{}", request.url.path(), search_of(request));
+            return Ok(respond(302, &headers_of(&[("location", &location), ("cache-control", "no-store"), ("vary", "sec-fetch-dest")]), None));
+        }
+        let found = Found { site_key: Some(row.site_key.clone()), ..self.with_blog(row, request).await? };
         Ok(answer(&self.deps, request, &found, &Serve { preview: false, primary, member: None }).await)
     }
 
@@ -1041,15 +1112,21 @@ impl Hosts {
         let Some(token) = self.preview_key(&js_host(&request.url)) else { return plain(404, "Not found.", &headers_of(&[("x-robots-tag", "noindex, nofollow")])) };
         let found = system_rows(
             &self.platform,
-            "SELECT v.files, v.sub_account_id, v.account_id FROM sites_previews v JOIN sites_projects p ON p.account_id=v.account_id AND p.sub_account_id=v.sub_account_id AND p.id=v.project_id WHERE v.token_hash = $1 AND v.expires_at > $2 AND p.deleted_at IS NULL AND p.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended) AND tenancy.sub_account_live(v.account_id, v.sub_account_id)".into(),
+            format!("SELECT v.files, p.sub_account_id::text, p.account_id::text, p.id::text, p.type, p.name, p.settings, {BUSINESS_NAME} FROM sites_previews v JOIN sites_projects p ON p.account_id=v.account_id AND p.sub_account_id=v.sub_account_id AND p.id=v.project_id WHERE v.token_hash = $1 AND v.expires_at > $2 AND p.deleted_at IS NULL AND p.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended) AND tenancy.sub_account_live(v.account_id, v.sub_account_id)"),
             vec![Param::from(hash_token(&token).as_str()), Param::from(iso_ms(self.deps.now()).as_str())],
         )
         .await;
         let Ok(found) = found else { return thrown() };
-        let Some(Value::Object(files)) = found.first().map(|r| r.value("files")) else {
+        let Some(row) = found.first() else {
             return plain(404, "This preview link has expired or does not exist.", &headers_of(&[("x-robots-tag", "noindex, nofollow")]));
         };
-        let found = Found { meter: found.first().map(|row| (row.string("sub_account_id"), row.string("account_id"))), meta: meta_of(&files), files, ..Found::default() };
+        let found = match self.with_blog(LiveRow::of(row), &request).await {
+            Ok(found) => found,
+            Err(error) => {
+                eprintln!("sites: preview failed: {error}");
+                return thrown();
+            }
+        };
         answer(&self.deps, &request, &found, &Serve { preview: true, primary: None, member: None }).await
     }
 
@@ -1071,7 +1148,7 @@ impl Hosts {
         let found = system_rows(
             &self.platform,
             format!(
-                "SELECT d.host, d.root_mode, b.files, p.live->>'buildId' AS build_id, p.sub_account_id::text, p.account_id::text, p.id::text, p.type, p.name, p.settings, {PRIMARY_HOST} FROM sites_domains d
+                "SELECT d.host, d.root_mode, b.files, p.live->>'buildId' AS build_id, p.sub_account_id::text, p.account_id::text, p.id::text, p.type, p.name, p.site_key, p.settings, {BUSINESS_NAME}, {PRIMARY_HOST} FROM sites_domains d
            JOIN sites_projects p ON p.sub_account_id = d.sub_account_id AND p.account_id = d.account_id AND p.id = d.project_id
            LEFT JOIN sites_builds b ON b.sub_account_id = p.sub_account_id AND b.account_id = p.account_id AND b.id = (p.live->>'buildId')::uuid AND p.deleted_at IS NULL AND p.purged_at IS NULL
            WHERE NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended) AND d.purpose = 'site' AND d.status = 'verified' AND (d.host = $1 OR (d.root_mode = 'redirect-to-www' AND 'www.' || d.host = $1)) AND tenancy.sub_account_live(d.account_id, d.sub_account_id)"
@@ -1086,11 +1163,11 @@ impl Hosts {
             return Ok(respond(301, &headers_of(&[("location", &location), ("cache-control", "no-cache")]), None));
         }
         if found.value("files").is_null() {
-            return Ok(plain(404, "Not found.", &Vec::new()));
+            return gone_page(&self.deps, Gone::Site, &found.string("site_key"), &Vec::new(), is_head(request)).await;
         }
         let row = LiveRow::of(found);
         let primary = row.primary_host.clone();
-        let found = self.with_blog(row, request).await?;
+        let found = Found { site_key: Some(row.site_key.clone()), ..self.with_blog(row, request).await? };
         Ok(answer(&self.deps, request, &found, &Serve { preview: false, primary, member: None }).await)
     }
 
@@ -1105,7 +1182,7 @@ impl Hosts {
             let scheme = scheme_of(&self.deps);
             let host = js_host(&request.url).to_lowercase();
             let found = if key.starts_with(TRACKING_PREFIX) {
-                match self.platform.database.system(move |db| async move { api_for(&db, scheme, &key, Some(&host)).await }).await {
+                match self.platform.database.system(move |db| async move { api_for(&db, scheme, &key, Some(&host), None).await }).await {
                     Ok(found) => found,
                     Err(_) => return thrown(),
                 }

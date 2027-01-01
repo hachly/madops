@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>madOps for Pabbly Connect: build kit</title>
+<!-- Copyright (c) 2026 Hachly Limited and contributors. SPDX-License-Identifier: MIT -->
+<!-- Made by tools/pabbly-app/kit.ts from app.ts. Change app.ts, then run `node tools/pabbly-app/kit.ts`. -->
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  h2 { margin-top: 3rem; } h3 { margin-top: 2rem; }
+  table { border-collapse: collapse; width: 100%; margin: .75rem 0 1.25rem; }
+  th, td { text-align: left; vertical-align: top; padding: .3rem .5rem; border-top: 1px solid #8884; overflow-wrap: anywhere; }
+  th { width: 11rem; font-weight: 500; }
+  button { font: 13px/1.5 ui-monospace, monospace; text-align: left; padding: .1rem .4rem; border: 1px solid #8886; border-radius: .3rem; background: #8881; color: inherit; cursor: copy; overflow-wrap: anywhere; }
+  .block { white-space: pre-wrap; width: 100%; }
+  .copied { outline: 2px solid #16a34a; }
+</style>
+<h1>madOps for Pabbly Connect: build kit</h1>
+<p>Click any value to copy it. Replace each <code>{{name}}</code> with the portal's own variable for that field.</p>
+
+<h2>1. Connection</h2>
+<table><tr><th scope="row">Label</th><td><button type="button">API Key</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">api_key</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, password</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Make one in madOps under Settings, API keys, and give it the rights your steps need. Example: psk_...</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Sub-account ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">sub_account_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text, must be left out of the request when empty</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Needed when the key reaches several Sub-accounts: the one to work in. Copy it from the Sub-account's settings. Example: 01890a5d-ac96-774b-bcce-b302099a8057</button></td></tr></table>
+<h3>App Auth Validator</h3>
+<p>Good when the status is 200 and <code>data.principal.id</code> is there. A wrong key answers 401.</p>
+<table><tr><th scope="row">Method</th><td>GET</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/session/get</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr></table>
+
+<h2>2. Lists</h2>
+<h3>Inbuilt action: List Pipelines</h3>
+<table><tr><th scope="row">Method</th><td>GET</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/pipelines/list</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr></table>
+<table><tr><th scope="row">Items</th><td><button type="button">data.pipelines</button></td></tr>
+<tr><th scope="row">Shown</th><td><button type="button">name</button></td></tr>
+<tr><th scope="row">Sent</th><td><button type="button">id</button></td></tr></table>
+<h3>Inbuilt action: List Stages</h3>
+<table><tr><th scope="row">Method</th><td>GET</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/pipelines/get?id={{pipeline_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr></table>
+<table><tr><th scope="row">Items</th><td><button type="button">data.stages</button></td></tr>
+<tr><th scope="row">Shown</th><td><button type="button">name</button></td></tr>
+<tr><th scope="row">Sent</th><td><button type="button">id</button></td></tr>
+<tr><th scope="row">Needs first</th><td><button type="button">pipeline_id</button></td></tr></table>
+<h3>Inbuilt action: List Calendars</h3>
+<table><tr><th scope="row">Method</th><td>GET</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/calendars/list</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr></table>
+<table><tr><th scope="row">Items</th><td><button type="button">data.calendars</button></td></tr>
+<tr><th scope="row">Shown</th><td><button type="button">name</button></td></tr>
+<tr><th scope="row">Sent</th><td><button type="button">id</button></td></tr></table>
+
+<h2>3. Triggers</h2>
+<h3><button type="button">New Contact</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Starts when a Contact is added.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>view in Contacts</td></tr></table>
+<h4>Webhook Setup by API Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;events&quot;: [
+    &quot;contact.created&quot;
+  ],
+  &quot;url&quot;: &quot;{{webhook_url}}&quot;
+}</button></td></tr></table>
+<table><tr><th scope="row">Webhook ID in the answer</th><td><button type="button">data.id</button></td></tr></table>
+<h4>Removing the webhook, if the portal offers it</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/delete</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.unsubscribe.{{webhook_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;id&quot;: &quot;{{webhook_id}}&quot;
+}</button></td></tr></table>
+<h4>What arrives</h4>
+<table><tr><th scope="row">Event ID</th><td><button type="button">id</button></td></tr>
+<tr><th scope="row">Event</th><td><button type="button">event</button></td></tr>
+<tr><th scope="row">Occurred At</th><td><button type="button">occurredAt</button></td></tr>
+<tr><th scope="row">Sub-account ID</th><td><button type="button">subAccountId</button></td></tr>
+<tr><th scope="row">Contact ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">First Name</th><td><button type="button">data.firstName</button></td></tr>
+<tr><th scope="row">Last Name</th><td><button type="button">data.lastName</button></td></tr>
+<tr><th scope="row">Email</th><td><button type="button">data.email</button></td></tr>
+<tr><th scope="row">Phone</th><td><button type="button">data.phone</button></td></tr>
+<tr><th scope="row">Source</th><td><button type="button">data.source</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8057&quot;,
+  &quot;event&quot;: &quot;contact.created&quot;,
+  &quot;version&quot;: &quot;2026-11-01&quot;,
+  &quot;occurredAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;,
+  &quot;subAccountId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8058&quot;,
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;kind&quot;: &quot;contact&quot;,
+    &quot;firstName&quot;: &quot;Ada&quot;,
+    &quot;lastName&quot;: &quot;Example&quot;,
+    &quot;email&quot;: &quot;ada@example.com&quot;,
+    &quot;phone&quot;: &quot;+12025550143&quot;,
+    &quot;type&quot;: &quot;lead&quot;,
+    &quot;source&quot;: &quot;webinar&quot;,
+    &quot;fields&quot;: {}
+  }
+}</button>
+<h3><button type="button">Opportunity Stage Changed</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Starts when an Opportunity moves to another stage.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>view in Opportunities</td></tr></table>
+<h4>Webhook Setup by API Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;events&quot;: [
+    &quot;opportunity.stage.changed&quot;
+  ],
+  &quot;url&quot;: &quot;{{webhook_url}}&quot;
+}</button></td></tr></table>
+<table><tr><th scope="row">Webhook ID in the answer</th><td><button type="button">data.id</button></td></tr></table>
+<h4>Removing the webhook, if the portal offers it</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/delete</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.unsubscribe.{{webhook_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;id&quot;: &quot;{{webhook_id}}&quot;
+}</button></td></tr></table>
+<h4>What arrives</h4>
+<table><tr><th scope="row">Event ID</th><td><button type="button">id</button></td></tr>
+<tr><th scope="row">Event</th><td><button type="button">event</button></td></tr>
+<tr><th scope="row">Occurred At</th><td><button type="button">occurredAt</button></td></tr>
+<tr><th scope="row">Sub-account ID</th><td><button type="button">subAccountId</button></td></tr>
+<tr><th scope="row">Opportunity ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">Name</th><td><button type="button">data.name</button></td></tr>
+<tr><th scope="row">Pipeline ID</th><td><button type="button">data.pipelineId</button></td></tr>
+<tr><th scope="row">Stage ID</th><td><button type="button">data.stageId</button></td></tr>
+<tr><th scope="row">Status</th><td><button type="button">data.status</button></td></tr>
+<tr><th scope="row">Contact ID</th><td><button type="button">data.contactId</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8057&quot;,
+  &quot;event&quot;: &quot;opportunity.stage.changed&quot;,
+  &quot;version&quot;: &quot;2026-11-01&quot;,
+  &quot;occurredAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;,
+  &quot;subAccountId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8058&quot;,
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;kind&quot;: &quot;opportunity&quot;,
+    &quot;name&quot;: &quot;Website for Ada&quot;,
+    &quot;pipelineId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8062&quot;,
+    &quot;stageId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8063&quot;,
+    &quot;status&quot;: &quot;open&quot;,
+    &quot;contactId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;fields&quot;: {}
+  }
+}</button>
+<h3><button type="button">Message Received</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Starts when a Contact sends a message on any Channel.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>view in Conversations</td></tr></table>
+<h4>Webhook Setup by API Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;events&quot;: [
+    &quot;message.received&quot;
+  ],
+  &quot;url&quot;: &quot;{{webhook_url}}&quot;
+}</button></td></tr></table>
+<table><tr><th scope="row">Webhook ID in the answer</th><td><button type="button">data.id</button></td></tr></table>
+<h4>Removing the webhook, if the portal offers it</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/delete</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.unsubscribe.{{webhook_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;id&quot;: &quot;{{webhook_id}}&quot;
+}</button></td></tr></table>
+<h4>What arrives</h4>
+<table><tr><th scope="row">Event ID</th><td><button type="button">id</button></td></tr>
+<tr><th scope="row">Event</th><td><button type="button">event</button></td></tr>
+<tr><th scope="row">Occurred At</th><td><button type="button">occurredAt</button></td></tr>
+<tr><th scope="row">Sub-account ID</th><td><button type="button">subAccountId</button></td></tr>
+<tr><th scope="row">Message ID</th><td><button type="button">data.messageId</button></td></tr>
+<tr><th scope="row">Conversation ID</th><td><button type="button">data.conversationId</button></td></tr>
+<tr><th scope="row">Contact ID</th><td><button type="button">data.contactId</button></td></tr>
+<tr><th scope="row">Channel</th><td><button type="button">data.channel</button></td></tr>
+<tr><th scope="row">Subject</th><td><button type="button">data.subject</button></td></tr>
+<tr><th scope="row">Message</th><td><button type="button">data.body</button></td></tr>
+<tr><th scope="row">Received At</th><td><button type="button">data.receivedAt</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8057&quot;,
+  &quot;event&quot;: &quot;message.received&quot;,
+  &quot;version&quot;: &quot;2026-11-01&quot;,
+  &quot;occurredAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;,
+  &quot;subAccountId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8058&quot;,
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;kind&quot;: &quot;message&quot;,
+    &quot;messageId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;conversationId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8064&quot;,
+    &quot;contactId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;channel&quot;: &quot;sms&quot;,
+    &quot;channelAccountId&quot;: null,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;subject&quot;: null,
+    &quot;body&quot;: &quot;Is Friday still free?&quot;,
+    &quot;attachments&quot;: 0,
+    &quot;receivedAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;
+  }
+}</button>
+<h3><button type="button">Appointment Booked</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Starts when an appointment is booked.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>view in Calendars</td></tr></table>
+<h4>Webhook Setup by API Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;events&quot;: [
+    &quot;appointment.booked&quot;
+  ],
+  &quot;url&quot;: &quot;{{webhook_url}}&quot;
+}</button></td></tr></table>
+<table><tr><th scope="row">Webhook ID in the answer</th><td><button type="button">data.id</button></td></tr></table>
+<h4>Removing the webhook, if the portal offers it</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/delete</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.unsubscribe.{{webhook_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;id&quot;: &quot;{{webhook_id}}&quot;
+}</button></td></tr></table>
+<h4>What arrives</h4>
+<table><tr><th scope="row">Event ID</th><td><button type="button">id</button></td></tr>
+<tr><th scope="row">Event</th><td><button type="button">event</button></td></tr>
+<tr><th scope="row">Occurred At</th><td><button type="button">occurredAt</button></td></tr>
+<tr><th scope="row">Sub-account ID</th><td><button type="button">subAccountId</button></td></tr>
+<tr><th scope="row">Appointment ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">Title</th><td><button type="button">data.title</button></td></tr>
+<tr><th scope="row">Calendar ID</th><td><button type="button">data.calendarId</button></td></tr>
+<tr><th scope="row">Contact ID</th><td><button type="button">data.contactId</button></td></tr>
+<tr><th scope="row">Start</th><td><button type="button">data.start</button></td></tr>
+<tr><th scope="row">End</th><td><button type="button">data.end</button></td></tr>
+<tr><th scope="row">Status</th><td><button type="button">data.status</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8057&quot;,
+  &quot;event&quot;: &quot;appointment.booked&quot;,
+  &quot;version&quot;: &quot;2026-11-01&quot;,
+  &quot;occurredAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;,
+  &quot;subAccountId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8058&quot;,
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;kind&quot;: &quot;booking&quot;,
+    &quot;title&quot;: &quot;Consultation&quot;,
+    &quot;calendarId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8065&quot;,
+    &quot;contactId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;start&quot;: &quot;2026-12-04T15:00:00.000Z&quot;,
+    &quot;end&quot;: &quot;2026-12-04T15:30:00.000Z&quot;,
+    &quot;status&quot;: &quot;booked&quot;,
+    &quot;fields&quot;: {}
+  }
+}</button>
+<h3><button type="button">Form Submitted</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Starts when someone sends in a form.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>view in Sites</td></tr></table>
+<h4>Webhook Setup by API Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;events&quot;: [
+    &quot;form.submitted&quot;
+  ],
+  &quot;url&quot;: &quot;{{webhook_url}}&quot;
+}</button></td></tr></table>
+<table><tr><th scope="row">Webhook ID in the answer</th><td><button type="button">data.id</button></td></tr></table>
+<h4>Removing the webhook, if the portal offers it</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/webhooks/subscriptions/delete</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.unsubscribe.{{webhook_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;id&quot;: &quot;{{webhook_id}}&quot;
+}</button></td></tr></table>
+<h4>What arrives</h4>
+<table><tr><th scope="row">Event ID</th><td><button type="button">id</button></td></tr>
+<tr><th scope="row">Event</th><td><button type="button">event</button></td></tr>
+<tr><th scope="row">Occurred At</th><td><button type="button">occurredAt</button></td></tr>
+<tr><th scope="row">Sub-account ID</th><td><button type="button">subAccountId</button></td></tr>
+<tr><th scope="row">Submission ID</th><td><button type="button">data.submissionId</button></td></tr>
+<tr><th scope="row">Form ID</th><td><button type="button">data.formId</button></td></tr>
+<tr><th scope="row">Contact ID</th><td><button type="button">data.contactId</button></td></tr>
+<tr><th scope="row">Page</th><td><button type="button">data.page</button></td></tr>
+<tr><th scope="row">Answers</th><td><button type="button">data.answers</button></td></tr>
+<tr><th scope="row">Submitted At</th><td><button type="button">data.submittedAt</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8057&quot;,
+  &quot;event&quot;: &quot;form.submitted&quot;,
+  &quot;version&quot;: &quot;2026-11-01&quot;,
+  &quot;occurredAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;,
+  &quot;subAccountId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8058&quot;,
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;kind&quot;: &quot;form-submission&quot;,
+    &quot;submissionId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;formId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8066&quot;,
+    &quot;formKind&quot;: &quot;form&quot;,
+    &quot;contactId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;page&quot;: &quot;https://www.example.com/contact&quot;,
+    &quot;submittedAt&quot;: &quot;2026-12-01T10:00:00.000Z&quot;,
+    &quot;answers&quot;: {
+      &quot;firstName&quot;: &quot;Ada&quot;,
+      &quot;email&quot;: &quot;ada@example.com&quot;
+    }
+  }
+}</button>
+
+<h2>4. Actions</h2>
+<h3><button type="button">Create or Update Contact</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Updates the Contact with this email or phone, or adds one when there is none.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>create in Contacts</td></tr></table>
+<h4>Fields</h4>
+<table><tr><th scope="row">Label</th><td><button type="button">Email</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">email</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Give an email, a phone or both: madOps finds the Contact by them. Example: ada@example.com</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Phone</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">phone</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">With its country code; without one, the Sub-account's country is used. Example: +12025550143</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">First Name</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">first_name</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Left as it is when empty. Example: Ada</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Last Name</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">last_name</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Left as it is when empty. Example: Example</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Company Name</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">company_name</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Left as it is when empty. Example: Example Bakery</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Source</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">source</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Where the Contact came from. Example: webinar</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Operation ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">operation_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Stops a retry from doing this twice. Map the unique ID of what started the workflow, then add a word for this step. Letters, digits, dots, colons, dashes and underscores only, up to 90. Example: 01890a5d-ac96-774b-bcce-b302099a8057-welcome</button></td></tr></table>
+<h4>Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/contacts/upsert</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.contacts.upsert.{{operation_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;email&quot;: &quot;{{email}}&quot;,
+  &quot;phone&quot;: &quot;{{phone}}&quot;,
+  &quot;firstName&quot;: &quot;{{first_name}}&quot;,
+  &quot;lastName&quot;: &quot;{{last_name}}&quot;,
+  &quot;companyName&quot;: &quot;{{company_name}}&quot;,
+  &quot;source&quot;: &quot;{{source}}&quot;
+}</button></td></tr></table>
+<h4>Answer</h4>
+<table><tr><th scope="row">Contact ID</th><td><button type="button">data.contact.id</button></td></tr>
+<tr><th scope="row">Result (created or updated)</th><td><button type="button">data.result</button></td></tr>
+<tr><th scope="row">Email</th><td><button type="button">data.contact.email</button></td></tr>
+<tr><th scope="row">Phone</th><td><button type="button">data.contact.phone</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;data&quot;: {
+    &quot;result&quot;: &quot;created&quot;,
+    &quot;contact&quot;: {
+      &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+      &quot;firstName&quot;: &quot;Ada&quot;,
+      &quot;lastName&quot;: &quot;Example&quot;,
+      &quot;email&quot;: &quot;ada@example.com&quot;,
+      &quot;phone&quot;: &quot;+12025550143&quot;
+    },
+    &quot;skipped&quot;: []
+  }
+}</button>
+<h3><button type="button">Add Tag</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Adds one tag to a Contact.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>edit in Contacts</td></tr></table>
+<h4>Fields</h4>
+<table><tr><th scope="row">Label</th><td><button type="button">Contact ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">contact_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The Contact to tag. Take it from a madOps trigger or from Create or Update Contact. Example: 01890a5d-ac96-774b-bcce-b302099a8057</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Tag</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">tag</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">One tag. A new one is added to your tags. Example: vip</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Operation ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">operation_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Stops a retry from doing this twice. Map the unique ID of what started the workflow, then add a word for this step. Letters, digits, dots, colons, dashes and underscores only, up to 90. Example: 01890a5d-ac96-774b-bcce-b302099a8057-welcome</button></td></tr></table>
+<h4>Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/records/tags/add</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.records.tags.add.{{operation_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;recordId&quot;: &quot;{{contact_id}}&quot;,
+  &quot;tags&quot;: [
+    &quot;{{tag}}&quot;
+  ]
+}</button></td></tr></table>
+<h4>Answer</h4>
+<table><tr><th scope="row">Contact ID</th><td><button type="button">data.recordId</button></td></tr>
+<tr><th scope="row">Tags</th><td><button type="button">data.tags</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;data&quot;: {
+    &quot;recordId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;tags&quot;: [
+      {
+        &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+        &quot;name&quot;: &quot;vip&quot;
+      }
+    ]
+  }
+}</button>
+<h3><button type="button">Add Note</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Adds a note to a Contact.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>create in Notes</td></tr></table>
+<h4>Fields</h4>
+<table><tr><th scope="row">Label</th><td><button type="button">Contact ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">contact_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The Contact the note is about. Take it from a madOps trigger or from Create or Update Contact. Example: 01890a5d-ac96-774b-bcce-b302099a8057</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Note</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">note</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, long text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The text of the note. Example: Asked for a quote by phone.</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Operation ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">operation_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Stops a retry from doing this twice. Map the unique ID of what started the workflow, then add a word for this step. Letters, digits, dots, colons, dashes and underscores only, up to 90. Example: 01890a5d-ac96-774b-bcce-b302099a8057-welcome</button></td></tr></table>
+<h4>Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/records/notes/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.records.notes.create.{{operation_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;recordIds&quot;: [
+    &quot;{{contact_id}}&quot;
+  ],
+  &quot;body&quot;: &quot;{{note}}&quot;
+}</button></td></tr></table>
+<h4>Answer</h4>
+<table><tr><th scope="row">Note ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">Note</th><td><button type="button">data.body</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;recordIds&quot;: [
+      &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;
+    ],
+    &quot;body&quot;: &quot;Asked for a quote by phone.&quot;
+  }
+}</button>
+<h3><button type="button">Create Task</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Adds a Task about a Contact.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>create in Tasks</td></tr></table>
+<h4>Fields</h4>
+<table><tr><th scope="row">Label</th><td><button type="button">Title</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">title</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">What has to be done. Example: Call Ada back</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Contact ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">contact_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The Contact the Task is about. Take it from a madOps trigger or from Create or Update Contact. Example: 01890a5d-ac96-774b-bcce-b302099a8057</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Description</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">description</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, long text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">More about the Task. Example: Ada prefers mornings.</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Due At</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">due_at</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text, must be left out of the request when empty</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Date and time in UTC, ending in Z. Example: 2027-01-15T09:00:00Z</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Operation ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">operation_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Stops a retry from doing this twice. Map the unique ID of what started the workflow, then add a word for this step. Letters, digits, dots, colons, dashes and underscores only, up to 90. Example: 01890a5d-ac96-774b-bcce-b302099a8057-welcome</button></td></tr></table>
+<h4>Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/tasks/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.tasks.create.{{operation_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;title&quot;: &quot;{{title}}&quot;,
+  &quot;recordIds&quot;: [
+    &quot;{{contact_id}}&quot;
+  ],
+  &quot;description&quot;: &quot;{{description}}&quot;,
+  &quot;dueAt&quot;: &quot;{{due_at}}&quot;
+}</button></td></tr></table>
+<h4>Answer</h4>
+<table><tr><th scope="row">Task ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">Title</th><td><button type="button">data.title</button></td></tr>
+<tr><th scope="row">Due At</th><td><button type="button">data.dueAt</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;title&quot;: &quot;Call Ada back&quot;,
+    &quot;dueAt&quot;: &quot;2027-01-15T09:00:00.000Z&quot;
+  }
+}</button>
+<h3><button type="button">Create Opportunity</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Adds an Opportunity for a Contact.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>create in Opportunities, and view for the lists</td></tr></table>
+<h4>Fields</h4>
+<table><tr><th scope="row">Label</th><td><button type="button">Name</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">name</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">What the Opportunity is called. Example: Website for Ada</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Contact ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">contact_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The Contact it is for. Take it from a madOps trigger or from Create or Update Contact. Example: 01890a5d-ac96-774b-bcce-b302099a8057</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Pipeline</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">pipeline_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, Dropdown from “List Pipelines”</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The pipeline to add it to. Example: Sales</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Stage</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">stage_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, Dropdown from “List Stages”</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The stage it starts in. Choose the pipeline first. Example: New lead</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Value</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">value</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, number, must be left out of the request when empty</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">A plain number in the Sub-account's currency. Example: 750.50</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Operation ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">operation_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Stops a retry from doing this twice. Map the unique ID of what started the workflow, then add a word for this step. Letters, digits, dots, colons, dashes and underscores only, up to 90. Example: 01890a5d-ac96-774b-bcce-b302099a8057-welcome</button></td></tr></table>
+<h4>Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/opportunities/create</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.opportunities.create.{{operation_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;name&quot;: &quot;{{name}}&quot;,
+  &quot;contactId&quot;: &quot;{{contact_id}}&quot;,
+  &quot;pipelineId&quot;: &quot;{{pipeline_id}}&quot;,
+  &quot;stageId&quot;: &quot;{{stage_id}}&quot;,
+  &quot;value&quot;: {
+    &quot;amount&quot;: {{value}}
+  }
+}</button></td></tr></table>
+<h4>Answer</h4>
+<table><tr><th scope="row">Opportunity ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">Name</th><td><button type="button">data.name</button></td></tr>
+<tr><th scope="row">Stage ID</th><td><button type="button">data.stageId</button></td></tr>
+<tr><th scope="row">Status</th><td><button type="button">data.status</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;name&quot;: &quot;Website for Ada&quot;,
+    &quot;pipelineId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8062&quot;,
+    &quot;stageId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8063&quot;,
+    &quot;status&quot;: &quot;open&quot;,
+    &quot;contactId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;
+  }
+}</button>
+<h3><button type="button">Send Message</button></h3>
+<table><tr><th scope="row">Description</th><td><button type="button">Sends a Contact a text or an email. A message their consent doesn't allow is kept as blocked and not sent.</button></td></tr>
+<tr><th scope="row">The key needs</th><td>send in Conversations</td></tr></table>
+<h4>Fields</h4>
+<table><tr><th scope="row">Label</th><td><button type="button">Contact ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">contact_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The Contact to write to. Take it from a madOps trigger or from Create or Update Contact. Example: 01890a5d-ac96-774b-bcce-b302099a8057</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Channel</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">channel</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, dropdown</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">How to send it. Texts may be charged to the Wallet. Example: SMS</button></td></tr>
+<tr><th scope="row">Choice</th><td><button type="button">SMS</button> <button type="button">sms</button></td></tr>
+<tr><th scope="row">Choice</th><td><button type="button">Email</button> <button type="button">email</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Subject</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">subject</button></td></tr>
+<tr><th scope="row">Type</th><td>Optional, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">An email needs one, unless it goes on with an earlier email. Leave it empty for a text. Example: Your appointment</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Message</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">message</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, long text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">The text to send. Example: See you on Friday at 3 pm.</button></td></tr></table>
+<table><tr><th scope="row">Label</th><td><button type="button">Operation ID</button></td></tr>
+<tr><th scope="row">Key</th><td><button type="button">operation_id</button></td></tr>
+<tr><th scope="row">Type</th><td>Required, text</td></tr>
+<tr><th scope="row">Help text</th><td><button type="button">Stops a retry from doing this twice. Map the unique ID of what started the workflow, then add a word for this step. Letters, digits, dots, colons, dashes and underscores only, up to 90. Example: 01890a5d-ac96-774b-bcce-b302099a8057-welcome</button></td></tr></table>
+<h4>Request</h4>
+<table><tr><th scope="row">Method</th><td>POST</td></tr>
+<tr><th scope="row">URL</th><td><button type="button">https://api.chtly.com/api/conversations/send</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Accept</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Authorization</button> <button type="button">Bearer {{api_key}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Sub-Account-Id</button> <button type="button">{{sub_account_id}}</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Content-Type</button> <button type="button">application/json</button></td></tr>
+<tr><th scope="row">Header</th><td><button type="button">Operation-Id</button> <button type="button">pabbly.conversations.send.{{operation_id}}</button></td></tr>
+<tr><th scope="row">JSON body</th><td><button type="button" class="block">{
+  &quot;contactId&quot;: &quot;{{contact_id}}&quot;,
+  &quot;channel&quot;: &quot;{{channel}}&quot;,
+  &quot;subject&quot;: &quot;{{subject}}&quot;,
+  &quot;body&quot;: &quot;{{message}}&quot;
+}</button></td></tr></table>
+<h4>Answer</h4>
+<table><tr><th scope="row">Message ID</th><td><button type="button">data.id</button></td></tr>
+<tr><th scope="row">Conversation ID</th><td><button type="button">data.conversationId</button></td></tr>
+<tr><th scope="row">Status</th><td><button type="button">data.status</button></td></tr>
+<tr><th scope="row">Status Detail</th><td><button type="button">data.statusDetail</button></td></tr></table>
+<button type="button" class="block">{
+  &quot;data&quot;: {
+    &quot;id&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8060&quot;,
+    &quot;conversationId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8064&quot;,
+    &quot;contactId&quot;: &quot;01890a5d-ac96-774b-bcce-b302099a8061&quot;,
+    &quot;channel&quot;: &quot;sms&quot;,
+    &quot;status&quot;: &quot;queued&quot;,
+    &quot;statusDetail&quot;: null
+  }
+}</button>
+
+<script>
+  document.addEventListener('click', async ({ target }) => {
+    if (!(target instanceof HTMLButtonElement)) return;
+    await navigator.clipboard.writeText(target.textContent);
+    target.classList.add('copied');
+    setTimeout(() => target.classList.remove('copied'), 700);
+  });
+</script>
+</html>

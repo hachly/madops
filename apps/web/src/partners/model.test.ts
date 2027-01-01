@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   asCsv,
   byCurrency,
-  eligibleRevenue,
   previousMonthEnd,
   partnerLinks,
   shareUrl,
@@ -77,12 +76,6 @@ describe('partner reporting', () => {
         'USD',
       ),
     ).toBe('USD 480 · GBP 200');
-  });
-  it('counts an invoice event once across direct and second-tier commissions, including refunds', () => {
-    const sale = { customerId: 'A', eventKey: 'invoice-1', invoiceId: '1', occurredAt: '2026-12-01', revenue: 50000000 };
-    const second = { ...sale, occurredAt: '2026-12-02' };
-    const refund = { ...sale, eventKey: 'refund-1', revenue: -10000000 };
-    expect(eligibleRevenue([sale, second, refund, { ...refund }])).toBe(40000000);
   });
   it('defaults the statement cut-off to the last day of the previous UTC month', () => {
     vi.useFakeTimers();

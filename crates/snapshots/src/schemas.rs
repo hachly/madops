@@ -96,7 +96,7 @@ pub fn clash() -> Schema {
 }
 
 pub fn copied() -> Schema {
-    z::object([("kind", item_kind()), ("sourceId", id()), ("newId", id()), ("name", z::string()), ("enabled", z::boolean())])
+    z::object([("kind", item_kind()), ("sourceId", id()), ("newId", id()), ("name", z::string()), ("enabled", z::boolean()), ("canSwitchOn", z::boolean().optional().describe("The new item, or the new version of one that is live there, was not live there after the copy: publish it in that Sub-account."))])
 }
 
 pub fn job_result() -> Schema {
@@ -129,7 +129,7 @@ pub fn skip_item() -> Schema {
     z::union(vec![z::object([("kind", item_kind()), ("sourceId", id())]), z::object([("kind", item_kind()), ("all", z::literal(true))])])
 }
 
-fn as_list(value: Option<Value>) -> Option<Value> {
+pub(crate) fn as_list(value: Option<Value>) -> Option<Value> {
     match value {
         None => None,
         Some(Value::Array(items)) => Some(Value::Array(items)),

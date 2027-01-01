@@ -83,8 +83,8 @@ fn definition_of(row: Option<&Row>) -> (Value, Vec<Value>) {
     if !s.channel("sms")["sender"].is_null() {
         bindings.push(json!({ "kind": "channel-account", "name": "review-sms-sender", "detail": "Choose the number review requests by SMS come from here." }));
     }
-    if !s.channel("whatsapp")["sender"].is_null() {
-        bindings.push(json!({ "kind": "channel-account", "name": "review-whatsapp-sender", "detail": "Choose the WhatsApp number review requests come from here." }));
+    if ["sender", "fallbackTemplateId", "testimonialTemplateId"].iter().any(|key| !s.channel("whatsapp")[*key].is_null()) {
+        bindings.push(json!({ "kind": "channel-account", "name": "review-whatsapp-sender", "detail": "Choose the WhatsApp number review requests come from here, and the approved templates that go once 24 hours have passed." }));
     }
     if !s.channel("email")["sender"].is_null() {
         bindings.push(json!({ "kind": "sending-domain", "name": "review-email-sender", "detail": "Choose the address review requests by email come from here." }));
@@ -303,7 +303,6 @@ async fn layout_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn preference_tools() -> Vec<Tool> {
     vec![
-        // reputation.settings.update
         record_tool(Tool {
             name: "reputation.settings.update",
             title: "Change Reputation's settings",
@@ -319,7 +318,6 @@ pub fn preference_tools() -> Vec<Tool> {
             handler: handler(settings_update),
             ..Tool::default()
         }),
-        // reputation.settings.get
         record_tool(Tool {
             name: "reputation.settings.get",
             title: "Read Reputation's settings",
@@ -334,7 +332,6 @@ pub fn preference_tools() -> Vec<Tool> {
             handler: handler(settings_get),
             ..Tool::default()
         }),
-        // reputation.settings.export
         record_tool(Tool {
             name: "reputation.settings.export",
             title: "Export the review settings",
@@ -349,7 +346,6 @@ pub fn preference_tools() -> Vec<Tool> {
             handler: handler(settings_export),
             ..Tool::default()
         }),
-        // reputation.settings.copy
         record_tool(Tool {
             name: "reputation.settings.copy",
             title: "Copy review settings in",
@@ -365,7 +361,6 @@ pub fn preference_tools() -> Vec<Tool> {
             handler: handler(settings_copy),
             ..Tool::default()
         }),
-        // reputation.layout.get
         record_tool(Tool {
             name: "reputation.layout.get",
             title: "Read my Reputation layout",
@@ -380,7 +375,6 @@ pub fn preference_tools() -> Vec<Tool> {
             handler: handler(layout_get),
             ..Tool::default()
         }),
-        // reputation.layout.set
         record_tool(Tool {
             name: "reputation.layout.set",
             title: "Change my Reputation layout",

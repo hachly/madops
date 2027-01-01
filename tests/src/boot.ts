@@ -21,11 +21,12 @@ import { emptyInstallTemplate } from './template.ts';
 import { startBrowser, type HarnessBrowser, type HarnessBrowserOptions } from './browser.ts';
 import { type HarnessDispatcher } from './dispatch.ts';
 import { cliDriver, internalDriver, mcpDriver, primeCli, restDriver, type Driver } from './drivers.ts';
-import { RELAY_EVENT_PATH } from '@mados/relay';
-import { takenRelayEvents, type OwnProviderService } from '@mados/platform-module';
+import type { OwnProviderService } from '@mados/platform-module';
 import { type HarnessEngine } from './engine.ts';
 import { REVOKE_PATH, SIGN_IN_PATHS, signIn, tokenHandler } from './sign-in.ts';
 import { httpBridge, bridged, rustDispatcher, rustEngine, rustRuntime, startRustServer, type BridgeHandler, type RustServer } from './rust-server.ts';
+import { RELAY_HOOK_BASE, serverRelays } from './relay-link.ts';
+import { signsInAtRelay } from './relay-sign-in.ts';
 import type { RuntimeFault } from './runtime-faults.ts';
 import { permissionOverrides, rustApprovalSource, rustCheck } from './rust-permissions.ts';
 import { moduleTools, RustTools } from './rust-tools.ts';
@@ -91,6 +92,7 @@ export interface BootOptions {
   googleAds?: boolean;
   relay?: { ai?: boolean; phone?: boolean; texts?: boolean; email?: boolean; channels?: boolean; social?: boolean; calendars?: boolean; mailboxes?: boolean; payments?: boolean; ownPayments?: boolean; edge?: boolean; prospecting?: boolean; rooms?: boolean; softphone?: boolean; settings?: boolean };
   ses?: boolean;
+  env?: Readonly<Record<string, string>>;
 }
 
 function relayFromEnv(value: string | undefined): BootOptions['relay'] {
@@ -614,22 +616,11 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     }) : null;
     const refusals: RefusalReason[] = [];
     const hostOf = (request: Request): string => requestOrigin(request, trust)?.host ?? new URL(request.url).host;
-    const relayReceiver = () => {
-      const { relay } = fakes;
-      const receivers: Record<string, (body: string) => Promise<Response>> = {};
-      for (const [provider, declared] of webhooks) {
-        const tool = relay.relayed(provider) ? registry.get(declared.tool) : undefined;
-        if (tool) receivers[declared.tool] = (body) => Promise.resolve(api.request(`https://${world.brands[0]?.host ?? 'localhost'}${restRoute(tool).path}`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }));
-      }
-      for (const module of composed) Object.assign(receivers, module.relayReceivers ?? {});
-      return relay.route(receivers, takenRelayEvents(migrator));
-    };
     const standIn = () => {
       if (!built) throw new Error('the harness is made once boot returns');
       return signIn(built);
     };
     const tokens = tokenHandler({ pool: migrator, now, standIn });
-    const receiveRelay = relayReceiver();
     {
       const { inbound, turnstile, afterRecordRead } = options;
       const withTenantClient = Reflect.get(db, 'withTenantClient');
@@ -660,11 +651,13 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
           MADOS_HARNESS_SENDERS: JSON.stringify(Object.entries(senders).map(([channel, { timeoutMs, retryWithoutReceipt }]) => ({ channel, timeoutMs, retryWithoutReceipt }))),
           MADOS_NEUTRAL_DOMAIN: NEUTRAL_DOMAIN,
           MADOS_FILE_ORIGIN: options.records?.fileOrigin ?? DEFAULT_FILE_ORIGIN,
+          ...(serverRelays(relayed) ? { MADOS_HOOK_BASE: RELAY_HOOK_BASE } : {}),
           MADOPS_HARNESS_FILE_SECRET: options.records?.fileSecret ? JSON.stringify([...options.records.fileSecret]) : '',
           MADOS_SIGNUP_HOSTS: signupHosts(options.empty).join(','),
           MADOS_SETUP_TOKEN: SETUP_TOKEN,
           MADOS_HARNESS_INBOUND: inbound ? '1' : '',
           ...(turnstile ? { MADOS_HARNESS_TURNSTILE_SITE_KEY: turnstile.siteKey } : {}),
+          ...options.env,
         },
         bridge: Object.assign(bridgeRoutes, {
           jwks: ({ issuer }) => Promise.resolve(provider.jwks(String(issuer))),
@@ -697,9 +690,9 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     composed.push({ name: 'browser', tools: [], close: async () => (browser ? (await browser.catch(() => null))?.close() : undefined) });
     const toRust = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
-      if (path === SIGN_IN_PATHS.authorization && request.method === 'GET') return standIn().authorize(request, hostOf(request));
-      if (path === SIGN_IN_PATHS.token || path === REVOKE_PATH) return tokens.fetch(request, hostOf(request));
-      if (path === RELAY_EVENT_PATH && request.method === 'POST') return receiveRelay(request);
+      const ownSignIn = options.env?.['ZITADEL_URL'] !== undefined;
+      if (!ownSignIn && path === SIGN_IN_PATHS.authorization && request.method === 'GET') return standIn().authorize(request, hostOf(request));
+      if (!ownSignIn && (path === SIGN_IN_PATHS.token || path === REVOKE_PATH)) return tokens.fetch(request, hostOf(request));
       return rustSeam.server().fetch(request);
     };
     const api = {
@@ -754,7 +747,6 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       routes: GeneratedClientModule['ROUTES'];
       bindings: { name: string; ingress: boolean; includes: string[] }[];
     };
-    // Providers attach signed ingress and compute included tools during server startup.
     for (const { name, ingress, includes } of catalogue.bindings) {
       const tool = registry.get(name);
       if (!tool) continue;
@@ -785,9 +777,10 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       accountId: string,
       host: string,
       sub: SubAccountInfo | null,
-      drivers: Driver[],
+      made: Driver[],
       tokens: Partial<Record<Driver['surface'], () => Promise<string | null>>>,
     ): Session {
+      const drivers = relayed?.channels || relayed?.social ? made.map((driver) => signsInAtRelay(driver, fakes.relay)) : made;
       return {
         label,
         principal,

@@ -2,26 +2,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use async_trait::async_trait;
 use base64::Engine;
 use madops_base::context::{CallResult, ChangeLine, Ctx, NestedCallOptions, Place as LinePlace};
-use madops_base::db::{Db, Param};
+use madops_base::db::{Db, DbError, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::json::JsonObject;
 use madops_base::params;
-use madops_base::record::{Place, RecordUndoTarget, Restored, Taken, VisibleOptions, find_records, row_snapshot, standard_values, take_again, take_records, visible_record, without_secrets};
+use madops_base::record::{Place, RecordUndoTarget, Restored, Taken, find_records, row_snapshot, standard_values, take_again, take_records, without_secrets};
+use madops_base::record::country::place_language;
 use madops_base::seams::engine::take_due;
 use madops_base::seams::payment_providers::{PaymentMethodKind, PaymentProvider};
+use madops_base::shared::email::normalise_email;
+use madops_base::shared::words::sms_said;
 use madops_base::tenant::{PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, CopyRule, CostEstimate, GuidePrice, Permission, RoleAction, Tool, UndoRule};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
+use crate::card_link_store::business_name;
 use crate::deps::Deps;
-use crate::util::{get, ids, num, opt, s};
+use crate::net_sales::count_sale;
+use crate::util::{get, ids, is_null, n, num, opt, opt_i64, s, unique};
 
 pub const MODULE: &str = "payments";
 
@@ -68,6 +74,9 @@ impl PageLinks {
     pub fn card(&self, t: &str) -> String {
         self.link(format!("/cards/{t}"))
     }
+    pub fn trial(&self, t: &str) -> String {
+        self.link(format!("/trials/{t}"))
+    }
     pub fn document(&self, t: &str) -> String {
         self.link(format!("/documents/{t}"))
     }
@@ -96,6 +105,11 @@ pub fn payer_answer(ctx: &Ctx, answer: Value) -> Value {
             if inner.contains_key("contactId") {
                 inner.insert("contactId".into(), Value::Null);
             }
+        }
+    }
+    for (part, key) in [("checkout", "email"), ("checkout", "phone"), ("order", "delivery")] {
+        if let Some(Value::Object(inner)) = out.get_mut(part) {
+            inner.insert(key.into(), Value::Null);
         }
     }
     Value::Object(out)
@@ -158,16 +172,6 @@ pub fn not_found() -> ToolError {
 
 pub fn tool_error(code: ErrorCode, message: impl Into<String>) -> ToolError {
     ToolError::new(code, message)
-}
-
-pub fn today(now: i64) -> String {
-    crate::util::day_of_ms(now)
-}
-
-pub fn token() -> String {
-    let mut bytes = [0u8; 24];
-    rand::fill(&mut bytes[..]);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 pub fn each_once(channels: &[String]) -> Vec<String> {
@@ -236,7 +240,7 @@ impl RowPlace {
 
 pub async fn snap(db: &Db, kind: &str, place: &RowPlace, id: &str, lock: bool) -> Result<Option<Snap>, Error> {
     let sql = format!(
-        "SELECT to_jsonb(t) - 'version' AS value, t.version FROM payments.{} t
+        "SELECT to_jsonb(t) - 'version' - 'sale' AS value, t.version FROM payments.{} t
       WHERE t.sub_account_id IS NOT DISTINCT FROM $1::uuid AND t.account_id = $2 AND t.id = $3{}",
         table_of(kind),
         if lock { " FOR UPDATE" } else { "" }
@@ -283,6 +287,9 @@ pub fn logged(ctx: &Ctx, kind: &str, id: &str, sub_account_id: Option<&str>, bef
 }
 
 pub async fn log_row(ctx: &Ctx, kind: &str, place: &RowPlace, id: &str, before: Option<&Snap>) -> Result<Snap, Error> {
+    if let ("payment", Some(sub_account_id)) = (kind, &place.sub_account_id) {
+        count_sale(ctx, &Place { account_id: place.account_id.clone(), sub_account_id: sub_account_id.clone() }, id).await?;
+    }
     let after = snap(db_of(ctx)?, kind, place, id, false).await?.ok_or_else(|| Error::other(format!("the {kind} {id} vanished during its change")))?;
     logged(ctx, kind, id, place.sub_account_id.as_deref(), before, &after);
     Ok(after)
@@ -297,27 +304,44 @@ pub async fn snap_place(db: &Db, kind: &str, place: &Place, id: &str) -> Result<
 }
 
 pub fn buyer_logged_as(snapshot: Value, hidden: &std::collections::BTreeSet<String>) -> Value {
-    let gone: Vec<&str> = ["email", "phone", "address"].into_iter().filter(|k| hidden.contains(*k)).collect();
-    let Value::Object(map) = snapshot else { return snapshot };
-    if gone.is_empty() {
-        return Value::Object(map);
+    let mut gone: Vec<&str> = ["email", "phone", "address"].into_iter().filter(|k| hidden.contains(*k)).collect();
+    if hidden.contains("email") {
+        gone.push("mailTo");
     }
-    let without = |value: &Map<String, Value>| -> Map<String, Value> { value.iter().filter(|(k, _)| !gone.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect() };
-    let mut row = without(&map);
-    if let Some(Value::Object(customer)) = row.get("customer") {
-        let c = without(customer);
-        row.insert("customer".into(), Value::Object(c));
+    if !gone.is_empty() {
+        gone.push("gifts");
     }
-    Value::Object(row)
+    let nameless = hidden.contains("firstName") || hidden.contains("lastName");
+    buyer_without(snapshot, &gone, nameless)
+}
+
+fn buyer_without(value: Value, gone: &[&str], nameless: bool) -> Value {
+    let Value::Object(map) = value else { return value };
+    let within = |(key, value): (String, Value)| match key.as_str() {
+        "customer" | "delivery" => {
+            let mut inner = buyer_without(value, gone, nameless);
+            if nameless && let Some(parts) = inner.as_object_mut() {
+                parts.retain(|key, _| !matches!(key.as_str(), "name" | "firstName" | "lastName"));
+            }
+            (key, inner)
+        }
+        _ => (key, value),
+    };
+    Value::Object(map.into_iter().filter(|(key, _)| !gone.contains(&key.as_str())).map(within).collect())
 }
 
 static COLUMNS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+pub fn changed_since_shown(row: &Value, input: &Value, unsaid: bool) -> bool {
+    opt_i64(input, "version").map_or(unsaid, |shown| shown < n(row, "changed_version"))
+}
+
 fn not_restored(table: &str) -> &'static [&'static str] {
     match table {
-        "invoices" => &["last_viewed_event_at"],
-        "estimates" => &["viewed_events"],
+        "invoices" => &["last_viewed_event_at", "changed_version"],
+        "estimates" => &["viewed_events", "changed_version"],
         "subscriptions" => &["created_told_at"],
+        "checkouts" => &["given_away_at"],
         _ => &[],
     }
 }
@@ -342,6 +366,8 @@ async fn restorable(db: &Db, table: &str) -> Result<Vec<String>, Error> {
     COLUMNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(table.to_owned(), list.clone());
     Ok(list)
 }
+
+const GIVEN_AWAY_STAYS: &str = "Nothing could be undone: the pay page of this appointment closed when it was given to someone else, and it cannot open again. Give the appointment back instead.";
 
 pub struct RowUndo {
     pub kind: &'static str,
@@ -370,6 +396,12 @@ impl RowUndo {
             }
             return Ok(Restored { version: rows.first().map_or(0, |r| num(&r.value("version"))), ..Restored::default() });
         }
+        if kind == "checkout" && is_null(state, "given_away_at") {
+            let sql = "SELECT id FROM payments.checkouts WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND given_away_at IS NOT NULL";
+            if sql_one(db, sql, params![place.sub_account_id.as_str(), place.account_id.as_str(), id]).await?.is_some() {
+                return Err(invalid("entryId", GIVEN_AWAY_STAYS).into());
+            }
+        }
         let mut state = state.clone();
         if numbered {
             if let Value::Object(map) = &state {
@@ -382,10 +414,11 @@ impl RowUndo {
         };
         let columns: Vec<String> = restorable(db, table).await?.into_iter().filter(|c| values.contains_key(c)).collect();
         let list = columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+        let changed = if matches!(kind, "invoice" | "estimate") { ", changed_version = t.version + 1" } else { "" };
         let rows = db
             .query(
                 &format!(
-                    "UPDATE payments.{table} t SET ({list}) = (SELECT {list} FROM jsonb_populate_record(NULL::payments.{table}, $4::jsonb)), version = t.version + 1
+                    "UPDATE payments.{table} t SET ({list}) = (SELECT {list} FROM jsonb_populate_record(NULL::payments.{table}, $4::jsonb)), version = t.version + 1{changed}
           WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.id = $3 RETURNING t.version"
                 ),
                 params![place.sub_account_id.as_str(), place.account_id.as_str(), id, Param::json(&Value::Object(values))],
@@ -397,12 +430,27 @@ impl RowUndo {
 
 #[async_trait]
 impl RecordUndoTarget for RowUndo {
+    fn only_whole(&self, before: &Value, after: &Value) -> Result<bool, Error> {
+        let (was, now) = (s(before, "status"), s(after, "status"));
+        match self.kind {
+            "checkout" if now.as_deref() == Some("closed") && was.is_some() && was != now => {
+                if is_null(before, "given_away_at") && !is_null(after, "given_away_at") { Err(invalid("entryId", GIVEN_AWAY_STAYS).into()) } else { Ok(true) }
+            }
+            "payment" => Ok(now.as_deref() == Some("failed") && was.as_deref() == Some("processing")),
+            _ => Ok(false),
+        }
+    }
+
     async fn lock_version(&self, db: &Db, place: &Place, record_id: &str) -> Result<Option<i64>, Error> {
         self.lock_version_of(db, place, record_id).await
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
-        self.restore_row(db, place, record_id, state).await
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
+        let restored = self.restore_row(db, place, record_id, state).await?;
+        if let ("payment", Some(ctx)) = (self.kind, ctx) {
+            count_sale(ctx, place, record_id).await?;
+        }
+        Ok(restored)
     }
 }
 
@@ -419,15 +467,19 @@ fn prefix_of(kind: &str) -> &'static str {
 }
 
 pub async fn next_number(db: &Db, place: &Place, kind: &str, prefix: Option<&str>) -> Result<String, Error> {
+    let prefix = prefix.map_or_else(|| format!("{}-", prefix_of(kind)), str::to_owned);
+    numbered_from(db, place, kind, &prefix, 1).await
+}
+
+pub async fn numbered_from(db: &Db, place: &Place, kind: &str, prefix: &str, start: i64) -> Result<String, Error> {
     let rows = db
         .query(
-            "INSERT INTO payments.sequences (sub_account_id, account_id, kind, last) VALUES ($1, $2, $3, 1)
-     ON CONFLICT (sub_account_id, account_id, kind) DO UPDATE SET last = payments.sequences.last + 1 RETURNING last",
-            params![place.sub_account_id.as_str(), place.account_id.as_str(), kind],
+            "INSERT INTO payments.sequences (sub_account_id, account_id, kind, last) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (sub_account_id, account_id, kind) DO UPDATE SET last = greatest(payments.sequences.last + 1, $4) RETURNING last",
+            params![place.sub_account_id.as_str(), place.account_id.as_str(), kind, start],
         )
         .await?;
-    let last = rows.first().map_or(1, |r| num(&r.value("last")));
-    let prefix = prefix.map_or_else(|| format!("{}-", prefix_of(kind)), str::to_owned);
+    let last = rows.first().map_or(start, |r| num(&r.value("last")));
     Ok(format!("{prefix}{last:0>6}"))
 }
 
@@ -547,6 +599,11 @@ pub async fn account_in(db: &Db, account_id: &str, sub_account_id: Option<&str>,
     Ok(rows.first().map(|r| r.to_json()))
 }
 
+pub async fn is_own_account(db: &Db, place: &Place, id: &str) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM payments.accounts WHERE account_id = $1 AND sub_account_id = $2 AND id = $3";
+    Ok(!db.query(sql, params![place.account_id.as_str(), place.sub_account_id.as_str(), id]).await?.is_empty())
+}
+
 pub fn can_take_payments(account: &Value) -> bool {
     s(account, "status").as_deref() == Some("ready")
 }
@@ -620,24 +677,17 @@ pub struct ContactInfo {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub city: Option<String>,
+    pub time_zone: Option<String>,
     pub name: String,
 }
 
 async fn contact_values(db: &Db, place: &Place, id: &str) -> Result<Option<ContactInfo>, Error> {
-    let fields: Vec<String> = ["email", "phone", "city", "firstName", "lastName"].iter().map(|f| (*f).to_owned()).collect();
+    let fields: Vec<String> = ["email", "phone", "city", "timeZone", "firstName", "lastName"].iter().map(|f| (*f).to_owned()).collect();
     let found = standard_values(db, place, "contact", &[id.to_owned()], &fields, false).await?;
     let Some(values) = found.get(id) else { return Ok(None) };
     let str_of = |k: &str| values.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
     let name = [str_of("firstName"), str_of("lastName")].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    Ok(Some(ContactInfo { id: id.to_owned(), email: str_of("email"), phone: str_of("phone"), city: str_of("city"), name }))
-}
-
-pub async fn visible_contact(ctx: &Ctx, place: &Place, id: &str) -> Result<ContactInfo, Error> {
-    let record = visible_record(ctx, place, id, VisibleOptions::default()).await?;
-    if record.kind != "contact" {
-        return Err(not_found().into());
-    }
-    contact_values(db_of(ctx)?, place, id).await?.ok_or_else(|| not_found().into())
+    Ok(Some(ContactInfo { id: id.to_owned(), email: str_of("email"), phone: str_of("phone"), city: str_of("city"), time_zone: str_of("timeZone"), name }))
 }
 
 pub async fn contact_info(db: &Db, place: &Place, id: Option<&str>) -> Result<Option<ContactInfo>, Error> {
@@ -645,6 +695,51 @@ pub async fn contact_info(db: &Db, place: &Place, id: Option<&str>) -> Result<Op
         None => Ok(None),
         Some(id) => contact_values(db, place, id).await,
     }
+}
+
+pub const NO_WAY: &str = "No email address or phone number for this Contact.";
+
+pub fn way_to(contact: &ContactInfo) -> Option<(&'static str, String)> {
+    let email = contact.email.clone().map(|to| ("email", to));
+    email.or_else(|| contact.phone.clone().map(|to| ("sms", to)))
+}
+
+pub const ON_CONTACT: &str = "on-contact";
+
+pub async fn holds_email(db: &Db, place: &Place, contact_id: Option<&str>, email: &str) -> Result<bool, Error> {
+    let (Some(id), Some(email)) = (contact_id, normalise_email(email)) else { return Ok(false) };
+    Ok(held(&held_addresses(db, place, id, "email").await?, &email, "email").is_some())
+}
+
+pub fn mail_to(checkout: &Value, contact_holds: &[String]) -> Option<String> {
+    let customer = get(checkout, "customer");
+    let corrected = get(customer, "mailTo");
+    let (email, given) = if corrected.is_object() { (s(corrected, "email"), get(corrected, "given")) } else { (s(checkout, "email"), get(customer, "emailGiven")) };
+    let email = normalise_email(&email?)?;
+    let counts = *given == json!(true) || (*given == json!(ON_CONTACT) && held(contact_holds, &email, "email").is_some());
+    counts.then_some(email)
+}
+
+pub async fn given_email(db: &Db, place: &Place, id: &str, contact_id: Option<&str>) -> Result<Option<String>, Error> {
+    let checkout = sql_one(
+        db,
+        "SELECT k.email, k.customer FROM payments.checkouts k WHERE k.sub_account_id = $1 AND k.account_id = $2 AND k.id IN (
+           SELECT o.checkout_id FROM payments.orders o WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.id = $3
+           UNION SELECT p.checkout_id FROM payments.payments p WHERE p.sub_account_id = $1 AND p.account_id = $2
+             AND p.id = coalesce((SELECT r.payment_id FROM payments.refunds r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = $3), $3))",
+        params![place.sub_account_id.as_str(), place.account_id.as_str(), id],
+    )
+    .await?;
+    let Some(checkout) = checkout else { return Ok(None) };
+    let holds = match contact_id {
+        Some(contact_id) => held_addresses(db, place, contact_id, "email").await?,
+        None => Vec::new(),
+    };
+    Ok(mail_to(&checkout, &holds))
+}
+
+pub fn given_is_own(given: Option<&str>, contact: Option<&ContactInfo>) -> Option<bool> {
+    given.map(|given| contact.and_then(|c| c.email.as_deref()).is_some_and(|own| own.eq_ignore_ascii_case(given)))
 }
 
 pub async fn held_addresses(db: &Db, place: &Place, id: &str, channel: &str) -> Result<Vec<String>, Error> {
@@ -658,6 +753,37 @@ pub fn held<'a>(list: &'a [String], asked: &str, channel: &str) -> Option<&'a St
     let digits = |p: &str| p.chars().filter(char::is_ascii_digit).collect::<String>();
     let asked = asked.trim();
     list.iter().find(|v| if channel == "email" { v.trim().eq_ignore_ascii_case(asked) } else { !digits(asked).is_empty() && digits(v) == digits(asked) })
+}
+
+pub fn link_mark(token: &str, address: &str) -> String {
+    let address = address.trim().to_lowercase();
+    let own = if address.contains('@') { address } else { address.chars().filter(char::is_ascii_digit).collect() };
+    Sha256::digest(format!("{token} {own}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub struct SentLink {
+    pub contact_id: String,
+    pub token: String,
+    pub went: Option<Vec<String>>,
+}
+
+pub async fn links_gone(db: &Db, place: &Place, links: &[SentLink]) -> Result<HashSet<String>, Error> {
+    let contacts = unique(links.iter().filter(|l| l.went.is_some()).map(|l| l.contact_id.clone()));
+    if contacts.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let fields: Vec<String> = ["email", "phone", "emails", "phones"].iter().map(|f| (*f).to_owned()).collect();
+    let found = standard_values(db, place, "contact", &contacts, &fields, false).await?;
+    let mut gone = HashSet::new();
+    for link in links {
+        let Some(values) = found.get(&link.contact_id) else { continue };
+        let listed = ["emails", "phones"].iter().filter_map(|k| values.get(*k).and_then(Value::as_array)).flatten().filter_map(|v| v.get("value"));
+        let own: HashSet<String> = ["email", "phone"].iter().filter_map(|k| values.get(*k)).chain(listed).filter_map(Value::as_str).map(|a| link_mark(&link.token, a)).collect();
+        if link.went.iter().flatten().any(|w| !own.contains(w)) {
+            gone.insert(link.token.clone());
+        }
+    }
+    Ok(gone)
 }
 
 pub async fn chosen_address(ctx: &Ctx, place: &Place, contact_id: &str, channel: &str, asked: &str, path: &str) -> Result<String, Error> {
@@ -709,7 +835,7 @@ where
     take_referenced(ctx, place, &taken, changes).await?;
     let locked = lock().await?;
     if records_named(db, place, kind, row_ids).await?.into_iter().any(|id| !taken.contains(&Some(id))) {
-        return Err(gave_way().into());
+        return Err(gave_way());
     }
     Ok(locked)
 }
@@ -781,16 +907,45 @@ where
     }
 }
 
-pub fn gave_way() -> ToolError {
-    let mut error = ToolError::new(ErrorCode::OperationInProgress, GAVE_WAY);
-    error.retry_after_seconds = Some(1);
-    error
+pub fn gave_way() -> Error {
+    DbError::conflict(GAVE_WAY).into()
 }
 
 pub const GAVE_WAY: &str = "This call met another changing the same things at once and gave way; nothing was changed. Send it again with the same operation id.";
 
 pub async fn still_live(db: &Db, place: &Place, id: &str) -> Result<bool, Error> {
     Ok(find_records(db, place, &[id.to_owned()], false).await?.get(id).is_some_and(|r| r.deleted_at.is_none()))
+}
+
+pub enum Payer {
+    Live,
+    InTrash(String),
+    PlanEnded,
+    Purged,
+}
+
+impl Payer {
+    pub fn in_trash(&self) -> Option<&str> {
+        if let Self::InTrash(name) = self { Some(name) } else { None }
+    }
+}
+
+pub async fn plan_ended(db: &Db, place: &Place) -> Result<bool, Error> {
+    Ok(sql_one(db, "SELECT 1 AS ended FROM accounts WHERE id = $1 AND suspended_for = 'ended'", params![place.account_id.as_str()]).await?.is_some())
+}
+
+pub async fn payer(db: &Db, place: &Place, id: &str) -> Result<Payer, Error> {
+    let ids = [id.to_owned()];
+    match find_records(db, place, &ids, false).await?.get(id) {
+        None => return Ok(Payer::Purged),
+        Some(found) if found.deleted_at.is_none() => {
+            return Ok(if plan_ended(db, place).await? { Payer::PlanEnded } else { Payer::Live });
+        }
+        Some(_) => {}
+    }
+    let found = standard_values(db, place, "contact", &ids, &["firstName".to_owned(), "lastName".to_owned()], true).await?;
+    let name = found.get(id).map(|v| ["firstName", "lastName"].iter().filter_map(|k| v.get(*k).and_then(Value::as_str)).filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    Ok(Payer::InTrash(if name.is_empty() { "A Contact".to_owned() } else { name }))
 }
 
 pub const SEND_MESSAGE: &str = "conversations.send";
@@ -831,12 +986,13 @@ pub async fn price_texts(ctx: &Ctx, texts: &[Text]) -> Result<(), Error> {
             }
             caller.call_with(SMS_ESTIMATE, input, NestedCallOptions { our_prices: true, ..NestedCallOptions::default() })
         };
-        let plain = ask(text.body.clone()).await?;
+        let words = sms_said(&text.body);
+        let plain = ask(words.clone()).await?;
         let CallResult::Ok { data: said, .. } = plain else { continue };
         let footer = said.get("footer").and_then(Value::as_str).map(str::to_owned);
         let footed = match &footer {
             None => None,
-            Some(f) => Some(ask(madops_base::shared::text_segments::with_footer(&text.body, Some(f))).await?),
+            Some(f) => Some(ask(madops_base::shared::text_segments::with_footer(&words, Some(f))).await?),
         };
         let cost = match &footed {
             Some(CallResult::Ok { data, .. }) => data.get("cost").cloned().unwrap_or(Value::Null),
@@ -868,19 +1024,34 @@ pub struct Sent {
     pub reason: Option<String>,
     pub stored: bool,
     pub message_id: Option<String>,
+    pub goes_at: Option<i64>,
 }
 
 pub struct Attached {
     pub file_name: String,
     pub content_type: String,
     pub bytes: Vec<u8>,
+    pub kind: &'static str,
+    pub id: String,
 }
 
-// Many mail servers refuse an email over 10 MB, so a larger PDF goes by its link alone.
+pub const INVOICE_PDF: &str = "invoice";
+pub const DOCUMENT_PDF: &str = "document";
+
 const ATTACHED_AT_MOST: usize = 10 * 1024 * 1024;
 
-pub fn pdf_attached(file_name: String, bytes: Vec<u8>) -> Option<Attached> {
-    (!bytes.is_empty() && bytes.len() <= ATTACHED_AT_MOST).then(|| Attached { file_name, content_type: "application/pdf".into(), bytes })
+pub fn pdf_attached(kind: &'static str, id: String, file_name: String, bytes: Vec<u8>) -> Option<Attached> {
+    (!bytes.is_empty() && bytes.len() <= ATTACHED_AT_MOST).then(|| Attached { file_name, content_type: "application/pdf".into(), bytes, kind, id })
+}
+
+pub async fn tell(ctx: &Ctx, (channel, to): (&str, String), mail: Message, text: String) -> Result<Sent, Error> {
+    let body = if channel == "sms" {
+        let business = business_name(db_of(ctx)?, &place_of(ctx)?).await?;
+        if business.is_empty() { text } else { format!("{business}: {text}") }
+    } else {
+        mail.body
+    };
+    send_to_contact(ctx, Message { channel: channel.into(), to: Some(to), body, ..mail }).await
 }
 
 pub async fn send_to_contact(ctx: &Ctx, message: Message) -> Result<Sent, Error> {
@@ -896,6 +1067,7 @@ pub async fn send_with_files(ctx: &Ctx, message: Message, files: &[Attached]) ->
     }
     let body = match (&message.channel[..], &message.email) {
         ("email", Some((text, _))) => text.clone(),
+        ("sms", _) => sms_said(&message.body),
         _ => message.body.clone(),
     };
     input.insert("body".into(), json!(body));
@@ -905,38 +1077,55 @@ pub async fn send_with_files(ctx: &Ctx, message: Message, files: &[Attached]) ->
         if let Some((_, html)) = &message.email {
             input.insert("html".into(), json!(html));
         }
-        input.insert(
-            "system".into(),
-            match &message.action {
-                None => json!({}),
-                Some((label, url)) => json!({ "action": { "label": label, "url": url } }),
-            },
-        );
+        let mut system = json!({ "lang": place_language(db_of(ctx)?, &place_of(ctx)?).await? });
+        if let Some((label, url)) = &message.action {
+            system["action"] = json!({ "label": label, "url": url });
+        }
+        input.insert("system".into(), system);
         if !files.is_empty() {
             let given: Vec<Value> = files
                 .iter()
-                .map(|f| json!({ "fileName": f.file_name, "contentType": f.content_type, "contentBase64": base64::engine::general_purpose::STANDARD.encode(&f.bytes) }))
+                .map(|f| json!({ "fileName": f.file_name, "contentType": f.content_type, "contentBase64": base64::engine::general_purpose::STANDARD.encode(&f.bytes), "source": { "kind": f.kind, "id": f.id } }))
                 .collect();
             input.insert("attachments".into(), Value::Array(given));
         }
     }
-    let options = NestedCallOptions { key: message.key.clone(), ..NestedCallOptions::default() };
-    let result = ctx.tools().call_with(SEND_MESSAGE, Value::Object(input), options).await?;
+    let key = message.key.clone();
+    let options = |key: Option<String>| NestedCallOptions { key, ..NestedCallOptions::default() };
+    let (from_name, from_email, from_number) = crate::invoicing::sender_of(&settings_of(db_of(ctx)?, &place_of(ctx)?, false).await?);
+    let from = match message.channel.as_str() {
+        "email" => from_email,
+        "sms" => from_number,
+        _ => None,
+    };
+    if let Some(name) = from_name.filter(|_| message.channel == "email") {
+        input.insert("fromName".into(), json!(name));
+    }
+    let mut result = CallResult::Err(ToolError::new(ErrorCode::InvalidInput, ""));
+    if let Some(from) = &from {
+        let mut named = input.clone();
+        named.insert("from".into(), json!(from));
+        result = ctx.tools().call_with(SEND_MESSAGE, Value::Object(named), options(key.clone())).await?;
+    }
+    let unready = matches!(&result, CallResult::Err(e) if from.is_none() || e.fields.as_ref().is_some_and(|f| f.iter().any(|f| f.path == "from")));
+    if unready {
+        result = ctx.tools().call_with(SEND_MESSAGE, Value::Object(input), options(key.map(|k| if from.is_some() { format!("{k}:default") } else { k }))).await?;
+    }
     match result {
         CallResult::Ok { data, .. } => {
             let message_id = data.get("id").and_then(Value::as_str).map(str::to_owned);
             if s(&data, "status").as_deref() == Some("blocked") {
                 let reason = s(&data, "statusDetail").unwrap_or_else(|| "Not sent: the consent check stopped it.".into());
-                Ok(Sent { sent: false, reason: Some(reason), stored: true, message_id })
+                Ok(Sent { sent: false, reason: Some(reason), stored: true, message_id, goes_at: None })
             } else {
-                Ok(Sent { sent: true, reason: None, stored: true, message_id })
+                Ok(Sent { sent: true, reason: None, stored: true, message_id, goes_at: crate::util::ms_of(get(&data, "scheduledFor")) })
             }
         }
         CallResult::Err(error) => {
             if error.code == ErrorCode::ApprovalRequired {
                 return Err(error.into());
             }
-            Ok(Sent { sent: false, reason: Some(error.message), stored: false, message_id: None })
+            Ok(Sent { sent: false, reason: Some(error.message), stored: false, message_id: None, goes_at: None })
         }
     }
 }
@@ -996,5 +1185,5 @@ pub fn visitor_on(kind: &'static str, field: &'static str) -> madops_base::tool:
 }
 
 pub fn visitor_page_on(kind: &'static str, field: &'static str) -> madops_base::tool::VisitorEntry {
-    madops_base::tool::VisitorEntry { may_call: crate::checkout_theme::BUSINESS_LOGO_CALLS.to_vec(), ..visitor_on(kind, field) }
+    madops_base::tool::VisitorEntry { may_call: crate::checkout_theme::BUSINESS_LOOK_CALLS.to_vec(), ..visitor_on(kind, field) }
 }

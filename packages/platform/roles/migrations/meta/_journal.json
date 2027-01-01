@@ -197,6 +197,48 @@
       "when": 1798100100000,
       "tag": "0027_removal_clears_the_move_mark",
       "breakpoints": false
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0028_who_reaches_all_of_a_user",
+      "breakpoints": false
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1799204300000,
+      "tag": "0029_built_in_user_edits_no_sub_account",
+      "breakpoints": false
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1799204400000,
+      "tag": "0030_an_object_counts_as_custom_objects",
+      "breakpoints": false
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1799206900000,
+      "tag": "0031_a_signup_brings_its_roles",
+      "breakpoints": false
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1799290700000,
+      "tag": "0032_built_in_user_reads_no_client_prices",
+      "breakpoints": false
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1799291100000,
+      "tag": "0033_who_may_give_a_role",
+      "breakpoints": false
     }
   ]
 }

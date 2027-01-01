@@ -49,6 +49,49 @@ export function isNamedTimeZone(zone: string): boolean {
   return ZONE_NAME.test(zone) && isTimeZone(zone);
 }
 
+const OTHER_ZONE_NAMES: Readonly<Record<string, string>> = {
+  ACT: 'Australia/Darwin',
+  AET: 'Australia/Sydney',
+  AGT: 'America/Buenos_Aires',
+  ART: 'Africa/Cairo',
+  AST: 'America/Anchorage',
+  BET: 'America/Sao_Paulo',
+  BST: 'Asia/Dhaka',
+  CAT: 'Africa/Maputo',
+  CNT: 'America/St_Johns',
+  CST: 'America/Chicago',
+  CTT: 'Asia/Shanghai',
+  EAT: 'Africa/Nairobi',
+  ECT: 'Europe/Paris',
+  IET: 'America/Indianapolis',
+  IST: 'Asia/Calcutta',
+  JST: 'Asia/Tokyo',
+  MIT: 'Pacific/Apia',
+  NET: 'Asia/Yerevan',
+  NST: 'Pacific/Auckland',
+  PLT: 'Asia/Karachi',
+  PNT: 'America/Phoenix',
+  PRT: 'America/Puerto_Rico',
+  PST: 'America/Los_Angeles',
+  SST: 'Pacific/Guadalcanal',
+  VST: 'Asia/Saigon',
+  'CANADA/EAST-SASKATCHEWAN': 'America/Regina',
+  'US/PACIFIC-NEW': 'America/Los_Angeles',
+  EST5EDT: 'America/New_York',
+  CST6CDT: 'America/Chicago',
+  MST7MDT: 'America/Denver',
+  PST8PDT: 'America/Los_Angeles',
+};
+
+export function readableZone(zone: string): string {
+  return isTimeZone(zone) ? zone : (OTHER_ZONE_NAMES[zone.toUpperCase()] ?? 'UTC');
+}
+
+export function namedZone(zone: string): string {
+  if (isNamedTimeZone(zone)) return zone;
+  return OTHER_ZONE_NAMES[zone.toUpperCase()] ?? (zone !== '+00:00' && isTimeZone(zone) ? zone : 'UTC');
+}
+
 const CURRENT_ZONE_NAMES: Readonly<Record<string, string>> = {
   'Africa/Asmera': 'Africa/Asmara',
   'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
@@ -92,7 +135,7 @@ const formats = new Map<string, Intl.DateTimeFormat>();
 function formatOf(zone: string): Intl.DateTimeFormat {
   let format = formats.get(zone);
   if (!format) {
-    format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    format = new Intl.DateTimeFormat('en-US', { timeZone: readableZone(zone), hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
     formats.set(zone, format);
   }
   return format;
@@ -115,7 +158,7 @@ export function offsetAt(at: number, zone: string): number {
     if (zone === 'UTC') return 0;
     let format = offsets.get(zone);
     if (!format) {
-      format = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', timeZoneName: 'longOffset' });
+      format = new Intl.DateTimeFormat('en-US', { timeZone: readableZone(zone), year: 'numeric', timeZoneName: 'longOffset' });
       offsets.set(zone, format);
     }
     const match = /GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(format.format(Math.floor(at / 1000) * 1000));
@@ -163,13 +206,6 @@ export function firstDateOf(date: LocalDate, unit: LocalUnit, weekStartsOn = 1):
   return `${date.slice(0, 7)}-01` as LocalDate;
 }
 
-export function nextFirstDate(date: LocalDate, unit: LocalUnit, weekStartsOn = 1): LocalDate {
-  const first = firstDateOf(date, unit, weekStartsOn);
-  if (unit === 'day') return addDays(first, 1);
-  if (unit === 'week') return addDays(first, 7);
-  return addMonths(first, 1);
-}
-
 function candidates(wall: number, zone: string, before: number, after: number): number[] {
   return [...new Set([wall - before, wall - after])].filter((t) => wallAt(t, zone) === wall).sort((a, b) => a - b);
 }
@@ -204,34 +240,6 @@ export function startOfDay(date: LocalDate, zone: string): number {
   return hi * 1000;
 }
 
-export function periodOf(date: LocalDate, unit: LocalUnit, zone: string, weekStartsOn = 1): { from: number; to: number } {
-  return { from: startOfDay(firstDateOf(date, unit, weekStartsOn), zone), to: startOfDay(nextFirstDate(date, unit, weekStartsOn), zone) };
-}
-
-export function datesWithin(from: number, to: number, zone: string): { first: LocalDate; afterLast: LocalDate } {
-  const firstOnOrAfter = (at: number): LocalDate => {
-    const date = dateOf(at, zone);
-    return startOfDay(date, zone) < at ? addDays(date, 1) : date;
-  };
-  return { first: firstOnOrAfter(from), afterLast: firstOnOrAfter(to) };
-}
-
-export const DEFAULT_SEND_HOURS: { readonly opens: LocalTime; readonly closes: LocalTime } = { opens: '09:00', closes: '20:00' };
-
-export function shutUntil(window: { opens: LocalTime; closes: LocalTime } | null, quiet: ReadonlySet<string>, zone: string, now: number, days?: ReadonlySet<number>): number | null {
-  const closed = (date: LocalDate) => quiet.has(date) || (days !== undefined && days.size > 0 && !days.has(weekdayOf(date)));
-  const today = dateOf(now, zone);
-  if (!closed(today)) {
-    if (window === null) return null;
-    const opens = instantAt(today, window.opens, zone);
-    if (now < opens) return opens;
-    if (now < instantAt(today, window.closes, zone)) return null;
-  }
-  let day = addDays(today, 1);
-  for (let i = 0; i < 366 && closed(day); i++) day = addDays(day, 1);
-  return instantAt(day, (window ?? DEFAULT_SEND_HOURS).opens, zone);
-}
-
 export function daysThenHours(start: number, end: number, zone: string, byDay: boolean): { days: number; hours: number } {
   let days = 0;
   let from = start;
@@ -246,23 +254,10 @@ export function daysThenHours(start: number, end: number, zone: string, byDay: b
   return { days, hours: Math.max(0, Math.ceil((end - from) / 3_600_000)) };
 }
 
-export type Clock = '12h' | '24h';
-
 function localeOfCountry(country: string | null | undefined): string | null {
   if (!country || !/^[A-Z]{2}$/.test(country)) return null;
   try {
     return `${new Intl.Locale('und', { region: country }).maximize().language}-${country}`;
-  } catch {
-    return null;
-  }
-}
-
-export function clockOf(country: string | null | undefined): Clock | null {
-  const locale = localeOfCountry(country);
-  if (locale === null) return null;
-  try {
-    const cycle = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions().hourCycle;
-    return cycle === undefined ? null : cycle === 'h11' || cycle === 'h12' ? '12h' : '24h';
   } catch {
     return null;
   }
@@ -291,16 +286,6 @@ export function personWeekStart(locale: string | null | undefined, country: stri
     region = undefined;
   }
   return (region && locale ? firstDayOf(locale) : null) ?? weekStartOf(country) ?? 1;
-}
-
-export function businessLocale(language: string | null | undefined, country: string | null | undefined): string | null {
-  if (!country || !/^[A-Z]{2}$/.test(country)) return null;
-  const base = (language ?? '').trim().toLowerCase().split('-')[0] ?? '';
-  try {
-    return Intl.getCanonicalLocales(`${/^[a-z]{2,3}$/.test(base) ? base : 'en'}-${country}`)[0] ?? `en-${country}`;
-  } catch {
-    return `en-${country}`;
-  }
 }
 
 export type DateOrder = 'dmy' | 'mdy' | 'ymd';

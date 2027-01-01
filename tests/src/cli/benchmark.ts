@@ -8,7 +8,7 @@ import { peerAddress, serve } from './serve.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MeiliError, indexUid, meili, searchIndexFromEnv } from '@mados/search';
 import { native } from '@mados/shared/native';
-import { ADMIN, bootedAt, codeOf, companyName, companyOf, contactId, emailOf, ok, rest, seedAcme, settled } from '../../scale/seed.ts';
+import { ADMIN, bootedAt, codeOf, companyName, companyOf, contactId, emailOf, ok, rest, seedAcme, settled } from '../crm-seed.ts';
 import { boot, type Harness } from '../boot.ts';
 import { restDriver } from '../drivers.ts';
 import { dropDatabase, serverUrl, startRun, templateTarget } from '../database.ts';
@@ -61,7 +61,6 @@ async function loopback(h: Harness, port: number) {
     host: session.host,
     subAccountId: session.subAccountId,
     token: () => {
-      // The test provider issues five-minute sessions.
       if (h.clock.now() - signedAt >= 4 * 60_000) {
         signedAt = h.clock.now();
         login = session.token('rest');
@@ -122,7 +121,6 @@ async function main(): Promise<void> {
   const server = serverUrl();
   const database = await buildSeededDatabase(templateTarget(server), server);
   try {
-    // The bulk fixture writes IDs before the corresponding field values.
     const setup = await boot({ database });
     const seeded = await seedAcme(setup, { contacts, companies, linked: contacts, valued: contacts }).finally(() => setup.close());
     const h = await boot({ database, trust: { trustedProxies: ['127.0.0.1'], peerAddress } });
@@ -175,7 +173,6 @@ async function main(): Promise<void> {
           assert.equal(data.contacts[0]?.id, contactId(index));
         });
         await measure('contacts.list with custom field', workers, async (i) => {
-          // Codes repeat every 5,000 contacts in newest-first order.
           const match = contacts > 100_000 ? contacts - 5_000 + i + 1 : i + 1;
           const filter = { field: seeded.field.key, op: 'is', value: codeOf(match) };
           const data = ok<RecordPage>(await client.call('contacts.list', { filter, limit: 20 }), 'custom field');

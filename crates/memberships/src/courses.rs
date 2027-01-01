@@ -231,7 +231,7 @@ pub fn assignment() -> Schema {
 }
 
 pub fn default_course() -> Value {
-    json!({ "description": "", "comments": true, "autoAdvance": true, "certificateTemplateId": null, "badgeIds": [] })
+    json!({ "description": "", "coverUrl": null, "comments": true, "autoAdvance": true, "certificateTemplateId": null, "badgeIds": [] })
 }
 
 pub fn default_module() -> Value {
@@ -277,6 +277,15 @@ pub struct MemberProgress {
     pub positions: BTreeMap<String, i64>,
     pub passed_quizzes: BTreeSet<String>,
     pub approved_assignments: BTreeSet<String>,
+}
+
+pub const TO_FINISH: [&str; 2] = ["quiz", "assignment"];
+
+impl MemberProgress {
+    pub fn to_finish(&self, lesson: &ObjectRow) -> Vec<&'static str> {
+        let d = lesson_data(lesson);
+        TO_FINISH.into_iter().zip([&self.passed_quizzes, &self.approved_assignments]).filter(|(part, done)| !d[*part].is_null() && !done.contains(&lesson.id)).map(|(part, _)| part).collect()
+    }
 }
 
 pub async fn progress_of(db: &Db, place: &Place, contact_id: &str, course_ids: &[String]) -> Result<MemberProgress, Error> {
@@ -375,19 +384,14 @@ fn rule_state(rule: &Value, at: i64, since: Option<i64>, previous: Option<&str>,
         },
         "after-lesson" => {
             let lesson_id = rule.get("lessonId").and_then(Value::as_str).unwrap_or("");
-            let name = lesson_name(outline, lesson_id).unwrap_or_else(|| "an earlier lesson".to_owned());
-            let needs = rule.get("needs").and_then(Value::as_str).unwrap_or("complete");
-            let done = match needs {
-                "quiz-passed" => progress.passed_quizzes.contains(lesson_id),
-                "assignment-approved" => progress.approved_assignments.contains(lesson_id),
-                _ => progress.completed.contains_key(lesson_id),
+            let Some(lesson) = outline.lessons.iter().find(|l| l.id == lesson_id) else { return LessonState::open() };
+            let gone = |part: &str| lesson_data(lesson)[part].is_null();
+            let (done, what) = match rule.get("needs").and_then(Value::as_str).unwrap_or("complete") {
+                "quiz-passed" => (gone("quiz") || progress.passed_quizzes.contains(lesson_id), "its quiz is passed"),
+                "assignment-approved" => (gone("assignment") || progress.approved_assignments.contains(lesson_id), "its assignment is approved"),
+                _ => (progress.completed.contains_key(lesson_id), "it is complete"),
             };
-            let what = match needs {
-                "quiz-passed" => "its quiz is passed",
-                "assignment-approved" => "its assignment is approved",
-                _ => "it is complete",
-            };
-            if done { LessonState::open() } else { LessonState { open: false, opens_at: None, waiting_for: Some(format!("opens once \"{name}\": {what}")) } }
+            if done { LessonState::open() } else { LessonState { open: false, opens_at: None, waiting_for: Some(format!("opens once \"{}\": {what}", lesson.name)) } }
         }
         _ => LessonState::open(),
     }

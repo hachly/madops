@@ -16,7 +16,7 @@ use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, invalid, json_objec
 use madops_base::runtime::operations::{DERIVED_OPERATION_TTL_MS, derive_operation_id};
 use madops_base::shared::js::{to_fixed, trim};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, SensitiveKind, Sensitivity, Spends, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, SensitiveKind, Sensitivity, Spends, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -166,6 +166,17 @@ async fn attach(db: &Db, place: &Place, ids: &[String], payout_id: &str) -> Resu
         &with_place(place, vec![Param::array(ids), text(payout_id)]),
     )
     .await?;
+    Ok(())
+}
+
+async fn take_back(db: &Db, place: &Place, dues: &[&Due], payout_id: &str, now: &str) -> Result<(), Error> {
+    for d in dues {
+        db.query(
+            "INSERT INTO affiliate_clawbacks (sub_account_id, account_id, payout_id, commission_id, amount_micros, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
+            &with_place(place, vec![text(payout_id), text(&d.commission.id), Param::from(d.due_micros), text(now)]),
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -504,13 +515,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .await?;
             let ids: Vec<String> = list.iter().map(|c| c.id.clone()).collect();
             attach(db, &place, &ids, &id).await?;
-            for d in &dues {
-                db.query(
-                    "INSERT INTO affiliate_clawbacks (sub_account_id, account_id, payout_id, commission_id, amount_micros, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
-                    &with_place(&place, vec![text(&id), text(&d.commission.id), Param::from(d.due_micros), text(&now)]),
-                )
-                .await?;
-            }
+            take_back(db, &place, &dues, &id, &now).await?;
             let payout = PayoutRow::of(&row.ok_or_else(|| Error::other("The affiliate payout vanished as it was made."))?);
             pending.push(payout.clone());
             planned.push(payout);
@@ -599,7 +604,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if want.is_some_and(|w| w <= 0) {
         return Err(invalid("amount", "A payment is an amount more than zero.").into());
     }
-    let (owed, _) = payable(db, &place, &affiliate.id, &now).await?;
+    let (owed, back) = payable(db, &place, &affiliate.id, &now).await?;
     let currency = amount
         .and_then(|a| a.get("currency"))
         .and_then(Value::as_str)
@@ -607,7 +612,9 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .or_else(|| owed.first().map(|c| c.currency.clone()))
         .unwrap_or_else(|| "USD".into());
     let list: Vec<CommissionRow> = owed.into_iter().filter(|c| c.currency == currency).collect();
-    let all: i64 = list.iter().map(net).sum();
+    let dues: Vec<&Due> = back.iter().filter(|d| d.commission.currency == currency).collect();
+    let taken_back: i64 = dues.iter().map(|d| d.due_micros).sum();
+    let all = list.iter().map(net).sum::<i64>() - taken_back;
     let request = derive_operation_id(&ctx.tenant, RECORD_TOOL, &input);
     if all <= 0 {
         let recent = payout_rows(
@@ -633,7 +640,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(invalid("amount", format!("That is more than is payable: {} {currency}.", units(all))).into());
         }
         taken = Vec::new();
-        let mut sum = 0;
+        let mut sum = -taken_back;
         for c in &list {
             if sum >= want {
                 break;
@@ -642,34 +649,34 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
             taken.push(c);
         }
         if sum != want {
-            let mut running = 0;
+            let mut running = -taken_back;
             let sums: Vec<String> = list
                 .iter()
-                .take(6)
-                .map(|c| {
+                .filter_map(|c| {
                     running += net(c);
-                    units(running)
+                    (running > 0).then(|| units(running))
                 })
                 .collect();
-            return Err(invalid("amount", format!("A payment covers whole commissions, oldest first: {} {currency}{}.", sums.join(", "), if list.len() > 6 { ", ..." } else { "" })).into());
+            return Err(invalid("amount", format!("A payment covers whole commissions, oldest first: {} {currency}{}.", sums[..sums.len().min(6)].join(", "), if sums.len() > 6 { ", ..." } else { "" })).into());
         }
     }
-    let total: i64 = taken.iter().map(|c| net(c)).sum();
+    let total = taken.iter().map(|c| net(c)).sum::<i64>() - taken_back;
     let id = new_id();
     db.query(
-        "INSERT INTO affiliate_payouts (sub_account_id, account_id, id, affiliate_id, amount_micros, currency, method, status, note, created_at, settled_at, operation_key)
-         VALUES ($1, $2, $3, $4, $5, $6, 'outside', 'paid', $7, $8, $8, $9)",
+        "INSERT INTO affiliate_payouts (sub_account_id, account_id, id, affiliate_id, amount_micros, currency, method, status, note, created_at, settled_at, operation_key, clawback_micros)
+         VALUES ($1, $2, $3, $4, $5, $6, 'outside', 'paid', $7, $8, $8, $9, $10)",
         &with_place(
             &place,
-            vec![text(&id), text(&affiliate.id), Param::from(total), text(&currency), opt_text(input.get("note").and_then(Value::as_str)), text(&now), text(format!("{request}:{id}"))],
+            vec![text(&id), text(&affiliate.id), Param::from(total), text(&currency), opt_text(input.get("note").and_then(Value::as_str)), text(&now), text(format!("{request}:{id}")), Param::from(taken_back)],
         ),
     )
     .await?;
     let taken_ids: Vec<String> = taken.iter().map(|c| c.id.clone()).collect();
     attach(db, &place, &taken_ids, &id).await?;
+    take_back(db, &place, &dues, &id, &now).await?;
     log_payout(
         &ctx,
-        Logged { id: &id, affiliate_id: &affiliate.id, amount_micros: total, currency: &currency, method: "outside", status: "paid", reason: None, clawback_micros: 0 },
+        Logged { id: &id, affiliate_id: &affiliate.id, amount_micros: total, currency: &currency, method: "outside", status: "paid", reason: None, clawback_micros: taken_back },
         None,
     );
     mark_paid(&ctx, db, &place, &id).await?;
@@ -766,6 +773,7 @@ pub fn tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         on_events: vec![REQUESTED, SETTLED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec![PAY_TOOL, PAYOUT_GET],
         examples: vec![json!({ "eventId": "00000000-0000-7000-8000-000000000000", "type": SETTLED, "recordKind": "payout", "recordId": "00000000-0000-7000-8000-000000000000" })],
         handler: handler(settle_tool),
@@ -796,10 +804,10 @@ pub fn tools() -> Vec<Tool> {
     let record = record_tool(Tool {
         name: RECORD_TOOL,
         title: "Record a payout made elsewhere",
-        description: "Records that an affiliate was paid outside the app (a bank transfer): their oldest payable commissions are marked paid up to the amount (all of them when no amount is given), and no money moves. More than is payable, or an amount that is not a sum of their oldest payable commissions, is refused saying what it could be.",
+        description: "Records that an affiliate was paid outside the app (a bank transfer): their oldest payable commissions are marked paid up to the amount (all of them when no amount is given), less what refunds of commissions already paid take back, and no money moves. More than is payable, or an amount that is not a sum of their oldest payable commissions, is refused saying what it could be.",
         input: z::object([("affiliateId", id()), ("amount", money().optional()), ("note", z::string().trim().max(1000).optional())]),
         output: payout(),
-        tables: vec!["affiliate_payouts", "affiliate_commissions"],
+        tables: vec!["affiliate_payouts", "affiliate_commissions", "affiliate_clawbacks"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A payment made elsewhere happened; record a correction instead."),
         permission: Permission { module: MODULE, action: RoleAction::ManageSettings },

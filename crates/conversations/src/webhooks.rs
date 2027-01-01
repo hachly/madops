@@ -15,6 +15,7 @@ use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use madops_base::digest::sha256_hex;
 
 fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("webhook pattern")
@@ -171,108 +172,6 @@ pub fn named_event(input: &Value, body: Option<&str>, headers: &BTreeMap<String,
     Some(event)
 }
 
-static PROVIDER_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9_-]{2,64}$"));
-static E164: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\+[1-9][0-9]{6,14}$"));
-static PLACE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[\p{L}\p{N} .,'()-]{0,64}$"));
-static ANY: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)^.*$"));
-static NUM_MEDIA: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[0-9]|10)$"));
-static SENT_FROM: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:\+[1-9][0-9]{6,14}|sender-name:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"));
-static MESSAGE_STATUS: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^(?:accepted|scheduled|canceled|queued|sending|sent|failed|delivered|undelivered|receiving|received|read|partially_delivered)$"));
-static API_VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"));
-static SMS_STATUS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z_]{1,24}$"));
-static SEGMENTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9]{1,3}$"));
-static ERROR_CODE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9]{1,6}$"));
-static OPT_OUT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:STOP|START|HELP)$"));
-static MEDIA_FIELD: LazyLock<Regex> = LazyLock::new(|| pattern(r"^Media(ContentType|Url|Flagged)([0-9]+)$"));
-static MEDIA_TYPE_FORM: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9_.+-]{1,64}/[A-Za-z0-9_.+-]{1,128}$"));
-static MEDIA_URL_FORM: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:https://|data:)\S+$"));
-static FLAGGED_FORM: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:true|false)$"));
-
-const INBOUND_REQUIRED: [&str; 6] = ["MessageSid", "AccountSid", "From", "To", "Body", "NumMedia"];
-const STATUS_REQUIRED: [&str; 4] = ["MessageSid", "AccountSid", "From", "MessageStatus"];
-
-fn inbound_form(name: &str) -> Option<&'static Regex> {
-    match name {
-        "MessageSid" | "AccountSid" => Some(&PROVIDER_ID),
-        "From" | "To" => Some(&E164),
-        "Body" => Some(&ANY),
-        "NumMedia" => Some(&NUM_MEDIA),
-        _ => None,
-    }
-}
-
-fn status_form(name: &str) -> Option<&'static Regex> {
-    match name {
-        "MessageSid" | "AccountSid" => Some(&PROVIDER_ID),
-        "From" => Some(&SENT_FROM),
-        "MessageStatus" => Some(&MESSAGE_STATUS),
-        _ => None,
-    }
-}
-
-fn optional_form(name: &str) -> Option<&'static Regex> {
-    match name {
-        "To" => Some(&E164),
-        "ApiVersion" => Some(&API_VERSION),
-        "SmsSid" | "SmsMessageSid" | "MessagingServiceSid" => Some(&PROVIDER_ID),
-        "SmsStatus" => Some(&SMS_STATUS),
-        "NumSegments" => Some(&SEGMENTS),
-        "ErrorCode" => Some(&ERROR_CODE),
-        "FromCity" | "FromState" | "FromZip" | "FromCountry" | "ToCity" | "ToState" | "ToZip" | "ToCountry" => Some(&PLACE),
-        "OptOutType" => Some(&OPT_OUT),
-        _ => None,
-    }
-}
-
-fn twilio_problem(params: &Map<String, Value>) -> Option<String> {
-    let status = params.contains_key("MessageStatus");
-    let required: &[&str] = if status { &STATUS_REQUIRED } else { &INBOUND_REQUIRED };
-    if let Some(missing) = required.iter().find(|name| !params.contains_key(**name)) {
-        return Some(format!("a {} without {missing}", if status { "delivery report" } else { "text" }));
-    }
-    let media = if status { 0.0 } else { js_num(params.get("NumMedia")) };
-    let mut i = 0.0;
-    while i < media {
-        let n = js_number(i);
-        if !params.contains_key(&format!("MediaContentType{n}")) || !params.contains_key(&format!("MediaUrl{n}")) {
-            return Some(format!("media {n} without its type or URL"));
-        }
-        i += 1.0;
-    }
-    for name in madops_base::js::js_keys(params) {
-        let value = params.get(name).and_then(Value::as_str).unwrap_or("");
-        let form = if status { status_form(name) } else { inbound_form(name) }.or_else(|| optional_form(name));
-        if let Some(form) = form {
-            if !form.is_match(value) {
-                return Some(format!("{name} is not in its form"));
-            }
-            continue;
-        }
-        let fits = MEDIA_FIELD.captures(name).is_some_and(|m| {
-            let index = z::string_to_number(&m[2]);
-            let kind = match &m[1] {
-                "ContentType" => &MEDIA_TYPE_FORM,
-                "Url" => &MEDIA_URL_FORM,
-                _ => &FLAGGED_FORM,
-            };
-            !(index >= media) && kind.is_match(value)
-        });
-        if !fits {
-            return Some(format!("{name} is not a parameter the carrier sends"));
-        }
-    }
-    None
-}
-
-pub fn twilio_message() -> z::Schema {
-    z::record(z::string(), z::string()).super_refine(|params, ctx| {
-        if let Some(problem) = params.as_object().and_then(twilio_problem) {
-            ctx.add_issue(z::Issue::custom(problem));
-        }
-    })
-}
-
 fn verify_madops(secret: &str, body: &str, signature: &str, now_seconds: i64) -> bool {
     let parts = signed_parts(signature);
     let Some(t) = whole_number(parts.get("t").and_then(|v| v.as_deref())) else { return false };
@@ -284,7 +183,9 @@ fn verify_madops(secret: &str, body: &str, signature: &str, now_seconds: i64) ->
 
 pub fn event_verifies(event: &NamedEvent, secrets: &[String], urls: &[String], now_seconds: i64) -> bool {
     match event.provider.as_str() {
-        "twilio" => twilio_signature_matches(&Value::Object(event.body.clone()), &event.signature, secrets, urls, &twilio_message()).is_some(),
+        "twilio" => {
+            (event.body.contains_key("NumMedia") || event.body.contains_key("MessageStatus")) && twilio_signature_matches(&Value::Object(event.body.clone()), &event.signature, secrets, urls)
+        }
         "telnyx" => {
             if telnyx_text_event().parse(&Value::Object(event.body.clone())).is_err() {
                 return false;
@@ -315,10 +216,6 @@ fn stable(value: &Value) -> String {
         }
         other => stringify(other),
     }
-}
-
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn event_id_of(provider: &str, reference: &str, body: &Map<String, Value>) -> String {
@@ -373,9 +270,27 @@ pub struct Inbound {
     pub user_id: Option<String>,
     pub opt_out: Option<String>,
     pub last_name: Option<String>,
+    pub username: Option<String>,
     pub reply_to: Option<(String, Option<String>)>,
     pub share: Option<Share>,
     pub changed_to: Option<String>,
+    pub own_phone: Option<String>,
+}
+
+fn from_ad(message: &Map<String, Value>) -> Option<Share> {
+    let referral = record(message.get("referral"));
+    let whatsapp = field(referral, "source_type").and_then(Value::as_str) == Some("ad");
+    let ad_ref = text(field(referral, if whatsapp { "source_id" } else { "ad_id" }))?;
+    let title = clip(text(field(referral, "headline")).or_else(|| text(field(record(field(referral, "ads_context_data")), "ad_title"))));
+    Some(Share { kind: "ad", title, url: https(field(referral, "source_url")), media_id: Some(ad_ref) })
+}
+
+fn came_from(message: &Map<String, Value>) -> Option<Share> {
+    let referral = record(message.get("referral"));
+    let asked = field(record(field(record(message.get("context")), "referred_product")), "product_retailer_id");
+    let product = field(record(field(referral, "product")), "id").or(asked);
+    let named = |kind: &'static str, title: Option<&Value>| clip(text(title)).map(|title| Share { kind, title: Some(title), url: None, media_id: None });
+    from_ad(message).or_else(|| named("product", product)).or_else(|| named("referral", field(referral, "ref")))
 }
 
 #[derive(Clone, Debug)]
@@ -383,14 +298,16 @@ pub enum ChannelEvent {
     Message(Inbound),
     Edit { by: Option<String>, external_id: String, body: String, at: Option<String>, media: Option<Vec<Media>>, share: Option<Option<Share>> },
     Unsent { by: Option<String>, external_id: String, at: Option<String> },
-    Echo { to: String, body: String, external_id: String, at: Option<String>, media: Vec<Media>, share: Option<Share> },
+    Opened { by: String, share: Share },
+    Echo { to: String, body: String, external_id: String, at: Option<String>, media: Vec<Media>, share: Option<Share>, reply_to: Option<String> },
     Reaction { by: String, on: String, emoji: Option<String>, own: bool },
-    Status { to: Option<String>, provider_id: String, status: &'static str, reason: Option<String>, error_code: Option<String>, reference: Option<String> },
+    Status { to: Option<String>, provider_id: String, status: &'static str, reason: Option<String>, error_code: Option<String>, reference: Option<String>, at: Option<String> },
     Read { by: String, until: String },
     Account { status: Option<&'static str>, reason: Option<String>, quality: Option<Value>, standing: Option<Value> },
     Template { name: String, language: String, outcome: &'static str, reason: Option<String>, category: Option<&'static str> },
-    History { party: String, name: Option<String>, outbound: bool, body: String, external_id: String, at: Option<String> },
+    History { party: String, outbound: bool, body: String, external_id: String, at: Option<String> },
     Contact { phone: String, name: Option<String> },
+    Marketing { phone: Option<String>, user_id: Option<String>, on: bool, said: Option<String>, at: Option<String> },
 }
 
 impl ChannelEvent {
@@ -401,6 +318,7 @@ impl ChannelEvent {
             ChannelEvent::Edit { .. } => "edit",
             ChannelEvent::Unsent { .. } => "unsent",
             ChannelEvent::Echo { .. } => "echo",
+            ChannelEvent::Opened { .. } => "opened",
             ChannelEvent::Reaction { .. } => "reaction",
             ChannelEvent::Status { .. } => "status",
             ChannelEvent::Read { .. } => "read",
@@ -408,6 +326,7 @@ impl ChannelEvent {
             ChannelEvent::Template { .. } => "template",
             ChannelEvent::History { .. } => "history",
             ChannelEvent::Contact { .. } => "contact",
+            ChannelEvent::Marketing { .. } => "marketing",
         }
     }
 }
@@ -513,7 +432,7 @@ fn cannot_show(label: &str, what: Option<&str>) -> String {
     format!("{label} sent something that can't be shown here yet{said}; open {label} to see it.")
 }
 
-fn clip(value: Option<String>) -> Option<String> {
+pub fn clip(value: Option<String>) -> Option<String> {
     let t = trim(value.as_deref().unwrap_or("")).to_owned();
     if t.is_empty() { None } else { Some(slice(&t, 0, Some(1000))) }
 }
@@ -550,6 +469,10 @@ fn telegram_events(update: &Map<String, Value>) -> Vec<ChannelEvent> {
         if status == Some("kicked") || status == Some("left") {
             return vec![account(Some("revoked"), Some(text(update.get("reason")).unwrap_or_else(|| "The bot was removed.".to_owned())), None, None)];
         }
+    }
+    if let Some(told) = record(update.get("account")).filter(|_| text(update.get("bot")).is_some()) {
+        let status = ["healthy", "failing", "revoked"].into_iter().find(|status| told.get("status").and_then(Value::as_str) == Some(status));
+        return status.map(|status| account(Some(status), text(told.get("reason")), None, None)).into_iter().collect();
     }
     let edited = record(update.get("edited_message"));
     let Some(message) = edited.or_else(|| record(update.get("message"))) else { return Vec::new() };
@@ -589,12 +512,18 @@ fn telegram_events(update: &Map<String, Value>) -> Vec<ChannelEvent> {
     }
     let location = record(message.get("location"));
     let sticker = record(message.get("sticker"));
+    let contact = record(message.get("contact"));
+    let phone = text(field(contact, "phone_number")).map(|p| wa_number(&p));
     let share = location.map(|l| Share { kind: "location", title: None, url: map_link(l.get("latitude"), l.get("longitude")), media_id: None });
     let body = text(message.get("text")).or_else(|| text(message.get("caption"))).unwrap_or_else(|| {
         if let Some(sticker) = sticker {
             ["Sticker".to_owned()].into_iter().chain(text(sticker.get("emoji"))).collect::<Vec<_>>().join(" ")
         } else if location.is_some() {
-            "Location".to_owned()
+            let venue = record(message.get("venue"));
+            place_words(text(field(venue, "title")), text(field(venue, "address")))
+        } else if contact.is_some() {
+            let card = [text(field(contact, "first_name")), text(field(contact, "last_name")), phone.clone()];
+            format!("Shared contact: {}", card.into_iter().flatten().collect::<Vec<_>>().join(" "))
         } else if !media.is_empty() {
             String::new()
         } else {
@@ -604,8 +533,7 @@ fn telegram_events(update: &Map<String, Value>) -> Vec<ChannelEvent> {
     if edited.is_some() {
         return vec![ChannelEvent::Edit { by: Some(from), external_id, body, at: iso(message.get("edit_date")), media: Some(media), share: Some(share) }];
     }
-    let username = text(field(sender, "username"));
-    let name = text(field(sender, "first_name")).or_else(|| username.map(|u| format!("@{u}")));
+    let name = text(field(sender, "first_name"));
     let last_name = text(field(sender, "last_name")).map(|l| slice(&l, 0, Some(200))).filter(|l| !l.is_empty());
     let replied = record(message.get("reply_to_message"));
     let reply_id = text(field(replied, "message_id"));
@@ -613,7 +541,9 @@ fn telegram_events(update: &Map<String, Value>) -> Vec<ChannelEvent> {
     vec![ChannelEvent::Message(Inbound {
         name: name.map(|n| slice(&n, 0, Some(200))),
         last_name,
+        username: username_in(sender),
         reply_to: reply_id.map(|r| (format!("{from}:{r}"), quote)),
+        own_phone: phone.filter(|_| text(field(contact, "user_id")).as_ref() == Some(&from)),
         from,
         external_id,
         body,
@@ -644,6 +574,11 @@ fn plain(body: String) -> Content {
     Content { body, media: Vec::new(), share: None }
 }
 
+fn place_words(name: Option<String>, address: Option<String>) -> String {
+    let place: Vec<String> = [name, address].into_iter().flatten().collect();
+    if place.is_empty() { "Location".to_owned() } else { format!("Location: {}", place.join(", ")) }
+}
+
 fn whatsapp_content(m: &Map<String, Value>, id: &str) -> Content {
     let kind = text(m.get("type")).unwrap_or_else(|| "text".to_owned());
     let said = text(field(record(m.get("text")), "body"));
@@ -668,10 +603,8 @@ fn whatsapp_content(m: &Map<String, Value>, id: &str) -> Content {
         }
         "location" => {
             let l = record(m.get("location"));
-            let place: Vec<String> = [text(field(l, "name")), text(field(l, "address"))].into_iter().flatten().collect();
-            let place = place.join(", ");
             Content {
-                body: if place.is_empty() { "Location".to_owned() } else { format!("Location: {place}") },
+                body: place_words(text(field(l, "name")), text(field(l, "address"))),
                 media: Vec::new(),
                 share: Some(Share { kind: "location", title: None, url: map_link(field(l, "latitude"), field(l, "longitude")).or_else(|| https(field(l, "url"))), media_id: None }),
             }
@@ -746,22 +679,36 @@ fn whatsapp_reaction(m: &Map<String, Value>) -> Option<(String, Option<String>)>
     Some((on, text(field(reaction, "emoji"))))
 }
 
+fn stops_replies(value: &Map<String, Value>) -> bool {
+    let mut kinds = records_of(value.get("restriction_info")).filter_map(|r| text(field(r, "restriction_type"))).peekable();
+    kinds.peek().is_none() || kinds.any(|kind| kind == "RESTRICTED_CUSTOMER_INITIATED_MESSAGING")
+}
+
+fn restricted_until(value: &Map<String, Value>) -> Option<String> {
+    records_of(value.get("restriction_info"))
+        .filter(|r| text(field(*r, "restriction_type")).is_none_or(|kind| kind == "RESTRICTED_CUSTOMER_INITIATED_MESSAGING"))
+        .map(|r| iso(field(r, "expiration")))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .max()
+}
+
 fn account_update(value: &Map<String, Value>) -> Option<(&'static str, &'static str)> {
     let event = text(value.get("event")).unwrap_or_default().to_uppercase();
     match event.as_str() {
         "PARTNER_REMOVED" | "PARTNER_APP_UNINSTALLED" | "ACCOUNT_DELETED" => Some(("revoked", "The business removed our access to its WhatsApp account in WhatsApp Manager.")),
         "DISABLED_UPDATE" => {
             let state = text(field(record(value.get("ban_info")), "waba_ban_state")).unwrap_or_default();
-            Some((
-                "failing",
-                if state == "SCHEDULE_FOR_DISABLE" {
-                    "WhatsApp scheduled this business account to be disabled; see WhatsApp Manager."
-                } else {
-                    "WhatsApp disabled this business account; see WhatsApp Manager."
-                },
-            ))
+            if state == "REINSTATE" {
+                return Some(("healthy", ""));
+            }
+            if state == "SCHEDULE_FOR_DISABLE" {
+                return Some(("healthy", "WhatsApp scheduled this business account to be disabled; see WhatsApp Manager."));
+            }
+            Some(("failing", "WhatsApp disabled this business account; see WhatsApp Manager."))
         }
-        "ACCOUNT_RESTRICTION" | "ACCOUNT_VIOLATION" => Some(("failing", "WhatsApp restricted this business account for a policy violation; see WhatsApp Manager.")),
+        "ACCOUNT_RESTRICTION" if !stops_replies(value) => None,
+        "ACCOUNT_RESTRICTION" => Some(("failing", "WhatsApp restricted this business account for a policy violation; see WhatsApp Manager.")),
         _ => None,
     }
 }
@@ -790,11 +737,16 @@ fn shared_once(first: Option<Share>, next: Share) -> Share {
         Some(first) if first.kind == next.kind => Share {
             kind: first.kind,
             title: first.title.or(next.title),
-            url: first.url,
+            url: first.url.or(next.url),
             media_id: first.media_id.or(next.media_id),
         },
         Some(first) => first,
     }
+}
+
+fn is_meta_page(url: &str) -> bool {
+    let host = madops_base::front::start::whatwg_url(url).map(|u| u.hostname).unwrap_or_default();
+    ["instagram.com", "www.instagram.com", "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.watch"].contains(&host.as_str())
 }
 
 fn meta_content(message: &Map<String, Value>, label: &str) -> Content {
@@ -827,7 +779,8 @@ fn meta_content(message: &Map<String, Value>, label: &str) -> Content {
         let url = https(payload.get("url"));
         if let Some(shared) = shared_kind(&kind) {
             let media_id = text(payload.get("reel_video_id")).or_else(|| text(payload.get("ig_post_media_id"))).or_else(|| text(payload.get("post_id"))).or_else(|| text(payload.get("id")));
-            share = Some(shared_once(share.take(), Share { kind: shared, title: clip(text(payload.get("title"))), url: None, media_id }));
+            let (page, url) = if url.as_deref().is_some_and(is_meta_page) { (url, None) } else { (None, url) };
+            share = Some(shared_once(share.take(), Share { kind: shared, title: clip(text(payload.get("title"))), url: page, media_id }));
             if let Some(url) = url {
                 file(&mut media, url, shared_file(shared));
             }
@@ -855,14 +808,26 @@ fn meta_content(message: &Map<String, Value>, label: &str) -> Content {
                 }
             }
             "template" => {
+                let products = list(field(record(payload.get("product")), "elements"));
+                for product in products.iter().map(Value::as_object) {
+                    let title: Vec<String> = [text(field(product, "title")), text(field(product, "subtitle"))].into_iter().flatten().collect();
+                    share = Some(shared_once(share.take(), Share { kind: "product", title: clip(Some(title.join(", "))), url: None, media_id: None }));
+                    if let Some(url) = https(field(product, "image_url")) {
+                        file(&mut media, url, "image");
+                    }
+                }
                 let mut parts: Vec<String> = text(payload.get("text")).into_iter().collect();
-                for e in list(payload.get("elements")) {
+                for e in list(payload.get("elements")).iter().chain(list(field(record(payload.get("generic")), "elements"))) {
                     let e = e.as_object();
                     parts.extend(text(field(e, "title")));
                     parts.extend(text(field(e, "subtitle")));
+                    parts.extend(list(field(e, "buttons")).iter().filter_map(|b| text(b.get("title"))).map(|b| format!("[{b}]")));
+                    if let Some(url) = https(field(e, "image_url")) {
+                        file(&mut media, url, "image");
+                    }
                 }
                 if parts.is_empty() {
-                    unshown = true;
+                    unshown |= products.is_empty();
                 } else {
                     words.push(parts.join("\n"));
                 }
@@ -893,7 +858,7 @@ fn reaction_emoji(name: &str) -> Option<&'static str> {
         "love" => Some("\u{2764}\u{fe0f}"),
         "like" => Some("\u{1f44d}"),
         "dislike" => Some("\u{1f44e}"),
-        "smile" => Some("\u{1f606}"),
+        "smile" | "laugh" => Some("\u{1f606}"),
         "wow" => Some("\u{1f62e}"),
         "sad" => Some("\u{1f622}"),
         "angry" => Some("\u{1f620}"),
@@ -923,6 +888,10 @@ fn wa_number(id: &str) -> String {
 
 static THREAD_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9]{7,15}$"));
 static BOOK_PHONE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\+?[0-9]{7,15}$"));
+
+fn username_in(person: Option<&Map<String, Value>>) -> Option<String> {
+    text(field(person, "username")).map(|u| format!("@{u}"))
+}
 
 fn records_of(value: Option<&Value>) -> impl Iterator<Item = Option<&Map<String, Value>>> {
     list(value).iter().map(Value::as_object)
@@ -969,13 +938,15 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                         .and_then(|c| record(field(*c, "profile")));
                     out.push(ChannelEvent::Message(Inbound {
                         from: sender,
-                        name: text(field(profile, "name")).or_else(|| text(field(profile, "username"))),
+                        name: text(field(profile, "name")),
+                        username: username_in(profile),
                         body: content.body,
                         external_id: id,
                         at: iso(m.get("timestamp")),
                         media: content.media,
                         user_id: user_id.clone(),
-                        share: content.share,
+                        reply_to: text(field(record(m.get("context")), "id")).map(|id| (id, None)),
+                        share: came_from(m).or(content.share),
                         changed_to: changed_number(m),
                         ..Inbound::default()
                     }));
@@ -993,7 +964,25 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                         reason: details.or_else(|| text(field(error, "title"))).or_else(|| text(field(error, "message"))),
                         error_code: text(field(error, "code")),
                         reference: text(s.get("biz_opaque_callback_data")),
+                        at: iso(s.get("timestamp")),
                     });
+                }
+            } else if kind == "user_preferences" {
+                for p in records_of(value.get("user_preferences")) {
+                    let on = match text(field(p, "value")).as_deref() {
+                        Some("stop") => false,
+                        Some("resume") => true,
+                        _ => continue,
+                    };
+                    if text(field(p, "category")).as_deref() == Some("marketing_messages") {
+                        out.push(ChannelEvent::Marketing {
+                            phone: text(field(p, "wa_id")),
+                            user_id: text(field(p, "user_id")),
+                            on,
+                            said: text(field(p, "detail")),
+                            at: iso(field(p, "timestamp")),
+                        });
+                    }
                 }
             } else if kind == "smb_message_echoes" {
                 for m in records_of(value.get("message_echoes")) {
@@ -1005,7 +994,7 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                         continue;
                     }
                     let content = whatsapp_content(m, &id);
-                    out.push(ChannelEvent::Echo { to: wa_number(&to), body: content.body, external_id: id, at: iso(m.get("timestamp")), media: content.media, share: content.share });
+                    out.push(ChannelEvent::Echo { to: wa_number(&to), body: content.body, external_id: id, at: iso(m.get("timestamp")), media: content.media, share: content.share, reply_to: text(field(record(m.get("context")), "id")) });
                 }
             } else if kind == "history" {
                 let mine = digits_of(text(field(record(value.get("metadata")), "display_phone_number")));
@@ -1036,7 +1025,7 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                             if said.is_empty() {
                                 continue;
                             }
-                            out.push(ChannelEvent::History { party: wa_number(&person), name: text(field(context, "username")), outbound, body: said, external_id: id, at: iso(m.get("timestamp")) });
+                            out.push(ChannelEvent::History { party: wa_number(&person), outbound, body: said, external_id: id, at: iso(m.get("timestamp")) });
                         }
                     }
                 }
@@ -1058,9 +1047,11 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                 let changed = text(value.get("comment_id")).or_else(|| text(value.get("id")));
                 let author = text(field(record(value.get("from")), "id"));
                 let by = if author == own { None } else { author.clone() };
+                let content = comment_content(value, if channel == Some("facebook") { "Facebook" } else { network_label(channel) });
                 if let Some(changed) = changed.clone().filter(|_| verb == "edited" || verb == "edit") {
                     let when = value.get("created_time").filter(|v| !v.is_null()).or_else(|| entry.get("time"));
-                    out.push(ChannelEvent::Edit { by, external_id: changed, body: text(value.get("message")).unwrap_or_default(), at: iso(when), media: None, share: None });
+                    let media = (!content.media.is_empty()).then_some(content.media);
+                    out.push(ChannelEvent::Edit { by, external_id: changed, body: content.body, at: iso(when), media, share: None });
                     continue;
                 }
                 if let Some(changed) = changed.filter(|_| verb == "remove") {
@@ -1078,10 +1069,14 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                     continue;
                 }
                 let post = text(value.get("post_id")).or_else(|| text(field(record(value.get("media")), "id"))).unwrap_or_else(|| id.clone());
+                let answers = text(value.get("parent_id")).filter(|parent| *parent != post);
                 out.push(ChannelEvent::Message(Inbound {
                     from: from_id,
-                    name: text(field(from, "name")).or_else(|| text(field(from, "username"))),
-                    body: text(value.get("message")).or_else(|| text(value.get("text"))).unwrap_or_default(),
+                    name: text(field(from, "name")),
+                    username: username_in(from),
+                    body: content.body,
+                    media: content.media,
+                    reply_to: answers.map(|parent| (parent, None)),
                     external_id: id,
                     at: iso(entry.get("time")),
                     post_id: Some(post),
@@ -1100,11 +1095,13 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                 });
                 let limit = [value.get("messagingLimit"), value.get("messaging_limit"), value.get("current_limit")].into_iter().flatten().find(|v| !v.is_null());
                 if let Some(r) = r {
-                    out.push(account(Some("healthy"), None, Some(json!({ "rating": r, "messagingLimit": messaging_limit(limit) })), None));
+                    out.push(account(None, None, Some(json!({ "rating": r, "messagingLimit": messaging_limit(limit) })), None));
                 }
                 if kind == "account_update" {
                     if let Some((status, reason)) = account_update(value) {
-                        out.push(account(Some(status), Some(reason.to_owned()), None, None));
+                        let warning = status == "healthy" && !reason.is_empty();
+                        let standing = (!warning).then(|| json!({ "restrictedUntil": restricted_until(value) }));
+                        out.push(account(Some(status), Some(reason.to_owned()).filter(|reason| !reason.is_empty()), None, standing));
                     }
                     let said = value.get("business_verification_status").filter(|v| !v.is_null()).or_else(|| field(record(value.get("business_verification")), "status"));
                     if let Some(verification) = verification_of(said) {
@@ -1115,8 +1112,11 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                 let decision = text(value.get("decision")).unwrap_or_default().to_uppercase();
                 let name_status = match decision.as_str() {
                     "APPROVED" => Some("approved"),
-                    "REJECTED" => Some("declined"),
-                    "DEFERRED" | "PENDING" => Some("pending-review"),
+                    "REJECTED" | "DECLINED" => Some("declined"),
+                    "DEFERRED" | "PENDING" | "PENDING_REVIEW" => Some("pending-review"),
+                    "AVAILABLE_WITHOUT_REVIEW" => Some("available-without-review"),
+                    "EXPIRED" => Some("expired"),
+                    "NONE" => Some("none"),
                     _ => None,
                 };
                 if let Some(name_status) = name_status {
@@ -1168,7 +1168,7 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                     out.push(ChannelEvent::Unsent { by: None, external_id: mid, at: iso(e.get("timestamp")) });
                 } else if let (Some(to), Some(mid)) = (to, mid) {
                     let content = meta_content(message, label);
-                    out.push(ChannelEvent::Echo { to, external_id: mid, at: iso(e.get("timestamp")), body: content.body, media: content.media, share: content.share });
+                    out.push(ChannelEvent::Echo { to, external_id: mid, at: iso(e.get("timestamp")), body: content.body, media: content.media, share: content.share, reply_to: text(field(record(message.get("reply_to")), "mid")) });
                 }
                 continue;
             }
@@ -1179,14 +1179,17 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                         continue;
                     }
                     let content = meta_content(message, label);
+                    let came = came_from(message);
+                    let link = content.share.as_ref().filter(|_| came.is_some()).and_then(|s| s.url.clone());
                     out.push(ChannelEvent::Message(Inbound {
                         from: sender,
-                        body: content.body,
+                        body: Some(content.body).filter(|b| !b.is_empty()).into_iter().chain(link).collect::<Vec<_>>().join("\n"),
                         external_id: mid,
                         at: iso(e.get("timestamp")),
                         media: content.media,
                         post_id: text(field(record(field(record(message.get("reply_to")), "story")), "id")),
-                        share: content.share,
+                        reply_to: text(field(record(message.get("reply_to")), "mid")).map(|id| (id, None)),
+                        share: came.or(content.share),
                         ..Inbound::default()
                     }));
                     continue;
@@ -1223,8 +1226,13 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
                     body: text(postback.get("title")).or_else(|| text(postback.get("payload"))).unwrap_or_default(),
                     external_id: id,
                     at: iso(e.get("timestamp")),
+                    share: came_from(postback),
                     ..Inbound::default()
                 }));
+                continue;
+            }
+            if let (Some(share), Some(by)) = (came_from(e).filter(|s| s.kind == "referral"), sender.clone()) {
+                out.push(ChannelEvent::Opened { by, share });
                 continue;
             }
             let receipt = record(e.get("delivery")).or_else(|| record(e.get("read")));
@@ -1245,12 +1253,20 @@ fn meta_events(body: &Map<String, Value>) -> Vec<ChannelEvent> {
             let state = delivery_state(&said);
             for mid in mids {
                 if let (Some(id), Some(state)) = (text(Some(mid)), state) {
-                    out.push(ChannelEvent::Status { to: None, provider_id: id, status: state, reason: text(e.get("reason")), error_code: None, reference: None });
+                    out.push(ChannelEvent::Status { to: None, provider_id: id, status: state, reason: text(e.get("reason")), error_code: None, reference: None, at: None });
                 }
             }
         }
     }
     out
+}
+
+fn comment_content(value: &Map<String, Value>, label: &str) -> Content {
+    let named = |kind: &str, url: Option<&Value>| https(url).map(|url| json!({ "type": kind, "payload": { "url": url } }));
+    let photos = value.get("photo").into_iter().chain(list(value.get("photos"))).filter_map(|url| named("image", Some(url)));
+    let attached: Vec<Value> = photos.chain(named("video", value.get("video"))).collect();
+    let message = json!({ "text": text(value.get("message")).or_else(|| text(value.get("text"))), "attachments": attached });
+    meta_content(message.as_object().unwrap_or(value), label)
 }
 
 static DATA_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)^data:([^,]*),"));
@@ -1304,6 +1320,10 @@ fn media_name(url: &str) -> Option<String> {
     if name.is_empty() || name == "." || name == ".." { None } else { Some(name) }
 }
 
+fn with_missed(said: String, missed: bool) -> String {
+    if missed { [said.as_str(), UNREAD_FILE].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n") } else { said }
+}
+
 pub fn channel_events(provider: &str, body: &Map<String, Value>) -> Vec<ChannelEvent> {
     match provider {
         "telnyx" => {
@@ -1318,11 +1338,12 @@ pub fn channel_events(provider: &str, body: &Map<String, Value>) -> Vec<ChannelE
                     reference: get("ref"),
                     reason: get("reason"),
                     error_code: get("errorCode"),
+                    at: None,
                 }];
             }
             let said = get("text").unwrap_or_default();
             let missed = event.get("missedMedia") == Some(&Value::Bool(true));
-            let message = if missed { [said.as_str(), UNREAD_FILE].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n") } else { said };
+            let message = with_missed(said, missed);
             let media = list(event.get("media"))
                 .iter()
                 .map(|m| Media {
@@ -1340,8 +1361,10 @@ pub fn channel_events(provider: &str, body: &Map<String, Value>) -> Vec<ChannelE
             let Some(sid) = text(body.get("MessageSid")) else { return Vec::new() };
             if body.contains_key("MessageStatus") {
                 let state = body.get("MessageStatus").and_then(Value::as_str).and_then(delivery_state);
+                let reference = text(body.get("Reference"));
+                let to = reference.as_ref().and_then(|_| text(body.get("To")));
                 return state
-                    .map(|status| ChannelEvent::Status { to: None, provider_id: sid, status, reason: None, error_code: text(body.get("ErrorCode")), reference: None })
+                    .map(|status| ChannelEvent::Status { to, provider_id: sid, status, reason: None, error_code: text(body.get("ErrorCode")), reference, at: None })
                     .into_iter()
                     .collect();
             }
@@ -1349,23 +1372,26 @@ pub fn channel_events(provider: &str, body: &Map<String, Value>) -> Vec<ChannelE
             let count = z::string_to_number(&text(body.get("NumMedia")).unwrap_or_else(|| "0".to_owned()));
             let upto = if count.is_finite() && count.trunc() == count { count.min(10.0) } else { 0.0 };
             let mut media = Vec::new();
+            let mut missed = false;
             let mut i = 0.0;
             while i < upto {
                 let n = js_number(i);
+                i += 1.0;
                 let url = text(body.get(&format!("MediaUrl{n}"))).unwrap_or_default();
-                let content_type = text(body.get(&format!("MediaContentType{n}"))).unwrap_or_else(|| "application/octet-stream".to_owned());
-                let data = DATA_BASE64.captures(&url).map(|c| c[1].to_owned());
+                let Some(data) = DATA_BASE64.captures(&url).map(|c| c[1].to_owned()) else {
+                    missed = true;
+                    continue;
+                };
                 media.push(Media {
-                    file_name: media_name(&url).unwrap_or_else(|| format!("media-{}", js_number(i + 1.0))),
-                    content_type,
-                    content_base64: data.unwrap_or_default(),
+                    file_name: media_name(&url).unwrap_or_else(|| format!("media-{}", js_number(i))),
+                    content_type: text(body.get(&format!("MediaContentType{n}"))).unwrap_or_else(|| "application/octet-stream".to_owned()),
+                    content_base64: data,
                     flagged: body.get(&format!("MediaFlagged{n}")).and_then(Value::as_str) == Some("true"),
                     source: None,
                 });
-                i += 1.0;
             }
             let opt_out = body.get("OptOutType").and_then(Value::as_str).filter(|o| *o == "STOP" || *o == "START").map(str::to_owned);
-            vec![ChannelEvent::Message(Inbound { from, body: text(body.get("Body")).unwrap_or_default(), external_id: sid, media, opt_out, ..Inbound::default() })]
+            vec![ChannelEvent::Message(Inbound { from, body: with_missed(text(body.get("Body")).unwrap_or_default(), missed), external_id: sid, media, opt_out, ..Inbound::default() })]
         }
         "telegram" => telegram_events(body),
         "tiktok" => {
@@ -1389,7 +1415,7 @@ pub fn channel_events(provider: &str, body: &Map<String, Value>) -> Vec<ChannelE
                 let id = text(content.get("message_id"));
                 let state = content.get("status").and_then(Value::as_str).and_then(delivery_state);
                 return match (id, state) {
-                    (Some(id), Some(status)) => vec![ChannelEvent::Status { to: None, provider_id: id, status, reason: text(content.get("reason")), error_code: None, reference: None }],
+                    (Some(id), Some(status)) => vec![ChannelEvent::Status { to: None, provider_id: id, status, reason: text(content.get("reason")), error_code: None, reference: None, at: None }],
                     _ => Vec::new(),
                 };
             }

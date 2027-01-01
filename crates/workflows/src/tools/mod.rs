@@ -5,9 +5,14 @@
 pub mod ab_tests;
 pub mod acting;
 pub mod ai_step;
+pub mod appointments;
+pub mod approvals;
+pub mod at_once;
+pub mod catch_up;
 pub mod common;
 pub mod enrollments;
 pub mod failures;
+pub mod group_actions;
 pub mod files;
 pub mod inbound;
 pub mod misc;

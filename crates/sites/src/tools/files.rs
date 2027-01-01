@@ -9,36 +9,40 @@ use madops_base::Module;
 use madops_base::context::{Ctx, kept};
 use madops_base::db::Param;
 use madops_base::error::Error;
+use madops_base::js::node_base64;
 use madops_base::json::js_cmp;
 use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
 use madops_base::record::schemas::ID;
-use madops_base::record::{EXAMPLE_ID, db_of, not_found, one, place_of, record_tool, rows};
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, db_of, not_found, one, place_of, record_tool, rows};
 use madops_base::shared::css::scoped_css_problem;
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tenant::PrincipalKind;
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::ids::new_id;
 use madops_base::z::{self, Schema};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::blocks::without_ids;
 use crate::components::{MAX_COMPONENT_BYTES, SITE_PACKAGES};
 use crate::deps::{deps, now_iso, pages_out, project_out};
+use crate::form_host::tokens_of;
 use crate::format::{
     FileKind, Files, MANIFEST_FILE, MAX_ASSET_BYTES, MAX_CODE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, Problem, SITE_FILE, STYLE_FILE, file_kind, keys, manifest_schema, page_id_of, page_of,
-    page_path, read_json, seo_schema, site_of, styles_of, visible_file, write_json,
+    page_path, read_json, seo_schema, site_of, styles_of, visible_file, write_json, UPLOADED,
 };
 use crate::languages::translate;
 use crate::library::library;
 use crate::save::{ProblemMap, SaveOptions, place_of_problem, refuse, save_files};
 use crate::schemas::{document, file_in, file_listed, file_out, page_input, project, project_type, site_page, version};
+use crate::starters::{PAGE_KINDS, page_of_kind, sign_up_form};
 use crate::store::{LoadOptions, MODULE, ProjectRow, require_project, version_of, versions_of};
 use crate::tools::editor::{check_locks, pages_touched, project_of_input};
+use crate::tools::projects::new_form;
+use crate::tools::publish::{Upload, keep_upload, read_first, uploaded_files};
+use madops_base::json::text_of as text;
 
 const SAVE_WARNINGS: [&str; 6] = ["no-title", "shared-title", "several-main-headings", "untranslated", "never-shown", "parts-removed"];
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
 
 pub fn int(input: &Value, key: &str) -> Option<i64> {
     input.get(key).and_then(Value::as_f64).map(|n| n as i64)
@@ -133,6 +137,31 @@ pub fn visible_files(files: &Files) -> Vec<Value> {
         .collect()
 }
 
+fn as_text(path: &str) -> bool {
+    let end = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(end.as_str(), "html" | "htm" | "css" | "js" | "mjs" | "json" | "webmanifest" | "txt" | "xml" | "csv" | "vtt" | "svg")
+}
+
+fn uploaded_file(path: &str, file: &Value) -> Value {
+    let end = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let kind = match end.as_str() {
+        "html" | "htm" => "page",
+        "css" => "style",
+        _ if as_text(path) => "text",
+        _ => "asset",
+    };
+    let body = text(file, "body");
+    let content = if as_text(path) { String::from_utf8_lossy(&node_base64(body)).into_owned() } else { body.to_owned() };
+    json!({ "path": path, "kind": kind, "content": content })
+}
+
+async fn files_of(ctx: &Ctx, files: &Files) -> Result<Vec<Value>, Error> {
+    let Some(raw) = files.get(UPLOADED).and_then(Value::as_str) else { return Ok(visible_files(files)) };
+    let mut out: Vec<Value> = uploaded_files(ctx, &*deps(ctx)?, raw).await?.0.iter().map(|(path, file)| uploaded_file(path, file)).collect();
+    out.sort_by(|a, b| js_cmp(text(a, "path"), text(b, "path")));
+    Ok(out)
+}
+
 static PAGE_NAME_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pages\.\d+\.name$").expect("name at"));
 static PAGE_PATH_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pages\.\d+\.path$").expect("path at"));
 static MANIFEST_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(pages|notFound|redirects)").expect("manifest at"));
@@ -194,10 +223,15 @@ async fn read(input: Value, ctx: Ctx) -> Result<Value, Error> {
         files = found.files;
         version = found.version;
     }
-    let all = visible_files(&files);
+    let all = files_of(&ctx, &files).await?;
     let paths: Vec<String> = input.get("paths").and_then(Value::as_array).map(|p| p.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
     if paths.is_empty() {
-        return Ok(json!({ "version": version, "files": all }));
+        let (others, all): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|f| files.contains_key(UPLOADED) && f["kind"] == "asset");
+        let mut out = json!({ "version": version, "files": all });
+        if !others.is_empty() {
+            out["others"] = others.into_iter().map(|f| f["path"].clone()).collect();
+        }
+        return Ok(out);
     }
     let known: Vec<&str> = all.iter().filter_map(|f| f.get("path").and_then(Value::as_str)).collect();
     let problems: Vec<Problem> = paths
@@ -267,12 +301,50 @@ fn page_from_answer(path: &str, content: &str, site: &Value, i: usize, problems:
     write_json(&Value::Object(out))
 }
 
+async fn write_uploaded(input: &Value, ctx: &Ctx, row: &ProjectRow, raw: &str) -> Result<Value, Error> {
+    let all = deps(ctx)?;
+    let (mut files, analytics) = uploaded_files(ctx, &all, raw).await?;
+    let given = input["files"].as_array().map_or(&[][..], Vec::as_slice);
+    let remove: Vec<&str> = input["remove"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let problems: Vec<Problem> =
+        remove.iter().enumerate().filter(|(_, path)| !files.contains_key(**path)).map(|(i, path)| Problem::new(format!("remove.{i}"), format!("This project has no file \"{path}\"."))).collect();
+    if !problems.is_empty() {
+        return Err(refuse(&problems));
+    }
+    if !remove.is_empty() || given.iter().any(|f| files.contains_key(text(f, "path"))) {
+        read_first(input)?;
+    }
+    for path in &remove {
+        files.shift_remove(*path);
+    }
+    let mut next: Map<String, Value> = files.iter().map(|(path, file)| (path.clone(), uploaded_file(path, file)["content"].clone())).collect();
+    for file in given {
+        next.insert(text(file, "path").to_owned(), file["content"].clone());
+    }
+    let list: Vec<Value> = next.iter().map(|(path, content)| if as_text(path) { json!({ "path": path, "content": content }) } else { json!({ "path": path, "contentBase64": content }) }).collect();
+    let mut source = json!({ "files": list });
+    if let Some(analytics) = analytics {
+        source["analytics"] = analytics;
+    }
+    let upload = Upload { id: &row.id, source, name: None, summary: changed_files(given.len() + remove.len()), expected_version: int(input, "expectedVersion"), go_live: false, settings: None };
+    let version = keep_upload(ctx, &all, Some(row), upload).await?.1.map_or(row.draft_version, |saved| saved.draft_version);
+    let listed: Vec<Value> = next.keys().map(|path| uploaded_file(path, &Value::Null)).map(|f| json!({ "path": f["path"], "kind": f["kind"] })).collect();
+    Ok(json!({ "version": version, "files": listed, "warnings": [] }))
+}
+
+fn changed_files(count: usize) -> String {
+    format!("Changed {count} file{}", if count == 1 { "" } else { "s" })
+}
+
 async fn write(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let all = deps(&ctx)?;
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let now = now_iso(&ctx);
     let row = require_project(db, &place, text(&input, "projectId"), &now, LoadOptions { lock: true, trash: false }).await?;
+    if let Some(raw) = row.files.get(UPLOADED).and_then(Value::as_str) {
+        return write_uploaded(&input, &ctx, &row, raw).await;
+    }
     let mut files: Files = row.files.clone();
     let mut problems: Vec<Problem> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -346,6 +418,9 @@ async fn write(input: Value, ctx: Ctx) -> Result<Value, Error> {
         site["notFound"] = not_found;
     }
     let next = write_site(&files, &site);
+    if row.files.iter().any(|(path, was)| visible_file(path) && next.get(path) != Some(was)) {
+        read_first(&input)?;
+    }
     check_locks(&ctx, db, &place, &row.id, &pages_touched(&row.files, &next), &now, None).await?;
     let manifest_given = manifest.is_some();
     let listed_at = index.get(MANIFEST_FILE).copied();
@@ -376,7 +451,7 @@ async fn write(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &next,
         &now,
         SaveOptions {
-            summary: format!("Changed {count} file{}", if count == 1 { "" } else { "s" }),
+            summary: changed_files(count),
             map: Some(map_ref),
             expected_version: int(&input, "expectedVersion"),
             ..SaveOptions::default()
@@ -412,6 +487,20 @@ async fn page_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
             None => source,
         };
+    }
+    if given_document.is_none() && input.get("duplicateOf").is_none() {
+        let kind = text(&input, "kind");
+        let form_id = match sign_up_form(kind).filter(|_| kind != "webinar" || row.type_ != "webinar") {
+            Some((name, submit)) => new_form(&ctx, name, submit, vec![]).await?,
+            None => None,
+        };
+        file = page_of_kind(kind, &row.type_, form_id.as_deref(), ctx.now());
+        let first = ids.first().and_then(|id| page_of(&row.files, id));
+        let frame = |at: &str| first.as_ref().and_then(|page| page["body"].as_array()?.iter().find(|node| node["type"] == at).map(without_ids));
+        if let Some(body) = file["body"].as_array_mut().filter(|body| !body.is_empty()) {
+            body.splice(0..0, frame("header"));
+            body.extend(frame("footer"));
+        }
     }
     let id = new_id();
     let name = text(&input, "name").to_owned();
@@ -739,6 +828,23 @@ async fn styles(input: Value, ctx: Ctx) -> Result<Value, Error> {
     out(&ctx, &saved).await
 }
 
+static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new("^#[0-9A-Fa-f]{6}$").unwrap_or_else(|_| unreachable!()));
+
+async fn look(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let latest = one(
+        db_of(&ctx)?,
+        "SELECT v.files->>'styles.json' AS styles FROM sites_projects p
+           JOIN sites_versions v ON v.sub_account_id = p.sub_account_id AND v.account_id = p.account_id AND v.project_id = p.id AND v.version = (p.live ->> 'version')::int
+          WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.type IN ('website', 'funnel', 'store', 'webinar') AND p.deleted_at IS NULL
+          ORDER BY p.live ->> 'publishedAt' DESC LIMIT 1",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())],
+    )
+    .await?;
+    let tokens = tokens_of(latest.as_ref().and_then(|row| row.str("styles")).as_deref());
+    Ok(json!({ "colour": tokens.get("colour.primary").filter(|c| c.as_str().is_some_and(|c| HEX.is_match(c))) }))
+}
+
 async fn versions(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -839,9 +945,9 @@ pub fn tools() -> Vec<Tool> {
             name: "sites.files.read",
             title: "Read a project's files",
             mcp_core: true,
-            description: "Use this to read a Site's or other project's files (id from sites.projects.list) before changing them, and the version to send back as expectedVersion. A project's files as text, each with its kind: styles.json (the style file: tokens, CSS, fonts), pages/<page id>.json (each page in our page format, with its SEO details), components/<Name>.jsx (its own React components), content/<language>/<page id>.json (a language's text for a page) and assets/<path> (base64). Give paths for some files, or version for an earlier version's files.",
+            description: "Use this to read a Site's or other project's files (id from sites.projects.list) before changing them, and the version to send back as expectedVersion. A project's files as text, each with its kind: styles.json (the style file: tokens, CSS, fonts), pages/<page id>.json (each page in our page format, with its SEO details), components/<Name>.jsx (its own React components), content/<language>/<page id>.json (a language's text for a page) and assets/<path> (base64). A Site that was uploaded answers its own files as they were uploaded (index.html, its styles and scripts), and others names its pictures and other files that are not text. Give paths for some files, or version for an earlier version's files.",
             input: z::object([("projectId", id()), ("paths", list(z::string()).optional()), ("version", z::coerce_number().int().positive().optional())]),
-            output: z::object([("version", z::number().int()), ("files", z::array(file_out()))]),
+            output: z::object([("version", z::number().int()), ("files", z::array(file_out())), ("others", z::array(z::string()).optional())]),
             action_class: ActionClass::Read,
             permission: view(),
             limited_object: project_of_input(),
@@ -868,12 +974,13 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.pages.create",
             title: "Add a page or funnel step",
-            description: "Adds a page (a funnel's step) to a project at its address, after the page named or at the end; a funnel's steps run in that order, each one's #next button leading to the following step. Give document to fill it, or duplicateOf to copy a page with its components, SEO details and code. An address is unique on the project's domain.",
+            description: "Adds a page (a funnel's step) to a project at its address, after the page named or at the end; a funnel's steps run in that order, each one's #next button leading to the following step. Give kind for a finished page in the Site's own style to retype (opt-in and webinar come with their sign-up form), document to fill it yourself, or duplicateOf to copy a page with its components, SEO details and code. An address is unique on the project's domain.",
             input: z::object([
                 ("projectId", id()),
                 ("name", z::string().trim().min(1).max(120)),
                 ("path", z::string().min(1)),
                 ("after", id().optional()),
+                ("kind", z::enumeration(&PAGE_KINDS).optional()),
                 ("duplicateOf", id().optional()),
                 ("document", document().optional()),
                 ("expectedVersion", expected()),
@@ -882,7 +989,8 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["sites_projects", "sites_versions"],
             action_class: ActionClass::Reversible,
             permission: edit(),
-            examples: vec![json!({"projectId": EXAMPLE_ID, "name": "Offer", "path": "/offer"})],
+            includes: vec!["sites.forms.create"],
+            examples: vec![json!({"projectId": EXAMPLE_ID, "name": "Offer", "path": "/offer", "kind": "sales"})],
             handler: handler(page_create),
             ..Tool::default()
         }),
@@ -931,6 +1039,7 @@ pub fn tools() -> Vec<Tool> {
             output: project(),
             tables: vec!["sites_projects", "sites_versions"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: edit(),
             examples: vec![json!({"projectId": EXAMPLE_ID, "pageId": EXAMPLE_ID})],
             handler: handler(page_delete),
@@ -959,6 +1068,20 @@ pub fn tools() -> Vec<Tool> {
             permission: view(),
             examples: vec![json!({"projectId": EXAMPLE_ID})],
             handler: handler(redirects_list),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.look.get",
+            title: "Read the business's colour from its Site",
+            description: "The main colour of the Sub-account's Site published last, for the pages its payers open to look the same while their own colour is not set; null when none is published or its colour is not a plain one. It runs only inside those pages' reads and the reading of their theme.",
+            input: z::object([]),
+            output: z::object([("colour", z::string().nullable())]),
+            action_class: ActionClass::Read,
+            permission: view(),
+            principals: PRINCIPALS.into_iter().chain([PrincipalKind::Visitor]).collect(),
+            nested_in: Some(vec!["payments.checkout-theme.get", "payments.checkout-pages.get", "payments.invoice-pages.get", "payments.estimate-pages.get", "payments.card-links.page", "payments.card-links.confirm", "payments.trial-pages.get", "payments.trial-pages.cancel", "payments.documents.open"]),
+            examples: vec![json!({})],
+            handler: handler(look),
             ..Tool::default()
         }),
         record_tool(Tool {

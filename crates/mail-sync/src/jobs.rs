@@ -36,6 +36,12 @@ impl Drop for Gate {
 
 impl Service {
     pub async fn gmail_gate<T>(&self, shared: bool, work: impl Future<Output = Work<T>>) -> Work<T> {
+        let (_together, _alone);
+        if shared {
+            _together = self.gmail_turn.read().await;
+        } else {
+            _alone = self.gmail_turn.write().await;
+        }
         let db = self.system().await?;
         let mut gate = Gate(Some(db.clone()));
         let suffix = if shared { "_shared" } else { "" };

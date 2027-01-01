@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { ArrowDown, ArrowUp, ChevronsUpDown, CircleAlert, CircleCheck, Info, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronsUpDown, CircleAlert, CircleCheck, Info, LoaderCircle, X } from 'lucide-react';
 import { Portal } from 'radix-ui';
 import { createContext, useContext, type ComponentProps, type ReactNode } from 'react';
 import { cn } from '../cn.ts';
 import { Icon } from './basics.tsx';
 import { Button } from './button.tsx';
 
-export function Table({ className, ...props }: ComponentProps<'table'>) {
+export interface TableProps extends ComponentProps<'table'> {
+  phone?: readonly number[];
+}
+
+export function Table({ phone, className, ...props }: TableProps) {
   return (
     <div data-slot="table-scroll" className="max-w-full max-md:overflow-x-auto">
-      <table data-slot="table" className={cn('w-full border-separate border-spacing-0 text-body', className)} {...props} />
+      <table data-slot="table" data-phone={phone?.join(' ')} className={cn('w-full border-separate border-spacing-0 text-body', className)} {...props} />
     </div>
   );
 }
@@ -221,9 +225,10 @@ export interface NoticeProps extends Omit<ComponentProps<'div'>, 'title'> {
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
+  busy?: boolean;
 }
 
-export function Notice({ tone = 'info', title, description, action, className, ...props }: NoticeProps) {
+export function Notice({ tone = 'info', title, description, action, busy, className, ...props }: NoticeProps) {
   const style = NOTICE_TONES[tone];
   return (
     <div
@@ -232,12 +237,12 @@ export function Notice({ tone = 'info', title, description, action, className, .
       className={cn('flex flex-wrap items-start gap-2 rounded-md border px-3 py-2', style.className, className)}
       {...props}
     >
-      <Icon icon={style.icon} size="sm" className={cn('mt-0.5 shrink-0', style.iconClass)} />
+      <Icon icon={busy ? LoaderCircle : style.icon} size="sm" className={cn('mt-0.5 shrink-0', style.iconClass, busy && 'animate-spin')} />
       <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
         <p className="text-body-medium wrap-anywhere">{title}</p>
         {description ? <p className="text-body text-text-secondary wrap-anywhere">{description}</p> : null}
       </div>
-      {action ? <div className="shrink-0">{action}</div> : null}
+      {action ? <div className="max-w-full shrink-0">{action}</div> : null}
     </div>
   );
 }
@@ -259,7 +264,7 @@ export function Toast({ message, actionLabel, onAction, closeLabel, onClose, ton
         role="status"
         aria-live="polite"
         className={cn(
-          'pointer-events-auto fixed inset-x-0 bottom-6 z-60 mx-auto flex w-fit max-w-100 max-sm:inset-x-4 max-sm:bottom-20 max-sm:w-auto items-center gap-2 rounded-md border border-border bg-surface py-2 ps-3 pe-2 text-text shadow-menu',
+          'pointer-events-auto fixed inset-x-0 bottom-6 z-60 mx-auto flex w-fit max-w-100 docked:end-90 max-sm:inset-x-2 max-sm:top-1 max-sm:bottom-auto max-sm:w-auto items-center gap-2 rounded-md border border-border bg-surface py-2 ps-3 pe-2 text-text shadow-menu',
           className,
         )}
         {...props}

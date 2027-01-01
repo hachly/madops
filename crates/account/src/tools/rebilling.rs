@@ -8,20 +8,24 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use madops_base::context::{CallResult, ChangeLine, Ctx, NestedCallOptions, Place as LinePlace};
 use madops_base::db::{Db, Param, Row};
-use madops_base::error::{Error, ErrorCode};
-use madops_base::indexmap::IndexSet;
+use madops_base::error::{Error, ErrorCode, NeedsPerson};
+use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::json::{num, same_value};
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
-use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, KindHooks, Place, db_of, invalid, json_object, kept, not_found, one, register_kind_hooks, require_account_plan_feature, rows, util::derived_id};
+use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, KindHooks, Place, db_of, forbidden, invalid, json_object, kept, not_found, one, register_kind_hooks, require_account_plan_feature, rows, util::derived_id};
 use madops_base::reservations::Reservations;
-use madops_base::seams::declared::wallet::{RebillAsk, UnitsAsk, UsagePricing};
-use madops_base::tool::{ActionClass, GuidePrice, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
+use madops_base::seams::declared::ai::ai_holds;
+use madops_base::seams::declared::phone::PRICE_CALL_BLOCK_MINUTES;
+use madops_base::seams::declared::wallet::{Amount, RebillAsk, UnitsAsk, UsagePricing};
+use madops_base::shared::money::format as format_money;
+use madops_base::tool::{ActionClass, GuidePrice, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform};
 use serde_json::{Map, Value, json};
 
 use super::{parse_int, text};
 use crate::plan_store::load_plan;
+use crate::services::platform_of;
 use crate::shapes::{REBILL_ITEMS, account_tool, currency, defaults, id, json_param, local_date, money, our_price, page_input, rebill_item, rebill_target};
 use crate::store::{ClientOrder, load, require_account_scope};
 
@@ -186,6 +190,7 @@ impl RecordUndoTarget for RebillingUndo {
     }
 
     async fn after_undo(&self, ctx: &Ctx, _place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        ask_person(ctx, None)?;
         let ids: Vec<String> = items
             .iter()
             .filter(|i| i.was.as_ref().and_then(|w| w.get("rebill")) != Some(&Value::Bool(true)))
@@ -274,8 +279,8 @@ pub async fn set_rebilling(ctx: &Ctx, db: &Db, change: &RebillChange) -> Result<
     let (kind, target_id) = target_of(&change.target);
     if change.rebill {
         let Some(markup) = change.markup_bps else { return Err(invalid("markupBps", "Give the markup in basis points: 20000 is twice our price.").into()) };
-        if markup < 10_000 {
-            return Err(invalid("markupBps", "The markup must be at least our price: 10000 basis points or more.").into());
+        if markup < 0 {
+            return Err(invalid("markupBps", "The markup must be 0 basis points or more: 10000 is our price.").into());
         }
     }
     if change.currency.is_some() && kind != "sub-account" {
@@ -338,6 +343,7 @@ fn shown_as(item: &str) -> &'static str {
         "calls" => "voice.out",
         "email" => "email.out",
         "ai" => "ai.image",
+        "registrations" => "a2p.brand.low-volume",
         _ => "number.local.month",
     }
 }
@@ -433,7 +439,7 @@ async fn wallet_priced(db: &Db, pricing: Option<&Arc<dyn UsagePricing>>, account
                 .iter()
                 .map(|i| {
                     let l = &lines[*i];
-                    RebillAsk { item: shown_as(&l.item).to_owned(), markup_bps: l.markup_bps.unwrap_or(0) as f64, currency: currency_of(l) }
+                    RebillAsk { item: shown_as(&l.item).to_owned(), units: 1.0, markup_bps: l.markup_bps.unwrap_or(0) as f64, currency: currency_of(l) }
                 })
                 .collect();
             p.rebilled(account_id, &asks).await.ok()
@@ -489,20 +495,178 @@ fn permission(action: RoleAction) -> Permission {
     Permission { module: "rebilling", action }
 }
 
+pub async fn rebilled_clients(db: &Db, item: &str) -> Result<IndexMap<String, String>, Error> {
+    let found = rows(
+        db,
+        "SELECT s.id, s.name FROM sub_accounts s CROSS JOIN LATERAL public.rebilling_terms(s.account_id, s.id) t
+          WHERE s.account_id = tenancy.account_id() AND s.deleted_at IS NULL AND t.item = $1 AND t.rebill ORDER BY s.name, s.id",
+        &[Param::from(item)],
+    )
+    .await?;
+    Ok(found.iter().map(|r| (r.string("id"), r.string("name"))).collect())
+}
+
+async fn newly_rebilled(ctx: &Ctx, db: &Db, change: &RebillChange) -> Result<IndexMap<String, Option<String>>, Error> {
+    let Some(platform) = platform_of(ctx).filter(|_| change.rebill) else { return Ok(IndexMap::new()) };
+    let (kind, id) = target_of(&change.target);
+    let params = [Param::from(ctx.tenant.account_id.as_str()), Param::from(change.item.as_str()), Param::from(kind), Param::from(id)];
+    let found = platform
+        .database
+        .system(|whole| async move {
+            rows(
+                &whole,
+                "SELECT s.id FROM sub_accounts s
+                   LEFT JOIN LATERAL (SELECT r.rebill, r.source FROM public.rebilling_terms(s.account_id, s.id) r WHERE r.item = $2) t ON true
+                  WHERE s.account_id = $1 AND s.deleted_at IS NULL AND t.rebill IS NOT TRUE
+                    AND CASE $3::text WHEN 'sub-account' THEN s.id = $4::uuid
+                        WHEN 'client-plan' THEN t.source IS DISTINCT FROM 'sub-account' AND $4::uuid = public.running_client_plan(s.account_id, s.id)
+                        ELSE coalesce(t.source, 'brand') = 'brand' AND s.brand_id = $4::uuid END
+                  ORDER BY s.name, s.id",
+                &params,
+            )
+            .await
+        })
+        .await?;
+    let ids: Vec<String> = found.iter().map(|r| r.string("id")).collect();
+    let seen = crate::store::find_clients(db, &ids).await?;
+    let reach = ctx.visibility.sub_accounts.as_ref();
+    let name = |id: &String| seen.get(id).filter(|_| reach.is_none_or(|r| r.contains(id))).map(|c| c.name.clone());
+    Ok(ids.iter().map(|id| (id.clone(), name(id))).collect())
+}
+
+async fn first_holds(ctx: &Ctx, item: &str, sub_account_id: &str) -> Result<Vec<UnitsAsk>, Error> {
+    if item == "ai" && let Some(ai) = ai_holds(&ctx.services.seams()) {
+        return ai.first(ctx, &ctx.tenant.account_id, sub_account_id).await;
+    }
+    Ok(vec![UnitsAsk { item: shown_as(item).to_owned(), units: if item == "calls" { PRICE_CALL_BLOCK_MINUTES as f64 } else { 1.0 } }])
+}
+
+pub async fn rebilling_stops(ctx: &Ctx, item: &str, markup_bps: Option<i64>, clients: &IndexMap<String, Option<String>>) -> Result<Option<String>, Error> {
+    let Some(pricing) = pricing_of(ctx).filter(|_| !clients.is_empty()) else { return Ok(None) };
+    let account_id = &ctx.tenant.account_id;
+    let wallets = pricing.client_wallets(account_id, &clients.keys().cloned().collect::<Vec<_>>()).await?;
+    let mut short: Vec<(Option<&str>, Option<&Amount>, bool)> = Vec::new();
+    for (id, name) in clients {
+        let wallet = wallets.iter().find(|w| w.sub_account_id == *id);
+        if wallet.is_some_and(|w| w.refills) {
+            continue;
+        }
+        let currency = wallet.or(wallets.first()).map_or("USD", |w| w.available.currency.as_str());
+        let holds = first_holds(ctx, item, id).await?;
+        let asks: Vec<RebillAsk> = holds.iter().map(|h| RebillAsk { item: h.item.clone(), units: h.units, markup_bps: markup_bps.unwrap_or(10_000) as f64, currency: currency.to_owned() }).collect();
+        let prices = pricing.rebilled(account_id, &asks).await?;
+        let left = wallet.map_or(0, |w| w.available.amount_micros) as f64;
+        let unpaid: Vec<&UnitsAsk> = holds.iter().zip(prices).filter(|(_, price)| left < price.unwrap_or(1.0)).map(|(h, _)| h).collect();
+        if !unpaid.is_empty() {
+            short.push((name.as_deref(), wallet.map(|w| &w.available).filter(|a| a.amount_micros > 0), unpaid.iter().all(|h| h.item.starts_with("ai.voice"))));
+        }
+    }
+    let what = match item {
+        "texts" => "texts",
+        "calls" => "calls",
+        "email" => "emails",
+        "ai" if short.iter().all(|(_, _, voice)| *voice) => "AI phone calls",
+        "ai" => "AI",
+        "registrations" => "texting registrations",
+        _ => "phone numbers, with their texts and calls,",
+    };
+    let named: Vec<&str> = short.iter().filter_map(|(name, _, _)| *name).take(2).collect();
+    let more = short.len() - named.len();
+    let who = match (named.as_slice(), more) {
+        ([], 0) => return Ok(None),
+        ([], 1) => return Ok(Some(format!("1 Sub-account you can't open has too little in its Wallet, so its {what} will stop until money is added."))),
+        ([], _) => return Ok(Some(format!("{more} Sub-accounts you can't open have too little in their Wallets, so their {what} will stop until money is added."))),
+        ([name], 0) => {
+            let state = short[0].1.map_or("is empty".to_owned(), |left| format!("has only {}", format_money(left.amount_micros, &left.currency)));
+            return Ok(Some(format!("{name}'s Wallet {state}, so its {what} will stop until money is added.")));
+        }
+        ([first, second], 0) => format!("{first} and {second}"),
+        (names, _) => format!("{} and {more} more", names.join(", ")),
+    };
+    Ok(Some(format!("The Wallets of {who} can't pay, so their {what} will stop until money is added.")))
+}
+
+const NEEDS_PERSON: &str = "Rebilling changes what clients pay for, so a person must approve it.";
+
+pub fn ask_person(ctx: &Ctx, stops: Option<&str>) -> Result<(), Error> {
+    if ctx.not_by_a_person() && !ctx.approved {
+        let message = [Some(NEEDS_PERSON), stops].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        return Err(NeedsPerson { kind: SensitiveKind::KeysPermissionsPayments, message, count: None, cost: None, later: false }.into());
+    }
+    Ok(())
+}
+
+fn ask_first(ctx: &Ctx, input: &Value, stops: Option<&str>) -> Result<(), Error> {
+    ask_person(ctx, stops)?;
+    match stops.filter(|_| !ctx.not_by_a_person() && input.get("askFirst") == Some(&Value::Bool(true))) {
+        Some(stops) => Err(invalid("askFirst", stops).into()),
+        None => Ok(()),
+    }
+}
+
+async fn change_stops(ctx: &Ctx, db: &Db, change: &RebillChange) -> Result<Option<String>, Error> {
+    rebilling_stops(ctx, &change.item, change.markup_bps, &newly_rebilled(ctx, db, change).await?).await
+}
+
+pub fn stops_field() -> Schema {
+    z::string().nullable().describe("What stops at once because a Wallet can't pay for it, in one sentence: tell the person. null when nothing does.")
+}
+
+fn ask_first_field() -> Schema {
+    z::boolean().optional().describe("true: when a Sub-account this turns on has too little in its Wallet to pay, nothing changes and the refusal says what would stop. Ask the person, then send it again without askFirst.")
+}
+
 async fn set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let change = RebillChange::of(&input);
     let (kind, id) = target_of(&change.target);
     require_target(db, kind, &id).await?;
     let (changed, state) = set_rebilling(&ctx, db, &change).await?;
+    let stops = change_stops(&ctx, db, &change).await?;
+    if changed {
+        ask_first(&ctx, &input, stops.as_deref())?;
+    }
     let out = json!({
         "target": target_out(&state.target_kind, &state.target_id),
         "item": state.item,
         "rebill": state.rebill,
         "markupBps": state.markup_bps,
         "currency": state.currency,
+        "stops": stops,
     });
     Ok(if changed { out } else { kept(&ctx, out) })
+}
+
+async fn set_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let change = RebillChange::of(&input);
+    let (kind, id) = target_of(&change.target);
+    require_target(db, kind, &id).await?;
+    Ok(json!({ "stops": change_stops(&ctx, db, &change).await? }))
+}
+
+fn set_preview_tool() -> Tool {
+    account_tool(Tool {
+        name: "rebilling.set.preview",
+        for_agencies: true,
+        title: "Preview a rebilling setting",
+        description: "Says what the same rebilling.set would stop at once because a client's Wallet can't pay for it; nothing changes. Sub-accounts out of the caller's reach are counted, never named.",
+        input: z::object([
+            ("target", json_param(rebill_target())),
+            ("item", rebill_item()),
+            ("rebill", z::query_boolean()),
+            ("markupBps", z::coerce_number().int().optional()),
+            ("currency", currency().optional()),
+            ("askFirst", z::query_boolean().optional()),
+        ]),
+        output: z::object([("stops", stops_field())]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::ManageSettings),
+        examples: vec![json!({ "target": { "subAccountId": EXAMPLE_ID }, "item": "texts", "rebill": true, "markupBps": 20000 })],
+        handler: handler(set_preview),
+        ..defaults()
+    })
 }
 
 fn set_tool() -> Tool {
@@ -510,13 +674,14 @@ fn set_tool() -> Tool {
         name: "rebilling.set",
         for_agencies: true,
         title: "Set rebilling for a Sub-account, Client plan or Brand",
-        description: "Whether a kind of usage (texts, calls, email, AI, numbers) is passed on to clients, and at what markup over our price, in basis points (20000 is twice our price, never below 10000). Set for a Sub-account, a Client plan or a Brand; the most specific wins. A Sub-account target may name the currency its Wallet is charged in. Rebilling needs the Account's Payment account to let the provider carry its negative balances, and a Plan with rebilling (not Free: turning it on there is refused, naming the Plan that has it; turning it off never is).",
+        description: "Whether a kind of usage (texts, calls, email, AI, phone numbers, texting registrations) is passed on to clients, and at what markup over our price, in basis points (20000 is twice our price; below 10000 the Account pays the difference, and 0 charges the client nothing). Registrations are the carriers' fees for a business and its texting campaigns: with no setting of their own they are charged at cost wherever numbers are rebilled. Set for a Sub-account, a Client plan or a Brand; the most specific wins. A Sub-account target may name the currency its Wallet is charged in. Rebilling needs the Account's Payment account to let the provider carry its negative balances, and a Plan with rebilling (not Free: turning it on there is refused, naming the Plan that has it; turning it off never is). From then on the Sub-account's own Wallet pays, so a client whose Wallet can't pay has that usage stop at once until money is added (rebilling.set.preview says which and what). stops in the answer says what did.",
         input: z::object([
             ("target", rebill_target()),
             ("item", rebill_item()),
             ("rebill", z::boolean()),
             ("markupBps", z::number().int().optional()),
             ("currency", currency().optional()),
+            ("askFirst", ask_first_field()),
         ]),
         output: z::object([
             ("target", rebill_target()),
@@ -524,10 +689,12 @@ fn set_tool() -> Tool {
             ("rebill", z::boolean()),
             ("markupBps", z::number().int().nullable()),
             ("currency", currency().nullable()),
+            ("stops", stops_field()),
         ]),
         tables: vec!["rebilling_settings"],
         action_class: ActionClass::Reversible,
-        sensitive: Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments)),
+        undo: UndoRule::none("Set the earlier rebilling again instead, or clear it where nothing was set."),
+        sensitive: Some(Sensitivity { agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::KeysPermissionsPayments) }),
         permission: permission(RoleAction::ManageSettings),
         includes: vec![ACCOUNT_PLAN_LIMIT],
         examples: vec![json!({ "target": { "subAccountId": EXAMPLE_ID }, "item": "texts", "rebill": false })],
@@ -560,38 +727,64 @@ fn get_tool() -> Tool {
 async fn clear(input: Value, ctx: Ctx) -> Result<Value, Error> {
     require_account_scope(&ctx, Some("Which setting a client's rebilling follows is the Account's to choose"))?;
     let db = db_of(&ctx)?;
-    let sub_account_id = text(&input, "subAccountId").unwrap_or_default().to_owned();
     let item = text(&input, "item").unwrap_or_default().to_owned();
-    load(db, &sub_account_id).await?;
-    let before = load_setting(db, "sub-account", &sub_account_id, &item, true).await?;
+    let target = match (text(&input, "subAccountId"), input.get("target")) {
+        (Some(id), None) => target_out("sub-account", id),
+        (None, Some(target)) => target.clone(),
+        _ => return Err(invalid("target", "Name one: subAccountId, or a Client plan or Brand as target.").into()),
+    };
+    let (kind, id) = target_of(&target);
+    require_target(db, kind, &id).await?;
+    let before = load_setting(db, kind, &id, &item, true).await?;
     let was = held(before.as_ref());
-    let answer = async || -> Result<Value, Error> {
-        let list = price_list(&ctx, db, &sub_account_id).await?;
+    let answer = async |stops: Option<String>| -> Result<Value, Error> {
+        if kind != "sub-account" {
+            return Ok(json!({ "target": target, "stops": stops }));
+        }
+        let list = price_list(&ctx, db, &id).await?;
         let line = list.get("lines").and_then(Value::as_array).and_then(|lines| lines.iter().find(|l| l.get("item").and_then(Value::as_str) == Some(item.as_str())).cloned());
         let Some(line) = line else { return Err(not_found().into()) };
-        Ok(json!({ "subAccountId": sub_account_id, "line": line }))
+        Ok(json!({ "subAccountId": id, "line": line, "stops": stops }))
     };
-    let (Some(before), Some(was)) = (before.as_ref(), was) else { return Ok(kept(&ctx, answer().await?)) };
+    let (Some(before), Some(was)) = (before.as_ref(), was) else { return Ok(kept(&ctx, answer(None).await?)) };
     let version = clear_setting(db, &before.id).await?;
     let mut line = ChangeLine::new(REBILLING_KIND, &before.id, Some(json_object(&was.to_json())), None, Some(before.version), version);
-    line.sub_account = LinePlace::of(Some(sub_account_id.clone()));
+    line.sub_account = LinePlace::of((kind == "sub-account").then(|| id.clone()));
     ctx.activity.change(line);
-    answer().await
+    let stops = if was.rebill { None } else { clear_stops(&ctx, db, &target, &item).await? };
+    ask_first(&ctx, &input, stops.as_deref())?;
+    answer(stops).await
+}
+
+async fn clear_stops(ctx: &Ctx, db: &Db, target: &Value, item: &str) -> Result<Option<String>, Error> {
+    let asked = RebillChange { target: target.clone(), item: item.to_owned(), rebill: true, markup_bps: None, currency: None };
+    let mut clients = newly_rebilled(ctx, db, &asked).await?;
+    let ids: Vec<String> = clients.keys().cloned().collect();
+    let now = rows(
+        db,
+        "SELECT c.id, t.markup_bps FROM unnest($1::uuid[]) c(id) CROSS JOIN LATERAL public.rebilling_terms(tenancy.account_id(), c.id) t WHERE t.item = $2 AND t.rebill",
+        &[Param::array(&ids), Param::from(item)],
+    )
+    .await?;
+    let rebilled: Vec<String> = now.iter().map(|r| r.string("id")).collect();
+    clients.retain(|id, _| rebilled.contains(id));
+    rebilling_stops(ctx, item, now.first().and_then(|r| r.i64("markup_bps")), &clients).await
 }
 
 fn clear_tool() -> Tool {
     account_tool(Tool {
         name: "rebilling.clear",
         for_agencies: true,
-        title: "Clear a Sub-account's own rebilling setting",
-        description: "Removes a Sub-account's own setting for a kind of usage, so it follows its Client plan's setting again, then its Brand's, from its next usage on. Answers that kind's line as it now stands, with the setting it follows. The currency its Sub-account Wallet is charged in stays. To set its own again, use rebilling.set.",
-        input: z::object([("subAccountId", id()), ("item", rebill_item())]),
-        output: z::object([("subAccountId", id()), ("line", line_schema())]),
+        title: "Clear a rebilling setting",
+        description: "Removes the setting a Sub-account, a Client plan or a Brand holds for a kind of usage, as if it had never been set: its clients follow the next one from their next usage on, the Client plan's after the Sub-account's own, then the Brand's. Name subAccountId, or a Client plan or Brand as target. For a Sub-account it answers that kind's line as it now stands, with the setting it follows, and the currency its Sub-account Wallet is charged in stays. When that turns rebilling on and a Wallet can't pay, that usage stops at once until money is added: askFirst answers so before anything changes. To set it again, use rebilling.set.",
+        input: z::object([("subAccountId", id().optional()), ("target", default_target().optional()), ("item", rebill_item()), ("askFirst", ask_first_field())]),
+        output: z::object([("subAccountId", id().optional()), ("target", default_target().optional()), ("line", line_schema().optional()), ("stops", stops_field())]),
         tables: vec!["rebilling_settings"],
         action_class: ActionClass::Reversible,
-        sensitive: Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments)),
+        undo: UndoRule::none("Set the earlier rebilling again instead."),
+        sensitive: Some(Sensitivity { agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::KeysPermissionsPayments) }),
         permission: permission(RoleAction::ManageSettings),
-        examples: vec![json!({ "subAccountId": EXAMPLE_ID, "item": "texts" })],
+        examples: vec![json!({ "subAccountId": EXAMPLE_ID, "item": "texts" }), json!({ "target": { "clientPlanId": EXAMPLE_ID }, "item": "texts" })],
         handler: handler(clear),
         ..defaults()
     })
@@ -618,19 +811,17 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ids: Vec<String> = page.iter().map(|c| c.id.clone()).collect();
     let terms = rows(
         db,
-        "SELECT s.id, t.rebill, t.markup_bps, t.currency, t.source
-               FROM unnest($1::uuid[]) AS s (id) CROSS JOIN LATERAL public.rebilling_terms(tenancy.account_id(), s.id) t
-              WHERE t.item = $2",
+        "SELECT s.id, public.running_client_plan(tenancy.account_id(), s.id)::text AS client_plan_id, t.rebill, t.markup_bps, t.currency, t.source
+               FROM unnest($1::uuid[]) AS s (id)
+               LEFT JOIN LATERAL public.rebilling_terms(tenancy.account_id(), s.id) t ON t.item = $2",
         &[Param::array(&ids), Param::from(item.as_str())],
     )
     .await?;
-    let mut won: HashMap<String, &Row> = HashMap::new();
-    for t in &terms {
-        won.insert(t.string("id"), t);
-    }
+    let by_client: HashMap<String, &Row> = terms.iter().map(|t| (t.string("id"), t)).collect();
     let pricing = pricing_of(&ctx);
     let our = our_price_for(pricing.as_ref(), &ctx.tenant.account_id, guide_of(&ctx)).await;
-    let lines: Vec<Line> = page.iter().map(|c| line_of(&item, won.get(&c.id).copied(), &c.currency, &our)).collect();
+    let won = |id: &str| by_client.get(id).copied().filter(|t| t.str("source").is_some());
+    let lines: Vec<Line> = page.iter().map(|c| line_of(&item, won(&c.id), &c.currency, &our)).collect();
     let lines = wallet_priced(db, pricing.as_ref(), &ctx.tenant.account_id, lines).await?;
     let out: Vec<Value> = page
         .iter()
@@ -640,7 +831,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             row.insert("subAccountId".into(), json!(c.id));
             row.insert("name".into(), json!(c.name));
             row.insert("brandId".into(), json!(c.brand_id));
-            row.insert("clientPlanId".into(), json!(c.client_plan_id));
+            row.insert("clientPlanId".into(), json!(by_client.get(&c.id).and_then(|t| t.str("client_plan_id"))));
             row.extend(l.to_json());
             Value::Object(row)
         })
@@ -689,12 +880,13 @@ async fn defaults_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     for r in &found {
         held.insert(r.string("item"), r);
     }
+    let our = our_price_for(pricing_of(&ctx).as_ref(), &ctx.tenant.account_id, guide_of(&ctx)).await;
     let lines: Vec<Value> = REBILL_ITEMS
         .iter()
         .map(|item| {
             let s = held.get(*item);
             let rebill = s.and_then(|s| s.bool("rebill"));
-            json!({ "item": item, "rebill": rebill, "markupBps": if rebill == Some(true) { json!(s.and_then(|s| s.i64("markup_bps"))) } else { Value::Null } })
+            json!({ "item": item, "rebill": rebill, "markupBps": if rebill == Some(true) { json!(s.and_then(|s| s.i64("markup_bps"))) } else { Value::Null }, "ourPrice": { "amountMicros": num(our.of(item)), "currency": "USD" } })
         })
         .collect();
     Ok(json!({ "target": target, "lines": lines }))
@@ -705,17 +897,55 @@ fn defaults_tool() -> Tool {
         name: "rebilling.defaults.get",
         for_agencies: true,
         title: "Read a Brand's or Client plan's rebilling default",
-        description: "What a Brand or a Client plan itself holds for each kind of usage, which its Sub-accounts follow unless something more specific is set: rebill is null when it holds no setting for the kind, false when it is set not to rebill (a Client plan's then wins over its Brand's), and true with its markup in basis points. What wins for one Sub-account is rebilling.get.",
+        description: "What a Brand or a Client plan itself holds for each kind of usage, which its Sub-accounts follow unless something more specific is set: rebill is null when it holds no setting for the kind, false when it is set not to rebill (a Client plan's then wins over its Brand's), and true with its markup in basis points; ourPrice is what the Account pays for the commonest of its prices (rebilling.prices.list has them all). What wins for one Sub-account is rebilling.get.",
         input: z::object([("target", json_param(default_target()))]),
         output: z::object([
             ("target", default_target()),
-            ("lines", z::array(z::object([("item", rebill_item()), ("rebill", z::boolean().nullable()), ("markupBps", z::number().int().nullable())]))),
+            ("lines", z::array(z::object([("item", rebill_item()), ("rebill", z::boolean().nullable()), ("markupBps", z::number().int().nullable()), ("ourPrice", money())]))),
         ]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: permission(RoleAction::View),
         examples: vec![json!({ "target": { "brandId": EXAMPLE_ID } })],
         handler: handler(defaults_get),
+        ..defaults()
+    })
+}
+
+async fn prices_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let currency = one(db_of(&ctx)?, "SELECT currency FROM rebilling_currency WHERE account_id = tenancy.account_id()", &[]).await?.and_then(|r| r.str("currency")).unwrap_or_else(|| "USD".to_owned());
+    let markup = input.get("markupBps").and_then(Value::as_i64).map(|bps| (bps, currency.clone()));
+    let found = match pricing_of(&ctx) {
+        None => Vec::new(),
+        Some(p) => p.kind_prices(&ctx.tenant.account_id, text(&input, "item").unwrap_or_default(), markup).await?,
+    };
+    let prices: Vec<Value> = found
+        .iter()
+        .map(|p| {
+            json!({
+                "item": p.item,
+                "per": p.per,
+                "ourPrice": { "amountMicros": num(p.ours), "currency": "USD" },
+                "price": p.theirs.map(|t| json!({ "amountMicros": num(t), "currency": currency })),
+            })
+        })
+        .collect();
+    Ok(json!({ "prices": prices }))
+}
+
+fn prices_tool() -> Tool {
+    account_tool(Tool {
+        name: "rebilling.prices.list",
+        for_agencies: true,
+        title: "List every price a kind of usage stands for",
+        description: "Every price behind one kind of usage, such as each type of phone number or each carrier's registration fee: what the Account pays for `per` units, and with markupBps what a client would pay at that markup, in the currency clients are rebilled in. Other countries' texts, calls and numbers have prices of their own, at the same markup.",
+        input: z::object([("item", rebill_item()), ("markupBps", z::coerce_number().int().gte(0).lte(1_000_000).optional())]),
+        output: z::object([("prices", z::array(z::object([("item", z::string()), ("per", z::number().int()), ("ourPrice", money()), ("price", money().nullable())])))]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::View),
+        examples: vec![json!({ "item": "registrations", "markupBps": 20000 })],
+        handler: handler(prices_list),
         ..defaults()
     })
 }
@@ -779,7 +1009,7 @@ fn report_tool() -> Tool {
         name: "rebilling.report",
         for_agencies: true,
         title: "Report each Sub-account's rebilling margin",
-        description: "Per Sub-account in reach, period and kind of usage: units, what it cost the Account at our prices, what the client was charged at the Account's prices, and the margin. Figures come from the Wallet's usage events and ledger, never from the Activity log.",
+        description: "Per Sub-account in reach, period and kind of usage: units, what it cost the Account at our prices, what the client was charged at the Account's prices, and the margin. Usage a client was not charged for is a row of its own, with charged and margin null. Figures come from the Wallet's usage events and ledger, never from the Activity log.",
         input: z::object([
             ("from", local_date()),
             ("to", local_date()),
@@ -811,7 +1041,7 @@ fn report_tool() -> Tool {
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![set_tool(), clear_tool(), get_tool(), list_tool(), defaults_tool(), report_tool()]
+    vec![set_tool(), set_preview_tool(), clear_tool(), get_tool(), list_tool(), defaults_tool(), prices_tool(), report_tool()]
 }
 
 pub fn register(module: Module) -> Module {

@@ -1,0 +1,16 @@
+{
+  "url": "/records/notes/create",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.addNote.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}"
+  },
+  "body": {
+    "recordIds": [
+      "{{parameters.recordId}}"
+    ],
+    "body": "{{parameters.body}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

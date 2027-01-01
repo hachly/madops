@@ -56,8 +56,10 @@ pub fn rights() -> z::Schema {
     z::record(z::string(), z::array(action()))
 }
 
+pub const SENSITIVE_KINDS: [&str; 5] = ["bulk-export", "bulk-send", "bulk-delete", "permanent", "keys-permissions-payments"];
+
 pub fn sensitive_kind() -> z::Schema {
-    z::enumeration(&["bulk-export", "bulk-send", "bulk-delete", "permanent", "keys-permissions-payments"])
+    z::enumeration(&SENSITIVE_KINDS)
 }
 
 pub fn key_schema() -> z::Schema {

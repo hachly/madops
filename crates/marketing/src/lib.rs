@@ -37,6 +37,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(reputation::sources::source_tools());
     all.extend(reputation::forget::source_forget_tools());
     all.extend(reputation::reviews::review_tools());
+    all.extend(reputation::notices::notice_tools());
     all.extend(reputation::requests::request_tools());
     all.extend(reputation::page::page_tools());
     all.extend(reputation::preferences::preference_tools());
@@ -60,6 +61,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(marketing::email_campaigns::email_campaign_tools());
     all.extend(marketing::email_list::email_list_tools());
     all.extend(marketing::email_sends::email_send_tools());
+    all.extend(marketing::email_outcome::email_outcome_tools());
     all.extend(marketing::email_stats::email_stats_tools());
     all.extend(marketing::email_ab::email_ab_tools());
     all.extend(marketing::email_rss::email_rss_tools());
@@ -73,6 +75,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(marketing::ads::ads::ad_tools());
     all.extend(marketing::ads::google_lead_webhook::google_lead_tools());
     all.extend(marketing::ads::remove::remove_tools());
+    all.extend(marketing::ads::running::running_tools());
     all.extend(marketing::ads::sync::ad_sync_tools());
     all.extend(marketing::ads::rules::rule_tools());
     all.extend(marketing::ads::draft::draft_tools());
@@ -122,8 +125,8 @@ impl objects::UndoHooks for CampaignHooks {
         marketing::ads::ads::ad_undo_hold(ctx, place, id).await
     }
 
-    async fn provider(&self, db: &Db, place: &Place, id: &str, state: &Value, _ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
-        marketing::ads::ads::ad_campaign_undo_provider(&self.seams, db, place, id, state).await
+    async fn provider(&self, db: &Db, place: &Place, id: &str, state: &Value, ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
+        marketing::ads::ads::ad_campaign_undo_provider(&self.seams, db, place, id, state, ctx).await
     }
 
     fn has_provider(&self) -> bool {
@@ -131,28 +134,9 @@ impl objects::UndoHooks for CampaignHooks {
     }
 
     async fn after(&self, db: &Db, place: &Place, was: Option<&Row>, row: Option<&Row>, _state: &Value) -> Result<(), Error> {
-        use objects::{field, id_of};
         let (Some(row), Some(was)) = (row, was) else { return Ok(()) };
-        if field(row, "type").as_str() == Some("ad") {
-            return Ok(());
-        }
-        let now = (self.now)();
-        if !field(row, "deleted_at").is_null() && field(was, "deleted_at").is_null() {
-            marketing::posts::hold_targets(db, place, &id_of(row)).await?;
-            marketing::approval_state::watch_approval(db, row, now).await?;
-            return Ok(());
-        }
-        let second = |v: &Value| if v.is_null() { None } else { v.as_str().and_then(madops_base::js::date_parse).map(|ms| ms.div_euclid(1000)) };
-        let moved = second(field(was, "scheduled_at")) != second(field(row, "scheduled_at"));
-        let status = field(row, "status").as_str();
-        let was_status = field(was, "status").as_str();
-        if status == Some("scheduled") && (moved || was_status != Some("scheduled")) {
-            marketing::calendar::requeue(db, place, row, now).await?;
-        } else if was_status == Some("scheduled") && status != Some("scheduled") {
-            marketing::posts::hold_targets(db, place, &id_of(row)).await?;
-        }
-        if moved || was_status != status || (!field(was, "deleted_at").is_null() && field(row, "deleted_at").is_null()) {
-            marketing::approval_state::watch_approval(db, row, now).await?;
+        if objects::field(row, "type").as_str() != Some("ad") {
+            marketing::dispatch::follow_post(db, place, Some(was), row, (self.now)()).await?;
         }
         Ok(())
     }
@@ -330,6 +314,7 @@ fn live_networks(platform: &Platform) -> Arc<networks::Live> {
 
 pub fn module() -> madops_base::Module {
     let module = madops_base::Module::new("marketing").tools(madops_base::cloud::setup("marketing", &[], &["googleSocial", "metaSocial", "googleAds", "metaAds"], &["marketingIssues"], None, false)).tools(tools()).provide(|platform| {
+        platform.seams.put(Arc::new(marketing::ads::audiences::AudiencePlatform(platform.clone())));
         if !bridged(platform) {
             providers::put_networks(&platform.seams, Arc::new(networks_for(platform)));
             let live = live_networks(platform);
@@ -386,7 +371,7 @@ pub fn module() -> madops_base::Module {
 }
 
 fn kind_hooks() {
-    use madops_base::record::hooks::{KindHooks, MergedHook, register_kind_hooks};
+    use madops_base::record::hooks::{KindHooks, MergeCheckHook, MergedHook, count_moves, register_kind_hooks};
     let merged: MergedHook = Arc::new(|ctx, place, merge| {
         Box::pin(async move {
             if merge.kind != "contact" {
@@ -395,6 +380,7 @@ fn kind_hooks() {
             reputation::common::follow_review_merge(&ctx, &place, &merge.merged_id, &merge.kept_id).await
         })
     });
-    register_kind_hooks(reputation::common::REVIEW.kind, KindHooks { timeline: Some(reputation::timeline::review_timeline()), merged: Some(merged), ..KindHooks::default() }, "marketing");
+    let merge_check: MergeCheckHook = Arc::new(|ctx, place, merge| Box::pin(async move { count_moves(&ctx, &place, &merge, &[("reviews", reputation::common::MOVING)]).await }));
+    register_kind_hooks(reputation::common::REVIEW.kind, KindHooks { timeline: Some(reputation::timeline::review_timeline()), merged: Some(merged), merge_check: Some(merge_check), ..KindHooks::default() }, "marketing");
     register_kind_hooks(reputation::preferences::LAYOUT.kind, KindHooks { private: true, ..KindHooks::default() }, "marketing");
 }

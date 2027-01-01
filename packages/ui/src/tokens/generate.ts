@@ -331,7 +331,7 @@ export function tokensCss(raw: unknown): string {
     ...children(at(tokens, 'font.weight')).map(([n, t]) => `--font-weight-${n}: ${JSON.stringify(valueOf(t, `font.weight.${n}`))};`),
     '--text-*: initial;',
     ...read.typeStyles.flatMap((s) => [
-      `--text-${s.name}: ${s.size};`,
+      `--text-${s.name}: ${parseFloat(s.size) / 16}rem;`,
       `--text-${s.name}--line-height: ${s.lineHeight};`,
       `--text-${s.name}--letter-spacing: ${s.letterSpacing};`,
       `--text-${s.name}--font-weight: ${s.weight};`,

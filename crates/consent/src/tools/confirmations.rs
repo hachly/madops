@@ -6,37 +6,36 @@ use std::sync::Arc;
 
 use madops_base::Platform;
 use madops_base::context::{CallResult, Ctx, NestedCallOptions, kept};
-use madops_base::error::{Error, ErrorCode};
+use madops_base::error::Error;
 use madops_base::event_jobs::event_job_input;
-use madops_base::front::{Answer, Incoming, Reply};
 use madops_base::js::encode_uri_component;
 use madops_base::json::iso_ms;
-use madops_base::kit::{read_claims, sign_claims};
+use madops_base::kit::{LinkOutcome, RecipientLink, account_now, bearer_text, read_claims, sign_claims};
 use madops_base::record::invalid;
 use madops_base::runtime::CallOptions;
-use madops_base::shared::html::escape_html;
 use madops_base::shared::links::{LinkPlace, link_origin};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Surface, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Surface, Tool, ToolScope, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::businesses::find_business;
 use crate::contacts::Dest;
 use crate::deps::{Deps, deps_of};
-use crate::ledger::{CONFIRMATION_REQUESTED, ENTRY_KIND, EntryRow, confirm_entry, confirmation_subject, load_entry};
+use crate::ledger::{Asked, CONFIRMATION_REQUESTED, ENTRY_KIND, EntryRow, Match, confirm_entry, confirmation_subject, entries_for, load_entry, standing_withdrawal};
 use crate::schemas::id;
 use crate::scope::{db_of, sub_of};
+use crate::tools::ledger::informational_span;
 
 pub const SEND_TOOL: &str = "consent.confirmation.send";
 pub const CONFIRM_TOOL: &str = "consent.confirmation.confirm";
 pub const CONFIRM_PATH: &str = "/consent/confirm";
 const LINK_TTL_MS: f64 = 7.0 * 86_400_000.0;
 const PURPOSE: &str = "informational:consent-confirmation";
+const NOT_VALID: &str = "This confirmation link is not valid.";
 const EXPIRED: &str = "This confirmation link has expired; sign up again to get a new one.";
 
 struct Claims {
-    account_id: String,
     sub_account_id: String,
     entry_id: String,
     at: f64,
@@ -49,7 +48,6 @@ fn claims_of(key: &[u8], token: &str) -> Option<Claims> {
         return None;
     }
     Some(Claims {
-        account_id: parts[1].as_str()?.to_owned(),
         sub_account_id: parts[2].as_str()?.to_owned(),
         entry_id: parts[3].as_str()?.to_owned(),
         at: parts[4].as_f64()?,
@@ -65,10 +63,11 @@ async fn confirm_link(deps: &Deps, account_id: &str, sub_account_id: &str, entry
 }
 
 fn match_of(entry: &EntryRow) -> Option<Value> {
+    let from = json!({ "via": "form" });
     match entry.dest()? {
-        Dest::Phone(phone) => Some(json!({ "phone": phone })),
-        Dest::Email(email) => Some(json!({ "email": email })),
-        Dest::Handle { .. } => Some(json!({ "handle": entry.destination.as_ref().and_then(|d| d.get("handle")).cloned().unwrap_or(Value::Null) })),
+        Dest::Phone(phone) => Some(json!({ "phone": phone, "attribution": from })),
+        Dest::Email(email) => Some(json!({ "email": email, "attribution": from })),
+        Dest::Handle { .. } => Some(json!({ "attribution": from, "handle": entry.destination.as_ref().and_then(|d| d.get("handle")).cloned().unwrap_or(Value::Null) })),
     }
 }
 
@@ -154,12 +153,18 @@ async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
     let token = input.get("token").and_then(Value::as_str).unwrap_or_default();
-    let not_valid = || -> Error { invalid("token", "This confirmation link is not valid.").into() };
-    let Some(claims) = claims_of(&deps.link_key, token).filter(|c| c.account_id == place.account_id && c.sub_account_id == place.sub_account_id) else {
+    let not_valid = || -> Error { invalid("token", NOT_VALID).into() };
+    let Some(claims) = claims_of(&deps.link_key, token).filter(|c| c.sub_account_id == place.sub_account_id) else {
         return Err(not_valid());
     };
     let entry = load_entry(db, &place.account_id, &claims.entry_id).await.ok().flatten();
     let Some(entry) = entry.filter(|e| e.kind == "consent" && e.channel.is_some()) else { return Err(not_valid()) };
+    let channel = entry.channel.clone().unwrap_or_default();
+    let entries = entries_for(db, &place.account_id, &entry.sending_business_id, &Match { hashes: vec![entry.destination_hash.clone()], ..Match::default() }, None).await?;
+    let asked = Asked { sub_account_id: &place.sub_account_id, channel: &channel, purpose: entry.purpose.as_deref().unwrap_or_default(), informational_span: informational_span(db, &place).await? };
+    if standing_withdrawal(&entries, &asked).is_some_and(|stop| stop.at >= entry.at) {
+        return Err(invalid("token", EXPIRED).into());
+    }
     let confirmed_at = entry.evidence.get("confirmation").and_then(|c| c.get("confirmedAt")).filter(|c| madops_base::js::truthy(c)).cloned();
     if !entry.awaiting_confirmation {
         return match confirmed_at {
@@ -172,35 +177,30 @@ async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("token", EXPIRED).into());
     }
     let at = iso_ms(now);
-    let channel = entry.channel.clone().unwrap_or_default();
     confirm_entry(&ctx, db, &place.account_id, &entry, &channel, "Confirmation link", &at).await?;
     Ok(json!({ "entryId": entry.id, "confirmedAt": at }))
 }
 
-fn page(text: &str) -> String {
-    format!("<!doctype html><meta charset=\"utf-8\"><title>Confirmation</title><p>{}</p>", escape_html(text))
-}
-
-const HTML: &str = "text/html; charset=utf-8";
-
-pub async fn confirm_page(platform: Platform, deps: Arc<Deps>, request: Incoming) -> Answer {
-    let token = request.url.query_pairs().find(|(k, _)| k == "token").map(|(_, v)| v.into_owned()).unwrap_or_default();
-    let Some(claims) = claims_of(&deps.link_key, &token) else {
-        return Reply::default().body(404, Some("text/plain;charset=UTF-8"), b"Not found".to_vec());
-    };
-    let principal = Principal::new(PrincipalKind::System, "consent.confirmations");
-    let tenant = TenantContext::new(claims.account_id, Some(claims.sub_account_id), principal, 1);
-    let result = platform.runtime().run(CONFIRM_TOOL, json!({ "token": token }), CallOptions::new(tenant, Surface::Rest)).await;
-    match result {
-        CallResult::Ok { .. } => Reply::default().body(200, Some(HTML), page("You're confirmed").into_bytes()),
-        CallResult::Err(error) => {
-            let expired = error.code == ErrorCode::InvalidInput && error.message == EXPIRED;
-            if expired {
-                Reply::default().body(410, Some(HTML), page("This confirmation link has expired").into_bytes())
-            } else {
-                Reply::default().body(404, Some(HTML), b"Not found".to_vec())
-            }
-        }
+pub fn confirm_recipient_link(platform: Platform, deps: Arc<Deps>) -> RecipientLink {
+    RecipientLink {
+        path: CONFIRM_PATH.into(),
+        ask: "Confirm your sign-up".into(),
+        choices: vec![("confirm".into(), "Confirm".into())],
+        one_click: false,
+        describe: None,
+        act: Arc::new(move |_request, token, _choice| {
+            let (platform, claims) = (platform.clone(), claims_of(&deps.link_key, &token));
+            Box::pin(async move {
+                let Some(claims) = claims else { return LinkOutcome { ok: false, said: NOT_VALID.into(), language: "en" } };
+                let principal = Principal::new(PrincipalKind::System, "consent.confirmations");
+                let Ok(Some(account_id)) = account_now(&platform.database, &claims.sub_account_id).await else { return LinkOutcome { ok: false, said: NOT_VALID.into(), language: "en" } };
+                let tenant = TenantContext::new(account_id, Some(claims.sub_account_id), principal, 1);
+                match platform.runtime().run(CONFIRM_TOOL, json!({ "token": token }), CallOptions::new(tenant, Surface::Rest)).await {
+                    CallResult::Ok { .. } => LinkOutcome { ok: true, said: "You're confirmed".into(), language: "en" },
+                    CallResult::Err(error) => LinkOutcome { ok: false, said: error.message, language: "en" },
+                }
+            })
+        }),
     }
 }
 
@@ -220,6 +220,7 @@ pub fn tools() -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It sends messages, which are never copied.") },
             on_events: vec![CONFIRMATION_REQUESTED],
+            when_paused: Some(WhenPaused::Drop),
             platform_calls: vec!["contacts.upsert", "conversations.send"],
             examples: vec![json!({ "eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": CONFIRMATION_REQUESTED, "recordKind": ENTRY_KIND, "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c" })],
             handler: handler(send),
@@ -229,7 +230,7 @@ pub fn tools() -> Vec<Tool> {
             name: CONFIRM_TOOL,
             title: "Confirm a double opt-in from its link",
             description: "For the link in a double opt-in request only (its signed token, served by the link host): the person's consent that waits for confirmation counts from now, with the link as their answer. The link lasts 7 days.",
-            input: z::object([("token", z::string().min(1))]),
+            input: z::object([("token", bearer_text(z::string().min(1)))]),
             output: z::object([("entryId", id()), ("confirmedAt", z::string())]),
             scope: ToolScope::SubAccount,
             tables: vec!["consent_confirmations"],

@@ -18,21 +18,36 @@ use madops_base::record::state::{
 };
 use madops_base::record::{Place, changed};
 use madops_base::seams::engine::{EventAt, ScheduledEventInput, cancel_events, schedule_event};
+use madops_base::shared::js::slice;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::BoxFuture;
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Map, Value, json};
 
 use crate::sla::{BusinessHours, add_business_minutes, always_open, business_minutes_between};
-use crate::store::seen_contacts;
+use crate::store::{message_sight_sql, seen_contacts};
 use crate::util::{Row, arr, get, id_of, iso_at, ms, one_of, p, pv, rows_of, s, text, version};
 
 pub const TICKET_KIND: &str = "ticket";
 
 pub type TicketRow = Row;
 
+pub const NO_SUBJECT: &str = "Ticket";
+
+pub fn subject_of(message: Option<&Row>) -> String {
+    let words = |column: &str| {
+        let said = message.and_then(|m| text(m, column)).unwrap_or_default();
+        said.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let said = [words("subject"), words("body")]
+        .into_iter()
+        .find(|w| !w.is_empty())
+        .unwrap_or_else(|| NO_SUBJECT.to_owned());
+    slice(&said, 0, Some(200))
+}
+
 pub const TICKET_COLUMNS: &str = "t.id, t.conversation_id, t.contact_id, t.subject, t.status, t.priority, t.assignee_id, t.response_due_at, t.response_at,
-  t.resolution_due_at, t.resolution_at, t.waiting_since, t.solved_at, t.created_at, r.deleted_at, r.version";
+  t.resolution_due_at, t.resolution_at, t.waiting_since, t.solved_at, t.paused_minutes, t.mailbox_ids, t.created_at, r.deleted_at, r.version";
 
 fn place3(place: &Place, third: impl Into<Param>) -> Vec<Param> {
     vec![
@@ -86,6 +101,7 @@ pub struct NewTicket<'a> {
     pub subject: &'a str,
     pub priority: &'a str,
     pub assignee_id: Option<&'a str>,
+    pub mailbox_ids: &'a [String],
     pub opened_at: i64,
 }
 
@@ -95,13 +111,13 @@ pub async fn insert_ticket(db: &Db, place: &Place, t: NewTicket<'_>) -> Result<T
         policy_of(db, place).await?.as_ref(),
         t.priority,
         t.opened_at,
-        0.0,
+        0,
     );
     db.execute(&format!("INSERT INTO records (sub_account_id, account_id, kind, id) VALUES ($1, $2, '{TICKET_KIND}', $3)"), &place3(place, id.as_str())).await?;
     db.execute(&format!("INSERT INTO record_state (sub_account_id, account_id, record_id, kind) VALUES ($1, $2, $3, '{TICKET_KIND}')"), &place3(place, id.as_str())).await?;
     db.execute(
-        "INSERT INTO tickets (sub_account_id, account_id, id, conversation_id, contact_id, subject, priority, assignee_id, response_due_at, resolution_due_at, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        "INSERT INTO tickets (sub_account_id, account_id, id, conversation_id, contact_id, subject, priority, assignee_id, response_due_at, resolution_due_at, created_at, paused_minutes, mailbox_ids)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12::uuid[])",
         &[
             p(place.sub_account_id.as_str()),
             p(place.account_id.as_str()),
@@ -114,6 +130,7 @@ pub async fn insert_ticket(db: &Db, place: &Place, t: NewTicket<'_>) -> Result<T
             p(due.0.clone()),
             p(due.1.clone()),
             p(iso_ms(t.opened_at)),
+            arr(t.mailbox_ids),
         ],
     )
     .await?;
@@ -176,6 +193,8 @@ pub fn ticket_snapshot(t: &TicketRow, fields: Option<&Value>) -> Value {
     out.insert("resolutionAt".into(), iso_or_null(t, "resolution_at"));
     out.insert("waitingSince".into(), iso_or_null(t, "waiting_since"));
     out.insert("solvedAt".into(), iso_or_null(t, "solved_at"));
+    out.insert("pausedMinutes".into(), get(t, "paused_minutes").clone());
+    out.insert("mailboxIds".into(), get(t, "mailbox_ids").clone());
     out.insert("deletedAt".into(), iso_or_null(t, "deleted_at"));
     if let Some(fields) = fields {
         out.insert("fields".into(), fields.clone());
@@ -212,6 +231,8 @@ fn typed(key: &str) -> Option<&'static str> {
         "resolutionAt" => "resolution_at",
         "waitingSince" => "waiting_since",
         "solvedAt" => "solved_at",
+        "pausedMinutes" => "paused_minutes",
+        "mailboxIds" => "mailbox_ids",
         _ => return None,
     })
 }
@@ -501,38 +522,127 @@ pub async fn policy_of(db: &Db, place: &Place) -> Result<Option<Policy>, Error> 
     }))
 }
 
-pub fn due_dates(
+const TARGETS: [(&str, &str, &str, &str); 2] = [
+    (
+        "response_at",
+        "response_due_at",
+        "responseDueAt",
+        "responseMinutes",
+    ),
+    (
+        "resolution_at",
+        "resolution_due_at",
+        "resolutionDueAt",
+        "resolutionMinutes",
+    ),
+];
+
+fn target_minutes(policy: &Policy, priority: &str, key: &str) -> Option<i64> {
+    policy
+        .tickets
+        .iter()
+        .find(|t| t.get("priority").and_then(Value::as_str) == Some(priority))?
+        .get(key)?
+        .as_f64()
+        .map(|m| m as i64)
+}
+
+fn due_at(
+    policy: Option<&Policy>,
+    priority: &str,
+    key: &str,
+    opened_at: i64,
+    paused_minutes: i64,
+) -> Option<String> {
+    let policy = policy?;
+    let minutes = target_minutes(policy, priority, key)? + paused_minutes;
+    add_business_minutes(opened_at, minutes as f64, &policy.hours).map(iso_ms)
+}
+
+fn due_dates(
     policy: Option<&Policy>,
     priority: &str,
     opened_at: i64,
-    paused_minutes: f64,
+    paused_minutes: i64,
 ) -> (Option<String>, Option<String>) {
-    let Some(policy) = policy else {
-        return (None, None);
-    };
-    let Some(target) = policy
-        .tickets
+    let [response, resolution] =
+        TARGETS.map(|(_, _, _, key)| due_at(policy, priority, key, opened_at, paused_minutes));
+    (response, resolution)
+}
+
+fn stopped_at(t: &TicketRow) -> Option<i64> {
+    match s(t, "status").as_str() {
+        "open" => None,
+        "waiting" => ms(t, "waiting_since"),
+        _ => ms(t, "resolution_at"),
+    }
+}
+
+fn paused_minutes(policy: &Policy, t: &TicketRow) -> i64 {
+    if let Some(kept) = get(t, "paused_minutes").as_f64() {
+        return kept as i64;
+    }
+    let (opened_at, priority) = (ms(t, "created_at").unwrap_or(0), s(t, "priority"));
+    TARGETS
         .iter()
-        .find(|t| t.get("priority").and_then(Value::as_str) == Some(priority))
-    else {
-        return (None, None);
-    };
-    let at = |minutes: Option<f64>| {
-        minutes
-            .and_then(|m| add_business_minutes(opened_at, m + paused_minutes, &policy.hours))
-            .map(iso_ms)
-    };
-    (
-        at(target.get("responseMinutes").and_then(Value::as_f64)),
-        at(target.get("resolutionMinutes").and_then(Value::as_f64)),
-    )
+        .filter_map(|(_, due, _, key)| {
+            let minutes = target_minutes(policy, &priority, key)?;
+            Some(business_minutes_between(opened_at, ms(t, due)?, &policy.hours) - minutes)
+        })
+        .fold(0, i64::max)
 }
 
-pub fn paused_for(policy: Option<&Policy>, since: i64, until: i64) -> i64 {
-    policy.map_or(0, |p| business_minutes_between(since, until, &p.hours))
+pub fn moved_to(
+    policy: Option<&Policy>,
+    t: &TicketRow,
+    status: &str,
+    priority: &str,
+    now: i64,
+) -> Map<String, Value> {
+    let (was, was_priority) = (s(t, "status"), s(t, "priority"));
+    let done = |status: &str| matches!(status, "solved" | "closed");
+    let mut set = Map::new();
+    if status != was {
+        set.insert("status".into(), json!(status));
+        if (status == "waiting") != (was == "waiting") {
+            let since = (status == "waiting").then(|| iso_ms(now));
+            set.insert("waitingSince".into(), json!(since));
+        }
+        if status == "solved" {
+            set.insert("solvedAt".into(), json!(iso_ms(now)));
+        }
+        if done(status) && !done(&was) {
+            set.insert("resolutionAt".into(), json!(iso_ms(now)));
+        } else if done(&was) && !done(status) {
+            set.insert("solvedAt".into(), Value::Null);
+            set.insert("resolutionAt".into(), Value::Null);
+        }
+    }
+    if priority != was_priority {
+        set.insert("priority".into(), json!(priority));
+    }
+    let resumed = stopped_at(t).filter(|_| status != was && !(done(status) && done(&was)));
+    let Some(policy) = policy.filter(|_| resumed.is_some() || priority != was_priority) else {
+        return set;
+    };
+    let paused = paused_minutes(policy, t)
+        + resumed.map_or(0, |since| business_minutes_between(since, now, &policy.hours));
+    set.insert("pausedMinutes".into(), json!(paused));
+    let opened_at = ms(t, "created_at").unwrap_or(0);
+    let clock = stopped_at(t).unwrap_or(now);
+    for (at, due, name, key) in TARGETS {
+        let reopened = at == "resolution_at" && set.contains_key("resolutionAt");
+        let met = !get(t, at).is_null() && !reopened;
+        let missed = priority == was_priority && ms(t, due).is_some_and(|due| due < clock);
+        if !met && !missed {
+            let next = due_at(Some(policy), priority, key, opened_at, paused);
+            set.insert(name.into(), json!(next));
+        }
+    }
+    set
 }
 
-fn target(due: Option<i64>, at: Option<i64>, waiting: bool, now: i64) -> Value {
+fn target(due: Option<i64>, at: Option<i64>, stopped: bool, clock: i64) -> Value {
     let due_at = due.map(iso_ms);
     if let Some(at) = at {
         let state = if due.is_some_and(|d| at > d) {
@@ -542,27 +652,24 @@ fn target(due: Option<i64>, at: Option<i64>, waiting: bool, now: i64) -> Value {
         };
         return json!({ "state": state, "dueAt": due_at, "at": iso_ms(at) });
     }
-    let Some(due) = due else {
-        return json!({ "state": "none", "dueAt": due_at, "at": null });
+    let state = match due {
+        None => "none",
+        Some(due) if due < clock => "breached",
+        Some(_) if stopped => "paused",
+        Some(_) => "running",
     };
-    if due < now {
-        return json!({ "state": "breached", "dueAt": due_at, "at": null });
-    }
-    json!({ "state": if waiting { "paused" } else { "running" }, "dueAt": due_at, "at": null })
+    json!({ "state": state, "dueAt": due_at, "at": null })
 }
 
 pub fn target_state(t: &TicketRow, which: &str, now: i64) -> Value {
-    let waiting = s(t, "status") == "waiting";
-    if which == "response" {
-        target(ms(t, "response_due_at"), ms(t, "response_at"), waiting, now)
+    let (due, at) = if which == "response" {
+        ("response_due_at", "response_at")
     } else {
-        target(
-            ms(t, "resolution_due_at"),
-            ms(t, "resolution_at"),
-            waiting,
-            now,
-        )
-    }
+        ("resolution_due_at", "resolution_at")
+    };
+    let stopped = s(t, "status") != "open";
+    let clock = stopped_at(t).unwrap_or(now);
+    target(ms(t, due), ms(t, at), stopped, clock)
 }
 
 pub async fn tickets_out(
@@ -576,10 +683,23 @@ pub async fn tickets_out(
         return Ok(Vec::new());
     }
     let ids: Vec<String> = list.iter().map(id_of).collect();
+    let mut params = place3(place, arr(&ids));
+    let sight = message_sight_sql(ctx, place, &mut params).await?;
     let messages = rows_of(
         db,
-        "SELECT id, conversation_id, ticket_id, at FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND ticket_id = ANY ($3::uuid[]) AND deleted_at IS NULL ORDER BY at, id",
-        &place3(place, arr(&ids)),
+        &format!("SELECT m.id, m.ticket_id FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.ticket_id = ANY ($3::uuid[]) AND m.deleted_at IS NULL AND {sight} ORDER BY m.at, m.id"),
+        &params,
+    )
+    .await?;
+    let opened_by = rows_of(
+        db,
+        &format!(
+            "SELECT DISTINCT ON (t.id) t.id, m.subject, m.body FROM tickets t
+         JOIN messages m ON m.sub_account_id = t.sub_account_id AND m.account_id = t.account_id AND m.conversation_id = t.conversation_id AND m.mailbox_id = ANY (t.mailbox_ids)
+       WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.id = ANY ($3::uuid[]) AND t.subject = '{NO_SUBJECT}' AND m.direction = 'inbound' AND m.at <= t.created_at AND m.deleted_at IS NULL AND {sight}
+       ORDER BY t.id, m.at DESC, m.id DESC"
+        ),
+        &params,
     )
     .await?;
     let records = find_records(db, place, &ids, false).await?;
@@ -632,7 +752,11 @@ pub async fn tickets_out(
         o.insert("id".into(), Value::String(id.clone()));
         o.insert("conversationId".into(), get(t, "conversation_id").clone());
         o.insert("contactId".into(), get(t, "contact_id").clone());
-        o.insert("subject".into(), get(t, "subject").clone());
+        let mail = opened_by.iter().find(|m| id_of(m) == id);
+        o.insert(
+            "subject".into(),
+            mail.map_or_else(|| get(t, "subject").clone(), |m| json!(subject_of(Some(m)))),
+        );
         o.insert("status".into(), get(t, "status").clone());
         o.insert("priority".into(), get(t, "priority").clone());
         o.insert("assigneeId".into(), get(t, "assignee_id").clone());
@@ -663,11 +787,12 @@ pub async fn ticket_out(
         .ok_or_else(|| Error::other("a Ticket read back empty"))
 }
 
-pub fn answers_tickets(kind: PrincipalKind) -> bool {
+pub fn answers_tickets(kind: PrincipalKind, message: &Row) -> bool {
     !matches!(
         kind.as_str(),
         "live-ai-agent" | "workflow" | "workflow-ai-step" | "routine" | "system"
-    )
+    ) && get(message, "bulk_job_id").is_null()
+        && (!get(message, "template_id").is_null() || matches!(get(message, "purpose").as_str(), None | Some("informational:conversation" | "informational:utility")))
 }
 
 pub async fn ticket_answered(
@@ -713,47 +838,15 @@ pub async fn ticket_on_inbound(
     if status == "open" {
         return Ok(Some(ticket));
     }
-    let policy = policy_of(db, place).await?;
+    let lately = |solved: i64| at - solved <= 7 * 86_400_000;
+    if status == "closed" || (status == "solved" && !ms(&ticket, "solved_at").is_some_and(lately)) {
+        return Ok(None);
+    }
     let id = id_of(&ticket);
-    if status == "waiting" {
-        lock_records(db, place, std::slice::from_ref(&id)).await?;
-        let paused =
-            ms(&ticket, "waiting_since").map_or(0, |since| paused_for(policy.as_ref(), since, at));
-        let shift = |column: &str| -> Value {
-            match (ms(&ticket, column), policy.as_ref()) {
-                (Some(due), Some(policy)) => {
-                    add_business_minutes(due, paused as f64, &policy.hours)
-                        .map_or_else(|| Value::String(iso_ms(due)), |m| Value::String(iso_ms(m)))
-                }
-                (due, _) => due.map_or(Value::Null, |d| Value::String(iso_ms(d))),
-            }
-        };
-        let set: Map<String, Value> = [
-            ("status".to_owned(), json!("open")),
-            ("waitingSince".to_owned(), Value::Null),
-            ("responseDueAt".to_owned(), shift("response_due_at")),
-            ("resolutionDueAt".to_owned(), shift("resolution_due_at")),
-        ]
-        .into_iter()
-        .collect();
-        let after = write_ticket(db, place, &id, &set, None, None, Some(at)).await?;
-        log_ticket(ctx, Some(&ticket), &after, None);
-        return Ok(Some(after));
-    }
-    if status == "solved"
-        && ms(&ticket, "solved_at").is_some_and(|solved| at - solved <= 7 * 86_400_000)
-    {
-        lock_records(db, place, std::slice::from_ref(&id)).await?;
-        let set: Map<String, Value> = [
-            ("status".to_owned(), json!("open")),
-            ("solvedAt".to_owned(), Value::Null),
-            ("resolutionAt".to_owned(), Value::Null),
-        ]
-        .into_iter()
-        .collect();
-        let after = write_ticket(db, place, &id, &set, None, None, Some(at)).await?;
-        log_ticket(ctx, Some(&ticket), &after, None);
-        return Ok(Some(after));
-    }
-    Ok(None)
+    lock_records(db, place, std::slice::from_ref(&id)).await?;
+    let policy = policy_of(db, place).await?;
+    let set = moved_to(policy.as_ref(), &ticket, "open", &s(&ticket, "priority"), at);
+    let after = write_ticket(db, place, &id, &set, None, None, Some(at)).await?;
+    log_ticket(ctx, Some(&ticket), &after, None);
+    Ok(Some(after))
 }

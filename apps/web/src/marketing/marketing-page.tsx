@@ -6,6 +6,8 @@ import { Badge, Button, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Pa
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { CalendarDays, ChevronLeft, ChevronRight, FileUp, List, Mail, Megaphone, Plus, Repeat, Rss, Settings, Share2, Store, type LucideIcon } from 'lucide-react';
 import { Suspense, useMemo, useState, type DragEvent } from 'react';
+import { today as todayIn } from '../i18n/format.ts';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { campaignRange } from './date-range.ts';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { useBootSession } from '../api/boot.ts';
@@ -18,11 +20,13 @@ import { Unparked } from '../shell/parked.tsx';
 import { preloadable } from '../routes/intent.ts';
 import { marketingTabs } from '../routes/tabs.ts';
 import { LoadingRows, ReadState, useAct } from '../money/common.tsx';
+import { ConfirmDialog } from '../money/payments/list-parts.tsx';
+import { IfMay } from '../shared/may.tsx';
 import { CampaignTemplates, ImportDialog, SocialFeeds, SocialQueues } from './social-extras.tsx';
 import { EmailCampaignList } from './email-list.tsx';
 import { SocialStatistics } from './social-stats.tsx';
 import { ReconnectNotice } from './reconnect-notice.tsx';
-import { ApprovalBadge, StatusBadge, addDays, dayDate, instantOf, localDay, localTime, useZone, useZonedFormat } from './common.tsx';
+import { ApprovalBadge, EmailStatusBadge, StatusBadge, addDays, dayDate, instantOf, localDay, localTime, useEmailStatus, useZone, useZonedFormat } from './common.tsx';
 import { CAMPAIGN_READS, NOT_GONE, STATUS_FILTERS, type CalendarItem, type CampaignType, type SocialAccount } from './types.ts';
 import type { MarketingSearch } from './search.ts';
 
@@ -36,7 +40,6 @@ const { View: TriggerLinks } = preloadable(marketingTabs['trigger-links']);
 const CAMPAIGN_KINDS: readonly CampaignType[] = ['social', 'email', 'ad'];
 
 export const TYPE_ICON: Record<CampaignType, LucideIcon> = { social: Share2, email: Mail, ad: Megaphone, 'profile-post': Store };
-
 
 export function MarketingScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -65,7 +68,7 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
   const emailList = type === 'email' && view === 'list';
   const campaigns = (type === 'all' || kind !== undefined) && !emailList;
   const range = search.range ?? 'month';
-  const today = localDay(new Date().toISOString(), zone);
+  const today = todayIn(zone);
   const anchor = search.date ?? today;
   const set = (change: { [K in keyof MarketingSearch]?: MarketingSearch[K] | undefined }) => {
     const next = Object.fromEntries(Object.entries({ ...search, ...change }).filter(([, v]) => v !== undefined)) as MarketingSearch;
@@ -89,7 +92,7 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
     const at = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1 + step, 1));
     set({ date: at.toISOString().slice(0, 10) });
   };
-  const title = range === 'week' ? `${zf.date(dayDate(first))} – ${zf.date(dayDate(last))}` : new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(dayDate(anchor));
+  const title = range === 'week' ? `${zf.calendarDate(dayDate(first))} – ${zf.calendarDate(dayDate(last))}` : zf.month(dayDate(anchor));
   const openItem = (item: CalendarItem) => {
     if (item.type === 'email') void navigate({ to: '/s/$subAccountId/marketing/emails/$campaignId', params: { subAccountId, campaignId: item.id } });
     else if (item.type === 'ad') void navigate({ to: '/s/$subAccountId/marketing/ads/$adId', params: { subAccountId, adId: item.id } });
@@ -111,36 +114,38 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
                 <span className="max-md:sr-only">{t('marketing.accounts')}</span>
               </Button>
             )}
-            <Menu>
-              <MenuTrigger asChild>
-                <Button variant="primary" data-testid="marketing-new">
-                  <Icon icon={Plus} size="sm" />
-                  {t('marketing.new')}
-                </Button>
-              </MenuTrigger>
-              <MenuContent>
-                <MenuItem onSelect={() => newPost()} data-testid="new-social-post">
-                  <Icon icon={Share2} size="sm" />
-                  {t('marketing.new.social')}
-                </MenuItem>
-                <MenuItem onSelect={() => void navigate({ to: '/s/$subAccountId/marketing/ads/$adId', params: { subAccountId, adId: 'new' } })} data-testid="new-ad">
-                  <Icon icon={Megaphone} size="sm" />
-                  {t('marketing.new.ad')}
-                </MenuItem>
-                <MenuItem onSelect={() => setImporting(true)} data-testid="new-import">
-                  <Icon icon={FileUp} size="sm" />
-                  {t('marketing.new.import')}
-                </MenuItem>
-                <MenuItem onSelect={newEmail} data-testid="new-email-campaign">
-                  <Icon icon={Mail} size="sm" />
-                  {t('marketing.new.email')}
-                </MenuItem>
-                <MenuItem onSelect={() => void navigate({ to: '/s/$subAccountId/marketing/emails/rss/$rssId', params: { subAccountId, rssId: 'new' } })} data-testid="new-rss-email">
-                  <Icon icon={Rss} size="sm" />
-                  {t('marketing.new.rssEmail')}
-                </MenuItem>
-              </MenuContent>
-            </Menu>
+            <IfMay tool="email-campaigns.create">
+              <Menu>
+                <MenuTrigger asChild>
+                  <Button variant="primary" data-testid="marketing-new">
+                    <Icon icon={Plus} size="sm" />
+                    {t('marketing.new')}
+                  </Button>
+                </MenuTrigger>
+                <MenuContent>
+                  <MenuItem onSelect={() => newPost()} data-testid="new-social-post">
+                    <Icon icon={Share2} size="sm" />
+                    {t('marketing.new.social')}
+                  </MenuItem>
+                  <MenuItem onSelect={() => void navigate({ to: '/s/$subAccountId/marketing/ads/$adId', params: { subAccountId, adId: 'new' } })} data-testid="new-ad">
+                    <Icon icon={Megaphone} size="sm" />
+                    {t('marketing.new.ad')}
+                  </MenuItem>
+                  <MenuItem onSelect={() => setImporting(true)} data-testid="new-import">
+                    <Icon icon={FileUp} size="sm" />
+                    {t('marketing.new.import')}
+                  </MenuItem>
+                  <MenuItem onSelect={newEmail} data-testid="new-email-campaign">
+                    <Icon icon={Mail} size="sm" />
+                    {t('marketing.new.email')}
+                  </MenuItem>
+                  <MenuItem onSelect={() => void navigate({ to: '/s/$subAccountId/marketing/emails/rss/$rssId', params: { subAccountId, rssId: 'new' } })} data-testid="new-rss-email">
+                    <Icon icon={Rss} size="sm" />
+                    {t('marketing.new.rssEmail')}
+                  </MenuItem>
+                </MenuContent>
+              </Menu>
+            </IfMay>
           </>
         }
       />
@@ -199,7 +204,7 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
           <h2 className="min-w-0 flex-1 basis-40 truncate text-heading text-text" data-testid="marketing-period">
             {title}
           </h2>
-          <span className="text-small text-text-muted max-md:hidden">{t('marketing.zone', { zone })}</span>
+          <ZoneNote zone={zone} className="max-md:hidden" />
           <Select value={range} onValueChange={(v) => set({ range: v as 'month' | 'week' })}>
             <SelectTrigger className="w-28" aria-label={t('marketing.range')}>
               <SelectValue />
@@ -301,7 +306,7 @@ function CampaignTable({ items, zone, accounts, onOpen }: { items: CalendarItem[
             <TableCell>{t(`marketing.kind.${item.type}` as MessageKey)}</TableCell>
             <TableCell>
               <span className="flex items-center gap-1">
-                <StatusBadge status={item.outside ? 'published' : item.status} />
+                {item.type === 'email' ? <EmailStatusBadge item={item} /> : <StatusBadge status={item.outside ? 'published' : item.status} />}
                 {item.status !== 'waiting-approval' ? <ApprovalBadge approval={item.approval} /> : null}
                 {item.outside ? <Badge>{t('marketing.outside')}</Badge> : null}
               </span>
@@ -332,10 +337,12 @@ const movable = (item: CalendarItem) => !item.outside && NOT_GONE.includes(item.
 
 function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onNew }: CalendarProps) {
   const { t } = useApp();
+  const emailStatus = useEmailStatus();
   const api = useApi();
   const act = useAct();
   const zf = useZonedFormat(zone);
   const [over, setOver] = useState<string | null>(null);
+  const [asksAgain, setAsksAgain] = useState<{ item: CalendarItem; day: string } | null>(null);
   const items = query.data?.campaigns ?? [];
   const byDay = useMemo(() => {
     const map = new Map<string, CalendarItem[]>();
@@ -353,7 +360,7 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
     const at = instantOf(day, time, zone);
     if (item.scheduledAt && Date.parse(item.scheduledAt) === Date.parse(at)) return;
     api.cache.update<{ timeZone: string; campaigns: CalendarItem[] }>('campaigns.list', (d) => ({ ...d, campaigns: d.campaigns.map((c) => (c.id === item.id ? { ...c, scheduledAt: at } : c)) }));
-    void act({ tool: 'campaigns.reschedule', input: { id: item.id, scheduledAt: at }, done: () => t('marketing.moved', { when: zf.dateTime(new Date(at)) }), refresh: [...CAMPAIGN_READS] }).then((done) => {
+    void act({ tool: 'campaigns.reschedule', input: { id: item.id, scheduledAt: at }, done: (r) => (r.approval === 'requested' ? t('marketing.approval.sent') : t('marketing.moved', { when: zf.dateTime(new Date(at)) })), refresh: [...CAMPAIGN_READS] }).then((done) => {
       if (!done) api.cache.invalidate('campaigns.list');
     });
   };
@@ -362,7 +369,8 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
     setOver(null);
     const id = e.dataTransfer.getData('text/campaign');
     const item = items.find((i) => i.id === id);
-    if (item) reschedule(item, day);
+    if (item?.type === 'ad' && (item.approval === 'approved' || item.approval === 'requested')) setAsksAgain({ item, day });
+    else if (item) reschedule(item, day);
   };
 
   if (query.error && !query.data) return <ReadState query={query} empty={() => false} icon={CalendarDays} emptyTitle="" testId="campaigns">{() => null}</ReadState>;
@@ -385,7 +393,7 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
       {item.scheduledAt ? <Mono className="shrink-0 text-mono-small text-text-muted">{zf.time(new Date(item.scheduledAt))}</Mono> : null}
       <span className="min-w-0 flex-1 truncate">{item.summary || t('marketing.untitled')}</span>
       {item.seriesId ? <Icon icon={Repeat} size="xs" className="shrink-0 text-text-muted" aria-label={t('marketing.calendar.repeats')} data-testid={`calendar-repeats-${item.id}`} /> : null}
-      <span className="sr-only">{t(`marketing.status.${item.outside ? 'published' : item.status}` as MessageKey)}</span>
+      <span className="sr-only">{item.type === 'email' ? emailStatus(item) : t(`marketing.status.${item.outside ? 'published' : item.status}` as MessageKey)}</span>
       <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', DOT[item.outside ? 'published' : item.status] ?? 'bg-border-strong')} />
     </button>
   );
@@ -397,7 +405,7 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
         <div className="grid grid-cols-7 border-s border-t border-border">
           {weekdays.map((d) => (
             <div key={d} className="border-e border-b border-border bg-surface-subtle px-2 py-1 text-small-medium text-text-muted">
-              {new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' }).format(dayDate(d))}
+              {new Intl.DateTimeFormat(zf.dateLocale, { weekday: 'short', timeZone: 'UTC' }).format(dayDate(d))}
             </div>
           ))}
           {days.map((d) => {
@@ -416,7 +424,7 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
               >
                 <div className="flex items-center justify-between">
                   <span className={cn('inline-flex size-6 items-center justify-center rounded-full font-mono text-mono-small', d === today ? 'bg-accent text-accent-text' : 'text-text-muted')}>{Number(d.slice(8))}</span>
-                  <Button size="icon-sm" variant="ghost" className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onNew(d)} aria-label={t('marketing.newOn', { day: zf.date(dayDate(d)) })}>
+                  <Button size="icon-sm" variant="ghost" className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onNew(d)} aria-label={t('marketing.newOn', { day: zf.calendarDate(dayDate(d)) })}>
                     <Icon icon={Plus} size="xs" />
                   </Button>
                 </div>
@@ -432,12 +440,26 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
           .filter((d) => byDay.has(d))
           .map((d) => (
             <section key={d} className="flex flex-col gap-1">
-              <h3 className={cn('text-small-medium', d === today ? 'text-text-accent' : 'text-text-muted')}>{zf.date(dayDate(d))}</h3>
+              <h3 className={cn('text-small-medium', d === today ? 'text-text-accent' : 'text-text-muted')}>{zf.calendarDate(dayDate(d))}</h3>
               {(byDay.get(d) ?? []).map(chip)}
             </section>
           ))}
         {query.data && items.length === 0 ? <p className="text-body text-text-muted">{t('marketing.emptyPeriod')}</p> : null}
       </div>
+      <ConfirmDialog
+        open={asksAgain !== null}
+        title={asksAgain?.item.name ?? ''}
+        description={t('ads.editor.asksAgain')}
+        confirm={t('ads.editor.save')}
+        keep={t('records.cancel')}
+        tone="primary"
+        onConfirm={() => {
+          if (asksAgain) reschedule(asksAgain.item, asksAgain.day);
+          setAsksAgain(null);
+        }}
+        onClose={() => setAsksAgain(null)}
+        testId="calendar-asks-again"
+      />
     </>
   );
 }

@@ -10,10 +10,13 @@ import { useRef, useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { MediaPicker } from '../../money/media-picker.tsx';
 import { errorOf, fileToBase64, ReadState, useAct } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
+import { MarkdownText } from '../../shared/markdown.tsx';
+import { MarkdownTools } from '../../shared/markdown-tools.tsx';
 import { textareaAdapter, WriteWithAi } from '../../shared/write-with-ai.tsx';
 import { COURSE_READS, LESSON_KINDS, type Course, type Lesson, type LessonKind, type Quiz, type Release } from '../types.ts';
 import { LESSON_ICONS, type OutlineOperations } from './course-page.tsx';
@@ -97,6 +100,7 @@ function LessonEditor({ subAccountId, course, lesson }: { subAccountId: string; 
   const all = lessonsOf(course);
   const earlier = all.slice(0, all.findIndex((l) => l.id === lesson.id));
   const dirty = !sameValue(draft, draftOf(lesson));
+  const guard = useLeaveGuard(() => dirty);
 
   const save = async () => {
     setBusy(true);
@@ -136,6 +140,7 @@ function LessonEditor({ subAccountId, course, lesson }: { subAccountId: string; 
 
   return (
     <>
+      {guard.question}
       <PageHeader
         title={lesson.name}
         actions={
@@ -144,7 +149,7 @@ function LessonEditor({ subAccountId, course, lesson }: { subAccountId: string; 
               variant="danger"
               onClick={() =>
                 void act({ tool: 'memberships.courses.delete', input: { id: lesson.id }, done: () => t('portal.lesson.deleted', { name: lesson.name }), refresh: COURSE_READS }).then((done) => {
-                  if (done) void navigate({ to: '/s/$subAccountId/memberships/courses/$courseId', params: { subAccountId, courseId: course.id } });
+                  if (done) void navigate({ to: '/s/$subAccountId/memberships/courses/$courseId', params: { subAccountId, courseId: course.id }, ignoreBlocker: true });
                 })
               }
               data-testid="lesson-delete"
@@ -189,7 +194,9 @@ function LessonEditor({ subAccountId, course, lesson }: { subAccountId: string; 
               ) : null}
               <FieldRow label={draft.kind === 'text' ? t('portal.lesson.text') : t('portal.lesson.notes')} htmlFor="lesson-body" error={fieldError('body')}>
                 <div className="flex flex-col gap-1.5">
+                  <MarkdownTools field={() => bodyBox.current} onChange={(body) => set({ body })} />
                   <Textarea ref={bodyBox} id="lesson-body" className="min-h-40" value={draft.body} onChange={(e) => set({ body: e.target.value })} data-testid="lesson-body" />
+                  {draft.body.trim() ? <MarkdownText text={draft.body} className="gap-3 rounded-md border border-border p-3 text-body text-text" /> : null}
                   <div>
                     <WriteWithAi
                       adapter={textareaAdapter(
@@ -316,7 +323,7 @@ function VideoChoice({ value, onChange, error }: { value: string | null; onChang
 function FileName({ id }: { id: string }) {
   const { t } = useApp();
   const file = useToolQuery('media.files.get', { id });
-  if (file.error) return <span className="text-text-muted">{t('portal.item.gone')}</span>;
+  if (file.error?.code === 'not_found') return <span className="text-text-muted">{t('portal.item.gone')}</span>;
   return <span className="truncate">{file.data?.name ?? '…'}</span>;
 }
 

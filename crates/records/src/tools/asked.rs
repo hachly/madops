@@ -7,7 +7,7 @@ use std::sync::Arc;
 use madops_base::context::Ctx;
 use madops_base::db::Param;
 use madops_base::error::Error;
-use madops_base::record::{Place, find_records, record_names, rows, seen_live_ids, text};
+use madops_base::record::{Place, find_records, names_shown, rows, seen_live_ids, text};
 use madops_base::tenant::{INTERNAL_AGENTS, PrincipalKind};
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
 use madops_base::z::{self, Schema};
@@ -53,7 +53,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         };
         let seen: Vec<String> = seen_live_ids(&reader, &place, &ids).await?.into_iter().take(ASKED_SHOWN).collect();
         let records = find_records(db, &place, &seen, false).await?;
-        let names = record_names(db, &sub_account_id, &seen, Some(&reader.visibility)).await?;
+        let names = names_shown(&reader, &place, &seen).await?;
         out.push(json!({
             "approvalId": row.string("approval_id"),
             "action": row.str("action"),
@@ -84,7 +84,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             other
         };
         let seen: Vec<String> = seen_live_ids(&reader, &place, &ids).await?.into_iter().take(ASKED_SHOWN).collect();
-        let names = record_names(db, sub_account_id, &seen, Some(&reader.visibility)).await?;
+        let names = names_shown(&reader, &place, &seen).await?;
         out.push(json!({
             "approvalId": approval_id,
             "action": null,

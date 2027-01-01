@@ -2,23 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base::Platform;
 use madops_base::db::{Database, Db, Param, Row};
 use madops_base::error::{Error, KeyEnded};
-use madops_base::identity::authenticate::{ClientQuery, SecretQuery};
+use madops_base::identity::crypto::sha256_hex;
+use madops_base::identity::authenticate::{ClientQuery, KeyHomes, SecretQuery};
+use madops_base::seams::declared::brands::require_brands;
 use madops_base::identity::{Credential, CredentialEnded, CredentialFound, CredentialLookup};
-use madops_base::permission::{AppInstall, Covered, OperatorAccess, OperatorSource, RoleRef, Source};
+use madops_base::permission::{AppInstall, CarriedKinds, Covered, OperatorAccess, OperatorSource, RoleRef, Source};
 use madops_base::js::date_parse as js_date_parse;
 use madops_base::roles::Rights;
 use madops_base::tenant::TenantContext;
-use madops_base::tool::{ROLE_ACTIONS, RoleAction};
+use madops_base::tool::{ROLE_ACTIONS, RoleAction, SensitiveKind, Surface};
 use serde_json::Value;
 
 use crate::util::{uuid_shaped, value_uuid_shaped};
+use crate::access::common::strings as text_list;
 
 struct Seams {
     platform: Platform,
@@ -27,7 +30,9 @@ struct Seams {
 pub fn provide(platform: &Platform) {
     let seams = Arc::new(Seams { platform: platform.clone() });
     platform.seams.put::<dyn CredentialLookup>(Arc::new(Credentials(seams.clone())));
+    platform.seams.put::<dyn KeyHomes>(Arc::new(Homes(seams.clone())));
     platform.seams.add::<dyn Source<AppInstall>>(Arc::new(Apps(seams.clone())));
+    platform.seams.put::<dyn CarriedKinds>(seams.clone());
     platform.seams.put::<dyn OperatorSource>(Arc::new(Operators(seams)));
 }
 
@@ -37,10 +42,6 @@ fn truthy_text(value: Option<&Value>) -> Option<&str> {
 
 fn nullish_or<'a>(first: Option<&'a Value>, second: Option<&'a Value>) -> Option<&'a Value> {
     first.filter(|v| !v.is_null()).or(second)
-}
-
-fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
-    value.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 fn built_in_ref(built_in: Option<&str>) -> Option<RoleRef> {
@@ -134,6 +135,66 @@ impl Seams {
 
     fn every_right(&self) -> Rights {
         self.platform.runtime().registry().tools().iter().map(|tool| (tool.permission.module.to_owned(), ROLE_ACTIONS.to_vec())).collect()
+    }
+}
+
+#[async_trait]
+impl CarriedKinds for Seams {
+    async fn of_app(&self, developer_app_id: &str) -> Result<Option<Vec<String>>, Error> {
+        let found = self.rows("SELECT data->'scopes' AS scopes FROM platform_objects WHERE kind = 'developer-app' AND id::text = $1 AND deleted_at IS NULL", &[Param::from(developer_app_id)]).await?;
+        Ok(found.first().and_then(|row| text_list(Some(&row.value("scopes")))).map(|scopes| from_scopes(&scopes).1))
+    }
+
+    fn spends(&self, tools: &[String]) -> bool {
+        self.sensitive_tools(&[SensitiveKind::MoneyAboveCap.as_str().to_owned()]).iter().any(|name| tools.contains(name))
+    }
+
+    async fn of_workflow(&self, tenant: &TenantContext, workflow_id: &str) -> Result<Vec<String>, Error> {
+        let found = self
+            .rows(
+                "SELECT DISTINCT tool FROM (
+           SELECT draft AS definition FROM workflows WHERE account_id = $1 AND id::text = $2
+           UNION ALL SELECT definition FROM workflow_versions WHERE account_id = $1 AND workflow_id::text = $2
+         ) w, jsonb_array_elements(w.definition->'steps') step, jsonb_array_elements_text(step->'agent'->'tools') tool
+         WHERE step->>'kind' = 'ai' AND step->>'task' = 'agent'",
+                &[Param::from(tenant.account_id.as_str()), Param::from(workflow_id)],
+            )
+            .await?;
+        Ok(found.iter().map(|row| row.string("tool")).collect())
+    }
+
+    async fn stops_asking(&self, tenant: &TenantContext, workflow_id: &str, version: Option<i64>) -> Result<bool, Error> {
+        let found = self
+            .rows(
+                "SELECT 1 FROM workflows w
+         JOIN LATERAL (SELECT definition FROM workflow_versions v WHERE v.account_id = w.account_id AND v.workflow_id = w.id ORDER BY v.number DESC LIMIT 1) live ON true
+         JOIN LATERAL (SELECT w.draft AS definition WHERE $3::int IS NULL
+           UNION ALL SELECT definition FROM workflow_versions v WHERE v.account_id = w.account_id AND v.workflow_id = w.id AND v.number = $3::int) next ON true,
+         jsonb_array_elements(live.definition->'steps') had, jsonb_array_elements(next.definition->'steps') step
+         WHERE w.account_id = $1 AND w.id::text = $2 AND step->>'id' = had->>'id' AND had->>'task' = 'agent' AND step->>'task' = 'agent'
+           AND step->>'approvals' = 'at-once' AND had->>'approvals' IS DISTINCT FROM 'at-once' LIMIT 1",
+                &[Param::from(tenant.account_id.as_str()), Param::from(workflow_id), Param::from(version)],
+            )
+            .await?;
+        Ok(!found.is_empty())
+    }
+
+    fn beyond(&self, held: &[String], named: Option<Vec<String>>) -> bool {
+        let held: HashSet<&str> = held.iter().map(String::as_str).collect();
+        match named {
+            Some(named) => named.iter().any(|name| !held.contains(name.as_str())),
+            None => self.platform.runtime().registry().tools().iter().any(|tool| !held.contains(tool.name)),
+        }
+    }
+
+    async fn connected(&self, tenant: &TenantContext, client_id: &str) -> Result<bool, Error> {
+        let found = self
+            .rows(
+                "SELECT 1 FROM platform_objects WHERE account_id = $1 AND kind = 'grant' AND user_id::text = $2 AND data->>'clientId' = $3 AND data->>'status' = 'active' AND deleted_at IS NULL LIMIT 1",
+                &[Param::from(tenant.account_id.as_str()), Param::from(tenant.principal.on_behalf_of.as_deref()), Param::from(client_id)],
+            )
+            .await?;
+        Ok(client_id == Surface::InAppAssistant.as_str() || !found.is_empty())
     }
 }
 
@@ -251,6 +312,49 @@ impl Credentials {
         let Some((id, data)) = chosen else { return Ok(None) };
         let permission_version = seams.version_of(&query.account_id, data.get("cappedByRoleId")).await?;
         Ok(Some(Credential { app_id: id.clone(), sub_account_ids: sub_accounts_of(data), permission_version: permission_version.unwrap_or(1) }))
+    }
+}
+
+struct Homes(Arc<Seams>);
+
+#[async_trait]
+impl KeyHomes for Homes {
+    async fn of_key(&self, key: &str, sub_account_id: Option<&str>) -> Result<Option<String>, Error> {
+        let found = self
+            .0
+            .rows(
+                "SELECT account_id, data -> 'subAccountIds' AS subs FROM platform_objects
+           WHERE kind = 'key' AND deleted_at IS NULL AND (data->>'secretHash' = $1 OR data->>'previousSecretHash' = $1)",
+                &[Param::from(sha256_hex(key).as_str())],
+            )
+            .await?;
+        let [row] = found.as_slice() else { return Ok(None) };
+        let account_id = row.string("account_id");
+        let brands = require_brands(&self.0.platform.seams)?;
+        if let Some(named) = sub_account_id
+            && let Some(host) = brands.app_host(&account_id, Some(named), true).await?
+        {
+            return Ok(Some(host));
+        }
+        let own = text_list(Some(&row.value("subs"))).unwrap_or_default();
+        if own.is_empty() {
+            return brands.app_host(&account_id, None, true).await;
+        }
+        for id in &own {
+            if let Some(host) = brands.app_host(&account_id, Some(id), true).await? {
+                return Ok(Some(host));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn of_sub_account(&self, id: &str) -> Result<Option<String>, Error> {
+        if !uuid_shaped(id) {
+            return Ok(None);
+        }
+        let found = self.0.rows("SELECT account_id FROM sub_accounts WHERE id = $1 AND deleted_at IS NULL", &[Param::from(id)]).await?;
+        let Some(row) = found.first() else { return Ok(None) };
+        require_brands(&self.0.platform.seams)?.app_host(&row.string("account_id"), Some(id), true).await
     }
 }
 

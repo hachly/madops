@@ -4,7 +4,7 @@
 
 use madops_base::Platform;
 use madops_base::js::encode_uri_component as q;
-use madops_base::seams::mail_sync::{AuthorizeInput, OauthMailbox, SyncedMail};
+use madops_base::seams::mail_sync::{AuthorizeInput, MailFile, OauthMailbox, SyncedMail};
 use madops_base::shared::js::{is_space, trim};
 use serde_json::Value;
 
@@ -233,7 +233,7 @@ impl Provider {
         if !(200..300).contains(&status) {
             let what = if refresh { format!("refreshing the {label} access token") } else { format!("exchanging the {label} sign-in code") };
             if refresh && matches!(status, 400 | 401) && body.is_ok_and(|v| v["error"] == "invalid_client") {
-                return Err(Failure::refused(format!("{what}: {status} this server's app was refused (invalid_client); fix its client id and secret")).status(status));
+                return Err(Failure::ours(format!("{what}: {status} this server's app was refused (invalid_client); fix its client id and secret")).status(status));
             }
             return Err(failure(&answer, now, &what));
         }
@@ -281,6 +281,13 @@ impl Provider {
         match &self.app {
             App::Google(g) => g.pull(access, cursor, now, from).await,
             App::Microsoft(g) => g.pull(access, cursor, now, from).await,
+        }
+    }
+
+    pub async fn files(&self, access: &str, at: &str, now: i64) -> Result<Vec<MailFile>> {
+        match &self.app {
+            App::Google(g) => g.files(access, at, now).await,
+            App::Microsoft(g) => g.files(access, at, now).await,
         }
     }
 

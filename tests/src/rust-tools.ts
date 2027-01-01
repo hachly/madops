@@ -17,19 +17,16 @@ function schemaField(key: string, value: unknown): unknown {
   if (value && typeof value === 'object' && 'propertyNames' in value) {
     const schema = value as z.core.JSONSchema.JSONSchema;
     const item = schema.additionalProperties;
-    // Zod needs explicit properties to retain the required keys of an exhaustive record.
     if (schema.type === 'object' && item && schema.required && !schema.properties) {
       schema.properties = Object.fromEntries(schema.required.map((name) => [name, item]));
     }
   }
-  // Zod compiles JSON Schema patterns without the Unicode flag.
   return key === 'pattern' && value === '^[^\\p{Cc}]*$' ? '^[^\\x00-\\x1f\\x7f-\\x9f]*$' : value;
 }
 
 function outputSchema(output: z.core.JSONSchema.JSONSchema) {
   const schema = z.fromJSONSchema(output);
   if (!(schema instanceof z.ZodObject)) return schema.meta(output);
-  // Object makers follow nullable results to find the id of the object the tool made.
   const fields: Record<string, z.ZodType> = {};
   for (const [key, field] of Object.entries(schema.shape)) {
     if (!(field instanceof z.ZodUnion) || field.options.length !== 2) continue;
@@ -43,6 +40,12 @@ function contract(raw: Record<string, unknown>): AnyTool {
   const name = String(raw['name']);
   const evaluate = (method: string, input: unknown): unknown =>
     JSON.parse(execFileSync(rustServerBinary(), ['contracts', name, method], { encoding: 'utf8', input: JSON.stringify(input) }));
+  const tokens = (inputs: unknown[]): ({ kind: string; value: string } | null)[] => {
+    const found = evaluate('tokens', inputs) as ({ kind: string; value: string } | null)[];
+    const whole = Array.isArray(found) && found.length === inputs.length && found.every((one) => one === null || (typeof one?.kind === 'string' && typeof one.value === 'string'));
+    if (!whole) throw new Error(`${name} did not say for each of ${inputs.length} inputs which token it names: ${JSON.stringify(found)}`);
+    return found;
+  };
   for (const key of ['includes', 'platformCalls']) {
     if (Array.isArray(raw[key]) && !raw[key].length) delete raw[key];
   }
@@ -53,14 +56,13 @@ function contract(raw: Record<string, unknown>): AnyTool {
   const tool = {
     ...raw,
     handler() { throw new Error(`${name} runs in madops-server`); },
-    // Keep the server's formats and constraints when drivers export a schema again.
     input: z.fromJSONSchema(input).meta(input),
     output: outputSchema(output),
     sensitive: sensitive && sensitive['conditional'] ? { ...sensitive, appliesTo: (input: unknown) => evaluate('sensitive', input) } : sensitive,
     spends: raw['spends'] ? { estimate() { throw new Error(`${name} needs the running wallet`); } } : false,
     performs: raw['performs'] ? (input: unknown) => evaluate('performs', input) : undefined,
     ingress: raw['ingress'] ? { verify() { throw new Error(`${name} verifies in madops-server`); } } : undefined,
-    visitor: visitor ? { ...visitor, token: (input: unknown) => evaluate('token', input) } : undefined,
+    visitor: visitor ? { ...visitor, token: (input: unknown) => evaluate('token', input), tokens } : undefined,
   };
   return tool as unknown as AnyTool;
 }
@@ -228,7 +230,6 @@ class Invocation {
   }
 }
 
-// Schema filters and spend estimates are synchronous. Keep one HTTP connection per harness.
 function queries(port: number) {
   const { port1, port2 } = new MessageChannel();
   const ready = new Int32Array(new SharedArrayBuffer(4));
@@ -242,7 +243,6 @@ function queries(port: number) {
       if (closed) throw new Error('The Rust contract reader is closed');
       Atomics.store(ready, 0, 0);
       port1.postMessage({ method, body: JSON.stringify({ tool, input }) });
-      // A late notification from the previous query can wake this one.
       while (Atomics.load(ready, 0) === 0) {
         if (Atomics.wait(ready, 0, 0, 10_000) === 'timed-out') {
           closed = true;

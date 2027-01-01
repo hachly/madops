@@ -8,12 +8,13 @@ import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
+import { mayShow, useMay } from '../shared/may.tsx';
 import type { ClientDetails } from './client-parts.ts';
 import { errorOf, Loaded } from './parts.tsx';
-import { ItemsPicker, kindWord, skipLeavesNothing, skipOf, sourceWord, type PickKind } from './snapshot-items.tsx';
+import { JOB_TOOLS, JobView, type Job } from './snapshot-job.tsx';
+import { ItemsPicker, kindWord, skipLeavesNothing, skipOf, SnapshotWarnings, sourceWord, type PickKind } from './snapshot-items.tsx';
 
 type Preview = ToolOutput<'snapshots.apply.preview'>['results'][number];
-type Job = ToolOutput<'snapshots.apply'>;
 
 function useSources() {
   const snapshots = useToolQuery('snapshots.list', {});
@@ -36,6 +37,7 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
   const [job, setJob] = useState<Job | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { may, probe } = useMay(JOB_TOOLS);
   const [seen, setSeen] = useState(open);
   if (open !== seen) {
     setSeen(open);
@@ -75,7 +77,7 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
       if (!what) return;
       const { results } = await api.call('snapshots.apply.preview', { ...what, subAccountIds: [client.id], ...(skip.length ? { skip } : {}) });
       setReplace([]);
-      setPreview(results.find((r) => r.subAccountId === client.id) ?? { subAccountId: client.id, add: [], clashes: [], bindings: [] });
+      setPreview(results.find((r) => r.subAccountId === client.id) ?? { subAccountId: client.id, add: [], clashes: [], bindings: [], warnings: [] });
     });
   const load = () =>
     run(async () => {
@@ -85,29 +87,17 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
       setJob(data);
       api.cache.invalidate('snapshots.history.get', 'snapshots.list');
     });
-  const result = job?.results.find((r) => r.subAccountId === client.id) ?? null;
   const adds = preview ? [...new Set(preview.add.map((a) => a.kind))].map((kind) => ({ kind, count: preview.add.filter((a) => a.kind === kind).length })) : [];
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('agency.client.snapshot.title', { name: client.name })} closeLabel={t('shell.close')} className="max-w-160" data-testid="client-snapshot-load">
+        {probe}
         <div className="flex flex-col gap-4">
           {problem ? <Notice tone="danger" title={t('account.refused')} description={problem} /> : null}
           {job ? (
             <>
-              <Notice
-                tone={job.status === 'failed' || result?.status === 'failed' ? 'danger' : 'success'}
-                title={t(`agency.client.snapshot.status.${job.status}`)}
-                description={result ? (result.error ?? t('snapshots.copiedKept', { copied: result.copied.length, kept: result.kept.length })) : undefined}
-                data-testid="client-snapshot-result"
-              />
-              {result && result.warnings.length > 0 ? (
-                <ul className="list-disc ps-5 text-small text-text-muted">
-                  {result.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                </ul>
-              ) : null}
+              <JobView started={job} name={() => client.name} allowed={(tool) => may !== undefined && mayShow(may, tool)} title={(status) => t(`agency.client.snapshot.status.${status}`)} testId="client-snapshot-result" />
               <div className="flex justify-end">
                 <Button variant="primary" onClick={onClose}>
                   {t('snapshots.done')}
@@ -145,6 +135,7 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
                   </div>
                 ) : null}
                 {preview.bindings.length > 0 ? <span className="text-small text-text-muted">{t('snapshots.bindings', { list: preview.bindings.map((b) => b.name).join(', ') })}</span> : null}
+                <SnapshotWarnings warnings={preview.warnings} testId="client-snapshot-warnings" />
               </div>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={() => setPreview(null)}>

@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub mod actions;
+pub mod answers;
 pub mod definition;
 pub mod language;
 pub mod log;

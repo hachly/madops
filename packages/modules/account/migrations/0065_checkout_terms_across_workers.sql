@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none older workers may finish unchanged offers or historical signups; an ambiguous sale rolls back for a compatible worker.
 ALTER TABLE public.plan_signups ADD COLUMN checkout_plan_version bigint;
 GRANT INSERT (checkout_plan_version) ON public.plan_signups TO mados_app;
 

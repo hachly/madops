@@ -5,16 +5,17 @@
 import { Button, Icon, Mono, Notice, PageHeader, Skeleton, Switch } from '@mados/ui';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, ClipboardCheck, Eye, ListChecks, Inbox, Palette, Rocket, Settings2, Share2, Sparkles, Trophy } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
+import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { useOpenAssistant } from '../../shell/assistant-panel.tsx';
-import { BackToList, StatusBadge } from '../common.tsx';
+import { BackToList, StatusBadge, PartButton } from '../common.tsx';
 import type { Project } from '../types.ts';
 import { ProjectTitle } from '../projects/rename.tsx';
-import { FORM_READS } from './common.ts';
+import { FORM_READS, usePaidInto } from './common.ts';
 import { DesignEditor, FormPreview } from './design-editor.tsx';
 import { FieldsEditor } from './fields-editor.tsx';
 import { ResultsEditor } from './results-editor.tsx';
@@ -50,7 +51,22 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
   const view: FormView = chosen ? (search.view as FormView) : 'fields';
   const go = (next: FormView | null) => void navigate({ to: '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId: project.id }, search: { ...(next ? { view: next } : {}), type: project.type } });
   const [pending, setPending] = useState<FormField[] | null>(null);
-  const publish = () => void act({ tool: 'sites.forms.update', input: { id: form.id, ...(pending ? { fields: pending } : {}), publish: true }, done: () => t('sites.form.published', { name: form.name }), refresh: FORM_READS });
+  const [refused, setRefused] = useState<ToolCallError | null>(null);
+  const paidInto = usePaidInto(form, pending ?? form.fields);
+  const publish = () => {
+    setRefused(null);
+    void act({
+      tool: 'sites.forms.update',
+      input: { id: form.id, ...(pending ? { fields: pending } : {}), ...paidInto, publish: true },
+      done: () => t('sites.form.published', { name: form.name }),
+      refresh: FORM_READS,
+      onError: (error) => {
+        const aboutFields = view === 'fields' && (error.body.fields ?? []).some((p) => p.path.startsWith('fields.'));
+        if (aboutFields) setRefused(error);
+        return aboutFields;
+      },
+    });
+  };
   const unpublished = form.changed || pending !== null;
   const openAssistant = useOpenAssistant();
   const askAi = () => openAssistant?.({ about: [{ kind: form.kind, id: form.id, label: form.name }] });
@@ -117,10 +133,10 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className={chosen ? 'hidden w-full shrink-0 flex-col gap-0.5 border-border p-4 md:flex md:w-60 md:border-e' : 'flex w-full shrink-0 flex-col gap-0.5 border-border p-4 md:w-60 md:border-e'} aria-label={t('sites.form.parts')}>
           {FORM_VIEWS.filter((part) => part !== 'results' || form.kind === 'quiz').map((part) => (
-            <Part key={part} current={view === part} onClick={() => go(part)} testId={`form-part-${part}`}>
+            <PartButton key={part} current={view === part} onClick={() => go(part)} testId={`form-part-${part}`}>
               <Icon icon={ICONS[part]} size="sm" className="shrink-0 text-text-muted" />
               <span className="truncate">{t(`sites.form.part.${part}` as MessageKey)}</span>
-            </Part>
+            </PartButton>
           ))}
         </aside>
         <main className={chosen ? 'flex min-w-0 flex-1 flex-col gap-4 p-4 pb-16 md:p-6' : 'hidden min-w-0 flex-1 flex-col gap-4 p-4 pb-16 md:flex md:p-6'}>
@@ -132,7 +148,7 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
           ) : null}
           {view === 'fields' || view === 'design' || view === 'results' ? (
             <div className="grid min-w-0 gap-6 xl:grid-cols-2">
-              <div className="min-w-0">{view === 'fields' ? <FieldsEditor form={form} onPending={setPending} /> : view === 'results' ? <ResultsEditor key={form.version} form={form} /> : <DesignEditor key={form.version} form={form} />}</div>
+              <div className="min-w-0">{view === 'fields' ? <FieldsEditor form={form} onPending={setPending} error={refused} setError={setRefused} /> : view === 'results' ? <ResultsEditor key={form.version} form={form} /> : <DesignEditor key={form.version} form={form} />}</div>
               <div className="hidden min-w-0 xl:block">
                 <FormPreview form={form} />
               </div>
@@ -148,16 +164,3 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
   );
 }
 
-function Part({ current, onClick, testId, children }: { current: boolean; onClick: () => void; testId: string; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-current={current ? 'page' : undefined}
-      onClick={onClick}
-      data-testid={testId}
-      className={current ? 'flex w-full items-center gap-2 rounded-md bg-selected px-2 py-1.5 text-text' : 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-text-secondary hover:bg-hover hover:text-text'}
-    >
-      {children}
-    </button>
-  );
-}

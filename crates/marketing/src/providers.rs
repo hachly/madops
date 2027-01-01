@@ -76,9 +76,6 @@ impl From<Error> for Thrown {
     }
 }
 
-/// One network, review site, ad network or listings service, as the TS object it stands for. Its facts are the object's
-/// plain fields (name, label, kind, rules, ...) plus "methods": every function it has, nested ones dotted ("profile.get",
-/// "signIn.authorize"). A call names the method and passes the TS positional arguments; trailing absent ones are left out.
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn call(&self, method: &str, args: Vec<Value>) -> Result<Value, Thrown>;
@@ -207,10 +204,6 @@ pub fn no_networks(seams: &Seams) -> Networks {
         listings: Arc::new(FixedNets(Vec::new())),
         ads: Arc::new(FixedNets(Vec::new())),
     }
-}
-
-pub fn ok_false(reason: impl Into<String>) -> Value {
-    json!({ "ok": false, "reason": reason.into() })
 }
 
 pub fn is_ok(answer: &Value) -> bool {

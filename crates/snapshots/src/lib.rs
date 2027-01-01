@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+pub mod addresses;
 pub mod define;
 pub mod purchases;
 pub mod reach;
@@ -30,6 +31,7 @@ pub fn module() -> madops_base::Module {
         .tools(tools::all())
         .provide(|platform| {
             let _ = PLATFORM.set(platform.clone());
+            platform.seams.put::<dyn madops_base::seams::copying::ProtectedSetup>(Arc::new(store::PlacedProtected(platform.clone())));
             register_kind_hooks(
                 store::VERSION_KIND,
                 KindHooks { account_logged_as: Some(Arc::new(|ctx, snapshot| Box::pin(store::version_logged_as(ctx, snapshot)))), ..KindHooks::default() },

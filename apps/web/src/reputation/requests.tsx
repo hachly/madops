@@ -6,13 +6,13 @@ import { Badge, Button, Card, Icon, Input, Mono, Select, SelectContent, SelectIt
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { Inbox, Link2, Search, Send } from 'lucide-react';
 import { useState } from 'react';
-import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ContactLabel, ReadState } from '../money/common.tsx';
 import { AskDialog } from './ask-dialog.tsx';
 import { PageTitle, SoftButton, TabLink, TabPage } from './parts.tsx';
 import { REQUEST_STATUSES, type ReputationSearch } from './search.ts';
+import { usePagedList } from '../shared/pages.tsx';
 
 const ALL = 'all';
 
@@ -96,9 +96,8 @@ export function RequestsTab() {
 
 function RequestList({ search, onAsk }: { search: ReputationSearch; onAsk: () => void }) {
   const { t, format } = useApp();
-  const [limit, setLimit] = useState(50);
   const status = search.status;
-  const list = useToolQuery('review-requests.list', { limit, ...(status === 'sent' || status === 'blocked' ? { status } : status ? { progress: status } : {}), ...(search.via ? { channel: search.via } : {}), ...(search.q ? { query: search.q } : {}) });
+  const list = usePagedList('review-requests.list', { limit: 50, ...(status === 'sent' || status === 'blocked' ? { status } : status ? { progress: status } : {}), ...(search.via ? { channel: search.via } : {}), ...(search.q ? { query: search.q } : {}) });
   const filtered = search.status !== undefined || search.via !== undefined || search.q !== undefined;
   const when = (iso: string | null) => (iso ? <Mono>{format.dateTime(new Date(iso))}</Mono> : <span className="text-text-muted">—</span>);
   return (
@@ -120,7 +119,7 @@ function RequestList({ search, onAsk }: { search: ReputationSearch; onAsk: () =>
     >
       {(d) => (
         <Card>
-          <Table data-testid="requests-table">
+          <Table phone={[1, 3]} data-testid="requests-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('reputation.contact')}</TableHead>
@@ -149,18 +148,12 @@ function RequestList({ search, onAsk }: { search: ReputationSearch; onAsk: () =>
                   <TableCell>{when(r.sentAt)}</TableCell>
                   <TableCell>{when(r.openedAt)}</TableCell>
                   <TableCell>{when(r.clickedAt)}</TableCell>
-                  <TableCell>{r.reviewId ? t('reputation.yes') : <span className="text-text-muted">—</span>}</TableCell>
+                  <TableCell>{r.reviewId ? t('reputation.yes') : r.feedbackAt ? t('reputation.requests.feedback') : <span className="text-text-muted">—</span>}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-          {d.cursor ? (
-            <div className="flex justify-center border-t border-border p-2">
-              <Button size="sm" onClick={() => setLimit((n) => Math.min(200, n + 50))} disabled={limit >= 200} data-testid="requests-more">
-                {t('reputation.more')}
-              </Button>
-            </div>
-          ) : null}
+          {list.pager}
         </Card>
       )}
     </ReadState>

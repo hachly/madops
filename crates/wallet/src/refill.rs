@@ -14,12 +14,6 @@ use crate::money::M;
 use crate::slice::{OPEN, arr};
 use crate::wallet::{AccountInfo, CLEAR, Group, Limit, LineSpec, NOT_OWING, RefillResult, SubInfo, Wallet, reclaimable};
 
-#[derive(Clone, Copy, Debug)]
-pub enum AtLeast {
-    Amount(M),
-    Any,
-}
-
 #[derive(Clone, Debug)]
 pub struct Arrears {
     pub wallet: &'static str,
@@ -157,23 +151,23 @@ impl Wallet {
         })
     }
 
-    pub async fn refill(&self, account_id: &str, sub_account_id: &str, required: Option<M>, at_least: Option<AtLeast>) -> R<RefillResult> {
+    pub async fn refill(&self, account_id: &str, sub_account_id: &str, required: Option<M>, partly: bool) -> R<RefillResult> {
         let gate = {
             let mut refilling = self.refilling.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             refilling.entry(sub_account_id.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
         };
         let _turn = gate.lock().await;
-        self.refill_once(account_id, sub_account_id, required, at_least).await
+        self.refill_once(account_id, sub_account_id, required, partly).await
     }
 
-    async fn refill_once(&self, account_id: &str, sub_account_id: &str, required: Option<M>, at_least: Option<AtLeast>) -> R<RefillResult> {
-        let info = self.prepared(sub_account_id, None).await?;
+    async fn refill_once(&self, account_id: &str, sub_account_id: &str, required: Option<M>, partly: bool) -> R<RefillResult> {
+        let info = self.prepared(sub_account_id, Some(account_id)).await?;
         let acct = self.account(account_id).await?;
         let peek = self.pool.first("select available::text from wallet.balance_row where id = $1", &[Param::from(info.slice_row.as_str())]).await?;
         let seen = peek.map_or(0, |r| m(&r, "available"));
         if let Some(required) = required {
             if seen >= required {
-                return Ok(RefillResult { moved: 0, returned: 0, covered: true, paused: false });
+                return Ok(RefillResult { moved: 0, covered: true, paused: false });
             }
         }
         let mut chunk = self.chunk_for(&info).await?;
@@ -188,10 +182,9 @@ impl Wallet {
             let now = self.now();
             let (available, paused) = self.lock_account(&tx, acct).await?;
             if paused {
-                return Ok(RefillResult { moved: 0, returned: 0, covered: false, paused: true });
+                return Ok(RefillResult { moved: 0, covered: false, paused: true });
             }
             let mut posts: Vec<(Posting, Option<M>, Option<&str>)> = Vec::new();
-            let mut returned: M = 0;
             let target = info.sub_account_id.clone();
             if available < chunk {
                 let idle_before = now - self.cfg.idle_ms;
@@ -208,9 +201,9 @@ impl Wallet {
                 let ids: Vec<String> = candidates.iter().map(|c| text(c, "sub_account_id")).collect();
                 let below: Vec<String> = ids.iter().filter(|x| js_cmp(x, &target) == std::cmp::Ordering::Less).cloned().collect();
                 let above: Vec<String> = ids.iter().filter(|x| js_cmp(x, &target) == std::cmp::Ordering::Greater).cloned().collect();
-                returned += self.take_back(&tx, acct, &below, idle_before, &mut posts, false).await?;
+                self.take_back(&tx, acct, &below, idle_before, &mut posts, false).await?;
                 self.lock_sub(&tx, info, true).await?;
-                returned += self.take_back(&tx, acct, &above, idle_before, &mut posts, false).await?;
+                self.take_back(&tx, acct, &above, idle_before, &mut posts, false).await?;
             } else {
                 self.lock_sub(&tx, info, true).await?;
             }
@@ -224,13 +217,9 @@ impl Wallet {
                 Some(required) => required - sl_available,
             };
             if short <= 0 {
-                return Ok(RefillResult { moved: 0, returned, covered: true, paused: false });
+                return Ok(RefillResult { moved: 0, covered: true, paused: false });
             }
-            let least = match (at_least, required) {
-                (None, _) | (_, None) => short,
-                (Some(AtLeast::Any), _) => 1,
-                (Some(AtLeast::Amount(n)), _) => 1.max(short.min(n - sl_available)),
-            };
+            let least = if partly { 1 } else { short };
             let mv = tx
                 .q(
                     "with a as (
@@ -262,7 +251,7 @@ impl Wallet {
                 )
                 .await?;
             }
-            Ok(RefillResult { moved: amount, returned, covered: false, paused: false })
+            Ok(RefillResult { moved: amount, covered: false, paused: false })
         })
         .await
     }
@@ -314,32 +303,6 @@ impl Wallet {
             total += amount;
         }
         Ok(total)
-    }
-
-    pub async fn return_idle(&self, account_id: &str) -> R<M> {
-        let acct = self.account(account_id).await?;
-        let acct = &acct;
-        with_tx(&self.pool, |tx: Tx| async move {
-            let idle_before = self.now() - self.cfg.idle_ms;
-            self.lock_account(&tx, acct).await?;
-            let c = tx
-                .q(
-                    &format!(
-                        "select sub_account_id from wallet.balance_row b where account_id = $1 and kind = 'slice' and available > 0
-            and (last_spend_at is null or last_spend_at < $2) and {NOT_OWING} order by sub_account_id"
-                    ),
-                    &[Param::from(account_id), at(idle_before)],
-                )
-                .await?;
-            let mut posts = Vec::new();
-            let ids: Vec<String> = c.iter().map(|x| text(x, "sub_account_id")).collect();
-            let total = self.take_back(&tx, acct, &ids, idle_before, &mut posts, false).await?;
-            if !posts.is_empty() {
-                self.post_now(&tx, posts).await?;
-            }
-            Ok(total)
-        })
-        .await
     }
 
     pub async fn apply_deferred(&self, sub_account_id: &str, account_id: Option<&str>) -> R<i64> {

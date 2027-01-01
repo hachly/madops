@@ -134,7 +134,6 @@ BEGIN
 END
 $$;
 
-
 UPDATE public.activity_log_lines l
    SET before = payments.attachments_unnamed(l.before), after = payments.attachments_unnamed(l.after)
   FROM payments.invoices i

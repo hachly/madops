@@ -8,7 +8,7 @@ use madops_base::json::{JsonObject, iso_ms};
 use madops_base::params;
 use madops_base::record::Place;
 use madops_base::record::util::lock_key;
-use madops_base::seams::payment_providers::{IDEMPOTENCY_WINDOW_MS, OptionalMethod, PayoutRecipient, PayoutRequest, PayoutStatus, ProviderError, ProviderOutcome, ask_provider_checked};
+use madops_base::seams::payment_providers::{Asked, Case, IDEMPOTENCY_WINDOW_MS, OptionalMethod, PayoutRecipient, PayoutRequest, PayoutStatus, ProviderError, ProviderOutcome, ask_provider_checked};
 use madops_base::tool::{ActionClass, RoleAction, Tool, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
@@ -134,7 +134,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         description: st(&before, "description"),
         idempotency_key: payout_key(&st(&before, "reference_id")),
     };
-    let answer = ask_provider_checked(|| {
+    let answer = ask_provider_checked(if made { Asked::Never } else { Asked::Before }, Case { what: "payout", provider: provider.id(), reference: &request.idempotency_key }, || {
         let provider = provider.clone();
         let request = request.clone();
         async move { provider.payout(request).await.unwrap_or_else(|| Err(ProviderError::Failed(Error::other("the provider makes no payouts")))) }
@@ -143,7 +143,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let (status, reason, reference_id): (&str, Option<String>, Option<String>) = match answer {
         ProviderOutcome::Done(value) => (if value.status == PayoutStatus::Paid { "paid" } else { "pending" }, None, Some(value.id)),
         ProviderOutcome::Declined(refusal) => ("failed", Some(refusal.message), None),
-        ProviderOutcome::Unknown(_) => ("unknown", None, None),
+        ProviderOutcome::Unknown => ("unknown", None, None),
     };
     let after = sql_one(
         db,

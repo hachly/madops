@@ -14,11 +14,13 @@ use madops_base::visibility::RecordVisibility;
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
+use crate::marketing::ads::asked_change::counted;
 use crate::marketing::common::{CAMPAIGN, content_of, kept_sender, live_campaign};
 use crate::objects::{
     ObjectKind, ObjectUndo, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_slice, load_row, log_change, must_load, number, obj, principal_of, row_of, rows_of,
     same_stored, snapshot_of, str_list, text, undo_target, version_of,
 };
+use madops_base::record::place_params;
 
 pub static APPROVAL: ObjectKind = ObjectKind::new(
     "campaign-approval",
@@ -82,6 +84,10 @@ fn previous_client(request: &Row) -> Option<String> {
     None
 }
 
+pub fn by_version(campaign: &Row) -> bool {
+    matches!(field(campaign, "type").as_str(), Some("social" | "ad" | "email"))
+}
+
 pub fn share_review_attention(campaign_id: &str) -> String {
     format!("campaign-client-review-share:{campaign_id}")
 }
@@ -97,14 +103,14 @@ fn flag_review_link(ctx: &Ctx, campaign: &Row, email: &str) {
                 json!({
                     "key": share_review_attention(&id),
                     "kind": "campaign-client-review-share",
-                    "title": "Share the revised post for client approval",
-                    "detail": format!("The post changed. Share a new review link with {email}."),
+                    "title": format!("Share the revised {} for client approval", kind_words(campaign)),
+                    "detail": format!("It changed. Share a new review link with {email}."),
                     "about": { "kind": CAMPAIGN.kind, "id": id },
                     "fix": {
                         "label": "Share review link",
                         "tool": "campaigns.review-links.create",
                         "input": { "id": id, "email": email },
-                        "url": madops_base::attention::fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("marketing/posts/{id}")),
+                        "url": madops_base::attention::fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("marketing/{}/{id}", match page_kind(campaign) { "ad" => "ads", "email-campaign" => "emails", _ => "posts" })),
                     },
                     "right": { "module": "marketing", "action": "create" },
                 }),
@@ -114,6 +120,7 @@ fn flag_review_link(ctx: &Ctx, campaign: &Row, email: &str) {
 }
 
 pub async fn refresh_client_review(ctx: &Ctx, db: &Db, place: &Place, campaign: &Row) -> Result<(), Error> {
+    let campaign = &counted(ctx, db, place, campaign.clone()).await?;
     let Some(open) = waiting_request(db, place, &id_of(campaign), true).await? else { return Ok(()) };
     if !field(&open, "client_review_email").is_string() || number(field(&open, "content_version")) == number(field(campaign, "content_version")) {
         return Ok(());
@@ -137,10 +144,6 @@ pub fn link_out(row: &Row, now: i64) -> Value {
         "expiresAt": expires_at,
         "expired": expired,
     })
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 async fn one_row(db: &Db, sql: &str, params: Vec<Param>) -> Result<Option<Row>, Error> {
@@ -199,11 +202,14 @@ pub async fn approval_request_of(ctx: &Ctx, db: &Db, place: &Place, campaign_id:
     let now = ctx.services.now();
     let client = field(&request, "client_review_email");
     let request_id = id_of(&request);
+    let mut params = place_params(place);
+    params.push(Param::from(campaign_id));
+    let email = one_row(db, "SELECT id FROM campaigns WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND type = 'email'", params).await?.is_some();
     let links: Vec<Value> = links_of(db, place, campaign_id)
         .await?
         .iter()
         .filter(|l| {
-            !madops_base::js::truthy(client) || (text(field(l, "approval_request_id")) == request_id && field(l, "approval_request_id").is_string() && same_number(field(l, "content_version"), field(&request, "content_version")))
+            !madops_base::js::truthy(client) || (text(field(l, "approval_request_id")) == request_id && field(l, "approval_request_id").is_string() && (email || same_number(field(l, "content_version"), field(&request, "content_version"))))
         })
         .map(|l| link_out(l, now))
         .collect();
@@ -342,12 +348,6 @@ pub async fn last_decided(db: &Db, place: &Place, campaign_id: &str) -> Result<O
     .await
 }
 
-pub async fn requests_of(db: &Db, place: &Place, campaign_id: &str) -> Result<Vec<Row>, Error> {
-    let mut params = place_params(place);
-    params.push(Param::from(campaign_id));
-    all_rows(db, "SELECT * FROM campaign_approvals WHERE sub_account_id = $1 AND account_id = $2 AND campaign_id = $3 ORDER BY requested_at DESC, id DESC", params).await
-}
-
 pub fn campaign_words(campaign: &Row) -> String {
     let type_ = text(field(campaign, "type"));
     if type_ == "social" || type_ == "profile-post" {
@@ -367,6 +367,15 @@ pub fn kind_words(campaign: &Row) -> &'static str {
     }
 }
 
+pub fn page_kind(campaign: &Row) -> &'static str {
+    match text(field(campaign, "type")).as_str() {
+        "social" => "social-post",
+        "email" => "email-campaign",
+        "ad" => "ad",
+        _ => "campaign",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn file_request(
     ctx: &Ctx,
@@ -378,7 +387,8 @@ pub async fn file_request(
     requester: Option<DispatchSender>,
     asked_as: Option<&Row>,
 ) -> Result<Row, Error> {
-    let email = if field(campaign, "type").as_str() == Some("social") { asked_as.and_then(previous_client) } else { None };
+    let campaign = &counted(ctx, db, place, campaign.clone()).await?;
+    let email = if by_version(campaign) { asked_as.and_then(previous_client) } else { None };
     let requester = match requester {
         Some(r) => serde_json::to_value(r).map_err(|e| Error::other(e.to_string()))?,
         None => Value::Null,
@@ -424,12 +434,14 @@ pub fn tell_approvers(ctx: &Ctx, campaign: &Row, request_id: &str, approver_ids:
                 "title": format!("A {} waits for your approval", kind_words(campaign)),
                 "body": campaign_words(campaign),
                 "recordId": id_of(campaign),
-                "recordKind": "approval",
+                "recordKind": page_kind(campaign),
             }),
         );
     }
     ctx.activity.event(BusinessEventInput::new("marketing.campaign.approval-requested", data));
 }
+
+pub const BATCHES_AGAIN: &str = "It was to go in batches: once it is approved, set its time and batches again.";
 
 pub async fn ask_again(ctx: &Ctx, db: &Db, place: &Place, campaign: &Row, from: Option<&str>) -> Result<(), Error> {
     if field(campaign, "approval").as_str() != Some("requested") {
@@ -453,8 +465,9 @@ pub async fn ask_again(ctx: &Ctx, db: &Db, place: &Place, campaign: &Row, from: 
         last = last_decided(db, place, from).await?;
     }
     let Some(last) = last else { return Ok(()) };
-    let asked_as = if field(campaign, "type").as_str() == Some("social") && previous_client(&last).is_some() { Some(&last) } else { None };
-    file_request(ctx, db, place, campaign, &str_list(field(&last, "approver_ids")), &text(field(&last, "message")), kept_sender(field(&last, "requester")), asked_as).await?;
+    let asked_as = if by_version(campaign) && previous_client(&last).is_some() { Some(&last) } else { None };
+    let message = text(field(&last, "message")).replace(BATCHES_AGAIN, "");
+    file_request(ctx, db, place, campaign, &str_list(field(&last, "approver_ids")), message.trim(), kept_sender(field(&last, "requester")), asked_as).await?;
     Ok(())
 }
 

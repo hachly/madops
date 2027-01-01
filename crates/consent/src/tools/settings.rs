@@ -24,7 +24,6 @@ fn input() -> z::Schema {
             z::object([("sms", setting_input(z::boolean())), ("email", setting_input(z::boolean())), ("whatsapp", setting_input(z::boolean()))]).partial().optional(),
         ),
         ("informationalOptOutsSpanChannels", setting_input(z::boolean()).optional()),
-        ("recordingNotice", setting_input(z::string().trim().max(500)).optional()),
         ("aiDisclosure", setting_input(z::string().trim().max(500)).optional()),
         ("confirmationRequest", setting_input(z::string().trim().min(1)).optional()),
         ("evidenceRetentionYears", setting_input(z::whole_number()).optional()),
@@ -54,7 +53,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
             given.push((format!("doubleOptIn.{channel}"), s.clone()));
         }
     }
-    for name in ["informationalOptOutsSpanChannels", "recordingNotice", "aiDisclosure", "confirmationRequest", "evidenceRetentionYears"] {
+    for name in ["informationalOptOutsSpanChannels", "aiDisclosure", "confirmationRequest", "evidenceRetentionYears"] {
         if let Some(s) = input.get(name).filter(|s| madops_base::js::truthy(s)) {
             given.push((name.to_owned(), s.clone()));
         }
@@ -124,7 +123,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "consent-settings.get",
             title: "Read the consent defaults",
-            description: "The consent defaults: double opt-in per Channel, whether informational opt-outs cover every Channel, the double opt-in request sent for confirmation ({business} is the Sending business), the business’s own recording notice and AI disclosure (empty, the default, is off), and how long evidence is kept. At Account scope the Account’s defaults; in a Sub-account what applies there, with who set each and whether the Account locked it.",
+            description: "The consent defaults: double opt-in per Channel, whether informational opt-outs cover every Channel, the double opt-in request sent for confirmation ({business} is the Sending business), the business’s own AI disclosure (empty, the default, is off), and how long evidence is kept. At Account scope the Account’s defaults; in a Sub-account what applies there, with who set each and whether the Account locked it.",
             input: z::object([]),
             output: consent_settings(),
             scope: ToolScope::Either,
@@ -140,7 +139,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "consent-settings.update",
             title: "Change the consent defaults",
-            description: "Changes consent defaults above the legal floor. At Account scope they apply to every Sub-account, and `locked` stops Sub-accounts changing them; in a Sub-account they tighten what the Account did not lock. Evidence is kept at least 6 years; the recording notice and the AI disclosure are the business’s own, and empty turns each off. It can be undone.",
+            description: "Changes consent defaults above the legal floor. At Account scope they apply to every Sub-account, and `locked` stops Sub-accounts changing them; in a Sub-account they tighten what the Account did not lock. Evidence is kept at least 6 years; the AI disclosure is the business’s own, and empty turns it off. It can be undone.",
             input: input(),
             output: consent_settings(),
             scope: ToolScope::Either,

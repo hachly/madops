@@ -8,10 +8,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
-pub async fn resolve_mx(name: &str) -> Vec<String> {
-    let Ok(config) = tokio::fs::read_to_string("/etc/resolv.conf").await else {
-        return Vec::new();
-    };
+pub async fn resolve_mx(name: &str) -> Option<Vec<String>> {
+    let config = tokio::fs::read_to_string("/etc/resolv.conf").await.ok()?;
     let servers = config
         .lines()
         .filter_map(|line| {
@@ -25,16 +23,16 @@ pub async fn resolve_mx(name: &str) -> Vec<String> {
     lookup(name, &servers).await
 }
 
-async fn lookup(name: &str, servers: &[SocketAddr]) -> Vec<String> {
+async fn lookup(name: &str, servers: &[SocketAddr]) -> Option<Vec<String>> {
     for _ in 0..2 {
         for &server in servers {
-            let Some(packet) = query(name) else { return Vec::new() };
+            let Some(packet) = query(name) else { return Some(Vec::new()) };
             if let Ok(Some(answer)) = tokio::time::timeout(Duration::from_secs(5), exchange(server, &packet)).await {
-                return answer;
+                return Some(answer);
             }
         }
     }
-    Vec::new()
+    None
 }
 
 fn query(name: &str) -> Option<Vec<u8>> {

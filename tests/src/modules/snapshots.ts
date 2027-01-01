@@ -46,6 +46,17 @@ export default defineHarnessModule({
           const link = await must('snapshots.share-links.create', { id: snapshot['id'] });
           return { token: String(link['token']) };
         },
+        'snapshots.jobs.switch-on': async ({ call }) => {
+          const client = await call('clients.create', { name: `Switched on ${randomUUID().slice(0, 8)}`, timeZone: 'UTC' });
+          const job = await call('snapshots.apply', { starterId: 'plumbing', subAccountIds: [client['id']] });
+          const jobId = String(job['jobId']);
+          for (const end = Date.now() + 60_000; ; await new Promise((again) => setTimeout(again, 250))) {
+            await harness().engine?.settle();
+            const { rows } = await harness().pools.admin.query<{ status: string }>('SELECT status FROM snapshot_job_results WHERE job_id = $1', [jobId]);
+            if (rows[0]?.status === 'done') return { jobId, subAccountId: client['id'] };
+            if (Date.now() > end) throw new Error(`the apply left its Sub-account ${rows[0]?.status}`);
+          }
+        },
         'snapshots.update-applied': async ({ call }) => {
           const id = await snapshotOf(call);
           const client = await call('clients.create', { name: `Applied ${randomUUID().slice(0, 8)}`, timeZone: 'UTC' });

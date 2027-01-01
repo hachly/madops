@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::sync::LazyLock;
+
 use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, Ctx};
 use madops_base::db::{Db, Param};
@@ -13,18 +15,21 @@ use madops_base::record::merge_fields::custom_values_for;
 use madops_base::record::{Place, invalid, not_found};
 use madops_base::secrets::secrets;
 use madops_base::seams::engine::{ScheduledEventInput, schedule_event};
+use madops_base::visit_source::tagged;
 use madops_base::z::value_string;
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::ad_bidding::{bidding_of, cpc_bid_of};
 use crate::agents::hold_outside_agents;
 use crate::marketing::common::MARKETING;
-use crate::objects::{NeedsReconnect, ObjectKind, Remove, Row, field, id_of, iso_or_null, js_trim, keep_needs_reconnect, load_row, number, row_of, rows_of, text, utf16_len};
+use crate::objects::{NeedsReconnect, ObjectKind, Remove, Row, change_row, field, id_of, iso_or_null, js_trim, keep_needs_reconnect, load_row, number, row_of, rows_of, sha256_hex, text, utf16_len};
 use crate::providers::{Net, networks, reason_of};
 
 pub const AD_TOKEN: &str = "marketing.ad-token";
 pub const AD_SYNC_TOOL: &str = "ad-accounts.sync";
 pub const AD_SYNC_EVERY_MS: i64 = 60 * 60_000;
+const SAID_AHEAD_MS: i64 = 7 * 86_400_000;
 
 pub static AD_ACCOUNT: ObjectKind = ObjectKind {
     json_arrays: &["pages"],
@@ -39,7 +44,7 @@ pub static AD_ACCOUNT: ObjectKind = ObjectKind {
     )
 };
 
-pub static AD: ObjectKind = ObjectKind::new("ad", "ads", &["ad_account_id", "ad_set_id", "external_ref", "delivery", "delivery_reason", "lead_form_ref"], Remove::Values("{\"delivery\":\"draft\"}"));
+pub static AD: ObjectKind = ObjectKind::new("ad", "ads", &["ad_account_id", "ad_set_id", "external_ref", "delivery", "delivery_reason", "lead_form_ref", "asked_change"], Remove::Values("{\"delivery\":\"draft\"}"));
 
 #[derive(Clone)]
 pub struct AdNets {
@@ -60,7 +65,7 @@ pub async fn ad_networks_in(seams: &madops_base::seams::Seams) -> Result<AdNets,
     Ok(AdNets { all: crate::providers::networks_in(seams).ads.offered().await? })
 }
 
-fn str_or_null(value: &Value) -> Value {
+pub fn str_or_null(value: &Value) -> Value {
     match value {
         Value::String(_) => value.clone(),
         _ => Value::Null,
@@ -91,6 +96,12 @@ pub fn ad_account_out(nets: &AdNets, row: &Row) -> Value {
         "connectedAt": iso_or_null(field(row, "connected_at")).unwrap_or_else(|| "1970-01-01T00:00:00.000Z".into()),
         "syncedAt": iso_or_null(field(row, "synced_at")),
     })
+}
+
+pub async fn settle_dataset(db: &Db, place: &Place, id: &str) -> Result<(), Error> {
+    let params = [Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id)];
+    db.execute("UPDATE ad_accounts SET dataset_settled = true WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND NOT dataset_settled", &params).await?;
+    Ok(())
 }
 
 pub fn makes_ads_of(row: &Row) -> &'static str {
@@ -173,21 +184,73 @@ pub async fn connection(ctx: Option<&Ctx>, db: &Db, nets: &AdNets, account: &Row
     if write {
         refuse_read_only(&network, account, "adAccountId")?;
     }
-    let token = match (field(account, "status").as_str(), field(account, "token_secret_id").as_str()) {
-        (Some("connected"), Some(secret_id)) => secrets::get(db, secret_id, AD_TOKEN).await?,
+    link(db, network, account, false).await
+}
+
+pub const TAKES_LEADS: &str = "(a.status = 'connected' OR (a.status = 'needs-reconnect' AND a.network = 'meta-ads' AND a.token_secret_id IS NOT NULL AND EXISTS (SELECT 1 FROM social_grants g
+  WHERE g.sub_account_id = a.sub_account_id AND g.account_id = a.account_id AND g.network = 'meta-ads-own' AND g.status = 'live' AND a.external_ref = ANY (g.refs))))";
+
+pub async fn takes_leads(db: &Db, place: &Place, account: &Row) -> Result<bool, Error> {
+    if field(account, "status").as_str() != Some("needs-reconnect") {
+        return Ok(field(account, "status").as_str() == Some("connected"));
+    }
+    let sql = format!("SELECT 1 FROM ad_accounts a WHERE a.sub_account_id = $1 AND a.account_id = $2 AND a.id = $3 AND {TAKES_LEADS}");
+    Ok(!db.query(&sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id_of(account))]).await?.is_empty())
+}
+
+pub async fn lead_connection(ctx: &Ctx, db: &Db, nets: &AdNets, account: &Row) -> Result<Connection, Error> {
+    hold_ad_agents(ctx, nets, account)?;
+    let name = value_string(field(account, "network"));
+    let Some(network) = nets.get(&name).cloned() else {
+        return Err(invalid("adAccountId", format!("{name} is not set up here any more.")).into());
+    };
+    link(db, network, account, true).await
+}
+
+async fn link(db: &Db, network: Net, account: &Row, for_leads: bool) -> Result<Connection, Error> {
+    let status = field(account, "status").as_str();
+    let open = status == Some("connected") || (for_leads && status == Some("needs-reconnect"));
+    let token = match (open, field(account, "token_secret_id").as_str()) {
+        (true, Some(secret_id)) => secrets::get(db, secret_id, AD_TOKEN).await?,
         _ => None,
     };
     let Some(token) = token else {
-        let mut error = ToolError::new(ErrorCode::InvalidInput, format!("{} needs to reconnect before anything goes to {}.", value_string(field(account, "name")), network.label()))
-            .with_fields(vec![FieldProblem::new("adAccountId", "It needs to reconnect.")]);
+        let on = go_on_spending(&network.label());
+        let mut error = ToolError::new(ErrorCode::InvalidInput, format!("{} needs to reconnect before anything goes to {}. {on}", value_string(field(account, "name")), network.label()))
+            .with_fields(vec![FieldProblem::new("adAccountId", format!("It needs to reconnect. {on}"))]);
         error.waits_for = Some(WaitsFor { kind: AD_ACCOUNT.kind.into(), id: id_of(account) });
         return Err(error.into());
     };
     Ok(Connection { network, token, ref_: value_string(field(account, "external_ref")) })
 }
 
+fn go_on_spending(label: &str) -> String {
+    format!("Ads already running there keep running and spending until someone pauses them in {label} itself.")
+}
+
 pub fn reconnect_key(id: &str) -> String {
     format!("ad-account-reconnect:ad-account:{id}")
+}
+
+static NOT_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^0-9]").expect("a fixed pattern"));
+
+fn as_google(network: Option<&Net>) -> bool {
+    network.is_some_and(|n| n.fact("hashesAsGoogle").as_bool() == Some(true))
+}
+
+pub fn email_hash(email: &Value, network: Option<&Net>) -> Option<String> {
+    let mut email = js_trim(email.as_str()?).to_lowercase();
+    if as_google(network)
+        && let Some((name, domain @ ("gmail.com" | "googlemail.com"))) = email.rsplit_once('@')
+    {
+        email = format!("{}@{domain}", name.split('+').next().unwrap_or(name).replace('.', ""));
+    }
+    if email.is_empty() { None } else { Some(sha256_hex(&email)) }
+}
+
+pub fn phone_hash(phone: &Value, network: Option<&Net>) -> Option<String> {
+    let digits = NOT_DIGIT.replace_all(phone.as_str()?, "");
+    if digits.is_empty() { None } else { Some(sha256_hex(&if as_google(network) { format!("+{digits}") } else { digits.into_owned() })) }
 }
 
 const CLAIM_HOLDS: &str = "interval '2 minutes'";
@@ -256,31 +319,88 @@ pub fn ad_account_revoked(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Row
             reason: reason.to_owned(),
             action: AD_ACCESS_TAKEN_BACK.into(),
             why: Box::new(move |after: &Row| format!("{why_label} took back our access to {}: {why_reason}", value_string(field(after, "name")))),
-            events: Box::new(move |after: &Row| {
-                let name = value_string(field(after, "name"));
-                let id = id_of(after);
-                vec![BusinessEventInput::new(
-                    "marketing.ad-account.needs-reconnect",
-                    json!({
-                        "adAccountId": id,
-                        "reason": events_reason,
-                        "attention": {
-                            "key": reconnect_key(&id),
-                            "kind": "ad-account-reconnect",
-                            "title": format!("{name} needs to reconnect"),
-                            "detail": format!("{events_reason} Its ads' figures stop updating until it is reconnected."),
-                            "about": { "kind": AD_ACCOUNT.kind, "id": id },
-                            "fix": { "label": "Reconnect", "tool": "ad-accounts.connect", "input": { "network": value_string(field(after, "network")) }, "url": fix_page(sub.as_deref(), "settings/ad-accounts") },
-                            "right": { "module": MARKETING, "action": "manage-settings" },
-                        },
-                    })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-                )]
-            }),
+            events: Box::new(move |after: &Row| vec![reconnect_event(sub.as_deref(), &label, after, &events_reason)]),
         },
     );
+}
+
+fn reconnect_event(sub: Option<&str>, label: &str, account: &Row, reason: &str) -> BusinessEventInput {
+    let detail = format!("{reason} {} Its figures stop updating until it is reconnected.", go_on_spending(label));
+    ask_reconnect("marketing.ad-account.needs-reconnect", format!("{} needs to reconnect", value_string(field(account, "name"))), detail, sub, account, reason)
+}
+
+fn ask_reconnect(event: &str, title: String, detail: String, sub: Option<&str>, account: &Row, reason: &str) -> BusinessEventInput {
+    let id = id_of(account);
+    BusinessEventInput::new(
+        event,
+        crate::objects::obj(vec![
+            ("adAccountId", json!(id)),
+            ("reason", json!(reason)),
+            (
+                "attention",
+                json!({
+                    "key": reconnect_key(&id),
+                    "kind": "ad-account-reconnect",
+                    "title": title,
+                    "detail": detail,
+                    "about": { "kind": AD_ACCOUNT.kind, "id": id },
+                    "fix": { "label": "Reconnect", "tool": "ad-accounts.connect", "input": { "network": value_string(field(account, "network")) }, "url": fix_page(sub, "settings/ad-accounts") },
+                    "right": { "module": MARKETING, "action": "manage-settings" },
+                }),
+            ),
+        ]),
+    )
+}
+
+pub fn lost_page_key(id: &str) -> String {
+    format!("ad-account-page-lost:ad-account:{id}")
+}
+
+pub fn sign_in_keys(id: &str) -> [String; 2] {
+    [reconnect_key(id), lost_page_key(id)]
+}
+
+pub async fn leads_back(ctx: &Ctx, db: &Db, place: &Place, account: &Row) -> Result<(), Error> {
+    if field(account, "status").as_str() != Some("connected") || field(account, "status_reason").is_null() {
+        return Ok(());
+    }
+    change_row(ctx, db, place, &AD_ACCOUNT, account, &crate::objects::obj(vec![("status_reason", Value::Null)]), true).await?;
+    let id = id_of(account);
+    ctx.activity.event(BusinessEventInput::new("marketing.ad-account.leads-back", crate::objects::obj(vec![("adAccountId", json!(id)), ("attentionResolved", json!(lost_page_key(&id)))])));
+    Ok(())
+}
+
+pub async fn leads_stopped(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, account: &Row, reason: &str) -> Result<(), Error> {
+    if field(account, "status_reason").as_str() == Some(reason) {
+        return Ok(());
+    }
+    if field(account, "status").as_str() == Some("connected") {
+        let (after, _) = change_row(ctx, db, place, &AD_ACCOUNT, account, &crate::objects::obj(vec![("status_reason", json!(reason))]), true).await?;
+        let title = format!("{} no longer gets the leads of every Page", value_string(field(&after, "name")));
+        let mut event = ask_reconnect("marketing.ad-account.leads-stopped", title, reason.to_owned(), ctx.tenant.sub_account_id.as_deref(), &after, reason);
+        event.data["attention"]["key"] = json!(lost_page_key(&id_of(&after)));
+        ctx.activity.event(event);
+        return Ok(());
+    }
+    let name = value_string(field(account, "network"));
+    let label = nets.get(&name).map_or_else(|| name.clone(), Net::label);
+    let (after, _) = change_row(ctx, db, place, &AD_ACCOUNT, account, &crate::objects::obj(vec![("status", json!("needs-reconnect")), ("status_reason", json!(reason))]), true).await?;
+    ctx.activity.event(reconnect_event(ctx.tenant.sub_account_id.as_deref(), &label, &after, reason));
+    Ok(())
+}
+
+pub fn tell_sign_in_ends(ctx: &Ctx, account: &Row, ends_at: Option<i64>) {
+    let Some(ends_at) = ends_at else { return };
+    let from = ends_at - SAID_AHEAD_MS;
+    let last = iso_or_null(field(account, "synced_at")).or_else(|| iso_or_null(field(account, "connected_at"))).and_then(|at| madops_base::js::date_parse(&at)).unwrap_or(0);
+    if ctx.now() < from || ctx.now() >= ends_at || last >= from {
+        return;
+    }
+    let day = madops_base::shared::words::long_date("en", ends_at);
+    let name = value_string(field(account, "name"));
+    let reason = format!("The Facebook sign-in behind {name} ends on {day}, as it does after about 60 days.");
+    let detail = format!("{reason} Sign in again before then, so its ads and figures stay up to date.");
+    ctx.activity.event(ask_reconnect("marketing.ad-account.sign-in-ends", format!("Sign in to Facebook again for {name}"), detail, ctx.tenant.sub_account_id.as_deref(), account, &reason));
 }
 
 pub fn refused_by(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Row, answer: &Value, path: &str) -> Error {
@@ -288,7 +408,7 @@ pub fn refused_by(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Row, answer
     let reason = reason_of(answer);
     if truthy(&answer["revoked"]) {
         ad_account_revoked(ctx, place, nets, account, &reason);
-        let mut error = ToolError::new(ErrorCode::InvalidInput, format!("{label} took back our access to {}: {reason} An Admin must connect it again.", value_string(field(account, "name"))))
+        let mut error = ToolError::new(ErrorCode::InvalidInput, format!("{label} took back our access to {}: {reason} An Admin must connect it again. {}", value_string(field(account, "name")), go_on_spending(&label)))
             .with_fields(vec![FieldProblem::new(path, reason.clone())]);
         error.waits_for = Some(WaitsFor { kind: AD_ACCOUNT.kind.into(), id: id_of(account) });
         return error.into();
@@ -307,13 +427,35 @@ pub async fn read_whole_next(db: &Db, place: &Place, ad_account_id: &str) -> Res
 
 pub async fn keep_ad_sync(db: &Db, ctx: &Ctx, ad_account_id: &str, at: Option<i64>) -> Result<(), Error> {
     let now = ctx.now();
+    schedule_ad_sync(db, ad_account_id, now, at.unwrap_or(now + AD_SYNC_EVERY_MS)).await
+}
+
+pub async fn schedule_ad_sync(db: &Db, ad_account_id: &str, now: i64, at: i64) -> Result<(), Error> {
+    schedule_ad_sync_with(db, ad_account_id, now, at, Map::new()).await
+}
+
+pub async fn schedule_ad_sync_with(db: &Db, ad_account_id: &str, now: i64, at: i64, mut more: Map<String, Value>) -> Result<(), Error> {
+    more.insert("adAccountId".into(), json!(ad_account_id));
     schedule_event(
         db,
         &ScheduledEventInput {
-            data: Some(crate::objects::obj(vec![("adAccountId", json!(ad_account_id))])),
+            data: Some(more),
             now: Some(now),
             tool: Some(AD_SYNC_TOOL.into()),
-            ..ScheduledEventInput::new(format!("{AD_SYNC_TOOL}:{ad_account_id}"), "ad-accounts.sync-due", at.unwrap_or(now + AD_SYNC_EVERY_MS))
+            ..ScheduledEventInput::new(format!("{AD_SYNC_TOOL}:{ad_account_id}"), "ad-accounts.sync-due", at)
+        },
+    )
+    .await
+}
+
+pub async fn schedule_pick_end(db: &Db, pending: &str, now: i64, at: i64) -> Result<(), Error> {
+    schedule_event(
+        db,
+        &ScheduledEventInput {
+            data: Some(crate::objects::obj(vec![("pending", json!(pending))])),
+            now: Some(now),
+            tool: Some(AD_SYNC_TOOL.into()),
+            ..ScheduledEventInput::new(format!("{AD_SYNC_TOOL}:{pending}"), "ad-accounts.sync-due", at)
         },
     )
     .await
@@ -386,7 +528,7 @@ pub fn ad_content_of(row: &Row) -> Value {
                 }
             }
             if let Some(cards) = v["cards"].as_array() {
-                let cards: Vec<Value> = cards.iter().map(|k| json!({ "mediaUrl": str_or_null(&k["mediaUrl"]), "headline": text(&k["headline"]), "link": str_or_null(&k["link"]) })).collect();
+                let cards: Vec<Value> = cards.iter().map(|k| json!({ "mediaUrl": str_or_null(&k["mediaUrl"]), "headline": text(&k["headline"]), "description": str_or_null(&k["description"]), "link": str_or_null(&k["link"]) })).collect();
                 put(&mut one, "cards", Value::Array(cards));
             }
             creatives.insert(placement.clone(), Value::Object(one));
@@ -429,7 +571,7 @@ fn stored_lead_form(form: &Value) -> Value {
     Value::Object(out)
 }
 
-fn problem(out: &mut Vec<Value>, path: String, message: String) {
+pub fn problem(out: &mut Vec<Value>, path: String, message: String) {
     out.push(json!({ "path": path, "message": message }));
 }
 
@@ -447,6 +589,10 @@ fn includes(list: &Value, item: &str) -> bool {
 
 fn n(value: f64) -> String {
     js_number(value)
+}
+
+pub fn has_keywords(targeting: &Value) -> bool {
+    targeting["keywords"].as_array().is_some_and(|all| all.iter().any(|k| k["negative"].as_bool() != Some(true)))
 }
 
 pub fn check_ad(content: &Value, rules: &Value, starts_at: Option<&str>, ends_at: Option<&str>, now: i64, targeting: Option<&Value>) -> Vec<Value> {
@@ -542,8 +688,8 @@ pub fn check_ad(content: &Value, rules: &Value, starts_at: Option<&str>, ends_at
     }
     let min_daily = number(&rules["minDailyBudgetMicros"]);
     let kind = content["budget"]["kind"].as_str().unwrap_or_default();
-    if kind == "daily" && number(&content["budget"]["amountMicros"]) < min_daily {
-        problem(&mut out, "budget.amountMicros".into(), format!("The daily budget is below the network's least of {}.", n(min_daily / 1_000_000.0)));
+    if !kind.is_empty() && number(&content["budget"]["amountMicros"]) < min_daily {
+        problem(&mut out, "budget.amountMicros".into(), format!("The {kind} budget is below the network's least of {}.", n(min_daily / 1_000_000.0)));
     }
     if includes(&rules["leadObjectives"], &objective) && content["leadForm"].is_null() && content.get("leadFormRef").is_none_or(Value::is_null) {
         problem(&mut out, "leadForm".into(), format!("The {objective} objective needs a lead form: make one, or name one of the page's (leadFormRef)."));
@@ -565,13 +711,36 @@ pub fn check_ad(content: &Value, rules: &Value, starts_at: Option<&str>, ends_at
     if kind == "lifetime" && ends_at.is_none() {
         problem(&mut out, "endsAt".into(), "A lifetime budget needs an end date.".into());
     }
-    if rules["needsCountries"].as_bool() == Some(true) && targeting.and_then(|t| t["countries"].as_array()).is_none_or(Vec::is_empty) {
+    if rules["needsCountries"].as_bool() == Some(true) && targeting.is_some_and(|t| t["countries"].as_array().is_none_or(Vec::is_empty)) {
         problem(&mut out, "targeting.countries".into(), "Its Ad set needs at least one country to reach.".into());
+    }
+    if rules["search"].as_bool() == Some(true) && targeting.is_some_and(|t| !has_keywords(t)) {
+        problem(&mut out, "targeting.keywords".into(), "Its Ad set needs at least one keyword: a search ad is shown only to people who search for one.".into());
     }
     out
 }
 
-pub async fn filled_creatives(ctx: &Ctx, creatives: &Value) -> Result<Value, Error> {
+fn marked_creatives(creatives: &Value, network: &Net, ad_id: &str) -> Value {
+    let source = network.fact("utmSource").as_str().map(|s| ("utm_source", s));
+    let tags: Vec<(&str, &str)> = source.into_iter().chain([("utm_medium", "paid"), ("utm_id", ad_id)]).collect();
+    let mark = |at: &mut Value| {
+        if let Some(link) = at.get("link").and_then(Value::as_str).filter(|l| !l.is_empty()) {
+            at["link"] = json!(tagged(link, &tags));
+        }
+    };
+    let mut out = creatives.clone();
+    for creative in out.as_object_mut().into_iter().flat_map(|all| all.values_mut()) {
+        mark(creative);
+        creative.get_mut("cards").and_then(Value::as_array_mut).into_iter().flatten().for_each(mark);
+    }
+    out
+}
+
+pub async fn sent_creatives(ctx: &Ctx, creatives: &Value, network: &Net, ad_id: &str) -> Result<Value, Error> {
+    Ok(marked_creatives(&filled_creatives(ctx, creatives).await?, network, ad_id))
+}
+
+async fn filled_creatives(ctx: &Ctx, creatives: &Value) -> Result<Value, Error> {
     let mut texts: Vec<String> = Vec::new();
     let all = creatives.as_object().cloned().unwrap_or_default();
     for c in all.values() {

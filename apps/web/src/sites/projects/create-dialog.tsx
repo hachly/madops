@@ -6,12 +6,14 @@ import { Button, ChoiceCards, Dialog, DialogContent, FieldRow, Icon, Input, Noti
 import { useNavigate } from '@tanstack/react-router';
 import type { TemplateCard } from '@mados/shared/templates';
 import { useState, type FormEvent } from 'react';
+import { today } from '../../i18n/format.ts';
+import { DateTimeInput } from '../../shared/date-input.tsx';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { errorOf, todayIn } from '../../money/common.tsx';
+import { errorOf } from '../../money/common.tsx';
 import { CreateFooter, CreateWays, type CreateWay } from '../../shared/create-dialog.tsx';
 import { newRepeat, RepeatEditor, type Repeat } from '../../shared/repeat-editor.tsx';
 import { useBusinessZone } from '../../shared/business-zone.ts';
@@ -32,7 +34,7 @@ export function creation(type: ProjectType, name: string, start: StartKind, temp
   const templateId = template?.id ?? '';
   if (start === 'template' && template?.source === 'shared-item') return { tool: 'sites.projects.create', input: { type, name, start: { kind: 'shared-item', id: templateId } } };
   if (start === 'share') return { tool: 'sites.projects.copy', input: { shareToken: shareTokenOf(url), name } };
-  if (type === 'form') return { tool: 'sites.forms.create', input: { name, fields: [] } };
+  if (type === 'form') return { tool: 'sites.forms.create', input: { name } };
   if (type === 'survey') return { tool: 'sites.surveys.create', input: { name, fields: [] } };
   if (type === 'quiz') return { tool: 'sites.quizzes.create', input: { name, fields: [] } };
   if (type === 'webinar') return { tool: 'sites.webinars.create', input: { name } };
@@ -54,7 +56,7 @@ interface FirstSession {
   mode: Session['mode'];
   videoId: string;
   when: 'once' | 'repeats';
-  startsAt: string;
+  startsAt: string | null;
   repeat: Repeat;
   minutes: string;
 }
@@ -64,8 +66,7 @@ function sessionOf(first: FirstSession): Session | null {
   const durationMinutes = Math.max(5, Math.round(Number(first.minutes) || 60));
   const how = { mode: first.mode, ...(first.mode === 'recording' ? { recordingVideoId: first.videoId } : {}), durationMinutes };
   if (first.when === 'once') {
-    const at = Date.parse(first.startsAt);
-    return Number.isNaN(at) ? null : { ...how, startsAt: new Date(at).toISOString(), recurrence: null };
+    return first.startsAt === null ? null : { ...how, startsAt: first.startsAt, recurrence: null };
   }
   return first.repeat.rule.trim() === '' ? null : { ...how, startsAt: null, recurrence: { rule: first.repeat.rule, timeZone: first.repeat.timeZone, startsAt: first.repeat.startsAt ?? '18:00' } };
 }
@@ -75,7 +76,7 @@ export function CreateProjectDialog({ onBrief, open, startWithWebinarAi, initial
   const api = useApi();
   const navigate = useNavigate();
   const { zone } = useBusinessZone();
-  const freshSession = (): FirstSession => ({ mode: 'live', videoId: '', when: 'once', startsAt: '', repeat: newRepeat(zone, todayIn(zone), '18:00'), minutes: '60' });
+  const freshSession = (): FirstSession => ({ mode: 'live', videoId: '', when: 'once', startsAt: null, repeat: newRepeat(zone, today(zone), '18:00'), minutes: '60' });
   const [step, setStep] = useState<Step>('way');
   const [way, setWay] = useState<CreateWay | null>(null);
   const [type, setType] = useState<ProjectType>(initialType ?? 'website');
@@ -191,7 +192,7 @@ export function CreateProjectDialog({ onBrief, open, startWithWebinarAi, initial
               </FieldRow>
             ) : null}
             <FieldRow label={t('sites.create.name')} htmlFor="create-project-name" error={fieldError('name')}>
-              <Input id="create-project-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="create-project-name" />
+              <Input id="create-project-name" autoFocus readOnly={busy} value={name} onChange={(e) => setName(e.target.value)} data-testid="create-project-name" />
             </FieldRow>
             {webinar ? <WebinarSession value={first} onChange={setFirst} videos={ready} loadingVideos={videos.data === undefined && first.mode === 'recording'} error={sessionError} /> : null}
             {!webinar && (pages || (fromTemplates && choices.length > 0)) ? (
@@ -216,12 +217,12 @@ export function CreateProjectDialog({ onBrief, open, startWithWebinarAi, initial
             ) : null}
             {pages && start === 'import' ? (
               <FieldRow label={t('sites.create.importUrl')} htmlFor="create-project-url" error={fieldError('start.url')}>
-                <Input id="create-project-url" type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('sites.create.importPlaceholder')} />
+                <Input id="create-project-url" type="url" inputMode="url" readOnly={busy} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('sites.create.importPlaceholder')} />
               </FieldRow>
             ) : null}
             {startKind === 'share' ? (
               <FieldRow label={t('sites.create.shareLink')} htmlFor="create-project-share" error={fieldError('shareToken')}>
-                <Input id="create-project-share" value={url} onChange={(e) => setUrl(e.target.value)} data-testid="create-project-share" />
+                <Input id="create-project-share" readOnly={busy} value={url} onChange={(e) => setUrl(e.target.value)} data-testid="create-project-share" />
               </FieldRow>
             ) : null}
             <CreateFooter onBack={() => setStep('way')} onCancel={onClose} action={webinar && way === 'ai' ? t('sites.create.submitAi') : t('sites.create.submit')} disabled={!filled} busy={busy} testId="create-project-submit" />
@@ -249,7 +250,7 @@ function ChosenType({ option, change, onChange }: { option: ChoiceCardOption; ch
 }
 
 function WebinarSession({ value, onChange, videos, loadingVideos, error }: { value: FirstSession; onChange: (next: FirstSession) => void; videos: readonly { id: string; name: string }[]; loadingVideos: boolean; error: string | null }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const set = (patch: Partial<FirstSession>) => onChange({ ...value, ...patch });
   return (
     <fieldset className="flex flex-col gap-4 rounded-lg border border-border p-4" data-testid="create-webinar-session">
@@ -300,7 +301,7 @@ function WebinarSession({ value, onChange, videos, loadingVideos, error }: { val
       </FieldRow>
       {value.when === 'once' ? (
         <FieldRow label={t('sites.create.session.startsAt')} htmlFor="create-webinar-starts">
-          <Input id="create-webinar-starts" type="datetime-local" value={value.startsAt} onChange={(e) => set({ startsAt: e.target.value })} data-testid="create-webinar-starts" />
+          <DateTimeInput id="create-webinar-starts" zone={prefs.timeZone} value={value.startsAt} onChange={(startsAt) => set({ startsAt })} data-testid="create-webinar-starts" />
         </FieldRow>
       ) : (
         <RepeatEditor fromToday idPrefix="create-webinar-repeat" value={value.repeat} fallback={value.repeat} onChange={(repeat) => (repeat ? set({ repeat }) : undefined)} />

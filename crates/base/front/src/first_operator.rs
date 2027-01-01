@@ -16,14 +16,11 @@ use serde_json::{Value, json};
 use crate::compose::Composed;
 use crate::config::Config;
 use crate::install::ensure_install;
+use crate::sign_in::trimmed;
 
 pub const FIRST_OPERATOR_PRINCIPAL: &str = "install-first-operator";
 
 static KEY_SHA256: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[0-9a-f]{64}$").expect("key digest"));
-
-fn trimmed(value: Option<&str>) -> String {
-    crate::log::js_trim(value.unwrap_or("")).to_owned()
-}
 
 pub async fn first_operator(composed: &Composed, config: &Config) -> Result<Value, Error> {
     let email = trimmed(config.env("MADOS_FIRST_OPERATOR_EMAIL")).to_lowercase();

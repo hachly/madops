@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Ваша запись ({{booking.calendar}}, {{business.name}}) отменена: {{booking.start}}.",
+  "calendars.editor.notify.rescheduledBody": "Ваша запись ({{booking.calendar}}, {{business.name}}) перенесена. Новое время: {{booking.start}}. Чтобы изменить ее: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Спасибо, что пришли к нам. Надеемся, все прошло хорошо.",
+  "calendars.editor.notify.defaultBody": "Вы записаны: {{booking.start}}, {{business.name}}.\n{{booking.location}}\nИзменить или отменить: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Напоминаем о вашей записи: {{booking.start}}, {{business.name}}.\n{{booking.location}}\nИзменить запись: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "Я соглашаюсь получать сообщения о моей записи и предложения.",
+  "sites.chat.style.returningDefault": "С возвращением, {{name}}! Чем можем помочь сегодня?",
+  "sites.chat.window.noticeDefault": "Мы используем ваши данные, чтобы вам ответить. Оператор может взимать плату за сообщения и трафик.",
+  "sites.chat.window.liveWelcomeDefault": "Теперь с вами общается наша команда.",
+  "ads.editor.form.greetingDefault": "Свяжитесь с нами",
+  "ads.editor.form.greetingTextDefault": "Оставьте свои контакты, и мы вам ответим.",
+  "ads.editor.form.thanksDefault": "Спасибо, все готово",
+  "ads.editor.form.thanksTextDefault": "Мы скоро с вами свяжемся.",
+  "ads.editor.form.buttonDefault": "Перейти на наш сайт",
+  "money.email.blankText": "Здравствуйте, {{contact.first_name|друг}}!",
+  "money.email.source.startHeading": "Здравствуйте, {{contact.first_name|друг}}!",
+  "money.email.starter.heading": "Ваш заголовок",
+  "money.email.starter.text": "Напишите здесь сообщение. Его прочитает {{contact.first_name|ваш контакт}}.",
+  "money.email.starter.button": "Подробнее",
+  "money.email.starter.question": "Когда вы работаете?",
+  "money.email.starter.answer": "С понедельника по пятницу с 9:00 до 18:00 и в субботу утром."
+}

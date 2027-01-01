@@ -124,6 +124,33 @@ impl Meta {
             .await?;
         Ok(())
     }
+    pub async fn brings_leads(&self, page: &str) -> Result<bool, Error> {
+        let rows = self
+            .store()
+            .await?
+            .query(
+                "SELECT 1 FROM ad_accounts WHERE network = 'meta-ads' AND status <> 'disconnected' AND pages @> jsonb_build_array(jsonb_build_object('ref', $1::text)) LIMIT 1",
+                params![page],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
+    pub async fn tells_of_leads(&self, page: &str, channel: &str, account: &str) -> Result<bool, Error> {
+        let rows = self
+            .store()
+            .await?
+            .query(
+                "SELECT 1 FROM channel_accounts c JOIN ad_accounts a ON a.sub_account_id = c.sub_account_id AND a.account_id = c.account_id
+                 WHERE c.channel = $2 AND c.external_id = $3 AND c.deleted_at IS NULL AND c.status <> 'disconnected'
+                   AND a.network = 'meta-ads' AND a.status <> 'disconnected' AND a.pages @> jsonb_build_array(jsonb_build_object('ref', $1::text))
+                   AND (c.channel = 'facebook' OR NOT EXISTS (SELECT 1 FROM channel_accounts f WHERE f.sub_account_id = c.sub_account_id AND f.account_id = c.account_id
+                     AND f.channel = 'facebook' AND f.external_id = $1 AND f.deleted_at IS NULL AND f.status <> 'disconnected'))
+                 LIMIT 1",
+                params![page, channel, account],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
     pub async fn keep(&self, id: &str, waba: &str, display: &str) -> Result<(), Error> {
         self.store()
             .await?

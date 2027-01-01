@@ -162,7 +162,8 @@ impl Service {
 impl Driver {
     async fn poll(&self, row: &Row) -> Result<()> {
         if self.name == "icloud" {
-            let tags = self.with_access(row, |auth| async move { self.icloud_tags(&auth).await }).await?;
+            let mut tags = self.with_access(row, |auth| async move { self.icloud_tags(&auth).await }).await?;
+            tags["read"] = json!(self.p.now() / 1_800_000);
             if tags == row.value("tags") {
                 return Ok(());
             }

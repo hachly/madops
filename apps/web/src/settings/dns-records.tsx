@@ -11,32 +11,18 @@ import { CopyValue } from './section.tsx';
 export interface DnsRecordRow {
   type: string;
   name: string;
+  enterHost: string;
   value: string;
   status?: ReactNode;
   note?: string | null;
 }
 
-const TWO_PART_SUFFIXES = new Set(['co.uk', 'org.uk', 'me.uk', 'ltd.uk', 'plc.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'org.nz', 'co.za', 'com.br', 'com.mx', 'co.in', 'co.jp', 'com.sg', 'com.hk', 'co.il', 'com.tr', 'com.ar', 'co.kr']);
-
-export function zoneOf(host: string): string {
-  const labels = host.toLowerCase().replace(/\.$/, '').split('.');
-  const take = labels.length > 2 && TWO_PART_SUFFIXES.has(labels.slice(-2).join('.')) ? 3 : 2;
-  return labels.slice(-take).join('.');
-}
-
-export function hostPart(name: string, zone: string): string {
-  const full = name.toLowerCase().replace(/\.$/, '');
-  if (full === zone) return '@';
-  return full.endsWith(`.${zone}`) ? full.slice(0, -(zone.length + 1)) : full;
-}
-
 const PROVIDERS = ['other', 'cloudflare', 'godaddy', 'namecheap', 'squarespace', 'route53'] as const;
 type Provider = (typeof PROVIDERS)[number];
 
-export function DnsRecords({ domain, records, testId = 'dns-records' }: { domain: string; records: readonly DnsRecordRow[]; testId?: string }) {
+export function DnsRecords({ zone, records, testId = 'dns-records' }: { zone: string; records: readonly DnsRecordRow[]; testId?: string }) {
   const { t } = useApp();
   const [provider, setProvider] = useState<Provider>('other');
-  const zone = zoneOf(domain);
   const statuses = records.some((r) => r.status !== undefined);
   return (
     <div className="flex flex-col gap-3" data-testid={testId}>
@@ -66,7 +52,7 @@ export function DnsRecords({ domain, records, testId = 'dns-records' }: { domain
             <Mono className="text-mono-meta">{r.type}</Mono>
             {r.status === undefined ? null : <div>{r.status}</div>}
             <span className="text-caption text-text-muted">{t('dns.host')}</span>
-            <CopyValue wrap value={hostPart(r.name, zone)} copyLabel={t('dns.copyHost')} copiedLabel={t('dns.copied')} />
+            <CopyValue wrap value={r.enterHost} copyLabel={t('dns.copyHost')} copiedLabel={t('dns.copied')} />
             <span className="text-caption text-text-muted">{t('dns.fullName', { name: r.name })}</span>
             <span className="text-caption text-text-muted">{t('dns.value')}</span>
             <CopyValue wrap value={r.value} copyLabel={t('dns.copyValue')} copiedLabel={t('dns.copied')} />
@@ -91,7 +77,7 @@ export function DnsRecords({ domain, records, testId = 'dns-records' }: { domain
                   <Mono className="text-mono-meta">{r.type}</Mono>
                 </TableCell>
                 <TableCell className="min-w-40 max-w-none py-2 whitespace-normal">
-                  <CopyValue wrap value={hostPart(r.name, zone)} copyLabel={t('dns.copyHost')} copiedLabel={t('dns.copied')} data-testid="dns-host" />
+                  <CopyValue wrap value={r.enterHost} copyLabel={t('dns.copyHost')} copiedLabel={t('dns.copied')} data-testid="dns-host" />
                   <span className="block text-caption text-text-muted">{t('dns.fullName', { name: r.name })}</span>
                 </TableCell>
                 <TableCell className="min-w-56 max-w-none py-2 whitespace-normal">

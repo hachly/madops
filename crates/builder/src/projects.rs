@@ -23,7 +23,7 @@ fn problem(path: impl Into<String>, message: impl Into<String>) -> Problem {
     Problem { path: path.into(), message: message.into() }
 }
 
-fn refuse(problems: Vec<Problem>) -> Result<(), Error> {
+pub fn refuse(problems: Vec<Problem>) -> Result<(), Error> {
     let message = match problems.as_slice() {
         [] => return Ok(()),
         [one] => one.message.clone(),

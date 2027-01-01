@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, cn, Dialog, DialogContent, FieldRow, Icon, Mono, Notice, Sheet, SheetContent, Skeleton, Switch, Textarea } from '@mados/ui';
-import { Bell, Check, Clock, Download, FileStack, Link2, Send, X, XCircle } from 'lucide-react';
+import { Bell, Check, Clock, Download, Eye, FileStack, Link2, Pencil, Send, X, XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -12,7 +12,10 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useToast } from '../../shell/toasts.tsx';
 import { ContactName, errorOf, useAct } from '../common.tsx';
-import { DOCUMENT_READS, useSendDocument } from './documents.tsx';
+import { PdfView } from '../pdf-view.tsx';
+import { ReadNotice } from '../../settings/access.tsx';
+import { DOCUMENT_READS, useEditDraft, useSendDocument } from './documents.tsx';
+import { IfMay } from '../../shared/may.tsx';
 import { RoleChip } from './prose-view.tsx';
 import { TONE } from './types.ts';
 import { downloadPdf } from './prose.ts';
@@ -22,16 +25,23 @@ import { useCopyDocument } from './document-copy.ts';
 const OPEN = new Set(['draft', 'sent']);
 const PROBLEMS = new Set(['failed', 'complained', 'blocked']);
 
+export function EmptyBlanks({ names, className }: { names: readonly string[]; className?: string }) {
+  const { t, format } = useApp();
+  return <Notice tone="warning" {...(className ? { className } : {})} title={t('money.document.emptyBlanks')} description={format.list(names)} data-testid="document-empty-blanks" />;
+}
+
 export function DocumentDetail({ id, onClose }: { id: string | null; onClose: () => void }) {
   const { t, format } = useApp();
   const api = useApi();
   const act = useAct();
   const copyDocument = useCopyDocument();
   const { send, picker } = useSendDocument();
+  const editDraft = useEditDraft();
   const toast = useToast();
   const doc = useToolQuery('payments.documents.get', id ? { id } : null);
   const [withdrawing, setWithdrawing] = useState(false);
   const [countersigning, setCountersigning] = useState(false);
+  const [reading, setReading] = useState(false);
   const d = doc.data;
   const copy = (url: string) =>
     void navigator.clipboard.writeText(url).then(
@@ -48,6 +58,7 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
     }
   };
   const open = d !== undefined && OPEN.has(d.status);
+  const edit = d ? editDraft(d) : null;
   const someoneToSend = d !== undefined && (d.status === 'draft' || d.recipients.some((r) => r.role !== 'viewer' && r.status !== 'signed' && r.status !== 'declined'));
   const templates = useToolQuery('payments.documents.templates.list', d ? {} : null);
   const roleOrder = templates.data?.templates.find((tp) => tp.id === d?.templateId)?.roles ?? (d ? [...d.recipients].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).flatMap((x) => (x.as ? [x.as] : [])).concat(d.business ? [d.business.role] : []) : []);
@@ -61,9 +72,10 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
           <div className="flex flex-col gap-5">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={TONE[d.status] ?? 'neutral'}>{t(`money.document.status.${d.status}` as MessageKey)}</Badge>
-              {d.expiresOn ? <span className="text-small text-text-secondary">{t('money.document.expires', { date: format.date(new Date(`${d.expiresOn}T12:00:00Z`)) })}</span> : null}
+              {d.expiresOn ? <span className="text-small text-text-secondary">{t('money.document.expires', { date: format.calendarDate(new Date(`${d.expiresOn}T12:00:00Z`)) })}</span> : null}
               {d.remindEveryDays ? <span className="text-small text-text-secondary">{t('money.docDetail.remindsEvery', { n: d.remindEveryDays })}</span> : null}
             </div>
+            {d.blanks.length > 0 ? <EmptyBlanks names={d.blanks} /> : null}
             {d.withdrawReason ? <Notice tone="warning" title={t('money.docDetail.withdrawnBecause')} description={d.withdrawReason} /> : null}
             <WaitingOn
               doc={d}
@@ -95,6 +107,18 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
                   {d.status === 'draft' ? t('money.invoice.send') : t('money.invoice.sendAgain')}
                 </Button>
               ) : null}
+              {edit ? (
+                <IfMay tool="payments.documents.update">
+                  <Button size="sm" onClick={edit} data-testid="detail-edit">
+                    <Icon icon={Pencil} size="sm" />
+                    {t('money.docDetail.edit')}
+                  </Button>
+                </IfMay>
+              ) : null}
+              <Button size="sm" onClick={() => setReading(true)} data-testid="detail-view">
+                <Icon icon={Eye} size="sm" />
+                {t('money.document.view')}
+              </Button>
               <Button size="sm" onClick={() => void download()} data-testid="detail-download">
                 <Icon icon={Download} size="sm" />
                 {t('money.docDetail.download')}
@@ -166,6 +190,7 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
                     <span className="flex flex-wrap items-baseline gap-x-1.5 text-body">
                       <span className="font-medium">{t(`money.docDetail.action.${h.action}` as MessageKey)}</span>
                       {h.contactId ? <ContactName id={h.contactId} /> : h.action === 'countersigned' && d.business?.signedBy ? <SignedFor userId={d.business.signedBy} signedName={d.business.signedName} /> : null}
+                      <TypedName doc={d} entry={h} />
                     </span>
                     <span className="text-small text-text-muted">
                       <Mono>{format.dateTime(new Date(h.at))}</Mono>
@@ -178,11 +203,18 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
           </div>
         )}
         {d ? <WithdrawDialog open={withdrawing} id={d.id} title={d.title} onClose={() => setWithdrawing(false)} /> : null}
+        <DocumentPdf doc={d && reading ? d : null} onClose={() => setReading(false)} />
         {d && countersigning ? <CountersignDialog doc={d} open onClose={() => setCountersigning(false)} /> : null}
         {picker}
       </SheetContent>
     </Sheet>
   );
+}
+
+function TypedName({ doc, entry }: { doc: Doc; entry: Doc['history'][number] }) {
+  const { t } = useApp();
+  const name = entry.action === 'signed' || entry.action === 'approved' ? doc.recipients.find((r) => r.contactId === entry.contactId)?.signedAs : null;
+  return name ? <span className="text-text-muted">{t('money.docDetail.signedUnder', { name })}</span> : null;
 }
 
 function SignedFor({ userId, signedName }: { userId: string; signedName: string | null }) {
@@ -194,6 +226,20 @@ function SignedFor({ userId, signedName }: { userId: string; signedName: string 
       <PersonName userId={userId} />
       {signedName !== null && now !== undefined && signedName !== now ? <span className="text-text-muted">{t('money.docDetail.signedUnder', { name: signedName })}</span> : null}
     </>
+  );
+}
+
+export function DocumentPdf({ doc, onClose }: { doc: Pick<Doc, 'id' | 'title'> | null; onClose: () => void }) {
+  const { t } = useApp();
+  const pdf = useToolQuery('payments.documents.pdf', doc ? { id: doc.id } : null);
+  return (
+    <Dialog open={doc !== null} onOpenChange={(next) => (next ? null : onClose())}>
+      <DialogContent title={doc?.title ?? ''} closeLabel={t('shell.close')} className="sm:max-w-3xl" data-testid="document-pdf">
+        {pdf.data?.signed ? <Badge tone="success">{t('money.document.signedCopy')}</Badge> : null}
+        {pdf.error ? <ReadNotice title={t('money.readError')} error={pdf.error} /> : null}
+        {pdf.data ? <PdfView base64={pdf.data.pdfBase64} label={doc?.title ?? ''} /> : pdf.error ? null : <Skeleton className="h-96 w-full" />}
+      </DialogContent>
+    </Dialog>
   );
 }
 

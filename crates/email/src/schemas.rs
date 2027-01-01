@@ -4,6 +4,7 @@
 
 use std::sync::LazyLock;
 
+use madops_base::shared::domain_name::{ENTER_HOST, ZONE};
 use madops_base::record::schemas::ID;
 use madops_base::z::{self, Schema};
 use serde_json::Value;
@@ -38,6 +39,7 @@ pub fn dns_record() -> Schema {
     z::object([
         ("kind", z::enumeration(&["spf", "dkim", "dmarc", "mx"])),
         ("host", z::string()),
+        ("enterHost", z::string().describe(ENTER_HOST)),
         ("type", z::enumeration(&["TXT", "CNAME", "MX"])),
         ("value", z::string()),
         ("status", z::enumeration(&["pending", "verified", "missing", "wrong"])),
@@ -61,16 +63,6 @@ pub fn sender() -> Schema {
     ])
 }
 
-pub fn warm_up() -> Schema {
-    z::object([
-        ("day", z::number().int().positive()),
-        ("dailyLimit", z::number().int().nonnegative()),
-        ("usedToday", z::number().int().nonnegative()),
-        ("remainingToday", z::number().int().nonnegative()),
-        ("schedule", z::array(z::object([("day", z::number().int().positive()), ("limit", z::number().int().nonnegative())]))),
-    ])
-}
-
 pub fn domain() -> Schema {
     z::object([
         ("id", id()),
@@ -79,9 +71,9 @@ pub fn domain() -> Schema {
         ("status", z::enumeration(&["pending", "verified", "failing"])),
         ("canSend", z::boolean()),
         ("statusReason", z::string().nullable()),
+        ("zone", z::string().describe(ZONE)),
         ("records", z::array(dns_record())),
         ("senders", z::array(sender())),
-        ("warmUp", warm_up().nullable()),
         ("checkedAt", instant().nullable()),
         ("createdAt", instant()),
         ("deletedAt", instant().nullable()),
@@ -99,7 +91,7 @@ pub fn reply_settings() -> Schema {
 pub const BOUNCE_KINDS: [&str; 7] =
     ["mailbox-does-not-exist", "permanent-other", "unsubscribed-recipient", "tenant-suppressed", "validation-suppressed", "already-suppressed", "temporary"];
 pub const EMAIL_STATUSES: [&str; 8] = ["queued", "sent", "delivered", "bounced", "complained", "blocked", "held", "failed"];
-pub const BLOCK_REASONS: [&str; 7] = ["consent", "unsubscribed", "suppressed", "wallet-empty", "invalid-address", "health-paused", "warm-up"];
+pub const BLOCK_REASONS: [&str; 10] = ["consent", "unsubscribed", "suppressed", "wallet-empty", "client-wallet-empty", "spending-cap", "sending-paused", "invalid-address", "health-paused", "warm-up"];
 
 pub fn bounce_kind() -> Schema {
     z::enumeration(&BOUNCE_KINDS)
@@ -158,6 +150,10 @@ pub fn template_values() -> Schema {
     .refine(|values| values.as_object().is_none_or(|o| o.len() <= 50), "At most 50 merge values.")
 }
 
+pub fn run_values() -> Schema {
+    z::record(z::string().min(1).max(500), z::object([("said", z::string()), ("linked", z::string()), ("queried", z::string()), ("address", z::string())]))
+}
+
 pub static RSS_HTML: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^rss\.(?:[a-z0-9_-]+\.)*html$").expect("a fixed pattern"));
 
 pub fn spam_warning() -> Schema {
@@ -171,7 +167,7 @@ pub fn preferences() -> Schema {
 pub fn suppression() -> Schema {
     z::object([
         ("id", id()),
-        ("address", z::string()),
+        ("address", z::string().nullable()),
         ("scope", z::enumeration(&["platform", "sending-business"])),
         ("reason", z::enumeration(&["bounce", "complaint", "unsubscribe"])),
         ("bounceKind", bounce_kind().nullable()),

@@ -321,6 +321,13 @@ pub(crate) fn own_fee_rates(day: &str) -> Vec<SupplierRate> {
             "Answering machine detection on a call we place",
             VOICE_US,
         );
+        add(
+            "voice.recording",
+            2500,
+            "minute",
+            "A minute of a call's or a voicemail's recording",
+            VOICE_US,
+        );
     }
     if day >= "2026-12-01" {
         add(

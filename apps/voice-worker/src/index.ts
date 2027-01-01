@@ -4,8 +4,8 @@
 
 import { createServer, type Server } from 'node:http';
 import { elevenVoices } from './engines/elevenlabs-voices.ts';
-import { voiceSample } from './engines/google-tts.ts';
-import { enginesOff } from './engines/status.ts';
+import { voiceSample } from './engines/samples.ts';
+import { engines } from './engines/status.ts';
 import { AgentDispatchClient } from 'livekit-server-sdk';
 import { signedBy } from './events.ts';
 import { reportError } from './log.ts';
@@ -55,17 +55,17 @@ export function startJoins(config: WorkerConfig, onError: (error: unknown) => vo
         response.writeHead(400).end();
         return;
       }
-      void voiceSample(voice, q.get('language') ?? 'en-US').then(
+      void voiceSample(voice, q.get('language') ?? 'en-US', q.get('engine') ?? '', engines(process.env).chirp, process.env['GOOGLE_CLOUD_PROJECT'] ?? '').then(
         (wav) => response.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'max-age=86400' }).end(wav),
-        () => response.writeHead(502).end(),
+        (error: unknown) => {
+          reportError('making a voice sample', error);
+          response.writeHead(502).end();
+        },
       );
       return;
     }
     if (request.method === 'GET' && request.url === '/engines') {
-      void enginesOff(process.env).then(
-        (off) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ off })),
-        () => response.writeHead(500).end(),
-      );
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(engines(process.env)));
       return;
     }
     if (request.method === 'GET' && request.url === '/voices/elevenlabs') {
@@ -105,9 +105,9 @@ export function startJoins(config: WorkerConfig, onError: (error: unknown) => vo
         response.writeHead(401).end();
         return;
       }
-      let join: { room?: unknown; agent?: unknown; again?: unknown };
+      let join: { room?: unknown; agent?: unknown };
       try {
-        join = JSON.parse(body) as { room?: unknown; agent?: unknown; again?: unknown };
+        join = JSON.parse(body) as { room?: unknown; agent?: unknown };
       } catch {
         response.writeHead(400).end();
         return;
@@ -117,7 +117,7 @@ export function startJoins(config: WorkerConfig, onError: (error: unknown) => vo
         return;
       }
       const room = join.room;
-      if (dispatched.has(room) && join.again !== true) {
+      if (dispatched.has(room)) {
         response.writeHead(202).end();
         return;
       }
@@ -135,5 +135,6 @@ export function startJoins(config: WorkerConfig, onError: (error: unknown) => vo
   });
   server.listen(config.port);
   void elevenVoices(process.env).catch(() => undefined);
+  engines(process.env);
   return server;
 }

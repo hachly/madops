@@ -6,6 +6,7 @@ use madops_base::context::{Ctx, kept};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
 use madops_base::params;
+use madops_base::record::place_today;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, RoleAction, Tool, handler};
 use madops_base::z;
@@ -52,12 +53,11 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !is_whole_minor(amount, &cur) {
         return Err(invalid("amountMicros", "Give the amount in whole minor units, such as cents.").into());
     }
-    let paid_text = st(&input, "paidAt");
-    let paid_at = paid_ms(&paid_text);
+    let paid_at = paid_ms(&st(&input, "paidAt"));
     if paid_at > ctx.now() {
         return Err(invalid("paidAt", "A past payment was paid before now.").into());
     }
-    let day: String = paid_text.chars().take(10).collect();
+    let day = place_today(db, &place, paid_at).await?;
     let line = json!({
         "id": madops_base::ids::new_id(),
         "kind": "item",

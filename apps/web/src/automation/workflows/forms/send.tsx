@@ -2,25 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { accountLabel } from '../../../messaging/phone/types.ts';
 import { Button, Icon, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tag } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
-import type { TemplateCard } from '@mados/shared/templates';
 import { Images } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { MediaPicker } from '../../../money/media-picker.tsx';
+import { EmailField } from '../../../shared/email-editor/email-field.tsx';
 import { SenderSelect } from '../../../shared/sender-select.tsx';
-import { TemplateField } from '../../../shared/templates/template-picker.tsx';
 import { changeQuestion, filled, useConfirm } from '../confirm.tsx';
 import { Field, obj, str, TextField, type FormProps } from './fields.tsx';
 
-const CHANNELS = ['sms', 'email', 'whatsapp', 'mms', 'facebook', 'instagram', 'telegram', 'tiktok', 'live-chat', 'social-comment', 'call'] as const;
+const CHANNELS = ['sms', 'email', 'whatsapp', 'mms', 'facebook', 'instagram', 'telegram', 'tiktok', 'live-chat'] as const;
 const DEFAULT = 'default';
-const EMAIL_ONLY = ['subject', 'fromName', 'from', 'emailTemplateId', 'cc', 'bcc', 'previewText'] as const;
+const EMAIL_ONLY = ['subject', 'fromName', 'from', 'html', 'emailTemplateId', 'cc', 'bcc', 'previewText'] as const;
 const COPY_LINES = ['cc', 'bcc'] as const;
-const WHATSAPP_ONLY = ['templateId', 'variables'] as const;
+const WHATSAPP_ONLY = ['templateId', 'fallbackTemplateId', 'variables'] as const;
 const FILE_CHANNELS: ReadonlySet<string> = new Set(['sms', 'mms', 'email', 'whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok', 'live-chat']);
 const MOST_FILES = 10;
 
@@ -51,7 +51,7 @@ function AccountSelect({ channel, value, onChange, readOnly }: { channel: string
               <SelectItem value={DEFAULT}>{t('automation.panel.send.defaultAccount')}</SelectItem>
               {accounts.map((a) => (
                 <SelectItem key={a.id} value={a.id}>
-                  {a.address ? `${a.displayName ?? a.name} (${a.address})` : (a.displayName ?? a.name)}
+                  {accountLabel(a)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -73,20 +73,6 @@ function AccountSelect({ channel, value, onChange, readOnly }: { channel: string
         />
       ) : null}
     </>
-  );
-}
-
-function EmailTemplate({ value, onChange, readOnly }: { value: string; onChange: (card: TemplateCard | null) => void; readOnly: boolean }) {
-  const { t } = useApp();
-  const list = useToolQuery('email-templates.list', { limit: 200 }).data;
-  const named = list?.templates.find((x) => x.id === value);
-  const card: TemplateCard | null = value
-    ? (list?.cards.find((c) => c.id === value) ?? { id: value, type: 'email', name: named?.name ?? value, description: null, category: null, tags: [], source: 'saved', updatedAt: null, preview: { kind: 'none' } })
-    : null;
-  return (
-    <Field label={t('automation.panel.send.emailTemplate')}>
-      {(id) => <TemplateField id={id} type="email" sources={['saved', 'shared-item']} value={card} onChange={onChange} clearable disabled={readOnly} placeholder={t('automation.panel.send.noTemplate')} testId="send-email-template" />}
-    </Field>
   );
 }
 
@@ -146,26 +132,29 @@ function CopyLines({ step, set, readOnly, open }: Pick<FormProps, 'step' | 'set'
   );
 }
 
-function WhatsAppTemplate({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'readOnly'>) {
-  const { t } = useApp();
+export function WhatsAppTemplate({ step, set, readOnly, after = false, answers = [] }: Pick<FormProps, 'step' | 'set' | 'readOnly'> & { after?: boolean; answers?: readonly string[] }) {
+  const { t, format } = useApp();
   const accountId = str(step['channelAccountId']);
   const list = useToolQuery('whatsapp-templates.list', accountId ? { channelAccountId: accountId, status: ['approved'] } : { status: ['approved'] }).data?.templates ?? [];
-  const chosen = list.find((x) => x.id === step['templateId']);
+  const key = after ? 'fallbackTemplateId' : 'templateId';
+  const chosen = list.find((x) => x.id === step[key]);
   const variables = obj(step['variables']) as Record<string, string>;
-  const label = t('automation.panel.send.whatsappTemplate');
+  const label = t(after ? 'automation.panel.send.afterWindow' : 'automation.panel.send.whatsappTemplate');
+  const words = (text: string) => text.trim().toLowerCase();
+  const typed = chosen ? answers.filter((a) => a.trim() && !chosen.buttons.some((b) => b.kind === 'reply' && words(b.text) === words(a))) : [];
   return (
     <>
-      <Field label={label}>
+      <Field label={label} {...(after && !step[key] ? { hint: t('calendars.extras.templateNeeded') } : {})}>
         {(id) => (
           <Select
-            value={str(step['templateId']) || DEFAULT}
+            value={str(step[key]) || DEFAULT}
             disabled={readOnly}
             onValueChange={(v) => {
               const template = list.find((x) => x.id === v);
-              set({ templateId: v === DEFAULT ? undefined : v, variables: template && template.variables.length ? Object.fromEntries(template.variables.map((x) => [x.name, variables[x.name] ?? ''])) : undefined }, false);
+              set({ templateId: undefined, fallbackTemplateId: undefined, [key]: v === DEFAULT ? undefined : v, variables: template && template.variables.length ? Object.fromEntries(template.variables.map((x) => [x.name, variables[x.name] ?? ''])) : undefined }, false);
             }}
           >
-            <SelectTrigger id={id} aria-label={label} data-testid="send-whatsapp-template">
+            <SelectTrigger id={id} aria-label={label} data-testid={after ? 'send-after-window' : 'send-whatsapp-template'}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -180,7 +169,8 @@ function WhatsAppTemplate({ step, set, readOnly }: Pick<FormProps, 'step' | 'set
         )}
       </Field>
       {chosen ? <p className="whitespace-pre-wrap rounded-md bg-surface-subtle p-2 text-small text-text-secondary">{chosen.body}</p> : null}
-      {(chosen?.variables ?? Object.keys(variables).map((name) => ({ name }))).map((v) => (
+      {typed.length ? <Notice tone="warning" title={t('automation.panel.send.noButton', { answers: format.list(typed) })} data-testid="send-no-button" /> : null}
+      {(chosen?.variables ?? (step[key] ? Object.keys(variables).map((name) => ({ name })) : [])).map((v) => (
         <TextField
           key={v.name}
           label={t('automation.panel.send.variable', { name: `{{${v.name}}}` })}
@@ -245,7 +235,7 @@ export function SendForm({ step, definition, set, readOnly }: FormProps) {
   if (!channels.includes(channel)) channels.push(channel);
   const email = channel === 'email';
   const whatsapp = channel === 'whatsapp';
-  const templated = email && str(step['emailTemplateId']) !== '';
+  const templated = (email && str(step['emailTemplateId']) !== '') || (whatsapp && str(step['templateId']) !== '');
   const [copiesOpen, setCopiesOpen] = useState<Record<CopyLine, boolean>>({ cc: listedCopies(step, 'cc').length > 0, bcc: listedCopies(step, 'bcc').length > 0 });
   const body = str(step['body']);
   const confirm = useConfirm();
@@ -291,7 +281,16 @@ export function SendForm({ step, definition, set, readOnly }: FormProps) {
           </Field>
           <CopyLines step={step} set={set} readOnly={readOnly} open={copiesOpen} />
           <TextField label={t('automation.panel.subject')} value={str(step['subject'])} mergeFor="email" write="send-subject-write-ai" place={{ kind: 'email-subject' }} readOnly={readOnly} onChange={(subject, soon) => set({ subject }, soon)} />
-          <EmailTemplate value={str(step['emailTemplateId'])} readOnly={readOnly} onChange={(card) => set({ emailTemplateId: card?.id, ...(card ? {} : { previewText: undefined }) }, false)} />
+          <Field label={t('automation.panel.message')}>
+            {() => (
+              <EmailField
+                label={t('automation.panel.message')}
+                value={{ body, html: str(step['html']), subject: str(step['subject']), previewText: str(step['previewText']), emailTemplateId: str(step['emailTemplateId']) }}
+                readOnly={readOnly}
+                onChange={set}
+              />
+            )}
+          </Field>
           {templated ? (
             <TextField
               label={t('automation.panel.send.previewText')}
@@ -303,15 +302,16 @@ export function SendForm({ step, definition, set, readOnly }: FormProps) {
           ) : null}
         </>
       ) : (
-        <AccountSelect channel={channel} value={str(step['channelAccountId'])} readOnly={readOnly} onChange={(id) => set({ channelAccountId: id, ...(whatsapp ? { templateId: undefined, variables: undefined } : {}) }, false)} />
+        <AccountSelect channel={channel} value={str(step['channelAccountId'])} readOnly={readOnly} onChange={(id) => set({ channelAccountId: id, ...(whatsapp ? { templateId: undefined, fallbackTemplateId: undefined, variables: undefined } : {}) }, false)} />
       )}
       {whatsapp ? <WhatsAppTemplate step={step} set={set} readOnly={readOnly} /> : null}
-      {templated ? null : (
+      {templated || email ? null : (
         <>
-          <TextField label={t('automation.panel.message')} value={body} multiline rows={email ? 8 : 4} {...(email ? { mergeFor: 'email' as const } : {})} write="send-write-ai" place={{ kind: email ? 'email-body' : channel === 'sms' ? 'sms' : channel === 'social-comment' ? 'comment-reply' : 'chat' }} readOnly={readOnly} onChange={(next, soon) => set({ body: next }, soon)} />
+          <TextField label={t('automation.panel.message')} value={body} multiline write="send-write-ai" place={{ kind: channel === 'sms' ? 'sms' : channel === 'social-comment' ? 'comment-reply' : 'chat' }} readOnly={readOnly} onChange={(next, soon) => set({ body: next }, soon)} />
           <p className="text-caption text-text-muted" data-testid="send-count">
-            {t('automation.panel.send.count', { characters: body.length, words: body.trim() === '' ? 0 : body.trim().split(/\s+/).length })}
+            {t('automation.panel.send.count', { characters: body.length })}
           </p>
+          {whatsapp ? <WhatsAppTemplate after step={step} set={set} readOnly={readOnly} /> : null}
         </>
       )}
       {FILE_CHANNELS.has(channel) ? (

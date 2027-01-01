@@ -11,15 +11,18 @@ use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::event_jobs::event_job_input;
 use madops_base::identity::crypto::{random_bytes, sha256_hex};
-use madops_base::identity::{SCOPED_PREFIX, lock_sign_in};
+use madops_base::identity::{SCOPED_PREFIX, lock_sign_in, password_too_long};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
-use madops_base::kit::{AttemptRule, NewPublicToken, add_public_token, define_attempt_limit};
-use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, input_key, not_found, one, place_of, read_cursor, record_tool, text, write_cursor};
-use madops_base::shared::is_email_shaped;
+use madops_base::kit::{AttemptRule, NewPublicToken, add_public_token, bearer_text, define_attempt_limit, new_bearer};
+use madops_base::record::country::place_language;
+use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, input_key, not_found, one, place_of, read_cursor, reads_contacts, record_tool, text, write_cursor};
+use madops_base::shared::{HIDDEN_ADDRESS, is_email_shaped};
 use madops_base::shared::js::{len16, slice, to_lower, trim};
+use madops_base::shared::wallet_refusal::is_wallet_stop;
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::typed_secrets::{not_a_guess, proof_secret};
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -111,6 +114,9 @@ fn strong_enough(password: &str, path: &str) -> Result<(), ToolError> {
     if len16(password) < 8 {
         return Err(refuse_one(path, "Choose a password of at least 8 characters."));
     }
+    if let Some(problem) = password_too_long(password) {
+        return Err(refuse_one(path, problem));
+    }
     Ok(())
 }
 
@@ -200,7 +206,11 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let found = list_users(opened.db, &opened.place, &opened.backend.project_id, limit, offset).await?;
     let more = found.len() as i64 > limit;
-    let users: Vec<Value> = found.iter().take(limit as usize).map(user_out).collect();
+    let reads = reads_contacts(&ctx, &opened.place).await?;
+    let mut users: Vec<Value> = found.iter().take(limit as usize).map(user_out).collect();
+    for user in users.iter_mut().filter(|_| !reads) {
+        user["email"] = json!(HIDDEN_ADDRESS);
+    }
     Ok(json!({ "users": users, "cursor": if more { Some(write_cursor(offset + limit, &key)) } else { None } }))
 }
 
@@ -247,6 +257,7 @@ pub fn remove_tool() -> Tool {
         output: app_user(),
         tables: vec!["app_backend_users", "app_backend_sessions"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         ends_access: Some(("journaled", USER_REMOVED)),
         copy: APP_DATA,
@@ -381,7 +392,7 @@ async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     let mut contact_id = user.contact_id.clone();
     if backend.link_to_contacts && contact_id.is_none() {
-        let data = match ctx.tools().call("contacts.upsert", json!({ "email": user.email })).await? {
+        let data = match ctx.tools().call("contacts.upsert", json!({ "email": user.email, "attribution": { "via": "form" } })).await? {
             CallResult::Ok { data, .. } => data,
             CallResult::Err(error) => return Err(error.into()),
         };
@@ -402,7 +413,7 @@ pub fn confirm_tool() -> Tool {
         name: "sites.backend.users.confirm",
         title: "Confirm an app user's email",
         description: "The emailed link's token: confirms the app user's email, links them to the Contact with that email when the author chose so (made if none), and signs them in to that one project. A link works once and for 24 hours; an expired one is refused with a way to get a new link.",
-        input: z::object([("token", z::string().min(10).max(200))]),
+        input: z::object([("token", bearer_text(z::string().min(10).max(200)))]),
         output: z::object([("user", app_user()), ("sessionToken", z::string())]),
         tables: vec!["app_backend_users", "app_backend_links", "app_backend_sessions"],
         action_class: ActionClass::Irreversible,
@@ -433,8 +444,11 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     ctx.services.count_attempt(sign_in_email().name, &key).await?;
     let at = at_of(place, &backend.portal_id);
-    let (user, subject) = futures::join!(user_by_email(db, place, &backend.project_id, &email, false), service.check_password(&at, &email, str_of(&input, "password")));
-    let (user, subject) = (user?, subject?);
+    let subject = {
+        let (service, email, password) = (service.clone(), email.clone(), str_of(&input, "password").to_owned());
+        ctx.read_outside(async move { service.check_password(&at, &email, &password).await }).await?
+    };
+    let user = user_by_email(db, place, &backend.project_id, &email, false).await?;
     let Some(user) = user.filter(|u| u.status == "active") else { return Err(wrong().into()) };
     let Some(subject) = subject else { return Err(wrong().into()) };
     if user.subject.as_deref() != Some(subject.as_str()) {
@@ -642,33 +656,30 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         CallResult::Err(_) => return Ok(nothing("The project is gone.")),
     };
     let Some(base) = shown.get("live").and_then(|l| l.get("url")).and_then(Value::as_str).map(str::to_owned) else { return Ok(nothing("The project is not published.")) };
-    let secret = random_text();
-    let name = shown.get("name").and_then(Value::as_str).unwrap_or("the app").to_owned();
+    let secret = new_bearer();
+    let language = place_language(db, &place).await?;
+    let name = shown.get("name").and_then(Value::as_str).map_or_else(|| words::words(language, "server.appUser.theApp", &[]), str::to_owned);
     let base = if base.ends_with('/') { base } else { format!("{base}/") };
     let url = format!("{base}?token={secret}&for={purpose}");
-    let message = if reset {
-        json!({
-            "to": user.email,
-            "subject": format!("Choose a new password for {name}"),
-            "text": format!("Choose a new password: {url}\n\nThe link works once, for an hour."),
-            "purpose": "informational:app-access",
-            "system": { "action": { "label": "Choose a new password", "url": url } },
-        })
+    let (subject, label, note) = if reset {
+        ("server.appUser.resetSubject", "server.account.newPasswordAction", "server.appUser.resetNote")
     } else {
-        json!({
-            "to": user.email,
-            "subject": format!("Confirm your email for {name}"),
-            "text": format!("Confirm your email: {url}\n\nThe link works once, for 24 hours."),
-            "purpose": "informational:app-access",
-            "system": { "action": { "label": "Confirm your email", "url": url } },
-        })
+        ("server.account.confirmSubject", "server.account.confirmAction", "server.appUser.confirmNote")
     };
+    let say = |key: &str| words::words(language, key, &[("name", &name), ("brand", &name)]);
+    let message = json!({
+        "to": user.email,
+        "subject": say(subject),
+        "text": format!("{}\n\n{}", words::labelled(language, &say(label), &url), say(note)),
+        "purpose": "informational:app-access",
+        "system": { "lang": language, "action": { "label": say(label), "url": url } },
+    });
     let result = ctx.tools().call_with("email.send", message, NestedCallOptions { key: Some(format!("link-{link_id}")), ..NestedCallOptions::default() }).await?;
     let refused = match result {
         CallResult::Err(error) if matches!(error.code, ErrorCode::InvalidInput | ErrorCode::Forbidden | ErrorCode::NotFound) => error.message,
         CallResult::Err(error) => return Err(error.into()),
         CallResult::Ok { data, .. }
-            if matches!(data.get("status").and_then(Value::as_str), Some("blocked" | "failed")) && data.get("blockReason").and_then(Value::as_str) != Some("wallet-empty") =>
+            if matches!(data.get("status").and_then(Value::as_str), Some("blocked" | "failed")) && !is_wallet_stop(data.get("blockReason").and_then(Value::as_str)) =>
         {
             data.get("statusDetail").and_then(Value::as_str).unwrap_or("Our sending stopped it.").to_owned()
         }
@@ -678,7 +689,7 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 &[text(&place.sub_account_id), text(&place.account_id), text(&link_id), text(sha256_hex(&secret)), text(iso_ms(ctx.now()))],
             )
             .await?;
-            add_public_token(db, &NewPublicToken { kind: LINK_TOKEN.to_owned(), value: Some(secret.clone()), expires_at: Some(ctx.now() + LINK_TOKEN_LIFETIME), uuid: false }).await?;
+            add_public_token(db, &NewPublicToken { kind: LINK_TOKEN.to_owned(), value: Some(secret.clone()), expires_at: Some(ctx.now() + LINK_TOKEN_LIFETIME), plain: false }).await?;
             ctx.activity.event(event(LINK_SENT, Some(LINK_KIND), Some(&link_id), json!({ "attentionResolved": format!("app-link:{}", user.id) })));
             return Ok(json!({ "linkId": link_id, "sent": true, "skipped": null }));
         }
@@ -724,6 +735,7 @@ pub fn send_tool() -> Tool {
         permission: Permission { module: MODULE, action: RoleAction::View },
         copy: APP_DATA,
         on_events: vec![LINK_REQUESTED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec!["email.send", "sites.projects.get"],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": LINK_REQUESTED, "recordKind": LINK_KIND, "recordId": EXAMPLE_ID })],
         handler: handler(send),
@@ -833,7 +845,7 @@ pub fn reset_set_tool() -> Tool {
         name: "sites.backend.users.set-password",
         title: "Choose a new app password",
         description: "The emailed reset link's token and a new password: sets it with the sign-in service, ends every other session the app user holds, and signs them in to that one project. A link works once and for an hour; an expired one is refused with a way to ask for a new one.",
-        input: z::object([("token", z::string().min(10).max(200)), ("newPassword", not_a_guess(z::string().max(1000)))]),
+        input: z::object([("token", bearer_text(z::string().min(10).max(200))), ("newPassword", not_a_guess(z::string().max(1000)))]),
         output: z::object([("user", app_user()), ("sessionToken", z::string())]),
         tables: vec!["app_backend_users", "app_backend_links", "app_backend_sessions"],
         action_class: ActionClass::Irreversible,

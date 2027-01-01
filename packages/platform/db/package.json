@@ -15,7 +15,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
+    "lint": "eslint --max-warnings 0 --format ../../../tools/dev/eslint-formatter.cjs .",
     "test": "vitest run",
     "migrate": "node src/cli/migrate.ts",
     "secrets:rewrap": "node src/cli/secrets.ts"

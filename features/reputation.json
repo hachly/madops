@@ -1,1884 +1,262 @@
 {
   "schema": 1,
   "module": "reputation",
-  "stage": 5,
   "features": [
     {
       "id": "reputation.source.connect",
       "title": "Connect review sites",
       "behaviour": "An Admin connects review sites, such as business profiles and social pages, through each site's own sign-in. A connected site's reviews flow in, and its review link is offered in requests. A connection that loses rights goes to Needs attention, and requests use the other sites meanwhile. Business profile tools are closed to outside agents unless the customer connects its own developer credentials, and the tools say why.",
-      "tools": ["review-sources.connect", "review-sources.disconnect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme's profile on the fake review site has 25 reviews",
-          "when": "they connect it",
-          "then": "the 25 reviews appear in Acme's list, the site's review link is ready for requests, and the Activity log records the connection",
-          "test": "acceptance/reputation/sources.spec.ts#reputation.source.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "Acme",
-          "when": "they connect a review site",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/reputation/sources.spec.ts#reputation.source.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the fake review site's sign-in grants no access to reviews",
-          "when": "they finish connecting",
-          "then": "refused, naming the missing right; nothing is saved",
-          "test": "acceptance/reputation/sources.spec.ts#reputation.source.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["reputation.review-request.send"],
-          "given": "Acme has two connected review sites",
-          "when": "one site revokes access, and a review request is then sent",
-          "then": "Needs attention lists that site with a reconnect link, and the request links only to the other site",
-          "test": "acceptance/reputation/sources.spec.ts#reputation.source.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with view in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme has a connected business profile",
-          "when": "it lists the business profile's reviews",
-          "then": "refused, and the response says the provider closes this to outside agents",
-          "test": "acceptance/reputation/sources.spec.ts#reputation.source.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a connected review site",
-          "when": "they disconnect it by id",
-          "then": "refused as not found; Acme's site stays connected",
-          "test": "acceptance/reputation/sources.spec.ts#reputation.source.connect.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Admin role",
-          "given": "a review site whose sign-in link differs each time, and a profile there with one review",
-          "when": "they ask for the sign-in link twice, then finish the second sign-in with its code and its state",
-          "then": "each ask answers a link of its own and connects nothing; the profile is connected as the one source answered, its review is in Acme's list, and nothing waits for a choice",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac7"
-        },
-        {
-          "id": "ac8", "kind": "failure", "as": "Admin role",
-          "given": "a finished sign-in at a review site whose link differs each time",
-          "when": "they send its code with no state, then another code with a state the site never gave",
-          "then": "each is refused as invalid input at the state, saying to start again from the link; nothing is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "Admin role",
-          "given": "a profile connected through a sign-in link of a review site whose link differs each time",
-          "when": "they finish a second sign-in with the same link's state",
-          "then": "refused as invalid input at the state; no second site is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin role",
-          "given": "Birch's Admin finished a sign-in through Birch's own link at a review site whose link differs each time",
-          "when": "Acme's Admin sends that code and state",
-          "then": "refused as invalid input at the state; nothing is connected in Acme or in Birch",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac10"
-        },
-        {
-          "id": "ac11", "kind": "failure", "as": "Admin role",
-          "given": "a finished sign-in whose state the review site has since ended",
-          "when": "they send its code and state",
-          "then": "refused as invalid input at the state, saying to start again from the link; nothing is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac11"
-        },
-        {
-          "id": "ac12", "kind": "happy", "as": "Admin role",
-          "given": "a sign-in that reaches three profiles of a review site, and a fourth that is not verified there",
-          "when": "they finish it with its code and state",
-          "then": "no source is answered and nothing is connected: the answer lists the three as choices with ref and name, names the fourth as left out with why, and gives a pending for the choice",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac12"
-        },
-        {
-          "id": "ac13", "kind": "happy", "as": "Admin role",
-          "given": "a sign-in that reached three profiles and waits for a choice",
-          "when": "they send its pending with the refs of two",
-          "then": "each of the two is a connected source of its own with its review in Acme's list and its Activity log entry, the third is no source, and the site gave one token that reaches both",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac13"
-        },
-        {
-          "id": "ac14", "kind": "failure", "as": "Admin role",
-          "given": "a sign-in that reached two profiles and waits for a choice",
-          "when": "they send its pending with no refs, with an empty list, then with 26 refs",
-          "then": "each is refused as invalid input at the refs before the site is asked, and nothing is connected; the pending then still takes the choice of both",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac14"
-        },
-        {
-          "id": "ac15", "kind": "failure", "as": "Admin role",
-          "given": "the fake review site, whose sign-in offers no choice of profiles",
-          "when": "they send it a pending and a ref",
-          "then": "refused as invalid input at the pending, saying to connect it with its code; nothing is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac15"
-        },
-        {
-          "id": "ac16", "kind": "failure", "as": "Admin role",
-          "given": "a pending already used to connect one of its two profiles",
-          "when": "they send it again with the other ref",
-          "then": "refused as invalid input at the pending, passing on the site's refusal; the other profile is not connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac16"
-        },
-        {
-          "id": "ac17", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's sign-in reached two profiles and waits for a choice",
-          "when": "they send Acme's pending with both refs",
-          "then": "refused as invalid input at the pending; nothing is connected in Birch or in Acme",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac17"
-        },
-        {
-          "id": "ac18", "kind": "failure", "as": "Admin role",
-          "given": "a sign-in that offered two profiles and left a third out as not verified",
-          "when": "they send its pending with an offered ref beside one of another business, then with the ref of the one left out",
-          "then": "each is refused as invalid input at the pending; nothing is connected, the offered profile included",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac18"
-        },
-        {
-          "id": "ac19", "kind": "failure", "as": "Admin role",
-          "given": "a sign-in waiting for a choice, whose pending the review site has since ended",
-          "when": "they send the pending with its refs",
-          "then": "refused as invalid input at the pending, passing on the site's refusal; nothing is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac19"
-        },
-        {
-          "id": "ac20", "kind": "edge", "as": "Admin role",
-          "given": "a sign-in waiting for a choice between two profiles",
-          "when": "they choose both and the site answers only one",
-          "then": "the answered profile is the one source connected, and the other ref is named as not connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac20"
-        },
-        {
-          "id": "ac21", "kind": "edge", "as": "Admin role",
-          "given": "a sign-in waiting for a choice between two profiles",
-          "when": "they choose one and the site answers it and the other, which nobody chose",
-          "then": "only the chosen profile is a source, nothing is named as not connected, and the other is no source, in the answer or in the list, with none of its reviews brought in",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac21"
-        },
-        {
-          "id": "ac22", "kind": "failure", "as": "Admin role",
-          "given": "a sign-in waiting for a choice between two profiles",
-          "when": "they choose both and the site answers neither",
-          "then": "refused as invalid input at the pending, saying the sign-in gave no profile to connect; nothing is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac22"
-        },
-        {
-          "id": "ac23", "kind": "failure", "as": "Admin role",
-          "given": "a sign-in waiting for a choice between two profiles",
-          "when": "they choose both and the site grants no access to reviews",
-          "then": "refused as invalid input at the pending, naming the missing right; nothing is connected",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac23"
-        },
-        {
-          "id": "ac24", "kind": "edge", "as": "Admin role",
-          "given": "two profiles connected by one sign-in, sharing its token",
-          "when": "they disconnect one, and a customer then leaves a review at the other",
-          "then": "the first is disconnected and the token is not handed back to the site; the other stays connected and its new review is read",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac24"
-        },
-        {
-          "id": "ac25", "kind": "edge", "as": "Admin role",
-          "given": "two profiles connected by one sign-in, sharing its token",
-          "when": "they disconnect both, then sign in again for one of them",
-          "then": "the token goes back to the site once, with the last disconnect; the new sign-in connects the same source again, not a second one, and its new review is read",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac25"
-        },
-        {
-          "id": "ac26", "kind": "edge", "as": "Admin role",
-          "given": "a profile connected through a review site's sign-in",
-          "when": "they sign in again for the same profile while it is connected",
-          "then": "the same source is answered, connected; no second one is made",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac26"
-        },
-        {
-          "id": "ac27", "kind": "failure", "as": "Admin role",
-          "given": "a connected profile of a review site that fails to take its token back",
-          "when": "they disconnect it",
-          "then": "the disconnect fails; the source stays connected with its token kept, and a new review there is still read",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac27"
-        },
-        {
-          "id": "ac28", "kind": "edge", "as": "Admin role",
-          "given": "a sign-in that reaches two profiles of a review site",
-          "when": "they ask for the link, finish the sign-in, choose both, list and read the sources, and disconnect them",
-          "then": "no token the site gave is in any answer or in the Activity log entries about the sources",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac28"
-        },
-        {
-          "id": "ac29", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "a finished sign-in for one profile, and another that waits for a choice",
-          "when": "they send the first's code and state, then the second's pending with its refs",
-          "then": "each is refused with the permission error, nothing is connected and the site is sent no choice; the Admin then still uses both",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac29"
-        },
-        {
-          "id": "ac30", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme connected two profiles by one sign-in",
-          "when": "they connect the same two through Birch's own sign-in, and Acme then disconnects both of its own",
-          "then": "each Sub-account lists only its own sources; only Acme's token goes back to the site, and Birch's source still reads the profile's new review",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac30"
-        },
-        {
-          "id": "ac31", "kind": "failure", "as": "Admin role",
-          "given": "two finished sign-ins at a review site whose link differs each time, each through a link of its own",
-          "when": "they send the first's code with the second's state, which is still good",
-          "then": "refused as invalid input at the code, passing on the site's refusal, and nothing is connected; the code and that state are then spent, so the same code with its own state is refused at the code and the second's own code at the state, and a new sign-in through a new link connects the profile",
-          "test": "acceptance/reputation/sources-sign-in.spec.ts#reputation.source.connect.ac31"
-        }
+      "tools": [
+        "review-sources.connect",
+        "review-sources.disconnect"
       ]
     },
     {
       "id": "reputation.review.list",
       "title": "See all reviews in one list",
-      "behaviour": "Reviews from every connected site show in one list with rating, text, author, site, date and reply status, with a filter on each. New reviews arrive within 15 minutes, start workflows once and notify the Users who chose to hear of them. A review left through a review request is linked to that Contact; other reviews are linked only by a User. Edits and removals at the site show here.",
-      "tools": ["reviews.list", "reviews.get", "reviews.link-contact"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.source.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "3 new reviews are left on the fake review site, one of them with 2 stars",
-          "when": "15 minutes pass and they filter the list to 1 and 2 stars",
-          "then": "all 3 are in the list, and the filter shows only the 2-star review",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in reputation",
-          "given": "Acme has reviews",
-          "when": "they open the list",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme has reviews from one site",
-          "when": "they filter by a site that is not connected",
-          "then": "the error names the site",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.event"],
-          "given": "a workflow that starts on a new review",
-          "when": "the site reports the same new review twice",
-          "then": "the list holds it once, and the workflow starts once",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a 2-star review in the list",
-          "when": "its author changes it to 4 stars on the site",
-          "then": "after the next sync the list shows 4 stars and marks the review as edited",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "User role",
-          "needs": ["reputation.review-request.send"],
-          "given": "Ada got a review request",
-          "when": "she leaves a review through its link",
-          "then": "the review is linked to Ada and shows on her timeline",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has reviews",
-          "when": "they open Birch's list, then fetch one of Acme's reviews by id",
-          "then": "Birch's list holds none of Acme's reviews, and the fetch answers not found",
-          "test": "acceptance/reputation/reviews.spec.ts#reputation.review.list.ac7"
-        }
+      "behaviour": "Reviews from every connected site show in one list with rating, text, author, site, date and reply status, with a filter on each. New reviews arrive within 15 minutes, start workflows once and notify the Users who chose to hear of them. A review left through a review request is linked to that Contact when its author's first and last name fit only them; other reviews are linked only by a User, who is shown the Contacts it may be from. Edits and removals at the site show here.",
+      "tools": [
+        "reviews.list",
+        "reviews.get",
+        "reviews.link-contact"
       ]
     },
     {
       "id": "reputation.review.add",
       "title": "Add reviews received offline",
       "behaviour": "Users add reviews received offline, such as on a comment card, with rating, text, author and date. They show in the list, the overview and widgets, labelled as added by hand, and unlike reviews from sites they can be edited or deleted. Adding and editing are logged and can be undone.",
-      "tools": ["reviews.create", "reviews.update", "reviews.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they add a 5-star review from Bob dated last Friday",
-          "then": "it shows in the list, labelled as added by hand, and the Activity log names the User",
-          "test": "acceptance/reputation/manual-reviews.spec.ts#reputation.review.add.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in reputation",
-          "given": "Acme",
-          "when": "they add a review",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/manual-reviews.spec.ts#reputation.review.add.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they add a review with 6 stars",
-          "then": "refused, saying ratings run from 1 to 5",
-          "test": "acceptance/reputation/manual-reviews.spec.ts#reputation.review.add.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["reputation.widget"],
-          "given": "a review added by hand and a widget showing Acme's reviews",
-          "when": "the widget loads",
-          "then": "the review shows with its added-by-hand label",
-          "test": "acceptance/reputation/manual-reviews.spec.ts#reputation.review.add.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they changed a hand-added review's text a minute ago",
-          "when": "they undo",
-          "then": "the previous text is back",
-          "test": "acceptance/reputation/manual-reviews.spec.ts#reputation.review.add.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a hand-added review",
-          "when": "they edit it by id",
-          "then": "refused as not found; the review is unchanged",
-          "test": "acceptance/reputation/manual-reviews.spec.ts#reputation.review.add.ac6"
-        }
+      "tools": [
+        "reviews.create",
+        "reviews.update",
+        "reviews.delete"
       ]
     },
     {
       "id": "reputation.review.reply",
       "title": "Reply to reviews",
       "behaviour": "Users reply publicly to a review. The reply goes to the site, shows with the review, and can be edited or deleted where the site allows. AI can suggest a reply as a draft, charged to the Wallet as Live AI; it goes out only when a User posts it. Replies are logged, and posting cannot be undone. Replying on business profiles is closed to outside agents.",
-      "tools": ["reviews.reply", "reviews.reply.update", "reviews.reply.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a 2-star review on the fake review site",
-          "when": "they reply to it",
-          "then": "the reply shows under the review on the site and here, the review shows as replied, and the Activity log names the User",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in reputation",
-          "given": "a review",
-          "when": "they reply to it",
-          "then": "refused with the permission error; nothing is posted",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a review its author removed from the site",
-          "when": "they reply to it",
-          "then": "the error says the review no longer exists; nothing is posted",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "they posted a reply a minute ago",
-          "when": "they try to undo it",
-          "then": "the tool says a posted reply cannot be undone, and offers to edit or delete it",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "a posted reply",
-          "when": "they edit its text",
-          "then": "the site shows the new text, and the Activity log holds both versions",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant",
-          "needs": ["ai.assistant.chat"],
-          "given": "a 2-star review and a funded Wallet",
-          "when": "the User asks it to suggest a reply",
-          "then": "a draft reply appears with its cost charged to the Wallet, and nothing is posted unless the User posts it",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "workflow AI step in an Acme workflow that runs on new reviews",
-          "principal": "workflow-ai-step",
-          "needs": ["workflows.ai-step"],
-          "given": "a new 3-star review arrives",
-          "when": "the step runs",
-          "then": "a draft reply is saved on the review, and nothing is posted unless a User posts it",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with send in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a review on Acme's business profile",
-          "when": "it replies to the review",
-          "then": "refused, and the response says the provider closes this to outside agents",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "a review in Acme",
-          "when": "they reply to it by id",
-          "then": "refused as not found; nothing is posted",
-          "test": "acceptance/reputation/replies.spec.ts#reputation.review.reply.ac9"
-        }
+      "tools": [
+        "reviews.reply",
+        "reviews.reply.update",
+        "reviews.reply.delete"
       ]
     },
     {
       "id": "reputation.review.report",
       "title": "Report a review that breaks a site's policy",
-      "behaviour": "A User reports a review that breaks the site's policy, choosing one of the site's reasons. Where the site takes reports through its API, the report goes there and its outcome is followed; otherwise the User gets the site's own reporting page and records the outcome here. Each review shows its report status.",
-      "tools": ["reviews.report", "reviews.report.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a review on the fake review site, which takes reports through its API",
-          "when": "they report it as spam, and the site later removes it",
-          "then": "the review shows as reported, then as removed after the next sync",
-          "test": "acceptance/reputation/reports.spec.ts#reputation.review.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in reputation",
-          "given": "a review",
-          "when": "they report it",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/reputation/reports.spec.ts#reputation.review.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a review reported last week",
-          "when": "they report it again",
-          "then": "the error says it is already reported and gives the date",
-          "test": "acceptance/reputation/reports.spec.ts#reputation.review.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a review on a site that takes no reports through its API",
-          "when": "they report it",
-          "then": "they get a link to the site's own reporting page, and the review shows as reported outside the app once they record it",
-          "test": "acceptance/reputation/reports.spec.ts#reputation.review.report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with edit in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a review on Acme's business profile",
-          "when": "it reports the review",
-          "then": "refused, and the response says the provider closes this to outside agents",
-          "test": "acceptance/reputation/reports.spec.ts#reputation.review.report.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "a review in Acme",
-          "when": "they report it by id",
-          "then": "refused as not found",
-          "test": "acceptance/reputation/reports.spec.ts#reputation.review.report.ac6"
-        }
+      "behaviour": "A User reports a review that breaks the site's policy, choosing one of the site's reasons. No review site we connect takes reports through its API today, so the User gets the site's own reporting page and records the outcome here. Where a site takes them, the report goes there and its outcome is followed. Each review shows its report status.",
+      "tools": [
+        "reviews.report",
+        "reviews.report.update"
       ]
     },
     {
       "id": "reputation.review-request.send",
       "title": "Ask a Contact for a review",
-      "behaviour": "A User sends a Contact a review request by SMS, email or WhatsApp from a template, with a tracked link to the review page. Requests use the marketing Purpose by default, so consent is checked like any marketing send. A Contact asked in the last 30 days, or who has already left a review, is skipped with the reason unless the User overrides it for that send. Requests can rotate between connected sites by set shares. A workflow step can send requests.",
-      "tools": ["review-requests.send", "review-requests.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.source.connect", "conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has never been asked for a review",
-          "when": "they send her a review request by SMS",
-          "then": "the fake SMS provider holds one SMS to Ada with her tracked link, and her timeline shows the request",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in reputation",
-          "given": "Ada",
-          "when": "they send her a review request",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada was asked 10 days ago",
-          "when": "they send her another request",
-          "then": "it is skipped with the reason and the date of the last request; nothing is sent",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada replied STOP to an earlier SMS",
-          "when": "they send her a review request by SMS",
-          "then": "the request is blocked with the opt-out reason",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Admin role",
-          "given": "two connected review sites set to half the requests each",
-          "when": "10 requests are sent to 10 Contacts",
-          "then": "5 links point to each site",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "needs": ["workflows.action.review-request"],
-          "given": "a workflow with a review request step",
-          "when": "Bob is enrolled in it",
-          "then": "Bob gets one review request, and the workflow's history shows the step",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with send in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada has never been asked for a review, and no Send limit is on",
-          "when": "it sends Ada a review request",
-          "then": "the request is sent without approval, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with send in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has turned the Send limit on",
-          "when": "it sends Bob a review request",
-          "then": "the request waits for a person's approval, because Bob is not a User of Acme",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Ada is a Contact in Acme",
-          "when": "they send a Birch review request to Ada's id",
-          "then": "refused as not found; nothing is sent",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Admin role", "via": "web",
-          "given": "Acme's review requests can go by email, text message or WhatsApp",
-          "when": "they open the Send review request dialog on the web and look for how to choose the channel",
-          "then": "there is one control per channel, its tick under 'Send by', and no second row of the same three names",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Acme sends text requests from its main number, and a Contact has an email and no phone",
-          "when": "they pick that Contact in the Send review request dialog on the web",
-          "then": "the dialog says the Contact has no phone number and never that text requests are ready",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Acme's review page is published and Cedar's is a draft; neither has a custom link, and each has a Contact with an email",
-          "when": "they pick that Contact in the Send review request dialog on the web, in Acme and then in Cedar",
-          "then": "with the published page the dialog warns of nothing; with the draft it warns that the review link goes to an unpublished page, with a link to Settings' 'Review link', and Send stays enabled",
-          "test": "acceptance/reputation/requests.spec.ts#reputation.review-request.send.ac12"
-        }
+      "behaviour": "A User sends a Contact a review request by SMS, email or WhatsApp from a template that names the business, with a tracked link to the review page. It needs somewhere to leave a review: a connected site, a custom link such as the Google review link, or the review page's own feedback form. Requests use the marketing Purpose by default, so consent is checked. A Contact asked in the last 30 days, or who already left a review, is skipped with the reason unless the User overrides it. Requests can rotate between connected sites by set shares. A workflow step can send requests.",
+      "tools": [
+        "review-requests.send",
+        "review-requests.settings.update"
       ]
     },
     {
       "id": "reputation.review-request.bulk",
       "title": "Ask many Contacts for reviews",
-      "behaviour": "Users send review requests to a selection at once or in batches over time, such as 20 a day, so reviews arrive steadily. Each Contact is checked for consent and the 30-day rule right before each request goes, and Contacts who leave a review during the run are skipped. For assistants it is a bulk send and needs a person's approval.",
-      "tools": ["records.bulk.start", "review-requests.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select", "reputation.review-request.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "100 Contacts are selected, none asked before",
-          "when": "they send review requests at 20 a day",
-          "then": "20 requests go each day for 5 days, and the bulk job shows a result per Contact",
-          "test": "acceptance/reputation/requests-bulk.spec.ts#reputation.review-request.bulk.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in reputation",
-          "given": "100 Contacts are selected",
-          "when": "they send review requests",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/reputation/requests-bulk.spec.ts#reputation.review-request.bulk.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve.batch"],
-          "given": "a run of 20 a day, and Acme's Wallet runs out on day 3",
-          "when": "day 3's batch is due",
-          "then": "the rest of the run waits, and Needs attention says the Wallet is empty, with a way to fund it",
-          "test": "acceptance/reputation/requests-bulk.spec.ts#reputation.review-request.bulk.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["reputation.review.list"],
-          "given": "Bob is in day 4's batch",
-          "when": "he leaves a review through an earlier link on day 1",
-          "then": "his day 4 request is skipped with the reason",
-          "test": "acceptance/reputation/requests-bulk.spec.ts#reputation.review-request.bulk.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with send in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "100 Contacts match a filter",
-          "when": "it sends review requests to all of them",
-          "then": "nothing is sent until a person approves; then exactly the 100 named in the approval are asked",
-          "test": "acceptance/reputation/requests-bulk.spec.ts#reputation.review-request.bulk.ac5"
-        }
+      "behaviour": "Users send review requests to a selection at once or in batches over time, such as 20 a day, so reviews arrive steadily. Each Contact is checked for consent and the 30-day rule right before each request goes, and Contacts who leave a review during the run are skipped. Needs attention counts requests that went without a merge field's value. For assistants it is a bulk send and needs a person's approval.",
+      "tools": [
+        "records.bulk.start",
+        "review-requests.send"
       ]
     },
     {
       "id": "reputation.review-request.page",
       "title": "Point customers to the review page",
       "behaviour": "The review link opens a page built in the one builder that lists the business's review sites. Every visitor is shown every public review site, whatever rating they give first; a private feedback form may sit beside them but never replaces them. Feedback reaches Conversations on the Contact. The page knows which request it came from, so the click is recorded on that request.",
-      "tools": ["review-pages.publish", "review-pages.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review-request.send", "sites.page.publish"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada got a review request, and Acme has two connected review sites",
-          "when": "Ada opens her link and picks one site",
-          "then": "the page lists both sites, she reaches the one she picked, and the click is recorded on her request",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in reputation",
-          "given": "a draft review page",
-          "when": "they publish it",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "Acme has no connected review site, and its review page offers the private feedback form",
-          "when": "they publish the review page, then unpublish it and publish it again",
-          "then": "each publish succeeds and the page reads published, showing only the private feedback form; unpublished, it reads draft and its link opens nothing",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the page asks for a star rating first and has a feedback form",
-          "when": "Ada gives 2 stars",
-          "then": "she is still shown both public review sites, with the feedback form beside them",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["conversations.receive"],
-          "given": "Ada is on the review page",
-          "when": "she sends feedback through the form",
-          "then": "it arrives in Conversations on Ada's conversation",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "User role",
-          "given": "a review request id from Birch",
-          "when": "someone opens Acme's review page with it",
-          "then": "the page shows Acme's sites, records nothing, and reveals nothing about Birch",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "visitor", "principal": "visitor", "via": "web",
-          "given": "Acme's business name is 'Linden Street Dental' and its review page is published",
-          "when": "they open the review page on the web, signed out",
-          "then": "the page names the business, and the browser tab's title is the business's name, never the Brand's or the Account's",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "visitor", "principal": "visitor", "via": "web",
-          "given": "Acme's review page is published, offers the private feedback form, and Acme has no connected review site",
-          "when": "they open the review page on the web, signed out",
-          "then": "it shows the private feedback form alone: no 'Leave your review on' part and no words about a review site being connected",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Admin role",
-          "given": "nobody published or unpublished Cedar's review page",
-          "when": "they read the review page",
-          "then": "it reads published: a review page is published from the start, with no step to publish it first",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "visitor", "principal": "visitor", "via": "web",
-          "given": "Cedar's review page is a draft: it was unpublished",
-          "when": "they open its address on the web, signed out",
-          "then": "the page does not open: it says the page is not available and shows no title and no feedback form",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac10"
-        },
-        {
-          "id": "ac11", "kind": "failure", "as": "visitor", "principal": "visitor", "via": "rest",
-          "given": "Ada got a review request, and then Acme's review page was unpublished",
-          "when": "she opens her link, picks a review site or sends feedback through REST, signed out",
-          "then": "each is refused as not found, showing nothing of the page; no pick is recorded on her request and no feedback reaches Conversations",
-          "test": "acceptance/reputation/review-page.spec.ts#reputation.review-request.page.ac11"
-        }
+      "tools": [
+        "review-pages.publish",
+        "review-pages.get"
       ]
     },
     {
       "id": "reputation.widget",
       "title": "Show reviews on websites with widgets",
       "behaviour": "Users build review widgets in the one builder: which sites, a minimum rating, how many, the layout and an optional AI summary. Widgets go on the Sub-account's sites or on any website by embed code. The average and count a widget shows always cover all reviews from its sites, even when it hides lower ratings. Reviews edited or removed at the site update the widget within an hour. Widgets load nothing from third parties.",
-      "tools": ["review-widgets.create", "review-widgets.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "10 reviews, 6 of them with 4 or 5 stars",
-          "when": "they build a widget showing 4 stars and above and embed it on a page",
-          "then": "the widget shows the 6 reviews",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "the same widget and 10 reviews averaging 3.8",
-          "when": "it loads",
-          "then": "it shows an average of 3.8 from 10 reviews, not the average of the 6 it shows",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in reputation",
-          "given": "Acme has reviews",
-          "when": "they build a widget",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a widget with no site chosen and the reviews added by hand left out",
-          "when": "they publish it",
-          "then": "refused, saying the widget shows no reviews and how to give it some",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a widget showing a review",
-          "when": "its author removes it from the site",
-          "then": "the widget no longer shows it within an hour",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a widget embedded on an outside website",
-          "when": "the page loads",
-          "then": "the widget loads no script, image or cookie from any third party",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a widget",
-          "when": "they edit it by id",
-          "then": "refused as not found; the widget is unchanged",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "a widget with no site chosen that shows the reviews added by hand, and one review added by hand",
-          "when": "they publish it and a visitor loads it",
-          "then": "it publishes, and the visitor sees that review labelled as added by hand",
-          "test": "acceptance/reputation/widgets.spec.ts#reputation.widget.ac8"
-        }
+      "tools": [
+        "review-widgets.create",
+        "review-widgets.update"
       ]
     },
     {
       "id": "reputation.video-testimonial",
       "title": "Collect video testimonials",
       "behaviour": "Users send a Contact a link to record a video testimonial in the browser. Before recording, the Contact accepts a statement allowing the business to publish it, which is kept as evidence. Videos arrive for review and can be approved for widgets and sites or rejected, and each new video can start a workflow. Withdrawing the permission unpublishes the video, and erasing the Contact erases it.",
-      "tools": ["testimonials.request", "testimonials.list", "testimonials.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada got a testimonial link",
-          "when": "she accepts the statement and records a 60-second video",
-          "then": "the video shows as waiting for review, linked to Ada, with the accepted statement and its time",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in reputation",
-          "given": "Ada",
-          "when": "they send her a testimonial link",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada opened her testimonial link",
-          "when": "she tries to record without accepting the statement",
-          "then": "recording does not start, and nothing is uploaded",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada accepted the statement",
-          "when": "she uploads a 4-minute video and the limit is 3 minutes",
-          "then": "refused, naming the limit; nothing is kept",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["reputation.widget"],
-          "given": "Ada's approved video shows in a widget",
-          "when": "she withdraws her permission",
-          "then": "the video leaves the widget within an hour, and the withdrawal is kept with the statement",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["contacts.erase"],
-          "given": "Ada recorded a video testimonial",
-          "when": "Ada is erased",
-          "then": "the video is gone from the list, widgets and storage",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["workflows.trigger.event"],
-          "given": "a workflow that starts on a new video testimonial",
-          "when": "Ada's video arrives",
-          "then": "the workflow starts once for Ada",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a video testimonial",
-          "when": "they open it by id",
-          "then": "not found",
-          "test": "acceptance/reputation/testimonials.spec.ts#reputation.video-testimonial.ac8"
-        }
+      "tools": [
+        "testimonials.request",
+        "testimonials.list",
+        "testimonials.update"
       ]
     },
     {
       "id": "reputation.overview",
       "title": "See the reputation overview",
       "behaviour": "The overview shows average rating, review count, new reviews, reply rate and reply time, requests sent and the share that led to a review, and each figure by site, for a chosen period, from Metrics. A review counts on the day it was left, even when edited later.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.list", "reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["reputation.review.reply"],
-          "given": "last month Acme got 8 reviews averaging 4.5 and replied to 6 of them",
-          "when": "they open the overview for last month",
-          "then": "it shows 8 reviews, an average of 4.5 and a reply rate of 75%",
-          "test": "acceptance/reputation/overview.spec.ts#reputation.overview.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in reputation",
-          "given": "Acme has reviews",
-          "when": "they open the overview",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/overview.spec.ts#reputation.overview.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme has reviews",
-          "when": "they ask for a period that ends before it starts",
-          "then": "the error says the period is not valid",
-          "test": "acceptance/reputation/overview.spec.ts#reputation.overview.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a 2-star review left in March was changed to 4 stars in April",
-          "when": "they open March and April",
-          "then": "the review counts in March with 4 stars, and April's count is unchanged",
-          "test": "acceptance/reputation/overview.spec.ts#reputation.overview.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with view in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme has last month's figures",
-          "when": "it reads the overview for last month",
-          "then": "it gets the same figures as the web",
-          "test": "acceptance/reputation/overview.spec.ts#reputation.overview.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme and Birch both have reviews",
-          "when": "they open Birch's overview",
-          "then": "only Birch's reviews count",
-          "test": "acceptance/reputation/overview.spec.ts#reputation.overview.ac6"
-        }
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "reputation.profile.edit",
       "title": "Keep the business profile complete and current",
       "behaviour": "An Admin sees the connected business profile's details (name, categories, hours, special hours, description, phone, website and photos) with a completeness score and suggestions, and edits them here. Changes go to the profile and may wait for the provider's review. Edits are logged with before and after values and can be undone. Outside agents cannot use these tools unless the customer connects its own developer credentials.",
-      "tools": ["business-profile.get", "business-profile.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.source.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme's connected business profile has no Monday hours",
-          "when": "they set Monday to 09:00 to 17:00",
-          "then": "the fake business profile provider receives the hours, the completeness score rises, and the Activity log holds before and after",
-          "test": "acceptance/reputation/business-profile.spec.ts#reputation.profile.edit.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "Acme's connected business profile",
-          "when": "they change its hours",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/reputation/business-profile.spec.ts#reputation.profile.edit.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the provider will reject a category",
-          "when": "they add that category",
-          "then": "the error gives the provider's reason, and nothing changes here",
-          "test": "acceptance/reputation/business-profile.spec.ts#reputation.profile.edit.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "Admin role",
-          "given": "they changed Monday's hours a minute ago",
-          "when": "they undo",
-          "then": "the previous hours are sent back to the provider and shown here",
-          "test": "acceptance/reputation/business-profile.spec.ts#reputation.profile.edit.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in reputation in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's connected business profile",
-          "when": "it changes the profile's hours",
-          "then": "refused, and the response says the provider closes this to outside agents",
-          "test": "acceptance/reputation/business-profile.spec.ts#reputation.profile.edit.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's connected business profile",
-          "when": "they change its hours by id",
-          "then": "refused as not found; nothing is sent",
-          "test": "acceptance/reputation/business-profile.spec.ts#reputation.profile.edit.ac6"
-        }
+      "tools": [
+        "business-profile.get",
+        "business-profile.update"
       ]
     },
     {
       "id": "reputation.competitor.compare",
       "title": "Compare ratings with competitors",
-      "behaviour": "A User adds up to 5 competitors by name and city and sees their public rating and review count over time beside the Sub-account's own, from a data provider, refreshed weekly and charged to the Wallet. Nothing is charged for a competitor the provider cannot find.",
-      "tools": ["reputation.competitors.update", "metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.overview"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's Wallet is funded",
-          "when": "they add Northwind and Fabrikam in Nice as competitors",
-          "then": "their ratings and review counts show beside Acme's, and the lookup is charged to the Wallet",
-          "test": "acceptance/reputation/competitors.spec.ts#reputation.competitor.compare.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in reputation",
-          "given": "Acme",
-          "when": "they add a competitor",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/reputation/competitors.spec.ts#reputation.competitor.compare.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the fake data provider knows no such business",
-          "when": "they add it as a competitor",
-          "then": "refused as not found, and nothing is charged",
-          "test": "acceptance/reputation/competitors.spec.ts#reputation.competitor.compare.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme already has 5 competitors",
-          "when": "they add a sixth",
-          "then": "refused, saying the limit is 5",
-          "test": "acceptance/reputation/competitors.spec.ts#reputation.competitor.compare.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover the weekly refresh",
-          "when": "the refresh is due",
-          "then": "the last figures stay, and Needs attention says the Wallet is empty, with a way to fund it",
-          "test": "acceptance/reputation/competitors.spec.ts#reputation.competitor.compare.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme follows Northwind as a competitor",
-          "when": "they open Birch's comparison",
-          "then": "Northwind is not listed unless Birch added it",
-          "test": "acceptance/reputation/competitors.spec.ts#reputation.competitor.compare.ac6"
-        }
+      "behaviour": "Not offered today: no provider of business data is set up, so the app doesn't show the comparison, and adding a competitor by a tool is refused with that reason. Once one is, a User adds up to 5 competitors by name and city and sees their public rating and review count over time beside the Sub-account's own, refreshed weekly and charged to the Wallet. Nothing is charged for a competitor the provider cannot find.",
+      "tools": [
+        "reputation.competitors.update",
+        "metrics.query"
       ]
     },
     {
       "id": "reputation.get-started",
       "title": "Get started from the overview's checklist",
       "behaviour": "The overview opens with a setup checklist of six steps: connect a business profile, set up the review link, choose how AI answers reviews, build a Review widget, send the first review request, and connect more review sites. Each step ticks itself once the thing it asks for exists, the progress shows how many are done, and the next open step offers to go there. A User can skip the checklist, which hides it for them only. Below it the overview's sections each show their figures, or, while empty, one line and the action that fills them.",
-      "tools": ["reputation.overview.get", "reputation.layout.set", "reputation.layout.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no review site, no review link, no Review widget and has sent no review request",
-          "when": "they read the overview",
-          "then": "the checklist shows 0 of 6 done, every step open, and the first open step is connecting a business profile",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role", "needs": ["reputation.source.connect", "reputation.widget"],
-          "given": "Acme's checklist shows 0 of 6",
-          "when": "they connect a review site, build a Review widget and send Ada a review request",
-          "then": "those steps show done without anyone ticking them, the count says how many are done, and the next open step is the first one still to do",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "Sam sees the checklist",
-          "when": "he skips it",
-          "then": "the checklist is hidden for Sam, while Kim still sees it",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without view in reputation",
-          "given": "Acme",
-          "when": "they read the overview",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Acme's checklist",
-          "when": "they ask to mark a step done that has not happened",
-          "then": "refused, the step stays open",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has done four of the six steps",
-          "when": "they read Birch's overview",
-          "then": "Birch's checklist counts only Birch's own steps",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Admin role", "via": "web",
-          "given": "Acme has no reviews",
-          "when": "they open the overview on the web",
-          "then": "they see the checklist with its six steps and each empty section shows one line and the action that fills it",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Admin role", "via": "web",
-          "given": "none of Cedar's six setup steps is done",
-          "when": "they open the overview on the web and press each row of the setup list in turn",
-          "then": "every row opens its step: the 'Google profile' tab, the 'Review link', 'Reviews AI' and 'Review sites' sections of the settings, the 'Review widgets' tab, and for the first review request the Send review request dialog",
-          "test": "acceptance/reputation/get-started.spec.ts#reputation.get-started.ac8"
-        }
+      "tools": [
+        "reputation.overview.get",
+        "reputation.layout.set",
+        "reputation.layout.get"
       ]
     },
     {
       "id": "reputation.requests.list",
       "title": "Follow review requests in one list",
       "behaviour": "Every review request shows in one list with its Contact's name, email and phone, how it went (email, text or WhatsApp), when, and how far it got: sent, opened, clicked, reviewed or failed. Users search by name, email or phone and filter by how far it got and how it went. Repeats of one request show as that request, not as new ones.",
-      "tools": ["review-requests.list", "review-requests.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review-request.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Sam sent Ada a request by text and Bob one by email",
-          "when": "he lists requests",
-          "then": "both show with each Contact's name, email and phone, the way it went, when, and that each was sent",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada's and Bob's requests",
-          "when": "he searches for part of Bob's email, then filters by text",
-          "then": "the search shows only Bob's, and the filter only Ada's",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Ada's request",
-          "when": "she opens its link and leaves a review",
-          "then": "the list shows Ada's request as reviewed, and the filter for clicked no longer counts it as only clicked",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without view in reputation",
-          "given": "Acme has requests",
-          "when": "they list requests",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "he filters by a state that does not exist",
-          "then": "refused, naming the filter and the states it takes",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's requests",
-          "when": "they list requests and search for Ada's phone",
-          "then": "none of Acme's requests show",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "assigned to me only Kim, and a request to a Contact she does not see",
-          "when": "she lists requests",
-          "then": "that request does not show to her",
-          "test": "acceptance/reputation/requests-list.spec.ts#reputation.requests.list.ac7"
-        }
+      "tools": [
+        "review-requests.list",
+        "review-requests.send"
       ]
     },
     {
       "id": "reputation.request-timing",
       "title": "Time review requests per channel",
-      "behaviour": "Each channel a review request can go by (text, email, WhatsApp) is switched on or off on its own, with how long to wait before sending, how often to repeat until the link is clicked, how many repeats at most, the sender, and its templates with one live. A request waits for its channel's delay, repeats only until its link is clicked or the limit is reached, and a request asking for a channel that is off is refused saying how to switch it on.",
-      "tools": ["review-requests.settings.get", "review-requests.settings.update", "review-requests.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review-request.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "texts are on with a wait of 2 hours",
-          "when": "Sam sends Ada a request by text",
-          "then": "nothing reaches Ada for 2 hours, then one text reaches her with the live template's words",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "email repeats every day, at most 2 times",
-          "when": "Bob never clicks his request",
-          "then": "Bob gets the first email and exactly 2 repeats, a day apart, and then nothing",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Ada's request repeats every day, at most 3 times",
-          "when": "she clicks the link after the first repeat",
-          "then": "no further repeat reaches her",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "WhatsApp requests are off",
-          "when": "Sam sends Ada a request by WhatsApp",
-          "then": "refused, saying WhatsApp requests are off and where to switch them on; nothing is sent",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "the text templates",
-          "when": "they mark two templates live",
-          "then": "refused, saying one template is live at a time; the settings are unchanged",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "Acme",
-          "when": "they change the text wait",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they changed the email repeat a minute ago",
-          "when": "they undo",
-          "then": "the email settings are as before",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "given": "Ada's request is waiting for its delay",
-          "when": "Ada withdraws consent to marketing texts before it is due",
-          "then": "nothing is sent to her and the request shows why",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's text wait is 2 hours",
-          "when": "they read and change Birch's request settings",
-          "then": "Birch shows its own settings and Acme's are unchanged",
-          "test": "acceptance/reputation/request-timing.spec.ts#reputation.request-timing.ac9"
-        }
+      "behaviour": "Each channel a review request can go by (text, email, WhatsApp) is switched on or off on its own, with how long to wait before sending, how often to repeat until the link is clicked, how many repeats at most, the sender, and its templates with one live. A request waits for its channel's delay, repeats only until its link is clicked or the limit is reached. WhatsApp can name the approved template that goes instead once 24 hours have passed since the Contact last wrote, and another for video testimonials. A request asking for a channel that is off is refused saying how to switch it on.",
+      "tools": [
+        "review-requests.settings.get",
+        "review-requests.settings.update",
+        "review-requests.send"
       ]
     },
     {
       "id": "reputation.review-link",
       "title": "Choose where the review link sends people",
       "behaviour": "The review link sends people to one connected review site, or to a custom address the business types. With balancing on, requests spread across the chosen sites so reviews grow on each. A single send may override the link with another site or a Video collector.",
-      "tools": ["review-requests.settings.update", "review-requests.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review-request.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has two connected review sites",
-          "when": "they set the second as the review link and Sam sends Ada a request",
-          "then": "Ada's link opens the second site",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set a custom link to https://acme.example/review and Sam sends Bob a request",
-          "then": "Bob's tracked link ends at that address",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "balancing is on across two connected sites",
-          "when": "Sam sends 10 requests",
-          "then": "each site gets about half, and neither gets all 10",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role", "needs": ["reputation.video-collector"],
-          "given": "Acme's published Video collector",
-          "when": "Sam sends Ada a request overriding the link with the collector",
-          "then": "Ada's link opens the collector",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set a custom link that is not an https address",
-          "then": "refused, naming the field; the review link is unchanged",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "Acme",
-          "when": "they change the review link",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "User role",
-          "given": "Birch's connected review site",
-          "when": "Sam sends Ada a request overriding the link with Birch's site by id",
-          "then": "refused just as for a review site that does not exist; nothing is sent",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Cedar has no connected review site and no custom link",
-          "when": "they open 'Review link' in the 'Reputation' settings on the web",
-          "then": "the first choice is 'Your review page' and it is the selected one; 'Custom link' is not selected and its address box is hidden until it is picked; saving with 'Your review page' picked keeps no custom link",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Cedar has fewer than two connected review sites",
-          "when": "they open 'Review link' in the 'Reputation' settings on the web",
-          "then": "'Review balancing' shows as not in use: its switch cannot be turned and one line says it starts once two review sites are connected; the saved balancing choice is unchanged",
-          "test": "acceptance/reputation/review-link.spec.ts#reputation.review-link.ac9"
-        }
+      "tools": [
+        "review-requests.settings.update",
+        "review-requests.send"
       ]
     },
     {
       "id": "reputation.reviews-ai",
       "title": "Let AI answer reviews, suggest answers, or stay off",
       "behaviour": "An Admin chooses how AI answers reviews from connected sites: on its own after a chosen wait, by drafting a suggestion a User posts, or not at all (the default). Answers follow the business's instructions; agents give reviews of chosen ratings and sites their own tone, instructions and mode. Answers are charged to the Wallet as Live AI, and say nothing the review and the business's own details do not support. AI never answers a review marked as spam, a review added by hand, or the reviews a site brings in when it is first connected. Changing to off stops answers still waiting.",
-      "tools": ["reputation.settings.get", "reputation.settings.update", "reviews.reply"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.reply"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "AI answers on its own after 30 minutes, and a connected site",
-          "when": "a new 5-star review arrives",
-          "then": "30 minutes later one answer is posted to the site, the review shows it as answered by AI, and the Wallet is charged once",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "AI suggests answers",
-          "when": "a new 2-star review arrives",
-          "then": "a suggested answer waits on the review, nothing is posted until a User posts it",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "AI answers on its own, and a site with 25 old reviews",
-          "when": "they connect that site",
-          "then": "none of the 25 reviews it brings in is answered",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role", "needs": ["reputation.review.spam"],
-          "given": "AI answers on its own and spam checks are on",
-          "when": "a review full of links arrives",
-          "then": "it is marked as spam and never answered",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "an answer is waiting out its 30 minutes",
-          "when": "they switch AI off",
-          "then": "the waiting answer is never posted and nothing is charged",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "given": "AI answers on its own and the Wallet is empty",
-          "when": "a new review arrives",
-          "then": "nothing is posted, Needs attention says to fund the Wallet, and the review stays unanswered",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set the wait to a negative number",
-          "then": "refused, naming the field; the setting is unchanged",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "Acme",
-          "when": "they switch AI to answer on its own",
-          "then": "refused with the permission error; it stays off",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Admin role",
-          "given": "a fresh Sub-account",
-          "when": "they read the Reviews AI settings",
-          "then": "AI is off",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's AI answers on its own",
-          "when": "a review arrives on Birch's site",
-          "then": "Birch's review is not answered",
-          "test": "acceptance/reputation/reviews-ai.spec.ts#reputation.reviews-ai.ac10"
-        }
+      "tools": [
+        "reputation.settings.get",
+        "reputation.settings.update",
+        "reviews.reply"
       ]
     },
     {
       "id": "reputation.review.spam",
       "title": "Keep spam reviews out",
       "behaviour": "With spam checks on, a review from a connected site that carries links or email addresses, repeats another recent review's words, or is gibberish is marked as spam with the reason. A User can mark or unmark any review. A spam review stays in the list, filtered, but leaves Review widgets, the overview's figures and AI answers, and an answer waiting on it is stopped.",
-      "tools": ["reputation.settings.update", "reviews.update", "reviews.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "spam checks are on and a connected site",
-          "when": "a review saying 'great deals at cheap-pills.shop' arrives",
-          "then": "it is marked as spam with the reason, and the spam filter finds it while leaving spam out hides it",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "a review marked as spam",
-          "when": "Sam unmarks it",
-          "then": "it shows in the list again and counts in the overview",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "a visitor", "principal": "visitor", "needs": ["reputation.widget"],
-          "given": "a published Review widget and a 5-star review marked as spam",
-          "when": "they load the widget",
-          "then": "the spam review is not shown and the average and count leave it out",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "spam checks are off",
-          "when": "the same link-filled review arrives",
-          "then": "it is not marked as spam",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without edit in reputation",
-          "given": "a review",
-          "when": "they mark it as spam",
-          "then": "refused with the permission error; it is unchanged",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "Sam marks as spam a review id that does not exist",
-          "then": "refused as not found",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "Sam marked a review as spam a minute ago",
-          "when": "he undoes",
-          "then": "the review is no longer spam",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "an Acme review",
-          "when": "they mark it as spam by id",
-          "then": "refused as not found; it is unchanged",
-          "test": "acceptance/reputation/spam.spec.ts#reputation.review.spam.ac8"
-        }
+      "tools": [
+        "reputation.settings.update",
+        "reviews.update",
+        "reviews.list"
       ]
     },
     {
       "id": "reputation.review.import",
       "title": "Bring reviews in from a file",
       "behaviour": "Users bring in reviews collected elsewhere from a CSV file laid out like the template they can download, for a review site they choose or name. Each row becomes a review added by hand, with its rating, text, author, date and optional picture; a file over 5 MB or a row with a bad rating is refused with the row named, and nothing from a refused file is kept. A review added one at a time can also carry the author's picture and its site.",
-      "tools": ["reviews.import", "reviews.import.template", "reviews.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the downloaded template filled with 3 reviews",
-          "when": "Sam brings it in for the site he names 'Town guide'",
-          "then": "3 reviews show as added by hand on 'Town guide' with their ratings, words, authors and dates, and the average includes them",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a file whose second row has a rating of 7",
-          "when": "Sam brings it in",
-          "then": "the other rows are kept and row 2 is listed as not brought in, naming the rating",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a 6 MB file",
-          "when": "Sam brings it in",
-          "then": "refused, naming the 5 MB limit; nothing is kept",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without create in reputation",
-          "given": "a good file",
-          "when": "they bring it in",
-          "then": "refused with the permission error; nothing is kept",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "Sam adds a 4-star review by hand with the author's picture and the site 'Town guide'",
-          "then": "the review shows the picture and the site",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "Sam brought in 3 reviews a minute ago",
-          "when": "he undoes",
-          "then": "the 3 reviews are gone and the average is as before",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "a file with a column named in another order",
-          "when": "Sam brings it in",
-          "then": "each value lands in the field its column names",
-          "test": "acceptance/reputation/import.spec.ts#reputation.review.import.ac7"
-        }
+      "tools": [
+        "reviews.import",
+        "reviews.import.template",
+        "reviews.create"
       ]
     },
     {
       "id": "reputation.review.summary",
       "title": "Read an AI summary of the reviews",
       "behaviour": "With the summary switched on, the reviews show a short AI summary of what people say, made from the reviews themselves and charged to the Wallet as AI. It is kept until reviews change or a User asks for a fresh one; reading it again costs nothing. With no reviews there is nothing to summarise and nothing is charged.",
-      "tools": ["reviews.summary.get", "reviews.summary.refresh", "reputation.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.review.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has 10 reviews and the summary is on",
-          "when": "Sam asks for the summary",
-          "then": "a summary drawn from those reviews shows, and the Wallet is charged once",
-          "test": "acceptance/reputation/summary.spec.ts#reputation.review.summary.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "the summary was made a minute ago",
-          "when": "Sam reads it again",
-          "then": "the same summary shows and nothing more is charged",
-          "test": "acceptance/reputation/summary.spec.ts#reputation.review.summary.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme has no reviews",
-          "when": "Sam asks for a fresh summary",
-          "then": "refused, saying there are no reviews to summarise; nothing is charged",
-          "test": "acceptance/reputation/summary.spec.ts#reputation.review.summary.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the Wallet is empty",
-          "when": "Sam asks for a fresh summary",
-          "then": "refused, saying to fund the Wallet; nothing is made",
-          "test": "acceptance/reputation/summary.spec.ts#reputation.review.summary.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without view in reputation",
-          "given": "a summary",
-          "when": "they read it",
-          "then": "refused with the permission error",
-          "test": "acceptance/reputation/summary.spec.ts#reputation.review.summary.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's summary",
-          "when": "they read Birch's",
-          "then": "it says nothing drawn from Acme's reviews",
-          "test": "acceptance/reputation/summary.spec.ts#reputation.review.summary.ac6"
-        }
+      "tools": [
+        "reviews.summary.get",
+        "reviews.summary.refresh",
+        "reputation.settings.update"
       ]
     },
     {
       "id": "reputation.review-qr",
       "title": "Print a QR code for the review link",
       "behaviour": "Users make QR codes that open the review link, each with a name, to print on cards and counters. Each code is a tracked link, so the overview counts its scans. A code can be renamed or deleted; a deleted code no longer opens the review link.",
-      "tools": ["review-qr.create", "review-qr.update", "review-qr.delete", "review-qr.list", "review-qr.render"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has a review link",
-          "when": "Sam makes a QR code named 'Front desk'",
-          "then": "it lists with its picture, and scanning it opens the review link",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "a visitor", "principal": "visitor",
-          "given": "the 'Front desk' code",
-          "when": "two people scan it",
-          "then": "the overview counts 2 scans for it",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Sam deleted the 'Front desk' code",
-          "when": "someone scans it",
-          "then": "it does not open the review link",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "Sam makes a code with no name",
-          "then": "refused, naming the field; nothing is made",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without create in reputation",
-          "given": "Acme",
-          "when": "they make a QR code",
-          "then": "refused with the permission error; nothing is made",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "Sam deleted the 'Front desk' code a minute ago",
-          "when": "he undoes",
-          "then": "it is back and scanning it opens the review link again",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's 'Front desk' code",
-          "when": "they rename it by id",
-          "then": "refused as not found; it is unchanged",
-          "test": "acceptance/reputation/qr.spec.ts#reputation.review-qr.ac7"
-        }
+      "tools": [
+        "review-qr.create",
+        "review-qr.update",
+        "review-qr.delete",
+        "review-qr.list",
+        "review-qr.render"
       ]
     },
     {
       "id": "reputation.widget.design",
       "title": "Design a Review widget from a template",
       "behaviour": "Users start a Review widget from one of the designed templates or from scratch, and set its type (list, grid, masonry, carousel, slider, a small floating badge, or the older look), the reviews it takes (written or video, which sites, how many, the lowest rating, whether reviews with no words show), its words, header and colours, and an AI summary. The preview shows the draft as it will look before anything is saved. One widget can be the default. Its embed code comes both as a frame and as a script, and neither promises stars in search results. The widget names its Brand, never us.",
-      "tools": ["review-widgets.templates.list", "review-widgets.preview", "review-widgets.create", "review-widgets.update", "review-widgets.get", "review-widgets.show"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.widget"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has 10 reviews from a connected site",
-          "when": "Sam lists the templates and builds a carousel from the first",
-          "then": "the widget keeps the template's design, a visitor sees a carousel of the reviews, and the Activity log holds it",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Sam's widget",
-          "when": "he previews it as a grid with a dark theme without saving",
-          "then": "the preview shows a grid in the dark theme and the saved widget is unchanged",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "two widgets",
-          "when": "Sam makes the second the default",
-          "then": "only the second is the default",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "a published widget that leaves out reviews with no words",
-          "when": "they load it",
-          "then": "no review without words shows, and the average still covers every review",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a published widget",
-          "when": "Sam reads its embed codes",
-          "then": "there is a frame and a script, both on the Brand's own hosts, neither carries star markup for search results, and the widget shows 'Powered by' with Harbor Digital",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Sam's widget",
-          "when": "he sets a type that does not exist",
-          "then": "refused, naming the field and the types it takes; the widget is unchanged",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "User role",
-          "given": "Sam's widget",
-          "when": "he sets a colour that is not a colour",
-          "then": "refused, naming the field; the widget is unchanged",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "custom Role without edit in reputation",
-          "given": "Sam's widget",
-          "when": "they change its type",
-          "then": "refused with the permission error; it is unchanged",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "User role",
-          "given": "Sam changed the widget's colours a minute ago",
-          "when": "he undoes",
-          "then": "the widget's colours are as before and visitors see them",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's default widget",
-          "when": "they make it Birch's default by id",
-          "then": "refused as not found; Acme's default is unchanged",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Sam set his published widget back to draft",
-          "when": "they load it by its script or its frame",
-          "then": "nothing is shown",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Cedar has no reviews, so a Review widget's preview there has none of Cedar's to draw",
-          "when": "they open 'Review widgets' on the web, which shows a template's preview",
-          "then": "the preview is marked 'Sample reviews', on the page around the preview's frame",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac12"
-        },
-        {
-          "id": "ac13", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Cedar has no review site and no review added by hand",
-          "when": "they open 'Review widgets' on the web and edit a template",
-          "then": "the notice about a widget of reviews added by hand alone does not say the widget can be published as it is: it says the widget will show no reviews until one is added",
-          "test": "acceptance/reputation/widget-design.spec.ts#reputation.widget.design.ac13"
-        }
+      "tools": [
+        "review-widgets.templates.list",
+        "review-widgets.preview",
+        "review-widgets.create",
+        "review-widgets.update",
+        "review-widgets.get",
+        "review-widgets.show"
       ]
     },
     {
       "id": "reputation.video-collector",
       "title": "Collect video testimonials through a Video collector",
       "behaviour": "Users build Video collectors: a page with a welcome, up to three questions, an attribution page and a thank-you page in their own logo and colours, shared by its link. A visitor records or uploads a video of at most 3 minutes, gives their name, email and phone, and may tick a box to get marketing email. Sending accepts the statement beside the button, kept as evidence; the video arrives for review on the visitor's Contact, and the visitor can withdraw it through the link shown after sending.",
-      "tools": ["testimonials.collectors.create", "testimonials.collectors.update", "testimonials.collectors.list", "testimonials.collectors.submit", "testimonials.collectors.withdraw", "testimonials.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.video-testimonial"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has no Video collector",
-          "when": "they create one and change its accent colour",
-          "then": "it is published with its link, the new colour and the ready pages, and the Activity log holds it",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "a visitor", "principal": "visitor",
-          "given": "Acme's published Video collector",
-          "when": "they send a 60-second video as Ada Lovelace with ada@example.com",
-          "then": "the video waits for review on Ada's Contact, naming the collector, with the statement it accepted and when, and the visitor gets a link to withdraw it",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in reputation",
-          "given": "Acme",
-          "when": "they create a Video collector",
-          "then": "refused with the permission error; nothing is made",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "a visitor", "principal": "visitor",
-          "given": "Acme's published Video collector",
-          "when": "they send a 4-minute video",
-          "then": "refused, naming the 3-minute limit; nothing is kept and no Contact is added",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme's Video collector",
-          "when": "they hide both the record and the upload button",
-          "then": "refused, saying one button stays shown; the collector is unchanged",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Bob sent a video through the collector and it was approved",
-          "when": "he withdraws through the link he was given",
-          "then": "the video is withdrawn by the Contact and no longer approved",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Acme's published Video collector",
-          "when": "they send a video as Cy with the marketing consent box ticked",
-          "then": "Cy's consent to marketing email is recorded with the box's words, and the response shows marketing consent",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Acme set its Video collector back to draft",
-          "when": "they open its link",
-          "then": "not found; nothing is shown",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "User role",
-          "given": "they deleted a Video collector a minute ago",
-          "when": "they undo",
-          "then": "it is back, and its link opens it again",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's Video collector",
-          "when": "they change it by id",
-          "then": "refused as not found; it is unchanged",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "Admin role", "via": "web",
-          "given": "Cedar has no Video collector, so none of the four get-started steps is done",
-          "when": "they open 'Video testimonials' on the web and press each row of the get-started list in turn",
-          "then": "every row opens its step: the request and video rows open the Video collectors view (no collector is published), the widget row opens the Review widgets tab, and the collector row creates one Video collector",
-          "test": "acceptance/reputation/collectors.spec.ts#reputation.video-collector.ac11"
-        }
+      "tools": [
+        "testimonials.collectors.create",
+        "testimonials.collectors.update",
+        "testimonials.collectors.list",
+        "testimonials.collectors.submit",
+        "testimonials.collectors.withdraw",
+        "testimonials.list"
       ]
     },
     {
       "id": "reputation.video-collector.share",
       "title": "Share a Video collector and follow its responses",
       "behaviour": "A Video collector's link can go out as a review request, so the Contact gets the collector instead of a review site. Its responses list by collector, status and marketing consent. A collector can be cloned with its pages and colours, and the overview's video step ticks itself once a collector exists.",
-      "tools": ["testimonials.collectors.clone", "testimonials.collectors.list", "testimonials.list", "review-requests.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.video-collector"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's published Video collector",
-          "when": "Sam sends Ada a review request with the collector as its link",
-          "then": "Ada's link opens the collector, and her video, once sent, lists under that collector",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "two collectors with responses, one with marketing consent",
-          "when": "Sam lists responses for the first collector with marketing consent",
-          "then": "only that collector's consenting responses show",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "a collector with its own colours and three questions",
-          "when": "Sam clones it",
-          "then": "the copy has the same pages, questions and colours, its own link and no responses",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a collector in draft",
-          "when": "Sam sends Ada a review request with it as its link",
-          "then": "refused, saying the collector is not published; nothing is sent",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without create in reputation",
-          "given": "a collector",
-          "when": "they clone it",
-          "then": "refused with the permission error; nothing is made",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's collector",
-          "when": "they clone it by id",
-          "then": "refused as not found",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "a visitor", "principal": "visitor",
-          "given": "Acme's published collector",
-          "when": "they send a video and change the Contact's details on the attribution page to Bob's email",
-          "then": "the video lands on Bob's Contact; the name typed fills only a first or last name Bob has blank, never one he has, and his email, phone and anything else stay as they were",
-          "test": "acceptance/reputation/collector-share.spec.ts#reputation.video-collector.share.ac7"
-        }
+      "tools": [
+        "testimonials.collectors.clone",
+        "testimonials.collectors.list",
+        "testimonials.list",
+        "review-requests.send"
       ]
     },
     {
       "id": "reputation.review-sources.grid",
       "title": "Connect any review site from one searchable list",
       "behaviour": "Settings lists every review site we can connect, each with whether it is connected and how many of its accounts are, searchable by name, plus custom links for sites we cannot connect. Connecting starts that site's own sign-in; a custom link only adds its address to the review link choices.",
-      "tools": ["review-sources.sites", "review-sources.connect", "review-requests.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reputation.source.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has one connected site",
-          "when": "they list the review sites and search for its name",
-          "then": "the search finds it, shown as connected with one account, and the others show as not connected",
-          "test": "acceptance/reputation/sources-grid.spec.ts#reputation.review-sources.grid.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set a custom link to https://town.example/acme",
-          "then": "it shows among the review link choices and can be set as the review link",
-          "test": "acceptance/reputation/sources-grid.spec.ts#reputation.review-sources.grid.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set a custom link that is not a web address",
-          "then": "refused, naming the field; the review link is unchanged",
-          "test": "acceptance/reputation/sources-grid.spec.ts#reputation.review-sources.grid.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in reputation",
-          "given": "Acme",
-          "when": "they add a custom link",
-          "then": "refused with the permission error; nothing is added",
-          "test": "acceptance/reputation/sources-grid.spec.ts#reputation.review-sources.grid.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "this install can connect no review site: review-sources.sites answers none",
-          "when": "they open 'Review sites' in the 'Reputation' settings on the web, typing nothing in its search",
-          "then": "it never says a search found nothing: it says in plain words that no review site can be connected yet, and the 'Custom link' card still shows; and the buttons that offer to connect a review site on the 'Overview', 'Reviews' and 'Listings' tabs still land there",
-          "test": "acceptance/reputation/sources-grid.spec.ts#reputation.review-sources.grid.ac5"
-        }
+      "tools": [
+        "review-sources.sites",
+        "review-sources.connect",
+        "review-requests.settings.update"
       ]
     }
   ]

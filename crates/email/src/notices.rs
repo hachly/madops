@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::shared::email::{EMAIL_VERDICTS, Header, SenderAuthentication, sent_by_machine};
+use madops_base::shared::email::{EMAIL_VERDICTS, Header, SenderAuthentication, normalise_email, sent_by_machine};
 use madops_base::shared::js;
+use madops_base::shared::person_name::heard_name;
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,8 @@ pub struct InboundAttachment {
 #[derive(Clone, Debug)]
 pub struct InboundMail {
     pub from: String,
+    pub from_name: Option<String>,
+    pub reply_to: Option<(String, Option<String>)>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub subject: String,
@@ -27,6 +30,7 @@ pub struct InboundMail {
     pub spam: bool,
     pub authentication: Option<SenderAuthentication>,
     pub automated: bool,
+    pub message_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -177,8 +181,12 @@ fn inbound(body: &Json, html_text: &dyn Fn(&str) -> String) -> Option<InboundMai
     }
     let virus = verdict("virusVerdict").as_deref() == Some("FAIL");
     let html = text(mail.get("html"));
+    let asked = obj(mail.get("replyTo"));
+    let asked_name = asked.and_then(|a| text(a.get("name"))).as_deref().and_then(heard_name);
     Some(InboundMail {
         from: js::to_lower(&from),
+        from_name: text(mail.get("fromName")).as_deref().and_then(heard_name),
+        reply_to: asked.and_then(|a| normalise_email(&text(a.get("address"))?)).map(|address| (address, asked_name)),
         to: seen,
         cc: texts(mail.get("cc")).iter().map(|t| js::to_lower(t)).collect(),
         subject: text(mail.get("subject")).or_else(|| text(headers.get("subject"))).unwrap_or_default(),
@@ -189,6 +197,7 @@ fn inbound(body: &Json, html_text: &dyn Fn(&str) -> String) -> Option<InboundMai
         spam: mail.get("spam") == Some(&Value::Bool(true)) || verdict("spamVerdict").as_deref() == Some("FAIL"),
         authentication: if authentication.spf.is_none() && authentication.dkim.is_none() && authentication.dmarc.is_none() { None } else { Some(authentication) },
         automated: mail.get("automated") == Some(&Value::Bool(true)) || sent_by_machine(&headers_of(mail.get("headers"))),
+        message_id: text(headers.get("messageId")).or_else(|| text(mail.get("messageId"))),
     })
 }
 

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
+use madops_base::pricing::VOICE_ITEMS;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule};
 use madops_base::z;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use crate::prices::kind_of;
 fn rate_out() -> z::Schema {
     z::object([
         ("item", z::string().describe("The price book item usage is charged as: sms.out, voice.out.us.alaska, number.local.month.gb")),
-        ("kind", z::enumeration(&["texts", "calls", "email", "ai", "numbers", "other"]).describe("What it is for, as rebilling groups usage")),
+        ("kind", z::enumeration(&["texts", "calls", "email", "ai", "numbers", "registrations", "other"]).describe("What it is for, as rebilling groups usage")),
         ("label", z::string().describe("The route in words")),
         ("unit", z::string().describe("What one unit is: segment, message, minute, month, fee, lookup or drop")),
         ("per", z::number().int().describe("How many units the price is for")),
@@ -46,7 +47,7 @@ async fn list(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
         .into_iter()
         .filter(|r| {
             let item = r["item"].as_str().unwrap_or_default();
-            item_start.is_none_or(|s| item.starts_with(s)) && kind.is_none_or(|k| kind_of(item) == Some(k))
+            !item.starts_with(VOICE_ITEMS) && item_start.is_none_or(|s| item.starts_with(s)) && kind.is_none_or(|k| kind_of(item) == Some(k))
         })
         .map(|r| {
             let item = r["item"].as_str().unwrap_or_default();
@@ -72,9 +73,9 @@ pub fn rate_tools(deps: &Arc<Deps>) -> Vec<Tool> {
     vec![Tool {
         name: "wallet.rates.list",
         title: "List usage rates",
-        description: "Use this to see what usage costs from the Wallet now: every rate we publish for texts, MMS, call minutes, a number’s month, A2P fees and lookups, at the price to this Account (its Plan’s margins), in millionths of US dollars, carrier fees included, each with its route, the date it took effect and until when it holds. A route with no rate here has no price, and its usage is refused. Narrow it by kind or by an item’s start (sms.out).",
+        description: "Use this to see what usage costs from the Wallet now: every rate we publish for texts, MMS, call minutes, a number’s month, A2P fees and lookups, at the price to this Account (its Plan’s margins), in millionths of US dollars, carrier fees included, each with its route, the date it took effect and until when it holds. A route with no rate here has no price, and its usage is refused. What a minute with an AI agent costs is in live-ai-agents.voices.list. Narrow it by kind or by an item’s start (sms.out).",
         asked_as: vec!["rates", "price list", "usage prices", "what does a text cost", "call price", "number price"],
-        input: z::object([("kind", z::enumeration(&["texts", "calls", "numbers"]).optional()), ("item", z::string().max(64).optional().describe("Only items starting with this"))]),
+        input: z::object([("kind", z::enumeration(&["texts", "calls", "numbers", "registrations"]).optional()), ("item", z::string().max(96).optional().describe("Only items starting with this"))]),
         output: z::object([("rates", z::array(rate_out())), ("asOf", z::string())]),
         scope: ToolScope::Account,
         tables: vec![],

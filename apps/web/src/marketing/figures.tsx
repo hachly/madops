@@ -4,13 +4,15 @@
 
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from '@mados/ui';
 import type { CSSProperties } from 'react';
+import { today as todayIn } from '../i18n/format.ts';
+import { ZoneNote } from '../shared/date-input.tsx';
 import type { Query } from '../api/api-context.tsx';
 import { useMetric } from '../api/metric-reads.ts';
 import type { ToolInput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import type { Money } from '../money/common.tsx';
-import { addDays, instantOf, localDay } from './common.tsx';
+import { addDays, instantOf } from './common.tsx';
 
 export interface Figure {
   value: number | null;
@@ -44,7 +46,7 @@ const CUSTOM = 'custom';
 
 export function PeriodPicker({ value, onChange, zone, testId, presets = PRESETS }: { value: PeriodChoice; onChange: (choice: PeriodChoice) => void; zone: string; testId?: string; presets?: readonly (typeof PRESETS)[number][] }) {
   const { t } = useApp();
-  const today = localDay(new Date().toISOString(), zone);
+  const today = todayIn(zone);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select value={'preset' in value ? value.preset : CUSTOM} onValueChange={(v) => onChange(v === CUSTOM ? { from: addDays(today, -29), to: today } : { preset: v as (typeof PRESETS)[number] })}>
@@ -64,6 +66,7 @@ export function PeriodPicker({ value, onChange, zone, testId, presets = PRESETS 
         <>
           <Input className="w-36" type="date" aria-label={t('marketing.figures.from')} value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} {...(testId ? { 'data-testid': `${testId}-from` } : {})} />
           <Input className="w-36" type="date" aria-label={t('marketing.figures.to')} value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} {...(testId ? { 'data-testid': `${testId}-to` } : {})} />
+          <ZoneNote zone={zone} />
         </>
       ) : null}
     </div>
@@ -103,7 +106,7 @@ export function SeriesColumns({ result, label, testId }: { result: MetricResult 
   const { format } = useApp();
   if (!result) return <p className="text-body text-text-muted">—</p>;
   const top = result.series.reduce((most, s) => Math.max(most, s.value ?? 0), 1);
-  const day = (date: string | undefined) => (date ? format.date(new Date(`${date}T12:00:00`)) : '');
+  const day = (date: string | undefined) => (date ? format.calendarDate(new Date(`${date}T12:00:00Z`)) : '');
   return (
     <div className="flex flex-col gap-1">
       <div className="flex h-28 items-end gap-px" role="img" aria-label={label} data-testid={testId}>

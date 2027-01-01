@@ -340,10 +340,9 @@ export function fakesHandler(h: Harness) {
         const body = (await request.json().catch(() => ({}))) as { source?: unknown; business?: unknown; access?: unknown };
         const sources = Object.keys(h.fakes.importSources.sources);
         const business = body.business as { id?: unknown; name?: unknown } | undefined;
-        const access = body.access as { token?: unknown; parentToken?: unknown; parentId?: unknown } | undefined;
-        const reached = typeof access?.token === 'string' || (typeof access?.parentToken === 'string' && typeof access.parentId === 'string');
-        if (typeof body.source !== 'string' || !sources.includes(body.source) || typeof business?.id !== 'string' || typeof business.name !== 'string' || !reached) {
-          return json({ error: `Give { source (${sources.join(' or ')}), business: { id, name, ... }, access: { token } or { parentToken, parentId } }.` }, 400);
+        const access = body.access as { token?: unknown } | undefined;
+        if (typeof body.source !== 'string' || !sources.includes(body.source) || typeof business?.id !== 'string' || typeof business.name !== 'string' || typeof access?.token !== 'string') {
+          return json({ error: `Give { source (${sources.join(' or ')}), business: { id, name, ... }, access: { token } }.` }, 400);
         }
         type Add = Parameters<Harness['fakes']['importSources']['addBusiness']>;
         const added = h.fakes.importSources.addBusiness(body.source as Add[0], body.business as Add[1], body.access as Add[2]);

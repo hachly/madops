@@ -13,7 +13,7 @@ import { type Agreement, type Terms, type Plan, pct } from './model.ts';
 import { standardAgreement } from './standard-agreement.ts';
 
 const defaults: Terms = {
-  directBps: 4000,
+  directBps: 2000,
   secondBps: 0,
   duration: 'lifetime',
   months: 12,

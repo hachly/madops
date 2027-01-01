@@ -190,6 +190,41 @@
       "when": 1798000100001,
       "tag": "0027_bulk_held_at",
       "breakpoints": false
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798000100002,
+      "tag": "0028_bulk_by_person",
+      "breakpoints": false
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798000100003,
+      "tag": "0029_former_names",
+      "breakpoints": false
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798000100004,
+      "tag": "0030_sends_by_their_starter",
+      "breakpoints": false
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798000100104,
+      "tag": "0031_file_owners",
+      "breakpoints": false
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798000100204,
+      "tag": "0032_files_on_more_records",
+      "breakpoints": false
     }
   ]
 }

@@ -2,21 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, EmptyState, FieldRow, Icon, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
-import { Bot, ShieldOff } from 'lucide-react';
+import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
+import { Bot, Plus, ShieldOff } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useApi, useSession, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { SectionHeader, useSettingsChange } from '../settings/access.tsx';
-import { SettingsCard, SettingsSection } from '../settings/section.tsx';
+import { CopyValue, SettingsCard, SettingsField, SettingsSection } from '../settings/section.tsx';
 import { MoneyInput } from '../shared/money-input.tsx';
 import { PersonName } from '../shared/people.tsx';
 import { errorOf, FormDialog, Loaded, type Money } from './parts.tsx';
 
 type SendLimit = 'inherit' | 'on' | 'off';
 const SEND_LIMITS: readonly SendLimit[] = ['inherit', 'on', 'off'];
+export type Approvals = 'at-once' | 'ask';
 
 interface Grant {
   id: string;
@@ -29,6 +30,7 @@ interface Grant {
   spent: Money;
   expiresAt: string | null;
   sendLimit: SendLimit;
+  approvals: Approvals;
   status: 'active' | 'expired' | 'revoked' | 'ended';
   tools: string[] | null;
   accountScope: boolean;
@@ -37,9 +39,11 @@ interface Grant {
 const READS = ['grants.list', 'send-limits.get'] as const;
 const STATUS_TONE = { active: 'success', expired: 'neutral', revoked: 'danger', ended: 'neutral' } as const;
 
+const IN_APP = 'in-app-assistant';
+
 function useClientName() {
   const { t } = useApp();
-  return (clientId: string) => (clientId === 'in-app-assistant' ? t('assistants.inApp') : clientId);
+  return (clientId: string) => (clientId === IN_APP ? t('assistants.inApp') : clientId);
 }
 
 export function ConnectedAssistantsSection() {
@@ -47,15 +51,22 @@ export function ConnectedAssistantsSection() {
   const grants = useToolQuery('grants.list', {});
   const [ended, setEnded] = useState(false);
   const [capFor, setCapFor] = useState<Grant | null>(null);
+  const [connecting, setConnecting] = useState(false);
   return (
     <SettingsSection width="form" data-testid="settings-connected-assistants">
       <SectionHeader
         title={t('settings.section.connected-assistants')}
         actions={
-          <label className="flex items-center gap-2 text-small text-text-secondary">
-            <Switch checked={ended} onCheckedChange={setEnded} aria-label={t('assistants.showEnded')} />
-            {t('assistants.showEnded')}
-          </label>
+          <>
+            <label className="flex items-center gap-2 text-small text-text-secondary">
+              <Switch checked={ended} onCheckedChange={setEnded} aria-label={t('assistants.showEnded')} />
+              {t('assistants.showEnded')}
+            </label>
+            <Button variant="primary" onClick={() => setConnecting(true)} data-testid="assistant-connect-open">
+              <Icon icon={Plus} size="sm" />
+              {t('assistants.connect')}
+            </Button>
+          </>
         }
       />
       <Loaded query={grants} rows={3}>
@@ -75,7 +86,54 @@ export function ConnectedAssistantsSection() {
         }}
       </Loaded>
       <CapDialog grant={capFor} onClose={() => setCapFor(null)} />
+      {connecting ? <ConnectDialog onClose={() => setConnecting(false)} /> : null}
     </SettingsSection>
+  );
+}
+
+function ConnectDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useApp();
+  const how = useToolQuery('grants.connect.get', {});
+  const [picked, setPicked] = useState<string>('claude');
+  const app = how.data?.apps.find((a) => a.id === picked);
+  const copy = { copyLabel: t('snapshots.copy'), copiedLabel: t('snapshots.sharedLink.copied') };
+  return (
+    <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
+      <DialogContent title={t('assistants.connect')} closeLabel={t('shell.close')} data-testid="assistant-connect">
+        <Loaded query={how} rows={5}>
+          {(data) => (
+            <div className="flex flex-col gap-4">
+              <SettingsField label={t('assistants.address')}>
+                <CopyValue wrap value={data.address} {...copy} data-testid="assistant-connect-address" />
+              </SettingsField>
+              <FieldRow label={t('assistants.connectApp')} htmlFor="assistant-connect-app">
+                <Select value={picked} onValueChange={setPicked}>
+                  <SelectTrigger id="assistant-connect-app">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {data.apps.map((a) => (
+                      <SelectItem key={a.id} value={a.id}>
+                        {a.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FieldRow>
+              <ol className="flex list-decimal flex-col gap-1.5 ps-5 text-body text-text" data-testid="assistant-connect-steps">
+                {app?.steps.map((step) => (
+                  <li key={step} className="wrap-anywhere">
+                    {step}
+                  </li>
+                ))}
+              </ol>
+              {app?.command ? <CopyValue wrap value={app.command} {...copy} className="rounded-md bg-surface-subtle p-2" /> : null}
+              {app?.config ? <CopyValue wrap value={app.config.text} {...copy} className="rounded-md bg-surface-subtle p-2 whitespace-pre-wrap" /> : null}
+            </div>
+          )}
+        </Loaded>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -87,6 +145,7 @@ function GrantCard({ grant: g, onCap }: { grant: Grant; onCap: () => void }) {
   const names = new Map((session?.subAccounts ?? []).map((s) => [s.id, s.name]));
   const reach = g.accountScope ? t('assistants.wholeAccount') : g.subAccountIds.map((id) => names.get(id) ?? t('assistants.otherSubAccount')).join(', ');
   const active = g.status === 'active';
+  const mine = g.sponsorId === session?.userId;
   const money = (m: Money) => format.micros(m.amountMicros, m.currency);
   const overCap = g.spendingCap !== null && g.spent.amountMicros >= g.spendingCap.amountMicros;
   const row = (label: string, value: ReactNode, testId?: string) => (
@@ -124,6 +183,24 @@ function GrantCard({ grant: g, onCap }: { grant: Grant; onCap: () => void }) {
           {row(t('assistants.reach'), reach)}
           {row(t('assistants.access'), g.tools ? t('assistants.namedTools', { count: format.number(g.tools.length) }) : g.access === 'full' ? t('assistants.full') : t('assistants.readDraft'))}
           {row(
+            t(g.clientId === IN_APP ? 'assistants.itsWorkflows' : 'assistants.approvals'),
+            <div className="flex flex-col gap-1">
+              {active && mine ? (
+                <div className="w-44">
+                  <ApprovalsSelect
+                    label={t('assistants.approvals')}
+                    value={g.approvals}
+                    onChange={(approvals) => void change({ tool: 'grants.update', input: { id: g.id, approvals }, refresh: READS, manage: false, done: () => t('assistants.saved') })}
+                  />
+                </div>
+              ) : (
+                t(g.approvals === 'ask' ? 'assistant.mode.ask' : 'assistant.mode.auto')
+              )}
+              <p className="text-small text-text-muted">{t(g.approvals === 'ask' ? 'assistants.askHint' : 'assistants.autoHint')}</p>
+            </div>,
+            'grant-approvals',
+          )}
+          {row(
             t('assistants.spending'),
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className={overCap ? 'text-danger' : undefined}>
@@ -131,7 +208,7 @@ function GrantCard({ grant: g, onCap }: { grant: Grant; onCap: () => void }) {
               </span>
               {active ? (
                 <Button size="sm" variant="ghost" onClick={onCap} data-testid={`grant-cap-${g.id}`}>
-                  {g.spendingCap ? t('assistants.lowerCap') : t('assistants.setCap')}
+                  {!g.spendingCap ? t('assistants.setCap') : mine ? t('assistants.changeCap') : t('assistants.lowerCap')}
                 </Button>
               ) : null}
             </span>,
@@ -140,7 +217,7 @@ function GrantCard({ grant: g, onCap }: { grant: Grant; onCap: () => void }) {
           {row(t('assistants.expires'), g.expiresAt ? format.dateTime(new Date(g.expiresAt)) : t('assistants.never'))}
           {row(
             t('assistants.sendLimit'),
-            active ? (
+            active && mine ? (
               <div className="w-44">
                 <Select
                   value={g.sendLimit}
@@ -169,9 +246,25 @@ function GrantCard({ grant: g, onCap }: { grant: Grant; onCap: () => void }) {
   );
 }
 
+export function ApprovalsSelect({ value, onChange, label, id, disabled = false }: { value: Approvals; onChange: (next: Approvals) => void; label?: string; id?: string; disabled?: boolean }) {
+  const { t } = useApp();
+  return (
+    <Select value={value} disabled={disabled} onValueChange={(next) => onChange(next === 'ask' ? 'ask' : 'at-once')}>
+      <SelectTrigger id={id} aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="at-once">{t('assistant.mode.auto')}</SelectItem>
+        <SelectItem value="ask">{t('assistant.mode.ask')}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
 function CapDialog({ grant, onClose }: { grant: Grant | null; onClose: () => void }) {
   const { t, format } = useApp();
   const api = useApi();
+  const { session } = useSession();
   const clientName = useClientName();
   const [cap, setCap] = useState<number | null>(null);
   const [seen, setSeen] = useState<Grant | null>(null);
@@ -180,6 +273,7 @@ function CapDialog({ grant, onClose }: { grant: Grant | null; onClose: () => voi
     setCap(grant?.spendingCap?.amountMicros ?? null);
   }
   const currency = grant?.spendingCap?.currency ?? grant?.spent.currency ?? 'USD';
+  const clearable = grant !== null && grant.sponsorId === session?.userId && grant.spendingCap !== null;
   return (
     <FormDialog
       open={grant !== null}
@@ -188,12 +282,12 @@ function CapDialog({ grant, onClose }: { grant: Grant | null; onClose: () => voi
       title={t('assistants.capTitle', { name: grant ? clientName(grant.clientId) : '' })}
       description={grant ? t('assistants.capDescription', { spent: format.micros(grant.spent.amountMicros, grant.spent.currency) }) : ''}
       submit={t('assistants.save')}
-      disabled={cap === null}
+      disabled={cap === null && !clearable}
       fields={['spendingCap']}
       onSubmit={async () => {
-        if (!grant || cap === null) return null;
+        if (!grant || (cap === null && !clearable)) return null;
         try {
-          await api.change('grants.update', { id: grant.id, spendingCap: { amountMicros: cap, currency } });
+          await api.change('grants.update', { id: grant.id, spendingCap: cap === null ? null : { amountMicros: cap, currency } });
           api.cache.invalidate(...READS);
           return null;
         } catch (caught) {
@@ -204,6 +298,7 @@ function CapDialog({ grant, onClose }: { grant: Grant | null; onClose: () => voi
       {(error: ToolCallError | null) => (
         <FieldRow label={t('assistants.cap')} htmlFor="grant-cap-amount" error={error?.fieldMessage('spendingCap') ?? null}>
           <MoneyInput id="grant-cap-amount" value={cap} onChange={setCap} currency={currency} />
+          {clearable ? <p className="pt-1 text-small text-text-muted">{t('assistants.capHint')}</p> : null}
         </FieldRow>
       )}
     </FormDialog>

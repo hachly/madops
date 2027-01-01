@@ -1,0 +1,23 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Payment received",
+        "value": "payment.received"
+      },
+      {
+        "label": "Invoice paid",
+        "value": "invoice.paid"
+      }
+    ],
+    "default": [
+      "payment.received"
+    ],
+    "help": "What starts the scenario. The API key needs the right to view **Payments**."
+  }
+]

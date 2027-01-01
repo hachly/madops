@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 
 use crate::util::{js_trim, migrator};
+use crate::util::bridged;
 
 pub const SCRIPT_FRAME_SANDBOX: &str = "allow-scripts allow-forms";
 
@@ -314,15 +315,6 @@ async fn load_options(platform: &Platform) -> Result<FrameOptions, Error> {
     }
     let settings = platform.settings()?;
     Ok(FrameOptions::of(settings.scripts_domain.as_deref(), None, Vec::new()))
-}
-
-fn bridged(platform: &Platform) -> bool {
-    #[cfg(feature = "harness")]
-    if madops_base::harness::bridge(&platform.seams).is_some() {
-        return true;
-    }
-    let _ = platform;
-    false
 }
 
 pub async fn frames_of(platform: &Platform) -> Result<Arc<ScriptFrames>, Error> {

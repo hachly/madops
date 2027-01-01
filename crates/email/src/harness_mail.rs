@@ -11,13 +11,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use madops_base::front::{Reply, routes::routes as front_routes, start::url_host};
 use madops_base::identity::jwt::b64url;
 use madops_base::seams::engine::{LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult};
-use madops_base::seams::mail_sync::{self, mail_sync};
-use madops_base::seams::networks::{SignIn, SignInOptions, bridge::call, create_sign_in};
-use madops_base::seams::relay::{
-    RelayError, RelaySignInPort, SignInEnded, SignInFinish, SignInHandle, SignInNetwork, SignInStart, SignInStarted, SignInStatus, SignedIn, handle_of,
-};
+use madops_base::seams::mail_sync::{MailFile, mail_sync};
+use madops_base::seams::networks::{SignIn, SignInOptions, create_sign_in};
+use madops_base::seams::relay::handle_of;
 use madops_base::{Platform, error::Error};
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
@@ -31,7 +28,6 @@ pub struct Mailboxes {
     own: LiveMailboxes,
     pub signer: Arc<dyn SignIn>,
     host: String,
-    pub via_relay: bool,
     bound: OnceCell<bool>,
 }
 
@@ -57,10 +53,10 @@ pub async fn install(platform: &Platform, bridge: &Bridged, sender: Arc<dyn Send
         },
     )?;
     let mail =
-        Arc::new(Mailboxes { bridged: bridge.clone(), own: LiveMailboxes::new(platform.clone()), signer, host, via_relay: config["viaRelay"] == true, bound: OnceCell::new() });
+        Arc::new(Mailboxes { bridged: bridge.clone(), own: LiveMailboxes::new(platform.clone()), signer, host, bound: OnceCell::new() });
     platform.seams.put(mail.clone());
     crate::email().set_mailboxes(Some(mail.clone()));
-    Ok(Arc::new(MailSend { own: LiveMailboxSend::new(platform.clone()), sender, mail, platform: platform.clone() }))
+    Ok(Arc::new(MailSend { own: LiveMailboxSend::new(platform.clone()), sender, mail }))
 }
 
 pub fn callback(platform: &Platform) -> axum::Router {
@@ -99,42 +95,6 @@ impl Mailboxes {
 
     pub async fn ask(&self, method: &str, args: Vec<Value>) -> Result<Value, Error> {
         self.bridged.ask(&format!("mailboxes/{method}"), args).await
-    }
-
-    async fn relay<T: DeserializeOwned>(&self, method: &str, args: Vec<Value>) -> Result<T, RelayError> {
-        let result = call(self.bridged.bridge.as_ref(), &format!("fakes/email/mailboxRelay/{method}"), args).await.map_err(|e| {
-            if e.is("RelayUncertain") {
-                RelayError::uncertain(e.message)
-            } else if e.is("RelayRefusal") {
-                RelayError::refusal(
-                    e.fields.get("status").and_then(Value::as_u64).unwrap_or_default() as u16,
-                    e.message,
-                    e.fields.get("code").and_then(Value::as_str).map(str::to_owned),
-                )
-            } else {
-                RelayError::Other(e.message)
-            }
-        })?;
-        serde_json::from_value(result).map_err(|e| RelayError::Other(e.to_string()))
-    }
-}
-
-#[async_trait]
-impl RelaySignInPort for Mailboxes {
-    async fn networks(&self) -> Result<Vec<SignInNetwork>, RelayError> {
-        self.relay("networks", vec![]).await
-    }
-    async fn start(&self, input: &SignInStart) -> Result<SignInStarted, RelayError> {
-        self.relay("start", vec![json!(input)]).await
-    }
-    async fn finish(&self, input: &SignInFinish) -> Result<SignedIn, RelayError> {
-        self.relay("finish", vec![json!(input)]).await
-    }
-    async fn status(&self, input: &SignInHandle) -> Result<SignInStatus, RelayError> {
-        self.relay("status", vec![json!(input)]).await
-    }
-    async fn disconnect(&self, input: &SignInHandle) -> Result<SignInEnded, RelayError> {
-        self.relay("disconnect", vec![json!(input)]).await
     }
 }
 
@@ -193,11 +153,20 @@ impl MailboxService for Mailboxes {
         }
         Some(self.ask("changes", vec![json!(reference), json!(cursor)]).await)
     }
+    async fn files(&self, reference: &str, at: &str) -> Result<Option<Vec<MailFile>>, Error> {
+        self.own.files(reference, at).await
+    }
     async fn backlog(&self, reference: &str) -> Option<f64> {
         if ours(reference) && self.bound().await {
             return self.own.backlog(reference).await;
         }
         self.ask("backlog", vec![json!(reference)]).await.ok().and_then(|v| v.as_f64())
+    }
+    async fn sync_again(&self, reference: &str) -> Option<Result<(), Error>> {
+        if ours(reference) && self.bound().await {
+            return self.own.sync_again(reference).await;
+        }
+        None
     }
     async fn reconcile(&self) -> Option<Result<(), Error>> {
         if self.bound().await {
@@ -211,7 +180,6 @@ impl MailboxService for Mailboxes {
 }
 
 struct MailSend {
-    platform: Platform,
     mail: Arc<Mailboxes>,
     own: LiveMailboxSend,
     sender: Arc<dyn SendProvider>,
@@ -226,15 +194,14 @@ impl SendProvider for MailSend {
         self.sender.retry_without_receipt()
     }
     async fn send(&self, r: &SendRequest, options: &SendOptions) -> Result<SendResult, Error> {
-        if r.account.as_deref().is_some_and(ours) && self.mail.bound().await {
+        if handle_of(r.account.as_deref()).is_some() || r.account.as_deref().is_some_and(ours) && self.mail.bound().await {
             return self.own.send(r, options).await;
         }
         self.sender.send(r, options).await
     }
     async fn lookup(&self, reference: &str, options: Option<&LookupOptions>) -> Result<LookupResult, Error> {
         if self.mail.bound().await {
-            let sync = mail_sync(&self.platform.seams)?;
-            let found = sync.lookup(reference, options.map(|o| mail_sync::LookupOptions { attempt_at: o.attempt_at })).await?;
+            let found = self.own.lookup(reference, options).await?;
             if found != LookupResult::Bool(false) {
                 return Ok(found);
             }

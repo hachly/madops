@@ -1,0 +1,111 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Opportunity ID"
+  },
+  {
+    "name": "name",
+    "type": "text",
+    "label": "Name"
+  },
+  {
+    "name": "status",
+    "type": "text",
+    "label": "Status"
+  },
+  {
+    "name": "pipelineId",
+    "type": "text",
+    "label": "Pipeline ID"
+  },
+  {
+    "name": "stageId",
+    "type": "text",
+    "label": "Stage ID"
+  },
+  {
+    "name": "stageEnteredAt",
+    "type": "date",
+    "label": "In this stage since"
+  },
+  {
+    "name": "value",
+    "type": "collection",
+    "label": "Value",
+    "spec": [
+      {
+        "name": "amountMicros",
+        "type": "number",
+        "label": "Amount in millionths (1,000,000 is 1.00)"
+      },
+      {
+        "name": "currency",
+        "type": "text",
+        "label": "Currency"
+      }
+    ]
+  },
+  {
+    "name": "contactId",
+    "type": "text",
+    "label": "Contact ID"
+  },
+  {
+    "name": "companyId",
+    "type": "text",
+    "label": "Company ID"
+  },
+  {
+    "name": "ownerId",
+    "type": "text",
+    "label": "Owner ID"
+  },
+  {
+    "name": "expectedCloseDate",
+    "type": "text",
+    "label": "Expected close date"
+  },
+  {
+    "name": "closedOn",
+    "type": "text",
+    "label": "Closed on"
+  },
+  {
+    "name": "lostReason",
+    "type": "text",
+    "label": "Lost reason"
+  },
+  {
+    "name": "source",
+    "type": "text",
+    "label": "Source"
+  },
+  {
+    "name": "tags",
+    "type": "array",
+    "label": "Tags",
+    "spec": [
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Tag ID"
+      },
+      {
+        "name": "name",
+        "type": "text",
+        "label": "Name"
+      },
+      {
+        "name": "color",
+        "type": "text",
+        "label": "Colour"
+      },
+      {
+        "name": "category",
+        "type": "text",
+        "label": "Category"
+      }
+    ]
+  }
+]

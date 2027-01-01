@@ -95,7 +95,6 @@ pub struct Config {
     pub workflow_code_concurrency: i64,
     pub port: f64,
     pub environment: String,
-    pub production: bool,
     pub database: DatabaseUrls,
     seed: Arc<Vec<u8>>,
     pub file_origin: String,
@@ -103,10 +102,9 @@ pub struct Config {
     pub app_moved_from: Vec<String>,
     pub mcp_host: Option<String>,
     pub mcp_moved_from: Vec<String>,
-    pub openai_apps_challenge: Option<String>,
+    pub well_known: BTreeMap<String, String>,
     pub hook_base: String,
     pub preview_origin: Option<String>,
-    pub sites_domain: Option<String>,
     pub pay_origin: Option<String>,
     pub link_origin: String,
     pub web_root: Option<String>,
@@ -118,9 +116,7 @@ pub struct Config {
     pub trusted_proxies: Vec<String>,
     pub neutral_domain: Option<String>,
     pub signup_hosts: Vec<String>,
-    pub signup_notify_email: Option<String>,
     pub parked_modules: Vec<String>,
-    pub sip_carrier_accounts: Vec<String>,
     pub turnstile: Option<Turnstile>,
     pub umami: Option<Umami>,
     pub setup_token_sha256: Option<String>,
@@ -137,13 +133,10 @@ impl Config {
     pub fn env(&self, name: &str) -> Option<&str> {
         self.env.get(name).map(String::as_str)
     }
-
-    pub fn with_role(&self, role: Role) -> Self {
-        Self { role, ..self.clone() }
-    }
 }
 
 static HOST_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$").expect("host name pattern"));
+static WELL_KNOWN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*/?$").expect("well-known name pattern"));
 static UMAMI_HOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$").expect("umami host pattern"));
 static WEBSITE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("website id pattern"));
 static BITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]{1,3}$").expect("bits pattern"));
@@ -172,6 +165,23 @@ fn mcp_host(env: &BTreeMap<String, String>) -> Result<Option<String>, Error> {
         return Err(Error::other(format!("MADOS_MCP_HOST: {value} is not a host name")));
     }
     Ok(Some(value))
+}
+
+fn well_known(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Error> {
+    let given = trim(env.get("MADOS_MCP_WELL_KNOWN"));
+    let mut files: BTreeMap<String, String> = if given.is_empty() {
+        BTreeMap::new()
+    } else {
+        serde_json::from_str(&given).map_err(|_| Error::other("MADOS_MCP_WELL_KNOWN is a JSON object: each name under /.well-known/ to the text it answers"))?
+    };
+    if let Some(name) = files.iter().find(|(name, text)| !WELL_KNOWN_NAME.is_match(name) || name.starts_with("oauth-") || text.is_empty()).map(|(name, _)| name) {
+        return Err(Error::other(format!("MADOS_MCP_WELL_KNOWN: \"{name}\" needs a plain name that does not start with oauth-, and a text")));
+    }
+    let openai = trim(env.get("MADOS_OPENAI_APPS_CHALLENGE"));
+    if !openai.is_empty() {
+        files.insert("openai-apps-challenge".into(), openai);
+    }
+    Ok(files)
 }
 
 fn neutral_domain(env: &BTreeMap<String, String>, production: bool) -> Result<Option<String>, Error> {
@@ -378,17 +388,15 @@ pub fn read_config(env: Arc<BTreeMap<String, String>>, role: Role) -> Result<Con
         workflow_code_concurrency: concurrency as i64,
         port: env.get("PORT").map_or(8080.0, |p| js_number(p)),
         environment: env.get("MADOS_ENVIRONMENT").cloned().unwrap_or_else(|| "local".into()),
-        production,
         database: DatabaseUrls { app, migrator, admin, name },
         seed: Arc::new(seed),
         app_hosts: list(env.get("MADOS_APP_HOSTS").map(String::as_str)),
         app_moved_from: list(env.get("MADOS_APP_MOVED_FROM").map(String::as_str)).into_iter().map(|h| h.to_lowercase()).collect(),
         mcp_host: mcp_host(&env)?,
         mcp_moved_from: list(env.get("MADOS_MCP_MOVED_FROM").map(String::as_str)).into_iter().map(|h| h.to_lowercase()).collect(),
-        openai_apps_challenge: nonempty_trimmed("MADOS_OPENAI_APPS_CHALLENGE"),
+        well_known: well_known(&env)?,
         hook_base: env.get("MADOS_HOOK_BASE").cloned().unwrap_or_else(|| file_origin.clone()),
         preview_origin: env.get("MADOS_PREVIEW_ORIGIN").cloned(),
-        sites_domain: env.get("MADOS_SITES_DOMAIN").cloned(),
         pay_origin: env.get("MADOS_PAY_ORIGIN").cloned(),
         link_origin: env.get("MADOS_LINK_ORIGIN").cloned().unwrap_or_else(|| file_origin.clone()),
         web_root: env.get("MADOS_WEB_ROOT").cloned(),
@@ -404,9 +412,7 @@ pub fn read_config(env: Arc<BTreeMap<String, String>>, role: Role) -> Result<Con
             _ => None,
         },
         signup_hosts: list(env.get("MADOS_SIGNUP_HOSTS").map(String::as_str)).into_iter().map(|h| h.to_lowercase()).collect(),
-        signup_notify_email: nonempty_trimmed("MADOS_SIGNUP_NOTIFY_EMAIL"),
         parked_modules: list(env.get("MADOS_PARKED_MODULES").map(String::as_str)).into_iter().map(|m| m.to_lowercase()).collect(),
-        sip_carrier_accounts: list(env.get("MADOS_SIP_CARRIER_ACCOUNTS").map(String::as_str)).into_iter().map(|a| a.to_lowercase()).collect(),
         umami: umami_from(&env)?,
         setup_token_sha256: setup_token_sha256(&env)?,
         billing_off: env.get("MADOS_BILLING").map_or("off", String::as_str) == "off",

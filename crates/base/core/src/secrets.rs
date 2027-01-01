@@ -19,12 +19,15 @@ use crate::db::{Db, Row};
 use crate::error::Error;
 use crate::json::stringify;
 use crate::params;
+use crate::digest::hex;
 
 const VERSION: u8 = 1;
 const NONCE: usize = 12;
 const TAG: usize = 16;
 const KEY_BYTES: usize = 32;
-const MAX_VALUE_BYTES: usize = 64 * 1024;
+pub const MAX_VALUE_BYTES: usize = 64 * 1024;
+pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+pub const TOO_LONG: &str = "a value to seal is too long";
 const CACHE_LIMIT: usize = 10_000;
 const DEVELOPMENT_KEY_ID: &str = "local-development";
 
@@ -288,22 +291,6 @@ pub fn secrets_config_from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<S
 static CONFIGURED: RwLock<Option<SecretsConfig>> = RwLock::new(None);
 static CACHE: Mutex<Option<HashMap<String, (Vec<u8>, Instant)>>> = Mutex::new(None);
 
-pub fn configure_secrets(config: SecretsConfig) -> Result<(), Error> {
-    let mut ids: Vec<&str> = config.masters.iter().chain(config.retired.iter()).map(|m| m.id()).collect();
-    if config.masters.is_empty() {
-        return Err(Error::other("the secrets store needs at least one master key"));
-    }
-    let count = ids.len();
-    ids.sort_unstable();
-    ids.dedup();
-    if ids.len() != count {
-        return Err(Error::other("two master keys share an id"));
-    }
-    *CONFIGURED.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(config);
-    *CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    Ok(())
-}
-
 fn settings() -> Result<SecretsConfig, Error> {
     let existing = CONFIGURED.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     let config = match existing {
@@ -340,10 +327,6 @@ fn key_context(place: &str, key_id: &str) -> Vec<u8> {
 
 fn secret_context(place: &str, purpose: &str, secret_id: &str) -> Vec<u8> {
     format!("mados/secret/1|{place}|{purpose}|{secret_id}").into_bytes()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 async fn unwrap_data_key(row: &DataKeyRow) -> Result<Vec<u8>, Error> {
@@ -497,25 +480,21 @@ const SELECT_SEALED: &str = "SELECT s.id::text, s.account_id::text, s.sub_accoun
                               k.id::text AS data_key_id, k.sub_account_id::text AS key_sub_account_id, k.wraps
                        FROM secrets.secrets s JOIN secrets.data_keys k ON k.account_id = s.account_id AND k.id = s.data_key_id";
 
-fn bytes_of(value: &Value) -> Vec<u8> {
-    value.get("data").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_u64).map(|b| b as u8).collect()).unwrap_or_default()
-}
-
 fn sealed_of(row: &Row) -> SealedSecret {
     SealedSecret {
         secret_id: row.string("id"),
         account_id: row.string("account_id"),
         sub_account_id: row.str("sub_account_id"),
         purpose: row.string("purpose"),
-        sealed: bytes_of(&row.value("sealed")),
+        sealed: row.inner().get("sealed"),
         data_key_id: row.string("data_key_id"),
         data_key_sub_account_id: row.str("key_sub_account_id"),
         data_key_wraps: row.value("wraps").as_object().cloned().unwrap_or_default(),
     }
 }
 
-async fn seal_into(db: &Db, account_id: &str, sub_account_id: Option<&str>, purpose: &str, value: &str) -> Result<String, Error> {
-    check_value(value)?;
+async fn seal_into(db: &Db, account_id: &str, sub_account_id: Option<&str>, purpose: &str, value: &str, most: usize) -> Result<String, Error> {
+    check_value(value, most)?;
     let (key_id, key) = current_data_key(db, account_id, sub_account_id).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let sealed = seal_bytes(&key, value.as_bytes(), &secret_context(&place_of(account_id, sub_account_id), purpose, &id))?;
@@ -527,12 +506,12 @@ async fn seal_into(db: &Db, account_id: &str, sub_account_id: Option<&str>, purp
     Ok(id)
 }
 
-fn check_value(value: &str) -> Result<(), Error> {
+fn check_value(value: &str, most: usize) -> Result<(), Error> {
     if value.is_empty() {
         return Err(Error::other("a secret is a non-empty string"));
     }
-    if value.len() > MAX_VALUE_BYTES {
-        return Err(Error::other(format!("a secret is at most {MAX_VALUE_BYTES} bytes")));
+    if value.len() > most {
+        return Err(Error::other(TOO_LONG));
     }
     Ok(())
 }
@@ -548,13 +527,17 @@ pub mod secrets {
     use super::*;
 
     pub async fn put(db: &Db, input: PutSecret) -> Result<String, Error> {
+        put_up_to(db, input, MAX_VALUE_BYTES).await
+    }
+
+    pub async fn put_up_to(db: &Db, input: PutSecret, most: usize) -> Result<String, Error> {
         check_purpose(&input.purpose)?;
         let (account_id, here_sub) = tenant_of(db).await?;
         let sub_account_id = match input.sub_account_id {
             None => here_sub,
             Some(sub) => sub,
         };
-        let id = seal_into(db, &account_id, sub_account_id.as_deref(), &input.purpose, &input.value).await?;
+        let id = seal_into(db, &account_id, sub_account_id.as_deref(), &input.purpose, &input.value, most).await?;
         heard(SecretUse { action: "put", account_id, sub_account_id, secret_id: id.clone(), purpose: input.purpose });
         Ok(id)
     }
@@ -681,7 +664,7 @@ pub async fn seal_staged_secrets(db: &Db) -> Result<usize, Error> {
         }
         let account_id = row.string("account_id");
         let sub_account_id = row.str("sub_account_id");
-        let id = seal_into(db, &account_id, sub_account_id.as_deref(), &purpose, &row.string("plaintext")).await?;
+        let id = seal_into(db, &account_id, sub_account_id.as_deref(), &purpose, &row.string("plaintext"), MAX_VALUE_BYTES).await?;
         db.query(
             &format!("UPDATE {} SET \"{column}\" = $3 WHERE account_id = $1 AND id = $2", qualified(&row.string("relation"))?),
             params![account_id.as_str(), row.string("row_id"), id],

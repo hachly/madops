@@ -7,20 +7,22 @@ import type { TemplateCard } from '@mados/shared/templates';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { Code, LayoutTemplate, Mail, Plus, Type } from 'lucide-react';
 import { useState } from 'react';
-import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { useApi, useOptionalApi } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useCustomerWords } from '../../i18n/customer-words.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { TemplateField } from '../../shared/templates/template-picker.tsx';
 import { blocksIn, errorOf, ReadState } from '../common.tsx';
 import type { Block } from './blocks.tsx';
 import { sourceStart, type SourceMode } from './source-editor.tsx';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 export type Template = ToolOutput<'email-templates.list'>['templates'][number];
 
-export const TEMPLATE_READS = ['email-templates.list', 'email-templates.render'] as const;
+export const TEMPLATE_READS = ['email-templates.list', 'email-templates.get', 'email-templates.render'] as const;
 
 export function EmailTemplatesScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -33,7 +35,7 @@ function TemplatesList({ subAccountId }: { subAccountId: string }) {
   const { t, format } = useApp();
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
-  const list = useToolQuery('email-templates.list', { limit: 200 });
+  const list = usePagedList('email-templates.list', { limit: 200 });
   const open = (id: string) => void navigate({ to: '/s/$subAccountId/email-templates/$templateId', params: { subAccountId, templateId: id } });
   return (
     <div className="flex min-h-full flex-col" data-testid="email-templates">
@@ -94,6 +96,7 @@ function TemplatesList({ subAccountId }: { subAccountId: string }) {
             </Table>
           )}
         </ReadState>
+        {list.pager}
       </div>
       <CreateDialog open={creating} onClose={() => setCreating(false)} onMade={open} />
     </div>
@@ -102,6 +105,7 @@ function TemplatesList({ subAccountId }: { subAccountId: string }) {
 
 export function CreateDialog({ open, onClose, onMade, startName = '' }: { open: boolean; onClose: () => void; onMade: (id: string, subject: string) => void; startName?: string }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const api = useApi();
   const [name, setName] = useState(startName);
   const [subject, setSubject] = useState('');
@@ -110,7 +114,7 @@ export function CreateDialog({ open, onClose, onMade, startName = '' }: { open: 
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const startingPoint = async (): Promise<{ document: Block[]; subject: string }> => {
-    if (way !== 'design') return { document: sourceStart(way, t('money.email.source.startHeading')), subject: '' };
+    if (way !== 'design') return { document: sourceStart(way, forCustomers('money.email.source.startHeading')), subject: '' };
     if (start?.type === 'page-starter') {
       const { starters } = await api.call('builder.starters.list', { kind: 'email' });
       const starter = starters.find((s) => s.id === start.id);
@@ -118,9 +122,11 @@ export function CreateDialog({ open, onClose, onMade, startName = '' }: { open: 
     }
     if (start?.type === 'email') {
       const saved = await api.call('email-templates.get', { id: start.id });
-      return { document: blocksIn(saved.document), subject: saved.subject };
+      const document = blocksIn(saved.document);
+      const only = document.length === 1 ? document[0] : undefined;
+      return { document: only?.type === 'html' ? [{ ...only, props: { code: false, ...only.props } }] : document, subject: saved.subject };
     }
-    return { document: [{ type: 'heading', props: { text: name.trim() } }, { type: 'text', props: { text: t('money.email.blankText') } }], subject: '' };
+    return { document: [{ type: 'heading', props: { text: name.trim() } }, { type: 'text', props: { text: forCustomers('money.email.blankText') } }], subject: '' };
   };
   const make = async () => {
     setBusy(true);

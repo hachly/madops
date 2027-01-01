@@ -8,7 +8,7 @@ use madops_base::json::JsonObject;
 use madops_base::seams::copying::{Made, Placement, SetupCaller, SetupError, id_key};
 use serde_json::{Value, json};
 
-use crate::shape::{Fields, object, select};
+use crate::shape::{Fields, fields, non_null, object, select};
 
 const PARTS: &[&str] = &[
     "greeting",
@@ -17,9 +17,9 @@ const PARTS: &[&str] = &[
     "tools",
     "calendarIds",
     "workflowIds",
-    "httpActions",
     "textActions",
     "settableFields",
+    "afterCall",
     "settableTags",
     "visibleFields",
     "choices",
@@ -29,6 +29,7 @@ const PARTS: &[&str] = &[
     "followUps",
     "knowledgeBaseIds",
     "knowledgeOnly",
+    "backAfterMinutes",
 ];
 
 const VOICE: &[&str] = &[
@@ -38,6 +39,7 @@ const VOICE: &[&str] = &[
     "otherLanguages",
     "interruptions",
     "silence",
+    "silenceOff",
     "recording",
     "transcripts",
     "aiNotice",
@@ -49,11 +51,26 @@ const VOICE: &[&str] = &[
     "elevenVoiceId",
     "testDirection",
     "flow",
+    "thinking",
+    "recordingNotice",
+    "callOpening",
+    "talker",
+    "talkerVoiceId",
+    "roomFirst",
+    "callsAnyTime",
 ];
 
 pub async fn export(c: &SetupCaller, agent: &Value) -> Result<JsonObject, SetupError> {
     let mut definition: JsonObject = PARTS.iter().map(|&part| (part.to_owned(), agent[part].clone())).collect();
+    definition.extend(non_null(fields(agent), &["thinking"]));
     definition.insert("voice".into(), agent["voice"].clone());
+    let (handoff, flow) = (&agent["handoff"], &agent["instructions"]["flow"]);
+    let set_up = handoff["userId"].is_string() || handoff["ticket"].is_object() || !handoff.items("agentIds").is_empty();
+    let by_steps = || flow["off"] != true && flow.items("steps").iter().any(|step| step["kind"] == "handoff");
+    let on = handoff["on"].as_bool().or_else(|| set_up.then_some(true)).or_else(|| agent.strings("tools").any(|tool| tool == "live-ai-agents.handoff").then(by_steps));
+    if let Some(on) = on {
+        definition.insert("handoff".into(), json!({"on": on}));
+    }
     let mut bases = vec![];
     for id in agent.strings("knowledgeBaseIds") {
         bases.push(c.call_value("knowledge-bases.export", json!({"id": id}), Some(&format!("kb:{id}"))).await?);
@@ -61,6 +78,12 @@ pub async fn export(c: &SetupCaller, agent: &Value) -> Result<JsonObject, SetupE
     definition.insert("knowledgeBases".into(), Value::Array(bases));
     definition.insert("publish".into(), json!(agent.get("liveVersion") != Some(&Value::Null)));
     Ok(definition)
+}
+
+pub fn carried(d: &mut JsonObject) {
+    if let Some(Value::Object(voice)) = d.get_mut("voice") {
+        *voice = select(voice, VOICE);
+    }
 }
 
 async fn place_voice(c: &SetupCaller, id: &str, d: &JsonObject) -> Result<(), SetupError> {
@@ -71,6 +94,9 @@ async fn place_voice(c: &SetupCaller, id: &str, d: &JsonObject) -> Result<(), Se
     input.extend(select(voice, VOICE));
     for key in ["engine", "hearing", "brain"] {
         input.insert(key.into(), voice.field(key).clone());
+    }
+    for key in ["callsAnyTime", "silenceOff"] {
+        input.insert(key.into(), json!(voice.field(key) == true));
     }
     if voice.field("otherLanguages").is_null() {
         input.insert("otherLanguages".into(), json!([]));
@@ -103,20 +129,28 @@ async fn bases(c: &SetupCaller, d: &JsonObject, at: &Placement) -> Result<BTreeM
     Ok(parts)
 }
 
-pub async fn place(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement) -> Result<Made, SetupError> {
+pub async fn place(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, more: &JsonObject) -> Result<Made, SetupError> {
     let parts = bases(c, d, at).await?;
-    let mut needs = vec![];
+    let mut needs = more.items("needs").to_vec();
+    let mut ask = |kind: &str, place: &str, detail: &str| {
+        if !needs.iter().any(|need| need["name"] == place) {
+            needs.push(json!({"kind": kind, "name": place, "detail": detail}));
+        }
+    };
     let mut input = object(match id {
         Some(id) => json!({"id": id, "name": name}),
         None => json!({"name": name}),
     });
     input.extend(select(d, PARTS));
-    if d.field("knowledgeOnly").is_null() {
-        input.shift_remove("knowledgeOnly");
+    input.extend(non_null(d, &["thinking", "handoff"]));
+    for key in ["knowledgeOnly", "backAfterMinutes"] {
+        if d.field(key).is_null() {
+            input.shift_remove(key);
+        }
     }
     for (key, kind, tool, detail) in [
-        ("calendarIds", "calendar", "calendars.get", "Choose which Calendar this agent books into here."),
-        ("workflowIds", "workflow", "workflows.get", "Choose which workflow this agent enrols Contacts in here."),
+        ("calendarIds", "calendar", "calendars.get", "Choose the Calendars this agent books into here."),
+        ("workflowIds", "workflow", "workflows.get", "Choose the workflows this agent enrols Contacts in here."),
     ] {
         let mapped: Vec<_> = d.strings(key).map(|id| at.ids.get(&id_key(kind, id)).map_or(id, String::as_str)).collect();
         let mut have = HashSet::new();
@@ -130,26 +164,33 @@ pub async fn place(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject
             if have.contains(id) {
                 here.push(id);
             } else {
-                needs.push(json!({"kind": kind, "name": id, "detail": detail}));
+                ask(kind, key, detail);
             }
         }
         input.insert(key.into(), json!(here));
     }
+    if let Some(id) = d.field("afterCall")["workflowId"].as_str() {
+        let here = at.ids.get(&id_key("workflow", id)).map_or(id, String::as_str);
+        let there = exists(c, "workflows.get", here).await;
+        if !there {
+            ask("workflow", "afterCall.workflowId", "Choose which workflow this agent starts after a call here.");
+        }
+        input["afterCall"]["workflowId"] = json!(there.then_some(here));
+    }
+    input.entry("afterCall").or_insert(Value::Null);
     let kb_ids: Vec<_> = d.strings("knowledgeBaseIds").map(|id| parts.get(&format!("kb:{id}")).map_or(id, String::as_str)).collect();
     input.insert("knowledgeBaseIds".into(), json!(kb_ids));
     let enabled = needs.is_empty();
+    input.insert("needs".into(), Value::Array(needs));
     let id = if let Some(id) = id {
         c.call_value("live-ai-agents.update", Value::Object(input), Some(&format!("update:{id}"))).await?;
         id.to_owned()
     } else {
-        if !enabled {
-            input.insert("needs".into(), Value::Array(needs));
-        }
         let got = c.call_value("live-ai-agents.create", Value::Object(input), Some(&format!("create:{name}"))).await?;
         got.text("id").unwrap_or_default().to_owned()
     };
     place_voice(c, &id, d).await?;
-    if d.field("publish") == true && enabled {
+    if d.field("publish") == true && enabled && at.live != Some(false) {
         c.call_value("live-ai-agents.publish", json!({"id": id}), Some(&format!("publish:{id}"))).await?;
     }
     Ok(Made { id, enabled, parts, warnings: None })

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use async_trait::async_trait;
@@ -15,7 +15,9 @@ use madops_base_core::tool::RoleAction;
 use madops_base_shared::js;
 use serde::{Deserialize, Serialize};
 
-use crate::util::{Place, one, rows, text};
+use crate::access::may_do;
+use crate::fields::hidden_file_fields;
+use crate::util::{Place, db_of, one, rows, text};
 
 #[async_trait]
 pub trait FilePut: Send + Sync {
@@ -32,7 +34,6 @@ pub fn signature_scan(content: &[u8], _file_name: &str) -> &'static str {
     }
 }
 
-// The signed event can cross a task boundary before the tenant transaction starts.
 type Parts = Vec<Vec<u8>>;
 static PENDING: LazyLock<Mutex<HashMap<String, Weak<Parts>>>> = LazyLock::new(Default::default);
 
@@ -78,6 +79,7 @@ pub struct RecordFile<'a> {
     pub name: &'a str,
     pub content_type: &'a str,
     pub content: &'a [u8],
+    pub owner: Option<(&'a str, &'a str)>,
     pub created_by: CreatedBy,
 }
 
@@ -85,15 +87,15 @@ pub async fn add_record_file(db: &Db, place: &Place, store: &dyn FilePut, file: 
     let id = new_id();
     let key = format!("{}/{}/{}", place.sub_account_id, file.record_id, id);
     store.put(db, place, &key, file.content).await?;
-    link_record_file(db, place, &id, &key, file.content.len(), file.record_id, file.name, file.content_type, file.created_by).await
+    link_record_file(db, place, &id, &key, file.content.len(), file.record_id, None, file.owner, file.name, file.content_type, file.created_by).await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn link_record_file(db: &Db, place: &Place, id: &str, key: &str, size: usize, record_id: &str, name: &str, content_type: &str, created_by: CreatedBy) -> Result<StoredFile, Error> {
+pub async fn link_record_file(db: &Db, place: &Place, id: &str, key: &str, size: usize, record_id: &str, field_id: Option<&str>, owner: Option<(&str, &str)>, name: &str, content_type: &str, created_by: CreatedBy) -> Result<StoredFile, Error> {
     let found = rows(
         db,
-        "INSERT INTO record_files (sub_account_id, account_id, id, record_id, name, content_type, size, storage_key, created_by_kind, created_by_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING version",
+        "INSERT INTO record_files (sub_account_id, account_id, id, record_id, name, content_type, size, storage_key, created_by_kind, created_by_id, field_id, owner_kind, owner_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING version",
         &[
             text(&place.sub_account_id),
             text(&place.account_id),
@@ -105,6 +107,9 @@ pub async fn link_record_file(db: &Db, place: &Place, id: &str, key: &str, size:
             text(key),
             text(&created_by.kind),
             text(&created_by.id),
+            field_id.map_or(Param::Null, text),
+            owner.map_or(Param::Null, |(kind, _)| text(kind)),
+            owner.map_or(Param::Null, |(_, id)| text(id)),
         ],
     )
     .await?;
@@ -122,6 +127,15 @@ pub enum LinkSide {
 pub struct AttachedLink {
     pub id: String,
     pub side: LinkSide,
+    #[serde(skip)]
+    primary: (bool, bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimaryEnds {
+    pub id: String,
+    pub from: bool,
+    pub to: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,16 +145,34 @@ pub struct Attachments {
     pub links: Vec<AttachedLink>,
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversations: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_were: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primaries: Option<Vec<PrimaryEnds>>,
 }
 
-pub fn attached_across(before: &Attachments, after: &Attachments) -> (Attachments, Attachments) {
-    (Attachments { notes_were: Some(after.notes.clone()), ..before.clone() }, Attachments { notes_were: Some(before.notes.clone()), ..after.clone() })
+pub fn attached_across(before: [Attachments; 2], after: [Attachments; 2]) -> [(Attachments, Attachments); 2] {
+    let ends = |of: &[Attachments; 2]| of.iter().flat_map(|a| &a.links).map(|l| (l.id.clone(), l.primary)).collect::<IndexMap<_, _>>();
+    let (was, is) = (ends(&before), ends(&after));
+    let changed = |state: &IndexMap<String, (bool, bool)>| {
+        Some(state.iter().filter(|(id, _)| was.get(*id).zip(is.get(*id)).is_some_and(|(was, is)| was != is)).map(|(id, (from, to))| PrimaryEnds { id: id.clone(), from: *from, to: *to }).collect())
+    };
+    let ([keep, other], [kept, merged]) = (before, after);
+    [(keep, kept), (other, merged)].map(|(before, after)| {
+        (
+            Attachments { notes_were: Some(after.notes.clone()), primaries: changed(&was), ..before.clone() },
+            Attachments { notes_were: Some(before.notes), primaries: changed(&is), ..after },
+        )
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AttachmentsOptions {
     pub trashed_notes: bool,
+    pub folders_and_conversations: bool,
 }
 
 pub async fn attachments_of(db: &Db, place: &Place, record_id: &str, options: AttachmentsOptions) -> Result<Attachments, Error> {
@@ -158,17 +190,34 @@ pub async fn attachments_of(db: &Db, place: &Place, record_id: &str, options: At
     .await?;
     let links = rows(
         db,
-        "SELECT id, CASE WHEN from_id = $3 THEN 'from' ELSE 'to' END AS side FROM record_links
+        "SELECT id, CASE WHEN from_id = $3 THEN 'from' ELSE 'to' END AS side, primary_from, primary_to FROM record_links
      WHERE sub_account_id = $1 AND account_id = $2 AND (from_id = $3 OR to_id = $3) AND deleted_at IS NULL ORDER BY 1",
         &args,
     )
     .await?;
     let files = rows(db, "SELECT id FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND deleted_at IS NULL ORDER BY 1", &args).await?;
+    let (mut folders, mut conversations) = (None, None);
+    if options.folders_and_conversations {
+        for (table, ids) in [("record_file_folders", &mut folders), ("conversation_links", &mut conversations)] {
+            let found = rows(db, &format!("SELECT id FROM {table} WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 ORDER BY 1"), &args).await?;
+            *ids = Some(found.iter().map(|r| r.string("id")).collect::<Vec<_>>());
+        }
+    }
     Ok(Attachments {
         notes: notes.iter().map(|r| r.string("id")).collect(),
-        links: links.iter().map(|r| AttachedLink { id: r.string("id"), side: if r.string("side") == "from" { LinkSide::From } else { LinkSide::To } }).collect(),
+        links: links
+            .iter()
+            .map(|r| AttachedLink {
+                id: r.string("id"),
+                side: if r.string("side") == "from" { LinkSide::From } else { LinkSide::To },
+                primary: (r.bool("primary_from") == Some(true), r.bool("primary_to") == Some(true)),
+            })
+            .collect(),
         files: files.iter().map(|r| r.string("id")).collect(),
+        folders,
+        conversations,
         notes_were: None,
+        primaries: None,
     })
 }
 
@@ -189,7 +238,9 @@ pub async fn linked_records(db: &Db, place: &Place, ids: &[String]) -> Result<In
         "SELECT x.record_id, o.id AS other_id, o.kind AS other_kind
        FROM record_links l
        CROSS JOIN LATERAL (VALUES (l.from_id, l.to_id), (l.to_id, l.from_id)) AS x(record_id, other)
-       JOIN records o ON o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id AND o.id = x.other AND o.deleted_at IS NULL
+       CROSS JOIN LATERAL (
+         SELECT r.id, r.kind FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = x.other AND r.deleted_at IS NULL OFFSET 0
+       ) o
       WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.deleted_at IS NULL AND x.record_id = ANY ($3::uuid[])
         AND (l.from_id = ANY ($3::uuid[]) OR l.to_id = ANY ($3::uuid[]))
       ORDER BY l.created_at, l.id",
@@ -223,8 +274,84 @@ pub async fn automatic_label(db: &Db, place: &Place, first: &str, second: &str) 
 #[async_trait]
 pub trait FileOwner: Send + Sync {
     async fn can_open(&self, ctx: &Ctx, place: &Place, owner_id: &str, file_id: Option<&str>) -> Result<bool, Error>;
+    async fn opens(&self, ctx: &Ctx, place: &Place, files: &[(String, String)]) -> Result<HashSet<String>, Error> {
+        let mut out = HashSet::new();
+        for (owner_id, file_id) in files {
+            if self.can_open(ctx, place, owner_id, Some(file_id)).await? {
+                out.insert(file_id.clone());
+            }
+        }
+        Ok(out)
+    }
     fn right(&self) -> Option<(String, RoleAction)> {
         None
+    }
+}
+
+pub struct RightOwner(pub &'static str);
+
+#[async_trait]
+impl FileOwner for RightOwner {
+    async fn can_open(&self, _ctx: &Ctx, _place: &Place, _owner_id: &str, _file_id: Option<&str>) -> Result<bool, Error> {
+        Ok(true)
+    }
+
+    fn right(&self) -> Option<(String, RoleAction)> {
+        Some((self.0.to_owned(), RoleAction::View))
+    }
+}
+
+pub const NOTE_FILES: &str = "note";
+pub const PORTAL_FILES: &str = "member";
+
+pub async fn hidden_files(ctx: &Ctx, place: &Place, ids: &[String]) -> Result<HashSet<String>, Error> {
+    let mut out = HashSet::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let found = rows(
+        db_of(ctx)?,
+        &format!(
+            "SELECT f.id, f.field_id, r.kind,
+            coalesce(f.owner_kind, CASE WHEN f.note_id IS NOT NULL THEN '{NOTE_FILES}' WHEN f.created_by_kind = 'member' THEN '{PORTAL_FILES}' END) AS owner_kind,
+            coalesce(f.owner_id, f.note_id, f.record_id) AS owner_id
+       FROM record_files f JOIN records r ON r.sub_account_id = f.sub_account_id AND r.account_id = f.account_id AND r.id = f.record_id
+      WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id = ANY ($3::uuid[])"
+        ),
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(ids)],
+    )
+    .await?;
+    let mut fields: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut owned: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for row in &found {
+        if let Some(field_id) = row.str("field_id") {
+            let kind = row.string("kind");
+            if !fields.contains_key(&kind) {
+                fields.insert(kind.clone(), hidden_file_fields(ctx, place, &kind).await?);
+            }
+            if fields[&kind].contains(&field_id) {
+                out.insert(row.string("id"));
+            }
+        }
+        if let Some(kind) = row.str("owner_kind") {
+            owned.entry(kind).or_default().push((row.string("owner_id"), row.string("id")));
+        }
+    }
+    let owners = ctx.services.seams().keyed::<dyn FileOwner>();
+    for (kind, files) in owned {
+        let open = match owners.get(&kind) {
+            Some(owner) if role_opens(ctx, place, owner.as_ref()).await? => owner.opens(ctx, place, &files).await?,
+            _ => HashSet::new(),
+        };
+        out.extend(files.into_iter().map(|(_, id)| id).filter(|id| !open.contains(id)));
+    }
+    Ok(out)
+}
+
+async fn role_opens(ctx: &Ctx, place: &Place, owner: &dyn FileOwner) -> Result<bool, Error> {
+    match owner.right() {
+        Some((module, action)) => may_do(ctx, place, &module, action).await,
+        None => Ok(true),
     }
 }
 
@@ -237,9 +364,16 @@ pub struct OwnedFile<'a> {
     pub created_by: CreatedBy,
 }
 
+pub fn owned_file_key(place: &Place, owner_kind: &str, owner_id: &str, id: &str) -> String {
+    format!("{}/{owner_kind}/{owner_id}/{id}", place.sub_account_id)
+}
+
 pub async fn add_owned_file(db: &Db, place: &Place, store: &dyn FilePut, file: OwnedFile<'_>) -> Result<StoredFile, Error> {
-    let id = new_id();
-    let key = format!("{}/{}/{}/{}", place.sub_account_id, file.owner_kind, file.owner_id, id);
+    add_owned_file_as(db, place, store, new_id(), file).await
+}
+
+pub async fn add_owned_file_as(db: &Db, place: &Place, store: &dyn FilePut, id: String, file: OwnedFile<'_>) -> Result<StoredFile, Error> {
+    let key = owned_file_key(place, file.owner_kind, file.owner_id, &id);
     store.put(db, place, &key, file.content).await?;
     let found = rows(
         db,
@@ -270,6 +404,21 @@ pub struct Moved {
     pub files: i64,
 }
 
+const DOUBLES: &str = "SELECT DISTINCT ON (l.id) l.id AS behind, k.id AS stays, CASE WHEN l.from_id = $3 THEN l.primary_to ELSE l.primary_from END AS primary_there,
+              CASE WHEN l.from_id = $3 THEN l.primary_from ELSE l.primary_to END AND NOT CASE WHEN k.from_id = $4 THEN k.primary_from ELSE k.primary_to END AS primary_here
+       FROM record_links l
+       JOIN link_labels b ON b.sub_account_id = l.sub_account_id AND b.account_id = l.account_id AND b.id = l.label_id
+       JOIN record_links k ON k.sub_account_id = l.sub_account_id AND k.account_id = l.account_id AND k.label_id = l.label_id AND k.deleted_at IS NULL
+        AND ((l.from_id = $3 AND k.from_id = $4 AND k.to_id = l.to_id) OR (l.to_id = $3 AND k.to_id = $4 AND k.from_id = l.from_id)
+          OR (b.from_kind = b.to_kind AND lower(b.name) = lower(b.other_name)
+            AND ((l.from_id = $3 AND k.to_id = $4 AND k.from_id = l.to_id) OR (l.to_id = $3 AND k.from_id = $4 AND k.to_id = l.from_id))))
+      WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.deleted_at IS NULL AND (l.from_id = $3 OR l.to_id = $3)
+      ORDER BY l.id, k.created_at, k.id";
+
+pub async fn doubles_of(db: &Db, place: &Place, from_id: &str, to_id: &str) -> Result<Vec<Row>, Error> {
+    rows(db, DOUBLES, &[text(&place.sub_account_id), text(&place.account_id), text(from_id), text(to_id)]).await
+}
+
 pub async fn move_attachments(db: &Db, place: &Place, from_id: &str, to_id: &str) -> Result<Moved, Error> {
     let from = attachments_of(db, place, from_id, AttachmentsOptions::default()).await?;
     let args = [text(&place.sub_account_id), text(&place.account_id), text(from_id), text(to_id)];
@@ -281,18 +430,41 @@ pub async fn move_attachments(db: &Db, place: &Place, from_id: &str, to_id: &str
     )
     .await?;
     db.execute("DELETE FROM record_note_records WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3", &args[..3]).await?;
+    let doubles = doubles_of(db, place, from_id, to_id).await?;
+    for double in &doubles {
+        let (here, there) = (double.bool("primary_here") == Some(true), double.bool("primary_there") == Some(true));
+        if here || there {
+            db.execute(
+                "UPDATE record_links SET primary_from = primary_from OR CASE WHEN from_id = $3 THEN $5::boolean ELSE $6::boolean END, primary_to = primary_to OR CASE WHEN to_id = $3 THEN $5::boolean ELSE $6::boolean END, version = version + 1
+                  WHERE sub_account_id = $1 AND account_id = $2 AND id = $4",
+                &[text(&place.sub_account_id), text(&place.account_id), text(to_id), text(double.string("stays")), Param::from(here), Param::from(there)],
+            )
+            .await?;
+            db.execute(
+                "UPDATE record_links SET primary_from = primary_from AND from_id = $3, primary_to = primary_to AND to_id = $3, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $4",
+                &[text(&place.sub_account_id), text(&place.account_id), text(from_id), text(double.string("behind"))],
+            )
+            .await?;
+        }
+    }
+    let moving: Vec<Param> = args.iter().cloned().chain([Param::from(doubles.iter().map(|d| d.string("behind")).collect::<Vec<_>>())]).collect();
     let primaries = rows(
         db,
-        "SELECT id FROM record_links WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL
+        "SELECT id FROM record_links WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND NOT (id = ANY ($5::uuid[]))
        AND ((primary_from AND from_id = $3 AND to_id <> $4) OR (primary_to AND to_id = $3 AND from_id <> $4))",
-        &args,
+        &moving,
     )
     .await?;
+    let took_over = doubles.iter().filter(|d| d.bool("primary_here") == Some(true)).map(|d| d.string("stays"));
+    let primaries: Vec<String> = primaries.iter().map(|p| p.string("id")).chain(took_over).collect();
     let from_links = db
-        .execute("UPDATE record_links SET from_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND from_id = $3 AND to_id <> $4 AND deleted_at IS NULL", &args)
+        .execute(
+            "UPDATE record_links SET from_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND from_id = $3 AND to_id <> $4 AND deleted_at IS NULL AND NOT (id = ANY ($5::uuid[]))",
+            &moving,
+        )
         .await?;
     let to_links = db
-        .execute("UPDATE record_links SET to_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND to_id = $3 AND from_id <> $4 AND deleted_at IS NULL", &args)
+        .execute("UPDATE record_links SET to_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND to_id = $3 AND from_id <> $4 AND deleted_at IS NULL AND NOT (id = ANY ($5::uuid[]))", &moving)
         .await?;
     db.execute(
         "UPDATE record_links l SET primary_from = l.primary_from AND l.from_id <> $3, primary_to = l.primary_to AND l.to_id <> $3, version = l.version + 1
@@ -304,63 +476,53 @@ pub async fn move_attachments(db: &Db, place: &Place, from_id: &str, to_id: &str
            AND po.id = CASE WHEN p.from_id = $3 THEN p.to_id ELSE p.from_id END
          WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.deleted_at IS NULL AND NOT (p.id = ANY ($4::uuid[])) AND po.kind = o.kind
            AND ((p.primary_from AND p.from_id = $3) OR (p.primary_to AND p.to_id = $3)))",
-        &[text(&place.sub_account_id), text(&place.account_id), text(to_id), Param::from(primaries.iter().map(|p| p.string("id")).collect::<Vec<_>>())],
+        &[text(&place.sub_account_id), text(&place.account_id), text(to_id), Param::from(primaries)],
     )
     .await?;
     db.execute("UPDATE record_files SET record_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND deleted_at IS NULL", &args).await?;
     Ok(Moved { notes: from.notes.len() as i64, links: (from_links + to_links) as i64, files: from.files.len() as i64 })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Erased {
-    pub object_ids: Vec<String>,
-    pub version: i64,
+pub async fn move_folders_and_conversations(db: &Db, place: &Place, from_id: &str, to_id: &str) -> Result<(), Error> {
+    let args = [text(&place.sub_account_id), text(&place.account_id), text(from_id), text(to_id)];
+    db.execute("UPDATE record_file_folders SET record_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3", &args).await?;
+    db.execute(
+        "UPDATE conversation_links l SET record_id = $4 WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.record_id = $3 AND l.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM conversation_links k WHERE k.sub_account_id = $1 AND k.account_id = $2 AND k.record_id = $4 AND k.deleted_at IS NULL
+         AND k.conversation_id = l.conversation_id AND k.message_ids IS NOT DISTINCT FROM l.message_ids)",
+        &args,
+    )
+    .await?;
+    Ok(())
 }
 
-pub async fn erase_shared(db: &Db, place: &Place, record_id: &str) -> Result<Erased, Error> {
-    let args = [text(&place.sub_account_id), text(&place.account_id), text(record_id)];
-    let before = attachments_of(db, place, record_id, AttachmentsOptions::default()).await?;
-    db.execute("UPDATE record_state SET owner_id = NULL, fields = '{}', updated_at = now() WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3", &args).await?;
-    db.execute("DELETE FROM custom_field_index WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3", &args).await?;
-    db.execute("DELETE FROM record_followers WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3", &args).await?;
-    db.execute("DELETE FROM record_tags WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3", &args).await?;
-    db.execute(
-        "UPDATE record_links SET deleted_at = coalesce(deleted_at, now()), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND (from_id = $3 OR to_id = $3)",
-        &args,
-    )
-    .await?;
-    let files = rows(
-        db,
-        "UPDATE record_files SET name = 'erased', deleted_at = coalesce(deleted_at, now()), version = version + 1
-     WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 RETURNING id, storage_key",
-        &args,
-    )
-    .await?;
-    if !files.is_empty() {
-        db.execute(
-            r"UPDATE record_file_blobs SET content = '\x'::bytea WHERE sub_account_id = $1 AND account_id = $2 AND storage_key = ANY ($3::text[])",
-            &[text(&place.sub_account_id), text(&place.account_id), Param::from(files.iter().map(|f| f.string("storage_key")).collect::<Vec<_>>())],
+async fn set_primaries(db: &Db, place: &Place, wanted: &[PrimaryEnds]) -> Result<(), Error> {
+    let ids = |of: fn(&PrimaryEnds) -> bool| Param::from(wanted.iter().filter(|p| of(p)).map(|p| p.id.clone()).collect::<Vec<_>>());
+    let args = [text(&place.sub_account_id), text(&place.account_id), ids(|_| true), ids(|p| p.from), ids(|p| p.to)];
+    db.execute("SELECT 1 FROM record_links WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[]) ORDER BY id FOR UPDATE", &args[..3]).await?;
+    let free = |end: &str, other: &str| {
+        format!(
+            "NOT EXISTS (
+         SELECT 1 FROM record_links p
+           JOIN records po ON po.sub_account_id = p.sub_account_id AND po.account_id = p.account_id AND po.id = CASE WHEN p.from_id = l.{end} THEN p.to_id ELSE p.from_id END
+           JOIN records o ON o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id AND o.id = l.{other} AND o.kind = po.kind
+         WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.deleted_at IS NULL AND NOT (p.id = ANY ($3::uuid[]))
+           AND ((p.primary_from AND p.from_id = l.{end}) OR (p.primary_to AND p.to_id = l.{end})))"
         )
-        .await?;
-    }
-    let notes = rows(db, "DELETE FROM record_note_records WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 RETURNING note_id", &args).await?;
-    let lonely = rows(
-        db,
-        "UPDATE record_notes n SET body = '', deleted_at = coalesce(n.deleted_at, now()), version = n.version + 1
-     WHERE n.sub_account_id = $1 AND n.account_id = $2 AND n.id = ANY ($3::uuid[])
-       AND NOT EXISTS (SELECT 1 FROM record_note_records o WHERE o.sub_account_id = n.sub_account_id AND o.account_id = n.account_id AND o.note_id = n.id)
-     RETURNING n.id",
-        &[text(&place.sub_account_id), text(&place.account_id), Param::from(notes.iter().map(|n| n.string("note_id")).collect::<Vec<_>>())],
-    )
-    .await?;
-    let row = one(
-        db,
-        "UPDATE records SET deleted_at = coalesce(deleted_at, now()), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version",
+    };
+    db.execute(
+        &format!(
+            "UPDATE record_links k SET primary_from = w.of_from, primary_to = w.of_to, version = k.version + 1
+     FROM (SELECT l.id, l.id = ANY ($4::uuid[]) AND {} AS of_from, l.id = ANY ($5::uuid[]) AND {} AS of_to
+             FROM record_links l WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.id = ANY ($3::uuid[]) AND l.deleted_at IS NULL) w
+     WHERE k.sub_account_id = $1 AND k.account_id = $2 AND k.id = w.id AND (k.primary_from, k.primary_to) IS DISTINCT FROM (w.of_from, w.of_to)",
+            free("from_id", "to_id"),
+            free("to_id", "from_id")
+        ),
         &args,
     )
     .await?;
-    let object_ids: IndexSet<String> = lonely.iter().map(|n| n.string("id")).chain(files.iter().map(|f| f.string("id"))).chain(before.files).collect();
-    Ok(Erased { object_ids: object_ids.into_iter().collect(), version: version_or(row.as_ref(), 0) })
+    Ok(())
 }
 
 pub async fn set_attachments(db: &Db, place: &Place, record_id: &str, wanted: &Attachments) -> Result<(), Error> {
@@ -405,10 +567,18 @@ pub async fn set_attachments(db: &Db, place: &Place, record_id: &str, wanted: &A
         &with(ends(LinkSide::To)),
     )
     .await?;
+    if let Some(primaries) = wanted.primaries.as_deref().filter(|p| !p.is_empty()) {
+        set_primaries(db, place, primaries).await?;
+    }
     db.execute(
         "UPDATE record_files SET record_id = $3 WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($4::uuid[]) AND record_id <> $3",
         &with(wanted.files.clone()),
     )
     .await?;
+    for (table, ids) in [("record_file_folders", &wanted.folders), ("conversation_links", &wanted.conversations)] {
+        if let Some(ids) = ids {
+            db.execute(&format!("UPDATE {table} SET record_id = $3 WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($4::uuid[]) AND record_id <> $3"), &with(ids.clone())).await?;
+        }
+    }
     Ok(())
 }

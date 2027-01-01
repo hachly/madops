@@ -7,20 +7,17 @@ import { Check, ChevronDown, ChevronUp, Eye, EyeOff, FolderPlus, LayoutList, Mor
 import { useState, type ReactNode } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import type { ToolCallError } from '../api/tools.ts';
-import { asToolError } from '../settings/access.tsx';
 import { useApp } from '../app-context.tsx';
 import { FormDialog } from '../account/parts.tsx';
-import { DEFAULT_GROUPS, DEFAULT_LAYOUT, menuLinks, moduleIds, type LayoutEntries } from '../menu.ts';
-import { undoEntry } from '../records/undo.ts';
+import { DEFAULT_GROUPS, DEFAULT_LAYOUT, hasDefaultLabel, menuLinks, moduleIds, type LayoutEntries } from '../menu.ts';
+import { useUndo } from '../shared/act.tsx';
 import { pageOf } from './menu-pages.ts';
 import { useToast } from './toasts.tsx';
+import { errorOf, type ToolCallError } from '../api/tools.ts';
 
 type Layouts = ToolOutput<'menu.layouts.list'>['layouts'];
 
 const ADDABLE: readonly string[] = [...moduleIds.filter((m) => m !== 'settings'), ...menuLinks.map((l) => l.id)];
-
-const defaultLabel = (id: string) => DEFAULT_LAYOUT.flatMap((e) => (e.type === 'group' && e.id === id ? [e.label] : []))[0];
 
 function move<T>(list: readonly T[], from: number, to: number): T[] {
   if (to < 0 || to >= list.length) return [...list];
@@ -44,6 +41,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
+  const undo = useUndo();
   const current = layouts.find((l) => l.subAccountIds.includes(subAccountId)) ?? null;
   const [draft, setDraft] = useState<LayoutEntries>(() => structuredClone(current?.entries ?? DEFAULT_LAYOUT));
   const [naming, setNaming] = useState<null | { kind: 'rename'; at: number } | { kind: 'group' } | { kind: 'save-as' }>(null);
@@ -55,7 +53,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
     const page = pageOf(key);
     return page ? t(page.label) : key;
   };
-  const groupLabel = (id: string, own: string) => (DEFAULT_GROUPS[id] && own === defaultLabel(id) ? t(DEFAULT_GROUPS[id]?.label ?? 'nav.label') : own);
+  const groupLabel = (id: string, own: string) => (DEFAULT_GROUPS[id] && hasDefaultLabel(id, own) ? t(DEFAULT_GROUPS[id]?.label ?? 'nav.label') : own);
   const groups = draft.flatMap((e, i) => (e.type === 'group' ? [{ id: e.id, at: i, label: groupLabel(e.id, e.label) }] : []));
   const missing = ADDABLE.filter((k) => !keysOf(draft).includes(k));
 
@@ -68,12 +66,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
         : {
             message,
             actionLabel: t('records.undo'),
-            onAction: () =>
-              void (async () => {
-                for (const id of [...ids].reverse()) await undoEntry(api, id);
-                api.cache.invalidate('menu.layouts.list');
-                onSaved();
-              })().catch((e: unknown) => toast({ message: asToolError(e).message, tone: 'danger' })),
+            onAction: () => void undo([...ids].reverse(), ['menu.layouts.list']).then(onSaved),
           },
     );
     onDone();
@@ -91,7 +84,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
       api.cache.invalidate('menu.layouts.list');
       done(t('shell.menu.saved'), [entryId]);
     } catch (e) {
-      toast({ message: asToolError(e).message, tone: 'danger' });
+      toast({ message: errorOf(e).message, tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -105,7 +98,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
       done(t('shell.menu.saved'), [made.entryId, put.entryId]);
       return null;
     } catch (e) {
-      return asToolError(e);
+      return errorOf(e);
     }
   };
 
@@ -115,7 +108,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
       api.cache.invalidate('menu.layouts.list');
       done(t('shell.menu.layoutChanged'), [entryId]);
     } catch (e) {
-      toast({ message: asToolError(e).message, tone: 'danger' });
+      toast({ message: errorOf(e).message, tone: 'danger' });
     }
   };
 

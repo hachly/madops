@@ -1,0 +1,25 @@
+{
+  "name": "madops-browser-extension",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Save the person you're looking at to madOps, from any page.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "tsc -p . --pretty false",
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "homepage": "https://madops.ai",
+  "author": "Hachly Limited"
+}

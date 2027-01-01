@@ -8,6 +8,7 @@ use std::time::Duration;
 use deadpool_postgres::Pool;
 use madops_base_core::db::Database;
 use madops_base_core::error::Error;
+use madops_base_runtime::failures::sweep_failures;
 use madops_base_runtime::operations::{sweep_attempts, sweep_inbound_requests, sweep_operations};
 use tokio::task::JoinHandle;
 
@@ -30,7 +31,7 @@ pub fn schedule_operation_sweep(pool: Pool, interval_ms: Option<u64>, on_error: 
                     on_error(&error);
                 }
             };
-            let (operations, attempts, inbound) = futures::join!(
+            let (operations, attempts, inbound, failures) = futures::join!(
                 async {
                     let db = Database::borrow(&pool).await?;
                     sweep_operations(&db, None, None).await.map(|_| ())
@@ -43,8 +44,12 @@ pub fn schedule_operation_sweep(pool: Pool, interval_ms: Option<u64>, on_error: 
                     let db = Database::borrow(&pool).await?;
                     sweep_inbound_requests(&db).await.map(|_| ())
                 },
+                async {
+                    let db = Database::borrow(&pool).await?;
+                    sweep_failures(&db).await.map(|_| ())
+                },
             );
-            for done in [operations, attempts, inbound] {
+            for done in [operations, attempts, inbound, failures] {
                 if let Err(error) = done {
                     report(error);
                 }

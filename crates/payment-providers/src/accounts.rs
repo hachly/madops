@@ -7,11 +7,13 @@ use std::sync::Arc;
 
 use madops_base::front::start::whatwg_url;
 use madops_base::js::encode_uri_component;
+use madops_base::record::json_object;
 use madops_base::seams::payment_providers::*;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::client::*;
+use crate::events::account_update;
 use crate::{PLATFORM, Stripe};
 
 type AccountRead = Arc<OnceCell<(i64, Option<Value>)>>;
@@ -91,6 +93,14 @@ impl Stripe {
         let account = self.read_account(account).await.unwrap_or_default();
         let name = text(&account["business_profile"]["name"]).or_else(|| text(&account["settings"]["dashboard"]["display_name"]));
         ProviderProfile { name: name.map(str::to_owned), country: text(&account["country"]).map(str::to_uppercase) }
+    }
+
+    pub async fn standing(&self, account: &str) -> Result<Map<String, Value>, ProviderError> {
+        let now = self.read(PLATFORM, &format!("/v1/accounts/{}", stripe_id("acct", account)?)).await?;
+        if text(&now["id"]) != Some(account) {
+            return Err(ProviderError::failed("Stripe answered without the account it was asked for"));
+        }
+        Ok(json_object(&account_update(&now)))
     }
 
     pub async fn currencies(&self, account: &str) -> Vec<String> {

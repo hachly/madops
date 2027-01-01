@@ -6,11 +6,12 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use madops_base::json::{JsonObject, js_cmp};
-use madops_base::seams::copying::{BindingKind, BindingNeed, Change, Made, Placement, SetupCaller, SetupError, canonical};
+use madops_base::seams::copying::{BindingKind, BindingNeed, Change, Made, Placement, SetupCaller, SetupError, canonical, id_key};
 use madops_base::shared::js::to_lower;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::along;
 use crate::shape::{Fields, binding, fields, made, object, select, warnings};
 
 pub const SITE_TYPES: [&str; 5] = ["website", "funnel", "store", "webinar", "blog"];
@@ -27,7 +28,7 @@ pub fn handoffs(d: &JsonObject) -> Vec<BindingNeed> {
         .collect()
 }
 
-pub async fn chat(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, key: &str) -> Result<Made, SetupError> {
+pub async fn chat(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, more: &JsonObject, key: &str) -> Result<Made, SetupError> {
     let channels: JsonObject = HANDOFFS.into_iter().filter_map(|(h, name)| Some((h.into(), json!(at.bound.get(name)?)))).collect();
     let mut input = json!({"name": name, "definition": d});
     if !channels.is_empty() {
@@ -37,9 +38,10 @@ pub async fn chat(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject,
         input["into"] = json!(id);
     }
     let got = c.call_value("sites.chat-widgets.copy", input, Some(key)).await?;
+    let parts = along::agent(c, &got, at, more).await?;
     let own = HANDOFFS.iter().find(|(h, _)| d.field("type") == *h);
     let enabled = own.is_none_or(|(h, _)| got["channels"].get(*h) != Some(&Value::Null));
-    Ok(Made { enabled, warnings: warnings(&got), ..made(got.text("id").unwrap_or_default()) })
+    Ok(Made { enabled, parts, warnings: warnings(&got), ..made(got.text("id").unwrap_or_default()) })
 }
 
 pub async fn backend(c: &SetupCaller, id: &str) -> Result<Value, SetupError> {
@@ -63,10 +65,76 @@ pub async fn backend(c: &SetupCaller, id: &str) -> Result<Value, SetupError> {
     Ok(json!({"linkToContacts": b["linkToContacts"], "tables": tables, "functions": functions}))
 }
 
-pub async fn site(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, key: &str) -> Result<Made, SetupError> {
+fn booking_props<'a>(node: &'a mut Value, out: &mut Vec<&'a mut JsonObject>) {
+    match node {
+        Value::Array(items) => items.iter_mut().for_each(|item| booking_props(item, out)),
+        Value::Object(map) => {
+            let booking = map.field("type") == "calendar";
+            for (key, value) in map.iter_mut() {
+                if !booking || key != "props" {
+                    booking_props(value, out);
+                } else if let Value::Object(props) = value {
+                    out.push(props);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn booking_pages(d: &JsonObject) -> impl Iterator<Item = (&String, Value)> {
+    fields(&d.field("site")["files"]).iter().filter_map(|(path, file)| Some((path, serde_json::from_str(file.as_str().filter(|text| text.contains("\"calendar\""))?).ok()?)))
+}
+
+pub fn calendars_in(d: &JsonObject) -> Vec<String> {
+    let mut out = vec![];
+    for (_, mut page) in booking_pages(d) {
+        let mut found = vec![];
+        booking_props(&mut page, &mut found);
+        out.extend(found.iter().filter_map(|props| props.text("calendarId").map(str::to_owned)));
+    }
+    out
+}
+
+pub async fn by_calendar(from: &SetupCaller, d: &mut JsonObject) {
+    let mut changed = vec![];
+    let mut calendars = None;
+    for (path, mut page) in booking_pages(d) {
+        let mut found = vec![];
+        booking_props(&mut page, &mut found);
+        found.retain(|props| props.text("link").is_some_and(|link| link.contains("/book/")));
+        if found.is_empty() {
+            continue;
+        }
+        if calendars.is_none() {
+            calendars = from.call_value("calendars.list", json!({}), Some("list")).await.ok();
+        }
+        let mut named = false;
+        for props in found {
+            let slug = props.text("link").and_then(|link| link.split("/book/").nth(1)).map(|rest| rest.split(['?', '#', '/']).next().unwrap_or(rest).to_owned());
+            let id = calendars.iter().flat_map(|got| got.items("calendars")).find(|c| slug.is_some() && [c.text("link").and_then(|l| l.split("/book/").nth(1)), c.text("customSlug")].contains(&slug.as_deref()));
+            if let Some(id) = id {
+                props.shift_remove("link");
+                props.insert("calendarId".into(), id["id"].clone());
+                named = true;
+            }
+        }
+        if named {
+            changed.push((path.clone(), json!(serde_json::to_string_pretty(&page).unwrap_or_default())));
+        }
+    }
+    for (path, page) in changed {
+        d["site"]["files"][&path] = page;
+    }
+}
+
+pub async fn site(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, key: &str) -> Result<Made, SetupError> {
     let mut input = json!({"name": name});
     if let Some(site) = d.get("site") {
         input["definition"] = site.clone();
+        if let Some(forms) = input["definition"]["forms"].as_array_mut() {
+            forms.retain(|form| !form.text("id").is_some_and(|id| at.ids.contains_key(&id_key("form", id))));
+        }
     }
     if let Some(id) = id {
         input["into"] = json!(id);
@@ -108,6 +176,10 @@ pub fn differences(current: &JsonObject, wanted: &JsonObject) -> Vec<Change> {
             "goes back to the shared version"
         };
         out.push(Change { path: format!("site.files.{path}"), description: format!("{path} {action}") });
+    }
+    let banner = &wanted.field("site")["banner"];
+    if !banner.is_null() && canonical(&current.field("site")["banner"]) != canonical(banner) {
+        out.push(Change { path: "site.banner".into(), description: "The cookie banner goes back to the shared one".into() });
     }
     for part in ["linkToContacts", "tables", "functions"] {
         if canonical(&current.field("backend")[part]) == canonical(&wanted.field("backend")[part]) {
@@ -153,12 +225,13 @@ fn form_fields(d: &JsonObject) -> Vec<JsonObject> {
 
 pub fn form_input(d: &JsonObject) -> JsonObject {
     let mut out = object(json!({"fields": form_fields(d)}));
-    for key in ["contactless", "css", "opensAt", "closesAt", "closedMessage", "submitText", "slides", "scoring", "design"] {
+    for key in ["contactless", "css", "opensAt", "closesAt", "closedMessage", "submitText", "after", "slides", "scoring", "design"] {
         let v = d.field(key);
         let keep = match key {
             "contactless" => v.is_boolean(),
             "css" | "closedMessage" | "submitText" => v.is_string(),
             "slides" => v.is_array(),
+            "after" => v.is_object() && v["url"].as_str().is_none_or(|url| url.starts_with('/')),
             "design" => v.is_object(),
             _ => !v.is_null(),
         };

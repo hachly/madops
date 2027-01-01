@@ -1,0 +1,27 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000012",
+  "event": "task.created",
+  "occurredAt": "2027-01-14T09:30:00.000Z",
+  "subAccountId": "01890a5d-ac96-774b-bcce-b30200000011",
+  "version": "2026-11-01",
+  "data": {
+    "kind": "task",
+    "id": "01890a5d-ac96-774b-bcce-b30200000006",
+    "title": "Call Ada back",
+    "description": "She asked about opening hours.",
+    "dueAt": "2027-01-15T10:00:00.000Z",
+    "priority": "high",
+    "done": false,
+    "completedAt": null,
+    "assigneeIds": [
+      "01890a5d-ac96-774b-bcce-b30200000005"
+    ],
+    "recordIds": [
+      "01890a5d-ac96-774b-bcce-b30200000001"
+    ],
+    "projectId": null,
+    "parentId": null,
+    "fields": {},
+    "tagIds": []
+  }
+}

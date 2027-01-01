@@ -12,7 +12,7 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::kit::{USAGE_RECORDED, UsageWhere, reader_as, record_usage, sees_nothing};
 use madops_base::record::attachments::FilePut;
-use madops_base::record::{db_of, find_records, kind_spec, phone_country, place_of, record_names, record_tool, sees_record};
+use madops_base::record::{contact_sight, db_of, find_records, kind_spec, phone_country, place_of, record_names, record_tool, sees_record};
 use madops_base::runtime::operations::operation_token;
 use madops_base::reservations::{ReservationRoutes, Reservations};
 use madops_base::seams::declared::records::{FileLinks, FilePlace, FileReads};
@@ -31,7 +31,16 @@ use crate::store::{Where, where_of};
 
 pub const RECORDING_FILE: &str = "phone-call-recording";
 pub const GREETING_FILE: &str = "phone-greeting";
-pub const GREETING_AUDIO_TYPES: [&str; 5] = ["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave"];
+pub const DROP_FILE: &str = "phone-drop-recording";
+
+pub fn playable_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Some("audio/wav"),
+        [b'I', b'D', b'3', ..] => Some("audio/mpeg"),
+        [0xFF, second, ..] if second & 0xE6 == 0xE2 => Some("audio/mpeg"),
+        _ => None,
+    }
+}
 
 pub const MODULE: &str = "phone";
 pub const SETTINGS: Permission = Permission { module: MODULE, action: RoleAction::ManageSettings };
@@ -76,8 +85,7 @@ pub fn js_number_value(n: f64) -> Value {
 pub const PRICE_LOOKUP: i64 = 8_000;
 pub const PRICE_CAMPAIGN: i64 = 15_000_000;
 pub const PRICE_CALL_MINUTE: i64 = 14_000;
-pub const PRICE_CALL_BLOCK_MINUTES: i64 = 5;
-pub const PRICE_DROP: i64 = 13_000;
+pub use madops_base::seams::declared::phone::PRICE_CALL_BLOCK_MINUTES;
 
 pub const LOOKUP_ITEM: &str = "lookup";
 
@@ -149,8 +157,12 @@ impl Deps {
             set_platform(platform);
         }
         #[cfg(feature = "harness")]
-        if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
-            let (carrier, files) = crate::carrier::harness::describe(bridge).await?;
+        if let Some(bridge) = madops_base::harness::bridge(&platform.seams)
+            && madops_base::seams::declared::phone::own_carrier(&platform.seams).is_none()
+        {
+            use madops_base::seams::declared::platform::{RelayProvider, relay_in_settings};
+            let (fake, files) = crate::carrier::harness::describe(bridge).await?;
+            let carrier = if relay_in_settings(&platform.seams, RelayProvider::Phone) { crate::compose::carrier(platform)? } else { fake };
             return Ok(Self { harness_files: Some(files), ..Self::new(platform, carrier) });
         }
         Ok(Self::new(platform, crate::compose::carrier(platform)?))
@@ -168,13 +180,6 @@ impl Deps {
         match &self.guide {
             Some(guide) => guide.clone(),
             None => self.reservations().and_then(|r| r.guide_price()),
-        }
-    }
-
-    pub fn priced_with(&self, price: Option<GuidePrice>) -> Self {
-        match price {
-            None => self.clone(),
-            Some(price) => Self { guide: Some(Some(price)), ..self.clone() },
         }
     }
 
@@ -367,10 +372,6 @@ pub fn charge(ctx: &Ctx, key: &str, usage: JsonObject, sub_account_id: Option<St
     record_usage(&ctx.activity, &Value::Object(out), UsageWhere { sub_account_id, record_kind: None, record_id: None })
 }
 
-pub fn wallet_block(reason: &str) -> &str {
-    if reason == "daily_cap" || reason == "monthly_cap" { reason } else { "wallet-empty" }
-}
-
 pub fn release_held(ctx: &Ctx, key: &str) -> Result<(), Error> {
     if let Some(held) = held_reservation(ctx)
         && !settled(ctx, &held)
@@ -463,7 +464,7 @@ pub async fn phone_to_reach(ctx: &Ctx, id: &str) -> Result<Option<String>, Error
     }
 }
 
-async fn sees_contact(ctx: &Ctx, id: &str) -> Result<bool, Error> {
+pub async fn sees_contact(ctx: &Ctx, id: &str) -> Result<bool, Error> {
     Ok(call_tool(ctx, "contacts.get", json!({ "id": id }), None).await?.ok())
 }
 
@@ -471,7 +472,16 @@ fn owner_ids(call: &Value) -> Vec<String> {
     ["userId", "answeredBy"].iter().filter_map(|k| call.get(*k).and_then(Value::as_str).map(str::to_owned)).collect()
 }
 
+pub fn takes_part(ctx: &Ctx, call: &Value) -> bool {
+    let Some(me) = user_of(ctx) else { return false };
+    let on_it = |leg: &Value| leg["userId"] == me.as_str() && matches!(leg["state"].as_str(), Some("ringing" | "connected"));
+    call["answeredBy"] == me.as_str() || call["legs"].as_array().is_some_and(|legs| legs.iter().any(on_it))
+}
+
 pub async fn sees_call(ctx: &Ctx, call: &Value) -> Result<bool, Error> {
+    if takes_part(ctx, call) {
+        return Ok(true);
+    }
     if let Some(contact_id) = call.get("contactId").and_then(Value::as_str) {
         return sees_contact(ctx, contact_id).await;
     }
@@ -482,7 +492,7 @@ pub async fn contact_seen_by(ctx: &Ctx, db: &Db, place: &Place, user_id: &str, c
     let Some(reader) = reader_as(ctx, Principal { kind: PrincipalKind::User, id: user_id.to_owned(), on_behalf_of: None }, tool).await? else { return Ok(None) };
     let found = find_records(db, place, &[contact_id.to_owned()], false).await?.get(contact_id).cloned();
     let Some(found) = found.filter(|f| f.deleted_at.is_none()) else { return Ok(None) };
-    Ok(if sees_record(&reader, place, &found).await? { Some(reader.visibility.clone()) } else { None })
+    Ok(if sees_record(&reader, place, &found).await? { Some(contact_sight(&reader, place).await?) } else { None })
 }
 
 pub async fn contact_named(db: &Db, place: &Place, contact_id: &str, visibility: &RecordVisibility) -> Result<Option<String>, Error> {
@@ -497,9 +507,9 @@ pub async fn contact_named(db: &Db, place: &Place, contact_id: &str, visibility:
 pub async fn call_seen_by(ctx: &Ctx, db: &Db, place: &Place, user_id: &str, call: &Value) -> Result<Option<RecordVisibility>, Error> {
     let Some(reader) = reader_as(ctx, Principal { kind: PrincipalKind::User, id: user_id.to_owned(), on_behalf_of: None }, "calls.list").await? else { return Ok(None) };
     if let Some(contact_id) = call.get("contactId").and_then(Value::as_str) {
-        return Ok(if contact_seen_by(ctx, db, place, user_id, contact_id, "contacts.get").await?.is_none() { None } else { Some(reader.visibility.clone()) });
+        return Ok(if contact_seen_by(ctx, db, place, user_id, contact_id, "contacts.get").await?.is_none() { None } else { Some(contact_sight(&reader, place).await?) });
     }
-    Ok(if is_record_visible(&reader.visibility, &RecordAssignment { id: None, owner_ids: owner_ids(call), follower_ids: Vec::new() }) { Some(reader.visibility.clone()) } else { None })
+    Ok(if is_record_visible(&reader.visibility, &RecordAssignment { id: None, owner_ids: owner_ids(call), follower_ids: Vec::new() }) { Some(contact_sight(&reader, place).await?) } else { None })
 }
 
 pub const HOLDERS: &str = "contacts.holders.find";
@@ -552,7 +562,11 @@ pub async fn consent_for(ctx: &Ctx, contact_id: Option<&str>, phone: &str, purpo
     input.insert("destination".into(), json!({ "phone": phone }));
     input.insert("channel".into(), json!("call"));
     input.insert("purpose".into(), json!(purpose));
-    match call_tool(ctx, "consent.check", Value::Object(input), None).await? {
+    consent_asked(ctx, Value::Object(input)).await
+}
+
+async fn consent_asked(ctx: &Ctx, input: Value) -> Result<Consent, Error> {
+    match call_tool(ctx, "consent.check", input, None).await? {
         CallResult::Err(error) => Ok(Consent { allowed: false, refusal: None, message: format!("The consent check could not run ({}), and nothing is dialled without it.", error.message) }),
         CallResult::Ok { data, .. } => Ok(Consent {
             allowed: data.get("allowed") == Some(&Value::Bool(true)),
@@ -610,17 +624,49 @@ pub async fn number_at(db: &Db, place: &Place, path: &str, value: &str) -> Resul
     }
 }
 
+pub fn caller(from: &str) -> &str {
+    if from.bytes().any(|b| b.is_ascii_digit()) { from } else { "anonymous" }
+}
+
 pub fn dialable(phone: &str) -> bool {
     dialable_phone(phone, None).as_deref() == Some(phone)
 }
 
-pub async fn hold_outside_leg(ctx: &Ctx, number: &str) -> Result<(), Error> {
-    madops_base::seams::engine::hold_outside_send_limit(ctx, &[number.to_owned()], None).await?;
+pub async fn hold_outside_leg(ctx: &Ctx, number: &str, chosen: bool) -> Result<(), Error> {
+    if !chosen {
+        madops_base::seams::engine::hold_outside_send_limit(ctx, &[number.to_owned()], None).await?;
+    }
     let holder = holder_of_number(ctx, number).await?;
-    let decision = consent_for(ctx, holder.as_deref(), number, "marketing").await?;
+    let mut input = json!({ "destination": { "phone": number }, "channel": "call", "purpose": "marketing", "ownOnly": true });
+    if let Some(holder) = holder {
+        input["contactId"] = json!(holder);
+    }
+    let decision = consent_asked(ctx, input).await?;
     if !decision.allowed {
         let message = if decision.message.is_empty() { "The consent check did not allow a call to this number, so it was not dialled.".to_owned() } else { decision.message };
         return Err(ToolError::new(ErrorCode::Forbidden, message).into());
     }
     Ok(())
+}
+
+pub(crate) fn kept_ok(ctx: &Ctx, value: Value) -> Result<Value, Error> {
+    ctx.activity.keep();
+    Ok(value)
+}
+
+pub(crate) fn js_text(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+pub(crate) fn answer_status(answer: &madops_base::seams::declared::phone::ReviewAnswer) -> &'static str {
+    use madops_base::seams::declared::phone::ReviewStatus;
+    match answer.status {
+        ReviewStatus::Pending => "pending",
+        ReviewStatus::Approved => "approved",
+        ReviewStatus::Rejected => "rejected",
+    }
 }

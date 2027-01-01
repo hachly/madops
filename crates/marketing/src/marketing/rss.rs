@@ -19,12 +19,14 @@ use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::marketing::common::{CAMPAIGN, SCHEDULE_TOOL, SocialNets, instant, networks_of, posts_actions, zone_here};
+use crate::marketing::common::{SCHEDULE_TOOL, SocialNets, instant, networks_of, posts_actions, zone_here};
 use crate::marketing::post_values::{checked_as_sent, filled_problems, with_value_names};
-use crate::marketing::posts::queue_post;
+use crate::marketing::dispatch::add_post;
 use crate::objects::{ObjectKind, Remove, Row, Sends, change_row, field, id_of, insert_row, iso_or_null, js_replace_all, js_slice, load_row, log_change, obj, principal_of, rows_of, same_stored, str_list, text};
 use crate::outside::{again, outside};
 use crate::providers::{is_ok, networks, reason_of};
+use madops_base::ids::unique_of as unique_ids;
+use madops_base::record::place_params;
 
 fn feed_going(row: &Row) -> bool {
     field(row, "deleted_at").is_null() && field(row, "active").as_bool() == Some(true) && field(row, "mode").as_str() == Some("schedule")
@@ -71,10 +73,6 @@ fn feed_key(id: &str) -> String {
 
 fn attention_key(id: &str) -> String {
     format!("social-feed-failing:social-feed:{id}")
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 fn feed_out(row: &Row) -> Value {
@@ -185,16 +183,6 @@ async fn accounts_here(db: &Db, place: &Place, ids: &[String]) -> Result<Vec<Row
         return Err(not_found().into());
     }
     Ok(found)
-}
-
-fn unique_ids(ids: &[String]) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for id in ids {
-        if !unique.contains(id) {
-            unique.push(id.clone());
-        }
-    }
-    unique
 }
 
 fn scheduled_by_value(ctx: &Ctx) -> Value {
@@ -384,11 +372,7 @@ async fn post_item(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, feed: &
         values.insert("scheduled_by".into(), field(feed, "scheduled_by").clone());
     }
     values.insert("created_by".into(), json!(text(field(feed, "created_by"))));
-    let post = insert_row(db, place, &CAMPAIGN, &values).await?;
-    log_change(ctx, &CAMPAIGN, None, &post);
-    if status == "scheduled" {
-        queue_post(db, place, &post, now_ms, None).await?;
-    }
+    let post = add_post(ctx, db, place, &values).await?;
     Ok(Some(id_of(&post)))
 }
 
@@ -409,6 +393,7 @@ async fn feeds_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, json!({ "feedId": id, "posted": 0, "failing": false })));
     };
     let now_ms = ctx.now();
+    keep_reading(db_of(&ctx)?, &first, now_ms, None).await?;
     let url = text(field(&first, "url"));
     let feeds = networks(&ctx).feeds.clone();
     let got = outside(&ctx, again(OutsideAgain::Reads), move || async move {
@@ -423,7 +408,6 @@ async fn feeds_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(mut feed) = feed.filter(|f| field(f, "deleted_at").is_null() && field(f, "active").as_bool() == Some(true)) else {
         return Ok(kept(&ctx, json!({ "feedId": id, "posted": 0, "failing": false })));
     };
-    keep_reading(db, &feed, now_ms, None).await?;
     let feed_id = id_of(&feed);
     if !is_ok(&got) {
         let reason = reason_of(&got);
@@ -455,6 +439,11 @@ async fn feeds_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut posted = 0;
     let mut items = got.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
     items.reverse();
+    if event.missed == Some(true) {
+        for item in std::mem::take(&mut items) {
+            mark_seen(db, &place, &feed_id, &text(&item["key"]), None).await?;
+        }
+    }
     for item in &items {
         let key = text(&item["key"]);
         let short = js_slice(&key, 0, Some(2_000));
@@ -486,7 +475,6 @@ async fn feeds_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn feed_tools() -> Vec<Tool> {
     vec![
-        // social.feeds.create
         record_tool(Tool {
             name: "social.feeds.create",
             title: "Link an RSS feed to social accounts",
@@ -504,7 +492,6 @@ pub fn feed_tools() -> Vec<Tool> {
             handler: handler(feeds_create),
             ..Tool::default()
         }),
-        // social.feeds.update
         record_tool(Tool {
             name: "social.feeds.update",
             title: "Change a linked RSS feed",
@@ -522,7 +509,6 @@ pub fn feed_tools() -> Vec<Tool> {
             handler: handler(feeds_update),
             ..Tool::default()
         }),
-        // social.feeds.delete
         record_tool(Tool {
             name: "social.feeds.delete",
             title: "Remove a linked RSS feed",
@@ -537,7 +523,6 @@ pub fn feed_tools() -> Vec<Tool> {
             handler: handler(feeds_delete),
             ..Tool::default()
         }),
-        // social.feeds.get
         record_tool(Tool {
             name: "social.feeds.get",
             title: "Read a linked RSS feed",
@@ -552,7 +537,6 @@ pub fn feed_tools() -> Vec<Tool> {
             handler: handler(feeds_get),
             ..Tool::default()
         }),
-        // social.feeds.list
         record_tool(Tool {
             name: "social.feeds.list",
             title: "List linked RSS feeds",
@@ -567,11 +551,10 @@ pub fn feed_tools() -> Vec<Tool> {
             handler: handler(feeds_list),
             ..Tool::default()
         }),
-        // social.feeds.check
         record_tool(Tool {
             name: "social.feeds.check",
             title: "Read a linked RSS feed again",
-            description: "For the platform's timers only: every hour a linked feed is read; each new item becomes a post, and a feed failing to load for a day goes to Needs attention.",
+            description: "For the platform's timers only: every hour a linked feed is read; each new item becomes a post, and a feed failing to load for a day goes to Needs attention. What came out while its Sub-account was in the trash or paused is not posted.",
             input: due_event(),
             output: z::object([("feedId", ID.clone().nullable()), ("posted", z::number().int()), ("failing", z::boolean())]),
             tables: vec!["social_feeds", "social_feed_items", "campaigns", "campaign_targets"],

@@ -10,7 +10,7 @@ use madops_base::identity::jwt::{JoseError, JwkSet, KeyError, VerifyKey, VerifyO
 use madops_base::identity::provider::{JsonObject, OidcProvider};
 use madops_base::js::{date_parse, encode_uri_component as q, node_base64};
 use madops_base::json::{iso_ms, stringify};
-use madops_base::seams::mail_sync::{BACKFILL_DAYS, MailFolder, OrderedMailboxSend, SendOutcome, SyncedMail};
+use madops_base::seams::mail_sync::{BACKFILL_DAYS, MailFile, MailFolder, OrderedMailboxSend, SendOutcome, SyncedMail};
 use madops_base::shared::js::number;
 use serde_json::{Value, json};
 
@@ -126,14 +126,18 @@ async fn profile(http: &Client, access: &str, now: i64) -> Result<(String, Strin
     }
 }
 
+async fn raw_message(http: &Client, access: &str, id: &str, now: i64) -> Result<Value> {
+    http.token(access).read(&format!("{GMAIL}/messages/{}?format=raw", q(id)), now, "reading a Gmail message").await
+}
+
 async fn message(http: &Client, access: &str, id: &str, now: i64) -> Result<Option<SyncedMail>> {
-    let body = match http.token(access).read(&format!("{GMAIL}/messages/{}?format=raw", q(id)), now, "reading a Gmail message").await {
+    let body = match raw_message(http, access, id, now).await {
         Err(e) if e.kind == Kind::Gone => return Ok(None),
         body => body?,
     };
     let Some(raw) = nonempty(&body["raw"]).filter(|_| !skip(&body)) else { return Ok(None) };
     let folder = if list(&body["labelIds"]).iter().any(|label| label == "SENT") { MailFolder::Sent } else { MailFolder::Inbox };
-    let mut mail = mime::read(&node_base64(raw), folder, now);
+    let mut mail = mime::read(&node_base64(raw), folder, now, || id.into());
     mail.id = id.into();
     mail.thread_id = nonempty(&body["threadId"]).map(str::to_owned);
     if let Some(internal) = body["internalDate"].as_str().map(number).filter(|n| n.is_finite()) {
@@ -268,6 +272,11 @@ impl Google {
         listing(&self.http, access, &h, Listing { query, page: None, seen: 0 }, now).await
     }
 
+    pub async fn files(&self, access: &str, id: &str, now: i64) -> Result<Vec<MailFile>> {
+        let body = raw_message(&self.http, access, id, now).await?;
+        Ok(mime::files(&node_base64(body["raw"].as_str().unwrap_or_default()))?)
+    }
+
     pub async fn probe(&self, access: &str, cursor: Option<&str>, now: i64) -> Result<bool> {
         let Some(c) = read_cursor(cursor).filter(|c| c.listing.is_none()) else { return Ok(true) };
         let (_, h) = profile(&self.http, access, now).await?;
@@ -293,6 +302,7 @@ impl Google {
                 body["threadId"] = json!(id);
             }
             match self.http.token(access).json(body).send(&format!("{GMAIL}/messages/send")).await {
+                Err(e) if e.unconnected => return Ok(SendOutcome::Unavailable { retry_after_seconds: None, reason: "Google could not be reached.".into() }),
                 Err(_) => return Ok(SendOutcome::Uncertain),
                 Ok(answer) if answer.status == 404 && thread.is_some() => thread = None,
                 Ok(answer) => break answer,

@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the column is new and nullable, and the release before neither writes nor reads it
 ALTER TABLE bookings ADD COLUMN booked_as jsonb CHECK (booked_as IS NULL OR jsonb_typeof(booked_as) = 'object');
 
 CREATE OR REPLACE FUNCTION public.calendars_forget_erased() RETURNS trigger

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Switch, Textarea } from '@mados/ui';
+import { Button, Card, type ChoiceCardOption, ChoiceCards, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Switch, Textarea } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
-import { ExternalLink, MoreHorizontal, PencilRuler } from 'lucide-react';
+import { ExternalLink, FileText, Mail, MoreHorizontal, PartyPopper, PencilRuler, Presentation, Tag } from 'lucide-react';
 import { useState } from 'react';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
@@ -213,10 +213,20 @@ export function PageSettings({ project, page, onSaved }: { project: Project; pag
   );
 }
 
+const PAGE_KINDS = [
+  { kind: 'opt-in', icon: Mail },
+  { kind: 'sales', icon: Tag },
+  { kind: 'webinar', icon: Presentation },
+  { kind: 'thank-you', icon: PartyPopper },
+  { kind: 'blank', icon: FileText },
+] as const;
+type PageKind = (typeof PAGE_KINDS)[number]['kind'];
+
 export function AddPageDialog({ open, project, onClose, onAdded }: { open: boolean; project: Project; onClose: () => void; onAdded: (pageId: string) => void }) {
   const { t } = useApp();
   const act = useAct();
-  const [name, setName] = useState('');
+  const [kind, setKind] = useState<PageKind | null>(null);
+  const [typed, setName] = useState<string | null>(null);
   const [path, setPath] = useState('');
   const [pathTouched, setPathTouched] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
@@ -225,20 +235,25 @@ export function AddPageDialog({ open, project, onClose, onAdded }: { open: boole
   if (open !== seen) {
     setSeen(open);
     if (open) {
-      setName('');
+      setKind(null);
+      setName(null);
       setPath('');
       setPathTouched(false);
       setError(null);
     }
   }
   const steps = project.type === 'funnel';
+  const given = kind && kind !== 'blank' ? t(`sites.page.kind.${kind}`) : '';
+  const again = project.pages.filter((p) => p.path === pathFrom(given) || p.path.startsWith(`${pathFrom(given)}-`)).length;
+  const name = typed ?? (given && again ? `${given} ${again + 1}` : given);
+  const options: ChoiceCardOption[] = PAGE_KINDS.map((o) => ({ value: o.kind, icon: o.icon, title: t(`sites.page.kind.${o.kind}`), description: t(`sites.page.kind.${o.kind}.hint`) }));
   const shownPath = pathTouched ? path : name.trim() ? pathFrom(name) : '';
   const submit = async () => {
     setBusy(true);
     setError(null);
     const data = await act({
       tool: 'sites.pages.create',
-      input: { projectId: project.id, name: name.trim(), path: shownPath.trim(), expectedVersion: project.version },
+      input: { projectId: project.id, name: name.trim(), path: shownPath.trim(), kind: kind ?? 'blank', expectedVersion: project.version },
       done: (out) => t('sites.page.added', { name: out.page.name }),
       refresh: PROJECT_READS,
       onError: (refused) => {
@@ -256,17 +271,20 @@ export function AddPageDialog({ open, project, onClose, onAdded }: { open: boole
   const general = error && !fieldError('name') && !fieldError('path') ? error : null;
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={steps ? t('sites.page.addStep') : t('sites.page.add')} closeLabel={t('shell.close')} data-testid="add-page-dialog">
+      <DialogContent title={steps ? t('sites.page.addStep') : t('sites.page.add')} closeLabel={t('shell.close')} className="sm:max-w-160" data-testid="add-page-dialog">
         <form
           className="flex flex-col gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (name.trim() && shownPath.trim()) void submit();
+            if (kind && name.trim() && shownPath.trim()) void submit();
           }}
         >
           {general ? <Notice tone="danger" title={t('sites.page.notSaved')} description={general.message} /> : null}
+          <FieldRow label={t('sites.page.kind')}>
+            <ChoiceCards label={t('sites.page.kind')} options={options} value={kind} onValueChange={(value) => setKind(value as PageKind)} itemTestId={(value) => `add-page-${value}`} />
+          </FieldRow>
           <FieldRow label={t('sites.page.name')} htmlFor="add-page-name" error={fieldError('name')}>
-            <Input id="add-page-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="add-page-name" />
+            <Input id="add-page-name" value={name} onChange={(e) => setName(e.target.value)} data-testid="add-page-name" />
           </FieldRow>
           <FieldRow label={t('sites.page.path')} htmlFor="add-page-path" error={fieldError('path')}>
             <Input
@@ -284,7 +302,7 @@ export function AddPageDialog({ open, project, onClose, onAdded }: { open: boole
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
-            <Button variant="primary" type="submit" disabled={!name.trim() || !shownPath.trim() || busy} data-testid="add-page-submit">
+            <Button variant="primary" type="submit" disabled={!kind || !name.trim() || !shownPath.trim() || busy} data-testid="add-page-submit">
               {t('sites.page.addSubmit')}
             </Button>
           </div>

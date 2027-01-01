@@ -17,6 +17,7 @@ use madops_base::ids::new_id;
 use madops_base::indexmap::IndexMap;
 use madops_base::json::{JsonObject, iso_ms, js_cmp};
 use madops_base::params;
+use madops_base::record::country::place_language;
 use madops_base::record::{EXAMPLE_ID, ID, Place, db_of, invalid, json_param, one, place_of, record_tool};
 use madops_base::seams::pages::{
     self, EmailDevice, EmailMode, EmailOptions, FieldValue, Fill, FillSpot, Kind, PageOptions, PrintOptions, RenderError, RenderedEmail, RenderedPdf, STARTERS,
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::format::tokens_for;
-use crate::projects::page_names;
+use crate::projects::{page_names, refuse};
 use crate::reader::{Reader, print_key, reader_for};
 use crate::store;
 
@@ -208,6 +209,7 @@ async fn pdf_of(ctx: &Ctx, place: &Place, t: &Target, input: &Value) -> Result<(
     let media = seams.clone();
     let options = PrintOptions {
         title: input["title"].as_str().unwrap_or(&t.name).to_owned(),
+        language: place_language(db_of(ctx)?, place).await?,
         saved_at: Some(t.saved_at.clone()),
         tokens,
         fill: fill.clone(),
@@ -251,7 +253,12 @@ async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 async fn pdf(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
-    let t = target(&ctx, &place, &input, Some(Kind::Print), "builder.pdfs.render").await?;
+    let mut t = target(&ctx, &place, &input, Some(Kind::Print), "builder.pdfs.render").await?;
+    if let Some(document) = input.get("document") {
+        refuse(pages::check_document(&serde_json::from_value(document.clone())?, "document", Some(Kind::Print))?)?;
+        t.document = document.clone();
+        t.base = "document".into();
+    }
     let (out, captured) = pdf_of(&ctx, &place, &t, &input).await?;
     let fields: Vec<_> = captured.fields.into_iter().map(|(path, f)| json!({"path":path, "label":f.label,"value":f.value})).collect();
     let mut unknown: Vec<_> = captured.unknown.into_iter().collect();
@@ -342,6 +349,7 @@ pub fn tools() -> Vec<Tool> {
                 ("values", json_param(values.clone()).optional()),
             ]),
             output: z::object([("html", z::string()), ("text", z::string()), ("warnings", warnings.clone())]),
+            includes: vec!["phone-numbers.list"],
             permission: VIEW,
             examples: vec![json!({"projectId":EXAMPLE_ID}), json!({"starter":"newsletter"})],
             handler: handler(email),
@@ -355,6 +363,7 @@ pub fn tools() -> Vec<Tool> {
                 ("projectId", ID.clone()),
                 ("page", page.clone()),
                 ("version", version.clone()),
+                ("document", json_param(pages::document_schema()).optional().describe("Another print document to render in the project's look, in place of its page.")),
                 ("records", json_param(records).optional()),
                 ("values", json_param(values.clone()).optional()),
                 ("data", json_param(pages::print_data_schema()).optional()),
@@ -368,6 +377,7 @@ pub fn tools() -> Vec<Tool> {
                 ("unknownFields", z::array(z::string())),
                 ("values", values),
             ]),
+            includes: vec!["phone-numbers.list"],
             permission: VIEW,
             examples: vec![json!({"projectId":EXAMPLE_ID})],
             handler: handler(pdf),
@@ -386,6 +396,7 @@ pub fn tools() -> Vec<Tool> {
                 ("mode", z::enumeration(&["light", "dark"]).default("light")),
             ]),
             output: z::object([("url", z::url()), ("expiresAt", z::bounded_instant())]),
+            includes: vec!["phone-numbers.list"],
             permission: VIEW,
             examples: vec![json!({"projectId":EXAMPLE_ID,"device":"mobile","mode":"dark"})],
             handler: handler(preview),

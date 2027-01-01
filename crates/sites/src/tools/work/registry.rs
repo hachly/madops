@@ -5,12 +5,12 @@
 use super::*;
 
 fn estimate(input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
-    let rounds = if input["goal"].is_string() {
-        input["rounds"].as_i64().unwrap_or(ROUNDS)
-    } else {
-        0
+    let (rounds, said) = match (input["goal"].is_string(), input["rounds"].as_i64()) {
+        (false, _) => (0, "No AI answers".to_owned()),
+        (true, Some(rounds)) => (rounds, format!("Up to {rounds} AI answers")),
+        (true, None) => (USUAL_ROUNDS, format!("About {USUAL_ROUNDS} AI answers for a small edit; a long job takes more")),
     };
-    draft_estimate(rounds, 0, format!("Up to {rounds} drafting rounds"), price)
+    draft_estimate(rounds, 0, said, price)
 }
 fn write() -> Tool {
     Tool {
@@ -50,7 +50,7 @@ pub(super) fn intents() -> Vec<(&'static str, &'static str, &'static str, Vec<(&
         (
             COMPONENT,
             "Write a Site component",
-            "Create or replace a named React component using its complete JSX source. Set insert to append one instance with the given props. Replacing a component affects every instance.",
+            "Create or replace a named React component from its complete JSX source: a default function export with semantic HTML, scoped CSS and named string props, which the owner then edits on the page. It has to work at 390 and 1440 pixels wide and by keyboard, and holds no scripts, outside dependencies, tracking or sends. Set insert to add one to the page with the given props. Replacing a component changes every place that uses it.",
             vec![
                 ("name", z::string().min(1).max(120)),
                 ("code", z::string().min(1).max(100000)),
@@ -79,7 +79,7 @@ pub(super) fn intents() -> Vec<(&'static str, &'static str, &'static str, Vec<(&
         (
             INSPECT,
             "Inspect a private Site draft",
-            "Read the page, editor identities, theme and previews. Supply a component name to read its source or a checkpoint event sequence to see an earlier change.",
+            "Read the page: its texts and their ids, the theme and what the last check found. With name, also the source of a component made for this Site; built-in sections have none.",
             vec![("name", z::string().min(1).max(120).optional())],
             json!({}),
         ),
@@ -145,14 +145,14 @@ pub fn wire(module: Module) -> Module {
         record_tool(Tool {
             name: "sites.work.open",
             title: "Start a private Site edit",
-            description: "Open a private changeset at the current Site draft version. Leave goal out to use your own tools. A User can supply a goal to run the drafting agent in the background with a bounded number of model rounds.",
+            description: "Open a private changeset at the current Site draft version. Leave goal out to use your own tools. A User can supply a goal, a change or a question: the drafting agent works on it in the background until it is done, the money for it runs out or, when given, `rounds` AI answers are used.",
             input: z::object([
                 ("projectId", ID.clone()),
                 ("pageId", ID.clone()),
                 ("expectedVersion", z::number().int().positive()),
                 ("target", z::string().max(250).optional()),
                 ("goal", z::string().trim().min(1).max(4000).optional()),
-                ("rounds", z::number().int().min(1).max(12).optional()),
+                ("rounds", z::number().int().min(1).max(MOST_ROUNDS as f64).optional()),
             ]),
             examples: vec![json!({"projectId":EXAMPLE_ID,"pageId":EXAMPLE_ID,"expectedVersion":1})],
             spends: Some(Spends {
@@ -182,10 +182,11 @@ pub fn wire(module: Module) -> Module {
         record_tool(Tool {
             name: "sites.work.control",
             title: "Review a private Site edit",
-            description: "Stop, steer with a message, continue, retry a check with a fix, discard, or accept a verified private revision as one new Site version. Continue at the spending limit authorises another six rounds.",
+            description: "Stop, steer with a message, continue, retry a check with a fix, discard, or accept a verified private revision as one new Site version. Continue takes the work up again after an answer, a stop or a pause.",
             input: z::object(control_input),
             tables: vec!["sites_work", "sites_work_events", "engine.scheduled_event", "sites_projects", "sites_versions"],
             examples: vec![json!({"projectId":EXAMPLE_ID,"workId":EXAMPLE_ID,"expectedRevision":1,"action":"accept"})],
+            includes: DRAWN_WITH.to_vec(),
             handler: handler(control),
             ..write()
         }),
@@ -199,7 +200,7 @@ pub fn wire(module: Module) -> Module {
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Discard the private changes."),
             principals: vec![PrincipalKind::System],
-            platform_calls: vec![SETTLE],
+            platform_calls: [&[SETTLE][..], &DRAWN_WITH].concat(),
             permission: Permission {
                 module: MODULE,
                 action: RoleAction::Edit,
@@ -217,7 +218,7 @@ pub fn wire(module: Module) -> Module {
         example["projectId"] = json!(EXAMPLE_ID);
         example["workId"] = json!(EXAMPLE_ID);
         tools.push(record_tool(if name == INSPECT {
-            fields.push(("checkpoint", z::number().int().positive().optional()));
+            fields.push(("checkpoint", z::number().int().positive().optional().describe("The seq of an event, to see the draft as it was then.")));
             Tool {
                 name,
                 title,
@@ -230,6 +231,7 @@ pub fn wire(module: Module) -> Module {
                     ("screens", z::unknown().nullable()),
                 ]),
                 examples: vec![example],
+                includes: DRAWN_WITH.to_vec(),
                 handler: handler(inspect),
                 ..read()
             }
@@ -241,6 +243,7 @@ pub fn wire(module: Module) -> Module {
                 description,
                 input: z::object(fields),
                 examples: vec![example],
+                includes: DRAWN_WITH.to_vec(),
                 handler: handler(move |input, ctx| manual(input, ctx, name)),
                 ..write()
             }

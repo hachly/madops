@@ -4,7 +4,7 @@
 
 ARG RUST_IMAGE=rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578
 ARG SERVER_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-ARG NODE_IMAGE=node:24.12.0-trixie-slim@sha256:35876cf614d84f076fcd51792d2ebe8ef21663d785d52ef09c2e459b0b199efa
+ARG NODE_IMAGE=node:24.22.1-trixie-slim@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a
 
 FROM ${RUST_IMAGE} AS cargo-manifests
 WORKDIR /src
@@ -13,6 +13,10 @@ COPY apps/server apps/server
 RUN find crates apps/server -type f ! -name Cargo.toml -delete && \
     find crates -name Cargo.toml -execdir touch src/lib.rs \; && \
     echo 'fn main() {}' > apps/server/src/main.rs
+
+FROM ${RUST_IMAGE} AS server-words
+COPY apps/web/src/locales /locales
+RUN find /locales -type f ! -name server.json ! -name ready.json ! -name money.json ! -name marketing.json ! -name automation.json ! -name crm.json ! -name sites.json ! -path '*/en/account.json' -delete
 
 FROM ${RUST_IMAGE} AS cargo-base
 WORKDIR /src
@@ -26,12 +30,12 @@ FROM cargo-base AS server-build
 RUN cargo build --locked --profile server -p madops-server
 COPY crates crates
 COPY apps/server apps/server
-COPY packages/shared/src/sip-carriers.json packages/shared/src/
+COPY packages/shared/src/contact-fields.json packages/shared/src/country-names.json packages/shared/src/country-words.json packages/shared/src/sip-carriers.json packages/shared/src/
 COPY packages/modules/billing/plans.json packages/modules/billing/
 COPY features features
 COPY tools/feature-lists/terms.json tools/feature-lists/
+COPY --from=server-words /locales apps/web/src/locales
 COPY infra/docker/madops-render.rs infra/docker/server-binaries.sh infra/docker/
-# Only the binaries leave this step: with target/ the registry cache would export gigabytes per build.
 RUN find crates apps/server -name '*.rs' -exec touch {} + && sh infra/docker/server-binaries.sh / && rm -rf target
 
 FROM cargo-base AS native

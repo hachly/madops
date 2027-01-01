@@ -5,912 +5,139 @@
     {
       "id": "opportunities.pipeline.create",
       "title": "Create a pipeline with stages",
-      "behaviour": "Admins create a pipeline with a name and ordered stages, each with a name, a colour and an optional win probability used by forecasts. Stage names are unique within a pipeline, and stages are kept by id. Pipelines are setup, so Snapshots copy them and Shared items can link them. Creating one is logged and can be undone.",
-      "tools": ["pipelines.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no pipeline",
-          "when": "they create the pipeline 'Sales' with the stages 'New', Proposal and 'Negotiation'",
-          "then": "'Sales' shows on the Opportunities board with three columns in that order, and the Activity log names the Admin",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "Acme",
-          "when": "they create a pipeline",
-          "then": "refused with the permission error; nothing is created",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they create a pipeline with no stages, and another with two stages named Proposal",
-          "then": "each is refused with an error naming the problem; nothing is created",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with manage settings in Opportunities",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it creates 'Sales' with three stages",
-          "then": "'Sales' exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "in-app assistant acting for Acme's Admin during setup",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "Acme has no pipeline",
-          "when": "the Admin asks it for a sales pipeline",
-          "then": "a preview card shows the pipeline and its stages, and nothing is created until the Admin confirms the card",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "given": "they just created 'Sales'",
-          "when": "they undo",
-          "then": "'Sales' moves to the trash",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has the pipeline 'Sales'",
-          "when": "they read 'Sales' by its id",
-          "then": "not found",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.create.ac7"
-        }
+      "behaviour": "Admins create a pipeline with a name and ordered stages, each with a name, a colour, an optional win probability used by forecasts, and whether an open Opportunity moved there is won. Stage names are unique within a pipeline, and stages are kept by id. Pipelines are setup, so Snapshots copy them and Shared items can link them. Creating one is logged and can be undone.",
+      "tools": [
+        "pipelines.create"
       ]
     },
     {
       "id": "opportunities.pipeline.edit",
       "title": "Change a pipeline and its stages",
       "behaviour": "Admins rename, reorder, recolour, add and remove stages, and reorder pipelines, in place. Removing a stage that holds Opportunities needs a stage to move them to, and the move is one logged change. Renaming a stage keeps every Opportunity, filter, smart list, report and workflow that uses it, because stages are kept by id. A pipeline keeps at least one stage. Changes can be undone.",
-      "tools": ["pipelines.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.pipeline.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["records.smart-list.save", "opportunities.create"],
-          "given": "a smart list holds the Opportunities in Proposal",
-          "when": "they rename Proposal to 'Quote'",
-          "then": "the smart list returns the same Opportunities, now shown under 'Quote'",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "Proposal holds 12 Opportunities",
-          "when": "they remove Proposal and choose 'Negotiation' for its Opportunities",
-          "then": "all 12 are in 'Negotiation', and one Activity log entry lists them",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "'Sales' has only the stage Proposal",
-          "when": "they remove Proposal",
-          "then": "refused, saying a pipeline needs at least one stage",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "via": "rest", "needs": ["opportunities.create"],
-          "given": "Proposal holds 12 Opportunities",
-          "when": "they remove Proposal through REST without naming a stage for its Opportunities",
-          "then": "refused, saying the 12 Opportunities need a stage; nothing changes",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "'Sales' exists",
-          "when": "they rename Proposal",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "they removed Proposal and moved its 12 Opportunities to 'Negotiation'",
-          "when": "they undo",
-          "then": "Proposal is back with the same 12 Opportunities",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "needs": ["workflows.trigger.record-event", "opportunities.create"],
-          "given": "a workflow starts when an Opportunity enters Proposal",
-          "when": "they rename Proposal to 'Quote', and a User moves an Opportunity into it",
-          "then": "the workflow still starts",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.edit.ac7"
-        }
+      "tools": [
+        "pipelines.update"
       ]
     },
     {
       "id": "opportunities.pipeline.delete",
       "title": "Delete a pipeline",
-      "behaviour": "Deleting a pipeline moves it and its Opportunities to the trash for 30 days, where they can be restored together. The preview lists the workflows, forms and Shared items that use it. A pipeline that the Account links as a locked Shared item cannot be deleted in the Sub-account. For assistants, deleting a pipeline that holds more than 20 Opportunities needs a person's approval.",
-      "tools": ["pipelines.delete", "pipelines.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.pipeline.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "'Sales' holds 12 Opportunities",
-          "when": "they delete 'Sales'",
-          "then": "the pipeline and its 12 Opportunities leave the board, lists and search, and show in the trash",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "undo", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "they deleted 'Sales' with its 12 Opportunities",
-          "when": "they restore it",
-          "then": "'Sales' is back with the same 12 Opportunities in the same stages",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "needs": ["workflows.trigger.record-event"],
-          "given": "a workflow starts when an Opportunity enters a stage of 'Sales'",
-          "when": "they ask to delete 'Sales'",
-          "then": "the preview names that workflow before they confirm",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "needs": ["shared-items.override"],
-          "given": "Harbor links 'Sales' to Acme as a locked Shared item",
-          "when": "they delete 'Sales' in Acme",
-          "then": "refused, saying Harbor locked it; nothing changes",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "'Sales' exists",
-          "when": "they delete 'Sales'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Opportunities in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true, "needs": ["opportunities.create"],
-          "given": "'Sales' holds 21 Opportunities",
-          "when": "it deletes 'Sales'",
-          "then": "the delete waits for a person's approval in the Approvals list, and 'Sales' stays until someone approves",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.delete.ac6"
-        }
+      "behaviour": "Deleting a pipeline moves it and its Opportunities to the trash, where they can be restored together for 90 days. The preview lists the workflows, forms and Shared items that use it. A pipeline that the Account links as a locked Shared item cannot be deleted in the Sub-account. For assistants, deleting a pipeline that holds more than 20 Opportunities needs a person's approval.",
+      "tools": [
+        "pipelines.delete",
+        "pipelines.restore"
       ]
     },
     {
       "id": "opportunities.pipeline.visibility",
       "title": "Limit who sees a pipeline",
       "behaviour": "Admins can limit a pipeline to chosen Users. Others then see neither the pipeline nor its Opportunities on any read path: the board, lists, search, reports, linked Records' pages, REST and MCP. Admins always see every pipeline, and an Opportunity's owner still sees that Opportunity. Limiting never changes who owns an Opportunity, is logged and can be undone.",
-      "tools": ["pipelines.visibility.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.pipeline.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "'Enterprise' holds 5 Opportunities, none owned by Kim, and one is for Ada",
-          "when": "they limit 'Enterprise' to Sam",
-          "then": "Sam still sees it, while Kim's board, lists, search and Ada's page show neither 'Enterprise' nor its Opportunities",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.visibility.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, User role",
-          "via": "rest", "needs": ["opportunities.create"],
-          "given": "'Enterprise' is limited to Sam",
-          "when": "Kim opens one of its Opportunities by id through REST",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.visibility.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Kim, User role",
-          "needs": ["opportunities.create"],
-          "given": "'Enterprise' is limited to Sam, and Kim owns one of its Opportunities",
-          "when": "Kim opens her Opportunities list",
-          "then": "she sees that one Opportunity and no others from 'Enterprise'",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.visibility.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "'Enterprise' exists",
-          "when": "they limit 'Enterprise' to Lee, who cannot reach Acme",
-          "then": "the error names Lee; nothing changes",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.visibility.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "'Enterprise' exists",
-          "when": "they limit 'Enterprise' to themselves",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.visibility.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "given": "they limited 'Enterprise' to Sam",
-          "when": "they undo",
-          "then": "every User who could see it before sees 'Enterprise' again",
-          "test": "acceptance/opportunities/pipelines.spec.ts#opportunities.pipeline.visibility.ac6"
-        }
+      "tools": [
+        "pipelines.visibility.set"
       ]
     },
     {
       "id": "opportunities.create",
       "title": "Add an Opportunity",
       "behaviour": "Users add an Opportunity with a name, pipeline, stage, value in the Sub-account's currency, owner, and the Contact or Company it is for; it starts open. A Contact can have many Opportunities, and a Sub-account setting, off by default, allows two open ones for the same Contact in one pipeline. Upsert finds that Contact's open Opportunity in the pipeline and updates it instead of adding another. Each add is logged, can be undone, and is an event workflows can start from.",
-      "tools": ["opportunities.create", "opportunities.upsert"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.pipeline.create", "contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the pipeline 'Sales' exists",
-          "when": "they add 'Ada website' for Ada in Proposal, worth 5,000",
-          "then": "it shows in Proposal on the board with its value and on Ada's page, and one Activity log entry names the User",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Opportunities",
-          "given": "'Sales' exists",
-          "when": "they add 'Ada website' for Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Sales' exists",
-          "when": "they add an Opportunity with no Contact or Company",
-          "then": "the error says it needs a Contact or a Company; nothing is written",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Sales' and 'Renewals' exist",
-          "when": "they add an Opportunity in 'Sales' with a stage of 'Renewals'",
-          "then": "the error names the stage; nothing is written",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada has an open Opportunity in 'Sales', and the setting for several open ones is off",
-          "when": "they add another for Ada in 'Sales', then an Admin turns the setting on and they add it again",
-          "then": "the first add is refused naming the open Opportunity; the second is added",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "App with a scoped key for Acme that has create and edit in Opportunities",
-          "principal": "app", "via": "rest",
-          "given": "Ada has an open Opportunity in 'Sales'",
-          "when": "it upserts an Opportunity for Ada in 'Sales' through REST with a new value",
-          "then": "the existing Opportunity has the new value, no second one exists, and the Activity log names the App",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Northwind exists",
-          "when": "they add 'Northwind renewal' for Northwind",
-          "then": "it shows on Northwind's page and on the board",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "User role",
-          "given": "Zygmunt exists in Birch",
-          "when": "they add an Opportunity for Zygmunt by his id",
-          "then": "not found; nothing is written",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada asks for a quote",
-          "when": "it tries to open an Opportunity for Ada",
-          "then": "it has no Opportunity tool, and nothing is created",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with create in Opportunities",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Sales' exists",
-          "when": "it adds 'Ada website' with an operation id, loses the response, and retries with the same operation id",
-          "then": "one Opportunity exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac10"
-        },
-        {
-          "id": "ac11", "kind": "undo", "as": "User role",
-          "given": "they just added 'Ada website'",
-          "when": "they undo",
-          "then": "it moves to the trash, and the undo is logged",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.create.ac11"
-        }
+      "tools": [
+        "opportunities.create",
+        "opportunities.upsert"
       ]
     },
     {
       "id": "opportunities.add-panel",
       "title": "Choose the fields in the add panel",
       "behaviour": "Admins choose which fields the add-Opportunity panel shows, and in what order, for each pipeline. Required fields always show: leaving one out keeps it on the panel. Fields hidden from a User's Role never show to them. The panel's layout is setup, so Snapshots copy it. Changes are logged and can be undone.",
-      "tools": ["opportunities.add-panel.set", "opportunities.add-panel.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Sales' exists",
-          "when": "they set the 'Sales' add panel to show Budget and Preferred day after the name",
-          "then": "a User adding an Opportunity in 'Sales' sees those fields in that order",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.add-panel.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "'Sales' exists",
-          "when": "they change the 'Sales' add panel",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.add-panel.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Budget is required on Opportunities",
-          "when": "they remove Budget from the 'Sales' add panel",
-          "then": "it is saved, and Budget stays on the panel since required fields always show",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.add-panel.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "the 'Sales' add panel shows Budget",
-          "when": "they open the panel",
-          "then": "Budget is not shown",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.add-panel.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they changed the 'Sales' add panel",
-          "when": "they undo",
-          "then": "the old layout is back",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.add-panel.ac5"
-        }
+      "tools": [
+        "opportunities.add-panel.set",
+        "opportunities.add-panel.get"
       ]
     },
     {
       "id": "opportunities.view",
       "title": "Open an Opportunity's record page",
       "behaviour": "An Opportunity's page shows its stage path, status, value, owner and the Contact or Company it is for, its fields by folder, linked Records, and a timeline of stage changes, notes, Tasks, files, documents and messages with its Contact. It is the same record page every kind of Record uses. Fields hidden from the viewer's Role appear on no surface, and an Opportunity the viewer may not see is reported as not found.",
-      "tools": ["opportunities.get", "records.timeline.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.note.add"],
-          "given": "'Ada website' moved from 'New' to Proposal and has a note",
-          "when": "they open it",
-          "then": "the page shows the stage path with Proposal current, the value, Ada, and the note and stage change on the timeline, within the 300 ms budget",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "'Ada website' is owned by another User, and they do not follow it",
-          "when": "they open its link",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "'Ada website' has a Budget value",
-          "when": "they read it on the web, through REST and through MCP",
-          "then": "Budget and its value appear on none of them",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they open an Opportunity link whose id never existed",
-          "then": "a not-found page that links back to the board, never a server error",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'Ada website' exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.view.ac5"
-        }
+      "tools": [
+        "opportunities.get",
+        "records.timeline.list"
       ]
     },
     {
       "id": "opportunities.update",
       "title": "Edit an Opportunity",
       "behaviour": "Users change an Opportunity's name, value, owner, expected close date, the Contact or Company it is for, and custom fields. A save based on an older version is refused with a conflict. Changes are logged with before and after values, can be undone, and are events workflows can start from.",
-      "tools": ["opportunities.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Ada website' is in Proposal, worth 5,000",
-          "when": "they change it to 7,500 and expect it to close next month",
-          "then": "both are saved, the board's Proposal total rises by 2,500, and the Activity log has before and after values",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Opportunities",
-          "given": "'Ada website' exists",
-          "when": "they change its value",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Ada website' exists",
-          "when": "they set its value to 'abc'",
-          "then": "the error names the value field; nothing changes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Kim saved a change to 'Ada website' after they opened it",
-          "when": "they save their own change",
-          "then": "refused with a conflict that shows Kim's change; nothing is overwritten",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they changed the value of 'Ada website' from 5,000 to 7,500",
-          "when": "they undo",
-          "then": "the value is 5,000 again",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "'Ada website' is for Ada",
-          "when": "they make it for Northwind instead",
-          "then": "it leaves Ada's page and shows on Northwind's",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.update.ac6"
-        }
+      "tools": [
+        "opportunities.update"
       ]
     },
     {
       "id": "opportunities.delete",
       "title": "Delete and restore an Opportunity",
-      "behaviour": "Deleting an Opportunity moves it to the trash for 30 days, where it can be restored to its stage with its notes, Tasks and files. Deleting the Contact or Company an Opportunity was opened for takes the Opportunity to the trash with it, and restoring brings both back. For assistants, deleting many Opportunities follows the same approval rules as any Records. Live AI agents never delete.",
-      "tools": ["opportunities.delete", "opportunities.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Ada website' exists",
-          "when": "they delete it",
-          "then": "it leaves the board, lists and Ada's page, shows in the trash, and the Activity log names the User",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Opportunities",
-          "given": "'Ada website' exists",
-          "when": "they delete it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "'Ada website' is already in the trash",
-          "when": "they delete it again through REST",
-          "then": "it succeeds and changes nothing: it stays in the trash",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they deleted 'Ada website' from Proposal",
-          "when": "they restore it",
-          "then": "it is back in Proposal with its notes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["contacts.restore"],
-          "given": "'Ada website' was opened for Ada",
-          "when": "they delete Ada and then restore her",
-          "then": "'Ada website' went to the trash with Ada and is back with her",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada has 'Ada website'",
-          "when": "Ada asks it to delete her deal",
-          "then": "it has no delete tool, and nothing changes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'Ada website' exists in Acme",
-          "when": "they delete it by id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/opportunities/opportunities.spec.ts#opportunities.delete.ac7"
-        }
+      "behaviour": "Deleting an Opportunity moves it to the trash for 90 days, where it can be restored to its stage with its notes, Tasks and files. Deleting the Contact or Company an Opportunity was opened for takes the Opportunity to the trash with it, and restoring brings both back. For assistants, deleting many Opportunities follows the same approval rules as any Records. Live AI agents never delete.",
+      "tools": [
+        "opportunities.delete",
+        "opportunities.restore"
       ]
     },
     {
       "id": "opportunities.stage.move",
       "title": "Move an Opportunity through stages",
-      "behaviour": "Users move an Opportunity to another stage or pipeline by dragging its card or by choosing the stage, which also works from the keyboard. Each move records when the Opportunity entered the stage, is logged, can be undone, and is an event workflows can start from. Moving to another pipeline without choosing a stage lands in its first stage. A move based on an older version of the Opportunity is refused, and the card shows where it really is.",
-      "tools": ["opportunities.move"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "via": "web",
-          "given": "'Ada website' is in 'New'",
-          "when": "they drag its card to Proposal on the web",
-          "then": "it shows in Proposal, its timeline records when it entered, and the Activity log names the User",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role, using only the keyboard",
-          "given": "'Ada website' is in 'New'",
-          "when": "they focus its card and choose Proposal from its move menu",
-          "then": "it moves to Proposal, and a screen reader announces the move",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Opportunities",
-          "given": "'Ada website' is in 'New'",
-          "when": "they drag it to Proposal",
-          "then": "refused with the permission error, and the card returns to 'New'",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "'Sales' and 'Renewals' exist",
-          "when": "they move 'Ada website' to 'Renewals' without choosing a stage there",
-          "then": "it lands in the first stage of 'Renewals'",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Kim moved 'Ada website' to 'Negotiation' a moment after they opened the board",
-          "when": "they drag it from 'New' to Proposal",
-          "then": "the move is refused with a conflict, and the card shows it in 'Negotiation'",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they moved 'Ada website' to Proposal",
-          "when": "they undo",
-          "then": "it is back in 'New'",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.record-event"],
-          "given": "a workflow starts when an Opportunity enters Proposal",
-          "when": "they move 'Ada website' to Proposal",
-          "then": "the Opportunity is enrolled once",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Connected assistant through MCP, with edit in Opportunities in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Ada website' is in 'New'",
-          "when": "it moves 'Ada website' to Proposal",
-          "then": "every open board shows it there without a reload, and the Activity log names the assistant",
-          "test": "acceptance/opportunities/stages.spec.ts#opportunities.stage.move.ac8"
-        }
+      "behaviour": "Users move an Opportunity to another stage or pipeline by dragging its card or by choosing the stage, which also works from the keyboard. Each move records when the Opportunity entered the stage, is logged, can be undone, and is an event workflows can start from. On its page, moving to another pipeline keeps the stage of the same name; without one, or a stage chosen, it lands in the first. A move based on an older version of the Opportunity is refused, and the card shows where it really is.",
+      "tools": [
+        "opportunities.move"
       ]
     },
     {
       "id": "opportunities.status.set",
       "title": "Mark an Opportunity won, lost or abandoned",
       "behaviour": "Users set an Opportunity's status to open, won, lost or abandoned, with a lost reason from the Sub-account's list. Won and lost set the close date to when the status changed, and a User can correct it; reopening clears it. Reports count won revenue on the close date, so correcting the date or the status moves the revenue to the right day in every report. Changes are logged and can be undone.",
-      "tools": ["opportunities.status.set", "opportunities.lost-reasons.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Ada website' is open and worth 5,000",
-          "when": "they mark it won",
-          "then": "its close date is today, and today's won revenue rises by 5,000",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["reporting.report.create"],
-          "given": "'Ada website' was marked won today",
-          "when": "they correct its close date to the 3rd of last month",
-          "then": "last month's won-revenue report includes it, and this month's no longer does",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the lost reasons are 'Price' and 'Timing'",
-          "when": "they mark 'Ada website' lost with the reason 'Weather'",
-          "then": "the error names the reason; nothing changes",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Opportunities",
-          "given": "'Ada website' is open",
-          "when": "they mark it won",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "the lost reasons are 'Price' and 'Timing'",
-          "when": "they add 'Weather' to the lost reasons",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they marked 'Ada website' won",
-          "when": "they undo",
-          "then": "it is open again with no close date, and today's won revenue drops by 5,000",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "'Ada website' was marked won today",
-          "when": "they mark it lost",
-          "then": "today's won revenue drops by 5,000, and the close date stays today",
-          "test": "acceptance/opportunities/status.spec.ts#opportunities.status.set.ac7"
-        }
+      "tools": [
+        "opportunities.status.set",
+        "opportunities.lost-reasons.update"
       ]
     },
     {
       "id": "opportunities.board",
       "title": "Work a pipeline on a board",
       "behaviour": "The board shows one column per stage with the count and total value of its Opportunities, and cards with the fields each User chose. It filters like the list, loads more cards as a column scrolls, updates live when others change cards, and keeps within the speed budget. Users see only Opportunities they may see, and counts and totals include only those.",
-      "tools": ["opportunities.list", "opportunities.board.cards.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Sales' has 3 Opportunities in 'New' worth 1,000 each and 1 in Proposal worth 5,000",
-          "when": "they open the 'Sales' board",
-          "then": "'New' shows 3 and 3,000, and Proposal shows 1 and 5,000",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the 'Sales' board is open",
-          "when": "they choose to show Budget and the owner on cards",
-          "then": "every card shows them, for that User only",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own one of the 3 Opportunities in 'New'",
-          "when": "they open the 'Sales' board",
-          "then": "'New' shows 1 card, and its count and total cover only that one",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "the 'Sales' board is open",
-          "when": "they choose card fields",
-          "then": "Budget is not offered",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Sam, User role",
-          "given": "Sam and Kim both have the 'Sales' board open",
-          "when": "Kim moves a card to Proposal",
-          "then": "Sam's board shows the move within a second, without a reload",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "'New' holds 10,000 Opportunities",
-          "when": "they open the 'Sales' board",
-          "then": "the first cards show within the speed budget, and the column's total is exact",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "User role",
-          "given": "'Sales' was deleted",
-          "when": "they open its board link",
-          "then": "a not-found page that links to the remaining pipelines",
-          "test": "acceptance/opportunities/board.spec.ts#opportunities.board.ac7"
-        }
+      "tools": [
+        "opportunities.list",
+        "opportunities.board.cards.set"
       ]
     },
     {
       "id": "opportunities.list",
       "title": "Browse, search and filter Opportunities",
-      "behaviour": "The Opportunities list shows Opportunities across pipelines with chosen columns, sorting and cursor paging, filters on pipeline, stage, status, owner, value, dates, tags, custom fields and the linked Contact or Company, and search by name, Contact or Company. Rows and counts include only Opportunities the User may see, and columns only fields their Role shows. It renders from cache and keeps within the speed budget.",
-      "tools": ["opportunities.list", "search.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has 4 open Opportunities in Proposal and 2 won",
-          "when": "they filter status is open and stage is Proposal",
-          "then": "exactly the 4 show, and the count says 4",
-          "test": "acceptance/opportunities/list.spec.ts#opportunities.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "'Northwind renewal' is for Northwind",
-          "when": "they search for Northwind",
-          "then": "'Northwind renewal' is among the results",
-          "test": "acceptance/opportunities/list.spec.ts#opportunities.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own 2 Opportunities and follow 1",
-          "when": "they open the list",
-          "then": "exactly those 3 show, and the count says 3",
-          "test": "acceptance/opportunities/list.spec.ts#opportunities.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Opportunities have a Budget field",
-          "when": "they look for a Budget column on the web, then sort by Budget through REST",
-          "then": "no Budget column is offered, and the sort is refused as an unknown field",
-          "test": "acceptance/opportunities/list.spec.ts#opportunities.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "a cursor taken from the Contacts list",
-          "when": "they ask for the next page of Opportunities with it",
-          "then": "the error says the cursor is not valid for this list; no server error",
-          "test": "acceptance/opportunities/list.spec.ts#opportunities.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Account-level User who reaches Acme and Birch",
-          "given": "both Sub-accounts have Opportunities",
-          "when": "they open Acme's Opportunities list",
-          "then": "only Acme's Opportunities show",
-          "test": "acceptance/opportunities/list.spec.ts#opportunities.list.ac6"
-        }
+      "behaviour": "The Opportunities list shows Opportunities across pipelines with chosen columns, sorting and cursor paging, filters on pipeline, stage, status, owner, value, dates, tags, custom fields and the linked Contact or Company, and search by name, Contact or Company. Rows and counts include only Opportunities the User may see, and columns only fields their Role shows. A Contact's own page lists the Opportunities it was added to as well. It renders from cache and keeps within the speed budget.",
+      "tools": [
+        "opportunities.list",
+        "search.query"
       ]
     },
     {
       "id": "opportunities.bulk.move",
       "title": "Move or close many Opportunities at once",
       "behaviour": "Users move a selection of Opportunities to another stage or pipeline, or set its status, in one job. The target is checked once before the job starts, the change is one Activity log entry, and it is undone in one step. Each Opportunity's permissions are checked again when the job runs. Other bulk actions, such as tags and fields, are the same as for every kind of Record.",
-      "tools": ["records.bulk.start"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.stage.move", "records.bulk.select"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "40 Opportunities in 'New' are selected",
-          "when": "they move them to Proposal",
-          "then": "all 40 are in Proposal, and one Activity log entry lists them",
-          "test": "acceptance/opportunities/bulk.spec.ts#opportunities.bulk.move.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.status.set"],
-          "given": "40 Opportunities are selected",
-          "when": "they mark them lost with the reason 'Timing'",
-          "then": "all 40 are lost with that reason and today's close date",
-          "test": "acceptance/opportunities/bulk.spec.ts#opportunities.bulk.move.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Opportunities",
-          "given": "40 Opportunities are selected",
-          "when": "they move them to Proposal",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/opportunities/bulk.spec.ts#opportunities.bulk.move.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "40 Opportunities are selected",
-          "when": "they move them to a stage that was deleted a moment before",
-          "then": "refused before the job starts; nothing changes",
-          "test": "acceptance/opportunities/bulk.spec.ts#opportunities.bulk.move.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they moved 40 Opportunities from 'New' to Proposal",
-          "when": "they undo",
-          "then": "all 40 are back in 'New' in one step",
-          "test": "acceptance/opportunities/bulk.spec.ts#opportunities.bulk.move.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with edit in Opportunities in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "40 Opportunities are selected",
-          "when": "it moves them to Proposal",
-          "then": "they move without waiting for approval, and the Activity log names the assistant",
-          "test": "acceptance/opportunities/bulk.spec.ts#opportunities.bulk.move.ac6"
-        }
+      "tools": [
+        "records.bulk.start"
       ]
     },
     {
       "id": "opportunities.forecast",
       "title": "Forecast a pipeline",
       "behaviour": "Each stage can carry a win probability. The forecast shows, by expected close month, the open value, the value weighted by each stage's probability, and the won value, from the same Metrics as reports. Open Opportunities with no expected close date are listed apart. It counts only Opportunities the User may see.",
-      "tools": ["opportunities.forecast", "pipelines.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Proposal has a 50% win probability and holds one Opportunity worth 5,000 expected next month",
-          "when": "they open the 'Sales' forecast",
-          "then": "next month shows 5,000 open and 2,500 weighted",
-          "test": "acceptance/opportunities/forecast.spec.ts#opportunities.forecast.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "only one of the Opportunities in the 'Sales' forecast is theirs",
-          "when": "they open the forecast",
-          "then": "the figures cover only that one",
-          "test": "acceptance/opportunities/forecast.spec.ts#opportunities.forecast.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "'Sales' exists",
-          "when": "they set Proposal's win probability to 120%",
-          "then": "refused; probabilities run from 0 to 100",
-          "test": "acceptance/opportunities/forecast.spec.ts#opportunities.forecast.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "'Ada website' is open with no expected close date",
-          "when": "they open the 'Sales' forecast",
-          "then": "it is listed under no date, not in any month",
-          "test": "acceptance/opportunities/forecast.spec.ts#opportunities.forecast.ac4"
-        }
+      "tools": [
+        "opportunities.forecast",
+        "pipelines.update"
       ]
     },
     {
       "id": "opportunities.import.csv",
       "title": "Import Opportunities from a CSV file",
-      "behaviour": "Users import Opportunities with their pipeline, stage, status, value and owner, matching each row's Contact by email or phone and adding the Contact when none matches. Stage names must exist in the chosen pipeline. When the Sub-account allows one open Opportunity per Contact in a pipeline, a row for a Contact who has one updates it. Imports run in the background, give a result per row, and are undone in one step.",
-      "tools": ["opportunities.import.start", "opportunities.import.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a CSV of 200 Opportunities for 'Sales', 150 with emails of existing Contacts and 50 with new ones",
-          "when": "they map the columns and start the import",
-          "then": "200 Opportunities are added with 50 new Contacts, and one Activity log entry lists both",
-          "test": "acceptance/opportunities/import.spec.ts#opportunities.import.csv.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a CSV of 200 rows, 10 of them naming a stage 'Closing' that 'Sales' does not have",
-          "when": "they import it",
-          "then": "190 are added, and the rejected-rows file lists the 10 with the stage named",
-          "test": "acceptance/opportunities/import.spec.ts#opportunities.import.csv.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Ada has an open Opportunity in 'Sales', and a CSV row for Ada has a new value",
-          "when": "they import it",
-          "then": "Ada's Opportunity has the new value, and no second one exists",
-          "test": "acceptance/opportunities/import.spec.ts#opportunities.import.csv.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without create in Opportunities",
-          "given": "a CSV of 200 Opportunities",
-          "when": "they start the import",
-          "then": "refused with the permission error before anything is written",
-          "test": "acceptance/opportunities/import.spec.ts#opportunities.import.csv.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "a finished import added 200 Opportunities and 50 Contacts",
-          "when": "they undo it",
-          "then": "the 200 Opportunities and the 50 Contacts move to the trash in one step",
-          "test": "acceptance/opportunities/import.spec.ts#opportunities.import.csv.ac5"
-        }
+      "behaviour": "Users import Opportunities with their pipeline, stage, status, value and owner, matching each row's Contact by email or phone and adding the Contact when none matches. Stage names must exist in the chosen pipeline. When the Sub-account allows one open Opportunity per Contact in a pipeline, a row for a Contact who has one updates it. A second open row of the same Contact is rejected. Imports run in the background, give a result per row, and are undone in one step.",
+      "tools": [
+        "opportunities.import.start",
+        "opportunities.import.get"
       ]
     }
   ]

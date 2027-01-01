@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { cn, Combobox, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tag } from '@mados/ui';
+import { Combobox, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { useMemo, type ReactNode } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
@@ -24,7 +24,7 @@ export function usePipelines(wanted: readonly string[] = [], enabled = true) {
     const gone = trash.find((p) => p.id === id);
     return gone ? { ...gone, deleted: true } : null;
   };
-  return { pipelines, find, loading: live.loading };
+  return { pipelines, find, loading: live.loading, read: live.data !== undefined };
 }
 
 interface Common {
@@ -37,9 +37,9 @@ interface Common {
 
 export function PipelinePicker({ value, onChange, label, placeholder, disabled, id, className, clearable = false, footer }: Common & { value: string | null; onChange: (id: string | null) => void; clearable?: boolean; footer?: ReactNode }) {
   const { t } = useApp();
-  const { pipelines, find, loading } = usePipelines(value ? [value] : []);
+  const { pipelines, find, loading, read } = usePipelines(value ? [value] : []);
   const saved = value ? find(value) : null;
-  const shown = saved?.deleted ? t('shared.pipelines.deleted', { name: saved.name }) : value && !saved && !loading ? t('shared.pipelines.unknown') : undefined;
+  const shown = saved?.deleted ? t('shared.pipelines.deleted', { name: saved.name }) : value && !saved && read ? t('shared.pipelines.unknown') : undefined;
   return (
     <Combobox
       {...(id ? { id } : {})}
@@ -53,37 +53,6 @@ export function PipelinePicker({ value, onChange, label, placeholder, disabled, 
       {...(footer ? { footer } : {})}
       text={{ label, placeholder: placeholder ?? t('shared.pipelines.pick'), search: t('shared.pipelines.search'), empty: t('shared.pipelines.none'), ...(clearable ? { clear: t('shared.pipelines.clear') } : {}) }}
     />
-  );
-}
-
-export function PipelinesPicker({ value, onChange, label, placeholder, disabled, id, className }: Common & { value: readonly string[]; onChange: (ids: string[]) => void }) {
-  const { t } = useApp();
-  const { pipelines, find, loading } = usePipelines(value);
-  return (
-    <div className={cn('flex flex-col gap-2', className)}>
-      {value.length ? (
-        <div className="flex flex-wrap gap-1" aria-label={label}>
-          {value.map((v) => {
-            const p = find(v);
-            const name = p ? (p.deleted ? t('shared.pipelines.deleted', { name: p.name }) : p.name) : t('shared.pipelines.unknown');
-            return (
-              <Tag key={v} {...(disabled ? {} : { onRemove: () => onChange(value.filter((x) => x !== v)), removeLabel: t('shared.pipelines.remove', { name }) })}>
-                {name}
-              </Tag>
-            );
-          })}
-        </div>
-      ) : null}
-      <Combobox
-        {...(id ? { id } : {})}
-        options={pipelines.filter((p) => !value.includes(p.id)).map((p) => ({ id: p.id, label: p.name }))}
-        value={null}
-        loading={loading}
-        {...(disabled ? { disabled } : {})}
-        onValueChange={(next) => (next === null ? undefined : onChange([...value, next]))}
-        text={{ label, placeholder: placeholder ?? t('shared.pipelines.addOne'), search: t('shared.pipelines.search'), empty: t('shared.pipelines.none') }}
-      />
-    </div>
   );
 }
 

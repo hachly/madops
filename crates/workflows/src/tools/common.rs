@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
 use madops_base::context::Ctx;
@@ -106,15 +107,13 @@ pub fn closed_tool_reason(name: &str) -> Option<String> {
     None
 }
 
-pub async fn date_fields_of(db: &Db, scope: &Scope) -> Result<Vec<String>, Error> {
-    let mut out: Vec<String> = vec!["dateOfBirth".to_owned(), "createdAt".to_owned()];
+pub async fn date_fields_of(db: &Db, scope: &Scope) -> Result<HashMap<String, BTreeSet<String>>, Error> {
+    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
     if scope.sub_account_id.is_none() {
         return Ok(out);
     }
-    for field in load_fields(db, &place_of(scope), Some("contact"), LoadFields::default()).await? {
-        if field.type_ == "date" && !out.contains(&field.key) {
-            out.push(field.key.clone());
-        }
+    for field in load_fields(db, &place_of(scope), None, LoadFields::default()).await?.into_iter().filter(|f| f.type_ == "date") {
+        out.entry(field.kind).or_default().insert(field.key);
     }
     Ok(out)
 }

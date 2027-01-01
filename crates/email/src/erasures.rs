@@ -44,18 +44,31 @@ fn addresses_of(found: &[madops_base::db::Row]) -> Vec<String> {
     out
 }
 
+const OF_CONVERSATION: &str = "m.contact_id = (SELECT c.contact_id FROM conversations c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.id = $3 AND c.purged_at IS NOT NULL)
+  AND m.message_id IN (SELECT t.id FROM messages t WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.conversation_id = $3 AND t.body = '' AND t.to_addresses = '{}' AND t.deleted_at IS NOT NULL)";
+
 async fn scrub(db: &Db, sub: &str, account: &str, contact: &str) -> Result<Option<usize>, Error> {
-    let place = [Param::from(sub), Param::from(account), Param::from(contact)];
-    let recorded = rows(db, "SELECT public.contact_erasure_recorded($1, $2, $3) AS erased", &place).await?;
+    let recorded = rows(db, "SELECT public.contact_erasure_recorded($1, $2, $3) AS erased", &[Param::from(sub), Param::from(account), Param::from(contact)]).await?;
     if recorded.first().and_then(|r| r.bool("erased")) != Some(true) {
         return Ok(None);
     }
     db.query("SELECT pg_advisory_xact_lock(hashtextextended('email.erasures:' || $1, 0))", &[Param::from(contact)]).await?;
+    let (emails, addresses) = empty(db, sub, account, contact, "m.contact_id = $3", "Not sent: the Contact was erased.").await?;
+    if !addresses.is_empty() {
+        let theirs = [Param::from(sub), Param::from(account), Param::array(&addresses)];
+        db.query("DELETE FROM email_validations WHERE sub_account_id = $1 AND account_id = $2 AND address = ANY ($3::text[])", &theirs).await?;
+        db.query("DELETE FROM email_mailbox_mail WHERE sub_account_id = $1 AND account_id = $2 AND left_out = ANY ($3::text[])", &theirs).await?;
+    }
+    Ok(Some(emails))
+}
+
+async fn empty(db: &Db, sub: &str, account: &str, id: &str, these: &str, unsent: &str) -> Result<(usize, Vec<String>), Error> {
+    let place = [Param::from(sub), Param::from(account), Param::from(id)];
     let held = rows(
         db,
         &format!(
             "SELECT m.id, m.to_addresses, m.cc_addresses, m.bcc_addresses FROM email_messages m
-              WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.contact_id = $3 AND NOT ({SCRUBBED}) FOR UPDATE"
+              WHERE m.sub_account_id = $1 AND m.account_id = $2 AND {these} AND NOT ({SCRUBBED}) FOR UPDATE"
         ),
         &place,
     )
@@ -67,33 +80,57 @@ async fn scrub(db: &Db, sub: &str, account: &str, contact: &str) -> Result<Optio
             "UPDATE email_messages SET to_addresses = '{}', cc_addresses = '{}', bcc_addresses = '{}', subject = '', html = NULL, text = NULL, send_html = NULL, send_text = NULL,
                attachments = '[]', headers = '{}', bounce = NULL, validation = NULL, reply_thread = NULL, still_due = NULL, copies_not_sent = '[]',
                status = CASE WHEN status IN ('queued', 'held') THEN 'failed' ELSE status END,
-               status_detail = CASE WHEN status IN ('queued', 'held') THEN 'Not sent: the Contact was erased.' ELSE NULL END,
+               status_detail = CASE WHEN status IN ('queued', 'held') THEN $4::text ELSE NULL END,
                due_at = NULL, version = version + 1
              WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])",
-            &owned,
+            &[owned.as_slice(), &[Param::from(unsent)]].concat(),
         )
         .await?;
         db.query("UPDATE email_events SET url = NULL WHERE sub_account_id = $1 AND account_id = $2 AND email_id = ANY ($3::uuid[]) AND url IS NOT NULL", &owned).await?;
-        let addresses = addresses_of(&held);
-        if !addresses.is_empty() {
-            db.query(
-                "DELETE FROM email_validations WHERE sub_account_id = $1 AND account_id = $2 AND address = ANY ($3::text[])",
-                &[Param::from(sub), Param::from(account), Param::array(&addresses)],
-            )
-            .await?;
-        }
     }
     db.query(
-        "UPDATE activity_log_lines SET
-           before = CASE WHEN before IS NULL THEN NULL ELSE '{\"erased\": true}'::jsonb END,
-           after = CASE WHEN after IS NULL THEN NULL ELSE '{\"erased\": true}'::jsonb END
-         WHERE account_id = $2 AND sub_account_id = $1 AND record_kind = 'email'
-           AND record_id IN (SELECT id FROM email_messages WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3)
-           AND ((before IS NOT NULL AND before <> '{\"erased\": true}'::jsonb) OR (after IS NOT NULL AND after <> '{\"erased\": true}'::jsonb))",
+        &format!(
+            "UPDATE activity_log_lines SET
+               before = CASE WHEN before IS NULL THEN NULL ELSE '{{\"erased\": true}}'::jsonb END,
+               after = CASE WHEN after IS NULL THEN NULL ELSE '{{\"erased\": true}}'::jsonb END
+             WHERE account_id = $2 AND sub_account_id = $1 AND record_kind = 'email'
+               AND record_id IN (SELECT m.id FROM email_messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND {these})
+               AND ((before IS NOT NULL AND before <> '{{\"erased\": true}}'::jsonb) OR (after IS NOT NULL AND after <> '{{\"erased\": true}}'::jsonb))"
+        ),
         &place,
     )
     .await?;
-    Ok(Some(ids.len()))
+    Ok((ids.len(), addresses_of(&held)))
+}
+
+async fn empty_purged(platform: &Platform) -> Result<(), Error> {
+    let due = platform
+        .database
+        .system(|db: Db| async move {
+            rows(
+                &db,
+                &format!(
+                    "SELECT c.sub_account_id::text AS sub, c.account_id::text AS acct, c.id::text AS conversation FROM conversations c
+                      WHERE c.purged_at > now() - interval '7 days' AND EXISTS (
+                        SELECT 1 FROM messages t JOIN email_messages m ON m.sub_account_id = t.sub_account_id AND m.account_id = t.account_id AND m.contact_id = c.contact_id AND m.message_id = t.id
+                         WHERE t.sub_account_id = c.sub_account_id AND t.account_id = c.account_id AND t.conversation_id = c.id AND t.channel = 'email'
+                           AND t.body = '' AND t.to_addresses = '{{}}' AND t.deleted_at IS NOT NULL AND NOT ({SCRUBBED}))
+                      ORDER BY c.purged_at LIMIT 1000"
+                ),
+                &[],
+            )
+            .await
+        })
+        .await?;
+    for found in due {
+        let [sub, account, conversation] = ["sub", "acct", "conversation"].map(|column| found.string(column));
+        let (id, place) = (conversation.clone(), sub.clone());
+        let done = platform.database.system(|db: Db| async move { empty(&db, &sub, &account, &conversation, OF_CONVERSATION, "Not sent: its conversation was deleted.").await }).await;
+        if let Err(error) = done {
+            report(platform, &format!("erasing the emails of the purged conversation {id} in Sub-account {place}: {error}"));
+        }
+    }
+    Ok(())
 }
 
 async fn log(db: &Db, sub: &str, account: &str, contact: &str, emails: usize) -> Result<(), Error> {
@@ -145,5 +182,5 @@ pub async fn pass(platform: &Platform, recent: bool) -> Result<(), Error> {
             report(platform, &format!("erasing Contact {who}'s emails in Sub-account {place}: {error}"));
         }
     }
-    Ok(())
+    if recent { Ok(()) } else { empty_purged(platform).await }
 }

@@ -3,12 +3,14 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, cn, Dialog, DialogContent, Icon, Input, Label, Popover, PopoverContent, PopoverTrigger, Stat } from '@mados/ui';
-import { ArrowRight, ChevronLeft, ChevronRight, Download, ListFilter, Search } from 'lucide-react';
+import { ArrowRight, Download, ListFilter, Search } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { ZoneNote } from '../../shared/date-input.tsx';
 import { useApi } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { addMicros } from '../../i18n/format.ts';
+import { useCursorPages } from '../../shared/pages.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { errorOf, ReadState, useMoney, type Money } from '../common.tsx';
 
@@ -30,12 +32,13 @@ export interface DayRange {
 }
 
 export function DateRange({ value, onChange, testId }: { value: DayRange; onChange: (next: DayRange) => void; testId?: string }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   return (
-    <div className="flex items-center gap-1.5" role="group" aria-label={t('money.list.dates')} data-testid={testId}>
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('money.list.dates')} data-testid={testId}>
       <Input type="date" className="w-40" aria-label={t('money.list.from')} value={value.from} max={value.to || undefined} onChange={(e) => onChange({ ...value, from: e.target.value })} data-testid={testId ? `${testId}-from` : undefined} />
       <Icon icon={ArrowRight} size="sm" className="shrink-0 text-text-muted rtl:-scale-x-100" />
       <Input type="date" className="w-40" aria-label={t('money.list.to')} value={value.to} min={value.from || undefined} onChange={(e) => onChange({ ...value, to: e.target.value })} data-testid={testId ? `${testId}-to` : undefined} />
+      {value.from || value.to ? <ZoneNote zone={prefs.timeZone} /> : null}
     </div>
   );
 }
@@ -45,7 +48,7 @@ export const rangeInput = (r: DayRange): { from?: string; to?: string } => ({ ..
 export interface ListFilter {
   id: string;
   label: string;
-  options: readonly { value: string; label: string }[];
+  options?: readonly { value: string; label: string }[];
 }
 
 export function FilterPopover({ filters, value, onChange, testId }: { filters: readonly ListFilter[]; value: Readonly<Record<string, string>>; onChange: (next: Record<string, string>) => void; testId?: string }) {
@@ -72,7 +75,8 @@ export function FilterPopover({ filters, value, onChange, testId }: { filters: r
         {filters.map((f) => (
           <fieldset key={f.id} className="flex flex-col gap-1">
             <legend className="pb-1 text-body-medium text-text">{f.label}</legend>
-            {[{ value: '', label: t('money.list.any') }, ...f.options].map((o) => {
+            {f.options ? null : <Input type="date" aria-label={f.label} value={draft[f.id] ?? ''} onChange={(e) => setDraft({ ...draft, [f.id]: e.target.value })} data-testid={`${testId ?? 'filter'}-${f.id}`} />}
+            {f.options && [{ value: '', label: t('money.list.any') }, ...f.options].map((o) => {
               const id = `${testId ?? 'filter'}-${f.id}-${o.value || 'any'}`;
               return (
                 <div key={o.value} className="flex items-center gap-2">
@@ -112,35 +116,6 @@ export function FilterPopover({ filters, value, onChange, testId }: { filters: r
   );
 }
 
-export function useCursorPages(reset: string): { cursor: string | undefined; page: number; next: (cursor: string) => void; previous: () => void } {
-  const [state, setState] = useState<{ key: string; stack: string[] }>({ key: reset, stack: [] });
-  const stack = state.key === reset ? state.stack : [];
-  return {
-    cursor: stack[stack.length - 1],
-    page: stack.length + 1,
-    next: (cursor) => setState({ key: reset, stack: [...stack, cursor] }),
-    previous: () => setState({ key: reset, stack: stack.slice(0, -1) }),
-  };
-}
-
-export function Pager({ page, nextCursor, onNext, onPrevious, testId }: { page: number; nextCursor: string | null | undefined; onNext: (cursor: string) => void; onPrevious: () => void; testId?: string }) {
-  const { t, format } = useApp();
-  if (page === 1 && !nextCursor) return null;
-  return (
-    <nav className="flex items-center justify-end gap-2 border-t border-border py-3" aria-label={t('money.list.pages')} data-testid={testId}>
-      <span className="text-small text-text-muted">{t('money.list.page', { page: format.number(page) })}</span>
-      <Button size="sm" disabled={page === 1} onClick={onPrevious} data-testid={testId ? `${testId}-previous` : undefined}>
-        <Icon icon={ChevronLeft} size="sm" className="rtl:-scale-x-100" />
-        {t('money.list.previous')}
-      </Button>
-      <Button size="sm" disabled={!nextCursor} onClick={() => nextCursor && onNext(nextCursor)} data-testid={testId ? `${testId}-next` : undefined}>
-        {t('money.list.next')}
-        <Icon icon={ChevronRight} size="sm" className="rtl:-scale-x-100" />
-      </Button>
-    </nav>
-  );
-}
-
 export const PAGE_SIZE = 50;
 
 export function useListState(extra = '') {
@@ -149,11 +124,14 @@ export function useListState(extra = '') {
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [sort, setSort] = useState<{ field: string; direction: 'asc' | 'desc' } | null>(null);
   const pages = useCursorPages(JSON.stringify([range, query, filters, sort, extra]));
-  const input = {
-    limit: PAGE_SIZE,
+  const shown = {
     ...rangeInput(range),
     ...(query ? { query } : {}),
     ...(sort ? { sort: [sort] } : {}),
+  };
+  const input = {
+    limit: PAGE_SIZE,
+    ...shown,
     ...(pages.cursor ? { cursor: pages.cursor } : {}),
   };
   const sortOf = (field: string) => ({
@@ -161,7 +139,7 @@ export function useListState(extra = '') {
     onSort: () => setSort(sort?.field !== field ? { field, direction: 'asc' } : sort.direction === 'asc' ? { field, direction: 'desc' } : null),
   });
   const narrowed = query !== '' || range.from !== '' || range.to !== '' || Object.keys(filters).length > 0;
-  return { range, setRange, query, setQuery, filters, setFilters, pages, input, sortOf, narrowed };
+  return { range, setRange, query, setQuery, filters, setFilters, pages, shown, input, sortOf, narrowed };
 }
 
 type ExportTool ='payments.transactions.export' | 'payments.orders.export' | 'payments.checkouts.export';
@@ -344,6 +322,22 @@ export function Figures({ figures, currency, countLabel, testId, figureTestId }:
           <Stat label={f.label} value={f.totals.length > 0 ? f.totals.map(money).join(' · ') : currency ? money({ amountMicros: 0, currency }) : '—'} hint={countLabel(f.count)} />
         </div>
       ))}
+    </div>
+  );
+}
+
+export function Field({ label, htmlFor, error, children }: { label: string; htmlFor: string; error?: string | null; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <label htmlFor={htmlFor} className="text-body-medium text-text">
+        {label}
+      </label>
+      {children}
+      {error ? (
+        <p role="alert" className="text-small text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

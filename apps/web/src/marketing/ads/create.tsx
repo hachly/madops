@@ -7,12 +7,12 @@ import { useNavigate } from '@tanstack/react-router';
 import { LayoutTemplate, Megaphone, PenLine, Sparkles, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { AD_READS, useAdNetworks, type AdAccountRow } from './common.tsx';
+import { AD_READS, adStart, useAdNetworks, type AdAccountRow } from './common.tsx';
 import { DraftDialog } from './draft-dialog.tsx';
 import type { AdsSearch } from './search.ts';
 import { TemplateLibrary } from './templates-library.tsx';
@@ -24,15 +24,8 @@ const STARTS: readonly { id: Start; icon: LucideIcon }[] = [
   { id: 'ai', icon: Sparkles },
 ];
 
-const tomorrowMorning = (): string => {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 0, 0, 0);
-  return d.toISOString();
-};
-
 export function CreateFlow({ subAccountId, onClose }: { subAccountId: string; onClose: () => void }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const api = useApi();
   const toast = useToast();
   const navigate = useNavigate();
@@ -69,15 +62,15 @@ export function CreateFlow({ subAccountId, onClose }: { subAccountId: string; on
       campaignId = made.data.id;
     } catch (caught) {
       setWorking(false);
-      setError(caught instanceof ToolCallError ? caught.message : String(caught));
+      setError(errorOf(caught).message);
       return;
     }
     let refused: string | null = null;
     try {
-      const set = await api.change('ad-sets.create', { adCampaignId: campaignId, name: t('ads.create.firstAdSet'), startsAt: tomorrowMorning() });
+      const set = await api.change('ad-sets.create', { adCampaignId: campaignId, name: t('ads.create.firstAdSet'), startsAt: adStart(on, prefs.timeZone) });
       await api.change('ads.create', { adSetId: set.data.id, name: t('ads.create.firstAd') });
     } catch (caught) {
-      refused = caught instanceof ToolCallError ? caught.message : String(caught);
+      refused = errorOf(caught).message;
     }
     api.cache.invalidate(...AD_READS);
     toast(refused === null ? { message: t('ads.create.made') } : { message: t('ads.create.madePartly', { reason: refused }), tone: 'danger' });

@@ -79,13 +79,10 @@ pub struct Issue {
     pub exact: Option<bool>,
     pub format: Option<String>,
     pub pattern: Option<String>,
-    pub prefix: Option<String>,
-    pub suffix: Option<String>,
     pub includes: Option<String>,
     pub note: Option<String>,
     pub values: Option<Vec<Value>>,
     pub keys: Option<Vec<String>>,
-    pub divisor: Option<f64>,
     pub discriminator: Option<String>,
     pub options: Option<Vec<Value>>,
     pub errors: Option<Vec<Vec<Issue>>>,
@@ -119,13 +116,10 @@ impl Issue {
             exact: None,
             format: None,
             pattern: None,
-            prefix: None,
-            suffix: None,
             includes: None,
             note: None,
             values: None,
             keys: None,
-            divisor: None,
             discriminator: None,
             options: None,
             errors: None,
@@ -166,13 +160,10 @@ impl Issue {
         put("exact", self.exact.map(Value::Bool));
         put("format", self.format.clone().map(Value::String));
         put("pattern", self.pattern.clone().map(Value::String));
-        put("prefix", self.prefix.clone().map(Value::String));
-        put("suffix", self.suffix.clone().map(Value::String));
         put("includes", self.includes.clone().map(Value::String));
         put("note", self.note.clone().map(Value::String));
         put("values", self.values.clone().map(Value::Array));
         put("keys", self.keys.clone().map(|k| Value::Array(k.into_iter().map(Value::String).collect())));
-        put("divisor", self.divisor.map(crate::js::number_value));
         put("discriminator", self.discriminator.clone().map(Value::String));
         put("options", self.options.clone().map(Value::Array));
         put("errors", self.errors.as_ref().map(|forms| Value::Array(forms.iter().map(|form| Value::Array(form.iter().map(Issue::to_json).collect())).collect())));
@@ -387,16 +378,6 @@ fn bad_format(issue: &Issue) -> String {
     {
         return pattern_words(found).into();
     }
-    if format == "starts_with"
-        && let Some(prefix) = &issue.prefix
-    {
-        return format!("Start it with {prefix}.");
-    }
-    if format == "ends_with"
-        && let Some(suffix) = &issue.suffix
-    {
-        return format!("End it with {suffix}.");
-    }
     if format == "includes"
         && let Some(includes) = &issue.includes
     {
@@ -432,7 +413,6 @@ pub fn plain_words(issue: &Issue) -> Option<String> {
         "too_big" => too_big(issue),
         "invalid_value" => Some(one_of(issue.values.as_deref().unwrap_or(&[]))),
         "invalid_format" => Some(bad_format(issue)),
-        "not_multiple_of" => Some(format!("Use a multiple of {}.", number_string(issue.divisor.unwrap_or(f64::NAN)))),
         "unrecognized_keys" => {
             let keys = issue.keys.as_deref().unwrap_or(&[]);
             Some(if keys.len() == 1 {
@@ -560,13 +540,10 @@ pub fn locale(issue: &Issue) -> String {
             }
         }
         "invalid_format" => match issue.format.as_deref().unwrap_or("") {
-            "starts_with" => format!("Invalid string: must start with \"{}\"", issue.prefix.as_deref().unwrap_or("")),
-            "ends_with" => format!("Invalid string: must end with \"{}\"", issue.suffix.as_deref().unwrap_or("")),
             "includes" => format!("Invalid string: must include \"{}\"", issue.includes.as_deref().unwrap_or("")),
             "regex" => format!("Invalid string: must match pattern {}", issue.pattern.as_deref().unwrap_or("undefined")),
             other => format!("Invalid {}", format_noun(other)),
         },
-        "not_multiple_of" => format!("Invalid number: must be a multiple of {}", number_string(issue.divisor.unwrap_or(f64::NAN))),
         "unrecognized_keys" => {
             let keys = issue.keys.as_deref().unwrap_or(&[]);
             format!("Unrecognized key{}: {}", if keys.len() > 1 { "s" } else { "" }, keys.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "))

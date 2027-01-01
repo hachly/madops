@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::context::{CallResult, Ctx};
+use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode};
-use madops_base::record::Place;
+use madops_base::record::{Place, place_country};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
@@ -16,7 +16,8 @@ pub const LOGO_URL_MAX: i64 = 2000;
 pub const AMOUNT_PLACEHOLDER: &str = "{amount}";
 pub const PUBLIC_PROFILE: &str = "clients.public-profile.get";
 pub const PUBLIC_LINK: &str = "media.files.public-link";
-pub const BUSINESS_LOGO_CALLS: [&str; 2] = [PUBLIC_PROFILE, PUBLIC_LINK];
+pub const SITE_LOOK: &str = "sites.look.get";
+pub const BUSINESS_LOOK_CALLS: [&str; 3] = [PUBLIC_PROFILE, PUBLIC_LINK, SITE_LOOK];
 
 pub fn theme_colour() -> Schema {
     z::string()
@@ -79,8 +80,8 @@ pub fn checkout_theme_schema() -> Schema {
     ])
 }
 
-pub fn no_theme() -> Value {
-    json!({ "accent": null, "background": null, "logoUrl": null, "buttonText": null })
+pub fn page_theme_schema() -> Schema {
+    checkout_theme_schema().extend([("country", z::string().nullable())])
 }
 
 pub fn unreadable_accent(accent: &str) -> Result<Option<String>, Error> {
@@ -134,12 +135,25 @@ pub async fn checkout_theme(db: &Db, place: &Place) -> Result<Value, Error> {
     Ok(theme_in(settings.get("checkout_theme").unwrap_or(&Value::Null)))
 }
 
-async fn read_of(ctx: &Ctx, tool: &str, input: Value) -> Result<Option<Value>, Error> {
-    match ctx.tools().call(tool, input).await? {
-        CallResult::Ok { data, .. } => Ok(Some(data)),
-        CallResult::Err(error) if error.code == ErrorCode::Internal => Err(error.into()),
-        CallResult::Err(_) => Ok(None),
+pub async fn site_accent(ctx: &Ctx) -> Result<Value, Error> {
+    let found = read_of(ctx, SITE_LOOK, json!({})).await?.and_then(|look| look.get("colour").and_then(Value::as_str).map(str::to_lowercase));
+    Ok(match found {
+        Some(colour) if unreadable_accent(&colour)?.is_none() => json!(colour),
+        _ => Value::Null,
+    })
+}
+
+pub async fn page_theme(ctx: &Ctx, db: &Db, place: &Place) -> Result<Value, Error> {
+    let mut theme = checkout_theme(db, place).await?;
+    if theme["accent"].is_null() {
+        theme["accent"] = site_accent(ctx).await?;
     }
+    theme["country"] = json!(place_country(db, place).await?);
+    Ok(theme)
+}
+
+async fn read_of(ctx: &Ctx, tool: &str, input: Value) -> Result<Option<Value>, Error> {
+    ctx.tools().call(tool, input).await?.answered()
 }
 
 pub async fn business_logo(ctx: &Ctx, db: &Db, place: &Place) -> Result<Value, Error> {
@@ -149,7 +163,7 @@ pub async fn business_logo(ctx: &Ctx, db: &Db, place: &Place) -> Result<Value, E
         return Ok(on_invoices);
     }
     let Some(file) = read_of(ctx, PUBLIC_PROFILE, json!({})).await?.and_then(|p| p.get("logoFileId").and_then(Value::as_str).map(str::to_owned)) else { return Ok(Value::Null) };
-    Ok(read_of(ctx, PUBLIC_LINK, json!({ "id": file })).await?.and_then(|l| l.get("publicUrl").filter(|u| u.is_string()).cloned()).unwrap_or(Value::Null))
+    Ok(ctx.tools().call(PUBLIC_LINK, json!({ "id": file })).await?.answered_or(&[ErrorCode::NotFound])?.and_then(|l| l.get("publicUrl").filter(|u| u.is_string()).cloned()).unwrap_or(Value::Null))
 }
 
 pub fn provider_schema() -> Schema {

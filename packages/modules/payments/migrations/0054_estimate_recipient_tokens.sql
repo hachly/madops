@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none this only adds a column with a default and copies into it; the token keys stay inside recipients
-
 ALTER TABLE payments.estimates
   ADD COLUMN recipient_tokens jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(recipient_tokens) = 'array');
 

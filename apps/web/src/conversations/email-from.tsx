@@ -6,7 +6,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useSession, useToolQuery } from '../api/api-context.tsx';
 import { useAllowed } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
-import type { Message } from './types.ts';
 
 export interface EmailFromChoice {
   address: string;
@@ -16,7 +15,7 @@ export interface EmailFromChoice {
 
 const READS = ['email-domains.list', 'mailboxes.list'] as const;
 
-export function useEmailFrom(thread: readonly Message[] | null, enabled = true): { choices: EmailFromChoice[]; fallback: string | null; loading: boolean } {
+export function useEmailFrom(enabled = true): { choices: EmailFromChoice[]; fallback: string | null; loading: boolean } {
   const { t } = useApp();
   const { session } = useSession();
   const { allowed } = useAllowed(enabled ? READS : null);
@@ -30,28 +29,19 @@ export function useEmailFrom(thread: readonly Message[] | null, enabled = true):
     ...mine.filter((m) => !senders.some((s) => s.address.toLowerCase() === m.address.toLowerCase())).map((m) => ({ address: m.address, label: t('conversations.composer.fromMailbox', { address: m.address }), sends: true })),
     ...(senders.length === 0 && shared ? [{ address: shared, label: t('conversations.composer.fromShared', { address: shared }), sends: false }] : []),
   ];
-  const byMailbox = new Map(mine.map((m) => [m.id, m.address]));
-  const answered = [...(thread ?? [])]
-    .filter((m) => m.channel === 'email' && m.mailboxId !== null && byMailbox.has(m.mailboxId))
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  const fallback =
-    (answered?.mailboxId ? byMailbox.get(answered.mailboxId) : undefined) ??
-    senders.find((s) => s.isMyDefault)?.address ??
-    senders.find((s) => s.isSubAccountDefault)?.address ??
-    senders[0]?.address ??
-    (senders.length === 0 ? shared : null);
-  return { choices, fallback: fallback ?? null, loading: domains.loading || boxes.loading || allowed === undefined };
+  return { choices, fallback: domains.data?.sendsFrom ?? null, loading: domains.loading || boxes.loading || allowed === undefined };
 }
 
 export function EmailFromSelect({ value, choices, loading, onChange, id, label, className }: { value: string | null; choices: readonly EmailFromChoice[]; loading: boolean; onChange: (address: string) => void; id?: string; label: string; className?: string }) {
   const { t } = useApp();
+  const offered = value && !choices.some((c) => c.address === value) ? [{ address: value, label: value }, ...choices] : choices;
   return (
-    <Select value={value ?? ''} disabled={choices.length < 2} onValueChange={onChange}>
+    <Select value={value ?? ''} disabled={offered.length < 2} onValueChange={onChange}>
       <SelectTrigger id={id} aria-label={label} aria-busy={loading} className={className} data-testid="sender-select">
         <SelectValue placeholder={loading ? '' : t('conversations.composer.noSender')} />
       </SelectTrigger>
       <SelectContent>
-        {choices.map((c) => (
+        {offered.map((c) => (
           <SelectItem key={c.address} value={c.address}>
             {c.label}
           </SelectItem>

@@ -9,27 +9,15 @@ import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
-import { ReadState, useAct, useMoney } from '../../money/common.tsx';
-import { NameDialog, StatusBadge } from '../common.tsx';
-import { OFFER_READS, type Offer, type Plan } from '../types.ts';
+import { ReadState, useAct } from '../../money/common.tsx';
+import { NameDialog, StatusBadge, usePlanPrice } from '../common.tsx';
+import { OFFER_READS, type Offer } from '../types.ts';
 import { DeleteOfferDialog } from './delete-offer.tsx';
+import { paidForNothing, PublishOfferDialog } from './publish-offer.tsx';
+import { usePortalClosed } from './portal-line.tsx';
 
 const ALL = 'all';
 const STATUSES = ['draft', 'published'] as const;
-
-export function usePlanPrice(): (plan: Plan) => string {
-  const { t } = useApp();
-  const money = useMoney();
-  return (plan) => {
-    const price = plan.recurring
-      ? plan.recurring.every === 1
-        ? t(`portal.plan.every.${plan.recurring.interval}` as MessageKey, { price: money(plan.amount) })
-        : t(`portal.plan.everyN.${plan.recurring.interval}` as MessageKey, { price: money(plan.amount), n: plan.recurring.every })
-      : t('portal.plan.once', { price: money(plan.amount) });
-    return plan.trialDays > 0 ? t('portal.plan.withTrial', { price, days: plan.trialDays }) : price;
-  };
-}
 
 export function OffersPart({ subAccountId }: { subAccountId: string }) {
   const { t } = useApp();
@@ -39,10 +27,12 @@ export function OffersPart({ subAccountId }: { subAccountId: string }) {
   const [status, setStatus] = useState<(typeof STATUSES)[number] | typeof ALL>(ALL);
   const [making, setMaking] = useState(false);
   const [deleting, setDeleting] = useState<Offer | null>(null);
+  const [empty, setEmpty] = useState<Offer | null>(null);
+  const portalClosed = usePortalClosed();
   const list = useToolQuery('memberships.offers.list', status === ALL ? {} : { status });
   const open = (id: string) => void navigate({ to: '/s/$subAccountId/memberships/offers/$offerId', params: { subAccountId, offerId: id } });
   const publish = (o: Offer, published: boolean) =>
-    void act({ tool: 'memberships.offers.publish', input: { id: o.id, published }, done: (x) => t(published ? 'portal.offer.published' : 'portal.offer.unpublished', { name: x.name }), refresh: OFFER_READS });
+    void act({ tool: 'memberships.offers.publish', input: { id: o.id, published }, done: (x) => t(!published ? 'portal.offer.unpublished' : portalClosed && x.paid ? 'portal.offer.publishedWithPortal' : 'portal.offer.published', { name: x.name }), refresh: OFFER_READS });
 
   const create = async ({ name, description }: { name: string; description: string }): Promise<ToolCallError | null> => {
     let refused: ToolCallError | null = null;
@@ -66,6 +56,7 @@ export function OffersPart({ subAccountId }: { subAccountId: string }) {
   return (
     <div className="flex flex-col gap-3" data-testid="offers-part">
       <DeleteOfferDialog offer={deleting} onClose={() => setDeleting(null)} />
+      <PublishOfferDialog offer={empty} onClose={() => setEmpty(null)} onPublish={(o) => publish(o, true)} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-col">
           <h2 className="sr-only">{t('portal.part.offers')}</h2>
@@ -100,7 +91,7 @@ export function OffersPart({ subAccountId }: { subAccountId: string }) {
         testId="offers"
       >
         {(d) => (
-          <Table data-testid="offers-table">
+          <Table phone={[1, 2, 5]} data-testid="offers-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('portal.offer.name')}</TableHead>
@@ -145,7 +136,7 @@ export function OffersPart({ subAccountId }: { subAccountId: string }) {
                         </MenuTrigger>
                         <MenuContent>
                           <MenuItem onSelect={() => open(o.id)}>{t('portal.edit')}</MenuItem>
-                          {o.status === 'draft' ? <MenuItem onSelect={() => publish(o, true)}>{t('portal.publish')}</MenuItem> : <MenuItem onSelect={() => publish(o, false)}>{t('portal.unpublish')}</MenuItem>}
+                          {o.status === 'draft' ? <MenuItem onSelect={() => (paidForNothing(o) ? setEmpty(o) : publish(o, true))}>{t('portal.publish')}</MenuItem> : <MenuItem onSelect={() => publish(o, false)}>{t('portal.unpublish')}</MenuItem>}
                           <MenuItem onSelect={() => setDeleting(o)} data-testid="offer-row-delete">
                             {t('portal.delete')}
                           </MenuItem>

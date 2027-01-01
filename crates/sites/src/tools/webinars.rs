@@ -2,34 +2,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 
-use madops_base::context::{BusinessEventInput, CallResult, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
+use madops_base::context::{CallResult, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::{date_parse, encode_uri_component};
 use madops_base::json::{iso_ms, num, same_value};
 use madops_base::kit::attempts::{AttemptRule, define_attempt_limit};
-use madops_base::kit::{NewPublicToken, VISITOR_SENDS, add_public_token, count_visitor_sends, event_job_input};
+use madops_base::kit::{NewPublicToken, VISITOR_SENDS, add_public_token, bare_token, bearer_text, count_visitor_sends, event_job_input};
 use madops_base::record::asked::unseen_ids;
+use madops_base::record::country::place_language;
 use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
 use madops_base::record::schemas::ID;
 use madops_base::record::util::acting_user;
-use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, not_found, one, place_of, record_tool, rows};
-use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
+use madops_base::record::{EXAMPLE_ID, Place, changed, contact_sight, db_of, not_found, one, place_country, place_of, place_zone, record_tool, rows};
+use madops_base::seams::engine::{ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
 use madops_base::seams::rooms::{LiveRooms, RoomAccess, live_rooms};
 use madops_base::shared::hidden_addresses::hidden_addresses;
 use madops_base::shared::js;
-use madops_base::shared::wall_clock::offset_at;
+use madops_base::shared::recurrence::LAST_DAY_WORDS;
+use madops_base::shared::wall_clock::{date_of, offset_at};
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use madops_base::{Module, params};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::deps::{Deps, deps, now_iso, project_out, site_url};
 use crate::format::Problem;
@@ -40,9 +42,11 @@ use crate::starters::start_files;
 use crate::store::{LoadOptions, MODULE, ProjectRow, require_project, set_settings};
 use crate::visitors::site::visitor_hosts;
 use crate::webinars::{
-    DEFAULT_MINUTES, JOIN_EARLY_MS, REGISTERED, REGISTERED_AGAIN, REGISTRANT_KIND, REMINDER_DUE, REMINDERS_MS, ROOM_KIND, WATCH_GRACE_MS, WEBINAR_TOKEN, is_occurrence, local_time_problem,
-    next_occurrence, room_name, rule_problem, session_out, sessions_of, time_zone_problem, today_in, watch_token, webinar_of_token,
+    ATTENDED, DEFAULT_MINUTES, JOIN_EARLY_MS, MISSED, MOVED, REPLAY_DAYS, Replay, SESSION_OVER, REGISTERED, REGISTERED_AGAIN, REGISTRANT_KIND, REMINDER_DUE, REMINDERS_MS, ROOM_KIND, WEBINAR_TOKEN, device_pass, duration_of, end_of, is_occurrence, local_time_problem,
+    next_occurrence, over, registrant_event, replay_of, room_name, rule_problem, session_named, session_out, sessions_of, tell_moved, time_now, time_zone_problem, watch_parts, watch_token, webinar_of_token,
 };
+use madops_base::digest::sha256_hex as sha256;
+use madops_base::json::str_of as text;
 
 static ERASED_ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^erased-[0-9a-f-]+@erased\.invalid$").expect("erased address"));
 
@@ -66,6 +70,7 @@ const KEEP_DUE: &str = "sites.webinar.recording";
 const KEEP_TOOL: &str = "sites.webinars.recordings.keep";
 const KEEP_EVERY_MS: i64 = 5 * 60_000;
 const KEEP_TRIES: f64 = 12.0;
+const REPLAY_LINK_MS: i64 = 24 * 3_600_000;
 
 fn watch_stream() -> Schema {
     z::object([
@@ -99,15 +104,19 @@ fn session_in_schema() -> Schema {
     z::object([
         ("id", ID.clone().optional()),
         ("startsAt", instant().nullable().optional()),
-        ("recurrence", z::object([("rule", z::string().max(500.0)), ("timeZone", z::string().optional()), ("startsAt", z::string())]).nullable().optional()),
+        ("recurrence", z::object([("rule", z::string().max(500.0).describe(LAST_DAY_WORDS)), ("timeZone", z::string().optional()), ("startsAt", z::string())]).nullable().optional()),
         ("mode", z::enumeration(&["live", "recording"])),
         ("recordingVideoId", ID.clone().nullable().optional()),
         ("durationMinutes", z::number().int().min(5.0).max(1_440.0).optional()),
     ])
 }
 
+fn replay_schema() -> Schema {
+    z::object([("on", z::boolean()), ("days", z::number().int()), ("email", z::boolean())])
+}
+
 fn webinar_out_schema() -> Schema {
-    z::object([("webinarId", ID.clone()), ("projectId", ID.clone()), ("sessions", z::array(session_out_schema())), ("registrants", z::number().int())])
+    z::object([("webinarId", ID.clone()), ("projectId", ID.clone()), ("sessions", z::array(session_out_schema())), ("replay", replay_schema()), ("registrants", z::number().int())])
 }
 
 struct Registrant {
@@ -119,6 +128,7 @@ struct Registrant {
     email: String,
     device_hash: Option<String>,
     opened_at: Option<String>,
+    attended_at: Option<String>,
     version: i64,
 }
 
@@ -132,6 +142,7 @@ fn registrant_of(row: &Row) -> Registrant {
         email: row.string("email"),
         device_hash: row.str("device_hash"),
         opened_at: row.str("opened_at"),
+        attended_at: row.str("attended_at"),
         version: row.i64("version").unwrap_or(0),
     }
 }
@@ -149,20 +160,8 @@ fn room_of(row: &Row) -> Room {
     Room { id: row.string("id"), room: row.string("room"), status: row.string("status"), recording: row.bool("recording").unwrap_or(false), video_id: row.str("video_id"), version: row.i64("version").unwrap_or(0) }
 }
 
-const REGISTRANT: &str = "SELECT id, project_id, session_id, starts_at, contact_id, email, device_hash, opened_at, version::text AS version FROM sites_webinar_registrants";
+const REGISTRANT: &str = "SELECT id, project_id, session_id, starts_at, contact_id, email, device_hash, opened_at, CASE WHEN attendance_kept THEN attended_at WHEN starts_at < now() THEN opened_at END AS attended_at, version::text AS version FROM sites_webinar_registrants";
 const ROOM: &str = "SELECT id, room, status, recording, video_id, version::text AS version FROM sites_webinar_rooms";
-
-fn sha256(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn duration_of(session: Option<&Value>) -> i64 {
-    session.and_then(|s| s.get("durationMinutes")).and_then(Value::as_i64).unwrap_or(DEFAULT_MINUTES)
-}
 
 async fn webinar_project(ctx: &Ctx, db: &Db, place: &Place, id: &str, lock: bool) -> Result<ProjectRow, Error> {
     let project = require_project(db, place, id, &now_iso(ctx), LoadOptions { lock, ..LoadOptions::default() }).await?;
@@ -182,6 +181,7 @@ async fn webinar_out(db: &Db, place: &Place, project: &ProjectRow) -> Result<Map
     out.insert("webinarId".into(), json!(project.id));
     out.insert("projectId".into(), json!(project.id));
     out.insert("sessions".into(), Value::Array(sessions_of(&project.settings).iter().map(session_out).collect()));
+    out.insert("replay".into(), replay_of(&project.settings).out());
     out.insert("registrants".into(), json!(registrant_count(db, place, &project.id).await?));
     Ok(out)
 }
@@ -264,7 +264,7 @@ async fn sessions_from(ctx: &Ctx, given: &[Value], current: &[Value]) -> Result<
         } else if same_rule {
             before.and_then(|b| b.get("since")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
         } else if problems.is_empty() {
-            json!(today_in(text(&rec, "timeZone").unwrap_or(""), now))
+            json!(date_of(now, text(&rec, "timeZone").unwrap_or("")).as_str())
         } else {
             Value::Null
         };
@@ -285,9 +285,11 @@ async fn sessions_from(ctx: &Ctx, given: &[Value], current: &[Value]) -> Result<
     Ok(out)
 }
 
-fn with_sessions(settings: &Value, sessions: &[Value]) -> Value {
+fn with_webinar(settings: &Value, key: &str, value: Value) -> Value {
     let mut next = settings.as_object().cloned().unwrap_or_default();
-    next.insert("webinar".into(), json!({ "sessions": sessions }));
+    let mut webinar = next.get("webinar").and_then(Value::as_object).cloned().unwrap_or_default();
+    webinar.insert(key.to_owned(), value);
+    next.insert("webinar".into(), Value::Object(webinar));
     Value::Object(next)
 }
 
@@ -302,10 +304,9 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let files = start_files("webinar", name, &id, &brand_styles(&ctx).await?, None, &[], None);
     insert_new_project(&ctx, db, &place, &id, NewProject { name, type_: "webinar", origin: json!({ "kind": "blank" }) }, &files, &now).await?;
     let project = require_project(db, &place, &id, &now, LoadOptions::default()).await?;
-    if !sessions.is_empty() {
-        set_settings(&ctx, db, &place, &project, &with_sessions(&project.settings, &sessions), &now).await?;
-    }
-    add_public_token(db, &NewPublicToken { kind: WEBINAR_TOKEN.to_owned(), value: Some(id.clone()), ..NewPublicToken::default() }).await?;
+    let settings = with_webinar(&with_webinar(&project.settings, "sessions", json!(sessions)), "replay", Replay { on: true, days: REPLAY_DAYS, email: true }.out());
+    set_settings(&ctx, db, &place, &project, &settings, &now).await?;
+    add_public_token(db, &NewPublicToken { kind: WEBINAR_TOKEN.to_owned(), value: Some(id.clone()), plain: true, ..NewPublicToken::default() }).await?;
     let saved = require_project(db, &place, &id, &now, LoadOptions::default()).await?;
     let mut out = Map::new();
     out.insert("project".into(), project_out(&all, &saved).await?);
@@ -325,7 +326,8 @@ async fn registrants(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let project = webinar_project(&ctx, db, &place, text(&input, "webinarId").unwrap_or(""), false).await?;
     let session_id = text(&input, "sessionId");
-    let key = list_key(&json!({ "list": "sites.webinars.registrants.list", "webinarId": project.id, "sessionId": session_id }));
+    let attendance = text(&input, "attendance");
+    let key = list_key(&json!({ "list": "sites.webinars.registrants.list", "webinarId": project.id, "sessionId": session_id, "attendance": attendance }));
     let offset = match text(&input, "cursor") {
         None => 0,
         Some(cursor) => read_cursor(cursor, &key)?,
@@ -333,20 +335,43 @@ async fn registrants(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50);
     let all = rows(
         db,
-        "SELECT id, project_id, session_id, starts_at, contact_id, email, device_hash, opened_at, version::text AS version, created_at FROM sites_webinar_registrants
+        "SELECT id, project_id, session_id, starts_at, contact_id, email, device_hash, opened_at, CASE WHEN attendance_kept THEN attended_at WHEN starts_at < now() THEN opened_at END AS attended_at, version::text AS version, created_at FROM sites_webinar_registrants
           WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND ($4::uuid IS NULL OR session_id = $4) ORDER BY created_at DESC, id DESC",
         &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(project.id.as_str()), session_id.map_or(Param::Null, Param::from)],
     )
     .await?;
     let contacts: Vec<String> = all.iter().filter_map(|row| row.str("contact_id")).collect();
     let hidden = unseen_ids(&ctx, &place, &contacts).await?;
-    let shown: Vec<&Row> = all.iter().filter(|r| r.str("contact_id").is_none_or(|id| !hidden.contains(&id))).collect();
-    let email_hidden = hidden_addresses(&ctx.visibility.hidden_fields).email;
+    let rooms: HashMap<(String, i64), Room> = rows(
+        db,
+        &format!("{} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3", ROOM.replacen("SELECT ", "SELECT session_id, starts_at, ", 1)),
+        params![&place.sub_account_id, &place.account_id, &project.id],
+    )
+    .await?
+    .iter()
+    .map(|r| ((r.string("session_id"), r.ms("starts_at").unwrap_or(0)), room_of(r)))
+    .collect();
+    let went = |r: &Row| -> &'static str {
+        let session = session_named(&project.settings, &r.string("session_id"));
+        let at = time_now(session.as_ref(), r.ms("starts_at").unwrap_or(0), ctx.now());
+        if r.str("attended_at").is_some() {
+            "attended"
+        } else if held(session.as_ref(), at, rooms.get(&(r.string("session_id"), at)), ctx.now()) {
+            "missed"
+        } else {
+            "registered"
+        }
+    };
+    let seen: Vec<(&Row, &'static str)> = all.iter().filter(|r| r.str("contact_id").is_none_or(|id| !hidden.contains(&id))).map(|r| (r, went(r))).collect();
+    let count = |which: &str| seen.iter().filter(|(_, how)| *how == which).count();
+    let counts = json!({ "all": seen.len(), "attended": count("attended"), "missed": count("missed") });
+    let shown: Vec<&(&Row, &'static str)> = seen.iter().filter(|(_, how)| attendance.is_none_or(|a| a == *how)).collect();
+    let email_hidden = hidden_addresses(&contact_sight(&ctx, &place).await?.hidden_fields).email;
     let start = (offset.max(0) as usize).min(shown.len());
     let end = (start + limit as usize).min(shown.len());
     let page: Vec<Value> = shown[start..end]
         .iter()
-        .map(|r| {
+        .map(|(r, how)| {
             let row = registrant_of(r);
             json!({
                 "id": row.id,
@@ -356,11 +381,13 @@ async fn registrants(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "email": if email_hidden || ERASED_ADDRESS.is_match(&row.email) { Value::Null } else { json!(row.email) },
                 "registeredAt": r.string("created_at"),
                 "openedAt": row.opened_at,
+                "attendedAt": row.attended_at,
+                "attendance": how,
             })
         })
         .collect();
     let cursor = if shown.len() as i64 > offset + limit { Value::String(write_cursor(offset + limit, &key)) } else { Value::Null };
-    Ok(json!({ "registrants": page, "cursor": cursor }))
+    Ok(json!({ "registrants": page, "counts": counts, "cursor": cursor }))
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -369,24 +396,92 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let project = webinar_project(&ctx, db, &place, text(&input, "webinarId").unwrap_or(""), true).await?;
     let current = sessions_of(&project.settings);
     let sessions = sessions_from(&ctx, input.get("sessions").and_then(Value::as_array).map_or(&[][..], Vec::as_slice), &current).await?;
-    add_public_token(db, &NewPublicToken { kind: WEBINAR_TOKEN.to_owned(), value: Some(project.id.clone()), ..NewPublicToken::default() }).await?;
+    add_public_token(db, &NewPublicToken { kind: WEBINAR_TOKEN.to_owned(), value: Some(project.id.clone()), plain: true, ..NewPublicToken::default() }).await?;
     if same_value(&json!(sessions), &json!(current)) {
         return Ok(kept(&ctx, Value::Object(webinar_out(db, &place, &project).await?)));
     }
-    set_settings(&ctx, db, &place, &project, &with_sessions(&project.settings, &sessions), &now_iso(&ctx)).await?;
+    set_settings(&ctx, db, &place, &project, &with_webinar(&project.settings, "sessions", json!(sessions)), &now_iso(&ctx)).await?;
+    tell_moved(&ctx, &place, &project.id).await?;
     let saved = require_project(db, &place, &project.id, &now_iso(&ctx), LoadOptions::default()).await?;
     Ok(Value::Object(webinar_out(db, &place, &saved).await?))
 }
 
-fn event(type_: &str, record_id: &str, data: Value) -> BusinessEventInput {
-    let mut out = BusinessEventInput::new(type_, data.as_object().cloned().unwrap_or_default());
-    out.record_kind = Some(REGISTRANT_KIND.to_owned());
-    out.record_id = Some(record_id.to_owned());
-    out
+async fn update_replay(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let project = webinar_project(&ctx, db, &place, text(&input, "webinarId").unwrap_or(""), true).await?;
+    let was = replay_of(&project.settings);
+    let flag = |key: &str, was: bool| input.get(key).and_then(Value::as_bool).unwrap_or(was);
+    let next = Replay { on: flag("on", was.on), days: input.get("days").and_then(Value::as_i64).unwrap_or(was.days), email: flag("email", was.email) }.out();
+    if same_value(&next, &was.out()) {
+        return Ok(kept(&ctx, Value::Object(webinar_out(db, &place, &project).await?)));
+    }
+    set_settings(&ctx, db, &place, &project, &with_webinar(&project.settings, "replay", next), &now_iso(&ctx)).await?;
+    let saved = require_project(db, &place, &project.id, &now_iso(&ctx), LoadOptions::default()).await?;
+    Ok(Value::Object(webinar_out(db, &place, &saved).await?))
 }
 
-fn session_named(project: &ProjectRow, id: &str) -> Option<Value> {
-    sessions_of(&project.settings).into_iter().find(|s| text(s, "id") == Some(id))
+fn held(session: Option<&Value>, at: i64, room: Option<&Room>, now: i64) -> bool {
+    match session.and_then(|s| text(s, "mode")) {
+        Some("recording") => now >= end_of(session, at),
+        Some("live") => room.is_some_and(|r| r.status == "ended" || over(session, at, now)),
+        _ => false,
+    }
+}
+
+async fn plan_over(ctx: &Ctx, db: &Db, id: &str, at: i64) -> Result<(), Error> {
+    schedule_event(
+        db,
+        &ScheduledEventInput {
+            record_kind: Some(REGISTRANT_KIND.to_owned()),
+            record_id: Some(id.to_owned()),
+            data: Some(Map::new()),
+            now: Some(ctx.now()),
+            ..ScheduledEventInput::new(format!("sites.webinar.over.{id}"), SESSION_OVER, iso_ms(at))
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn plan_reminders(ctx: &Ctx, db: &Db, id: &str, at: i64) -> Result<(), Error> {
+    for ahead in REMINDERS_MS {
+        let key = format!("sites.webinar.reminder.{id}.{ahead}");
+        if at - ahead <= ctx.now() {
+            cancel_events(db, &key).await?;
+            continue;
+        }
+        schedule_event(
+            db,
+            &ScheduledEventInput {
+                record_kind: Some(REGISTRANT_KIND.to_owned()),
+                record_id: Some(id.to_owned()),
+                data: Some(Map::new()),
+                now: Some(ctx.now()),
+                ..ScheduledEventInput::new(key, REMINDER_DUE, iso_ms(at - ahead))
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn email_again(ctx: &Ctx, row: &Registrant) -> Result<bool, Error> {
+    if ctx.services.count_attempt(LINK_AGAIN, &row.id).await?.get("skipped").is_some() || count_visitor_sends(ctx, std::slice::from_ref(&row.email), None).await?.is_some() {
+        return Ok(false);
+    }
+    ctx.activity.event(registrant_event(REGISTERED_AGAIN, &row.id, json!({ "webinarId": row.project_id, "sessionId": row.session_id })));
+    Ok(true)
+}
+
+async fn send_link(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let (link, _) = watch_parts(text(&input, "token").unwrap_or(""));
+    let found = one(db, &format!("{REGISTRANT} WHERE sub_account_id = $1 AND account_id = $2 AND token_hash = $3"), params![&place.sub_account_id, &place.account_id, sha256(link)]).await?;
+    let Some(row) = found.as_ref().map(registrant_of) else { return Err(not_found().into()) };
+    let answer = json!({ "requested": true });
+    Ok(if email_again(&ctx, &row).await? { answer } else { kept(&ctx, answer) })
 }
 
 async fn register(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -397,7 +492,7 @@ async fn register(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if project.type_ != "webinar" || project.live.is_null() {
         return Err(not_found().into());
     }
-    let Some(session) = session_named(&project, text(&input, "sessionId").unwrap_or("")) else {
+    let Some(session) = session_named(&project.settings, text(&input, "sessionId").unwrap_or("")) else {
         return Err(refuse(&[Problem::new("sessionId", "This webinar has no such session.")]));
     };
     let at = date_parse(text(&input, "startsAt").unwrap_or("")).unwrap_or(0);
@@ -410,21 +505,13 @@ async fn register(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let email = js::to_lower(text(&input, "email").unwrap_or(""));
     let again = one(
         db,
-        &format!("{REGISTRANT} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND session_id = $4 AND starts_at = $5 AND lower(email) = $6"),
-        params![&place.sub_account_id, &place.account_id, &project.id, &session_id, iso_ms(at), &email],
+        &format!("{REGISTRANT} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND session_id = $4 AND (starts_at = $5 OR ($7 AND starts_at > $8)) AND lower(email) = $6 ORDER BY starts_at = $5 DESC LIMIT 1"),
+        params![&place.sub_account_id, &place.account_id, &project.id, &session_id, iso_ms(at), &email, text(&session, "startsAt").is_some(), iso_ms(ctx.now() - duration_of(Some(&session)) * 60_000)],
     )
     .await?;
     if let Some(again) = again.as_ref().map(registrant_of) {
         let answer = json!({ "registrantId": again.id, "contactId": null, "watchUrl": null });
-        let counted = ctx.services.count_attempt(LINK_AGAIN, &again.id).await?;
-        if counted.get("skipped").is_some() {
-            return Ok(kept(&ctx, answer));
-        }
-        if count_visitor_sends(&ctx, std::slice::from_ref(&email), None).await?.is_some() {
-            return Ok(kept(&ctx, answer));
-        }
-        ctx.activity.event(event(REGISTERED_AGAIN, &again.id, json!({ "webinarId": project.id, "sessionId": session_id })));
-        return Ok(answer);
+        return Ok(if email_again(&ctx, &again).await? { answer } else { kept(&ctx, answer) });
     }
     if let Some(refused) = count_visitor_sends(&ctx, std::slice::from_ref(&email), None).await? {
         return Err(refused.into());
@@ -440,38 +527,25 @@ async fn register(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     upsert.insert("tags".into(), json!([tag]));
     upsert.insert("source".into(), json!(js::slice(&format!("Webinar: {}", project.name), 0, Some(200))));
+    upsert.insert("attribution".into(), json!({ "via": "form" }));
     upsert.insert("updatesMatched".into(), json!(true));
-    let upserted = match ctx.tools().call("contacts.upsert", Value::Object(upsert)).await? {
-        CallResult::Ok { data, .. } => data,
-        CallResult::Err(error) => return Err(error.into()),
-    };
-    let contact_id = upserted.get("contact").and_then(|c| text(c, "id")).unwrap_or("").to_owned();
+    let fitted = crate::tools::submit::fit_contact(&ctx, upsert, &Map::new()).await?;
+    if let Some(bad) = fitted.unused.iter().find(|u| u["field"] == json!("email")) {
+        return Err(refuse(&[Problem::new("email", text(bad, "reason").unwrap_or(""))]));
+    }
+    let contact_id = fitted.contact_id;
     let id = new_id();
     let now = now_iso(&ctx);
     let state = json!({ "projectId": project.id, "sessionId": session_id, "startsAt": iso_ms(at), "contactId": contact_id, "email": email });
     db.execute(
         "INSERT INTO sites_webinar_registrants (sub_account_id, account_id, id, project_id, session_id, starts_at, contact_id, email, token_hash, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-        params![&place.sub_account_id, &place.account_id, &id, &project.id, &session_id, iso_ms(at), &contact_id, &email, sha256(&watch_token(&all.preview_key()?, &project.id, &id)), &now],
+        params![&place.sub_account_id, &place.account_id, &id, &project.id, &session_id, iso_ms(at), contact_id.clone(), &email, sha256(&watch_token(&all.preview_key()?, &project.id, &id)), &now],
     )
     .await?;
     changed(&ctx, REGISTRANT_KIND, &id, None, (&state, 1));
-    ctx.activity.event(event(REGISTERED, &id, json!({ "webinarId": project.id, "sessionId": session_id, "contactId": contact_id })));
-    for ahead in REMINDERS_MS {
-        if at - ahead <= ctx.now() {
-            continue;
-        }
-        schedule_event(
-            db,
-            &ScheduledEventInput {
-                record_kind: Some(REGISTRANT_KIND.to_owned()),
-                record_id: Some(id.clone()),
-                data: Some(Map::new()),
-                now: Some(ctx.now()),
-                ..ScheduledEventInput::new(format!("sites.webinar.reminder.{id}.{ahead}"), REMINDER_DUE, iso_ms(at - ahead))
-            },
-        )
-        .await?;
-    }
+    ctx.activity.event(registrant_event(REGISTERED, &id, json!({ "webinarId": project.id, "sessionId": session_id, "contactId": contact_id })));
+    plan_reminders(&ctx, db, &id, at).await?;
+    plan_over(&ctx, db, &id, end_of(Some(&session), at)).await?;
     Ok(json!({ "registrantId": id, "contactId": null, "watchUrl": watch_url(&all, &project, &id)? }))
 }
 
@@ -504,9 +578,10 @@ async fn watch(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let all = deps(&ctx)?;
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let token = text(&input, "token").unwrap_or("");
+    let token = bare_token(text(&input, "token").unwrap_or(""));
     let Some(project_id) = webinar_of_token(token) else { return Err(not_found().into()) };
-    let Some(row) = one(db, &format!("{REGISTRANT} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND token_hash = $4 FOR UPDATE"), params![&place.sub_account_id, &place.account_id, &project_id, sha256(token)])
+    let (link, pass) = watch_parts(token);
+    let Some(row) = one(db, &format!("{REGISTRANT} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND token_hash = $4 FOR UPDATE"), params![&place.sub_account_id, &place.account_id, &project_id, sha256(link)])
         .await?
         .as_ref()
         .map(registrant_of)
@@ -519,18 +594,26 @@ async fn watch(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(not_found().into());
     }
     let device = sha256(text(&input, "deviceToken").unwrap_or(""));
-    if locked_to.as_ref().is_some_and(|l| *l != device) {
+    let elsewhere = locked_to.as_ref().filter(|l| **l != device);
+    if let Some(held) = elsewhere
+        && pass != Some(device_pass(&all.preview_key()?, &row.id, held).as_str())
+    {
         return Err(ToolError::forbidden("This watch link belongs to the person who registered, on the device they first opened it on.").into());
     }
-    let at = date_parse(&row.starts_at).unwrap_or(0);
     let now = ctx.now();
-    let session = session_named(&project, &row.session_id);
-    let ended = now >= at + duration_of(session.as_ref()) * 60_000 + WATCH_GRACE_MS;
+    let session = session_named(&project.settings, &row.session_id);
+    let at = time_now(session.as_ref(), date_parse(&row.starts_at).unwrap_or(0), now);
     let mode = session.as_ref().and_then(|s| text(s, "mode"));
+    let room = if mode == Some("live") { load_room(db, &place, &project.id, &row.session_id, at, false).await? } else { None };
+    let done = held(session.as_ref(), at, room.as_ref(), now);
+    let video = if mode == Some("live") { room.as_ref().and_then(|r| r.video_id.as_deref()) } else { session.as_ref().and_then(|s| text(s, "recordingVideoId")) };
+    let settings = replay_of(&project.settings);
+    let until = settings.until(end_of(session.as_ref(), at));
+    let replays = done && settings.on && now < until && (video.is_some() || room.as_ref().is_some_and(|r| r.recording && !over(session.as_ref(), at, now)));
+    let ended = replays || over(session.as_ref(), at, now) || room.as_ref().is_some_and(|r| r.status == "ended");
     let mut room_url = Value::Null;
     let mut recording_notice = false;
     if mode == Some("live") && !ended {
-        let room = load_room(db, &place, &project.id, &row.session_id, at, false).await?;
         let live = room.as_ref().filter(|r| r.status == "live");
         recording_notice = live.is_some_and(|r| r.recording);
         if let (Some(room), Some(rooms), Some(url)) = (live, live_rooms(&ctx.services.seams()), all.rooms_url.as_ref())
@@ -541,13 +624,16 @@ async fn watch(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let mut stream = Value::Null;
-    let position = 0.max((now - at).div_euclid(1000));
-    let video = session.as_ref().and_then(|s| text(s, "recordingVideoId"));
-    if mode == Some("recording")
-        && let Some(video) = video
-        && now >= at
-        && !ended
-        && let CallResult::Ok { data: played, .. } = ctx.tools().call(VIDEO_REPLAY, json!({ "videoId": video, "startedAt": iso_ms(at) })).await?
+    let position = if replays { 0 } else { 0.max((now - at).div_euclid(1000)) };
+    let asked = video.and_then(|video| {
+        if replays {
+            Some(json!({ "videoId": video, "startedAt": iso_ms(now), "until": iso_ms(until.min(now + REPLAY_LINK_MS)) }))
+        } else {
+            (mode == Some("recording") && now >= at && !ended).then(|| json!({ "videoId": video, "startedAt": iso_ms(at) }))
+        }
+    });
+    if let Some(asked) = asked
+        && let CallResult::Ok { data: played, .. } = ctx.tools().call(VIDEO_REPLAY, asked).await?
     {
         let field = |key: &str| played.get(key).cloned().unwrap_or(Value::Null);
         let mut out = Map::new();
@@ -558,18 +644,22 @@ async fn watch(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         stream = Value::Object(out);
     }
-    let answer = json!({ "admitted": true, "positionSeconds": position, "canSeekAhead": false, "roomUrl": room_url, "recordingNotice": recording_notice, "stream": stream, "ended": ended });
-    if locked_to.is_some() {
+    let came = row.attended_at.is_none() && !done && (!room_url.is_null() || !stream.is_null());
+    let replay = if replays { json!({ "until": iso_ms(until) }) } else { Value::Null };
+    let answer = json!({ "admitted": true, "positionSeconds": position, "canSeekAhead": replays, "roomUrl": room_url, "recordingNotice": recording_notice, "stream": stream, "ended": ended, "replay": replay });
+    let opens = locked_to.is_none() || elsewhere.is_some();
+    if !opens && !came {
         return Ok(kept(&ctx, answer));
     }
-    let opened = iso_ms(now);
+    let opened = if opens { Some(iso_ms(now)) } else { row.opened_at.clone() };
+    let attended = if came { Some(iso_ms(now)) } else { row.attended_at.clone() };
     let saved = one(
         db,
-        "UPDATE sites_webinar_registrants SET device_hash = $4, opened_at = $5, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
-        params![&place.sub_account_id, &place.account_id, &row.id, &device, &opened],
+        "UPDATE sites_webinar_registrants SET device_hash = $4, opened_at = $5, attended_at = $6, attendance_kept = true, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
+        params![&place.sub_account_id, &place.account_id, &row.id, &device, opened.clone(), attended.clone()],
     )
     .await?;
-    changed(&ctx, REGISTRANT_KIND, &row.id, Some((&json!({ "opened": false }), row.version)), (&json!({ "opened": true, "openedAt": opened }), saved.and_then(|r| r.i64("version")).unwrap_or(0)));
+    changed(&ctx, REGISTRANT_KIND, &row.id, Some((&json!({ "opened": locked_to.is_some(), "openedAt": row.opened_at, "attendedAt": row.attended_at }), row.version)), (&json!({ "opened": true, "openedAt": opened, "attendedAt": attended }), saved.and_then(|r| r.i64("version")).unwrap_or(0)));
     Ok(answer)
 }
 
@@ -579,7 +669,7 @@ fn rooms_or_refuse(ctx: &Ctx) -> Result<Arc<dyn LiveRooms>, Error> {
 
 async fn live_occurrence(ctx: &Ctx, db: &Db, place: &Place, input: &Value) -> Result<(ProjectRow, Value, i64), Error> {
     let project = webinar_project(ctx, db, place, text(input, "webinarId").unwrap_or(""), false).await?;
-    let Some(session) = session_named(&project, text(input, "sessionId").unwrap_or("")) else {
+    let Some(session) = session_named(&project.settings, text(input, "sessionId").unwrap_or("")) else {
         return Err(refuse(&[Problem::new("sessionId", "This webinar has no such session.")]));
     };
     if text(&session, "mode") != Some("live") {
@@ -686,22 +776,16 @@ async fn end(input: Value, ctx: Ctx) -> Result<Value, Error> {
     )
     .await?;
     if room.recording {
-        let name = js::slice(&format!("{} ({})", project.name, &iso_ms(at)[..10]), 0, Some(200));
+        let zone = match session["recurrence"]["timeZone"].as_str() {
+            Some(zone) => zone.to_owned(),
+            None => place_zone(db, &place).await?,
+        };
+        let name = js::slice(&format!("{} ({})", project.name, date_of(at, &zone).as_str()), 0, Some(200));
         plan_keep(&ctx, db, &room.id, &name, 0.0, ctx.now()).await?;
     }
     let Some(row) = row.as_ref().map(room_of) else { return Err(Error::other("the webinar room vanished during the call")) };
     changed(&ctx, ROOM_KIND, &room.id, Some((&json!({ "status": "live" }), room.version)), (&json!({ "status": "ended" }), row.version));
     Ok(Value::Object(room_out(&row)))
-}
-
-const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-fn spoken_at(at: i64, zone: &str) -> String {
-    let wall = js::parts(at + offset_at(at, zone));
-    let weekday = WEEKDAYS[wall.weekday.rem_euclid(7) as usize];
-    let month = MONTHS[(wall.month - 1).clamp(0, 11) as usize];
-    format!("{weekday}, {} {month} {} at {:02}:{:02}", wall.day, wall.year, wall.hour, wall.minute)
 }
 
 async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -719,41 +803,72 @@ async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let project = require_project(db, &place, &row.project_id, &now_iso(&ctx), LoadOptions::default()).await.ok();
     let Some(project) = project.filter(|p| !p.live.is_null()) else { return none("The webinar is no longer published.") };
-    let session = session_named(&project, &row.session_id);
-    let at = date_parse(&row.starts_at).unwrap_or(0);
+    let session = session_named(&project.settings, &row.session_id);
+    let was = date_parse(&row.starts_at).unwrap_or(0);
+    let at = time_now(session.as_ref(), was, ctx.now());
     let zone = session.as_ref().and_then(|s| s.get("recurrence")).and_then(|r| text(r, "timeZone")).unwrap_or("UTC").to_owned();
-    let zone_name = madops_base::shared::wall_clock::short_zone_name(at, &zone, "en-US").unwrap_or_else(|| zone.clone());
-    let when = format!("{} {zone_name}", spoken_at(at, &zone));
-    let link = watch_url(&all, &project, &row.id)?;
+    let language = place_language(db, &place).await?;
+    let country = place_country(db, &place).await?;
+    let when = words::moment_said(language, at, &zone, country.as_deref());
+    let say = |key: &str| words::words(language, key, &[("name", &project.name), ("when", &when)]);
+    let pass = row.device_hash.as_ref().map(|held| Ok::<_, Error>(device_pass(&all.preview_key()?, &row.id, held))).transpose()?;
+    let link = watch_url(&all, &project, &row.id)? + pass.as_deref().unwrap_or("");
     let type_ = text(&input, "type").unwrap_or("");
+    let end = end_of(session.as_ref(), at);
+    if ![REMINDER_DUE, MISSED].contains(&type_) && end <= ctx.now() {
+        return none("The session is over.");
+    }
     let (key, subject, opening) = if type_ == REGISTERED {
-        ("confirmation".to_owned(), format!("You're registered: {}", project.name), format!("You're registered for {} on {when}.", project.name))
+        ("confirmation".to_owned(), say("server.webinar.registeredSubject"), say("server.webinar.registered"))
     } else if type_ == REGISTERED_AGAIN {
-        if at + duration_of(session.as_ref()) * 60_000 <= ctx.now() {
-            return none("The session is over.");
-        }
-        (
-            format!("link-again:{}", text(&input, "eventId").unwrap_or("")),
-            format!("Your watch link: {}", project.name),
-            format!(
-                "You're registered for {} on {when}. Someone registered again with this email address, so here is your link again. If that wasn't you, you can ignore this email.",
-                project.name
-            ),
+        (format!("link-again:{}", text(&input, "eventId").unwrap_or("")), say("server.webinar.linkAgainSubject"), say("server.webinar.linkAgain"))
+    } else if type_ == MOVED {
+        let moved = one(
+            db,
+            "UPDATE sites_webinar_registrants r SET starts_at = $5, attended_at = NULL, attendance_kept = true, version = version + 1
+              WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND starts_at = $4 AND starts_at <> $5
+                AND NOT EXISTS (SELECT 1 FROM sites_webinar_registrants o WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.project_id = r.project_id AND o.session_id = r.session_id AND o.starts_at = $5 AND lower(o.email) = lower(r.email))
+             RETURNING version::text AS version",
+            params![&place.sub_account_id, &place.account_id, &row.id, iso_ms(was), iso_ms(at)],
         )
+        .await?;
+        let Some(moved) = moved else { return none("They know this time already.") };
+        changed(&ctx, REGISTRANT_KIND, &row.id, Some((&json!({ "startsAt": iso_ms(was) }), row.version)), (&json!({ "startsAt": iso_ms(at) }), moved.i64("version").unwrap_or(0)));
+        plan_reminders(&ctx, db, &row.id, at).await?;
+        plan_over(&ctx, db, &row.id, end).await?;
+        (format!("moved:{}", text(&input, "eventId").unwrap_or("")), say("server.webinar.movedSubject"), say("server.webinar.moved"))
+    } else if type_ == MISSED {
+        let replay = replay_of(&project.settings);
+        if !replay.on || !replay.email || replay.until(end) <= ctx.now() {
+            return none("The replay, or its email, is off.");
+        }
+        let video = match session.as_ref().and_then(|s| text(s, "mode")) {
+            Some("live") => load_room(db, &place, &project.id, &row.session_id, at, false).await?.and_then(|r| r.video_id),
+            _ => session.as_ref().and_then(|s| text(s, "recordingVideoId")).map(str::to_owned),
+        };
+        if !video_ready(&ctx, video.as_deref()).await? {
+            return none("There is no replay to show.");
+        }
+        let last = words::long_day(language, &js::iso_date(replay.until(end) + offset_at(replay.until(end), &zone)), country.as_deref());
+        (format!("missed:{}", iso_ms(at)), say("server.webinar.missedSubject"), words::words(language, "server.webinar.missed", &[("name", &project.name), ("day", &last)]))
     } else {
+        plan_over(&ctx, db, &row.id, end).await?;
         let left = at - ctx.now();
         if left <= 0 {
             return none("The session has started.");
         }
-        let day = left > 2 * 3_600_000;
-        let key = if day { "reminder-day" } else { "reminder-hour" };
-        (
-            key.to_owned(),
-            format!("{}: {}", if day { "Tomorrow" } else { "Starting soon" }, project.name),
-            format!("{} starts {}, on {when}.", project.name, if day { "tomorrow" } else { "within the hour" }),
-        )
+        if at != was || !session.as_ref().is_some_and(|s| is_occurrence(s, at)) {
+            return none("The session no longer takes place then.");
+        }
+        if left > 2 * 3_600_000 {
+            ("reminder-day".to_owned(), say("server.webinar.tomorrowSubject"), say("server.webinar.tomorrow"))
+        } else {
+            ("reminder-hour".to_owned(), say("server.webinar.soonSubject"), say("server.webinar.soon"))
+        }
     };
-    let body = [opening.as_str(), "", &format!("Your personal watch link: {link}"), "", "It opens on the first device you use it on, so please keep it to yourself."].join("\n");
+    let missed = type_ == MISSED;
+    let watch = if missed { words::labelled(language, &say("server.webinar.replayAction"), &link) } else { words::words(language, "server.webinar.link", &[("link", &link)]) };
+    let body = [opening, watch, say("server.webinar.linkNote")].join("\n\n");
     let mut send = Map::new();
     send.insert("to".into(), json!(row.email));
     if let Some(contact) = &row.contact_id {
@@ -762,11 +877,52 @@ async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
     send.insert("subject".into(), json!(subject));
     send.insert("text".into(), json!(body));
     send.insert("purpose".into(), json!("informational:webinars"));
-    send.insert("system".into(), json!({ "action": { "label": "Watch the webinar", "url": link } }));
+    send.insert("system".into(), json!({ "lang": language, "action": { "label": say(if missed { "server.webinar.replayAction" } else { "server.webinar.action" }), "url": link } }));
     match ctx.tools().call_with("email.send", Value::Object(send), NestedCallOptions { key: Some(key), ..NestedCallOptions::default() }).await? {
         CallResult::Ok { .. } => Ok(json!({ "sent": true, "reason": null })),
         CallResult::Err(error) => Err(error.into()),
     }
+}
+
+async fn video_ready(ctx: &Ctx, video: Option<&str>) -> Result<bool, Error> {
+    let Some(video) = video else { return Ok(false) };
+    Ok(ctx.tools().call(VIDEO_GET, json!({ "id": video })).await?.data().and_then(|v| text(v, "status")) == Some("ready"))
+}
+
+async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let nothing = |reason: &str| Ok(kept(&ctx, json!({ "attendance": null, "reason": reason })));
+    let Some(record_id) = text(&input, "recordId").filter(|_| text(&input, "recordKind") == Some(REGISTRANT_KIND)) else { return nothing("The event names no registrant.") };
+    let found = one(db, &format!("{REGISTRANT} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3"), params![&place.sub_account_id, &place.account_id, record_id]).await?;
+    let Some(row) = found.as_ref().map(registrant_of) else { return nothing("The registration is gone.") };
+    let project = require_project(db, &place, &row.project_id, &now_iso(&ctx), LoadOptions::default()).await.ok();
+    let Some(project) = project.filter(|p| !p.live.is_null()) else { return nothing("The webinar is no longer published.") };
+    let session = session_named(&project.settings, &row.session_id);
+    let Some(session) = session.as_ref() else { return nothing("The session was removed.") };
+    let at = time_now(Some(session), date_parse(&row.starts_at).unwrap_or(0), ctx.now());
+    let (end, now) = (end_of(Some(session), at), ctx.now());
+    if now < end {
+        plan_over(&ctx, db, &row.id, end).await?;
+        return nothing("The session is not over yet.");
+    }
+    let room = if text(session, "mode") == Some("live") { load_room(db, &place, &project.id, &row.session_id, at, false).await? } else { None };
+    let waits = !over(Some(session), at, now);
+    if !held(Some(session), at, room.as_ref(), now) {
+        if !waits {
+            return nothing("The session never took place.");
+        }
+        plan_over(&ctx, db, &row.id, now + KEEP_EVERY_MS).await?;
+        return nothing("The host has not ended the session yet.");
+    }
+    let attended = row.attended_at.is_some();
+    if !attended && waits && replay_of(&project.settings).on && room.as_ref().is_some_and(|r| r.recording) && !video_ready(&ctx, room.as_ref().and_then(|r| r.video_id.as_deref())).await? {
+        plan_over(&ctx, db, &row.id, now + KEEP_EVERY_MS).await?;
+        return nothing("The replay is not ready yet.");
+    }
+    let data = json!({ "webinarId": project.id, "sessionId": row.session_id, "startsAt": iso_ms(at), "contactId": row.contact_id });
+    ctx.activity.event(registrant_event(if attended { ATTENDED } else { MISSED }, &row.id, data));
+    Ok(json!({ "attendance": if attended { "attended" } else { "missed" }, "reason": null }))
 }
 
 async fn keep(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -826,6 +982,11 @@ async fn keep(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "videoId": video_id, "skipped": null }))
 }
 
+fn webinar_named(input: &Value) -> String {
+    let token = bare_token(text(input, "token").unwrap_or(""));
+    webinar_of_token(token).unwrap_or_else(|| token.to_owned())
+}
+
 fn webinar_visitor(token: fn(&Value) -> String, may_call: Vec<&'static str>) -> VisitorEntry {
     VisitorEntry {
         turnstile: false,
@@ -862,7 +1023,7 @@ pub fn tools() -> Vec<Tool> {
             title: "Create a webinar",
             description: "Creates a webinar as an unpublished draft in the Brand's styles: a project with registration, confirmation and watch pages, and its sessions, each starting once (startsAt) or repeating by a rule (recurrence: an iCalendar RRULE such as FREQ=WEEKLY;BYDAY=TU, a local time such as 18:00 and a named time zone), run live in the live room or played from a course video (mode recording, recordingVideoId). Change the pages with sites.pages.*, the sessions with sites.webinars.sessions.update, and publish with sites.projects.publish.",
             input: z::object([("name", z::string().trim().min(1).max(255.0)), ("sessions", z::array(session_in_schema()).max(50).optional())]),
-            output: z::object([("project", project()), ("webinarId", ID.clone()), ("sessions", z::array(session_out_schema())), ("registrants", z::number().int())]),
+            output: z::object([("project", project()), ("webinarId", ID.clone()), ("sessions", z::array(session_out_schema())), ("replay", replay_schema()), ("registrants", z::number().int())]),
             tables: vec!["sites_projects", "sites_versions"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Create },
@@ -874,7 +1035,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.webinars.get",
             title: "Read a webinar",
-            description: "A webinar: its sessions (one-off or repeating, live or a recording) and how many people registered.",
+            description: "A webinar: its sessions (one-off or repeating, live or a recording), its replay (whether registrants can watch it after the session, for how many days, and whether those who missed it are emailed it) and how many people registered.",
             input: z::object([("webinarId", ID.clone())]),
             output: webinar_out_schema(),
             action_class: ActionClass::Read,
@@ -886,8 +1047,8 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.webinars.registrants.list",
             title: "List a webinar's registrants",
-            description: "A webinar's registrants, newest first, or one session's: each with the occurrence they registered for, their Contact and email, when they registered and whether they opened their watch link. They follow the caller's Record visibility: one whose Contact the Role does not show is left out, and an email the Role hides stays hidden (null), as does an erased registrant's.",
-            input: z::object([("webinarId", ID.clone()), ("sessionId", ID.clone().optional()), ("cursor", z::string().optional()), ("limit", z::coerce_number().int().min(1.0).max(200.0).optional())]),
+            description: "A webinar's registrants, newest first, or one session's: each with the occurrence they registered for, their Contact and email, when they registered, whether they opened their watch link, and whether they attended (they were let in while it was on) or missed it (it took place without them); attendance lists only the ones who did either, and counts says how many. They follow the caller's Record visibility: one whose Contact the Role does not show is left out, and an email the Role hides stays hidden (null), as does an erased registrant's.",
+            input: z::object([("webinarId", ID.clone()), ("sessionId", ID.clone().optional()), ("attendance", z::enumeration(&["attended", "missed"]).optional()), ("cursor", z::string().optional()), ("limit", z::coerce_number().int().min(1.0).max(200.0).optional())]),
             output: z::object([
                 (
                     "registrants",
@@ -899,8 +1060,11 @@ pub fn tools() -> Vec<Tool> {
                         ("email", z::string().nullable()),
                         ("registeredAt", instant()),
                         ("openedAt", instant().nullable()),
+                        ("attendedAt", instant().nullable()),
+                        ("attendance", z::enumeration(&["registered", "attended", "missed"])),
                     ])),
                 ),
+                ("counts", z::object([("all", z::number().int()), ("attended", z::number().int()), ("missed", z::number().int())])),
                 ("cursor", z::string().nullable()),
             ]),
             action_class: ActionClass::Read,
@@ -912,7 +1076,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.webinars.sessions.update",
             title: "Change a webinar's sessions",
-            description: "Sets a webinar's sessions, at once: each starts once (startsAt) or repeats by a rule (recurrence: rule, timeZone, local startsAt), runs live or plays a course video (recordingVideoId), and keeps its id when named. People registered for a session keep their seat and link.",
+            description: "Sets a webinar's sessions, at once: each starts once (startsAt) or repeats by a rule (recurrence: rule, timeZone, local startsAt), runs live or plays a course video (recordingVideoId), and keeps its id when named. People registered for a session keep their seat and link: when it moves before it has taken place, each is emailed the new time once, and their reminders follow.",
             input: z::object([("webinarId", ID.clone()), ("sessions", z::array(session_in_schema()).max(50))]),
             output: webinar_out_schema(),
             tables: vec!["sites_projects"],
@@ -921,6 +1085,19 @@ pub fn tools() -> Vec<Tool> {
             includes: vec![VIDEO_GET],
             examples: vec![json!({ "webinarId": EXAMPLE_ID, "sessions": [{ "startsAt": "2026-12-01T17:00:00.000Z", "mode": "live" }] })],
             handler: handler(update),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.webinars.replay.update",
+            title: "Change a webinar's replay",
+            description: "Whether a webinar's registrants can watch it again after each session, on their own watch link (on), for how many days from its end (days), and whether the ones who missed it are emailed the replay once it is ready (email). A live session has a replay only when its host recorded it.",
+            input: z::object([("webinarId", ID.clone()), ("on", z::boolean().optional()), ("days", z::number().int().min(1.0).max(365.0).optional()), ("email", z::boolean().optional())]),
+            output: webinar_out_schema(),
+            tables: vec!["sites_projects"],
+            action_class: ActionClass::Reversible,
+            permission: Permission { module: MODULE, action: RoleAction::Edit },
+            examples: vec![json!({ "webinarId": EXAMPLE_ID, "days": 14 }), json!({ "webinarId": EXAMPLE_ID, "on": false })],
+            handler: handler(update_replay),
             ..Tool::default()
         }),
         record_tool(Tool {
@@ -936,9 +1113,9 @@ pub fn tools() -> Vec<Tool> {
                 ("lastName", z::string().trim().max(100.0).optional()),
             ]),
             output: z::object([("registrantId", ID.clone()), ("contactId", z::null()), ("watchUrl", z::string().nullable())]),
-            tables: vec!["sites_webinar_registrants"],
+            tables: vec!["sites_webinar_registrants", "engine.scheduled_event"],
             action_class: ActionClass::Irreversible,
-            undo: UndoRule::none("A registration stays; the Contact can be untagged."),
+            undo: UndoRule::None { none: "A registration stays.", leaves: vec![REGISTRANT_KIND] },
             permission: Permission { module: MODULE, action: RoleAction::Create },
             principals: vec![PrincipalKind::Visitor],
             attempt_limits: std::iter::once(link_again()).chain(VISITOR_SENDS.iter().cloned()).collect(),
@@ -950,8 +1127,8 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.webinars.watch",
             title: "Open a webinar watch link",
-            description: "The watch page, opened from a registrant's personal link, the one emailed to them (its token), on a device (deviceToken, which the page keeps): the first device to open the link is the registrant's, and any other is refused. A live session's room opens 10 minutes before its start, once its host has started it (roomUrl, a room token minted for this visit); once its host has started it recording, the page says so before and during the session (recordingNotice); a recording plays as if live once its start has come (stream, a signed link minted for this visit that lasts until the broadcast's end), from the minute the visitor joins (positionSeconds), never ahead. Two hours after the occurrence's scheduled end the link opens neither, even if its host never ended the room (ended).",
-            input: z::object([("token", z::string().max(200.0)), ("deviceToken", z::string().min(8).max(200.0))]),
+            description: "The watch page, opened from a registrant's personal link, the one emailed to them (its token), on a device (deviceToken, which the page keeps): the first device to open the link is the registrant's, and any other is refused until a link emailed since (a reminder, or sites.webinars.links.send) opens on it, which moves the seat there. A live session's room opens 10 minutes before its start, once its host has started it (roomUrl, a room token minted for this visit); once its host has started it recording, the page says so before and during the session (recordingNotice); a recording plays as if live once its start has come (stream, a signed link minted for this visit that lasts until the broadcast's end), from the minute the visitor joins (positionSeconds), never ahead. Two hours after the occurrence's scheduled end the link opens neither, even if its host never ended the room (ended).",
+            input: z::object([("token", bearer_text(z::string().max(200.0))), ("deviceToken", bearer_text(z::string().min(8).max(200.0)))]),
             output: z::object([
                 ("admitted", z::boolean()),
                 ("positionSeconds", z::number()),
@@ -960,22 +1137,34 @@ pub fn tools() -> Vec<Tool> {
                 ("recordingNotice", z::boolean()),
                 ("stream", watch_stream().nullable()),
                 ("ended", z::boolean()),
+                ("replay", z::object([("until", instant())]).nullable()),
             ]),
             tables: vec!["sites_webinar_registrants"],
             action_class: ActionClass::Irreversible,
-            undo: UndoRule::none("A watch link stays with the device that first opened it."),
+            undo: UndoRule::none("A watch link stays with the device that opened it."),
             permission: Permission { module: MODULE, action: RoleAction::View },
             principals: vec![PrincipalKind::Visitor],
             includes: vec![VIDEO_REPLAY],
-            visitor: Some(webinar_visitor(
-                |input| {
-                    let token = text(input, "token").unwrap_or("");
-                    webinar_of_token(token).unwrap_or_else(|| token.to_owned())
-                },
-                vec![VIDEO_REPLAY],
-            )),
+            visitor: Some(webinar_visitor(webinar_named, vec![VIDEO_REPLAY])),
             examples: vec![json!({ "token": format!("{}{}", "0".repeat(32), "A".repeat(43)), "deviceToken": "device-token-1" })],
             handler: handler(watch),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.webinars.links.send",
+            title: "Email a webinar watch link again",
+            description: "The watch page's way on for someone whose link (token) was first opened on another device: emails the link again to the address the registration holds, to that address alone, at most three times an hour. The link in that email opens on the device it is next opened on, which is the registrant's from then on.",
+            input: z::object([("token", bearer_text(z::string().max(200.0)))]),
+            output: z::object([("requested", z::boolean())]),
+            tables: vec!["sites_webinar_registrants"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("An email that went cannot be called back."),
+            permission: Permission { module: MODULE, action: RoleAction::View },
+            principals: vec![PrincipalKind::Visitor],
+            attempt_limits: std::iter::once(link_again()).chain(VISITOR_SENDS.iter().cloned()).collect(),
+            visitor: Some(webinar_visitor(webinar_named, vec![])),
+            examples: vec![json!({ "token": format!("{}{}", "0".repeat(32), "A".repeat(43)) })],
+            handler: handler(send_link),
             ..Tool::default()
         }),
         record_tool(Tool {
@@ -1010,18 +1199,37 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.webinars.email",
             title: "Email a webinar's registrant",
-            description: "The platform's own job: emails a registrant their confirmation when they register, their link again when someone registers again with their address, and a reminder a day and an hour before their session, each with their personal watch link, to the registration's own address, as the Sub-account. It reads the registration and the webinar itself, never anything from the event, and sends nothing for a webinar no longer published, a reminder for a session already started or a link again for one already over.",
+            description: "The platform's own job: emails a registrant their confirmation when they register, their link again when someone registers again with their address, the new time once when their session moves, a reminder a day and an hour before their session, and the replay once they missed it (unless the webinar turned that off, or has no replay), each with their personal watch link, to the registration's own address, as the Sub-account. It reads the registration and the webinar itself, never anything from the event, and sends nothing for a webinar no longer published, a reminder for a session already started or a link again for one already over.",
             input: event_job_input(),
             output: z::object([("sent", z::boolean()), ("reason", z::string().nullable())]),
-            tables: vec!["email_messages"],
+            tables: vec!["email_messages", "sites_webinar_registrants"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("An email that went cannot be called back."),
             permission: Permission { module: MODULE, action: RoleAction::View },
             principals: vec![PrincipalKind::System],
-            on_events: vec![REGISTERED, REGISTERED_AGAIN, REMINDER_DUE],
-            platform_calls: vec!["email.send"],
+            on_events: vec![REGISTERED, REGISTERED_AGAIN, REMINDER_DUE, MOVED, MISSED],
+            when_paused: Some(WhenPaused::Hold),
+            platform_calls: vec!["email.send", VIDEO_GET],
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": REGISTERED, "recordKind": REGISTRANT_KIND, "recordId": EXAMPLE_ID })],
             handler: handler(email),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.webinars.attendance.settle",
+            title: "Settle who attended a webinar",
+            description: "The platform's own job, once a registrant's session is over: says whether they attended or missed it (sites.webinar.attended or sites.webinar.missed, which start Workflows). Where the replay is on, those who missed a recorded live session are told once its recording can be watched, two hours after the session at the latest. A live session its host never started was missed by nobody.",
+            input: event_job_input(),
+            output: z::object([("attendance", z::enumeration(&["attended", "missed"]).nullable()), ("reason", z::string().nullable())]),
+            tables: vec!["engine.scheduled_event"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("What Workflows and emails did about it stays."),
+            permission: Permission { module: MODULE, action: RoleAction::View },
+            principals: vec![PrincipalKind::System],
+            on_events: vec![SESSION_OVER],
+            when_paused: Some(WhenPaused::Hold),
+            platform_calls: vec![VIDEO_GET],
+            examples: vec![json!({ "eventId": EXAMPLE_ID, "type": SESSION_OVER, "recordKind": REGISTRANT_KIND, "recordId": EXAMPLE_ID })],
+            handler: handler(settle),
             ..Tool::default()
         }),
         record_tool(Tool {

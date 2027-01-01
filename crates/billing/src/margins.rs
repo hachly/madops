@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::seams::declared::billing::{PlanMargins, PlanMarginsRead, TrialTerms, TrialTermsRead};
+use madops_base::seams::declared::billing::{PlanMargins, PlanMarginsRead, PlanStanding, PlanStandingRead, TrialTerms, TrialTermsRead};
 
 use crate::deps::{Billing, deps_of};
 
@@ -38,6 +38,26 @@ impl PlanMarginsRead for MarginsByPlan {
             return Ok(None);
         };
         Ok(by_id.into_iter().find(|(p, _)| *p == id).map(|(_, m)| m))
+    }
+}
+
+pub struct StandingOfPlan;
+
+#[async_trait]
+impl PlanStandingRead for StandingOfPlan {
+    async fn standing(&self, account_id: &str, db: &Db) -> Result<PlanStanding, Error> {
+        let found = db
+            .query(
+                "SELECT b.status IN ('trialing', 'active', 'past_due') AND NOT billing.plan_is_free(b.plan_id) AS paid,
+                        greatest(b.trial_ends_at, (SELECT max(i.period_end) FROM billing.invoices i WHERE i.account_id = b.account_id AND billing.plan_is_free(i.plan_id) IS NOT TRUE),
+                                 (SELECT max(e.at) FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+                                   WHERE l.account_id = b.account_id AND l.record_kind = 'billing-subscription' AND l.record_id = b.subscription_id
+                                     AND l.before->>'status' IN ('trialing', 'active', 'past_due') AND NOT billing.plan_is_free(l.before->>'planId'))) AS ended_at
+                   FROM billing.accounts b WHERE b.account_id = $1",
+                &[Param::from(account_id)],
+            )
+            .await?;
+        Ok(found.first().map_or(PlanStanding { paid: false, ended_at: None }, |r| PlanStanding { paid: r.bool("paid") == Some(true), ended_at: r.ms("ended_at") }))
     }
 }
 

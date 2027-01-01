@@ -7,15 +7,21 @@ use std::collections::{BTreeSet, HashMap};
 use madops_base_core::context::Ctx;
 use madops_base_core::db::{Db, Param, Row};
 use madops_base_core::error::{Error, ToolError};
+use madops_base_core::js::date_read;
 use madops_base_core::json::{JsonObject, iso_ms, num, same_value, stringify};
 use madops_base_core::visibility::RecordVisibility;
 use madops_base_shared::js;
 use madops_base_shared::local_time::{SANE_YEARS, in_sane_years};
-use madops_base_shared::wall_clock::is_local_date;
+use madops_base_shared::wall_clock::{Written, instant_at, is_local_date, is_time_zone, written_date};
+use madops_base_shared::{MoneyTextErrorReason, number_format_of};
 use serde_json::{Map, Value, json};
 
+use crate::cells::yes_or_no;
+use crate::choices::names_nothing;
+use crate::country::PlaceMoneyText;
 use crate::helpers::{can_parse_url, js_date_parse};
-use crate::util::{Place, derived_id, invalid, row_iso, row_version, rows, text};
+use crate::merge_fields::{is_money, merge_text};
+use crate::util::{Place, derived_id, invalid, json_object, row_iso, row_version, rows, text};
 
 pub const FIELD_TYPES: [&str; 16] = [
     "text",
@@ -47,6 +53,9 @@ pub struct FieldDef {
     pub required: bool,
     pub options: Vec<String>,
     pub option_images: Value,
+    pub former_options: JsonObject,
+    pub money: Option<PlaceMoneyText>,
+    pub zone: String,
     pub formula: Option<Value>,
     pub condition: Option<Value>,
     pub deleted_at: Option<String>,
@@ -66,8 +75,48 @@ impl FieldDef {
         self.condition.as_ref()?.get("fieldId")?.as_str()
     }
 
-    pub fn is_live(&self) -> bool {
-        self.deleted_at.is_none()
+    pub fn option_called(&self, text: &str) -> Option<String> {
+        let wanted = js::to_lower(js::trim(text));
+        let called = |name: &str| js::to_lower(name) == wanted;
+        self.options.iter().find(|o| called(o)).cloned().or_else(|| {
+            let (_, now) = self.former_options.iter().find(|(old, _)| called(old))?;
+            now.as_str().filter(|now| self.options.iter().any(|o| o == now)).map(str::to_owned)
+        })
+    }
+
+    pub fn takes_currency(&self, currency: &str) -> bool {
+        currency.is_empty() || self.money.as_ref().is_none_or(|m| m.currency.is_empty() || m.currency == currency)
+    }
+
+    pub fn number_in(&self, text: &str) -> Result<f64, Option<String>> {
+        if js::trim(text).is_empty() {
+            return Err(None);
+        }
+        let plain = Some(js::number(text)).filter(|n| n.is_finite());
+        if let Some(n) = plain.filter(|_| self.type_ != "money") {
+            return Ok(n);
+        }
+        let reader = self.money.clone().unwrap_or_else(|| PlaceMoneyText { currency: String::new(), format: number_format_of(None) });
+        match reader.read(text) {
+            Ok(micros) => Ok(micros as f64 / 1e6),
+            Err(error) => plain.ok_or((error.reason == MoneyTextErrorReason::Currency && self.type_ == "money").then_some(error.message)),
+        }
+    }
+
+    fn own_time(&self, text: &str) -> Option<String> {
+        let (at, false) = date_read(text).filter(|_| text.contains(':'))? else { return None };
+        let wall = iso_ms(at);
+        in_sane_years(&wall).then(|| iso_ms(instant_at(&wall[..10], &wall[11..19], &self.zone) + at.rem_euclid(1000)))
+    }
+
+    pub fn asked_value(&self, value: &Value) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(items.iter().map(|item| self.asked_value(item)).collect()),
+            Value::String(text) if index_type_of(&self.type_) == "number" => self.number_in(text).map_or_else(|_| value.clone(), num),
+            Value::String(text) if self.type_ == "datetime" => self.own_time(text).map_or_else(|| value.clone(), Value::String),
+            Value::String(text) => self.option_called(text).map_or_else(|| value.clone(), Value::String),
+            _ => value.clone(),
+        }
     }
 }
 
@@ -81,7 +130,7 @@ pub fn index_type_of(type_: &str) -> &'static str {
 }
 
 pub fn field_out(def: &FieldDef) -> Value {
-    json!({
+    let mut out = json!({
         "id": def.id,
         "key": def.key,
         "kind": def.kind,
@@ -93,21 +142,30 @@ pub fn field_out(def: &FieldDef) -> Value {
         "optionImages": def.option_images,
         "formula": def.formula.clone().unwrap_or(Value::Null),
         "condition": def.condition.clone().unwrap_or(Value::Null),
-    })
+    });
+    if !def.former_options.is_empty() {
+        out["formerOptions"] = Value::Object(def.former_options.clone());
+    }
+    out
 }
 
 pub fn field_snapshot(def: &FieldDef) -> Value {
     let mut out = field_out(def);
     if let Value::Object(map) = &mut out {
+        map.remove("formerOptions");
         map.insert("deletedAt".into(), def.deleted_at.clone().map_or(Value::Null, Value::String));
     }
     out
 }
 
-pub const FIELD_COLUMNS: &str = "id, key, kind, name, type, folder_id, required, options, option_images, formula, condition, deleted_at, version";
+pub const FIELD_COLUMNS: &str = "id, key, kind, name, type, folder_id, required, options, option_images, former_options, formula, condition, deleted_at, version,
+     CASE WHEN type IN ('money', 'datetime') THEN (SELECT jsonb_build_object('currency', c.currency, 'country', c.country, 'zone', c.time_zone) FROM client_settings c
+       WHERE c.sub_account_id = field_definitions.sub_account_id AND c.account_id = field_definitions.account_id) END AS place";
 
 pub fn to_def(row: &Row) -> FieldDef {
     let nonnull = |v: Value| if v.is_null() { None } else { Some(v) };
+    let settings = json_object(&row.value("place"));
+    let place = |key: &str| settings.get(key).and_then(Value::as_str);
     FieldDef {
         id: row.string("id"),
         key: row.string("key"),
@@ -118,6 +176,9 @@ pub fn to_def(row: &Row) -> FieldDef {
         required: row.bool("required").unwrap_or(false),
         options: row.value("options").as_array().map_or_else(Vec::new, |o| o.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
         option_images: nonnull(row.value("option_images")).unwrap_or_else(|| Value::Object(Map::new())),
+        former_options: json_object(&row.value("former_options")),
+        money: (row.string("type") == "money").then(|| PlaceMoneyText { currency: place("currency").unwrap_or("USD").to_owned(), format: number_format_of(place("country")) }),
+        zone: place("zone").filter(|zone| is_time_zone(zone)).unwrap_or("UTC").to_owned(),
         formula: nonnull(row.value("formula")),
         condition: nonnull(row.value("condition")),
         deleted_at: row_iso(row, "deleted_at"),
@@ -224,13 +285,8 @@ fn article(word: &str) -> &'static str {
     if word.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
 }
 
-fn is_id_shaped(text: &str) -> bool {
+pub(crate) fn is_id_shaped(text: &str) -> bool {
     text.len() == 36 && text.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
-}
-
-fn pick_option(def: &FieldDef, value: &Value) -> Option<String> {
-    let wanted = js::to_lower(js::trim(value.as_str()?));
-    def.options.iter().find(|o| js::to_lower(o) == wanted).cloned()
 }
 
 pub fn check_value(def: &FieldDef, value: &Value, path: &str) -> Result<Value, ToolError> {
@@ -253,7 +309,11 @@ pub fn check_value(def: &FieldDef, value: &Value, path: &str) -> Result<Value, T
         "number" | "money" => {
             let n = match value {
                 Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
-                Value::String(s) if !js::trim(s).is_empty() => js::number(s),
+                Value::String(s) => match def.number_in(s) {
+                    Ok(n) => n,
+                    Err(Some(why)) => return Err(refuse(why)),
+                    Err(None) => f64::NAN,
+                },
                 _ => f64::NAN,
             };
             if !n.is_finite() {
@@ -276,18 +336,19 @@ pub fn check_value(def: &FieldDef, value: &Value, path: &str) -> Result<Value, T
             Value::Bool(_) => Ok(value.clone()),
             _ => Err(refuse("give true or false.".into())),
         },
-        "single-choice" => match pick_option(def, value) {
+        "single-choice" => match value.as_str().and_then(|text| def.option_called(text)) {
             Some(found) => Ok(Value::String(found)),
             None => Err(refuse(format!("{} is not one of its options: {}.", stringify(value), def.options.join(", ")))),
         },
         "multiple-choice" => {
             let list = match value {
                 Value::Array(items) => items.clone(),
+                Value::String(text) => def.choices(text).into_iter().map(Value::String).collect(),
                 other => vec![other.clone()],
             };
             let mut out: Vec<String> = Vec::new();
             for item in &list {
-                let Some(found) = pick_option(def, item) else {
+                let Some(found) = item.as_str().and_then(|text| def.option_called(text)) else {
                     return Err(refuse(format!("{} is not one of its options: {}.", stringify(item), def.options.join(", "))));
                 };
                 if !out.contains(&found) {
@@ -331,7 +392,7 @@ pub fn check_value(def: &FieldDef, value: &Value, path: &str) -> Result<Value, T
             if !in_sane_years(value.as_str().unwrap_or("")) {
                 return Err(refuse(format!("give a date and time between the years {} and {}, such as 2026-11-04T15:30:00Z.", SANE_YEARS.from, SANE_YEARS.to)));
             }
-            Ok(Value::String(iso_ms(at)))
+            Ok(Value::String(value.as_str().and_then(|t| def.own_time(t)).unwrap_or_else(|| iso_ms(at))))
         }
         "users" => {
             let list = match value {
@@ -497,6 +558,49 @@ pub fn values_by_key(defs: &[FieldDef], stored: &JsonObject, hidden: &BTreeSet<S
     out
 }
 
+fn filled(def: &FieldDef, value: &Value) -> Option<Value> {
+    let kind = def.type_.as_str();
+    if ["multiple-choice", "users"].contains(&kind) {
+        return match value.as_str() {
+            Some(text) if names_nothing(text) => None,
+            _ => Some(value.clone()),
+        };
+    }
+    if value.as_object().is_some_and(Map::is_empty) {
+        return None;
+    }
+    let bought = merge_text(value, None).filter(|names| kind != "checkbox" && !names.is_empty()).map_or(Value::Bool(true), Value::String);
+    let one = match value.as_array().map(Vec::as_slice) {
+        Some([]) => return None,
+        Some(items) if items.iter().all(|item| item.get("priceId").is_some()) => &bought,
+        Some([only]) => only,
+        _ => value,
+    };
+    let text = |value: &Value| merge_text(value, None).filter(|text| !text.is_empty());
+    if ["text", "long-text", "rich-text"].contains(&kind) {
+        return Some(text(one).map_or_else(|| value.clone(), Value::String));
+    }
+    if one.as_str().is_some_and(|text| js::trim(text).is_empty()) {
+        return None;
+    }
+    let turned = match (kind, one) {
+        ("checkbox", _) => text(one).as_deref().and_then(yes_or_no).map(Value::Bool),
+        ("number" | "money", _) => is_money(one).map(|(micros, currency)| if def.takes_currency(currency) { num(micros / 1e6) } else { json!(format!("{currency} {}", js::number_string(micros / 1e6))) }),
+        ("date", Value::String(written)) if !is_local_date(&js::slice(written, 0, Some(10))) => match written_date(written, None) {
+            Some(Written::Date(date)) => Some(Value::String(date.to_string())),
+            _ => None,
+        },
+        (_, Value::Number(_) | Value::Bool(_)) => text(one).map(Value::String),
+        _ => None,
+    };
+    Some(turned.unwrap_or_else(|| one.clone()))
+}
+
+pub fn filled_values(defs: &[FieldDef], given: &JsonObject) -> JsonObject {
+    let def = |key: &String| defs.iter().find(|d| &d.key == key && d.deleted_at.is_none());
+    given.iter().filter_map(|(key, value)| def(key).map_or_else(|| Some(value.clone()), |def| filled(def, value)).map(|value| (key.clone(), value))).collect()
+}
+
 pub fn apply_values(defs: &[FieldDef], stored: &JsonObject, given: &JsonObject, hidden: &BTreeSet<String>, path: &str) -> Result<JsonObject, ToolError> {
     let mut next = stored.clone();
     for (key, value) in given {
@@ -512,13 +616,6 @@ pub fn apply_values(defs: &[FieldDef], stored: &JsonObject, given: &JsonObject, 
         }
     }
     Ok(next)
-}
-
-pub fn condition_holds(defs: &[FieldDef], def: &FieldDef, values: &JsonObject) -> bool {
-    match &def.condition {
-        None => true,
-        Some(condition) => matches_condition(condition, &with_calculated(defs, values)),
-    }
 }
 
 fn matches_condition(condition: &Value, values: &JsonObject) -> bool {
@@ -553,12 +650,11 @@ pub fn check_required(defs: &[FieldDef], values: &JsonObject, path: &str, before
                 continue;
             }
         }
-        if let Some(before) = before {
-            if empty(before.get(&def.id)) {
-                continue;
-            }
-        }
-        if empty(values.get(&def.id)) {
+        let excused = match before {
+            Some(before) => empty(before.get(&def.id)),
+            None => def.type_ == "file",
+        };
+        if !excused && empty(values.get(&def.id)) {
             return Err(invalid(format!("{path}.{}", def.key), format!("{} is required.", def.name)));
         }
     }
@@ -670,7 +766,7 @@ pub async fn reindex_field(db: &Db, place: &Place, kind: &str, defs: &[FieldDef]
         &[text(&place.sub_account_id), text(&place.account_id), text(kind)],
     )
     .await?;
-    let all: Vec<StoredFields> = stored.iter().map(|r| StoredFields { id: r.string("record_id"), fields: crate::util::json_object(&r.value("fields")) }).collect();
+    let all: Vec<StoredFields> = stored.iter().map(|r| StoredFields { id: r.string("record_id"), fields: json_object(&r.value("fields")) }).collect();
     for chunk in all.chunks(1000) {
         reindex(db, place, kind, chunk, defs).await?;
     }

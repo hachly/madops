@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Skeleton, Switch } from '@mados/ui';
+import { Button, Icon, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Skeleton, Switch } from '@mados/ui';
 import { CalendarSync, ChevronDown, Plus, TriangleAlert, Video } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { DateTimeInput } from '../../shared/date-input.tsx';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
-import { fromZonedInput } from '../../i18n/format.ts';
 import { ReadError, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard } from '../../settings/section.tsx';
-import { openSignInWindow, type SignInWindow } from '../../shared/sign-in-window.ts';
+import { BusyIcon, CONNECTING, useSignInWait } from '../../shared/sign-in-wait.tsx';
 import { googleFeatureOf, useGoogleDisclosure } from '../../shared/google-disclosure.tsx';
 import type { Clash, Connection } from './types.ts';
 
@@ -44,40 +44,39 @@ function useConnect() {
   const api = useApi();
   const { change } = useSettingsChange();
   const [connecting, setConnecting] = useState<Connecting | null>(null);
-  const open = useRef<SignInWindow | null>(null);
-  useEffect(() => () => open.current?.cancel(), []);
+  const [from, setFrom] = useState<string | null>(null);
+  const wait = useSignInWait();
 
-  const start = (provider: string, kind: 'calendar' | 'video') => {
-    open.current?.cancel();
+  const start = async (provider: string, kind: 'calendar' | 'video', button: string) => {
+    setFrom(button);
     setConnecting({ provider, kind, problem: null, blockedUrl: null });
-    const signIn = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-calendar-approval',
       type: 'calendar-sign-in',
       ask: () => api.call('calendars.connections.approval', { provider, kind }),
       onBlocked: (url) => setConnecting((now) => (now ? { ...now, blockedUrl: url } : now)),
     });
-    open.current = signIn;
-    void signIn.result.then(async (outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      if (outcome.kind === 'closed') return setConnecting((now) => (now?.problem ? now : null));
-      if (outcome.kind === 'failed') return setConnecting({ provider, kind, problem: outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error), blockedUrl: null });
-      if (outcome.kind === 'refused') return setConnecting({ provider, kind, problem: outcome.reason ?? t('calendars.sync.noCode'), blockedUrl: null });
-      const done = await change({
-        tool: 'calendars.connections.connect',
-        input: { provider, kind, code: outcome.code, state: outcome.state },
-        manage: false,
-        done: () => t('calendars.sync.connected', { provider: providerName(t, provider) }),
-        refresh: SYNC_READS,
-        onError: (error) => {
-          setConnecting({ provider, kind, problem: error.message, blockedUrl: null });
-          return true;
-        },
-      });
-      if (done.ok) setConnecting(null);
+    if (outcome === null) return;
+    if (outcome.kind === 'closed') return setConnecting((now) => (now?.problem ? now : null));
+    if (outcome.kind === 'failed') return setConnecting({ provider, kind, problem: outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error), blockedUrl: null });
+    if (outcome.kind === 'refused') return setConnecting({ provider, kind, problem: outcome.reason ?? t('calendars.sync.noCode'), blockedUrl: null });
+    const live = wait.connect();
+    const done = await change({
+      tool: 'calendars.connections.connect',
+      input: { provider, kind, code: outcome.code, state: outcome.state },
+      manage: false,
+      done: () => t('calendars.sync.connected', { provider: providerName(t, provider) }),
+      refresh: SYNC_READS,
+      onError: (error) => {
+        if (live()) setConnecting({ provider, kind, problem: error.message, blockedUrl: null });
+        return live();
+      },
     });
+    if (!live()) return;
+    wait.rest();
+    if (done.ok) setConnecting(null);
   };
-  return { connecting, start, dismiss: () => setConnecting(null) };
+  return { connecting, connectingNow: wait.phase === 'connecting', busy: wait.busy, ringing: (button: string) => wait.busy && from === button, start, dismiss: () => setConnecting(null) };
 }
 
 export function CalendarConnections({ header }: { header: (actions: ReactNode) => ReactNode }) {
@@ -86,9 +85,9 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
   const clashes = useToolQuery('calendars.clashes.list', { status: 'open' });
   const live = (connections.data?.connections ?? []).filter((c) => c.status !== 'disconnected');
   const startable = (connections.data?.providers ?? []).filter((p) => p.approval);
-  const { connecting, start: startNow, dismiss } = useConnect();
+  const { connecting, connectingNow, busy, ringing, start: startNow, dismiss } = useConnect();
   const disclosure = useGoogleDisclosure();
-  const start = (provider: string, kind: 'calendar' | 'video') => disclosure.ask(googleFeatureOf(provider), () => startNow(provider, kind));
+  const start = (provider: string, kind: 'calendar' | 'video', button: string) => disclosure.ask(googleFeatureOf(provider), () => void startNow(provider, kind, button));
   const scheduling = startable.find(p => p.includesGoogleMeet);
   const meetOf = (c: Connection) => (c.provider === 'google' && c.kind === 'calendar' ? live.find((m) => m.provider === 'google-meet' && m.userId === c.userId) ?? null : null);
   const shown = live.filter((c) => !(c.provider === 'google-meet' && live.some((g) => g.provider === 'google' && g.kind === 'calendar' && g.userId === c.userId)));
@@ -96,15 +95,15 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
     startable.length === 0 ? null : (
       <Menu>
         <MenuTrigger asChild>
-          <Button variant="primary" disabled={connecting !== null && connecting.problem === null} data-testid="calendar-connect">
-            <Icon icon={Plus} size="sm" />
+          <Button variant="primary" disabled={busy} aria-busy={ringing('menu') || undefined} data-testid="calendar-connect">
+            <BusyIcon busy={ringing('menu')} icon={Plus} />
             {t('calendars.sync.connect')}
             <Icon icon={ChevronDown} size="sm" />
           </Button>
         </MenuTrigger>
         <MenuContent align="end">
           {startable.map((p) => (
-            <MenuItem key={`${p.kind}-${p.name}`} onSelect={() => start(p.name, p.kind)} data-testid={`calendar-connect-${p.name}`}>
+            <MenuItem key={`${p.kind}-${p.name}`} onSelect={() => start(p.name, p.kind, 'menu')} data-testid={`calendar-connect-${p.name}`}>
               <Icon icon={p.kind === 'video' ? Video : CalendarSync} size="sm" className="text-text-muted" />
               {p.includesGoogleMeet ? t('calendars.sync.googleScheduling') : providerLabel(t, p.name, p.kind)}
             </MenuItem>
@@ -114,9 +113,9 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
     );
   return (
     <>
-      {header(<>{scheduling && <Button variant="primary" disabled={connecting !== null && connecting.problem === null} onClick={() => start(scheduling.name, scheduling.kind)} data-testid="connect-google-scheduling">{t('calendars.sync.googleScheduling')}</Button>}{connectButton}</>)}
+      {header(<>{scheduling && <Button variant="primary" disabled={busy} aria-busy={ringing('google') || undefined} onClick={() => start(scheduling.name, scheduling.kind, 'google')} data-testid="connect-google-scheduling"><BusyIcon busy={ringing('google')} />{t('calendars.sync.googleScheduling')}</Button>}{connectButton}</>)}
       <div className="flex max-w-200 flex-col gap-6" data-testid="calendar-sync">
-      {connecting ? <ConnectingNotice connecting={connecting} onDismiss={dismiss} /> : null}
+      {connecting ? <ConnectingNotice connecting={connecting} now={connectingNow} onDismiss={dismiss} /> : null}
       {disclosure.dialog}
       {connections.data && startable.length === 0 && (connections.data.providers ?? []).length === 0 ? (
         <Notice tone="info" title={t('calendars.sync.noProviders')} data-testid="calendar-no-providers" />
@@ -136,14 +135,14 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
       {shown.map((c) => {
         const meet = meetOf(c);
         const again = meet && scheduling ? scheduling : startable.find((p) => p.name === c.provider && p.kind === c.kind);
-        return <ConnectionCard key={c.id} connection={c} meet={meet} canSignIn={again !== undefined} onSignIn={() => (again ? start(again.name, again.kind) : undefined)} />;
+        return <ConnectionCard key={c.id} connection={c} meet={meet} canSignIn={again !== undefined} busy={busy} ringing={ringing(c.id)} onSignIn={() => (again ? start(again.name, again.kind, c.id) : undefined)} />;
       })}
       </div>
     </>
   );
 }
 
-function ConnectingNotice({ connecting, onDismiss }: { connecting: Connecting; onDismiss: () => void }) {
+function ConnectingNotice({ connecting, now, onDismiss }: { connecting: Connecting; now: boolean; onDismiss: () => void }) {
   const { t } = useApp();
   if (connecting.problem !== null) {
     return (
@@ -164,10 +163,10 @@ function ConnectingNotice({ connecting, onDismiss }: { connecting: Connecting; o
     <Notice
       tone="info"
       title={t('calendars.sync.waiting', { provider: providerName(t, connecting.provider) })}
-      description={connecting.blockedUrl === null ? t('calendars.sync.waitingDescription') : t('calendars.sync.blocked')}
+      description={t(now ? CONNECTING : connecting.blockedUrl === null ? 'calendars.sync.waitingDescription' : 'calendars.sync.blocked')}
       data-testid="calendar-connect-waiting"
       action={
-        connecting.blockedUrl === null ? undefined : (
+        now || connecting.blockedUrl === null ? undefined : (
           <Button asChild size="sm">
             <a href={connecting.blockedUrl} target="mados-calendar-approval" rel="opener">
               {t('calendars.sync.openApproval')}
@@ -179,7 +178,7 @@ function ConnectingNotice({ connecting, onDismiss }: { connecting: Connecting; o
   );
 }
 
-function ConnectionCard({ connection, meet, canSignIn, onSignIn }: { connection: Connection; meet: Connection | null; canSignIn: boolean; onSignIn: () => void }) {
+function ConnectionCard({ connection, meet, canSignIn, busy, ringing, onSignIn }: { connection: Connection; meet: Connection | null; canSignIn: boolean; busy: boolean; ringing: boolean; onSignIn: () => void }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
   const update = (calendarId: string, next: { blocks?: boolean; receivesBookings?: boolean }) =>
@@ -197,12 +196,23 @@ function ConnectionCard({ connection, meet, canSignIn, onSignIn }: { connection:
       done: () => t('calendars.sync.saved'),
       refresh: SYNC_READS,
     });
-  const broken = connection.status === 'broken' || meet?.status === 'broken';
+  const noBusy = connection.kind === 'calendar' && connection.status === 'broken';
+  const noVideo = meet?.status === 'broken' || (connection.kind === 'video' && connection.status === 'broken');
+  const broken = noBusy || noVideo;
+  const seen = noBusy && connection.calendars.some((c) => c.blocks) ? connection.lastSyncedAt : null;
+  const notAdded = noBusy && connection.calendars.some((c) => c.receivesBookings);
+  const brokenWords = [
+    seen ? t('calendars.sync.unreadDescription', { when: format.date(new Date(seen)) }) : '',
+    notAdded ? t(noVideo ? 'calendars.sync.notAddedNoLink' : 'calendars.sync.notAdded') : noVideo ? t('calendars.sync.brokenVideoDescription') : '',
+  ].filter(Boolean).join(' ');
+  const [leaving, setLeaving] = useState(false);
   const disconnect = async () => {
+    setLeaving(true);
     for (const one of [connection, ...(meet ? [meet] : [])]) {
       const done = await change({ tool: 'calendars.connections.disconnect', input: { id: one.id }, manage: false, done: () => t('calendars.sync.disconnected', { provider: providerName(t, one.provider) }), refresh: SYNC_READS });
-      if (!done.ok) return;
+      if (!done.ok) break;
     }
+    setLeaving(false);
   };
   const synced = connection.lastSyncedAt ? t('calendars.sync.lastSynced', { when: format.dateTime(new Date(connection.lastSyncedAt)) }) : t('calendars.sync.neverSynced');
   return (
@@ -214,18 +224,20 @@ function ConnectionCard({ connection, meet, canSignIn, onSignIn }: { connection:
       aside={
         <>
           {broken && canSignIn ? (
-            <Button size="sm" variant="primary" onClick={onSignIn} data-testid="calendar-sign-in-again">
+            <Button size="sm" variant="primary" disabled={busy} aria-busy={ringing || undefined} onClick={onSignIn} data-testid="calendar-sign-in-again">
+              <BusyIcon busy={ringing} />
               {t('connections.reconnect')}
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" onClick={() => void disconnect()} data-testid="calendar-disconnect">
+          <Button size="sm" variant="ghost" disabled={leaving} aria-busy={leaving || undefined} onClick={() => void disconnect()} data-testid="calendar-disconnect">
+            <BusyIcon busy={leaving} />
             {broken ? t('connections.remove') : t('calendars.sync.disconnect')}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3 px-6 py-3">
-        {broken ? <Notice tone="warning" title={t('calendars.sync.broken')} description={connection.kind === 'video' && !meet ? t('calendars.sync.brokenVideoDescription') : t('calendars.sync.brokenDescription')} /> : null}
+        {broken ? <Notice tone="warning" title={t('calendars.sync.broken')} description={brokenWords || undefined} /> : null}
         {connection.withoutLink.length > 0 ? <Notice tone="warning" title={t('calendars.sync.withoutLink', { count: connection.withoutLink.length })} description={connection.withoutLink.map((b) => `${b.calendar} ${format.dateTime(new Date(b.start))}`).join(', ')} /> : null}
         {connection.calendars.length > 0 ? (
           <ul className="flex flex-col divide-y divide-border">
@@ -253,7 +265,7 @@ function ClashCard({ clash }: { clash: Clash }) {
   const { t, prefs } = useApp();
   const { change } = useSettingsChange();
   const [moving, setMoving] = useState(false);
-  const [when, setWhen] = useState('');
+  const [when, setWhen] = useState<string | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const resolve = (fix: Clash['fixes'][number], start?: string) => {
     setError(null);
@@ -281,8 +293,8 @@ function ClashCard({ clash }: { clash: Clash }) {
           {clash.fixes.includes('reschedule') ? (
             moving ? (
               <>
-                <Input type="datetime-local" className="w-56" aria-label={t('calendars.sync.newTime')} value={when} onChange={(e) => setWhen(e.target.value)} />
-                <Button size="sm" variant="primary" disabled={fromZonedInput(when, prefs.timeZone) === null} onClick={() => resolve('reschedule', fromZonedInput(when, prefs.timeZone) ?? undefined)} data-testid="clash-move">
+                <DateTimeInput zone={prefs.timeZone} className="w-56" aria-label={t('calendars.sync.newTime')} value={when} onChange={setWhen} />
+                <Button size="sm" variant="primary" disabled={when === null} onClick={() => resolve('reschedule', when ?? undefined)} data-testid="clash-move">
                   {t('calendars.sync.move')}
                 </Button>
               </>

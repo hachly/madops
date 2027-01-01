@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the two checks are on columns this migration adds, which the running release never
-
 ALTER TABLE public.users
   ADD COLUMN first_name text NOT NULL DEFAULT '',
   ADD COLUMN last_name text NOT NULL DEFAULT '',

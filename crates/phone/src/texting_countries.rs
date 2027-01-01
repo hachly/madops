@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use serde_json::{Map, Value, json};
-
 #[derive(Clone, Copy, Debug)]
 pub struct TextingCountry {
     pub two_way: bool,
@@ -13,24 +11,6 @@ pub struct TextingCountry {
     pub registration_weeks: Option<Option<i64>>,
     pub marketing_hours: Option<&'static str>,
     pub rules: &'static [&'static str],
-}
-
-impl TextingCountry {
-    pub fn to_json(&self) -> Value {
-        let mut out = Map::new();
-        out.insert("twoWay".into(), json!(self.two_way));
-        out.insert("ownNumbers".into(), json!(self.own_numbers));
-        out.insert("fromAbroad".into(), json!(self.from_abroad));
-        out.insert("senderName".into(), json!(self.sender_name));
-        if let Some(weeks) = self.registration_weeks {
-            out.insert("registrationWeeks".into(), json!(weeks));
-        }
-        if let Some(hours) = self.marketing_hours {
-            out.insert("marketingHours".into(), json!(hours));
-        }
-        out.insert("rules".into(), json!(self.rules));
-        Value::Object(out)
-    }
 }
 
 pub const TEXTING_COUNTRIES: &[(&str, TextingCountry)] = &[

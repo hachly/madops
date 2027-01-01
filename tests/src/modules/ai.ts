@@ -2,20 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { randomUUID } from 'node:crypto';
-import { AGENT_OWN_TOOLS, MODEL_SEAM, ROOMS_RECEIVE, ROOMS_SEAM, createLiveAgentSource, relayModelPort, relayRoomsEvents, relayRoomsPort, type ModelPort, type ModelRequest, type RoomsPort, type SearchPort, type vertexGroundedSearch } from '@mados/ai';
+import { AGENT_OWN_TOOLS, MODEL_SEAM, ROOMS_SEAM, createLiveAgentSource, relayModelPort, type ModelPort, type ModelRequest, type RoomsPort } from '@mados/ai';
 import { either } from '@mados/platform-module';
 import { harnessRelayLink } from '../relay-link.ts';
 import { bridgeMethods, bridged } from '../rust-server.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { image } from './media.ts';
 import { moduleTools } from '../rust-tools.ts';
 
 const LOGO_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 let made = 0;
 
-export const RELAY_ROOMS_SECRET = 'harness-relay-rooms-events';
 export const ROOM_SIP_KEY = Buffer.alloc(32, 9);
 
 function idAt(out: Record<string, unknown>, ...path: string[]): string {
@@ -66,43 +65,21 @@ export default defineHarnessModule({
     const throughRelay = relayModelPort(fakes.relay.connector, ours);
     const link = harnessRelayLink({ pools, fakes, options, onError, now });
     const throughLink = relayModelPort(fakes.relay.live(() => link.current()), ours);
-    const relayedRooms = (): RoomsPort => {
-      fakes.relay.serve(ROOMS_SEAM, fakes.roomsProvider);
-      fakes.relay.events(fakes.roomsProvider.provider, { body: (body) => JSON.stringify({ payload: (JSON.parse(body) as { payload?: unknown }).payload }) });
-      return relayRoomsPort(fakes.relay.connector, {
-        secret: RELAY_ROOMS_SECRET,
-        sipDomain: () => {
-          const standing = link.standingNow();
-          return standing?.seams.includes(ROOMS_SEAM.name) ? (standing.rooms?.sipDomain ?? null) : null;
-        },
-      });
-    };
-    const rooms = options.relay?.rooms ? relayedRooms() : fakes.roomsProvider;
+    const rooms: RoomsPort = fakes.roomsProvider;
+    if (options.relay?.rooms) {
+      fakes.relay.serve(ROOMS_SEAM, rooms);
+      fakes.relay.events(rooms.provider, { body: (body) => JSON.stringify({ payload: (JSON.parse(body) as { payload?: unknown }).payload }) });
+    }
     const provider = options.relay?.ai ? throughRelay : either(link, 'ai', throughLink, fakes.ai.provider);
     const add = (route: string, handler: Parameters<typeof rust.bridge>[1]) => rust.bridge(route, handler);
     const model = (prefix: string, port: ModelPort) => {
       add(`${prefix}/info`, bridged(() => ({ provider: port.provider, regions: port.regions })));
       add(`${prefix}/generate`, (body, signal) => bridged((request) => port.generate({ ...(request as ModelRequest), ...(signal ? { signal } : {}) }))(body));
-      bridgeMethods(add, prefix, port, ['checkKey']);
+      bridgeMethods(add, prefix, port, ['checkKey', 'listModels']);
     };
     model('fakes/ai/model', provider);
     for (const [name, port] of Object.entries(fakes.ai.ownProviders())) model(`fakes/ai/own/${name}`, port);
-    const search = fakes.search.provider as SearchPort | ReturnType<typeof vertexGroundedSearch>;
-    add('fakes/ai/search/info', bridged(() => ({ provider: search.provider, grounded: 'answer' in search })));
-    add(
-      'fakes/ai/search/answer',
-      bridged(async (query, timeoutMs) => {
-        if (!('answer' in search)) throw new Error('The search provider has no answer method.');
-        let usage: unknown;
-        const answer = await search.answer(String(query), AbortSignal.timeout(Number(timeoutMs)), (measured) => {
-          usage = measured;
-        });
-        return [answer, usage];
-      }),
-    );
-    bridgeMethods(add, 'fakes/ai/search', fakes.search.provider, ['search']);
-    add('fakes/ai/mcp/servers', bridged(() => fakes.mcp.servers));
-    bridgeMethods(add, 'fakes/ai/mcp', fakes.mcp.port, ['listTools', 'call', 'checkKey']);
+    add('fakes/ai/search/answer', bridged((query) => fakes.search.answer(String(query))));
     add('fakes/ai/http/lookup', bridged((host) => fakes.http.lookup(String(host))));
     add(
       'fakes/ai/http/send',
@@ -114,65 +91,21 @@ export default defineHarnessModule({
       }),
     );
     const roomsAt = rooms as unknown as Record<string, unknown>;
-    add('fakes/ai/rooms/info', bridged(() => ({ provider: rooms.provider, url: typeof roomsAt['url'] === 'string' ? roomsAt['url'] : null })));
+    add('fakes/ai/rooms/info', bridged(() => ({ relayed: options.relay?.rooms === true, provider: rooms.provider, url: typeof roomsAt['url'] === 'string' ? roomsAt['url'] : null })));
     add('fakes/ai/rooms/has', bridged((method) => typeof roomsAt[String(method)] === 'function'));
-    bridgeMethods(add, 'fakes/ai/rooms', rooms, ['project', 'createRoom', 'sipAddress', 'token', 'say', 'invite', 'canDial', 'remove', 'recording', 'close', 'enginesOff', 'elevenVoices', 'voiceSample', 'signal', 'agentsIn', 'rejoin']);
-    const browserSessions = new Map<string, Awaited<ReturnType<typeof fakes.browsers.port.open>>>();
-    const browserSession = (id: unknown) => {
-      const found = browserSessions.get(String(id));
-      if (!found) throw new Error(`no browser session ${String(id)}`);
-      return found;
-    };
-    add(
-      'fakes/ai/browsers/open',
-      bridged(async (taskId, proxyId) => {
-        const session = await fakes.browsers.port.open({
-          taskId: String(taskId),
-          proxy: async (request) => {
-            const body = request.body === null ? null : Buffer.from(await request.arrayBuffer()).toString('base64');
-            const said = (await rust.server().hook('ai', 'browser-proxy', { proxyId, url: request.url, method: request.method, headers: [...request.headers], bodyBase64: body })) as {
-              status: number;
-              statusText: string;
-              headers: [string, string][];
-              bodyBase64: string;
-            } | null;
-            if (said === null) return null;
-            const headers = new Headers();
-            for (const [name, value] of said.headers) headers.append(name, value);
-            const empty = said.status === 101 || said.status === 204 || said.status === 205 || said.status === 304;
-            return new Response(empty ? null : Buffer.from(said.bodyBase64, 'base64'), { status: said.status, statusText: said.statusText, headers });
-          },
-        });
-        browserSessions.set(session.id, session);
-        return { id: session.id };
-      }),
-    );
-    add('fakes/ai/browsers/act', bridged((id, action) => browserSession(id).act(action as Parameters<ReturnType<typeof browserSession>['act']>[0])));
-    add('fakes/ai/browsers/close', bridged((id) => browserSession(id).close()));
+    bridgeMethods(add, 'fakes/ai/rooms', rooms, ['project', 'createRoom', 'sipAddress', 'token', 'say', 'invite', 'canDial', 'remove', 'recording', 'close', 'engines', 'elevenVoices', 'voiceSample', 'signal', 'agentsIn']);
     return {
       tools: moduleTools('ai'),
       exampleFills: {
+        'connectors.create': ({ fakes: given }) => Promise.resolve({ apiKey: given.mcp.key() }),
         'ai.own-keys.connect': ({ input, fakes: given }) => Promise.resolve({ apiKey: given.ai.ownKey(String(input['provider'])) }),
         'knowledge-bases.crawl.start': ({ fakes: given }) => Promise.resolve({ url: site(given) }),
       },
       principals: { sources: { liveAgents: createLiveAgentSource({ migrator: pools.migrator }) }, liveAgentOwnTools: AGENT_OWN_TOOLS },
       webhooks: { [fakes.roomsProvider.provider]: 'live-ai-agents.rooms.receive' },
-      ...(options.relay?.rooms
-        ? {
-            relayReceivers: {
-              [ROOMS_RECEIVE]: relayRoomsEvents({
-                secret: RELAY_ROOMS_SECRET,
-                deliver: (body) => {
-                  const h = harness();
-                  return Promise.resolve(h.api.fetch(new Request(`https://${h.world.brands[0]?.host ?? 'localhost'}/live-ai-agents/rooms/receive`, { method: 'POST', body, headers: { 'content-type': 'application/json' } })));
-                },
-              }),
-            },
-          }
-        : {}),
       makers: {
         'live-ai-agents.outbound:outbound': async ({ call }) => {
-          const agent = idAt(await call('live-ai-agents.create', { name: `Caller ${++made}` }), 'id');
+          const agent = idAt(await call('live-ai-agents.create', { name: `Caller ${++made}`, instructions: { prompt: 'Answer politely.' } }), 'id');
           await call('live-ai-agents.voice.set', { id: agent, on: true });
           await call('live-ai-agents.publish', { id: agent });
           return agent;
@@ -187,6 +120,7 @@ export default defineHarnessModule({
           await call('routines.triggers.set', { id: routine['id'], triggers: [{ kind: 'webhook' }] });
           return String(routine['id']);
         },
+        'ai.files:file': image,
         'assistant.chats:chat': async (context) => {
           return idAt(await scripted(context, [{ text: 'Hello.' }], `Hello (${++made})`), 'chat', 'id');
         },
@@ -195,7 +129,8 @@ export default defineHarnessModule({
         },
         'assistant.previews:preview': async (context) => {
           if (context.subAccountId === null) {
-            const snapshot = { name: `Card ${++made}`, fromSubAccountId: randomUUID(), items: [] };
+            const example = catalog().find((tool) => tool.name === 'snapshots.create')?.examples[0] as { items: unknown };
+            const snapshot = { name: `Card ${++made}`, fromSubAccountId: harness().world.subAccount('Acme').id, items: example.items };
             const out = await scripted(context, [{ tool: 'snapshots.create', input: snapshot }, { text: 'It waits on the card.' }], `Save a Snapshot (${made})`);
             return idAt(out, 'message', 'previews', '0', 'id');
           }
@@ -207,7 +142,7 @@ export default defineHarnessModule({
           const { call } = context;
           const n = ++made % 1000;
           const account = (await textingNumber(context, pools.migrator, `Agent texts ${Date.now()}-${n}`)).id;
-          const agent = idAt(await call('live-ai-agents.create', { name: `Reviewed ${made}`, tools: ['conversations.send'] }), 'id');
+          const agent = idAt(await call('live-ai-agents.create', { name: `Reviewed ${made}`, tools: ['conversations.send'], instructions: { prompt: 'Answer politely.' } }), 'id');
           await call('live-ai-agents.publish', { id: agent });
           await call('live-ai-agents.channels.set', { id: agent, channelAccountIds: [account] });
           const contactId = idAt(await call('contacts.create', { firstName: `Texted${made}`, phone: `+14155550${String(n).padStart(3, '0')}` }), 'id');
@@ -242,6 +177,11 @@ export default defineHarnessModule({
           if (!id) throw new Error('no other Sub-account to share the agent with');
           return id;
         },
+        'knowledge-bases.sources:source': async ({ call, field, made: held }) => {
+          const base = typeof held['id'] === 'string' ? held['id'] : idAt(await call('knowledge-bases.create', { name: `Answers ${++made}` }), 'id');
+          if (field === 'id') return base;
+          return idAt(await call('knowledge-bases.sources.add', { id: base, sources: [{ kind: 'qa', question: 'Do you clean ovens?', answer: 'Yes' }] }), 'sources', '0', 'id');
+        },
         'knowledge-bases.crawl:source': (context) => crawledSite(context),
         'knowledge-bases.crawl:crawl': async ({ call }) => idAt(await call('knowledge-bases.create', { name: `Crawled ${++made}` }), 'id'),
         'knowledge-bases.pages:page': async (context) => {
@@ -255,6 +195,10 @@ export default defineHarnessModule({
         },
         'ai.media:file': async ({ call }) => idAt(await call('media.files.upload', { name: `Logo ${++made}.png`, contentType: 'image/png', contentBase64: LOGO_PNG }), 'id'),
         'assistant.memory:memory': async (context) => idAt(await context.call('assistant.memory.update', { text: `A fact ${++made}` }), 'item', 'id'),
+        'ai.own-keys:setup': async ({ call }) => {
+          await call('ai.own-keys.connect', { provider: 'openai', apiKey: fakes.ai.ownKey('openai'), wordingVersion: '2026-11-07' });
+          return '';
+        },
         'connectors:setup': async ({ call }) => {
           const { connectors } = (await call('connectors.list', {})) as { connectors?: { id: string; target: { kind: string } }[] };
           for (const c of connectors ?? []) if (c.target.kind === 'in-app-assistant') await call('connectors.delete', { id: c.id });

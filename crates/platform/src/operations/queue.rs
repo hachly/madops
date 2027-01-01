@@ -10,6 +10,7 @@ use madops_base::context::{CallResult, ChangeLine, Ctx, OutsideAgain, OutsideOpt
 use madops_base::db::Param;
 use madops_base::error::{Error, ToolError};
 use madops_base::json::{iso_ms, js_number};
+use madops_base::kit::work_apps;
 use madops_base::record::{db_of, forbidden, invalid, not_found, one};
 use madops_base::runtime::CallOptions;
 use madops_base::seams::engine::{OperationsFilter, OperationsKind, operations_queue};
@@ -20,13 +21,14 @@ use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::util::{EXAMPLE_ID, defaults, id, instant, migrator, platform_of, platform_tool};
+use madops_base::json::str_of as text;
 
 const KINDS: [&str; 6] = ["unknown-outcome", "failed-send", "paused-sender", "job", "duty", "failed-event"];
 const DUTY_TOOLS: [&str; 3] = ["memberships.posts.hide", "a2p-brands.requests.decide", "sender-names.registrations.decide"];
 const DUTY_RUN: &str = "operations.duties.run";
 const CLAIM_SECONDS: i64 = 120;
 const INBOUND: [&str; 4] = ["received", "processed", "rejected", "failed"];
-const TIMED: [&str; 5] = ["stripe-signature", "telnyx-timestamp", "x-slack-request-timestamp", "x-zm-request-timestamp", "webhook-timestamp"];
+const TIMED: [&str; 4] = ["stripe-signature", "telnyx-timestamp", "x-zm-request-timestamp", "webhook-timestamp"];
 
 fn operations_item() -> z::Schema {
     z::object([
@@ -42,10 +44,6 @@ fn operations_item() -> z::Schema {
         ("since", instant()),
         ("duty", z::object([("tool", z::string()), ("objectId", id()), ("title", z::string())]).nullable()),
     ])
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 fn kind_of(text: &str) -> Option<OperationsKind> {
@@ -288,7 +286,7 @@ async fn inbound_replay(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut line = ChangeLine::new("inbound-request", id, Some(before), Some(after), Some(1), 2);
     line.sub_account = Place::Account;
     ctx.activity.change(line);
-    let timed = next != "processed" && TIMED.iter().any(|name| headers.get(*name).is_some());
+    let timed = next != "processed" && TIMED.into_iter().chain(work_apps(&platform.seams).iter().filter_map(|app| app.events.as_ref()?.timestamp)).any(|name| headers.get(name).is_some());
     let note = timed.then_some("Refused again: its signature names when it was sent, which is now too long ago. Ask the provider to send it again.");
     Ok(json!({ "id": id, "status": next, "responseStatus": code, "note": note }))
 }
@@ -367,7 +365,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "operations.inbound.replay",
             title: "Send a provider's kept post again",
-            description: "Operators only: sends a provider's post kept raw (operations.inbound.list) through the same front again, in this server, with the method, path, headers and body it came with, and marks it from the answer. Its signature is checked again: one that signs no time (Meta's, Twilio's) passes again; one that signs when it was sent (Stripe's, Telnyx's, Slack's) is refused once that time is past, and the answer says so. Only a failed or rejected one is sent again, by one Operator at a time. Answers its status and HTTP status, never what it carried.",
+            description: "Operators only: sends a provider's post kept raw (operations.inbound.list) through the same front again, in this server, with the method, path, headers and body it came with, and marks it from the answer. Its signature is checked again: one that signs no time (Meta's, Twilio's) passes again; one that signs when it was sent (Stripe's, Telnyx's, Slack's, Linear's) is refused once that time is past, and the answer says so. Only a failed or rejected one is sent again, by one Operator at a time. Answers its status and HTTP status, never what it carried.",
             input: z::object([("id", id())]),
             output: z::object([("id", id()), ("status", z::enumeration(&INBOUND)), ("responseStatus", z::number().int().nullable()), ("note", z::string().nullable())]),
             tables: vec!["inbound_requests"],

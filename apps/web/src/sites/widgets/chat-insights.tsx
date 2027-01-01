@@ -3,30 +3,30 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Card, Icon, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { addDays, isLocalDate, startOfDay } from '@mados/shared/local-time';
 import { ArrowRight, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useApi, useToolQuery } from '../../api/api-context.tsx';
+import { today } from '../../i18n/format.ts';
+import { ZoneNote } from '../../shared/date-input.tsx';
+import { useApi } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { errorOf } from '../../money/common.tsx';
+import { useBusinessZone } from '../../shared/business-zone.ts';
+import { useWholeList } from '../../shared/pages.tsx';
 
 const ALL = 'all';
-const DAY_MS = 86_400_000;
 const FIGURES = ['opens', 'chats', 'withDetails', 'replied', 'byPerson', 'byAgent', 'ratedUp', 'ratedDown'] as const;
 type Figures = Record<(typeof FIGURES)[number] | 'medianFirstReplySeconds', number>;
 const NONE: Figures = { opens: 0, chats: 0, withDetails: 0, replied: 0, byPerson: 0, byAgent: 0, ratedUp: 0, ratedDown: 0, medianFirstReplySeconds: 0 };
 
-const dayOf = (at: number) => {
-  const d = new Date(at);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
 export function ChatInsights() {
   const { t, format } = useApp();
   const api = useApi();
-  const widgets = useToolQuery('sites.chat-widgets.list', { limit: 200 });
+  const widgets = useWholeList('sites.chat-widgets.list', 'widgets', {});
   const [picked, setPicked] = useState(ALL);
-  const [from, setFrom] = useState(() => dayOf(Date.now() - 6 * DAY_MS));
-  const [to, setTo] = useState(() => dayOf(Date.now()));
+  const { zone } = useBusinessZone();
+  const [from, setFrom] = useState(() => addDays(today(zone), -6));
+  const [to, setTo] = useState(() => today(zone));
   const [rows, setRows] = useState<{ id: string; name: string; values: Figures }[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const listed = widgets.data?.widgets ?? [];
@@ -36,8 +36,8 @@ export function ChatInsights() {
   useEffect(() => {
     if (!widgets.data) return;
     let live = true;
-    const start = new Date(`${from}T00:00:00`).toISOString();
-    const end = new Date(new Date(`${to}T00:00:00`).getTime() + DAY_MS).toISOString();
+    const start = new Date(startOfDay(from, zone)).toISOString();
+    const end = new Date(startOfDay(addDays(to, 1), zone)).toISOString();
     setRows(null);
     setProblem(null);
     void Promise.all(
@@ -52,7 +52,7 @@ export function ChatInsights() {
     return () => {
       live = false;
     };
-  }, [api, ids, from, to, widgets.data]);
+  }, [api, ids, from, to, zone, widgets.data]);
 
   const total: Figures = { ...NONE };
   for (const row of rows ?? []) for (const name of FIGURES) total[name] += row.values[name];
@@ -78,9 +78,10 @@ export function ChatInsights() {
               ))}
             </SelectContent>
           </Select>
-          <Input type="date" className="w-40 font-mono text-mono" value={from} max={to} aria-label={t('sites.chat.insights.from')} onChange={(e) => (e.target.value ? setFrom(e.target.value) : undefined)} data-testid="chat-insights-from" />
+          <Input type="date" className="w-40 font-mono text-mono" value={from} max={to} aria-label={t('sites.chat.insights.from')} onChange={(e) => (isLocalDate(e.target.value) ? setFrom(e.target.value) : undefined)} data-testid="chat-insights-from" />
           <Icon icon={ArrowRight} size="sm" className="text-text-muted" />
-          <Input type="date" className="w-40 font-mono text-mono" value={to} min={from} aria-label={t('sites.chat.insights.to')} onChange={(e) => (e.target.value ? setTo(e.target.value) : undefined)} data-testid="chat-insights-to" />
+          <Input type="date" className="w-40 font-mono text-mono" value={to} min={from} aria-label={t('sites.chat.insights.to')} onChange={(e) => (isLocalDate(e.target.value) ? setTo(e.target.value) : undefined)} data-testid="chat-insights-to" />
+          <ZoneNote zone={zone} />
         </div>
       </Card>
       {problem ? <Notice tone="danger" title={t('sites.list.readError')} description={problem} /> : null}

@@ -4,8 +4,9 @@
 
 import { Avatar, Combobox, Tag, type ComboboxOption } from '@mados/ui';
 import { useMemo, useState } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
+import { useWholeList } from './pages.tsx';
 
 export interface Person {
   id: string;
@@ -14,15 +15,16 @@ export interface Person {
   status: 'active' | 'removed';
 }
 
-export function usePeople(scope: 'all' | 'active' | 'none' = 'all'): { people: readonly Person[]; loading: boolean; namesLoading: boolean; byId: (id: string) => Person | undefined } {
-  const active = useToolQuery('users.list', scope === 'none' ? null : { limit: 200 });
-  const removed = useToolQuery('users.list', scope === 'all' ? { limit: 200, removed: true } : null);
+export function usePeople(scope: 'all' | 'active' | 'left' | 'none' = 'all'): { people: readonly Person[]; loading: boolean; namesLoading: boolean; namesRead: boolean; byId: (id: string) => Person | undefined } {
+  const active = useWholeList('users.list', 'users', scope === 'none' ? null : {});
+  const removed = useWholeList('users.list', 'users', scope === 'all' ? { removed: true } : scope === 'left' ? { holding: true } : null);
   return useMemo(() => {
-    const people = [...(active.data?.users ?? []), ...(removed.data?.users ?? []).filter((u) => u.status === 'removed')];
+    const people = [...active.rows, ...removed.rows.filter((u) => u.status === 'removed')];
     const map = new Map(people.map((p) => [p.id, p]));
-    const namesLoading = scope !== 'none' && (active.loading || (scope === 'all' && removed.loading));
-    return { people, loading: active.loading, namesLoading, byId: (id: string) => map.get(id) };
-  }, [active.data, active.loading, removed.data, removed.loading, scope]);
+    const namesLoading = scope !== 'none' && (active.loading || (scope !== 'active' && removed.loading));
+    const namesRead = active.complete && (scope === 'active' || removed.complete);
+    return { people, loading: active.loading, namesLoading, namesRead, byId: (id: string) => map.get(id) };
+  }, [active.rows, active.loading, active.complete, removed.rows, removed.loading, removed.complete, scope]);
 }
 
 export function PersonName({ userId }: { userId: string }) {
@@ -47,25 +49,28 @@ export interface PersonPickerProps {
   className?: string;
   placeholder?: string;
   unresolvedValueLabel?: string;
+  withLeft?: boolean;
+  onCalendar?: readonly string[];
 }
 
-export function PersonPicker({ value, onChange, label, clearable = false, disabled, id, exclude, className, placeholder, unresolvedValueLabel }: PersonPickerProps) {
+export function PersonPicker({ value, onChange, label, clearable = false, disabled, id, exclude, className, placeholder, unresolvedValueLabel, withLeft = false, onCalendar }: PersonPickerProps) {
   const { t } = useApp();
   const { session } = useApi();
   const [opened, setOpened] = useState(false);
-  const { people, loading, byId } = usePeople(value !== null ? 'all' : opened ? 'active' : 'none');
+  const { people, loading, byId } = usePeople(value !== null && !opened ? 'all' : opened && withLeft ? 'left' : value !== null ? 'all' : opened ? 'active' : 'none');
   const options = useMemo<ComboboxOption[]>(
     () =>
       people
-        .filter((p) => p.status === 'active' && !(exclude ?? []).includes(p.id))
+        .filter((p) => (withLeft || p.status === 'active') && !(exclude ?? []).includes(p.id))
         .map((p) => ({
           id: p.id,
-          label: p.id === session.userId ? t('shared.person.youNamed', { name: p.name }) : p.name,
+          label: p.id === session.userId ? t('shared.person.youNamed', { name: p.name }) : p.status === 'removed' ? t('shared.person.removed', { name: p.name }) : p.name,
           hint: p.email,
           keywords: [p.email],
           lead: <Avatar name={p.name} size={22} />,
+          ...(onCalendar?.length && !onCalendar.includes(p.id) ? { section: t('shared.person.notOnCalendar') } : {}),
         })),
-    [people, session.userId, t, exclude],
+    [people, session.userId, t, exclude, withLeft, onCalendar],
   );
   const valueLabel = value ? byId(value)?.name ?? unresolvedValueLabel : undefined;
   return (
@@ -97,9 +102,10 @@ export interface PeoplePickerProps {
   label: string;
   disabled?: boolean;
   id?: string;
+  exclude?: readonly string[];
 }
 
-export function PeoplePicker({ value, onChange, label, disabled, id }: PeoplePickerProps) {
+export function PeoplePicker({ value, onChange, label, disabled, id, exclude = [] }: PeoplePickerProps) {
   const { t } = useApp();
   const { byId, namesLoading } = usePeople(value.length ? 'all' : 'none');
   return (
@@ -122,7 +128,7 @@ export function PeoplePicker({ value, onChange, label, disabled, id }: PeoplePic
         {...(id ? { id } : {})}
         label={label}
         value={null}
-        exclude={value}
+        exclude={[...value, ...exclude]}
         onChange={(userId) => {
           if (userId !== null && !value.includes(userId)) onChange([...value, userId]);
         }}

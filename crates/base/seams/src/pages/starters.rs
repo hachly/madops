@@ -4,11 +4,11 @@
 
 use std::sync::LazyLock;
 
-use madops_base_core::json::JsonObject;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::format::{Component, Document, FORMAT_VERSION, Kind};
+use madops_base_core::json::object_of as props;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Starter {
@@ -20,13 +20,6 @@ pub struct Starter {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-}
-
-fn props(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
 }
 
 fn c(type_: &str, given: Value) -> Component {

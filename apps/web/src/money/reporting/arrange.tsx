@@ -9,13 +9,14 @@ import { createPortal } from 'react-dom';
 import { useApi } from '../../api/api-context.tsx';
 import { useAllowed } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
-import { asToolError, useSettingsChange } from '../../settings/access.tsx';
+import { useSettingsChange } from '../../settings/access.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { isLive, LIVE_READ_LIST, LIVE_READS } from './live-lists.tsx';
 import { REPORT_READS, type Dashboard, type DashboardFigure, type Period, type Widget } from './types.ts';
 import { isUnsaved, useEdit } from './unsaved.ts';
 import { WidgetMenu, type ArrangeItem } from './widget-menu.tsx';
-import { WidgetCard } from './widgets.tsx';
+import { WidgetCard, useMetricTitle } from './widgets.tsx';
+import { errorOf } from '../../api/tools.ts';
 
 type Layout = Widget['layout'];
 const COLUMNS = 12;
@@ -179,7 +180,8 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
     if (!running.current && !drag.current) setDraft(null);
   }, [dashboard.id, dashboard.version]);
 
-  const titleOf = (w: Widget) => w.title ?? (isLive(w.type) ? t(w.type === 'upcoming-bookings' ? 'home.bookings' : w.type === 'unread-conversations' ? 'home.unreadTitle' : 'home.myTasks') : (w.metric ?? ''));
+  const metricTitle = useMetricTitle();
+  const titleOf = (w: Widget) => w.title ?? (isLive(w.type) ? t(w.type === 'upcoming-bookings' ? 'home.bookings' : w.type === 'unread-conversations' ? 'home.unreadTitle' : 'home.myTasks') : metricTitle(w));
 
   const realOf = (order: readonly Widget[], from: Dashboard, saved: Dashboard): Widget[] =>
     isUnsaved(from) ? order.map((w) => ({ ...(saved.widgets[from.widgets.findIndex((x) => x.id === w.id)] ?? w), layout: w.layout })) : [...order];
@@ -202,7 +204,7 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
         toast(entryId === null ? { message } : { message, actionLabel: t('records.undo'), onAction: () => void undo([entryId], REPORT_READS) });
         return true;
       } catch (caught) {
-        toast({ message: asToolError(caught).message, tone: 'danger' });
+        toast({ message: errorOf(caught).message, tone: 'danger' });
         return false;
       }
     };
@@ -395,7 +397,7 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
             return (
               <div key={widget.id} className={cn('group relative flex min-w-0 flex-col', placed)} style={{ '--tile-col': col, '--tile-row': row, '--tile-col-md': colMd, '--tile-row-md': rowMd } as CSSProperties}>
                 <WidgetCard widget={widget} figure={figure} fill />
-                <div className="absolute end-1.5 top-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100">
+                <div className="absolute end-1.5 top-1.5 pointer-coarse:-top-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100">
                   <WidgetMenu dashboard={dashboard} widget={widget} period={period} title={title} />
                 </div>
               </div>
@@ -440,7 +442,7 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
               <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0.5 flex justify-center text-text-muted opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden">
                 <Icon icon={GripHorizontal} size="sm" />
               </span>
-              <div className="absolute end-1.5 top-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100" data-no-drag>
+              <div className="absolute end-1.5 top-1.5 pointer-coarse:-top-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100" data-no-drag>
                 <WidgetMenu dashboard={dashboard} widget={widget} period={period} title={title} arrange={menuItems(widget, index)} />
               </div>
               <div

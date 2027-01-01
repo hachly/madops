@@ -6,565 +6,88 @@
       "id": "companies.create",
       "title": "Add a Company",
       "behaviour": "Users add a Company with a name and, optionally, a website domain, phone, email, address, owner and custom fields. Domains are stored lower-cased without the scheme or a leading 'www', and no two Companies in a Sub-account share a domain; the clash error never names a Company the User cannot see. The new Company shows at once and is one Activity log entry. A Sub-account has no limit on how many Companies it holds.",
-      "tools": ["companies.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they add Northwind with the website 'https://www.Northwind.example/'",
-          "then": "Northwind exists with the domain 'northwind.example', shows at the top of the Companies list without a reload, and one Activity log entry names the User",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Companies",
-          "given": "Acme",
-          "when": "they add Northwind",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they add a Company with no name",
-          "then": "the error names the missing name; nothing is written",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Fabrikam has the domain 'fabrikam.example'",
-          "when": "they add a Company with the website 'FABRIKAM.example'",
-          "then": "the error says a Company with that domain exists and names Fabrikam; nothing is written",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Fabrikam has the domain 'fabrikam.example' and is owned by another User",
-          "when": "they add a Company with that domain",
-          "then": "refused, saying a Company with that domain exists, without naming Fabrikam",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Northwind exists in Acme",
-          "when": "they fetch Northwind by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with create in Companies",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it adds Northwind with an operation id, loses the response, and retries with the same operation id",
-          "then": "one Northwind exists, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they have just added Northwind",
-          "when": "they undo",
-          "then": "Northwind moves to the trash, and the undo is its own Activity log entry",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role",
-          "given": "a Sub-account holding 1 million Companies",
-          "when": "they add one more",
-          "then": "it is added within the speed budget, with no limit or upgrade message",
-          "test": "acceptance/companies/companies.spec.ts#companies.create.ac9"
-        }
+      "tools": [
+        "companies.create"
       ]
     },
     {
       "id": "companies.view",
       "title": "Open a Company's record page",
       "behaviour": "A Company's page shows its fields by folder, owner, followers and tags, the Contacts linked to it with their labels, its Opportunities, and a timeline of its notes, Tasks, files and messages. It is the same record page every kind of Record uses. Fields hidden from the viewer's Role appear on no surface, and Records linked to it show only if the viewer may see them. A Company the viewer may not see is reported as not found. Live AI agents never read Companies.",
-      "tools": ["companies.get", "records.timeline.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add", "records.note.add"],
-          "given": "Northwind has a note, an owner, and links to Ada as employee and Bob as advisor",
-          "when": "they open Northwind",
-          "then": "the page shows its fields by folder, its owner, the note on the timeline, and Ada and Bob with their labels, within the 300 ms budget",
-          "test": "acceptance/companies/companies.spec.ts#companies.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Northwind is owned by another User, and they do not follow it",
-          "when": "they open Northwind's link",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/companies/companies.spec.ts#companies.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Northwind has a Budget value",
-          "when": "they read Northwind on the web, through REST and through MCP",
-          "then": "Budget and its value appear on none of them",
-          "test": "acceptance/companies/companies.spec.ts#companies.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "needs": ["opportunities.create"],
-          "given": "they own Northwind, which has one Opportunity they own and one owned by a User whose Records they cannot see",
-          "when": "they open Northwind",
-          "then": "only their own Opportunity is listed",
-          "test": "acceptance/companies/companies.spec.ts#companies.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they open a Company link whose id never existed",
-          "then": "a not-found page that links back to the Companies list, never a server error",
-          "test": "acceptance/companies/companies.spec.ts#companies.view.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada is linked to Northwind",
-          "when": "Ada asks it what the business knows about Northwind",
-          "then": "it has no Company tool; nothing about Northwind reaches the Live AI agent or Ada",
-          "test": "acceptance/companies/companies.spec.ts#companies.view.ac6"
-        }
+      "tools": [
+        "companies.get",
+        "records.timeline.list"
       ]
     },
     {
       "id": "companies.update",
       "title": "Edit a Company",
       "behaviour": "Users change a Company's name, domain, phone, email, address and custom fields. The domain stays unique in the Sub-account. A save based on an older version of the Company is refused with a conflict, so nobody overwrites a newer edit unseen. Changes are logged with before and after values, can be undone, and are events workflows can start from.",
-      "tools": ["companies.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Northwind exists",
-          "when": "they change Northwind's phone and set City to Nice",
-          "then": "both are saved, and the Activity log has the before and after values",
-          "test": "acceptance/companies/companies.spec.ts#companies.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Companies",
-          "given": "Northwind exists",
-          "when": "they change Northwind's phone",
-          "then": "refused with the permission error; Northwind is unchanged",
-          "test": "acceptance/companies/companies.spec.ts#companies.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Fabrikam has the domain 'fabrikam.example'",
-          "when": "they change Northwind's domain to 'fabrikam.example'",
-          "then": "the error names the clash; Northwind is unchanged",
-          "test": "acceptance/companies/companies.spec.ts#companies.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Kim saved a change to Northwind after they opened it",
-          "when": "they save their own change",
-          "then": "refused with a conflict that shows Kim's change; nothing is overwritten",
-          "test": "acceptance/companies/companies.spec.ts#companies.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they changed Northwind's phone",
-          "when": "they undo",
-          "then": "the old phone is back, and the undo is logged",
-          "test": "acceptance/companies/companies.spec.ts#companies.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.record-event"],
-          "given": "a workflow starts when a Company's City changes",
-          "when": "they set Northwind's City to Lyon",
-          "then": "Northwind is enrolled once in that workflow",
-          "test": "acceptance/companies/companies.spec.ts#companies.update.ac6"
-        }
+      "tools": [
+        "companies.update"
       ]
     },
     {
       "id": "companies.delete",
       "title": "Delete and restore a Company",
-      "behaviour": "Deleting a Company moves it to the trash for 30 days, where it can be restored with its links, notes, files and Tasks. Linked Contacts stay, and their pages stop listing the Company until it is restored. Opportunities opened for the Company go to the trash with it and come back with it. After 30 days it is purged. For assistants, deleting many Companies follows the same approval rules as any Records.",
-      "tools": ["companies.delete", "companies.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add"],
-          "given": "Ada is linked to Northwind",
-          "when": "they delete Northwind",
-          "then": "Northwind leaves the list and search and shows in the trash, Ada stays, and her page no longer lists Northwind",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Companies",
-          "given": "Northwind exists",
-          "when": "they delete Northwind",
-          "then": "refused with the permission error; Northwind is unchanged",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Northwind is already in the trash",
-          "when": "they delete Northwind again through REST",
-          "then": "it succeeds and changes nothing: Northwind stays in the trash",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "needs": ["records.link.add"],
-          "given": "they deleted Northwind, which was linked to Ada and had a note",
-          "when": "they restore it",
-          "then": "Northwind is back with its link to Ada and its note",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "an Opportunity was opened for Northwind",
-          "when": "they delete Northwind and later restore it",
-          "then": "the Opportunity went to the trash with Northwind and is back with it",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Northwind exists in Acme",
-          "when": "they delete Northwind by id",
-          "then": "not found; Northwind is unchanged",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with delete in Companies in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Northwind exists",
-          "when": "it deletes Northwind",
-          "then": "Northwind goes to the trash without waiting for approval, and the Activity log names the assistant",
-          "test": "acceptance/companies/companies.spec.ts#companies.delete.ac7"
-        }
+      "behaviour": "Deleting a Company moves it to the trash for 90 days, where it can be restored with its links, notes, files and Tasks. Linked Contacts stay, and their pages stop listing the Company until it is restored. Opportunities opened for the Company go to the trash with it and come back with it. After 90 days it is purged. For assistants, deleting many Companies follows the same approval rules as any Records.",
+      "tools": [
+        "companies.delete",
+        "companies.restore"
       ]
     },
     {
       "id": "companies.list",
       "title": "Browse, search and filter Companies",
       "behaviour": "The Companies list shows chosen columns, including custom fields and the number of linked Contacts, with sorting, cursor paging and filters on fields, tags, owner, dates and linked Contacts. Search finds a Company by name or domain. Rows and counts include only Companies the User may see, and columns only fields their Role shows. It renders from cache, updates live and keeps within the speed budget.",
-      "tools": ["companies.list", "search.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Northwind is in Paris and Fabrikam in Lyon",
-          "when": "they filter City is Paris and sort by name",
-          "then": "only Northwind shows, and the count says 1",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add"],
-          "given": "Ada, tagged 'vip', is linked to Northwind, and nobody tagged 'vip' is linked to Fabrikam",
-          "when": "they filter by linked Contact tag is 'vip'",
-          "then": "only Northwind shows",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "Northwind has the domain 'northwind.example'",
-          "when": "they search for 'northwind.example'",
-          "then": "Northwind is the first result",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own Fabrikam and nothing else",
-          "when": "they open the Companies list",
-          "then": "only Fabrikam shows, and the count says 1",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Companies have a Budget field",
-          "when": "they look for a Budget column on the web, then sort by Budget through REST",
-          "then": "no Budget column is offered, and the sort is refused as an unknown field",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they filter by a field that does not exist",
-          "then": "the error names the field; no server error",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Account-level User who reaches Acme and Birch",
-          "given": "both Sub-accounts have Companies",
-          "when": "they open Acme's Companies list",
-          "then": "only Acme's Companies show",
-          "test": "acceptance/companies/list.spec.ts#companies.list.ac7"
-        }
+      "tools": [
+        "companies.list",
+        "search.query"
       ]
     },
     {
       "id": "companies.duplicate.find",
       "title": "Find likely duplicate Companies",
       "behaviour": "The duplicates view lists pairs of Companies that are probably the same: the same phone, emails on the same domain, or very similar names. Users merge a pair or dismiss it, and a dismissed pair is not suggested again. Pairs include only Companies the User may see.",
-      "tools": ["companies.duplicates.list", "companies.duplicates.dismiss"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Northwind and 'Northwind Ltd' share a phone",
-          "when": "they open the duplicates view",
-          "then": "the pair is listed with the shared phone as the reason",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.duplicate.find.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the pair Northwind and 'Northwind Ltd' is listed",
-          "when": "they dismiss it",
-          "then": "it is no longer listed and is not suggested again",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.duplicate.find.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own Northwind but cannot see 'Northwind Ltd'",
-          "when": "they open the duplicates view",
-          "then": "the pair is not listed",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.duplicate.find.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Acme",
-          "when": "they dismiss a pair whose ids do not exist through REST",
-          "then": "the error says the pair is not found; nothing changes",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.duplicate.find.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they dismissed the pair Northwind and 'Northwind Ltd'",
-          "when": "they undo",
-          "then": "the pair is listed again",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.duplicate.find.ac5"
-        }
+      "tools": [
+        "companies.duplicates.list",
+        "companies.duplicates.dismiss"
       ]
     },
     {
       "id": "companies.merge",
       "title": "Merge two Companies",
       "behaviour": "Users preview a merge of two Companies, choosing which value to keep for each field, then apply it in one change. Links, notes, files, tags, Tasks, Opportunities and conversations move to the kept Company, and the other is removed. If either Company changed since the preview, the merge is refused. A merge can be undone.",
-      "tools": ["companies.merge.preview", "companies.merge.apply"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add", "records.note.add"],
-          "given": "'Northwind Ltd' is linked to Bob and has a note",
-          "when": "they preview and apply a merge of 'Northwind Ltd' into Northwind",
-          "then": "one Northwind remains with Bob's link and the note, and one Activity log entry records the merge",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.merge.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a preview, after which Kim edited 'Northwind Ltd'",
-          "when": "they apply it",
-          "then": "refused with a conflict; nothing changes",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.merge.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "User role",
-          "given": "they merged 'Northwind Ltd' into Northwind a minute ago",
-          "when": "they undo",
-          "then": "both Companies are back, each with its own links and notes",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.merge.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with edit but not delete in Companies",
-          "given": "a preview made by an Admin",
-          "when": "they apply it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.merge.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "User role",
-          "given": "a Company exists in Birch",
-          "when": "they apply a merge that names that Company's id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.merge.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with edit and delete in Companies in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Northwind and 'Northwind Ltd' exist",
-          "when": "it previews and then applies a merge of 'Northwind Ltd' into Northwind",
-          "then": "the merge is done, and the Activity log names the assistant and its User",
-          "test": "acceptance/companies/duplicates.spec.ts#companies.merge.ac6"
-        }
+      "tools": [
+        "companies.merge.preview",
+        "companies.merge.apply"
       ]
     },
     {
       "id": "companies.auto-create",
       "title": "Link Contacts to Companies automatically",
       "behaviour": "With the setting on, adding or importing a Contact whose email is on a business domain links it to the Company with that domain, creating the Company, named after the domain, when none exists. Public webmail domains never create or match a Company. The link uses the label an Admin chose. Each Company made this way is logged as made by the setting for the principal who added the Contact, and undoing an import also removes the Companies it made.",
-      "tools": ["companies.settings.update", "contacts.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create", "contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the setting is on with the label employee, and Northwind has the domain 'northwind.example'",
-          "when": "they add Ada with the email 'ada@northwind.example'",
-          "then": "Ada is linked to Northwind as employee, and no new Company is made",
-          "test": "acceptance/companies/auto.spec.ts#companies.auto-create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the setting is on, and no Company has the domain 'contoso.example'",
-          "when": "they add Bob with the email 'bob@contoso.example'",
-          "then": "a Company named 'contoso.example' is made and linked to Bob, and the Activity log says the setting made it for the User",
-          "test": "acceptance/companies/auto.spec.ts#companies.auto-create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the setting is on",
-          "when": "they add Cy with an email on a public webmail domain",
-          "then": "no Company is made or linked",
-          "test": "acceptance/companies/auto.spec.ts#companies.auto-create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in Companies",
-          "given": "the setting is off",
-          "when": "they turn it on",
-          "then": "refused with the permission error; the setting stays off",
-          "test": "acceptance/companies/auto.spec.ts#companies.auto-create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "via": "rest",
-          "given": "the setting is off",
-          "when": "they turn it on through REST with a link label that does not exist",
-          "then": "the error names the label; the setting stays off",
-          "test": "acceptance/companies/auto.spec.ts#companies.auto-create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "needs": ["contacts.import.csv"],
-          "given": "an import of 500 Contacts with the setting on made 20 Companies",
-          "when": "they undo the import",
-          "then": "the 500 Contacts and the 20 Companies go to the trash in one step",
-          "test": "acceptance/companies/auto.spec.ts#companies.auto-create.ac6"
-        }
+      "tools": [
+        "companies.settings.update",
+        "contacts.create"
       ]
     },
     {
       "id": "companies.import.csv",
       "title": "Import Companies from a CSV file",
       "behaviour": "Users upload a CSV of Companies, map each column to a field, and preview the first rows. A row whose domain matches an existing Company updates it when the User chooses to update existing Companies, and is rejected with the reason otherwise. Imports run in the background, give a result per row with a file of rejected rows, and are one Activity log entry undone in one step.",
-      "tools": ["companies.import.start", "companies.import.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a CSV of 300 new Companies",
-          "when": "they map the columns and start the import",
-          "then": "300 Companies are added, and one Activity log entry lists them",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a CSV of 300 rows, one with Northwind's domain, and updating existing Companies off",
-          "when": "they import it",
-          "then": "299 are added, and the rejected-rows file lists the one row with the clash named",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "a CSV of 300 rows, one with Northwind's domain and a new phone, and updating existing Companies on",
-          "when": "they import it",
-          "then": "299 are added, and Northwind has the new phone",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a CSV with only a header row",
-          "when": "they import it",
-          "then": "refused before anything is written, with the reason",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without create in Companies",
-          "given": "a CSV of 300 new Companies",
-          "when": "they start the import",
-          "then": "refused with the permission error before anything is written",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "a finished import added 300 Companies",
-          "when": "they undo it",
-          "then": "the 300 move to the trash in one step",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with create in Companies in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a CSV of 50 new Companies",
-          "when": "it imports the file",
-          "then": "the 50 are added, and the Activity log names the assistant and its User",
-          "test": "acceptance/companies/import.spec.ts#companies.import.csv.ac7"
-        }
+      "tools": [
+        "companies.import.start",
+        "companies.import.get"
       ]
     },
     {
       "id": "companies.export.csv",
       "title": "Export Companies to a CSV file",
       "behaviour": "Users export the selected or filtered Companies with chosen columns. Exports leave out Companies the User cannot see and fields their Role hides, run in the background when large, and are logged as bulk exports. The file is reached through a short-lived link. For assistants every bulk export needs a person's approval.",
-      "tools": ["companies.export.start", "records.files.link"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["companies.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a filter matching 120 Companies",
-          "when": "they export it with 5 columns",
-          "then": "the file holds exactly those 120 rows and 5 columns, and the Activity log records a bulk export with the count and filter",
-          "test": "acceptance/companies/export.spec.ts#companies.export.csv.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without export in Companies",
-          "given": "a filter matching 120 Companies",
-          "when": "they export it",
-          "then": "refused with the permission error",
-          "test": "acceptance/companies/export.spec.ts#companies.export.csv.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role, which also hides the Budget field",
-          "given": "Acme's Companies have a Budget field",
-          "when": "they export all Companies with every column",
-          "then": "the file holds only the Companies they own or follow, and no Budget column",
-          "test": "acceptance/companies/export.spec.ts#companies.export.csv.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with export in Companies in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a filter matching 120 Companies",
-          "when": "it exports them",
-          "then": "no file exists until a person approves; then a link to exactly those 120 is issued",
-          "test": "acceptance/companies/export.spec.ts#companies.export.csv.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "the link to their export has expired",
-          "when": "they open it",
-          "then": "refused; a fresh link needs a new permission check",
-          "test": "acceptance/companies/export.spec.ts#companies.export.csv.ac5"
-        }
+      "tools": [
+        "companies.export.start",
+        "records.files.link"
       ]
     }
   ]

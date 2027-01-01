@@ -93,10 +93,3 @@ pub fn month_line(item: &str, priced: &dyn Fn(&str) -> bool) -> String {
         _ => item.to_owned(),
     }
 }
-
-pub fn month_price_word(number_type: &str) -> i64 {
-    match number_type {
-        "toll-free" => 2_150_000,
-        _ => 1_150_000,
-    }
-}

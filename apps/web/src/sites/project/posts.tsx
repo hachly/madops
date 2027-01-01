@@ -5,18 +5,22 @@
 import { Badge, Button, Card, Dialog, DialogContent, EmptyState, FieldRow, FileDrop, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { ArrowLeft, CalendarClock, ExternalLink, FileUp, ImagePlus, MoreHorizontal, Newspaper, Plus, Sparkles } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { DateTimeInput } from '../../shared/date-input.tsx';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { errorOf, fileToBase64, useAct } from '../../money/common.tsx';
 import { MediaPicker } from '../../money/media-picker.tsx';
-import { PROJECT_READS } from '../common.tsx';
+import { PROJECT_READS, PartHeader } from '../common.tsx';
+import { usePublish } from '../publish.tsx';
 import type { Project, SiteNode } from '../types.ts';
 import { bodyOf, draftOf, PostBody, type BodyDraft } from './post-body.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
 import { AiBox } from '../../shared/ai-box.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 interface PostItem {
   id: string;
@@ -42,26 +46,22 @@ interface Cost {
   currency: string;
 }
 
-const POST_READS = ['sites.blog.posts.list', 'sites.blog.posts.get', ...PROJECT_READS];
 const ALL = 'all';
 const FILTERS = [ALL, 'draft', 'scheduled', 'published', 'trash'] as const;
 const tone = (s: PostItem['status']) => (s === 'published' ? 'success' : s === 'scheduled' ? 'accent' : 'neutral');
 
-function PartHeader({ title }: { title: string }) {
-  return <h2 className="text-title-sm text-text">{title}</h2>;
-}
-
 export function PostsPart({ project, postId, onOpen }: { project: Project; postId: string | null; onOpen: (id: string | null) => void }) {
-  if (postId !== null) return <PostEditor key={postId} id={postId} onClose={() => onOpen(null)} />;
+  if (postId !== null) return <PostEditor key={postId} project={project} id={postId} onClose={() => onOpen(null)} />;
   return <PostList project={project} onOpen={onOpen} />;
 }
 
 function PostList({ project, onOpen }: { project: Project; onOpen: (id: string) => void }) {
   const { t, format } = useApp();
   const act = useAct();
+  const { publish, dialog: blanks } = usePublish();
   const [status, setStatus] = useState<(typeof FILTERS)[number]>(ALL);
   const [dialog, setDialog] = useState<'new' | 'ai' | 'import' | null>(null);
-  const list = useToolQuery('sites.blog.posts.list', { projectId: project.id, limit: 100, ...(status === 'trash' ? { trash: true } : status === ALL ? {} : { status }) });
+  const list = usePagedList('sites.blog.posts.list', { projectId: project.id, limit: 100, ...(status === 'trash' ? { trash: true } : status === ALL ? {} : { status }) });
   const feed = useToolQuery('sites.blog.feed.get', { projectId: project.id });
   return (
     <section className="flex flex-col gap-4" data-testid="part-posts-view">
@@ -145,12 +145,12 @@ function PostList({ project, onOpen }: { project: Project; onOpen: (id: string) 
                         </MenuTrigger>
                         <MenuContent>
                           <MenuItem onSelect={() => onOpen(p.id)}>{t('sites.list.open')}</MenuItem>
-                          <MenuItem onSelect={() => void act({ tool: 'sites.blog.posts.publish', input: { id: p.id }, done: () => t('sites.posts.published', { title: p.title }), refresh: POST_READS })} data-testid="post-publish">
+                          <MenuItem onSelect={() => void publish({ tool: 'sites.blog.posts.publish', input: { id: p.id }, done: () => t(project.live ? 'sites.posts.published' : 'sites.posts.publishedWaiting', { title: p.title }), refresh: PROJECT_READS })} data-testid="post-publish">
                             {p.status === 'draft' ? t('sites.list.publish') : t('sites.project.republish')}
                           </MenuItem>
                           {p.url ? <MenuItem onSelect={() => window.open(p.url ?? '', '_blank', 'noopener')}>{t('sites.posts.openLive')}</MenuItem> : null}
                           <MenuSeparator />
-                          <MenuItem className="text-danger" onSelect={() => void act({ tool: 'sites.blog.posts.delete', input: { id: p.id }, done: () => t('sites.posts.deleted', { title: p.title }), refresh: POST_READS })} data-testid="post-delete">
+                          <MenuItem className="text-danger" onSelect={() => void act({ tool: 'sites.blog.posts.delete', input: { id: p.id }, done: () => t('sites.posts.deleted', { title: p.title }), refresh: PROJECT_READS })} data-testid="post-delete">
                             {t('sites.list.delete')}
                           </MenuItem>
                         </MenuContent>
@@ -163,6 +163,8 @@ function PostList({ project, onOpen }: { project: Project; onOpen: (id: string) 
           </Table>
         </div>
       ) : null}
+      {list.pager}
+      {blanks}
       <NewPostDialog open={dialog === 'new'} project={project} onClose={() => setDialog(null)} onMade={onOpen} />
       <DraftPostsDialog open={dialog === 'ai'} project={project} onClose={() => setDialog(null)} onMade={onOpen} />
       <ImportPostsDialog open={dialog === 'import'} project={project} onClose={() => setDialog(null)} onMade={onOpen} />
@@ -183,21 +185,24 @@ function NewPostDialog({ open, project, onClose, onMade }: { open: boolean; proj
   const act = useAct();
   const [title, setTitle] = useState('');
   const [error, setError] = useState<ToolCallError | null>(null);
+  const [busy, setBusy] = useState(false);
   useOpened(open, () => {
     setTitle('');
     setError(null);
   });
   const submit = async () => {
+    setBusy(true);
     const made = await act({
       tool: 'sites.blog.posts.create',
       input: { projectId: project.id, title: title.trim() },
       done: () => t('sites.posts.made'),
-      refresh: POST_READS,
+      refresh: PROJECT_READS,
       onError: (refused) => {
         setError(refused);
         return true;
       },
     });
+    setBusy(false);
     if (made) {
       onClose();
       onMade(made.id);
@@ -215,13 +220,13 @@ function NewPostDialog({ open, project, onClose, onMade }: { open: boolean; proj
         >
           {error ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
           <FieldRow label={t('sites.posts.postTitle')} htmlFor="post-title-new">
-            <Input id="post-title-new" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} data-testid="post-title-new" />
+            <Input id="post-title-new" autoFocus readOnly={busy} value={title} onChange={(e) => setTitle(e.target.value)} data-testid="post-title-new" />
           </FieldRow>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
-            <Button variant="primary" type="submit" disabled={!title.trim()} data-testid="post-create-submit">
+            <Button variant="primary" type="submit" disabled={busy || !title.trim()} data-testid="post-create-submit">
               {t('sites.create.submit')}
             </Button>
           </div>
@@ -278,7 +283,7 @@ function DraftPostsDialog({ open, project, onClose, onMade }: { open: boolean; p
       tool: 'sites.blog.posts.generate',
       input: { ...input(), confirm: true },
       done: (out) => t('sites.posts.aiMade', { count: out.posts.length }),
-      refresh: POST_READS,
+      refresh: PROJECT_READS,
       onError: (refused) => {
         setError(refused);
         return true;
@@ -374,7 +379,7 @@ function ImportPostsDialog({ open, project, onClose, onMade }: { open: boolean; 
       tool: 'sites.blog.posts.import',
       input,
       done: (data) => t('sites.posts.imported', { count: data.posts.length }),
-      refresh: POST_READS,
+      refresh: PROJECT_READS,
       onError: (refused) => {
         setError(refused);
         return true;
@@ -446,9 +451,7 @@ function ImportPostsDialog({ open, project, onClose, onMade }: { open: boolean; 
   );
 }
 
-const toLocal = (iso: string | null) => (iso ? new Date(Date.parse(iso) - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : '');
-
-function PostEditor({ id, onClose }: { id: string; onClose: () => void }) {
+function PostEditor({ project, id, onClose }: { project: Project; id: string; onClose: () => void }) {
   const { t } = useApp();
   const read = useToolQuery('sites.blog.posts.get', { id });
   const back = (
@@ -472,7 +475,7 @@ function PostEditor({ id, onClose }: { id: string; onClose: () => void }) {
         <Skeleton className="h-64 w-full" />
       </div>
     );
-  return <PostForm post={read.data} back={back} onClose={onClose} />;
+  return <PostForm project={project} post={read.data} back={back} onClose={onClose} />;
 }
 
 interface Fields {
@@ -515,17 +518,19 @@ function inputOf(fields: Fields) {
 
 const FIELD_PATHS = ['title', 'slug', 'canonical', 'at', 'categories', 'author', 'description', 'image'];
 
-function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClose: () => void }) {
-  const { t, format } = useApp();
+function PostForm({ project, post, back, onClose }: { project: Project; post: Post; back: ReactNode; onClose: () => void }) {
+  const { t, format, prefs } = useApp();
   const act = useAct();
+  const { publish: putLive, dialog: blanks } = usePublish();
   const [fields, setFields] = useState<Fields>(() => fieldsOf(post));
   const [saved, setSaved] = useState(() => JSON.stringify(inputOf(fieldsOf(post))));
-  const [at, setAt] = useState(toLocal(post.scheduledFor));
+  const [at, setAt] = useState(post.scheduledFor);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const now = inputOf(fields);
   const dirty = JSON.stringify(now) !== saved;
+  const guard = useLeaveGuard(() => dirty, { place: (search) => search['post'] });
   const set = <K extends keyof Fields>(key: K) => (value: Fields[K]) => setFields((f) => ({ ...f, [key]: value }));
   const onError = (refused: ToolCallError) => {
     setError(refused);
@@ -534,7 +539,7 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
   const save = async (): Promise<boolean> => {
     if (!dirty) return true;
     const sent = JSON.stringify(now);
-    const done = await act({ tool: 'sites.blog.posts.update', input: { id: post.id, ...now }, done: () => t('sites.posts.saved'), refresh: POST_READS, onError });
+    const done = await act({ tool: 'sites.blog.posts.update', input: { id: post.id, ...now }, done: () => t('sites.posts.saved'), refresh: PROJECT_READS, onError });
     if (!done) return false;
     setSaved(sent);
     setError(null);
@@ -544,20 +549,27 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
     setBusy(true);
     if (await save()) {
       const title = now.title || post.title;
-      const done = await act({
+      const done = await putLive({
         tool: 'sites.blog.posts.publish',
-        input: { id: post.id, ...(at ? { at: new Date(at).toISOString() } : {}) },
-        done: () => (at ? t('sites.posts.scheduled', { title }) : t('sites.posts.published', { title })),
-        refresh: POST_READS,
+        input: { id: post.id, ...(at ? { at } : {}) },
+        done: () => (at ? t('sites.posts.scheduled', { title }) : t(project.live ? 'sites.posts.published' : 'sites.posts.publishedWaiting', { title })),
+        refresh: PROJECT_READS,
         onError,
       });
       if (done) setError(null);
     }
     setBusy(false);
   };
+  const publishBlog = async () => {
+    setBusy(true);
+    await putLive({ tool: 'sites.projects.publish', input: { id: project.id }, done: () => t('sites.posts.published', { title: project.name }), refresh: PROJECT_READS });
+    setBusy(false);
+  };
   const remove = async () => {
-    const done = await act({ tool: 'sites.blog.posts.delete', input: { id: post.id }, done: () => t('sites.posts.deleted', { title: post.title }), refresh: POST_READS });
-    if (done) onClose();
+    const done = await act({ tool: 'sites.blog.posts.delete', input: { id: post.id }, done: () => t('sites.posts.deleted', { title: post.title }), refresh: PROJECT_READS });
+    if (!done) return;
+    guard.release();
+    onClose();
   };
   const fieldError = (key: string) => error?.fieldMessage(key) ?? null;
   const bodyProblems = (error?.body.fields ?? []).filter((f) => f.path.startsWith('document'));
@@ -574,6 +586,8 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
       data-testid="post-form"
       data-post-id={post.id}
     >
+      {guard.question}
+      {blanks}
       <div className="flex flex-col gap-2">
         {back}
         <div className="flex flex-wrap items-center gap-2">
@@ -610,6 +624,17 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
         </div>
       </div>
       {general ? <Notice tone="danger" title={t('sites.page.notSaved')} description={general.message} data-testid="post-error" /> : null}
+      {post.status !== 'draft' && !project.live ? (
+        <Notice
+          tone="warning"
+          title={t('sites.posts.blogDraft')}
+          action={
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => void publishBlog()} data-testid="post-publish-blog">
+              {t('sites.posts.publishBlog')}
+            </Button>
+          }
+        />
+      ) : null}
       <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
         <div className="flex min-w-0 flex-1 flex-col gap-2 rounded-md border border-border bg-surface p-3 md:p-6">
           <textarea
@@ -630,8 +655,8 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
           <Card>
             <div className="flex flex-col gap-2 p-3">
               {post.checks.length > 0 ? <Notice tone="warning" title={t('sites.page.warnings')} description={post.checks.map((c) => c.message).join(' ')} data-testid="post-checks" /> : null}
-              <FieldRow label={t('sites.posts.at')} htmlFor="post-at" error={fieldError('at')}>
-                <Input id="post-at" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
+              <FieldRow label={t('sites.posts.at')} htmlFor="post-at" error={fieldError('at')} className="flex flex-col items-stretch gap-0 py-0">
+                <DateTimeInput id="post-at" zone={prefs.timeZone} value={at} onChange={setAt} />
               </FieldRow>
               <Button variant="primary" disabled={busy} onClick={() => void publish()} data-testid="post-publish-now">
                 <Icon icon={CalendarClock} size="sm" />

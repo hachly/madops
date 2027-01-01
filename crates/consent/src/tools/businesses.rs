@@ -18,6 +18,7 @@ use crate::businesses::{
 };
 use crate::schemas::{country_code, id, page_input, postal_address, sending_business};
 use crate::scope::{Scope, db_of, log_object, page_of, scope_of, sub_of};
+use madops_base::json::str_of;
 
 const SETTINGS: Permission = Permission { module: "conversations", action: RoleAction::ManageSettings };
 const VIEW: Permission = Permission { module: "conversations", action: RoleAction::View };
@@ -35,14 +36,6 @@ fn legal() -> Vec<(&'static str, z::Schema)> {
         ("country", country_code()),
         ("postalAddress", postal_address()),
     ]
-}
-
-fn no_legal_id() -> Error {
-    invalid("companyNumber", "A Sending business needs a company number or a tax id: give one of them.").into()
-}
-
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 async fn profile_address(ctx: &Ctx, sub_account_id: &str) -> Result<Option<Value>, Error> {
@@ -95,9 +88,6 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
-    if input.get("companyNumber").is_none() && input.get("taxId").is_none() {
-        return Err(no_legal_id());
-    }
     let before = stored_business_of(db, &place.account_id, &place.sub_account_id).await?;
     if before.state.set_up {
         return Err(invalid("name", format!("This Sub-account's Sending business, {}, is already set up; change it with sending-businesses.update.", before.state.name)).into());
@@ -157,9 +147,6 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     if let Some(address) = input.get("postalAddress") {
         next.postal_address = Some(address.clone());
-    }
-    if next.set_up && next.company_number.is_none() && next.tax_id.is_none() {
-        return Err(no_legal_id());
     }
     if same_value(&before.state.to_json(), &next.to_json()) {
         return Ok(kept(&ctx, business_out(&before, &users(db, &scope, &id).await?)));
@@ -233,7 +220,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "sending-businesses.create",
             title: "Set up the Sending business",
-            description: "Sets up the session’s Sub-account’s Sending business with its legal details: the legal name, a company number or tax id, the country it is registered in and its postal address. It keeps its id, so consent stays with it. Undo makes it a draft again.",
+            description: "Sets up the session’s Sub-account’s Sending business with its legal details: the legal name, the country, the postal address and, where it has one, a company number or tax id. It keeps its id, so consent stays with it. Undo makes it a draft again.",
             input: z::object(legal()),
             output: sending_business(),
             scope: ToolScope::SubAccount,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::body::Bytes;
@@ -33,8 +33,8 @@ const BROWSER_COOKIE: &str = "__Host-mados-mcp";
 const WORKSPACE_COOKIE: &str = "__Host-mados-mcp-workspace";
 const REQUEST_MINUTES: i64 = 30;
 const CODE_MINUTES: i64 = 10;
-const ACCESS_SECONDS: i64 = 3600;
-const REFRESH_DAYS: i64 = 90;
+pub const ACCESS_SECONDS: i64 = 3600;
+pub const REFRESH_DAYS: i64 = 90;
 const REUSE_GRACE_SECONDS: i64 = 30;
 const PER_MINUTE: u32 = 60;
 
@@ -140,7 +140,7 @@ pub struct McpFrontDoorOptions {
     pub app_host: Option<String>,
     pub signup_host: Option<String>,
     pub neutral_domain: Option<String>,
-    pub openai_apps_challenge: Option<String>,
+    pub well_known: BTreeMap<String, String>,
     pub mcp: Arc<McpClients>,
     pub pass_through: Arc<SignInPassThrough>,
     pub seal_key: Vec<u8>,
@@ -795,8 +795,8 @@ button{{margin-top:16px;width:100%;padding:9px 12px;font:inherit;font-weight:600
         if path == "/.well-known/oauth-protected-resource" || path == "/.well-known/oauth-protected-resource/mcp" {
             return Ok(if read { self.protected_resource(&url) } else { refuse(None) });
         }
-        if let Some(challenge) = self.options.openai_apps_challenge.as_deref().filter(|c| !c.is_empty() && path == "/.well-known/openai-apps-challenge") {
-            return Ok(if read { plain(200, Some(challenge), &[("content-type", "text/plain; charset=utf-8")]) } else { refuse(None) });
+        if let Some(text) = path.strip_prefix("/.well-known/").and_then(|name| self.options.well_known.get(name)) {
+            return Ok(if read { plain(200, Some(text), &[("content-type", "text/plain; charset=utf-8")]) } else { refuse(None) });
         }
         if path == "/.well-known/oauth-authorization-server" {
             return Ok(if read { self.authorization_server() } else { refuse(None) });

@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::pin::Pin;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,14 +15,7 @@ use serde_json::Value;
 
 use crate::zitadel::{OutsideAnswer, OutsideRead};
 
-pub type BeforeSend = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
-
-static BRACKETED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[([^\]]*)\](?::\d*)?$").expect("bracketed host"));
 static ZONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-zA-Z.:-]+$").expect("zone id"));
-
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-}
 
 pub fn ip_family(text: &str) -> u8 {
     if text.parse::<std::net::Ipv4Addr>().is_ok() {
@@ -40,54 +31,11 @@ pub fn ip_family(text: &str) -> u8 {
     if address.parse::<Ipv6Addr>().is_ok() { 6 } else { 0 }
 }
 
-fn host_of(host: &str) -> String {
-    let written = js_trim(host).to_lowercase();
-    if let Some(found) = BRACKETED.captures(&written) {
-        return found.get(1).map_or_else(String::new, |m| m.as_str().to_owned());
-    }
-    if ip_family(&written) == 6 {
-        return written;
-    }
-    match (written.find(':'), written.rfind(':')) {
-        (Some(first), Some(last)) if first == last && written[first + 1..].bytes().all(|b| b.is_ascii_digit()) => written[..first].to_owned(),
-        _ => written,
-    }
-}
-
-fn through_outside_nat(address: &str) -> bool {
-    let bare = address.split_once('%').map_or(address, |(bare, _)| bare);
-    let Ok(parsed) = bare.parse::<Ipv6Addr>() else { return false };
-    let s = parsed.segments();
-    s[0] == 0x2002 || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|p| *p == 0))
-}
-
-pub fn through_nat(host: &str) -> bool {
-    let named = host_of(host);
-    let bare = named.strip_suffix('.').unwrap_or(&named);
-    let family = ip_family(bare);
-    if family != 0 {
-        return is_public_address(bare, &[]) || (family == 6 && through_outside_nat(bare));
-    }
-    if bare.contains(':') {
-        return true;
-    }
-    if !bare.contains('.') || bare == "localhost" || bare.ends_with(".localhost") || bare.ends_with(".internal") {
-        return false;
-    }
-    !(bare.ends_with(".googleapis.com") || bare.ends_with(".run.app"))
-}
-
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
-pub struct InternetRead {
-    before: Option<BeforeSend>,
-}
+pub struct InternetRead;
 
 impl InternetRead {
-    pub fn new(before: Option<BeforeSend>) -> Self {
-        Self { before }
-    }
-
     async fn reach(&self, text: &str) -> Result<(u16, Vec<u8>), Error> {
         let Ok(url) = reqwest::Url::parse(text) else { return Err(Error::other(format!("Refused {text}: it is not a web address."))) };
         let host = url.host_str().unwrap_or("").to_owned();
@@ -107,9 +55,6 @@ impl InternetRead {
         let Some(address) = addresses.first().cloned() else { return Err(Error::other(format!("Refused {host}: the name does not resolve."))) };
         if blocked {
             return Err(Error::other(format!("Refused {host}: it points at a private, loopback or link-local address, which code steps never reach.")));
-        }
-        if let Some(before) = &self.before {
-            before(address.clone()).await;
         }
         let ip: IpAddr = address.parse().map_err(|_| Error::other(format!("Refused {host}: the name does not resolve.")))?;
         let port = url.port_or_known_default().unwrap_or(443);

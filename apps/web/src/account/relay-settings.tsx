@@ -7,7 +7,7 @@ import { ExternalLink, Unplug } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput, ToolName, ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { SectionHeader } from '../settings/access.tsx';
@@ -60,7 +60,7 @@ export function RelaySection() {
         api.cache.invalidate(READ);
         toast({ message: t('relay.connectedToast') });
       })
-      .catch((caught: unknown) => setProblem(caught instanceof ToolCallError ? caught.message : String(caught)))
+      .catch((caught: unknown) => setProblem(errorOf(caught).message))
       .finally(() => setFinishing(false));
   }, [api, t, toast]);
 
@@ -91,7 +91,7 @@ function Choose({ data, onProblem }: { data: Connection; onProblem: (problem: st
       const started = await api.change('relay-connection.start', { returnsTo, ...(relay.trim() === '' ? {} : { relay: relay.trim() }) });
       window.location.assign(started.data.address);
     } catch (caught) {
-      onProblem(caught instanceof ToolCallError ? caught.message : String(caught));
+      onProblem(errorOf(caught).message);
       setBusy(false);
     }
   };
@@ -143,7 +143,7 @@ function Connected({ data, onProblem }: { data: Connection; onProblem: (problem:
       api.cache.invalidate(READ);
       toast({ message: done });
     } catch (caught) {
-      onProblem(caught instanceof ToolCallError ? caught.message : String(caught));
+      onProblem(errorOf(caught).message);
     } finally {
       setBusy(false);
     }

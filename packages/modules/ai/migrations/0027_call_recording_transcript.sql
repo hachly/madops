@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the column is new and nullable, and the due tool is new, so the release before neither reads nor plans them
 ALTER TABLE ai_agent_log ADD COLUMN heard jsonb;
 
 INSERT INTO engine.due_tools (tool, why, planned_by, planned_by_kinds) VALUES

@@ -12,6 +12,7 @@ import { useAct } from '../../money/common.tsx';
 import type { AdTabProps } from './ad-manager.tsx';
 import { AD_READS, AdIf, useAdCan } from './common.tsx';
 import { RuleDialog, useRuleValue, type AdRule } from './rules-dialog.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 export function RulesTab({ set }: AdTabProps) {
   const { t, format } = useApp();
@@ -22,9 +23,9 @@ export function RulesTab({ set }: AdTabProps) {
   const accounts = useToolQuery('ad-accounts.list', {});
   const all = rules.data?.rules ?? [];
   const levels = new Set(all.filter((r) => r.targetIds.length > 0).map((r) => r.level));
-  const campaigns = useToolQuery('ad-campaigns.list', levels.has('campaign') ? { limit: 200 } : null);
-  const sets = useToolQuery('ad-sets.list', levels.has('ad-set') ? { limit: 200 } : null);
-  const ads = useToolQuery('ads.list', levels.has('ad') ? { limit: 200 } : null);
+  const campaigns = useWholeList('ad-campaigns.list', 'adCampaigns', levels.has('campaign') ? {} : null);
+  const sets = useWholeList('ad-sets.list', 'adSets', levels.has('ad-set') ? {} : null);
+  const ads = useWholeList('ads.list', 'ads', levels.has('ad') ? {} : null);
   const [editing, setEditing] = useState<AdRule | 'new' | null>(null);
   const usable = (accounts.data?.adAccounts ?? []).filter((a) => a.status !== 'disconnected');
   const accountOf = (id: string) => accounts.data?.adAccounts.find((a) => a.id === id);

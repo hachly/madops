@@ -37,7 +37,7 @@ import { useBoot } from '../api/boot.ts';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
+import { Pager, useCursorPages } from '../shared/pages.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
 import { useSettingsChange } from '../settings/access.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
@@ -47,7 +47,8 @@ import { AccountScope, useStaff } from '../shell/scope.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { errorOf, FormDialog, Loaded, SkeletonRows } from './parts.tsx';
 import { type SnapshotsSearch } from './search.ts';
-import { ItemsPicker, itemsOf, kindWord, skipLeavesNothing, skipOf, type PickKind } from './snapshot-items.tsx';
+import { JOB_TOOLS, JobView, PauseButton, type Job } from './snapshot-job.tsx';
+import { ItemsPicker, itemsOf, kindWord, skipLeavesNothing, skipOf, SnapshotWarnings, useHolds, type PickKind } from './snapshot-items.tsx';
 import { CardFields, useCardStep } from './billing-card.tsx';
 
 const ITEM_KINDS = [
@@ -61,6 +62,7 @@ interface SnapshotVersion {
   createdAt: string;
   fromSubAccountId: string | null;
   counts: Record<string, number>;
+  items: readonly { sourceId: string }[];
 }
 
 interface Snapshot {
@@ -83,85 +85,17 @@ type Preview = ToolOutput<'snapshots.apply.preview'>;
 type UpdatePreview = ToolOutput<'snapshots.update-applied.preview'>;
 type SharedLink = ToolOutput<'snapshots.share-links.list'>['links'][number];
 
-type Job = ToolOutput<'snapshots.jobs.pause'>;
-
 const GATED_TOOLS = [
+  ...JOB_TOOLS,
   'snapshots.apply',
   'snapshots.update',
   'snapshots.update-applied',
-  'snapshots.jobs.pause',
   'snapshots.share-links.create',
   'snapshots.share-links.revoke',
   'snapshots.delete',
 ] as const;
 type GatedTool = (typeof GATED_TOOLS)[number];
 type Allowed = (tool: GatedTool) => boolean;
-
-function PauseButton({ job, allowed }: { job: Job; allowed: Allowed }) {
-  const { t } = useApp();
-  const { change } = useSettingsChange();
-  const [busy, setBusy] = useState(false);
-  if (!allowed('snapshots.jobs.pause') || (job.status !== 'running' && job.status !== 'paused')) return null;
-  const resume = job.status === 'paused';
-  return (
-    <Button
-      size="sm"
-      variant="secondary"
-      disabled={busy}
-      data-testid={resume ? 'snapshot-job-resume' : 'snapshot-job-pause'}
-      onClick={() => {
-        setBusy(true);
-        void change({
-          tool: 'snapshots.jobs.pause',
-          input: { jobId: job.jobId, ...(resume ? { resume: true } : {}) },
-          done: () => (resume ? t('snapshots.job.resumed') : t('snapshots.job.paused')),
-          refresh: ['snapshots.history.get'],
-          manage: false,
-        }).finally(() => setBusy(false));
-      }}
-    >
-      {resume ? t('snapshots.job.resume') : t('snapshots.job.pause')}
-    </Button>
-  );
-}
-
-function JobView({ started, name, allowed, testId }: { started: Job; name: (id: string) => string; allowed: Allowed; testId: string }) {
-  const { t } = useApp();
-  const api = useApi();
-  const read = useToolQuery('snapshots.history.get', { jobId: started.jobId });
-  const job = read.data?.jobs[0] ?? started;
-  const going = job.status === 'running';
-  useEffect(() => {
-    if (!going) return;
-    const timer = window.setInterval(() => api.cache.invalidate('snapshots.history.get'), 3000);
-    return () => window.clearInterval(timer);
-  }, [going, api]);
-  return (
-    <>
-      <Notice tone={job.status === 'failed' ? 'danger' : 'success'} title={t('snapshots.jobStatus', { status: t(`snapshots.status.${job.status}`) })} data-testid={testId} />
-      <div className="flex justify-end">
-        <PauseButton job={job} allowed={allowed} />
-      </div>
-      <ul className="flex flex-col divide-y divide-border">
-        {job.results.map((r) => (
-          <li key={r.subAccountId} className="flex flex-col gap-0.5 py-2">
-            <span className="flex items-center gap-2 text-body-medium text-text">
-              {name(r.subAccountId)}
-              {r.status === 'done' ? null : <Badge tone={r.status === 'failed' ? 'danger' : 'neutral'}>{r.status}</Badge>}
-            </span>
-            <span className="text-small text-text-muted">{t('snapshots.copiedKept', { copied: r.copied.length, kept: r.kept.length })}</span>
-            {r.warnings.map((w) => (
-              <span key={w} className="text-small text-text-muted">
-                {w}
-              </span>
-            ))}
-            {r.error ? <span className="text-small text-danger">{r.error}</span> : null}
-          </li>
-        ))}
-      </ul>
-    </>
-  );
-}
 
 export function SnapshotsScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -187,43 +121,49 @@ export function SnapshotsScreen() {
   );
 }
 
-const DEFAULT_KINDS: readonly string[] = ['pipeline', 'workflow', 'calendar', 'custom-field', 'custom-value', 'tag'];
-
 const kindOrder = (kind: string) => {
   const at = (ITEM_KINDS as readonly string[]).indexOf(kind);
   return at === -1 ? ITEM_KINDS.length : at;
 };
 
-function CreateDialog({ open, onClose, from, clients }: { open: boolean; onClose: () => void; from: string | null; clients: { id: string; name: string }[] }) {
-  const { t } = useApp();
+function CreateDialog({ open, onClose, from, clients, again = null }: { open: boolean; onClose: () => void; from: string | null; clients: { id: string; name: string }[]; again?: Snapshot | null }) {
+  const { t, format } = useApp();
   const api = useApi();
   const toast = useToast();
   const [name, setName] = useState('');
   const [selectedSource, setSource] = useState<string | null>(null);
-  const source = selectedSource ?? from ?? clients[0]?.id ?? '';
+  const source = again ? (from ?? '') : (selectedSource ?? from ?? clients[0]?.id ?? '');
   const listed = useToolQuery('snapshots.items.list', open && source ? { subAccountId: source } : null);
-  const kinds: PickKind[] = (listed.data?.kinds ?? []).map((k) => ({ kind: k.kind, items: k.items })).sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind));
+  const last = again?.versions.find((v) => v.version === again.latestVersion);
+  const had = last && new Set(last.items.map((i) => i.sourceId));
+  const kinds: PickKind[] = (listed.data?.kinds ?? [])
+    .filter((k) => k.items.length > 0)
+    .map((k) => ({ kind: k.kind, items: k.items.map((i) => ({ ...i, isNew: had !== undefined && !had.has(i.id) })) }))
+    .sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind));
   const [off, setOff] = useState<Set<string>>(new Set());
-  const [listFor, setListFor] = useState<string | null>(null);
-  if (listed.data !== undefined && listFor !== source) {
-    setListFor(source);
-    setOff(new Set((listed.data?.kinds ?? []).filter((k) => !DEFAULT_KINDS.includes(k.kind)).flatMap((k) => k.items.map((i) => i.id))));
+  const pickFor = open ? `${again?.id ?? ''} ${source}` : null;
+  const [picking, setPicking] = useState(pickFor);
+  if (picking !== pickFor) {
+    setPicking(pickFor);
+    setOff(new Set());
   }
   const items = itemsOf(kinds, off);
+  const left = kinds.map((k) => ({ kind: k.kind, count: k.items.filter((i) => off.has(i.id)).length })).filter((k) => k.count > 0);
   return (
     <FormDialog
       open={open}
       onClose={onClose}
       testId="snapshot-create"
-      title={t('snapshots.create')}
-      submit={t('snapshots.createSubmit')}
-      disabled={!name.trim() || !source || listed.data === undefined || items.length === 0}
+      title={again ? t('snapshots.newVersion', { name: again.name }) : t('snapshots.create')}
+      submit={again ? t('snapshots.refresh') : t('snapshots.createSubmit')}
+      disabled={(!again && !name.trim()) || !source || listed.data === undefined || items.length === 0}
       fields={['name', 'items']}
       onSubmit={async () => {
         try {
-          await api.change('snapshots.create', { name: name.trim(), fromSubAccountId: source, items });
-          api.cache.invalidate('snapshots.list');
-          toast({ message: t('snapshots.created', { name: name.trim() }) });
+          if (again) await api.change('snapshots.update', { id: again.id, items });
+          else await api.change('snapshots.create', { name: name.trim(), fromSubAccountId: source, items });
+          api.cache.invalidate('snapshots.list', 'snapshots.get');
+          toast({ message: again ? t('snapshots.versionTaken', { version: again.latestVersion + 1, name: again.name }) : t('snapshots.created', { name: name.trim() }) });
           setName('');
           return null;
         } catch (caught) {
@@ -233,18 +173,22 @@ function CreateDialog({ open, onClose, from, clients }: { open: boolean; onClose
     >
       {(error) => (
         <>
-          <FieldRow label={t('snapshots.name')} htmlFor="snapshot-name" error={error?.fieldMessage('name') ?? null}>
-            <Input id="snapshot-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
-          </FieldRow>
-          <FieldRow label={t('snapshots.from')} htmlFor="snapshot-from">
-            <Combobox
-              id="snapshot-from"
-              value={source || null}
-              onValueChange={setSource}
-              options={clients.map((c) => ({ id: c.id, label: c.name }))}
-              text={{ label: t('snapshots.from'), placeholder: t('menuLayouts.find'), search: t('menuLayouts.find'), empty: t('agency.rebilling.noMatch') }}
-            />
-          </FieldRow>
+          {again ? null : (
+            <>
+              <FieldRow label={t('snapshots.name')} htmlFor="snapshot-name" error={error?.fieldMessage('name') ?? null}>
+                <Input id="snapshot-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+              </FieldRow>
+              <FieldRow label={t('snapshots.from')} htmlFor="snapshot-from">
+                <Combobox
+                  id="snapshot-from"
+                  value={source || null}
+                  onValueChange={setSource}
+                  options={clients.map((c) => ({ id: c.id, label: c.name }))}
+                  text={{ label: t('snapshots.from'), placeholder: t('menuLayouts.find'), search: t('menuLayouts.find'), empty: t('agency.rebilling.noMatch') }}
+                />
+              </FieldRow>
+            </>
+          )}
           <fieldset className="flex flex-col gap-1">
             <legend className="pb-1 text-body-medium text-text">{t('snapshots.items')}</legend>
             {error?.fieldMessage('items') ? <p className="pb-1 text-small text-danger">{error.fieldMessage('items')}</p> : null}
@@ -259,6 +203,11 @@ function CreateDialog({ open, onClose, from, clients }: { open: boolean; onClose
                 )
               }
             </Loaded>
+            {left.length > 0 ? (
+              <p className="pt-1 text-small text-text-secondary" role="status" data-testid="snapshot-left-out">
+                {t('snapshots.pick.leftOut', { list: left.map((k) => `${t(kindWord(k.kind))} (${format.number(k.count)})`).join(', ') })}
+              </p>
+            ) : null}
           </fieldset>
         </>
       )}
@@ -373,6 +322,7 @@ function PushDialog({ target, onClose, clients, allowed }: { target: { snapshot?
                       </div>
                     ) : null}
                     {r.bindings.length ? <span className="text-small text-text-muted">{t('snapshots.bindings', { list: r.bindings.map((b) => b.name).join(', ') })}</span> : null}
+                    <SnapshotWarnings warnings={r.warnings} testId="snapshot-push-warnings" />
                   </div>
                 </Card>
               ))}
@@ -524,20 +474,7 @@ function UpdateDialog({ snapshot, onClose, clients, allowed }: { snapshot: Snaps
                               </div>
                             ) : null}
                             {r.changed.length === 0 ? <span className="text-small text-text-muted">{t('snapshots.update.versionOnly')}</span> : null}
-                            {r.warnings.length ? (
-                              <Notice
-                                tone="warning"
-                                title={t('snapshots.update.warnings', { count: r.warnings.length })}
-                                description={
-                                  <ul className="flex flex-col gap-1">
-                                    {r.warnings.map((w) => (
-                                      <li key={w}>{w}</li>
-                                    ))}
-                                  </ul>
-                                }
-                                data-testid="snapshot-update-warnings"
-                              />
-                            ) : null}
+                            <SnapshotWarnings warnings={r.warnings} testId="snapshot-update-warnings" />
                           </div>
                         </Card>
                       );
@@ -717,7 +654,7 @@ function ShareDialog({ snapshot, onClose, allowed }: { snapshot: Snapshot | null
   );
 }
 
-const forSale = (error: ToolCallError | null) => error !== null && error.code === 'invalid_input' && (error.fieldMessage('token') ?? '').includes('snapshots.purchase');
+const forSale = (error: ToolCallError | null) => error?.body.reason === 'for_sale';
 
 const tokenOf = (link: string) => link.trim().split('/').filter(Boolean).pop() ?? '';
 
@@ -892,6 +829,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
   const navigate = useNavigate();
   const { change } = useSettingsChange();
   const search: SnapshotsSearch = useSearch({ strict: false });
+  const holds = useHolds();
   const list = useToolQuery('snapshots.list', {});
   const starters = useToolQuery('snapshots.starters.list', {});
   const boot = useBoot();
@@ -909,6 +847,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
   }
   const [history, setHistory] = useState<Snapshot | null>(null);
   const [updating, setUpdating] = useState<Snapshot | null>(null);
+  const [again, setAgain] = useState<Snapshot | null>(null);
   const [opened, setOpened] = useState<Snapshot | null>(null);
   const { may, probe } = useMay(GATED_TOOLS);
   const allowed: Allowed = (tool) => may !== undefined && mayShow(may, tool);
@@ -954,7 +893,6 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
                 <TableBody>
                   {live.map((s) => {
                     const latest = s.versions.find((v) => v.version === s.latestVersion) ?? s.versions[s.versions.length - 1];
-                    const counts = Object.entries(latest?.counts ?? {}).filter(([, n]) => n > 0);
                     return (
                       <TableRow key={s.id} data-snapshot={s.name}>
                         <TableCell className="font-medium">
@@ -965,7 +903,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
                         </TableCell>
                         <TableCell>{t(`snapshots.source.${s.source.kind}`)}{s.source.name ? ` · ${s.source.name}` : ''}</TableCell>
                         <TableCell className="font-mono">v{s.latestVersion}</TableCell>
-                        <TableCell className="text-text-muted">{counts.length ? counts.map(([k, n]) => `${format.number(n)} ${k}`).join(', ') : '—'}</TableCell>
+                        <TableCell className="text-text-muted">{holds(s) || '—'}</TableCell>
                         <TableCell className="text-text-muted">{latest ? format.date(new Date(latest.createdAt)) : ''}</TableCell>
                         <TableCell className="text-end">
                           <div className="flex justify-end gap-1">
@@ -993,11 +931,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
                                   </MenuItem>
                                 ) : null}
                                 {s.source.kind === 'own' && allowed('snapshots.update') ? (
-                                  <MenuItem
-                                    onSelect={() =>
-                                      void change({ tool: 'snapshots.update', input: { id: s.id }, done: () => t('snapshots.newVersion', { name: s.name }), refresh: ['snapshots.list', 'snapshots.get'], manage: false })
-                                    }
-                                  >
+                                  <MenuItem onSelect={() => setAgain(s)}>
                                     <Icon icon={Camera} size="sm" />
                                     {t('snapshots.refresh')}
                                   </MenuItem>
@@ -1086,6 +1020,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
         from={from}
         clients={clients}
       />
+      <CreateDialog open={again !== null} onClose={() => setAgain(null)} from={again?.versions.find((v) => v.version === again.latestVersion)?.fromSubAccountId ?? null} clients={clients} again={again} />
       <PushDialog target={pushing} onClose={() => setPushing(null)} clients={clients} allowed={allowed} />
       <UpdateDialog snapshot={updating} onClose={() => setUpdating(null)} clients={clients} allowed={allowed} />
       <SnapshotDialog snapshot={opened} onClose={() => setOpened(null)} names={names} />

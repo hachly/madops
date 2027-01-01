@@ -8,8 +8,10 @@ use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
+use madops_base::record::access::is_admin;
 use madops_base::record::state::Restored;
-use madops_base::record::{MergeCheck, Place, RecordMerge, RecordUndoTarget, db_of, json_object, not_found, one, rows, text};
+use madops_base::record::util::acting_user;
+use madops_base::record::{MergeCheck, Place, RecordMerge, RecordUndoTarget, db_of, forbidden, json_object, not_found, one, rows, text};
 use madops_base::shared::form_fields::{fields_for, same_answer};
 use madops_base::shared::js;
 use madops_base::z;
@@ -18,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::access::{Opened, opened_for, opened_for_each, opens};
 use crate::members::{is_member, member_row};
-use crate::store::{Find, ListOptions, ObjectPatch, ObjectRow, get_object, list_objects, log_object, update_object};
+use crate::store::{Find, ListOptions, MEMBERSHIPS, ObjectPatch, ObjectRow, get_object, list_objects, log_object, update_object};
 use crate::util::{at, at_opt, big, event, iso_value, spread, strings_of, unique, with};
 
 pub const GROUP_MEMBER_LINE: &str = "membership-group-member";
@@ -201,6 +203,7 @@ pub fn answer_rows(questions: &[Value], answers: &Value) -> Value {
 pub fn default_community() -> Value {
     json!({
         "description": "",
+        "coverUrl": null,
         "joinPolicy": "invite",
         "questions": [],
         "listed": false,
@@ -590,6 +593,14 @@ pub async fn blocked_by(db: &Db, place: &Place, contact_id: &str) -> Result<BTre
 pub fn hosts(data: &Value, user_id: Option<&str>) -> bool {
     let Some(user_id) = user_id else { return false };
     data.get("ownerId").and_then(Value::as_str) == Some(user_id) || includes(&data["hostIds"], user_id)
+}
+
+pub async fn require_may_transfer(ctx: &Ctx, place: &Place, owner_id: Option<&str>) -> Result<(), Error> {
+    let me = acting_user(&ctx.tenant);
+    if (me.is_none() || me.as_deref() != owner_id) && !is_admin(ctx, place, Some(MEMBERSHIPS)).await? {
+        return Err(forbidden("Only the group's owner or an Admin can transfer its ownership.", None).into());
+    }
+    Ok(())
 }
 
 pub struct Held {

@@ -10,7 +10,8 @@ use madops_base::db::{Db, Param, Row};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::json::iso_ms;
 use madops_base::kit::{ConnectionGate, NewProviderConnection, ensure_provider_connection};
-use madops_base::tenant::{PrincipalKind, acting_user_of};
+use madops_base::shared::money::{MICROS, charge_step};
+use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{CopyRule, Handler, handler};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,7 +21,6 @@ use crate::deps::Deps;
 use crate::money::M;
 
 pub const USD: &str = "USD";
-const ZERO_DECIMALS: [&str; 10] = ["JPY", "KRW", "VND", "CLP", "ISK", "HUF", "TWD", "UGX", "XAF", "XOF"];
 pub const ASK_AGAIN_MS: i64 = 60_000;
 
 pub const PRINCIPALS: [PrincipalKind; 6] = [PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App];
@@ -58,7 +58,7 @@ pub fn service(deps: &Deps) -> Result<Arc<crate::wallet::Wallet>, Error> {
 }
 
 pub fn decimals_of(currency: &str) -> u32 {
-    if ZERO_DECIMALS.contains(&currency) { 0 } else { 2 }
+    if matches!(currency, "HUF" | "TWD") || charge_step(currency) == MICROS { 0 } else { 2 }
 }
 
 pub fn whole_minor(amount: M, currency: &str) -> bool {
@@ -108,18 +108,13 @@ pub fn forbidden(message: &str) -> ToolError {
     ToolError::forbidden(message)
 }
 
-pub fn outcome_unknown(cause: Option<&str>) -> ToolError {
-    let detail = cause.map(|c| format!(" ({c})")).unwrap_or_default();
+pub fn outcome_unknown() -> ToolError {
     let mut error = ToolError::new(
         ErrorCode::OperationInProgress,
-        format!("The payment provider has not answered yet{detail}. Nothing was given back or charged twice. Retry later with the same operation_id."),
+        "The payment provider has not answered yet. Nothing was given back or charged twice. Retry later with the same operation_id.",
     );
     error.retry_after_seconds = Some((ASK_AGAIN_MS as u64).div_ceil(1000));
     error
-}
-
-pub fn acting_user(ctx: &Ctx) -> Option<String> {
-    acting_user_of(&ctx.tenant.principal).map(str::to_owned)
 }
 
 fn ids_of(row: Option<&Row>, column: &str) -> Vec<String> {

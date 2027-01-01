@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { addressLines, type PostalAddress } from './address.ts';
+import { addressLines } from './address.ts';
 import { own } from './own.ts';
 
 export interface AddressAnswer {
@@ -87,12 +87,4 @@ export function countryCode(country: string): string | null {
     if (code !== null && [...names.values()].includes(code)) return code;
   }
   return names.get(key(given)) ?? ALIASES.get(key(given).replace(/ /g, '')) ?? null;
-}
-
-export function postalAddressOf(value: unknown): PostalAddress | null {
-  const a = addressAnswer(value);
-  if (!a || a.lines.length === 0 || a.city === '') return null;
-  const country = countryCode(a.country);
-  if (country === null) return null;
-  return { lines: a.lines.slice(0, 5), city: a.city, region: a.region || null, postalCode: a.postalCode || null, country };
 }

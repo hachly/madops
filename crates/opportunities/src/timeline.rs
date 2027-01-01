@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use madops_base::context::Ctx;
+use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
-use madops_base::record::{Place, TimelineEntry, TimelineSubject, db_of, find_records, may_do, rows, seen_ids, text};
+use madops_base::record::{Place, SaidChanges, TimelineEntry, TimelineSubject, db_of, find_records, may_do, place_zone, rows, seen_ids, text};
+use madops_base::shared::wall_clock::instant_at;
 use madops_base::tool::RoleAction;
 use serde_json::Value;
 
@@ -26,6 +28,45 @@ fn strict_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
 
 fn entry(id: String, at: String, ref_id: &str, field: Option<&str>, summary: String) -> TimelineEntry {
     TimelineEntry { id, type_: "opportunity".to_owned(), at, ref_id: Some(ref_id.to_owned()), field: field.map(str::to_owned), summary }
+}
+
+const TOLD: [&str; 10] = ["stageId", "pipelineId", "status", "closedOn", "lostReason", "amountMicros", "currency", "closeDateLast", "closeDateSlips", "closeDateSlipDays"];
+
+fn moved(stage: Option<&String>) -> String {
+    format!("moved to {}", stage.map_or("another stage", String::as_str))
+}
+
+fn changed_words(before: &Value, after: &Value, hides: &dyn Fn(&str) -> bool) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if let Some(Value::String(status)) = after.get("status")
+        && !strict_eq(before.get("status"), after.get("status"))
+    {
+        let reason = match after.get("lostReason") {
+            Some(Value::String(r)) if status == "lost" && !hides("lostReason") => format!(": {r}"),
+            _ => String::new(),
+        };
+        out.push(("status", if status == "open" { "reopened".to_owned() } else { format!("{status}{reason}") }));
+    }
+    if !hides("value") && !strict_eq(before.get("amountMicros"), after.get("amountMicros")) {
+        let money = match (after.get("amountMicros").and_then(Value::as_f64), after.get("currency").and_then(Value::as_str)) {
+            (Some(micros), Some(currency)) => money_text(micros as i64, currency),
+            _ => String::new(),
+        };
+        out.push(("value", format!("value changed to {money}")));
+    }
+    out
+}
+
+pub async fn said_changes(db: Db, place: Place, before: Value, after: Value, hidden: BTreeSet<String>) -> Result<SaidChanges, Error> {
+    let mut words = Vec::new();
+    if let Some(Value::String(stage)) = after.get("stageId")
+        && !strict_eq(before.get("stageId"), after.get("stageId"))
+    {
+        let pipelines = load_pipelines(&db, &place, None, false).await?;
+        words.push(moved(pipelines.iter().flat_map(|p| &p.state.stages).find(|s| s.id == *stage).map(|s| &s.name)));
+    }
+    words.extend(changed_words(&before, &after, &|field| hidden.contains(field)).into_iter().map(|(_, words)| words));
+    Ok(SaidChanges { told: &TOLD, words })
 }
 
 pub async fn opportunity_timeline(ctx: Ctx, place: Place, subject: TimelineSubject) -> Result<Vec<TimelineEntry>, Error> {
@@ -55,6 +96,7 @@ pub async fn opportunity_timeline(ctx: Ctx, place: Place, subject: TimelineSubje
     let seen_list: Vec<String> = seen.iter().cloned().collect();
     let typed = load_rows(db, &place, &seen_list, false).await?;
     let pipelines = load_pipelines(db, &place, None, false).await?;
+    let zone = place_zone(db, &place).await?;
     let stage_name: HashMap<String, String> = pipelines.iter().flat_map(|p| p.state.stages.iter().map(|s| (s.id.clone(), s.name.clone()))).collect();
     let ids: Vec<String> = typed.keys().cloned().collect();
     let changes = if ids.is_empty() {
@@ -71,11 +113,6 @@ pub async fn opportunity_timeline(ctx: Ctx, place: Place, subject: TimelineSubje
         .await?
     };
     let reason_hidden = ctx.visibility.hidden_fields.iter().any(|f| f == "lostReason");
-    let value_hidden = ctx.visibility.hidden_fields.iter().any(|f| f == "value");
-    let money = |micros: Option<&Value>, currency: Option<&Value>| match (micros.and_then(Value::as_f64), currency.and_then(Value::as_str)) {
-        (Some(m), Some(c)) if micros.is_some_and(Value::is_number) => money_text(m as i64, c),
-        _ => String::new(),
-    };
     let mut out = Vec::new();
     for record in &live {
         let Some(t) = typed.get(&record.id).map(|r| &r.typed) else { continue };
@@ -92,7 +129,7 @@ pub async fn opportunity_timeline(ctx: Ctx, place: Place, subject: TimelineSubje
                 mv.get("enteredAt").and_then(Value::as_str).unwrap_or("").to_owned(),
                 &record.id,
                 Some("stageId"),
-                format!("{} moved to {}", t.name, stage_of(mv).unwrap_or_else(|| "another stage".to_owned())),
+                format!("{} {}", t.name, moved(stage_of(mv).as_ref())),
             ));
         }
         let mut status_logged = false;
@@ -102,26 +139,9 @@ pub async fn opportunity_timeline(ctx: Ctx, place: Place, subject: TimelineSubje
             let after = c.value("after");
             let entry_id = c.string("entry_id");
             let line = c.i64("line").unwrap_or(0);
-            let status = after.get("status");
-            if let Some(Value::String(status)) = status {
-                if !strict_eq(before.get("status"), after.get("status")) {
-                    status_logged = true;
-                    let reason = match after.get("lostReason") {
-                        Some(Value::String(r)) if status == "lost" && !reason_hidden => format!(": {r}"),
-                        _ => String::new(),
-                    };
-                    let words = if status == "open" { format!("{} reopened", t.name) } else { format!("{} {status}{reason}", t.name) };
-                    out.push(entry(format!("opportunity:{}:status:{entry_id}:{line}", record.id), at.clone(), &record.id, Some("status"), words));
-                }
-            }
-            if !value_hidden && !strict_eq(before.get("amountMicros"), after.get("amountMicros")) {
-                out.push(entry(
-                    format!("opportunity:{}:value:{entry_id}:{line}", record.id),
-                    at.clone(),
-                    &record.id,
-                    Some("value"),
-                    format!("{} value changed to {}", t.name, money(after.get("amountMicros"), after.get("currency"))),
-                ));
+            for (field, words) in changed_words(&before, &after, &|field| ctx.visibility.hidden_fields.iter().any(|f| f == field)) {
+                status_logged |= field == "status";
+                out.push(entry(format!("opportunity:{}:{field}:{entry_id}:{line}", record.id), at.clone(), &record.id, Some(field), format!("{} {words}", t.name)));
             }
         }
         if let (false, false, Some(closed_on)) = (status_logged, t.status == "open", &t.closed_on) {
@@ -129,7 +149,7 @@ pub async fn opportunity_timeline(ctx: Ctx, place: Place, subject: TimelineSubje
                 Some(r) if t.status == "lost" && !r.is_empty() && !reason_hidden => format!(": {r}"),
                 _ => String::new(),
             };
-            out.push(entry(format!("opportunity:{}:{}", record.id, t.status), format!("{closed_on}T12:00:00.000Z"), &record.id, Some("status"), format!("{} {}{reason}", t.name, t.status)));
+            out.push(entry(format!("opportunity:{}:{}", record.id, t.status), iso_ms(instant_at(closed_on, "12:00", &zone)), &record.id, Some("status"), format!("{} {}{reason}", t.name, t.status)));
         }
     }
     Ok(out)

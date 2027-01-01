@@ -119,23 +119,31 @@ pub async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     {
         return Ok(kept(&ctx, output(pass, &barcode)));
     }
-    let client = ctx
+    let business = ctx
         .tools()
-        .call("clients.get", json!({"id":place.sub_account_id}))
+        .call("clients.public-profile.get", json!({}))
         .await?
         .into_result()?;
-    let theme = ctx.tools().call("brands.theme.get", json!({})).await?;
+    let picture = match business["logoFileId"].as_str() {
+        Some(file) => Some(
+            ctx.tools()
+                .call("media.files.public-link", json!({"id":file}))
+                .await?,
+        ),
+        None => None,
+    };
     let organization = slice(
-        client["name"]
+        business["name"]
             .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or("Our business"),
         0,
         Some(200),
     );
-    let logo = theme
-        .data()
-        .and_then(|t| t["logoUrl"].as_str())
+    let logo = picture
+        .as_ref()
+        .and_then(|p| p.data())
+        .and_then(|p| p["publicUrl"].as_str())
         .filter(|s| !s.is_empty());
     let id = existing
         .as_ref()

@@ -7,9 +7,9 @@ import { choiceIdOf, nameOf } from '../steps.ts';
 import type { Definition, Step } from '../types.ts';
 import type { ToolPreset } from './about.ts';
 
-type Said = { label: MessageKey } | { says: MessageKey };
+type Said = { label: MessageKey; server?: true } | { says: MessageKey };
 
-const label = (key: MessageKey): Said => ({ label: key });
+const label = (key: MessageKey): { label: MessageKey } => ({ label: key });
 const opportunity = label('automation.panel.presets.whichOpportunity');
 const mergeWith: Said = { says: 'automation.panel.presetProblem.mergeWith' };
 
@@ -42,7 +42,54 @@ const PRESET_FIELDS = {
     name: label('automation.panel.presets.conversionName'),
     valueMicros: label('automation.panel.presets.conversionValue'),
   },
-  'slack-post': { connectionId: label('automation.panel.presets.slackWorkspace'), channel: label('automation.panel.presets.slackChannel'), text: label('automation.panel.presets.slackText') },
+  'linear-issue': {
+    connectionId: label('shared.linear.workspace'),
+    team: label('shared.linear.team'),
+    ticketId: { says: 'automation.picker.needs.ticket' },
+    title: label('shared.linear.title'),
+    description: label('shared.linear.description'),
+    priority: label('shared.linear.priority'),
+    labels: label('shared.linear.labels'),
+    include: label('shared.linear.include'),
+    fields: label('shared.linear.fields'),
+  },
+  'slack-post': { connectionId: label('automation.panel.presets.slackWorkspace'), channel: label('automation.panel.presets.slackChannel'), text: label('automation.panel.presets.slackText'), button: label('automation.panel.presets.recordButton') },
+  'notion-page': { connectionId: label('automation.panel.notion.database'), database: { ...label('automation.panel.notion.database'), server: true }, columns: { ...label('automation.panel.notion.columns'), server: true } },
+  'discord-post': { connectionId: label('automation.panel.presets.discordServer'), channel: label('automation.panel.presets.slackChannel'), text: label('automation.panel.presets.slackText'), button: label('automation.panel.presets.recordButton') },
+  'asana-project': {
+    connectionId: label('asana.workspace'),
+    template: label('automation.panel.workApp.template'),
+    team: label('automation.panel.asana.team'),
+    name: label('automation.panel.workApp.projectName'),
+    startDate: label('automation.panel.workApp.start'),
+    startInDays: label('automation.panel.workApp.start'),
+  },
+  'asana-task': {
+    connectionId: label('asana.workspace'),
+    project: label('automation.panel.workApp.project'),
+    title: label('automation.panel.taskTitle'),
+    notes: label('automation.panel.workApp.notes'),
+    dueDate: label('automation.panel.workApp.due'),
+    dueInDays: label('automation.panel.workApp.due'),
+    assignee: label('automation.panel.asana.assignee'),
+  },
+  'basecamp-project': {
+    connectionId: label('basecamp.workspace'),
+    template: label('automation.panel.workApp.template'),
+    name: label('automation.panel.workApp.projectName'),
+    description: label('automation.panel.basecamp.description'),
+    startDate: label('automation.panel.workApp.start'),
+    startInDays: label('automation.panel.workApp.start'),
+  },
+  'basecamp-todo': {
+    connectionId: label('basecamp.workspace'),
+    project: label('automation.panel.workApp.project'),
+    list: label('automation.panel.basecamp.list'),
+    title: label('automation.panel.basecamp.title'),
+    notes: label('automation.panel.workApp.notes'),
+    dueDate: label('automation.panel.workApp.due'),
+    dueInDays: label('automation.panel.workApp.due'),
+  },
 } as const satisfies Record<ToolPreset, Readonly<Record<string, Said>>>;
 
 const empty = (value: unknown): boolean =>
@@ -61,10 +108,9 @@ function presetField(definition: Definition, path: string): { step: Step; preset
 }
 
 const NAMED_STEP = /\b([Ss])teps? ([A-Za-z0-9_-]+)\b/g;
-const LEADS_NOWHERE = /^The (?:step leads to|trigger starts at) step [A-Za-z0-9_-]+, which is not in the workflow\.$/;
+const LEADS_NOWHERE = /^definition\.(steps\.[^.]+\.next|triggers\.[^.]+\.start)$/;
 
 export function withStepNames(definition: Definition, message: string, t: Translate): string {
-  if (LEADS_NOWHERE.test(message)) return t('automation.problem.leadsNowhere');
   return message.replace(NAMED_STEP, (whole, s: string, id: string) => {
     const name = nameOf(definition, id, t);
     return name === null ? whole : `${s === 'S' ? 'The step' : 'the step'} “${name}”`;
@@ -72,14 +118,16 @@ export function withStepNames(definition: Definition, message: string, t: Transl
 }
 
 export function problemWords(definition: Definition, problem: { path: string; message: string }, t: Translate): string {
+  if (LEADS_NOWHERE.test(problem.path)) return t('automation.problem.leadsNowhere');
   const found = presetField(definition, problem.path);
   if (!found) return withStepNames(definition, problem.message, t);
   const fields: Readonly<Record<string, Said>> = PRESET_FIELDS[found.preset];
-  if (found.field === '' && Object.values(fields).includes(opportunity) && /Find opportunity/.test(problem.message)) return t('automation.panel.presetProblem.needsFind');
+  if (found.field === '' && Object.values(fields).includes(opportunity)) return t('automation.panel.presetProblem.needsFind');
   const said = Object.hasOwn(fields, found.field) ? fields[found.field] : undefined;
   if (said === undefined) return t('automation.panel.presetProblem.other');
   if ('says' in said) return t(said.says);
   const input = found.step['input'];
   const value = input !== null && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>)[found.field] : undefined;
+  if (said.server && !empty(value)) return problem.message;
   return t(empty(value) ? 'automation.panel.presetProblem.empty' : 'automation.panel.presetProblem.invalid', { field: t(said.label) });
 }

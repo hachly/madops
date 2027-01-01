@@ -5,19 +5,24 @@
 mod layout;
 mod marks;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use lol_html::html_content::ContentType;
+use lol_html::{RewriteStrSettings, element, rewrite_str};
 use madops_base::error::Error;
 use madops_base::json::{JsonObject, js_number};
+use madops_base::record::merge::address_words;
 use madops_base::record::{MergeSpot, fill_merge_fields};
 use madops_base::seams::declared::sites::Filled;
 use madops_base::seams::pages::{Component, Document, EmailOptions, Fill, Kind, PropType, RenderError, RenderedEmail, Tokens, style_safe};
-use madops_base::shared::{EMAIL_LOOK as L, escape_html as esc, html_text::email_text, js};
+use madops_base::shared::words::written_right_to_left;
+use madops_base::shared::{EMAIL_LOOK as L, escape_html as esc, figures_kept, html_text::{body_end, email_text}, js};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::clean::clean_html;
+use crate::clean::{clean_email_html, clean_html};
 use crate::fill::{fill_body, spot};
 use layout::{Column, Image, Layout, Screen, Social};
 use marks::{link, merged};
@@ -28,6 +33,10 @@ fn string(value: Option<&Value>, fallback: &str) -> String {
         Some(Value::Number(n)) => n.as_f64().map(js_number).unwrap_or_else(|| fallback.to_owned()),
         _ => fallback.to_owned(),
     }
+}
+
+fn button_words(value: Option<&Value>, fallback: &str) -> String {
+    Some(string(value, "")).filter(|words| !js::trim(words).is_empty()).unwrap_or_else(|| fallback.to_owned())
 }
 
 fn number(value: Option<&Value>, fallback: u32, min: u32, max: u32) -> u32 {
@@ -119,6 +128,7 @@ struct Email<'a> {
     fill: &'a dyn Fill,
     layout: Layout,
     text: Vec<String>,
+    code: Option<&'a str>,
 }
 
 impl Email<'_> {
@@ -161,6 +171,7 @@ impl Email<'_> {
         let href = || link(&string(p.get("href"), ""), original("href").is_some_and(merged));
         let text = |fallback: &str| string(p.get("text"), fallback);
         let align = |fallback: &'static str| alignment(p, fallback);
+        let start = self.layout.start();
         let show = screen(p, Screen::Both);
         let text_pad = padding(p, L.padding.text);
         let text_colour = colour(p.get("colour"), self.text_colour());
@@ -172,7 +183,7 @@ impl Email<'_> {
                 let inner = format!(r#"<h{level} style="margin:0;font-size:{size}px;font-weight:bold;line-height:{}">{}</h{level}>"#, L.heading.line_height, lines(&words));
                 self.paragraph(words);
                 let font = string(p.get("font"), self.tokens.font_heading.as_deref().unwrap_or(L.fallback.font));
-                let align = align("left");
+                let align = align(start);
                 col.push(show, "ps-text ps-heading", align, Some(text_pad), layout::text(&inner, &font, size, true, align, &text_colour));
             }
             "text" | "footer" => {
@@ -192,14 +203,14 @@ impl Email<'_> {
                 };
                 let font = string(p.get("font"), self.body_font());
                 let (class, size, colour, align) =
-                    if footer { ("ps-text ps-muted", L.footer.size, L.footer.colour, align("center")) } else { ("ps-text", L.text.size, text_colour.as_str(), align("left")) };
+                    if footer { ("ps-text ps-muted", L.footer.size, L.footer.colour, align("center")) } else { ("ps-text", L.text.size, text_colour.as_str(), align(start)) };
                 col.push(show, class, align, Some(text_pad), layout::text(&html, &font, size, false, align, colour));
             }
             "button" => {
                 let href = href();
-                let words = text("");
+                let words = button_words(p.get("text"), &href.as_deref().map(address_words).unwrap_or_default());
                 self.paragraph(href.as_ref().map_or_else(|| words.clone(), |url| format!("{words}: {url}")));
-                col.push(show, "ps-button-cell", align("left"), Some(padding(p, L.padding.button)), self.button(p, href.as_deref(), &esc(&words), &colour(p.get("colour"), L.button.colour)));
+                col.push(show, "ps-button-cell", align(start), Some(padding(p, L.padding.button)), self.button(p, href.as_deref(), &esc(&words), &colour(p.get("colour"), L.button.colour)));
             }
             "image" | "logo" | "video-link" => {
                 let logo = c.type_ == "logo";
@@ -216,7 +227,7 @@ impl Email<'_> {
                         ""
                     },
                 );
-                let label = string(p.get("label"), "Play the video");
+                let label = button_words(p.get("label"), "Play the video");
                 if video {
                     self.paragraph(href.as_ref().map_or_else(|| format!("[{alt}]"), |url| format!("{label}: {url}")));
                 } else if logo || !alt.is_empty() || href.is_some() {
@@ -262,7 +273,7 @@ impl Email<'_> {
             }
             "review" => {
                 let words = text("How did we do? Tell us in a review.");
-                let button = string(p.get("button"), "Leave a review");
+                let button = button_words(p.get("button"), "Leave a review");
                 let href = href();
                 self.text.push(words.clone());
                 self.paragraph(href.as_ref().map_or_else(String::new, |url| format!("{button}: {url}")));
@@ -293,16 +304,16 @@ impl Email<'_> {
                 }
                 if !words.is_empty() {
                     self.paragraph(words.join("\n\n"));
-                    col.push(show, "ps-text", "left", Some(text_pad), layout::text(&content, self.body_font(), L.text.size, false, "left", &text_colour));
+                    col.push(show, "ps-text", start, Some(text_pad), layout::text(&content, self.body_font(), L.text.size, false, start, &text_colour));
                 }
             }
             "html" => {
-                let clean = clean_html(&string(p.get("html"), ""));
+                let clean = self.code.map_or_else(|| clean_html(&string(p.get("html"), "")), str::to_owned);
                 let text = plain(&clean)?;
                 if !text.is_empty() {
                     self.paragraph(text);
                 }
-                col.push(show, "ps-text ps-html", "left", Some(text_pad), layout::text(&clean, self.body_font(), L.text.size, false, "left", self.text_colour()));
+                col.push(show, "ps-text ps-html", start, Some(text_pad), layout::text(&clean, self.body_font(), L.text.size, false, start, self.text_colour()));
             }
             _ => {
                 for child in &c.children {
@@ -320,7 +331,7 @@ impl Email<'_> {
         let price = field("price");
         let href = item.get("href").and_then(Value::as_str).and_then(|raw| link(&self.fill(raw), merged(raw)));
         let src = link(&string(item.get("src"), ""), false);
-        let button = string(p.get("button"), "Buy now");
+        let button = button_words(p.get("button"), "Buy now");
         let buy = href.as_deref().map(|url| format!("{button}: {url}")).unwrap_or_default();
         self.paragraph([&name, &words, &price, &buy].into_iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join("\n"));
         if let Some(src) = src.as_deref().filter(|src| web(src)) {
@@ -422,17 +433,50 @@ fn web(src: &str) -> bool {
     src.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
 }
 
+fn code(body: &[Filled]) -> Option<String> {
+    let [only] = body else { return None };
+    if only.type_ != "html" || only.props.get("code") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let html = clean_email_html(&string(only.props.get("html"), ""));
+    let (before, after) = html.split_at(body_end(&html).unwrap_or(html.len()));
+    Some(format!("{before}<!--<![endif]-->{after}"))
+}
+
+fn whole(html: &str, preheader: &str) -> Option<String> {
+    let found = Cell::new(false);
+    let settings = RewriteStrSettings::new().with_enable_esi_tags(false).append_element_content_handler(element!("body", |el| {
+        if !found.replace(true) && !preheader.is_empty() {
+            el.prepend(preheader, ContentType::Html);
+        }
+        Ok(())
+    }));
+    rewrite_str(html, settings).ok().filter(|_| found.get())
+}
+
 pub(crate) fn render(document: &Document, options: &EmailOptions) -> Result<RenderedEmail, RenderError> {
     static BREAKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
     let base = options.base.as_deref().unwrap_or("document");
     let mut warnings = Vec::new();
     let body = fill_body(Kind::Email, &document.body, &options.tokens, options.fill.as_ref(), base, &mut warnings)?;
+    let code = code(&body);
+    if let Some(html) = code.as_deref().and_then(|html| whole(html, &layout::preheader(options))) {
+        return Ok(RenderedEmail { text: plain(&html)?, html, warnings });
+    }
     let mut raw = HashMap::new();
     raw_props(&document.body, &format!("{base}.body"), &mut raw);
     let bg = options.tokens.colour_background.as_deref().unwrap_or(L.fallback.background);
-    let mut email = Email { raw, tokens: &options.tokens, fill: options.fill.as_ref(), layout: Layout::default(), text: Vec::new() };
-    email.sections(&body, Look { bg, pad: L.section_padding, screen: Screen::Both })?;
-    let html = email.layout.html(options, bg);
-    let text = js::trim(&BREAKS.replace_all(&email.text.join("\n"), "\n\n")).to_owned();
+    let drawn = |rtl: bool| {
+        let mut email = Email { raw: raw.clone(), tokens: &options.tokens, fill: options.fill.as_ref(), layout: Layout::of(rtl), text: Vec::new(), code: code.as_deref() };
+        email.sections(&body, Look { bg, pad: L.section_padding, screen: Screen::Both })?;
+        let text = js::trim(&BREAKS.replace_all(&email.text.join("\n"), "\n\n")).to_owned();
+        Ok::<_, Error>((email.layout, text))
+    };
+    let (mut layout, text) = drawn(false)?;
+    let rtl = written_right_to_left(&text);
+    if rtl {
+        layout = drawn(true)?.0;
+    }
+    let html = figures_kept(rtl, layout.html(options, bg));
     Ok(RenderedEmail { html, text, warnings })
 }

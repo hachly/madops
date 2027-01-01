@@ -1,0 +1,397 @@
+{
+  "fileVersion": 1,
+  "generalCodeFiles": {
+    "base": "general/base.iml.jsonc",
+    "common": null,
+    "readme": "README.md",
+    "groups": "modules/groups.json"
+  },
+  "components": {
+    "connection": {
+      "madops": {
+        "label": "madOps",
+        "connectionType": "basic",
+        "codeFiles": {
+          "communication": "connections/madops/madops.communication.iml.jsonc",
+          "params": "connections/madops/madops.params.iml.jsonc",
+          "common": null
+        }
+      }
+    },
+    "webhook": {
+      "contacts": {
+        "label": "Contacts",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/contacts/contacts.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      },
+      "opportunities": {
+        "label": "Opportunities",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/opportunities/opportunities.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      },
+      "tasks": {
+        "label": "Tasks",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/tasks/tasks.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      },
+      "messages": {
+        "label": "Messages",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/messages/messages.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      },
+      "appointments": {
+        "label": "Appointments",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/appointments/appointments.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      },
+      "payments": {
+        "label": "Payments",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/payments/payments.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      },
+      "forms": {
+        "label": "Form Submissions",
+        "webhookType": "web",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "webhooks/shared/shared.communication.iml.jsonc",
+          "params": "webhooks/forms/forms.params.iml.jsonc",
+          "attach": "webhooks/shared/shared.attach.iml.jsonc",
+          "detach": "webhooks/shared/shared.detach.iml.jsonc"
+        }
+      }
+    },
+    "module": {
+      "watchContacts": {
+        "label": "Watch Contacts",
+        "description": "Starts when a Contact is added, changed or deleted.",
+        "moduleType": "instant_trigger",
+        "webhook": "contacts",
+        "codeFiles": {
+          "communication": "modules/watch-contacts/watch-contacts.communication.iml.jsonc",
+          "staticParams": "modules/watch-contacts/watch-contacts.static-params.iml.jsonc",
+          "interface": "modules/watch-contacts/watch-contacts.interface.iml.jsonc",
+          "samples": "modules/watch-contacts/watch-contacts.samples.iml.jsonc"
+        }
+      },
+      "watchOpportunities": {
+        "label": "Watch Opportunities",
+        "description": "Starts when an Opportunity is added or moves to another stage.",
+        "moduleType": "instant_trigger",
+        "webhook": "opportunities",
+        "codeFiles": {
+          "communication": "modules/watch-opportunities/watch-opportunities.communication.iml.jsonc",
+          "staticParams": "modules/watch-opportunities/watch-opportunities.static-params.iml.jsonc",
+          "interface": "modules/watch-opportunities/watch-opportunities.interface.iml.jsonc",
+          "samples": "modules/watch-opportunities/watch-opportunities.samples.iml.jsonc"
+        }
+      },
+      "watchTasks": {
+        "label": "Watch Tasks",
+        "description": "Starts when a Task is added or completed.",
+        "moduleType": "instant_trigger",
+        "webhook": "tasks",
+        "codeFiles": {
+          "communication": "modules/watch-tasks/watch-tasks.communication.iml.jsonc",
+          "staticParams": "modules/watch-tasks/watch-tasks.static-params.iml.jsonc",
+          "interface": "modules/watch-tasks/watch-tasks.interface.iml.jsonc",
+          "samples": "modules/watch-tasks/watch-tasks.samples.iml.jsonc"
+        }
+      },
+      "watchMessages": {
+        "label": "Watch Messages",
+        "description": "Starts when a Contact writes to you, or when you send them a message.",
+        "moduleType": "instant_trigger",
+        "webhook": "messages",
+        "codeFiles": {
+          "communication": "modules/watch-messages/watch-messages.communication.iml.jsonc",
+          "staticParams": "modules/watch-messages/watch-messages.static-params.iml.jsonc",
+          "interface": "modules/watch-messages/watch-messages.interface.iml.jsonc",
+          "samples": "modules/watch-messages/watch-messages.samples.iml.jsonc"
+        }
+      },
+      "watchAppointments": {
+        "label": "Watch Appointments",
+        "description": "Starts when an appointment is booked, cancelled, moved or changes status.",
+        "moduleType": "instant_trigger",
+        "webhook": "appointments",
+        "codeFiles": {
+          "communication": "modules/watch-appointments/watch-appointments.communication.iml.jsonc",
+          "staticParams": "modules/watch-appointments/watch-appointments.static-params.iml.jsonc",
+          "interface": "modules/watch-appointments/watch-appointments.interface.iml.jsonc",
+          "samples": "modules/watch-appointments/watch-appointments.samples.iml.jsonc"
+        }
+      },
+      "watchPayments": {
+        "label": "Watch Payments",
+        "description": "Starts when an invoice is paid or a payment comes in.",
+        "moduleType": "instant_trigger",
+        "webhook": "payments",
+        "codeFiles": {
+          "communication": "modules/watch-payments/watch-payments.communication.iml.jsonc",
+          "staticParams": "modules/watch-payments/watch-payments.static-params.iml.jsonc",
+          "interface": "modules/watch-payments/watch-payments.interface.iml.jsonc",
+          "samples": "modules/watch-payments/watch-payments.samples.iml.jsonc"
+        }
+      },
+      "watchFormSubmissions": {
+        "label": "Watch Form Submissions",
+        "description": "Starts when someone sends in a form or a survey.",
+        "moduleType": "instant_trigger",
+        "webhook": "forms",
+        "codeFiles": {
+          "communication": "modules/watch-form-submissions/watch-form-submissions.communication.iml.jsonc",
+          "staticParams": "modules/watch-form-submissions/watch-form-submissions.static-params.iml.jsonc",
+          "interface": "modules/watch-form-submissions/watch-form-submissions.interface.iml.jsonc",
+          "samples": "modules/watch-form-submissions/watch-form-submissions.samples.iml.jsonc"
+        }
+      },
+      "createOrUpdateContact": {
+        "label": "Create or Update a Contact",
+        "description": "Updates the Contact with this email or phone, or adds a new one when there is none.",
+        "moduleType": "action",
+        "actionCrud": "create",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/create-or-update-contact/create-or-update-contact.communication.iml.jsonc",
+          "staticParams": "modules/create-or-update-contact/create-or-update-contact.static-params.iml.jsonc",
+          "mappableParams": "modules/create-or-update-contact/create-or-update-contact.mappable-params.iml.jsonc",
+          "interface": "modules/create-or-update-contact/create-or-update-contact.interface.iml.jsonc",
+          "samples": "modules/create-or-update-contact/create-or-update-contact.samples.iml.jsonc"
+        }
+      },
+      "getContact": {
+        "label": "Get a Contact",
+        "description": "Reads one Contact by its ID.",
+        "moduleType": "action",
+        "actionCrud": "read",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/get-contact/get-contact.communication.iml.jsonc",
+          "staticParams": "modules/get-contact/get-contact.static-params.iml.jsonc",
+          "mappableParams": "modules/get-contact/get-contact.mappable-params.iml.jsonc",
+          "interface": "modules/get-contact/get-contact.interface.iml.jsonc",
+          "samples": "modules/get-contact/get-contact.samples.iml.jsonc"
+        }
+      },
+      "listContacts": {
+        "label": "List Contacts",
+        "description": "Finds Contacts by email or phone, or lists them all.",
+        "moduleType": "search",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/list-contacts/list-contacts.communication.iml.jsonc",
+          "staticParams": "modules/list-contacts/list-contacts.static-params.iml.jsonc",
+          "mappableParams": "modules/list-contacts/list-contacts.mappable-params.iml.jsonc",
+          "interface": "modules/list-contacts/list-contacts.interface.iml.jsonc",
+          "samples": "modules/list-contacts/list-contacts.samples.iml.jsonc"
+        }
+      },
+      "listAppointments": {
+        "label": "List Appointments",
+        "description": "Lists appointments, soonest first.",
+        "moduleType": "search",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/list-appointments/list-appointments.communication.iml.jsonc",
+          "staticParams": "modules/list-appointments/list-appointments.static-params.iml.jsonc",
+          "mappableParams": "modules/list-appointments/list-appointments.mappable-params.iml.jsonc",
+          "interface": "modules/list-appointments/list-appointments.interface.iml.jsonc",
+          "samples": "modules/list-appointments/list-appointments.samples.iml.jsonc"
+        }
+      },
+      "createOpportunity": {
+        "label": "Create an Opportunity",
+        "description": "Adds an Opportunity for a Contact in a pipeline stage.",
+        "moduleType": "action",
+        "actionCrud": "create",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/create-opportunity/create-opportunity.communication.iml.jsonc",
+          "staticParams": "modules/create-opportunity/create-opportunity.static-params.iml.jsonc",
+          "mappableParams": "modules/create-opportunity/create-opportunity.mappable-params.iml.jsonc",
+          "interface": "modules/create-opportunity/create-opportunity.interface.iml.jsonc",
+          "samples": "modules/create-opportunity/create-opportunity.samples.iml.jsonc"
+        }
+      },
+      "moveOpportunity": {
+        "label": "Move an Opportunity",
+        "description": "Moves an Opportunity to another pipeline stage.",
+        "moduleType": "action",
+        "actionCrud": "update",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/move-opportunity/move-opportunity.communication.iml.jsonc",
+          "staticParams": "modules/move-opportunity/move-opportunity.static-params.iml.jsonc",
+          "mappableParams": "modules/move-opportunity/move-opportunity.mappable-params.iml.jsonc",
+          "interface": "modules/move-opportunity/move-opportunity.interface.iml.jsonc",
+          "samples": "modules/move-opportunity/move-opportunity.samples.iml.jsonc"
+        }
+      },
+      "createTask": {
+        "label": "Create a Task",
+        "description": "Adds a Task, with a due date and the people who do it.",
+        "moduleType": "action",
+        "actionCrud": "create",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/create-task/create-task.communication.iml.jsonc",
+          "staticParams": "modules/create-task/create-task.static-params.iml.jsonc",
+          "mappableParams": "modules/create-task/create-task.mappable-params.iml.jsonc",
+          "interface": "modules/create-task/create-task.interface.iml.jsonc",
+          "samples": "modules/create-task/create-task.samples.iml.jsonc"
+        }
+      },
+      "addNote": {
+        "label": "Add a Note",
+        "description": "Adds a note to a Contact or another Record.",
+        "moduleType": "action",
+        "actionCrud": "create",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/add-note/add-note.communication.iml.jsonc",
+          "staticParams": "modules/add-note/add-note.static-params.iml.jsonc",
+          "mappableParams": "modules/add-note/add-note.mappable-params.iml.jsonc",
+          "interface": "modules/add-note/add-note.interface.iml.jsonc",
+          "samples": "modules/add-note/add-note.samples.iml.jsonc"
+        }
+      },
+      "addTags": {
+        "label": "Add Tags to a Contact",
+        "description": "Adds tags to a Contact. The tags it already has stay.",
+        "moduleType": "action",
+        "actionCrud": "update",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/add-tags/add-tags.communication.iml.jsonc",
+          "staticParams": "modules/add-tags/add-tags.static-params.iml.jsonc",
+          "mappableParams": "modules/add-tags/add-tags.mappable-params.iml.jsonc",
+          "interface": "modules/add-tags/add-tags.interface.iml.jsonc",
+          "samples": "modules/add-tags/add-tags.samples.iml.jsonc"
+        }
+      },
+      "sendMessage": {
+        "label": "Send a Message",
+        "description": "Sends a Contact a text message or an email. It cannot be undone, and may cost money.",
+        "moduleType": "action",
+        "actionCrud": "create",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/send-message/send-message.communication.iml.jsonc",
+          "staticParams": "modules/send-message/send-message.static-params.iml.jsonc",
+          "mappableParams": "modules/send-message/send-message.mappable-params.iml.jsonc",
+          "interface": "modules/send-message/send-message.interface.iml.jsonc",
+          "samples": "modules/send-message/send-message.samples.iml.jsonc"
+        }
+      },
+      "makeApiCall": {
+        "label": "Make an API Call",
+        "description": "Performs an arbitrary authorized API call.",
+        "moduleType": "universal",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "modules/make-api-call/make-api-call.communication.iml.jsonc",
+          "staticParams": "modules/make-api-call/make-api-call.static-params.iml.jsonc",
+          "mappableParams": "modules/make-api-call/make-api-call.mappable-params.iml.jsonc",
+          "interface": "modules/make-api-call/make-api-call.interface.iml.jsonc",
+          "samples": "modules/make-api-call/make-api-call.samples.iml.jsonc"
+        }
+      }
+    },
+    "rpc": {
+      "listPipelines": {
+        "label": "List pipelines",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "rpcs/list-pipelines/list-pipelines.communication.iml.jsonc",
+          "params": "rpcs/list-pipelines/list-pipelines.params.iml.jsonc"
+        }
+      },
+      "listStages": {
+        "label": "List stages",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "rpcs/list-stages/list-stages.communication.iml.jsonc",
+          "params": "rpcs/list-stages/list-stages.params.iml.jsonc"
+        }
+      },
+      "listUsers": {
+        "label": "List Users",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "rpcs/list-users/list-users.communication.iml.jsonc",
+          "params": "rpcs/list-users/list-users.params.iml.jsonc"
+        }
+      },
+      "listCalendars": {
+        "label": "List Calendars",
+        "connection": "madops",
+        "altConnection": null,
+        "codeFiles": {
+          "communication": "rpcs/list-calendars/list-calendars.communication.iml.jsonc",
+          "params": "rpcs/list-calendars/list-calendars.params.iml.jsonc"
+        }
+      }
+    },
+    "function": {},
+    "endpoint": {}
+  },
+  "origins": []
+}

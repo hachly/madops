@@ -31,7 +31,7 @@ describe('the identity schema', () => {
        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE n.nspname = 'identity' AND c.relkind IN ('r', 'p') ORDER BY 1`,
     );
-    expect(rows).toEqual(['app_client_links', 'clients', 'connect_tickets', 'front_clients', 'front_requests', 'front_tokens', 'handover_tickets', 'hosts', 'mcp_clients', 'mcp_sign_ins', 'refresh_chains', 'subjects'].map((table) => ({ table, owner: 'mados_migrator', enabled: true, forced: true })));
+    expect(rows).toEqual(['app_client_links', 'clients', 'connect_tickets', 'front_clients', 'front_requests', 'front_tokens', 'grant_sessions', 'handover_tickets', 'hosts', 'mcp_clients', 'mcp_sign_ins', 'refresh_chains', 'sign_in_codes', 'subjects'].map((table) => ({ table, owner: 'mados_migrator', enabled: true, forced: true })));
   });
 
   it('gives the app role no table privileges and nothing to create, and only the three lookups to call', async () => {

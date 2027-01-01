@@ -3,12 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Card, EmptyState, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Notice, Popover, PopoverContent, PopoverTrigger, Skeleton, Textarea, cn } from '@mados/ui';
-import { Link } from '@tanstack/react-router';
+import { ReadNotice } from '../../settings/access.tsx';
 import { CalendarClock, Check, ClipboardList, CreditCard, FileText, Globe, History, ListChecks, ListFilter, MessageSquare, MoreHorizontal, NotebookPen, Pencil, Phone, Tag as TagIcon, Target, Trash2, type LucideIcon } from 'lucide-react';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useApi, useLiveChange } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { type ToolCallError, errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -17,9 +17,10 @@ import { textareaAdapter } from '../../shared/write-with-ai-adapters.ts';
 import { useToast } from '../../shell/toasts.tsx';
 import { useFieldLabel } from '../field-label.ts';
 import type { RecordKindConfig } from '../types.ts';
-import { undoEntry } from '../undo.ts';
+import { FormAnswers, answers, signedDocument } from './form-answers.tsx';
 import { useChange } from './side-cards.tsx';
 
+const DocumentDetail = lazyPart(async () => (await import('../../money/payments/document-detail.tsx')).DocumentDetail);
 const WriteWithAi = lazyPart(async () => (await import('../../shared/write-with-ai.tsx')).WriteWithAi);
 
 type TimelineEntry = ToolOutput<'records.timeline.list'>['entries'][number];
@@ -43,11 +44,6 @@ const GROUNDED: ReadonlySet<string> = new Set(['contact', 'company', 'opportunit
 
 const typeText = (type: TimelineEntry['type']) => `records.timeline.type.${type}` as MessageKey;
 
-function answers(entry: TimelineEntry): { projectId: string; submissionId: string } | null {
-  const [type, projectId, submissionId] = entry.id.split(':');
-  return entry.type === 'form' && type === 'form' && projectId && submissionId ? { projectId, submissionId } : null;
-}
-
 interface FullNote {
   id: string;
   body: string;
@@ -57,12 +53,13 @@ interface FullNote {
 export interface TimelineProps {
   recordId: string;
   kind: RecordKindConfig;
+  version?: number;
   title?: string;
   only?: readonly TimelineEntry['type'][];
   className?: string;
 }
 
-export function Timeline({ recordId, kind, title, only, className }: TimelineProps) {
+export function Timeline({ recordId, kind, version, title, only, className }: TimelineProps) {
   const { t, format } = useApp();
   const fieldLabel = useFieldLabel(kind);
   const { may, probe } = useMay(['records.notes.create', 'records.notes.get', 'records.notes.update', 'records.notes.delete'], { failedIsNone: true });
@@ -82,6 +79,8 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
   const [posting, setPosting] = useState(false);
   const [editing, setEditing] = useState<FullNote | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
+  const [answered, setAnswered] = useState<string | null>(null);
+  const [signed, setSigned] = useState<string | null>(null);
   const change = useChange();
 
   const load = async (from: string | null) => {
@@ -91,7 +90,7 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
       setCursor(page.cursor);
       setError(null);
     } catch (caught) {
-      setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      setError(errorOf(caught));
     }
   };
 
@@ -100,38 +99,38 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
     void load(null);
   }, [recordId, types.join(','), reload]);
 
-  useLiveChange(() => {
+  const refresh = () => {
     void api
       .call('records.timeline.list', { recordId, limit: 25, ...(types.length ? { types } : {}) })
       .then((page) => setEntries((current) => (current ? [...page.entries, ...current.filter((e) => !page.entries.some((p) => p.id === e.id))] : page.entries)))
       .catch(() => {
       });
-  });
+  };
+  useLiveChange(refresh);
+  const shown = useRef(version);
+  useEffect(() => {
+    if (shown.current === version) return;
+    shown.current = version;
+    refresh();
+  }, [version]);
 
   const addNote = async () => {
     setPosting(true);
     setNoteError(null);
-    try {
-      const { entryId } = await api.change('records.notes.create', { recordIds: [recordId], body: note.trim() });
-      setNote('');
-      setReload((n) => n + 1);
-      if (entryId === null) return;
-      toast({
-        message: t('records.notes.added'),
-        actionLabel: t('records.undo'),
-        onAction: () =>
-          void undoEntry(api, entryId)
-            .then(() => {
-              setReload((n) => n + 1);
-              toast({ message: t('records.undone') });
-            })
-            .catch((e: Error) => toast({ message: e.message, tone: 'danger' })),
-      });
-    } catch (caught) {
-      setNoteError(caught instanceof ToolCallError ? (caught.fieldMessage('body') ?? caught.message) : String(caught));
-    } finally {
-      setPosting(false);
-    }
+    await change({
+      tool: 'records.notes.create',
+      input: { recordIds: [recordId], body: note.trim() },
+      done: t('records.notes.added'),
+      after: (made) => {
+        if (made) setNote('');
+        setReload((n) => n + 1);
+      },
+      onError: (error) => {
+        setNoteError(error.fieldMessage('body') ?? error.message);
+        return true;
+      },
+    });
+    setPosting(false);
   };
 
   const startEdit = async (noteId: string) => {
@@ -139,7 +138,7 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
     try {
       setEditing(await api.call('records.notes.get', { id: noteId }));
     } catch (caught) {
-      toast({ message: caught instanceof Error ? caught.message : String(caught), tone: 'danger' });
+      toast({ message: errorOf(caught).message, tone: 'danger' });
     }
   };
 
@@ -228,9 +227,11 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
           />
           {noteError ? <p className="text-small text-danger">{noteError}</p> : null}
           <div className="flex items-center justify-between gap-2">
-            <Suspense fallback={<span />}>
-              <WriteWithAi compact adapter={textareaAdapter(() => noteBox.current, () => note, setNote)} context={GROUNDED.has(kind.kind) ? { recordId } : {}} place={{ kind: 'note' }} testId="note-write-ai" />
-            </Suspense>
+            <div className="flex items-center gap-1">
+              <Suspense fallback={<span />}>
+                <WriteWithAi key={reload} compact adapter={textareaAdapter(() => noteBox.current, () => note, setNote)} context={GROUNDED.has(kind.kind) ? { recordId } : {}} place={{ kind: 'note' }} testId="note-write-ai" />
+              </Suspense>
+            </div>
             <Button variant="primary" size="sm" type="submit" disabled={!note.trim() || posting}>
               {t('records.notes.add')}
             </Button>
@@ -239,7 +240,11 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
       ) : null}
       {error ? (
         <div className="p-3">
-          <Notice tone="danger" title={t('records.timeline.error')} description={error.message} action={<Button size="sm" onClick={() => void load(null)}>{t('records.retry')}</Button>} />
+          {error.code === 'forbidden' ? (
+            <ReadNotice title={t('records.timeline.error')} error={error} />
+          ) : (
+            <Notice tone="danger" title={t('records.timeline.error')} description={error.message} action={<Button size="sm" onClick={() => void load(null)}>{t('records.retry')}</Button>} />
+          )}
         </div>
       ) : entries === null ? (
         <div className="flex flex-col gap-3 p-3" aria-busy>
@@ -297,16 +302,14 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
                         </Button>
                       </div>
                     </form>
-                  ) : answers(entry) ? (
-                    <Link
-                      to="/s/$subAccountId/sites/$projectId"
-                      params={{ subAccountId: api.subAccountId, projectId: answers(entry)?.projectId ?? '' }}
-                      search={{ view: 'submissions', type: 'form', submission: answers(entry)?.submissionId ?? '' }}
-                      className="text-body text-text-accent hover:underline"
-                      data-testid="timeline-form-answers"
-                    >
+                  ) : signedDocument(entry) ? (
+                    <button type="button" className="text-start text-body text-text-accent hover:underline" onClick={() => setSigned(signedDocument(entry))} data-testid="timeline-document">
                       {entry.summary}
-                    </Link>
+                    </button>
+                  ) : answers(entry) ? (
+                    <button type="button" className="text-start text-body text-text-accent hover:underline" onClick={() => setAnswered(answers(entry))} data-testid="timeline-form-answers">
+                      {entry.summary}
+                    </button>
                   ) : (
                     <p className="text-body whitespace-pre-wrap text-text">{entry.type === 'field-change' && entry.field ? t('records.timeline.fieldChanged', { field: fieldLabel(entry.field) }) : entry.summary}</p>
                   )}
@@ -346,6 +349,12 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
             {t('records.timeline.more')}
           </Button>
         </div>
+      ) : null}
+      <FormAnswers contactId={recordId} submissionId={answered} onClose={() => setAnswered(null)} />
+      {signed ? (
+        <Suspense fallback={null}>
+          <DocumentDetail id={signed} onClose={() => setSigned(null)} />
+        </Suspense>
       ) : null}
     </Card>
   );

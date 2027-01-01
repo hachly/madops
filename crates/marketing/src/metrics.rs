@@ -203,7 +203,7 @@ fn competitor_fact(d: &Map<String, Value>, _at: &str) -> Option<FactOf> {
 }
 
 fn projection(event: &str, fact: &str, project: fn(&Map<String, Value>, &str) -> Option<FactOf>) -> Projection {
-    Projection { event: event.into(), fact: fact.into(), project: Arc::new(project) }
+    Projection { event: event.into(), fact: fact.into(), each: None, project: Arc::new(project) }
 }
 
 fn strings(list: &[&str]) -> Vec<String> {
@@ -237,6 +237,7 @@ fn facts(fact: &str, measure: Measure, filter_where: Option<Vec<(&str, &str)>>) 
     MetricSource::Facts(FactSource {
         fact: fact.into(),
         measure,
+        running: false,
         site_totals: false,
         filter_where: filter_where.map(|w| w.into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect()),
         contact_fields: None,

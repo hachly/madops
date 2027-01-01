@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashSet;
+
 use uuid::{NoContext, Timestamp, Uuid};
 
 pub fn uuidv7(now_ms: i64) -> String {
@@ -32,4 +34,13 @@ pub fn uuidv7_time(id: &str) -> Option<i64> {
     let head = id.get(0..8)?;
     let mid = id.get(9..13)?;
     i64::from_str_radix(&format!("{head}{mid}"), 16).ok()
+}
+
+pub fn unique(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.into_iter().filter(|id| seen.insert(id.clone())).collect()
+}
+
+pub fn unique_of(ids: &[String]) -> Vec<String> {
+    unique(ids.iter().cloned())
 }

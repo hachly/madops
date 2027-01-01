@@ -25,6 +25,3 @@ export function bigWholeNumber(bounds: { min?: number; max?: number } = {}): z.Z
     .meta({ format: BIG_INTEGER_FORMAT });
 }
 
-export function queryBoolean(): z.ZodBoolean {
-  return z.boolean();
-}

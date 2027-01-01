@@ -9,12 +9,13 @@ use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, database_now};
 use madops_base::error::Error;
-use madops_base::indexmap::{IndexMap, IndexSet};
+use madops_base::indexmap::IndexMap;
 use madops_base::json::{JsonObject, iso_ms, same_value};
 use madops_base::record::{
     FieldDef, KindHooks, LoadFields, MergeCheck, Owned, Place, RecordInfo, RecordMerge,
-    RecordTable, RecordUndoTarget, Restored, SaveOptions, SharedState, Sight, StateChange,
-    TrashFollower, TrashMove, UndoItem, Where, bump_versions, db_of, find_records, hidden_keys,
+    RecordTable, RecordUndoTarget, Restored, SaveOptions, SharedState, Sight, StateChange, acting_user,
+    TrashFollower, TrashMove, UndoItem, Where, bump_versions, db_of, find_records, forbidden,
+    hidden_keys,
     invalid, is_admin, is_state_snapshot, json_object, load_fields, lock_records, not_found,
     row_snapshot, rows, save_states, state_of, tag_out, tags_by_ids, text, values_by_key,
 };
@@ -23,6 +24,7 @@ use madops_base::visibility::{RecordAssignment, RecordVisibility, is_record_visi
 use serde_json::{Map, Value, json};
 
 use crate::objects::{SERIES, load_objects, save_object, state_of_object};
+pub use madops_base::ids::unique_of as unique;
 
 pub const TASK: &str = "task";
 pub const PROJECT: &str = "project";
@@ -135,10 +137,6 @@ pub fn strs(o: &JsonObject, key: &str) -> Vec<String> {
 
 pub fn flag(o: &JsonObject, key: &str) -> bool {
     get(o, key).as_bool().unwrap_or(false)
-}
-
-pub fn unique(ids: &[String]) -> Vec<String> {
-    ids.iter().cloned().collect::<IndexSet<_>>().into_iter().collect()
 }
 
 fn columns_sql(spec: &KindSpec) -> String {
@@ -690,6 +688,18 @@ pub async fn after_task_undo(ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Re
     Ok(())
 }
 
+pub async fn require_may_hide(ctx: &Ctx, place: &Place, owner_id: Option<&str>) -> Result<(), Error> {
+    let me = acting_user(&ctx.tenant);
+    if (me.is_none() || me.as_deref() != owner_id) && !tasks_admin(ctx, place).await? {
+        return Err(forbidden(
+            "Only the Project's owner or an Admin may make it private or public.",
+            None,
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub struct ProjectUndo;
 
 #[async_trait]
@@ -729,6 +739,17 @@ impl RecordUndoTarget for ProjectUndo {
     }
 
     async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        let ids: Vec<String> = items.iter().map(|i| i.record_id.clone()).collect();
+        let now = project_access(db_of(ctx)?, place, &ids).await?;
+        for item in items {
+            let (Some(was), Some(project)) = (&item.was, now.get(&item.record_id)) else {
+                continue;
+            };
+            let switched = was["private"].as_bool().is_some_and(|private| private != project.private);
+            if switched {
+                require_may_hide(ctx, place, was["ownerId"].as_str()).await?;
+            }
+        }
         after_task_undo(ctx, place, items).await
     }
 }

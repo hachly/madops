@@ -32,13 +32,16 @@ import { ArrowLeft, BookOpen, ExternalLink, Plus, Search, SearchX, Trash2 } from
 import { useEffect, useRef, useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { useChange } from '../../records/page/side-cards.tsx';
 import { editorAdapter, WriteWithAi } from '../../shared/write-with-ai.tsx';
+import { IfMay } from '../../shared/may.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { RichText } from './rich-text.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 export interface Article {
   id: string;
@@ -66,7 +69,7 @@ function ArticleList({ subAccountId }: { subAccountId: string }) {
     const timer = window.setTimeout(() => setQuery(text.trim()), 300);
     return () => window.clearTimeout(timer);
   }, [text]);
-  const list = useToolQuery('help-articles.list', {
+  const list = usePagedList('help-articles.list', {
     limit: 100,
     ...(status === 'trash' ? { trash: true } : status === 'any' ? {} : { status }),
     ...(query ? { query } : {}),
@@ -81,10 +84,12 @@ function ArticleList({ subAccountId }: { subAccountId: string }) {
           className="p-0 md:px-0"
           title={t('helpdesk.articles.title')}
           actions={
-            <Button variant="primary" onClick={() => open('new')} data-testid="article-new">
-              <Icon icon={Plus} size="sm" />
-              {t('helpdesk.articles.new')}
-            </Button>
+            <IfMay tool="help-articles.create">
+              <Button variant="primary" onClick={() => open('new')} data-testid="article-new">
+                <Icon icon={Plus} size="sm" />
+                {t('helpdesk.articles.new')}
+              </Button>
+            </IfMay>
           }
         />
         <div className="flex flex-wrap items-center gap-2">
@@ -161,6 +166,7 @@ function ArticleList({ subAccountId }: { subAccountId: string }) {
             </TableBody>
           </Table>
         )}
+        {list.pager}
       </div>
     </div>
   );
@@ -179,7 +185,9 @@ function Editor({ subAccountId, article }: { subAccountId: string; article: Arti
   const [publish, setPublish] = useState(article?.status === 'published');
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const dirty = !article || title !== article.title || (category || null) !== article.category || body !== article.body || publish !== (article.status === 'published');
+  const changed = title !== (article?.title ?? '') || (category || null) !== (article?.category ?? null) || body !== (article?.body ?? '') || publish !== (article?.status === 'published');
+  const dirty = !article || changed;
+  const guard = useLeaveGuard(() => changed);
 
   const save = async () => {
     setProblem(null);
@@ -197,10 +205,10 @@ function Editor({ subAccountId, article }: { subAccountId: string; article: Arti
         const made = await api.call('help-articles.create', input);
         api.cache.invalidate(...READS);
         toast({ message: t('helpdesk.article.created') });
-        void navigate({ to: '/s/$subAccountId/conversations/articles/$articleId', params: { subAccountId, articleId: made.id }, replace: true });
+        void navigate({ to: '/s/$subAccountId/conversations/articles/$articleId', params: { subAccountId, articleId: made.id }, replace: true, ignoreBlocker: true });
       }
     } catch (error) {
-      setProblem(error instanceof ToolCallError ? error.message : String(error));
+      setProblem(errorOf(error).message);
     } finally {
       setBusy(false);
     }
@@ -209,11 +217,12 @@ function Editor({ subAccountId, article }: { subAccountId: string; article: Arti
   const remove = async () => {
     if (!article) return;
     const removed = await change({ tool: 'help-articles.delete', input: { id: article.id }, done: t('helpdesk.article.deleted'), after: () => api.cache.invalidate(...READS) });
-    if (removed) void navigate({ to: '/s/$subAccountId/conversations/articles', params: { subAccountId } });
+    if (removed) void navigate({ to: '/s/$subAccountId/conversations/articles', params: { subAccountId }, ignoreBlocker: true });
   };
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="article-editor">
+      {guard.question}
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
         <Button asChild size="sm" variant="ghost">
           <Link to="/s/$subAccountId/conversations/articles" params={{ subAccountId }}>

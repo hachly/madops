@@ -16,8 +16,8 @@ export const INVITED_PLAN = { id: 'invited', name: 'Invited', priceMicros: 0, cu
 
 const CARD = 'fake_pm_visa_4242';
 
-const PROVIDER_METHODS = ['connect', 'countries', 'onboardingLink', 'charge', 'refund', 'saveCard', 'startCardSetup', 'confirmCardSetup', 'currencies', 'profile', 'tax', 'recordTax', 'reverseTax', 'checkTaxId', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'listProducts'] as const;
-const OPTIONAL_METHODS = ['offered', 'countries', 'onboardingLink', 'wallets', 'profile', 'tax', 'recordTax', 'reverseTax', 'checkTaxId', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'subscriptions', 'listProducts'] as const;
+const PROVIDER_METHODS = ['connect', 'countries', 'onboardingLink', 'charge', 'refund', 'saveCard', 'startCardSetup', 'confirmCardSetup', 'currencies', 'profile', 'tax', 'recordTax', 'reverseTax', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'listProducts', 'disputes'] as const;
+const OPTIONAL_METHODS = ['offered', 'countries', 'onboardingLink', 'wallets', 'profile', 'tax', 'recordTax', 'reverseTax', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'subscriptions', 'listProducts', 'disputes'] as const;
 
 const FIELDS_LOOK = `<style>
 :root{color-scheme:light dark}

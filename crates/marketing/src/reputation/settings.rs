@@ -47,7 +47,7 @@ fn tone_words(tone: &str) -> &'static str {
         "professional" => "professional and courteous",
         "warm" => "warm and personal",
         "enthusiastic" => "upbeat and enthusiastic",
-        "apologetic" => "sincerely apologetic, owning the problem and offering to put it right",
+        "apologetic" => "warmly apologetic about their experience",
         _ => "brief: two sentences at most",
     }
 }
@@ -90,6 +90,10 @@ fn channel_fields() -> Vec<(&'static str, Schema)> {
         ("sender", z::string().trim().min(1).max(320).nullable()),
         ("senderName", z::string().trim().min(1).max(100).nullable()),
         ("templates", z::array(request_template()).max(20)),
+        ("fallbackTemplateId", ID.clone().nullable()),
+        ("variables", z::record(z::string(), z::string())),
+        ("testimonialTemplateId", ID.clone().nullable()),
+        ("testimonialVariables", z::record(z::string(), z::string())),
     ]
 }
 
@@ -106,6 +110,10 @@ fn channel_default() -> Map<String, Value> {
         "sender": null,
         "senderName": null,
         "templates": [],
+        "fallbackTemplateId": null,
+        "variables": {},
+        "testimonialTemplateId": null,
+        "testimonialVariables": {},
     }) else {
         unreachable!()
     };
@@ -157,7 +165,7 @@ pub fn agent_for(settings: &Settings, rating: f64, site: &str) -> Option<Value> 
 pub fn ai_instructions_for(settings: &Settings, agent: Option<&Value>) -> Option<String> {
     let Some(agent) = agent else { return settings.ai_instructions.clone() };
     let joined = [format!("Write in a {} tone.", tone_words(agent["tone"].as_str().unwrap_or_default())), agent["instructions"].as_str().unwrap_or_default().to_owned()].join(" ");
-    Some(crate::objects::js_slice(madops_base::z::js_trim(&joined), 0, Some(500)))
+    Some(madops_base::z::js_trim(&joined).to_owned())
 }
 
 fn channel_of(stored: &Value) -> Value {

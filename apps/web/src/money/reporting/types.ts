@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import type { Query } from '../../api/api-context.tsx';
 import type { Money } from '../common.tsx';
 
 export const PRESETS = ['today', 'yesterday', 'this-week', 'last-week', 'this-month', 'last-month', 'last-7-days', 'last-30-days', 'last-90-days', 'this-year', 'last-12-months'] as const;
@@ -17,17 +18,6 @@ export function intervalOf(span: { from: string; to: string }): 'day' | 'week' |
 }
 
 export type Unit = 'count' | 'money' | 'seconds' | 'ratio';
-
-export interface Metric {
-  key: string;
-  name: string;
-  module: string;
-  unit: Unit;
-  exact: boolean;
-  breakdowns: string[];
-  dateBy: string[];
-  riseIsGood: boolean;
-}
 
 export interface Figure {
   value: number | null;
@@ -49,16 +39,19 @@ export interface MetricResult {
   period: { from: string; to: string };
   unit: Unit;
   exact: boolean;
+  note?: string | undefined;
+  dateName?: string | undefined;
+  dateBy?: string | null | undefined;
   total: Figure;
   previous: { compare?: Compare; total: Figure; series?: (Figure & { date: string })[]; change: number | null; trend: 'up' | 'down' | 'flat' } | null;
-  rows: (Figure & { key: Record<string, string | null> })[];
+  rows: (Figure & { key: Record<string, string | null>; names?: Record<string, string> })[];
   series: (Figure & { date: string })[];
   gaps: { from: string; to: string; reason: string }[];
 }
 
-export const WIDGET_TYPES = ['number', 'line', 'bar', 'pie', 'funnel', 'table', 'heatmap', 'heading', 'text'] as const;
-export type LiveListType = 'upcoming-bookings' | 'unread-conversations' | 'my-tasks';
-export type WidgetType = (typeof WIDGET_TYPES)[number] | 'image' | 'embed' | LiveListType;
+export const WIDGET_TYPES = ['number', 'line', 'bar', 'pie', 'funnel', 'table', 'heatmap', 'heading', 'text', 'embed'] as const;
+export type LiveListType = 'upcoming-bookings' | 'unread-conversations' | 'my-tasks' | 'low-stock';
+export type WidgetType = (typeof WIDGET_TYPES)[number] | 'image' | LiveListType;
 
 export interface Widget {
   id: string;
@@ -69,6 +62,7 @@ export interface Widget {
   compare: boolean;
   breakdowns: string[];
   riseIsGood: boolean;
+  dateBy?: 'appointment' | 'booked' | null;
   text: string | null;
   imageFileId: string | null;
   embed: { url: string } | null;
@@ -93,6 +87,7 @@ export interface DashboardFigure {
   state: 'ok' | 'broken' | 'missing-metric' | 'static';
   problem: string | null;
   result: MetricResult | null;
+  ignored?: ('ownerId' | 'source' | 'calendarId')[];
   good: boolean | null;
   embed: { src: string; sandbox: string } | null;
 }
@@ -141,6 +136,7 @@ export interface ReportRun {
 export interface Recipients {
   userIds: string[];
   emails: string[];
+  admins?: boolean;
 }
 
 export interface Schedule {
@@ -157,14 +153,9 @@ export interface Schedule {
   access: Access;
 }
 
-export interface ScheduleRun {
-  dueAt: string;
-  outcome: 'sent' | 'skipped';
-  sent: number;
-  reason: string | null;
-  clients: { clientId: string; outcome: 'sent' | 'skipped'; sent: number; reason: string | null }[];
-}
-
-export const LIBRARY = ['monthly-summary', 'weekly-calls', 'appointments', 'attribution', 'staff'] as const;
+export const LIBRARY = ['monthly-summary', 'weekly-calls', 'appointments', 'attribution', 'google-ads', 'meta-ads', 'staff'] as const;
 
 export const REPORTS_READS = ['reports.list', 'reports.get', 'reports.run', 'reports.schedules.list', 'reports.schedules.runs.list'] as const;
+
+export const hiddenByRole = (query: Query<unknown> | undefined): boolean =>
+  Boolean(query?.error && query.data === undefined && (query.error.code === 'forbidden' || query.error.fieldMessage('breakdowns') !== null));

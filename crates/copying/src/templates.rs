@@ -53,8 +53,10 @@ pub fn portable_lines(items: &[Value]) -> Vec<Value> {
             portable["quantity"] = line["quantity"].clone();
         }
         portable["unitAmount"] = line["unitAmount"].clone();
-        if line["optional"].is_boolean() {
-            portable["optional"] = line["optional"].clone();
+        for key in ["optional", "pickOne", "noTax"] {
+            if line[key].is_boolean() {
+                portable[key] = line[key].clone();
+            }
         }
         out.push(portable);
     }
@@ -72,12 +74,16 @@ pub fn document(d: &JsonObject) -> JsonObject {
 
 pub fn terms(d: &JsonObject) -> JsonObject {
     let mut out = JsonObject::new();
-    if let Some(terms) = d.text("terms") {
-        out.insert("terms".into(), json!(terms));
+    for key in ["title", "terms"] {
+        if let Some(text) = d.text(key) {
+            out.insert(key.into(), json!(text));
+        }
     }
-    if let Some(discount) = d.field("discount").as_object() {
-        let key = if discount.field("bps").is_null() { "amount" } else { "bps" };
-        out.insert("discount".into(), Value::Object(select(discount, &[key])));
+    for name in ["discount", "deposit"] {
+        if let Some(given) = d.field(name).as_object() {
+            let key = if given.field("bps").is_null() { "amount" } else { "bps" };
+            out.insert(name.into(), Value::Object(select(given, &[key])));
+        }
     }
     if let Some(tips) = d.field("tips").as_object() {
         let input =
@@ -114,13 +120,13 @@ pub fn terms(d: &JsonObject) -> JsonObject {
 
 pub fn destination(d: &JsonObject, at: &Placement) -> Value {
     let to = d.field("destination");
-    let address = || d.text("target").map_or_else(|| json!({}), |url| json!({"url": url}));
+    let address = || d.text("target").filter(|url| !url.is_empty()).map_or_else(|| json!({}), |url| json!({"url": url}));
     for (key, kind) in [("projectId", "site"), ("formId", "form")] {
         if let Some(id) = to.text(key) {
             return at.ids.get(&id_key(kind, id)).map_or_else(address, |mine| json!({(key): mine}));
         }
     }
-    if to["url"].is_string() || to["reviewPage"] == true { to.clone() } else { address() }
+    if to.text("url").is_some_and(|url| !url.is_empty()) || to["reviewPage"] == true { to.clone() } else { address() }
 }
 
 pub fn custom_object(o: &Value) -> JsonObject {

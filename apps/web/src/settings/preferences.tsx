@@ -4,13 +4,14 @@
 
 import { displayPhone } from '@mados/shared/phone';
 import { Button, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
-import { useId, useMemo, useState, type ReactNode } from 'react';
-import { timeZoneNames } from '@mados/shared/local-time';
+import { useId, useState, type ReactNode } from 'react';
 import { useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { NameDialog, PhoneDialog } from '../account/team-settings.tsx';
 import { useApp } from '../app-context.tsx';
+import { LanguageLabel } from '../i18n/language-label.tsx';
 import { languageName, locales, type MessageKey } from '../i18n/translator.ts';
 import type { Preferences } from '../preferences.ts';
+import { ZonePicker } from '../shared/zone-picker.tsx';
 import { SectionHeader, SettingsCard, SettingsCardBody, SettingsField, SettingsSection } from './section.tsx';
 
 function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
@@ -31,8 +32,8 @@ function Choice<K extends keyof Preferences>({ id, name, options }: { id: string
       </SelectTrigger>
       <SelectContent>
         {options.map((o) => (
-          <SelectItem key={String(o.value)} value={String(o.value)}>
-            {o.label}
+          <SelectItem key={String(o.value)} value={String(o.value)} textValue={o.label}>
+            {name === 'locale' ? <LanguageLabel locale={String(o.value)} /> : o.label}
           </SelectItem>
         ))}
       </SelectContent>
@@ -82,9 +83,8 @@ function YourPhone({ userId, name }: { userId: string; name: string }) {
 }
 
 export function PreferencesSection() {
-  const { t, prefs } = useApp();
+  const { t, prefs, setPrefs } = useApp();
   const api = useOptionalApi();
-  const zones = useMemo(() => timeZoneNames(prefs.timeZone), [prefs.timeZone]);
   const option = <V extends string>(value: V, key: MessageKey) => ({ value, label: t(key) });
 
   return (
@@ -103,7 +103,7 @@ export function PreferencesSection() {
           <Field label={t('settings.language')}>
             {(id) => <Choice id={id} name="locale" options={locales.map((l) => ({ value: l, label: languageName(l) }))} />}
           </Field>
-          <Field label={t('settings.timeZone')}>{(id) => <Choice id={id} name="timeZone" options={zones.map((z) => ({ value: z, label: z }))} />}</Field>
+          <Field label={t('settings.timeZone')}>{(id) => <ZonePicker id={id} value={prefs.timeZone} onChange={(timeZone) => setPrefs({ timeZone })} label={t('settings.timeZone')} testId="pref-timeZone" />}</Field>
           <Field label={t('settings.hourCycle')}>
             {(id) => <Choice id={id} name="hourCycle" options={[option('h12', 'settings.hourCycle.h12'), option('h23', 'settings.hourCycle.h23')]} />}
           </Field>

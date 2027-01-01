@@ -15,7 +15,6 @@ interface Pending {
 
 const pending = new WeakMap<Api['call'], Map<string, Pending>>();
 
-// Share the request for one render while keeping cache entries, refusals and retries per metric.
 export async function readMetric(call: Api['call'], input: Input): Promise<ToolOutput<'metrics.query'>> {
   const { metric, ...view } = input;
   const key = JSON.stringify(view);

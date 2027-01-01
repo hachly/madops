@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the kind check only grows; every other check holds columns added here, which no earlier release writes (its rows leave them null, which they allow); a choice's project only stops being required
-
 ALTER TABLE sites_visits DROP CONSTRAINT sites_visits_kind_check;
 ALTER TABLE sites_visits
   ADD CONSTRAINT sites_visits_kind_check CHECK (kind IN ('page-view', 'product-view', 'cart-add', 'event')),

@@ -14,6 +14,7 @@ use madops_base::js::date_parse;
 use madops_base::json::num;
 use madops_base::kit::uuidv7;
 use madops_base::record::access::{require_staff, user_in_sub_account};
+use madops_base::record::country::{place_country, place_language};
 use madops_base::record::kinds::standard_values;
 use madops_base::record::state::Restored;
 use madops_base::record::util::acting_user;
@@ -21,15 +22,16 @@ use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, RecordUndoTarget, db_of
 use madops_base::seams::engine::{ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
 use madops_base::seams::rooms::{LiveRooms, RoomAccess};
 use madops_base::shared::js::parts;
-use madops_base::shared::wall_clock::{is_time_zone, months_after, offset_at};
+use madops_base::shared::words;
+use madops_base::shared::wall_clock::{add_days, add_months, date_of, instant_at, is_time_zone, offset_at, time_zone};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, UndoRule, handler};
 use madops_base::visibility::RecordVisibility;
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Map, Value, json};
 
-use super::common::{ID, MEMBER, actor, instant, instant_of, name_of, time_zone};
+use super::common::{ID, MEMBER, actor, instant, instant_of, name_of};
 use super::portal::{business_name, member_part};
 use crate::access::{Opened, member_here, opened_for, opens};
 use crate::community::{group_member, in_group};
@@ -40,8 +42,8 @@ use crate::store::{Find, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, ObjectU
 use crate::util::{at, big, iso, ms_of};
 use crate::video::storage::source_key;
 use crate::video::videos::{NewVideo, VIDEO_LINE, VideoRow, insert_video};
-
-const DAY_MS: i64 = 86_400_000;
+use madops_base::json::str_of;
+use madops_base::json::strings;
 
 pub const JOIN_EARLY_MS: i64 = 10 * 60_000;
 
@@ -107,12 +109,17 @@ fn event_out(e: &ObjectRow) -> Value {
     })
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
-}
-
 fn iso_of(text: &str) -> String {
     date_parse(text).map(iso).unwrap_or_default()
+}
+
+fn zone_of(d: &Value) -> &str {
+    d.get("timeZone").and_then(Value::as_str).filter(|zone| is_time_zone(zone)).unwrap_or("UTC")
+}
+
+fn cancelled_on(d: &Value, at: i64) -> bool {
+    let day = date_of(at, zone_of(d));
+    strings(d.get("cancelledOccurrences")).iter().filter_map(|c| date_parse(c)).any(|c| date_of(c, zone_of(d)) == day)
 }
 
 pub fn next_occurrence(d: &Value, at: i64) -> Option<(i64, i64)> {
@@ -120,20 +127,21 @@ pub fn next_occurrence(d: &Value, at: i64) -> Option<(i64, i64)> {
     let length = date_parse(d.get("endsAt").and_then(Value::as_str)?)? - start;
     let repeat = d.get("repeat").filter(|r| r.is_object());
     let until = repeat.and_then(|r| r.get("until")).and_then(Value::as_str).filter(|u| !u.is_empty()).and_then(date_parse);
-    let cancelled = strings(d.get("cancelledOccurrences"));
     let every = repeat.and_then(|r| r.get("every")).and_then(Value::as_str);
+    let zone = zone_of(d);
+    let wall = iso(start + offset_at(start, zone));
+    let (day, time) = (&wall[..10], &wall[11..19]);
     for i in 0..2000_i64 {
-        let s = match (repeat, every) {
-            (None, _) => start,
+        let s = match every {
             _ if i == 0 => start,
-            (_, Some("day")) => start + i * DAY_MS,
-            (_, Some("week")) => start + i * 7 * DAY_MS,
-            _ => months_after(start, i),
+            Some("day") => instant_at(&add_days(day, i), time, zone),
+            Some("week") => instant_at(&add_days(day, i * 7), time, zone),
+            _ => instant_at(&add_months(day, i), time, zone),
         };
         if until.is_some_and(|u| s > u) {
             return None;
         }
-        if s + length > at && !cancelled.contains(&iso(s)) {
+        if s + length > at && !cancelled_on(d, s) {
             return Some((s, s + length));
         }
         if repeat.is_none() {
@@ -152,14 +160,6 @@ fn local_time(at: i64, zone: &str) -> Result<String, Error> {
     }
     let p = parts(at + offset_at(at, zone));
     Ok(format!("{}, {} {} {}, {:02}:{:02} ({zone})", WEEKDAYS[p.weekday as usize], p.day, MONTHS[(p.month - 1) as usize], p.year, p.hour, p.minute))
-}
-
-fn mailed_time(at: i64, zone: &str) -> Result<String, Error> {
-    let shown = local_time(at, zone)?;
-    Ok(match madops_base::shared::wall_clock::short_zone_name(at, zone, "en-GB") {
-        Some(named) => shown.replace(&format!("({zone})"), &named),
-        None => shown,
-    })
 }
 
 async fn member_reaches(db: &Db, place: &Place, contact_id: &str, event: &ObjectRow, at_ms: i64) -> Result<bool, Error> {
@@ -184,11 +184,17 @@ async fn in_group_of(db: &Db, place: &Place, community_id: &str, contact_id: &st
     Ok(in_group(row.as_ref().map(|r| r.status.as_str()), opened, community_id))
 }
 
-async fn plan_reminder(db: &Db, event: &ObjectRow, now: i64) -> Result<(), Error> {
+fn day_before(starts: i64, zone: &str) -> i64 {
+    let wall = iso(starts + offset_at(starts, zone));
+    instant_at(&add_days(&wall[..10], -1), &wall[11..19], zone)
+}
+
+async fn plan_reminder(db: &Db, event: &ObjectRow, after: Option<i64>, now: i64) -> Result<(), Error> {
+    let zone = zone_of(&event.data);
     let key = format!("{REMIND_DUE}:{}", event.id);
-    let mut next = if event.status == "scheduled" && event.deleted_at.is_none() { next_occurrence(&event.data, now) } else { None };
+    let mut next = if event.status == "scheduled" && event.deleted_at.is_none() { next_occurrence(&event.data, after.unwrap_or(now)) } else { None };
     while let Some((starts, ends)) = next {
-        if starts - DAY_MS > now {
+        if after.is_none_or(|after| starts > after) && day_before(starts, zone) > now {
             break;
         }
         next = next_occurrence(&event.data, ends);
@@ -197,7 +203,7 @@ async fn plan_reminder(db: &Db, event: &ObjectRow, now: i64) -> Result<(), Error
         cancel_events(db, &key).await?;
         return Ok(());
     };
-    let mut due = ScheduledEventInput::new(key, REMIND_DUE, starts - DAY_MS);
+    let mut due = ScheduledEventInput::new(key, REMIND_DUE, day_before(starts, zone));
     due.record_kind = Some(EVENT_LINE.to_owned());
     due.record_id = Some(event.id.clone());
     due.data = Some(json_object(&json!({ "occurrence": iso(starts) })));
@@ -246,7 +252,7 @@ impl RecordUndoTarget for EventUndo {
                     }
                 }
             }
-            plan_reminder(db, &after, now).await?;
+            plan_reminder(db, &after, None, now).await?;
         }
         Ok(done)
     }
@@ -292,11 +298,13 @@ async fn going_to(db: &Db, place: &Place, event: &ObjectRow, at_ms: i64, reminde
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn email_members(ctx: &Ctx, db: &Db, place: &Place, event: &ObjectRow, contact_ids: &[String], key: &str, words: impl Fn(&str) -> (String, String), starts_at: Option<i64>) -> Result<i64, Error> {
+async fn email_members(ctx: &Ctx, db: &Db, place: &Place, event: &ObjectRow, contact_ids: &[String], key: &str, say: impl Fn(&str, &str) -> (String, String), starts_at: Option<i64>) -> Result<i64, Error> {
     let Some(portal) = member_part(db, place, "events").await.ok() else { return Ok(0) };
     if contact_ids.is_empty() {
         return Ok(0);
     }
+    let language = place_language(db, place).await?;
+    let country = place_country(db, place).await?;
     let business = business_name(ctx, &portal).await?;
     let url = portal_url(ctx, &portal).await?.unwrap_or_default();
     let base = url.strip_suffix('/').unwrap_or(&url).to_owned();
@@ -310,14 +318,19 @@ async fn email_members(ctx: &Ctx, db: &Db, place: &Place, event: &ObjectRow, con
         let profile_zone = member_row(db, place, contact_id, false).await?.and_then(|m| m.profile.get("timeZone").and_then(Value::as_str).map(str::to_owned));
         let zone = profile_zone.unwrap_or_else(|| event.data.get("timeZone").and_then(Value::as_str).unwrap_or("").to_owned());
         let Some(starts_at) = starts_at else { return Err(Error::other("Invalid time value")) };
-        let when = mailed_time(starts_at, &zone)?;
-        let (subject, lead) = words(&when);
-        let body = format!("{lead}\n\n{}, {when}, from {business}.\n\nOpen your portal: {base}", event.name);
+        if !is_time_zone(&zone) {
+            return Err(Error::other(format!("Invalid time zone specified: {zone}")));
+        }
+        let when = words::moment_said(language, starts_at, &zone, country.as_deref());
+        let (subject, lead) = say(language, &when);
+        let about = words::words(language, "server.portal.eventAbout", &[("event", &event.name), ("when", &when), ("business", &business)]);
+        let open = words::labelled(language, &words::words(language, "server.portal.openAction", &[]), &base);
+        let body = format!("{lead}\n\n{about}\n\n{open}");
         let out = ctx
             .tools()
             .call_with(
                 "conversations.send",
-                json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": EVENTS_PURPOSE, "system": portal_action(&base, "Open your portal") }),
+                json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": EVENTS_PURPOSE, "system": portal_action(language, &base, "server.portal.openAction") }),
                 NestedCallOptions { key: Some(format!("{key}-{contact_id}")), ..NestedCallOptions::default() },
             )
             .await?;
@@ -333,14 +346,10 @@ fn check_times(starts_at: Option<&str>, ends_at: Option<&str>) -> Result<(), Err
     let e = instant_of(ends_at, "endsAt")?;
     if let (Some(s), Some(e)) = (s, e) {
         if e <= s {
-            return Err(invalid("endsAt", format!("The event would end ({}) before it starts ({}); it must end after it starts.", iso(e), iso(s))).into());
+            return Err(invalid("endsAt", "The event must end after it starts.").into());
         }
     }
     Ok(())
-}
-
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -368,7 +377,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let name = name_of(str_of(&input, "name").unwrap_or(""), "name")?;
     let made = insert_object(db, &place, ctx.now(), NewObject { name: Some(name), status: Some("scheduled".to_owned()), ..NewObject::new("event", data) }).await?;
     log_object(&ctx, None, &made);
-    plan_reminder(db, &made, ctx.now()).await?;
+    plan_reminder(db, &made, None, ctx.now()).await?;
     Ok(event_out(&made))
 }
 
@@ -380,6 +389,12 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     for key in ["description", "timeZone", "location"] {
         if let Some(v) = present(&input, key) {
             next.insert(key.to_owned(), v);
+        }
+    }
+    if let (Some(starts), None) = (str_of(&input, "startsAt").and_then(date_parse), input.get("endsAt")) {
+        let was = |key: &str| before.data.get(key).and_then(Value::as_str).and_then(date_parse);
+        if let (Some(started), Some(ended)) = (was("startsAt"), was("endsAt")) {
+            next.insert("endsAt".to_owned(), json!(iso(starts + ended - started)));
         }
     }
     for key in ["startsAt", "endsAt"] {
@@ -400,7 +415,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let after = update_object(db, &place, &before, ctx.now(), patch).await?;
     log_object(&ctx, Some(&before), &after);
-    plan_reminder(db, &after, ctx.now()).await?;
+    plan_reminder(db, &after, None, ctx.now()).await?;
     Ok(event_out(&after))
 }
 
@@ -412,7 +427,7 @@ async fn cancel(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let patch = match &occurrence {
         Some(at) => {
             let mut cancelled = strings(before.data.get("cancelledOccurrences"));
-            if cancelled.contains(at) || before.status == "cancelled" {
+            if date_parse(at).is_some_and(|at| cancelled_on(&before.data, at)) || before.status == "cancelled" {
                 return Ok(kept(&ctx, event_out(&before)));
             }
             cancelled.push(at.clone());
@@ -431,7 +446,7 @@ async fn cancel(input: Value, ctx: Ctx) -> Result<Value, Error> {
     log_object(&ctx, Some(&before), &after);
     crate::util::event(&ctx, "memberships.event.cancelled", None, json!({ "eventId": before.id, "occurrence": input.get("occurrence").cloned().unwrap_or(Value::Null) }));
     plan_tell(db, &before.id, "cancelled", occurrence, ctx.now()).await?;
-    plan_reminder(db, &after, ctx.now()).await?;
+    plan_reminder(db, &after, None, ctx.now()).await?;
     Ok(event_out(&after))
 }
 
@@ -477,6 +492,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         events.retain(|e| e.data.get("communityId").unwrap_or(&Value::Null) == community);
     }
     let mut zone: Option<String> = None;
+    let mut answers: BTreeMap<String, String> = BTreeMap::new();
     if ctx.tenant.principal.kind == PrincipalKind::Member {
         member_part(db, &place, "events").await?;
         let me = member_here(&ctx, db, &place).await?;
@@ -487,6 +503,15 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
         }
         events = reach;
+        answers = rows(
+            db,
+            "SELECT event_id, answer FROM membership_rsvps WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3",
+            &[text(&place.sub_account_id), text(&place.account_id), text(&me)],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.string("event_id"), r.string("answer")))
+        .collect();
         zone = member_row(db, &place, &me, false).await?.and_then(|m| m.profile.get("timeZone").and_then(Value::as_str).map(str::to_owned));
     } else if input.get("includeCancelled") != Some(&Value::Bool(true)) {
         events.retain(|e| e.status == "scheduled");
@@ -506,6 +531,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         };
         let mut row = event_out(e);
         row["next"] = next;
+        row["answer"] = json!(answers.get(&e.id));
         row["liveSession"] = live.get(&e.id).cloned().unwrap_or(Value::Null);
         out.push(row);
     }
@@ -911,16 +937,24 @@ async fn remind(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let occurrence = input["data"].get("occurrence").and_then(Value::as_str);
     let (Some(event), Some(occurrence)) = (event, occurrence) else { return nothing("The event is gone.") };
     let occurrence_at = date_parse(occurrence);
+    let zone = zone_of(&event.data);
     match occurrence_at {
-        Some(at) => plan_reminder(db, &event, at).await?,
+        Some(at) if ctx.now() < day_before(at, zone) => {
+            plan_reminder(db, &event, Some(at - 1), ctx.now()).await?;
+            return Ok(json!({ "sent": 0, "skipped": "It came early, and is planned again for the day before." }));
+        }
+        Some(at) => plan_reminder(db, &event, Some(at), ctx.now()).await?,
         None => {
             cancel_events(db, &format!("{REMIND_DUE}:{}", event.id)).await?;
         }
     }
     let next = occurrence_at.and_then(|at| next_occurrence(&event.data, at - 1));
-    let Some((starts, _)) = next.filter(|(s, _)| event.status == "scheduled" && iso(*s) == occurrence) else {
+    let Some((starts, _)) = next.filter(|(s, _)| event.status == "scheduled" && occurrence_at.is_some_and(|at| date_of(*s, zone) == date_of(at, zone))) else {
         return nothing("The occurrence is cancelled or moved.");
     };
+    if add_days(date_of(ctx.now(), zone).as_str(), 1).as_str() != date_of(starts, zone).as_str() {
+        return nothing("It is no longer the day before.");
+    }
     let going = going_to(db, &place, &event, ctx.now(), true, &held).await?;
     let name = event.name.clone();
     let sent = email_members(
@@ -930,7 +964,7 @@ async fn remind(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &event,
         &going,
         &format!("event-reminder-{}", str_of(&input, "eventId").unwrap_or("")),
-        |when| (format!("Reminder: {name} is tomorrow"), format!("A reminder that you are going to {name}, {when}.")),
+        |language, when| (words::words(language, "server.portal.eventTomorrowSubject", &[("event", &name)]), words::words(language, "server.portal.eventTomorrow", &[("event", &name), ("when", when)])),
         Some(starts),
     )
     .await?;
@@ -961,7 +995,7 @@ async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let occurrence = input["data"].get("occurrence").and_then(Value::as_str).map(str::to_owned);
     let (Some(event), Some(change)) = (event, change) else { return nothing("The event is gone.") };
     let d = &event.data;
-    let cancelled_now = event.status == "cancelled" || occurrence.as_ref().is_some_and(|o| strings(d.get("cancelledOccurrences")).contains(o));
+    let cancelled_now = event.status == "cancelled" || occurrence.as_deref().and_then(date_parse).is_some_and(|at| cancelled_on(d, at));
     if (change == "cancelled") != cancelled_now {
         return nothing("It changed back meanwhile.");
     }
@@ -976,15 +1010,17 @@ async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let going = going_to(db, &place, &event, ctx.now(), false, &held).await?;
     let name = event.name.clone();
     let one_day = occurrence.is_some();
-    let words = |when: &str| {
-        if change == "cancelled" {
-            (format!("Cancelled: {name}"), if one_day { format!("{name} on {when} is cancelled.") } else { format!("{name} is cancelled.") })
-        } else {
-            (format!("On again: {name}"), if one_day { format!("{name} on {when} is on again.") } else { format!("{name} is on again.") })
-        }
+    let say = |language: &str, when: &str| {
+        let (subject, lead) = match (change, one_day) {
+            ("cancelled", true) => ("server.portal.eventCancelledSubject", "server.portal.eventCancelledOn"),
+            ("cancelled", false) => ("server.portal.eventCancelledSubject", "server.portal.eventCancelled"),
+            (_, true) => ("server.portal.eventBackSubject", "server.portal.eventBackOn"),
+            (_, false) => ("server.portal.eventBackSubject", "server.portal.eventBack"),
+        };
+        (words::words(language, subject, &[("event", &name)]), words::words(language, lead, &[("event", &name), ("when", when)]))
     };
     let key = format!("event-{change}-{}", str_of(&input, "eventId").unwrap_or(""));
-    let sent = email_members(&ctx, db, &place, &event, &going, &key, words, starts_at).await?;
+    let sent = email_members(&ctx, db, &place, &event, &going, &key, say, starts_at).await?;
     if sent == 0 {
         return nothing("No Member is going.");
     }
@@ -1044,7 +1080,7 @@ pub fn tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "memberships.events.update",
         title: "Change an event",
-        description: "Changes an event's name, description, times, time zone, repeat or place.",
+        description: "Changes an event's name, description, times, time zone, repeat or place. A new start with no end keeps the event's length.",
         input: z::object([
             ("id", ID.clone()),
             ("name", z::string().max(200).optional()),
@@ -1072,6 +1108,7 @@ pub fn tools() -> Vec<Tool> {
         output: event_out_schema(),
         tables: vec!["membership_objects"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::Edit },
         copy: config_copy(),
         examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -1098,12 +1135,13 @@ pub fn tools() -> Vec<Tool> {
     let list_tool = record_tool(Tool {
         name: "memberships.events.list",
         title: "List events",
-        description: "Upcoming events: for a Member, those of their groups and Offers, each at its next start in the Member's own time zone (named), whether they may join now (an online one from 10 minutes before its start), its past recordings, and the live session running for it now (join it with memberships.live.join); for staff, every event.",
+        description: "Upcoming events: for a Member, those of their groups and Offers, each at its next start in the Member's own time zone (named), whether they may join now (an online one from 10 minutes before its start), the Member's own answer (answer), its past recordings, and the live session running for it now (join it with memberships.live.join); for staff, every event.",
         input: z::object([("communityId", ID.clone().optional()), ("includeCancelled", z::boolean().optional())]),
         output: z::object([(
             "events",
             z::array(event_out_schema().extend([
                 ("next", z::object([("startsAt", instant()), ("endsAt", instant()), ("local", z::string()), ("joinable", z::boolean())]).nullable()),
+                ("answer", answers().nullable()),
                 ("liveSession", live_now_schema().nullable()),
             ])),
         )]),

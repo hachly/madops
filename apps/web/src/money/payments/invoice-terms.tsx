@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays, localDate } from '@mados/shared/local-time';
 import { Button, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../../app-context.tsx';
 import { addMicros } from '../../i18n/format.ts';
 import { MoneyInput } from '../../shared/money-input.tsx';
-import type { Money } from '../common.tsx';
+import { useMoney, type Money } from '../common.tsx';
 
 export function bpsOf(text: string): number | null {
   const value = Number(text.trim().replace(',', '.'));
@@ -17,6 +18,17 @@ export function bpsOf(text: string): number | null {
 }
 
 export const percentText = (bps: number): string => String(bps / 100);
+
+export const ratePercent = (bps: number, locale: string): string => new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(bps / 100);
+
+export function useTaxRows(): (taxes: readonly { rate: number; base: Money; amount: Money }[], included: boolean) => { label: string; amount: Money }[] {
+  const { t, prefs } = useApp();
+  const money = useMoney();
+  return (taxes, included) => {
+    const label = t(included ? 'money.invoice.includesTax' : 'money.checkout.tax');
+    return taxes.map(({ rate, base, amount }) => ({ label: t('money.invoice.taxBase', { label, rate: ratePercent(rate * 100, prefs.locale), base: money(base) }), amount }));
+  };
+}
 
 function digitsOf(currency: string): number {
   try {
@@ -73,25 +85,26 @@ function KindPick({ value, onChange, currency, disabled, label, testId }: { valu
   );
 }
 
-export function DiscountField({ value, onChange, currency, disabled, error }: { value: DiscountDraft; onChange: (d: DiscountDraft | null) => void; currency: string; disabled: boolean; error: string | null }) {
+export function DiscountField({ value, onChange, currency, disabled, error, of = 'discount' }: { value: DiscountDraft; onChange: (d: DiscountDraft | null) => void; currency: string; disabled: boolean; error: string | null; of?: 'discount' | 'deposit' }) {
   const { t } = useApp();
+  const testId = of === 'deposit' ? 'estimate-deposit' : 'invoice-discount';
   return (
-    <div className="flex flex-col gap-1" data-testid="invoice-discount">
+    <div className="flex flex-col gap-1" data-testid={testId}>
       <div className="flex items-center gap-2">
         <KindPick
           value={value.kind}
           onChange={(kind) => onChange(kind === 'percent' ? { kind, text: '' } : { kind, micros: null })}
           currency={currency}
           disabled={disabled}
-          label={t('money.terms.discountKind')}
-          testId="invoice-discount-kind"
+          label={t(`money.terms.${of}Kind`)}
+          testId={`${testId}-kind`}
         />
         {value.kind === 'percent' ? (
-          <Input className="w-24" inputMode="decimal" aria-label={t('money.terms.discountPercent')} disabled={disabled} value={value.text} onChange={(e) => onChange({ kind: 'percent', text: e.target.value })} data-testid="invoice-discount-value" />
+          <Input className="w-24" inputMode="decimal" aria-label={t(`money.terms.${of}Percent`)} disabled={disabled} value={value.text} onChange={(e) => onChange({ kind: 'percent', text: e.target.value })} data-testid={`${testId}-value`} />
         ) : (
-          <MoneyInput className="w-32" label={t('money.terms.discountAmount')} value={value.micros} onChange={(micros) => onChange({ kind: 'amount', micros })} currency={currency} disabled={disabled} />
+          <MoneyInput className="w-32" label={t(`money.terms.${of}Amount`)} value={value.micros} onChange={(micros) => onChange({ kind: 'amount', micros })} currency={currency} disabled={disabled} />
         )}
-        <Button size="icon-sm" variant="ghost" aria-label={t('money.terms.removeDiscount')} disabled={disabled} onClick={() => onChange(null)}>
+        <Button size="icon-sm" variant="ghost" aria-label={t(of === 'deposit' ? 'money.terms.removeDeposit' : 'money.terms.removeDiscount')} disabled={disabled} onClick={() => onChange(null)}>
           <Icon icon={X} size="sm" />
         </Button>
       </div>
@@ -113,11 +126,7 @@ export interface ScheduleDraft {
 
 const part = (dueOn: string, text: string, micros: number | null): PartDraft => ({ key: crypto.randomUUID(), dueOn, text, micros });
 
-export function dayAfter(day: string, days: number): string {
-  const d = new Date(`${day}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
+export const dayAfter = (day: string, days: number): string => addDays(localDate(day), days);
 
 export const newSchedule = (dueOn: string): ScheduleDraft => ({ kind: 'percent', parts: [part(dueOn, '50', null), part(dayAfter(dueOn, 30), '50', null)] });
 

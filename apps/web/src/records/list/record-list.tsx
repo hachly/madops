@@ -9,10 +9,6 @@ import {
   EmptyState,
   Icon,
   Input,
-  Menu,
-  MenuContent,
-  MenuItem,
-  MenuTrigger,
   Notice,
   Select,
   SelectContent,
@@ -29,22 +25,24 @@ import {
   TableRow,
 } from '@mados/ui';
 import { Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
-import { ChevronDown, ChevronLeft, ChevronRight, Mail, Pencil, Phone, Search, SearchX, Send, Star, Tag as TagIcon, Trash2, UserRound, Users, Workflow, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Mail, Pencil, Phone, Search, SearchX, Send, Star, Tag as TagIcon, Trash2, UserRound, Users, Workflow, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useIdleScreen } from '../../routes/intent.ts';
 import { detailScreen } from '../../routes/screens.ts';
 import { searchFilter, useListSearch } from '../../shared/list-search.ts';
+import { useBoot } from '../../api/boot.ts';
 import { ReadCache, useApi, useNamedToolQuery, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { useUndo } from '../../shared/act.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { kindWord, sharedTool } from '../kinds.ts';
+import { kindWord, kindWordFor, sharedTool } from '../kinds.ts';
 import type { Filter, ListSelection, RecordKindConfig, RecordRow, Sort, TagRef } from '../types.ts';
 import { usePhone } from '../../shared/use-phone.ts';
-import { undoLatest } from '../undo.ts';
 import { allFields, isEmpty, Value, valueOf, type FieldRef } from '../values.tsx';
 import { BulkDialog, settable, type BulkChoice, type BulkJob } from './bulk-actions.tsx';
+import { BulkBar, BulkButton, type BulkAction } from './bulk-bar.tsx';
 import { keepListSteps } from '../list-steps.ts';
-import { isLinkedKey, linkedFields } from './linked-fields.ts';
+import { isLinkedKey, linkedFields, useReadsContacts } from './linked-fields.ts';
 import { ColumnsSheet } from './columns-sheet.tsx';
 import { fieldGroups } from './field-groups.ts';
 import { RowCards } from './row-cards.tsx';
@@ -77,11 +75,11 @@ interface ListAnswer {
   [rows: string]: unknown;
 }
 
-export function buildFilter(kind: RecordKindConfig, draft: FilterDraft, search: string, ...fixed: (Filter | null | undefined)[]): Filter | undefined {
+export function buildFilter(draft: FilterDraft, search: string, ...fixed: (Filter | null | undefined)[]): Filter | undefined {
   const parts: Filter[] = fixed.filter((f): f is Filter => f !== null && f !== undefined);
   if (draft.conditions.length === 1 && draft.conditions[0]) parts.push(draft.conditions[0]);
   else if (draft.conditions.length > 1) parts.push(draft.match === 'all' ? { all: draft.conditions } : { any: draft.conditions });
-  const searched = searchFilter(kind, search);
+  const searched = searchFilter(search);
   if (searched) parts.push(searched);
   if (parts.length === 0) return undefined;
   return parts.length === 1 ? parts[0] : { all: parts };
@@ -190,11 +188,12 @@ interface RecordTableRowProps {
   shown: FieldRef[];
   sinceColumns: readonly string[];
   rowLead: RecordListProps['rowLead'];
+  reason: string | null;
   setActive: (id: string) => void;
   toggle: (id: string) => void;
 }
 
-const RecordTableRow = memo(function RecordTableRow({ row, kind, subAccountId, active, selected, shown, sinceColumns, rowLead, setActive, toggle }: RecordTableRowProps) {
+const RecordTableRow = memo(function RecordTableRow({ row, kind, subAccountId, active, selected, shown, sinceColumns, rowLead, reason, setActive, toggle }: RecordTableRowProps) {
   const { t } = useApp();
   const navigate = useNavigate();
   const name = kind.name(row) || t('records.unnamed');
@@ -221,6 +220,7 @@ const RecordTableRow = memo(function RecordTableRow({ row, kind, subAccountId, a
           <Link to={kind.route} params={{ subAccountId, recordId: row.id }} className="truncate text-text hover:underline" tabIndex={-1}>
             {name}
           </Link>
+          {reason ? <span className="min-w-0 truncate text-small text-text-muted" data-testid="match-reason">{reason}</span> : null}
         </span>
       </TableCell>
       {shown.map((ref) => (
@@ -234,8 +234,10 @@ const RecordTableRow = memo(function RecordTableRow({ row, kind, subAccountId, a
 
 export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters = [], initialQuickFilter, actions, toolbar, rowLead, bulkActions, sinceColumns = NO_COLUMNS, views }: RecordListProps) {
   const { t, format } = useApp();
+  const ownOnly = useBoot().data?.onlyAssigned === true;
   const api = useApi();
   const toast = useToast();
+  const undo = useUndo();
   const navigate = useNavigate();
   const phone = usePhone();
 
@@ -279,7 +281,6 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
     void navigate({ href: `${location.pathname}${router.options.stringifySearch({ ...kept, ...shownView })}`, replace: true });
   }, [shownKey]);
 
-
   const fieldsQuery = useToolQuery('custom-fields.list', { kind: kind.kind });
   const bulkStart = sharedTool(kind, 'records.bulk.start');
   const { may, probe: mayProbe } = useMay([bulkStart, kind.tools.update, kind.tools.delete, 'conversations.send', 'workflows.enrol', 'review-requests.send', 'custom-fields.create', 'records.smart-lists.save'], { failedIsNone: true });
@@ -288,9 +289,10 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
   const openList = smartLists.data?.smartLists.find((list) => list.id === smartListId) ?? null;
 
   const linkLabels = useToolQuery('records.link-labels.list', {});
+  const readsContacts = useReadsContacts();
   const fields = useMemo(
-    () => allFields(kind, [...(fieldsQuery.data?.fields ?? []), ...linkedFields(t, kind.kind, linkLabels.data?.labels ?? [])]),
-    [kind, fieldsQuery.data, linkLabels.data, t],
+    () => allFields(kind, [...(fieldsQuery.data?.fields ?? []), ...linkedFields(t, kind.kind, linkLabels.data?.labels ?? [], readsContacts)]),
+    [kind, fieldsQuery.data, linkLabels.data, t, readsContacts],
   );
   const groups = useMemo(() => fieldGroups(t, kind, fields, fieldsQuery.data?.folders ?? []), [t, kind, fields, fieldsQuery.data]);
   const labelOf = (ref: FieldRef) => (ref.source === 'standard' ? t(ref.field.label) : ref.field.name);
@@ -306,7 +308,7 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
   const sortable = (ref: FieldRef) => (ref.source === 'custom' ? !isLinkedKey(ref.field.key) : ref.field.sortable);
 
   const quickFilter = quickFilters.find((q) => q.id === quick)?.filter ?? null;
-  const filter = buildFilter(kind, draft, search, baseFilter, quickFilter);
+  const filter = buildFilter(draft, search, baseFilter, quickFilter);
   const question = JSON.stringify([filter, sort, smartListId, pageSize]);
   const [cursorsFor, setCursorsFor] = useState(question);
   const page = cursorsFor === question ? cursors.length - 1 : 0;
@@ -359,6 +361,11 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
   };
 
   const pageIds = rows.map((row) => row.id);
+  const why = useToolQuery('search.query', search.trim() && pageIds.length ? { q: search.trim(), kinds: [kind.kind], ids: pageIds } : null);
+  const reasonOf = (id: string) => {
+    const hit = why.data?.hits.find((h) => h.id === id);
+    return hit?.field && !shownKeys.includes(hit.field) ? hit.snippet : null;
+  };
   const activeId = active !== null && pageIds.includes(active) ? active : pageIds[0];
   const isSelected = (id: string) => allMatching !== toggled.has(id);
   const pageSelected = pageIds.length > 0 && pageIds.every(isSelected);
@@ -404,22 +411,16 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
     return toggled.size ? { matching, excluded: [...toggled] } : { filter: matching };
   };
 
-  const afterBulk = (job: BulkJob | null, firstId: string | undefined) => {
+  const afterBulk = (job: BulkJob | null) => {
     setBulk(null);
     if (!job) return;
     api.cache.invalidate(kind.tools.list, kind.tools.get);
     clearSelection();
-    if (job.status !== 'finished' || !firstId || job.done === 0) return;
+    if (job.status !== 'finished' || job.done === 0) return;
+    const entryIds = job.entryIds ?? [];
     toast({
       message: t('records.bulk.finished', { count: format.number(job.done) }),
-      actionLabel: t('records.undo'),
-      onAction: () =>
-        void undoLatest(api, firstId, [])
-          .then((result) => {
-            api.cache.invalidate(kind.tools.list, kind.tools.get);
-            toast({ message: result ? t('records.undone') : t('records.nothingToUndo') });
-          })
-          .catch((error: Error) => toast({ message: error.message, tone: 'danger' })),
+      ...(entryIds.length ? { actionLabel: t('records.undo'), onAction: () => void undo(entryIds, [kind.tools.list, kind.tools.get], bulkStart) } : {}),
     });
   };
 
@@ -438,20 +439,26 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
   }, []);
 
   const many = kindWord(t, kind, 'many');
-  const nameKey = kind.searchFields[0] ?? 'createdAt';
+  const nameKey = kind.nameField;
   const nameLabel = t('records.field.name');
   const sortOptions = [
     { key: nameKey, label: nameLabel },
     ...fields.filter((ref) => isColumn(ref) && sortable(ref) && ref.field.key !== nameKey).map((ref) => ({ key: ref.field.key, label: labelOf(ref) })),
   ];
   const filtered = draft.conditions.length > 0 || search.trim() !== '' || quick !== null || smartListId !== null;
-  const bulkFirstId = ids[0] ?? pageIds.find(isSelected);
   const isContact = kind.kind === 'contact';
   const canBulk = can(bulkStart);
   const canEdit = canBulk && can(kind.tools.update);
   const canOwn = kind.hasOwner !== false && canEdit;
   const canSaveList = can('records.smart-lists.save');
   const mine = openList !== null && openList.ownerId === api.session.userId;
+  const moreActions: BulkAction[] = [
+    ...(canOwn ? [{ id: 'bulk-assign-owner', icon: UserRound, label: t('records.bulk.assignOwner'), onSelect: () => setBulk('owner') }] : []),
+    ...(canOwn ? [{ id: 'bulk-assign-me', icon: UserRound, label: t('records.bulk.assignToMe'), onSelect: () => setBulk('owner.me') }] : []),
+    ...(canEdit ? [{ id: 'bulk-tag-remove', icon: TagIcon, label: t('records.bulk.removeTag'), onSelect: () => setBulk('tags.remove') }] : []),
+    ...(canEdit && fields.some(settable) ? [{ id: 'bulk-edit-field', icon: Pencil, label: t('records.bulk.editField'), onSelect: () => setBulk('field') }] : []),
+    ...(isContact && canEdit && can('review-requests.send') ? [{ id: 'bulk-request-review', icon: Star, label: t('records.bulk.requestReview'), onSelect: () => setBulk('review') }] : []),
+  ];
 
   return (
     <div className="flex min-h-full flex-col md:h-full md:min-h-0" data-testid={`record-list-${kind.module}`}>
@@ -478,87 +485,32 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
           <div className="flex flex-col gap-2 border-b border-border px-3 py-2 md:px-4">
             <div className="flex min-h-control flex-wrap items-start gap-x-3 gap-y-2">
               {someSelected ? (
-                <div className="flex w-full min-w-0 items-center gap-1 overflow-x-scroll whitespace-nowrap [&>*]:shrink-0 md:w-auto md:flex-1" role="toolbar" aria-label={t('records.bulk.actions')} data-testid="bulk-bar">
-                  <span className="me-2 inline-flex h-control items-center gap-2 rounded-full bg-accent-soft ps-3 pe-1 text-small-medium text-text-accent">
-                    <span className="tabular-nums">{t('records.bulk.selected', { count: format.number(selectedCount) })}</span>
-                    {!allMatching && count > toggled.size ? (
-                      <>
-                        <span aria-hidden className="h-4 w-px bg-accent-border" />
-                        <button type="button" className="tabular-nums hover:underline" onClick={() => { setToggled(new Set()); setAllMatching(true); }} data-testid="select-all-matching">
-                          {t('records.bulk.selectAllMatching', { count: format.number(count) })}
-                        </button>
-                      </>
-                    ) : null}
-                    <Button variant="ghost" size="icon-sm" className="rounded-full text-text-accent hover:bg-surface hover:text-text-accent" aria-label={t('records.bulk.clear')} onClick={clearSelection}>
-                      <Icon icon={X} size="sm" />
-                    </Button>
-                  </span>
+                <BulkBar
+                  label={t('records.bulk.actions')}
+                  more={moreActions}
+                  lead={
+                    <span className="me-2 inline-flex h-control items-center gap-2 rounded-full bg-accent-soft ps-3 pe-1 text-small-medium text-text-accent">
+                      <span className="tabular-nums">{t('records.bulk.selected', { count: format.number(selectedCount) })}</span>
+                      {!allMatching && count > toggled.size ? (
+                        <>
+                          <span aria-hidden className="h-4 w-px bg-accent-border" />
+                          <button type="button" className="tabular-nums hover:underline" onClick={() => { setToggled(new Set()); setAllMatching(true); }} data-testid="select-all-matching">
+                            {t('records.bulk.selectAllMatching', { count: format.number(count) })}
+                          </button>
+                        </>
+                      ) : null}
+                      <Button variant="ghost" size="icon-sm" className="rounded-full text-text-accent hover:bg-surface hover:text-text-accent" aria-label={t('records.bulk.clear')} onClick={clearSelection}>
+                        <Icon icon={X} size="sm" />
+                      </Button>
+                    </span>
+                  }
+                >
                   {bulkActions?.({ selection: selectionInput, ids, count: selectedCount, columns: shownKeys, clear: clearSelection })}
-                  {isContact && canEdit && can('workflows.enrol') ? (
-                    <Button variant="ghost" size="sm" onClick={() => setBulk('enrol')} data-testid="bulk-enrol">
-                      <Icon icon={Workflow} size="sm" />
-                      {t('records.bulk.enrol')}
-                    </Button>
-                  ) : null}
-                  {isContact && canBulk && can('conversations.send') ? (
-                    <Button variant="ghost" size="sm" onClick={() => setBulk('send')} data-testid="bulk-send">
-                      <Icon icon={Send} size="sm" />
-                      {t('records.bulk.send')}
-                    </Button>
-                  ) : null}
-                  {canEdit ? (
-                    <Button variant="ghost" size="sm" onClick={() => setBulk('tags.add')} data-testid="bulk-tag-add">
-                      <Icon icon={TagIcon} size="sm" />
-                      {t('records.bulk.addTag')}
-                    </Button>
-                  ) : null}
-                  {canBulk && can(kind.tools.delete) ? (
-                    <Button variant="ghost" size="sm" className="text-danger hover:text-danger" onClick={() => setBulk('delete')} data-testid="bulk-delete">
-                      <Icon icon={Trash2} size="sm" />
-                      {t('records.bulk.delete')}
-                    </Button>
-                  ) : null}
-                  {canEdit ? (
-                    <Menu>
-                      <MenuTrigger asChild>
-                        <Button variant="ghost" size="sm" data-testid="bulk-more">
-                          {t('records.bulk.more')}
-                          <Icon icon={ChevronDown} size="sm" strong />
-                        </Button>
-                      </MenuTrigger>
-                      <MenuContent align="start">
-                        <MenuItem onSelect={() => setBulk('tags.remove')} data-testid="bulk-tag-remove">
-                          <Icon icon={TagIcon} size="sm" />
-                          {t('records.bulk.removeTag')}
-                        </MenuItem>
-                        {canOwn ? (
-                          <MenuItem onSelect={() => setBulk('owner.me')} data-testid="bulk-assign-me">
-                            <Icon icon={UserRound} size="sm" />
-                            {t('records.bulk.assignToMe')}
-                          </MenuItem>
-                        ) : null}
-                        {canOwn ? (
-                          <MenuItem onSelect={() => setBulk('owner')} data-testid="bulk-assign-owner">
-                            <Icon icon={UserRound} size="sm" />
-                            {t('records.bulk.assignOwner')}
-                          </MenuItem>
-                        ) : null}
-                        {fields.some(settable) ? (
-                          <MenuItem onSelect={() => setBulk('field')} data-testid="bulk-edit-field">
-                            <Icon icon={Pencil} size="sm" />
-                            {t('records.bulk.editField')}
-                          </MenuItem>
-                        ) : null}
-                        {isContact && can('review-requests.send') ? (
-                          <MenuItem onSelect={() => setBulk('review')} data-testid="bulk-request-review">
-                            <Icon icon={Star} size="sm" />
-                            {t('records.bulk.requestReview')}
-                          </MenuItem>
-                        ) : null}
-                      </MenuContent>
-                    </Menu>
-                  ) : null}
-                </div>
+                  {isContact && canEdit && can('workflows.enrol') ? <BulkButton id="bulk-enrol" icon={Workflow} label={t('records.bulk.enrol')} onSelect={() => setBulk('enrol')} /> : null}
+                  {isContact && canBulk && can('conversations.send') ? <BulkButton id="bulk-send" icon={Send} label={t('records.bulk.send')} onSelect={() => setBulk('send')} /> : null}
+                  {canEdit ? <BulkButton id="bulk-tag-add" icon={TagIcon} label={t('records.bulk.addTag')} onSelect={() => setBulk('tags.add')} /> : null}
+                  {canBulk && can(kind.tools.delete) ? <BulkButton id="bulk-delete" icon={Trash2} label={t('records.bulk.delete')} danger onSelect={() => setBulk('delete')} /> : null}
+                </BulkBar>
               ) : (
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2" role="toolbar" aria-label={t('records.list.toolbar')}>
                   {toolbar}
@@ -576,7 +528,7 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
                           data-testid={`quick-${q.id}`}
                         >
                           {q.label}
-                          <QuickCount kind={kind} filter={buildFilter(kind, draft, search, baseFilter, q.filter)} smartListId={byList} />
+                          <QuickCount kind={kind} filter={buildFilter(draft, search, baseFilter, q.filter)} smartListId={byList} />
                         </Button>
                       ))}
                     </div>
@@ -585,7 +537,7 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
                   {list.data ? (
                     count === 0 ? null : (
                       <span className="inline-flex h-7 items-center px-1 font-mono text-mono-small text-text-muted" data-testid="list-count">
-                        {t('records.list.count', { count: format.number(count), records: count === 1 ? kindWord(t, kind, 'one') : many })}
+                        {t('records.list.count', { count: format.number(count), records: kindWordFor(t, kind, count) })}
                       </span>
                     )
                   ) : (
@@ -651,6 +603,7 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
                   isSelected={(row) => isSelected(row.id)}
                   onToggle={(row) => toggle(row.id)}
                   rowLead={rowLead}
+                  reasonOf={reasonOf}
                 />
               ) : (
                 <Table aria-label={many} aria-rowcount={count} aria-busy={list.loading || list.refreshing}>
@@ -702,6 +655,7 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
                               shown={shown}
                               sinceColumns={sinceColumns}
                               rowLead={rowLead}
+                              reason={reasonOf(row.id)}
                               setActive={setActive}
                               toggle={toggle}
                             />
@@ -729,7 +683,7 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
                     }
                   />
                 ) : (
-                  <EmptyState icon={Users} title={kindWord(t, kind, 'empty')} />
+                  <EmptyState icon={Users} title={ownOnly && !baseFilter ? t('records.list.emptyOwn') : kindWord(t, kind, 'empty')} />
                 )
               ) : null}
             </div>
@@ -771,13 +725,13 @@ export function RecordList({ kind, subAccountId, title, baseFilter, quickFilters
         </div>
       </div>
 
-      <BulkDialog kind={kind} choice={bulk} selection={bulk ? selectionInput() : null} onClose={(job) => afterBulk(job, bulkFirstId)} fields={fields} labelOf={labelOf} />
+      <BulkDialog kind={kind} choice={bulk} selection={bulk ? selectionInput() : null} onClose={afterBulk} fields={fields} labelOf={labelOf} />
       <SaveSmartListDialog
         open={saving !== null}
         kind={kind}
         current={openList}
         asNew={saving === 'new'}
-        query={{ filter: buildFilter(kind, draft, '') ?? null, columns: columns ?? [], sort, inDraft: listInDraft }}
+        query={{ filter: buildFilter(draft, '') ?? null, columns: columns ?? [], sort, inDraft: listInDraft }}
         onClose={(saved) => {
           setSaving(null);
           if (saved) {

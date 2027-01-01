@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::earn::{SIGN_UP_SLACK_MS, Sale, earn, email_hash, latest_referral, referral_saved, take_earners};
 use crate::schemas::id;
 use crate::store::{MODULE, REF_TOKEN_KIND, Take, affiliate_by_token, kept_contact, load_affiliate, load_program, merged_with_email, take_referenced, with_place};
-use crate::tools::commissions::{commission_saved, load_commissions};
+use crate::tools::commissions::{commission_saved, in_program, load_commissions};
 
 async fn new_contact_with_email(db: &Db, place: &Place, email: &str, now: i64) -> Result<Option<String>, Error> {
     for id in records_with(db, place, "contact", "email", &to_lower(trim(email))).await? {
@@ -65,6 +65,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => load_affiliate(db, &place, affiliate_id.unwrap_or(""), false).await?,
     };
     let Some(found) = found.filter(|f| f.deleted_at.is_none() && affiliate_id.is_none_or(|a| a == f.id)) else { return Err(not_found().into()) };
+    in_program(&found, &input)?;
     if given_contact.is_none() && email.is_none() {
         return Err(invalid("contactId", "Name the Contact who was referred (contactId), or the email address they signed up with.").into());
     }
@@ -107,6 +108,10 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if contact_id.as_deref() == Some(affiliate.contact_id.as_str()) {
         return Ok(refused_quietly(&ctx, &affiliate.id));
     }
+    let clicked = input.get("clickedAt").and_then(Value::as_str).and_then(date_parse);
+    if clicked.is_some_and(|at| at + program.referral_window_days * 86_400_000 <= now) {
+        return Ok(refused_quietly(&ctx, &affiliate.id));
+    }
     let id = new_id();
     let at = iso_ms(now);
     let expires = iso_ms(now + program.referral_window_days * 86_400_000);
@@ -123,7 +128,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     referral_saved(&ctx, &affiliate, &id, contact_id.as_deref(), source, &at, &expires);
     if let Some(contact) = &contact_id {
         if program.commission_per() == "contact" && program.commission_type() == "fixed" {
-            let pays = hash.is_none() || latest_referral(db, &place, contact, now).await?.is_some_and(|r| r.affiliate_id == affiliate.id);
+            let pays = hash.is_none() || latest_referral(db, &place, contact, now, None).await?.is_some_and(|r| r.affiliate_id == affiliate.id);
             if pays {
                 let sale = Sale {
                     key: format!("contact:{contact}"),
@@ -158,8 +163,10 @@ pub fn tools() -> Vec<Tool> {
         input: z::object([
             ("ref", z::string().min(22).max(64).optional()),
             ("affiliateId", id().optional()),
+            ("programId", id().optional().describe("Refused when the affiliate is in another program.")),
             ("contactId", id().optional()),
             ("email", z::string().trim().email().max(320).optional()),
+            ("clickedAt", z::datetime().optional().describe("When the customer followed the link: past the program's referral window nothing is recorded.")),
         ]),
         output: z::object([("referralId", id().nullable()), ("affiliateId", id()), ("recorded", z::boolean())]),
         tables: vec!["affiliate_referrals", "affiliate_commissions"],

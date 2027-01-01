@@ -1,0 +1,23 @@
+{
+  "url": "/calendars/bookings/list",
+  "method": "GET",
+  "qs": {
+    "filter": "{{parameters.show}}",
+    "from": "{{ifempty(parameters.from, undefined)}}",
+    "to": "{{ifempty(parameters.to, undefined)}}",
+    "calendarIds": "{{parameters.calendarIds}}",
+    "contactId": "{{ifempty(parameters.contactId, undefined)}}",
+    "limit": "{{min(parameters.limit, 200)}}"
+  },
+  "response": {
+    "iterate": "{{body.data.bookings}}",
+    "output": "{{item}}",
+    "limit": "{{parameters.limit}}"
+  },
+  "pagination": {
+    "condition": "{{body.data.cursor}}",
+    "qs": {
+      "cursor": "{{body.data.cursor}}"
+    }
+  }
+}

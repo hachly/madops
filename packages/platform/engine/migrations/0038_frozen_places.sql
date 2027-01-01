@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function and a new nullable column; the release before reads neither
-
 CREATE FUNCTION engine.place_frozen(p_account_id uuid, p_sub_account_id uuid) RETURNS text
   LANGUAGE sql STABLE
   SET search_path = pg_catalog, pg_temp

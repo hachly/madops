@@ -14,8 +14,15 @@ use serde_json::{Value, json};
 
 pub fn tools() -> Vec<Tool> {
     let subscriptions = cloud::batch("cloud.billing.read", vec![LIST, GET],
-        r#"SELECT id, "planId", "planName", "billingStatus", "trialEndsAt" FROM public.cloud_billing($1)"#.into(),
-        vec![("planId", z::string().nullable()), ("planName", z::string().nullable()), ("billingStatus", z::string()), ("trialEndsAt", z::bounded_instant().nullable())], false);
+        r#"SELECT id, "planId", "planName", "billingStatus", "trialEndsAt", "cancelAt", "pastDueSince", "suspendsAt", "lastFailedPaymentAt", "failedPayments", "billingChanges"
+             FROM public.cloud_billing($1) JOIN public.cloud_billing_detail($1) USING (id)"#.into(),
+        vec![
+            ("planId", z::string().nullable()), ("planName", z::string().nullable()), ("billingStatus", z::string()), ("trialEndsAt", z::bounded_instant().nullable()),
+            ("cancelAt", z::bounded_instant().nullable()), ("pastDueSince", z::bounded_instant().nullable()), ("suspendsAt", z::bounded_instant().nullable()),
+            ("lastFailedPaymentAt", z::bounded_instant().nullable()),
+            ("failedPayments", z::array(z::object([("at", z::bounded_instant()), ("reason", z::string())]))),
+            ("billingChanges", z::array(z::object([("at", z::bounded_instant()), ("field", z::string()), ("from", z::string().nullable()), ("to", z::string().nullable())]))),
+        ], false);
     let sums = z::object([
         ("currency", z::string().regex("^[A-Z]{3}$", None)),
         ("netMicros", z::number().int()), ("heldMicros", z::number().int()), ("paidMicros", z::number().int()),

@@ -283,6 +283,12 @@ pub fn catalogue_entry(tool: &Tool) -> Value {
     Value::Object(entry)
 }
 
+pub fn core_calls<'a>(offered: impl Iterator<Item = &'a Arc<Tool>>) -> Vec<String> {
+    let mut calls: Vec<String> = offered.filter(|tool| tool.mcp_core).map(|tool| format!("{}()", script_path(tool.name))).collect();
+    calls.sort();
+    calls
+}
+
 pub fn code_mode_tools(core_calls: &[String]) -> Value {
     let search_description = [
         "Finds the tools this connection may call, by running your JavaScript over the catalogue: write an async arrow function that takes the catalogue and returns what you need from it (names, descriptions, input schemas, TypeScript declarations).",
@@ -835,6 +841,9 @@ async fn call_one(name: &str, plan: Plan, stopped: &Stopped, at: usize, state: &
     }
     if let Some(approval) = approval {
         sent.insert("approval_id".into(), json!(approval));
+    }
+    if !approvals.is_empty() {
+        sent.insert("run_approvals".into(), approvals.values().cloned().collect());
     }
     for key in ["csv_offset", "csv_page"] {
         if let Some(value) = plan.options.get(key) {

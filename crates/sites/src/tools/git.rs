@@ -14,9 +14,9 @@ use madops_base::db::{Database, Db, Param, Row};
 use madops_base::error::{ErrorCode, Error, FieldProblem, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::node_base64;
-use madops_base::json::{js_cmp, same_value};
+use madops_base::json::{js_cmp, same_value, stringify};
 use madops_base::kit::ingress::{HmacIngressOptions, hmac_ingress};
-use madops_base::kit::{AppReach, ConnectionGate, NewProviderConnection, add_provider_connection, event_job_input, find_provider_connection, put_app_reach, revoke_app_reach, revoke_provider_connection, secrets};
+use madops_base::kit::{AppReach, ConnectionGate, NewProviderConnection, add_provider_connection, event_job_input, find_provider_connection, not_a_guess, put_app_reach, revoke_app_reach, revoke_provider_connection, secrets};
 use madops_base::secrets::PutSecret;
 use madops_base::params;
 use madops_base::record::schemas::ID;
@@ -27,18 +27,20 @@ use madops_base::runtime::CallOptions;
 use madops_base::seams::declared::sites::{GitProvider, OrderedGitRead, GitToken, GitWrite, OrderedGitWriteAsk, CheckOutcome, CheckState, git};
 use madops_base::seams::networks::{SignInPlace};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, IngressRequest, PerformedAction, Permission, RoleAction, Sensitivity, SensitiveKind, Surface, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, IngressRequest, PerformedAction, Permission, RoleAction, Sensitivity, SensitiveKind, Surface, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::deps::{deps, now_iso};
-use crate::format::{FileKind, Files, MANIFEST_FILE, file_kind, visible_file};
+use crate::format::{FileKind, Files, MANIFEST_FILE, UPLOADED, file_kind, visible_file};
 use crate::git::{PROJECT_SHAPE, app_tenant, connection_ref, files_of, git_sign_in, link_stands, merge_files, repository_files, text_files, platform_of};
 use crate::git_bundle::{BundleCommit, BundleWriter};
 use crate::schemas::instant;
 use crate::store::{LoadOptions, MODULE, PROJECT_KIND, ProjectRow, require_project};
+use crate::tools::publish::uploaded_files;
 use crate::zip::zip_of;
+use madops_base::json::text_of as text;
 
 pub const LINK_KIND: &str = "sites-git-link";
 const TOKEN_PURPOSE: &str = "sites.git-token";
@@ -78,6 +80,7 @@ fn link_fields() -> Vec<(&'static str, Schema)> {
         ("status", z::enumeration(&["linked", "unlinked"])),
         ("publishOnPush", z::boolean()),
         ("lastCommit", z::string().nullable()),
+        ("pending", z::object([("commit", z::string()), ("state", z::enumeration(&["refused", "waiting"])), ("problems", z::array(problem_schema()))]).nullable()),
         ("lastSyncedAt", instant().nullable()),
         ("linkedAt", instant()),
     ]
@@ -107,6 +110,7 @@ pub struct LinkRow {
     token_secret_id: Option<String>,
     connection_id: Option<String>,
     last_commit: Option<String>,
+    pending: Value,
     pushed_version: Option<i64>,
     publish_on_push: bool,
     landed_commit: Option<String>,
@@ -116,7 +120,11 @@ pub struct LinkRow {
     linked_at: String,
 }
 
-const SELECT: &str = "SELECT id, project_id, provider, repository, branch, app_id, status, token_secret_id, connection_id, last_commit, pushed_version, publish_on_push, landed_commit, landed_version, synced_at, version::text AS version, linked_at FROM sites_git_links";
+const SELECT: &str = "SELECT id, project_id, provider, repository, branch, app_id, status, token_secret_id, connection_id,
+    CASE WHEN last_commit IS NULL THEN NULL ELSE coalesce((SELECT c.commit FROM sites_git_commits c
+      WHERE c.sub_account_id = sites_git_links.sub_account_id AND c.account_id = sites_git_links.account_id AND c.project_id = sites_git_links.project_id AND c.repository = sites_git_links.repository
+      ORDER BY (c.commit = sites_git_links.last_commit) DESC, c.recorded_at DESC, c.version DESC LIMIT 1), last_commit) END AS last_commit,
+    pending, pushed_version, publish_on_push, landed_commit, landed_version, synced_at, version::text AS version, linked_at FROM sites_git_links";
 
 fn link_row(row: &Row) -> LinkRow {
     LinkRow {
@@ -130,6 +138,7 @@ fn link_row(row: &Row) -> LinkRow {
         token_secret_id: row.str("token_secret_id"),
         connection_id: row.str("connection_id"),
         last_commit: row.str("last_commit"),
+        pending: row.value("pending"),
         pushed_version: row.i64("pushed_version"),
         publish_on_push: row.bool("publish_on_push").unwrap_or(false),
         landed_commit: row.str("landed_commit"),
@@ -146,6 +155,7 @@ pub async fn live_link(db: &Db, place: &Place, project_id: &str, lock: bool) -> 
 }
 
 fn out(row: &LinkRow) -> Value {
+    let pending = if row.pending.is_null() { Value::Null } else { json!({ "commit": row.pending["commit"], "state": row.pending["state"], "problems": row.pending["problems"] }) };
     json!({
         "projectId": row.project_id,
         "provider": row.provider,
@@ -155,6 +165,7 @@ fn out(row: &LinkRow) -> Value {
         "status": row.status,
         "publishOnPush": row.publish_on_push,
         "lastCommit": row.last_commit,
+        "pending": pending,
         "lastSyncedAt": row.synced_at,
         "linkedAt": row.linked_at,
     })
@@ -240,6 +251,7 @@ fn problems_of(fields: Option<&Vec<FieldProblem>>, message: &str, written: &[Str
                     let list = if &m[1] == "files" { written } else { removed };
                     m[2].parse::<usize>().ok().and_then(|n| list.get(n)).cloned().unwrap_or_else(|| field.path.clone())
                 }
+                None if matches!(field.path.as_str(), "expectedVersion" | "projectId" | "files" | "remove") => String::new(),
                 None => field.path.clone(),
             };
             let message = if field.message.starts_with(&path) { field.message.clone() } else { format!("{path}: {}", field.message) };
@@ -403,10 +415,6 @@ async fn apply_as_app(ctx: &Ctx, place: &Place, link: &LinkRow) -> Result<Value,
 
 fn sign_in_place(place: &Place, started_by: Option<String>) -> SignInPlace {
     SignInPlace { sub_account_id: place.sub_account_id.clone(), user_id: None, started_by }
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -598,7 +606,7 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let after = one(
         db,
-        "UPDATE sites_git_links SET status = 'unlinked', token_secret_id = NULL, connection_id = NULL, version = version + 1, updated_at = now()
+        "UPDATE sites_git_links SET status = 'unlinked', pending = NULL, token_secret_id = NULL, connection_id = NULL, version = version + 1, updated_at = now()
           WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
         params![&place.sub_account_id, &place.account_id, &link.id],
     )
@@ -678,7 +686,11 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         OrderedGitRead::Files(files) => files,
     };
     let nothing = |commit: Option<&str>| json!({ "commit": commit, "applied": false, "version": null, "problems": [], "conflicts": [] });
-    let Some(commit) = head.commit.clone().filter(|c| Some(c) != link.last_commit.as_ref()) else { return Ok(kept(&ctx, nothing(head.commit.as_deref()))) };
+    let Some(commit) = head.commit.clone().filter(|c| Some(c) != link.last_commit.as_ref() || !link.pending.is_null()) else { return Ok(kept(&ctx, nothing(head.commit.as_deref()))) };
+    let held = |problems: &Value| json!({ "commit": commit, "applied": false, "version": null, "problems": problems, "conflicts": [] });
+    if link.pending["state"] == json!("refused") && link.pending["commit"] == json!(commit) && link.pending["draftVersion"] == json!(row.draft_version) {
+        return Ok(kept(&ctx, held(&link.pending["problems"])));
+    }
     let base = match &link.last_commit {
         None => Files::new(),
         Some(last) => match provider.read_ordered(&token, &link.repository, last, &PROJECT_SHAPE, Some(&ours_text)).await? {
@@ -693,7 +705,7 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let (sub, account, id, commit) = (place.sub_account_id.clone(), place.account_id.clone(), link.id.clone(), commit.clone());
         async move {
             db.execute(
-                "UPDATE sites_git_links SET last_commit = $4, pushed_version = coalesce($5, pushed_version), landed_commit = CASE WHEN $6::integer IS NULL THEN landed_commit ELSE $4 END, landed_version = coalesce($6, landed_version), synced_at = now(), updated_at = now()
+                "UPDATE sites_git_links SET last_commit = $4, pending = NULL, pushed_version = coalesce($5, pushed_version), landed_commit = CASE WHEN $6::integer IS NULL THEN landed_commit ELSE $4 END, landed_version = coalesce($6, landed_version), synced_at = now(), updated_at = now()
             WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
                 &[Param::from(sub), Param::from(account), Param::from(id), Param::from(commit), pushed.map_or(Param::Null, Param::from), landed.map_or(Param::Null, Param::from)],
             )
@@ -703,7 +715,11 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if written.is_empty() && removed.is_empty() {
         let same = same_value(&Value::Object(ours.clone()), &Value::Object(theirs.clone()));
         mark(same.then_some(row.draft_version), None).await?;
-        attention_event(&ctx, "sites.git.synced", &row.id, json!({ "projectId": row.id, "commit": commit }));
+        record_commit(db, &place, &row.id, row.draft_version, &commit, &link.repository, "repository").await?;
+        attention_event(&ctx, "sites.git.synced", &row.id, json!({ "projectId": row.id, "commit": commit, "attentionResolved": attention_key(&row.id) }));
+        if !same && !link.pending.is_null() {
+            attention_event(&ctx, PUSH_DUE, &row.id, json!({ "projectId": row.id, "version": row.draft_version }));
+        }
         return Ok(nothing(Some(&commit)));
     }
     let files: Vec<Value> = written.iter().map(|path| json!({ "path": path, "content": merged.get(path).and_then(Value::as_str).unwrap_or("") })).collect();
@@ -716,7 +732,15 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
             let problems = problems_of(error.fields.as_ref(), &error.message, &written, &removed);
             let fields = error.fields.clone().unwrap_or_default();
-            if !fields.is_empty() && fields.iter().all(|f| f.path == "expectedVersion") {
+            let waits = !fields.is_empty() && fields.iter().all(|f| f.path == "expectedVersion");
+            let state = if waits { "waiting" } else { "refused" };
+            let told = link.pending["commit"] == json!(commit) && link.pending["state"] == json!(state) && link.pending["problems"] == json!(problems);
+            let pending = json!({ "commit": commit, "state": state, "problems": problems, "draftVersion": row.draft_version });
+            db.execute("UPDATE sites_git_links SET pending = $4, updated_at = now() WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &link.id, stringify(&pending)]).await?;
+            if told {
+                return Ok(kept(&ctx, held(&pending["problems"])));
+            }
+            if waits {
                 attention_event(
                     &ctx,
                     "sites.git.waiting",
@@ -735,9 +759,8 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
                         },
                     }),
                 );
-                return Ok(json!({ "commit": commit, "applied": false, "version": null, "problems": problems, "conflicts": [] }));
+                return Ok(held(&pending["problems"]));
             }
-            mark(None, None).await?;
             let outcome = CheckOutcome { state: CheckState::Failure, description: format!("Not applied: {}", problem_text(&problems)), url: None };
             let _ = provider.report(&token, &link.repository, &commit, &outcome).await;
             attention_event(
@@ -752,14 +775,14 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
                         "key": attention_key(&row.id),
                         "kind": "sites-git-refused",
                         "title": format!("A commit to {} was not applied to '{}'", link.repository, row.name),
-                        "detail": format!("Commit {} on {} failed our checks, so the draft stays as it was: {}", short(&commit), link.branch, problem_text(&problems)),
+                        "detail": format!("Commit {} on {} failed our checks, so the draft stays as it was: {} What is saved here goes to the repository once that is fixed there.", short(&commit), link.branch, problem_text(&problems)),
                         "fix": { "label": "Fix the file in the repository and push again", "tool": "sites.git.sync", "input": { "projectId": row.id }, "url": null },
                         "about": { "kind": PROJECT_KIND, "id": row.id },
                         "right": right(),
                     },
                 }),
             );
-            return Ok(json!({ "commit": commit, "applied": false, "version": null, "problems": problems, "conflicts": [] }));
+            return Ok(held(&pending["problems"]));
         }
     };
     let version = data.get("version").and_then(Value::as_i64).unwrap_or(0);
@@ -790,6 +813,7 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "attention": {
                     "key": conflict_key(&row.id),
                     "kind": "sites-git-conflict",
+                    "news": true,
                     "title": format!("'{}' and {} both changed the same file{}", row.name, link.repository, if one_file { "" } else { "s" }),
                     "detail": format!("Both this Site and commit {} on {} changed {named}. Both are kept: version {} has this Site's, and version {version}, the draft now, has the repository's with every other change from both sides. To keep this Site's instead, copy {} back from version {}.", short(&commit), link.branch, row.draft_version, if one_file { "that file" } else { "those files" }, row.draft_version),
                     "about": { "kind": PROJECT_KIND, "id": row.id },
@@ -830,11 +854,11 @@ async fn push_attempt(ctx: &Ctx, place: &Place, project_id: &str) -> Result<Atte
         record_commit(db, place, &row.id, row.draft_version, &commit, &link.repository, "site").await?;
     }
     db.execute(
-        "UPDATE sites_git_links SET last_commit = $4, pushed_version = $5, synced_at = now(), updated_at = now() WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        "UPDATE sites_git_links SET last_commit = $4, pending = NULL, pushed_version = $5, synced_at = now(), updated_at = now() WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
         params![&place.sub_account_id, &place.account_id, &link.id, &commit, row.draft_version],
     )
     .await?;
-    attention_event(ctx, "sites.git.pushed", &row.id, json!({ "projectId": row.id, "commit": commit, "version": row.draft_version }));
+    attention_event(ctx, "sites.git.pushed", &row.id, json!({ "projectId": row.id, "commit": commit, "version": row.draft_version, "attentionResolved": attention_key(&row.id) }));
     Ok(Attempt::Done(Some(commit)))
 }
 
@@ -873,9 +897,9 @@ async fn push(input: Value, ctx: Ctx) -> Result<Value, Error> {
         attempt = push_attempt(&ctx, &place, &project_id).await?;
     }
     match attempt {
-        Attempt::Moved(link) => Err(ToolError::new(ErrorCode::Internal, format!("{} kept moving while the draft was written to it; it is tried again.", link.repository)).into()),
+        Attempt::Moved(link) if link.pending["state"] != json!("refused") => Err(ToolError::new(ErrorCode::Internal, format!("{} kept moving while the draft was written to it; it is tried again.", link.repository)).into()),
         Attempt::Stopped(link, linker) => Ok(stopped(&ctx, &link, linker)),
-        Attempt::Done(commit) => {
+        Attempt::Moved(LinkRow { last_commit: commit, .. }) | Attempt::Done(commit) => {
             let out = json!({ "commit": commit });
             Ok(if ctx.activity.recorded() { out } else { kept(&ctx, out) })
         }
@@ -1035,6 +1059,12 @@ fn as_bytes(files: &Files) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+async fn kept_files(ctx: &Ctx, held: &Files, files: &Files) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let Some(raw) = held.get(UPLOADED).and_then(Value::as_str) else { return Ok(as_bytes(files)) };
+    let own = uploaded_files(ctx, &*deps(ctx)?, raw).await?.0;
+    Ok(own.iter().map(|(path, file)| (path.clone(), node_base64(file["body"].as_str().unwrap_or_default()))).collect())
+}
+
 async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -1044,7 +1074,7 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let slug = if slug.is_empty() { "site".to_owned() } else { slug };
     if input.get("format").and_then(Value::as_str) == Some("zip") {
         let saved_at = madops_base::js::date_parse(&row.saved_at).unwrap_or(0);
-        let zipped = zip_of(&as_bytes(&repository_files(&row.files)), saved_at)?;
+        let zipped = zip_of(&kept_files(&ctx, &row.files, &repository_files(&row.files)).await?, saved_at)?;
         return Ok(json!({ "fileName": format!("{slug}.zip"), "contentType": "application/zip", "content": STANDARD.encode(zipped), "commits": null, "head": null }));
     }
     let link = live_link(db, &place, &row.id, false).await?;
@@ -1081,7 +1111,7 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let message = format!("{} (version {}{restored}){changed}{matched}", v.string("note"), after);
             let email = format!("{id}@{kind}.invalid");
             let at_ms = madops_base::js::date_parse(&v.string("saved_at")).unwrap_or(0);
-            head = Some(writer.commit(&BundleCommit { files: as_bytes(&files), author_name: &who, author_email: &email, at_ms, message: &message }));
+            head = Some(writer.commit(&BundleCommit { files: kept_files(&ctx, &files, &files).await?, author_name: &who, author_email: &email, at_ms, message: &message }));
             commits += 1;
         }
         if writer.bytes() > MOST_EXPORT_BYTES {
@@ -1155,7 +1185,7 @@ pub fn tools() -> Vec<Tool> {
                 ("provider", z::string().min(1).max(64.0)),
                 ("repository", repository_schema()),
                 ("branch", branch_schema()),
-                ("code", z::string().min(1).max(2000.0)),
+                ("code", not_a_guess(z::string().min(1).max(2000.0))),
                 ("state", z::string().min(1).max(2000.0)),
                 ("create", z::boolean().optional()),
             ]),
@@ -1219,7 +1249,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.git.get",
             title: "Read a Site's repository link",
-            description: "Whether a Site is linked to a repository: the provider, repository and branch, the link's App, whether it publishes on push, and the newest commit both sides hold. Never the token.",
+            description: "Whether a Site is linked to a repository: the provider, repository and branch, the link's App, whether it publishes on push, the newest commit both sides hold, and pending: a newer commit that is not in yet, refused by our checks (with each file and why) or waiting for a page someone is editing. Never the token.",
             input: z::object([("projectId", ID.clone())]),
             output: z::object([("link", link_schema().nullable())]),
             action_class: ActionClass::Read,
@@ -1231,7 +1261,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.git.sync",
             title: "Bring in a repository's newest commit now",
-            description: "Reads the linked branch now and brings its newest commit in as a new version, saved by the link's App, as a push would: merged with what changed here since, a file both sides changed taking the repository's (conflicts names them; the version before keeps this Site's). A commit that fails our checks is not applied: the answer and Needs attention say which file and why.",
+            description: "Reads the linked branch now and brings its newest commit in as a new version, saved by the link's App, as a push would: merged with what changed here since, a file both sides changed taking the repository's (conflicts names them; the version before keeps this Site's). A commit that fails our checks is not applied: the answer and Needs attention say which file and why, what it changed comes in with the commit that fixes it, and no save here goes over it until then.",
             input: z::object([("projectId", ID.clone())]),
             output: z::object([
                 ("link", link_schema()),
@@ -1265,7 +1295,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.git.push",
             title: "Write a saved version to the linked branch",
-            description: "The platform's own job: once a linked Site's save commits, writes its draft to the linked branch as a commit naming each version since and who saved it, unless the branch holds that version already (one the branch itself brought). When someone pushed to the branch first, their commit comes in first, merged, and the draft goes on top of it.",
+            description: "The platform's own job: once a linked Site's save commits, writes its draft to the linked branch as a commit naming each version since and who saved it, unless the branch holds that version already (one the branch itself brought). When someone pushed to the branch first, their commit comes in first, merged, and the draft goes on top of it; while our checks refuse that commit, nothing is written over it.",
             input: event_job_input(),
             output: z::object([("commit", z::string().nullable())]),
             tables: vec!["sites_git_links"],
@@ -1274,6 +1304,7 @@ pub fn tools() -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             permission: view(),
             on_events: vec![PUSH_DUE],
+            when_paused: Some(WhenPaused::Hold),
             platform_calls: vec!["users.get"],
             examples: vec![event_example(PUSH_DUE)],
             handler: handler(push),
@@ -1291,6 +1322,7 @@ pub fn tools() -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             permission: view(),
             on_events: vec![APPLIED],
+            when_paused: Some(WhenPaused::Drop),
             examples: vec![event_example(APPLIED)],
             handler: handler(preview),
             ..Tool::default()

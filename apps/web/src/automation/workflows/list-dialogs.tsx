@@ -7,7 +7,7 @@ import { CreateFooter } from '../../shared/create-dialog.tsx';
 import { Bell, CalendarCheck, CreditCard, type LucideIcon, Megaphone, MessageSquareReply, PhoneMissed, Star, Workflow as WorkflowIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useScopedApi, useSession, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { type ToolCallError, errorOf } from '../../api/tools.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -139,11 +139,6 @@ const CATEGORIES: Record<string, { words: MessageKey; icon: LucideIcon }> = {
 
 export const PURPOSE_CATEGORIES: readonly string[] = Object.keys(CATEGORIES).filter((c) => c !== 'marketing');
 
-export function categoryName(category: string, t: ReturnType<typeof useApp>['t']): string {
-  const known = CATEGORIES[category];
-  return known ? t(known.words) : category.replace(/-/g, ' ');
-}
-
 export function TemplateLibrary({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (name: string, recipe: Recipe) => Promise<ToolCallError | null> }) {
   const { t } = useApp();
   const recipes = useToolQuery('workflows.recipes.list', open ? {} : null);
@@ -159,9 +154,8 @@ export function TemplateLibrary({ open, onClose, onDone }: { open: boolean; onCl
         art={(card) => {
           const kind = card.category === null ? '' : categoryOf(card.category);
           return (
-            <span className="flex aspect-video w-full flex-col items-start justify-end gap-2 bg-avatar-3-bg p-4 text-start text-avatar-3-text">
+            <span className="flex h-14 w-full items-center bg-avatar-3-bg px-4 text-avatar-3-text">
               <Icon icon={CATEGORIES[kind]?.icon ?? WorkflowIcon} size="md" />
-              <span className="truncate text-caption-medium">{categoryName(kind, t)}</span>
             </span>
           );
         }}
@@ -245,20 +239,21 @@ export function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose
   );
 }
 
-export function CopyToDialog({ workflow, onClose, onCopied }: { workflow: { id: string; name: string } | null; onClose: () => void; onCopied: (name: string, subAccountId: string) => void }) {
+export function CopyToDialog({ workflow, onClose, onCopied }: { workflow: { id: string; name: string } | null; onClose: () => void; onCopied: (copy: { id: string; name: string }, subAccountId: string) => void }) {
   const { t } = useApp();
   const api = useApi();
   const { session } = useSession();
   const account = useScopedApi(api.session, null);
   const places = session?.subAccounts ?? [];
-  const [to, setTo] = useState(api.subAccountId);
+  const elsewhere = places.find((p) => p.id !== api.subAccountId)?.id ?? api.subAccountId;
+  const [to, setTo] = useState(elsewhere);
   const [name, setName] = useState('');
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState(workflow?.id ?? null);
   if ((workflow?.id ?? null) !== seen) {
     setSeen(workflow?.id ?? null);
-    setTo(api.subAccountId);
+    setTo(elsewhere);
     setName('');
     setError(null);
   }
@@ -267,13 +262,14 @@ export function CopyToDialog({ workflow, onClose, onCopied }: { workflow: { id: 
     setBusy(true);
     setError(null);
     try {
-      const named = name.trim() ? { name: name.trim() } : {};
+      const called = name.trim() || (to === api.subAccountId ? '' : workflow.name);
+      const named = called ? { name: called } : {};
       const { data } = to === api.subAccountId ? await api.change('workflows.copy', { id: workflow.id, ...named }) : await account.change('workflows.copy', { id: workflow.id, toSubAccountId: to, ...named });
       api.cache.invalidate('workflows.list');
-      onCopied(data.name, to);
+      onCopied(data, to);
       onClose();
     } catch (caught) {
-      setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      setError(errorOf(caught));
     }
     setBusy(false);
   };
@@ -303,7 +299,7 @@ export function CopyToDialog({ workflow, onClose, onCopied }: { workflow: { id: 
             </Select>
           </FieldRow>
           <FieldRow label={t('automation.list.name')} htmlFor="copy-to-name">
-            <Input id="copy-to-name" value={name} placeholder={t('automation.list.copyToNameHint', { name: workflow?.name ?? '' })} onChange={(e) => setName(e.target.value)} />
+            <Input id="copy-to-name" value={name} placeholder={to === api.subAccountId ? t('automation.list.copyToNameHint', { name: workflow?.name ?? '' }) : (workflow?.name ?? '')} onChange={(e) => setName(e.target.value)} />
           </FieldRow>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" size="lg" onClick={onClose}>

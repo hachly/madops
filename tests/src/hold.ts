@@ -23,7 +23,6 @@ CREATE OR REPLACE FUNCTION public.e2e_hold() RETURNS trigger LANGUAGE plpgsql SE
 DECLARE
   hold record;
   r jsonb := to_jsonb(NEW);
-  -- A partition's row counts as its partitioned table's (engine.history writes to a day's partition).
   root text := (SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = coalesce(pg_partition_root(TG_RELID), TG_RELID));
 BEGIN
   FOR hold IN SELECT * FROM public.e2e_holds WHERE armed AND tbl = root AND r @> match ORDER BY id LOOP
@@ -33,8 +32,6 @@ BEGIN
       INSERT INTO public.e2e_held_rows (hold_id, row_id, was) VALUES (hold.id, r ->> 'id', r);
       NEW := jsonb_populate_record(NEW, hold.set_to);
     ELSIF hold.keep AND EXISTS (SELECT 1 FROM public.e2e_held_rows h WHERE h.hold_id = hold.id AND h.row_id = r ->> 'id') THEN
-      -- A row the hold took in stays held when an update gives it back to its runner (a resumed
-      -- job's lease cleared); its own due time stays in e2e_held_rows for release.
       NEW := jsonb_populate_record(NEW, hold.set_to);
     END IF;
   END LOOP;

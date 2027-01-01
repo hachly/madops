@@ -1,7 +1,6 @@
 -- Copyright (c) 2026 Hachly Limited and contributors
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
--- contract: none. Older servers ignore the added changeId in the response.
 
 CREATE OR REPLACE FUNCTION partners.cloud_pair(a text, site text, token uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$

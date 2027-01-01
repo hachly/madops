@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, ChoiceCards, Dialog, DialogContent, FieldRow, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Switch, Textarea, type ChoiceCardOption } from '@mados/ui';
-import { Building2, Rocket, UserRound } from 'lucide-react';
+import { Button, Checkbox, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Switch, Textarea, cn } from '@mados/ui';
+import { MoreHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useParams } from '@tanstack/react-router';
 import { track } from '../../api/analytics.ts';
@@ -14,21 +14,23 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { DetailList, DetailRow } from '../../money/payments/list-parts.tsx';
+import { TextsFields, useTexts, type Campaign, type TextsDraft } from './a2p-campaigns.tsx';
 import { AddressFields, addressOf, draftOf, useNoAddress, type AddressDraft } from './address-fields.tsx';
 import { AddressText } from './details.tsx';
 import { useDraft } from '../../shared/drafts.ts';
 import { contactOf, registrationOf } from './known-business.ts';
 import { StatusBadge } from './phone-status.tsx';
+import { splitDetails, withDetails } from '@mados/shared';
 import { displayPhone } from '@mados/shared/phone';
 import { ProviderText } from '../../shared/provider-text.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 export type BrandRead = ToolOutput<'a2p-brands.get'>;
 type BrandType = BrandRead['type'];
 type Feedback = BrandRead['feedback'][number];
 type Money = { amountMicros: number; currency: string };
 
-const REFRESH = ['a2p-brands.list', 'a2p-registrations.list'] as const;
-const TYPE_ICONS = { 'low-volume': Rocket, standard: Building2, 'sole-proprietor': UserRound } as const;
+const REFRESH = ['a2p-brands.list', 'a2p-registrations.list', 'a2p-campaigns.list'] as const;
 type AppealCategory = BrandRead['appealCategories'][number];
 type EntityType = NonNullable<ToolInput<'a2p-brands.create'>['entityType']>;
 type Industry = NonNullable<ToolInput<'a2p-brands.create'>['industry']>;
@@ -76,24 +78,13 @@ function useBrandFees() {
   return { read, money, later: read.data?.later };
 }
 
-const FIELD_LABEL: Readonly<Record<string, MessageKey>> = {
-  taxId: 'messaging.phone.taxId',
-  legalName: 'messaging.phone.legalName',
-  address: 'messaging.phone.businessAddress',
-  website: 'messaging.phone.website',
-  stock: 'messaging.phone.brand.stock',
-  entityType: 'messaging.phone.brand.entityType',
-};
-
 type HasNumber = 'yes' | 'no';
 type Volume = 'few' | 'many';
 const kindFor = (hasNumber: HasNumber, volume: Volume): BrandType => (hasNumber === 'no' ? 'sole-proprietor' : volume === 'many' ? 'standard' : 'low-volume');
 
 interface BrandDraft {
-  type: BrandType;
   hasNumber: HasNumber;
   volume: Volume;
-  choosing: boolean;
   legalName: string;
   taxId: string;
   website: string;
@@ -106,12 +97,13 @@ interface BrandDraft {
   address: AddressDraft;
   entityType: EntityType | '';
   industry: Industry | '';
+  texts: TextsDraft;
 }
 
 function useKnownBrand(enabled: boolean): Partial<Pick<BrandDraft, 'legalName' | 'taxId' | 'website' | 'name' | 'email' | 'phone' | 'address'>> | undefined {
   const { subAccountId } = useParams({ strict: false });
   const profile = useToolQuery('clients.get', enabled && subAccountId ? { id: subAccountId } : null);
-  const businesses = useToolQuery('sending-businesses.list', enabled ? { limit: 100 } : null);
+  const businesses = useWholeList('sending-businesses.list', 'sendingBusinesses', enabled ? {} : null);
   const user = useBootSession().data?.user ?? null;
   if (!enabled || profile.loading || businesses.loading) return undefined;
   const p = profile.data;
@@ -130,17 +122,16 @@ function useKnownBrand(enabled: boolean): Partial<Pick<BrandDraft, 'legalName' |
   return Object.fromEntries(Object.entries(known).filter(([, v]) => v !== undefined && v !== null && v !== ''));
 }
 
-export function BrandDialog({ open, onClose, brand = null }: { open: boolean; onClose: () => void; brand?: BrandRead | null }) {
+export function BrandDialog({ open, onClose, brand = null, campaign = null }: { open: boolean; onClose: () => void; brand?: BrandRead | null; campaign?: Campaign | null }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const fees = useBrandFees();
   const draft = useDraft<BrandDraft>(brand ? `brand:${brand.id}` : 'brand:new');
   const was = draft.start;
-  const [hasNumber, setHasNumber] = useState<HasNumber>(was?.hasNumber ?? 'yes');
-  const [volume, setVolume] = useState<Volume>(was?.volume ?? 'few');
-  const [choosing, setChoosing] = useState(was?.choosing ?? false);
-  const [chosen, setType] = useState<BrandType>(was?.type ?? brand?.type ?? 'low-volume');
-  const type: BrandType = brand ? brand.type : choosing ? chosen : kindFor(hasNumber, volume);
+  const fixing = brand !== null && brand.status !== 'draft';
+  const [hasNumber, setHasNumber] = useState<HasNumber>(was?.hasNumber ?? (brand?.type === 'sole-proprietor' ? 'no' : 'yes'));
+  const [volume, setVolume] = useState<Volume>(was?.volume ?? (brand?.type === 'standard' ? 'many' : 'few'));
+  const type: BrandType = fixing ? brand.type : kindFor(hasNumber, volume);
   const [legalName, setLegalName] = useState(was?.legalName ?? brand?.legalName ?? '');
   const [taxId, setTaxId] = useState(was?.taxId ?? brand?.taxId ?? '');
   const [website, setWebsite] = useState(was?.website ?? brand?.website ?? '');
@@ -156,9 +147,13 @@ export function BrandDialog({ open, onClose, brand = null }: { open: boolean; on
   const [entityType, setEntityType] = useState<EntityType | ''>(was?.entityType ?? brand?.entityType ?? '');
   const [industry, setIndustry] = useState<Industry | ''>(was?.industry ?? brand?.industry ?? '');
   const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState<string | null>(brand?.id ?? null);
+  const [madeCampaign, setMadeCampaign] = useState<string | null>(campaign?.id ?? null);
+  const texts = useTexts({ open: open && !fixing, brandId: null, type, businessName: legalName, campaign, start: was?.texts });
   useEffect(() => {
-    if (open) draft.keep({ type: chosen, hasNumber, volume, choosing, legalName, taxId, website, name, email, phone, listed, exchange, ticker, address, entityType, industry });
-  }, [open, chosen, hasNumber, volume, choosing, legalName, taxId, website, name, email, phone, listed, exchange, ticker, address, entityType, industry]);
+    if (open) draft.keep({ hasNumber, volume, legalName, taxId, website, name, email, phone, listed, exchange, ticker, address, entityType, industry, texts: texts.value });
+  }, [open, hasNumber, volume, legalName, taxId, website, name, email, phone, listed, exchange, ticker, address, entityType, industry, texts.value]);
   const fresh = open && brand === null && was === undefined;
   const known = useKnownBrand(fresh);
   const filled = useRef(false);
@@ -179,46 +174,73 @@ export function BrandDialog({ open, onClose, brand = null }: { open: boolean; on
   const postal = addressOf(address);
   const sole = type === 'sole-proprietor';
   const stock = listed && !sole && exchange.trim() && ticker.trim() ? { exchange: exchange.trim().toUpperCase(), ticker: ticker.trim().toUpperCase() } : null;
-  const ready = legalName.trim() !== '' && postal !== null && name.trim() !== '' && email.trim() !== '' && phone.trim() !== '' && (sole || (taxId.trim() !== '' && entityType !== '' && industry !== '')) && (!listed || sole || stock !== null);
+  const businessReady = legalName.trim() !== '' && postal !== null && name.trim() !== '' && email.trim() !== '' && phone.trim() !== '' && (sole || (taxId.trim() !== '' && entityType !== '' && industry !== '')) && (!listed || sole || stock !== null);
+  const ready = businessReady && (fixing || texts.ready);
   const at = (field: string): Feedback[] => (brand?.feedback ?? []).filter((f) => f.field === field || (f.field === null && field === 'legalName' && brand?.rejectedField === null));
-  const save = async () => {
+  const refused = (error: { message: string }) => {
+    setProblem(error.message);
+    return true;
+  };
+  const filed = {
+    legalName: legalName.trim(),
+    ...(taxId.trim() && !sole ? { taxId: taxId.trim() } : {}),
+    ...(entityType !== '' && !sole ? { entityType } : {}),
+    ...(industry !== '' ? { industry } : {}),
+    ...(postal ? { address: postal } : {}),
+    ...(website.trim() ? { website: website.trim() } : {}),
+    contact: { name: name.trim(), email: email.trim(), phone: phone.trim() },
+  };
+  const resubmit = async () => {
+    if (brand === null || busy) return;
+    setBusy(true);
     setProblem(null);
-    const contact = { name: name.trim(), email: email.trim(), phone: phone.trim() };
-    const filed = {
-      legalName: legalName.trim(),
-      ...(taxId.trim() && !sole ? { taxId: taxId.trim() } : {}),
-      ...(entityType !== '' && !sole ? { entityType } : {}),
-      ...(industry !== '' ? { industry } : {}),
-      ...(postal ? { address: postal } : {}),
-      ...(website.trim() ? { website: website.trim() } : {}),
-      contact,
-    };
-    const done = brand
-      ? await change({
-          tool: 'a2p-brands.update',
-          input: { id: brand.id, ...filed, stock, resubmit: true } satisfies ToolInput<'a2p-brands.update'>,
-          done: () => t('messaging.phone.brand.resubmitted'),
-          refresh: REFRESH,
-          undoable: false,
-          onError: (error) => {
-            setProblem(error.message);
-            return true;
-          },
-        })
-      : await change({
-          tool: 'a2p-brands.create',
-          input: { type, ...filed, ...(stock ? { stock } : {}) } satisfies ToolInput<'a2p-brands.create'>,
-          done: () => t('messaging.phone.brandSubmitted'),
-          refresh: REFRESH,
-          onError: (error) => {
-            setProblem(error.message);
-            return true;
-          },
-        });
+    const done = await change({
+      tool: 'a2p-brands.update',
+      input: { id: brand.id, ...filed, stock, resubmit: true } satisfies ToolInput<'a2p-brands.update'>,
+      done: () => t('messaging.phone.brand.resubmitted'),
+      refresh: REFRESH,
+      undoable: false,
+      onError: refused,
+    });
+    setBusy(false);
     if (!done.ok) return;
-    if (!brand) track('a2p-brand.submitted', { type });
     draft.clear();
     onClose();
+  };
+  const save = async (submit: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    setProblem(null);
+    const saved = await saveAll(submit);
+    setBusy(false);
+    if (!saved) return;
+    if (submit) track('a2p-brand.submitted', { type });
+    draft.clear();
+    onClose();
+  };
+  const saveAll = async (submit: boolean): Promise<boolean> => {
+    const drafted = { done: () => t('messaging.phone.registrationDrafted'), refresh: REFRESH, undoable: false, onError: refused };
+    const business = {
+      ...filed,
+      type,
+      address: { lines: address.lines.split('\n').map((l) => l.trim()).filter(Boolean), city: address.city.trim(), region: address.region.trim() || null, postalCode: address.postal.trim() || null, country: address.country.trim() },
+      ...(website.trim() || made ? { website: website.trim() } : {}),
+    };
+    const kept =
+      made === null
+        ? await change({ tool: 'a2p-brands.create', input: { ...business, ...(stock ? { stock } : {}), submit: false } satisfies ToolInput<'a2p-brands.create'>, ...drafted })
+        : await change({ tool: 'a2p-brands.update', input: { id: made, ...business, stock } satisfies ToolInput<'a2p-brands.update'>, ...drafted });
+    if (!kept.ok) return false;
+    setMade(kept.value.id);
+    if (texts.value.useCase !== '') {
+      const what = madeCampaign === null
+        ? await change({ tool: 'a2p-campaigns.create', input: { brandId: kept.value.id, ...texts.input(), submit } satisfies ToolInput<'a2p-campaigns.create'>, ...drafted })
+        : await change({ tool: 'a2p-campaigns.update', input: { id: madeCampaign, ...texts.input(), submit } satisfies ToolInput<'a2p-campaigns.update'>, ...drafted });
+      if (!what.ok) return false;
+      setMadeCampaign(what.value.id);
+    }
+    if (!submit) return true;
+    return (await change({ tool: 'a2p-brands.update', input: { id: kept.value.id, resubmit: true } satisfies ToolInput<'a2p-brands.update'>, ...drafted, done: () => t('messaging.phone.registrationSubmitted') })).ok;
   };
   useEffect(() => {
     if (open && !brand) track('a2p-brand.started');
@@ -233,79 +255,31 @@ export function BrandDialog({ open, onClose, brand = null }: { open: boolean; on
       {hint === undefined ? null : <p className="pt-1 text-small text-text-muted">{hint}</p>}
     </FieldRow>
   );
-  const fee = (kind: BrandType): string | null => {
-    const money = fees.money((fees.read.data?.types ?? []).find((k) => k.type === kind)?.fee);
-    return money === null ? null : t('messaging.phone.brandAsk.fee', { fee: money });
+  const businessFee = (fees.read.data?.types ?? []).find((k) => k.type === type)?.fee ?? null;
+  const pickVolume = (next: Volume) => {
+    setVolume(next);
+    const { useCase } = texts.value;
+    if (useCase === 'mixed' || useCase === 'low-volume-mixed') texts.set({ useCase: next === 'many' ? 'mixed' : 'low-volume-mixed' });
   };
-  const options: ChoiceCardOption[] = (fees.read.data?.types ?? []).map((k) => ({
-    value: k.type,
-    icon: TYPE_ICONS[k.type],
-    title: t(`messaging.phone.brandType.${k.type}`),
-    description: t(`messaging.phone.brandType.${k.type}.line`),
-    example: [k.suggested ? t('messaging.phone.brandType.suggested') : null, fees.money(k.fee) === null ? null : t('messaging.phone.brand.feeOnce', { fee: fees.money(k.fee) ?? '' })].filter((p): p is string => p !== null).join(' · '),
-  }));
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t(brand ? 'messaging.phone.brand.fixTitle' : 'messaging.phone.addBrand')} description={t(brand ? 'messaging.phone.brand.fixHint' : 'messaging.phone.brandHint')} closeLabel={t('shell.close')}>
+      <DialogContent title={t(fixing ? 'messaging.phone.brand.fixTitle' : 'messaging.phone.a2p')} description={t(fixing ? 'messaging.phone.brand.fixHint' : 'messaging.phone.brandHint')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
-          {brand ? (
-            <>
-              <p className="text-small text-text-secondary" data-testid="brand-fix-type">
-                {t('messaging.phone.brand.kind', { kind: t(`messaging.phone.brandType.${brand.type}`) })}
-              </p>
-              {brand.rejectionReason ? <Notice tone="danger" title={t('messaging.phone.brand.carriersSaid')} description={<ProviderText message={brand.rejectionReason} />} /> : null}
-            </>
-          ) : choosing ? (
-            <>
-              <ChoiceCards label={t('messaging.phone.brandType')} options={options} value={chosen} onValueChange={(v) => setType(v as BrandType)} className="sm:grid-cols-1 lg:grid-cols-1" itemTestId={(v) => `brand-type-${v}`} />
-              <Button size="sm" variant="ghost" className="self-start" onClick={() => setChoosing(false)} data-testid="brand-type-ask">
-                {t('messaging.phone.brandAsk.again')}
-              </Button>
-            </>
-          ) : (
-            <div className="flex flex-col gap-3" data-testid="brand-type-questions">
-              <FieldRow label={t('messaging.phone.brandAsk.number')} htmlFor="brand-has-number">
-                <Select value={hasNumber} onValueChange={(v) => setHasNumber(v as HasNumber)}>
-                  <SelectTrigger id="brand-has-number" data-testid="brand-has-number">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="yes">{t('messaging.phone.brandAsk.number.yes')}</SelectItem>
-                    <SelectItem value="no">{t('messaging.phone.brandAsk.number.no')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </FieldRow>
-              {hasNumber === 'yes' ? (
-                <FieldRow label={t('messaging.phone.brandAsk.volume')} htmlFor="brand-volume">
-                  <Select value={volume} onValueChange={(v) => setVolume(v as Volume)}>
-                    <SelectTrigger id="brand-volume" data-testid="brand-volume">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="few">{t('messaging.phone.brandAsk.volume.few')}</SelectItem>
-                      <SelectItem value="many">{t('messaging.phone.brandAsk.volume.many')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </FieldRow>
-              ) : null}
-              <p className="text-small text-text" data-testid="brand-type-picked" data-type={type}>
-                {[t('messaging.phone.brandAsk.picked', { kind: t(`messaging.phone.brandType.${type}`), line: t(`messaging.phone.brandType.${type}.line`) }), fee(type)].filter((p) => p !== null).join(' ')}
-              </p>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="self-start"
-                onClick={() => {
-                  setType(type);
-                  setChoosing(true);
-                }}
-                data-testid="brand-type-choose"
-              >
-                {t('messaging.phone.brandAsk.choose')}
-              </Button>
+          {fixing ? null : <h3 className="text-body-medium text-text">{t('messaging.phone.yourBusiness')}</h3>}
+          {brand?.rejectionReason && brand.feedback.every((f) => f.field === null && brand.rejectedField !== null) ? <Notice tone="danger" title={<ProviderText message={brand.rejectionReason} />} /> : null}
+          {field('brand-legal', 'legalName', 'messaging.phone.legalName', legalName, setLegalName)}
+          {fixing && sole ? null : (
+            <div className="flex flex-col gap-1">
+              {sole ? null : field('brand-tax', 'taxId', 'messaging.phone.taxId', taxId, setTaxId)}
+              {fixing ? null : (
+                <label className="flex min-h-control items-center gap-2 text-body text-text" htmlFor="brand-no-number">
+                  <Checkbox id="brand-no-number" checked={sole} onCheckedChange={(on) => setHasNumber(on === true ? 'no' : 'yes')} data-testid="brand-no-number" />
+                  {t('messaging.phone.noTaxNumber')}
+                </label>
+              )}
+              {sole ? <p className="text-small text-text-muted">{t('messaging.phone.noTaxNumberHint')}</p> : null}
             </div>
           )}
-          {field('brand-legal', 'legalName', 'messaging.phone.legalName', legalName, setLegalName)}
           {sole ? null : (
             <FieldRow label={t('messaging.phone.brand.entityType')} htmlFor="brand-entity" error={said('entityType')}>
               <Select value={entityType} onValueChange={(v) => setEntityType(v as EntityType)}>
@@ -336,7 +310,6 @@ export function BrandDialog({ open, onClose, brand = null }: { open: boolean; on
               </SelectContent>
             </Select>
           </FieldRow>
-          {sole ? null : field('brand-tax', 'taxId', 'messaging.phone.taxId', taxId, setTaxId)}
           <AddressFields id="brand-address" label={t('messaging.phone.businessAddress')} value={address} onChange={setAddress} />
           {at('address').length > 0 ? <p className="text-small text-danger">{said('address')}</p> : null}
           {field('brand-site', 'website', 'messaging.phone.website', website, setWebsite)}
@@ -358,13 +331,37 @@ export function BrandDialog({ open, onClose, brand = null }: { open: boolean; on
               ) : null}
             </>
           )}
+          {fixing ? null : (
+            <section className="flex flex-col gap-3 border-t border-border pt-4" data-testid="brand-texts">
+              <h3 className="text-body-medium text-text">{t('messaging.phone.yourTexts')}</h3>
+              {sole ? null : (
+                <FieldRow label={t('messaging.phone.volume')} htmlFor="brand-volume">
+                  <Select value={volume} onValueChange={(v) => pickVolume(v as Volume)}>
+                    <SelectTrigger id="brand-volume" data-testid="brand-volume">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="few">{t('messaging.phone.volume.few')}</SelectItem>
+                      <SelectItem value="many">{t('messaging.phone.volume.many')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FieldRow>
+              )}
+              <TextsFields texts={texts} open={problem !== null} businessFee={businessFee} />
+            </section>
+          )}
           {problem ? <Notice tone="danger" title={t('messaging.phone.refused')} description={<ProviderText message={problem} />} /> : null}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
-            <Button variant="primary" disabled={!ready} onClick={() => void save()} data-testid="brand-save">
-              {t(brand ? 'messaging.phone.brand.resubmit' : 'messaging.phone.submit')}
+            {fixing ? null : (
+              <Button variant="secondary" disabled={busy} onClick={() => void save(false)} data-testid="brand-draft">
+                {t('messaging.phone.saveDraft')}
+              </Button>
+            )}
+            <Button variant="primary" disabled={!ready || busy} onClick={() => void (fixing ? resubmit() : save(true))} data-testid="brand-save">
+              {t(fixing ? 'messaging.phone.resubmit' : 'messaging.phone.submit')}
             </Button>
           </div>
         </div>
@@ -402,64 +399,67 @@ function AskDialog({ open, title, lines, fee, confirm, onConfirm, onClose, child
   );
 }
 
-function BrandState({ brand, readOnly }: { brand: BrandRead; readOnly: boolean }) {
+interface Said {
+  key: string;
+  text: string;
+  tone?: 'danger' | 'success';
+  quiet?: boolean;
+}
+
+function useSaid(brand: BrandRead, campaigns: readonly Campaign[]): Said[] {
   const { t, format } = useApp();
+  const [drawnAt] = useState(() => Date.now());
+  const date = (iso: string | null) => (iso === null ? '' : format.date(new Date(iso)));
+  const said: Said[] = [];
+  const found = brand.feedback.map((f) => f.message).join(' ');
+  if (brand.status === 'rejected' || brand.status === 'suspended') {
+    const reason = brand.rejectionReason ?? '';
+    const text = found !== '' && brand.status === 'rejected' ? withDetails(found, splitDetails(reason).details) : reason;
+    said.push({ key: 'reason', text: text === '' ? t(`messaging.phone.brand.state.${brand.status}`) : text, tone: 'danger' });
+  } else if (found !== '') said.push({ key: 'feedback', text: found, quiet: true });
+  if (brand.status === 'draft') said.push({ key: 'status', text: t('messaging.phone.next.draft') });
+  if (brand.status === 'pending' || brand.status === 'in-review') said.push({ key: 'status', text: t(campaigns.some((c) => c.filesItself) ? 'messaging.phone.next.filesItself' : 'messaging.phone.next.brandReview') });
+  if (brand.status === 'approved' && campaigns.length === 0) said.push({ key: 'status', text: t('messaging.phone.next.campaign') });
+  if (brand.status === 'awaiting-code' && brand.code) {
+    const expired = brand.code.expiresAt !== null && Date.parse(brand.code.expiresAt) < drawnAt;
+    const phone = displayPhone(brand.code.phone);
+    said.push({ key: 'code', text: expired ? t('messaging.phone.brand.codeExpired', { phone }) : t(brand.actions.includes('confirm-code') ? 'messaging.phone.brand.codeSent' : 'messaging.phone.brand.replySent', { phone, date: date(brand.code.expiresAt) }) });
+  }
+  if (brand.authentication) {
+    const { status, email } = brand.authentication;
+    said.push({ key: 'authentication', text: t(`messaging.phone.brand.authentication.${status}`, { email: email ?? '' }), ...(status === 'verified' ? { quiet: true } : status === 'pending' ? {} : { tone: 'danger' as const }) });
+  }
+  if (brand.vetting) said.push({ key: 'vetting', text: t(`messaging.phone.brand.vetting.${brand.vetting.status}`, { date: date(brand.vetting.requestedAt) }), ...(brand.vetting.status === 'vetted' ? { quiet: true } : brand.vetting.status === 'failed' ? { tone: 'danger' as const } : {}) });
+  if (brand.appeal) said.push({ key: 'appeal', text: t(`messaging.phone.brand.appeal.${brand.appeal.status}`, { date: date(brand.appeal.filedAt) }), quiet: brand.appeal.status !== 'requested' });
+  if (brand.request?.status === 'declined') said.push({ key: 'request', text: t('messaging.phone.brand.request.declined', { what: t(`messaging.phone.brand.request.kind.${brand.request.kind}`), reason: brand.request.reason ?? '' }), tone: 'danger' });
+  if (brand.type === 'sole-proprietor') said.push({ key: 'sole', text: t('messaging.phone.brand.soleNote'), quiet: true });
+  return said;
+}
+
+function Lines({ said }: { said: readonly Said[] }) {
+  return said.map((l) => (
+    <span key={l.key} className={cn('text-small', l.tone === 'danger' ? 'text-danger' : 'text-text-secondary')} data-testid={`brand-state-${l.key}`}>
+      <ProviderText message={l.text} />
+    </span>
+  ));
+}
+
+function ConfirmCode({ brand, readOnly }: { brand: BrandRead; readOnly: boolean }) {
+  const { t } = useApp();
   const { change } = useSettingsChange();
   const [code, setCode] = useState('');
-  const lines: { key: string; text: string; tone?: 'danger' | 'success' }[] = [];
-  const date = (iso: string | null) => (iso === null ? '' : format.date(new Date(iso)));
-  switch (brand.status) {
-    case 'pending':
-      lines.push({ key: 'status', text: t('messaging.phone.brand.state.pending') });
-      break;
-    case 'in-review':
-      lines.push({ key: 'status', text: t('messaging.phone.brand.state.in-review') });
-      break;
-    case 'suspended':
-    case 'deleting':
-    case 'deleted':
-      lines.push({ key: 'status', text: t(`messaging.phone.brand.state.${brand.status}`), ...(brand.status === 'suspended' ? { tone: 'danger' as const } : {}) });
-      break;
-    default:
-      break;
-  }
-  if (brand.rejectionReason && brand.status === 'rejected') lines.push({ key: 'reason', text: brand.rejectionReason, tone: 'danger' });
-  for (const f of brand.feedback) if (brand.status === 'rejected' || brand.status === 'approved') lines.push({ key: `feedback-${f.code}`, text: f.field && FIELD_LABEL[f.field] ? t('messaging.phone.brand.feedbackAt', { field: t(FIELD_LABEL[f.field] ?? 'messaging.phone.legalName'), message: f.message }) : f.message, ...(brand.status === 'rejected' ? { tone: 'danger' as const } : {}) });
-  const [drawnAt] = useState(() => Date.now());
-  const expired = brand.code?.expiresAt ? Date.parse(brand.code.expiresAt) < drawnAt : false;
-  if (brand.status === 'awaiting-code' && brand.code) {
-    const confirmByCode = brand.actions.includes('confirm-code');
-    lines.push({ key: 'code', text: expired ? t('messaging.phone.brand.codeExpired', { phone: displayPhone(brand.code.phone) }) : t(confirmByCode ? 'messaging.phone.brand.codeSent' : 'messaging.phone.brand.replySent', { phone: displayPhone(brand.code.phone), date: date(brand.code.expiresAt) }) });
-  }
-  if (brand.authentication) lines.push({ key: 'authentication', text: t(`messaging.phone.brand.authentication.${brand.authentication.status}`, { email: brand.authentication.email ?? '' }), ...(brand.authentication.status === 'failed' || brand.authentication.status === 'expired' ? { tone: 'danger' as const } : brand.authentication.status === 'verified' ? { tone: 'success' as const } : {}) });
-  if (brand.vetting) lines.push({ key: 'vetting', text: t(`messaging.phone.brand.vetting.${brand.vetting.status}`, { date: date(brand.vetting.requestedAt) }), ...(brand.vetting.status === 'failed' ? { tone: 'danger' as const } : {}) });
-  if (brand.appeal) lines.push({ key: 'appeal', text: t(`messaging.phone.brand.appeal.${brand.appeal.status}`, { date: date(brand.appeal.filedAt) }) });
-  if (brand.request?.status === 'declined') {
-    lines.push({ key: 'request', text: t('messaging.phone.brand.request.declined', { what: t(`messaging.phone.brand.request.kind.${brand.request.kind}`), reason: brand.request.reason ?? '' }), tone: 'danger' });
-  }
-  if (brand.type === 'sole-proprietor' && brand.status !== 'deleted') lines.push({ key: 'sole', text: t('messaging.phone.brand.soleNote') });
-  const tone = (l: (typeof lines)[number]) => (l.tone === 'danger' ? 'text-danger' : l.tone === 'success' ? 'text-success' : 'text-text-secondary');
   return (
-    <div className="flex flex-col gap-1" data-testid="brand-state">
-      {lines.map((l) => (
-        <span key={l.key} className={`text-small ${tone(l)}`} data-testid={`brand-state-${l.key.split('-')[0] ?? l.key}`}>
-          {l.key === 'reason' ? <ProviderText message={l.text} /> : l.text}
-        </span>
-      ))}
-      {brand.actions.includes('confirm-code') ? (
-        <span className="flex flex-wrap items-center gap-2">
-          <Input className="w-32 font-mono" inputMode="numeric" aria-label={t('messaging.phone.code')} placeholder={t('messaging.phone.code')} value={code} onChange={(e) => setCode(e.target.value)} data-testid="brand-code" />
-          <Button
-            size="sm"
-            disabled={readOnly || !code.trim()}
-            onClick={() => void change({ tool: 'a2p-brands.update', input: { id: brand.id, code: code.trim() }, done: () => t('messaging.phone.brand.confirmed'), refresh: REFRESH, undoable: false }).then((r) => (r.ok ? setCode('') : undefined))}
-            data-testid="brand-code-confirm"
-          >
-            {t('messaging.phone.confirm')}
-          </Button>
-        </span>
-      ) : null}
-    </div>
+    <>
+      <Input className="w-32 font-mono" inputMode="numeric" aria-label={t('messaging.phone.code')} placeholder={t('messaging.phone.code')} value={code} onChange={(e) => setCode(e.target.value)} data-testid="brand-code" />
+      <Button
+        size="sm"
+        disabled={readOnly || !code.trim()}
+        onClick={() => void change({ tool: 'a2p-brands.update', input: { id: brand.id, code: code.trim() }, done: () => t('messaging.phone.brand.confirmed'), refresh: REFRESH, undoable: false }).then((r) => (r.ok ? setCode('') : undefined))}
+        data-testid="brand-code-confirm"
+      >
+        {t('messaging.phone.confirm')}
+      </Button>
+    </>
   );
 }
 
@@ -470,27 +470,26 @@ function BrandFacts({ brand }: { brand: BrandRead }) {
     brand.identity === null ? null : t(`messaging.phone.brand.identity.${brand.identity}`),
     brand.limits.perDay === null ? null : t('messaging.phone.brand.perDay', { count: format.number(brand.limits.perDay) }),
   ].filter((p): p is string => p !== null);
-  return (
+  return parts.length === 0 ? null : (
     <span className="text-small text-text-muted" data-testid="brand-facts">
-      {[...parts, brand.limits.campaigns].join(' · ')}
+      {parts.join(' · ')}
     </span>
   );
 }
 
-function BrandSheet({ brand, open, onClose }: { brand: BrandRead; open: boolean; onClose: () => void }) {
+function BrandSheet({ brand, said, open, onClose }: { brand: BrandRead; said: readonly Said[]; open: boolean; onClose: () => void }) {
   const { t } = useApp();
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <SheetContent title={brand.legalName} description={t(`messaging.phone.brandType.${brand.type}`)} closeLabel={t('shell.close')} className="md:w-120" data-testid="brand-details">
-        {open ? <BrandDetails brand={brand} /> : null}
+      <SheetContent title={brand.legalName} closeLabel={t('shell.close')} className="md:w-120" data-testid="brand-details">
+        {open ? <BrandDetails brand={brand} said={said} /> : null}
       </SheetContent>
     </Sheet>
   );
 }
 
-function BrandDetails({ brand }: { brand: BrandRead }) {
+function BrandDetails({ brand, said }: { brand: BrandRead; said: readonly Said[] }) {
   const { t } = useApp();
-  const rejected = brand.status === 'rejected' || brand.status === 'suspended';
   const contact = brand.contact;
   return (
     <div className="flex flex-col gap-6">
@@ -498,22 +497,7 @@ function BrandDetails({ brand }: { brand: BrandRead }) {
         <span data-testid="brand-details-status">
           <StatusBadge status={brand.status} />
         </span>
-        {rejected && (brand.rejectionReason || brand.feedback.length > 0) ? (
-          <Notice
-            tone="danger"
-            title={t('messaging.phone.brand.carriersSaid')}
-            description={
-              <>
-                {brand.rejectionReason ? <span className="block"><ProviderText message={brand.rejectionReason} /></span> : null}
-                {brand.feedback.map((f) => (
-                  <span key={f.code} className="block">
-                    {f.field && FIELD_LABEL[f.field] ? t('messaging.phone.brand.feedbackAt', { field: t(FIELD_LABEL[f.field] ?? 'messaging.phone.legalName'), message: f.message }) : f.message}
-                  </span>
-                ))}
-              </>
-            }
-          />
-        ) : null}
+        <Lines said={said} />
         <BrandFacts brand={brand} />
       </div>
       {contact === null ? null : (
@@ -540,7 +524,7 @@ function BrandDetails({ brand }: { brand: BrandRead }) {
           <DetailRow label={t('messaging.phone.detail.contact')}>
             <span className="block">{contact.name}</span>
             <span className="block wrap-anywhere">{contact.email}</span>
-            <span className="block">{displayPhone(contact.phone)}</span>
+            <span className="block"><bdi>{displayPhone(contact.phone)}</bdi></span>
           </DetailRow>
           {brand.stock === null ? null : <DetailRow label={t('messaging.phone.detail.listing')}>{t('messaging.phone.detail.listingValue', { exchange: brand.stock.exchange, ticker: brand.stock.ticker })}</DetailRow>}
         </DetailList>
@@ -554,10 +538,21 @@ function BrandDetails({ brand }: { brand: BrandRead }) {
   );
 }
 
-export function BrandPanel({ brand, readOnly, campaignButton }: { brand: BrandRead; readOnly: boolean; campaignButton: ReactNode }) {
+interface BrandPanelProps {
+  brand: BrandRead;
+  campaign: Campaign | null;
+  campaigns: readonly Campaign[];
+  readOnly: boolean;
+  settled: ReactNode;
+  onText: (campaign: Campaign | null) => void;
+  onAdd: () => void;
+}
+
+export function BrandPanel({ brand, campaign, campaigns, readOnly, settled, onText, onAdd }: BrandPanelProps) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const fees = useBrandFees();
+  const said = useSaid(brand, campaigns);
   const [showing, setShowing] = useState(false);
   const [asking, setAsking] = useState<Asking>(null);
   const [category, setCategory] = useState<AppealCategory | ''>('');
@@ -568,44 +563,68 @@ export function BrandPanel({ brand, readOnly, campaignButton }: { brand: BrandRe
     if (result.ok) close();
   };
   const can = (action: BrandRead['actions'][number]) => brand.actions.includes(action);
-  const withheld = brand.contact === null;
-  const button = (action: BrandRead['actions'][number], label: MessageKey, onClick: () => void, variant: 'ghost' | 'secondary' = 'ghost') =>
-    can(action) ? (
-      <Button size="sm" variant={variant} disabled={readOnly || withheld} onClick={onClick} data-testid={`brand-${action}`}>
-        {t(label)}
-      </Button>
-    ) : null;
+  const off = readOnly || brand.contact === null;
+  const drafted = brand.status === 'draft';
   const scoreAppeal = brand.appealCategories.length === 1 && brand.appealCategories[0] === 'score';
   const revets = category === 'score' && brand.scoreAppealRevets;
   const later = fees.later;
   const appealFee = revets ? later?.vetting : later?.appeal;
+  const button = (key: string, label: MessageKey, onClick: () => void) => (
+    <Button size="sm" disabled={off} onClick={onClick} data-testid={key}>
+      {t(label)}
+    </Button>
+  );
+  const item = (key: string, label: MessageKey, onSelect: () => void) => (
+    <MenuItem onSelect={onSelect} data-testid={key}>
+      {t(label)}
+    </MenuItem>
+  );
+  const waits = campaign?.filesItself === true && !drafted;
+  const more = !drafted && campaigns.length > 0 && brand.type !== 'sole-proprietor' && (brand.status === 'approved' || brand.status === 'pending' || brand.status === 'in-review');
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
           <button type="button" aria-haspopup="dialog" className="rounded-sm text-start text-body-medium text-text underline-offset-2 hover:underline focus-visible:underline" onClick={() => setShowing(true)} data-testid="brand-open">
-            {brand.legalName}
+            {brand.legalName === '' ? t('messaging.phone.unnamed') : brand.legalName}
           </button>
-          <Badge data-testid="brand-type">{t(`messaging.phone.brandType.${brand.type}`)}</Badge>
           <StatusBadge status={brand.status} />
+          {settled}
         </span>
-        {campaignButton}
+        {off ? null : (
+          <Menu>
+            <MenuTrigger asChild>
+              <Button size="icon-sm" variant="ghost" aria-label={t('messaging.phone.more', { name: brand.legalName })} data-testid="brand-more">
+                <Icon icon={MoreHorizontal} />
+              </Button>
+            </MenuTrigger>
+            <MenuContent>
+              {waits ? item('campaign-correct', 'messaging.phone.yourTexts', () => onText(campaign)) : null}
+              {more ? item('campaign-add', 'messaging.phone.addCampaign', () => onText(null)) : null}
+              {can('upgrade') ? item('brand-upgrade', 'messaging.phone.brand.upgrade', () => setAsking('upgrade')) : null}
+              {can('appeal')
+                ? item('brand-appeal', 'messaging.phone.brand.appeal', () => {
+                    setCategory(scoreAppeal ? 'score' : '');
+                    setAsking('appeal');
+                  })
+                : null}
+              {item('brand-add', 'messaging.phone.addAnother', onAdd)}
+              {can('delete') ? item('brand-delete', drafted ? 'messaging.phone.deleteDraft' : 'messaging.phone.brand.delete', () => setAsking('delete')) : null}
+            </MenuContent>
+          </Menu>
+        )}
       </div>
-      <BrandFacts brand={brand} />
-      <BrandState brand={brand} readOnly={readOnly} />
-      <div className="flex flex-wrap gap-2" data-testid="brand-actions">
-        {button('resubmit', 'messaging.phone.brand.fix', () => setAsking('fix'), 'secondary')}
-        {button('resend-code', 'messaging.phone.brand.resend', () => void act('a2p-brands.code.resend', { id: brand.id }, 'messaging.phone.brand.resent'))}
-        {button('upgrade', 'messaging.phone.brand.upgrade', () => setAsking('upgrade'), 'secondary')}
-        {button('retry-authentication', 'messaging.phone.brand.retryAuthentication', () => setAsking('retry-authentication'), 'secondary')}
-        {button('appeal', 'messaging.phone.brand.appeal', () => {
-          setCategory(scoreAppeal ? 'score' : '');
-          setAsking('appeal');
-        })}
-        {button('delete', 'messaging.phone.brand.delete', () => setAsking('delete'))}
-      </div>
-      <BrandSheet brand={brand} open={showing} onClose={() => setShowing(false)} />
-      {asking === 'fix' ? <BrandDialog open brand={brand} onClose={close} /> : null}
+      <Lines said={said.filter((l) => l.quiet !== true)} />
+      <span className="flex flex-wrap items-center gap-2 empty:hidden" data-testid="brand-actions">
+        {drafted ? button('brand-finish', 'messaging.phone.finishRegistration', () => setAsking('fix')) : null}
+        {can('resubmit') ? button('brand-resubmit', 'messaging.phone.brand.fix', () => setAsking('fix')) : null}
+        {can('confirm-code') ? <ConfirmCode brand={brand} readOnly={off} /> : null}
+        {can('resend-code') ? button('brand-resend-code', 'messaging.phone.brand.resend', () => void act('a2p-brands.code.resend', { id: brand.id }, 'messaging.phone.brand.resent')) : null}
+        {can('retry-authentication') ? button('brand-retry-authentication', 'messaging.phone.brand.retryAuthentication', () => setAsking('retry-authentication')) : null}
+        {brand.status === 'approved' && campaigns.length === 0 ? button('campaign-add', 'messaging.phone.addCampaign.first', () => onText(null)) : null}
+      </span>
+      <BrandSheet brand={brand} said={said} open={showing} onClose={() => setShowing(false)} />
+      {asking === 'fix' ? <BrandDialog open brand={brand} campaign={campaign} onClose={close} /> : null}
       <AskDialog
         open={asking === 'upgrade'}
         title={t('messaging.phone.brand.upgradeTitle')}
@@ -657,11 +676,11 @@ export function BrandPanel({ brand, readOnly, campaignButton }: { brand: BrandRe
       </AskDialog>
       <AskDialog
         open={asking === 'delete'}
-        title={t('messaging.phone.brand.deleteTitle')}
-        lines={[t('messaging.phone.brand.delete.registry'), t('messaging.phone.brand.delete.campaigns'), t('messaging.phone.brand.delete.fee')]}
+        title={t(drafted ? 'messaging.phone.deleteDraftTitle' : 'messaging.phone.brand.deleteTitle')}
+        lines={drafted ? [t('messaging.phone.deleteCampaignDraft')] : [t('messaging.phone.brand.delete.registry'), ...(campaigns.length > 0 ? [t('messaging.phone.brand.delete.campaigns')] : []), t('messaging.phone.brand.delete.fee')]}
         fee={null}
-        confirm={t('messaging.phone.brand.delete')}
-        onConfirm={() => void act('a2p-brands.delete', { id: brand.id }, 'messaging.phone.brand.deleteAsked')}
+        confirm={t(drafted ? 'messaging.phone.deleteDraft' : 'messaging.phone.brand.delete')}
+        onConfirm={() => void act('a2p-brands.delete', { id: brand.id }, drafted ? 'messaging.phone.draftDeleted' : 'messaging.phone.brand.deleteAsked')}
         onClose={close}
         testId="brand-delete"
       />

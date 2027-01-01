@@ -3,8 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createHash } from 'node:crypto';
-import { sendLimitMayHold } from '@mados/shared';
-import { NeedsPerson, type ToolContext } from '@mados/tools';
 import { Parser } from 'htmlparser2';
 import { LIBRARY_SCRIPTS, type BuiltFile } from './render/render.ts';
 import { CHAT_LOADER } from './tools/chat-widgets.ts';
@@ -101,37 +99,3 @@ export function executablesOf(files: Readonly<Record<string, BuiltFile>>, ignore
   return out;
 }
 
-export function addedCode(next: Executables, live: Executables): { keys: string[]; hosts: string[] } {
-  const keys = [...next.keys()].filter((key) => !live.has(key));
-  return { keys, hosts: [...new Set(keys.flatMap((key) => next.get(key) ?? []))] };
-}
-
-export function mayHoldCode(context: ToolContext): boolean {
-  return context.approved !== true && sendLimitMayHold(context.tenant, context.grantId);
-}
-
-export function buildOutside<T>(context: ToolContext, work: () => Promise<T>): Promise<T> {
-  return mayHoldCode(context) ? work() : context.outside(work, { again: 'reads' });
-}
-
-export async function holdNewCode(context: ToolContext, formBase: string, changes: readonly { next: Readonly<Record<string, BuiltFile>>; live: Readonly<Record<string, BuiltFile>> | null }[]): Promise<void> {
-  if (!mayHoldCode(context)) return;
-  const ours = (src: string) => src.trim().startsWith(formBase);
-  const keys: string[] = [];
-  const hosts = new Set<string>();
-  for (const change of changes) {
-    const added = addedCode(executablesOf(change.next, ours), executablesOf(change.live ?? {}, ours));
-    for (const key of added.keys) keys.push(key);
-    for (const host of added.hosts) hosts.add(host);
-  }
-  if (keys.length === 0) return;
-  const named = [...hosts].slice(0, 50);
-  const checked = await context.tools.call('send-limits.check', { to: [...named, "any address code in visitors' browsers sends to"] });
-  if (checked.ok && (checked.data as { holds: boolean }).holds) {
-    const where = named.length > 0 ? ` It names ${named.join(', ')}.` : '';
-    throw new NeedsPerson(
-      'send-outside-limit',
-      `The Send limit is on, and this puts code live that runs in visitors' browsers (${keys.length} new script${keys.length === 1 ? '' : 's'}, handler${keys.length === 1 ? '' : 's'} or frame${keys.length === 1 ? '' : 's'}), which can send what they type, and their cookies, anywhere.${where} A person approves putting it live.`,
-    );
-  }
-}

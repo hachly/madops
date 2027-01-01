@@ -1,0 +1,94 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Message ID, or the Contact ID for a message sent"
+      },
+      {
+        "name": "messageId",
+        "type": "text",
+        "label": "Message ID (message received)"
+      },
+      {
+        "name": "contactId",
+        "type": "text",
+        "label": "Contact ID (message received)"
+      },
+      {
+        "name": "conversationId",
+        "type": "text",
+        "label": "Conversation ID (message received)"
+      },
+      {
+        "name": "channel",
+        "type": "text",
+        "label": "Channel (message received)"
+      },
+      {
+        "name": "direction",
+        "type": "text",
+        "label": "Direction (message received)"
+      },
+      {
+        "name": "subject",
+        "type": "text",
+        "label": "Subject (message received)"
+      },
+      {
+        "name": "body",
+        "type": "text",
+        "label": "Message (message received)"
+      },
+      {
+        "name": "attachments",
+        "type": "number",
+        "label": "Number of files (message received)"
+      },
+      {
+        "name": "channelAccountId",
+        "type": "text",
+        "label": "Channel account ID (message received)"
+      },
+      {
+        "name": "receivedAt",
+        "type": "date",
+        "label": "Received at (message received)"
+      }
+    ]
+  }
+]

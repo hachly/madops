@@ -2,40 +2,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base_core::tool::{ActionClass, RoleAction, SensitiveKind, Tool};
+use madops_base_core::tool::{InputTest, RoleAction, SensitiveKind, TakesAway, Tool};
 use serde_json::Value;
+use madops_base_core::js::truthy;
 
-const DETAILS: [&str; 5] = ["email", "phone", "emails", "phones", "address"];
-const ENDINGS: [&str; 5] = [".cancel", ".delete", ".erase", ".refund", ".void"];
+pub const OWN_FOR_MS: i64 = 3_600_000;
 
 pub fn untrusted_write(tool: Option<&Tool>, input: &Value) -> bool {
-    let Some(tool) = tool else { return false };
-    if tool.action_class == ActionClass::Read {
-        return false;
-    }
-    if matches!(tool.permission.action, RoleAction::Delete | RoleAction::Refund) {
-        return true;
-    }
-    if ENDINGS.iter().any(|ending| tool.name.ends_with(ending)) {
-        return true;
-    }
-    if tool.name == "contacts.merge" {
-        return true;
-    }
-    if tool.name == "contacts.update" || tool.name == "contacts.upsert" {
-        return input.as_object().is_some_and(|input| DETAILS.iter().any(|key| input.contains_key(*key)));
-    }
-    false
+    tool.is_some_and(|tool| takes_away(tool, |test| test(input)))
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
+pub fn may_take_away(tool: &Tool) -> bool {
+    takes_away(tool, |_| true)
+}
+
+fn takes_away(tool: &Tool, when: impl Fn(&InputTest) -> bool) -> bool {
+    tool.changes()
+        && (matches!(tool.permission.action, RoleAction::Delete | RoleAction::Refund)
+            || match &tool.takes_away {
+                TakesAway::No => false,
+                TakesAway::Yes => true,
+                TakesAway::When(test) => when(test),
+            })
 }
 
 fn sender_proven(found: &Value) -> bool {

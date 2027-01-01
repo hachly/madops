@@ -4,24 +4,41 @@
 
 import { Badge, Button, Card, FieldRow, Icon, Skeleton } from '@mados/ui';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { MessageSquare, Plus } from 'lucide-react';
+import { MessageSquare, Phone, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { InBusinessZone } from '../shared/in-business-zone.tsx';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { AddOpportunityDialog } from '../opportunities/add-dialog.tsx';
 import { StatusBadge, usePipelines } from '../opportunities/shared.tsx';
-import { opportunityKind } from '../records/kinds.ts';
+import { contactKind, opportunityKind } from '../records/kinds.ts';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { Filter, RecordKindConfig, RecordRow } from '../records/types.ts';
+import { useDial } from '../messaging/phone/dial.ts';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { MoneyValue } from '../records/values.tsx';
 import { TaskTable } from '../tasks/task-table.tsx';
+import { usePagedList } from '../shared/pages.tsx';
+import { useVisitTime } from '../shared/visit-time.ts';
 
-export function OpportunitiesCard({ filter, subAccountId, contact }: { filter: Filter; subAccountId: string; contact?: { id: string; name: string } }) {
+interface OpportunitiesProps {
+  filter: Filter;
+  subAccountId: string;
+  contact?: { id: string; name: string };
+  companyId?: string;
+}
+
+export const OpportunitiesCard = (props: OpportunitiesProps) => (
+  <InBusinessZone>
+    <Opportunities {...props} />
+  </InBusinessZone>
+);
+
+function Opportunities({ filter, subAccountId, contact, companyId }: OpportunitiesProps) {
   const { t } = useApp();
   const pipelines = usePipelines();
-  const page = useToolQuery('opportunities.list', { filter, sort: [{ field: 'createdAt', direction: 'desc' }], limit: 20 });
+  const page = usePagedList('opportunities.list', { filter, sort: [{ field: 'createdAt', direction: 'desc' }], limit: 20 });
   const [adding, setAdding] = useState(false);
   const stages = new Map((pipelines.data?.pipelines ?? []).flatMap((p) => p.stages.map((s) => [s.id, s.name] as const)));
   const first = pipelines.data?.pipelines[0];
@@ -61,9 +78,10 @@ export function OpportunitiesCard({ filter, subAccountId, contact }: { filter: F
       ) : (
         <p className="p-3 text-small text-text-muted">{page.error ? page.error.message : t('crm.cards.noOpportunities')}</p>
       )}
+      {page.pager}
       {probe}
       {contact && first && may !== undefined && mayShow(may, 'opportunities.update') ? <LinkOpportunity contact={contact} kind={kind} /> : null}
-      {first && canAdd ? <AddOpportunityDialog pipeline={first} subAccountId={subAccountId} open={adding} onClose={() => setAdding(false)} {...(contact ? { contact } : {})} /> : null}
+      {first && canAdd ? <AddOpportunityDialog pipeline={first} choosePipeline subAccountId={subAccountId} open={adding} onClose={() => setAdding(false)} {...(contact ? { contact } : {})} {...(companyId ? { companyId } : {})} /> : null}
     </Card>
   );
 }
@@ -93,14 +111,26 @@ function LinkOpportunity({ contact, kind }: { contact: { id: string; name: strin
   );
 }
 
-export function RecordTasksCard({ recordId, subAccountId }: { recordId: string; subAccountId: string }) {
+interface RecordTasksProps {
+  recordId: string;
+  subAccountId: string;
+}
+
+export const RecordTasksCard = (props: RecordTasksProps) => (
+  <InBusinessZone>
+    <RecordTasks {...props} />
+  </InBusinessZone>
+);
+
+function RecordTasks({ recordId, subAccountId }: RecordTasksProps) {
   const { t } = useApp();
+  const api = useApi();
   return (
     <TaskTable
       title={t('records.task.many')}
       subAccountId={subAccountId}
       filter={{ field: 'recordIds', op: 'is', value: recordId }}
-      adds={{ recordIds: [recordId] }}
+      adds={{ recordIds: [recordId], assigneeIds: [api.session.userId] }}
       addLabel={t('crm.cards.addTask')}
       testId="record-tasks"
     />
@@ -111,7 +141,8 @@ export function MessageButton({ contactId, subAccountId }: { contactId: string; 
   const { t } = useApp();
   const api = useApi();
   const navigate = useNavigate();
-  const { may, probe } = useMay(['conversations.list', 'conversations.send'], { failedIsNone: true });
+  const { may, probe } = useMay(['conversations.list', 'conversations.send', 'calls.start'], { failedIsNone: true });
+  const dial = useDial();
   const [busy, setBusy] = useState(false);
   const open = async () => {
     setBusy(true);
@@ -131,6 +162,12 @@ export function MessageButton({ contactId, subAccountId }: { contactId: string; 
         <Button variant="secondary" disabled={busy} onClick={() => void open()} data-testid="contact-message">
           <Icon icon={MessageSquare} size="sm" />
           {t('crm.cards.message')}
+        </Button>
+      ) : null}
+      {mayShow(may, 'calls.start') ? (
+        <Button variant="secondary" className="@5xl:hidden" onClick={() => dial({ contactId })} data-testid="contact-call">
+          <Icon icon={Phone} size="sm" />
+          {t('conversations.callContact')}
         </Button>
       ) : null}
     </>
@@ -158,10 +195,13 @@ const GLANCE_READS = ['calendars.bookings.list', 'opportunities.list'] as const;
 
 type Occurrence = { start: string | null; end: string | null; state: string };
 
+export const upcomingOf = (contactId: string) => ({ contactId, onOpportunities: true, filter: 'upcoming', limit: 50 }) as const;
+
 function NextAppointment({ contactId, subAccountId }: { contactId: string; subAccountId: string }) {
   const { t, format } = useApp();
   const api = useApi();
-  const list = useToolQuery('calendars.bookings.list', { contactId, filter: 'upcoming', limit: 50 });
+  const list = useToolQuery('calendars.bookings.list', upcomingOf(contactId));
+  const visitTime = useVisitTime();
   const [occurrences, setOccurrences] = useState<{ of: unknown; byId: Map<string, Occurrence[]> } | null>(null);
   const data = list.data;
   useEffect(() => {
@@ -177,6 +217,7 @@ function NextAppointment({ contactId, subAccountId }: { contactId: string; subAc
   }, [api, data]);
   if (!data || occurrences?.of !== data) return null;
   const now = Date.now();
+  const who = new Map(data.bookings.filter((b) => b.contactId !== contactId).map((b) => [b.id, b.contact ? contactKind.name(b.contact) : '']));
   const starts: { id: string; start: string; series: boolean }[] = data.bookings.filter((b) => b.series === null).map((b) => ({ id: b.id, start: b.start, series: false }));
   for (const [id, list] of occurrences.byId) {
     const coming = list.filter((o) => o.state !== 'cancelled' && o.start !== null && o.end !== null && Date.parse(o.end) > now).sort((a, b) => Date.parse(a.start ?? '') - Date.parse(b.start ?? ''))[0];
@@ -185,11 +226,14 @@ function NextAppointment({ contactId, subAccountId }: { contactId: string; subAc
   const next = starts.sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
   return (
     <FieldRow label={t('crm.glance.nextAppointment')} data-testid="glance-appointment">
-      <span className="flex min-h-control min-w-0 items-center">
+      <span className="flex min-h-control min-w-0 flex-col justify-center">
         {next ? (
-          <Link to="/s/$subAccountId/calendars/list" params={{ subAccountId }} search={next.series ? { booking: next.id, at: next.start } : { booking: next.id }} className="text-body text-text hover:underline" data-testid="glance-appointment-link">
-            {format.dateTime(new Date(next.start))}
-          </Link>
+          <>
+            <Link to="/s/$subAccountId/calendars/list" params={{ subAccountId }} search={next.series ? { booking: next.id, at: next.start } : { booking: next.id }} className="text-body text-text hover:underline" data-testid="glance-appointment-link">
+              {visitTime(data.bookings.find((b) => b.id === next.id)?.calendarId, next.start)?.dated ?? format.dateTime(new Date(next.start))}
+            </Link>
+            {who.get(next.id) ? <span className="truncate text-small text-text-secondary">{who.get(next.id)}</span> : null}
+          </>
         ) : (
           <span className="text-body text-text-muted">{t('crm.glance.none')}</span>
         )}
@@ -202,7 +246,7 @@ function OpenDeal({ contactId, subAccountId }: { contactId: string; subAccountId
   const { t, format } = useApp();
   const filter: Filter = {
     all: [
-      { field: 'contactId', op: 'is', value: contactId },
+      { field: 'linked.contact', op: 'is', value: contactId },
       { field: 'status', op: 'is', value: 'open' },
     ],
   };

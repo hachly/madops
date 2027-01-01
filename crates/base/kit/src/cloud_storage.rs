@@ -50,6 +50,7 @@ impl CloudStorage {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, Error> {
+        madops_base_core::outside::leave().await;
         let bearer = self.bearer().await?;
         request.header("authorization", bearer).timeout(self.timeout).send().await.map_err(|e| failed(&e))
     }
@@ -86,30 +87,39 @@ impl CloudStorage {
         Ok(Some(answer.bytes().await.map_err(|e| failed(&e))?.to_vec()))
     }
 
-    pub async fn remove(&self, prefix: &str) -> Result<(), Error> {
+    pub async fn list(&self, prefix: &str) -> Result<Vec<(String, u64)>, Error> {
+        let mut found = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
             let next = page_token.as_deref().map_or_else(String::new, |token| format!("&pageToken={}", encode_uri_component(token)));
-            let url = format!("{}/storage/v1/b/{}/o?prefix={}&fields=items(name),nextPageToken{next}", self.origin, self.bucket, encode_uri_component(prefix));
+            let url = format!("{}/storage/v1/b/{}/o?prefix={}&fields=items(name,size),nextPageToken{next}", self.origin, self.bucket, encode_uri_component(prefix));
             let list = self.send(self.client.get(url)).await?;
             if !list.status().is_success() {
                 return Err(Error::other(format!("Cloud Storage refused to list {prefix}: {}", list.status().as_u16())));
             }
             let bytes = list.bytes().await.map_err(|e| failed(&e))?;
             let page: Value = serde_json::from_slice(&bytes).map_err(|e| Error::other(e.to_string()))?;
-            let names: Vec<String> = page.get("items").and_then(Value::as_array).map(|items| items.iter().filter_map(|item| item.get("name").and_then(Value::as_str).map(str::to_owned)).collect()).unwrap_or_default();
-            for name in names {
-                let url = format!("{}/storage/v1/b/{}/o/{}", self.origin, self.bucket, encode_uri_component(&name));
-                let gone = self.send(self.client.delete(url)).await?;
-                let status = gone.status().as_u16();
-                if !gone.status().is_success() && status != 404 {
-                    return Err(Error::other(format!("Cloud Storage refused to delete {name}: {status}")));
+            for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(name) = item.get("name").and_then(Value::as_str) {
+                    found.push((name.to_owned(), item.get("size").and_then(Value::as_str).and_then(|size| size.parse().ok()).unwrap_or(0)));
                 }
             }
             page_token = page.get("nextPageToken").and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_owned);
             if page_token.is_none() {
-                return Ok(());
+                return Ok(found);
             }
         }
+    }
+
+    pub async fn remove(&self, prefix: &str) -> Result<(), Error> {
+        for (name, _) in self.list(prefix).await? {
+            let url = format!("{}/storage/v1/b/{}/o/{}", self.origin, self.bucket, encode_uri_component(&name));
+            let gone = self.send(self.client.delete(url)).await?;
+            let status = gone.status().as_u16();
+            if !gone.status().is_success() && status != 404 {
+                return Err(Error::other(format!("Cloud Storage refused to delete {name}: {status}")));
+            }
+        }
+        Ok(())
     }
 }

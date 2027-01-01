@@ -1,7 +1,0 @@
-Thanks for your payment
-
-Hi Rosalind, we received $42.50. Your receipt is ready.
-
-View your receipt: https://oldmill.example/receipts/1042
-
-Old Mill Kitchen & Bakery

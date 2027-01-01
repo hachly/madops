@@ -6,6 +6,7 @@ import { Button } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { Check, MessageCircle, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { brokeAtOurs, errorOf } from '../api/tools.ts';
 import { visitorForLink, type VisitorClient } from '../api/visitor.ts';
 import { useApp } from '../app-context.tsx';
 import { atPoint, indexPage, inertPage, type Canvas, type Selection } from './editor/canvas-frame.ts';
@@ -20,22 +21,23 @@ function Review({token}: { token: string }) {
   const { t } = useApp();
   const client = useRef<VisitorClient | null>(null);
   const [canvas, load] = useState<Canvas & { name: string }>();
-  const [closed, close] = useState(false);
+  const [closed, close] = useState<string>();
   const [busy, wait] = useState(false);
   const [sent, thank] = useState(false);
   const [selected, pick] = useState<Selection>();
   const [input, type] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
   const embedNote = t('sites.canvas.embed');
-  const html = useMemo(() => canvas && inertPage(canvas.html, embedNote),[canvas, embedNote]);
+  const html = useMemo(() => canvas && inertPage(canvas, embedNote),[canvas, embedNote]);
+  const fail = (caught: unknown) => { const error = errorOf(caught); close(brokeAtOurs(error) ? error.message : t('sites.review.closed')); };
   useEffect(() => {
     let gone = false;
     void visitorForLink(c => c.callNamed<{canvas: Canvas & {name: string}}>('sites.reviews.open',{token})).then(result => {
       if (gone) return;
-      if (result.error) { close(true); return; }
+      if (result.error) { fail(result.error); return; }
       client.current = result.client;
       load(result.data.canvas);
-    }, () => { if (!gone) close(true); });
+    }, caught => { if (!gone) fail(caught); });
     return () => { gone = true; };
   }, [token]);
   useEffect(() => {
@@ -50,12 +52,12 @@ function Review({token}: { token: string }) {
     let hovered: HTMLElement | undefined;
     doc.addEventListener('mouseover', e => {
       hovered?.removeAttribute('data-canvas-hover');
-      hovered = atPoint(parts,e.target)?.element;
+      hovered = atPoint(parts,e)?.element;
       hovered?.setAttribute('data-canvas-hover','');
     });
     doc.addEventListener('click', e => {
       e.preventDefault();
-      pick(atPoint(parts,e.target));
+      pick(atPoint(parts,e));
       thank(false);
     }, true);
   };
@@ -65,9 +67,9 @@ function Review({token}: { token: string }) {
     try {
       await client.current.callNamed('sites.reviews.comment',{token,target:selected.part.id,body:input});
       pick(undefined); type(''); thank(true);
-    } catch { close(true); } finally { wait(false); }
+    } catch (caught) { fail(caught); } finally { wait(false); }
   };
-  if (closed) return <p className="p-6 text-center">{t('sites.review.closed')}</p>;
+  if (closed) return <p className="p-6 text-center">{closed}</p>;
   if (!canvas) return <p className="p-6 text-center">{t('sites.canvas.loading')}</p>;
   return <main className="site-canvas">
     <header><strong>{canvas.name}</strong><i/><small>{t('sites.versions.number',{version:canvas.revision})}</small></header>

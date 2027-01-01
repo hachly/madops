@@ -12,13 +12,14 @@ use madops_base::js::date_parse;
 use madops_base::json::JsonObject;
 use madops_base::record::{
     FieldDef, LoadFields, Place, ReadRecords, RecordInfo, SaveOptions, StateChange, TagRow,
-    apply_values, can_see, check_required, default_owner, ensure_tags, find_records, hidden_keys,
-    invalid, json_object, load_fields, not_found, require_staff, rows, save_states, tag_names,
-    take_records, text,
+    apply_values, can_see, check_required, default_owner, ensure_tags, fills_in, find_records, hidden_keys,
+    invalid, json_object, load_fields, named_records, not_found, require_staff, rows, save_states,
+    tag_names, take_records, text,
 };
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Map, Value, json};
 
+use crate::due::keep_reminders;
 use crate::statuses::{StatusRow, status_list, statuses_by_id};
 use crate::store::{
     PROJECT, PROJECT_TABLE, RecordState, TASK, TASK_TABLE, TypedRow, empty_state, fields_out,
@@ -154,8 +155,9 @@ pub async fn read_tasks(
     .await?;
     let blocks = rows(
         db,
-        "SELECT t.id, w AS waits FROM tasks t JOIN records r ON r.sub_account_id = t.sub_account_id AND r.account_id = t.account_id AND r.id = t.id, unnest(t.waits_on) AS w
-     WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.waits_on && $3::uuid[] AND r.deleted_at IS NULL ORDER BY t.id",
+        "SELECT t.id, w AS waits FROM (SELECT id, waits_on FROM tasks WHERE sub_account_id = $1 AND account_id = $2 AND waits_on && $3::uuid[] OFFSET 0) t
+     CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = t.id AND r.deleted_at IS NULL OFFSET 0) r, unnest(t.waits_on) AS w
+     ORDER BY t.id",
         &[text(&place.sub_account_id), text(&place.account_id), Param::array(&ids)],
     )
     .await?;
@@ -226,6 +228,23 @@ pub async fn read_task(
         .into_iter()
         .next()
         .ok_or_else(|| Error::other(format!("the Task {name} has no row")))
+}
+
+pub async fn name_linked(ctx: &Ctx, place: &Place, tasks: &mut [Value]) -> Result<(), Error> {
+    let linked = |task: &Value| strs(&json_object(task), "recordIds");
+    let ids = unique(&tasks.iter().flat_map(linked).collect::<Vec<_>>());
+    let named = named_records(ctx, place, &ids).await?;
+    for task in tasks {
+        let about: Vec<Value> = linked(task)
+            .into_iter()
+            .filter_map(|id| {
+                let record = named.get(&id).filter(|r| r.seen)?;
+                Some(json!({ "id": id, "kind": record.kind, "name": record.name.clone().unwrap_or_default() }))
+            })
+            .collect();
+        task["about"] = json!(about);
+    }
+    Ok(())
 }
 
 pub async fn read_projects(
@@ -488,7 +507,9 @@ async fn add_record(
         &hidden_keys(&defs, &ctx.visibility),
         &format!("{path}fields"),
     )?;
-    check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    if fills_in(ctx) {
+        check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    }
     let names = tag_names(&extras.tags, &format!("{path}tags"))?;
     let id = extras.id.unwrap_or_else(new_id);
     let record = insert_typed(db, place, kind, &id, typed).await?;
@@ -558,6 +579,7 @@ pub async fn add_task(
         &strs(typed, "assigneeIds"),
         &crate::store::s(typed, "title"),
     );
+    keep_reminders(db, place, std::slice::from_ref(&id), ctx.now()).await?;
     Ok(id)
 }
 
@@ -582,12 +604,15 @@ pub fn notify_assigned(ctx: &Ctx, task_id: &str, user_ids: &[String], title: &st
     if user_ids.is_empty() {
         return;
     }
-    ctx.activity.event(event(
+    ctx.activity.event(assigned_event(task_id, user_ids, title));
+}
+
+pub fn assigned_event(task_id: &str, user_ids: &[String], title: &str) -> BusinessEventInput {
+    task_event(
         "tasks.assigned",
-        TASK,
         task_id,
         json!({ "taskId": task_id, "userIds": user_ids, "title": title }),
-    ));
+    )
 }
 
 pub fn task_event(type_: &str, id: &str, data: Value) -> BusinessEventInput {

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use madops_base_core::context::CallResult;
 use madops_base_core::db::{Database, TxOptions};
 use madops_base_core::error::Error;
+use madops_base_core::outside::{in_turns, wait_turn};
 use madops_base_core::tenant::TenantContext;
 use madops_base_core::tool::Surface;
 use serde_json::Value;
@@ -27,6 +28,8 @@ pub struct BatchCall {
     pub before_release: Option<BeforeRelease>,
     pub wallet_refused: Option<WalletRefusal>,
     pub for_approval: Option<String>,
+    pub confirmed: bool,
+    pub started_with: Option<String>,
 }
 
 enum Settled {
@@ -38,6 +41,12 @@ struct Write {
     index: usize,
     call: Prepared,
     before_release: Option<BeforeRelease>,
+}
+
+impl Write {
+    fn anew(&self) -> Self {
+        Self { index: self.index, call: self.call.anew(), before_release: self.before_release.clone() }
+    }
 }
 
 impl Runtime {
@@ -68,6 +77,8 @@ impl Runtime {
             }
             options.operation_id = one.operation_id.clone();
             options.approval_id = one.approval_id.clone();
+            options.confirmed = one.confirmed;
+            options.started_with = one.started_with.clone();
             match self.prepare(&one.name, &one.input, &options, Origin { guide: guide.clone(), ..Origin::default() }) {
                 Ok(mut prepared) => {
                     if one.wallet_refused.is_some() {
@@ -105,6 +116,22 @@ impl Runtime {
     }
 
     async fn write_batch(&self, database: &Database, tenant: &TenantContext, writes: Vec<Write>) -> Result<Vec<(usize, Settled)>, Error> {
+        in_turns(&self.0.provider_places, async {
+            loop {
+                match self.write_batch_once(database, tenant, writes.iter().map(Write::anew).collect()).await {
+                    Err(error) if error.waits_turn() => {
+                        if !wait_turn().await {
+                            return Ok(writes.iter().map(|write| (write.index, Settled::Failed(Fail::Error(error.clone()), write.call.tool.name.to_owned()))).collect());
+                        }
+                    }
+                    done => return done,
+                }
+            }
+        })
+        .await
+    }
+
+    async fn write_batch_once(&self, database: &Database, tenant: &TenantContext, writes: Vec<Write>) -> Result<Vec<(usize, Settled)>, Error> {
         let mut out = Vec::new();
         if writes.is_empty() {
             return Ok(out);
@@ -147,7 +174,7 @@ impl Runtime {
                 .await;
                 let result = match attempt {
                     Ok(result) => result,
-                    Err(error) if one => return Err(error),
+                    Err(error) if one || error.waits_turn() => return Err(error),
                     Err(error) => {
                         db.batch("ROLLBACK TO SAVEPOINT tool_call").await?;
                         match error {
@@ -173,6 +200,9 @@ impl Runtime {
         scope.db.unbind();
         let closed = close(db, ran).await;
         if let Err(error) = closed {
+            if error.waits_turn() {
+                return Err(error.into_error());
+            }
             kept.clear();
             let first = writes.first().map(|write| write.index);
             match (one, error) {

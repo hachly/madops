@@ -6,19 +6,20 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use madops_base::context::{BusinessEventInput, Ctx};
 use madops_base::db::Db;
-use madops_base::error::Error;
+use madops_base::error::{Error, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::{JsonObject, iso_ms, same_value, stringify};
 use madops_base::record::{
     FieldDef, FollowTally, LoadFields, Place, RecordInfo, RecordMerge, SaveOptions, SharedState, StateChange, TagRow, UndoItem, UndoLine, apply_values, bump_versions, can_see,
-    check_required, default_owner, ensure_tags, find_records, hidden_keys, invalid, json_object, load_fields, not_found, record_follow_ons, record_lines, require_staff, rows,
+    check_required, default_owner, ensure_tags, fills_in, find_records, hidden_keys, invalid, json_object, load_fields, not_found, place_today, record_follow_ons, record_lines, require_staff, rows,
     save_states, sees_record, state_of, tag_names, take_records, text, user_in_sub_account,
 };
 use madops_base::shared::js;
+use madops_base::tenant::PrincipalKind;
 use serde_json::{Value, json};
 
 use crate::store::{
-    KIND, OpportunityRow, OpportunityState, PIPELINE_KIND, PipelineRow, Typed, defs_of, empty_state, fixed_defs, hold_pipelines, insert_opportunity, load_pipeline, load_pipelines,
+    KIND, OpportunityRow, OpportunityState, PIPELINE_KIND, PipelineRow, StageRow, Typed, defs_of, empty_state, fixed_defs, hold_pipelines, insert_opportunity, load_pipeline, load_pipelines,
     load_rows, load_settings, lock_contacts_open, log_opportunity, open_for, settings_of, stage_anywhere, with_slips, write_typed,
 };
 
@@ -43,17 +44,13 @@ pub async fn fields_for(ctx: &Ctx, db: &Db, place: &Place) -> Result<(Vec<FieldD
     Ok((defs, hidden))
 }
 
-pub fn today(now: i64) -> String {
-    iso_ms(now)[..10].to_owned()
-}
-
 fn stage_names(p: &PipelineRow) -> String {
     p.state.stages.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")
 }
 
-pub async fn check_stage(db: &Db, place: &Place, p: &PipelineRow, stage_id: &str, path: &str) -> Result<(), Error> {
-    if p.state.stages.iter().any(|s| s.id == stage_id) {
-        return Ok(());
+pub async fn check_stage<'a>(db: &Db, place: &Place, p: &'a PipelineRow, stage_id: &str, path: &str) -> Result<&'a StageRow, Error> {
+    if let Some(stage) = p.state.stages.iter().find(|s| s.id == stage_id) {
+        return Ok(stage);
     }
     let other = stage_anywhere(db, place, stage_id).await?;
     let message = match other {
@@ -79,13 +76,16 @@ pub async fn check_linked(ctx: &Ctx, place: &Place, id: &str, kind: &str) -> Res
 
 pub fn needs_for(contact_id: Option<&str>, company_id: Option<&str>) -> Result<(), Error> {
     if contact_id.is_none() && company_id.is_none() {
-        return Err(invalid("contactId", "An Opportunity needs a Contact or a Company it is for: give contactId or companyId.").into());
+        return Err(invalid("contactId", "Choose the Contact or Company this Opportunity is for.").with_next("Give contactId or companyId.").into());
     }
     Ok(())
 }
 
 pub async fn refuse_second_open(ctx: &Ctx, place: &Place, contact_id: Option<&str>, pipeline_id: &str, except: Option<&str>, path: &str) -> Result<(), Error> {
     let Some(contact_id) = contact_id else { return Ok(()) };
+    if ctx.tenant.principal.kind == PrincipalKind::Import {
+        return Ok(());
+    }
     let db = madops_base::record::db_of(ctx)?;
     lock_contacts_open(db, place, &[Some(contact_id.to_owned())]).await?;
     if settings_of(db, place).await?.several_open {
@@ -97,14 +97,17 @@ pub async fn refuse_second_open(ctx: &Ctx, place: &Place, contact_id: Option<&st
         Some(record) if sees_record(ctx, place, &record).await? => format!("the open Opportunity \"{}\" ({})", open.name, open.id),
         _ => "an open Opportunity".to_owned(),
     };
-    Err(invalid(path, format!("This Contact already has {named} in this pipeline, and the Sub-account allows one per Contact.")).into())
+    let refused = invalid(path, format!("This Contact already has {named} in this pipeline, and the Sub-account allows one per Contact."));
+    Err(ToolError { reason: Some("one-open-opportunity".to_owned()), ..refused }.into())
 }
 
 pub async fn checked_value(db: &Db, place: &Place, value: &Value, path: &str) -> Result<(i64, String), Error> {
     let currency = settings_of(db, place).await?.currency;
     let micros = value.get("amountMicros").and_then(Value::as_f64).filter(|n| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 && *n >= 0.0);
     let Some(micros) = micros.filter(|_| value.is_object()) else {
-        return Err(invalid(path, "The value field needs money: { amountMicros, currency? }, a whole, non-negative number of millionths up to 9007199254740991, such as 5000000000 for 5,000.").into());
+        return Err(invalid(path, "The value is an amount of 0 or more.")
+            .with_next("Give { amountMicros, currency? }: a whole number of millionths up to 9007199254740991, such as 5000000000 for 5,000.")
+            .into());
     };
     if let Some(given) = value.get("currency") {
         if given.as_str() != Some(currency.as_str()) {
@@ -210,15 +213,10 @@ pub struct Extras<'a> {
 
 async fn new_owner(ctx: &Ctx, db: &Db, place: &Place, contact_id: Option<&str>) -> Result<Option<String>, Error> {
     if let Some(contact_id) = contact_id {
-        let owners = load_settings(db, place, false).await?.map_or(crate::store::DEFAULT_OWNERS, |s| s.owners);
-        if !owners.allow_different_owners {
-            let contact = find_records(db, place, &[contact_id.to_owned()], false).await?.get(contact_id).cloned();
-            if let Some(contact) = contact {
-                if let (None, Some(owner)) = (&contact.deleted_at, &contact.owner_id) {
-                    if user_in_sub_account(db, place, owner).await?.ok {
-                        return Ok(Some(owner.clone()));
-                    }
-                }
+        let contact = find_records(db, place, &[contact_id.to_owned()], false).await?.get(contact_id).cloned();
+        if let Some((None, Some(owner))) = contact.map(|c| (c.deleted_at, c.owner_id)) {
+            if user_in_sub_account(db, place, &owner).await?.ok {
+                return Ok(Some(owner));
             }
         }
     }
@@ -229,7 +227,9 @@ pub async fn add_opportunity(ctx: &Ctx, db: &Db, place: &Place, given: Typed, ex
     let typed = Typed { close_date_slips: 0, close_date_slip_days: 0, close_date_last: given.expected_close_date.clone(), ..given };
     let (defs, hidden) = fields_for(ctx, db, place).await?;
     let fields = apply_values(&defs, &JsonObject::new(), &extras.fields.clone().unwrap_or_default(), &hidden, &format!("{path}fields"))?;
-    check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    if fills_in(ctx) {
+        check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    }
     let names = tag_names(&extras.tags.clone().unwrap_or_default(), &format!("{path}tags"))?;
     if let Some(owner) = extras.owner_id.as_deref().filter(|o| !o.is_empty()) {
         require_staff(db, place, owner, &format!("{path}ownerId")).await?;
@@ -343,36 +343,69 @@ pub async fn save_opportunity(
     Ok(Some(version))
 }
 
-pub fn moved(t: &Typed, pipeline_id: &str, stage_id: &str, at: &str) -> Typed {
+pub fn moved(t: &Typed, pipeline_id: &str, stage: &StageRow, at: &str, today: &str) -> Typed {
     let mut history = t.stage_history.clone();
-    history.push(json!({ "stageId": stage_id, "enteredAt": at }));
-    Typed { pipeline_id: pipeline_id.to_owned(), stage_id: stage_id.to_owned(), stage_entered_at: at.to_owned(), stage_history: history, ..t.clone() }
+    history.push(json!({ "stageId": stage.id, "enteredAt": at }));
+    let mut next = Typed { pipeline_id: pipeline_id.to_owned(), stage_id: stage.id.clone(), stage_entered_at: at.to_owned(), stage_history: history, ..t.clone() };
+    if stage.won && t.status == "open" {
+        next.status = stage.status().to_owned();
+        next.closed_on = Some(today.to_owned());
+    }
+    next
 }
 
-pub async fn move_to_stages(ctx: &Ctx, db: &Db, place: &Place, moves: &[(String, String)]) -> Result<(), Error> {
+pub fn status_event(id: &str, before: &Typed, after: &Typed) -> BusinessEventInput {
+    event(
+        "opportunities.status-changed",
+        id,
+        json!({
+            "opportunityId": id, "from": before.status, "status": after.status, "lostReason": after.lost_reason, "closedOn": after.closed_on,
+            "pipelineId": after.pipeline_id, "value": after.amount_micros, "currency": after.currency,
+        }),
+    )
+}
+
+pub fn stage_event(id: &str, before: &Typed, after: &Typed) -> BusinessEventInput {
+    event(
+        "opportunities.stage-changed",
+        id,
+        json!({
+            "opportunityId": id, "fromPipelineId": before.pipeline_id, "fromStageId": before.stage_id, "pipelineId": after.pipeline_id, "stageId": after.stage_id,
+            "value": after.amount_micros, "currency": after.currency,
+        }),
+    )
+}
+
+pub async fn move_to_stages(ctx: &Ctx, db: &Db, place: &Place, pipeline_id: &str, stages: &[StageRow], moves: &[(String, String)]) -> Result<(), Error> {
     let ids: Vec<String> = moves.iter().map(|(id, _)| id.clone()).collect();
     let records = find_records(db, place, &ids, true).await?;
-    let typed = load_rows(db, place, &ids, true).await?;
-    let bumped = bump_versions(db, place, &ids).await?;
+    let mut typed = load_rows(db, place, &ids, true).await?;
+    typed.retain(|_, row| row.typed.pipeline_id == pipeline_id);
+    let staying: Vec<String> = ids.into_iter().filter(|id| typed.contains_key(id)).collect();
+    let bumped = bump_versions(db, place, &staying).await?;
     let at = iso_ms(ctx.now());
+    let today = place_today(db, place, ctx.now()).await?;
     for (id, to) in moves {
-        let (Some(record), Some(row)) = (records.get(id), typed.get(id)) else { continue };
-        let next = moved(&row.typed, &row.typed.pipeline_id, to, &at);
+        let (Some(record), Some(row), Some(stage)) = (records.get(id), typed.get(id), stages.iter().find(|s| s.id == *to)) else { continue };
+        let next = moved(&row.typed, pipeline_id, stage, &at, &today);
         write_typed(db, place, id, &next, Some(&at)).await?;
         log_opportunity(
             ctx,
             id,
             Some(&OpportunityState { typed: row.typed.clone(), shared: state_of(&record.shared()), version: record.version }),
-            &OpportunityState { typed: next, shared: state_of(&record.shared()), version: bumped.get(id).copied().unwrap_or(record.version + 1) },
+            &OpportunityState { typed: next.clone(), shared: state_of(&record.shared()), version: bumped.get(id).copied().unwrap_or(record.version + 1) },
         );
-        ctx.activity.event(event(
-            "opportunities.stage-changed",
-            id,
-            json!({ "opportunityId": id, "pipelineId": row.typed.pipeline_id, "fromStageId": row.typed.stage_id, "stageId": to }),
-        ));
+        if row.typed.status != next.status {
+            ctx.activity.event(status_event(id, &row.typed, &next));
+        }
+        won_revenue_event(ctx, id, &MetricSide::new(Some(row.typed.clone()), record.deleted_at.is_some()), &MetricSide::new(Some(next.clone()), record.deleted_at.is_some()), record.owner_id.as_deref());
+        ctx.activity.event(stage_event(id, &row.typed, &next));
     }
     Ok(())
 }
+
+pub const MOVING: &str = "SELECT count(*) AS n FROM opportunities o JOIN records r ON r.sub_account_id = o.sub_account_id AND r.account_id = o.account_id AND r.id = o.id
+  WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.contact_id = $3 AND r.deleted_at IS NULL";
 
 pub async fn follow_opportunity_merge(ctx: Ctx, place: Place, merge: RecordMerge) -> Result<(), Error> {
     let column = match merge.kind.as_str() {

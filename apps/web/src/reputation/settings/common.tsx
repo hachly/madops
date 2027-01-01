@@ -16,10 +16,10 @@ export function SectionTitle({ title, description, actions }: { title: string; d
   );
 }
 
-export function Block({ title, description, actions, children, testId, active }: { title: string; description?: string; actions?: ReactNode; children: ReactNode; testId?: string; active?: boolean }) {
+export function Block({ title, actions, children, testId, active }: { title: string; actions?: ReactNode; children: ReactNode; testId?: string; active?: boolean }) {
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-border p-4" {...(testId ? { 'data-testid': testId } : {})} {...(active === undefined ? {} : { 'data-active': active ? 'yes' : 'no' })}>
-      <SectionTitle title={title} {...(description ? { description } : {})} {...(actions ? { actions } : {})} />
+      <SectionTitle title={title} {...(actions ? { actions } : {})} />
       {children}
     </section>
   );

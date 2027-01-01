@@ -13,6 +13,7 @@ import { MemberNameRows } from '../common.tsx';
 import { ContactName, useAct } from '../../money/common.tsx';
 import { PersonName } from '../../shared/people.tsx';
 import type { Attempt, Course, Lesson } from '../types.ts';
+import { usePagedList } from '../../shared/pages.tsx';
 
 export function LessonActivity({ course, lesson }: { course: Course; lesson: Lesson }) {
   return (
@@ -30,6 +31,7 @@ export const ATTEMPT_READS = ['memberships.attempts.list', 'memberships.progress
 
 function Attempts({ lessonId }: { lessonId: string }) {
   const { t, format } = useApp();
+  const act = useAct();
   const list = useToolQuery('memberships.attempts.list', { lessonId });
   const [reviewing, setReviewing] = useState<Attempt | null>(null);
   return (
@@ -50,6 +52,10 @@ function Attempts({ lessonId }: { lessonId: string }) {
               {a.kind === 'assignment' ? (
                 <Button size="sm" variant={a.status === 'submitted' ? 'primary' : 'secondary'} onClick={() => setReviewing(a)} data-testid="attempt-review">
                   {t('portal.attempts.review')}
+                </Button>
+              ) : a.passed === false && a.retakesLeft === 0 ? (
+                <Button size="sm" onClick={() => void act({ tool: 'memberships.attempts.allow', input: { id: a.id }, done: () => t('portal.attempts.allowed'), refresh: ATTEMPT_READS })} data-testid="attempt-allow">
+                  {t('portal.attempts.allow')}
                 </Button>
               ) : null}
             </li>
@@ -157,7 +163,7 @@ function Author({ author }: { author: Post['author'] }) {
 function Comments({ lessonId }: { lessonId: string }) {
   const { t, format } = useApp();
   const act = useAct();
-  const list = useToolQuery('memberships.posts.list', { lessonId });
+  const list = usePagedList('memberships.posts.list', { lessonId });
   const [replying, setReplying] = useState<string | null>(null);
   const [reply, setReply] = useState('');
   const send = async (parentId: string) => {
@@ -234,6 +240,7 @@ function Comments({ lessonId }: { lessonId: string }) {
           ))}
         </ul>
       )}
+      {list.pager}
     </Card>
   );
 }

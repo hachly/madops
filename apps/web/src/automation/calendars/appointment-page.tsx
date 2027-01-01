@@ -31,7 +31,7 @@ function AppointmentPage({ subAccountId, bookingId }: { subAccountId: string; bo
         {t('calendars.drawer.back')}
       </Link>
       <div className="w-full max-w-2xl">
-        <AppointmentDetails id={bookingId} occurrenceDate={search.date ?? null} {...(search.at ? { at: search.at } : {})} calendars={calendars.data?.calendars ?? []} onGone={() => void navigate({ to: '/s/$subAccountId/calendars', params: { subAccountId } })} />
+        <AppointmentDetails id={bookingId} occurrenceDate={search.date ?? null} {...(search.at ? { at: search.at } : {})} calendars={calendars.data?.calendars} onGone={() => void navigate({ to: '/s/$subAccountId/calendars', params: { subAccountId } })} />
       </div>
     </div>
   );

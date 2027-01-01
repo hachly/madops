@@ -5,7 +5,7 @@
 import { useRouterState } from '@tanstack/react-router';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ApiProvider, useSession } from '../api/api-context.tsx';
-import { useBoot, useBootSession } from '../api/boot.ts';
+import { useAllowed, useBoot, useBootSession } from '../api/boot.ts';
 import { isSingleBusiness, subAccountRef, type Session, type SubAccountRef } from '../api/session.ts';
 import { useApp } from '../app-context.tsx';
 
@@ -19,23 +19,13 @@ export function AccountScope({ children }: { children: ReactNode }) {
   );
 }
 
-export interface ClientRow extends SubAccountRef {
-  brandId: string;
-  timeZone: string;
-  country: string | null;
-  currency: string;
-  clientPlanId: string | null;
-  tags: string[];
-  pausedAt: string | null;
-  deletedAt: string | null;
-  createdAt: string;
-  needsAttention: number;
+export function MayTopUp({ children }: { children: (may: boolean | undefined) => ReactNode }) {
+  return <AccountScope><AskedTopUp>{children}</AskedTopUp></AccountScope>;
 }
 
-export interface ClientsPage {
-  clients: ClientRow[];
-  cursor: string | null;
-  count: number;
+function AskedTopUp({ children }: { children: (may: boolean | undefined) => ReactNode }) {
+  const { allowed, failed } = useAllowed(['wallet.topups.create']);
+  return <>{children(failed ? false : allowed?.has('wallet.topups.create'))}</>;
 }
 
 export function useAccountStaff(): boolean | null {

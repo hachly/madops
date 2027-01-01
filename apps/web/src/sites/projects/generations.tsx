@@ -3,22 +3,14 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Notice } from '@mados/ui';
-import { useEffect, type CSSProperties } from 'react';
-import { useApi, useToolQuery } from '../../api/api-context.tsx';
+import { type CSSProperties } from 'react';
+import { useApi, useToolQuery, useEvery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { PROJECT_READS } from '../common.tsx';
 
 export type Generation = ToolOutput<'sites.generations.get'>;
 const READS = ['sites.generations.get', 'sites.generations.list', ...PROJECT_READS] as const;
-
-export function useEvery(running: boolean, refresh: () => Promise<void>): void {
-  useEffect(() => {
-    if (!running) return;
-    const every = window.setInterval(() => void refresh(), 2_000);
-    return () => window.clearInterval(every);
-  }, [running, refresh]);
-}
 
 export function Bar({ g }: { g: Generation }) {
   const percent = g.total === 0 ? 0 : Math.min(100, Math.round((g.done / g.total) * 100));

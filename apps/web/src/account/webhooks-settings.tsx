@@ -11,6 +11,7 @@ import type { MessageKey } from '../i18n/translator.ts';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard, SettingsSection } from '../settings/section.tsx';
 import { errorOf, FormDialog, Loaded, SecretOnce } from './parts.tsx';
+import { usePagedList } from '../shared/pages.tsx';
 
 interface Subscription {
   id: string;
@@ -85,6 +86,16 @@ export function WebhooksSection() {
                     }
                     aside={
                       <>
+                        {s.status === 'failing' ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => void change({ tool: 'webhooks.subscriptions.resume', input: { id: s.id }, refresh: [...READS, 'webhooks.deliveries.list'], done: () => t('webhooks.resumed') })}
+                            data-testid="webhook-resume"
+                          >
+                            {t('webhooks.resume')}
+                          </Button>
+                        ) : null}
                         <Button size="sm" variant="ghost" onClick={() => setOpen(s)} data-testid="webhook-deliveries-open">
                           {t('webhooks.deliveries')}
                         </Button>
@@ -182,16 +193,12 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (secret
 
 function DeliveriesSheet({ subscription, onClose }: { subscription: Subscription | null; onClose: () => void }) {
   const { t, format } = useApp();
-  const [limit, setLimit] = useState(50);
-  const deliveries = useToolQuery('webhooks.deliveries.list', subscription ? { subscriptionId: subscription.id, limit } : null);
+  const deliveries = usePagedList('webhooks.deliveries.list', subscription ? { subscriptionId: subscription.id, limit: 50 } : null);
   return (
     <Sheet
       open={subscription !== null}
       onOpenChange={(next) => {
-        if (!next) {
-          setLimit(50);
-          onClose();
-        }
+        if (!next) onClose();
       }}
     >
       <SheetContent title={t('webhooks.deliveries')} description={subscription?.url ?? ''} closeLabel={t('shell.close')} className="w-full overflow-y-auto sm:w-120" data-testid="webhook-deliveries">
@@ -217,11 +224,7 @@ function DeliveriesSheet({ subscription, onClose }: { subscription: Subscription
                     </li>
                   ))}
                 </ul>
-                {data.cursor !== null ? (
-                  <Button size="sm" variant="ghost" className="self-start" onClick={() => setLimit((n) => Math.min(n + 50, 200))} disabled={limit >= 200}>
-                    {t('webhooks.more')}
-                  </Button>
-                ) : null}
+                {deliveries.pager}
               </div>
             )
           }

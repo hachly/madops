@@ -30,6 +30,5 @@ SELECT m.account_id, m.id,
   FROM billing.mail m WHERE m.sent_at IS NOT NULL;
 CREATE INDEX mail_sent ON billing.mail (sent_at) WHERE sent_at IS NOT NULL;
 
--- contract: none the widened check allows every state the running release writes (sending, sent, waiting, failed) and adds one it never reads.
 ALTER TABLE billing.mail_sends DROP CONSTRAINT mail_sends_state_check;
 ALTER TABLE billing.mail_sends ADD CONSTRAINT mail_sends_state_check CHECK (state IN ('sending', 'sent', 'waiting', 'failed', 'unresolved'));

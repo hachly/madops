@@ -65,7 +65,6 @@ function queryObserver(): BridgeHandler {
     });
     try {
       const answer = client.query(sql, params);
-      // The unconnected client lets query observers wrap the Rust result without running SQL twice.
       const queue = Reflect.get(client, '_queryQueue') as { callback(error: null, result: unknown): void }[];
       queue.shift()?.callback(null, { rows, rowCount: rows.length });
       await answer;
@@ -140,6 +139,7 @@ function unexpectedError({ tool, error }: { tool: string; error: string }): { to
 export interface RustServer {
   readonly port: number;
   restart(): Promise<void>;
+  twin(): Promise<Pick<RustServer, 'harness' | 'close'>>;
   fetch(request: Request): Promise<Response>;
   harness(route: string, body?: unknown): Promise<unknown>;
   hook(module: string, name: string, input?: unknown): Promise<unknown>;
@@ -457,8 +457,8 @@ export async function startRustServer(options: { app: string; migrator: string; 
     return headers;
   }
   let pending: Promise<unknown> = Promise.resolve();
-  const harness = async (route: string, body: unknown = {}): Promise<unknown> => {
-    const answered = await send(running.port, 'POST', `/__harness/${route}`, { 'content-type': 'application/json', ...clockHeaders() }, Buffer.from(JSON.stringify(body)));
+  const harnessAt = async (port: number, route: string, body: unknown = {}): Promise<unknown> => {
+    const answered = await send(port, 'POST', `/__harness/${route}`, { 'content-type': 'application/json', ...clockHeaders() }, Buffer.from(JSON.stringify(body)));
     const text = answered.body.toString('utf8');
     if (answered.status === 500 && route.startsWith('hook/engine/')) {
       const body: unknown = JSON.parse(text);
@@ -467,6 +467,7 @@ export async function startRustServer(options: { app: string; migrator: string; 
     if (answered.status !== 200) throw new Error(`the Rust server refused harness ${route} (${answered.status}): ${text}`);
     return JSON.parse(text) as unknown;
   };
+  const harness = (route: string, body?: unknown) => harnessAt(running.port, route, body);
 
   return {
     get port() { return running.port; },
@@ -474,6 +475,10 @@ export async function startRustServer(options: { app: string; migrator: string; 
       await pending;
       await running.stop();
       running = await launch();
+    },
+    async twin() {
+      const other = await launch();
+      return { harness: (route, body) => harnessAt(other.port, route, body), close: other.stop };
     },
     async fetch(request) {
       await pending;

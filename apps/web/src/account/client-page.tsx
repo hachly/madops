@@ -6,7 +6,8 @@ import { Badge, Button, EmptyState, FieldRow, Icon, Input, Menu, MenuContent, Me
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, ArrowLeftRight, Building2, Camera, ChevronDown, History, Pause, Play, Trash2, Undo2 } from 'lucide-react';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { ApiProvider, useApi, useToolQuery } from '../api/api-context.tsx';
+import { useAllowed } from '../api/boot.ts';
 import type { ToolInput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
@@ -14,9 +15,8 @@ import { CurrencyPicker } from './currency-picker.tsx';
 import { ReadError, useSettingsChange } from '../settings/access.tsx';
 import { CopyValue, SettingsCard, SettingsCardBody, SettingsColumns, SettingsField } from '../settings/section.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
-import { useToast } from '../shell/toasts.tsx';
 import { useOpenClient } from './agency-pages.tsx';
-import { HandoverPreviewLists } from './handover-settings.tsx';
+import { HandoverCard, openOffer, receiverOf } from './handover-settings.tsx';
 import { PlanRoomHint } from './billing-settings.tsx';
 import { ClientFeatures } from './client-features.tsx';
 import { examplePhone } from '@mados/shared/phone';
@@ -26,14 +26,19 @@ import { CLIENT_READS, type ClientDetails } from './client-parts.ts';
 import { ClientPlan } from './client-plan.tsx';
 import { ClientRebilling } from './client-rebilling.tsx';
 import { LoadSnapshotDialog, SnapshotHistoryDialog } from './client-snapshot.tsx';
+import { RunningAds, useRunningAds } from './running-ads.tsx';
 import { ZonePicker } from '../shared/zone-picker.tsx';
+import { HomeChecklist } from './onboarding.tsx';
 import { AppLink, errorOf, FormDialog, SkeletonRows } from './parts.tsx';
+import { usePauseClient } from './pause-client.tsx';
+import { StaffSection } from './team-settings.tsx';
 import { CLIENT_TABS, type ClientSearch, type ClientTab } from './search.ts';
 import { laterLines, linesFrom } from './address-lines.ts';
 
 type Address = NonNullable<ClientDetails['address']>;
 type Lockable = ClientDetails['locked'][number];
-const LOCK_TOOLS = ['clients.settings.lock'] as const;
+const CHANGE_TOOLS = ['clients.settings.lock', 'clients.update', 'clients.pause', 'clients.delete'] as const;
+const TAB_READS: Partial<Record<ClientTab, string>> = { features: 'client-plans.seats.get', plan: 'client-plans.seats.get', rebilling: 'rebilling.get' };
 
 export function ClientPage() {
   const { clientId } = useParams({ strict: false });
@@ -65,19 +70,25 @@ function Client({ client }: { client: ClientDetails }) {
   const { openClient } = useOpenClient();
   const { change } = useSettingsChange();
   const search: ClientSearch = useSearch({ strict: false });
-  const tabs = client.operatingBusiness ? CLIENT_TABS.filter(id => id !== 'handover') : CLIENT_TABS;
+  const { allowed } = useAllowed(Object.values(TAB_READS));
+  const tabs = CLIENT_TABS.filter((id) => {
+    const read = TAB_READS[id];
+    return (id !== 'handover' || !client.operatingBusiness) && (read === undefined || allowed?.has(read) === true);
+  });
   const tab = tabs.find(id => id === search.tab) ?? 'details';
   const [resumeError, setResumeError] = useState<ToolCallError | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const offered = openOffer(useToolQuery('handovers.list', deleting ? { subAccountId: client.id, status: 'open' } : null).data?.handovers, client.id);
+  const ads = useRunningAds(deleting, { subAccountId: client.id });
   const [confirm, setConfirm] = useState('');
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState(false);
-  const { may, probe } = useMay(LOCK_TOOLS);
-  const mayLock = may !== undefined && mayShow(may, 'clients.settings.lock');
+  const { may, probe } = useMay(CHANGE_TOOLS);
+  const can = (tool: (typeof CHANGE_TOOLS)[number]) => may !== undefined && mayShow(may, tool);
   const trashed = client.deletedAt !== null;
   const open = (next: ClientTab) => void navigate({ to: '/agency/sub-accounts/$clientId', params: { clientId: client.id }, search: next === 'details' ? {} : { tab: next } });
 
-  const pause = () => void change({ tool: 'clients.pause', input: { id: client.id }, done: () => t('agency.client.pausedDone'), refresh: CLIENT_READS, manage: false });
+  const { pause, dialog } = usePauseClient();
   const resume = () => {
     setResumeError(null);
     void change({
@@ -124,10 +135,12 @@ function Client({ client }: { client: ClientDetails }) {
               </MenuTrigger>
               <MenuContent data-testid="client-actions-menu">
                 {trashed ? (
-                  <MenuItem onSelect={restore} data-testid="client-restore">
-                    <Icon icon={Undo2} size="sm" />
-                    {t('agency.client.restore')}
-                  </MenuItem>
+                  can('clients.delete') ? (
+                    <MenuItem onSelect={restore} data-testid="client-restore">
+                      <Icon icon={Undo2} size="sm" />
+                      {t('agency.client.restore')}
+                    </MenuItem>
+                  ) : null
                 ) : (
                   <>
                     <MenuItem onSelect={() => setLoading(true)} data-testid="client-snapshot-open">
@@ -141,13 +154,13 @@ function Client({ client }: { client: ClientDetails }) {
                     {client.operatingBusiness ? null : (
                       <>
                         <MenuSeparator />
-                        {client.pausedAt ? (
+                        {!can('clients.pause') ? null : client.pausedAt ? (
                           <MenuItem onSelect={resume} data-testid="client-resume">
                             <Icon icon={Play} size="sm" />
                             {t('agency.client.resume')}
                           </MenuItem>
                         ) : (
-                          <MenuItem onSelect={pause} data-testid="client-pause">
+                          <MenuItem onSelect={() => pause(client)} data-testid="client-pause">
                             <Icon icon={Pause} size="sm" />
                             {t('agency.client.pause')}
                           </MenuItem>
@@ -156,18 +169,22 @@ function Client({ client }: { client: ClientDetails }) {
                           <Icon icon={ArrowLeftRight} size="sm" />
                           {t('agency.client.handOver')}
                         </MenuItem>
-                        <MenuSeparator />
-                        <MenuItem
-                          className="text-danger"
-                          onSelect={() => {
-                            setConfirm('');
-                            setDeleting(true);
-                          }}
-                          data-testid="client-delete"
-                        >
-                          <Icon icon={Trash2} size="sm" />
-                          {t('agency.client.delete')}
-                        </MenuItem>
+                        {can('clients.delete') ? (
+                          <>
+                            <MenuSeparator />
+                            <MenuItem
+                              className="text-danger"
+                              onSelect={() => {
+                                setConfirm('');
+                                setDeleting(true);
+                              }}
+                              data-testid="client-delete"
+                            >
+                              <Icon icon={Trash2} size="sm" />
+                              {t('agency.client.delete')}
+                            </MenuItem>
+                          </>
+                        ) : null}
                       </>
                     )}
                   </>
@@ -183,9 +200,11 @@ function Client({ client }: { client: ClientDetails }) {
             tone="warning"
             title={t('agency.client.trashNote')}
             action={
-              <Button size="sm" onClick={restore} data-testid="client-restore-here">
-                {t('agency.client.restore')}
-              </Button>
+              can('clients.delete') ? (
+                <Button size="sm" onClick={restore} data-testid="client-restore-here">
+                  {t('agency.client.restore')}
+                </Button>
+              ) : undefined
             }
             data-testid="client-state"
           />
@@ -194,12 +213,14 @@ function Client({ client }: { client: ClientDetails }) {
             tone="warning"
             title={t('agency.client.pausedNote')}
             action={
-              <span className="flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={resume} data-testid="client-resume-here">
-                  {t('agency.client.resume')}
-                </Button>
-                <PlanRoomHint error={resumeError} path="id" />
-              </span>
+              can('clients.pause') ? (
+                <span className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" onClick={resume} data-testid="client-resume-here">
+                    {t('agency.client.resume')}
+                  </Button>
+                  <PlanRoomHint error={resumeError} path="id" />
+                </span>
+              ) : undefined
             }
             data-testid="client-state"
           />
@@ -213,10 +234,19 @@ function Client({ client }: { client: ClientDetails }) {
             ))}
           </TabsList>
           <TabsContent value="details" className="pt-6">
-            <Details client={client} mayLock={mayLock} />
+            {trashed || client.pausedAt ? null : (
+              <ApiProvider session={api.session} subAccountId={client.id}>
+                <div className="mb-6 max-w-240 empty:hidden">
+                  <HomeChecklist subAccountId={client.id} withAssistant={false} />
+                </div>
+              </ApiProvider>
+            )}
+            <fieldset className="contents" disabled={!can('clients.update')}>
+              <Details client={client} mayLock={can('clients.settings.lock')} />
+            </fieldset>
           </TabsContent>
           <TabsContent value="features" className="pt-6">
-            {trashed ? <InTrash /> : <ClientFeatures client={client} />}
+            {trashed ? <InTrash /> : <ClientFeatures client={client} mayChange={can('clients.update')} />}
           </TabsContent>
           <TabsContent value="plan" className="pt-6">
             {trashed ? <InTrash /> : <ClientPlan client={client} />}
@@ -224,12 +254,22 @@ function Client({ client }: { client: ClientDetails }) {
           <TabsContent value="rebilling" className="pt-6">
             {trashed ? <InTrash /> : <ClientRebilling client={client} />}
           </TabsContent>
+          <TabsContent value="team" className="pt-6">
+            {trashed ? (
+              <InTrash />
+            ) : (
+              <ApiProvider session={api.session} subAccountId={client.id}>
+                <StaffSection />
+              </ApiProvider>
+            )}
+          </TabsContent>
           <TabsContent value="handover" className="pt-6">
-            <Handover client={client} />
+            <HandoverCard subAccountId={client.id} />
           </TabsContent>
         </Tabs>
       </div>
       {probe}
+      {dialog}
       <LoadSnapshotDialog client={client} open={loading} onClose={() => setLoading(false)} />
       <SnapshotHistoryDialog client={client} open={history} onClose={() => setHistory(false)} />
       <FormDialog
@@ -238,25 +278,30 @@ function Client({ client }: { client: ClientDetails }) {
         testId="client-delete-dialog"
         tone="danger"
         title={t('agency.client.deleteTitle', { name: client.name })}
-        description={t('agency.client.deleteDescription')}
+        description={t('agency.client.deleteWhat')}
         submit={t('agency.client.delete')}
-        disabled={confirm !== client.name}
+        disabled={confirm !== client.name || ads.loading}
         fields={['confirmName']}
         onSubmit={async () => {
           try {
-            await api.change('clients.delete', { id: client.id, confirmName: confirm });
+            await api.change('clients.delete', { id: client.id, confirmName: confirm, ...ads.answer });
             api.cache.invalidate(...CLIENT_READS);
             void navigate({ to: '/agency/sub-accounts' });
             return null;
           } catch (caught) {
+            ads.refresh();
             return errorOf(caught);
           }
         }}
       >
         {(error) => (
-          <FieldRow label={t('agency.client.confirmName', { name: client.name })} htmlFor="confirm-name" error={error?.fieldMessage('confirmName') ?? null}>
-            <Input id="confirm-name" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" />
-          </FieldRow>
+          <>
+            <RunningAds ads={ads} leaving />
+            {offered ? <p className="text-body text-text-secondary" data-testid="client-delete-offer">{t('agency.client.deleteOffer', { to: receiverOf(offered) })}</p> : null}
+            <FieldRow label={t('agency.client.confirmName', { name: client.name })} htmlFor="confirm-name" error={error?.fieldMessage('confirmName') ?? null}>
+              <Input id="confirm-name" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" />
+            </FieldRow>
+          </>
         )}
       </FormDialog>
     </div>
@@ -332,7 +377,7 @@ function LockSwitch({ client, setting, label, mayLock }: { client: ClientDetails
   return (
     <label className="flex items-center gap-2 text-small text-text-secondary">
       <Switch checked={locked} disabled={busy} onCheckedChange={(next) => void flip(next)} aria-label={t('agency.client.lockSetting', { setting: label })} data-testid={`client-lock-${setting}`} />
-      {t('agency.client.lockedByAgency')}
+      {t(locked ? 'agency.client.lockedByAgency' : 'agency.client.lock')}
     </label>
   );
 }
@@ -416,6 +461,7 @@ function GeneralCard({ client, mayLock }: { client: ClientDetails; mayLock: bool
   const [currency, setCurrency] = useState(client.currency);
   const { save, busy, error, fieldError } = useClientSave(client);
   const trashed = client.deletedAt !== null;
+  const newHome = brandId === client.brandId ? undefined : brands.data?.brands.find((b) => b.id === brandId)?.appHost;
   const changes = {
     ...(name.trim() !== client.name ? { name: name.trim() } : {}),
     ...(brandId !== client.brandId ? { brandId } : {}),
@@ -448,7 +494,7 @@ function GeneralCard({ client, mayLock }: { client: ClientDetails; mayLock: bool
           <SettingsField label={t('agency.client.field.name')} htmlFor="detail-name" error={fieldError('name')} aside={<LockSwitch client={client} setting="name" label={t('agency.client.field.name')} mayLock={mayLock} />}>
             <Input id="detail-name" value={name} onChange={(e) => setName(e.target.value)} disabled={trashed} autoComplete="off" />
           </SettingsField>
-          <SettingsField half label={t('agency.client.field.brand')} htmlFor="detail-brand" error={fieldError('brandId')} aside={<LockSwitch client={client} setting="brand" label={t('agency.client.field.brand')} mayLock={mayLock} />}>
+          <SettingsField half label={t('agency.client.field.brand')} htmlFor="detail-brand" hint={newHome ? t('agency.client.brandAddress', { host: newHome }) : null} error={fieldError('brandId')} aside={<LockSwitch client={client} setting="brand" label={t('agency.client.field.brand')} mayLock={mayLock} />}>
             <Select value={brandId} onValueChange={setBrandId} disabled={trashed}>
               <SelectTrigger id="detail-brand">
                 <SelectValue />
@@ -541,77 +587,5 @@ function AddressCard({ client, mayLock }: { client: ClientDetails; mayLock: bool
         </SettingsCardBody>
       </SettingsCard>
     </form>
-  );
-}
-
-function Handover({ client }: { client: ClientDetails }) {
-  const { t } = useApp();
-  const api = useApi();
-  const toast = useToast();
-  const [to, setTo] = useState('');
-  const [made, setOffer] = useState<{ id: string; status: string; preview: { moves: string[]; stays: string[] } } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const open = useToolQuery('handovers.list', { subAccountId: client.id, status: 'open' });
-  const found = made ?? open.data?.handovers.find((h) => h.subAccountId === client.id) ?? null;
-  const read = useToolQuery('handovers.get', found ? { id: found.id } : null);
-  const offer = read.data && found && read.data.id === found.id ? read.data : found;
-  const start = async () => {
-    setError(null);
-    try {
-      const { data } = await api.change('handovers.start', { subAccountId: client.id, toAccountId: to.trim() });
-      setOffer(data);
-      toast({ message: t('agency.handover.offered') });
-      api.cache.invalidate('handovers.list', 'handovers.get');
-    } catch (caught) {
-      setError(errorOf(caught).message);
-    }
-  };
-  const cancel = async () => {
-    if (!offer) return;
-    try {
-      const { data } = await api.change('handovers.cancel', { id: offer.id });
-      setOffer(data);
-      toast({ message: t('agency.handover.withdrawn') });
-      api.cache.invalidate('handovers.list', 'handovers.get');
-    } catch (caught) {
-      toast({ message: errorOf(caught).message, tone: 'danger' });
-    }
-  };
-  return (
-    <SettingsCard className="max-w-200" data-testid="client-handover">
-      <div className="flex flex-col gap-4 p-6">
-        {offer ? (
-          <>
-            <div className="flex items-center gap-2">
-              <span className="text-body-medium text-text">{t('agency.handover.offer')}</span>
-              <Badge tone={offer.status === 'cancelled' ? 'neutral' : 'accent'}>{offer.status}</Badge>
-            </div>
-            <HandoverPreviewLists preview={offer.preview} />
-            {offer.status === 'open' ? (
-              <div>
-                <Button variant="danger" onClick={() => void cancel()}>
-                  {t('agency.handover.withdraw')}
-                </Button>
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <form
-            className="flex flex-wrap items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (to.trim()) void start();
-            }}
-          >
-            <FieldRow label={t('agency.handover.to')} htmlFor="handover-to" error={error} className="w-96 max-w-full">
-              <Input id="handover-to" value={to} onChange={(e) => setTo(e.target.value)} />
-            </FieldRow>
-            <Button variant="primary" type="submit" disabled={!to.trim()} data-testid="handover-start">
-              {t('agency.handover.start')}
-            </Button>
-          </form>
-        )}
-      </div>
-    </SettingsCard>
   );
 }

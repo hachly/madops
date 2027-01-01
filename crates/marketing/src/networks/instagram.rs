@@ -20,6 +20,7 @@ use super::live::{
 use super::variants::JpegOptions;
 use crate::objects::{js_number_value, js_trim, utf16_len};
 use crate::providers::{Provider, Thrown};
+use crate::networks::data;
 
 const NAME: &str = "instagram";
 const LABEL: &str = "Instagram";
@@ -162,6 +163,9 @@ fn failure(answer: &Answer, what: &str) -> Trouble {
     let coded = code.map_or_else(|| answer.status.to_string(), js_number);
     let later = retry_after(answer);
     let made = |kind: TroubleKind, message: String, retry: Option<i64>| Trouble::new(kind, message).with_code(Some(coded.clone())).with_retry_after(retry);
+    if sub == Some(492.0) {
+        return made(TroubleKind::Revoked, format!("The person who connected this account no longer has a role on its Page ({said}). Somebody who has one has to connect it."), later);
+    }
     if code == Some(190.0) || (code == Some(102.0) && sub.is_some()) {
         return made(TroubleKind::Revoked, format!("{LABEL} no longer accepts this account's sign-in ({said}). Connect it again."), later);
     }
@@ -280,10 +284,6 @@ fn post_id(id: &str, permalink: Option<&str>) -> String {
         Some(m) => format!("{id}~{}/{}", if &m[1] == "tv" { "p" } else { &m[1] }, &m[2]),
         None => id.to_owned(),
     }
-}
-
-fn data(body: &Map<String, Value>) -> Vec<Map<String, Value>> {
-    body.get("data").and_then(Value::as_array).map(|d| d.iter().map(|x| obj(x).clone()).collect()).unwrap_or_default()
 }
 
 impl Instagram {

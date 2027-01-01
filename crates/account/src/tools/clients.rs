@@ -11,28 +11,33 @@ use madops_base::ids::new_id;
 use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
 use madops_base::kit::{COPY_OVERRIDE, linked_copy, override_copy_edited};
-use madops_base::record::{EXAMPLE_ID, csv::to_csv, db_of, forbidden, invalid, json_object, kept, list_param, not_found, one, rows};
+use madops_base::record::running_ads::{self, Whose};
+use madops_base::record::{ACCOUNT_CURRENCY, EXAMPLE_ID, TRASH_DAYS, call_reach, csv::to_csv, db_of, forbidden, invalid, json_object, kept, list_param, not_found, one, rows};
 use madops_base::seams::copying::setting_id;
 use madops_base::seams::engine::due_event;
 use madops_base::shared::ai::{AI_FEATURES, AI_FEATURES_SWITCHED, ai_switch_key};
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::phone_zones::address_time_zone;
+use madops_base::shared::wall_clock::{is_named_time_zone, time_zone};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, ToolScope, UndoRule, handler};
 use madops_base::words::right_in_words;
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
+use super::accounts::{GIVE_UP_NUMBERS, give_up_numbers};
+use super::reselling::{CANCEL_FOR_CLIENT, end_before_purge, running_products};
 use super::{given, parse_int, text, texts, unique};
 use crate::limits::{NO_LIMITS, OwnLimits, applied_plan, client_limits, contacts_of, limits_in_force, plan_limits, seat_use, thousands};
-use crate::plan_store::{RUNNING_SUBSCRIPTION, load_plan, log_plan, plan_state, write_plan};
+use crate::plan_changes::kept_unless_recorded;
+use crate::plan_store::{PlanRow, RUNNING_SUBSCRIPTION, load_plan, log_plan, plan_state, write_plan};
 use crate::shapes::{
     MODULES, account_tool, business_address, client, contact_email, contact_name, contact_phone, contact_website, country_code, currency, defaults, feature_switch, id, instant,
-    lockable_setting, money, page_input, plain_address, stored_address,
+    lockable_setting, money, page_input, plain_address, stored_address, with_whole_phone,
 };
 use crate::store::{
-    BILLING_ROOM, BILLING_STATES, BOOKINGS_CHECK, BOOKINGS_FREED, ClientContact, ClientOrder, ClientRow, ClientState, DAY_MS, LiveSubscription, LoadOptions, MONEY_HELD, PURGE_DAYS,
-    WALLET_READ, account_name, all_clients, attention_by_client, change_client, client_in, client_out, default_brand, find_clients, last_staff_sign_ins, live_subscriptions,
-    load, load_client, log_client, raise_client_created, require_account_scope, require_brand, require_nothing_priced, require_owner, require_plan_room,
+    BILLING_ROOM, BILLING_STATES, BOOKINGS_CHECK, BOOKINGS_FREED, ClientContact, ClientOrder, ClientRow, ClientState, DAY_MS, LiveSubscription, LoadOptions, MONEY_HELD,
+    Attention, WALLET_READ, account_name, all_clients, attention_by_client, change_client, client_in, client_out, default_brand, find_clients, last_staff_sign_ins, live_subscriptions,
+    load, load_client, refuse_own_business, log_client, past_restoring, raise_client_created, require_account_scope, require_brand, require_nothing_priced, require_owner, require_plan_room,
     require_room_for_sub_account, same, state_of, write_client,
 };
 
@@ -40,6 +45,7 @@ const LOCK_OF: [(&str, &str); 6] = [("name", "name"), ("address", "address"), ("
 
 const PURGE_BATCH: i64 = 5_000;
 const PLAN_ASSIGN: &str = "client-plans.assign";
+const INVITE: &str = "users.invite";
 const SLICE_CLOSE: &str = "wallet.slices.close";
 const ZONE_READ: &str = "settings.get";
 
@@ -85,6 +91,11 @@ pub async fn features_of(db: &Db, features: &Map<String, Value>, client_plan_id:
         }
     }
     Ok(out)
+}
+
+pub async fn features_now(db: &Db, client: &ClientRow) -> Result<Vec<Value>, Error> {
+    let running = one(db, "SELECT public.running_client_plan(tenancy.account_id(), $1)::text AS id", &[Param::from(client.id.as_str())]).await?.and_then(|r| r.str("id"));
+    features_of(db, &client.features, running.as_deref()).await
 }
 
 pub fn plan_features(modules: &[String]) -> Vec<Value> {
@@ -159,11 +170,20 @@ pub fn check_modules(features: &Map<String, Value>, path: &str, client_plan: boo
         }
         let message = match key.strip_prefix("ai.") {
             Some(rest) => format!("There is no AI feature \"{rest}\"; they are {}.", AI_FEATURES.join(", ")),
-            None => format!("There is no module \"{key}\"."),
+            None => format!("There is no module \"{key}\"; they are {}.", MODULES.join(", ")),
         };
         return Err(invalid(&format!("{path}.{key}"), message));
     }
     Ok(())
+}
+
+pub fn plan_modules(path: &str, modules: &[String]) -> Result<Vec<String>, ToolError> {
+    if modules.is_empty() {
+        return Err(invalid(path, "Choose at least one feature."));
+    }
+    let on: Map<String, Value> = modules.iter().map(|m| (m.clone(), json!(true))).collect();
+    check_modules(&on, path, true)?;
+    Ok(if MODULES.iter().all(|m| on.contains_key(*m)) { Vec::new() } else { super::unique(modules) })
 }
 
 pub fn with_switches(state: ClientState, features: &Map<String, Value>, set_by: &str) -> ClientState {
@@ -173,6 +193,42 @@ pub fn with_switches(state: ClientState, features: &Map<String, Value>, set_by: 
         next.insert(key, json!({ "on": on, "setBy": set_by }));
     }
     ClientState { features: next, ..state }
+}
+
+pub async fn losing_marketing(db: &Db, ids: &[String], features: Option<&Map<String, Value>>) -> Result<Vec<String>, Error> {
+    let mut out = Vec::new();
+    for id in ids.iter().filter(|_| features.and_then(|f| f.get("marketing")) == Some(&json!(false))) {
+        if features_now(db, &load(db, id).await?).await?.iter().any(|f| f["module"] == "marketing" && f["on"] == true) {
+            out.push(id.clone());
+        }
+    }
+    Ok(out)
+}
+
+pub async fn refuse_new_ads(ctx: &Ctx, whose: Whose<'_>, input: &Value) -> Result<(), Error> {
+    if input["runningAds"] == "pause"
+        && let Some(still) = running_ads::still(ctx, whose).await?
+    {
+        return Err(invalid("runningAds", format!("Nothing was changed, because ads started meanwhile. {still} Try again.")).into());
+    }
+    Ok(())
+}
+
+pub async fn settle_plan_ads(ctx: &Ctx, plan: &PlanRow, modules: &[String], input: &Value) -> Result<(), Error> {
+    let marketing = |modules: &[String]| modules.is_empty() || modules.iter().any(|m| m == "marketing");
+    if !marketing(modules) && (marketing(&plan.modules) || input["runningAds"] == "pause") {
+        if input["runningAds"] != "keep" && !call_reach(db_of(ctx)?).await?.whole {
+            let said = "Ads of clients you can't see may still run, and can't be paused from here. To make the change anyway, let them go on spending (runningAds keep in client-plans.update or clients.features.set).";
+            return Err(forbidden(said, None).with_field("runningAds", said).into());
+        }
+        let whose = Whose::ClientPlan(&plan.id);
+        running_ads::settle(ctx, whose, input, "changed").await?;
+        if load_plan(db_of(ctx)?, &plan.id, true).await?.version != plan.version {
+            return Err(invalid("runningAds", "The plan was edited meanwhile, so nothing changed here. Ads that were to be paused are paused. Look at the plan and try again.").into());
+        }
+        refuse_new_ads(ctx, whose, input).await?;
+    }
+    Ok(())
 }
 
 pub fn with_tags(state: ClientState, add: &[String], remove: &[String]) -> ClientState {
@@ -215,12 +271,34 @@ async fn account_zone(ctx: &Ctx) -> Result<String, Error> {
     Ok(value.filter(|v| is_named_time_zone(v)).unwrap_or_else(|| "UTC".to_owned()))
 }
 
+pub async fn set_first_zone(ctx: &Ctx, id: &str, zone: Option<&str>) -> Result<(), Error> {
+    let db = db_of(ctx)?;
+    let zone = match zone {
+        Some(zone) => zone.to_owned(),
+        None => madops_base::record::account_zone(db, &ctx.tenant.account_id).await?,
+    };
+    db.execute("UPDATE client_settings SET time_zone = $2 WHERE account_id = tenancy.account_id() AND sub_account_id = $1", &[Param::from(id), Param::from(zone)]).await?;
+    Ok(())
+}
+
+fn address_zone(input: &Value, usual: String) -> String {
+    let address = &input["address"];
+    match address["country"].as_str().or_else(|| text(input, "country")) {
+        Some(country) => address_time_zone(country, address["region"].as_str().unwrap_or_default(), &usual),
+        None => usual,
+    }
+}
+
 fn permission(module: &'static str, action: RoleAction) -> Permission {
     Permission { module, action }
 }
 
 fn at_sub(id: &str, key: Option<&str>) -> NestedCallOptions {
     NestedCallOptions { sub_account_id: Some(id.to_owned()), key: key.map(str::to_owned), ..NestedCallOptions::default() }
+}
+
+fn rights_now() -> NestedCallOptions {
+    NestedCallOptions { rights_now: true, ..NestedCallOptions::default() }
 }
 
 async fn open_business(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -235,6 +313,7 @@ async fn open_business(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     if row.and_then(|r| r.bool("made")) != Some(true) {
         return Ok(kept(&ctx, answer));
     }
+    set_first_zone(&ctx, &business_id, None).await?;
     raise_client_created(&ctx, &business_id);
     Ok(answer)
 }
@@ -257,22 +336,13 @@ fn open_business_tool() -> Tool {
     })
 }
 
-fn bad_zone(input: &Value) -> Result<(), ToolError> {
-    if let Some(zone) = text(input, "timeZone") {
-        if !is_named_time_zone(zone) {
-            return Err(invalid("timeZone", format!("{zone} is not a named time zone, such as Europe/London.")));
-        }
-    }
-    Ok(())
-}
-
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     require_account_scope(&ctx, Some("Sub-accounts are created by the Account"))?;
     let db = db_of(&ctx)?;
-    bad_zone(&input)?;
+    let input = with_whole_phone(input, None)?;
     let time_zone = match text(&input, "timeZone") {
         Some(zone) => zone.to_owned(),
-        None => account_zone(&ctx).await?,
+        None => address_zone(&input, account_zone(&ctx).await?),
     };
     require_room_for_sub_account(&ctx, "name").await?;
     let brand_id = match text(&input, "brandId") {
@@ -292,7 +362,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let now = ctx.now();
     let currency = match text(&input, "currency") {
         Some(c) => c.to_owned(),
-        None => one(db, "SELECT currency FROM accounts WHERE id = tenancy.account_id()", &[]).await?.and_then(|r| r.str("currency")).unwrap_or_else(|| "USD".to_owned()),
+        None => one(db, &format!("SELECT {ACCOUNT_CURRENCY} AS currency"), &[]).await?.and_then(|r| r.str("currency")).unwrap_or_else(|| "USD".to_owned()),
     };
     let name = text(&input, "name").unwrap_or_default().to_owned();
     let country = text(&input, "country").map(str::to_owned);
@@ -326,14 +396,6 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         (None, Some(starter)) => Some(("starterId", json!({ "starterId": starter, "subAccountIds": [sub_id] }))),
         (None, None) => None,
     };
-    if let Some((field, from)) = source {
-        if let CallResult::Err(error) = ctx.tools().call("snapshots.apply", from).await? {
-            if error.code == ErrorCode::ApprovalRequired {
-                return Err(error.into());
-            }
-            return Err(invalid(field, format!("The Snapshot could not be applied: {}", error.message)).into());
-        }
-    }
     if !state.address.is_null() || !same(&state.contact.to_json(), &ClientContact::default().to_json()) {
         db.query(
             "UPDATE client_settings SET address = $2, contact = $3 WHERE sub_account_id = $1 AND account_id = tenancy.account_id()",
@@ -341,18 +403,34 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .await?;
     }
+    if let Some((field, from)) = source {
+        if let CallResult::Err(error) = ctx.tools().call_with("snapshots.apply", from, rights_now()).await? {
+            if error.code == ErrorCode::ApprovalRequired {
+                return Err(error.into());
+            }
+            return Err(invalid(field, format!("The Snapshot could not be applied: {}", error.message)).into());
+        }
+    }
     log_client(&ctx, &sub_id, None, (Some(&state), 1), false);
     raise_client_created(&ctx, &sub_id);
-    let mut payment_request_url = Value::Null;
+    let invites = input.get("inviteAdmin") == Some(&Value::Bool(true));
+    if invites {
+        let Some(email) = text(&input, "email") else { return Err(invalid("email", "Give the email address to invite.").into()) };
+        let asked = json!({ "email": email, "role": { "builtIn": "admin" }, "expectedSeatPrice": null });
+        if let CallResult::Err(error) = ctx.tools().call_with(INVITE, asked, NestedCallOptions { sub_account_id: Some(sub_id.clone()), ..rights_now() }).await? {
+            return Err(error.into());
+        }
+    }
+    let mut started = json!({ "paymentRequestUrl": null, "trialDays": 0, "setupFee": null });
     if let Some(plan_id) = text(&input, "clientPlanId") {
-        match ctx.tools().call(PLAN_ASSIGN, json!({ "subAccountId": sub_id, "clientPlanId": plan_id })).await? {
+        match ctx.tools().call_with(PLAN_ASSIGN, json!({ "subAccountId": sub_id, "clientPlanId": plan_id }), rights_now()).await? {
             CallResult::Err(error) => {
                 if error.code == ErrorCode::ApprovalRequired || error.code == ErrorCode::Forbidden {
                     return Err(error.into());
                 }
                 return Err(invalid("clientPlanId", format!("The Sub-account could not start on the Client plan, so it was not created: {}", error.message)).into());
             }
-            CallResult::Ok { data, .. } => payment_request_url = data.get("paymentRequestUrl").cloned().unwrap_or(Value::Null),
+            CallResult::Ok { data, .. } => started = data,
         }
     }
     Ok(json!({
@@ -367,20 +445,23 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "pausedAt": null,
         "deletedAt": null,
         "createdAt": iso_ms(now),
-        "paymentRequestUrl": payment_request_url,
+        "paymentRequestUrl": started["paymentRequestUrl"],
+        "trialDays": started["trialDays"],
+        "setupFee": started["setupFee"],
+        "invited": invites,
     }))
 }
 
 fn create_tool() -> Tool {
     account_tool(Tool {
         name: "clients.create",
-        calls: Some(Calls::Only(vec!["snapshots.apply", PLAN_ASSIGN])),
+        calls: Some(Calls::Only(vec!["snapshots.apply", PLAN_ASSIGN, INVITE])),
         title: "Create a Sub-account",
-        description: "Creates a Sub-account for a client, in a Brand of the Account (absent: the default Brand), with its time zone (absent: the Account's default, Settings' general.time-zone at Account scope, else UTC), country and currency (absent: the one the Account's sign-up chose, else US dollars; clients.update changes it only while nothing is priced or paid in it), and optionally its address and contact details (phone, website, email, the name to ask for; nobody is invited or emailed). Given a Client plan (clientPlanId) it starts on it as client-plans.assign does and answers the payment request's page (paymentRequestUrl); when the plan cannot be started, nothing is created. It can start from one of the Account's Snapshots (snapshotId) or a starter Snapshot for its kind of business (starterId, from snapshots.starters.list). The Account's Plan limits how many Sub-accounts it may have.",
+        description: "Creates a Sub-account for a client, in a Brand of the Account (absent: the default Brand), with its time zone (absent: the one its address or country is in, else the Account's default, Settings' general.time-zone at Account scope, else UTC), country and currency (absent: the Account's own business's, else the one its sign-up chose, else US dollars; clients.update changes it only while nothing is priced or paid in it), and optionally its address and contact details (phone, website, email, the name to ask for; nobody is emailed unless inviteAdmin asks for it). With inviteAdmin, the person at email is invited as the Sub-account's Admin, as users.invite does; when they cannot be, nothing is created. Given a Client plan (clientPlanId) it starts on it as client-plans.assign does and answers the payment request's page (paymentRequestUrl), its free trial (trialDays) and its setup fee (setupFee); when the plan cannot be started, nothing is created. It can start from one of the Account's Snapshots (snapshotId) or a starter Snapshot for its kind of business (starterId, from snapshots.starters.list). The Account's Plan limits how many Sub-accounts it may have.",
         input: z::object([
             ("name", z::string().trim().min(1)),
             ("brandId", id().optional()),
-            ("timeZone", z::string().optional()),
+            ("timeZone", time_zone().optional()),
             ("country", country_code().optional()),
             ("currency", currency().optional()),
             ("address", business_address().optional()),
@@ -388,11 +469,18 @@ fn create_tool() -> Tool {
             ("website", contact_website().optional()),
             ("email", contact_email().optional()),
             ("contactName", contact_name().optional()),
+            ("inviteAdmin", z::boolean().optional()),
             ("clientPlanId", id().optional()),
             ("snapshotId", id().optional()),
             ("starterId", z::string().trim().min(1).optional()),
         ]),
-        output: client().extend([("paymentRequestUrl", z::url().nullable())]),
+        output: client().extend([
+            ("paymentRequestUrl", madops_base::bearer::bearer_text(z::url()).nullable()),
+            ("trialDays", z::number().int()),
+            ("setupFee", money().nullable()),
+            ("invited", z::boolean()),
+        ]),
+        not_shown_once: vec!["paymentRequestUrl"],
         tables: vec!["sub_accounts", "client_settings", "user_reach"],
         action_class: ActionClass::Reversible,
         permission: permission("clients", RoleAction::Create),
@@ -410,7 +498,6 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if in_session && ctx.tenant.sub_account_id.as_deref() != Some(id.as_str()) {
         return Err(not_found().into());
     }
-    bad_zone(&input)?;
     if let Some(brand) = text(&input, "brandId") {
         if in_session {
             return Err(ToolError::new(ErrorCode::Forbidden, format!("{} manages which Brand this Sub-account is in.", account_name(db).await?)).into());
@@ -424,6 +511,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let before = load_client(db, &id, LoadOptions { lock: true, trash: false }).await?;
+    let input = with_whole_phone(input, before.address.get("country").and_then(Value::as_str).or(before.country.as_deref()))?;
     if in_session {
         let locked: Vec<&str> =
             LOCK_OF.iter().filter(|(field, setting)| given(&input, field) && before.locked.iter().any(|l| l == setting)).map(|(field, _)| *field).collect();
@@ -501,7 +589,7 @@ fn update_tool() -> Tool {
             ("id", id()),
             ("name", z::string().trim().min(1).optional()),
             ("brandId", id().optional()),
-            ("timeZone", z::string().optional()),
+            ("timeZone", time_zone().optional()),
             ("country", country_code().optional()),
             ("currency", currency().optional()),
             ("address", business_address().optional()),
@@ -589,7 +677,8 @@ fn billing() -> Schema {
     ])
 }
 
-const SORTS: [&str; 5] = ["name", "createdAt", "lastStaffSignInAt", "billingState", "nextChargeAt"];
+const SORTS: [&str; 6] = ["name", "createdAt", "lastStaffSignInAt", "billingState", "nextChargeAt", NEEDS_ATTENTION];
+const NEEDS_ATTENTION: &str = "needsAttention";
 
 fn list_filters() -> Vec<(&'static str, Schema)> {
     vec![
@@ -611,6 +700,17 @@ struct Matching {
     c: ClientRow,
     signed_in: Option<String>,
     billing: Option<Value>,
+    attention: Attention,
+}
+
+async fn with_attention(ctx: &Ctx, mut matching: Vec<Matching>) -> Result<Vec<Matching>, Error> {
+    if !matching.is_empty() {
+        let mut found = attention_by_client(ctx, &matching.iter().map(|m| &m.c).collect::<Vec<_>>()).await?;
+        for m in &mut matching {
+            m.attention = found.remove(&m.c.id).unwrap_or_default();
+        }
+    }
+    Ok(matching)
 }
 
 fn billing_of(c: &ClientRow, subscriptions: Option<&BTreeMap<String, LiveSubscription>>) -> Option<Value> {
@@ -664,7 +764,7 @@ async fn matching_clients(input: &Value, ctx: &Ctx) -> Result<Vec<Matching>, Err
         .map(|c| {
             let signed_in = sign_ins.get(&c.id).cloned();
             let billing = billing_of(&c, subscriptions.as_ref());
-            Matching { c, signed_in, billing }
+            Matching { c, signed_in, billing, attention: Attention::default() }
         })
         .filter(|m| {
             let c = &m.c;
@@ -680,6 +780,9 @@ async fn matching_clients(input: &Value, ctx: &Ctx) -> Result<Vec<Matching>, Err
         })
         .collect();
     let desc = text(input, "direction") == Some("desc");
+    if sort == Some(NEEDS_ATTENTION) {
+        matching = with_attention(ctx, matching).await?;
+    }
     match sort {
         Some(sort) if sort != "name" => {
             let key = |row: &Matching| -> Option<i64> {
@@ -690,6 +793,7 @@ async fn matching_clients(input: &Value, ctx: &Ctx) -> Result<Vec<Matching>, Err
                         let state = b.get("state").and_then(Value::as_str).unwrap_or_default();
                         BILLING_STATES.iter().position(|s| *s == state).map_or(-1, |i| i as i64)
                     }),
+                    NEEDS_ATTENTION => Some(row.attention.count * 2 + i64::from(row.attention.reason.is_some())),
                     _ => row.billing.as_ref().and_then(|b| b.get("nextChargeAt")).and_then(Value::as_str).filter(|s| !s.is_empty()).and_then(ms),
                 }
             };
@@ -745,12 +849,37 @@ fn trash_names_tool() -> Tool {
     })
 }
 
+async fn zone_of_address(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let (country, region) = (text(&input, "country").unwrap_or_default(), text(&input, "region").unwrap_or_default());
+    Ok(json!({ "timeZone": address_time_zone(country, region, &account_zone(&ctx).await?) }))
+}
+
+fn time_zone_tool() -> Tool {
+    account_tool(Tool {
+        name: "clients.time-zone.get",
+        title: "Which time zone an address is in",
+        description: "The time zone clients.create gives a Sub-account at this address when none is named: the country's, or the one of its state or region where a country has several.",
+        input: z::object([("country", country_code()), ("region", z::string().max(200).optional().describe("Its state or region, as written."))]),
+        output: z::object([("timeZone", z::string())]),
+        tables: vec![],
+        includes: vec![ZONE_READ],
+        action_class: ActionClass::Read,
+        permission: permission("clients", RoleAction::Create),
+        examples: vec![json!({ "country": "US", "region": "Ohio" })],
+        handler: handler(zone_of_address),
+        ..defaults()
+    })
+}
+
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let matching = matching_clients(&input, &ctx).await?;
     let offset = text(&input, "cursor").map_or(Some(0), parse_int).unwrap_or(0).max(0) as usize;
     let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50) as usize;
-    let page: Vec<&Matching> = matching.iter().skip(offset).take(limit).collect();
-    let attention = if page.is_empty() { BTreeMap::new() } else { attention_by_client(&ctx).await? };
+    let count = matching.len();
+    let mut page: Vec<Matching> = matching.into_iter().skip(offset).take(limit).collect();
+    if text(&input, "sort") != Some(NEEDS_ATTENTION) {
+        page = with_attention(&ctx, page).await?;
+    }
     let clients: Vec<Value> = page
         .iter()
         .map(|m| {
@@ -761,7 +890,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             with_fields(
                 out,
                 [
-                    ("needsAttention", json!(attention.get(&m.c.id).copied().unwrap_or(0))),
+                    ("needsAttention", json!(m.attention.count)),
+                    ("attentionReason", json!(m.attention.reason)),
                     ("lastStaffSignInAt", json!(m.signed_in)),
                     ("billing", m.billing.clone().unwrap_or(Value::Null)),
                     ("phone", json!(m.c.contact.phone)),
@@ -772,8 +902,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .collect();
     Ok(json!({
         "clients": clients,
-        "cursor": if offset + limit < matching.len() { Value::String((offset + limit).to_string()) } else { Value::Null },
-        "count": matching.len(),
+        "cursor": if offset + limit < count { Value::String((offset + limit).to_string()) } else { Value::Null },
+        "count": count,
     }))
 }
 
@@ -783,7 +913,7 @@ fn list_tool() -> Tool {
         title: "List Sub-accounts",
         mcp_core: true,
         lists_places: true,
-        description: "Use this to list the Sub-accounts you can reach, searchable by name (q) and filtered by Brand, Client plan, tag or paused, with each one's id, contact phone and email, and Needs attention count. Their ids or names are what sub_account takes.",
+        description: "Use this to list the Sub-accounts you can reach, searchable by name (q) and filtered by Brand, Client plan, tag or paused, with each one's id, contact phone and email, Needs attention count and why it needs a look (attentionReason). Their ids or names are what sub_account takes.",
         input: madops_base::kit::list_query::with_query(page_input().extend(list_filters()), "q"),
         output: z::object([
             (
@@ -791,6 +921,7 @@ fn list_tool() -> Tool {
                 z::array(client().extend([
                     ("operatingBusiness", z::literal(true).optional()),
                     ("needsAttention", z::number().int()),
+                    ("attentionReason", z::string().nullable()),
                     ("lastStaffSignInAt", instant().nullable()),
                     ("billing", billing().nullable()),
                     ("phone", z::string().nullable()),
@@ -981,9 +1112,11 @@ async fn features(input: Value, ctx: Ctx) -> Result<Value, Error> {
             v.sort_by(|a, b| madops_base::json::js_cmp(a, b));
             json!(v)
         };
+        settle_plan_ads(&ctx, &plan, &modules, &input).await?;
         if same(&sorted(&start), &sorted(&modules)) {
-            return Ok(kept(&ctx, json!({ "features": plan_features(&modules) })));
+            return Ok(kept(&ctx, json!({ "features": plan_features(&plan.modules) })));
         }
+        let modules = plan_modules("features", &modules)?;
         let before = plan_state(&plan);
         let next = crate::plan_store::PlanState { modules: modules.clone(), ..before.clone() };
         let version = write_plan(db, &plan.id, &next).await?;
@@ -997,7 +1130,7 @@ async fn features(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let before = load_client(db, &id, LoadOptions { lock: true, trash: false }).await?;
     if in_session {
-        let current = features_of(db, &before.features, before.client_plan_id.as_deref()).await?;
+        let current = features_now(db, &before).await?;
         let managed: Vec<String> = feature_keys(&wanted)
             .into_iter()
             .filter(|m| current.iter().find(|f| f.get("module").and_then(Value::as_str) == Some(m.as_str())).and_then(|f| f.get("subAccountMayChange")) == Some(&Value::Bool(false)))
@@ -1007,6 +1140,12 @@ async fn features(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let set_by = if in_session { "sub-account" } else { "account" };
+    if !in_session {
+        let losing = losing_marketing(db, std::slice::from_ref(&id), Some(&wanted)).await?;
+        running_ads::settle(&ctx, Whose::SubAccounts(&losing), &input, "changed").await?;
+    } else if given(&input, "runningAds") {
+        return Err(invalid("runningAds", "Only the Account says what becomes of the ads that still run.").into());
+    }
     let after = change_client(&ctx, db, &id, |c| Ok(with_switches(state_of(c), &wanted, set_by)), false).await?;
     let mut switches = Vec::new();
     for feature in AI_FEATURES {
@@ -1023,17 +1162,18 @@ async fn features(input: Value, ctx: Ctx) -> Result<Value, Error> {
         event.sub_account = LinePlace::of(Some(id.clone()));
         ctx.activity.event(event);
     }
-    Ok(json!({ "features": features_of(db, &after.features, after.client_plan_id.as_deref()).await? }))
+    Ok(json!({ "features": features_now(db, &after).await? }))
 }
 
 fn features_tool() -> Tool {
     account_tool(Tool {
         name: "clients.features.set",
         title: "Switch modules for a Sub-account",
-        description: "Switches modules on or off for a Sub-account or a Client plan, by the key the menu names them (contacts, conversations, opportunities, calendars, projects, payments and so on), and a Sub-account's AI features by `ai.<feature>` (ai.drafting, ai.routines and so on). A switch on a Sub-account wins over its Client plan's. From a Sub-account session its own Admins change only what the Account left to them. The output lists every module's switch for the target.",
+        description: "Switches modules on or off for a Sub-account or a Client plan, by the key the menu names them (contacts, conversations, opportunities, calendars, projects, payments and so on), and a Sub-account's AI features by `ai.<feature>` (ai.drafting, ai.routines and so on). A switch on a Sub-account wins over its Client plan's. From a Sub-account session its own Admins change only what the Account left to them. From the Account, while Ad campaigns made here still run in a Sub-account, or in those on the Client plan, runningAds says whether they are paused before its Marketing goes off; without it that is refused and names them, and switching it on again resumes none. The output lists every module's switch for the target.",
         input: z::object([
             ("target", z::union(vec![z::object([("subAccountId", id())]), z::object([("clientPlanId", id())])])),
             ("features", z::record(z::string(), z::boolean())),
+            ("runningAds", running_ads::choice()),
         ]),
         output: z::object([("features", z::array(feature_switch()))]),
         scope: ToolScope::Either,
@@ -1041,6 +1181,8 @@ fn features_tool() -> Tool {
         tables: vec!["client_settings", "client_plans"],
         action_class: ActionClass::Reversible,
         permission: permission("clients", RoleAction::Edit),
+        includes: vec![running_ads::RUNNING, running_ads::PAUSE[0], running_ads::PAUSE[1], running_ads::PAUSE[2]],
+        nested_authority: Some(true),
         examples: vec![json!({ "target": { "subAccountId": EXAMPLE_ID }, "features": { "opportunities": false } })],
         handler: handler(features),
         ..defaults()
@@ -1123,6 +1265,8 @@ async fn pause(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if before.paused_at.is_some() {
         return Ok(kept(&ctx, client_out(&before)));
     }
+    refuse_own_business(&before)?;
+    running_ads::settle(&ctx, Whose::SubAccounts(std::slice::from_ref(&id)), &input, "paused").await?;
     let at = iso_ms(ctx.now());
     Ok(client_out(&change_client(&ctx, db, &id, |c| Ok(ClientState { paused_at: Some(at), ..state_of(c) }), false).await?))
 }
@@ -1135,12 +1279,15 @@ fn pause_tool() -> Tool {
     account_tool(Tool {
         name: "clients.pause",
         title: "Pause a Sub-account",
-        description: "Pauses a Sub-account: its own staff are signed out and its sends stop, while Account staff can still open it. Nothing is deleted. clients.resume starts it again.",
-        input: z::object([("id", id())]),
+        description: "Pauses a Sub-account: its own staff are signed out and its sends stop, while Account staff can still open it. Nothing is deleted. While Ad campaigns made here still run, runningAds says whether they are paused first; without it the pause is refused and names them. clients.resume starts it again, and resumes no ad.",
+        input: z::object([("id", id()), ("runningAds", running_ads::choice())]),
         output: client(),
         tables: vec!["client_settings"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission("clients", RoleAction::Edit),
+        includes: vec![running_ads::RUNNING, running_ads::PAUSE[0], running_ads::PAUSE[1], running_ads::PAUSE[2]],
+        nested_authority: Some(true),
         examples: vec![example()],
         handler: handler(pause),
         ..defaults()
@@ -1179,7 +1326,32 @@ fn resume_tool() -> Tool {
 }
 
 fn purge_at(deleted_at: &str) -> String {
-    iso_ms(date_parse(deleted_at).unwrap_or(0) + PURGE_DAYS * DAY_MS)
+    iso_ms(date_parse(deleted_at).unwrap_or(0) + TRASH_DAYS * DAY_MS)
+}
+
+async fn still_paying(db: &Db, id: &str, name: &str) -> Result<Option<ToolError>, Error> {
+    let plan = one(
+        db,
+        "SELECT 1 FROM plan_subscriptions WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND status = ANY ($2::text[])",
+        &[Param::from(id), Param::array(&RUNNING_SUBSCRIPTION)],
+    )
+    .await?;
+    if plan.is_some() {
+        return Ok(Some(invalid("id", format!("{name} has an active Client plan subscription; cancel the subscription first."))));
+    }
+    Ok(running_products(db, Some(id)).await?.first().map(|(_, products)| {
+        let what = if products.len() > 1 { "active subscriptions to the resold products" } else { "an active subscription to the resold product" };
+        let end = if products.len() > 1 { "the subscriptions" } else { "the subscription" };
+        invalid("id", format!("{name} has {what} {}; cancel {end} under Reselling first.", products.join(", "))).with_next(CANCEL_FOR_CLIENT)
+    }))
+}
+
+pub(super) async fn still_runs(ctx: &Ctx, db: &Db, id: &str) -> Result<Option<String>, Error> {
+    let before = load_client(db, id, LoadOptions { lock: true, trash: false }).await?;
+    match still_paying(db, id, &before.name).await? {
+        Some(paying) => Ok(Some(paying.message)),
+        None => running_ads::still(ctx, Whose::SubAccounts(&[id.to_owned()])).await,
+    }
 }
 
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1192,43 +1364,45 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if madops_base::shared::js::trim(text(&input, "confirmName").unwrap_or_default()) != before.name {
         return Err(invalid("confirmName", format!("Type the Sub-account's name, {}, to delete it.", before.name)).into());
     }
-    let paying = one(
-        db,
-        "SELECT 1 FROM plan_subscriptions WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND status = ANY ($2::text[])",
-        &[Param::from(id.as_str()), Param::array(&RUNNING_SUBSCRIPTION)],
-    )
-    .await?;
-    if paying.is_some() {
-        return Err(invalid("id", format!("{} has an active Client plan subscription; cancel the subscription first.", before.name)).into());
+    if let Some(paying) = still_paying(db, &id, &before.name).await? {
+        return Err(paying.into());
     }
-    ctx.tools().call_with(BOOKINGS_FREED, json!({}), at_sub(&id, Some("bookings-freed"))).await?;
+    refuse_own_business(&before)?;
+    running_ads::settle(&ctx, Whose::SubAccounts(std::slice::from_ref(&id)), &input, "deleted").await?;
+    let after = to_trash(&ctx, db, &id).await?;
+    let at = after.deleted_at.as_deref().map(purge_at);
+    Ok(with_fields(client_out(&after), [("purgeAt", json!(at))]))
+}
+
+pub(super) async fn to_trash(ctx: &Ctx, db: &Db, id: &str) -> Result<ClientRow, Error> {
+    super::accounts::withdraw_open(ctx, db, id).await?;
+    ctx.tools().call_with(BOOKINGS_FREED, json!({}), at_sub(id, Some("bookings-freed"))).await?;
     let now = iso_ms(database_now(db).await?);
-    let after = change_client(
-        &ctx,
+    change_client(
+        ctx,
         db,
-        &id,
+        id,
         |c| {
             let paused_at = c.paused_at.clone().or_else(|| Some(now.clone()));
             Ok(ClientState { deleted_at: Some(now.clone()), paused_at, ..state_of(c) })
         },
         true,
     )
-    .await?;
-    Ok(with_fields(client_out(&after), [("purgeAt", json!(purge_at(&now)))]))
+    .await
 }
 
 fn remove_tool() -> Tool {
     account_tool(Tool {
         name: "clients.delete",
         title: "Delete a Sub-account to the trash",
-        description: "Moves a Sub-account to the Account's trash and pauses it; it is purged 30 days later unless restored. confirmName must be its name. A Sub-account with an active Client plan subscription is refused until it is cancelled.",
-        input: z::object([("id", id()), ("confirmName", z::string())]),
+        description: "Moves a Sub-account to the Account's trash and pauses it; it is purged 90 days later unless restored, and the phone numbers bought or moved here are given up for good then. confirmName must be its name. A Sub-account with an active subscription to a Client plan or a resold product is refused until it is cancelled (client-plans.cancel; reselling.cancel in the Sub-account). Its open handover offer ends, and whoever it was made to is told. While Ad campaigns made here still run, runningAds says whether they are paused first; without it the deletion is refused and names them. Restoring resumes none.",
+        input: z::object([("id", id()), ("confirmName", z::string()), ("runningAds", running_ads::choice())]),
         output: client().extend([("purgeAt", instant().nullable())]),
-        tables: vec!["client_settings"],
+        tables: vec!["client_settings", "handovers"],
         action_class: ActionClass::Reversible,
         sensitive: Some(Sensitivity::always(SensitiveKind::BulkDelete)),
         permission: permission("clients", RoleAction::Delete),
-        includes: vec![BOOKINGS_FREED],
+        includes: vec![BOOKINGS_FREED, running_ads::RUNNING, running_ads::PAUSE[0], running_ads::PAUSE[1], running_ads::PAUSE[2]],
         nested_authority: Some(true),
         examples: vec![json!({ "id": EXAMPLE_ID, "confirmName": "Cedar" })],
         handler: handler(remove),
@@ -1240,8 +1414,10 @@ async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let id = text(&input, "id").unwrap_or_default().to_owned();
     let before = load_client(db, &id, LoadOptions { lock: true, trash: true }).await?;
-    let Some(deleted_at) = &before.deleted_at else { return Ok(kept(&ctx, client_out(&before))) };
-    if date_parse(deleted_at).unwrap_or(0) + PURGE_DAYS * DAY_MS < database_now(db).await? {
+    if before.deleted_at.is_none() {
+        return Ok(kept(&ctx, client_out(&before)));
+    }
+    if past_restoring(db, &id).await? {
         return Err(not_found().into());
     }
     let at = iso_ms(ctx.now());
@@ -1279,14 +1455,16 @@ fn restore_tool() -> Tool {
 }
 
 async fn purge(_input: Value, ctx: Ctx) -> Result<Value, Error> {
-    if let CallResult::Err(error) = ctx.tools().call(SLICE_CLOSE, json!({ "inTrashDays": PURGE_DAYS })).await? {
+    let mut left = give_up_numbers(&ctx).await?;
+    left.waiting.extend(end_before_purge(&ctx).await?);
+    if let CallResult::Err(error) = ctx.tools().call(SLICE_CLOSE, json!({ "inTrashDays": TRASH_DAYS })).await? {
         if error.code != ErrorCode::UnknownTool {
             return Err(error.into());
         }
     }
-    let purged = madops_base::kit::purge_deleted_sub_accounts(db_of(&ctx)?, PURGE_BATCH).await?;
+    let purged = madops_base::kit::purge_deleted_sub_accounts(db_of(&ctx)?, PURGE_BATCH, &left.waiting).await?;
     if purged == 0 {
-        return Ok(kept(&ctx, json!({ "purged": 0 })));
+        return left.stuck().map_or_else(|| Ok(kept_unless_recorded(&ctx, json!({ "purged": 0 }))), Err);
     }
     ctx.activity.event(BusinessEventInput::new("clients.trash.purged", json_object(&json!({ "rows": purged }))));
     Ok(json!({ "purged": purged }))
@@ -1296,7 +1474,7 @@ fn purge_tool() -> Tool {
     account_tool(Tool {
         name: "clients.trash.purge",
         title: "Purge the Account's trashed Sub-accounts",
-        description: "For the platform's timers only: the Sub-accounts 30 days or more in this Account's trash, by the database's clock, are purged for good with all their data in every module, 5000 rows a run; only the financial records and opt-outs the law requires stay. Nothing purged can be restored.",
+        description: "For the platform's timers only: the Sub-accounts 90 days or more in this Account's trash, by the database's clock, are purged for good with all their data in every module, 5000 rows a run, each once its phone numbers are given up at the carrier (phone-numbers.give-up) and its Client plan and resold products ended at the payment provider; only the financial records and opt-outs the law requires stay. Nothing purged can be restored.",
         input: due_event(),
         output: z::object([("purged", z::number().int().nonnegative())]),
         tables: vec!["sub_accounts", "client_settings"],
@@ -1304,7 +1482,7 @@ fn purge_tool() -> Tool {
         principals: vec![PrincipalKind::System],
         purges: true,
         permission: permission("clients", RoleAction::Delete),
-        includes: vec![SLICE_CLOSE],
+        includes: vec![SLICE_CLOSE, GIVE_UP_NUMBERS],
         examples: vec![json!({
             "eventId": EXAMPLE_ID,
             "type": "clients.trash-purge",
@@ -1327,6 +1505,7 @@ pub fn tools() -> Vec<Tool> {
         get_tool(),
         list_tool(),
         trash_names_tool(),
+        time_zone_tool(),
         export_tool(),
         lock_tool(),
         tag_tool(true),

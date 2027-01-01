@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::util::migrator;
+use madops_base::json::string_of as text_of;
 
 pub const RELAY_BACKUP: &str = "relay-backup";
 pub const RELAY_CONNECTION: &str = "relay-connection";
@@ -67,6 +68,9 @@ pub struct LinkOptions {
     pub own: BTreeMap<RelayProvider, bool>,
     #[serde(default)]
     pub hook_base: Option<String>,
+    #[cfg(feature = "harness")]
+    #[serde(default)]
+    pub providers: BTreeMap<RelayProvider, bool>,
 }
 
 enum Source {
@@ -128,10 +132,6 @@ pub fn providers_of(value: Option<&Value>) -> BTreeMap<RelayProvider, bool> {
     out
 }
 
-fn text_of(data: &Value, key: &str) -> Option<String> {
-    data.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
 async fn opened(row: &Row) -> Result<Option<RelayLinkState>, Error> {
     let data = row.value("data");
     if data.get("status").and_then(Value::as_str) != Some("connected") {
@@ -185,10 +185,11 @@ struct LinkFetch {
 #[cfg(feature = "harness")]
 #[async_trait]
 impl RelayFetch for LinkFetch {
-    async fn fetch(&self, request: madops_base::seams::relay::FetchRequest) -> Result<madops_base::seams::relay::FetchResponse, Error> {
-        let asked = serde_json::to_value(&request).map_err(|e| Error::other(e.to_string()))?;
-        let answer = madops_base::seams::networks::bridge::call(self.bridge.as_ref(), "fakes/relayLink/fetch", vec![asked]).await.map_err(|thrown| Error::other(thrown.message))?;
-        serde_json::from_value(answer).map_err(|e| Error::other(format!("fakes/relayLink/fetch: the harness answered in another shape: {e}")))
+    async fn fetch(&self, request: madops_base::seams::relay::FetchRequest) -> Result<madops_base::seams::relay::FetchResponse, madops_base::seams::networks::Unreached> {
+        use madops_base::seams::relay::unanswered;
+        let asked = serde_json::to_value(&request).map_err(unanswered)?;
+        let answer = madops_base::seams::networks::bridge::call(self.bridge.as_ref(), "fakes/relayLink/fetch", vec![asked]).await.map_err(|thrown| unanswered(thrown.message))?;
+        serde_json::from_value(answer).map_err(|e| unanswered(format!("fakes/relayLink/fetch: the harness answered in another shape: {e}")))
     }
 }
 
@@ -236,7 +237,7 @@ impl PlatformRelayLink {
         live.known = true;
         if let Some(fixed) = &options.fixed {
             live.fixed = true;
-            live.state = Some(fixed_state(fixed));
+            live.state = Some(RelayLinkState { providers: options.providers.clone(), ..fixed_state(fixed) });
         }
     }
 
@@ -247,6 +248,8 @@ impl PlatformRelayLink {
                 default_url: default_url.clone(),
                 own: relay_own(&self.platform.seams),
                 hook_base: Some(self.platform.settings()?.hook_base.clone()),
+                #[cfg(feature = "harness")]
+                providers: BTreeMap::new(),
             }),
             #[cfg(feature = "harness")]
             Source::Harness(bridge) => {

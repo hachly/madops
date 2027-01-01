@@ -107,7 +107,7 @@ index 5f3533af6c19e9dd6ba6bd972f4c5b9084c61db2..e83827a5d76cdcfc50a93a386ffc4fea
      const freshStream = (_b = this._streamRef) == null ? void 0 : _b.deref();
      if (freshStream === void 0) return;
 diff --git a/dist/llm/fallback_adapter.cjs b/dist/llm/fallback_adapter.cjs
-index f52564453af3730c33a3784bae7f8e4d92b3f0df..9b90c6cde939399b459899efea6dfd8cf2104243 100644
+index f52564453af3730c33a3784bae7f8e4d92b3f0df..25fa80545647ac1ab379ed8122f772e6763fbcdc 100644
 --- a/dist/llm/fallback_adapter.cjs
 +++ b/dist/llm/fallback_adapter.cjs
 @@ -136,6 +136,7 @@ class FallbackLLMStream extends import_llm.LLMStream {
@@ -158,7 +158,7 @@ index f52564453af3730c33a3784bae7f8e4d92b3f0df..9b90c6cde939399b459899efea6dfd8c
              status.available = false;
              this.adapter._emitAvailabilityChanged(llm, false);
 diff --git a/dist/llm/fallback_adapter.js b/dist/llm/fallback_adapter.js
-index 65e44cc23b167cc3c00b4f192bd41e9d7a82729e..1e74ccab20bdd7977a5fc440f07bc715ed6e531b 100644
+index 65e44cc23b167cc3c00b4f192bd41e9d7a82729e..72628026d5f73823d0656e64499ef706fe64ac2c 100644
 --- a/dist/llm/fallback_adapter.js
 +++ b/dist/llm/fallback_adapter.js
 @@ -103,6 +103,7 @@ class FallbackLLMStream extends LLMStream {
@@ -208,3 +208,163 @@ index 65e44cc23b167cc3c00b4f192bd41e9d7a82729e..1e74ccab20bdd7977a5fc440f07bc715
            if (status.available) {
              status.available = false;
              this.adapter._emitAvailabilityChanged(llm, false);
+diff --git a/dist/tts/fallback_adapter.cjs b/dist/tts/fallback_adapter.cjs
+index 7df588dfa8eaa1be4054e9e4052501bc323a05c6..e25b1fbc870b30d4398a4d31fdf2b93cfebbdb6e 100644
+--- a/dist/tts/fallback_adapter.cjs
++++ b/dist/tts/fallback_adapter.cjs
+@@ -398,6 +398,10 @@ class FallbackChunkedStream extends import_tts.ChunkedStream {
+         recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
+         return;
+       } catch (error) {
++        if (this.abortController.signal.aborted) {
++          if (providerError) this.adapter.markUnAvailable(i);
++          return;
++        }
+         if (sawRawAudio) {
+           this._logger.error(
+             { tts: tts.label, error: providerError ?? error },
+@@ -598,6 +602,10 @@ class FallbackSynthesizeStream extends import_tts.SynthesizeStream {
+         });
+         return;
+       } catch (error) {
++        if (this.abortController.signal.aborted) {
++          if (providerError) this.adapter.markUnAvailable(i);
++          return;
++        }
+         if (this.audioPushed) {
+           this._logger.error(
+             { tts: originalTts.label, error: providerError ?? error },
+diff --git a/dist/tts/fallback_adapter.js b/dist/tts/fallback_adapter.js
+index 75b8eb22834d70ab8c746e7fc13bf8d10e288ecb..93e91487b55763053f68f9f1ef205664450057d6 100644
+--- a/dist/tts/fallback_adapter.js
++++ b/dist/tts/fallback_adapter.js
+@@ -365,6 +365,10 @@ class FallbackChunkedStream extends ChunkedStream {
+         recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
+         return;
+       } catch (error) {
++        if (this.abortController.signal.aborted) {
++          if (providerError) this.adapter.markUnAvailable(i);
++          return;
++        }
+         if (sawRawAudio) {
+           this._logger.error(
+             { tts: tts.label, error: providerError ?? error },
+@@ -565,6 +569,10 @@ class FallbackSynthesizeStream extends SynthesizeStream {
+         });
+         return;
+       } catch (error) {
++        if (this.abortController.signal.aborted) {
++          if (providerError) this.adapter.markUnAvailable(i);
++          return;
++        }
+         if (this.audioPushed) {
+           this._logger.error(
+             { tts: originalTts.label, error: providerError ?? error },
+diff --git a/dist/voice/agent_activity.cjs b/dist/voice/agent_activity.cjs
+index 672f440d471000bf5aecf4934a7333a59063bf95..a054cb825735868b487edfa40f2155d12e359aa4 100644
+--- a/dist/voice/agent_activity.cjs
++++ b/dist/voice/agent_activity.cjs
+@@ -1769,6 +1769,7 @@ class AgentActivity {
+   }
+   _interruptBackgroundSpeeches(force, source = "programmatic") {
+     const interrupted = [];
++    if (!force && this.realtimeSession) return interrupted;
+     for (const speech of this._backgroundSpeeches) {
+       if (force || speech.allowInterruptions) {
+         interrupted.push(speech.interrupt(force, source));
+@@ -3492,6 +3493,7 @@ class AgentActivity {
+     };
+     const onToolExecutionCompleted = (out) => {
+       speechHandle._itemAdded([out.toolCallOutput]);
++      if (out.toolCallOutput) realtimeSession.answerTool?.(out.toolCallOutput);
+     };
+     const [executeToolsTask, toolOutput] = (0, import_generation.performToolExecutions)({
+       agentName: this.agent.id,
+@@ -3500,7 +3502,7 @@ class AgentActivity {
+       toolCtx,
+       toolCallStream,
+       toolChoice: modelSettings.toolChoice,
+-      controller: replyAbortController,
++      controller: new AbortController(),
+       onToolExecutionStarted,
+       onToolExecutionCompleted
+     });
+@@ -3529,7 +3531,12 @@ class AgentActivity {
+         this.onEndOfAgentSpeech(Date.now());
+       }
+       speechHandle._markGenerationDone();
+-      await this.cancelToolExecutions(executeToolsTask, speechHandle, toolOutput);
++      this._backgroundSpeeches.add(speechHandle);
++      try {
++        await executeToolsTask.result;
++      } finally {
++        this._backgroundSpeeches.delete(speechHandle);
++      }
+       const interruptedOutputs = this._commitInterruptedToolOutputs(toolOutput, speechHandle);
+       if (interruptedOutputs.length > 0) {
+         const chatCtx = realtimeSession.chatCtx.copy();
+@@ -3657,6 +3664,10 @@ class AgentActivity {
+         }
+       }
+     }
++    if (!functionToolsExecutedEvent.hasToolReply || realtimeModel.capabilities.autoToolReplyGeneration) {
++      // The model may answer without sound, or not at all, so the tool's "thinking" ends here, not with the next sound.
++      this.releaseAgentStateLease(stateLease, "thinking");
++    }
+     if (!functionToolsExecutedEvent.hasToolReply) return;
+     if (realtimeModel.capabilities.autoToolReplyGeneration) {
+       this.autoToolReplyTurn.hold(speechHandle);
+diff --git a/dist/voice/agent_activity.js b/dist/voice/agent_activity.js
+index c1111cd7f1668182eae3bec14565bdf973bd288f..8a1223d918ab494dd45c51b1cde1d4cfbaa987b3 100644
+--- a/dist/voice/agent_activity.js
++++ b/dist/voice/agent_activity.js
+@@ -1824,6 +1824,7 @@ class AgentActivity {
+   }
+   _interruptBackgroundSpeeches(force, source = "programmatic") {
+     const interrupted = [];
++    if (!force && this.realtimeSession) return interrupted;
+     for (const speech of this._backgroundSpeeches) {
+       if (force || speech.allowInterruptions) {
+         interrupted.push(speech.interrupt(force, source));
+@@ -3547,6 +3548,7 @@ class AgentActivity {
+     };
+     const onToolExecutionCompleted = (out) => {
+       speechHandle._itemAdded([out.toolCallOutput]);
++      if (out.toolCallOutput) realtimeSession.answerTool?.(out.toolCallOutput);
+     };
+     const [executeToolsTask, toolOutput] = performToolExecutions({
+       agentName: this.agent.id,
+@@ -3555,7 +3557,7 @@ class AgentActivity {
+       toolCtx,
+       toolCallStream,
+       toolChoice: modelSettings.toolChoice,
+-      controller: replyAbortController,
++      controller: new AbortController(),
+       onToolExecutionStarted,
+       onToolExecutionCompleted
+     });
+@@ -3584,7 +3586,12 @@ class AgentActivity {
+         this.onEndOfAgentSpeech(Date.now());
+       }
+       speechHandle._markGenerationDone();
+-      await this.cancelToolExecutions(executeToolsTask, speechHandle, toolOutput);
++      this._backgroundSpeeches.add(speechHandle);
++      try {
++        await executeToolsTask.result;
++      } finally {
++        this._backgroundSpeeches.delete(speechHandle);
++      }
+       const interruptedOutputs = this._commitInterruptedToolOutputs(toolOutput, speechHandle);
+       if (interruptedOutputs.length > 0) {
+         const chatCtx = realtimeSession.chatCtx.copy();
+@@ -3712,6 +3719,10 @@ class AgentActivity {
+         }
+       }
+     }
++    if (!functionToolsExecutedEvent.hasToolReply || realtimeModel.capabilities.autoToolReplyGeneration) {
++      // The model may answer without sound, or not at all, so the tool's "thinking" ends here, not with the next sound.
++      this.releaseAgentStateLease(stateLease, "thinking");
++    }
+     if (!functionToolsExecutedEvent.hasToolReply) return;
+     if (realtimeModel.capabilities.autoToolReplyGeneration) {
+       this.autoToolReplyTurn.hold(speechHandle);

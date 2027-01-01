@@ -8,6 +8,7 @@ import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { useContactLabel } from './contact-name.tsx';
+import { useShownContact } from '../shared/contact-page.ts';
 import { photoOf, useFileLink } from '../shared/contact-avatar.tsx';
 import { IfMay } from '../shared/may.tsx';
 import type { Conversation } from './types.ts';
@@ -92,7 +93,7 @@ function OtherProfiles({ contactId, besides }: { contactId: string; besides?: Co
 
 function ProfileCard({ contactId, channel, profile, className }: { contactId: string; channel: string; profile: Profile | null | undefined; className?: string }) {
   const { t, format } = useApp();
-  const contact = useToolQuery('contacts.get', { id: contactId });
+  const contact = useShownContact(contactId);
   const filed = useFileLink(photoOf(contact.data));
   const label = useContactLabel();
   const instagram = channel === 'instagram';

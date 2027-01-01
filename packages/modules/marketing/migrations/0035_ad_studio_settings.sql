@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the release before never writes these new columns or the new table (ad_campaigns.template_id's key holds for every row it writes, null), and ad_audiences.smart_list_id only loosens (null for a network-filled audience), which it always sets
-
 ALTER TABLE ad_accounts ADD COLUMN sync_campaigns boolean NOT NULL DEFAULT true;
 ALTER TABLE ad_accounts ADD COLUMN dataset_ref text;
 

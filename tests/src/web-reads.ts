@@ -11,6 +11,7 @@ interface WebTool {
   title: string;
   method: 'GET' | 'POST';
   undoable: boolean;
+  changedBack: boolean;
   input: Record<string, unknown>;
   output: Record<string, unknown>;
 }
@@ -43,7 +44,6 @@ export function webToolsFile(tools: readonly WebTool[]): string {
     "export type ToolInput<N extends ToolName> = Tools[N]['input'];",
     "export type ToolOutput<N extends ToolName> = Tools[N]['output'];",
     '',
-    "/** Each tool's title, by name, as its definition gives it. */",
     'export const TOOL_TITLES: Readonly<Record<string, string>> = {',
     ...sorted.map((tool) => `  ${JSON.stringify(tool.name)}: ${JSON.stringify(tool.title)},`),
     '};',
@@ -64,10 +64,17 @@ export function webReadsFile(tools: readonly WebTool[]): string {
     ...reads.map((name) => `  '${name}',`),
     ']);',
     '',
-    '/** The tools whose change an Undo puts back (activity-log.undo): each names its undo tool. Others are corrected by a new action. */',
     'export const UNDOABLE_TOOLS: ReadonlySet<string> = new Set([',
     ...tools
       .filter((tool) => tool.undoable)
+      .map((tool) => tool.name)
+      .sort()
+      .map((name) => `  '${name}',`),
+    ']);',
+    '',
+    'export const CHANGED_BACK_TOOLS: ReadonlySet<string> = new Set([',
+    ...tools
+      .filter((tool) => tool.changedBack)
       .map((tool) => tool.name)
       .sort()
       .map((name) => `  '${name}',`),

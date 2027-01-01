@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { OUTSIDE_NOTICE, calendarNetwork, outsideSeam, relayOutsideProvider, type OutsideMethod, type OutsideProvider } from '@mados/calendars';
-import { relaySignIn, viaRelay } from '@mados/relay';
+import { OUTSIDE_NOTICE, calendarNetwork, outsideSeam, type OutsideMethod, type OutsideProvider } from '@mados/calendars';
 import type { FakeProviders } from '../fakes.ts';
 import { randomUUID } from 'node:crypto';
 import type { ObjectMakerContext } from './define.ts';
@@ -17,28 +16,22 @@ const OUTSIDE_METHODS: readonly OutsideMethod[] = ['busy', 'push', 'remove', 'me
 
 const BRIDGED_METHODS: readonly string[] = ['approvalUrl', 'connect', ...OUTSIDE_METHODS, 'release', 'spend'];
 
-const playedCodes = new WeakMap<object, Set<string>>();
+const AT_THE_RELAY: Readonly<Record<string, string>> = { google: 'fake-calendar', zoom: 'fake-video' };
 
-async function atTheRelay(fakes: FakeProviders, name: string, code: string, ask: { subAccountId: string; returnTo: string; state: string; user?: string }): Promise<string> {
-  const { url } = await relaySignIn(fakes.relay.connector).start({ network: calendarNetwork(name), subAccountId: ask.subAccountId, returnTo: ask.returnTo, state: ask.state, ...(ask.user === undefined ? {} : { user: ask.user }) });
-  const back = await fakes.relay.fetch(new Request(`${url}?code=${encodeURIComponent(code)}`));
-  const relayCode = new URL(back.headers.get('location') ?? 'https://none.invalid/').searchParams.get('code');
-  if (relayCode === null) throw new Error('The sign-in was not finished at the relay.');
-  return relayCode;
+const standIn = (fakes: FakeProviders, name: string): OutsideProvider => {
+  const found = (fakes.calendarProviders() as Record<string, OutsideProvider>)[AT_THE_RELAY[name] ?? ''];
+  if (!found) throw new Error(`the relay signs in to no ${name}`);
+  return found;
+};
+
+export async function approvalCode(fakes: FakeProviders, name: string, userId: string): Promise<string> {
+  const screen = await standIn(fakes, name).approvalUrl?.('the-relay-s-state', 'https://relay.harness.example/back', userId);
+  return new URL(screen ?? '').searchParams.get('code') ?? '';
 }
 
-export async function relayCode(fakes: FakeProviders, provider: string, approval: { url: string; state: string }, ask: { subAccountId: string; user: string }): Promise<string> {
-  const screen = new URL(approval.url);
-  const code = await atTheRelay(fakes, provider, screen.searchParams.get('code') ?? '', { subAccountId: ask.subAccountId, returnTo: `${screen.origin}${screen.pathname}`, state: approval.state, user: ask.user });
-  const played = playedCodes.get(fakes.relay) ?? new Set<string>();
-  playedCodes.set(fakes.relay, played.add(code));
-  return code;
-}
-
-function relayedOutside(fakes: FakeProviders): Record<string, OutsideProvider> {
-  const asked = relaySignIn(fakes.relay.connector);
-  const providers: Record<string, OutsideProvider> = {};
-  for (const [name, fake] of Object.entries(fakes.calendarProviders() as Record<string, OutsideProvider>)) {
+function serveOutside(fakes: FakeProviders): void {
+  for (const name of Object.keys(AT_THE_RELAY)) {
+    const fake = standIn(fakes, name);
     fakes.relay.serve(outsideSeam(name), fake);
     fakes.relay.signsInTo(calendarNetwork(name), {
       label: name,
@@ -56,33 +49,16 @@ function relayedOutside(fakes: FakeProviders): Record<string, OutsideProvider> {
         await fakes.relay.send(OUTSIDE_NOTICE, JSON.stringify({ provider: name, account: handle, eventId: notice.eventId, revoked: notice.revoked }));
       }
     });
-    const through = relayOutsideProvider(fakes.relay.connector, name, {
-      kind: fake.kind,
-      methods: OUTSIDE_METHODS.filter((method) => typeof fake[method] === 'function'),
-      start: (input) => asked.start(input),
-      finish: (code, state) => asked.finish({ code, state }),
-      disconnect: (handle) => asked.disconnect({ handle }),
-    });
-    providers[name] = {
-      ...through,
-      ...(fake.approvalUrl ? { approvalUrl: fake.approvalUrl.bind(fake) } : {}),
-      async connect(code, userId, sign) {
-        if (!sign) throw new Error('a sign-in through the relay names its Sub-account');
-        if (playedCodes.get(fakes.relay)?.has(code) === true) return through.connect(code, userId, sign);
-        return through.connect(await atTheRelay(fakes, name, code, { subAccountId: sign.place.subAccountId, returnTo: sign.redirectUri, state: sign.state, user: userId }), userId, sign);
-      },
-    };
   }
-  return providers;
 }
 
 export default defineHarnessModule({
   name: 'calendars',
   after: ['records', 'contacts'],
   compose({ pools, fakes, options, rust }) {
-    const providers = options.relay?.calendars ? relayedOutside(fakes) : fakes.calendarProviders();
+    if (options.relay?.calendars) serveOutside(fakes);
     const shapes: { name: string; kind: OutsideProvider['kind']; offers: string[] }[] = [];
-    for (const [name, fake] of Object.entries(providers as Record<string, OutsideProvider>)) {
+    for (const [name, fake] of Object.entries(fakes.calendarProviders() as Record<string, OutsideProvider>)) {
       const prefix = `fakes/calendar-providers/${name}`;
       const methods = BRIDGED_METHODS.filter((method) => typeof Reflect.get(fake, method) === 'function');
       bridgeMethods((route, handler) => rust.bridge(route, handler), prefix, fake, methods);
@@ -106,23 +82,17 @@ export default defineHarnessModule({
       });
     }
     rust.bridge('fakes/calendar-providers/outside', () => Promise.resolve(shapes));
-    const outsideNotice = async (body: string): Promise<Response> => {
-      const notice = JSON.parse(body) as { provider: string; account: string; eventId: string | null; revoked: boolean };
-      const given = { account: viaRelay(notice.account), eventId: notice.eventId, revoked: notice.revoked };
-      await rust.server().hook('calendars', 'relay-notice', { provider: notice.provider, ...given });
-      return Response.json({ data: { taken: true } });
-    };
-
     const owner = async () => {
       const { rows } = await pools.migrator.query<{ id: string }>(`SELECT id FROM users WHERE name = 'Owner of Harbor'`);
       const id = rows[0]?.id;
       if (id === undefined) throw new Error('the seed has no Owner of Harbor');
       return id;
     };
-    const booking = async ({ call }: ObjectMakerContext, withOwner = false) => {
+    const contact = ({ call }: Pick<ObjectMakerContext, 'call'>) => call('contacts.create', { firstName: 'Cy', email: `cy-${randomUUID()}@example.com` });
+    const booking = async ({ call }: Pick<ObjectMakerContext, 'call'>, withOwner = false, seats = 1) => {
       const userId = await owner();
-      const calendar = await call('calendars.create', { name: 'Checks', timeZone: 'UTC', durationMinutes: 30, assignment: { mode: 'one', userIds: withOwner ? [userId] : [] } });
-      const contact = await call('contacts.create', { firstName: 'Cy', email: `cy-${randomUUID()}@example.com` });
+      const calendar = await call('calendars.create', { name: 'Checks', timeZone: 'UTC', durationMinutes: 30, seats, assignment: { mode: 'one', userIds: withOwner ? [userId] : [] } });
+      const booked = await contact({ call });
       const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
       for (let attempt = 1; ; attempt++) {
         let slot: { start: string } | undefined;
@@ -133,12 +103,25 @@ export default defineHarnessModule({
         }
         if (slot === undefined) throw new Error('the Calendar made for the checks has no open slot in the next eight weeks');
         try {
-          const made = await call('calendars.bookings.create', { calendarId: calendar['id'], contactId: contact['id'], start: slot.start });
-          return { id: String(made['id']), userId, start: slot.start };
+          const made = await call('calendars.bookings.create', { calendarId: calendar['id'], contactId: booked['id'], start: slot.start });
+          return { id: String(made['id']), calendarId: String(calendar['id']), userId, start: slot.start };
         } catch (error) {
           if (attempt >= 5 || !String(error).includes('That time is taken')) throw error;
         }
       }
+    };
+    const fullClass = async ({ call }: Pick<ObjectMakerContext, 'call'>) => {
+      const { calendarId, start } = await booking({ call }, false, 2);
+      const [second, waits] = [await contact({ call }), await contact({ call })];
+      await call('calendars.bookings.create', { calendarId, contactId: second['id'], start });
+      return { calendarId, start, contactId: waits['id'] };
+    };
+    const priced = async (call: ObjectMakerContext['call']) => {
+      const { account } = (await call('payments.accounts.connect', { provider: 'fake' })) as { account: { id: string } };
+      const payment = { price: { amountMicros: 10_000_000, currency: 'GBP' }, paymentAccountId: account.id, holdSeconds: 600 };
+      const calendar = await call('calendars.create', { name: 'Priced', timeZone: 'UTC', durationMinutes: 30, payment });
+      const start = new Date(Math.ceil(Date.now() / DAY) * DAY + 3 * DAY + 10 * 3_600_000).toISOString();
+      return String((await call('calendars.bookings.create', { calendarId: calendar['id'], contactId: (await contact({ call }))['id'], start }))['id']);
     };
     const approved = async (call: ObjectMakerContext['call'], provider: unknown, kind: unknown) => {
       const asked = await call('calendars.connections.approval', { provider, kind });
@@ -152,12 +135,31 @@ export default defineHarnessModule({
 
     return {
       tools: moduleTools('calendars'),
-      relayReceivers: { [OUTSIDE_NOTICE]: outsideNotice },
       exampleFills: {
         'calendars.connections.connect': async ({ input, call }) => approved(call, input['provider'], input['kind']),
+        'calendars.classes.hand-over': async ({ call }) => {
+          const { calendarId, start, userId } = await booking({ call }, false, 5);
+          return { calendarId, start, userIds: [userId] };
+        },
+        'calendars.classes.cancel': async ({ call }) => {
+          const { calendarId, start } = await booking({ call }, false, 5);
+          return { calendarId, start };
+        },
+        'calendars.classes.cancel-preview': async ({ call }) => {
+          const { calendarId, start } = await booking({ call }, false, 5);
+          return { calendarId, start };
+        },
+        'calendars.bookings.mark-paid': async ({ call }) => ({ id: await priced(call) }),
+        'calendars.bookings.mark-unpaid': async ({ call }) => {
+          const id = await priced(call);
+          await call('calendars.bookings.mark-paid', { id, method: 'cash' });
+          return { id };
+        },
+        'calendars.waitlist.join': ({ call }) => fullClass({ call }),
       },
       makers: {
         booking: async (context) => (await booking(context)).id,
+        'calendars.waitlist:waitlist': async (context) => String((await context.call('calendars.waitlist.join', await fullClass(context)))['id']),
         'calendars.bookings.payment:booking': async (context) => (await booking(context)).id,
         'calendars.bookings.payment:checkout': () => Promise.resolve(randomUUID()),
         connection: async (context) => (await connection(context)).id,

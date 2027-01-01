@@ -6,11 +6,13 @@ import { displayPhone } from '@mados/shared/phone';
 import { Mono, Tag } from '@mados/ui';
 import type { ReactNode } from 'react';
 import { useApi } from '../api/api-context.tsx';
+import { useOwnCurrency } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import type { Translate } from '../i18n/translator.ts';
 import type { ChoiceLabel, CustomField, RecordKindConfig, RecordRow, StandardField, TagRef } from './types.ts';
 import { MarkdownText, plainMarkdown } from '../shared/markdown.tsx';
 import { PersonName } from '../shared/people.tsx';
+import { FileValue } from './field-files.tsx';
 
 export function choiceText(t: Translate, label: ChoiceLabel): string {
   return typeof label === 'string' ? t(label) : label.text;
@@ -34,19 +36,28 @@ export function MoneyValue({ value, className }: { value: Money; className?: str
   );
 }
 
+export const unitMicros = (units: number): number => Math.round(units * 1_000_000);
+
+export function OwnMoney({ micros }: { micros: number }) {
+  const { format } = useApp();
+  const currency = useOwnCurrency();
+  return currency ? <MoneyValue value={{ amountMicros: micros, currency }} /> : <Mono>{format.number(micros / 1_000_000)}</Mono>;
+}
+
 export function DueValue({ at, overdue }: { at: string; overdue: boolean }) {
   const { format } = useApp();
   return <Mono className={overdue ? 'text-danger' : undefined}>{format.dateTime(new Date(at))}</Mono>;
 }
 
 export function UserIdsValue({ ids }: { ids: readonly string[] }) {
-  const { t, format } = useApp();
+  const { format } = useApp();
   const { session } = useApi();
-  if (ids.length === 0) return <Empty />;
-  const me = ids.includes(session.userId);
+  const first = ids.includes(session.userId) ? session.userId : ids[0];
+  if (first === undefined) return <Empty />;
   return (
-    <span>
-      {me && ids.length === 1 ? t('records.owner.you') : me ? t('records.followers.youAnd', { count: format.number(ids.length - 1) }) : t('records.users.count', { count: format.number(ids.length) })}
+    <span className="whitespace-nowrap">
+      <PersonName userId={first} />
+      {ids.length > 1 ? ` +${format.number(ids.length - 1)}` : null}
     </span>
   );
 }
@@ -62,14 +73,14 @@ export function allFields(kind: RecordKindConfig, custom: readonly CustomField[]
 }
 
 export function valueOf(row: RecordRow, ref: FieldRef): unknown {
-  return ref.source === 'standard' ? row[ref.field.key] : row.fields[ref.field.key];
+  return ref.source === 'standard' ? (row[ref.field.key] ?? (ref.field.asked ? row.fields[ref.field.key] : undefined)) : row.fields[ref.field.key];
 }
 
 export function isEmpty(value: unknown): boolean {
   return value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
 }
 
-function calendarDate(value: string): Date | null {
+export function calendarDate(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
   return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12));
@@ -147,6 +158,10 @@ export function Value({ of: ref, row, full = false }: { of: FieldRef; row: Recor
         return typeof value === 'string' ? <DueValue at={value} overdue={row['overdue'] === true} /> : <Empty />;
       case 'boolean':
         return typeof value === 'boolean' ? <span>{value ? t('records.value.yes') : t('records.value.no')}</span> : <Empty />;
+      case 'records': {
+        const names = ((row['about'] as { name: string }[] | undefined) ?? []).map((r) => r.name || t('records.unnamed'));
+        return names.length ? <span>{names.join(', ')}</span> : <Empty />;
+      }
       case 'assignees':
         return <UserIdsValue ids={Array.isArray(value) ? (value as string[]) : []} />;
       default:
@@ -155,8 +170,11 @@ export function Value({ of: ref, row, full = false }: { of: FieldRef; row: Recor
   }
   if (isEmpty(value)) return <Empty />;
   switch (ref.field.type) {
-    case 'number':
     case 'money':
+      return typeof value === 'number' ? <OwnMoney micros={unitMicros(value)} /> : <span>{String(value)}</span>;
+    case 'file':
+      return <FileValue file={value} recordId={row.id} full={full} />;
+    case 'number':
     case 'calculated':
       return typeof value === 'number' ? <Mono>{format.number(value)}</Mono> : <span>{String(value)}</span>;
     case 'date': {

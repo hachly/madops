@@ -2,27 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TokenValues {
-    pub colour_primary: &'static str,
-    pub colour_accent: &'static str,
-    pub colour_background: &'static str,
-    pub colour_text: &'static str,
-    pub font_body: &'static str,
-    pub font_heading: &'static str,
-    pub logo: Option<&'static str>,
-}
-
-pub const DEFAULT_TOKEN_VALUES: TokenValues = TokenValues {
-    colour_primary: "#2563eb",
-    colour_accent: "#6b7280",
-    colour_background: "#ffffff",
-    colour_text: "#1f2937",
-    font_body: "Helvetica, Arial, sans-serif",
-    font_heading: "Helvetica, Arial, sans-serif",
-    logo: None,
-};
-
 pub const DEFAULT_TOKENS: [(&str, Option<&str>); 7] = [
     ("colour.primary", Some("#2563eb")),
     ("colour.accent", Some("#6b7280")),

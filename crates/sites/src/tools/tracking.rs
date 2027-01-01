@@ -14,17 +14,18 @@ use madops_base::error::Error;
 use madops_base::identity::crypto::hmac_sha256;
 use madops_base::ids::new_id;
 use madops_base::shared::js;
-use madops_base::json::{same_value, stringify};
-use madops_base::kit::{NewPublicToken, add_public_token, bearer_text, remove_public_token};
+use madops_base::json::{iso_ms, same_value, stringify};
+use madops_base::kit::{NewPublicToken, add_public_token, bearer_text, event_job_input, remove_public_token};
 use madops_base::record::access::may_do;
 use madops_base::record::asked::unseen_ids;
+use madops_base::record::contact_answers::{ADDRESS_TARGET, contact_values};
 use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
 use madops_base::record::hooks::{RecordMerge, TimelineEntry, TimelineSubject, seen_ids};
 use madops_base::record::schemas::ID;
 use madops_base::record::state::{RecordUndoTarget, Restored, find_records, take_records};
-use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, forbidden, invalid, not_found, one, place_of, record_tool, rows};
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, changed, db_of, forbidden, invalid, not_found, one, place_of, record_tool, rows};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, WhenPaused, handler};
 use madops_base::z::{self, Issue, Schema};
 use madops_base::{Module, params};
 use regex::Regex;
@@ -32,22 +33,25 @@ use serde_json::{Map, Value, json};
 
 use crate::deps::{deps, now_iso};
 use crate::format::Problem;
-use crate::forms::store::{mapping_of, require_form};
+use crate::forms::store::{FormRow, load_form, mapping_of};
 use crate::save::refuse;
 use crate::split_tests::split_version_for;
 use crate::store::MODULE;
-use crate::tools::consent_banner::{choice_of, visitor_entry};
-use crate::tools::forms::mappable;
-use crate::tools::submit::{Finished, contact_values, save_finished};
-use crate::visitors::consent::{Banner, MODES, REGIONS, banner_of, below_floor, legal_floor, may_track, region_of, tracking_banner_of};
+use crate::tools::consent_banner::{choice_of, connects_from, site_token, visitor_entry};
+use crate::forms::definition::fields_of;
+use crate::tools::forms::{FORM_TOKEN, mappable};
+use crate::tools::submit::{Finished, Fitted, arrival, call_ok, fit_contact, save_finished};
+use crate::visitors::consent::{Banner, MODES, REGIONS, banner_of, may_track, region_of, tracking_banner_of};
 use crate::visitors::limits::{IDENTIFY_ADDRESS, count_tracking, identify_address, tracking_limits};
-use crate::visitors::opt_in::{SubmissionVisitor, submission_visit, touch_of};
-use crate::visitors::place::{campaign_of, click_in, in_networks, page_only, source_of, visitor_place};
+use crate::visitors::opt_in::{SubmissionVisitor, page_place_of, submission_visit, touch_of};
+use crate::visitors::place::{campaign_of, campaign_page, click_in, in_networks, page_only, source_of, visitor_place};
 use crate::visitors::site::{DeviceContact, TRACKING_PREFIX, TRACKING_TOKEN, Where, contact_of_device, device_hash, join_device, last_click, submission_source, where_is};
+use madops_base::ids::unique;
 
 pub const TRACKING_KIND: &str = "sites-tracking";
 pub const CAPTURED_KIND: &str = "sites-captured-form";
 const VISIT_GAP_MS: i64 = 30 * 60_000;
+const REFERRAL_RECORD: &str = "affiliates.referrals.record";
 pub const PAGE_VIEWED: &str = "sites.page.viewed";
 pub const PRODUCT_VIEWED: &str = "sites.product.viewed";
 pub const CART_ADDED: &str = "sites.cart.added";
@@ -58,8 +62,14 @@ pub const IDENTIFIED: &str = "sites.tracking.identified";
 pub const KEY_ROTATED: &str = "sites.tracking.key-rotated";
 pub const SECRET_ROTATED: &str = "sites.tracking.secret-rotated";
 pub const DEVICE_KIND: &str = "sites-device-contact";
+const WAITING_DUE: &str = "sites.tracking.waiting-due";
+const WAITING_KEPT_MS: i64 = 90 * 86_400_000;
+const MOST_WAITING: i64 = 5_000;
+const MOST_WAITING_OF_FORM: i64 = 500;
+const MOST_WAITING_OF_CLIENT: i64 = 50;
+const MOST_WAITING_BYTES: usize = 20_000;
+const MOST_CAPTURED_FORMS: i64 = 500;
 
-pub const TRACK_GLOBAL: &str = "pst";
 const TRACK_STUB: &str = "window.pst=window.pst||(function(q,m){['track','identify','consent'].forEach(function(n){m[n]=function(){q.push([n,[].slice.call(arguments)])}});m.q=q;return m})([],{});";
 const SECRET_PREFIX: &str = "trksec_";
 
@@ -119,7 +129,7 @@ static HOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]([a-z0-9-]
 static SCHEMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9+.-]*://").expect("schemed"));
 
 fn visitor_token_in() -> Schema {
-    z::string().min(24).max(200)
+    bearer_text(z::string().min(24).max(200))
 }
 
 pub(crate) fn host_test(host: &str) -> bool {
@@ -252,7 +262,7 @@ async fn make_tracking(db: &Db, place: &Place) -> Result<TrackingRow, Error> {
         )
         .await?;
     }
-    add_public_token(db, &NewPublicToken { kind: TRACKING_TOKEN.to_owned(), value: Some(key), ..NewPublicToken::default() }).await?;
+    add_public_token(db, &NewPublicToken { kind: TRACKING_TOKEN.to_owned(), value: Some(key), plain: true, ..NewPublicToken::default() }).await?;
     tracking_of(db, place, true).await?.ok_or_else(|| Error::other("the tracking script vanished during the call"))
 }
 
@@ -265,10 +275,12 @@ struct CapturedRow {
     capturable: bool,
     reason: Option<String>,
     form_id: Option<String>,
+    waiting: i64,
     version: i64,
 }
 
-const CAPTURED: &str = "SELECT id, form_key, page_url, fields, mapping, capturable, reason, form_id, version::text AS version FROM sites_captured_forms";
+const CAPTURED: &str = "SELECT id, form_key, page_url, fields, mapping, capturable, reason, form_id, version::text AS version,
+    (SELECT count(*)::text FROM sites_captured_submissions w WHERE w.sub_account_id = sites_captured_forms.sub_account_id AND w.account_id = sites_captured_forms.account_id AND w.captured_form_id = sites_captured_forms.id) AS waiting FROM sites_captured_forms";
 
 fn captured_row(r: &madops_base::db::Row) -> CapturedRow {
     CapturedRow {
@@ -280,6 +292,7 @@ fn captured_row(r: &madops_base::db::Row) -> CapturedRow {
         capturable: r.bool("capturable").unwrap_or(false),
         reason: r.str("reason"),
         form_id: r.str("form_id"),
+        waiting: r.i64("waiting").unwrap_or(0),
         version: r.i64("version").unwrap_or(0),
     }
 }
@@ -292,6 +305,7 @@ fn captured_out(r: &CapturedRow) -> Map<String, Value> {
     out.insert("mapping".into(), r.mapping.clone());
     out.insert("capturable".into(), json!(r.capturable));
     out.insert("reason".into(), json!(r.reason));
+    out.insert("waiting".into(), json!(r.waiting));
     out
 }
 
@@ -300,8 +314,8 @@ pub async fn own_networks(db: &Db, place: &Place) -> Result<Vec<String>, Error> 
     Ok(found.map(|r| strings(&r.value("own_networks"))).unwrap_or_default())
 }
 
-async fn taken_contact_of_device(db: &Db, place: &Place, hash: &str, proven: bool) -> Result<Option<DeviceContact>, Error> {
-    let Some(named) = contact_of_device(db, place, hash).await? else { return Ok(None) };
+async fn taken_contact_of_device(db: &Db, place: &Place, hash: &str, outside: bool, proven: bool) -> Result<Option<DeviceContact>, Error> {
+    let Some(named) = contact_of_device(db, place, hash, outside).await? else { return Ok(None) };
     if proven && !named.verified {
         return Ok(None);
     }
@@ -467,8 +481,7 @@ pub async fn visit_timeline(ctx: &Ctx, place: &Place, subject: &TimelineSubject)
             };
             let summary = match v.string("kind").as_str() {
                 "event" => format!(
-                    "{}{}{} at {path} on {where_}",
-                    if v.bool("unverified").unwrap_or(false) { "Unverified visitor: " } else { "" },
+                    "{}{} at {path} on {where_}",
                     v.str("event_name").unwrap_or_else(|| "Website event".to_owned()),
                     if told.is_empty() { String::new() } else { format!(" ({told})") }
                 ),
@@ -476,6 +489,7 @@ pub async fn visit_timeline(ctx: &Ctx, place: &Place, subject: &TimelineSubject)
                 "cart-add" => format!("Added a product to the cart at {path} on {where_}"),
                 _ => format!("Viewed {path} on {where_}"),
             };
+            let summary = if v.bool("unverified").unwrap_or(false) { format!("Unverified visitor: {summary}") } else { summary };
             TimelineEntry { id: format!("{VIEW_ENTRY}:{}", v.string("id")), type_: VIEW_ENTRY.to_owned(), at: v.string("at"), ref_id: v.str("project_id"), field: None, summary: js::slice(&summary, 0, Some(140)) }
         })
         .collect())
@@ -525,16 +539,6 @@ fn sorted(hosts: &[String]) -> Vec<String> {
     out
 }
 
-fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
-}
-
 fn named_hosts(given: &[Value], problems: &mut Vec<Problem>) -> Vec<String> {
     let mut named = Vec::new();
     for (i, text) in given.iter().enumerate() {
@@ -558,13 +562,6 @@ fn event(ctx: &Ctx, type_: &str, record: Option<&str>, data: Value) {
         out.record_id = Some(id.to_owned());
     }
     ctx.activity.event(out);
-}
-
-async fn call_ok(ctx: &Ctx, name: &str, input: Value) -> Result<Value, Error> {
-    match ctx.tools().call(name, input).await? {
-        CallResult::Ok { data, .. } => Ok(data),
-        CallResult::Err(error) => Err(error.into()),
-    }
 }
 
 async fn install(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -625,7 +622,10 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Where::Outside { .. } => (None, None),
     };
     let version = match (project, &page) {
-        (Some(project), Some(page)) => split_version_for(db, &place, &project.id, &page.id, device.as_deref()).await?,
+        (Some(project), Some(page)) => {
+            let assigned = split_version_for(db, &place, &project.id, &page.id, device.as_deref()).await?;
+            assigned.map(|version| if where_.url().param("ps-split") == Some("b") { "b" } else { version })
+        }
         _ => None,
     };
     if !counted {
@@ -633,10 +633,13 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let kind = input.get("event").and_then(Value::as_str).unwrap_or("page-view");
     let hash = device.as_deref().map(device_hash);
-    let contact_id = match (&device, given_token) {
-        (Some(_), Some(token)) => taken_contact_of_device(db, &place, &device_hash(token), true).await?.map(|c| c.contact_id),
+    let named = match (&hash, given_token, project) {
+        (Some(hash), Some(_), Some(project)) if connects_from(db, &place, project, visitor.country.as_deref(), hash).await?.is_some() => taken_contact_of_device(db, &place, hash, false, false).await?,
+        (Some(hash), Some(_), None) => taken_contact_of_device(db, &place, hash, true, true).await?,
         _ => None,
     };
+    let verified = named.as_ref().is_none_or(|n| n.verified);
+    let contact_id = named.map(|n| n.contact_id);
     let mut visit_id = new_id();
     if let Some(hash) = &hash {
         let last = one(db, "SELECT visit_id, at FROM sites_visits WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 ORDER BY at DESC LIMIT 1", params![&place.sub_account_id, &place.account_id, hash]).await?;
@@ -647,7 +650,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let url = where_.url();
-    let source = source_of(url, referrer);
+    let source = source_of(&url.href, referrer);
     let click = match &hash {
         None => None,
         Some(hash) => match click_in(url) {
@@ -663,8 +666,8 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = new_id();
     let seconds = input.get("secondsOnPage").and_then(Value::as_f64).map(|s| (s + 0.5).floor() as i64);
     db.execute(
-        "INSERT INTO sites_visits (sub_account_id, account_id, id, project_id, page_id, host, path, kind, product_id, at, visit_id, visitor_hash, contact_id, source, campaign, referrer_host, device, browser, country, region, city, seconds_on_page, version, click_id, click_kind)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)",
+        "INSERT INTO sites_visits (sub_account_id, account_id, id, project_id, page_id, host, path, kind, product_id, at, visit_id, visitor_hash, contact_id, source, campaign, referrer_host, device, browser, country, region, city, seconds_on_page, version, click_id, click_kind, unverified)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)",
         &[
             Param::from(place.sub_account_id.as_str()),
             Param::from(place.account_id.as_str()),
@@ -691,6 +694,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
             opt(version),
             opt(click.as_ref().map(|c| c.id.as_str())),
             opt(click.as_ref().map(|c| c.kind)),
+            Param::from(!verified),
         ],
     )
     .await?;
@@ -710,6 +714,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "path": page.as_ref().map_or_else(|| path.clone(), |p| p.path.clone()),
                 "url": full,
                 "contactId": contact_id,
+                "verified": verified,
                 "visitorId": hash.clone().unwrap_or_else(|| visit_id.clone()),
                 "funnelId": funnel_id,
                 "step": page.as_ref().map(|p| (p.index + 1).to_string()),
@@ -723,7 +728,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
             &ctx,
             if kind == "cart-add" { CART_ADDED } else { PRODUCT_VIEWED },
             contact_id.as_deref(),
-            json!({ "viewId": id, "at": now, "projectId": project_id, "productId": input.get("productId").cloned().unwrap_or(Value::Null), "url": full, "contactId": contact_id }),
+            json!({ "viewId": id, "at": now, "projectId": project_id, "productId": input.get("productId").cloned().unwrap_or(Value::Null), "url": full, "contactId": contact_id, "verified": verified }),
         );
     }
     Ok(json!({ "counted": true, "visitorToken": device, "version": version }))
@@ -731,6 +736,47 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 fn opt(value: Option<&str>) -> Param {
     value.map_or(Param::Null, Param::from)
+}
+
+pub async fn tie_visitor(ctx: &Ctx, page_url: &str, token: &str, contact_id: &str, proven: bool) -> Result<bool, Error> {
+    let db = db_of(ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let now = now_iso(ctx);
+    let (project, host) = match where_is(db, &place, &deps(ctx)?.sites_domain, &now, page_url, None).await {
+        Ok(Where::Site { project, url, .. }) => (project, js::to_lower(&url.hostname)),
+        Ok(Where::Outside { .. }) | Err(Error::Tool(_)) => return Ok(false),
+        Err(other) => return Err(other),
+    };
+    let visitor = visitor_place(ctx);
+    if visitor.crawler || in_networks(visitor.address.as_deref(), &own_networks(db, &place).await?) {
+        return Ok(false);
+    }
+    let hash = device_hash(token);
+    let Some(from) = connects_from(db, &place, &project, visitor.country.as_deref(), &hash).await? else { return Ok(false) };
+    tie_device(db, &place, &hash, contact_id, &host, &now, proven).await?;
+    db.execute(
+        "UPDATE sites_visits SET contact_id = $4, unverified = NOT $5::boolean
+          WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 AND contact_id IS NULL AND project_id = $6 AND at >= $7::timestamptz AND country IS NOT DISTINCT FROM $8",
+        params![&place.sub_account_id, &place.account_id, &hash, contact_id, proven, &project.id, &from, visitor.country.as_deref()],
+    )
+    .await?;
+    Ok(true)
+}
+
+async fn tie_device(db: &Db, place: &Place, hash: &str, contact_id: &str, host: &str, now: &str, verified: bool) -> Result<(), Error> {
+    db.execute(
+        "INSERT INTO sites_device_contacts (sub_account_id, account_id, visitor_hash, id, contact_id, host, at, verified) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (sub_account_id, account_id, visitor_hash) DO UPDATE SET contact_id = EXCLUDED.contact_id, host = EXCLUDED.host, at = EXCLUDED.at, verified = EXCLUDED.verified, version = sites_device_contacts.version + 1",
+        params![&place.sub_account_id, &place.account_id, hash, new_id(), contact_id, host, now, verified],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn tie(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let text = |key: &str| input[key].as_str().unwrap_or("");
+    let tied = tie_visitor(&ctx, text("page"), text("visitorToken"), text("contactId"), false).await?;
+    Ok(kept(&ctx, json!({ "tied": tied })))
 }
 
 async fn require_seen_contact(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str) -> Result<(), Error> {
@@ -755,20 +801,16 @@ async fn views(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50);
     let found = rows(
         db,
-        &format!("SELECT host, path, at, kind, product_id FROM sites_visits WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND kind <> 'event' ORDER BY at DESC, id DESC LIMIT {} OFFSET {offset}", limit + 1),
+        &format!("SELECT host, path, at, kind, product_id, unverified FROM sites_visits WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND kind <> 'event' ORDER BY at DESC, id DESC LIMIT {} OFFSET {offset}", limit + 1),
         params![&place.sub_account_id, &place.account_id, &contact_id],
     )
     .await?;
     let views: Vec<Value> = found
         .iter()
         .take(limit as usize)
-        .map(|v| json!({ "url": format!("https://{}{}", v.string("host"), v.string("path")), "at": v.string("at"), "kind": v.string("kind"), "productId": v.str("product_id"), "contactId": contact_id }))
+        .map(|v| json!({ "url": format!("https://{}{}", v.string("host"), v.string("path")), "at": v.string("at"), "kind": v.string("kind"), "productId": v.str("product_id"), "contactId": contact_id, "unverified": v.bool("unverified") == Some(true) }))
         .collect();
     Ok(json!({ "views": views, "cursor": if found.len() as i64 > limit { Some(write_cursor(offset + limit, &key)) } else { None } }))
-}
-
-fn fields_of(definition: &Value) -> &[Value] {
-    definition.get("fields").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)
 }
 
 fn ordered(object: &Map<String, Value>) -> Vec<(String, Value)> {
@@ -803,12 +845,19 @@ async fn capture(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let form_key = input["formKey"].as_str().unwrap_or("");
     let before = one(db, &format!("{CAPTURED} WHERE sub_account_id = $1 AND account_id = $2 AND form_key = $3 FOR UPDATE"), params![&place.sub_account_id, &place.account_id, form_key]).await?.as_ref().map(captured_row);
+    if before.is_none() {
+        let known = one(db, "SELECT count(*)::text AS n FROM sites_captured_forms WHERE sub_account_id = $1 AND account_id = $2", params![&place.sub_account_id, &place.account_id]).await?;
+        if known.and_then(|r| r.i64("n")).unwrap_or(0) >= MOST_CAPTURED_FORMS {
+            return Ok(kept(&ctx, json!({ "captured": false, "submissionId": null })));
+        }
+    }
     let earlier = before.as_ref().map(|b| b.fields.clone()).unwrap_or_default();
     let names: Vec<String> = if framed_out { Vec::new() } else { taken.iter().map(|(n, _)| n.clone()).collect() };
     let fields: Vec<String> = unique(earlier.into_iter().chain(names)).into_iter().take(200).collect();
-    db.execute(
+    let captured_form_id = one(
+        db,
         "INSERT INTO sites_captured_forms (sub_account_id, account_id, id, form_key, page_url, fields, capturable, reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (sub_account_id, account_id, form_key) DO UPDATE SET fields = EXCLUDED.fields, capturable = EXCLUDED.capturable, reason = EXCLUDED.reason, updated_at = now()",
+         ON CONFLICT (sub_account_id, account_id, form_key) DO UPDATE SET fields = EXCLUDED.fields, capturable = EXCLUDED.capturable, reason = EXCLUDED.reason, updated_at = now() RETURNING id",
         &[
             Param::from(place.sub_account_id.as_str()),
             Param::from(place.account_id.as_str()),
@@ -820,71 +869,175 @@ async fn capture(input: Value, ctx: Ctx) -> Result<Value, Error> {
             opt(reason.as_deref()),
         ],
     )
-    .await?;
-    let mapped_form = before.as_ref().filter(|b| b.mapping.as_object().is_some_and(|m| !m.is_empty())).and_then(|b| b.form_id.clone());
-    let (Some(before), Some(form_id), false) = (before.as_ref(), mapped_form, framed_out) else {
-        event(&ctx, "sites.form.seen", None, json!({ "formKey": form_key, "capturable": !framed_out }));
-        return Ok(json!({ "captured": false, "submissionId": null }));
-    };
-    let form = require_form(db, &place, &form_id, false).await?;
-    let definition = if form.live.is_null() { form.draft.clone() } else { form.live.clone() };
-    let keys = field_keys(&before.fields);
-    let wanted: HashSet<String> = fields_of(&definition).iter().filter_map(|f| f.get("key").and_then(Value::as_str)).map(str::to_owned).collect();
-    let mut answers = Map::new();
-    for (name, value) in &taken {
-        if let Some(key) = keys.get(name)
-            && wanted.contains(key)
-            && !js::trim(value).is_empty()
-        {
-            answers.insert(key.clone(), json!(js::trim(value)));
-        }
-    }
+    .await?
+    .map(|r| r.string("id"))
+    .unwrap_or_default();
     let device = given_token.map(device_hash);
-    let country = visitor_place(&ctx).country;
-    let mut contact_id = None;
-    let mut contact_made = false;
-    let values = contact_values(&definition, &answers);
-    if values.contains_key("email") || values.contains_key("phone") {
-        let visit = submission_visit(db, &place, &all.sites_domain, &now, Some(page_url), SubmissionVisitor { hash: device.clone(), country: Some(country.clone()) }, Some(site_key)).await?;
-        let campaign = touch_of(&visit, Some(page_url), None);
-        let mut upsert = values.clone();
-        let source = campaign.as_ref().and_then(|c| c.get("source")).filter(|s| !s.is_null()).cloned().unwrap_or_else(|| json!(format!("Form: {}", form.name)));
-        upsert.insert("source".into(), source);
-        upsert.insert("updatesMatched".into(), json!(true));
-        let upserted = call_ok(&ctx, "contacts.upsert", Value::Object(upsert)).await?;
-        contact_id = upserted.get("contact").and_then(|c| c.get("id")).and_then(Value::as_str).map(str::to_owned);
-        contact_made = upserted.get("result").and_then(Value::as_str) == Some("created");
+    let raw = Waiting {
+        id: new_id(),
+        captured_form_id,
+        answers: taken.into_iter().filter(|(_, value)| !js::trim(value).is_empty()).map(|(name, value)| (name, json!(js::trim(&value)))).collect(),
+        page_url: campaign_page(Some(page_url)).unwrap_or_else(|| url.origin.clone()),
+        site_key: site_key.to_owned(),
+        source: submission_source(db, &place, Some(page_url), None, device.as_deref(), &now).await?,
+        country: visitor_place(&ctx).country,
+        device_hash: device,
+        client_hash: ctx.client_address.as_deref().filter(|a| !a.is_empty()).map(device_hash),
+        created_at: now.clone(),
+    };
+    if let Some(before) = before.as_ref().filter(|_| !framed_out)
+        && let Some(id) = bring_in(&ctx, db, &place, before, raw.clone()).await?
+    {
+        return Ok(json!({ "captured": true, "submissionId": id }));
     }
-    let id = new_id();
-    let source = submission_source(db, &place, Some(page_url), None, device.as_deref(), &now_iso(&ctx)).await?;
-    let mapped = mapping_of(&definition, &answers);
-    save_finished(
-        &ctx,
-        &all.sites_domain,
-        &form,
-        &definition,
-        Finished {
-            id: id.clone(),
-            contact_id,
-            answers,
-            page_url: Some(page_url.to_owned()),
-            source,
-            result: Value::Null,
-            idempotency_key: None,
-            device_hash: device,
-            country: Some(country),
-            contact_made,
-            client_hash: ctx.client_address.as_deref().filter(|a| !a.is_empty()).map(device_hash),
-            order_id: None,
-            sale: None,
-            mapped: Some(mapped),
-            site_key: Some(site_key.to_owned()),
-            join_device: true,
-        },
-        &now,
+    if !framed_out {
+        hold(&ctx, db, &place, raw).await?;
+    }
+    event(&ctx, "sites.form.seen", None, json!({ "formKey": form_key, "capturable": !framed_out }));
+    Ok(json!({ "captured": false, "submissionId": null }))
+}
+
+#[derive(Clone)]
+struct Waiting {
+    id: String,
+    captured_form_id: String,
+    answers: Map<String, Value>,
+    page_url: String,
+    site_key: String,
+    source: Value,
+    country: Option<String>,
+    device_hash: Option<String>,
+    client_hash: Option<String>,
+    created_at: String,
+}
+
+async fn hold(ctx: &Ctx, db: &Db, place: &Place, raw: Waiting) -> Result<(), Error> {
+    let oldest = iso_ms(ctx.now() - WAITING_KEPT_MS);
+    db.execute("DELETE FROM sites_captured_submissions WHERE sub_account_id = $1 AND account_id = $2 AND created_at <= $3", params![&place.sub_account_id, &place.account_id, &oldest]).await?;
+    let counted = one(
+        db,
+        "SELECT count(*)::text AS every, (count(*) FILTER (WHERE captured_form_id = $3))::text AS form, (count(*) FILTER (WHERE client_hash = $4))::text AS client FROM sites_captured_submissions WHERE sub_account_id = $1 AND account_id = $2",
+        params![&place.sub_account_id, &place.account_id, &raw.captured_form_id, raw.client_hash.clone()],
     )
     .await?;
-    Ok(json!({ "captured": true, "submissionId": id }))
+    let over = |column: &str, most: i64| counted.as_ref().and_then(|r| r.i64(column)).unwrap_or(0) >= most;
+    if over("every", MOST_WAITING) || over("form", MOST_WAITING_OF_FORM) || over("client", MOST_WAITING_OF_CLIENT) {
+        return Ok(());
+    }
+    let mut room = MOST_WAITING_BYTES;
+    let answers: Map<String, Value> = raw
+        .answers
+        .into_iter()
+        .filter(|(name, value)| {
+            let size = name.len() + value.as_str().map_or(0, str::len);
+            let fits = size <= room;
+            room -= if fits { size } else { 0 };
+            fits
+        })
+        .collect();
+    if answers.is_empty() {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT INTO sites_captured_submissions (sub_account_id, account_id, id, captured_form_id, answers, page_url, site_key, source, country, device_hash, client_hash, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        params![
+            &place.sub_account_id,
+            &place.account_id,
+            &raw.id,
+            &raw.captured_form_id,
+            stringify(&Value::Object(answers)),
+            &raw.page_url,
+            &raw.site_key,
+            stringify(&raw.source),
+            raw.country,
+            raw.device_hash,
+            raw.client_hash,
+            &raw.created_at
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn bring_in(ctx: &Ctx, db: &Db, place: &Place, captured: &CapturedRow, raw: Waiting) -> Result<Option<String>, Error> {
+    if captured.mapping.as_object().is_none_or(Map::is_empty) {
+        return Ok(None);
+    }
+    let Some(form) = mapped_form(db, place, captured).await? else { return Ok(None) };
+    let definition = if form.live.is_null() { form.draft.clone() } else { form.live.clone() };
+    let names = unique(captured.fields.iter().cloned().chain(raw.answers.keys().cloned()));
+    let keys = field_keys(&names);
+    let answers: Map<String, Value> = raw.answers.into_iter().filter_map(|(name, value)| Some((keys.get(&name)?.clone(), value))).collect();
+    let mapped = mapping_of(&definition, &answers);
+    let sites_domain = deps(ctx)?.sites_domain.clone();
+    let mut upsert = contact_values(&fields_of(&definition), &answers);
+    let mut fitted = Fitted::default();
+    if upsert.contains_key("email") || upsert.contains_key("phone") {
+        let visit = submission_visit(db, place, &sites_domain, &raw.created_at, Some(&raw.page_url), SubmissionVisitor { hash: raw.device_hash.clone(), country: Some(raw.country.clone()) }, Some(&raw.site_key)).await?;
+        let campaign = touch_of(&visit, Some(&raw.page_url), None);
+        upsert.extend(arrival(&form, campaign.as_ref(), Some(&raw.page_url), None, &raw.source));
+        upsert.insert("unproven".into(), json!(true));
+        fitted = fit_contact(ctx, upsert, &mapped).await?;
+    }
+    let sub = Finished {
+        id: raw.id.clone(),
+        contact_id: fitted.contact_id,
+        answers,
+        page_url: Some(raw.page_url),
+        source: raw.source,
+        result: Value::Null,
+        idempotency_key: None,
+        device_hash: raw.device_hash,
+        country: Some(raw.country),
+        contact_made: fitted.made,
+        client_hash: raw.client_hash,
+        order_id: None,
+        mapped: Some(mapped),
+        unused: fitted.unused,
+        site_key: Some(raw.site_key),
+        join_device: true,
+    };
+    save_finished(ctx, &sites_domain, &form, &definition, sub, &raw.created_at).await?;
+    Ok(Some(raw.id))
+}
+
+async fn mapped_form(db: &Db, place: &Place, captured: &CapturedRow) -> Result<Option<FormRow>, Error> {
+    match &captured.form_id {
+        Some(id) => load_form(db, place, id, false).await,
+        None => Ok(None),
+    }
+}
+
+async fn waiting_save(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let nothing = json!({ "submissionId": null });
+    let Some(id) = input.get("recordId").and_then(Value::as_str) else { return Ok(kept(&ctx, nothing)) };
+    let raw = one(
+        db,
+        "SELECT id, captured_form_id, answers, page_url, site_key, source, country, device_hash, client_hash, created_at FROM sites_captured_submissions WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE",
+        params![&place.sub_account_id, &place.account_id, id],
+    )
+    .await?
+    .map(|r| Waiting {
+        id: r.string("id"),
+        captured_form_id: r.string("captured_form_id"),
+        answers: r.value("answers").as_object().cloned().unwrap_or_default(),
+        page_url: r.string("page_url"),
+        site_key: r.string("site_key"),
+        source: r.value("source"),
+        country: r.str("country"),
+        device_hash: r.str("device_hash"),
+        client_hash: r.str("client_hash"),
+        created_at: r.string("created_at"),
+    });
+    let Some(raw) = raw else { return Ok(kept(&ctx, nothing)) };
+    let captured = one(db, &format!("{CAPTURED} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3"), params![&place.sub_account_id, &place.account_id, &raw.captured_form_id]).await?.as_ref().map(captured_row);
+    let Some(captured) = captured else { return Ok(kept(&ctx, nothing)) };
+    let Some(saved) = bring_in(&ctx, db, &place, &captured, raw).await? else { return Ok(kept(&ctx, nothing)) };
+    db.execute("DELETE FROM sites_captured_submissions WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &saved]).await?;
+    Ok(json!({ "submissionId": saved }))
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -936,7 +1089,8 @@ async fn forms_map(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !row.capturable {
         return Err(invalid("formKey", row.reason.clone().unwrap_or_else(|| "This form cannot be captured.".to_owned())).into());
     }
-    let targets = mappable(&ctx).await?;
+    let mut targets = mappable(&ctx).await?.text;
+    targets.remove(ADDRESS_TARGET);
     let entries = ordered(given);
     let problems: Vec<Problem> = entries
         .iter()
@@ -951,7 +1105,8 @@ async fn forms_map(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(refuse(&problems));
     }
     let mapping: Map<String, Value> = entries.into_iter().filter(|(_, to)| to.as_str() != Some("")).collect();
-    if same_value(&Value::Object(mapping.clone()), &row.mapping) && row.form_id.is_some() {
+    let form = mapped_form(db, &place, &row).await?.map(|form| form.id);
+    if same_value(&Value::Object(mapping.clone()), &row.mapping) && form.is_some() && row.waiting == 0 {
         return Ok(kept(&ctx, list().await?));
     }
     let names = unique(row.fields.iter().cloned().chain(mapping.keys().cloned()));
@@ -968,7 +1123,7 @@ async fn forms_map(input: Value, ctx: Ctx) -> Result<Value, Error> {
             json!({ "key": keys.get(name).cloned().unwrap_or_else(|| "field".to_owned()), "label": js::slice(name, 0, Some(200)), "type": type_, "mapTo": to.map(|t| format!("contact.{t}")) })
         })
         .collect();
-    let form_id = match &row.form_id {
+    let form_id = match &form {
         None => {
             let host = crate::url::parse(&row.page_url).map_or_else(|| "an outside site".to_owned(), |u| u.hostname);
             let made = call_ok(&ctx, "sites.forms.create", json!({ "name": js::slice(&format!("Captured: {} on {host}", row.form_key), 0, Some(200)), "fields": fields })).await?;
@@ -988,6 +1143,14 @@ async fn forms_map(input: Value, ctx: Ctx) -> Result<Value, Error> {
     )
     .await?;
     changed(&ctx, CAPTURED_KIND, &row.id, Some((&json!({ "mapping": row.mapping }), row.version)), (&json!({ "mapping": mapping }), version_of_row(saved)));
+    if !mapping.is_empty() {
+        for waiting in rows(db, "SELECT id FROM sites_captured_submissions WHERE sub_account_id = $1 AND account_id = $2 AND captured_form_id = $3 ORDER BY created_at, id", params![&place.sub_account_id, &place.account_id, &row.id]).await? {
+            let mut due = BusinessEventInput::new(WAITING_DUE, Map::new());
+            due.record_kind = Some("sites-captured-submission".to_owned());
+            due.record_id = Some(waiting.string("id"));
+            ctx.activity.event(due);
+        }
+    }
     list().await
 }
 
@@ -1012,7 +1175,7 @@ async fn record_event(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let hash = device.as_deref().map(device_hash);
     let known = match (&hash, given_token) {
-        (Some(hash), Some(_)) => taken_contact_of_device(db, &place, hash, false).await?,
+        (Some(hash), Some(_)) => taken_contact_of_device(db, &place, hash, true, false).await?,
         _ => None,
     };
     let contact_id = known.as_ref().map(|k| k.contact_id.clone());
@@ -1027,7 +1190,7 @@ async fn record_event(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let url = where_.url();
-    let source = source_of(url, referrer);
+    let source = source_of(&url.href, referrer);
     let click = match &hash {
         None => None,
         Some(hash) => match click_in(url) {
@@ -1124,19 +1287,14 @@ async fn identify(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let device = given_token.map_or_else(random_token, str::to_owned);
     let hash = device_hash(&device);
     let host = js::to_lower(&where_.url().hostname);
-    let asked = if !email.unwrap_or("").is_empty() { json!({ "email": email }) } else { phone.map_or_else(|| json!({}), |p| json!({ "phone": p })) };
+    let asked = if !email.unwrap_or("").is_empty() { json!({ "email": email, "holds": true }) } else { phone.map_or_else(|| json!({}), |p| json!({ "phone": p, "holds": true })) };
     let matched = call_ok(&ctx, "contacts.match", asked).await?;
     let Some(contact_id) = matched.get("contactId").and_then(Value::as_str).map(str::to_owned) else {
         db.execute("DELETE FROM sites_device_contacts WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3", params![&place.sub_account_id, &place.account_id, &hash]).await?;
         event(&ctx, IDENTIFIED, None, json!({ "contactId": null, "host": host, "verified": verified, "at": now }));
         return Ok(json!({ "identified": true, "visitorToken": device }));
     };
-    db.execute(
-        "INSERT INTO sites_device_contacts (sub_account_id, account_id, visitor_hash, id, contact_id, host, at, verified) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (sub_account_id, account_id, visitor_hash) DO UPDATE SET contact_id = EXCLUDED.contact_id, host = EXCLUDED.host, at = EXCLUDED.at, verified = EXCLUDED.verified, version = sites_device_contacts.version + 1",
-        params![&place.sub_account_id, &place.account_id, &hash, new_id(), &contact_id, &host, &now, verified],
-    )
-    .await?;
+    tie_device(db, &place, &hash, &contact_id, &host, &now, verified).await?;
     join_device(db, &place, &hash, &contact_id, verified).await?;
     event(&ctx, IDENTIFIED, Some(&contact_id), json!({ "contactId": contact_id, "host": host, "verified": verified, "at": now }));
     Ok(json!({ "identified": true, "visitorToken": device }))
@@ -1156,38 +1314,19 @@ fn settings_out_schema() -> Schema {
     ])
 }
 
-fn floor() -> Value {
-    let mut out = Map::new();
-    for region in REGIONS {
-        if let Some(mode) = legal_floor(region) {
-            out.insert(region.to_owned(), json!(mode));
-        }
-    }
-    Value::Object(out)
-}
-
 async fn settings_out(ctx: &Ctx, row: Option<&TrackingRow>, capture: bool) -> Result<Value, Error> {
     Ok(json!({
         "siteKey": row.map(|r| r.install_key.clone()),
         "code": match row { Some(r) => Some(install_code(ctx, &r.install_key, capture).await?), None => None },
         "hosts": row.map_or_else(Vec::new, |r| sorted(&r.hosts)),
         "consent": consent_of(row.map_or(&Value::Null, |r| &r.consent)),
-        "floor": floor(),
+        "floor": {},
     }))
 }
 
 async fn settings(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let row = tracking_of(db_of(&ctx)?, &place_of(&ctx.tenant)?, false).await?;
     settings_out(&ctx, row.as_ref(), input["capture"] == true).await
-}
-
-fn region_words(region: &str) -> &str {
-    match region {
-        "eu" => "The EU",
-        "uk" => "The UK",
-        "us" => "The US",
-        _ => "Other countries",
-    }
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1197,11 +1336,6 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let given_hosts = input.get("hosts").and_then(Value::as_array);
     let mut named = named_hosts(given_hosts.map_or(&[][..], Vec::as_slice), &mut problems);
     let consent_given = input.get("consent").and_then(Value::as_object);
-    for (region, mode) in consent_given.into_iter().flatten() {
-        if below_floor(region, mode.as_str().unwrap_or("")) {
-            problems.push(Problem::new(format!("consent.{region}"), format!("{} stays at ask: the law there asks a visitor's consent before tracking.", region_words(region))));
-        }
-    }
     if !problems.is_empty() {
         return Err(refuse(&problems));
     }
@@ -1311,7 +1445,7 @@ async fn rotate(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     .as_ref()
     .map(tracking_row);
     remove_public_token(db, TRACKING_TOKEN, &row.install_key).await?;
-    add_public_token(db, &NewPublicToken { kind: TRACKING_TOKEN.to_owned(), value: Some(key.clone()), ..NewPublicToken::default() }).await?;
+    add_public_token(db, &NewPublicToken { kind: TRACKING_TOKEN.to_owned(), value: Some(key.clone()), plain: true, ..NewPublicToken::default() }).await?;
     let hosts = sorted(&row.hosts);
     let consent = consent_of(&row.consent);
     changed(
@@ -1396,6 +1530,19 @@ fn secret_out() -> Schema {
     z::object([("secret", bearer_text(z::string()).nullable())])
 }
 
+async fn page_place(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = deps(&ctx)?;
+    let found = page_place_of(db_of(&ctx)?, &place_of(&ctx.tenant)?, &deps.sites_domain, &now_iso(&ctx), input["page"].as_str().unwrap_or("")).await?.unwrap_or_default();
+    let of = |key: &str| found.get(key).cloned().unwrap_or(Value::Null);
+    Ok(json!({ "pageId": of("pageId"), "funnelId": of("funnelId"), "step": of("step"), "version": of("version") }))
+}
+
+async fn refer(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let given: Map<String, Value> = ["ref", "email", "clickedAt"].iter().filter_map(|k| Some(((*k).to_owned(), input.get(*k)?.clone()))).collect();
+    let made = call_ok(&ctx, REFERRAL_RECORD, Value::Object(given)).await?;
+    Ok(json!({ "recorded": made["recorded"] }))
+}
+
 pub fn tools() -> Vec<Tool> {
     let edit = || Permission { module: MODULE, action: RoleAction::Edit };
     let view = || Permission { module: MODULE, action: RoleAction::View };
@@ -1408,6 +1555,7 @@ pub fn tools() -> Vec<Tool> {
             ("mapping", z::record(z::string(), z::string())),
             ("capturable", z::boolean()),
             ("reason", z::string().nullable()),
+            ("waiting", z::number().int()),
         ];
         if with_id {
             fields.push(("formId", ID.clone().nullable()));
@@ -1445,7 +1593,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.tracking.settings.get",
             title: "Read the tracking script's settings",
-            description: "Use capture true only for forms whose HTML cannot change. The tracking script for outside websites as Settings shows it: its key and code (loaded from the Brand's own app host; null before the first sites.tracking.install), the hosts it works on, and whether it asks consent before tracking in each region of the visitor's country (consent: ask, notice or off for eu, uk, us and other; floor: the regions the law holds at ask).",
+            description: "Use capture true only for forms whose HTML cannot change. The tracking script for outside websites as Settings shows it: its key and code (loaded from the Brand's own app host; null before the first sites.tracking.install), the hosts it works on, and whether it asks consent before tracking in each region of the visitor's country (consent: ask, notice or off for eu, uk, us and other).",
             input: z::object([("capture", z::boolean().optional())]),
             output: settings_out_schema(),
             action_class: ActionClass::Read,
@@ -1458,7 +1606,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.tracking.update",
             title: "Change the tracking script's websites and consent",
-            description: "Sets the hosts the tracking script for outside websites works on (the whole list: a host left out is taken off, and a copy of the script there records nothing more), and whether it asks consent before tracking in each region of the visitor's country: ask (nothing that names a visitor is kept until the website tells the script they accepted), notice (kept unless they refused) or off. The EU and the UK stay at ask. Makes the script's key when there is none yet. Undo puts back both as they were.",
+            description: "Sets the hosts the tracking script for outside websites works on (the whole list: a host left out is taken off, and a copy of the script there records nothing more), and whether it asks consent before tracking in each region of the visitor's country: ask (nothing that names a visitor is kept until the website tells the script they accepted), notice (kept unless they refused) or off. Every region is off until set. Makes the script's key when there is none yet. Undo puts back both as they were.",
             input: z::object([("hosts", hosts_input().optional()), ("consent", z::partial_record(z::enumeration(&REGIONS), z::enumeration(&MODES)).optional())]),
             output: settings_out_schema(),
             tables: vec!["sites_tracking"],
@@ -1518,7 +1666,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.visits.record",
             title: "Record a view",
-            description: "For a page's tracking script: a page view, product view or cart addition on a published site of the Sub-account or a listed outside host. Counted in the totals with where it came from (never the visitor's address); the Sub-account's own networks and crawlers are not counted. Only where the visitor allowed tracking (or the banner does not ask where they are) is an identifier kept (visitorToken) and a known visitor's view put on their Contact's timeline: one proven by a form sent on that device or a signed identify, never by an identify with no signature. A device is its visitorToken.",
+            description: "For a page's tracking script: a page view, product view or cart addition on a published site of the Sub-account or a listed outside host. Counted in the totals with where it came from (never the visitor's address); the Sub-account's own networks and crawlers are not counted. Only where the visitor allowed tracking (or the banner does not ask where they are) is an identifier kept (visitorToken) and a known visitor's view put on their Contact's timeline: on a site whose consent banner has pagesOnContact on, one tied to a Contact there (the view is marked unverified unless they proved who they are); on an outside host, one proven by a form captured on that device or a signed identify, never by an identify with no signature. A device is its visitorToken.",
             input: z::object([
                 ("url", z::string().max(2000)),
                 ("siteKey", z::string().max(100).optional()),
@@ -1539,6 +1687,68 @@ pub fn tools() -> Vec<Tool> {
             attempt_limits: tracking_limits(),
             examples: vec![json!({ "url": "https://0190a1b2c3d4e5f6a7b8c9d0e1f2a3b4.web.madops.localhost/" })],
             handler: handler(record),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.visits.place",
+            title: "Which page an address is",
+            description: "From inside payments.checkouts.create only: the published page a sale came from, and, in a funnel, its step and the version shown. All null for an address that is no page of ours.",
+            input: z::object([("page", z::string().max(2000))]),
+            output: z::object([("pageId", z::string().nullable()), ("funnelId", z::string().nullable()), ("step", z::string().nullable()), ("version", z::string().nullable())]),
+            action_class: ActionClass::Read,
+            permission: view(),
+            principals: [PRINCIPALS.as_slice(), &[PrincipalKind::Visitor]].concat(),
+            visitor: Some(VisitorEntry { token: Arc::new(|_| None), ..visitor_entry(true, true) }),
+            nested_in: Some(vec!["payments.checkouts.create"]),
+            examples: vec![json!({ "page": "https://acme.example/order" })],
+            handler: handler(page_place),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.visits.tie",
+            title: "Tie a visitor to the Contact they have just made",
+            description: "From inside calendars.bookings.create only: ties whoever booked from a page of a site to the Contact their own details have just made, as an unverified visitor, and shows there the pages they opened. It ties nobody, and answers so, unless the site has pagesOnContact on and the visitor allowed it.",
+            input: z::object([("page", z::string().max(2000)), ("visitorToken", bearer_text(z::string().max(200))), ("contactId", ID.clone())]),
+            output: z::object([("tied", z::boolean())]),
+            tables: vec!["sites_device_contacts"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("What a visitor opened stays on their Contact."),
+            permission: create(),
+            principals: vec![PrincipalKind::Visitor],
+            visitor: Some(VisitorEntry { token: Arc::new(|_| None), ..visitor_entry(true, true) }),
+            nested_in: Some(vec!["calendars.bookings.create"]),
+            examples: vec![json!({ "page": "https://acme.example/book", "visitorToken": "0123456789abcdef01234567", "contactId": EXAMPLE_ID })],
+            handler: handler(tie),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.referrals.record",
+            title: "Record a referral on a site",
+            description: "For a site's own scripts: credits the affiliate whose link brought the visitor (ref) when they give their email on a published site, a listed outside host (siteKey) or a form's own page (formId). affiliates.referrals.record decides whether it counts.",
+            input: z::object([
+                ("siteKey", z::string().max(100).optional()),
+                ("formId", ID.clone().optional()),
+                ("ref", z::string().min(22).max(64)),
+                ("email", z::string().trim().email().max(320)),
+                ("clickedAt", z::datetime().optional()),
+            ]),
+            output: z::object([("recorded", z::boolean())]),
+            tables: vec!["affiliate_referrals", "affiliate_commissions"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("A referral is what happened; a later referral of the same Contact wins over it."),
+            permission: create(),
+            principals: vec![PrincipalKind::Visitor],
+            visitor: Some(VisitorEntry {
+                token: Arc::new(|input: &Value| match input.get("formId").and_then(Value::as_str) {
+                    Some(form) => Some(PublicToken { kind: FORM_TOKEN.to_owned(), value: form.to_owned() }),
+                    None => site_token()(input),
+                }),
+                may_call: vec![REFERRAL_RECORD],
+                ..visitor_entry(true, true)
+            }),
+            includes: vec![REFERRAL_RECORD],
+            examples: vec![json!({ "siteKey": "0123456789abcdef", "ref": "AbCdEfGhIjKlMnOpQrStUvWx", "email": "bob@example.com" })],
+            handler: handler(refer),
             ..Tool::default()
         }),
         record_tool(Tool {
@@ -1595,12 +1805,12 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.page-views.list",
             title: "A Contact's page views",
-            description: "A known Contact's page views, product views and cart additions on the Sub-account's sites and tracked outside websites, newest first. A visitor is known once they submitted a form on that device, and only while they allowed tracking.",
+            description: "A known Contact's page views, product views and cart additions on the Sub-account's sites and tracked outside websites, newest first. unverified: the visitor gave the details that made this Contact and never proved who they are.",
             input: z::object([("contactId", ID.clone()), ("cursor", z::string().optional()), ("limit", z::coerce_number().int().min(1.0).max(200.0).optional())]),
             output: z::object([
                 (
                     "views",
-                    z::array(z::object([("url", z::string()), ("at", z::bounded_instant()), ("kind", z::enumeration(&["page-view", "product-view", "cart-add"])), ("productId", ID.clone().nullable()), ("contactId", ID.clone().nullable())])),
+                    z::array(z::object([("url", z::string()), ("at", z::bounded_instant()), ("kind", z::enumeration(&["page-view", "product-view", "cart-add"])), ("productId", ID.clone().nullable()), ("contactId", ID.clone().nullable()), ("unverified", z::boolean())])),
                 ),
                 ("cursor", z::string().nullable()),
             ]),
@@ -1637,7 +1847,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.tracking.capture",
             title: "Capture an outside site's form",
-            description: "For the tracking script on a listed outside host: a submission of that site's own form. Password, card and account number fields are never taken. A form in a frame from a host not listed is not captured, and the mapping screen says why. The first captures of a form wait for its mapping; once mapped, each is saved as a submission of the Sites form made for it, matching or making the Contact as our forms do.",
+            description: "For the tracking script on a listed outside host: a submission of that site's own form. Password, card and account number fields are never taken. A form in a frame from a host not listed is not captured, and the mapping screen says why. What comes in before the form is mapped waits, for at most 90 days, and is brought in with the mapping; once mapped, each is saved as a submission of the Sites form made for it, matching or making the Contact as our forms do. An answer the Contact cannot take stays on the submission, which says why.",
             input: z::object([
                 ("siteKey", z::string().max(100)),
                 ("pageUrl", z::string().max(2000)),
@@ -1647,9 +1857,9 @@ pub fn tools() -> Vec<Tool> {
                 ("visitorToken", visitor_token_in().optional()),
             ]),
             output: z::object([("captured", z::boolean()), ("contactId", z::null().optional()), ("submissionId", ID.clone().nullable())]),
-            tables: vec!["sites_captured_forms", "sites_submissions"],
+            tables: vec!["sites_captured_forms", "sites_captured_submissions", "sites_submissions"],
             action_class: ActionClass::Irreversible,
-            undo: UndoRule::none("A captured submission is taken out with sites.submissions.delete."),
+            undo: UndoRule::None { none: "A captured submission is taken out with sites.submissions.delete.", leaves: vec![crate::forms::store::SUBMISSION_KIND] },
             permission: create(),
             principals: vec![PrincipalKind::Visitor],
             visitor: Some(tracking_visitor(vec!["contacts.upsert"])),
@@ -1659,9 +1869,27 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         record_tool(Tool {
+            name: "sites.tracking.waiting.save",
+            title: "Save a submission that waited for its mapping",
+            description: "The platform's own job: once a captured outside form is mapped, saves each submission that waited for it, once, as a submission of the Sites form made for it, dated when it was sent. It reads the submission it kept, never answers from the event.",
+            input: event_job_input(),
+            output: z::object([("submissionId", ID.clone().nullable())]),
+            tables: vec!["sites_captured_submissions", "sites_submissions"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::None { none: "A captured submission is taken out with sites.submissions.delete.", leaves: vec![crate::forms::store::SUBMISSION_KIND] },
+            permission: create(),
+            principals: vec![PrincipalKind::System],
+            on_events: vec![WAITING_DUE],
+            when_paused: Some(WhenPaused::Hold),
+            platform_calls: vec!["contacts.upsert"],
+            examples: vec![json!({ "eventId": EXAMPLE_ID, "type": WAITING_DUE, "recordKind": "sites-captured-submission", "recordId": EXAMPLE_ID })],
+            handler: handler(waiting_save),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
             name: "sites.tracking.forms.list",
             title: "List captured outside forms",
-            description: "Advanced option for forms whose HTML cannot change. The outside forms the tracking script captured, first captured first: each with its key, the page it was on, its field names, its mapping to Contact fields (empty until mapped with sites.tracking.forms.map), whether it can be captured and why not, and the Sites form its captures are saved as once mapped.",
+            description: "Advanced option for forms whose HTML cannot change. The outside forms the tracking script captured, first captured first: each with its key, the page it was on, its field names, its mapping to Contact fields (empty until mapped with sites.tracking.forms.map), how many submissions wait for that mapping, whether it can be captured and why not, and the Sites form its captures are saved as once mapped.",
             input: z::object([]),
             output: captured_form(true),
             action_class: ActionClass::Read,
@@ -1673,7 +1901,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.tracking.forms.map",
             title: "Map captured outside forms",
-            description: "Advanced option for forms whose HTML cannot change. The outside forms the tracking script captured, with their fields, mapping and whether they can be captured (and why not). With formKey and mapping, maps that form's field names to Contact fields (email, phone, name, firstName, lastName, companyName, city, dateOfBirth, or a custom field's key): its later captures are saved as submissions of a Sites form made for it, matching or making the Contact.",
+            description: "Advanced option for forms whose HTML cannot change. The outside forms the tracking script captured, with their fields, mapping and whether they can be captured (and why not). With formKey and mapping, maps that form's field names to Contact fields (email, phone, name, firstName, lastName, companyName, city, dateOfBirth, or a custom field's key): the submissions that waited for it and every later one are saved as submissions of a Sites form made for it, matching or making the Contact.",
             input: z::object([("formKey", z::string().min(1).max(200).optional()), ("mapping", z::record(z::string().max(200), z::string().max(100)).optional())]),
             output: captured_form(false),
             tables: vec!["sites_captured_forms", "sites_projects", "sites_versions", "sites_forms"],

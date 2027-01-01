@@ -8,8 +8,10 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx};
 use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::kit::app_link;
+use madops_base::record::country::reader_language;
 use madops_base::record::{invalid, not_found, one};
 use madops_base::seams::declared::platform::{MailAttachment, OutgoingEmail};
+use madops_base::shared::words::language_of;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
@@ -20,6 +22,7 @@ use super::signup_code::signup_code_email;
 use super::mail::{FromOf, from_of, send_mail};
 use crate::sign_in::{Who, sign_in_user};
 use crate::util::{defaults, id, js_trim, migrator, platform_of, platform_tool};
+use madops_base::json::text_of as str_at;
 
 const SUPPRESSION_CHECK: &str = "email-suppressions.check";
 const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
@@ -35,10 +38,6 @@ fn base64_byte_length(text: &str) -> usize {
         bytes -= 1;
     }
     (bytes * 3) >> 2
-}
-
-fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 async fn page_link(platform: &madops_base::runtime::Platform, account_id: &str, page: &str) -> Option<String> {
@@ -77,6 +76,7 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(Error::other("Cannot read properties of undefined (reading 'length')"));
     };
     if !suppressed.is_empty() {
+        ctx.activity.event(BusinessEventInput::new("account-emails.skipped", Map::from_iter([("purpose".to_owned(), json!(str_at(&input, "purpose")))])));
         return Ok(json!({ "to": to, "outcome": "suppressed" }));
     }
     let FromOf { from, look, .. } = from_of(&platform, &db, &account_id, None, None).await?;
@@ -87,7 +87,8 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(action) => page_link(&platform, &account_id, str_at(action, "page")).await.map(|url| (str_at(action, "label").to_owned(), url)),
         None => None,
     };
-    let mail = account_email(&look, subject, str_at(&input, "text"), purpose, unsubscribe, link.as_ref().map(|(label, url)| (label.as_str(), url.as_str())));
+    let language = reader_language(&db, &account_id, None, None).await?;
+    let mail = account_email(&look, language, subject, str_at(&input, "text"), unsubscribe, link.as_ref().map(|(label, url)| (label.as_str(), url.as_str())));
     let headers = unsubscribe.map(|url| BTreeMap::from([("List-Unsubscribe".to_owned(), format!("<{url}>")), ("List-Unsubscribe-Post".to_owned(), "List-Unsubscribe=One-Click".to_owned())]));
     let attachments = attachment.map(|a| {
         vec![MailAttachment { file_name: str_at(a, "fileName").to_owned(), content_type: str_at(a, "contentType").to_owned(), content_base64: str_at(a, "contentBase64").to_owned() }]
@@ -117,7 +118,7 @@ async fn signup(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(_) => Some(app_link(host, "/sign-in")?),
         None => None,
     };
-    let laid = signup_taken_email(&look, sign_in.as_deref());
+    let laid = signup_taken_email(&look, reader_language(&db, &account_id, None, None).await?, sign_in.as_deref());
     let email = OutgoingEmail { from, to: vec![to.clone()], subject: laid.subject, text: laid.text, html: laid.html, ..OutgoingEmail::default() };
     send_mail(&platform, &email).await?;
     let mut data = Map::new();
@@ -133,7 +134,11 @@ async fn signup_code(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let account_id = ctx.tenant.account_id.clone();
     let FromOf { from, look, .. } = from_of(&platform, &db, &account_id, None, None).await?;
     let to = js_trim(str_at(&input, "to")).to_lowercase();
-    let laid = signup_code_email(&look, str_at(&input, "code"));
+    let language = match input.get("language").and_then(Value::as_str) {
+        Some(asked) => language_of(Some(asked)),
+        None => reader_language(&db, &account_id, None, None).await?,
+    };
+    let laid = signup_code_email(&look, language, str_at(&input, "code"));
     let email = OutgoingEmail { from, to: vec![to.clone()], subject: laid.subject, text: laid.text, html: laid.html, ..OutgoingEmail::default() };
     send_mail(&platform, &email).await?;
     let mut data = Map::new();
@@ -190,7 +195,7 @@ pub fn account_email_tools() -> Vec<Tool> {
         name: "account-emails.signup-code",
         title: "Email a sign-up code",
         description: "Part of signing up for an Account on our neutral host with an email: emails that address the 6-digit code that confirms it, from the install's own Brand. Anywhere else there is no such tool.",
-        input: z::object([("to", z::email().max(320)), ("code", madops_base::typed_secrets::not_a_guess(z::string().regex("^[0-9]{6}$", None)))]),
+        input: z::object([("to", z::email().max(320)), ("code", madops_base::typed_secrets::not_a_guess(z::string().regex("^[0-9]{6}$", None))), ("language", z::string().max(35).optional())]),
         output: z::object([("to", z::string())]),
         tables: vec!["activity_log"],
         action_class: ActionClass::Irreversible,

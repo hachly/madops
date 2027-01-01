@@ -4,9 +4,7 @@
 
 import {
   Button,
-  Dialog,
-  DialogContent,
-  FieldRow,
+  EmptyState,
   Icon,
   Input,
   Mono,
@@ -18,31 +16,26 @@ import {
   SelectValue,
   Skeleton,
   Switch,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
   Textarea,
 } from '@mados/ui';
-import { Ban, Plus, ShieldCheck, Upload, Voicemail } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Ban, ShieldCheck, Upload, Voicemail } from 'lucide-react';
+import { Link, useParams, useRouterState } from '@tanstack/react-router';
+import { useRef, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsSection, SettingsToggle } from '../../settings/section.tsx';
 import { base64Of } from '../../conversations/composer.tsx';
+import type { PhoneNumber } from '../phone/types.ts';
 import { BrandDialog, BrandPanel } from './a2p-brand.tsx';
-import { CampaignDialog, CampaignRow, type Campaign, type CampaignBrand } from './a2p-campaigns.tsx';
-import { AddressFields, addressOf, useExamplePhone, useNoAddress, type AddressDraft } from './address-fields.tsx';
+import { useExamplePhone } from './address-fields.tsx';
+import { CampaignDialog, CampaignRow, SettledCampaign, isSettled, type Campaign, type CampaignBrand } from './a2p-campaigns.tsx';
 import { StatusBadge } from './phone-status.tsx';
 import { Bundles } from './regulatory-bundle.tsx';
-import { useDraft } from '../../shared/drafts.ts';
 import { TollFreeVerification } from './toll-free.tsx';
 import { displayPhone } from '@mados/shared/phone';
-import { ProviderText } from '../../shared/provider-text.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 interface PhoneSettings {
   localPresence: boolean;
@@ -51,7 +44,6 @@ interface PhoneSettings {
   automaticLookups: boolean;
   optOutFooter: boolean;
   highRiskCountries: string[];
-  recordingRetentionDays: number;
   greeting: { kind: 'text' | 'recording'; text: string | null } | null;
 }
 
@@ -62,13 +54,14 @@ interface VerifiedNumber {
   attemptsLeft: number;
 }
 
-
 const SETTINGS_READS = ['phone-settings.get'] as const;
 
 function CallSettings({ readOnly }: { readOnly: boolean }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const read = useToolQuery('phone-settings.get', {});
+  const numbers = useToolQuery('phone-numbers.list', {});
+  const onTelnyx = numbers.data?.numbers.some((n) => n.voiceMode === 'telnyx-call-control');
   const s = read.data;
   const set = (input: Partial<PhoneSettings>) => void change({ tool: 'phone-settings.update', input, done: () => t('messaging.phone.saved'), refresh: SETTINGS_READS });
   const toggle = (key: 'localPresence' | 'outcomeRequired' | 'automaticLookups' | 'optOutFooter', label: MessageKey, hint?: MessageKey) =>
@@ -93,8 +86,8 @@ function CallSettings({ readOnly }: { readOnly: boolean }) {
         {toggle('outcomeRequired', 'messaging.phone.outcomeRequired')}
         {toggle('automaticLookups', 'messaging.phone.lookups', 'messaging.phone.lookupsHint')}
         {toggle('optOutFooter', 'messaging.phone.optOutFooter')}
-        {s ? (
-          <SettingsField label={t('messaging.phone.likelySpam')} htmlFor="phone-likely-spam">
+        {s && onTelnyx ? (
+          <SettingsField label={t('messaging.phone.likelySpam')} hint={t('messaging.phone.likelySpamHint')} htmlFor="phone-likely-spam">
             <Select value={s.likelySpam} disabled={readOnly} onValueChange={(v) => set({ likelySpam: v as PhoneSettings['likelySpam'] })}>
               <SelectTrigger id="phone-likely-spam" className="w-full sm:w-64" data-testid="phone-likely-spam">
                 <SelectValue />
@@ -122,22 +115,24 @@ function Greeting() {
   const current = greeting?.kind === 'text' ? (greeting.text ?? '') : '';
   const [text, setText] = useState<string | null>(null);
   const shown = text ?? current;
+  const set = (next: string | null, done: string) =>
+    void change({ tool: 'voicemail.greeting.set', input: { text: next }, done: () => done, refresh: SETTINGS_READS, manage: false }).then((r) => (r.ok ? setText(null) : undefined));
   if (!read.data) return null;
   return (
     <SettingsCard
       title={t('messaging.phone.greeting')}
       description={greeting?.kind === 'recording' ? t('messaging.phone.greetingRecorded') : undefined}
       footer={
-        <Button
-          variant="primary"
-          disabled={!shown.trim() || shown === current}
-          onClick={() =>
-            void change({ tool: 'voicemail.greeting.set', input: { text: shown.trim() }, done: () => t('messaging.phone.greetingSaved'), refresh: SETTINGS_READS, manage: false }).then((r) => (r.ok ? setText(null) : undefined))
-          }
-          data-testid="phone-greeting-save"
-        >
-          {t('messaging.phone.save')}
-        </Button>
+        <>
+          {greeting ? (
+            <Button variant="ghost" className="me-auto" onClick={() => set(null, t('messaging.phone.greetingRemoved'))} data-testid="phone-greeting-remove">
+              {t('messaging.phone.greetingRemove')}
+            </Button>
+          ) : null}
+          <Button variant="primary" disabled={!shown.trim() || shown === current} onClick={() => set(shown.trim(), t('messaging.phone.greetingSaved'))} data-testid="phone-greeting-save">
+            {t('messaging.phone.save')}
+          </Button>
+        </>
       }
     >
       <SettingsCardBody>
@@ -213,7 +208,7 @@ function TextForwarding() {
 function Blocks({ readOnly }: { readOnly: boolean }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
-  const list = useToolQuery('phone-blocks.list', { limit: 100 });
+  const list = useWholeList('phone-blocks.list', 'blocks', {});
   const example = useExamplePhone();
   const [number, setNumber] = useState('');
   const rows = list.data?.blocks ?? [];
@@ -258,14 +253,18 @@ function Blocks({ readOnly }: { readOnly: boolean }) {
 function CallerIds({ readOnly }: { readOnly: boolean }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const list = useToolQuery('verified-numbers.list', { limit: 100 });
+  const list = useWholeList('verified-numbers.list', 'verifiedNumbers', {});
   const example = useExamplePhone();
   const [number, setNumber] = useState('');
   const [codes, setCodes] = useState<Record<string, string>>({});
+  const [toType, setToType] = useState<Record<string, { code: string; version: number }>>({});
   const rows = list.data?.verifiedNumbers ?? [];
   const start = async () => {
     const done = await change({ tool: 'verified-numbers.create', input: { number: number.trim() }, done: () => t('messaging.phone.verifyCalling'), refresh: ['verified-numbers.list'] });
-    if (done.ok) setNumber('');
+    if (!done.ok) return;
+    setNumber('');
+    const { id, code, version } = done.value;
+    if (code) setToType((shown) => ({ ...shown, [id]: { code, version } }));
   };
   return (
     <SettingsCard title={t('messaging.phone.callerIds')} description={t('messaging.phone.callerIdsHint')} data-testid="caller-ids">
@@ -287,7 +286,11 @@ function CallerIds({ readOnly }: { readOnly: boolean }) {
             <li key={v.id} className="flex flex-wrap items-center gap-2 px-6 py-3" data-testid="verified-number">
               <Mono className="text-mono-meta text-text">{displayPhone(v.number)}</Mono>
               <StatusBadge status={v.status} />
-              {v.status === 'pending' ? (
+              {v.status === 'pending' && v.flow === 'keypad' ? (
+                <span className="text-small text-text" data-testid="verify-type-code">
+                  {toType[v.id]?.version === v.version ? t('messaging.phone.typeCode', { code: toType[v.id]?.code ?? '' }) : t('messaging.phone.verifyAgain')}
+                </span>
+              ) : v.status === 'pending' ? (
                 <>
                   <Input className="w-28 font-mono" inputMode="numeric" aria-label={t('messaging.phone.code')} placeholder={t('messaging.phone.code')} value={codes[v.id] ?? ''} onChange={(e) => setCodes({ ...codes, [v.id]: e.target.value })} />
                   <Button size="sm" disabled={readOnly || !(codes[v.id] ?? '').trim()} onClick={() => void change({ tool: 'verified-numbers.verify', input: { id: v.id, code: (codes[v.id] ?? '').trim() }, done: (r: VerifiedNumber) => t(r.status === 'verified' ? 'messaging.phone.verified' : 'messaging.phone.notVerified'), refresh: ['verified-numbers.list'] })}>
@@ -307,7 +310,7 @@ function CallerIds({ readOnly }: { readOnly: boolean }) {
 function DropRecordings({ readOnly }: { readOnly: boolean }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const list = useToolQuery('voicemail-drops.recordings.list', { limit: 100 });
+  const list = useWholeList('voicemail-drops.recordings.list', 'recordings', {});
   const numbers = useToolQuery('phone-numbers.list', {});
   const callers = (numbers.data?.numbers ?? []).filter((n) => n.canCall);
   const telnyxOnly = callers.length > 0 && callers.every((n) => n.voiceMode === 'telnyx-call-control');
@@ -339,7 +342,7 @@ function DropRecordings({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('messaging.drop.recordings')}
-      description={t(telnyxOnly ? 'messaging.drop.telnyxOnly' : 'messaging.drop.recordingsHint')}
+      description={telnyxOnly ? t('messaging.drop.telnyxOnly') : undefined}
       data-testid="drop-recordings"
       footer={
         <>
@@ -347,7 +350,7 @@ function DropRecordings({ readOnly }: { readOnly: boolean }) {
             <Icon icon={Upload} size="sm" />
             {audio ? audio.name : t('messaging.drop.attachAudio')}
           </Button>
-          <input ref={file} type="file" accept="audio/*" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => setAudio(e.target.files?.[0] ?? null)} />
+          <input ref={file} type="file" accept=".mp3,.wav" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => setAudio(e.target.files?.[0] ?? null)} />
           <Button variant="primary" disabled={readOnly || !name.trim() || !script.trim()} onClick={() => void save()} data-testid="drop-save">
             <Icon icon={Voicemail} size="sm" />
             {t('messaging.drop.save')}
@@ -402,84 +405,60 @@ export function PhoneCallsSection() {
   );
 }
 
-function NextStep({ brand, campaigns, unlinked }: { brand: { status: string }; campaigns: readonly { status: string; numberIds: readonly string[]; numberRegistrations: readonly { status: string }[] }[]; unlinked: number }) {
-  const { t } = useApp();
-  const approved = campaigns.filter((c) => c.status === 'approved');
-  const waiting = approved.flatMap((c) => c.numberRegistrations);
-  const step =
-    brand.status === 'rejected'
-      ? { key: 'messaging.phone.next.brandRejected', tone: 'danger' }
-      : brand.status !== 'approved'
-        ? { key: brand.status === 'awaiting-code' ? 'messaging.phone.next.brandCode' : 'messaging.phone.next.brandReview', tone: 'muted' }
-        : campaigns.length === 0
-          ? { key: 'messaging.phone.next.campaign', tone: 'accent' }
-          : approved.length === 0
-            ? campaigns.some((c) => c.status === 'suspended')
-              ? { key: 'messaging.phone.next.campaignSuspended', tone: 'danger' }
-              : campaigns.every((c) => c.status === 'rejected' || c.status === 'expired')
-                ? { key: 'messaging.phone.next.campaignRejected', tone: 'danger' }
-                : { key: 'messaging.phone.next.campaignReview', tone: 'muted' }
-            : unlinked > 0
-              ? { key: 'messaging.phone.next.link', tone: 'accent' }
-              : waiting.some((r) => r.status === 'failed')
-                ? { key: 'messaging.phone.next.registrationFailed', tone: 'danger' }
-                : waiting.some((r) => r.status === 'pending')
-                  ? { key: 'messaging.phone.next.registering', tone: 'muted' }
-                  : { key: 'messaging.phone.next.ready', tone: 'success' };
-  const tone = step.tone === 'danger' ? 'text-danger' : step.tone === 'success' ? 'text-success' : step.tone === 'accent' ? 'text-text-accent' : 'text-text-muted';
-  return (
-    <span className={`text-small ${tone}`} data-testid="a2p-next">
-      {t(step.key as MessageKey, { count: String(unlinked) })}
-    </span>
-  );
-}
-
 function linksOf(campaigns: readonly Campaign[], brandId: string): { privacyPolicyUrl: string | null; termsUrl: string | null } {
   const given = campaigns.filter((c) => c.brandId === brandId);
   return { privacyPolicyUrl: given.find((c) => c.privacyPolicyUrl !== null)?.privacyPolicyUrl ?? null, termsUrl: given.find((c) => c.termsUrl !== null)?.termsUrl ?? null };
 }
 
-function Registration({ readOnly }: { readOnly: boolean }) {
+function Registration({ readOnly, texting }: { readOnly: boolean; texting: readonly PhoneNumber[] }) {
   const { t } = useApp();
-  const brands = useToolQuery('a2p-brands.list', { limit: 100 });
-  const campaigns = useToolQuery('a2p-campaigns.list', { limit: 100 });
-  const numbers = useToolQuery('phone-numbers.list', {});
+  const brands = useWholeList('a2p-brands.list', 'brands', {});
+  const campaigns = useWholeList('a2p-campaigns.list', 'campaigns', {});
   const [adding, setAdding] = useState(false);
   const [dialog, setDialog] = useState<{ brand: CampaignBrand; campaign: Campaign | null } | null>(null);
-  const texting = (numbers.data?.numbers ?? []).filter((n) => n.abilities.includes('sms') && (n.country === 'US' || (n.number.startsWith('+1') && n.type !== 'toll-free')));
+  const all = campaigns.data?.campaigns ?? [];
+  const live = (brands.data?.brands ?? []).filter((b) => b.status !== 'deleted');
+  const unlinked = texting.filter((n) => !all.some((c) => c.numberIds.includes(n.id)));
   return (
-    <SettingsCard
-      title={t('messaging.phone.a2p')}
-      data-testid="a2p"
-      aside={
-        <Button size="sm" disabled={readOnly} onClick={() => setAdding(true)} data-testid="brand-add">
-          <Icon icon={Plus} size="sm" />
-          {t('messaging.phone.addBrand')}
-        </Button>
-      }
-    >
-      <div className="flex flex-col gap-3 px-6 py-4">
-        {brands.error ? <ReadError error={brands.error} onRetry={() => void brands.refresh()} /> : null}
-        {(brands.data?.brands ?? []).map((brand) => (
-          <div key={brand.id} className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid="a2p-brand" data-status={brand.status}>
-            <BrandPanel
-              brand={brand}
-              readOnly={readOnly}
-              campaignButton={
-                <Button size="sm" variant="ghost" disabled={readOnly || brand.status === 'rejected'} onClick={() => setDialog({ brand: { ...brand, links: linksOf(campaigns.data?.campaigns ?? [], brand.id) }, campaign: null })} data-testid="campaign-add">
-                  <Icon icon={Plus} size="sm" />
-                  {t('messaging.phone.addCampaign')}
-                </Button>
-              }
-            />
-            <NextStep brand={brand} campaigns={(campaigns.data?.campaigns ?? []).filter((c) => c.brandId === brand.id)} unlinked={texting.filter((n) => !(campaigns.data?.campaigns ?? []).some((c) => c.numberIds.includes(n.id))).length} />
-            {(campaigns.data?.campaigns ?? [])
-              .filter((c) => c.brandId === brand.id)
-              .map((c) => (
-                <CampaignRow key={c.id} campaign={c} texting={texting} readOnly={readOnly} onCorrect={() => setDialog({ brand, campaign: c })} />
-              ))}
-          </div>
-        ))}
+    <SettingsCard title={t('messaging.phone.a2p')} data-testid="a2p">
+      {brands.error ? <ReadError error={brands.error} onRetry={() => void brands.refresh()} /> : null}
+      {brands.data && live.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+          <p className="min-w-0 flex-1 basis-64 text-body text-text-secondary">{t('messaging.phone.brandHint')}</p>
+          <Button variant="primary" disabled={readOnly} onClick={() => setAdding(true)} data-testid="brand-add">
+            {t('messaging.phone.addBrand')}
+          </Button>
+        </div>
+      ) : null}
+      <div className="flex flex-col divide-y divide-border">
+        {live.map((brand) => {
+          const its = all.filter((c) => c.brandId === brand.id && c.status !== 'draft');
+          const kept = its.filter((c) => c.status !== 'expired' || its.every((o) => o.status === 'expired'));
+          const drafts = all.filter((c) => c.brandId === brand.id && c.status === 'draft');
+          const shown = brand.status === 'approved' ? [...kept, ...drafts.filter((c) => !c.filesItself)] : kept;
+          const settled = shown.filter((c) => isSettled(c, unlinked));
+          const text = (campaign: Campaign | null) => setDialog({ brand: { ...brand, links: linksOf(all, brand.id) }, campaign });
+          return (
+            <div key={brand.id} className="flex flex-col gap-2 py-4" data-testid="a2p-brand" data-status={brand.status}>
+              <BrandPanel
+                brand={brand}
+                campaign={drafts[0] ?? null}
+                campaigns={[...kept, ...drafts]}
+                readOnly={readOnly}
+                settled={settled.map((c) => (
+                  <SettledCampaign key={c.id} campaign={c} texting={texting} readOnly={readOnly} />
+                ))}
+                onText={text}
+                onAdd={() => setAdding(true)}
+              />
+              {shown
+                .filter((c) => !settled.includes(c))
+                .map((c) => (
+                  <CampaignRow key={c.id} campaign={c} texting={texting} unlinked={unlinked} readOnly={readOnly} onCorrect={() => text(c)} onAgain={() => text(null)} />
+                ))}
+            </div>
+          );
+        })}
       </div>
       <BrandDialog key={String(adding)} open={adding} onClose={() => setAdding(false)} />
       <CampaignDialog key={dialog === null ? 'none' : `${dialog.brand.id}:${dialog.campaign?.id ?? 'new'}`} brand={dialog?.brand ?? null} campaign={dialog?.campaign ?? null} onClose={() => setDialog(null)} />
@@ -487,158 +466,43 @@ function Registration({ readOnly }: { readOnly: boolean }) {
   );
 }
 
-function PortDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { t } = useApp();
-  const { change } = useSettingsChange();
-  type Letter = { fileName: string; contentType: string; contentBase64: string };
-  const draft = useDraft<{ numbers: string; carrier: string; account: string; pin: string; authorised: string; address: AddressDraft; letter: Letter | null }>('port:new');
-  const was = draft.start;
-  const [numbers, setNumbers] = useState(was?.numbers ?? '');
-  const example = useExamplePhone();
-  const [carrier, setCarrier] = useState(was?.carrier ?? '');
-  const [account, setAccount] = useState(was?.account ?? '');
-  const [pin, setPin] = useState(was?.pin ?? '');
-  const [authorised, setAuthorised] = useState(was?.authorised ?? '');
-  const noAddress = useNoAddress();
-  const [address, setAddress] = useState<AddressDraft>(was?.address ?? noAddress);
-  const [letter, setLetter] = useState<Letter | null>(was?.letter ?? null);
-  const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => {
-    if (open) draft.keep({ numbers, carrier, account, pin, authorised, address, letter });
-  }, [open, numbers, carrier, account, pin, authorised, address, letter]);
-  const list = numbers.split(/[\s,;]+/).map((n) => n.trim()).filter(Boolean);
-  const postal = addressOf(address);
-  const ready = list.length > 0 && carrier.trim() && account.trim() && authorised.trim() && postal !== null && letter !== null;
-  const pick = (file: File | undefined) => {
-    if (!file) return setLetter(null);
-    void base64Of(file).then((contentBase64) => setLetter({ fileName: file.name, contentType: file.type || 'application/pdf', contentBase64 }));
-  };
-  const save = async () => {
-    if (postal === null) return;
-    setProblem(null);
-    const done = await change({
-      tool: 'phone-ports.create',
-      input: {
-        numbers: list,
-        carrier: carrier.trim(),
-        accountNumber: account.trim(),
-        ...(pin.trim() ? { accountPin: pin.trim() } : {}),
-        authorisedName: authorised.trim(),
-        address: postal,
-        ...(letter ? { authorisation: letter } : {}),
-      },
-      done: () => t('messaging.phone.portSubmitted'),
-      refresh: ['phone-ports.list'],
-      onError: (error) => {
-        setProblem(error.message);
-        return true;
-      },
-    });
-    if (!done.ok) return;
-    draft.clear();
-    onClose();
-  };
-  const field = (id: string, label: MessageKey, value: string, set: (v: string) => void) => (
-    <FieldRow label={t(label)} htmlFor={id}>
-      <Input id={id} value={value} onChange={(e) => set(e.target.value)} />
-    </FieldRow>
-  );
-  return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('messaging.phone.addPort')} description={t('messaging.phone.portHint')} closeLabel={t('shell.close')}>
-        <div className="flex flex-col gap-3">
-          <FieldRow label={t('messaging.phone.portNumbers')} htmlFor="port-numbers">
-            <Textarea id="port-numbers" value={numbers} onChange={(e) => setNumbers(e.target.value)} className="min-h-16 font-mono" placeholder={example} />
-          </FieldRow>
-          {field('port-carrier', 'messaging.phone.carrier', carrier, setCarrier)}
-          {field('port-account', 'messaging.phone.accountNumber', account, setAccount)}
-          {field('port-pin', 'messaging.phone.accountPin', pin, setPin)}
-          {field('port-name', 'messaging.phone.authorisedName', authorised, setAuthorised)}
-          <AddressFields id="port-address" label={t('messaging.phone.serviceAddress')} value={address} onChange={setAddress} />
-          <FieldRow label={t('messaging.phone.letter')} htmlFor="port-letter">
-            <Input id="port-letter" type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => pick(e.target.files?.[0])} data-testid="port-letter" />
-          </FieldRow>
-          {problem ? <Notice tone="danger" title={t('messaging.phone.refused')} description={<ProviderText message={problem} />} /> : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              {t('records.cancel')}
-            </Button>
-            <Button variant="primary" disabled={!ready} onClick={() => void save()} data-testid="port-save">
-              {t('messaging.phone.submit')}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function Ports({ readOnly }: { readOnly: boolean }) {
-  const { t, format } = useApp();
-  const list = useToolQuery('phone-ports.list', { limit: 100 });
-  const [adding, setAdding] = useState(false);
-  const rows = list.data?.ports ?? [];
-  return (
-    <SettingsCard
-      title={t('messaging.phone.ports')}
-      data-testid="phone-ports"
-      aside={
-        <Button size="sm" disabled={readOnly} onClick={() => setAdding(true)} data-testid="port-add">
-          <Icon icon={Plus} size="sm" />
-          {t('messaging.phone.addPort')}
-        </Button>
-      }
-    >
-      {list.error ? (
-        <div className="px-6 py-4">
-          <ReadError error={list.error} onRetry={() => void list.refresh()} />
-        </div>
-      ) : null}
-      {list.data && rows.length === 0 ? <p className="px-6 py-4 text-small text-text-muted">{t('messaging.phone.noPorts')}</p> : null}
-      {rows.length ? (
-        <Table aria-label={t('messaging.phone.ports')}>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="ps-6">{t('messaging.phone.portNumbers')}</TableHead>
-              <TableHead>{t('messaging.phone.state')}</TableHead>
-              <TableHead className="pe-6">{t('messaging.phone.submitted')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((p) => (
-              <TableRow key={p.id} data-testid="phone-port">
-                <TableCell className="ps-6">
-                  <Mono className="text-mono-meta text-text">{p.numbers.map((n) => displayPhone(n)).join(', ')}</Mono>
-                </TableCell>
-                <TableCell>
-                  <StatusBadge status={p.status} />
-                  {p.rejectionReason ? <span className="block text-caption text-danger"><ProviderText message={p.rejectionReason} /></span> : null}
-                </TableCell>
-                <TableCell className="pe-6">
-                  <Mono className="text-mono-meta text-text-secondary">{format.date(new Date(p.submittedAt))}</Mono>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
-      <PortDialog key={String(adding)} open={adding} onClose={() => setAdding(false)} />
-    </SettingsCard>
-  );
-}
-
 export function PhoneRegistrationSection() {
   const { t } = useApp();
+  const { subAccountId } = useParams({ strict: false });
   const { refused } = useSettingsAccess();
   const readOnly = refused !== null;
+  const profile = useToolQuery('clients.get', subAccountId ? { id: subAccountId } : null);
+  const home = profile.data?.address?.country ?? profile.data?.country ?? 'US';
+  const asked = useRouterState({ select: (s) => s.location.hash }) === 'us';
+  const numbers = useToolQuery('phone-numbers.list', {});
+  const brands = useToolQuery('a2p-brands.list', { limit: 100 });
+  const papers = useToolQuery('regulatory-bundles.list', { limit: 100 });
+  const active = numbers.data?.numbers ?? [];
+  const texting = active.filter((n) => n.abilities.includes('sms') && (n.country === 'US' || (n.number.startsWith('+1') && n.type !== 'toll-free')));
+  const known = !profile.loading && !numbers.loading && !brands.loading && !papers.loading;
+  const us = asked || texting.length > 0 || (brands.data?.brands.length ?? 0) > 0 || brands.error !== null || (known && home === 'US');
+  const nothing = known && !us && (papers.data?.bundles.length ?? 0) === 0 && papers.error === null && !active.some((n) => n.type === 'toll-free');
   return (
     <SettingsSection data-testid="settings-phone-registration">
       <SectionHeader title={t('settings.section.phone-registration')} />
       <ReadOnlyNotice />
-      <Registration readOnly={readOnly} />
+      {us ? <Registration readOnly={readOnly} texting={texting} /> : null}
       <TollFreeVerification readOnly={readOnly} />
       <Bundles readOnly={readOnly} />
-      <Ports readOnly={readOnly} />
+      {nothing ? (
+        <EmptyState
+          icon={ShieldCheck}
+          title={t('messaging.phone.nothingToRegister')}
+          action={
+            <Button asChild variant="secondary">
+              <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId: subAccountId ?? '', section: 'phone-numbers' }}>
+                {t('settings.section.phone-numbers')}
+              </Link>
+            </Button>
+          }
+          data-testid="registration-nothing"
+        />
+      ) : null}
     </SettingsSection>
   );
 }

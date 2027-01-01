@@ -13,9 +13,9 @@ import { ownColour } from './canvas-look.ts';
 import { ItemsField, OurReviewLink } from './item-fields.tsx';
 import type { Block, ComponentSpec, PropSpec } from './email-document.ts';
 import { blockTextAdapter, fieldById, lineAdapter } from './write-adapters.ts';
+import { LinkField } from '../../shared/link-field.tsx';
 
-export type { Block, ComponentSpec, Path, PropSpec } from './email-document.ts';
-export { blockAt, newBlock, updateBlock } from './email-document.ts';
+export type { Block } from './email-document.ts';
 
 const STYLE_PROPS: ReadonlySet<string> = new Set(['colour', 'font', 'number', 'choice', 'boolean']);
 const NOT_IN_PANEL: ReadonlySet<string> = new Set(['show', 'marks', 'gap', 'role']);
@@ -227,7 +227,11 @@ export function BlockFields({ block, spec, onChange, tokens, only, heading = tru
           default:
             return (
               <FieldRow key={p.name} label={label} htmlFor={id(p.name)}>
-                <Input id={id(p.name)} type={p.type === 'url' ? 'url' : 'text'} value={typeof value === 'string' ? value : ''} onChange={(e) => set(p.name, e.target.value)} data-testid={`field-${p.name}`} />
+                {p.type === 'url' ? (
+                  <LinkField id={id(p.name)} label={label} value={typeof value === 'string' ? value : ''} onChange={(url) => set(p.name, url)} testId={`field-${p.name}`} />
+                ) : (
+                  <Input id={id(p.name)} type="text" value={typeof value === 'string' ? value : ''} onChange={(e) => set(p.name, e.target.value)} data-testid={`field-${p.name}`} />
+                )}
                 {spec.type === 'review' && p.name === 'href' ? <OurReviewLink onLink={(url) => set('href', url)} /> : null}
               </FieldRow>
             );

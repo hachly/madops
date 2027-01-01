@@ -4,6 +4,8 @@
 
 use madops_base::context::{CallResult, Ctx};
 use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
+use madops_base::js::date_parse;
+use madops_base::json::iso_ms;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::CostEstimate;
 use serde_json::{Map, Value, json};
@@ -12,6 +14,7 @@ use crate::store::event;
 
 pub const SUBSCRIPTION_PAGE: &str = "payments.subscription-checkouts.start";
 pub const SUBSCRIPTION_END: &str = "payments.subscription-checkouts.end";
+pub const SUBSCRIPTION_PREVIEW: &str = "payments.subscription-checkouts.preview";
 pub const SUBSCRIPTION_CHANGE: &str = "payments.subscription-checkouts.change";
 pub const SUBSCRIPTION_RESUME: &str = "payments.subscription-checkouts.resume";
 
@@ -140,7 +143,22 @@ fn named(refs: &ProviderRefs, into: &mut Map<String, Value>) {
     }
 }
 
-pub async fn end_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, at_period_end: bool) -> Result<(), Error> {
+pub fn has_paid_period(status: &str, period_end: Option<&str>, now: i64) -> bool {
+    match status {
+        "awaiting-payment" | "pending" => false,
+        "past-due" => period_end.and_then(date_parse).is_some_and(|end| end > now),
+        _ => true,
+    }
+}
+
+pub struct ProviderEnd {
+    pub settled: bool,
+    pub no_access: bool,
+    pub period_end: Option<String>,
+    pub payment_account_id: Option<String>,
+}
+
+pub async fn end_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, at_period_end: bool) -> Result<ProviderEnd, Error> {
     let mut input = Map::new();
     if let Some(id) = payment_account_id {
         input.insert("paymentAccountId".into(), json!(id));
@@ -148,20 +166,33 @@ pub async fn end_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: 
     named(refs, &mut input);
     input.insert("atPeriodEnd".into(), json!(at_period_end));
     match ctx.tools().call(SUBSCRIPTION_END, Value::Object(input)).await? {
-        CallResult::Err(error) if error.code != ErrorCode::UnknownTool => Err(error.into()),
-        _ => Ok(()),
+        CallResult::Ok { data, .. } => {
+            let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_owned);
+            Ok(ProviderEnd { settled: data.get("ended").is_some_and(Value::is_boolean), no_access: data.get("noAccess") == Some(&Value::Bool(true)), period_end: text("periodEnd"), payment_account_id: text("paymentAccountId") })
+        }
+        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => Ok(ProviderEnd { settled: true, no_access: false, period_end: None, payment_account_id: None }),
+        CallResult::Err(error) => Err(error.into()),
     }
 }
 
-pub async fn resume_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs) -> Result<Option<bool>, Error> {
+#[derive(Default)]
+pub struct Resumed {
+    pub resumed: Option<bool>,
+    pub payment_url: Option<String>,
+}
+
+pub async fn resume_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, late_payment: bool) -> Result<Resumed, Error> {
     let mut input = Map::new();
     if let Some(id) = payment_account_id {
         input.insert("paymentAccountId".into(), json!(id));
     }
     named(refs, &mut input);
+    if late_payment {
+        input.insert("latePayment".into(), json!(true));
+    }
     match ctx.tools().call(SUBSCRIPTION_RESUME, Value::Object(input)).await? {
-        CallResult::Ok { data, .. } => Ok(data.get("resumed").and_then(Value::as_bool)),
-        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => Ok(None),
+        CallResult::Ok { data, .. } => Ok(Resumed { resumed: data["resumed"].as_bool(), payment_url: data["paymentUrl"].as_str().map(str::to_owned) }),
+        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => Ok(Resumed::default()),
         CallResult::Err(error) => Err(error.into()),
     }
 }
@@ -173,54 +204,81 @@ pub struct Terms {
     pub quantity: i64,
     pub interval: String,
     pub from: &'static str,
+    pub ends_coupon: bool,
+    pub proration_date: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ChangeOptions {
-    pub charges: Option<Value>,
-    pub held: Option<HeldSubscription>,
-    pub require_ready_seller: bool,
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangePreview {
+    pub due_now: Value,
+    pub proration: Value,
+    pub period_end: Option<String>,
+    pub applied: bool,
 }
 
-pub async fn change_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, terms: &Terms, options: ChangeOptions) -> Result<Option<bool>, Error> {
-    if let Some(charges) = &options.charges {
-        let amount = charges.get("amountMicros").and_then(Value::as_i64).unwrap_or(0);
-        if amount > 0 {
-            ctx.services
-                .costs(CostEstimate {
-                    amount_micros: amount,
-                    currency: charges.get("currency").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    description: format!("{}: charged to the client's card", terms.name),
-                })
-                .await?;
-        }
-    }
-    let changed = request_provider_terms(ctx, payment_account_id, refs, terms, options.require_ready_seller && options.held.is_some()).await?;
-    if changed == Some(false) {
-        if let Some(held) = &options.held {
-            not_run_at_provider(ctx, held);
-        }
-    }
-    Ok(changed)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changed {
+    pub changed: Option<bool>,
+    pub period_end: Option<String>,
 }
 
-pub async fn request_provider_terms(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, terms: &Terms, require_ready_seller: bool) -> Result<Option<bool>, Error> {
+pub fn asked_of(payment_account_id: Option<&str>, refs: &ProviderRefs, terms: &Terms) -> Value {
     let mut input = Map::new();
     input.insert("name".into(), json!(terms.name));
     input.insert("price".into(), terms.price.clone());
     input.insert("quantity".into(), json!(terms.quantity));
     input.insert("interval".into(), json!(terms.interval));
     input.insert("from".into(), json!(terms.from));
-    if require_ready_seller {
-        input.insert("requireReadySeller".into(), json!(true));
+    if terms.ends_coupon {
+        input.insert("endsCoupon".into(), json!(true));
+    }
+    if let Some(at) = &terms.proration_date {
+        input.insert("prorationDate".into(), json!(at));
     }
     if let Some(id) = payment_account_id {
         input.insert("paymentAccountId".into(), json!(id));
     }
     named(refs, &mut input);
-    match ctx.tools().call(SUBSCRIPTION_CHANGE, Value::Object(input)).await? {
-        CallResult::Ok { data, .. } => Ok(data.get("changed").and_then(Value::as_bool)),
-        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => Ok(None),
+    Value::Object(input)
+}
+
+pub async fn preview_asked(ctx: &Ctx, asked: Value) -> Result<ChangePreview, Error> {
+    let currency = asked["price"]["currency"].clone();
+    match ctx.tools().call(SUBSCRIPTION_PREVIEW, asked).await? {
+        CallResult::Ok { data, .. } => Ok(ChangePreview { due_now: data["dueNow"].clone(), proration: data["proration"].clone(), period_end: data["periodEnd"].as_str().map(str::to_owned), applied: data["applied"] == true }),
+        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => {
+            let nothing = json!({ "amountMicros": 0, "currency": currency });
+            Ok(ChangePreview { due_now: nothing.clone(), proration: nothing, period_end: None, applied: false })
+        }
+        CallResult::Err(error) => Err(error.into()),
+    }
+}
+
+pub fn charge_of(name: &str, money: &Value) -> Option<CostEstimate> {
+    let amount_micros = money["amountMicros"].as_i64().filter(|amount| *amount > 0)?;
+    Some(CostEstimate { amount_micros, currency: money["currency"].as_str().unwrap_or_default().to_owned(), description: format!("{name}: charged to the client's card") })
+}
+
+pub async fn change_at_provider(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, terms: &Terms, held: Option<HeldSubscription>) -> Result<Changed, Error> {
+    let mut terms = terms.clone();
+    if terms.from == "next-charge" {
+        terms.proration_date = Some(iso_ms(ctx.now()));
+        let seen = preview_asked(ctx, asked_of(payment_account_id, refs, &terms)).await?;
+        if let Some(cost) = charge_of(&terms.name, &seen.proration) {
+            ctx.services.costs(cost).await?;
+        }
+    }
+    let done = request_provider_terms(ctx, payment_account_id, refs, &terms).await?;
+    if let (Some(false), Some(held)) = (done.changed, &held) {
+        not_run_at_provider(ctx, held);
+    }
+    Ok(done)
+}
+
+pub async fn request_provider_terms(ctx: &Ctx, payment_account_id: Option<&str>, refs: &ProviderRefs, terms: &Terms) -> Result<Changed, Error> {
+    match ctx.tools().call(SUBSCRIPTION_CHANGE, asked_of(payment_account_id, refs, terms)).await? {
+        CallResult::Ok { data, .. } => Ok(Changed { changed: data["changed"].as_bool(), period_end: data["periodEnd"].as_str().map(str::to_owned) }),
+        CallResult::Err(error) if error.code == ErrorCode::UnknownTool => Ok(Changed::default()),
         CallResult::Err(error) => Err(error.into()),
     }
 }
@@ -230,7 +288,7 @@ fn not_run_at_provider(ctx: &Ctx, held: &HeldSubscription) {
     let module = if plan { "client-plans" } else { "reselling" };
     ctx.activity.event(event(
         &format!("{module}.provider-not-changed"),
-        held.sub_account_id.as_deref(),
+        held.sub_account_id.as_deref().or(ctx.tenant.sub_account_id.as_deref()),
         None,
         json!({
             "subscriptionId": held.id,
@@ -241,6 +299,7 @@ fn not_run_at_provider(ctx: &Ctx, held: &HeldSubscription) {
                 "detail": "Check the subscription at the provider",
                 "about": { "kind": held.kind, "id": held.id },
                 "right": if plan { json!({ "module": module, "action": "edit" }) } else { json!({ "module": module, "action": "manage-settings" }) },
+                "forAccount": true,
             },
         }),
     ));

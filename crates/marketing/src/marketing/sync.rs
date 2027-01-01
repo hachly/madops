@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, kept};
 use madops_base::db::{Db, Param};
@@ -10,25 +11,20 @@ use madops_base::error::Error;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, place_of, record_tool};
 use madops_base::secrets::secrets;
-use madops_base::seams::engine::{DueEvent, due_event, take_due};
-use madops_base::shared::merge_fields::{MergeGrammar, merge_field_uses};
+use madops_base::seams::engine::{DueEvent, SendProvider, awaiting_provider, due_event, send_provider, take_due};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::marketing::accounts::{SYNC_TOOL, account_revoked, keep_account_sync};
-use crate::marketing::common::{CAMPAIGN, MARKETING, SOCIAL_TOKEN, SocialNets, TARGET, comment_failed_key, content_of, networks_of, version_for};
-use crate::marketing::dispatch::{roll_up, target_failed};
+use crate::marketing::common::{CAMPAIGN, MARKETING, SOCIAL_CHANNEL, SOCIAL_TOKEN, SocialNets, TARGET, comment_failed_key, networks_of};
+use crate::marketing::dispatch::{Failed, roll_up, settle_unsure, target_failed};
 use crate::marketing::forget::{forget_stale, plan_forget};
-use crate::marketing::post_values::post_field;
-use crate::objects::{Row, change_row, js_space, field, id_of, insert_row, iso_or_null, log_change, number, obj, row_of, rows_of, same_stored, text};
+use crate::objects::{Row, change_row, field, id_of, insert_row, iso_or_null, log_change, number, obj, row_of, rows_of, same_stored, text};
 use crate::outside::{again, answer_of, outside};
 use crate::providers::Net;
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
+use madops_base::record::place_params;
 
 fn figures_changed(ctx: &Ctx, post_id: &str, account: &Row, published_at: &Value, figures: &Value) {
     ctx.activity.event(BusinessEventInput::new(
@@ -84,9 +80,12 @@ pub struct PostsAsk {
     pub token: String,
     pub ref_: String,
     pub since: Option<String>,
+    pub asked: i64,
+    pub sender: Option<Arc<dyn SendProvider>>,
+    pub unsure: Vec<String>,
 }
 
-pub async fn posts_ask(db: &Db, nets: &SocialNets, account: &Row) -> Result<Option<PostsAsk>, Error> {
+pub async fn posts_ask(ctx: &Ctx, db: &Db, nets: &SocialNets, account: &Row) -> Result<Option<PostsAsk>, Error> {
     let Some(network) = nets.get(&text(field(account, "network"))).await? else { return Ok(None) };
     let Value::String(secret_id) = field(account, "token_secret_id") else { return Ok(None) };
     if field(account, "status").as_str() != Some("connected") {
@@ -106,14 +105,33 @@ pub async fn posts_ask(db: &Db, nets: &SocialNets, account: &Row) -> Result<Opti
         .first()
         .map(row_of);
     let since = oldest.as_ref().and_then(|r| iso_or_null(field(r, "at")));
-    Ok(Some(PostsAsk { account_id: id_of(account), network, token, ref_: text(field(account, "external_ref")), since }))
+    let unsure = db
+        .query(
+            "SELECT id FROM campaign_targets WHERE sub_account_id = $1 AND account_id = $2 AND social_account_id = $3 AND status = 'unknown'",
+            &[Param::from_value(field(account, "sub_account_id")), Param::from_value(field(account, "account_id")), Param::from(id_of(account).as_str())],
+        )
+        .await?
+        .iter()
+        .map(|row| row.string("id"))
+        .collect();
+    let sender = send_provider(&ctx.services.seams(), SOCIAL_CHANNEL);
+    Ok(Some(PostsAsk { account_id: id_of(account), network, token, ref_: text(field(account, "external_ref")), since, asked: ctx.now(), sender, unsure }))
 }
 
 pub async fn read_posts(asks: Vec<PostsAsk>) -> Result<Value, Error> {
     let mut out = Map::new();
     for a in asks {
+        let mut looked = Map::new();
+        for id in a.unsure {
+            if let Some(sender) = &a.sender {
+                looked.insert(id.clone(), sender.lookup(&id, None).await?.to_value());
+            }
+        }
         let answer = answer_of(a.network.call_some("posts", vec![Some(json!(a.token)), Some(json!(a.ref_)), a.since.clone().map(Value::String)])).await;
-        out.insert(a.account_id.clone(), answer.value());
+        let mut answer = answer.value();
+        answer["looked"] = Value::Object(looked);
+        answer["asked"] = json!(a.asked);
+        out.insert(a.account_id.clone(), answer);
     }
     Ok(Value::Object(out))
 }
@@ -126,59 +144,6 @@ pub struct Synced {
     pub revoked: bool,
 }
 
-enum AsSent {
-    Exact(String),
-    Parts(Vec<String>, String),
-}
-
-impl AsSent {
-    fn of(words: &str) -> Self {
-        if !words.contains("{{") {
-            return Self::Exact(words.to_owned());
-        }
-        let mut parts: Vec<String> = Vec::new();
-        let mut from = 0;
-        for u in merge_field_uses(words, MergeGrammar::default()) {
-            if !post_field(&u.field) {
-                continue;
-            }
-            parts.push(words[from..u.index].to_owned());
-            from = u.index + u.whole.len();
-        }
-        parts.push(words[from..].to_owned());
-        if parts.len() == 1 || parts.concat().chars().filter(|c| !js_space(*c)).count() < 12 {
-            return Self::Exact(words.to_owned());
-        }
-        Self::Parts(parts, words.to_owned())
-    }
-
-    fn matches(&self, said: &str) -> bool {
-        match self {
-            Self::Exact(words) => said == words,
-            Self::Parts(parts, words) => {
-                if said == words {
-                    return true;
-                }
-                let first = parts.first().map_or("", String::as_str);
-                let last = parts.last().map_or("", String::as_str);
-                if said.len() < first.len() + last.len() || !said.starts_with(first) || !said.ends_with(last) {
-                    return false;
-                }
-                let end = said.len() - last.len();
-                let mut at = first.len();
-                for middle in &parts[1..parts.len() - 1] {
-                    let Some(found) = said.get(at..).and_then(|rest| rest.find(middle.as_str())).map(|i| i + at) else { return false };
-                    if found + middle.len() > end {
-                        return false;
-                    }
-                    at = found + middle.len();
-                }
-                true
-            }
-        }
-    }
-}
-
 fn time_of(value: &Value) -> Option<i64> {
     iso_or_null(value).and_then(|at| madops_base::js::date_parse(&at))
 }
@@ -189,6 +154,7 @@ pub async fn sync_account(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, 
     if field(account, "status").as_str() != Some("connected") {
         return Ok(zero);
     }
+    let mut seen = settle_unsure(ctx, db, place, nets, account, &answer["looked"]).await?;
     if !madops_base::js::truthy(answer.get("ok").unwrap_or(&Value::Null)) {
         if madops_base::js::truthy(answer.get("revoked").unwrap_or(&Value::Null)) {
             account_revoked(ctx, db, place, nets, account, &text(answer.get("reason").unwrap_or(&Value::Null))).await?;
@@ -200,12 +166,15 @@ pub async fn sync_account(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, 
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().and_then(madops_base::js::date_parse)),
     };
+    let asked = answer["asked"].as_i64();
     let read = |published_at: &Value| -> bool {
-        match read_to {
-            None => true,
-            Some(None) => false,
-            Some(Some(to)) => time_of(published_at).is_some_and(|at| at >= to),
-        }
+        let at = time_of(published_at);
+        at.zip(asked).is_none_or(|(at, asked)| at < asked)
+            && match read_to {
+                None => true,
+                Some(None) => false,
+                Some(Some(to)) => at.is_some_and(|at| at >= to),
+            }
     };
     let account_id = id_of(account);
     let mut params = place_params(place);
@@ -222,22 +191,10 @@ pub async fn sync_account(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, 
     for (i, t) in targets.iter().enumerate() {
         target_by_campaign.insert(text(field(t, "campaign_id")), i);
     }
-    let in_flight = rows_of(
-        &db.query(
-            "SELECT c.content, t.campaign_id, t.social_account_id FROM campaign_targets t JOIN campaigns c ON c.sub_account_id = t.sub_account_id AND c.account_id = t.account_id AND c.id = t.campaign_id
-      WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.social_account_id = $3 AND t.status IN ('queued', 'unknown')",
-            &params,
-        )
-        .await?,
+    let leaving = rows_of(
+        &db.query("SELECT id, status FROM campaign_targets WHERE sub_account_id = $1 AND account_id = $2 AND social_account_id = $3 AND status IN ('queued', 'unknown')", &params).await?,
     );
-    let our_texts: Vec<AsSent> = in_flight
-        .iter()
-        .map(|f| {
-            let row = obj(vec![("id", field(f, "campaign_id").clone()), ("version", json!(1)), ("content", field(f, "content").clone())]);
-            AsSent::of(&text(version_for(&content_of(&row), &text(field(f, "social_account_id")), true).get("text").unwrap_or(&Value::Null)))
-        })
-        .collect();
-    let mut seen: Vec<String> = Vec::new();
+    let unsure = leaving.iter().any(|t| field(t, "status").as_str() == Some("unknown")) || !awaiting_provider(db, &leaving.iter().map(id_of).collect::<Vec<_>>()).await?.is_empty();
     let mut out = zero;
     let network = nets.get(&text(field(account, "network"))).await?;
     let keeps = network.as_ref().is_some_and(|n| !n.fact("keeps").is_null());
@@ -318,7 +275,7 @@ pub async fn sync_account(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, 
             }
             continue;
         }
-        if our_texts.iter().any(|m| m.matches(&text(&post_text))) {
+        if unsure {
             continue;
         }
         let row = insert_row(
@@ -383,7 +340,7 @@ pub async fn sync_account(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, 
             seen.push(sent_text);
         }
         let campaign_id = text(field(&targets[i], "campaign_id"));
-        target_failed(ctx, Some(account), nets, &campaign_id, &reason, None, false).await?;
+        target_failed(ctx, Some(account), nets, &campaign_id, &reason, None, Failed::Refused).await?;
         roll_up(ctx, db, place, &campaign_id, true).await?;
     }
     let base = |id: &str| id.split('~').next().unwrap_or(id).to_owned();
@@ -459,7 +416,7 @@ async fn due(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let Some(account) = account.filter(|a| field(a, "status").as_str() == Some("connected")) else { return Ok(kept(&ctx, none)) };
         keep_account_sync(db, &ctx, &id).await?;
-        let ask = posts_ask(db, &nets, &account).await?;
+        let ask = posts_ask(&ctx, db, &nets, &account).await?;
         let answer = match ask {
             None => None,
             Some(ask) => outside(&ctx, again(OutsideAgain::Reads), move || read_posts(vec![ask])).await?.get(&id).cloned(),
@@ -489,7 +446,7 @@ pub fn sync_tools() -> Vec<Tool> {
         description: "For the platform's timers only: every 15 minutes a connected social account's posts are read again at its network.",
         input: due_event(),
         output: z::object([("accountId", ID.clone().nullable()), ("captured", z::number().int()), ("updated", z::number().int()), ("removed", z::number().int())]),
-        tables: vec!["campaigns", "campaign_targets", "social_accounts"],
+        tables: vec!["campaigns", "campaign_targets", "social_accounts", "social_stages"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("What the network holds stands; its next read changes it."),
         principals: vec![PrincipalKind::System],

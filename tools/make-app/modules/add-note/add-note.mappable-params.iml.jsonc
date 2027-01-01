@@ -1,0 +1,23 @@
+[
+  {
+    "name": "recordId",
+    "type": "text",
+    "label": "Contact or other Record ID",
+    "required": true,
+    "help": "The ID of the Contact, Opportunity or other Record, from another madOps module."
+  },
+  {
+    "name": "body",
+    "type": "text",
+    "label": "Note",
+    "required": true,
+    "multiline": true
+  },
+  {
+    "name": "operationId",
+    "type": "text",
+    "label": "Operation ID",
+    "advanced": true,
+    "help": "Stops a scenario that runs again from making this change twice. Map something that stays the same when it runs again and is different for every change, such as the **Event ID** of a madOps trigger. madOps remembers it for 24 hours. If two modules in the scenario do the same thing, add a word to tell them apart. When empty, every run counts as a new change."
+  }
+]

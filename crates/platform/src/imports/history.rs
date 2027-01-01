@@ -13,7 +13,9 @@ use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
 use madops_base::record::csv::{CsvRowsOptions, csv_rows};
 use madops_base::record::invalid;
+use madops_base::shared::email::is_email;
 use madops_base::shared::js::is_space;
+use madops_base::shared::wall_clock::{is_local_date, start_of_day};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -57,11 +59,15 @@ fn optional_text(max: usize) -> z::Schema {
 
 fn contact_ref() -> z::Schema {
     z::object([
-        ("email", z::preprocess(|v, _| undefined_if_blank(v), z::email().message("This is not an email address.").optional())),
+        ("email", z::preprocess(|v, _| undefined_if_blank(v), text(320).optional())),
         ("phone", optional_text(40)),
         ("name", optional_text(200)),
     ])
     .refine(|c: &Value| c.get("email").is_some() || c.get("phone").is_some(), "Name the Contact by email or phone.")
+    .refine_with(
+        |c| c.is_none_or(|c| c.get("phone").is_some() || c.get("email").and_then(Value::as_str).is_none_or(is_email)),
+        z::RefineParams { message: Some("This is not an email address.".into()), path: vec!["email".into()], ..z::RefineParams::default() },
+    )
 }
 
 fn channel(fallback: Option<&'static str>) -> z::Schema {
@@ -202,9 +208,15 @@ fn kind_name(kind: &str) -> &'static str {
     ROW_KINDS.iter().copied().find(|k| *k == kind).unwrap_or("message")
 }
 
-fn read_row(kind: &str, raw: &Value) -> (&'static str, Option<Value>, Option<String>) {
+fn read_row(kind: &str, raw: &Value, zone: &str) -> (&'static str, Option<Value>, Option<String>) {
     let kind = kind_name(kind);
-    match z::bounding_dates(|| row_shape(kind).parse(raw)) {
+    let mut raw = raw.clone();
+    for (_, at) in raw.as_object_mut().into_iter().flatten().filter(|(key, _)| matches!(key.as_str(), "at" | "startsAt" | "paidAt" | "placedAt")) {
+        if let Some(start) = at.as_str().map(js_trim).filter(|day| is_local_date(day)).map(|day| start_of_day(day, zone)) {
+            *at = json!(iso_ms(start));
+        }
+    }
+    match z::bounding_dates(|| row_shape(kind).parse(&raw)) {
         Ok(data) => (kind, Some(data), None),
         Err(issues) => {
             let problem = match issues.first() {
@@ -236,7 +248,7 @@ pub struct ReadFile {
 const HISTORY_BATCH: i64 = 512;
 const JSON_LISTS: [(&str, &str); 6] = [("messages", "message"), ("calls", "call"), ("bookings", "booking"), ("payments", "payment"), ("orders", "order"), ("optOuts", "opt-out")];
 
-fn read_json(content: &str) -> Result<ReadFile, Error> {
+fn read_json(content: &str, zone: &str) -> Result<ReadFile, Error> {
     let Ok(parsed) = serde_json::from_str::<Value>(content) else { return Err(invalid("file", "This JSON file cannot be read: it is not valid JSON.").into()) };
     let Value::Object(file) = parsed else {
         return Err(invalid("file", "A history file in JSON is one object: { \"format\": \"history\", \"version\": 1, \"messages\": [...], ... }.").into());
@@ -252,7 +264,7 @@ fn read_json(content: &str) -> Result<ReadFile, Error> {
         let Some(items) = file.get(list) else { continue };
         let Value::Array(items) = items else { return Err(invalid("file", format!("\"{list}\" in a history file is a list.")).into()) };
         for item in items {
-            let (kind, data, problem) = read_row(kind, item);
+            let (kind, data, problem) = read_row(kind, item, zone);
             rows.push(ReadRow { kind, data, problem, line: rows.len() + 1 });
         }
     }
@@ -279,7 +291,7 @@ fn csv_type(key: &str) -> Option<&'static str> {
     })
 }
 
-fn csv_row(columns: &HashMap<String, usize>, cells: &[String]) -> (&'static str, Option<Value>, Option<String>) {
+fn csv_row(columns: &HashMap<String, usize>, cells: &[String], zone: &str) -> (&'static str, Option<Value>, Option<String>) {
     let at = |name: &str| -> Option<String> {
         let value = columns.get(name).and_then(|i| cells.get(*i)).map(|c| js_trim(c).to_owned());
         value.filter(|v| !v.is_empty())
@@ -351,10 +363,10 @@ fn csv_row(columns: &HashMap<String, usize>, cells: &[String]) -> (&'static str,
             put(&mut raw, "note", at("note"));
         }
     }
-    read_row(kind, &Value::Object(raw))
+    read_row(kind, &Value::Object(raw), zone)
 }
 
-fn read_csv(content: &[u8]) -> Result<ReadFile, Error> {
+fn read_csv(content: &[u8], zone: &str) -> Result<ReadFile, Error> {
     let mut columns: Option<HashMap<String, usize>> = None;
     let mut rows: Vec<ReadRow> = Vec::new();
     let mut reader = csv_rows(content, Some(HISTORY_BATCH), CsvRowsOptions::default());
@@ -372,7 +384,7 @@ fn read_csv(content: &[u8]) -> Result<ReadFile, Error> {
                 if let Some(columns) = &columns {
                     if columns.contains_key("type") {
                         for cells in &batch {
-                            let (kind, data, problem) = csv_row(columns, cells);
+                            let (kind, data, problem) = csv_row(columns, cells, zone);
                             rows.push(ReadRow { kind, data, problem, line: rows.len() + 1 });
                         }
                     }
@@ -418,7 +430,7 @@ fn names_type(line: &str) -> bool {
     })
 }
 
-pub fn read_history_file(name: &str, content: &[u8]) -> Result<ReadFile, Error> {
+pub fn read_history_file(name: &str, content: &[u8], zone: &str) -> Result<ReadFile, Error> {
     if content.is_empty() {
         return Err(invalid("file", "The file is empty.").into());
     }
@@ -431,9 +443,9 @@ pub fn read_history_file(name: &str, content: &[u8]) -> Result<ReadFile, Error> 
     let first_line = start.split('\n').next().unwrap_or("").trim_end_matches('\r');
     let file = if lower.ends_with(".json") || (!has_extension(&lower) && start.starts_with('{')) {
         let text = String::from_utf8_lossy(content).into_owned();
-        read_json(text.strip_prefix('\u{FEFF}').unwrap_or(&text))?
+        read_json(text.strip_prefix('\u{FEFF}').unwrap_or(&text), zone)?
     } else if lower.ends_with(".csv") || (!has_extension(&lower) && names_type(first_line)) {
-        read_csv(content)?
+        read_csv(content, zone)?
     } else {
         return Err(invalid("file", format!("We do not read {} files. Export the history as JSON (format \"history\", version 1) or as CSV with a \"type\" column.", format_of(name, content))).into());
     };

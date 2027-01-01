@@ -18,6 +18,17 @@ pub struct ChannelInfo {
     pub same: String,
 }
 
+impl ChannelInfo {
+    pub fn dnd_words(&self) -> &'static str {
+        match self.dnd {
+            "sms" => "text messages",
+            "whatsapp" => "WhatsApp",
+            "social" => "social messages",
+            other => other,
+        }
+    }
+}
+
 const MESSAGE: (Reach, &str, Option<&str>) = (Reach::Handle, "social", None);
 
 const TABLE: [(&str, (Reach, &str, Option<&str>)); 11] = [

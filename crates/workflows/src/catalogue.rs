@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use madops_base::seams::engine::{HOOK_EVENT, RECORDS_CHANGED};
+use madops_base::tenant::is_the_team;
 use serde_json::{Value, json};
 
 use crate::js::Obj;
 
-pub const CATALOGUE_VERSION: &str = "2026-11-06.1";
+pub const CATALOGUE_VERSION: &str = "2026-12-24.1";
 
 #[derive(Clone, Debug)]
 pub enum FactSight {
@@ -20,6 +21,7 @@ pub enum FactSight {
     FieldOf(&'static str),
     Record { record: &'static str, id_fact: &'static str, fields: Vec<&'static str> },
     Module(&'static str),
+    RecordName { kind_fact: &'static str, kind: &'static str, id_fact: &'static str },
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +29,7 @@ pub struct FactSpec {
     pub name: &'static str,
     pub type_: &'static str,
     pub sight: FactSight,
+    pub of: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -95,7 +98,7 @@ pub struct TriggerSpec {
 }
 
 fn f(name: &'static str, type_: &'static str, sight: FactSight) -> FactSpec {
-    FactSpec { name, type_, sight }
+    FactSpec { name, type_, sight, of: None }
 }
 fn fp(name: &'static str, type_: &'static str) -> FactSpec {
     f(name, type_, FactSight::Plain)
@@ -130,6 +133,10 @@ fn contact_facts() -> Vec<FactSpec> {
     ]
 }
 
+fn only_of(kind: &'static str, facts: Vec<FactSpec>) -> Vec<FactSpec> {
+    facts.into_iter().map(|fact| FactSpec { of: Some(kind), ..fact }).collect()
+}
+
 fn answers() -> FactSpec {
     f("answers", "object", FactSight::FieldKeyed)
 }
@@ -144,14 +151,28 @@ pub static OPTION_VALUES: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = 
         ("ticket-priority", vec!["low", "normal", "high", "urgent"]),
         ("sla-target", vec!["response", "resolution"]),
         ("booking-item", vec!["appointment", "service", "rental"]),
+        ("booking-by", vec!["contact", "business"]),
         ("call-type", vec!["human", "ai"]),
         ("handoff-outcome", vec!["person", "waiting", "agent", "ticket"]),
         ("subscription-change", vec!["created", "ended", "unpaid", "recovered", "moved"]),
         ("email-event", vec!["delivered", "bounced", "complained"]),
-        ("invoice-change", vec!["sent", "partly-paid", "overdue", "voided", "viewed"]),
+        ("invoice-change", vec!["sent", "partly-paid", "overdue", "voided", "closed", "viewed"]),
         ("estimate-change", vec!["sent", "viewed", "accepted", "declined"]),
         ("score-crossing", vec!["above", "below"]),
         ("prospect-source", vec!["manual", "provider"]),
+        ("issue-change", vec!["new", "returned", "resolved"]),
+        ("issue-level", vec!["fatal", "error", "warning", "info", "debug"]),
+        ("linear-status", vec!["triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate"]),
+    ])
+});
+
+pub static PUBLISHED_OPTION_VALUES: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
+    BTreeMap::from([
+        ("opportunity-status", vec!["open", "won", "lost", "abandoned"]),
+        ("call-outcome", vec!["answered", "missed", "voicemail", "busy", "failed", "blocked"]),
+        ("direction", vec!["inbound", "outbound"]),
+        ("side", vec!["from", "to"]),
+        ("channel", crate::schemas::CHANNEL_KINDS.to_vec()),
     ])
 });
 
@@ -174,9 +195,120 @@ fn seen_in(module: &str) -> Option<&'static str> {
     })
 }
 
-fn t(kind: &'static str, module: &'static str, description: &'static str, facts: Vec<FactSpec>, options: Vec<OptionSpec>, from: Vec<Source>) -> TriggerSpec {
+pub struct NamedThing {
+    pub fact: &'static str,
+    pub read: &'static str,
+    module: &'static str,
+}
+
+pub const NAME_READS: [&str; 24] = [
+    "ad-accounts.list",
+    "affiliate-programs.get",
+    "calendars.bookings.said",
+    "calendars.get",
+    "campaigns.get",
+    "channel-accounts.get",
+    "email-templates.get",
+    "ivr.list",
+    "links.get",
+    "live-ai-agents.get",
+    "memberships.badges.list",
+    "memberships.certificates.templates.list",
+    "memberships.communities.get",
+    "memberships.communities.list",
+    "memberships.courses.get",
+    "memberships.courses.list",
+    "memberships.offers.get",
+    "payments.invoices.said",
+    "payments.products.get",
+    "pipelines.list",
+    "records.link-labels.get",
+    "sites.forms.get",
+    "social-accounts.get",
+    "users.get",
+];
+
+pub fn named_thing(kind: &str, id_fact: &str) -> Option<NamedThing> {
+    let (fact, read, module) = match (kind, id_fact) {
+        ("lead-form.submitted", "formId") => return None,
+        ("lead-form.submitted", "channelAccountId") => ("adAccountName", "ad-accounts.list", "marketing"),
+        ("social-post.failed", "channelAccountId") => ("socialAccountName", "social-accounts.get", "marketing"),
+        ("social-post.failed" | "social-post.approved" | "social-post.drafted" | "social-post.published", "postId") => ("postName", "campaigns.get", "marketing"),
+        ("email.clicked", "templateId") => ("templateName", "email-templates.get", "email"),
+        ("certificate.issued", "templateId") => ("certificateName", "memberships.certificates.templates.list", "memberships"),
+        (_, "agentId") => ("agentName", "live-ai-agents.get", "ai"),
+        (_, "toAgentId") => ("toAgentName", "live-ai-agents.get", "ai"),
+        (_, "assigneeId") => ("assigneeName", "users.get", "contacts"),
+        (_, "badgeId") => ("badgeName", "memberships.badges.list", "memberships"),
+        (_, "calendarId") => ("calendarName", "calendars.get", "calendars"),
+        (_, "channelAccountId") => ("channelAccountName", "channel-accounts.get", "conversations"),
+        (_, "channelId") => ("channelName", "memberships.communities.list", "memberships"),
+        (_, "courseId") => ("courseName", "memberships.courses.get", "memberships"),
+        (_, "courseIds") => ("courseNames", "memberships.courses.get", "memberships"),
+        (_, "formId") => ("formName", "sites.forms.get", "sites"),
+        (_, "groupId") => ("groupName", "memberships.communities.get", "memberships"),
+        (_, "ivrId") => ("ivrName", "ivr.list", "phone"),
+        (_, "labelId") => ("labelName", "records.link-labels.get", "contacts"),
+        (_, "lessonId") => ("lessonName", "memberships.courses.list", "memberships"),
+        (_, "linkId") => ("linkName", "links.get", "sites"),
+        (_, "moduleId") => ("moduleName", "memberships.courses.list", "memberships"),
+        (_, "offerId") => ("offerName", "memberships.offers.get", "memberships"),
+        (_, "pipelineId") => ("pipelineName", "pipelines.list", "opportunities"),
+        (_, "productId") => ("productName", "payments.products.get", "payments"),
+        (_, "productIds") => ("productNames", "payments.products.get", "payments"),
+        (_, "programId") => ("programName", "affiliate-programs.get", "marketing"),
+        (_, "quizId") => ("quizName", "sites.forms.get", "sites"),
+        (_, "stageId") => ("stageName", "pipelines.list", "opportunities"),
+        (_, "surveyId") => ("surveyName", "sites.forms.get", "sites"),
+        _ => return None,
+    };
+    Some(NamedThing { fact, read, module })
+}
+
+pub fn named_record(id_fact: &str) -> Option<(&'static str, FactSight)> {
+    let (fact, kind_fact, kind, id_fact) = match id_fact {
+        "fromId" => ("fromName", "fromKind", "contact", "fromId"),
+        "toId" => ("toName", "toKind", "contact", "toId"),
+        "affiliateContactId" => ("affiliateName", "", "contact", "affiliateContactId"),
+        "customerContactId" => ("customerName", "", "contact", "customerContactId"),
+        "signerIds" => ("signerNames", "", "contact", "signerIds"),
+        "taskId" => ("title", "", "task", "taskId"),
+        _ => return None,
+    };
+    Some((fact, FactSight::RecordName { kind_fact, kind, id_fact }))
+}
+
+pub const SAID: [(&str, &str, &[(&str, &str)]); 2] = [
+    ("bookingId", "calendars.bookings.said", &[("with", "text"), ("location", "text"), ("manageLink", "text"), ("opportunityId", "id")]),
+    ("invoiceId", "payments.invoices.said", &[("payLink", "text")]),
+];
+
+pub fn fact_note(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "with" => "Who the appointment is with: the person's name, not the business",
+        "location" => "Where the appointment is: its address, or its video call",
+        "by" => "Who did it: \"contact\" when the Contact did, themselves or through the AI agent they were talking to; \"business\" when a User, the Assistant, a Workflow or a connected calendar did",
+        "manageLink" => "The customer's own link to change or cancel this appointment; a booking page's link would book another one",
+        "payLink" => "The customer's own link to pay this invoice. Reminders with it go by themselves on the days in payments.settings.update (reminderDays): offer those before a workflow that chases payment",
+        _ => return None,
+    })
+}
+
+fn t(kind: &'static str, module: &'static str, description: &'static str, mut facts: Vec<FactSpec>, options: Vec<OptionSpec>, from: Vec<Source>) -> TriggerSpec {
+    for (id_fact, read, said) in SAID {
+        if kind != "invoice.paid" && read.starts_with(module) && facts.iter().any(|fact| fact.name == id_fact) {
+            facts.extend(said.iter().map(|(name, type_)| f(name, type_, module_sight(module))));
+        }
+    }
+    facts.extend(facts.iter().filter_map(|fact| named_thing(kind, fact.name)).map(|named| f(named.fact, "text", module_sight(named.module))).collect::<Vec<_>>());
+    facts.extend(facts.iter().filter_map(|fact| named_record(fact.name)).filter(|(name, _)| !facts.iter().any(|fact| fact.name == *name)).map(|(name, sight)| f(name, "text", sight)).collect::<Vec<_>>());
     let no_record = from.iter().any(|s| matches!(s, Source::Fires(f) if f.on == "none"));
     TriggerSpec { kind, module, description, facts, options, no_record, seen_in: seen_in(module), from }
+}
+
+fn visits(kind: &'static str, event: &'static str, description: &'static str) -> TriggerSpec {
+    let facts = ["offerId", "subscriptionId", "orderId", "bookingId"].map(|name| fp(name, "id")).into_iter().chain([fp("left", "number"), fp("start", "date")]).collect();
+    t(kind, "memberships", description, facts, vec![o("offerId", "id")], vec![only(event, "contact", ["left", "offerId", "subscriptionId", "orderId", "bookingId", "start"].map(k).to_vec())])
 }
 
 pub const CAMPAIGN_APPROVED: &str = "marketing.campaign.approved";
@@ -254,7 +386,7 @@ fn coupon_use() -> Vec<FactSpec> {
     ]
 }
 
-pub static UNTRUSTED_FACTS: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| BTreeMap::from([("website.event", vec!["event", "url", "path", "host", "properties"])]));
+pub static UNTRUSTED_FACTS: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| BTreeMap::from([("website.event", vec!["event", "url", "path", "host", "properties"]), (crate::agent_tool::TRIGGER, vec!["inputs"])]));
 
 pub fn untrusted_field(kinds: &[String], name: &str) -> bool {
     let untrusted: Vec<&str> = kinds.iter().flat_map(|kind| UNTRUSTED_FACTS.get(kind.as_str()).cloned().unwrap_or_default()).collect();
@@ -282,14 +414,19 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "record.created",
             "records",
             "A Contact, Company, Opportunity or custom object of the chosen kind is added",
-            cat(vec![actor(), vec![word("kind")], contact_facts(), vec![f("domain", "text", fields(&["domain"]))]]),
+            cat(vec![
+                actor(),
+                vec![word("kind"), f("name", "text", fields(&["firstName", "lastName"]))],
+                only_of("contact", contact_facts().into_iter().filter(|fact| fact.name != "name").collect()),
+                only_of("company", vec![f("domain", "text", fields(&["domain"]))]),
+            ]),
             vec![req("kind", "record-kind")],
             vec![
                 ev("contacts.created"),
                 created("companies.created"),
                 created("opportunities.created"),
                 created("custom-objects.records.created"),
-                ev("tickets.opened"),
+                created("tickets.opened"),
                 ev("tasks.created"),
                 created("projects.created"),
             ],
@@ -297,13 +434,13 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
         t(
             "record.field-changed",
             "records",
-            "A field of a Contact, Company, Opportunity or custom object changes",
+            "A field of a Contact, Company, Opportunity or custom object changes: name which in kind, or any of them starts it",
             cat(vec![actor(), vec![word("field"), f("from", "text", FactSight::FieldOf("field")), f("to", "text", FactSight::FieldOf("field"))]]),
             vec![o("kind", "record-kind"), req("field", "field"), o("to", "text")],
             vec![ev(RECORDS_CHANGED)],
         ),
-        t("tag.added", "records", "A tag is added to a Contact, Company, Opportunity or custom object", cat(vec![actor(), vec![word("tag")]]), vec![req("tag", "tag")], vec![ev(RECORDS_CHANGED)]),
-        t("tag.removed", "records", "A tag is taken off a Contact, Company, Opportunity or custom object", cat(vec![actor(), vec![word("tag")]]), vec![req("tag", "tag")], vec![ev(RECORDS_CHANGED)]),
+        t("tag.added", "records", "A tag is added to a Contact, Company, Opportunity or custom object: name which in kind, or any of them starts it", cat(vec![actor(), vec![word("tag")]]), vec![o("kind", "record-kind"), req("tag", "tag")], vec![ev(RECORDS_CHANGED)]),
+        t("tag.removed", "records", "A tag is taken off a Contact, Company, Opportunity or custom object: name which in kind, or any of them starts it", cat(vec![actor(), vec![word("tag")]]), vec![o("kind", "record-kind"), req("tag", "tag")], vec![ev(RECORDS_CHANGED)]),
         t(
             "dnd.changed",
             "contacts",
@@ -330,17 +467,17 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
         t(
             "note.added",
             "records",
-            "A note is added to a Contact, Company, Opportunity or custom object",
+            "A note is added to a Contact, Company, Opportunity or custom object: name which in kind, or any of them starts it",
             cat(vec![actor(), vec![f("body", "text", module_sight("notes")), fp("noteId", "id")]]),
-            vec![],
+            vec![o("kind", "record-kind")],
             vec![ev(RECORDS_CHANGED)],
         ),
         t(
             "note.changed",
             "records",
-            "A note's text on a Contact, Company, Opportunity or custom object is changed",
+            "A note's text on a Contact, Company, Opportunity or custom object is changed: name which in kind, or any of them starts it",
             cat(vec![actor(), vec![f("body", "text", module_sight("notes")), fp("noteId", "id")]]),
-            vec![],
+            vec![o("kind", "record-kind")],
             vec![ev(RECORDS_CHANGED)],
         ),
         t(
@@ -370,17 +507,17 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
         t(
             "record.date",
             "records",
-            "A date in a field comes round, such as a birthday",
+            "A date in a field of a Contact, or of a Record of the kind given (Company, Opportunity or custom object), comes round, such as a birthday, a wedding or the end of a lease",
             vec![word("field"), f("date", "date", FactSight::FieldOf("field"))],
-            vec![req("field", "date-field"), req("offsetDays", "integer"), req("at", "time"), req("yearly", "boolean")],
-            vec![ev(RECORDS_CHANGED), ev("contacts.created")],
+            vec![o("kind", "record-kind"), req("field", "date-field"), req("offsetDays", "integer"), req("at", "time"), req("yearly", "boolean")],
+            vec![ev(RECORDS_CHANGED), ev("contacts.created"), ev("companies.created"), ev("opportunities.created"), ev("custom-objects.records.created")],
         ),
         t(
             "message.received",
             "conversations",
             "A message comes in",
             vec![word("channel"), fp("channelAccountId", "id"), f("body", "text", module_sight("conversations")), fp("messageId", "id")],
-            vec![o("channel", "channel"), o("channelAccountId", "id"), o("match", "match")],
+            vec![o("channel", "channel"), o("channelAccountId", "id"), o("match", "match"), o("firstOnly", "boolean")],
             vec![on("conversations.message.received", "contact")],
         ),
         t(
@@ -389,7 +526,12 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "A User replies in a conversation",
             cat(vec![actor(), vec![word("channel"), f("body", "text", module_sight("conversations"))]]),
             vec![],
-            vec![ev("conversations.message.sent")],
+            vec![
+                ev("conversations.message.sent"), ev("conversations.call.replied"),
+                when(plus("conversations.message.status", "contact", vec![m(vec![("actor", Read::Keys(vec!["by"]))])]), |data| {
+                    data.contains_key("body") && data.get("by").and_then(|by| by.get("kind")).and_then(Value::as_str).is_some_and(is_the_team)
+                }),
+            ],
         ),
         t(
             "message.failed",
@@ -398,10 +540,10 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             vec![word("channel"), word("reason"), fp("messageId", "id")],
             vec![o("channel", "channel")],
             vec![when(plus("conversations.message.status", "contact", vec![m(vec![("reason", Read::Keys(vec!["errorCode", "reason"]))])]), |data| {
-                data.get("status").and_then(Value::as_str) == Some("failed")
+                matches!(data.get("status").and_then(Value::as_str), Some("failed" | "undelivered"))
             })],
         ),
-        t("ticket.opened", "conversations", "A Ticket opens", cat(vec![actor(), ticket_facts()]), vec![o("priority", "ticket-priority")], vec![ev("tickets.opened")]),
+        t("ticket.opened", "conversations", "A Ticket opens", cat(vec![actor(), ticket_facts()]), vec![o("priority", "ticket-priority")], vec![on("tickets.opened", "record")]),
         t(
             "ticket.status-changed",
             "conversations",
@@ -424,7 +566,7 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "A Ticket is assigned",
             cat(vec![actor(), ticket_facts(), vec![fp("from", "id")]]),
             vec![o("assigneeId", "id")],
-            vec![on("tickets.assigned", "record")],
+            vec![on("tickets.assigned", "record"), when(on("tickets.opened", "record"), |data| is_nonempty_string(data.get("assigneeId")))],
         ),
         t(
             "ticket.sla-missed",
@@ -470,33 +612,41 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "appointment.booked",
             "calendars",
             "An appointment is booked",
-            vec![fp("calendarId", "id"), fp("bookingId", "id"), fp("start", "date"), fp("end", "date"), word("itemKind")],
-            vec![o("calendarId", "id"), o("itemKind", "booking-item")],
+            vec![fp("calendarId", "id"), fp("bookingId", "id"), fp("start", "date"), fp("end", "date"), word("itemKind"), word("by")],
+            vec![o("calendarId", "id"), o("itemKind", "booking-item"), o("by", "booking-by")],
             vec![on("calendars.booking.created", "contact")],
         ),
         t(
             "appointment.status-changed",
             "calendars",
             "An appointment's status changes",
-            vec![fp("calendarId", "id"), fp("bookingId", "id"), word("status")],
-            vec![o("calendarId", "id"), req("status", "appointment-status")],
+            vec![fp("calendarId", "id"), fp("bookingId", "id"), word("status"), word("by")],
+            vec![o("calendarId", "id"), req("status", "appointment-status"), o("by", "booking-by")],
             vec![on("calendars.booking.status-changed", "contact")],
         ),
         t(
             "appointment.cancelled",
             "calendars",
             "An appointment is cancelled",
-            vec![fp("calendarId", "id"), fp("bookingId", "id"), f("reason", "text", module_sight("calendars"))],
-            vec![o("calendarId", "id")],
+            vec![fp("calendarId", "id"), fp("bookingId", "id"), f("reason", "text", module_sight("calendars")), word("by")],
+            vec![o("calendarId", "id"), o("by", "booking-by")],
             vec![on("calendars.booking.cancelled", "contact")],
         ),
         t(
             "appointment.rescheduled",
             "calendars",
             "An appointment is rescheduled",
-            vec![fp("calendarId", "id"), fp("bookingId", "id"), fp("start", "date"), fp("end", "date"), fp("previousStart", "date")],
-            vec![o("calendarId", "id")],
+            vec![fp("calendarId", "id"), fp("bookingId", "id"), fp("start", "date"), fp("end", "date"), fp("previousStart", "date"), word("by")],
+            vec![o("calendarId", "id"), o("by", "booking-by")],
             vec![on("calendars.booking.rescheduled", "contact")],
+        ),
+        t(
+            "class.place-opened",
+            "calendars",
+            "A place opens in a class someone waits for",
+            vec![fp("calendarId", "id"), fp("start", "date"), fp("end", "date")],
+            vec![o("calendarId", "id")],
+            vec![on("calendars.waitlist.place-opened", "contact")],
         ),
         t(
             "form.submitted",
@@ -515,11 +665,13 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             vec![req("quizId", "id"), req("minScore", "number")],
             vec![ev("sites.form.submitted")],
         ),
+        t("webinar.attended", "sites", "Someone attends a webinar", vec![fp("webinarId", "id"), fp("startsAt", "date")], vec![o("webinarId", "id")], vec![on("sites.webinar.attended", "contact")]),
+        t("webinar.missed", "sites", "Someone misses a webinar they registered for", vec![fp("webinarId", "id"), fp("startsAt", "date")], vec![o("webinarId", "id")], vec![on("sites.webinar.missed", "contact")]),
         t(
             "invoice.paid",
             "payments",
             "An invoice is paid",
-            vec![fp("invoiceId", "id"), fp("amount", "money"), word("currency"), f("productIds", "list", FactSight::Plain)],
+            vec![fp("invoiceId", "id"), fp("opportunityId", "id"), fp("amount", "money"), word("currency"), f("productIds", "list", FactSight::Plain)],
             vec![o("productId", "id")],
             vec![on("payments.invoice.paid", "contact")],
         ),
@@ -535,33 +687,72 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "payment.received",
             "payments",
             "A payment is received",
-            vec![fp("paymentId", "id"), fp("amount", "money"), word("currency")],
+            vec![
+                fp("paymentId", "id"),
+                fp("amount", "money"),
+                word("currency"),
+                word("paidFor"),
+                fp("depositPaid", "boolean"),
+                fp("paidInFull", "boolean"),
+                payments_words("instalment"),
+                payments_words("number"),
+                fp("invoiceId", "id"),
+                fp("opportunityId", "id"),
+                fp("orderId", "id"),
+                fp("subscriptionId", "id"),
+                fp("bookingId", "id"),
+            ],
             vec![],
-            vec![only("payments.payment.succeeded", "contact", vec![m(vec![("paymentId", or_record("paymentId")), ("amount", key("amountMicros"))]), k("currency"), k("paidAt")])],
+            vec![only(
+                "payments.payment.succeeded",
+                "contact",
+                cat(vec![
+                    vec![m(vec![("paymentId", or_record("paymentId")), ("amount", key("amountMicros"))])],
+                    ["currency", "paidAt", "paidFor", "depositPaid", "paidInFull", "instalment", "number", "invoiceId", "opportunityId", "orderId", "subscriptionId", "bookingId"].map(k).to_vec(),
+                ]),
+            )],
         ),
         t(
             "invoice.payment-failed",
             "payments",
-            "An invoice's autopay fails",
-            vec![fp("invoiceId", "id")],
+            "A payment of an invoice is refused, or its automatic payment fails",
+            vec![fp("invoiceId", "id"), fp("opportunityId", "id"), payments_words("number"), fp("amount", "money"), word("currency"), word("reason")],
             vec![],
-            vec![only("payments.invoice.payment-failed", "contact", vec![m(vec![("invoiceId", or_record("invoiceId"))])])],
+            vec![only("payments.invoice.payment-failed", "contact", vec![m(vec![("invoiceId", or_record("invoiceId"))]), k("opportunityId"), k("number"), k("amount"), k("currency"), k("reason")]), ev("payments.invoice.voided"), ev("payments.invoice.closed"), ev("payments.invoice.paid")],
         ),
         t(
             "invoice.changed",
             "payments",
-            "An invoice is sent, part paid, overdue, voided or viewed",
-            vec![f("invoiceId", "id", module_sight("payments")), word("change"), f("amount", "money", module_sight("payments")), f("amountDue", "money", module_sight("payments"))],
+            "An invoice is sent, part paid, overdue, voided or viewed, or what was left to pay is closed",
+            vec![
+                f("invoiceId", "id", module_sight("payments")),
+                fp("opportunityId", "id"),
+                word("change"),
+                payments_words("number"),
+                f("amount", "money", module_sight("payments")),
+                f("amountDue", "money", module_sight("payments")),
+                f("amountOverdue", "money", module_sight("payments")),
+                payments_words("partOverdue"),
+                f("dueOn", "date", module_sight("payments")),
+            ],
             vec![req("change", "invoice-change"), o("productId", "id")],
-            vec![ev("payments.invoice.sent"), ev("payments.invoice.partly-paid"), ev("payments.invoice.overdue"), ev("payments.invoice.voided"), ev("payments.invoice.viewed")],
+            vec![
+                ev("payments.invoice.sent"),
+                ev("payments.invoice.partly-paid"),
+                ev("payments.invoice.overdue"),
+                ev("payments.invoice.voided"),
+                ev("payments.invoice.closed"),
+                ev("payments.invoice.viewed"),
+                ev("payments.invoice.paid"),
+            ],
         ),
         t(
             "estimate.changed",
             "payments",
             "An estimate is sent, viewed, accepted or declined",
-            vec![f("estimateId", "id", module_sight("payments")), word("change"), f("amount", "money", module_sight("payments"))],
+            vec![f("estimateId", "id", module_sight("payments")), fp("opportunityId", "id"), word("change"), f("amount", "money", module_sight("payments"))],
             vec![req("change", "estimate-change"), o("productId", "id")],
-            vec![ev("payments.estimate.sent"), ev("payments.estimate.viewed"), ev("payments.estimate.accepted"), ev("payments.estimate.declined")],
+            vec![ev("payments.estimate.sent"), ev("payments.estimate.viewed"), ev("payments.estimate.accepted"), ev("payments.estimate.declined"), ev("payments.estimate.withdrawn")],
         ),
         t(
             "subscription.changed",
@@ -572,6 +763,7 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             vec![
                 subscription("payments.subscription.created", "created", is(Value::Null), None),
                 subscription("payments.subscription.ended", "ended", is(Value::Null), Some(Arc::new(|data: &Obj| !is_nonempty_string(data.get("movedToId"))))),
+                subscription("payments.subscription.cancelled", "ended", is(Value::Null), None),
                 subscription("payments.subscription.cancelled-unpaid", "unpaid", is(Value::Null), None),
                 subscription("payments.subscription.recovered", "recovered", is(Value::Null), None),
                 subscription("payments.subscription.moved", "moved", key("movedToId"), None),
@@ -605,35 +797,35 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
         t(
             "inbound-webhook",
             "workflows",
-            "Another app sends data to this trigger's web address",
-            vec![f("body", "object", FactSight::Plain), f("headers", "object", FactSight::Plain)],
-            vec![req("mapping", "mapping"), req("keep", "list"), req("mayAddContacts", "boolean"), req("requireSignature", "boolean")],
+            "Another app sends data to this trigger's web address. Steps read the paths listed in keep, such as customer.city as {{trigger.customer.city}}, and the mapped {{trigger.email}}, {{trigger.phone}} and {{trigger.name}}",
+            vec![],
+            vec![req("mapping", "mapping"), req("keep", "list"), req("mayAddContacts", "boolean"), req("requireSignature", "boolean"), o("secretHeader", "text"), o("onceBy", "text")],
             vec![ev(HOOK_EVENT)],
         ),
         t(
             "schedule",
             "workflows",
-            "On a schedule, for everyone on a smart list",
+            "On a schedule, for everyone on a smart list, or without one for every Contact its filter matches",
             vec![fp("runAt", "date")],
-            vec![req("every", "schedule"), o("date", "date"), o("days", "weekdays"), req("at", "time"), req("smartListId", "id")],
+            vec![req("every", "schedule"), o("date", "date"), o("days", "weekdays"), o("dayOfMonth", "day-of-month"), req("at", "time"), o("smartListId", "id")],
             vec![],
         ),
         t(
             "email.clicked",
             "email",
             "A link in an email is clicked",
-            vec![fp("templateId", "id"), word("link"), fp("messageId", "id")],
+            vec![fp("templateId", "id"), word("url"), fp("messageId", "id")],
             vec![o("templateId", "id"), o("link", "text")],
             vec![ev("email.clicked")],
         ),
-        t("email.opened", "email", "An email is opened", vec![fp("messageId", "id"), fp("human", "boolean")], vec![o("humanOnly", "boolean")], vec![ev("email.opened")]),
+        t("email.opened", "email", "An email is opened", vec![fp("messageId", "id"), fp("human", "boolean")], vec![], vec![ev("email.opened")]),
         t(
             "email.unsubscribed",
             "email",
             "A Contact unsubscribes from email",
             vec![fp("messageId", "id")],
             vec![],
-            vec![only("email.unsubscribed", "contact", vec![k("emailId"), k("messageId"), k("method"), k("suppressionId")])],
+            vec![only("email.unsubscribed", "contact", vec![k("emailId"), k("messageId"), k("method")])],
         ),
         t(
             "email.event",
@@ -751,9 +943,9 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "document.completed",
             "payments",
             "Everyone has signed a document",
-            vec![fp("documentId", "id"), fp("templateId", "id"), payments_words("title")],
+            vec![fp("documentId", "id"), fp("templateId", "id"), payments_words("title"), fp("signerIds", "list")],
             vec![o("templateId", "id")],
-            vec![ev("payments.document.completed")],
+            vec![on("payments.document.completed", "contact")],
         ),
         t(
             "document.declined",
@@ -764,14 +956,31 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             vec![on("payments.document.declined", "contact")],
         ),
         t(
+            "document.expired",
+            "payments",
+            "A document's last day to sign it passes without a recipient's signature",
+            vec![fp("documentId", "id"), fp("templateId", "id"), payments_words("title"), fp("expiresOn", "date")],
+            vec![o("templateId", "id")],
+            vec![on("payments.document.expired", "contact")],
+        ),
+        t(
             "order.placed",
             "payments",
             "An order is placed",
-            vec![fp("orderId", "id"), fp("amount", "money"), f("productIds", "list", FactSight::Plain)],
+            vec![
+                fp("orderId", "id"),
+                fp("amount", "money"),
+                f("productIds", "list", FactSight::Plain),
+                fp("deliveryDay", "date"),
+                f("deliveryName", "text", fields(&["firstName", "lastName"])),
+                f("deliveryPhone", "text", fields(&["phone"])),
+                f("deliveryAddress", "text", fields(&["address"])),
+                payments_words("deliveryNote"),
+            ],
             vec![o("productId", "id")],
             vec![on("payments.order.placed", "contact")],
         ),
-        t("order.fulfilled", "payments", "An order is fulfilled", vec![fp("orderId", "id")], vec![], vec![on("payments.order.fulfilled", "contact")]),
+        t("order.fulfilled", "payments", "An order is fulfilled", vec![fp("orderId", "id"), payments_words("number")], vec![], vec![on("payments.order.fulfilled", "contact")]),
         t(
             "product-review.submitted",
             "payments",
@@ -793,9 +1002,9 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
         t(
             "checkout.abandoned",
             "payments",
-            "A checkout is left unfinished",
-            vec![fp("checkoutId", "id"), fp("amount", "money")],
-            vec![req("afterMinutes", "integer")],
+            "A checkout is left unfinished for an hour",
+            vec![fp("checkoutId", "id"), fp("amount", "money"), word("items"), word("payUrl")],
+            vec![],
             vec![
                 only(
                     "payments.checkout.abandoned",
@@ -803,6 +1012,10 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
                     vec![
                         m(vec![("checkoutId", or_record("checkoutId"))]),
                         k("amount"),
+                        k("items"),
+                        k("payUrl"),
+                        k("formId"),
+                        k("productIds"),
                         m(vec![("priceIds", read(|data, _| match data.get("priceIds") {
                             Some(v) if !v.is_null() => v.clone(),
                             _ => json!([]),
@@ -812,15 +1025,15 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
                 ev("payments.order.placed"),
             ],
         ),
-        t("page.viewed", "sites", "A page is viewed", vec![word("path"), word("url")], vec![req("path", "text")], vec![ev("sites.page.viewed")]),
-        t("cart.added", "sites", "A product is added to a cart", vec![fp("productId", "id")], vec![o("productId", "id")], vec![on("sites.cart.added", "contact")]),
+        t("page.viewed", "sites", "A page is viewed", vec![word("path"), word("url"), fp("verified", "boolean")], vec![req("path", "text"), o("includeUnverified", "boolean")], vec![ev("sites.page.viewed")]),
+        t("cart.added", "sites", "A product is added to a cart", vec![fp("productId", "id"), fp("verified", "boolean")], vec![o("productId", "id"), o("includeUnverified", "boolean")], vec![on("sites.cart.added", "contact")]),
         t(
             "product.viewed",
             "sites",
             "A product is viewed",
-            vec![fp("productId", "id"), word("url")],
-            vec![o("productId", "id")],
-            vec![only("sites.product.viewed", "contact", vec![k("productId"), k("url"), k("viewId")])],
+            vec![fp("productId", "id"), word("url"), fp("verified", "boolean")],
+            vec![o("productId", "id"), o("includeUnverified", "boolean")],
+            vec![only("sites.product.viewed", "contact", vec![k("productId"), k("url"), k("viewId"), k("verified")])],
         ),
         t(
             "website.event",
@@ -898,6 +1111,17 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             vec![fp("offerId", "id"), word("reason")],
             vec![o("offerId", "id")],
             vec![only("memberships.entitlement.ended", "contact", vec![k("offerId"), k("entitlementId"), k("reason")])],
+        ),
+        visits("visits.low", "memberships.visits.low", "A Contact has one class visit left, of \"offerId\"; \"start\" is the class they just booked"),
+        visits(
+            "visits.ending",
+            "memberships.visits.ending",
+            "A Contact's class visits end in a week and \"left\" of them (empty: unlimited) are still there, of \"offerId\"; \"start\" is the end of the last day. Visits of a subscription don't count",
+        ),
+        visits(
+            "visits.ended",
+            "memberships.visits.ended",
+            "A Contact has no class visits left: the last one, of \"offerId\", is booked or ran out of time. \"start\" is that class or that end; for days after it, wait until the appointment",
         ),
         t("member.added", "memberships", "A Contact becomes a Member", vec![], vec![], vec![only("memberships.member.invited", "contact", vec![])]),
         t(
@@ -1062,7 +1286,9 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "A social post is approved",
             vec![fp("postId", "id")],
             vec![],
-            vec![plus(CAMPAIGN_APPROVED, "none", vec![m(vec![("postId", key("campaignId")), ("decision", is(json!("approved")))])])],
+            vec![when(plus(CAMPAIGN_APPROVED, "none", vec![m(vec![("postId", key("campaignId")), ("decision", is(json!("approved")))])]), |data| {
+                data.get("type").is_none_or(|kind| kind == "social")
+            })],
         ),
         t(
             "social-post.drafted",
@@ -1100,9 +1326,9 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             "lead-form.submitted",
             "marketing",
             "A lead form on an ad is submitted",
-            vec![fp("formId", "id"), answers(), fp("adId", "id"), fp("channelAccountId", "id")],
+            vec![fp("formId", "id"), f("formName", "text", module_sight("marketing")), answers(), fp("adId", "id"), f("adName", "text", module_sight("marketing")), fp("channelAccountId", "id")],
             vec![req("channelAccountId", "id"), o("formId", "id")],
-            vec![on("marketing.ad-lead.submitted", "contact")],
+            vec![plus("marketing.ad-lead.submitted", "contact", vec![k("formRef")])],
         ),
         t(
             "prospect.added-to-crm",
@@ -1146,7 +1372,30 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
             vec![req("channel", "text")],
             vec![on("integrations.slack.message", "none")],
         ),
-        t("shopify.order", "integrations", "A Shopify order is placed", vec![word("orderId"), fp("amount", "money")], vec![], vec![]),
+        t(
+            "sentry.issue",
+            "integrations",
+            "A Sentry issue needs attention",
+            vec![word("title"), word("project"), word("level"), word("link"), fp("people", "number"), word("change"), fp("issueId", "id")],
+            vec![o("change", "issue-change"), o("project", "text"), o("level", "issue-level")],
+            vec![on("integrations.sentry.issue", "record")],
+        ),
+        t(
+            "linear.status-changed",
+            "integrations",
+            "A Linear issue made for a Ticket changes status",
+            vec![word("number"), word("link"), word("status"), word("statusKind"), word("from"), word("team")],
+            vec![o("statusKind", "linear-status"), o("team", "text")],
+            vec![on("integrations.linear.status-changed", "record")],
+        ),
+        t(
+            "asana.task-completed",
+            "integrations",
+            "An Asana task is completed",
+            vec![word("title"), word("link"), fp("completedAt", "date"), word("project")],
+            vec![req("project", "text")],
+            vec![on("integrations.asana.task-completed", "none")],
+        ),
         t(
             "phone-menu.option",
             "phone",
@@ -1168,6 +1417,14 @@ pub static TRIGGER_CATALOGUE: LazyLock<Vec<TriggerSpec>> = LazyLock::new(|| {
                 ev("calls.ended"),
             ],
         ),
+        t(
+            crate::agent_tool::TRIGGER,
+            "workflows",
+            "An AI agent uses this workflow as a tool while it talks: name and when say what it is offered as, inputs lists what it must give (each a name, a type of text, number, date, yes-no or choice with its options, required, and a description), read as {{trigger.inputs.<name>}}; looksUp true says that it changes nothing. The run may not wait, and every path ends in an answer-agent step",
+            vec![fp("inputs", "object")],
+            vec![o("name", "text"), o("when", "text"), o("inputs", "agent-inputs"), o("looksUp", "boolean")],
+            vec![],
+        ),
         t("app.event", "apps", "An App reports one of its trigger events", vec![fp("facts", "object")], vec![req("appId", "id"), req("key", "text")], vec![]),
     ]
 });
@@ -1178,11 +1435,46 @@ pub fn trigger_spec(kind: &str) -> Option<&'static TriggerSpec> {
     TRIGGER_BY_KIND.get(kind)
 }
 
+pub fn money_facts(kinds: &[String]) -> Vec<&'static str> {
+    kinds.iter().filter_map(|kind| trigger_spec(kind)).flat_map(|spec| &spec.facts).filter(|fact| fact.type_ == "money").map(|fact| fact.name).collect()
+}
+
+pub fn in_money<'a>(path: &'a str, money: &[&str]) -> Option<&'a str> {
+    path.strip_suffix(".money").filter(|fact| money.contains(fact))
+}
+
 pub fn fact_path_of(kind: &str, field: &str) -> Option<String> {
     let path = field.strip_prefix("trigger.").unwrap_or(field);
     let head = path.split('.').next().unwrap_or("");
     let named = trigger_spec(kind).is_some_and(|spec| spec.facts.iter().any(|f| f.name == head));
     if field.starts_with("trigger.") || named { Some(path.to_owned()) } else { None }
+}
+
+const ALWAYS_GIVEN: [&str; 4] = ["eventId", "at", "actor", "contactId"];
+
+pub fn all_given(kind: &str, options: &serde_json::Map<String, Value>) -> Option<Vec<String>> {
+    let spec = trigger_spec(kind)?;
+    let own = ALWAYS_GIVEN.iter().map(|name| (*name).to_owned());
+    if kind == "inbound-webhook" {
+        return Some(with_said(crate::js::strings(options.get("keep")).into_iter().chain(["email", "phone", "name", "hook"].map(str::to_owned)).chain(own).collect()));
+    }
+    let mut out: Vec<String> = spec.facts.iter().map(|fact| fact.name.to_owned()).chain(own).collect();
+    for source in &spec.from {
+        let Source::Fires(Fires { only: Some(only), .. }) = source else { return None };
+        for fact in only {
+            match fact {
+                Fact::Key(name) => out.push((*name).to_owned()),
+                Fact::Map(pairs) => out.extend(pairs.iter().map(|(name, _)| (*name).to_owned())),
+            }
+        }
+    }
+    (!spec.from.is_empty()).then(|| with_said(out))
+}
+
+fn with_said(mut out: Vec<String>) -> Vec<String> {
+    let said: Vec<String> = SAID.iter().filter(|(id_fact, ..)| out.iter().any(|name| name == id_fact)).flat_map(|(_, _, said)| said.iter().map(|(name, _)| (*name).to_owned())).collect();
+    out.extend(said);
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -1198,13 +1490,14 @@ const fn r(option: &'static str, binding: &'static str, label: &'static str) -> 
 
 pub fn trigger_refs(kind: &str) -> Vec<TriggerRef> {
     match kind {
-        "appointment.booked" | "appointment.status-changed" | "appointment.cancelled" | "appointment.rescheduled" => vec![r("calendarId", "calendar", "Calendar")],
+        "appointment.booked" | "appointment.status-changed" | "appointment.cancelled" | "appointment.rescheduled" | "class.place-opened" => vec![r("calendarId", "calendar", "Calendar")],
         "opportunity.stage-entered" | "opportunity.stale" => vec![r("pipelineId", "pipeline", "Pipeline"), r("stageId", "other", "Pipeline stage")],
         "opportunity.status-changed" => vec![r("pipelineId", "pipeline", "Pipeline")],
         "form.submitted" => vec![r("formId", "form", "Form")],
         "review.received" => vec![r("sourceId", "other", "Review site")],
         "survey.answered" => vec![r("surveyId", "form", "Survey")],
         "quiz.scored" => vec![r("quizId", "form", "Quiz")],
+        "webinar.attended" | "webinar.missed" => vec![r("webinarId", "other", "Webinar")],
         "invoice.paid" | "invoice.changed" | "estimate.changed" | "order.placed" | "product-review.submitted" | "cart.added" | "product.viewed" => vec![r("productId", "other", "Product")],
         "email.clicked" => vec![r("templateId", "template", "Email template")],
         "message.received" => vec![r("channelAccountId", "channel-account", "Channel account")],
@@ -1212,7 +1505,8 @@ pub fn trigger_refs(kind: &str) -> Vec<TriggerRef> {
         "ai-agent.handed-off" | "ai-agent.followed-up" => vec![r("agentId", "other", "AI agent")],
         "phone-menu.option" => vec![r("channelAccountId", "channel-account", "Phone number")],
         "phone-menu.reached" => vec![r("channelAccountId", "channel-account", "Phone number"), r("ivrId", "other", "Phone menu")],
-        "social-comment.received" | "social-post.failed" => vec![r("channelAccountId", "channel-account", "Social account")],
+        "social-comment.received" => vec![r("channelAccountId", "channel-account", "Social account")],
+        "social-post.failed" => vec![r("channelAccountId", "other", "Social account")],
         "lead-form.submitted" => vec![r("channelAccountId", "other", "Ad account")],
         "schedule" => vec![r("smartListId", "other", "Smart list")],
         "trigger-link.clicked" => vec![r("linkId", "other", "Trigger link")],
@@ -1220,7 +1514,7 @@ pub fn trigger_refs(kind: &str) -> Vec<TriggerRef> {
         "course.completed" | "lesson.completed" | "course.started" => vec![r("courseId", "other", "Course")],
         "module.started" | "module.completed" => vec![r("courseId", "other", "Course"), r("moduleId", "other", "Course module")],
         "lesson.started" => vec![r("courseId", "other", "Course"), r("lessonId", "other", "Lesson")],
-        "offer.removed" => vec![r("offerId", "other", "Offer")],
+        "offer.removed" | "visits.low" | "visits.ending" | "visits.ended" => vec![r("offerId", "other", "Offer")],
         "channel.access-granted" | "channel.access-revoked" => vec![r("groupId", "other", "Community group"), r("channelId", "other", "Private channel")],
         "group.joined" | "group.join-declined" | "group.post-created" | "group.comment-created" | "group.join-requested" | "leaderboard.level" => {
             vec![r("groupId", "other", "Community group")]
@@ -1282,6 +1576,12 @@ pub fn step_rights(kind: &str) -> Option<Vec<StepRight>> {
 
 pub fn step_branch_ids(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
+        "wait" => &["happened", "timed-out"],
+        "approval" => &["approved", "rejected", "no-answer"],
+        "webhook" | "code" => &["success", "failure"],
+        "channel-window" => &["open", "closed"],
+        "charge" => &["paid", "failed", "unknown"],
+        "ai" => &["success", "failure", "unsure"],
         "call" => &["answered", "voicemail", "busy", "user-no-answer", "no-answer"],
         "ai-call" => &["answered", "voicemail", "no-answer", "busy", "failed", "outside-hours"],
         "find-create" => &["found", "created", "several"],
@@ -1292,54 +1592,55 @@ pub fn step_branch_ids(kind: &str) -> Option<&'static [&'static str]> {
 
 pub fn step_summary(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "send" => "Sends the enrolled Contact a message on a Channel: a body (with a subject for email), an email template, or an approved WhatsApp template with its variables.",
-        "channel-window" => "Checks whether the network's reply window on a Channel (WhatsApp's 24 hours) is still open for the Contact; branches in order: open, closed.",
-        "interactive" => "Sends a message with choices and waits some minutes for the answer; one branch per choice, in order, then one for no answer.",
+        "send" => "Sends the enrolled Contact a message on a Channel (a text answered with STOP, STOPALL, STOP ALL, END, CANCEL, QUIT, REVOKE, UNSUBSCRIBE or OPT OUT alone, or STOP with only ALL, MESSAGES or TEXTS after it, opts them out of texts, so those are no answers to ask for): a body (with a subject for email), an email written in HTML (html, a whole designed document too, in place of body), an email template (whose subject and text take the same merge fields as a body, such as {{trigger.start}} and {{trigger.manageLink}}), or an approved WhatsApp template (templateId) with its variables. WhatsApp delivers a body only within 24 hours of the Contact's last message, so give a WhatsApp step with a body the approved template that goes after them (fallbackTemplateId, with its variables).",
+        "channel-window" => "Checks whether the network's reply window on a Channel (WhatsApp's 24 hours) is still open for the Contact; branches by id: open, closed.",
+        "interactive" => "Sends a message with choices (a text answered with STOP, STOPALL, STOP ALL, END, CANCEL, QUIT, REVOKE, UNSUBSCRIBE or OPT OUT alone, or STOP with only ALL, MESSAGES or TEXTS after it, opts them out of texts, so none of those is a choice) and waits some minutes for the answer, on whichever Channel it comes; a reply that begins with a choice (or its number) gives that one, and its output keeps the choice and what else the reply said (comment); branches by id: choice-1 for the first of \"choices\", choice-2 for the second and so on, and no-answer. WhatsApp delivers the body only within 24 hours of the Contact's last message, so give a WhatsApp step the approved template that goes after them (fallbackTemplateId, with its variables), with the choices' own words on its reply buttons.",
         "comment-reply" => "Replies to the social comment that started the Enrollment: in public under it, in private to whoever wrote it, or both.",
         "call" => "Rings a User first (the Record's owner, or one named), then calls the Contact from a number; branches by id: answered, voicemail, busy, user-no-answer, no-answer.",
-        "voicemail-drop" => "Leaves a recording in the Contact's voicemail, from a number.",
-        "ai-call" => "An AI agent calls the Contact from a number and talks with them (it may update their details and book a meeting); the step waits for the call to end and keeps its outcome, seconds, the booking made (bookingId), the fields updated and the summary for later steps; branches by id: answered, voicemail, no-answer, busy, failed, outside-hours.",
+        "voicemail-drop" => "Calls the Contact from a number and leaves a recording if voicemail picks up; if a person answers, it hangs up. Their phone rings, so outside 8 am to 9 pm where they are the step waits.",
+        "ai-call" => "An AI agent calls the Contact from a number and talks with them (it may update their details and book a meeting); the step waits for the call to end and keeps its outcome, seconds, the booking made (bookingId), the fields updated and the summary for later steps. The agent calls only once it is live with its voice on. Outside the hours in which the agent may call the Contact (its call settings) no call is placed: with nothing after its outside-hours branch the step waits for those hours by itself, else it takes that branch at once; branches by id: answered, voicemail, no-answer, busy, failed, outside-hours.",
         "phone-menu" => "Sends the call that started the Enrollment on to another option of its phone menu.",
-        "notify" => "Tells Users (the owner, the followers, or Users named) with a Notification, and with a text to their own phone when asked.",
-        "task" => "Adds a Task about the Record for its owner (with \"otherwise\" naming the User who gets it when the Record has no owner), a User named, or Users taking turns, due some time from now.",
+        "notify" => "Tells Users (the owner, the followers, or Users named) with a Notification, and with a text to their own phone when asked. A Record with no owner has the business's Owner and Admins told instead.",
+        "task" => "Adds a Task about the Record for its owner (with \"otherwise\" naming the User who gets it when the Record has no owner), a User named, or Users taking turns, due some time from now. For someone who no longer works here it goes to the owner instead, or to the business's Owner and Admins. The Task is there as soon as the step runs, and no later step closes it: for one that is needed only if something hasn't happened by a time, wait until that time and check before this step.",
         "manual-action" => "Queues a call to place or a text to send by hand to the Contact, in Conversations' Manual Actions, for their owner, a User named, or Users taking turns; a text's words fill as it is queued.",
         "tags" => "Adds tags to the Record, or removes them.",
         "copy-contact" => "Copies the enrolled Contact into the named destination business using its duplicate and required-field rules. The source keeps its activity and consent history. Do Not Disturb carries over.",
-        "update" => "Changes the Record's fields: each change sets a field, clears it, or copies another field into it.",
+        "update" => "Changes the Record's fields: each change sets a field, clears it, copies another field into it, or adds an amount to a number or money field (\"add\"; a negative amount takes away), so sessions, visits and points can be counted.",
         "find-create" => "Finds a Record of a kind by one field, creates it when none matches, and links it to the enrolled Record; branches by id: found, created, several.",
-        "assign" => "Sets or clears the Record's owner, or adds or removes followers; the Users named may take turns.",
+        "assign" => "Sets or clears the Record's owner, or adds or removes followers; two or more Users named as owner take turns, each Record going to the one who has waited longest.",
         "note" => "Adds a note to the Record.",
         "delete" => "Moves the Record to the trash.",
-        "opportunity" => "Adds an Opportunity for the Contact to a pipeline, or changes the one they have there: its name (\"opportunityName\"; none names a new one after the Contact and keeps the name of one found), stage, status, value, owner and source; with \"action\": \"remove\", moves the Contact's Opportunities in the pipeline to the trash.",
+        "opportunity" => "Adds an Opportunity for the Contact to a pipeline, or changes the one there (the one the payment, invoice, estimate or appointment that started the Enrollment belongs to, else the open one they are on, their own or the only one they were added to): its name (\"opportunityName\"; none names a new one after the Contact and keeps the name of one found), stage, status, value, owner and source; an appointment that started the Enrollment is linked to it; with \"action\": \"remove\", moves to the trash the one in the pipeline that started the Enrollment, itself or as above, else the one an earlier step added or changed there, and only without either all the Contact has there.",
         "book-appointment" => "Books the Contact on a Calendar at its next open time (\"when\": \"next-open\", within 62 days) or at the time given (\"when\": \"given\", \"start\" an instant or a merge field holding one), then sets the appointment's status when \"status\" names one; the appointment is the step's output.",
-        "appointment-status" => "Sets an appointment's status (booked, confirmed, showed, no-show, cancelled or one of the Sub-account's own): the appointment that started the Enrollment (\"appointment\": \"trigger\", an appointment trigger's bookingId), or the Contact's next upcoming one (\"next\", on \"calendarId\" when given); cancelled cancels it.",
+        "appointment-status" => "Sets an appointment's status (booked, confirmed, showed, no-show, cancelled or one of the Sub-account's own): the appointment that started the Enrollment (\"appointment\": \"trigger\"; the Contact's next upcoming one when no appointment did), or always their next upcoming one (\"next\"; that of the Opportunity a payment or invoice started the Enrollment for, when it has one), on \"calendarId\" when given, confirmed with it every other one a reminder went out for or that is on the same day; cancelled cancels it.",
         "review-request" => "Asks the Contact for a review by SMS, email or WhatsApp, with the review link, a chosen review site or a video collector.",
         "invoice" => "Makes an invoice, an estimate or a recurring invoice of the items given, and sends it to the Contact by email or text.",
-        "charge" => "Charges the Contact's saved card an amount, or the amount a field holds; branches by id, else in order: paid, failed, unknown.",
+        "charge" => "Charges the Contact's saved card an amount, or the amount a field holds; after a wait for an appointment that repeats, once for each date; branches by id: paid, failed, unknown.",
         "offer-access" => "Grants the Contact an Offer, or revokes it.",
         "badge" => "Awards the Contact a Client Portal badge, or takes it back.",
         "channel-access" => "Gives the Contact a community group's private channel, or takes them out of it; the Contact must be a Member of the channel's group to be given it.",
-        "affiliate" => "Adds the Contact to an affiliate campaign, updates or removes them, refers them to the affiliate named, or records a sale for the affiliate who referred them.",
-        "webhook" => "Sends one HTTPS request to an outside address, with a credential when one is named, and keeps the answer (status, body) for later steps; branches in order: success, failure.",
+        "affiliate" => "Adds the Contact to an affiliate campaign, updates or removes them, refers them to the affiliate named, or records a sale for the affiliate of the campaign who referred them.",
+        "webhook" => "Sends one HTTPS request to an outside address, with a credential when one is named, and keeps the answer (status, body) for later steps; branches by id: success, failure.",
         "workflow" => "Adds the Record to other workflows, removes it from the ones named, or removes it from every other workflow.",
-        "approval" => "Asks the Users named to approve, and waits for an answer or for its hours to pass; branches in order: approved, rejected, no-answer.",
+        "approval" => "Asks the Users named to approve, and waits for an answer or for its hours to pass; branches by id: approved, rejected, no-answer.",
         "tool" => "Calls any tool a workflow may call (workflows.tools.list names them and gives their inputs), its input filled from merge fields, and keeps the output for later steps.",
         "app-action" => "Sends the fields chosen to an action an installed App registered, and keeps its answer for later steps.",
-        "wait" => "Holds the Enrollment for a time (\"for\"); until a date, a weekday, a time of day or the next opening of a recurring window (\"until\"); until an event comes within a time (\"event\": the reply of the Contact or of a User, an opened email, a clicked trigger link, a completed Task or an appointment; the first branch when it comes, the second when it does not); or until the Record meets a filter (\"conditions\": the first branch once it does, the second when its time runs out first).",
-        "if-else" => "Takes the first branch whose condition (a filter on the Record, the trigger or earlier steps) holds, and the last branch when none does.",
+        "wait" => "Holds the Enrollment for a time (\"for\"); until a date, a weekday, a time of day or the next opening of a recurring window (\"until\"); until an event comes within a time (\"event\": the reply of the Contact or of a User, an opened email, a clicked trigger link, a completed Task, an appointment, the last class visit (\"visits-ended\", of \"offerId\" when given), the deposit (\"deposit-paid\") or the whole of an invoice (\"invoice-paid\")); the two payments look at the invoice itself, whoever pays it: the one that started the Enrollment or that a step before made, else those of the Opportunity, else the Contact's newest and those of their Opportunities; or until the Record meets a filter (\"conditions\"). A wait for the appointment (\"until\": { \"appointment\": { \"offsetMinutes\" } }) ends that long before or after its start; with a \"time\" beside it, at that hour in the appointment's time zone, whole days from its day: the evening before at six is offsetMinutes -1440 with time \"18:00\". An Enrollment that waits for its appointment follows it when it moves. If the date in the field a wait goes by is empty, the Enrollment stops there and goes on once it is filled in. \"advanceWindow\" beside \"for\" or \"until\" (not a recurring one): once the time is up it goes on only on these days (every day when left out) between \"opens\" and \"closes\", in the workflow's time zone. When the appointment waited for repeats, the steps after the wait run for each of its dates. An event and conditions go on by branches by id: happened, timed-out.",
+        "if-else" => "Takes the first branch whose condition (a filter on the Record, the trigger or earlier steps) holds, and the last branch when none does. \"contains\" on what somebody wrote ({{trigger.body}}) means the whole word or phrase. An answer in somebody's own words (yes, no, maybe, late) is judged by an \"ai\" step whose task is \"decide\", never by a list of words.",
         "goto" => "Goes to the step named in \"target\".",
+        "answer-agent" => "Tells the AI agent that used this workflow as a tool whether it worked (\"worked\": yes or no) and the rows given, each a name and a value of plain words and merge fields. Anyone who talks to the agent can hear them. It is the last step of its path.",
         "split" => "Takes one branch at random, each as likely as its percentage; the percentages add up to 100.",
         "ab-test" => "A split that also counts a goal per branch (a reply, a click or an appointment within some days), to name the winner.",
         "router" => "Takes the branch that lists the value (merge fields filled in), else the branch that lists none.",
         "loop" => "Runs the steps from \"body\" once for each item of the list \"over\" names, or \"times\" times, the item kept as {{steps.<its id>.item}}; a step of the body with no next goes back to the loop, which goes on to its own next after the last round.",
-        "goal" => "A goal: an Enrollment that meets it (a tag on the Record, or an event) jumps here, skipping the steps before it; one that reaches it unmet waits, goes on or ends, as \"whenUnmet\" says.",
+        "goal" => "A goal: an Enrollment that meets it (a tag on the Record, or an event; \"purchase\" is met when the Contact buys the Product in \"productId\", the Offer in \"offerId\", or anything when neither is named) jumps here, skipping the steps before it; one that reaches it unmet waits, goes on or ends, as \"whenUnmet\" says. It counts only for an Enrollment at a step that leads to it, so several goals stand one after the other. These events are all there are: a call is none, and the settings \"endOnReply\", \"endOnBooking\", \"endOnPayment\" and \"endOnTeam\" (a User writes, calls or answers a call) end a run without a goal.",
         "drip" => "Lets Enrollments on in batches: at most \"batchSize\" at a time, a new batch every \"every\" (minutes, hours or days); the first batch goes at once, and an Enrollment that arrives when the running batch is full waits for the next.",
         "formatter" => "Works a value out of its inputs with one operation (such as text.upper, number.add, number.subtract, number.multiply, number.divide, number.round, date.format or list.join), keeps it for later steps under the name in \"output\", and writes it to a field when \"writeTo\" names one.",
-        "code" => "Runs JavaScript with its inputs filled from merge fields; the code reaches only the hosts it lists and reads only the credentials it names; branches by id, else in order: success, failure.",
-        "find-opportunity" => "Finds the Contact's Opportunity of the status named (\"any\" for every status), in the pipeline and stage when they are named, and keeps its id, name, pipelineId, stageId and status for later steps ({{steps.<its id>.id}}); branches by id: found, none.",
+        "code" => "Runs JavaScript with its inputs filled from merge fields; source says how the code is written; the code reaches only the hosts it lists and reads only the credentials it names; branches by id: success, failure.",
+        "find-opportunity" => "Finds the Opportunity the payment, invoice, estimate or appointment that started the Enrollment belongs to, else the one the Contact is on, their own or else the only one they were added to, of the status named (\"any\" for every status), in the pipeline and stage when they are named, and keeps its id, name, pipelineId, stageId and status for later steps ({{steps.<its id>.id}}); branches by id: found, none.",
         "conversation" => "Changes the Contact's conversations: marks them read or unread, closes or reopens them, or stars them or takes the star off.",
         "log-call" => "Logs a call made outside the phone system on the Contact: its direction, the number, when (when the step runs unless \"at\" says: an instant with its zone, or a date and time in the workflow's zone), how long, its outcome and a note.",
-        "ai" => "Asks an AI model to summarise, translate, classify, extract, decide, write, do an agent task or make media, and writes the answer to a note or a field; branches by id: success, failure, and for a decision the branch the model chose or unsure.",
+        "ai" => "Asks an AI model to summarise, translate, classify, extract, decide, write, do an agent task or make media, and writes the answer to a note or a field; branches by id: success, failure, and for a decision the branch the model chose or unsure. When AI cannot be reached the step is tried again for about an hour before it takes failure; without that branch the run stops in Needs attention.",
         _ => return None,
     })
 }
@@ -1384,12 +1685,6 @@ pub fn step_tools(kind: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-pub const STEP_TOOLS_KINDS: [&str; 32] = [
-    "send", "interactive", "comment-reply", "call", "ai-call", "voicemail-drop", "phone-menu", "notify", "task", "manual-action", "tags", "copy-contact", "update", "find-create", "assign", "note",
-    "delete", "opportunity", "find-opportunity", "conversation", "log-call", "book-appointment", "appointment-status", "review-request", "invoice", "charge", "offer-access", "badge", "channel-access",
-    "affiliate", "workflow", "approval",
-];
-
 pub const POST_APPROVAL_TOOL: &str = "campaigns.approval.request";
 
 pub fn conversation_tool(action: &str) -> Option<&'static str> {
@@ -1415,6 +1710,9 @@ pub fn tools_of_step(step: &Value) -> Vec<&'static str> {
             Some(tool) => vec!["conversations.list", tool],
         };
     }
+    if kind == "wait" && step.get("event").and_then(|e| e.get("kind")).and_then(Value::as_str).is_some_and(|event| crate::listen::PAID_WAITS.contains(&event)) {
+        return vec!["payments.invoices.list"];
+    }
     step_tools(kind).map(<[&str]>::to_vec).unwrap_or_default()
 }
 
@@ -1422,12 +1720,22 @@ pub const CONTACT_FIELDS: [&str; 11] = ["firstName", "lastName", "email", "phone
 
 pub const SENDING_KINDS: [&str; 7] = ["send", "interactive", "call", "ai-call", "voicemail-drop", "review-request", "invoice"];
 
+pub fn reaches_contact(step: &Value) -> bool {
+    match step.get("kind").and_then(Value::as_str).unwrap_or("") {
+        "send" => step.get("address").is_none_or(Value::is_null),
+        "interactive" | "call" | "ai-call" | "voicemail-drop" | "review-request" => true,
+        "tool" => matches!(step.get("tool").and_then(Value::as_str), Some("conversations.send" | "calls.start" | "voicemail-drops.send" | "review-requests.send" | "live-ai-agents.outbound.start")),
+        _ => false,
+    }
+}
+
 pub fn choice_limit(channel: &str) -> Option<usize> {
     Some(match channel {
         "whatsapp" => 3,
         "live-chat" => 10,
         "facebook" | "instagram" => 13,
-        "telegram" | "sms" | "mms" | "email" => 10,
+        "telegram" => 10,
+        "sms" | "mms" | "email" => 11,
         _ => return None,
     })
 }

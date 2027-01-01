@@ -12,11 +12,13 @@ import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { base64ToBlob, errorOf, fileToBase64, saveBlob, useAct } from '../../money/common.tsx';
-import { ProgressBar } from '../common.tsx';
+import { MarkdownText } from '../../shared/markdown.tsx';
+import { Cover, ProgressBar } from '../common.tsx';
 import type { LessonKind } from '../types.ts';
 import { VideoPlayer } from '../video-player.tsx';
 import { MemberPageFrame } from './page.tsx';
-import { MemberRead, MemberTitle, PersonLine, PortalLink, useHome, usePortalHref } from './parts.tsx';
+import { MemberRead, MemberTitle, PausedOffers, PersonLine, PortalLink, useHome, usePortalHref } from './parts.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 export function MemberCoursesScreen() {
   const { t } = useApp();
@@ -24,12 +26,14 @@ export function MemberCoursesScreen() {
   return (
     <div data-testid="member-courses">
       <MemberTitle title={t('portal.portalPart.courses')} />
-      <MemberRead query={home} empty={(h) => h.courses.length === 0} icon={BookOpen} emptyTitle={t('portal.m.noCourses')}>
+      <PausedOffers />
+      <MemberRead query={home} empty={(h) => h.courses.length === 0 && h.paused.length === 0} icon={BookOpen} emptyTitle={t('portal.m.noCourses')}>
         {(h) => (
           <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {h.courses.map((c) => (
               <li key={c.id}>
                 <PortalLink to={`courses/${c.id}`} className="flex flex-col gap-2 rounded-md border border-border bg-surface p-4 hover:bg-hover" testId="member-course">
+                  <Cover url={c.coverUrl} icon={BookOpen} className="w-full" />
                   <span className="text-body-medium text-text">{c.name}</span>
                   {c.description ? <span className="line-clamp-2 text-body text-text-muted">{c.description}</span> : null}
                   <ProgressBar done={c.completed} of={c.lessons} label={c.name} />
@@ -60,6 +64,7 @@ export function MemberCourseScreen() {
           if (!c) return null;
           return (
             <>
+              {c.coverUrl ? <Cover url={c.coverUrl} icon={BookOpen} className="mb-4 max-h-64 w-full" /> : null}
               <MemberTitle title={c.name} description={t('portal.m.progress', { done: c.completed, of: c.lessons })} />
               <div className="pb-4">
                 <ProgressBar done={c.completed} of={c.lessons} label={c.name} />
@@ -103,11 +108,12 @@ interface Lesson {
   kind: LessonKind;
   body: string;
   videoId: string | null;
-  quiz: { questions: { id: string; text: string; choices: string[]; multiple: boolean }[]; passPercent: number; retakes: number } | null;
+  quiz: { questions: { id: string; text: string; choices: string[]; multiple: boolean }[]; passPercent: number; retakes: number; attemptsLeft: number } | null;
   assignment: { instructions: string } | null;
   completedAt: string | null;
   comments: boolean;
   attempt: { attempt: number; kind: 'quiz' | 'assignment'; status: string; scorePercent: number | null; passed: boolean | null; comment: string | null } | null;
+  toFinish: ('quiz' | 'assignment')[];
   page: { url: string; expiresAt: string } | null;
   files: { id: string; name: string; contentType: string; url: string }[];
 }
@@ -156,7 +162,7 @@ export function MemberLessonScreen() {
               <Notice title={t('portal.m.pageNotReady')} />
             ) : null}
             {l.kind === 'audio' && l.files[0] ? <audio controls src={l.files[0].url} className="w-full" data-testid="member-lesson-audio" /> : null}
-            {l.body ? <p className="whitespace-pre-wrap text-body text-text">{l.body}</p> : null}
+            {l.body ? <MarkdownText text={l.body} className="gap-3 text-body text-text" /> : null}
             {l.files.length && l.kind !== 'audio' ? (
               <Card title={t('portal.lesson.files')}>
                 <ul className="flex flex-col">
@@ -173,7 +179,7 @@ export function MemberLessonScreen() {
             ) : null}
             {l.quiz ? <QuizForm lesson={l} /> : null}
             {l.assignment ? <AssignmentForm lesson={l} /> : null}
-            {!l.completedAt && l.kind !== 'quiz' && l.kind !== 'assignment' ? (
+            {!l.completedAt && l.toFinish.length === 0 ? (
               <Button variant="primary" className="self-start" onClick={() => void complete(l.id)} data-testid="member-lesson-complete">
                 <Icon icon={Check} size="sm" />
                 {t('portal.m.markDone')}
@@ -188,9 +194,11 @@ export function MemberLessonScreen() {
 }
 
 function LessonVideo({ lessonId, videoId }: { lessonId: string; videoId: string }) {
+  const { t } = useApp();
   const api = useApi();
   const stream = useToolQuery('memberships.videos.stream', { lessonId });
   const s = stream.data;
+  if (stream.error?.code === 'invalid_input') return <Notice title={t('portal.m.videoNotReady')} data-testid="member-video-preparing" />;
   if (stream.error) return <Notice tone="danger" title={stream.error.message} />;
   return (
     <VideoPlayer
@@ -215,8 +223,10 @@ function QuizForm({ lesson }: { lesson: Lesson }) {
   const [answers, setAnswers] = useState<Record<string, number | number[]>>({});
   const [error, setError] = useState<ToolCallError | null>(null);
   const quiz = lesson.quiz;
-  if (!quiz) return null;
-  const passed = lesson.attempt?.passed === true;
+  const attempt = lesson.attempt?.kind === 'quiz' ? lesson.attempt : null;
+  const passed = !lesson.toFinish.includes('quiz');
+  if (!quiz || (passed && !attempt)) return null;
+  const open = !passed && quiz.attemptsLeft > 0;
   const submit = () =>
     void act({
       tool: 'memberships.assessments.submit',
@@ -232,15 +242,15 @@ function QuizForm({ lesson }: { lesson: Lesson }) {
   return (
     <Card title={t('portal.quiz')} data-testid="member-quiz">
       <div className="flex flex-col gap-4 p-4">
-        {lesson.attempt ? (
+        {attempt ? (
           <Notice
             tone={passed ? 'success' : 'warning'}
-            title={t(passed ? 'portal.m.quizPassed' : 'portal.m.quizNotPassed', { score: lesson.attempt.scorePercent ?? 0, pass: quiz.passPercent })}
+            title={t(passed ? 'portal.m.quizPassed' : open ? 'portal.m.quizNotPassed' : 'portal.m.quizNoAttempts', { score: attempt.scorePercent ?? 0, pass: quiz.passPercent })}
             data-testid="member-quiz-result"
           />
         ) : null}
         {error ? <Notice tone="danger" title={error.message} /> : null}
-        {!passed
+        {open
           ? quiz.questions.map((q, i) => (
               <fieldset key={q.id} className="flex flex-col gap-2">
                 <legend className="pb-1 text-body-medium text-text">{`${i + 1}. ${q.text}`}</legend>
@@ -267,10 +277,13 @@ function QuizForm({ lesson }: { lesson: Lesson }) {
               </fieldset>
             ))
           : null}
-        {!passed ? (
-          <Button variant="primary" className="self-start" disabled={quiz.questions.some((q) => unanswered(own(answers, q.id)))} onClick={submit} data-testid="member-quiz-submit">
-            {t('portal.m.submitQuiz')}
-          </Button>
+        {open ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="primary" disabled={quiz.questions.some((q) => unanswered(own(answers, q.id)))} onClick={submit} data-testid="member-quiz-submit">
+              {t('portal.m.submitQuiz')}
+            </Button>
+            <span className="text-small text-text-muted" data-testid="member-quiz-left">{t('portal.m.quizLeft', { count: quiz.attemptsLeft })}</span>
+          </div>
         ) : null}
       </div>
     </Card>
@@ -284,7 +297,8 @@ function AssignmentForm({ lesson }: { lesson: Lesson }) {
   const [text, setText] = useState('');
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-  const attempt = lesson.attempt;
+  const attempt = lesson.attempt?.kind === 'assignment' ? lesson.attempt : null;
+  if (!attempt && !lesson.toFinish.includes('assignment')) return null;
   const upload = async (picked: File[]) => {
     setProblem(null);
     for (const file of picked) {
@@ -311,7 +325,7 @@ function AssignmentForm({ lesson }: { lesson: Lesson }) {
   return (
     <Card title={t('portal.lesson.kind.assignment')} data-testid="member-assignment">
       <div className="flex flex-col gap-3 p-4">
-        {lesson.assignment?.instructions ? <p className="whitespace-pre-wrap text-body text-text">{lesson.assignment.instructions}</p> : null}
+        {lesson.assignment?.instructions ? <MarkdownText text={lesson.assignment.instructions} className="text-body text-text" /> : null}
         {attempt ? (
           <Notice
             tone={attempt.status === 'approved' ? 'success' : attempt.status === 'rejected' ? 'warning' : 'info'}
@@ -339,7 +353,7 @@ function AssignmentForm({ lesson }: { lesson: Lesson }) {
 function LessonComments({ lessonId }: { lessonId: string }) {
   const { t, format } = useApp();
   const act = useAct();
-  const list = useToolQuery('memberships.posts.list', { lessonId });
+  const list = usePagedList('memberships.posts.list', { lessonId });
   const [body, setBody] = useState('');
   const send = async () => {
     const done = await act({ tool: 'memberships.comments.create', input: { lessonId, body: body.trim() }, done: () => t('portal.comments.replied'), refresh: ['memberships.posts.list'] });
@@ -361,6 +375,7 @@ function LessonComments({ lessonId }: { lessonId: string }) {
           </li>
         ))}
       </ul>
+      {list.pager}
       <form
         className="flex flex-col gap-2 p-4"
         onSubmit={(e) => {

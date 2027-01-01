@@ -50,9 +50,13 @@ export function VerifyEmailForm() {
   return <p className="text-caption text-text-muted">{t('automation.panel.verifyEmail.hint')}</p>;
 }
 
-export function BookingLinkForm({ step, set, readOnly }: FormProps) {
+const TRIGGER_CALENDAR = '{{trigger.calendarId}}';
+
+export function BookingLinkForm({ step, definition, set, readOnly }: FormProps) {
   const { t } = useApp();
   const input = obj(step['input']);
+  const calendarId = str(input['calendarId']);
+  const fromTrigger = calendarId === TRIGGER_CALENDAR || definition.triggers.some((tr) => tr.kind.startsWith('appointment.'));
   const newCalendar = useNewCalendar((calendarId) => set({ input: { ...input, calendarId } }, false));
   return (
     <>
@@ -62,9 +66,10 @@ export function BookingLinkForm({ step, set, readOnly }: FormProps) {
           <CalendarPicker
             id={id}
             label={t('automation.panel.calendar')}
-            value={str(input['calendarId']) || null}
+            value={calendarId === TRIGGER_CALENDAR ? null : fromTrigger ? calendarId : calendarId || null}
             disabled={readOnly}
-            onChange={(calendarId) => set({ input: { ...input, calendarId: calendarId ?? '' } }, false)}
+            {...(fromTrigger ? { emptyOption: t('automation.panel.sameCalendar') } : {})}
+            onChange={(chosen) => set({ input: { ...input, calendarId: chosen ?? (fromTrigger ? TRIGGER_CALENDAR : '') } }, false)}
             {...(readOnly ? {} : { footer: newCalendar.footer })}
           />
         )}
@@ -164,7 +169,7 @@ export function LogCallForm({ step, definition, set, readOnly }: FormProps) {
   const { t } = useApp();
   const direction = step['direction'] === 'inbound' ? 'inbound' : 'outbound';
   const duration = step['durationSeconds'];
-  const outcomes = useToolQuery('call-outcomes.list', {}).data?.outcomes ?? [];
+  const outcomes = useToolQuery('call-outcomes.list', {}).data?.outcomes;
   const outcome = str(step['outcome']);
   const text = (key: string) => (value: string, soon: boolean) => set({ [key]: value === '' ? undefined : value }, soon);
   const seconds = typeof duration === 'number' ? duration : null;
@@ -200,11 +205,11 @@ export function LogCallForm({ step, definition, set, readOnly }: FormProps) {
       <Named
         label={t('automation.panel.logCall.outcome')}
         value={outcome}
-        items={outcomes.map((o) => ({ id: o.name, name: o.name }))}
+        items={outcomes?.map((o) => ({ id: o.name, name: o.name }))}
         none={t('automation.panel.logCall.noOutcome')}
         readOnly={readOnly}
         onChange={(name) => set({ outcome: name }, false)}
-        {...(outcomes.length === 0 ? { hint: t('automation.panel.logCall.outcomeHint') } : {})}
+        {...(outcomes?.length === 0 ? { hint: t('automation.panel.logCall.outcomeHint') } : {})}
       />
       <TextField label={t('automation.panel.logCall.note')} value={str(step['note'])} multiline readOnly={readOnly} onChange={text('note')} />
     </>

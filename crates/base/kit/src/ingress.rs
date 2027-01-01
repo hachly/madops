@@ -10,7 +10,6 @@ use futures::future::BoxFuture;
 use hmac::{Hmac, KeyInit, Mac};
 use madops_base_core::error::Error;
 use madops_base_core::tool::{IngressQuota, IngressRequest, SignedIngress, VerifiedEvent};
-use madops_base_schema::Schema;
 use madops_base_shared::js;
 use serde_json::Value;
 use sha1::Digest as _;
@@ -80,8 +79,12 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 
 pub fn sign_delivery(secret: &str, id: &str, timestamp: i64, body: &str) -> Vec<(&'static str, String)> {
     let at = timestamp.to_string();
-    let signature = STANDARD.encode(Algorithm::Sha256.sign(secret.as_bytes(), format!("{id}.{at}.{body}").as_bytes()));
-    vec![("webhook-id", id.to_owned()), ("webhook-timestamp", at), ("webhook-signature", format!("v1,{signature}"))]
+    let signed = |key: &[u8]| format!("v1,{}", STANDARD.encode(Algorithm::Sha256.sign(key, format!("{id}.{at}.{body}").as_bytes())));
+    let mut signature = signed(secret.as_bytes());
+    if let Some(key) = secret.strip_prefix("whsec_").filter(|s| s.ends_with('=')).and_then(|s| STANDARD.decode(s).ok()) {
+        signature = format!("{} {signature}", signed(&key));
+    }
+    vec![("webhook-id", id.to_owned()), ("webhook-timestamp", at), ("webhook-signature", signature)]
 }
 
 fn decode_signature(signature: &str, encoding: Encoding, bytes: usize) -> Option<Vec<u8>> {
@@ -157,6 +160,10 @@ fn is_recent(timestamp: Option<Timestamp>, now: Option<i64>) -> bool {
     (seconds * 1000.0 - now as f64).abs() <= SIGNED_TIMESTAMP_TOLERANCE_MS as f64
 }
 
+pub fn is_recent_timestamp(timestamp: &str, now: i64) -> bool {
+    is_recent(Some(Timestamp::Text(timestamp.to_owned())), Some(now))
+}
+
 pub fn timestamped_signature_matches(timestamp: &str, body: &str, signatures: &[&str], secret: &str, now: i64) -> bool {
     if signatures.is_empty() || !is_recent(Some(Timestamp::Text(timestamp.to_owned())), Some(now)) {
         return false;
@@ -213,7 +220,7 @@ fn ingress_with(options: HmacIngressOptions, accepts: Option<Accepts>) -> Signed
         let signed = options.signed.clone();
         Arc::new(move |input: &Value, request: &IngressRequest| signed(input, request).and_then(|text| quota(input, &text))) as Arc<dyn Fn(&Value, &IngressRequest) -> Option<IngressQuota> + Send + Sync>
     });
-    SignedIngress { verify, replayed: options.replayed.clone(), quota, after_region_loss: options.after_region_loss.clone(), address: None }
+    SignedIngress { verify, verify_all: None, replayed: options.replayed.clone(), quota, after_region_loss: options.after_region_loss.clone(), address: None }
 }
 
 fn utf16_order(a: &str, b: &str) -> std::cmp::Ordering {
@@ -227,14 +234,14 @@ pub fn twilio_signature(secret: &str, url: &str, params: &[(&str, &str)]) -> Str
     STANDARD.encode(hmac_sha1(secret.as_bytes(), format!("{url}{signed}").as_bytes()))
 }
 
-pub fn twilio_signature_matches(params: &Value, signature: &str, secrets: &[String], urls: &[String], schema: &Schema) -> Option<Value> {
-    let Value::Object(fields) = params else { return None };
+pub fn twilio_signature_matches(params: &Value, signature: &str, secrets: &[String], urls: &[String]) -> bool {
+    let Value::Object(fields) = params else { return false };
     let mut texts: Vec<(&String, &str)> = Vec::with_capacity(fields.len());
     for (name, value) in fields {
-        texts.push((name, value.as_str()?));
+        let Some(value) = value.as_str() else { return false };
+        texts.push((name, value));
     }
-    let parsed = schema.parse(params).ok()?;
     texts.sort_by(|(a, _), (b, _)| utf16_order(a, b));
     let signed: String = texts.iter().map(|(name, value)| format!("{name}{value}")).collect();
-    urls.iter().any(|url| signature_matches(&format!("{url}{signed}"), signature, secrets, Algorithm::Sha1, Encoding::Base64)).then_some(parsed)
+    urls.iter().any(|url| signature_matches(&format!("{url}{signed}"), signature, secrets, Algorithm::Sha1, Encoding::Base64))
 }

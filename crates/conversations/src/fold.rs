@@ -14,7 +14,7 @@ use crate::store::follow_contact;
 use crate::tools::channels::json_map;
 use crate::util::{Row, arr, get, id_of, iso_at, ms, num, one_of, p, rows_of, s, strings, str_of, truthy, version};
 
-const FOLDED: &str = "folded";
+pub const FOLDED: &str = "folded";
 
 const MOVED: [(&str, &str, &str); 4] = [
     ("messages", "messageIds", ""),
@@ -54,6 +54,10 @@ async fn move_rows(db: &Db, place: &Place, from: &str, to: &str, only: Option<&V
 
 pub async fn fold_into(ctx: &Ctx, db: &Db, place: &Place, from: &Row, into: &Row, now: i64) -> Result<Row, Error> {
     let (from_id, into_id) = (id_of(from), id_of(into));
+    let sql = "WITH gone AS (DELETE FROM conversation_drafts x USING conversation_drafts t WHERE x.sub_account_id = $1 AND x.account_id = $2 AND x.conversation_id = $4 AND x.deleted_at IS NOT NULL
+                 AND t.sub_account_id = $1 AND t.account_id = $2 AND t.conversation_id = $3 AND t.user_id = x.user_id AND t.deleted_at IS NULL RETURNING t.id, x.ended)
+               UPDATE conversation_drafts t SET ended = (gone.ended || t.ended)[1:50] FROM gone WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.id = gone.id";
+    db.query(sql, &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(from_id.as_str()), p(into_id.as_str())]).await?;
     let mut moved = move_rows(db, place, &from_id, &into_id, None).await?;
     let messages = moved.get("messageIds").and_then(Value::as_array).map_or(0, Vec::len);
     let newer = if ms(from, "last_activity_at").unwrap_or(0) > ms(into, "last_activity_at").unwrap_or(0) { from } else { into };
@@ -72,8 +76,6 @@ pub async fn fold_into(ctx: &Ctx, db: &Db, place: &Place, from: &Row, into: &Row
     if get(into, "assignee_id").is_null() {
         set.insert("assignee_id".into(), get(from, "assignee_id").clone());
     }
-    let waiting = [iso_at(into, "awaiting_reply_since"), iso_at(from, "awaiting_reply_since")].into_iter().flatten().min();
-    set.insert("awaiting_reply_since".into(), waiting.map_or(Value::Null, Value::String));
     let gone = update_object(db, place, &CONVERSATION, &from_id, &set_of([("unread_count", json!(0)), ("deleted_at", json!(iso_ms(now)))])).await?;
     moved.insert("into".into(), json!(into_id));
     let mut after = json_map(wide(&gone));

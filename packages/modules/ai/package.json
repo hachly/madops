@@ -15,6 +15,7 @@
         "@mados/outbox",
         "@mados/roles",
         "@mados/records",
+        "@mados/contacts",
         "@mados/engine",
         "@mados/journal",
         "@mados/tools"
@@ -23,7 +24,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
+    "lint": "eslint --max-warnings 0 --format ../../../tools/dev/eslint-formatter.cjs ."
   },
   "dependencies": {
     "@ai-sdk/anthropic": "catalog:",

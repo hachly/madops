@@ -5,8 +5,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use madops_base::seams::declared::phone::{AcceptedDocument, BundleDocument, BundleRequirements, Carrier, NumberType};
-use serde_json::{Value, json};
+use madops_base::seams::declared::phone::{Carrier, NumberType};
 
 pub const OPTIONAL: [&str; 6] = ["joinCampaign", "useCases", "withdraw", "softphoneToken", "callCountries", "senderName"];
 
@@ -32,10 +31,6 @@ impl Deref for PhoneCarrier {
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref()
     }
-}
-
-pub fn call_fallback_answer() -> Value {
-    json!({ "data": { "instructions": "<Say>We cannot take your call right now. Please try again later.</Say><Hangup/>" } })
 }
 
 pub const REFUSING: [&str; 14] = [
@@ -140,10 +135,6 @@ pub fn country_of(number: &str) -> Option<&'static str> {
     COUNTRIES.iter().find(|(code, _)| digits.starts_with(code)).map(|(_, country)| *country)
 }
 
-pub fn country_code_of(country: &str) -> Option<&'static str> {
-    COUNTRIES.iter().find(|(_, c)| *c == country).map(|(code, _)| *code)
-}
-
 pub fn number_type_of(number: &str) -> NumberType {
     let toll_free = ["+1800", "+1833", "+1844", "+1855", "+1866", "+1877", "+1888"].iter().any(|p| number.starts_with(p));
     if toll_free {
@@ -153,31 +144,6 @@ pub fn number_type_of(number: &str) -> NumberType {
     } else {
         NumberType::Local
     }
-}
-
-pub fn simulated_requirements(country: &str) -> Option<BundleRequirements> {
-    let kinds: &[&str] = match country {
-        "GB" | "FR" | "AU" => &["proof-of-address"],
-        "DE" => &["proof-of-address", "business-registration"],
-        _ => return None,
-    };
-    let documents = kinds
-        .iter()
-        .map(|kind| {
-            let (label, description) = match *kind {
-                "proof-of-address" => ("Proof of address", "A utility bill or bank statement for the business address from the last 3 months."),
-                "business-registration" => ("Business registration", "The business's registration certificate or an extract from the business register."),
-                other => (other, ""),
-            };
-            BundleDocument {
-                key: (*kind).to_owned(),
-                label: label.to_owned(),
-                description: description.to_owned(),
-                accepted: vec![AcceptedDocument { document_type: (*kind).to_owned(), label: label.to_owned(), file: true, fields: vec!["address_sids".to_owned()] }],
-            }
-        })
-        .collect();
-    Some(BundleRequirements { fields: Vec::new(), documents, name_field: None, address_in: Some(country.to_owned()), answered: None })
 }
 
 #[cfg(feature = "harness")]

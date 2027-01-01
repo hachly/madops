@@ -1,5 +1,5 @@
 {
-  "about": "Product words. On screen, use the term; never a word in its list. The code still says booking for Appointment (calendars.bookings), project for Site (sites.projects) and widget for a Dashboard tile (dashboards.widgets). tools/feature-lists/validate.cjs lets feature-list steps capitalise these terms.",
+  "about": "Product words. On screen, use the term; never a word in its list. The code still says booking for Appointment (calendars.bookings), project for Site (sites.projects), widget for a Dashboard tile (dashboards.widgets), and brand, campaign, bundle and port for Texting in the US, What you text about, Papers and Bring your numbers.",
   "terms": {
     "Account": [
       "Agency",
@@ -347,6 +347,26 @@
     ],
     "Live AI": [
       "Built-in AI"
+    ],
+    "Texting in the US": [
+      "A2P",
+      "10DLC",
+      "A2P brands and campaigns",
+      "brand registration",
+      "Low-volume standard"
+    ],
+    "What you text about": [
+      "Use case",
+      "A2P campaign",
+      "texting campaign"
+    ],
+    "Papers": [
+      "Regulatory bundle",
+      "compliance bundle"
+    ],
+    "Bring your numbers": [
+      "Port numbers in",
+      "numbers being ported in"
     ]
   }
 }

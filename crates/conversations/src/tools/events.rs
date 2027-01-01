@@ -11,26 +11,29 @@ use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode};
 use madops_base::event_jobs::event_job_input;
 use madops_base::json::{iso_ms, same_value};
+use madops_base::kit::hide_secrets;
 use madops_base::record::util::{EXAMPLE_ID, contact_display_name};
 use madops_base::record::{Place, db_of, place_of, record_tool};
-use madops_base::seams::declared::conversations::{ChannelProvider, MediaAsk, MediaSource, ProfileAsk, channel_provider_for};
-use madops_base::seams::engine::{EventAt, ScheduledEventInput, due_event, schedule_event, take_due};
+use madops_base::seams::declared::conversations::{ChannelProfile, ChannelProvider, MediaAsk, MediaSource, ProfileAsk, channel_provider_for};
+use madops_base::seams::engine::{EventAt, ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
 use madops_base::shared::delivery::{UNREAD_FILE, UNREAD_SENT_FILE};
 use madops_base::shared::js::{slice, trim};
+use madops_base::shared::person_name::split_name;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, IngressRequest, Permission, RoleAction, SignedIngress, Tool, UndoRule, VerifiedEvent, handler};
+use madops_base::tool::{ActionClass, IngressRequest, Permission, RoleAction, SignedIngress, Tool, UndoRule, VerifiedEvent, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::calls::{call_tool, contact_looks_of, contact_of, contacts_with, forward_text, forwarded_reply, name_contact, picture_contact, text_screen, users_own, users_own_address};
-use crate::catalogue::{opt_out_reported, whatsapp_numbers};
+use crate::calls::{call_tool, contact_looks_of, contact_of, contacts_with, destination_for, forward_text, forwarded_reply, name_contact, nameless, picture_contact, text_screen, users_own, users_own_address};
+use crate::catalogue::{opt_out_reported, whatsapp_forms, whatsapp_numbers};
 use crate::deps::{Deps, deps_of, ingress_deps};
 use crate::objects::{MESSAGE, change_object};
 use crate::providers::{channels_of, signature_scan};
-use crate::store::{MODULE, Take, take_messages};
+use crate::store::{MODULE, Take, newest_holder, take_messages};
 use crate::tools::channels::{account_key, given_up_ref};
-use crate::tools::messages::{InboundExtra, add_inbound, edited_files, report_status};
+use crate::tools::messages::{InboundExtra, add_inbound, edited_files, is_bsuid, report_status};
+use crate::tools::reactions::{Tried, react, refused_later};
 use crate::util::{Row, get, id_of, one_of, p, rows_of, s, str_of, text};
 use crate::webhooks::{ChannelEvent, Inbound, Media, channel_events, event_id_of, event_verifies, named_event, provider_of_body, ref_of};
 
@@ -177,7 +180,7 @@ async fn join_user_id(ctx: &Ctx, account: &Row, user_id: &str, phone: &str) -> R
     Ok(())
 }
 
-fn is_users_own(error: &Error) -> bool {
+pub fn is_users_own(error: &Error) -> bool {
     error.as_tool().is_some_and(|e| [users_own_address(), crate::calls::own_number()].iter().any(|own| e.code == own.code && e.message == own.message))
 }
 
@@ -186,6 +189,11 @@ async fn reported_on(db: &Db, place: &Place, account: &Row, event: &ChannelEvent
     let first = |row: Option<Row>| row.map(|r| vec![id_of(&r)]).unwrap_or_default();
     match event {
         ChannelEvent::Status { to, provider_id, reference, .. } => {
+            if let Some(tried) = Tried::read(reference.as_deref()) {
+                let mut params = base();
+                params.push(p(tried.message_id.as_str()));
+                return Ok(first(one_of(db, "SELECT id FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND channel_account_id = $3 AND id::text = $4 AND direction = 'inbound' AND deleted_at IS NULL", &params).await?));
+            }
             let mut params = base();
             params.extend([p(provider_id.as_str()), p(to.clone())]);
             let mut sent = one_of(
@@ -229,13 +237,13 @@ async fn reported_on(db: &Db, place: &Place, account: &Row, event: &ChannelEvent
         }
         ChannelEvent::Echo { to, body, external_id, .. } if s(account, "channel") != "whatsapp" => {
             let mut params = base();
-            params.extend([p(to.as_str()), p(body.as_str()), p(external_id.as_str())]);
+            params.extend([p(to.as_str()), p(body.as_str()), p(external_id.as_str()), p(hide_secrets(body))]);
             Ok(first(
                 one_of(
                     db,
                     "SELECT id FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND channel_account_id = $3 AND direction = 'outbound' AND kind = 'message'
           AND external_id IS NULL AND author_kind IS DISTINCT FROM 'business-app' AND deleted_at IS NULL AND status IN ('queued', 'sent')
-          AND $4 = ANY (to_addresses) AND coalesce(send_body, body) = $5 AND created_at > now() - interval '15 minutes'
+          AND $4 = ANY (to_addresses) AND coalesce(send_body, body) IN ($5, $7) AND created_at > now() - interval '15 minutes'
           AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.sub_account_id = $1 AND x.account_id = $2 AND x.channel_account_id = $3 AND x.external_id = $6)
         ORDER BY created_at, id LIMIT 1",
                     &params,
@@ -284,11 +292,33 @@ async fn whatsapp_sender(ctx: &Ctx, account: &Row, id: &str) -> Result<String, E
     Ok(forms.into_iter().next().unwrap_or_else(|| id.to_owned()))
 }
 
+async fn marketing_switched_by(ctx: &Ctx, account: &Row, phone: Option<&str>, user_id: Option<&str>) -> Result<(Vec<String>, Option<String>), Error> {
+    let place = place_of(&ctx.tenant)?;
+    let mut numbers = phone.map(whatsapp_forms).unwrap_or_default();
+    numbers.retain(|n| E164.is_match(n));
+    for number in &numbers {
+        let ids: Vec<String> = contacts_with(ctx, "phone", number).await?.iter().filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
+        if let Some(contact) = newest_holder(db_of(ctx)?, &place, &ids).await? {
+            return Ok((numbers, Some(contact)));
+        }
+    }
+    let addresses: Vec<String> = numbers.iter().cloned().chain(user_id.filter(|u| is_bsuid(u)).map(str::to_owned)).collect();
+    let known = one_of(
+        db_of(ctx)?,
+        "SELECT h.contact_id FROM channel_handles h JOIN records r ON r.sub_account_id = h.sub_account_id AND r.account_id = h.account_id AND r.id = h.contact_id AND r.deleted_at IS NULL
+      WHERE h.sub_account_id = $1 AND h.account_id = $2 AND h.channel_account_id = $3 AND h.handle = ANY ($4::text[]) ORDER BY array_position($4::text[], h.handle) LIMIT 1",
+        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(account)), crate::util::arr(&addresses)],
+    )
+    .await?;
+    let contact = known.and_then(|k| text(&k, "contact_id"));
+    Ok((if contact.is_some() && !numbers.is_empty() { numbers } else { addresses }, contact))
+}
+
 fn attachments_of(media: &[Media]) -> Vec<Value> {
     media.iter().map(|m| json!({ "fileName": m.file_name, "contentType": m.content_type, "contentBase64": m.content_base64 })).collect()
 }
 
-fn message_event(ctx: &Ctx, kind: &str, row: &Row, data: Value) {
+pub(crate) fn message_event(ctx: &Ctx, kind: &str, row: &Row, data: Value) {
     let contact = text(row, "contact_id").filter(|c| !c.is_empty());
     ctx.activity.event(madops_base::context::BusinessEventInput {
         record_kind: contact.as_ref().map(|_| "contact".to_owned()),
@@ -354,7 +384,7 @@ async fn edit(deps: &Deps, ctx: &Ctx, account: &Row, message_id: &str, ask: Edit
             changes.insert("shared".into(), share);
         }
     }
-    let next = madops_base::attention::mask_app_links(&body);
+    let next = hide_secrets(&body);
     let before = str_of(get(&row, "body"));
     if before == next && changes.is_empty() {
         return Ok(false);
@@ -390,26 +420,6 @@ fn want_name(ctx: &Ctx, account: &Row, contact_id: &str) {
         record_id: Some(contact_id.to_owned()),
         ..madops_base::context::BusinessEventInput::new(NAME_WANTED, crate::tools::channels::json_map(json!({ "contactId": contact_id, "channelAccountId": id_of(account) })))
     });
-}
-
-async fn react(ctx: &Ctx, message_id: &str, by: &str, emoji: Option<&str>) -> Result<bool, Error> {
-    let db = db_of(ctx)?;
-    let place = place_of(&ctx.tenant)?;
-    let row = one_of(db, "SELECT * FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(message_id)]).await?;
-    let Some(row) = row else { return Ok(false) };
-    let now: Vec<Value> = get(&row, "reactions").as_array().cloned().unwrap_or_default();
-    let mut next: Vec<Value> = now.iter().filter(|r| r.get("by").and_then(Value::as_str) != Some(by)).cloned().collect();
-    if let Some(emoji) = emoji {
-        next.push(json!({ "by": by, "emoji": slice(emoji, 0, Some(32)) }));
-    }
-    if same_value(&json!(next), &json!(now)) {
-        return Ok(false);
-    }
-    let mut set = Map::new();
-    set.insert("reactions".into(), json!(next));
-    change_object(ctx, db, &place, &MESSAGE, &row, &set).await?;
-    message_event(ctx, "conversations.message.reacted", &row, json!({ "messageId": message_id, "contactId": get(&row, "contact_id"), "by": by, "emoji": emoji, "channel": s(&row, "channel") }));
-    Ok(true)
 }
 
 async fn alone<T, F>(ctx: &Ctx, what: &str, savepoint: &str, run: F) -> Result<Option<T>, Error>
@@ -455,6 +465,36 @@ fn with_at(input: &mut Value, at: &Option<String>) {
     }
 }
 
+async fn have(ctx: &Ctx, account: &Row, external_id: &str) -> Result<bool, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let found = one_of(
+        db_of(ctx)?,
+        "SELECT 1 FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND channel_account_id = $3 AND (external_id = $4 OR provider_id = $4) AND deleted_at IS NULL LIMIT 1",
+        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(account)), p(external_id)],
+    )
+    .await?;
+    Ok(found.is_some())
+}
+
+fn answered(external_id: &str, quote: Option<&str>) -> Value {
+    json!({ "kind": "message", "externalId": external_id, "quote": hide_secrets(quote.unwrap_or_default()) })
+}
+
+async fn take_opened(ctx: &Ctx, account: &Row, event: &Inbound) -> Result<Option<Value>, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let opened = one_of(
+        db_of(ctx)?,
+        "UPDATE channel_handles h SET opened_from = NULL, opened_at = NULL
+           FROM (SELECT opened_from AS share, opened_at > now() - interval '1 day' AS fresh FROM channel_handles
+                  WHERE sub_account_id = $1 AND account_id = $2 AND channel_account_id = $3 AND handle = $4 AND opened_from IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND channel_account_id = $3 AND external_id = $5) FOR UPDATE) o
+          WHERE h.sub_account_id = $1 AND h.account_id = $2 AND h.channel_account_id = $3 AND h.handle = $4 RETURNING o.share, o.fresh",
+        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(account)), p(event.from.as_str()), p(event.external_id.as_str())],
+    )
+    .await?;
+    Ok(opened.filter(|o| get(o, "fresh") == &Value::Bool(true)).map(|o| get(&o, "share").clone()))
+}
+
 async fn apply_message(deps: &Deps, ctx: &Ctx, account: &Row, event: &Inbound) -> Result<Applied, Error> {
     let channel = s(account, "channel");
     let account_id = id_of(account);
@@ -489,11 +529,16 @@ async fn apply_message(deps: &Deps, ctx: &Ctx, account: &Row, event: &Inbound) -
         extra.in_reply_to = Some(json!({ "kind": "story", "externalId": post }));
     }
     extra.last_name = event.last_name.clone().filter(|l| !l.is_empty());
+    extra.username = event.username.clone();
+    extra.own_phone = event.own_phone.clone();
     if let Some((external_id, quote)) = &event.reply_to {
-        extra.in_reply_to = Some(json!({ "kind": "message", "externalId": external_id, "quote": madops_base::attention::mask_app_links(quote.as_deref().unwrap_or("")) }));
+        if !event.comment || have(ctx, account, external_id).await? {
+            extra.in_reply_to = Some(answered(external_id, quote.as_deref()));
+        }
     }
     extra.opt_out = event.opt_out.clone();
-    extra.shared = event.share.as_ref().map(crate::webhooks::Share::value);
+    let opened = if NAMED_BY_ID.contains(&channel.as_str()) && !event.comment { take_opened(ctx, account, event).await? } else { None };
+    extra.shared = event.share.as_ref().map(crate::webhooks::Share::value).or(opened);
     let message = match add_inbound(deps, ctx, &input, extra).await {
         Ok(message) => message,
         Err(error) if is_users_own(&error) => return Ok(not_applied()),
@@ -547,7 +592,7 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
     let channel = s(account, "channel");
     match event {
         ChannelEvent::Message(inbound) => apply_message(deps, ctx, account, inbound).await,
-        ChannelEvent::Echo { to, body, external_id, at, media, share } => {
+        ChannelEvent::Echo { to, body, external_id, at, media, share, reply_to } => {
             if channel == "whatsapp" && !business_app(account) {
                 return Ok(not_applied());
             }
@@ -574,7 +619,8 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             if !media.is_empty() {
                 input["attachments"] = Value::Array(attachments_of(&media));
             }
-            let extra = InboundExtra { business_app: true, flagged: media.iter().map(|m| m.flagged).collect(), shared: share.as_ref().map(crate::webhooks::Share::value), ..InboundExtra::default() };
+            let in_reply_to = reply_to.as_ref().map(|named| answered(named, None));
+            let extra = InboundExtra { business_app: true, in_reply_to, flagged: media.iter().map(|m| m.flagged).collect(), shared: share.as_ref().map(crate::webhooks::Share::value), ..InboundExtra::default() };
             let message = add_inbound(deps, ctx, &input, extra).await?;
             if NAMED_BY_ID.contains(&channel.as_str()) {
                 if let Some(contact) = text(&message, "contact_id").filter(|c| !c.is_empty()) {
@@ -588,6 +634,16 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             let ask = EditAsk { body, at: at.as_deref(), media: media.as_deref(), share: share.as_ref().map(|s| s.as_ref().map(crate::webhooks::Share::value)) };
             Ok(Applied { applied: edit(deps, ctx, account, on, ask).await?, message_id: Some(on.clone()) })
         }
+        ChannelEvent::Opened { by, share } => {
+            let place = place_of(&ctx.tenant)?;
+            let kept = db_of(ctx)?
+                .execute(
+                    "UPDATE channel_handles SET opened_from = $5, opened_at = now() WHERE sub_account_id = $1 AND account_id = $2 AND channel_account_id = $3 AND handle = $4",
+                    &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(account)), p(by.as_str()), crate::util::js(&share.value())],
+                )
+                .await?;
+            Ok(Applied { applied: kept > 0, message_id: None })
+        }
         ChannelEvent::Unsent { at, .. } => {
             let Some(on) = reported.first() else { return Ok(not_applied()) };
             Ok(Applied { applied: unsend(ctx, on, at.as_deref()).await?, message_id: Some(on.clone()) })
@@ -596,7 +652,7 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             let Some(on) = reported.first() else { return Ok(not_applied()) };
             Ok(Applied { applied: react(ctx, on, if *own { "business" } else { "contact" }, emoji.as_deref()).await?, message_id: Some(on.clone()) })
         }
-        ChannelEvent::History { party, name, outbound, body, external_id, at } => {
+        ChannelEvent::History { party, outbound, body, external_id, at } => {
             if channel != "whatsapp" || !business_app(account) {
                 return Ok(not_applied());
             }
@@ -605,11 +661,7 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             let mut input = if *outbound {
                 json!({ "channelAccountId": id_of(account), "from": own, "to": [party], "body": body, "externalId": external_id, "direction": "outbound" })
             } else {
-                let mut i = json!({ "channelAccountId": id_of(account), "from": party, "body": body, "externalId": external_id });
-                if let Some(name) = name {
-                    i["name"] = json!(name);
-                }
-                i
+                json!({ "channelAccountId": id_of(account), "from": party, "body": body, "externalId": external_id })
             };
             with_at(&mut input, at);
             let extra = InboundExtra { history: true, business_app: *outbound, ..InboundExtra::default() };
@@ -620,7 +672,7 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             if channel != "whatsapp" || !business_app(account) {
                 return Ok(not_applied());
             }
-            let words: Vec<String> = trim(name.as_deref().unwrap_or("")).split_whitespace().map(str::to_owned).collect();
+            let named = split_name(name.as_deref().unwrap_or(""));
             let made = alone(ctx, "contact from the WhatsApp Business app's contact book", "conversations_one_item", async {
                 let forms = whatsapp_numbers(phone);
                 for form in &forms {
@@ -634,13 +686,14 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
                     }
                 }
                 let mut ask = json!({ "phone": forms.first().cloned().unwrap_or_else(|| phone.clone()) });
-                if let Some(first) = words.first() {
+                if let Some(first) = &named.first_name {
                     ask["firstName"] = json!(first);
                 }
-                if words.len() > 1 {
-                    ask["lastName"] = json!(words[1..].join(" "));
+                if let Some(last) = &named.last_name {
+                    ask["lastName"] = json!(last);
                 }
                 ask["source"] = json!("WhatsApp");
+                ask["attribution"] = json!({ "via": "import" });
                 match call_tool(ctx, "contacts.upsert", ask, None).await? {
                     CallResult::Err(e) => Err(e.into()),
                     ok => Ok(Some(ok)),
@@ -649,8 +702,11 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             .await?;
             Ok(Applied { applied: made.flatten().is_some(), message_id: None })
         }
-        ChannelEvent::Status { to, provider_id, status, reason, error_code, reference } => {
+        ChannelEvent::Status { to, provider_id, status, reason, error_code, reference, at } => {
             let Some(sent) = reported.first() else { return Ok(not_applied()) };
+            if let Some(tried) = Tried::read(reference.as_deref()) {
+                return Ok(Applied { applied: *status == "failed" && refused_later(ctx, &tried).await?, message_id: Some(sent.clone()) });
+            }
             if reference.as_ref() == Some(sent) && to.as_ref().is_some_and(|t| !t.is_empty()) {
                 link_provider_id(ctx, sent, provider_id).await?;
             }
@@ -661,8 +717,29 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             if let Some(code) = error_code {
                 ask["errorCode"] = json!(code);
             }
+            with_at(&mut ask, at);
             let after = report_status(ctx, &ask).await?;
             Ok(Applied { applied: true, message_id: Some(id_of(&after)) })
+        }
+        ChannelEvent::Marketing { phone, user_id, on, said, at } => {
+            let (addresses, contact) = marketing_switched_by(ctx, account, phone.as_deref(), user_id.as_deref()).await?;
+            for address in &addresses {
+                let mut ask = json!({ "destination": destination_for(&channel, address), "channel": channel, "purpose": "marketing" });
+                if let Some(contact) = &contact {
+                    ask["contactId"] = json!(contact);
+                }
+                with_at(&mut ask, at);
+                if *on {
+                    ask["source"] = json!("network");
+                    ask["wording"] = json!(said.as_deref().unwrap_or("User requested to resume marketing messages"));
+                    ask["doubleOptIn"] = json!(false);
+                } else {
+                    ask["method"] = json!("network");
+                    ask["note"] = json!("The person turned off marketing messages from this business in WhatsApp.");
+                }
+                call_tool(ctx, if *on { "consent.record" } else { "consent.withdraw" }, ask, None).await?.answered()?;
+            }
+            Ok(Applied { applied: !addresses.is_empty(), message_id: None })
         }
         ChannelEvent::Read { .. } => {
             for id in reported {
@@ -671,13 +748,11 @@ async fn apply(deps: &Deps, ctx: &Ctx, account: &Row, event: &ChannelEvent, repo
             Ok(Applied { applied: !reported.is_empty(), message_id: reported.first().cloned() })
         }
         ChannelEvent::Account { status, reason, quality, standing } => {
-            let current = s(account, "status");
-            let status = status.map(str::to_owned).or_else(|| ["healthy", "failing", "revoked"].contains(&current.as_str()).then_some(current));
-            let Some(status) = status else { return Ok(not_applied()) };
-            let given_status = matches!(event, ChannelEvent::Account { status: Some(_), .. });
-            let reason = if given_status { reason.clone() } else { text(account, "status_reason") };
-            let mut ask = json!({ "channelAccountId": id_of(account), "status": status });
-            if let Some(reason) = reason.filter(|_| status != "healthy") {
+            let mut ask = json!({ "channelAccountId": id_of(account) });
+            if let Some(status) = status {
+                ask["status"] = json!(status);
+            }
+            if let Some(reason) = reason {
                 ask["reason"] = json!(reason);
             }
             if let Some(quality) = quality {
@@ -846,8 +921,10 @@ pub fn events_tool() -> Tool {
         action_class: ActionClass::Irreversible,
         principals: vec![PrincipalKind::Provider],
         permission: edits(),
+        includes: vec!["contacts.get", "contacts.update", "consent.withdraw", "consent.record"],
         ingress: Some(SignedIngress {
             verify: Arc::new(verify),
+            verify_all: None,
             replayed: Some(Arc::new(|saved: Value| {
                 let mut out = saved;
                 if let Some(map) = out.as_object_mut() {
@@ -870,36 +947,18 @@ fn name_text(value: Option<&str>) -> Option<String> {
     if t.is_empty() { None } else { Some(t) }
 }
 
-fn nameless(first: Option<&str>, last: Option<&str>, ids: &[String]) -> bool {
-    let first = name_text(first);
-    name_text(last).is_none() && first.is_none_or(|f| ids.contains(&f) || f.starts_with('@'))
-}
-
-struct NameFrom {
-    first_name: Option<String>,
-    last_name: Option<String>,
-    purpose: &'static str,
-}
-
-fn name_from(first: Option<&str>, last: Option<&str>, ids: &[String], got: Option<&Value>) -> Option<NameFrom> {
-    let first = name_text(first);
-    let username = got.and_then(|g| g.get("username")).and_then(Value::as_str).filter(|u| USERNAME.is_match(u)).map(|u| format!("@{u}"));
-    let replaceable = name_text(last).is_none() && first.as_ref().is_none_or(|f| ids.contains(f) || username.as_ref() == Some(f));
-    if !replaceable {
-        return None;
+fn network_name(ask: &Ask, got: &ChannelProfile, wants_name: bool) -> Option<Value> {
+    let mut found = Map::new();
+    let (first, last) = (name_text(got.first_name.as_deref()), name_text(got.last_name.as_deref()));
+    if wants_name && (first.is_some() || last.is_some()) {
+        found.insert("firstName".into(), json!(first.unwrap_or_default()));
+        found.insert("lastName".into(), json!(last));
     }
-    let got_first = got.and_then(|g| name_text(g.get("firstName").and_then(Value::as_str)));
-    let got_last = got.and_then(|g| name_text(g.get("lastName").and_then(Value::as_str)));
-    if got.is_some() && (got_first.is_some() || got_last.is_some()) {
-        return Some(NameFrom { first_name: got_first, last_name: got_last, purpose: "network-name" });
+    let username = got.username.as_deref().filter(|u| ask.wants_username && USERNAME.is_match(u)).map(|u| format!("@{u}"));
+    if let Some(username) = username.filter(|u| ask.username.as_ref() != Some(u)) {
+        found.insert("handle".into(), json!({ "channel": ask.channel, "value": ask.person, "username": username }));
     }
-    if let Some(username) = username {
-        return if first.as_ref() == Some(&username) { None } else { Some(NameFrom { first_name: Some(username), last_name: None, purpose: "network-username" }) };
-    }
-    if first.as_ref().is_some_and(|f| ids.contains(f)) {
-        return Some(NameFrom { first_name: None, last_name: None, purpose: "network-id-unnamed" });
-    }
-    None
+    (!found.is_empty()).then_some(Value::Object(found))
 }
 
 fn picture_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -920,9 +979,12 @@ fn picture_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
 
 struct Ask {
     provider: Arc<dyn ChannelProvider>,
+    channel: String,
     account: String,
     person: String,
     key: Option<String>,
+    username: Option<String>,
+    wants_username: bool,
 }
 
 async fn read_picture(ask: &Ask, url: &str) -> Option<Value> {
@@ -955,6 +1017,10 @@ fn names_out(named: bool, pictured: bool, skipped: Option<&str>) -> Value {
     json!({ "named": named, "pictured": pictured, "skipped": skipped })
 }
 
+fn name_retry_key(contact_id: &str) -> String {
+    format!("contact-name:{contact_id}")
+}
+
 async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Result<Value, Error> {
     let nothing = |skipped: &str| kept(ctx, names_out(false, false, Some(skipped)));
     let db = db_of(ctx)?;
@@ -972,10 +1038,12 @@ async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Re
         return Ok(nothing("The Contact wrote to no connected Messenger or Instagram account."));
     }
     let Some(contact) = contact_looks_of(ctx, contact_id).await? else { return Ok(nothing("The Contact is gone.")) };
-    let ids: Vec<String> = wrote.iter().map(|w| str_of(get(w, "person"))).collect();
-    let wants_name = nameless(contact.first_name.as_deref(), contact.last_name.as_deref(), &ids);
+    let wants_name = nameless(contact.first_name.as_deref(), contact.last_name.as_deref());
     let wants_picture = contact.photo_file_id.is_none();
-    if !wants_name && !wants_picture {
+    let handle_of = |channel: &str, person: &str| contact.handles.iter().find(|h| h["channel"] == channel && h["value"] == person);
+    let no_username = |channel: &str, person: &str| handle_of(channel, person).is_some_and(|h| h["username"].is_null());
+    let wants_username = wrote.iter().any(|w| s(w, "channel") == "instagram" && no_username("instagram", &str_of(get(w, "person"))));
+    if !wants_name && !wants_picture && !wants_username {
         return Ok(nothing("The Contact has a name and a photo."));
     }
     let providers = deps.providers().await?;
@@ -986,10 +1054,31 @@ async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Re
         if !deps.can(&channel, "profile").await? {
             continue;
         }
-        asks.push(Ask { provider, account: str_of(get(w, "external_id")), person: str_of(get(w, "person")), key: account_key(db, w).await? });
+        let person = str_of(get(w, "person"));
+        let wants_username = wants_name || no_username(&channel, &person);
+        let username = handle_of(&channel, &person).and_then(|h| h["username"].as_str()).map(str::to_owned);
+        asks.push(Ask { provider, channel, account: str_of(get(w, "external_id")), person, key: account_key(db, w).await?, username, wants_username });
     }
     if asks.is_empty() {
         return Ok(nothing("No provider here gives names."));
+    }
+    if let Some(after) = NAME_RETRY_AFTER_MS.get(tries) {
+        let now = deps.now();
+        let mut data = Map::new();
+        data.insert("contactId".into(), json!(contact_id));
+        data.insert("tries".into(), json!(tries + 1));
+        schedule_event(
+            db,
+            &ScheduledEventInput {
+                record_kind: Some("contact".to_owned()),
+                record_id: Some(contact_id.to_owned()),
+                data: Some(data),
+                now: Some(now),
+                tool: Some(NAME_RETRY_TOOL.to_owned()),
+                ..ScheduledEventInput::new(name_retry_key(contact_id), NAME_RETRY_EVENT, EventAt::Ms(now + after))
+            },
+        )
+        .await?;
     }
     let found = ctx
         .services
@@ -1000,7 +1089,7 @@ async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Re
                     let mut picture: Option<Value> = None;
                     let mut unanswered = false;
                     for ask in &asks {
-                        if (name.is_some() || !wants_name) && (picture.is_some() || !wants_picture) {
+                        if (name.is_some() || !(wants_name || wants_username)) && (picture.is_some() || !wants_picture) {
                             break;
                         }
                         let got = match ask.provider.profile(&ProfileAsk { account: ask.account.clone(), person: ask.person.clone(), key: ask.key.clone() }).await {
@@ -1012,8 +1101,8 @@ async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Re
                             }
                         };
                         let Some(got) = got else { continue };
-                        if wants_name && name.is_none() {
-                            name = serde_json::to_value(&got).ok();
+                        if name.is_none() {
+                            name = network_name(ask, &got, wants_name);
                         }
                         if wants_picture && picture.is_none() {
                             if let Some(url) = &got.picture_url {
@@ -1029,27 +1118,11 @@ async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Re
         .await?;
     let found_name = found.get("name").filter(|n| !n.is_null());
     let found_picture = found.get("picture").filter(|n| !n.is_null()).cloned();
-    let retry = tries < NAME_RETRY_AFTER_MS.len() && found.get("unanswered") == Some(&Value::Bool(true)) && found_name.is_none();
-    if retry {
-        let now = deps.now();
-        let mut data = Map::new();
-        data.insert("contactId".into(), json!(contact_id));
-        data.insert("tries".into(), json!(tries + 1));
-        schedule_event(
-            db,
-            &ScheduledEventInput {
-                record_kind: Some("contact".to_owned()),
-                record_id: Some(contact_id.to_owned()),
-                data: Some(data),
-                now: Some(now),
-                tool: Some(NAME_RETRY_TOOL.to_owned()),
-                ..ScheduledEventInput::new(format!("contact-name:{contact_id}"), NAME_RETRY_EVENT, EventAt::Ms(now + NAME_RETRY_AFTER_MS.get(tries).copied().unwrap_or(0)))
-            },
-        )
-        .await?;
+    let retry = tries < NAME_RETRY_AFTER_MS.len() && found.get("unanswered") == Some(&Value::Bool(true)) && (found_name.is_none() || !wants_name);
+    if !retry {
+        cancel_events(db_of(ctx)?, &name_retry_key(contact_id)).await?;
     }
-    let name = if wants_name { name_from(contact.first_name.as_deref(), contact.last_name.as_deref(), &ids, found_name) } else { None };
-    if name.is_none() && found_picture.is_none() {
+    if found_name.is_none() && found_picture.is_none() {
         let said = if retry {
             "The network did not answer; it is asked again later."
         } else if wants_name {
@@ -1061,12 +1134,13 @@ async fn fill_name(deps: &Deps, ctx: &Ctx, contact_id: &str, tries: usize) -> Re
     }
     let mut version = contact.version.clone();
     let mut named = false;
-    if let Some(name) = name {
-        let Some(after) = name_contact(ctx, contact_id, &version, name.first_name.as_deref(), name.last_name.as_deref(), name.purpose).await? else {
-            return Ok(nothing("The Contact changed while the network was asked."));
-        };
+    let saved = match found_name {
+        Some(name) => name_contact(ctx, contact_id, &version, name).await?,
+        None => None,
+    };
+    if let Some(after) = saved {
+        named = after != version;
         version = after;
-        named = true;
     } else {
         let now = contact_looks_of(ctx, contact_id).await?;
         if now.is_none_or(|n| n.version != contact.version) {
@@ -1153,7 +1227,7 @@ pub fn contact_names_tool() -> Tool {
     record_tool(Tool {
         name: "conversations.contact-names.fill",
         title: "Name a Contact and file their photo from the network",
-        description: "The platform's own job: once a message is kept from or to someone Messenger or Instagram names by an id alone, asks the network for their name and picture with the Page's or Instagram account's own token. The Contact takes the network's name while it has none or is named by that id, else the person's @username, and never keeps the id as a name; the picture, read at once, is filed on the Contact as their photo while they have none. A Contact someone named is never renamed, and a photo someone set is never replaced. A network that refuses changes nothing more, and their next message asks again; one that does not answer is asked again later.",
+        description: "The platform's own job: once a message is kept from or to someone Messenger or Instagram names by an id alone, asks the network for their name and picture with the Page's or Instagram account's own token. The Contact takes the network's name while it has none; their @username is kept on the Channel handle, and shown where there is no name; the picture, read at once, is filed on the Contact as their photo while they have none. A Contact someone named is never renamed, and a photo someone set is never replaced. A network that refuses changes nothing more, and their next message asks again; one that does not answer is asked again later.",
         input: event_job_input(),
         output: names_output(),
         tables: NAME_TABLES.to_vec(),
@@ -1162,6 +1236,7 @@ pub fn contact_names_tool() -> Tool {
         permission: edits(),
         principals: vec![PrincipalKind::System],
         on_events: vec![NAME_WANTED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec!["contacts.get", "contacts.update", "records.files.upload"],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": NAME_WANTED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
         handler: handler(names_fill),
@@ -1209,6 +1284,7 @@ pub fn contact_numbers_tool() -> Tool {
         permission: edits(),
         principals: vec![PrincipalKind::System],
         on_events: vec![NUMBER_CHANGED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec!["contacts.get", "contacts.update"],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": NUMBER_CHANGED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
         handler: handler(numbers_change),

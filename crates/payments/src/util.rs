@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::db::{Param, Row};
+use madops_base::db::Param;
 use madops_base::json::JsonObject;
 use serde_json::{Map, Value};
 
@@ -79,10 +79,6 @@ pub fn strings(value: &Value, key: &str) -> Vec<String> {
     arr(value, key).iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-pub fn is_object(value: &Value) -> bool {
-    value.is_object()
-}
-
 pub fn object(value: Value) -> JsonObject {
     match value {
         Value::Object(map) => map,
@@ -90,23 +86,11 @@ pub fn object(value: Value) -> JsonObject {
     }
 }
 
-pub fn rows_json(rows: &[Row]) -> Vec<Value> {
-    rows.iter().map(Row::to_json).collect()
-}
-
-pub fn row_json(row: Option<Row>) -> Option<Value> {
-    row.map(|r| r.to_json())
-}
-
 pub fn opt<T: Into<Param>>(value: Option<T>) -> Param {
     match value {
         Some(v) => v.into(),
         None => Param::Null,
     }
-}
-
-pub fn text_of(value: &Value) -> Param {
-    Param::from_value(value)
 }
 
 pub fn ids(values: &[String]) -> Param {
@@ -143,10 +127,6 @@ pub fn day_of_ms(ms: i64) -> String {
 
 pub fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
     values.into_iter().collect::<madops_base::indexmap::IndexSet<_>>().into_iter().collect()
-}
-
-pub fn plural(n: i64, one: &str, many: &str) -> String {
-    if n == 1 { one.to_owned() } else { many.to_owned() }
 }
 
 pub fn ms_of(value: &Value) -> Option<i64> {

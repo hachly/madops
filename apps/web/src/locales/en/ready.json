@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Your appointment for {{booking.calendar}} at {{business.name}} on {{booking.start}} is cancelled.",
+  "calendars.editor.notify.rescheduledBody": "Your appointment for {{booking.calendar}} at {{business.name}} has moved to {{booking.start}}. To change it: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Thanks for visiting us. We hope everything went well.",
+  "calendars.editor.notify.defaultBody": "You're booked at {{business.name}} for {{booking.start}}.\n{{booking.location}}\nTo change or cancel: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "A reminder of your appointment at {{business.name}} on {{booking.start}}.\n{{booking.location}}\nTo change it: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "I agree to receive messages about my appointment and offers.",
+  "sites.chat.style.returningDefault": "Welcome back, {{name}}! How can we help today?",
+  "sites.chat.window.noticeDefault": "We use the details you share to reply to you. Message and data rates may apply.",
+  "sites.chat.window.liveWelcomeDefault": "You're now chatting with our team.",
+  "ads.editor.form.greetingDefault": "Get in touch",
+  "ads.editor.form.greetingTextDefault": "Leave your details and we'll get back to you.",
+  "ads.editor.form.thanksDefault": "Thanks, you're all set",
+  "ads.editor.form.thanksTextDefault": "We'll be in touch soon.",
+  "ads.editor.form.buttonDefault": "Visit our website",
+  "money.email.blankText": "Hi {{contact.first_name|there}},",
+  "money.email.source.startHeading": "Hi {{contact.first_name|there}},",
+  "money.email.starter.heading": "Your heading",
+  "money.email.starter.text": "Write your message here. {{contact.first_name|There}} reads it.",
+  "money.email.starter.button": "Learn more",
+  "money.email.starter.question": "When are you open?",
+  "money.email.starter.answer": "Monday to Friday from 9am to 6pm, and Saturday mornings."
+}

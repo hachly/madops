@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. Keep existing call signatures and pending provider quotes.
 CREATE OR REPLACE FUNCTION billing.discounted_price(p_account_id uuid, p_plan_id text, p_interval text, p_at timestamptz)
   RETURNS bigint LANGUAGE plpgsql STABLE
   SET search_path = pg_catalog, pg_temp SET timezone = 'UTC' AS $$
@@ -31,8 +30,6 @@ BEGIN
   IF offer IS NULL OR (nullif(offer->>'plan_id', '') IS NOT NULL AND offer->>'plan_id' <> p_plan_id) THEN
     RETURN price;
   END IF;
-  -- Proration compares two prices for the same prepaid period. Re-evaluating
-  -- a coupon from the upgrade date would reclaim months already credited.
   SELECT a.period_start INTO period_at FROM billing.accounts a
     WHERE a.account_id = p_account_id AND a.plan_id <> p_plan_id
       AND a.status = 'active' AND NOT billing.plan_is_free(a.plan_id)
@@ -45,8 +42,6 @@ BEGIN
   IF coalesce((offer->>'bps')::integer, 0) > 0 THEN
     off_micros := billing.share(price, (offer->>'bps')::integer * covered, 10000 * periods, unit);
   ELSIF offer->>'currency' = unit THEN
-    -- The amount is per month. Cap the savings at the price of the covered
-    -- months, including any annual reduction, before rounding to a minor unit.
     off_micros := billing.share(least((offer->>'amount')::numeric * covered,
       billing.share(price, covered, periods, unit))::bigint, 1, 1, unit);
   ELSE
@@ -57,8 +52,6 @@ END
 $$;
 REVOKE ALL ON FUNCTION billing.discounted_price(uuid,text,text,timestamptz) FROM PUBLIC;
 
--- Preserve the quote date when a Plan change awaits its provider's answer
--- and the waiver ends between attempts.
 CREATE OR REPLACE FUNCTION billing.period_price(p_account_id uuid, p_plan_id text, p_interval text)
   RETURNS bigint LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT billing.discounted_price(p_account_id, p_plan_id, p_interval, coalesce((
@@ -70,8 +63,6 @@ CREATE OR REPLACE FUNCTION billing.period_price(p_account_id uuid, p_plan_id tex
   ),billing.now()))
 $$;
 
--- During a rollback a previous worker might submit an undiscounted renewal.
--- Stop before it contacts the provider. Never rewrite a quote, tax or credit.
 CREATE FUNCTION partners.check_renewal_price() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE

@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-// The marketing site loads this script with data-signup="https://app.example.com/sign-up".
-// Use data-storage="consented" only after consent to remember a click across sessions.
-// A direct sign-up needs no external script or third-party cookie.
 (() => {
   const script = document.currentScript;
   if (!script || navigator.globalPrivacyControl || ['1', 'yes'].includes(navigator.doNotTrack)) return;
@@ -86,8 +83,6 @@
     advance();
   }
 
-  // Our redirect may have preceded an uninstrumented marketing page.
-  // Use only the opaque click ID. The server checks ownership and expiry again.
   function rememberedClick(kind, param, code) {
     const direct = params.get(param);
     if (!onSignup || direct || params.has(code)) return direct;

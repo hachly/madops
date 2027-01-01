@@ -5,14 +5,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use madops_base::context::{Ctx, kept};
+use madops_base::context::{CallResult, Ctx, kept};
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::record::country::place_country;
 use madops_base::record::kinds::standard_values;
 use madops_base::record::state::{VisibleOptions, visible_record};
-use madops_base::record::{Place, db_of, not_found, one, place_of, text};
+use madops_base::record::{Place, db_of, not_found, one, place_of, staff_here, text};
 use madops_base::tool::{PublicToken, Tool, VisitorEntry, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
@@ -20,10 +20,16 @@ use serde_json::{Map, Value, json};
 use crate::calendar::{check_add_on_currency, check_form, custom_slug_problem, durations_of, embed_code, page_link, slug_of};
 use crate::defs;
 use crate::schemas::{add_on, calendar_options, form, group, id, instant, menu, money, one_time_link, page_view};
+use crate::sight::{hidden_calendars, seen_calendar};
 use crate::store::{Find, LOCK, Obj, PAGE_TOKEN, find_by_slug, get_object, insert_object, kinds, list_objects, log_object, new_slug, same_value, save_object};
-use crate::tools::bookings::visitor_entry;
-use crate::tools::calendars::{live_calendar, save_calendar};
-use crate::tools::common::{booking_origin, is_visitor, link_problem, menu_of, str_of};
+use crate::tools::bookings::{agent_visitor, strings_of, visitor_entry};
+use crate::tools::calendars::{check_saved_to, live_calendar, save_calendar};
+use crate::tools::common::{booking_origin, is_visitor, link_problem, menu_of, str_of, whole_links};
+use crate::tools::visits;
+use crate::tools::waitlist::page_of;
+
+pub const PUBLIC_PROFILE: &str = "clients.public-profile.get";
+pub const PUBLIC_IMAGE: &str = "media.files.public-link";
 
 fn or_null(v: Option<&Value>) -> Value {
     v.cloned().unwrap_or(Value::Null)
@@ -99,18 +105,35 @@ fn page_form(form: Option<&Value>) -> Value {
     json!({ "fields": or_null(form.and_then(|f| f.get("fields"))), "consent": consent })
 }
 
-fn entry(id: &str, cal: &Value) -> Value {
+async fn entries(db: &Db, place: &Place, cals: &[Obj]) -> Result<Vec<Value>, Error> {
+    let mut out = Vec::new();
+    for cal in cals {
+        let assignment = &cal.data["assignment"];
+        let picks = truthy(assignment.get("bookerPicks")) && assignment["mode"] == "round-robin";
+        let people = if picks { staff_here(db, place, &strings_of(assignment.get("userIds"))).await? } else { Vec::new() };
+        out.push(entry(&cal.id, &cal.data, if people.len() > 1 { people } else { Vec::new() }));
+    }
+    Ok(out)
+}
+
+fn zone_of(cal: &Value) -> String {
+    str_of(cal, "timeZone").unwrap_or("").to_owned()
+}
+
+fn entry(id: &str, cal: &Value, people: Vec<(String, String)>) -> Value {
     let mut out = Map::new();
     out.insert("id".into(), json!(id));
     out.insert("name".into(), or_null(cal.get("name")));
     out.insert("durations".into(), Value::Array(durations_of(cal)));
+    out.insert("timeZone".into(), json!(zone_of(cal)));
+    out.insert("fixedTimeZone".into(), json!(truthy(cal.get("fixedTimeZone"))));
     let seats = cal.get("seats").and_then(Value::as_f64).unwrap_or(0.0);
     out.insert("seatsLeft".into(), if seats > 1.0 { or_null(cal.get("seats")) } else { Value::Null });
     out.insert("form".into(), page_form(cal.get("form")));
     let payment = match cal.get("payment") {
         Some(p) if madops_base::js::truthy(p) => {
             let price = cal.get("product").and_then(|p| p.get("price")).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| or_null(p.get("price")));
-            json!({ "price": price, "deposit": or_null(p.get("deposit")) })
+            json!({ "price": price, "deposit": or_null(p.get("deposit")), "restHoursBefore": or_null(p.get("chargeRestHoursBefore")) })
         }
         _ => Value::Null,
     };
@@ -120,7 +143,10 @@ fn entry(id: &str, cal: &Value) -> Value {
     if let Some(rental) = cal.get("rental") {
         out.insert("rental".into(), rental.clone());
     }
+    let locations: Vec<Value> = cal.get("locations").and_then(Value::as_array).into_iter().flatten().map(|l| json!({ "kind": or_null(l.get("kind")), "address": or_null(l.get("address")) })).collect();
+    out.insert("locations".into(), Value::Array(locations));
     out.insert("description".into(), cal.get("description").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null));
+    out.insert("people".into(), people.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect());
     Value::Object(out)
 }
 
@@ -151,19 +177,32 @@ fn closed(kind: &str, message: &str, zone: &str, names: &PageNames) -> Value {
     Value::Object(page(false, Some(message), kind, zone, json!(false), Vec::new(), no_form(), names))
 }
 
+async fn business_logo(ctx: &Ctx) -> Result<Value, Error> {
+    let CallResult::Ok { data: profile, .. } = ctx.tools().call(PUBLIC_PROFILE, json!({})).await? else { return Ok(Value::Null) };
+    let Some(file) = str_of(&profile, "logoFileId") else { return Ok(Value::Null) };
+    let CallResult::Ok { data: image, .. } = ctx.tools().call(PUBLIC_IMAGE, json!({ "id": file })).await? else { return Ok(Value::Null) };
+    Ok(image["publicUrl"].clone())
+}
+
 async fn pages_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let db = db_of(&ctx)?;
+    let mut page = page_at(input, &ctx).await?;
+    page["logo"] = business_logo(&ctx).await?;
+    Ok(page)
+}
+
+async fn page_at(input: Value, ctx: &Ctx) -> Result<Value, Error> {
+    let db = db_of(ctx)?;
     let place = place_of(&ctx.tenant)?;
     let slug = slug_of(str_of(&input, "link").unwrap_or(""));
     let Some(obj) = find_by_slug(db, &place, &slug).await? else { return Err(not_found().into()) };
     let names = page_names(db, &place).await;
-    let zone_of = |v: &Value| str_of(v, "timeZone").unwrap_or("").to_owned();
     if obj.kind == kinds::CALENDAR {
         let cal = &obj.data;
-        if obj.deleted_at.is_some() || !truthy(cal.get("active")) || (!truthy(cal.get("published")) && is_visitor(&ctx)) {
+        let shut = !truthy(cal.get("published")) && (is_visitor(ctx) || hidden_calendars(ctx, db, &place).await?.contains(&obj.id));
+        if obj.deleted_at.is_some() || !truthy(cal.get("active")) || shut {
             return Ok(closed("calendar", "This booking page is not available.", &zone_of(cal), &names));
         }
-        return Ok(Value::Object(page(true, None, "calendar", &zone_of(cal), or_null(cal.get("fixedTimeZone")), vec![entry(&obj.id, cal)], page_form(cal.get("form")), &names)));
+        return Ok(Value::Object(page(true, None, "calendar", &zone_of(cal), or_null(cal.get("fixedTimeZone")), entries(db, &place, std::slice::from_ref(&obj)).await?, page_form(cal.get("form")), &names)));
     }
     if obj.kind == kinds::GROUP {
         if obj.deleted_at.is_some() || !truthy(obj.data.get("active")) {
@@ -174,24 +213,36 @@ async fn pages_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let zone = cals.first().map_or_else(|| "UTC".to_owned(), |c| zone_of(&c.data));
         let available = !cals.is_empty();
         let message = if available { None } else { Some("This page has nothing to book yet.") };
-        return Ok(Value::Object(page(available, message, "group", &zone, json!(false), cals.iter().map(|c| entry(&c.id, &c.data)).collect(), no_form(), &names)));
+        return Ok(Value::Object(page(available, message, "group", &zone, json!(false), entries(db, &place, &cals).await?, no_form(), &names)));
     }
     if obj.kind == kinds::LINK {
         let calendar_id = str_of(&obj.data, "calendarId").unwrap_or("").to_owned();
         let cal = get_object(db, &place, kinds::CALENDAR, &calendar_id, Find { lock: false, trash: true }).await?;
-        let problem = link_problem(&obj, ctx.now()).or(if cal.deleted_at.is_some() || !truthy(cal.data.get("active")) { Some("This link no longer works.") } else { None });
+        let gone = if cal.deleted_at.is_some() || !truthy(cal.data.get("active")) { Some("This link no longer works.") } else { None };
+        let (problem, waiting) = match page_of(&ctx, db, &place, &cal, &obj).await?.filter(|_| gone.is_none()) {
+            Some(Ok(waiting)) => (None, waiting),
+            Some(Err(why)) => (Some(why), Value::Null),
+            None => (link_problem(db, &place, &obj, ctx.now()).await?.or(gone), Value::Null),
+        };
         if let Some(problem) = problem {
             return Ok(closed("link", problem, &zone_of(&cal.data), &names));
         }
+        let visits = match str_of(&obj.data, "contactId").filter(|_| obj.data["typed"] != true) {
+            Some(contact_id) => visits::left_for(&ctx, &cal, contact_id).await?,
+            None => json!([]),
+        };
         let contact = match str_of(&obj.data, "contactId") {
             None => Value::Null,
+            Some(_) if !waiting.is_null() => json!({ "firstName": "" }),
             Some(contact_id) => json!({ "firstName": first_name_of(db, &place, contact_id).await }),
         };
-        let mut out = page(true, None, "link", &zone_of(&cal.data), or_null(cal.data.get("fixedTimeZone")), vec![entry(&cal.id, &cal.data)], page_form(cal.data.get("form")), &names);
+        let mut out = page(true, None, "link", &zone_of(&cal.data), or_null(cal.data.get("fixedTimeZone")), entries(db, &place, std::slice::from_ref(&cal)).await?, page_form(cal.data.get("form")), &names);
         let mut with_contact = Map::new();
         for (k, v) in std::mem::take(&mut out) {
             if k == "brand" {
                 with_contact.insert("contact".into(), contact.clone());
+                with_contact.insert("waiting".into(), waiting.clone());
+                with_contact.insert("visits".into(), visits.clone());
             }
             with_contact.insert(k, v);
         }
@@ -216,7 +267,7 @@ async fn pages_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
             })
             .filter(|c| c["services"].as_array().is_some_and(|s| !s.is_empty()))
             .collect();
-        let base = page(available, message, "menu", &zone, json!(false), cals.iter().map(|c| entry(&c.id, &c.data)).collect(), no_form(), &names);
+        let base = page(available, message, "menu", &zone, json!(false), entries(db, &place, &cals).await?, no_form(), &names);
         let mut out = Map::new();
         for (k, v) in base {
             if k == "form" {
@@ -272,20 +323,18 @@ async fn pages_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let currency = rental.get("perHour").and_then(|p| p.get("currency")).and_then(Value::as_str).unwrap_or("");
         check_add_on_currency(&add_ons, currency, "rental.addOns")?;
     }
-    let saved = save_calendar(&ctx, db, &place, &current, &Value::Object(next), None).await?;
+    let next = Value::Object(next);
+    check_saved_to(&ctx, db, &place, &current.data, &next).await?;
+    let saved = save_calendar(&ctx, db, &place, &current, &next, None).await?;
     let link = page_link(saved.slug.as_deref().unwrap_or(""));
-    let origin = booking_origin(&ctx).await?;
-    let url = match origin {
-        None => link.clone(),
-        Some(origin) => format!("{origin}{link}"),
-    };
-    Ok(json!({ "calendarId": saved.id, "link": link, "url": url, "embed": embed_code(&url, str_of(&saved.data, "name").unwrap_or("")), "published": or_null(saved.data.get("published")) }))
+    let url = booking_origin(&ctx).await?.map_or_else(|| link.clone(), |origin| format!("{origin}{link}"));
+    Ok(json!({ "calendarId": saved.id, "link": url, "url": url, "embed": embed_code(&url, str_of(&saved.data, "name").unwrap_or("")), "published": or_null(saved.data.get("published")) }))
 }
 
 async fn link_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let cal = live_calendar(db, &place, str_of(&input, "calendarId").unwrap_or(""), false).await?;
+    let cal = seen_calendar(&ctx, db, &place, str_of(&input, "calendarId").unwrap_or("")).await?;
     let mut contact_id: Option<String> = None;
     if let Some(given) = str_of(&input, "contactId") {
         let record = visible_record(&ctx, &place, given, VisibleOptions { lock: false, trash: false }).await?;
@@ -297,7 +346,7 @@ async fn link_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let data = json!({ "calendarId": cal.id, "contactId": contact_id, "expiresAt": or_null(input.get("expiresAt")), "usedAt": null });
     let made = insert_object(db, &place, kinds::LINK, &new_id(), &data, Some(&new_slug(kinds::LINK))).await?;
     log_object(&ctx, None, &made);
-    Ok(link_out(&made))
+    whole_links(&ctx, link_out(&made)).await
 }
 
 fn unique(ids: &[String]) -> Vec<String> {
@@ -322,7 +371,7 @@ async fn group_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let data = json!({ "name": or_null(input.get("name")), "calendarIds": ids, "active": true });
     let made = insert_object(db, &place, kinds::GROUP, &new_id(), &data, Some(&new_slug(kinds::GROUP))).await?;
     log_object(&ctx, None, &made);
-    Ok(group_out(&made))
+    whole_links(&ctx, group_out(&made)).await
 }
 
 async fn group_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -340,16 +389,16 @@ async fn group_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "active": input.get("active").cloned().unwrap_or_else(|| or_null(current.data.get("active"))),
     });
     if same_value(&next, &current.data) {
-        return Ok(kept(&ctx, group_out(&current)));
+        return Ok(kept(&ctx, whole_links(&ctx, group_out(&current)).await?));
     }
     let saved = save_object(db, &place, &current, &next).await?;
     log_object(&ctx, Some(&current), &saved);
-    Ok(group_out(&saved))
+    whole_links(&ctx, group_out(&saved)).await
 }
 
 async fn group_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let found = list_objects(db_of(&ctx)?, &place_of(&ctx.tenant)?, kinds::GROUP, Some(false), None).await?;
-    Ok(json!({ "groups": found.iter().map(group_out).collect::<Vec<_>>() }))
+    whole_links(&ctx, json!({ "groups": found.iter().map(group_out).collect::<Vec<_>>() })).await
 }
 
 async fn menu_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -396,15 +445,15 @@ async fn menu_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(current) = current else {
         let made = insert_object(db, &place, kinds::MENU, &new_id(), &next, Some(&new_slug(kinds::MENU))).await?;
         log_object(&ctx, None, &made);
-        return Ok(menu_out(&made));
+        return whole_links(&ctx, menu_out(&made)).await;
     };
     let locked = get_object(db, &place, kinds::MENU, &current.id, LOCK).await?;
     if same_value(&next, &locked.data) {
-        return Ok(kept(&ctx, menu_out(&locked)));
+        return Ok(kept(&ctx, whole_links(&ctx, menu_out(&locked)).await?));
     }
     let saved = save_object(db, &place, &locked, &next).await?;
     log_object(&ctx, Some(&locked), &saved);
-    Ok(menu_out(&saved))
+    whole_links(&ctx, menu_out(&saved)).await
 }
 
 async fn menu_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -426,7 +475,7 @@ pub fn tools() -> Vec<Tool> {
     ]))
     .max(50);
     vec![
-        Tool { input: z::object([("link", z::string().min(1).max(500))]), output: page_view(), visitor: Some(visitor_entry(page_token)), handler: handler(pages_get), ..defs::calendars_pages_get() },
+        Tool { input: z::object([("link", z::string().min(1).max(500))]), output: page_view(), visitor: agent_visitor(vec![PUBLIC_PROFILE, PUBLIC_IMAGE, "memberships.visits.list"], false, page_token), handler: handler(pages_get), ..defs::calendars_pages_get() },
         Tool {
             input: z::object([("slug", z::string().trim().to_lower_case().min(1).max(200))]),
             output: z::object([("link", z::string()), ("slug", z::string())]),

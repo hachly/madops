@@ -16,7 +16,7 @@ use madops_base::record::{
 };
 use madops_base::shared::js;
 use madops_base::error::ToolError;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -26,6 +26,8 @@ use crate::store::{
     MODULE, PipelineRow, PipelineState, StageRow, admin_here, fixed_defs, insert_pipeline, load_pipelines, log_pipeline, pipeline_out, sees_pipeline, visible_pipeline,
     write_pipeline,
 };
+use madops_base::json::list_of;
+use madops_base::json::text_of as str_of;
 
 const SETTINGS: Permission = Permission { module: MODULE, action: RoleAction::ManageSettings };
 const AGENT_PIPELINE_LIMIT: usize = 20;
@@ -75,6 +77,7 @@ fn checked_stages(given: &[Value], current: &[StageRow]) -> Result<Vec<StageRow>
                 Some(b) => b,
                 None => existing.is_none_or(|e| e.in_reports),
             },
+            won: s.get("won").and_then(Value::as_bool).unwrap_or_else(|| existing.is_some_and(|e| e.won)),
         });
     }
     Ok(out)
@@ -127,14 +130,6 @@ fn names_of(stages: &[StageRow]) -> String {
     stages.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")
 }
 
-fn str_of<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-fn list_of(input: &Value, key: &str) -> Vec<Value> {
-    input.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
-}
-
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -151,7 +146,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let version = insert_pipeline(db, &place, &id, &state).await?;
     log_pipeline(&ctx, &id, None, (&state, version));
     event(&ctx, "pipelines.created", &id, json!({}));
-    Ok(pipeline_out(&PipelineRow { id, version, state }))
+    Ok(pipeline_out(&PipelineRow { id, version, created_at: ctx.now(), state }))
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -215,12 +210,14 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 return Err(invalid(
                     "moveTo",
                     format!(
-                        "The stage \"{}\" holds {} Opportunit{}; name a kept stage for them in moveTo.",
+                        "The stage \"{}\" holds {} Opportunit{}; choose a stage to move {} to.",
                         stage.name,
                         ids.len(),
-                        if ids.len() == 1 { "y" } else { "ies" }
+                        if ids.len() == 1 { "y" } else { "ies" },
+                        if ids.len() == 1 { "it" } else { "them" }
                     ),
                 )
+                .with_next("Give moveTo: each removed stage's id with the id of a kept stage.")
                 .into());
             };
             for id in ids {
@@ -236,7 +233,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, pipeline_out(&p)));
     }
     if !moves.is_empty() {
-        move_to_stages(&ctx, db, &place, &moves).await?;
+        move_to_stages(&ctx, db, &place, &p.id, &next.stages, &moves).await?;
     }
     let version = if changed { write_pipeline(db, &place, &p.id, &next).await? } else { p.version };
     if changed {
@@ -255,7 +252,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         data.insert("renumbered".into(), json!(shifted.len()));
     }
     event(&ctx, "pipelines.updated", &p.id, Value::Object(data));
-    Ok(pipeline_out(&PipelineRow { id: p.id.clone(), version, state: next }))
+    Ok(pipeline_out(&PipelineRow { version, state: next, ..p }))
 }
 
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -288,7 +285,7 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let version = write_pipeline(db, &place, &p.id, &next).await?;
     log_pipeline(&ctx, &p.id, Some((&p.state, p.version)), (&next, version));
     event(&ctx, "pipelines.deleted", &p.id, json!({ "opportunities": ids.len() }));
-    Ok(json!({ "pipeline": pipeline_out(&PipelineRow { id: p.id.clone(), version, state: next }), "opportunities": ids.len(), "usedBy": [], "deleted": true }))
+    Ok(json!({ "pipeline": pipeline_out(&PipelineRow { version, state: next, ..p }), "opportunities": ids.len(), "usedBy": [], "deleted": true }))
 }
 
 async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -312,7 +309,7 @@ async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let version = write_pipeline(db, &place, &p.id, &next).await?;
     log_pipeline(&ctx, &p.id, Some((&p.state, p.version)), (&next, version));
     event(&ctx, "pipelines.restored", &p.id, json!({ "opportunities": ids.len() }));
-    Ok(pipeline_out(&PipelineRow { id: p.id.clone(), version, state: next }))
+    Ok(pipeline_out(&PipelineRow { version, state: next, ..p }))
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -326,8 +323,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let admin = admin_here(&ctx, &place).await?;
     let all = load_pipelines(db, &place, None, false).await?;
     let trash = input.get("trash").and_then(Value::as_bool) == Some(true);
-    let viewer = ctx.visibility.viewer_id.as_deref();
-    let shown: Vec<Value> = all.iter().filter(|p| p.state.deleted_at.is_some() == trash && sees_pipeline(p, viewer, admin)).map(pipeline_out).collect();
+    let shown: Vec<Value> = all.iter().filter(|p| p.state.deleted_at.is_some() == trash && sees_pipeline(p, &ctx.visibility, admin)).map(pipeline_out).collect();
     Ok(json!({ "pipelines": shown }))
 }
 
@@ -364,7 +360,7 @@ async fn visibility(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let version = write_pipeline(db, &place, &p.id, &next).await?;
     log_pipeline(&ctx, &p.id, Some((&before, p.version)), (&next, version));
     event(&ctx, "pipelines.visibility-changed", &p.id, json!({}));
-    Ok(pipeline_out(&PipelineRow { id: p.id.clone(), version, state: next }))
+    Ok(pipeline_out(&PipelineRow { version, state: next, ..p }))
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -372,7 +368,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "pipelines.create",
             title: "Create a pipeline",
-            description: "Creates a pipeline, last in the list of pipelines, with a name and its stages in board order, each with a name, an optional colour name, an optional win probability (0 to 100) the forecast weights by, and whether it counts in the conversion report (inReports, true unless given). Stage names are unique within a pipeline; stages are kept by id.",
+            description: "Creates a pipeline, last in the list of pipelines, with a name and its stages in board order, each with a name, an optional colour name, an optional win probability (0 to 100) the forecast weights by, whether it counts in the conversion report (inReports, true unless given) and whether it counts as won (won: an open Opportunity moved there is marked won). Stage names are unique within a pipeline; stages are kept by id.",
             input: z::object([("name", z::string().trim().min(1).max(200)), ("stages", z::array(stage_input()).max(50))]),
             output: pipeline(),
             tables: vec!["pipelines"],
@@ -386,7 +382,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "pipelines.update",
             title: "Change a pipeline",
-            description: "Renames a pipeline, moves it to another place in the list of pipelines (position, 0 for first; the others close up around it in the same change), chooses whether its forecast weights by each Opportunity's own win probability (ownProbability), or replaces its stages with a new list in order: give an existing stage's id to keep it (renamed, recoloured, reordered, a new win probability, in or out of reports), leave the id out to add one, and leave a stage out to remove it. A removed stage that holds Opportunities needs a kept stage for them in moveTo; the move is part of the same change.",
+            description: "Renames a pipeline, moves it to another place in the list of pipelines (position, 0 for first; the others close up around it in the same change), chooses whether its forecast weights by each Opportunity's own win probability (ownProbability), or replaces its stages with a new list in order: give an existing stage's id to keep it (renamed, recoloured, reordered, a new win probability, in or out of reports, counting as won), leave the id out to add one, and leave a stage out to remove it. A removed stage that holds Opportunities needs a kept stage for them in moveTo; the move is part of the same change.",
             input: z::object([
                 ("id", ID.clone()),
                 ("version", z::number().int().optional().describe("The version you saw; a newer stored version refuses the save.")),
@@ -413,11 +409,12 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "pipelines.delete",
             title: "Delete a pipeline",
-            description: "Moves a pipeline and its Opportunities to the trash for 30 days, where they can be restored together. preview: true answers what the delete would do (how many Opportunities, and the workflows, forms and Shared items that use it) and changes nothing. For an agent, a pipeline holding more than 20 Opportunities needs a person's approval.",
+            description: "Moves a pipeline and its Opportunities to the trash, where they can be restored together for 90 days. preview: true answers what the delete would do (how many Opportunities, and the workflows, forms and Shared items that use it) and changes nothing. For an agent, a pipeline holding more than 20 Opportunities needs a person's approval.",
             input: z::object([("id", ID.clone()), ("preview", z::boolean().default(json!(false)))]),
             output: pipeline_delete_result(),
             tables: vec!["pipelines", "records"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: SETTINGS,
             includes: vec![WORKFLOW_USAGE],
             sensitive: Some(Sensitivity { kind: SensitiveKind::BulkDelete, applies_to: Some(Arc::new(|_: &Value| false)), agents_only: false, agents_at_run_time: false }),

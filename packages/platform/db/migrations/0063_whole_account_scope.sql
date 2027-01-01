@@ -4,7 +4,6 @@
 
 CREATE INDEX sub_accounts_ids_in_account ON public.sub_accounts (account_id, id);
 
-
 CREATE OR REPLACE FUNCTION tenancy.sub_account_ids() RETURNS uuid[]
   LANGUAGE plpgsql STABLE PARALLEL SAFE
   SECURITY DEFINER

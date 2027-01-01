@@ -42,10 +42,6 @@ pub fn live_rooms(seams: &Seams) -> Option<Arc<dyn LiveRooms>> {
     seams.find::<dyn LiveRooms>()
 }
 
-pub fn require_live_rooms(seams: &Seams) -> Result<Arc<dyn LiveRooms>, Error> {
-    live_rooms(seams).ok_or_else(|| Error::other("No live rooms are registered: the rooms crate provides them"))
-}
-
 #[cfg(feature = "harness")]
 pub mod bridged {
     use std::collections::BTreeMap;

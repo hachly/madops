@@ -3,19 +3,30 @@ packages:
   - packages/*
   - packages/modules/*
   - packages/platform/*
-  - tools/agent
+  - tools/activepieces-piece
+  - tools/dev
+  - tools/browser-extension
+  - tools/airtable-extension
   - tools/cli
+  - tools/make-app
+  - tools/figma-plugin
   - tools/n8n-node
+  - tools/pabbly-app
+  - tools/postman
   - tests
 
 catalog:
+  "@activepieces/pieces-framework": 0.32.0
+  "@activepieces/shared": 0.95.1
   "@ai-sdk/anthropic": 3.0.137
   "@ai-sdk/google-vertex": 4.0.224
   "@ai-sdk/openai": 3.0.135
+  "@airtable/blocks": 3.0.1
   "@axe-core/playwright": 4.14.0
-  "@csstools/css-tokenizer": 4.0.2
   "@dagrejs/dagre": 3.1.3
   "@eslint/js": 10.0.1
+  "@figma/eslint-plugin-figma-plugins": 1.0.0
+  "@figma/plugin-typings": 1.143.0
   "@fontsource-variable/inter": 5.3.0
   "@fontsource-variable/jetbrains-mono": 5.3.0
   "@fontsource/dancing-script": 5.3.0
@@ -25,11 +36,6 @@ catalog:
   "@fontsource/noto-sans-armenian": 5.3.0
   "@fontsource/noto-sans-georgian": 5.3.0
   "@fontsource/noto-sans-hebrew": 5.3.0
-  "@fullcalendar/core": 6.1.22
-  "@fullcalendar/daygrid": 6.1.22
-  "@fullcalendar/interaction": 6.1.22
-  "@fullcalendar/react": 6.1.22
-  "@fullcalendar/timegrid": 6.1.22
   "@google-cloud/speech": 8.2.0
   "@google/genai": 2.32.0
   "@google-cloud/text-to-speech": 7.2.0
@@ -40,7 +46,10 @@ catalog:
   "@livekit/agents-plugin-google": 1.9.5
   "@livekit/agents-plugin-phonic": 1.9.5
   "@livekit/noise-cancellation-node": 0.3.0
+  "@livekit/rtc-ffi-bindings": 0.13.1
   "@livekit/rtc-node": 1.2.1
+  "@msgpack/msgpack": 3.1.3
+  "@n8n/scan-community-package": 1.7.1
   "@playwright/test": 1.64.1
   "@puckeditor/core": 0.24.0
   "@secretlint/secretlint-rule-preset-recommend": 13.1.0
@@ -65,7 +74,6 @@ catalog:
   "@vitejs/plugin-react": 6.1.2
   "@xyflow/react": 12.12.0
   ai: 6.0.320
-  bowser: 2.11.0
   class-variance-authority: 0.7.1
   clsx: 2.1.1
   csv-parse: 7.0.3
@@ -75,7 +83,6 @@ catalog:
   eld: 2.1.0
   eslint: 10.13.0
   fast-check: 4.10.2
-  fontkit: 2.0.4
   google-auth-library: 10.9.1
   hls.js: 1.7.4
   html-to-text: 10.0.1
@@ -83,15 +90,14 @@ catalog:
   imapflow: 2.10.0
   imapkit: 5.2.0
   ipaddr.js: 2.5.0
-  isbot: 5.2.2
   jose: 6.2.13
-  json5: 2.2.3
   libphonenumber-js: 1.13.15
   livekit-client: 2.23.0
   livekit-server-sdk: 2.19.2
   lucide-react: 1.61.0
-  mjml-core: 5.4.0
-  mjml-preset-core: 5.4.0
+  mjml-core: 5.4.1
+  mjml-preset-core: 5.4.1
+  n8n-workflow: 3.7.1
   nodemailer: 10.3.1
   otpauth: 9.5.2
   pdfjs-dist: 6.4.299
@@ -104,7 +110,6 @@ catalog:
   react: 19.3.1
   react-image-crop: 11.1.2
   recharts: 3.10.1
-  rrule: 2.8.1
   rolldown: 1.2.15
   sanitize-html: 2.18.1
   secretlint: 13.1.0
@@ -117,7 +122,7 @@ catalog:
   typescript: 6.0.3
   typescript-eslint: 8.72.0
   uuid: 14.0.3
-  vite: 8.3.5
+  vite: 8.3.7
   vitest: 4.1.12
   ws: 8.22.1
   zod: 4.6.7
@@ -146,8 +151,12 @@ allowBuilds:
   "@google/genai": false
   "@livekit/blingfire": false
   "@livekit/local-inference": false
+  cpu-features: false
+  eslint-plugin-n8n-nodes-base: false
+  isolated-vm: false
   protobufjs: false
   sharp: false
+  ssh2: false
 engineStrict: true
 savePrefix: ""
 permissions:

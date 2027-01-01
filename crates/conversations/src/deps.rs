@@ -12,13 +12,9 @@ use madops_base::error::Error;
 use madops_base::kit::{ProviderConnection, find_provider_connection};
 use madops_base::record::attachments::FilePut;
 use madops_base::reservations::Reservations;
-use madops_base::seams::declared::conversations::{
-    ChannelProvider, channel_provider_for, number_secret_of, number_urls, own_channels,
-};
+use madops_base::seams::declared::conversations::{ChannelProvider, channel_provider_for, number_secret_of, number_urls};
 use madops_base::seams::search::{SearchIndex, search_index_of};
 use madops_base::tool::GuidePrice;
-
-use crate::volume::{TextRamp, default_text_ramp};
 
 pub struct Deps {
     pub platform: Platform,
@@ -61,6 +57,18 @@ impl Deps {
             .as_ref()
     }
 
+    #[cfg(feature = "harness")]
+    fn relayed_channels(&self) -> bool {
+        madops_base::seams::declared::platform::relay_in_settings(&self.platform.seams, madops_base::seams::declared::platform::RelayProvider::Networks)
+    }
+
+    #[cfg(feature = "harness")]
+    fn fake_numbers(&self) -> Option<&crate::harness::HarnessParts> {
+        use madops_base::seams::declared::{phone::own_carrier, platform::{RelayProvider, relay_in_settings}};
+        let seams = &self.platform.seams;
+        self.harness().filter(|_| own_carrier(seams).is_none() && !relay_in_settings(seams, RelayProvider::Phone))
+    }
+
     pub fn now(&self) -> i64 {
         self.platform.now()
     }
@@ -68,7 +76,8 @@ impl Deps {
     pub async fn providers(&self) -> Result<BTreeMap<String, Arc<dyn ChannelProvider>>, Error> {
         #[cfg(feature = "harness")]
         if let Some(harness) = self.harness() {
-            return harness.providers().await;
+            let stand_ins = harness.providers().await?;
+            return Ok(if self.relayed_channels() { crate::relay_channels::with_relay_channels(&self.platform, stand_ins) } else { stand_ins });
         }
         Ok(crate::providers::composed(&self.platform))
     }
@@ -87,7 +96,9 @@ impl Deps {
 
     pub async fn can(&self, channel: &str, method: &str) -> Result<bool, Error> {
         #[cfg(feature = "harness")]
-        if let Some(harness) = self.harness() {
+        if let Some(harness) = self.harness()
+            && !(self.relayed_channels() && crate::relay_channels::RELAY_CHANNELS.contains(&channel))
+        {
             return harness.has(channel, method).await;
         }
         let _ = (channel, method);
@@ -96,10 +107,6 @@ impl Deps {
 
     pub async fn provider(&self, channel: &str) -> Result<Option<Arc<dyn ChannelProvider>>, Error> {
         Ok(self.providers().await?.get(channel).cloned())
-    }
-
-    pub fn own_providers(&self) -> BTreeMap<String, Arc<dyn ChannelProvider>> {
-        own_channels(&self.platform.seams)
     }
 
     pub fn guide_price(&self) -> Option<GuidePrice> {
@@ -121,7 +128,7 @@ impl Deps {
 
     pub async fn number_secret(&self, number: &str) -> Result<Option<String>, Error> {
         #[cfg(feature = "harness")]
-        if let Some(harness) = self.harness() {
+        if let Some(harness) = self.fake_numbers() {
             return harness.number_secret(number).await;
         }
         Ok(number_secret_of(&self.platform.seams, number))
@@ -129,7 +136,7 @@ impl Deps {
 
     pub fn has_numbers(&self) -> bool {
         #[cfg(feature = "harness")]
-        if self.harness().is_some() {
+        if self.fake_numbers().is_some() {
             return true;
         }
         self.platform
@@ -140,7 +147,7 @@ impl Deps {
 
     pub async fn number_urls(&self, path: &str) -> Result<Vec<String>, Error> {
         #[cfg(feature = "harness")]
-        if let Some(harness) = self.harness() {
+        if let Some(harness) = self.fake_numbers() {
             return harness.number_urls(&self.platform, path).await;
         }
         number_urls(&self.platform.seams, path).await
@@ -153,26 +160,5 @@ impl Deps {
     ) -> Result<Option<ProviderConnection>, Error> {
         let db = Database::borrow(&self.platform.database.app).await?;
         find_provider_connection(&db, provider, reference).await
-    }
-
-    pub async fn default_sender(
-        &self,
-        sub_account_id: &str,
-        account_id: &str,
-    ) -> Result<Option<String>, Error> {
-        #[cfg(feature = "harness")]
-        if let Some(harness) = self.harness() {
-            return harness.default_sender(sub_account_id, account_id).await;
-        }
-        let _ = (sub_account_id, account_id);
-        Ok(None)
-    }
-
-    pub async fn text_ramp(&self) -> Result<TextRamp, Error> {
-        #[cfg(feature = "harness")]
-        if let Some(harness) = self.harness() {
-            return harness.text_ramp().await;
-        }
-        Ok(default_text_ramp())
     }
 }

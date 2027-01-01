@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::sync::LazyLock;
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::kit;
@@ -11,31 +12,34 @@ use madops_base::typed_secrets::proof_secret;
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 use madops_base::attention::fix_page;
-use madops_base::context::{BusinessEventInput, CallResult, NestedCallOptions, OutsideAgain, OutsideOptions};
+use madops_base::context::{BusinessEventInput, CallResult, NestedCallOptions};
 use madops_base::db::Db;
 use madops_base::error::{ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::js_keys;
 use madops_base::json::stringify;
-use madops_base::kit::count_visitor_sends;
-use madops_base::record::{Place, changed, db_of, invalid, one, place_of, rows};
-use madops_base::record::state::{Taken, hold_records, take_again};
-use madops_base::seams::code_runtime::{FetchRequest, Reach, reach_out};
+use madops_base::kit::{AttemptRule, CODE_MASK, Counted, OWN_FOR_MS, VISITOR_SENDS, count_visitor_sends, define_attempt_limit};
+use madops_base::record::{Place, changed, code_addresses, confirmed_addresses, db_of, invalid, one, place_of, rows, staff_here};
+use madops_base::record::state::hold_records;
 use madops_base::shared::phone::normalise_phone;
 use sha2::{Digest, Sha256};
-use crate::agents::definition::{http_address_problem, read_definition};
+use crate::agents::definition::{CODE_CHECK, hands_off, read_definition};
+use crate::agents::log::note_gap;
+use crate::agents::runtime::{ask_people, data_of};
 use crate::agents::store::ids_of;
 use crate::shapes::js_trim;
+use crate::tools::conversation::{entries_of, read, str_of};
 
 pub const CODE_MINUTES: i64 = 15;
 pub const CODE_LIMIT: &str = "live-ai-agents.code";
 pub const TEXT_SENT_ALREADY: &str = "This text was already sent in this conversation; it goes again only after the person replies by text.";
 pub const ONE_NUMBER_PER_CHAT: &str = "Texts from this chat go to one number only; this chat already texted another.";
-pub const TEXT_HELD: &str = "The text is held, not sent: texts from this chat widget went to too many numbers that never texted back in the last hour, so the team checks them first. Tell them someone from the team will follow up.";
-pub const TEXT_HELD_ALREADY: &str = "This text is held already, waiting for the team to check it. Tell them someone from the team will follow up.";
-pub const TOO_MANY_HELD: &str = "This text was not sent: too many texts from this chat widget are already waiting for the team. Tell them someone from the team will follow up.";
+pub const TEXT_HELD: &str = "The text is held, not sent: texts from this chat widget went to too many numbers that never texted back in the last hour, so it waits to be checked. Tell them it hasn't been sent.";
+pub const TEXT_HELD_ALREADY: &str = "This text is held already, waiting to be checked. Tell them it hasn't been sent.";
+pub const TOO_MANY_HELD: &str = "This text was not sent: too many texts from this chat widget are already waiting to be checked. Tell them so.";
 pub const WIDGET_TEXT_CAP: i64 = 20;
-pub const WIDGET_HELD_MAX: i64 = 20;
+pub const WIDGET_HELD_MAX: i64 = 100;
+const RELEASED_AT_ONCE: i64 = 20;
 pub const CODE_KIND: &str = "ai-agent-code";
 const NEVER_WENT: [&str; 3] = ["blocked", "cancelled", "failed"];
 const TEXTS: [&str; 2] = ["sms", "mms"];
@@ -113,7 +117,7 @@ pub async fn agent_sms_line(ctx: &Ctx, agent_id: &str) -> Result<Option<String>,
     if ids.is_empty() {
         return Ok(None);
     }
-    let CallResult::Ok { data, .. } = ctx.tools().call("channel-accounts.list", json!({ "channel": "sms" })).await? else { return Ok(None) };
+    let data = ctx.tools().call("channel-accounts.list", json!({ "channel": "sms" })).await?.into_result()?;
     Ok(data["channelAccounts"].as_array().into_iter().flatten().find(|a| a["id"].as_str().is_some_and(|id| ids.iter().any(|m| m == id))).and_then(|a| a["id"].as_str()).map(str::to_owned))
 }
 
@@ -126,35 +130,15 @@ fn unsent_reason(message: &Value) -> Option<String> {
     NEVER_WENT.contains(&status).then(|| message["statusDetail"].as_str().unwrap_or("The text was not sent.").to_owned())
 }
 
-async fn entries_of(ctx: &Ctx, conversation_id: &str) -> Result<Vec<Value>, Error> {
-    let mut entries = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let mut ask = json!({ "conversationId": conversation_id, "limit": 200 });
-        if let Some(c) = &cursor {
-            ask["cursor"] = json!(c);
-        }
-        let page = match ctx.tools().call("conversations.messages.list", ask).await? {
-            CallResult::Ok { data, .. } => data,
-            CallResult::Err(error) => return Err(error.into()),
-        };
-        entries.extend(page["messages"].as_array().cloned().unwrap_or_default());
-        cursor = page["cursor"].as_str().map(str::to_owned);
-        if cursor.is_none() {
-            return Ok(entries);
-        }
-    }
-}
-
 fn text_in(m: &Value) -> bool {
     m["kind"] == "message" && m["direction"] == "inbound" && m["channel"].as_str().is_some_and(|c| TEXTS.contains(&c))
 }
 
-async fn web_chat_of(ctx: &Ctx, conversation_id: Option<&str>) -> Result<Option<(String, String)>, Error> {
+async fn web_chat_of(ctx: &Ctx, conversation_id: Option<&str>) -> Result<Option<(String, String, String)>, Error> {
     let Some(conversation_id) = conversation_id else { return Ok(None) };
-    let entries = entries_of(ctx, conversation_id).await?;
+    let entries = entries_of(ctx, conversation_id, usize::MAX).await?;
     let last = entries.iter().filter(|m| m["kind"] == "message" && m["direction"] == "inbound").last();
-    Ok(last.filter(|l| l["channel"] == "live-chat").and_then(|l| l["channelAccountId"].as_str()).map(|w| (conversation_id.to_owned(), w.to_owned())))
+    Ok(last.filter(|l| l["channel"] == "live-chat").and_then(|l| Some((conversation_id.to_owned(), l["channelAccountId"].as_str()?.to_owned(), l["from"].as_str()?.to_owned()))))
 }
 
 async fn texted_us(ctx: &Ctx, contact_id: &str) -> Result<bool, Error> {
@@ -163,7 +147,7 @@ async fn texted_us(ctx: &Ctx, contact_id: &str) -> Result<bool, Error> {
         CallResult::Err(error) => return Err(error.into()),
     };
     for c in listed["conversations"].as_array().into_iter().flatten() {
-        if entries_of(ctx, c["id"].as_str().unwrap_or_default()).await?.iter().any(text_in) {
+        if entries_of(ctx, c["id"].as_str().unwrap_or_default(), usize::MAX).await?.iter().any(text_in) {
             return Ok(true);
         }
     }
@@ -249,6 +233,8 @@ fn code_hash(code: &str) -> String {
     crate::gateway::hex(&Sha256::digest(js_trim(code).as_bytes()))
 }
 
+const BESIDE_THE_CHANGE: [&str; 2] = ["code", "reason"];
+
 fn same_action(stored: &Value, asked: &Value) -> bool {
     if stored["tool"] != asked["tool"] {
         return false;
@@ -257,19 +243,25 @@ fn same_action(stored: &Value, asked: &Value) -> bool {
     let (a, b) = (stored["input"].as_object().unwrap_or(&empty), asked["input"].as_object().unwrap_or(&empty));
     let mut keys: Vec<&String> = Vec::new();
     for k in js_keys(a).into_iter().chain(js_keys(b)) {
-        if k != "code" && !keys.contains(&k) {
+        if !BESIDE_THE_CHANGE.contains(&k.as_str()) && !keys.contains(&k) {
             keys.push(k);
         }
     }
     keys.iter().all(|k| stringify(a.get(*k).unwrap_or(&Value::Null)) == stringify(b.get(*k).unwrap_or(&Value::Null)))
 }
 
-fn handed_off(ctx: &Ctx, conversation_id: &str, agent_id: &str, contact_id: &str, outcome: &str, more: Value) {
-    let mut data = madops_base::record::util::json_object(&json!({ "conversationId": conversation_id, "from": agent_id, "agentId": agent_id, "contactId": contact_id, "outcome": outcome }));
+fn handed_off(ctx: &Ctx, conversation_id: &str, (agent_id, agent_name): (&str, &str), contact_id: &str, outcome: &str, more: Value) {
+    let mut data = madops_base::record::util::json_object(&json!({ "conversationId": conversation_id, "from": agent_id, "agentId": agent_id, "agentName": agent_name, "contactId": contact_id, "outcome": outcome }));
     for (k, v) in more.as_object().into_iter().flatten() {
         data.insert(k.clone(), v.clone());
     }
     ctx.activity.event(BusinessEventInput { record_kind: Some("contact".into()), record_id: Some(contact_id.to_owned()), ..BusinessEventInput::new("live-ai-agents.handed-off", data) });
+}
+
+async fn ask_now(ctx: &Ctx, conversation_id: &str, named: Option<&str>, why: &str) -> Result<Value, Error> {
+    ask_people(ctx, conversation_id, named, false, why, ctx.now()).await?;
+    let mut of = data_of(ctx.tools().call("conversations.hearers.names", json!({ "id": conversation_id, "userId": named })).await?)?;
+    Ok(of["names"].take())
 }
 
 async fn live_ai_agents_handoff(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -279,20 +271,37 @@ async fn live_ai_agents_handoff(input: Value, ctx: Ctx) -> Result<Value, Error> 
     let Some(live) = live_definition(db, &place, &agent_id).await? else { return Err(forbidden_error("This agent is not live.")) };
     let conversation_id = conversation_of(db, &place, &agent_id, &contact_id, input.get("conversationId").and_then(Value::as_str)).await?;
     let to = input.get("to").cloned().unwrap_or_else(|| json!("person"));
+    let why = input["reason"].as_str().unwrap_or_default();
+    note_gap(db, &place, &agent_id, input["unanswered"].as_str().unwrap_or_default(), ctx.now()).await?;
+    let attention = json!({
+        "key": handoff_attention_key(&agent_id),
+        "kind": "live-ai-agent",
+        "title": format!("{} has nobody to hand conversations to", live.name),
+        "detail": "Conversations it hands off wait unassigned",
+        "about": { "kind": "live-ai-agent", "id": agent_id },
+        "fix": { "label": "Pick who takes hand-offs", "tool": "live-ai-agents.update", "input": { "id": agent_id }, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("ai-agents/agents/{agent_id}#handoff")) },
+        "right": { "module": "ai", "action": "manage-settings" },
+    });
     if to == "ticket" {
         let ticket = live.def["handoff"].get("ticket").filter(|t| !t.is_null()).cloned();
         let Some(ticket) = ticket else { return Err(forbidden_error("Its author hands nothing from this agent to a Ticket.")) };
         let mut ask = json!({ "conversationId": conversation_id });
-        if !ticket["assigneeId"].is_null() {
-            ask["assigneeId"] = ticket["assigneeId"].clone();
+        let assignee = staff_here(db, &place, &ids_of(&json!([ticket["assigneeId"]]))).await?.into_iter().next().map(|(id, _)| id);
+        if let Some(assignee) = &assignee {
+            ask["assigneeId"] = json!(assignee);
         }
         let opened = match ctx.tools().call("tickets.create", ask).await? {
             CallResult::Ok { data, .. } => data,
             CallResult::Err(error) => return Err(error.into()),
         };
         let ticket_id = opened["id"].clone();
-        handed_off(&ctx, &conversation_id, &agent_id, &contact_id, "ticket", json!({ "to": null, "ticketId": ticket_id }));
-        return Ok(json!({ "conversationId": conversation_id, "outcome": "ticket", "assigneeId": ticket["assigneeId"], "agentId": null, "ticketId": ticket_id }));
+        let mut more = json!({ "to": null, "ticketId": ticket_id, "reason": why });
+        if assignee.is_none() && !ticket["assigneeId"].is_null() {
+            more["attention"] = attention;
+        }
+        handed_off(&ctx, &conversation_id, (&agent_id, &live.name), &contact_id, "ticket", more);
+        let told = ask_now(&ctx, &conversation_id, assignee.as_deref(), why).await?;
+        return Ok(json!({ "conversationId": conversation_id, "outcome": "ticket", "assigneeId": assignee, "agentId": null, "ticketId": ticket_id, "told": told }));
     }
     if to != "person" {
         let target = to["agentId"].as_str().unwrap_or_default().to_owned();
@@ -304,31 +313,64 @@ async fn live_ai_agents_handoff(input: Value, ctx: Ctx) -> Result<Value, Error> 
         if other.value("live_version").is_null() {
             return Err(invalid("to", "That agent is not live, so it cannot answer.").into());
         }
-        handed_off(&ctx, &conversation_id, &agent_id, &contact_id, "agent", json!({ "to": target }));
+        handed_off(&ctx, &conversation_id, (&agent_id, &live.name), &contact_id, "agent", json!({ "to": target, "reason": why }));
         return Ok(json!({ "conversationId": conversation_id, "outcome": "agent", "assigneeId": null, "agentId": target }));
     }
-    let waiting = |ctx: &Ctx| {
-        let attention = json!({
-            "key": handoff_attention_key(&agent_id),
-            "kind": "live-ai-agent",
-            "title": format!("{} has nobody to hand conversations to", live.name),
-            "detail": "Conversations it hands off wait unassigned",
-            "about": { "kind": "live-ai-agent", "id": agent_id },
-            "fix": { "label": "Pick who takes hand-offs", "tool": "live-ai-agents.update", "input": { "id": agent_id }, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("ai-agents/agents/{agent_id}#handoff")) },
-            "right": { "module": "ai", "action": "manage-settings" },
-        });
-        handed_off(ctx, &conversation_id, &agent_id, &contact_id, "waiting", json!({ "to": null, "attention": attention }));
-        json!({ "conversationId": conversation_id, "outcome": "waiting", "assigneeId": null, "agentId": null })
+    let waiting = |ctx: &Ctx, told: Value| {
+        handed_off(ctx, &conversation_id, (&agent_id, &live.name), &contact_id, "waiting", if hands_off(&live.def) { json!({ "to": null, "reason": why, "attention": attention }) } else { json!({ "to": null, "reason": why }) });
+        json!({ "conversationId": conversation_id, "outcome": "waiting", "assigneeId": null, "agentId": null, "told": told })
     };
-    let Some(user_id) = live.def["handoff"]["userId"].as_str().map(str::to_owned) else { return Ok(waiting(&ctx)) };
+    let Some(user_id) = live.def["handoff"]["userId"].as_str().map(str::to_owned) else {
+        let told = ask_now(&ctx, &conversation_id, None, why).await?;
+        return Ok(waiting(&ctx, told));
+    };
     match ctx.tools().call("conversations.assign", json!({ "id": conversation_id, "assigneeId": user_id })).await? {
         CallResult::Err(error) if error.code == ErrorCode::NotFound => Err(error.into()),
-        CallResult::Err(_) => Ok(waiting(&ctx)),
+        CallResult::Err(_) => {
+            let told = ask_now(&ctx, &conversation_id, None, why).await?;
+            Ok(waiting(&ctx, told))
+        }
         CallResult::Ok { .. } => {
-            handed_off(&ctx, &conversation_id, &agent_id, &contact_id, "person", json!({ "to": null, "assigneeId": user_id }));
-            Ok(json!({ "conversationId": conversation_id, "outcome": "person", "assigneeId": user_id, "agentId": null }))
+            handed_off(&ctx, &conversation_id, (&agent_id, &live.name), &contact_id, "person", json!({ "to": null, "assigneeId": user_id, "reason": why }));
+            let told = ask_now(&ctx, &conversation_id, Some(&user_id), why).await?;
+            Ok(json!({ "conversationId": conversation_id, "outcome": "person", "assigneeId": user_id, "agentId": null, "told": told }))
         }
     }
+}
+
+async fn typed_in(ctx: &Ctx, from: &str) -> Result<Value, Error> {
+    let Some(id) = from.strip_prefix("visitor-") else { return Ok(json!({ "visitor": from })) };
+    let typed = ctx.tools().call("live-chat.details.get", json!({ "visitorId": id })).await?.into_result()?;
+    Ok(json!({ "visitor": from, "email": typed["email"], "phone": typed["phone"] }))
+}
+
+pub async fn proven_by_code(ctx: &Ctx, contact_id: &str, conversation_id: &str, from: &str) -> Result<bool, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let given = rows(
+        db_of(ctx)?,
+        "SELECT k.sent_to, k.action -> 'input' AS typed FROM ai_agent_codes k
+          WHERE k.sub_account_id = $1 AND k.account_id = $2 AND k.contact_id = $3 AND k.conversation_id = $4 AND k.action ->> 'tool' = $5 AND k.action -> 'input' ->> 'visitor' = $6
+            AND k.verified_at > to_timestamp($7 / 1000.0)
+            AND NOT EXISTS (SELECT 1 FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+              WHERE l.account_id = $2 AND l.sub_account_id = $1 AND l.record_kind = 'contact' AND l.record_id = k.contact_id AND l.before ? 'attached' AND e.at >= k.created_at)",
+        madops_base::params![&place.sub_account_id, &place.account_id, contact_id, conversation_id, CODE_CHECK, from, (ctx.now() - OWN_FOR_MS).to_string()],
+    )
+    .await?;
+    if given.is_empty() {
+        return Ok(false);
+    }
+    let (own, now) = (code_addresses(db_of(ctx)?, &place, contact_id).await?, typed_in(ctx, from).await?);
+    let other = |was: &Value| ["email", "phone"].iter().any(|k| now[k].is_string() && now[k] != was[k] && !own.iter().any(|a| now[k] == a.as_str()));
+    Ok(given.iter().any(|k| own.contains(&k.string("sent_to")) && !other(&k.value("typed"))))
+}
+
+async fn code_address(ctx: &Ctx, contact_id: &str, channel: &str, chat: Option<&Value>) -> Result<Option<(&'static str, String)>, Error> {
+    let mut own = if chat.is_some() { code_addresses(db_of(ctx)?, &place_of(&ctx.tenant)?, contact_id).await? } else { confirmed_addresses(db_of(ctx)?, &place_of(&ctx.tenant)?, contact_id).await? };
+    if let Some(typed) = chat.filter(|typed| typed["email"].is_string() || typed["phone"].is_string()) {
+        own.retain(|a| typed[if a.contains('@') { "email" } else { "phone" }].is_string());
+    }
+    let on = |channel: &'static str| own.iter().find(|a| a.contains('@') == (channel == "email")).map(|a| (channel, a.clone()));
+    Ok(if channel == "email" { on("email").or(on("sms")) } else { on("sms").or(on("email")) })
 }
 
 async fn live_ai_agents_verify_send_code(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -336,12 +378,7 @@ async fn live_ai_agents_verify_send_code(input: Value, ctx: Ctx) -> Result<Value
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let conversation_id = conversation_of(db, &place, &agent_id, &contact_id, input.get("conversationId").and_then(Value::as_str)).await?;
-    let c = match ctx.tools().call("contacts.get", json!({ "id": contact_id })).await? {
-        CallResult::Ok { data, .. } => data,
-        CallResult::Err(error) => return Err(error.into()),
-    };
-    let email = c["email"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
-    let channel = match input.get("channel").and_then(Value::as_str) {
+    let asked = match input.get("channel").and_then(Value::as_str) {
         Some(channel) => channel.to_owned(),
         None => {
             let used = match ctx.tools().call("conversations.get", json!({ "id": conversation_id, "markRead": false })).await? {
@@ -349,23 +386,33 @@ async fn live_ai_agents_verify_send_code(input: Value, ctx: Ctx) -> Result<Value
                 CallResult::Err(_) => None,
             };
             match used.as_deref() {
-                Some("email") => "email".into(),
                 Some("sms" | "mms") => "sms".into(),
-                _ if email.is_some() => "email".into(),
-                _ => "sms".into(),
+                _ => "email".into(),
             }
         }
     };
-    let to = if channel == "email" { email } else { c["phone"].as_str().filter(|p| !p.is_empty()).map(str::to_owned) };
-    let Some(to) = to else {
-        return Err(invalid("channel", format!("There is no {} on file to send the code to.", if channel == "email" { "email" } else { "phone number" })).into());
+    let chat = if input["action"]["tool"] == CODE_CHECK { web_chat_of(&ctx, Some(&conversation_id)).await? } else { None };
+    let action = match &chat {
+        None => input["action"].clone(),
+        Some((_, _, from)) => json!({ "tool": CODE_CHECK, "input": typed_in(&ctx, from).await? }),
     };
-    let chat = web_chat_of(&ctx, Some(&conversation_id)).await?;
-    let visitor = match &chat {
-        None => format!("contact:{contact_id}"),
-        Some((_, widget)) => format!("chat-widget:{widget}"),
+    let Some((channel, to)) = code_address(&ctx, &contact_id, &asked, chat.as_ref().map(|_| &action["input"])).await? else {
+        return Err(invalid("channel", "There is no email or phone on file that is known to be theirs to send the code to.").into());
     };
-    if let Some(refused) = count_visitor_sends(&ctx, std::slice::from_ref(&to), Some(Some(visitor))).await? {
+    if chat.is_some() && ctx.tools().call("contacts.holders.find", json!({ (if channel == "email" { "email" } else { "phone" }): to })).await?.into_result()?["owner"] != contact_id.as_str() {
+        return Err(invalid("channel", "That address is another Contact's too, and a code doesn't tell which of them writes.").into());
+    }
+    let mut visitor = chat.is_none().then(|| format!("contact:{contact_id}"));
+    if let Some((_, widget, from)) = &chat {
+        let mut counts = vec![(CHAT_CODES[0].name, from)];
+        if channel == "email" { counts.push((CHAT_CODES[1].name, widget)) } else { visitor = Some(format!("chat-widget:{widget}")) }
+        for (limit, key) in counts {
+            if let Some(Counted::Skipped { .. }) = Counted::from_value(&ctx.services.count_attempt(limit, key).await?) {
+                return Err(ToolError::new(ErrorCode::QuotaExceeded, CHAT_CODES[0].message).into());
+            }
+        }
+    }
+    if let Some(refused) = count_visitor_sends(&ctx, std::slice::from_ref(&to), Some(visitor)).await? {
         return Err(refused.into());
     }
     let code = format!("{:06}", rand::random_range(0..1_000_000u32));
@@ -374,24 +421,49 @@ async fn live_ai_agents_verify_send_code(input: Value, ctx: Ctx) -> Result<Value
     db.query(
         "INSERT INTO ai_agent_codes (sub_account_id, account_id, id, agent_id, conversation_id, contact_id, action, code_hash, sent_to, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, to_timestamp($10 / 1000.0))",
-        madops_base::params![&place.sub_account_id, &place.account_id, &id, &agent_id, &conversation_id, &contact_id, stringify(&input["action"]), code_hash(&code), &to, expires_at.to_string()],
+        madops_base::params![&place.sub_account_id, &place.account_id, &id, &agent_id, &conversation_id, &contact_id, stringify(&action), code_hash(&code), &to, expires_at.to_string()],
     )
     .await?;
-    let body = format!("Your verification code is {code}. It works for {CODE_MINUTES} minutes, for this one request only. If you did not ask for it, ignore this message.");
-    let mut send = madops_base::record::util::json_object(&json!({ "contactId": contact_id, "channel": channel, "body": body }));
+    let covers = if chat.is_some() { "in this chat only" } else { "for this one request only" };
+    let body = format!("Your verification code is {CODE_MASK}. It works for {CODE_MINUTES} minutes, {covers}. If you did not ask for it, ignore this message.");
+    let mut send = madops_base::record::util::json_object(&json!({ "contactId": contact_id, "channel": channel, "to": to, "body": body, "code": code }));
     if channel == "email" {
-        send.insert("subject".into(), json!(format!("Your code {code}")));
+        send.insert("subject".into(), json!("Your verification code"));
         send.insert("system".into(), json!({}));
     }
     send.insert("purpose".into(), json!("informational:verification"));
-    if let CallResult::Err(error) = ctx.tools().call("conversations.send", Value::Object(send)).await? {
-        return Err(ToolError::new(error.code, "The code could not be sent.").into());
+    match ctx.tools().call("conversations.send", Value::Object(send)).await? {
+        CallResult::Err(error) => return Err(ToolError::new(error.code, "The code could not be sent.").into()),
+        CallResult::Ok { data, .. } => {
+            if let Some(reason) = unsent_reason(&data) {
+                return Err(invalid("channel", format!("The code could not be sent. {reason}")).into());
+            }
+        }
     }
     Ok(json!({ "verificationId": id, "sentTo": masked(&to), "expiresAt": madops_base::json::iso_ms(expires_at) }))
 }
 
+async fn confirm_sender(ctx: &Ctx, contact_id: &str, row: &CodeRow, code: &str) -> Result<(), Error> {
+    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
+    let gave = |m: &&Value| m["direction"] == "inbound" && m["body"].as_str().is_some_and(|b| digits(b) == digits(code));
+    let said = entries_of(ctx, &row.conversation_id, 20).await?;
+    if let Some(from) = said.iter().find(gave).and_then(|m| m["from"].as_str()) {
+        ctx.tools().call("contacts.addresses.confirm", json!({ "id": contact_id, "address": from })).await?.into_result()?;
+    }
+    Ok(())
+}
+
+static CHAT_CODES: LazyLock<[AttemptLimit; 2]> = LazyLock::new(|| {
+    [("chat-codes.chat", 3), ("chat-codes.email", 60)].map(|(name, most)| {
+        define_attempt_limit(name, "place", AttemptRule { slow_after: None, pause_after: most, pause_ms: 3_600_000, quiet_ms: 3_600_000 }, "skip", "none", "Too many codes were asked for from here. Try again in an hour.")
+    })
+});
+
+const WRONG_CODE: &str = "That code is wrong.";
+
 struct CodeRow {
     id: String,
+    conversation_id: String,
     action: Value,
 }
 
@@ -401,11 +473,11 @@ async fn matching(ctx: &Ctx, contact_id: &str, code: &str) -> Result<Result<Code
     ctx.services.count_attempt(CODE_LIMIT, contact_id).await?;
     let found = rows(
         db,
-        "SELECT id, action, expires_at, verified_at, used_at, code_hash FROM ai_agent_codes WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1",
+        "SELECT id, conversation_id, action, expires_at, verified_at, used_at, code_hash FROM ai_agent_codes WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1",
         madops_base::params![&place.sub_account_id, &place.account_id, contact_id],
     )
     .await?;
-    let Some(row) = found.first().filter(|r| r.string("code_hash") == code_hash(code)) else { return Ok(Err("That code is wrong.".into())) };
+    let Some(row) = found.first().filter(|r| r.string("code_hash") == code_hash(code)) else { return Ok(Err(WRONG_CODE.into())) };
     ctx.services.passed_attempt(CODE_LIMIT, contact_id).await?;
     if !row.value("used_at").is_null() {
         return Ok(Err("That code was used already; ask for a new one.".into()));
@@ -413,7 +485,7 @@ async fn matching(ctx: &Ctx, contact_id: &str, code: &str) -> Result<Result<Code
     if row.ms("expires_at").is_some_and(|at| at <= ctx.now()) {
         return Ok(Err(format!("That code expired: codes work for {CODE_MINUTES} minutes. Ask for a new one.")));
     }
-    Ok(Ok(CodeRow { id: row.string("id"), action: row.value("action") }))
+    Ok(Ok(CodeRow { id: row.string("id"), conversation_id: row.string("conversation_id"), action: row.value("action") }))
 }
 
 async fn live_ai_agents_verify_check_code(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -429,7 +501,15 @@ async fn live_ai_agents_verify_check_code(input: Value, ctx: Ctx) -> Result<Valu
         madops_base::params![&place.sub_account_id, &place.account_id, &row.id, ctx.now().to_string()],
     )
     .await?;
+    let right = match &web_chat_of(&ctx, input.get("conversationId").and_then(Value::as_str)).await? {
+        Some((conversation, _, from)) => row.action["input"]["visitor"] == from.as_str() && proven_by_code(&ctx, &contact_id, conversation, from).await?,
+        None => row.action["tool"] != CODE_CHECK,
+    };
+    if !right {
+        return Err(invalid("code", WRONG_CODE).into());
+    }
     changed(&ctx, CODE_KIND, &row.id, Some((&json!({ "verified": false }), 1)), (&json!({ "verified": true }), 2));
+    confirm_sender(&ctx, &contact_id, &row, input["code"].as_str().unwrap_or_default()).await?;
     Ok(json!({ "verificationId": row.id, "verified": true, "action": row.action }))
 }
 
@@ -450,159 +530,8 @@ async fn live_ai_agents_verify_use(input: Value, ctx: Ctx) -> Result<Value, Erro
     )
     .await?;
     changed(&ctx, CODE_KIND, &row.id, Some((&json!({ "used": false }), 2)), (&json!({ "used": true, "verifiedBy": "one-time code" }), 3));
+    confirm_sender(&ctx, &contact_id, &row, input["code"].as_str().unwrap_or_default()).await?;
     Ok(json!({ "verificationId": row.id }))
-}
-
-fn form_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() && text.is_char_boundary(i + 1) && text.is_char_boundary(i + 3) && u8::from_str_radix(&text[i + 1..i + 3], 16).is_ok() => {
-                out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).unwrap_or_default());
-                i += 2;
-            }
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn form_encode(text: &str) -> String {
-    let mut out = String::new();
-    for b in text.as_bytes() {
-        match b {
-            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => out.push(char::from(*b)),
-            b' ' => out.push('+'),
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
-fn with_search_params(href: &str, set: &[(String, String)]) -> String {
-    let (rest, fragment) = match href.find('#') {
-        Some(at) => (&href[..at], &href[at..]),
-        None => (href, ""),
-    };
-    let (base, query) = match rest.find('?') {
-        Some(at) => (&rest[..at], &rest[at + 1..]),
-        None => (rest, ""),
-    };
-    let mut pairs: Vec<(String, String)> = query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| match p.find('=') {
-            Some(at) => (form_decode(&p[..at]), form_decode(&p[at + 1..])),
-            None => (form_decode(p), String::new()),
-        })
-        .collect();
-    for (key, value) in set {
-        let mut out: Vec<(String, String)> = Vec::new();
-        let mut done = false;
-        for (k, v) in pairs {
-            if k == *key {
-                if !done {
-                    out.push((k, value.clone()));
-                    done = true;
-                }
-            } else {
-                out.push((k, v));
-            }
-        }
-        if !done {
-            out.push((key.clone(), value.clone()));
-        }
-        pairs = out;
-    }
-    let query: Vec<String> = pairs.iter().map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v))).collect();
-    format!("{base}?{}{fragment}", query.join("&"))
-}
-
-fn js_string(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(_) => madops_base::json::js_number(v.as_f64().unwrap_or(f64::NAN)),
-        Value::Array(list) => list.iter().map(|x| if x.is_null() { String::new() } else { js_string(x) }).collect::<Vec<_>>().join(","),
-        Value::Object(_) => "[object Object]".into(),
-    }
-}
-
-async fn live_ai_agents_http_call(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let (agent_id, _) = agent_of_ctx(&ctx)?;
-    let db = db_of(&ctx)?;
-    let place = place_of(&ctx.tenant)?;
-    let live = live_definition(db, &place, &agent_id).await?;
-    let key = input["key"].as_str().unwrap_or_default();
-    let action = live.as_ref().and_then(|l| l.def["httpActions"].as_array().and_then(|list| list.iter().find(|a| a["key"].as_str() == Some(key)).cloned()));
-    let Some(action) = action else { return Err(forbidden_error("This agent has no such HTTP action.")) };
-    let address = action["url"].as_str().unwrap_or_default().to_owned();
-    if let Some(why) = http_address_problem(&address) {
-        return Err(invalid("key", why).into());
-    }
-    let Some(network) = crate::state::ai_of(&ctx)?.network() else {
-        return Err(ToolError::new(ErrorCode::Internal, "HTTP actions cannot reach the outside from this server.").into());
-    };
-    let mut params: Vec<(String, String)> = Vec::new();
-    for p in action["params"].as_array().into_iter().flatten() {
-        let name = p["name"].as_str().unwrap_or_default();
-        if let Some(v) = input["params"].get(name) {
-            if let Some(at) = params.iter().position(|(k, _)| k == name) {
-                params[at].1 = js_string(v);
-            } else {
-                params.push((name.to_owned(), js_string(v)));
-            }
-        }
-    }
-    let method = action["method"].as_str().unwrap_or("GET").to_owned();
-    let Some(parsed) = madops_base::front::start::whatwg_url(&address) else { return Err(Error::other(format!("{address} is not a web address"))) };
-    let href = if method == "GET" && !params.is_empty() { with_search_params(&parsed.href, &params) } else { parsed.href.clone() };
-    let host = parsed.hostname.clone();
-    let body = (method == "POST").then(|| {
-        let mut map = serde_json::Map::new();
-        for (k, v) in &params {
-            map.insert(k.clone(), json!(v));
-        }
-        stringify(&Value::Object(map)).into_bytes()
-    });
-    let request = FetchRequest {
-        url: href,
-        method: method.clone(),
-        headers: if method == "POST" { vec![("content-type".into(), "application/json".into())] } else { Vec::new() },
-        body,
-    };
-    let again = if method == "GET" { Ok(OutsideAgain::Reads) } else { Err("an HTTP action's address takes no key of ours, so a POST sent again may act twice".to_owned()) };
-    let answer = ctx
-        .services
-        .outside(
-            Box::new(move |_tools| {
-                Box::pin(async move {
-                    let reach = Reach { network, allow_hosts: [host].into_iter().collect(), blocked: Vec::new(), max_response_bytes: 1_000_000, timeout_ms: Some(15_000), stopped: None };
-                    Ok(match reach_out(&reach, request).await {
-                        Ok(answer) => json!({ "status": answer.status, "body": String::from_utf8_lossy(&answer.body) }),
-                        Err(error) => json!({ "refused": error.to_string() }),
-                    })
-                })
-            }),
-            Some(OutsideOptions { limit_seconds: None, again }),
-        )
-        .await?;
-    if let Some(refused) = answer.get("refused").and_then(Value::as_str) {
-        return Err(ToolError::new(ErrorCode::InvalidInput, refused).into());
-    }
-    let text = answer["body"].as_str().unwrap_or_default();
-    let body = serde_json::from_str::<Value>(text).map(madops_base::json::normalize_numbers).unwrap_or_else(|_| json!(text));
-    let mut data = serde_json::Map::new();
-    data.insert("agentId".into(), json!(agent_id));
-    data.insert("key".into(), action["key"].clone());
-    data.insert("status".into(), answer["status"].clone());
-    ctx.activity.event(BusinessEventInput::new("live-ai-agents.http.called", data));
-    Ok(json!({ "status": answer["status"], "body": body }))
 }
 
 struct Hold<'a> {
@@ -610,10 +539,31 @@ struct Hold<'a> {
     key: &'a str,
     contact_id: &'a str,
     phone: &'a str,
-    chat: &'a (String, String),
+    chat: &'a (String, String, String),
     body: &'a str,
     from: Option<String>,
     now: i64,
+}
+
+async fn held_count(db: &Db, place: &Place, widget_id: &str) -> Result<i64, Error> {
+    let waiting = one(db, "SELECT count(*) AS n FROM ai_agent_texts WHERE sub_account_id = $1 AND account_id = $2 AND widget_id = $3 AND status = 'held'", madops_base::params![&place.sub_account_id, &place.account_id, widget_id]).await?;
+    Ok(waiting.map_or(0, |r| madops_base::shared::js::number(&r.string("n")) as i64))
+}
+
+fn held_attention(widget_id: &str, name: &str, held: i64) -> Value {
+    let one_held = held == 1;
+    let detail = format!(
+        "In the last hour its AI agents texted {WIDGET_TEXT_CAP} numbers that never texted back. {}",
+        if one_held { "Send it only if the chat looks real." } else { "Send them only if the chats look real." }
+    );
+    json!({
+        "key": held_texts_key(widget_id),
+        "kind": "live-ai-agent",
+        "title": format!("Texts from chats on {name} are held"),
+        "detail": detail,
+        "fix": { "label": if one_held { "Send the held text".to_owned() } else { format!("Send the {held} held texts") }, "tool": "live-ai-agents.texts.release", "input": { "channelAccountId": widget_id }, "url": null },
+        "right": { "module": "conversations", "action": "send" },
+    })
 }
 
 async fn hold(ctx: &Ctx, o: Hold<'_>) -> Result<Value, Error> {
@@ -629,8 +579,7 @@ async fn hold(ctx: &Ctx, o: Hold<'_>) -> Result<Value, Error> {
         return Err(forbidden_error(TEXT_SENT_ALREADY));
     }
     let already = mine.iter().any(|t| t.string("status") == "held");
-    let waiting = one(db, "SELECT count(*) AS n FROM ai_agent_texts WHERE sub_account_id = $1 AND account_id = $2 AND widget_id = $3 AND status = 'held'", madops_base::params![&place.sub_account_id, &place.account_id, &o.chat.1]).await?;
-    let mut held = waiting.map_or(0, |r| madops_base::shared::js::number(&r.string("n")) as i64);
+    let mut held = held_count(db, &place, &o.chat.1).await?;
     if !already {
         if held >= WIDGET_HELD_MAX {
             return Err(forbidden_error(TOO_MANY_HELD));
@@ -647,25 +596,13 @@ async fn hold(ctx: &Ctx, o: Hold<'_>) -> Result<Value, Error> {
         CallResult::Ok { data, .. } => data["name"].as_str().unwrap_or_default().to_owned(),
         CallResult::Err(_) => "a chat widget".to_owned(),
     };
-    let one_held = held == 1;
-    let detail = format!(
-        "In the last hour its AI agents texted {WIDGET_TEXT_CAP} numbers that never texted back. {}",
-        if one_held { "Send it only if the chat looks real." } else { "Send them only if the chats look real." }
-    );
     let data = madops_base::record::util::json_object(&json!({
         "agentId": o.agent_id,
         "key": o.key,
         "contactId": o.contact_id,
         "conversationId": o.chat.0,
         "channelAccountId": o.chat.1,
-        "attention": {
-            "key": held_texts_key(&o.chat.1),
-            "kind": "live-ai-agent",
-            "title": format!("Texts from chats on {name} are held"),
-            "detail": detail,
-            "fix": { "label": if one_held { "Send the held text".to_owned() } else { format!("Send the {held} held texts") }, "tool": "live-ai-agents.texts.release", "input": { "channelAccountId": o.chat.1 }, "url": null },
-            "right": { "module": "conversations", "action": "send" },
-        },
+        "attention": held_attention(&o.chat.1, &name, held),
     }));
     ctx.activity.event(BusinessEventInput::new("live-ai-agents.text.held", data));
     Ok(json!({ "messageId": null, "conversationId": null, "held": true, "note": if already { TEXT_HELD_ALREADY } else { TEXT_HELD } }))
@@ -692,7 +629,7 @@ async fn live_ai_agents_text_send(input: Value, ctx: Ctx) -> Result<Value, Error
         CallResult::Err(error) => return Err(error.into()),
     };
     let Some(on_file) = contact["phone"].as_str().filter(|p| !p.is_empty()) else {
-        return Err(invalid("contactId", "There is no phone number on file for this person, so the text can't be sent. Offer to have someone from the team follow up.").into());
+        return Err(invalid("contactId", "There is no phone number on file for this person, so the text can't be sent.").into());
     };
     let phone = normalise_phone(on_file, None).unwrap_or_else(|| js_trim(on_file).to_owned());
     let from = agent_sms_line(&ctx, &agent_id).await?;
@@ -740,7 +677,7 @@ async fn live_ai_agents_text_send(input: Value, ctx: Ctx) -> Result<Value, Error
         return Ok(json!({ "messageId": message["id"], "conversationId": message["conversationId"], "held": false, "note": reason }));
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_owned();
-    let entries = entries_of(&ctx, message["conversationId"].as_str().unwrap_or_default()).await?;
+    let entries = entries_of(&ctx, message["conversationId"].as_str().unwrap_or_default(), usize::MAX).await?;
     if sent_already(&ctx, &entries, &message_id, &agent_id, &action_key).await? {
         return Err(forbidden_error(TEXT_SENT_ALREADY));
     }
@@ -781,48 +718,30 @@ async fn live_ai_agents_texts_release(input: Value, ctx: Ctx) -> Result<Value, E
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let widget_id = input["channelAccountId"].as_str().unwrap_or_default().to_owned();
-    match ctx.tools().call("channel-accounts.get", json!({ "id": widget_id })).await? {
-        CallResult::Ok { data, .. } if data.get("channel").and_then(Value::as_str) == Some("live-chat") => {}
+    let name = match ctx.tools().call("channel-accounts.get", json!({ "id": widget_id })).await? {
+        CallResult::Ok { data, .. } if data.get("channel").and_then(Value::as_str) == Some("live-chat") => data["name"].as_str().unwrap_or_default().to_owned(),
         CallResult::Err(error) if error.code != ErrorCode::NotFound => return Err(error.into()),
         _ => return Err(ToolError::new(ErrorCode::NotFound, "There is no such chat widget here.").into()),
-    }
-    let held = take_again(
+    };
+    let pending = rows(
         db,
-        "The texts waiting for this widget are changing. Try again.",
-        || async {
-            let pending = rows(
-                db,
-                "SELECT DISTINCT contact_id FROM ai_agent_texts WHERE sub_account_id = $1 AND account_id = $2 AND widget_id = $3 AND status = 'held'",
-                madops_base::params![&place.sub_account_id, &place.account_id, &widget_id],
-            )
-            .await?;
-            let mut recipients: Vec<String> = Vec::new();
-            for r in &pending {
-                let id = r.string("contact_id");
-                if !recipients.contains(&id) {
-                    recipients.push(id);
-                }
-            }
-            hold_records(db, &place, &recipients).await?;
-            lock_widget(db, &widget_id).await?;
-            let texts = rows(
-                db,
-                "SELECT id, contact_id, body, from_account_id FROM ai_agent_texts WHERE sub_account_id = $1 AND account_id = $2 AND widget_id = $3 AND status = 'held' ORDER BY created_at, id",
-                madops_base::params![&place.sub_account_id, &place.account_id, &widget_id],
-            )
-            .await?;
-            Ok(if texts.iter().any(|t| !recipients.contains(&t.string("contact_id"))) {
-                Taken::MovedSince
-            } else {
-                Taken::Done(texts.iter().map(|t| (t.string("id"), t.string("contact_id"), t.string("body"), t.str("from_account_id"))).collect::<Vec<_>>())
-            })
-        },
-        None,
+        "SELECT DISTINCT contact_id FROM (SELECT contact_id FROM ai_agent_texts WHERE sub_account_id = $1 AND account_id = $2 AND widget_id = $3 AND status = 'held' ORDER BY created_at, id LIMIT $4) t",
+        madops_base::params![&place.sub_account_id, &place.account_id, &widget_id, RELEASED_AT_ONCE],
+    )
+    .await?;
+    let recipients: Vec<String> = pending.iter().map(|r| r.string("contact_id")).collect();
+    hold_records(db, &place, &recipients).await?;
+    lock_widget(db, &widget_id).await?;
+    let held = rows(
+        db,
+        "SELECT id, contact_id, body, from_account_id FROM ai_agent_texts WHERE sub_account_id = $1 AND account_id = $2 AND widget_id = $3 AND status = 'held' AND contact_id = ANY ($4::uuid[]) ORDER BY created_at, id LIMIT $5",
+        madops_base::params![&place.sub_account_id, &place.account_id, &widget_id, &recipients, RELEASED_AT_ONCE],
     )
     .await?;
     let mut sent = 0;
     let mut dropped: Vec<Value> = Vec::new();
-    for (id, contact_id, body, from) in held {
+    for t in &held {
+        let (id, contact_id, body, from) = (t.string("id"), t.string("contact_id"), t.string("body"), t.str("from_account_id"));
         let mut send = madops_base::record::util::json_object(&json!({ "contactId": contact_id, "channel": "sms", "body": body }));
         if let Some(from) = &from {
             send.insert("channelAccountId".into(), json!(from));
@@ -846,16 +765,26 @@ async fn live_ai_agents_texts_release(input: Value, ctx: Ctx) -> Result<Value, E
     data.insert("channelAccountId".into(), json!(widget_id));
     data.insert("sent".into(), json!(sent));
     data.insert("dropped".into(), json!(dropped.len()));
-    data.insert("attentionResolved".into(), json!(held_texts_key(&widget_id)));
+    let mut out = json!({ "sent": sent, "dropped": dropped });
+    let left = held_count(db, &place, &widget_id).await?;
+    if left > 0 {
+        out["left"] = json!(left);
+        data.insert("attention".into(), held_attention(&widget_id, &name, left));
+    } else {
+        data.insert("attentionResolved".into(), json!(held_texts_key(&widget_id)));
+    }
     ctx.activity.event(BusinessEventInput::new("live-ai-agents.texts.released", data));
-    Ok(json!({ "sent": sent, "dropped": dropped }))
+    Ok(out)
 }
+
+pub const UNANSWERED: &str = "What they asked that nothing you have answers, as a short question in their words. Leave it out when they want a person for another reason.";
 
 fn live_ai_agents_handoff_input() -> Schema {
     z::object([
         ("conversationId", z::uuid().optional()),
         ("to", z::union(vec![z::literal(json!("person")), z::literal(json!("ticket")), z::object([("agentId", z::uuid())])]).default(json!("person"))),
         ("reason", z::string().max(1000).optional()),
+        ("unanswered", z::string().max(500).optional().describe(UNANSWERED)),
     ])
 }
 
@@ -866,6 +795,7 @@ fn live_ai_agents_handoff_output() -> Schema {
         ("assigneeId", z::uuid().nullable()),
         ("agentId", z::uuid().nullable()),
         ("ticketId", z::uuid().nullable().optional()),
+        ("told", z::array(z::string()).optional()),
     ])
 }
 
@@ -873,18 +803,18 @@ fn live_ai_agents_handoff_tool() -> Tool {
     Tool {
         name: "live-ai-agents.handoff",
         title: "Hand a conversation to a person or another agent",
-        description: "For an AI agent: hands the conversation it answers to the User its author picked (assigned, with a Notification and the full history; the default when it names no one), to another agent its author allows, which answers next, or to a Ticket opened from the conversation when its author hands such requests to one (assigned as the author chose). With nobody to take it, the conversation waits unassigned and Needs attention asks an Admin to pick who takes hand-offs.",
+        description: "Call this when they want to speak to a person instead of you, or need something your instructions, knowledge and tools do not cover; not for a question you can answer or a time you can book. For an AI agent: asks the User its author picked to take over the conversation (assigned, and told who waits, where and why; the default when it names no one), hands it to another agent its author allows, which answers next, or opens a Ticket from the conversation when its author hands such requests to one (assigned as the author chose). Answers in `told` the names of those who were told. You go on answering until one of the team writes. With nobody to take it, the conversation waits unassigned, those it belongs to are told, and Needs attention asks an Admin to pick who takes hand-offs.",
         input: live_ai_agents_handoff_input(),
         output: live_ai_agents_handoff_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["conversations"],
+        tables: vec!["conversations", "ai_agent_gaps"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "conversations", action: RoleAction::Edit },
         principals: vec![PrincipalKind::LiveAiAgent],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("What an agent does in a conversation, not setup.") },
         examples: vec![json!({ "to": "person" })],
-        includes: vec!["conversations.assign", "tickets.create"],
+        includes: vec!["conversations.assign", "tickets.create", "conversations.hearers.names"],
         handler: handler(live_ai_agents_handoff),
         ..Tool::default()
     }
@@ -906,7 +836,7 @@ fn live_ai_agents_verify_send_code_tool() -> Tool {
     Tool {
         name: "live-ai-agents.verify.send-code",
         title: "Send a one-time code to the number or email on file",
-        description: "For an AI agent: sends the Contact a six-digit code at the phone or email on file, for one action (a tool and its input), valid 15 minutes. Private details and changes to what is on file need it; the code is never shown to the agent.",
+        description: "For an AI agent: sends the Contact a six-digit code at the phone or email on file, for one action (a tool and its input), valid 15 minutes. Private details and changes to what is on file need it, except moving or cancelling an appointment for someone writing from the number or email on file: try that first, and send a code only when it is refused for want of one; the code is never shown to the agent.",
         input: live_ai_agents_verify_send_code_input(),
         output: live_ai_agents_verify_send_code_output(),
         scope: ToolScope::SubAccount,
@@ -917,25 +847,8 @@ fn live_ai_agents_verify_send_code_tool() -> Tool {
         principals: vec![PrincipalKind::LiveAiAgent],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("What an agent does in a conversation, not setup.") },
         examples: vec![json!({ "action": { "tool": "calendars.bookings.cancel", "input": { "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" } } })],
-        attempt_limits: vec![
-            AttemptLimit {
-                name: "visitor-sends.recipient",
-                per: "place",
-                rule: json!({ "slowAfter": null, "pauseAfter": 10, "pauseMs": 86400000, "quietMs": 86400000 }),
-                past: "skip",
-                on_pass: "none",
-                message: "Too many messages were asked for this address or number. Try again tomorrow.",
-            },
-            AttemptLimit {
-                name: "visitor-sends.visitor",
-                per: "place",
-                rule: json!({ "slowAfter": null, "pauseAfter": 10, "pauseMs": 3600000, "quietMs": 3600000 }),
-                past: "skip",
-                on_pass: "none",
-                message: "Too many messages were asked for from here. Try again in an hour.",
-            },
-        ],
-        includes: vec!["contacts.get", "conversations.get", "conversations.send"],
+        attempt_limits: VISITOR_SENDS.iter().chain(CHAT_CODES.iter()).cloned().collect(),
+        includes: vec!["contacts.holders.find", "conversations.get", "conversations.messages.list", "conversations.send", "live-chat.details.get"],
         handler: handler(live_ai_agents_verify_send_code),
         ..Tool::default()
     }
@@ -972,7 +885,84 @@ fn live_ai_agents_verify_check_code_tool() -> Tool {
             on_pass: "reset",
             message: "Too many wrong codes: ask for a new code in a while.",
         }],
+        includes: vec!["conversations.messages.list", "contacts.addresses.confirm", "live-chat.details.get"],
         handler: handler(live_ai_agents_verify_check_code),
+        ..Tool::default()
+    }
+}
+
+pub async fn chat_writer(ctx: &Ctx, contact_id: Option<&str>, message: Option<&str>, conversation: Option<&str>) -> Result<Option<(String, bool)>, Error> {
+    let said = match (message, conversation) {
+        (Some(id), _) => match ctx.tools().call("conversations.messages.get", json!({ "id": id })).await? {
+            CallResult::Ok { data, .. } => data,
+            CallResult::Err(error) if error.code != ErrorCode::Internal => return Ok(Some((String::new(), false))),
+            CallResult::Err(error) => return Err(error.into()),
+        },
+        (None, Some(id)) => entries_of(ctx, id, usize::MAX).await?.into_iter().rfind(|m| m["kind"] == "message" && m["direction"] == "inbound" && m["channel"] == "live-chat").unwrap_or_default(),
+        (None, None) => return Ok(None),
+    };
+    if said["channel"] != "live-chat" {
+        return Ok(None);
+    }
+    let contact_id = &match contact_id {
+        Some(id) => id.to_owned(),
+        None => str_of(&read(ctx, "conversations.get", json!({ "id": said["conversationId"], "markRead": false })).await?["contactId"]),
+    };
+    let holds = async |typed: bool| -> Result<bool, Error> {
+        let found = read(ctx, "conversations.list", json!({ "filter": { "contactId": contact_id }, "limit": 1, "typedKnown": typed, "withMessage": said["id"], "includeSpam": true })).await?;
+        Ok(found["conversations"].as_array().is_some_and(|found| !found.is_empty()))
+    };
+    let conversation = str_of(&said["conversationId"]);
+    if holds(false).await? || proven_by_code(ctx, contact_id, &conversation, said["from"].as_str().unwrap_or_default()).await? {
+        return Ok(Some((conversation, true)));
+    }
+    Ok(Some((if holds(true).await? { conversation } else { String::new() }, false)))
+}
+
+pub const VERIFY_NEEDED: &str = "live-ai-agents.verify.needed";
+
+pub const WRITER_READS: [&str; 5] = ["conversations.get", "conversations.messages.get", "conversations.messages.list", "conversations.list", "live-chat.details.get"];
+
+async fn live_ai_agents_verify_needed(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let given = |key: &str| input.get(key).and_then(Value::as_str);
+    let channel = match (given("channel"), given("conversationId")) {
+        (None, Some(id)) => read(&ctx, "conversations.get", json!({ "id": id, "markRead": false })).await?["answerChannel"].as_str().map(str::to_owned),
+        (channel, _) => channel.map(str::to_owned),
+    };
+    if channel.is_some_and(|channel| channel != "live-chat") {
+        return Ok(json!({ "needed": false }));
+    }
+    let writer = chat_writer(&ctx, given("contactId"), given("messageId"), given("conversationId")).await?;
+    Ok(json!({ "needed": writer.is_some_and(|(_, proven)| !proven) }))
+}
+
+fn live_ai_agents_verify_needed_tool() -> Tool {
+    Tool {
+        name: VERIFY_NEEDED,
+        title: "Check whether who writes in a chat has shown who they are",
+        description: "As part of a workflow step, an AI draft or a message sent only: whether the message, or the last one of the conversation, came by a website chat whose writer has not shown that they are the Contact, by signing in or with a one-time code. What is on file is then not told there.",
+        input: z::object([("contactId", z::uuid().optional()), ("messageId", z::uuid().optional()), ("conversationId", z::uuid().optional()), ("channel", z::string().optional().describe("The one the answer goes on; without it, the one an answer in the conversation goes on."))]),
+        output: z::object([("needed", z::boolean())]),
+        scope: ToolScope::SubAccount,
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "conversations", action: RoleAction::View },
+        principals: vec![
+            PrincipalKind::User,
+            PrincipalKind::ConnectedAssistant,
+            PrincipalKind::InAppAssistant,
+            PrincipalKind::LiveAiAgent,
+            PrincipalKind::Routine,
+            PrincipalKind::Workflow,
+            PrincipalKind::WorkflowAiStep,
+            PrincipalKind::App,
+        ],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("What an agent does in a conversation, not setup.") },
+        examples: vec![json!({ "contactId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "messageId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        nested_in: Some(vec!["workflows.steps.run", "workflows.test.steps.run", "live-ai-agents.run", "ai.text.draft", "ai.replies.ground", "conversations.send"]),
+        includes: WRITER_READS.to_vec(),
+        handler: handler(live_ai_agents_verify_needed),
         ..Tool::default()
     }
 }
@@ -995,7 +985,7 @@ fn live_ai_agents_verify_use_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["ai_agent_codes"],
         action_class: ActionClass::Irreversible,
-        undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
+        undo: UndoRule::None { none: "A used code stays used.", leaves: vec![CODE_KIND, "contact"] },
         permission: Permission { module: "contacts", action: RoleAction::Edit },
         principals: vec![PrincipalKind::LiveAiAgent],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("What an agent does in a conversation, not setup.") },
@@ -1009,35 +999,8 @@ fn live_ai_agents_verify_use_tool() -> Tool {
             message: "Too many wrong codes: ask for a new code in a while.",
         }],
         nested_in: Some(vec!["calendars.bookings.cancel", "calendars.bookings.reschedule"]),
+        includes: vec!["conversations.messages.list", "contacts.addresses.confirm"],
         handler: handler(live_ai_agents_verify_use),
-        ..Tool::default()
-    }
-}
-
-fn live_ai_agents_http_call_input() -> Schema {
-    z::object([("key", z::string().max(60)), ("params", z::record(z::string(), z::unknown()))])
-}
-
-fn live_ai_agents_http_call_output() -> Schema {
-    z::object([("status", z::int()), ("body", z::unknown())])
-}
-
-fn live_ai_agents_http_call_tool() -> Tool {
-    Tool {
-        name: "live-ai-agents.http.call",
-        title: "Call one of an AI agent's HTTP actions",
-        description: "For an AI agent: calls an HTTP action its author set, at its fixed public https address, with only the parameters the author named filled in. The answer comes back as data. Redirects are not followed.",
-        input: live_ai_agents_http_call_input(),
-        output: live_ai_agents_http_call_output(),
-        scope: ToolScope::SubAccount,
-        tables: vec!["ai_agent_log"],
-        action_class: ActionClass::Irreversible,
-        undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
-        permission: Permission { module: "ai", action: RoleAction::Create },
-        principals: vec![PrincipalKind::LiveAiAgent],
-        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("What an agent does in a conversation, not setup.") },
-        examples: vec![json!({ "key": "order-status", "params": { "orderNumber": "A123" } })],
-        handler: handler(live_ai_agents_http_call),
         ..Tool::default()
     }
 }
@@ -1076,14 +1039,18 @@ fn live_ai_agents_texts_release_input() -> Schema {
 }
 
 fn live_ai_agents_texts_release_output() -> Schema {
-    z::object([("sent", z::int().gte(0)), ("dropped", z::array(z::object([("contactId", z::uuid()), ("reason", z::string())])))])
+    z::object([
+        ("sent", z::int().gte(0)),
+        ("dropped", z::array(z::object([("contactId", z::uuid()), ("reason", z::string())]))),
+        ("left", z::int().gte(1).optional().describe("How many still wait. Call again to send them. Left out when none wait.")),
+    ])
 }
 
 fn live_ai_agents_texts_release_tool() -> Tool {
     Tool {
         name: "live-ai-agents.texts.release",
         title: "Send the texts held for a chat widget",
-        description: "Sends the texts AI agents were asked for in chats on a chat widget that were held, not sent, because the widget's agents had texted too many numbers that never texted back in an hour (its Needs attention item's fix). Each goes to its Contact as its author wrote it, its merge fields filled, from the number the agent texts from, sent by the person who releases it; consent and the Wallet are the send's own. A text that cannot go now (its Contact gone, their number removed) is dropped, saying why.",
+        description: "Sends the texts AI agents were asked for in chats on a chat widget that were held, not sent, because the widget's agents had texted too many numbers that never texted back in an hour (its Needs attention item's fix). Each goes to its Contact as its author wrote it, its merge fields filled, from the number the agent texts from, sent by the person who releases it; consent and the Wallet are the send's own. A text that cannot go now (its Contact gone, their number removed) is dropped, saying why. One call sends up to 20, oldest first; when more wait, `left` says how many, and calling again sends the next.",
         input: live_ai_agents_texts_release_input(),
         output: live_ai_agents_texts_release_output(),
         scope: ToolScope::SubAccount,
@@ -1105,8 +1072,8 @@ pub fn action_tools() -> Vec<Tool> {
         live_ai_agents_handoff_tool(),
         live_ai_agents_verify_send_code_tool(),
         live_ai_agents_verify_check_code_tool(),
+        live_ai_agents_verify_needed_tool(),
         live_ai_agents_verify_use_tool(),
-        live_ai_agents_http_call_tool(),
         live_ai_agents_text_send_tool(),
         live_ai_agents_texts_release_tool(),
     ]

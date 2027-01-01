@@ -11,7 +11,7 @@ use madops_base::record::state::{find_records, take_records};
 use madops_base::record::util::{EXAMPLE_ID, rows};
 use madops_base::seams::engine::end_enrollments as end_in_engine;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -102,6 +102,7 @@ pub fn tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::View },
         on_events: vec![RECORD_TRASH_MOVED],
+        when_paused: Some(WhenPaused::Hold),
         copy: CopyRule::not_applicable(NOT_COPIED),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": RECORD_TRASH_MOVED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
         handler: handler(follow),
@@ -119,6 +120,7 @@ pub fn tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::View },
         on_events: vec![PURGED],
+        when_paused: Some(WhenPaused::Hold),
         copy: CopyRule::not_applicable(NOT_COPIED),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": PURGED, "recordKind": null, "recordId": null })],
         handler: handler(purged),
@@ -130,12 +132,13 @@ pub fn tools() -> Vec<Tool> {
         description: "The platform's own job on each erasure of a Contact: her personal data leaves every Enrollment log and test run of her in this Sub-account, then each of her Enrollments still going on ends (\"Contact erased\"), whatever its workflow's state: paused, unpublished or held while she was in the trash. It acts only once Contacts' own read says she was erased (contacts.erasures.get), and reads the Enrollments from the database, never from the event, so one told twice, or after a workflow's own handling of the same erasure, finds nothing left to end.",
         input: event_job_input(),
         output: z::object([("ended", z::number().int().nonnegative())]),
-        tables: vec!["workflow_enrollments", "workflow_test_runs", "engine.pending"],
+        tables: vec!["workflow_enrollments", "workflow_approval_requests", "workflow_test_runs", "engine.pending"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("An erased Contact never comes back, and neither do her runs."),
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::View },
         on_events: vec![ERASED_EVENT],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec![ERASURE_READ],
         copy: CopyRule::not_applicable(NOT_COPIED),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ERASED_EVENT, "recordKind": "contact", "recordId": EXAMPLE_ID })],

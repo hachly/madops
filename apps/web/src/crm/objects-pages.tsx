@@ -13,6 +13,7 @@ import { RecordList } from '../records/list/record-list.tsx';
 import { RecordPage } from '../records/page/record-page.tsx';
 import { ListActions } from './list-actions.tsx';
 import { AddObjectDialog } from '../settings/objects.tsx';
+import { WorkCards } from './opportunity-page.tsx';
 
 function ObjectsPlaceholder() {
   const { t } = useApp();
@@ -116,6 +117,7 @@ function Objects({ subAccountId }: { subAccountId: string }) {
           kind={kind}
           subAccountId={subAccountId}
           allCustom
+          object={object.key}
           importConfig={{
             kind: object.kind,
             tools: { start: 'custom-objects.import.start', get: 'custom-objects.import.get' },
@@ -144,7 +146,11 @@ function ObjectRecord({ subAccountId, recordId }: { subAccountId: string; record
   const objects = useObjects();
   const object = objects.data?.objects.find((o) => o.id === record.data?.objectId);
   const kind = useMemo(() => (object ? customObjectKind(object) : null), [object]);
-  if (kind) return <RecordPage kind={kind} subAccountId={subAccountId} recordId={recordId} />;
+  const links = useToolQuery('records.links.list', { recordId });
+  if (kind) {
+    const contactId = links.data?.links.find((link) => link.other.kind === 'contact')?.other.id ?? null;
+    return <RecordPage kind={kind} subAccountId={subAccountId} recordId={recordId} side={() => <WorkCards recordId={recordId} contactId={contactId} subAccountId={subAccountId} />} />;
+  }
   if (record.error?.code === 'not_found' || (record.data && objects.data && !object)) {
     return (
       <EmptyState

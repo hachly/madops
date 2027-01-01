@@ -8,9 +8,18 @@ import { useApp } from '../app-context.tsx';
 import { companyKind } from '../records/kinds.ts';
 import { RecordList } from '../records/list/record-list.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
+import { HEADER_ALIASES } from './contacts-pages.tsx';
 import { ListActions, ListBulkActions } from './list-actions.tsx';
 
-const COMPANY_COLUMNS = ['name', 'domain', 'phone', 'email', 'city'] as const;
+const COMPANY_COLUMNS = ['name', 'domain', 'phone', 'email', 'city', 'taxNumber'] as const;
+const COMPANY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  name: HEADER_ALIASES['companyName'] ?? [],
+  domain: ['Company Domain Name', 'Company Domain', 'Domain Name'],
+  phone: [...(HEADER_ALIASES['phone'] ?? []), 'Company Phone'],
+  email: [...(HEADER_ALIASES['email'] ?? []), 'Company Email'],
+  city: HEADER_ALIASES['city'] ?? [],
+  taxNumber: ['Tax ID', 'VAT Number', 'VAT ID', 'EIN'],
+};
 const EXPORTABLE = new Set<string>([...COMPANY_COLUMNS, 'ownerId', 'followerIds', 'createdAt', 'contactCount']);
 
 export function CompaniesScreen() {
@@ -20,7 +29,7 @@ export function CompaniesScreen() {
   if (!api) return <ModulePage module="companies" />;
   const standard = COMPANY_COLUMNS.map((key) => {
     const field = companyKind.standardFields.find((f) => f.key === key);
-    return { key, label: field ? t(field.label) : key };
+    return { key, label: field ? t(field.label) : key, aliases: COMPANY_ALIASES[key] ?? [] };
   });
   return (
     <RecordList
@@ -35,6 +44,8 @@ export function CompaniesScreen() {
           importConfig={{
             kind: 'company',
             tools: { start: 'companies.import.start', get: 'companies.import.get' },
+            rowResults: true,
+            newFields: true,
             standard,
             options: 'update-existing',
             refresh: ['companies.list', 'companies.get'],

@@ -4,26 +4,26 @@
 
 import { Card, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { useState } from 'react';
+import { addDays, type LocalDate } from '@mados/shared/local-time';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { Pipeline } from '../opportunities/shared.tsx';
+import { useBusinessToday } from '../shared/business-zone.ts';
 
 const PERIODS = ['all', '30', '90', 'year'] as const;
 type Period = (typeof PERIODS)[number];
 
-function rangeOf(period: Period): { from?: string } {
-  const day = (d: Date) => d.toISOString().slice(0, 10);
-  const now = new Date();
+function rangeOf(period: Period, today: LocalDate): { from?: string } {
   if (period === 'all') return {};
-  if (period === 'year') return { from: `${now.getUTCFullYear()}-01-01` };
-  return { from: day(new Date(now.getTime() - Number(period) * 86_400_000)) };
+  if (period === 'year') return { from: `${today.slice(0, 4)}-01-01` };
+  return { from: addDays(today, -Number(period)) };
 }
 
 export function PipelineReport({ pipeline }: { pipeline: Pipeline }) {
   const { t, format, prefs } = useApp();
   const share = new Intl.NumberFormat(prefs.locale, { style: 'percent', maximumFractionDigits: 1 });
   const [period, setPeriod] = useState<Period>('all');
-  const report = useToolQuery('opportunities.report', { pipelineId: pipeline.id, ...rangeOf(period) });
+  const report = useToolQuery('opportunities.report', { pipelineId: pipeline.id, ...rangeOf(period, useBusinessToday()) });
   const data = report.data;
   const percent = (n: number | null) => (n === null ? '—' : share.format(n));
   const stageName = new Map(pipeline.stages.map((s) => [s.id, s.name]));
@@ -45,10 +45,10 @@ export function PipelineReport({ pipeline }: { pipeline: Pipeline }) {
         </Select>
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={t('opportunities.report.winRate')} value={data ? percent(data.winRate) : ''} loading={!data} />
+        <Stat label={t('opportunities.report.winRate')} value={data ? percent(data.winRate) : ''} hint={data?.closed ? t('opportunities.report.closedHint', { won: format.number(data.closed.won), lost: format.number(data.closed.lost) }) : ''} loading={!data} />
         <Stat label={t('opportunities.report.averageWon')} value={data ? (data.averageWon ? format.micros(data.averageWon.amountMicros, data.averageWon.currency) : '—') : ''} loading={!data} />
         <Stat label={t('opportunities.report.daysToWin')} value={data ? (data.averageDaysToWin === null ? '—' : format.number(data.averageDaysToWin)) : ''} loading={!data} />
-        <Stat label={t('opportunities.report.added')} value={data ? format.number(data.total) : ''} hint={data ? t('opportunities.report.addedHint', { won: format.number(data.statuses.won), lost: format.number(data.statuses.lost) }) : ''} loading={!data} />
+        <Stat label={t('opportunities.report.added')} value={data ? format.number(data.total) : ''} hint={data ? t('opportunities.report.addedHint', { open: format.number(data.statuses.open) }) : ''} loading={!data} />
       </div>
       <Card title={t('opportunities.report.byStage')} data-testid="report-stages">
         {data ? (
@@ -94,7 +94,7 @@ export function PipelineReport({ pipeline }: { pipeline: Pipeline }) {
             </TableBody>
           </Table>
         ) : (
-          <p className="p-4 text-body text-text-muted">{data ? t('opportunities.report.noneLost') : ''}</p>
+          <p className="p-4 text-body text-text-muted">{data ? t(data.closed ? 'opportunities.report.noneLost' : 'opportunities.forecast.datesHidden') : ''}</p>
         )}
       </Card>
     </div>

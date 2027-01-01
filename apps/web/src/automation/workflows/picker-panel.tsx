@@ -5,10 +5,11 @@
 import { Button, Icon, Input, Tabs, TabsContent, TabsList, TabsTrigger, cn, fold, rankCommands } from '@mados/ui';
 import { ChevronDown, Maximize2, Minimize2, Plus, Puzzle, Search, X, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useOfferedApps } from '../../account/offered-apps.tsx';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
+import { keywords, type MessageKey } from '../../i18n/translator.ts';
 import { groupWords, STEP_CHOICES, STEP_GROUPS, TRIGGER_CHOICES, TRIGGER_GROUPS, triggerGroupWords, type StepChoice, type TriggerChoice } from './steps.ts';
 import type { TriggerKind } from './types.ts';
 
@@ -18,6 +19,7 @@ interface Entry {
   icon: LucideIcon;
   group: string;
   needs?: string;
+  keywords?: readonly string[];
 }
 
 interface PickerTab {
@@ -95,11 +97,12 @@ function PickerPanel({
   };
 
   const q = fold(query.trim());
-  const atWordStart = (e: Entry) => {
-    const label = fold(e.label);
-    for (let at = label.indexOf(q); at >= 0; at = label.indexOf(q, at + 1)) if (at === 0 || !/[\p{L}\p{N}]/u.test(label[at - 1] ?? '')) return true;
-    return false;
-  };
+  const atWordStart = (e: Entry) =>
+    [e.label, ...(e.keywords ?? [])].some((words) => {
+      const label = fold(words);
+      for (let at = label.indexOf(q); at >= 0; at = label.indexOf(q, at + 1)) if (at === 0 || !/[\p{L}\p{N}]/u.test(label[at - 1] ?? '')) return true;
+      return false;
+    });
   const searched = (entries: readonly Entry[]): Entry[] => {
     const ranked = rankCommands(entries, query);
     return q && ranked.some(atWordStart) ? ranked.filter(atWordStart) : ranked;
@@ -233,6 +236,7 @@ function appEntry(id: string): { app: number; item: number } | null {
 
 const NEEDS_TRIGGER: Readonly<Record<string, { kinds: (kind: string) => boolean; words: MessageKey }>> = {
   'appointment-note': { kinds: (k) => k.startsWith('appointment.'), words: 'automation.picker.needs.appointment' },
+  'linear-issue': { kinds: (k) => k.startsWith('ticket.') || k.startsWith('linear.'), words: 'automation.picker.needs.ticket' },
   'comment-reply': { kinds: (k) => k === 'social-comment.received', words: 'automation.picker.needs.comment' },
 };
 
@@ -245,7 +249,8 @@ export function ActionPicker({ onChoose, onClose, triggerKinds = [] }: { onChoos
   const { t } = useApp();
   const apps = useAppSteps();
   const { accountScope } = useApi();
-  const choices = (STEP_CHOICES as readonly StepChoice[]).filter((c) => c.unlisted !== true && (accountScope || c.kind !== 'copy-contact'));
+  const { offers, probe } = useOfferedApps(true);
+  const choices = (STEP_CHOICES as readonly StepChoice[]).filter((c) => offers(c.app ?? '') && c.unlisted !== true && (accountScope || c.kind !== 'copy-contact'));
   const template = choices.find((c) => c.kind === 'app-action');
   const tabs: PickerTab[] = [
     {
@@ -255,7 +260,7 @@ export function ActionPicker({ onChoose, onClose, triggerKinds = [] }: { onChoos
         .filter((c) => c.group !== 'apps')
         .map((c) => {
           const needs = triggerNeed(c.id, triggerKinds);
-          return { id: c.id, label: t(c.label), icon: c.icon, group: c.group, ...(needs ? { needs: t(needs) } : {}) };
+          return { id: c.id, label: t(c.label), icon: c.icon, group: c.group, keywords: keywords(t(`automation.picker.words.action.${c.id}` as MessageKey)), ...(needs ? { needs: t(needs) } : {}) };
         }),
       groups: STEP_GROUPS.map((g) => ({ id: g, label: t(groupWords(g)) })),
       empty: t('automation.picker.none'),
@@ -280,16 +285,19 @@ export function ActionPicker({ onChoose, onClose, triggerKinds = [] }: { onChoos
     if (choice) onChoose(choice);
   };
   return (
-    <PickerPanel
-      title={t('automation.picker.addAction')}
-      icon={Plus}
-      tabs={tabs}
-      searchLabel={t('automation.picker.searchActions')}
-      recentKey="madops.workflows.recent-actions"
-      onPick={choose}
-      onClose={onClose}
-      testIds={{ panel: 'add-step-menu', search: 'add-step-search', entry: 'add-step-' }}
-    />
+    <>
+      {probe}
+      <PickerPanel
+        title={t('automation.picker.addAction')}
+        icon={Plus}
+        tabs={tabs}
+        searchLabel={t('automation.picker.searchActions')}
+        recentKey="madops.workflows.recent-actions"
+        onPick={choose}
+        onClose={onClose}
+        testIds={{ panel: 'add-step-menu', search: 'add-step-search', entry: 'add-step-' }}
+      />
+    </>
   );
 }
 
@@ -302,7 +310,8 @@ export function TriggerPicker({ kinds, onChoose, onClose }: { kinds: readonly Tr
   const { t } = useApp();
   const apps = useAppSteps();
   const listed = new Set(kinds.map((k) => k.kind));
-  const offered = (c: TriggerChoice) => kinds.length === 0 || listed.has(c.kind);
+  const { offers, probe } = useOfferedApps(true);
+  const offered = (c: TriggerChoice) => (kinds.length === 0 || listed.has(c.kind)) && offers(c.kind.split('.')[0] ?? '');
   const named = new Set(TRIGGER_CHOICES.map((c) => c.kind));
   const others = kinds.filter((k) => !named.has(k.kind));
   const tabs: PickerTab[] = [
@@ -310,7 +319,7 @@ export function TriggerPicker({ kinds, onChoose, onClose }: { kinds: readonly Tr
       id: 'triggers',
       label: t('automation.picker.triggers'),
       entries: [
-        ...TRIGGER_CHOICES.filter((c) => c.group !== 'apps' && offered(c)).map((c) => ({ id: c.id, label: t(c.label), icon: c.icon, group: c.group })),
+        ...TRIGGER_CHOICES.filter((c) => c.group !== 'apps' && offered(c)).map((c) => ({ id: c.id, label: t(c.label), icon: c.icon, group: c.group, keywords: keywords(t(`automation.picker.words.trigger.${c.id}` as MessageKey)) })),
         ...others.map((k) => ({ id: `kind:${k.kind}`, label: k.description, icon: Zap, group: 'other' })),
       ],
       groups: TRIGGER_GROUPS.map((g) => ({ id: g, label: t(triggerGroupWords(g)) })),
@@ -331,18 +340,21 @@ export function TriggerPicker({ kinds, onChoose, onClose }: { kinds: readonly Tr
     const event = at ? app?.triggers[at.item] : undefined;
     if (app && event) onChoose({ kind: 'app.event', options: { appId: app.appId, key: event.key } });
     else if (id.startsWith('kind:')) onChoose({ kind: id.slice('kind:'.length), options: {} });
-    else if (choice) onChoose({ kind: choice.kind, options: { ...(choice.options ?? {}) } });
+    else if (choice) onChoose({ kind: choice.kind, options: { ...choice.options, ...choice.starts } });
   };
   return (
-    <PickerPanel
-      title={t('automation.picker.addTrigger')}
-      icon={Zap}
-      tabs={tabs}
-      searchLabel={t('automation.picker.searchTriggers')}
-      recentKey="madops.workflows.recent-triggers"
-      onPick={choose}
-      onClose={onClose}
-      testIds={{ panel: 'trigger-picker', search: 'trigger-picker-search', entry: 'trigger-choice-' }}
-    />
+    <>
+      {probe}
+      <PickerPanel
+        title={t('automation.picker.addTrigger')}
+        icon={Zap}
+        tabs={tabs}
+        searchLabel={t('automation.picker.searchTriggers')}
+        recentKey="madops.workflows.recent-triggers"
+        onPick={choose}
+        onClose={onClose}
+        testIds={{ panel: 'trigger-picker', search: 'trigger-picker-search', entry: 'trigger-choice-' }}
+      />
+    </>
   );
 }

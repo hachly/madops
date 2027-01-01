@@ -7,6 +7,7 @@ mod close;
 mod db;
 mod deps;
 mod disputes;
+mod expiry;
 mod follower;
 #[cfg(feature = "harness")]
 mod harness;
@@ -42,6 +43,8 @@ use crate::tools::usage::{ReversalPass, apply_reversals};
 
 const AUTO_SWEEP: Duration = Duration::from_secs(60);
 const USAGE_POLL_MS: u64 = 1_000;
+
+const EXPIRY_POLL_MS: u64 = 10 * 60_000;
 
 struct Parts {
     deps: Arc<Deps>,
@@ -101,7 +104,8 @@ impl Parts {
         tools::low_balance::check(deps, None, &self.on_error).await?;
         tools::pending::sweep_pending(deps, &self.on_error).await;
         tools::entries::sweep_entries(deps, &self.on_error).await?;
-        platform_jobs::run(deps).await
+        platform_jobs::run(deps).await?;
+        expiry::run(deps).await
     }
 
     fn follower(self: &Arc<Self>, platform: &Platform) -> Arc<UsageFollower> {
@@ -129,16 +133,20 @@ impl Parts {
 
     async fn ready(&self, platform: &Platform) -> Result<(), Error> {
         let deps = &self.deps;
+        let listed = || {
+            let environment = installed_config(&platform.seams).map_or_else(|| "local".to_owned(), |config| config.environment.clone());
+            price_list::price_list(&platform.env, &environment)
+        };
         #[cfg(feature = "harness")]
         if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
             let setup = harness::setup(bridge).await?;
+            let supplier = platform.env.get("TWILIO_ACCOUNT_SID").map(|_| listed()).transpose()?.map(|(_, supplier)| supplier);
             deps.set_harnessed(setup.parts);
             deps.set_limits(setup.limits);
-            deps.set_book(setup.book, None);
+            deps.set_book(setup.book, supplier);
         }
         if !deps.harnessed() {
-            let environment = installed_config(&platform.seams).map_or_else(|| "local".to_owned(), |config| config.environment.clone());
-            let (book, supplier) = price_list::price_list(&platform.env, &environment)?;
+            let (book, supplier) = listed()?;
             deps.set_book(book, Some(supplier));
         }
         let w = deps.service()?;
@@ -168,6 +176,7 @@ pub fn module() -> Module {
     let provided = parts.clone();
     let starting = parts.clone();
     let following = parts.clone();
+    let expiring = parts.clone();
     let module = Module::new("wallet")
         .tools(all)
         .provide(move |platform| {
@@ -185,6 +194,15 @@ pub fn module() -> Module {
         .at_start("wallet.ready", move |platform| {
             let parts = starting.clone();
             async move { parts.ready(&platform).await }
+        })
+        .worker("wallet.expiry", EXPIRY_POLL_MS, move |_platform| {
+            let parts = expiring.clone();
+            async move {
+                if !parts.deps.harnessed() {
+                    parts.step(expiry::run(&parts.deps)).await;
+                }
+                Ok(())
+            }
         })
         .every_role("wallet.usage", USAGE_POLL_MS, move |_platform| {
             let parts = following.clone();

@@ -12,6 +12,7 @@ use madops_base::record::hooks::{TrashFollower, TrashMove, UndoLine};
 use madops_base::seams::engine::{ScheduledEventInput, hold_enrollments, resume_enrollments, schedule_event};
 use regex::Regex;
 use serde_json::{Map, Value};
+use madops_base::ids::unique_of as unique;
 
 pub const RECORD_TRASH_MOVED: &str = "workflows.record.trash-moved";
 
@@ -25,16 +26,6 @@ pub fn trashed_reason(kind: Option<&str>) -> String {
         _ => "Record",
     };
     format!("Its {noun} is in the trash.")
-}
-
-fn unique(ids: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in ids {
-        if !out.contains(id) {
-            out.push(id.clone());
-        }
-    }
-    out
 }
 
 async fn active_on(db: &Db, place: &Place, record_ids: &[String]) -> Result<Vec<(String, String)>, Error> {

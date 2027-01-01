@@ -7,11 +7,12 @@ import { useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../app-context.tsx';
 import { tokenizeCard, useFieldsHeight } from '../../shared/card-fields.ts';
+import type { ToolCallError } from '../../api/tools.ts';
 import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
-import { errorOf } from '../common.tsx';
-import { BankCheckFrame, bankCheckOver } from './bank-check.tsx';
+import { type Money, useMoney } from '../common.tsx';
+import { BankCheckFrame, bankCheckOver, CardFieldsFrame } from './bank-check.tsx';
 import type { CheckoutTheme } from './checkout-theme.ts';
-import { VisitorPage, pageBusiness } from './visitor-page.tsx';
+import { LinkFailed, VisitorPage, pageBusiness, useSaid } from './visitor-page.tsx';
 
 interface CardLinkPage {
   theme: CheckoutTheme;
@@ -22,6 +23,9 @@ interface CardLinkPage {
   fieldsUrl: string | null;
   provider: string | null;
   card: { brand: string; last4: string; expMonth: number; expYear: number } | null;
+  openPayment: { outcome: 'paid' | 'processing' | 'refused'; amount: Money | null } | null;
+  ended: boolean;
+  chargedNow: Money | null;
   expiresAt: string;
   check?: { url: string } | null;
 }
@@ -29,20 +33,16 @@ interface CardLinkPage {
 const CONFIRM_WAIT_MS = 30_000;
 const CONFIRM_POLL_MS = 500;
 
-async function linkClient(token: string): Promise<{ client: VisitorClient; page: CardLinkPage } | null> {
-  const found = await visitorForLink((client) => client.call('payments.card-links.page', { token }));
-  return found.error ? null : { client: found.client, page: found.data };
-}
-
-
 const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 export function CardSaveScreen() {
   const { t } = useApp();
+  const money = useMoney();
+  const said = useSaid();
   const { token } = useParams({ strict: false });
   const [client, setClient] = useState<VisitorClient | null>(null);
   const [page, setPage] = useState<CardLinkPage | null>(null);
-  const [missing, setMissing] = useState(false);
+  const [failure, setFailure] = useState<ToolCallError | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,12 +54,12 @@ export function CardSaveScreen() {
   useEffect(() => {
     if (!token) return;
     let live = true;
-    void linkClient(token).then((found) => {
+    void visitorForLink((on) => on.call('payments.card-links.page', { token })).then((found) => {
       if (!live) return;
-      if (found === null) setMissing(true);
+      if (found.error) setFailure(found.error);
       else {
         setClient(found.client);
-        setPage(found.page);
+        setPage(found.data);
       }
     });
     return () => {
@@ -67,13 +67,15 @@ export function CardSaveScreen() {
     };
   }, [token]);
 
+  const owed = page?.openPayment;
   const save = async () => {
     if (!client || !token) return;
     setBusy(true);
     setError(null);
+    let card: string | null = null;
     try {
-      const card = await tokenizeCard(frame.current, t('money.card.fieldsSilent'));
-      let now = await client.call('payments.card-links.confirm', { token, card });
+      card = await tokenizeCard(frame.current, t('money.card.fieldsSilent'));
+      let now = await client.call('payments.card-links.confirm', { token, card, confirmTotal: page?.chargedNow ?? null });
       if (now.check) {
         setCheck(now.check.url);
         const over = await bankCheckOver(checkFrame);
@@ -87,20 +89,26 @@ export function CardSaveScreen() {
       setPage(now);
       if (now.status !== 'saved') setError(t('money.card.waiting'));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : errorOf(caught).message);
+      if (card) setPage(await client.call('payments.card-links.page', { token }).catch(() => page));
+      setError(said(caught));
     }
     setBusy(false);
   };
 
   return (
-    <VisitorPage title={t('money.card.title')} testId="card-save" theme={page?.theme} business={pageBusiness(page)}>
-      {missing ? (
-        <Notice tone="danger" title={t('money.card.notFound')} description={t('money.card.notFoundDescription')} />
+    <VisitorPage title={t(page?.ended ? 'money.card.ended' : 'money.card.title')} testId="card-save" theme={page?.theme} business={pageBusiness(page)}>
+      {failure ? (
+        <LinkFailed error={failure} title={t('money.card.notFound')} description={t('money.card.notFoundDescription')} />
       ) : page === null ? (
         <p className="text-body text-text-muted">{t('money.card.loading')}</p>
-      ) : page.status === 'saved' && page.card ? (
+      ) : page.ended ? null : page.status === 'saved' && page.card ? (
         <div className="flex flex-col gap-3">
-          <Notice tone="success" title={t('money.card.done')} />
+          <Notice
+            tone={owed?.outcome === 'refused' ? 'warning' : 'success'}
+            title={t('money.card.done')}
+            {...(owed ? { description: owed.amount ? t(owed.outcome === 'paid' ? 'money.invoicePay.paidAmount' : 'money.invoicePay.processingAmount', { amount: money(owed.amount) }) : t('money.card.paymentRefused') } : {})}
+            data-testid="card-saved"
+          />
           <p className="flex items-center justify-between text-body">
             <span className="text-text-muted">{page.card.brand}</span>
             <Mono>
@@ -122,7 +130,7 @@ export function CardSaveScreen() {
               <BankCheckFrame url={check} title={t('money.check.title')} frame={checkFrame} />
             </>
           ) : page.fieldsUrl ? (
-            <iframe ref={frame} title={t('money.card.fields')} src={page.fieldsUrl} className="h-40 w-full rounded-sm border border-border" />
+            <CardFieldsFrame url={page.fieldsUrl} title={t('money.card.fields')} frame={frame} />
           ) : (
             <Notice tone="danger" title={t('money.card.closed')} />
           )}
@@ -131,6 +139,7 @@ export function CardSaveScreen() {
             <Label htmlFor="card-agree">{page.agreement}</Label>
           </div>
           {error ? <Notice tone="danger" title={t('money.card.refused')} description={error} /> : null}
+          {page.chargedNow ? <p className="text-body">{t('money.card.chargedNow', { amount: money(page.chargedNow) })}</p> : null}
           <Button variant="primary" type="submit" disabled={busy || !agreed || !page.fieldsUrl}>
             {t('money.card.save')}
           </Button>

@@ -11,7 +11,6 @@ interface Data {
   ngrams: Record<string, Record<number, number>>;
 }
 
-// Repack the installed ELD small model without evaluating its object graph at request time.
 const entry = import.meta.resolve('eld/small');
 const { ngramsData } = await import(new URL('../ngrams/small.js', entry).href) as { ngramsData: Data };
 const { dictionary } = await import(new URL('../dictionary.js', entry).href) as { dictionary: string[] };

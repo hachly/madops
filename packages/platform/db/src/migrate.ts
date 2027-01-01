@@ -120,6 +120,7 @@ export function migrationSets(root: string = workspaceRoot()): MigrationSet[] {
 
 async function withClient<T>(url: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
   const client = new pg.Client({ connectionString: url });
+  client.on('notice', (said) => said.severity === 'WARNING' && console.log(JSON.stringify({ migration: said.message })));
   await client.connect();
   try {
     return await fn(client);

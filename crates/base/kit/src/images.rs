@@ -19,7 +19,7 @@ use crate::photo::{jpeg_ends, orientation_of};
 
 pub use dimensions::image_size;
 pub(super) use dimensions::svg as svg_dimensions;
-pub use edit::{Axis, ImageOperation, OperationError, apply_operations, parse_colour};
+pub use edit::{ImageOperation, OperationError, apply_operations};
 pub use image::RgbaImage as Pixels;
 
 pub const EDITABLE_TEXT: &str = "PNG, JPEG and GIF";

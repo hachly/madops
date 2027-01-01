@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none it widens the status check and adds columns with defaults: every row the release before writes still passes, and that release reads neither column
 ALTER TABLE twilio.reviews DROP CONSTRAINT reviews_status_check;
 ALTER TABLE twilio.reviews ADD CONSTRAINT reviews_status_check CHECK (status IN ('pending', 'approved', 'rejected', 'suspended', 'expired', 'withdrawn'));
 ALTER TABLE twilio.reviews ADD COLUMN detail jsonb NOT NULL DEFAULT '{}';

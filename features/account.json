@@ -5,2126 +5,296 @@
     {
       "id": "account.client.create",
       "title": "Create a Sub-account for a client",
-      "behaviour": "Account staff with create in Clients add a Sub-account under one of the Account's Brands, with a name, time zone, country and currency, and optionally an address, contact details (nobody is invited), a Snapshot or a Client plan: it starts on the plan awaiting payment, or is not created. It starts with the built-in Roles and its Brand's onboarding checklist, and everything its Users and customers see uses that Brand. The platform sets no limit on a Sub-account's Users or Contacts; only a Client plan the Account sets can cap seats. Each creation is one Activity log entry and can be undone.",
-      "tools": ["clients.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor's default Brand is 'Harbor Digital'",
-          "when": "they create the Sub-account 'Dunmore' in that Brand with the Paris time zone and euros",
-          "then": "'Dunmore' is in the client list with the Brand's logo, has the built-in Roles and no Contacts, and one Activity log entry names the Owner",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks create in Clients",
-          "given": "Harbor",
-          "when": "they create a Sub-account",
-          "then": "refused with the permission error; nothing is created",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Acme's Admin, who is Sub-account staff only",
-          "via": "rest",
-          "given": "Acme",
-          "when": "they call the create tool for a new Sub-account through REST",
-          "then": "refused; Sub-account staff cannot use Harbor's client tools",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor",
-          "when": "they create a Sub-account with no name, and another with a time zone that does not exist",
-          "then": "each is refused with an error naming the field; nothing is created",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Juniper's Owner",
-          "given": "Juniper's Plan holds one business",
-          "when": "they create a second Sub-account",
-          "then": "refused with an error naming the Plan's limit and a link to the upgrade screen; nothing is created",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "App with a scoped key for Harbor that has create in Clients",
-          "principal": "app", "via": "rest",
-          "given": "Harbor",
-          "when": "it creates 'Dunmore' through REST with an operation id, loses the response and retries with the same id",
-          "then": "one 'Dunmore' exists, the retry returns the saved result, and the Activity log names the App",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with create in Clients",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor",
-          "when": "it creates 'Dunmore'",
-          "then": "'Dunmore' exists, and the Activity log names the assistant and the Owner",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "given": "Acme is on no Client plan and has 499 Users",
-          "when": "they add a 500th User",
-          "then": "the User is added, with no limit or upgrade message",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they have just created 'Dunmore'",
-          "when": "they undo",
-          "then": "'Dunmore' moves to the trash, and the undo is its own Activity log entry",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.create"],
-          "given": "'Pro' is a Client plan of 'Harbor Digital'",
-          "when": "they create the Sub-account 'Dunmore' in that Brand on 'Pro'",
-          "then": "the answer names 'Pro' and the payment provider's page for its payment request, the client list shows 'Dunmore' on 'Pro' awaiting payment at the plan's price and seats, and one Activity log entry holds both the Sub-account and its subscription",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Harbor User whose custom Role has create in Clients but lacks edit in Client plans",
-          "needs": ["account.client-plan.create"],
-          "given": "'Pro' is a Client plan of 'Harbor Digital'",
-          "when": "they create 'Dunmore' on 'Pro'",
-          "then": "refused with the permission error; no Sub-account is created, live or in the trash, and no subscription",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac11"
-        },
-        {
-          "id": "ac12", "kind": "failure", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.create", "brands.create"],
-          "given": "'Pro' is a Client plan of 'Harbor Digital', and Harbor also runs the Brand 'Bay'",
-          "when": "they create 'Dunmore' in 'Bay' on 'Pro', then in 'Harbor Digital' on a Client plan that does not exist",
-          "then": "each is refused with an error naming the Client plan field; no Sub-account is created",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac12"
-        },
-        {
-          "id": "ac13", "kind": "undo", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.create"],
-          "given": "they have just created 'Dunmore' on 'Pro'",
-          "when": "they undo",
-          "then": "'Dunmore' moves to the trash and its subscription ends, and the undo is its own Activity log entry",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac13"
-        },
-        {
-          "id": "ac14", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor's default Brand is 'Harbor Digital'",
-          "when": "they create 'Dunmore' with an address in Lyon, a phone, a website, an email and a contact name",
-          "then": "the details of 'Dunmore' show the address and all four, the answer names no payment page, and nobody is invited or sent an email",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac14"
-        },
-        {
-          "id": "ac15", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor",
-          "when": "they create a Sub-account with a phone that is not in international form, then one with a website that is not a web address, then one with an email that is not an email address",
-          "then": "each is refused with an error naming the field; nothing is created",
-          "test": "acceptance/account/clients.spec.ts#account.client.create.ac15"
-        }
+      "behaviour": "Account staff with create in Clients add a Sub-account under one of the Account's Brands, with a name, time zone (its address's when none is chosen), country and currency, and optionally an address, contact details, an invitation that makes the client its Admin, a Snapshot or a Client plan: it starts on the plan awaiting payment, or is not created. It has the built-in Roles and its Brand's onboarding checklist; Users see that Brand, customers its own name. The platform sets no limit on Users or Contacts; only a Client plan can cap seats. Each creation is one Activity log entry with an undo.",
+      "tools": [
+        "clients.create",
+        "clients.time-zone.get"
       ]
     },
     {
       "id": "account.client.update",
       "title": "Edit a Sub-account's details",
       "behaviour": "Account staff with edit in Clients change a Sub-account's name, address, logo, time zone and Brand, and can lock any of these so the Sub-account's own Admins cannot change them, and its phone, website, email and contact name, which are never locked. Sub-account Admins change unlocked ones in their Settings. Moving a Sub-account to another Brand changes what its Users and Members see from their next page. Changes are logged with before and after values and can be undone.",
-      "tools": ["clients.update", "clients.settings.lock"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme exists",
-          "when": "they rename Acme to 'Acme Dental' and set its address in Lyon",
-          "then": "the new name shows in the client list and on Acme's pages at once, and the Activity log has the before and after values",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Clients",
-          "given": "Acme exists",
-          "when": "they rename Acme",
-          "then": "refused with the permission error; Acme is unchanged",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Admin role",
-          "given": "Harbor has locked Acme's name",
-          "when": "they rename Acme from Acme's Settings",
-          "then": "refused, and the setting says Harbor manages it",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Acme exists",
-          "when": "Lee renames Acme by its id",
-          "then": "not found; Acme is unchanged",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme exists",
-          "when": "they set Acme's time zone to one that does not exist",
-          "then": "the error names the time zone field; nothing changes",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["brands.create"],
-          "given": "Harbor also runs the Brand 'Bay'",
-          "when": "they move Acme to 'Bay'",
-          "then": "Acme's Users see that Brand's logo and colours on their next page, and Acme's Client portal answers on that Brand's portal domain",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they renamed Acme to 'Acme Dental'",
-          "when": "they undo",
-          "then": "Acme has its old name again, and the undo is logged",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme exists",
-          "when": "they set Acme's phone, website, email and contact name",
-          "then": "Acme's details show all four beside its address, and the Activity log has the before and after values",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme has a phone, a website, an email and a contact name",
-          "when": "they clear Acme's phone and send nothing else",
-          "then": "Acme's phone is empty, and its website, email and contact name are as they were",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac9"
-        },
-        {
-          "id": "ac10", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme has a phone, a website and an email",
-          "when": "they set Acme's phone to one that is not in international form, then its website to one that is not a web address, then its email to one that is not an email address",
-          "then": "each error names its field; nothing changes",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Admin role",
-          "given": "Harbor has locked Acme's address",
-          "when": "they change Acme's phone, website, email and contact name from Acme's Settings, then its address",
-          "then": "the four are saved, and the address is refused, saying Harbor manages it",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac11"
-        },
-        {
-          "id": "ac12", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they changed Acme's phone and contact name",
-          "when": "they undo",
-          "then": "Acme has its earlier phone and contact name again, and the undo is logged",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac12"
-        },
-        {
-          "id": "ac13", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme has a phone, a website, an email and a contact name",
-          "when": "they save the same four again",
-          "then": "it succeeds, nothing changes and nothing is logged",
-          "test": "acceptance/account/clients.spec.ts#account.client.update.ac13"
-        }
+      "tools": [
+        "clients.update",
+        "clients.settings.lock"
       ]
     },
     {
       "id": "account.client.list",
       "title": "Browse and search the client list",
       "behaviour": "Account staff see the Sub-accounts in their reach with name, Brand, Client plan, tags and each one's count of Needs-attention items, never a health score or status badge. They search by name, filter by Brand, Client plan, tag or paused state, sort, and tag Sub-accounts to group them. Sub-accounts outside their reach never appear in rows, counts or search. The list stays within the speed budget for an Account with 1,000 Sub-accounts.",
-      "tools": ["clients.list", "clients.tags.add", "clients.tags.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme has 2 Needs-attention items, and Birch and Cedar have none",
-          "when": "they open the client list",
-          "then": "Acme, Birch and Cedar show with their Brand and Client plan, Acme with a count of 2 and the others 0, and no health score or badge",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Harbor's three Sub-accounts",
-          "when": "Lee opens the client list and searches for Acme",
-          "then": "only Birch and Cedar show, the count says 2, and the search finds nothing",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Acme's Admin, who is Sub-account staff only",
-          "via": "rest",
-          "given": "Harbor's three Sub-accounts",
-          "when": "they ask for Harbor's client list through REST",
-          "then": "refused; Sub-account staff cannot list Harbor's clients",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor's three Sub-accounts",
-          "when": "they tag Birch and Cedar 'dental' and filter by that tag",
-          "then": "exactly Birch and Cedar show",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "via": "cli",
-          "given": "Harbor's three Sub-accounts",
-          "when": "they filter by a Client plan id that does not exist through the CLI",
-          "then": "the error names the filter; no server error",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "an Account with 1,000 Sub-accounts",
-          "when": "they open the client list and search by name",
-          "then": "the first page and the search results show within the speed budget",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Operator",
-          "principal": "operator",
-          "given": "Harbor has given no support approval",
-          "when": "they open Harbor's client list from the operator console",
-          "then": "refused; once Harbor approves access with an expiry, it opens and Harbor's Activity log names the Operator",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from Lee",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor's three Sub-accounts",
-          "when": "it lists the Sub-accounts it can reach",
-          "then": "only Birch and Cedar are returned",
-          "test": "acceptance/account/clients-list.spec.ts#account.client.list.ac8"
-        }
+      "tools": [
+        "clients.list",
+        "clients.tags.add",
+        "clients.tags.remove"
       ]
     },
     {
       "id": "account.client.switch",
       "title": "Switch between Sub-accounts",
       "behaviour": "A User who reaches several Sub-accounts moves between them from one switcher that lists only those in their reach, most recent first, and finds them by name. Switching opens the same module in the other Sub-account within the speed budget. Nothing from one Sub-account's screens, caches or extension frames carries into the next, and each browser tab keeps its own Sub-account. On REST, the CLI and MCP every call names its Sub-account, which must be in reach.",
-      "tools": ["clients.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Lee has Birch's Contacts list open",
-          "when": "Lee switches to Cedar",
-          "then": "Cedar's Contacts list shows only Cedar's Contacts, within the 300 ms budget for a module switch",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "via": "web",
-          "given": "Lee has a link to Acme's Contacts list",
-          "when": "Lee opens it on the web",
-          "then": "a not-found page offers the switcher; nothing from Acme loads",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac2"
-        },
-        {
-          "id": "ac3", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "via": "rest",
-          "given": "Acme has 200 Contacts",
-          "when": "Lee lists Acme's Contacts through REST",
-          "then": "not found, exactly as for a Sub-account that does not exist",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role",
-          "given": "they work only in Acme",
-          "when": "they open the switcher",
-          "then": "it lists only Acme",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Cedar was deleted to the trash after Lee last opened it",
-          "when": "Lee picks Cedar from the recent list",
-          "then": "Cedar is reported as not found and leaves the recent list",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Lee has a Birch Contact's page open in one browser tab",
-          "when": "Lee switches to Cedar in another tab",
-          "then": "each tab keeps its own Sub-account, and nothing from Birch shows in Cedar's tab",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from Lee for Birch only",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Lee reaches Birch and Cedar",
-          "when": "it lists Contacts naming Cedar",
-          "then": "it gets only Birch's Contacts: its Grant names only Birch, whatever Sub-account a request names",
-          "test": "acceptance/account/switch.spec.ts#account.client.switch.ac7"
-        }
+      "tools": [
+        "clients.list"
       ]
     },
     {
       "id": "account.client.features",
       "title": "Switch modules on or off for a Sub-account",
       "behaviour": "Account staff switch modules and features on or off for a Sub-account, or for every Sub-account on a Client plan; a switch set on one Sub-account wins over its plan. A switched-off module vanishes from the menu, search and the assistant, and its tools refuse on every surface, while its data is kept and returns when the module is switched back on. Each setting shows whether the Account set it and whether the Sub-account may change it. Changes are logged and can be undone.",
-      "tools": ["clients.features.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["opportunities.create"],
-          "given": "Acme has 30 Opportunities",
-          "when": "they switch Opportunities off for Acme",
-          "then": "Acme's Users no longer find Opportunities in the menu, search or the assistant, its Opportunity tools refuse on every surface, and the 30 Opportunities are kept",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac1"
-        },
-        {
-          "id": "ac2", "kind": "undo", "as": "Owner of Harbor",
-          "needs": ["opportunities.create"],
-          "given": "they switched Opportunities off for Acme, which has 30 Opportunities",
-          "when": "they undo",
-          "then": "Opportunities is back for Acme with the same 30 Opportunities",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Clients",
-          "given": "Acme has Opportunities on",
-          "when": "they switch Opportunities off for Acme",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Admin role",
-          "given": "Harbor switched Opportunities off for Acme",
-          "when": "they switch it back on from Acme's Settings",
-          "then": "refused, and the setting says Harbor manages it",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "via": "cli",
-          "given": "Acme exists",
-          "when": "they switch off a module name that does not exist through the CLI",
-          "then": "the error names the module; nothing changes",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "'Pro' switches Projects on, and Acme and Birch are on 'Pro'",
-          "when": "they switch Projects off for Acme alone",
-          "then": "Acme has no Projects, while Birch keeps them",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "App installed on Acme with create in Opportunities",
-          "principal": "app", "via": "rest", "needs": ["opportunities.create"],
-          "given": "Harbor switched Opportunities off for Acme",
-          "when": "it creates an Opportunity through REST",
-          "then": "refused with an error saying the module is switched off; nothing is written",
-          "test": "acceptance/account/features.spec.ts#account.client.features.ac7"
-        }
+      "tools": [
+        "clients.features.set"
       ]
     },
     {
       "id": "account.client.bulk",
       "title": "Act on many Sub-accounts at once",
       "behaviour": "Account staff select Sub-accounts in their reach and, in one job, switch modules, add or remove tags, or change rebilling. A preview lists the Sub-accounts and the change before it starts, and every id is checked first. The job is one Activity log entry with a line per Sub-account, shows progress and a result per Sub-account in the bulk history, and is undone in one step. A Sub-account the change can no longer apply to is skipped with its reason while the others carry on.",
-      "tools": ["clients.bulk.preview", "clients.bulk.start", "clients.bulk.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.list", "account.client.features"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Birch and Cedar are selected",
-          "when": "they switch Projects on for the selection",
-          "then": "the preview names both; after the job both have Projects, and one Activity log entry lists both",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "via": "rest",
-          "given": "Lee reaches Birch and Cedar",
-          "when": "Lee starts a bulk change through REST naming Birch, Cedar and Acme",
-          "then": "refused before it starts, naming Acme as not found; nothing changes",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Clients",
-          "given": "Birch and Cedar are selected",
-          "when": "they add the tag 'dental' to the selection",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Birch and Cedar are selected",
-          "when": "they start a bulk job with no change chosen",
-          "then": "the error says a change is needed; no job starts",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "a bulk job is switching Projects on for Acme, Birch and Cedar",
-          "when": "Cedar is deleted to the trash while the job runs",
-          "then": "the bulk history lists Cedar as skipped with the reason, and Acme and Birch are changed",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Owner of Harbor",
-          "given": "a bulk job switched Projects on for Birch and Cedar",
-          "when": "they undo it",
-          "then": "both return to their earlier switches in one step",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with edit in Clients",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Birch and Cedar are selected",
-          "when": "it doubles the text markup for the selection",
-          "then": "the change waits for a person's approval in the Approvals list, because it is a payment setting; nothing changes until then",
-          "test": "acceptance/account/clients-bulk.spec.ts#account.client.bulk.ac7"
-        }
+      "tools": [
+        "clients.bulk.preview",
+        "clients.bulk.start",
+        "clients.bulk.get"
       ]
     },
     {
       "id": "account.client.pause",
       "title": "Pause and resume a Sub-account",
-      "behaviour": "Account staff pause a Sub-account, for example while a client's payment is overdue. While paused, its own staff and Members cannot sign in, it sends nothing, and its workflows, Campaigns and Live AI agents start no new work; inbound messages and opt-outs are still received and recorded, and its data is kept. Account staff can still open it. Resuming restarts new work from that moment, without catching up on what was missed. Pausing and resuming are logged.",
-      "tools": ["clients.pause", "clients.resume"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme's User role is signed in",
-          "when": "they pause Acme",
-          "then": "Acme shows as paused in the client list, Acme's User role is signed out with a message that Acme is paused, and the Activity log names the Owner",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["conversations.receive", "consent.opt-out"],
-          "given": "Acme is paused, and Ada was sent an SMS before the pause",
-          "when": "Ada replies STOP",
-          "then": "the reply is received and her opt-out is recorded",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "a User scheduled an SMS to Ada for a time while Acme is paused",
-          "when": "that time passes and Acme is resumed later",
-          "then": "the SMS was never sent, and the message shows it was skipped because Acme was paused",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Clients",
-          "given": "Acme is active",
-          "when": "they pause Acme",
-          "then": "refused with the permission error; Acme stays active",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme is already paused",
-          "when": "they pause Acme again",
-          "then": "it succeeds and changes nothing: Acme stays paused",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme is paused",
-          "when": "they resume Acme",
-          "then": "Acme's staff can sign in again, and the Activity log records the resume",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme is paused",
-          "when": "they open Acme's Contacts",
-          "then": "the Owner can work in Acme, and a notice says it is paused",
-          "test": "acceptance/account/pause.spec.ts#account.client.pause.ac7"
-        }
+      "behaviour": "Account staff pause a Sub-account, for example while a client's payment is overdue. While paused, its own staff and Members cannot sign in, it sends nothing, and its workflows, Campaigns and Live AI agents start no new work; inbound messages and opt-outs are still received and recorded, and its data is kept. Account staff can still open it. Resuming restarts new work from that moment, without catching up on what was missed. Ads made here that still run are listed and paused first, unless the person lets them go on; resuming starts none of them. Pausing and resuming are logged.",
+      "tools": [
+        "clients.pause",
+        "clients.resume"
       ]
     },
     {
       "id": "account.client.delete",
       "title": "Delete a Sub-account to the trash, and restore it",
-      "behaviour": "Deleting a Sub-account pauses it and keeps it in the Account's trash for 30 days, where Account staff can restore it whole. After 30 days it is purged with its Records, files and setup; the financial records the law requires stay, and opt-outs stay with their sending business. The person types the Sub-account's name to confirm. A Sub-account with an active Client plan subscription must have it cancelled first. For assistants, deleting a Sub-account always needs a person's approval, because it deletes many Records.",
-      "tools": ["clients.delete", "clients.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.pause"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Cedar has 200 Contacts",
-          "when": "they delete Cedar, typing its name to confirm",
-          "then": "Cedar leaves the client list and switcher, shows in the trash with its purge date, and the Activity log names the Owner",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks delete in Clients",
-          "given": "Cedar exists",
-          "when": "they delete Cedar",
-          "then": "refused with the permission error; Cedar is unchanged",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Cedar exists",
-          "when": "they delete Cedar with the wrong name typed",
-          "then": "refused; Cedar is unchanged",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "Birch pays for a Client plan",
-          "when": "they delete Birch",
-          "then": "refused, saying to cancel Birch's subscription first; nothing changes",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they deleted Cedar 10 days ago",
-          "when": "they restore Cedar",
-          "then": "Cedar returns paused, with its 200 Contacts and setup, and the restore is logged",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with delete in Clients in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Cedar has 200 Contacts",
-          "when": "it deletes Cedar",
-          "then": "the delete waits for a person's approval in the Approvals list, and Cedar stays as it is until someone approves",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Cedar was deleted 31 days ago",
-          "when": "they look for Cedar in the trash",
-          "then": "Cedar is gone, cannot be restored, and its name can be used again",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Sam, a Harbor User who reaches only Acme",
-          "given": "Cedar exists",
-          "when": "Sam deletes Cedar by its id",
-          "then": "forbidden, since a User may not delete Sub-accounts; Cedar is unchanged",
-          "test": "acceptance/account/delete.spec.ts#account.client.delete.ac8"
-        }
+      "behaviour": "Deleting a Sub-account pauses it and keeps it in the trash for 90 days, where Account staff can restore it whole. Then its phone numbers, Client plan and resold products are ended and it is purged with its Records, files and setup; financial records the law requires stay, as do opt-outs. The person types its name to confirm. Active subscriptions to a Client plan or a resold product must be cancelled first; ads made here that still run are listed and paused first, unless the person lets them go on. For assistants, deleting a Sub-account always needs a person's approval.",
+      "tools": [
+        "clients.delete",
+        "clients.restore",
+        "ad-campaigns.running"
       ]
     },
     {
       "id": "account.home",
       "title": "See every client at a glance on the Account's home page",
       "behaviour": "The Account's home page lists each Sub-account in the User's reach with its count of Needs-attention items, never a health score or status badge, then totals across those Sub-accounts from the same Metrics every report uses, such as new Contacts, booked appointments and won revenue. It holds no promotions. Totals cover only Sub-accounts in the User's reach and only Records the User may see, and equal the sum of each Sub-account's own figures.",
-      "tools": ["account.home.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme has 2 Needs-attention items and Birch none",
-          "when": "they open the Account's home page",
-          "then": "Acme shows 2 and Birch 0, the new-Contact total for this month equals the sum of Acme's, Birch's and Cedar's own figures, and no promotion appears",
-          "test": "acceptance/account/home.spec.ts#account.home.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Harbor's three Sub-accounts have new Contacts this month",
-          "when": "Lee opens the Account's home page",
-          "then": "only Birch and Cedar are listed, and every total equals the sum of those two",
-          "test": "acceptance/account/home.spec.ts#account.home.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Acme's Admin, who is Sub-account staff only",
-          "given": "Acme exists",
-          "when": "they open the Account's home page",
-          "then": "refused; Acme's own home page is offered instead",
-          "test": "acceptance/account/home.spec.ts#account.home.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "via": "rest",
-          "given": "Harbor's three Sub-accounts",
-          "when": "they ask for the totals through REST for a date range that ends before it starts",
-          "then": "the error names the range; no server error",
-          "test": "acceptance/account/home.spec.ts#account.home.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["opportunities.status.set"],
-          "given": "an Opportunity in Birch worth 500 was marked won this month",
-          "when": "a User marks it lost",
-          "then": "the won-revenue total drops by 500 on the next load",
-          "test": "acceptance/account/home.spec.ts#account.home.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "an Account with 1,000 Sub-accounts",
-          "when": "they open the Account's home page",
-          "then": "it shows within the speed budget, and no Sub-account is missing from the counts",
-          "test": "acceptance/account/home.spec.ts#account.home.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme has 2 Needs-attention items",
-          "when": "it asks for each client's count of Needs-attention items",
-          "then": "it gets the same counts the home page shows",
-          "test": "acceptance/account/home.spec.ts#account.home.ac7"
-        }
+      "tools": [
+        "account.home.get"
       ]
     },
     {
       "id": "account.onboarding-checklist",
       "title": "Set each Brand's onboarding checklist",
-      "behaviour": "Each Brand has an onboarding checklist that its Sub-accounts see on their home page. The Account edits its steps, starting from business-type templates, turns it off, or links it as a Shared item. A step ticks itself when its setup exists, such as a first Calendar, not when it is merely clicked. Users can skip a step or the whole checklist, and nothing is ever locked. The checklist never sells anything.",
-      "tools": ["onboarding-checklists.get", "onboarding-checklists.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme is in the Brand 'Harbor Digital'",
-          "when": "they add the step 'Connect your phone number' to that Brand's checklist",
-          "then": "Acme's User role sees the step on Acme's home page",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Acme's checklist has 5 open steps",
-          "when": "they skip the whole checklist",
-          "then": "it no longer shows for them, and every module stays usable",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role has view but not manage settings in Clients",
-          "given": "'Harbor Digital' has a checklist",
-          "when": "they add a step to it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' has a checklist",
-          "when": "they add a step with no title",
-          "then": "the error says a step needs a title; nothing changes",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["calendars.calendar.create"],
-          "given": "Acme's checklist has the step 'Create a calendar'",
-          "when": "they create Acme's first Calendar",
-          "then": "the step shows as done without anyone ticking it",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme and Cedar are in 'Harbor Digital'",
-          "when": "they turn the checklist off for 'Harbor Digital'",
-          "then": "neither Acme nor Cedar shows a checklist",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they removed a step from the checklist of 'Harbor Digital'",
-          "when": "they undo",
-          "then": "the step is back for every Sub-account in the Brand",
-          "test": "acceptance/account/onboarding.spec.ts#account.onboarding-checklist.ac7"
-        }
+      "behaviour": "Each Brand has an onboarding checklist that its Sub-accounts see on their home page. The Account edits its steps, starting from business-type templates, turns it off, or links it as a Shared item. A step ticks itself when its setup works, such as a Calendar people can book, not when it is merely clicked; a step the Account wrote with nothing to check is ticked by hand, for everyone there, by someone who may edit the Sub-account. Users can skip a step or the whole checklist, and nothing is ever locked. The checklist never sells anything.",
+      "tools": [
+        "onboarding-checklists.get",
+        "onboarding-checklists.update"
       ]
     },
     {
       "id": "account.report.rollup",
       "title": "Report across chosen clients",
       "behaviour": "Account staff run any report across chosen Sub-accounts in their reach, from the same Metrics each Sub-account's own reports use, so a client's figure is the same in both places. Money and counts are exact, and distinct counts are never added across Sub-accounts. Each Sub-account's figures use its own time zone, and money in different currencies is totalled per currency, never converted. A rollup never includes a Sub-account outside the User's reach.",
-      "tools": ["reports.run"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.list", "reporting.report.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "a report of booked appointments this month",
-          "when": "they run it across Acme and Birch",
-          "then": "it shows a row for each with the same figure as that Sub-account's own report, and a total equal to their sum",
-          "test": "acceptance/account/reports.spec.ts#account.report.rollup.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "via": "rest",
-          "given": "a report of booked appointments this month",
-          "when": "Lee runs it across every client, then names Acme through REST",
-          "then": "the first run covers only Birch and Cedar; the REST call is refused as not found",
-          "test": "acceptance/account/reports.spec.ts#account.report.rollup.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks view in reporting",
-          "given": "a report of booked appointments this month",
-          "when": "they run it across Acme",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/reports.spec.ts#account.report.rollup.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "a report of booked appointments this month",
-          "when": "they run it with no Sub-account chosen",
-          "then": "the error says to choose at least one; nothing runs",
-          "test": "acceptance/account/reports.spec.ts#account.report.rollup.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Birch sells in US dollars and Cedar in euros",
-          "when": "they run won revenue across both",
-          "then": "the total shows one line in US dollars and one in euros, never one mixed sum",
-          "test": "acceptance/account/reports.spec.ts#account.report.rollup.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in reporting",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a report of booked appointments this month",
-          "when": "it runs the report across Acme and Birch",
-          "then": "it gets the same figures as the web",
-          "test": "acceptance/account/reports.spec.ts#account.report.rollup.ac6"
-        }
+      "tools": [
+        "reports.run"
       ]
     },
     {
       "id": "account.report.schedule",
       "title": "Email a client rollup on a schedule",
       "behaviour": "Account staff schedule a rollup across chosen Sub-accounts to be emailed daily, weekly or monthly, like any scheduled report. Each run covers only the Sub-accounts in the requester's reach at that moment, so one removed from their reach drops out, and each Sub-account's figures are the same as in its own reports. A Routine can send a rollup on its sponsor's Grant. Schedules can be paused, changed and deleted, and deleting can be undone.",
-      "tools": ["reports.schedules.create", "reports.schedules.update", "reports.schedules.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.report.rollup", "reporting.report.schedule"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "a rollup of booked appointments across Acme and Birch",
-          "when": "they schedule it weekly on Monday at 08:00 for Sam",
-          "then": "on Monday the captured email to Sam holds the same figures as the rollup run at that time",
-          "test": "acceptance/account/report-schedules.spec.ts#account.report.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Lee scheduled a weekly rollup across Birch and Cedar",
-          "when": "Lee loses reach to Cedar before Monday",
-          "then": "Monday's email covers only Birch",
-          "test": "acceptance/account/report-schedules.spec.ts#account.report.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks view in reporting",
-          "given": "a rollup of booked appointments across Acme",
-          "when": "they schedule it weekly",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/account/report-schedules.spec.ts#account.report.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "a rollup of booked appointments",
-          "when": "they schedule it across a Sub-account id that does not exist",
-          "then": "refused as not found, with the message a missing id answers (another Account's Sub-account answers the same); nothing is saved",
-          "test": "acceptance/account/report-schedules.spec.ts#account.report.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Routine on a Grant from the Owner of Harbor",
-          "principal": "routine", "needs": ["ai.routine.create"],
-          "given": "the Owner asked for the weekly rollup across every client each Friday",
-          "when": "Friday comes",
-          "then": "the Owner receives the email, and the Activity log names the Routine and the Owner",
-          "test": "acceptance/account/report-schedules.spec.ts#account.report.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they deleted a weekly rollup schedule",
-          "when": "they undo",
-          "then": "the schedule is back with the same recipients and next run",
-          "test": "acceptance/account/report-schedules.spec.ts#account.report.schedule.ac6"
-        }
+      "tools": [
+        "reports.schedules.create",
+        "reports.schedules.update",
+        "reports.schedules.delete"
       ]
     },
     {
       "id": "account.revenue",
       "title": "Track revenue from Client plans and reselling",
       "behaviour": "The Account sees what it earns from its clients: monthly recurring revenue, with new, expanded, contracted and lost revenue, trials and failed payments, from Client plans and resold products, per Brand and per currency. Figures come from payment events on the Account's own Payment accounts, are exact, and show how each was worked out. A refund or dispute reduces the month it happens in. Only Sub-accounts in the User's reach count.",
-      "tools": ["revenue.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client-plan.subscribe"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme pays 100 a month and Birch 1,200 a year, both in US dollars",
-          "when": "they open revenue for this month",
-          "then": "monthly recurring revenue is 200, and the breakdown shows how each Sub-account adds to it",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks view in Client plans",
-          "given": "Acme pays for a Client plan",
-          "when": "they open revenue",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac2"
-        },
-        {
-          "id": "ac3", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Acme, Birch and Cedar pay for Client plans",
-          "when": "Lee opens revenue",
-          "then": "only Birch's and Cedar's subscriptions count",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "via": "rest",
-          "given": "Acme pays for a Client plan",
-          "when": "they ask through REST for revenue in a month that has not started",
-          "then": "the error names the month; no server error",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Birch's last payment was refunded today",
-          "when": "they open revenue",
-          "then": "this month's figures drop by the refund, and the breakdown names it",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme's renewal payment failed",
-          "when": "they open revenue",
-          "then": "Acme is listed under failed payments, and stays in monthly recurring revenue until its subscription ends",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in Client plans",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme pays 100 a month",
-          "when": "it asks for this month's recurring revenue",
-          "then": "it gets the same figure and breakdown as the web",
-          "test": "acceptance/account/revenue.spec.ts#account.revenue.ac7"
-        }
+      "tools": [
+        "revenue.get"
       ]
     },
     {
       "id": "account.rebilling.report",
       "title": "See each client's rebilling margin",
       "behaviour": "For each Sub-account in reach, the Account sees usage by kind, such as texts, calls, email and AI, what it cost the Account at our prices, what the client was charged at the Account's prices, and the margin, by day and month. Figures come from usage events and the Wallet ledger, never from the Activity log, and match the ledger exactly. Sub-accounts that are not rebilled show cost only. The line-by-line usage list belongs to the Wallet.",
-      "tools": ["rebilling.report"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.rebill"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Harbor rebills Acme's texts at twice our price, and Acme sent 100 one-part texts today",
-          "when": "they open today's rebilling margin for Acme",
-          "then": "it shows 100 texts, their cost at our price, the charge at twice that, and the margin, matching the ledger",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Acme, Birch and Cedar sent texts today",
-          "when": "Lee opens the rebilling margin",
-          "then": "only Birch and Cedar are listed",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks view in Rebilling",
-          "given": "Acme sent texts today",
-          "when": "they open the rebilling margin",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "via": "cli",
-          "given": "Acme sent texts today",
-          "when": "they ask through the CLI for a usage kind that does not exist",
-          "then": "the error names the kind; no server error",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Harbor does not rebill Cedar, and Cedar sent 10 texts",
-          "when": "they open Cedar's rebilling margin",
-          "then": "it shows the cost of the 10 texts and no client charge",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.report.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Acme's Admin, who is Sub-account staff only",
-          "given": "Harbor rebills Acme's texts",
-          "when": "they open the rebilling margin",
-          "then": "refused; Acme's staff see only Harbor's prices in Acme's usage",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.report.ac6"
-        }
+      "tools": [
+        "rebilling.report"
       ]
     },
     {
       "id": "account.client-plan.create",
       "title": "Build a Client plan",
-      "behaviour": "Account staff build Client plans under a Brand: a monthly or yearly price in the Brand's currency, an optional setup fee and free trial, per-seat pricing, limits on Users and Contacts, the modules switched on, rebilling, and an optional Snapshot applied at sign-up. Coupons give a discount for set periods. A price change applies to new subscribers only; existing ones keep their price until moved explicitly. Changing prices is a payment setting, so assistants need a person's approval.",
-      "tools": ["client-plans.create", "client-plans.update", "client-plans.coupons.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.features"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["snapshots.create"],
-          "given": "the Brand 'Harbor Digital' sells in US dollars",
-          "when": "they create 'Pro' at 99 a month with 3 seats, a 14-day trial, Opportunities and Calendars on, and 'Dental starter' applied at sign-up",
-          "then": "'Pro' is listed under the Brand and offered on its sign-up page",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Client plans",
-          "given": "'Harbor Digital' exists",
-          "when": "they create a Client plan",
-          "then": "refused with the permission error; nothing is created",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' sells in US dollars",
-          "when": "they create a plan with a negative price, and another in a currency the Brand's Payment account cannot take",
-          "then": "each is refused with an error naming the field; nothing is created",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "Acme pays 99 a month for 'Pro'",
-          "when": "they change 'Pro' to 129",
-          "then": "Acme still pays 99, and new sign-ups pay 129",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Pro' exists",
-          "when": "they add the coupon 'LAUNCH50' for half price for 3 months",
-          "then": "a sign-up with it pays half for its first 3 months, then full price",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Client plans",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'Pro' costs 99 a month",
-          "when": "it changes 'Pro' to 129",
-          "then": "the change waits for a person's approval in the Approvals list; the price stays until then",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they changed 'Pro' to 129, and nobody has signed up since",
-          "when": "they undo",
-          "then": "'Pro' costs 99 again",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor", "via": "web",
-          "given": "'Harbor Digital' sells through a ready Payment account",
-          "when": "they create a Client plan on the Account's Client plans screen on the web with every feature ticked, and Acme goes on it",
-          "then": "the plan holds only modules the server lists and leaves none of them out, so no module of Acme is off: Workflows and AI stay on, as the seats read answers and as Acme's menu shows",
-          "test": "acceptance/account/client-plans.spec.ts#account.client-plan.create.ac8"
-        }
+      "behaviour": "Account staff build Client plans under a Brand: a monthly or yearly price in the Brand's currency, an optional setup fee and free trial, per-seat pricing, limits on Users and Contacts, the modules switched on (at least one), rebilling, and an optional Snapshot applied at sign-up. Coupons give a discount for set periods. A price change applies to new subscribers only; existing ones keep their price until moved explicitly. Changing prices is a payment setting, so assistants need a person's approval.",
+      "tools": [
+        "client-plans.create",
+        "client-plans.update",
+        "client-plans.coupons.create"
       ]
     },
     {
       "id": "account.client-plan.subscribe",
       "title": "Sell a Client plan and set up the client",
       "behaviour": "A new client picks a Client plan on its Brand's sign-up page and pays in the provider's hosted checkout. Only once the payment succeeds or the trial starts is the Sub-account created, the plan's Snapshot applied and the client's first User invited. The Account can require its own approval before the Sub-account is created. Account staff can also put an existing Sub-account on a plan, which sends the client a payment request. Card details never reach our servers.",
-      "tools": ["client-plans.checkout", "client-plans.signups.approve", "client-plans.assign"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client-plan.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "a new client, a visitor on the sign-up page of 'Harbor Digital'", "principal": "visitor",
-          "given": "'Pro' applies 'Dental starter' at sign-up",
-          "when": "they choose 'Pro' and pay with the fake provider's success card",
-          "then": "a Sub-account is created in that Brand with the plan's modules and 'Dental starter', its first User is invited by email, and the subscription shows in Harbor's revenue",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "a new client, a visitor on the sign-up page of 'Harbor Digital'", "principal": "visitor",
-          "given": "'Pro' is offered",
-          "when": "they pay with a declined card",
-          "then": "no Sub-account is created and no invite is sent, and the page says the payment failed",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "a new client, a visitor on the sign-up page of 'Harbor Digital'", "principal": "visitor",
-          "approval": true,
-          "given": "Harbor requires its own approval for new sign-ups",
-          "when": "they pay for 'Pro'",
-          "then": "no Sub-account exists until the Admin of Harbor approves the sign-up; then it is created",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["payments.invoice.pay"],
-          "given": "Birch is on no Client plan",
-          "when": "they put Birch on 'Pro'",
-          "then": "Birch's billing contact gets a payment request, and 'Pro' applies to Birch once it is paid",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Harbor User whose custom Role lacks edit in Client plans",
-          "given": "Birch is on no Client plan",
-          "when": "they put Birch on 'Pro'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "a new client, a visitor on the sign-up page of 'Harbor Digital'", "principal": "visitor",
-          "given": "the fake provider reports an unknown outcome for their payment",
-          "when": "the payment later succeeds",
-          "then": "no Sub-account existed meanwhile, and exactly one is created once it succeeds",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Acme is on no Client plan",
-          "when": "Lee puts Acme on 'Pro' by its id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/account/client-plan-signup.spec.ts#account.client-plan.subscribe.ac7"
-        }
+      "tools": [
+        "client-plans.checkout",
+        "client-plans.signups.approve",
+        "client-plans.assign"
       ]
     },
     {
       "id": "account.client-plan.change",
       "title": "Change, discount or cancel a client's plan",
-      "behaviour": "Account staff move a Sub-account to another Client plan of its Brand, seeing the proration before confirming, set a special price for one Sub-account, or cancel. A downgrade switches off modules the new plan lacks but keeps their data, and a Sub-account over a new limit keeps what it has but cannot add more. Cancelling ends the subscription at the period's end and then pauses the Sub-account; nothing is deleted. The business Owner and the verified purchaser who accepted the paid signup invitation can also cancel from business Billing. Other business Admins keep their existing access.",
-      "tools": ["client-plans.change", "client-plans.price-override.set", "client-plans.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client-plan.subscribe"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["opportunities.create"],
-          "given": "Acme is on 'Pro', which has Opportunities, and holds 30 Opportunities",
-          "when": "they move Acme to 'Basic', which does not",
-          "then": "the preview showed the proration; afterwards Opportunities is off for Acme and the 30 Opportunities are kept",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme has 5 Users and 'Basic' allows 3",
-          "when": "they move Acme to 'Basic', and Acme's Admin then adds a User",
-          "then": "the 5 Users keep working, and the new User is refused with an error naming the limit",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme and Birch are on 'Pro' at 99",
-          "when": "they set a special price of 79 for Acme",
-          "then": "Acme's next renewal charges 79, and Birch's price is unchanged",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme is on 'Pro'",
-          "when": "they cancel Acme's plan",
-          "then": "Acme stays active until the period ends, then is paused with its data kept",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Harbor User whose custom Role lacks edit in Client plans",
-          "given": "Acme is on 'Pro'",
-          "when": "they move Acme to 'Basic'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Owner of Harbor",
-          "needs": ["brands.create"],
-          "given": "'Clinic' belongs to the Brand 'Bay', and Acme is in 'Harbor Digital'",
-          "when": "they move Acme to 'Clinic'",
-          "then": "refused, saying Acme can use only its own Brand's plans",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Acme's Owner",
-          "given": "Acme is on 'Pro'",
-          "when": "they cancel from Acme's billing page and confirm the cancellation steps Harbor set",
-          "then": "the plan ends at the period's end, and Harbor's revenue shows the coming cancellation",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with edit in Client plans",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme is on 'Pro' at 99",
-          "when": "it sets a special price of 79 for Acme",
-          "then": "the change waits for a person's approval in the Approvals list; Acme's price stays until then",
-          "test": "acceptance/account/client-plan-change.spec.ts#account.client-plan.change.ac8"
-        }
+      "behaviour": "Account staff move a Sub-account to another Client plan of its Brand, seeing the charge or credit and the new price before confirming, set a special price for one Sub-account, or cancel. A declined card changes nothing. A downgrade switches off modules the new plan lacks but keeps their data, and a Sub-account over a new limit keeps what it has but cannot add more. Cancelling ends it at the period's end, then pauses the Sub-account; nothing is deleted. The business Owner and the verified purchaser who accepted the paid signup invitation can also cancel from business Billing.",
+      "tools": [
+        "client-plans.change.preview",
+        "client-plans.change",
+        "client-plans.price-override.set",
+        "client-plans.cancel"
       ]
     },
     {
       "id": "account.client-plan.seats",
       "title": "Enforce a Client plan's seats and limits",
       "behaviour": "A Client plan's limits on Users and Contacts hold on every surface. On a plan with a fixed number of seats, adding a User beyond it is refused with the limit named. On a per-seat plan, adding a User shows the extra charge first and adds a seat to the subscription; removing one takes effect at the next renewal. The platform sets no limit of its own, so a Sub-account on no Client plan never meets one.",
-      "tools": ["users.invite", "client-plans.seats.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client-plan.subscribe"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme is on the per-seat plan 'Team' with 3 Users",
-          "when": "they add a fourth User",
-          "then": "the extra charge shows before they confirm; afterwards the User is added and Acme's subscription has 4 seats",
-          "test": "acceptance/account/client-plan-seats.spec.ts#account.client-plan.seats.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Acme is on 'Pro' with its 3 seats used",
-          "when": "they add a fourth User on the web, through REST and through MCP",
-          "then": "each is refused with an error naming the 3-seat limit",
-          "test": "acceptance/account/client-plan-seats.spec.ts#account.client-plan.seats.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "needs": ["contacts.create"],
-          "given": "'Pro' allows 200 Contacts, and Acme holds 200",
-          "when": "they add a Contact",
-          "then": "refused with an error naming the Contact limit; nothing is written",
-          "test": "acceptance/account/client-plan-seats.spec.ts#account.client-plan.seats.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role",
-          "given": "Acme is on 'Team'",
-          "when": "they add a User to Acme",
-          "then": "refused with the permission error; no seat is added",
-          "test": "acceptance/account/client-plan-seats.spec.ts#account.client-plan.seats.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme is on 'Team' with 4 seats",
-          "when": "they remove a User",
-          "then": "the User loses access at once, and the subscription drops to 3 seats at the next renewal",
-          "test": "acceptance/account/client-plan-seats.spec.ts#account.client-plan.seats.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from Acme's Admin with a spending cap of 10 US dollars",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme is on 'Team', where a seat costs 25 a month",
-          "when": "it adds a User",
-          "then": "the User is not added; the request waits for a person's approval in the Approvals list, because the charge is above its cap",
-          "test": "acceptance/account/client-plan-seats.spec.ts#account.client-plan.seats.ac6"
-        }
+      "tools": [
+        "users.invite",
+        "client-plans.seats.get"
       ]
     },
     {
       "id": "account.client-plan.payment-account",
       "title": "Choose the Payment account a Brand sells through",
       "behaviour": "Each Brand sells its Client plans, resold products and Sub-account Wallet top-ups through one of the Account's Payment accounts, from any provider. Switching sends new sales to the new account, while existing subscriptions, refunds and past payments stay with the account that took them until a subscription is moved explicitly. Changing it is a payment setting, so assistants need a person's approval.",
-      "tools": ["brands.payment-account.set", "client-plans.subscriptions.move"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client-plan.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["payments.account.connect", "account.client-plan.subscribe"],
-          "given": "Harbor connected a second Payment account, and Acme pays for 'Pro' through the first",
-          "when": "they switch 'Harbor Digital' to the second",
-          "then": "the next sign-up is paid through the second, and Acme's renewal still goes through the first",
-          "test": "acceptance/account/payment-account.spec.ts#account.client-plan.payment-account.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["payments.account.connect", "account.client-plan.subscribe"],
-          "given": "Acme pays for 'Pro' through Harbor's first Payment account, and the Brand now sells through the second",
-          "when": "they move Acme's subscription to the second",
-          "then": "Acme's next renewal is charged there, and its past payments stay with the first",
-          "test": "acceptance/account/payment-account.spec.ts#account.client-plan.payment-account.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Client plans",
-          "given": "'Harbor Digital' sells through Harbor's Payment account",
-          "when": "they switch the Brand to another Payment account",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/payment-account.spec.ts#account.client-plan.payment-account.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor started connecting a second Payment account but did not finish",
-          "when": "they choose it for 'Harbor Digital'",
-          "then": "the error names the Payment account; the Brand keeps its current one",
-          "test": "acceptance/account/payment-account.spec.ts#account.client-plan.payment-account.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Client plans",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'Harbor Digital' sells through Harbor's Payment account",
-          "when": "it switches the Brand to another Payment account",
-          "then": "the switch waits for a person's approval in the Approvals list; nothing changes until then",
-          "test": "acceptance/account/payment-account.spec.ts#account.client-plan.payment-account.ac5"
-        }
+      "tools": [
+        "brands.payment-account.set",
+        "client-plans.subscriptions.move"
       ]
     },
     {
       "id": "account.rebilling.set",
       "title": "Set rebilling and markup for clients",
-      "behaviour": "For each kind of usage, such as texts, calls, email, AI and numbers, the Account chooses whether a client pays for it and at what markup on our price, per Brand, Client plan or Sub-account, the most specific winning, and the currency each Sub-account is charged in, which cannot change while its Sub-account Wallet holds money. A change applies to usage after it, never before, and markup below our price is refused. Rebilling needs a Payment account set so the provider, not us, carries negative balances. The Wallet charges at these settings. Assistants need a person's approval to change them.",
-      "tools": ["rebilling.set", "rebilling.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme is not rebilled",
-          "when": "they rebill Acme's texts at twice our price",
-          "then": "Acme's price list shows texts at twice our price, and the Activity log names the Owner with the before and after settings",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "'Pro' rebills texts at twice our price, and Acme and Birch are on 'Pro'",
-          "when": "they set Acme alone to one and a half times",
-          "then": "Acme's price list shows one and a half times our price, and Birch's still shows twice",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Rebilling",
-          "given": "Acme is not rebilled",
-          "when": "they rebill Acme's texts",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme is not rebilled",
-          "when": "they set Acme's text markup below our price",
-          "then": "refused, saying the markup must be at least our price; nothing changes",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor's Payment account is set so that we would carry its negative balances",
-          "when": "they rebill Acme's texts",
-          "then": "refused, naming the setting to change; rebilling stays off",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Rebilling",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme's texts are rebilled at twice our price",
-          "when": "it sets Acme's text markup to three times",
-          "then": "the change waits for a person's approval in the Approvals list, because it is a payment setting; nothing changes until then",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they changed Acme's text markup from twice to three times",
-          "when": "they undo",
-          "then": "Acme's price list shows twice our price again, and the undo is logged",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac7"
-        },
-        {
-          "id": "ac8", "kind": "failure", "as": "Owner of Harbor",
-          "needs": ["wallet.client.topup"],
-          "given": "Harbor rebills Acme in USD, and Acme's Sub-account Wallet holds USD",
-          "when": "they switch Acme's rebilling currency to EUR",
-          "then": "refused while the Sub-account Wallet holds money; the error says so, and nothing changes",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.set.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Owner of Harbor", "via": "web",
-          "given": "Birch's email is not rebilled, and Birch's rebilling is open on the web, on its page among Harbor's clients",
-          "when": "they type a markup of one and a half times on the email line on the web and switch the line on",
-          "then": "the page sends one change, rebilling Birch's email at that markup, and the line reads on",
-          "test": "acceptance/account/client-rebilling.spec.ts#account.rebilling.set.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Owner of Harbor", "via": "web",
-          "given": "Birch's phone numbers are rebilled at one and a half times",
-          "when": "they change the markup to two and a half times on the web and leave the box",
-          "then": "the page sends one change with the new markup, and the line's client price follows it",
-          "test": "acceptance/account/client-rebilling.spec.ts#account.rebilling.set.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Owner of Harbor", "via": "web",
-          "given": "Birch's email and calls are both rebilled",
-          "when": "they switch the email line off on the web",
-          "then": "the page sends one change, for Birch's email alone, and every other line reads as it was",
-          "test": "acceptance/account/client-rebilling.spec.ts#account.rebilling.set.ac11"
-        },
-        {
-          "id": "ac12", "kind": "failure", "as": "Owner of Harbor", "via": "web",
-          "given": "Harbor's Payment account is set so that we would carry its negative balances",
-          "when": "they switch Birch's email line on on the web",
-          "then": "refused, the page saying why in plain words, and the line stays off",
-          "test": "acceptance/account/client-rebilling.spec.ts#account.rebilling.set.ac12"
-        },
-        {
-          "id": "ac13", "kind": "edge", "as": "Owner of Harbor", "via": "web",
-          "given": "Birch's email is rebilled at one and a half times, an email costing a fraction of a cent",
-          "when": "they read the email line on the web, change its markup to two and a half times and leave the box",
-          "then": "what Harbor pays and what the client pays both show their significant digits, never as zero, and the client price changes with the markup",
-          "test": "acceptance/account/client-rebilling.spec.ts#account.rebilling.set.ac13"
-        }
+      "behaviour": "For texts, calls, email, AI, phone numbers and texting registrations, the Account chooses whether a client pays and at what markup on our price, per Brand, Client plan or Sub-account, the most specific winning, and the currency, which cannot change while the Sub-account Wallet holds money. Registrations with no setting are at cost where numbers are rebilled. A change applies to usage after it, never before; below our price the Account pays the difference. Rebilling needs a Payment account whose provider, not us, carries negative balances. Assistants need a person's approval.",
+      "tools": [
+        "rebilling.set",
+        "rebilling.set.preview",
+        "rebilling.get"
       ]
     },
     {
       "id": "account.rebilling.clear",
       "title": "Clear a client's own rebilling setting",
-      "behaviour": "For one kind of usage, the Account removes a Sub-account's own rebilling setting, so the Sub-account follows its Client plan's setting again, or its Brand's when the plan holds none, at once: in its price list, in the list of every client and in what the Wallet charges next. Clearing a Sub-account that holds no setting of its own for the kind changes nothing. The currency the Sub-account is charged in stays. Undo puts the own setting back. Assistants need a person's approval.",
-      "tools": ["rebilling.clear"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.rebilling.set"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "'Pro' rebills texts at twice our price, Acme is on 'Pro', and Acme's own texts are set to one and a half times",
-          "when": "they clear Acme's own setting for texts",
-          "then": "the answer and Acme's price list show texts at twice our price, from its Client plan, and the Activity log names the Owner with Acme's own setting before and nothing after",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Cedar holds no setting of its own for calls",
-          "when": "they clear Cedar's own setting for calls",
-          "then": "it succeeds with Cedar's calls line as it was; nothing changes and nothing is logged",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' rebills email at twice our price, and Cedar's own email is set to twice our price too",
-          "when": "they clear Cedar's own setting for email",
-          "then": "it is a change though the price is the same: Cedar's email now follows the Brand, and one Activity log entry records it",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Rebilling",
-          "given": "Acme's own texts are rebilled at twice our price",
-          "when": "they clear Acme's own setting for texts",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Rebilling",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme's own texts are rebilled at twice our price",
-          "when": "it clears Acme's own setting for texts",
-          "then": "the change waits for a person's approval in the Approvals list, because it is a payment setting; nothing changes until then",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme is a Sub-account of Harbor",
-          "when": "they clear the texts setting of a Sub-account that does not exist, then of Juniper's Sub-account",
-          "then": "each is refused as not found, exactly alike; nothing changes",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they cleared Acme's own setting for texts, which was three times our price",
-          "when": "they undo",
-          "then": "Acme's price list shows texts at three times our price from its own setting again, and the undo is logged",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["wallet.client.topup"],
-          "given": "Harbor rebills Acme's texts in USD by Acme's own setting, its only one, and Acme's Sub-account Wallet holds USD",
-          "when": "they clear Acme's own setting for texts, then set Acme's texts again without naming a currency",
-          "then": "Acme's rebilling currency is USD after the clear and after the new setting",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.clear.ac8"
-        }
+      "behaviour": "For one kind of usage, the Account removes a Sub-account's own rebilling setting, so the Sub-account follows its Client plan's setting again, or its Brand's when the plan holds none, at once: in its price list, in the list of every client and in what the Wallet charges next. Clearing a Sub-account that holds no setting of its own for the kind changes nothing. The currency the Sub-account is charged in stays. The setting of a Client plan or a Brand is removed the same way: it then holds none, as before its first. Assistants need a person's approval.",
+      "tools": [
+        "rebilling.clear"
       ]
     },
     {
       "id": "account.rebilling.defaults",
       "title": "See a Brand's or Client plan's rebilling default",
-      "behaviour": "For a Brand or a Client plan, the Account sees what that Brand or Client plan itself holds for each kind of usage, texts, calls, email, AI and numbers: nothing set, set not to rebill, or rebilled at its markup. It shows the setting held there, never the one that wins for a Sub-account, so a Client plan with nothing set for a kind shows nothing set even when its Brand rebills that kind. A Sub-account's own list is its price list.",
-      "tools": ["rebilling.defaults.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.rebilling.set"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' rebills texts at twice our price and holds no other rebilling setting",
-          "when": "they read the rebilling default of 'Harbor Digital'",
-          "then": "it lists texts, calls, email, AI and numbers: texts rebilled at twice our price, and each other kind as not set",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.create"],
-          "given": "'Harbor Digital' rebills texts and calls at twice our price, and 'Pro' is set not to rebill texts and holds nothing for calls",
-          "when": "they read the rebilling default of 'Pro'",
-          "then": "texts show as set not to rebill, with no markup, and calls as not set, not as the Brand's",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks view in Rebilling",
-          "given": "'Harbor Digital' rebills texts",
-          "when": "they read the rebilling default of 'Harbor Digital'",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Acme's Admin, who is Sub-account staff only",
-          "given": "'Harbor Digital' rebills texts",
-          "when": "they read the rebilling default of 'Harbor Digital'",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme is a Sub-account of Harbor",
-          "when": "they read the rebilling default naming Acme as the target",
-          "then": "refused as invalid, naming the target; a Sub-account's list is its price list",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Owner of Harbor",
-          "given": "Juniper has a Brand of its own",
-          "when": "they read the rebilling default of Juniper's Brand, and of a Client plan that does not exist",
-          "then": "each is refused as not found, exactly alike",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they changed the text markup of 'Harbor Digital' from twice to three times our price",
-          "when": "they undo",
-          "then": "the rebilling default of 'Harbor Digital' shows texts at twice our price again",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.defaults.ac7"
-        }
+      "behaviour": "For a Brand or a Client plan, the Account sees what that Brand or Client plan itself holds for texts, calls, email, AI, phone numbers and texting registrations: nothing set, set not to rebill, or rebilled at its markup, with every price a kind stands for. It shows the setting held there, never the one that wins for a Sub-account, so a Client plan with nothing set for a kind shows nothing set even when its Brand rebills that kind. A Sub-account's own list is its price list.",
+      "tools": [
+        "rebilling.defaults.get",
+        "rebilling.prices.list"
       ]
     },
     {
       "id": "account.rebilling.list",
       "title": "See every client's rebilling for one kind of usage",
       "behaviour": "For one kind of usage, the Account lists every Sub-account in its reach by name with what that client is charged: whether the kind is rebilled, the markup, the Account's price, our price, and whether the setting is the Sub-account's own, its Client plan's or its Brand's. Each row is exactly that kind's line of the Sub-account's price list. The list can be searched by name and read a page at a time, with a count of every match. Sub-accounts in the trash are left out.",
-      "tools": ["rebilling.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.rebilling.set"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "'Harbor Digital' rebills texts at twice our price, 'Pro' rebills them at three times with Birch on 'Pro', and Acme's own texts are set to one and a half times",
-          "when": "they list the rebilling of texts",
-          "then": "Acme, Birch and Cedar are listed in name order, each with exactly the texts line of its own price list: Acme's from its own setting, Birch's from its Client plan, Cedar's from the Brand, and Birch's row names 'Pro'",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "nothing rebills email",
-          "when": "they list the rebilling of email",
-          "then": "every client is listed as not rebilled, with our price, no price of the Account's, and no setting it follows",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "'Harbor Digital' rebills texts",
-          "when": "Lee lists the rebilling of texts",
-          "then": "only Birch and Cedar are listed, and the count is 2",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role lacks view in Rebilling",
-          "given": "'Harbor Digital' rebills texts",
-          "when": "they list the rebilling of texts",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Acme's Admin, who is Sub-account staff only",
-          "given": "'Harbor Digital' rebills texts",
-          "when": "they list the rebilling of texts",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme, Birch and Cedar are clients of Harbor",
-          "when": "they list the rebilling of a kind of usage that does not exist, then of texts with a page of 0 and a page of 201",
-          "then": "each is refused as invalid, naming the kind or the page size",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme, Birch and Cedar are clients of Harbor",
-          "when": "they list the rebilling of texts one client a page, then search it for 'bir'",
-          "then": "the first page holds Acme alone with a count of every client and a cursor that leads to Birch; the search lists Birch alone with a count of 1",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.client.delete"],
-          "given": "a client of Harbor is in the trash",
-          "when": "they list the rebilling of texts",
-          "then": "the client in the trash is not listed or counted",
-          "test": "acceptance/account/rebilling.spec.ts#account.rebilling.list.ac8"
-        }
+      "tools": [
+        "rebilling.list"
       ]
     },
     {
       "id": "account.reselling.price",
       "title": "Resell our products to clients at your price",
-      "behaviour": "The Account picks which of our paid products it resells to its clients, such as a branded app, and sets each one's price per Brand. Clients see only the Account's price and Brand, never ours or our name. The Account is charged our price, and the client pays the Account through the Brand's Payment account. A price change applies from each client's next billing period. Things that are not products, such as Wallet top-ups, cannot be resold.",
-      "tools": ["reselling.products.list", "reselling.price.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme is in 'Harbor Digital'",
-          "when": "they resell the branded app to that Brand's clients at 49 a month",
-          "then": "Acme's billing page offers it at 49 under the Brand, with no mention of our price or name",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.price.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Reselling",
-          "given": "'Harbor Digital' exists",
-          "when": "they set a resale price for the branded app",
-          "then": "refused with the permission error",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.price.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' sells in US dollars",
-          "when": "they set a negative price, then a price in a currency the Brand does not sell in",
-          "then": "each is refused with an error naming the field",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.price.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' exists",
-          "when": "they try to resell Wallet top-ups",
-          "then": "refused, saying it cannot be resold",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.price.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.reselling.subscribe"],
-          "given": "Acme pays 49 a month for the branded app",
-          "when": "they change the price to 59",
-          "then": "Acme pays 49 until its next billing period, then 59",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.price.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they changed the branded app's price to 59 a minute ago",
-          "when": "they undo",
-          "then": "the price is 49 again",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.price.ac6"
-        }
+      "behaviour": "The Account picks which of our paid products it resells to its clients and sets each one's price per Brand. Clients see only the Account's price and Brand, never ours or our name. The Account is charged our price (for a year, twelve monthly ones), and the client pays the Account through the Brand's Payment account. A price change applies from each client's next billing period. A client whose payment provider has not confirmed it is named in Needs attention until it does. Things that are not products, such as Wallet top-ups, cannot be resold.",
+      "tools": [
+        "reselling.products.list",
+        "reselling.price.set"
       ]
     },
     {
       "id": "account.reselling.subscribe",
       "title": "A client buys, renews and cancels a resold product",
-      "behaviour": "A client's Admin buys a resold product from the Sub-account's billing page and pays the Account in the hosted checkout. The product switches on only after the payment succeeds, and we charge the Account our price. A failed renewal is retried on the provider's schedule and shows in the client's Needs attention with a fix; if retries run out, the product switches off. Clients cancel in the app, effective at the period's end. Each sale shows in the Account's revenue.",
-      "tools": ["reselling.subscribe", "reselling.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.reselling.price"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Harbor resells the branded app at 49 a month",
-          "when": "they buy it with the fake provider's success card",
-          "then": "the branded app is on for Acme, Harbor is charged our price, and the sale shows in Harbor's revenue",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.subscribe.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Harbor resells the branded app at 49 a month",
-          "when": "they buy it with a declined card",
-          "then": "the branded app stays off, and no charge reaches Harbor",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.subscribe.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "Acme's renewal for the branded app fails",
-          "when": "the retries run out",
-          "then": "Acme's Needs attention showed the failed payment with a fix meanwhile, and the product is now off",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.subscribe.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Admin role",
-          "given": "Acme pays for the branded app",
-          "when": "they cancel it",
-          "then": "it stays on until the period ends, then switches off",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.subscribe.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role",
-          "given": "Harbor resells the branded app",
-          "when": "they buy it from Acme's billing page",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.subscribe.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from Acme's Admin with a spending cap of 20 US dollars",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Harbor resells the branded app at 49 a month",
-          "when": "it buys the branded app",
-          "then": "no payment is taken; the purchase waits for a person's approval in the Approvals list, because it is above its Grant's cap",
-          "test": "acceptance/account/reselling.spec.ts#account.reselling.subscribe.ac6"
-        }
+      "behaviour": "A client's Admin buys a resold product from the Sub-account's billing page and pays the Account in the hosted checkout. The product switches on once the payment succeeds, and we charge the Account our price. A failed renewal is retried and shows in the client's Needs attention with the bank's reason, the next try and a fix; if retries run out, the product switches off. Clients, or the Account for them, cancel in the app, at the period's end; for a deleted Sub-account, which Needs attention names while it is still charged, at once. Each sale shows in the Account's revenue.",
+      "tools": [
+        "reselling.subscribe",
+        "reselling.cancel",
+        "reselling.subscriptions.cancel"
       ]
     },
     {
       "id": "account.handover.start",
-      "title": "Offer a Sub-account to another Account",
-      "behaviour": "An Account's Owner offers one Sub-account to another Account, which must accept; unless the Account has locked handovers, the Sub-account's own Owner can ask for the same. A preview lists what moves (Records, setup, files, history, Members, its own staff and sending business) and what stays (Account staff, links to Shared items, Account-level Apps, past payments). Nothing moves before acceptance, and the offer can be withdrawn. A lock never stops a client exporting its data.",
-      "tools": ["handovers.start", "handovers.cancel", "handovers.lock.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Birch is one of Harbor's Sub-accounts",
-          "when": "they offer Birch to Kestrel",
-          "then": "Kestrel's Owner sees the offer with the preview of what moves and what stays; nothing has moved, and both Activity logs record the offer",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Birch's Owner",
-          "given": "Harbor has not locked handovers",
-          "when": "they ask to move Birch to Kestrel",
-          "then": "Kestrel's Owner sees the request, and the Owner of Harbor gets a Notification",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Birch's Owner",
-          "needs": ["platform.privacy.export"],
-          "given": "Harbor has locked handovers",
-          "when": "they ask to move Birch to Kestrel",
-          "then": "refused, saying Harbor manages handovers; Birch's data export is still offered",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Sam, a Harbor User with edit in Clients",
-          "given": "Acme is one of Harbor's Sub-accounts",
-          "when": "Sam offers Acme to Kestrel",
-          "then": "refused; only the Owner can offer a Sub-account",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Birch is one of Harbor's Sub-accounts",
-          "when": "they offer Birch to an Account id that does not exist",
-          "then": "the error names the Account; nothing changes",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Birch is one of Harbor's Sub-accounts",
-          "when": "it offers Birch to Kestrel",
-          "then": "the offer waits for a person's approval in the Approvals list; Kestrel sees nothing until then",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they offered Birch to Kestrel an hour ago",
-          "when": "they withdraw the offer",
-          "then": "Kestrel no longer sees it, and nothing moved",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Kestrel's Owner",
-          "given": "Harbor offered Birch to Kestrel",
-          "when": "they read Birch's Contacts before accepting",
-          "then": "not found",
-          "test": "acceptance/account/handover.spec.ts#account.handover.start.ac8"
-        }
+      "title": "Hand a Sub-account over",
+      "behaviour": "An Account's Owner offers one Sub-account to an email address for 14 days. The offer belongs to whoever has confirmed that address: an emailed link opens it. An offer can name a known Account by its id instead. A new offer replaces the one before; deleting the Sub-account ends it. Unless the Account has locked handovers, the Sub-account's own Owner can ask for the same. Only the Account reads its own list. Nothing moves before acceptance; the offer can be withdrawn or declined, and the other side is told. An agent's answer waits for a person. A lock never stops a client exporting its data.",
+      "tools": [
+        "handovers.start",
+        "handovers.cancel",
+        "handovers.link.send",
+        "handovers.lock.set"
       ]
     },
     {
       "id": "account.handover.complete",
       "title": "Accept a Sub-account from another Account",
-      "behaviour": "When the receiving Account's Owner accepts, the Sub-account moves whole in one job: Records, files, setup, history and Activity log, Members with their passwords, and its own staff as Users of the new Account. A staff member who also works in another Sub-account of the old Account is copied, keeping that work. Passkeys and two-factor sign-in are set up again. Linked Shared items become local copies, Apps on it stop until the new Account approves them again, and past payments stay with the account that took them.",
-      "tools": ["handovers.accept", "handovers.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.handover.start"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kestrel's Owner",
-          "given": "Harbor offered Birch to Kestrel",
-          "when": "they accept",
-          "then": "Birch is in Kestrel's client list with its 200 Contacts and setup, leaves Harbor's client list, reports and switcher, and both Activity logs record the handover",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Kestrel's Owner",
-          "given": "Harbor offered Birch, and Birch's Admin also works in Cedar",
-          "when": "they accept Birch",
-          "then": "Birch's Admin signs in to Kestrel for Birch and still to Harbor for Cedar",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Kestrel's Owner",
-          "given": "Harbor offered Birch, and Lee, a Harbor User, reaches Birch",
-          "when": "they accept Birch",
-          "then": "Lee can no longer reach Birch and is not copied to Kestrel",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Kestrel's Owner",
-          "needs": ["memberships.member.add"],
-          "given": "Harbor offered Birch, whose Client portal has a Member",
-          "when": "they accept Birch, and the Member signs in",
-          "then": "the Member's password still works, and they are asked to set up two-factor sign-in again",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Kestrel's Owner",
-          "given": "Birch follows Harbor's Shared item 'Missed call text back', and an App is installed on Birch",
-          "when": "they accept Birch",
-          "then": "Birch keeps a local copy that no longer follows Harbor, and the App stops until a Kestrel Admin approves it again",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Kestrel's Owner",
-          "given": "Birch's Sub-account Wallet holds a balance Harbor has not settled with its client",
-          "when": "they accept",
-          "then": "refused, naming the unsettled balance; nothing moves",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Kestrel's Admin",
-          "given": "Harbor offered Birch to Kestrel",
-          "when": "they accept the offer",
-          "then": "refused; only Kestrel's Owner can accept",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Kestrel's Owner",
-          "needs": ["consent.opt-out", "conversations.send"],
-          "given": "Zygmunt replied STOP to Birch before the handover, and Birch's sending business is its own",
-          "when": "they accept Birch, and a User sends Zygmunt an SMS",
-          "then": "the SMS is blocked by the same opt-out",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Kestrel accepted Birch",
-          "when": "they try to undo the handover from Harbor's Activity log",
-          "then": "the tool says a handover cannot be undone and that Kestrel can offer Birch back; nothing changes",
-          "test": "acceptance/account/handover.spec.ts#account.handover.complete.ac9"
-        }
+      "behaviour": "Whoever has confirmed the address an offer was sent to accepts it from its link, as their Account's Owner; anyone without one makes it with that address first. A Plan without room asks: a bigger Plan, or the place of their business. The Sub-account moves whole: Records, files, setup, history and Activity log, Members with their passwords, and its own staff as Users of the new Account, copied if they also work elsewhere in the old one. Two-factor sign-in is set up again, Shared items become local copies, Apps wait to be approved again, and past payments stay with the account that took them.",
+      "tools": [
+        "handovers.accept",
+        "handovers.get",
+        "handovers.open",
+        "handovers.offered"
       ]
     },
     {
       "id": "account.close",
       "title": "Close an Account",
-      "behaviour": "An Account's Owner closes the whole Account after typing its name. Client plan subscriptions must be cancelled and handovers finished first. Closing signs out its staff and Members, pauses every Sub-account and stops all sending and billing at once. Before confirming, the Owner is offered each Sub-account's data export and told that Wallet money is not refunded. For 30 days the Owner can reopen it whole; after that it is purged, keeping the financial records and opt-outs the law requires. For assistants, closing always needs a person's approval.",
-      "tools": ["accounts.close", "accounts.reopen"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["account.client.pause"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Juniper",
-          "given": "Juniper has no Client plan subscription",
-          "when": "they close Juniper, typing its name to confirm",
-          "then": "Juniper's staff are signed out, nothing more is sent or billed, the Account shows as closed with its purge date 30 days away, and the Activity log names the Owner",
-          "test": "acceptance/account/close.spec.ts#account.close.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Admin of Harbor",
-          "given": "Harbor is open",
-          "when": "they close Harbor",
-          "then": "refused; only an Owner can close an Account, and nothing changes",
-          "test": "acceptance/account/close.spec.ts#account.close.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "Birch pays for a Client plan",
-          "when": "they close Harbor",
-          "then": "refused, naming Birch's subscription to cancel first; nothing changes",
-          "test": "acceptance/account/close.spec.ts#account.close.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Juniper",
-          "given": "Juniper is open",
-          "when": "they close it with the wrong name typed",
-          "then": "refused; nothing changes",
-          "test": "acceptance/account/close.spec.ts#account.close.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Juniper with full access",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Juniper is open",
-          "when": "it closes Juniper",
-          "then": "the close waits for a person's approval in the Approvals list, and Juniper stays open until someone approves",
-          "test": "acceptance/account/close.spec.ts#account.close.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Juniper",
-          "needs": ["platform.privacy.export"],
-          "given": "Juniper holds unused Wallet balance and has never exported its data",
-          "when": "they start closing Juniper",
-          "then": "before the confirm button, the screen offers the data export and says the Wallet balance will not be refunded",
-          "test": "acceptance/account/close.spec.ts#account.close.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Juniper",
-          "given": "they closed Juniper 10 days ago",
-          "when": "they reopen it",
-          "then": "Juniper is back with its data, settings and Wallet balance, its Sub-account still paused, and the reopening is logged",
-          "test": "acceptance/account/close.spec.ts#account.close.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Juniper",
-          "given": "Juniper was closed 31 days ago",
-          "when": "they try to reopen it",
-          "then": "it cannot be reopened; only the financial records and opt-outs the law requires remain",
-          "test": "acceptance/account/close.spec.ts#account.close.ac8"
-        }
+      "behaviour": "An Owner closes the Account by typing its name. Client plans and resold products must be cancelled and handovers finished first; ads made here that still run are listed and paused, unless the Owner lets them go on. Closing signs out staff and Members, pauses every Sub-account and stops all sending and billing. Before it, the Owner is offered a data export and told that Wallet money is not refunded. For 30 days the Owner can reopen it; then its phone numbers are given up and it is purged, but for the financial records and opt-outs the law requires. Assistants always need a person's approval.",
+      "tools": [
+        "accounts.close",
+        "accounts.reopen",
+        "ad-campaigns.running"
       ]
     },
     {
       "id": "account.create",
       "title": "Create an Account for a new customer",
       "behaviour": "Our Operators create an Account from its name and its Owner's email. One call makes the Account, its default Brand under its name with an app host of its own, its sign-in instance, its Wallet at zero and an email inviting the Owner, whose link works for 7 days. The same Owner email again answers the Account made first and changes nothing. To anyone but an Operator the tool answers as one that does not exist. A new Account keeps the new-Account limits and sees nothing of any other. Sign-ups (account.signup) create through the same path.",
-      "tools": ["accounts.create"],
-      "surfaces": ["rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "no Account is named 'Dunmore Digital'",
-          "when": "they create the Account 'Dunmore Digital' for owner@dunmore.example",
-          "then": "the Account exists with its default Brand 'Dunmore Digital' on an app host of its own with its sign-in clients, its Wallet at zero, and one email to owner@dunmore.example with an invitation link; one Activity log entry names the Operator",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "visitor holding the invitation to owner@dunmore.example",
-          "principal": "visitor",
-          "given": "the Operator created 'Dunmore Digital' for that email",
-          "when": "they open the invitation and accept it, setting a password",
-          "then": "they are the Owner of 'Dunmore Digital', reaching all of it, and its client list is empty",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Owner of Harbor",
-          "given": "Harbor is open",
-          "when": "they create an Account",
-          "then": "refused exactly as a tool that does not exist (not found); no Account, Brand, Wallet or email is made",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "'Dunmore Digital' was created for owner@dunmore.example",
-          "when": "they create it again for owner@dunmore.example, under any name",
-          "then": "it answers the Account made first: no second Account, Brand, invitation, email or Activity log entry",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "no Account is named 'Dunmore Digital'",
-          "when": "they create it with the owner email 'not-an-email', or with an empty name",
-          "then": "refused as invalid input naming the field; nothing is made",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Owner of 'Dunmore Digital', newly created",
-          "given": "Harbor and Juniper hold Sub-accounts, Contacts, Brands and Users",
-          "when": "they list clients, Brands and Users, and open Acme's id",
-          "then": "they see only their own Account, and Acme's id answers not found, as a missing one does; Harbor's Owner sees nothing of 'Dunmore Digital' either",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of 'Dunmore Digital', newly created",
-          "needs": ["phone.number.buy"],
-          "given": "the Account is a day old",
-          "when": "they buy an 11th phone number",
-          "then": "refused naming the new-Account limit of 10 numbers for 30 days, as every new Account's is",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with full access",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor is open",
-          "when": "it creates an Account",
-          "then": "refused exactly as a tool that does not exist (not found); nothing is made",
-          "test": "acceptance/account/accounts-create.spec.ts#account.create.ac8"
-        }
+      "tools": [
+        "accounts.create"
       ]
     },
     {
       "id": "account.first-run",
       "title": "Create the first Account on a self-hosted install",
       "behaviour": "A self-hosted install with no Account opens a first-run page on its own host: the installer gives the install's setup token (MADOS_SETUP_TOKEN), the Account's name, their email and a password, and becomes the Owner of the install's first Account, made through the same path as account.create, signed in and landing in it. Once any Account exists the first-run page is closed for good: it answers exactly as a page that does not exist and makes nothing.",
-      "tools": ["accounts.first-run"],
-      "surfaces": ["web", "rest"],
-      "dependsOn": ["account.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on an empty install's own host",
-          "principal": "visitor",
-          "given": "no Account at all",
-          "when": "they complete the first-run page for 'Northwind Digital' with pat@northwind.example and a password",
-          "then": "'Northwind Digital' exists with them as its Owner, its default Brand, sign-in instance and Wallet at zero, and they are signed in on its app host",
-          "test": "acceptance/account/accounts-create.spec.ts#account.first-run.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "visitor on the install's own host",
-          "principal": "visitor",
-          "given": "the install holds an Account (Harbor)",
-          "when": "they complete the first-run page",
-          "then": "not found, exactly as a page that does not exist; no Account is made",
-          "test": "acceptance/account/accounts-create.spec.ts#account.first-run.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor on the install's own host",
-          "principal": "visitor",
-          "given": "the first run made 'Northwind Digital'",
-          "when": "they complete the first-run page again, with the same or other details",
-          "then": "not found; still one Account",
-          "test": "acceptance/account/accounts-create.spec.ts#account.first-run.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "visitor on an empty install's own host",
-          "principal": "visitor",
-          "given": "no Account at all",
-          "when": "they complete the first-run page with an email that is not an address, or an empty name",
-          "then": "refused as invalid input naming the field; no Account is made and the page stays open",
-          "test": "acceptance/account/accounts-create.spec.ts#account.first-run.ac4"
-        },
-        {
-          "id": "ac5",
-          "kind": "permission",
-          "as": "visitor on an empty install's own host",
-          "principal": "visitor",
-          "given": "no Account at all",
-          "when": "they complete the first-run page with no setup token, or with one that is not this install's",
-          "then": "refused as invalid input naming the setup token field; no Account is made and the page stays open for the installer, whose token then makes the Account",
-          "test": "acceptance/account/accounts-create.spec.ts#account.first-run.ac5"
-        }
+      "tools": [
+        "accounts.first-run"
       ]
     },
     {
       "id": "account.signup",
       "title": "Sign up for an Account",
       "behaviour": "On our neutral host a business signs up step by step: it proves its email (Google, Microsoft or Apple, or a code we email), keeps the Plan its link names or picks one, adds a card for a paid Plan's trial (none on the 0 USD Plan), then names the Account. It is made through account.create's path with them as Owner, its Plan starts with the card on file, and they land signed in; in one call a typed email signs in by its emailed link. Usage is paid through the Wallet. An email in use makes nothing and is emailed an offer to sign in. Sign-ups, codes and cards are limited per address and per email.",
-      "tools": ["accounts.signup.create"],
-      "surfaces": ["web", "rest"],
-      "dependsOn": ["account.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on our neutral host",
-          "principal": "visitor",
-          "given": "no Account uses pat@northwind.example",
-          "when": "they sign up for 'Northwind Digital' with pat@northwind.example, their name and a card, on the 0 USD Plan",
-          "then": "before it no Account exists; after it 'Northwind Digital' exists with them as its Owner, its default Brand, sign-in instance and Wallet at zero, the answer signs nobody in and the link we email them signs them in once on its app host by a handover, and the Activity log records the creation",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of 'Northwind Digital', newly signed up",
-          "needs": ["conversations.send"],
-          "given": "they signed up with a card on the 0 USD Plan two days ago",
-          "when": "they read what the Account pays, then text a Contact with an empty Wallet",
-          "then": "nothing has been charged and the Account is on the 0 USD Plan with that card on file and its trial kept for a paid Plan, and the text is refused for the Wallet, naming a top-up: usage is paid only through the Wallet",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "visitor on our neutral host",
-          "principal": "visitor",
-          "given": "5 sign-ups came from their address in the last hour",
-          "when": "they sign up from it a 6th time, and someone at another address signs up",
-          "then": "the 6th is refused with quota_exceeded saying when to try again, and no Account is made; the other address's sign-up goes through",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "visitor on our neutral host",
-          "principal": "visitor",
-          "given": "5 sign-ups with one email came today, from different addresses",
-          "when": "they sign up a 6th time with that email",
-          "then": "refused with quota_exceeded saying when to try again, and nothing is emailed; a sign-up with another email at the same domain goes through",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "visitor on our neutral host",
-          "principal": "visitor",
-          "given": "the Owner of Harbor's email is in use, and pat@northwind.example signed up 'Northwind Digital'",
-          "when": "they sign up with each of those emails",
-          "then": "each makes no Account or User and charges nothing, the answer has nowhere to land, only an email to check, and the email we send offers to sign in",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "visitor on our neutral host",
-          "principal": "visitor",
-          "given": "no sign-up",
-          "when": "they sign up with an email that is not an address, or an empty business name",
-          "then": "refused as invalid input naming the field; nothing is made or emailed",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Owner of 'Northwind Digital', newly signed up",
-          "given": "Harbor and Juniper hold Sub-accounts, Contacts, Brands and Users",
-          "when": "they list clients, Brands and Users, and open Acme's id",
-          "then": "they see only their own Account, and Acme's id answers not found, as a missing one does",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of 'Northwind Digital', newly signed up",
-          "needs": ["phone.number.buy"],
-          "given": "the Account is a day old",
-          "when": "they buy an 11th phone number",
-          "then": "refused naming the new-Account limit of 10 numbers for 30 days",
-          "test": "acceptance/account/account-signup.spec.ts#account.signup.ac8"
-        }
+      "tools": [
+        "accounts.signup.create"
       ]
     },
     {
       "id": "account.cloud",
       "title": "Review Cloud Accounts and setup",
-      "behaviour": "Staff Operators see Account names, Owner emails, billing, Wallet totals, setup and recent User activity. Each read appears in the staff Activity log.",
+      "behaviour": "Staff Operators see Account names, Owners, sign-up country and method, where the Owner found us, team size and last sign-ins, billing with failed payments and changes, Wallet totals, the state of each setup step, User activity by area, and failed actions and sends with their reason codes. They see sign-ups nobody finished, list only Accounts that changed since a date, and mark the install's own Accounts so they are left out. Each read appears in the staff Activity log.",
       "tools": [
         "cloud.accounts.list",
         "cloud.accounts.get",
-        "cloud.stuck.list"
-      ],
-      "surfaces": [
-        "rest",
-        "cli"
-      ],
-      "acceptance": [
-        {
-          "id": "ac1",
-          "kind": "happy",
-          "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "Harbor and Juniper",
-          "when": "they list Accounts and open Harbor one Sub-account at a time",
-          "then": "the two Account kinds are distinct and each of Harbor's Sub-accounts appears once",
-          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac1"
-        },
-        {
-          "id": "ac2",
-          "kind": "edge",
-          "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "Acme has no Calendar",
-          "when": "they look for a missing Calendar before and after one is created",
-          "then": "the checklist and the overview agree and Acme leaves the results",
-          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac2"
-        },
-        {
-          "id": "ac3",
-          "kind": "permission",
-          "as": "Owner of Harbor",
-          "given": "Harbor has an Owner",
-          "when": "they ask for the overview and the list of missing steps",
-          "then": "all three reads are refused",
-          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac3"
-        },
-        {
-          "id": "ac4",
-          "kind": "failure",
-          "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "a page of Accounts filtered by kind",
-          "when": "they reuse its cursor for single businesses",
-          "then": "the cursor is refused",
-          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac4"
-        }
+        "cloud.stuck.list",
+        "cloud.signups.list",
+        "cloud.accounts.internal.set"
       ]
     }
   ]

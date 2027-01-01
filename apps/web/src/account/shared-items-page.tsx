@@ -5,12 +5,14 @@
 import { Badge, Button, Checkbox, Combobox, EmptyState, FieldRow, Icon, Input, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Switch, fold } from '@mados/ui';
 import { Plus, Share2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { ApiProvider, useApi, useToolQuery, useEvery } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
+import { accountLabel } from '../messaging/phone/types.ts';
+import { Pager, useCursorPages } from '../shared/pages.tsx';
+import { PersonPicker } from '../shared/people.tsx';
 import { useSettingsChange } from '../settings/access.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { errorOf, FormDialog, Loaded } from './parts.tsx';
@@ -211,6 +213,7 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
   const [adding, setAdding] = useState<string[]>([]);
   const [failures, setFailures] = useState<LinkResult[]>([]);
   const [pushId, setPushId] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState<string | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const i = item.data && item.data.id === id ? item.data : null;
@@ -223,6 +226,7 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
   const selected = new Set(adding);
   const targets = unlinked.filter((s) => selected.has(s.id)).map((s) => s.id);
 
+  const behind = (c: Copy) => c.state === 'following' && (c.version < (i?.version ?? 0) || c.bindings.some((b) => b.kind === 'custom-value' && b.value === null));
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -242,6 +246,18 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
       setAdding([]);
       toast({ message: t('shared.linked', { count: format.number(data.results.filter((r) => r.ok).length) }) });
     });
+  const choose = (copy: Copy, chosen: Record<string, string>) =>
+    run(async () => {
+      if (!i) return;
+      try {
+        if (copy.state === 'overridden') await api.change('shared-items.follow', { id: i.id, subAccountId: copy.subAccountId, bindings: chosen });
+        else await api.change('shared-items.link', { id: i.id, subAccountIds: [copy.subAccountId], bindings: { [copy.subAccountId]: chosen } });
+      } finally {
+        api.cache.invalidate(...READS);
+      }
+      setChoosing(null);
+      toast({ message: t(copy.state === 'overridden' ? 'shared.followed' : 'shared.chosen', { name: name(copy.subAccountId) }) });
+    });
   const push = () =>
     run(async () => {
       if (!i) return;
@@ -252,8 +268,7 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
   const publishFrom = (copy: Copy) =>
     run(async () => {
       if (!i) return;
-      const source = await api.call('shared-items.sources.get', { subAccountId: copy.subAccountId, kind: i.kind, objectId: copy.objectId });
-      const { data } = await api.change('shared-items.publish', { id: i.id, definition: source.definition });
+      const { data } = await api.change('shared-items.publish', { id: i.id, fromSubAccountId: copy.subAccountId });
       if (data.push) setPushId(data.push.id);
       api.cache.invalidate(...READS, 'shared-items.pushes.get');
       toast({ message: t('shared.published', { version: format.number(i.version + 1) }) });
@@ -268,6 +283,7 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
           setFailures([]);
           setError(null);
           setAdding([]);
+          setChoosing(null);
           setFilter('');
           onClose();
         }
@@ -292,10 +308,10 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
                   </span>
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="primary" disabled={busy || !i.copies.some((c) => c.state === 'following' && c.version < i.version)} onClick={() => void push()} data-testid="shared-push">
+                  <Button variant="primary" disabled={busy || !i.copies.some(behind)} onClick={() => void push()} data-testid="shared-push">
                     {t('shared.push', { version: format.number(i.version) })}
                   </Button>
-                  {i.copies.length > 0 && !i.copies.some((c) => c.state === 'following' && c.version < i.version) ? (
+                  {i.copies.length > 0 && !i.copies.some(behind) ? (
                     <span className="self-center text-small text-text-muted">{t('shared.upToDate')}</span>
                   ) : null}
                 </div>
@@ -305,7 +321,9 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
                   <h3 className="text-small-medium text-text-secondary">{t('shared.copies')}</h3>
                   <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="shared-copies">
                     {i.copies.map((c) => {
-                      const waiting = c.bindings.filter((b) => b.value === null).map((b) => b.name);
+                      const missing = (value: boolean) => c.bindings.filter((b) => b.value === null && (b.kind === 'custom-value') === value).map((b) => (b.kind in CHOICES ? t(choiceLabel(b)) : b.name));
+                      const waiting = missing(false);
+                      const values = missing(true);
                       return (
                         <li key={c.subAccountId} className="flex flex-col gap-2 px-3 py-2" data-testid="shared-copy" data-sub-account={name(c.subAccountId)} data-state={c.state}>
                           <div className="flex flex-wrap items-center gap-2">
@@ -313,22 +331,36 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
                             {c.state === 'following' ? null : <Badge tone="warning">{t(`shared.state.${c.state}` as MessageKey)}</Badge>}
                             <span className="text-small text-text-muted">{t('shared.version', { version: format.number(c.version) })}</span>
                           </div>
-                          {!c.enabled && waiting.length > 0 ? <p className="text-small text-warning">{t('shared.waiting', { bindings: format.list(waiting) })}</p> : null}
-                          <div className="flex flex-wrap gap-1">
-                            {c.state === 'overridden' ? (
-                              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change({ tool: 'shared-items.follow', input: { id: i.id, subAccountId: c.subAccountId }, refresh: READS, manage: false, done: () => t('shared.followed', { name: name(c.subAccountId) }) })} data-testid="shared-follow">
-                                {t('shared.follow')}
+                          {c.state === 'following' && c.switchedOff ? <p className="text-small text-text-muted">{t('shared.switchedOff')}</p> : null}
+                          {c.state === 'following' && waiting.length > 0 ? <p className="text-small text-warning">{t(c.enabled || c.switchedOff ? 'shared.waitingNext' : 'shared.waiting', { bindings: format.list(waiting) })}</p> : null}
+                          {c.state === 'following' && waiting.length === 0 && !c.switchedOff && c.whyOff ? <p className="text-small text-warning">{c.whyOff}</p> : null}
+                          {values.length > 0 ? <p className="text-small text-warning">{t('shared.values', { names: format.list(values) })}</p> : null}
+                          {choosing === c.subAccountId ? (
+                            <ApiProvider session={api.session} subAccountId={c.subAccountId}>
+                              <CopyChoices copy={c} busy={busy} onSave={(chosen) => void choose(c, chosen)} onCancel={() => setChoosing(null)} />
+                            </ApiProvider>
+                          ) : (
+                            <div className="flex flex-wrap gap-1">
+                              {c.state === 'following' && choicesOf(c).length > 0 ? (
+                                <Button size="sm" variant={waiting.length > 0 ? 'secondary' : 'ghost'} onClick={() => setChoosing(c.subAccountId)} data-testid="shared-choose">
+                                  {t('shared.choices')}
+                                </Button>
+                              ) : null}
+                              {c.state === 'overridden' ? (
+                                <Button size="sm" variant="ghost" disabled={busy} onClick={() => (choicesOf(c).some((b) => b.value === null) ? setChoosing(c.subAccountId) : void change({ tool: 'shared-items.follow', input: { id: i.id, subAccountId: c.subAccountId }, refresh: READS, manage: false, done: () => t('shared.followed', { name: name(c.subAccountId) }) }))} data-testid="shared-follow">
+                                  {t('shared.follow')}
+                                </Button>
+                              ) : null}
+                              {CARD_ONLY.includes(i.kind) ? null : (
+                                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void publishFrom(c)} data-testid="shared-publish-from">
+                                  {t('shared.publishFrom')}
+                                </Button>
+                              )}
+                              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change({ tool: 'shared-items.unlink', input: { id: i.id, subAccountIds: [c.subAccountId] }, refresh: READS, manage: false, done: () => t('shared.unlinked', { name: name(c.subAccountId) }) })} data-testid="shared-unlink">
+                                {t('shared.unlink')}
                               </Button>
-                            ) : null}
-                            {CARD_ONLY.includes(i.kind) ? null : (
-                              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void publishFrom(c)} data-testid="shared-publish-from">
-                                {t('shared.publishFrom')}
-                              </Button>
-                            )}
-                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change({ tool: 'shared-items.unlink', input: { id: i.id, subAccountIds: [c.subAccountId] }, refresh: READS, manage: false, done: () => t('shared.unlinked', { name: name(c.subAccountId) }) })} data-testid="shared-unlink">
-                              {t('shared.unlink')}
-                            </Button>
-                          </div>
+                            </div>
+                          )}
                         </li>
                       );
                     })}
@@ -365,18 +397,67 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
   );
 }
 
+const CHOICES = { 'phone-number': 'shared.choice.phone-number', 'channel-account': 'shared.choice.channel-account', user: 'shared.choice.user' } as const satisfies Record<string, MessageKey>;
+type Choice = Copy['bindings'][number] & { kind: keyof typeof CHOICES };
+const choiceLabel = (b: Copy['bindings'][number]) => (b.name === 'ad-account' ? 'shared.choice.ad-account' : CHOICES[b.kind as Choice['kind']]);
+const choicesOf = (copy: Copy) => copy.bindings.filter((b): b is Choice => b.kind in CHOICES);
+
+function AccountPicker({ of, value, onChange, label }: { of: 'sms' | 'channels' | 'ads'; value: string | null; onChange: (id: string | null) => void; label: string }) {
+  const { t } = useApp();
+  const accounts = useToolQuery('channel-accounts.list', of === 'ads' ? null : of === 'sms' ? { channel: 'sms' } : {});
+  const ads = useToolQuery('ad-accounts.list', of === 'ads' ? {} : null);
+  const options = [
+    ...(accounts.data?.channelAccounts ?? []).filter((a) => a.id === value || (a.status === 'healthy' && (of !== 'sms' || a.abilities.includes('sms')))).map((a) => ({ id: a.id, label: accountLabel(a) })),
+    ...(ads.data?.adAccounts ?? []).filter((a) => a.id === value || a.status !== 'disconnected').map((a) => ({ id: a.id, label: `${a.name} (${a.networkLabel})` })),
+  ];
+  const saved = options.find((o) => o.id === value);
+  return (
+    <Combobox
+      options={options}
+      value={value}
+      onValueChange={onChange}
+      loading={of === 'ads' ? ads.loading : accounts.loading}
+      {...(saved ? { valueLabel: saved.label } : {})}
+      text={{ label, placeholder: t('shared.choose'), search: t('menuLayouts.find'), empty: (accounts.error ?? ads.error)?.message ?? t('shared.none'), loading: t('shared.loading') }}
+    />
+  );
+}
+
+function CopyChoices({ copy, busy, onSave, onCancel }: { copy: Copy; busy: boolean; onSave: (chosen: Record<string, string>) => void; onCancel: () => void }) {
+  const { t } = useApp();
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const choices = choicesOf(copy).map((c) => ({ ...c, now: picked[c.name] ?? c.value }));
+  const asked = Object.fromEntries(Object.entries(picked).filter(([name]) => choices.some((c) => c.name === name)));
+  return (
+    <div className="flex flex-col gap-3" data-testid="shared-choices">
+      {choices.map((c) => {
+        const label = t(choiceLabel(c));
+        const pick = { value: c.now, label, onChange: (id: string | null) => (id === null ? undefined : setPicked((all) => ({ ...all, [c.name]: id }))) };
+        return (
+          <FieldRow key={c.name} label={label}>
+            {c.kind === 'user' ? <PersonPicker {...pick} /> : <AccountPicker of={c.name === 'ad-account' ? 'ads' : c.kind === 'phone-number' ? 'sms' : 'channels'} {...pick} />}
+          </FieldRow>
+        );
+      })}
+      <div className="flex gap-1">
+        <Button size="sm" variant="primary" disabled={busy || choices.some((c) => c.now === null) || choices.every((c) => c.now === c.value)} onClick={() => onSave(asked)} data-testid="shared-choices-save">
+          {t(copy.state === 'overridden' ? 'shared.follow' : 'shell.menu.save')}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          {t('records.cancel')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function PushCard({ id, name }: { id: string; name: (id: string) => string }) {
   const { t, format } = useApp();
   const api = useApi();
   const { change } = useSettingsChange();
   const push = useToolQuery('shared-items.pushes.get', { id });
-  const refresh = push.refresh;
   const running = push.data?.status === 'running';
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => void refresh(), 2000);
-    return () => window.clearInterval(timer);
-  }, [running, refresh]);
+  useEvery(running, push.refresh);
   const settled = push.data !== undefined && !running;
   useEffect(() => {
     if (settled) api.cache.invalidate(...READS);

@@ -22,7 +22,8 @@ import {
 } from '@mados/ui';
 import { AtSign, Globe, Plus, RefreshCw, Trash2, Unplug } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useToolQuery } from '../../api/api-context.tsx';
+import { useSession, useToolQuery } from '../../api/api-context.tsx';
+import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { ConnectionBadge, socialConnection } from '../../shared/reconnect.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -31,8 +32,9 @@ import { CopyValue, SettingsCard, SettingsCardBody, SettingsColumns, SettingsFie
 import { DnsRecords } from '../../settings/dns-records.tsx';
 import { IfMay } from '../../shared/may.tsx';
 import { useGoogleDisclosure } from '../../shared/google-disclosure.tsx';
+import { BusyIcon, CONNECTING, useSignInWait } from '../../shared/sign-in-wait.tsx';
 import { GmailDialog } from './gmail-dialog.tsx';
-import { MAILBOX_READS, useMailboxSignIn, type SignInProvider } from './mailbox-sign-in.ts';
+import { MAILBOX_READS, useMailboxSignIn, type Mailbox, type SignInProvider } from './mailbox-sign-in.ts';
 import { chosenHere, TrackingLoading, TrackingToggle, useTracking } from './tracking.tsx';
 
 interface Sender {
@@ -53,8 +55,10 @@ interface Domain {
   replyDomain: string;
   status: 'pending' | 'verified' | 'failing';
   canSend: boolean;
+  createdAt: string;
   statusReason: string | null;
-  records: { kind: string; host: string; type: string; value: string; status: string; problem: string | null; publish?: string | undefined }[];
+  zone: string;
+  records: { kind: string; host: string; enterHost: string; type: string; value: string; status: string; problem: string | null; publish?: string | undefined }[];
   senders: Sender[];
   checkedAt: string | null;
 }
@@ -62,16 +66,77 @@ interface Domain {
 const READS = ['email-domains.list', 'email-domains.get'] as const;
 const SYNC_TONE = { syncing: 'neutral', 'up-to-date': 'success', behind: 'warning', 'needs-reconnect': 'danger', stopped: 'neutral', 'send-only': 'neutral' } as const;
 
-function ImapDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+const TEAM_ADDRESS = /^(accounts?|admin|billing|bookings?|contact|customerservice|enquiries|frontdesk|hello|help|info|inquiries|intake|mail|office|orders|reception|sales|service|support|team)@/i;
+
+function WhoSees({ value, onChange, id }: { value: Mailbox['visibility']; onChange: (value: Mailbox['visibility']) => void; id?: string }) {
+  const { t } = useApp();
+  return (
+    <Select value={value} onValueChange={(next) => onChange(next as Mailbox['visibility'])}>
+      <SelectTrigger id={id} aria-label={t('messaging.email.whoSees')} className="w-32" data-testid="mailbox-who-sees">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="private">{t('messaging.email.whoSees.private')}</SelectItem>
+        <SelectItem value="shared">{t('messaging.email.whoSees.shared')}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
+function useWhoSees() {
+  const { t } = useApp();
+  const { change } = useSettingsChange();
+  return (mailbox: Mailbox, visibility: Mailbox['visibility']) =>
+    change({
+      tool: 'mailboxes.update',
+      input: { id: mailbox.id, visibility },
+      done: () => t(visibility === 'shared' ? 'messaging.email.whoSees.nowShared' : 'messaging.email.whoSees.nowPrivate', { address: mailbox.address }),
+      refresh: MAILBOX_READS,
+      manage: false,
+    });
+}
+
+function ConnectedDialog({ mailbox, onClose }: { mailbox: Mailbox; onClose: () => void }) {
+  const { t } = useApp();
+  const show = useWhoSees();
+  const [visibility, setVisibility] = useState<Mailbox['visibility']>(TEAM_ADDRESS.test(mailbox.address) ? 'shared' : 'private');
+  const save = async () => {
+    if (visibility === mailbox.visibility || (await show(mailbox, visibility)).ok) onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent title={t('messaging.email.mailboxConnected', { address: mailbox.address })} closeLabel={t('shell.close')} data-testid="mailbox-connected">
+        <div className="flex flex-col gap-4">
+          <FieldRow label={t('messaging.email.whoSees')} htmlFor="mailbox-who-sees">
+            <WhoSees id="mailbox-who-sees" value={visibility} onChange={setVisibility} />
+          </FieldRow>
+          <div className="flex justify-end">
+            <Button variant="primary" onClick={() => void save()} data-testid="mailbox-who-sees-save">
+              {t('records.save')}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ImapDialog({ open, onOpenChange, onConnected }: { open: boolean; onOpenChange: (open: boolean) => void; onConnected: (mailbox: Mailbox) => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [form, setForm] = useState({ host: '', port: '993', username: '', password: '', smtpHost: '', smtpPort: '465' });
   const [problem, setProblem] = useState<string | null>(null);
+  const wait = useSignInWait();
+  const close = () => {
+    wait.stop();
+    onOpenChange(false);
+  };
   const set = (field: keyof typeof form) => (e: { target: { value: string } }) => setForm((now) => ({ ...now, [field]: e.target.value }));
   const port = (value: string) => Number.parseInt(value, 10);
   const ready = form.host.trim() !== '' && form.username.trim() !== '' && form.password !== '' && Number.isInteger(port(form.port));
   const connect = async () => {
     setProblem(null);
+    const live = wait.connect();
     const credentials = {
       host: form.host.trim(),
       port: port(form.port),
@@ -87,17 +152,20 @@ function ImapDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open
       refresh: MAILBOX_READS,
       manage: false,
       onError: (error) => {
-        setProblem(error.message);
-        return true;
+        if (live()) setProblem(error.message);
+        return live();
       },
     });
+    if (done.ok) onConnected(done.value);
+    if (!live()) return;
+    wait.rest();
     if (done.ok) {
       setForm({ host: '', port: '993', username: '', password: '', smtpHost: '', smtpPort: '465' });
       onOpenChange(false);
     }
   };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent title={t('messaging.email.connectImap')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           <FieldRow label={t('messaging.email.imapHost')} htmlFor="imap-host">
@@ -120,10 +188,11 @@ function ImapDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open
           </FieldRow>
           {problem ? <Notice tone="danger" title={t('messaging.email.refused')} description={problem} /> : null}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" onClick={close}>
               {t('records.cancel')}
             </Button>
-            <Button variant="primary" disabled={!ready} onClick={() => void connect()} data-testid="imap-connect">
+            <Button variant="primary" disabled={!ready || wait.busy} aria-busy={wait.busy || undefined} onClick={() => void connect()} data-testid="imap-connect">
+              <BusyIcon busy={wait.busy} />
               {t('messaging.email.connect')}
             </Button>
           </div>
@@ -137,15 +206,54 @@ function SyncStatus({ id }: { id: string }) {
   const { t, format } = useApp();
   const status = useToolQuery('mailboxes.sync-status', { id });
   if (!status.data) return null;
-  const { state, lastSyncAt, backlog } = status.data;
+  const { state, lastSyncAt, backlog, leftOut } = status.data;
   return (
     <span className="flex items-center gap-2" data-testid={`mailbox-sync-${id}`}>
       <Badge tone={SYNC_TONE[state]}>{t(`messaging.email.sync.${state}` as MessageKey)}</Badge>
       {backlog > 0 ? <span className="text-small text-text-muted">{t('messaging.email.syncBacklog', { count: backlog })}</span> : null}
       {lastSyncAt && state !== 'up-to-date' ? <span className="text-small text-text-muted">{t('messaging.email.lastSynced', { when: format.dateTime(new Date(lastSyncAt)) })}</span> : null}
+      {leftOut.length > 0 ? <LeftOut id={id} senders={leftOut} /> : null}
     </span>
   );
 }
+
+function LeftOut({ id, senders }: { id: string; senders: ToolOutput<'mailboxes.sync-status'>['leftOut'] }) {
+  const { t, format } = useApp();
+  const { change } = useSettingsChange();
+  const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+  const add = async (address: string) => {
+    setAdding(address);
+    await change({ tool: 'mailboxes.add-sender', input: { id, address }, done: () => t('messaging.email.leftOut.added', { address }), refresh: ['mailboxes.sync-status', 'contacts.list'], manage: false });
+    setAdding(null);
+  };
+  return (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)} data-testid="mailbox-left-out">
+        {t('messaging.email.leftOut', { count: senders.length })}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent title={t('messaging.email.leftOut.title')} description={t('messaging.email.leftOut.description')} closeLabel={t('shell.close')} data-testid="left-out-dialog">
+          <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
+            {senders.map((s) => (
+              <li key={s.address} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="left-out-sender">
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <Mono className="truncate">{s.address}</Mono>
+                  <span className="text-small text-text-muted">{t('messaging.email.leftOut.emails', { count: s.emails, when: format.dateTime(new Date(s.lastAt)) })}</span>
+                  {s.refused ? <span className="text-small text-text-muted">{s.refused}</span> : null}
+                </div>
+                <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => void add(s.address)} data-testid="left-out-add">
+                  {t('messaging.email.leftOut.add')}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 const DOMAIN_TONE = { pending: 'warning', verified: 'success', failing: 'danger' } as const;
 
 function AddDomainDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -200,11 +308,13 @@ function AddSenderDialog({ domain, onClose }: { domain: Domain | null; onClose: 
   const [replyTo, setReplyTo] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   if (!domain) return null;
+  const typed = local.trim();
+  const address = typed.includes('@') ? typed : `${typed}@${domain.domain}`;
   const add = async () => {
     setProblem(null);
     const done = await change({
       tool: 'email-senders.create',
-      input: { address: `${local.trim()}@${domain.domain}`, displayName: name.trim(), ...(replyTo.trim() ? { replyTo: replyTo.trim() } : {}) },
+      input: { address, displayName: name.trim(), ...(replyTo.trim() ? { replyTo: replyTo.trim() } : {}) },
       done: (s) => t('messaging.email.senderAdded', { address: s.address }),
       refresh: READS,
       onError: (error) => {
@@ -221,7 +331,7 @@ function AddSenderDialog({ domain, onClose }: { domain: Domain | null; onClose: 
           <FieldRow label={t('messaging.email.address')} htmlFor="sender-local">
             <span className="flex items-center gap-1">
               <Input id="sender-local" value={local} onChange={(e) => setLocal(e.target.value)} data-testid="sender-local" />
-              <Mono className="shrink-0 text-text-muted">{`@${domain.domain}`}</Mono>
+              {typed.includes('@') ? null : <Mono className="shrink-0 text-text-muted">{`@${domain.domain}`}</Mono>}
             </span>
           </FieldRow>
           <FieldRow label={t('messaging.email.displayName')} htmlFor="sender-name">
@@ -245,6 +355,7 @@ function AddSenderDialog({ domain, onClose }: { domain: Domain | null; onClose: 
   );
 }
 
+const NEW_DOMAIN_MS = 14 * 86_400_000;
 
 function DomainCard({ domain, readOnly, onAddSender }: { domain: Domain; readOnly: boolean; onAddSender: () => void }) {
   const { t } = useApp();
@@ -252,7 +363,7 @@ function DomainCard({ domain, readOnly, onAddSender }: { domain: Domain; readOnl
   return (
     <SettingsCard
       title={<span className="font-mono">{domain.domain}</span>}
-      description={domain.statusReason || null}
+      description={domain.statusReason || (domain.canSend && Date.now() - Date.parse(domain.createdAt) < NEW_DOMAIN_MS ? t('messaging.email.newDomain') : null)}
       data-testid="email-domain"
       aside={
         <>
@@ -275,11 +386,12 @@ function DomainCard({ domain, readOnly, onAddSender }: { domain: Domain; readOnl
     >
       <div className="px-6 py-4">
         <DnsRecords
-          domain={domain.domain}
+          zone={domain.zone}
           testId="email-dns"
           records={domain.records.map((r) => ({
             type: r.type,
             name: r.host,
+            enterHost: r.enterHost,
             value: r.publish ?? r.value,
             note: r.kind === 'spf' && !r.publish && r.status !== 'verified' ? t('messaging.email.spfMerge') : null,
             status: (
@@ -342,6 +454,30 @@ function DomainCard({ domain, readOnly, onAddSender }: { domain: Domain; readOnl
           </ul>
         )}
       </div>
+    </SettingsCard>
+  );
+}
+
+function FooterCard() {
+  const { t } = useApp();
+  const read = useTracking();
+  return (
+    <SettingsCard title={t('messaging.emailFooter.title')} data-testid="email-footer">
+      <SettingsCardBody>
+        {read.data ? (
+          <>
+            <TrackingToggle read={read.data} field="emailAddress" label={t('messaging.emailFooter.address')} testId="email-footer-address" />
+            <TrackingToggle read={read.data} field="marketingUnsubscribe" label={t('messaging.emailFooter.marketingUnsubscribe')} testId="email-footer-marketing" />
+            <TrackingToggle read={read.data} field="bulkUnsubscribe" label={t('messaging.emailFooter.bulkUnsubscribe')} testId="email-footer-bulk" />
+          </>
+        ) : read.error ? (
+          <div className="sm:col-span-2">
+            <ReadError error={read.error} onRetry={() => void read.refresh()} />
+          </div>
+        ) : (
+          <TrackingLoading rows={3} />
+        )}
+      </SettingsCardBody>
     </SettingsCard>
   );
 }
@@ -473,17 +609,47 @@ function Mailboxes() {
   const [keep, setKeep] = useState<'keep' | 'delete'>('keep');
   const [imap, setImap] = useState(false);
   const [gmailOpen, setGmailOpen] = useState(false);
+  const [fresh, setFresh] = useState<Mailbox | null>(null);
+  const [asking, setAsking] = useState<Mailbox | null>(null);
+  const { session } = useSession();
+  const show = useWhoSees();
   const signIn = useMailboxSignIn();
+  const [from, setFrom] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState<readonly string[]>([]);
+  const ringing = (button: string) => signIn.busy && signIn.waiting?.provider === 'outlook' && from === button;
+  const outlookFrom = (button: string) => {
+    setFrom(button);
+    signIn.start('outlook', connected);
+  };
   const gmail = useToolQuery('mailboxes.sign-in-link', { provider: 'gmail' });
   const outlook = useToolQuery('mailboxes.sign-in-link', { provider: 'outlook' });
   const offered = [...(gmail.data?.available ? (['gmail'] as const) : []), ...(outlook.data?.available ? (['outlook'] as const) : [])];
   const mailboxes = (list.data?.mailboxes ?? []).filter((m) => m.status !== 'disconnected');
+  const connected = (mailbox: Mailbox) => {
+    if (!mailbox.sendOnly && !mailboxes.some((m) => m.id === mailbox.id)) setFresh(mailbox);
+  };
+  const disconnect = async (m: Mailbox, syncedMail?: 'keep' | 'delete') => {
+    setAsking(null);
+    setLeaving((now) => [...now, m.id]);
+    await change({ tool: 'mailboxes.disconnect', input: { id: m.id, ...(syncedMail ? { syncedMail } : {}) }, done: () => t('messaging.email.mailboxDisconnected', { address: m.address }), refresh: ['mailboxes.list', 'needs-attention.list'], manage: false, onError: (error) => {
+      if (error.fieldMessage('syncedMail') === null) return false;
+      setAsking(m);
+      void list.refresh();
+      return true;
+    } });
+    setLeaving((now) => now.filter((id) => id !== m.id));
+  };
   const disclosure = useGoogleDisclosure();
   const askGoogle = (go: () => void) => disclosure.ask('gmail', go);
-  const signInAgain = (provider: SignInProvider) => {
-    if (provider !== 'gmail') return signIn.start(provider);
+  const signInAgain = (provider: SignInProvider, id: string) => {
+    if (provider !== 'gmail') return outlookFrom(id);
     setGmailOpen(true);
-    askGoogle(() => signIn.start('gmail', () => setGmailOpen(false)));
+    askGoogle(() =>
+      signIn.start('gmail', (mailbox, newest) => {
+        if (newest) setGmailOpen(false);
+        connected(mailbox);
+      }),
+    );
   };
   return (
     <SettingsCard
@@ -491,13 +657,13 @@ function Mailboxes() {
       data-testid="mailboxes"
       aside={
         <>
-          <Button size="sm" variant="secondary" disabled={signIn.waiting?.provider === 'outlook' && signIn.waiting.problem === null} onClick={() => setGmailOpen(true)} data-testid="mailbox-connect-gmail">
+          <Button size="sm" variant="secondary" disabled={signIn.busy} onClick={() => setGmailOpen(true)} data-testid="mailbox-connect-gmail">
             <Icon icon={Plus} size="sm" />
             {t('messaging.email.connectProvider.gmail')}
           </Button>
           {offered.includes('outlook') ? (
-            <Button size="sm" variant="secondary" disabled={signIn.waiting !== null && signIn.waiting.problem === null && signIn.waiting.google === null} onClick={() => signIn.start('outlook')} data-testid="mailbox-connect-outlook">
-              <Icon icon={Plus} size="sm" />
+            <Button size="sm" variant="secondary" disabled={signIn.busy} aria-busy={ringing('new') || undefined} onClick={() => outlookFrom('new')} data-testid="mailbox-connect-outlook">
+              <BusyIcon busy={ringing('new')} icon={Plus} />
               {t('messaging.email.connectProvider.outlook')}
             </Button>
           ) : null}
@@ -509,13 +675,13 @@ function Mailboxes() {
       }
     >
       <div className="flex flex-col gap-3 px-6 py-4">
-        <GmailDialog open={gmailOpen} onOpenChange={setGmailOpen} link={gmail.data ? { available: gmail.data.available, clientId: gmail.data.clientId, googleAppName: gmail.data.googleAppName } : null} signIn={signIn} askGoogle={askGoogle} />
+        <GmailDialog open={gmailOpen} onOpenChange={setGmailOpen} onConnected={connected} link={gmail.data ? { available: gmail.data.available, clientId: gmail.data.clientId, googleAppName: gmail.data.googleAppName } : null} signIn={signIn} askGoogle={askGoogle} />
         {disclosure.dialog}
         {signIn.waiting && signIn.waiting.provider !== 'gmail' ? (
           <Notice
             tone={signIn.waiting.problem ? 'danger' : 'info'}
             title={t('messaging.email.signingIn', { provider: t(`messaging.email.provider.${signIn.waiting.provider}` as MessageKey) })}
-            description={signIn.waiting.problem ?? t('messaging.email.signingInHint')}
+            description={signIn.waiting.problem ?? t(signIn.phase === 'connecting' ? CONNECTING : 'messaging.email.signingInHint')}
             action={
               <Button size="sm" variant="ghost" onClick={signIn.cancel}>
                 {t('records.cancel')}
@@ -523,7 +689,28 @@ function Mailboxes() {
             }
           />
         ) : null}
-        <ImapDialog open={imap} onOpenChange={setImap} />
+        <ImapDialog open={imap} onOpenChange={setImap} onConnected={connected} />
+        {fresh ? <ConnectedDialog key={fresh.id} mailbox={fresh} onClose={() => setFresh(null)} /> : null}
+        {asking ? (
+          <Dialog open onOpenChange={(open) => (open ? undefined : setAsking(null))}>
+            <DialogContent title={t('messaging.email.disconnectTitle', { address: asking.address })} closeLabel={t('shell.close')} data-testid="mailbox-disconnect">
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1">
+                  <p className="text-body-medium text-text">{t('messaging.email.onDisconnect')}</p>
+                  <p className="text-body text-text-secondary">{t('messaging.email.deleteMailFinal')}</p>
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button variant="danger" onClick={() => void disconnect(asking, 'delete')} data-testid="mailbox-disconnect-delete">
+                    {t('messaging.email.deleteMail')}
+                  </Button>
+                  <Button onClick={() => void disconnect(asking, 'keep')} data-testid="mailbox-disconnect-keep">
+                    {t('messaging.email.keepMailTeam')}
+                  </Button>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+        ) : null}
         {list.error ? <ReadError error={list.error} onRetry={() => void list.refresh()} /> : null}
         {!list.data ? (
           list.error ? null : <Skeleton className="h-control w-1/2" />
@@ -536,7 +723,8 @@ function Mailboxes() {
                   <Badge>{t(`messaging.email.provider.${m.provider}` as MessageKey)}</Badge>
                   {m.status === 'connected' ? <SyncStatus id={m.id} /> : <ConnectionBadge connection={socialConnection(m.status)} />}
                   {m.status === 'needs-reconnect' && m.provider !== 'imap' && offered.includes(m.provider) ? (
-                    <Button size="sm" variant="primary" onClick={() => signInAgain(m.provider as SignInProvider)} data-testid="mailbox-reconnect">
+                    <Button size="sm" variant="primary" disabled={signIn.busy} aria-busy={ringing(m.id) || undefined} onClick={() => signInAgain(m.provider as SignInProvider, m.id)} data-testid="mailbox-reconnect">
+                      <BusyIcon busy={ringing(m.id)} />
                       {t('connections.reconnect')}
                     </Button>
                   ) : m.status === 'needs-reconnect' && m.provider === 'imap' ? (
@@ -544,21 +732,21 @@ function Mailboxes() {
                       {t('connections.reconnect')}
                     </Button>
                   ) : null}
+                  <span className="ms-auto">{m.sendOnly ? null : m.ownerId === session?.userId ? <WhoSees value={m.visibility} onChange={(visibility) => void show(m, visibility)} /> : <Badge>{t('messaging.email.whoSees.shared')}</Badge>}</span>
                   <Button
                     size="sm"
                     variant={m.status === 'connected' ? 'danger' : 'ghost'}
-                    className="ms-auto"
-                    onClick={() =>
-                      void change({ tool: 'mailboxes.disconnect', input: { id: m.id, syncedMail: keep }, done: () => t('messaging.email.mailboxDisconnected', { address: m.address }), refresh: ['mailboxes.list', 'needs-attention.list'], manage: false })
-                    }
+                    disabled={leaving.includes(m.id)}
+                    aria-busy={leaving.includes(m.id) || undefined}
+                    onClick={() => (m.visibility === 'private' ? setAsking(m) : void disconnect(m, keep === 'delete' ? keep : undefined))}
                   >
-                    <Icon icon={Unplug} size="sm" />
+                    <BusyIcon busy={leaving.includes(m.id)} icon={Unplug} />
                     {m.status === 'connected' ? t('messaging.channels.disconnect') : t('connections.remove')}
                   </Button>
                 </li>
               ))}
             </ul>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            {mailboxes.some((m) => m.visibility === 'shared') ? <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <span className="text-body-medium text-text">{t('messaging.email.onDisconnect')}</span>
               <Select value={keep} onValueChange={(v) => setKeep(v as 'keep' | 'delete')}>
                 <SelectTrigger aria-label={t('messaging.email.onDisconnect')} className="w-full sm:w-64">
@@ -569,7 +757,7 @@ function Mailboxes() {
                   <SelectItem value="delete">{t('messaging.email.deleteMail')}</SelectItem>
                 </SelectContent>
               </Select>
-            </div>
+            </div> : null}
           </>
         )}
       </div>
@@ -610,6 +798,7 @@ export function EmailSection() {
       <SettingsColumns>
         <IfMay tool="settings.get">
           <TrackingCard />
+          <FooterCard />
         </IfMay>
         <IfMay tool="email-reply-settings.get">
           <ReplyCard readOnly={readOnly} />

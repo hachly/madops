@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Notice, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { Braces, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
@@ -35,10 +35,10 @@ export function CustomValuesSection() {
   const words = search.trim().toLowerCase();
   const values = (query.data?.customValues ?? []).filter((v) => !words || v.name.toLowerCase().includes(words) || v.value.toLowerCase().includes(words));
 
-  const copy = (reference: string) =>
+  const copy = ({ name, reference }: CustomValue) =>
     void navigator.clipboard
       .writeText(reference)
-      .then(() => toast({ message: t('settings.customValues.copied', { reference }) }))
+      .then(() => toast({ message: t('settings.customValues.copied', { reference: name }) }))
       .catch(() => toast({ message: reference }));
 
   return (
@@ -83,8 +83,8 @@ export function CustomValuesSection() {
                       {v.name}
                     </TableCell>
                     <TableCell>
-                      <button type="button" className="inline-flex items-center gap-1 text-text-secondary hover:text-text" onClick={() => copy(v.reference)} aria-label={t('settings.customValues.copy', { reference: v.reference })}>
-                        <Mono>{v.reference}</Mono>
+                      <button type="button" className="inline-flex items-center gap-1 text-text-secondary hover:text-text" onClick={() => copy(v)} aria-label={t('settings.customValues.copy', { reference: v.name })}>
+                        {t('settings.customValues.copyReference')}
                         <Icon icon={Copy} size="xs" />
                       </button>
                     </TableCell>

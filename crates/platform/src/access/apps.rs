@@ -6,10 +6,10 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::Param;
 use madops_base::error::{Error, ErrorCode};
 use madops_base::json::js_cmp;
-use madops_base::record::{db_of, forbidden, invalid, not_found};
+use madops_base::record::{db_of, forbidden, invalid, not_found, rows};
 use madops_base::roles::{BuiltInRole, Role, allows};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -17,30 +17,15 @@ use super::common::{
     ACTIONS, APP, DEVELOPER_APP, KEY, app_schema, capped_by, developer_app_placed, developer_app_schema, hold_reach, put_all, reach_of_new, refuse_beyond,
     revoke_reach, strings, unique,
 };
-use super::webhooks::SUBSCRIPTION;
+use super::subscriptions::end_subscriptions;
 use crate::store::{FindOptions, IN_LIVE_PLACE, NewObject, PlatformObject, create, find, find_here, list, save, save_as};
-use crate::util::{EXAMPLE_ID, defaults, derived_id, hash, id, is_https, platform_tool, require_user, role_here, scope_schema, secret};
+use crate::util::{EXAMPLE_ID, defaults, derived_id, hash, id, is_https, migrator, platform_of, platform_tool, require_user, role_here, scope_schema, secret};
+use madops_base::json::str_of as text_of;
+use crate::util::permissions;
+use crate::util::with;
 
 const INSTALLABLE: &str = "marketplace.apps.installable";
-
-fn permissions() -> Option<Sensitivity> {
-    Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments))
-}
-
-fn text_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
-
-fn with(data: &Value, entries: Vec<(&str, Value)>) -> Value {
-    let mut map = match data {
-        Value::Object(map) => map.clone(),
-        _ => Map::new(),
-    };
-    for (key, value) in entries {
-        map.insert(key.to_owned(), value);
-    }
-    Value::Object(map)
-}
+const LISTING_UPDATE: &str = "marketplace.listings.update";
 
 fn developer_app_out(d: &PlatformObject) -> Map<String, Value> {
     let mut out = Map::new();
@@ -205,6 +190,41 @@ async fn dev_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(if saved == d { kept(&ctx, out) } else { out })
 }
 
+async fn refuse_in_use(ctx: &Ctx, d: &PlatformObject) -> Result<(), Error> {
+    let name = d.text("name").unwrap_or_default();
+    let used = format!("o.kind = 'app' AND o.deleted_at IS NULL AND o.data->>'developerAppId' = $1 AND o.data->>'status' <> 'uninstalled' AND ({IN_LIVE_PLACE})");
+    let id = [Param::from(d.id.as_str())];
+    let seen = rows(
+        db_of(ctx)?,
+        &format!("SELECT coalesce(s.name, 'the Account') AS name FROM platform_objects o LEFT JOIN sub_accounts s ON s.id = o.sub_account_id WHERE o.account_id = tenancy.account_id() AND {used} ORDER BY o.created_at"),
+        &id,
+    )
+    .await?;
+    let everywhere = migrator(&platform_of(ctx)?).await?.query(&format!("SELECT 1 FROM platform_objects o WHERE {used}"), &id).await?.len();
+    if everywhere > 0 {
+        let mut places = unique(seen.iter().map(|r| r.string("name")));
+        match everywhere.saturating_sub(seen.len()) {
+            0 => {}
+            1 => places.push("one place you do not reach".to_owned()),
+            n => places.push(format!("{n} places you do not reach")),
+        }
+        return Err(invalid("id", format!("{name} is still installed in {}. Uninstall it there first.", places.join(", "))).into());
+    }
+    Ok(())
+}
+
+async fn dev_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let d = own_developer_app(&ctx, text_of(&input, "id").unwrap_or_default()).await?;
+    refuse_in_use(&ctx, &d).await?;
+    match ctx.tools().call(LISTING_UPDATE, json!({ "developerAppId": d.id, "listed": false })).await? {
+        CallResult::Ok { .. } => {}
+        CallResult::Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::UnknownTool) => {}
+        CallResult::Err(error) => return Err(error.into()),
+    }
+    let gone = save_as(&ctx, &d, d.data.clone(), Some(true)).await?;
+    Ok(Value::Object(developer_app_out(&gone)))
+}
+
 async fn dev_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let d = find_here(&ctx, DEVELOPER_APP, text_of(&input, "id").unwrap_or_default(), false, false).await?.ok_or_else(not_found)?;
     Ok(placed(&d))
@@ -236,6 +256,7 @@ struct Installing {
 }
 
 struct Installed {
+    name: Value,
     screen: Value,
     app: Option<PlatformObject>,
     token: Option<String>,
@@ -271,7 +292,7 @@ async fn install_app(ctx: &Ctx, d: &Installing, input: &Value, marketplace: bool
         let mut event = Map::new();
         event.insert("developerAppId".into(), json!(d.id));
         ctx.activity.event(BusinessEventInput::new("apps.install.previewed", event));
-        return Ok(Installed { screen, app: None, token: None });
+        return Ok(Installed { name: d.name.clone(), screen, app: None, token: None });
     }
     let sub_account_ids = reach_of_new(ctx, strings(input.get("subAccountIds"))).await?;
     let token = secret("psa");
@@ -299,7 +320,7 @@ async fn install_app(ctx: &Ctx, d: &Installing, input: &Value, marketplace: bool
     data.insert("asked".into(), json!(sorted(unique(d.scopes.clone()))));
     let made = create(ctx, NewObject::new(APP, Value::Object(data))).await?;
     hold_reach(ctx, &made.id, sub_account_ids.as_deref()).await?;
-    Ok(Installed { screen, app: Some(made), token: Some(token) })
+    Ok(Installed { name: d.name.clone(), screen, app: Some(made), token: Some(token) })
 }
 
 async fn marketplace_says(ctx: &Ctx, developer_app_id: &str, link: Option<&str>) -> Result<Value, Error> {
@@ -336,12 +357,22 @@ async fn app_install(input: Value, ctx: Ctx) -> Result<Value, Error> {
         (None, None) => None,
     };
     let Some(d) = d else { return Err(not_found().into()) };
+    if own.is_none() {
+        let registered = migrator(&platform_of(&ctx)?).await?.query("SELECT data->'scopes' AS scopes FROM platform_objects WHERE kind = $1 AND id = $2::uuid AND deleted_at IS NULL", &[Param::from(DEVELOPER_APP), Param::from(d.id.as_str())]).await?;
+        let Some(registered) = registered.first() else { return Err(not_found().into()) };
+        let now = strings(Some(&registered.value("scopes"))).unwrap_or_default();
+        let more = d.scopes.iter().any(|scope| scope.starts_with("sensitive.") && !now.contains(scope));
+        if more && input.get("scopes").is_none() && ctx.not_by_a_person() && !ctx.yes_of_a_person() {
+            return Err(invalid("scopes", "Name the scopes to approve.").into());
+        }
+    }
     if madops_base::js::truthy(says.get("blocked").unwrap_or(&Value::Null)) {
         let reason = says.get("reason").and_then(Value::as_str).unwrap_or("The Account blocked this app.");
         return Err(forbidden(reason, None).into());
     }
     let installed = install_app(&ctx, &d, &input, own.is_none()).await?;
     Ok(json!({
+        "name": installed.name,
         "screen": installed.screen,
         "app": installed.app.as_ref().map_or(Value::Null, app_out),
         "credential": installed.token.map_or(Value::Null, |token| json!({ "token": token })),
@@ -424,9 +455,7 @@ async fn app_uninstall(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     revoke_reach(&ctx, &app.id).await?;
     let saved = save(&ctx, &app, with(&app.data, vec![("status", json!("uninstalled"))])).await?;
-    for sub in list(db_of(&ctx)?, SUBSCRIPTION, "o.data->>'appId' = $2", &[Param::from(app.id.as_str())]).await? {
-        save_as(&ctx, &sub, sub.data.clone(), Some(true)).await?;
-    }
+    end_subscriptions(&ctx, &app.id).await?;
     let mut event = Map::new();
     event.insert("appId".into(), json!(app.id));
     event.insert("developerAppId".into(), app.get("developerAppId").cloned().unwrap_or(Value::Null));
@@ -454,7 +483,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "developer-apps.create",
             title: "Register a developer app",
-            description: "Registers an OAuth app you build: its redirect addresses (https only), the scopes it asks for, its webhook and uninstall addresses. It starts private to this Account. The client secret is shown once.",
+            description: "Registers an OAuth app you build: its redirect addresses (https only), the scopes it asks for, its webhook address (where its webhook subscriptions deliver when they name no other) and its uninstall address. It starts private to this Account. The client secret is shown once.",
             input: z::object(developer_app_input()),
             output: z::object([("id", id()), ("developerApp", developer_app_schema()), ("clientSecret", z::string().min(24))]),
             shown_once: vec!["clientSecret"],
@@ -468,13 +497,13 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "developer-apps.update",
             title: "Change a developer app",
-            description: "Changes a developer app\u{2019}s name, redirect addresses, scopes or webhook address. Installed Apps keep the scopes they were approved for until approved again.",
+            description: "Changes a developer app\u{2019}s name, redirect addresses, scopes or webhook address (null takes the address away). Installed Apps keep the scopes they were approved for until approved again.",
             input: z::object([
                 ("id", id()),
                 ("name", z::string().trim().min(1).optional()),
                 ("redirectUris", z::array(z::string()).optional()),
                 ("scopes", z::array(scope_schema()).optional()),
-                ("webhookUrl", z::string().optional()),
+                ("webhookUrl", z::string().nullable().optional()),
             ]),
             output: developer_app_schema(),
             tables: vec!["platform_objects"],
@@ -482,6 +511,21 @@ pub fn tools() -> Vec<Tool> {
             permission: Permission { module: "apps", action: RoleAction::ManageSettings },
             examples: vec![json!({ "id": EXAMPLE_ID, "name": "Bookings sync 2" })],
             handler: handler(dev_update),
+            ..defaults()
+        }),
+        platform_tool(Tool {
+            name: "developer-apps.delete",
+            title: "Delete a developer app",
+            description: "Deletes a developer app that is installed nowhere: its client secret stops working, its private install link opens nothing and it leaves the marketplace. While it is installed anywhere it stays, and the refusal says where.",
+            input: id_input(),
+            output: developer_app_schema(),
+            tables: vec!["platform_objects"],
+            action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
+            permission: Permission { module: "apps", action: RoleAction::ManageSettings },
+            includes: vec![LISTING_UPDATE],
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(dev_delete),
             ..defaults()
         }),
         platform_tool(Tool {
@@ -537,13 +581,14 @@ pub fn tools() -> Vec<Tool> {
                 ("link", z::string().min(1).max(200).optional()),
             ]),
             output: z::object([
+                ("name", z::string()),
                 ("screen", z::array(z::object([("scope", scope_schema()), ("title", z::string()), ("sensitive", z::boolean())]))),
                 ("app", app_schema().nullable()),
                 ("credential", z::object([("token", z::string().min(24))]).nullable()),
             ]),
             shown_once: vec!["credential.token"],
             tables: vec!["platform_objects"],
-            action_class: ActionClass::Reversible,
+            action_class: ActionClass::Compensatable,
             sensitive: permissions(),
             permission: Permission { module: "apps", action: RoleAction::ManageSettings },
             account_shared: vec!["developerAppId"],
@@ -585,7 +630,7 @@ pub fn tools() -> Vec<Tool> {
             input: z::object([("id", id()), ("scopes", z::array(scope_schema()).optional())]),
             output: app_schema(),
             tables: vec!["platform_objects"],
-            action_class: ActionClass::Reversible,
+            action_class: ActionClass::Compensatable,
             sensitive: permissions(),
             permission: Permission { module: "apps", action: RoleAction::ManageSettings },
             includes: vec![INSTALLABLE],

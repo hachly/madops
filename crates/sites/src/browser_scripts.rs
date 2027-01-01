@@ -7,14 +7,10 @@ use madops_base::seams::declared::sites::SiteDrawing;
 
 use crate::drawing::Renderer;
 
-pub const EMBEDDED: [(&str, &str); 6] = [("/_ps/connect.js", "connect"), ("/_ps/forms.js", "forms"), ("/_ps/chat.js", "chat"), ("/_ps/track.js", "track"), ("/_ps/consent.js", "consent"), ("/_ps/reviews.js", "reviews")];
+pub const EMBEDDED: [(&str, &str); 7] = [("/_ps/connect.js", "connect"), ("/_ps/forms.js", "forms"), ("/_ps/chat.js", "chat"), ("/_ps/track.js", "track"), ("/_ps/consent.js", "consent"), ("/_ps/reviews.js", "reviews"), ("/_ps/store.js", "store")];
 
 pub fn embedded(path: &str) -> Option<&'static str> {
     EMBEDDED.iter().find(|(p, _)| *p == path).map(|(_, name)| *name)
-}
-
-pub fn file_name(name: &str) -> String {
-    if name == "puck" { "puck.css".to_owned() } else { format!("{name}.js") }
 }
 
 pub fn reply_of(headers: &[(&str, &str)]) -> Reply {

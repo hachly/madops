@@ -12,18 +12,21 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::{new_id, uuidv7};
 use madops_base::json::{iso_ms, parse_instant_ms};
 use madops_base::context::kept;
+use madops_base::kit::not_a_guess;
+use madops_base::record::json_param;
 use madops_base::record::cursor::{input_key, read_cursor, write_cursor};
 use madops_base::seams::declared::wallet::{
     Amount, BillingCardRef, ChargeLookup, ClientCardCharge, ClientCardSave, ClientCardSaved, ClientCardTarget, ClientCardTargetAsk, ClientCards, ClientChargeLookup, ClientChargeState, PlatformCharge,
     PlatformPayments, RefundState, SavedClientCard,
 };
-use madops_base::seams::payment_providers::{FoundCharge, IDEMPOTENCY_WINDOW_MS, PaymentMatch, ProviderError, ProviderOutcome, ProviderRefusal, ask_provider};
+use madops_base::seams::payment_providers::{Asked, Case, FoundCharge, IDEMPOTENCY_WINDOW_MS, NOTHING_IS_FINAL_MS, PaymentMatch, ProviderError, ProviderOutcome, ProviderRefusal, ask_provider};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, SensitiveKind, Sensitivity, Spends, Tool, ToolScope, UndoRule};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::auto_recharge::{Notice, Target as WalletOf, tell, wallet_words};
 use super::balance::EXAMPLE_ID;
 use super::common::{
     ASK_AGAIN_MS, PRINCIPALS, USD, WITH_OPERATORS, db_of, decimals_of, derived_id, ensure_platform_connection, entry_tenant, forbidden, invalid, iso_of, live_sub_in_reach, m_of, micros_of, migrator, money,
@@ -32,7 +35,7 @@ use super::common::{
 };
 use super::events::apply_waiting;
 use super::shapes::{account_wallet_view, id, money as money_shape, month_input, receipt, sub_account_wallet_view, top_up};
-use super::views::{WAITING_BY_HAND, account_wallet, rebilling_currency, sub_wallet, sub_wallet_out};
+use super::views::{WAITING_BY_HAND, account_wallet, own_top_up_limit, rebilling_currency, sub_wallet, sub_wallet_out};
 use crate::close::Actor;
 use crate::db::{Fail, R, Tx, at, pm, with_tx};
 use crate::deps::Deps;
@@ -100,7 +103,7 @@ pub fn top_up_row(r: &Row) -> TopUpRow {
     }
 }
 
-const RETRY_KEY: &str = "wallet-retry:";
+pub const RETRY_KEY: &str = "wallet-retry:";
 const PLATFORM: &str = "platform";
 
 fn expected_charge(row: &TopUpRow) -> PaymentMatch {
@@ -287,7 +290,7 @@ pub struct ClaimInput {
 }
 
 pub struct Limit {
-    pub most: M,
+    pub most: Option<M>,
     pub what: String,
     pub currency: String,
 }
@@ -319,14 +322,14 @@ pub async fn claim_in(tx: &Tx, deps: &Deps, o: &ClaimInput, limit: &Limit) -> R<
         )
         .await?;
     let used = m_of(&used, "t");
-    if used + o.amount > limit.most {
+    if let Some(most) = limit.most.filter(|most| used + o.amount > *most) {
         let resets = next_midnight(now);
         let mut error = ToolError::new(
             ErrorCode::QuotaExceeded,
             format!(
                 "{} is {} a day, and {} is used today, so this top-up would pass the limit. It resets at {} (midnight UTC). To raise it, contact support.",
                 limit.what,
-                say(limit.most, &limit.currency),
+                say(most, &limit.currency),
                 say(used, &limit.currency),
                 iso_ms(resets)
             ),
@@ -502,6 +505,43 @@ async fn alert_unknown(deps: &Deps, row: &TopUpRow, why: &str, found: &str) -> R
 enum LookedUp {
     Taken(String),
     Failed(String),
+    NeverTaken,
+}
+
+pub const NEVER_TAKEN: &str = "never_taken";
+const NOTHING_TAKEN: &str = "The payment provider never received this top-up, so nothing was taken from the card and nothing was added.";
+pub const HOLDS_NONE: &str = "its provider holds no charge under its key";
+
+fn never_taken(row: &TopUpRow, held: &Option<FoundCharge>, now: i64) -> bool {
+    held.is_none() && row.charge_ref.is_none() && now - row.claimed_at.unwrap_or(row.created_at) >= NOTHING_IS_FINAL_MS
+}
+
+async fn close_never_taken(deps: &Deps, row: &TopUpRow) -> Tried {
+    let auto = row.op_key.starts_with("auto:");
+    let of = WalletOf { account_id: row.account_id.clone(), sub_account_id: row.sub_account_id.clone() };
+    let of = &of;
+    let closed = with_tx(&migrator(deps)?, |tx: Tx| async move {
+        let closed = tx
+            .q(
+                "update wallet.topup set state = 'declined' where id = $1 and attempt = $2 and state = 'charging' and payment_ref is null returning id",
+                &[Param::from(row.id.as_str()), Param::from(row.attempt)],
+            )
+            .await?;
+        if closed.is_empty() {
+            return Ok(false);
+        }
+        let (whose, what) = wallet_words(&tx, of).await?;
+        let next = if auto { "Automatic top-up goes on as it is set." } else { "Top up again if you still need it." };
+        let notice = Notice {
+            kind: "wallet.top-up-not-taken",
+            title: format!("A top-up of the {what} was not taken"),
+            body: format!("The payment provider never received the {} top-up of {whose}, so nothing was taken from the card. {next}", say(row.amount, &row.currency)),
+        };
+        tell(&tx, of, ("wallet.topup.not-taken", "wallet.topups"), RoleAction::Create, Map::new(), notice).await?;
+        Ok(true)
+    })
+    .await?;
+    if closed { Ok(Err(Refused { code: NEVER_TAKEN.to_owned(), reason: NOTHING_TAKEN.to_owned() })) } else { Err(superseded().into()) }
 }
 
 enum Finder {
@@ -523,25 +563,24 @@ impl Finder {
     }
 }
 
-fn unknown_of(error: &impl std::fmt::Display) -> Fail {
-    outcome_unknown(Some(&error.to_string())).into()
-}
-
 async fn look_up(deps: &Deps, row: &TopUpRow, finder: &Finder, why: &str) -> R<LookedUp> {
     let found: Option<Option<FoundCharge>> = match finder.find().await {
         None => None,
         Some(Ok(found)) => Some(found),
-        Some(Err(error)) => return Err(unknown_of(&error)),
+        Some(Err(_)) => return Err(outcome_unknown().into()),
     };
     match &found {
-        Some(Some(FoundCharge::Succeeded { id })) => return Ok(LookedUp::Taken(id.clone())),
+        Some(Some(FoundCharge::Succeeded { id, .. })) => return Ok(LookedUp::Taken(id.clone())),
         Some(Some(FoundCharge::Failed { reason, .. })) => return Ok(LookedUp::Failed(reason.clone())),
         Some(Some(other)) => keep_charge_ref(deps, row, other.id()).await?,
+        Some(held) if never_taken(row, held, deps.now()) => return Ok(LookedUp::NeverTaken),
+        Some(None) if row.charge_ref.is_none() && past_window(row, deps.now()) => return Err(outcome_unknown().into()),
         _ => {}
     }
     let seen = match found {
         None => "its provider cannot look it up",
-        Some(None) => "its provider holds no charge under its key",
+        Some(None) if row.charge_ref.is_some() => "its provider no longer shows the charge it had",
+        Some(None) => HOLDS_NONE,
         Some(Some(_)) => "its provider has it on its way",
     };
     if past_window(row, deps.now()) {
@@ -578,7 +617,7 @@ async fn held_under_key(finder: &Finder) -> R<Option<FoundCharge>> {
     match finder.find().await {
         None => Ok(None),
         Some(Ok(found)) => Ok(found),
-        Some(Err(error)) => Err(unknown_of(&error)),
+        Some(Err(_)) => Err(outcome_unknown().into()),
     }
 }
 
@@ -635,7 +674,11 @@ pub struct Refused {
 }
 
 pub fn refusal_text(r: &Refused) -> String {
-    if r.code == NO_CARD { format!("{} Nothing was charged or posted.", r.reason) } else { format!("The card was declined: {} Nothing was charged or posted.", r.reason) }
+    if r.code == NEVER_TAKEN || r.reason.contains("nothing was charged") {
+        return r.reason.clone();
+    }
+    let not_the_card = matches!(r.code.as_str(), NO_CARD | NO_PAYMENT_ACCOUNT | PAYMENT_ACCOUNT_GONE) || ProviderRefusal::new(r.code.as_str(), r.reason.as_str()).of_this_try();
+    format!("{}{} Nothing was charged or posted.", if not_the_card { "" } else { "The card was declined: " }, r.reason)
 }
 
 pub enum Charged {
@@ -652,6 +695,8 @@ async fn refuse(deps: &Deps, claimed: &TopUpRow, code: &str, reason: String) -> 
 
 pub async fn charge_top_up(deps: &Deps, claimed: &TopUpRow, actor: &Actor, description: &str) -> R<Charged> {
     let mut row = claimed.clone();
+    let w = deps.service()?;
+    w.open_account(&row.account_id, None).await?;
     if unanswered(&row) {
         match charge_platform(deps, &row, description).await? {
             Err(refused) => return Ok(Charged::Refused(refused)),
@@ -659,12 +704,14 @@ pub async fn charge_top_up(deps: &Deps, claimed: &TopUpRow, actor: &Actor, descr
         }
     }
     if row.state == "charging" {
-        let w = deps.service()?;
-        w.open_account(&row.account_id, None).await?;
         w.top_up(&row.account_id, row.amount, &row.op_key, row.payment_ref.as_deref().unwrap_or(""), actor, Some(PLATFORM)).await?;
         row = issue_receipt(deps, &row.id, None).await?;
     }
     Ok(Charged::Posted(row))
+}
+
+fn asked(claimed: &TopUpRow, before: bool) -> Asked {
+    if before || claimed.op_key.starts_with("auto:") { Asked::Before } else { Asked::Never }
 }
 
 async fn charge_platform(deps: &Deps, claimed: &TopUpRow, description: &str) -> Tried {
@@ -684,13 +731,14 @@ async fn charge_platform(deps: &Deps, claimed: &TopUpRow, description: &str) -> 
     let payment_ref = if let Some(stop) = stop {
         match look_up(deps, claimed, &finder, stop).await? {
             LookedUp::Failed(reason) => return refuse(deps, claimed, "declined", reason).await,
+            LookedUp::NeverTaken => return close_never_taken(deps, claimed).await,
             LookedUp::Taken(id) => id,
         }
     } else {
         let held = if claimed.target_payment_account.is_none() { None } else { held_under_key(&finder).await? };
         match &held {
             Some(FoundCharge::Failed { reason, .. }) => return refuse(deps, claimed, "declined", reason.clone()).await,
-            Some(FoundCharge::Succeeded { id }) => {
+            Some(FoundCharge::Succeeded { id, .. }) => {
                 mark_charged(deps, claimed, PLATFORM, id).await?;
                 return Ok(Ok(TopUpRow { payment_account: Some(PLATFORM.to_owned()), payment_ref: Some(id.clone()), ..claimed.clone() }));
             }
@@ -725,14 +773,14 @@ async fn charge_platform(deps: &Deps, claimed: &TopUpRow, description: &str) -> 
             idempotency_key: ask_key_of(&row),
             saved_token: row.target_card_token.clone(),
         };
-        let answer = ask_provider(|| {
+        let answer = ask_provider(asked(claimed, claimed.target_payment_account.is_some()), Case { what: "top-up", provider: pay.provider().unwrap_or_default(), reference: &claimed.op_key }, || {
             let pay = pay.clone();
             let charge = charge.clone();
             async move { pay.charge(&charge).await }
         })
         .await;
         match answer {
-            ProviderOutcome::Unknown(error) => return Err(unknown_of(&error)),
+            ProviderOutcome::Unknown => return Err(outcome_unknown().into()),
             ProviderOutcome::Declined(refusal) => {
                 let reason = if refusal.code == NO_CARD { refusal.message.clone() } else { decline_reason(&refusal).unwrap_or_else(|| refusal.message.clone()) };
                 return refuse(deps, claimed, &refusal.code, reason).await;
@@ -749,13 +797,18 @@ async fn charge_platform(deps: &Deps, claimed: &TopUpRow, description: &str) -> 
     Ok(Ok(TopUpRow { payment_account: Some(PLATFORM.to_owned()), payment_ref: Some(payment_ref), ..claimed.clone() }))
 }
 
+pub async fn own_limit(deps: &Deps, account_id: &str) -> R<Limit> {
+    let most = own_top_up_limit(deps, &migrator(deps)?, account_id, deps.now()).await?;
+    Ok(Limit { most, what: "This Account's top-up limit in its first 30 days".to_owned(), currency: USD.to_owned() })
+}
+
 pub async fn client_top_up_limit(deps: &Deps, account_id: &str, sub_account_id: &str, currency: &str) -> R<Limit> {
     let cap = migrator(deps)?
         .first("select client_topups_per_day::text as per_day from wallet.cap where sub_account_id = $1 and account_id = $2", &[Param::from(sub_account_id), Param::from(account_id)])
         .await?;
     let per_day = cap.and_then(|row| row.str("per_day"));
     Ok(Limit {
-        most: per_day.map_or(deps.limits().client_top_up_daily, |p| p.parse().unwrap_or(0)),
+        most: Some(per_day.map_or(deps.limits().client_top_up_daily, |p| p.parse().unwrap_or(0))),
         what: "The daily limit for client top-ups".to_owned(),
         currency: currency.to_owned(),
     })
@@ -766,6 +819,8 @@ const NO_ACCOUNT_WORDS: &str = "This Sub-account's Brand has no Payment account 
 pub async fn charge_client_top_up(deps: &Deps, claimed: &TopUpRow, actor: &Actor, description: &str) -> R<Charged> {
     let mut row = claimed.clone();
     let Some(sub_account_id) = row.sub_account_id.clone() else { return Err(Fail::other("wallet: a client top-up names its Sub-account")) };
+    let w = deps.service()?;
+    w.open_account(&row.account_id, None).await?;
     if unanswered(&row) {
         match charge_client(deps, &row, &sub_account_id, description).await? {
             Err(refused) => return Ok(Charged::Refused(refused)),
@@ -773,7 +828,7 @@ pub async fn charge_client_top_up(deps: &Deps, claimed: &TopUpRow, actor: &Actor
         }
     }
     if row.state == "charging" {
-        deps.service()?.client_top_up(&sub_account_id, Some(&row.account_id), row.amount, &row.op_key, row.payment_ref.as_deref().unwrap_or(""), actor).await?;
+        w.client_top_up(&sub_account_id, Some(&row.account_id), row.amount, &row.op_key, row.payment_ref.as_deref().unwrap_or(""), actor).await?;
         let brand = migrator(deps)?.first("select brand_id from sub_accounts where id = $1", &[Param::from(sub_account_id.as_str())]).await?;
         let brand_id = brand.and_then(|b| b.str("brand_id"));
         row = issue_receipt(deps, &row.id, brand_id.as_deref()).await?;
@@ -798,6 +853,7 @@ async fn paid_with(deps: &Deps, claimed: &TopUpRow, payment_account: String, pay
 async fn taken_with(deps: &Deps, claimed: &TopUpRow, looked: LookedUp, target: Option<ClientCardTarget>) -> Tried {
     match looked {
         LookedUp::Failed(reason) => refuse(deps, claimed, "declined", reason).await,
+        LookedUp::NeverTaken => close_never_taken(deps, claimed).await,
         LookedUp::Taken(id) => {
             let Some(target) = target else { return Err(Fail::other("wallet: a client top-up found charged has no target")) };
             paid_with(deps, claimed, target.payment_account_id, id).await
@@ -813,6 +869,9 @@ async fn charge_client(deps: &Deps, claimed: &TopUpRow, sub_account_id: &str, de
     let before = client_target(claimed);
     let asked_before = before.is_some();
     if past_window(claimed, deps.now()) {
+        if claimed.target_payment_account.is_none() {
+            return close_never_taken(deps, claimed).await;
+        }
         let finder = find_at(cards.as_ref(), before.as_ref(), claimed);
         return taken(look_up(deps, claimed, &finder, PAST_WINDOW).await?, before).await;
     }
@@ -838,7 +897,7 @@ async fn charge_client(deps: &Deps, claimed: &TopUpRow, sub_account_id: &str, de
     let held = if asked_before { held_under_key(&find_at(Some(&ask), before.as_ref(), claimed)).await? } else { None };
     match &held {
         Some(FoundCharge::Failed { reason, .. }) => return refuse(deps, claimed, "declined", reason.clone()).await,
-        Some(FoundCharge::Succeeded { id }) => {
+        Some(FoundCharge::Succeeded { id, .. }) => {
             if let Some(before) = &before {
                 return paid(before.payment_account_id.clone(), id.clone()).await;
             }
@@ -861,14 +920,14 @@ async fn charge_client(deps: &Deps, claimed: &TopUpRow, sub_account_id: &str, de
         op_key: ask_key_of(&row),
         target: Some(fixed.clone()),
     };
-    let answer = ask_provider(|| {
+    let answer = ask_provider(asked(claimed, asked_before), Case { what: "client top-up", provider: &fixed.provider, reference: &claimed.op_key }, || {
         let ask = ask.clone();
         let charge = charge.clone();
         async move { ask.charge(&charge).await }
     })
     .await;
     match answer {
-        ProviderOutcome::Unknown(error) => Err(unknown_of(&error)),
+        ProviderOutcome::Unknown => Err(outcome_unknown().into()),
         ProviderOutcome::Declined(refusal) => {
             if refusal.code == PAYMENT_ACCOUNT_GONE {
                 let why = refusal.message.strip_suffix('.').unwrap_or(&refusal.message).to_owned();
@@ -957,7 +1016,9 @@ pub async fn ask_refund(deps: &Deps, w: &Wallet, r: &RefundRequest) -> R<String>
     let Some(key) = r.ask_key.clone().filter(|_| pay.has_method("refund")) else { return Ok("requested".into()) };
     let amount = i64::try_from(r.amount).unwrap_or(i64::MAX);
     let expected = PaymentMatch { customer: Some(r.account_id.clone()), amount_micros: amount, currency: USD.into() };
+    let age = deps.now() - r.created_at;
     match pay.find_refund(&r.payment_ref, &key, &expected).await {
+        Some(Ok(None)) if r.provider_refund_id.is_none() && age >= NOTHING_IS_FINAL_MS => return apply_refund_answer(w, r, false, None).await,
         None | Some(Ok(None)) => {}
         Some(Err(_)) => {
             w.refund_asked(&r.op_key).await?;
@@ -972,18 +1033,18 @@ pub async fn ask_refund(deps: &Deps, w: &Wallet, r: &RefundRequest) -> R<String>
             return apply_refund_answer(w, r, found.status == RefundState::Succeeded, Some(found.id)).await;
         }
     }
-    if r.provider_refund_id.is_some() {
+    w.refund_asked(&r.op_key).await?;
+    if r.provider_refund_id.is_some() || age >= IDEMPOTENCY_WINDOW_MS {
         return Ok("requested".into());
     }
-    w.refund_asked(&r.op_key).await?;
-    let answer = ask_provider(|| {
+    let answer = ask_provider(Asked::Before, Case { what: "top-up refund", provider: pay.provider().unwrap_or_default(), reference: &r.op_key }, || {
         let pay = pay.clone();
         let (charge_id, key) = (r.payment_ref.clone(), key.clone());
         async move { pay.refund(&charge_id, amount, &key).await.unwrap_or_else(|| Err(ProviderError::failed("refund is not available"))) }
     })
     .await;
     match answer {
-        ProviderOutcome::Unknown(_) => Ok("requested".into()),
+        ProviderOutcome::Unknown => Ok("requested".into()),
         ProviderOutcome::Done(made) if made.status == Some(RefundState::Pending) => {
             w.refund_pending(&r.op_key, &made.id).await?;
             Ok("requested".into())
@@ -1012,8 +1073,8 @@ async fn apply_refund_answer(w: &Wallet, r: &RefundRequest, paid: bool, provider
 
 pub enum Checked {
     Posted(TopUpRow),
-    Declined(TopUpRow, String),
-    Waiting(TopUpRow, String),
+    Declined(String),
+    Waiting(String),
 }
 
 const NOT_ASKED: &str = "Its charge has not been asked of the card yet: the Wallet asks it within a minute, and nothing is charged by checking on it.";
@@ -1041,41 +1102,45 @@ fn lookup_of(deps: &Deps, row: &TopUpRow) -> Result<(Finder, String), &'static s
 pub async fn check_top_up(deps: &Deps, claimed: &TopUpRow, actor: &Actor) -> R<Checked> {
     let mut row = claimed.clone();
     if row.state == "declined" {
-        return Ok(Checked::Declined(row, "The card was declined, so nothing was charged or added.".into()));
+        return Ok(Checked::Declined("This top-up did not go through, so nothing was charged or added.".into()));
     }
     if row.state == "charging" && row.payment_ref.is_none() {
         let (finder, payment_account) = match lookup_of(deps, &row) {
             Ok(found) => found,
-            Err(why) => return Ok(Checked::Waiting(row, why.into())),
+            Err(why) => return Ok(Checked::Waiting(why.into())),
         };
         let found = match finder.find().await {
-            None => return Ok(Checked::Waiting(row, CANNOT.into())),
-            Some(Err(_)) => return Ok(Checked::Waiting(row, "The payment provider gave no answer to the lookup: check again in a minute. Nothing more is charged for it.".into())),
+            None => return Ok(Checked::Waiting(CANNOT.into())),
+            Some(Err(_)) => return Ok(Checked::Waiting("The payment provider gave no answer to the lookup: check again in a minute. Nothing more is charged for it.".into())),
             Some(Ok(found)) => found,
         };
         match &found {
             Some(FoundCharge::Failed { reason, .. }) => {
                 mark_declined(deps, &row).await?;
                 let why = format!("The card was declined: {reason} Nothing was charged or added.");
-                return Ok(Checked::Declined(row, why));
+                return Ok(Checked::Declined(why));
             }
-            Some(FoundCharge::Succeeded { id }) => {
+            Some(FoundCharge::Succeeded { id, .. }) => {
                 mark_charged(deps, &row, &payment_account, id).await?;
                 row = TopUpRow { payment_account: Some(payment_account), payment_ref: Some(id.clone()), ..row };
+            }
+            held if never_taken(&row, held, deps.now()) => {
+                close_never_taken(deps, &row).await?.ok();
+                return Ok(Checked::Declined(NOTHING_TAKEN.into()));
             }
             other => {
                 if let Some(f) = other {
                     keep_charge_ref(deps, &row, f.id()).await?;
                 }
                 let seen = if other.is_none() { "the payment provider holds no charge under its key yet" } else { "the payment provider has its charge still on its way" };
-                return Ok(Checked::Waiting(row, format!("It is still waiting: {seen}. Nothing more is charged for it; it is added once the charge is found taken.")));
+                return Ok(Checked::Waiting(format!("It is still waiting: {seen}. Nothing more is charged for it; it is added once the charge is found taken.")));
             }
         }
     }
     if row.state == "charging" {
         let posted = if row.kind == "topup" { charge_top_up(deps, &row, actor, "Wallet top-up").await? } else { charge_client_top_up(deps, &row, actor, "Sub-account Wallet top-up").await? };
         match posted {
-            Charged::Refused(refused) => return Ok(Checked::Declined(row, refusal_text(&refused))),
+            Charged::Refused(refused) => return Ok(Checked::Declined(refusal_text(&refused))),
             Charged::Posted(posted) => row = posted,
         }
     }
@@ -1111,8 +1176,8 @@ async fn answer_check(deps: &Deps, ctx: &Ctx, row: &TopUpRow) -> Result<Value, E
             }
             ("posted", Value::Null)
         }
-        Checked::Declined(_, why) => ("declined", json!(why)),
-        Checked::Waiting(_, why) => ("waiting", json!(why)),
+        Checked::Declined(why) => ("declined", json!(why)),
+        Checked::Waiting(why) => ("waiting", json!(why)),
     };
     if !ctx.activity.recorded() {
         ctx.activity.keep();
@@ -1130,18 +1195,45 @@ fn top_up_tenant(ctx: &Ctx) -> Value {
     tenant
 }
 
+fn tax_on(deps: &Deps, amount: M) -> M {
+    amount * M::from(deps.limits().top_up_tax_bps) / 10_000 / 10_000 * 10_000
+}
+
+fn charge_shown(card: &Value, amount: M, tax: M, currency: &str) -> Value {
+    let named = card["last4"].as_str().map(|last4| {
+        let mut brand = card["brand"].as_str().filter(|brand| !brand.is_empty()).unwrap_or("card").chars();
+        format!("{}{} ending {last4}", brand.next().map(|first| first.to_uppercase().to_string()).unwrap_or_default(), brand.as_str())
+    });
+    json!({ "card": named, "tax": (tax > 0).then(|| money(tax, currency)), "total": money(amount + tax, currency) })
+}
+
+async fn topups_create_preview(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
+    check_amount(&input["amount"], USD)?;
+    let amount = micros_of(&input["amount"]);
+    let billing = ctx.tools().call("billing.get", json!({})).await?.into_result()?;
+    Ok(charge_shown(&billing["card"], amount, tax_on(&deps, amount), USD))
+}
+
+async fn client_topups_create_preview(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let sub = input["subAccountId"].as_str().unwrap_or_default().to_owned();
+    live_sub_in_reach(&ctx, &sub).await?;
+    let card = billing_card_row(db_of(&ctx)?, &ctx.tenant.account_id, &sub).await?.map_or(Value::Null, |row| billing_card_out(&sub, &row)["card"].clone());
+    Ok(charge_shown(&card, micros_of(&input["amount"]), 0, input["amount"]["currency"].as_str().unwrap_or_default()))
+}
+
 async fn topups_create(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     ensure_platform_connection(&deps, &ctx).await?;
     let account_id = ctx.tenant.account_id.clone();
     check_amount(&input["amount"], USD)?;
     let amount = micros_of(&input["amount"]);
-    let tax = amount * M::from(deps.limits().top_up_tax_bps) / 10_000 / 10_000 * 10_000;
+    let tax = tax_on(&deps, amount);
     let op_key = format!("topup:{account_id}:{}", ctx.operation_id.as_deref().map_or_else(new_id, |id| operation_token(&ctx.tenant, id)));
     ctx.services
         .costs(CostEstimate { amount_micros: i64::try_from(amount + tax).unwrap_or(i64::MAX), currency: USD.into(), description: "A Wallet top-up charged to the card on file".into() })
         .await?;
     let w = deps.service()?;
     w.open_account(&account_id, None).await?;
+    madops_base::outside::my_turn().await;
     let claimed = claim(
         &deps,
         &ClaimInput {
@@ -1158,7 +1250,7 @@ async fn topups_create(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value,
             by_hand: true,
             another: input["another"] == json!(true),
         },
-        &Limit { most: deps.limits().top_up_daily, what: "This Account's top-up limit".into(), currency: USD.into() },
+        &own_limit(&deps, &account_id).await?,
     )
     .await?;
     let row = match charge_top_up(&deps, &claimed, &principal_of(&ctx), "Wallet top-up").await? {
@@ -1195,6 +1287,7 @@ async fn client_topups_create(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result
     let op_key = format!("client-topup:{account_id}:{sub}:{operation}");
     ctx.services.costs(CostEstimate { amount_micros: i64::try_from(amount).unwrap_or(i64::MAX), currency: wallet.currency.clone(), description: "A Sub-account Wallet top-up".into() }).await?;
     let limit = client_top_up_limit(&deps, &account_id, &sub, &wallet.currency).await?;
+    madops_base::outside::my_turn().await;
     let claimed = claim(
         &deps,
         &ClaimInput {
@@ -1473,6 +1566,7 @@ async fn refunds_legal(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value,
     let op_id = format!("refund-legal:{}", ctx.operation_id.as_deref().map_or_else(new_id, |id| operation_token(&ctx.tenant, id)));
     let w = deps.service()?;
     let tenant = entry_tenant(&ctx);
+    madops_base::outside::my_turn().await;
     match w.refund_legal(&account_id, micros_of(&input["amount"]), &op_id, &payment_id, &principal_of(&ctx), &legal_reason_in, Some(&op_id), Some(&tenant)).await {
         Ok(_) => {}
         Err(Fail::Refusal(refusal)) => {
@@ -1547,7 +1641,7 @@ async fn promotional_grant(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Va
         }
         Err(error) => return Err(error.into()),
     };
-    let (_, unspent, _) = w.promotional(&account_id).await?;
+    let (unspent, _) = w.promotional(&account_id).await?;
     let out = json!({ "accountId": account_id, "granted": money(amount, USD), "promotional": { "unspent": money(unspent.max(0), USD) } });
     if !made {
         return Ok(kept(&ctx, out));
@@ -1623,6 +1717,10 @@ fn estimate(description: &'static str) -> Spends {
 
 const TOPUP_TABLES: [&str; 4] = ["wallet.topup", "wallet.receipt", "wallet.transfer", "wallet.balance_row"];
 
+fn charge_shape() -> z::Schema {
+    z::object([("card", z::string().nullable()), ("tax", money_shape().nullable()), ("total", money_shape())])
+}
+
 fn card_shape() -> z::Schema {
     z::object([("brand", z::string()), ("last4", z::string()), ("expMonth", z::number().int()), ("expYear", z::number().int())])
 }
@@ -1650,6 +1748,39 @@ pub fn top_up_tools(deps: &Arc<Deps>) -> Vec<Tool> {
             copy: not_copied(),
             examples: vec![json!({ "amount": { "amountMicros": 50_000_000, "currency": "USD" } })],
             handler: tool_handler(deps, topups_create),
+            ..Tool::default()
+        },
+        Tool {
+            name: "wallet.topups.create.preview",
+            title: "What topping up the Wallet would charge",
+            description: "The card wallet.topups.create would charge, the tax and the total, before anyone confirms. Nothing is charged.",
+            input: z::object([("amount", json_param(money_shape())), ("another", z::query_boolean().optional())]),
+            output: charge_shape(),
+            scope: ToolScope::Account,
+            action_class: ActionClass::Read,
+            undo: read(),
+            principals: PRINCIPALS.to_vec(),
+            permission: Permission { module: "billing", action: RoleAction::View },
+            includes: vec!["billing.get"],
+            copy: not_copied(),
+            examples: vec![json!({ "amount": { "amountMicros": 50_000_000, "currency": "USD" } })],
+            handler: tool_handler(deps, topups_create_preview),
+            ..Tool::default()
+        },
+        Tool {
+            name: "wallet.client-topups.create.preview",
+            title: "What topping up a Sub-account Wallet would charge",
+            description: "The card wallet.client-topups.create would charge and the total, before anyone confirms. Nothing is charged.",
+            input: z::object([("subAccountId", id()), ("amount", json_param(money_shape())), ("another", z::query_boolean().optional())]),
+            output: charge_shape(),
+            scope: ToolScope::Either,
+            action_class: ActionClass::Read,
+            undo: read(),
+            principals: PRINCIPALS.to_vec(),
+            permission: Permission { module: "billing", action: RoleAction::View },
+            copy: not_copied(),
+            examples: vec![json!({ "subAccountId": EXAMPLE_ID, "amount": { "amountMicros": 50_000_000, "currency": "USD" } })],
+            handler: tool_handler(deps, client_topups_create_preview),
             ..Tool::default()
         },
         Tool {
@@ -1715,7 +1846,7 @@ pub fn top_up_tools(deps: &Arc<Deps>) -> Vec<Tool> {
             name: "wallet.billing-card.set",
             title: "Set a Sub-account's billing card",
             description: "Saves the card a client's Sub-account Wallet top-ups charge, at the Payment account the Sub-account's Brand sells through, from a token of that provider's hosted card fields (the card number never reaches us). We keep only the provider's reference, the brand, last four digits and expiry. The Sub-account's Owners and Admins set it, and Account staff whose Role manages billing settings. A card the provider refuses changes nothing. When the card's bank asks for its own check (3D Secure), nothing changes yet: `check` is its page, to show in a frame (it answers the CARD_FIELDS_CHECKED message), with the card on file as it is (none: null), and setting the same token again once it passed saves the card.",
-            input: z::object([("subAccountId", id()), ("token", z::string().min(1))]),
+            input: z::object([("subAccountId", id()), ("token", not_a_guess(z::string().min(1)))]),
             output: z::object([("subAccountId", id()), ("paymentAccountId", id().nullable()), ("card", card_shape().nullable()), ("check", z::object([("url", z::string())]).optional())]),
             scope: ToolScope::Either,
             tables: vec!["wallet.billing_card"],
@@ -1779,7 +1910,7 @@ pub fn top_up_tools(deps: &Arc<Deps>) -> Vec<Tool> {
             tables: vec!["wallet.transfer"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Nothing is ever done."),
-            principals: WITH_OPERATORS.to_vec(),
+            principals: vec![PrincipalKind::User, PrincipalKind::App, PrincipalKind::Operator],
             permission: Permission { module: "billing", action: RoleAction::Refund },
             copy: not_copied(),
             examples: vec![json!({})],
@@ -1797,7 +1928,7 @@ pub fn top_up_tools(deps: &Arc<Deps>) -> Vec<Tool> {
             tables: vec!["wallet.transfer"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Nothing is ever done."),
-            principals: WITH_OPERATORS.to_vec(),
+            principals: vec![PrincipalKind::User, PrincipalKind::App, PrincipalKind::Operator],
             permission: Permission { module: "billing", action: RoleAction::Edit },
             copy: not_copied(),
             examples: vec![json!({ "toAccountId": EXAMPLE_ID, "amount": { "amountMicros": 1_000_000, "currency": "USD" } })],

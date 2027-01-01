@@ -4,11 +4,28 @@
 
 import { useMemo } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
-import type { TriggerKind } from './types.ts';
+import { AGENT_TOOL } from './steps.ts';
+import type { Trigger, TriggerKind } from './types.ts';
+
+export interface ToolInputField {
+  name: string;
+  type: 'text' | 'number' | 'date' | 'yes-no' | 'choice';
+  required: boolean;
+  description: string;
+  options: string[];
+}
+
+export const toolInputs = (trigger: Pick<Trigger, 'kind' | 'options'>): ToolInputField[] =>
+  trigger.kind === AGENT_TOOL && Array.isArray(trigger.options['inputs']) ? (trigger.options['inputs'] as Partial<ToolInputField>[]).map((input) => ({ name: '', type: 'text', required: false, description: '', options: [], ...input })) : [];
 
 export const ASKED_MOST = 20;
 
 export const askedKinds = (wanted: readonly string[]): string[] => [...new Set(wanted.filter((kind) => kind !== ''))].sort().slice(0, ASKED_MOST);
+
+export const factName = (name: string): string => name.replace(/^trigger\./, '').replace(/\.money$/, '');
+
+export const factsOf = (kinds: readonly TriggerKind[], trigger: { kind: string; options: Readonly<Record<string, unknown>> }): TriggerKind['facts'] =>
+  (trigger.kind === AGENT_TOOL ? [] : (kinds.find((k) => k.kind === trigger.kind)?.facts ?? [])).filter((fact) => fact.of === undefined || fact.of === trigger.options['kind']);
 
 export function useTriggerKinds(wanted: readonly string[] | null): TriggerKind[] {
   const asked = wanted === null ? [] : askedKinds(wanted);

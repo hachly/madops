@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the status check only widens (cancelled added to every status the running release
 ALTER TABLE opportunity_imports DROP CONSTRAINT opportunity_imports_status_check;
 ALTER TABLE opportunity_imports ADD CONSTRAINT opportunity_imports_status_check CHECK (status IN ('queued', 'running', 'finished', 'cancelled'));
 ALTER TABLE opportunity_imports

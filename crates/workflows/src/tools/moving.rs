@@ -9,13 +9,14 @@ use madops_base::record::Place;
 use madops_base::record::asked::unseen_ids;
 use madops_base::record::util::EXAMPLE_ID;
 use madops_base::seams::engine::move_enrollments_by_hand;
+use madops_base::shared::hidden_addresses::hidden_addresses;
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::approvals::{APPROVAL_COLUMNS, ApprovalRow, log_approval};
 use crate::definition::steps_of;
-use crate::enrollments::{enrollments_here, log_enrollment, log_entry, step_runs_here, to_enrollment, withdraw_waits, without_kept_answer};
+use crate::enrollments::{enrollments_here, log_enrollment, log_entry, reasons_as_seen, step_runs_here, to_enrollment, withdraw_waits, without_kept_answer};
 use crate::js::Obj;
 use crate::schemas::{enrollment, id, key};
 use crate::store::{db_of, invalid, not_found};
@@ -52,7 +53,7 @@ async fn move_enrollment(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let target_id = target.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
     let current = row.current_step_id.clone();
     if current.as_deref() == Some(target_id.as_str()) {
-        return Ok(kept(&ctx, to_enrollment(&row)));
+        return Ok(kept(&ctx, reasons_as_seen(to_enrollment(&row), &hidden_addresses(&ctx.visibility.hidden_fields))));
     }
     withdraw_waits(db, std::slice::from_ref(&row.id), "moved to another step").await?;
     let asked = db
@@ -107,7 +108,7 @@ async fn move_enrollment(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     log_enrollment(&ctx, Some(&row), &after);
     let shown = enrollments_here(db, "e.account_id = $1 AND e.id = $2", &[Param::from(&account), Param::from(&row.id)], true, None).await?.into_iter().next().unwrap_or(after);
-    Ok(to_enrollment(&shown))
+    Ok(reasons_as_seen(to_enrollment(&shown), &hidden_addresses(&ctx.visibility.hidden_fields)))
 }
 
 pub fn tools() -> Vec<Tool> {

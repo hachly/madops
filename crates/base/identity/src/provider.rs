@@ -5,6 +5,7 @@
 use async_trait::async_trait;
 use madops_base_core::error::Error;
 use madops_base_shared::js;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::jwt::{KeyError, VerifyKey};
@@ -47,6 +48,18 @@ pub enum SecondFactor {
     Passed,
     Wrong,
     Paused,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CheckedSession {
+    pub id: String,
+    pub token: String,
+    pub user_id: String,
+}
+
+pub struct ExternalSignIn {
+    pub email: String,
+    pub session: Option<CheckedSession>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +107,10 @@ pub struct PasskeyStart {
     pub options: Value,
 }
 
+pub fn password_too_long(password: &str) -> Option<&'static str> {
+    (password.len() > 72).then_some("Choose a shorter password: at most 72 letters, or 24 outside the Latin alphabet.")
+}
+
 #[derive(Debug)]
 pub enum SignInError {
     Refused(SignInRefusal),
@@ -135,11 +152,12 @@ pub type Optional<T> = Option<SignInResult<T>>;
 
 #[async_trait]
 pub trait PasswordService: Send + Sync {
-    async fn check_password(&self, host: &str, email: &str, password: &str) -> SignInResult<bool>;
+    async fn check_password(&self, host: &str, email: &str, password: &str) -> SignInResult<Option<CheckedSession>>;
     async fn add_person(&self, host: &str, email: &str, password: &str) -> SignInResult<String>;
     async fn add_person_of(&self, _account_id: &str, _email: &str, _password: &str) -> Optional<String> {
         None
     }
+    async fn remove_person(&self, host: &str, email: &str) -> SignInResult<()>;
     async fn end_sessions(&self, _host: &str, _email: &str) -> Optional<()> {
         None
     }
@@ -151,7 +169,7 @@ pub trait PasswordService: Send + Sync {
     }
     async fn add_authenticator(&self, host: &str, email: &str) -> SignInResult<String>;
     async fn add_recovery_codes(&self, host: &str, email: &str) -> SignInResult<Vec<String>>;
-    async fn check_second_factor(&self, host: &str, email: &str, code: &str) -> SignInResult<SecondFactor>;
+    async fn check_second_factor(&self, host: &str, email: &str, code: &str, session: Option<&mut CheckedSession>) -> SignInResult<SecondFactor>;
     async fn remove_authenticator(&self, _host: &str, _email: &str) -> Optional<()> {
         None
     }
@@ -162,7 +180,7 @@ pub trait PasswordService: Send + Sync {
         None
     }
     async fn add_identity_provider(&self, host: &str, provider: &ExternalProvider) -> SignInResult<String>;
-    async fn sign_in_externally(&self, host: &str, provider: &str, code: &str) -> SignInResult<Option<String>>;
+    async fn sign_in_externally(&self, host: &str, provider: &str, code: &str) -> SignInResult<Option<ExternalSignIn>>;
     async fn link_external(&self, host: &str, email: &str, provider: SocialProvider, code: &str) -> SignInResult<bool>;
     async fn identify_externally(&self, _host: &str, _provider: SocialProvider, _code: &str) -> Optional<Option<ExternalPerson>> {
         None
@@ -180,14 +198,14 @@ pub trait PasswordService: Send + Sync {
         None
     }
     async fn add_passkey(&self, host: &str, email: &str, registration: &Value) -> SignInResult<bool>;
-    async fn check_passkey(&self, host: &str, email: &str, assertion: &Value) -> SignInResult<bool>;
+    async fn check_passkey(&self, host: &str, email: &str, assertion: &Value) -> SignInResult<Option<CheckedSession>>;
     async fn refuse(&self, _host: &str) -> Optional<()> {
         None
     }
     async fn auth_request(&self, _host: &str, _id: &str) -> Optional<Option<PendingSignIn>> {
         None
     }
-    async fn finish_sign_in(&self, _host: &str, _id: &str, _email: &str) -> Optional<Option<String>> {
+    async fn finish_sign_in(&self, _host: &str, _id: &str, _session: &CheckedSession) -> Optional<Option<String>> {
         None
     }
     async fn finish_sign_in_vouched(&self, _host: &str, _id: &str, _email: &str) -> Optional<Option<String>> {

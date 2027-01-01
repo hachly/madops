@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import type { SendRequest } from '@mados/engine';
-import { INSTALL_SEAM, RELAY_KEY_HEADER, createFileStore, createRelay, createSignInBroker, liveConnector, memoryAnswers, relayConnector, relayEvents, serve, type BrokeredNetwork, type SignInBroker, type RelayCall, type RelayConnector, type RelayCost, type RelayFileStore, type RelayRates, type Seam, type ServedSeam, type TakenEvents } from '@mados/relay';
+import { FILES_SEAM, INSTALL_SEAM, RELAY_KEY_HEADER, createFileStore, createRelay, createSignInBroker, liveConnector, memoryAnswers, relayConnector, serve, type BrokeredNetwork, type SignInBroker, type RelayCall, type RelayConnector, type RelayCost, type RelayFileStore, type RelayRates, type Seam, type ServedSeam } from '@mados/relay';
 import type { WebhookRequest } from './fakes-channels.ts';
 
 export interface RelayedCall {
@@ -38,10 +38,9 @@ export interface FakeRelay {
   loseNext(times?: number): void;
   price(of: ((call: RelayCall, value: unknown) => RelayCost | null) | null): void;
   rates(providers: RelayRates[]): void;
-  events(provider: string, options?: { fallback?: unknown; live?: (request: WebhookRequest) => boolean; body?: (body: string) => string }): void;
+  events(provider: string, options?: { fallback?: unknown; live?: (request: WebhookRequest) => boolean; body?: (body: string) => string; signed?: (body: string) => boolean }): void;
   relayed(provider: string): boolean;
   post(provider: string, tool: string, request: WebhookRequest): Promise<Response>;
-  route(receivers: Readonly<Record<string, (body: string) => Promise<Response>>>, taken?: TakenEvents): (request: Request) => Promise<Response>;
   readonly files: RelayFileStore;
   readonly gmailSent: SendRequest[];
   send(to: string, body: string): Promise<Response>;
@@ -89,7 +88,7 @@ export function createFakeRelay(): FakeRelay {
   let garble = 0;
   let lose = 0;
   let priced: ((call: RelayCall, value: unknown) => RelayCost | null) | null = null;
-  const relayedEvents = new Map<string, { fallback?: unknown; live?: (request: WebhookRequest) => boolean; body?: (body: string) => string }>();
+  const relayedEvents = new Map<string, { fallback?: unknown; live?: (request: WebhookRequest) => boolean; body?: (body: string) => string; signed?: (body: string) => boolean }>();
   let installApi: ((request: Request) => Promise<Response>) | null = null;
   let liveWaitMs = 600_000;
   let connectRefused = false;
@@ -109,7 +108,7 @@ export function createFakeRelay(): FakeRelay {
       },
       rates: () => Promise.resolve({ providers: sold }),
       status: () =>
-        Promise.resolve({ installId: install.id, level, hipaa: false, suspended: stands.suspended, balanceMicros: stands.balanceMicros, currency: 'USD', dailySendLimit: null, hookBase, seams: seams.map((s) => s.name), hipaaSeams: [], email: null, edge: stands.edge, prospecting: stands.prospecting, rooms: stands.rooms }),
+        Promise.resolve({ installId: install.id, level, hipaa: false, suspended: stands.suspended, balanceMicros: stands.balanceMicros, currency: 'USD', dailySendLimit: null, hookBase, seams: [...seams.map((s) => s.name), FILES_SEAM.name], hipaaSeams: [], email: null, edge: stands.edge, prospecting: stands.prospecting, rooms: stands.rooms, payments: { cardFields: `${url}/card-fields` } }),
     }),
   );
   const serving = new AsyncLocalStorage<RelayedCall>();
@@ -163,7 +162,7 @@ export function createFakeRelay(): FakeRelay {
     const text = (value: unknown) => (typeof value === 'string' ? value : null);
     const entry: RelayedCall = { at: new Date(clock()).toISOString(), id: request.headers.get('webhook-id'), key: request.headers.get(RELAY_KEY_HEADER), seam: text(parsed['seam']), method: text(parsed['method']), subAccountId: text(parsed['subAccountId']), status: null, ran: false };
     calls.push(entry);
-    if (isDown) throw new TypeError('fetch failed: the relay did not answer');
+    if (isDown) throw new TypeError('fetch failed: connect ECONNREFUSED: the relay did not answer');
     if (garble > 0) {
       garble--;
       entry.status = 502;
@@ -227,15 +226,15 @@ export function createFakeRelay(): FakeRelay {
     post(provider, tool, request) {
       const signed = ([['x-twilio-signature', 'twilio'], ['x-hub-signature-256', 'meta']] as const).find(([header]) => request.headers[header] !== undefined);
       const given = relayedEvents.get(provider);
+      if (given?.signed?.(request.body) === false) return Promise.resolve(new Response(null, { status: 401 }));
       const body = given?.body ? given.body(request.body) : signed === undefined ? request.body : JSON.stringify({ provider: signed[1], payload: request.body, signature: request.headers[signed[0]] });
       const fallback = given?.live === undefined || given.live(request) ? given?.fallback : undefined;
-      return theRelay().event({ url: 'https://install.harness.example', key }, { to: tool, body }, fallback === undefined ? {} : { live: { fallback: () => Response.json(fallback) } });
+      return theRelay().event({ url: hookBase ?? 'https://install.harness.example', key }, { to: tool, body }, fallback === undefined ? {} : { live: { fallback: () => Response.json(fallback) } });
     },
-    route: (receivers, taken) => relayEvents({ key, receivers, ...(taken ? { taken } : {}), now: () => clock() }),
     liveFailures,
     files,
     gmailSent,
-    send: (to, body) => theRelay().event({ url: 'https://install.harness.example', key }, { to, body }),
+    send: (to, body) => theRelay().event({ url: hookBase ?? 'https://install.harness.example', key }, { to, body }),
     bindInstall(api) {
       installApi = api;
     },

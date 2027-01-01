@@ -4,20 +4,27 @@
 
 use std::sync::LazyLock;
 
-use madops_base::context::{CallResult, Ctx, NestedCallOptions};
+use madops_base::context::{CallResult, Caller, Ctx, NestedCallOptions};
 use madops_base::error::{Error, ErrorCode, fields_in_words};
 use madops_base::js::date_parse;
-use madops_base::json::iso_ms;
+use madops_base::json::{JsonObject, iso_ms};
+use madops_base::record::{ID, LoadFields, Place, FieldDef, Fitting, LeftOut, apply_values, call_fitting, db_of, describes, field_label, filled_values, find_records, hidden_keys, json_object, left_out_words, load_fields, place_money_text, writes_nothing};
+use madops_base::shared::js::number;
+use madops_base::schema::Schema;
 use madops_base::shared::wall_clock::{is_local_date, is_local_time};
 use madops_base::tool::{SensitiveKind, Tool};
 use madops_base::z::js_trim;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::definition::{StepValues, merge_fields, render, render_deep};
+use crate::definition::{SLACK_POST, StepValues, merge_fields, render, render_fields};
+use madops_base::record::contact_display_name;
 use madops_base::record::merge::MergeSpot;
+use madops_base::record::merge_fields::merge_text;
+use madops_base::record::util::place_of;
 use crate::enrollments::EnrollmentRow;
 use crate::js::Obj;
+use crate::store::invalid;
 use crate::program::{HELD, STEP_APPROVAL_TOOL};
 
 const LOGGED_AND_ON: [ErrorCode; 3] = [ErrorCode::Forbidden, ErrorCode::NotFound, ErrorCode::InvalidInput];
@@ -49,18 +56,28 @@ impl Refused {
     }
 }
 
-pub struct WalletRefused;
+pub fn refuse(message: impl Into<String>, setup: bool) -> Error {
+    Refused { message: message.into(), setup, code: ErrorCode::InvalidInput.as_str().to_owned() }.into_error()
+}
+
+pub struct WalletRefused {
+    pub code: Option<String>,
+    pub message: String,
+}
 
 impl WalletRefused {
-    pub fn error(message: &str) -> Error {
-        Error::other(format!("{WALLET_MARK}{message}"))
+    fn into_error(self) -> Error {
+        Error::other(format!("{WALLET_MARK}{}", json!([self.code, self.message])))
     }
 
-    pub fn of(error: &Error) -> Option<String> {
+    pub fn of(error: &Error) -> Option<WalletRefused> {
         let Error::Other(text) = error else { return None };
-        text.strip_prefix(WALLET_MARK).map(str::to_owned)
+        let (code, message) = serde_json::from_str(text.strip_prefix(WALLET_MARK)?).ok()?;
+        Some(WalletRefused { code, message })
     }
 }
+
+const NOT_FOUND: &str = "Not found: what this step names was deleted, or this workflow may not see it.";
 
 pub fn data_of(result: CallResult) -> Result<Value, Error> {
     let error = match result {
@@ -68,12 +85,13 @@ pub fn data_of(result: CallResult) -> Result<Value, Error> {
         CallResult::Err(error) => error,
     };
     if error.code == ErrorCode::QuotaExceeded {
-        return Err(WalletRefused::error(&error.message));
+        return Err(WalletRefused { code: error.reason, message: error.message }.into_error());
     }
     if LOGGED_AND_ON.contains(&error.code) && error.waits_for.is_none() {
         let own: Vec<_> = error.fields.clone().unwrap_or_default().into_iter().filter(|f| f.message != error.message).collect();
         let fields = if own.is_empty() { None } else { fields_in_words(&error.message, &own) };
         let message = match fields {
+            None if error.message == "Not found." => NOT_FOUND.to_owned(),
             None => error.message.clone(),
             Some(fields) => format!("{} {}", error.message, fields),
         };
@@ -84,26 +102,138 @@ pub fn data_of(result: CallResult) -> Result<Value, Error> {
 
 pub const WALLET_RETRY_MS: i64 = 10 * 60_000;
 
-pub fn wallet_wait(step_id: &str, reason: &str, now: i64) -> Done {
+pub fn wallet_wait(step_id: &str, code: Option<&str>, reason: &str, now: i64) -> Done {
     let until = iso_ms(now + WALLET_RETRY_MS);
     Done {
-        waiting: json!({ "kind": "problem", "until": until, "reason": reason, "requestId": null }),
+        waiting: json!({ "kind": "problem", "until": until, "code": code, "reason": reason, "requestId": null }),
         until: Some(until),
         engine_branch: Some(HELD.wait.to_owned()),
         ..plain(Some(step_id), "waiting", Some(reason.to_owned()))
     }
 }
 
+const RECORD_TOOLS: [(&str, &str); 5] = [("contacts", "contact"), ("companies", "company"), ("opportunities", "opportunity"), ("tasks", "task"), ("tickets", "ticket")];
+
+async fn written_kind(ctx: &Ctx, place: &Place, tool: &str, input: &Value) -> Result<Option<String>, Error> {
+    let Some((group, "create" | "update" | "upsert")) = tool.rsplit_once('.') else { return Ok(None) };
+    if !input["fields"].is_object() && group != "opportunities" {
+        return Ok(None);
+    }
+    let given = |key: &str| input[key].as_str().map(str::to_owned);
+    Ok(match (group, given("objectId")) {
+        ("records", _) => given("kind"),
+        ("custom-objects.records", Some(object)) => Some(format!("custom:{object}")),
+        ("custom-objects.records", None) => match given("id").filter(|id| ID.parse(&json!(id)).is_ok()) {
+            Some(id) => find_records(db_of(ctx)?, place, std::slice::from_ref(&id), false).await?.get(&id).map(|found| found.kind.clone()),
+            None => None,
+        },
+        _ => RECORD_TOOLS.iter().find(|(tools, _)| *tools == group).map(|(_, kind)| (*kind).to_owned()),
+    })
+}
+
+#[derive(Default)]
+pub struct Filled {
+    pub input: Value,
+    pub unsaved: Vec<String>,
+}
+
+pub fn joined(unsaved: &[String]) -> Option<String> {
+    (!unsaved.is_empty()).then(|| unsaved.join(" "))
+}
+
+fn in_words(defs: &[FieldDef], left_out: &[LeftOut]) -> Vec<String> {
+    left_out.iter().map(|l| left_out_words(&field_label(defs, &l.field), &json!({ "written": l.written, "why": l.why }))).collect()
+}
+
+pub async fn filled_call(ctx: &Ctx, tool: &str, mut input: Value, found_by: Option<&str>) -> Result<Filled, Error> {
+    let as_is = |input| Ok(Filled { input, unsaved: Vec::new() });
+    let Some(sub_account_id) = ctx.tenant.sub_account_id.clone() else { return as_is(input) };
+    let place = Place::new(sub_account_id, ctx.tenant.account_id.clone());
+    let Some(kind) = written_kind(ctx, &place, tool, &input).await? else { return as_is(input) };
+    let db = db_of(ctx)?;
+    let defs = load_fields(db, &place, Some(&kind), LoadFields::default()).await?;
+    let hidden = hidden_keys(&defs, &ctx.visibility);
+    let mut fields = filled_values(&defs, &json_object(&input["fields"]));
+    let mut left_out: Vec<LeftOut> = Vec::new();
+    let mut refused = None;
+    let known: Vec<String> = fields.keys().filter(|key| !hidden.contains(*key) && defs.iter().any(|d| &d.key == *key)).cloned().collect();
+    for field in known {
+        let given = JsonObject::from_iter([(field.clone(), fields[&field].clone())]);
+        if let Err(error) = apply_values(&defs, &JsonObject::new(), &given, &hidden, "fields") {
+            if !describes(&format!("fields.{field}"), found_by) {
+                data_of(CallResult::Err(error.clone()))?;
+            }
+            left_out.push(LeftOut { written: fields.shift_remove(&field).unwrap_or(Value::Null), field, why: error.message.clone() });
+            refused.get_or_insert(error);
+        }
+    }
+    if kind == "opportunity" {
+        let own = if tool.starts_with("records.") { &mut fields } else { input.as_object_mut().unwrap_or(&mut fields) };
+        for key in ["value", "expectedCloseDate"] {
+            if own.get(key).and_then(Value::as_str).is_some_and(|text| js_trim(text).is_empty()) {
+                own.shift_remove(key);
+            }
+        }
+        if let Some(text) = own.get("value").and_then(Value::as_str).filter(|text| !number(text).is_finite()).map(str::to_owned)
+            && let money = place_money_text(db, &place, None).await?
+            && let Ok(micros) = money.read(&text)
+        {
+            own.insert("value".into(), json!({ "amountMicros": micros, "currency": money.currency }));
+        } else if own.get("value").is_some_and(|value| value.is_number() || value.is_string()) {
+            let error = invalid("value", "Value is an amount of money: give it with its currency.");
+            if !describes("value", found_by) {
+                data_of(CallResult::Err(error.clone()))?;
+            }
+            left_out.push(LeftOut { field: "value".to_owned(), written: own.shift_remove("value").unwrap_or(Value::Null), why: error.message.clone() });
+            refused.get_or_insert(error);
+        }
+    }
+    if input["fields"].is_object() {
+        input["fields"] = Value::Object(fields);
+    }
+    if let Some(error) = refused
+        && input.as_object().is_some_and(writes_nothing)
+    {
+        data_of(CallResult::Err(error))?;
+    }
+    Ok(Filled { input, unsaved: in_words(&defs, &left_out) })
+}
+
+fn writes_record(tool: &str) -> bool {
+    tool.rsplit_once('.').is_some_and(|(group, verb)| ["create", "update", "upsert"].contains(&verb) && (["records", "custom-objects.records"].contains(&group) || RECORD_TOOLS.iter().any(|(tools, _)| *tools == group)))
+}
+
+pub async fn call_tool_fitting(tools: &Caller, name: &str, input: Value, found_by: Option<&str>, options: NestedCallOptions) -> Result<(Value, Vec<String>), Error> {
+    match input {
+        Value::Object(input) if writes_record(name) => {
+            let Fitting { result, left_out } = call_fitting(tools, name, input, found_by, options).await?;
+            Ok((data_of(result)?, in_words(&[], &left_out)))
+        }
+        input => Ok((data_of(tools.call_with(name, input, options).await?)?, Vec::new())),
+    }
+}
+
+pub fn visitor_keys_written(keys: &[String], input: &Value) -> Option<Vec<String>> {
+    let kept: Vec<String> = keys.iter().filter(|key| key.strip_prefix("fields.").is_none_or(|field| input["fields"].get(field).is_some())).cloned().collect();
+    Some(kept).filter(|kept| !kept.is_empty())
+}
+
 pub async fn act(ctx: &Ctx, name: &str, input: Value, key: &str, sensitive: Option<(SensitiveKind, String)>, visitor_field_keys: Option<&[String]>) -> Result<Value, Error> {
+    Ok(act_fitting(ctx, name, input, None, key, sensitive, visitor_field_keys).await?.0)
+}
+
+pub async fn act_fitting(ctx: &Ctx, name: &str, input: Value, found_by: Option<&str>, key: &str, sensitive: Option<(SensitiveKind, String)>, visitor_field_keys: Option<&[String]>) -> Result<(Value, Vec<String>), Error> {
+    let Filled { input, mut unsaved } = filled_call(ctx, name, input, found_by).await?;
     let options = NestedCallOptions {
         key: Some(key.to_owned()),
         as_own_action: true,
         sensitive,
-        visitor_field_keys: visitor_field_keys.filter(|k| !k.is_empty()).map(<[String]>::to_vec),
+        visitor_field_keys: visitor_field_keys.and_then(|keys| visitor_keys_written(keys, &input)),
         ..NestedCallOptions::default()
     };
-    let result = ctx.tools().call_with(name, input, options).await?;
-    data_of(result)
+    let (data, more) = call_tool_fitting(&ctx.tools(), name, input, found_by, options).await?;
+    unsaved.extend(more);
+    Ok((data, unsaved))
 }
 
 pub fn visitor_keys_in_input(input: &Obj, rendered: &Value, untrusted: &dyn Fn(&str) -> bool) -> Vec<String> {
@@ -128,13 +258,22 @@ pub fn visitor_keys_in_input(input: &Obj, rendered: &Value, untrusted: &dyn Fn(&
     result
 }
 
-pub fn find_create_search(step: &Value, values: StepValues) -> (String, Value) {
+pub fn looked_up_by(step: &Value) -> &str {
+    let field = step["by"]["field"].as_str().unwrap_or("");
+    field.strip_prefix("fields.").unwrap_or(field)
+}
+
+pub async fn find_create_search(ctx: &Ctx, step: &Value, values: &(dyn Fn(&str, Option<&MergeSpot>) -> Option<Value> + Send + Sync)) -> Result<(String, Value), Error> {
     let by = step.get("by").cloned().unwrap_or(Value::Null);
     let field = by.get("field").and_then(Value::as_str).unwrap_or("").to_owned();
-    let value = js_trim(&render(by.get("value").and_then(Value::as_str).unwrap_or(""), values, true)).to_owned();
-    let mut equals = Map::new();
-    equals.insert(field, Value::String(value.clone()));
-    (value, json!({ "kind": step.get("recordKind").cloned().unwrap_or(Value::Null), "equals": equals, "limit": 2 }))
+    let kind = step.get("recordKind").and_then(Value::as_str).unwrap_or("");
+    let mut value = js_trim(&render(by.get("value").and_then(Value::as_str).unwrap_or(""), values, true)).to_owned();
+    let given = render_fields(&by["value"], values);
+    if given.get("amountMicros").is_some() {
+        let defs = load_fields(db_of(ctx)?, &place_of(&ctx.tenant)?, Some(kind), LoadFields::default()).await?;
+        value = filled_values(&defs, &json_object(&json!({ field.as_str(): given }))).get(&field).and_then(|v| merge_text(v, None)).unwrap_or(value);
+    }
+    Ok((value.clone(), json!({ "kind": step.get("recordKind").cloned().unwrap_or(Value::Null), "equals": { field: value }, "limit": 2 })))
 }
 
 pub async fn find_create(ctx: &Ctx, enrolled_id: Option<&str>, step: &Value, values: &(dyn Fn(&str, Option<&MergeSpot>) -> Option<Value> + Send + Sync)) -> Result<Done, Error> {
@@ -159,7 +298,7 @@ pub async fn find_create(ctx: &Ctx, enrolled_id: Option<&str>, step: &Value, val
             ..Done::default()
         }
     };
-    let (value, search) = find_create_search(step, values);
+    let (value, search) = find_create_search(ctx, step, values).await?;
     if value.is_empty() {
         return Ok(ended("skipped", Some(format!("There is nothing to search by: {by_field} is empty.")), None, Value::Null, Value::Null));
     }
@@ -170,11 +309,13 @@ pub async fn find_create(ctx: &Ctx, enrolled_id: Option<&str>, step: &Value, val
         }
         let mut record = found.get("records").and_then(Value::as_array).and_then(|r| r.first()).cloned();
         let mut how = "found";
+        let mut unsaved = Vec::new();
         if record.is_none() {
             let Some(create) = step.get("create") else {
                 return Ok(ended("skipped", Some(format!("No {record_kind} Record matches {by_field} \"{value}\".")), Some("not-found"), search.clone(), Value::Null));
             };
-            record = Some(act(ctx, "records.create", json!({ "kind": record_kind, "fields": render_deep(create, values) }), &format!("{step_id}.create"), None, None).await?);
+            let (made, left_out) = act_fitting(ctx, "records.create", json!({ "kind": record_kind, "fields": render_fields(create, values) }), Some(looked_up_by(step)), &format!("{step_id}.create"), None, None).await?;
+            (record, unsaved) = (Some(made), left_out);
             how = "created";
         }
         let record = record.unwrap_or(Value::Null);
@@ -182,13 +323,13 @@ pub async fn find_create(ctx: &Ctx, enrolled_id: Option<&str>, step: &Value, val
             act(ctx, "records.links.add", json!({ "fromId": enrolled_id, "toId": record.get("id").cloned().unwrap_or(Value::Null), "labelId": link.get("labelId").cloned().unwrap_or(Value::Null) }), &format!("{step_id}.link"), None, None)
                 .await?;
         }
-        Ok(ended("done", None, Some(how), search.clone(), record))
+        Ok(Done { partly: !unsaved.is_empty(), ..ended("done", joined(&unsaved), Some(how), search.clone(), record) })
     }
     .await;
     match attempt {
         Ok(done) => Ok(done),
         Err(error) => match Refused::of(&error) {
-            Some(refused) => Ok(Done { setup: refused.setup, ..ended("skipped", Some(refused.message), None, search, Value::Null) }),
+            Some(refused) => Ok(Done { setup: refused.setup, refused: true, ..ended("skipped", Some(refused.message), None, search, Value::Null) }),
             None => Err(error),
         },
     }
@@ -199,6 +340,7 @@ pub struct Done {
     pub visitor_data: bool,
     pub outcome: String,
     pub reason: Option<String>,
+    pub without: Vec<String>,
     pub branch: Option<String>,
     pub input: Value,
     pub output: Value,
@@ -213,6 +355,8 @@ pub struct Done {
     pub replaces: Option<i64>,
     pub trim_to: Option<i64>,
     pub setup: bool,
+    pub refused: bool,
+    pub partly: bool,
     pub calls: Option<Vec<(String, Value)>>,
 }
 
@@ -293,41 +437,35 @@ pub fn booking_start(text: &str) -> BookingStart {
     BookingStart::Problem(format!("(\"{said}\") is not {GIVEN_TIME_FORMS}"))
 }
 
-pub enum Booking {
-    Id(String),
-    Skip(String),
-}
-
 pub const TRIGGER_BOOKING_NONE: &str = "This Enrollment did not start from an appointment, so there is no appointment to update.";
 pub const TRIGGER_BOOKING_NO_CONTACT: &str = "An appointment's status is set for a Contact, and this run has none.";
 
-pub async fn trigger_booking(ctx: &Ctx, record_kind: Option<&str>, record_id: Option<&str>, named: Option<&Value>, none: &str, no_contact: &str) -> Result<Booking, Error> {
+pub async fn trigger_booking(ctx: &Ctx, record_kind: Option<&str>, record_id: Option<&str>, named: Option<&Value>, none: &str, no_contact: &str) -> Result<String, Error> {
     let named = match named {
         Some(Value::String(named)) if !named.is_empty() => named.clone(),
-        _ => return Ok(Booking::Skip(none.to_owned())),
+        _ => return Err(refuse(none, false)),
     };
-    let Some(record_id) = record_id.filter(|_| record_kind == Some("contact")) else { return Ok(Booking::Skip(no_contact.to_owned())) };
+    let Some(record_id) = record_id.filter(|_| record_kind == Some("contact")) else { return Err(refuse(no_contact, false)) };
     let mut contact_id: Option<Value> = None;
     match ctx.tools().call("calendars.bookings.get", json!({ "id": named })).await.and_then(data_of) {
         Ok(data) => contact_id = data.get("contactId").cloned(),
         Err(error) => match Refused::of(&error) {
             None => return Err(error),
             Some(refused) if refused.code == "forbidden" => {
-                return Ok(Booking::Skip("The workflow may no longer read appointments, so the appointment the trigger names was left alone.".to_owned()));
+                return Err(refuse("The workflow may no longer read appointments, so the appointment the trigger names was left alone.", true));
             }
             Some(_) => {}
         },
     }
     if contact_id.as_ref().and_then(Value::as_str) != Some(record_id) {
-        return Ok(Booking::Skip("The appointment the trigger names is not the enrolled Contact's in this Sub-account, so it was left alone.".to_owned()));
+        return Err(refuse("The appointment the trigger names is not the enrolled Contact's in this Sub-account, so it was left alone.", false));
     }
-    Ok(Booking::Id(named))
+    Ok(named)
 }
 
 pub fn opportunity_call(step: &Value, contact_id: Option<&str>, record: &Obj, values: StepValues, several: bool) -> (String, Value) {
-    let names: Vec<String> = ["firstName", "lastName"].iter().filter_map(|k| record.get(*k).and_then(Value::as_str)).filter(|v| !v.is_empty()).map(str::to_owned).collect();
-    let joined = names.join(" ");
-    let contact_name = if joined.is_empty() { "Opportunity".to_owned() } else { joined };
+    let known = contact_display_name(&Value::Object(record.clone()));
+    let contact_name = if known.is_empty() { "Opportunity".to_owned() } else { known };
     let named = match step.get("opportunityName").and_then(Value::as_str) {
         None => String::new(),
         Some(name) => js_trim(&render(name, values, false)).to_owned(),
@@ -364,20 +502,82 @@ pub fn opportunity_call(step: &Value, contact_id: Option<&str>, record: &Obj, va
     ("opportunities.upsert".to_owned(), Value::Object(input))
 }
 
-pub fn tool_input_of(tool: Option<&Tool>, raw: &Obj, rendered: Value) -> Value {
-    let (Some(tool), Value::Object(rendered_map)) = (tool, &rendered) else { return rendered };
+fn as_words(asked: &Schema, raw: &Value, filled: &mut Value, values: StepValues) {
+    match (raw, filled) {
+        (Value::String(source), filled @ (Value::Number(_) | Value::Bool(_))) if asked.parse(filled).is_err() => {
+            let said = Value::String(render(source, values, false));
+            if asked.parse(&said).is_ok() {
+                *filled = said;
+            }
+        }
+        (Value::Object(raw), Value::Object(filled)) => {
+            let asked = inside(asked);
+            for (key, value) in filled {
+                if let (Some(asked), Some(raw)) = (asked.field(key), raw.get(key)) {
+                    as_words(asked, raw, value, values);
+                }
+            }
+        }
+        (Value::Array(raw), Value::Array(filled)) => {
+            let asked = inside(asked);
+            for (raw, value) in raw.iter().zip(filled) {
+                as_words(asked, raw, value, values);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn inside(schema: &Schema) -> &Schema {
+    schema.unwrap().map_or(schema, inside)
+}
+
+fn holds_nothing(value: &Value) -> bool {
+    value.is_null() || *value == json!([]) || value.as_str().is_some_and(|text| js_trim(text).is_empty())
+}
+
+const HOLDS_BACK: [(&str, &str, &str); 17] = [
+    ("payments.refunds.create", "amount", ""),
+    ("payments.refunds.create", "items", "amount"),
+    ("payments.invoices.pay", "amount", ""),
+    ("payments.invoices.schedules.create", "count", "endsOn"),
+    ("payments.invoices.schedules.create", "endsOn", "count"),
+    ("payments.subscriptions.create", "startsOn", ""),
+    ("affiliate-payouts.record", "amount", ""),
+    ("affiliate-payouts.create", "affiliateIds", ""),
+    ("calendars.bookings.cancel", "keepSeats", ""),
+    ("memberships.events.cancel", "occurrence", ""),
+    ("social.posts.publish", "accountIds", ""),
+    ("sites.trash.empty", "ids", ""),
+    ("email-campaigns.schedule", "at", ""),
+    ("email-campaigns.resend", "at", ""),
+    ("records.bulk.start", "startAt", ""),
+    ("opportunities.bulk.start", "startAt", ""),
+    ("ad-rules.create", "targetIds", ""),
+];
+
+const POSTS: [&str; 2] = [SLACK_POST, "discord.messages.post"];
+
+pub fn tool_input_of(tool: Option<&Tool>, raw: &Obj, rendered: Value, values: StepValues) -> Result<Value, Error> {
+    let (Some(tool), Value::Object(rendered_map)) = (tool, &rendered) else { return Ok(rendered) };
     let mut out = rendered_map.clone();
     for (key, value) in rendered_map {
         let Some(field) = tool.input.field(key) else { continue };
-        let Value::String(text) = value else { continue };
-        if !js_trim(text).is_empty() || merge_fields(raw.get(key).unwrap_or(&Value::Null)).is_empty() {
+        if let (Some(raw), Some(filled)) = (raw.get(key), out.get_mut(key)) {
+            as_words(field, raw, filled, values);
+        }
+        if merge_fields(raw.get(key).unwrap_or(&Value::Null)).is_empty() {
             continue;
         }
-        if field.parse(value).is_err() && field.parse_opt(None).is_ok() {
+        if holds_nothing(value) && HOLDS_BACK.iter().any(|(name, held, or)| *name == tool.name && held == key && rendered_map.get(*or).is_none_or(holds_nothing)) {
+            return Err(refuse(format!("The step's {key} had no value in this run, so the step did not run."), false));
+        }
+        let left_out = if value.is_null() { POSTS.contains(&tool.name) } else { value.is_string() && holds_nothing(value) };
+        if left_out && field.parse(value).is_err() && field.parse_opt(None).is_ok() {
             out.remove(key);
         }
     }
-    Value::Object(out)
+    Ok(Value::Object(out))
 }
 
 pub fn opportunity_id_of(out: &Value) -> String {

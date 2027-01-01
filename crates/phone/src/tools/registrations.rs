@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use madops_base::context::Ctx;
 use madops_base::db::Param;
-use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::error::{Error, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::{js_keys, node_base64};
 use madops_base::json::{JsonObject, iso_ms};
-use madops_base::record::{Place, db_of, derived_id, may_do};
+use madops_base::record::{Place, db_of, derived_id, may_do, read_phones, typed_phone};
 use madops_base::json::same_value;
+use madops_base::kit::not_a_guess;
 use madops_base::seams::declared::phone::{
     BundleRequirements, BuyOptions, CarrierGroup, CarrierResult, NumberType, RequirementsQuery, ReviewAnswer, ReviewKind, ReviewStatus, SubmitOptions, month_price,
 };
@@ -37,8 +38,11 @@ use crate::store::{
     InsertOptions, LoadOptions, Matching, Obj, SaveOptions, Where, by_key, insert, list, load, newest_across, newest_page, outside_carrier, same, save, settle_ask,
 };
 use crate::tools::brands::{ask_free, confirms_by, mark_ask};
-use crate::tools::campaigns::{campaigns_out, fee_guide};
+use crate::tools::campaigns::{campaigns_out, fee_guide, renamed};
 use crate::tools::numbers::from_carrier_account;
+use madops_base::json::object_of;
+use crate::common::answer_status as review_status;
+use crate::common::js_text;
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -426,14 +430,6 @@ fn address_filed(address: Option<&Value>, region: bool, field: &str) -> Result<(
     Ok(())
 }
 
-fn review_status(answer: &ReviewAnswer) -> &'static str {
-    match answer.status {
-        ReviewStatus::Pending => "pending",
-        ReviewStatus::Approved => "approved",
-        ReviewStatus::Rejected => "rejected",
-    }
-}
-
 fn port_out(p: &Obj) -> Value {
     let d = &p.data;
     json!({
@@ -472,7 +468,6 @@ async fn add_ported(ctx: &Ctx, where_: &Where, number: &str, reference: &str, de
         "monthlyPriceMicros": js_number_value(monthly),
         "emergencyAddress": null,
         "routing": default_routing(None),
-        "forwarding": null,
         "recording": default_recording(),
         "campaignId": null,
         "displayName": null,
@@ -537,7 +532,7 @@ fn number_type_named(number_type: &str) -> Result<NumberType, Error> {
     decoded(json!(number_type))
 }
 
-pub async fn submit_review(ctx: &Ctx, deps: &Deps, kind: ReviewKind, subject: &str, details: JsonObject, group: Option<CarrierGroup>, keep_first: bool) -> Result<ReviewAnswer, Error> {
+pub async fn submit_review(ctx: &Ctx, deps: &Deps, kind: ReviewKind, subject: &str, details: JsonObject, group: Option<CarrierGroup>) -> Result<ReviewAnswer, Error> {
     let id = ask_id(ctx);
     let carrier = deps.carrier.clone();
     let subject = subject.to_owned();
@@ -546,7 +541,6 @@ pub async fn submit_review(ctx: &Ctx, deps: &Deps, kind: ReviewKind, subject: &s
         deps,
         move |account| async move { encoded(&carrier.submit(kind, &subject, &details, Some(&SubmitOptions { account: Some(account), id: Some(id) })).await?) },
         group,
-        keep_first,
     )
     .await?;
     decoded(answer)
@@ -585,7 +579,6 @@ async fn submit_bundle(ctx: &Ctx, deps: &Deps, data: &JsonObject, given: Vec<Val
             Ok(json!({ "ok": true, "answer": encoded(&answer)? }))
         },
         None,
-        false,
     )
     .await?;
     if asked.get("ok") != Some(&Value::Bool(true)) {
@@ -602,13 +595,6 @@ async fn again(ctx: &Ctx, kind: &str, id: &str) -> Result<Obj, Error> {
 
 fn upload_with_kind(kind: Schema) -> Schema {
     z::array(schemas::upload().extend([("kind", kind)]))
-}
-
-fn object_of(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
 }
 
 async fn regulatory_bundles_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -807,11 +793,22 @@ async fn fee_shown(ctx: &Ctx, deps: &Deps, b: Value) -> Value {
     Value::Object(out)
 }
 
+fn brand_named(b: &JsonObject) -> Result<(), Error> {
+    if trim(b.get("legalName").and_then(Value::as_str).unwrap_or("")).is_empty() {
+        return Err(invalid("legalName", "Give the business's legal name.").into());
+    }
+    Ok(())
+}
+
 fn brand_filed(b: &JsonObject) -> Result<(), Error> {
-    let Some(address) = b.get("address").filter(|a| a.is_object()) else { return Err(invalid("address", "An A2P brand needs the business address.").into()) };
+    brand_named(b)?;
+    let Some(address) = b.get("address").filter(|a| a.is_object()) else { return Err(invalid("address", "Give the business address.").into()) };
     address_filed(Some(address), true, "address")?;
     let type_ = b.get("type").and_then(Value::as_str).unwrap_or("");
     let sole = type_ == "sole-proprietor";
+    if !b.get("contact").is_some_and(Value::is_object) {
+        return Err(invalid("contact", "Give the person the carriers can reach: their name, email and phone.").into());
+    }
     let tax_id = b.get("taxId").and_then(Value::as_str);
     if sole && tax_id.is_some_and(|t| !trim(t).is_empty()) {
         return Err(invalid("taxId", "A business with an EIN registers as standard or low-volume, even as a sole proprietorship: the carriers verify it by its tax id. A sole proprietor brand is for a person without one.").into());
@@ -835,6 +832,27 @@ fn brand_filed(b: &JsonObject) -> Result<(), Error> {
         return Err(invalid("stock", "A sole proprietor has no stock listing; a public company registers as a standard or low-volume standard brand.").into());
     }
     Ok(())
+}
+
+fn strict(input: &mut Value, key: &str, schema: Schema) -> Result<(), Error> {
+    let Some(given) = input.get(key).filter(|v| !v.is_null()) else { return Ok(()) };
+    match schema.parse(given) {
+        Ok(checked) => {
+            input[key] = checked;
+            Ok(())
+        }
+        Err(issues) => {
+            let Some(issue) = issues.into_iter().next() else { return Ok(()) };
+            let at = issue.path.iter().fold(key.to_owned(), |at, part| format!("{at}.{part}"));
+            Err(invalid(at, issue.message).into())
+        }
+    }
+}
+
+async fn checked_parts(db: &madops_base::db::Db, place: &Place, input: &mut Value) -> Result<(), Error> {
+    strict(input, "address", schemas::postal_address())?;
+    strict(input, "contact", schemas::brand_contact())?;
+    read_phones(db, place, input, "contact.phone").await
 }
 
 fn waiting_for(deps: &Deps, d: &JsonObject) -> JsonObject {
@@ -866,7 +884,7 @@ fn brand_create_estimate(input: &Value, _guide: Option<&GuidePrice>) -> CostEsti
 }
 
 fn brand_create_reserve(input: &Value) -> Option<ReserveRequest> {
-    if input.get("shareFrom").is_some_and(|s| !s.is_null()) {
+    if input.get("shareFrom").is_some_and(|s| !s.is_null()) || input.get("submit") == Some(&Value::Bool(false)) {
         return None;
     }
     let type_ = match input.get("type") {
@@ -885,9 +903,13 @@ fn brand_update_estimate(input: &Value, _guide: Option<&GuidePrice>) -> CostEsti
     CostEstimate { amount_micros: 0, currency: "USD".into(), description: description.into() }
 }
 
-async fn a2p_brands_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn a2p_brands_create(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, place, where_ } = here(&ctx)?;
+    let submit = input.get("submit") != Some(&Value::Bool(false));
+    if submit {
+        checked_parts(db, &place, &mut input).await?;
+    }
     let sending_business_id = sending_business(&ctx, &where_).await?;
     if let Some(share_from) = input.get("shareFrom").and_then(Value::as_str) {
         let shared = load(db, &where_, "brand", share_from, LoadOptions::default()).await?;
@@ -915,11 +937,16 @@ async fn a2p_brands_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("rejectionReason".into(), Value::Null);
     data.insert("rejectedField".into(), Value::Null);
     data.insert("asks".into(), json!({ "vettings": 0, "authentications": 0, "appeals": 0, "resubmissions": 0 }));
+    if !submit {
+        data.insert("feeCharged".into(), json!(false));
+        let made = insert(&ctx, db, &where_, "brand", &data, InsertOptions::default()).await?;
+        return Ok(brand_now(&deps, &made));
+    }
     data.insert("filedAt".into(), json!(iso_ms(deps.now())));
     brand_filed(&data)?;
     let group = if type_ == "sole-proprietor" { CarrierGroup::Light } else { CarrierGroup::Standard };
     let legal_name = input.get("legalName").and_then(Value::as_str).unwrap_or("").to_owned();
-    let answer = submit_review(&ctx, &deps, ReviewKind::A2pBrand, &legal_name, brand_details(&data), Some(group), true).await?;
+    let answer = submit_review(&ctx, &deps, ReviewKind::A2pBrand, &legal_name, brand_details(&data), Some(group)).await?;
     let filed = answer.status != ReviewStatus::Rejected;
     let id = new_id();
     let item = format!("a2p.brand.{type_}");
@@ -964,13 +991,24 @@ fn asks_of(d: &JsonObject) -> JsonObject {
     asks
 }
 
-async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn a2p_brands_update(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
-    let id = input.get("id").and_then(Value::as_str).unwrap_or("");
-    let Some(brand) = load(db, &where_, "brand", id, LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
-    let code = input.get("code").and_then(Value::as_str).map(str::to_owned);
+    let Here { db, place, where_ } = here(&ctx)?;
+    let id = input.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+    let Some(brand) = load(db, &where_, "brand", &id, LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
+    let draft = brand.str("status") == Some("draft");
     let resubmit = input.get("resubmit") == Some(&Value::Bool(true));
+    if draft && resubmit {
+        for key in ["address", "contact"] {
+            if input.get(key).is_none() && let Some(kept) = brand.data.get(key).filter(|v| !v.is_null()) {
+                input[key] = kept.clone();
+            }
+        }
+    }
+    if !draft || resubmit {
+        checked_parts(db, &place, &mut input).await?;
+    }
+    let code = input.get("code").and_then(Value::as_str).map(str::to_owned);
     if code.is_some() || resubmit {
         ask_free(&ctx, &deps, &brand)?;
     }
@@ -981,12 +1019,30 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
             next.insert(key.into(), value.clone());
         }
     }
-    if let Some(address) = input.get("address") {
+    if let Some(type_) = input.get("type").and_then(Value::as_str).filter(|t| Some(*t) != brand.str("type")) {
+        if !draft {
+            return Err(invalid("type", "A brand's type is chosen before it is filed and never changes after.").into());
+        }
+        next.insert("type".into(), json!(type_));
+        next.insert("carrierGroup".into(), json!(if type_ == "sole-proprietor" { "light" } else { "standard" }));
+        next.insert("feeMicros".into(), json!(brand_fee(&deps, type_)));
+        if type_ == "sole-proprietor" {
+            if input.get("taxId").is_none() {
+                next.insert("taxId".into(), Value::Null);
+            }
+            next.shift_remove("entityType");
+            next.shift_remove("stock");
+        }
+    }
+    if !draft {
+        brand_named(&next)?;
+    }
+    if let Some(address) = input.get("address").filter(|_| !draft || resubmit) {
         address_filed(Some(address), true, "address")?;
     }
     for key in ["website", "contact", "entityType", "industry"] {
         if let Some(value) = input.get(key) {
-            next.insert(key.into(), value.clone());
+            next.insert(key.into(), if value == "" { Value::Null } else { value.clone() });
         }
     }
     match input.get("stock") {
@@ -999,7 +1055,7 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => {}
     }
     let stock_of = |d: &JsonObject| d.get("stock").cloned().unwrap_or(Value::Null);
-    if input.get("stock").is_some() && !same_value(&stock_of(&next), &stock_of(&brand.data)) && !resubmit {
+    if input.get("stock").is_some() && !same_value(&stock_of(&next), &stock_of(&brand.data)) && !resubmit && !draft {
         return Err(invalid("stock", "The stock listing is filed with the brand: change it when resubmitting a rejected brand.").into());
     }
     if let Some(code) = &code {
@@ -1033,7 +1089,6 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 }
             },
             None,
-            false,
         )
         .await?;
         if answer.is_null() {
@@ -1046,9 +1101,9 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else if resubmit {
         let status = brand.str("status");
         if status == Some("suspended") {
-            return Err(invalid("resubmit", "The carriers suspended this brand, so it cannot be resubmitted. Only the carrier’s support can lift a suspension: contact support.").into());
+            return Err(invalid("resubmit", "The carriers suspended this registration, so it cannot be sent again: contact support to have it lifted.").into());
         }
-        if status != Some("rejected") {
+        if status != Some("rejected") && !draft {
             return Err(invalid("resubmit", format!("The brand is {}; only a brand the carriers rejected is resubmitted.", js_text(brand.data.get("status")))).into());
         }
         brand_filed(&next)?;
@@ -1060,20 +1115,22 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         };
         let fee_charged = brand.data.get("feeCharged");
         let owes = brand.data.get("feeHold").is_none_or(Value::is_null) && (fee_charged == Some(&Value::Bool(false)) || (fee_charged.is_none() && never_filed));
-        let item = format!("a2p.brand.{}", js_text(brand.data.get("type")));
+        let item = format!("a2p.brand.{}", js_text(next.get("type")));
         let held = if owes { ctx.services.reserve(ReserveRequest { item: item.clone(), units: 1.0, sub_account_id: None, hold_days: None }).await? } else { None };
-        if let Some(HeldReservation::Refused { message, .. }) = &held {
-            return Err(ToolError::new(ErrorCode::QuotaExceeded, format!("The Wallet cannot cover the registration fee this filing owes. {message}")).into());
+        if let Some(HeldReservation::Refused { reason, message, .. }) = &held {
+            return Err(ToolError::wallet_refused(reason, format!("The Wallet cannot cover the registration fee this filing owes. {message}")).into());
         }
         mark = Some(mark_ask(&ctx, &deps, &brand).await?);
         let mut details = brand_details(&next);
-        details.insert("resubmits".into(), brand.data.get("ref").cloned().unwrap_or(Value::Null));
+        if !draft {
+            details.insert("resubmits".into(), brand.data.get("ref").cloned().unwrap_or(Value::Null));
+        }
         let group: Option<CarrierGroup> = next.get("carrierGroup").cloned().map(decoded).transpose()?;
         let subject = next.get("legalName").and_then(Value::as_str).unwrap_or("").to_owned();
-        let answer = submit_review(&ctx, &deps, ReviewKind::A2pBrand, &subject, details, group, true).await?;
+        let answer = submit_review(&ctx, &deps, ReviewKind::A2pBrand, &subject, details, group).await?;
         if answer.status == ReviewStatus::Rejected {
             let reason = answer.reason.clone().unwrap_or_else(|| "it gave no reason".into());
-            return Err(invalid("resubmit", format!("The carrier did not take the resubmitted brand: {reason}")).into());
+            return Err(invalid("resubmit", format!("The carrier did not take the {}brand: {reason}", if draft { "" } else { "resubmitted " })).into());
         }
         if owes {
             let resubmissions = brand.data.get("asks").and_then(|a| a.get("resubmissions")).and_then(Value::as_i64).unwrap_or(0);
@@ -1098,7 +1155,7 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let waiting = waiting_for(&deps, &next);
         next.extend(review_of(&answer));
         next.extend(waiting);
-        if next.get("ref") != brand.data.get("ref") {
+        if draft || next.get("ref") != brand.data.get("ref") {
             next.insert("filedAt".into(), json!(iso_ms(deps.now())));
         }
         let awaiting = next.get("type").and_then(Value::as_str) == Some("sole-proprietor") && confirms_by(&deps) == "code";
@@ -1106,7 +1163,7 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         next.insert("feedback".into(), json!([]));
         next.insert("identity".into(), Value::Null);
         let mut asks = asks_of(&brand.data);
-        let resubmissions = asks.get("resubmissions").and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
+        let resubmissions = asks.get("resubmissions").and_then(Value::as_f64).unwrap_or(0.0) + if draft { 0.0 } else { 1.0 };
         asks.insert("resubmissions".into(), js_number_value(resubmissions));
         next.insert("asks".into(), Value::Object(asks));
     }
@@ -1118,18 +1175,18 @@ async fn a2p_brands_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(brand_now(&deps, &now));
     }
     let saved = save(&ctx, after, &now, &next, SaveOptions::default()).await?;
+    let named = |of: &Obj| trim(of.str("legalName").unwrap_or("")).to_owned();
+    renamed(&ctx, after, &where_, &saved.id, &named(&brand), &named(&saved)).await?;
     if let Some(mark) = &mark {
         settle_ask(after, &where_, &brand.id, Some(mark)).await?;
     }
-    Ok(brand_now(&deps, &saved))
-}
-
-fn js_text(value: Option<&Value>) -> String {
-    match value {
-        None => "undefined".into(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
+    if draft && resubmit {
+        event(&ctx, "phone.brand.registered", json!({ "brandId": saved.id, "type": saved.str("type") }), Some(&saved.id));
     }
+    if saved.str("status") == Some("approved") && brand.str("status") != Some("approved") {
+        event(&ctx, "phone.brand.confirmed", json!({ "brandId": saved.id }), Some(&saved.id));
+    }
+    Ok(brand_now(&deps, &saved))
 }
 
 async fn a2p_brands_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1196,15 +1253,16 @@ fn toll_free_business() -> Schema {
         ("name", z::string().trim().min(1).optional()),
         ("website", z::string().trim().min(1).optional()),
         ("address", schemas::postal_address().optional()),
-        ("contact", z::object([("name", z::string()), ("email", z::string()), ("phone", schemas::phone_number())]).optional()),
+        ("contact", z::object([("name", z::string()), ("email", z::string()), ("phone", typed_phone())]).optional()),
         ("type", z::enumeration(&["corporation", "llc", "partnership", "co-operative", "non-profit", "sole-proprietorship", "government", "public"]).optional()),
         ("registrationNumber", z::string().trim().min(1).optional().describe("The tax or company registration number.")),
     ])
 }
 
-async fn toll_free_verify(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn toll_free_verify(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, place, where_ } = here(&ctx)?;
+    read_phones(db, &place, &mut input, "business.contact.phone").await?;
     let id = input.get("id").and_then(Value::as_str).unwrap_or("");
     let obj = number_of(db, &where_, id, true, false).await?;
     if obj.str("type") != Some("toll-free") {
@@ -1227,7 +1285,7 @@ async fn toll_free_verify(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let number = obj.str("number").unwrap_or("").to_owned();
-    let answer = submit_review(&ctx, &deps, ReviewKind::TollFree, &number, details, None, false).await?;
+    let answer = submit_review(&ctx, &deps, ReviewKind::TollFree, &number, details, None).await?;
     let status = if answer.status == ReviewStatus::Approved { "verified" } else { review_status(&answer) };
     let after = here(&ctx)?.db;
     let now = number_of(after, &where_, id, true, false).await?;
@@ -1243,9 +1301,10 @@ async fn toll_free_verify(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "id": saved.id, "status": status, "rejectionReason": of("rejectionReason"), "rejectedField": of("rejectedField") }))
 }
 
-async fn phone_ports_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn phone_ports_create(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, place, where_ } = here(&ctx)?;
+    read_phones(db, &place, &mut input, "numbers").await?;
     let Some(authorisation) = input.get("authorisation").filter(|a| a.is_object()) else {
         return Err(invalid("authorisation", "A port needs the signed letter of authorisation from the number's owner.").into());
     };
@@ -1310,7 +1369,6 @@ async fn phone_ports_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Ok(json!({ "answer": encoded(&submitted)?, "refs": encoded(&refs)? }))
         },
         None,
-        false,
     )
     .await?;
     let answer: ReviewAnswer = decoded(got.get("answer").cloned().unwrap_or(Value::Null))?;
@@ -1493,7 +1551,7 @@ fn regulatory_bundles_list_tool() -> Tool {
     phone_tool(Tool {
         name: "regulatory-bundles.list",
         title: "List regulatory bundles",
-        description: "The Sub-account's regulatory bundles, newest first, or one country's, each with its status and the carrier's reason when it was rejected. At most 100 a page.",
+        description: "The Sub-account's regulatory bundles, newest first, or one country's, each with its status and the carrier's reason when it was rejected. At most 200 a page.",
         input: z::object([("country", schemas::country_code().optional())].into_iter().chain(schemas::list_page())),
         output: z::object([("bundles", z::array(schemas::bundle())), ("cursor", z::string().nullable())]),
         scope: ToolScope::SubAccount,
@@ -1575,7 +1633,7 @@ fn a2p_brands_create_tool() -> Tool {
     phone_tool(Tool {
         name: "a2p-brands.create",
         title: "Register an A2P brand",
-        description: "Registers the Sending business's A2P brand, needed before texting US numbers from local numbers: its type (a2p-brands.types says each one's fee and limits), legal name, tax id (not for a sole proprietor), address, website and contact, and a public company's stock listing. A sole proprietor confirms by the carrier's text to their mobile; a public company by Authentication+, an email to the contact. The carrier group is picked by brand type and never changes. The fee is held in the Wallet and charged once the brand reaches The Campaign Registry (given back if it never does).",
+        description: "Registers the Sending business's A2P brand, needed before texting US numbers from local numbers: its type (a2p-brands.types says each one's fee and limits), legal name, tax id (not for a sole proprietor), address, website and contact, and a public company's stock listing. A sole proprietor confirms by the carrier's text to their mobile; a public company by Authentication+, an email to the contact. The carrier group is picked by brand type and never changes. With submit false it is kept as a draft. The fee is held in the Wallet and charged once the brand reaches The Campaign Registry (given back if it never does).",
         input: z::object([
             (
                 "type",
@@ -1583,11 +1641,11 @@ fn a2p_brands_create_tool() -> Tool {
                     "standard: vetted, for more than about 6,000 texts a day; low-volume: a business with a tax id sending fewer, not vetted (the choice for most small businesses); sole-proprietor: a person trading without a tax id, in the US or Canada (an owner with an EIN registers a standard or low-volume brand, even as a sole proprietorship). a2p-brands.types says each one's fee and limits.",
                 ),
             ),
-            ("legalName", z::string().min(1)),
+            ("legalName", z::string()),
             ("taxId", z::string().optional()),
-            ("address", schemas::postal_address().optional()),
+            ("address", schemas::draft_address().optional().describe("Needed to file it: a draft may hold it unfinished.")),
             ("website", z::string().optional()),
-            ("contact", schemas::brand_contact()),
+            ("contact", schemas::draft_contact().optional().describe("The person the carriers can reach, by name, email and phone. Needed to file it: a draft may hold it unfinished.")),
             (
                 "entityType",
                 schemas::brand_entity_type().optional().describe(
@@ -1597,6 +1655,7 @@ fn a2p_brands_create_tool() -> Tool {
             ("industry", schemas::brand_industry().optional()),
             ("stock", schemas::brand_stock().optional()),
             ("shareFrom", schemas::id().optional()),
+            ("submit", z::boolean().default(true).describe("false keeps it as a draft, filed and charged nothing, until a2p-brands.update files it (resubmit).")),
         ]),
         output: schemas::brand(),
         scope: ToolScope::SubAccount,
@@ -1614,18 +1673,19 @@ fn a2p_brands_update_tool() -> Tool {
     phone_tool(Tool {
         name: "a2p-brands.update",
         title: "Correct an A2P brand",
-        description: "Corrects a brand's details (each given replaces its own), confirms a sole proprietor's one-time code where the carrier takes codes, or resubmits a brand the carriers rejected once its details are fixed (resubmit). The carrier reviews a resubmitted brand again on the same registration: Twilio takes three resubmissions and refuses a fourth, which its support takes. Resubmitting adds no fee of its own; a brand whose registration fee was not charged yet (its first filing never reached The Campaign Registry) has that fee held, and charged once it reaches the Registry. A resubmission or a code files the brand with the carrier again, which is not undone. A suspended brand is not resubmitted. Its type and carrier group never change here (a2p-brands.upgrade vets a low-volume brand).",
+        description: "Corrects a brand's details (each given replaces its own), confirms a sole proprietor's one-time code where the carrier takes codes, or files a draft, or a brand the carriers rejected once its details are fixed (resubmit). The carrier reviews a resubmitted brand again on the same registration: Twilio takes three resubmissions and refuses a fourth, which its support takes. Resubmitting adds no fee of its own; a brand whose registration fee was not charged yet (its first filing never reached The Campaign Registry) has that fee held, and charged once it reaches the Registry. A resubmission or a code files the brand with the carrier again, which is not undone. A suspended brand is not resubmitted. Its type and carrier group never change here (a2p-brands.upgrade vets a low-volume brand).",
         input: z::object([
             ("id", schemas::id()),
-            ("legalName", z::string().min(1).optional()),
+            ("legalName", z::string().optional()),
             ("taxId", z::string().optional()),
-            ("address", schemas::postal_address().optional()),
+            ("type", schemas::brand_type().optional().describe("Only while it is a draft.")),
+            ("address", schemas::draft_address().optional()),
             ("website", z::string().optional()),
-            ("contact", schemas::brand_contact().optional()),
+            ("contact", schemas::draft_contact().optional()),
             ("entityType", schemas::brand_entity_type().optional()),
             ("industry", schemas::brand_industry().optional()),
             ("stock", schemas::brand_stock().nullable().optional().describe("The stock listing, filed with a resubmission; null takes it off (a company that is not listed).")),
-            ("code", z::string().optional()),
+            ("code", not_a_guess(z::string()).optional()),
             ("resubmit", z::boolean().default(false)),
         ]),
         output: schemas::brand(),
@@ -1661,7 +1721,7 @@ fn a2p_brands_list_tool() -> Tool {
     phone_tool(Tool {
         name: "a2p-brands.list",
         title: "List A2P brands",
-        description: "The Sub-account's A2P brands, newest first, each with its status and the carrier's reason when it failed. At most 100 a page.",
+        description: "The Sub-account's A2P brands, newest first, each with its status and the carrier's reason when it failed. At most 200 a page.",
         input: z::object(schemas::list_page()),
         output: z::object([("brands", z::array(schemas::brand())), ("cursor", z::string().nullable())]),
         scope: ToolScope::SubAccount,
@@ -1678,7 +1738,7 @@ fn a2p_registrations_list_tool() -> Tool {
     phone_tool(Tool {
         name: "a2p-registrations.list",
         title: "List the Sub-accounts' A2P registrations",
-        description: "From the Account, as an agency follows its clients' registrations: the A2P brands and campaigns of every Sub-account you reach and may manage Sending businesses in, newest first. Each names its Sub-account (id and name) and holds the brand or the campaign as its own read answers it, with its status and, when it failed, the carrier's reason and the field to fix. kind keeps only brands or only campaigns, and status only those in one status. At most 100 a page.",
+        description: "From the Account, as an agency follows its clients' registrations: the A2P brands and campaigns of every Sub-account you reach and may manage Sending businesses in, newest first. Each names its Sub-account (id and name) and holds the brand or the campaign as its own read answers it, with its status and, when it failed, the carrier's reason and the field to fix. kind keeps only brands or only campaigns, and status only those in one status. At most 200 a page.",
         input: z::object(
             [
                 ("kind", z::enumeration(&["brand", "campaign"]).optional()),
@@ -1739,10 +1799,10 @@ fn phone_ports_create_tool() -> Tool {
         title: "Port numbers in",
         description: "Asks the carrier to port numbers in from their current carrier, with that carrier's account details and a signed letter of authorisation. A number keeps working at the old carrier until the port completes, then becomes a Channel account. replaces corrects and resubmits a rejected request.",
         input: z::object([
-            ("numbers", z::array(schemas::phone_number()).min(1)),
+            ("numbers", z::array(typed_phone()).min(1)),
             ("carrier", z::string().min(1)),
             ("accountNumber", z::string().min(1)),
-            ("accountPin", z::string().optional()),
+            ("accountPin", not_a_guess(z::string()).optional()),
             ("authorisedName", z::string().min(1)),
             ("address", schemas::postal_address()),
             ("authorisation", schemas::upload().optional()),
@@ -1786,7 +1846,7 @@ fn phone_ports_list_tool() -> Tool {
     phone_tool(Tool {
         name: "phone-ports.list",
         title: "List number ports",
-        description: "The Sub-account's requests to bring numbers in from another carrier, newest first, each with its status and the carrier's reason when it was rejected. At most 100 a page.",
+        description: "The Sub-account's requests to bring numbers in from another carrier, newest first, each with its status and the carrier's reason when it was rejected. At most 200 a page.",
         input: z::object(schemas::list_page()),
         output: z::object([("ports", z::array(schemas::port())), ("cursor", z::string().nullable())]),
         scope: ToolScope::SubAccount,

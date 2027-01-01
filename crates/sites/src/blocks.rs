@@ -5,15 +5,18 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::stringify;
-use madops_base::record::{Place, not_found, rows};
+use madops_base::record::{Place, db_of, not_found, rows};
 use regex::Regex;
 use serde_json::{Map, Value};
 
+use crate::booking_block::with_booking_addresses;
 use crate::format::{FileKind, Files, file_kind, keys, write_json};
 use crate::jsjson::js_parse;
+use madops_base::js::truthy_at as truthy;
 
 pub const BLOCK_KIND: &str = "sites-block";
 pub const BLOCK_TYPE: &str = "block";
@@ -74,10 +77,6 @@ fn prop<'a>(node: &'a Value, key: &str) -> Result<Option<&'a Value>, Error> {
         Value::Object(map) => Ok(map.get(key)),
         _ => Ok(None),
     }
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(madops_base::js::truthy)
 }
 
 fn children_of(node: &Value) -> Result<Option<&Vec<Value>>, Error> {
@@ -257,7 +256,11 @@ pub fn names_blocks(files: &Files) -> Result<bool, Error> {
     Ok(false)
 }
 
-pub async fn with_global_blocks(db: &Db, place: &Place, files: &Files) -> Result<Files, Error> {
+pub async fn drawn_files(ctx: &Ctx, place: &Place, files: &Files) -> Result<Files, Error> {
+    with_booking_addresses(ctx, crate::business_name::named_files(with_global_blocks(db_of(ctx)?, place, files).await?)).await
+}
+
+async fn with_global_blocks(db: &Db, place: &Place, files: &Files) -> Result<Files, Error> {
     let docs = bodies(files);
     let mut ids = Vec::new();
     for body in &docs {

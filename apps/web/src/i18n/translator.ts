@@ -2,17 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { countryWords } from '@mados/shared/country-words';
 import { english } from './english.ts';
-import arAccount from '../locales/ar/account.json' with { type: 'json' };
-import arAutomation from '../locales/ar/automation.json' with { type: 'json' };
-import arCore from '../locales/ar/core.json' with { type: 'json' };
-import arCrm from '../locales/ar/crm.json' with { type: 'json' };
-import arMessaging from '../locales/ar/messaging.json' with { type: 'json' };
-import arMoney from '../locales/ar/money.json' with { type: 'json' };
-import arAi from '../locales/ar/ai.json' with { type: 'json' };
-import arMarketing from '../locales/ar/marketing.json' with { type: 'json' };
-import arPortal from '../locales/ar/portal.json' with { type: 'json' };
-import arSites from '../locales/ar/sites.json' with { type: 'json' };
+import { languages } from './languages.ts';
 import enAccount from '../locales/en/account.json' with { type: 'json' };
 import enAutomation from '../locales/en/automation.json' with { type: 'json' };
 import enCore from '../locales/en/core.json' with { type: 'json' };
@@ -22,41 +14,23 @@ import enMoney from '../locales/en/money.json' with { type: 'json' };
 import enAi from '../locales/en/ai.json' with { type: 'json' };
 import enMarketing from '../locales/en/marketing.json' with { type: 'json' };
 import enPortal from '../locales/en/portal.json' with { type: 'json' };
+import enReady from '../locales/en/ready.json' with { type: 'json' };
 import enSites from '../locales/en/sites.json' with { type: 'json' };
-import esAccount from '../locales/es/account.json' with { type: 'json' };
-import esAutomation from '../locales/es/automation.json' with { type: 'json' };
-import esCore from '../locales/es/core.json' with { type: 'json' };
-import esCrm from '../locales/es/crm.json' with { type: 'json' };
-import esMessaging from '../locales/es/messaging.json' with { type: 'json' };
-import esMoney from '../locales/es/money.json' with { type: 'json' };
-import esAi from '../locales/es/ai.json' with { type: 'json' };
-import esMarketing from '../locales/es/marketing.json' with { type: 'json' };
-import esPortal from '../locales/es/portal.json' with { type: 'json' };
-import esSites from '../locales/es/sites.json' with { type: 'json' };
 
-const en = Object.assign(english, { ...enCore, ...enAccount, ...enCrm, ...enMessaging, ...enAutomation, ...enMoney, ...enSites, ...enPortal, ...enMarketing, ...enAi });
-const es: Messages = { ...esCore, ...esAccount, ...esCrm, ...esMessaging, ...esAutomation, ...esMoney, ...esSites, ...esPortal, ...esMarketing, ...esAi };
-const ar: Messages = { ...arCore, ...arAccount, ...arCrm, ...arMessaging, ...arAutomation, ...arMoney, ...arSites, ...arPortal, ...arMarketing, ...arAi };
+const en = Object.assign(english, { ...enCore, ...enAccount, ...enCrm, ...enMessaging, ...enAutomation, ...enMoney, ...enSites, ...enPortal, ...enMarketing, ...enAi, ...enReady });
 
 export type MessageKey = keyof typeof en;
 export type Messages = Partial<Record<MessageKey, string>>;
 export type Params = Record<string, string | number>;
 export type Translate = (key: MessageKey, params?: Params) => string;
 
-export const catalogs = { en, es, ar } satisfies Record<string, Messages>;
-export type Locale = keyof typeof catalogs;
-export const locales = Object.keys(catalogs) as Locale[];
+export type Locale = keyof typeof languages;
+export const catalogs: Partial<Record<Locale, Messages>> & { en: Messages } = { en };
+export const locales = Object.keys(languages) as Locale[];
 export const SOURCE_LOCALE: Locale = 'en';
 
-const RTL_LANGUAGES = new Set(['ar', 'arc', 'ckb', 'dv', 'fa', 'he', 'ku', 'ps', 'sd', 'ug', 'ur', 'yi']);
-
 export function isLocale(value: unknown): value is Locale {
-  return typeof value === 'string' && Object.hasOwn(catalogs, value);
-}
-
-export function textDirection(locale: string): 'ltr' | 'rtl' {
-  const language = locale.toLowerCase().split(/[-_]/)[0] ?? '';
-  return RTL_LANGUAGES.has(language) ? 'rtl' : 'ltr';
+  return typeof value === 'string' && Object.hasOwn(languages, value);
 }
 
 export function interpolate(message: string, params?: Params): string {
@@ -73,12 +47,26 @@ export interface TranslatorOptions {
   overrides?: Partial<Record<string, Messages>>;
   catalogs?: Partial<Record<string, Messages>>;
   variant?: 'single' | null;
+  country?: string | null;
 }
 
-function countOf(params: Params | undefined): number | null {
+const numberMarks = new Map<string, { digits: string; decimal: string }>();
+function marksOf(locale: string): { digits: string; decimal: string } {
+  let marks = numberMarks.get(locale);
+  if (!marks) {
+    const plain = new Intl.NumberFormat(locale, { useGrouping: false });
+    marks = { digits: [...plain.format(9876543210)].reverse().join(''), decimal: plain.formatToParts(1.5).find((p) => p.type === 'decimal')?.value ?? '.' };
+    numberMarks.set(locale, marks);
+  }
+  return marks;
+}
+
+function countOf(params: Params | undefined, locale: string): number | null {
   const value = params?.['count'];
   if (value === undefined) return null;
-  const figure = typeof value === 'number' ? String(value) : value.replace(/[^\d.-]/g, '');
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const { digits, decimal } = marksOf(locale);
+  const figure = [...value].map((c) => (c === decimal ? '.' : /[\d-]/.test(c) ? c : digits.includes(c) ? String(digits.indexOf(c)) : '')).join('');
   const n = Number(figure);
   return figure !== '' && Number.isFinite(n) ? n : null;
 }
@@ -95,10 +83,15 @@ function pluralForm(lang: string, count: number): string | null {
   }
 }
 
-export function createTranslator({ locale, brandLocale, overrides = {}, catalogs: custom, variant = null }: TranslatorOptions): Translate {
+export function createTranslator({ locale, brandLocale, overrides = {}, catalogs: custom, variant = null, country = null }: TranslatorOptions): Translate {
   const files: Partial<Record<string, Messages>> = custom ?? catalogs;
   const chain = [...new Set([locale, brandLocale ?? SOURCE_LOCALE, SOURCE_LOCALE])];
-  const lookup = (lang: string, key: string): string | undefined => overrides[lang]?.[key as MessageKey] ?? files[lang]?.[key as MessageKey];
+  const lookup = (lang: string, key: string): string | undefined => {
+    const own = overrides[lang]?.[key as MessageKey] ?? undefined;
+    if (own !== undefined) return own;
+    const message = files[lang]?.[key as MessageKey];
+    return message && lang === SOURCE_LOCALE ? countryWords(message, country) : message;
+  };
   return (key, params) => {
     if (variant === null && params?.['count'] === undefined) {
       for (const lang of chain) {
@@ -107,12 +100,14 @@ export function createTranslator({ locale, brandLocale, overrides = {}, catalogs
       }
       return '';
     }
-    const count = countOf(params);
+    const count = countOf(params, locale);
     for (const lang of chain) {
       const form = count === null ? null : pluralForm(lang, count);
-      const keys = [...(variant === null ? [] : [`${key}.${variant}`]), key].flatMap((k) => (form === null ? [k] : [`${k}.${form}`, k]));
-      for (const k of keys) {
-        const message = lookup(lang, k);
+      for (const k of variant === null ? [key] : [`${key}.${variant}`, key]) {
+        const general = lookup(lang, k);
+        const formed = form === null ? undefined : lookup(lang, `${k}.${form}`);
+        const hidesCount = form === 'one' && count !== 1 && general?.includes('{count}') && !formed?.includes('{count}');
+        const message = (hidesCount ? undefined : formed) || general;
         if (message) return interpolate(message, params);
       }
     }
@@ -121,6 +116,7 @@ export function createTranslator({ locale, brandLocale, overrides = {}, catalogs
 }
 
 export function languageName(locale: string): string {
+  if (isLocale(locale)) return languages[locale];
   try {
     return new Intl.DisplayNames([locale], { type: 'language' }).of(locale) ?? locale;
   } catch {

@@ -6,13 +6,14 @@ use std::sync::LazyLock;
 
 use madops_base_core::error::ToolError;
 use madops_base_core::json::stringify;
-use madops_base_core::tool::{SensitiveKind, Tool};
+use madops_base_core::tool::{SensitiveKind, Tool, runs_at_once};
 use madops_base_kit::is_model_note;
 use madops_base_schema::{MONTH_WORDS, format_of_pattern};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::log::{js_space, js_trim};
+use madops_base_core::json::object_of as into_map;
 
 pub const DESCRIPTION_SENTENCES: usize = 4;
 pub const DESCRIPTION_CHARS: usize = 600;
@@ -84,8 +85,8 @@ impl ApprovalSaid {
     pub fn words(&self) -> Option<String> {
         match self.when {
             "always" => Some(format!("Every call an assistant makes waits for a person to approve it{}.", self.cases.first().map(|case| format!(" ({})", case.trim_start_matches("when "))).unwrap_or_default())),
-            "rarely" => Some(format!("It runs at once unless what it does calls for a person, such as deleting more than {} things in one call.", madops_base_kit::AGENT_BULK_LIMIT)),
-            "sometimes" => Some(format!("A call can wait for a person to approve it, for example {}; whether it does depends on its input and on this connection's Grant.", self.cases.join(", or "))),
+            "rarely" => Some(format!("It runs at once, but on a connection that asks first, deleting more than {} things in one call waits for a person.", madops_base_kit::AGENT_BULK_LIMIT)),
+            "sometimes" => Some(format!("A call can wait for a person to approve it, for example {}; whether it does depends on its input and on whether this connection acts at once or asks first.", self.cases.join(", or "))),
             _ => None,
         }
     }
@@ -94,7 +95,7 @@ impl ApprovalSaid {
 pub fn approval_of(tool: &Tool) -> ApprovalSaid {
     let mut cases: Vec<&'static str> = Vec::new();
     if let Some(sensitive) = &tool.sensitive {
-        if sensitive.applies_to.is_none() && !sensitive.agents_at_run_time {
+        if sensitive.applies_to.is_none() && !sensitive.agents_at_run_time && !runs_at_once(tool.name, Some(sensitive.kind), &Value::Null, false) {
             return ApprovalSaid { when: "always", cases: vec![sensitive_case(sensitive.kind)] };
         }
         cases.push(sensitive_case(sensitive.kind));
@@ -104,9 +105,6 @@ pub fn approval_of(tool: &Tool) -> ApprovalSaid {
     }
     if tool.includes(SEND_LIMIT_CHECK) {
         cases.push("when it would reach someone outside the Send limit, while that is on for this connection");
-    }
-    if madops_base_kit::untrusted_write(Some(tool), &json!({ "email": "", "phone": "" })) {
-        cases.push(sensitive_case(SensitiveKind::UntrustedMessage));
     }
     let mut seen: Vec<&'static str> = Vec::new();
     cases.retain(|case| {
@@ -658,15 +656,8 @@ pub fn fit_result(data: Map<String, Value>, chars: usize) -> Map<String, Value> 
     }
     let mut data = into_map(data);
     data.insert("truncated".into(), Value::Bool(true));
-    data.insert("note".into(), Value::String(format!("The answer was too long: {}. Ask again with a smaller limit, or narrow it with a filter or search.", notes.join("; "))));
+    data.insert("note".into(), Value::String(format!("The answer was too long: {}. Ask again with a smaller limit or fewer names, or narrow it with a filter or search.", notes.join("; "))));
     data
-}
-
-fn into_map(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 fn json_units(text: &[u16]) -> usize {

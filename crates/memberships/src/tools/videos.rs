@@ -6,21 +6,22 @@ use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use madops_base::context::{Ctx, kept};
+use madops_base::context::{Caller, Ctx, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::identity::crypto::{hmac_sha256, random_bytes};
 use madops_base::indexmap::IndexMap;
 use madops_base::json::num;
-use madops_base::kit::{cost_known, not_by_a_person, uuidv7};
+use madops_base::kit::{not_by_a_person, uuidv7};
+use madops_base::pricing::{say_whole_cost, words_item};
 use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, invalid, not_found, place_of, record_tool, rows, text};
 use madops_base::shared::js;
-use madops_base::shared::templates::collapse_spaces;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, CostEstimate, Permission, RoleAction, Spends, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Calls, CopyRule, CostEstimate, RoleAction, Spends, Tool, UndoRule, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::common::{ID, MEMBER, actor, instant, name_of, require_contacts};
@@ -30,11 +31,12 @@ use crate::access::{held_member_here, member_here};
 use crate::courses::lesson_data;
 use crate::deps::{Deps, deps};
 use crate::progress::start_lesson;
-use crate::store::{MEMBERSHIPS, member_data};
+use crate::store::member_data;
 use crate::util::{at, iso, iso_value};
 use crate::video::storage::{audio_key, source_key, stream_prefix};
-use crate::video::transcode::video_container;
+use crate::video::transcode::{Transcoder, video_container};
 use crate::video::videos::{NewVideo, VideoPatch, VideoRow, insert_video, list_videos, live_video, log_video, update_video, video_row};
+use crate::store::permission;
 
 pub const STREAM_HOURS: i64 = 6;
 const REPLAY_MARGIN_MS: f64 = 15.0 * 60_000.0;
@@ -156,16 +158,12 @@ fn stream_of(own: &Deps, place: &Place, video: &VideoRow, contact_id: &str, less
     })
 }
 
-const CAPTION_MINUTE_MICROS: i64 = 10_000;
 const NO_SPEECH: &str = "[No speech]";
+const PART_SECONDS: f64 = 840.0;
+const PAUSE_SECONDS: f64 = 0.7;
 
 fn minutes_of(seconds: f64) -> i64 {
     ((seconds / 60.0).ceil() as i64).max(1)
-}
-
-fn caption_cost(seconds: f64) -> CostEstimate {
-    let minutes = minutes_of(seconds);
-    CostEstimate { amount_micros: minutes * CAPTION_MINUTE_MICROS, currency: "USD".to_owned(), description: format!("AI captions for {minutes} minutes of video, about a cent a minute") }
 }
 
 fn js_round(x: f64) -> f64 {
@@ -183,44 +181,90 @@ fn last_space_before(units: &[u16], from: usize) -> Option<usize> {
     (0..=start).rev().find(|&i| units.get(i) == Some(&(' ' as u16)))
 }
 
-pub fn transcript_cues(text: &str, duration_seconds: f64) -> String {
-    let collapsed = collapse_spaces(text);
-    let words: Vec<&str> = js::trim(&collapsed).split(' ').filter(|w| !w.is_empty()).collect();
-    let mut cues: Vec<String> = Vec::new();
-    let mut line = String::new();
+#[derive(Serialize, Deserialize)]
+struct Heard {
+    text: String,
+    start: f64,
+    end: f64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Speech {
+    language: Option<String>,
+    words: Vec<Heard>,
+}
+
+fn pause_after(words: &[Heard], from: f64) -> Option<usize> {
+    let gap = |i: usize| words[i].start - words[i - 1].end;
+    (1..words.len()).filter(|&i| words[i].start > from).max_by(|&a, &b| gap(a).total_cmp(&gap(b)))
+}
+
+async fn listen(tools: &Caller, transcoder: &dyn Transcoder, sound: &[u8], seconds: f64) -> Result<Speech, Error> {
+    let mut speech = Speech::default();
+    let mut from = 0.0;
+    loop {
+        let part = if seconds > PART_SECONDS { transcoder.cut(sound, from, PART_SECONDS).await? } else { sound.to_vec() };
+        if part.is_empty() {
+            return Ok(speech);
+        }
+        let ask = json!({
+            "feature": "drafting",
+            "kind": "transcribe",
+            "words": true,
+            "messages": [{ "role": "user", "content": "Write down what is said, with the time of each word." }],
+            "files": [{ "name": "audio.m4a", "contentType": "audio/mp4", "contentBase64": STANDARD.encode(&part) }],
+        });
+        let mut answer = tools.call("ai.gateway.call", ask).await?.into_result()?;
+        let mut words: Vec<Heard> = serde_json::from_value(answer["reply"]["words"].take())?;
+        speech.language = speech.language.or_else(|| answer["reply"]["language"].as_str().map(str::to_owned));
+        for word in &mut words {
+            word.start += from;
+            word.end += from;
+        }
+        let end = from + PART_SECONDS;
+        from = end;
+        if let Some(i) = pause_after(&words, end - 60.0).filter(|_| end < seconds) {
+            from = (words[i - 1].end + words[i].start) / 2.0;
+            words.truncate(i);
+        }
+        speech.words.extend(words);
+        if end >= seconds {
+            return Ok(speech);
+        }
+    }
+}
+
+fn caption_cues(words: &[Heard], duration: f64) -> String {
+    let mut cues: Vec<(String, f64, f64)> = Vec::new();
     for word in words {
-        let next = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-        if js::len16(&next) > 84 && !line.is_empty() {
-            cues.push(std::mem::take(&mut line));
-            line = word.to_owned();
+        let next = cues.last().filter(|(line, _, end)| {
+            let ended = line.ends_with(['.', '!', '?', '。', '！', '？']) && js::len16(line) >= 30;
+            !ended && word.start - end < PAUSE_SECONDS && js::len16(line) + js::len16(&word.text) <= 84
+        });
+        if next.is_some() {
+            if let Some((line, _, end)) = cues.last_mut() {
+                line.push_str(&word.text);
+                *end = word.end;
+            }
         } else {
-            line = next;
-        }
-        if (word.ends_with('.') || word.ends_with('!') || word.ends_with('?')) && js::len16(&line) >= 30 {
-            cues.push(std::mem::take(&mut line));
+            cues.push((js::trim(&word.text).to_owned(), word.start, word.end));
         }
     }
-    if !line.is_empty() {
-        cues.push(line);
+    if cues.is_empty() {
+        cues.push((NO_SPEECH.to_owned(), 0.0, duration.max(1.0)));
     }
-    let total = match cues.iter().map(|c| js::len16(c)).sum::<usize>() {
-        0 => 1.0,
-        n => n as f64,
-    };
-    let span = duration_seconds.max(1.0);
-    let mut at = 0.0;
     let body: Vec<String> = cues
         .iter()
-        .map(|cue| {
-            let start = at;
+        .enumerate()
+        .map(|(i, (cue, start, end))| {
+            let until = cues.get(i + 1).map_or(f64::INFINITY, |next| next.1);
             let units = js::units(cue);
-            at += (units.len() as f64 / total) * span;
             let split = if units.len() > 42 { last_space_before(&units, 42) } else { None };
             let shown = match split {
                 Some(s) if s > 0 => format!("{}\n{}", js::from_units(&units[..s]), js::from_units(&units[s + 1..])),
                 _ => cue.clone(),
             };
-            format!("{} --> {}\n{shown}", vtt_time(start), vtt_time(span.min(at)))
+            format!("{} --> {}\n{shown}", vtt_time(*start), vtt_time(end.max(start + 1.0).min(until)))
         })
         .collect();
     format!("WEBVTT\n\n{}\n", body.join("\n\n"))
@@ -348,6 +392,9 @@ async fn stream(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let OpenedLesson { lesson, .. } = open_lesson(&ctx, db, &place, &contact_id, input["lessonId"].as_str().unwrap_or("")).await?;
     let Some(video_id) = lesson_data(&lesson)["videoId"].as_str().map(str::to_owned) else { return Err(not_found().into()) };
     let video = video_row(db, &place, &video_id, false, false).await?;
+    if video.as_ref().is_some_and(|v| v.status == "uploading" || v.status == "processing") {
+        return Err(invalid("lessonId", "This video is being prepared. Come back in a few minutes.").into());
+    }
     let Some(video) = video.filter(|v| v.status == "ready") else { return Err(not_found().into()) };
     Ok(stream_of(&*deps(&ctx)?, &place, &video, &contact_id, Some(&lesson.id), ctx.now(), None))
 }
@@ -365,7 +412,10 @@ async fn replay(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let duration = duration_of(&video);
     let started = started.map_or(f64::NAN, |s| s as f64);
     let position = duration.min(((now as f64 - started) / 1000.0).max(0.0));
-    let until = (now as f64).max(started + duration * 1000.0) + REPLAY_MARGIN_MS;
+    let until = match input["until"].as_str().and_then(madops_base::js::date_parse) {
+        Some(until) => until as f64,
+        None => (now as f64).max(started + duration * 1000.0) + REPLAY_MARGIN_MS,
+    };
     let mut out = stream_of(&*deps(&ctx)?, &place, &video, &ctx.tenant.principal.id, None, now, Some(until));
     out["positionSeconds"] = num(position);
     out["durationSeconds"] = num(duration);
@@ -410,7 +460,7 @@ async fn events(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     crate::util::event(&ctx, "memberships.video.watched", Some(("contact", &contact_id)), json!({ "contactId": contact_id, "videoId": video_id, "lessonId": lesson_id, "events": reported.len() }));
     let mut lesson_completed = false;
-    if reported.iter().any(|e| e["kind"] == "ended") {
+    if reported.iter().any(|e| e["kind"] == "ended") && opened.progress.to_finish(&opened.lesson).is_empty() {
         lesson_completed = complete_lesson(&ctx, db, &place, &contact_id, &opened.lesson, &opened.outline).await?.changed;
     } else {
         start_lesson(&ctx, db, &place, &contact_id, &lesson_place(&opened.lesson, &opened.outline)).await?;
@@ -453,13 +503,14 @@ async fn captions_generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let own = deps(&ctx)?;
-    let before = live_video(db, &place, input["videoId"].as_str().unwrap_or(""), true).await?;
+    let id = input["videoId"].as_str().unwrap_or("");
+    let before = live_video(db, &place, id, true).await?;
     if before.status != "ready" {
         return Err(not_ready(&before, "videoId", "The video is still processing; generate captions once it is ready."));
     }
-    let language = input.get("language").and_then(Value::as_str).unwrap_or("en").to_owned();
+    let named = input.get("language").and_then(Value::as_str);
     let captions = before.captions();
-    let waiting = captions.iter().position(|c| c["language"] == language.as_str() && c["status"] == "draft" && c["source"] == "generated");
+    let waiting = captions.iter().position(|c| named.is_none_or(|language| c["language"] == language) && c["status"] == "draft" && c["source"] == "generated");
     if let Some(index) = waiting.filter(|_| input.get("replace") != Some(&Value::Bool(true))) {
         let label = input.get("label");
         if label.is_none() || label == Some(&captions[index]["label"]) {
@@ -474,32 +525,32 @@ async fn captions_generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(video_out(&after));
     }
     let seconds = duration_of(&before);
-    let cost = caption_cost(seconds);
-    if not_by_a_person(&ctx) && ctx.cost_estimate.as_ref().map_or(0, |c| c.amount_micros) < cost.amount_micros {
-        return Err(cost_known(cost));
-    }
+    let parts = 1 + ((seconds - PART_SECONDS).max(0.0) / (PART_SECONDS - 60.0)).ceil() as i64;
+    let minutes = minutes_of(seconds);
+    say_whole_cost(&ctx, &[(words_item(&ctx).await?, parts)], format!("AI captions for {minutes} minute{} of video", if minutes == 1 { "" } else { "s" })).await?;
     let Some(sound) = own.store.get(&audio_key(&place.sub_account_id, &before.id)).await? else {
         return Err(invalid("videoId", "This video has no sound to caption.").into());
     };
-    let answer = ctx
-        .tools()
-        .call(
-            "ai.gateway.call",
-            json!({
-                "feature": "drafting",
-                "kind": "transcribe",
-                "messages": [{ "role": "user", "content": "Write down what is said in this audio, in the language it is spoken in." }],
-                "files": [{ "name": "audio.m4a", "contentType": "audio/mp4", "contentBase64": STANDARD.encode(&sound) }],
-            }),
-        )
-        .await?
-        .into_result()?;
-    let reply = &answer["reply"];
-    let said = if reply["kind"] == "transcript" || reply["kind"] == "text" { js::trim(reply["text"].as_str().unwrap_or("")).to_owned() } else { String::new() };
-    let heard = if said.is_empty() { NO_SPEECH.to_owned() } else { said };
+    let transcoder = own.transcoder.clone();
+    let speech = if not_by_a_person(&ctx) {
+        listen(&ctx.tools(), &*transcoder, &sound, seconds).await?
+    } else {
+        let heard = ctx
+            .services
+            .outside(
+                Box::new(move |tools| Box::pin(async move { Ok(serde_json::to_value(listen(&tools, &*transcoder, &sound, seconds).await?)?) })),
+                Some(OutsideOptions { limit_seconds: Some(300), again: Ok(OutsideAgain::KeptAnswers) }),
+            )
+            .await?;
+        serde_json::from_value(heard)?
+    };
+    let language = named.map(str::to_owned).or(speech.language).unwrap_or_else(|| "en".to_owned());
+    let db = db_of(&ctx)?;
+    let before = live_video(db, &place, id, true).await?;
+    let captions = before.captions();
     let version = next_version(&captions, &language);
     let key = format!("captions/{language}-{version}.vtt");
-    own.store.put(&format!("{}{key}", stream_prefix(&place.sub_account_id, &before.id)), transcript_cues(&heard, seconds).as_bytes(), "text/vtt").await?;
+    own.store.put(&format!("{}{key}", stream_prefix(&place.sub_account_id, &before.id)), caption_cues(&speech.words, seconds).as_bytes(), "text/vtt").await?;
     let label = input.get("label").cloned().unwrap_or_else(|| json!(language));
     let draft = json!({ "language": language, "label": label, "status": "draft", "key": key, "version": version, "source": "generated" });
     let after = update_video(db, &place, &before.id, ctx.now(), VideoPatch { captions: Some(with_draft(&captions, draft)), ..VideoPatch::default() }).await?;
@@ -631,10 +682,6 @@ async fn analytics(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }))
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
-}
-
 fn language_schema() -> Schema {
     z::string().regex(LANGUAGE, None)
 }
@@ -713,7 +760,7 @@ pub fn tools() -> Vec<Tool> {
     let stream_tool = record_tool(Tool {
         name: "memberships.videos.stream",
         title: "Get a video stream link",
-        description: "A Member's stream link for a lesson's video: a signed address on our media domain that expires, with the signature the player adds to each request, its published captions and a player session for watch events. Issued only while the Member's entitlement and the course's schedule open the lesson; a locked lesson or one they do not hold gets no link.",
+        description: "A Member's stream link for a lesson's video: a signed address on our media domain that expires, with the signature the player adds to each request, its published captions and a player session for watch events. Issued only while the Member's entitlement and the course's schedule open the lesson; a locked lesson or one they do not hold gets no link, nor does a video still being prepared, which says so.",
         input: z::object([("lessonId", ID.clone())]),
         output: stream_schema(),
         tables: vec![],
@@ -728,8 +775,8 @@ pub fn tools() -> Vec<Tool> {
     let replay_tool = record_tool(Tool {
         name: "memberships.videos.replay",
         title: "Stream a recording as if live",
-        description: "For a webinar's registrants only, inside sites.webinars.watch: the stream of a ready video of the Sub-account, as memberships.videos.stream gives a Member, with how far into it the broadcast that started at startedAt is now (positionSeconds), so the player joins at that point and cannot skip ahead. Its link lasts only until the broadcast ends and 15 minutes after (15 minutes for a visit after the end), so each visit to the watch page gets its own. A start still to come is refused; a video that is missing, deleted or not ready is not found.",
-        input: z::object([("videoId", ID.clone()), ("startedAt", instant())]),
+        description: "For a webinar's registrants only, inside sites.webinars.watch: the stream of a ready video of the Sub-account, as memberships.videos.stream gives a Member, with how far into it the broadcast that started at startedAt is now (positionSeconds), so the player joins at that point and cannot skip ahead. Its link lasts only until the broadcast ends and 15 minutes after (15 minutes for a visit after the end), so each visit to the watch page gets its own; until names a later end, for a replay watched at one's own pace. A start still to come is refused; a video that is missing, deleted or not ready is not found.",
+        input: z::object([("videoId", ID.clone()), ("startedAt", instant()), ("until", instant().optional())]),
         output: stream_schema().extend([("positionSeconds", z::number().min(0)), ("durationSeconds", z::number().min(0))]),
         tables: vec![],
         action_class: ActionClass::Read,
@@ -744,7 +791,7 @@ pub fn tools() -> Vec<Tool> {
     let events_tool = record_tool(Tool {
         name: "memberships.videos.events",
         title: "Report watch events",
-        description: "The player's report of what a Member watched (play, progress, seek, end, each at a position), through our own endpoint, from a player session one of our stream links issued to that Member, while the lesson is still open to them; anything else is refused, so a session issued before an Offer was revoked records nothing after. A report starts the lesson when it was never started (as memberships.lessons.start does), and a lesson's video watched to the end completes the lesson.",
+        description: "The player's report of what a Member watched (play, progress, seek, end, each at a position), through our own endpoint, from a player session one of our stream links issued to that Member, while the lesson is still open to them; anything else is refused, so a session issued before an Offer was revoked records nothing after. A report starts the lesson when it was never started (as memberships.lessons.start does), and a lesson's video watched to the end completes the lesson, unless its quiz is still to be passed or its assignment approved.",
         input: z::object([
             ("videoId", ID.clone()),
             ("session", z::string().min(10).max(200)),
@@ -779,14 +826,15 @@ pub fn tools() -> Vec<Tool> {
     let captions_generate_tool = record_tool(Tool {
         name: "memberships.videos.captions.generate",
         title: "Generate captions for a video with AI",
-        description: "Transcribes a ready video's sound with AI into captions in one language (English unless named), as a draft for review until published with memberships.videos.captions.publish; it replaces that language's earlier draft and never touches published captions. Its cost shows first, about a cent a minute of video, paid from the Wallet as AI (drafting): held before the model runs and charged what it used, refused when the Wallet cannot cover it, and a failed transcription saves nothing. A video with no sound gets none; one with no speech gets a draft that says so. Asked again for a language whose generated draft is waiting for review, it keeps that draft and charges nothing, unless replace asks for a new transcription. Undo puts that language's earlier draft back; what the transcription cost stays charged.",
+        description: "Writes down what is said in a ready video with AI, timed to the words and in the language spoken (it does not translate), as draft captions for review until published with memberships.videos.captions.publish; they replace that language's earlier draft and never touch published captions. The language is found from the words unless named. Paid from the Wallet as AI (drafting), by the video's length: held before the model runs and charged what it used, refused when the Wallet cannot cover it, and a failed transcription saves nothing. A video with no sound gets none; one with no speech gets a draft that says so. Asked again while a generated draft of that language (any, when none is named) is waiting for review, it keeps that draft and charges nothing, unless replace asks for a new transcription. Undo puts that language's earlier draft back; what the transcription cost stays charged.",
         input: z::object([("videoId", ID.clone()), ("language", language_schema().optional()), ("label", z::string().max(60).optional()), ("replace", z::boolean().optional())]),
         output: video_out_schema(),
         tables: vec!["membership_videos", "ai_calls", "ai_cache"],
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::Edit),
-        spends: Some(Spends { estimate: Arc::new(|_input, _price| caption_cost(60.0)), reserve: None, when_refused: None, named: None }),
+        spends: Some(Spends { estimate: Arc::new(|_, _| CostEstimate { amount_micros: 0, currency: "USD".to_owned(), description: "AI captions, by the length of the video".to_owned() }), reserve: None, when_refused: None, named: None }),
         includes: vec!["ai.gateway.call"],
+        calls: Some(Calls::Only(vec!["ai.gateway.call"])),
         copy: member_data(),
         examples: vec![json!({ "videoId": EXAMPLE_ID }), json!({ "videoId": EXAMPLE_ID, "language": "es", "label": "Español" })],
         handler: handler(captions_generate),

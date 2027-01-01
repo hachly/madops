@@ -18,7 +18,7 @@ use madops_base::record::{EXAMPLE_ID, Place, db_of};
 use madops_base::seams::engine::{DUE_EVENTS, EventAt, ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::shared::js::{len16, to_lower, trim_end};
 use madops_base::tenant::{PrincipalKind, TenantContext};
-use madops_base::tool::{ActionClass, Calls, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, Calls, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -26,6 +26,8 @@ use crate::calls::default_settings;
 use crate::common::{MODULE, PHONE_VIEW, SETTINGS, account_where, call_tool, event, invalid, js_number_value, phone_tool, platform, sub_accounts_read};
 use crate::schemas;
 use crate::store::{InsertOptions, Where, by_key, insert, outside, same, save};
+use madops_base::json::object_of as object;
+use crate::common::kept_ok as kept;
 
 pub const CLIENT_CREATED: &str = "clients.created";
 const SETTINGS_UPDATE: &str = "phone-settings.update";
@@ -145,13 +147,6 @@ fn filters() -> Vec<(&'static str, z::Schema)> {
     ]
 }
 
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
-}
-
 fn spread(base: &JsonObject, more: Option<&JsonObject>) -> JsonObject {
     let mut out = base.clone();
     if let Some(more) = more {
@@ -176,6 +171,7 @@ fn opt_number(value: Option<f64>) -> Value {
 #[derive(Clone, Default)]
 struct PhoneFacts {
     active_numbers: i64,
+    bought_numbers: i64,
     recording: i64,
     us_local: i64,
     toll_free_rejected: i64,
@@ -205,6 +201,7 @@ async fn phone_facts(db: &Db, account_id: &str, ids: &[String], since: &str) -> 
         .query(
             "SELECT sub_account_id::text AS id,
             count(*) FILTER (WHERE kind = 'number' AND data ->> 'status' = 'active')::int AS numbers,
+            count(*) FILTER (WHERE kind = 'number' AND data ->> 'status' = 'active' AND data ->> 'source' IN ('bought', 'ported'))::int AS bought,
             count(*) FILTER (WHERE kind = 'number' AND data ->> 'status' = 'active' AND data -> 'recording' ->> 'record' = 'true')::int AS recording,
             count(*) FILTER (WHERE kind = 'number' AND data ->> 'status' = 'active' AND data ->> 'country' = 'US' AND data ->> 'type' = 'local' AND data ->> 'source' <> 'own-provider')::int AS us_local,
             count(*) FILTER (WHERE kind = 'number' AND data ->> 'status' = 'active' AND data -> 'tollFree' ->> 'status' = 'rejected')::int AS toll_free_rejected,
@@ -231,6 +228,7 @@ async fn phone_facts(db: &Db, account_id: &str, ids: &[String], since: &str) -> 
             r.string("id"),
             PhoneFacts {
                 active_numbers: r.i64("numbers").unwrap_or(0),
+                bought_numbers: r.i64("bought").unwrap_or(0),
                 recording: r.i64("recording").unwrap_or(0),
                 us_local: r.i64("us_local").unwrap_or(0),
                 toll_free_rejected: r.i64("toll_free_rejected").unwrap_or(0),
@@ -399,9 +397,9 @@ fn issues_of(id: &str, f: &PhoneFacts, a2p: &str, texts: Option<&Texts>, warning
     let mut out = Vec::new();
     let push = |out: &mut Vec<Value>, kind: &str, level: &str, detail: String, fix: String| out.push(json!({ "kind": kind, "level": level, "detail": detail, "fixUrl": fix }));
     if a2p == "rejected" {
-        push(&mut out, "a2p-rejected", "attention", "An A2P brand or campaign was rejected by the carrier, so texts to US numbers from its local numbers stop before the carrier. Correct it and submit it again.".into(), page("phone-registration"));
+        push(&mut out, "a2p-rejected", "attention", "The carriers refused its US texting registration, so texts from its local numbers to US numbers do not go out. Correct it and send it again.".into(), page("phone-registration"));
     } else if f.us_local > 0 && a2p != "approved" {
-        push(&mut out, "a2p-not-approved", "attention", "It has US local numbers but no approved A2P campaign, so its texts to US numbers stop before the carrier.".into(), page("phone-registration"));
+        push(&mut out, "a2p-not-approved", "attention", "It has US local numbers but no approved US texting registration, so their texts to US numbers do not go out.".into(), page("phone-registration"));
     }
     if f.toll_free_rejected > 0 {
         let what = if f.toll_free_rejected == 1 { "a number".to_owned() } else { format!("{} numbers", f.toll_free_rejected) };
@@ -447,6 +445,7 @@ struct ClientRow {
     id: String,
     name: String,
     active_numbers: i64,
+    bought_numbers: i64,
     a2p: &'static str,
     lookups: bool,
     recording: Option<&'static str>,
@@ -494,6 +493,7 @@ async fn client_rows(ctx: &Ctx) -> Result<Vec<ClientRow>, Error> {
             id: id.clone(),
             name: name.clone(),
             active_numbers: f.active_numbers,
+            bought_numbers: f.bought_numbers,
             a2p,
             lookups: !f.lookups_off,
             recording: if f.active_numbers == 0 {
@@ -619,7 +619,7 @@ fn warning_text(name: &str, metric: &str, level: &str, texts: &Texts, levels: &V
         format!("{what} in the last {PERIOD_DAYS} days: {rate}%. Your warning level is {}% and your restriction level {}%.", level_text(levels, "warning"), level_text(levels, "restriction")),
         String::new(),
         if metric == "errorRate" {
-            "Check the numbers, the A2P registration and the lists it texts.".to_owned()
+            "Check the numbers, the US texting registration and the lists it texts.".to_owned()
         } else {
             "Check who it texts, how they opted in and how often they hear from it.".to_owned()
         },
@@ -649,11 +649,6 @@ async fn defaults_when_made(db: &Db, account_id: &str, sub_account_id: &str) -> 
     }
 }
 
-fn kept(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
-}
-
 async fn overview(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let rows = client_rows(&ctx).await?;
     let sum = |f: &dyn Fn(&ClientRow) -> i64| rows.iter().map(f).sum::<i64>();
@@ -676,6 +671,7 @@ async fn overview(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({
         "subAccounts": rows.len(),
         "activeNumbers": sum(&|r| r.active_numbers),
+        "boughtNumbers": sum(&|r| r.bought_numbers),
         "texts": if known { json!({ "sent": sent, "delivered": delivered, "failed": sum(&|r| r.texts.as_ref().map_or(0, |t| t.failed)), "notSent": not_sent, "deliveryRate": opt_number(pct(delivered, sent + not_sent)) }) } else { Value::Null },
         "portsInProgress": sum(&|r| r.ports),
         "calls": { "ended": ended, "answered": answered, "completionRate": opt_number(pct(answered, ended)) },
@@ -816,8 +812,7 @@ async fn client_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
             if n.get("status").and_then(Value::as_str) != Some("active") || n.get("recording").and_then(|r| r.get("record")).and_then(Value::as_bool) == Some(record) {
                 continue;
             }
-            let recording = if record { json!({ "record": true, "notice": true }) } else { json!({ "record": false }) };
-            nested(&ctx, NUMBER_UPDATE, json!({ "id": id, "recording": recording }), &client_id, format!("recording:{id}")).await?;
+            nested(&ctx, NUMBER_UPDATE, json!({ "id": id, "recording": { "record": record } }), &client_id, format!("recording:{id}")).await?;
             recording_changed += 1;
         }
     }
@@ -1133,11 +1128,12 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone.overview.get",
             title: "Read the Sub-accounts' phone overview",
-            description: "From the Account: across the Sub-accounts you reach and may view phone in, the active numbers, the texts of the last 30 days (sent: those that reached the carrier; notSent: those stopped before they left, shown as Not sent) and how many were delivered (deliveryRate: of both together), the numbers being brought in from other carriers, and how many calls were answered; then each Sub-account with something to fix (an A2P registration rejected or missing for its US numbers, a toll-free verification, emergency address or number move the carrier rejected, texts failing or people opting out at or above your warning levels), each with the page where it is fixed.",
+            description: "From the Account: across the Sub-accounts you reach and may view phone in, the active numbers (boughtNumbers: those bought or ported in here, not on a Sub-account's own carrier account), the texts of the last 30 days (sent: those that reached the carrier; notSent: those stopped before they left, shown as Not sent) and how many were delivered (deliveryRate: of both together), the numbers being brought in from other carriers, and how many calls were answered; then each Sub-account with something to fix (an A2P registration rejected or missing for its US numbers, a toll-free verification, emergency address or number move the carrier rejected, texts failing or people opting out at or above your warning levels), each with the page where it is fixed.",
             input: z::object([]),
             output: z::object([
                 ("subAccounts", z::number().int().nonnegative()),
                 ("activeNumbers", z::number().int().nonnegative()),
+                ("boughtNumbers", z::number().int().nonnegative()),
                 ("texts", texts_out.nullable()),
                 ("portsInProgress", z::number().int().nonnegative()),
                 ("calls", calls_schema()),
@@ -1241,6 +1237,7 @@ pub fn tools() -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             permission: SETTINGS,
             on_events: vec![CLIENT_CREATED],
+            when_paused: Some(WhenPaused::Hold),
             copy: not_copied(),
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": CLIENT_CREATED, "recordKind": "client", "recordId": EXAMPLE_ID })],
             handler: handler(defaults_apply),

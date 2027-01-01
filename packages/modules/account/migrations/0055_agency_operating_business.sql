@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the foreign key covers a new nullable column, which the previous release does not write.
 ALTER TABLE public.accounts ADD COLUMN operating_business_id uuid;
 ALTER TABLE public.accounts ADD FOREIGN KEY (operating_business_id, id) REFERENCES public.sub_accounts (id, account_id);
 

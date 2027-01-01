@@ -4,7 +4,7 @@
 
 import { Button, Card, Checkbox, Dialog, DialogContent, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { ExternalLink, Plus, Star } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
@@ -13,7 +13,8 @@ import { CopyLine, StatusBadge } from '../marketing/common.tsx';
 import { ReadState } from '../money/common.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { usePeople } from '../shared/people.tsx';
-import { approvalOf, openSignInWindow, type SignInWindow } from '../shared/sign-in-window.ts';
+import { approvalOf, signInFromAddress } from '../shared/sign-in-window.ts';
+import { BusyIcon, SignInWaiting, useSignInWait } from '../shared/sign-in-wait.tsx';
 import { googleFeatureOf, useGoogleDisclosure } from '../shared/google-disclosure.tsx';
 import { SOURCE_READS, type Channel, type RequestSettings, type ReviewSource } from './types.ts';
 
@@ -97,23 +98,39 @@ export function ReviewSitesSection() {
 
 export function DisconnectDialog({ source, onClose }: { source: ReviewSource | null; onClose: () => void }) {
   const { t } = useApp();
+  const api = useApi();
   const { change } = useSettingsChange();
+  const [leaving, setLeaving] = useState(false);
+  const disconnect = async () => {
+    const s = source;
+    if (!s) return;
+    setLeaving(true);
+    const left = await change({
+      tool: 'review-sources.disconnect',
+      input: { id: s.id },
+      manage: true,
+      done: () => t('marketing.accounts.disconnected', { name: s.siteLabel }),
+      apply: () => api.cache.update<{ sources: ReviewSource[] }>('review-sources.list', (d) => ({ ...d, sources: d.sources.map((x) => (x.id === s.id ? { ...x, status: 'disconnected' } : x)) })),
+      refresh: [...READS, 'review-sources.sites'],
+    });
+    setLeaving(false);
+    if (left.ok) onClose();
+  };
   return (
-    <Dialog open={source !== null} onOpenChange={(o) => (o ? null : onClose())}>
+    <Dialog open={source !== null} onOpenChange={(o) => (o || leaving ? null : onClose())}>
       <DialogContent title={t('marketing.accounts.disconnectTitle', { name: source?.siteLabel ?? '' })} description={t('reputation.sites.disconnectDescription')} closeLabel={t('shell.close')}>
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={leaving} onClick={onClose}>
             {t('records.cancel')}
           </Button>
           <Button
             variant="danger"
-            onClick={() => {
-              const s = source;
-              onClose();
-              if (s) void change({ tool: 'review-sources.disconnect', input: { id: s.id }, manage: true, done: () => t('marketing.accounts.disconnected', { name: s.siteLabel }), refresh: [...READS, 'review-sources.sites'] });
-            }}
+            disabled={leaving}
+            aria-busy={leaving || undefined}
+            onClick={() => void disconnect()}
             data-testid="disconnect-site-confirm"
           >
+            <BusyIcon busy={leaving} />
             {t('marketing.accounts.disconnect')}
           </Button>
         </div>
@@ -133,20 +150,24 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
   const [error, setError] = useState<string | null>(null);
   const chosen = sites.data?.sites.find((s) => s.name === site);
   useEffect(() => {
+    wait.stop();
     if (start !== null) {
       setSite(start);
       setLink(null);
       setCode('');
       setError(null);
+      setChoice(null);
+      setMissed([]);
     }
   }, [start]);
-  const open = useRef<SignInWindow | null>(null);
+  const wait = useSignInWait();
   const disclosure = useGoogleDisclosure();
-  useEffect(() => () => open.current?.cancel(), []);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [picked, setPicked] = useState<readonly string[]>([]);
   const [missed, setMissed] = useState<readonly string[]>([]);
   const connectWith = async (input: ToolInput<'review-sources.connect'>) => {
+    const live = wait.connect();
+    setError(null);
     const result = await change({
       tool: 'review-sources.connect',
       input,
@@ -154,10 +175,12 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
       done: (r) => (r.pending !== null ? t('reputation.sites.pickLocations') : t('reputation.sites.connected', { count: r.imported })),
       refresh: [...READS, 'reviews.list'],
       onError: (e) => {
-        setError(e.message);
-        return true;
+        if (live()) setError(e.message);
+        return live();
       },
     });
+    if (!live()) return;
+    wait.rest();
     if (!result.ok) return;
     const answer = result.value;
     if (answer.pending !== null) {
@@ -176,38 +199,50 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
     setError(null);
     setChoice(null);
     setMissed([]);
-    open.current?.cancel();
-    open.current = null;
+    setLink(null);
+    setCode('');
     const linkOf = async () => (await api.call('review-sources.connect', { site })).signInUrl;
     if (!chosen?.signIn) {
+      const live = wait.open();
       try {
-        setLink(await linkOf());
+        const url = await linkOf();
+        if (!live()) return;
+        setLink(url);
       } catch (caught) {
+        if (!live()) return;
         setError((caught as Error).message);
       }
+      wait.rest();
       return;
     }
-    const signInWindow = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-review-sign-in',
       type: 'social-sign-in',
       ask: async () => {
         const url = await linkOf();
         const approval = url ? approvalOf(url) : null;
         if (!url || !approval) throw new Error(t('marketing.accounts.signInFailed', { reason: '' }));
-        setLink(url);
         return approval;
       },
+      onAsked: (approval) => setLink(approval.url),
     });
-    open.current = signInWindow;
-    const outcome = await signInWindow.result;
-    if (open.current !== signInWindow) return;
-    open.current = null;
+    if (outcome === null) return;
     if (outcome.kind === 'closed') return;
     if (outcome.kind === 'failed') return setError(outcome.error instanceof Error ? outcome.error.message : String(outcome.error));
     if (outcome.kind === 'refused') return setError(t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }));
     await connectWith({ site, code: outcome.code, state: outcome.state });
   };
   const finish = () => connectWith({ site, code: code.trim() });
+  const finishFromAddress = () => {
+    const returned = signInFromAddress(link, code.trim());
+    if (!returned) {
+      setError(t('marketing.accounts.returnMismatch'));
+      return;
+    }
+    wait.stop();
+    setCode('');
+    void connectWith({ site, ...returned });
+  };
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
       <DialogContent title={t('reputation.sites.connect')} closeLabel={t('shell.close')} data-testid="connect-site-dialog">
@@ -215,9 +250,12 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
           <Label htmlFor="connect-site">{t('reputation.site')}</Label>
           <Select
             value={site}
+            disabled={wait.busy}
             onValueChange={(v) => {
+              wait.stop();
               setSite(v);
               setLink(null);
+              setError(null);
             }}
           >
             <SelectTrigger id="connect-site" data-testid="connect-site">
@@ -231,10 +269,11 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
               ))}
             </SelectContent>
           </Select>
-          <Button variant="primary" disabled={!site} onClick={() => disclosure.ask(googleFeatureOf(site), () => void signIn())} data-testid="connect-site-sign-in">
-            <Icon icon={ExternalLink} size="sm" />
-            {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('marketing.accounts.pickNetwork')}
+          <Button variant="primary" disabled={!site || wait.busy} aria-busy={wait.phase === 'opening' || undefined} onClick={() => disclosure.ask(googleFeatureOf(site), () => void signIn())} data-testid="connect-site-sign-in">
+            <BusyIcon busy={wait.phase === 'opening'} icon={ExternalLink} />
+            {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('reputation.sites.pick')}
           </Button>
+          {link && chosen?.signIn && !choice ? <SignInWaiting wait={wait} link={link} code={code} onCode={setCode} onFinish={finishFromAddress} finish={t('marketing.accounts.finish')} testId="connect-site" /> : null}
           {choice ? (
             <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="connect-site-locations">
               <p className="text-body text-text">{t('reputation.sites.pickLocationsHelp', { count: MAX_LOCATIONS })}</p>
@@ -244,7 +283,7 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
                     <Label className="flex items-center gap-2 text-body">
                       <Checkbox
                         checked={picked.includes(c.ref)}
-                        disabled={!picked.includes(c.ref) && picked.length >= MAX_LOCATIONS}
+                        disabled={wait.busy || (!picked.includes(c.ref) && picked.length >= MAX_LOCATIONS)}
                         onCheckedChange={(on) => setPicked(on === true ? [...picked, c.ref] : picked.filter((r) => r !== c.ref))}
                         data-testid="connect-site-location"
                       />
@@ -265,7 +304,8 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
                   </ul>
                 </div>
               ) : null}
-              <Button variant="primary" disabled={picked.length === 0} onClick={() => void connectWith({ site, pending: choice.pending, refs: [...picked] })} data-testid="connect-site-locations-finish">
+              <Button variant="primary" disabled={picked.length === 0 || wait.busy} aria-busy={wait.busy || undefined} onClick={() => void connectWith({ site, pending: choice.pending, refs: [...picked] })} data-testid="connect-site-locations-finish">
+                <BusyIcon busy={wait.busy} />
                 {t('reputation.sites.connectLocations', { count: picked.length })}
               </Button>
             </div>
@@ -288,7 +328,8 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
               <Label htmlFor="connect-site-code">{t('marketing.accounts.code')}</Label>
               <div className="flex gap-2">
                 <Input id="connect-site-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" data-testid="connect-site-code" />
-                <Button type="submit" disabled={!code.trim()} data-testid="connect-site-finish">
+                <Button type="submit" disabled={!code.trim() || wait.busy} aria-busy={wait.busy || undefined} data-testid="connect-site-finish">
+                  <BusyIcon busy={wait.busy} />
                   {t('marketing.accounts.finish')}
                 </Button>
               </div>

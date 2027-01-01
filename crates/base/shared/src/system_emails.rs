@@ -14,6 +14,7 @@ use crate::html::escape_html;
 use crate::js;
 use crate::merge_fields::braced_in;
 use crate::own::own_in;
+use crate::words::{language_of, words};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -40,7 +41,7 @@ impl SystemEmailKind {
 
     pub fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::Invitation => &["brand.name", "inviter.name", "sub_account.name", "place.name", "role.name", "user.email", SYSTEM_EMAIL_LINK],
+            Self::Invitation => &["brand.name", "inviter.name", "sub_account.name", "place.name", "role.name", "user.email", "accept.within", SYSTEM_EMAIL_LINK],
             Self::PasswordReset => &["brand.name", "user.name", "user.email", SYSTEM_EMAIL_LINK],
             Self::SignInPaused => &["brand.name", "user.name", "user.email", "minutes", SYSTEM_EMAIL_LINK],
         }
@@ -54,18 +55,19 @@ impl SystemEmailKind {
         }
     }
 
-    pub fn action(self) -> &'static str {
-        match self {
-            Self::Invitation => "Accept the invitation",
-            Self::PasswordReset | Self::SignInPaused => "Choose a new password",
-        }
+    pub fn action(self, language: &str) -> String {
+        let key = match self {
+            Self::Invitation => "server.account.acceptAction",
+            Self::PasswordReset | Self::SignInPaused => "server.account.newPasswordAction",
+        };
+        words(language, key, &[])
     }
 
     pub fn default_text(self) -> SystemEmailText {
         let (subject, body) = match self {
             Self::Invitation => (
                 "{{inviter.name}} invited you to {{sub_account.name}}",
-                "{{inviter.name}} invited you to {{place.name}}. Accept within 7 days.\n{{link}}",
+                "{{inviter.name}} invited you to {{place.name}}. Accept within {{accept.within}}.\n{{link}}",
             ),
             Self::PasswordReset => (
                 "Reset your {{brand.name}} password",
@@ -124,7 +126,7 @@ impl SystemEmailOverrides {
 
 pub const SYSTEM_EMAIL_LINK: &str = "link";
 
-pub const SYSTEM_EMAIL_FIELD_MEANINGS: [(&str, &str); 9] = [
+pub const SYSTEM_EMAIL_FIELD_MEANINGS: [(&str, &str); 10] = [
     ("brand.name", "The Brand's name."),
     ("inviter.name", "Who invited them, or the Brand's name when no person did."),
     ("sub_account.name", "The Sub-account they are invited to, or the Brand's name for your own team."),
@@ -132,6 +134,7 @@ pub const SYSTEM_EMAIL_FIELD_MEANINGS: [(&str, &str); 9] = [
     ("role.name", "The Role they are given."),
     ("user.name", "The User's name."),
     ("user.email", "The email it is sent to."),
+    ("accept.within", "How long the invitation's link works for, such as \"7 days\"."),
     ("minutes", "How many minutes sign-in is paused for."),
     (SYSTEM_EMAIL_LINK, "The link that does what the email is for. It must be in the body."),
 ];
@@ -244,7 +247,7 @@ pub fn render_system_email(text: &SystemEmailText, values: &HashMap<String, Stri
     let pieces = pieces_of(&text.body);
     let at = if link.is_empty() { None } else { pieces.iter().enumerate().position(|(i, p)| matches!(p, Piece::Field(f) if f == SYSTEM_EMAIL_LINK) && ends_line(&pieces, i)) };
     let mut blocks: Vec<EmailBlock> = Vec::new();
-    let words = |blocks: &mut Vec<EmailBlock>, part: &[Piece]| {
+    let add = |blocks: &mut Vec<EmailBlock>, part: &[Piece]| {
         let joined: String = part
             .iter()
             .map(|p| match p {
@@ -261,11 +264,11 @@ pub fn render_system_email(text: &SystemEmailText, values: &HashMap<String, Stri
         }
     };
     match at {
-        None => words(&mut blocks, &pieces),
+        None => add(&mut blocks, &pieces),
         Some(at) => {
-            words(&mut blocks, &pieces[..at]);
-            blocks.push(EmailBlock::Button { label: options.kind.map_or("Open the link", SystemEmailKind::action).to_owned(), url: link.clone() });
-            words(&mut blocks, &pieces[at + 1..]);
+            add(&mut blocks, &pieces[..at]);
+            blocks.push(EmailBlock::Button { label: options.kind.map_or_else(|| "Open the link".to_owned(), |kind| kind.action(language_of(options.lang.as_deref()))), url: link.clone() });
+            add(&mut blocks, &pieces[at + 1..]);
         }
     }
     let brand = options.brand.clone().unwrap_or_else(|| EmailBrand { name: value_of("brand.name"), ..EmailBrand::default() });

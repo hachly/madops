@@ -7,33 +7,43 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::future::{BoxFuture, join_all};
+use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, CallResult, ChangeLine, CheckFor, CheckedFor, Ctx, NestedCallOptions, kept};
 use madops_base::db::{Database, Db, Param, Row, TxOptions, database_now};
 use madops_base::error::{Error, ErrorCode, NeedsPerson, ToolError};
 use madops_base::indexmap::IndexSet;
-use madops_base::json::{JsonObject, canonical_json, iso_ms, num, parse_instant_ms};
+use madops_base::json::{canonical_json, iso_ms, num, parse_instant_ms};
 use madops_base::kit::uuidv7;
-use madops_base::outbox::{ActionInput, AppendOptions, append_action};
+use madops_base::outbox::{ActionInput, AppendOptions, WORK_REFERENCE, append_action};
 use madops_base::permission::{CheckedTool, PermissionCheck, PermissionDecision, PermissionRequest, Right};
 use madops_base::record::{
     AGENT_BULK_LIMIT, EXAMPLE_ID, FieldDef, FollowTally, ID, ListFields, LoadFields, Place, QueryOptions, RECORD_KIND, SaveOptions, StateChange, acting_user, asked_selection, changed,
-    check_operators, check_value, db_of, ensure_tags, find_records, follow_summaries, forbidden, hidden_keys, hooks_of, invalid, is_admin, json_param, keep_asked_selection,
-    list_filter_env, list_viewer, load_fields, lock_owner_change, may_do, not_found, one, place_of, query_records, record_tool, require_staff, resolve_kind, resolve_smart_list,
-    role_allows, rows, save_states, SharedState, state_of, TagRow, tag_names, tags_by_name, tally_follow_ons, text, unseen_ids,
+    check_operators, check_value, db_of, ensure_tags, fields_said_empty, find_records, follow_summaries, forbidden, hidden_keys, hooks_of, invalid, is_admin, json_param, keep_asked_selection,
+    list_filter_env, list_viewer, load_fields, lock_owner_change, may_do_to_record, not_found, one, place_of, query_records, record_tool, require_staff, resolve_kind, resolve_smart_list,
+    role_allows, rows, save_states, SharedState, state_of, TagRow, tag_names, tags_called, tally_follow_ons, text, unseen_ids, went_without_words, without_item,
 };
+use madops_base::record::{ahead_of, asked_ahead, cancel_ahead};
 use madops_base::runtime::{BatchCall, BeforeRelease, CallOptions, Runtime};
 use madops_base::seams::engine::unsettled_sends;
+use madops_base::shared::person_name::{one_line, quote};
+use madops_base::shared::wall_clock::in_words;
+use madops_base::shared::wallet_refusal::on_agency;
 use madops_base::shared::{OpenHours, is_time_zone, js, shut_until, text_charge, with_footer};
-use madops_base::tenant::{Principal, PrincipalKind, TenantContext, is_internal_agent};
-use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, SensitiveKind, Sensitivity, Surface, Tool, handler};
+use madops_base::tenant::{Principal, PrincipalKind, RIGHTS_NOW, TenantContext, Work, is_internal_agent};
+use madops_base::tool::{ActionClass, Calls, CostEstimate, Permission, RoleAction, SensitiveKind, Sensitivity, Surface, TakesAway, Tool, handler};
 use madops_base::words::right_in_words;
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::schemas::{bulk_action, bulk_job, bulk_result, selection};
+use crate::tools::any::tool_of;
 use crate::tools::kind_names::is_kind_tool;
 use crate::types::Records;
+use madops_base::digest::hex;
+use madops_base::json::object_of as object;
+use madops_base::json::str_of as str_at;
+use madops_base::json::strings;
 
 pub const POLL_MS: u64 = 250;
 
@@ -55,17 +65,6 @@ const PHONE_LOOKUP: &str = "phone-lookups.run";
 
 fn is_open(status: &str) -> bool {
     OPEN.contains(&status)
-}
-
-fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 fn js_text(value: Option<&Value>) -> String {
@@ -162,8 +161,39 @@ fn kept_window(window: Option<&Value>, zones: Option<&Vec<Value>>, send: bool) -
     Ok(Some(json!({ "window": kept, "zoned": zones.map_or(0, Vec::len) > 0, "zone": zone })))
 }
 
-fn right_for(action: &Value) -> RoleAction {
-    if str_at(action, "type") == Some("delete") { RoleAction::Delete } else { RoleAction::Edit }
+fn right_of(module: &str, action: &Value) -> (String, RoleAction) {
+    let (module, right) = match str_at(action, "type") {
+        Some("delete") => (module, RoleAction::Delete),
+        Some("enrol") => ("workflows", RoleAction::Edit),
+        Some("send") => ("conversations", RoleAction::Send),
+        Some("review-request") => ("reputation", RoleAction::Send),
+        _ => (module, RoleAction::Edit),
+    };
+    (module.to_owned(), right)
+}
+
+fn one_record_tools(records: &Records, kind: &str, action: &Value) -> Vec<String> {
+    let own = |action: &str| tool_of(kind, action).ok().filter(|name| records.tool(name).is_some()).unwrap_or_else(|| format!("records.{action}"));
+    let any_or_own = |action: &str| {
+        let any = format!("records.{action}");
+        let own = own(action);
+        if own == any { vec![any] } else { vec![any, own] }
+    };
+    match (kind, str_at(action, "type").unwrap_or_default(), str_at(action, "field").unwrap_or_default()) {
+        (_, "enrol", _) => vec!["workflows.enrol".to_owned()],
+        (_, "send", _) => vec!["conversations.send".to_owned()],
+        (_, "review-request", _) => vec!["review-requests.send".to_owned()],
+        ("opportunity" | "project", "update", "ownerId") => [any_or_own("owner.set"), vec![own("update")]].concat(),
+        (_, "update", "ownerId") => any_or_own("owner.set"),
+        ("opportunity", "update", "stageId") => vec!["opportunities.move".to_owned()],
+        ("opportunity", "update", "status") => vec!["opportunities.status.set".to_owned()],
+        ("booking", "update", _) => vec!["calendars.bookings.update".to_owned()],
+        ("product", what @ ("update" | "delete"), _) => vec![format!("payments.products.{what}")],
+        ("affiliate", "update", _) => vec!["affiliates.update".to_owned()],
+        ("affiliate", "delete", _) => vec!["affiliates.remove".to_owned()],
+        (_, what @ ("update" | "delete"), _) => vec![own(what)],
+        (_, tags, _) => any_or_own(tags),
+    }
 }
 
 fn action_words(action: &Value, count: usize, one: &str, many: &str, workflow: Option<&str>) -> String {
@@ -187,7 +217,10 @@ fn action_words(action: &Value, count: usize, one: &str, many: &str, workflow: O
                 format!("Change a field on {n}")
             }
         }
-        "enrol" => format!("Enrol {n} in the workflow {}", workflow.unwrap_or("chosen")),
+        "enrol" => match workflow {
+            Some(name) => format!("Enrol {n} in the workflow {}", quote(&one_line(name))),
+            None => format!("Enrol {n} in a workflow"),
+        },
         "send" => format!("Send {} to {n}", if str_at(action, "channel") == Some("sms") { "an SMS" } else { "an email" }),
         _ => format!("Ask {n} for a review"),
     }
@@ -290,10 +323,6 @@ async fn check_action(ctx: &Ctx, place: &Place, kind: &str, action: &Value) -> R
     }
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
-}
-
 async fn resolve(ctx: &Ctx, place: &Place, kind: &str, selection: &Value, count_only: bool, allow_empty: bool) -> Result<(Vec<String>, i64), Error> {
     let db = db_of(ctx)?;
     let ids = selection.get("ids").map(|ids| strings(Some(ids)));
@@ -351,10 +380,6 @@ fn ask_hash(input: &Value) -> String {
         "startAt": input.get("startAt").cloned().unwrap_or(Value::Null),
     });
     hex(&Sha256::digest(canonical_json(&asked).as_bytes()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 async fn enrol_check(ctx: &Ctx, workflow_id: &str) -> Result<(String, bool), Error> {
@@ -516,6 +541,7 @@ struct JobRow {
     approval_id: Option<String>,
     approval_ask: Option<Value>,
     spend_approved: bool,
+    by_person: bool,
     spend_raise: Option<SpendRaise>,
     created_at: i64,
     finished_at: Option<i64>,
@@ -528,12 +554,12 @@ struct JobRow {
     principal_kind: String,
     principal_id: String,
     on_behalf_of: Option<String>,
-    permission_version: i64,
     version: i64,
     done: i64,
     skipped: i64,
     failed: i64,
     not_started: i64,
+    reasons: Value,
 }
 
 impl JobRow {
@@ -558,6 +584,7 @@ impl JobRow {
             approval_id: row.str("approval_id"),
             approval_ask: json("approval_ask"),
             spend_approved: row.bool("spend_approved").unwrap_or(false),
+            by_person: row.bool("by_person").unwrap_or(false),
             spend_raise: json("spend_raise").and_then(|v| SpendRaise::of(&v)),
             created_at: row.ms("created_at").unwrap_or(0),
             finished_at: row.ms("finished_at"),
@@ -570,12 +597,12 @@ impl JobRow {
             principal_kind: row.string("principal_kind"),
             principal_id: row.string("principal_id"),
             on_behalf_of: row.str("on_behalf_of"),
-            permission_version: row.i64("permission_version").unwrap_or(0),
             version: row.i64("version").unwrap_or(0),
             done: row.i64("done").unwrap_or(0),
             skipped: row.i64("skipped").unwrap_or(0),
             failed: row.i64("failed").unwrap_or(0),
             not_started: row.i64("not_started").unwrap_or(0),
+            reasons: row.value("reasons"),
         }
     }
 
@@ -586,13 +613,25 @@ impl JobRow {
     fn place(&self) -> Place {
         Place::new(&self.sub_account_id, &self.account_id)
     }
+
+    fn work(&self) -> Option<Work> {
+        Some(Work { kind: "bulk-job".to_owned(), id: self.id.clone() })
+    }
+
+    fn kind_tool(&self) -> Option<&String> {
+        self.started_with.as_ref().filter(|tool| is_kind_tool(tool))
+    }
+
+    fn listed_as(&self) -> Option<String> {
+        self.sender_tool.as_ref().or(self.started_with.as_ref()).filter(|tool| !is_kind_tool(tool)).cloned()
+    }
 }
 
 macro_rules! job_columns {
     () => {
         "j.sub_account_id, j.account_id, j.id, j.kind, j.action, j.status, j.total, j.batch_size, j.every_minutes, j.next_batch_at, j.start_at, j.batch_at,
-    j.batch_left, j.waiting_kind, j.waiting_detail, j.approval_id, j.approval_ask, j.spend_approved, j.spend_raise, j.principal_kind, j.principal_id, j.on_behalf_of,
-    j.permission_version, j.version, j.source, j.sender_tool, j.started_with, j.created_at, j.finished_at, j.paused_at, j.send_window, j.held_at"
+    j.batch_left, j.waiting_kind, j.waiting_detail, j.approval_id, j.approval_ask, j.spend_approved, j.by_person, j.spend_raise, j.principal_kind, j.principal_id, j.on_behalf_of,
+    j.version, j.source, j.sender_tool, j.started_with, j.created_at, j.finished_at, j.paused_at, j.send_window, j.held_at"
     };
 }
 
@@ -601,7 +640,9 @@ const JOB: &str = concat!(
     job_columns!(),
     ",
     count(*) FILTER (WHERE i.outcome = 'done') AS done, count(*) FILTER (WHERE i.outcome = 'skipped') AS skipped,
-    count(*) FILTER (WHERE i.outcome IN ('failed', 'conflict')) AS failed, count(*) FILTER (WHERE i.outcome = 'not-started') AS not_started
+    count(*) FILTER (WHERE i.outcome IN ('failed', 'conflict')) AS failed, count(*) FILTER (WHERE i.outcome = 'not-started') AS not_started,
+    (SELECT jsonb_agg(r) FROM (SELECT f.reason, count(*) AS count FROM bulk_job_items f WHERE f.sub_account_id = j.sub_account_id AND f.account_id = j.account_id AND f.job_id = j.id
+        AND f.outcome IN ('failed', 'conflict') AND f.reason IS NOT NULL GROUP BY f.reason ORDER BY 2 DESC, 1 LIMIT 3) r) AS reasons
   FROM bulk_jobs j LEFT JOIN bulk_job_items i ON i.sub_account_id = j.sub_account_id AND i.account_id = j.account_id AND i.job_id = j.id"
 );
 const GROUP: &str = "GROUP BY j.sub_account_id, j.account_id, j.id";
@@ -614,14 +655,29 @@ fn waiting_of(row: &JobRow) -> Value {
     if row.status == "scheduled" {
         return json!({ "kind": "schedule", "detail": format!("It starts at {}.", row.start_at.map_or_else(|| "the time set".to_owned(), iso_ms)) });
     }
-    match (&row.waiting_kind, row.status == "waiting") {
-        (Some(kind), true) => json!({ "kind": kind, "detail": row.waiting_detail.clone().unwrap_or_default() }),
+    match (&row.waiting_kind, &row.waiting_detail) {
+        (Some(kind), detail) if row.status == "waiting" => json!({ "kind": kind, "detail": detail.clone().unwrap_or_default() }),
+        (None, Some(why)) if !is_open(&row.status) => json!({ "kind": "ended", "detail": why }),
         _ => Value::Null,
     }
 }
 
 fn report_number(report: Option<&Value>, key: &str) -> Option<f64> {
     report.and_then(|r| r.get(key)).and_then(Value::as_f64)
+}
+
+fn reasons_of(row: &JobRow, report: Option<&Value>) -> Value {
+    let of = |list: Option<&Value>| list.and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut all = of(Some(&row.reasons));
+    for more in of(report.and_then(|r| r.get("reasons"))) {
+        match all.iter_mut().find(|r| r["reason"] == more["reason"]) {
+            Some(same) => same["count"] = json!(same["count"].as_i64().unwrap_or(0) + more["count"].as_i64().unwrap_or(0)),
+            None => all.push(more),
+        }
+    }
+    all.sort_by_key(|r| std::cmp::Reverse(r["count"].as_i64()));
+    all.truncate(3);
+    json!(all)
 }
 
 fn job_out(row: &JobRow, report: Option<&Value>) -> Value {
@@ -654,15 +710,19 @@ fn job_out(row: &JobRow, report: Option<&Value>) -> Value {
         "createdAt": iso_ms(row.created_at),
         "finishedAt": row.finished_at.map(iso_ms),
         "waitingFor": waiting_of(row),
+        "reasons": reasons_of(row, report),
     });
     if row.action_type() == "send" {
-        out["replied"] = report.and_then(|r| r.get("replied")).filter(|r| !r.is_null()).cloned().unwrap_or(json!(0));
+        for key in ["replied", "underWay"] {
+            out[key] = report.and_then(|r| r.get(key)).filter(|r| !r.is_null()).cloned().unwrap_or(json!(0));
+        }
     }
     out
 }
 
-fn job_user(row: &JobRow) -> Option<String> {
-    if row.principal_kind == "user" { Some(row.principal_id.clone()) } else { row.on_behalf_of.clone() }
+fn is_own(row: &JobRow, tenant: &TenantContext) -> bool {
+    let user = if row.principal_kind == "user" { Some(row.principal_id.clone()) } else { row.on_behalf_of.clone() };
+    (row.principal_kind == tenant.principal.kind.as_str() && row.principal_id == tenant.principal.id) || (user.is_some() && user == acting_user(tenant))
 }
 
 fn place_params(place: &Place) -> [Param; 2] {
@@ -680,7 +740,7 @@ async fn visible_job(ctx: &Ctx, place: &Place, id: &str, lock: bool) -> Result<J
     }
     let found = one(db, &format!("{JOB} WHERE j.sub_account_id = $1 AND j.account_id = $2 AND j.id = $3 {GROUP}"), &with_place(place, [text(id)])).await?;
     let Some(row) = found.as_ref().map(JobRow::of) else { return Err(not_found().into()) };
-    if job_user(&row) != acting_user(&ctx.tenant) && !is_admin(ctx, place, None).await? {
+    if !is_own(&row, &ctx.tenant) && !is_admin(ctx, place, None).await? {
         return Err(not_found().into());
     }
     Ok(row)
@@ -726,13 +786,6 @@ fn sender_principal(sender: &Value) -> Result<Principal, Error> {
     principal_of(str_at(sender, "kind").unwrap_or_default(), str_at(sender, "id").unwrap_or_default(), str_at(sender, "onBehalfOf"))
 }
 
-async fn user_version(db: &Db, account_id: &str, principal: &Principal) -> Result<i64, Error> {
-    let user_id = if principal.kind == PrincipalKind::User { Some(principal.id.as_str()) } else { principal.on_behalf_of.as_deref() };
-    let Some(user_id) = user_id else { return Ok(1) };
-    let found = one(db, "SELECT permission_version FROM users WHERE account_id = $1 AND id = $2", &[text(account_id), text(user_id)]).await?;
-    Ok(found.map_or(1, |row| row.i64("permission_version").unwrap_or(0)))
-}
-
 fn checked_tool(tool: &Tool) -> CheckedTool {
     CheckedTool { name: tool.name.to_owned(), permission: Some(Right::from(tool.permission)), action_class: Some(tool.action_class), ..CheckedTool::default() }
 }
@@ -744,6 +797,23 @@ async fn sender_refusal(records: &Records, account_id: &str, sub_account_id: &st
     request.queued = true;
     Ok(match records.permissions().check(&request).await? {
         PermissionDecision::Deny { reason, .. } => Some(format!("whoever scheduled it may no longer send it. {reason}")),
+        _ => None,
+    })
+}
+
+fn without_grant_id(refused: &str) -> String {
+    let after = refused.strip_prefix("Grant ").and_then(|rest| rest.find([' ', ',']).map(|at| &rest[at..]));
+    after.map_or_else(|| refused.to_owned(), |after| format!("The Grant{after}"))
+}
+
+async fn starter_refusal(records: &Records, job: &JobRow) -> Result<Option<String>, Error> {
+    let tenant = starter_of(job)?;
+    let (module, action) = right_of(&job.kind, &job.action);
+    let mut request = PermissionRequest::new(tenant.clone(), surface_of(&tenant), CheckedTool { permission: Some(Right { module, action }), ..spend_tool() });
+    request.started_with = job.listed_as();
+    request.queued = true;
+    Ok(match records.permissions().check(&request).await? {
+        PermissionDecision::Deny { reason, .. } => Some(reason),
         _ => None,
     })
 }
@@ -772,14 +842,37 @@ fn surface_of(tenant: &TenantContext) -> Surface {
     }
 }
 
-async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn preview(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let with_ids = input.get("withIds") == Some(&Value::Bool(true));
     let allow_empty = input.get("allowEmpty").and_then(Value::as_bool) == Some(true);
     let kind = str_at(&input, "kind").unwrap_or_default();
     let (ids, count) = resolve(&ctx, &place, kind, input.get("selection").unwrap_or(&Value::Null), !with_ids, allow_empty).await?;
-    Ok(if with_ids { json!({ "count": count, "recordIds": ids }) } else { json!({ "count": count }) })
+    if !with_ids {
+        return Ok(json!({ "count": count }));
+    }
+    let mut out = json!({ "count": count, "recordIds": ids });
+    if let Some(action) = input.get("action").filter(|action| action["type"] == "send") {
+        out["cost"] = json!(send_cost(&records, &ctx, action, &ids).await?);
+    }
+    Ok(out)
 }
+
+async fn does_to_one(records: &Records, ctx: &Ctx, kind: &str, action: &Value, right: (String, RoleAction), started_with: Option<&String>) -> Result<(), Error> {
+    let outer = ctx.via.last().filter(|outer| !is_kind_tool(outer)).and_then(|outer| records.tool(outer));
+    let called = !outer.is_some_and(|outer| outer.includes("records.bulk.start"));
+    let mut refused = String::new();
+    for tool in one_record_tools(records, kind, action) {
+        match ctx.services.check_for(CheckFor { tool: Some(tool), permission: Some(right.clone()), queued: true, called, started_with: started_with.cloned(), ..CheckFor::default() }).await? {
+            CheckedFor::Refused { approval_required: false, reason } if refused.is_empty() => refused = reason,
+            CheckedFor::Refused { approval_required: false, .. } => {}
+            _ => return Ok(()),
+        }
+    }
+    Err(forbidden(format!("A bulk job does only what its starter may do to one Record. {refused}"), None).setup_problem().into())
+}
+
+const KEPT_AHEAD: &str = "Kept: an appointment was still to come.";
 
 async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
@@ -806,30 +899,20 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
         }
     }
     let spec = resolve_kind(db, &place, kind).await?;
-    let module = spec.module.clone();
-    let started_with = ctx.via.last().filter(|outer| is_kind_tool(outer)).cloned();
-    if enrol && !may_do(&ctx, &place, "workflows", RoleAction::Edit).await? {
-        return Err(lacks("workflows", RoleAction::Edit));
+    let kind_tool = ctx.via.last().filter(|outer| is_kind_tool(outer)).cloned();
+    let listed_as = Some(&ctx.listed_as).filter(|tool| *tool != "records.bulk.start" && !is_kind_tool(tool) && sender.is_none()).cloned();
+    if send && kind != "contact" {
+        return Err(invalid("kind", "Messages go to Contacts: choose Contacts to send to.").into());
     }
-    if send {
-        if kind != "contact" {
-            return Err(invalid("kind", "Messages go to Contacts: choose Contacts to send to.").into());
-        }
-        if sender.is_none() && !may_do(&ctx, &place, "conversations", RoleAction::Send).await? {
-            return Err(lacks("conversations", RoleAction::Send));
-        }
-    } else if review {
-        if kind != "contact" {
-            return Err(invalid("kind", "Review requests go to Contacts: choose Contacts to ask.").into());
-        }
-        if sender.is_none() && !may_do(&ctx, &place, "reputation", RoleAction::Send).await? {
-            return Err(lacks("reputation", RoleAction::Send));
-        }
-    } else {
-        let right = right_for(&action);
-        if (module != "contacts" || right != RoleAction::Edit) && !may_do(&ctx, &place, &module, right).await? {
+    if review && kind != "contact" {
+        return Err(invalid("kind", "Review requests go to Contacts: choose Contacts to ask.").into());
+    }
+    if sender.is_none() {
+        let (module, right) = right_of(&spec.module, &action);
+        if (module != "contacts" || right != RoleAction::Edit) && !may_do_to_record(&ctx, &place, &module, right).await? {
             return Err(lacks(&module, right));
         }
+        does_to_one(&records, &ctx, kind, &action, (module, right), listed_as.as_ref()).await?;
     }
     let selected = selection.get("ids").map(|ids| strings(Some(ids)));
     if selected.as_ref().is_some_and(Vec::is_empty) {
@@ -840,6 +923,14 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
     if start_at.is_some_and(|at| at <= now) {
         return Err(invalid("startAt", "That time has already passed: choose a time in the future to start.").into());
     }
+    if str_at(&action, "appointments") == Some("cancel") {
+        if start_at.is_some() || !input["batch"].is_null() {
+            return Err(invalid("action.appointments", "A delete set for later or in batches cannot cancel appointments: start it at once, or keep them.").into());
+        }
+        if selected.is_none() {
+            return Err(invalid("action.appointments", "To cancel appointments, choose the Contacts by their ids, so that only those named are cancelled: records.bulk.preview with withIds lists them.").into());
+        }
+    }
     check_action(&ctx, &place, kind, &action).await?;
     let flow = if enrol { Some(enrol_check(&ctx, str_at(&action, "workflowId").unwrap_or_default()).await?) } else { None };
     let agent = ctx.not_by_a_person();
@@ -849,7 +940,7 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
     if let Some(map) = outer_input.as_object_mut() {
         map.remove("kind");
     }
-    let (kept_tool, kept_input) = match &started_with {
+    let (kept_tool, kept_input) = match &kind_tool {
         None => ("records.bulk.start".to_owned(), input.clone()),
         Some(outer) => (outer.clone(), outer_input),
     };
@@ -871,6 +962,7 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
             }
         }
     }
+    let ahead = if action_type == "delete" { asked_ahead(&ctx, &place, &ids, "action.appointments", &action).await? } else { Vec::new() };
     let words = action_words(&action, ids.len(), &spec.word, &spec.words, flow.as_ref().map(|(name, _)| name.as_str()));
     let keep_ask = |ask: &str| keep_asked_selection(&ctx, &place, &kept_tool, &kept_input, ask, &ids, Some(&words));
     if destructive(&action) && ids.len() > AGENT_BULK_LIMIT && agent && !ctx.approved {
@@ -884,7 +976,7 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
             if !was_asked {
                 keep_ask(ask);
             }
-            let name = flow.as_ref().map_or("a workflow", |(name, _)| name.as_str());
+            let name = flow.as_ref().map_or_else(|| "a workflow".to_owned(), |(name, _)| quote(&one_line(name)));
             return Err(needs_person(
                 SensitiveKind::BulkSend,
                 format!("Enrolling {} Records in {name}, which sends messages, is a bulk send, so a person must approve it.", ids.len()),
@@ -917,12 +1009,14 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
             return Err(needs_person(SensitiveKind::BulkSend, "An App sends to many Contacts only with its bulk send scope.".to_owned(), None, None, false));
         }
     }
+    if str_at(&action, "appointments") == Some("cancel") {
+        cancel_ahead(&ctx, &ahead).await?;
+    }
     let id = uuidv7();
     let starter = match sender {
         None => tenant.principal.clone(),
         Some(sender) => sender_principal(sender)?,
     };
-    let version = if sender.is_none() { tenant.permission_version } else { user_version(db, &tenant.account_id, &starter).await? };
     let batch_size = input.pointer("/batch/size").cloned().unwrap_or(Value::Null);
     let every_minutes = input.pointer("/batch/everyMinutes").cloned().unwrap_or(Value::Null);
     let spend_raise = match (&ctx.approval_id, own_grant && ctx.approved) {
@@ -931,8 +1025,8 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
     };
     db.query(
         "INSERT INTO bulk_jobs (sub_account_id, account_id, id, kind, action, status, total, batch_size, every_minutes, principal_kind, principal_id,
-           on_behalf_of, permission_version, next_batch_at, start_at, batch_at, batch_left, waiting_kind, spend_approved, source, sender_tool, started_with, send_window, spend_raise)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23::jsonb)",
+           on_behalf_of, permission_version, next_batch_at, start_at, batch_at, batch_left, waiting_kind, spend_approved, source, sender_tool, started_with, send_window, spend_raise, by_person)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23::jsonb, $24)",
         &with_place(
             &place,
             [
@@ -946,17 +1040,18 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
                 text(starter.kind.as_str()),
                 text(&starter.id),
                 Param::from(starter.on_behalf_of.clone()),
-                Param::from(version),
+                Param::from(tenant.permission_version),
                 Param::from(start_at.map(iso_ms)),
                 text(iso_ms(start_at.unwrap_or(now))),
                 Param::from(&batch_size),
                 Param::from(start_at.map(|_| "schedule")),
-                Param::from(agent && ctx.approved),
+                Param::from(agent && ctx.yes_of_a_person()),
                 input.get("source").filter(|s| !s.is_null()).map_or(Param::Null, Param::json),
                 Param::from(sender.and_then(|s| str_at(s, "tool"))),
-                Param::from(started_with.clone()),
+                Param::from(kind_tool.or(listed_as)),
                 kept_as_window.as_ref().map_or(Param::Null, Param::json),
                 spend_raise,
+                Param::from(ctx.approved_by_person),
             ],
         ),
     )
@@ -986,6 +1081,14 @@ async fn start(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, E
         )
         .await?;
     }
+    if str_at(&action, "appointments") == Some("keep") && !ahead.is_empty() {
+        let kept: Vec<String> = ahead.iter().map(|a| a.record_id.clone()).collect();
+        db.query(
+            "UPDATE bulk_job_items SET outcome = 'skipped', reason = $5 WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND record_id = ANY ($4::uuid[])",
+            &with_place(&place, [text(&id), Param::array(&kept), text(KEPT_AHEAD)]),
+        )
+        .await?;
+    }
     if !missing.is_empty() {
         db.query(
             "INSERT INTO bulk_job_items (sub_account_id, account_id, job_id, position, record_id, outcome, reason)
@@ -1004,7 +1107,9 @@ async fn status(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let found = rows(
         db_of(&ctx)?,
-        "SELECT id, status, paused_at, batch_size, every_minutes, send_window FROM bulk_jobs WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[]) ORDER BY id",
+        "SELECT id, status, paused_at, finished_at, batch_size, every_minutes, send_window,
+            status = 'finished' AND NOT EXISTS (SELECT 1 FROM bulk_job_items i WHERE i.sub_account_id = j.sub_account_id AND i.account_id = j.account_id AND i.job_id = j.id AND i.outcome = 'done') AS for_nobody
+           FROM bulk_jobs j WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[]) ORDER BY id",
         &with_place(&place, [Param::array(&strings(input.get("ids")))]),
     )
     .await?;
@@ -1016,11 +1121,13 @@ async fn status(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "id": j.string("id"),
                 "status": status,
                 "paused": !j.value("paused_at").is_null() && is_open(&status),
+                "finishedAt": j.ms("finished_at").map(iso_ms),
                 "batch": match (j.i64("batch_size"), j.i64("every_minutes")) {
                     (Some(size), Some(every)) => json!({ "size": size, "everyMinutes": every }),
                     _ => Value::Null,
                 },
                 "zoned": j.value("send_window").get("zoned") == Some(&Value::Bool(true)),
+                "forNobody": j.bool("for_nobody") == Some(true),
             })
         })
         .collect();
@@ -1080,7 +1187,7 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 Some(message) => json!({
                     "recordId": r.string("record_id"),
                     "outcome": message.get("outcome").cloned().unwrap_or(Value::Null),
-                    "reason": message.get("reason").cloned().unwrap_or(Value::Null),
+                    "reason": message.get("reason").filter(|why| !why.is_null()).cloned().or_else(|| r.str("reason").map(Value::from)),
                 }),
                 None => json!({ "recordId": r.string("record_id"), "outcome": r.string("outcome"), "reason": r.str("reason") }),
             }
@@ -1088,15 +1195,33 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .collect();
     let mut out = job_out(&job, report.as_ref());
     out["results"] = json!(results);
+    out["entryIds"] = json!(entries_of(db_of(&ctx)?, &place, &job.id).await?);
     Ok(out)
 }
 
-const MINE: &str = "($3 OR (j.principal_kind = 'user' AND j.principal_id = $4) OR (j.principal_kind <> 'user' AND j.on_behalf_of = $4))";
+async fn entries_of(db: &Db, place: &Place, job_id: &str) -> Result<Vec<String>, Error> {
+    let found = rows(
+        db,
+        "SELECT e.id FROM activity_log_lines w JOIN activity_log e ON e.account_id = w.account_id AND e.id = w.entry_id
+          WHERE w.sub_account_id = $1 AND w.account_id = $2 AND w.record_kind = $4 AND w.record_id = $3 AND e.action_class = 'reversible'
+            AND EXISTS (SELECT 1 FROM activity_log_lines l WHERE l.account_id = w.account_id AND l.entry_id = w.entry_id AND l.record_kind <> w.record_kind)
+          ORDER BY e.at DESC, e.id DESC",
+        &with_place(place, [text(job_id), text(WORK_REFERENCE)]),
+    )
+    .await?;
+    Ok(found.iter().map(|row| row.string("id")).collect())
+}
+
+const MINE: &str = "($3 OR (j.principal_kind = $5 AND j.principal_id = $6) OR (j.principal_kind = 'user' AND j.principal_id = $4) OR (j.principal_kind <> 'user' AND j.on_behalf_of = $4))";
+
+fn mine(ctx: &Ctx, place: &Place, admin: bool) -> Vec<Param> {
+    let me = &ctx.tenant.principal;
+    with_place(place, [Param::from(admin), text(acting_user(&ctx.tenant).unwrap_or_default()), text(me.kind.as_str()), text(&me.id)])
+}
 
 async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let admin = is_admin(&ctx, &place, None).await?;
-    let me = acting_user(&ctx.tenant);
     let found = rows(
         db_of(&ctx)?,
         &format!(
@@ -1104,7 +1229,7 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
            AND {MINE}
          {GROUP} ORDER BY j.created_at DESC LIMIT 200"
         ),
-        &with_place(&place, [Param::from(admin), text(me.unwrap_or_default())]),
+        &mine(&ctx, &place, admin),
     )
     .await?;
     let mut jobs = Vec::new();
@@ -1178,15 +1303,14 @@ async fn resume(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, 
         Some(id) => vec![visible_job(&ctx, &place, id, true).await?],
         None => {
             let admin = is_admin(&ctx, &place, None).await?;
-            let me = acting_user(&ctx.tenant);
             rows(
                 db,
                 &format!(
-                    "{JOB} WHERE j.sub_account_id = $1 AND j.account_id = $2 AND j.status = 'waiting' AND j.waiting_kind IN ('wallet', 'cap')
+                    "{JOB_ALONE} WHERE j.sub_account_id = $1 AND j.account_id = $2 AND j.status = 'waiting' AND j.waiting_kind IN ('wallet', 'cap')
              AND {MINE}
-           {GROUP} ORDER BY j.created_at"
+           ORDER BY j.id FOR UPDATE"
                 ),
-                &with_place(&place, [Param::from(admin), text(me.unwrap_or_default())]),
+                &mine(&ctx, &place, admin),
             )
             .await?
             .iter()
@@ -1254,10 +1378,11 @@ async fn resume(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, 
 pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
     let started = records.clone();
     let resumed = records.clone();
+    let previewed = records.clone();
     let preview = record_tool(Tool {
         name: "records.bulk.preview",
         title: "Preview a bulk action",
-        description: "How many Records a bulk action would touch: those chosen, all matching a filter, or all in a smart list, that the caller may see. With withIds, also which ones, so a preview (the assistant's card) can act on exactly those. selection is exactly one of {\"ids\":[\"<record id>\"]}, {\"filter\":{\"field\":\"tags\",\"op\":\"is\",\"value\":\"vip\"}} (one condition as the list tools take it, or {\"all\":[...]} / {\"any\":[...]} of them) or {\"smartListId\":\"<smart list id>\"}. action, when given, is what records.bulk.start would do, such as {\"type\":\"tags.add\",\"tags\":[\"invited\"]}.",
+        description: "How many Records a bulk action would touch: those chosen, all matching a filter, or all in a smart list, that the caller may see. With withIds, also which ones, so a preview (the assistant's card) can act on exactly those, and what a send to them costs at most. selection is exactly one of {\"ids\":[\"<record id>\"]}, {\"filter\":{\"field\":\"tags\",\"op\":\"is\",\"value\":\"vip\"}} (one condition as the list tools take it, or {\"all\":[...]} / {\"any\":[...]} of them) or {\"smartListId\":\"<smart list id>\"}. action, when given, is what records.bulk.start would do, such as {\"type\":\"tags.add\",\"tags\":[\"invited\"]}.",
         input: z::object([
             ("kind", RECORD_KIND.clone().default("contact")),
             ("selection", json_param(selection())),
@@ -1265,18 +1390,18 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
             ("withIds", z::query_boolean().optional()),
             ("allowEmpty", z::query_boolean().optional().describe("Return zero when a valid selection has no matches.")),
         ]),
-        output: z::object([("count", z::number().int()), ("recordIds", z::array(z::uuid()).optional())]),
+        output: z::object([("count", z::number().int()), ("recordIds", z::array(z::uuid()).optional()), ("cost", z::object([("amountMicros", z::int()), ("currency", z::string()), ("description", z::string())]).nullable().optional())]),
         tables: Vec::new(),
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
         examples: vec![json!({ "kind": "contact", "selection": { "filter": { "field": "tags", "op": "is", "value": "vip" } }, "action": { "type": "tags.add", "tags": ["webinar"] } })],
-        handler: handler(preview),
+        handler: handler(move |input, ctx| preview(previewed.clone(), input, ctx)),
         ..Tool::default()
     });
     let start = record_tool(Tool {
         name: "records.bulk.start",
         title: "Start a bulk action",
-        description: "Tags, untags, sets one field on, deletes, enrols in a workflow, sends one SMS or email to, or asks for a review (review-request; with a batch of N every 1440 minutes, N a day) many Records (chosen, matching a filter, or a smart list) in a background job, all at once, in batches, or from a set time (startAt). The selection is fixed when it starts. A send fills merge fields such as {{contact.first_name|there}} from each Contact (merge-fields.list offers them; merge-fields.check names any nothing knows, which go out empty or as their fallback) and checks consent for each one as its message goes; it reserves the Wallet a little at a time and waits, saying why, when the Wallet, a spending cap or a Grant cap stops it. selection is exactly one of {\"ids\":[\"<record id>\"]}, {\"filter\":{\"field\":\"tags\",\"op\":\"is\",\"value\":\"vip\"}} or {\"smartListId\":\"<smart list id>\"}; action is one of {\"type\":\"tags.add\",\"tags\":[\"invited\"]}, {\"type\":\"tags.remove\",\"tags\":[...]}, {\"type\":\"update\",\"field\":\"<field key>\",\"value\":...}, {\"type\":\"delete\"}, {\"type\":\"enrol\",\"workflowId\":\"<id>\"}, {\"type\":\"send\",\"channel\":\"sms\"|\"email\",\"body\":\"...\"} or {\"type\":\"review-request\",...}. Follow it with records.bulk.get; undo a change through its Activity log entry. Sends cannot be undone. For agents, a send to more than 20 Contacts needs a person's approval, which fixes its recipients. For Opportunities, use opportunities.bulk.start.",
+        description: "Tags, untags, sets one field on, deletes, enrols in a workflow, sends one SMS or email to, or asks for a review (review-request; with a batch of N every 1440 minutes, N a day) many Records (chosen, matching a filter, or a smart list) in a background job, all at once, in batches, or from a set time (startAt). The selection is fixed when it starts. A send fills merge fields such as {{contact.first_name|there}} from each Contact (merge-fields.list offers them; merge-fields.check names any nothing knows, which go out empty or as their fallback); in a workflow, {{record.…}}, {{trigger.…}} and {{steps.…}} are the run's own, the same for everyone. It checks consent for each one as its message goes; it reserves the Wallet a little at a time and waits, saying why, when the Wallet, a spending cap or a Grant cap stops it. selection is exactly one of {\"ids\":[\"<record id>\"]}, {\"filter\":{\"field\":\"tags\",\"op\":\"is\",\"value\":\"vip\"}} or {\"smartListId\":\"<smart list id>\"}; action is one of {\"type\":\"tags.add\",\"tags\":[\"invited\"]}, {\"type\":\"tags.remove\",\"tags\":[...]}, {\"type\":\"update\",\"field\":\"<field key>\",\"value\":...}, {\"type\":\"delete\"} (Contacts with coming appointments are refused, naming them, until its appointments says what happens to them), {\"type\":\"enrol\",\"workflowId\":\"<id>\"}, {\"type\":\"send\",\"channel\":\"sms\"|\"email\",\"body\":\"...\"} or {\"type\":\"review-request\",...}. Follow it with records.bulk.get, which with results=true names the Activity log entries that undo it. Sends cannot be undone. For agents, a send to more than 20 Contacts needs a person's approval, which fixes its recipients. A caller with a list of tools also needs the one that does the same to one Record, such as contacts.delete. For Opportunities, use opportunities.bulk.start.",
         input: z::object(
             std::iter::once(("kind", RECORD_KIND.clone().default("contact")))
                 .chain(kind_bulk_input())
@@ -1288,6 +1413,8 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         output: bulk_job(),
         tables: vec!["bulk_jobs", "bulk_job_items", "asked_selections"],
         action_class: ActionClass::Compensatable,
+        takes_away: TakesAway::when(|input| input["action"]["type"] == "delete"),
+        calls: Some(Calls::Only(vec!["calendars.bookings.cancel", "payments.payments.get"])),
         permission: Permission { module: "contacts", action: RoleAction::Edit },
         sensitive: Some(Sensitivity {
             kind: SensitiveKind::BulkDelete,
@@ -1305,7 +1432,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
     let status = record_tool(Tool {
         name: "records.bulk.status",
         title: "Read whether bulk jobs still have work to do",
-        description: "For a module that started bulk jobs (an email Campaign's sends), inside its own read of what is still to go or how the Campaign stands: each job's status alone (scheduled, queued, running, waiting, finished or cancelled), whoever started it. It names no Record and no count, and is never called on its own; a job that is not in the Sub-account is left out.",
+        description: "For a module that started bulk jobs (an email Campaign's sends), inside its own read of what is still to go or how the Campaign stands: each job's status alone (scheduled, queued, running, waiting, finished or cancelled), whoever started it. Whether it was done for nobody comes with it. It names no Record and no count, and is never called on its own; a job that is not in the Sub-account is left out.",
         input: z::object([("ids", z::array(ID.clone()).min(1).max(1000))]),
         output: z::object([(
             "jobs",
@@ -1313,8 +1440,10 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
                 ("id", ID.clone()),
                 ("status", status_enum()),
                 ("paused", z::boolean().describe("A person paused it, and it has more to do.")),
+                ("finishedAt", z::datetime().nullable()),
                 ("batch", z::object([("size", z::number().int()), ("everyMinutes", z::number().int())]).nullable().describe("The batches it goes in; null: all at once.")),
                 ("zoned", z::boolean().describe("It goes in each recipient's own time zone.")),
+                ("forNobody", z::boolean().describe("It ended and was done for none of its Records.")),
             ])),
         )]),
         tables: Vec::new(),
@@ -1323,11 +1452,18 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         nested_in: Some(vec![
             "email-campaigns.usage.find",
             "email-campaigns.get",
+            "email-campaigns.update",
+            "email-campaigns.ab-test.set",
+            "email-campaigns.schedule",
+            "campaigns.reschedule",
+            "campaigns.approval.request",
+            "campaigns.review-links.create",
             "email-campaigns.cancel",
             "email-campaigns.delete",
             "email-campaigns.list",
             "email-campaigns.pause",
             "email-campaigns.resume",
+            "email-campaigns.resend",
             "email-campaigns.ab-test.decide",
             "campaigns.list",
             "campaigns.get",
@@ -1349,7 +1485,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         tables: Vec::new(),
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
-        nested_in: Some(vec!["conversations.send", "conversations.messages.retry", "email.dispatch.prepare"]),
+        nested_in: Some(vec!["conversations.send", "conversations.messages.retry", "conversations.dispatch.prepare", "email.dispatch.prepare"]),
         examples: vec![json!({ "jobId": EXAMPLE_ID, "recordId": EXAMPLE_ID })],
         handler: handler(sending),
         ..Tool::default()
@@ -1357,9 +1493,9 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
     let get = record_tool(Tool {
         name: "records.bulk.get",
         title: "Read a bulk job",
-        description: "A bulk job's progress, and with results=true what happened to each Record your Role shows. A send counts its messages as they stand now: sent, skipped (with the consent or other reason), failed (with the provider's or carrier's reason, even one reported later) and replied.",
+        description: "A bulk job's progress, and with results=true what happened to each Record your Role shows. A send counts its messages as they stand now: sent, skipped (with the consent or other reason), failed (with the provider's or carrier's reason, even one reported later) and replied. results=true also names the job's own Activity log entries that can be undone (entryIds, newest first): undo each, in that order, with activity-log.undo to take the whole job back.",
         input: z::object([("id", ID.clone()), ("results", z::boolean().optional())]),
-        output: bulk_job().extend([("results", z::array(bulk_result()).optional())]),
+        output: bulk_job().extend([("results", z::array(bulk_result()).optional()), ("entryIds", z::array(z::guid()).optional())]),
         tables: Vec::new(),
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
@@ -1388,6 +1524,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         output: bulk_job(),
         tables: vec!["bulk_jobs"],
         action_class: ActionClass::Compensatable,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: "contacts", action: RoleAction::Edit },
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(cancel),
@@ -1445,7 +1582,6 @@ async fn followed_so_far(db: &Db, place: &Place, job_id: &str, lines: &[ChangeLi
     Ok(if ends { follow_summaries(&tally) } else { Vec::new() })
 }
 
-
 const READY_JOB: &str = "j.status IN ('scheduled', 'queued', 'running', 'waiting') AND j.waiting_kind IS DISTINCT FROM 'wallet' AND j.paused_at IS NULL
          AND (j.next_batch_at IS NULL OR j.next_batch_at <= $1)";
 const ENDED_RAISE: &str = "j.spend_raise IS NOT NULL AND j.status IN ('finished', 'cancelled')";
@@ -1487,7 +1623,7 @@ async fn due(records: &Records, skip: &[String]) -> Result<Vec<JobRow>, Error> {
         &db,
         &format!(
             "{JOB_ALONE} WHERE {READY_JOB} AND NOT (j.id = ANY ($2::uuid[]))
-       ORDER BY j.created_at LIMIT 20"
+       ORDER BY row_number() OVER (PARTITION BY j.sub_account_id ORDER BY j.created_at), j.created_at LIMIT 20"
         ),
         &[text(iso_ms(records.now())), Param::array(skip)],
     )
@@ -1560,12 +1696,17 @@ async fn round(records: &Arc<Records>, scanned: &JobRow) -> Result<bool, Error> 
         return Ok(false);
     }
     let out = async {
-        if let Some(tool) = &scanned.sender_tool {
-            let principal = principal_of(&scanned.principal_kind, &scanned.principal_id, scanned.on_behalf_of.as_deref())?;
-            if let Some(refused) = sender_refusal(records, &scanned.account_id, &scanned.sub_account_id, principal, tool).await? {
-                settle_on(&client, scanned, &format!("Stopped: {refused}")).await?;
-                return Ok(true);
+        let refused = match &scanned.sender_tool {
+            Some(tool) => {
+                let principal = principal_of(&scanned.principal_kind, &scanned.principal_id, scanned.on_behalf_of.as_deref())?;
+                sender_refusal(records, &scanned.account_id, &scanned.sub_account_id, principal, tool).await?
             }
+            None if scanned.principal_kind == PrincipalKind::Workflow.as_str() => starter_refusal(records, scanned).await?,
+            None => None,
+        };
+        if let Some(refused) = refused {
+            settle(records, scanned, &format!("Stopped: {}", without_grant_id(&refused))).await?;
+            return Ok(true);
         }
         if scanned.action_type() == "send" { send_locked(records, &client, scanned).await } else { call_locked(records, &client, scanned).await }
     }
@@ -1602,12 +1743,7 @@ async fn settle_ended_raises(records: &Arc<Records>) -> Result<(), Error> {
     };
     for job in &ended {
         let Some(raise) = &job.spend_raise else { continue };
-        let starter = async {
-            let reader = scanner(records).await?;
-            starter_of(&reader, job).await
-        }
-        .await;
-        let tenant = match starter {
+        let tenant = match starter_of(job) {
             Ok(tenant) => tenant,
             Err(error) => {
                 report(&error);
@@ -1676,17 +1812,9 @@ async fn settle_raise_away(records: &Records, starter: &TenantContext, job: &Job
     }
 }
 
-async fn starter_of(reader: &Db, job: &JobRow) -> Result<TenantContext, Error> {
+fn starter_of(job: &JobRow) -> Result<TenantContext, Error> {
     let principal = principal_of(&job.principal_kind, &job.principal_id, job.on_behalf_of.as_deref())?;
-    let mut permission_version = job.permission_version;
-    let user_id = if principal.kind == PrincipalKind::User { Some(principal.id.clone()) } else { principal.on_behalf_of.clone() };
-    if let Some(user_id) = user_id {
-        let found = rows(reader, "SELECT permission_version FROM users WHERE account_id = $1 AND id = $2", &[text(&job.account_id), text(&user_id)]).await?;
-        if let Some(row) = found.first() {
-            permission_version = row.i64("permission_version").unwrap_or(0);
-        }
-    }
-    Ok(TenantContext::new(&job.account_id, Some(job.sub_account_id.clone()), principal, permission_version))
+    Ok(TenantContext::new(&job.account_id, Some(job.sub_account_id.clone()), principal, RIGHTS_NOW))
 }
 
 #[derive(Clone, Debug)]
@@ -1738,9 +1866,23 @@ struct Stop {
 impl Stop {
     fn short(error: &ToolError) -> Self {
         match error.retry_after_seconds {
-            None => Self { kind: "wallet", detail: format!("Waiting for money: {}", error.message), retry_ms: None, approval: None },
+            None => Self { kind: "wallet", detail: if on_agency(&error.message) { error.message.clone() } else { format!("Waiting for money: {}", error.message) }, retry_ms: None, approval: None },
             Some(seconds) => Self { kind: "cap", detail: format!("Waiting for the spending cap: {}", error.message), retry_ms: Some(seconds as i64 * 1000), approval: None },
         }
+    }
+}
+
+struct Hold {
+    position: i64,
+    until: String,
+    zone: String,
+}
+
+impl Hold {
+    fn of(position: i64, error: &ToolError) -> Option<Self> {
+        let wait = error.waits_for.as_ref().filter(|w| w.kind == "send-window")?;
+        let (until, zone) = wait.id.split_once(' ')?;
+        Some(Self { position, until: until.to_owned(), zone: zone.to_owned() })
     }
 }
 
@@ -1753,6 +1895,7 @@ struct Round {
     lost: Option<String>,
     stop: Option<Stop>,
     held: Option<(i64, String)>,
+    not_before: Vec<Hold>,
     later: bool,
     batch_at: Option<i64>,
     batch_left: Option<Option<i64>>,
@@ -1805,11 +1948,14 @@ async fn call_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
         return Ok(false);
     }
     let action = job.action.clone();
-    let tenant = starter_of(reader, &job).await?;
+    let mut tenant = starter_of(&job)?;
+    if job.action_type() == "enrol" {
+        tenant.work = job.work();
+    }
     let place = job.place();
     let surface = surface_of(&tenant);
     let agent = is_agent(&job.principal_kind);
-    let (items, live, batch_at, batch_left) = {
+    let planned = {
         let (job, place) = (&job, &place);
         records
             .platform()
@@ -1818,19 +1964,22 @@ async fn call_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
                 let fresh = job.status == "scheduled" || (job.status == "waiting" && job.waiting_kind.as_deref() == Some("batch"));
                 let batch_at = if fresh { job.next_batch_at.unwrap_or(at) } else { job.batch_at.unwrap_or(at) };
                 let batch_left = job.batch_size.map(|size| if fresh { size } else { job.batch_left.unwrap_or(size) });
-                let items: Vec<Item> = rows(
-                    &tx,
-                    "SELECT position, record_id FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started' ORDER BY position LIMIT $4",
-                    &with_place(place, [text(&job.id), Param::from(ROUND.min(batch_left.unwrap_or(ROUND)))]),
-                )
-                .await?
-                .iter()
-                .map(Item::of)
-                .collect();
+                let found = match due_items(&tx, place, &job.id, ROUND.min(batch_left.unwrap_or(ROUND)), at).await? {
+                    Ok(found) => found,
+                    Err(held) => return Ok(Err(held)),
+                };
+                let items: Vec<Item> = found.iter().map(Item::of).collect();
                 let live = live_of(&tx, place, &items).await?;
-                Ok((items, live, batch_at, batch_left))
+                Ok(Ok((items, live, batch_at, batch_left)))
             })
             .await?
+    };
+    let (items, live, batch_at, batch_left) = match planned {
+        Ok(planned) => planned,
+        Err(held) => {
+            record_round(records, &job, &tenant, Round { held: Some(held), ..Round::default() }).await?;
+            return Ok(false);
+        }
     };
     if items.is_empty() {
         record_round(records, &job, &tenant, Round { status: Some("finished"), ..Round::default() }).await?;
@@ -1888,7 +2037,9 @@ async fn call_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
                 name: tool.to_owned(),
                 input,
                 operation_id: Some(json!(format!("bulk.{}.{}", job.id, &digest[..40]))),
+                confirmed: job.by_person,
                 before_release: Some(before_release),
+                started_with: job.listed_as(),
                 ..BatchCall::default()
             }
         })
@@ -1897,6 +2048,7 @@ async fn call_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
     let mut lost: Option<String> = None;
     let mut later = false;
     let mut stop: Option<Stop> = None;
+    let mut not_before: Vec<Hold> = Vec::new();
     for (group, result) in groups.iter().zip(results) {
         let error = match result {
             CallResult::Ok { data, .. } => {
@@ -1916,6 +2068,10 @@ async fn call_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
             CallResult::Err(error) => error,
         };
         if error.code == ErrorCode::InvalidInput && error.message == JOB_STOPPED {
+            continue;
+        }
+        if let Some(hold) = group.first().and_then(|item| Hold::of(item.position, &error)) {
+            not_before.push(hold);
             continue;
         }
         if review && error.code == ErrorCode::QuotaExceeded {
@@ -1943,8 +2099,8 @@ async fn call_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
             report(&Error::other(format!("bulk {action_type} {}: {tool} failed ({}): {}", job.id, error.code.as_str(), error.message)));
         }
     }
-    let moved = !outcomes.is_empty() || lost.is_some() || stop.is_some();
-    record_round(records, &job, &tenant, Round { outcomes, lost, stop, later, batch_at: Some(batch_at), batch_left: Some(batch_left), ..Round::default() }).await?;
+    let moved = !outcomes.is_empty() || !not_before.is_empty() || lost.is_some() || stop.is_some();
+    record_round(records, &job, &tenant, Round { outcomes, lost, stop, not_before, later, batch_at: Some(batch_at), batch_left: Some(batch_left), ..Round::default() }).await?;
     Ok(moved)
 }
 
@@ -1968,7 +2124,7 @@ struct Going {
     ask: Option<(String, Value)>,
 }
 
-fn asked_request(asked: &Value, tenant: &TenantContext) -> PermissionRequest {
+fn asked_request(asked: &Value, tenant: &TenantContext, job: &JobRow) -> PermissionRequest {
     let request = asked.get("request").cloned().unwrap_or(Value::Null);
     let surface = str_at(&request, "surface").and_then(Surface::parse).unwrap_or(Surface::Mcp);
     let tool = request.get("tool").cloned().unwrap_or(Value::Null);
@@ -1986,6 +2142,7 @@ fn asked_request(asked: &Value, tenant: &TenantContext) -> PermissionRequest {
         out.input = input.clone();
     }
     out.cost_estimate = request.get("costEstimate").filter(|c| !c.is_null()).and_then(|c| serde_json::from_value::<CostEstimate>(c.clone()).ok());
+    out.started_with = job.listed_as();
     out
 }
 
@@ -1998,8 +2155,9 @@ fn spend_tool() -> CheckedTool {
     }
 }
 
-fn spend_request(tenant: &TenantContext, surface: Surface, unit: &CostEstimate, n: usize, input: Value) -> PermissionRequest {
+fn spend_request(tenant: &TenantContext, surface: Surface, job: &JobRow, unit: &CostEstimate, n: usize, input: Value) -> PermissionRequest {
     let mut request = PermissionRequest::new(tenant.clone(), surface, spend_tool());
+    request.started_with = job.listed_as();
     request.input = input;
     request.cost_estimate = Some(CostEstimate { amount_micros: n as i64 * unit.amount_micros, currency: unit.currency.clone(), description: format!("{n} more messages of a bulk send") });
     request
@@ -2025,7 +2183,7 @@ async fn send_plan(tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantCo
     let mut approval: Option<(String, i64)> = None;
     if let (true, Some(approval_id), Some(asked)) = (job.status == "waiting" && job.waiting_kind.as_deref() == Some("approval"), &job.approval_id, &job.approval_ask) {
         if str_at(asked, "type") == Some("spend") {
-            let mut request = asked_request(asked, tenant);
+            let mut request = asked_request(asked, tenant, job);
             request.sensitive = false;
             request.approval_id = Some(approval_id.clone());
             request.operation_id = Some(format!("bulk.{}.spend.{approval_id}", job.id));
@@ -2047,8 +2205,10 @@ async fn send_plan(tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantCo
     let batch_left = job.batch_size.map(|size| if fresh { size } else { job.batch_left.unwrap_or(size) });
     let first = one(
         tx,
-        "SELECT position FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started' ORDER BY position LIMIT 1",
-        &with_place(place, [text(&job.id)]),
+        "SELECT coalesce(
+           (SELECT position FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started' AND (not_before IS NULL OR not_before <= $4) ORDER BY position LIMIT 1),
+           (SELECT position FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started' ORDER BY position LIMIT 1)) AS position",
+        &with_place(place, [text(&job.id), text(iso_ms(at))]),
     )
     .await?;
     let Some(first) = first.and_then(|row| row.i64("position")) else { return Ok(Plan::Finished { spend_approved, spend_raise }) };
@@ -2076,14 +2236,10 @@ async fn send_plan(tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantCo
         }
     }
     let found = match &open {
-        None => {
-            rows(
-                tx,
-                "SELECT position, record_id FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started' ORDER BY position LIMIT $4",
-                &with_place(place, [text(&job.id), Param::from(size)]),
-            )
-            .await?
-        }
+        None => match due_items(tx, place, &job.id, size, at).await? {
+            Ok(found) => found,
+            Err(held) => return Ok(Plan::Held { held, spend_approved, spend_raise }),
+        },
         Some((zones, _)) => {
             let zone = job.send_window.as_ref().and_then(|kept| str_at(kept, "zone")).unwrap_or("UTC");
             rows(
@@ -2102,12 +2258,12 @@ async fn send_plan(tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantCo
     let mut ask: Option<(String, Value)> = None;
     let unit = if agent && !spend_approved && !going.is_empty() { priced } else { None };
     if let Some(unit) = unit.filter(|unit| agent && !spend_approved && unit.amount_micros > 0 && !going.is_empty()) {
-        if fits(tx, permissions, spend_request(tenant, surface, unit, going.len(), json!({ "id": job.id }))).await? != "allow" {
+        if fits(tx, permissions, spend_request(tenant, surface, job, unit, going.len(), json!({ "id": job.id }))).await? != "allow" {
             let mut lo = 0usize;
             let mut hi = going.len() - 1;
             while lo < hi {
                 let mid = (lo + hi).div_ceil(2);
-                if fits(tx, permissions, spend_request(tenant, surface, unit, mid, json!({ "id": job.id }))).await? == "allow" {
+                if fits(tx, permissions, spend_request(tenant, surface, job, unit, mid, json!({ "id": job.id }))).await? == "allow" {
                     lo = mid;
                 } else {
                     hi = mid - 1;
@@ -2125,10 +2281,10 @@ async fn send_plan(tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantCo
             .map(|row| row.string("record_id"))
             .collect();
             let input = json!({ "id": job.id, "recordIds": rest });
-            let mut filed = spend_request(tenant, surface, unit, allowed + rest.len(), input.clone());
+            let mut filed = spend_request(tenant, surface, job, unit, allowed + rest.len(), input.clone());
             filed.db = Some(tx.clone());
             if let PermissionDecision::ApprovalRequired { approval_id, .. } = permissions.check(&filed).await? {
-                let asked = spend_request(tenant, surface, unit, allowed + rest.len(), input);
+                let asked = spend_request(tenant, surface, job, unit, allowed + rest.len(), input);
                 let request = json!({
                     "surface": surface.as_str(),
                     "tool": { "name": "records.bulk.start", "permission": { "module": "conversations", "action": "send" }, "actionClass": "irreversible" },
@@ -2174,7 +2330,7 @@ async fn send_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
     if !is_open(&job.status) || job.paused_at.is_some() || job.waiting_kind.as_deref() == Some("wallet") || job.next_batch_at.is_some_and(|next| next > at) {
         return Ok(false);
     }
-    let tenant = starter_of(reader, &job).await?;
+    let tenant = starter_of(&job)?;
     let place = job.place();
     let action = job.action.clone();
     let surface = surface_of(&tenant);
@@ -2248,8 +2404,8 @@ async fn send_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
                     let message_id = data.get("id").and_then(Value::as_str).map(str::to_owned);
                     let grant = if agent { Some(counted.get(&principal_id).copied().unwrap_or(0)) } else { None };
                     tx.query(
-                        "UPDATE bulk_job_items SET outcome = 'done', reason = NULL, message_id = $5, grant_micros = $6 WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND position = $4",
-                        &with_place(&place, [text(&job_id), Param::from(position), Param::from(message_id), Param::from(grant)]),
+                        "UPDATE bulk_job_items SET outcome = 'done', reason = $7, message_id = $5, grant_micros = $6 WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND position = $4",
+                        &with_place(&place, [text(&job_id), Param::from(position), Param::from(message_id), Param::from(grant), Param::from(lacked(&data))]),
                     )
                     .await?;
                     Ok(())
@@ -2261,7 +2417,9 @@ async fn send_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
                 operation_id: Some(json!(format!("bulk.{}.{}", job.id, item.record_id))),
                 approval_id: plan.approval.as_ref().filter(|(_, at)| *at == item.position).map(|(id, _)| id.clone()),
                 for_approval: plan.spend_raise.as_ref().map(|raise| raise.approval_id.clone()),
+                confirmed: job.by_person,
                 before_release: Some(before_release),
+                started_with: job.listed_as(),
                 ..BatchCall::default()
             };
             (item.position, item.record_id.clone(), call)
@@ -2300,17 +2458,22 @@ async fn send_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
     let mut stop: Option<Stop> = None;
     let mut lost: Option<String> = None;
     let mut later = false;
+    let mut not_before: Vec<Hold> = Vec::new();
     for ((position, record_id, _), result) in calls.iter().zip(result_of) {
         let Some(result) = result else { continue };
         let item = Item { position: *position, record_id: record_id.clone() };
         let error = match result {
             CallResult::Ok { data, .. } => {
-                let reason = if str_at(&data, "status") == Some("blocked") { data.get("statusDetail").and_then(Value::as_str).map(str::to_owned) } else { None };
+                let reason = if str_at(&data, "status") == Some("blocked") { data.get("statusDetail").and_then(Value::as_str).map(str::to_owned) } else { lacked(&data) };
                 outcomes.push(Outcome { position: *position, record_id: record_id.clone(), outcome: "done", reason, message_id: data.get("id").and_then(Value::as_str).map(str::to_owned) });
                 continue;
             }
             CallResult::Err(error) => error,
         };
+        if let Some(hold) = Hold::of(*position, &error) {
+            not_before.push(hold);
+            continue;
+        }
         match error.code {
             ErrorCode::QuotaExceeded => {
                 if stop.is_none() {
@@ -2351,7 +2514,7 @@ async fn send_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
             stop = Some(Stop { kind: "approval", detail: "Waiting for a person to approve spending past the Grant's cap.".to_owned(), retry_ms: None, approval: Some(ask) });
         }
     }
-    let moved = !outcomes.is_empty() || stop.is_some() || lost.is_some();
+    let moved = !outcomes.is_empty() || !not_before.is_empty() || stop.is_some() || lost.is_some();
     record_round(
         records,
         &job,
@@ -2360,6 +2523,7 @@ async fn send_locked(records: &Arc<Records>, reader: &Db, scanned: &JobRow) -> R
             outcomes,
             lost,
             stop,
+            not_before,
             later,
             batch_at: Some(plan.batch_at),
             batch_left: Some(plan.batch_left),
@@ -2391,9 +2555,20 @@ async fn record_round(records: &Arc<Records>, scanned: &JobRow, tenant: &TenantC
                 )
                 .await?;
             }
-            let lost = round.lost.as_deref().filter(|lost| !lost.is_empty());
-            if let Some(lost) = lost {
-                let reason = if job.action_type() == "send" { format!("Not sent: whoever started this send may no longer send it. {lost}") } else { format!("Not done: the job could not go on. {lost}") };
+            if !round.not_before.is_empty() {
+                let holds: Vec<Value> = round.not_before.iter().map(|h| json!({ "position": h.position, "until": h.until, "zone": h.zone })).collect();
+                tx.query(
+                    "UPDATE bulk_job_items i SET not_before = x.until, zone = coalesce(i.zone, x.zone) FROM jsonb_to_recordset($4::jsonb) AS x(position int, until timestamptz, zone text)
+           WHERE i.sub_account_id = $1 AND i.account_id = $2 AND i.job_id = $3 AND i.position = x.position AND i.outcome = 'not-started'",
+                    &with_place(place, [text(&job.id), Param::json(&Value::Array(holds))]),
+                )
+                .await?;
+            }
+            let lost = round.lost.as_deref().filter(|lost| !lost.is_empty()).map(without_grant_id).map(|lost| match job.action_type() {
+                "send" => format!("Not sent. {lost}"),
+                _ => format!("Not done: the job could not go on. {lost}"),
+            });
+            if let Some(reason) = &lost {
                 tx.query(
                     "UPDATE bulk_job_items SET outcome = 'failed', reason = $4 WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started'",
                     &with_place(place, [text(&job.id), text(reason)]),
@@ -2422,6 +2597,7 @@ async fn record_round(records: &Arc<Records>, scanned: &JobRow, tenant: &TenantC
             let mut approval: Option<(String, Value)> = None;
             let mut events: Vec<BusinessEventInput> = Vec::new();
             let status: String = if !is_open(&job.status) {
+                detail = job.waiting_detail.clone();
                 job.status.clone()
             } else if round.status == Some("cancelled") {
                 "cancelled".to_owned()
@@ -2462,7 +2638,7 @@ async fn record_round(records: &Arc<Records>, scanned: &JobRow, tenant: &TenantC
             } else {
                 "running".to_owned()
             };
-            if let Some(given) = &round.detail {
+            if let Some(given) = round.detail.as_ref().or(lost.as_ref()) {
                 detail = Some(given.clone());
             }
             let raise = match &round.spend_raise {
@@ -2482,7 +2658,7 @@ async fn record_round(records: &Arc<Records>, scanned: &JobRow, tenant: &TenantC
                         text(&status),
                         Param::from(next.map(iso_ms)),
                         Param::from(waiting.clone()),
-                        Param::from(if ended { None } else { detail }),
+                        Param::from(detail),
                         Param::from(batch_at.map(iso_ms)),
                         Param::from(batch_left),
                         Param::from(approval.as_ref().map(|(id, _)| id.clone())),
@@ -2501,8 +2677,12 @@ async fn record_round(records: &Arc<Records>, scanned: &JobRow, tenant: &TenantC
                 .iter()
                 .map(|o| ChangeLine::new(format!("bulk-{}", job.action_type()), &o.record_id, None, Some(object(json!({ "jobId": job.id, "outcome": o.outcome, "reason": o.reason, "messageId": o.message_id }))), None, 1))
                 .collect();
+            events.extend(ended_event(&job).filter(|_| ended && is_open(&job.status)));
             if lines.is_empty() && events.is_empty() {
                 return Ok(());
+            }
+            if outcomes.iter().any(|o| !without_of(o.reason.as_deref()).is_empty()) {
+                events.extend(without_attention(&tx, &job).await?);
             }
             let count = |what: &str| outcomes.iter().filter(|o| o.outcome == what).count();
             events.push(BusinessEventInput::new(
@@ -2513,6 +2693,29 @@ async fn record_round(records: &Arc<Records>, scanned: &JobRow, tenant: &TenantC
             Ok(())
         })
         .await
+}
+
+async fn due_items(tx: &Db, place: &Place, job_id: &str, size: i64, at: i64) -> Result<Result<Vec<Row>, (i64, String)>, Error> {
+    let found = rows(
+        tx,
+        "SELECT position, record_id FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started'
+           AND (not_before IS NULL OR not_before <= $5) ORDER BY position LIMIT $4",
+        &with_place(place, [text(job_id), Param::from(size), text(iso_ms(at))]),
+    )
+    .await?;
+    if !found.is_empty() {
+        return Ok(Ok(found));
+    }
+    let next = one(
+        tx,
+        "SELECT not_before, zone FROM bulk_job_items WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started' ORDER BY not_before LIMIT 1",
+        &with_place(place, [text(job_id)]),
+    )
+    .await?;
+    let Some(next) = next else { return Ok(Ok(found)) };
+    let until = next.ms("not_before").unwrap_or(at).max(at + 1000);
+    let zone = next.str("zone").filter(|z| is_time_zone(z)).unwrap_or_else(|| "UTC".to_owned());
+    Ok(Err((until, format!("Waiting for the send window: the next messages go {}.", in_words(until, &zone)))))
 }
 
 async fn open_zones(tx: &Db, place: &Place, job_id: &str, kept: &Value, at: i64) -> Result<(Vec<String>, (i64, String)), Error> {
@@ -2555,6 +2758,7 @@ async fn open_zones(tx: &Db, place: &Place, job_id: &str, kept: &Value, at: i64)
 }
 
 fn wallet_attention(job_id: &str, detail: &str) -> BusinessEventInput {
+    let (title, once) = if on_agency(detail) { ("A bulk send is paused", "they are running again") } else { ("A bulk send is paused: the Wallet is too low", "the Wallet can pay") };
     BusinessEventInput::new(
         "records.bulk.waiting",
         object(json!({
@@ -2562,9 +2766,9 @@ fn wallet_attention(job_id: &str, detail: &str) -> BusinessEventInput {
             "attention": {
                 "key": WALLET_ATTENTION,
                 "kind": "bulk-send-waiting",
-                "title": "A bulk send is paused: the Wallet is empty",
+                "title": title,
                 "detail": format!(
-                    "{} Resume it once the Wallet can pay: it carries on where it stopped.",
+                    "{} Resume it once {once}: it carries on where it stopped.",
                     detail.strip_prefix("Waiting for money: ").unwrap_or(detail)
                 ),
                 "about": { "kind": "bulk-job", "id": job_id },
@@ -2576,70 +2780,130 @@ fn wallet_attention(job_id: &str, detail: &str) -> BusinessEventInput {
     )
 }
 
-async fn settle(records: &Records, job: &JobRow, reason: &str) -> Result<(), Error> {
-    let client = scanner(records).await?;
-    settle_on(&client, job, reason).await
+fn lacked(message: &Value) -> Option<String> {
+    let fields = strings(message.get("without"));
+    (!fields.is_empty()).then(|| went_without_words(&fields))
 }
 
-async fn settle_on(client: &Db, job: &JobRow, reason: &str) -> Result<(), Error> {
+fn without_of(reason: Option<&str>) -> Vec<String> {
+    reason.map(fields_said_empty).unwrap_or_default()
+}
+
+async fn without_attention(tx: &Db, job: &JobRow) -> Result<Vec<BusinessEventInput>, Error> {
+    let told = rows(
+        tx,
+        "SELECT outcome = 'done' AS sent, reason, count(*) AS n FROM bulk_job_items
+          WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome <> 'not-started' AND reason IS NOT NULL GROUP BY 1, 2",
+        &with_place(&job.place(), [text(&job.id)]),
+    )
+    .await?;
+    let mut counts: BTreeMap<(String, bool), i64> = BTreeMap::new();
+    for row in &told {
+        for field in without_of(row.str("reason").as_deref()) {
+            *counts.entry((field, row.bool("sent") != Some(true))).or_default() += row.i64("n").unwrap_or(0);
+        }
+    }
+    let campaign = str_at(&job.source, "id").filter(|_| str_at(&job.source, "module") == Some("marketing"));
+    let feed = job.listed_as().is_some_and(|tool| tool.starts_with("email-campaigns.rss."));
+    let (of, label, page) = match campaign {
+        Some(id) => ("This Campaign", "Open the Campaign", format!("marketing/emails/{}{id}", if feed { "rss/" } else { "" })),
+        None => ("This bulk send", "Open bulk actions", "contacts/bulk-actions".to_owned()),
+    };
+    Ok(counts
+        .into_iter()
+        .map(|((field, held), n)| {
+            let mut item = without_item(of, &field, held);
+            let many = item.as_object_mut().and_then(|item| item.remove("many"));
+            if let Some(many) = many.filter(|_| n > 1) {
+                item["title"] = json!(js_text(Some(&many)).replace("{count}", &n.to_string()));
+            }
+            item["key"] = json!(format!("bulk-without:{}:{}{field}", job.id, if held { "held:" } else { "" }));
+            item["kind"] = json!("bulk-message-without");
+            item["about"] = json!({ "kind": "bulk-job", "id": job.id });
+            item["fix"] = json!({ "label": label, "tool": null, "input": null, "url": fix_page(Some(&job.sub_account_id), &page) });
+            item["right"] = json!({ "module": if campaign.is_some() { "marketing" } else { "contacts" }, "action": "edit" });
+            BusinessEventInput::new("records.bulk.went-without", object(json!({ "jobId": job.id, "attention": item })))
+        })
+        .collect())
+}
+
+async fn settle(records: &Records, job: &JobRow, reason: &str) -> Result<(), Error> {
     let place = job.place();
-    let settled = async {
-        client.batch("BEGIN").await?;
-        let locked = client
-            .query(
-                "SELECT 1 FROM bulk_jobs WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND status IN ('scheduled', 'queued', 'running', 'waiting') FOR UPDATE SKIP LOCKED",
-                &with_place(&place, [text(&job.id)]),
+    let tenant = TenantContext::new(&job.account_id, Some(job.sub_account_id.clone()), Principal::new(PrincipalKind::System, "records.bulk"), 1);
+    let (place, tenant) = (&place, &tenant);
+    records
+        .platform()
+        .database
+        .with_tenant(tenant, &TxOptions::default(), |tx| async move {
+            let locked = tx
+                .query(
+                    "SELECT 1 FROM bulk_jobs WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND status IN ('scheduled', 'queued', 'running', 'waiting') FOR UPDATE SKIP LOCKED",
+                    &with_place(place, [text(&job.id)]),
+                )
+                .await?;
+            if locked.is_empty() {
+                return Ok(());
+            }
+            tx.query(
+                "UPDATE bulk_job_items SET outcome = 'failed', reason = $4 WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started'",
+                &with_place(place, [text(&job.id), text(reason)]),
             )
             .await?;
-        if locked.len() == 1 {
-            client
-                .query(
-                    "UPDATE bulk_job_items SET outcome = 'failed', reason = $4 WHERE sub_account_id = $1 AND account_id = $2 AND job_id = $3 AND outcome = 'not-started'",
-                    &with_place(&place, [text(&job.id), text(reason)]),
-                )
-                .await?;
-            client
-                .query(
-                    "UPDATE bulk_jobs SET status = 'finished', next_batch_at = NULL, waiting_kind = NULL, waiting_detail = NULL, finished_at = now(), version = version + 1
+            tx.query(
+                "UPDATE bulk_jobs SET status = 'finished', next_batch_at = NULL, waiting_kind = NULL, waiting_detail = $4, finished_at = now(), version = version + 1
          WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-                    &with_place(&place, [text(&job.id)]),
-                )
-                .await?;
-        }
-        client.batch("COMMIT").await?;
-        Ok::<(), Error>(())
-    }
-    .await;
-    if settled.is_err() {
-        let _ = client.batch("ROLLBACK").await;
-    }
-    settled
+                &with_place(place, [text(&job.id), text(reason)]),
+            )
+            .await?;
+            if let Some(ended) = ended_event(job) {
+                append_action(&tx, tenant, &ActionInput { action: "records.bulk.start".to_owned(), events: vec![ended], ..ActionInput::default() }, &AppendOptions::default()).await?;
+            }
+            Ok(())
+        })
+        .await
 }
 
-async fn still_allowed(tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantContext, job: &JobRow, module: &str) -> Result<bool, Error> {
-    let current = match acting_user(tenant) {
-        None => None,
-        Some(user_id) => one(tx, "SELECT permission_version FROM users WHERE account_id = $1 AND id = $2", &[text(&tenant.account_id), text(user_id)]).await?,
-    };
-    let mut at = tenant.clone();
-    if let Some(row) = current {
-        at.permission_version = row.i64("permission_version").unwrap_or(0);
+fn ended_event(job: &JobRow) -> Option<BusinessEventInput> {
+    if job.source.is_null() {
+        return None;
     }
+    let mut event = BusinessEventInput::new("records.bulk.ended", object(json!({ "jobId": job.id, "source": job.source })));
+    event.record_kind = Some("bulk-job".to_owned());
+    event.record_id = Some(job.id.clone());
+    Some(event)
+}
+
+async fn still_allowed(records: &Records, tx: &Db, permissions: &dyn PermissionCheck, tenant: &TenantContext, job: &JobRow, (module, right): (&str, RoleAction)) -> Result<Option<String>, Error> {
     let surface = match tenant.principal.kind {
         PrincipalKind::User => Surface::Rest,
         PrincipalKind::Workflow => Surface::Workflow,
         _ => Surface::Mcp,
     };
-    let tool = CheckedTool {
-        name: job.started_with.clone().unwrap_or_else(|| "records.bulk.start".to_owned()),
-        permission: Some(Right { module: module.to_owned(), action: if job.started_with.is_none() { right_for(&job.action) } else { RoleAction::Edit } }),
-        action_class: Some(ActionClass::Compensatable),
-        ..CheckedTool::default()
+    let request = |name: String, action: RoleAction| {
+        let tool = CheckedTool { name, permission: Some(Right { module: module.to_owned(), action }), action_class: Some(ActionClass::Compensatable), ..CheckedTool::default() };
+        let mut request = PermissionRequest::new(tenant.clone(), surface, tool);
+        request.input = if job.kind_tool().is_none() { json!({ "kind": job.kind, "action": job.action }) } else { json!({ "action": job.action }) };
+        request.started_with = job.listed_as();
+        request.db = Some(tx.clone());
+        request.queued = true;
+        request
     };
-    let mut request = PermissionRequest::new(at, surface, tool);
-    request.input = if job.started_with.is_none() { json!({ "kind": job.kind, "action": job.action }) } else { json!({ "action": job.action }) };
-    request.db = Some(tx.clone());
-    Ok(permissions.check(&request).await?.is_allow())
+    let refusal = |decision: PermissionDecision| match decision {
+        PermissionDecision::Allow { .. } => None,
+        PermissionDecision::ApprovalRequired { reason, .. } | PermissionDecision::Deny { reason, .. } => Some(reason),
+    };
+    let started = job.kind_tool().map_or_else(|| ("records.bulk.start".to_owned(), right), |outer| (outer.clone(), RoleAction::Edit));
+    if let Some(refused) = refusal(permissions.check(&request(started.0, started.1)).await?) {
+        return Ok(Some(refused));
+    }
+    let mut first = None;
+    for tool in one_record_tools(records, &job.kind, &job.action) {
+        match refusal(permissions.check(&request(tool, right)).await?) {
+            None => return Ok(None),
+            Some(refused) => first = first.or(Some(refused)),
+        }
+    }
+    Ok(first)
 }
 
 #[derive(Default)]
@@ -2665,8 +2929,8 @@ impl Outcomes {
 }
 
 async fn run_batch(records: &Arc<Records>, scanned: &JobRow) -> Result<bool, Error> {
-    let principal = principal_of(&scanned.principal_kind, &scanned.principal_id, scanned.on_behalf_of.as_deref())?;
-    let tenant = TenantContext::new(&scanned.account_id, Some(scanned.sub_account_id.clone()), principal, scanned.permission_version);
+    let mut tenant = starter_of(scanned)?;
+    tenant.work = scanned.work();
     let place = scanned.place();
     let permissions = records.permissions();
     let (tenant_at, place, permissions) = (&tenant, &place, &*permissions);
@@ -2679,7 +2943,6 @@ async fn run_batch(records: &Arc<Records>, scanned: &JobRow) -> Result<bool, Err
                 &tx,
                 &format!(
                     "{JOB_ALONE} WHERE j.sub_account_id = $1 AND j.account_id = $2 AND j.id = $3
-         -- Still due once locked: another runner may have run this batch since this one scanned.
          AND (j.next_batch_at IS NULL OR j.next_batch_at <= $4)
        FOR UPDATE SKIP LOCKED"
                 ),
@@ -2706,11 +2969,14 @@ async fn run_batch(records: &Arc<Records>, scanned: &JobRow) -> Result<bool, Err
             let mut outcomes = Outcomes::default();
             let mut lines: Vec<ChangeLine> = Vec::new();
             let mut events: Vec<BusinessEventInput> = Vec::new();
-            let module = resolve_kind(&tx, place, &job.kind).await?.module.clone();
-            let right = right_for(&job.action);
+            let (module, right) = right_of(&resolve_kind(&tx, place, &job.kind).await?.module, &job.action);
             let role_ok = if tenant.principal.kind == PrincipalKind::User || tenant.principal.on_behalf_of.is_some() { role_allows(&tx, place, tenant, &module, right).await? } else { true };
-            let check_ok = role_ok && still_allowed(&tx, permissions, tenant, &job, &module).await?;
-            let allowed = role_ok && check_ok;
+            let denied = if role_ok {
+                still_allowed(records, &tx, permissions, tenant, &job, (&module, right)).await?.map(|refused| format!("Not done. {}", without_grant_id(&refused)))
+            } else {
+                Some(format!("Not done: whoever started this job may no longer {}.", right_in_words(&module, right.as_str())))
+            };
+            let allowed = denied.is_none();
             let ids: Vec<String> = items.iter().map(|i| i.record_id.clone()).collect();
             let stopped: Vec<String> = if allowed {
                 ids.clone()
@@ -2721,13 +2987,9 @@ async fn run_batch(records: &Arc<Records>, scanned: &JobRow) -> Result<bool, Err
                     .map(|row| row.string("record_id"))
                     .collect()
             };
-            if !role_ok {
+            if denied.is_some() {
                 for id in &stopped {
-                    outcomes.set(id, "failed", Some(format!("The Role no longer allows {} in {module}.", right.as_str())));
-                }
-            } else if !check_ok {
-                for id in &stopped {
-                    outcomes.set(id, "failed", Some("Whoever started this job may no longer take this action here.".to_owned()));
+                    outcomes.set(id, "failed", denied.clone());
                 }
             } else {
                 lines.extend(apply(&tx, records, place, &job, &ids, &mut outcomes, &mut events, records.now()).await?);
@@ -2759,16 +3021,17 @@ async fn run_batch(records: &Arc<Records>, scanned: &JobRow) -> Result<bool, Err
                         text(if more { "waiting" } else { "finished" }),
                         Param::from(next.map(iso_ms)),
                         Param::from(more.then_some("batch")),
-                        Param::from(next.map(|next| format!("The next batch goes at {}.", iso_ms(next)))),
+                        Param::from(denied.or(next.map(|next| format!("The next batch goes at {}.", iso_ms(next))))),
                     ],
                 ),
             )
             .await?;
             events.push(BusinessEventInput::new("records.bulk.batch", object(json!({ "jobId": job.id, "changed": lines.len(), "records": items.len() }))));
+            events.extend(ended_event(&job).filter(|_| !more));
             append_action(
                 &tx,
                 tenant,
-                &ActionInput { action: job.started_with.clone().unwrap_or_else(|| "records.bulk.start".to_owned()), action_class: Some(ActionClass::Reversible), lines, events, ..ActionInput::default() },
+                &ActionInput { action: job.kind_tool().cloned().unwrap_or_else(|| "records.bulk.start".to_owned()), action_class: Some(ActionClass::Reversible), lines, events, ..ActionInput::default() },
                 &AppendOptions::default(),
             )
             .await?;
@@ -2816,7 +3079,7 @@ async fn apply(tx: &Db, records: &Records, place: &Place, job: &JobRow, ids: &[S
         }
         "tags.remove" => {
             let names = tag_names(&strings(action.get("tags")), "tags")?;
-            let gone: HashSet<String> = tags_by_name(tx, place, &names).await?.values().map(|t| t.id.clone()).collect();
+            let gone: HashSet<String> = tags_called(tx, place, &names).await?.values().map(|t| t.id.clone()).collect();
             Box::new(move |s: SharedState| {
                 let tag_ids = s.tag_ids.iter().filter(|t| !gone.contains(*t)).cloned().collect();
                 SharedState { tag_ids, ..s }
@@ -2868,8 +3131,13 @@ async fn apply(tx: &Db, records: &Records, place: &Place, job: &JobRow, ids: &[S
             return Ok(lines);
         }
     };
+    let ahead: HashSet<String> = if action_type == "delete" { ahead_of(tx, place, ids, now).await?.into_iter().map(|a| a.record_id).collect() } else { HashSet::new() };
     let mut changes: Vec<StateChange> = Vec::new();
     for id in ids {
+        if ahead.contains(id) {
+            outcomes.set(id, "skipped", Some(KEPT_AHEAD.to_owned()));
+            continue;
+        }
         let Some(record) = found.get(id) else {
             outcomes.set(id, "failed", Some("The Record is gone.".to_owned()));
             continue;

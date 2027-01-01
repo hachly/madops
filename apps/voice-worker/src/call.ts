@@ -2,1045 +2,696 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { type JobContext, defineAgent, llm, type tts, voice } from '@livekit/agents';
-import * as google from '@livekit/agents-plugin-google';
-import { TelephonyBackgroundVoiceCancellation } from '@livekit/noise-cancellation-node';
-import { AudioStream, ParticipantKind, RoomEvent, TrackKind, type RemoteParticipant, type RemoteTrack } from '@livekit/rtc-node';
-import { RoomServiceClient } from 'livekit-server-sdk';
-import { runFishCall } from './engines/fish-live.ts';
-import { gptLive } from './engines/gpt-live.ts';
-import { phonic } from './engines/phonic.ts';
-import { elevenVoiceState } from './engines/elevenlabs-voices.ts';
-import { isPipeline, mouthKey, partsLine, pipeline, type PipelineEngine, type PipelineParts } from './engines/pipeline.ts';
-import { EventRefused, post, type EventsConfig } from './events.ts';
-import { endsWithGoodbye, isFarewell } from './goodbye.ts';
-import { TALKER_RULES, plannerTool } from './engines/planner.ts';
-import { languageName, openingFromPrompt } from './opening.ts';
-import { lineFor, premade, waitingLines } from './waiting-lines.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { type JobContext, beta, defineAgent, llm, voice } from '@livekit/agents';
+import { ParticipantKind, RoomEvent, TrackKind, type RemoteParticipant, type RemoteTrack } from '@livekit/rtc-node';
+import { AgentDispatchClient, RoomServiceClient } from 'livekit-server-sdk';
+import { Signals, whenAnswered } from './answer.ts';
+import { CallerVoice } from './caller-voice.ts';
+import { EchoCanceller } from './echo.ts';
+import { FISH_BRAIN, runFishCall, TRANSFER, type FishLine } from './engines/fish-live.ts';
+import { REPLY_MS } from './engines/muse-live.ts';
+import { OUTPUT_RULES, brainFor, brainOf, thinkingOf, type Noted } from './engines/pipeline.ts';
+import { LOOKUPS, askPlanner, plannerFor } from './engines/planner.ts';
+import { LIVE_ON_VERTEX, PLANNER, isMuse, isOpenAi, plainly, speakerOf, talkerOf } from './engines/speaker.ts';
+import { EventRefused, post } from './events.ts';
 import { reportError } from './log.ts';
+import { workerOf, type CallSetup, type Line } from './setup.ts';
 
 const onLiveKitCloud = /\.livekit\.cloud$/.test(new URL(process.env['LIVEKIT_URL'] || 'wss://x.livekit.cloud').hostname);
 
-export interface CallSetup {
-  direction: 'inbound' | 'outbound';
-  instructions: string;
-  opening: string;
-  voice: string;
-  language: string;
-  languages?: string[];
-  tools: { name: string; description: string; parameters: Record<string, unknown> }[];
-  voicemail: string | null;
-  toolSeconds: number;
-  history?: { role: 'user' | 'assistant'; text: string }[];
-  engine?: VoiceEngine;
-  hearing?: 'gemini-transcribe' | 'chirp-3' | 'deepgram-flux';
-  brain?: 'gemini-3.8-flash' | 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-3.6-flash';
-  elevenVoice?: string;
-  silence?: { seconds: number; prompt: string; goodbye: string };
-  ownLines?: { language: string; lines: string[] };
-  interruptions?: 'allow' | 'finish-sentence';
-  maxSeconds?: number;
-  roomFirst?: boolean;
-  openingFromPrompt?: { line: string; heard: string };
-  ringSeconds?: number;
-}
+const noiseCancellation = onLiveKitCloud ? (await import('@livekit/noise-cancellation-node')).TelephonyBackgroundVoiceCancellation() : undefined;
 
-const ALIVE_MS = 5_000;
-const WAIT_LINE_AFTER_MS = 1_000;
-const OPENING_WAIT_MS = 1_500;
-const ALIVE_TICK_MS = 1_000;
-const HANDOVER = process.env['VOICE_HANDOVER'] === '1';
-const HANDOVER_WAIT_MS = 7_000;
-const HANDOVER_TAKE_MS = 8_000;
+const TEST_TOPIC = 'mados.test';
+const ALIVE_MS = 4_000;
+const GO_ON_MS = 2_000;
+const HELLO_MS = 700;
+const HELD_MS = 2_000;
+const SLOW_LOOKUP_MS = 3_000;
+const LAST_WORDS_MS = 20_000;
+const FIRST_SOUND_MS = 20_000;
+const APOLOGY_MS = 6_000;
+const FISH_LAST_WORDS_MS = 3_000;
+const TIME_UP_S = 6;
 
-const ANSWER_CHECK_MS = 500;
-const ANSWER_WAIT_MARGIN_S = 15;
-const ANSWER_CLOCK_SLACK_MS = 5_000;
-
-const ECHO_TAIL_MS = 300;
-const BARGE_RMS = 2_600;
-const SPEECH_RMS = 1_300;
-const BARGE_MS = 400;
-
-export type VoiceEngine =
-  | 'gemini-3.8-live'
-  | 'gemini-3.8-live-extended-thinking'
-  | 'gemini-3.1-flash-live'
-  | 'gemini-2.5-flash-native-audio'
-  | 'gemini-planner'
-  | 'phonic'
-  | 'pipeline'
-  | 'pipeline-fish'
-  | 'pipeline-gemini-tts'
-  | 'pipeline-elevenlabs-v4-turbo'
-  | 'pipeline-elevenlabs-v4'
-  | 'gpt-live'
-  | 'fish-live';
-
-const GEMINI: Record<Exclude<VoiceEngine, PipelineEngine | 'phonic' | 'gpt-live' | 'gemini-planner' | 'fish-live'>, { name: string; vertex: boolean }> = {
-  'gemini-3.8-live': { name: 'gemini-3.8-live', vertex: true },
-  'gemini-2.5-flash-native-audio': { name: 'gemini-live-2.5-flash-native-audio', vertex: true },
-  'gemini-3.8-live-extended-thinking': { name: 'gemini-3.8-live-extended-thinking', vertex: false },
-  'gemini-3.1-flash-live': { name: 'gemini-3.1-flash-live-preview', vertex: false },
-};
-
-export type Speaker = { model: llm.RealtimeModel; sampleRate: number | null } | { session: voice.AgentSessionOptions; sampleRate: number | null; parts?: PipelineParts; linesVoice?: tts.TTS };
-
-export function modelOf(
-  setup: CallSetup,
-  engine: ReturnType<typeof engineOf>,
-  id: VoiceEngine,
-  pipelineChecks: { voiceState?: Awaited<ReturnType<typeof elevenVoiceState>>; noted?: (warning: string) => void } = {},
-): Speaker {
-  if (id === 'phonic') return phonic(setup, process.env);
-  if (isPipeline(id)) return pipeline(setup, process.env, engine, id, pipelineChecks.voiceState, pipelineChecks.noted);
-  if (id === 'fish-live') throw new Error('fish-live runs the whole call itself (runFishCall), not a model.');
-  if (id === 'gpt-live') return gptLive(setup, process.env);
-  if (id === 'gemini-planner') return modelOf(setup, engine, 'gemini-3.8-live');
-  const gemini = GEMINI[id];
-  const apiKey = process.env['GEMINI_API_KEY'];
-  if (!gemini.vertex && !apiKey) throw new Error(`${id} is served on the Gemini API only, and the voice worker has no GEMINI_API_KEY.`);
-  const thinking = id === 'gemini-3.8-live-extended-thinking';
-  const model = new google.realtime.RealtimeModel({
-    model: id === 'gemini-3.8-live' ? engine.model : gemini.name,
-    ...(gemini.vertex ? { vertexai: true, project: engine.project, location: engine.location } : { vertexai: false, apiKey: apiKey ?? '' }),
-    ...(thinking ? { toolBehavior: 'NON_BLOCKING' as never, thinkingConfig: { thinkingLevel: 'LOW' as never } } : {}),
-    voice: setup.voice,
-    ...((setup.languages?.length ?? 1) > 1 ? {} : { language: setup.language }),
-    instructions: setup.instructions,
-    inputAudioTranscription: {},
-    outputAudioTranscription: {},
-    realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' as never, silenceDurationMs: engine.silenceMs, prefixPaddingMs: 100 } },
-    contextWindowCompression: { slidingWindow: {} },
-  });
-  return { model, sampleRate: null };
-}
-
-class PipelineAgent extends voice.Agent {
-  machine: () => boolean = () => false;
-  held = true;
-  answeredAt: () => number = () => 0;
-  kept = new Map<string, Record<string, unknown>>();
-  byeSince: () => number = () => 0;
-
-  override llmNode(given: llm.ChatContext, toolCtx: llm.ToolContext, modelSettings: voice.ModelSettings) {
-    if (this.machine() || this.held) return Promise.resolve(null);
-    const since = this.answeredAt();
-    const chatCtx = since > 0 ? new llm.ChatContext(given.items.filter((item) => item.type !== 'message' || item.role !== 'user' || item.createdAt >= since)) : given;
-    const theirs = [...chatCtx.items].reverse().find((item): item is llm.ChatMessage => item.type === 'message' && item.role === 'user');
-    const byeFrom = this.byeSince();
-    if (byeFrom > 0 && theirs && theirs.createdAt >= byeFrom && isFarewell(theirs.textContent ?? '')) return Promise.resolve(null);
-    const answered = new Set(chatCtx.items.flatMap((item) => (item.type === 'function_call_output' ? [item.callId] : [])));
-    const note = (name: string, output: string, createdAt: number) => llm.ChatMessage.create({ role: 'user', content: `[What your earlier ${name} lookup answered, for you only, never read out: ${output}]`, createdAt });
-    const last = theirs ? chatCtx.items.indexOf(theirs) : -1;
-    const items = chatCtx.items
-      .filter((item) => item.type !== 'function_call' || answered.has(item.callId) || this.kept.has(item.callId))
-      .filter((item) => item.type !== 'message' || item.role === 'system' || (item.textContent ?? '').trim() !== '')
-      .flatMap((item): llm.ChatItem[] => {
-        if (item.type === 'function_call' && !answered.has(item.callId)) return [note(item.name, JSON.stringify(this.kept.get(item.callId)), item.createdAt)];
-        if (item.type === 'function_call' && chatCtx.items.indexOf(item) < last) return [];
-        if (item.type === 'function_call_output' && chatCtx.items.indexOf(item) < last) return [note(item.name, item.output, item.createdAt)];
-        return [item];
-      });
-    const ctx = new llm.ChatContext(items);
-    const notes = ctx.items.flatMap((item, at) => (at > 0 && item.type === 'message' && (item.role === 'system' || item.role === 'developer') ? [item] : []));
-    const first = ctx.items[0]?.type === 'message' && ctx.items[0].role === 'system' ? ctx.items[0] : null;
-    if (notes.length > 0) {
-      const brief = llm.ChatMessage.create({ role: 'system', content: [first?.textContent ?? '', ...notes.map((n) => n.textContent ?? '')].filter((t) => t.trim() !== '').join('\n\n'), ...(first ? { id: first.id, createdAt: first.createdAt } : {}) });
-      ctx.items = [brief, ...ctx.items.filter((item) => item !== first && !notes.includes(item as llm.ChatMessage))];
-    }
-    return ctx.toProviderFormat('google', false).then(([turns]) => {
-      if ((turns as { role?: string }[]).at(-1)?.role !== 'user') ctx.addMessage({ role: 'user', content: '(The caller is waiting for you to go on.)' });
-      return super.llmNode(ctx, toolCtx, modelSettings);
-    });
-  }
-}
+const TIME_UP = "I'm sorry, we've reached the time limit for this call.";
+const STOPPED = "I'm sorry, this call can't go on.";
+const HAND_OVER = 'take_message';
+const RING_MS = 50_000;
+const NOBODY = 'Nobody answered, and the caller is still with you.';
+const LAST_WORDS = 'The call is ending. If your instructions have you say something before it does and you have not said it yet, say it now. Otherwise say nothing.';
+const HELD = 'The caller is on hold, so the call goes on. Say nothing until they are back.';
+const GREET = 'You speak first: start the call as your instructions say.';
+const NOBODY_SPEAKS = 'Neither of you has said anything for a while. If they are waiting for something from you, give it to them now. If not: ';
+const NOBODY_SPEAKS_OR_END = 'Neither of you has said anything for a while. Do the one that fits:\n- The conversation is over: call `end_call`.\n- They are waiting for something from you: give it to them now.\n- Neither: ';
+const STILL_RINGING = "The person's phone is ringing right now, and nobody knows yet whether they will answer. Say only that it is still ringing, and be very brief.";
+const STILL_RINGING_MS = 6_000;
+const STILL_LOOKING = 'You are still looking that up and it is taking a little while. Update them on your progress, but be very brief.';
 
 process.on('uncaughtException', (error) => reportError('a call error that nothing caught', error));
 process.on('unhandledRejection', (error) => reportError('a call promise that nothing caught', error));
 
-const SIGNAL_TOPIC = 'agent.signal';
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 500);
+const isCaller = (p: RemoteParticipant): boolean => p.kind === ParticipantKind.SIP || p.kind === ParticipantKind.STANDARD;
+const isRinging = (p: RemoteParticipant): boolean => p.kind === ParticipantKind.SIP && ['dialing', 'ringing'].includes(p.attributes['sip.callStatus'] ?? '');
+const phoneOrWeb = (p: RemoteParticipant): string => (p.kind === ParticipantKind.SIP ? 'phone' : 'web');
 
-
-const STOPPED_APOLOGY = "Sorry, I'm having a problem on my side and need to end the call. We'll call you back shortly.";
-
-const STALL_MS = 7_000;
-const BYE_NOW = 'Thanks, bye for now.';
-const TIME_UP = "I'm sorry, we've reached the time limit for this call. Thanks, goodbye.";
-const BYE_WAIT_MS = 2_500;
-const BYE_AFTER_THEIRS_MS = 600;
-const BYE_LONGEST_MS = 12_000;
-
-export function engineOf(env: NodeJS.ProcessEnv): { events: EventsConfig; project: string; location: string; model: string; silenceMs: number } {
-  const need = (name: string) => {
-    const value = env[name];
-    if (value === undefined || value === '') throw new Error(`the voice worker needs ${name}`);
-    return value;
-  };
-  return {
-    events: { url: need('VOICE_EVENTS_URL'), project: need('LIVEKIT_PROJECT'), secret: need('VOICE_EVENT_SECRET') },
-    project: need('GOOGLE_CLOUD_PROJECT'),
-    location: env['VOICE_MODEL_LOCATION'] ?? 'us-central1',
-    model: env['VOICE_MODEL'] ?? 'gemini-3.8-live',
-    silenceMs: Number(env['VOICE_END_SILENCE_MS'] ?? 600),
-  };
-}
-
-function historyOf(setup: CallSetup): llm.ChatContext {
+function historyOf(lines: readonly Line[], inTurns: boolean): llm.ChatContext {
   const ctx = llm.ChatContext.empty();
-  for (const line of setup.history ?? []) ctx.addMessage({ role: line.role, content: line.text });
+  if (inTurns) for (const line of lines) ctx.addMessage({ role: line.role, content: line.text });
+  else if (lines.length > 0) ctx.addMessage({ role: 'user', content: `<call_so_far>\n${lines.map((line) => `${line.role === 'user' ? 'Caller' : 'You'}: ${line.text}`).join('\n')}\n</call_so_far>` });
   return ctx;
 }
 
-const caller = (p: RemoteParticipant) => p.kind === ParticipantKind.SIP || p.kind === ParticipantKind.STANDARD;
+function otherVoice(given: CallSetup): CallSetup {
+  const other: CallSetup = { ...given, engine: given.engine === LIVE_ON_VERTEX ? 'pipeline' : LIVE_ON_VERTEX };
+  delete other.liveModel;
+  delete other.talker;
+  delete other.talkerVoice;
+  delete other.thinking;
+  delete other.brain;
+  return other;
+}
 
 export default defineAgent({
   entry: async (ctx: JobContext) => {
-    const engine = engineOf(process.env);
+    const worker = workerOf(process.env);
     await ctx.connect();
-    const signals: { answer: { at: unknown; heardAt: number } | null; machine: boolean; ended: boolean } = { answer: null, machine: false, ended: false };
-    const onSignal: (() => void)[] = [];
-    ctx.room.on(RoomEvent.DataReceived, (payload: Uint8Array, _p?: RemoteParticipant, _kind?: unknown, topic?: string) => {
-      if (topic !== SIGNAL_TOPIC) return;
-      let data: { answered?: unknown; at?: unknown; machine?: unknown; ended?: unknown };
-      try {
-        data = JSON.parse(new TextDecoder().decode(payload)) as { answered?: unknown; at?: unknown; machine?: unknown; ended?: unknown };
-      } catch {
-        return;
-      }
-      if (data.answered === true && signals.answer === null) signals.answer = { at: data.at, heardAt: Date.now() };
-      if (data.machine === true) signals.machine = true;
-      if (data.ended === true) signals.ended = true;
-      for (const heard of onSignal) heard();
-    });
-    const room = ctx.room.name ?? '';
-    let lastSentAt = 0;
-    const send = (data: Record<string, unknown>) => {
-      if (data['event'] !== 'answer-check' && data['event'] !== 'history' && data['event'] !== 'room-finished') lastSentAt = Date.now();
-      return post(engine.events, { ...data, room });
-    };
-    const pending = new Set<Promise<unknown>>();
-    const report = (data: Record<string, unknown>, tries = 3): void => {
-      const sent = send(data).catch((error: unknown) => {
-        if (tries > 1) setTimeout(() => report(data, tries - 1), 2_000);
-        else reportError(`sending the call's ${String(data['event'])} event`, error, room);
-      });
-      pending.add(sent);
-      void sent.finally(() => pending.delete(sent));
-    };
+    const room = ctx.room;
+    const name = room.name ?? '';
+    const signals = new Signals(room);
+    const [url, key, secret] = [process.env['LIVEKIT_URL'] ?? '', process.env['LIVEKIT_API_KEY'] ?? '', process.env['LIVEKIT_API_SECRET'] ?? ''];
+    const rooms = new RoomServiceClient(url, key, secret);
+    const closeRoom = (): Promise<void> => rooms.deleteRoom(name).catch(() => rooms.deleteRoom(name)).catch((error: unknown) => reportError('closing the room', error, name));
+    const people = (): RemoteParticipant[] => [...room.remoteParticipants.values()].filter(isCaller);
 
-    const timeline = (line: Record<string, unknown>) => report({ event: 'timeline', line: { at: new Date().toISOString(), ...line } });
+    let lastSentAt = 0;
+    let onStop: ((why: string) => void) | null = null;
+    let held = false;
+    let heldAt = 0;
+    const send = async (data: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      if (data['event'] !== 'answer-check' && data['event'] !== 'room-finished') lastSentAt = Date.now();
+      const answer = await post(worker.events, { ...data, room: name });
+      if (typeof answer['stop'] === 'string') onStop?.(answer['stop']);
+      if (data['event'] === 'alive') {
+        if (held || answer['held'] === true) heldAt = Date.now();
+        held = answer['held'] === true;
+      }
+      return answer;
+    };
+    const onHold = (): Promise<boolean> =>
+      Promise.race([send({ event: 'alive' }).then((answer) => answer['held'] === true), sleep(HELD_MS, false, { ref: false })]).catch(() => false);
+    const report = (data: Record<string, unknown>, tries = 3): void => {
+      void send(data).catch((error: unknown) => {
+        if (tries > 1) setTimeout(() => report(data, tries - 1), 2_000);
+        else reportError(`sending the call's ${String(data['event'])} event`, error, name);
+      });
+    };
 
     const metadata = ((): Record<string, unknown> => {
       try {
-        return JSON.parse(ctx.room.metadata ?? '{}') as Record<string, unknown>;
+        return JSON.parse(room.metadata ?? '{}') as Record<string, unknown>;
       } catch {
         return {};
       }
     })();
-    const resume = metadata['opened'] === true;
-    let setup: CallSetup | null | undefined;
+    const mark = (more: Record<string, unknown>): Promise<unknown> => rooms.updateRoomMetadata(name, JSON.stringify({ ...metadata, opened: true, ...more })).catch((error: unknown) => reportError('marking the room', error, name));
+    const resumed = metadata['opened'] === true;
+    let setup: CallSetup;
+    let refusedAt = Infinity;
     for (let attempt = 0; ; attempt++) {
       try {
-        setup = (await send({ event: 'setup', resume }))['session'] as CallSetup | null | undefined;
+        const given = (await send({ event: 'setup', resume: resumed, failed: metadata['failed'] === true, goOn: Date.now() - refusedAt > GO_ON_MS }))['session'] as CallSetup | null | undefined;
+        if (!given) {
+          ctx.shutdown('the API has no call in this room');
+          return;
+        }
+        setup = metadata['failed'] === true && metadata['failedOn'] === (given.engine ?? 'pipeline') ? otherVoice(given) : given;
         break;
       } catch (error) {
-        if (attempt >= 20 || !String(error).includes(': 404')) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (attempt >= 20) throw error;
+        refusedAt = Math.min(refusedAt, Date.now());
+        await sleep(500);
       }
     }
-    if (!setup) {
-      ctx.shutdown('the API has no call in this room');
+    if (!resumed) void mark({});
+
+    let early: Record<string, unknown>[] | null = [];
+    const show = (data: Record<string, unknown>): void => {
+      if (setup.test !== true) return;
+      if (early) early.push(data);
+      else void room.localParticipant?.publishData(new TextEncoder().encode(JSON.stringify(data)), { reliable: true, topic: TEST_TOPIC }).catch(() => undefined);
+    };
+    const showRuns = (parts: Record<string, string>): void => {
+      const waiting = early ?? [];
+      early = null;
+      for (const data of [{ type: 'runs', parts }, ...waiting]) show(data);
+    };
+    const timeline = (said: Record<string, unknown>): void => {
+      const line = { at: new Date().toISOString(), ...said };
+      report({ event: 'timeline', line });
+      show({ type: 'timeline', line });
+    };
+
+    const heard: Line[] = [...(setup.history ?? [])];
+    let toolsRunning = 0;
+    let toolDoneAt = 0;
+    const busy = async <T>(work: Promise<T>): Promise<T> => {
+      toolsRunning++;
+      return work.finally(() => {
+        toolsRunning--;
+        toolDoneAt = Date.now();
+      });
+    };
+    const rungOut = async (): Promise<string> => {
+      for (const from = Date.now(); Date.now() - from < RING_MS && people().length > 0; ) {
+        await sleep(1_000);
+        const answer = await send({ event: 'alive' }).catch(() => null);
+        if (answer && answer['ringing'] === undefined) break;
+      }
+      return NOBODY;
+    };
+    let ringing: Promise<unknown> | null = null;
+    const runTool = (tool: string, input: unknown): Promise<unknown> => {
+      if (tool !== TRANSFER) return runOnce(tool, input);
+      return (ringing ??= runOnce(tool, input)
+        .then((result) => (setup.test ? result : busy(rungOut())))
+        .finally(() => (ringing = null)));
+    };
+    const runOnce = async (tool: string, input: unknown): Promise<unknown> => {
+      const started = Date.now();
+      show({ type: 'tool', tool });
+      const unknown = /^(tool_|mcp-)/.test(tool) ? 'It is not known yet whether this worked; it may still go through. Do not start it again. Tell them it is not confirmed.' : null;
+      const asked = send({ event: 'tool', name: tool, input }).catch((error: unknown) => ({ result: { outcome: 'refused', error: unknown ?? (error instanceof EventRefused ? `${error.message} ${error.said}` : messageOf(error)) } }));
+      const late = sleep(setup.toolSeconds * 1_000, { result: { outcome: 'not-confirmed', error: unknown ?? "This didn't come back in time, so it isn't confirmed." } }, { ref: false });
+      const { outcome, error, result } = ((await busy(Promise.race<Record<string, unknown>>([asked, late])))['result'] ?? { outcome: 'refused', error: 'No answer.' }) as Record<string, unknown>;
+      timeline({ kind: 'tool', tool, ms: Date.now() - started, outcome: outcome ?? null, ...(typeof error === 'string' ? { error } : {}) });
+      if (typeof error !== 'string') return result;
+      throw new llm.ToolError(error);
+    };
+
+    let answeredAt = 0;
+    let opened = false;
+    let spokeAt = 0;
+    let startedAt = 0;
+    let machine = false;
+    let ending = false;
+    let handedOver = false;
+    let closed = false;
+
+    const stopFor = async (why: string, end: () => Promise<void>): Promise<void> => {
+      if (ending || machine || closed || handedOver) return;
+      ending = true;
+      timeline({ kind: 'warning', warning: `${why}, so the call ended.` });
+      if (setup.tools.some((tool) => tool.name === HAND_OVER)) await runTool(HAND_OVER, { reason: `${why}.` }).catch(() => undefined);
+      await end();
+    };
+
+    const startOver = async (why: string): Promise<void> => {
+      if (ending || handedOver) return;
+      timeline({ kind: 'error', error: why });
+      if (metadata['failed'] === true) {
+        ending = true;
+        await closeRoom();
+        return;
+      }
+      handedOver = true;
+      await mark({ failed: true, failedOn: setup.engine ?? 'pipeline', opened: resumed || spokeAt > 0 });
+      await new AgentDispatchClient(url.replace(/^ws/, 'http'), key, secret).createDispatch(name, ctx.job.agentName);
+      ctx.shutdown('the voice failed, and a fresh worker takes the call');
+    };
+
+    const beating = setInterval(() => {
+      if (handedOver || closed || (answeredAt > 0 && people().length === 0) || Date.now() - lastSentAt < ALIVE_MS) return;
+      void send({ event: 'alive' }).catch(() => undefined);
+    }, 1_000);
+    void send({ event: 'alive' }).catch(() => undefined);
+    ctx.addShutdownCallback(() => Promise.resolve(clearInterval(beating)));
+    let lastWords = (): Promise<unknown> => Promise.resolve();
+    let overAt: string | undefined;
+    ctx.addShutdownCallback(async () => {
+      await lastWords();
+      if (!handedOver) await send({ event: 'room-finished', at: overAt }).catch((error: unknown) => reportError("sending the call's room-finished event", error, name));
+    });
+    room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
+      if (!isCaller(p) || answeredAt === 0) return;
+      overAt ??= new Date().toISOString();
+      void lastWords().then(() => report({ event: 'participant-left', identity: p.identity, kind: phoneOrWeb(p), at: overAt }));
+    });
+    room.on(RoomEvent.Disconnected, () => {
+      overAt ??= new Date().toISOString();
+    });
+
+    const engine = setup.engine ?? 'pipeline';
+    if (engine === 'fish-live' || engine === 'fish-realtime') {
+      answeredAt = Date.now();
+      onStop = (why) => void stopFor(why, closeRoom);
+      let told: Promise<unknown> = Promise.resolve();
+      const tellIt = async (line: FishLine, text: string, why = ''): Promise<void> => {
+        const from = Date.now();
+        const own = setup.ownLines && [...setup.ownLines.lines, TIME_UP].includes(text) ? ` in ${setup.ownLines.language}` : ', word for word';
+        await line.tell(`(Not from the caller. ${why}Say only this${own}, then stop: "${text}")`);
+        while (line.heardAt().agent < from && Date.now() - from < REPLY_MS) await sleep(50);
+        while (line.talking() && Date.now() - from < LAST_WORDS_MS) await sleep(50);
+      };
+      let fish: FishLine | null = null;
+      let going = true;
+      const checkIn = async (line: FishLine): Promise<void> => {
+        const { seconds, prompt } = setup.silence ?? { seconds: 0, prompt: '' };
+        const joined = Date.now();
+        const quietFor = async (ms: number, since: number): Promise<boolean> => {
+          const enough = (): number => (line.heardAt().agent > 0 ? ms : Math.max(ms, FIRST_SOUND_MS));
+          const quiet = (): boolean => !line.talking() && toolsRunning === 0 && Date.now() - Math.max(joined, since, line.heardAt().caller, line.heardAt().agent, toolDoneAt, heldAt) >= enough();
+          while (going && !ending) {
+            if (since > 0 && line.heardAt().caller > since) return false;
+            if (quiet()) {
+              await onHold();
+              if (quiet()) return true;
+            }
+            await sleep(250);
+          }
+          return false;
+        };
+        while (going && !ending) {
+          if (!(await quietFor(seconds * 1_000, 0))) continue;
+          timeline({ kind: 'tool', tool: 'silence', ms: seconds * 1_000, outcome: 'prompted' });
+          const asked = Date.now();
+          await tellIt(line, prompt, NOBODY_SPEAKS).catch(() => undefined);
+          if (!(await quietFor(seconds * 2_000, asked))) continue;
+          ending = true;
+          timeline({ kind: 'tool', tool: 'silence', ms: Date.now() - asked, outcome: 'goodbye' });
+          line.end('silence');
+        }
+      };
+      const run = runFishCall(room, setup, process.env, engine === 'fish-realtime' ? 'realtime' : 'pipeline', {
+        runTool: (tool, input) => {
+          const words = tool === TRANSFER ? [SLOW_LOOKUP_MS, SLOW_LOOKUP_MS + STILL_RINGING_MS].map((ms) => setTimeout(() => void fish?.tell(`(Not from the caller. ${STILL_RINGING})`).catch(() => undefined), ms)) : [];
+          return runTool(tool, input).finally(() => words.forEach((word) => clearTimeout(word)));
+        },
+        said: (from, text) => {
+          heard.push({ role: from === 'contact' ? 'user' : 'assistant', text });
+          const line = { event: 'said', from, text };
+          told = Promise.all([told, send(line).catch(() => report(line))]);
+        },
+        timeline,
+        live: async () => {
+          showRuns({ talks: engine, ...(engine === 'fish-live' ? { thinks: FISH_BRAIN } : {}) });
+          await send({ event: 'live' });
+        },
+        hangUp: async () => {
+          if (!(await onHold())) return closeRoom();
+          while (people().length > 0 && (await onHold())) await sleep(1_000);
+          if (people().length === 0) return closeRoom();
+          await new AgentDispatchClient(url.replace(/^ws/, 'http'), key, secret).createDispatch(name, ctx.job.agentName);
+          handedOver = true;
+          ctx.shutdown('the caller was on hold as the voice ended, and a fresh worker takes the call');
+        },
+        ready: (line) => {
+          fish = line;
+          if (setup.silence) void checkIn(line).catch(() => undefined);
+          const limit = setup.maxSeconds;
+          if (limit === undefined) return;
+          const tooLong = async (): Promise<void> => {
+            if (!going || ending) return;
+            ending = true;
+            timeline({ kind: 'warning', warning: `The call reached its longest length (${Math.round(limit / 60)} min), so the agent ended it.` });
+            await tellIt(line, TIME_UP).catch(() => undefined);
+            line.end('longest-length');
+          };
+          const longest = setTimeout(() => void tooLong(), Math.max(5_000, (limit - TIME_UP_S) * 1_000 - (Date.now() - answeredAt)));
+          ctx.addShutdownCallback(() => Promise.resolve(clearTimeout(longest)));
+        },
+        isCaller,
+      });
+      void run.then(
+        () => (going = false),
+        () => (going = false),
+      );
+      lastWords = () => Promise.race([run.then(() => told, () => told), sleep(FISH_LAST_WORDS_MS)]);
+      await run.catch((error: unknown) => startOver(messageOf(error)));
       return;
     }
-    if (!resume) {
-      const rooms = new RoomServiceClient(process.env['LIVEKIT_URL'] ?? '', process.env['LIVEKIT_API_KEY'] ?? '', process.env['LIVEKIT_API_SECRET'] ?? '');
-      void rooms.updateRoomMetadata(room, JSON.stringify({ ...metadata, opened: true })).catch((error: unknown) => reportError('marking the room opened', error, room));
-    }
-    const handingFrom = HANDOVER && resume ? [...ctx.room.remoteParticipants.values()].find((p) => p.kind === ParticipantKind.AGENT) : undefined;
-    let taking = handingFrom !== undefined;
 
-    let toolsRunning = 0;
-    let toolStarted: (name: string, input: unknown, at: number) => void = () => undefined;
-    let toolDone: (name: string, ms: number) => void = () => undefined;
-    const heard: { role: 'user' | 'model'; text: string }[] = [...(setup.history ?? []).map((h) => ({ role: h.role === 'user' ? ('user' as const) : ('model' as const), text: h.text }))];
-    const tellSaid = (role: 'user' | 'model', text: string, at: number) => {
-      heard.push({ role, text });
-      report({ event: 'said', from: role === 'user' ? 'contact' : 'agent', text, at: new Date(at).toISOString() });
+    const talker = talkerOf(setup);
+    const noted: Noted = (warning, brain, quietly) => {
+      timeline(quietly ? { kind: 'tool', tool: warning, ms: 0, outcome: 'done' } : { kind: 'warning', warning });
+      if (brain) report({ event: 'brain', ...brain });
     };
-    const heldLines: { text: string; at: number }[] = [];
-    const runTool = async (name: string, input: unknown): Promise<Record<string, unknown>> => {
-      const started = Date.now();
-      toolStarted(name, input, started);
-      toolsRunning++;
-      const asked = send({ event: 'tool', name, input }).catch((error: unknown) => ({ result: { outcome: 'refused', error: error instanceof EventRefused ? `${error.message} ${error.said}` : error instanceof Error ? error.message : String(error) } }));
-      const late = new Promise<Record<string, unknown>>((resolve) =>
-        setTimeout(() => resolve({ result: { outcome: 'not-confirmed', note: "This didn't come back in time, so it isn't confirmed. Tell them you couldn't confirm it just now and offer to try again." } }), setup.toolSeconds * 1000),
-      );
-      const answer = await Promise.race([asked, late]).finally(() => toolsRunning--);
-      const result = (answer['result'] ?? { outcome: 'refused', error: 'No answer.' }) as Record<string, unknown>;
-      timeline({ kind: 'tool', tool: name, ms: Date.now() - started, outcome: result['outcome'] ?? null, ...(typeof result['error'] === 'string' ? { error: result['error'] } : {}) });
-      toolDone(name, Date.now() - started);
-      return result;
+    const callEnds = (): void => {
+      ending = true;
+      timeline({ kind: 'tool', tool: 'end_call', ms: 0, outcome: 'done' });
     };
-    const tools: llm.ToolContextEntry[] = setup.tools.map((spec) =>
+    const endAfterGoodbye = async (): Promise<string> => {
+      if (await onHold()) return HELD;
+      callEnds();
+      void hangUp(session.waitForIdle(), true);
+      return 'The call is ending.';
+    };
+    const toTheEnd = ({ speechHandle }: { speechHandle: voice.SpeechHandle }): void => {
+      speechHandle.allowInterruptions = false;
+    };
+    const nextWords = async (ms = 5_000): Promise<boolean> => {
+      const from = Date.now();
+      session.off(voice.AgentSessionEventTypes.SpeechCreated, toTheEnd);
+      session.on(voice.AgentSessionEventTypes.SpeechCreated, toTheEnd);
+      for (let waited = 0; startedAt < from && waited < ms; await sleep(50)) if (toolsRunning === 0) waited += 50;
+      while (session.agentState === 'speaking') await sleep(50);
+      return startedAt >= from;
+    };
+    let endsAsked = 0;
+    const liveGoodbye = async (): Promise<void> => {
+      let answered = 0;
+      while (answered < endsAsked) {
+        answered = endsAsked;
+        await nextWords();
+      }
+    };
+    const endSpec = { name: 'end_call', description: 'Ends the call. **Invocation Condition:** Invoke this tool once the conversation is over.', parameters: { type: 'object', properties: {} } };
+    const handsOver = isOpenAi(talker) || isMuse(talker);
+    const planner =
+      engine === PLANNER
+        ? plannerFor({
+            brief: setup.instructions,
+            tools: handsOver ? [...setup.tools, endSpec] : setup.tools,
+            brain: brainFor({ brain: brainOf(setup), thinking: thinkingOf(brainOf(setup), setup.thinking) }, worker, noted),
+            run: (tool, input) => (tool === 'end_call' ? endAfterGoodbye() : runTool(tool, input)),
+            heard: () => heard,
+            timeline,
+          })
+        : null;
+    const ask = (request: string): Promise<string> => {
+      show({ type: 'tool', tool: 'ask_planner' });
+      return busy(planner?.ask(request) ?? Promise.reject(new Error('no planner')));
+    };
+
+    let speaker: Awaited<ReturnType<typeof speakerOf>>;
+    try {
+      speaker = await speakerOf(setup, worker, process.env, { noted, ...(planner && isOpenAi(talker) ? { delegate: ask } : {}) });
+    } catch (error) {
+      await startOver(messageOf(error));
+      return;
+    }
+    const { live } = speaker;
+    for (const warning of speaker.warnings) noted(warning);
+    for (const tool of speaker.notes) timeline({ kind: 'tool', tool, ms: 0, outcome: 'done' });
+
+    const session = new voice.AgentSession({ ...speaker.session, userAwayTimeout: setup.silence?.seconds ?? null });
+    const stopSpeaking = async (): Promise<void> => {
+      if (!closed) await session.interrupt({ force: true }).await.catch(() => undefined);
+    };
+    const hangUp = async (last: Promise<unknown>, unlessHeld = false): Promise<void> => {
+      ending = true;
+      await Promise.race([last, sleep(LAST_WORDS_MS)]).catch(() => undefined);
+      if (unlessHeld && !closed && (await onHold())) {
+        ending = false;
+        endsAsked = 0;
+        session.off(voice.AgentSessionEventTypes.SpeechCreated, toTheEnd);
+        watchSilence();
+        return;
+      }
+      for (const until = Date.now() + LAST_WORDS_MS; unlessHeld && session.agentState === 'speaking' && Date.now() < until; ) await sleep(50);
+      await closeRoom();
+    };
+    const instruct = (text: string, why = '', exactly = live?.exactly): string => {
+      const own = [...(setup.ownLines?.lines ?? []), TIME_UP, STOPPED].filter((line) => setup.ownLines && text.includes(line));
+      if (own.length === 0 || !setup.ownLines) return exactly?.(text, why) ?? text;
+      const language = (setup.languages?.length ?? 1) > 1 ? `the caller's language (${setup.ownLines.language} until they have spoken)` : setup.ownLines.language;
+      return `${why}Say only this, word for word except ${own.map((line) => `"${line}"`).join(' and ')}, which you say in ${language}, then stop and wait for their answer: "${text}"`;
+    };
+    const say = (text: string, allowInterruptions: boolean, why = ''): voice.SpeechHandle => {
+      if (!live) {
+        const told = instruct(text, why);
+        return told === text ? session.say(text, { allowInterruptions }) : session.generateReply({ instructions: told, toolChoice: 'none', allowInterruptions });
+      }
+      const [first = text, ...rest] = live.parts?.(text) ?? [];
+      let said = session.generateReply({ instructions: instruct(first, why) });
+      for (const part of rest) said = session.generateReply({ instructions: instruct(part) });
+      return said;
+    };
+    const sayOver = async (text: string): Promise<boolean> => {
+      let asked = 0;
+      const heardIt = (): boolean => spokeAt > asked || session.agentState === 'speaking';
+      if (!live?.interject) {
+        await stopSpeaking();
+        asked = Date.now();
+        await say(text, false).waitForPlayout();
+        return heardIt();
+      }
+      const lastSaid = (): llm.ChatMessage | undefined => session.history.items.findLast((item): item is llm.ChatMessage => item.type === 'message' && item.role === 'assistant');
+      for (const part of live.parts?.(text) ?? [text]) {
+        asked = Date.now();
+        const before = lastSaid()?.id;
+        const inTheSameBreath = (): boolean => lastSaid()?.id !== before && lastSaid()?.textContent?.includes(part) === true;
+        live.interject(instruct(part));
+        while (speechAt <= asked && !inTheSameBreath() && Date.now() - asked < REPLY_MS) await sleep(50);
+        await session.waitForIdle();
+        if (!heardIt()) return false;
+      }
+      return true;
+    };
+
+    const toItsEnd = async (speech: voice.SpeechHandle): Promise<void> => {
+      const from = Date.now();
+      while (setup.silence && !speech.done()) {
+        await Promise.race([speech.waitForPlayout(), sleep(250)]);
+        const sounds = session.agentState === 'speaking' || toolsRunning > 0 || Date.now() - Math.max(from, spokeAt, toolDoneAt) < FIRST_SOUND_MS;
+        if (!speech.done() && !sounds && !ending && !machine) return stopSpeaking();
+      }
+      await speech.waitForPlayout();
+    };
+
+    const sayStopped = async (): Promise<void> => {
+      if (live && !handsOver && talker !== 'phonic') while (session.agentState === 'speaking') await sleep(50);
+      else await sayOver(STOPPED);
+    };
+
+    const caller = new CallerVoice((latencyMs) => {
+      if (answeredAt > 0) timeline({ kind: 'turn', latencyMs });
+    });
+    const listen = (track: RemoteTrack | undefined, p: RemoteParticipant): void => {
+      if (track?.kind === TrackKind.KIND_AUDIO && isCaller(p)) void caller.listen(track).catch((error: unknown) => reportError("listening for the caller's turns", error, name));
+    };
+    for (const p of people()) for (const publication of p.trackPublications.values()) listen(publication.track, p);
+    room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _publication, p: RemoteParticipant) => listen(track, p));
+
+    let speechAt = 0;
+    session.on(voice.AgentSessionEventTypes.SpeechCreated, () => {
+      speechAt = Date.now();
+    });
+    session.on(voice.AgentSessionEventTypes.AgentStateChanged, ({ oldState, newState }) => {
+      if (oldState === 'speaking' || newState === 'speaking') spokeAt = Date.now();
+      if (newState === 'speaking') startedAt = spokeAt;
+      caller.agentTalks(newState === 'speaking');
+    });
+    session.on(voice.AgentSessionEventTypes.Error, ({ error }) => {
+      const inner: unknown = typeof error === 'object' && error !== null && 'error' in error ? error.error : error;
+      const said = messageOf(inner);
+      if (!said.startsWith('1 CANCELLED')) timeline({ kind: 'error', error: said });
+    });
+    session.on(voice.AgentSessionEventTypes.Close, ({ reason }) => {
+      closed = true;
+      if (speaker.spent) console.log(JSON.stringify({ room: name, spent: speaker.spent() }));
+      if (String(reason) === String(voice.CloseReason.ERROR) && (answeredAt === 0 || people().length > 0)) void startOver('The voice stopped working, so a fresh one takes the call.');
+    });
+    session.on(voice.AgentSessionEventTypes.ConversationItemAdded, ({ item }) => {
+      if (item.type !== 'message' || (item.role !== 'user' && item.role !== 'assistant')) return;
+      const spoken = item.textContent ?? '';
+      const text = (live?.said?.(spoken) ?? spoken).replace(/\s+/g, ' ').trim();
+      if (text === '' || machine) return;
+      heard.push({ role: item.role, text });
+      report({ event: 'said', from: item.role === 'user' ? 'contact' : 'agent', text, at: new Date(item.createdAt).toISOString() });
+    });
+
+    const askIfThere = (prompt: string): voice.SpeechHandle => {
+      const told = instruct(prompt, NOBODY_SPEAKS_OR_END, live?.exactly ?? plainly);
+      if (live) return session.generateReply({ instructions: told });
+      const chatCtx = agent.chatCtx.copy();
+      chatCtx.addMessage({ role: 'system', content: told });
+      return session.generateReply({ chatCtx });
+    };
+    const checkIn = async (seconds: number, prompt: string, signal: AbortSignal): Promise<void> => {
+      const quietFor = async (ms: number, since = answeredAt): Promise<void> => {
+        const quiet = (): boolean => toolsRunning === 0 && session.agentState === 'listening' && Date.now() - Math.max(since, spokeAt, toolDoneAt, heldAt) >= ms;
+        do {
+          while (!quiet()) await sleep(250, undefined, { signal });
+          await onHold();
+          signal.throwIfAborted();
+        } while (!quiet());
+      };
+      await quietFor(seconds * 1_000);
+      if (ending || machine) return;
+      timeline({ kind: 'tool', tool: 'silence', ms: seconds * 1_000, outcome: 'prompted' });
+      const asked = Date.now();
+      if (!live?.pokes) await toItsEnd(handsOver ? say(prompt, true, NOBODY_SPEAKS) : askIfThere(prompt));
+      await quietFor(seconds * 2_000, asked);
+      if (ending || machine) return;
+      timeline({ kind: 'tool', tool: 'silence', ms: Date.now() - asked, outcome: 'goodbye' });
+      await hangUp(Promise.resolve(), true);
+    };
+    let checking: AbortController | null = null;
+    const watchSilence = (): void => {
+      checking?.abort();
+      checking = null;
+      if (session.userState !== 'away' || !setup.silence || !opened || ending || machine) return;
+      checking = new AbortController();
+      void checkIn(setup.silence.seconds, setup.silence.prompt, checking.signal).catch(() => undefined);
+    };
+    session.on(voice.AgentSessionEventTypes.UserStateChanged, watchSilence);
+
+    const tools = setup.tools.map((spec) =>
       llm.tool({
         name: spec.name,
         description: spec.description,
         parameters: spec.parameters as { type: 'object' },
-        execute: async (input, { toolCallId }) => {
-          const result = await runTool(spec.name, input);
-          if (agent instanceof PipelineAgent) agent.kept.set(toolCallId, result);
-          return result;
+        execute: async (input, { ctx: run }) => {
+          const transfers = spec.name === TRANSFER;
+          if (live && !transfers) return runTool(spec.name, input);
+          if (!live && !LOOKUPS.has(spec.name)) run.disallowInterruptions();
+          const pace = transfers ? { delay: session.agentState === 'speaking' ? SLOW_LOOKUP_MS : 0, interval: STILL_RINGING_MS, maxSteps: 2 } : { delay: SLOW_LOOKUP_MS };
+          return run.filler(() => session.generateReply({ instructions: transfers ? STILL_RINGING : STILL_LOOKING, toolChoice: 'none' }), pace, () => runTool(spec.name, input));
         },
       }),
     );
-    let ending = false;
-    let handedOver = false;
-    const hangUp = async (startWithin: number) => {
-      ending = true;
-      const asked = Date.now();
-      while (session.agentState !== 'speaking' && Date.now() - asked < startWithin) await new Promise((resolve) => setTimeout(resolve, 100));
-      while (session.agentState === 'speaking' && Date.now() - asked < 20_000) await new Promise((resolve) => setTimeout(resolve, 200));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      await new RoomServiceClient(process.env['LIVEKIT_URL'] ?? '', process.env['LIVEKIT_API_KEY'] ?? '', process.env['LIVEKIT_API_SECRET'] ?? '').deleteRoom(room).catch((error: unknown) => reportError('closing the room', error, room));
-    };
-    const endCall = llm.tool({
-      name: 'end_call',
-      description: "Hang up. Use it once you've said goodbye.",
-      parameters: { type: 'object', properties: {} } as { type: 'object' },
-      execute: async () => {
-        timeline({ kind: 'tool', tool: 'end_call', ms: 0, outcome: 'done' });
-        if (spokeAt < wordsAt) void speak(BYE_NOW, false);
-        await hangUp(1_500);
-        return {};
-      },
+    const endsWith = (description: string, execute: (run: voice.RunContext) => Promise<string | undefined>): llm.FunctionTool =>
+      llm.tool({ name: endSpec.name, description, parameters: endSpec.parameters as { type: 'object' }, execute: (_input, { ctx: run }) => execute(run) }) as llm.FunctionTool;
+    const endCall = handsOver
+      ? endsWith(endSpec.description, endAfterGoodbye)
+      : endsWith(beta.END_CALL_DESCRIPTION, async (run) => {
+          const first = ++endsAsked === 1;
+          const askedAt = Date.now();
+          if (!run.speechHandle.interrupted) run.disallowInterruptions();
+          await run.waitForPlayout();
+          if (await onHold()) {
+            endsAsked = 0;
+            return undefined;
+          }
+          callEnds();
+          const said = run.speechHandle.chatItems;
+          const spoke = said.slice(said.findLastIndex((item) => item.type === 'function_call')).some((item) => item.type === 'message' && !item.interrupted);
+          if (spoke && !run.speechHandle.interrupted) {
+            void hangUp(Promise.resolve(), true);
+            return undefined;
+          }
+          if (live?.atEnd === null) {
+            const alone = toolsRunning === 0 && toolDoneAt < askedAt;
+            const over = hangUp(nextWords(alone ? 1_500 : 5_000), true);
+            if (alone) await over;
+            return undefined;
+          }
+          if (!live) {
+            const done = new Promise<void>((said) => run.speechHandle.addDoneCallback(() => said()));
+            void hangUp(Promise.race([done, nextWords().then((begun) => (begun ? done : undefined))]), true);
+          } else if (first || endsAsked === 0) {
+            endsAsked ||= 1;
+            void hangUp(liveGoodbye(), true);
+          }
+          return live?.atEnd ?? LAST_WORDS;
+        });
+    const agent = new voice.Agent({
+      instructions: !live ? `${setup.instructions}\n\n${OUTPUT_RULES}` : handsOver || planner ? (setup.voiceInstructions ?? setup.instructions) : setup.instructions,
+      tools: !planner ? [...tools, endCall] : isOpenAi(talker) ? [] : [askPlanner({ ask }, setup.tools), endCall],
+      chatCtx: historyOf(setup.history ?? [], !live || live.takesHistory),
     });
-    tools.push(endCall);
 
-    const engineId = setup.engine ?? 'pipeline';
-    if (engineId === 'fish-live') {
-      ctx.room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
-        if (caller(p)) report({ event: 'participant-left', identity: p.identity, kind: p.kind === ParticipantKind.SIP ? 'phone' : 'web' });
+    const joined = new Promise<void>((resolve) => {
+      const here = (p: RemoteParticipant): void => {
+        if (isCaller(p) && !isRinging(p)) resolve();
+      };
+      for (const p of people()) here(p);
+      room.on(RoomEvent.ParticipantConnected, here);
+      room.on(RoomEvent.ParticipantAttributesChanged, (_changed, p) => here(p as RemoteParticipant));
+    });
+    const answer = setup.roomFirst === true ? whenAnswered({ room, signals, ringSeconds: setup.ringSeconds, ask: () => send({ event: 'answer-check' }), timeline, gaveUp: async (error) => (timeline({ kind: 'error', error }), closeRoom()) }) : joined.then(() => Date.now());
+
+    session.input.setAudioEnabled(false);
+    try {
+      const heardAt = speaker.heardAt ?? speaker.sampleRate;
+      const echo = speaker.heardAt === undefined || noiseCancellation ? undefined : new EchoCanceller((error) => reportError("taking the agent's own voice out of the caller's sound", error, name));
+      if (echo) ctx.addShutdownCallback(() => Promise.resolve(echo.close()));
+      const cleaned = noiseCancellation ?? echo;
+      await session.start({
+        agent,
+        room,
+        inputOptions: { ...(cleaned ? { noiseCancellation: cleaned } : {}), ...(heardAt === null ? {} : { audioSampleRate: heardAt }) },
+        ...(speaker.sampleRate === null ? {} : { outputOptions: { audioSampleRate: speaker.sampleRate } }),
       });
-      ctx.addShutdownCallback(async () => {
-        await send({ event: 'room-finished' }).catch((error: unknown) => reportError("sending the call's room-finished event", error, room));
-      });
-      await runFishCall(ctx.room, setup, process.env, {
-        runTool,
-        said: (from, text) => report({ event: 'said', from, text }),
-        timeline,
-        live: () => send({ event: 'live' }).then(() => undefined),
-        hangUp: () => new RoomServiceClient(process.env['LIVEKIT_URL'] ?? '', process.env['LIVEKIT_API_KEY'] ?? '', process.env['LIVEKIT_API_SECRET'] ?? '').deleteRoom(room).catch((error: unknown) => reportError('closing the room', error, room)),
-        isCaller: caller,
-      });
+      echo?.follow(session.output.audio);
+    } catch (error) {
+      await startOver(messageOf(error));
       return;
     }
-    const nudged = engineId === 'gemini-3.8-live' || engineId === 'gemini-2.5-flash-native-audio' || engineId === 'gemini-3.1-flash-live' || engineId === 'gemini-planner';
-    let speaker: Speaker;
-    try {
-      const voiceState = setup.elevenVoice !== undefined && (engineId === 'pipeline-elevenlabs-v4-turbo' || engineId === 'pipeline-elevenlabs-v4') ? await elevenVoiceState(setup.elevenVoice, process.env) : undefined;
-      speaker = modelOf(setup, engine, engineId, { ...(voiceState ? { voiceState } : {}), noted: (warning) => timeline({ kind: 'warning', warning }) });
-    } catch (error) {
-      timeline({ kind: 'error', error: `${error instanceof Error ? error.message : String(error)} This call uses gemini-3.8-live.` });
-      speaker = modelOf(setup, engine, 'gemini-3.8-live');
-    }
-    const pipelined = isPipeline(engineId);
-    const parts = 'session' in speaker ? speaker.parts : undefined;
-    if (parts) {
-      for (const warning of parts.fellBack) timeline({ kind: 'warning', warning });
-      timeline({ kind: 'tool', tool: partsLine(parts, setup, process.env), ms: 0, outcome: 'done' });
-    }
-    const stock = 'session' in speaker && pipelined;
-    const watched = nudged;
-    const finishSentence = setup.interruptions === 'finish-sentence';
-    let agentStoppedAt = 0;
-    const roomFirst = setup.roomFirst === true;
-    let answered = !roomFirst;
-    let signalAt = 0;
-    let legAt = 0;
-    let legJoined: () => void = () => undefined;
-    const session = new voice.AgentSession(
-      'session' in speaker
-        ? stock && finishSentence
-          ?
-            { ...speaker.session, turnHandling: { ...speaker.session.turnHandling, interruption: { enabled: false, discardAudioIfUninterruptible: false } } }
-          : speaker.session
-        : { llm: speaker.model, turnDetection: 'realtime_llm' },
-    );
-    let closed = false;
-    session.on(voice.AgentSessionEventTypes.Close, () => {
-      closed = true;
-    });
-    let callerCame = false;
-    const beating = setInterval(() => {
-      const present = [...ctx.room.remoteParticipants.values()].some(caller);
-      callerCame ||= present;
-      if (closed || handedOver || (callerCame && !present) || Date.now() - lastSentAt < ALIVE_MS - ALIVE_TICK_MS) return;
-      void send({ event: 'alive' }).catch(() => undefined);
-    }, ALIVE_TICK_MS);
-    void send({ event: 'alive' }).catch(() => undefined);
-    ctx.addShutdownCallback(() => Promise.resolve(clearInterval(beating)));
-    const stopSpeaking = async (): Promise<void> => {
-      if (closed) return;
-      try {
-        await session.interrupt({ force: true }).await;
-      } catch {
-      }
-    };
-    const safely =
-      <A extends unknown[]>(work: (...args: A) => void) =>
-      (...args: A): void => {
-        if (closed) return;
-        try {
-          work(...args);
-        } catch (error) {
-          timeline({ kind: 'error', error: (error instanceof Error ? error.message : String(error)).slice(0, 500) });
-        }
-      };
-    let handoverAsked = false;
-    let handingOver: Promise<boolean> | null = null;
-    const freshAgent = (ms: number) =>
-      new Promise<boolean>((resolve) => {
-        const up = () => [...ctx.room.remoteParticipants.values()].some((p) => p.kind === ParticipantKind.AGENT && p.trackPublications.size > 0);
-        if (up()) {
-          resolve(true);
-          return;
-        }
-        const check = () => {
-          if (up()) done(true);
-        };
-        const timer = setTimeout(() => done(false), ms);
-        const done = (to: boolean) => {
-          clearTimeout(timer);
-          ctx.room.off(RoomEvent.TrackPublished, check);
-          resolve(to);
-        };
-        ctx.room.on(RoomEvent.TrackPublished, check);
-      });
-    const handOver = (): Promise<boolean> => {
-      handingOver ??= (async () => {
-        if (!HANDOVER || ending || closed) return false;
-        const asked = await send({ event: 'handover' }).catch((): Record<string, unknown> => ({}));
-        if ((asked['result'] as { handedOver?: unknown } | undefined)?.handedOver !== true) return false;
-        handoverAsked = true;
-        timeline({ kind: 'warning', warning: 'The voice worker is shutting down: the call is being handed to a fresh one.' });
-        if (!(await freshAgent(HANDOVER_WAIT_MS))) {
-          timeline({ kind: 'warning', warning: `No fresh voice agent was in the room within ${HANDOVER_WAIT_MS / 1000} s; it picks the call up when it joins.` });
-          return false;
-        }
-        handedOver = true;
-        ending = true;
-        await stopSpeaking();
-        if (!closed) session.input.setAudioEnabled(false);
-        await Promise.race([Promise.allSettled([...pending]), new Promise((resolve) => setTimeout(resolve, 1_500))]);
-        return true;
-      })();
-      return handingOver;
-    };
-    if (HANDOVER) {
-      const onTerm = () =>
-        void handOver().then((done) => {
-          if (done) ctx.shutdown('the call was handed to a fresh worker');
-        });
-      process.on('SIGTERM', onTerm);
-      ctx.addShutdownCallback(() => Promise.resolve(void process.off('SIGTERM', onTerm)));
-    }
-    let lastVoiceAt: number | null = null;
-    let callerLoudAt = 0;
-    let spoke = false;
-    let spokeAt = 0;
-    let wordsAt = 0;
-    const byeWatched = pipelined && setup.language.toLowerCase().startsWith('en');
-    let byeFrom = 0;
-    let byeAt = 0;
-    let byeBack = 0;
-    let byeSpoke = 0;
-    let loudSince: number | null = null;
-    let echoTail: ReturnType<typeof setTimeout> | undefined;
-    const hearCaller = (on: boolean) => {
-      if (stock) return;
-      if (on && (!answered || taking)) return;
-      if (session.input.audioEnabled !== on) session.input.setAudioEnabled(on);
-    };
-    const hear = (track: RemoteTrack | undefined, p: RemoteParticipant) => {
-      if (track?.kind !== TrackKind.KIND_AUDIO || !caller(p)) return;
-      if (p.kind === ParticipantKind.SIP && legAt === 0) {
-        legAt = Date.now();
-        legJoined();
-      }
-      void (async () => {
-        for await (const frame of new AudioStream(track, 16_000, 1)) {
-          let sum = 0;
-          for (const sample of frame.data) sum += sample * sample;
-          const rms = Math.sqrt(sum / frame.data.length);
-          if (rms > 650) callerLoudAt = Date.now();
-          if (rms > 650 && session.agentState !== 'speaking') lastVoiceAt = Date.now();
-          if (!answered) continue;
-          if (session.agentState === 'speaking' && !session.input.audioEnabled) {
-            loudSince = rms > BARGE_RMS ? (loudSince ?? Date.now()) : null;
-            if (loudSince !== null && Date.now() - loudSince >= BARGE_MS && opened) {
-              loudSince = null;
-              hearCaller(true);
-              timeline({ kind: 'tool', tool: 'barge-in', ms: 0, outcome: finishSentence ? 'heard; it finishes its sentence' : 'done' });
-              if (!finishSentence && !closed) void session.interrupt().await.catch(() => undefined);
-            }
-          } else {
-            loudSince = null;
-            if (!session.input.audioEnabled && session.agentState !== 'speaking' && rms > SPEECH_RMS) {
-              clearTimeout(echoTail);
-              hearCaller(true);
-            }
-          }
-        }
-      })().catch(() => undefined);
-    };
-    for (const p of ctx.room.remoteParticipants.values()) for (const pub of p.trackPublications.values()) hear(pub.track, p);
-    ctx.room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _publication, p: RemoteParticipant) => hear(track, p));
-    const answer = new Promise<boolean>((resolve) => {
-      if (answered) {
-        resolve(true);
-        return;
-      }
-      let settled = false;
-      let bound: ReturnType<typeof setTimeout> | undefined;
-      const answerTime = (said: unknown, heardAt: number): number => {
-        const at = typeof said === 'number' && Number.isFinite(said) ? Math.min(said, Date.now()) : null;
-        if (at !== null && heardAt - at <= ANSWER_CLOCK_SLACK_MS) return at;
-        timeline({ kind: 'warning', warning: at === null ? 'Placed room first: the answer came with no time of its own, so the worker counted from when it heard of it.' : `Placed room first: the answer's time was ${Math.round((heardAt - at) / 1000)} s before the worker heard of it (the API's clock and the worker's differ?), so the worker counted from when it heard.` });
-        return heardAt;
-      };
-      const settle = (to: boolean, how = '', said?: unknown, heardAt = Date.now()) => {
-        if (settled) return;
-        settled = true;
-        clearInterval(asking);
-        clearTimeout(bound);
-        if (to) {
-          const at = answerTime(said, heardAt);
-          answered = true;
-          signalAt = at;
-          if (callerLoudAt < at) callerLoudAt = 0;
-          if (lastVoiceAt !== null && lastVoiceAt < at) lastVoiceAt = null;
-          if (wordsAt < at) wordsAt = 0;
-          for (const line of heldLines.splice(0)) if (line.at >= at) tellSaid('user', line.text, line.at);
-          hearCaller(true);
-          timeline({ kind: 'tool', tool: 'answered (room first)', ms: legAt > 0 ? Math.max(0, at - legAt) : 0, outcome: `${how}, ${Math.max(0, Date.now() - at)} ms after`.slice(0, 40) });
-        }
-        resolve(to);
-      };
-      let inFlight = false;
-      const asking = setInterval(() => {
-        if (settled || inFlight) return;
-        inFlight = true;
-        void send({ event: 'answer-check' })
-          .then((data) => {
-            const result = data['result'] as { answered?: unknown; at?: unknown; ended?: unknown } | undefined;
-            if (result?.answered === true) settle(true, 'by asking', result.at);
-            else if (result?.ended === true) settle(false);
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            inFlight = false;
-          });
-      }, ANSWER_CHECK_MS);
-      const fromSignal = () => {
-        if (signals.ended) settle(false);
-        else if (signals.answer !== null) settle(true, 'by signal', signals.answer.at, signals.answer.heardAt);
-      };
-      onSignal.push(fromSignal);
-      fromSignal();
-      const ringSeconds = setup.ringSeconds;
-      legJoined = () => {
-        if (settled || ringSeconds === undefined || bound !== undefined) return;
-        const limit = (ringSeconds + ANSWER_WAIT_MARGIN_S) * 1000;
-        bound = setTimeout(() => {
-          if (settled) return;
-          void (async () => {
-            await send({ event: 'timeline', line: { at: new Date().toISOString(), kind: 'error', error: `Placed room first: no answer and no end came ${Math.round(limit / 1000)} s after the call's leg joined the room, so the room was closed with nothing said.` } }).catch(() => undefined);
-            await new RoomServiceClient(process.env['LIVEKIT_URL'] ?? '', process.env['LIVEKIT_API_KEY'] ?? '', process.env['LIVEKIT_API_SECRET'] ?? '').deleteRoom(room).catch((error: unknown) => reportError('closing the room', error, room));
-          })();
-          settle(false);
-        }, Math.max(0, limit - (Date.now() - legAt)));
-      };
-      if (legAt > 0) legJoined();
-      ctx.room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
-        if (p.kind === ParticipantKind.SIP) settle(false);
-      });
-      ctx.room.on(RoomEvent.Disconnected, () => settle(false));
-    });
-    session.on(voice.AgentSessionEventTypes.AgentStateChanged, (event) => {
-      clearTimeout(echoTail);
-      if (event.oldState === 'speaking') agentStoppedAt = Date.now();
-      if (event.newState !== 'speaking') {
-        echoTail = setTimeout(
-          safely(() => {
-            if (session.agentState !== 'speaking') hearCaller(true);
-          }),
-          ECHO_TAIL_MS,
-        );
-        return;
-      }
-      hearCaller(false);
-      spoke = true;
-      spokeAt = Date.now();
-      if (lastVoiceAt !== null) timeline({ kind: 'turn', latencyMs: Date.now() - lastVoiceAt });
-      lastVoiceAt = null;
-    });
-    const canSay = 'session' in speaker;
-    const ours = (text: string) => (setup.ownLines ? [...setup.ownLines.lines, BYE_NOW, TIME_UP].filter((line) => text.includes(line)) : []);
-    const speak = (text: string, interruptible: boolean) => {
-      const own = ours(text);
-      const how = own.length > 0 && setup.ownLines ? `, word for word except ${own.map((l) => `"${l}"`).join(' and ')}, which you say in the caller's language (${setup.ownLines.language} until they have spoken)` : ', word for word';
-      return canSay ? session.say(text, { allowInterruptions: interruptible }) : session.generateReply({ instructions: `Say only this${how}, then stop and wait for their answer: "${text}"`, allowInterruptions: interruptible });
-    };
-    let opened = false;
-    let openedAt = 0;
-    let opening = false;
-    let openingAudio: Awaited<ReturnType<typeof premade>> | null = null;
-    let writing: AbortController | null = null;
-    let written: Promise<void> = Promise.resolve();
-    const sayOpening = (): void => {
-      if (opened || opening || machine || ending || closed) return;
-      opening = true;
-      openingAsked = true;
-      session.clearUserTurn();
-      void (async () => {
-        await stopSpeaking();
-        if (writing) await Promise.race([written, new Promise((resolve) => setTimeout(resolve, OPENING_WAIT_MS))]);
-        if (writing) {
-          writing.abort();
-          writing = null;
-          timeline({ kind: 'warning', warning: `The opening was not written from the instructions in time, so the call opened with "${setup.openingFromPrompt?.line ?? setup.opening}".` });
-        }
-        const said = openingAudio ? session.say(setup.opening, { audio: ReadableStream.from(openingAudio), allowInterruptions: false }) : speak(setup.opening, false);
-        await said.waitForPlayout();
-        opened = true;
-        openedAt = Date.now();
-        if (agent instanceof PipelineAgent) agent.held = false;
-        timeline({ kind: 'tool', tool: 'opening', ms: openedAt - joinedAt, outcome: said.interrupted ? 'cut' : 'said' });
-      })().catch((error: unknown) => timeline({ kind: 'error', error: `The opening could not be said: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500) }));
-    };
-    let openingAsked = false;
-    let machine = false;
-    session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
-      if (!answered) return;
-      if (event.newState === 'speaking' && session.agentState !== 'speaking') lastVoiceAt = Date.now();
-      if (event.newState === 'listening' && !spoke && !openingAsked && !machine && !ending && setup.direction === 'outbound' && !(agent instanceof PipelineAgent)) {
-        openingAsked = true;
-        setTimeout(
-          safely(() => {
-            if (!spoke) sayOpening();
-          }),
-          1_000,
-        );
-      }
-    });
-    session.on(voice.AgentSessionEventTypes.Error, (event) => {
-      const e: unknown = event.error;
-      const inner: unknown = typeof e === 'object' && e !== null && 'error' in e ? e.error : null;
-      const error = e instanceof Error ? e.message : inner instanceof Error ? inner.message : 'An error in the call session.';
-      if (error.startsWith('1 CANCELLED')) return;
-      timeline({ kind: 'error', error: error.slice(0, 500) });
-    });
-    session.on(voice.AgentSessionEventTypes.FunctionToolsExecuted, () => {
-      if (!watched || ending) return;
-      const answeredAt = Date.now();
-      setTimeout(
-        safely(() => {
-          if (!ending && spokeAt < answeredAt && session.agentState === 'listening') session.generateReply({ instructions: 'Tell the caller what you just found or did, then carry on with the call.' });
-        }),
-        2_500,
-      );
-    });
-    session.on(voice.AgentSessionEventTypes.ConversationItemAdded, (event) => {
-      const item = event.item;
-      if (item.type !== 'message') return;
-      const text = (item.textContent ?? '').replace(/<[^<>]*>|\{[^{}]*\}|\[[^[\]]*\]/g, ' ').replace(/([A-Za-z]{2}[.!?,])(?=[A-Za-z0-9])/g, '$1 ').replace(/\s+/g, ' ').trim();
-      if (text === '' || (item.role !== 'user' && item.role !== 'assistant')) return;
-      if (machine && item.role === 'assistant') return;
-      if (!answered && item.role === 'user') {
-        heldLines.push({ text, at: item.createdAt });
-        return;
-      }
-      if (byeWatched && item.role === 'assistant') {
-        if (!item.interrupted && !ending && toolsRunning === 0 && endsWithGoodbye(text)) {
-          byeFrom = item.createdAt;
-          byeAt = Date.now();
-          byeBack = 0;
-          byeSpoke = 0;
-        } else byeAt = 0;
-      } else if (byeAt > 0 && item.role === 'user') {
-        if (isFarewell(text)) byeBack = Date.now();
-        else byeAt = 0;
-      }
-      tellSaid(item.role === 'user' ? 'user' : 'model', text, item.createdAt);
-    });
-    ctx.room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
-      if (caller(p) && answered) report({ event: 'participant-left', identity: p.identity, kind: p.kind === ParticipantKind.SIP ? 'phone' : 'web' });
-    });
+
     ctx.addShutdownCallback(async () => {
-      if (HANDOVER && !ending) await handOver();
-      if (ending || handoverAsked || !answered || ![...ctx.room.remoteParticipants.values()].some(caller)) return;
+      if (ending || handedOver || closed || answeredAt === 0 || people().length === 0) return;
       ending = true;
-      timeline({ kind: 'error', error: 'The call was stopped on our side (the voice worker shut down); the caller heard an apology.' });
-      const sorry = session.generateReply({ instructions: `Say only this, word for word: "${STOPPED_APOLOGY}"`, allowInterruptions: false });
-      await Promise.race([sorry.waitForPlayout(), new Promise((resolve) => setTimeout(resolve, 6_000))]).catch(() => undefined);
-    });
-    ctx.addShutdownCallback(async () => {
-      if (handoverAsked) return;
-      await send({ event: 'room-finished' }).catch((error: unknown) => reportError("sending the call's room-finished event", error, room));
+      timeline({ kind: 'error', error: 'The call ended because the voice worker shut down on our side.' });
+      await Promise.race([sayStopped(), sleep(APOLOGY_MS)]).catch(() => undefined);
     });
 
-    let joinedAt = Date.now();
-    const here = (p: RemoteParticipant) => caller(p) && !(p.kind === ParticipantKind.SIP && ['dialing', 'ringing'].includes(p.attributes['sip.callStatus'] ?? ''));
-    const joined = new Promise<void>((resolve) => {
-      if ([...ctx.room.remoteParticipants.values()].some(here)) resolve();
-      const arrived = (p: RemoteParticipant) => {
-        if (roomFirst || !here(p)) return;
-        joinedAt = Date.now();
-        resolve();
-      };
-      ctx.room.on(RoomEvent.ParticipantConnected, arrived);
-      ctx.room.on(RoomEvent.ParticipantAttributesChanged, (_changed, p) => arrived(p as RemoteParticipant));
-    });
-
-    const SLOW_FIRST_TOKEN_MS = 2_500;
-    let slowSaid = '';
-    type Stages = { end: number; final: number; commit: number; speechId: string | undefined; eot: string; draft: string; tokens: number[]; audible?: number; waiting?: number; still?: boolean; tools: string[]; sent: boolean };
-    let stages: Stages | null = null;
-    let eot = '';
-    let drafts = 0;
-    const speechMade = new Map<string, number>();
-    const sendStages = () => {
-      const s = stages;
-      if (!s || s.sent) return;
-      s.sent = true;
-      const at = (t: number | undefined) => (t === undefined ? '-' : String(Math.round(t - s.end)));
-      const tokens = s.tokens.length > 1 ? `token ${at(s.tokens[0])}, last round ${at(s.tokens.at(-1))}` : `token ${at(s.tokens[0])}`;
-      const text = `stages: final ${at(s.final)}, eot ${s.eot || '-'}, commit ${at(s.commit)}, ${s.draft}, ${tokens}, audible ${at(s.audible)}${s.waiting === undefined ? '' : `, waiting ${at(s.waiting)}`}${s.tools.length ? `, ${s.tools.join(', ')}` : ''}`;
-      timeline({ kind: 'tool', tool: text.slice(0, 200), ms: s.audible === undefined ? 0 : Math.max(0, Math.round(s.audible - s.end)), outcome: s.audible === undefined ? 'no reply heard' : 'done' });
-    };
-    if (stock) {
-      session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
-        speechMade.set(event.speechHandle.id, Date.now());
-        if (event.source === 'generate_reply') drafts++;
-      });
-      session.on(voice.AgentSessionEventTypes.EotPrediction, (event) => {
-        eot = `${event.probability.toFixed(2)}/${event.threshold.toFixed(2)} at ${Math.round(event.delayMs)}`;
-      });
-      session.on(
-        voice.AgentSessionEventTypes.MetricsCollected,
-        safely((event: voice.MetricsCollectedEvent) => {
-          const m = event.metrics;
-          if (m.type === 'eou_metrics') {
-            sendStages();
-            const end = m.lastSpeakingTimeMs > 0 ? m.lastSpeakingTimeMs : Date.now() - m.endOfUtteranceDelayMs;
-            const commit = end + m.endOfUtteranceDelayMs;
-            const made = m.speechId === undefined ? undefined : speechMade.get(m.speechId);
-            const thrown = Math.max(0, drafts - 1);
-            const draft = made !== undefined && made < commit - 20 ? `draft used ${Math.round(commit - made)} early` : 'new reply';
-            stages = { end, final: end + m.transcriptionDelayMs, commit, speechId: m.speechId, eot, draft: thrown > 0 ? `${draft}, ${thrown} thrown away` : draft, tokens: [], tools: [], sent: false };
-            eot = '';
-            drafts = 0;
-          }
-          if (m.type === 'llm_metrics' && stages && m.speechId === stages.speechId && !m.cancelled && m.ttftMs > 0) stages.tokens.push(m.timestamp - m.durationMs + m.ttftMs);
-          if (m.type === 'llm_metrics' && m.ttftMs > SLOW_FIRST_TOKEN_MS) {
-            const slow = `${m.promptTokens}:${m.completionTokens}:${m.totalTokens}`;
-            if (slow === slowSaid) return;
-            slowSaid = slow;
-            const thought = Math.max(0, m.totalTokens - m.promptTokens - m.completionTokens);
-            timeline({ kind: 'warning', warning: `The model took ${Math.round(m.ttftMs)} ms to start (${Math.round(m.durationMs)} ms in all${m.cancelled ? ', cancelled' : ''}): prompt ${m.promptTokens} tokens (${m.promptCachedTokens} cached), reply ${m.completionTokens}, thinking ${thought}.` });
-          }
-        }),
-      );
-      toolDone = (name, ms) => {
-        stages?.tools.push(`${name} ${ms}`);
-      };
+    const at = await answer;
+    if (at === null) {
+      ending = true;
+      ctx.shutdown('the call ended before the person answered');
+      return;
     }
-    const heardGreeting = (): boolean => machine;
-    session.on(
-      voice.AgentSessionEventTypes.UserInputTranscribed,
-      safely((event: voice.UserInputTranscribedEvent) => {
-        if (event.transcript.trim() !== '') wordsAt = Date.now();
-      }),
-    );
-    const agent =
-      engineId === 'gemini-planner'
-        ? new voice.Agent({
-            instructions: `${setup.instructions}\n\n${TALKER_RULES}`,
-            tools: [plannerTool({ instructions: setup.instructions, tools: setup.tools, run: runTool, heard: () => heard, timeline, project: engine.project, env: process.env }), endCall],
-            chatCtx: historyOf(setup),
-          })
-        : Object.assign(new PipelineAgent({ instructions: setup.instructions, tools, chatCtx: historyOf(setup) }), {
-            machine: heardGreeting,
-            answeredAt: () => (!roomFirst ? 0 : answered ? signalAt : Number.POSITIVE_INFINITY),
-            byeSince: () => (ending || byeAt === 0 ? 0 : byeFrom),
-          });
-    if ((!answered || taking) && !stock) session.input.setAudioEnabled(false);
-    await session.start({
-      agent,
-      room: ctx.room,
-      inputOptions: { ...(!onLiveKitCloud ? {} : { noiseCancellation: TelephonyBackgroundVoiceCancellation() }), ...(speaker.sampleRate === null ? {} : { audioSampleRate: speaker.sampleRate }) },
-      ...(speaker.sampleRate === null ? {} : { outputOptions: { audioSampleRate: speaker.sampleRate } }),
-    });
-
-    let waitingNow = false;
-    let replyHeardAt = 0;
-    const output = session.output.audio;
-    if (stock && output) {
-      const pass = output.captureFrame.bind(output);
-      output.captureFrame = (frame) => {
-        if (!waitingNow) {
-          let sum = 0;
-          for (const sample of frame.data) sum += sample * sample;
-          if (Math.sqrt(sum / Math.max(1, frame.data.length)) > 500) {
-            const now = Date.now();
-            replyHeardAt = now;
-            const s = stages;
-            if (s && s.audible === undefined && now > s.commit) {
-              s.audible = now;
-              setTimeout(safely(() => (stages === s ? sendStages() : undefined)), 4_000);
-            }
-          }
-        }
-        return pass(frame);
-      };
+    answeredAt = at;
+    if (closed) {
+      await startOver('The voice stopped before the call was answered, so a fresh one takes it.');
+      return;
     }
-    const voiceOut = stock && 'session' in speaker ? speaker.linesVoice : undefined;
-    let missedLine = false;
-    const lineMissed = (error: unknown): void => {
-      if (missedLine) return;
-      missedLine = true;
-      timeline({ kind: 'warning', warning: `A line made ahead (the opening or a waiting line) could not be made: the opening is made as it is said, and a wait whose line is missing gets "One moment." or nothing. ${error instanceof Error ? error.message : String(error)}`.slice(0, 500) });
-    };
-    const premakeOpening = (): void => {
-      if (voiceOut && setup.opening.trim() !== '' && !opening && !opened)
-        void premade(voiceOut, setup.opening)
-          .then((audio) => {
-            if (!opening && !opened) openingAudio = audio;
-          })
-          .catch(lineMissed);
-    };
-    const own = setup.openingFromPrompt;
-    const brain = agent instanceof PipelineAgent && 'session' in speaker && speaker.session.llm instanceof llm.LLM ? speaker.session.llm : null;
-    const brief = own && brain && setup.instructions.endsWith(own.heard) && setup.opening.endsWith(own.line) ? setup.instructions.slice(0, -own.heard.length) : null;
-    if (own && brain && brief !== null) {
-      const asked = Date.now();
-      const mine = new AbortController();
-      writing = mine;
-      written = (async () => {
-        const line = await openingFromPrompt(brain, brief, languageName(setup.language), own.line, mine.signal);
-        if (mine.signal.aborted || opened || closed) return;
-        if (line === null) throw new Error('the model gave no single short line');
-        writing = null;
-        if (line === own.line) return premakeOpening();
-        const said = `${setup.opening.slice(0, -own.line.length)}${line}`;
-        const instructions = `${brief}${own.heard.replace(`"${setup.opening}"`, () => `"${said}"`)}`;
-        setup.opening = said;
-        setup.instructions = instructions;
-        void agent.updateInstructions(instructions).catch(() => undefined);
-        timeline({ kind: 'tool', tool: 'opening written from the instructions', ms: Date.now() - asked, outcome: 'done' });
-        premakeOpening();
-      })().catch((error: unknown) => {
-        if (mine.signal.aborted) return;
-        writing = null;
-        timeline({ kind: 'warning', warning: `The opening could not be written from the instructions (${error instanceof Error ? error.message : String(error)}), so the call opens with "${own.line}".`.slice(0, 500) });
-        premakeOpening();
-      });
-    } else premakeOpening();
-    const lines = voiceOut ? waitingLines(voiceOut, `${engineId}|${parts ? mouthKey(parts, setup, process.env) : setup.voice}|${setup.language}`, setup.language, lineMissed) : null;
-    const sayWaiting = (id: string): Promise<void> | null => {
-      const line = lines?.take(id);
-      if (!line || closed) return null;
-      waitingNow = true;
-      return session
-        .say(line.text, { audio: line.audio, allowInterruptions: true, addToChatCtx: false })
-        .waitForPlayout()
-        .catch(() => undefined)
-        .finally(() => {
-          waitingNow = false;
-        });
-    };
-    if (lines) {
-      toolStarted = (name, input, started) => {
-        const turn = stages;
-        if (turn?.waiting !== undefined) return;
-        const silent = (since: number) => !ending && !machine && !closed && stages === turn && replyHeardAt < since && session.agentState !== 'speaking' && session.userState !== 'speaking';
-        setTimeout(
-          safely(() => {
-            if (toolsRunning === 0 || !silent(turn?.commit ?? started) || turn?.waiting !== undefined) return;
-            if (turn) turn.waiting = Date.now();
-            void sayWaiting(lineFor(name, input))?.then(() => {
-              const ended = Date.now();
-              setTimeout(
-                safely(() => {
-                  if (!silent(ended) || turn?.still === true) return;
-                  if (turn) turn.still = true;
-                  void sayWaiting('still');
-                }),
-                3_000,
-              );
-            });
-          }),
-          WAIT_LINE_AFTER_MS,
-        );
-      };
-    }
-    if (roomFirst) {
-      if (!(await answer)) {
-        ending = true;
-        ctx.shutdown('the call ended before the person answered');
-        return;
-      }
-      joinedAt = signalAt;
-    } else await joined;
-    const watchdog = setInterval(
-      safely(() => {
-        if (!watched || ending || !opened || lastVoiceAt === null || Date.now() - lastVoiceAt < STALL_MS || toolsRunning > 0 || session.agentState === 'speaking') return;
-        lastVoiceAt = null;
-        timeline({ kind: 'error', error: `No reply ${STALL_MS / 1000} s after the caller spoke; the agent was asked to answer.` });
-        void stopSpeaking().then(
-          safely(() => {
-            session.generateReply({ instructions: 'Answer what they just said, then carry on with the call.' });
-          }),
-        );
-      }),
-      1_000,
-    );
-    ctx.addShutdownCallback(() => Promise.resolve(clearInterval(watchdog)));
-    const reachedMachine = () => {
-      if (machine) return;
-      machine = true;
-      clearInterval(watchdog);
-      timeline({ kind: 'tool', tool: 'answering-machine-detection', ms: Date.now() - joinedAt, outcome: 'machine' });
-      void (async () => {
-        await stopSpeaking();
-        if (setup.voicemail !== null) {
-          if (canSay) await session.say(setup.voicemail, { allowInterruptions: false, addToChatCtx: false }).waitForPlayout();
-          else await session.generateReply({ instructions: `You reached voicemail and the beep has gone. Say this message word for word, then stop: "${setup.voicemail}"`, allowInterruptions: false }).waitForPlayout();
-          await send({ event: 'said', from: 'agent', text: setup.voicemail }).catch((error: unknown) => reportError("sending the voicemail's words to the transcript", error, room));
-        }
-        await send({ event: 'voicemail', category: 'machine-vm', left: setup.voicemail !== null, seconds: (Date.now() - joinedAt) / 1000 });
-      })().catch((error: unknown) => timeline({ kind: 'error', error: (error instanceof Error ? error.message : String(error)).slice(0, 500) }));
-    };
-    const machineSignalled = () => {
-      if (signals.machine && setup.direction === 'outbound' && !machine) reachedMachine();
-    };
-    onSignal.push(machineSignalled);
-    machineSignalled();
-    if (roomFirst) report({ event: 'live' });
+    showRuns(speaker.runs);
+    onStop = (why) => void stopFor(why, () => hangUp(sayStopped()));
+    if (setup.roomFirst === true) report({ event: 'live' });
     else await send({ event: 'live' });
-    let handedIn = false;
-    if (handingFrom !== undefined) {
-      await new Promise<void>((resolve) => {
-        if (!ctx.room.remoteParticipants.has(handingFrom.identity)) {
-          resolve();
-          return;
-        }
-        const timer = setTimeout(resolve, HANDOVER_TAKE_MS);
-        ctx.room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
-          if (p.identity !== handingFrom.identity) return;
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-      const told = await send({ event: 'history' }).catch((): Record<string, unknown> => ({}));
-      const lines = (told['result'] as { history?: { role: 'user' | 'assistant'; text: string }[] } | undefined)?.history ?? [];
-      if (lines.length > 0) {
-        const so = llm.ChatContext.empty();
-        for (const line of lines) so.addMessage({ role: line.role, content: line.text });
-        await agent.updateChatCtx(so).catch(() => undefined);
-      }
-      taking = false;
-      handedIn = true;
-      opened = true;
-      openedAt = Date.now();
-      openingAsked = true;
-      if (agent instanceof PipelineAgent) agent.held = false;
-      hearCaller(true);
-      timeline({ kind: 'tool', tool: 'took the call over', ms: Math.max(0, Date.now() - joinedAt), outcome: 'done' });
-      if (lines.at(-1)?.role === 'user' && !closed) session.generateReply();
-    }
-    if (!handedIn) {
-      if (setup.direction === 'outbound' && (agent instanceof PipelineAgent || roomFirst)) {
-        const liveAt = roomFirst ? joinedAt : Date.now();
-        const due = () => (lastVoiceAt === null ? Date.now() - liveAt >= 700 : Date.now() - Math.max(lastVoiceAt, callerLoudAt) >= 350);
-        if (roomFirst && !spoke && due()) sayOpening();
-        const waiting = setInterval(
-          safely(() => {
-            if (spoke || openingAsked || machine || ending || closed) return clearInterval(waiting);
-            if (due()) {
-              clearInterval(waiting);
-              sayOpening();
-            }
-          }),
-          50,
-        );
-      } else {
-        if (setup.direction === 'outbound') await new Promise((resolve) => setTimeout(resolve, 1_000));
-        if (!openingAsked && !machine && (setup.direction === 'inbound' || (!spoke && lastVoiceAt === null))) sayOpening();
-      }
-    }
-    setTimeout(
-      safely(() => {
-      if (spoke || openingAsked || machine || ending) return;
-      timeline({ kind: 'error', error: `Nothing said ${Math.round((Date.now() - joinedAt) / 1000)} s after they joined (session ${session.agentState}); the opening is said now.` });
-      sayOpening();
-      }),
-      roomFirst ? Math.max(0, 2_500 - (Date.now() - joinedAt)) : 2_500,
-    );
-    let promptedAt = 0;
-    const listening = setInterval(
-      safely(() => {
-      const quiet = setup.silence;
-      if (!quiet || !opened || machine || ending || byeAt > 0 || toolsRunning > 0 || session.agentState !== 'listening') return;
-      if (wordsAt > agentStoppedAt) return;
-      const heardAt = Math.max(callerLoudAt, wordsAt);
-      if (promptedAt > 0 && heardAt > promptedAt) promptedAt = 0;
-      const since = Math.max(heardAt, agentStoppedAt, openedAt, promptedAt);
-      if (Date.now() - since < quiet.seconds * 1000 * (promptedAt > 0 ? 2 : 1)) return;
-      if (promptedAt === 0) {
-        promptedAt = Date.now();
-        timeline({ kind: 'tool', tool: 'silence', ms: Date.now() - since, outcome: 'prompted' });
-        speak(quiet.prompt, true);
-        return;
-      }
-      timeline({ kind: 'tool', tool: 'silence', ms: Date.now() - since, outcome: 'goodbye' });
-      speak(quiet.goodbye, false);
-      void hangUp(3_000);
-      }),
-      1_000,
-    );
-    ctx.addShutdownCallback(() => Promise.resolve(clearInterval(listening)));
-    const byeWatch = setInterval(
-      safely(() => {
-        if (byeAt === 0) return;
-        if (ending || machine || closed || toolsRunning > 0 || Date.now() - byeAt > BYE_LONGEST_MS) {
-          byeAt = 0;
-          return;
-        }
-        if (session.agentState === 'speaking') {
-          byeSpoke = Date.now();
-          return;
-        }
-        if (session.userState === 'speaking' || wordsAt > (byeBack > 0 ? byeBack + 500 : byeAt)) return;
-        if (Date.now() - Math.max(byeAt, byeBack, wordsAt, byeSpoke) < (byeBack > 0 ? BYE_AFTER_THEIRS_MS : BYE_WAIT_MS)) return;
-        byeAt = 0;
-        timeline({ kind: 'tool', tool: 'end_call', ms: 0, outcome: byeBack > 0 ? 'by the code: both said goodbye' : 'by the code after its goodbye' });
-        void hangUp(0);
-      }),
-      200,
-    );
-    ctx.addShutdownCallback(() => Promise.resolve(clearInterval(byeWatch)));
+
+    const reachedMachine = async (): Promise<void> => {
+      machine = true;
+      session.input.setAudioEnabled(false);
+      timeline({ kind: 'tool', tool: 'answering-machine-detection', ms: Date.now() - answeredAt, outcome: 'machine' });
+      if (setup.voicemail === null) await stopSpeaking();
+      const left = setup.voicemail !== null && (await sayOver(setup.voicemail));
+      if (left) await send({ event: 'said', from: 'agent', text: setup.voicemail }).catch((error: unknown) => reportError("sending the voicemail's words to the transcript", error, name));
+      await send({ event: 'voicemail', category: 'machine-vm', left, seconds: (Date.now() - answeredAt) / 1_000 });
+    };
+    signals.watch(() => {
+      if (signals.machine && setup.direction === 'outbound' && !machine && !closed) void reachedMachine().catch((error: unknown) => timeline({ kind: 'error', error: messageOf(error) }));
+    });
+
     if (setup.maxSeconds !== undefined) {
-      const longest = setTimeout(
-        safely(() => {
-        if (ending || machine) return;
-        timeline({ kind: 'warning', warning: `The call reached its longest length (${Math.round((setup.maxSeconds ?? 0) / 60)} min); the agent said goodbye.` });
-        void stopSpeaking().then(safely(() => void speak(TIME_UP, false)));
-        void hangUp(3_000);
-      }), Math.max(5_000, (setup.maxSeconds - 6) * 1000 - (Date.now() - joinedAt)));
+      const tooLong = (): void => {
+        if (machine || closed) return;
+        if (ending) {
+          longest = setTimeout(tooLong, 1_000);
+          return;
+        }
+        ending = true;
+        noted(`The call reached its longest length (${Math.round((setup.maxSeconds ?? 0) / 60)} min), so the agent ended it.`);
+        void hangUp(sayOver(TIME_UP));
+      };
+      let longest = setTimeout(
+        tooLong,
+        Math.max(5_000, (setup.maxSeconds - TIME_UP_S) * 1_000 - (Date.now() - answeredAt)),
+      );
       ctx.addShutdownCallback(() => Promise.resolve(clearTimeout(longest)));
     }
+
+    if (setup.direction === 'outbound' && !resumed) while (caller.talking || (caller.stoppedAt < answeredAt && Date.now() - answeredAt < HELLO_MS)) await sleep(50);
+    if (machine || ending || closed) return;
+
+    if (!live) session.input.setAudioEnabled(true);
+    let opening: voice.SpeechHandle;
+    const notice = setup.greets?.notice ?? '';
+    if (!setup.greets) opening = say(setup.opening, false);
+    else if (live) opening = session.generateReply({ instructions: notice === '' ? GREET : `Say this first, word for word: "${notice}" Then: ${GREET}` });
+    else {
+      if (notice !== '') say(notice, false);
+      opening = session.generateReply({ instructions: GREET, allowInterruptions: false });
+    }
+    await toItsEnd(opening);
+    if (machine || closed) return;
+    opened = true;
+    watchSilence();
+    session.input.setAudioEnabled(true);
+    timeline({ kind: 'tool', tool: 'opening', ms: Date.now() - answeredAt, outcome: spokeAt === 0 ? 'not heard' : opening.interrupted ? 'cut' : 'said' });
   },
 });

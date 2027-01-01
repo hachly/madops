@@ -95,6 +95,7 @@ pub static CONVERSATION: ObjectSpec = ObjectSpec {
         col("unreadCount", "unread_count"),
         col("assigneeId", "assignee_id"),
         col("suggestedReply", "suggested_reply"),
+        col("suggestedAfter", "suggested_after"),
         fixed("postId", "post_id"),
         typed("deletedAt", "deleted_at", Time),
     ],
@@ -108,7 +109,6 @@ pub static CONVERSATION_SUMMARY: ObjectSpec = ObjectSpec {
         typed("lastActivityAt", "last_activity_at", Time),
         col("channel", "channel"),
         col("channelAccountId", "channel_account_id"),
-        typed("awaitingReplySince", "awaiting_reply_since", Time),
     ],
 };
 

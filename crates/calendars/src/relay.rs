@@ -38,17 +38,20 @@ pub fn outside_seam(provider: &str) -> Seam {
     define_seam(&format!("calendars.outside.{provider}"), &METHODS, SeamRules { handles: Some(handles), ..SeamRules::default() })
 }
 
-pub const OUTSIDE_NOTICE: &str = "calendars.outside.notice";
-
 pub(crate) async fn install(platform: Platform) -> Result<(), Error> {
     use madops_base::seams::calendar_providers::{RELAY_CALENDARS, add_relay_outside_part, outside_notice_receiver, put_outside_either};
     use madops_base::seams::declared::platform::{RelayProvider, require_relay_link};
+    #[cfg(feature = "harness")]
+    use madops_base::seams::declared::platform::starts_relayed;
     use madops_base::seams::declared::relay::add_relay_event_receiver;
     use madops_base::seams::relay::{SignInFinish, SignInHandle, relay_connector_of, relay_sign_in};
 
     #[cfg(feature = "harness")]
     if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
-        return crate::bridge_fakes(&platform, bridge).await;
+        crate::bridge_fakes(&platform, bridge).await?;
+        if !starts_relayed(&platform.seams, RelayProvider::Networks).await? {
+            return Ok(());
+        }
     }
     let seams = &platform.seams;
     let connector = relay_connector_of(seams)?;
@@ -175,7 +178,7 @@ impl OutsideProvider for RelayOutsideProvider {
         Ok(Connected {
             meet_account: None,
             account: via_relay(&signed.handle),
-            calendars: signed.accounts.iter().map(|a| OutsideCalendar { id: a.reference.clone(), name: a.name.clone() }).collect(),
+            calendars: signed.accounts.iter().map(|a| OutsideCalendar { id: a.reference.clone(), name: a.name.clone(), own: true }).collect(),
             direction: Some(Direction { version: signed.direction.version, given_at: signed.direction.given_at.clone() }),
         })
     }

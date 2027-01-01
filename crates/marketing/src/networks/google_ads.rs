@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ use super::google_ad_leads::{CAMPAIGN_FORMS, CONVERSATIONS, LOCAL_LEADS, SUBMISS
 use super::grants::{GrantPlace, KeepInput, Opened, RefreshPolicy, Tokens, fingerprint};
 use super::http::{Answer, Call, CallError, Caller, Method, Trouble, TroubleKind, cut, kind_of, later_refusal, num, obj, plain, refusal_of, retry_after, str, thrown_of, trouble};
 use super::live::{AdDeps, AppCredentials, Ordered};
+use crate::marketing::ads::conversions::NO_DATASET;
 use crate::objects::{js_number_value, js_trim};
 use crate::providers::{Net, Provider, Thrown};
 
@@ -61,6 +62,7 @@ fn rules(creates_paused: bool) -> Value {
         "headlines": { "min": 3, "max": 15 },
         "texts": { "min": 2, "max": 4 },
         "needsLink": true,
+        "search": true,
         "createsPaused": creates_paused,
     })
 }
@@ -313,11 +315,16 @@ fn bidding_operation(bidding: Option<&Value>) -> R<(Map<String, Value>, &'static
     Ok((fields, mask))
 }
 
-fn campaign_delivery(status: &str, serving: &str) -> &'static str {
-    if status == "REMOVED" || serving == "ENDED" {
-        return "ended";
+fn campaign_delivery(status: &str, serving: &str, customer: &str) -> (&'static str, Option<&'static str>) {
+    match (status, serving, customer) {
+        ("REMOVED", ..) => ("ended", None),
+        (_, "ENDED", _) => ("ended", Some("Its end date passed.")),
+        ("PAUSED", ..) => ("paused", None),
+        (_, _, "CANCELED") => ("held", Some("The ad account is cancelled at Google, so none of its ads show. It can be reactivated in Google Ads.")),
+        (_, _, "CLOSED") => ("held", Some("The ad account is closed for good at Google, so none of its ads show.")),
+        (_, "SUSPENDED", _) | (_, _, "SUSPENDED") => ("held", Some("Google suspended the ad account, so none of its ads show. Google Ads says why and what settles it.")),
+        _ => ("active", None),
     }
-    if status == "PAUSED" { "paused" } else { "active" }
 }
 
 fn group_delivery(status: &str) -> &'static str {
@@ -327,11 +334,13 @@ fn group_delivery(status: &str) -> &'static str {
     if status == "PAUSED" { "paused" } else { "active" }
 }
 
-fn ad_delivery(status: &str, approval: &str) -> &'static str {
+fn ad_delivery(status: &str, summary: &Map<String, Value>) -> &'static str {
+    let said = |key: &str| summary.get(key).and_then(|v| str(v)).unwrap_or("");
+    let approval = said("approvalStatus");
     if status == "REMOVED" {
         return "ended";
     }
-    if approval == "DISAPPROVED" {
+    if approval == "DISAPPROVED" && !matches!(said("reviewStatus"), "REVIEW_IN_PROGRESS" | "UNDER_APPEAL") {
         return "rejected";
     }
     if status == "PAUSED" {
@@ -416,7 +425,8 @@ fn failure(answer: &Answer, what: &str) -> Trouble {
             return Trouble::new(TroubleKind::Revoked, format!("{LABEL} no longer accepts this sign-in ({said}). Connect it again.")).with_code(Some(oauth.clone())).with_retry_after(later);
         }
         if answer.status == 429 || answer.status >= 500 {
-            return Trouble::new(TroubleKind::Unavailable, format!("Google's sign-in is busy or down: {said}")).with_code(Some(oauth.clone())).with_retry_after(later);
+            let kind = if answer.status == 429 { TroubleKind::Throttled } else { TroubleKind::Unavailable };
+            return Trouble::new(kind, format!("Google's sign-in is busy or down: {said}")).with_code(Some(oauth.clone())).with_retry_after(later);
         }
         return Trouble::new(TroubleKind::Refused, format!("{LABEL} refused {what}: {said}")).with_code(Some(oauth.clone()));
     }
@@ -458,7 +468,7 @@ fn failure(answer: &Answer, what: &str) -> Trouble {
     }
     let joined = format!("{value} {status} {reason}");
     if joined.contains("RESOURCE_EXHAUSTED") || joined.contains("RESOURCE_TEMPORARILY_EXHAUSTED") || answer.status == 429 {
-        return made(TroubleKind::Unavailable, format!("{LABEL}'s limits were reached for now: {said}"), Some(later.unwrap_or(60)));
+        return made(TroubleKind::Throttled, format!("{LABEL}'s limits were reached for now: {said}"), Some(later.unwrap_or(60)));
     }
     if answer.status >= 500 || ["UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED"].contains(&status.as_str()) || family == "internalError" || value == "TRANSIENT_ERROR" {
         return made(TroubleKind::Unavailable, format!("{LABEL} failed on its side: {said}"), later);
@@ -482,7 +492,6 @@ struct Inner {
     customers: Mutex<HashMap<String, Customer>>,
     managers: Mutex<HashMap<String, String>>,
     countries: Mutex<HashMap<String, String>>,
-    actions: Mutex<HashMap<String, String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -729,38 +738,31 @@ impl Inner {
         Ok((campaign, budget, raw_params(obj(field(row, "adGroupAd").get("ad").unwrap_or(&Value::Null)).get("urlCustomParameters"))))
     }
 
-    async fn find_action(&self, access: &str, cid: &str) -> R<Option<String>> {
-        let rows = self
-            .search(
-                access,
-                cid,
-                "SELECT conversion_action.id FROM conversion_action WHERE conversion_action.type = 'UPLOAD_CLICKS' AND conversion_action.status = 'ENABLED' ORDER BY conversion_action.id LIMIT 1",
-                "reading the account's conversion actions",
-            )
-            .await?;
-        Ok(digits(field(first_row(&rows), "conversionAction").get("id")))
-    }
-
-    async fn conversion_action(&self, access: &str, cid: &str) -> R<String> {
-        if let Some(known) = lock(&self.actions).get(cid).cloned() {
-            return Ok(known);
-        }
-        let mut id = self.find_action(access, cid).await?;
-        if id.is_none() {
-            let operation = json!({ "conversionActionOperation": { "create": { "name": "madOps conversions", "type": "UPLOAD_CLICKS", "category": "DEFAULT", "status": "ENABLED" } } });
-            match self.mutate(access, cid, vec![operation], "making a conversion action").await {
-                Ok(made) => id = last_id(made.first().map(|m| field(m, "conversionActionResult")).and_then(|r| r.get("resourceName")).and_then(|v| str(v))),
-                Err(error) => {
-                    id = self.find_action(access, cid).await?;
-                    if id.is_none() {
-                        return Err(error);
-                    }
-                }
-            }
-        }
-        let Some(id) = id else { return Err(trouble(TroubleKind::Unavailable, format!("{LABEL} made no conversion action."))) };
-        lock(&self.actions).insert(cid.to_owned(), id.clone());
-        Ok(id)
+    async fn refuse_own_dates(&self, access: &str, cid: &str, campaign: &str, (start, end, places): (&Option<String>, &Option<String>, &Ordered<bool>), zone: &str) -> R<()> {
+        let dates = format!("SELECT campaign.id, campaign.start_date_time, campaign.end_date_time FROM campaign WHERE campaign.id = {campaign}");
+        let area = format!("SELECT campaign_criterion.location.geo_target_constant, campaign_criterion.negative FROM campaign_criterion WHERE campaign.id = {campaign} AND campaign_criterion.type IN ('LOCATION', 'PROXIMITY', 'LOCATION_GROUP') AND campaign_criterion.status != 'REMOVED'");
+        let (dates, area) = futures::try_join!(self.search(access, cid, &dates, "reading the campaign's dates"), self.search(access, cid, &area, "reading the campaign's area"))?;
+        let day = |at: &str| at.split([' ', 'T']).next().unwrap_or("").to_owned();
+        let held = |key: &str| field(first_row(&dates), "campaign").get(key).and_then(|v| str(v)).map(day).filter(|d| !d.starts_with("2037-12-3"));
+        let (starts, ends) = (held("startDateTime").filter(|d| *d > date_of(self.now(), zone)), held("endDateTime"));
+        let mut there: Vec<(String, bool)> = area
+            .iter()
+            .map(|r| field(r, "campaignCriterion"))
+            .map(|c| (field(c, "location").get("geoTargetConstant").and_then(|v| str(v)).unwrap_or("").to_owned(), c.get("negative") == Some(&Value::Bool(true))))
+            .collect();
+        let mut here: Vec<(String, bool)> = places.iter().map(|(geo, negative)| (geo.to_owned(), *negative)).collect();
+        there.sort();
+        here.sort();
+        let (what, it) = if start.as_deref().map(day) != starts {
+            ("start", starts.unwrap_or_else(|| "already begun".into()))
+        } else if end.is_some() && end.as_deref().map(day) != ends {
+            ("end", ends.unwrap_or_else(|| "open".into()))
+        } else if !here.is_empty() && here != there {
+            ("area", "not this one".into())
+        } else {
+            return Ok(());
+        };
+        Err(refuse(format!("The {what} is the whole Ad campaign's there: {it}. Give this Ad set the same {what}, or put it in a new Ad campaign.")))
     }
 
     fn destination_of(&self, cid: &str, product: &str) -> Value {
@@ -773,7 +775,7 @@ impl Inner {
         Value::Object(out)
     }
 
-    async fn ingest(&self, access: &str, cid: &str, list: &str, people: &Value) -> R<()> {
+    async fn ingest(&self, access: &str, cid: &str, list: &str, people: &Value, agreed: bool) -> R<()> {
         let mut members = Vec::new();
         for person in people.as_array().into_iter().flatten() {
             let ids = identifiers_of(person);
@@ -784,15 +786,37 @@ impl Inner {
         let mut at = 0;
         while at < members.len() {
             let chunk = &members[at..members.len().min(at + MEMBERS_PER_CALL)];
-            let body = json!({
+            let mut body = json!({
                 "destinations": [self.destination_of(cid, list)],
                 "audienceMembers": chunk,
-                "consent": consent(),
                 "encoding": "HEX",
                 "termsOfService": { "customerMatchTermsOfServiceStatus": "ACCEPTED" },
             });
+            if agreed {
+                body["consent"] = consent();
+            }
             self.call(json_call(Method::Post, format!("{DATA_MANAGER}/audienceMembers:ingest"), bearer(access), body, 120_000), "sending the audience's people").await?;
             at += MEMBERS_PER_CALL;
+        }
+        Ok(())
+    }
+
+    async fn take_out(&self, access: &str, cid: &str, list: &str, people: &Value, leaving: &Value) -> R<()> {
+        let there: HashSet<String> = people.as_array().into_iter().flatten().flat_map(identifiers_of).map(|id| id.to_string()).collect();
+        let members: Vec<Value> = leaving
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|person| {
+                let shared = |id: &Value| person["shared"].as_array().is_some_and(|all| all.iter().any(|hash| *hash == id["emailAddress"] || *hash == id["phoneNumber"]));
+                identifiers_of(person).into_iter().filter(|id| !there.contains(&id.to_string()) && !shared(id)).collect::<Vec<_>>()
+            })
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| json!({ "userData": { "userIdentifiers": ids } }))
+            .collect();
+        for chunk in members.chunks(MEMBERS_PER_CALL) {
+            let body = json!({ "destinations": [self.destination_of(cid, list)], "audienceMembers": chunk, "encoding": "HEX" });
+            self.call(json_call(Method::Post, format!("{DATA_MANAGER}/audienceMembers:remove"), bearer(access), body, 120_000), "taking people out of the audience").await?;
         }
         Ok(())
     }
@@ -819,6 +843,9 @@ impl Inner {
         result.unwrap_or_else(|error| refusal_of(&error, LABEL))
     }
 }
+
+const NOT_COUNTED: &str = "Sent without a recorded yes, so Google won't count it.";
+const MAYBE_NOT_COUNTED: &str = "Sent without a recorded yes, so Google may not count it.";
 
 fn consent() -> Value {
     json!({ "adUserData": "CONSENT_GRANTED", "adPersonalization": "CONSENT_GRANTED" })
@@ -942,13 +969,27 @@ impl Inner {
         };
         let campaign_name = format!("customers/{cid}/campaigns/{}", campaign_ref.as_deref().unwrap_or("-2"));
         let group_name = format!("customers/{cid}/adGroups/{}", group_ref.as_deref().unwrap_or("-3"));
+        let start = start_of(spec["startsAt"].as_str().unwrap_or(""), &zone, self.now());
+        let end = spec["endsAt"].as_str().map(|e| end_of(e, &zone)).transpose()?;
+        let mut places: Ordered<bool> = Ordered::new();
+        if group_ref.is_none() {
+            let countries: Vec<String> = spec["targeting"]["countries"].as_array().into_iter().flatten().map(|c| c.as_str().unwrap_or("").to_owned()).collect();
+            for location in self.locations_of(&access, &cid, &countries).await? {
+                places.insert(location, false);
+            }
+            for place in spec["targeting"]["places"].as_array().into_iter().flatten() {
+                places.insert(place_resource(place["ref"].as_str().unwrap_or(""))?, place.get("exclude") == Some(&Value::Bool(true)));
+            }
+            if let Some(id) = &campaign_ref {
+                self.refuse_own_dates(&access, &cid, id, (&start, &end, &places), &zone).await?;
+            }
+        }
         let mut ops: Vec<Value> = Vec::new();
         if campaign_ref.is_none() {
             if spec["budget"]["kind"].as_str() != Some("daily") {
                 return Err(refuse(format!("{LABEL} takes a daily budget only; set the Ad campaign's budget per day.")));
             }
             let budget_name = format!("customers/{cid}/campaignBudgets/-1");
-            let start = start_of(spec["startsAt"].as_str().unwrap_or(""), &zone, self.now());
             let campaign_key = key_value(spec["campaign"]["key"].as_str().unwrap_or(""));
             let tail: String = campaign_key.chars().skip(campaign_key.chars().count().saturating_sub(12)).collect();
             ops.push(json!({ "campaignBudgetOperation": { "create": {
@@ -973,21 +1014,13 @@ impl Inner {
             if let Some(start) = start {
                 create.insert("startDateTime".into(), json!(start));
             }
-            if let Some(ends) = spec.get("endsAt").filter(|e| !e.is_null()) {
-                create.insert("endDateTime".into(), json!(end_of(ends.as_str().unwrap_or(""), &zone)?));
+            if let Some(end) = end {
+                create.insert("endDateTime".into(), json!(end));
             }
             ops.push(json!({ "campaignOperation": { "create": Value::Object(create) } }));
             let negatives = spec["campaign"]["negativeKeywords"].as_array().cloned().unwrap_or_default();
             for k in crate::ad_keywords::keyword_criteria(&negatives) {
                 ops.push(json!({ "campaignCriterionOperation": { "create": { "campaign": campaign_name, "negative": true, "keyword": { "text": k["text"], "matchType": k["matchType"].as_str().unwrap_or("").to_uppercase() } } } }));
-            }
-            let mut places: Ordered<bool> = Ordered::new();
-            let countries: Vec<String> = spec["targeting"]["countries"].as_array().into_iter().flatten().map(|c| c.as_str().unwrap_or("").to_owned()).collect();
-            for location in self.locations_of(&access, &cid, &countries).await? {
-                places.insert(location, false);
-            }
-            for place in spec["targeting"]["places"].as_array().into_iter().flatten() {
-                places.insert(place_resource(place["ref"].as_str().unwrap_or(""))?, place.get("exclude") == Some(&Value::Bool(true)));
             }
             for (geo, negative) in places.iter() {
                 let mut create = Map::new();
@@ -1067,7 +1100,11 @@ impl Inner {
         let mut ad_value = ad;
         ad_value.insert("urlCustomParameters".into(), params(&[(KEY, key_value(spec["key"].as_str().unwrap_or(""))), (AD_NAME, name_value(spec["name"].as_str().unwrap_or("")))]));
         ops.push(json!({ "adGroupAdOperation": { "create": { "adGroup": group_name, "status": if ad_paused { "PAUSED" } else { "ENABLED" }, "ad": Value::Object(ad_value) } } }));
-        let answers = self.mutate(&access, &cid, ops, "the ad").await?;
+        let lost = |why: &str| Ok(json!({ "ok": false, "unsure": "ad", "reason": format!("{LABEL} may have made the ad, but its answer was lost ({why}).") }));
+        let answers = match self.mutate(&access, &cid, ops, "the ad").await {
+            Err(error) if may_have_made(&error) => return lost(&error.to_string()),
+            answers => answers?,
+        };
         let named = |key: &str| answers.iter().find_map(|a| field(a, key).get("resourceName").and_then(|v| str(v)).map(str::to_owned));
         let lead_form_ref: Option<Value> = if lead_form.is_some() {
             last_id(named("assetResult").as_deref()).map(Value::String)
@@ -1078,7 +1115,7 @@ impl Inner {
         let made_group = group_ref.clone().or_else(|| last_id(named("adGroupResult").as_deref()));
         let reference = ad_ref_of_name(named("adGroupAdResult").as_deref());
         let (Some(lead_form_ref), Some(made_campaign), Some(made_group), Some(reference)) = (lead_form_ref, made_campaign, made_group, reference) else {
-            return Err(trouble(TroubleKind::Unavailable, format!("{LABEL} made the ad but did not answer its id; publish it again to take it up (nothing is sent twice).")));
+            return lost("no id in the answer");
         };
         let mut status = if ad_paused { "paused" } else { "in-review" };
         let mut reason: Option<String> = None;
@@ -1086,7 +1123,7 @@ impl Inner {
             .search(
                 &access,
                 &cid,
-                &format!("SELECT ad_group_ad.status, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.policy_topic_entries FROM ad_group_ad WHERE ad_group_ad.resource_name = 'customers/{cid}/adGroupAds/{reference}'"),
+                &format!("SELECT ad_group_ad.status, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.review_status, ad_group_ad.policy_summary.policy_topic_entries FROM ad_group_ad WHERE ad_group_ad.resource_name = 'customers/{cid}/adGroupAds/{reference}'"),
                 "reading the ad's review",
             )
             .await;
@@ -1094,7 +1131,7 @@ impl Inner {
             let a = field(first_row(&rows), "adGroupAd");
             let summary = obj(a.get("policySummary").unwrap_or(&Value::Null));
             let approval = summary.get("approvalStatus").and_then(|v| str(v)).unwrap_or("");
-            status = ad_delivery(a.get("status").and_then(|v| str(v)).unwrap_or(if ad_paused { "PAUSED" } else { "ENABLED" }), approval);
+            status = ad_delivery(a.get("status").and_then(|v| str(v)).unwrap_or(if ad_paused { "PAUSED" } else { "ENABLED" }), summary);
             reason = ad_reason(status, approval, summary);
         }
         Ok(json!({ "ok": true, "ref": reference, "status": status, "reason": reason, "leadFormRef": lead_form_ref, "campaignRef": made_campaign, "adSetRef": made_group }))
@@ -1364,11 +1401,11 @@ impl Inner {
         let today = date_of(self.now(), &time_zone);
         let from = add_days(&today, -(DAYS - 1));
         let campaign_query = format!(
-            "SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status, campaign.serving_status, {BIDDING_FIELDS}, campaign.start_date_time, campaign.end_date_time, campaign.url_custom_parameters, campaign.campaign_budget, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.period FROM campaign WHERE campaign.advertising_channel_type IN ('SEARCH', 'DISPLAY', 'LOCAL_SERVICES')"
+            "SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status, campaign.serving_status, customer.status, {BIDDING_FIELDS}, campaign.start_date_time, campaign.end_date_time, campaign.url_custom_parameters, campaign.campaign_budget, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.period FROM campaign WHERE campaign.advertising_channel_type IN ('SEARCH', 'DISPLAY', 'LOCAL_SERVICES')"
         );
         let group_query = format!("SELECT campaign.id, ad_group.id, ad_group.name, ad_group.status, ad_group.cpc_bid_micros, ad_group.url_custom_parameters FROM ad_group WHERE {CHANNELS}");
         let ad_query = format!(
-            "SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.status, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.policy_topic_entries, ad_group_ad.ad.url_custom_parameters, ad_group_ad.ad.name, ad_group_ad.ad.responsive_search_ad.headlines FROM ad_group_ad WHERE {CHANNELS}"
+            "SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.status, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.review_status, ad_group_ad.policy_summary.policy_topic_entries, ad_group_ad.ad.url_custom_parameters, ad_group_ad.ad.name, ad_group_ad.ad.responsive_search_ad.headlines FROM ad_group_ad WHERE {CHANNELS}"
         );
         let day_query = format!("SELECT ad_group.id, ad_group_ad.ad.id, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions FROM ad_group_ad WHERE segments.date BETWEEN '{from}' AND '{today}' AND {CHANNELS}");
         let (campaign_rows, group_rows, ad_rows, day_rows, campaign_keywords, group_keywords) = futures::try_join!(
@@ -1412,7 +1449,7 @@ impl Inner {
             let p = params_of(c.get("urlCustomParameters"));
             let goal = p.get(GOAL).filter(|g| OBJECTIVES.contains(&g.as_str())).cloned().unwrap_or_else(|| "traffic".into());
             let status = c.get("status").and_then(|v| str(v)).unwrap_or("").to_owned();
-            let delivery = campaign_delivery(&status, c.get("servingStatus").and_then(|v| str(v)).unwrap_or(""));
+            let (delivery, reason) = campaign_delivery(&status, c.get("servingStatus").and_then(|v| str(v)).unwrap_or(""), field(r, "customer").get("status").and_then(|v| str(v)).unwrap_or(""));
             let resource = format!("customers/{cid}/campaigns/{id}");
             let end = c.get("endDateTime").and_then(|v| str(v));
             let negatives: Vec<Value> = campaign_keywords.get(&id).cloned().unwrap_or_default().into_iter().map(|k| json!({ "text": k["text"], "matchType": k["matchType"] })).collect();
@@ -1425,7 +1462,7 @@ impl Inner {
                 "name": c.get("name").and_then(|v| str(v)).unwrap_or(""),
                 "objective": goal,
                 "status": delivery,
-                "reason": if delivery == "ended" && status != "REMOVED" { json!("Its end date passed.") } else { Value::Null },
+                "reason": reason,
                 "budget": budget_of(field(r, "campaignBudget"), &currency),
                 "updatedAt": later_of(changes.get(&resource), changes.get(budget_resource)),
             });
@@ -1490,7 +1527,7 @@ impl Inner {
             }
             let summary = field(a, "policySummary");
             let approval = summary.get("approvalStatus").and_then(|v| str(v)).unwrap_or("");
-            let delivery = if group.removed { "ended" } else { ad_delivery(status, approval) };
+            let delivery = if group.removed { "ended" } else { ad_delivery(status, summary) };
             let headlines = field(ad, "responsiveSearchAd").get("headlines").and_then(Value::as_array);
             let headline = headlines.and_then(|h| h.first()).map(obj).and_then(|h| h.get("text")).and_then(|v| str(v));
             kept_groups.insert(group_id.clone());
@@ -1584,7 +1621,7 @@ impl Inner {
         Ok(json!({ "ok": true, "ads": ads }))
     }
 
-    async fn create_audience(&self, token: &str, account_ref: &str, name: &str, people: &Value) -> R<Value> {
+    async fn create_audience(&self, token: &str, account_ref: &str, name: &str, people: &Value, agreed: bool) -> R<Value> {
         let access = self.access_of(token).await?;
         let cid = self.customer_id(account_ref)?;
         let body = json!({
@@ -1599,7 +1636,7 @@ impl Inner {
         let Some(reference) = digits(made.get("id")).or_else(|| last_id(made.get("name").and_then(|v| str(v)))) else {
             return Err(trouble(TroubleKind::Unavailable, format!("{LABEL} made no audience list.")));
         };
-        if let Err(error) = self.ingest(&access, &cid, &reference, people).await {
+        if let Err(error) = self.ingest(&access, &cid, &reference, people, agreed).await {
             let mut gone = Call::new(Method::Delete, format!("{list_url}/{reference}"));
             gone.headers = self.manager_headers(&access, &cid);
             gone.timeout_ms = Some(15_000);
@@ -1631,6 +1668,31 @@ impl Inner {
         Ok(json!({ "ok": true, "datasets": datasets }))
     }
 
+    async fn make_dataset(&self, token: &str, account_ref: &str, name: &str) -> R<Value> {
+        let access = self.access_of(token).await?;
+        let cid = self.customer_id(account_ref)?;
+        let find = || async {
+            let named = format!("SELECT conversion_action.id FROM conversion_action WHERE conversion_action.type = 'UPLOAD_CLICKS' AND conversion_action.status = 'ENABLED' AND conversion_action.name = '{}'", name.replace('\\', "\\\\").replace('\'', "\\'"));
+            let rows = self.search(&access, &cid, &named, "reading the account's conversion actions").await?;
+            Ok::<_, CallError>(digits(field(first_row(&rows), "conversionAction").get("id")))
+        };
+        let mut id = find().await?;
+        if id.is_none() {
+            let operation = json!({ "conversionActionOperation": { "create": { "name": name, "type": "UPLOAD_CLICKS", "category": "DEFAULT", "status": "ENABLED" } } });
+            match self.mutate(&access, &cid, vec![operation], "making a conversion action").await {
+                Ok(made) => id = last_id(made.first().map(|m| field(m, "conversionActionResult")).and_then(|r| r.get("resourceName")).and_then(|v| str(v))),
+                Err(error) => {
+                    id = find().await?;
+                    if id.is_none() {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        let Some(id) = id else { return Err(trouble(TroubleKind::Unavailable, format!("{LABEL} made no conversion action."))) };
+        Ok(json!({ "ok": true, "ref": id }))
+    }
+
     async fn create_source_audience(&self, token: &str, account_ref: &str, name: &str, source: &Value) -> R<Value> {
         match source["kind"].as_str() {
             Some("page") => return Ok(json!({ "ok": false, "reason": format!("{LABEL} has no page people engage with: make the audience from those who triggered a conversion action (website) instead.") })),
@@ -1658,16 +1720,16 @@ impl Inner {
         Ok(json!({ "ok": true, "ref": reference }))
     }
 
-    async fn replace_audience(&self, token: &str, account_ref: &str, reference: &str, people: &Value) -> R<Value> {
+    async fn replace_audience(&self, token: &str, account_ref: &str, reference: &str, people: &Value, leaving: &Value, agreed: bool) -> R<Value> {
         let access = self.access_of(token).await?;
         let cid = self.customer_id(account_ref)?;
         let list = id_ref(reference, "audience")?;
-        self.ingest(&access, &cid, &list, people).await?;
+        self.take_out(&access, &cid, &list, people, leaving).await?;
+        self.ingest(&access, &cid, &list, people, agreed).await?;
         Ok(json!({ "ok": true }))
     }
 
     async fn send_conversion(&self, token: &str, account_ref: &str, event: &Value) -> Value {
-        let dataset = event.get("datasetRef");
         let sent: R<Value> = async {
             let access = self.access_of(token).await?;
             let cid = self.customer_id(account_ref)?;
@@ -1679,10 +1741,8 @@ impl Inner {
             let Some(at) = event["at"].as_str().and_then(date_parse) else {
                 return Ok(json!({ "ok": false, "reason": format!("{LABEL} needs the conversion's time as a date and time.") }));
             };
-            let action = match dataset {
-                Some(reference) => id_ref_value(reference, "conversion action")?,
-                None => self.conversion_action(&access, &cid).await?,
-            };
+            let Some(dataset) = event["datasetRef"].as_str() else { return Ok(json!({ "ok": false, "reason": NO_DATASET })) };
+            let action = id_ref(dataset, "conversion action")?;
             let currency = match present(event.get("currency")) {
                 Some(currency) => currency.clone(),
                 None => json!(self.customer_of(&access, &cid).await?.currency),
@@ -1711,22 +1771,25 @@ impl Inner {
             if !ids.is_empty() {
                 one.insert("userData".into(), json!({ "userIdentifiers": ids }));
             }
-            let body = json!({ "destinations": [self.destination_of(&cid, &action)], "encoding": "HEX", "consent": consent(), "events": [Value::Object(one)] });
+            let mut body = json!({ "destinations": [self.destination_of(&cid, &action)], "encoding": "HEX", "events": [Value::Object(one)] });
+            let agreed = event["consent"] == "granted";
+            if agreed {
+                body["consent"] = consent();
+            }
             let reply = self.call(json_call(Method::Post, format!("{DATA_MANAGER}/events:ingest"), bearer(&access), body, 30_000), "the conversion").await?;
-            Ok(match reply.get("requestId").and_then(|v| str(v)) {
-                None => json!({ "ok": true }),
-                Some(trace) => json!({ "ok": true, "trace": trace }),
-            })
+            let mut answer = json!({ "ok": true });
+            if let Some(trace) = reply.get("requestId").and_then(|v| str(v)) {
+                answer["trace"] = json!(trace);
+            }
+            if !agreed {
+                answer["messages"] = json!([if event["consent"] == "missing" { NOT_COUNTED } else { MAYBE_NOT_COUNTED }]);
+            }
+            Ok(answer)
         }
         .await;
         match sent {
             Ok(value) => value,
-            Err(error) => {
-                if kind_of(&error) == Some(TroubleKind::Refused) && dataset.is_none() {
-                    lock(&self.actions).clear();
-                }
-                later_refusal(&error, LABEL)
-            }
+            Err(error) => later_refusal(&error, LABEL),
         }
     }
 
@@ -1757,6 +1820,14 @@ fn arg_opt(args: &[Value], at: usize) -> Option<String> {
 
 fn level_name(args: &[Value], at: usize) -> String {
     args.get(at).and_then(Value::as_str).unwrap_or("ad").to_owned()
+}
+
+fn may_have_made(error: &CallError) -> bool {
+    match error {
+        CallError::Unreached(unreached) => !unreached.before,
+        CallError::Trouble(t) => t.kind == TroubleKind::Unavailable && !t.code.as_deref().is_some_and(|code| code.contains("EXHAUSTED") || code == "429"),
+        CallError::Other(_) => false,
+    }
 }
 
 fn answered(result: R<Value>) -> Value {
@@ -1790,10 +1861,11 @@ impl Provider for GoogleAds {
             "searchTargeting" => answered(me.search_targeting(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg_str(&args, 3)).await),
             "ads" => answered(me.ads(&arg_str(&args, 0), &arg_str(&args, 1), arg_opt(&args, 2).as_deref(), arg_opt(&args, 3).as_deref()).await),
             "clicks" => answered(me.clicks(&arg_str(&args, 0), &arg_str(&args, 1), &arg(&args, 2)).await),
-            "createAudience" => answered(me.create_audience(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3)).await),
+            "createAudience" => answered(me.create_audience(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3), arg(&args, 4) == json!(true)).await),
             "datasets" => answered(me.datasets(&arg_str(&args, 0), &arg_str(&args, 1)).await),
+            "makeDataset" => answered(me.make_dataset(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2)).await),
             "createSourceAudience" => answered(me.create_source_audience(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3)).await),
-            "replaceAudience" => answered(me.replace_audience(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3)).await),
+            "replaceAudience" => answered(me.replace_audience(&arg_str(&args, 0), &arg_str(&args, 1), &arg_str(&args, 2), &arg(&args, 3), &arg(&args, 4), arg(&args, 5) == json!(true)).await),
             "sendConversion" => me.send_conversion(&arg_str(&args, 0), &arg_str(&args, 1), &arg(&args, 2)).await,
             "leads" => me.read_submissions(&arg_str(&args, 0), &arg_str(&args, 1), arg_opt(&args, 2).as_deref(), None).await,
             "accountFormLeads" => me.read_submissions(&arg_str(&args, 0), &arg_str(&args, 1), None, arg_opt(&args, 2).as_deref()).await,
@@ -1803,7 +1875,7 @@ impl Provider for GoogleAds {
     }
 }
 
-const METHODS: [&str; 20] = [
+const METHODS: [&str; 21] = [
     "signIn.authorize",
     "signIn.checkState",
     "connect",
@@ -1818,6 +1890,7 @@ const METHODS: [&str; 20] = [
     "clicks",
     "createAudience",
     "datasets",
+    "makeDataset",
     "createSourceAudience",
     "replaceAudience",
     "sendConversion",
@@ -1855,6 +1928,9 @@ pub fn google_ads(app: GoogleAdsApp, deps: AdDeps, version: Option<&str>) -> Res
         "signInUrl": "https://accounts.google.com/o/oauth2/v2/auth",
         "closedToOutsideAgents": true,
         "clickKinds": ["gclid"],
+        "hashesAsGoogle": true,
+        "leaversKeptDays": 3,
+        "asksAdsConsent": true,
         "rules": rules(app.create_paused),
         "methods": METHODS,
     });
@@ -1871,7 +1947,6 @@ pub fn google_ads(app: GoogleAdsApp, deps: AdDeps, version: Option<&str>) -> Res
         customers: Mutex::new(HashMap::new()),
         managers: Mutex::new(HashMap::new()),
         countries: Mutex::new(HashMap::new()),
-        actions: Mutex::new(HashMap::new()),
     };
     Ok(Net::new(facts, Arc::new(GoogleAds(Arc::new(inner)))))
 }

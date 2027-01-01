@@ -5,6 +5,7 @@
 import { Badge, Button, Checkbox, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { ArrowLeft, Download, Ellipsis, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { dateOf } from '@mados/shared/local-time';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
@@ -27,7 +28,7 @@ const FIGURE_TYPES = ['number', 'line', 'bar', 'pie', 'table'] as const satisfie
 const kept = (s: Section) => ({ id: s.id, kind: s.kind, ...(s.title !== null ? { title: s.title } : {}) });
 
 export function ReportPage({ id, scope, onBack }: { id: string; scope: ReportScope; onBack: () => void }) {
-  const { t, prefs, format } = useApp();
+  const { t, format } = useApp();
   const api = useApi();
   const act = useAct();
   const toast = useToast();
@@ -42,9 +43,11 @@ export function ReportPage({ id, scope, onBack }: { id: string; scope: ReportSco
   const report = read.data;
   const saved: Preset = report && 'preset' in report.period ? report.period.preset : 'last-month';
   const period = override ?? saved;
-  const runInput = report ? { id, period: { preset: period }, ...(compareTo === 'previous-year' ? { compareTo } : {}), timeZone: prefs.timeZone, ...(scope === 'account' ? { clientIds } : {}) } : null;
+  const asked = { period: { preset: period }, ...(compareTo === 'previous-year' ? { compareTo } : {}) };
+  const runInput = report ? { id, ...asked, ...(scope === 'account' ? { clientIds } : {}) } : null;
   const run = useToolQuery('reports.run', scope === 'account' && clientIds.length === 0 ? null : runInput);
   const editable = report !== undefined && report.access !== 'view';
+  const dayIn = (at: string, before: number) => format.calendarDate(new Date(dateOf(Date.parse(at) - before, run.data?.timeZone ?? 'UTC')));
 
   const update = async (input: object, done: (r: ToolOutput<'reports.update'>) => string) => {
     if (!report) return null;
@@ -59,7 +62,7 @@ export function ReportPage({ id, scope, onBack }: { id: string; scope: ReportSco
   };
   const exportAs = async (format: 'pdf' | 'csv') => {
     try {
-      const { data } = await api.change('reports.export', { format, reportId: id, period: { preset: period } });
+      const { data } = await api.change('reports.export', { format, reportId: id, ...asked });
       const link = await api.call('records.files.link', { fileId: data.fileId });
       window.open(link.url, '_blank', 'noopener');
       toast({ message: t('money.report.exported') });
@@ -167,7 +170,8 @@ export function ReportPage({ id, scope, onBack }: { id: string; scope: ReportSco
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {run.data ? (
           <p className="text-small text-text-muted" data-testid="report-span">
-            {t('money.reports.span', { from: format.date(new Date(run.data.period.from)), to: format.date(new Date(Date.parse(run.data.period.to) - 1)) })}
+            {t('money.reports.span', { from: dayIn(run.data.period.from, 0), to: dayIn(run.data.period.to, 1) })}
+            {scope === 'account' ? ` · ${t('money.report.zone', { zone: run.data.timeZone.replaceAll('_', ' ') })}` : null}
           </p>
         ) : null}
         <label className="flex items-center gap-2 text-body text-text">
@@ -404,6 +408,7 @@ function AddSectionDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (sec
                     ))}
                   </SelectContent>
                 </Select>
+                {spec?.note ? <p className="pt-1 text-small text-text-muted">{spec.note}</p> : null}
               </FieldRow>
               <FieldRow label={t('money.report.widgetType')} htmlFor="section-type">
                 <Select value={type} onValueChange={(v) => setType(v as (typeof FIGURE_TYPES)[number])}>
@@ -429,7 +434,7 @@ function AddSectionDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (sec
                       <SelectItem value={NONE}>{t('money.report.noBreakdown')}</SelectItem>
                       {spec.breakdowns.map((b) => (
                         <SelectItem key={b} value={b}>
-                          {b}
+                          {spec.breakdownNames[b] ?? b}
                         </SelectItem>
                       ))}
                     </SelectContent>

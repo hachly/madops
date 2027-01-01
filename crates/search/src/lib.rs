@@ -3,7 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 mod feed;
-mod filter;
 mod index;
 mod records;
 mod removals;

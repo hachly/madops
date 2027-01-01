@@ -19,6 +19,7 @@ pub mod links;
 pub mod merge_fields;
 pub mod notes;
 pub mod people;
+pub mod purged_files;
 pub mod retention;
 pub mod smart_lists;
 pub mod tags;
@@ -43,5 +44,6 @@ pub fn all(records: &Arc<Records>) -> Vec<Tool> {
     ]
     .into_iter()
     .flatten()
+    .map(|tool| Tool { any_kind: true, ..tool })
     .collect()
 }

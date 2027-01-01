@@ -40,7 +40,13 @@ pub const READS: [(&str, &str); 6] = [
       coalesce((SELECT extract(epoch FROM now() - min(run_at)) FROM engine.pending WHERE state = 1 AND run_at <= now() AND lease_until < now()), 0),
       coalesce((SELECT extract(epoch FROM now() - min(d.run_at)) FROM engine.dispatch d, (SELECT engine.held_purposes() AS purposes) held
                  WHERE d.state = 0 AND d.run_at <= now() AND d.lease_until < now()
-                   AND (d.send_state = 1 OR NOT (held.purposes && ARRAY[d.purpose, '*']))), 0)
+                   AND (d.send_state = 1 OR NOT (held.purposes && ARRAY[d.purpose, '*']))), 0),
+      coalesce((SELECT (SELECT extract(epoch FROM now() - o.created_at) FROM outbox_events o
+                         WHERE o.txid >= pg_snapshot_xmin(r.base) AND NOT pg_visible_in_snapshot(o.txid, r.base)
+                           AND (r.target IS NULL OR NOT pg_visible_in_snapshot(o.txid, r.target) OR (o.txid, o.seq) > (r.after_txid, r.after_seq))
+                         ORDER BY o.txid, o.seq LIMIT 1) FROM outbox_relay_positions r WHERE r.relay = 'engine'), 0),
+      coalesce((SELECT extract(epoch FROM now() - min(run_at)) FROM engine.scheduled_event s WHERE run_at <= now() AND missed_at IS DISTINCT FROM run_at
+                   AND NOT (tool IS NOT DISTINCT FROM 'ad-accounts.sync' AND EXISTS (SELECT 1 FROM public.accounts c WHERE c.id = s.account_id AND c.closed_at IS NOT NULL))), 0)
     )::float8 AS value",
     ),
     (
@@ -52,15 +58,15 @@ pub const READS: [(&str, &str); 6] = [
         "ledger_mismatches",
         r"SELECT count(*)::float8 AS value FROM wallet.internal_alert
     WHERE created_at > now() - interval '1 hour' AND (
-      kind = 'hour_close_failed'
-      OR (kind = 'reconciliation_mismatch' AND (coalesce(detail ->> 'missing', '0') <> '0' OR coalesce(detail ->> 'absorbed', '0') <> '0'))
+      kind IN ('hour_close_failed', 'day_below_cost')
+      OR (kind = 'reconciliation_mismatch' AND (coalesce(detail ->> 'missing', '0') <> '0' OR coalesce(detail ->> 'absorbed', '0')::numeric > 1000000))
       OR (kind = 'reconciliation_fee_mismatch' AND (coalesce(detail ->> 'billed', '0') = '0' OR coalesce(detail ->> 'booked', '0') = '0')))",
     ),
     (
         "reconciliations_overdue",
         r"SELECT count(DISTINCT (a.detail ->> 'provider', a.detail ->> 'day'))::float8 AS value FROM wallet.internal_alert a
-    WHERE a.kind = 'reconciliation_fetch_failed' AND a.created_at > now() - interval '2 hours'
-      AND CASE WHEN a.detail ->> 'day' ~ '^\d{4}-\d{2}-\d{2}$' THEN (a.detail ->> 'day')::date END <= (now() AT TIME ZONE 'UTC')::date - 3
+    WHERE a.kind = 'reconciliation_fetch_failed' AND a.created_at > now() - interval '2 days'
+      AND CASE WHEN a.detail ->> 'day' ~ '^\d{4}-\d{2}-\d{2}$' THEN (a.detail ->> 'day')::date END < (now() AT TIME ZONE 'UTC')::date - 7
       AND NOT EXISTS (SELECT 1 FROM wallet.reconciled_day r WHERE r.provider = a.detail ->> 'provider' AND r.day::text = a.detail ->> 'day')",
     ),
     (

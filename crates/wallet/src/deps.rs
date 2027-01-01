@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use madops_base::Platform;
 use madops_base::error::Error;
-use madops_base::seams::declared::billing::{PlanMarginsRead, plan_margins};
+use madops_base::seams::declared::billing::{PlanMarginsRead, PlanStandingRead, plan_margins, plan_standing};
 use madops_base::seams::declared::platform::relay_link;
 use madops_base::seams::declared::wallet::{
     ClientCards, OWN_MACHINE, PlatformEvents, PlatformPayments, ProviderBilling, SupplierRates, bought_from_us, client_cards, platform_events, platform_payments, platform_payments_not_set_up, provider_billing,
@@ -22,6 +22,7 @@ use crate::price_list::Book;
 use crate::prices::{BoughtFromUs, PriceBook, Prices};
 use crate::supplier::SupplierPricing;
 use crate::wallet::{Wallet, default_config};
+use crate::db::lock;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WalletLimits {
@@ -38,7 +39,6 @@ pub struct Harnessed {
     pub dispatch: bool,
     pub platform_payments: Option<Arc<dyn PlatformPayments>>,
     pub platform_events: Option<PlatformEvents>,
-    pub provider_billing: Option<Arc<dyn ProviderBilling>>,
 }
 
 pub struct Deps {
@@ -50,11 +50,8 @@ pub struct Deps {
     pub follower: OnceLock<Arc<UsageFollower>>,
     guide: Mutex<Option<PriceBook>>,
     pub jobs: crate::platform_jobs::JobsState,
+    pub expired_on: tokio::sync::Mutex<Option<i64>>,
     pub swept: Mutex<Option<std::time::Instant>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Deps {
@@ -68,6 +65,7 @@ impl Deps {
             follower: OnceLock::new(),
             guide: Mutex::new(None),
             jobs: crate::platform_jobs::JobsState::default(),
+            expired_on: tokio::sync::Mutex::default(),
             swept: Mutex::new(None),
         })
     }
@@ -84,6 +82,7 @@ impl Deps {
         self.platform.get().map_or(0, Platform::now)
     }
 
+    #[cfg(feature = "harness")]
     pub fn set_limits(&self, limits: WalletLimits) {
         *lock(&self.limits) = limits;
     }
@@ -101,6 +100,7 @@ impl Deps {
         lock(&self.book).clone()
     }
 
+    #[cfg(feature = "harness")]
     pub fn set_harnessed(&self, parts: Harnessed) {
         let _ = self.harnessed.set(parts);
     }
@@ -151,6 +151,14 @@ impl Deps {
         self.platform.get().and_then(|p| plan_margins(&p.seams))
     }
 
+    pub fn plan_standing(&self) -> Option<Arc<dyn PlanStandingRead>> {
+        let platform = self.platform.get()?;
+        if platform.settings().is_ok_and(|s| s.self_hosted || s.billing_off) {
+            return None;
+        }
+        plan_standing(&platform.seams)
+    }
+
     pub fn service(&self) -> R<Arc<Wallet>> {
         let platform = self.platform()?.clone();
         let clock_of = platform.clone();
@@ -189,16 +197,10 @@ impl Deps {
     }
 
     pub fn provider_billing(&self) -> Option<Arc<dyn ProviderBilling>> {
-        if let Some(parts) = self.harnessed.get() {
-            return parts.provider_billing.clone();
-        }
         self.platform.get().and_then(|p| provider_billing(&p.seams))
     }
 
     pub fn supplier(&self) -> R<Option<(Vec<Arc<dyn SupplierRates>>, SupplierPricing)>> {
-        if self.harnessed() {
-            return Ok(None);
-        }
         let Some(pricing) = *lock(&self.supplier) else { return Ok(None) };
         let platform = self.platform()?;
         let rates = supplier_rates(&platform.seams, platform.settings()?.self_hosted).map_err(Fail::from)?;

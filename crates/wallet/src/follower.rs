@@ -23,6 +23,8 @@ use crate::money::M;
 use crate::prices::{PriceBook, kind_of, token_items};
 use crate::slice::{ReserveRequest, ReserveResult, UsageReport};
 use crate::wallet::Wallet;
+use madops_base::json::string_of as str_of;
+use crate::db::lock;
 
 pub const USAGE_CONSUMER: &str = "wallet.usage";
 
@@ -38,7 +40,7 @@ pub struct UsageEventRow {
 const RETRY_MS: [u64; 5] = [1_000, 5_000, 30_000, 120_000, 300_000];
 const WINDOW_MS: i64 = 5 * 60_000;
 const SWEEP_MS: Duration = Duration::from_millis(5 * 60_000);
-const RETENTION_MS: i64 = 8 * 24 * 3_600_000;
+pub const RETENTION_MS: i64 = 8 * 24 * 3_600_000;
 const EXPIRY_MS: Duration = Duration::from_millis(30_000);
 const OWN_ACCOUNT_PROVIDER: &str = "own-account";
 
@@ -117,11 +119,8 @@ pub async fn shown_prices(w: &Wallet, account_id: &str, sub_account_id: &str, as
 
 fn provider_of(w: &Wallet, item: &str, version: i64, own_account: bool) -> R<String> {
     let book = w.prices.now();
+    let version = book.last_priced(item, version);
     if own_account { Ok(book.provider_if_priced(item, version).unwrap_or_else(|| OWN_ACCOUNT_PROVIDER.to_owned())) } else { book.provider(item, version) }
-}
-
-fn str_of(u: &Value, key: &str) -> Option<String> {
-    u.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn count_of(u: &Value, key: &str) -> Option<M> {
@@ -155,8 +154,8 @@ pub async fn apply_usage(w: &Arc<Wallet>, row: &UsageEventRow) -> R<&'static str
     let provider = match str_of(&u, "provider") {
         Some(p) => p,
         None => {
-            let priced = token_items(&item).map_or(item.as_str(), |(first, _)| first);
-            provider_of(w, priced, w.prices.now().version_at(happened_at)?, own)?
+            let priced = token_items(&item).map_or_else(|| item.clone(), |(first, _)| first);
+            provider_of(w, &priced, w.prices.now().version_at(happened_at)?, own)?
         }
     };
     let quantity = count_of(&u, "quantity").unwrap_or(0);
@@ -247,17 +246,9 @@ pub struct UsageFollower {
     state: Mutex<Follow>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 impl UsageFollower {
     pub fn new(database: Database, service: ServiceOf, after_pass: Option<AfterPass>, on_error: OnError) -> Arc<Self> {
         Arc::new(Self { database, service, after_pass, on_error, stopped: AtomicBool::new(false), running: tokio::sync::Mutex::new(()), state: Mutex::new(Follow::default()) })
-    }
-
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
     }
 
     fn stopped(&self) -> bool {

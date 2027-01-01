@@ -14,9 +14,9 @@ import { SettingsCard, SettingsList, SettingsSection } from '../settings/section
 import { mayShow, useMay } from '../shared/may.tsx';
 import { Loaded } from './parts.tsx';
 
-const CHANNELS = ['inApp', 'email', 'push'] as const;
+const CHANNELS = ['inApp', 'email'] as const;
 
-const KNOWN = new Set(['message.new', 'record.assigned', 'record.changed', 'booking.new', 'task.due', 'mention', 'workflow', 'grant.revoked']);
+const KNOWN = new Set(['message.new', 'conversation.waiting', 'record.assigned', 'record.changed', 'booking.new', 'contact.news', 'payment.failed', 'member.wrote', 'task.due', 'mention', 'workflow', 'grant.revoked']);
 
 export function NotificationsSection() {
   const { t } = useApp();
@@ -94,7 +94,7 @@ function defaultOf(read: ToolOutput<'settings.get'>, kind: string, channel: (typ
   const value: unknown = read.value;
   const choice: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, kind) : undefined;
   const on: unknown = typeof choice === 'object' && choice !== null ? Reflect.get(choice, channel) : undefined;
-  return typeof on === 'boolean' ? on : true;
+  return typeof on === 'boolean' ? on : channel === 'inApp' || (kind !== 'contact.news' && kind !== 'member.wrote');
 }
 
 function TeamDefaults({ kinds, kindName }: { kinds: readonly string[]; kindName: (kind: string) => string }) {

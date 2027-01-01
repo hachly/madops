@@ -15,18 +15,13 @@ use madops_base::seams::declared::Done;
 use serde_json::{Value, json};
 
 use super::{Leg, Reported, Routed, Voice, VoiceLine, answered, find_connection, native_id, voice_ref};
+use crate::common::caller;
 use crate::telnyx::{E164, telnyx_signed};
 use crate::telnyx_routes::{download, media_url};
+use madops_base::json::object_of as fields;
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("")
-}
-
-fn fields(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
 }
 
 fn revision(value: &Value) -> i64 {
@@ -51,7 +46,6 @@ pub(crate) async fn receive(voice: &Voice, request: &Incoming, raw: &[u8], body:
     let state = voice.unpack(text(&payload["client_state"])).map(Value::Object).unwrap_or_default();
     let stage = text(&state["stage"]);
     let known = voice.store.by_leg(app, leg_id).await?;
-    let from = text(&payload["from"]);
     let to = text(&payload["to"]);
     let first = kind == "call.initiated" && payload["direction"] == "incoming";
     let mut line = match &known {
@@ -85,7 +79,7 @@ pub(crate) async fn receive(voice: &Voice, request: &Incoming, raw: &[u8], body:
     if native_id(reference).is_none() || known.as_ref().is_some_and(|leg| leg.reference != reference) {
         return Ok(403);
     }
-    if first && (to != line.number || !E164.is_match(from)) {
+    if first && to != line.number {
         return Ok(403);
     }
     let local_id = state["callId"].as_str().or_else(|| known.as_ref()?.call_id.as_deref());
@@ -167,9 +161,10 @@ struct Event<'a> {
 impl Event<'_> {
     async fn incoming(&self) -> Result<u16, Error> {
         let route = &self.routed;
-        let from = text(&self.payload["from"]);
+        let from = caller(text(&self.payload["from"]));
         let to = text(&self.payload["to"]);
-        let ringing = fields(json!({ "event": "ringing", "from": from, "to": to, "channel": "call" }));
+        let spam = self.payload["call_screening_result"] == "spam_likely";
+        let ringing = fields(json!({ "event": "ringing", "from": from, "to": to, "channel": "call", "spam": spam }));
         let (call_id, routing) = match route.report(self.line, ringing).await? {
             Reported::Answer(code) => return Ok(code),
             Reported::Report { call_id, routing, .. } => (call_id, routing),

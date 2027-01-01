@@ -5,8 +5,10 @@
 import { FieldRow, Input } from '@mados/ui';
 import { useApp } from '../../app-context.tsx';
 
+export const WITH = 'with';
+
 export function bookingLink(cal: { link: string; customSlug?: string | null }): string {
-  return cal.customSlug ? `/book/${cal.customSlug}` : cal.link;
+  return cal.customSlug ? cal.link.replace(/[^/]*$/, cal.customSlug) : cal.link;
 }
 
 export function customSlugInput(typed: string): string | null {

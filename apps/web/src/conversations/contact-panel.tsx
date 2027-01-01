@@ -11,10 +11,12 @@ import { useApp } from '../app-context.tsx';
 import { ContactGlance } from '../crm/record-cards.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { contactKind } from '../records/kinds.ts';
+import { useReadsContacts } from '../records/list/linked-fields.ts';
 import { contactPanels, contactTabs, useContactMay } from '../records/page/contact-parts.tsx';
 import { DetailsColumn, useRecordEditing } from '../records/page/details.tsx';
 import { RecordRail, type RailPanel } from '../records/page/rail.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
+import { ContactAvatar, ContactName } from './contact-name.tsx';
 import { CONVERSATION_READS, PRIORITIES, TICKET_STATUSES, type Conversation, type Priority, type Ticket, type TicketStatus } from './types.ts';
 import { ReadNotice } from '../settings/access.tsx';
 import { ContactProfiles, SocialProfileCard, showsSocialProfile } from './social-profile.tsx';
@@ -109,7 +111,33 @@ function TicketCard({ conversation }: { conversation: Conversation }) {
   );
 }
 
-export function ContactPanel({ conversation, subAccountId, className }: { conversation: Conversation; subAccountId: string; className?: string }) {
+interface ContactPanelProps {
+  conversation: Conversation;
+  subAccountId: string;
+  className?: string;
+}
+
+export function ContactPanel(props: ContactPanelProps) {
+  return useReadsContacts() ? <WholeContact {...props} /> : <NamedContact {...props} />;
+}
+
+function NamedContact({ conversation, className }: ContactPanelProps) {
+  const { t } = useApp();
+  return (
+    <aside aria-label={t('conversations.contact.label')} data-flat className={cn('min-h-0 flex-col bg-surface', className)} data-testid="contact-panel">
+      <div className="flex shrink-0 items-center gap-3 border-b border-border p-4">
+        <ContactAvatar contactId={conversation.contactId} size={32} />
+        <h2 className="min-w-0 break-words text-heading text-text" data-testid="record-name">
+          <ContactName contactId={conversation.contactId} />
+        </h2>
+      </div>
+      <p className="border-b border-border px-4 py-3 text-small text-text-muted">{t('conversations.contact.nameOnly')}</p>
+      <TicketCard conversation={conversation} />
+    </aside>
+  );
+}
+
+function WholeContact({ conversation, subAccountId, className }: ContactPanelProps) {
   const { t } = useApp();
   const api = useApi();
   const editing = useRecordEditing(contactKind, conversation.contactId);

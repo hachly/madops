@@ -12,8 +12,10 @@ use madops_base::context::kept;
 use madops_base::db::Param;
 use madops_base::record::{acting_user, db_of, forbidden, invalid, not_found, place_of};
 use madops_base::record::access::user_in_sub_account;
+use crate::files::check_files;
 use crate::items::{AiPlace, Item, NewItem, SaveOptions, create_item, find_item, list_items, same_value, save_item};
 use crate::tools::assistant::project_for;
+use crate::shapes::unique;
 
 const NO_ID: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -39,16 +41,6 @@ fn place_for(ctx: &Ctx) -> Result<AiPlace, Error> {
 
 fn sub_of(ctx: &Ctx) -> Result<Option<String>, Error> {
     Ok(Some(place_of(&ctx.tenant)?.sub_account_id))
-}
-
-fn unique(values: Option<&Value>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for v in values.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        if !out.iter().any(|x| x == v) {
-            out.push(v.to_owned());
-        }
-    }
-    out
 }
 
 async fn named(ctx: &Ctx, user_id: &str, name: &str, except: Option<&str>) -> Result<Option<Item>, Error> {
@@ -91,6 +83,7 @@ async fn assistant_projects_create(input: Value, ctx: Ctx) -> Result<Value, Erro
         }
     }
     name_free(&ctx, &user_id, name, None).await?;
+    check_files(&ctx, &file_ids, &Value::Null).await?;
     let made = create_item(
         &ctx,
         NewItem {
@@ -119,7 +112,9 @@ async fn assistant_projects_update(input: Value, ctx: Ctx) -> Result<Value, Erro
         data.insert("instructions".into(), instructions.clone());
     }
     if input.get("fileIds").is_some() {
-        data.insert("fileIds".into(), json!(unique(input.get("fileIds"))));
+        let file_ids = unique(input.get("fileIds"));
+        check_files(&ctx, &file_ids, &before.data["fileIds"]).await?;
+        data.insert("fileIds".into(), json!(file_ids));
     }
     let saved = save_item(&ctx, &before, Value::Object(data), SaveOptions { name: Some(name), ..SaveOptions::default() }).await?;
     let out = project_out(&saved, sub_of(&ctx)?.as_deref());
@@ -185,7 +180,7 @@ fn assistant_projects_create_tool() -> Tool {
     Tool {
         name: "assistant.projects.create",
         title: "Create an assistant project",
-        description: "A project for your assistant chats in this Sub-account: instructions and reference files every chat in it follows. It is private to you until you share it.",
+        description: "A project for your assistant chats in this Sub-account: instructions every chat in it follows, and files from the media library its answers can be read from. It is private to you until you share it.",
         input: assistant_projects_create_input(),
         output: assistant_projects_create_output(),
         scope: ToolScope::SubAccount,

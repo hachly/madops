@@ -40,4 +40,3 @@ pub fn neutral_portal_host(neutral_host: &str) -> String {
 }
 
 pub const SIGNED_OUT: &str = "You are not signed in, or your session ended. Sign in again.";
-pub const LINK_GONE: &str = "The address may be incomplete, or the link was replaced. Ask whoever sent it for a new one.";

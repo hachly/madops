@@ -11,14 +11,14 @@ use madops_base::error::{Error, ErrorCode, NeedsPerson, ToolError};
 use madops_base::ids::new_id;
 use madops_base::indexmap::IndexSet;
 use madops_base::js::{js_keys, truthy};
-use madops_base::json::{iso_ms, same_value, str_of};
+use madops_base::json::{JsonObject, iso_ms, same_value, str_of};
 use madops_base::record::{
-    AGENT_BULK_LIMIT, CUSTOM_FIELD, DEFAULT_FOLDER_NAME, EXAMPLE_ID, FIELD_CONDITION, FIELD_FOLDER, FIELD_RECORD_KIND, FIELD_TYPE, FORMULA, FieldDef, FolderRow, ID, LoadFields, Place, changed,
-    configuration, db_of, default_folder_id, ensure_default_folder, field_out, field_snapshot, filter_fields, folder_snapshot, index_type_of, invalid, list_param, load_field, load_fields,
-    load_folders, not_found, one, place_of, record_tool, reindex_field, resolve_kind, row_iso, row_version, rows, slug, standard_fields, text,
+    AGENT_BULK_LIMIT, CUSTOM_FIELD, CellReader, DATE_ORDER, DEFAULT_FOLDER_NAME, EXAMPLE_ID, FIELD_CONDITION, FIELD_FOLDER, FIELD_RECORD_KIND, FIELD_TYPE, FORMULA, FieldDef, FolderRow, ID, LoadFields, Place, StoredFields, USED_BY_READS, changed,
+    configuration, db_of, default_folder_id, ensure_default_folder, field_out, field_snapshot, filter_fields, folder_snapshot, index_type_of, invalid, json_object, list_param, load_field, load_fields,
+    load_folders, not_found, one, place_of, record_tool, reindex, reindex_field, resolve_kind, row_iso, row_version, rows, slug, standard_fields, text,
 };
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, TakesAway, Tool, handler};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -105,7 +105,72 @@ fn next_of(def: &FieldDef) -> Map<String, Value> {
     }
 }
 
+async fn rename_options(db: &Db, place: &Place, before: &FieldDef, next: &Map<String, Value>) -> Result<JsonObject, Error> {
+    let options = strings(next.get("options")).unwrap_or_default();
+    let now = |name: &str| options.iter().any(|o| o == name);
+    let put_back = before.former_options.iter().filter_map(|(old, was)| Some((was.as_str()?, old))).filter(|(was, old)| now(old) && !now(was) && before.options.iter().any(|o| o == was));
+    let mut renamed: JsonObject = put_back.map(|(was, old)| (was.to_owned(), json!(old))).collect();
+    renamed.extend(json_object(next.get("renamedOptions").unwrap_or(&Value::Null)));
+    let mut former: JsonObject = before.former_options.iter().map(|(old, was)| (old.clone(), was.as_str().and_then(|name| renamed.get(name)).unwrap_or(was).clone())).collect();
+    former.extend(renamed.clone());
+    former.retain(|old, _| !now(old));
+    if renamed.is_empty() {
+        return Ok(former);
+    }
+    db.query(
+        "UPDATE field_definitions SET condition = jsonb_set(condition, '{value}', to_jsonb($4::jsonb ->> (condition ->> 'value')))
+         WHERE sub_account_id = $1 AND account_id = $2 AND condition ->> 'fieldId' = $3 AND $4::jsonb ? (condition ->> 'value')",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&before.id), Param::json(&Value::Object(renamed.clone()))],
+    )
+    .await?;
+    reword(db, place, before, renamed).await?;
+    Ok(former)
+}
+
+async fn reword(db: &Db, place: &Place, field: &FieldDef, words: JsonObject) -> Result<(), Error> {
+    let held = rows(
+        db,
+        "UPDATE record_state s SET fields = jsonb_set(s.fields, ARRAY[$3::text], CASE jsonb_typeof(s.fields -> $3::text)
+           WHEN 'array' THEN (SELECT jsonb_agg(x.v ORDER BY x.n) FROM (
+             SELECT coalesce($4::jsonb ->> e.v, e.v) AS v, min(e.n) AS n FROM jsonb_array_elements_text(s.fields -> $3::text) WITH ORDINALITY AS e(v, n) GROUP BY 1) x)
+           ELSE to_jsonb(coalesce($4::jsonb ->> (s.fields ->> $3::text), s.fields ->> $3::text)) END)
+         WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.kind = $5 AND s.fields -> $3::text ?| ARRAY(SELECT jsonb_object_keys($4::jsonb)) RETURNING s.record_id, s.fields",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&field.id), Param::json(&Value::Object(words)), text(&field.kind)],
+    )
+    .await?;
+    let defs: Vec<FieldDef> = load_fields(db, place, Some(&field.kind), LoadFields::default()).await?;
+    let held: Vec<StoredFields> = held.iter().map(|r| StoredFields { id: r.string("record_id"), fields: json_object(&r.value("fields")) }).collect();
+    for chunk in held.chunks(1000) {
+        reindex(db, place, &field.kind, chunk, &defs).await?;
+    }
+    Ok(())
+}
+
+async fn texts_to_dates(db: &Db, place: &Place, field: &FieldDef, order: Option<&Value>) -> Result<(), Error> {
+    let held = rows(
+        db,
+        "SELECT s.fields ->> $4 AS value, bool_or(r.deleted_at IS NULL) AS live FROM record_state s JOIN records r ON r.sub_account_id = s.sub_account_id AND r.account_id = s.account_id AND r.id = s.record_id
+     WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.kind = $3 AND s.fields ? $4 GROUP BY 1 ORDER BY 1",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&field.kind), text(&field.id)],
+    )
+    .await?;
+    let reader = CellReader::load(db, place, order).await?;
+    let mut dates = JsonObject::new();
+    for row in &held {
+        let value = row.string("value");
+        match reader.date(&value) {
+            Ok(date) => drop(dates.insert(value, Value::String(date))),
+            Err(reason) if row.bool("live") == Some(true) => {
+                return Err(invalid("type", format!("{} cannot become a date field: \"{}\" is {reason}. Correct it first.", field.name, value.chars().take(60).collect::<String>())).into());
+            }
+            Err(_) => {}
+        }
+    }
+    reword(db, place, field, dates).await
+}
+
 pub async fn write_field(db: &Db, place: &Place, before: &FieldDef, next: &Map<String, Value>) -> Result<FieldDef, Error> {
+    let former = rename_options(db, place, before, next).await?;
     let next_type = next.get("type").and_then(Value::as_str).unwrap_or("");
     if index_type_of(&before.type_) != index_type_of(next_type) {
         db.query("DELETE FROM custom_field_index WHERE sub_account_id = $1 AND account_id = $2 AND field_id = $3", &[text(&place.sub_account_id), text(&place.account_id), text(&before.id)])
@@ -118,7 +183,7 @@ pub async fn write_field(db: &Db, place: &Place, before: &FieldDef, next: &Map<S
     }
     db.query(
         "UPDATE field_definitions SET name = $4, type = $5, folder_id = $6, required = $7, options = $8::jsonb, formula = $9::jsonb,
-       condition = $10::jsonb, deleted_at = $11, option_images = $12::jsonb, version = version + 1
+       condition = $10::jsonb, deleted_at = $11, option_images = $12::jsonb, former_options = $13::jsonb, version = version + 1
      WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
         &[
             text(&place.sub_account_id),
@@ -133,11 +198,12 @@ pub async fn write_field(db: &Db, place: &Place, before: &FieldDef, next: &Map<S
             stringified_unless_null(next.get("condition")),
             plain(next.get("deletedAt")),
             stringified(next.get("optionImages")),
+            Param::json(&Value::Object(former)),
         ],
     )
     .await?;
     let after = load_field(db, place, &before.id, false).await?.ok_or_else(|| Error::other("a field went missing while it was written"))?;
-    if after.type_ == "calculated" || before.type_ == "calculated" || before.deleted_at != after.deleted_at {
+    if after.type_ == "calculated" || before.type_ == "calculated" || index_type_of(&before.type_) != index_type_of(&after.type_) || before.deleted_at != after.deleted_at {
         let defs = load_fields(db, place, Some(&after.kind), LoadFields::default()).await?;
         reindex_field(db, place, &after.kind, &defs).await?;
     }
@@ -426,7 +492,8 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(formula) = formula.as_ref().filter(|f| truthy(f)) {
         check_formula(&defs, &own, formula)?;
     }
-    if type_ != before.type_ && holds_values(db, &place, &before).await? > 0 {
+    let retyped = type_ != before.type_ && holds_values(db, &place, &before).await? > 0;
+    if retyped && (before.type_.as_str(), type_.as_str()) != ("text", "date") {
         return Err(invalid("type", format!("{} holds values, so its type cannot change. Make a new field instead.", before.name)).into());
     }
     let given_condition = input.get("condition");
@@ -440,11 +507,19 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let given_options = strings(input.get("options"));
     let options = if given_options.is_none() && type_ == before.type_ { before.options.clone() } else { check_options(&type_, Some(given_options.as_deref().unwrap_or(&before.options)))? };
+    let renamed = json_object(input.get("renamedOptions").unwrap_or(&Value::Null));
+    for (old, new) in &renamed {
+        if !before.options.contains(old) || options.contains(old) || !options.iter().any(|o| Some(o.as_str()) == new.as_str()) {
+            return Err(invalid(format!("renamedOptions.{old}"), "Name an option the field has now and leaves out of options, and the option there that takes its place.").into());
+        }
+    }
+    let pictures: JsonObject =
+        json_object(&before.option_images).into_iter().map(|(option, image)| (renamed.get(&option).and_then(Value::as_str).map_or(option.clone(), str::to_owned), image)).collect();
     let folder_id = match str_of(&input, "folderId") {
         None => before.folder_id.clone(),
         Some(given) => live_folder(db, &place, &before.kind, Some(given), "folderId").await?,
     };
-    let option_images = check_option_images(&ctx, &type_, &options, &before.option_images, input.get("optionImages").and_then(Value::as_object)).await?;
+    let option_images = check_option_images(&ctx, &type_, &options, &Value::Object(pictures), input.get("optionImages").and_then(Value::as_object)).await?;
     let next = FieldDef {
         name: str_of(&input, "name").map_or_else(|| before.name.clone(), str::to_owned),
         type_,
@@ -468,7 +543,12 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if same_value(&field_snapshot(&next), &field_snapshot(&before)) {
         return Ok(kept(&ctx, field_out(&before)));
     }
-    let after = write_field(db, &place, &before, &next_of(&next)).await?;
+    if retyped {
+        texts_to_dates(db, &place, &before, input.get("dateOrder")).await?;
+    }
+    let mut asked = next_of(&next);
+    asked.insert("renamedOptions".into(), Value::Object(renamed));
+    let after = write_field(db, &place, &before, &asked).await?;
     log_field(&ctx, Some(&before), &after);
     Ok(field_out(&after))
 }
@@ -499,6 +579,8 @@ async fn usage(input: Value, ctx: Ctx) -> Result<Value, Error> {
         for d in all.iter().filter(|d| d.id != id && (inputs_of(d).contains(&id) || d.condition_field_id() == Some(id.as_str()))) {
             used_by.push(json!({ "kind": "custom-field", "id": d.id, "name": d.name }));
         }
+        let inserts = ["contact", "company", "opportunity"].contains(&def.kind.as_str()).then(|| format!("{}.{}", def.kind, def.key));
+        used_by.extend(madops_base::record::used_by(&ctx, "field", &id, inserts.as_deref()).await?);
         out.push(json!({ "id": id, "values": holds_values(db, &place, def).await?, "usedBy": used_by }));
     }
     Ok(json!({ "fields": out }))
@@ -758,14 +840,21 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
     let update = record_tool(Tool {
         name: "custom-fields.update",
         title: "Change a custom field",
-        description: "Renames a custom field (its key stays), moves it to another folder, makes it required, changes its options, formula or condition, or changes its type while it holds no values.",
+        description: "Renames a custom field (its key stays), moves it to another folder, makes it required, changes its options, formula or condition, or changes its type while it holds no values. A text field whose values are all dates can become a date field with them.",
         input: z::object([
             ("id", ID.clone()),
             ("name", z::string().trim().min(1).optional()),
             ("type", FIELD_TYPE.clone().optional()),
+            ("dateOrder", DATE_ORDER.clone()),
             ("folderId", ID.clone().optional()),
             ("required", z::boolean().optional()),
-            ("options", z::array(z::string()).optional()),
+            ("options", z::array(z::string()).optional().describe("The whole list. A Record keeps an option that is taken away; to change an option's words, name it in renamedOptions too.")),
+            (
+                "renamedOptions",
+                z::record(z::string(), z::string())
+                    .optional()
+                    .describe("Options that got new words: the old text to its text in options. Records, smart lists, Workflows and imports that say the old one then mean the new one."),
+            ),
             (
                 "optionImages",
                 z::record(z::string(), ID.clone())
@@ -789,7 +878,8 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
     let usage = record_tool(Tool {
         name: "custom-fields.usage",
         title: "What uses custom fields",
-        description: "Before deleting fields: how many Records hold a value in each, and which smart lists and fields use it.",
+        description: "Before deleting fields: how many Records hold a value in each, and which smart lists, fields, workflows, snippets, email templates and forms use it (of those you can see).",
+        includes: USED_BY_READS.to_vec(),
         input: z::object([("ids", list_param(ID.clone()))]),
         output: z::object([(
             "fields",
@@ -815,6 +905,7 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
         output: z::object([("deleted", z::array(ID.clone()))]),
         tables: vec!["field_definitions", "custom_field_index"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: SETTINGS,
         copy: configuration(),
         examples: vec![json!({ "ids": [EXAMPLE_ID] })],
@@ -875,6 +966,7 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
         output: z::object([("id", ID.clone()), ("movedFieldIds", z::array(ID.clone()))]),
         tables: vec!["field_folders", "field_definitions"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: SETTINGS,
         copy: configuration(),
         examples: vec![json!({ "id": EXAMPLE_ID })],

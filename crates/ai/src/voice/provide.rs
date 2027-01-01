@@ -33,26 +33,26 @@ impl SipLogins for RoomLogins {
 }
 
 pub fn provide(platform: &Platform) {
-    #[cfg(feature = "harness")]
-    if madops_base::harness::bridge(&platform.seams).is_some() {
-        return;
-    }
     let (Ok(secret), Ok(key)) = (rooms_secret(platform), platform.key("room-sip-logins")) else {
         return;
     };
-    put_sip_logins(
-        &platform.seams,
-        Arc::new(RoomLogins {
-            live: platform.seams.find::<LiveKit>(),
-            rooms: RelayRooms::new(platform.clone(), secret.clone()),
-            key,
-        }),
-    );
     add_relay_event_receiver(
         &platform.seams,
         Arc::new(RoomsEvents {
             platform: platform.clone(),
-            secret,
+            secret: secret.clone(),
+        }),
+    );
+    #[cfg(feature = "harness")]
+    if madops_base::harness::bridge(&platform.seams).is_some() {
+        return;
+    }
+    put_sip_logins(
+        &platform.seams,
+        Arc::new(RoomLogins {
+            live: platform.seams.find::<LiveKit>(),
+            rooms: RelayRooms::new(platform.clone(), secret),
+            key,
         }),
     );
 }

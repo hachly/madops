@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { useIntent } from '../../shared/act.tsx';
 import {
   Badge,
@@ -29,7 +30,7 @@ import {
   Textarea,
 } from '@mados/ui';
 import { WHATSAPP_TEMPLATE_LANGUAGES } from '@mados/shared/whatsapp';
-import { ExternalLink, Link2, Plug, Plus, RefreshCw, Trash2, Unplug } from 'lucide-react';
+import { ExternalLink, Eye, EyeOff, Link2, Plug, Plus, RefreshCw, Trash2, Unplug } from 'lucide-react';
 import { useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
@@ -37,7 +38,8 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsSection } from '../../settings/section.tsx';
-import { CHANNEL_READS, ConnectionBadge, META_SIGN_IN, channelConnection, useMetaSignIn } from '../../shared/reconnect.tsx';
+import { CHANNEL_READS, ConnectionBadge, META_SIGN_IN, channelConnection, signingInHint, useMetaSignIn } from '../../shared/reconnect.tsx';
+import { CONNECTING } from '../../shared/sign-in-wait.tsx';
 import { channelText, type ChannelAccount } from '../../conversations/types.ts';
 import { TemplateSheet, templateTone, useLanguageName, useTemplateName, type Template } from './whatsapp-template.tsx';
 
@@ -45,8 +47,10 @@ interface AccountRow extends ChannelAccount {
   displayName: string | null;
   connectedAt: string;
   quality: { rating: 'high' | 'medium' | 'low'; messagingLimit: number | null } | null;
-  standing: { nameStatus: string | null; nameRejection: string | null; businessVerification: string | null } | null;
+  standing: { nameStatus: string | null; nameRejection: string | null; businessVerification: string | null; pinSet: boolean } | null;
 }
+
+const sound = (account: AccountRow) => channelConnection(account.status) === 'connected' && !(account.channel === 'telegram' && account.statusReason);
 
 function WhatsAppStanding({ account }: { account: AccountRow }) {
   const { t } = useApp();
@@ -76,6 +80,23 @@ function WhatsAppStanding({ account }: { account: AccountRow }) {
   );
 }
 
+function TwoStepPin({ account }: { account: AccountRow }) {
+  const { t } = useApp();
+  const [shown, setShown] = useState(false);
+  const read = useToolQuery('channel-accounts.pin.get', shown ? { id: account.id } : null);
+  const pin = shown ? (read.data?.pin ?? null) : null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-small text-text-secondary" data-testid="whatsapp-pin">
+      {t('messaging.whatsapp.pin')}
+      <Mono className="text-mono-meta text-text">{pin ?? '••••••'}</Mono>
+      <Button variant="ghost" size="sm" onClick={() => setShown(!shown)} aria-label={t(shown ? 'messaging.whatsapp.pinHide' : 'messaging.whatsapp.pinShow')} data-testid="whatsapp-pin-show">
+        <Icon icon={shown ? EyeOff : Eye} size="sm" />
+      </Button>
+      {read.error ? <span className="text-danger">{read.error.message}</span> : null}
+    </div>
+  );
+}
+
 const META_WHATSAPP_PRICING = 'https://developers.facebook.com/docs/whatsapp/pricing';
 
 const CONNECTABLE = ['whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok'] as const;
@@ -89,6 +110,7 @@ function ConnectDialog({ channel, named, onClose }: { channel: string | null; na
   const [state, setState] = useState('');
   const [linked, setLinked] = useState(true);
   const [problem, setProblem] = useState<string | null>(null);
+  const [taken, setTaken] = useState<string | null>(null);
   const intent = useIntent();
   const bot = channel === 'telegram';
   const connect = async () => {
@@ -100,13 +122,13 @@ function ConnectDialog({ channel, named, onClose }: { channel: string | null; na
       input: {
         channel,
         ...(name.trim() ? { name: name.trim() } : {}),
-        credentials: bot ? { token: secret.trim() } : { code: secret.trim(), ...(state.trim() ? { state: state.trim() } : {}) },
+        credentials: bot ? { token: secret.trim(), ...(taken ? { replace: 'true' } : {}) } : { code: secret.trim(), ...(state.trim() ? { state: state.trim() } : {}) },
         includeLinked: !bot && linked,
       },
       done: (r) => t('messaging.channels.connected', { count: r.connected.length }),
       refresh: READS,
       onError: (error) => {
-        setProblem(error.message);
+        (error.body.fields?.some((f) => f.path === 'credentials.replace') ? setTaken : setProblem)(error.message);
         return true;
       },
     });
@@ -129,7 +151,7 @@ function ConnectDialog({ channel, named, onClose }: { channel: string | null; na
             <Input id="connect-name" value={name} onChange={(e) => setName(e.target.value)} />
           </FieldRow>
           <FieldRow label={bot ? t('messaging.channels.botToken') : t('messaging.channels.signInCode')} htmlFor="connect-secret">
-            <Input id="connect-secret" type={bot ? 'password' : 'text'} autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} data-testid="connect-secret" />
+            <Input id="connect-secret" type={bot ? 'password' : 'text'} autoComplete="off" value={secret} onChange={(e) => { setSecret(e.target.value); setTaken(null); }} data-testid="connect-secret" />
           </FieldRow>
           {channel && META_SIGN_IN.has(channel) ? (
             <FieldRow label={t('messaging.channels.signInState')} htmlFor="connect-state">
@@ -143,13 +165,14 @@ function ConnectDialog({ channel, named, onClose }: { channel: string | null; na
             </label>
           )}
           {problem ? <Notice tone="danger" title={t('messaging.channels.refused')} description={problem} data-testid="connect-problem" /> : null}
+          {taken ? <Notice tone="warning" title={t('messaging.channels.inUse')} description={taken} data-testid="connect-in-use" /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
             <Button variant="primary" disabled={!secret.trim()} onClick={() => void connect()} data-testid="connect-go">
               <Icon icon={Plug} size="sm" />
-              {t('messaging.channels.connect')}
+              {t(taken ? 'messaging.channels.useHere' : 'messaging.channels.connect')}
             </Button>
           </div>
         </div>
@@ -319,6 +342,7 @@ export function ChannelsSection() {
   const [connecting, setConnecting] = useState<{ channel: string; name: string } | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const meta = useMetaSignIn(setUnavailable);
+  const [pin, setPin] = useState('');
   const search: { reconnect?: string } = useSearch({ strict: false });
   const asked = search.reconnect ?? null;
   const readOnly = refused !== null;
@@ -328,7 +352,8 @@ export function ChannelsSection() {
     if (asked && accounts.data) document.querySelector(`[data-account-id="${CSS.escape(asked)}"]`)?.scrollIntoView({ block: 'center' });
   }, [asked, accounts.data]);
   const infoOf = (channel: string) => channels.data?.channels.find((c) => c.channel === channel);
-  const shown = [...CONNECTABLE, ...(channels.data?.channels.filter((c) => c.tier === 'app').map((c) => c.channel) ?? [])];
+  const offered = CONNECTABLE.filter((channel) => infoOf(channel)?.available || all.some((a) => a.channel === channel));
+  const shown = [...offered, ...(channels.data?.channels.filter((c) => c.tier === 'app').map((c) => c.channel) ?? [])];
 
   return (
     <SettingsSection data-testid="settings-channels">
@@ -380,8 +405,9 @@ export function ChannelsSection() {
                 {meta.waiting?.target === channel ? (
                   <Notice
                     tone={meta.waiting.problem ? 'danger' : 'info'}
-                    title={meta.waiting.problem ? t('messaging.channels.refused') : t('messaging.channels.signingIn', { channel: t(channelText(channel)) })}
-                    description={meta.waiting.problem ?? t('messaging.channels.signingInHint')}
+                    busy={meta.phase === 'connecting'}
+                    title={meta.waiting.problem ? t('messaging.channels.refused') : meta.phase === 'connecting' ? t(CONNECTING) : t('messaging.channels.signingIn', { channel: t(channelText(channel)) })}
+                    description={meta.waiting.problem ?? (meta.phase === 'connecting' ? undefined : signingInHint(t, meta.phase))}
                     action={
                       <Button size="sm" variant="ghost" onClick={meta.cancel} data-testid="connect-cancel">
                         {meta.waiting.problem ? t('shell.close') : t('records.cancel')}
@@ -389,6 +415,23 @@ export function ChannelsSection() {
                     }
                     data-testid="connect-waiting"
                   />
+                ) : null}
+                {meta.waiting?.target === channel && meta.waiting.asksPin ? (
+                  <form
+                    className="flex flex-wrap items-end gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      meta.start(channel, pin);
+                    }}
+                  >
+                    <FieldRow label={t('messaging.whatsapp.pin')} htmlFor="whatsapp-pin">
+                      <Input id="whatsapp-pin" inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} data-testid="whatsapp-pin-input" />
+                    </FieldRow>
+                    <Button type="submit" variant="primary" disabled={pin.length !== 6} data-testid="whatsapp-pin-connect">
+                      <Icon icon={ExternalLink} size="sm" />
+                      {t('messaging.channels.connect')}
+                    </Button>
+                  </form>
                 ) : null}
               </div>
               ) : null}
@@ -410,9 +453,10 @@ export function ChannelsSection() {
                         <tr key={account.id} className={account.id === asked ? 'bg-warning-soft align-top' : 'align-top'} data-testid="channel-account" data-account-id={account.id}>
                           <TableCell className="ps-6 whitespace-normal">
                             <span className="text-body-medium text-text">{account.name}</span>
-                            {channelConnection(account.status) === 'connected' ? null : (
+                            {sound(account) ? null : (
                               <div className="mt-2 flex flex-col items-start gap-1 md:hidden">
                                 <ConnectionBadge connection={channelConnection(account.status)} />
+                                {channelConnection(account.status) === 'connected' ? <span className="text-caption text-warning">{account.statusReason}</span> : null}
                                 <Button size="sm" variant="primary" disabled={readOnly || meta.waiting?.target === channel} onClick={() => reconnect(account)} data-testid="reconnect-narrow">
                                   <Icon icon={RefreshCw} size="sm" />
                                   {t('connections.reconnect')}
@@ -429,13 +473,14 @@ export function ChannelsSection() {
                                 <Templates account={account} />
                               </div>
                             ) : null}
+                            {account.standing?.pinSet && !readOnly ? <TwoStepPin account={account} /> : null}
                           </TableCell>
                           <TableCell>
-                            <Mono className="text-mono-meta">{account.address ?? ''}</Mono>
+                            <Mono className="text-mono-meta">{displayPhone(account.address ?? '')}</Mono>
                           </TableCell>
                           <TableCell className="whitespace-normal">
                             <ConnectionBadge connection={channelConnection(account.status)} />
-                            {account.statusReason ? <span className="block text-caption text-text-muted">{account.statusReason}</span> : null}
+                            {account.statusReason ? <span className={`block text-caption ${channelConnection(account.status) === 'connected' ? 'text-warning' : 'text-text-muted'}`}>{account.statusReason}</span> : null}
                             {channel === 'whatsapp' ? (
                               <div className="max-md:hidden">
                                 <WhatsAppStanding account={account} />
@@ -449,7 +494,7 @@ export function ChannelsSection() {
                           </TableCell>
                           <TableCell className="pe-6">
                             <div className="flex flex-wrap justify-end gap-1">
-                              {channelConnection(account.status) === 'connected' ? null : (
+                              {sound(account) ? null : (
                                 <Button
                                   size="sm"
                                   variant={channelConnection(account.status) === 'needs-reconnecting' ? 'primary' : 'secondary'}

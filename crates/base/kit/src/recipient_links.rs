@@ -7,16 +7,22 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use futures::future::BoxFuture;
+use madops_base_core::db::{Database, Param};
+use madops_base_core::error::Error;
 use madops_base_core::urls;
+use madops_base_shared::html::html_language;
 use serde_json::Value;
+use madops_base_core::js::encode_uri_component;
+use madops_base_core::js::truthy;
 
-const ONE_CLICK: &str = "List-Unsubscribe=One-Click";
+const ANY_FORM_BYTES: usize = 16 * 1024;
 const NOT_VALID: &str = "This link is not valid. Open it again from the email.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkOutcome {
     pub ok: bool,
     pub said: String,
+    pub language: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +37,7 @@ pub struct LinkView {
     pub ask: String,
     pub said: Option<String>,
     pub choices: Vec<(String, String)>,
+    pub language: &'static str,
 }
 
 pub type LinkDescribe = Arc<dyn Fn(LinkRequest, String) -> BoxFuture<'static, Result<LinkView, String>> + Send + Sync>;
@@ -58,21 +65,10 @@ fn escape(text: &str) -> String {
     out
 }
 
-fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn page(title: &str, body: &str, status: u16) -> Response<Body> {
+fn page(language: &str, title: &str, body: &str, status: u16) -> Response<Body> {
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{}</title>\n<style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#1f2328;line-height:1.5}}button{{font:inherit;padding:.6rem 1rem;margin:.25rem .5rem .25rem 0;border-radius:6px;border:1px solid #8c959f;background:#f6f8fa;cursor:pointer}}button:first-of-type{{background:#1f2328;color:#fff;border-color:#1f2328}}</style></head><body><!--email_off-->{body}<!--/email_off--></body></html>",
+        "<!doctype html><html {}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{}</title>\n<style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#1f2328;line-height:1.5;overflow-wrap:anywhere}}button{{font:inherit;padding:.6rem 1rem;margin:.25rem .5rem .25rem 0;border-radius:6px;border:1px solid #8c959f;background:#f6f8fa;cursor:pointer}}button:first-of-type{{background:#1f2328;color:#fff;border-color:#1f2328}}</style></head><body><!--email_off-->{body}<!--/email_off--></body></html>",
+        html_language(language),
         escape(title)
     );
     let mut response = Response::new(Body::from(html));
@@ -131,28 +127,26 @@ impl RecipientLinks {
 
     pub fn matches(&self, request: &Request<Body>) -> bool {
         let Some(url) = absolute_url(request) else { return false };
-        if self.link_at(url.path()).is_none() {
-            return false;
-        }
+        let Some(link) = self.link_at(url.path()) else { return false };
         let method = request.method();
-        method == Method::GET || method == Method::HEAD || (method == Method::POST && !is_json(request))
+        method == Method::GET || method == Method::HEAD || (method == Method::POST && (!is_json(request) || (link.one_click && url.query_pairs().any(|(key, _)| key == "token"))))
     }
 
     pub async fn fetch(&self, request: Request<Body>) -> Response<Body> {
-        let Some(url) = absolute_url(&request) else { return page("Not found", "<p>Not found.</p>", 404) };
-        let Some(link) = self.link_at(url.path()) else { return page("Not found", "<p>Not found.</p>", 404) };
+        let Some(url) = absolute_url(&request) else { return page("en", "Not found", "<p>Not found.</p>", 404) };
+        let Some(link) = self.link_at(url.path()) else { return page("en", "Not found", "<p>Not found.</p>", 404) };
         let asked: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
         let token = first(&asked, "token").unwrap_or_default();
         let method = request.method().clone();
         if method == Method::GET || method == Method::HEAD {
             if token.is_empty() {
-                return page("Link not valid", &format!("<p>{}</p>", escape(NOT_VALID)), 400);
+                return page("en", "Link not valid", &format!("<p>{}</p>", escape(NOT_VALID)), 400);
             }
             let view = match &link.describe {
-                None => LinkView { ask: link.ask.clone(), said: None, choices: link.choices.clone() },
+                None => LinkView { ask: link.ask.clone(), said: None, choices: link.choices.clone(), language: "en" },
                 Some(describe) => match describe(LinkRequest { url: url.to_string() }, token.clone()).await {
                     Ok(view) => view,
-                    Err(message) => return page("Link not valid", &format!("<p>{}</p>", escape(&message)), 400),
+                    Err(message) => return page("en", "Link not valid", &format!("<p>{}</p>", escape(&message)), 400),
                 },
             };
             let buttons: String = view
@@ -164,13 +158,12 @@ impl RecipientLinks {
             let said = view.said.as_deref().map_or_else(String::new, |said| format!("<p>{}</p>", escape(said)));
             let action = format!("{}?token={}", url.path(), encode_uri_component(&token));
             let form = if buttons.is_empty() { String::new() } else { format!("<form method=\"post\" action=\"{}\">{buttons}</form>", escape(&action)) };
-            return page(&view.ask, &format!("<h1>{}</h1>{said}{form}", escape(&view.ask)), 200);
+            return page(view.language, &view.ask, &format!("<h1>{}</h1>{said}{form}", escape(&view.ask)), 200);
         }
         let to = LinkRequest { url: url.to_string() };
-        let body = to_bytes(request.into_body(), usize::MAX).await.unwrap_or_default();
+        let Ok(body) = to_bytes(request.into_body(), if link.one_click { ANY_FORM_BYTES } else { usize::MAX }).await else { return empty(413) };
         let form: Vec<(String, String)> = form_urlencoded::parse(&body).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-        let reserialized = form_urlencoded::Serializer::new(String::new()).extend_pairs(form.iter()).finish();
-        if link.one_click && (first(&form, "List-Unsubscribe").as_deref() == Some("One-Click") || reserialized == ONE_CLICK) {
+        if link.one_click && (first(&form, "List-Unsubscribe").as_deref() == Some("One-Click") || first(&form, "choice").is_none()) {
             if token.is_empty() {
                 return empty(400);
             }
@@ -180,26 +173,27 @@ impl RecipientLinks {
         }
         let choice = first(&form, "choice").unwrap_or_default();
         if token.is_empty() || !link.choices.iter().any(|(value, _)| *value == choice) {
-            return page("Link not valid", &format!("<p>{}</p>", escape(NOT_VALID)), 400);
+            return page("en", "Link not valid", &format!("<p>{}</p>", escape(NOT_VALID)), 400);
         }
         let done = (link.act)(to, token, choice).await;
-        page(if done.ok { "Done" } else { "Not done" }, &format!("<p>{}</p>", escape(&done.said)), if done.ok { 200 } else { 400 })
+        let title = match (done.language, done.ok) {
+            ("en", true) => "Done",
+            ("en", false) => "Not done",
+            _ => done.said.as_str(),
+        };
+        page(done.language, title, &format!("<p>{}</p>", escape(&done.said)), if done.ok { 200 } else { 400 })
     }
+}
+
+pub async fn account_now(database: &Database, sub_account_id: &str) -> Result<Option<String>, Error> {
+    let db = Database::borrow(&database.migrator).await?;
+    let row = db.query_opt("SELECT account_id::text AS id FROM public.sub_accounts WHERE id = $1", &[Param::from(sub_account_id)]).await?;
+    Ok(row.and_then(|r| r.str("id")))
 }
 
 pub enum VisitorAnswer {
     Ok(Value),
     Refused(String),
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
 }
 
 pub async fn as_visitor(api: &Api, request: &LinkRequest, route: &str, input: &Value) -> VisitorAnswer {

@@ -25,27 +25,9 @@ export type SystemEmailOverrides = Partial<Record<SystemEmailKind, SystemEmailOv
 export const SYSTEM_EMAIL_LINK = 'link';
 
 export const SYSTEM_EMAIL_FIELDS: Readonly<Record<SystemEmailKind, readonly string[]>> = {
-  invitation: ['brand.name', 'inviter.name', 'sub_account.name', 'place.name', 'role.name', 'user.email', SYSTEM_EMAIL_LINK],
+  invitation: ['brand.name', 'inviter.name', 'sub_account.name', 'place.name', 'role.name', 'user.email', 'accept.within', SYSTEM_EMAIL_LINK],
   'password-reset': ['brand.name', 'user.name', 'user.email', SYSTEM_EMAIL_LINK],
   'sign-in-paused': ['brand.name', 'user.name', 'user.email', 'minutes', SYSTEM_EMAIL_LINK],
-};
-
-export const SYSTEM_EMAIL_FIELD_MEANINGS: Readonly<Record<string, string>> = {
-  'brand.name': "The Brand's name.",
-  'inviter.name': "Who invited them, or the Brand's name when no person did.",
-  'sub_account.name': "The Sub-account they are invited to, or the Brand's name for your own team.",
-  'place.name': 'Where they will work: "Sub-account on Brand", or the Brand\'s name for your own team.',
-  'role.name': 'The Role they are given.',
-  'user.name': "The User's name.",
-  'user.email': 'The email it is sent to.',
-  minutes: 'How many minutes sign-in is paused for.',
-  [SYSTEM_EMAIL_LINK]: 'The link that does what the email is for. It must be in the body.',
-};
-
-export const SYSTEM_EMAIL_PURPOSES: Readonly<Record<SystemEmailKind, string>> = {
-  invitation: 'Sent when someone is invited to your team or a Sub-account',
-  'password-reset': 'Sent when someone asks to reset their password',
-  'sign-in-paused': 'Sent when sign-in is paused after many wrong passwords',
 };
 
 export const SYSTEM_EMAIL_ACTIONS: Readonly<Record<SystemEmailKind, string>> = {
@@ -57,7 +39,7 @@ export const SYSTEM_EMAIL_ACTIONS: Readonly<Record<SystemEmailKind, string>> = {
 export const SYSTEM_EMAIL_DEFAULTS: Readonly<Record<SystemEmailKind, SystemEmailText>> = {
   invitation: {
     subject: '{{inviter.name}} invited you to {{sub_account.name}}',
-    body: '{{inviter.name}} invited you to {{place.name}}. Accept within 7 days.\n{{link}}',
+    body: '{{inviter.name}} invited you to {{place.name}}. Accept within {{accept.within}}.\n{{link}}',
   },
   'password-reset': {
     subject: 'Reset your {{brand.name}} password',

@@ -113,7 +113,6 @@ async fn review_sources_forget(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn source_forget_tools() -> Vec<Tool> {
     vec![
-        // review-sources.forget
         record_tool(Tool {
             name: "review-sources.forget",
             title: "Forget what a review site answered for a location",

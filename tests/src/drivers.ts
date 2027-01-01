@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type { TenantContext } from '@mados/shared';
-import { runCli } from '@mados/cli';
+import { runCli } from 'madops';
 import { SAID_ONCE, VISITOR_SESSION_HEADER, cliManifest, httpStatus, mcpName, uuidv7, type CliManifest, type ErrorCode, type Registry, type Runtime, type Surface, type ToolErrorBody } from '@mados/tools';
 import type { ClientFetch, GeneratedClientModule, GeneratedOperation } from './client.ts';
 

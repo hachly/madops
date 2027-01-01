@@ -7,7 +7,13 @@ pub const GET: &str = "cloud.accounts.get";
 pub const STUCK: &str = "cloud.stuck.list";
 pub const PARTNERS: &str = "cloud.partners.list";
 
-pub const READS: [&str; 4] = [LIST, GET, STUCK, PARTNERS];
+pub const SIGNUPS: &str = "cloud.signups.list";
+
+pub const READS: [&str; 5] = [LIST, GET, STUCK, PARTNERS, SIGNUPS];
+
+pub fn granted(tools: &[String]) -> bool {
+    tools == READS || tools == &READS[..4]
+}
 
 pub fn enabled() -> bool {
     matches!(std::env::var("MADOS_STAFF_MCP").as_deref(), Ok("1" | "on"))

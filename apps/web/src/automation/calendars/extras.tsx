@@ -2,16 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Checkbox, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { Copy, MoreHorizontal, Trash2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { displayPhone } from '@mados/shared/phone';
+import { Button, Checkbox, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { Link, useParams } from '@tanstack/react-router';
+import { Armchair, Copy, MoreHorizontal, Trash2, Users } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
+import { VisibilityDialog } from '../../settings/visibility-dialog.tsx';
+import { useConfirm } from '../workflows/confirm.tsx';
 import { WeeklyWindows } from './hours-editor.tsx';
-import { REFRESH, officeHours, pageUrl } from './parts.tsx';
+import { usualWeek, useOpeningHours } from './opening-hours.ts';
+import { REFRESH, pagePath, pageUrl } from './parts.tsx';
 import { useCopy, type ShareTab } from './share-dialog.tsx';
 import type { BusinessHours, CalendarGroup, CalendarRow, Resource } from './types.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
@@ -50,32 +55,49 @@ function FormDialog({ open, title, onClose, onSubmit, error, ready, submit, test
 export function CalendarMenu({ cal, onEdit, onShare }: { cal: CalendarRow; onEdit: () => void; onShare: (tab: ShareTab) => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const remove = () => void change({ tool: 'calendars.delete', input: { id: cal.id }, manage: true, done: () => t('calendars.extras.deleted', { name: cal.name }), refresh: REFRESH });
+  const { ask, dialog } = useConfirm();
+  const remove = async () => {
+    if (!(await ask({ title: t('calendars.extras.deleteTitle', { name: cal.name }), description: t('calendars.extras.deleteDescription'), confirm: t('calendars.extras.delete') }))) return;
+    void change({ tool: 'calendars.delete', input: { id: cal.id }, manage: true, done: () => t('calendars.extras.deleted', { name: cal.name }), refresh: REFRESH });
+  };
+  const [limiting, setLimiting] = useState(false);
   const duplicate = () => void change({ tool: 'calendars.duplicate', input: { id: cal.id }, manage: true, done: (made) => t('calendars.extras.duplicated', { name: made.name }), refresh: REFRESH });
   return (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button size="icon-sm" variant="ghost" aria-label={t('calendars.extras.menu', { name: cal.name })} data-testid="calendar-menu">
-          <MoreHorizontal className="size-icon-sm" />
-        </Button>
-      </MenuTrigger>
-      <MenuContent>
-        <MenuItem onSelect={onEdit}>{t('calendars.extras.edit')}</MenuItem>
-        <MenuItem onSelect={() => onShare('link')} data-testid="calendar-share-open">
-          {t('calendars.share.open')}
-        </MenuItem>
-        <MenuItem onSelect={() => onShare('one-time')} data-testid="calendar-one-time-link">
-          {t('calendars.extras.oneTimeLink')}
-        </MenuItem>
-        <MenuItem onSelect={duplicate} data-testid="calendar-duplicate">
-          {t('calendars.extras.duplicate')}
-        </MenuItem>
-        <MenuItem onSelect={remove} data-testid="calendar-delete">
-          <Icon icon={Trash2} size="sm" />
-          {t('calendars.extras.delete')}
-        </MenuItem>
-      </MenuContent>
-    </Menu>
+    <>
+      {dialog}
+      <VisibilityDialog
+        of={limiting ? cal : null}
+        description={t('calendars.extras.visibilityDescription')}
+        save={({ id, name }, userIds) => change({ tool: 'calendars.visibility.set', input: { id, userIds }, manage: true, done: (saved) => (saved.missedBy?.length ? t('calendars.extras.visibilityMissed', { name, workflows: saved.missedBy.join(', ') }) : t('settings.pipelines.visibilitySaved', { name })), refresh: REFRESH })}
+        onClose={() => setLimiting(false)}
+      />
+      <Menu>
+        <MenuTrigger asChild>
+          <Button size="icon-sm" variant="ghost" aria-label={t('calendars.extras.menu', { name: cal.name })} data-testid="calendar-menu">
+            <MoreHorizontal className="size-icon-sm" />
+          </Button>
+        </MenuTrigger>
+        <MenuContent>
+          <MenuItem onSelect={onEdit}>{t('calendars.extras.edit')}</MenuItem>
+          <MenuItem onSelect={() => onShare('link')} data-testid="calendar-share-open">
+            {t('calendars.share.open')}
+          </MenuItem>
+          <MenuItem onSelect={() => onShare('one-time')} data-testid="calendar-one-time-link">
+            {t('calendars.extras.oneTimeLink')}
+          </MenuItem>
+          <MenuItem onSelect={duplicate} data-testid="calendar-duplicate">
+            {t('calendars.extras.duplicate')}
+          </MenuItem>
+          <MenuItem onSelect={() => setLimiting(true)} data-testid="calendar-visibility">
+            {t('calendars.extras.visibility')}
+          </MenuItem>
+          <MenuItem onSelect={() => void remove()} data-testid="calendar-delete">
+            <Icon icon={Trash2} size="sm" />
+            {t('calendars.extras.delete')}
+          </MenuItem>
+        </MenuContent>
+      </Menu>
+    </>
   );
 }
 
@@ -131,6 +153,7 @@ export function GroupsList({ calendars, creating, onClosed }: { calendars: reado
     <>
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {!query.data && !query.error ? <Skeleton className="h-24 w-full" /> : null}
+      {query.data?.groups.length === 0 ? <EmptyState icon={Users} title={t('calendars.extras.noGroups')} /> : null}
       {query.data && query.data.groups.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('calendars.extras.groups')}>
@@ -159,7 +182,7 @@ export function GroupsList({ calendars, creating, onClosed }: { calendars: reado
                   <TableCell>
                     <span className="flex items-center gap-1">
                       <a href={pageUrl(g.link)} target="_blank" rel="noreferrer" className="font-mono text-mono-small text-text-accent hover:underline">
-                        {g.link}
+                        {pagePath(g.link)}
                       </a>
                       <Button size="icon-sm" variant="ghost" aria-label={t('calendars.extras.copy')} onClick={() => copy(pageUrl(g.link))}>
                         <Icon icon={Copy} size="sm" />
@@ -237,7 +260,7 @@ function GroupDialog({ open, group, calendars, onClose }: { open: boolean; group
   );
 }
 
-export function ResourcesList({ creating, onClosed }: { creating: boolean; onClosed: () => void }) {
+export function ResourcesList({ creating, onNew, onClosed }: { creating: boolean; onNew: () => void; onClosed: () => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const { refused } = useSettingsAccess();
@@ -249,6 +272,7 @@ export function ResourcesList({ creating, onClosed }: { creating: boolean; onClo
     <>
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {!query.data && !query.error ? <Skeleton className="h-24 w-full" /> : null}
+      {query.data?.resources.length === 0 ? <EmptyState icon={Armchair} title={t('calendars.extras.noResources')} description={t('calendars.extras.resourcesAre')} action={refused === null ? <Button onClick={onNew} data-testid="resources-empty-create">{t('calendars.extras.newResource')}</Button> : null} /> : null}
       {query.data && query.data.resources.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('calendars.extras.resources')}>
@@ -294,13 +318,15 @@ function ResourceDialog({ open, resource, onClose }: { open: boolean; resource: 
   const { change } = useSettingsChange();
   const [seen, setSeen] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [hours, setHours] = useState<BusinessHours>(() => officeHours(prefs.timeZone));
+  const business = useOpeningHours();
+  const opening = business.hours ? { ...business.hours, exceptions: [] } : usualWeek(prefs.timeZone);
+  const [hours, setHours] = useState<BusinessHours>(opening);
   const [error, setError] = useState<ToolCallError | null>(null);
   const stamp = open ? (resource?.id ?? 'new') : null;
   if (stamp !== seen) {
     setSeen(stamp);
     setName(resource?.name ?? '');
-    setHours(resource?.hours ?? officeHours(prefs.timeZone));
+    setHours(resource?.hours ?? opening);
     setError(null);
   }
   const save = async () => {
@@ -338,12 +364,19 @@ function ResourceDialog({ open, resource, onClose }: { open: boolean; resource: 
   );
 }
 
-export function ResourceNeedPicker({ value, onChange }: { value: CalendarRow['resources']; onChange: (next: CalendarRow['resources']) => void }) {
+export type ResourceNeed = { pick?: 'all' | 'one-of'; resourceIds: string[] } | null;
+
+export function ResourceNeedPicker({ value, onChange, error }: { value: ResourceNeed; onChange: (next: ResourceNeed) => void; error: string | null }) {
   const { t } = useApp();
   const query = useToolQuery('calendars.resources.list', {});
+  const picker = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (error) picker.current?.focus();
+  }, [error]);
   const toggle = (id: string, on: boolean) => {
-    const ids = on ? [...(value?.resourceIds ?? []), id] : (value?.resourceIds ?? []).filter((x) => x !== id);
-    onChange(ids.length ? { pick: value?.pick ?? 'all', resourceIds: ids } : null);
+    const resourceIds = on ? [...(value?.resourceIds ?? []), id] : (value?.resourceIds ?? []).filter((x) => x !== id);
+    const pick = resourceIds.length > 1 ? (value && value.resourceIds.length > 1 ? value.pick : undefined) : 'all';
+    onChange(resourceIds.length ? { ...(pick ? { pick } : {}), resourceIds } : null);
   };
   const resources = query.data?.resources ?? [];
   if (query.error) return <ReadError error={query.error} onRetry={() => void query.refresh()} />;
@@ -358,15 +391,17 @@ export function ResourceNeedPicker({ value, onChange }: { value: CalendarRow['re
         </div>
       ))}
       {value && value.resourceIds.length > 1 ? (
-        <Select value={value.pick} onValueChange={(v) => onChange({ ...value, pick: v as 'all' | 'one-of' })}>
-          <SelectTrigger className="w-full sm:w-64" aria-label={t('calendars.extras.pick')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t('calendars.extras.pickAll')}</SelectItem>
-            <SelectItem value="one-of">{t('calendars.extras.pickOne')}</SelectItem>
-          </SelectContent>
-        </Select>
+        <FieldRow label={t('calendars.extras.pick')} error={error}>
+          <Select value={value.pick ?? ''} onValueChange={(v) => onChange({ ...value, pick: v as 'all' | 'one-of' })}>
+            <SelectTrigger ref={picker} className="w-full sm:w-64" aria-label={t('calendars.extras.pick')} data-testid="calendar-resource-pick">
+              <SelectValue placeholder={t('shared.questions.pick')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="one-of">{t('calendars.extras.pickOne')}</SelectItem>
+              <SelectItem value="all">{t('calendars.extras.pickAll')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </FieldRow>
       ) : null}
     </fieldset>
   );
@@ -380,6 +415,155 @@ export function useChannelName(): (channel: string) => string {
 }
 
 const ANY_ACCOUNT = 'any';
+
+export interface MessageWords {
+  channel: string;
+  channelAccountId: string | null;
+  body: string;
+  templateId: string | null;
+  variables: Record<string, string>;
+}
+
+export const wordsInput = (m: MessageWords) => ({
+  channel: m.channel,
+  body: m.templateId ? '' : m.body.trim(),
+  ...(m.channelAccountId ? { channelAccountId: m.channelAccountId } : {}),
+  ...(m.templateId ? { templateId: m.templateId, variables: m.variables } : {}),
+});
+
+export const NO_TEMPLATE = { templateId: null, variables: {} };
+
+const FILLS = ['contact.first_name', 'booking.start', 'booking.calendar', 'booking.with', 'booking.resource', 'booking.location', 'booking.manageLink', 'booking.link', 'business.name', 'business.phone', 'business.address'] as const;
+const OWN_WORDS = 'own';
+const NAME = 'contact.first_name';
+const NONE = 'none';
+
+function BlankFill({ name, value, fills, linkLabel, nameFallback, onChange }: { name: string; value: string; fills: readonly string[]; linkLabel: MessageKey; nameFallback: string | null; onChange: (words: string) => void }) {
+  const { t } = useApp();
+  const [, filled, instead = ''] = /^\{\{([\w.]+)(?:\|([^{}|]*))?\}\}$/.exec(value) ?? [];
+  const field = fills.find((f) => f === filled && (f === NAME || !instead));
+  const named = (word: string) => onChange(word ? `{{${NAME}|${word}}}` : `{{${NAME}}}`);
+  const [own, setOwn] = useState(value !== '' && !field);
+  const label = t('calendars.extras.blank', { name: `{{${name}}}` });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="w-12 text-body text-text-muted">{`{{${name}}}`}</span>
+      <Select
+        value={own ? OWN_WORDS : (field ?? '')}
+        onValueChange={(v) => {
+          setOwn(v === OWN_WORDS);
+          if (v === NAME) named(nameFallback ?? '');
+          else onChange(v === OWN_WORDS ? '' : `{{${v}}}`);
+        }}
+      >
+        <SelectTrigger className="w-full sm:w-56" aria-label={label} data-testid={`blank-${name}`}>
+          <SelectValue placeholder={t('calendars.extras.blankChoose')} />
+        </SelectTrigger>
+        <SelectContent>
+          {fills.map((f) => (
+            <SelectItem key={f} value={f}>
+              {t(f === 'link' ? linkLabel : (`calendars.extras.fill.${f}` as MessageKey))}
+            </SelectItem>
+          ))}
+          <SelectItem value={OWN_WORDS}>{t('calendars.extras.fill.own')}</SelectItem>
+        </SelectContent>
+      </Select>
+      {own ? <Input className="w-full sm:w-56" aria-label={t('calendars.extras.blankOwn', { name: `{{${name}}}` })} value={value} onChange={(e) => onChange(e.target.value)} data-testid={`blank-${name}-own`} /> : null}
+      {field === NAME && !own ? (
+        <label className="flex flex-wrap items-center gap-2 text-body text-text-muted">
+          {t('calendars.extras.noName')}
+          <Input className="w-full sm:w-40" value={instead} placeholder={nameFallback ?? undefined} onChange={(e) => named(e.target.value.replace(/[{}|]/g, ''))} data-testid={`blank-${name}-no-name`} />
+        </label>
+      ) : null}
+      {field === NAME && !own && !nameFallback && !instead.trim() ? <p className="w-full text-small text-warning">{t('calendars.extras.noNameNeeded')}</p> : null}
+    </div>
+  );
+}
+
+export function MessageText({ value, onChange, label, testId }: { value: MessageWords; onChange: (next: Partial<MessageWords>) => void; label: string; testId: string }) {
+  return (
+    <>
+      <TemplateChoice value={value} onChange={onChange} testId={testId} />
+      {value.templateId === null ? <Textarea aria-label={label} value={value.body} onChange={(e) => onChange({ body: e.target.value })} data-testid={`${testId}-body`} /> : null}
+    </>
+  );
+}
+
+type Template = Omit<MessageWords, 'body'>;
+
+export function TemplateChoice({ value, onChange, testId, fills = FILLS, linkLabel = 'calendars.extras.fill.link', id }: { value: Template; onChange: (next: Partial<Template>) => void; testId: string; fills?: readonly string[]; linkLabel?: MessageKey; id?: string }) {
+  const { t } = useApp();
+  const { subAccountId = '' } = useParams({ strict: false });
+  const whatsapp = value.channel === 'whatsapp';
+  const read = useToolQuery('whatsapp-templates.list', whatsapp ? { ...(value.channelAccountId ? { channelAccountId: value.channelAccountId } : {}), status: ['approved'] } : null);
+  const templates = read.data?.templates ?? [];
+  const chosen = templates.find((x) => x.id === value.templateId);
+  const gone = read.data !== undefined && value.templateId !== null && !chosen;
+  const pick = (id: string) => {
+    const template = templates.find((x) => x.id === id);
+    onChange(template ? { templateId: id, channelAccountId: template.channelAccountId, variables: Object.fromEntries(template.variables.map((v) => [v.name, ''])) } : NO_TEMPLATE);
+  };
+  return (
+    <>
+      {whatsapp && read.error ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
+      {whatsapp && read.data ? (
+        <Select value={value.templateId ?? NONE} onValueChange={pick}>
+          <SelectTrigger {...(id ? { id } : { 'aria-label': t('calendars.extras.template') })} className="w-full sm:w-96" data-testid={`${testId}-template`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE}>{t('calendars.extras.noTemplate')}</SelectItem>
+            {gone && value.templateId ? <SelectItem value={value.templateId}>{t('calendars.extras.savedTemplate')}</SelectItem> : null}
+            {templates.map((x) => (
+              <SelectItem key={x.id} value={x.id}>
+                {t('calendars.extras.templateIn', { name: x.name, language: x.language })}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      {whatsapp && read.data && !chosen ? (
+        <Notice
+          tone="warning"
+          title={t(gone ? 'calendars.extras.templateGone' : 'calendars.extras.templateNeeded')}
+          data-testid={`${testId}-template-needed`}
+          action={
+            templates.length === 0 && subAccountId ? (
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'channels' }}>
+                  {t('calendars.extras.makeTemplate')}
+                </Link>
+              </Button>
+            ) : null
+          }
+        />
+      ) : null}
+      {chosen ? (
+        <>
+          <p className="whitespace-pre-wrap rounded-md bg-surface-subtle p-2 text-body text-text-secondary">{chosen.body}</p>
+          {chosen.variables.map((v) => (
+            <BlankFill key={`${chosen.id}-${v.name}`} name={v.name} value={value.variables[v.name] ?? ''} fills={fills} linkLabel={linkLabel} nameFallback={chosen.nameFallback} onChange={(words) => onChange({ variables: { ...value.variables, [v.name]: words } })} />
+          ))}
+        </>
+      ) : null}
+    </>
+  );
+}
+
+export function AskToConfirm({ value, confirm, onChange, testId }: { value: MessageWords; confirm: boolean; onChange: (confirm: boolean) => void; testId: string }) {
+  const { t } = useApp();
+  const templates = useToolQuery('whatsapp-templates.list', value.templateId ? { ...(value.channelAccountId ? { channelAccountId: value.channelAccountId } : {}), status: ['approved'] } : null).data?.templates;
+  const button = templates?.find((x) => x.id === value.templateId)?.buttons.find((b) => b.kind === 'reply')?.text;
+  const how =
+    value.channel === 'email' ? t('calendars.extras.confirm.email') : !value.templateId ? t('calendars.extras.confirm.text') : button ? t('calendars.extras.confirm.button', { button }) : templates ? t('calendars.extras.confirm.template') : null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Switch id={`${testId}-confirm`} checked={confirm} onCheckedChange={onChange} data-testid={`${testId}-confirm`} />
+      <Label htmlFor={`${testId}-confirm`}>{t('calendars.extras.confirm')}</Label>
+      {confirm && how ? <span className="text-small text-text-muted">{how}</span> : null}
+    </div>
+  );
+}
 
 export function ChannelAccountPicker({ channel, value, onChange, label, testId }: { channel: string; value: string | null; onChange: (id: string | null) => void; label: string; testId?: string }) {
   const { t } = useApp();
@@ -401,7 +585,7 @@ export function ChannelAccountPicker({ channel, value, onChange, label, testId }
           {unavailable ? <SelectItem value={value}>{t('calendars.extras.savedAccount')}</SelectItem> : null}
           {list.map((a) => (
             <SelectItem key={a.id} value={a.id}>
-              {a.address ? t('calendars.extras.accountAt', { name: a.displayName ?? a.name, address: a.address }) : (a.displayName ?? a.name)}
+              {a.address ? t('calendars.extras.accountAt', { name: a.displayName ?? a.name, address: displayPhone(a.address) }) : (a.displayName ?? a.name)}
             </SelectItem>
           ))}
         </SelectContent>

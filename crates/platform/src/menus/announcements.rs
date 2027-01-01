@@ -13,12 +13,13 @@ use madops_base::permission::RoleRef;
 use madops_base::record::util::lock_key;
 use madops_base::record::{db_of, forbidden, invalid, not_found, rows};
 use madops_base::roles::find_role;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::store::{FindOptions, NewObject, PlatformObject, create, find, list, save, save_as};
 use crate::util::{EXAMPLE_ID, PEOPLE, defaults, derived_id, id, instant, is_https, platform_tool, require_user, role_here};
+use madops_base::json::str_of as text;
 
 pub const ANNOUNCEMENT: &str = "announcement";
 pub const ANNOUNCEMENT_DISMISSALS: &str = "announcement-dismissals";
@@ -84,10 +85,6 @@ fn announcement() -> z::Schema {
 
 fn banner() -> z::Schema {
     z::object([("id", id()), ("body", z::string()), ("priority", priority()), ("button", button_out().nullable()), ("frequency", frequency())])
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 fn parsed(value: &Value, key: &str) -> Option<i64> {
@@ -735,6 +732,7 @@ pub fn tools() -> Vec<Tool> {
             output: announcement(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             scope: ToolScope::Account,
             permission: manage,
             examples: vec![json!({ "id": EXAMPLE_ID })],

@@ -11,20 +11,23 @@ use base64::engine::general_purpose::STANDARD;
 use madops_base::context::{ChangeLine, Ctx, NestedCallOptions, kept};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
-use madops_base::kit::{NewPublicToken, add_public_token, uuidv7};
+use madops_base::kit::{NewPublicToken, add_public_token, bearer_text, uuidv7};
+use madops_base::record::country::place_language;
 use madops_base::record::csv::to_csv;
 use madops_base::record::kinds::standard_values;
-use madops_base::record::merge::{MergeSpot, fill_merge_fields};
-use madops_base::record::merge_fields::{contact_merge_text, contact_phone_country};
+use madops_base::record::merge::{MergeSpot, fill_merge_fields, merge_fields_in};
+use madops_base::record::merge_fields::{canonical_merge_field, contact_merge_field, MergeWords, contact_merge_text, unknown_merge_fields};
 use madops_base::record::state::Restored;
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, RecordUndoTarget, db_of, hold_records, invalid, json_object, not_found, one, place_of, record_tool, rows, text};
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, RecordUndoTarget, db_of, hold_records, invalid, json_object, not_found, one, place_country, place_of, place_zone, record_tool, rows, text};
 use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::seams::pages::{BrandTheme, Document, Fill, FillSpot, PrintOptions, render_pdf, resolve_tokens};
 use madops_base::shared::js;
+use madops_base::shared::wall_clock::date_of;
+use madops_base::shared::words;
 use madops_base::shared::templates::{TemplateCard, card_matches, template_cards_page, template_list_input, text_preview};
-use madops_base::shared::{MergeGrammar, merge_field_uses};
+use madops_base::shared::merge_fields::{MergeFieldUse, MergeGrammar, merge_field_uses};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, PublicToken, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, UndoRule, VisitorEntry, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use rand::RngExt;
@@ -33,10 +36,11 @@ use serde_json::{Value, json};
 use super::common::{ID, actor, held_contacts, instant, name_of, require_contacts};
 use super::portal::business_name;
 use crate::access::member_here;
-use crate::members::{live_member, member_name};
+use crate::members::{contact_email, live_member, member_name};
 use crate::portal::{PORTAL_URL_CALLS, portal_action, portal_of_place, portal_url};
-use crate::store::{Find, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, find_object, get_object, insert_object, list_objects, log_object, member_data, patch_holds, update_object, config_copy};
+use crate::store::{Find, NewObject, ObjectPatch, ObjectRow, find_object, get_object, insert_object, list_objects, log_object, member_data, patch_holds, update_object, config_copy};
 use crate::util::{at, at_opt, big, iso, iso_value, ms_of};
+use crate::store::permission;
 
 pub const CERTIFICATE_LINE: &str = "membership-certificate";
 pub const VERIFY_TOKEN: &str = "memberships.certificate";
@@ -139,8 +143,8 @@ fn default_layout() -> Result<Document, Error> {
             part("text", json!({ "text": "{{data.body|}}", "align": "center" }), None),
             part("spacer", json!({ "height": 24 }), None),
             part("divider", json!({}), None),
-            part("text", json!({ "text": "Issued {{data.issuedOn|}}{{data.expiry|}}", "align": "center" }), None),
-            part("text", json!({ "text": "Certificate number {{data.number|}}", "align": "center" }), None),
+            part("text", json!({ "text": "{{data.issued|}}", "align": "center" }), None),
+            part("text", json!({ "text": "{{data.number|}}", "align": "center" }), None),
         ],
     });
     serde_json::from_value(layout).map_err(|e| Error::other(e.to_string()))
@@ -158,27 +162,23 @@ impl Fill for Texts {
     }
 }
 
-fn long_day(ms: i64) -> String {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let p = madops_base::shared::js::parts(ms);
-    format!("{} {} {}", p.day, MONTHS[(p.month - 1) as usize], p.year)
-}
-
-fn day_of(ms: i64) -> String {
-    iso(ms)[..10].to_owned()
-}
-
 async fn default_pdf(ctx: &Ctx, place: &Place, c: &CertificateRow) -> Result<Vec<u8>, Error> {
     let theme = ctx.tools().call("brands.theme.get", json!({})).await?;
-    let business = one(db_of(ctx)?, "SELECT name FROM sub_accounts WHERE id = $1 AND account_id = $2", &[text(&place.sub_account_id), text(&place.account_id)]).await?;
+    let db = db_of(ctx)?;
+    let (language, country) = (place_language(db, place).await?, place_country(db, place).await?);
+    let zone = place_zone(db, place).await?;
+    let day = |ms: i64| words::long_day(language, date_of(ms, &zone).as_str(), country.as_deref());
+    let issued = match c.expires_at {
+        Some(until) => words::words(language, "server.pdf.issuedUntil", &[("day", &day(c.issued_at)), ("until", &day(until))]),
+        None => words::words(language, "server.pdf.issued", &[("day", &day(c.issued_at))]),
+    };
     let texts = Texts(BTreeMap::from([
         ("data.title", c.title.clone()),
         ("data.name", c.holder_name.clone()),
         ("data.body", c.body()),
-        ("data.issuedOn", day_of(c.issued_at)),
-        ("data.expiry", c.expires_at.map_or_else(String::new, |e| format!(", valid until {}", day_of(e)))),
-        ("data.number", c.number.clone()),
-        ("sub_account.name", business.map(|b| b.string("name")).unwrap_or_default()),
+        ("data.issued", issued),
+        ("data.number", words::words(language, "server.pdf.certificateNumber", &[("number", &c.number)])),
+        ("sub_account.name", madops_base::record::business_name(db, place).await?),
     ]));
     let theme: Option<BrandTheme> = theme.data().and_then(|d| serde_json::from_value(d.clone()).ok());
     let rendered = render_pdf(
@@ -186,6 +186,7 @@ async fn default_pdf(ctx: &Ctx, place: &Place, c: &CertificateRow) -> Result<Vec
         &default_layout()?,
         PrintOptions {
             title: format!("{} {}", c.title, c.number),
+            language,
             saved_at: Some(iso(c.issued_at)),
             tokens: resolve_tokens(theme.as_ref(), None),
             fill: Arc::new(texts),
@@ -294,35 +295,45 @@ async fn contact_of(ctx: &Ctx, contact_id: &str) -> Result<Value, Error> {
     }
 }
 
-fn fallback_of<'a>(template: &'a ObjectRow, field: &str) -> Option<&'a str> {
+fn fallback_of(template: &ObjectRow, field: &str) -> Option<String> {
     let fallbacks = template.data.get("fallbacks")?;
-    fallbacks.get(field).and_then(Value::as_str).or_else(|| fallbacks.get(field.strip_prefix("contact.").unwrap_or(field)).and_then(Value::as_str))
+    [field, field.strip_prefix("contact.").unwrap_or(field)].iter().filter_map(|key| fallbacks.get(*key)?.as_str()).find(|s| !js::trim(s).is_empty()).map(str::to_owned)
 }
 
-fn first_fallback<'a>(template: &'a ObjectRow, field: &str) -> &'a str {
-    let fallbacks = template.data.get("fallbacks");
-    let own = fallbacks.and_then(|f| f.get(field)).and_then(Value::as_str).filter(|s| !s.is_empty());
-    let bare = fallbacks.and_then(|f| f.get(field.strip_prefix("contact.").unwrap_or(field))).and_then(Value::as_str).filter(|s| !s.is_empty());
-    own.or(bare).unwrap_or("")
+fn contact_field(field: &str) -> String {
+    if field.contains('.') { field.to_owned() } else { format!("contact.{field}") }
 }
 
-async fn fill(ctx: &Ctx, template: &ObjectRow, contact_id: &str) -> Result<String, Error> {
-    let body = template.data.get("body").and_then(Value::as_str).unwrap_or("").to_owned();
-    let contact = contact_of(ctx, contact_id).await?;
-    let named = |field: &str| if field.contains('.') { field.to_owned() } else { format!("contact.{field}") };
-    let uses = merge_field_uses(&body, MergeGrammar::default());
-    let used: Vec<String> = uses.iter().map(|u| named(&u.field)).collect();
-    let country = contact_phone_country(db_of(ctx)?, &place_of(&ctx.tenant)?, &used).await?;
-    let spot = MergeSpot::default();
-    let value_of = |field: &str| -> Option<String> { contact_merge_text(Some(&contact), &named(field), Some(&spot), country.as_deref()).flatten() };
-    for u in &uses {
-        let given = js::trim(u.fallback.as_deref().unwrap_or("")).to_owned();
-        let fallback = if given.is_empty() { first_fallback(template, &u.field).to_owned() } else { given };
-        if js::trim(&value_of(&u.field).unwrap_or_default()).is_empty() && fallback.is_empty() {
-            return Err(invalid("contactIds", format!("The template prints {}, which is empty for this Contact and has no fallback: fill the field, or give it a fallback.", u.field)).into());
-        }
+fn is_name(field: &str) -> bool {
+    contact_merge_field(&contact_field(field)).is_some_and(|f| f.key == "firstName" || f.key == "lastName")
+}
+
+async fn check_fields(ctx: &Ctx, body: &str) -> Result<(), Error> {
+    let used: Vec<String> = merge_fields_in(body).iter().map(|f| contact_field(f)).collect();
+    let mut unknown = unknown_merge_fields(ctx, &used, Some(false), None).await?;
+    unknown.extend(used.into_iter().filter(|f| !canonical_merge_field(f).starts_with("contact.")));
+    match unknown.first() {
+        Some(field) => Err(invalid("body", format!("{{{{ {field} }}}} is not a field of a Contact. Check its spelling, or add the custom field first.")).into()),
+        None => Ok(()),
     }
-    let value = |field: &str, _spot: &MergeSpot| value_of(field).or_else(|| fallback_of(template, field).map(str::to_owned));
+}
+
+async fn fill(ctx: &Ctx, template: &ObjectRow, contact_id: &str, holder: &str) -> Result<String, Error> {
+    let body = template.data.get("body").and_then(Value::as_str).unwrap_or("").to_owned();
+    let mut contact = contact_of(ctx, contact_id).await?;
+    let uses = merge_field_uses(&body, MergeGrammar::default());
+    let used: Vec<String> = uses.iter().map(|u| contact_field(&u.field)).collect();
+    let words = MergeWords::for_contact(db_of(ctx)?, &place_of(&ctx.tenant)?, &used, Some(&mut contact)).await?;
+    let value_of = |field: &str| -> Option<String> {
+        contact_merge_text(Some(&contact), &contact_field(field), Some(&MergeSpot::default()), words.as_ref()).flatten().filter(|v| !js::trim(v).is_empty()).or_else(|| fallback_of(template, field))
+    };
+    let prints = |u: &&MergeFieldUse| value_of(&u.field).is_some() || !js::trim(u.fallback.as_deref().unwrap_or("")).is_empty();
+    if let Some(u) = uses.iter().find(|u| !prints(u) && !is_name(&u.field)) {
+        return Err(invalid("contactIds", format!("The template prints {}, which is empty for this Contact and has no fallback: fill the field, or give it a fallback.", u.field)).into());
+    }
+    let names: Vec<&MergeFieldUse> = uses.iter().filter(|u| is_name(&u.field)).collect();
+    let stand_in = if names.iter().any(prints) { None } else { names.first().map(|u| canonical_merge_field(&contact_field(&u.field))) };
+    let value = |field: &str, _spot: &MergeSpot| value_of(field).or_else(|| (stand_in.as_deref() == Some(canonical_merge_field(&contact_field(field)).as_str())).then(|| holder.to_owned()));
     Ok(fill_merge_fields(&body, &value, MergeSpot::default()))
 }
 
@@ -357,10 +368,12 @@ pub async fn issue_certificate(ctx: &Ctx, db: &Db, place: &Place, template: &Obj
     if valid.is_some() {
         return Ok(None);
     }
-    let body = fill(ctx, template, contact_id).await?;
+    let named = member_name(db, place, contact_id).await?;
+    let email = if named.is_none() { contact_email(db, place, contact_id).await?.and_then(|e| e.as_str().map(str::to_owned)).filter(|e| !e.is_empty()) } else { None };
+    let holder = named.unwrap_or_else(|| "Member".to_owned());
+    let body = fill(ctx, template, contact_id, email.as_deref().unwrap_or(&holder)).await?;
     let days = template.data.get("expiresDays").and_then(Value::as_i64);
-    let verify_token = add_public_token(db, &NewPublicToken { kind: VERIFY_TOKEN.to_owned(), ..NewPublicToken::default() }).await?;
-    let holder = member_name(db, place, contact_id).await?.unwrap_or_else(|| "Member".to_owned());
+    let verify_token = add_public_token(db, &NewPublicToken { kind: VERIFY_TOKEN.to_owned(), plain: true, ..NewPublicToken::default() }).await?;
     let title = match template.data.get("title") {
         None | Some(Value::Null) => template.name.clone(),
         Some(t) => t.as_str().unwrap_or("").to_owned(),
@@ -483,6 +496,9 @@ async fn templates(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if !ctx.tools().call("builder.projects.get", json!({ "id": project_id })).await?.ok() {
             return Err(not_found().into());
         }
+    }
+    if let Some(body) = input.get("body").and_then(Value::as_str) {
+        check_fields(&ctx, body).await?;
     }
     let Some(id) = input.get("id").and_then(Value::as_str) else {
         let asked = input.get("name").and_then(Value::as_str).or_else(|| input.get("title").and_then(Value::as_str)).unwrap_or("");
@@ -708,15 +724,17 @@ async fn remind(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else {
         String::new()
     };
-    let when = long_day(expires);
-    let subject = format!("Your certificate \"{}\" expires on {when}", cert.title);
-    let link = if base.is_empty() { String::new() } else { format!("\n\nSee your certificate: {base}") };
-    let body = format!("Your certificate \"{}\" from {name} (number {}) expires on {when}.{link}", cert.title, cert.number);
+    let language = place_language(db, &place).await?;
+    let when = words::long_day(language, date_of(expires, &place_zone(db, &place).await?).as_str(), place_country(db, &place).await?.as_deref());
+    let said = [("title", cert.title.as_str()), ("day", &when), ("business", &name), ("number", &cert.number)];
+    let subject = words::words(language, "server.portal.certificateSubject", &said);
+    let link = if base.is_empty() { String::new() } else { format!("\n\n{}", words::labelled(language, &words::words(language, "server.portal.certificateAction", &[]), &base)) };
+    let body = format!("{}{link}", words::words(language, "server.portal.certificate", &said));
     let sent = ctx
         .tools()
         .call_with(
             "conversations.send",
-            json!({ "contactId": cert.contact_id, "channel": "email", "subject": subject, "body": body, "purpose": REMIND_PURPOSE, "system": portal_action(&base, "See your certificate") }),
+            json!({ "contactId": cert.contact_id, "channel": "email", "subject": subject, "body": body, "purpose": REMIND_PURPOSE, "system": portal_action(language, &base, "server.portal.certificateAction") }),
             NestedCallOptions { key: Some(format!("certificate-expiring-{}", cert.id)), ..NestedCallOptions::default() },
         )
         .await?;
@@ -726,15 +744,11 @@ async fn remind(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
-}
-
 pub fn tools() -> Vec<Tool> {
     let templates_tool = record_tool(Tool {
         name: "memberships.certificates.templates.update",
         title: "Create or change a certificate template",
-        description: "Creates a certificate template (no id) or changes one: its title, its text with Contact fields and their fallbacks, the builder's print project that lays it out, how many days it lasts and how many days before expiry a reminder goes out.",
+        description: "Creates a certificate template (no id) or changes one: its title, its text with Contact fields (one no Contact has is refused) and their fallbacks, the builder's print project that lays it out, how many days it lasts and how many days before expiry a reminder goes out.",
         input: z::object([
             ("id", ID.clone().optional()),
             ("name", z::string().max(200).optional()),
@@ -749,6 +763,7 @@ pub fn tools() -> Vec<Tool> {
         tables: vec!["membership_objects"],
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::Edit),
+        includes: vec!["custom-fields.list"],
         copy: config_copy(),
         examples: vec![json!({ "name": "Yoga graduate", "title": "Yoga graduate", "body": "This certifies that {{ contact.first_name }} completed Yoga basics." })],
         handler: handler(templates),
@@ -772,7 +787,7 @@ pub fn tools() -> Vec<Tool> {
     let issue_tool = record_tool(Tool {
         name: "memberships.certificates.issue",
         title: "Issue a certificate",
-        description: "Issues a template's certificate to Members, by hand or from a workflow: each gets a unique number and a public verification page. A template field that is empty for the Contact and has no fallback refuses, naming the field. A Member who holds a valid one of the template keeps it.",
+        description: "Issues a template's certificate to Members, by hand or from a workflow: each gets a unique number and a public verification page. An empty name prints the Member\u{2019}s name or email; another field that is empty for the Contact and has no fallback refuses, naming the field. A Member who holds a valid one of the template keeps it.",
         input: z::object([("templateId", ID.clone()), ("contactIds", z::array(ID.clone()).min(1).max(1000)), ("courseId", ID.clone().optional())]),
         output: z::object([("certificates", z::array(certificate_out_schema()))]),
         tables: vec!["membership_certificates", "engine.scheduled_event"],
@@ -792,6 +807,7 @@ pub fn tools() -> Vec<Tool> {
         output: certificate_out_schema(),
         tables: vec!["membership_certificates"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission(RoleAction::Edit),
         copy: member_data(),
         examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -833,7 +849,7 @@ pub fn tools() -> Vec<Tool> {
         name: "memberships.certificates.verify",
         title: "Verify a certificate",
         description: "The public verification page of a certificate, by its page's token, with no sign-in: only the holder's name, the certificate's title, its number, its dates and whether it is valid, expired or revoked.",
-        input: z::object([("token", z::string().min(1).max(200))]),
+        input: z::object([("token", bearer_text(z::string().min(1).max(200)))]),
         output: z::object([("number", z::string()), ("holderName", z::string()), ("title", z::string()), ("issuedAt", instant()), ("expiresAt", instant().nullable()), ("status", status_schema())]),
         tables: vec![],
         action_class: ActionClass::Read,

@@ -14,10 +14,12 @@ import type { MessageKey } from '../i18n/translator.ts';
 import type { CustomObject } from '../records/kinds.ts';
 import { TemplateField } from '../shared/templates/template-picker.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from './access.tsx';
+import { CHOICE, optionsOf, OptionsRow } from './field-dialogs.tsx';
 import { SettingsCard, SettingsSection } from './section.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
 
 const FIELD_TYPES = ['text', 'long-text', 'number', 'money', 'date', 'checkbox', 'single-choice', 'multiple-choice', 'phone', 'email', 'link', 'file'] as const;
+const OPTIONS_PATH = 'addFields.0.options';
 const REFRESH = ['custom-objects.list', 'custom-objects.get', 'custom-fields.list', 'custom-objects.records.list'] as const;
 
 export function ObjectsSection() {
@@ -208,6 +210,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
   const [plural, setPlural] = useState('');
   const [fieldName, setFieldName] = useState('');
   const [fieldType, setFieldType] = useState<(typeof FIELD_TYPES)[number]>('text');
+  const [options, setOptions] = useState('');
   const [error, setError] = useState<ToolCallError | null>(null);
 
   useEffect(() => {
@@ -216,6 +219,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
     setPlural(object.plural);
     setFieldName('');
     setFieldType('text');
+    setOptions('');
     setError(null);
   }, [object]);
 
@@ -225,7 +229,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
       id: object.id,
       ...(singular.trim() !== object.singular ? { singular: singular.trim() } : {}),
       ...(plural.trim() !== object.plural ? { plural: plural.trim() } : {}),
-      ...(fieldName.trim() ? { addFields: [{ name: fieldName.trim(), type: fieldType, unique: false, required: false }] } : {}),
+      ...(fieldName.trim() ? { addFields: [{ name: fieldName.trim(), type: fieldType, unique: false, required: false, ...(CHOICE.includes(fieldType) ? { options: optionsOf(options) } : {}) }] } : {}),
     };
     if (Object.keys(input).length === 1) return onClose();
     const result = await change({
@@ -252,7 +256,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
             if (singular.trim() && plural.trim()) void save();
           }}
         >
-          {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
+          {error?.beyond(OPTIONS_PATH) ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.beyond(OPTIONS_PATH)} /> : null}
           <FieldRow label={t('settings.objects.singular')} htmlFor="edit-singular">
             <Input id="edit-singular" value={singular} onChange={(e) => setSingular(e.target.value)} />
           </FieldRow>
@@ -263,7 +267,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
             <div className="flex gap-2">
               <Input id="edit-field-name" placeholder={t('settings.objects.newFieldHint')} value={fieldName} onChange={(e) => setFieldName(e.target.value)} />
               <Select value={fieldType} onValueChange={(value) => setFieldType(FIELD_TYPES.find((type) => type === value) ?? 'text')}>
-                <SelectTrigger className="w-40" aria-label={t('settings.objects.fieldType')}>
+                <SelectTrigger className="w-40 shrink-0" aria-label={t('settings.objects.fieldType')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -276,6 +280,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
               </Select>
             </div>
           </FieldRow>
+          {CHOICE.includes(fieldType) ? <OptionsRow value={options} onChange={setOptions} error={error?.fieldMessage(OPTIONS_PATH) ?? null} /> : null}
           <CreateFooter onCancel={onClose} action={t('crm.save')} testId="dialog-submit" />
         </form>
       </DialogContent>

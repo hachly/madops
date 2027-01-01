@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::platform::{RelayLink, RelayProvider, relay_link};
-use crate::payment_providers::{FoundCharge, PaymentMatch, ProviderError, ProviderRefusal};
+use crate::payment_providers::{FoundCharge, PROVIDER_UNAVAILABLE, PaymentMatch, ProviderError, ProviderRefusal};
 
 pub use num_bigint::BigInt;
 
@@ -42,6 +42,10 @@ pub struct ProviderRecord {
     pub parent: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    #[serde(default)]
+    pub app_leg: bool,
+    #[serde(default)]
+    pub unpriced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +85,10 @@ pub struct BilledRecord {
     pub cost: Millionths,
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub parent: Option<Option<String>>,
+    #[serde(default)]
+    pub app_leg: bool,
+    #[serde(default)]
+    pub unpriced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +117,7 @@ pub trait ProviderBilling: Send + Sync {
     async fn records(&self, provider: &str, day: &str) -> Result<Option<Vec<BilledRecord>>, Error>;
     async fn records_exact(&self, provider: &str, day: &str) -> Result<Option<Vec<ProviderRecord>>, Error> {
         Ok(self.records(provider, day).await?.map(|records| records.into_iter().map(|r| ProviderRecord {
-            reference: r.reference, cost: r.cost.into(), parent: r.parent, account: None,
+            reference: r.reference, cost: r.cost.into(), parent: r.parent, account: None, app_leg: r.app_leg, unpriced: r.unpriced,
         }).collect()))
     }
     fn fees(&self) -> Option<Arc<dyn FeeBilling>> {
@@ -138,6 +146,7 @@ pub struct RateRoute {
 pub enum RateMargin {
     Usage,
     Fees,
+    Ai,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,13 +201,19 @@ pub struct SupplierRead {
 #[async_trait]
 pub trait SupplierRates: Send + Sync {
     fn provider(&self) -> &str;
+    fn expects(&self) -> Vec<String> {
+        Vec::new()
+    }
     async fn read(&self) -> Result<SupplierRead, Error>;
 }
 
-pub struct OwnSupplierRates(pub Arc<dyn SupplierRates>);
+pub struct OwnSupplierRates(Vec<Arc<dyn SupplierRates>>);
 
 pub fn put_own_supplier_rates(seams: &Seams, rates: Arc<dyn SupplierRates>) {
-    seams.put::<OwnSupplierRates>(Arc::new(OwnSupplierRates(rates)));
+    let mut all = seams.find::<OwnSupplierRates>().map(|own| own.0.clone()).unwrap_or_default();
+    all.retain(|own| own.provider() != rates.provider());
+    all.push(rates);
+    seams.put::<OwnSupplierRates>(Arc::new(OwnSupplierRates(all)));
 }
 
 pub trait RelayRatesOf: Send + Sync {
@@ -227,7 +242,7 @@ pub fn bought_from_us(link: &dyn RelayLink, provider: &str) -> bool {
 }
 
 pub fn supplier_rates(seams: &Seams, self_hosted: bool) -> Result<Vec<Arc<dyn SupplierRates>>, Error> {
-    let own: Vec<Arc<dyn SupplierRates>> = seams.find::<OwnSupplierRates>().map(|own| own.0.clone()).into_iter().collect();
+    let own = seams.find::<OwnSupplierRates>().map(|own| own.0.clone()).unwrap_or_default();
     let Some(link) = relay_link(seams) else { return Ok(own) };
     if !self_hosted || link.current().is_none() {
         return Ok(own);
@@ -237,9 +252,7 @@ pub fn supplier_rates(seams: &Seams, self_hosted: bool) -> Result<Vec<Arc<dyn Su
     for provider in RELAY_SOLD {
         match relayed_through(provider) {
             Some(through) if !link.uses(through) => {
-                if provider == "twilio" {
-                    out.extend(own.iter().cloned());
-                }
+                out.extend(own.iter().filter(|rates| rates.provider() == provider).cloned());
             }
             _ => out.push(relay.rates(provider)),
         }
@@ -342,7 +355,7 @@ impl PlatformPayments for PlatformPaymentsNotSetUp {
         matches!(method, "charge" | "card")
     }
     async fn charge(&self, _charge: &PlatformCharge) -> Result<ChargeMade, ProviderError> {
-        Err(ProviderError::Refusal(ProviderRefusal::new("provider_unavailable", PAYMENTS_OFF)))
+        Err(ProviderError::Refusal(ProviderRefusal::new(PROVIDER_UNAVAILABLE, PAYMENTS_OFF)))
     }
     async fn card(&self, _customer: &str) -> Option<Result<CardState, ProviderError>> {
         Some(Ok(CardState { on_file: false, changed_at: None }))
@@ -522,6 +535,7 @@ pub struct UsageCost {
 #[serde(rename_all = "camelCase")]
 pub struct RebillAsk {
     pub item: String,
+    pub units: f64,
     pub markup_bps: f64,
     pub currency: String,
 }
@@ -541,21 +555,37 @@ pub struct ClientUnitsAsk {
     pub units_out: Option<f64>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClientWallet {
+    pub sub_account_id: String,
+    pub available: Amount,
+    pub refills: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct KindPrice {
+    pub item: String,
+    pub per: i64,
+    pub ours: f64,
+    pub theirs: Option<f64>,
+}
+
 #[async_trait]
 pub trait UsagePricing: Send + Sync {
     async fn cost(&self, ask: &UsageAsk) -> Result<UsageCost, Error>;
     async fn convert_micros(&self, micros: i64, from: &str, to: &str) -> Result<Option<i64>, Error>;
+    async fn covers(&self, account_id: &str, sub_account_id: &str, item: &str, units: f64) -> Result<bool, Error>;
+    async fn short(&self, account_id: &str, asks: &[(String, UnitsAsk)]) -> Result<Vec<(Option<bool>, Option<bool>)>, Error>;
     async fn rebilled(&self, account_id: &str, asks: &[RebillAsk]) -> Result<Vec<Option<f64>>, Error>;
     async fn ours(&self, account_id: &str, asks: &[UnitsAsk]) -> Result<Vec<Option<f64>>, Error>;
+    async fn kind_prices(&self, account_id: &str, kind: &str, markup: Option<(i64, String)>) -> Result<Vec<KindPrice>, Error>;
     async fn client(&self, account_id: &str, sub_account_id: &str, asks: &[ClientUnitsAsk]) -> Result<Option<Vec<Option<Amount>>>, Error>;
+    async fn client_wallets(&self, account_id: &str, sub_account_ids: &[String]) -> Result<Vec<ClientWallet>, Error>;
+    async fn imported(&self, prefix: &str) -> Result<Vec<String>, Error>;
 }
 
 pub fn put_usage_pricing(seams: &Seams, pricing: Arc<dyn UsagePricing>) {
     seams.put::<dyn UsagePricing>(pricing);
-}
-
-pub fn require_usage_pricing(seams: &Seams) -> Result<Arc<dyn UsagePricing>, Error> {
-    seams.find::<dyn UsagePricing>().ok_or_else(|| Error::other("No usage pricing is registered: the wallet crate provides it"))
 }
 
 #[cfg(feature = "harness")]

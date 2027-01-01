@@ -9,17 +9,18 @@ use madops_base::error::Error;
 use madops_base::event_jobs::event_job_input;
 use madops_base::seams::engine;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, ToolScope, UndoRule, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 use madops_base::context::{BusinessEventInput, CallResult, OutsideAgain, OutsideOptions, kept};
-use madops_base::db::Param;
+use madops_base::db::{Db, Param};
 use madops_base::error::{ErrorCode, ToolError};
 use madops_base::ids::new_id;
-use madops_base::kit::{UsageWhere, record_usage};
-use madops_base::record::{Place, acting_user, db_of, invalid, not_found, one, place_of};
+use madops_base::kit::{UsageWhere, not_a_guess, record_usage};
+use madops_base::record::{Place, acting_user, db_of, invalid, not_found, one, place_of, read_phones, typed_phone};
 use madops_base::runtime::CallOptions;
 use madops_base::seams::engine::{EnqueueSend, enqueue_send};
+use madops_base::shared::js::byte_of_unit;
 use madops_base::shared::phone::{is_e164, normalise_phone};
 use madops_base::shared::text_segments::{TEXT_ITEM, text_charge, text_item};
 use madops_base::shared::wallet_refusal::{UNPRICED, wallet_not_sent};
@@ -30,12 +31,14 @@ use crate::assistant::agent::{assistant_tenant, grant_for};
 use crate::assistant::shapes::DISPATCH_CODE_TRIES;
 use crate::gateway::hex;
 use crate::items::{AiPlace, Item, NewItem, SaveOptions, create_item, find_item, list_items, save_item, secret_of};
+use crate::refusals::js_len;
 use crate::shapes::js_trim;
+use crate::agents::store::ids_of as strings_of;
 
 const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 const PURPOSE: &str = "informational:assistant";
 const TEXT_KIND: &str = "dispatch-text";
-const ANSWER_LIMIT: usize = 1_500;
+const TEXT_LIMIT: usize = 1_600;
 const HANDLED_KEPT: usize = 50;
 const SEND_TOOL: &str = "assistant.messages.send";
 const LINKED_GRACE_MS: i64 = 5_000;
@@ -135,7 +138,7 @@ async fn link_of(db: &madops_base::db::Db, place: &Place, user_id: &str, phone: 
     }
 }
 
-async fn text_user(ctx: &Ctx, to: &str, from: &Address, body: &str) -> Result<(), Error> {
+async fn text_user(ctx: &Ctx, to: &str, from: &Address, body: &str, rest: &[Value]) -> Result<(), Error> {
     let charge = text_charge(body, Some(to), Some(&from.address));
     let own = from.own_account == Some(true);
     let held = if own { None } else { ctx.services.reserve(ReserveRequest { item: charge.item.clone(), units: charge.units as f64, sub_account_id: None, hold_days: None }).await? };
@@ -143,7 +146,7 @@ async fn text_user(ctx: &Ctx, to: &str, from: &Address, body: &str) -> Result<()
         return Err(if reason == UNPRICED {
             ToolError::new(ErrorCode::InvalidInput, wallet_not_sent(reason, None))
         } else {
-            ToolError::new(ErrorCode::QuotaExceeded, wallet_not_sent(reason, Some("try again")))
+            ToolError::wallet_refused(reason, wallet_not_sent(reason, Some("try again")))
         }
         .into());
     }
@@ -152,7 +155,7 @@ async fn text_user(ctx: &Ctx, to: &str, from: &Address, body: &str) -> Result<()
         _ => None,
     };
     let mut data = madops_base::record::util::json_object(&json!({
-        "to": to, "from": from.address, "account": from.address, "body": body, "status": "queued", "reservationId": reservation_id, "units": charge.units,
+        "to": to, "from": from.address, "account": from.address, "body": body, "status": "queued", "reservationId": reservation_id, "units": charge.units, "rest": rest,
     }));
     if own {
         data.insert("ownAccount".into(), json!(true));
@@ -166,13 +169,47 @@ async fn text_user(ctx: &Ctx, to: &str, from: &Address, body: &str) -> Result<()
     Ok(())
 }
 
-fn strings_of(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+fn texted(text: &Value, waiting: bool) -> String {
+    format!("{}{}", text.as_str().unwrap_or_default(), if waiting { " Check the change waiting in your app and confirm it there." } else { "" })
 }
 
-async fn assistant_dispatch_link(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn text_answer(ctx: &Ctx, phone: &str, text: &str) -> Result<(), Error> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if let Ok(sms) = texting_from(ctx, phone).await? {
+        if let [first, rest @ ..] = in_texts(text).as_slice() {
+            text_user(ctx, phone, &sms, first.as_str().unwrap_or_default(), rest).await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn text_later_answer(ctx: &Ctx, grant_id: &str, text: &Value, waiting: bool) -> Result<(), Error> {
+    let links = list_items(db_of(ctx)?, &aiplace(&place_of(&ctx.tenant)?), "dispatch-link", "data->>'status' = 'linked' AND data->>'grantId' = $4", &[Param::from(grant_id)]).await?;
+    match links.last().and_then(|link| link.data["phone"].as_str()) {
+        Some(phone) => text_answer(ctx, phone, &texted(text, waiting)).await,
+        None => Ok(()),
+    }
+}
+
+fn in_texts(answer: &str) -> Vec<Value> {
+    let mut parts = Vec::new();
+    let mut rest = js_trim(answer);
+    while js_len(rest) > TEXT_LIMIT {
+        let most = &rest[..byte_of_unit(rest, TEXT_LIMIT)];
+        let end = ["\n\n", "\n", ". ", " "].iter().find_map(|at| most.rfind(at).filter(|i| *i > most.len() / 2).map(|i| i + at.len())).unwrap_or(most.len());
+        parts.push(json!(js_trim(&rest[..end])));
+        rest = js_trim(&rest[end..]);
+    }
+    parts.push(json!(rest));
+    parts
+}
+
+async fn assistant_dispatch_link(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
+    read_phones(db, &place, &mut input, "phone").await?;
     let Some(user_id) = acting_user(&ctx.tenant) else { return Err(not_found().into()) };
     let given = input["phone"].as_str().unwrap_or_default();
     let phone = phone_of(given);
@@ -205,7 +242,7 @@ async fn assistant_dispatch_link(input: Value, ctx: Ctx) -> Result<Value, Error>
             Some(before) => save_item(&ctx, before, data, SaveOptions { deleted: Some(false), secret_hash: Some(Some(secret_hash)), ..SaveOptions::default() }).await?,
             None => create_item(&ctx, NewItem { kind: "dispatch-link", user_id: Some(user_id.clone()), data, secret_hash: Some(secret_hash), ..NewItem::default() }, false).await?,
         };
-        text_user(&ctx, &phone, &sms, &format!("Your code to text the assistant is {code}. It works for 10 minutes. If you did not ask for it, ignore this text.")).await?;
+        text_user(&ctx, &phone, &sms, &format!("Your code to text the assistant is {code}. It works for 10 minutes. If you did not ask for it, ignore this text."), &[]).await?;
         return Ok(out(&saved.data));
     };
 
@@ -252,7 +289,7 @@ async fn assistant_dispatch_link(input: Value, ctx: Ctx) -> Result<Value, Error>
     if taken.is_some() {
         return Err(invalid("phone", "That number texts the assistant for another User here; they must unlink it first.").into());
     }
-    let grant_id = grant_for(&ctx.tools(), &user_id, Some(place.sub_account_id.as_str())).await?;
+    let grant_id = grant_for(&ctx.tools(), &user_id, Some(place.sub_account_id.as_str()), mode_of(db, &place.account_id, &user_id).await? == "ask").await?;
     let mut data = madops_base::record::util::json_object(&before.data);
     data.insert("status".into(), json!("linked"));
     data.insert("codeExpiresAt".into(), Value::Null);
@@ -266,10 +303,23 @@ fn assistant_dispatch_link_estimate(_input: &Value, _price: Option<&GuidePrice>)
     CostEstimate { amount_micros: 20_000, currency: "USD".into(), description: "One text to your own number".into() }
 }
 
-async fn assistant_dispatch_unlink(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn mode_of(db: &Db, account_id: &str, user_id: &str) -> Result<String, Error> {
+    let last = one(
+        db,
+        "SELECT coalesce(data->>'mode', 'ask') AS mode FROM ai_items WHERE account_id = $1 AND user_id = $2 AND kind = 'chat-message' AND data->>'role' = 'user'
+            AND data->>'mode' IS DISTINCT FROM 'text' ORDER BY created_at DESC LIMIT 1",
+        madops_base::params![account_id, user_id],
+    )
+    .await?;
+    Ok(last.map_or_else(|| "auto".to_owned(), |row| row.string("mode")))
+}
+
+async fn assistant_dispatch_unlink(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(user_id) = acting_user(&ctx.tenant) else { return Err(not_found().into()) };
     let db = db_of(&ctx)?;
-    let place = aiplace(&place_of(&ctx.tenant)?);
+    let place = place_of(&ctx.tenant)?;
+    read_phones(db, &place, &mut input, "phone").await?;
+    let place = aiplace(&place);
     let wanted = input.get("phone").and_then(Value::as_str).map(phone_of);
     let mut mine: Vec<Item> = list_items(db, &place, "dispatch-link", "user_id = $4", &[Param::from(user_id.as_str())])
         .await?
@@ -309,7 +359,7 @@ async fn assistant_dispatch_receive(input: Value, ctx: Ctx) -> Result<Value, Err
     };
     let mut asks: Vec<(Item, Value)> = Vec::new();
     for c in listed["conversations"].as_array().into_iter().flatten().filter(|c| c["channel"] == "sms" || c["channel"] == "whatsapp") {
-        let CallResult::Ok { data: messages, .. } = ctx.tools().call("conversations.messages.list", json!({ "conversationId": c["id"], "limit": 20 })).await? else { continue };
+        let CallResult::Ok { data: messages, .. } = ctx.tools().call("conversations.messages.list", json!({ "conversationId": c["id"], "sort": "newest", "limit": 20 })).await? else { continue };
         for m in messages["messages"].as_array().into_iter().flatten() {
             let from = m["from"].as_str().map(phone_of);
             let Some(owner) = from.as_deref().and_then(owner_of) else { continue };
@@ -358,14 +408,20 @@ async fn assistant_dispatch_receive(input: Value, ctx: Ctx) -> Result<Value, Err
     }
 
     let runtime = crate::state::ai_of(&ctx)?.platform.runtime().clone();
-    let asked: Vec<(String, String, Option<String>, String, TenantContext)> = turns
+    let mut modes = Vec::new();
+    for t in &turns {
+        modes.push(mode_of(db, &place.account_id, t.link.user_id.as_deref().unwrap_or_default()).await?);
+    }
+    let asked: Vec<(String, String, Option<String>, String, String, TenantContext)> = turns
         .iter()
-        .map(|t| {
+        .zip(modes)
+        .map(|(t, mode)| {
             (
                 t.link.id.clone(),
                 t.message["body"].as_str().unwrap_or_default().to_owned(),
                 t.link.data["chatId"].as_str().map(str::to_owned),
                 if t.message["channel"] == "whatsapp" { "whatsapp".to_owned() } else { "sms".to_owned() },
+                mode,
                 t.tenant.clone(),
             )
         })
@@ -376,11 +432,12 @@ async fn assistant_dispatch_receive(input: Value, ctx: Ctx) -> Result<Value, Err
             Box::new(move |_tools| {
                 Box::pin(async move {
                     let mut out = Vec::new();
-                    for (link_id, body, chat_id, via, tenant) in asked {
+                    for (link_id, body, chat_id, via, mode, tenant) in asked {
                         let ask = |with_chat: bool| {
                             let mut args = serde_json::Map::new();
                             args.insert("text".into(), json!(body));
                             args.insert("via".into(), json!(via));
+                            args.insert("mode".into(), json!(mode));
                             if let (true, Some(chat_id)) = (with_chat, &chat_id) {
                                 args.insert("chatId".into(), json!(chat_id));
                             }
@@ -400,8 +457,8 @@ async fn assistant_dispatch_receive(input: Value, ctx: Ctx) -> Result<Value, Err
                                 out.push(json!({ "linkId": link_id, "text": text, "chatId": chat_id }));
                             }
                             CallResult::Ok { data, .. } => {
-                                let waiting = if data["message"]["previews"].as_array().is_some_and(|p| !p.is_empty()) { " Check the change waiting in your app and click Create to make it." } else { "" };
-                                let text = crate::refusals::js_slice(js_trim(&format!("{}{waiting}", data["message"]["text"].as_str().unwrap_or_default())), ANSWER_LIMIT);
+                                let message = &data["message"];
+                                let text = if message["status"] == "working" { String::new() } else { texted(&message["text"], message["previews"].as_array().is_some_and(|p| !p.is_empty())) };
                                 out.push(json!({ "linkId": link_id, "text": text, "chatId": data["chat"]["id"] }));
                             }
                         }
@@ -423,12 +480,7 @@ async fn assistant_dispatch_receive(input: Value, ctx: Ctx) -> Result<Value, Err
             data.insert("chatId".into(), answer["chatId"].clone());
             save_item(&ctx, &now, Value::Object(data), SaveOptions { quiet: true, ..SaveOptions::default() }).await?;
         }
-        let text = answer["text"].as_str().unwrap_or_default();
-        if !text.is_empty() {
-            if let Ok(sms) = texting_from(&ctx, &phone).await? {
-                text_user(&ctx, &phone, &sms, text).await?;
-            }
-        }
+        text_answer(&ctx, &phone, answer["text"].as_str().unwrap_or_default()).await?;
     }
     let mut data = serde_json::Map::new();
     data.insert("answered".into(), json!(answers.len()));
@@ -469,6 +521,7 @@ async fn ai_dispatch_settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut data = madops_base::record::util::json_object(d);
     data.insert("status".into(), json!(status));
     data.insert("body".into(), json!(""));
+    data.shift_remove("rest");
     save_item(&ctx, &text, Value::Object(data), SaveOptions { quiet: true, ..SaveOptions::default() }).await?;
     let sent = outcome == "sent";
     let reservation_id = input.get("reservationId").and_then(Value::as_str).or_else(|| d["reservationId"].as_str()).map(str::to_owned);
@@ -493,11 +546,18 @@ async fn ai_dispatch_settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
         data.insert("status".into(), json!(status));
         ctx.activity.event(BusinessEventInput::new("ai.assistant.text.status", data));
     }
+    if let (true, Some([next, rest @ ..])) = (sent, d["rest"].as_array().map(Vec::as_slice)) {
+        let from = Address { channel: "sms", address: d["from"].as_str().unwrap_or_default().to_owned(), own_account: d["ownAccount"].as_bool() };
+        match text_user(&ctx, d["to"].as_str().unwrap_or_default(), &from, next.as_str().unwrap_or_default(), rest).await {
+            Err(error) if error.as_tool().is_none() => return Err(error),
+            _ => {}
+        }
+    }
     Ok(json!({ "id": text.id, "status": status }))
 }
 
 fn assistant_dispatch_link_input() -> Schema {
-    z::object([("phone", z::string().regex(r#"^\+[1-9]\d{6,14}$"#, Some("a phone number in E.164, such as +14155550100"))), ("code", z::string().trim().min(1).max(20).optional())])
+    z::object([("phone", typed_phone()), ("code", not_a_guess(z::string().trim().min(1).max(20)).optional())])
 }
 
 fn assistant_dispatch_link_output() -> Schema {
@@ -532,7 +592,7 @@ fn assistant_dispatch_link_tool() -> Tool {
 }
 
 fn assistant_dispatch_unlink_input() -> Schema {
-    z::object([("phone", z::string().regex(r#"^\+[1-9]\d{6,14}$"#, Some("a phone number in E.164, such as +14155550100")).optional())])
+    z::object([("phone", typed_phone().optional())])
 }
 
 fn assistant_dispatch_unlink_output() -> Schema {
@@ -586,6 +646,7 @@ fn assistant_dispatch_receive_tool() -> Tool {
         ],
         platform_calls: vec!["conversations.list", "conversations.messages.list", "channel-accounts.list", "phone.sms.estimate"],
         on_events: vec!["conversations.message.received"],
+        when_paused: Some(WhenPaused::Drop),
         handler: handler(assistant_dispatch_receive),
         ..Tool::default()
     }

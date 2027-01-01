@@ -2,25 +2,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Checkbox, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
+import { accountLabel } from '../../../messaging/phone/types.ts';
+import { CurrencyPicker } from '../../../account/currency-picker.tsx';
+import { roundMinor } from '@mados/shared/money';
+import { Button, Checkbox, Icon, Input } from '@mados/ui';
 import { Plus, Trash2 } from 'lucide-react';
+import { useId } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
+import { useOwnCurrency } from '../../../api/boot.ts';
 import { useApp } from '../../../app-context.tsx';
+import { isCurrencyCode } from '../../../i18n/format.ts';
 import type { MessageKey } from '../../../i18n/translator.ts';
-import { useCurrency } from '../../../money/common.tsx';
+import { fitsDocument, usePricedProduct } from '../../../money/payments/lines-editor.tsx';
 import { MoneyInput } from '../../../shared/money-input.tsx';
+import { AGENTS, ListedPicker, PRODUCTS } from '../../../shared/listed-picker.tsx';
+import { useWholeList } from '../../../shared/pages.tsx';
 import { PeoplePicker, PersonPicker } from '../../../shared/people.tsx';
 import { stepChoiceWords } from '../graph.ts';
 import { newKey } from '../steps.ts';
 import type { Branch } from '../types.ts';
-import { Choice, Field, ids, Named, num, NumberField, obj, str, SwitchRow, TextField, type FormProps } from './fields.tsx';
-import { useRecordKinds } from './target.tsx';
-
-const NONE = '\u0000none';
+import { earlierSteps } from './conditions.tsx';
+import { Choice, Field, ids, Named, num, NumberField, obj, str, SwitchRow, TextField, useStartCurrency, type FormProps } from './fields.tsx';
+import { WhatsAppTemplate } from './send.tsx';
+import { useKindItems } from './target.tsx';
 
 function useAccounts(channel: string | null, ability?: string) {
-  const list = useToolQuery('channel-accounts.list', channel ? { channel } : {}).data?.channelAccounts ?? [];
-  return list.filter((a) => !ability || a.abilities.includes(ability)).map((a) => ({ id: a.id, name: a.address ? `${a.displayName ?? a.name} (${a.address})` : (a.displayName ?? a.name) }));
+  const list = useToolQuery('channel-accounts.list', channel ? { channel } : {}).data?.channelAccounts;
+  return list?.filter((a) => !ability || a.abilities.includes(ability)).map((a) => ({ id: a.id, name: accountLabel(a) }));
 }
 
 const CHANNELS = ['sms', 'email', 'whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok', 'live-chat'] as const;
@@ -60,13 +68,13 @@ export function ApprovalForm({ step, set, readOnly }: FormProps) {
 
 export function ReviewRequestForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const sites = useToolQuery('review-sources.list', {}).data?.sources ?? [];
-  const collectors = useToolQuery('testimonials.collectors.list', {}).data?.collectors ?? [];
+  const sites = useToolQuery('review-sources.list', {}).data?.sources;
+  const collectors = useToolQuery('testimonials.collectors.list', {}).data?.collectors;
   const channels = Array.isArray(step['channels']) ? ids(step['channels']) : step['channel'] ? [str(step['channel'])] : [];
   const siteId = str(step['sourceId']);
   const collectorId = str(step['collectorId']);
   const target = collectorId || (siteId ? `site:${siteId}` : '');
-  const items = [
+  const items = sites && collectors && [
     ...sites.filter((site) => site.status === 'connected').map((site) => ({ id: `site:${site.id}`, name: `${site.siteLabel} · ${site.name}` })),
     ...collectors.filter((collector) => collector.status === 'published').map((collector) => ({ id: collector.id, name: collector.name })),
   ];
@@ -103,40 +111,34 @@ interface Item {
 
 export function InvoiceForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const currency = useCurrency();
-  const products = useToolQuery('payments.products.list', { limit: 200 }).data?.products ?? [];
+  const start = useStartCurrency();
   const items = (Array.isArray(step['items']) ? step['items'] : []) as Item[];
+  const currency = items[0]?.unitPrice.currency ?? start ?? '';
   const channels = ids(step['channels']);
+  const priced = usePricedProduct();
+  const sold = (product: Parameters<typeof priced>[0]) => (product.giftCard ? [] : priced(product, (price) => price.active && fitsDocument(price, currency)));
   const writeItems = (next: Item[], soon = false) => set({ items: next }, soon);
   const at = (i: number, change: Partial<Item>, soon = false) => writeItems(items.map((x, n) => (n === i ? { ...x, ...change } : x)), soon);
   return (
     <>
-      <Choice label={t('automation.panel.more.document')} value={(['invoice', 'estimate', 'recurring-invoice'] as const).find((d) => d === step['document']) ?? 'invoice'} options={['invoice', 'estimate', 'recurring-invoice'] as const} disabled={readOnly} words={(d) => t(`automation.panel.more.document.${d}` as MessageKey)} onChange={(document) => set({ document }, false)} />
+      <Choice label={t('automation.panel.more.document')} value={(['invoice', 'estimate', 'recurring-invoice'] as const).find((d) => d === step['document']) ?? 'invoice'} options={step['document'] === 'recurring-invoice' ? (['invoice', 'estimate', 'recurring-invoice'] as const) : (['invoice', 'estimate'] as const)} disabled={readOnly} words={(d) => t(`automation.panel.more.document.${d}` as MessageKey)} onChange={(document) => set({ document }, false)} />
       <fieldset className="flex flex-col gap-2" data-testid="invoice-items">
         <legend className="text-small-medium text-text">{t('automation.panel.more.items')}</legend>
         {items.map((item, i) => (
           <div key={i} className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-2">
             <div className="flex items-center gap-2">
-              <Select
-                value={item.productId ?? NONE}
+              <ListedPicker
+                of={PRODUCTS}
+                label={t('automation.panel.more.product')}
+                value={item.productId ?? null}
+                none={t('automation.panel.more.customItem')}
+                ways={sold}
                 disabled={readOnly}
-                onValueChange={(v) => {
-                  const product = products.find((p) => p.id === v);
-                  at(i, v === NONE ? { productId: undefined } : { productId: v, name: product?.name ?? item.name });
+                onChange={(productId, product, way) => {
+                  const picked = product && sold(product).find((x) => x.value === way);
+                  at(i, { productId: productId ?? undefined, ...(picked ? { name: picked.name, unitPrice: picked.amount } : {}) });
                 }}
-              >
-                <SelectTrigger className="bg-surface" aria-label={t('automation.panel.more.product')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NONE}>{t('automation.panel.more.customItem')}</SelectItem>
-                  {products.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              />
               {!readOnly ? (
                 <Button size="icon-sm" variant="ghost" aria-label={t('automation.panel.more.removeItem')} onClick={() => writeItems(items.filter((_, n) => n !== i))}>
                   <Icon icon={Trash2} size="sm" />
@@ -145,18 +147,23 @@ export function InvoiceForm({ step, set, readOnly }: FormProps) {
             </div>
             <Input aria-label={t('automation.panel.more.itemName')} placeholder={t('automation.panel.more.itemName')} value={item.name} readOnly={readOnly} onChange={(e) => at(i, { name: e.target.value }, true)} />
             <div className="grid grid-cols-2 gap-2">
-              <MoneyInput label={t('automation.panel.more.unitPrice')} currency={item.unitPrice.currency || currency} value={item.unitPrice.amountMicros} disabled={readOnly} onChange={(micros) => at(i, { unitPrice: { amountMicros: micros ?? 0, currency: item.unitPrice.currency || currency } })} />
+              <MoneyInput label={t('automation.panel.more.unitPrice')} currency={item.unitPrice.currency} value={item.unitPrice.amountMicros} disabled={readOnly} onChange={(micros) => at(i, { unitPrice: { ...item.unitPrice, amountMicros: micros ?? 0 } })} />
               <Input type="number" min={1} aria-label={t('automation.panel.more.quantity')} value={item.quantity} readOnly={readOnly} onChange={(e) => at(i, { quantity: Math.max(1, Math.trunc(Number(e.target.value)) || 1) })} />
             </div>
           </div>
         ))}
         {!readOnly ? (
-          <Button size="sm" variant="ghost" className="self-start" onClick={() => writeItems([...items, { name: '', unitPrice: { amountMicros: 0, currency }, quantity: 1 }])} data-testid="invoice-add-item">
+          <Button size="sm" variant="ghost" className="self-start" disabled={currency === ''} onClick={() => writeItems([...items, { name: '', unitPrice: { amountMicros: 0, currency }, quantity: 1 }])} data-testid="invoice-add-item">
             <Icon icon={Plus} size="sm" />
             {t('automation.panel.more.addItem')}
           </Button>
         ) : null}
       </fieldset>
+      {items.length > 0 ? (
+        <Field label={t('profile.currency')}>
+          {(id) => <CurrencyPicker id={id} value={isCurrencyCode(currency) ? currency : ''} disabled={readOnly} onChange={(picked) => writeItems(items.map((x) => ({ ...x, unitPrice: { amountMicros: roundMinor(x.unitPrice.amountMicros, picked), currency: picked } })))} testId="invoice-currency" />}
+        </Field>
+      ) : null}
       <NumberField label={t('automation.panel.more.dueInDays')} min={0} value={num(step['dueInDays'])} readOnly={readOnly} onChange={(dueInDays) => set({ dueInDays })} />
       <fieldset className="flex flex-col gap-2">
         <legend className="text-small-medium text-text">{t('automation.panel.more.sendBy')}</legend>
@@ -173,52 +180,48 @@ export function InvoiceForm({ step, set, readOnly }: FormProps) {
   );
 }
 
-export function InteractiveForm({ step, set, readOnly }: FormProps) {
+export function InteractiveForm({ step, set, readOnly, onRemoveBranch }: FormProps) {
   const { t } = useApp();
   const channel = str(step['channel']) || 'facebook';
+  const minutes = num(step['waitMinutes']) ?? 1440;
   const accounts = useAccounts(channel);
   const choices = Array.isArray(step['choices']) ? (step['choices'] as unknown[]).map(str) : [''];
   const branches = step.branches ?? [];
-  const noAnswer = branches.at(-1) ?? { id: 'no-answer', next: null };
-  const writeChoices = (next: string[], soon = false) => {
-    const paths: Branch[] = next.map((_, i) => {
-      const kept = branches[i];
-      return kept && kept !== noAnswer ? kept : { id: newKey('choice', new Set(branches.map((b) => b.id))), next: null };
-    });
-    const seen = new Set<string>();
-    const unique = paths.map((p) => {
-      let id = p.id;
-      while (seen.has(id) || id === noAnswer.id) id = newKey('choice', new Set([...seen, ...branches.map((b) => b.id), id]));
-      seen.add(id);
-      return id === p.id ? p : { ...p, id };
-    });
-    set({ choices: next, branches: [...unique, noAnswer] }, soon);
-  };
+  const rows = choices.map((text, i) => ({ text, path: branches.find((b) => b.id === `choice-${i + 1}`) }));
+  const written = (next: typeof rows) => ({
+    choices: next.map((r) => r.text),
+    branches: [...next.map((r, i): Branch => ({ next: null, ...r.path, id: `choice-${i + 1}` })), branches.find((b) => b.id === 'no-answer') ?? { id: 'no-answer', next: null }],
+  });
   return (
     <>
-      <Choice label={t('automation.panel.send.channel')} value={(CHANNELS as readonly string[]).includes(channel) ? channel : 'facebook'} options={CHANNELS} disabled={readOnly} words={channelWords(t)} onChange={(c) => set({ channel: c, channelAccountId: undefined }, false)} />
+      <Choice label={t('automation.panel.send.channel')} value={(CHANNELS as readonly string[]).includes(channel) ? channel : 'facebook'} options={CHANNELS} disabled={readOnly} words={channelWords(t)} onChange={(c) => set({ channel: c, channelAccountId: undefined, fallbackTemplateId: undefined, variables: undefined }, false)} />
       <Named label={t('automation.panel.send.from')} value={str(step['channelAccountId'])} items={accounts} none={t('automation.panel.send.defaultAccount')} readOnly={readOnly} onChange={(channelAccountId) => set({ channelAccountId }, false)} />
       <TextField label={t('automation.panel.message')} value={str(step['body'])} multiline readOnly={readOnly} onChange={(body, soon) => set({ body }, soon)} />
       <fieldset className="flex flex-col gap-2" data-testid="interactive-choices">
         <legend className="text-small-medium text-text">{t('automation.panel.ai.choices')}</legend>
         {choices.map((c, i) => (
           <div key={i} className="flex items-center gap-2">
-            <Input aria-label={t('automation.panel.ai.choice')} value={c} readOnly={readOnly} onChange={(e) => writeChoices(choices.map((x, n) => (n === i ? e.target.value : x)), true)} />
+            <Input aria-label={t('automation.panel.ai.choice')} value={c} readOnly={readOnly} onChange={(e) => set(written(rows.map((r, n) => (n === i ? { ...r, text: e.target.value } : r))), true)} />
             {!readOnly && choices.length > 1 ? (
-              <Button size="icon-sm" variant="ghost" aria-label={t('automation.panel.ai.removeChoice')} onClick={() => writeChoices(choices.filter((_, n) => n !== i))}>
+              <Button size="icon-sm" variant="ghost" aria-label={t('automation.panel.ai.removeChoice')} onClick={() => onRemoveBranch(`choice-${i + 1}`, written(rows.filter((_, n) => n !== i)))}>
                 <Icon icon={Trash2} size="sm" />
               </Button>
             ) : null}
           </div>
         ))}
         {!readOnly ? (
-          <Button size="sm" variant="ghost" className="self-start" onClick={() => writeChoices([...choices, ''])}>
+          <Button size="sm" variant="ghost" className="self-start" onClick={() => set(written([...rows, { text: '', path: undefined }]), false)}>
             <Icon icon={Plus} size="sm" />
             {t('automation.panel.ai.addChoice')}
           </Button>
         ) : null}
       </fieldset>
-      <NumberField label={t('automation.panel.more.waitMinutes')} min={1} value={num(step['waitMinutes'])} readOnly={readOnly} onChange={(waitMinutes) => set({ waitMinutes })} />
+      {channel === 'whatsapp' ? <WhatsAppTemplate after step={step} set={set} readOnly={readOnly} answers={choices} /> : null}
+      {minutes % 60 === 0 ? (
+        <NumberField label={t('automation.panel.more.waitHours')} min={1} value={minutes / 60} readOnly={readOnly} onChange={(hours) => set({ waitMinutes: Math.max(1, hours ?? 1) * 60 })} />
+      ) : (
+        <NumberField label={t('automation.panel.more.waitMinutes')} min={1} value={minutes} readOnly={readOnly} onChange={(waitMinutes) => set({ waitMinutes })} />
+      )}
     </>
   );
 }
@@ -243,11 +246,12 @@ export function CallForm({ step, set, readOnly }: FormProps) {
 export function VoicemailDropForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const numbers = useAccounts(null, 'voice');
-  const recordings = useToolQuery('voicemail-drops.recordings.list', { limit: 200 }).data?.recordings ?? [];
+  const recordings = useWholeList('voicemail-drops.recordings.list', 'recordings', {});
   return (
     <>
       <Named label={t('automation.panel.more.fromNumber')} value={str(step['channelAccountId'])} items={numbers} readOnly={readOnly} onChange={(channelAccountId) => set({ channelAccountId: channelAccountId ?? '' }, false)} />
-      <Named label={t('automation.panel.more.recording')} value={str(step['recordingId'])} items={recordings} readOnly={readOnly} onChange={(recordingId) => set({ recordingId: recordingId ?? '' }, false)} />
+      <Named label={t('automation.panel.more.recording')} value={str(step['recordingId'])} items={recordings.complete ? recordings.rows : undefined} readOnly={readOnly} onChange={(recordingId) => set({ recordingId: recordingId ?? '' }, false)} />
+      <p className="text-caption text-text-muted">{t('automation.panel.more.dropRings')}</p>
     </>
   );
 }
@@ -255,8 +259,8 @@ export function VoicemailDropForm({ step, set, readOnly }: FormProps) {
 export function FindCreateForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const by = obj(step['by']);
-  const kinds = useRecordKinds();
-  const labels = useToolQuery('records.link-labels.list', {}).data?.labels ?? [];
+  const kinds = useKindItems(str(step['recordKind']));
+  const labels = useToolQuery('records.link-labels.list', {}).data?.labels;
   return (
     <>
       <Named label={t('automation.panel.more.recordKind')} value={str(step['recordKind']) || 'contact'} items={kinds} readOnly={readOnly} onChange={(recordKind) => set({ recordKind: recordKind ?? 'contact' }, false)} />
@@ -348,11 +352,12 @@ export function CommentReplyForm({ step, set, readOnly }: FormProps) {
 
 export function AiCallForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const agents = useToolQuery('live-ai-agents.list', { limit: 200 }).data?.agents ?? [];
   const numbers = useAccounts(null, 'voice');
   return (
     <>
-      <Named label={t('automation.panel.ai.agent')} value={str(step['agentId'])} items={agents} readOnly={readOnly} onChange={(agentId) => set({ agentId: agentId ?? '' }, false)} />
+      <Field label={t('automation.panel.ai.agent')}>
+        {(id) => <ListedPicker of={AGENTS} id={id} label={t('automation.panel.ai.agent')} value={str(step['agentId']) || null} disabled={readOnly} onChange={(agentId) => set({ agentId: agentId ?? '' }, false)} />}
+      </Field>
       <Named label={t('automation.panel.more.fromNumber')} value={str(step['channelAccountId'])} items={numbers} none={t('automation.panel.more.agentsNumber')} readOnly={readOnly} onChange={(channelAccountId) => set({ channelAccountId }, false)} />
     </>
   );
@@ -364,20 +369,27 @@ export function PhoneMenuForm({ step, set, readOnly }: FormProps) {
   return <TextField label={t('automation.panel.more.menuOption')} value={str(to['option'])} merge={false} readOnly={readOnly} onChange={(option, soon) => set({ transferTo: { option } }, soon)} />;
 }
 
-export function ChargeForm({ step, set, readOnly }: FormProps) {
+export function ChargeForm({ step, definition, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const currency = useCurrency();
+  const eachDate = earlierSteps(definition, step.id).some((s) => s.kind === 'wait' && obj(s['until'])['appointment'] !== undefined);
+  const start = useStartCurrency();
+  const currencyId = useId();
   const amount = obj(step['amount']);
   const byField = typeof amount['field'] === 'string';
-  const cur = str(amount['currency']) || currency;
+  const currency = str(amount['currency']) || start || '';
+  const locked = readOnly || start === undefined;
   return (
     <>
-      <Choice label={t('automation.panel.more.chargeBy')} value={byField ? 'field' : 'fixed'} options={['fixed', 'field'] as const} disabled={readOnly} words={(v) => t(`automation.panel.more.chargeBy.${v}` as MessageKey)} onChange={(v) => set({ amount: v === 'field' ? { field: '', currency: cur } : { amountMicros: 0, currency: cur } }, false)} />
+      <Choice label={t('automation.panel.more.chargeBy')} value={byField ? 'field' : 'fixed'} options={['fixed', 'field'] as const} disabled={locked} words={(v) => t(`automation.panel.more.chargeBy.${v}` as MessageKey)} onChange={(v) => set({ amount: v === 'field' ? { field: '', currency: start } : { amountMicros: 0, currency: start } }, false)} />
       {byField ? (
-        <TextField label={t('automation.panel.more.chargeField')} value={str(amount['field'])} merge={false} readOnly={readOnly} onChange={(field, soon) => set({ amount: { field, currency: cur } }, soon)} />
+        <TextField label={t('automation.panel.more.chargeField')} value={str(amount['field'])} merge={false} readOnly={locked} onChange={(field, soon) => set({ amount: { field, currency: start } }, soon)} />
       ) : (
-        <MoneyInput label={t('automation.panel.more.amount')} currency={cur} value={num(amount['amountMicros']) ?? null} disabled={readOnly} onChange={(micros) => set({ amount: { amountMicros: micros ?? 0, currency: cur } })} />
+        <div className="grid grid-cols-2 gap-2">
+          <MoneyInput label={t('automation.panel.more.amount')} currency={currency} value={num(amount['amountMicros']) ?? null} disabled={locked} onChange={(micros) => set({ amount: { amountMicros: micros ?? 0, currency } })} />
+          <CurrencyPicker id={currencyId} value={isCurrencyCode(currency) ? currency : ''} disabled={locked} onChange={(picked) => set({ amount: { amountMicros: roundMinor(num(amount['amountMicros']) ?? 0, picked), currency: picked } }, false)} testId="charge-currency" />
+        </div>
       )}
+      {eachDate ? <p className="text-caption text-text-muted">{t('automation.panel.more.chargeEachDate')}</p> : null}
       <TextField label={t('automation.panel.description')} value={str(step['description'])} readOnly={readOnly} onChange={(description, soon) => set({ description: description === '' ? undefined : description }, soon)} />
     </>
   );
@@ -385,7 +397,7 @@ export function ChargeForm({ step, set, readOnly }: FormProps) {
 
 export function OfferForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const offers = useToolQuery('memberships.offers.list', {}).data?.offers ?? [];
+  const offers = useToolQuery('memberships.offers.list', {}).data?.offers;
   return (
     <>
       <Choice label={t('automation.panel.assign.action')} value={step['action'] === 'revoke' ? 'revoke' : 'grant'} options={['grant', 'revoke'] as const} disabled={readOnly} words={(a) => t(`automation.panel.more.offer.${a}` as MessageKey)} onChange={(action) => set({ action }, false)} />
@@ -396,7 +408,7 @@ export function OfferForm({ step, set, readOnly }: FormProps) {
 
 export function BadgeForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const badges = useToolQuery('memberships.badges.list', {}).data?.badges ?? [];
+  const badges = useToolQuery('memberships.badges.list', {}).data?.badges;
   return (
     <>
       <Choice label={t('automation.panel.assign.action')} value={step['action'] === 'revoke' ? 'revoke' : 'award'} options={['award', 'revoke'] as const} disabled={readOnly} words={(a) => t(`automation.panel.more.badge.${a}` as MessageKey)} onChange={(action) => set({ action }, false)} />
@@ -407,8 +419,8 @@ export function BadgeForm({ step, set, readOnly }: FormProps) {
 
 export function ChannelAccessForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const groups = useToolQuery('memberships.communities.list', {}).data?.communities ?? [];
-  const channels = groups.flatMap((g) => g.channels.filter((c) => c.kind === 'private').map((c) => ({ id: c.id, name: `${g.name}: ${c.name}` })));
+  const groups = useToolQuery('memberships.communities.list', {}).data?.communities;
+  const channels = groups?.flatMap((g) => g.channels.filter((c) => c.kind === 'private').map((c) => ({ id: c.id, name: `${g.name}: ${c.name}` })));
   const action = step['action'] === 'revoke' ? 'revoke' : 'grant';
   return (
     <>
@@ -422,15 +434,16 @@ const AFFILIATE = ['add', 'update', 'remove', 'refer', 'record-sale'] as const;
 
 export function AffiliateForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const currency = useCurrency();
-  const programs = useToolQuery('affiliate-programs.list', {}).data?.programs ?? [];
+  const own = useOwnCurrency();
+  const programs = useToolQuery('affiliate-programs.list', {}).data?.programs;
   const action = (AFFILIATE as readonly string[]).includes(str(step['action'])) ? (str(step['action']) as (typeof AFFILIATE)[number]) : 'add';
   const amount = obj(step['amount']);
+  const currency = str(amount['currency']) || own || '';
   return (
     <>
       <Choice label={t('automation.panel.assign.action')} value={action} options={AFFILIATE} disabled={readOnly} words={(a) => t(`automation.panel.more.affiliate.${a}` as MessageKey)} onChange={(a) => set({ action: a, ...(a === 'record-sale' ? {} : { amount: undefined }), ...(a === 'refer' ? {} : { affiliateId: undefined }), ...(a === 'update' ? {} : { status: undefined, coupon: undefined, payoutEmail: undefined }) }, false)} />
-      <Named label={t('automation.panel.more.campaign')} value={str(step['campaignId'])} items={programs} readOnly={readOnly} onChange={(campaignId) => set({ campaignId: campaignId ?? '' }, false)} />
-      {action === 'record-sale' ? <MoneyInput label={t('automation.panel.more.amount')} currency={str(amount['currency']) || currency} value={num(amount['amountMicros']) ?? null} disabled={readOnly} onChange={(micros) => set({ amount: micros === null ? undefined : { amountMicros: micros, currency: str(amount['currency']) || currency } })} /> : null}
+      <Named label={t('automation.panel.more.campaign')} value={str(step['campaignId'])} items={programs} readOnly={readOnly} onChange={(campaignId) => set({ campaignId: campaignId ?? '', affiliateId: undefined }, false)} />
+      {action === 'record-sale' ? <MoneyInput label={t('automation.panel.more.amount')} currency={currency} value={num(amount['amountMicros']) ?? null} disabled={readOnly || !currency} onChange={(micros) => set({ amount: micros === null ? undefined : { amountMicros: micros, currency } })} /> : null}
       {action === 'refer' ? <Referrer step={step} set={set} readOnly={readOnly} /> : null}
       {action === 'update' ? <AffiliateChanges step={step} set={set} readOnly={readOnly} /> : null}
     </>
@@ -440,14 +453,14 @@ export function AffiliateForm({ step, set, readOnly }: FormProps) {
 function Referrer({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'readOnly'>) {
   const { t } = useApp();
   const campaignId = str(step['campaignId']);
-  const affiliates = useToolQuery('affiliates.list', campaignId ? { programId: campaignId, status: 'active' } : null).data?.affiliates ?? [];
+  const affiliates = useToolQuery('affiliates.list', campaignId ? { programId: campaignId, status: 'active' } : null).data?.affiliates;
   const value = str(step['affiliateId']);
   if (value.includes('{{')) return <TextField label={t('automation.panel.more.affiliateId')} value={value} readOnly={readOnly} onChange={(affiliateId, soon) => set({ affiliateId }, soon)} />;
   return (
     <Named
       label={t('automation.panel.more.affiliateId')}
       value={value}
-      items={affiliates.map((a) => ({ id: a.id, name: a.firstName ?? a.coupon ?? a.referralUrl }))}
+      items={affiliates?.map((a) => ({ id: a.id, name: a.firstName ?? a.coupon ?? a.referralUrl }))}
       readOnly={readOnly}
       onChange={(affiliateId) => set({ affiliateId }, false)}
     />
@@ -472,7 +485,7 @@ function AffiliateChanges({ step, set, readOnly }: Pick<FormProps, 'step' | 'set
 
 export function AppActionForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const apps = useToolQuery('apps.list', {}).data?.apps ?? [];
+  const apps = useToolQuery('apps.list', {}).data?.apps;
   return (
     <>
       <Named label={t('automation.trigger.option.appId')} value={str(step['appId'])} items={apps} readOnly={readOnly} onChange={(appId) => set({ appId: appId ?? '' }, false)} />

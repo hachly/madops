@@ -140,9 +140,9 @@ const NOT_FINISHED = 'Not connected yet: this window lost its link to the app. C
 
 const LABELS: Readonly<Record<string, string>> = { code: 'Sign-in code', state: 'State', wabaId: 'WhatsApp Business Account', phoneNumberId: 'Phone number id' };
 
-export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export const scriptValue = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c');
+const scriptValue = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c');
 
 export interface SignInPageOptions {
   status: number;

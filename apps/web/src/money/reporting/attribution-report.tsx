@@ -12,11 +12,12 @@ import { AdPeriodPicker, useAdPeriod } from '../../marketing/ads/campaigns-parts
 import { periodInput } from '../../marketing/figures.tsx';
 import type { ReportingSearch, ReportingSearchChange } from '../search.ts';
 import { BreakdownChart, EmptyFigure, useFigureText, useRowLabel } from './charts.tsx';
-import { intervalOf, type MetricResult } from './types.ts';
+import { hiddenByRole, intervalOf, type MetricResult } from './types.ts';
 import { MetricStat } from './widgets.tsx';
 
 const TILES = [
   { id: 'new-contacts', metric: 'contacts.new', riseIsGood: true },
+  { id: 'sales', metric: 'payments.net', riseIsGood: true },
   { id: 'won-revenue', metric: 'opportunities.won-revenue', riseIsGood: true },
   { id: 'won', metric: 'opportunities.won', riseIsGood: true },
   { id: 'win-rate', metric: 'opportunities.win-rate', riseIsGood: true },
@@ -24,6 +25,7 @@ const TILES = [
 
 const BY_SOURCE = [
   { id: 'new-contacts', metric: 'contacts.new', kind: 'pie' },
+  { id: 'sales', metric: 'payments.net', kind: 'bar' },
   { id: 'won-revenue', metric: 'opportunities.won-revenue', kind: 'bar' },
 ] as const;
 
@@ -40,8 +42,10 @@ export function AttributionReport({ search, go }: { search: ReportingSearch; go:
   const tiles = TILES.map((tile) => useMetric(base ? { ...base, metric: tile.metric, compare, interval } : null, { immediate: tile === TILES[0] }));
   const bySource = BY_SOURCE.map((part) => useMetric(base ? { ...base, metric: part.metric, breakdowns: ['source'], model } : null));
   const byCampaign = useMetric(base ? { ...base, metric: 'contacts.new', breakdowns: ['utmSource', 'utmCampaign'] } : null);
-  const reads: Query<unknown>[] = [...tiles, ...bySource, byCampaign];
-  const failed = reads.find((q) => q.error && q.data === undefined);
+  const salesByCampaign = useMetric(base ? { ...base, metric: 'payments.net', breakdowns: ['utmSource', 'utmCampaign'] } : null);
+  const reads: Query<unknown>[] = [...tiles, ...bySource, byCampaign, salesByCampaign];
+  const failed = reads.find((q) => q.error && q.data === undefined && !hiddenByRole(q));
+  const refused = reads.find(hiddenByRole)?.error;
 
   return (
     <div className="flex min-h-full flex-col" data-testid="attribution-report">
@@ -83,25 +87,28 @@ export function AttributionReport({ search, go }: { search: ReportingSearch; go:
             }
             data-testid="attribution-report-error"
           />
+        ) : refused ? (
+          <Notice tone="info" title={refused.code === 'forbidden' ? refused.message : t('approvals.hidden')} data-testid="read-no-access" />
         ) : null}
-        <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={t('money.attribution.figures')} data-testid="attribution-report-figures">
-          {TILES.map((tile, i) => (
+        <section className="grid grid-cols-2 gap-3 lg:grid-cols-5" aria-label={t('money.attribution.figures')} data-testid="attribution-report-figures">
+          {TILES.map((tile, i) => hiddenByRole(tiles[i]) ? null : (
             <MetricStat key={tile.id} label={t(`money.attribution.tile.${tile.id}` as MessageKey)} result={(tiles[i]?.data as MetricResult | undefined) ?? null} riseIsGood={tile.riseIsGood} testId={`attribution-report-${tile.id}`} />
           ))}
         </section>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {BY_SOURCE.map((part, i) => (
             <ChartCard key={part.id} title={t(`money.attribution.chart.${part.id}` as MessageKey)} query={bySource[i]} kind={part.kind} testId={`attribution-report-chart-${part.id}`} />
           ))}
         </div>
-        <SourceTable contacts={bySource[0]} revenue={bySource[1]} />
-        <CampaignTable query={byCampaign} />
+        <SourceTable queries={bySource} />
+        <CampaignTable contacts={byCampaign} sales={salesByCampaign} />
       </div>
     </div>
   );
 }
 
 function ChartCard({ title, query, kind, testId }: { title: string; query: Query<unknown> | undefined; kind: 'bar' | 'pie'; testId: string }) {
+  if (hiddenByRole(query)) return null;
   const result = query?.data as MetricResult | undefined;
   let body: ReactNode;
   if (result === undefined) body = query?.error ? null : <Skeleton className="h-40 w-full" />;
@@ -114,28 +121,20 @@ function ChartCard({ title, query, kind, testId }: { title: string; query: Query
   );
 }
 
-const hasValue = (row: MetricResult['rows'][number]) => Boolean(row.value) || row.byCurrency.some((m) => m.amountMicros);
+type Row = MetricResult['rows'][number];
 
-function SourceTable({ contacts, revenue }: { contacts: Query<unknown> | undefined; revenue: Query<unknown> | undefined }) {
+const hasValue = (row: Row) => Boolean(row.value) || row.byCurrency.some((m) => m.amountMicros);
+
+function SourceTable({ queries }: { queries: Query<unknown>[] }) {
   const { t } = useApp();
   const figure = useFigureText();
-  const c = contacts?.data as MetricResult | undefined;
-  const r = revenue?.data as MetricResult | undefined;
-  const label = useRowLabel(c ?? r ?? null);
-  const sources: (string | null)[] = [];
-  for (const row of [...(c?.rows ?? []), ...(r?.rows ?? [])]) {
-    const source = row.key['source'] ?? null;
-    if (hasValue(row) && !sources.includes(source)) sources.push(source);
-  }
-  const cell = (result: MetricResult | undefined, source: string | null) => {
-    if (result === undefined) return '';
-    const match = result.rows.find((row) => (row.key['source'] ?? null) === source);
-    return match ? figure(match, result.unit) : '—';
-  };
+  const results = queries.map((q) => q.data as MetricResult | undefined);
+  const label = useRowLabel(results.find((r) => r !== undefined) ?? null);
+  const sources = [...new Set(results.flatMap((r) => (r?.rows ?? []).filter(hasValue).map((row) => row.key['source'] ?? null)))];
   return (
     <Card title={t('money.attribution.table.source')} data-testid="attribution-report-table-source">
-      {c === undefined && r === undefined ? (
-        contacts?.error && revenue?.error ? null : <Skeleton className="m-4 h-24" />
+      {results.every((r) => r === undefined) ? (
+        queries.every((q) => q.error) ? null : <Skeleton className="m-4 h-24" />
       ) : sources.length === 0 ? (
         <div className="p-4">
           <EmptyFigure />
@@ -146,16 +145,26 @@ function SourceTable({ contacts, revenue }: { contacts: Query<unknown> | undefin
             <TableHeader>
               <TableRow>
                 <TableHead>{t('money.attribution.col.source')}</TableHead>
-                <TableHead className="text-end">{t('money.attribution.tile.new-contacts')}</TableHead>
-                <TableHead className="text-end">{t('money.attribution.tile.won-revenue')}</TableHead>
+                {BY_SOURCE.map((part, i) => hiddenByRole(queries[i]) ? null : (
+                  <TableHead key={part.id} className="text-end">
+                    {t(`money.attribution.tile.${part.id}` as MessageKey)}
+                  </TableHead>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>
               {sources.map((source) => (
                 <TableRow key={String(source)} data-testid="attribution-report-row-source">
-                  <TableCell className="max-w-64 truncate">{label({ source })}</TableCell>
-                  <TableCell className="whitespace-nowrap text-end tabular-nums">{cell(c, source)}</TableCell>
-                  <TableCell className="whitespace-nowrap text-end tabular-nums">{cell(r, source)}</TableCell>
+                  <TableCell className="max-w-64 truncate">{label({ key: { source } })}</TableCell>
+                  {results.map((result, i) => {
+                    if (hiddenByRole(queries[i])) return null;
+                    const row = result?.rows.find((r) => (r.key['source'] ?? null) === source);
+                    return (
+                      <TableCell key={BY_SOURCE[i]?.id} className="whitespace-nowrap text-end tabular-nums">
+                        {result === undefined ? '' : row ? figure(row, result.unit) : '—'}
+                      </TableCell>
+                    );
+                  })}
                 </TableRow>
               ))}
             </TableBody>
@@ -166,16 +175,20 @@ function SourceTable({ contacts, revenue }: { contacts: Query<unknown> | undefin
   );
 }
 
-function CampaignTable({ query }: { query: Query<unknown> }) {
+const campaignOf = (row: Row) => JSON.stringify([row.key['utmSource'] ?? null, row.key['utmCampaign'] ?? null]);
+
+function CampaignTable({ contacts, sales }: { contacts: Query<unknown>; sales: Query<unknown> }) {
   const { t, format } = useApp();
-  const result = query.data as MetricResult | undefined;
-  const label = useRowLabel(result ?? null);
-  const rows = (result?.rows ?? []).filter((row) => row.value && (row.key['utmSource'] != null || row.key['utmCampaign'] != null));
+  const figure = useFigureText();
+  const made = contacts.data as MetricResult | undefined;
+  const sold = sales.data as MetricResult | undefined;
+  const label = useRowLabel(made ?? sold ?? null);
+  const rows = new Map([...(sold?.rows ?? []), ...(made?.rows ?? [])].filter((row) => hasValue(row) && (row.key['utmSource'] != null || row.key['utmCampaign'] != null)).map((row) => [campaignOf(row), row]));
   return (
     <Card title={t('money.attribution.table.campaign')} data-testid="attribution-report-table-campaign">
-      {result === undefined ? (
-        query.error ? null : <Skeleton className="m-4 h-24" />
-      ) : rows.length === 0 ? (
+      {made === undefined && sold === undefined ? (
+        contacts.error && sales.error ? null : <Skeleton className="m-4 h-24" />
+      ) : rows.size === 0 ? (
         <div className="p-4" data-testid="attribution-report-no-campaign">
           <EmptyFigure />
         </div>
@@ -186,17 +199,22 @@ function CampaignTable({ query }: { query: Query<unknown> }) {
               <TableRow>
                 <TableHead>{t('money.attribution.col.utmSource')}</TableHead>
                 <TableHead>{t('money.attribution.col.utmCampaign')}</TableHead>
-                <TableHead className="text-end">{t('money.attribution.tile.new-contacts')}</TableHead>
+                {hiddenByRole(contacts) ? null : <TableHead className="text-end">{t('money.attribution.tile.new-contacts')}</TableHead>}
+                {hiddenByRole(sales) ? null : <TableHead className="text-end">{t('money.attribution.tile.sales')}</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((row) => (
-                <TableRow key={`${String(row.key['utmSource'])}:${String(row.key['utmCampaign'])}`} data-testid="attribution-report-row-campaign">
-                  <TableCell className="max-w-48 truncate">{label({ utmSource: row.key['utmSource'] ?? null })}</TableCell>
-                  <TableCell className="max-w-64 truncate">{label({ utmCampaign: row.key['utmCampaign'] ?? null })}</TableCell>
-                  <TableCell className="whitespace-nowrap text-end tabular-nums">{format.number(row.value ?? 0)}</TableCell>
-                </TableRow>
-              ))}
+              {[...rows].map(([campaign, row]) => {
+                const paid = sold?.rows.find((r) => campaignOf(r) === campaign);
+                return (
+                  <TableRow key={campaign} data-testid="attribution-report-row-campaign">
+                    <TableCell className="max-w-48 truncate">{label({ key: { utmSource: row.key['utmSource'] ?? null } })}</TableCell>
+                    <TableCell className="max-w-64 truncate">{label({ key: { utmCampaign: row.key['utmCampaign'] ?? null } })}</TableCell>
+                    {hiddenByRole(contacts) ? null : <TableCell className="whitespace-nowrap text-end tabular-nums">{format.number(made?.rows.find((r) => campaignOf(r) === campaign)?.value ?? 0)}</TableCell>}
+                    {hiddenByRole(sales) ? null : <TableCell className="whitespace-nowrap text-end tabular-nums">{paid && sold ? figure(paid, sold.unit) : '—'}</TableCell>}
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>

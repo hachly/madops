@@ -1,6 +1,6 @@
 # Acceptable use policy
 
-Effective 28 November 2026. Updated 1 December 2026.
+Effective 28 November 2026. Updated 28 December 2026.
 
 This policy sets the rules for using madOps™, the hosted service run by Hachly Limited. It forms part of our terms of service.
 
@@ -21,7 +21,7 @@ Texts, emails and calls reach real people. The law in most countries requires th
 
 **Keep proof.** Record when, where and how each person agreed, and the exact words they saw. madOps records consent for you when you use its forms and opt-in tools.
 
-**Say who you are.** Every message must identify your business. Every marketing message must say how to opt out.
+**Say who you are.** Where the law requires it, a message must identify your business. Every marketing message must say how to opt out.
 
 **Honour every opt-out at once.** When someone replies STOP, unsubscribes, complains or asks your staff to stop, stop messaging them for that purpose. madOps blocks messages to people who opted out, and keeps the opt-out even if the Contact is deleted or imported again. Do not try to get around that block, and do not add the person again under another Contact or Sub-account.
 
@@ -31,21 +31,21 @@ Texts, emails and calls reach real people. The law in most countries requires th
 
 ## 2. Quiet hours
 
-Send marketing texts and make marketing calls only between 8am and 8pm in the recipient's local time, unless a stricter local rule applies. Some US states also restrict Sundays and public holidays. If you do not know where someone is, use the time zone of their phone number or address.
+Send marketing texts and make marketing calls only at the hours the law allows where the person is. Some US states also restrict Sundays and public holidays. If you do not know where someone is, use the time zone of their phone number or address.
 
 Messages the person expects at that moment, such as an appointment reminder they asked for or a reply to their own message, may go outside these hours.
 
 ## 3. Calls
 
 - **Caller ID must be true.** Show only numbers you own or may use. Never disguise who is calling.
-- **Recording.** Tell people at the start when a call is recorded or transcribed, and get their consent where the law requires it. Some US states and many countries require everyone on the call to agree.
+- **Recording.** Where the law requires it, tell people that a call is recorded or transcribed, and get their consent. Some US states and many countries require everyone on the call to agree.
 - **Never** call emergency lines with automated or AI calls, or tie up any line with repeated calls.
 - **Emergency calls.** Do not rely on madOps to make emergency calls.
 
 ## 4. Email
 
 - Use accurate sender names and addresses, and subject lines that are not misleading.
-- Include your postal address and a working unsubscribe link in marketing email. madOps adds a one-click unsubscribe to bulk email.
+- Include a working unsubscribe link in marketing email, and your postal address where the law requires it. madOps can add both for you.
 - Send from domains you control and have set up for sending.
 - Keep bounce and complaint rates low. If they rise above our providers' limits, we may pause your sending.
 
@@ -70,7 +70,7 @@ Do not use madOps to send, publish or store content that:
 
 You are responsible for what your Live AI agents and assistants say and do, as if your staff did it.
 
-- **Tell people they are talking to an AI** where the law requires it. madOps includes standard disclosure wording. You may change it, but not remove its core.
+- **Tell people they are talking to an AI** where the law requires it. madOps has optional wording you can use.
 - **AI voice calls** are treated as artificial voice calls under US law. They need the same consent as prerecorded calls (section 1).
 - **Do not clone or imitate a real person's voice or likeness** without that person's consent.
 - **Do not let an AI make decisions with legal or similarly serious effects on people,** such as refusing credit, jobs or housing, without a person reviewing them, and do not use AI to provide unreviewed licensed professional advice (such as medical, legal or regulated financial advice) or to discriminate unlawfully against any person or group.

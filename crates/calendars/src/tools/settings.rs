@@ -22,8 +22,32 @@ fn message_input() -> z::Schema {
         ("channelAccountId", id().optional()),
         ("from", z::string().max(320).optional()),
         ("subject", z::string().max(300).optional()),
-        ("body", z::string().min(1).max(10_000)),
     ])
+    .extend(message_words())
+}
+
+fn message_words() -> Vec<(&'static str, z::Schema)> {
+    vec![
+        ("body", z::string().max(10_000).describe("What it says; empty when an approved template says it.")),
+        ("templateId", id().optional().describe("The approved WhatsApp template it goes as. WhatsApp delivers any other text only within 24 hours of the Contact's last message.")),
+        ("variables", z::record(z::string(), z::string().max(1_000)).optional().describe("What fills each blank of the template, with booking merge fields.")),
+    ]
+}
+
+fn check_messages(messages: Option<&Value>, path: &str) -> Result<(), Error> {
+    for (i, m) in messages.and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let template = str_of(m, "templateId").is_some();
+        if template && str_of(m, "channel") != Some("whatsapp") {
+            return Err(invalid(format!("{path}.{i}.templateId"), "Only a WhatsApp message goes as a template.").into());
+        }
+        if let Some((name, _)) = m.get("variables").and_then(Value::as_object).into_iter().flatten().find(|(_, words)| words.as_str().is_none_or(str::is_empty)) {
+            return Err(invalid(format!("{path}.{i}.variables.{name}"), format!("Choose what fills {{{{{name}}}}}.")).into());
+        }
+        if !template && str_of(m, "body").is_none_or(str::is_empty) {
+            return Err(invalid(format!("{path}.{i}.body"), "Write what it says.").into());
+        }
+    }
+    Ok(())
 }
 
 fn status_out(obj: &Obj) -> Value {
@@ -64,6 +88,10 @@ fn set(data: &mut Value, key: &str, value: Value) {
 }
 
 async fn notifications(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    for path in ["confirmations", "cancellations", "reschedules"] {
+        check_messages(input.get(path), path)?;
+    }
+    check_messages(input.get("followUp").and_then(|f| f.get("messages")), "followUp.messages")?;
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let current = live_calendar(db, &place, str_of(&input, "calendarId").unwrap_or(""), true).await?;
@@ -109,6 +137,7 @@ async fn reminders(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(invalid(format!("reminders.{i}.minutesBefore"), "A reminder must come before the start: give a number of minutes above 0.").into());
         }
     }
+    check_messages(input.get("reminders"), "reminders")?;
     let window = input.get("window").cloned().unwrap_or(Value::Null);
     if window.is_object() {
         let opens = str_of(&window, "opens").unwrap_or("");
@@ -193,8 +222,8 @@ pub fn tools() -> Vec<Tool> {
                         ("minutesBefore", z::number().int()),
                         ("channel", channel_kind()),
                         ("channelAccountId", id().optional()),
-                        ("body", z::string().min(1).max(10_000)),
-                    ]))
+                        ("confirm", z::boolean().optional().describe("Whether it asks the Contact to confirm the appointment.")),
+                    ]).extend(message_words()))
                     .max(10),
                 ),
                 ("window", window().nullable()),

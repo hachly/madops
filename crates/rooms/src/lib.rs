@@ -52,7 +52,7 @@ fn meeting_rooms_from_env(platform: &Platform) -> Result<Option<LiveKitRooms>, S
 pub fn module() -> Module {
     Module::new("rooms").at_start("livekit", |platform| async move {
         #[cfg(feature = "harness")]
-        if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
+        if let Some(bridge) = madops_base::harness::bridge(&platform.seams).filter(|_| platform.env("LIVEKIT_URL").is_none()) {
             use madops_base::seams::rooms::{bridged::BridgedRooms, live_rooms};
             if live_rooms(&platform.seams).is_none() {
                 put_live_rooms(&platform.seams, Arc::new(BridgedRooms::new(bridge, false)));

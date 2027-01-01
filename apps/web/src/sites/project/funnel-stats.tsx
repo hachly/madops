@@ -34,7 +34,7 @@ export function FunnelStats({ project, subAccountId }: { project: Project; subAc
 
   const row = (s: Row | (Row['versions'][number] & { pageId?: string }), label: ReactNode, key: string) => (
     <TableRow key={key} data-testid="funnel-stat-row">
-      <TableCell className="max-w-0">{label}</TableCell>
+      <TableCell className="min-w-40 max-w-60">{label}</TableCell>
       <TableCell className="text-end"><Mono>{format.number(s.views)}</Mono></TableCell>
       <TableCell className="hidden text-end md:table-cell"><Mono>{format.number(s.uniqueViews)}</Mono></TableCell>
       <TableCell className="text-end"><Mono>{format.number(s.optIns)}</Mono></TableCell>

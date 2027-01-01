@@ -24,6 +24,15 @@ const isManifest = (url: string) => new URL(url, window.location.href).pathname.
 
 type Caption = Playable['captions'][number];
 
+export function captionLabel({ label, language }: { label: string; language: string }): string {
+  if (label !== language) return label;
+  try {
+    return new Intl.DisplayNames([language], { type: 'language' }).of(language) ?? label;
+  } catch {
+    return label;
+  }
+}
+
 function useLocalCaptions(captions: Caption[] | undefined): Caption[] {
   const [local, setLocal] = useState<Caption[]>([]);
   useEffect(() => {
@@ -131,7 +140,7 @@ export function VideoPlayer({ stream, onWatch, testId, poster, rate }: { stream:
       data-testid={testId}
     >
       {captions.map((c) => (
-        <track key={c.language} kind="captions" srcLang={c.language} label={c.label} src={c.url} />
+        <track key={c.language} kind="captions" srcLang={c.language} label={captionLabel(c)} src={c.url} />
       ))}
     </video>
   );

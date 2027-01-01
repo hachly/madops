@@ -11,12 +11,15 @@ use madops_base_core::db::{Db, Param};
 use madops_base_core::error::Error;
 use madops_base_core::tool::{BoxFuture, RoleAction};
 use madops_base_core::visibility::{RecordAssignment, RecordVisibility, is_record_visible};
-use serde_json::Value;
+use madops_base_schema as z;
+use serde_json::{Value, json};
 
-use crate::access::{is_admin, may_do, may_do_all};
-use crate::kinds::{KINDS, KindSpec, built_in, resolve_kind};
-use crate::state::RecordInfo;
-use crate::util::{Place, db_of, rows, text};
+use crate::access::{is_admin, may_do_all, may_do_to_record};
+use crate::kinds::{KINDS, KindSpec, resolve_kind};
+use crate::named::names_shown;
+use crate::schemas::ID;
+use crate::state::{RecordInfo, find_records};
+use crate::util::{Place, db_of, invalid, one, rows, text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrashMove {
@@ -137,7 +140,69 @@ pub struct BulkApplied {
     pub outcomes: IndexMap<String, BulkOutcome>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Holding {
+    pub user_id: String,
+    pub sub_account_id: String,
+    pub kind: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GiveTo {
+    pub from: String,
+    pub to: Vec<String>,
+}
+
+impl GiveTo {
+    pub fn next(&self, turn: &mut usize) -> Option<String> {
+        *turn += 1;
+        self.to.get((*turn - 1) % self.to.len().max(1)).cloned()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotFree {
+    pub record_id: String,
+    pub user_id: String,
+    pub name: String,
+    pub start: String,
+    pub when: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    pub counts: BTreeMap<String, BTreeMap<String, i64>>,
+    pub not_free: Vec<NotFree>,
+}
+
+impl Given {
+    pub fn add(&mut self, user_id: Option<&str>, kind: &str) {
+        *self.counts.entry(user_id.unwrap_or("").to_owned()).or_default().entry(kind.to_owned()).or_insert(0) += 1;
+    }
+}
+
 type Fut<T> = BoxFuture<Result<T, Error>>;
+
+#[derive(Clone)]
+pub struct Leaving {
+    pub held: Arc<dyn Fn(Db, String, Vec<String>) -> Fut<Vec<Holding>> + Send + Sync>,
+    pub give: Arc<dyn Fn(Ctx, Place, GiveTo) -> Fut<Given> + Send + Sync>,
+}
+
+#[derive(Clone)]
+pub struct OwnConnection {
+    pub sub_account_id: String,
+    pub name: String,
+    pub shared: bool,
+    pub ended: bool,
+}
+
+#[derive(Clone)]
+pub struct OwnConnections {
+    pub held: Arc<dyn Fn(Db, String, String) -> Fut<Vec<OwnConnection>> + Send + Sync>,
+    pub follow: Arc<dyn Fn(Ctx, Place, String, bool) -> Fut<()> + Send + Sync>,
+}
 
 #[derive(Clone)]
 pub struct KindBulk {
@@ -148,11 +213,42 @@ pub struct KindBulk {
 
 pub type SeesHook = Arc<dyn Fn(Ctx, Place, Vec<RecordInfo>) -> Fut<HashSet<String>> + Send + Sync>;
 pub type QueryHook = Arc<dyn Fn(Ctx, Place, bool) -> Fut<Sight> + Send + Sync>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ahead {
+    pub record_id: String,
+    pub id: String,
+    pub words: String,
+    pub paid: Option<Paid>,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paid {
+    pub payment_ids: Vec<String>,
+    pub stay_ids: Vec<String>,
+    pub micros: i64,
+    pub kept_micros: i64,
+    pub currency: String,
+    pub back_micros: i64,
+    pub whole: bool,
+    pub promised: bool,
+}
+
+pub type AheadHook = Arc<dyn Fn(Db, Place, Vec<String>, i64) -> Fut<Vec<Ahead>> + Send + Sync>;
 pub type FollowersHook = Arc<dyn Fn(Db, Place, Vec<TrashMove>) -> Fut<Vec<TrashFollower>> + Send + Sync>;
 pub type OwnerChangedHook = Arc<dyn Fn(Db, Place, Vec<OwnerChange>) -> Fut<Vec<OwnerFollowOn>> + Send + Sync>;
 pub type OwnerPartnersHook = Arc<dyn Fn(Db, Place, Vec<String>) -> Fut<Vec<String>> + Send + Sync>;
 pub type FollowOnsHook = Arc<dyn Fn(Db, Place, Vec<String>) -> Fut<IndexSet<String>> + Send + Sync>;
 pub type MergedHook = Arc<dyn Fn(Ctx, Place, RecordMerge) -> Fut<()> + Send + Sync>;
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntriesMoved {
+    pub message_ids: Vec<String>,
+    pub call_ids: Vec<String>,
+    pub from_id: String,
+    pub to_id: String,
+}
+
+pub type EntriesMovedHook = Arc<dyn Fn(Ctx, Place, EntriesMoved) -> Fut<()> + Send + Sync>;
 pub type MergeCheckHook = Arc<dyn Fn(Ctx, Place, RecordMerge) -> Fut<MergeCheck> + Send + Sync>;
 pub type BeforeUndoLockHook = Arc<dyn Fn(Db, Place, Vec<UndoLine>) -> Fut<()> + Send + Sync>;
 pub type SeesObjectsHook = Arc<dyn Fn(Ctx, Place, Vec<String>) -> Fut<HashSet<String>> + Send + Sync>;
@@ -161,6 +257,13 @@ pub type LoggedAsHook = Arc<dyn Fn(Ctx, Place, Value, BTreeSet<String>) -> Fut<V
 pub type AccountLoggedAsHook = Arc<dyn Fn(Ctx, Value) -> Fut<Value> + Send + Sync>;
 pub type NotificationNamesHook = Arc<dyn Fn(Ctx, Place, Vec<String>) -> Fut<BTreeMap<String, String>> + Send + Sync>;
 pub type TimelineHook = Arc<dyn Fn(Ctx, Place, TimelineSubject) -> Fut<Vec<TimelineEntry>> + Send + Sync>;
+#[derive(Clone, Debug, Default)]
+pub struct SaidChanges {
+    pub told: &'static [&'static str],
+    pub words: Vec<String>,
+}
+
+pub type SaidChangesHook = Arc<dyn Fn(Db, Place, Value, Value, BTreeSet<String>) -> Fut<SaidChanges> + Send + Sync>;
 pub type LinkableHook = Arc<dyn Fn(Ctx, Place, Vec<LinkTarget>) -> Fut<IndexMap<String, HashSet<String>>> + Send + Sync>;
 pub type DefinedHook = Arc<dyn Fn(Db, Place) -> Fut<Vec<DefinedField>> + Send + Sync>;
 
@@ -170,11 +273,13 @@ pub struct KindHooks {
     pub query_admin: Option<String>,
     pub query: Option<QueryHook>,
     pub followers: Option<FollowersHook>,
+    pub ahead: Option<AheadHook>,
     pub owner_changed: Option<OwnerChangedHook>,
     pub owner_partners: Option<OwnerPartnersHook>,
     pub follow_ons_of: Option<FollowOnsHook>,
     pub merged: Option<MergedHook>,
     pub merge_check: Option<MergeCheckHook>,
+    pub entries_moved: Option<EntriesMovedHook>,
     pub before_undo_lock: Option<BeforeUndoLockHook>,
     pub bulk: Option<KindBulk>,
     pub sees_objects: Option<SeesObjectsHook>,
@@ -182,12 +287,16 @@ pub struct KindHooks {
     pub private: bool,
     pub hidden_with: Option<String>,
     pub sees_logged: Option<SeesLoggedHook>,
+    pub in_reach: Option<SeesLoggedHook>,
     pub logged_as: Option<LoggedAsHook>,
     pub account_logged_as: Option<AccountLoggedAsHook>,
     pub notification_names: Option<NotificationNamesHook>,
     pub timeline: Option<TimelineHook>,
+    pub said_changes: Option<SaidChangesHook>,
     pub linkable: Option<LinkableHook>,
     pub defined: Option<DefinedHook>,
+    pub leaving: Option<Leaving>,
+    pub own: Option<OwnConnections>,
 }
 
 impl KindHooks {
@@ -202,11 +311,13 @@ impl KindHooks {
         add(self.query_admin.is_some(), "queryAdmin");
         add(self.query.is_some(), "query");
         add(self.followers.is_some(), "followers");
+        add(self.ahead.is_some(), "ahead");
         add(self.owner_changed.is_some(), "ownerChanged");
         add(self.owner_partners.is_some(), "ownerPartners");
         add(self.follow_ons_of.is_some(), "followOnsOf");
         add(self.merged.is_some(), "merged");
         add(self.merge_check.is_some(), "mergeCheck");
+        add(self.entries_moved.is_some(), "entriesMoved");
         add(self.before_undo_lock.is_some(), "beforeUndoLock");
         add(self.bulk.is_some(), "bulk");
         add(self.sees_objects.is_some(), "seesObjects");
@@ -214,12 +325,16 @@ impl KindHooks {
         add(self.private, "private");
         add(self.hidden_with.is_some(), "hiddenWith");
         add(self.sees_logged.is_some(), "seesLogged");
+        add(self.in_reach.is_some(), "inReach");
         add(self.logged_as.is_some(), "loggedAs");
         add(self.account_logged_as.is_some(), "accountLoggedAs");
         add(self.notification_names.is_some(), "notificationNames");
         add(self.timeline.is_some(), "timeline");
+        add(self.said_changes.is_some(), "saidChanges");
         add(self.linkable.is_some(), "linkable");
         add(self.defined.is_some(), "defined");
+        add(self.leaving.is_some(), "leaving");
+        add(self.own.is_some(), "own");
         out
     }
 
@@ -232,23 +347,29 @@ impl KindHooks {
             query_admin,
             query,
             followers,
+            ahead,
             owner_changed,
             owner_partners,
             follow_ons_of,
             merged,
             merge_check,
+            entries_moved,
             before_undo_lock,
             bulk,
             sees_objects,
             read_by,
             hidden_with,
             sees_logged,
+            in_reach,
             logged_as,
             account_logged_as,
             notification_names,
             timeline,
+            said_changes,
             linkable,
-            defined
+            defined,
+            leaving,
+            own
         );
         if other.private {
             self.private = true;
@@ -426,6 +547,20 @@ pub fn trash_followers() -> Vec<FollowersHook> {
     registered().into_iter().filter_map(|(_, h)| h.followers.clone()).collect()
 }
 
+pub fn all_hooks() -> Vec<(String, Arc<KindHooks>)> {
+    registered()
+}
+
+pub async fn ahead_of(db: &Db, place: &Place, ids: &[String], now: i64) -> Result<Vec<Ahead>, Error> {
+    let mut out = Vec::new();
+    for (_, hooks) in registered() {
+        if let Some(hook) = hooks.ahead.as_ref().filter(|_| !ids.is_empty()) {
+            out.extend(hook(db.clone(), place.clone(), ids.to_vec(), now).await?);
+        }
+    }
+    Ok(out)
+}
+
 pub fn owner_followers() -> Vec<OwnerChangedHook> {
     registered().into_iter().filter_map(|(_, h)| h.owner_changed.clone()).collect()
 }
@@ -462,6 +597,15 @@ pub async fn follow_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -> Resu
     Ok(())
 }
 
+pub async fn follow_entries(ctx: &Ctx, place: &Place, moved: &EntriesMoved) -> Result<(), Error> {
+    for (_, hooks) in registered() {
+        if let Some(hook) = &hooks.entries_moved {
+            hook(ctx.clone(), place.clone(), moved.clone()).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn check_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -> Result<MergeCheck, Error> {
     let mut total = MergeCheck::default();
     for (_, hooks) in registered() {
@@ -473,6 +617,91 @@ pub async fn check_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -> Resul
         total.blockers.extend(found.blockers);
     }
     Ok(total)
+}
+
+pub async fn merged_into(db: &Db, place: &Place, id: &str) -> Result<Vec<String>, Error> {
+    let found = rows(
+        db,
+        "WITH RECURSIVE gone AS (
+           SELECT $3::uuid AS id
+           UNION
+           SELECT r.id FROM gone g
+             JOIN activity_log_lines k ON k.account_id = $2 AND k.sub_account_id = $1 AND k.record_kind = 'contact' AND k.record_id = g.id
+              AND k.before ? 'attached' AND k.before ->> 'deletedAt' IS NULL AND k.after ->> 'deletedAt' IS NULL
+             JOIN activity_log_lines m ON m.account_id = k.account_id AND m.entry_id = k.entry_id AND m.sub_account_id = $1 AND m.record_kind = 'contact'
+              AND m.record_id <> k.record_id AND m.before ? 'attached' AND m.before ->> 'deletedAt' IS NULL
+             JOIN records r ON r.sub_account_id = $1 AND r.account_id = $2 AND r.id = m.record_id AND r.deleted_at = (m.after ->> 'deletedAt')::timestamptz
+             JOIN contacts c ON c.sub_account_id = $1 AND c.account_id = $2 AND c.id = r.id AND c.erased_at IS NULL)
+         SELECT id FROM gone WHERE id <> $3 ORDER BY id",
+        &[text(&place.sub_account_id), text(&place.account_id), text(id)],
+    )
+    .await?;
+    Ok(found.iter().map(|r| r.string("id")).collect())
+}
+
+pub async fn chat_made(db: &Db, place: &Place, id: &str, chat: Option<&str>) -> Result<bool, Error> {
+    let made = one(
+        db,
+        "SELECT 1 AS made FROM activity_log_lines l WHERE l.account_id = $2 AND l.sub_account_id = $1 AND l.record_kind = 'contact' AND l.record_id = $3 AND l.before IS NULL
+           AND l.after -> 'handles' @> jsonb_build_array(jsonb_strip_nulls(jsonb_build_object('channel', 'live-chat', 'value', $4::text)))
+           AND NOT EXISTS (SELECT 1 FROM activity_log_lines k WHERE k.account_id = $2 AND k.sub_account_id = $1 AND k.record_kind = 'contact' AND k.record_id = $3
+             AND k.before ? 'attached' AND k.before ->> 'deletedAt' IS NULL AND k.after ->> 'deletedAt' IS NULL)",
+        &[text(&place.sub_account_id), text(&place.account_id), text(id), Param::from(chat.map(str::to_owned))],
+    )
+    .await?;
+    Ok(made.is_some())
+}
+
+pub async fn joined_away(ctx: &Ctx, db: &Db, place: &Place, ids: &[String]) -> Result<IndexMap<String, Value>, Error> {
+    let found = rows(
+        db,
+        "SELECT DISTINCT ON (r.id) r.id, k.record_id AS kept_id, m.entry_id FROM records r
+         JOIN activity_log_lines m ON m.account_id = $2 AND m.sub_account_id = $1 AND m.record_kind = r.kind AND m.record_id = r.id
+          AND m.before ? 'attached' AND m.before ->> 'deletedAt' IS NULL AND r.deleted_at = (m.after ->> 'deletedAt')::timestamptz
+         JOIN activity_log_lines k ON k.account_id = m.account_id AND k.entry_id = m.entry_id AND k.sub_account_id = $1 AND k.record_kind = m.record_kind
+          AND k.record_id <> m.record_id AND k.before ? 'attached' AND k.before ->> 'deletedAt' IS NULL AND k.after ->> 'deletedAt' IS NULL
+         JOIN activity_log e ON e.account_id = m.account_id AND e.id = m.entry_id
+         WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = ANY ($3::uuid[]) AND r.deleted_at IS NOT NULL
+         ORDER BY r.id, e.at DESC, e.id DESC",
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(ids)],
+    )
+    .await?;
+    let kept: Vec<String> = found.iter().map(|r| r.string("kept_id")).collect();
+    let records: Vec<RecordInfo> = find_records(db, place, &kept, false).await?.into_values().collect();
+    let seen: Vec<String> = seen_ids(ctx, place, &records).await?.into_iter().collect();
+    let names = names_shown(ctx, place, &seen).await?;
+    Ok(found
+        .iter()
+        .map(|r| {
+            let kept = r.string("kept_id");
+            let name = names.get(&kept);
+            (r.string("id"), json!({ "id": name.map(|_| &kept), "name": name, "entryId": r.string("entry_id") }))
+        })
+        .collect())
+}
+
+pub fn joined_schema() -> z::Schema {
+    z::object([("id", ID.clone().nullable()), ("name", z::string().nullable()), ("entryId", ID.clone())])
+        .optional()
+        .describe("In the trash because it was merged into this one, which has everything of it: activity-log.undo with entryId brings it back.")
+}
+
+pub async fn refuse_joined(ctx: &Ctx, db: &Db, place: &Place, id: &str, name: &str) -> Result<(), Error> {
+    let Some(kept) = joined_away(ctx, db, place, &[id.to_owned()]).await?.shift_remove(id) else { return Ok(()) };
+    let entry = kept["entryId"].as_str().unwrap_or_default();
+    let into = kept["name"].as_str().unwrap_or("another one you may not see");
+    Err(invalid("id", format!("{name} was merged into {into}, which has everything of theirs now, so there is nothing to restore. Undo the merge instead: activity-log.undo with entryId {entry}.")).into())
+}
+
+pub async fn count_moves(ctx: &Ctx, place: &Place, merge: &RecordMerge, counts: &[(&str, &str)]) -> Result<MergeCheck, Error> {
+    let mut check = MergeCheck::default();
+    if merge.kind == "contact" {
+        for (what, sql) in counts {
+            let found = one(db_of(ctx)?, sql, &[text(&place.sub_account_id), text(&place.account_id), text(&merge.merged_id)]).await?;
+            check.moves.insert((*what).to_owned(), found.and_then(|row| row.i64("n")).unwrap_or(0));
+        }
+    }
+    Ok(check)
 }
 
 pub fn can_see(ctx: &Ctx, id: Option<&str>, owner_id: Option<&str>, follower_ids: &[String]) -> bool {
@@ -569,7 +798,7 @@ pub async fn read_kind_rights(ctx: &Ctx, place: &Place, kinds: Option<&[String]>
 }
 
 async fn views_module(ctx: &Ctx, place: &Place, module: &str) -> Result<bool, Error> {
-    may_do(ctx, place, module, RoleAction::View).await
+    may_do_to_record(ctx, place, module, RoleAction::View).await
 }
 
 pub async fn kind_hidden(ctx: &Ctx, place: &Place, kind: &str) -> Result<bool, Error> {
@@ -607,6 +836,20 @@ pub async fn unseen_objects(ctx: &Ctx, place: Option<&Place>, objects: &[(String
                 out.insert(id);
             }
         }
+    }
+    Ok(out)
+}
+
+pub async fn out_of_reach(ctx: &Ctx, objects: &[(String, String)]) -> Result<IndexSet<String>, Error> {
+    let mut by_kind: IndexMap<&String, IndexSet<String>> = IndexMap::new();
+    for (kind, id) in objects {
+        by_kind.entry(kind).or_default().insert(id.clone());
+    }
+    let mut out = IndexSet::new();
+    for (kind, ids) in by_kind {
+        let Some(hook) = hooks_of(kind).and_then(|h| h.in_reach.clone()) else { continue };
+        let reached = hook(ctx.clone(), ids.iter().cloned().collect()).await?;
+        out.extend(ids.into_iter().filter(|id| !reached.contains(id)));
     }
     Ok(out)
 }
@@ -662,16 +905,7 @@ pub async fn kinds_narrow(ctx: &Ctx, place: &Place) -> Result<bool, Error> {
     Ok(false)
 }
 
-pub async fn kind_sight_of(ctx: &Ctx, place: &Place, kind: &str) -> Result<KindSight, Error> {
-    let spec = resolve_kind(db_of(ctx)?, place, kind).await?;
-    resolved_sight(ctx, place, kind, &spec.module, None).await
-}
-
 pub async fn resolved_sight(ctx: &Ctx, place: &Place, kind: &str, module: &str, management: Option<&BTreeMap<String, bool>>) -> Result<KindSight, Error> {
     let sight = query_sight(ctx, place, kind, management).await?;
     Ok(KindSight { where_: sight.where_, owned: sight.owned, none: !sees_kind(ctx, place, kind, module).await? })
-}
-
-pub fn is_built_in_kind(kind: &str) -> bool {
-    built_in(kind).is_some()
 }

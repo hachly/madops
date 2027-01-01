@@ -5,14 +5,16 @@
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, TakesAway, Tool, ToolScope, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 use madops_base::context::kept;
 use madops_base::db::Param;
 use madops_base::record::{acting_user, db_of, forbidden, invalid, not_found, place_of};
+use crate::files::{check_files, library_files};
 use crate::items::{AiPlace, Item, NewItem, SaveOptions, create_item, find_item, list_items, same_value, save_item};
 use crate::tools::assistant::skills_for;
+use crate::shapes::unique;
 
 const NO_ID: &str = "00000000-0000-0000-0000-000000000000";
 const SHARED_ITEM_CALLS: [&str; 7] = ["shared-items.link", "shared-items.publish", "shared-items.push", "shared-items.pushes.step", "shared-items.follow", "shared-items.pushes.rollback", "shared-items.unlink"];
@@ -38,16 +40,6 @@ async fn may_publish(ctx: &Ctx) -> Result<bool, Error> {
 
 fn place_for(ctx: &Ctx) -> Result<AiPlace, Error> {
     Ok(AiPlace::from(&place_of(&ctx.tenant)?))
-}
-
-fn unique(values: Option<&Value>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for v in values.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        if !out.iter().any(|x| x == v) {
-            out.push(v.to_owned());
-        }
-    }
-    out
 }
 
 async fn named(ctx: &Ctx, owner: Option<&str>, name: &str, except: Option<&str>) -> Result<Option<Item>, Error> {
@@ -97,6 +89,9 @@ async fn ai_skills_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, skill_out(there)));
     }
     name_free(&ctx, owner.as_deref(), name, None).await?;
+    if !account {
+        check_files(&ctx, &file_ids, &Value::Null).await?;
+    }
     let made = create_item(&ctx, NewItem { kind: "skill", user_id: owner, name: Some(name.to_owned()), data: wanted, ..NewItem::default() }, false).await?;
     Ok(skill_out(&made))
 }
@@ -142,7 +137,11 @@ async fn ai_skills_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         data.insert("instructions".into(), instructions.clone());
     }
     if input.get("fileIds").is_some() {
-        data.insert("fileIds".into(), json!(unique(input.get("fileIds"))));
+        let file_ids = unique(input.get("fileIds"));
+        if !by_account(&ctx) {
+            check_files(&ctx, &file_ids, &before.data["fileIds"]).await?;
+        }
+        data.insert("fileIds".into(), json!(file_ids));
     }
     let saved = save_item(&ctx, &before, Value::Object(data), SaveOptions { name: Some(Some(name)), user_id: Some(owner), ..SaveOptions::default() }).await?;
     let out = skill_out(&saved);
@@ -161,7 +160,12 @@ async fn ai_skills_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn ai_skills_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    Ok(skill_out(&visible(&ctx, input["id"].as_str().unwrap_or_default(), false).await?))
+    let skill = visible(&ctx, input["id"].as_str().unwrap_or_default(), false).await?;
+    let ids: Vec<&str> = skill.data["fileIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let found = library_files(&ctx.tools(), &ids).await?;
+    let mut out = skill_out(&skill);
+    out["files"] = ids.iter().map(|id| json!({ "id": id, "name": found.iter().find(|f| f["id"] == *id).map(|f| &f["name"]) })).collect();
+    Ok(out)
 }
 
 fn ai_skills_create_output_shape() -> Schema {
@@ -260,6 +264,7 @@ fn ai_skills_delete_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["ai_items"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "contacts", action: RoleAction::View },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
@@ -303,14 +308,15 @@ fn ai_skills_get_input() -> Schema {
 }
 
 fn ai_skills_get_output() -> Schema {
-    ai_skills_create_output_shape()
+    let file = z::object([("id", z::uuid()), ("name", z::string().nullable().describe("Null when it is deleted, or you may not open it."))]);
+    ai_skills_create_output_shape().extend([("files", z::array(file))])
 }
 
 fn ai_skills_get_tool() -> Tool {
     Tool {
         name: "ai.skills.get",
         title: "Open a skill",
-        description: "One skill you may use here, with its instructions and files.",
+        description: "One skill you may use here, with its instructions and its files by name; ai.files.open opens one.",
         input: ai_skills_get_input(),
         output: ai_skills_get_output(),
         scope: ToolScope::SubAccount,

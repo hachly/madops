@@ -7,7 +7,8 @@ use std::sync::{Arc, LazyLock};
 use async_trait::async_trait;
 use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, ErrorCode};
+use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
+use madops_base::event_jobs::event_job_input;
 use madops_base::ids::new_id;
 use madops_base::record::schemas::ID;
 use madops_base::record::state::{RecordUndoTarget, Restored};
@@ -15,9 +16,10 @@ use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, not_found, one, pla
 use madops_base::seams::declared::brands::{PortalDomain, PortalDomains};
 use madops_base::seams::edge::{DnsRecord, EdgeError, EdgeProvider, edge_or_none, system_dns};
 use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
+use madops_base::shared::domain_name::zone_of;
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, WhenPaused, handler};
 use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform, params};
 use rand::RngExt;
@@ -29,13 +31,16 @@ use crate::deps::{Deps, deps, now_iso};
 use crate::format::Problem;
 use crate::save::refuse;
 use crate::serve::{Mode, routing};
-use crate::store::{LoadOptions, MODULE, require_project};
+use crate::store::{LoadOptions, MODULE, check_suspension, require_project};
+use crate::tools::projects::EMPTIED;
 
 pub const DOMAIN_KIND: &str = "sites-domain";
 const CHALLENGE_PREFIX: &str = "_madops-challenge";
 const IN_USE: &str = "This domain is in use elsewhere, so it cannot be connected here.";
 pub const RECHECK_TOOL: &str = "sites.domains.recheck";
 const RECHECK_BATCH: i64 = 20;
+const CHALLENGE_KEPT: &str = "7 days";
+const CHECKED_FOR: &str = "7 days";
 const CHECK_UPLOAD: &str = "sites.domains.check-upload";
 
 pub(super) async fn plan_domain_check(db: &Db, id: &str, now: i64, delay: i64) -> Result<(), Error> {
@@ -123,21 +128,11 @@ pub(super) fn domain_schema() -> Schema {
     ])
 }
 
-const TWO_PART: [&str; 12] = ["co.uk", "org.uk", "ac.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "co.za", "com.mx", "co.in"];
-
-pub fn is_root(host: &str) -> bool {
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() == 2 {
-        return true;
-    }
-    labels.len() == 3 && TWO_PART.contains(&labels[1..].join(".").as_str())
-}
-
 static HOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$").expect("host"));
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^https?://").expect("scheme"));
 static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/[^\n\r\u{2028}\u{2029}]*$").expect("path"));
 
-fn normal_host(raw: &str) -> Option<String> {
+pub fn normal_host(raw: &str) -> Option<String> {
     let lowered = js::to_lower(js::trim(raw));
     let unschemed = SCHEME.replace(&lowered, "").into_owned();
     let unpathed = PATH.replace(&unschemed, "").into_owned();
@@ -161,10 +156,16 @@ impl RecordUndoTarget for DomainTarget {
     async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let text = |key: &str| state.get(key).filter(|v| !v.is_null()).map_or(Param::Null, Param::from);
         let status = state.get("status").and_then(Value::as_str).unwrap_or("removed").to_owned();
+        if let Some(back) = state.get("projectId").and_then(Value::as_str).filter(|_| status == "verified") {
+            let row = load(db, place, record_id, true).await?;
+            if row.project_id.as_deref() != Some(back) {
+                refuse_dark(db, place, &row, back).await?;
+            }
+        }
         let row = one(
             db,
-            "UPDATE sites_domains SET status = $4, certificate = $5, suspended_reason = $6, deleted_at = CASE WHEN $4 = 'removed' THEN now() END, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
-            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(record_id), Param::from(status.as_str()), text("certificate"), text("suspendedReason")],
+            "UPDATE sites_domains SET status = $4, certificate = $5, suspended_reason = $6, project_id = coalesce($7::uuid, project_id), deleted_at = CASE WHEN $4 = 'removed' THEN now() END, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(record_id), Param::from(status.as_str()), text("certificate"), text("suspendedReason"), text("projectId")],
         )
         .await?;
         let Some(row) = row else { return Err(Error::other(format!("domain {record_id} is gone"))) };
@@ -359,6 +360,52 @@ fn event(ctx: &Ctx, kind: &str, data: Value) {
     ctx.activity.event(BusinessEventInput::new(kind, data.as_object().cloned().unwrap_or_default()));
 }
 
+async fn shown_site(db: &Db, place: &Place, id: Option<&str>) -> Result<(String, bool), Error> {
+    let row = one(
+        db,
+        "SELECT name, (live IS NOT NULL AND deleted_at IS NULL) AS serves FROM sites_projects WHERE sub_account_id = $1 AND account_id = $2 AND id = $3::uuid",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), id.map_or(Param::Null, Param::from)],
+    )
+    .await?;
+    row.map(|r| (r.string("name"), r.bool("serves") == Some(true))).ok_or_else(|| not_found().into())
+}
+
+async fn refuse_dark(db: &Db, place: &Place, row: &DomainRow, to: &str) -> Result<(), Error> {
+    let (from, answers) = shown_site(db, place, row.project_id.as_deref()).await?;
+    let (to, shows) = shown_site(db, place, Some(to)).await?;
+    if row.status != "verified" || !answers || shows {
+        return Ok(());
+    }
+    Err(refuse(&[Problem::new("host", format!("{} shows {from} now, and {to} isn't published yet. Publish {to} first, then move the domain, so visitors always find a website.", row.host))]))
+}
+
+async fn move_to(ctx: &Ctx, db: &Db, place: &Place, id: &str, project_id: &str) -> Result<DomainRow, Error> {
+    let row = load(db, place, id, true).await?;
+    if !matches!(row.status.as_str(), "pending" | "verified") {
+        return Err(not_found().into());
+    }
+    if row.project_id.as_deref() == Some(project_id) {
+        return Ok(kept(ctx, row));
+    }
+    let to = require_project(db, place, project_id, &now_iso(ctx), LoadOptions { lock: true, trash: false }).await?;
+    check_suspension(db, &to.site_key).await?;
+    refuse_dark(db, place, &row, project_id).await?;
+    let moved = one(
+        db,
+        &format!("UPDATE sites_domains SET project_id = $4, updated_at = $5, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING {COLUMNS}"),
+        params![&place.sub_account_id, &place.account_id, id, project_id, &now_iso(ctx)],
+    )
+    .await?;
+    let Some(moved) = moved.as_ref().map(DomainRow::from_row) else { return Err(Error::other(format!("domain {id} vanished during the call"))) };
+    changed(ctx, DOMAIN_KIND, id, Some((&row.state(), row.row_version)), (&moved.state(), moved.row_version));
+    Ok(moved)
+}
+
+fn challenge_of(seed: &str, account_id: &str) -> String {
+    let mark: String = Sha256::digest(format!("{seed}/{account_id}")).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{seed}{mark}")
+}
+
 async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let domains = Domains::of(&ctx)?;
     let all = domains.deps.clone();
@@ -386,7 +433,7 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if one(db, "SELECT 1 AS found FROM identity.host_brand($1)", params![&host]).await?.is_some() {
         return Err(refuse(&[Problem::new("host", "This domain is in use elsewhere, so it cannot be connected here.")]));
     }
-    let root_mode = is_root(&host).then(|| if input.get("flatten") == Some(&Value::Bool(true)) { "flatten" } else { "redirect-to-www" });
+    let root_mode = (zone_of(&host) == host).then(|| if input.get("flatten") == Some(&Value::Bool(true)) { "flatten" } else { "redirect-to-www" });
     if purpose == "portal" && root_mode == Some("redirect-to-www") {
         return Err(refuse(&[Problem::new("host", format!("The Client portal answers on {host} itself: use a subdomain such as members.{host}, or a root your DNS host flattens (flatten: true)."))]));
     }
@@ -407,8 +454,34 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
             return Ok(kept(&ctx, domains.out(&mine)));
         }
+        let moves = mine.purpose == "site" && mine.project_id != project_of && matches!(mine.status.as_str(), "pending" | "verified");
+        if let Some(project) = project.as_ref().filter(|_| moves && input.get("move") == Some(&Value::Bool(true))) {
+            return Ok(domains.out(&move_to(&ctx, db, &place, &mine.id, &project.id).await?));
+        }
+        let deleted = one(
+            db,
+            "SELECT name FROM sites_projects WHERE sub_account_id = $1 AND account_id = $2 AND id = $3::uuid AND deleted_at IS NOT NULL",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), mine.project_id.as_deref().map_or(Param::Null, Param::from)],
+        )
+        .await?;
+        if let Some(deleted) = deleted.filter(|_| mine.status != "suspended") {
+            let message = format!("{} is still connected to {}, a deleted Site. Free it to connect it here.", mine.host, deleted.string("name"));
+            let refused = ToolError::invalid(message.clone())
+                .with_fields(vec![FieldProblem::new("host", message)])
+                .with_next(format!("Free it with sites.domains.remove (id {}), then connect it here.", mine.id));
+            return Err(ToolError { reason: Some("domain-on-deleted-site".to_owned()), ..refused }.into());
+        }
         if mine.host == host && mine.purpose == "portal" {
             return Err(refuse(&[Problem::new("host", format!("{host} is already this Sub-account's Client portal domain: remove it there first."))]));
+        }
+        if let Some(project) = project.as_ref().filter(|_| moves) {
+            refuse_dark(db, &place, &mine, &project.id).await?;
+            let (holder, _) = shown_site(db, &place, mine.project_id.as_deref()).await?;
+            let message = format!("{} is connected to {holder}. Move it here?", mine.host);
+            let refused = ToolError::invalid(message.clone())
+                .with_fields(vec![FieldProblem::new("host", message)])
+                .with_next("Move it with sites.domains.add and move: true. Don't remove it first: that takes the website off the air.");
+            return Err(ToolError { reason: Some("domain-on-another-site".to_owned()), ..refused }.into());
         }
         if mine.host == host {
             return Err(refuse(&[Problem::new("host", format!("{host} is already connected to another of this Sub-account's projects: remove it there first."))]));
@@ -417,9 +490,18 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     refuse_held(&ctx, &all, &place, &host, &served, None, "host").await?;
     let id = new_id();
-    let mut seed = [0u8; 32];
-    rand::rng().fill(&mut seed);
-    let challenge: String = Sha256::digest(seed).iter().map(|b| format!("{b:02x}")).collect::<String>()[..32].to_owned();
+    let earlier = one(
+        db,
+        &format!("SELECT challenge FROM sites_domains WHERE sub_account_id = $1 AND account_id = $2 AND host = $3 AND status = 'removed' AND deleted_at > $4::timestamptz - interval '{CHALLENGE_KEPT}' ORDER BY deleted_at DESC, id DESC LIMIT 1"),
+        params![&place.sub_account_id, &place.account_id, &host, &now_iso(&ctx)],
+    )
+    .await?;
+    let earlier = earlier.map(|row| row.string("challenge")).filter(|c| c.get(..16).is_some_and(|seed| challenge_of(seed, &place.account_id) == *c));
+    let challenge = earlier.unwrap_or_else(|| {
+        let mut seed = [0u8; 8];
+        rand::rng().fill(&mut seed);
+        challenge_of(&seed.iter().map(|b| format!("{b:02x}")).collect::<String>(), &place.account_id)
+    });
     db.execute("SAVEPOINT sites_domain_claim", &[]).await?;
     let inserted = db
         .execute(
@@ -452,6 +534,7 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let row = load(db, &place, &id, false).await?;
     changed(&ctx, DOMAIN_KIND, &id, None, (&row.state(), 1));
+    plan_domain_check(db, &id, ctx.now(), 60_000).await?;
     Ok(domains.out(&row))
 }
 
@@ -472,9 +555,9 @@ async fn prove_and_serve(ctx: &Ctx, domains: &Domains, db: &Db, place: &Place, r
             "CNAME" => DnsRecord::Cname,
             _ => DnsRecord::A,
         };
-        let seen = async |host: &str, value: &str| dns.resolve(type_, host).await.iter().any(|f| norm(f) == norm(value));
+        let seen = async |host: &str, value: &str| dns.resolve(type_, host).await.map(|found| found.iter().any(|f| norm(f) == norm(value)));
         let challenge = type_ == DnsRecord::Txt && host == format!("{CHALLENGE_PREFIX}.{}", row.host);
-        let present = seen(host, value).await || (challenge && seen(&format!("_mados-challenge.{}", row.host), &format!("mados-verify={}", row.challenge)).await);
+        let present = seen(host, value).await? || (challenge && seen(&format!("_mados-challenge.{}", row.host), &format!("mados-verify={}", row.challenge)).await?);
         if !present {
             missing.push(format!("the {kind} record at {host} ({value})"));
         }
@@ -534,6 +617,9 @@ async fn verify(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(refuse(&[Problem::new("id", format!("{} is suspended after an abuse report; Needs attention says why.", row.host))]));
     }
     let served = prove_and_serve(&ctx, &domains, db, &place, &row).await?;
+    if served.certificate.as_deref() != Some("issued") {
+        plan_domain_check(db, &served.id, ctx.now(), 600_000).await?;
+    }
     Ok(domains.out(&served))
 }
 
@@ -545,10 +631,11 @@ async fn check_upload(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !take_due(db, input["eventId"].as_str().unwrap_or("")).await? {
         return Ok(kept(&ctx, json!({"waiting":false})));
     }
-    let found = one(db, &format!("{SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND purpose = 'site'
+    let found = one(db, &format!("{SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3
+        AND updated_at > $4::timestamptz - interval '{CHECKED_FOR}'
         AND (status = 'pending' OR (status = 'verified' AND certificate = 'pending'))
-        AND EXISTS (SELECT 1 FROM sites_projects p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.id = sites_domains.project_id AND p.deleted_at IS NULL) FOR UPDATE"),
-        params![&place.sub_account_id, &place.account_id, id]).await?;
+        AND (purpose = 'portal' OR EXISTS (SELECT 1 FROM sites_projects p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.id = sites_domains.project_id AND p.deleted_at IS NULL)) FOR UPDATE"),
+        params![&place.sub_account_id, &place.account_id, id, &now_iso(&ctx)]).await?;
     let Some(row) = found.as_ref().map(DomainRow::from_row) else { return Ok(kept(&ctx, json!({"waiting":false}))) };
     let waiting = match prove_and_serve(&ctx, &domains, db, &place, &row).await {
         Ok(served) => served.certificate.as_deref() != Some("issued"),
@@ -591,6 +678,10 @@ async fn recheck(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(if served == 0 { kept(&ctx, result) } else { result })
 }
 
+fn suspended_key(id: &str) -> String {
+    format!("site-domain-suspended:{id}")
+}
+
 fn hosts_of(row: &DomainRow) -> Vec<String> {
     let site = row.served();
     if site == row.host { vec![row.host.clone()] } else { vec![row.host.clone(), site] }
@@ -604,17 +695,41 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if row.status == "removed" {
         return Ok(kept(&ctx, domains.out(&row)));
     }
+    Ok(domains.out(&give_up(&ctx, &domains, db, &place, &row).await?))
+}
+
+async fn give_up(ctx: &Ctx, domains: &Domains, db: &Db, place: &Place, row: &DomainRow) -> Result<DomainRow, Error> {
     let site = row.served();
     if row.bound_at_edge() {
-        domains.edge.unbind(&site).await.map_err(edge_refusal)?;
+        if row.purpose == "portal" || one(db, "SELECT 1 AS found FROM identity.host_brand($1)", params![&site]).await?.is_none() {
+            domains.edge.unbind(&site).await.map_err(edge_refusal)?;
+        }
         let routes = routing(&domains.deps.platform);
         routes.set(&site, None);
         routes.set(&row.host, None);
     }
-    event(&ctx, "sites.domain.removed", json!({ "domainId": row.id, "host": row.host, "hosts": hosts_of(&row) }));
-    let removed = save(&ctx, db, &place, &row, Next { status: Some("removed"), certificate: Some(None), suspended_reason: None }).await?;
+    event(ctx, "sites.domain.removed", json!({ "domainId": row.id, "host": row.host, "hosts": hosts_of(row), "attentionResolved": suspended_key(&row.id) }));
+    let removed = save(ctx, db, place, row, Next { status: Some("removed"), certificate: Some(None), suspended_reason: None }).await?;
     retire_portal_host(db, &removed).await?;
-    Ok(domains.out(&removed))
+    Ok(removed)
+}
+
+async fn release(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let domains = Domains::of(&ctx)?;
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let found = rows(
+        db,
+        &format!("{SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND purpose = 'site' AND status IN ('pending', 'verified')
+          AND EXISTS (SELECT 1 FROM sites_projects p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.id = sites_domains.project_id AND p.purged_at IS NOT NULL) ORDER BY id FOR UPDATE"),
+        params![&place.sub_account_id, &place.account_id],
+    )
+    .await?;
+    for row in &found {
+        give_up(&ctx, &domains, db, &place, &DomainRow::from_row(row)).await?;
+    }
+    let answer = json!({ "released": found.len() });
+    Ok(if found.is_empty() { kept(&ctx, answer) } else { answer })
 }
 
 async fn suspend(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -659,7 +774,7 @@ async fn suspend(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "host": row.host,
             "reason": reason,
             "attention": {
-                "key": format!("site-domain-suspended:{}", row.id),
+                "key": suspended_key(&row.id),
                 "kind": "site-domain",
                 "title": format!("{} is suspended", row.host),
                 "detail": format!("We suspended it after an abuse report: {reason}. Your other domains keep working."),
@@ -713,15 +828,16 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.domains.add",
             title: "Connect a custom domain",
-            description: "Connects a domain or subdomain to a project, or (purpose: 'portal', no project) to the Client Portal as its own domain such as members.example.com, and answers the records to add at its DNS host: a TXT record proving ownership and a CNAME to our edge. A root domain (example.com) points straight at the edge where the DNS host can flatten a CNAME (flatten: true); otherwise its address record points at the redirect service, which sends visitors to www, and the notice says so (a portal's domain must be flattened or a subdomain). Nothing is bound until sites.domains.verify. A domain another Sub-account has verified is refused; when its holder is in the trash, which still holds it until its purge, the refusal says so. Another Sub-account's claim that was never verified holds nothing: whichever claim verifies first holds the domain.",
+            description: "Connects a domain or subdomain to a project, or (purpose: 'portal', no project) to the Client Portal as its own domain such as members.example.com, and answers the records to add at its DNS host: a TXT record proving ownership and a CNAME to our edge. A root domain (example.com) points straight at the edge where the DNS host can flatten a CNAME (flatten: true); otherwise its address record points at the redirect service, which sends visitors to www, and the notice says so (a portal's domain must be flattened or a subdomain). The records are checked by themselves for a week, every ten minutes; sites.domains.verify checks them now. Nothing is bound before they are there: while the status is pending, no website answers on the domain, so say which records are still to add. A domain connected to another Site of this Sub-account is refused by name; with move: true it moves in one step, still verified and with its certificate, and visitors see the new Site at once (publish that Site first). A domain another Sub-account has verified is refused; when its holder is in the trash, which still holds it until its purge, the refusal says so. A deleted project of this Sub-account keeps its domain until it is purged, 90 days on: the refusal names it, and sites.domains.remove frees the domain at once. Another Sub-account's claim that was never verified holds nothing: whichever claim verifies first holds the domain.",
             input: z::object([
                 ("projectId", ID.clone().optional()),
                 ("host", domain_host()),
                 ("flatten", z::boolean().optional()),
                 ("purpose", z::enumeration(&["site", "portal"]).optional()),
+                ("move", z::boolean().optional().describe("true takes the domain over from the Site of this Sub-account it is connected to now.")),
             ]),
             output: domain_schema(),
-            tables: vec!["sites_domains"],
+            tables: vec!["sites_domains", "engine.scheduled_event"],
             action_class: ActionClass::Reversible,
             permission: manage(),
             examples: vec![json!({ "projectId": EXAMPLE_ID, "host": "www.acmehome.example" }), json!({ "purpose": "portal", "host": "members.acmehome.example" })],
@@ -734,7 +850,7 @@ pub fn tools() -> Vec<Tool> {
             description: "Checks the records sites.domains.add showed at the DNS host and, when they are there, binds the host at the edge, which issues its certificate, and serves the project on it (a Client Portal's domain: the portal's sign-in and Members' pages, within a minute). A missing record is named; nothing is bound until every record is there.",
             input: z::object([("id", ID.clone())]),
             output: domain_schema(),
-            tables: vec!["sites_domains"],
+            tables: vec!["sites_domains", "engine.scheduled_event"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Remove the domain with sites.domains.remove."),
             permission: manage(),
@@ -745,7 +861,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.domains.remove",
             title: "Remove a custom domain",
-            description: "Disconnects a domain: the site and any sign-in on it stop answering on it together, and it can be connected again elsewhere.",
+            description: "Disconnects a domain: the site and any sign-in on it stop answering on it together, and it can be connected again elsewhere. To put another Site on the domain, don't remove it: sites.domains.add with move: true keeps it answering.",
             input: z::object([("id", ID.clone())]),
             output: domain_schema(),
             tables: vec!["sites_domains"],
@@ -755,6 +871,24 @@ pub fn tools() -> Vec<Tool> {
             permission: manage(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(remove),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.domains.release",
+            title: "Give back the domains of purged projects",
+            description: "The platform's own job: once projects are purged from the Sites trash, disconnects the domains they still held, so each can be connected again elsewhere. A suspended domain stays suspended.",
+            input: event_job_input(),
+            output: z::object([("released", z::number().int().nonnegative())]),
+            tables: vec!["sites_domains"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("Connect the domain again with sites.domains.add."),
+            ends_access: Some(("journaled", "sites.domain.removed")),
+            principals: vec![PrincipalKind::System],
+            permission: manage(),
+            on_events: vec![EMPTIED],
+            when_paused: Some(WhenPaused::Hold),
+            examples: vec![json!({ "eventId": EXAMPLE_ID, "type": EMPTIED, "recordKind": null, "recordId": null })],
+            handler: handler(release),
             ..Tool::default()
         }),
         record_tool(Tool {
@@ -815,7 +949,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: CHECK_UPLOAD,
             title: "Check a Site upload domain",
-            description: "Check DNS for a domain connected during upload and keep checking until the certificate is issued.",
+            description: "Check DNS for a domain connected to a Site or the Client Portal, every ten minutes until its certificate is issued, for a week at most.",
             input: due_event(),
             output: z::object([("waiting", z::boolean())]),
             tables: vec!["sites_domains", "engine.scheduled_event"],

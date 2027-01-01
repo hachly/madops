@@ -13,6 +13,8 @@ use serde_json::Value;
 use crate::app_routes::APP_ROUTES;
 
 pub const ATTENTION_RAISED: &str = "needs-attention.raised";
+pub const AD_AUDIENCE_LEFT: &str = "marketing.ad-audience.left";
+pub const AD_AUDIENCE_EMPTIED: &str = "marketing.ad-audience.emptied";
 
 fn fix() -> Schema {
     z::object([("label", z::string().min(1)), ("tool", z::string().nullable()), ("input", z::unknown()), ("url", z::string().nullable())])
@@ -24,6 +26,7 @@ pub fn attention_data() -> Schema {
         ("key", z::string().min(1)),
         ("kind", z::string().min(1).optional()),
         ("title", z::string().min(1)),
+        ("many", z::string().min(1).optional()),
         ("detail", z::string().optional()),
         ("about", z::object([("kind", z::string().min(1)), ("id", z::string().min(1))]).nullable().optional()),
         ("fix", fix().optional()),
@@ -33,6 +36,8 @@ pub fn attention_data() -> Schema {
         ("othersSee", z::string().min(1).optional()),
         ("accountSees", z::string().min(1).optional()),
         ("period", z::enumeration(&["day", "month"]).optional()),
+        ("news", z::boolean().optional()),
+        ("told", z::boolean().optional()),
     ])
 }
 
@@ -84,8 +89,9 @@ pub fn attention_problem(type_: &str, data: &Value, tool_of: Option<&dyn Fn(&str
         return None;
     }
     if let Some(resolved) = data.get("attentionResolved") {
-        if !matches!(resolved, Value::String(s) if !s.is_empty()) {
-            return Some("attentionResolved must be the key of the item it takes away".into());
+        let key = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+        if !key(resolved) && !resolved.as_array().is_some_and(|keys| !keys.is_empty() && keys.iter().all(key)) {
+            return Some("attentionResolved must be the key of the item it takes away, or a list of keys".into());
         }
     }
     let fix_of = |item: &Value| tool_of.and_then(|tool_of| fix_problem(item.get("fix").unwrap_or(&Value::Null), tool_of));
@@ -136,56 +142,13 @@ pub fn app_link(host: &str, path: &str) -> Result<String, Error> {
     Ok(if host.contains("://") { format!("{host}{path}") } else { format!("https://{host}{path}") })
 }
 
-static BEARER_PAGES: LazyLock<Vec<(usize, Vec<usize>)>> = LazyLock::new(|| {
-    let part = Regex::new(r"^\$(\w*[tT]oken|checkoutId)$").expect("a fixed pattern");
-    APP_ROUTES
-        .iter()
-        .enumerate()
-        .filter_map(|(n, route)| {
-            let at: Vec<usize> = route.split('/').enumerate().filter(|(_, p)| part.is_match(p)).map(|(i, _)| i).collect();
-            (!at.is_empty()).then_some((n, at))
-        })
-        .collect()
-});
-
-fn hidden(value: &str) -> String {
-    let mut kept = String::new();
-    let mut units = 0;
-    for c in value.chars() {
-        units += c.len_utf16();
-        if units > 4 {
-            break;
-        }
-        kept.push(c);
-    }
-    format!("{kept}\u{2022}\u{2022}\u{2022}\u{2022}")
-}
-
-const JS_SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
-
-static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r#"https?://[^{JS_SPACE}"'<>]+"#)).expect("a fixed pattern"));
-static LINK_PARTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(https?://[^/?#]+)([^?#]*)(\?[^#]*)?(#[^\n\r\x{2028}\x{2029}]*)?$").expect("a fixed pattern"));
-static ASKED_SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?i-u:[?&](?:amp;)?(?:token|secret)=))([^&#]*)").expect("a fixed pattern"));
-
-pub fn mask_app_links(text: &str) -> String {
-    LINK.replace_all(text, |found: &regex::Captures| {
-        let link = &found[0];
-        let Some(m) = LINK_PARTS.captures(link) else { return link.to_owned() };
-        let part = |i: usize| m.get(i).map_or("", |p| p.as_str());
-        let (origin, path, query, hash) = (part(1), part(2), part(3), part(4));
-        let bearer = BEARER_PAGES.iter().find(|(n, _)| PAGES[*n].is_match(path));
-        let masked = match bearer {
-            Some((_, at)) => path.split('/').enumerate().map(|(i, p)| if at.contains(&i) && !p.is_empty() { hidden(p) } else { p.to_owned() }).collect::<Vec<_>>().join("/"),
-            None => path.to_owned(),
-        };
-        let asked = if is_app_page(path) { ASKED_SECRET.replace_all(query, |c: &regex::Captures| format!("{}{}", &c[1], hidden(&c[2]))).into_owned() } else { query.to_owned() };
-        format!("{origin}{masked}{asked}{hash}")
-    })
-    .into_owned()
+pub fn wallet_page(sub_account_id: Option<&str>) -> String {
+    fix_page(sub_account_id, if sub_account_id.is_some() { "wallet?clientWallet=true" } else { "wallet" })
 }
 
 pub fn wallet_top_up_page(sub_account_id: Option<&str>) -> String {
-    fix_page(sub_account_id, "wallet?topUp=1")
+    let page = wallet_page(sub_account_id);
+    format!("{page}{}topUp=1", if sub_account_id.is_some() { '&' } else { '?' })
 }
 
 pub fn cap_attention_key(sub_account_id: &str) -> String {

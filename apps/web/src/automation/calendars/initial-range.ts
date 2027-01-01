@@ -2,15 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { today } from '../../i18n/format.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { PHONE_QUERY } from '../../shared/phone-query.ts';
 import { daysOf, wallClock } from './calendar-layout.ts';
 
 export const PAGE = 200;
-
-export function today(timeZone: string, at: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
-}
 
 export const initialGrid = (): 'day' | 'week' => window.matchMedia(PHONE_QUERY).matches ? 'day' : 'week';
 

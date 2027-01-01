@@ -99,15 +99,10 @@ export function MenuSearch({ onSearch, shortcut, apple }: { onSearch: () => void
       >
         <Icon icon={Search} size="sm" className="shrink-0" />
         <span className="flex-1 truncate text-start group-data-collapsed/menu:sr-only">{t('shell.search.button')}</span>
-        <Kbd className="group-data-collapsed/menu:hidden">{shortcut}</Kbd>
+        <Kbd className="group-data-collapsed/menu:hidden pointer-coarse:hidden">{shortcut}</Kbd>
       </button>
     </div>
   );
-}
-
-export interface MenuToggle {
-  collapsed: boolean;
-  toggle: () => void;
 }
 
 export function useFrameMenu(collapsed: boolean, setCollapsed: (collapsed: boolean) => void) {

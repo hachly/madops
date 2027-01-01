@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Skeleton, Textarea } from '@mados/ui';
-import { Copy, Hash, Plus, Settings2 } from 'lucide-react';
+import { Copy, Hash, Plus, Settings2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
@@ -11,30 +11,34 @@ import { useApp } from '../../app-context.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsList, SettingsSection } from '../../settings/section.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { TargetPicker, TargetText, targetComplete, type Target } from '../phone/target-picker.tsx';
+import { AnswerPicker, AnswerText, answeringComplete, type Answering, type MenuChoice } from '../phone/target-picker.tsx';
 import { PlaceField, placeInput, type PlaceChoice } from './number-place.tsx';
 import { displayPhone } from '@mados/shared/phone';
+import { useWholeList } from '../../shared/pages.tsx';
 
 interface Pool {
   id: string;
   name: string;
   numberIds: string[];
-  ring: Target;
+  ring: Answering;
+  allowedHosts: string[];
   script: string;
 }
 
 const READS = ['number-pools.list', 'phone-numbers.list'] as const;
 const MAX_SIZE = 50;
 
+const hostsIn = (text: string) => text.split(/[,\s]+/).filter(Boolean);
 const sizeOf = (text: string) => Math.max(1, Math.min(MAX_SIZE, Number.parseInt(text || '0', 10) || 1));
 
-function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () => void; menus: readonly { id: string; name: string }[] }) {
+function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () => void; menus: readonly MenuChoice[] }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [name, setName] = useState(pool?.name ?? '');
   const [size, setSize] = useState(String(pool?.numberIds.length ?? 4));
   const [place, setPlace] = useState<PlaceChoice | null>(null);
-  const [ring, setRing] = useState<Target>(pool?.ring ?? { kind: 'voicemail' });
+  const [websites, setWebsites] = useState(pool?.allowedHosts.join(', ') ?? '');
+  const [ring, setRing] = useState<Answering>(pool?.ring ?? { kind: 'voicemail' });
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const onError = (error: ToolCallError) => {
@@ -45,6 +49,7 @@ function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () =
     setProblem(null);
     setBusy(true);
     const count = sizeOf(size);
+    const allowedHosts = hostsIn(websites);
     const done = pool
       ? await change({
           tool: 'number-pools.update',
@@ -53,6 +58,7 @@ function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () =
             ...(name.trim() && name.trim() !== pool.name ? { name: name.trim() } : {}),
             ...(count !== pool.numberIds.length ? { size: count } : {}),
             ...(JSON.stringify(ring) !== JSON.stringify(pool.ring) ? { ring } : {}),
+            ...(allowedHosts.join() !== pool.allowedHosts.join() ? { allowedHosts } : {}),
           },
           done: (p) => t('messaging.pools.saved', { name: p.name }),
           refresh: READS,
@@ -60,7 +66,7 @@ function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () =
         })
       : await change({
           tool: 'number-pools.create',
-          input: { name: name.trim(), size: count, ring, ...placeInput(place) },
+          input: { name: name.trim(), size: count, ring, allowedHosts, ...placeInput(place) },
           done: (p) => t('messaging.pools.created', { name: p.name, count: p.numberIds.length }),
           refresh: READS,
           onError,
@@ -81,14 +87,18 @@ function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () =
           {pool ? null : <PlaceField id="pool-area" country="US" type="local" value={place} onChange={setPlace} testId="pool-area" />}
           {pool ? <p className="text-caption text-text-muted">{t('messaging.pools.resizeHint')}</p> : null}
           <FieldRow label={t('messaging.pools.ring')}>
-            <TargetPicker id="pool-ring" label={t('messaging.pools.ring')} value={ring} menus={menus} onChange={setRing} />
+            <AnswerPicker id="pool-ring" label={t('messaging.pools.ring')} value={ring} menus={menus} onChange={setRing} />
+          </FieldRow>
+          <FieldRow label={t('messaging.pools.websites')} htmlFor="pool-websites">
+            <Input id="pool-websites" value={websites} placeholder={t('messaging.pools.websitesPlaceholder')} onChange={(e) => setWebsites(e.target.value)} data-testid="pool-websites" />
+            <p className="pt-1 text-caption text-text-muted">{t('messaging.pools.websitesHint')}</p>
           </FieldRow>
           {problem ? <Notice tone="danger" title={t('messaging.pools.refused')} description={problem} /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
-            <Button variant="primary" disabled={busy || !name.trim() || !targetComplete(ring)} onClick={() => void save()} data-testid="pool-save">
+            <Button variant="primary" disabled={busy || !name.trim() || !answeringComplete(ring)} onClick={() => void save()} data-testid="pool-save">
               {pool ? t('records.save') : t('messaging.pools.buy', { count: sizeOf(size) })}
             </Button>
           </div>
@@ -98,9 +108,38 @@ function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () =
   );
 }
 
-function ScriptBox({ script }: { script: string }) {
+function DeletePoolDialog({ pool, onClose }: { pool: Pool; onClose: () => void }) {
   const { t } = useApp();
+  const { change } = useSettingsChange();
+  const remove = async () => {
+    const done = await change({ tool: 'number-pools.delete', input: { id: pool.id }, done: () => t('messaging.pools.deleted', { name: pool.name }), refresh: READS });
+    if (done.ok) onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
+      <DialogContent title={t('messaging.pools.deleteTitle', { name: pool.name })} description={t('messaging.pools.deleteHint')} closeLabel={t('shell.close')}>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            {t('records.cancel')}
+          </Button>
+          <Button variant="danger" onClick={() => void remove()} data-testid="pool-delete-confirm">
+            {t('messaging.pools.delete')}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ScriptBox({ pool }: { pool: Pool }) {
+  const { t } = useApp();
+  const { refused } = useSettingsAccess();
+  const { change } = useSettingsChange();
   const toast = useToast();
+  const [websites, setWebsites] = useState('');
+  const { script } = pool;
+  const allowedHosts = hostsIn(websites);
+  const add = () => change({ tool: 'number-pools.update', input: { id: pool.id, allowedHosts }, done: (p) => t('messaging.pools.saved', { name: p.name }), refresh: READS });
   const copy = () =>
     void navigator.clipboard.writeText(script).then(
       () => toast({ message: t('messaging.pools.copied') }),
@@ -108,7 +147,18 @@ function ScriptBox({ script }: { script: string }) {
     );
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-caption text-text-muted">{t('messaging.pools.scriptHint')}</span>
+      {pool.allowedHosts.length ? (
+        <span className="text-caption text-text-muted">{t('messaging.pools.scriptHint')}</span>
+      ) : (
+        <FieldRow label={t('messaging.pools.websitesFirst')} htmlFor={`pool-add-${pool.id}`}>
+          <div className="flex items-center gap-2">
+            <Input id={`pool-add-${pool.id}`} className="max-w-sm" value={websites} placeholder={t('messaging.pools.websitesPlaceholder')} disabled={refused !== null} onChange={(e) => setWebsites(e.target.value)} data-testid="pool-add-website" />
+            <Button variant="secondary" disabled={refused !== null || allowedHosts.length === 0} onClick={() => void add()} data-testid="pool-add-website-save">
+              {t('records.save')}
+            </Button>
+          </div>
+        </FieldRow>
+      )}
       <div className="flex items-start gap-2">
         <Textarea readOnly value={script} className="min-h-12 flex-1 font-mono text-mono-meta" aria-label={t('messaging.pools.script')} data-testid="pool-script" />
         <Button size="icon-sm" variant="ghost" aria-label={t('messaging.pools.copy')} onClick={copy}>
@@ -123,10 +173,11 @@ export function NumberPoolsSection() {
   const { t } = useApp();
   const { refused } = useSettingsAccess();
   const readOnly = refused !== null;
-  const list = useToolQuery('number-pools.list', { limit: 100 });
+  const list = useWholeList('number-pools.list', 'pools', {});
   const numbers = useToolQuery('phone-numbers.list', {});
-  const menusRead = useToolQuery('ivr.list', { limit: 100 });
+  const menusRead = useWholeList('ivr.list', 'menus', {});
   const [editing, setEditing] = useState<Pool | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<Pool | null>(null);
   const pools = list.data?.pools ?? [];
   const menus = menusRead.data?.menus ?? [];
   const numberOf = (id: string) => numbers.data?.numbers.find((n) => n.id === id);
@@ -160,12 +211,17 @@ export function NumberPoolsSection() {
                     <Badge tone="neutral">{t('messaging.pools.count', { count: p.numberIds.length })}</Badge>
                   </span>
                   <span className="text-small text-text-muted">
-                    <TargetText target={p.ring} menus={menus} />
+                    <AnswerText value={p.ring} menus={menus} />
                   </span>
                 </span>
-                <Button size="icon-sm" variant="ghost" disabled={readOnly} aria-label={t('messaging.pools.edit', { name: p.name })} onClick={() => setEditing(p)} data-testid="pool-edit">
-                  <Icon icon={Settings2} size="sm" />
-                </Button>
+                <span className="flex shrink-0 items-center gap-1">
+                  <Button size="icon-sm" variant="ghost" disabled={readOnly} aria-label={t('messaging.pools.edit', { name: p.name })} onClick={() => setEditing(p)} data-testid="pool-edit">
+                    <Icon icon={Settings2} size="sm" />
+                  </Button>
+                  <Button size="icon-sm" variant="ghost" disabled={readOnly} aria-label={t('messaging.pools.deleteNamed', { name: p.name })} onClick={() => setDeleting(p)} data-testid="pool-delete">
+                    <Icon icon={Trash2} size="sm" />
+                  </Button>
+                </span>
               </div>
               <ul className="flex flex-wrap gap-1" aria-label={t('messaging.pools.numbers')}>
                 {p.numberIds.map((id) => (
@@ -174,13 +230,14 @@ export function NumberPoolsSection() {
                   </li>
                 ))}
               </ul>
-              <ScriptBox script={p.script} />
+              <ScriptBox pool={p} />
             </li>
           ))}
         </ul>
       )}
       </SettingsList>
       {editing ? <PoolDialog key={editing === 'new' ? 'new' : editing.id} pool={editing === 'new' ? null : editing} menus={menus} onClose={() => setEditing(null)} /> : null}
+      {deleting ? <DeletePoolDialog pool={deleting} onClose={() => setDeleting(null)} /> : null}
     </SettingsSection>
   );
 }

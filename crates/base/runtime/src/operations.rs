@@ -13,12 +13,10 @@ use madops_base_core::json::{canonical_json, stringify};
 use madops_base_core::params;
 use madops_base_core::tenant::TenantContext;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use madops_base_core::digest::sha256_hex;
 
 pub const DERIVED_OPERATION_TTL_MS: i64 = 10 * 60 * 1000;
 pub const OPERATION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-pub const OUTSIDE_LIMIT_SECONDS: f64 = 120.0;
-pub const OPERATION_LEASE_MARGIN_MS: i64 = 30_000;
 
 pub fn is_valid_operation_id(id: &str) -> bool {
     (8..=128).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
@@ -140,10 +138,6 @@ pub fn operation_token(tenant: &TenantContext, operation_id: &str) -> String {
     let key = operation_key(tenant, operation_id);
     let parts = serde_json::json!([key.account_id, key.sub_account_id, key.principal_kind, key.principal_id, key.operation_id]);
     format!("madops/{}", sha256_hex(&canonical_json(&parts)))
-}
-
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn hash_input(tool: &str, input: &Value) -> String {

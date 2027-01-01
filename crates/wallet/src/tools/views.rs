@@ -7,14 +7,13 @@ use madops_base::error::Error;
 use madops_base::json::iso_ms;
 use serde_json::{Value, json};
 
-use super::common::{USD, decimals_of, derived_id, failed, iso_of, m_of, migrator, money, money_text, next_midnight, service, text_of, utc_day, utc_month};
-use crate::db::Pool;
+use super::common::{USD, decimals_of, derived_id, failed, iso_of, m_of, migrator, money, money_text, next_midnight, say, service, text_of, utc_day, utc_month};
+use crate::db::{Pool, at};
 use crate::deps::Deps;
 use crate::money::M;
 
 pub struct SubWallet {
     pub sub_account_id: String,
-    pub account_id: String,
     pub available: M,
     pub reserved: M,
     pub currency: String,
@@ -27,19 +26,17 @@ pub fn ledger_currency(ledger: &str, account_id: &str) -> String {
 pub async fn sub_wallet(migrator: &Pool, account_id: &str, sub_account_id: &str) -> Result<Option<SubWallet>, Error> {
     let r = migrator
         .query(
-            "select account_id, available::text, reserved::text, ledger from wallet.balance_row where kind = 'sub_wallet' and account_id = $1 and sub_account_id = $2",
+            "select available::text, reserved::text, ledger from wallet.balance_row where kind = 'sub_wallet' and account_id = $1 and sub_account_id = $2",
             &[Param::from(account_id), Param::from(sub_account_id)],
         )
         .await
         .map_err(failed)?;
     let Some(row) = r.first() else { return Ok(None) };
-    let owner = text_of(row, "account_id");
     Ok(Some(SubWallet {
         sub_account_id: sub_account_id.to_owned(),
         available: m_of(row, "available"),
         reserved: m_of(row, "reserved"),
-        currency: ledger_currency(&text_of(row, "ledger"), &owner),
-        account_id: owner,
+        currency: ledger_currency(&text_of(row, "ledger"), account_id),
     }))
 }
 
@@ -54,11 +51,30 @@ pub fn sub_wallet_out(w: &SubWallet) -> serde_json::Map<String, Value> {
 
 pub async fn sub_auto_recharge(deps: &Deps, db: &Db, account_id: &str, sub_account_id: &str) -> Result<Value, Error> {
     let Some(auto) = load_auto_recharge(db, account_id, Some(sub_account_id), false).await? else { return Ok(Value::Null) };
-    let at = deps.now();
-    let pool = migrator(deps)?;
-    let used = auto_used_this_month(&pool, account_id, Some(sub_account_id), at).await?;
-    let ended = stop_ended(deps, &pool, account_id, Some(sub_account_id), &auto, at).await?;
-    Ok(auto_recharge_out(&auto, used, ended))
+    auto_recharge_now(deps, &migrator(deps)?, account_id, Some(sub_account_id), &auto).await
+}
+
+const UNANSWERED_MS: i64 = 3_600_000;
+
+async fn auto_recharge_now(deps: &Deps, pool: &Pool, account_id: &str, sub_account_id: Option<&str>, auto: &AutoRechargeRow) -> Result<Value, Error> {
+    let now = deps.now();
+    let used = auto_used_this_month(pool, account_id, sub_account_id, now).await?;
+    let mut out = auto_recharge_out(auto, used, stop_ended(deps, pool, account_id, sub_account_id, auto, now).await?);
+    let unanswered = pool
+        .query(
+            "select amount::text, currency from wallet.topup
+      where account_id = $1 and sub_account_id is not distinct from $2 and op_key like 'auto:%' and state = 'charging' and payment_ref is null and coalesce(claimed_at, created_at) < $3 limit 1",
+            &[Param::from(account_id), Param::from(sub_account_id.map(str::to_owned)), at(now - UNANSWERED_MS)],
+        )
+        .await
+        .map_err(failed)?;
+    if let Some(top_up) = unanswered.first() {
+        out["stoppedReason"] = json!(format!(
+            "The payment provider has not said yet whether the last automatic top-up of {} went through, so no other one starts. Top up by hand if the balance runs low.",
+            say(m_of(top_up, "amount"), &text_of(top_up, "currency"))
+        ));
+    }
+    Ok(out)
 }
 
 pub const WAITING_BY_HAND: &str = "state = 'charging' and payment_ref is null and op_key not like 'auto:%'";
@@ -85,6 +101,11 @@ pub async fn top_ups_waiting(migrator: &Pool, account_id: &str, sub_account_id: 
             })
         })
         .collect())
+}
+
+pub async fn own_top_up_limit(deps: &Deps, migrator: &Pool, account_id: &str, now: i64) -> Result<Option<M>, Error> {
+    let new = migrator.first("select 1 from public.accounts where id = $1 and created_at > $2::timestamptz - interval '30 days'", &[Param::from(account_id), at(now)]).await.map_err(failed)?;
+    Ok(new.map(|_| deps.limits().top_up_daily))
 }
 
 pub async fn used_today(migrator: &Pool, account_id: &str, at: i64) -> Result<M, Error> {
@@ -184,7 +205,7 @@ pub async fn stop_ended<'a>(deps: &Deps, migrator: &Pool, account_id: &str, sub_
         return Ok(utc_month(since) != utc_month(at));
     }
     if stopped_for == "daily_limit" {
-        return Ok(utc_day(since) != utc_day(at));
+        return Ok(utc_day(since) != utc_day(at) || (sub_account_id.is_none() && own_top_up_limit(deps, migrator, account_id, at).await?.is_none()));
     }
     if let Some(sub) = sub_account_id {
         let stopped: M = s.stopped_card_version.unwrap_or("0").parse().unwrap_or(0);
@@ -259,19 +280,14 @@ pub async fn account_wallet(deps: &Deps, db: &Db, account_id: &str, reach_ids: &
         )
         .await
         .map_err(failed)?;
-    let (_, unspent, written_off) = w.promotional(account_id).await.map_err(failed)?;
+    let (unspent, written_off) = w.promotional(account_id).await.map_err(failed)?;
     let at = deps.now();
     let auto = load_auto_recharge(db, account_id, None, false).await?;
     let usd = |x: M| money(x, USD);
     let auto_out = match &auto {
         None => Value::Null,
-        Some(a) => {
-            let used = auto_used_this_month(&pool, account_id, None, at).await?;
-            let ended = stop_ended(deps, &pool, account_id, None, a, at).await?;
-            auto_recharge_out(a, used, ended)
-        }
+        Some(a) => auto_recharge_now(deps, &pool, account_id, None, a).await?,
     };
-    let limits = deps.limits();
     Ok(json!({
         "balance": usd(b.total),
         "row": usd(b.account_row),
@@ -301,7 +317,7 @@ pub async fn account_wallet(deps: &Deps, db: &Db, account_id: &str, reach_ids: &
         }).collect::<Vec<_>>(),
         "paused": b.paused,
         "promotional": { "unspent": usd(if unspent < 0 { 0 } else { unspent }), "writtenOff": written_off },
-        "topUpLimit": { "daily": usd(limits.top_up_daily), "usedToday": usd(used_today(&pool, account_id, at).await?), "resetsAt": iso_ms(next_midnight(at)) },
+        "topUpLimit": { "daily": own_top_up_limit(deps, &pool, account_id, at).await?.map_or(Value::Null, usd), "usedToday": usd(used_today(&pool, account_id, at).await?), "resetsAt": iso_ms(next_midnight(at)) },
         "topUpsWaiting": top_ups_waiting(&pool, account_id, None).await?,
         "autoRecharge": auto_out,
     }))

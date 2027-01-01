@@ -12,6 +12,7 @@ import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
 import { fileToBase64 } from '../../money/common.tsx';
 import { QuestionsForm, answersToSend, checkAnswers, type Answers, type Problem } from '../../shared/questions/questions-form.tsx';
+import { useTabTitle } from '../../shared/tab-title.ts';
 import { DETAILS_KEYS, detailsFields, detailsToSend, startingDetails } from './details-fields.ts';
 import type { CollectorContent } from './types.ts';
 
@@ -516,6 +517,7 @@ export function CollectorPageScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ key: string; id: string } | null>(null);
+  useTabTitle(page?.businessName);
 
   useEffect(() => {
     let live = true;

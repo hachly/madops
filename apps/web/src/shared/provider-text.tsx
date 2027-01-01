@@ -8,14 +8,14 @@ import { useApp } from '../app-context.tsx';
 
 export const plainOf = (message: string): string => splitDetails(message).plain;
 
-export function ProviderText({ message, testId }: { message: string; testId?: string }) {
+export function ProviderText({ message }: { message: string }) {
   const { t } = useApp();
   const [open, setOpen] = useState(false);
   const id = useId();
   const { plain, details } = splitDetails(message);
-  if (details === null) return <span data-testid={testId}>{message}</span>;
+  if (details === null) return <span>{message}</span>;
   return (
-    <span className="flex flex-col items-start gap-1" data-testid={testId}>
+    <span className="flex flex-col items-start gap-1">
       <span>{plain}</span>
       <button type="button" className="text-caption text-text-muted underline underline-offset-2 hover:text-text" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} data-testid="provider-details-toggle">
         {t(open ? 'shared.providerDetails.hide' : 'shared.providerDetails.show')}

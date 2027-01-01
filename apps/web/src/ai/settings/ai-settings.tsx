@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Checkbox, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch } from '@mados/ui';
+import { Button, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch } from '@mados/ui';
 import { AI_FEATURES, type AiFeature } from '@mados/shared';
 import { useState } from 'react';
-import { ReadCache, useApi, useToolQuery } from '../../api/api-context.tsx';
+import { ReadCache, useApi, useSession, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -13,13 +13,17 @@ import { PersonName } from '../../shared/people.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsSection, SettingsToggle } from '../../settings/section.tsx';
 import { Refusal } from '../common.tsx';
+import { LevelSelect, ModelSelect } from '../model-select.tsx';
+import type { TextLevel } from '../models.ts';
 import type { OwnKey } from '../types.ts';
 
 export function AiSettingsSection() {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const api = useApi();
+  const { session } = useSession();
   const { change } = useSettingsChange();
   const settings = useToolQuery('ai.settings.get', {});
+  const offByAccount = settings.data?.features.filter((f) => !f.on && f.setBy === 'account') ?? [];
   const assistant = useToolQuery('assistant.settings.get', {});
   const switchFeature = (feature: AiFeature, on: boolean) =>
     void change({
@@ -34,6 +38,17 @@ export function AiSettingsSection() {
       <SectionHeader title={t('settings.section.ai')} />
       <ReadOnlyNotice />
       {settings.error && !settings.data ? <ReadError error={settings.error} onRetry={() => void settings.refresh()} /> : null}
+      {offByAccount.length > 0 ? (
+        <Notice
+          tone="info"
+          title={
+            offByAccount.length === AI_FEATURES.length
+              ? t('ai.settings.offByAccount.all', { account: session?.account?.name ?? '' })
+              : t('ai.settings.offByAccount', { account: session?.account?.name ?? '', features: format.list(offByAccount.map((f) => t(`ai.feature.${f.feature}` as MessageKey))) })
+          }
+          data-testid="ai-off-by-account"
+        />
+      ) : null}
       <SettingsCard title={t('ai.settings.features')}>
         {settings.data ? (
           <ul className="flex flex-col divide-y divide-border">
@@ -112,18 +127,20 @@ export function OwnKeysSection() {
   const settings = useToolQuery('ai.settings.get', {});
   const [provider, setProvider] = useState<(typeof PROVIDERS)[number]>('anthropic');
   const [key, setKey] = useState('');
-  const [accepted, setAccepted] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const data = settings.data;
   const own: OwnKey | null = data?.ownKey ?? null;
+  const ownModels = (own?.models ?? []).map((m) => ({ ...m, recommended: m.id === own?.recommendedModel }));
+  const ownLevels = ownModels.find((m) => m.id === own?.textModel)?.levels ?? [];
+  const choose = (input: { textModel?: string; thinking?: TextLevel | null }) =>
+    void change({ tool: 'ai.own-keys.update', input, done: () => t('ai.ownKey.choiceSaved'), refresh: ['ai.settings.get'] });
   const connect = async () => {
-    if (!data) return;
     setBusy(true);
     setError(null);
     const done = await change({
       tool: 'ai.own-keys.connect',
-      input: { provider, apiKey: key, wordingVersion: data.ownKeyWording.version },
+      input: { provider, apiKey: key },
       done: () => t('ai.ownKey.connected'),
       refresh: ['ai.settings.get'],
       onError: (refused) => {
@@ -132,10 +149,7 @@ export function OwnKeysSection() {
       },
     });
     setBusy(false);
-    if (done.ok) {
-      setKey('');
-      setAccepted(false);
-    }
+    if (done.ok) setKey('');
   };
   return (
     <SettingsSection width="form" data-testid="settings-ai-own-keys">
@@ -189,6 +203,23 @@ export function OwnKeysSection() {
                 </dd>
               </div>
             </dl>
+            {ownModels.length > 0 ? (
+              <div className="grid gap-4 border-t border-border pt-5 sm:grid-cols-2">
+                <SettingsField half label={t('ai.builder.brain')} htmlFor="own-key-model">
+                  <ModelSelect
+                    id="own-key-model"
+                    value={own.textModel ?? ''}
+                    models={ownModels}
+                    onChange={(model) => choose({ textModel: model.id, ...(own.thinking && !model.levels.includes(own.thinking) ? { thinking: null } : {}) })}
+                  />
+                </SettingsField>
+                {ownLevels.length > 0 ? (
+                  <SettingsField half label={t('ai.level.label')} htmlFor="own-key-thinking">
+                    <LevelSelect id="own-key-thinking" value={own.thinking ?? null} levels={ownLevels} onChange={(thinking) => choose({ thinking })} />
+                  </SettingsField>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </SettingsCard>
       ) : null}
@@ -197,13 +228,13 @@ export function OwnKeysSection() {
           className="contents"
           onSubmit={(e) => {
             e.preventDefault();
-            if (accepted && key.trim()) void connect();
+            if (key.trim()) void connect();
           }}
         >
           <SettingsCard
             title={t(own ? 'ai.ownKey.replace' : 'ai.ownKey.connect')}
             footer={
-              <Button type="submit" variant="primary" disabled={!accepted || !key.trim() || busy} data-testid="own-key-connect">
+              <Button type="submit" variant="primary" disabled={!key.trim() || busy} data-testid="own-key-connect">
                 {t('ai.ownKey.connectSubmit')}
               </Button>
             }
@@ -230,16 +261,6 @@ export function OwnKeysSection() {
               <SettingsField label={t('ai.ownKey.key')} htmlFor="own-key-value" error={error?.fieldMessage('apiKey') ?? null}>
                 <Input id="own-key-value" type="password" autoComplete="off" className="font-mono text-mono" value={key} onChange={(e) => setKey(e.target.value)} />
               </SettingsField>
-              <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-4 sm:col-span-2">
-                <p className="text-small-medium text-text">{t('ai.ownKey.terms')}</p>
-                <p className="whitespace-pre-line text-small text-text-secondary" data-testid="own-key-wording">
-                  {data.ownKeyWording.text}
-                </p>
-                <label className="flex items-center gap-2 text-body text-text">
-                  <Checkbox checked={accepted} onCheckedChange={(next) => setAccepted(next === true)} data-testid="own-key-accept" />
-                  {t('ai.ownKey.accept')}
-                </label>
-              </div>
             </SettingsCardBody>
           </SettingsCard>
         </form>

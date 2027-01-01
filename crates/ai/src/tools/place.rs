@@ -2,33 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-pub const PLACE_KINDS: [&str; 24] = [
-    "email-body",
-    "email-subject",
-    "email-preview-text",
-    "email-text-block",
-    "email-heading",
-    "email-button",
-    "sms",
-    "chat",
-    "comment-reply",
-    "review-reply",
-    "note",
-    "campaign-notes",
-    "snippet",
-    "social-post",
-    "ad-primary-text",
-    "ad-headline",
-    "ad-description",
-    "blog-post",
-    "help-article",
-    "page-section",
-    "document",
-    "lesson-text",
-    "lesson-notes",
-    "community-post",
-];
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DraftPlace {
     pub kind: String,
@@ -36,8 +9,6 @@ pub struct DraftPlace {
     pub network: Option<String>,
 }
 
-pub const PLACE_MOST_CHARACTERS: i64 = 100_000;
-pub const NETWORK_NAME_LENGTH: usize = 60;
 pub const NETWORK_KINDS: [&str; 1] = ["social-post"];
 
 pub fn not_in_a_network(text: &str) -> bool {
@@ -60,6 +31,7 @@ fn said(kind: &str, max: Option<i64>, network: Option<&str>) -> (String, bool) {
     let limited = |w: String| (w, true);
     match kind {
         "email-body" => plain(format!("It is the body of an email, with no subject line.{MERGE_SUCH_AS}")),
+        "email-html" => plain(format!("It is the whole HTML of an email. Write all of it back as HTML, from its first character to its last, with nothing before or after it and no code fence. Change only what is asked: every other tag, style, comment, link and picture stays exactly as it is.{MERGE_SUCH_AS}")),
         "email-subject" => plain(format!("It is an email's subject line: one short line, with no quotation marks.{MERGE}")),
         "email-preview-text" => plain("It is an email's preview text, the one short line an inbox shows after the subject.".into()),
         "email-text-block" => plain(format!("It is a block of words in an email's body, as plain text with no subject line.{MERGE}")),

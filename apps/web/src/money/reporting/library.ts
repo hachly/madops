@@ -9,14 +9,14 @@ export type WidgetInput = NonNullable<ToolInput<'dashboards.create'>['widgets']>
 
 export interface Preset {
   id: string;
-  type: 'number' | 'line' | 'bar' | 'pie' | 'funnel' | 'table' | 'heatmap' | 'upcoming-bookings' | 'unread-conversations' | 'my-tasks';
+  type: 'number' | 'line' | 'bar' | 'pie' | 'funnel' | 'table' | 'heatmap' | 'upcoming-bookings' | 'unread-conversations' | 'my-tasks' | 'low-stock';
   metric?: string;
   breakdowns?: string[];
   w: number;
   title: MessageKey;
 }
 
-export const WIDGET_MODULES = ['contacts', 'opportunities', 'payments', 'conversations', 'calls', 'calendars', 'reputation', 'ads', 'sites'] as const;
+export const WIDGET_MODULES = ['contacts', 'opportunities', 'payments', 'memberships', 'conversations', 'calls', 'calendars', 'reputation', 'ads', 'sites'] as const;
 export type WidgetModule = (typeof WIDGET_MODULES)[number];
 
 const kpi = (id: string, metric: string, title: MessageKey, w = 3): Preset => ({ id, type: 'number', metric, w, title });
@@ -47,12 +47,22 @@ export const WIDGET_PRESETS: Readonly<Record<WidgetModule, readonly Preset[]>> =
     { id: 'revenue-pipeline-owner', type: 'bar', metric: 'opportunities.won-revenue', breakdowns: ['pipelineId', 'ownerId'], w: 12, title: 'money.report.w.revenuePipelineOwner' },
   ],
   payments: [
-    kpi('collected', 'payments.collected', 'money.report.w.collected', 4),
+    kpi('net-sales', 'payments.net', 'money.report.w.netSales', 4),
     kpi('payments', 'payments.count', 'money.report.w.payments', 4),
     kpi('refunds', 'payments.refunded', 'money.report.w.refunds', 4),
-    { id: 'collected-trend', type: 'line', metric: 'payments.collected', w: 12, title: 'money.report.w.collectedTrend' },
+    { id: 'net-sales-trend', type: 'line', metric: 'payments.net', w: 12, title: 'money.report.w.netSalesTrend' },
+    { id: 'best-by-sales', type: 'table', metric: 'payments.product-sales', breakdowns: ['productId'], w: 6, title: 'money.report.w.bestBySales' },
+    { id: 'best-by-units', type: 'table', metric: 'payments.units-sold', breakdowns: ['productId'], w: 6, title: 'money.report.w.bestByUnits' },
+    { id: 'low-stock', type: 'low-stock', w: 4, title: 'home.lowStock' },
     { id: 'payments-by-day', type: 'bar', metric: 'payments.count', w: 6, title: 'money.report.w.paymentsByDay' },
     { id: 'refunds-trend', type: 'line', metric: 'payments.refunded', w: 6, title: 'money.report.w.refundsTrend' },
+  ],
+  memberships: [
+    kpi('members', 'memberships.members', 'money.report.w.members', 4),
+    kpi('members-joined', 'memberships.joined', 'money.report.w.membersJoined', 4),
+    kpi('members-left', 'memberships.left', 'money.report.w.membersLeft', 4),
+    { id: 'members-trend', type: 'line', metric: 'memberships.members', w: 8, title: 'money.report.w.membersTrend' },
+    { id: 'left-by-reason', type: 'pie', metric: 'memberships.left', breakdowns: ['reason'], w: 4, title: 'money.report.w.leftByReason' },
   ],
   conversations: [
     kpi('received', 'conversations.messages-received', 'money.report.w.messagesReceived', 6),
@@ -114,9 +124,7 @@ export const WIDGET_PRESETS: Readonly<Record<WidgetModule, readonly Preset[]>> =
   ],
 };
 
-const HEIGHT: Record<Preset['type'], number> = { number: 3, line: 4, bar: 4, pie: 4, funnel: 4, table: 4, heatmap: 5, 'upcoming-bookings': 4, 'unread-conversations': 4, 'my-tasks': 4 };
-
-export const readsAny = (presets: readonly Preset[], readable: ReadonlySet<string>) => presets.some((p) => p.metric !== undefined && readable.has(p.metric));
+const HEIGHT: Record<Preset['type'], number> = { number: 3, line: 4, bar: 4, pie: 4, funnel: 4, table: 4, heatmap: 5, 'upcoming-bookings': 4, 'unread-conversations': 4, 'my-tasks': 4, 'low-stock': 4 };
 
 export function widgetsOf(presets: readonly Preset[], readable: ReadonlySet<string>, t: (key: MessageKey) => string): WidgetInput[] {
   let x = 0;
@@ -170,6 +178,7 @@ export function widgetInputOf(w: SavedWidget): WidgetInput {
     breakdowns: w.breakdowns,
     ...(w.filter !== null && w.filter !== undefined ? { filter: w.filter } : {}),
     riseIsGood: w.riseIsGood,
+    ...(w.dateBy ? { dateBy: w.dateBy } : {}),
     columns: w.columns,
     ...(w.text !== null ? { text: w.text } : {}),
     ...(w.imageFileId !== null ? { imageFileId: w.imageFileId } : {}),

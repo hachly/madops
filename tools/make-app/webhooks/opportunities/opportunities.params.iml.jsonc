@@ -1,0 +1,23 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Opportunity created",
+        "value": "opportunity.created"
+      },
+      {
+        "label": "Opportunity moved to another stage",
+        "value": "opportunity.stage.changed"
+      }
+    ],
+    "default": [
+      "opportunity.created"
+    ],
+    "help": "What starts the scenario. The API key needs the right to view **Opportunities**."
+  }
+]

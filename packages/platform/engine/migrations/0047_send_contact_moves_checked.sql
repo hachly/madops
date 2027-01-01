@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none tightens what it takes, and the release before calls it only from Email's merge follower and its undo, with a Contact of its own Sub-account and sends that keep one
 CREATE OR REPLACE FUNCTION engine.move_send_contacts(p_module text, p_ids uuid[], p_contact uuid) RETURNS SETOF uuid
   LANGUAGE plpgsql
   SECURITY DEFINER

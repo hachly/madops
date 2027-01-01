@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-
 const LANGUAGES: usize = 60;
 
 pub struct LanguageModel {
@@ -16,7 +15,6 @@ fn offset(entry: &[u8; 10]) -> usize {
     u32::from_le_bytes([entry[6], entry[7], entry[8], entry[9]]) as usize
 }
 
-// ELD S60 uses four-byte windows at stride three, plus word boundaries.
 fn grams<'a>(text: &str, bytes: &'a [u8]) -> Vec<&'a [u8]> {
     let mut unique = Vec::with_capacity(128);
     let mut start = 1;
@@ -69,7 +67,6 @@ impl LanguageModel {
     }
 
     pub fn detect(&self, text: &str) -> Option<u32> {
-        // Stop at the first space after byte 350 or the first full character past 380.
         let text = &text[..text.ceil_char_boundary(text.len().min(381))];
         let mut bytes = Vec::with_capacity(text.len() + 2);
         bytes.push(b' ');

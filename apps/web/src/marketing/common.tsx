@@ -4,6 +4,7 @@
 
 import { Badge, Button, Card, Checkbox, Dialog, DialogContent, Icon, Input, Label, Mono, Notice, Textarea } from '@mados/ui';
 import { Check, Copy, Send, UserCheck, X } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useMemo, useState } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import { useBusinessZone } from '../shared/business-zone.ts';
@@ -14,7 +15,7 @@ import type { MessageKey } from '../i18n/translator.ts';
 import { useAct } from '../money/common.tsx';
 import { IfMay } from '../shared/may.tsx';
 import { usePeople } from '../shared/people.tsx';
-import { CAMPAIGN_READS, STATUS_TONE, type ApprovalRequest, type ApprovalState } from './types.ts';
+import { CAMPAIGN_READS, STATUS_TONE, type ApprovalRequest, type ApprovalState, type SentTo } from './types.ts';
 
 export { useBusinessZone };
 
@@ -27,13 +28,31 @@ export function useZonedFormat(zone: string): Formatters {
   return useMemo(() => createFormatters({ locale: prefs.locale, dateLocale: prefs.dateLocale, timeZone: zone, hourCycle: prefs.hourCycle }), [prefs.locale, prefs.dateLocale, prefs.hourCycle, zone]);
 }
 
-export { addDays, dayDate, instantOf, localDay, localTime, weekdayOf } from './date-range.ts';
+export { addDays, dayDate, instantOf, localDay, localTime } from './date-range.ts';
 
 export function StatusBadge({ status }: { status: string }) {
   const { t } = useApp();
   return (
     <Badge tone={STATUS_TONE[status] ?? 'neutral'} data-status={status}>
       {t(`marketing.status.${status}` as MessageKey)}
+    </Badge>
+  );
+}
+
+export function useEmailStatus(): (item: { status: string; sentTo?: SentTo }) => string {
+  const { t, format } = useApp();
+  return ({ status, sentTo }) => {
+    if (status === 'failed' && !sentTo?.count) return t('marketing.email.notSent');
+    if (status === 'sent' && sentTo && sentTo.count < sentTo.of) return t('marketing.email.sentTo', { count: format.number(sentTo.count), total: format.number(sentTo.of) });
+    return t(`marketing.status.${status}` as MessageKey);
+  };
+}
+
+export function EmailStatusBadge({ item }: { item: { status: string; sentTo?: SentTo } }) {
+  const said = useEmailStatus();
+  return (
+    <Badge tone={STATUS_TONE[item.status] ?? 'neutral'} data-status={item.status}>
+      {said(item)}
     </Badge>
   );
 }
@@ -71,9 +90,10 @@ export interface ApprovalCardProps {
   contentVersion: number;
   open: boolean;
   beforeAsk?: () => Promise<boolean>;
+  children?: ReactNode;
 }
 
-export function ApprovalCard({ campaignId, request, contentVersion, open, beforeAsk }: ApprovalCardProps) {
+export function ApprovalCard({ campaignId, request, contentVersion, open, beforeAsk, children }: ApprovalCardProps) {
   const { t, format } = useApp();
   const { session } = useApi();
   const act = useAct();
@@ -85,7 +105,8 @@ export function ApprovalCard({ campaignId, request, contentVersion, open, before
   const refresh = [...CAMPAIGN_READS];
   const waiting = request?.status === 'waiting';
   const clientEmail = waiting ? request.clientReviewEmail : null;
-  const mine = waiting && (request.approverIds.includes(session.userId) || (clientEmail && request.requestedBy === `user:${session.userId}`));
+  const asked = request?.requestedBy === `user:${session.userId}`;
+  const mine = waiting && (request.approverIds.includes(session.userId) || (clientEmail && asked));
   const [shared, setShared] = useState<{ campaignId: string; version: number; url: string } | null>(null);
   const decisionLabel = (decision: 'approve' | 'reject') => {
     if (clientEmail) return t(decision === 'approve' ? 'marketing.approval.recordStaffReview' : 'marketing.approval.staffSuggestChanges');
@@ -106,7 +127,7 @@ export function ApprovalCard({ campaignId, request, contentVersion, open, before
     const done = await act({
       tool: 'campaigns.approval.decide',
       input: { id: campaignId, decision, contentVersion, ...(comment.trim() ? { comment: comment.trim() } : {}) },
-      done: (result) => t(result.status === 'waiting' ? 'marketing.approval.staffReviewSaved' : decision === 'approve' ? 'marketing.approval.approvedDone' : 'marketing.approval.rejectedDone'),
+      done: (result) => t(result.status === 'waiting' ? 'marketing.approval.staffReviewSaved' : decision === 'approve' ? 'marketing.approval.approvedDone' : 'marketing.approval.rejected'),
       refresh,
       undoable: false,
     });
@@ -174,12 +195,15 @@ export function ApprovalCard({ campaignId, request, contentVersion, open, before
         {request && request.status === 'rejected' ? (
           <Notice tone="danger" title={t('marketing.approval.rejectedBy', { name: request.decider ?? '' })} description={request.comment ?? undefined} data-testid="approval-rejected" />
         ) : null}
+        {children}
         {mine ? (
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" onClick={() => setDeciding('approve')} data-testid="approval-approve">
-              <Icon icon={Check} size="sm" />
-              {decisionLabel('approve')}
-            </Button>
+            {asked && !clientEmail ? null : (
+              <Button variant="primary" onClick={() => setDeciding('approve')} data-testid="approval-approve">
+                <Icon icon={Check} size="sm" />
+                {decisionLabel('approve')}
+              </Button>
+            )}
             <Button variant="danger" onClick={() => setDeciding('reject')} data-testid="approval-reject">
               <Icon icon={X} size="sm" />
               {decisionLabel('reject')}
@@ -226,14 +250,14 @@ function AskDialog({ open, onClose, campaignId, beforeAsk }: { open: boolean; on
   const { t } = useApp();
   const { session } = useApi();
   const act = useAct();
-  const { people } = usePeople();
+  const { people, loading } = usePeople();
   const [chosen, setChosen] = useState<string[]>([]);
   const [message, setMessage] = useState('');
   const [email, setEmail] = useState('');
   const [link, setLink] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refresh = [...CAMPAIGN_READS];
-  const others = people.filter((p) => p.status === 'active');
+  const others = people.filter((p) => p.status === 'active' && p.id !== session.userId);
 
   const ask = async () => {
     if (beforeAsk && !(await beforeAsk())) return;
@@ -287,10 +311,11 @@ function AskDialog({ open, onClose, campaignId, beforeAsk }: { open: boolean; on
               {others.map((p) => (
                 <label key={p.id} className="flex min-h-control items-center gap-2 text-body">
                   <Checkbox checked={chosen.includes(p.id)} onCheckedChange={(c) => setChosen((now) => (c === true ? [...now, p.id] : now.filter((id) => id !== p.id)))} data-testid={`approver-${p.name}`} />
-                  <span className="min-w-0 truncate">{p.id === session.userId ? t('shared.person.youNamed', { name: p.name }) : p.name}</span>
+                  <span className="min-w-0 truncate">{p.name}</span>
                   <span className="min-w-0 truncate text-small text-text-muted">{p.email}</span>
                 </label>
               ))}
+              {others.length === 0 && !loading ? <p className="text-body text-text-muted">{t('marketing.approval.noOthers')}</p> : null}
             </div>
             <Label htmlFor="approval-message">{t('marketing.approval.message')}</Label>
             <Textarea id="approval-message" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} />

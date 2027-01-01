@@ -5,15 +5,15 @@
 import { Link } from '@tanstack/react-router';
 import { useApi } from '../../api/api-context.tsx';
 import type { ToolInput, ToolName, ToolOutput } from '../../api/tools.generated.ts';
-import { ToolCallError, type ChangeResult } from '../../api/tools.ts';
+import { type ToolCallError, type ChangeResult, errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { routeOfKind } from '../routes.ts';
-import { undoEntry } from '../undo.ts';
+import { useUndo } from '../../shared/act.tsx';
 
 interface ChangeShow<T> {
   tool?: string;
-  done: string;
+  done: string | ((result: T) => string);
   after: (result: T | null) => void;
   onError?: (error: ToolCallError) => boolean | Promise<boolean>;
 }
@@ -22,31 +22,22 @@ function useShownChange() {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
+  const undo = useUndo();
   return {
     api,
     run: async <T,>(call: () => Promise<ChangeResult<T>>, options: ChangeShow<T>): Promise<T | null> => {
       try {
         const { data: result, entryId } = await call();
         options.after(result);
-        if (entryId === null) {
-          toast({ message: options.done });
-          return result;
-        }
+        const done = typeof options.done === 'string' ? options.done : options.done(result);
         toast({
-          message: options.done,
-          actionLabel: t('records.undo'),
-          onAction: () =>
-            void undoEntry(api, entryId, options.tool)
-              .then((undone) => {
-                options.after(null);
-                toast({ message: undone.conflicts.length ? t('records.undoConflict', { reason: undone.conflicts.map((c) => c.reason).join(' ') }) : t('records.undone') });
-              })
-              .catch((error: Error) => toast({ message: error.message, tone: 'danger' })),
+          message: done,
+          ...(entryId === null ? {} : { actionLabel: t('records.undo'), onAction: () => void undo([entryId], [], options.tool).then((undone) => (undone ? options.after(null) : undefined)) }),
         });
         return result;
       } catch (caught) {
-        const error = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
-        if (!(await options.onError?.(error))) toast({ message: error.message, tone: 'danger' });
+        const error = errorOf(caught);
+        if (!(await options.onError?.(error))) toast({ message: error.message, tone: 'danger', reason: error.body.reason });
         return null;
       }
     },

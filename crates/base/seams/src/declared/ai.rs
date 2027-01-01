@@ -8,11 +8,16 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
+use madops_base_core::context::Ctx;
 use madops_base_core::error::Error;
 use madops_base_core::seams::Seams;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+
+use super::wallet::UnitsAsk;
+
+pub const NOT_STATED: &str = "not stated, so it was left empty.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SipLogin {
@@ -57,3 +62,16 @@ pub fn sip_calls(seams: &Seams) -> Option<Arc<dyn SipCalls>> {
 }
 
 pub const SIP_HANGUP_ONLY: &str = "A SIP carrier's call can only be hung up here.";
+
+#[async_trait]
+pub trait AiHolds: Send + Sync {
+    async fn first(&self, ctx: &Ctx, account_id: &str, sub_account_id: &str) -> Result<Vec<UnitsAsk>, Error>;
+}
+
+pub fn put_ai_holds(seams: &Seams, holds: Arc<dyn AiHolds>) {
+    seams.put::<dyn AiHolds>(holds);
+}
+
+pub fn ai_holds(seams: &Seams) -> Option<Arc<dyn AiHolds>> {
+    seams.find::<dyn AiHolds>()
+}

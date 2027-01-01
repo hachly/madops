@@ -8,7 +8,7 @@ use std::sync::Arc;
 use madops_base::runtime::operations::operation_token;
 use madops_base::context::{Ctx, OutsideAgain, OutsideOptions};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::error::{Error, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
 use madops_base::kit::usage::{UsageWhere, record_usage};
@@ -16,7 +16,7 @@ use madops_base::params;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, derived_id, forbidden, lock_key, place_of, record_tool, rows};
 use madops_base::shared::js;
 use madops_base::shared::wallet_refusal::wallet_refused;
-use madops_base::tool::{ActionClass, CostEstimate, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, Tool, handler};
+use madops_base::tool::{ActionClass, CostEstimate, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, Tool, estimate_at, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ use crate::objects::{REPLY_SETTINGS, VALIDATION, VALIDATION_SETTINGS, load_row, 
 use crate::providers::email;
 use crate::schemas::{money, reply_settings, validation_result, validation_settings as validation_settings_schema};
 
-pub const VALIDATION_PRICE_MICROS: i64 = 2_500;
+pub const VALIDATION_PRICE_MICROS: i64 = 12_000;
 pub const VALIDATION_ITEM: &str = "email.validation";
 pub const RECHECK_AFTER_DAYS: i64 = 30;
 pub const NOT_AVAILABLE: &str = "Address checks are not available on this server.";
@@ -101,7 +101,7 @@ pub async fn validation_settings(db: &Db, place: &Place) -> Result<ValidationSet
 }
 
 async fn check_price(ctx: &Ctx) -> Result<Option<(i64, String)>, Error> {
-    let ours = Some((VALIDATION_PRICE_MICROS, "USD".to_owned()));
+    let ours = Some((madops_base::pricing::our_price(ctx, VALIDATION_ITEM, VALIDATION_PRICE_MICROS).await?, "USD".to_owned()));
     let shown = ctx.services.shown_prices(&[(VALIDATION_ITEM.to_owned(), 1.0)], vec![ours.clone()]).await?;
     Ok(match shown {
         Some(list) => list.into_iter().next().flatten(),
@@ -352,7 +352,8 @@ async fn run(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let hold = ctx.services.reserve(ReserveRequest { item: VALIDATION_ITEM.into(), units: need.len() as f64, sub_account_id: None, hold_days: None }).await?;
         match hold {
             Some(HeldReservation::Refused { reason, message, .. }) => {
-                return Err(ToolError::new(ErrorCode::QuotaExceeded, if message.is_empty() { wallet_refused(&reason, None) } else { message }).into());
+                let message = if message.is_empty() { wallet_refused(&reason, None) } else { message };
+                return Err(ToolError::wallet_refused(reason, message).into());
             }
             Some(HeldReservation::Reserved { id, item, .. }) => held = Some((id, item)),
             None => {}
@@ -476,13 +477,14 @@ pub fn settings_tools() -> Vec<Tool> {
         action_class: ActionClass::Irreversible,
         permission: manage(),
         spends: Some(Spends {
-            estimate: Arc::new(|input, _| {
+            estimate: Arc::new(|input, price| {
                 let n = input.get("addresses").and_then(Value::as_array).map_or(0, Vec::len);
-                CostEstimate {
+                let typed = CostEstimate {
                     amount_micros: VALIDATION_PRICE_MICROS * n as i64,
                     currency: "USD".into(),
                     description: format!("Checking {n} email address{}", if n == 1 { "" } else { "es" }),
-                }
+                };
+                estimate_at(price, &[(VALIDATION_ITEM, n as f64)], typed)
             }),
             reserve: None,
             when_refused: None,

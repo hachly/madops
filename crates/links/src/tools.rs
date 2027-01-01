@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use madops_base::record::{EXAMPLE_ID, ID, record_tool};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolNeed, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolNeed, handler, WhenPaused};
 use madops_base::z::{self, Schema, bounded_offset_instant as instant};
 use serde_json::{Value, json};
 
 use crate::{cards, links, passes, stats};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::UndoRule;
+use madops_base::tool::{UndoBy, UndoRule};
 
 fn destination() -> Schema {
     z::union(vec![
@@ -165,9 +165,11 @@ pub fn all() -> Vec<Tool> {
         record_tool(Tool {
             name: "links.list",
             title: "List short links and QR codes",
-            description: "The Sub-account's links, newest first, optionally of one kind (short, qr, trigger, card). Deleted links are left out. Use limit 0 to check availability without returning links.",
+            description: "The Sub-account's links, newest first, optionally of one kind (short, qr, trigger, card); query finds words in the name or the destination. Deleted links are left out. Use limit 0 to check availability without returning links.",
             input: z::object([
                 ("kind", kinds().optional()),
+                ("query", z::string().trim().max(4096).optional()),
+                ("cursor", z::string().max(100).optional()),
                 ("limit", z::coerce_number().int().min(0).max(200).optional()),
                 (
                     "offset",
@@ -177,6 +179,7 @@ pub fn all() -> Vec<Tool> {
             output: z::object([
                 ("links", z::array(short_link())),
                 ("hasMore", z::boolean()),
+                ("cursor", z::string().nullable()),
                 ("walletPassesAvailable", z::boolean()),
             ]),
             action_class: ActionClass::Read,
@@ -209,8 +212,8 @@ pub fn all() -> Vec<Tool> {
         }),
         record_tool(Tool {
             name: "links.personalize",
-            title: "Make a message's trigger links the Contact's own",
-            description: "Gives each trigger link in a message's text (its short link, https://<link host>/go/<code>) the Contact's own address, so a click records who clicked and starts the link's workflows. A Contact the caller does not see is not found. A send of SMS or email does this as part of itself; other links and text are left as they are.",
+            title: "Make a message's links the Contact's own",
+            description: "Gives each trigger link in a message's text (its short link, https://<link host>/go/<code>) the Contact's own address, so a click records who clicked and starts the link's workflows, and marks a payment link as sent to them, so the order they place with it is theirs. A Contact the caller does not see is not found. A send of SMS or email does this as part of itself; other links and text are left as they are.",
             input: z::object([
                 ("text", z::string().max(200_000)),
                 ("contactId", ID.clone()),
@@ -361,6 +364,7 @@ pub fn all() -> Vec<Tool> {
             ]),
             output: card(),
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
             permission: Permission {
                 module: "sites",
                 action: RoleAction::Create,
@@ -438,7 +442,7 @@ pub fn all() -> Vec<Tool> {
             undo: UndoRule::none(
                 "A pass on a phone cannot be taken back; deleting the link voids it.",
             ),
-            includes: vec!["clients.get", "brands.theme.get"],
+            includes: vec!["clients.public-profile.get", "media.files.public-link"],
             examples: vec![json!({"linkId":EXAMPLE_ID,"platform":"ios"})],
             handler: handler(passes::create),
             ..Tool::default()
@@ -475,6 +479,7 @@ pub fn all() -> Vec<Tool> {
             ),
             principals: vec![PrincipalKind::System],
             on_events: vec!["links.link.changed"],
+            when_paused: Some(WhenPaused::Hold),
             examples: vec![
                 json!({"eventId":EXAMPLE_ID,"type":"links.link.changed","recordKind":"short-link","recordId":EXAMPLE_ID}),
             ],

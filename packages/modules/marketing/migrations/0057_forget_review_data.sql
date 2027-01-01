@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, which the release before never calls
-
 CREATE FUNCTION public.marketing_forget_review_lines(p_reviews uuid[], p_profiles uuid[]) RETURNS integer
   LANGUAGE plpgsql
   SECURITY DEFINER

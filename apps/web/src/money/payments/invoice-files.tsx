@@ -10,18 +10,12 @@ import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { errorOf, useAct } from '../common.tsx';
 import { PAYMENT_READS } from './types.ts';
+import { base64Of } from '../../shared/base64.ts';
 
 type Invoice = ToolOutput<'payments.invoices.pdf'>['invoice'];
 
 const MOST = 10;
 const MOST_BYTES = 10 * 1024 * 1024;
-
-async function base64Of(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
-}
 
 export function InvoiceAttachments({ invoice, disabled }: { invoice: Invoice | null; disabled: boolean }) {
   const { t, format } = useApp();

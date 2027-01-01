@@ -40,16 +40,19 @@ import { errorOf, useAct } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { PROJECT_READS, StatusBadge, TYPE_ICONS, typeKey, typesKey } from '../common.tsx';
+import { usePublish } from '../publish.tsx';
 import { isListType, isProjectType, LIST_TYPES, opensInEditor, PROJECT_TYPES, type ListItem, type ProjectType } from '../types.ts';
 import { QrCodes } from '../widgets/qr-codes.tsx';
 import { ChatWidgets } from '../widgets/widgets.tsx';
 import { Studio } from '../studio/studio-page.tsx';
 import { CreateProjectDialog } from './create-dialog.tsx';
 import { UploadSite } from './upload.tsx';
+import { useTakeDown } from './take-down.tsx';
 import { RenameDialog } from './rename.tsx';
 import { canSaveTemplate, SaveTemplateDialog, useMaySaveTemplate, type TemplateSource } from '../project/save-template.tsx';
 import { isStudioType, type SitesSearch } from '../search.ts';
 import { ReadNotice } from '../../settings/access.tsx';
+import { IfMay } from '../../shared/may.tsx';
 
 export function SitesScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -91,17 +94,19 @@ function ProjectsList({ subAccountId }: { subAccountId: string }) {
         title={t('sites.list.title')}
         actions={
           <>
-            {aiDoor ? <UploadSite subAccountId={subAccountId} /> : null}
-            {aiDoor ? (
-              <Button variant="secondary" onClick={buildWithAi} data-testid="build-with-ai">
-                <Icon icon={Sparkles} size="sm" />
-                {t('sites.studio.buildWithAi')}
+            <IfMay tool="sites.projects.create">
+              {aiDoor ? <UploadSite subAccountId={subAccountId} /> : null}
+              {aiDoor ? (
+                <Button variant="secondary" onClick={buildWithAi} data-testid="build-with-ai">
+                  <Icon icon={Sparkles} size="sm" />
+                  {t('sites.studio.buildWithAi')}
+                </Button>
+              ) : null}
+              <Button variant="primary" onClick={() => (search.type === 'chat-widget' ? setCreatingWidget(true) : search.type === 'qr-code' ? setCreatingQr(true) : setCreating('choose'))} data-testid="create-project">
+                <Icon icon={Plus} size="sm" />
+                {t('sites.list.create')}
               </Button>
-            ) : null}
-            <Button variant="primary" onClick={() => (search.type === 'chat-widget' ? setCreatingWidget(true) : search.type === 'qr-code' ? setCreatingQr(true) : setCreating('choose'))} data-testid="create-project">
-              <Icon icon={Plus} size="sm" />
-              {t('sites.list.create')}
-            </Button>
+            </IfMay>
           </>
         }
       />
@@ -191,8 +196,10 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
   const { t, format } = useApp();
   const api = useApi();
   const act = useAct();
+  const { publish, dialog: blanks } = usePublish();
   const toast = useToast();
   const navigate = useNavigate();
+  const takeDown = useTakeDown();
   const input = { limit: PAGE, ...(search.type ? { type: search.type } : {}), ...(search.status ? { status: search.status } : {}), ...(search.q ? { query: search.q } : {}), ...(search.trash ? { trash: true } : {}) };
   const list = useToolQuery('sites.projects.list', input);
   const [more, setMore] = useState<{ key: string; rows: ListItem[]; cursor: string | null }>({ key: '', rows: [], cursor: null });
@@ -279,21 +286,24 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
         icon={Globe}
         title={t('sites.list.empty')}
         action={
-          <div className="flex flex-wrap justify-center gap-2">
-            <Button variant="secondary" onClick={onBuildWithAi} data-testid="empty-build-with-ai">
-              <Icon icon={Sparkles} size="sm" />
-              {t('sites.studio.buildWithAi')}
-            </Button>
-            <Button variant="primary" onClick={onCreate}>
-              {t('sites.list.create')}
-            </Button>
-          </div>
+          <IfMay tool="sites.projects.create">
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="secondary" onClick={onBuildWithAi} data-testid="empty-build-with-ai">
+                <Icon icon={Sparkles} size="sm" />
+                {t('sites.studio.buildWithAi')}
+              </Button>
+              <Button variant="primary" onClick={onCreate}>
+                {t('sites.list.create')}
+              </Button>
+            </div>
+          </IfMay>
         }
       />
     );
 
   return (
     <div className="flex flex-col gap-3">
+      {blanks}
       <div className="overflow-x-auto">
         <Table aria-label={t('sites.list.title')}>
           <TableHeader>
@@ -354,7 +364,7 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
                     </MenuTrigger>
                     <MenuContent>
                       {search.trash ? (
-                        <MenuItem onSelect={() => void act({ tool: 'sites.projects.restore', input: { id: row.id }, done: () => t('sites.list.restored', { name: row.name }), refresh: PROJECT_READS })} data-testid="project-restore">
+                        <MenuItem onSelect={() => void act({ tool: 'sites.projects.restore', input: { id: row.id }, done: (back) => t(back.status === 'published' ? 'sites.list.restoredLive' : 'sites.list.restored', { name: row.name }), refresh: PROJECT_READS })} data-testid="project-restore">
                           {t('sites.list.restore')}
                         </MenuItem>
                       ) : (
@@ -367,11 +377,11 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
                           ) : null}
                           <MenuItem onSelect={() => void preview(row)}>{t('sites.list.preview')}</MenuItem>
                           {row.status === 'published' ? (
-                            <MenuItem onSelect={() => void act({ tool: 'sites.projects.unpublish', input: { id: row.id }, done: () => t('sites.list.unpublished', { name: row.name }), refresh: PROJECT_READS })} data-testid="project-unpublish">
+                            <MenuItem onSelect={() => void takeDown.unpublish(row)} data-testid="project-unpublish">
                               {t('sites.list.unpublish')}
                             </MenuItem>
                           ) : (
-                            <MenuItem onSelect={() => void act({ tool: 'sites.projects.publish', input: { id: row.id }, done: () => t('sites.list.published', { name: row.name }), refresh: PROJECT_READS })} data-testid="project-publish">
+                            <MenuItem onSelect={() => void publish({ tool: 'sites.projects.publish', input: { id: row.id }, done: () => t('sites.list.published', { name: row.name }), refresh: PROJECT_READS })} data-testid="project-publish">
                               {t('sites.list.publish')}
                             </MenuItem>
                           )}
@@ -386,7 +396,7 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
                             </MenuItem>
                           ) : null}
                           <MenuSeparator />
-                          <MenuItem className="text-danger" onSelect={() => void act({ tool: 'sites.projects.delete', input: { id: row.id }, done: () => t('sites.list.deleted', { name: row.name }), refresh: PROJECT_READS })} data-testid="project-delete">
+                          <MenuItem className="text-danger" onSelect={() => void takeDown.remove(row)} data-testid="project-delete">
                             {t('sites.list.delete')}
                           </MenuItem>
                         </>
@@ -400,6 +410,7 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
         </Table>
       </div>
       {renaming ? <RenameDialog project={renaming} open onClose={() => setRenaming(null)} /> : null}
+      {takeDown.dialog}
       {saveTemplate.probe}
       {saveTemplate.may && templating ? <SaveTemplateDialog project={templating} subAccountId={subAccountId} open onClose={() => setTemplating(null)} /> : null}
       {cursor ? (

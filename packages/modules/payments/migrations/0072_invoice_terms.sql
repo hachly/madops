@@ -15,7 +15,6 @@ GRANT INSERT (name, discount, automatic_tax, tips, payment_schedule, late_fee, a
       UPDATE (name, discount, automatic_tax, tips, payment_schedule, late_fee, attachments)
   ON payments.invoices TO mados_app;
 
--- contract: none the constraint holds only tip_micros, added above with default 0, which no deployed release writes
 ALTER TABLE payments.payments
   ADD COLUMN tip_micros bigint NOT NULL DEFAULT 0 CHECK (tip_micros >= 0),
   ADD CONSTRAINT payments_tip_within_amount CHECK (tip_micros <= amount_micros);

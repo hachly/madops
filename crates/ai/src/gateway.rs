@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use futures::future::{Either, select};
 use madops_base::context::{BusinessEventInput, ChangeLine};
 use madops_base::context::{Ctx, OutsideAgain, OutsideOptions, Services};
 use madops_base::db::{Db, Param};
@@ -16,20 +15,24 @@ use madops_base::json::stringify;
 use madops_base::kit::{UsageWhere, record_usage};
 use madops_base::outbox::{ActionInput, AppendOptions, append_action};
 use madops_base::params;
+use madops_base::pricing::MODEL_ITEMS;
 use madops_base::record::{Place, changed, db_of, one, place_of};
 use madops_base::seams::declared::account::ai_switches;
 use madops_base::seams::declared::wallet::{ClientUnitsAsk, UnitsAsk, UsageAsk, UsageCost, UsagePricing};
 use madops_base::seams::engine::{ScheduledEventInput, cancel_events, schedule_event};
 use madops_base::secrets::secrets;
 use madops_base::shared::ai::{ai_feature_name, is_ai_feature};
+use madops_base::shared::wallet_refusal::AGENCY_WALLET_EMPTY;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CostEstimate, HeldReservation, ReserveRequest, RoleAction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::caps::agent_cap;
+use crate::caps::{agent_cap, in_currency};
 use crate::items::{AiPlace, ai_place_of, in_place};
-use crate::ports::{ModelError, ModelFile, ModelMessage, ModelPort, ModelReply, ModelRequest, ModelToolSpec, PortError, SearchPage, SearchProvider, SearchRequest};
+use crate::models::{LEVELS, ListedModel};
+use crate::ports::{GroundedSearchPort, ModelError, ModelFile, ModelMessage, ModelPort, ModelReply, ModelRequest, ModelToolSpec, PortError, words_to_speak};
+pub use madops_base::digest::hex;
 
 pub const AI_MODULE: &str = "ai";
 pub const OWN_KEY_PURPOSE: &str = "ai.own-key";
@@ -37,10 +40,11 @@ pub const CALL_KIND: &str = "ai-call";
 pub const OWN_KEY_KIND: &str = "ai-own-key";
 pub const IMAGE_ITEM: &str = "ai.image";
 pub const VIDEO_ITEM: &str = "ai.video";
-pub const VIDEO_SECONDS: f64 = 8.0;
 pub const TOKENS_ITEM: &str = madops_base::pricing::NEON_ITEM;
 pub const FLASH_ITEM: &str = "ai";
 pub const TOKENS_PRO_ITEM: &str = "ai.pro";
+pub const EMBED_ITEM: &str = "ai.embed";
+pub const SPEECH_ITEM: &str = "ai.speech";
 pub const SEARCH_ITEM: &str = "ai.search";
 pub const SEARCH_KIND: &str = "ai-search";
 pub const VOICE_ITEM: &str = "ai.voice";
@@ -52,8 +56,7 @@ pub const NO_ANSWER: &str = "AI could not answer just now. Nothing was charged; 
 pub const MODEL_TURNED_DOWN: &str = "The AI model turned this request down, so it was not answered and nothing was charged. Try rewording it, or send less at once.";
 
 pub const MODEL_CALL_MS: u64 = 5 * 60_000;
-pub const HEDGE_AFTER_MS: u64 = 15_000;
-const REPLY_HEDGE_MS: u64 = 8_000;
+pub const FIRST_WAIT_MS: u64 = 1_000;
 const AGENT_CALL_MS: i64 = 30_000;
 
 pub const TURN_CLOSE_TOOL: &str = "ai.turns.close";
@@ -83,41 +86,46 @@ pub struct GatewayOptions {
     pub own_providers: BTreeMap<String, Arc<dyn ModelPort>>,
     pub models: ModelChoice,
     pub own_models: BTreeMap<String, ModelChoice>,
-    pub pro: Option<String>,
     pub calls_per_reply: i64,
     pub max_output_tokens: Option<i64>,
-    /// None: the default hedge; Some(None): never hedge.
-    pub hedge_after_ms: Option<Option<u64>>,
+    pub first_wait_ms: u64,
     pub cache_ttl_ms: i64,
-    pub search: Option<SearchProvider>,
+    pub search: Option<Arc<dyn GroundedSearchPort>>,
 }
 
 pub const DEFAULT_TEXT_MODEL: &str = "gemini-4-neon";
 
+pub const IMAGE_MODEL: &str = "gemini-nano-banana-3";
+pub const VIDEO_MODEL: &str = "gemini-omni-1.2-flash";
+pub const SPEECH_MODEL: &str = "chirp-3-hd";
+
+pub use madops_base::pricing::WORDS_MODEL;
+
 pub fn default_models() -> ModelChoice {
     [
         ("text", DEFAULT_TEXT_MODEL),
-        ("image", "gemini-nano-banana-2.1"),
+        ("image", IMAGE_MODEL),
         ("transcribe", "gemini-3.8-flash"),
-        ("speech", "gemini-2.5-flash-preview-tts"),
+        ("words", WORDS_MODEL),
+        ("speech", SPEECH_MODEL),
         ("embed", "text-embedding-005"),
-        ("video", "veo-3.1-generate-001"),
+        ("video", VIDEO_MODEL),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect()
 }
 
-pub const DEFAULT_PRO_MODEL: &str = "gemini-4-argon";
+const PAST_LARGER_MODEL: &str = "gemini-4-carbon";
 
 pub fn default_own_models() -> BTreeMap<String, ModelChoice> {
     let choice = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<ModelChoice>();
     BTreeMap::from([
         (
             "openai".to_owned(),
-            choice(&[("text", "gpt-5-mini"), ("image", "gpt-image-1"), ("transcribe", "gpt-4o-mini-transcribe"), ("speech", "gpt-4o-mini-tts"), ("embed", "text-embedding-3-small")]),
+            choice(&[("text", "gpt-6.1-terra"), ("image", "gpt-image-2.6-flare"), ("transcribe", "gpt-transcribe"), ("embed", "text-embedding-3-small")]),
         ),
-        ("anthropic".to_owned(), choice(&[("text", "claude-haiku-4-5")])),
+        ("anthropic".to_owned(), choice(&[("text", "claude-haiku-5-5")])),
     ])
 }
 
@@ -151,13 +159,14 @@ pub struct GatewayRequest {
     pub files: Option<Vec<ModelFile>>,
     pub agent: Option<AgentRef>,
     pub turn: Option<TurnAsk>,
-    pub phone: bool,
     pub tier: Option<String>,
+    pub model: Option<String>,
     pub thinking: Option<String>,
     pub cache_source: Option<String>,
     pub voice: Option<String>,
     pub seconds: Option<f64>,
     pub response_schema: Option<Value>,
+    pub words: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,15 +210,15 @@ pub struct TokenPrices {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextPrices {
     pub model: String,
+    pub larger: bool,
     pub own_key: bool,
     pub everyday: Option<TokenPrices>,
-    pub larger: Option<TokenPrices>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchAnswer {
-    pub grounded_answer_id: Option<String>,
-    pub pages: Vec<SearchPage>,
+    pub grounded_answer_id: String,
+    pub answer: String,
     pub cost: Option<Value>,
 }
 
@@ -217,11 +226,12 @@ pub struct SearchAnswer {
 pub enum VoiceHold {
     Capped { reason: String },
     Held { reservation_id: Option<String> },
-    Refused { reason: String },
+    Refused { code: String, reason: String },
 }
 
 pub struct VoiceCall {
     pub id: String,
+    pub item: String,
     pub minutes: i64,
     pub reservation_id: Option<String>,
     pub provider_ref: String,
@@ -235,12 +245,34 @@ pub struct OwnKeyRow {
     pub key_secret_id: String,
     pub status: String,
     pub version: String,
+    pub text_model: Option<String>,
+    pub thinking: Option<String>,
+    pub models: Value,
+}
+
+impl OwnKeyRow {
+    pub fn text_models(&self) -> Vec<ListedModel> {
+        let mut offered = crate::own_models::own_models(&self.provider, &self.models);
+        offered.extend(self.text_model.as_deref().filter(|id| !offered.iter().any(|m| m.id == *id)).and_then(|id| self.model(id)));
+        offered
+    }
+
+    pub fn model(&self, id: &str) -> Option<ListedModel> {
+        crate::own_models::own_model(&self.provider, &self.models, id)
+    }
+
+    fn level(&self, model: &str, asked: Option<String>) -> Option<String> {
+        let asked = asked?;
+        let Some(listed) = self.model(model) else { return Some(asked) };
+        let rank = |level: &str| LEVELS.iter().position(|l| *l == level);
+        listed.levels.iter().rev().find(|l| rank(l) <= rank(&asked)).or(listed.levels.first()).cloned()
+    }
 }
 
 pub async fn own_key_of(db: &Db, place: &Place) -> Result<Option<OwnKeyRow>, Error> {
-    let row = one(db, "SELECT provider, key_secret_id::text, status, version::text FROM ai_own_keys WHERE sub_account_id = $1 AND account_id = $2", params![&place.sub_account_id, &place.account_id])
+    let row = one(db, "SELECT provider, key_secret_id::text, status, version::text, text_model, thinking, models FROM ai_own_keys WHERE sub_account_id = $1 AND account_id = $2", params![&place.sub_account_id, &place.account_id])
         .await?;
-    Ok(row.map(|r| OwnKeyRow { provider: r.string("provider"), key_secret_id: r.string("key_secret_id"), status: r.string("status"), version: r.string("version") }))
+    Ok(row.map(|r| OwnKeyRow { provider: r.string("provider"), key_secret_id: r.string("key_secret_id"), status: r.string("status"), version: r.string("version"), text_model: r.str("text_model"), thinking: r.str("thinking"), models: r.value("models") }))
 }
 
 pub fn pricing(ctx: &Ctx) -> Option<Arc<dyn UsagePricing>> {
@@ -256,15 +288,26 @@ async fn listed(pricing: &dyn UsagePricing, account: &str, item: &str) -> Result
     Ok(prices.first().is_some_and(Option::is_some))
 }
 
-async fn cached_item(ctx: &Ctx, item: &str, cached: i64) -> Result<Option<&'static str>, Error> {
-    let key = match item {
-        TOKENS_ITEM => "ai.neon.cached",
-        FLASH_ITEM => "ai.cached",
-        TOKENS_PRO_ITEM => "ai.pro.cached",
-        _ => return Ok(None),
-    };
-    let Some(pricing) = pricing(ctx).filter(|_| cached > 0) else { return Ok(None) };
-    Ok(listed(pricing.as_ref(), &ctx.tenant.account_id, key).await?.then_some(key))
+pub fn video_seconds(asked: Option<f64>) -> i64 {
+    (asked.unwrap_or(8.0).ceil() as i64).clamp(3, 15)
+}
+
+fn of_tokens(item: &str) -> bool {
+    matches!(item, TOKENS_ITEM | TOKENS_PRO_ITEM | FLASH_ITEM) || item.starts_with(MODEL_ITEMS)
+}
+
+fn characters_of(item: &str, request: &GatewayRequest) -> i64 {
+    match item {
+        EMBED_ITEM => request.messages.iter().map(|m| m.content.chars().filter(|c| !c.is_whitespace()).count() as i64).sum(),
+        SPEECH_ITEM => words_to_speak(&request.messages).chars().count() as i64,
+        _ => 0,
+    }
+}
+
+async fn cached_item(ctx: &Ctx, item: &str, cached: i64) -> Result<Option<String>, Error> {
+    let Some(pricing) = pricing(ctx).filter(|_| cached > 0 && of_tokens(item)) else { return Ok(None) };
+    let key = format!("{item}.cached");
+    Ok(listed(pricing.as_ref(), &ctx.tenant.account_id, &key).await?.then_some(key))
 }
 
 fn add_cost(total: &mut UsageCost, extra: UsageCost) {
@@ -281,7 +324,7 @@ async fn token_price(ctx: &Ctx, pricing: &dyn UsagePricing, place: &AiPlace, ite
     let sub = place.sub_account_id.as_deref();
     let mut total = priced(pricing, &place.account_id, sub, item, input as f64, Some(output as f64)).await?;
     if let Some(rate) = rate {
-        add_cost(&mut total, priced(pricing, &place.account_id, sub, rate, cached as f64, None).await?);
+        add_cost(&mut total, priced(pricing, &place.account_id, sub, &rate, cached as f64, None).await?);
     }
     Ok(total)
 }
@@ -289,8 +332,9 @@ async fn token_price(ctx: &Ctx, pricing: &dyn UsagePricing, place: &AiPlace, ite
 async fn search_hold(ctx: &Ctx, item: &str) -> Result<Option<String>, Error> {
     match ctx.services.reserve(ReserveRequest { item: item.into(), units: 1.0, sub_account_id: None, hold_days: None }).await? {
         Some(HeldReservation::Refused { reason, message, .. }) => {
-            let cap = reason == "daily_cap" || reason == "monthly_cap";
-            Err(quota(if cap { format!("Web search is paused: {message}") } else { format!("Web search is paused until the Wallet is funded. {message}") }))
+            let cap = reason == "daily_cap" || reason == "monthly_cap" || reason == AGENCY_WALLET_EMPTY;
+            let said = if cap { format!("Web search is paused: {message}") } else { format!("Web search is paused until the Wallet is funded. {message}") };
+            Err(ToolError::wallet_refused(reason, said).into())
         }
         Some(HeldReservation::Reserved { id, .. }) => Ok(Some(id)),
         None => Ok(None),
@@ -305,7 +349,6 @@ pub fn ours_of(priced: &UsageCost) -> Value {
     amount(&priced.ours)
 }
 
-/// readsAiCost: whether the caller is shown what AI costs.
 pub async fn reads_ai_cost(ctx: &Ctx) -> Result<bool, Error> {
     let shown = ctx.services.shown_prices(&[(VOICE_ITEM.to_owned(), 0.0)], vec![Some((0, "USD".to_owned()))]).await?;
     Ok(match shown {
@@ -314,13 +357,18 @@ pub async fn reads_ai_cost(ctx: &Ctx) -> Result<bool, Error> {
     })
 }
 
+fn plural(feature: &str) -> bool {
+    matches!(feature, "live-agents" | "workflow-steps" | "routines" | "call-summaries")
+}
+
 fn sentence(feature: &str) -> String {
     let name = ai_feature_name(feature).unwrap_or(feature);
     let mut chars = name.chars();
-    match chars.next() {
+    let named = match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
-    }
+    };
+    format!("{named} {}", if plural(feature) { "are" } else { "is" })
 }
 
 fn provider_said(failure: &str, request_id: &str, kind: &str, said: &str) {
@@ -334,17 +382,6 @@ async fn cap_refusal(ctx: &Ctx, place: &Place, id: &str, name: &str, estimate: O
         return Ok(Some(format!("An exchange rate is missing. {name} cannot check its daily spending cap until a rate is available.")));
     }
     Ok(cap.capped.then(|| format!("{name} reached its daily spending cap. It answers again after midnight ({}), or when an Admin raises its cap.", cap.resets_at)))
-}
-
-pub async fn check_live_spend<'a>(ctx: &'a Ctx, place: &Place) -> Result<Option<&'a str>, Error> {
-    let principal = &ctx.tenant.principal;
-    if principal.kind != PrincipalKind::LiveAiAgent {
-        return Ok(None);
-    }
-    if let Some(reason) = cap_refusal(ctx, place, &principal.id, "", ctx.cost_estimate.as_ref()).await? {
-        return Err(quota(reason));
-    }
-    Ok(Some(&principal.id))
 }
 
 fn quota(message: String) -> Error {
@@ -368,7 +405,6 @@ fn detach_once(ctx: &Ctx) -> bool {
     true
 }
 
-/// Runs slow work outside the call's transaction once per call, as asked-again reads; in place otherwise.
 pub async fn slow<T, F, Fut>(ctx: &Ctx, in_place: bool, work: F) -> Result<T, Error>
 where
     T: Send + 'static,
@@ -403,51 +439,49 @@ where
     let ran = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     match (ran, outside) {
         (Some(out), _) => out,
-        (None, Err(_)) | (None, Ok(_)) => {
+        (None, outside) => {
             let work = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
             match work {
                 Some(work) => work().await,
-                None => Err(Error::other("ai.gateway: the slow work neither ran nor came back")),
+                None => Err(outside.err().unwrap_or_else(|| Error::other("ai.gateway: the slow work neither ran nor came back"))),
             }
         }
     }
 }
 
-async fn hedged(port: Arc<dyn ModelPort>, request: ModelRequest, left_ms: Option<f64>, hedge_ms: Option<u64>) -> Result<ModelReply, PortError> {
-    let deadline = left_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms.max(0.0).ceil() as u64));
-    let attempt = |again: bool| {
-        let port = port.clone();
-        let mut request = request.clone();
-        if again {
-            request.request_id = format!("{}-again", request.request_id);
-        }
-        request.timeout = deadline.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
-        Box::pin(async move {
-            match deadline {
-                Some(limit) => match tokio::time::timeout_at(limit, port.generate(request)).await {
-                    Ok(out) => out,
-                    Err(_) => Err(PortError::Model(ModelError::new("timeout", "The model did not answer in time."))),
-                },
-                None => port.generate(request).await,
-            }
-        })
-    };
-    let first = attempt(false);
-    let Some(hedge) = hedge_ms.filter(|h| left_ms.is_none_or(|left| left > *h as f64)) else {
-        return first.await;
-    };
-    let late = Box::pin(tokio::time::sleep(Duration::from_millis(hedge)));
-    let first = match select(first, late).await {
-        Either::Left((Err(error), _)) if matches!(error.failure(), Some("timeout" | "unavailable")) => return attempt(true).await,
-        Either::Left((out, _)) => return out,
-        Either::Right((_, first)) => first,
-    };
-    let second = attempt(true);
-    match select(first, second).await {
-        Either::Left((Ok(value), _)) | Either::Right((Ok(value), _)) => Ok(value),
-        Either::Left((Err(error), second)) => second.await.map_err(|_| error),
-        Either::Right((Err(_), first)) => first.await,
+fn answered(mut reply: ModelReply, request: &ModelRequest) -> Result<ModelReply, PortError> {
+    let ended = reply.0.as_object_mut().and_then(|r| r.shift_remove("ended"));
+    if !reply.says_nothing() {
+        return Ok(reply);
     }
+    let why = format!("The answer came empty; it ended with {}.", ended.as_ref().and_then(Value::as_str).unwrap_or("no reason given"));
+    provider_said("empty", &request.request_id, "text", &why);
+    if request.messages.last().is_some_and(|m| m.role == "tool") { Ok(reply) } else { Err(PortError::Model(ModelError::new("empty", why))) }
+}
+
+async fn generated(port: &dyn ModelPort, mut request: ModelRequest, left_ms: Option<f64>) -> Result<ModelReply, PortError> {
+    let deadline = left_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms.max(0.0).ceil() as u64));
+    let mut again = false;
+    loop {
+        request.timeout = deadline.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
+        let asked = port.generate(request.clone());
+        let reply = match deadline {
+            Some(limit) => tokio::time::timeout_at(limit, asked).await.unwrap_or_else(|_| Err(PortError::Model(ModelError::new("timeout", "The model did not answer in time.")))),
+            None => asked.await,
+        };
+        match reply.and_then(|reply| answered(reply, &request)) {
+            Err(error) if !again && error.failure() == Some("empty") => {
+                again = true;
+                request.request_id.push_str("-again");
+            }
+            out => return out,
+        }
+    }
+}
+
+fn wait_before(next: u32, first_ms: u64, asked: Option<Duration>) -> Duration {
+    let ms = (first_ms << next.saturating_sub(1)) as f64 * rand::random_range(0.5..1.5);
+    Duration::from_millis(ms as u64).max(asked.unwrap_or_default())
 }
 
 pub struct Gateway {
@@ -471,13 +505,11 @@ struct Recorded<'a> {
     seconds: i64,
     ours: Option<&'a Value>,
     ms: Option<i64>,
+    waived: bool,
 }
 
 impl Gateway {
-    pub fn new(mut options: GatewayOptions) -> Self {
-        if options.pro.as_ref() == options.models.get("text") {
-            options.pro = None;
-        }
+    pub fn new(options: GatewayOptions) -> Self {
         Self { options }
     }
 
@@ -489,33 +521,101 @@ impl Gateway {
         if ctx.tenant.principal.kind == PrincipalKind::App && !ctx.services.may_do(AI_MODULE, RoleAction::Create).await? {
             return Err(ToolError::forbidden("The App's scopes do not include ai.create: an Admin must approve the AI scope before it can use AI.").into());
         }
-        let Some(sub) = ctx.tenant.sub_account_id.as_deref() else { return Ok(()) };
-        if !is_ai_feature(Some(feature)) {
-            return Ok(());
+        match self.switched_off(ctx, feature).await? {
+            Some(why) => Err(ToolError::forbidden(why).into()),
+            None => Ok(()),
         }
-        let Some(switches) = ai_switches(&ctx.services.seams()) else { return Ok(()) };
-        let all = switches.of(&ctx.tenant.account_id, sub).await?;
-        let Some(set) = all.get(feature) else { return Ok(()) };
-        if set.on {
-            return Ok(());
-        }
-        let by_account = matches!(set.set_by, madops_base::seams::declared::account::SwitchSetBy::Account);
-        let message = if by_account {
-            format!("{} is switched off for this Sub-account by its Account.", sentence(feature))
-        } else {
-            format!("{} is switched off in this Sub-account's AI settings; an Admin can switch it on.", sentence(feature))
-        };
-        Err(ToolError::forbidden(message).into())
     }
 
-    async fn token_item(&self, ctx: &Ctx, model: Option<&str>) -> Result<&'static str, Error> {
-        if model.is_some() && model == self.options.pro.as_deref() {
-            return Ok(TOKENS_PRO_ITEM);
+    pub async fn switched_off(&self, ctx: &Ctx, feature: &str) -> Result<Option<String>, Error> {
+        let Some(sub) = ctx.tenant.sub_account_id.as_deref() else { return Ok(None) };
+        if !is_ai_feature(Some(feature)) {
+            return Ok(None);
         }
-        if model == Some(DEFAULT_TEXT_MODEL) {
-            return madops_base::pricing::text_item(ctx).await;
+        let Some(switches) = ai_switches(&ctx.services.seams()) else { return Ok(None) };
+        let all = switches.of(&ctx.tenant.account_id, sub).await?;
+        let Some(set) = all.get(feature).filter(|set| !set.on) else { return Ok(None) };
+        let by_account = matches!(set.set_by, madops_base::seams::declared::account::SwitchSetBy::Account);
+        Ok(Some(if by_account {
+            format!("{} switched off for this Sub-account by its Account.", sentence(feature))
+        } else {
+            format!("{} switched off in this Sub-account's AI settings; an Admin can switch {} on.", sentence(feature), if plural(feature) { "them" } else { "it" })
+        }))
+    }
+
+    pub async fn token_item(&self, ctx: &Ctx, model: &str) -> Result<String, Error> {
+        if model == DEFAULT_TEXT_MODEL {
+            return madops_base::pricing::text_item(ctx).await.map(str::to_owned);
         }
-        Ok(FLASH_ITEM)
+        if model == WORDS_MODEL {
+            return madops_base::pricing::words_item(ctx).await;
+        }
+        if crate::models::priced_now(ctx, model).await? {
+            return Ok(crate::models::model_item(model));
+        }
+        Ok(if model == PAST_LARGER_MODEL { TOKENS_PRO_ITEM } else { FLASH_ITEM }.to_owned())
+    }
+
+    async fn own_item(&self, ctx: &Ctx, item: &str) -> Result<String, Error> {
+        Ok(match pricing(ctx) {
+            Some(pricing) if !listed(pricing.as_ref(), &ctx.tenant.account_id, item).await? => FLASH_ITEM,
+            _ => item,
+        }
+        .to_owned())
+    }
+
+    pub async fn can_pay(&self, ctx: &Ctx, place: &Place, model: Option<&str>, max_calls: i64) -> Result<bool, Error> {
+        let Some(pricing) = pricing(ctx) else { return Ok(true) };
+        if self.own_key_pays(db_of(ctx)?, place).await? {
+            return Ok(true);
+        }
+        let hold = self.turn_hold(ctx, model, max_calls).await?;
+        pricing.covers(&place.account_id, &place.sub_account_id, &hold.item, hold.units).await
+    }
+
+    pub async fn own_key_pays(&self, db: &Db, place: &Place) -> Result<bool, Error> {
+        Ok(own_key_of(db, place).await?.is_some_and(|own| self.options.own_models.contains_key(&own.provider)))
+    }
+
+    pub async fn turn_hold(&self, ctx: &Ctx, model: Option<&str>, max_calls: i64) -> Result<UnitsAsk, Error> {
+        let model = self.text_model(ctx, None, model).await?;
+        Ok(UnitsAsk { item: self.token_item(ctx, &model).await?, units: self.turn_units(max_calls) })
+    }
+
+    fn turn_units(&self, max_calls: i64) -> f64 {
+        ((max_calls as f64 / self.options.calls_per_reply as f64).ceil()).max(1.0)
+    }
+
+    async fn turn_item(&self, ctx: &Ctx, row: &madops_base::db::Row) -> Result<String, Error> {
+        match row.str("item") {
+            Some(item) => Ok(item),
+            None => self.token_item(ctx, &row.string("model")).await,
+        }
+    }
+
+    pub async fn runs_on(&self, ctx: &Ctx, asked: Option<&str>) -> Result<(String, String), Error> {
+        let own = match sub_place(&ai_place_of(&ctx.tenant)) {
+            Some(sub) => own_key_of(db_of(ctx)?, &sub).await?.filter(|own| self.options.own_models.get(&own.provider).is_some_and(|m| m.contains_key("text"))),
+            None => None,
+        };
+        let provider = match &own {
+            Some(own) => own.provider.clone(),
+            None => self.options.provider.info().await?.provider,
+        };
+        Ok((provider, self.text_model(ctx, own.as_ref(), asked).await?))
+    }
+
+    pub async fn text_model(&self, ctx: &Ctx, own: Option<&OwnKeyRow>, asked: Option<&str>) -> Result<String, Error> {
+        if let Some(own) = own {
+            let offered = |id: &&str| own.model(id).is_some();
+            let default = self.options.own_models.get(&own.provider).and_then(|m| m.get("text")).cloned().unwrap_or_default();
+            let picked = own.text_model.as_deref().filter(|id| own.models.is_null() || offered(id));
+            return Ok(asked.filter(offered).or(picked).map_or(default, str::to_owned));
+        }
+        match asked {
+            Some(asked) if asked != self.model("text") && crate::models::priced_now(ctx, asked).await? => Ok(asked.to_owned()),
+            _ => Ok(self.model("text")),
+        }
     }
 
     pub async fn text_prices(&self, ctx: &Ctx) -> Result<TextPrices, Error> {
@@ -524,30 +624,31 @@ impl Gateway {
             Some(sub) => own_key_of(db_of(ctx)?, &sub).await?,
             None => None,
         };
-        let own_model = own.as_ref().and_then(|o| self.options.own_models.get(&o.provider)).and_then(|m| m.get("text"));
-        let own_key = own_model.is_some();
-        let model = own_model.cloned().unwrap_or_else(|| self.model("text"));
-        let Some(pricing) = pricing(ctx).filter(|_| !own_key) else { return Ok(TextPrices { model, own_key, everyday: None, larger: None }) };
-        let per = |item: &'static str| {
+        let own_key = own.is_some();
+        let model = self.text_model(ctx, own.as_ref(), None).await?;
+        let Some(pricing) = pricing(ctx).filter(|_| !own_key) else {
+            let larger = own.is_none_or(|own| own.level(&model, Some("high".to_owned())).is_some());
+            return Ok(TextPrices { model, own_key, larger, everyday: None });
+        };
+        let per = |item: String| {
             let pricing = pricing.clone();
             let place = place.clone();
             async move {
                 if let Some(sub) = place.sub_account_id.as_deref() {
-                    let asks = [ClientUnitsAsk { item: item.into(), units: PRICED_PER, units_out: None }, ClientUnitsAsk { item: item.into(), units: 0.0, units_out: Some(PRICED_PER) }];
+                    let asks = [ClientUnitsAsk { item: item.clone(), units: PRICED_PER, units_out: None }, ClientUnitsAsk { item: item.clone(), units: 0.0, units_out: Some(PRICED_PER) }];
                     let client = pricing.client(&place.account_id, sub, &asks).await.unwrap_or(Some(vec![None, None]));
                     if let Some(client) = client {
                         let at = |i: usize| client.get(i).cloned().flatten().map(|a| amount(&a));
                         return Ok::<_, Error>(TokenPrices { input: at(0), output: at(1) });
                     }
                 }
-                let input = priced(pricing.as_ref(), &place.account_id, place.sub_account_id.as_deref(), item, PRICED_PER, Some(0.0)).await?;
-                let output = priced(pricing.as_ref(), &place.account_id, place.sub_account_id.as_deref(), item, 0.0, Some(PRICED_PER)).await?;
+                let input = priced(pricing.as_ref(), &place.account_id, place.sub_account_id.as_deref(), &item, PRICED_PER, Some(0.0)).await?;
+                let output = priced(pricing.as_ref(), &place.account_id, place.sub_account_id.as_deref(), &item, 0.0, Some(PRICED_PER)).await?;
                 Ok(TokenPrices { input: Some(cost_of(&input)), output: Some(cost_of(&output)) })
             }
         };
-        let everyday = per(self.token_item(ctx, Some(&model)).await?).await?;
-        let larger = if self.options.pro.is_none() { None } else { Some(per(TOKENS_PRO_ITEM).await?) };
-        Ok(TextPrices { model, own_key, everyday: Some(everyday), larger })
+        let everyday = per(self.token_item(ctx, &model).await?).await?;
+        Ok(TextPrices { model, own_key, larger: true, everyday: Some(everyday) })
     }
 
     pub async fn call(&self, ctx: &Ctx, request: &GatewayRequest, in_place_call: bool) -> Result<GatewayAnswer, Error> {
@@ -561,25 +662,42 @@ impl Gateway {
             Some(sub) => own_key_of(db, sub).await?,
             None => None,
         };
-        let own_model = own.as_ref().and_then(|o| self.options.own_models.get(&o.provider)).and_then(|m| m.get(&kind)).cloned();
+        let own_model = own.as_ref().and_then(|o| self.options.own_models.get(&o.provider)).and_then(|m| m.get(&kind)).filter(|_| !request.words).cloned();
         let use_own = own.is_some() && own_model.is_some();
         let mut port = self.options.provider.clone();
-        let phone = request.phone && kind == "text";
-        let pro = if request.tier.as_deref() == Some("pro") && kind == "text" && !use_own && !phone { self.options.pro.clone() } else { None };
-        let mut model = if phone { crate::agents::definition::DEFAULT_PIPELINE_BRAIN.to_owned() } else { pro.clone().unwrap_or_else(|| self.model(&kind)) };
+        let larger = request.tier.as_deref() == Some("pro") && kind == "text";
+        let mut model = if use_own {
+            String::new()
+        } else if kind == "text" {
+            self.text_model(ctx, None, request.model.as_deref()).await?
+        } else {
+            self.model(if request.words { "words" } else { &kind })
+        };
         let mut api_key = None;
         if let (true, Some(sub), Some(own)) = (use_own, &sub, &own) {
             let Some(own_port) = self.options.own_providers.get(&own.provider) else {
                 return Err(own_key_refused(sub, &own.provider, &format!("This server cannot reach {}.", own.provider)));
             };
             port = own_port.clone();
-            model = own_model.clone().unwrap_or_default();
+            model = if kind == "text" { self.text_model(ctx, Some(own), request.model.as_deref()).await? } else { own_model.clone().unwrap_or_default() };
             let Some(value) = secrets::get(db, &own.key_secret_id, OWN_KEY_PURPOSE).await? else {
                 return Err(own_key_refused(sub, &own.provider, "The stored key is missing."));
             };
             api_key = Some(value);
         }
         let info = port.info().await?;
+        let quick = matches!(request.thinking.as_deref(), None | Some("minimal" | "low"));
+        let interactive = kind == "text" && !use_own && !larger && quick && matches!(request.feature.as_str(), "assistant" | "live-agents");
+        let thinking = if kind != "text" {
+            None
+        } else if let (true, Some(own)) = (use_own, &own) {
+            let asked = if larger { Some("high".to_owned()) } else { request.model.as_ref().and(request.thinking.clone()).or_else(|| own.thinking.clone()) };
+            own.level(&model, asked)
+        } else if larger {
+            Some("high".to_owned())
+        } else {
+            request.thinking.clone().or_else(|| interactive.then(|| "low".to_owned()))
+        };
 
         let call_id = new_id();
         let principal = &ctx.tenant.principal;
@@ -588,7 +706,7 @@ impl Gateway {
             agent = Some(AgentRef { kind: "live-ai-agent".into(), id: principal.id.clone(), name: String::new() });
         }
         let cache_key = match (&request.cache_source, &sub) {
-            (Some(_), Some(sub)) => Some(self.cache_key(ctx, sub, request, &kind, &info.provider, &model, use_own)),
+            (Some(_), Some(sub)) => Some(self.cache_key(ctx, sub, request, &kind, &info.provider, &model, thinking.as_deref(), use_own)),
             _ => None,
         };
         if let Some(key) = &cache_key {
@@ -629,6 +747,7 @@ impl Gateway {
                         seconds: 0,
                         ours: None,
                         ms: None,
+                        waived: false,
                     },
                     &agent,
                 )
@@ -646,15 +765,14 @@ impl Gateway {
             }
         }
 
-        let media = kind == "image" || kind == "video";
-        let turn = if media { None } else { request.turn.clone() };
-        let asked = (request.seconds.unwrap_or(VIDEO_SECONDS).ceil() as i64).max(1);
+        let turn = if matches!(kind.as_str(), "image" | "video" | "embed" | "speech") { None } else { request.turn.clone() };
+        let asked = video_seconds(request.seconds);
         let open = match &turn {
             None => None,
             Some(turn) => one(
                 db,
                 &format!(
-                    "SELECT turn_key::text, reservation_id::text, count(*)::int AS calls FROM ai_calls
+                    "SELECT turn_key::text, reservation_id::text, count(*)::int AS calls, (array_agg(item ORDER BY at))[1] AS item FROM ai_calls
               WHERE {} AND account_id = $2 AND turn_id = $3 AND turn_open AND model = $4 AND own_key = $5
               GROUP BY turn_key, reservation_id ORDER BY min(at) DESC LIMIT 1",
                     in_place(1)
@@ -662,13 +780,20 @@ impl Gateway {
                 params![place.sub_account_id.clone(), &place.account_id, &turn.id, &model, use_own],
             )
             .await?
-            .map(|r| (r.string("turn_key"), r.str("reservation_id"), r.i64("calls").unwrap_or(0))),
+            .map(|r| (r.string("turn_key"), r.str("reservation_id"), r.i64("calls").unwrap_or(0), r.str("item"))),
         };
         let item = match kind.as_str() {
-            "image" => IMAGE_ITEM,
-            "video" => VIDEO_ITEM,
-            _ => self.token_item(ctx, Some(&model)).await?,
+            "image" => IMAGE_ITEM.to_owned(),
+            "video" => VIDEO_ITEM.to_owned(),
+            "embed" => self.own_item(ctx, EMBED_ITEM).await?,
+            "speech" => self.own_item(ctx, SPEECH_ITEM).await?,
+            _ => match open.as_ref().and_then(|o| o.3.clone()) {
+                Some(item) => item,
+                None => self.token_item(ctx, &model).await?,
+            },
         };
+        let item = item.as_str();
+        let characters = characters_of(item, request);
         let mut reservation_id = open.as_ref().and_then(|o| o.1.clone());
         if let (false, Some(open), Some(reservation)) = (use_own, &open, &reservation_id) {
             let sofar = self.turn_cost(ctx, &place, &open.0).await?;
@@ -678,19 +803,17 @@ impl Gateway {
             ctx.services.spends_on(reservation, place.sub_account_id.clone(), sofar, false, Some(next)).await?;
         }
         if !use_own && open.is_none() {
-            let units = if kind == "video" {
-                asked as f64
-            } else {
-                match &turn {
-                    Some(turn) if kind != "image" => ((turn.max_calls as f64 / self.options.calls_per_reply as f64).ceil()).max(1.0),
-                    _ => 1.0,
-                }
+            let units = match (item, &turn) {
+                (VIDEO_ITEM, _) => asked as f64,
+                (EMBED_ITEM | SPEECH_ITEM, _) => characters.max(1) as f64,
+                (_, Some(turn)) => self.turn_units(turn.max_calls),
+                _ => 1.0,
             };
             let held = ctx.services.reserve(ReserveRequest { item: item.into(), units, sub_account_id: None, hold_days: None }).await?;
             if let Some(HeldReservation::Refused { reason, message, .. }) = &held {
-                let cap = reason == "daily_cap" || reason == "monthly_cap";
-                let what = if pro.is_some() { "The larger model" } else { "AI" };
-                return Err(quota(if cap { format!("{what} is paused: {message}") } else { format!("{what} is paused until the Wallet is funded. {message}") }));
+                let cap = reason == "daily_cap" || reason == "monthly_cap" || reason == AGENCY_WALLET_EMPTY;
+                let said = if cap { format!("AI is paused: {message}") } else { format!("AI is paused until the Wallet is funded. {message}") };
+                return Err(ToolError::wallet_refused(reason, said).into());
             }
             reservation_id = match held {
                 Some(HeldReservation::Reserved { id, .. }) => Some(id),
@@ -701,19 +824,17 @@ impl Gateway {
         let request_id = new_id();
         let began = Instant::now();
         let regions = info.regions.clone();
-        let interactive = model == DEFAULT_TEXT_MODEL && matches!(request.feature.as_str(), "assistant" | "live-agents");
         let timeout_ms = if interactive && request.feature == "live-agents" {
             Some(request.timeout_ms.unwrap_or(AGENT_CALL_MS).min(AGENT_CALL_MS))
         } else {
             request.timeout_ms
         };
-        let hedge = if kind == "text" && !use_own {
-            let delay = if interactive { REPLY_HEDGE_MS } else { HEDGE_AFTER_MS };
-            let delay = timeout_ms.map_or(delay, |ms| delay.min(ms.max(0) as u64 / 2));
-            self.options.hedge_after_ms.unwrap_or(Some(delay))
-        } else {
-            None
+        let tries = match request.feature.as_str() {
+            _ if in_place_call => 2,
+            "workflow-steps" | "routines" | "call-summaries" => 7,
+            _ => 5,
         };
+        let first_wait_ms = self.options.first_wait_ms;
         let base = ModelRequest {
             request_id: request_id.clone(),
             kind: Some(kind.clone()),
@@ -728,7 +849,8 @@ impl Gateway {
             seconds: if kind == "video" { Some(asked) } else { None },
             sub_account_id: place.sub_account_id.clone(),
             max_output_tokens: self.options.max_output_tokens,
-            thinking: if (interactive || request.thinking.as_deref() == Some("low")) && pro.is_none() && !use_own { Some("low".into()) } else { None },
+            thinking: thinking.clone(),
+            words: request.words,
             timeout: None,
         };
         let video = kind == "video";
@@ -738,7 +860,14 @@ impl Gateway {
         let attempted = slow(ctx, in_place_call, move || async move {
             let ends_at = if timeout_ms.is_some() || !video { Some(Instant::now() + Duration::from_millis(timeout_ms.map_or(MODEL_CALL_MS, |t| t.max(0) as u64))) } else { None };
             let mut last: Option<PortError> = None;
-            for region in regions {
+            for (tried, region) in regions.iter().cycle().take(tries).enumerate() {
+                if let Some(PortError::Model(busy)) = &last {
+                    let wait = wait_before(tried as u32, first_wait_ms, busy.wait);
+                    if ends_at.is_some_and(|end| Instant::now() + wait >= end) {
+                        break;
+                    }
+                    tokio::time::sleep(wait).await;
+                }
                 let left = ends_at.map(|end| end.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0);
                 if left.is_some_and(|l| l <= 0.0) {
                     if last.is_none() {
@@ -748,8 +877,11 @@ impl Gateway {
                 }
                 let mut ask = base.clone();
                 ask.region = region.clone();
-                match hedged(port.clone(), ask, left, hedge).await {
-                    Ok(reply) => return Ok::<_, Error>(Attempt::Answered(reply, region)),
+                if tried >= regions.len() {
+                    ask.request_id = format!("{rid}-{tried}");
+                }
+                match generated(port.as_ref(), ask, left).await {
+                    Ok(reply) => return Ok::<_, Error>(Attempt::Answered(reply, region.clone())),
                     Err(error) => {
                         let Some(failure) = error.failure().map(str::to_owned) else { return Err(error.into_error()) };
                         if failure == "invalid_key" {
@@ -768,6 +900,9 @@ impl Gateway {
                             return Err(ToolError::invalid(MODEL_TURNED_DOWN).into());
                         }
                         last = Some(error);
+                        if failure == "empty" || (failure == "timeout" && kind_said != "text" && tried + 1 >= regions.len()) {
+                            break;
+                        }
                     }
                 }
             }
@@ -777,15 +912,24 @@ impl Gateway {
         let (reply, region) = match attempted {
             Attempt::Answered(reply, region) => (reply, region),
             Attempt::BadKey(own, sub, reason) => {
-                self.mark_failing(ctx, &sub, &own, &reason);
+                if kind == "text" {
+                    self.mark_key(ctx, &sub, &own, Some(&reason));
+                } else if own.status != "failing" {
+                    return Err(ToolError::invalid(format!("{} Nothing was charged.", ends_with_stop(reason.trim()))).into());
+                }
                 return Err(own_key_refused(&sub, &own.provider, &reason));
             }
             Attempt::Unanswered(last) => {
                 let failure = last.as_ref().and_then(|l| l.failure().map(str::to_owned)).unwrap_or_else(|| "unavailable".into());
                 provider_said(&failure, &request_id, &kind, &last.as_ref().map_or_else(|| "null".to_owned(), PortError::message));
-                return Err(ToolError::new(ErrorCode::Internal, NO_ANSWER).into());
+                let code = if failure == "empty" { ErrorCode::InvalidInput } else { ErrorCode::Internal };
+                return Err(ToolError::new(code, NO_ANSWER).into());
             }
         };
+
+        if let (true, Some(sub), Some(own)) = (use_own && kind == "text", &sub, own.as_ref().filter(|own| own.status == "failing")) {
+            self.mark_key(ctx, sub, own, None);
+        }
 
         let usage_of = reply.usage();
         let images = if reply.kind() == "image" { 1 } else { 0 };
@@ -794,15 +938,19 @@ impl Gateway {
             "transcript" | "speech" => reply.seconds().ceil() as i64,
             _ => 0,
         };
+        let made = match item {
+            IMAGE_ITEM => images,
+            EMBED_ITEM | SPEECH_ITEM => characters,
+            _ => seconds,
+        };
         let mut cost = None;
         let mut ours = None;
-        if !use_own {
+        if !use_own && !reply.says_nothing() {
             if let Some(pricing) = pricing(ctx) {
-                let p = if media {
-                    let units = if item == IMAGE_ITEM { images } else { seconds };
-                    priced(pricing.as_ref(), &place.account_id, place.sub_account_id.as_deref(), item, units as f64, None).await?
-                } else {
+                let p = if of_tokens(item) {
                     token_price(ctx, pricing.as_ref(), &place, item, usage_of.input, usage_of.output, usage_of.cached).await?
+                } else {
+                    priced(pricing.as_ref(), &place.account_id, place.sub_account_id.as_deref(), item, made as f64, None).await?
                 };
                 ours = Some(ours_of(&p));
                 cost = Some(cost_of(&p));
@@ -840,6 +988,7 @@ impl Gateway {
                 seconds,
                 ours: ours.as_ref(),
                 ms: Some(ms),
+                waived: reply.says_nothing(),
             },
             &agent,
         )
@@ -860,7 +1009,7 @@ impl Gateway {
                     cancel_events(db, &turn_close_key(&turn_key)).await?;
                 }
             }
-            self.charge_turn(ctx, &place, &turn_key, item, reservation_id.as_deref(), &request_id, seconds).await?;
+            self.charge_turn(ctx, &place, &turn_key, item, reservation_id.as_deref(), &request_id, made).await?;
         }
 
         if let Some(key) = &cache_key {
@@ -893,11 +1042,11 @@ impl Gateway {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn charge_turn(&self, ctx: &Ctx, place: &AiPlace, turn_key: &str, item: &str, reservation_id: Option<&str>, provider_ref: &str, seconds: i64) -> Result<(), Error> {
+    async fn charge_turn(&self, ctx: &Ctx, place: &AiPlace, turn_key: &str, item: &str, reservation_id: Option<&str>, provider_ref: &str, made: i64) -> Result<(), Error> {
         let totals = one(
             db_of(ctx)?,
             &format!(
-                "SELECT sum(input_tokens)::text AS input, sum(output_tokens)::text AS output, sum(images)::text AS images,
+                "SELECT sum(input_tokens)::text AS input, sum(output_tokens)::text AS output,
                         sum(least(input_tokens, greatest(0, cached_input_tokens)))::text AS cached FROM ai_calls WHERE {} AND account_id = $2 AND turn_key = $3 AND NOT waived",
                 in_place(1)
             ),
@@ -905,15 +1054,9 @@ impl Gateway {
         )
         .await?;
         let n = |k: &str| totals.as_ref().and_then(|r| r.str(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-        let quantity = if item == IMAGE_ITEM {
-            n("images")
-        } else if item == VIDEO_ITEM {
-            seconds as f64
-        } else {
-            n("input")
-        };
+        let quantity = if of_tokens(item) { n("input") } else { made as f64 };
         let mut usage = json!({ "key": format!("ai:{turn_key}"), "item": item, "quantity": quantity });
-        if matches!(item, TOKENS_ITEM | TOKENS_PRO_ITEM | FLASH_ITEM) {
+        if of_tokens(item) {
             usage["quantityOut"] = json!(n("output"));
             let cached = n("cached") as i64;
             if cached_item(ctx, item, cached).await?.is_some() {
@@ -959,7 +1102,7 @@ impl Gateway {
         let open = one(
             db,
             "SELECT (extract(epoch FROM max(at)) * 1000)::bigint::text AS last, (array_agg(reservation_id ORDER BY at))[1]::text AS reservation_id,
-              (array_agg(model ORDER BY at))[1] AS model,
+              (array_agg(model ORDER BY at))[1] AS model, (array_agg(item ORDER BY at))[1] AS item, bool_or(own_key) AS own_key,
               (array_agg(request_id ORDER BY at DESC))[1]::text AS request_id
          FROM ai_calls WHERE sub_account_id = $1 AND account_id = $2 AND turn_key = $3 AND turn_open",
             params![&place.sub_account_id, &place.account_id, turn_key],
@@ -988,14 +1131,15 @@ impl Gateway {
         if closed == 0 {
             return Ok("none");
         }
-        let model = open.str("model");
-        let item = self.token_item(ctx, model.as_deref()).await?;
+        if open.bool("own_key") == Some(true) {
+            return Ok("closed");
+        }
+        let item = self.turn_item(ctx, &open).await?;
         let request_id = open.str("request_id").unwrap_or_else(|| turn_key.to_owned());
-        self.charge_turn(ctx, &AiPlace::from(&place), turn_key, item, open.str("reservation_id").as_deref(), &request_id, 0).await?;
+        self.charge_turn(ctx, &AiPlace::from(&place), turn_key, &item, open.str("reservation_id").as_deref(), &request_id, 0).await?;
         Ok("closed")
     }
 
-    /// (settled, turnKey) or None when nothing was open.
     pub async fn settle_turn(&self, ctx: &Ctx, turn_id: &str, charge: bool, call_id: Option<&str>) -> Result<Option<(&'static str, String)>, Error> {
         let db = db_of(ctx)?;
         let place = place_of(&ctx.tenant)?;
@@ -1010,7 +1154,8 @@ impl Gateway {
         }
         let open = one(
             db,
-            "SELECT turn_key::text, (array_agg(reservation_id ORDER BY at))[1]::text AS reservation_id, (array_agg(request_id ORDER BY at DESC))[1]::text AS request_id, (array_agg(model ORDER BY at))[1] AS model
+            "SELECT turn_key::text, (array_agg(reservation_id ORDER BY at))[1]::text AS reservation_id, (array_agg(request_id ORDER BY at DESC))[1]::text AS request_id, (array_agg(model ORDER BY at))[1] AS model,
+              (array_agg(item ORDER BY at))[1] AS item, bool_or(own_key) AS own_key
          FROM ai_calls WHERE sub_account_id = $1 AND account_id = $2 AND turn_id = $3 AND turn_open GROUP BY turn_key ORDER BY min(at) LIMIT 1",
             params![&place.sub_account_id, &place.account_id, turn_id],
         )
@@ -1023,12 +1168,14 @@ impl Gateway {
         )
         .await?;
         cancel_events(db, &turn_close_key(&turn_key)).await?;
-        let model = open.str("model");
-        let item = self.token_item(ctx, model.as_deref()).await?;
+        if open.bool("own_key") == Some(true) {
+            return Ok(Some((if charge { "charged" } else { "dropped" }, turn_key)));
+        }
+        let item = self.turn_item(ctx, &open).await?;
         let reservation = open.str("reservation_id");
         let provider_ref = open.str("request_id").unwrap_or_else(|| turn_key.clone());
         if charge {
-            self.charge_turn(ctx, &AiPlace::from(&place), &turn_key, item, reservation.as_deref(), &provider_ref, 0).await?;
+            self.charge_turn(ctx, &AiPlace::from(&place), &turn_key, &item, reservation.as_deref(), &provider_ref, 0).await?;
             return Ok(Some(("charged", turn_key)));
         }
         if let Some(reservation) = reservation {
@@ -1037,113 +1184,68 @@ impl Gateway {
         Ok(Some(("dropped", turn_key)))
     }
 
-    pub async fn search(&self, ctx: &Ctx, query: &str, max_results: Option<i64>, panel: bool) -> Result<SearchAnswer, Error> {
+    pub async fn search(&self, ctx: &Ctx, query: &str, panel: bool) -> Result<SearchAnswer, Error> {
         self.require_feature(ctx, "web-search").await?;
-        let port = self.options.search.clone();
-        #[cfg(feature = "harness")]
-        let port = match madops_base::harness::bridge(&ctx.services.seams()) {
-            Some(bridge) => Some(crate::bridged::search_provider(bridge).await?),
-            None => port,
-        };
-        let Some(port) = port else {
+        let Some(port) = self.options.search.clone() else {
             return Err(ToolError::new(ErrorCode::Internal, "The web search failed: this server has no search provider. Nothing was charged.").into());
         };
         let place = place_of(&ctx.tenant)?;
         let principal = ctx.tenant.principal.clone();
-        if let SearchProvider::Grounded(_) = &port {
-            if !panel || ctx.surface.as_str() != "in-app-assistant" || principal.kind != PrincipalKind::InAppAssistant || principal.on_behalf_of.is_none() || ctx.operation_id.is_none() {
-                return Err(ToolError::forbidden("Open the assistant panel and ask your question there to see the web answer and its sources.").into());
-            }
-            match ctx.tools().call("settings.get", json!({ "key": "ai.gemini-web-search" })).await? {
-                madops_base::context::CallResult::Err(error) => return Err(error.into()),
-                madops_base::context::CallResult::Ok { data, .. } => {
-                    if data.get("value") != Some(&Value::Bool(true)) {
-                        return Err(ToolError::forbidden("The Account has not enabled Gemini web search. An Account admin can allow it in Agency Settings under Privacy.").into());
-                    }
+        if !panel || ctx.surface.as_str() != "in-app-assistant" || principal.kind != PrincipalKind::InAppAssistant || principal.on_behalf_of.is_none() || ctx.operation_id.is_none() {
+            return Err(ToolError::forbidden("Open the assistant panel and ask your question there to see the web answer and its sources.").into());
+        }
+        match ctx.tools().call("settings.get", json!({ "key": "ai.gemini-web-search" })).await? {
+            madops_base::context::CallResult::Err(error) => return Err(error.into()),
+            madops_base::context::CallResult::Ok { data, .. } => {
+                if data.get("value") != Some(&Value::Bool(true)) {
+                    return Err(ToolError::forbidden("The Account has not enabled Gemini web search. An Account admin can allow it in Agency Settings under Privacy.").into());
                 }
             }
         }
-        let agent_id = check_live_spend(ctx, &place).await?;
         let held_id = search_hold(ctx, SEARCH_ITEM).await?;
-        let tokens = if matches!(&port, SearchProvider::Grounded(_)) {
-            let item = self.token_item(ctx, Some(DEFAULT_TEXT_MODEL)).await?;
-            Some((item, search_hold(ctx, item).await?))
-        } else {
-            None
-        };
+        let tokens_item = self.token_item(ctx, DEFAULT_TEXT_MODEL).await?;
+        let tokens_held = search_hold(ctx, &tokens_item).await?;
         let request_id = new_id();
-        let mut pages: Vec<SearchPage> = Vec::new();
-        let mut grounded: Option<Value> = None;
-        let mut metered = None;
-        let provider = match &port {
-            SearchProvider::Plain(p) => p.provider().await?,
-            SearchProvider::Grounded(p) => p.provider(),
+        let provider = port.provider();
+        let q = query.to_owned();
+        let Ok((grounded, metered)) = slow(ctx, false, move || async move { port.answer(&q, Duration::from_secs(30)).await }).await else {
+            provider_said("unavailable", &request_id, "search", "Grounded search did not return an attributed answer.");
+            return Err(ToolError::new(ErrorCode::Internal, "The web search failed just now. Nothing was charged; try again in a moment.").into());
         };
-        match &port {
-            SearchProvider::Grounded(p) => {
-                let p = p.clone();
-                let q = query.to_owned();
-                match slow(ctx, false, move || async move { p.answer(&q, Duration::from_secs(30)).await }).await {
-                    Ok((answer, usage)) => {
-                        grounded = Some(answer);
-                        metered = usage;
-                    }
-                    Err(_) => {
-                        provider_said("unavailable", &request_id, "search", "Grounded search did not return an attributed answer.");
-                        return Err(ToolError::new(ErrorCode::Internal, "The web search failed just now. Nothing was charged; try again in a moment.").into());
-                    }
-                }
-            }
-            SearchProvider::Plain(p) => {
-                let p = p.clone();
-                let ask = SearchRequest { request_id: request_id.clone(), query: query.to_owned(), max_results, sub_account_id: Some(place.sub_account_id.clone()) };
-                let found = slow(ctx, false, move || async move { Ok(p.search(ask).await) }).await?;
-                match found {
-                    Ok(found) => pages = found,
-                    Err(PortError::Other(error)) => return Err(error),
-                    Err(error) => {
-                        provider_said(error.failure().unwrap_or("unavailable"), &request_id, "search", &error.message());
-                        return Err(ToolError::new(ErrorCode::Internal, "The web search failed just now. Nothing was charged; try again in a moment.").into());
-                    }
-                }
-            }
-        }
         let db = db_of(ctx)?;
-        if let Some(answer) = &grounded {
-            db.query(
-                "INSERT INTO ai_grounded_answers (account_id, sub_account_id, id, user_id, principal_kind, principal_id, operation_id, answer)
+        db.query(
+            "INSERT INTO ai_grounded_answers (account_id, sub_account_id, id, user_id, principal_kind, principal_id, operation_id, answer)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                params![
-                    &place.account_id,
-                    &place.sub_account_id,
-                    &request_id,
-                    principal.on_behalf_of.clone(),
-                    principal.kind.as_str(),
-                    &principal.id,
-                    ctx.operation_id.clone(),
-                    Param::Text(stringify(answer))
-                ],
-            )
-            .await?;
-        }
+            params![
+                &place.account_id,
+                &place.sub_account_id,
+                &request_id,
+                principal.on_behalf_of.clone(),
+                principal.kind.as_str(),
+                &principal.id,
+                ctx.operation_id.clone(),
+                Param::Text(stringify(&grounded))
+            ],
+        )
+        .await?;
         let m = metered.unwrap_or_default();
+        let asked = grounded.pointer("/grounding/webSearchQueries").and_then(Value::as_array).cloned().unwrap_or_default();
+        let queries = asked.len() as i64;
+        let searches = asked.iter().filter_map(Value::as_str).filter(|q| !q.trim().is_empty()).collect::<std::collections::BTreeSet<_>>().len();
         let priced = match pricing(ctx) {
             Some(p) => {
-                let mut total = priced(p.as_ref(), &place.account_id, Some(&place.sub_account_id), SEARCH_ITEM, 1.0, None).await?;
-                if let Some((item, _)) = &tokens {
-                    let usage = token_price(ctx, p.as_ref(), &AiPlace::from(&place), item, m.input_tokens, m.output_tokens, m.cached_input_tokens).await?;
-                    add_cost(&mut total, usage);
-                }
+                let mut total = priced(p.as_ref(), &place.account_id, Some(&place.sub_account_id), SEARCH_ITEM, searches as f64, None).await?;
+                let usage = token_price(ctx, p.as_ref(), &AiPlace::from(&place), &tokens_item, m.input_tokens, m.output_tokens, m.cached_input_tokens).await?;
+                add_cost(&mut total, usage);
                 Some(total)
             }
             None => None,
         };
         let cost = priced.as_ref().map(cost_of);
-        let queries = grounded.as_ref().map(|g| g.pointer("/grounding/webSearchQueries").and_then(Value::as_array).map_or(0, Vec::len) as i64);
         db.query(
             "INSERT INTO ai_calls (sub_account_id, account_id, id, feature, principal_kind, principal_id, request_id, turn_key, reservation_id, kind, provider, model,
-                             cost_micros, cost_currency, account_cost_micros, at, region, input_tokens, output_tokens, cached_input_tokens, reported_grounding_queries, agent_id, agent_kind)
-       VALUES ($1, $2, $3, 'web-search', $4, $5, $3, $3, $6, 'search', $7, $12, $8, $9, $10, to_timestamp($11 / 1000.0), $13, $14, $15, $16, $17, $18, CASE WHEN $18::uuid IS NOT NULL THEN 'live-ai-agent' END)",
+                             cost_micros, cost_currency, account_cost_micros, at, region, input_tokens, output_tokens, cached_input_tokens, reported_grounding_queries)
+       VALUES ($1, $2, $3, 'web-search', $4, $5, $3, $3, $6, 'search', $7, $12, $8, $9, $10, to_timestamp($11 / 1000.0), $13, $14, $15, $16, $17)",
             params![
                 &place.sub_account_id,
                 &place.account_id,
@@ -1161,22 +1263,19 @@ impl Gateway {
                 m.input_tokens,
                 m.output_tokens,
                 m.cached_input_tokens,
-                queries,
-                agent_id
+                queries
             ],
         )
         .await?;
-        let snapshot = json!({ "query": query, "provider": provider, "pages": pages.iter().map(|p| p.url.clone()).collect::<Vec<_>>(), "cost": cost.clone().unwrap_or(Value::Null) });
+        let snapshot = json!({ "query": query, "provider": provider, "cost": cost.clone().unwrap_or(Value::Null) });
         changed(ctx, SEARCH_KIND, &request_id, None, (&snapshot, 1));
-        let mut usage = json!({ "key": format!("ai:search:{request_id}"), "item": SEARCH_ITEM, "quantity": 1 });
+        let mut usage = json!({ "key": format!("ai:search:{request_id}"), "item": SEARCH_ITEM, "quantity": searches });
         if let Some(id) = &held_id {
             usage["reservationId"] = json!(id);
         }
         usage["providerRef"] = json!(request_id);
         record_usage(&ctx.activity, &usage, UsageWhere::default())?;
-        if let Some((item, reservation)) = tokens {
-            self.charge_turn(ctx, &AiPlace::from(&place), &request_id, item, reservation.as_deref(), &format!("{request_id}:tokens"), 0).await?;
-        }
+        self.charge_turn(ctx, &AiPlace::from(&place), &request_id, &tokens_item, tokens_held.as_deref(), &format!("{request_id}:tokens"), 0).await?;
         let shown = if ctx.our_prices {
             priced.as_ref().map(ours_of)
         } else if reads_ai_cost(ctx).await? {
@@ -1184,14 +1283,20 @@ impl Gateway {
         } else {
             None
         };
-        Ok(SearchAnswer { grounded_answer_id: grounded.map(|_| request_id), pages, cost: shown })
+        Ok(SearchAnswer { answer: grounded["text"].as_str().unwrap_or_default().to_owned(), grounded_answer_id: request_id, cost: shown })
     }
 
-    pub async fn hold_voice(&self, ctx: &Ctx, agent_id: &str, minutes: i64) -> Result<VoiceHold, Error> {
+    pub async fn hold_voice(&self, ctx: &Ctx, agent_id: &str, minutes: i64, item: &str) -> Result<VoiceHold, Error> {
+        if let Some(reason) = self.switched_off(ctx, "live-agents").await? {
+            return Ok(VoiceHold::Capped { reason });
+        }
         let place = place_of(&ctx.tenant)?;
         let estimate = if let Some(p) = pricing(ctx) {
-            let price = priced(p.as_ref(), &place.account_id, Some(&place.sub_account_id), VOICE_ITEM, minutes.max(1) as f64, None).await?;
-            let cost = price.theirs.unwrap_or(price.ours);
+            let price = priced(p.as_ref(), &place.account_id, Some(&place.sub_account_id), item, minutes.max(1) as f64, None).await?;
+            let cost = match price.theirs {
+                Some(theirs) if in_currency(ctx, price.ours.amount_micros, &price.ours.currency, &theirs.currency).await?.is_some_and(|ours| ours <= theirs.amount_micros) => theirs,
+                _ => price.ours,
+            };
             Some(CostEstimate { amount_micros: cost.amount_micros, currency: cost.currency, description: "Voice call".into() })
         } else {
             None
@@ -1199,9 +1304,9 @@ impl Gateway {
         if let Some(reason) = cap_refusal(ctx, &place, agent_id, "", estimate.as_ref()).await? {
             return Ok(VoiceHold::Capped { reason });
         }
-        let held = ctx.services.reserve(ReserveRequest { item: VOICE_ITEM.into(), units: minutes.max(1) as f64, sub_account_id: None, hold_days: None }).await?;
+        let held = ctx.services.reserve(ReserveRequest { item: item.into(), units: minutes.max(1) as f64, sub_account_id: None, hold_days: None }).await?;
         Ok(match held {
-            Some(HeldReservation::Refused { message, .. }) => VoiceHold::Refused { reason: message },
+            Some(HeldReservation::Refused { reason, message, .. }) => VoiceHold::Refused { code: reason, reason: message },
             Some(HeldReservation::Reserved { id, .. }) => VoiceHold::Held { reservation_id: Some(id) },
             None => VoiceHold::Held { reservation_id: None },
         })
@@ -1211,7 +1316,7 @@ impl Gateway {
         if call.reservation_id.is_none() && call.minutes == 0 {
             return Ok(None);
         }
-        let mut usage = json!({ "key": format!("ai-voice:{}", call.id), "item": VOICE_ITEM, "quantity": call.minutes });
+        let mut usage = json!({ "key": format!("ai-voice:{}", call.id), "item": call.item, "quantity": call.minutes });
         if let Some(r) = &call.reservation_id {
             usage["reservationId"] = json!(r);
         }
@@ -1222,7 +1327,7 @@ impl Gateway {
         }
         let place = place_of(&ctx.tenant)?;
         let priced = match pricing(ctx) {
-            Some(p) => Some(priced(p.as_ref(), &place.account_id, Some(&place.sub_account_id), VOICE_ITEM, call.minutes as f64, None).await?),
+            Some(p) => Some(priced(p.as_ref(), &place.account_id, Some(&place.sub_account_id), &call.item, call.minutes as f64, None).await?),
             None => None,
         };
         let cost = priced.as_ref().map(cost_of);
@@ -1230,8 +1335,8 @@ impl Gateway {
         let kept = db_of(ctx)?
             .execute(
                 "INSERT INTO ai_calls (sub_account_id, account_id, id, feature, agent_kind, agent_id, agent_name, principal_kind, principal_id, request_id, turn_key, reservation_id,
-                             kind, provider, model, seconds, cost_micros, cost_currency, account_cost_micros, at)
-       VALUES ($1, $2, $3, 'live-agents', 'live-ai-agent', $4, $5, $6, $7, $3, $3, $8, 'voice', 'voice-rooms', 'voice', $9, $10, $11, $12, to_timestamp($13 / 1000.0))
+                             kind, provider, model, seconds, cost_micros, cost_currency, account_cost_micros, at, item)
+       VALUES ($1, $2, $3, 'live-agents', 'live-ai-agent', $4, $5, $6, $7, $3, $3, $8, 'voice', 'voice-rooms', 'voice', $9, $10, $11, $12, to_timestamp($13 / 1000.0), $14)
        ON CONFLICT (account_id, id) DO NOTHING",
                 params![
                     &place.sub_account_id,
@@ -1246,7 +1351,8 @@ impl Gateway {
                     cost.as_ref().and_then(|c| c.get("amountMicros")).and_then(Value::as_i64),
                     cost.as_ref().and_then(|c| c.get("currency")).and_then(Value::as_str).map(str::to_owned),
                     priced.as_ref().map(|p| p.ours.amount_micros),
-                    ctx.now()
+                    ctx.now(),
+                    &call.item
                 ],
             )
             .await?;
@@ -1258,7 +1364,7 @@ impl Gateway {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cache_key(&self, ctx: &Ctx, place: &Place, request: &GatewayRequest, kind: &str, provider: &str, model: &str, own: bool) -> String {
+    fn cache_key(&self, ctx: &Ctx, place: &Place, request: &GatewayRequest, kind: &str, provider: &str, model: &str, thinking: Option<&str>, own: bool) -> String {
         let files: Vec<Value> = request
             .files
             .clone()
@@ -1274,6 +1380,7 @@ impl Gateway {
             if own { "own" } else { "ours" },
             provider,
             model,
+            thinking,
             kind,
             request.feature,
             serde_json::to_value(&request.messages).unwrap_or(Value::Null),
@@ -1296,8 +1403,8 @@ impl Gateway {
         let ours_micros = c.ours.and_then(|v| v.get("amountMicros")).and_then(Value::as_i64);
         db.query(
             "INSERT INTO ai_calls (sub_account_id, account_id, id, feature, agent_kind, agent_id, agent_name, principal_kind, principal_id, request_id, turn_id, turn_key, turn_open,
-                             reservation_id, kind, provider, model, region, own_key, cached, input_tokens, output_tokens, images, seconds, cost_micros, cost_currency, account_cost_micros, at, cached_input_tokens)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, to_timestamp($28 / 1000.0), $29)",
+                             reservation_id, kind, provider, model, region, own_key, cached, input_tokens, output_tokens, images, seconds, cost_micros, cost_currency, account_cost_micros, at, cached_input_tokens, item, waived)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, to_timestamp($28 / 1000.0), $29, $30, $31)",
             params![
                 place.sub_account_id.clone(),
                 &place.account_id,
@@ -1327,7 +1434,9 @@ impl Gateway {
                 cost_currency,
                 ours_micros,
                 ctx.now(),
-                c.cached_input_tokens
+                c.cached_input_tokens,
+                c.item.map(str::to_owned),
+                c.waived
             ],
         )
         .await?;
@@ -1358,29 +1467,39 @@ impl Gateway {
         Ok(())
     }
 
-    fn mark_failing(&self, ctx: &Ctx, place: &Place, own: &OwnKeyRow, reason: &str) {
+    fn mark_key(&self, ctx: &Ctx, place: &Place, own: &OwnKeyRow, refused: Option<&str>) {
         let tenant = ctx.tenant.clone();
         let place = place.clone();
         let own = own.clone();
-        let reason = reason.to_owned();
+        let refused = refused.map(str::to_owned);
         ctx.keep(Box::new(move |kept: Db| {
             Box::pin(async move {
+                let (was, status) = if refused.is_some() { ("working", "failing") } else { ("failing", "working") };
                 let changed_row = kept
                     .query(
-                        "UPDATE ai_own_keys SET status = 'failing', failure = $4, version = version + 1
-          WHERE sub_account_id = $1 AND account_id = $2 AND key_secret_id = $3 AND status = 'working' RETURNING version::text",
-                        params![&place.sub_account_id, &place.account_id, &own.key_secret_id, &reason],
+                        "UPDATE ai_own_keys SET status = $5, failure = $4, version = version + 1
+          WHERE sub_account_id = $1 AND account_id = $2 AND key_secret_id = $3 AND status = $6 RETURNING version::text",
+                        params![&place.sub_account_id, &place.account_id, &own.key_secret_id, refused.clone(), status, was],
                     )
                     .await?;
                 let Some(version) = changed_row.first().and_then(|r| r.str("version")) else { return Ok(()) };
                 let version: i64 = version.parse().unwrap_or(0);
-                let data = json!({ "provider": own.provider, "reason": reason, "attention": own_key_attention(&place.sub_account_id, &own.provider, &reason) });
-                let event = BusinessEventInput::new("ai.own-key.failing", data.as_object().cloned().unwrap_or_default());
+                let (data, why) = match &refused {
+                    Some(reason) => (
+                        json!({ "provider": own.provider, "reason": reason, "attention": own_key_attention(&place.sub_account_id, &own.provider, reason) }),
+                        format!("The provider refused this Sub-account's own {} key: {reason}", own.provider),
+                    ),
+                    None => (
+                        json!({ "provider": own.provider, "attentionResolved": own_key_attention_key(&place.sub_account_id) }),
+                        format!("The provider takes this Sub-account's own {} key again", own.provider),
+                    ),
+                };
+                let event = BusinessEventInput::new(format!("ai.own-key.{status}"), data.as_object().cloned().unwrap_or_default());
                 let line = ChangeLine::new(
                     OWN_KEY_KIND,
                     place.sub_account_id.clone(),
-                    json!({ "provider": own.provider, "status": "working" }).as_object().cloned(),
-                    json!({ "provider": own.provider, "status": "failing", "failure": reason }).as_object().cloned(),
+                    json!({ "provider": own.provider, "status": was }).as_object().cloned(),
+                    json!({ "provider": own.provider, "status": status, "failure": refused }).as_object().cloned(),
                     Some(version - 1),
                     version,
                 );
@@ -1392,7 +1511,7 @@ impl Gateway {
                         action_class: Some(ActionClass::Irreversible),
                         lines: vec![line],
                         events: vec![event],
-                        reason: Some(format!("The provider refused this Sub-account's own {} key: {}", own.provider, reason)),
+                        reason: Some(why),
                         entry_id: None,
                         undo_of: None,
                         needs: Vec::new(),
@@ -1415,10 +1534,6 @@ enum Attempt {
 fn ends_with_stop(text: &str) -> String {
     let trimmed = text.strip_suffix('.').or_else(|| text.strip_suffix('!')).unwrap_or(text);
     format!("{trimmed}.")
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn own_key_attention(sub_account_id: &str, provider: &str, reason: &str) -> Value {

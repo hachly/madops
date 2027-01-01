@@ -11,15 +11,11 @@ use serde_json::{Value, json};
 
 use crate::common::money_f;
 use crate::store::Obj;
+use madops_base::json::str_in as text;
 
 pub const CODE_HOURS: i64 = 24;
-pub const AUTHENTICATION_DAYS: i64 = 7;
 pub const SCORE_APPEAL_DAYS: i64 = 45;
 pub const IDENTITY_APPEAL_DAYS: i64 = 45;
-
-fn text<'a>(d: &'a JsonObject, key: &str) -> Option<&'a str> {
-    d.get(key).and_then(Value::as_str)
-}
 
 fn inner<'a>(d: &'a JsonObject, key: &str) -> Option<&'a JsonObject> {
     d.get(key).and_then(Value::as_object)
@@ -71,11 +67,11 @@ pub fn limits_of(type_: &str, score: Option<f64>, russell_3000: bool) -> Value {
 
 fn feedback_entry(code: &str) -> Option<Value> {
     let (code, field, message) = match code {
-        "TAX_ID" => ("tax-id", Some("taxId"), "The tax id does not match the legal name on record. Enter the legal name and tax id exactly as the tax authority's letter shows them (in the US, the IRS CP575 or 147C letter), then resubmit."),
-        "STOCK_SYMBOL" => ("stock-symbol", Some("stock"), "The stock exchange and ticker could not be matched to this business. Check them as the exchange lists the company, or register it as a private company if it is not listed."),
-        "NONPROFIT" => ("nonprofit", Some("entityType"), "No tax-exempt (501(c)) status was found for this tax id. Register as a non-profit only with that status; otherwise choose the business's real legal form."),
-        "GOVERNMENT_ENTITY" => ("government-entity", Some("entityType"), "The business could not be confirmed as a government body. Choose its real legal form, or appeal with proof that it is one."),
-        "OTHERS" => ("other", None, "The carriers could not verify the business from its details. Check that the legal name, address and website match public records, then resubmit, or appeal if they already do."),
+        "TAX_ID" => ("tax-id", Some("taxId"), "The tax number does not match the legal name: enter both exactly as the tax office's letter shows them (in the US, IRS letter CP575 or 147C)."),
+        "STOCK_SYMBOL" => ("stock-symbol", Some("stock"), "The stock exchange and ticker do not match this business: enter them as the exchange lists it, or turn off the stock listing."),
+        "NONPROFIT" => ("nonprofit", Some("entityType"), "No tax-exempt (501(c)) status was found for this tax number: choose the business's real legal form."),
+        "GOVERNMENT_ENTITY" => ("government-entity", Some("entityType"), "The business could not be confirmed as a government body: choose its real legal form, or ask the carriers to look again with proof."),
+        "OTHERS" => ("other", None, "The carriers could not match the business to public records: enter its legal name, address and website exactly as they appear there."),
         _ => return None,
     };
     Some(json!({ "code": code, "field": field, "message": message }))
@@ -162,7 +158,7 @@ fn status_of(d: &JsonObject, f: &BrandFacts, confirms: &str) -> Option<String> {
 
 fn reason_of(status: Option<&str>, f: &BrandFacts, feedback: &[Value], given: Option<&str>) -> Option<String> {
     if status == Some("suspended") {
-        return Some("The carriers suspended this brand for a possible breach of their registration rules. Its texts stop; only the carrier’s support can lift it, so contact support.".into());
+        return Some("The carriers stopped your texts to US numbers for a possible breach of their rules: contact support to have it lifted.".into());
     }
     if status != Some("rejected") {
         return None;
@@ -176,11 +172,12 @@ fn reason_of(status: Option<&str>, f: &BrandFacts, feedback: &[Value], given: Op
         }
     }
     let said = seen.join(" ");
-    let plain = if !feedback.is_empty() {
-        "The carriers could not verify the business from the details it gave. Fix what they found, then resubmit.".to_owned()
+    let found: Vec<&str> = feedback.iter().filter_map(|f| f.get("message").and_then(Value::as_str)).collect();
+    let plain = if !found.is_empty() {
+        found.join(" ")
     } else {
         let given = if said.is_empty() { given } else { None };
-        given.map(str::to_owned).unwrap_or_else(|| "The carriers did not register the brand. Check that its legal name, tax number, address and website match public records, then resubmit.".to_owned())
+        given.map(str::to_owned).unwrap_or_else(|| "The carriers could not register the business: check that its legal name, tax number, address and website match public records.".to_owned())
     };
     Some(with_details(&plain, Some(&said)))
 }

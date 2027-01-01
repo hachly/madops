@@ -20,17 +20,11 @@ pub mod reselling;
 use madops_base::tool::Tool;
 use madops_base::{Module, Platform};
 use serde_json::Value;
-
-pub fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
+pub use madops_base::json::str_of as text;
+pub use madops_base::json::strings_of as texts;
 
 pub fn given(input: &Value, key: &str) -> bool {
     input.get(key).is_some()
-}
-
-pub fn texts(input: &Value, key: &str) -> Vec<String> {
-    input.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
 pub use crate::store::unique;

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { CommandMenu, TooltipProvider, shortcutLabel } from '@mados/ui';
+import { Button, CommandMenu, EmptyState, TooltipProvider, shortcutLabel } from '@mados/ui';
 import { Outlet, useMatches, useNavigate, useParams, useRouterState } from '@tanstack/react-router';
-import { Building2, CheckCheck, LogOut, Moon, Sparkles, Sun } from 'lucide-react';
+import { Boxes, Building2, CheckCheck, LogOut, Moon, Pause, Sparkles, Sun } from 'lucide-react';
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { ApiProvider, useApi, useOptionalApi, useSession, useToolQuery } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
@@ -16,26 +16,30 @@ import type { MessageKey } from '../i18n/translator.ts';
 import { keywords } from '../i18n/translator.ts';
 import { AnnouncementBanners } from '../account/announcement-banners.tsx';
 import { ConfirmEmailBanner } from '../account/confirm-email-banner.tsx';
+import { useOfferedApps } from '../account/offered-apps.tsx';
+import { OfferBanner } from '../account/offer-banner.tsx';
 import { areaCommands, areaShellParts } from '../areas/index.ts';
 import { useShownCommands, useShownSections } from '../areas/shown-sections.tsx';
 import { settingsSectionText } from '../pages/settings-page.tsx';
-import { routeOfKind } from '../records/routes.ts';
+import { pageOfKind } from '../records/routes.ts';
 import { readRecentRecords } from '../records/recent.ts';
-import { isModuleId, moduleIcons, moduleIds, moduleText, type LayoutEntries } from '../menu.ts';
+import { isModuleId, moduleIcons, moduleIds, moduleText, PREVIEW_SUB_ACCOUNT, type LayoutEntries } from '../menu.ts';
 import { pageKeyAt } from './menu-pages.ts';
 import { touchRecentPage } from './recent-pages.ts';
 import { AssistantOpener, AssistantPanel, type AboutChip, type OpenAssistantOptions } from './assistant-panel.tsx';
 import { iconOfKind, useRecordSearch, type ShellCommand } from './commands.ts';
 import { AccountScope, BootRead, touchRecent, useMenuCollapsed, useStaff } from './scope.tsx';
-import { IfMay } from '../shared/may.tsx';
+import { InBusinessZone } from '../shared/in-business-zone.tsx';
+import { IfMay, mayShow, useMay } from '../shared/may.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
+import { useCustomObjects } from './custom-objects.tsx';
 import { deviceIsApple, SHORTCUTS, shortcutFor } from './shortcuts.ts';
 import { ScriptSlotBar, ScriptsProvider } from '../extensions/host.tsx';
 import { BrandCss } from './brand-css.tsx';
 import { BrandLook } from './brand-look.tsx';
 import { MenuSearch, ShellFrame, useFrameMenu, useWideMenu } from './frame.tsx';
 import { LiveUpdates } from './live-updates.tsx';
-import { ParkedFromBoot } from './parked.tsx';
+import { AllowedPage, ParkedFromBoot, SwitchedOffPage, useSwitchedOff } from './parked.tsx';
 import { PreferencesSync } from './preferences-sync.tsx';
 import { shownTheme } from '../preferences.ts';
 import { ModuleTabs } from './module-tabs.tsx';
@@ -43,11 +47,12 @@ import { ModuleCrumb, menuLinkPath, SubAccountMenu, type BrandMenu, type MenuPin
 import { SubAccountSwitcher } from './switcher.tsx';
 import { ShellSlotsProvider } from './slots.tsx';
 import { ToastProvider, useToast } from './toasts.tsx';
+import { UndoAheadProvider } from '../shared/undo-ahead.tsx';
 import { TopBar } from './top-bar.tsx';
 import { WalletBalance } from './wallet-balance.tsx';
 
 export const kindText = (kind: string): MessageKey =>
-  (['contact', 'company', 'opportunity', 'task', 'project'].includes(kind) ? `shell.kind.${kind}` : 'shell.kind.record') as MessageKey;
+  (['contact', 'company', 'opportunity', 'task', 'project', 'product', 'ticket', 'prospect'].includes(kind) ? `shell.kind.${kind}` : 'shell.kind.record') as MessageKey;
 
 function BrandLayout({ children }: { children: (collapsed: boolean, menu: BrandMenu | undefined, layout: LayoutEntries | null | undefined, pins: MenuPins, edit: MenuEdit) => ReactNode }) {
   const api = useApi();
@@ -57,7 +62,8 @@ function BrandLayout({ children }: { children: (collapsed: boolean, menu: BrandM
   const menu = boot.data?.menu?.ok ? boot.data.menu.data : undefined;
   const layout = useToolQuery('menu.layout.get', {});
   const pinned = useToolQuery('menu.pins.get', {});
-  const current = pinned.data?.pins;
+  const saved = pinned.data?.pins;
+  const current = useMemo(() => saved && [...new Set(saved.map((key) => (key === 'p.objects' ? 'custom-objects' : key)))], [saved]);
   const toggle = useCallback(
     (key: string) => {
       const was = current ?? [];
@@ -100,29 +106,140 @@ function LayoutsProbe({ onResult }: { onResult: (layouts: EditLayouts) => void }
   return null;
 }
 
-function ClientPlanRecoveryRoute() {
+const HELPS = ['billing.get', 'accounts.reopen'];
+
+function StoppedPage({ title }: { title: string }) {
+  const { t } = useApp();
+  const { setSession } = useSession();
+  const navigate = useNavigate();
+  const may = useToolQuery('session.get', { tools: HELPS });
+  const helps = may.data !== undefined && may.data.may.length > 0;
+  useEffect(() => {
+    if (helps) void navigate({ to: '/agency', replace: true });
+  }, [helps, navigate]);
+  if (may.loading || helps) return null;
+  return (
+    <main className="flex min-h-dvh items-center justify-center">
+      <EmptyState
+        size="page"
+        icon={Pause}
+        title={title}
+        action={
+          <Button
+            variant="ghost"
+            onClick={() => {
+              void navigate({ to: '/sign-in' });
+              setSession(null);
+            }}
+          >
+            {t('shell.account.signOut')}
+          </Button>
+        }
+        data-testid="stopped-page"
+      />
+    </main>
+  );
+}
+
+function StandingGate({ children }: { children: ReactNode }) {
+  const { t } = useApp();
   const api = useApi();
   const boot = useBoot();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: state => state.location.pathname });
   const billingPath = `/s/${api.subAccountId}/settings/billing`;
-  const recovery = useToolQuery('client-plans.subscription.get', boot.error?.code === 'forbidden' && pathname !== billingPath ? {} : null);
+  const standing = boot.error?.body.standing?.kind;
+  const paused = standing === 'sub-account-paused';
+  const recovery = useToolQuery('client-plans.subscription.get', paused ? {} : null);
   const subscription = recovery.data?.subscription;
-  const recoverable = Boolean(subscription?.restartSubscriptionId && (subscription.status === 'ended' || subscription.status === 'awaiting-payment'));
+  const recoverable = Boolean(subscription?.restartSubscriptionId && ['ended', 'awaiting-payment', 'past-due'].includes(subscription.status));
   useEffect(() => {
     if (recoverable && pathname !== billingPath) void navigate({ href: billingPath, replace: true });
   }, [recoverable, pathname, billingPath, navigate]);
-  return null;
+  const { refresh, loading } = boot;
+  useEffect(() => {
+    if (loading) void refresh();
+  }, [loading, refresh]);
+  useEffect(() => {
+    if (standing === undefined) return;
+    const check = () => {
+      if (!document.hidden) void refresh();
+    };
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [standing, refresh]);
+  const restarted = paused && subscription !== undefined && subscription !== null && !recoverable;
+  useEffect(() => {
+    if (restarted) void refresh();
+  }, [restarted, refresh]);
+  if (standing !== undefined && !paused) {
+    return (
+      <BrandLook>
+        <AccountScope>
+          <StoppedPage title={standing === 'account-closed' ? t('account.close.done') : standing === 'account-suspended' ? t('account.billing.standing.suspended') : (boot.error?.message ?? '')} />
+        </AccountScope>
+      </BrandLook>
+    );
+  }
+  if (!paused || (recoverable && pathname === billingPath)) return children;
+  if (recovery.loading || recoverable) return null;
+  return (
+    <BrandLook>
+      <PausedPage />
+    </BrandLook>
+  );
+}
+
+function PausedPage() {
+  const { t, brand } = useApp();
+  const { session, setSession } = useSession();
+  const { subAccountId } = useParams({ from: '/s/$subAccountId' });
+  const navigate = useNavigate();
+  const others = session?.subAccounts.filter((sub) => sub.id !== subAccountId) ?? [];
+  const name = session?.subAccounts.find((sub) => sub.id === subAccountId)?.name ?? '';
+  return (
+    <main className="flex min-h-dvh items-center justify-center">
+      <EmptyState
+        size="page"
+        icon={Pause}
+        title={t('shell.paused.title', { name })}
+        description={t('shell.paused.ask', { brand: session?.brand?.name ?? brand.name })}
+        action={
+          <div className="flex flex-col items-center gap-2">
+            {others.map((sub) => (
+              <Button key={sub.id} variant="secondary" onClick={() => void navigate({ to: '/s/$subAccountId/$module', params: { subAccountId: sub.id, module: 'home' } })}>
+                {t('shell.command.switchTo', { name: sub.name })}
+              </Button>
+            ))}
+            <Button
+              variant="ghost"
+              onClick={() => {
+                void navigate({ to: '/sign-in' });
+                setSession(null);
+              }}
+            >
+              {t('shell.account.signOut')}
+            </Button>
+          </div>
+        }
+        data-testid="paused-page"
+      />
+    </main>
+  );
 }
 
 export function AppShell() {
   const { session } = useSession();
   const { subAccountId } = useParams({ from: '/s/$subAccountId' });
   const subAccount = session?.subAccounts.find((sub) => sub.id === subAccountId) ?? null;
-  if (session && subAccount && subAccount.otherBrand !== false) {
+  if (session && subAccountId !== PREVIEW_SUB_ACCOUNT && subAccount?.otherBrand !== false) {
     return (
       <ApiProvider session={session} subAccountId={null}>
-        <WorkspaceDestination key={subAccount.id} business={subAccount} />
+        <WorkspaceDestination key={subAccountId} subAccountId={subAccountId} />
       </ApiProvider>
     );
   }
@@ -132,20 +249,23 @@ export function AppShell() {
         <ApiProvider session={session} subAccountId={subAccount.id}>
           <ToastProvider>
             <BootRead syncSession />
-            <ClientPlanRecoveryRoute />
             <AccountScope>
               <BootRead />
             </AccountScope>
-            <PreferencesSync />
+            <PreferencesSync key={subAccount.id} />
             <LiveUpdates />
             <BrandCss />
             <ShellSlotsProvider>
-              <ScriptsProvider>
-                <BrandLayout>{(collapsed, menu, layout, pins, edit) => <ParkedFromBoot><Frame brandCollapsed={collapsed} brandMenu={menu} layout={layout} pins={pins} edit={edit} /></ParkedFromBoot>}</BrandLayout>
-              </ScriptsProvider>
-              {areaShellParts.map((Part, i) => (
-                <Part key={i} />
-              ))}
+              <UndoAheadProvider>
+                <StandingGate>
+                  <ScriptsProvider>
+                    <BrandLayout>{(collapsed, menu, layout, pins, edit) => <ParkedFromBoot><Frame brandCollapsed={collapsed} brandMenu={menu} layout={layout} pins={pins} edit={edit} /></ParkedFromBoot>}</BrandLayout>
+                  </ScriptsProvider>
+                  {areaShellParts.map((Part, i) => (
+                    <Part key={i} />
+                  ))}
+                </StandingGate>
+              </UndoAheadProvider>
             </ShellSlotsProvider>
           </ToastProvider>
         </ApiProvider>
@@ -157,6 +277,9 @@ export function AppShell() {
     </TooltipProvider>
   );
 }
+
+const BUSINESS_CLOCK: ReadonlySet<string> = new Set(['marketing', 'memberships', 'opportunities', 'payments', 'reporting', 'reputation', 'sites', 'tasks']);
+const ASSISTANT = ['assistant.messages.send'] as const;
 
 function Frame({ brandCollapsed, brandMenu, layout, pins, edit }: { brandCollapsed: boolean; brandMenu?: BrandMenu | undefined; layout?: LayoutEntries | null | undefined; pins?: MenuPins; edit?: MenuEdit }) {
   const { t, brand } = useApp();
@@ -175,24 +298,35 @@ function Frame({ brandCollapsed, brandMenu, layout, pins, edit }: { brandCollaps
   const searchMenu = useRef<SearchControl>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [firstRun, setFirstRun] = useState(false);
-  const [prompt, setPrompt] = useState<{ text: string; at: number; about?: readonly AboutChip[] } | null>(null);
+  const [prompt, setPrompt] = useState<{ text: string; at: number; about?: readonly AboutChip[]; chatId?: string } | null>(null);
   useEffect(() => {
     if (assistantOpen) return;
     setPrompt(null);
     setFirstRun(false);
   }, [assistantOpen]);
+  const { may, probe: assistantProbe } = useMay(ASSISTANT);
+  const assists = may === undefined || mayShow(may, ASSISTANT[0]);
   const openAssistant = useCallback((options?: OpenAssistantOptions) => {
     setFirstRun(options?.firstRun === true);
-    setPrompt(options?.prompt || options?.about?.length ? { text: options.prompt ?? '', at: Date.now(), ...(options.about ? { about: options.about } : {}) } : null);
+    setPrompt(options?.prompt || options?.about?.length || options?.chatId ? { text: options.prompt ?? '', at: Date.now(), ...(options.about ? { about: options.about } : {}), ...(options.chatId ? { chatId: options.chatId } : {}) } : null);
     setAssistantOpen(true);
   }, []);
+  const askedChat = new URLSearchParams(search).get('assistant');
+  useEffect(() => {
+    if (!askedChat) return;
+    if (assists) openAssistant({ chatId: askedChat });
+    void navigate({ to: '/s/$subAccountId/$module', params: { subAccountId, module: 'home' }, replace: true });
+  }, [askedChat]);
   const [collapsed, setCollapsed] = useMenuCollapsed(session?.userId ?? null, brandCollapsed);
+  const off = useSwitchedOff()(path + search);
+  const page = off !== null ? <SwitchedOffPage feature={off} /> : api ? <AllowedPage path={path} search={search}>{BUSINESS_CLOCK.has(module) ? <InBusinessZone><Outlet /></InBusinessZone> : <Outlet />}</AllowedPage> : <Outlet />;
   const frame = useFrameMenu(collapsed, setCollapsed);
   const wide = useWideMenu();
 
   const offMenu = current ? undefined : areaCommands.find((c) => c.path === module);
   const framedLink = module === 'link' ? brandMenu?.items.find((item) => item.link && menuLinkPath(item.key) === path) : undefined;
-  const screen = current ? t(moduleText(current).name) : framedLink ? framedLink.label : offMenu ? t(offMenu.label) : '';
+  const { here: objectHere, probe: objectProbe } = useCustomObjects(path, search);
+  const screen = current ? t(moduleText(current).name) : framedLink ? framedLink.label : offMenu ? (objectHere?.plural ?? t(offMenu.label)) : '';
   const moduleRow = screen !== '' && current !== 'settings';
 
   const framePages = useMemo(() => (current && moduleRow ? [screen, ...areaCommands.filter((c) => c.path.split(/[/?]/)[0] === current || c.tabOf === current).map((c) => t(c.label))] : []), [current, moduleRow, screen, t]);
@@ -216,11 +350,11 @@ function Frame({ brandCollapsed, brandMenu, layout, pins, edit }: { brandCollaps
       if (!action) return;
       event.preventDefault();
       if (action === 'search') searchMenu.current?.toggle();
-      else setAssistantOpen((open) => !open);
+      else if (assists) setAssistantOpen((open) => !open);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [apple]);
+  }, [apple, assists]);
 
   const signOut = () => {
     void navigate({ to: '/sign-in' });
@@ -229,12 +363,9 @@ function Frame({ brandCollapsed, brandMenu, layout, pins, edit }: { brandCollaps
   const switchTo = (id: string) => void navigate({ to: '/s/$subAccountId/$module', params: { subAccountId: id, module: current ?? 'home' } });
 
   return (
-    <>
-      {focused ? (
-        <AssistantOpener.Provider value={openAssistant}>
-          <Outlet />
-        </AssistantOpener.Provider>
-      ) : (
+    <AssistantOpener.Provider value={assists ? openAssistant : null}>
+      {api ? assistantProbe : null}
+      {focused ? page : (
       <ShellFrame
         state={frame}
         menuLabel={t('nav.label')}
@@ -250,7 +381,7 @@ function Frame({ brandCollapsed, brandMenu, layout, pins, edit }: { brandCollaps
             current={current}
             path={path}
             search={search}
-            {...(subAccount ? { onAssistant: () => setAssistantOpen((open) => !open) } : {})}
+            {...(subAccount && assists ? { onAssistant: () => setAssistantOpen((open) => !open) } : {})}
             settingsInMenu={wide && !frame.collapsed}
             brandMenu={brandMenu}
             layout={layout}
@@ -278,26 +409,26 @@ function Frame({ brandCollapsed, brandMenu, layout, pins, edit }: { brandCollaps
             apple={apple}
             assistantOpen={assistantOpen}
             onSearch={() => searchMenu.current?.open()}
-            onAssistant={() => setAssistantOpen((open) => !open)}
+            {...(assists ? { onAssistant: () => setAssistantOpen((open) => !open) } : {})}
             onToggleMenu={frame.toggle}
             {...(api && subAccount ? { extra: <WalletBalance subAccountId={subAccount.id} /> } : {})}
             hideModuleRowOnPhone={openThread}
             title={moduleRow ? undefined : screen}
-            below={moduleRow ? <ModuleTabs subAccountId={subAccountId} module={current} title={screen} {...(api && current ? { lead: <ModuleCrumb subAccountId={subAccountId} module={current} layout={layout} title={screen} /> } : {})} /> : null}
+            below={moduleRow ? <ModuleTabs subAccountId={subAccountId} module={current} title={screen} {...(api && current ? { lead: <ModuleCrumb subAccountId={subAccountId} module={current} brandMenu={brandMenu} layout={layout} title={screen} /> } : {})} /> : null}
           />
         }
-        panel={assistantOpen ? <AssistantPanel key={firstRun ? 'setup' : 'chat'} screen={screen} firstRun={firstRun} {...(prompt ? { prompt } : {})} onClose={() => { setAssistantOpen(false); setFirstRun(false); setPrompt(null); }} /> : null}
+        panel={assistantOpen && assists ? <AssistantPanel key={firstRun ? 'setup' : 'chat'} screen={screen} firstRun={firstRun} {...(prompt ? { prompt } : {})} onClose={() => { setAssistantOpen(false); setFirstRun(false); setPrompt(null); }} /> : null}
       >
+        {api && module === 'objects' ? objectProbe : null}
         {api ? <ScriptSlotBar /> : null}
         {api ? <ConfirmEmailBanner /> : null}
+        {api ? <OfferBanner /> : null}
         {api ? <AnnouncementBanners subAccountId={subAccountId} /> : null}
-        <AssistantOpener.Provider value={openAssistant}>
-          <Outlet />
-        </AssistantOpener.Provider>
+        {page}
       </ShellFrame>
       )}
-      <WorkspaceCommands ref={searchMenu} switchTo={switchTo} signOut={signOut} openAssistant={openAssistant} showAssistant={() => setAssistantOpen(true)} />
-    </>
+      <WorkspaceCommands ref={searchMenu} switchTo={switchTo} signOut={signOut} {...(assists ? { openAssistant, showAssistant: () => setAssistantOpen(true) } : {})} />
+    </AssistantOpener.Provider>
   );
 }
 
@@ -310,8 +441,8 @@ function WorkspaceCommands({ ref, switchTo, signOut, openAssistant, showAssistan
   ref: Ref<SearchControl>;
   switchTo: (id: string) => void;
   signOut: () => void;
-  openAssistant: (options: OpenAssistantOptions) => void;
-  showAssistant: () => void;
+  openAssistant?: (options: OpenAssistantOptions) => void;
+  showAssistant?: () => void;
 }) {
   const { t, prefs, setPrefs } = useApp();
   const { subAccountId } = useParams({ from: '/s/$subAccountId' });
@@ -324,27 +455,31 @@ function WorkspaceCommands({ ref, switchTo, signOut, openAssistant, showAssistan
     toggle: () => setSearchOpen((open) => !open),
   }), []);
   const { staff, probe } = useStaff();
-  const { shown: sections, probe: mayProbe } = useShownSections();
+  const { shown: allowed, probe: mayProbe } = useShownSections();
+  const { offers, probe: offerProbe } = useOfferedApps(api !== null && searchOpen);
   const { shown: shownCommands, probe: commandsProbe } = useShownCommands();
+  const { objects, probe: objectsProbe } = useCustomObjects();
+  const switchedOff = useSwitchedOff();
 
   const commands = useMemo<ShellCommand[]>(() => {
     if (!searchOpen) return [];
+    const sections = allowed.filter((s) => offers(s.id));
     const go = (href: string) => () => void navigate({ href });
     const actions: ShellCommand[] = [
-      ...(staff === true && !isSingleBusiness(session) ? [{ id: 'action-agency', label: t('shell.subAccount.agency'), keywords: keywords(t('shell.command.agency.keywords')), icon: Building2, run: go('/agency') }] : []),
+      ...(staff === true && !isSingleBusiness(session) ? [{ id: 'action-agency', label: session?.account?.name ?? t('shell.subAccount.agency'), keywords: keywords(t('shell.command.agency.keywords')), icon: Building2, run: go('/agency') }] : []),
       ...(session?.subAccounts ?? [])
         .filter((sub) => sub.id !== subAccountId)
         .map((sub) => ({ id: `switch-${sub.id}`, label: t('shell.command.switchTo', { name: sub.name }), keywords: [sub.name], icon: Building2, run: () => switchTo(sub.id) })),
       { id: 'action-theme', label: shownTheme(prefs.theme) === 'dark' ? t('shell.command.light') : t('shell.command.dark'), keywords: keywords(t('shell.command.theme.keywords')), icon: shownTheme(prefs.theme) === 'dark' ? Sun : Moon, run: () => setPrefs({ theme: shownTheme(prefs.theme) === 'dark' ? 'light' : 'dark' }) },
       { id: 'approvals', label: t('approvals.title'), keywords: keywords(t('approvals.keywords')), icon: CheckCheck, run: go(`/s/${subAccountId}/approvals`) },
-      { id: 'action-assistant', label: t('shell.assistant.label'), keywords: ['ai', 'ask'], icon: Sparkles, run: showAssistant },
-      ...(session ? [{ id: 'action-sign-out', label: t('shell.account.signOut'), keywords: ['log out', 'logout'], icon: LogOut, run: signOut }] : []),
+      ...(showAssistant ? [{ id: 'action-assistant', label: t('shell.assistant.label'), keywords: keywords(t('shell.assistant.keywords')), icon: Sparkles, run: showAssistant }] : []),
+      ...(session ? [{ id: 'action-sign-out', label: t('shell.account.signOut'), keywords: keywords(t('shell.account.signOut.keywords')), icon: LogOut, run: signOut }] : []),
     ];
     const pages = t('shell.search.section.pages');
     const settings = t('shell.search.section.settings');
     const actionsSection = t('shell.search.section.actions');
     return [
-      ...moduleIds.map((module) => ({
+      ...moduleIds.filter((module) => switchedOff(module) === null).map((module) => ({
         section: pages,
         id: module,
         label: t(moduleText(module).name),
@@ -364,6 +499,15 @@ function WorkspaceCommands({ ref, switchTo, signOut, openAssistant, showAssistan
           run: go(`/s/${subAccountId}/${c.path}`),
         };
       }),
+      ...objects.map((o) => ({
+        section: pages,
+        id: `object-${o.id}`,
+        label: o.plural,
+        keywords: [o.singular, o.key],
+        icon: Boxes,
+        hint: t('crm.objects.title'),
+        run: () => void navigate({ to: '/s/$subAccountId/objects', params: { subAccountId }, search: { object: o.key } }),
+      })),
       ...sections.flatMap((s) =>
         s.home !== undefined && areaCommands.some((c) => c.path === s.home && t(c.label) === t(settingsSectionText(s.id).name))
           ? []
@@ -380,14 +524,16 @@ function WorkspaceCommands({ ref, switchTo, signOut, openAssistant, showAssistan
       ),
       ...actions.map((a) => ({ ...a, section: actionsSection })),
     ];
-  }, [searchOpen, t, staff, sections, shownCommands, api, session, subAccountId, prefs.theme, setPrefs, navigate, switchTo, showAssistant, signOut]);
+  }, [searchOpen, t, staff, allowed, offers, shownCommands, objects, switchedOff, api, session, subAccountId, prefs.theme, setPrefs, navigate, switchTo, showAssistant, signOut]);
 
   return (
     <>
       {api && searchOpen ? probe : null}
       {api && searchOpen ? mayProbe : null}
+      {offerProbe}
       {api && searchOpen ? commandsProbe : null}
-      <WorkspaceSearch searchOpen={searchOpen} setSearchOpen={setSearchOpen} commands={commands} openAssistant={openAssistant} />
+      {api && searchOpen ? objectsProbe : null}
+      <WorkspaceSearch searchOpen={searchOpen} setSearchOpen={setSearchOpen} commands={commands} {...(openAssistant ? { openAssistant } : {})} />
     </>
   );
 }
@@ -396,7 +542,7 @@ function WorkspaceSearch({ searchOpen, setSearchOpen, commands, openAssistant }:
   searchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
   commands: ShellCommand[];
-  openAssistant: (options: OpenAssistantOptions) => void;
+  openAssistant?: (options: OpenAssistantOptions) => void;
 }) {
   const { t } = useApp();
   const { subAccountId } = useParams({ from: '/s/$subAccountId' });
@@ -408,14 +554,14 @@ function WorkspaceSearch({ searchOpen, setSearchOpen, commands, openAssistant }:
   const found = useMemo<ShellCommand[]>(
     () =>
       records.hits.flatMap((hit) => {
-        const route = routeOfKind(hit.kind);
+        const route = pageOfKind(hit.kind);
         if (!route) return [];
         return [
           {
             section: t('shell.search.section.records'),
             id: `record-${hit.id}`,
             label: hit.name || t('shell.kind.unnamed'),
-            ...(hit.snippet ? { keywords: [hit.snippet] } : {}),
+            ...(hit.snippet || hit.about ? { detail: hit.snippet || hit.about || '' } : {}),
             icon: iconOfKind(hit.kind),
             hint: t(kindText(hit.kind)),
             run: () => void navigate({ href: route.replace('$subAccountId', subAccountId).replace('$recordId', hit.id) }),
@@ -426,14 +572,14 @@ function WorkspaceSearch({ searchOpen, setSearchOpen, commands, openAssistant }:
   );
 
   const askAbout = useCallback(
-    (q: string): ShellCommand[] => [{ id: 'ask-assistant', section: t('shell.search.section.ask'), label: t('shell.search.ask'), icon: Sparkles, run: () => openAssistant({ prompt: q }) }],
+    (q: string): ShellCommand[] => [{ id: 'ask-assistant', section: t('shell.search.section.ask'), label: t('shell.search.ask'), icon: Sparkles, run: () => openAssistant?.({ prompt: q }) }],
     [t, openAssistant],
   );
 
   const recent = useMemo<ShellCommand[]>(() => {
     if (!searchOpen || !session || !subAccountId) return [];
     return readRecentRecords(session.userId, subAccountId).flatMap((r) => {
-      const route = routeOfKind(r.kind);
+      const route = pageOfKind(r.kind);
       if (!route) return [];
       return [{ section: t('shell.search.section.recent'), id: `recent-${r.id}`, label: r.name, icon: iconOfKind(r.kind), hint: t(kindText(r.kind)), run: () => void navigate({ href: route.replace('$subAccountId', subAccountId).replace('$recordId', r.id) }) }];
     });
@@ -451,7 +597,7 @@ function WorkspaceSearch({ searchOpen, setSearchOpen, commands, openAssistant }:
       searching={records.searching}
       onQueryChange={setQuery}
       onSelect={(item) => item.run()}
-      {...(subAccount ? { extra: askAbout } : {})}
+      {...(subAccount && openAssistant ? { extra: askAbout } : {})}
       text={{
         title: t('shell.search.title'),
         placeholder: t('shell.search.title'),

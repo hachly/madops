@@ -4,12 +4,13 @@
 
 use async_trait::async_trait;
 use madops_base::error::Error;
+use madops_base::front::log::report_error;
 use madops_base::js::encode_uri_component;
 use madops_base::seams::declared::{
-    Done,
+    Done, Nothing,
     conversations::{
         ChannelError, ChannelMedia, ChannelPost, ChannelProfile, ChannelProvider, ChannelSignIn, ConnectOptions, ConnectResult, HideComment,
-        MediaAsk, PostAsk, ProfileAsk, TemplateAsk, TemplateReviewed,
+        MediaAsk, PostAsk, ProfileAsk, ReactAsk, TemplateAsk, TemplateReviewed,
     },
 };
 use madops_base::seams::networks::{Answer, cut, str};
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use super::{
     Channel,
     graph::{Request, error, failure},
-    label, valid_id,
+    digits, label, valid_id,
 };
 
 pub fn matches_domain(host: &str, domain: &str) -> bool {
@@ -86,6 +87,38 @@ impl Channel {
             return Err(fail(if e.revoked() { "190".into() } else { e.code_text() }, e.said));
         }
         Ok(json!({"success":true}))
+    }
+
+    async fn give_reaction(&self, r: &ReactAsk) -> Result<Done<Nothing>, Error> {
+        let name = label(self.name);
+        let Some(key) = r.key.as_deref().filter(|s| !s.is_empty()) else {
+            return Ok(Done::refused(format!("{name} has no sign-in for this account here; reconnect it.")));
+        };
+        let req = if self.name == "whatsapp" {
+            Request::post(format!("/{}/messages", encode_uri_component(&r.account))).json(json!({
+                "messaging_product": "whatsapp", "recipient_type": "individual", "to": digits(&r.person), "type": "reaction",
+                "reaction": { "message_id": r.message_id, "emoji": r.emoji.as_deref().unwrap_or_default() },
+                "biz_opaque_callback_data": r.reference,
+            }))
+        } else {
+            let mut payload = json!({ "message_id": r.message_id });
+            if let Some(emoji) = &r.emoji {
+                payload["reaction"] = json!(if self.name == "instagram" && emoji.trim_end_matches('\u{fe0f}') == "\u{2764}" { "love" } else { emoji });
+            }
+            Request::post("/me/messages").json(json!({ "recipient": { "id": r.person }, "sender_action": if r.emoji.is_some() { "react" } else { "unreact" }, "payload": payload }))
+        };
+        let answer = self.meta.request(req.within(9_000), key).await.map_err(error)?;
+        let Some(e) = failure(&answer) else { return Ok(Done::Ok(Nothing {})) };
+        if e.status >= 500 || matches!(e.code, Some(1.0 | 2.0)) {
+            return Err(Error::other(e.said));
+        }
+        Ok(Done::refused(match &r.emoji {
+            _ if e.role_lost() => "The person who connected this Page no longer has a role on it. Somebody who has one has to connect it.".to_owned(),
+            _ if e.revoked() => format!("{name} no longer accepts this account's sign-in; reconnect it."),
+            _ if e.limited() || e.app_limited() => format!("{name} takes no more just now. Try again in a while."),
+            Some(emoji) => format!("{name} did not take {emoji}: {}", e.said),
+            None => format!("{name} did not take the reaction back: {}", e.said),
+        }))
     }
 
     async fn profile_fields(&self, id: &str, token: &str, fields: &str) -> Result<Answer, Error> {
@@ -190,7 +223,7 @@ impl Channel {
 impl ChannelProvider for Channel {
     fn has_method(&self, method: &str) -> bool {
         match method {
-            "connect" | "media" | "signIn" => true,
+            "connect" | "media" | "signIn" | "react" => true,
             "hideComment" | "profile" | "post" => self.name != "whatsapp",
             "submitTemplate" => self.name == "whatsapp",
             _ => false,
@@ -200,10 +233,22 @@ impl ChannelProvider for Channel {
         Some(Arc::new(self.clone()))
     }
     async fn connect(&self, c: &BTreeMap<String, String>, options: &ConnectOptions) -> Option<Result<ConnectResult, Error>> {
-        Some(Ok(self.meta.connect(self.name, c, options.include_linked).await))
+        Some(self.meta.connect(self.name, c, options.include_linked).await)
+    }
+    async fn webhook(&self, key: &str, _channel_account_id: &str, secret: Option<&str>) -> Option<Result<(), Error>> {
+        if self.name == "whatsapp" || secret.is_some() {
+            return None;
+        }
+        if let Err(error) = self.meta.leave_page(self.name, key).await {
+            report_error("conversations.meta", &format!("{}: our app stays on the Page of a disconnected account: {error}", label(self.name)));
+        }
+        Some(Ok(()))
     }
     async fn media(&self, r: &MediaAsk) -> Option<Result<Option<ChannelMedia>, Error>> {
         Some(self.read_media(r).await)
+    }
+    async fn react(&self, r: &ReactAsk) -> Option<Result<Done<Nothing>, Error>> {
+        Some(self.give_reaction(r).await)
     }
     async fn hide_comment_detailed(&self, r: &HideComment) -> Option<Result<Value, ChannelError>> {
         if self.name == "whatsapp" { None } else { Some(self.hide(r).await) }

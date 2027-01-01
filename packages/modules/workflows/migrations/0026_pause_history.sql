@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new table, which the release before never reads
-
 CREATE TABLE workflow_pauses (
   account_id uuid NOT NULL,
   sub_account_id uuid,

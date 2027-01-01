@@ -77,6 +77,10 @@ pub struct Registered {
     pub body: Value,
 }
 
+pub struct Redeemed {
+    pub grant_id: Option<String>,
+}
+
 pub struct SignInStart<'a> {
     pub id: &'a str,
     pub host: &'a str,
@@ -418,19 +422,19 @@ impl McpClients {
         Ok(())
     }
 
-    pub async fn redeem(&self, host: &str, client_id: &str, redirect_uri: &str, code: &str) -> Result<bool, Error> {
-        let count = self
-            .execute(
-                "DELETE FROM identity.mcp_sign_ins WHERE code_sha256 = $1 AND host = $2 AND client_id = $3 AND redirect_uri = $4 AND created_at > now() - interval '30 minutes'",
+    pub async fn redeem(&self, host: &str, client_id: &str, redirect_uri: &str, code: &str) -> Result<Option<Redeemed>, Error> {
+        let rows = self
+            .query(
+                "DELETE FROM identity.mcp_sign_ins WHERE code_sha256 = $1 AND host = $2 AND client_id = $3 AND redirect_uri = $4 AND created_at > now() - interval '30 minutes' RETURNING grant_id",
                 params![sha256_hex(code).as_str(), host, client_id, redirect_uri],
             )
             .await?;
-        Ok(count > 0)
+        Ok(rows.first().map(|row| Redeemed { grant_id: row.str("grant_id") }))
     }
 
-    pub async fn by_service(&self, service_client_id: &str) -> Result<Option<McpClient>, Error> {
-        let rows = self.query(&format!("{SELECT} WHERE service_client_id = $1"), params![service_client_id]).await?;
-        rows.first().map(client_of).transpose()
+    pub async fn bind(&self, host: &str, session: &str, grant_id: &str) -> Result<(), Error> {
+        self.execute("INSERT INTO identity.grant_sessions (host, session, grant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", params![host, session, grant_id]).await?;
+        Ok(())
     }
 
     pub async fn service(&self, client: &McpClient) -> Result<String, Fail> {

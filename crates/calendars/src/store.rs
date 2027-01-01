@@ -12,6 +12,9 @@ use madops_base::record::{Place, RecordUndoTarget, Restored, invalid, json_objec
 use rand::RngExt;
 use serde_json::{Map, Value};
 
+use crate::calendar::with_current_words;
+use crate::tools::blocks::require_own_time;
+
 pub mod kinds {
     pub const CALENDAR: &str = "calendar";
     pub const RESOURCE: &str = "calendar-resource";
@@ -24,7 +27,8 @@ pub mod kinds {
     pub const CLASH: &str = "calendar-clash";
     pub const EXPORT: &str = "booking-export";
     pub const BLOCK: &str = "calendar-block";
-    pub const ALL: [&str; 11] = [CALENDAR, RESOURCE, SCHEDULE, STATUS, GROUP, MENU, LINK, CONNECTION, CLASH, EXPORT, BLOCK];
+    pub const HANDOVER: &str = "class-handover";
+    pub const ALL: [&str; 12] = [CALENDAR, RESOURCE, SCHEDULE, STATUS, GROUP, MENU, LINK, CONNECTION, CLASH, EXPORT, BLOCK, HANDOVER];
 }
 
 pub const PAGE_TOKEN: &str = "calendars.page";
@@ -47,14 +51,21 @@ impl Obj {
     }
 }
 
-const COLUMNS: &str = "id, kind, slug, data, version, created_at, deleted_at";
+const COLUMNS: &str = "id, kind, slug, CASE WHEN data -> 'followsBusiness' = 'true'::jsonb
+    THEN data || coalesce((SELECT jsonb_build_object('timeZone', s.time_zone) FROM client_settings s WHERE s.sub_account_id = calendar_objects.sub_account_id AND s.account_id = calendar_objects.account_id AND s.time_zone <> ''), '{}'::jsonb)
+    ELSE data END AS data, version, created_at, deleted_at";
 
 fn to_obj(row: &Row) -> Obj {
+    let kind = row.string("kind");
+    let mut data = row.value("data");
+    if kind == kinds::CALENDAR {
+        with_current_words(&mut data);
+    }
     Obj {
         id: row.string("id"),
-        kind: row.string("kind"),
+        kind,
         slug: row.str("slug"),
-        data: row.value("data"),
+        data,
         version: row.str("version").and_then(|v| v.parse().ok()).unwrap_or(0),
         created_at: row.string("created_at"),
         deleted_at: row.str("deleted_at"),
@@ -86,7 +97,6 @@ pub struct Find {
 }
 
 pub const LOCK: Find = Find { lock: true, trash: false };
-pub const PLAIN: Find = Find { lock: false, trash: false };
 
 pub async fn find_object(db: &Db, place: &Place, kind: &str, id: &str, options: Find) -> Result<Option<Obj>, Error> {
     let sql = format!(
@@ -127,15 +137,19 @@ pub async fn list_objects(db: &Db, place: &Place, kind: &str, trash: Option<bool
 }
 
 pub async fn insert_object(db: &Db, place: &Place, kind: &str, id: &str, data: &Value, slug: Option<&str>) -> Result<Obj, Error> {
+    insert_object_until(db, place, kind, id, data, slug, None).await
+}
+
+pub async fn insert_object_until(db: &Db, place: &Place, kind: &str, id: &str, data: &Value, slug: Option<&str>, page_expires_at: Option<i64>) -> Result<Obj, Error> {
     let sql = format!("INSERT INTO calendar_objects (sub_account_id, account_id, kind, id, slug, data) VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING {COLUMNS}");
     let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(kind), text(id), Param::from(slug), Param::json(data)])
         .await?
         .ok_or_else(|| Error::other("a new calendar object came back empty"))?;
     if let Some(slug) = slug {
-        add_public_token(db, &NewPublicToken { kind: PAGE_TOKEN.to_owned(), value: Some(slug.to_owned()), expires_at: None, uuid: false }).await?;
+        add_public_token(db, &NewPublicToken { kind: PAGE_TOKEN.to_owned(), value: Some(slug.to_owned()), expires_at: page_expires_at, plain: true }).await?;
     }
     if kind == kinds::CALENDAR {
-        add_public_token(db, &NewPublicToken { kind: CALENDAR_TOKEN.to_owned(), value: Some(id.to_owned()), expires_at: None, uuid: false }).await?;
+        add_public_token(db, &NewPublicToken { kind: CALENDAR_TOKEN.to_owned(), value: Some(id.to_owned()), expires_at: None, plain: true }).await?;
     }
     Ok(to_obj(&row))
 }
@@ -158,6 +172,9 @@ pub fn state_of(obj: &Obj) -> Value {
         Value::Object(map) => map.clone(),
         _ => Map::new(),
     };
+    if obj.kind == kinds::CONNECTION {
+        out.retain(|key, _| !["busy", "changed"].contains(&key.as_str()));
+    }
     out.insert("deletedAt".into(), obj.deleted_at.clone().map_or(Value::Null, Value::String));
     Value::Object(out)
 }
@@ -185,13 +202,36 @@ impl RecordUndoTarget for ObjectUndo {
         object_lock_version(db, place, record_id).await
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
+        if let Some(ctx) = ctx {
+            require_own_block(ctx, db, place, record_id, state).await?;
+        }
         object_restore(db, place, record_id, state).await
     }
 
     async fn describe(&self, db: &Db, place: &Place, record_id: &str, _visibility: &RecordVisibility) -> Result<Option<String>, Error> {
         object_describe(db, place, record_id).await
     }
+}
+
+async fn require_own_block(ctx: &Ctx, db: &Db, place: &Place, id: &str, state: &Value) -> Result<(), Error> {
+    let Some(me) = ctx.visibility.viewer_id.as_deref().filter(|_| ctx.visibility.only_assigned) else { return Ok(()) };
+    let found = one(
+        db,
+        "SELECT data, (SELECT coalesce(e.on_behalf_of, e.principal_id) = $5 FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+             WHERE l.account_id = $2 AND l.sub_account_id = $1 AND l.record_kind = $4 AND l.record_id = $3 ORDER BY l.version_after DESC LIMIT 1) AS by_me
+           FROM calendar_objects WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND kind = $4",
+        &[text(&place.sub_account_id), text(&place.account_id), text(id), text(kinds::BLOCK), text(me)],
+    )
+    .await?;
+    let Some(found) = found else { return Ok(()) };
+    let by_me = found.bool("by_me") == Some(true);
+    for block in [found.value("data"), state.clone()].iter().filter(|b| b.is_object()) {
+        if !by_me || block["userId"].is_string() {
+            require_own_time(ctx, block)?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn object_lock_version(db: &Db, place: &Place, id: &str) -> Result<Option<i64>, Error> {

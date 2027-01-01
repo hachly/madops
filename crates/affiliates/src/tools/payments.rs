@@ -11,7 +11,7 @@ use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
 use madops_base::record::{Place, Taken, db_of, place_of, record_tool, rows, take_again, text};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -21,6 +21,8 @@ use crate::tools::commissions::{commission_reversed, commission_saved, load_comm
 
 const SUCCEEDED: &str = "payments.payment.succeeded";
 const REFUNDED: &str = "payments.refund.made";
+const TAKEN_BACK: &str = "payments.payment.taken-back";
+const REFUND_SETTLED: &str = "payments.refund.settled";
 const DISPUTED: &str = "payments.dispute";
 const PAYMENT_GET: &str = "payments.payments.get";
 
@@ -54,7 +56,7 @@ fn nullable_text(value: Option<&Value>) -> Result<Option<String>, ()> {
 
 fn parse_payment(data: &Value) -> Result<Payment, Error> {
     let bad = || Error::other("payments.payments.get answered a payment of an unexpected shape");
-    let amount = data.get("amount").filter(|a| a.is_object()).ok_or_else(bad)?;
+    let amount = data.get("newMoney").filter(|a| a.is_object()).ok_or_else(bad)?;
     let refunded = data.get("refunded").filter(|a| a.is_object()).ok_or_else(bad)?;
     let amount_micros = safe_int(amount.get("amountMicros")).ok_or_else(bad)?;
     let currency = amount.get("currency").and_then(Value::as_str).ok_or_else(bad)?.to_owned();
@@ -67,7 +69,7 @@ fn parse_payment(data: &Value) -> Result<Payment, Error> {
     let dispute_lost = match data.get("dispute") {
         Some(Value::Null) => false,
         Some(d @ Value::Object(_)) => {
-            d.get("stage").and_then(Value::as_str).filter(|s| ["created", "won", "lost"].contains(s)).ok_or_else(bad)?;
+            d.get("stage").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(bad)?;
             d.get("lost").and_then(Value::as_bool).ok_or_else(bad)?
         }
         _ => return Err(bad()),
@@ -118,6 +120,10 @@ fn sale_of(payment: &Payment) -> Result<Option<Sale>, Error> {
     }))
 }
 
+fn lost_of(payment: &Payment) -> i64 {
+    payment.amount_micros.min(payment.refunded_micros + if payment.dispute_lost || payment.paid_at.is_none() { payment.amount_micros } else { 0 })
+}
+
 struct Taking {
     payment: Payment,
     sale: Option<Sale>,
@@ -164,9 +170,14 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         earned = saved.len();
     }
-    let lost = payment.amount_micros.min(payment.refunded_micros + if payment.dispute_lost { payment.amount_micros } else { 0 });
     let mut reversed = 0;
-    if lost > 0 {
+    if !first_credit || lost_of(&payment) > 0 {
+        db.query(
+            "SELECT 1 FROM affiliates WHERE sub_account_id = $1 AND account_id = $2
+        AND id IN (SELECT affiliate_id FROM affiliate_commissions WHERE sub_account_id = $1 AND account_id = $2 AND payment_id = $3) ORDER BY id FOR KEY SHARE",
+            &with_place(&place, vec![text(&payment.id)]),
+        )
+        .await?;
         let of_payment = rows(
             db,
             "SELECT id FROM affiliate_commissions WHERE sub_account_id = $1 AND account_id = $2 AND payment_id = $3 ORDER BY id FOR UPDATE",
@@ -175,10 +186,10 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .await?;
         let ids: Vec<String> = of_payment.iter().map(|r| r.string("id")).collect();
         let before: HashMap<String, _> = load_commissions(db, &place, &ids).await?.into_iter().map(|c| (c.id.clone(), c)).collect();
-        let changed_ones = reverse(db, &place, &payment.id, lost, &iso_ms(ctx.now())).await?;
-        let changed_ids: Vec<String> = changed_ones.iter().map(|c| c.id.clone()).collect();
-        let after = load_commissions(db, &place, &changed_ids).await?;
+        let lost = if ids.is_empty() { 0 } else { lost_of(read_payment(&ctx, &payment.id).await?.as_ref().unwrap_or(&payment)) };
         let at = iso_ms(ctx.now());
+        let changed_ids = reverse(db, &place, &payment.id, lost, &at).await?;
+        let after = load_commissions(db, &place, &changed_ids).await?;
         for c in &after {
             let was = before.get(&c.id);
             commission_saved(&ctx, c, was);
@@ -196,7 +207,7 @@ pub fn tools() -> Vec<Tool> {
     vec![record_tool(Tool {
         name: "affiliates.payments.apply",
         title: "Apply a payment to affiliate commissions",
-        description: "The platform's own job on each payment that succeeded, refund and dispute: credits the affiliate who referred the customer (or whose coupon they used) with their commission once, and takes back each commission's share of what the payment lost to refunds or a lost dispute.",
+        description: "The platform's own job on each payment that succeeded or was taken back, refund and dispute: credits the affiliate who referred the customer (or whose coupon they used) with their commission once, and takes back each commission's share of what the payment lost to refunds, a lost dispute or being taken back, and gives it back when the refund fails: on the same commission, or, where a payout already withheld it, as a commission of its own.",
         input: madops_base::event_jobs::event_job_input(),
         output: z::object([("earned", z::number().int()), ("reversed", z::number().int())]),
         tables: vec!["affiliate_commissions", "affiliate_referrals"],
@@ -204,7 +215,8 @@ pub fn tools() -> Vec<Tool> {
         undo: UndoRule::none("A commission is money owed; a refund or a lost dispute corrects it, never undo."),
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::Edit },
-        on_events: vec![SUCCEEDED, REFUNDED, DISPUTED],
+        on_events: vec![SUCCEEDED, REFUNDED, REFUND_SETTLED, TAKEN_BACK, DISPUTED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec![PAYMENT_GET],
         examples: vec![json!({ "eventId": "00000000-0000-7000-8000-000000000000", "type": SUCCEEDED, "recordKind": "payment", "recordId": "00000000-0000-7000-8000-000000000000" })],
         handler: handler(apply),

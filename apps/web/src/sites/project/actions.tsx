@@ -11,7 +11,10 @@ import { useApp } from '../../app-context.tsx';
 import { errorOf, useAct } from '../../money/common.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { PROJECT_READS } from '../common.tsx';
+import { usePublish } from '../publish.tsx';
 import type { Project } from '../types.ts';
+import { useDownload } from './git.tsx';
+import { useTakeDown } from '../projects/take-down.tsx';
 import { SaveTemplateDialog, useMaySaveTemplate } from './save-template.tsx';
 import { ShareDialog } from './share.tsx';
 
@@ -38,7 +41,10 @@ export function usePreview() {
 export function ProjectActions({ project, pageId, beforeBuild }: { project: Project; pageId?: string | undefined; beforeBuild?: () => Promise<void> }) {
   const { t } = useApp();
   const act = useAct();
+  const { publish: putLive, dialog: blanks } = usePublish();
   const preview = usePreview();
+  const download = useDownload(project);
+  const takeDown = useTakeDown();
   const [busy, setBusy] = useState(false);
   const [sharing, setSharing] = useState(false);
   const { subAccountId } = useParams({ strict: false });
@@ -47,7 +53,7 @@ export function ProjectActions({ project, pageId, beforeBuild }: { project: Proj
   const publish = async () => {
     setBusy(true);
     await beforeBuild?.();
-    await act({ tool: 'sites.projects.publish', input: { id: project.id }, done: () => t('sites.project.publishedVersion', { version: project.version }), refresh: PROJECT_READS });
+    await putLive({ tool: 'sites.projects.publish', input: { id: project.id }, done: () => t('sites.project.publishedVersion', { version: project.version }), refresh: PROJECT_READS });
     setBusy(false);
   };
   const live = project.live;
@@ -79,12 +85,17 @@ export function ProjectActions({ project, pageId, beforeBuild }: { project: Proj
             {live ? (
               <MenuItem onSelect={() => window.open(live.url, '_blank', 'noopener')}>{t('sites.project.openLive')}</MenuItem>
             ) : null}
-            <MenuItem disabled={!live} onSelect={() => void act({ tool: 'sites.projects.unpublish', input: { id: project.id }, done: () => t('sites.list.unpublished', { name: project.name }), refresh: PROJECT_READS })} data-testid="project-unpublish">
+            <MenuItem disabled={!live} onSelect={() => void takeDown.unpublish(project)} data-testid="project-unpublish">
               {t('sites.list.unpublish')}
             </MenuItem>
             <MenuItem onSelect={() => setSharing(true)} data-testid="project-share">
               {t('sites.project.share')}
             </MenuItem>
+            {project.source === 'static' ? (
+              <MenuItem onSelect={() => void download('zip')} data-testid="project-download">
+                {t('sites.git.exportCode')}
+              </MenuItem>
+            ) : null}
             {saveTemplate.may && subAccountId ? (
               <MenuItem onSelect={() => setSaving(true)} data-testid="save-template">
                 {t('templates.save.title')}
@@ -97,7 +108,9 @@ export function ProjectActions({ project, pageId, beforeBuild }: { project: Proj
         </Menu>
       </div>
       <ShareDialog project={project} open={sharing} onClose={() => setSharing(false)} />
+      {blanks}
       {saveTemplate.probe}
+      {takeDown.dialog}
       {saveTemplate.may && subAccountId ? <SaveTemplateDialog project={project} subAccountId={subAccountId} open={saving} onClose={() => setSaving(false)} /> : null}
     </>
   );

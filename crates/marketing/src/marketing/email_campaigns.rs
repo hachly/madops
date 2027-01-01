@@ -10,7 +10,7 @@ use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::indexmap::IndexSet;
 use madops_base::record::asked::{seen_live_ids, unseen_ids};
 use madops_base::record::merge::{MergeSpot, fill_merge_fields, merge_fields_in};
-use madops_base::record::merge_fields::{contact_merge_text, contact_phone_country, custom_values_for};
+use madops_base::record::merge_fields::{MergeWords, contact_merge_text, custom_values_for};
 use madops_base::record::schemas::ID;
 use madops_base::record::state::find_records;
 use madops_base::record::{EXAMPLE_ID, Place, acting_user, db_of, invalid, not_found, place_of, record_tool};
@@ -20,8 +20,10 @@ use std::sync::Arc;
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
+use crate::marketing::ads::asked_change::version_of as counted_from;
 use crate::marketing::approval_state::{approval_request, approval_request_of, ask_again, watch_approval};
-use crate::marketing::common::{CAMPAIGN, approval_state, campaign_status, instant, live_campaign};
+use crate::marketing::common::{CAMPAIGN, approval_state, campaign_status, instant, live_campaign, sent_to_schema};
+use crate::marketing::email_sends::version_of;
 use crate::marketing::posts::reopened;
 use crate::objects::{change_row, field, id_of, insert_row, iso_or_null, js_number_value, log_change, number, obj, principal_of, row_of, same_stored, str_list, text, Row};
 
@@ -35,7 +37,6 @@ pub const SPAM_CHECK: &str = "email.spam-check";
 pub const SEND_TEST: &str = "email-templates.send-test";
 const USER_READ: &str = "users.get";
 pub const BULK_STATUS: &str = "records.bulk.status";
-pub const CAMPAIGNS_USING: &str = "email-campaigns.usage.find";
 
 #[derive(Clone, Debug)]
 pub struct AbRun {
@@ -69,6 +70,14 @@ fn send_window_of(value: Option<&Value>) -> Value {
     }
 }
 
+pub fn judge_of(value: Option<&Value>) -> &'static str {
+    match value.and_then(Value::as_str) {
+        Some("clicks") => "clicks",
+        Some("replies") => "replies",
+        _ => "opens",
+    }
+}
+
 fn ab_test_of(value: Option<&Value>) -> Value {
     let Some(t) = value.and_then(Value::as_object) else { return Value::Null };
     let v = t.get("variant").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({}));
@@ -76,7 +85,7 @@ fn ab_test_of(value: Option<&Value>) -> Value {
         "variant": { "subject": str_or_null(v.get("subject")), "previewText": str_or_null(v.get("previewText")), "templateId": str_or_null(v.get("templateId")), "templateName": str_or_null(v.get("templateName")) },
         "testPercent": t.get("testPercent").filter(|x| x.is_number()).cloned().unwrap_or(json!(20)),
         "waitHours": t.get("waitHours").filter(|x| x.is_number()).cloned().unwrap_or(json!(4)),
-        "judgeBy": if t.get("judgeBy").and_then(Value::as_str) == Some("clicks") { "clicks" } else { "opens" },
+        "judgeBy": judge_of(t.get("judgeBy")),
     })
 }
 
@@ -189,6 +198,27 @@ pub async fn email_out(ctx: &Ctx, row: &Row, given: Option<&AbRun>) -> Result<Va
     }))
 }
 
+pub async fn email_shown(ctx: &Ctx, campaign: &Row) -> Result<([Option<Value>; 2], i64), Error> {
+    let c = email_content_of(campaign);
+    let mut pages = [None, None];
+    let mut seen = Vec::new();
+    for (page, version) in pages.iter_mut().zip(["a", "b"]).filter(|(_, version)| *version == "a" || !c["abTest"].is_null()) {
+        let v = version_of(&c, version);
+        let mut ask = obj(vec![("id", v["templateId"].clone()), ("previewText", json!(text(&v["previewText"])))]);
+        if !text(&v["subject"]).is_empty() {
+            ask.insert("subject".into(), v["subject"].clone());
+        }
+        let shown = if text(&v["templateId"]).is_empty() { None } else { ctx.tools().call(TEMPLATE_RENDER, Value::Object(ask)).await?.answered_or(&[ErrorCode::NotFound])? };
+        seen.push(shown.as_ref().map_or(Value::Null, |p| p["contentHash"].clone()));
+        *page = shown.map(|p| json!({ "subject": p["subject"], "html": p["html"], "text": p["text"] }));
+    }
+    let lists = |part: &Value| part["smartLists"].as_array().into_iter().flatten().map(|list| list["id"].clone()).collect::<Vec<_>>();
+    let mut audience = c["audience"].clone();
+    audience["smartLists"] = json!(lists(&c["audience"]));
+    audience["exclude"]["smartLists"] = json!(lists(&c["audience"]["exclude"]));
+    Ok((pages, counted_from(&json!([seen, audience, c["from"], c["fromName"], c["replyTo"], c["purpose"], c["sendWindow"], c["recipientTimeZone"]]))))
+}
+
 fn place_params(place: &Place) -> Vec<Param> {
     vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
@@ -235,6 +265,37 @@ pub fn held_test<'a>(row: &Row, run: Option<&'a AbRun>) -> Option<&'a AbRun> {
     run.filter(|r| jobs_of(row).contains(&r.job_a))
 }
 
+pub const FOR_NOBODY: &str = "for-nobody";
+
+pub fn sent_to(row: &Row) -> Value {
+    let (count, of) = (field(row, "sent_to"), field(row, "sent_of"));
+    if of.is_null() { Value::Null } else { json!({ "count": count, "of": of }) }
+}
+
+fn reached_nobody(row: &Row, first: &[String]) -> bool {
+    first.iter().all(|s| s == FOR_NOBODY) || (first.iter().all(|s| s == FOR_NOBODY || s == "finished") && field(row, "sent_to").as_i64() == Some(0))
+}
+
+pub async fn unsent_again(ctx: &Ctx, db: &Db, place: &Place, row: Row) -> Result<Row, Error> {
+    if jobs_of(&row).is_empty() {
+        return Ok(row);
+    }
+    let run = ab_run_of(db, place, &id_of(&row)).await?;
+    let run = held_test(&row, run.as_ref());
+    let first = first_send_jobs(&row, run);
+    let states = send_states(ctx, &first).await?.unwrap_or_default();
+    let first: Vec<String> = first.iter().filter_map(|id| states.get(id).cloned()).collect();
+    if first.is_empty() || run.is_some_and(|r| r.status == "testing") || !reached_nobody(&row, &first) {
+        return Ok(row);
+    }
+    let mut params = place_params(place);
+    params.push(Param::from(id_of(&row)));
+    let fresh = db
+        .query("UPDATE campaigns SET status = 'failed', bulk_job_ids = '{}', sent_to = NULL, sent_of = NULL WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING *", &params)
+        .await?;
+    Ok(fresh.first().map_or(row, row_of))
+}
+
 pub fn status_of_send(row: &Row, given: Option<&AbRun>, job_status: &dyn Fn(&str) -> Option<String>) -> String {
     let status = text(field(row, "status"));
     if status != "scheduled" && status != "sending" {
@@ -254,10 +315,10 @@ pub fn status_of_send(row: &Row, given: Option<&AbRun>, job_status: &dyn Fn(&str
     if first.iter().all(|s| s == "scheduled") {
         return "scheduled".into();
     }
-    if run.is_some_and(|r| r.status == "testing") || !first.iter().all(|s| s == "finished") {
+    if run.is_some_and(|r| r.status == "testing") || !first.iter().all(|s| s == "finished" || s == FOR_NOBODY) {
         return "sending".into();
     }
-    if run.is_some_and(|r| r.status == "failed") { "failed".into() } else { "sent".into() }
+    if run.is_some_and(|r| r.status == "failed") || reached_nobody(row, &first) { "failed".into() } else { "sent".into() }
 }
 
 pub async fn live_email_statuses(ctx: &Ctx, db: &Db, place: &Place, found: &[Row]) -> Result<HashMap<String, String>, Error> {
@@ -287,7 +348,7 @@ pub async fn live_email_statuses(ctx: &Ctx, db: &Db, place: &Place, found: &[Row
         ids.extend(first_send_jobs(r, runs.get(&id_of(r))));
         ids.extend(jobs_of(r).into_iter().take(1));
     }
-    let Some(status_of) = job_statuses(ctx, &ids).await? else { return Ok(out) };
+    let Some(status_of) = send_states(ctx, &ids).await? else { return Ok(out) };
     for r in going {
         out.insert(id_of(r), status_of_send(r, runs.get(&id_of(r)), &|id| status_of.get(id).cloned()));
     }
@@ -295,6 +356,11 @@ pub async fn live_email_statuses(ctx: &Ctx, db: &Db, place: &Place, found: &[Row
 }
 
 pub async fn job_statuses(ctx: &Ctx, job_ids: &[String]) -> Result<Option<HashMap<String, String>>, Error> {
+    let states = send_states(ctx, job_ids).await?;
+    Ok(states.map(|states| states.into_iter().map(|(id, state)| (id, if state == FOR_NOBODY { "finished".to_owned() } else { state })).collect()))
+}
+
+async fn send_states(ctx: &Ctx, job_ids: &[String]) -> Result<Option<HashMap<String, String>>, Error> {
     let ids: Vec<String> = job_ids.iter().collect::<IndexSet<_>>().into_iter().take(1000).cloned().collect();
     if ids.is_empty() {
         return Ok(Some(HashMap::new()));
@@ -303,7 +369,13 @@ pub async fn job_statuses(ctx: &Ctx, job_ids: &[String]) -> Result<Option<HashMa
         CallResult::Ok { data, .. } => {
             let mut out = HashMap::new();
             for j in data["jobs"].as_array().cloned().unwrap_or_default() {
-                let status = if j.get("paused").and_then(Value::as_bool) == Some(true) { "paused".to_owned() } else { text(&j["status"]) };
+                let status = if j["paused"] == true {
+                    "paused".to_owned()
+                } else if j["forNobody"] == true {
+                    FOR_NOBODY.to_owned()
+                } else {
+                    text(&j["status"])
+                };
                 out.insert(text(&j["id"]), status);
             }
             Ok(Some(out))
@@ -510,10 +582,13 @@ fn second_of(value: &Value) -> Option<i64> {
 async fn email_campaigns_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let before = live_campaign(db, &place, &text(&input["id"]), true, Some("email")).await?;
+    let mut before = live_campaign(db, &place, &text(&input["id"]), true, Some("email")).await?;
+    let labels_only = input.as_object().is_none_or(|o| o.keys().all(|k| matches!(k.as_str(), "id" | "name" | "tags" | "notes")));
+    if !labels_only {
+        before = unsent_again(&ctx, db, &place, before).await?;
+    }
     let sent = !jobs_of(&before).is_empty();
     let going = sent || !matches!(field(&before, "status").as_str(), Some("draft" | "scheduled" | "waiting-approval" | "failed"));
-    let labels_only = input.as_object().is_none_or(|o| o.keys().all(|k| matches!(k.as_str(), "id" | "name" | "tags" | "notes")));
     if going && !labels_only {
         return Err(invalid("id", "This Campaign was sent or set to send; only its name, tags and notes can be changed now (cancel it, then send a copy).").into());
     }
@@ -593,7 +668,13 @@ async fn email_campaigns_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(status) = live_email_statuses(&ctx, db, &place, std::slice::from_ref(&row)).await?.get(&id_of(&row)) {
         out["status"] = json!(status);
     }
+    out["sentTo"] = sent_to(&row);
     out["approvalRequest"] = approval_request_of(&ctx, db, &place, &id_of(&row)).await?;
+    if !out["approvalRequest"].is_null()
+        && let Ok((_, version)) = email_shown(&ctx, &row).await
+    {
+        out["contentVersion"] = json!(version);
+    }
     Ok(out)
 }
 
@@ -621,7 +702,7 @@ async fn email_campaigns_preview(input: Value, ctx: Ctx) -> Result<Value, Error>
         }
     }
     let rendered = read(&ctx, TEMPLATE_RENDER, Value::Object(ask)).await?;
-    let contact = match input.get("contactId").and_then(Value::as_str) {
+    let mut contact = match input.get("contactId").and_then(Value::as_str) {
         None => None,
         Some(id) => Some(contact_of(&ctx, id).await?),
     };
@@ -629,11 +710,11 @@ async fn email_campaigns_preview(input: Value, ctx: Ctx) -> Result<Value, Error>
     let mut used = merge_fields_in(&subject);
     used.extend(merge_fields_in(&preview_text));
     let custom = custom_values_for(&ctx, &used).await?;
-    let country = contact_phone_country(db, &place, &used).await?;
+    let said = MergeWords::for_contact(db, &place, &used, contact.as_mut()).await?;
     let fill = |words: &str| {
         fill_merge_fields(
             words,
-            &|f: &str, spot: &MergeSpot| custom(f, Some(spot)).or_else(|| contact.as_ref().and_then(|contact| contact_merge_text(Some(contact), f, Some(spot), country.as_deref()).flatten())),
+            &|f: &str, spot: &MergeSpot| custom(f, Some(spot)).or_else(|| contact.as_ref().and_then(|contact| contact_merge_text(Some(contact), f, Some(spot), said.as_ref()).flatten())),
             MergeSpot::default(),
         )
     };
@@ -712,13 +793,12 @@ async fn email_campaigns_send_test(input: Value, ctx: Ctx) -> Result<Value, Erro
 
 pub fn email_campaign_tools() -> Vec<Tool> {
     vec![
-        // email-campaigns.create
         record_tool(Tool {
             name: "email-campaigns.create",
             title: "Create an email Campaign",
             description: "Creates a draft email Campaign from an Email template: its subject and preview text (merge fields with fallbacks), a sender and an optional reply-to on a verified domain, an audience of smart lists, tags and chosen Contacts with exclusions, and a Purpose (marketing by default). It sits on the campaign calendar. A merge field your Role hides is refused. email-campaigns.preview renders it for a Contact and counts its recipients.",
             input: z::object([("templateId", ID.clone()), ("name", z::string().trim().max(200).optional()), ("subject", z::string().trim().max(998).optional().describe("The subject; the template's when absent. Merge fields take fallbacks: {{contact.first_name|there}}.")), ("previewText", z::string().max(500).optional()), ("from", z::email().max(320).nullable().optional().describe("A sender address on a verified domain; the Sub-account's default sender when absent.")), ("fromName", z::string().trim().max(200).nullable().optional()), ("replyTo", z::email().max(320).nullable().optional().describe("Where replies go: an address on a verified sending domain; null or absent: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartListIds", z::array(ID.clone()).max(50).optional()), ("tags", z::array(z::string().trim().min(1).max(100)).max(50).optional()), ("contactIds", z::array(ID.clone()).max(10000).optional()), ("exclude", z::object([("smartListIds", z::array(ID.clone()).max(50).optional()), ("tags", z::array(z::string().trim().min(1).max(100)).max(50).optional()), ("contactIds", z::array(ID.clone()).max(10000).optional())]).optional())]).optional()), ("purpose", z::union(vec![z::literal(json!("marketing")), z::string().regex("^informational:[a-z0-9-]+$", None)]).optional().describe("marketing (the default), or a named informational category.")), ("tags", z::array(z::string().trim().min(1).max(100)).max(50).optional()), ("notes", z::string().max(10000).optional()), ("scheduledAt", instant().nullable().optional().describe("The time it is planned for, while it is a draft; email-campaigns.schedule sets it to go.")), ("sendWindow", z::object([("days", z::array(z::number().int().gte(0).lte(6)).min(1).max(7).describe("The weekdays it may send on: 0 Sunday to 6 Saturday; Monday to Friday is [1, 2, 3, 4, 5].")), ("from", z::string().regex("^([01]\\d|2[0-3]):[0-5]\\d$", Some("A time of day written HH:MM, such as 09:00.")).describe("When sending may start each of those days, such as 09:00.")), ("to", z::string().regex("^([01]\\d|2[0-3]):[0-5]\\d$", Some("A time of day written HH:MM, such as 09:00.")).describe("When sending stops each of those days, such as 17:00."))]).refine_with(|v: Option<&Value>| v.is_none_or(|w| text(&w["from"]) < text(&w["to"])), RefineParams { message: Some("The window ends after it starts, on the same day.".into()), path: vec![PathItem::Key("to".into())], abort: false, params: None }).nullable().optional().describe("Send only on these weekdays and hours, in the Sub-account's time zone (each recipient's with recipientTimeZone); batches due outside wait for the next opening. null: any time.")), ("recipientTimeZone", z::boolean().optional().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's); Send now goes at once."))]),
-            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks", "replies"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["campaigns"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -728,39 +808,36 @@ pub fn email_campaign_tools() -> Vec<Tool> {
             handler: handler(email_campaigns_create),
             ..Tool::default()
         }),
-        // email-campaigns.update
         record_tool(Tool {
             name: "email-campaigns.update",
             title: "Change an email Campaign",
             description: "Changes an email Campaign that has not gone: its template, subject, preview text, sender, reply-to, audience, Purpose, send window, recipients' time zones, name, tags, notes or planned time; one sent or sending takes only a new name, tags or notes. A change to what goes out after approval asks for approval again. A merge field your Role hides is refused and nothing changes. Logged and undone.",
             input: z::object([("id", ID.clone()), ("templateId", ID.clone().optional()), ("name", z::string().trim().max(200).optional()), ("subject", z::string().trim().max(998).optional().describe("The subject; the template's when absent. Merge fields take fallbacks: {{contact.first_name|there}}.")), ("previewText", z::string().max(500).optional()), ("from", z::email().max(320).nullable().optional().describe("A sender address on a verified domain; the Sub-account's default sender when absent.")), ("fromName", z::string().trim().max(200).nullable().optional()), ("replyTo", z::email().max(320).nullable().optional().describe("Where replies go: an address on a verified sending domain; null or absent: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartListIds", z::array(ID.clone()).max(50).optional()), ("tags", z::array(z::string().trim().min(1).max(100)).max(50).optional()), ("contactIds", z::array(ID.clone()).max(10000).optional()), ("exclude", z::object([("smartListIds", z::array(ID.clone()).max(50).optional()), ("tags", z::array(z::string().trim().min(1).max(100)).max(50).optional()), ("contactIds", z::array(ID.clone()).max(10000).optional())]).optional())]).optional()), ("purpose", z::union(vec![z::literal(json!("marketing")), z::string().regex("^informational:[a-z0-9-]+$", None)]).optional().describe("marketing (the default), or a named informational category.")), ("tags", z::array(z::string().trim().min(1).max(100)).max(50).optional()), ("notes", z::string().max(10000).optional()), ("scheduledAt", instant().nullable().optional().describe("The time it is planned for, while it is a draft; email-campaigns.schedule sets it to go.")), ("sendWindow", z::object([("days", z::array(z::number().int().gte(0).lte(6)).min(1).max(7).describe("The weekdays it may send on: 0 Sunday to 6 Saturday; Monday to Friday is [1, 2, 3, 4, 5].")), ("from", z::string().regex("^([01]\\d|2[0-3]):[0-5]\\d$", Some("A time of day written HH:MM, such as 09:00.")).describe("When sending may start each of those days, such as 09:00.")), ("to", z::string().regex("^([01]\\d|2[0-3]):[0-5]\\d$", Some("A time of day written HH:MM, such as 09:00.")).describe("When sending stops each of those days, such as 17:00."))]).refine_with(|v: Option<&Value>| v.is_none_or(|w| text(&w["from"]) < text(&w["to"])), RefineParams { message: Some("The window ends after it starts, on the same day.".into()), path: vec![PathItem::Key("to".into())], abort: false, params: None }).nullable().optional().describe("Send only on these weekdays and hours, in the Sub-account's time zone (each recipient's with recipientTimeZone); batches due outside wait for the next opening. null: any time.")), ("recipientTimeZone", z::boolean().optional().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's); Send now goes at once."))]),
-            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks", "replies"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["campaigns", "campaign_approvals"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID, "subject": "Our spring news" })],
-            includes: vec!["email-templates.get", "email-domains.list", "records.smart-lists.get"],
+            includes: vec!["email-templates.get", "email-templates.render", "email-domains.list", "records.smart-lists.get", "records.bulk.status"],
             handler: handler(email_campaigns_update),
             ..Tool::default()
         }),
-        // email-campaigns.get
         record_tool(Tool {
             name: "email-campaigns.get",
             title: "Read an email Campaign",
-            description: "One email Campaign: its template, subject, preview text, sender, audience, Purpose, status (sent once every email of its first send went) and approval, with its open approval request (who may approve it) or else the last one decided.",
+            description: "One email Campaign: its template, subject, preview text, sender, audience, Purpose, status (sent once its first send ended, failed when that reached nobody: change it and send it again), how many that send reached (sentTo) and approval, with its open approval request (who may approve it) or else the last one decided.",
             input: z::object([("id", ID.clone())]),
-            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant()), ("approvalRequest", approval_request())]),
+            output: z::object([("id", ID.clone()), ("type", z::literal(json!("email"))), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("templateId", ID.clone()), ("templateName", z::string()), ("subject", z::string()), ("previewText", z::string()), ("from", z::string().nullable()), ("fromName", z::string().nullable()), ("replyTo", z::string().nullable().describe("Where replies go: an address on a verified sending domain; null: the tracked reply address, so replies come back to Conversations.")), ("audience", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone())), ("exclude", z::object([("smartLists", z::array(z::object([("id", ID.clone()), ("name", z::string())]))), ("tags", z::array(z::string())), ("contactIds", z::array(ID.clone()))]))])), ("purpose", z::string()), ("abTest", z::object([("variant", z::object([("subject", z::string().nullable()), ("previewText", z::string().nullable()), ("templateId", ID.clone().nullable()), ("templateName", z::string().nullable())]).describe("The second version: what differs from the first (null: as the first).")), ("testPercent", z::number().int().describe("The share of the recipients the test goes to, split evenly between the two versions.")), ("waitHours", z::number().int()), ("judgeBy", z::enumeration(&["opens", "clicks", "replies"])), ("status", z::enumeration(&["draft", "testing", "decided", "cancelled", "failed"]).describe("draft until sent; testing until the wait ends; decided once the winner went to the rest.")), ("winner", z::enumeration(&["a", "b"]).nullable()), ("decideAt", instant().nullable()), ("decidedAt", instant().nullable())]).nullable().describe("Its A/B test, or null for none.")), ("sendWindow", z::object([("days", z::array(z::number().int())), ("from", z::string()), ("to", z::string())]).nullable().describe("The weekdays (0 Sunday to 6 Saturday) and hours it sends in, in the Sub-account's time zone (each recipient's with recipientTimeZone); null: any time.")), ("recipientTimeZone", z::boolean().describe("A scheduled send goes at the same local time in each recipient's time zone (the Contact's, else the Sub-account's).")), ("tags", z::array(z::string())), ("notes", z::string()), ("approval", approval_state()), ("approvalComment", z::string().nullable()), ("contentVersion", z::number().int()), ("createdAt", instant()), ("updatedAt", instant()), ("sentTo", sent_to_schema()), ("approvalRequest", approval_request())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID })],
-            includes: vec!["records.bulk.status"],
+            includes: vec!["records.bulk.status", "email-templates.render"],
             handler: handler(email_campaigns_get),
             ..Tool::default()
         }),
-        // email-campaigns.preview
         record_tool(Tool {
             name: "email-campaigns.preview",
             title: "Preview an email Campaign",
@@ -772,15 +849,14 @@ pub fn email_campaign_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::View },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID })],
-            includes: vec!["email-templates.render", "records.bulk.preview", "records.smart-lists.get", "contacts.get", "email.spam-check"],
+            includes: vec!["email-templates.render", "records.bulk.preview", "records.smart-lists.get", "contacts.get", "email.spam-check", "custom-values.list", "phone-numbers.list"],
             handler: handler(email_campaigns_preview),
             ..Tool::default()
         }),
-        // email-campaigns.send-test
         record_tool(Tool {
             name: "email-campaigns.send-test",
             title: "Send a test of an email Campaign",
-            description: "Sends an email Campaign as a test to up to 5 addresses (your own when none are given): its template with its subject, preview text, sender, sender name and reply-to, filled as a chosen Contact would get it (contactId; fallbacks without one), marked [Test]. Tests go through Email's test path, so they never count in the Campaign's results, statistics or workflow events, and the Campaign stays as it is.",
+            description: "Sends an email Campaign as a test to up to 5 addresses (your own when none are given): its template with its subject, preview text, sender, sender name and reply-to, filled as a chosen Contact would get it (contactId; fallbacks without one), marked [Test]. Unless a person sends it by hand, each address must be a User's. Tests go through Email's test path, so they never count in the Campaign's results, statistics or workflow events, and the Campaign stays as it is.",
             input: z::object([("id", ID.clone()), ("to", z::array(z::email().max(320)).min(1).max(5).optional()), ("contactId", ID.clone().optional())]),
             output: z::object([("emails", z::array(z::object([("id", ID.clone()), ("to", z::string()), ("status", z::string())])))]),
             tables: vec!["email_messages"],

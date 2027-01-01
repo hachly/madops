@@ -8,10 +8,15 @@ import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { errorOf, fileToBase64, useAct, useMoney } from '../../money/common.tsx';
+import { errorOf, fileToBase64, useAct, useLocalDate, useMoney } from '../../money/common.tsx';
+import { ConfirmDialog } from '../../money/payments/list-parts.tsx';
+import { downloadPdf } from '../../money/payments/prose.ts';
+import { subscriptionStatus, TONE } from '../../money/payments/types.ts';
 import { writeMemberSession } from '../../api/member-session.ts';
+import type { ToolOutput } from '../../api/tools.generated.ts';
 import { MemberRead, MemberTitle, PortalLink, useSlug } from './parts.tsx';
-import { deviceTimeZone } from '../../i18n/format.ts';
+import { usePlanPrice } from '../common.tsx';
+import { useVisitWords } from '../../shared/visits.tsx';
 import { ZonePicker } from '../../shared/zone-picker.tsx';
 
 interface MemberEvent {
@@ -20,12 +25,13 @@ interface MemberEvent {
   description: string;
   status: 'scheduled' | 'cancelled';
   location: { kind: 'live' } | { kind: 'venue'; venue: string };
-  next: { startsAt: string; local: string; joinable: boolean } | null;
+  next: { startsAt: string; joinable: boolean } | null;
+  answer: 'going' | 'maybe' | 'not-going' | null;
   liveSession: { id: string; title: string; recording: boolean } | null;
 }
 
 export function MemberEventsScreen() {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const act = useAct();
   const list = useToolQuery('memberships.events.list', {});
   const rsvp = (e: MemberEvent, answer: 'going' | 'not-going') => void act({ tool: 'memberships.events.rsvp', input: { id: e.id, answer, reminders: true }, done: () => t(`portal.m.rsvp.${answer}` as MessageKey), refresh: ['memberships.events.list'], undoable: false });
@@ -38,14 +44,14 @@ export function MemberEventsScreen() {
             {d.events.map((e) => (
               <li key={e.id} className="flex flex-col gap-2 rounded-md border border-border bg-surface p-4" data-testid="member-event">
                 <span className="text-body-medium text-text">{e.name}</span>
-                {e.next ? <span className="text-body text-text-secondary">{e.next.local}</span> : null}
+                {e.next ? <span className="text-body text-text-secondary">{format.when(new Date(e.next.startsAt))}</span> : null}
                 <span className="text-small text-text-muted">{e.location.kind === 'live' ? t('portal.event.live') : e.location.venue}</span>
                 {e.description ? <p className="text-body text-text-muted">{e.description}</p> : null}
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="primary" onClick={() => rsvp(e, 'going')} data-testid="member-event-going">
+                  <Button size="sm" variant={e.answer === 'going' ? 'primary' : 'secondary'} aria-pressed={e.answer === 'going'} onClick={() => rsvp(e, 'going')} data-testid="member-event-going">
                     {t('portal.m.going')}
                   </Button>
-                  <Button size="sm" onClick={() => rsvp(e, 'not-going')}>
+                  <Button size="sm" variant={e.answer === 'not-going' ? 'primary' : 'secondary'} aria-pressed={e.answer === 'not-going'} onClick={() => rsvp(e, 'not-going')} data-testid="member-event-not-going">
                     {t('portal.m.notGoing')}
                   </Button>
                   {e.liveSession ? (
@@ -65,40 +71,175 @@ export function MemberEventsScreen() {
   );
 }
 
+type Billing = ToolOutput<'memberships.portal.invoices.list'>;
+
+const free = (b: Billing) => b.purchases.filter((p) => !b.payments.some((paid) => paid.orderId === p.id));
+
+const INVOICE_WORDS: Record<string, string> = { void: 'cancelled', sent: 'unpaid' };
+
+export function MemberInvoices({ title, invoices }: { title: string; invoices: Billing['invoices'] }) {
+  const { t, format } = useApp();
+  const money = useMoney();
+  return (
+    <Card title={title}>
+      <ul className="flex flex-col">
+        {invoices.map((i) => (
+          <li key={i.id} className="flex flex-wrap items-center gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-invoice">
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="text-body-medium text-text">{i.number}</span>
+              {i.payUrl ? <span className="text-small text-text-muted">{t('portal.m.due', { date: format.calendarDate(new Date(`${i.dueOn}T00:00:00Z`)) })}</span> : null}
+            </span>
+            <span className="font-mono text-mono-small text-text">{money(i.amountDue.amountMicros > 0 ? i.amountDue : i.total)}</span>
+            {i.payUrl && i.amountDue.amountMicros > 0 ? (
+              <Button size="sm" variant="primary" asChild>
+                <a href={i.payUrl} data-testid="member-invoice-pay">
+                  {t('portal.m.pay')}
+                </a>
+              </Button>
+            ) : (
+              <Badge tone={i.status === 'paid' ? 'success' : 'neutral'}>{t(`money.status.${INVOICE_WORDS[i.status] ?? i.status}` as MessageKey)}</Badge>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export function MemberBillingScreen() {
   const { t, format } = useApp();
   const act = useAct();
+  const api = useApi();
   const money = useMoney();
+  const localDate = useLocalDate();
+  const priceOf = usePlanPrice();
   const billing = useToolQuery('memberships.portal.invoices.list', {});
   const catalogue = useToolQuery('memberships.catalogue.list', { surface: 'web' });
   const refresh = ['memberships.portal.invoices.list'] as const;
+  const [cancelling, setCancelling] = useState<{ id: string; name: string; until: string | null } | null>(null);
+  const [resuming, setResuming] = useState<string | null>(null);
+  const paused = billing.data?.subscriptions.find((s) => s.id === resuming);
+  const charge = paused?.resumeCharge?.total;
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const reread = () => {
+    api.cache.invalidate(...refresh, 'memberships.catalogue.list');
+    return false;
+  };
+  const resume = async (id: string, confirmTotal?: typeof charge) => {
+    setBusy(true);
+    const done = await act({ tool: 'memberships.portal.subscriptions.resume', input: { id, ...(confirmTotal ? { confirmTotal } : {}) }, done: () => t('money.subscription.resumed'), refresh, undoable: false, onError: reread });
+    setBusy(false);
+    if (done) setResuming(null);
+  };
+  const cancel = async () => {
+    if (!cancelling) return;
+    setBusy(true);
+    const done = await act({ tool: 'memberships.portal.subscriptions.cancel', input: { id: cancelling.id }, done: () => t('portal.m.cancelled'), refresh, undoable: false });
+    setBusy(false);
+    if (done) setCancelling(null);
+  };
+  const opening = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+    } catch (caught) {
+      setProblem(errorOf(caught).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const changeCard = (id: string) => opening(async () => window.location.assign((await api.change('memberships.portal.subscriptions.change-card', { id })).data.url));
+  const receipt = (paymentId: string) =>
+    opening(async () => {
+      const got = await api.call('payments.receipts.get', { paymentId });
+      downloadPdf(got.pdfBase64, got.title);
+    });
   return (
     <div className="flex flex-col gap-4" data-testid="member-billing">
       <MemberTitle title={t('portal.m.billing')} />
-      <MemberRead query={billing} empty={(b) => b.invoices.length + b.estimates.length + b.subscriptions.length === 0} icon={Receipt} emptyTitle={t('portal.m.noBilling')}>
+      {problem ? <Notice tone="danger" title={problem} /> : null}
+      <MemberRead query={billing} empty={(b) => b.invoices.length + b.estimates.length + b.subscriptions.length + b.purchases.length + b.payments.length === 0} icon={Receipt} emptyTitle={t('portal.m.noBilling')}>
         {(b) => (
           <>
             {b.subscriptions.length ? (
               <Card title={t('portal.m.subscriptions')}>
                 <ul className="flex flex-col">
                   {b.subscriptions.map((s) => {
-                    const plans = catalogue.data?.offers.find((o) => o.id === s.offerId)?.plans.filter((p) => p.id !== s.planId) ?? [];
+                    const running = s.status === 'active' || s.status === 'past-due' || s.status === 'paused';
+                    const next = s.switching ? s.switching.planId : s.planId;
+                    const offered = catalogue.data?.offers.find((o) => o.id === s.offerId)?.plans ?? [];
+                    const own = s.switching?.mayKeep && s.planId && s.amount && !offered.some((p) => p.id === s.planId) ? [{ id: s.planId, name: s.name, amount: s.amount, recurring: s.recurring }] : [];
+                    const plans = running && !s.cancelAtPeriodEnd ? [...own, ...offered].filter((p) => p.id !== next && (p.id !== s.planId || s.switching?.mayKeep !== false) && p.recurring !== null && p.amount.currency === s.amount?.currency) : [];
+                    const quantity = s.nextQuantity ?? s.quantity;
+                    const costs = (p: (typeof plans)[number]) => (p.id === s.planId && s.amount ? { ...s.amount, amountMicros: (s.amount.amountMicros / s.quantity) * quantity } : { ...p.amount, amountMicros: p.amount.amountMicros * quantity });
                     return (
                       <li key={s.id} className="flex flex-col gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-subscription">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="min-w-0 flex-1 text-body-medium text-text">{s.name}</span>
-                          {s.cancelAtPeriodEnd ? <Badge tone="warning">{t('portal.m.ending')}</Badge> : s.status !== 'active' ? <Badge tone="warning">{s.status}</Badge> : null}
+                          {s.cancelAtPeriodEnd ? <Badge tone="warning">{t('portal.m.ending')}</Badge> : s.status !== 'active' ? <Badge tone={TONE[subscriptionStatus(s)] ?? 'warning'}>{t(`money.status.${subscriptionStatus(s)}` as MessageKey)}</Badge> : null}
+                          {s.amount ? <span className="font-mono text-mono-small text-text">{priceOf({ amount: s.amount, recurring: s.recurring })}</span> : null}
                         </div>
-                        {s.currentPeriodEnd ? <span className="text-small text-text-muted">{t(s.cancelAtPeriodEnd ? 'portal.m.endsOn' : 'portal.m.renewsOn', { date: format.date(new Date(s.currentPeriodEnd)) })}</span> : null}
-                        {s.switching ? <span className="text-small text-text-muted">{t('portal.m.switching', { name: s.switching.name, date: format.date(new Date(s.switching.at)) })}</span> : null}
-                        <div className="flex flex-wrap gap-2">
-                          {plans.map((p) => (
-                            <Button key={p.id} size="sm" onClick={() => void act({ tool: 'memberships.portal.subscriptions.switch', input: { id: s.id, planId: p.id }, done: () => t('portal.m.switched'), refresh, undoable: false })}>
-                              {t('portal.m.switchTo', { name: p.name, price: money(p.amount) })}
+                        {s.status === 'paused' && !s.cancelAtPeriodEnd ? (
+                          <span className="text-small text-text-muted" data-testid="member-subscription-paused">
+                            {s.resumesOn ? `${t('portal.m.pausedUntil', { date: localDate(s.resumesOn) })} ` : ''}
+                            {s.paidDaysLeft ? `${t('portal.m.pausedKeeps', { count: s.paidDaysLeft })} ` : s.paidDaysLeft === 0 && s.resumeCharge ? `${t('portal.m.pausedNoDays', { total: money(s.resumeCharge.total) })} ` : ''}
+                          </span>
+                        ) : null}
+                        {s.nextPayment ? (
+                          <span className="text-small text-text-muted">{t('portal.m.nextPayment', { date: format.date(new Date(s.nextPayment.at)), total: money(s.nextPayment.total) })}</span>
+                        ) : s.currentPeriodEnd && (s.cancelAtPeriodEnd || s.status === 'active') ? (
+                          <span className="text-small text-text-muted">{t(s.cancelAtPeriodEnd ? 'portal.m.endsOn' : 'portal.m.renewsOn', { date: format.date(new Date(s.currentPeriodEnd)) })}</span>
+                        ) : null}
+                        {s.nextPayment?.taxMayBeAdded || (!s.nextPayment && s.paidDaysLeft === 0 && s.resumeCharge?.taxMayBeAdded) ? <span className="text-small text-text-muted" data-testid="member-tax-may-be-added">{t('portal.m.taxMayBeAdded')}</span> : null}
+                        {s.mayChangeCard ? (
+                          <span className="flex items-center gap-2 text-small text-text-muted" data-testid="member-subscription-card">
+                            {s.card ? t('portal.m.card', { brand: s.card.brand.charAt(0).toUpperCase() + s.card.brand.slice(1), last4: s.card.last4 }) : t('portal.m.noCard')}
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void changeCard(s.id)} data-testid="member-subscription-change-card">
+                              {t(s.card ? 'portal.m.changeCard' : 'portal.m.addCard')}
                             </Button>
-                          ))}
+                          </span>
+                        ) : null}
+                        {s.paymentsMade !== null && s.recurring?.payments ? <span className="text-small text-text-muted" data-testid="member-payments-made">{t('money.subscription.paymentsMade', { made: s.paymentsMade, count: s.recurring.payments })}</span> : null}
+                        {s.switching ? (
+                          <span className="text-small text-text-muted" data-testid="member-subscription-switching">
+                            {s.switching.at ? t('portal.m.switching', { name: s.switching.name, date: format.date(new Date(s.switching.at)) }) : t('portal.m.switchingRenewal', { name: s.switching.name })}
+                          </span>
+                        ) : null}
+                        <div className="flex flex-wrap gap-2">
+                          {plans.map((p) => {
+                            const first = s.plans?.find((x) => x.planId === p.id);
+                            return (
+                              <span key={p.id} className="flex flex-wrap items-center gap-2">
+                                <Button size="sm" onClick={() => void act({ tool: 'memberships.portal.subscriptions.switch', input: { id: s.id, planId: p.id, confirmTotal: costs(p) }, done: () => t(p.id === s.planId ? 'portal.m.planKept' : 'portal.m.switched'), refresh, undoable: false, onError: reread })}>
+                                  {t(p.id === s.planId ? 'portal.m.keepPlan' : 'portal.m.switchTo', { name: p.name, price: priceOf({ amount: costs(p), recurring: p.id === s.planId ? s.recurring : p.recurring }) })}
+                                </Button>
+                                {first?.coupon || first?.tax ? (
+                                  <span className="text-small text-text-muted" data-testid="member-plan-charge">
+                                    {first.tax && !first.coupon ? t('money.subscriptionPanel.withTax', { tax: money(first.tax) }) : t('portal.m.nextPayment', { date: format.date(new Date(first.at)), total: money(first.total) })}
+                                  </span>
+                                ) : s.taxMayBeAdded?.includes(p.id) && costs(p).amountMicros > 0 ? (
+                                  <span className="text-small text-text-muted" data-testid="member-plan-charge">
+                                    {t('portal.m.taxMayBeAdded')}
+                                  </span>
+                                ) : null}
+                              </span>
+                            );
+                          })}
+                          {s.mayResume ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={busy}
+                              onClick={() => (s.resumeCharge && !s.paidDaysLeft && (s.resumeCharge.at > (s.currentPeriodEnd ?? '') || Date.parse(s.resumeCharge.at) <= Date.now()) ? setResuming(s.id) : void resume(s.id))}
+                              data-testid="member-subscription-resume"
+                            >
+                              {t('money.subscription.resume')}
+                            </Button>
+                          ) : null}
                           {s.mayCancel && !s.cancelAtPeriodEnd ? (
-                            <Button size="sm" variant="danger" onClick={() => void act({ tool: 'memberships.portal.subscriptions.cancel', input: { id: s.id }, done: () => t('portal.m.cancelled'), refresh, undoable: false })} data-testid="member-subscription-cancel">
+                            <Button size="sm" variant="danger" onClick={() => setCancelling({ id: s.id, name: s.name, until: s.status === 'active' ? s.currentPeriodEnd : null })} data-testid="member-subscription-cancel">
                               {t('portal.m.cancel')}
                             </Button>
                           ) : null}
@@ -109,49 +250,50 @@ export function MemberBillingScreen() {
                 </ul>
               </Card>
             ) : null}
-            {b.invoices.length ? (
-              <Card title={t('portal.m.invoices')}>
-                <ul className="flex flex-col">
-                  {b.invoices.map((i) => (
-                    <li key={i.id} className="flex flex-wrap items-center gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-invoice">
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="text-body-medium text-text">{i.number}</span>
-                        <span className="text-small text-text-muted">{t('portal.m.due', { date: format.date(new Date(`${i.dueOn}T12:00:00`)) })}</span>
-                      </span>
-                      <span className="font-mono text-mono-small text-text">{money(i.amountDue.amountMicros > 0 ? i.amountDue : i.total)}</span>
-                      {i.payUrl && i.amountDue.amountMicros > 0 ? (
-                        <Button size="sm" variant="primary" asChild>
-                          <a href={i.payUrl} data-testid="member-invoice-pay">
-                            {t('portal.m.pay')}
-                          </a>
-                        </Button>
-                      ) : (
-                        <Badge tone="success">{t('portal.m.paid')}</Badge>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </Card>
-            ) : null}
+            {b.invoices.length ? <MemberInvoices title={t('portal.m.invoices')} invoices={b.invoices} /> : null}
             {b.estimates.length ? (
               <Card title={t('portal.m.estimates')}>
                 <ul className="flex flex-col">
                   {b.estimates.map((e) => (
                     <li key={e.id} className="flex flex-wrap items-center gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-estimate">
                       <span className="min-w-0 flex-1 text-body-medium text-text">{e.number}</span>
-                      <span className="font-mono text-mono-small text-text">{money(e.total)}</span>
-                      {e.status === 'sent' ? (
-                        <>
-                          <Button size="sm" onClick={() => void act({ tool: 'memberships.portal.estimates.decide', input: { id: e.id, decision: 'decline' }, done: () => t('portal.m.declined'), refresh, undoable: false })}>
-                            {t('portal.erasure.decline')}
-                          </Button>
-                          <Button size="sm" variant="primary" onClick={() => void act({ tool: 'memberships.portal.estimates.decide', input: { id: e.id, decision: 'accept' }, done: () => t('portal.m.accepted'), refresh, undoable: false })} data-testid="member-estimate-accept">
-                            {t('portal.m.accept')}
-                          </Button>
-                        </>
-                      ) : (
-                        <Badge>{e.status}</Badge>
-                      )}
+                      <span className="font-mono text-mono-small text-text">{e.startsFrom ? t('money.estimate.from', { amount: money(e.startsFrom) }) : money(e.total)}</span>
+                      {e.status === 'sent' ? null : <Badge tone={e.status === 'accepted' ? 'success' : 'neutral'}>{t(`money.status.${e.status}` as MessageKey)}</Badge>}
+                      {e.url ? (
+                        <Button size="sm" variant={e.status === 'sent' ? 'primary' : 'secondary'} asChild>
+                          <a href={e.url} data-testid="member-estimate-view">
+                            {t('portal.m.view')}
+                          </a>
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            ) : null}
+            {b.payments.length + free(b).length ? (
+              <Card title={t('portal.m.payments')}>
+                <ul className="flex flex-col">
+                  {b.payments.map((p) => (
+                    <li key={p.id} className="flex flex-wrap items-center gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-payment">
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="text-body-medium text-text">{p.items.join(', ') || t('portal.m.payment')}</span>
+                        <span className="text-small text-text-muted">{format.date(new Date(p.paidAt))}</span>
+                      </span>
+                      <span className="font-mono text-mono-small text-text">{money(p.amount)}</span>
+                      {p.refunded && p.refunded.amountMicros > 0 ? <Badge tone="neutral">{t('portal.m.refunded', { amount: money(p.refunded) })}</Badge> : null}
+                      <Button size="sm" disabled={busy} onClick={() => void receipt(p.id)} data-testid="member-payment-receipt">
+                        {t('portal.m.receipt')}
+                      </Button>
+                    </li>
+                  ))}
+                  {free(b).map((p) => (
+                    <li key={p.id} className="flex flex-wrap items-center gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-purchase">
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="text-body-medium text-text">{p.items.join(', ')}</span>
+                        <span className="text-small text-text-muted">{format.date(new Date(p.boughtAt))}</span>
+                      </span>
+                      <span className="font-mono text-mono-small text-text">{money(p.total)}</span>
                     </li>
                   ))}
                 </ul>
@@ -160,12 +302,55 @@ export function MemberBillingScreen() {
           </>
         )}
       </MemberRead>
+      <ConfirmDialog
+        open={cancelling !== null}
+        title={t('portal.m.cancelTitle', { name: cancelling?.name ?? '' })}
+        description={cancelling?.until ? t('portal.m.cancelHint', { date: format.date(new Date(cancelling.until)) }) : t('portal.m.cancelHintLate')}
+        confirm={t('portal.m.cancel')}
+        keep={t('portal.m.keep')}
+        onConfirm={() => void cancel()}
+        onClose={() => setCancelling(null)}
+        busy={busy}
+        testId="member-subscription-cancel-dialog"
+      />
+      <ConfirmDialog
+        open={resuming !== null}
+        tone="primary"
+        title={t('portal.m.resumeTitle', { name: paused?.name ?? '' })}
+        description={t('portal.m.resumeHint', { total: charge ? money(charge) : '' })}
+        confirm={t('portal.m.resumeAndPay', { total: charge ? money(charge) : '' })}
+        keep={t('records.cancel')}
+        onConfirm={() => resuming && void resume(resuming, charge)}
+        onClose={() => setResuming(null)}
+        busy={busy}
+        testId="member-subscription-resume-dialog"
+      />
     </div>
   );
 }
 
+function MemberFileList({ title, files, onOpen, testId }: { title: string; files: { id: string; name: string; note: string | null }[]; onOpen: (id: string) => void; testId: string }) {
+  if (files.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-body-medium text-text">{title}</h2>
+      <ul className="flex flex-col gap-2">
+        {files.map((f) => (
+          <li key={f.id}>
+            <button type="button" className="flex w-full items-center gap-3 rounded-md border border-border bg-surface p-4 text-start hover:bg-hover" onClick={() => onOpen(f.id)} data-testid={testId}>
+              <Icon icon={Download} size="sm" className="text-text-muted" />
+              <span className="min-w-0 flex-1 truncate text-body text-text">{f.name}</span>
+              {f.note ? <span className="text-small text-text-muted">{f.note}</span> : null}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function MemberFilesScreen() {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const api = useApi();
   const list = useToolQuery('memberships.portal.files.list', {});
   const [problem, setProblem] = useState<string | null>(null);
@@ -183,6 +368,7 @@ export function MemberFilesScreen() {
     for (const file of picked) {
       try {
         await api.change('memberships.portal.files.upload', { name: file.name, contentType: file.type, contentBase64: await fileToBase64(file) });
+        api.cache.invalidate('memberships.portal.files.list');
         setSent(file.name);
       } catch (caught) {
         setProblem(errorOf(caught).message);
@@ -195,19 +381,12 @@ export function MemberFilesScreen() {
       {problem ? <Notice tone="danger" title={problem} /> : null}
       {sent ? <Notice tone="success" title={t('portal.m.uploaded', { name: sent })} /> : null}
       <FileDrop multiple onFiles={(picked) => void upload(picked)} text={{ choose: t('portal.m.upload') }} />
-      <MemberRead query={list} empty={(d) => d.files.length === 0} icon={FileText} emptyTitle={t('portal.m.noFiles')}>
+      <MemberRead query={list} empty={(d) => d.files.length + d.sent.length === 0} icon={FileText} emptyTitle={t('portal.m.noFiles')}>
         {(d) => (
-          <ul className="flex flex-col gap-2">
-            {d.files.map((f) => (
-              <li key={f.id}>
-                <button type="button" className="flex w-full items-center gap-3 rounded-md border border-border bg-surface p-4 text-start hover:bg-hover" onClick={() => void open(f.id)} data-testid="member-file">
-                  <Icon icon={Download} size="sm" className="text-text-muted" />
-                  <span className="min-w-0 flex-1 truncate text-body text-text">{f.name}</span>
-                  {f.folder ? <span className="text-small text-text-muted">{f.folder}</span> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <>
+            <MemberFileList title={t('portal.m.filesShared')} files={d.files.map((f) => ({ id: f.id, name: f.name, note: f.folder }))} onOpen={(id) => void open(id)} testId="member-file" />
+            <MemberFileList title={t('portal.m.filesSent')} files={d.sent.map((f) => ({ id: f.id, name: f.name, note: format.date(new Date(f.sentAt)) }))} onOpen={(id) => void open(id)} testId="member-sent-file" />
+          </>
         )}
       </MemberRead>
     </div>
@@ -215,12 +394,12 @@ export function MemberFilesScreen() {
 }
 
 export function MemberProfileScreen() {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const act = useAct();
   const profile = useToolQuery('memberships.portal.profile.get', {});
   const [zone, setZone] = useState<string | null>(null);
   const p = profile.data;
-  const shownZone = zone ?? p?.timeZone ?? deviceTimeZone();
+  const shownZone = zone ?? p?.timeZone ?? prefs.timeZone;
   return (
     <div className="flex flex-col gap-4" data-testid="member-profile">
       <MemberTitle title={t('portal.m.profile')} />
@@ -262,6 +441,8 @@ function DeleteAccount() {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string[] | null>(null);
   const preview = useToolQuery('memberships.members.delete-self.preview', open ? {} : null);
+  const visits = useToolQuery('memberships.visits.list', open ? {} : null).data?.balances[0]?.packs ?? [];
+  const visitWords = useVisitWords();
   const remove = async () => {
     setBusy(true);
     setProblem(null);
@@ -308,6 +489,9 @@ function DeleteAccount() {
                 data-testid="member-delete-ending"
               />
             ) : null}
+            {visits.map((v) => (
+              <Notice key={v.id} tone="warning" title={v.name} description={visitWords.left(v)} data-testid="member-delete-visits" />
+            ))}
             {preview.data?.kept.length ? (
               <ul className="flex list-disc flex-col gap-1 ps-5 text-small text-text-muted">
                 {preview.data.kept.map((k) => (

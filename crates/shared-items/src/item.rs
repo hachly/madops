@@ -12,14 +12,14 @@ use madops_base::js::js_keys;
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::kit::{AGENT_BULK_LIMIT, not_by_a_person};
 use madops_base::record::{call_reach, db_of, forbidden, invalid, not_found};
-use madops_base::seams::copying::{BindingNeed, Change, PERMISSION_KINDS, Placement, SetupCaller, SetupError, SetupKind, caller_in, part_prints, reason_of, setup_kind};
+use madops_base::seams::copying::{BindingNeed, CUSTOM_VALUE_NAMES, Change, PERMISSION_KINDS, Placement, SetupCaller, SetupError, SetupKind, caller_in, ids_in, moved, part_prints, reason_of, setup_kind};
 use madops_base::seams::engine::{JobPermission, StartJob, start_job};
 use madops_base::shared::js::trim;
 use madops_base::tool::SensitiveKind;
 use serde_json::{Map, Value, json};
 
 use crate::store::{
-    BindingValue, CopyRow, ItemRow, PushResult, PushRow, copies_of_objects, definition_of, for_adapter, load_copies, load_item, log_copy, log_item, log_push, reach, save_copy,
+    BindingValue, CopyRow, ItemRow, PushResult, PushRow, copies_of_objects, definition_of, for_adapter, latest_held_back, load_copies, load_item, log_copy, log_item, log_push, reach, save_copy,
     save_item, save_push, with_job,
 };
 
@@ -38,6 +38,8 @@ pub fn copy_out(item: &ItemRow, copy: &CopyRow) -> Value {
         "state": if copy.state == "overridden" { "overridden" } else { "following" },
         "readOnly": item.locked,
         "enabled": copy.enabled,
+        "switchedOff": copy.placed.contains_key(STAYS_OFF),
+        "whyOff": why_off(copy),
         "bindings": copy.bindings,
     })
 }
@@ -62,10 +64,26 @@ pub async fn require_saved_in_reach(ctx: &Ctx, item: &ItemRow, doing: &str) -> R
     Err(forbidden(format!("{} {place} can {doing}.", item.name), Some("Ask someone who reaches it, such as the Account's Owner.")).into())
 }
 
+pub fn saving(item: &ItemRow, copy: &CopyRow, latest: Option<&JsonObject>, held_back: bool) -> (i64, Vec<BindingValue>) {
+    let own = (copy.version, copy.bindings.clone());
+    let kind = setup_kind(&item.kind).filter(|_| copy.version < item.version && !held_back);
+    let (Some(kind), Some(latest)) = (kind, latest) else { return own };
+    let mut next = bindings_for(&kind.bindings_of(latest), &Chosen::new(), &copy.bindings);
+    next.retain(|b| b.kind != CUSTOM_VALUE);
+    if copy.state == "following" && !copy.bindings.iter().filter(|b| b.kind != CUSTOM_VALUE).chain(&next).any(|b| b.value.is_none()) {
+        return own;
+    }
+    next.extend(own.1.into_iter().filter(|b| b.kind == CUSTOM_VALUE));
+    (item.version, next)
+}
+
 pub async fn item_out(ctx: &Ctx, item: &ItemRow) -> Result<Value, Error> {
     let db = db_of(ctx)?;
     let copies = load_copies(db, &item.id, false, false).await?;
-    let definition = if reaches_saved(ctx, item).await? { Value::Object(definition_of(db, item, None).await?) } else { Value::Null };
+    let definition = if reaches_saved(ctx, item).await? { Some(definition_of(db, item, None).await?) } else { None };
+    let held_back = latest_held_back(db, item).await?;
+    let shown = |copy: &CopyRow| copy_out(item, &CopyRow { bindings: saving(item, copy, definition.as_ref(), held_back).1, ..copy.clone() });
+    let copies: Vec<_> = copies.iter().map(shown).collect();
     Ok(json!({
         "id": item.id,
         "kind": item.kind,
@@ -74,7 +92,7 @@ pub async fn item_out(ctx: &Ctx, item: &ItemRow) -> Result<Value, Error> {
         "definition": definition,
         "locked": item.locked,
         "saved": item.saved,
-        "copies": copies.iter().map(|c| copy_out(item, c)).collect::<Vec<_>>(),
+        "copies": copies,
     }))
 }
 
@@ -121,6 +139,16 @@ pub fn ask_for_permission_kinds(ctx: &Ctx, kind: &str, what: &str) -> Result<(),
 
 pub type Chosen = Map<String, Value>;
 
+fn unasked(needs: &[BindingNeed], chosen: &Chosen) -> Option<Failure> {
+    let names: Vec<&str> = chosen.keys().map(String::as_str).filter(|name| !needs.iter().any(|n| n.name == *name)).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let asked: Vec<&str> = needs.iter().filter(|n| n.kind.as_str() != CUSTOM_VALUE).map(|n| n.name.as_str()).collect();
+    let asked = if asked.is_empty() { "nothing".to_owned() } else { asked.join(", ") };
+    Some(Failure::invalid(format!("This version doesn't ask for {}. It asks for: {asked}.", names.join(", "))))
+}
+
 pub fn bindings_for(needs: &[BindingNeed], chosen: &Chosen, before: &[BindingValue]) -> Vec<BindingValue> {
     needs
         .iter()
@@ -133,6 +161,44 @@ pub fn bindings_for(needs: &[BindingNeed], chosen: &Chosen, before: &[BindingVal
             },
         })
         .collect()
+}
+
+const CUSTOM_VALUE: &str = "custom-value";
+
+async fn own_custom_values(caller: &SetupCaller, bindings: &mut [BindingValue]) -> Result<(), SetupError> {
+    if !bindings.iter().any(|b| b.kind == CUSTOM_VALUE) {
+        return Ok(());
+    }
+    let Some(kind) = setup_kind(CUSTOM_VALUE) else { return Ok(()) };
+    let own = kind.list(caller).await?;
+    for binding in bindings.iter_mut().filter(|b| b.kind == CUSTOM_VALUE) {
+        binding.value = own.iter().find(|v| same_name(&v.name, &binding.name)).map(|v| v.id.clone());
+    }
+    Ok(())
+}
+
+fn lacks_custom_value(copy: &CopyRow) -> bool {
+    copy.bindings.iter().any(|b| b.kind == CUSTOM_VALUE && b.value.is_none())
+}
+
+pub fn up_to_date(copy: &CopyRow, version: i64) -> bool {
+    copy.version == version && !lacks_custom_value(copy)
+}
+
+pub async fn version_to_copy(ctx: &Ctx, item: &ItemRow, version: Option<i64>) -> Result<JsonObject, Error> {
+    let definition = for_adapter(item, &definition_of(db_of(ctx)?, item, version).await?);
+    Ok(match (setup_kind(&item.kind), item.saved_sub_account()) {
+        (Some(kind), Some(from)) => kind.portable(&caller_in(ctx, &from, false), definition).await?,
+        _ => definition,
+    })
+}
+
+pub async fn wanted_in(ctx: &Ctx, item: &ItemRow, kind: &dyn SetupKind, sub_account_id: &str, version: i64) -> Result<JsonObject, Error> {
+    let definition = version_to_copy(ctx, item, Some(version)).await?;
+    Ok(match kind.fitted(&caller_in(ctx, sub_account_id, false), &definition).await {
+        Ok((fitted, _)) => fitted,
+        Err(_) => definition,
+    })
 }
 
 fn bound_of(bindings: &[BindingValue]) -> BTreeMap<String, String> {
@@ -194,16 +260,22 @@ fn object_of(map: &BTreeMap<String, String>) -> JsonObject {
     map.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()
 }
 
-pub async fn make_copy(ctx: &Ctx, item: &ItemRow, definition: &JsonObject, sub_account_id: &str, chosen: &Chosen, before: Option<&CopyRow>) -> Result<Result<CopyRow, Failure>, Error> {
+pub async fn make_copy(ctx: &Ctx, item: &ItemRow, def: &JsonObject, sub_account_id: &str, chosen: &Chosen, before: Option<&CopyRow>) -> Result<Result<CopyRow, Failure>, Error> {
     let Some(kind) = setup_kind(&item.kind) else {
         return Ok(Err(Failure::invalid(format!("No module here makes {}s yet, so this item cannot be linked yet.", item.kind))));
     };
-    let def = for_adapter(item, definition);
-    let bindings = bindings_for(&kind.bindings_of(&def), chosen, &[]);
+    let needs = kind.bindings_of(def);
+    if let Some(failure) = unasked(&needs, chosen) {
+        return Ok(Err(failure));
+    }
+    let mut bindings = bindings_for(&needs, chosen, &[]);
+    if let Err(error) = own_custom_values(&caller_in(ctx, sub_account_id, kind.own_right()), &mut bindings).await {
+        return Ok(Err(failure_of(error)?));
+    }
     if kind.card_only() {
         return Ok(Ok(card_copy(ctx, item, sub_account_id, bindings, before).await?));
     }
-    match placed_copy(ctx, item, &kind, &def, sub_account_id, bindings, before).await {
+    match placed_copy(ctx, item, &kind, def, sub_account_id, bindings, before).await {
         Ok(copy) => Ok(Ok(copy)),
         Err(error) => Ok(Err(failure_of(error)?)),
     }
@@ -225,8 +297,9 @@ async fn placed_copy(
     if let Some(lands_on) = lands_on {
         release_object(ctx, item, sub_account_id, &lands_on).await?;
     }
-    let placed = prints_of(kind, &caller, &made.id).await;
-    let enabled = made.enabled && bindings.iter().all(|b| b.value.is_some());
+    let mut placed = prints_of(kind, &caller, &made.id).await;
+    let enabled = made.enabled && bindings.iter().all(|b| b.value.is_some() || b.kind == CUSTOM_VALUE);
+    keep_needs(&mut placed, enabled, made.warnings);
     let copy = save_copy(
         db_of(ctx)?,
         &CopyRow {
@@ -293,6 +366,23 @@ async fn release_object(ctx: &Ctx, item: &ItemRow, sub_account_id: &str, object_
     Ok(())
 }
 
+const STAYS_OFF: &str = "switchedOff";
+
+const NEEDS: &str = "needs";
+
+pub fn why_off(copy: &CopyRow) -> Option<String> {
+    if copy.placed.contains_key(STAYS_OFF) {
+        return Some("It is switched off there, so it stays off.".to_owned());
+    }
+    copy.placed.get(NEEDS).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn keep_needs(placed: &mut JsonObject, enabled: bool, warnings: Option<Vec<String>>) {
+    if let Some(warnings) = warnings.filter(|_| !enabled) {
+        placed.insert(NEEDS.to_owned(), Value::String(warnings.join(" ")));
+    }
+}
+
 async fn prints_of(kind: &Arc<dyn SetupKind>, caller: &SetupCaller, object_id: &str) -> JsonObject {
     if !kind.part_overrides() && kind.kind() != "pipeline" {
         return JsonObject::new();
@@ -314,7 +404,7 @@ pub fn copy_differences(kind: &dyn SetupKind, copy: &CopyRow, current: &JsonObje
     for (i, stage) in wanted.get("stages").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let key = stage["key"].as_str().map(str::to_owned).unwrap_or_else(|| format!("stage-{}", i + 1));
         let mut expected = json!({
-            "key": copy.parts.get(&key),
+            "key": copy.parts.get(&key).and_then(Value::as_str).unwrap_or(&key),
             "name": stage["name"].as_str().map(trim),
             "color": stage["color"].as_str().map(trim),
             "inReports": stage["inReports"] != false,
@@ -322,18 +412,22 @@ pub fn copy_differences(kind: &dyn SetupKind, copy: &CopyRow, current: &JsonObje
         if stage["probability"].is_number() {
             expected["probability"] = stage["probability"].clone();
         }
+        if stage["won"] == true {
+            expected["won"] = json!(true);
+        }
         stages.push(expected);
     }
     kind.differences(current, &JsonObject::from_iter([("stages".into(), Value::Array(stages))]))
 }
 
-async fn own_parts(kind: &Arc<dyn SetupKind>, caller: &SetupCaller, copy: &CopyRow) -> (Vec<String>, JsonObject) {
+async fn own_parts(kind: &Arc<dyn SetupKind>, caller: &SetupCaller, copy: &CopyRow) -> Result<(Vec<String>, JsonObject), SetupError> {
     if !kind.part_overrides() || copy.placed.is_empty() {
-        return (Vec::new(), JsonObject::new());
+        return Ok((Vec::new(), JsonObject::new()));
     }
     let now = match kind.export(caller, &copy.object_id).await {
         Ok(exported) => exported.definition,
-        Err(_) => return (Vec::new(), JsonObject::new()),
+        Err(SetupError::Error(Error::Tool(error))) => return Err(SetupError::Error(Error::Tool(error))),
+        Err(error) => return Err(Error::other(format!("Its copy could not be read, so nothing was changed: {}", reason_of(&error))).into()),
     };
     let prints = part_prints(&now);
     let keys: Vec<String> = js_keys(&copy.placed)
@@ -347,7 +441,7 @@ async fn own_parts(kind: &Arc<dyn SetupKind>, caller: &SetupCaller, copy: &CopyR
             values.insert(k.clone(), value.clone());
         }
     }
-    (keys, values)
+    Ok((keys, values))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -357,9 +451,16 @@ pub async fn place_version(ctx: &Ctx, item: &ItemRow, copy: &CopyRow, version: i
         return Ok(Err(Failure::invalid(format!("No module here changes {}s yet.", item.kind))));
     };
     let db = db_of(ctx)?;
-    let def = for_adapter(item, &definition_of(db, item, Some(version)).await?);
-    let bindings = bindings_for(&kind.bindings_of(&def), chosen, &copy.bindings);
-    let missing: Vec<String> = bindings.iter().filter(|b| b.value.is_none()).map(|b| format!("{} (a {})", b.name, b.kind)).collect();
+    let def = version_to_copy(ctx, item, Some(version)).await?;
+    let needs = kind.bindings_of(&def);
+    if let Some(failure) = unasked(&needs, chosen) {
+        return Ok(Err(failure));
+    }
+    let mut bindings = bindings_for(&needs, chosen, &copy.bindings);
+    if let Err(error) = own_custom_values(&caller_in(ctx, &copy.sub_account_id, kind.own_right()), &mut bindings).await {
+        return Ok(Err(failure_of(error)?));
+    }
+    let missing: Vec<String> = bindings.iter().filter(|b| b.value.is_none() && b.kind != CUSTOM_VALUE).map(|b| format!("{} (a {})", b.name, b.kind)).collect();
     if !missing.is_empty() {
         return Ok(Err(Failure::invalid(format!("A binding is missing: choose {} in this Sub-account first.", missing.join(", ")))));
     }
@@ -387,21 +488,50 @@ async fn replaced_copy(
     keep_own: bool,
 ) -> Result<CopyRow, SetupError> {
     let caller = caller_in(ctx, &copy.sub_account_id, kind.own_right());
-    let (own_keys, own_values) = if keep_own { own_parts(kind, &caller, copy).await } else { (Vec::new(), JsonObject::new()) };
+    let (own_keys, own_values) = if keep_own { own_parts(kind, &caller, copy).await? } else { (Vec::new(), JsonObject::new()) };
     let mut wanted = def;
     for (k, v) in own_values {
         wanted.insert(k, v);
     }
-    let at = Placement { ids: BTreeMap::new(), bound: bound_of(&bindings), parts: parts_of(&copy.parts), live: Some(true) };
+    let off = kind.switched_off(&caller, &copy.object_id, copy.enabled || copy.placed.contains_key(STAYS_OFF)).await?;
+    let at = Placement { ids: BTreeMap::new(), bound: bound_of(&bindings), parts: parts_of(&copy.parts), live: Some(!off) };
     let made = kind.replace(&caller, &copy.object_id, &item.name, &wanted, &at).await?;
     let mut placed = prints_of(kind, &caller, &made.id).await;
     for k in own_keys {
         let kept = copy.placed.get(&k).cloned().unwrap_or_else(|| Value::String(String::new()));
         placed.insert(k, kept);
     }
-    let next = save_copy(db_of(ctx)?, &CopyRow { state, version, bindings, parts: object_of(&made.parts), enabled: made.enabled, placed, ..copy.clone() }).await?;
+    if off {
+        placed.insert(STAYS_OFF.to_owned(), Value::Bool(true));
+    }
+    keep_needs(&mut placed, made.enabled, made.warnings);
+    let next = save_copy(db_of(ctx)?, &CopyRow { state, version, bindings, parts: object_of(&made.parts), enabled: made.enabled && !off, placed, ..copy.clone() }).await?;
     log_copy(ctx, Some(copy), &next);
     Ok(next)
+}
+
+pub async fn version_from(ctx: &Ctx, item: &ItemRow, copy: &CopyRow) -> Result<JsonObject, SetupError> {
+    let kind = setup_kind(&item.kind).ok_or_else(|| Error::other(format!("No module here shares {}s yet.", item.kind)))?;
+    let from = caller_in(ctx, &copy.sub_account_id, false);
+    let exported = kind.export(&from, &copy.object_id).await?;
+    let keys = parts_of(&copy.parts).into_iter().map(|(key, id)| (id, key.strip_prefix("kb:").unwrap_or(&key).to_owned())).collect();
+    let mut next = moved(&kind.taken(&from, exported).await?.definition, &keys);
+    let used = ids_in(&next);
+    if let Some(Value::Object(names)) = next.get_mut(CUSTOM_VALUE_NAMES) {
+        let last = definition_of(db_of(ctx)?, item, None).await?;
+        for (id, name) in last.get(CUSTOM_VALUE_NAMES).and_then(Value::as_object).into_iter().flatten().filter(|(id, _)| used.contains(id)) {
+            names.entry(id.clone()).or_insert_with(|| name.clone());
+        }
+    }
+    Ok(next)
+}
+
+pub async fn follow_from(ctx: &Ctx, item: &ItemRow, copy: &CopyRow) -> Result<(), Error> {
+    let Some(kind) = setup_kind(&item.kind) else { return Ok(()) };
+    let placed = prints_of(&kind, &caller_in(ctx, &copy.sub_account_id, kind.own_right()), &copy.object_id).await;
+    let next = save_copy(db_of(ctx)?, &CopyRow { state: "following".to_owned(), version: item.version, placed, ..copy.clone() }).await?;
+    log_copy(ctx, Some(copy), &next);
+    Ok(())
 }
 
 pub struct Preview {
@@ -450,7 +580,7 @@ pub async fn run_push(ctx: &Ctx, item: &ItemRow, version: i64, preview: &Preview
     let mut check_first = new_version;
     let result = |sub: &str, status: &str, reason: Option<String>, from: Option<i64>| PushResult { sub_account_id: sub.to_owned(), status: status.to_owned(), reason, from_version: from };
     for copy in &preview.targets {
-        if copy.version == version {
+        if up_to_date(copy, version) {
             results.push(result(&copy.sub_account_id, "skipped", Some(format!("already on version {version}")), Some(copy.version)));
             continue;
         }
@@ -463,7 +593,7 @@ pub async fn run_push(ctx: &Ctx, item: &ItemRow, version: i64, preview: &Preview
                 }
             }
             results.push(match placed {
-                Ok(_) => result(&copy.sub_account_id, "updated", None, Some(copy.version)),
+                Ok(next) => result(&copy.sub_account_id, "updated", why_off(&next), Some(copy.version)),
                 Err(failure) => result(&copy.sub_account_id, "failed", Some(failure.message), Some(copy.version)),
             });
             continue;

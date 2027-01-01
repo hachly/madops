@@ -1,7 +1,6 @@
 -- Copyright (c) 2026 Hachly Limited and contributors
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
--- contract: none. Private helpers, two checked entry points and additive triggers.
 CREATE FUNCTION partners.is_operator() RETURNS boolean
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   SELECT coalesce(t.principal_kind='operator' AND t.on_behalf_of IS NULL AND
@@ -78,7 +77,6 @@ CREATE TRIGGER earned_alert AFTER INSERT ON partners.ledger FOR EACH ROW EXECUTE
 CREATE TRIGGER signup_alert AFTER INSERT OR UPDATE OF partner_id ON partners.referrals FOR EACH ROW EXECUTE FUNCTION partners.alert_change();
 CREATE TRIGGER plan_alert AFTER UPDATE OF status,plan_id,cancel_at ON billing.accounts FOR EACH ROW EXECUTE FUNCTION partners.alert_change();
 
--- A different opaque ID per referring Account keeps second-tier rows joinable to earnings only.
 CREATE FUNCTION partners.label(p_partner uuid,p_customer uuid) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
   SELECT substr(encode(sha256(convert_to(p_partner::text||'/'||p_customer::text,'UTF8')),'hex'),1,24)
@@ -532,7 +530,6 @@ DECLARE
   nid uuid;
   recipients text[];
 BEGIN
-  -- Enqueue once per currency and month, even if workers overlap.
   FOR rec IN
     WITH periods AS (
       SELECT partner_id, date_trunc('month',occurred_at)::date AS period, currency,

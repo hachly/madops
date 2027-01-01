@@ -6,6 +6,8 @@ pub mod webhooks;
 
 mod app_clients;
 mod apps;
+mod approval_words;
+mod workflow_words;
 pub(crate) mod common;
 mod grant_spent;
 mod grants;
@@ -13,6 +15,8 @@ mod key_tools;
 mod seams;
 mod send_limits;
 mod subscriptions;
+
+pub(crate) use grants::may_undo_grant;
 
 use std::sync::Arc;
 
@@ -48,6 +52,7 @@ fn webhook_provider(platform: &madops_base::Platform) -> Arc<dyn SendProvider> {
 pub fn wire(module: Module) -> Module {
     let module = module
         .tools(grants::tools())
+        .tools(approval_words::tools())
         .tools(send_limits::tools())
         .tool(crate::keys::create_tool())
         .tools(key_tools::tools())

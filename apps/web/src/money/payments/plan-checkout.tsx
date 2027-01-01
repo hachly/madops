@@ -10,6 +10,7 @@ import type { ToolCallError } from '../../api/tools.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { visitorForLink } from '../../api/visitor.ts';
+import { deviceTimeZone } from '../../i18n/format.ts';
 import { SignInFrame } from '../../account/sign-in/frame.tsx';
 import { useMoney, type Money } from '../common.tsx';
 
@@ -72,7 +73,8 @@ function PlanCheckout({ planId }: { planId: string | undefined }) {
     if (!planId) return;
     setBusy(true);
     setError(null);
-    const input = { clientPlanId: planId, businessName: businessName.trim(), email: email.trim(), ...(coupon.trim() ? { couponCode: coupon.trim() } : {}) };
+    const timeZone = deviceTimeZone();
+    const input = { clientPlanId: planId, businessName: businessName.trim(), email: email.trim(), ...(timeZone === 'UTC' ? {} : { timeZone }), ...(coupon.trim() ? { couponCode: coupon.trim() } : {}) };
     const found = await visitorForLink((client) => client.call('client-plans.checkout', input, operationId));
     if (found.error) setError(found.error);
     else setStarted(found.data);

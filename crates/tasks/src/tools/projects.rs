@@ -17,17 +17,18 @@ use madops_base::json::{JsonObject, iso_ms};
 use madops_base::kit::{COPIES_LIST, linked_objects};
 use madops_base::record::{
     EXAMPLE_ID, FILTER, ID, ListFields, Place, QueryOptions, SORT, SaveOptions, SharedState, Sort,
-    StateChange, acting_user, check_fields, check_operators, db_of, find_records, forbidden,
+    StateChange, acting_user, check_fields, check_operators, db_of, find_records,
     invalid, json_object, json_param, list_filter_env, list_param, not_found, place_of,
-    query_records, record_lines, record_tool, require_staff, rows, save_states, state_of, text,
+    place_zone, query_records, record_lines, record_tool, require_staff, rows, save_states, state_of, text,
 };
 use madops_base::shared::js::{to_lower, trim};
 use madops_base::shared::own;
 use madops_base::shared::templates::{
     TemplateCard, card_matches, template_cards_page, template_list_input, text_preview,
 };
+use madops_base::shared::wall_clock::{date_of, instant_at};
 use madops_base::tool::{
-    ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler,
+    ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, handler,
 };
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -44,7 +45,7 @@ use crate::schemas::{
 use crate::statuses::{copy_defaults, status_list, statuses_by_id};
 use crate::store::{
     PROJECT, PROJECT_OWNED, PROJECT_SPEC, TASK, VisibleOptions, fixed_defs, flag,
-    folders_holding_projects, load_typed, opt, pick, s, save_record, strs, tasks_admin,
+    folders_holding_projects, load_typed, opt, pick, require_may_hide, s, save_record, strs,
     visible_project, visible_task,
 };
 use crate::task::{
@@ -322,14 +323,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(private) = input.get("private").and_then(Value::as_bool)
         && private != flag(row, "private")
     {
-        let me = acting_user(&ctx.tenant);
-        if (me.is_none() || me != record.owner_id) && !tasks_admin(&ctx, &place).await? {
-            return Err(forbidden(
-                "Only the Project's owner or an Admin may make it private or public.",
-                None,
-            )
-            .into());
-        }
+        require_may_hide(&ctx, &place, record.owner_id.as_deref()).await?;
         next.insert("private".into(), json!(private));
     }
     let mut shared = state_of(&record.shared());
@@ -815,19 +809,19 @@ async fn template_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .filter_map(|t| opt(&t.typed, "statusId"))
         .collect();
     let statuses = statuses_by_id(db, &place, &status_ids).await?;
+    let zone = place_zone(db, &place).await?;
+    let day = |at: i64| date_of(at, &zone).into_string();
     let start = opt(&found.row.typed, "startOn")
-        .unwrap_or_else(|| found.record.created_at.chars().take(10).collect());
+        .or_else(|| date_parse(&found.record.created_at).map(day))
+        .unwrap_or_default();
     let ordered: Vec<(String, JsonObject)> = ids
         .iter()
         .filter_map(|id| typed.get(id).map(|t| (id.clone(), t.typed.clone())))
         .collect();
     let roles_in: Map<String, Value> = input.get("roles").map(json_object).unwrap_or_default();
     let days = |due_at: Option<String>| -> Value {
-        let Some(due) = due_at else {
-            return Value::Null;
-        };
-        let day: String = due.chars().take(10).collect();
-        match (day_ms(&day), day_ms(&start)) {
+        let due = due_at.as_deref().and_then(date_parse).map(day);
+        match (due.as_deref().and_then(day_ms), day_ms(&start)) {
             (Some(a), Some(b)) => json!(((a - b) as f64 / 86_400_000.0).round() as i64),
             _ => Value::Null,
         }
@@ -862,10 +856,10 @@ async fn template_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "id": id, "name": name, "roles": roles, "tasks": tasks }))
 }
 
-fn start_of(input: &Value, ctx: &Ctx) -> String {
+fn start_of(input: &Value, zone: &str, ctx: &Ctx) -> String {
     str_of(input, "startOn")
         .map(str::to_owned)
-        .unwrap_or_else(|| iso_ms(ctx.now()).chars().take(10).collect())
+        .unwrap_or_else(|| date_of(ctx.now(), zone).into_string())
 }
 
 async fn from_template_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -879,7 +873,7 @@ async fn from_template_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
         false,
     )
     .await?;
-    let start_on = start_of(&input, &ctx);
+    let start_on = start_of(&input, &place_zone(db, &place).await?, &ctx);
     let specs: Vec<Value> = template
         .get("tasks")
         .as_array()
@@ -917,7 +911,8 @@ async fn from_template(input: Value, ctx: Ctx) -> Result<Value, Error> {
         false,
     )
     .await?;
-    let start_on = start_of(&input, &ctx);
+    let zone = place_zone(db, &place).await?;
+    let start_on = start_of(&input, &zone, &ctx);
     let roles: Vec<String> = template
         .get("roles")
         .as_array()
@@ -1004,7 +999,7 @@ async fn from_template(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "title": spec.get("title"),
             "description": "",
             "assigneeIds": assignee.into_iter().collect::<Vec<_>>(),
-            "dueAt": due.map(|d| format!("{d}T09:00:00.000Z")),
+            "dueAt": due.map(|d| iso_ms(instant_at(&d, "09:00", &zone))),
             "priority": "normal",
             "statusId": status.id,
             "done": status.done,
@@ -1452,7 +1447,7 @@ pub fn tools() -> Vec<Tool> {
     let remove_tool = record_tool(Tool {
         name: "projects.delete",
         title: "Delete a Project",
-        description: "Moves a Project and all its Tasks to the trash for 30 days, where they can be restored together. For an agent, a Project with more than 20 Tasks needs a person's approval.",
+        description: "Moves a Project and all its Tasks to the trash, where they can be restored together for 90 days. For an agent, a Project with more than 20 Tasks needs a person's approval.",
         input: z::object([("id", ID.clone())]),
         output: project(),
         tables: vec!["records"],
@@ -1539,6 +1534,7 @@ pub fn tools() -> Vec<Tool> {
         ]),
         tables: vec!["project_folders", "projects", "records"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission(RoleAction::Edit),
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(folder_delete),

@@ -8,7 +8,9 @@ use madops_base::context::{BusinessEventInput, Ctx, Place as LinePlace};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
+use madops_base::indexmap::IndexMap;
 use madops_base::json::stringify;
+use madops_base::record::running_ads::{self, Whose};
 use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, db_of, forbidden, invalid, json_object, kept, not_found, one, require_account_plan_feature};
 use madops_base::seams::engine::{JobItemOutcome, JobItemStatus, JobPermission, JobStatus, JobStepInput, StartJob, finish_job_item, job_step, read_job, start_job};
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
@@ -17,18 +19,15 @@ use madops_base::z;
 use madops_base::{Module, Platform};
 use serde_json::{Map, Value, json};
 
-use super::clients::{check_modules, clients_in_reach, with_switches, with_tags};
-use super::rebilling::{RebillChange, set_rebilling};
+use super::clients::{check_modules, clients_in_reach, losing_marketing, with_switches, with_tags};
+use super::rebilling::{RebillChange, ask_person, rebilled_clients, rebilling_stops, set_rebilling, stops_field};
 use super::{text, unique};
 use crate::shapes::{account_tool, bulk_change, bulk_item, bulk_job, defaults, id, json_param, list_param};
 use crate::store::{ClientRow, LoadOptions, client_in, load, load_client, log_client, may_do, same, state_of, write_client};
+use madops_base::json::strings;
 
 const JOB_KIND: &str = "clients.bulk";
 const STEP_TOOL: &str = "clients.bulk.step";
-
-fn strings(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
-}
 
 fn features_of(change: &Value) -> Option<&Map<String, Value>> {
     change.get("features").and_then(Value::as_object)
@@ -118,22 +117,33 @@ fn permission(action: RoleAction) -> Permission {
     Permission { module: "clients", action }
 }
 
+async fn stops_of(ctx: &Ctx, db: &Db, change: &Value, clients: IndexMap<String, Option<String>>) -> Result<Option<String>, Error> {
+    let Some(rebilling) = change.get("rebilling").filter(|r| r.get("rebill") == Some(&Value::Bool(true))) else { return Ok(None) };
+    let item = text(rebilling, "item").unwrap_or_default();
+    let rebilled = rebilled_clients(db, item).await?;
+    let turned_on = clients.into_iter().filter(|(id, _)| !rebilled.contains_key(id)).collect();
+    rebilling_stops(ctx, item, rebilling.get("markupBps").and_then(Value::as_i64), &turned_on).await
+}
+
 async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let change = input.get("change").cloned().unwrap_or(Value::Null);
     check_change(&change)?;
     let ids: Vec<String> = strings(input.get("subAccountIds"));
     let found = clients_in_reach(db_of(&ctx)?, &ids).await?;
-    let items: Vec<Value> = unique(&ids).iter().map(|id| json!({ "subAccountId": id, "name": client_in(&found, id).map_or("", |c| c.name.as_str()) })).collect();
-    Ok(json!({ "items": items, "change": change }))
+    let named: IndexMap<String, Option<String>> = unique(&ids).iter().map(|id| (id.clone(), client_in(&found, id).map(|c| c.name.clone()))).collect();
+    let items: Vec<Value> = named.iter().map(|(id, name)| json!({ "subAccountId": id, "name": name })).collect();
+    let stops = stops_of(&ctx, db_of(&ctx)?, &change, named).await?;
+    let losing = losing_marketing(db_of(&ctx)?, &unique(&ids), features_of(&change)).await?;
+    Ok(json!({ "stops": stops, "losingMarketing": losing, "items": items, "change": change }))
 }
 
 fn preview_tool() -> Tool {
     account_tool(Tool {
         name: "clients.bulk.preview",
         title: "Preview a change to many Sub-accounts",
-        description: "Checks every id and shows the Sub-accounts a bulk change would touch; nothing changes. An id out of reach is named, and nothing starts.",
+        description: "Checks every id and shows the Sub-accounts a bulk change would touch; nothing changes. stops says what usage would stop at once because a Wallet can't pay for it once rebilled: tell the person before starting. losingMarketing names those whose Marketing goes off: clients.bulk.start asks about the ads that still run there (ad-campaigns.running). An id out of reach is named, and nothing starts.",
         input: z::object([("subAccountIds", list_param(id(), 1)), ("change", json_param(bulk_change()))]),
-        output: z::object([("items", z::array(z::object([("subAccountId", id()), ("name", z::string())]))), ("change", bulk_change())]),
+        output: z::object([("stops", stops_field()), ("losingMarketing", z::array(id())), ("items", z::array(z::object([("subAccountId", id()), ("name", z::string())]))), ("change", bulk_change())]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: permission(RoleAction::Edit),
@@ -193,8 +203,14 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let mut event = BusinessEventInput::new("clients.bulk.finished", json_object(&json!({ "jobId": job_id, "subAccountIds": ids })));
         event.sub_account = LinePlace::Account;
         ctx.activity.event(event);
-        return Ok(json!({ "id": job_id, "status": "finished", "change": change, "items": items }));
+        return Ok(json!({ "id": job_id, "status": "finished", "change": change, "items": items, "stops": null }));
     }
+    let clients = ids.iter().map(|id| (id.clone(), client_in(&found, id).map(|c| c.name.clone()))).collect();
+    let stops = stops_of(&ctx, db, &change, clients).await?;
+    if rebilling.is_some() {
+        ask_person(&ctx, stops.as_deref())?;
+    }
+    running_ads::settle(&ctx, Whose::SubAccounts(&losing_marketing(db, &due, features_of(&change)).await?), &input, "changed").await?;
     record("running", &named).await?;
     let mut data = Map::new();
     data.insert("change".into(), change.clone());
@@ -215,24 +231,26 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut event = BusinessEventInput::new("clients.bulk.started", json_object(&json!({ "jobId": job_id, "subAccountIds": ids })));
     event.sub_account = LinePlace::Account;
     ctx.activity.event(event);
-    Ok(json!({ "id": job_id, "status": "running", "change": change, "items": named }))
+    Ok(json!({ "id": job_id, "status": "running", "change": change, "items": named, "stops": stops }))
 }
 
 fn start_tool() -> Tool {
     account_tool(Tool {
         name: "clients.bulk.start",
         title: "Change many Sub-accounts at once",
-        description: "Applies one change to every Sub-account named: module switches, tags to add or remove, or a rebilling setting (which needs manage-settings in Rebilling, and a person's approval for an agent). Every id is checked first; the job then runs one Sub-account at a time and is read back with clients.bulk.get. A Sub-account moved to the trash before its turn is skipped. One Activity log entry, with a line per Sub-account, undone in one step.",
-        input: z::object([("subAccountIds", z::array(id()).min(1)), ("change", bulk_change())]),
-        output: bulk_job(),
+        description: "Applies one change to every Sub-account named: module switches, tags to add or remove, or a rebilling setting (which needs manage-settings in Rebilling, and a person's approval for an agent). Every id is checked first; the job then runs one Sub-account at a time and is read back with clients.bulk.get. A Sub-account moved to the trash before its turn is skipped. stops says what usage stops because a Wallet can't pay for it: tell the person. While Ad campaigns made here still run where Marketing goes off, runningAds says whether they are paused first; without it nothing starts and they are named. One Activity log entry, with a line per Sub-account, undone in one step.",
+        input: z::object([("subAccountIds", z::array(id()).min(1)), ("change", bulk_change()), ("runningAds", running_ads::choice())]),
+        output: bulk_job(Some(stops_field())),
         tables: vec!["client_settings", "rebilling_settings", "client_bulk_jobs"],
         action_class: ActionClass::Reversible,
         sensitive: Some(Sensitivity {
             applies_to: Some(Arc::new(|input: &Value| input.get("change").and_then(|c| c.get("rebilling")).is_some())),
+            agents_at_run_time: true,
             ..Sensitivity::always(SensitiveKind::KeysPermissionsPayments)
         }),
         permission: permission(RoleAction::Edit),
-        includes: vec![ACCOUNT_PLAN_LIMIT],
+        includes: vec![ACCOUNT_PLAN_LIMIT, running_ads::RUNNING, running_ads::PAUSE[0], running_ads::PAUSE[1], running_ads::PAUSE[2]],
+        nested_authority: Some(true),
         examples: vec![json!({ "subAccountIds": [EXAMPLE_ID], "change": { "addTags": ["dental"] } })],
         handler: handler(start),
         ..defaults()
@@ -290,7 +308,7 @@ fn get_tool() -> Tool {
         title: "Read a bulk job's results",
         description: "A bulk job and what happened to each Sub-account so far: pending, done, skipped (already as asked, or gone to the trash) or failed, with why.",
         input: z::object([("id", id())]),
-        output: bulk_job(),
+        output: bulk_job(None),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: permission(RoleAction::View),

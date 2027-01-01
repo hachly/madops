@@ -13,14 +13,16 @@ import { applyBrandIcon } from '../brand.ts';
 import { fileToBase64 } from '../money/common.tsx';
 import { CollectorFrame, Marked, VcButton, useRecorder } from '../reputation/video/collector-page.tsx';
 import { QuestionsForm, type Answers, type Problem } from '../shared/questions/questions-form.tsx';
+import { useTabTitle } from '../shared/tab-title.ts';
+import { AdShown } from './ads/ad-shown.tsx';
 import { feedbackInput, reviewFeedbackFields } from './review-feedback-fields.ts';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { type ReviewPageSearch } from './search.ts';
 
-function useVisitorRead<T>(tool: string, input: object | null): { client: VisitorClient | null; data: T | null; error: string | null; reload: (next?: T) => void } {
+function useVisitorRead<T>(tool: string, input: object | null): { client: VisitorClient | null; data: T | null; error: string | null; outdated: boolean; reload: (next?: T) => void } {
   const [client, setClient] = useState<VisitorClient | null>(null);
   const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const key = JSON.stringify(input);
   const inputRef = useRef(input);
   inputRef.current = input;
@@ -32,7 +34,7 @@ function useVisitorRead<T>(tool: string, input: object | null): { client: Visito
       const found = await visitorForLink((x) => x.callNamed<T>(tool, asked));
       if (!live) return;
       setClient(found.client);
-      if (found.error) setError(found.error.message);
+      if (found.error) setError(found.error);
       else setData(found.data);
     })();
     return () => {
@@ -42,10 +44,11 @@ function useVisitorRead<T>(tool: string, input: object | null): { client: Visito
   return {
     client,
     data,
-    error,
+    error: error?.message ?? null,
+    outdated: error instanceof ToolCallError && error.body.fields?.[0]?.path === 'contentVersion',
     reload: (next) => {
       if (next !== undefined) setData(next);
-      else if (client && input) void client.callNamed<T>(tool, input).then(setData, (caught: unknown) => setError((caught as Error).message));
+      else if (client && input) void client.callNamed<T>(tool, input).then(setData, (caught: unknown) => setError(caught as Error));
     },
   };
 }
@@ -104,7 +107,7 @@ function CampaignReview({ token }: { token: string }) {
       await read.client.call('campaigns.approval.decide', { id: r.campaign.id, decision, contentVersion: r.campaign.contentVersion, link: token, ...(comment.trim() ? { comment: comment.trim() } : {}) });
       setDone(decision);
     } catch (caught) {
-      setError((caught as Error).message);
+      setError(caught instanceof ToolCallError && caught.body.fields?.[0]?.path === 'contentVersion' ? t('public.review.changed') : (caught as Error).message);
       read.reload();
     } finally {
       setBusy(false);
@@ -112,17 +115,18 @@ function CampaignReview({ token }: { token: string }) {
   };
   return (
     <PublicFrame testId="campaign-review" wide>
-      {read.error ? <Notice tone="danger" title={t('public.review.unavailable')} description={read.error} /> : null}
+      {read.outdated ? <Notice title={t('public.review.outdated')} description={t('public.review.outdated.body')} /> : read.error ? <Notice tone="danger" title={t('public.review.unavailable')} description={read.error} /> : null}
       {!r && !read.error ? <Loading /> : null}
-      {r ? (
+      {r && !read.outdated ? (
         <>
           <header className="flex flex-col gap-1">
             <p className="text-small text-text-muted">{t('public.review.title')}</p>
             <h1 className="break-words text-title-md text-text">{r.campaign.name}</h1>
-            {r.campaign.scheduledAt ? <p className="text-body text-text-muted">{t('public.review.planned', { when: format.dateTime(new Date(r.campaign.scheduledAt)) })}</p> : null}
+            {r.campaign.scheduledAt && !r.campaign.ad?.daysIn ? <p className="text-body text-text-muted">{t('public.review.planned', { when: format.dateTime(new Date(r.campaign.scheduledAt)) })}</p> : null}
           </header>
           {r.campaign.email ? <ReviewEmail {...r.campaign.email} /> : null}
           {r.campaign.email?.variantB ? <ReviewEmail {...r.campaign.email.variantB} second /> : null}
+          {r.campaign.ad ? <AdShown ad={r.campaign.ad} /> : null}
           {r.campaign.versions.map((v) => (
             <Card key={v.accountId} title={`${v.name} · ${v.networkLabel}`}>
               <div className="flex flex-col gap-2 p-3">
@@ -194,11 +198,16 @@ export function ReviewPageScreen() {
   const alone = (p?.sites.length ?? 0) === 0;
   const fields = useMemo(() => reviewFeedbackFields(t, !request, alone), [t, request, alone]);
   const business = p?.business;
+  useTabTitle(business?.name);
   useEffect(() => {
     if (!business) return;
-    if (business.name) document.title = business.name;
     applyBrandIcon(document, business.logoUrl ?? undefined);
   }, [business]);
+  const { client } = read;
+  const shown = p !== null;
+  useEffect(() => {
+    if (client && shown && request) client.call('review-pages.opened', { page: slug, request }).catch(() => undefined);
+  }, [client, shown, request, slug]);
   const pick = async (sourceId: string) => {
     if (!read.client) return;
     try {
@@ -311,6 +320,7 @@ export function TestimonialScreen() {
   const { token = '' } = useParams({ strict: false });
   const read = useVisitorRead<TestimonialView>('testimonials.open', { testimonial: token });
   const v = read.data;
+  useTabTitle(v?.businessName);
   const recorder = useRecorder(v?.maxSeconds ?? 180);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

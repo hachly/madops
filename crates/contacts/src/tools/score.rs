@@ -9,7 +9,7 @@ use madops_base::error::Error;
 use madops_base::json::same_value;
 use madops_base::kit::uuidv7;
 use madops_base::record::{
-    EXAMPLE_ID, Place, Put, RECORD_ID, RecordUndoTarget, Restored, configuration, db_of, find_records, forbidden, hold_records, invalid, lock_records, place_of, record_tool,
+    EXAMPLE_ID, Place, Put, RECORD_ID, RecordUndoTarget, Restored, configuration, db_of, find_records, forbidden, hold_records, invalid, lock_records, place_of, record_tool, refuse_new_hidden_calendars,
 };
 use madops_base::seams::engine::{LISTENER_EVENT, due_event, take_due};
 use madops_base::tenant::PrincipalKind;
@@ -83,6 +83,7 @@ async fn rules_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let before = load_score_rules(db, &place, true).await?;
+    refuse_new_hidden_calendars(&ctx, &place, &json!(before.rules), &input["rules"]).await?;
     let known: Vec<String> = before.rules.iter().filter_map(|r| r.get("id").and_then(Value::as_str)).map(str::to_owned).collect();
     let mut seen: Vec<String> = Vec::new();
     let mut given: Vec<(Option<String>, Map<String, Value>)> = Vec::new();

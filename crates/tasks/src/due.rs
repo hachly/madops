@@ -65,7 +65,7 @@ pub async fn keep_reminders(db: &Db, place: &Place, ids: &[String], now: i64) ->
     let found = rows(
         db,
         "SELECT t.id, t.due_at, t.done, t.reminders, r.deleted_at FROM tasks t
-       JOIN records r ON r.sub_account_id = t.sub_account_id AND r.account_id = t.account_id AND r.id = t.id
+       CROSS JOIN LATERAL (SELECT r.deleted_at FROM records r WHERE r.sub_account_id = t.sub_account_id AND r.account_id = t.account_id AND r.id = t.id OFFSET 0) r
       WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.id = ANY ($3::uuid[])",
         &[text(&place.sub_account_id), text(&place.account_id), Param::array(&unique)],
     )
@@ -79,8 +79,9 @@ pub async fn keep_reminders(db: &Db, place: &Place, ids: &[String], now: i64) ->
         }
         let Some(due_at) = due_at else { continue };
         let reminders = t.value("reminders");
-        for r in reminders.as_array().map(Vec::as_slice).unwrap_or_default() {
-            let minutes = r.get("minutesBefore").and_then(Value::as_i64).unwrap_or(0);
+        let set = reminders.as_array().map(Vec::as_slice).unwrap_or_default();
+        let before = set.iter().filter_map(|r| r.get("minutesBefore").and_then(Value::as_i64));
+        for minutes in before.chain([0]) {
             let when = reminder_at(&due_at, minutes);
             if when <= now {
                 continue;
@@ -106,14 +107,6 @@ pub async fn keep_reminders(db: &Db, place: &Place, ids: &[String], now: i64) ->
         }
     }
     Ok(())
-}
-
-pub fn rule_parses(rule: &Value) -> bool {
-    parse_recurrence(
-        rule.get("rule").and_then(Value::as_str).unwrap_or(""),
-        &RecurrenceBeside::default(),
-    )
-    .is_ok()
 }
 
 pub fn next_occurrence(rule: &Value, ends_on: Option<&str>, from: i64) -> Option<String> {

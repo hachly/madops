@@ -11,7 +11,9 @@ import { ReadError, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsCardBody } from '../../settings/section.tsx';
 import { PersonPicker, usePeople } from '../../shared/people.tsx';
 import { DateOverrides, WeeklyWindows, ZonePicker, sameHours } from './hours-editor.tsx';
-import { REFRESH, officeHours } from './parts.tsx';
+import { useOfficeHours } from './office-hours.tsx';
+import { usualWeek } from './opening-hours.ts';
+import { REFRESH } from './parts.tsx';
 import type { BusinessHours } from './types.ts';
 
 export function MyAvailability({ header }: { header: (actions: ReactNode) => ReactNode }) {
@@ -35,16 +37,18 @@ function UserHours({ userId }: { userId: string }) {
   const { t, prefs } = useApp();
   const { byId } = usePeople();
   const { change } = useSettingsChange();
+  const business = useOfficeHours();
   const query = useToolQuery('calendars.schedules.list', { userId });
   const saved = query.data ? (query.data.schedules.find((s) => s.ownerKind === 'user' && s.ownerId === userId)?.hours ?? null) : undefined;
   const [draft, setDraft] = useState<BusinessHours | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
-  if (query.error) return <ReadError error={query.error} onRetry={() => void query.refresh()} />;
-  if (saved === undefined) return <Skeleton className="h-64 w-full" />;
-  const hours = draft ?? saved ?? officeHours(prefs.timeZone);
+  const unread = query.error ? query : saved === null ? business : null;
+  if (unread?.error) return <ReadError error={unread.error} onRetry={() => void unread.refresh()} />;
+  if (saved === undefined || (saved === null && business.hours === undefined)) return <Skeleton className="h-64 w-full" />;
+  const hours = draft ?? saved ?? (business.hours ? { ...business.hours, exceptions: [] } : usualWeek(prefs.timeZone));
   const name = byId(userId)?.name ?? t('shared.person.someone');
-  const dirty = draft !== null && !sameHours(draft, saved);
+  const dirty = !sameHours(hours, saved);
   const save = async () => {
     setBusy(true);
     setError(null);
@@ -76,7 +80,12 @@ function UserHours({ userId }: { userId: string }) {
   );
   return (
     <div className="flex max-w-200 flex-col gap-8" data-testid="my-availability">
-      {saved === null ? <Notice tone="info" title={t('calendars.availability.none', { name })} /> : null}
+      {saved !== null ? null : business.hours ? (
+        <Notice tone="info" title={t('calendars.availability.none', { name })} />
+      ) : (
+        <Notice tone="info" title={t('calendars.whenOpen.title')} description={t('calendars.whenOpen.once')} action={<Button size="sm" onClick={() => business.take(() => undefined)} data-testid="when-open-ask">{t('profile.hours.add')}</Button>} />
+      )}
+      {business.question}
       {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
       <SettingsCard title={t('calendars.availability.weekly')}>
         <SettingsCardBody className="sm:grid-cols-1">

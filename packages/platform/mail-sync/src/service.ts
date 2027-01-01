@@ -324,7 +324,6 @@ export function createMailSync(options: MailSyncOptions): MailSync {
       token,
       watch: await provider.watch(token, { id: row.watch_id, until: row.watch_until?.getTime() ?? null }, now()),
     }));
-    // A different worker may have installed or released the subscription.
     const { rowCount } = await system.query(
       `UPDATE mail_sync.sign_ins SET watch_id = $2, watch_until = $3, client_state_sha256 = coalesce($4, client_state_sha256)
        WHERE ref = $1 AND status = 'live' AND watch_id IS NOT DISTINCT FROM $5`,

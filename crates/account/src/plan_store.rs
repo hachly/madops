@@ -13,6 +13,8 @@ use madops_base::record::{Place, json_object, not_found, one, rows};
 use madops_base::tool::RoleAction;
 use serde_json::{Value, json};
 
+use crate::tools::plan_events::{late_key, sub_account_event, trial_unpaid_key};
+
 pub const RUNNING_SUBSCRIPTION: [&str; 4] = ["awaiting-payment", "trialing", "active", "past-due"];
 
 pub const PLAN_KIND: &str = "client-plan";
@@ -306,6 +308,7 @@ pub struct SubscriptionRow {
     pub id: String,
     pub version: i64,
     pub state: SubscriptionState,
+    pub open_change: Option<Value>,
 }
 
 impl Deref for SubscriptionRow {
@@ -322,7 +325,7 @@ impl DerefMut for SubscriptionRow {
 }
 
 pub const SUB_COLUMNS: &str = "id, sub_account_id, client_plan_id, status, price, override_price, seats, seats_at_renewal, payment_account_id, current_period_end, cancel_at,
-  CASE WHEN coupon IS NOT NULL THEN coupon || jsonb_build_object('prices', coupon_prices) END AS coupon, version::text AS version";
+  CASE WHEN coupon IS NOT NULL THEN coupon || jsonb_build_object('prices', coupon_prices) END AS coupon, version::text AS version, open_change";
 
 pub fn to_sub(r: &Row) -> SubscriptionRow {
     SubscriptionRow {
@@ -341,6 +344,7 @@ pub fn to_sub(r: &Row) -> SubscriptionRow {
             cancel_at: r.str("cancel_at"),
             coupon: opt_value(r.value("coupon")),
         },
+        open_change: opt_value(r.value("open_change")),
     }
 }
 
@@ -349,6 +353,20 @@ pub async fn current_subscription(db: &Db, sub_account_id: &str, lock: bool) -> 
         "SELECT {SUB_COLUMNS} FROM plan_subscriptions WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND status <> 'ended'
       ORDER BY created_at DESC LIMIT 1 {}",
         if lock { "FOR UPDATE" } else { "" }
+    );
+    Ok(one(db, &sql, &[Param::from(sub_account_id)]).await?.as_ref().map(to_sub))
+}
+
+pub async fn had_period(db: &Db, sub_account_id: &str) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM plan_subscriptions WHERE account_id = tenancy.account_id() AND sub_account_id = $1
+        AND (current_period_end IS NOT NULL OR status NOT IN ('awaiting-payment', 'ended')) LIMIT 1";
+    Ok(one(db, sql, &[Param::from(sub_account_id)]).await?.is_some())
+}
+
+pub async fn running_subscription(db: &Db, sub_account_id: &str) -> Result<Option<SubscriptionRow>, Error> {
+    let sql = format!(
+        "SELECT {SUB_COLUMNS} FROM plan_subscriptions WHERE account_id = tenancy.account_id() AND sub_account_id = $1
+        AND id = public.running_client_subscription(tenancy.account_id(), $1)"
     );
     Ok(one(db, &sql, &[Param::from(sub_account_id)]).await?.as_ref().map(to_sub))
 }
@@ -447,10 +465,17 @@ pub async fn write_subscription(db: &Db, id: &str, s: &SubscriptionState, made: 
     Ok(row.and_then(|r| r.i64("version")).unwrap_or(1))
 }
 
-pub fn log_subscription(ctx: &Ctx, id: &str, before: Option<(&SubscriptionState, i64)>, after: (&SubscriptionState, i64)) {
+pub fn subscription_line(id: &str, before: Option<(&SubscriptionState, i64)>, after: (&SubscriptionState, i64)) -> ChangeLine {
     let mut line = ChangeLine::new(SUBSCRIPTION_KIND, id, before.map(|(s, _)| json_object(&s.to_json())), Some(json_object(&after.0.to_json())), before.map(|(_, v)| v), after.1);
     line.sub_account = LinePlace::of(Some(after.0.sub_account_id.clone()));
-    ctx.activity.change(line);
+    line
+}
+
+pub fn log_subscription(ctx: &Ctx, id: &str, before: Option<(&SubscriptionState, i64)>, after: (&SubscriptionState, i64)) {
+    ctx.activity.change(subscription_line(id, before, after));
+    if after.0.status == "ended" && before.is_some_and(|(s, _)| ["past-due", "cancelling"].contains(&s.status.as_str())) {
+        ctx.activity.event(sub_account_event("client-plans.payment-closed", &after.0.sub_account_id, json!({ "subscriptionId": id, "attentionResolved": [late_key(id), trial_unpaid_key(id)] })));
+    }
 }
 
 pub struct SubscriptionUndo;

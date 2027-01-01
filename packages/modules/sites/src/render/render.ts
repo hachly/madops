@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { figuresKept, textDirection, writtenRightToLeft } from '@mados/shared/text-direction';
 import { lookCss } from './look.ts';
 import { cloneElement, createElement as h, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { baseCss } from './base-css.ts';
-import { isSection, renderSection } from './sections.ts';
+import { hole, isSection, renderSection } from './sections.ts';
 
 export interface RenderNode {
   type: string;
@@ -54,6 +55,8 @@ export interface RenderInputs {
   annotate?: boolean | undefined;
   preview?: boolean | undefined;
   editing?: boolean | undefined;
+  canvas?: boolean | undefined;
+  now?: number | null | undefined;
 }
 
 export interface BuiltFile {
@@ -105,13 +108,16 @@ function font(value: unknown): string | undefined {
 const ALIGN = new Set(['left', 'center', 'right']);
 const align = (value: unknown) => (typeof value === 'string' && ALIGN.has(value) ? value : undefined);
 
+const MERGE_FIELD = /\{\{[^{}]+\}\}/g;
+
 function link(value: unknown): string | undefined {
   const text = str(value).trim();
   if (text === '') return undefined;
   if (text.startsWith('/') || text.startsWith('#')) return text;
+  if (/^\{\{[^{}]+\}\}$/.test(text)) return text;
   try {
-    const url = new URL(text);
-    return ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) ? url.href : undefined;
+    const url = new URL(text.replace(MERGE_FIELD, '1'));
+    return ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) ? (text.includes('{{') ? text : url.href) : undefined;
   } catch {
     return undefined;
   }
@@ -229,7 +235,7 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
   };
   let out: ReactNode;
   if (node.type === 'hero' && image(p['image']) !== undefined) ctx.pictured.yes = true;
-  if (isSection(node.type)) out = renderSection(node.type, p, kids(), { href: (value) => hrefFor(ctx, value), image, annotate: ctx.inputs.annotate }, { key, id, className: classes.join(' ') || undefined });
+  if (isSection(node.type)) out = renderSection(node.type, p, kids(), { href: (value) => hrefFor(ctx, value), image, annotate: ctx.inputs.annotate, canvas: ctx.inputs.canvas, cart: ctx.inputs.type === 'store' }, { key, id, className: classes.join(' ') || undefined });
   else switch (node.type) {
     case 'section':
       out = h(p['role'] === 'header' || p['role'] === 'footer' || p['role'] === 'main' || p['role'] === 'aside' ? p['role'] : 'section', { key, id, className: className('ps-section'), style: { background: colour(p['background']), padding: num(p['padding']) === undefined ? undefined : `${num(p['padding'])}px 16px` } }, h('div', { className: 'ps-container' }, kids()));
@@ -264,7 +270,7 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
     }
     case 'image': {
       const src = image(p['src']);
-      if (src === undefined) return null;
+      if (src === undefined) return ctx.inputs.canvas === true ? h('div', { key, id, className: className('') }, hole('Add a picture', 'ps-image', field('src'))) : null;
       const first = !ctx.pictured.yes;
       ctx.pictured.yes = true;
       const img = h('img', { className: 'ps-image', ...field('src'), src, alt: str(p['alt']), width: num(p['width']), loading: first ? undefined : 'lazy', fetchPriority: first ? 'high' : undefined, decoding: 'async' });
@@ -283,12 +289,16 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
       break;
     case 'form': {
       const formId = str(p['formId']);
-      out = h('iframe', { key, id, className: className('ps-form'), src: `${ctx.inputs.formBase}${encodeURIComponent(formId)}?site=${encodeURIComponent(ctx.inputs.site)}${ctx.inputs.editing === true ? '&ps-editing=1' : ''}`, title: 'Form', loading: 'lazy', referrerPolicy: 'no-referrer-when-downgrade', 'data-form': formId });
+      out = h('iframe', { key, id, className: className('ps-form'), src: `${ctx.inputs.formBase}${encodeURIComponent(formId)}?site=${encodeURIComponent(ctx.inputs.site)}${ctx.inputs.editing === true ? '&ps-editing=1' : ''}${/^en\b/i.test(ctx.language) ? '' : `&lang=${encodeURIComponent(ctx.language)}`}`, title: 'Form', loading: 'lazy', referrerPolicy: 'no-referrer-when-downgrade', 'data-form': formId });
       break;
     }
     case 'calendar': {
       const src = link(p['link']);
-      if (src === undefined || !/^https?:\/\//.test(src) || !new URL(src).pathname.startsWith('/book/')) return null;
+      if (src === undefined || !/^https?:\/\//.test(src) || !new URL(src).pathname.startsWith('/book/')) {
+        if (ctx.inputs.editing !== true) return null;
+        out = previewNote('Choose a Calendar to show here.');
+        break;
+      }
       if (ctx.inputs.preview === true) {
         out = previewNote('The booking calendar shows here on the published page.');
         break;
@@ -300,8 +310,12 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
     }
     case 'video': {
       const src = link(p['src']);
-      if (src === undefined || src.startsWith('#')) return null;
-      const youtube = /^https:\/\/(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{6,20})/.exec(src)?.[1];
+      if (src === undefined || src.startsWith('#')) {
+        if (ctx.inputs.canvas !== true) return null;
+        out = h('div', { key, id, className: className('ps-hole ps-video') }, 'Add a video');
+        break;
+      }
+      const youtube = /^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,20})/.exec(src)?.[1];
       const vimeo = /^https:\/\/(?:www\.)?vimeo\.com\/(\d{4,12})/.exec(src)?.[1];
       const title = str(p['title']) || 'Video';
       out =
@@ -309,7 +323,7 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
           ? ctx.inputs.preview === true
             ? previewNote('The video plays here on the published page.')
             : h('iframe', { key, id, className: className('ps-video'), src: youtube !== undefined ? `https://www.youtube-nocookie.com/embed/${youtube}` : `https://player.vimeo.com/video/${vimeo ?? ''}`, title, allowFullScreen: true, loading: 'lazy' })
-          : h('video', { key, id, className: className('ps-video'), src, controls: true, autoPlay: p['autoplay'] === true ? true : undefined, muted: p['autoplay'] === true ? true : undefined, title });
+          : h('video', { key, id, className: className('ps-video'), src, controls: true, playsInline: true, preload: 'metadata', autoPlay: p['autoplay'] === true ? true : undefined, muted: p['autoplay'] === true ? true : undefined, title });
       break;
     }
     case 'popup': {
@@ -352,23 +366,22 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
       break;
     case 'countdown':
       ctx.scripts.add('countdown');
-      out = h('p', { key, id, className: className('ps-countdown'), 'data-until': str(p['until']), 'data-message': str(p['message']) }, str(p['message']) ? '' : '');
+      out = h('div', { key, id, className: className('ps-countdown'), role: 'timer', 'data-until': str(p['until']), 'data-message': str(p['message']) }, countdownParts(ctx, str(p['until'])));
       break;
     case 'webinar-register': {
       ctx.scripts.add('webinar');
       const field = (name: string, label: string, type: string, auto: string, required: boolean) =>
         h('label', { key: name, className: 'ps-webinar-field' }, h('span', null, label), h('input', { name, type, autoComplete: auto, maxLength: name === 'email' ? 320 : 100, required: required ? true : undefined }));
-      const live = ctx.inputs.preview !== true;
       out = h(
         'form',
         { key, id, className: className('ps-webinar-register'), 'data-ps-webinar': 'register', 'data-next': link(p['next']) ?? '/confirmed', noValidate: true },
-        h('fieldset', { className: 'ps-webinar-times' }, h('legend', null, str(p['timeLabel']) || 'Choose a time'), live ? h('div', { className: 'ps-webinar-slots', 'data-empty': str(p['emptyText']) || 'No upcoming times yet. Check back soon.' }) : previewNote('The upcoming times show here, in each visitor’s time zone, on the published page.')),
+        h('fieldset', { className: 'ps-webinar-times' }, h('legend', null, str(p['timeLabel']) || 'Choose a time'), h('div', { className: 'ps-webinar-slots', dangerouslySetInnerHTML: { __html: `<!--ps-webinar-times:${encodeURIComponent(str(p['emptyText']) || 'No upcoming times yet. Check back soon.')}-->` } })),
         field('firstName', str(p['firstNameLabel']) || 'First name', 'text', 'given-name', false),
         field('lastName', str(p['lastNameLabel']) || 'Last name', 'text', 'family-name', false),
         field('email', str(p['emailLabel']) || 'Email', 'email', 'email', true),
         h('button', { className: 'ps-button', type: 'submit' }, str(p['buttonText']) || 'Save my seat'),
         h('p', { className: 'ps-webinar-status', role: 'status', 'aria-live': 'polite' }),
-        live ? h('ps-webinar', { dangerouslySetInnerHTML: { __html: WEBINAR_MARK } }) : null,
+        ctx.inputs.preview !== true ? h('ps-webinar', { dangerouslySetInnerHTML: { __html: WEBINAR_MARK } }) : null,
       );
       break;
     }
@@ -417,6 +430,22 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
   return out;
 }
 
+const COUNTED = [
+  ['day', 86_400, Infinity],
+  ['hour', 3_600, 24],
+  ['minute', 60, 60],
+  ['second', 1, 60],
+] as const;
+
+function countdownParts(ctx: Context, until: string): ReactNode[] {
+  const { now } = ctx.inputs;
+  const left = now ? Math.max(0, Math.floor((Date.parse(until) - now) / 1000)) || 0 : 0;
+  return COUNTED.map(([unit, seconds, of]) => {
+    const label = new Intl.NumberFormat(ctx.language, { style: 'unit', unit, unitDisplay: 'long' }).formatToParts(2).find((part) => part.type === 'unit');
+    return h('span', { key: unit, className: 'ps-count' }, h('b', null, String(Math.floor(left / seconds) % of)), h('small', null, label?.value ?? unit));
+  });
+}
+
 export const WEBINAR_MARK = '<!--ps-webinar-->';
 export const WEBINAR_PART = `<ps-webinar>${WEBINAR_MARK}</ps-webinar>`;
 
@@ -428,9 +457,9 @@ function kept(){try{return JSON.parse(sessionStorage.getItem(K)||'null')}catch(e
 function stamp(t){return new Date(t).toISOString().replace(/[-:]/g,'').replace(/\\.\\d{3}/,'')}
 function ics(s){return String(s).replace(/[\\\\;,]/g,function(c){return '\\\\'+c}).replace(/\\r?\\n/g,'\\\\n')}
 document.querySelectorAll('form[data-ps-webinar="register"]').forEach(function(f){var slots=f.querySelector('.ps-webinar-slots'),st=f.querySelector('.ps-webinar-status'),btn=f.querySelector('button[type="submit"]'),times=d&&d.times?d.times:[];if(!slots)return;
-if(!times.length){slots.textContent=slots.getAttribute('data-empty')||'';if(btn)btn.disabled=true;return}
-times.forEach(function(t,i){var l=document.createElement('label');l.className='ps-webinar-slot';var r=document.createElement('input');r.type='radio';r.name='ps-webinar-time';r.value=String(i);if(i===0)r.checked=true;l.appendChild(r);var s=document.createElement('span');s.textContent=when(t.at);l.appendChild(s);slots.appendChild(l)});
-f.addEventListener('submit',function(e){e.preventDefault();var pick=f.querySelector('input[name="ps-webinar-time"]:checked'),t=times[pick?Number(pick.value):0],email=f.elements.namedItem('email'),first=f.elements.namedItem('firstName'),last=f.elements.namedItem('lastName');
+if(!slots.querySelector('input')){if(btn)btn.disabled=true;return}
+slots.querySelectorAll('time').forEach(function(t){t.textContent=when(t.dateTime)});
+f.addEventListener('submit',function(e){e.preventDefault();if(!d)return;var pick=f.querySelector('input[name="ps-webinar-time"]:checked'),t=times[pick?Number(pick.value):0],email=f.elements.namedItem('email'),first=f.elements.namedItem('firstName'),last=f.elements.namedItem('lastName');
 if(!email||!email.value.trim()||!email.checkValidity()){if(email){email.focus();email.reportValidity()}return}
 var body={webinarId:d.id,sessionId:t.s,startsAt:t.at,email:email.value.trim()};if(first&&first.value.trim())body.firstName=first.value.trim();if(last&&last.value.trim())body.lastName=last.value.trim();
 var h={'content-type':'application/json'};
@@ -448,7 +477,7 @@ document.querySelectorAll('[data-ps-webinar="watch"]').forEach(function(w){var m
 export const LIBRARY_SCRIPTS: Readonly<Record<string, string>> = {
   webinar: WEBINAR_SCRIPT,
   popup: `document.querySelectorAll('a[data-popup]').forEach(function(a){a.addEventListener('click',function(e){var d=document.getElementById(a.getAttribute('data-popup'));if(d&&d.showModal){e.preventDefault();d.showModal();}});});document.querySelectorAll('dialog.ps-popup').forEach(function(d){var t=d.getAttribute('data-trigger');var ms=Number(d.getAttribute('data-delay')||0)*1000;if(t==='load')d.showModal();if(t==='timer')setTimeout(function(){d.showModal();},ms);if(t==='exit')document.addEventListener('mouseleave',function o(){d.showModal();document.removeEventListener('mouseleave',o);});});`,
-  countdown: `document.querySelectorAll('.ps-countdown').forEach(function(el){var end=Date.parse(el.getAttribute('data-until'));function tick(){var s=Math.max(0,Math.floor((end-Date.now())/1000));if(!s){el.textContent=el.getAttribute('data-message')||'';return;}el.textContent=Math.floor(s/86400)+'d '+Math.floor(s%86400/3600)+'h '+Math.floor(s%3600/60)+'m '+(s%60)+'s';setTimeout(tick,1000);}tick();});`,
+  countdown: `document.querySelectorAll('.ps-countdown').forEach(function(el){var end=Date.parse(el.getAttribute('data-until')),n=el.querySelectorAll('b');function tick(){var s=Math.max(0,Math.floor((end-Date.now())/1000));if(!s){el.textContent=el.getAttribute('data-message')||'';el.hidden=!el.textContent;return;}[Math.floor(s/86400),Math.floor(s%86400/3600),Math.floor(s%3600/60),s%60].forEach(function(v,i){if(n[i])n[i].textContent=String(v)});setTimeout(tick,1000);}tick();});`,
 };
 
 function fontFaces(fonts: readonly { family: string; url: string }[]): string {
@@ -462,6 +491,18 @@ function fontFaces(fonts: readonly { family: string; url: string }[]): string {
     .join('');
 }
 
+const STEP_NAME = /^(Step|Opt-in|Sales page|Webinar|Thank you|Registration|Confirmation|Watch)( \d+)?$/;
+
+function headline(nodes: readonly RenderNode[]): string {
+  for (const node of nodes) {
+    const own = node.type === 'hero' ? str(node.props?.['headline']) : node.type === 'heading' ? str(node.props?.['text']) : '';
+    const found = own.trim() || headline(node.children ?? []);
+    if (found) return found;
+  }
+  return '';
+}
+
+const publicName = (page: RenderPage) => (STEP_NAME.test(page.name) && headline(page.body)) || page.name;
 
 function languageName(code: string): string {
   try {
@@ -543,7 +584,10 @@ function pageHtml(ctx: Context, body: ReactElement[], options: { noindex: boolea
         )
       : null;
   const bodyHtml = renderToStaticMarkup(h('body', null, h('main', null, body), switcher)).replace(/<\/body>$/, () => `${scripts}${islands}${inputs.code.body ?? ''}${page.code.body ?? ''}</body>`);
-  return `<!doctype html><html lang="${ctx.language.replace(/[^A-Za-z-]/g, '') || 'en'}">${headHtml}${bodyHtml}</html>`;
+  const language = ctx.language.replace(/[^A-Za-z-]/g, '') || 'en';
+  const rightToLeft = textDirection(language) === 'rtl' || (language === 'en' && writtenRightToLeft(bodyHtml.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]*>/g, ' ')));
+  const kept = rightToLeft && !bodyHtml.includes(' data-island=');
+  return `<!doctype html><html lang="${language}"${rightToLeft ? ' dir="rtl"' : ''}>${headHtml}${figuresKept(bodyHtml, kept)}</html>`;
 }
 
 export function fileFor(path: string): string {
@@ -560,18 +604,13 @@ export function renderSite(inputs: RenderInputs, components: Components): Record
       const next = variant.pages[i + 1];
       const ctx: Context = { inputs, language: variant.language, page, components, css: [], counter: { n: 0 }, nextPath: next ? next.path : null, scripts: new Set(), pictured: { yes: false } };
       const body = page.body.map((node, k) => renderNode(ctx, node, k)).filter((node): node is ReactElement => node !== null && node !== undefined);
-      const title = page.seo.title || (inputs.seo.title ? `${page.name} | ${inputs.seo.title}` : page.name);
+      const title = page.seo.title || (inputs.seo.title ? `${publicName(page)} | ${inputs.seo.title}` : publicName(page));
       const noindex = page.seo.noindex === true;
       const doc = pageHtml(ctx, body, { noindex, title }).replace(/<ps-if data-if="([^"]*)">/g, '<!--ps-if:$1-->').replace(/<\/ps-if>/g, '<!--/ps-if-->');
       if (page.id === inputs.notFound && variant === inputs.variants[0]) files['404.html'] = html(pageHtml(ctx, body, { noindex: true, title }).replace(/<ps-if data-if="[^"]*">|<\/ps-if>/g, ''));
       files[fileFor(page.path)] = html(doc);
       pageMeta.push({ id: page.id, name: page.name, path: page.path, title, noindex: noindex || page.id === inputs.notFound, savedAt: page.savedAt, language: variant.language });
     });
-  }
-  if (!files['404.html']) {
-    files['404.html'] = html(
-      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found</title></head><body><main><h1>Page not found</h1><p><a href="/">Go to the home page</a></p></main></body></html>`,
-    );
   }
   files['_site.json'] = {
     contentType: 'application/json',

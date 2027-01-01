@@ -10,7 +10,7 @@ use madops_base::error::{Error, NeedsPerson};
 use madops_base::json::iso_ms;
 use madops_base::record::{
     EXAMPLE_ID, ID, Place, SaveOptions, SharedState, StateChange, VisibleOptions, apply_values, check_required, db_of, invalid, json_object, one, phone_country, place_of,
-    record_lines, record_tool, save_states, state_of, text,
+    record_lines, record_tool, refuse_joined, save_states, state_of, text,
 };
 use madops_base::tenant::{INTERNAL_AGENTS, acting_user_of};
 use madops_base::tool::{ActionClass, BoxFuture, Permission, RoleAction, SensitiveKind, Tool, handler};
@@ -114,6 +114,9 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(city) = input.get("city") {
         next.city = text_of(Some(city));
     }
+    if let Some(number) = input.get("taxNumber") {
+        next.tax_number = text_of(Some(number));
+    }
     if let Some(address) = input.get("address") {
         let given = address.as_object().cloned().unwrap_or_default();
         let checked = checked_address(&given, row.typed.address.as_ref(), "address")?;
@@ -212,6 +215,7 @@ async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if record.deleted_at.is_none() {
         return Ok(kept(&ctx, read_out(&ctx, db, &place, &record.id).await?));
     }
+    refuse_joined(&ctx, db, &place, &record.id, &row.typed.name).await?;
     refuse_domain_clash(&ctx, &place, row.typed.domain.as_deref(), std::slice::from_ref(&record.id), "id").await?;
     let next = SharedState { deleted_at: None, ..state_of(&record.shared()) };
     let lines = save_states(db, &place, &[StateChange { record: record.clone(), next }], &no_defs(), SaveOptions::default()).await?;
@@ -240,6 +244,7 @@ pub fn core_tools() -> Vec<Tool> {
         ("phone", z::string().max(40).nullable().optional()),
         ("email", z::string().max(320).nullable().optional()),
         ("city", z::string().max(200).nullable().optional()),
+        ("taxNumber", z::string().max(60).nullable().optional()),
     ] {
         match update_input.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = schema,
@@ -250,7 +255,7 @@ pub fn core_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "companies.create",
             title: "Add a Company",
-            description: "Adds a Company with a name and, optionally, a website domain, phone, email, city, address, owner, tags and custom fields. The domain is stored lower-cased without the scheme or a leading \"www.\"; no two Companies of a Sub-account share one.",
+            description: "Adds a Company with a name and, optionally, a website domain, phone, email, city, address, tax number, owner, tags and custom fields. The domain is stored lower-cased without the scheme or a leading \"www.\"; no two Companies of a Sub-account share one.",
             input: z::object(create_input),
             output: COMPANY.clone(),
             answer_replay: replay(),
@@ -277,7 +282,7 @@ pub fn core_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "companies.update",
             title: "Edit a Company",
-            description: "Changes a Company's name, domain, phone, email, city, address and custom field values; null clears one. Give the version you saw to refuse the save when someone saved a newer one. The domain stays unique in the Sub-account.",
+            description: "Changes a Company's name, domain, phone, email, city, address, tax number and custom field values; null clears one. Give the version you saw to refuse the save when someone saved a newer one. The domain stays unique in the Sub-account.",
             input: z::object(update_input),
             output: COMPANY.clone(),
             answer_replay: replay(),
@@ -291,7 +296,7 @@ pub fn core_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "companies.delete",
             title: "Delete a Company",
-            description: "Moves a Company, with its notes, files and links, to the trash, where it can be restored for 30 days. Opportunities opened for it go to the trash with it. Linked Contacts stay.",
+            description: "Moves a Company, with its notes, files and links, to the trash, where it can be restored for 90 days. Opportunities opened for it go to the trash with it. Linked Contacts stay.",
             input: z::object([("id", ID.clone())]),
             output: COMPANY.clone(),
             answer_replay: replay(),
@@ -305,7 +310,7 @@ pub fn core_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "companies.restore",
             title: "Restore a Company",
-            description: "Brings a Company back from the trash with its fields, tags, notes, files, links and the Opportunities that went to the trash with it. Refused while a live Company holds its domain.",
+            description: "Brings a Company back from the trash with its fields, tags, notes, files, links and the Opportunities that went to the trash with it. A Company merged into another comes back by undoing the merge instead, which the refusal names. Refused while a live Company holds its domain.",
             input: z::object([("id", ID.clone())]),
             output: COMPANY.clone(),
             answer_replay: replay(),

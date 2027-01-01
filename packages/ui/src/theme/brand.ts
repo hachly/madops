@@ -23,12 +23,13 @@ export interface BrandProblem {
 }
 
 const HEX = /^#[0-9a-f]{6}$/i;
-// eslint-disable-next-line design/no-raw-styles -- the colour the brands module gives every new Brand
+// eslint-disable-next-line design/no-raw-styles
 const STOCK_ACCENT = '#1f6feb';
 
+const chosen = (accent: string | undefined): accent is string => accent !== undefined && accent.toLowerCase() !== STOCK_ACCENT;
+
 export function chosenAccent(colours: BrandColours): boolean {
-  const accent = colours.light?.accent ?? colours.dark?.accent;
-  return accent !== undefined && accent.toLowerCase() !== STOCK_ACCENT;
+  return chosen(colours.light?.accent ?? colours.dark?.accent);
 }
 const THEMES: Theme[] = ['light', 'dark'];
 
@@ -46,9 +47,29 @@ export function contrastRatio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+function mix(over: string, under: string, share: number): string {
+  const part = (offset: number) => Math.round(parseInt(over.slice(offset, offset + 2), 16) * share + parseInt(under.slice(offset, offset + 2), 16) * (1 - share));
+  return `#${[1, 3, 5].map((offset) => part(offset).toString(16).padStart(2, '0')).join('')}`;
+}
+
+const TINTS = {
+  light: { 'accent-soft': 0.08, 'accent-border': 0.35, 'focus-ring': 0.22, selected: 0.04, 'bubble-out': 0.1 },
+  dark: { 'accent-soft': 0.16, 'accent-border': 0.4, 'focus-ring': 0.32, selected: 0.1, 'bubble-out': 0.2 },
+} as const satisfies Record<Theme, Record<string, number>>;
+
+const steps = (theme: Theme, accent: string): string[] => Array.from({ length: 21 }, (_, step) => mix(colours[theme].text, accent, step / 20));
+
+function tintsOf(theme: Theme, accent: string): Record<string, string> {
+  const tokens = colours[theme];
+  const tints = Object.fromEntries(Object.entries(TINTS[theme]).map(([name, share]) => [name, mix(accent, tokens.surface, share)]));
+  const under = [tokens.surface, tokens.bg, tokens.hover, mix(accent, tokens.surface, TINTS[theme]['accent-soft'])];
+  return { ...tints, 'text-accent': steps(theme, accent).find((shade) => under.every((background) => contrastRatio(shade, background) >= 4.5)) ?? tokens.text };
+}
+
 function resolve(theme: Theme, name: string, brand: BrandThemeColours): string {
   if (name === 'accent' && brand.accent) return brand.accent.toLowerCase();
   if (name === 'accent-text' && brand.accentText) return brand.accentText.toLowerCase();
+  if (name === 'accent-soft' && chosen(brand.accent)) return mix(brand.accent, colours[theme].surface, TINTS[theme]['accent-soft']);
   const value = (colours[theme] as Record<string, string>)[name];
   if (!value || !HEX.test(value)) throw new Error(`No opaque ${theme} colour named ${name} in the tokens`);
   return value;
@@ -94,16 +115,21 @@ export function readableAccentText(accent: string): string | null {
   return 'text' in reading ? reading.text : null;
 }
 
-export function accentProblem(accent: string): BrandProblem | null {
-  const reading = accentReading(accent);
-  return 'problem' in reading ? reading.problem : null;
+export function themeAccent(theme: Theme, accent: string): BrandThemeColours {
+  for (const shade of steps(theme, accent)) {
+    for (const text of ACCENT_WORDS) {
+      const set = { accent: shade, ...(text === colours[theme]['accent-text'] ? {} : { accentText: text }) };
+      if (checkBrandColours({ [theme]: set }).length === 0) return set;
+    }
+  }
+  return {};
 }
 
 const BRAND_TOKENS: ReadonlySet<string> = new Set(brandTokens);
 
-function brandDerived(theme: Theme): string[] {
+function brandDerived(theme: Theme, own: ReadonlySet<string>): string[] {
   const set = colours[theme] as Record<string, string>;
-  const derived = new Set(BRAND_TOKENS);
+  const derived = new Set(own);
   for (let grew = true; grew; ) {
     grew = false;
     for (const [name, value] of Object.entries(set)) {
@@ -115,7 +141,7 @@ function brandDerived(theme: Theme): string[] {
     }
   }
   return Object.entries(set)
-    .filter(([name]) => derived.has(name) && !BRAND_TOKENS.has(name))
+    .filter(([name]) => derived.has(name) && !own.has(name))
     .map(([name, value]) => `--${name}: ${value};`);
 }
 
@@ -127,8 +153,13 @@ export function brandStyleSheet(brand: BrandColours, scope = ':root'): string {
     throw new Error(`Brand colours fail ${problems.length} contrast rule(s), first ${first?.theme} ${first?.foreground} on ${first?.background}: ${first?.ratio}:1, needs ${first?.min}:1`);
   }
   const declarations = (set: BrandThemeColours, theme: Theme) => {
-    const own = [set.accent && `--accent: ${set.accent.toLowerCase()};`, set.accentText && `--accent-text: ${set.accentText.toLowerCase()};`].filter((d): d is string => Boolean(d));
-    return (own.length ? [...own, ...brandDerived(theme)] : []).join(' ');
+    const own = Object.entries({
+      ...(set.accent ? { accent: set.accent.toLowerCase() } : {}),
+      ...(set.accentText ? { 'accent-text': set.accentText.toLowerCase() } : {}),
+      ...(chosen(set.accent) ? tintsOf(theme, set.accent) : {}),
+    });
+    if (own.length === 0) return '';
+    return [...own.map(([name, value]) => `--${name}: ${value};`), ...brandDerived(theme, new Set([...BRAND_TOKENS, ...own.map(([name]) => name)]))].join(' ');
   };
   const light = declarations(brand.light ?? {}, 'light');
   const menuAccent = brand.dark?.accent?.toLowerCase();

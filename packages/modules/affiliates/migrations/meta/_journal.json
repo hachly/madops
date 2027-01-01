@@ -64,6 +64,34 @@
       "when": 1797600400000,
       "tag": "0009_contact_merges",
       "breakpoints": false
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1799206500000,
+      "tag": "0010_rows_follow_a_merge",
+      "breakpoints": false
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1799206600000,
+      "tag": "0011_merge_takes_rows_in_order",
+      "breakpoints": false
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1799700200000,
+      "tag": "0012_erased_payout_emails",
+      "breakpoints": false
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1799701000000,
+      "tag": "0013_erased_affiliates_end",
+      "breakpoints": false
     }
   ]
 }

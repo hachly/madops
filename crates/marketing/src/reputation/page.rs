@@ -8,11 +8,12 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::kit::attempts::{AttemptRule, define_attempt_limit};
+use madops_base::kit::bare_token;
 use madops_base::record::schemas::ID;
 use madops_base::record::state::{Taken, hold_records, take_again};
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, AttemptLimit, CopyRule, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, CopyRule, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, load_row, log_change, number, obj, row_of, rows_of, sha256_hex, text};
 use crate::reputation::common::{FEEDBACK, REQUEST, Sites, sites_of};
 use crate::reputation::requests::page_link;
+use madops_base::record::place_params;
 
 pub static PAGE: ObjectKind = ObjectKind::new("review-page", "review_pages", &["status", "title", "intro", "ask_rating", "feedback", "published_at"], Remove::Values(r#"{"status":"draft"}"#));
 pub const PAGE_TOKEN: &str = "marketing.review-page";
@@ -40,10 +42,6 @@ static FEEDBACK_LIMIT: LazyLock<AttemptLimit> = LazyLock::new(|| {
     )
 });
 static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]{16,40}$").expect("a fixed pattern"));
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
 
 async fn page_row(db: &Db, place: &Place, lock: bool) -> Result<Row, Error> {
     let sql = format!("SELECT * FROM review_pages WHERE sub_account_id = $1 AND account_id = $2 {}", if lock { "FOR UPDATE" } else { "" });
@@ -75,7 +73,7 @@ async fn business_of(ctx: &Ctx) -> Result<Value, Error> {
 }
 
 async fn request_by_slug(db: &Db, place: &Place, slug: Option<&str>, lock: bool) -> Result<Option<Row>, Error> {
-    let Some(slug) = slug.filter(|s| SLUG.is_match(s)) else { return Ok(None) };
+    let Some(slug) = slug.map(bare_token).filter(|s| SLUG.is_match(s)) else { return Ok(None) };
     let sql = format!("SELECT * FROM review_requests WHERE sub_account_id = $1 AND account_id = $2 AND slug = $3 {}", if lock { "FOR UPDATE" } else { "" });
     let mut params = place_params(place);
     params.push(Param::from(slug));
@@ -215,6 +213,18 @@ async fn review_pages_unpublish(_input: Value, ctx: Ctx) -> Result<Value, Error>
     set_status(&ctx, &sites, &before, "draft").await
 }
 
+async fn review_pages_opened(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    visitor_page(db, &place, &text(&input["page"])).await?;
+    let request = request_by_slug(db, &place, input.get("request").and_then(Value::as_str), true).await?;
+    let Some(request) = request.filter(|r| field(r, "opened_at").is_null()) else {
+        return Ok(kept(&ctx, json!({ "recorded": false })));
+    };
+    change_row(&ctx, db, &place, &REQUEST, &request, &obj(vec![("opened_at", json!(madops_base::json::iso_ms(ctx.now())))]), false).await?;
+    Ok(json!({ "recorded": true }))
+}
+
 async fn review_pages_click(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -263,6 +273,7 @@ async fn visitor_contact(ctx: &Ctx, input: &Value) -> Result<String, Error> {
     if let Some(last) = split.last_name {
         ask.insert("lastName".into(), json!(last));
     }
+    ask.insert("attribution".into(), json!({ "via": "form" }));
     ask.insert("fillBlankName".into(), json!(true));
     match ctx.tools().call(UPSERT, Value::Object(ask)).await? {
         CallResult::Ok { data, .. } => Ok(text(&data["contact"]["id"])),
@@ -315,7 +326,9 @@ async fn review_pages_feedback(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(request) = &request
         && field(request, "feedback_at").is_null()
     {
-        change_row(&ctx, db, &place, &REQUEST, request, &obj(vec![("feedback_at", json!(madops_base::json::iso_ms(ctx.now())))]), false).await?;
+        let now = json!(madops_base::json::iso_ms(ctx.now()));
+        let opened = Some(field(request, "opened_at")).filter(|at| !at.is_null()).unwrap_or(&now).clone();
+        change_row(&ctx, db, &place, &REQUEST, request, &obj(vec![("feedback_at", now.clone()), ("opened_at", opened)]), false).await?;
     }
     let mut event = BusinessEventInput::new(FEEDBACK_SENT, obj(vec![("feedbackId", json!(id_of(&row))), ("contactId", json!(contact_id)), ("requestId", json!(request_id)), ("rating", rating)]));
     event.record_kind = Some(FEEDBACK.kind.into());
@@ -372,7 +385,6 @@ async fn feedback_deliver(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn page_tools() -> Vec<Tool> {
     vec![
-        // review-pages.get
         record_tool(Tool {
             name: "review-pages.get",
             title: "Open the review page",
@@ -385,12 +397,11 @@ pub fn page_tools() -> Vec<Tool> {
             permission: Permission { module: "reputation", action: RoleAction::View },
             copy: CopyRule { snapshots: "copy", shared_items: "not-applicable", reason: Some("The Sub-account's own review page.") },
             examples: vec![json!({  }), json!({ "page": "rv-0123456789abcdef01234567" })],
-            includes: vec!["clients.public-profile.get", "media.files.public-link"],
+            includes: vec!["clients.public-profile.get", "media.files.public-link", "brands.theme.get"],
             visitor: Some(page_visitor(vec![PUBLIC_PROFILE, PUBLIC_LINK], true)),
             handler: handler(review_pages_get),
             ..Tool::default()
         }),
-        // review-pages.update
         record_tool(Tool {
             name: "review-pages.update",
             title: "Change the review page",
@@ -399,13 +410,13 @@ pub fn page_tools() -> Vec<Tool> {
             output: z::object([("id", ID.clone()), ("slug", z::string()), ("status", z::enumeration(&["draft", "published"]).describe("published: review links open it (as they do from the start); draft: it was unpublished, and a visitor finds nothing there.")), ("title", z::string()), ("intro", z::string()), ("askRating", z::boolean()), ("feedback", z::boolean()), ("url", z::string()), ("sites", z::array(z::object([("sourceId", ID.clone()), ("site", z::string()), ("label", z::string()), ("name", z::string()), ("url", z::string()), ("favoured", z::boolean())])))]),
             tables: vec!["review_pages"],
             action_class: ActionClass::Reversible,
+            includes: vec!["brands.theme.get"],
             permission: Permission { module: "reputation", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "copy", shared_items: "not-applicable", reason: Some("The Sub-account's own review page.") },
             examples: vec![json!({ "title": "Thanks for visiting!" }), json!({ "askRating": true, "feedback": true })],
             handler: handler(review_pages_update),
             ..Tool::default()
         }),
-        // review-pages.publish
         record_tool(Tool {
             name: "review-pages.publish",
             title: "Publish the review page",
@@ -414,28 +425,45 @@ pub fn page_tools() -> Vec<Tool> {
             output: z::object([("id", ID.clone()), ("slug", z::string()), ("status", z::enumeration(&["draft", "published"]).describe("published: review links open it (as they do from the start); draft: it was unpublished, and a visitor finds nothing there.")), ("title", z::string()), ("intro", z::string()), ("askRating", z::boolean()), ("feedback", z::boolean()), ("url", z::string()), ("sites", z::array(z::object([("sourceId", ID.clone()), ("site", z::string()), ("label", z::string()), ("name", z::string()), ("url", z::string()), ("favoured", z::boolean())])))]),
             tables: vec!["review_pages"],
             action_class: ActionClass::Reversible,
+            includes: vec!["brands.theme.get"],
             permission: Permission { module: "reputation", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "copy", shared_items: "not-applicable", reason: Some("The Sub-account's own review page.") },
             examples: vec![json!({  })],
             handler: handler(review_pages_publish),
             ..Tool::default()
         }),
-        // review-pages.unpublish
         record_tool(Tool {
             name: "review-pages.unpublish",
             title: "Unpublish the review page",
-            description: "Takes the review page down: it becomes a draft, which a visitor's link no longer opens (not found), while staff still read and change it. Review requests can still be sent; their link opens nothing until review-pages.publish, or an undo, publishes it again.",
+            description: "Takes the review page down: it becomes a draft, which a visitor's link no longer opens (not found), while staff still read and change it. Review requests that link to it are refused until review-pages.publish, or an undo, publishes it again; a reminder due meanwhile is not sent and ends that request's reminders.",
             input: z::object([]),
             output: z::object([("id", ID.clone()), ("slug", z::string()), ("status", z::enumeration(&["draft", "published"]).describe("published: review links open it (as they do from the start); draft: it was unpublished, and a visitor finds nothing there.")), ("title", z::string()), ("intro", z::string()), ("askRating", z::boolean()), ("feedback", z::boolean()), ("url", z::string()), ("sites", z::array(z::object([("sourceId", ID.clone()), ("site", z::string()), ("label", z::string()), ("name", z::string()), ("url", z::string()), ("favoured", z::boolean())])))]),
             tables: vec!["review_pages"],
             action_class: ActionClass::Reversible,
+            includes: vec!["brands.theme.get"],
             permission: Permission { module: "reputation", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "copy", shared_items: "not-applicable", reason: Some("The Sub-account's own review page.") },
             examples: vec![json!({  })],
             handler: handler(review_pages_unpublish),
             ..Tool::default()
         }),
-        // review-pages.click
+        record_tool(Tool {
+            name: "review-pages.opened",
+            title: "Record that a review request's page was opened",
+            description: "What the review page does once it shows to a visitor who came by a review request's link: records on that request when it was first opened (nothing for another Sub-account's request, or one opened before).",
+            input: z::object([("page", z::string().min(1).max(64)), ("request", z::string().max(64))]),
+            output: z::object([("recorded", z::boolean())]),
+            tables: vec!["review_requests"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("A visitor's open stays recorded."),
+            principals: vec![PrincipalKind::Visitor],
+            permission: Permission { module: "reputation", action: RoleAction::Create },
+            copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: None },
+            examples: vec![json!({ "page": "rv-0123456789abcdef01234567", "request": "0123456789abcdef01234567" })],
+            visitor: Some(page_visitor(Vec::new(), false)),
+            handler: handler(review_pages_opened),
+            ..Tool::default()
+        }),
         record_tool(Tool {
             name: "review-pages.click",
             title: "Pick a review site on the review page",
@@ -453,7 +481,6 @@ pub fn page_tools() -> Vec<Tool> {
             handler: handler(review_pages_click),
             ..Tool::default()
         }),
-        // review-pages.feedback
         record_tool(Tool {
             name: "review-pages.feedback",
             title: "Send feedback from the review page",
@@ -472,7 +499,6 @@ pub fn page_tools() -> Vec<Tool> {
             handler: handler(review_pages_feedback),
             ..Tool::default()
         }),
-        // review-pages.feedback.deliver
         record_tool(Tool {
             name: "review-pages.feedback.deliver",
             title: "Put a review page's feedback in Conversations",
@@ -487,6 +513,7 @@ pub fn page_tools() -> Vec<Tool> {
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: None },
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "reputation.review-page.feedback-sent", "recordKind": "review-feedback", "recordId": EXAMPLE_ID })],
             on_events: vec!["reputation.review-page.feedback-sent"],
+            when_paused: Some(WhenPaused::Hold),
             handler: handler(feedback_deliver),
             ..Tool::default()
         }),

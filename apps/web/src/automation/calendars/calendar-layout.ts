@@ -3,7 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { fromZonedInput, toZonedInput } from '../../i18n/format.ts';
-import type { BusinessHours } from './types.ts';
 
 export type GridView = 'day' | 'week' | 'month';
 
@@ -51,7 +50,7 @@ export function step(view: GridView, anchor: string, by: 1 | -1): string {
 
 export const dateAt = (date: string) => new Date(`${date}T00:00:00Z`);
 
-const minutesOfTime = (time: string) => {
+export const minutesOfTime = (time: string) => {
   const [h = 0, m = 0] = time.split(':').map(Number);
   return h * 60 + m;
 };
@@ -135,7 +134,6 @@ export function sideBySide<T>(day: readonly Placed<T>[]): Slotted<T>[] {
         slot.column = column;
         active[column++] = slot;
         if (group[i + 1]?.from === from) continue;
-        // Only a start can narrow an event. Keep its closest occupied column on the right.
         let right = Infinity;
         for (let j = active.length - 1; j >= 0; j--) {
           const live = active[j];
@@ -161,20 +159,4 @@ export function sideBySide<T>(day: readonly Placed<T>[]): Slotted<T>[] {
   }
   if (group.length) close();
   return out;
-}
-
-export function opening(hours: readonly (BusinessHours | null)[], date: string, zone: string): number | null {
-  const weekday = (['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const)[weekdayOf(date)];
-  let earliest: number | null = null;
-  for (const h of hours) {
-    if (!h) continue;
-    for (const w of h.weekly.filter((x) => x.day === weekday).flatMap((x) => x.windows)) {
-      const at = fromZonedInput(`${date}T${w.opens}`, h.timeZone);
-      if (!at) continue;
-      const local = wallClock(at, zone);
-      const minutes = local.date === date ? local.minutes : local.date < date ? 0 : null;
-      if (minutes !== null && (earliest === null || minutes < earliest)) earliest = minutes;
-    }
-  }
-  return earliest;
 }

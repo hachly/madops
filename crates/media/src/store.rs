@@ -12,7 +12,7 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::indexmap::IndexSet;
 use madops_base::json::iso_ms;
 use madops_base::params;
-use madops_base::record::{Place, RecordUndoTarget, Restored, changed, json_object, not_found, one, rows};
+use madops_base::record::{Place, RecordUndoTarget, Restored, TRASH_DAYS, changed, json_object, not_found, one, rows};
 use madops_base::tool::RoleAction;
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ pub const FILE: &str = "media-file";
 pub const FOLDER: &str = "media-folder";
 
 pub fn purge_at(now: i64) -> String {
-    iso_ms(now + 30 * 24 * 3_600_000)
+    iso_ms(now + TRASH_DAYS * 86_400_000)
 }
 
 const FILE_SELECT: &str = "SELECT f.id, f.name, f.kind, f.folder_id, f.file_version, f.owned_file_id, f.uploaded_by, f.version::text AS row_version,
@@ -202,7 +202,9 @@ async fn save_folder(db: &Db, place: &Place, id: &str, state: &Value) -> Result<
     Ok(row.i64("version").unwrap())
 }
 
-pub async fn trash_tree(db: &Db, place: &Place, id: &str, now: &str, purge: &str) -> Result<Vec<ChangeLine>, Error> {
+pub type Tree = [(&'static str, Vec<Row>); 2];
+
+pub async fn folder_tree(db: &Db, place: &Place, id: &str) -> Result<Tree, Error> {
     let (sub, account) = (&place.sub_account_id, &place.account_id);
     let folders = rows(
         db,
@@ -226,8 +228,12 @@ pub async fn trash_tree(db: &Db, place: &Place, id: &str, now: &str, purge: &str
         0,
     )
     .await?;
+    Ok([(FILE, files), (FOLDER, folders)])
+}
+
+pub async fn trash_tree(db: &Db, place: &Place, tree: Tree, now: &str, purge: &str) -> Result<Vec<ChangeLine>, Error> {
     let mut lines = Vec::new();
-    for (kind, group) in [(FILE, files), (FOLDER, folders)] {
+    for (kind, group) in tree {
         for row in group {
             let id = row.string("id");
             let before = if kind == FILE { file_state(&row) } else { folder_state(&row) };
@@ -274,16 +280,12 @@ impl RecordUndoTarget for FileUndo {
         let row = load_file(db, place, id, &now, true)
             .await?
             .ok_or_else(|| Error::other(format!("media file {id} is gone")))?;
-        let mut next = state.clone();
-        if state.is_null() {
-            next = file_state(&row);
-            if next["deletedAt"].is_null() {
-                next["deletedAt"] = json!(now);
-            }
-            if next["purgeAt"].is_null() {
-                next["purgeAt"] = json!(purge_at(self.0.now()));
-            }
-        } else if let Some(folder) = next["folderId"].as_str() {
+        let mut next = if state.is_null() { file_state(&row) } else { state.clone() };
+        if row.value("deleted_at").is_null() && (state.is_null() || !next["deletedAt"].is_null()) {
+            next["deletedAt"] = json!(now);
+            next["purgeAt"] = json!(purge_at(self.0.now()));
+        }
+        if let Some(folder) = next["folderId"].as_str().filter(|_| !state.is_null()) {
             if load_folder(db, place, folder, false, false).await?.is_none() {
                 next["folderId"] = Value::Null;
             }
@@ -310,7 +312,7 @@ impl RecordUndoTarget for FolderUndo {
             .await?
             .ok_or_else(|| Error::other(format!("media folder {id} is gone")))?;
         if state.is_null() && row.value("deleted_at").is_null() {
-            let mut lines = trash_tree(db, place, id, &iso_ms(self.0.now()), &purge_at(self.0.now())).await?;
+            let mut lines = trash_tree(db, place, folder_tree(db, place, id).await?, &iso_ms(self.0.now()), &purge_at(self.0.now())).await?;
             let index = lines
                 .iter()
                 .position(|l| l.record_kind == FOLDER && l.record_id == id)

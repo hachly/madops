@@ -12,13 +12,13 @@ use madops_base::record::util::{EXAMPLE_ID, acting_user, forbidden, iso, iso_of}
 use madops_base::record::{Place, db_of, invalid, not_found, place_of, record_tool};
 use madops_base::shared::js::trim;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, UndoBy, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::objects::{COMMENT, CONVERSATION, change_object, log_object, update_object};
 use crate::schemas::{comment, id};
-use crate::store::{MODULE, NewMessage, insert_message, live_conversation_of, message_row, sees_contact, visible_conversation};
+use crate::store::{MODULE, NewMessage, any_conversation_of, insert_message, message_row, sees_contact, visible_conversation};
 use crate::tools::channels::json_map;
 use crate::util::{Row, get, id_of, s, str_of, strings, unique};
 
@@ -50,7 +50,7 @@ async fn add_comment(ctx: &Ctx, conversation_id: &str, body: &str, mention_ids: 
     let user = acting_user(&ctx.tenant);
     let author = match &user {
         Some(user) => Some(("user".to_owned(), user.clone())),
-        None if ctx.tenant.principal.kind == PrincipalKind::Workflow => Some((ctx.tenant.principal.kind.as_str().to_owned(), ctx.tenant.principal.id.clone())),
+        None if matches!(ctx.tenant.principal.kind, PrincipalKind::Workflow | PrincipalKind::LiveAiAgent) => Some((ctx.tenant.principal.kind.as_str().to_owned(), ctx.tenant.principal.id.clone())),
         None => None,
     };
     let Some(author) = author else {
@@ -131,7 +131,7 @@ async fn add_for_contact(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !sees_contact(&ctx, db, &place, &contact_id).await? {
         return Err(not_found().into());
     }
-    let Some(newest) = live_conversation_of(db, &place, &contact_id, false).await? else {
+    let Some(newest) = any_conversation_of(db, &place, &contact_id, false, true).await? else {
         return Ok(kept(&ctx, json!({ "comment": null })));
     };
     Ok(json!({ "comment": add_comment(&ctx, &id_of(&newest), &body, &mentions_of(&input)).await? }))
@@ -198,6 +198,7 @@ pub fn tools() -> Vec<Tool> {
             output: comment(),
             tables: vec!["messages"],
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
             permission: edits(),
             examples: vec![json!({ "conversationId": EXAMPLE_ID, "body": "Can you call her back?" })],
             handler: handler(add),
@@ -211,6 +212,7 @@ pub fn tools() -> Vec<Tool> {
             output: z::object([("comment", comment().nullable())]),
             tables: vec!["messages"],
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
             permission: edits(),
             examples: vec![json!({ "contactId": EXAMPLE_ID, "body": "She asked about whitening: call her back." })],
             handler: handler(add_for_contact),
@@ -224,6 +226,7 @@ pub fn tools() -> Vec<Tool> {
             output: comment(),
             tables: vec!["messages"],
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
             permission: edits(),
             examples: vec![json!({ "id": EXAMPLE_ID, "body": "Called her: all sorted." })],
             handler: handler(update),
@@ -237,6 +240,8 @@ pub fn tools() -> Vec<Tool> {
             output: comment(),
             tables: vec!["messages"],
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
+            takes_away: TakesAway::Yes,
             permission: edits(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(remove),

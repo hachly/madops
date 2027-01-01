@@ -11,11 +11,12 @@ use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
+use crate::store::by_definer;
 use crate::util::{EXAMPLE_ID, defaults, id, instant, platform_tool};
 
 fn item() -> z::Schema {
     z::object([
-        ("id", id()),
+        ("id", z::guid()),
         ("subAccountId", id()),
         ("kind", z::enumeration(&["send", "step", "due"])),
         ("what", z::string()),
@@ -25,7 +26,7 @@ fn item() -> z::Schema {
 }
 
 fn choose() -> z::Schema {
-    z::object([("ids", z::array(id()).min(1).max(1000).optional()), ("all", z::boolean().optional())])
+    z::object([("ids", z::array(z::guid()).min(1).max(1000).optional()), ("all", z::boolean().optional())])
 }
 
 fn chosen(input: &Value) -> Result<Option<Vec<String>>, Error> {
@@ -68,7 +69,7 @@ async fn list_handler(_input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn act(input: &Value, ctx: &Ctx, function: &str, event: &str) -> Result<i64, Error> {
     let ids = chosen(input)?;
     let all = ids.is_none();
-    let found = rows(db_of(ctx)?, &format!("SELECT engine.{function}($1::uuid[]) AS n"), &[Param::from(ids)]).await?;
+    let found = db_of(ctx)?.query(&format!("SELECT engine.{function}($1::uuid[]) AS n"), &[Param::from(ids)]).await.map_err(|error| by_definer(error, "ids"))?;
     let count = found.first().and_then(|r| r.i64("n")).unwrap_or(0);
     if count == 0 {
         ctx.activity.keep();
@@ -113,7 +114,7 @@ pub fn tools() -> Vec<Tool> {
             description: "Puts held sends, workflow steps or reminders a restore brought back into their queues, due now: a send checks consent and charges as it leaves, as any send does. Name them, or choose all of them here.",
             input: choose(),
             output: z::object([("resumed", z::number().int())]),
-            tables: vec!["engine.restored_work", "engine.dispatch", "engine.pending", "engine.scheduled_event"],
+            tables: vec!["engine.restored_work", "engine.dispatch", "engine.pending", "engine.scheduled_event", "engine.event_retry", "engine.held_event"],
             action_class: ActionClass::Irreversible,
             permission: manage,
             examples: vec![json!({ "ids": [EXAMPLE_ID] })],

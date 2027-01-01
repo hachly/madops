@@ -4,20 +4,31 @@
 
 use super::editor::{check_locks, hash_editor_token, project_of_input};
 use super::publish::{BuildErr, BuildOptions, build_project, files_of};
-use crate::blocks::with_global_blocks;
+use super::store::{PRODUCT_GET, REVIEW_SUMMARIES, shown_products};
+use crate::blocks::drawn_files;
+use crate::blog_serve::{BlogPlace, fill_posts, live_posts};
+use crate::business_name::{business_name, in_html, named_page};
 use crate::deps::{deps, now_iso};
-use crate::format::{Files, content_of, content_path, custom_name, page_path, site_of, write_json};
+use crate::form_host::canvas_forms;
+use crate::format::{Files, STYLE_FILE, UPLOADED, content_of, content_path, custom_name, page_path, site_of, write_json};
 use crate::jsjson::js_parse;
-use crate::save::{SaveOptions, refuse_one, save_files};
+use crate::page_fields::{fields_of, language_of, page_fields};
+use crate::save::{SaveOptions, any_changed_since, refuse_one, save_files, uploaded_as_files};
+use crate::starters::sample;
 use crate::store::{LoadOptions, MODULE, ProjectRow, require_project};
+use crate::store_serve::fill_products;
+use crate::webinar_serve::{fill_times, upcoming_times};
 use madops_base::context::Ctx;
-use madops_base::error::Error;
-use madops_base::record::{EXAMPLE_ID, db_of, place_of, record_tool, schemas::ID};
+use madops_base::error::{Error, ErrorCode};
+use madops_base::record::country::{place_language, place_zone};
+use madops_base::db::Db;
+use madops_base::record::{EXAMPLE_ID, Place, db_of, place_of, record_tool, schemas::ID};
 use madops_base::seams::declared::sites::SiteDrawing;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::{Module, z};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+pub use madops_base::json::text_of as text;
 
 pub fn is_key(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
@@ -25,13 +36,20 @@ pub fn is_key(key: &str) -> bool {
 fn key(text: &str) -> String {
     hash_editor_token(text)[..32].to_owned()
 }
-pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or_default()
-}
 pub fn stale() -> Error {
     refuse_one("expectedVersion", "The page changed. Reopen the draft and select the element again.")
 }
+pub async fn require_same_page(db: &Db, place: &Place, row: &ProjectRow, input: &Value, page: &str, language: &str) -> Result<(), Error> {
+    let version = input["expectedVersion"].as_i64().ok_or_else(stale)?;
+    if any_changed_since(db, place, row, version, &[page_path(page), content_path(language, page)]).await? {
+        return Err(stale());
+    }
+    Ok(())
+}
 fn page_source(files: &Files, id: &str) -> Result<Value, Error> {
+    if files.contains_key(UPLOADED) {
+        return Err(uploaded_as_files());
+    }
     let raw = files.get(&page_path(id)).and_then(Value::as_str).ok_or_else(stale)?;
     js_parse(raw).map_err(|_| stale())
 }
@@ -88,6 +106,7 @@ impl Source {
     pub fn read(files: &Files, page_id: &str) -> Result<Self, Error> {
         let mut page = page_source(files, page_id)?;
         identities(&mut page, page_id);
+        named_page(&mut page);
         let mut elements = Vec::new();
         if let Some(body) = page["body"].as_array() {
             for (i, node) in body.iter().enumerate() {
@@ -109,21 +128,28 @@ impl Source {
         }
         Ok(first)
     }
-    pub fn apply(mut self, files: &mut Files, ops: &Value) -> Result<(), Error> {
+    pub fn apply(mut self, files: &mut Files, ops: &Value, now_ms: i64) -> Result<(), Error> {
         let operations = ops.as_array().filter(|v| !v.is_empty() && v.len() <= 100).ok_or_else(stale)?;
         for op in operations {
-            if op["op"] == "append" && op["target"] == "page" {
+            if op["op"] == "append" {
+                let after = if op["target"] == "page" { None } else { text(self.find(text(op, "target"))?, "node").split('/').nth(2).and_then(|at| at.parse::<usize>().ok()) };
                 let kind = text(&op["value"], "type");
-                if !matches!(
-                    kind,
-                    "heading" | "text" | "button" | "image" | "hero" | "features" | "cta" | "header" | "footer" | "feature-row" | "section"
-                ) && custom_name(kind).is_none()
-                {
-                    return Err(refuse_one("value", "Choose a supported section or a Site component."));
+                let mut node = new_node(kind, &op["value"]["props"], now_ms)?;
+                node["_editorId"] = json!(key(&madops_base::ids::new_id()));
+                let body = self.page["body"].as_array_mut().ok_or_else(stale)?;
+                let end = body.len() - usize::from(body.last().is_some_and(|last| last["type"] == "footer") && kind != "footer");
+                let at = after.map_or(end, |after| (after + 1).min(body.len()));
+                if !PLAIN.contains(&kind) {
+                    body.insert(at, node);
+                } else if let Some(section) = at.checked_sub(1).and_then(|before| body.get_mut(before)).filter(|last| last["type"] == "section" && last["props"]["role"].is_null() && last["props"]["visibleWhen"].is_null()) {
+                    if let Some(children) = section["children"].as_array_mut() {
+                        children.push(node);
+                    } else {
+                        section["children"] = json!([node]);
+                    }
+                } else {
+                    body.insert(at, json!({"type":"section","_editorId":key(&madops_base::ids::new_id()),"children":[node]}));
                 }
-                let mut node = json!({"type":kind,"props":op["value"]["props"],"_editorId":key(&madops_base::ids::new_id())});
-                renew(&mut node);
-                self.page["body"].as_array_mut().ok_or_else(stale)?.push(node);
                 continue;
             }
             let e = self.find(text(op, "target"))?.clone();
@@ -135,6 +161,9 @@ impl Source {
                 return Err(refuse_one("target", "This is shared content. Edit its source or detach it first."));
             }
             match text(op, "op") {
+                "set" if field == "level" => {
+                    node["props"]["level"] = op["value"].as_i64().filter(|level| (1..=4).contains(level)).map(|level| json!(level)).ok_or_else(|| refuse_one("operations", "A heading's size is 1 to 4: 1 is the largest."))?;
+                }
                 "set" if !field.is_empty() && op["value"].is_string() => {
                     *self.page.pointer_mut(pointer).ok_or_else(stale)? = op["value"].clone();
                 }
@@ -196,6 +225,29 @@ impl Source {
     }
 }
 
+const PLAIN: [&str; 5] = ["heading", "text", "button", "image", "form"];
+
+fn new_node(kind: &str, props: &Value, now_ms: i64) -> Result<Value, Error> {
+    if !props.is_object()
+        && let Some(finished) = sample(kind, now_ms)
+    {
+        return Ok(finished);
+    }
+    if matches!(kind, "video" | "countdown")
+        && let Some(mut section) = sample(kind, now_ms)
+    {
+        for (name, value) in props.as_object().into_iter().flatten() {
+            section["children"][0]["props"][name] = value.clone();
+        }
+        return Ok(section);
+    }
+    let section = matches!(kind, "header" | "hero" | "features" | "feature-row" | "testimonials" | "stats" | "logos" | "steps" | "faq" | "pricing" | "guarantee" | "cta" | "footer" | "section");
+    if !section && !PLAIN.contains(&kind) && custom_name(kind).is_none() {
+        return Err(refuse_one("value", "Choose a supported section or a Site component."));
+    }
+    Ok(json!({ "type": kind, "props": props }))
+}
+
 fn renew(value: &mut Value) {
     if let Some(obj) = value.as_object_mut() {
         if obj.contains_key("_editorId") {
@@ -234,7 +286,7 @@ fn walk(files: &Files, node: &Value, at: &str, path: &str, out: &mut Vec<Value>)
         return Ok(());
     }
     let mut add = |owner: &Value, prefix: &str, name: &str, v: &Value, item: Option<String>| {
-        if !v.is_string() || name.starts_with('_') || name.contains(['/', '~']) || matches!(name, "id" | "html" | "blockId" | "formId") {
+        if !v.is_string() || name.starts_with('_') || name.contains(['/', '~']) || matches!(name, "id" | "html" | "blockId") || (name == "formId" && component != "form") {
             return;
         }
         let field = format!("{prefix}{name}");
@@ -291,6 +343,9 @@ fn walk(files: &Files, node: &Value, at: &str, path: &str, out: &mut Vec<Value>)
             }
         }
     }
+    if component == "heading" {
+        out.push(json!({"id":format!("{id}:level"),"nodeId":id,"path":path,"node":at,"field":"level","style":null,"pointer":format!("{at}/props/level"),"component":component,"value":node["props"]["level"].as_i64().unwrap_or(1).to_string(),"item":null,"source":null}));
+    }
     for (i, child) in node["children"].as_array().into_iter().flatten().enumerate() {
         walk(files, child, &format!("{at}/children/{i}"), &format!("{path}.{i}"), out)?
     }
@@ -344,11 +399,15 @@ fn edit_translation(files: &mut Files, page: &str, language: &str, ops: &Value) 
     Ok(())
 }
 
+pub const DRAWN_WITH: [&str; 6] = ["calendars.get", "custom-values.list", "phone-numbers.list", "settings.business-hours.get", PRODUCT_GET, REVIEW_SUMMARIES];
+
 pub async fn render(ctx: &Ctx, row: &ProjectRow, files: &Files, page: &str, revision: i64, language: &str) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let all = deps(ctx)?;
-    let src = localized(files, page, language)?;
-    let expanded = with_global_blocks(db_of(ctx)?, &place, files).await?;
+    let mut src = localized(files, page, language)?;
+    let db = db_of(ctx)?;
+    let business = business_name(db, &place).await?;
+    let expanded = drawn_files(ctx, &place, files).await?;
     let resolved = page_source(&expanded, page)?;
     for el in &src.elements {
         let actual = resolved.pointer(text(el, "node")).ok_or_else(stale)?;
@@ -362,13 +421,38 @@ pub async fn render(ctx: &Ctx, row: &ProjectRow, files: &Files, page: &str, revi
         .and_then(|entry| entry["path"].as_str())
         .ok_or_else(stale)?
         .to_owned();
-    let built = build_project(&all, &place.sub_account_id, row, &expanded, &row.saved_at, BuildOptions { preview: true, editing: true })
+    let built = build_project(&all, &place.sub_account_id, row, &expanded, &row.saved_at, BuildOptions { preview: true, editing: true, canvas: Some(ctx.now()) })
         .await
         .map_err(BuildErr::into_error)?;
     let path = if language.is_empty() { path } else { format!("/{language}{path}") };
     let file = all.renderer.file_for(&path).await?;
-    let html = built.get(&file).and_then(|f| f["body"].as_str()).ok_or_else(stale)?;
-    Ok(json!({"pageId":page,"file":src.file,"revision":revision,"elements":src.elements,"html":html,"sourceHash":key(&src.page.to_string())}))
+    let html = in_html(built.get(&file).and_then(|f| f["body"].as_str()).ok_or_else(stale)?, &business);
+    let fields = page_fields(ctx, &business, &fields_of(&format!("{html}{}", src.page)), language_of(&html)).await?;
+    let html = fields.in_editor(&html);
+    let html = match row.type_.as_str() {
+        "store" => {
+            let products = match shown_products(ctx, &row.settings).await {
+                Err(Error::Tool(error)) if error.code == ErrorCode::Forbidden => Vec::new(),
+                read => read?,
+            };
+            let filled = fill_products(&html, &products, file == "index.html", place_language(db, &place).await?, |_| None);
+            if products.is_empty() { filled.replace("<ul class=\"ps-products\"></ul>", "<div class=\"ps-hole\">The products you choose show here</div>") } else { filled }
+        }
+        "blog" => {
+            let blog = BlogPlace { sub_account_id: place.sub_account_id.clone(), account_id: place.account_id.clone(), project_id: row.id.clone(), name: row.name.clone(), language: place_language(db, &place).await?, feed: false, zone: place_zone(db, &place).await? };
+            fill_posts(&html, &blog, &live_posts(db, &blog, &now_iso(ctx)).await?)?
+        }
+        "webinar" => fill_times(&html, &upcoming_times(&row.settings, ctx.now())),
+        _ => html,
+    };
+    let forms: Vec<String> = src.elements.iter().filter(|e| e["component"] == "form" && e["field"] == "formId").map(|e| text(e, "value").to_owned()).collect();
+    let forms = canvas_forms(ctx, expanded.get(STYLE_FILE).and_then(Value::as_str), &forms).await?;
+    for e in &mut src.elements {
+        if let Some(value) = e["value"].as_str() {
+            e["value"] = json!(fields.in_field(value));
+        }
+    }
+    Ok(json!({"pageId":page,"file":src.file,"revision":revision,"elements":src.elements,"html":html,"forms":forms,"sourceHash":key(&src.page.to_string())}))
 }
 
 async fn read(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -382,16 +466,25 @@ async fn edit(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let now = now_iso(&ctx);
     let page = text(&input, "pageId");
     let row = require_project(db, &place, text(&input, "projectId"), &now, LoadOptions { lock: true, ..Default::default() }).await?;
-    if input["expectedVersion"].as_i64() != Some(row.draft_version) {
-        return Err(stale());
-    }
+    let language = text(&input, "language");
+    require_same_page(db, &place, &row, &input, page, language).await?;
     check_locks(&ctx, db, &place, &row.id, &[page.to_owned()], &now, None).await?;
     let mut files = row.files.clone();
-    let language = text(&input, "language");
+    let source = localized(&files, page, language)?;
+    let spoken = site_of(&files)["languages"]["default"].clone();
+    let fields = page_fields(&ctx, &business_name(db, &place).await?, &fields_of(&source.page.to_string()), if language.is_empty() { spoken.as_str().unwrap_or("en") } else { language }).await?;
+    let mut operations = input["operations"].clone();
+    for op in operations.as_array_mut().into_iter().flatten().filter(|op| op["op"] == "set") {
+        if let Some(typed) = op["value"].as_str()
+            && let Ok(element) = source.find(text(op, "target"))
+        {
+            op["value"] = json!(fields.kept(text(element, "value"), typed));
+        }
+    }
     if language.is_empty() {
-        Source::read(&files, page)?.apply(&mut files, &input["operations"])?;
+        source.apply(&mut files, &operations, ctx.now())?;
     } else {
-        edit_translation(&mut files, page, language, &input["operations"])?;
+        edit_translation(&mut files, page, language, &operations)?;
     }
     let saved = save_files(
         &ctx,
@@ -403,7 +496,6 @@ async fn edit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &now,
         SaveOptions {
             summary: "Edited the page".into(),
-            expected_version: Some(row.draft_version),
             ..Default::default()
         },
     )
@@ -425,14 +517,14 @@ pub fn wire(module: Module) -> Module {
         record_tool(Tool{
             name:"sites.canvas.read",title:"Read an editable Site page",description:"Use this to render a page and locate its elements. Match data-ps-path and data-ps-field to path and field, and send the matching id and revision with each change.",
             input:z::object([("projectId",ID.clone()),("pageId",ID.clone()),("language",z::string().max(30).optional()),("version",z::number().int().positive().optional())]),
-            output:z::object([("html",z::string()),("file",z::string()),("pageId",ID.clone()),("revision",z::number().int()),("sourceHash",z::string()),("elements",z::array(z::unknown()))]),
-            action_class:ActionClass::Read,permission:Permission{module:MODULE,action:RoleAction::View},limited_object:project_of_input(),
+            output:z::object([("html",z::string()),("file",z::string()),("pageId",ID.clone()),("revision",z::number().int()),("sourceHash",z::string()),("elements",z::array(z::unknown())),("forms",z::record(z::string(),z::string()))]),
+            includes:DRAWN_WITH.to_vec(),action_class:ActionClass::Read,permission:Permission{module:MODULE,action:RoleAction::View},limited_object:project_of_input(),
             examples:vec![json!({"projectId":EXAMPLE_ID,"pageId":EXAMPLE_ID})],handler:handler(read),..Tool::default()
         }),
         record_tool(Tool{
-            name:"sites.canvas.edit",title:"Edit selected Site elements",description:"Use this to save a batch as one Site version. Set a string field, style an element, or move to a zero-based position, duplicate or remove one section or list item. Append to target page with value {type, props}. Read the canvas again after a conflict.",
+            name:"sites.canvas.edit",title:"Edit selected Site elements",description:"Use this to save a batch as one Site version. Set a string field, style an element, or move to a zero-based position, duplicate or remove one section or list item. Append with value {type, props} to target page, or to an element's id to add after its section; a heading's level is 1 (largest) to 4. Without props a section comes finished, with sample words to retype: hero, features (columns), feature-row (picture and text), video, countdown, testimonials, pricing (price box), faq, logos, steps, guarantee or cta. A video's props are {src}, a countdown's {until, message}, a form's {formId}, a calendar's {calendarId}. Read the canvas again after a conflict.",
             input:z::object([("projectId",ID.clone()),("pageId",ID.clone()),("language",z::string().max(30).optional()),("expectedVersion",z::number().int().positive()),("operations",operations())]),
-            output:z::object([("version",z::number().int())]),tables:vec!["sites_projects","sites_versions"],
+            output:z::object([("version",z::number().int())]),tables:vec!["sites_projects","sites_versions"],includes:vec!["custom-values.list","phone-numbers.list","settings.business-hours.get"],
             action_class:ActionClass::Reversible,permission:Permission{module:MODULE,action:RoleAction::Edit},limited_object:project_of_input(),
             examples:vec![json!({"projectId":EXAMPLE_ID,"pageId":EXAMPLE_ID,"expectedVersion":1,"operations":[{"op":"set","target":"heading:text","value":"Visit us"}]})],handler:handler(edit),..Tool::default()
         })

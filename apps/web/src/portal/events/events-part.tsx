@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { dateOf } from '@mados/shared/local-time';
 import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { CalendarDays, MoreHorizontal, Plus } from 'lucide-react';
 import { useState } from 'react';
+import { DateTimeInput } from '../../shared/date-input.tsx';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
@@ -14,7 +16,7 @@ import { ReadState, useAct } from '../../money/common.tsx';
 import type { Community, Offer } from '../types.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
 import { useBusinessZone } from '../../shared/business-zone.ts';
-import { fromZonedInput, toZonedInput } from '../../i18n/format.ts';
+import { fromZonedInput, toZonedInput, dayEnd } from '../../i18n/format.ts';
 import { ZonePicker } from '../../shared/zone-picker.tsx';
 
 export interface PortalEvent {
@@ -81,7 +83,7 @@ export function EventsPart() {
         testId="events"
       >
         {(d) => (
-          <Table data-testid="events-table">
+          <Table phone={[1, 2, 5]} data-testid="events-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('portal.event.name')}</TableHead>
@@ -146,8 +148,8 @@ export function EventsPart() {
   );
 }
 
-
 const NONE = 'none';
+const HOUR_MS = 3_600_000;
 
 function EventDialog({ event, communities, offers, onClose }: { event: PortalEvent | 'new' | null; communities: readonly Community[]; offers: readonly Offer[]; onClose: () => void }) {
   const { t } = useApp();
@@ -158,8 +160,9 @@ function EventDialog({ event, communities, offers, onClose }: { event: PortalEve
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [audience, setAudience] = useState(NONE);
-  const [startsAt, setStartsAt] = useState('');
-  const [endsAt, setEndsAt] = useState('');
+  const [startsAt, setStartsAt] = useState<string | null>(null);
+  const [endsAt, setEndsAt] = useState<string | null>(null);
+  const [length, setLength] = useState(HOUR_MS);
   const [timeZone, setTimeZone] = useState(businessZone);
   const [repeat, setRepeat] = useState<(typeof REPEATS)[number]>('none');
   const [until, setUntil] = useState('');
@@ -174,27 +177,43 @@ function EventDialog({ event, communities, offers, onClose }: { event: PortalEve
     setDescription(existing?.description ?? '');
     setAudience(existing?.communityId ? `community:${existing.communityId}` : existing?.offerId ? `offer:${existing.offerId}` : (communities[0] ? `community:${communities[0].id}` : NONE));
     const zone = existing?.timeZone ?? businessZone;
-    setStartsAt(toZonedInput(start, zone));
-    setEndsAt(toZonedInput(existing?.endsAt ?? new Date(new Date(start).getTime() + 3_600_000).toISOString(), zone));
+    setStartsAt(start);
+    const lasts = existing ? Date.parse(existing.endsAt) - Date.parse(existing.startsAt) : HOUR_MS;
+    setLength(lasts);
+    setEndsAt(new Date(Date.parse(start) + lasts).toISOString());
     setTimeZone(zone);
     setRepeat(existing?.repeat?.every ?? 'none');
-    setUntil(existing?.repeat?.until ? toZonedInput(existing.repeat.until, zone).slice(0, 10) : '');
+    setUntil(existing?.repeat?.until ? dateOf(Date.parse(existing.repeat.until), zone) : '');
     setWhere(existing?.location.kind ?? 'live');
     setVenue(existing?.location.kind === 'venue' ? existing.location.venue : '');
     setError(null);
   }
-  const iso = (value: string) => (value ? (fromZonedInput(value, timeZone) ?? '') : '');
+  const moveStart = (at: string | null) => {
+    setStartsAt(at);
+    if (at) setEndsAt(new Date(Date.parse(at) + length).toISOString());
+  };
+  const moveEnd = (at: string | null) => {
+    setEndsAt(at);
+    const lasts = Date.parse(at ?? '') - Date.parse(startsAt ?? '');
+    if (lasts > 0) setLength(lasts);
+  };
+  const moveZone = (next: string) => {
+    const sameClock = (at: string | null) => at && fromZonedInput(toZonedInput(at, timeZone), next);
+    setStartsAt(sameClock);
+    setEndsAt(sameClock);
+    setTimeZone(next);
+  };
   const save = async () => {
     const location: ToolInput<'memberships.events.create'>['location'] = where === 'live' ? { kind: 'live' } : { kind: 'venue', venue: venue.trim() };
     const shared = {
       name: name.trim(),
       description: description.trim(),
-      startsAt: iso(startsAt),
-      endsAt: iso(endsAt),
+      startsAt: startsAt ?? '',
+      endsAt: endsAt ?? '',
       timeZone,
       location,
     };
-    const repeatValue = repeat === 'none' ? null : { every: repeat, until: until ? fromZonedInput(`${until}T23:59`, timeZone) : null };
+    const repeatValue = repeat === 'none' ? null : { every: repeat, until: dayEnd(until, timeZone) };
     const [kind, id] = audience.split(':');
     const done = await act({
       tool: existing ? 'memberships.events.update' : 'memberships.events.create',
@@ -220,7 +239,7 @@ function EventDialog({ event, communities, offers, onClose }: { event: PortalEve
             void save();
           }}
         >
-          {error?.beyond('timeZone') ? <Notice tone="danger" title={t('portal.refused')} description={error.beyond('timeZone')} /> : null}
+          {error?.beyond('timeZone', 'endsAt') ? <Notice tone="danger" title={t('portal.refused')} description={error.beyond('timeZone', 'endsAt')} /> : null}
           <FieldRow label={t('portal.event.name')} htmlFor="event-name">
             <Input id="event-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="event-name" />
           </FieldRow>
@@ -246,13 +265,13 @@ function EventDialog({ event, communities, offers, onClose }: { event: PortalEve
             </FieldRow>
           ) : null}
           <FieldRow label={t('portal.event.starts')} htmlFor="event-start">
-            <Input id="event-start" type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} data-testid="event-start" />
+            <DateTimeInput id="event-start" zone={timeZone} note={false} value={startsAt} onChange={moveStart} data-testid="event-start" />
           </FieldRow>
-          <FieldRow label={t('portal.event.ends')} htmlFor="event-end">
-            <Input id="event-end" type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} data-testid="event-end" />
+          <FieldRow label={t('portal.event.ends')} htmlFor="event-end" error={error?.fieldMessage('endsAt') ?? null}>
+            <DateTimeInput id="event-end" zone={timeZone} note={false} value={endsAt} onChange={moveEnd} data-testid="event-end" />
           </FieldRow>
           <FieldRow label={t('portal.event.timeZone')} htmlFor="event-zone" error={error?.fieldMessage('timeZone') ?? null}>
-            <ZonePicker id="event-zone" value={timeZone} onChange={setTimeZone} label={t('portal.event.timeZone')} testId="event-zone" />
+            <ZonePicker id="event-zone" value={timeZone} onChange={moveZone} label={t('portal.event.timeZone')} testId="event-zone" />
           </FieldRow>
           <FieldRow label={t('portal.event.repeats')}>
             <div className="flex flex-wrap gap-2">

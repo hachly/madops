@@ -2,5 +2,4 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the column is new and defaulted, and the release before neither writes nor reads it
 ALTER TABLE ad_accounts ADD COLUMN makes_ads text NOT NULL DEFAULT 'unverified' CHECK (makes_ads IN ('yes', 'unverified', 'no'));

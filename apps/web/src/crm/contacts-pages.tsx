@@ -25,7 +25,15 @@ const IMPORT_ONLY = [
   { key: 'tags', label: 'crm.import.rowTags' },
 ] as const;
 
+const IMPORT_DND = [
+  { key: 'dnd', channel: 'crm.dnd.all' },
+  { key: 'dnd.email', channel: 'crm.dnd.channel.email' },
+  { key: 'dnd.sms', channel: 'crm.dnd.channel.sms' },
+  { key: 'dnd.calls', channel: 'crm.dnd.channel.calls' },
+] as const;
+
 export const HEADER_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  fullName: ['Full Name', 'Name', 'Contact Name', 'Customer Name', 'Client Name', 'Patient Name', 'Contact', 'Customer', 'Client', 'Patient'],
   firstName: ['First Name', 'First', 'Given Name', 'Forename', 'Vorname'],
   lastName: ['Last Name', 'Last', 'Surname', 'Family Name', 'Nachname'],
   email: ['Email', 'Email Address', 'E-mail', 'E-mail Address', 'Primary Email', 'Work Email'],
@@ -55,11 +63,13 @@ export function ContactsScreen() {
   const { t } = useApp();
   if (!api) return <ModulePage module="contacts" />;
   const standard = [
+    { key: 'fullName', label: t('crm.import.fullName'), aliases: HEADER_ALIASES['fullName'] ?? [], unless: ['firstName', 'lastName'] },
     ...CONTACT_COLUMNS.map((key) => {
       const field = contactKind.standardFields.find((f) => f.key === key);
       return { key, label: field ? t(field.label) : t('crm.import.timeZone'), aliases: HEADER_ALIASES[key] ?? [], ...(key === 'dateOfBirth' ? { date: true as const } : {}) };
     }),
     ...IMPORT_ONLY.map((target) => ({ key: target.key, label: t(target.label), aliases: HEADER_ALIASES[target.key] ?? [], ...('standsInFor' in target ? { standsInFor: target.standsInFor } : {}) })),
+    ...IMPORT_DND.map(({ key, channel }) => ({ key, label: t('crm.import.dnd', { channel: t(channel) }), channel: t(channel), optOut: true as const })),
   ];
   return (
     <RecordList
@@ -73,15 +83,14 @@ export function ContactsScreen() {
           kind={contactKind}
           subAccountId={subAccountId}
           duplicatesPath="contacts/duplicates"
-          trash
           importConfig={{
             kind: 'contact',
-            tools: { start: 'contacts.import.start', get: 'contacts.import.get' },
+            tools: { start: 'contacts.import.start', check: 'contacts.import.check', get: 'contacts.import.get' },
             rowResults: true,
             standard,
             options: 'contacts',
             newFields: true,
-            refresh: ['contacts.list', 'contacts.get', 'tags.list', 'custom-fields.list'],
+            refresh: ['contacts.list', 'contacts.get', 'tags.list', 'custom-fields.list', 'memberships.visits.list'],
             title: t('crm.import.title', { records: t('records.contact.many') }),
           }}
         />

@@ -159,7 +159,6 @@ async fn pairing(input: Value, ctx: Ctx, edit: bool) -> Result<Value, Error> {
     Ok(answer)
 }
 
-// This endpoint returns a published campaign URL. A pairing never grants access to an Account.
 async fn status(platform: Platform, req: Incoming) -> Result<Answer, Error> {
     let mut reply = Reply::default();
     reply.header("cache-control", "no-store");

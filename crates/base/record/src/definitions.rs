@@ -232,7 +232,7 @@ pub async fn links_to_kind(db: &Db, place: &Place, record_id: &str, kind: &str) 
     let found = rows(
         db,
         "SELECT l.id, l.from_id, l.to_id, l.label_id, l.version FROM record_links l
-     JOIN records o ON o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id AND o.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND o.kind = $4
+     CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND r.kind = $4 OFFSET 0) o
      WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.deleted_at IS NULL AND (l.from_id = $3 OR l.to_id = $3)
      ORDER BY l.created_at, l.id FOR UPDATE OF l",
         &[text(&place.sub_account_id), text(&place.account_id), text(record_id), text(kind)],

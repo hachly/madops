@@ -121,6 +121,10 @@ pub struct Work {
     pub id: String,
 }
 
+pub const CHAT_WORK: &str = "live-chat-message";
+
+pub const RIGHTS_NOW: i64 = -1;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantContext {
@@ -136,6 +140,8 @@ pub struct TenantContext {
     pub workflow_contact_copy: Option<WorkflowContactCopy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talking_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answering: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_proven: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +165,7 @@ impl TenantContext {
             brand_id: None,
             workflow_contact_copy: None,
             talking_to: None,
+            answering: None,
             contact_proven: None,
             started_on: None,
             limited_to: None,
@@ -182,6 +189,12 @@ pub fn account_unsubscribe() -> Principal {
     Principal::new(PrincipalKind::System, "account-unsubscribe")
 }
 
+pub const PLAN_SIGNUP_PREFIX: &str = "client-plan-signup:";
+
+pub fn plan_signup(principal: &Principal) -> Option<&str> {
+    if principal.kind == PrincipalKind::System { principal.id.strip_prefix(PLAN_SIGNUP_PREFIX) } else { None }
+}
+
 pub fn operator_on_duty(principal: &Principal) -> Option<&str> {
     if principal.kind == PrincipalKind::System {
         principal.id.strip_prefix(OPERATOR_DUTY_PREFIX)
@@ -197,6 +210,20 @@ pub const SEND_LIMITED_AGENTS: [PrincipalKind; 4] = INTERNAL_AGENTS;
 
 pub fn is_internal_agent(kind: PrincipalKind) -> bool {
     INTERNAL_AGENTS.contains(&kind)
+}
+
+pub fn is_ai(kind: PrincipalKind) -> bool {
+    kind == PrincipalKind::LiveAiAgent || is_internal_agent(kind)
+}
+
+const TEAM: [PrincipalKind; 2] = [PrincipalKind::User, PrincipalKind::InAppAssistant];
+
+pub fn is_the_team(kind: &str) -> bool {
+    TEAM.iter().any(|team| team.as_str() == kind)
+}
+
+pub fn is_the_team_sql(column: &str) -> String {
+    format!("{column} IN ({})", TEAM.map(|team| format!("'{}'", team.as_str())).join(", "))
 }
 
 pub fn acts_for_a_user(kind: PrincipalKind) -> bool {
@@ -216,9 +243,3 @@ pub fn acting_user_of(principal: &Principal) -> Option<&str> {
 pub fn send_limit_may_hold(tenant: &TenantContext, grant_id: Option<&str>) -> bool {
     grant_id.is_some() || SEND_LIMITED_AGENTS.contains(&tenant.principal.kind)
 }
-
-pub fn is_account_scope(tenant: &TenantContext) -> bool {
-    tenant.sub_account_id.is_none()
-}
-
-pub const BUILT_IN_RECORD_KINDS: [&str; 6] = ["contact", "company", "opportunity", "task", "project", "ticket"];

@@ -17,6 +17,7 @@ use madops_base::record::{
 use madops_base::tool::BoxFuture;
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Map, Value, json};
+use madops_base::json::object_of;
 
 pub const KIND: &str = "company";
 
@@ -28,6 +29,7 @@ pub struct Typed {
     pub email: Option<String>,
     pub city: Option<String>,
     pub address: Option<Value>,
+    pub tax_number: Option<String>,
     pub auto_created: bool,
 }
 
@@ -44,6 +46,7 @@ impl Typed {
             "email": self.email,
             "city": self.city,
             "address": self.address,
+            "taxNumber": self.tax_number,
             "autoCreated": self.auto_created,
         })
     }
@@ -56,6 +59,7 @@ impl Typed {
             email: opt_str(value.get("email")),
             city: opt_str(value.get("city")),
             address: value.get("address").filter(|a| !a.is_null()).cloned(),
+            tax_number: opt_str(value.get("taxNumber")),
             auto_created: value.get("autoCreated") == Some(&Value::Bool(true)),
         }
     }
@@ -68,6 +72,7 @@ impl Typed {
             "email" => json!(self.email),
             "city" => json!(self.city),
             "address" => self.address.clone().unwrap_or(Value::Null),
+            "taxNumber" => json!(self.tax_number),
             _ => Value::Null,
         }
     }
@@ -81,6 +86,7 @@ impl Typed {
             "email" => self.email = text(),
             "city" => self.city = text(),
             "address" => self.address = (!value.is_null()).then(|| value.clone()),
+            "taxNumber" => self.tax_number = text(),
             _ => {}
         }
     }
@@ -93,7 +99,7 @@ pub struct CompanyRow {
     pub trashed_with: Vec<String>,
 }
 
-const COLUMNS: &str = "id, name, domain, phone, email, city, address, auto_created, trashed_with";
+const COLUMNS: &str = "id, name, domain, phone, email, city, address, tax_number, auto_created, trashed_with";
 
 fn columns() -> String {
     COLUMNS.to_owned()
@@ -109,6 +115,7 @@ fn to_row(row: &Value) -> CompanyRow {
             email: opt_str(row.get("email")),
             city: opt_str(row.get("city")),
             address: row.get("address").filter(|a| !a.is_null()).cloned(),
+            tax_number: opt_str(row.get("tax_number")),
             auto_created: row.get("auto_created") == Some(&Value::Bool(true)),
         },
         trashed_with: row.get("trashed_with").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
@@ -121,24 +128,20 @@ pub async fn load_rows(db: &Db, place: &Place, ids: &[String]) -> Result<IndexMa
     COMPANY_TABLE.load(db, place, ids, false).await
 }
 
-pub fn place_params(place: &Place) -> [Param; 2] {
-    [text(&place.sub_account_id), text(&place.account_id)]
-}
-
 pub async fn insert_companies(db: &Db, place: &Place, companies: &[(String, Typed)]) -> Result<Vec<RecordInfo>, Error> {
     if companies.is_empty() {
         return Ok(Vec::new());
     }
     let set: Vec<Value> = companies
         .iter()
-        .map(|(id, t)| json!({ "id": id, "name": t.name, "domain": t.domain, "phone": t.phone, "email": t.email, "city": t.city, "address": t.address, "auto_created": t.auto_created }))
+        .map(|(id, t)| json!({ "id": id, "name": t.name, "domain": t.domain, "phone": t.phone, "email": t.email, "city": t.city, "address": t.address, "tax_number": t.tax_number, "auto_created": t.auto_created }))
         .collect();
     COMPANY_TABLE
         .insert(
             db,
-            "(sub_account_id, account_id, id, name, domain, phone, email, city, address, auto_created)
-     SELECT $1, $2, x.id, x.name, x.domain, x.phone, x.email, x.city, x.address, x.auto_created
-     FROM jsonb_to_recordset($3::jsonb) AS x(id uuid, name text, domain text, phone text, email text, city text, address jsonb, auto_created boolean)",
+            "(sub_account_id, account_id, id, name, domain, phone, email, city, address, tax_number, auto_created)
+     SELECT $1, $2, x.id, x.name, x.domain, x.phone, x.email, x.city, x.address, x.tax_number, x.auto_created
+     FROM jsonb_to_recordset($3::jsonb) AS x(id uuid, name text, domain text, phone text, email text, city text, address jsonb, tax_number text, auto_created boolean)",
             &[text(&place.sub_account_id), text(&place.account_id), text(stringify(&Value::Array(set)))],
         )
         .await
@@ -146,7 +149,7 @@ pub async fn insert_companies(db: &Db, place: &Place, companies: &[(String, Type
 
 pub async fn write_typed(db: &Db, place: &Place, id: &str, t: &Typed) -> Result<(), Error> {
     db.query(
-        "UPDATE companies SET name = $4, domain = $5, phone = $6, email = $7, city = $8, address = $9, auto_created = $10
+        "UPDATE companies SET name = $4, domain = $5, phone = $6, email = $7, city = $8, address = $9, auto_created = $10, tax_number = $11
      WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
         &[
             text(&place.sub_account_id),
@@ -159,6 +162,7 @@ pub async fn write_typed(db: &Db, place: &Place, id: &str, t: &Typed) -> Result<
             Param::from(t.city.clone()),
             Param::from(t.address.as_ref().map(stringify)),
             Param::from(t.auto_created),
+            Param::from(t.tax_number.clone()),
         ],
     )
     .await?;
@@ -227,7 +231,7 @@ pub async fn contact_counts(db: &Db, place: &Place, ids: &[String], visibility: 
     Ok(out)
 }
 
-const STANDARD_COLUMNS: [&str; 9] = ["name", "domain", "phone", "email", "city", "ownerId", "followerIds", "createdAt", "contactCount"];
+const STANDARD_COLUMNS: [&str; 10] = ["name", "domain", "phone", "email", "city", "taxNumber", "ownerId", "followerIds", "createdAt", "contactCount"];
 
 const KEPT: [&str; 10] = ["id", "version", "ownerId", "followerIds", "tags", "fields", "autoCreated", "contactCount", "createdAt", "deletedAt"];
 
@@ -253,13 +257,6 @@ pub fn without_hidden(value: Map<String, Value>, hidden: &BTreeSet<String>) -> M
         return value;
     }
     value.into_iter().filter(|(key, _)| !gone.contains(key)).collect()
-}
-
-fn object_of(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -300,6 +297,7 @@ pub fn company_out(
         "email": t.email,
         "city": t.city,
         "address": t.address,
+        "taxNumber": t.tax_number,
         "ownerId": record.owner_id,
         "followerIds": record.follower_ids,
         "tags": record.tag_ids.iter().filter_map(|id| tags.get(id).cloned()).collect::<Vec<_>>(),
@@ -376,7 +374,7 @@ pub fn describe_typed(typed: &Typed, hidden: &BTreeSet<String>) -> String {
     if let Some(name) = t.get("name").and_then(Value::as_str) {
         parts.push(name.to_owned());
     }
-    for (key, word) in [("domain", "domain"), ("phone", "phone"), ("email", "email"), ("city", "city")] {
+    for (key, word) in [("domain", "domain"), ("phone", "phone"), ("email", "email"), ("city", "city"), ("taxNumber", "tax number")] {
         if let Some(value) = text(key) {
             parts.push(format!("{word} {value}"));
         }

@@ -23,6 +23,7 @@ const NO_PROBLEM_SHOWN = new Set<FormField['type']>([...NO_ANSWER, 'hidden']);
 const ADDRESS_PARTS = [
   { part: 'lines', autocomplete: 'street-address' },
   { part: 'city', autocomplete: 'address-level2' },
+  { part: 'region', autocomplete: 'address-level1' },
   { part: 'postalCode', autocomplete: 'postal-code' },
   { part: 'country', autocomplete: 'country-name' },
 ] as const;
@@ -187,7 +188,7 @@ interface QuestionProps {
 }
 
 function Question({ field, answer, required, messages, id, disabled, optionLabel, lettered, onAnswer }: QuestionProps) {
-  const { t } = useApp();
+  const { t, country } = useApp();
   const invalid = messages.length > 0;
   const errorId = `${id}-problem`;
   const helpText = field.description?.trim() ?? '';
@@ -296,7 +297,7 @@ function Question({ field, answer, required, messages, id, disabled, optionLabel
             {star}
           </legend>
           <div className="grid grid-cols-2 gap-2">
-            {ADDRESS_PARTS.map(({ part, autocomplete }) => (
+            {ADDRESS_PARTS.filter(({ part }) => part !== 'region' || country === 'US').map(({ part, autocomplete }) => (
               <Input
                 key={part}
                 id={part === 'lines' ? id : `${id}-${part}`}

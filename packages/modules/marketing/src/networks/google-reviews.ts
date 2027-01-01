@@ -53,8 +53,10 @@ export function reviewOf(r: Record<string, unknown>): SiteReview | null {
   const reviewer = obj(r['reviewer']);
   const answer = obj(r['reviewReply']);
   const said = str(answer['comment']);
-  const reply = said === undefined || str(answer['reviewReplyState']) === 'REJECTED' ? null : { body: said, at: str(answer['updateTime']) ?? leftAt };
-  return { id, rating, body: str(r['comment']) ?? '', author: reviewer['isAnonymous'] === true ? 'A Google user' : (str(reviewer['displayName']) ?? 'A Google user'), leftAt, reply };
+  const rejected = str(answer['reviewReplyState']) === 'REJECTED';
+  const reply = said === undefined || rejected ? null : { body: said, at: str(answer['updateTime']) ?? leftAt };
+  const refused = said !== undefined && rejected ? { body: said, why: str(answer['policyViolation']) ?? '' } : null;
+  return { id, rating, body: str(r['comment']) ?? '', author: reviewer['isAnonymous'] === true ? 'A Google user' : (str(reviewer['displayName']) ?? 'A Google user'), leftAt, reply, refused };
 }
 
 export function googleReviews(app: AppCredentials, deps: ReviewDeps): GoogleReviewSite {

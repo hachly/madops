@@ -1,0 +1,14 @@
+{
+  "url": "/records/tags/add",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.addTags.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}"
+  },
+  "body": {
+    "recordId": "{{parameters.contactId}}",
+    "tags": "{{parameters.tags}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

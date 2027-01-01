@@ -16,16 +16,9 @@ import { useOpenSetupStep, useSetupReturn, type SetupStep } from './setup-steps.
 import { AppLink } from './parts.tsx';
 import { CHOOSE_PLAN_HREF } from './billing-settings.tsx';
 import { ownBusinessOnly } from './billing-types.ts';
+import { wasHidden } from '../shared/setup-card.tsx';
 
 const hiddenKey = (userId: string) => `madops.agency-setup-hidden.${userId}`;
-
-function wasHidden(key: string): boolean {
-  try {
-    return localStorage.getItem(key) === '1';
-  } catch {
-    return false;
-  }
-}
 
 const ACTIONS = {
   logo: ['brands.update'],

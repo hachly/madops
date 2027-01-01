@@ -42,7 +42,7 @@ export const area: Area = {
     { id: 'engagement-score', group: 'records', icon: Gauge, needsApi: true, tool: 'contacts.engagement-score.rules.get', component: lazyPart(async () => (await import('../settings/engagement-score.tsx')).EngagementScoreSection) },
   ],
   commands: [
-    { id: 'tasks-projects', path: 'tasks?view=projects', label: 'tasks.view.projects', keywords: 'tasks.command.projects.keywords', icon: FolderKanban },
+    { id: 'tasks-projects', tool: 'projects.list', path: 'tasks?view=projects', label: 'tasks.view.projects', keywords: 'tasks.command.projects.keywords', icon: FolderKanban },
     { id: 'objects', path: 'objects', label: 'crm.objects.title', keywords: 'crm.objects.keywords', icon: Boxes },
     { id: 'contacts-bulk-actions', path: 'contacts/bulk-actions', label: 'crm.bulkHistory.title', keywords: 'crm.bulkHistory.keywords', icon: Layers },
     { id: 'contact-duplicates', path: 'contacts/duplicates', label: 'crm.command.contactDuplicates', keywords: 'crm.command.contactDuplicates.keywords', icon: CopyCheck },
@@ -51,6 +51,7 @@ export const area: Area = {
     { id: 'opportunities-pipelines', path: 'opportunities/pipelines', label: 'crm.command.pipelines', keywords: 'crm.command.pipelines.keywords', icon: Columns3 },
     { id: 'opportunities-bulk-actions', path: 'opportunities/bulk-actions', label: 'crm.bulkHistory.title', keywords: 'crm.bulkHistory.opportunities.keywords', icon: Layers },
     { id: 'contacts-trash', tool: 'contacts.restore', path: 'contacts/trash', label: 'crm.trash.title', keywords: 'crm.command.contactsTrash.keywords', icon: Trash2 },
+    { id: 'companies-trash', tool: 'companies.restore', path: 'companies/trash', label: 'crm.trash.companies', keywords: 'crm.command.companiesTrash.keywords', icon: Trash2 },
     { id: 'opportunities-trash', path: 'opportunities/trash', label: 'crm.trash.opportunities', keywords: 'crm.command.opportunitiesTrash.keywords', icon: Trash2, under: 'opportunities' },
     { id: 'contacts-custom-fields', path: 'settings/custom-fields', label: 'crm.command.customFields', keywords: 'crm.command.customFields.keywords', icon: TextCursorInput, tabOf: 'contacts' },
   ],

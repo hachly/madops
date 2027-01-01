@@ -10,6 +10,7 @@ use madops_base_core::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base_core::json::{JsonObject, iso_ms, parse_instant_ms};
 use madops_base_core::tenant::{PrincipalKind, TenantContext, acting_user_of};
 use madops_base_core::tool::CopyRule;
+use madops_base_shared::phone::display_phones;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -174,14 +175,8 @@ pub fn contact_display_name(contact: &Value) -> String {
     if !name.is_empty() {
         return name;
     }
-    for key in ["email", "phone"] {
-        if let Some(v) = part(key) {
-            if !v.is_empty() {
-                return v.to_owned();
-            }
-        }
-    }
-    String::new()
+    let username = || contact.get("handles")?.as_array()?.iter().find_map(|h| h.get("username")?.as_str());
+    part("email").filter(|v| !v.is_empty()).or_else(|| part("phone").filter(|v| !v.is_empty())).map(display_phones).or_else(|| username().map(str::to_owned)).unwrap_or_default()
 }
 
 pub fn acting_user(tenant: &TenantContext) -> Option<String> {
@@ -197,10 +192,6 @@ pub fn json_object(value: &Value) -> JsonObject {
         Value::Object(map) => map.clone(),
         _ => JsonObject::new(),
     }
-}
-
-pub fn secret_marker() -> Value {
-    json!({ "$secret": true })
 }
 
 pub const RELATION_KEY: &str = "$relation";
@@ -428,6 +419,17 @@ where
     Err(account_plan_refusal(path, &found.message).into())
 }
 
+pub async fn maker_of(db: &Db, place: &Place, record_kind: &str, record_id: &str) -> Result<Value, Error> {
+    let row = db
+        .query_opt(
+            "SELECT e.principal_kind, e.principal_id FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+              WHERE l.account_id = $1 AND l.sub_account_id = $2 AND l.record_kind = $3 AND l.record_id = $4 AND l.version_before IS NULL LIMIT 1",
+            &[Param::from(place.account_id.as_str()), Param::from(place.sub_account_id.as_str()), Param::from(record_kind), Param::from(record_id)],
+        )
+        .await?;
+    Ok(row.map_or(Value::Null, |r| json!({ "kind": r.string("principal_kind"), "id": r.string("principal_id") })))
+}
+
 pub async fn require_account_plan_feature(ctx: &Ctx, feature: &str, path: &str) -> Result<(), Error> {
     let found = account_plan_limit(ctx, feature).await?;
     if found.limit.is_some() {
@@ -451,4 +453,8 @@ where
         return Ok(());
     }
     Err(account_plan_refusal("id", &format!("{} Nothing was undone.", found.message)).into())
+}
+
+pub fn place_params(place: &Place) -> Vec<Param> {
+    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }

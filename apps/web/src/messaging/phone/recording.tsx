@@ -6,7 +6,7 @@ import { Button, Icon, Mono, Notice, Sheet, SheetContent, SheetTrigger, Skeleton
 import { FileText, Pause, Play } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { clock } from './types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
@@ -35,7 +35,7 @@ export function RecordingPlayer({ callId }: { callId: string }) {
       void api
         .call('calls.recording.get', { callId })
         .then((got) => (got.ready ? setRecording(got) : setProblem(t('phone.recording.notReady'))))
-        .catch((error: unknown) => setProblem(error instanceof ToolCallError ? error.message : String(error)));
+        .catch((error: unknown) => setProblem(errorOf(error).message));
       return;
     }
     const el = audio.current;
@@ -106,34 +106,43 @@ function Said({ ours, who, at, text }: { ours: boolean; who: string; at: string 
   );
 }
 
-function Summary({ text }: { text: string | null | undefined }) {
+function AgentLeft({ at }: { at: number | null | undefined }) {
+  const { t } = useApp();
+  return typeof at === 'number' ? <p className="text-caption text-text-muted" data-testid="transcript-agent-left">{t('phone.transcript.agentLeft', { at: clock(at) })}</p> : null;
+}
+
+function Summary({ text, agentLeft }: { text: string | null | undefined; agentLeft: number | null | undefined }) {
   const { t } = useApp();
   return text ? (
     <section className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-3" data-testid="call-summary">
       <span className="text-caption-medium text-text-secondary">{t('phone.transcript.summary')}</span>
       <p className="text-body text-text">{text}</p>
+      <AgentLeft at={agentLeft} />
     </section>
   ) : null;
 }
 
-function AgentCallWords({ logEntryId, summary }: { logEntryId: string; summary: string | null }) {
+function AgentCallWords({ callId, logEntryId, summary }: { callId: string; logEntryId: string; summary: string | null }) {
   const { t } = useApp();
   const read = useToolQuery('live-ai-agents.log.get', { id: logEntryId });
+  const agentLeft = useToolQuery('calls.transcript.get', { callId }).data?.agentLeftAtSecond;
   if (read.error) return <ReadNotice title={t('phone.transcript.error')} error={read.error} />;
   if (!read.data) return <Skeleton className="w-3/4" />;
   const entry = read.data;
   const began = Date.parse(entry.startedAt);
   const lines: { from: 'contact' | 'agent' | 'user'; text: string; at: string | null }[] =
     entry.transcript.length > 0 ? entry.transcript.map((l) => ({ from: l.from, text: l.text, at: clock((Date.parse(l.at) - began) / 1000) })) : (entry.heard ?? []).map((l) => ({ from: l.from, text: l.text, at: null }));
+  const coming = entry.recording !== null && entry.recording.fileId === null && (entry.endedAt === null || (entry.recording.seconds > 0 && Date.now() - Date.parse(entry.endedAt) < 3_600_000));
   return (
     <div className="flex flex-col gap-4" data-testid="transcript">
-      <Summary text={entry.summary ?? summary} />
-      {lines.length === 0 ? <Notice title={t(entry.recording !== null && entry.recording.fileId === null ? 'phone.transcript.pending' : 'phone.transcript.skipped')} /> : null}
+      <Summary text={entry.summary ?? summary} agentLeft={agentLeft} />
+      {lines.length === 0 ? <Notice title={t(coming ? 'phone.transcript.pending' : 'phone.transcript.skipped')} /> : null}
       <ol className="flex flex-col gap-3">
         {lines.map((line, i) => (
           <Said key={i} ours={line.from !== 'contact'} who={t(line.from === 'contact' ? 'phone.transcript.contact' : line.from === 'agent' ? 'phone.transcript.agent' : 'phone.transcript.you')} at={line.at} text={line.text} />
         ))}
       </ol>
+      {lines.length > 0 ? <AgentLeft at={agentLeft} /> : null}
     </div>
   );
 }
@@ -147,19 +156,20 @@ function TranscriptBody({ callId }: { callId: string }) {
   if (transcript.status !== 'ready') return <Notice title={t(transcript.status === 'pending' ? 'phone.transcript.pending' : 'phone.transcript.skipped')} description={transcript.reason ?? undefined} />;
   return (
     <div className="flex flex-col gap-4" data-testid="transcript">
-      <Summary text={transcript.summary} />
+      <Summary text={transcript.summary} agentLeft={transcript.agentLeftAtSecond} />
       <ol className="flex flex-col gap-3">
         {transcript.segments.map((segment, i) => (
           <Said key={i} ours={segment.speaker === 'user'} who={t(segment.speaker === 'user' ? 'phone.transcript.you' : segment.speaker === 'contact' ? 'phone.transcript.contact' : 'phone.transcript.other')} at={clock(segment.atSecond)} text={segment.text} />
         ))}
       </ol>
+      <AgentLeft at={transcript.agentLeftAtSecond} />
     </div>
   );
 }
 
 function CallWords({ callId }: { callId: string }) {
   const agent = useToolQuery('live-ai-agents.calls.outcome', { callId, tests: true });
-  if (agent.data) return <AgentCallWords logEntryId={agent.data.logEntryId} summary={agent.data.summary} />;
+  if (agent.data) return <AgentCallWords callId={callId} logEntryId={agent.data.logEntryId} summary={agent.data.summary} />;
   if (agent.error) return <TranscriptBody callId={callId} />;
   return <Skeleton className="w-3/4" />;
 }

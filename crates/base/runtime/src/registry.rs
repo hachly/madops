@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use madops_base_core::tenant::PrincipalKind;
 use madops_base_core::tool::Tool;
+use madops_base_core::typed_secrets::without_typed_secrets;
 use madops_base_schema::EditDistance;
+use serde_json::Value;
 
 use madops_base_core::collate::locale_compare;
 
@@ -16,7 +18,6 @@ use crate::hidden::{hidden_from, hidden_from_everyone};
 pub struct Registry {
     tools: Vec<Arc<Tool>>,
     by_name: BTreeMap<&'static str, Arc<Tool>>,
-    dangling: Vec<String>,
 }
 
 impl Registry {
@@ -35,13 +36,11 @@ impl Registry {
             by_name.insert(tool.name, tool.clone());
         }
         let mut refuses = !problems.is_empty();
-        let mut dangling = Vec::new();
         let named: BTreeMap<String, &Tool> = by_name.iter().map(|(name, tool)| ((*name).to_owned(), tool.as_ref())).collect();
         for tool in &tools {
             let found = crate::checks::check_tool(tool, &by_name, &named);
             refuses |= found.refuses;
             problems.extend(found.lines);
-            dangling.extend(found.dangling);
         }
         let mut across = crate::checks::mcp_name_problems(&tools);
         across.extend(crate::checks::attempt_limit_problems(&tools));
@@ -53,11 +52,7 @@ impl Registry {
         }
         let by_name: BTreeMap<&'static str, Arc<Tool>> = wrap(by_name.into_values().map(Arc::unwrap_or_clone).collect()).into_iter().map(|tool| (tool.name, Arc::new(tool))).collect();
         let tools = by_name.values().cloned().collect();
-        Ok(Self { tools, by_name, dangling })
-    }
-
-    pub fn dangling(&self) -> &[String] {
-        &self.dangling
+        Ok(Self { tools, by_name })
     }
 
     pub fn tools(&self) -> &[Arc<Tool>] {
@@ -66,6 +61,10 @@ impl Registry {
 
     pub fn get(&self, name: &str) -> Option<Arc<Tool>> {
         self.by_name.get(name).cloned()
+    }
+
+    pub fn shown(&self, name: &str, input: &Value) -> Value {
+        self.get(name).map_or_else(|| input.clone(), |tool| without_typed_secrets(&tool.input, input))
     }
 
     pub fn closest(&self, name: &str, limit: usize, kind: Option<PrincipalKind>) -> Vec<String> {
@@ -89,8 +88,4 @@ impl Registry {
         }
         best.into_iter().map(|(_, name)| name.to_owned()).collect()
     }
-}
-
-pub fn edit_distance(a: &str, b: &str) -> usize {
-    EditDistance::new(a).distance(b)
 }

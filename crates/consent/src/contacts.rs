@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::channels::{Reach, channel_of, same_channel};
 use crate::scope::SubPlace;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Dest {
     Phone(String),
     Email(String),
@@ -51,12 +51,24 @@ impl Dest {
         }
     }
 
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::Phone(_) => Reach::Phone,
+            Self::Email(_) => Reach::Email,
+            Self::Handle { .. } => Reach::Handle,
+        }
+    }
+
     pub fn is_phone(&self) -> bool {
         matches!(self, Self::Phone(_))
     }
 
     pub fn is_email(&self) -> bool {
         matches!(self, Self::Email(_))
+    }
+
+    pub fn is_chat(&self) -> bool {
+        matches!(self, Self::Handle { channel, .. } if channel == "live-chat")
     }
 }
 
@@ -91,7 +103,7 @@ impl ContactInfo {
             handles: data
                 .get("handles")
                 .and_then(Value::as_array)
-                .map_or_else(Vec::new, |items| items.iter().map(|h| (text_of(h.get("channel")), text_of(h.get("value")))).collect()),
+                .map_or_else(Vec::new, |items| items.iter().map(|h| (text_of(h.get("channel")).replacen("provider-", "provider:", 1), text_of(h.get("value")))).collect()),
             time_zone: data.get("timeZone").and_then(Value::as_str).map(str::to_owned),
             dnd: data.get("dnd").and_then(Value::as_array).map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
         }
@@ -120,8 +132,8 @@ pub async fn holders_dnd(ctx: &Ctx, destination: &Dest) -> Result<Vec<String>, E
     Ok(out.into_iter().collect())
 }
 
-pub async fn contact_of(ctx: &Ctx, id: &str, read: &str) -> Result<ContactInfo, Error> {
-    match ctx.tools().call(read, json!({ "id": id })).await? {
+pub async fn contact_of(ctx: &Ctx, id: &str, read: &str, trashed: bool) -> Result<ContactInfo, Error> {
+    match ctx.tools().call(read, json!({ "id": id, "trashed": trashed })).await? {
         CallResult::Ok { data, .. } => Ok(ContactInfo::of(&data)),
         CallResult::Err(error) if error.code == ErrorCode::NotFound => Err(not_found().into()),
         CallResult::Err(error) => Err(error.into()),
@@ -138,7 +150,7 @@ pub async fn require_contact(ctx: &Ctx, db: &Db, place: &SubPlace, id: &str) -> 
 }
 
 pub async fn was_erased(ctx: &Ctx, id: &str) -> Result<bool, Error> {
-    Ok(ctx.tools().call("contacts.erasures.get", json!({ "id": id })).await?.ok())
+    Ok(ctx.tools().call("contacts.erasures.get", json!({ "id": id })).await?.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden])?.is_some())
 }
 
 fn phones_of(contact: &ContactInfo) -> Vec<String> {
@@ -175,7 +187,7 @@ pub fn destinations_of(contact: &ContactInfo, channel: Option<&str>) -> Vec<Dest
     let emails = emails_of(contact).into_iter().map(Dest::Email);
     let Some(channel) = channel else { return phones.chain(emails).chain(handles_of(contact, None)).collect() };
     match channel_of(channel).reach {
-        Reach::Phone => phones.collect(),
+        Reach::Phone => phones.chain(handles_of(contact, Some(channel))).collect(),
         Reach::Email => emails.collect(),
         Reach::Handle => handles_of(contact, Some(channel)),
     }

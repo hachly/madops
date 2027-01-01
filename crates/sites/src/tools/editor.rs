@@ -18,7 +18,7 @@ use madops_base::identity::authenticate::SecretQuery;
 use madops_base::identity::{SCOPED_PREFIX, ScopedCredential, ScopedCredentialLookup, ScopedHolder};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
-use madops_base::kit::at_account_price;
+use madops_base::kit::{at_account_price, bearer_text};
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, one, place_of, record_tool, rows};
 use madops_base::seams::declared::sites::{DrawError, SiteDrawing};
@@ -42,10 +42,12 @@ use crate::save::refuse;
 use crate::format::Problem;
 use crate::schemas::instant;
 use crate::store::{LoadOptions, MODULE, require_project};
+use madops_base::json::text_of as text;
 
 pub const EDITOR_SECONDS: i64 = 60 * 60;
+pub const LEASE_SECONDS: i64 = 2 * 60;
 
-pub const EDITOR_TOOLS: [&str; 16] = [
+pub const EDITOR_TOOLS: [&str; 13] = [
     "sites.editor.forms",
     "sites.editor.generation",
     "sites.editor.media",
@@ -55,9 +57,6 @@ pub const EDITOR_TOOLS: [&str; 16] = [
     "sites.pages.update",
     "sites.previews.create",
     "sites.projects.publish",
-    "sites.studio.ask",
-    "sites.studio.runs.get",
-    "sites.studio.runs.discard",
     "sites.versions.list",
     "sites.versions.restore",
     "sites.editor.components",
@@ -135,7 +134,7 @@ async fn holder_of(db: &Db, place: &Place, project_id: &str, page_id: &str, now:
     let found = one(
         db,
         "SELECT principal_kind, principal_id, name FROM sites_editor_sessions
-     WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND page_id = $4 AND mode = 'edit' AND closed_at IS NULL AND expires_at > $5
+     WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND page_id = $4 AND mode = 'edit' AND closed_at IS NULL AND coalesce(held_until, expires_at) > $5
      ORDER BY created_at LIMIT 1",
         &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(project_id), Param::from(page_id), Param::from(now)],
     )
@@ -244,16 +243,19 @@ pub async fn parts_of(renderer: &Renderer, files: &Files, page_id: &str) -> Resu
     Ok(out)
 }
 
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
 fn sub(place: &Place) -> Param {
     Param::from(place.sub_account_id.as_str())
 }
 
 fn acc(place: &Place) -> Param {
     Param::from(place.account_id.as_str())
+}
+
+async fn standing(ctx: &Ctx, db: &Db, place: &Place, project_id: &str, page_id: &str, now: &str) -> Result<(&'static str, Value), Error> {
+    let may_edit = ctx.services.may_do(MODULE, RoleAction::Edit).await?;
+    let other = holder_of(db, place, project_id, page_id, now).await?.filter(|h| !same_caller(ctx, &h.principal_kind, &h.principal_id));
+    let mode = if may_edit && other.is_none() { "edit" } else { "read-only" };
+    Ok((mode, other.map_or(Value::Null, |h| json!({ "kind": h.principal_kind, "id": h.principal_id, "name": h.name }))))
 }
 
 async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -271,10 +273,7 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(page_id) = page_id.filter(|id| pages.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id))) else {
         return Err(madops_base::record::not_found().into());
     };
-    let may_edit = ctx.services.may_do(MODULE, RoleAction::Edit).await?;
-    let holder = holder_of(db, &place, &row.id, &page_id, &now).await?;
-    let locked_by = holder.filter(|h| !same_caller(&ctx, &h.principal_kind, &h.principal_id));
-    let mode = if may_edit && locked_by.is_none() { "edit" } else { "read-only" };
+    let (mode, locked_by) = standing(&ctx, db, &place, &row.id, &page_id, &now).await?;
     let principal = &ctx.tenant.principal;
     let kind = principal.kind;
     let id = principal.id.clone();
@@ -298,6 +297,8 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let session_id = new_id();
     let expires_at = iso_ms(ctx.now() + EDITOR_SECONDS * 1000);
     let created_at = iso_ms(ctx.now());
+    let held_until = (input.get("renews") == Some(&Value::Bool(true))).then(|| iso_ms(ctx.now() + LEASE_SECONDS * 1000));
+    let own = (mode == "edit").then(|| vec![sub(&place), acc(&place), Param::from(row.id.as_str()), Param::from(page_id.as_str()), Param::from(kind.as_str()), Param::from(id.as_str()), Param::from(now.as_str())]);
     let insert = vec![
         sub(&place),
         acc(&place),
@@ -312,12 +313,21 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Param::from(mode),
         Param::from(expires_at.as_str()),
         Param::from(created_at.as_str()),
+        held_until.as_deref().map_or(Param::Null, Param::from),
     ];
     ctx.keep(Box::new(move |tx: Db| {
         Box::pin(async move {
+            if let Some(own) = own {
+                tx.query(
+                    "UPDATE sites_editor_sessions SET held_until = $7
+               WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND page_id = $4 AND principal_kind = $5 AND principal_id = $6 AND closed_at IS NULL AND held_until IS NULL AND expires_at > $7",
+                    &own,
+                )
+                .await?;
+            }
             tx.query(
-                "INSERT INTO sites_editor_sessions (sub_account_id, account_id, id, project_id, page_id, token_hash, principal_kind, principal_id, on_behalf_of, name, mode, expires_at, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                "INSERT INTO sites_editor_sessions (sub_account_id, account_id, id, project_id, page_id, token_hash, principal_kind, principal_id, on_behalf_of, name, mode, expires_at, created_at, held_until)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                 &insert,
             )
             .await?;
@@ -331,10 +341,32 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "token": token,
         "expiresAt": expires_at,
         "mode": mode,
-        "lockedBy": locked_by.map(|h| json!({ "kind": h.principal_kind, "id": h.principal_id, "name": h.name })),
+        "lockedBy": locked_by,
         "pageId": page_id,
         "parts": parts,
     }))
+}
+
+async fn renew(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let principal = &ctx.tenant.principal;
+    let session = one(
+        db,
+        "SELECT id, project_id, page_id FROM sites_editor_sessions WHERE sub_account_id = $1 AND account_id = $2 AND token_hash = $3 AND principal_kind = $4 AND principal_id = $5 AND closed_at IS NULL",
+        &[sub(&place), acc(&place), Param::from(hash_editor_token(text(&input, "token")).as_str()), Param::from(principal.kind.as_str()), Param::from(principal.id.as_str())],
+    )
+    .await?;
+    let Some(session) = session else { return Err(madops_base::record::not_found().into()) };
+    let (mode, locked_by) = standing(&ctx, db, &place, &session.string("project_id"), &session.string("page_id"), &now_iso(&ctx)).await?;
+    let held = vec![sub(&place), acc(&place), Param::from(session.string("id")), Param::from(mode), Param::from(iso_ms(ctx.now() + LEASE_SECONDS * 1000))];
+    ctx.keep(Box::new(move |tx: Db| {
+        Box::pin(async move {
+            tx.query("UPDATE sites_editor_sessions SET mode = $4, held_until = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND closed_at IS NULL", &held).await?;
+            Ok(())
+        })
+    }));
+    Ok(json!({ "mode": mode, "lockedBy": locked_by }))
 }
 
 async fn close(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -476,21 +508,25 @@ fn view() -> Permission {
     Permission { module: MODULE, action: RoleAction::View }
 }
 
+fn locked_by_schema() -> z::Schema {
+    z::object([("kind", z::string()), ("id", z::string()), ("name", z::string())]).nullable()
+}
+
 pub fn tools() -> Vec<Tool> {
     let id = || ID.clone();
     vec![
         record_tool(Tool {
             name: "sites.editor.open",
             title: "Open a page in the visual editor",
-            description: "Opens a page of a project (its first page unless named) in the visual editor, which runs on the editor's own domain, a host for this project that holds no app session. It answers the editor's address and a token, living at most an hour, that reads, saves and previews this one project only, which the app hands the editor. One person edits a page at a time: while someone else edits it, or without the right to edit, it opens read-only (lockedBy names who edits). It also answers the page's parts as the editor shows them: library components as editable parts, custom code as one block with its controls, and the tokens each part overrides.",
-            input: z::object([("projectId", id()), ("pageId", id().optional())]),
+            description: "Opens a page of a project (its first page unless named) in the visual editor, which runs on the editor's own domain, a host for this project that holds no app session. It answers the editor's address and a token, living at most an hour, that reads, saves and previews this one project only, which the app hands the editor. One person edits a page at a time: while someone else edits it, or without the right to edit, it opens read-only (lockedBy names who edits). An editor that renews its session (renews, then sites.editor.renew at least every two minutes) holds the page while it is open; without renews it holds it for the hour or until sites.editor.close. Opening the page again takes the place of your own session before. It also answers the page's parts as the editor shows them: library components as editable parts, custom code as one block with its controls, and the tokens each part overrides.",
+            input: z::object([("projectId", id()), ("pageId", id().optional()), ("renews", z::boolean().optional())]),
             output: z::object([
                 ("id", id()),
                 ("url", z::url()),
                 ("token", z::string()),
                 ("expiresAt", instant()),
                 ("mode", z::enumeration(&["edit", "read-only"])),
-                ("lockedBy", z::object([("kind", z::string()), ("id", z::string()), ("name", z::string())]).nullable()),
+                ("lockedBy", locked_by_schema()),
                 ("pageId", id()),
                 (
                     "parts",
@@ -514,10 +550,22 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         record_tool(Tool {
+            name: "sites.editor.renew",
+            title: "Stay in the visual editor",
+            description: "For an open editor, at least every two minutes: keeps the page held by the person editing it, and answers how it stands now. A page nobody holds any more becomes theirs to edit; while someone else edits it, it is read-only and lockedBy names them. A session that was closed is not found: open the page again.",
+            input: z::object([("token", bearer_text(z::string().min(1).max(200)))]),
+            output: z::object([("mode", z::enumeration(&["edit", "read-only"])), ("lockedBy", locked_by_schema())]),
+            action_class: ActionClass::Read,
+            permission: view(),
+            examples: vec![json!({"token": "editor-token"})],
+            handler: handler(renew),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
             name: "sites.editor.close",
             title: "Leave the visual editor",
             description: "Ends an editor session when its person leaves the page: its token stops working and the page's edit lock is released, so the next person may edit it. A session already ended stays as it is.",
-            input: z::object([("token", z::string().min(1).max(200))]),
+            input: z::object([("token", bearer_text(z::string().min(1).max(200)))]),
             output: z::object([("closed", z::boolean())]),
             action_class: ActionClass::Read,
             permission: view(),

@@ -1,0 +1,99 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Submission ID"
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "submissionId",
+        "type": "text",
+        "label": "Submission ID (same as above)"
+      },
+      {
+        "name": "formId",
+        "type": "text",
+        "label": "Form ID"
+      },
+      {
+        "name": "formKind",
+        "type": "text",
+        "label": "Kind of form"
+      },
+      {
+        "name": "contactId",
+        "type": "text",
+        "label": "Contact ID"
+      },
+      {
+        "name": "page",
+        "type": "text",
+        "label": "Page it was sent from"
+      },
+      {
+        "name": "answers",
+        "type": "collection",
+        "label": "Answers"
+      },
+      {
+        "name": "termsAccepted",
+        "type": "boolean",
+        "label": "Terms accepted"
+      },
+      {
+        "name": "score",
+        "type": "number",
+        "label": "Score"
+      },
+      {
+        "name": "category",
+        "type": "text",
+        "label": "Category"
+      },
+      {
+        "name": "orderId",
+        "type": "text",
+        "label": "Order ID"
+      },
+      {
+        "name": "submittedAt",
+        "type": "date",
+        "label": "Sent in at"
+      }
+    ]
+  }
+]

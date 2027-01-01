@@ -484,7 +484,6 @@ impl SearchFeeds for Feeds {
         let task = tokio::spawn(async move {
             let notices = running.follow_removals();
             tokio::pin!(notices);
-            // Each server needs its own cursor while another server holds the first one.
             for slot in 1.. {
                 let name = format!("madops.{RELAY}.{slot}");
                 let relay = relay(&running, connect.clone(), name);

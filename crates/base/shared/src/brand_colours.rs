@@ -15,8 +15,6 @@ impl fmt::Display for BrandColourError {
     }
 }
 
-impl std::error::Error for BrandColourError {}
-
 type Error = BrandColourError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,11 +143,4 @@ fn accent_reading(accent: &str) -> Result<Result<&'static str, BrandProblem>, Er
 
 pub fn accent_problem(accent: &str) -> Result<Option<BrandProblem>, Error> {
     Ok(accent_reading(accent)?.err())
-}
-
-pub fn readable_accent_text(accent: &str) -> Result<Option<&'static str>, Error> {
-    if !is_hex_colour(accent) {
-        return Ok(None);
-    }
-    Ok(accent_reading(accent)?.ok())
 }

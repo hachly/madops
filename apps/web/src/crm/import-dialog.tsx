@@ -3,15 +3,18 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Checkbox, Dialog, DialogContent, FieldRow, FileDrop, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Stepper, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { parse } from 'csv-parse/browser/esm/sync';
 import { useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { track } from '../api/analytics.ts';
 import { dateOrderOf, writtenDate, type LocalDate } from '@mados/shared/local-time';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useBootSession } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import { useUnitPrice } from '../account/selling-parts.tsx';
+import { RecordLinkText } from '../records/page/side-cards.tsx';
+import { DateInput } from '../shared/date-input.tsx';
+import { mayShow, useMay } from '../shared/may.tsx';
+import { parseCsv as parse, readable } from '../shared/csv-text.ts';
 import { TagsPicker } from '../shared/tag-picker.tsx';
 
 export interface ImportTarget {
@@ -19,7 +22,13 @@ export interface ImportTarget {
   label: string;
   aliases?: readonly string[];
   standsInFor?: string;
+  unless?: readonly string[];
+  along?: string;
   date?: true;
+  many?: true;
+  textField?: string;
+  optOut?: true;
+  channel?: string;
 }
 
 export interface ImportResult {
@@ -31,10 +40,30 @@ export interface ImportResult {
   rejected: number;
   warned?: number;
   rejectedFileId: string | null;
-  rejections?: { row: number; reason: string }[];
-  warnedRows?: { row: number; warnings: string[] }[];
+  rejections?: { row: number; name: string; reason: string }[];
+  warnedRows?: { row: number; name: string; warnings: string[] }[];
+  updatedRows?: { row: number; id: string; name: string }[];
   warnings?: string[];
   verification?: ImportVerification | null;
+}
+
+interface OptOuts {
+  no: Record<string, string[]>;
+  stops: Record<string, string>;
+  asks: Record<string, string>;
+  warns: string[];
+}
+
+interface Agreement {
+  who?: 'yes' | 'no' | 'some';
+  ticked: string[];
+  stop?: string;
+}
+
+interface ImportCheck {
+  known: { row: number; name: string; by: 'phone' | 'email'; contactId: string; contactName: string }[];
+  workflows: { id: string; name: string; people: number }[];
+  visitsUntil?: boolean;
 }
 
 export interface ImportVerification {
@@ -53,7 +82,7 @@ export const VERIFICATION_COUNTS = ['deliverable', 'undeliverable', 'risky', 'un
 export interface ImportConfig {
   kind: string;
   customFields?: false;
-  tools: { start: string; get?: string; cancel?: string };
+  tools: { start: string; check?: string; get?: string; cancel?: string };
   rowResults?: true;
   maxBytes?: number;
   fileHint?: string;
@@ -70,9 +99,11 @@ const NEW_FIELD = '__new__';
 const POLL_MS = 800;
 const VERIFY_POLL_MS = 2000;
 const SAMPLE_ROWS = 3;
+const MOST_ANSWERS = 100_000;
 const SHOWN_ROWS = 100;
 
-const simple = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+const simple = (text: string) => text.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
+const marked = (text: string) => text.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\p{Sc}+#%<>=]/gu, '');
 
 const mappingKey = (place: string, kind: string, header: readonly string[]) => `madops.import-mapping.${place}.${kind}.${JSON.stringify([...header].map((h) => h.trim()).sort())}`;
 
@@ -93,19 +124,56 @@ function rememberMapping(place: string, kind: string, header: readonly string[],
   }
 }
 
+const LINES_ABOVE = 10;
+
+function fromNames(rows: string[][]): string[][] {
+  let above = 0;
+  for (const [at, cells] of rows.slice(0, LINES_ABOVE).entries()) {
+    const filled = cells.filter((cell) => cell.trim() !== '').length;
+    if (filled > 1) return filled > 2 || above === 0 || above === cells.length ? rows.slice(at) : rows;
+    if (filled === 1) above = cells.length;
+  }
+  return rows;
+}
+
+const VISITS = [
+  { key: 'visits.left', label: 'crm.import.visitsLeft', aliases: ['Visits Left', 'Visits Remaining', 'Remaining Visits', 'Sessions Left', 'Sessions Remaining', 'Remaining Sessions', 'Classes Left', 'Classes Remaining', 'Credits Left', 'Credits Remaining', 'Remaining'] },
+  { key: 'visits.pack', label: 'crm.import.visitsPack', along: 'visits.left', aliases: ['Pack', 'Class Pack', 'Pass', 'Pass Name', 'Package', 'Package Name', 'Pricing Option', 'Membership', 'Membership Name'] },
+  { key: 'visits.until', label: 'crm.import.visitsUntil', along: 'visits.left', date: true, aliases: ['Expiration Date', 'Expiry Date', 'Expiration', 'Expiry', 'Expires', 'Expires On', 'Valid Until'] },
+] as const;
+const plainCell = (cell: string) => cell.replace(/^'(?=[ \u00a0"]*[=+\-@\t\r])/, '');
+
+function saidIn(all: readonly string[][], column: string): string[][] {
+  const indexes = (all[0] ?? []).flatMap((heading, i) => (heading.trim() === column.trim() ? [i] : []));
+  return all.slice(1).map((row) => indexes.map((i) => plainCell(row[i] ?? '').trim()).filter((answer) => answer !== ''));
+}
+
+function answersIn(all: readonly string[][], column: string): { answer: string; count: number }[] {
+  const found = new Map<string, { answer: string; count: number }>([['', { answer: '', count: 0 }]]);
+  for (const said of saidIn(all, column)) {
+    for (const [key, answer] of new Map((said.length > 0 ? said : ['']).map((x) => [x.toLowerCase(), x]))) {
+      const same = found.get(key);
+      if (same) same.count += 1;
+      else found.set(key, { answer, count: 1 });
+    }
+  }
+  return [...found.values()].filter((x) => x.count > 0).sort((a, b) => Number(a.answer === '') - Number(b.answer === '') || b.count - a.count);
+}
+
 export function guessMapping(header: readonly string[], targets: readonly ImportTarget[]): Record<string, string> {
   const names = (column: string, x: ImportTarget) => {
-    const word = simple(column);
-    return simple(x.label) === word || simple(x.key) === word || (x.aliases ?? []).some((a) => simple(a) === word);
+    if (simple(column) === '') return false;
+    const same = x.aliases ? simple : marked;
+    return [x.label, x.key, ...(x.aliases ?? [])].some((name) => same(name) === same(column));
   };
   const named = new Set(targets.filter((x) => header.some((column) => names(column, x))).map((x) => x.key));
   const taken = new Set<string>();
   return Object.fromEntries(
     header.map((column) => {
-      let found = targets.find((x) => !taken.has(x.key) && names(column, x));
+      let found = targets.find((x) => (x.optOut || !taken.has(x.key)) && names(column, x) && !x.unless?.some((key) => named.has(key)) && (x.along === undefined || named.has(x.along)));
       const instead = found?.standsInFor;
       if (instead !== undefined && !named.has(instead) && !taken.has(instead)) found = targets.find((x) => x.key === instead) ?? found;
-      if (found) taken.add(found.key);
+      if (found && !found.many) taken.add(found.key);
       return [column, found?.key ?? NONE];
     }),
   );
@@ -115,15 +183,28 @@ function longDate(date: LocalDate | 'ambiguous' | null, locale: string): string 
   return date === null || date === 'ambiguous' ? '' : new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`));
 }
 
-function ambiguousDate(all: readonly string[][], columns: readonly string[]): string | null {
-  const indexes = (all[0] ?? []).flatMap((h, i) => (columns.includes(h.trim()) ? [i] : []));
+interface ColumnDates {
+  filled: number;
+  dates: boolean;
+  orders: Set<'dmy' | 'mdy'>;
+  ambiguous: string | null;
+}
+
+function columnDates(all: readonly string[][]): ColumnDates[] {
+  const columns = (all[0] ?? []).map((): ColumnDates => ({ filled: 0, dates: true, orders: new Set(), ambiguous: null }));
   for (const row of all.slice(1)) {
-    for (const i of indexes) {
+    columns.forEach((column, i) => {
       const cell = (row[i] ?? '').trim();
-      if (cell !== '' && writtenDate(cell, null) === 'ambiguous') return cell;
-    }
+      if (cell === '') return;
+      column.filled += 1;
+      const read = writtenDate(cell, null);
+      if (read === null) column.dates = false;
+      else if (read === 'ambiguous') column.ambiguous ??= cell;
+      else if (writtenDate(cell, 'mdy') === null) column.orders.add('dmy');
+      else if (writtenDate(cell, 'dmy') === null) column.orders.add('mdy');
+    });
   }
-  return null;
+  return columns;
 }
 
 async function base64Of(file: File): Promise<string> {
@@ -133,8 +214,75 @@ async function base64Of(file: File): Promise<string> {
   return btoa(binary);
 }
 
+function AgreementQuestion(props: {
+  column: string;
+  given: Agreement;
+  stop: string;
+  channels: readonly ImportTarget[];
+  answers: readonly { answer: string; count: number }[];
+  stopped: number | null;
+  unsaved: boolean;
+  onChange: (change: Partial<Agreement>) => void;
+  onStop: (stop: string) => void;
+}) {
+  const { t, format } = useApp();
+  const { column, given, answers, stopped } = props;
+  const empty = answers.filter((x) => x.answer === '');
+  const filled = answers.filter((x) => x.answer !== '');
+  const channel = props.channels.find((x) => x.key === props.stop)?.channel ?? '';
+  return (
+    <div className="flex flex-col gap-2 pt-2">
+      <p className="text-body-medium text-text">{t('crm.import.agreed')}</p>
+      <div className="flex flex-wrap gap-2">
+        <Select value={given.who ?? ''} onValueChange={(who) => props.onChange({ who: who as 'yes' | 'no' | 'some' })}>
+          <SelectTrigger className="w-64 max-sm:w-full" aria-label={`${column}: ${t('crm.import.agreed')}`} data-testid="import-agreed-who">
+            <SelectValue placeholder={t('records.field.choose')} />
+          </SelectTrigger>
+          <SelectContent>
+            {(['yes', 'no', 'some'] as const).map((who) => (
+              <SelectItem key={who} value={who}>
+                {t(`crm.import.agreed.${who}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={props.stop} onValueChange={props.onStop}>
+          <SelectTrigger className="w-56 max-sm:w-full" aria-label={`${column}: ${t('crm.import.agreed.about')}`} data-testid="import-agreed-about">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {props.channels.map((x) => (
+              <SelectItem key={x.key} value={x.key}>
+                {x.channel}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {given.who === 'some' ? (
+        <fieldset className="flex max-h-48 flex-col gap-1 overflow-y-auto" data-testid="import-agreed-answers">
+          <legend className="pb-1 text-small text-text-secondary">{t('crm.import.agreed.tick')}</legend>
+          {[...filled.slice(0, SHOWN_ROWS), ...empty].map(({ answer, count }) => (
+            <label key={answer} className="flex items-center gap-2 text-small text-text">
+              <Checkbox checked={given.ticked.includes(answer)} onCheckedChange={(on) => props.onChange({ ticked: on === true ? [...given.ticked, answer] : given.ticked.filter((one) => one !== answer) })} />
+              {t('crm.import.agreed.answer', { column, answer: answer || t('crm.import.agreed.empty'), count: format.number(count) })}
+            </label>
+          ))}
+          {filled.length > SHOWN_ROWS ? <p className="text-small text-text-secondary">{t('crm.import.agreed.more', { count: format.number(filled.length - SHOWN_ROWS) })}</p> : null}
+        </fieldset>
+      ) : null}
+      {stopped === null ? null : (
+        <p className="text-small text-text" role="status" data-testid="import-agreed-stopped">
+          {t(props.stop === 'dnd' ? 'crm.import.agreed.stopped' : 'crm.import.agreed.stoppedOn', { channel, count: format.number(stopped) })}
+        </p>
+      )}
+      {props.unsaved ? <p className="text-small text-text-secondary">{t('crm.import.agreed.notSaved')}</p> : null}
+    </div>
+  );
+}
+
 export function ImportDialog({ config, open, onClose }: { config: ImportConfig; open: boolean; onClose: () => void }) {
-  const { t, format, prefs } = useApp();
+  const { t, format } = useApp();
   const api = useApi();
   const place = useParams({ strict: false }).subAccountId ?? 'account';
   const fieldsQuery = useToolQuery('custom-fields.list', open && config.customFields !== false ? { kind: config.kind } : null);
@@ -148,15 +296,24 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
   const [problem, setProblem] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [check, setCheck] = useState<ImportCheck | null>(null);
+  const [checked, setChecked] = useState(true);
+  const [same, setSame] = useState<number[]>([]);
   const [cancelling, setCancelling] = useState(false);
   const [verifyEmails, setVerifyEmails] = useState(false);
-  const [emailCount, setEmailCount] = useState<number | null>(null);
-  const [ambiguous, setAmbiguous] = useState<string | null>(null);
+  const [all, setAll] = useState<string[][] | null>(null);
+  const [toDates, setToDates] = useState<string[]>([]);
+  const [agreements, setAgreements] = useState<Record<string, Agreement>>({});
+  const [optOuts, setOptOuts] = useState<OptOuts | null>(null);
   const countryOrder = dateOrderOf(useBootSession().data?.country);
   const knownOrder = countryOrder === 'dmy' || countryOrder === 'mdy' ? countryOrder : null;
   const [dateOrder, setDateOrder] = useState<'dmy' | 'mdy' | null>(knownOrder);
-  const asksDateOrder = config.newFields === true;
+  const asksDateOrder = config.options !== 'none';
   const settings = useToolQuery('contacts.settings.get', open && config.options === 'contacts' ? {} : null);
+  const { may, probe } = useMay(['custom-fields.update', 'memberships.visits.adjust'], { failedIsNone: true });
+  const bringsVisits = open && config.options === 'contacts' && may !== undefined && mayShow(may, 'memberships.visits.adjust');
+  const sellsVisits = useToolQuery('memberships.visits.list', bringsVisits ? {} : null).data?.sold === true;
+  const [visitsUntil, setVisitsUntil] = useState('');
   const verification = settings.data?.emailVerification ?? null;
   const canVerify = config.options === 'contacts' && verification?.available === true;
   const unitPrice = useUnitPrice();
@@ -175,69 +332,127 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
     setProblem(null);
     setResult(null);
     setVerifyEmails(false);
-    setEmailCount(null);
-    setAmbiguous(null);
+    setToDates([]);
+    setAgreements({});
     setDateOrder(knownOrder);
+    setCheck(null);
+    setSame([]);
+    setVisitsUntil('');
   }, [open, knownOrder]);
 
   const targets = useMemo<ImportTarget[]>(
     () => [
       ...config.standard,
+      ...(sellsVisits ? VISITS.map((x): ImportTarget => ({ ...x, label: t(x.label) })) : []),
       ...(fieldsQuery.data?.fields ?? [])
         .filter((f) => f.type !== 'calculated' && !config.standard.some((s) => s.key === f.key))
-        .map((f): ImportTarget => ({ key: f.key, label: f.name, ...(f.type === 'date' ? { date: true } : {}) })),
+        .map((f): ImportTarget => ({ key: f.key, label: f.name, ...(f.type === 'date' ? { date: true } : f.type === 'text' ? { textField: f.id } : {}) })),
     ],
-    [config.standard, fieldsQuery.data],
+    [config.standard, config.options, fieldsQuery.data, sellsVisits, t],
   );
-  const isDate = (key: string) => targets.some((x) => x.key === key && x.date === true);
-  const emailColumn = Object.entries(mapping).find(([, key]) => key === 'email')?.[0] ?? null;
-  const dateColumns = asksDateOrder ? Object.entries(mapping).flatMap(([column, key]) => (isDate(key) ? [column.trim()] : [])) : [];
-  const dateColumnsKey = dateColumns.join('\n');
+  const asksStops = targets.some((x) => x.optOut);
   useEffect(() => {
-    const counting = step === 2 && canVerify && file !== null && emailColumn !== null;
-    const dating = step === 2 && file !== null && dateColumnsKey !== '';
-    if (!counting) setEmailCount(null);
-    if (!dating) setAmbiguous(null);
-    if (!file || (!counting && !dating)) return;
+    setAll(null);
+    if (!file) return;
     let stale = false;
-    void file.text().then(
-      (text) => {
-        if (stale) return;
-        try {
-          const all: string[][] = parse(text, { relax_column_count: true, skip_empty_lines: true, bom: true });
-          if (counting) {
-            const index = (all[0] ?? []).findIndex((h) => h.trim() === emailColumn);
-            setEmailCount(index < 0 ? 0 : all.slice(1).filter((r) => (r[index] ?? '').trim() !== '').length);
-          }
-          if (dating) setAmbiguous(ambiguousDate(all, dateColumnsKey.split('\n')));
-        } catch {
-          setEmailCount(null);
-          setAmbiguous(null);
-        }
-      },
-      () => {
-        setEmailCount(null);
-        setAmbiguous(null);
-      },
-    );
+    void file
+      .text()
+      .then((text): string[][] => fromNames(parse(text, { relax_column_count: true, relax_quotes: asksStops, skip_empty_lines: true, bom: true })))
+      .catch((error: unknown): string[][] => {
+        if (!stale && asksStops) setProblem((error as Error).message);
+        return [];
+      })
+      .then((read) => (stale ? undefined : setAll(read)));
     return () => {
       stale = true;
     };
-  }, [step, canVerify, file, emailColumn, dateColumnsKey]);
+  }, [file]);
 
   const header = rows[0] ?? [];
+  useEffect(() => {
+    if (!sellsVisits || !rows[0]) return;
+    const guessed = Object.entries(guessMapping(rows[0], targets)).filter(([, key]) => key.startsWith('visits.'));
+    setMapping((m) => ({ ...m, ...Object.fromEntries(guessed.filter(([column]) => (m[column] ?? NONE) === NONE)) }));
+  }, [sellsVisits]);
+  const samples = header.map((_, i) => rows.slice(1).flatMap((r) => r[i] || []).join(', '));
+  const read = useMemo(() => columnDates(all ?? []), [all]);
+  const optsOut = (column: string) => targets.some((x) => x.key === mapping[column] && x.optOut);
+  const answers = useMemo(() => Object.fromEntries(asksStops ? (all?.[0] ?? []).map((column) => [column, answersIn(all ?? [], column)]) : []), [all, asksStops]);
+  useEffect(() => {
+    setOptOuts(null);
+    if (!open || Object.keys(answers).length === 0) return;
+    let stale = false;
+    void api
+      .callNamed<OptOuts>('contacts.import.answers', { columns: Object.fromEntries(Object.entries(answers).map(([column, given]) => [column, given.slice(0, MOST_ANSWERS).flatMap((x) => x.answer || [])])) })
+      .then((found) => (stale ? undefined : setOptOuts(found)))
+      .catch((error: unknown) => (stale ? undefined : setProblem((error as Error).message)));
+    return () => {
+      stale = true;
+    };
+  }, [open, answers]);
+  const alike = (column: string) => header.filter((other) => other.trim() === column.trim());
+  const agreementOn = (column: string): Agreement => agreements[column.trim()] ?? { ticked: [] };
+  const stopOf = (column: string) => {
+    const [chosen, other] = new Set(alike(column).filter(optsOut).map((x) => mapping[x]));
+    return other !== undefined ? 'dnd' : (chosen ?? agreementOn(column).stop ?? alike(column).map((x) => optOuts?.asks[x]).find((x) => x !== undefined));
+  };
+  const agree = (column: string, change: Partial<Agreement>) => setAgreements((given) => ({ ...given, [column.trim()]: { ...agreementOn(column), ...change } }));
+  const chooseStop = (column: string, stop: string) => {
+    agree(column, { stop });
+    setMapping((m) => ({ ...m, ...Object.fromEntries(alike(column).filter(optsOut).map((x) => [x, stop])) }));
+  };
+  const unanswered = (column: string) => stopOf(column) !== undefined && (agreementOn(column).who === undefined || (agreementOn(column).who === 'some' && agreementOn(column).ticked.length === 0));
+  const stopping = (column: string) => (stopOf(column) === undefined || unanswered(column) || agreementOn(column).who === 'yes' ? undefined : agreementOn(column).who === 'no' ? [] : agreementOn(column).ticked);
+  const counts = (column: string) => {
+    const agreed = stopping(column) && new Set(stopping(column)?.map((answer) => answer.toLowerCase()));
+    const no = new Set(unanswered(column) || !optOuts?.warns.includes(column) ? [] : optOuts.no[column]?.map((answer) => answer.toLowerCase()));
+    const result = { stopped: 0, saidNo: 0 };
+    if (stopOf(column) === undefined) return result;
+    for (const said of saidIn(all ?? [], column)) {
+      const answers = (said.length > 0 ? said : ['']).map((answer) => answer.toLowerCase());
+      if (agreed && answers.some((answer) => !agreed.has(answer))) result.stopped += 1;
+      else if (answers.some((answer) => no.has(answer))) result.saidNo += 1;
+    }
+    return result;
+  };
+  const fieldOf = (column: string) => (optsOut(column) || stopping(column) ? NONE : (mapping[column] ?? NONE));
+  const messagedAnyway = [...new Set(header)].filter((column) => stopOf(column) !== undefined && agreementOn(column).who === 'yes');
+  const asksHere = (column: string, index: number) => stopOf(column) !== undefined && header.findIndex((other) => other.trim() === column.trim()) === index;
+  const questions = header.flatMap((column, index) => (asksHere(column, index) ? [{ column, ...counts(column) }] : []));
+  const countsOf = (column: string) => questions.find((x) => x.column === column);
+  const stopLeft = (column: string) => t('crm.import.stopLeft', { column: column.trim(), count: format.number(countsOf(column)?.saidNo ?? 0) });
+  const shownColumns = header.map((column, index) => ({ column, index })).sort((a, b) => Number(optOuts?.asks[b.column] !== undefined) - Number(optOuts?.asks[a.column] !== undefined));
+  const allDates = (index: number) => asksDateOrder && read[index]?.dates === true && read[index].filled > 0;
+  const textFieldOf = (column: string, index: number) => (allDates(index) ? targets.find((x) => x.key === fieldOf(column))?.textField : undefined);
+  const convertible = (column: string, index: number) => may !== undefined && mayShow(may, 'custom-fields.update') && textFieldOf(column, index) !== undefined;
+  const converts = (column: string, index: number) => toDates.includes(fieldOf(column)) && convertible(column, index);
+  const dateColumns = asksDateOrder
+    ? header.flatMap((column, i) => {
+        const key = fieldOf(column);
+        const dates = key === NEW_FIELD ? allDates(i) : targets.some((x) => x.key === key && x.date === true) || converts(column, i);
+        return dates && read[i] ? [read[i]] : [];
+      })
+    : [];
+  const proven = [...new Set(dateColumns.flatMap((c) => [...c.orders]))];
+  const ambiguous = proven.length === 1 ? null : (dateColumns.find((c) => c.ambiguous !== null)?.ambiguous ?? null);
+  const order = proven.length === 1 ? proven[0] : ambiguous === null ? null : dateOrder;
+  const emailIndex = header.findIndex((column) => fieldOf(column) === 'email');
+  const emailCount = canVerify && all !== null && emailIndex >= 0 ? (read[emailIndex]?.filled ?? 0) : null;
 
   const choose = async (files: File[]) => {
-    const chosen = files[0];
+    let chosen = files[0];
     if (!chosen) return;
     setProblem(null);
     try {
+      chosen = await readable(chosen);
       if (config.maxBytes && chosen.size > config.maxBytes) throw new Error(config.fileHint ?? t('crm.import.problem'));
       const head = await chosen.slice(0, config.maxBytes ?? 64 * 1024).text();
-      const parsed: string[][] = parse(head, { to: SAMPLE_ROWS + 1, relax_column_count: true, skip_empty_lines: true, bom: true });
+      const parsed = fromNames(parse(head, { to: LINES_ABOVE + SAMPLE_ROWS + 1, relax_column_count: true, skip_empty_lines: true, bom: true })).slice(0, SAMPLE_ROWS + 1);
       if (!parsed[0]?.length) throw new Error(t('crm.import.noHeader'));
       setFile(chosen);
       setRows(parsed);
+      setAgreements({});
+      setToDates([]);
       const guessed = guessMapping(parsed[0], targets);
       const last = rememberedMapping(place, config.kind, parsed[0]);
       const known = (key: string | undefined) => key === NONE || key === NEW_FIELD || targets.some((x) => x.key === key);
@@ -262,15 +477,16 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
     }
     api.cache.invalidate(...config.refresh);
     if (config.kind === 'contact' && current.status === 'finished') track('contacts-import.completed', { rows: current.rows });
-    let rowsSaid: Pick<ImportResult, 'rejections' | 'warnedRows' | 'warnings'> = started.warnings ? { warnings: started.warnings } : {};
+    let rowsSaid: Pick<ImportResult, 'rejections' | 'warnedRows' | 'updatedRows' | 'warnings'> = started.warnings ? { warnings: started.warnings } : {};
     if (get && config.rowResults && current.status === 'finished') {
       try {
-        const full = await api.callNamed<ImportResult & { results?: { row: number; outcome: string; reason: string | null; warnings?: string[] }[] }>(get, { id: current.id, results: true });
+        const full = await api.callNamed<ImportResult & { results?: { row: number; outcome: string; contactId?: string | null; name?: string | null; reason: string | null; warnings?: string[] }[] }>(get, { id: current.id, results: true });
         const rows = full.results ?? [];
         rowsSaid = {
           ...rowsSaid,
-          rejections: rows.filter((r) => r.outcome === 'rejected').map((r) => ({ row: r.row, reason: r.reason ?? '' })),
-          warnedRows: rows.flatMap((r) => (r.outcome !== 'rejected' && r.warnings?.length ? [{ row: r.row, warnings: r.warnings }] : [])),
+          rejections: rows.filter((r) => r.outcome === 'rejected').map((r) => ({ row: r.row, name: r.name ?? '', reason: r.reason ?? '' })),
+          warnedRows: rows.flatMap((r) => (r.outcome !== 'rejected' && r.warnings?.length ? [{ row: r.row, name: r.name ?? '', warnings: r.warnings }] : [])),
+          updatedRows: rows.flatMap((r) => (config.kind === 'contact' && r.outcome === 'updated' && r.contactId ? [{ row: r.row, id: r.contactId, name: r.name || t('records.unnamed') }] : [])).slice(0, SHOWN_ROWS),
         };
         current = { ...current, ...rowsSaid };
         setResult(current);
@@ -285,6 +501,39 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
     if (current.verification) api.cache.invalidate(...config.refresh);
   };
 
+  const sentAs = (column: string, index: number) => {
+    const agreed = stopping(column);
+    if (agreed) return { stop: stopOf(column), agreed };
+    const key = fieldOf(column);
+    if (key === NEW_FIELD) return { newField: { name: column.trim(), type: allDates(index) ? 'date' : 'text' } };
+    return key === NONE ? null : key;
+  };
+
+  const asked = async (chosen: File) => ({
+    fileName: chosen.name,
+    contentBase64: await base64Of(chosen),
+    mapping: Object.fromEntries(header.map((column, i) => [column, sentAs(column, i)])),
+    ...(order ? { dateOrder: order } : {}),
+  });
+
+  const checkTool = config.tools.check;
+  const checking = open && step === 2 && file !== null && checkTool !== undefined;
+  useEffect(() => {
+    if (!checking || !file) return;
+    let stale = false;
+    setChecked(false);
+    void asked(file)
+      .then((input) => api.callNamed<ImportCheck>(checkTool, { ...input, mode, tags, samePerson: same }))
+      .then((found) => (stale ? undefined : setCheck(found)))
+      .catch((error: unknown) => (stale ? undefined : setProblem((error as Error).message)))
+      .finally(() => (stale ? undefined : setChecked(true)));
+    return () => {
+      stale = true;
+    };
+  }, [checking, file, mode, tags, order, same]);
+  const asksDay = check?.visitsUntil === true;
+  const samePerson = same.filter((row) => check?.known.some((k) => k.row === row));
+
   const start = async () => {
     if (!file) return;
     setBusy(true);
@@ -292,18 +541,17 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
     try {
       const options =
         config.options === 'contacts'
-          ? { mode, tags, ...(canVerify && verifyEmails ? { verifyEmails: true } : {}) }
+          ? { mode, tags, ...(samePerson.length > 0 ? { samePerson } : {}), ...(asksDay ? { visitsUntil } : {}), ...(messagedAnyway.length > 0 ? { messageAnyway: messagedAnyway } : {}), ...(canVerify && verifyEmails ? { verifyEmails: true } : {}) }
           : config.options === 'update-existing'
             ? { updateExisting }
             : {};
       rememberMapping(place, config.kind, header, mapping);
+      const dated = order ? { dateOrder: order } : {};
+      for (const id of new Set(header.flatMap((column, i) => (converts(column, i) ? [textFieldOf(column, i) ?? ''] : [])))) await api.call('custom-fields.update', { id, type: 'date', ...dated });
       const started = await api.callNamed<ImportResult>(config.tools.start, {
         ...config.scope,
-        fileName: file.name,
-        contentBase64: await base64Of(file),
-        mapping: Object.fromEntries(Object.entries(mapping).map(([column, key]) => [column, key === NONE ? null : key === NEW_FIELD ? { newField: { name: column.trim(), type: 'text' } } : key])),
+        ...(await asked(file)),
         ...options,
-        ...(ambiguous !== null && dateOrder !== null ? { dateOrder } : {}),
       });
       if (config.kind === 'contact') track('contacts-import.started');
       setStep(3);
@@ -336,13 +584,15 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
     }
   };
 
-  const mapped = Object.values(mapping).filter((key) => key !== NONE).length;
+  const mapped = header.filter((column) => fieldOf(column) !== NONE || stopping(column)).length;
+  const said = (row: number, name: string, reason: string) => (name === '' ? t('crm.import.rowReason', { row: format.number(row), reason }) : t('crm.import.rowNamed', { row: format.number(row), name, reason }));
   const steps = [t('crm.import.step.file'), t('crm.import.step.map'), t('crm.import.step.options'), t('crm.import.step.result')];
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent title={config.title} closeLabel={t('shell.close')} className="max-w-3xl" data-testid="import-dialog">
         <div className="flex flex-col gap-4">
+          {probe}
           <Stepper steps={steps} current={step} label={t('crm.import.steps')} />
           {problem ? <Notice tone="danger" title={t('crm.import.problem')} description={problem} /> : null}
 
@@ -363,24 +613,22 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                   <TableHeader>
                     <tr>
                       <TableHead>{t('crm.import.column')}</TableHead>
-                      <TableHead>{t('crm.import.sample')}</TableHead>
+                      <TableHead className="max-sm:hidden">{t('crm.import.sample')}</TableHead>
                       <TableHead>{t('crm.import.field')}</TableHead>
                     </tr>
                   </TableHeader>
                   <TableBody>
-                    {header.map((column, index) => (
-                      <TableRow key={`${column}-${index}`} data-testid="import-column" data-column={column}>
-                        <TableCell className="text-body-medium">{column}</TableCell>
-                        <TableCell className="max-w-48 truncate text-text-secondary">
-                          {rows
-                            .slice(1)
-                            .map((r) => r[index] ?? '')
-                            .filter(Boolean)
-                            .join(', ')}
+                    {shownColumns.map(({ column, index }) => (
+                      <Fragment key={`${column}-${index}`}>
+                      <TableRow data-testid="import-column" data-column={column}>
+                        <TableCell className="text-body-medium max-sm:max-w-28 max-sm:whitespace-normal">
+                          {column}
+                          <span className="block truncate text-small text-text-secondary sm:hidden">{samples[index]}</span>
                         </TableCell>
+                        <TableCell className="max-w-48 truncate text-text-secondary max-sm:hidden">{samples[index]}</TableCell>
                         <TableCell>
                           <Select value={mapping[column] ?? NONE} onValueChange={(key) => setMapping((m) => ({ ...m, [column]: key }))}>
-                            <SelectTrigger className="w-56" aria-label={t('crm.import.fieldFor', { column })}>
+                            <SelectTrigger className="w-56 max-sm:w-44" aria-label={t('crm.import.fieldFor', { column })}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -397,9 +645,40 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                               ))}
                             </SelectContent>
                           </Select>
-                          {mapping[column] === NEW_FIELD ? <p className="pt-1 text-small text-text-muted">{t('crm.import.newFieldHint', { name: column.trim() })}</p> : null}
+                          {mapping[column] === NEW_FIELD ? <p className="pt-1 text-small text-text-muted">{t(allDates(index) ? 'crm.import.newDateFieldHint' : 'crm.import.newFieldHint', { name: column.trim() })}</p> : null}
+                          {convertible(column, index) ? (
+                            <label className="flex items-center gap-2 pt-1 text-small text-text">
+                              <Checkbox
+                                checked={converts(column, index)}
+                                onCheckedChange={(on) => setToDates((keys) => [...keys.filter((key) => key !== mapping[column]), ...(on === true ? [mapping[column] ?? NONE] : [])])}
+                                data-testid="import-to-date"
+                              />
+                              {t('crm.import.toDate')}
+                            </label>
+                          ) : null}
                         </TableCell>
                       </TableRow>
+                      {asksHere(column, index) ? (
+                        <TableRow data-testid="import-agreed" data-column={column}>
+                          <TableCell colSpan={3} className="whitespace-normal">
+                            <div className="pb-3">
+                            <AgreementQuestion
+                              column={column.trim()}
+                              given={agreementOn(column)}
+                              stop={stopOf(column) ?? ''}
+                              channels={targets.filter((x) => x.optOut)}
+                              answers={answers[column] ?? []}
+                              stopped={stopping(column) ? (countsOf(column)?.stopped ?? 0) : null}
+                              unsaved={stopping(column) !== undefined && alike(column).some((x) => !optsOut(x) && (mapping[x] ?? NONE) !== NONE)}
+                              onChange={(change) => agree(column, change)}
+                              onStop={(stop) => chooseStop(column, stop)}
+                            />
+                            {countsOf(column)?.saidNo ? <p className="pt-1 text-small text-danger" data-testid="import-stop-left">{stopLeft(column)}</p> : null}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                      </Fragment>
                     ))}
                   </TableBody>
                 </Table>
@@ -408,7 +687,7 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                 <Button variant="ghost" onClick={() => setStep(0)}>
                   {t('crm.import.back')}
                 </Button>
-                <Button variant="primary" disabled={mapped === 0} onClick={() => setStep(2)} data-testid="import-next">
+                <Button variant="primary" disabled={mapped === 0 || (asksStops && optOuts === null) || header.some(unanswered)} onClick={() => setStep(2)} data-testid="import-next">
                   {t('records.bulk.next')}
                 </Button>
               </div>
@@ -417,6 +696,9 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
 
           {step === 2 ? (
             <>
+              {questions.filter((x) => x.saidNo > 0).map(({ column }) => (
+                <Notice key={column} tone="warning" title={stopLeft(column)} data-testid="import-stop-left" />
+              ))}
               {config.options === 'contacts' ? (
                 <>
                   <FieldRow label={t('crm.import.mode')} htmlFor="import-mode">
@@ -462,12 +744,40 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                     <SelectContent>
                       {(['dmy', 'mdy'] as const).map((order) => (
                         <SelectItem key={order} value={order}>
-                          {t(`crm.import.dateOrder.${order}`, { date: longDate(writtenDate(ambiguous, order), prefs.dateLocale) })}
+                          {t(`crm.import.dateOrder.${order}`, { date: longDate(writtenDate(ambiguous, order), format.dateLocale) })}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </FieldRow>
+              ) : null}
+              {asksDay ? (
+                <FieldRow label={t('crm.import.visitsDay')} htmlFor="import-visits-until">
+                  <DateInput id="import-visits-until" value={visitsUntil} onDate={setVisitsUntil} data-testid="import-visits-until" />
+                </FieldRow>
+              ) : null}
+              {check?.known.length ? (
+                <div className="flex flex-col gap-1" data-testid="import-known">
+                  <p className="text-body-medium text-text">{t('crm.import.known')}</p>
+                  <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+                    {check.known.map((k) => (
+                      <li key={k.row}>
+                        <label className="flex items-center gap-2 text-body text-text">
+                          <Checkbox checked={same.includes(k.row)} onCheckedChange={(on) => setSame((rows) => (on === true ? [...rows, k.row] : rows.filter((row) => row !== k.row)))} />
+                          {t(`crm.import.known.${k.by}`, { name: k.name || t('records.unnamed'), known: k.contactName || t('records.unnamed') })}
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {check?.workflows.length ? (
+                <Notice
+                  tone="warning"
+                  title={t('crm.import.sends')}
+                  description={check.workflows.map((w) => t('crm.import.sendsTo', { workflow: w.name, count: w.people })).join(' ')}
+                  data-testid="import-sends"
+                />
               ) : null}
               {config.options === 'update-existing' ? (
                 <label htmlFor="import-update" className="flex items-center gap-2 text-body text-text">
@@ -479,7 +789,7 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                 <Button variant="ghost" onClick={() => setStep(1)}>
                   {t('crm.import.back')}
                 </Button>
-                <Button variant="primary" disabled={busy || (ambiguous !== null && dateOrder === null)} onClick={() => void start()} data-testid="import-start">
+                <Button variant="primary" disabled={busy || all === null || !checked || (ambiguous !== null && dateOrder === null) || (asksDay && visitsUntil === '')} onClick={() => void start()} data-testid="import-start">
                   {t('crm.import.start')}
                 </Button>
               </div>
@@ -506,15 +816,24 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
               {result.warnings?.length ? <Notice tone="warning" title={t('crm.import.skipped')} description={result.warnings.join(' ')} data-testid="import-skipped" /> : null}
               {result.rejections?.length ? (
                 <RowList title={t('crm.import.rejectedRows')} count={result.rejections.length} testId="import-rejections">
-                  {result.rejections.slice(0, SHOWN_ROWS).map(({ row, reason }) => (
-                    <li key={row}>{t('crm.import.rowReason', { row: format.number(row), reason })}</li>
+                  {result.rejections.slice(0, SHOWN_ROWS).map(({ row, name, reason }) => (
+                    <li key={row}>{said(row, name, reason)}</li>
+                  ))}
+                </RowList>
+              ) : null}
+              {result.updatedRows?.length ? (
+                <RowList title={t('crm.import.updatedRows')} count={result.updated} testId="import-updates">
+                  {result.updatedRows.map(({ row, id, name }) => (
+                    <li key={row} className="flex items-baseline gap-1">
+                      {t('crm.import.row', { row: format.number(row) })} <RecordLinkText kind={config.kind} id={id} name={name} subAccountId={place} />
+                    </li>
                   ))}
                 </RowList>
               ) : null}
               {result.warnedRows?.length ? (
                 <RowList title={t('crm.import.warnedRows')} count={result.warnedRows.length} testId="import-warnings">
-                  {result.warnedRows.slice(0, SHOWN_ROWS).flatMap(({ row, warnings }) =>
-                    warnings.map((warning, i) => <li key={`${row}-${i}`}>{t('crm.import.rowWarning', { row: format.number(row), warning })}</li>),
+                  {result.warnedRows.slice(0, SHOWN_ROWS).flatMap(({ row, name, warnings }) =>
+                    warnings.map((warning, i) => <li key={`${row}-${i}`}>{said(row, name, warning)}</li>),
                   )}
                 </RowList>
               ) : null}

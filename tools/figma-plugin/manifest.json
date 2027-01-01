@@ -1,0 +1,12 @@
+{
+  "name": "madOps: send to media library",
+  "api": "1.0.0",
+  "main": "dist/code.js",
+  "ui": "dist/ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": ["https://api.chtly.com"],
+    "reasoning": "The plugin talks to madOps only, whose API answers at this address."
+  }
+}

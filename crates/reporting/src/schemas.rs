@@ -3,7 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::record::{FILTER, ID};
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::recurrence::LAST_DAY_WORDS;
+use madops_base::shared::wall_clock::known_time_zone;
+use madops_base::visit_source::{CLICK_KINDS, WAYS};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -31,10 +33,6 @@ pub fn money() -> Schema {
     z::object([("amountMicros", z::number().int()), ("currency", currency())])
 }
 
-pub fn time_zone() -> Schema {
-    z::string().refine(|v| v.as_str().is_some_and(is_named_time_zone), "a named IANA time zone, such as Europe/London")
-}
-
 pub fn metric_key() -> Schema {
     z::string().max(80).regex("^[a-z][a-z0-9-]*(?:[.:][a-z0-9-]+)+$", Some("a registered Metric key such as contacts.new, or custom:<id>"))
 }
@@ -43,12 +41,12 @@ pub const PRESETS: [&str; 11] = ["today", "yesterday", "this-week", "last-week",
 pub const MODELS: [&str; 2] = ["first", "latest"];
 pub const COMPARES: [&str; 2] = ["previous-period", "previous-year"];
 pub const UNITS: [&str; 4] = ["count", "money", "seconds", "ratio"];
-pub const WIDGET_TYPES: [&str; 14] =
-    ["number", "line", "bar", "pie", "funnel", "table", "heatmap", "heading", "text", "image", "embed", "upcoming-bookings", "unread-conversations", "my-tasks"];
+pub const WIDGET_TYPES: [&str; 15] =
+    ["number", "line", "bar", "pie", "funnel", "table", "heatmap", "heading", "text", "image", "embed", "upcoming-bookings", "unread-conversations", "my-tasks", "low-stock"];
 pub const LIBRARY: [&str; 7] = ["monthly-summary", "weekly-calls", "appointments", "attribution", "staff", "meta-ads", "google-ads"];
 
 pub fn period() -> Schema {
-    z::union(vec![z::object([("preset", z::enumeration(&PRESETS))]), z::object([("from", instant()), ("to", instant())])])
+    z::union(vec![z::object([("preset", z::enumeration(&PRESETS))]), z::object([("from", local_date()), ("to", local_date())]), z::object([("from", instant()), ("to", instant())])])
 }
 
 pub fn compare() -> Schema {
@@ -71,9 +69,12 @@ pub fn metric_result() -> Schema {
     z::object([
         ("metric", metric_key()),
         ("period", span()),
-        ("timeZone", time_zone()),
+        ("timeZone", known_time_zone()),
+        ("dateBy", z::string().nullable().describe("The day it counts by; null when a formula's Metrics each count by their own.")),
+        ("dateName", z::string().optional().describe("The name of the date field it counts by, where it isn't the day each was added.")),
         ("unit", unit()),
         ("exact", z::boolean()),
+        ("note", metric_note()),
         ("total", figure()),
         (
             "previous",
@@ -87,7 +88,13 @@ pub fn metric_result() -> Schema {
             ])
             .nullable(),
         ),
-        ("rows", z::array(figure().extend([("key", z::record(z::string(), z::string().nullable()))]))),
+        (
+            "rows",
+            z::array(figure().extend([
+                ("key", z::record(z::string(), z::string().nullable())),
+                ("names", z::record(z::string(), z::string()).optional().describe("What to call each part of the key: a person's, stage's or Calendar's name, or a code in words.")),
+            ])),
+        ),
         ("series", z::array(figure().extend([("date", local_date())]))),
         ("gaps", z::array(z::object([("from", local_date()), ("to", local_date()), ("reason", z::string())]))),
     ])
@@ -114,6 +121,10 @@ pub fn custom_metric() -> Schema {
     ])
 }
 
+fn metric_note() -> Schema {
+    z::string().optional().describe("What the figure leaves out and the day it counts by: say it when you explain the number.")
+}
+
 pub fn metric_info() -> Schema {
     z::object([
         ("key", metric_key()),
@@ -121,9 +132,10 @@ pub fn metric_info() -> Schema {
         ("module", z::string()),
         ("unit", unit()),
         ("exact", z::boolean()),
+        ("note", metric_note()),
         ("breakdowns", z::array(z::string())),
         ("filters", z::array(z::string())),
-        ("dateBy", z::array(z::string())),
+        ("dateBy", z::array(z::string()).describe("The days it can count by, the usual one first.")),
         ("riseIsGood", z::boolean()),
         ("breakdownNames", z::record(z::string(), z::string())),
         ("noneNames", z::record(z::string(), z::string())),
@@ -138,6 +150,10 @@ pub fn layout() -> Schema {
     z::object([("x", z::number().int().min(0)), ("y", z::number().int().min(0)), ("w", z::number().int().min(1).max(12)), ("h", z::number().int().min(1))])
 }
 
+pub fn counted_by() -> Schema {
+    z::enumeration(&["appointment", "booked"]).describe("For a Metric of appointments: count them by the day they take place, as when absent, or by the day they were booked.")
+}
+
 pub fn widget() -> Schema {
     z::object([
         ("id", id()),
@@ -149,6 +165,7 @@ pub fn widget() -> Schema {
         ("breakdowns", z::array(z::string())),
         ("filter", filter().nullable()),
         ("riseIsGood", z::boolean()),
+        ("dateBy", counted_by().nullable().optional()),
         ("columns", z::array(z::string())),
         ("text", z::string().nullable()),
         ("imageFileId", id().nullable()),
@@ -161,13 +178,14 @@ pub fn widget_input() -> Schema {
     z::object([
         ("id", id().optional().describe("Keeps an existing widget when given in dashboards.update.")),
         ("type", widget_type()),
-        ("title", z::string().max(200).optional()),
+        ("title", z::string().max(200).optional().describe("A line, and a bar with no breakdowns, are drawn by day; by week over more than 124 days or for this-year and last-12-months; by month over two years. No other step can be chosen, so name no other in the title, and tell whoever asked for one.")),
         ("metric", metric_key().optional()),
-        ("period", period().optional()),
+        ("period", period().optional().describe("Leave it out, and the widget shows the period chosen above the dashboard or of the report (the last 30 days until one is chosen). Given, the widget keeps this one whatever is chosen.")),
         ("compare", z::boolean().optional()),
         ("breakdowns", z::array(z::string()).max(3).optional()),
         ("filter", filter().optional()),
         ("riseIsGood", z::boolean().optional()),
+        ("dateBy", counted_by().optional()),
         ("columns", z::array(z::string()).max(50).optional()),
         ("text", z::string().max(20_000).optional()),
         ("imageFileId", id().optional()),
@@ -220,6 +238,7 @@ pub fn widget_figure() -> Schema {
         ("state", figure_state()),
         ("problem", z::string().nullable()),
         ("result", metric_result().nullable()),
+        ("ignored", z::array(z::enumeration(&["ownerId", "source", "calendarId"])).optional().describe("The dashboard filters this figure's Metric cannot use, so the figure is not filtered by them.")),
         ("good", z::boolean().nullable()),
         (
             "embed",
@@ -295,10 +314,10 @@ pub fn email_address() -> Schema {
     })
 }
 
-pub fn recurrence() -> Schema {
+pub fn recurrence(time_zone: Schema) -> Schema {
     z::object([
-        ("rule", z::string().regex("^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$", None)),
-        ("timeZone", time_zone()),
+        ("rule", z::string().regex("^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$", None).describe(LAST_DAY_WORDS)),
+        ("timeZone", time_zone),
         ("startsOn", local_date()),
         ("startsAt", z::string().regex("^([01]\\d|2[0-3]):[0-5]\\d$", None).optional()),
     ])
@@ -324,7 +343,7 @@ pub fn schedule() -> Schema {
     z::object([
         ("id", id()),
         ("reportId", id()),
-        ("rule", recurrence()),
+        ("rule", recurrence(known_time_zone())),
         ("recipients", recipients()),
         ("clients", z::array(z::object([("clientId", id()), ("recipients", recipients())])).nullable()),
         ("clientIds", z::array(id()).nullable()),
@@ -339,7 +358,7 @@ pub fn touch() -> Schema {
     z::object([
         ("at", instant()),
         ("source", z::string()),
-        ("via", z::enumeration(&["visit", "form", "calendar", "call", "chat", "manual", "api", "import"])),
+        ("via", z::enumeration(&WAYS).nullable()),
         ("page", z::string().nullable()),
         ("referrer", z::string().nullable()),
         (
@@ -353,7 +372,7 @@ pub fn touch() -> Schema {
             ]),
         ),
         ("clickId", z::string().nullable()),
-        ("clickKind", z::enumeration(&["gclid", "fbclid", "msclkid", "ttclid"]).nullable()),
+        ("clickKind", z::enumeration(&CLICK_KINDS).nullable()),
         ("throughId", id().nullable()),
     ])
 }

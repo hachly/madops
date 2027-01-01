@@ -16,10 +16,6 @@ pub fn num(value: f64) -> Value {
     Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
-pub fn as_f64(value: &Value) -> Option<f64> {
-    value.as_f64()
-}
-
 pub fn iso_ms(ms: i64) -> String {
     match Utc.timestamp_millis_opt(ms) {
         chrono::LocalResult::Single(at) => iso(at),
@@ -247,4 +243,35 @@ pub fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 pub fn has(value: &Value, key: &str) -> bool {
     value.as_object().is_some_and(|map| map.contains_key(key))
+}
+
+pub fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    str_of(value, key).unwrap_or_default()
+}
+
+pub fn string_of(value: &Value, key: &str) -> Option<String> {
+    str_of(value, key).map(str::to_owned)
+}
+
+pub fn str_in<'a>(map: &'a JsonObject, key: &str) -> Option<&'a str> {
+    map.get(key).and_then(Value::as_str)
+}
+
+pub fn strings(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+pub fn strings_of(value: &Value, key: &str) -> Vec<String> {
+    strings(value.get(key))
+}
+
+pub fn list_of(value: &Value, key: &str) -> Vec<Value> {
+    value.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+pub fn object_of(value: Value) -> JsonObject {
+    match value {
+        Value::Object(map) => map,
+        _ => JsonObject::new(),
+    }
 }

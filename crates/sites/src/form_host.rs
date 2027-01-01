@@ -9,29 +9,42 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use madops_base::Platform;
+use madops_base::context::{CallResult, Ctx};
 use madops_base::db::{Param, Row};
 use madops_base::error::Error;
 use madops_base::front::{Answer, Incoming};
+use madops_base::identity::APP_HOST_ORDER;
 use madops_base::indexmap::IndexMap;
 use madops_base::js::encode_uri_component;
 use madops_base::json::{js_number, stringify};
 use madops_base::kit::Turnstile;
-use madops_base::shared::form_fields::FormField;
+use madops_base::params;
+use madops_base::runtime::CallOptions;
+use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
+use madops_base::tool::Surface;
+use madops_base::record::{Place, db_of, place_of, rows};
+use madops_base::shared::form_fields::{FieldPayment, FormField};
+use madops_base::shared::html::{figures_kept, html_language};
 use madops_base::shared::js;
+use madops_base::shared::number_format_of;
+use madops_base::shared::postal_address::countries;
+use madops_base::shared::words::{by_english, money_said, right_to_left, words, words_in};
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::business_name::form_name;
 use crate::deps::Deps;
 use crate::form_assets::{FORM_CSS, FORM_SCRIPT, FORM_WIDGET};
 use crate::format::{TOKEN_NAME, styles_file_schema, token_value_problem};
 use crate::forms::definition::{field_values, fields_of, slides_of};
+use crate::gone::{Gone, gone_page};
 use crate::jsjson::js_parse;
 use crate::serve::{Headers, headers_of, respond, with};
-
-pub(crate) fn esc(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
+use crate::store_serve::price_text;
+use crate::tools::forms::{FORM_PRICES, sold_prices};
+use crate::visitors::site::page_language;
+pub(crate) use crate::html::escaped as esc;
 
 fn json_attr(value: &Value) -> String {
     esc(&stringify(value))
@@ -50,7 +63,7 @@ fn person_field(map_to: &str) -> Option<&'static str> {
 const MOST_TILES: usize = 12;
 const LETTERS: &str = "ABCDEFGHIJKL";
 
-const ADDRESS_PARTS: [(&str, &str, &str); 4] = [("lines", "Street", "street-address"), ("city", "City", "address-level2"), ("postalCode", "Postcode", "postal-code"), ("country", "Country", "country-name")];
+const ADDRESS_PARTS: [(&str, &str, &str); 5] = [("lines", "server.form.street", "street-address"), ("city", "server.form.city", "address-level2"), ("region", "server.form.region", "address-level1"), ("postalCode", "server.form.postcode", "postal-code"), ("country", "server.form.country", "country")];
 
 pub type Prefill = IndexMap<String, String>;
 
@@ -63,12 +76,33 @@ struct Field<'a> {
     raw: &'a Value,
 }
 
-fn field_html(f: &Field<'_>, prefill: &Prefill, block_src: &dyn Fn(&str) -> String, labels_hidden: bool) -> String {
+struct Spoken<'a> {
+    language: &'a str,
+    country: Option<&'a str>,
+    prices: &'a [Value],
+}
+
+fn sold_html(label: &str, sold: &[(&str, String)]) -> String {
+    let said: Vec<String> = sold
+        .iter()
+        .map(|(name, price)| [*name, price.as_str()].into_iter().filter(|part| !part.is_empty() && !label.contains(part)).collect::<Vec<_>>().join(" · "))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if said.is_empty() { String::new() } else { format!("<p class=\"ps-help\">{}</p>", said.iter().map(|line| esc(line)).collect::<Vec<_>>().join("<br>")) }
+}
+
+fn prices_in(definition: &Value) -> Vec<String> {
+    let payments = fields_of(definition).into_iter().filter(|f| f.kind == "payment").filter_map(|f| f.payment);
+    payments.flat_map(|p| p.price_ids.into_iter().flatten().chain(p.extra.map(|e| e.price_id))).collect()
+}
+
+fn field_html(spoken: &Spoken<'_>, f: &Field<'_>, prefill: &Prefill, block_src: &dyn Fn(&str) -> String, labels_hidden: bool) -> String {
+    let Spoken { language, country, prices } = *spoken;
     let field = f.field;
     let id = format!("f-{}", esc(&field.key));
     let hint = if labels_hidden { format!(" placeholder=\"{}\"", esc(&field.label)) } else { String::new() };
     let key = esc(&field.key);
-    let required_field = field.required == Some(true);
+    let required_field = field.required == Some(true) && !matches!(field.kind.as_str(), "calculated" | "content");
     let star = if required_field { "<span class=\"ps-req\" aria-hidden=\"true\"> *</span>" } else { "" };
     let label = format!("<label class=\"ps-label\" for=\"{id}\">{}{star}</label>", esc(&field.label));
     let required = if required_field { " required" } else { "" };
@@ -131,8 +165,9 @@ fn field_html(f: &Field<'_>, prefill: &Prefill, block_src: &dyn Fn(&str) -> Stri
                     .collect();
                 return boxed(&format!("<legend class=\"ps-label\">{}{star}</legend><div class=\"ps-options\">{tiles}</div>", esc(&field.label)), " ps-choice", "fieldset");
             }
-            let help = field.consent.as_ref().map(|c| format!("<p class=\"ps-help\">{}</p>", esc(&c.wording))).unwrap_or_default();
-            boxed(&format!("<div class=\"ps-check\"><input type=\"checkbox\" id=\"{id}\" name=\"{key}\"><label for=\"{id}\">{}{star}</label></div>{help}", esc(&field.label)), " ps-tick", "div")
+            let help = field.consent.as_ref().map(|c| format!("<label class=\"ps-help\" for=\"{id}\">{}</label>", esc(&c.wording))).unwrap_or_default();
+            let ticked = if field.consent.as_ref().is_some_and(|c| c.checked_by_default == Some(true)) { " checked" } else { "" };
+            boxed(&format!("<div class=\"ps-check\"><input type=\"checkbox\" id=\"{id}\" name=\"{key}\"{ticked}><label for=\"{id}\">{}{star}</label></div>{help}", esc(&field.label)), " ps-tick", "div")
         }
         "hidden" => {
             let from = field.prefill_from.as_deref().unwrap_or(&field.key);
@@ -142,27 +177,78 @@ fn field_html(f: &Field<'_>, prefill: &Prefill, block_src: &dyn Fn(&str) -> Stri
             if let Some(donation) = field.payment.as_ref().and_then(|p| p.donation.as_ref()) {
                 return boxed(
                     &format!(
-                        "{label}<input class=\"ps-input\" type=\"number\" id=\"{id}\" name=\"{key}\" min=\"{}\" step=\"0.01\" inputmode=\"decimal\" data-currency=\"{}\"{required}>",
+                        "{label}<input class=\"ps-input\" type=\"number\" id=\"{id}\" name=\"{key}\" min=\"{}\" step=\"0.01\" inputmode=\"decimal\" data-currency=\"{}\"{required}><p class=\"ps-help\">{}</p>",
                         js_number(donation.minimum.amount_micros as f64 / 1e6),
-                        esc(&donation.minimum.currency)
+                        esc(&donation.minimum.currency),
+                        esc(&words(language, "server.form.atLeast", &[("amount", &money_said(language, donation.minimum.amount_micros, &donation.minimum.currency))]))
                     ),
                     "",
                     "div",
                 );
             }
-            boxed(&format!("<div class=\"ps-check\"><input type=\"checkbox\" id=\"{id}\" name=\"{key}\"{required}><label for=\"{id}\">{}{star}</label></div>", esc(&field.label)), " ps-tick", "div")
+            let at_price = |id: &String| prices.iter().find(|p| p["id"] == id.as_str()).map(|p| (p["name"].as_str().unwrap_or(""), price_text(language, p)));
+            let picks_one = field.payment.as_ref().is_some_and(FieldPayment::picks_one);
+            let own: Vec<(&str, String)> = match field.payment.as_ref() {
+                Some(FieldPayment { price_ids: Some(ids), .. }) if !ids.is_empty() => ids.iter().filter_map(at_price).collect(),
+                Some(FieldPayment { amount: Some(amount), .. }) => vec![("", money_said(language, amount.amount_micros, &amount.currency))],
+                _ => Vec::new(),
+            };
+            let own = sold_html(&field.label, &own);
+            let extra = field.payment.as_ref().and_then(|p| p.extra.as_ref().zip(p.price_ids.as_ref())).map_or_else(String::new, |(extra, sold)| {
+                format!(
+                    "<div class=\"ps-check\"><input type=\"checkbox\" id=\"{id}-extra\" data-extra=\"{key}\" value=\"{}\"><label for=\"{id}-extra\">{}</label></div>{}",
+                    esc(&sold.iter().chain([&extra.price_id]).cloned().collect::<Vec<_>>().join(",")),
+                    esc(&extra.label),
+                    sold_html(&extra.label, &at_price(&extra.price_id).into_iter().collect::<Vec<_>>())
+                )
+            });
+            if picks_one {
+                let offered = field.payment.iter().flat_map(|p| p.price_ids.iter().flatten()).filter_map(|id| at_price(id).map(|(name, price)| (id, name, price)));
+                let tiles: String = offered
+                    .map(|(price_id, name, price)| {
+                        format!(
+                            "<label class=\"ps-option\"><input type=\"radio\" name=\"{key}\" value=\"{}\" data-price=\"1\"><span class=\"ps-option-text\">{}</span><span class=\"ps-option-price\">{}</span></label>",
+                            esc(price_id),
+                            esc(name),
+                            esc(&price)
+                        )
+                    })
+                    .collect();
+                return boxed(&format!("<legend class=\"ps-label\">{}{star}</legend><div class=\"ps-options\">{tiles}</div>{extra}", esc(&field.label)), " ps-choice", "fieldset");
+            }
+            boxed(&format!("<div class=\"ps-check\"><input type=\"checkbox\" id=\"{id}\" name=\"{key}\"{required}><label for=\"{id}\">{}{star}</label></div>{own}{extra}", esc(&field.label)), " ps-tick", "div")
         }
         "address" => {
-            let parts: String = ADDRESS_PARTS.iter().map(|(part, label, auto)| format!("<input class=\"ps-input\" name=\"address.{part}\" aria-label=\"{label}\" placeholder=\"{label}\" autocomplete=\"{auto}\">")).collect();
+            let parts: String = ADDRESS_PARTS
+                .iter()
+                .filter(|(part, ..)| *part != "region" || country == Some("US"))
+                .map(|(part, key, auto)| {
+                    let label = esc(&words_in(language, country, key, &[]));
+                    if *part != "country" {
+                        return format!("<input class=\"ps-input\" name=\"address.{part}\" aria-label=\"{label}\" placeholder=\"{label}\" autocomplete=\"{auto}\">");
+                    }
+                    let options: String = countries().iter().map(|(code, name)| format!("<option value=\"{code}\"{}>{}</option>", if country == Some(code) { " selected" } else { "" }, esc(name))).collect();
+                    format!("<select class=\"ps-input\" name=\"address.{part}\" aria-label=\"{label}\" autocomplete=\"{auto}\"><option value=\"\">{label}</option>{options}</select>")
+                })
+                .collect();
             boxed(&format!("<legend class=\"ps-label\">{}{star}</legend><div class=\"ps-address\" id=\"{id}\" data-address=\"{key}\">{parts}</div>", esc(&field.label)), "", "fieldset")
+        }
+        "file" => {
+            let ask = if labels_hidden { format!("{}{star}", esc(&field.label)) } else { esc(&words(language, "server.form.addFile", &[])) };
+            boxed(
+                &format!("{label}<ul class=\"ps-files\" hidden></ul><label class=\"ps-add\"><input type=\"file\" id=\"{id}\" data-files=\"{key}\" accept=\"image/*,application/pdf\" multiple><span>{ask}</span></label>"),
+                " ps-file",
+                "div",
+            )
         }
         "calculated" => boxed(&format!("{label}<output class=\"ps-output\" id=\"{id}\" name=\"{key}\"></output>"), "", "div"),
         kind => {
+            let dotted = kind == "number" && number_format_of(country).group == ".";
             let type_ = match kind {
                 "email" => "email",
                 "phone" => "tel",
                 "date" => "date",
-                "number" => "number",
+                "number" if !dotted => "number",
                 _ => "text",
             };
             let map_to = field.map_to.as_ref().and_then(Option::as_deref).unwrap_or("");
@@ -179,7 +265,8 @@ fn field_html(f: &Field<'_>, prefill: &Prefill, block_src: &dyn Fn(&str) -> Stri
             }
             let person = person_field(map_to).map(|p| format!(" data-person=\"{p}\"")).unwrap_or_default();
             let decimal = if type_ == "number" { " inputmode=\"decimal\"" } else { "" };
-            boxed(&format!("{label}<input class=\"ps-input\" type=\"{type_}\" id=\"{id}\" name=\"{key}\"{hint}{auto}{decimal}{person}{required}>"), "", "div")
+            let dotted = if dotted { format!(" inputmode=\"decimal\" data-decimal=\"{}\"", esc(&words(language, "server.answer.number", &[("label", &field.label)]))) } else { String::new() };
+            boxed(&format!("{label}<input class=\"ps-input\" type=\"{type_}\" id=\"{id}\" name=\"{key}\"{hint}{auto}{decimal}{dotted}{person}{required}>"), "", "div")
         }
     }
 }
@@ -227,12 +314,13 @@ fn screens_of<'a>(definition: &Value, kind: &str, fields: &'a [FormField], raw: 
     screens.into_iter().map(|fields| Screen { fields, slide: None, jumps: Value::Array(Vec::new()) }).collect()
 }
 
-fn form_body(definition: &Value, kind: &str, prefill: &Prefill, scripted: bool, block_src: &dyn Fn(&str) -> String) -> String {
+fn form_body(spoken: &Spoken<'_>, definition: &Value, kind: &str, prefill: &Prefill, scripted: bool, block_src: &dyn Fn(&str) -> String) -> String {
+    let language = spoken.language;
     let fields = fields_of(definition);
     let raw = field_values(definition);
     let screens: Vec<Screen<'_>> = screens_of(definition, kind, &fields, raw).into_iter().filter(|s| !s.fields.is_empty()).collect();
     let paged = scripted && screens.len() > 1;
-    let hidden: String = fields.iter().zip(raw.iter()).filter(|(f, _)| f.kind == "hidden").map(|(field, raw)| field_html(&Field { field, raw }, prefill, block_src, false)).collect();
+    let hidden: String = fields.iter().zip(raw.iter()).filter(|(f, _)| f.kind == "hidden").map(|(field, raw)| field_html(spoken, &Field { field, raw }, prefill, block_src, false)).collect();
     let labels_hidden = definition.get("design").and_then(|d| d.get("labels")).and_then(Value::as_str) == Some("hidden");
     let shown: String = screens
         .iter()
@@ -244,17 +332,18 @@ fn form_body(definition: &Value, kind: &str, prefill: &Prefill, scripted: bool, 
                 s.slide.as_ref().map(|id| format!(" data-slide=\"{}\"", esc(id))).unwrap_or_default(),
                 if jumps { format!(" data-jumps=\"{}\"", json_attr(&s.jumps)) } else { String::new() },
                 if paged && i > 0 { " hidden" } else { "" },
-                s.fields.iter().map(|f| field_html(f, prefill, block_src, labels_hidden)).collect::<String>()
+                s.fields.iter().map(|f| field_html(spoken, f, prefill, block_src, labels_hidden)).collect::<String>()
             )
         })
         .collect();
-    let submit = definition.get("submitText").and_then(Value::as_str).unwrap_or("Send");
-    format!("{hidden}{shown}<div class=\"ps-actions\"><button type=\"button\" class=\"ps-back\" hidden>Back</button><button type=\"submit\">{}</button></div>", esc(submit))
+    let submit = definition.get("submitText").and_then(Value::as_str).filter(|t| *t != "Send").map_or_else(|| words(language, "server.form.send", &[]), str::to_owned);
+    let back = esc(&words(language, "server.form.back", &[]));
+    format!("{hidden}{shown}<div class=\"ps-actions\"><button type=\"button\" class=\"ps-back\" hidden>{back}</button><button type=\"submit\">{}</button></div>", esc(&submit))
 }
 
 const FORM_TYPES: [&str; 3] = ["form", "survey", "quiz"];
 
-fn tokens_of(text: Option<&str>) -> Map<String, Value> {
+pub fn tokens_of(text: Option<&str>) -> Map<String, Value> {
     let Some(text) = text else { return Map::new() };
     let Ok(parsed) = js_parse(text) else { return Map::new() };
     match styles_file_schema().parse(&parsed) {
@@ -263,7 +352,7 @@ fn tokens_of(text: Option<&str>) -> Map<String, Value> {
     }
 }
 
-fn token_vars(tokens: &Map<String, Value>) -> String {
+pub(crate) fn token_vars(tokens: &Map<String, Value>) -> String {
     let vars: Vec<String> = tokens
         .iter()
         .filter_map(|(name, value)| {
@@ -289,6 +378,56 @@ fn preview_mac(key: &[u8], id: &str, until: i64) -> String {
     mac.update(format!("sites.form-preview:{id}:{until}").as_bytes());
     let text = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
     text[..32].to_owned()
+}
+
+static PREVIEWED_FORM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9a-f-]{36})\?site=[a-z0-9]*&amp;ps-editing=1").unwrap_or_else(|_| unreachable!()));
+
+pub fn with_draft_forms(key: &[u8], html: &str, until: i64) -> String {
+    PREVIEWED_FORM.replace_all(html, |found: &regex::Captures<'_>| format!("{}&amp;preview={until}.{}", &found[0], preview_mac(key, &found[1], until))).into_owned()
+}
+
+pub async fn canvas_forms(ctx: &Ctx, styles: Option<&str>, ids: &[String]) -> Result<Map<String, Value>, Error> {
+    if ids.is_empty() {
+        return Ok(Map::new());
+    }
+    let place = place_of(&ctx.tenant)?;
+    let found = rows(
+        db_of(ctx)?,
+        "SELECT f.id, f.name, f.kind, f.draft AS definition, (SELECT c.country FROM public.client_settings c WHERE c.sub_account_id = f.sub_account_id AND c.account_id = f.account_id) AS country
+           FROM sites_forms f JOIN sites_projects p ON p.sub_account_id = f.sub_account_id AND p.account_id = f.account_id AND p.id = f.project_id
+          WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id::text = ANY ($3::text[]) AND p.deleted_at IS NULL",
+        params![&place.sub_account_id, &place.account_id, ids.to_vec()],
+    )
+    .await?;
+    let prefill = Prefill::new();
+    let mut pages = Map::new();
+    for form in &found {
+        let (id, name, kind, definition) = (form.string("id"), form.string("name"), form.string("kind"), form.value("definition"));
+        let prices = sold_prices(ctx, &prices_in(&definition)).await?;
+        let html = form_page(&FormPage {
+            id: &id,
+            name: &name,
+            business: None,
+            language: "en",
+            kind: &kind,
+            definition: Some(&definition),
+            open: true,
+            tokens: tokens_of(styles),
+            country: form.str("country").as_deref(),
+            api: None,
+            framed: true,
+            bare: true,
+            preview: true,
+            editing: true,
+            turnstile: false,
+            paid: false,
+            prefill: &prefill,
+            prices: &prices,
+            blocks: &|_| String::new(),
+        });
+        pages.insert(id, Value::String(html));
+    }
+    Ok(pages)
 }
 
 pub fn form_preview_url(deps: &Deps, id: &str) -> Result<String, Error> {
@@ -363,7 +502,7 @@ fn page_policy(api: Option<&str>, own: &str, turnstile: bool) -> String {
     let widget = if turnstile { format!(" {} https://challenges.cloudflare.com", *WIDGET_HASH) } else { String::new() };
     let frame = if turnstile { " https://challenges.cloudflare.com" } else { "" };
     format!(
-        "default-src 'none'; script-src {}{widget}; style-src 'unsafe-inline'; img-src https: data:; font-src https: data:; connect-src {}; frame-src {own}{frame}; form-action 'none'; base-uri 'none'; object-src 'none'",
+        "default-src 'none'; script-src {}{widget}; style-src 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; connect-src {}; frame-src {own}{frame}; form-action 'none'; base-uri 'none'; object-src 'none'",
         *SCRIPT_HASH,
         api.unwrap_or("'none'")
     )
@@ -390,11 +529,12 @@ async fn system_rows(platform: &Platform, sql: &'static str, args: Vec<Param>) -
     platform.database.system(move |db| async move { Ok(db.query(sql, &args).await?) }).await
 }
 
-const FORM_SQL: &str = "SELECT f.name, f.kind, p.settings->'formHosts' AS form_hosts, CASE WHEN $2 THEN f.draft ELSE f.live END AS live, f.open OR $2 AS open, f.sub_account_id, f.account_id, v.files->>'styles.json' AS styles, t.tokens AS theme
+const FORM_SQL: &str = "SELECT f.name, f.kind, (SELECT btrim(s.name) FROM public.sub_accounts s WHERE s.id = f.sub_account_id AND s.account_id = f.account_id) AS business, p.settings->'formHosts' AS form_hosts, CASE WHEN $2 AND NOT ($3 AND f.live IS NOT NULL) THEN f.draft ELSE f.live END AS live, f.open OR ($2 AND NOT ($3 AND f.live IS NOT NULL)) AS open, f.live IS NOT NULL AS published, f.sub_account_id, f.account_id, v.files->>'styles.json' AS styles, t.tokens AS theme,
+                  (SELECT c.country FROM public.client_settings c WHERE c.sub_account_id = f.sub_account_id AND c.account_id = f.account_id) AS country
            FROM sites_forms f
            JOIN sites_projects p ON p.sub_account_id = f.sub_account_id AND p.account_id = f.account_id AND p.id = f.project_id
            LEFT JOIN sites_versions v ON v.sub_account_id = p.sub_account_id AND v.account_id = p.account_id AND v.project_id = p.id AND v.version = p.draft_version
-           LEFT JOIN sites_form_themes t ON t.sub_account_id = f.sub_account_id AND t.account_id = f.account_id AND t.id::text = (CASE WHEN $2 THEN f.draft ELSE f.live END)->>'themeId' AND t.deleted_at IS NULL
+           LEFT JOIN sites_form_themes t ON t.sub_account_id = f.sub_account_id AND t.account_id = f.account_id AND t.id::text = (CASE WHEN $2 AND NOT ($3 AND f.live IS NOT NULL) THEN f.draft ELSE f.live END)->>'themeId' AND t.deleted_at IS NULL
           WHERE f.id = $1 AND p.deleted_at IS NULL AND p.purged_at IS NULL AND tenancy.sub_account_live(f.account_id, f.sub_account_id)
             AND NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended)";
 
@@ -403,9 +543,115 @@ const SITE_SQL: &str = "SELECT v.files->>'styles.json' AS styles FROM sites_proj
                   WHERE p.site_key = $1 AND p.sub_account_id = $2 AND p.account_id = $3 AND p.live IS NOT NULL AND p.deleted_at IS NULL AND p.purged_at IS NULL AND NOT (p.type = ANY ($4::text[]))
                     AND NOT EXISTS (SELECT 1 FROM sites_suspensions m WHERE m.site_key = p.site_key AND m.suspended)";
 
-const API_SQL: &str = "SELECT h.host FROM public.sub_accounts s
+static API_SQL: LazyLock<String> = LazyLock::new(|| format!("SELECT h.host FROM public.sub_accounts s
              JOIN identity.hosts h ON h.account_id = s.account_id AND h.brand_id = s.brand_id AND h.kind = 'app' AND h.removed_at IS NULL
-            WHERE s.id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL ORDER BY h.created_at, h.host LIMIT 1";
+            WHERE s.id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL ORDER BY {APP_HOST_ORDER} LIMIT 1"));
+
+pub struct FormPage<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub business: Option<&'a str>,
+    pub language: &'a str,
+    pub kind: &'a str,
+    pub definition: Option<&'a Value>,
+    pub open: bool,
+    pub tokens: Map<String, Value>,
+    pub country: Option<&'a str>,
+    pub api: Option<&'a str>,
+    pub framed: bool,
+    pub bare: bool,
+    pub preview: bool,
+    pub editing: bool,
+    pub turnstile: bool,
+    pub paid: bool,
+    pub prefill: &'a Prefill,
+    pub prices: &'a [Value],
+    pub blocks: &'a dyn Fn(&str) -> String,
+}
+
+pub fn form_page(page: &FormPage<'_>) -> String {
+    let FormPage { id, name, business, language, kind, definition: live, open, tokens, country, api, framed, bare, preview, editing, turnstile, paid, prefill, prices, blocks } = page;
+    let (framed, scripted) = (*framed, api.is_some());
+    let design = live.and_then(|l| l.get("design")).filter(|d| !d.is_null());
+    let mut tokens = tokens.clone();
+    if let Some(Value::Object(own)) = design.and_then(|d| d.get("tokens")) {
+        for (k, v) in own {
+            tokens.insert(k.clone(), v.clone());
+        }
+    }
+    let say = |key: &str| esc(&words(language, key, &[]));
+    let status = |text: &str| format!("<div class=\"ps-closed\"><p role=\"status\">{text}</p></div>");
+    let fields_raw;
+    let paged = match live {
+        Some(l) if scripted => {
+            fields_raw = fields_of(l);
+            screens_of(l, kind, &fields_raw, field_values(l)).iter().filter(|s| !s.fields.is_empty()).count() > 1
+        }
+        _ => false,
+    };
+    let after = |key: &str| live.and_then(|l| l["after"][key].as_str());
+    let body = if *paid {
+        format!("<div class=\"ps-done\"><p role=\"status\">{}</p></div>", after("message").map_or_else(|| say("server.form.paidThanks"), esc))
+    } else {
+        match live {
+            None if *editing => status("Publish this form in Forms to take answers here."),
+            None => status(&say("server.form.closed")),
+            Some(l) if !open => status(&l.get("closedMessage").and_then(Value::as_str).map_or_else(|| say("server.form.closed"), esc)),
+            Some(l) => {
+                let mut spoken = by_english(language, "form");
+                let lacks = |country| words_in("en", country, "server.form.taxAddress", &[]);
+                if spoken.is_empty() && lacks(*country) != lacks(None) {
+                    spoken.insert(lacks(None), Value::from(lacks(*country)));
+                }
+                let spoken = if spoken.is_empty() { String::new() } else { format!(" data-words=\"{}\"", json_attr(&Value::Object(spoken))) };
+                let css = l.get("css").and_then(Value::as_str).filter(|c| !c.is_empty()).map(|c| format!("<style>{}</style>", c.replace('<', ""))).unwrap_or_default();
+                format!(
+                    "{}<form data-form=\"{id}\" data-kind=\"{}\"{}{}{}{}{}{spoken} novalidate>{}{}</form><p id=\"ps-status\" role=\"status\" aria-live=\"polite\"></p>{css}{}{}",
+                    if paged { "<div class=\"ps-progress\" aria-hidden=\"true\"><span></span></div>" } else { "" },
+                    esc(kind),
+                    if paged { " data-paged" } else { "" },
+                    if *preview { " data-preview" } else { "" },
+                    api.map(|a| format!(" data-api=\"{}\"", esc(a))).unwrap_or_default(),
+                    after("message").map(|m| format!(" data-done=\"{}\"", esc(m))).unwrap_or_default(),
+                    after("url").map(|u| format!(" data-next=\"{}\"", esc(u))).unwrap_or_default(),
+                    form_body(&Spoken { language, country: *country, prices }, l, kind, prefill, scripted, blocks),
+                    if *turnstile { "<div id=\"ps-visitor-check\"></div>" } else { "" },
+                    if *turnstile { format!("<script type=\"module\">{FORM_WIDGET}</script>") } else { String::new() },
+                    if scripted { format!("<script>{FORM_SCRIPT}</script>") } else { String::new() }
+                )
+            }
+        }
+    };
+    let design_text = |key: &str| design.and_then(|d| d.get(key));
+    let title = match design_text("title") {
+        Some(Value::Null) => String::new(),
+        Some(Value::String(t)) => format!("<h1 class=\"ps-title\">{}</h1>", esc(t)),
+        _ => format!("<h1 class=\"ps-title\">{}</h1>", esc(name)),
+    };
+    let cover = match design_text("cover").and_then(Value::as_str) {
+        Some(cover) if !framed => format!("<img class=\"ps-cover\" src=\"{}\" alt=\"\">", esc(cover)),
+        _ => String::new(),
+    };
+    let logo = design_text("logo").and_then(Value::as_str).map(|l| format!("<img class=\"ps-logo\" src=\"{}\" alt=\"\">", esc(l))).unwrap_or_default();
+    let intro = design_text("intro").and_then(Value::as_str).filter(|i| !i.is_empty()).map(|i| format!("<p class=\"ps-intro\">{}</p>", esc(i))).unwrap_or_default();
+    let business = business.filter(|b| !b.is_empty() && !framed && logo.is_empty()).map(|b| format!("<p class=\"ps-from\">{}</p>", esc(b))).unwrap_or_default();
+    let head_html = format!("{cover}{logo}{business}{title}{intro}");
+    let design_tokens = design_text("tokens");
+    let own = design_tokens.is_some_and(|t| t.get("colour.background").is_some() || t.get("colour.text").is_some());
+    let classes: Vec<&str> = [if framed { "ps-framed" } else { "" }, if framed && *bare && !own { "ps-bare" } else { "" }, if design_text("card") == Some(&Value::Bool(false)) { "ps-plain" } else { "" }]
+        .into_iter()
+        .filter(|c| !c.is_empty())
+        .collect();
+    let class_attr = if classes.is_empty() { String::new() } else { format!(" class=\"{}\"", classes.join(" ")) };
+    let html = format!(
+        "<!doctype html><html {}{class_attr}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{}</title><style>{}{FORM_CSS}{}</style></head><body><main class=\"ps-page\"><div class=\"ps-card\">{head_html}{body}</div></main></body></html>",
+        html_language(language),
+        esc(name),
+        token_vars(&tokens),
+        design_css(design, framed)
+    );
+    figures_kept(right_to_left(language), html)
+}
 
 impl FormHost {
     pub fn new(platform: Platform, deps: Arc<Deps>) -> Self {
@@ -432,7 +678,10 @@ impl FormHost {
     pub async fn fetch(&self, request: Incoming) -> Answer {
         match self.serve(&request).await {
             Ok(answer) => answer,
-            Err(_) => crate::serve::thrown(),
+            Err(error) => {
+                eprintln!("sites: form host failed: {error}");
+                crate::serve::thrown()
+            }
         }
     }
 
@@ -458,14 +707,21 @@ impl FormHost {
             Ok(key) => preview_holds(&key, &id, preview_param.as_deref(), self.deps.now()),
             Err(_) => false,
         };
-        let found = system_rows(&self.platform, FORM_SQL, vec![Param::from(id.as_str()), Param::from(preview)]).await?;
-        let Some(form) = found.first() else { return Ok(missing()) };
+        let on_page = preview && param("ps-editing").as_deref() == Some("1");
+        let found = system_rows(&self.platform, FORM_SQL, vec![Param::from(id.as_str()), Param::from(preview), Param::from(on_page)]).await?;
+        let Some(form) = found.first() else {
+            if post || block.is_some() {
+                return Ok(missing());
+            }
+            return gone_page(&self.deps, Gone::Form, &id, &headers, head).await;
+        };
+        let preview = preview && !(on_page && form.bool("published").unwrap_or(false));
         let preview_query = if preview { format!("?preview={}", encode_uri_component(preview_param.as_deref().unwrap_or(""))) } else { String::new() };
         let live = form.value("live");
         let live = (!live.is_null()).then_some(live);
         let open = form.bool("open").unwrap_or(false);
         let kind = form.string("kind");
-        let name = form.string("name");
+        let name = form_name(&form.string("name"));
         if let Some((_, key)) = &block {
             let field = if open { live.as_ref().and_then(|l| fields_of(l).into_iter().find(|f| f.kind == "content" && &f.key == key)) } else { None };
             let Some(html) = field.and_then(|f| f.html).filter(|h| !js::trim(h).is_empty()) else { return Ok(missing()) };
@@ -482,8 +738,7 @@ impl FormHost {
             Some(key) => system_rows(&self.platform, SITE_SQL, vec![Param::from(key), Param::from(sub_account.as_str()), Param::from(account.as_str()), Param::array(&FORM_TYPES)]).await?.into_iter().next(),
             None => None,
         };
-        let design = live.as_ref().and_then(|l| l.get("design")).filter(|d| !d.is_null()).cloned();
-        let mut tokens = match &site {
+        let tokens = match &site {
             Some(site) => tokens_of(site.str("styles").as_deref()),
             None => {
                 let mut own = tokens_of(form.str("styles").as_deref());
@@ -495,87 +750,60 @@ impl FormHost {
                 own
             }
         };
-        if let Some(Value::Object(own)) = design.as_ref().and_then(|d| d.get("tokens")) {
-            for (k, v) in own {
-                tokens.insert(k.clone(), v.clone());
-            }
-        }
-        let api = system_rows(&self.platform, API_SQL, vec![Param::from(sub_account.as_str()), Param::from(account.as_str())]).await?.first().and_then(|r| r.str("host"));
+        let api = system_rows(&self.platform, &API_SQL, vec![Param::from(sub_account.as_str()), Param::from(account.as_str())]).await?.first().and_then(|r| r.str("host"));
         let api_origin = api.map(|host| format!("{}://{host}", self.scheme));
         if post {
             let (Some(api), Some(live)) = (api_origin.as_deref(), live.as_ref()) else { return Ok(missing()) };
             return Ok(crate::forms::html::submit(&self.platform, request, &id, api, live, &form.value("form_hosts")).await);
         }
-        let paid = param("paid").as_deref() == Some("1");
         let editing = param("ps-editing").as_deref() == Some("1");
+        let paid = param("paid").as_deref() == Some("1");
+        if let Some(url) = live.as_ref().and_then(|l| l["after"]["url"].as_str()).filter(|_| paid).and_then(|url| madops_base::url::Url::parse(url).ok()) {
+            return Ok(respond(303, &with(&headers, &[("location", url.as_str())]), None));
+        }
         let mut prefill = params;
         if let Some(page) = request.header("referer").filter(|p| !p.is_empty())
             && let Some(url) = crate::url::parse(&page)
         {
             prefill.extend(url.params);
         }
-        let framed = !preview && (site_key.is_some() || request.header("sec-fetch-dest").as_deref() == Some("iframe"));
-        let status = |words: &str| format!("<div class=\"ps-closed\"><p role=\"status\">{words}</p></div>");
-        let scripted = api_origin.is_some();
-        let turnstile = scripted && live.is_some() && open && !preview && !paid && self.platform.seams.find::<dyn Turnstile>().is_some();
-        let fields_raw;
-        let paged = match &live {
-            Some(l) if scripted => {
-                fields_raw = fields_of(l);
-                screens_of(l, &kind, &fields_raw, field_values(l)).iter().filter(|s| !s.fields.is_empty()).count() > 1
-            }
-            _ => false,
+        let turnstile = api_origin.is_some() && live.is_some() && open && !preview && !paid && self.platform.seams.find::<dyn Turnstile>().is_some();
+        let language = {
+            let (place, page) = (Place::new(sub_account.clone(), account.clone()), prefill.get("lang").cloned());
+            self.platform.database.system(move |db| async move { page_language(&db, &place, page.as_deref()).await }).await?
         };
-        let block_src = |key: &str| format!("{}{}{id}/block/{key}{preview_query}", self.origin, self.pathname);
-        let body = if paid {
-            "<div class=\"ps-done\"><p role=\"status\">Thank you. Your payment was received and your answers were sent.</p></div>".to_owned()
-        } else {
-            match &live {
-                None => status(if editing { "Publish this form in Forms to take answers here." } else { "This form is closed." }),
-                Some(l) if !open => status(&esc(l.get("closedMessage").and_then(Value::as_str).unwrap_or("This form is closed."))),
-                Some(l) => {
-                    let css = l.get("css").and_then(Value::as_str).filter(|c| !c.is_empty()).map(|c| format!("<style>{}</style>", c.replace('<', ""))).unwrap_or_default();
-                    format!(
-                        "{}<form data-form=\"{id}\" data-kind=\"{}\"{}{}{} novalidate>{}{}</form><p id=\"ps-status\" role=\"status\" aria-live=\"polite\"></p>{css}{}{}",
-                        if paged { "<div class=\"ps-progress\" aria-hidden=\"true\"><span></span></div>" } else { "" },
-                        esc(&kind),
-                        if paged { " data-paged" } else { "" },
-                        if preview { " data-preview" } else { "" },
-                        api_origin.as_ref().map(|a| format!(" data-api=\"{}\"", esc(a))).unwrap_or_default(),
-                        form_body(l, &kind, &prefill, scripted, &block_src),
-                        if turnstile { "<div id=\"ps-visitor-check\"></div>" } else { "" },
-                        if turnstile { format!("<script type=\"module\">{FORM_WIDGET}</script>") } else { String::new() },
-                        if scripted { format!("<script>{FORM_SCRIPT}</script>") } else { String::new() }
-                    )
+        let business = form.str("business");
+        let prices = match live.as_ref().filter(|_| open && !paid).map(prices_in).filter(|ids| !ids.is_empty()) {
+            Some(ids) => {
+                let tenant = TenantContext::new(account.clone(), Some(sub_account.clone()), Principal::new(PrincipalKind::System, "sites.forms"), 1);
+                match self.platform.runtime().run(FORM_PRICES, json!({ "priceIds": ids }), CallOptions::new(tenant, Surface::Workflow)).await {
+                    CallResult::Ok { data, .. } => data["prices"].as_array().cloned().unwrap_or_default(),
+                    CallResult::Err(_) => Vec::new(),
                 }
             }
+            None => Vec::new(),
         };
-        let design_text = |key: &str| design.as_ref().and_then(|d| d.get(key));
-        let title = match design_text("title") {
-            Some(Value::Null) => String::new(),
-            Some(Value::String(t)) => format!("<h1 class=\"ps-title\">{}</h1>", esc(t)),
-            _ => format!("<h1 class=\"ps-title\">{}</h1>", esc(&name)),
-        };
-        let cover = match design_text("cover").and_then(Value::as_str) {
-            Some(cover) if !framed => format!("<img class=\"ps-cover\" src=\"{}\" alt=\"\">", esc(cover)),
-            _ => String::new(),
-        };
-        let logo = design_text("logo").and_then(Value::as_str).map(|l| format!("<img class=\"ps-logo\" src=\"{}\" alt=\"\">", esc(l))).unwrap_or_default();
-        let intro = design_text("intro").and_then(Value::as_str).filter(|i| !i.is_empty()).map(|i| format!("<p class=\"ps-intro\">{}</p>", esc(i))).unwrap_or_default();
-        let head_html = format!("{cover}{logo}{title}{intro}");
-        let design_tokens = design_text("tokens");
-        let own = design_tokens.is_some_and(|t| t.get("colour.background").is_some() || t.get("colour.text").is_some());
-        let classes: Vec<&str> = [if framed { "ps-framed" } else { "" }, if framed && own { "ps-own" } else { "" }, if design_text("card") == Some(&Value::Bool(false)) { "ps-plain" } else { "" }]
-            .into_iter()
-            .filter(|c| !c.is_empty())
-            .collect();
-        let class_attr = if classes.is_empty() { String::new() } else { format!(" class=\"{}\"", classes.join(" ")) };
-        let html = format!(
-            "<!doctype html><html lang=\"en\"{class_attr}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{}</title><style>{}{FORM_CSS}{}</style></head><body><main class=\"ps-page\"><div class=\"ps-card\">{head_html}{body}</div></main></body></html>",
-            esc(&name),
-            token_vars(&tokens),
-            design_css(design.as_ref(), framed)
-        );
+        let html = form_page(&FormPage {
+            id: &id,
+            name: &name,
+            business: business.as_deref(),
+            language,
+            kind: &kind,
+            definition: live.as_ref(),
+            open,
+            tokens,
+            country: form.str("country").as_deref(),
+            api: api_origin.as_deref(),
+            framed: site_key.is_some() || !preview && request.header("sec-fetch-dest").as_deref() == Some("iframe"),
+            bare: site.is_some(),
+            preview,
+            editing,
+            turnstile,
+            paid,
+            prefill: &prefill,
+            prices: &prices,
+            blocks: &|key: &str| format!("{}{}{id}/block/{key}{preview_query}", self.origin, self.pathname),
+        });
         let policy = page_policy(api_origin.as_deref(), &self.origin, turnstile);
         let reply = with(&headers, &[("content-type", "text/html; charset=utf-8"), ("content-security-policy", policy.as_str())]);
         Ok(respond(200, &reply, (!head).then(|| html.into_bytes())))

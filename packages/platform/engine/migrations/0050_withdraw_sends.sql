@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, which the release before does not call
 CREATE FUNCTION engine.withdraw_sends(p_module text, p_ids uuid[]) RETURNS SETOF uuid
   LANGUAGE sql
   SECURITY DEFINER

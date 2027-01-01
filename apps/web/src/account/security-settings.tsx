@@ -3,10 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Notice, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { KeyRound, ShieldCheck, Smartphone } from 'lucide-react';
+import { KeyRound, LockKeyhole, ShieldCheck, Smartphone } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useBootSession } from '../api/boot.ts';
 import type { ToolCallError } from '../api/tools.ts';
+import { visitorClient } from '../api/visitor.ts';
 import { passkeysAvailable, registerPasskey } from '../api/webauthn.ts';
 import { useApp } from '../app-context.tsx';
 import { SectionHeader } from '../settings/access.tsx';
@@ -39,6 +41,8 @@ export function SecuritySection() {
   const [asking, setAsking] = useState<Method | null>(null);
   const [code, setCode] = useState('');
   const [shown, setShown] = useState<Enrolled | null>(null);
+  const [proving, setProving] = useState<{ secret: string; setUp: string } | null>(null);
+  const [appCode, setAppCode] = useState('');
   const [removing, setRemoving] = useState<Factor | null>(null);
   const [busy, setBusy] = useState(false);
   const methodName = (method: Method) => t(`security.method.${method}`);
@@ -56,6 +60,22 @@ export function SecuritySection() {
         passkey = { passkeyId: started.passkeyId, credential };
       }
       const { data } = await api.change('auth.mfa.enrol', { method, ...(proof === null ? {} : { proof }), ...(passkey === null ? {} : { passkey }) });
+      if (data.setUp !== null && data.secret !== null) {
+        setAppCode('');
+        setProving({ secret: data.secret, setUp: data.setUp });
+        return null;
+      }
+      api.cache.invalidate(LIST);
+      setShown(data);
+      return null;
+    } catch (caught) {
+      return errorOf(caught);
+    }
+  };
+
+  const prove = async (setUp: string): Promise<ToolCallError | null> => {
+    try {
+      const { data } = await api.change('auth.mfa.enrol', { method: 'authenticator', setUp, code: appCode.trim() });
       api.cache.invalidate(LIST);
       setShown(data);
       return null;
@@ -137,6 +157,7 @@ export function SecuritySection() {
                   <EmptyState icon={ShieldCheck} title={t('security.empty')} />
                 )}
               </SettingsCard>
+              <PasswordCard />
             </>
           );
         }}
@@ -157,6 +178,26 @@ export function SecuritySection() {
           <FieldRow label={t('security.code')} htmlFor="security-proof-code" error={error?.fieldMessage('proof') ?? null}>
             <Input id="security-proof-code" autoFocus autoComplete="one-time-code" inputMode="text" value={code} onChange={(e) => setCode(e.target.value)} />
           </FieldRow>
+        )}
+      </FormDialog>
+
+      <FormDialog
+        open={proving !== null}
+        onClose={() => setProving(null)}
+        testId="security-app"
+        title={t('security.newTitle', { method: methodName('authenticator') })}
+        submit={t('signIn.verify')}
+        disabled={!/^\d{6}$/.test(appCode.trim())}
+        fields={['code']}
+        onSubmit={async () => (proving === null ? null : prove(proving.setUp))}
+      >
+        {(error) => (
+          <>
+            {proving ? <AppKey secret={proving.secret} /> : null}
+            <FieldRow label={t('signIn.setUpCodeHelp')} htmlFor="security-app-code" error={error?.fieldMessage('code') ?? null}>
+              <Input id="security-app-code" autoFocus autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={appCode} onChange={(e) => setAppCode(e.target.value)} />
+            </FieldRow>
+          </>
         )}
       </FormDialog>
 
@@ -230,25 +271,63 @@ function RemoveDialog({ factor, name, onClose, onRemoved }: { factor: Factor | n
   );
 }
 
-export function NewMethod({ enrolled }: { enrolled: Enrolled }) {
+function PasswordCard() {
+  const { t } = useApp();
+  const user = useBootSession().data?.user;
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  if (!user?.email) return null;
+  const email = user.email;
+  const send = async () => {
+    setBusy(true);
+    try {
+      await visitorClient(null).call('auth.password-reset.request', { email });
+      setSent(true);
+    } catch (caught) {
+      toast({ message: errorOf(caught).message, tone: 'danger' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SettingsCard
+      title={t('security.password')}
+      aside={
+        <Button variant="secondary" disabled={busy || sent} onClick={() => void send()} data-testid="security-change-password">
+          <Icon icon={LockKeyhole} size="sm" />
+          {t('security.changePassword')}
+        </Button>
+      }
+      data-testid="security-password"
+    >
+      {sent ? <Notice tone="success" title={t('signIn.reset.sent')} description={t('security.passwordSent', { email })} data-testid="security-password-sent" /> : null}
+    </SettingsCard>
+  );
+}
+
+function AppKey({ secret }: { secret: string }) {
   const { t, brand } = useApp();
-  const link = enrolled.secret === null ? null : `otpauth://totp/${encodeURIComponent(brand.name)}?secret=${encodeURIComponent(enrolled.secret)}&issuer=${encodeURIComponent(brand.name)}`;
+  return (
+    <>
+      <p className="text-body text-text-secondary">{t('signIn.setUpScan')}</p>
+      <div className="flex flex-col gap-1">
+        <span className="text-small-medium text-text-secondary">{t('signIn.setUpKey')}</span>
+        <code className="break-all rounded-md border border-border bg-surface-subtle px-2 py-1 text-body text-text" data-testid="security-secret">
+          {secret.replace(/(.{4})/g, '$1 ').trim()}
+        </code>
+        <a href={`otpauth://totp/${encodeURIComponent(brand.name)}?secret=${encodeURIComponent(secret)}&issuer=${encodeURIComponent(brand.name)}`} className="text-small text-text-accent underline">
+          {t('signIn.setUpOpenApp')}
+        </a>
+      </div>
+    </>
+  );
+}
+
+export function NewMethod({ enrolled }: { enrolled: Enrolled }) {
+  const { t } = useApp();
   return (
     <div className="flex flex-col gap-3">
-      {enrolled.secret !== null && link !== null ? (
-        <>
-          <p className="text-body text-text-secondary">{t('signIn.setUpScan')}</p>
-          <div className="flex flex-col gap-1">
-            <span className="text-small-medium text-text-secondary">{t('signIn.setUpKey')}</span>
-            <code className="break-all rounded-md border border-border bg-surface-subtle px-2 py-1 text-body text-text" data-testid="security-secret">
-              {enrolled.secret.replace(/(.{4})/g, '$1 ').trim()}
-            </code>
-            <a href={link} className="text-small text-text-accent underline">
-              {t('signIn.setUpOpenApp')}
-            </a>
-          </div>
-        </>
-      ) : null}
       {enrolled.recoveryCodes.length > 0 ? (
         <div className="flex flex-col gap-1">
           <span className="text-small-medium text-text-secondary">{t('signIn.recoveryCodes')}</span>

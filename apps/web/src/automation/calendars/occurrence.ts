@@ -30,7 +30,7 @@ export const MOVE_SCOPES: readonly SeriesScope[] = ['this', 'following', 'all'];
 
 export const CANCEL_SCOPES: readonly SeriesScope[] = ['this', 'following', 'all'];
 
-export function offeredStatuses(names: readonly string[], b: { start: string; occurrenceDate?: string | null | undefined }, now = Date.now()): string[] {
-  if (!b.occurrenceDate || Date.parse(b.start) <= now) return [...names];
+export function offeredStatuses(names: readonly string[], b: { start: string; occurrenceDate?: string | null | undefined }): string[] {
+  if (!b.occurrenceDate || Date.parse(b.start) <= Date.now()) return [...names];
   return names.filter((n) => !OUTCOMES.has(n.toLowerCase()));
 }

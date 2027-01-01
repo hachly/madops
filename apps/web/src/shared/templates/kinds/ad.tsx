@@ -9,9 +9,9 @@ import { useMemo } from 'react';
 import { useApi, useToolQuery } from '../../../api/api-context.tsx';
 import type { ToolOutput } from '../../../api/tools.generated.ts';
 import { useApp } from '../../../app-context.tsx';
-import type { MessageKey } from '../../../i18n/translator.ts';
 import { useAct } from '../../act.tsx';
 import type { TemplateContext, TemplateExtras } from '../registry.ts';
+import { useObjectiveLabel } from '../../../marketing/ads/common.tsx';
 
 type AdTemplate = ToolOutput<'ad-templates.list'>['templates'][number];
 
@@ -57,7 +57,7 @@ const hostOf = (link: string | null): string | null => {
   }
 };
 
-export function AdMock({ creative, pageName, compact = false }: { creative: Creative | null; pageName: string; compact?: boolean }) {
+export function AdMock({ creative, pageName }: { creative: Creative | null; pageName: string }) {
   const { t } = useApp();
   return (
     <div className="flex flex-col bg-surface text-start" aria-hidden>
@@ -70,7 +70,7 @@ export function AdMock({ creative, pageName, compact = false }: { creative: Crea
       </div>
       {creative?.text ? (
         <div className="px-2.5 pb-2">
-          <p className={compact ? 'line-clamp-1 text-small text-text' : 'line-clamp-3 text-small text-text'}>{creative.text}</p>
+          <p className="line-clamp-3 text-small text-text">{creative.text}</p>
         </div>
       ) : null}
       {creative?.mediaUrl ? (
@@ -91,19 +91,10 @@ export function AdMock({ creative, pageName, compact = false }: { creative: Crea
   );
 }
 
-function useObjectiveWords(): (objective: string) => string {
-  const { t } = useApp();
-  return (objective) => {
-    const key = `ads.objective.${objective}` as MessageKey;
-    const words = t(key);
-    return words === key ? objective : words;
-  };
-}
-
 export function useAdExtras(enabled: boolean, context: TemplateContext): TemplateExtras | null {
   const { t, format } = useApp();
   const act = useAct();
-  const objectiveWords = useObjectiveWords();
+  const objectiveWords = useObjectiveLabel();
   const { cache } = useApi();
   const list = useToolQuery('ad-templates.list', enabled ? {} : null);
   const data = list.data;

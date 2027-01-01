@@ -9,8 +9,8 @@ use madops_base::context::{Ctx, NestedCallOptions};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::json::stringify;
 use madops_base::record::{
-    MergeLookup, MergeSpot, Place, canonical_merge_field, contact_merge_field, contact_phone_country, contact_phone_field, db_of, merge_fields_in, merge_key,
-    merge_text, not_found, phone_at, sender_merge_field, sender_merge_values,
+    MergeLookup, MergeSpot, MergeWords, Place, canonical_merge_field, contact_merge_field, contact_merge_text, contact_phone_field, db_of, merge_fields_in, merge_key,
+    merge_text, not_found, put_owner, sender_merge_field, sender_merge_values,
 };
 use madops_base::seams::pages::{FieldValue, Fill, FillSpot};
 use madops_base::shared::js;
@@ -68,7 +68,7 @@ pub struct Reader {
     records: HashMap<&'static str, Value>,
     defs: HashMap<&'static str, Vec<Value>>,
     sender: MergeLookup,
-    country: Option<String>,
+    words: MergeWords,
     given: HashMap<String, String>,
     data: Value,
 }
@@ -104,10 +104,13 @@ pub async fn reader_for(ctx: &Ctx, place: &Place, document: &Value, input: &Valu
             }
         }
     }
+    if let Some(contact) = records.get_mut("contact") {
+        put_owner(db, place, &fields, contact).await?;
+    }
     let sender = sender_merge_values(ctx, db, place, Some(&fields)).await?;
-    let country = if records.contains_key("contact") { contact_phone_country(db, place, &fields).await? } else { None };
+    let words = if records.is_empty() { MergeWords::default() } else { MergeWords::load(db, place, &records.values().collect::<Vec<_>>()).await? };
     let given = input["values"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((canonical_merge_field(k), v.as_str()?.to_owned()))).collect();
-    Ok(Reader { records, defs, sender, country, given, data: input["data"].clone() })
+    Ok(Reader { records, defs, sender, words, given, data: input["data"].clone() })
 }
 
 struct Found {
@@ -129,10 +132,11 @@ impl Reader {
         if kind == "contact"
             && let Some(spec) = contact_merge_field(field)
         {
-            return Some(Found { label: label(&key), value: (spec.read)(record?.as_object()?), field_type: None });
+            return Some(Found { label: label(&key), value: (spec.read)(record?.as_object()?), field_type: Some(spec.type_().to_owned()) });
         }
         if standard(kind, &key) {
-            return Some(Found { label: label(&key), value: record?[&key].clone(), field_type: None });
+            let type_ = if key == "phone" { "phone" } else { "text" };
+            return Some(Found { label: label(&key), value: record?[&key].clone(), field_type: Some(type_.to_owned()) });
         }
         let def = self.definition(kind, name)?;
         let value = record.map_or(Value::Null, |r| r["fields"][def["key"].as_str().unwrap_or_default()].clone());
@@ -167,7 +171,7 @@ impl Reader {
                 (found.map_or_else(|| label(&merge_key(name)), |f| f.label), direct.clone())
             } else {
                 let found = found?;
-                (found.label, merge_text(&found.value, found.field_type.as_deref())?)
+                (found.label, self.words.say(&found.value, found.field_type.as_deref())?)
             }
         } else if ns == "data" {
             (label(rest.and_then(|s| s.rsplit('.').next()).unwrap_or("value")), self.data_at(rest)?)
@@ -184,22 +188,18 @@ impl Fill for Reader {
             return Some(direct.clone());
         }
         let (ns, rest) = parts(field);
-        let spot = MergeSpot { in_query: spot.in_query, in_link: spot.in_link, as_data: spot.as_data };
+        let spot = MergeSpot { in_query: spot.in_query, in_link: spot.in_link, as_data: spot.as_data, ..MergeSpot::default() };
         if let Some(kind) = kind_of(&ns) {
             let found = self.record_value(kind, field, rest.unwrap_or_default())?;
-            if kind == "contact"
-                && self.country.is_some()
-                && let Some(phone) = found.value.as_str()
-                && contact_phone_field(field)
-            {
-                return Some(phone_at(phone, Some(&spot), self.country.as_deref()));
+            if kind == "contact" && contact_phone_field(field) {
+                return self.words.contact_text(field, &found.value, Some(&spot));
             }
-            return merge_text(&found.value, found.field_type.as_deref());
+            return if spot.is_raw() { merge_text(&found.value, found.field_type.as_deref()) } else { self.words.say(&found.value, found.field_type.as_deref()) };
         }
         if ns == "data" {
             return self.data_at(rest);
         }
-        (self.sender)(field, Some(&spot))
+        (self.sender)(field, Some(&spot)).or_else(|| contact_merge_text(self.records.get("contact"), field, Some(&spot), Some(&self.words)).flatten())
     }
 
     fn known(&self, field: &str) -> bool {

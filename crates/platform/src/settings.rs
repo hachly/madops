@@ -6,7 +6,8 @@ use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::kit::{linked_copy, override_copy_edited};
-use madops_base::record::country::place_country;
+use madops_base::record::country::{account_zone, place_country};
+use madops_base::record::running_ads::PLAN_END_SETTING;
 use madops_base::record::{Place, db_of, forbidden};
 use madops_base::seams::copying::setting_id as copied_setting_id;
 use madops_base::shared::wall_clock::{DateOrder, date_order_of};
@@ -37,11 +38,12 @@ macro_rules! def {
 }
 
 fn tracking_default() -> Value {
-    json!({ "opens": false, "clicks": false, "marketingOpens": true, "marketingClicks": true, "callRecording": false, "transcription": false, "emailRules": [] })
+    json!({ "opens": false, "clicks": false, "marketingOpens": true, "marketingClicks": true, "callRecording": false, "transcription": false, "emailAddress": true, "marketingUnsubscribe": true, "bulkUnsubscribe": false, "emailRules": [] })
 }
 
 pub static SETTINGS: &[SettingDef] = &[
     def!(GEMINI_SEARCH_SETTING, "Allow Gemini web search", ["Google Search", "grounding", "AI web search"], "account", "Agency Settings > Privacy", "settings", every: true, default: Some(|| json!(false)), layered: false),
+    def!(PLAN_END_SETTING, "Pause a client's ads when its Client plan ends", ["unpaid clients", "suspended clients", "running ads"], "account", "Agency > Client plans", "settings", every: false, default: Some(|| json!("keep")), layered: false),
     def!("general.time-zone", "Time zone", ["timezone", "clock", "local time"], "sub-account", "Settings > General", "settings", every: true, default: Some(|| json!("UTC")), layered: false),
     def!("general.date-format", "Date format", ["dates", "day month year"], "sub-account", "Settings > General", "settings", every: false, default: Some(|| json!("month-day-year")), layered: false),
     def!("general.number-format", "Number format", ["decimal", "thousands separator"], "sub-account", "Settings > General", "settings", every: false, default: Some(|| json!("en")), layered: false),
@@ -63,7 +65,7 @@ pub static SETTINGS: &[SettingDef] = &[
     def!("send-limit", "Send limit", ["assistant sending", "agent sends", "recipient limit"], "sub-account", "Settings > AI > Send limit", "settings", every: false, default: Some(|| json!("off")), layered: false),
     def!("notifications.defaults", "Notification defaults", ["notifications", "alerts", "email notifications"], "sub-account", "Settings > Notifications", "settings", every: false, default: None, layered: true),
     def!("retention", "Data retention", ["privacy", "keep data", "delete old data"], "sub-account", "Settings > Privacy > Retention", "settings", every: false, default: None, layered: false),
-    def!("tracking", "Open and click tracking", ["call recording", "transcription", "email tracking"], "sub-account", "Settings > Privacy > Tracking", "settings", every: false, default: Some(tracking_default), layered: true),
+    def!("tracking", "Open and click tracking", ["call recording", "transcription", "email tracking", "email footer", "business address in emails", "unsubscribe link"], "sub-account", "Settings > Privacy > Tracking", "settings", every: false, default: Some(tracking_default), layered: true),
     def!("erasure-requests", "Erasure requests", ["delete my data", "right to be forgotten", "gdpr"], "sub-account", "Settings > Privacy > Requests", "settings", every: false, default: None, layered: false),
     def!("wallet", "Wallet", ["credits", "balance", "billing", "top up"], "sub-account", "Settings > Billing > Wallet", "billing", every: false, default: None, layered: false),
     def!("two-factor", "Two-factor sign-in", ["2fa", "mfa", "security", "authenticator"], "account", "Settings > Security", "settings", every: false, default: None, layered: false),
@@ -76,13 +78,12 @@ pub fn setting_def(key: &str) -> Option<&'static SettingDef> {
 }
 
 impl SettingDef {
-    /// None when the setting has no default.
     pub fn default_value(&self) -> Option<Value> {
         self.default.map(|make| make())
     }
 }
 
-pub const GENERAL_SETTINGS: [&str; 5] = ["general.time-zone", "general.date-format", "general.number-format", "general.language", "general.business-name"];
+pub const GENERAL_SETTINGS: [&str; 6] = ["general.time-zone", "general.date-format", "general.number-format", "general.language", "general.business-name", PLAN_END_SETTING];
 
 pub const SETTING_KIND: &str = "setting";
 
@@ -96,19 +97,6 @@ pub struct SettingRead {
     pub source: &'static str,
     pub locked: bool,
     pub sources: Option<Map<String, Value>>,
-}
-
-impl SettingRead {
-    pub fn to_json(&self) -> Value {
-        let mut out = Map::new();
-        out.insert("value".into(), self.value.clone());
-        out.insert("source".into(), json!(self.source));
-        out.insert("locked".into(), json!(self.locked));
-        if let Some(sources) = &self.sources {
-            out.insert("sources".into(), Value::Object(sources.clone()));
-        }
-        Value::Object(out)
-    }
 }
 
 fn account_of(account_id: &str) -> FindOptions<'_> {
@@ -134,8 +122,7 @@ pub struct AccountZone;
 #[async_trait::async_trait]
 impl madops_base::seams::declared::platform::AccountTimeZone for AccountZone {
     async fn of(&self, db: &Db, account_id: &str) -> Result<String, Error> {
-        let read = read_setting(db, account_id, None, "general.time-zone").await?;
-        Ok(read.value.as_str().filter(|s| !s.is_empty()).unwrap_or("UTC").to_owned())
+        account_zone(db, account_id).await
     }
 }
 

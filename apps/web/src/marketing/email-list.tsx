@@ -12,7 +12,7 @@ import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ReadState, useAct } from '../money/common.tsx';
-import { ApprovalBadge, StatusBadge, useZone, useZonedFormat } from './common.tsx';
+import { ApprovalBadge, EmailStatusBadge, useZone, useZonedFormat } from './common.tsx';
 import { EMAIL_STATUS_FILTERS, type EmailStatusFilter } from './search.ts';
 import { CAMPAIGN_READS } from './types.ts';
 
@@ -184,7 +184,7 @@ export function EmailCampaignList({ subAccountId, search, set, onCalendar }: { s
                       </TableCell>
                       <TableCell>
                         <span className="flex flex-wrap items-center gap-1">
-                          <StatusBadge status={item.status} />
+                          <EmailStatusBadge item={item} />
                           {item.status !== 'waiting-approval' ? <ApprovalBadge approval={item.approval} /> : null}
                         </span>
                       </TableCell>

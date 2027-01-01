@@ -220,6 +220,16 @@ fn business_row(event: &BusinessEventInput, sub: Option<String>) -> Value {
     })
 }
 
+pub fn called_reason(tools: &[String]) -> Option<String> {
+    (!tools.is_empty()).then(|| format!("Called {}.", tools.join(", ")))
+}
+
+pub fn called_in(reason: Option<&str>) -> Vec<String> {
+    let named = reason.and_then(|r| r.strip_prefix("Called ")?.strip_suffix('.')).unwrap_or_default();
+    let names: Vec<String> = named.split(", ").map(str::to_owned).collect();
+    if names.iter().any(|name| name.is_empty() || name.contains(char::is_whitespace)) { Vec::new() } else { names }
+}
+
 async fn continue_entry(
     db: &Db,
     tenant: &TenantContext,
@@ -233,14 +243,8 @@ async fn continue_entry(
     if entered.is_none() {
         return Err(action_error(format!("{}: an entry is continued inside a tenant transaction", action.action)));
     }
-    let called: Vec<String> = action
-        .reason
-        .as_deref()
-        .and_then(|r| r.strip_prefix("Called ").and_then(|r| r.strip_suffix('.')))
-        .map(|list| list.split(", ").map(str::to_owned).collect())
-        .unwrap_or_default();
     let mut names = vec![action.action.clone()];
-    names.extend(called);
+    names.extend(called_in(action.reason.as_deref()));
     let row = db.query_opt("SELECT outbox_continue_entry($1::uuid, $2::text[]) AS last", params![entry_id, names]).await?;
     let last = usize::try_from(row.and_then(|r| r.i64("last")).unwrap_or(0)).unwrap_or(0);
     let needs = needed_of(action);
@@ -288,6 +292,18 @@ async fn insert_events(db: &Db, tenant: &TenantContext, entry_id: &str, rows: &[
         )
         .await?;
     }
+    Ok(())
+}
+
+pub async fn append_notices(db: &Db, account_id: &str, sub_account_id: Option<&str>, kind: &str, ids: &[String]) -> Result<(), Error> {
+    let Some(sub_account_id) = sub_account_id.filter(|_| !ids.is_empty()) else { return Ok(()) };
+    db.mark_changed();
+    db.execute(
+        "INSERT INTO outbox_events (event_id, account_id, sub_account_id, kind, record_kind, record_id, record_version)
+     SELECT gen_random_uuid(), $1, $2, 'change', $3, x.id, 0 FROM unnest($4::uuid[]) AS x(id)",
+        params![account_id, sub_account_id, kind, Param::array(ids)],
+    )
+    .await?;
     Ok(())
 }
 

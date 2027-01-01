@@ -17,6 +17,7 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").expect("invisible pattern"));
 const MAX_LENGTH: usize = 320;
+pub const MAX_EMAIL_HTML: i32 = 500_000;
 
 pub fn normalise_email(raw: &str) -> Option<String> {
     let visible = INVISIBLE.replace_all(raw, "");
@@ -129,6 +130,40 @@ pub struct SenderAuthentication {
     pub dmarc: Option<EmailVerdict>,
 }
 
+pub fn sender_authentication(header: &str, from: &str) -> Option<SenderAuthentication> {
+    static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)").unwrap());
+    static METHOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*(spf|dkim|dmarc)\s*=\s*([a-z]+)").unwrap());
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:smtp\.mailfrom|header\.d|header\.i|header\.from)\s*=\s*([^\s;]+)").unwrap());
+    let domain = from.rsplit_once('@')?.1;
+    let mut judged = false;
+    let mut found = SenderAuthentication::default();
+    for part in COMMENT.replace_all(header, " ").split(';') {
+        let Some(result) = METHOD.captures(part) else { continue };
+        let method = result[1].to_ascii_lowercase();
+        judged |= method == "dmarc" && ["pass", "fail"].iter().any(|said| result[2].eq_ignore_ascii_case(said));
+        let field = match method.as_str() {
+            "spf" => &mut found.spf,
+            "dkim" => &mut found.dkim,
+            _ => &mut found.dmarc,
+        };
+        if *field == Some(EmailVerdict::Pass) {
+            continue;
+        }
+        let named = NAMED.captures(part).map(|m| m[1].to_lowercase()).unwrap_or_default();
+        let of = named.rsplit('@').next().unwrap_or_default();
+        let aligned = of == domain || if method == "dmarc" { of.is_empty() } else { of.strip_suffix(domain).is_some_and(|p| p.ends_with('.')) };
+        if result[2].eq_ignore_ascii_case("pass") && aligned {
+            *field = Some(EmailVerdict::Pass);
+        } else if result[2].eq_ignore_ascii_case("fail") {
+            *field = Some(EmailVerdict::Fail);
+        }
+    }
+    if !judged && [found.spf, found.dkim].contains(&Some(EmailVerdict::Pass)) {
+        found.dmarc = Some(EmailVerdict::Pass);
+    }
+    (found != SenderAuthentication::default()).then_some(found)
+}
+
 pub fn sender_proven(found: Option<&SenderAuthentication>) -> bool {
     let Some(f) = found else { return false };
     f.dmarc == Some(EmailVerdict::Pass) || (f.dmarc != Some(EmailVerdict::Fail) && f.spf == Some(EmailVerdict::Pass) && f.dkim == Some(EmailVerdict::Pass))
@@ -151,6 +186,10 @@ pub fn sent_by_machine(headers: &[Header]) -> bool {
             _ => false,
         }
     })
+}
+
+pub fn sent_by_person(headers: &[Header]) -> bool {
+    !sent_by_machine(headers) && !headers.iter().any(|h| matches!(js::trim(&h.name).to_lowercase().as_str(), "list-unsubscribe" | "list-id") && !js::trim(&h.value).is_empty())
 }
 
 pub const AUTO_GENERATED: (&str, &str) = ("Auto-Submitted", "auto-generated");

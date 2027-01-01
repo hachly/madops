@@ -3,35 +3,39 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Card, Dialog, DialogContent, Icon, Input, Label, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tag, Textarea, cn } from '@mados/ui';
+import { sameValue } from '@mados/shared';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, CalendarClock, ExternalLink, ImagePlus, LayoutTemplate, Repeat, RotateCcw, Save, Send, Share2, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { DateTimeInput } from '../shared/date-input.tsx';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { fromZonedInput, toZonedInput } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { MediaPicker } from '../money/media-picker.tsx';
 import { ReadState, errorOf, useAct } from '../money/common.tsx';
+import { useDraft, useFormKey, withServer } from '../shared/drafts.ts';
 import { SaveAsTemplateDialog } from '../shared/templates/save-as-template.tsx';
 import { WriteWithAi, textareaAdapter } from '../shared/write-with-ai.tsx';
 import { CustomValuePicker, FilledPreview, useFilled } from './post-values.tsx';
 import { fieldById } from '../money/email/write-adapters.ts';
 import { ModulePage } from '../pages/module-page.tsx';
-import { ApprovalBadge, ApprovalCard, ApprovalRequired, StatusBadge, useZone, useZonedFormat } from './common.tsx';
+import { ApprovalBadge, ApprovalCard, ApprovalRequired, StatusBadge, useZone, useZonedFormat, instantOf, localDay } from './common.tsx';
 import { PostPreview, type PreviewAccount } from './post-preview.tsx';
-import { CAMPAIGN_READS, NOT_GONE, type PostMedia, type SocialPost } from './types.ts';
+import { CAMPAIGN_READS, type PostMedia, type SocialPost } from './types.ts';
 import { type PostSearch } from './search.ts';
 import { mediaInput, optionsOf, tailoredWords, versionsInput, type Options } from './post-versions.ts';
 import { PostSettings, type SettingsAccount } from './post-settings.tsx';
+import { LinkField } from '../shared/link-field.tsx';
 
 const SERIES_OPEN: readonly string[] = ['draft', 'scheduled', 'waiting-approval'];
 
 export function PostScreen() {
   const { subAccountId, postId } = useParams({ strict: false });
   const api = useOptionalApi();
+  const { key, becomes } = useFormKey(`${String(subAccountId)}:${String(postId)}`);
   if (!api || !subAccountId || !postId) return <ModulePage module="marketing" />;
-  return <Post key={`${subAccountId}:${postId}`} subAccountId={subAccountId} postId={postId} />;
+  return <Post key={key} subAccountId={subAccountId} postId={postId} onMade={(id) => becomes(`${subAccountId}:${id}`)} />;
 }
 
 interface Draft {
@@ -45,14 +49,20 @@ interface Draft {
   options: Record<string, Options>;
   notes: string;
   tags: string[];
-  at: string;
+  at: string | null;
   repeat: 'none' | 'day' | 'week' | 'month' | 'year';
   repeatCount: number;
 }
 
-const emptyDraft = (at: string): Draft => ({ accountIds: [], text: '', media: [], link: '', firstComment: '', tailor: false, versions: {}, options: {}, notes: '', tags: [], at, repeat: 'none', repeatCount: 4 });
+const emptyDraft = (at: string | null): Draft => ({ accountIds: [], text: '', media: [], link: '', firstComment: '', tailor: false, versions: {}, options: {}, notes: '', tags: [], at, repeat: 'none', repeatCount: 4 });
 
-function draftOf(post: SocialPost, zone: string): Draft {
+function newDraft(kept: Draft | undefined, day: string | undefined, zone: string): Draft {
+  const at = day ? instantOf(day, '09:00', zone) : null;
+  if (!kept || sameValue({ ...kept, at: null }, emptyDraft(null))) return emptyDraft(at);
+  return day && (!kept.at || localDay(kept.at, zone) !== day) ? { ...kept, at } : kept;
+}
+
+function draftOf(post: SocialPost): Draft {
   const tailored = Object.entries(post.versions).filter(([, v]) => typeof v.text === 'string');
   return {
     accountIds: post.accountIds,
@@ -65,13 +75,13 @@ function draftOf(post: SocialPost, zone: string): Draft {
     options: optionsOf(post.versions),
     notes: post.notes,
     tags: post.tags,
-    at: post.scheduledAt ? toZonedInput(post.scheduledAt, zone) : '',
+    at: post.scheduledAt,
     repeat: 'none',
     repeatCount: 4,
   };
 }
 
-function Post({ subAccountId, postId }: { subAccountId: string; postId: string }) {
+function Post({ subAccountId, postId, onMade }: { subAccountId: string; postId: string; onMade: (id: string) => void }) {
   const { t } = useApp();
   const api = useApi();
   const navigate = useNavigate();
@@ -82,26 +92,38 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
   const post = useToolQuery('social.posts.get', isNew ? null : { id: postId });
   const accounts = useToolQuery('social-accounts.list', {});
   const networks = useToolQuery('social-accounts.networks', {});
-  const [draft, setDraft] = useState<Draft>(() => emptyDraft(search.day ? `${search.day}T09:00` : ''));
-  const [loadedVersion, setLoadedVersion] = useState<string | null>(null);
+  const kept = useDraft<Draft>('social-post-new');
+  const [draft, setDraft] = useState<Draft>(() => (isNew ? newDraft(kept.start, search.day, zone) : emptyDraft(null)));
+  const server = useRef(emptyDraft(null));
   const [problems, setProblems] = useState<{ accountId: string | null; path: string; message: string }[]>([]);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [picking, setPicking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [tagText, setTagText] = useState('');
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [scope, setScope] = useState<'this' | 'following'>('this');
 
+  const p = post.data;
+  const outside = p?.outside === true;
+  const open = isNew || p?.editableAccountIds === null;
+  const missed = p?.editableAccountIds ?? [];
+  const going = publishing && (busy || p?.status === 'scheduled');
+  const editing = open && !going;
   useEffect(() => {
-    const p = post.data;
     if (!p) return;
-    const version = `${p.id}:${p.updatedAt}`;
-    if (version !== loadedVersion) {
-      setDraft(draftOf(p, zone));
-      setLoadedVersion(version);
-    }
-  }, [post.data, zone, loadedVersion]);
+    const was = server.current;
+    const now = draftOf(p);
+    server.current = now;
+    setDraft((d) => {
+      const next = withServer(d, was, now);
+      return open ? next : { ...now, notes: next.notes, tags: next.tags, versions: next.versions, options: next.options };
+    });
+  }, [p, open]);
+  useEffect(() => {
+    if (isNew) kept.keep(draft);
+  }, [isNew, kept, draft]);
 
   const all = accounts.data?.accounts ?? [];
   const usable = all.filter((a) => a.status !== 'disconnected' || draft.accountIds.includes(a.id));
@@ -114,7 +136,6 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
   const takesComment = chosenRules.some((r) => r.firstComment);
   const showsComment = takesComment || (post.data?.firstComment ?? '') !== '';
   const skipsComment = draft.accountIds.filter((id) => ruleOf(id)?.firstComment === false);
-  const p = post.data;
   const occurrences = p?.series?.occurrences ?? [];
   const place = occurrences.findIndex((o) => o.id === p?.id);
   const later = place === -1 ? [] : occurrences.slice(place + 1).filter((o) => SERIES_OPEN.includes(o.status));
@@ -125,10 +146,9 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
     if (!a || !network || network.settings.length === 0) return [];
     return [{ id, name: a.name, networkLabel: network.label, settings: network.settings, media: [...new Set((p?.versions[id]?.media ?? draft.media).map((m) => m.kind))] }];
   });
-  const outside = p?.outside === true;
-  const open = isNew || (p !== undefined && NOT_GONE.includes(p.status) && !outside);
-  const failedTargets = p?.targets.filter((x) => x.status === 'failed') ?? [];
-  const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
+  const failedTargets = p?.targets.filter((x) => (open ? x.status === 'failed' : missed.includes(x.accountId))) ?? [];
+  const canChange = (accountId: string) => editing || (!busy && missed.includes(accountId));
+  const set = (change: Partial<Draft>) => (going ? undefined : setDraft((d) => ({ ...d, ...change })));
   const draftNow = useRef(draft);
   draftNow.current = draft;
   const textField = useRef<HTMLTextAreaElement | null>(null);
@@ -168,16 +188,16 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
   const asGoes = (words: string) => filled.get(words)?.filled ?? words;
   const counted = (words: string) => [...asGoes(words)].length;
   const previewsAsGoing = previews.map((x) => ({ ...x, text: asGoes(x.text), firstComment: x.firstComment === null ? null : asGoes(x.firstComment) }));
-  const previewAt = draft.at ? fromZonedInput(draft.at, zone) : null;
   const nameOf = (id: string) => all.find((a) => a.id === id)?.name ?? t('marketing.post.unknownAccount');
   const networkOf = (id: string) => networks.data?.networks.find((n) => n.name === all.find((a) => a.id === id)?.network)?.label ?? nameOf(id);
 
-  const loaded = p ? draftOf(p, zone) : null;
+  const loaded = p ? draftOf(p) : null;
+  const planned = isNew || p?.status === 'draft' || p?.status === 'failed';
   const input = () => {
     const versions = versionsInput({
-      accountIds: draft.accountIds,
-      words: tailoredWords(draft.accountIds, draft.tailor, draft.versions, draft.text),
-      loadedWords: loaded ? tailoredWords(loaded.accountIds, loaded.tailor, loaded.versions, loaded.text) : {},
+      accountIds: open ? draft.accountIds : missed,
+      words: open ? tailoredWords(draft.accountIds, draft.tailor, draft.versions, draft.text) : draft.versions,
+      loadedWords: !loaded ? {} : open ? tailoredWords(loaded.accountIds, loaded.tailor, loaded.versions, loaded.text) : loaded.versions,
       options: draft.options,
       loadedOptions: loaded?.options ?? {},
       stored: p?.versions ?? {},
@@ -191,6 +211,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       ...(versions === undefined ? {} : { versions }),
       notes: draft.notes,
       tags: draft.tags,
+      ...(planned && draft.at !== (loaded?.at ?? null) ? { scheduledAt: draft.at } : {}),
     };
   };
 
@@ -207,6 +228,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       ...(all.versions === undefined ? {} : { versions: all.versions }),
       ...(all.notes === p.notes ? {} : { notes: all.notes }),
       ...(same(all.tags, p.tags) ? {} : { tags: all.tags }),
+      ...(all.scheduledAt === undefined ? {} : { scheduledAt: all.scheduledAt }),
     };
   };
 
@@ -217,24 +239,33 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
 
   const save = async (): Promise<string | null> => {
     setError(null);
+    const apply = () => {
+      const { at, repeat, repeatCount } = server.current;
+      server.current = { ...draft, ...(planned ? {} : { at }), repeat, repeatCount };
+    };
     if (outside && p) {
-      const done = await act({ tool: 'social.posts.update', input: { id: p.id, notes: draft.notes, tags: draft.tags }, done: () => t('marketing.post.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
+      const done = await act({ tool: 'social.posts.update', input: { id: p.id, notes: draft.notes, tags: draft.tags }, apply, done: () => t('marketing.post.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
       return done ? p.id : null;
     }
     if (isNew) {
-      const made = await act({ tool: 'social.posts.create', input: input(), done: () => t('marketing.post.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
+      const made = await act({ tool: 'social.posts.create', input: input(), apply, done: () => t('marketing.post.saved'), refresh: [...CAMPAIGN_READS], onError: fail });
       if (!made) return null;
+      kept.clear();
       api.cache.set(`social.posts.get ${JSON.stringify({ id: made.id })}`, made);
+      onMade(made.id);
       void navigate({ to: '/s/$subAccountId/marketing/posts/$postId', params: { subAccountId, postId: made.id }, replace: true });
       return made.id;
     }
     if (!p) return null;
-    if (!open) return p.id;
+    if (!open && !changed().versions) return p.id;
+    const moved = (p.status === 'scheduled' || p.status === 'waiting-approval') && draft.at !== loaded?.at;
     const done = await act({
       tool: 'social.posts.update',
-      input: { id: p.id, ...changed(), ...(following ? { series: 'following' as const } : {}) },
+      input: { id: p.id, ...changed(), ...(moved ? { scheduledAt: draft.at } : {}), ...(following ? { series: 'following' as const } : {}) },
+      apply,
       done: (r) => (r.alsoChanged.length ? t('marketing.post.savedSeries', { count: r.alsoChanged.length }) : t('marketing.post.saved')),
       refresh: [...CAMPAIGN_READS],
+      undoable: open,
       onError: fail,
     });
     return done ? p.id : null;
@@ -253,6 +284,8 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
 
   const run = async (what: 'draft' | 'now' | 'schedule') => {
     setBusy(true);
+    setPublishing(what === 'now');
+    let published = false;
     try {
       const id = await save();
       if (!id) return;
@@ -262,18 +295,21 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       }
       if (!(await validate(id))) return;
       if (what === 'now') {
-        await act({ tool: 'social.posts.publish', input: { id }, done: (r: { note: string | null }) => r.note ?? t('marketing.post.publishing'), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail });
+        const apply = (r: { post: SocialPost }) => {
+          published = true;
+          api.cache.update<SocialPost>('social.posts.get', (held) => (held.id === id ? { ...held, ...r.post } : held));
+        };
+        await act({ tool: 'social.posts.publish', input: { id }, apply, done: (r: { note: string | null }) => r.note ?? t('marketing.post.publishing'), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail });
         return;
       }
-      const at = fromZonedInput(draft.at, zone);
-      if (!at) return;
-      if (p?.status === 'scheduled' || p?.status === 'waiting-approval') {
-        await act({ tool: 'campaigns.reschedule', input: { id, scheduledAt: at }, done: () => t('marketing.post.moved'), refresh: [...CAMPAIGN_READS], onError: fail });
-        return;
-      }
+      const { at } = draft;
+      if (!at || p?.status === 'scheduled' || p?.status === 'waiting-approval') return;
       await act({
         tool: 'social.posts.schedule',
         input: { id, at, ...(draft.repeat !== 'none' ? { repeat: { every: draft.repeat, count: draft.repeatCount } } : {}) },
+        apply: () => {
+          server.current = { ...server.current, repeat: draft.repeat, repeatCount: draft.repeatCount };
+        },
         done: (r: { note: string | null }) => r.note ?? t('marketing.post.scheduled'),
         refresh: [...CAMPAIGN_READS],
         undoable: false,
@@ -281,11 +317,17 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       });
     } finally {
       setBusy(false);
+      setPublishing(published);
     }
   };
 
-  const retry = () =>
-    void act({ tool: 'social.posts.publish', input: { id: postId, accountIds: failedTargets.map((x) => x.accountId) }, done: () => t('marketing.post.retrying'), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail });
+  const retry = async () => {
+    setBusy(true);
+    if (await save()) {
+      await act({ tool: 'social.posts.publish', input: { id: postId, accountIds: failedTargets.map((x) => x.accountId) }, done: (r: { note: string | null }) => r.note ?? t('marketing.post.retrying'), refresh: [...CAMPAIGN_READS], undoable: false, onError: fail });
+    }
+    setBusy(false);
+  };
   const remove = async (series: 'this' | 'following') => {
     const done = await act({
       tool: 'social.posts.delete',
@@ -320,7 +362,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                 </Button>
               </p>
             ) : null}
-            {(accounts.data?.groups.length ?? 0) > 0 && open ? (
+            {(accounts.data?.groups.length ?? 0) > 0 && editing ? (
               <div className="flex flex-wrap gap-1">
                 {accounts.data?.groups.map((g) => (
                   <Button key={g.id} size="sm" variant="ghost" onClick={() => set({ accountIds: [...new Set([...draft.accountIds, ...g.accountIds])] })}>
@@ -337,7 +379,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                     key={a.id}
                     type="button"
                     aria-pressed={on}
-                    disabled={!open}
+                    disabled={!editing}
                     onClick={() => toggle(a.id)}
                     className={cn('flex min-h-control items-center gap-2 rounded-md border px-2 text-body', on ? 'border-accent-border bg-accent-soft text-text' : 'border-border text-text-secondary hover:bg-hover', a.status !== 'connected' && 'border-danger')}
                     data-testid={`post-account-${a.name}`}
@@ -357,7 +399,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label htmlFor="post-text">{t('marketing.post.text')}</Label>
                 <div className="flex items-center gap-2">
-                  {open ? <CustomValuePicker onPick={insertField} /> : null}
+                  {editing ? <CustomValuePicker onPick={insertField} /> : null}
                   {maxText !== null ? (
                     <span className={cn('font-mono text-mono-small', counted(draft.text) > maxText ? 'text-danger' : 'text-text-muted')} data-testid="post-count">
                       {counted(draft.text)}/{maxText}
@@ -366,8 +408,8 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                 </div>
               </div>
               <div className="flex items-start gap-1">
-                <Textarea ref={textField} id="post-text" rows={6} className="flex-1" value={draft.text} readOnly={!open} onChange={(e) => set({ text: e.target.value })} data-testid="post-text" />
-                {open ? <WriteWithAi compact adapter={textareaAdapter(() => textField.current, () => draftNow.current.text, writeText)} example={t('marketing.post.writeAiText')} place={maxText === null ? { kind: 'social-post' } : { kind: 'social-post', maxCharacters: maxText }} testId="post-text-write-ai" /> : null}
+                <Textarea ref={textField} id="post-text" rows={6} className="flex-1" value={draft.text} readOnly={!editing} onChange={(e) => set({ text: e.target.value })} data-testid="post-text" />
+                {editing ? <WriteWithAi compact adapter={textareaAdapter(() => textField.current, () => draftNow.current.text, writeText)} example={t('marketing.post.writeAiText')} place={maxText === null ? { kind: 'social-post' } : { kind: 'social-post', maxCharacters: maxText }} testId="post-text-write-ai" /> : null}
               </div>
               <FilledPreview
                 filled={filled}
@@ -381,7 +423,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <span className="text-small-medium text-text-muted">{t('marketing.post.media')}</span>
-                {open ? (
+                {editing ? (
                   <Button size="sm" onClick={() => setPicking(true)} data-testid="post-media-add">
                     <Icon icon={ImagePlus} size="sm" />
                     {t('marketing.post.addMedia')}
@@ -393,7 +435,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                   {draft.media.map((m, i) => (
                     <li key={`${m.url}-${String(i)}`} className="relative size-20 overflow-hidden rounded-md border border-border bg-surface-subtle">
                       {m.kind === 'image' ? <img src={m.url} alt={m.name} className="size-full object-cover" /> : <span className="flex size-full items-center justify-center p-1 text-center text-small text-text-muted">{m.name}</span>}
-                      {open ? (
+                      {editing ? (
                         <button type="button" onClick={() => set({ media: draft.media.filter((_, j) => j !== i) })} aria-label={t('marketing.post.removeMedia', { name: m.name })} className="absolute end-1 top-1 rounded-sm bg-surface p-0.5 text-text-muted hover:text-text">
                           <Icon icon={X} size="xs" />
                         </button>
@@ -406,12 +448,12 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
                 <Label htmlFor="post-link">{t('marketing.post.link')}</Label>
-                <Input id="post-link" type="url" value={draft.link} readOnly={!open} onChange={(e) => set({ link: e.target.value })} placeholder={t('marketing.post.linkPlaceholder')} />
+                <LinkField id="post-link" label={t('marketing.post.link')} value={draft.link} disabled={!editing} onChange={(link) => set({ link })} placeholder={t('marketing.post.linkPlaceholder')} />
               </div>
               {showsComment ? (
                 <div className="flex flex-col gap-1">
                   <Label htmlFor="post-comment">{t('marketing.post.firstComment')}</Label>
-                  <Input id="post-comment" value={draft.firstComment} readOnly={!open} onChange={(e) => set({ firstComment: e.target.value })} />
+                  <Input id="post-comment" value={draft.firstComment} readOnly={!editing} onChange={(e) => set({ firstComment: e.target.value })} />
                   {draft.firstComment.trim() && skipsComment.length ? (
                     <p className="text-small text-text-muted" data-testid="post-comment-skips">
                       {t('marketing.post.firstCommentSkips', { count: skipsComment.length, names: skipsComment.map(nameOf).join(', ') })}
@@ -422,12 +464,12 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
             </div>
             {draft.accountIds.length > 0 ? (
               <label className="flex items-center gap-2 text-body text-text-secondary">
-                <Switch checked={draft.tailor} disabled={!open} onCheckedChange={(c) => set({ tailor: c })} data-testid="post-tailor" />
+                <Switch checked={draft.tailor} disabled={!editing} onCheckedChange={(c) => set({ tailor: c })} data-testid="post-tailor" />
                 {t('marketing.post.tailor')}
               </label>
             ) : null}
-            {draft.tailor
-              ? draft.accountIds.map((id) => {
+            {draft.tailor || missed.length
+              ? (draft.tailor ? draft.accountIds : missed).map((id) => {
                   const rules = ruleOf(id);
                   const words = draft.versions[id] ?? draft.text;
                   return (
@@ -437,8 +479,8 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                         {rules ? <span className={cn('font-mono text-mono-small', counted(words) > rules.maxText ? 'text-danger' : 'text-text-muted')}>{counted(words)}/{rules.maxText}</span> : null}
                       </div>
                       <div className="flex items-start gap-1">
-                        <Textarea id={`version-${id}`} rows={3} className="flex-1" value={words} readOnly={!open} onChange={(e) => set({ versions: { ...draft.versions, [id]: e.target.value } })} data-testid={`version-${nameOf(id)}`} />
-                        {open ? (
+                        <Textarea id={`version-${id}`} rows={3} className="flex-1" value={words} readOnly={!canChange(id)} onChange={(e) => set({ versions: { ...draft.versions, [id]: e.target.value } })} data-testid={`version-${nameOf(id)}`} />
+                        {canChange(id) ? (
                           <WriteWithAi
                             compact
                             adapter={versionAdapter(id)}
@@ -462,13 +504,13 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
             ) : null}
           </div>
         </Card>
-        {!outside ? <PostSettings accounts={settingsAccounts} options={draft.options} problems={problems} readOnly={!open} onChange={(id, next) => set({ options: { ...draft.options, [id]: next } })} /> : null}
+        {!outside ? <PostSettings accounts={settingsAccounts} options={draft.options} problems={problems} readOnly={(id) => !canChange(id)} onChange={(id, next) => set({ options: { ...draft.options, [id]: next } })} /> : null}
         {p && p.targets.length ? (
           <Card
             title={t('marketing.post.results')}
             actions={
               failedTargets.length ? (
-                <Button size="sm" onClick={retry} data-testid="post-retry">
+                <Button size="sm" disabled={busy} onClick={() => void retry()} data-testid="post-retry">
                   <Icon icon={RotateCcw} size="sm" />
                   {t('marketing.post.retry')}
                 </Button>
@@ -497,8 +539,8 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
         {!outside ? (
           <Card title={t('marketing.post.when')}>
             <div className="flex flex-col gap-2 p-3">
-              <Label htmlFor="post-at">{t('marketing.post.time', { zone })}</Label>
-              <Input id="post-at" type="datetime-local" value={draft.at} readOnly={!open} onChange={(e) => set({ at: e.target.value })} data-testid="post-at" />
+              <Label htmlFor="post-at">{t('marketing.post.time')}</Label>
+              <DateTimeInput id="post-at" zone={zone} value={draft.at} readOnly={!editing} onChange={(at) => set({ at })} data-testid="post-at" />
               {p?.series && place !== -1 ? (
                 <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-2" data-testid="post-series">
                   <p className="flex items-center gap-2 text-small text-text-secondary">
@@ -506,7 +548,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                     {t('marketing.post.series', { index: place + 1, count: occurrences.length })}
                     {later[0]?.scheduledAt ? ` · ${t('marketing.post.seriesNext', { when: zf.dateTime(new Date(later[0].scheduledAt)) })}` : ''}
                   </p>
-                  {open && later.length > 0 ? (
+                  {editing && later.length > 0 ? (
                     <>
                       <Select value={scope} onValueChange={(v) => setScope(v === 'following' ? 'following' : 'this')}>
                         <SelectTrigger aria-label={t('marketing.post.seriesScope')} data-testid="post-series-scope">
@@ -521,7 +563,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                   ) : null}
                 </div>
               ) : null}
-              {open && p?.status !== 'scheduled' && !p?.seriesId ? (
+              {editing && p?.status !== 'scheduled' && !p?.seriesId ? (
                 <div className="flex items-center gap-2">
                   <Select value={draft.repeat} onValueChange={(v) => set({ repeat: v as Draft['repeat'] })}>
                     <SelectTrigger className="flex-1" aria-label={t('marketing.post.repeat')}>
@@ -543,11 +585,11 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
             </div>
           </Card>
         ) : null}
-        {!outside ? <PostPreview accounts={previewsAsGoing} link={draft.link} when={previewAt ? zf.dateTime(new Date(previewAt)) : null} /> : null}
+        {!outside ? <PostPreview accounts={previewsAsGoing} link={draft.link} when={draft.at ? zf.dateTime(new Date(draft.at)) : null} /> : null}
         {p && !isNew ? <ApprovalCard campaignId={p.id} request={p.approvalRequest} contentVersion={p.contentVersion} open={open} beforeAsk={async () => (await save()) !== null} /> : null}
         <Card title={t('marketing.post.notes')}>
           <div className="flex flex-col gap-2 p-3">
-            <Textarea aria-label={t('marketing.post.notes')} rows={3} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} data-testid="post-notes" />
+            <Textarea aria-label={t('marketing.post.notes')} rows={3} value={draft.notes} readOnly={going} onChange={(e) => set({ notes: e.target.value })} data-testid="post-notes" />
             <div className="flex flex-wrap gap-1">
               {draft.tags.map((tag) => (
                 <Tag key={tag} removeLabel={t('marketing.post.removeTag', { tag })} onRemove={() => set({ tags: draft.tags.filter((x) => x !== tag) })}>
@@ -600,18 +642,18 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
               </Button>
             ) : null}
             {open || outside ? (
-              <Button disabled={busy} onClick={() => void run('draft')} data-testid="post-save">
+              <Button disabled={busy || going} onClick={() => void run('draft')} data-testid="post-save">
                 <Icon icon={Save} size="sm" />
                 {outside ? t('marketing.post.saveNotes') : t('marketing.post.saveDraft')}
               </Button>
             ) : null}
             {open ? (
               <>
-                <Button disabled={busy || draft.accountIds.length === 0} onClick={() => void run('now')} data-testid="post-now">
+                <Button disabled={busy || going || draft.accountIds.length === 0} onClick={() => void run('now')} data-testid="post-now">
                   <Icon icon={Send} size="sm" />
                   {t('marketing.post.now')}
                 </Button>
-                <Button variant="primary" disabled={busy || draft.accountIds.length === 0 || !draft.at} onClick={() => void run('schedule')} data-testid="post-schedule">
+                <Button variant="primary" disabled={busy || going || draft.accountIds.length === 0 || !draft.at} onClick={() => void run('schedule')} data-testid="post-schedule">
                   <Icon icon={CalendarClock} size="sm" />
                   {p?.status === 'scheduled' || p?.status === 'waiting-approval' ? t('marketing.post.move') : t('marketing.post.schedule')}
                 </Button>
@@ -620,7 +662,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
           </>
         }
       />
-      {isNew ? (
+      {isNew || p ? (
         body
       ) : (
         <ReadState query={post} empty={() => false} icon={Share2} emptyTitle="" testId="post">
@@ -645,7 +687,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       >
       </SaveAsTemplateDialog>
       <Dialog open={deleting} onOpenChange={setDeleting}>
-        <DialogContent title={t('marketing.post.delete')} {...(p && !NOT_GONE.includes(p.status) ? { description: t('marketing.post.deletePublished') } : {})} closeLabel={t('shell.close')}>
+        <DialogContent title={t('marketing.post.delete')} {...(p && !open ? { description: t('marketing.post.deletePublished') } : {})} closeLabel={t('shell.close')}>
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setDeleting(false)}>
               {t('records.cancel')}

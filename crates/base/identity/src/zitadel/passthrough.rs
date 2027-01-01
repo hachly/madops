@@ -24,7 +24,7 @@ use super::instances::urlencoding_component;
 use super::mcp_clients::{MCP_CALLBACK_PATH, MCP_REGISTER_PATH, McpClients, SignInStart, redirect_matches};
 use crate::authenticate::js_decode;
 use crate::crypto::{node_base64, random_b64url, same_bytes, sha256_hex};
-use crate::jwt::decode_jwt;
+use crate::jwt::{decode_jwt, token_session};
 use crate::request::Request;
 
 pub const SIGN_IN_PATHS: &[&str] = &["/.well-known/openid-configuration", "/oauth/v2/*", "/oidc/v1/*", "/idps/callback"];
@@ -534,14 +534,16 @@ impl SignInPassThrough {
             return Ok(Some(oauth_error(401, "invalid_client", "the client is not known here; sign in again", &[])));
         };
         let grant = form.get("grant_type").unwrap_or("").to_owned();
+        let mut approved = None;
         if grant == "authorization_code" {
             if form.get("code_verifier").is_none_or(str::is_empty) {
                 return Ok(Some(oauth_error(400, "invalid_grant", "the code_verifier is missing", &[])));
             }
             let redeemed = mcp.redeem(host, &client.client_id, form.get("redirect_uri").unwrap_or(""), form.get("code").unwrap_or("")).await?;
-            if !redeemed {
+            let Some(redeemed) = redeemed else {
                 return Ok(Some(oauth_error(400, "invalid_grant", "the code was not given to this client at this redirect_uri, or is used or old; sign in again", &[])));
-            }
+            };
+            approved = redeemed.grant_id;
             form.set("redirect_uri", &format!("https://{host}{MCP_CALLBACK_PATH}"));
         } else if grant != "refresh_token" {
             return Ok(Some(oauth_error(400, "unsupported_grant_type", "authorization_code or refresh_token", &[])));
@@ -553,7 +555,14 @@ impl SignInPassThrough {
         form.delete("resource");
         form.set("client_id", &service_client_id);
         let headers = headers_of(&[("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")]);
-        Ok(Some(self.forward(request, host, self.target(url.path())?, Some(Bytes::from(form.serialize())), Some(headers)).await?))
+        let answer = self.forward(request, host, self.target(url.path())?, Some(Bytes::from(form.serialize())), Some(headers)).await?;
+        if let Some(grant_id) = approved.filter(|_| answer.ok()) {
+            let given = answer.json()?;
+            let claims = given.get("access_token").and_then(Value::as_str).and_then(decode_jwt).unwrap_or_default();
+            let Some(session) = token_session(&claims) else { return Err(Error::other("the sign-in service's access token names no session, so it cannot be tied to its Grant")) };
+            mcp.bind(host, session, &grant_id).await?;
+        }
+        Ok(Some(answer))
     }
 
     async fn app_authorize(&self, request: &Request, host: &str, url: &Url, apps: &ZitadelAppClients) -> Result<Option<Answer>, Error> {
@@ -670,16 +679,16 @@ impl SignInPassThrough {
         self.forward(request, host, target, Some(request.body.clone().unwrap_or_default()), None).await
     }
 
-    async fn revoke_at_zitadel(&self, request: &Request, host: &str, chain: &RefreshChain, refresh_token: &str) {
+    async fn revoke_at_zitadel(&self, request: &Request, host: &str, given_to: &str, refresh_token: &str) {
         let mut headers = headers_of(&[("content-type", "application/x-www-form-urlencoded")]);
-        let mut client_id = chain.client_id.clone();
+        let mut client_id = given_to.to_owned();
         if let Some(mcp) = self.mcp.as_ref().filter(|m| m.ours(&client_id)) {
             if let Some(service) = mcp.kept(host, &client_id).await.ok().flatten().and_then(|c| c.service_client_id) {
                 client_id = service;
             }
         }
         if let Some(apps) = &self.apps {
-            if let Some(link) = apps.link(host, &chain.client_id).await.ok().flatten() {
+            if let Some(link) = apps.link(host, given_to).await.ok().flatten() {
                 if let Some(secret) = apps.secret_of(&link).await.ok().flatten() {
                     client_id = link.service_client_id.clone();
                     headers.insert("authorization", latin1_value(&basic_header(&link.service_client_id, &secret)));
@@ -696,7 +705,7 @@ impl SignInPassThrough {
 
     async fn ended(&self, request: &Request, host: &str, chains: &dyn RefreshChains, chain: &RefreshChain, refresh_token: &str) -> Result<(), Error> {
         chains.end(&chain.account_id, &chain.id).await?;
-        self.revoke_at_zitadel(request, host, chain, refresh_token).await;
+        self.revoke_at_zitadel(request, host, &chain.client_id, refresh_token).await;
         Ok(())
     }
 
@@ -729,7 +738,7 @@ impl SignInPassThrough {
                     let client_kind = chains.client_kind(&chain.account_id, &chain.host, &chain.client_id).await?;
                     on_reuse(ReuseLine { host: host.to_owned(), client_id: chain.client_id.clone(), client_kind });
                 }
-                self.revoke_at_zitadel(request, host, &chain, &chain.refresh_token).await;
+                self.revoke_at_zitadel(request, host, &chain.client_id, &chain.refresh_token).await;
                 return Ok(oauth_error(400, "invalid_grant", "this refresh token was used already; sign in again", &[]));
             }
             if chain.ended {
@@ -776,12 +785,20 @@ impl SignInPassThrough {
             return Ok(answer);
         }
         let Value::Object(body) = answer.json()? else { return Ok(answer) };
-        let Some(refresh_token) = body.get("refresh_token").and_then(Value::as_str) else { return Ok(answer) };
-        let subject = subject_of(&body);
+        let refresh_token = body.get("refresh_token").and_then(Value::as_str);
         let client_id = form.get("client_id").map(str::to_owned).or_else(|| credentials_of(request, &form).id);
-        let handle = match (subject, client_id) {
-            (Some(subject), Some(client_id)) => chains.start(ChainStart { host, client_id: &client_id, subject: &subject, refresh_token }).await?,
-            _ => None,
+        let Some(subject) = subject_of(&body) else { return if refresh_token.is_none() { Ok(answer) } else { answer_with(&answer, None) } };
+        let begun = chains.begun(host, &subject, form.get("code").filter(|_| grant == "authorization_code")).await?;
+        if begun.ended {
+            if let (Some(client_id), Some(refresh_token)) = (&client_id, refresh_token) {
+                self.revoke_at_zitadel(request, host, client_id, refresh_token).await;
+            }
+            return Ok(oauth_error(400, "invalid_grant", "this session was ended; sign in again", &[]));
+        }
+        let Some(refresh_token) = refresh_token else { return Ok(answer) };
+        let handle = match client_id {
+            Some(client_id) => chains.start(ChainStart { host, client_id: &client_id, subject: &subject, refresh_token, signed_in_at: &begun.at }).await?,
+            None => None,
         };
         answer_with(&answer, handle.as_deref())
     }

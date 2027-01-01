@@ -5,7 +5,7 @@
 use madops_base::kit::VISITOR_SENDS;
 use madops_base::tenant::PrincipalKind;
 use madops_base::shared::still_due::STILL_DUE_UNLISTED;
-use madops_base::tool::{ActionClass, CopyRule, Exposure, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolNeed, ToolScope, UndoRule};
+use madops_base::tool::{ActionClass, Calls, CopyRule, Exposure, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, ToolNeed, ToolScope, UndoRule, WhenPaused};
 use serde_json::json;
 
 pub fn calendars_availability_set() -> Tool {
@@ -47,6 +47,7 @@ pub fn calendars_blocks_delete() -> Tool {
         description: "Removes blocked off time (the whole series, for one): its time is open to appointments again. Undo puts it back.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "calendars", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
@@ -60,7 +61,7 @@ pub fn calendars_blocks_list() -> Tool {
     Tool {
         name: "calendars.blocks.list",
         title: "List blocked off time",
-        description: "Blocked off time between two dates (at most 62 days), for the calendar grid: each block with its occurrences in the range, filtered by Users, Calendars or Resources (all when none is given).",
+        description: "Blocked off time between two dates (at most 62 days), for the calendar grid: each block with its occurrences in the range, filtered by Users, Calendars or Resources (all when none is given). With ownOnly the caller's Role covers their own time only: another User's block is titled Busy, and only blocks with the caller's own userId can be made, changed or removed.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -92,15 +93,17 @@ pub fn calendars_bookings_cancel() -> Tool {
     Tool {
         name: "calendars.bookings.cancel",
         title: "Cancel an appointment",
-        description: "Use this to cancel an appointment (id from calendars.bookings.list). For a series, occurrenceDate names an occurrence and scope how far the cancel reaches: 'this' occurrence alone (the default), 'following' (the series ends the day before it and no payment is refunded; from the first occurrence it is the whole series) or 'all' (the whole series, as with no occurrenceDate). Its time is freed, its reminders stop, and when the whole appointment is cancelled a payment is refunded if the Calendar's refund rule allows. A service menu visit is cancelled as one, whichever of its appointments is named: its services still on (not cancelled or attended); its payment is refunded only once nothing of it is left and none of it was attended. Undo brings back what it cancelled at its old times, checked as a staff appointment, with its reminders and the Calendar's confirmation: a time taken since refuses the undo, naming it. A cancel that refunded a payment cannot be undone; book again instead.",
+        description: "Use this to cancel an appointment (id from calendars.bookings.list). The Contact gets the Calendar's message that it is cancelled (tellContact false leaves them untold; told says who hears and how). To give it to another person instead, use calendars.bookings.update with contactId. When only some of the people of a booking for several can't come, keepSeats is how many places it keeps. For a series, occurrenceDate names an occurrence and scope how far the cancel reaches: 'this' occurrence alone (the default), 'following' (the series ends the day before it; from the first occurrence it is the whole series) or 'all' (the whole series, as with no occurrenceDate). Its time is freed, its reminders stop, and what was paid for what is cancelled is refunded if the Calendar's refund rule allows or refund is true (otherwise it is kept: calendars.bookings.get says so beforehand in ifCancelled, and with an occurrenceDate in ifThisCancelled and ifFollowingCancelled, so say it to whoever asked for the cancel), and a visit that paid comes back unless the Calendar's cut-off has passed. A service menu visit is cancelled as one, whichever of its appointments is named: its services still on (not cancelled or attended); its payment is refunded only once nothing of it is left and none of it was attended. Undo brings back what it cancelled at its old times, checked as a staff appointment, with its reminders and the Calendar's confirmation: a time taken since refuses the undo, naming it. A cancel that refunded a payment cannot be undone; book again instead.",
         tables: vec!["records", "bookings"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "calendars", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::Visitor, PrincipalKind::LiveAiAgent],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"})],
-        includes: vec!["live-ai-agents.verify.use", "payments.checkouts.close"],
+        includes: vec!["live-ai-agents.verify.use", "payments.payments.get", "payments.payments.refundable", "payments.checkouts.close", "memberships.visits.apply", "consent.check", "consent.check.many", "workflows.usage.find"],
+        calls: Some(Calls::Only(vec!["payments.refunds.create"])),
         mcp_core: true,
         not_shown_once: vec!["selfService"],
         ..Tool::default()
@@ -160,7 +163,8 @@ pub fn calendars_bookings_create() -> Tool {
     Tool {
         name: "calendars.bookings.create",
         title: "Book",
-        description: "Use this to book a Contact (id from contacts.list) on a Calendar at a start calendars.slots.list offers; a time no longer free is refused. The Contact gets the Calendar's confirmation, and on a paid Calendar the price is left due. A series' answer lists the reminders of its first 10 occurrences; calendars.bookings.get has them all.",
+        asked_as: vec!["book an appointment", "schedule a meeting"],
+        description: "Use this to book a Contact (id from contacts.list) on a Calendar at a start calendars.slots.list offers; a time no longer free is refused. It is booked at once, never only on hold: a status of the Sub-account's own, such as On hold, is set after it with calendars.bookings.update. The Contact gets the Calendar's confirmation (tellContact false leaves them untold; told says who hears and how), and on a paid Calendar toPay says the deposit or price left to pay, where and until when, for you to tell them, unless visits of theirs from a class pack or membership cover the class: then those pay (visits says how many are left). A series costs each of its appointments, in one payment; visits pay for as many as they reach, the earliest first. A series with dates on closed days is refused, naming them, until exceptDates skips them or onClosedDays true books them. A series' answer lists the reminders of its first 10 occurrences; calendars.bookings.get has them all.",
         tables: vec!["records", "bookings", "calendar_objects"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
@@ -171,6 +175,7 @@ pub fn calendars_bookings_create() -> Tool {
         mcp_core: true,
         not_shown_once: vec!["selfService", "visit.selfService"],
         attempt_limits: VISITOR_SENDS.to_vec(),
+        includes: vec!["contacts.upsert", "payments.checkouts.create", "payments.checkouts.close", "payments.products.get", "payments.taxes.preview", "memberships.visits.apply", "consent.check", "consent.check.many", "workflows.usage.find", "sites.visits.tie"],
         ..Tool::default()
     }
 }
@@ -179,7 +184,7 @@ pub fn calendars_bookings_details_get() -> Tool {
     Tool {
         name: "calendars.bookings.details-get",
         title: "Read an appointment from its details link",
-        description: "For the appointment's details page: the business it is with (the Sub-account's name, else the Brand's), the Calendar, the time in the appointment's zone, and the first name already on the Contact.",
+        description: "For the appointment's details page: the business it is with (the Sub-account's name, else the Brand's), the Calendar, the time in the appointment's zone, and, for a link made in a live chat, what the person typed there.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -187,6 +192,7 @@ pub fn calendars_bookings_details_get() -> Tool {
         principals: vec![PrincipalKind::Visitor],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"id": "01890a5d-ac96-7a7e-8000-000000000000", "token": "01890a5d-ac96-7a7e-8000-000000000000.example"})],
+        includes: vec!["live-chat.details.get"],
         ..Tool::default()
     }
 }
@@ -195,7 +201,7 @@ pub fn calendars_bookings_details_link() -> Tool {
     Tool {
         name: "calendars.bookings.details-link",
         title: "Make an appointment's details link",
-        description: "A link to a short page showing the appointment, where the person enters their full name and email, saved on the appointment's Contact. It works once, for 7 days. An AI agent texts it after booking someone by phone.",
+        description: "A link to a short page showing the appointment, where the person enters their full name and email, saved on the appointment's Contact. It works for 7 days. An AI agent texts it after booking someone by phone.",
         tables: vec!["bookings"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -203,6 +209,7 @@ pub fn calendars_bookings_details_link() -> Tool {
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::LiveAiAgent],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"id": "01890a5d-ac96-7a7e-8000-000000000000"})],
+        includes: vec!["live-chat.details.get"],
         bearer: Some((vec!["link"], RoleAction::Edit)),
         ..Tool::default()
     }
@@ -212,7 +219,7 @@ pub fn calendars_bookings_details_save() -> Tool {
     Tool {
         name: "calendars.bookings.details-save",
         title: "Save a person's details from their appointment's link",
-        description: "For the appointment's details page: the person's full name and email, saved on the appointment's Contact (contacts.update). The link then stops working.",
+        description: "For the appointment's details page: the person's full name, saved on the appointment's Contact, and their email where it has none (contacts.upsert). The link keeps working for its 7 days, so a mistyped name can be put right.",
         tables: vec!["bookings"],
         action_class: ActionClass::Compensatable,
         undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
@@ -220,7 +227,7 @@ pub fn calendars_bookings_details_save() -> Tool {
         principals: vec![PrincipalKind::Visitor],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"id": "01890a5d-ac96-7a7e-8000-000000000000", "token": "01890a5d-ac96-7a7e-8000-000000000000.example", "firstName": "Sam", "lastName": "Taylor", "email": "sam@example.com"})],
-        includes: vec!["contacts.update"],
+        includes: vec!["contacts.upsert"],
         ..Tool::default()
     }
 }
@@ -238,6 +245,7 @@ pub fn calendars_bookings_erased_follow() -> Tool {
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "contacts.erased", "recordKind": "contact", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
         on_events: vec!["contacts.erased"],
+        when_paused: Some(WhenPaused::Hold),
         ..Tool::default()
     }
 }
@@ -259,11 +267,25 @@ pub fn calendars_bookings_export() -> Tool {
     }
 }
 
+pub fn calendars_notification_describe() -> Tool {
+    Tool {
+        name: "calendars.notification.describe",
+        title: "Describe an appointment for a Notification's email",
+        description: "For the Notifications mailer only: an appointment or a class as a User may see it now: who is booked, on which Calendar, when, where and with whom, and what changed. One they may not see is answered as not seen.",
+        action_class: ActionClass::Read,
+        permission: Permission { module: "calendars", action: RoleAction::View },
+        principals: vec![PrincipalKind::System],
+        examples: vec![json!({ "userId": "01890a5d-ac96-7ab2-80e2-4536629c90de", "id": "01890a5d-ac96-7ab2-80e2-4536629c90df", "title": "New appointment", "timeZone": "America/New_York", "clock": "12h", "language": "en", "what": "booked", "start": "2028-03-14T10:00:00.000Z" })],
+        ..Tool::default()
+    }
+}
+
 pub fn calendars_bookings_get() -> Tool {
     Tool {
         name: "calendars.bookings.get",
         title: "Read an appointment",
         description: "An appointment with its status, times in its zone, who and what is booked, payment, location, reminders, linked notes and, for a series, every occurrence with its own time and status. With occurrenceDate, the answer is that one occurrence of a series: its own start, end and status, and its place in the series (series.index of series.count). An appointment whose Contact the caller may not see is not found.",
+        includes: vec!["payments.payments.refundable"],
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -280,7 +302,8 @@ pub fn calendars_bookings_list() -> Tool {
     Tool {
         name: "calendars.bookings.list",
         title: "List appointments",
-        description: "Use this to find appointments, upcoming by default, by dates, Calendar, User, Contact or status, in start order. Returns each appointment's id, Calendar, Contact and start, for calendars.bookings.reschedule or calendars.bookings.cancel; pass cursor for the next page until it is null.",
+        asked_as: vec!["find appointments", "upcoming appointments", "who is booked", "who hasn't paid"],
+        description: "Use this to find appointments, upcoming by default, by dates, Calendar, User, Contact or status, in start order. Who hasn't paid is asked in two places: filter unpaid here, and payments.invoices.list for what was invoiced (an appointment with payment.restInvoiceId is on that invoice too). Returns each appointment's id, Calendar, Contact and start, for calendars.bookings.reschedule or calendars.bookings.cancel; pass cursor for the next page until it is null.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -298,7 +321,8 @@ pub fn calendars_bookings_manage_get() -> Tool {
     Tool {
         name: "calendars.bookings.manage-get",
         title: "Read an appointment from its change-or-cancel link",
-        description: "For the page an appointment's self-service link opens: the business it is with (the Sub-account's name, else the Brand's), its Calendar (id and name), its time in the appointment's zone, whether it is cancelled, and until when it may still be moved or cancelled there (null: until it starts). For a series, its occurrences still to come, each with its own time and cut-off, to pick one to move or cancel (with occurrenceDate); the time is the next one's. For a service menu visit, each of its services still on and its time, which move and cancel together, though this appointment itself was cancelled or attended (then its Calendar and time are the first service's still on); it may be changed there until the earliest service's cut-off. Where it meets, as it stands now: its address, or its video meeting's link once that is made.",
+        description: "For the page an appointment's self-service link opens: the business it is with (the Sub-account's name, else the Brand's), its Calendar (id and name), its time in the appointment's zone, whether it is cancelled, and until when it may still be moved or cancelled there (null: until it starts). For a series, its occurrences still to come, each with its own time and cut-off, to pick one to move or cancel (with occurrenceDate); the time is the next one's. For a service menu visit, each of its services still on and its time, which move and cancel together, though this appointment itself was cancelled or attended (then its Calendar and time are the first service's still on); it may be changed there until the earliest service's cut-off. Where it meets, as it stands now: its address, or its video meeting's link once that is made. What was paid, whether cancelling now gives it back, and what a deposit leaves to pay.",
+        includes: vec!["payments.payments.refundable"],
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -313,15 +337,15 @@ pub fn calendars_bookings_manage_get() -> Tool {
 pub fn calendars_bookings_metrics_backfill() -> Tool {
     Tool {
         name: "calendars.bookings.metrics.backfill",
-        title: "Count existing series by their occurrences in Reporting",
-        description: "For the platform's start-up job only: for up to 25 series here whose booking Metrics still hold one fact for the whole series, raises the events that write a fact for each occurrence and withdraw the old one, as the series' next save would. `more` says whether further series wait.",
+        title: "Count existing appointments in Reporting as new ones are",
+        description: "For the platform's start-up job only: of these bookings, gives a series still counted as one a fact per occurrence, and a cancelled or moved appointment the day that happened, as the activity log has it. One already counted that way is left as it is.",
         tables: vec!["bookings", "records"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("It only tells Reporting what is there; no booking changes."),
         permission: Permission { module: "calendars", action: RoleAction::View },
         principals: vec![PrincipalKind::System],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It only tells Reporting what is there; a copy counts its own bookings as it makes them.") },
-        examples: vec![json!({})],
+        examples: vec![json!({"ids": ["01890a5d-ac96-7a7e-8000-000000000000"]})],
         ..Tool::default()
     }
 }
@@ -330,7 +354,7 @@ pub fn calendars_bookings_payment_follow() -> Tool {
     Tool {
         name: "calendars.bookings.payment.follow",
         title: "Show a refund on the appointment it paid for",
-        description: "The platform's own job: when a payment that paid for an appointment is refunded in Payments, the appointment shows what is refunded, and reads refunded once all it paid is (a service menu visit's appointments alike); a partial refund leaves it paid. A refund of a payment no appointment holds changes nothing.",
+        description: "The platform's own job: when a payment that paid for an appointment is refunded in Payments, the appointment shows what is refunded, and reads refunded once all it paid is and nothing is left to pay (a service menu visit's appointments alike): one still on with some of its price to pay reads part-paid; a partial refund leaves it paid, and one that fails in the end makes it read paid again. A refund of a payment no appointment holds changes nothing.",
         tables: vec!["bookings", "records"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A payment shown follows Payments; a refund there is not undone here."),
@@ -338,7 +362,8 @@ pub fn calendars_bookings_payment_follow() -> Tool {
         principals: vec![PrincipalKind::System],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It charges a payment, which is never copied.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "payments.refund.made", "recordKind": "refund", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
-        on_events: vec!["payments.refund.made"],
+        on_events: vec!["payments.refund.made", "payments.refund.settled"],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec!["payments.payments.get"],
         ..Tool::default()
     }
@@ -410,8 +435,18 @@ pub fn calendars_bookings_payment_takes() -> Tool {
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::Visitor, PrincipalKind::Provider],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"bookingId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"})],
-        nested_in: Some(vec!["payments.checkouts.complete", "payments.checkout-pages.checked", "payments.events.receive", "payments.orders.mark-paid", "payments.orders.mark-unpaid"]),
+        nested_in: Some(vec!["payments.checkouts.complete", "payments.checkout-pages.checked", "payments.events.receive", "payments.orders.mark-paid", "payments.orders.mark-unpaid", "payments.checkouts.close"]),
         ..Tool::default()
+    }
+}
+
+pub fn calendars_bookings_payment_term() -> Tool {
+    Tool {
+        name: "calendars.bookings.payment.term",
+        title: "Read when the rest is charged and until when the deposit is given back",
+        description: "From inside a checkout's own pay page only: the day the card is charged for what the deposit leaves to pay, and until when cancelling the appointment gives the deposit back, as the appointment stands now. Null when nothing is to be said.",
+        nested_in: Some(vec!["payments.checkout-pages.get"]),
+        ..calendars_bookings_payment_takes()
     }
 }
 
@@ -419,7 +454,8 @@ pub fn calendars_bookings_preview() -> Tool {
     Tool {
         name: "calendars.bookings.preview",
         title: "Preview a repeating appointment",
-        description: "Use this to see the dates a repeating appointment would take before booking it with calendars.bookings.create (the same calendarId, start, durationMinutes, userId, recurrence and exceptDates): each occurrence's start and end, and whether its time is taken. Nothing is booked; a date that clashes goes in exceptDates to book the rest.",
+        description: "Use this to see the dates a repeating appointment would take before booking it with calendars.bookings.create (the same calendarId, start, durationMinutes, userId, recurrence and exceptDates): each occurrence's start and end, whether its time is taken (clash), and whether it falls on a closed day (closed); with contactId also which ones visits of theirs would pay for (visit). each, total and due: what one of the others costs, what the free ones cost together and what is asked now, null when nothing is; closed ones count with onClosedDays true. Nothing is booked. A date that clashes goes in exceptDates to book the rest; ask what to do with closed ones: exceptDates skips them, onClosedDays true books them.",
+        includes: vec!["memberships.visits.list"],
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -444,6 +480,7 @@ pub fn calendars_bookings_purge_meetings() -> Tool {
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "records.trash.purged", "recordKind": null, "recordId": null})],
         on_events: vec!["records.trash.purged"],
+        when_paused: Some(WhenPaused::Hold),
         ..Tool::default()
     }
 }
@@ -452,18 +489,36 @@ pub fn calendars_bookings_reschedule() -> Tool {
     Tool {
         name: "calendars.bookings.reschedule",
         title: "Move an appointment",
-        description: "Use this to move an appointment (id from calendars.bookings.list) to a new start calendars.slots.list shows free; if that time is taken, the appointment keeps its time. For a series, occurrenceDate names the occurrence and scope how far the move reaches: 'this' occurrence alone (the default), 'following' (it and every later one keep their days apart and move by as much, at the new time of day), or 'all' (every occurrence that has not started); seriesStartsAt moves every occurrence that has not started to a new time of day. A local time is read in timeZone; moved by anyone but the Contact, an appointment the Contact booked themselves keeps the zone they chose, which their messages use. A Contact's own move is refused when any occurrence it would move is within the Calendar's cut-off. If any moved occurrence's time is taken, nothing moves and the dates are named. A service menu visit moves as one: each of its services still on by as much as the named appointment (or, when that one is no longer on, the first still on), back to back as booked; if one cannot move, none does and the service is named. Undo puts back what it moved, to where it was, checked as a staff move: a time taken since refuses the undo, naming it.",
+        description: "Use this to move an appointment (id from calendars.bookings.list) to a new start calendars.slots.list shows free for its bookingId; if that time is taken, the appointment keeps its time. It stays with the same team member, and takes another free Resource the Calendar picks from when its own is taken: for someone else, book a new one with them and cancel this one. The Contact gets the Calendar's message that it moved (tellContact false leaves them untold; told says who hears and how). For a series, occurrenceDate names the occurrence and scope how far the move reaches: 'this' occurrence alone (the default), 'following' (it and every later one keep their days apart and move by as much, at the new time of day), or 'all' (every occurrence that has not started); seriesStartsAt moves every occurrence that has not started to a new time of day. A local time is read in timeZone; moved by anyone but the Contact, an appointment the Contact booked themselves keeps the zone they chose, which their messages use. A Contact's own move is refused when any occurrence it would move is within the Calendar's cut-off; an AI agent may still move it, and what a cancel no longer gave back stays paid. If any moved occurrence's time is taken, nothing moves and the dates are named. A service menu visit moves as one: each of its services still on by as much as the named appointment (or, when that one is no longer on, the first still on), back to back as booked; if one cannot move, none does and the service is named. userIds and resourceIds give an appointment that does not repeat and is no part of a visit to other people or Resources, at the same or a new time; one already busy then refuses it. Undo puts back what it moved, to where it was, checked as a staff move: a time taken since refuses the undo, naming it. Moving appointments off a day does not close it: it takes new bookings until settings.business-hours.set closes that date.",
         tables: vec!["records", "bookings"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "calendars", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::Visitor, PrincipalKind::LiveAiAgent],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-16T10:00:00Z"})],
-        includes: vec!["live-ai-agents.verify.use"],
+        includes: vec!["live-ai-agents.verify.use", "memberships.visits.apply", "consent.check", "consent.check.many", "workflows.usage.find"],
         mcp_core: true,
         not_shown_once: vec!["selfService"],
         attempt_limits: VISITOR_SENDS.to_vec(),
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_bookings_tell_preview() -> Tool {
+    Tool {
+        name: "calendars.bookings.tell-preview",
+        title: "Preview how a Contact hears of a change",
+        description: "Use this before booking, moving or cancelling for a Contact, to say how they hear of it: each Channel the Calendar writes on with their address shortened (telling), or why they do not (why), and whether a published workflow that starts on the change writes to them too (workflows). Give bookingId for an appointment that stands. To leave them untold, pass tellContact false to calendars.bookings.create, reschedule or cancel. Nothing changes.",
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "calendars", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "change": "moved", "contactId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c", "bookingId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1d", "start": "2027-06-15T17:30:00Z"})],
+        includes: vec!["consent.check", "consent.check.many", "workflows.usage.find"],
         ..Tool::default()
     }
 }
@@ -481,6 +536,24 @@ pub fn calendars_bookings_trash_follow() -> Tool {
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.contact.trash-moved", "recordKind": "contact", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
         on_events: vec!["calendars.contact.trash-moved", "calendars.bookings.clashes-restored.recheck-due"],
+        when_paused: Some(WhenPaused::Hold),
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_bookings_confirm() -> Tool {
+    Tool {
+        name: "calendars.bookings.confirm",
+        title: "Confirm an appointment from its own link",
+        description: "For the page an appointment's self-service link opens: the Contact says they are coming, and the appointment (of a series, the occurrence named; of a service menu visit, each service still on) is set to confirmed. One already confirmed stays so.",
+        tables: vec!["records", "bookings"],
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::Visitor],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"id": "01890a5d-ac96-7a7e-8000-000000000000", "token": "example-token"})],
+        attempt_limits: VISITOR_SENDS.to_vec(),
         ..Tool::default()
     }
 }
@@ -489,7 +562,7 @@ pub fn calendars_bookings_update() -> Tool {
     Tool {
         name: "calendars.bookings.update",
         title: "Change an appointment's status or answers",
-        description: "Sets an appointment's status (booked, confirmed, showed, no-show or one of the Sub-account's own), its title, its form answers or the Opportunity it is for (null for none). Setting a cancelled appointment's status books it again, when its time is still free. For a series, occurrenceDate sets the status of one occurrence (showed and no-show only this way, once it has started) and scope widens it to that occurrence and every later one or to the whole series, which take booked or confirmed; the title, answers and Opportunity are the whole series'. To cancel, use calendars.bookings.cancel.",
+        description: "Sets an appointment's status (booked, confirmed, showed, no-show or one of the Sub-account's own), its title, its form answers, who does it (userIds), who it is for (contactId), the Resources it takes (resourceIds), the address to meet at or the Opportunity it is for (null for none). A cancelled appointment, or a cancelled date of a series, stays cancelled: book a new one with calendars.bookings.create. For a series, occurrenceDate sets the status of one occurrence (showed and no-show only this way, once it has started) and scope widens it to that occurrence and every later one or to the whole series, which take booked or confirmed. A no-show gives back what is left of its time (not where several can book the same time), and is taken back only while nobody else has that time. The title, answers, address and Opportunity are the whole series'. To give an appointment to another person, set contactId: never cancel it and book it again. To move its time, use calendars.bookings.reschedule; to cancel, calendars.bookings.cancel.",
         tables: vec!["records", "bookings", "record_links"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -497,7 +570,112 @@ pub fn calendars_bookings_update() -> Tool {
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "status": "showed"})],
+        includes: vec!["payments.checkouts.close"],
         not_shown_once: vec!["selfService"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_bookings_mark_paid() -> Tool {
+    Tool {
+        name: "calendars.bookings.mark-paid",
+        title: "Mark an appointment paid",
+        description: "For an appointment paid another way than on its pay page (cash, cheque, bank transfer, a card machine, an invoice from elsewhere), once the money has come: all that is due is paid (a deposit not paid yet is due first; its rest stays owed, and no card is charged for it), its open pay page or invoice for the rest closes, one held until paid is booked, and the Contact gets a receipt. A card payment for it with no answer yet is called off at the payment provider first. It moves no money. Refused when nothing is due, or when that card payment went through or cannot be stopped. calendars.bookings.mark-unpaid takes it back.",
+        tables: vec!["records", "bookings"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("calendars.bookings.mark-unpaid takes it back."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
+        includes: vec!["conversations.send"],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "method": "cash"})],
+        not_shown_once: vec!["selfService"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_bookings_mark_unpaid() -> Tool {
+    Tool {
+        name: "calendars.bookings.mark-unpaid",
+        title: "Take back that an appointment was paid",
+        description: "For an appointment calendars.bookings.mark-paid marked paid by mistake: it waits for its payment again, as before, and Payments shows the payment as taken back, not as a refund. It moves no money and tells the customer nothing. The appointment stays booked. To give back money that did come, use payments.refunds.create.",
+        tables: vec!["records", "bookings"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("calendars.bookings.mark-paid marks it paid again."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
+        includes: vec!["conversations.send", "payments.checkouts.close"],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"})],
+        not_shown_once: vec!["selfService"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_classes_cancel() -> Tool {
+    Tool {
+        name: "calendars.classes.cancel",
+        title: "Cancel a class",
+        description: "Use this to cancel a class (one time of a Calendar that several people book, from calendars.classes.list) for everyone at once: each appointment in it is cancelled as calendars.bookings.cancel would, everyone who paid for it is refunded in full whatever the hour when the Calendar has a refund rule, visits that paid come back, everyone booked is told once (by text, else WhatsApp, else email), whoever takes the class gets one Notification, and its time is blocked off so nobody books it. All of it happens or none does. The answer says how many are told, and who cannot be and why.",
+        tables: vec!["records", "bookings", "calendar_objects"],
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-15T17:30:00Z"})],
+        takes_away: TakesAway::Yes,
+        includes: vec!["payments.payments.get", "payments.checkouts.close", "consent.check.many", "memberships.visits.apply", "channel-accounts.list"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_classes_cancel_preview() -> Tool {
+    Tool {
+        name: "calendars.classes.cancel-preview",
+        title: "Preview cancelling a class",
+        description: "Use this before calendars.classes.cancel, to say what it would do: how many people are told, who cannot be, and how much goes back to those who paid. Nothing changes.",
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-15T17:30:00Z"})],
+        includes: vec!["consent.check.many", "channel-accounts.list"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_classes_hand_over() -> Tool {
+    Tool {
+        name: "calendars.classes.hand-over",
+        title: "Hand a class to someone else",
+        description: "Use this when someone else takes a class (one time of a Calendar that several people book, from calendars.classes.list): everyone booked keeps their place and is told once who it is with now, as are whoever took it and whoever takes it. Refused when the new person is busy then; their own working hours do not stop it. Works with nobody booked yet too. The answer says how many are told, and who cannot be and why.",
+        tables: vec!["records", "bookings", "calendar_objects"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("Hand the class back instead: everyone was told who takes it."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-15T17:30:00Z", "userIds": ["0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"]})],
+        includes: vec!["consent.check.many"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_classes_list() -> Tool {
+    Tool {
+        name: "calendars.classes.list",
+        title: "List classes",
+        description: "Classes between two dates (at most 62 days): each time of a Calendar that several people book, with who takes it, how many places are taken of how many, and everyone booked in it. A class still to come is listed with nobody booked too, when the Calendar's times do not overlap.",
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "calendars", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"from": "2027-06-14", "to": "2027-06-20", "timeZone": "Europe/London"})],
         ..Tool::default()
     }
 }
@@ -506,7 +684,7 @@ pub fn calendars_clashes_list() -> Tool {
     Tool {
         name: "calendars.clashes.list",
         title: "List clashes",
-        description: "The caller's own clashes a sync found between an appointment and an outside event, each with its fixes. Nothing is changed for them until they act.",
+        description: "The caller's own clashes, as their appointments and their outside calendars stand now, each with its fixes: an appointment over a busy outside event, or one whose copy outside was moved or deleted. A clash goes once either side of it does, or the caller keeps both. Nothing is changed for them until they act. status: resolved lists what they chose before.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -522,9 +700,10 @@ pub fn calendars_clashes_resolve() -> Tool {
     Tool {
         name: "calendars.clashes.resolve",
         title: "Resolve a clash",
-        description: "Acts on one of the caller's clashes: moves the appointment to a free time, cancels it, or keeps both. When the new time is taken, the clash stays open.",
+        description: "Acts on one of the caller's clashes: moves the appointment to a free time, cancels it, or keeps both, which hides that clash until either time changes. When the new time is taken, the clash stays open.",
         tables: vec!["calendar_objects", "bookings", "records"],
         action_class: ActionClass::Compensatable,
+        takes_away: TakesAway::when(|input| input["fix"] != "keep-both"),
         undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
         permission: Permission { module: "calendars", action: RoleAction::Edit },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
@@ -538,16 +717,17 @@ pub fn calendars_confirmations_send() -> Tool {
     Tool {
         name: "calendars.confirmations.send",
         title: "Send an appointment's confirmations",
-        description: "The platform's own job: once an appointment is made (or a held one is paid), sends each confirmation its Calendar sets to the Contact, as the Sub-account, through conversations.send and its checks (consent for appointment messages, the Wallet), with the appointment's fields filled in, its times in the zone the Contact chose when they booked it themselves, else the Contact's own zone, else the Calendar's; emails the appointment's guests the time too, in the Calendar's zone, with no link to change it, and each address on the Calendar's notify list in its User's own zone, else the Calendar's; each time it is moved, tells the Contact it moved and its new time, and once it is cancelled, that it is cancelled, on each of those Channels; once an undo of its cancel books it again, sends its confirmations again.",
-        tables: vec!["messages", "message_dispatches"],
+        description: "The platform's own job: once an appointment is made (or a held one is paid) and its video link, if one is being made, is ready or has not come within half a minute (the Contact is then sent the link once it is made), sends each confirmation its Calendar sets to the Contact, as the Sub-account, through conversations.send and its checks (consent for appointment messages, the Wallet), with the appointment's fields filled in, its times in the zone the Contact chose when they booked it themselves, else the Contact's own zone, else the Calendar's; emails the appointment's guests the time too, in the Calendar's zone, with no link to change it, and each address on the Calendar's notify list in its User's own zone, else the Calendar's; each time it is moved, tells the Contact it moved and its new time, and once it is cancelled, that it is cancelled, on each of those Channels; once an undo of its cancel books it again, sends its confirmations again.",
+        tables: vec!["messages", "message_dispatches", "bookings"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A confirmation sent cannot be taken back."),
         permission: Permission { module: "calendars", action: RoleAction::View },
         principals: vec![PrincipalKind::System],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It sends messages, which are never copied.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.booking.created", "recordKind": "booking", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
-        on_events: vec!["calendars.booking.created", "calendars.booking.payment-paid", "calendars.booking.cancelled", "calendars.booking.rescheduled", "calendars.booking.status-changed", "calendars.booking.confirm-again"],
-        platform_calls: vec!["conversations.send", "contacts.get", "email.send"],
+        on_events: vec!["calendars.booking.created", "calendars.booking.payment-paid", "calendars.booking.cancelled", "calendars.booking.rescheduled", "calendars.booking.handed-over", "calendars.booking.status-changed", "calendars.booking.places-given-back", "calendars.booking.confirm-again", "calendars.booking.link-made"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["conversations.send", "contacts.get", "email.send", "custom-values.list", "phone-numbers.list"],
         ..Tool::default()
     }
 }
@@ -589,7 +769,7 @@ pub fn calendars_connections_disconnect() -> Tool {
     Tool {
         name: "calendars.connections.disconnect",
         title: "Disconnect an outside calendar",
-        description: "Disconnects an outside calendar or video account: its events stop blocking time and appointments are no longer pushed to it.",
+        description: "Disconnects an outside calendar or video account: its events stop blocking time and appointments are no longer pushed to it. It happens by itself when its owner is removed or stops working in the Sub-account.",
         tables: vec!["calendar_objects", "bookings"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -601,11 +781,31 @@ pub fn calendars_connections_disconnect() -> Tool {
     }
 }
 
+pub const OWNER_LEFT: &str = "calendars.connection.owner-left";
+
+pub fn calendars_connections_release() -> Tool {
+    Tool {
+        name: "calendars.connections.release",
+        title: "Release the sign-in of an outside calendar whose owner left",
+        description: "The platform's own job: once someone stops working in the Sub-account, the sign-in of each outside calendar and video account they connected there is given back.",
+        tables: vec!["calendar_objects"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("A released sign-in is gone; the person signs in again to reconnect."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::System],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": OWNER_LEFT, "recordKind": "calendar-connection", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"})],
+        on_events: vec![OWNER_LEFT],
+        when_paused: Some(WhenPaused::Hold),
+        ..Tool::default()
+    }
+}
+
 pub fn calendars_connections_list() -> Tool {
     Tool {
         name: "calendars.connections.list",
         title: "List my outside calendar connections",
-        description: "The caller's own outside calendar and video connections, each with its status: a broken one lost its access at the provider and needs signing in again; and the providers this server has, each with whether its approval screen can start a connection (calendars.connections.approval).",
+        description: "The caller's own outside calendar and video connections, each with its status: a broken one lost its access at the provider and needs signing in again; the appointments a video account made no link for (withoutLink); and the providers this server has, each with whether its approval screen can start a connection (calendars.connections.approval).",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -637,7 +837,7 @@ pub fn calendars_create() -> Tool {
     Tool {
         name: "calendars.create",
         title: "Set up a Calendar",
-        description: "Sets up a Calendar in a named time zone: who is booked (one User, round robin, everyone, Resources or a mix), seats, duration, slot interval, hours, buffers, notice, booking window, payment, location and form fields. A preset (class, round robin, rental, table booking) only fills in options; every option can change later. Its booking page gets a readable link from its name (customSlug: \"Signature Facial\" is /book/signature-facial; a name another Calendar of the Brand has gets the free variant, signature-facial-2), which calendars.update's customSlug changes; the page's own link (link) keeps working beside it. Past the Account's Plan's Calendar limit (Free: 1 in a Sub-account) it is refused, naming the limit and the Plan that allows more.",
+        description: "Sets up a Calendar, in the business's time zone and hours unless given its own: who is booked (one User, round robin, everyone, Resources or a mix), seats, duration, slot interval, hours, buffers, notice, booking window, payment, location and form fields. A preset (class, round robin, rental, table booking) only fills in options; every option can change later. Its booking page gets a readable link from its name (customSlug: \"Signature Facial\" is /book/signature-facial; a name another Calendar of the Brand has gets the free variant, signature-facial-2), which calendars.update's customSlug changes; the page's own link (link) keeps working beside it. Past the Account's Plan's Calendar limit (Free: 1 in a Sub-account) it is refused, naming the limit and the Plan that allows more.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -654,9 +854,10 @@ pub fn calendars_delete() -> Tool {
     Tool {
         name: "calendars.delete",
         title: "Delete a Calendar",
-        description: "Moves a Calendar to the trash, where it stays restorable for 30 days; its booking page then says it is not available. Its appointments stay as they are.",
+        description: "Moves a Calendar to the trash, where it can be restored; its booking page then says it is not available. Its appointments stay as they are.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "calendars", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
@@ -696,7 +897,8 @@ pub fn calendars_follow_ups_send() -> Tool {
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It sends messages, which are never copied.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.follow-up.due", "recordKind": "booking", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
         on_events: vec!["calendars.follow-up.due"],
-        platform_calls: vec!["conversations.send", "contacts.get"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["conversations.send", "contacts.get", "custom-values.list", "phone-numbers.list"],
         ..Tool::default()
     }
 }
@@ -769,7 +971,7 @@ pub fn calendars_history_add() -> Tool {
     Tool {
         name: "calendars.history.add",
         title: "Import a past appointment",
-        description: "For an Import: an appointment a Contact had before, as history, on one of the Sub-account's Calendars, marked imported. No availability is checked and no confirmation, reminder, Notification or payment follows. A row imported again (the same externalId) adds nothing, unless the import that brought it in was removed.",
+        description: "For an Import: an appointment a Contact had before, as history, on one of the Sub-account's Calendars, marked imported. No availability is checked and the import brings no confirmation, reminder, Notification or payment; reminders come once somebody switches them on for the Calendar. A row imported again (the same externalId) adds nothing, unless the import that brought it in was removed. With the id of an appointment brought before, that one gets the time and status given, unless either was changed here (one cancelled before and on again there is added as a new one), and the User given when it has none.",
         tables: vec!["bookings", "records"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -903,7 +1105,7 @@ pub fn calendars_notifications_update() -> Tool {
     Tool {
         name: "calendars.notifications.update",
         title: "Set a Calendar's confirmations",
-        description: "Sets what goes to a Contact at once when they book (confirmations), when an appointment is cancelled (cancellations) or moved (reschedules), and some minutes after it is marked showed (followUp), per Channel, with the booking merge fields; and whether staff get a Notification for each appointment. Cancellations and reschedules left null say it in our own words on each confirmation Channel; a field left out keeps what is set. They are informational messages: a marketing opt-out does not stop them.",
+        description: "Sets what goes to a Contact at once when they book (confirmations), when an appointment is cancelled (cancellations) or moved (reschedules), and some minutes after it is marked showed (followUp), per Channel, with the booking merge fields; and whether staff get a Notification for each appointment. Cancellations and reschedules left null say it in our own words on each confirmation Channel; a field left out keeps what is set. On WhatsApp, name the approved template it goes as (templateId) and what fills its blanks (variables): any other text is delivered only within 24 hours of the Contact's last message. They are informational messages: a marketing opt-out does not stop them.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -927,6 +1129,7 @@ pub fn calendars_pages_get() -> Tool {
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::Visitor],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
         examples: vec![json!({"link": "/book/c-abcdefgh12345678"})],
+        includes: vec![crate::tools::pages::PUBLIC_PROFILE, crate::tools::pages::PUBLIC_IMAGE, "memberships.visits.list"],
         ..Tool::default()
     }
 }
@@ -964,11 +1167,27 @@ pub fn calendars_pages_update() -> Tool {
     }
 }
 
+pub fn calendars_reminders_answer() -> Tool {
+    Tool {
+        name: "calendars.reminders.answer",
+        title: "Confirm an appointment from a reply to its reminder",
+        description: "For a Channel's own inbound handler: messageIds are the last messages to the number they wrote from, newest first. The newest of them that is a reminder asking to confirm is the question: when `reply` is exactly what it asked for, sets that appointment to confirmed and answers its bookingId; anything else changes nothing and answers null, and an older question is never answered instead.",
+        tables: vec!["records", "bookings"],
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::App, PrincipalKind::Provider],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"contactId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "messageIds": ["0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"], "reply": "C"})],
+        ..Tool::default()
+    }
+}
+
 pub fn calendars_reminders_due() -> Tool {
     Tool {
         name: "calendars.reminders.due",
         title: "Say whether a reminder is still due",
-        description: "Whether a booking's reminder for the occurrence starting at `start` (a series' named by its originalDate too), sent and waiting to go (or stopped and sent again), is still due as it leaves: not when the booking was cancelled or moved, that occurrence was cancelled or moved, or it was marked showed or no-show, meanwhile, nor once it has started.",
+        description: "Whether a booking's reminder for the occurrence starting at `start` (a series' named by its originalDate too), sent and waiting to go (or stopped and sent again), is still due as it leaves: not when the booking was cancelled, moved or given to another Contact, that occurrence was cancelled or moved, or it was marked showed or no-show, meanwhile, nor once it has started.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -981,11 +1200,28 @@ pub fn calendars_reminders_due() -> Tool {
     }
 }
 
+pub fn calendars_bookings_said() -> Tool {
+    Tool {
+        name: "calendars.bookings.said",
+        title: "Say an appointment in a message",
+        description: "What a message to the person booked says of their appointment, as it stands now: who it is with, where, their own link to change or cancel it, and by which clock each of the \"times\" is told.",
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "calendars", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        exposure: Exposure::Unlisted { reason: "Fills the merge fields of a Workflow's message about an appointment." },
+        examples: vec![json!({"bookingId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c", "start": "2026-01-06T10:00:00Z"})],
+        ..Tool::default()
+    }
+}
+
 pub fn calendars_reminders_send() -> Tool {
     Tool {
         name: "calendars.reminders.send",
         title: "Send an appointment's due reminders",
-        description: "The platform's own job: when an appointment's reminder comes due, reads the appointment and its Contact again and sends each queued reminder whose time has come, as the Sub-account, through conversations.send and its checks (consent for appointment messages, the Wallet), once per reminder. The send window is checked again in the Contact's zone: a reminder that may not go yet moves to the window's next opening, or drops when that is after the start. One whose time passed while the Sub-account was in the trash or paused is dropped with why, never sent late.",
+        description: "The platform's own job: when an appointment's reminder comes due, or its Calendar's reminders change, puts the appointment's reminders in line with the Calendar's now, then reads the appointment and its Contact again, writes each queued reminder whose time has come and sends it, as the Sub-account, through conversations.send and its checks (consent for appointment messages, the Wallet), once per reminder. The send window is checked again in the Contact's zone: a reminder that may not go yet moves to the window's next opening, or drops when that is after the start. One whose time passed while the Sub-account was in the trash or paused is dropped with why, never sent late.",
         tables: vec!["bookings", "messages", "message_dispatches"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A reminder sent cannot be taken back."),
@@ -994,7 +1230,8 @@ pub fn calendars_reminders_send() -> Tool {
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It sends messages, which are never copied.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.reminder.due", "recordKind": "booking", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
         on_events: vec!["calendars.reminder.due"],
-        platform_calls: vec!["conversations.send", "contacts.get", "whatsapp-templates.list"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["conversations.send", "contacts.get", "whatsapp-templates.list", "custom-values.list", "phone-numbers.list"],
         ..Tool::default()
     }
 }
@@ -1003,7 +1240,7 @@ pub fn calendars_reminders_set() -> Tool {
     Tool {
         name: "calendars.reminders.set",
         title: "Set a Calendar's reminders",
-        description: "Sets the reminders each new appointment gets, each some minutes before the start on a Channel, and an optional send window in the recipient's local time: a reminder due outside it runs when it opens, and is dropped if that is after the start.",
+        description: "Sets the reminders each appointment gets, those already booked too, each some minutes before the start on a Channel (imported ones join when a Calendar that had no reminders gets some; their own import brings none), and an optional send window in the recipient's local time: a reminder due outside it runs when it opens, and is dropped if that is after the start. {{booking.start}} writes the whole date and time (\"Monday, December 28 at 9:00 AM EST\"), so \"tomorrow at\" doesn't go before it. A reminder is written as it is sent, so its words may change up to then; one about to go whose new time has already passed keeps its time. On WhatsApp, name the approved template it goes as (templateId) and what fills its blanks (variables): any other text is delivered only within 24 hours of the Contact's last message. With confirm, it asks the Contact to confirm: a text ends with \"Reply C to confirm.\", an email has a Confirm button, a template is answered with its first reply button; that exact answer (or C, or yes) sets the appointment to confirmed, and any other reply goes to the inbox.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
@@ -1038,6 +1275,7 @@ pub fn calendars_resources_delete() -> Tool {
         description: "Deletes a Resource. Its appointments stay as they are; nothing new books it.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "calendars", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
@@ -1099,7 +1337,7 @@ pub fn calendars_rest_charge() -> Tool {
     Tool {
         name: "calendars.rest.charge",
         title: "Charge an appointment's rest",
-        description: "The platform's own job: when a deposit's rest comes due, charges what the appointment still owes to the Contact's saved card, as the Sub-account. Declined, the appointment stays booked with the rest unpaid, the Contact is emailed a link to pay it, and Needs attention shows the failed payment.",
+        description: "The platform's own job: when a deposit's rest comes due, charges what the appointment still owes to the Contact's saved card, as the Sub-account. Declined, the appointment stays booked with the rest unpaid, the Contact is emailed a link to pay it, or texted it without an email address, and Needs attention shows the failed payment. Once the appointment is cancelled or owes another amount, that invoice is voided. While a payment for it is disputed, and after a dispute the bank decided for them, no card is charged and Needs attention says why. Without an answer yet, the rest stays due until the payment settles.",
         tables: vec!["bookings", "records"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A payment taken is refunded through Payments, not undone."),
@@ -1108,7 +1346,8 @@ pub fn calendars_rest_charge() -> Tool {
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It charges a payment, which is never copied.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.booking.rest-due", "recordKind": "booking", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
         on_events: vec!["calendars.booking.rest-due"],
-        platform_calls: vec!["payments.cards.charge", "payments.invoices.create", "payments.invoices.send"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["payments.cards.charge", "payments.invoices.create", "payments.invoices.list", "payments.invoices.send", "payments.invoices.void", "payments.orders.list", "payments.payments.get", "payments.transactions.list"],
         ..Tool::default()
     }
 }
@@ -1116,8 +1355,8 @@ pub fn calendars_rest_charge() -> Tool {
 pub fn calendars_rest_settle() -> Tool {
     Tool {
         name: "calendars.rest.settle",
-        title: "Settle an appointment's rest from its invoice",
-        description: "The platform's own job: when the invoice a Contact was sent for an appointment's rest is paid, the appointment shows the rest paid.",
+        title: "Settle an appointment's rest from its payment",
+        description: "The platform's own job: when the invoice a Contact was sent for an appointment's rest is paid, in full or in part, or a card charge for it that had no answer goes through, the appointment shows the rest paid. When staff change that invoice or close what is left of it, the appointment owes what the invoice now asks. When a dispute that held the charge back is over, the rest is due again. A charge that fails in the end is handled as a declined one: the Contact is emailed a link to pay, or texted it without an email address, and Needs attention shows it.",
         tables: vec!["bookings", "records"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A payment shown follows Payments; a refund there shows here."),
@@ -1125,8 +1364,9 @@ pub fn calendars_rest_settle() -> Tool {
         principals: vec![PrincipalKind::System],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It charges a payment, which is never copied.") },
         examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "payments.invoice.paid", "recordKind": "invoice", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
-        on_events: vec!["payments.invoice.paid"],
-        platform_calls: vec!["payments.invoices.list"],
+        on_events: vec!["payments.invoice.paid", "payments.invoice.partly-paid", "payments.invoice.revised", "payments.invoice.closed", "payments.payment.settled", "payments.dispute"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["payments.invoices.create", "payments.invoices.list", "payments.invoices.send", "payments.payments.get", "payments.transactions.list"],
         ..Tool::default()
     }
 }
@@ -1152,7 +1392,7 @@ pub fn calendars_schedules_list() -> Tool {
     Tool {
         name: "calendars.schedules.list",
         title: "Read weekly hours",
-        description: "The weekly hours Users have set in the Sub-account, each in its named time zone; a User without any works Monday to Friday, 09:00 to 17:00 in each Calendar's zone.",
+        description: "The weekly hours Users have set in the Sub-account, each in its named time zone. A User without any works whenever the Calendar is open: in its own hours, else the business's, else Monday to Friday, 09:00 to 17:00. In a Calendar that follows the business, the business's hours hold for them too.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -1185,7 +1425,7 @@ pub fn calendars_slots_list() -> Tool {
     Tool {
         name: "calendars.slots.list",
         title: "List open slots",
-        description: "Use this to find open times on a Calendar (id from calendars.list) between two dates, before booking with calendars.bookings.create. Returns each slot's start in the booker's time zone, the seats left and who would be booked.",
+        description: "Use this to find open times on a Calendar (id from calendars.list) between two dates, before booking with calendars.bookings.create or, with bookingId, moving an appointment with calendars.bookings.reschedule. Returns each slot's start in the booker's time zone, the seats left and who would be booked.",
         tables: vec![],
         action_class: ActionClass::Read,
         undo: UndoRule::none("Reads change nothing."),
@@ -1221,6 +1461,7 @@ pub fn calendars_statuses_delete() -> Tool {
         description: "Removes a status of the Sub-account's own; appointments that have it keep it, and it is no longer offered. Built-in statuses stay.",
         tables: vec!["calendar_objects"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "calendars", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
@@ -1258,6 +1499,127 @@ pub fn calendars_update() -> Tool {
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
         examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "durationMinutes": 45})],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_waitlist_due() -> Tool {
+    Tool {
+        name: "calendars.waitlist.due",
+        title: "Say whether a free place is still free",
+        description: "Whether a message telling someone on a waiting list of a free place, waiting to go, is still true as it leaves: not once the place was taken, the class was cancelled or began, or they left the list.",
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "calendars", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        exposure: Exposure::Unlisted { reason: STILL_DUE_UNLISTED },
+        examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_waitlist_join() -> Tool {
+    Tool {
+        name: "calendars.waitlist.join",
+        title: "Join a class's waiting list",
+        asked_as: vec!["tell me if a place opens", "put them on the waiting list"],
+        description: "Use this when a class is full (calendars.slots.list names full classes in `full`) and someone wants to know if a place opens: it puts a Contact (contactId) on that class's waiting list and says which number they are. When a place opens, everyone waiting is told once with a link, and the first to book it gets it; nobody is booked by the list itself. Asked again, they keep their number. Refused while a place is free: book it with calendars.bookings.create.",
+        tables: vec!["calendar_waitlist", "calendar_objects"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("Leave the list instead, with calendars.waitlist.leave."),
+        permission: Permission { module: "calendars", action: RoleAction::Create },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::Visitor, PrincipalKind::LiveAiAgent],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-15T17:30:00Z", "contactId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_waitlist_leave() -> Tool {
+    Tool {
+        name: "calendars.waitlist.leave",
+        title: "Leave a class's waiting list",
+        description: "Takes a Contact off a class's waiting list: name the class (calendarId and start) and the Contact. They are not told of a place there again, and may join again.",
+        tables: vec!["calendar_waitlist"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("Join the list again, with calendars.waitlist.join."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App, PrincipalKind::Visitor, PrincipalKind::LiveAiAgent],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-15T17:30:00Z", "contactId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_waitlist_list() -> Tool {
+    Tool {
+        name: "calendars.waitlist.list",
+        title: "List who waits for a class",
+        description: "Who is on the waiting lists of classes still to come, in the order they joined: of one Calendar, one class (calendarId and start) or one Contact, or all of them. Only Contacts the caller may see.",
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "calendars", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Record data, not configuration.") },
+        examples: vec![json!({"calendarId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "start": "2027-06-15T17:30:00Z"}), json!({})],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_waitlist_confirm() -> Tool {
+    Tool {
+        name: "calendars.waitlist.confirm",
+        title: "Tell someone they are on a waiting list",
+        description: "The platform's own job when someone joins a class's waiting list: one email that they are on it, with the class, its day and time and the page to leave the list on. It goes out as the Calendar's booking confirmations do, and not at all when those send no email.",
+        tables: vec!["calendar_waitlist"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("A message cannot be taken back."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::System],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It sends a message, which is never copied.") },
+        examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.waitlist.joined", "recordKind": "class-waiting", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
+        on_events: vec!["calendars.waitlist.joined"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["conversations.send"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_waitlist_tell() -> Tool {
+    Tool {
+        name: "calendars.waitlist.tell",
+        title: "Tell a waiting list of a free place",
+        description: "The platform's own job when a Calendar's bookings, seats or blocked time changed while someone waits there: each class with a free place has everyone waiting told once, by text, else WhatsApp, else email, in the Calendar's own hours to send in unless the class begins before those open; once it is full again, the next free place is told anew.",
+        tables: vec!["calendar_waitlist"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("A message cannot be taken back."),
+        permission: Permission { module: "calendars", action: RoleAction::Edit },
+        principals: vec![PrincipalKind::System],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("It sends messages, which are never copied.") },
+        examples: vec![json!({"eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "calendars.waitlist.look", "recordKind": "calendar", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c"})],
+        on_events: vec!["calendars.waitlist.look"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["conversations.send"],
+        ..Tool::default()
+    }
+}
+
+pub fn calendars_visibility_set() -> Tool {
+    Tool {
+        name: "calendars.visibility.set",
+        title: "Limit who sees a Calendar",
+        description: "Limits a Calendar to chosen Users, or opens it to every User again with null. Others then see neither the Calendar nor its appointments anywhere, and can't book it, except appointments they are booked for. Its own team and Admins always see it. Booking pages, the Client Portal and reminders work as before.",
+        includes: vec!["workflows.usage.find"],
+        tables: vec!["calendar_objects"],
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        permission: Permission { module: "calendars", action: RoleAction::ManageSettings },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App],
+        copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
+        examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "userIds": null})],
         ..Tool::default()
     }
 }

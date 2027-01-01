@@ -54,7 +54,7 @@ export const FIELD_TYPES: readonly FieldType[] = [
 
 export const fieldTypeText = (type: FieldType) => `settings.fieldType.${type}` as MessageKey;
 
-const CHOICE: readonly FieldType[] = ['single-choice', 'multiple-choice'];
+export const CHOICE: readonly FieldType[] = ['single-choice', 'multiple-choice'];
 const NUMERIC: readonly FieldType[] = ['number', 'money', 'calculated'];
 const FORMULA_OPS = ['sum', 'difference', 'days-between'] as const;
 type FormulaOp = (typeof FORMULA_OPS)[number];
@@ -103,6 +103,22 @@ function Choice<V extends string>({ id, value, onChange, options, disabled, test
   );
 }
 
+export function optionsOf(text: string): string[] {
+  return text
+    .split('\n')
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
+export function OptionsRow({ value, onChange, error }: { value: string; onChange: (value: string) => void; error: string | null }) {
+  const { t } = useApp();
+  return (
+    <FieldRow label={t('settings.fields.options')} htmlFor="field-options" error={error}>
+      <Textarea id="field-options" value={value} onChange={(e) => onChange(e.target.value)} placeholder={t('settings.fields.optionsHint')} data-testid="field-options" />
+    </FieldRow>
+  );
+}
+
 export interface FieldDialogProps {
   open: boolean;
   kind: string;
@@ -132,6 +148,7 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
   const [folder, setFolder] = useState('');
   const [required, setRequired] = useState(false);
   const [options, setOptions] = useState('');
+  const [renames, setRenames] = useState<Record<string, string>>({});
   const [images, setImages] = useState<OptionImages>({});
   const [picking, setPicking] = useState<string | null>(null);
   const [op, setOp] = useState<FormulaOp>('sum');
@@ -151,6 +168,7 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
     setFolder(field?.folderId ?? folderId ?? folders[0]?.id ?? '');
     setRequired(field?.required ?? false);
     setOptions(field?.options.join('\n') ?? '');
+    setRenames({});
     setImages(field?.optionImages ?? {});
     setOp((field?.formula?.op as FormulaOp | undefined) ?? 'sum');
     setInputs(field?.formula?.fieldIds ?? []);
@@ -163,11 +181,15 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
 
   const others = fields.filter((f) => f.id !== field?.id);
   const on = others.find((f) => f.id === conditionOn);
-  const optionList = options
-    .split('\n')
-    .map((o) => o.trim())
-    .filter(Boolean);
+  const optionList = optionsOf(options);
   const imageIds = pictureIds(optionList, images);
+  const gone = field && CHOICE.includes(type) ? field.options.filter((o) => !optionList.includes(o)) : [];
+  const fresh = optionList.filter((o) => !field?.options.includes(o));
+  const newName = (option: string): string => {
+    const picked = renames[option] ?? optionList[field?.options.indexOf(option) ?? -1] ?? NONE;
+    return fresh.includes(picked) ? picked : NONE;
+  };
+  const renamedOptions = Object.fromEntries(gone.map((o) => [o, newName(o)] as const).filter(([, next]) => next !== NONE));
   const formula = type === 'calculated' ? { op, fieldIds: inputs } : undefined;
   const condition =
     conditionOn === NONE
@@ -196,6 +218,7 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
     if (folder !== current.folderId) next.folderId = folder;
     if (required !== current.required) next.required = required;
     if (CHOICE.includes(type) && JSON.stringify(optionList) !== JSON.stringify(current.options)) next.options = optionList;
+    if (Object.keys(renamedOptions).length) next.renamedOptions = renamedOptions;
     if (CHOICE.includes(type) && JSON.stringify(imageIds) !== JSON.stringify(pictureIds(optionList, current.optionImages ?? {}))) next.optionImages = imageIds;
     if (formula && JSON.stringify(formula) !== JSON.stringify(current.formula)) next.formula = formula;
     if (JSON.stringify(condition) !== JSON.stringify(current.condition)) next.condition = condition;
@@ -219,7 +242,7 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
   };
 
   const problem = (path: string) => error?.fieldMessage(path) ?? null;
-  const named = new Set(['name', 'type', 'folderId', 'options', 'optionImages', 'formula', 'condition']);
+  const named = new Set(['name', 'type', 'folderId', 'options', 'renamedOptions', 'optionImages', 'formula', 'condition']);
   const general = error && !error.body.fields?.some((f) => named.has(f.path.split('.')[0] ?? '')) ? error.message : null;
 
   return (
@@ -265,11 +288,20 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
               <Switch id="field-required" checked={required} onCheckedChange={setRequired} />
             </div>
           </FieldRow>
-          {CHOICE.includes(type) ? (
-            <FieldRow label={t('settings.fields.options')} htmlFor="field-options" error={problem('options')}>
-              <Textarea id="field-options" value={options} onChange={(e) => setOptions(e.target.value)} placeholder={t('settings.fields.optionsHint')} data-testid="field-options" />
-            </FieldRow>
-          ) : null}
+          {CHOICE.includes(type) ? <OptionsRow value={options} onChange={setOptions} error={problem('options')} /> : null}
+          {fresh.length
+            ? gone.map((option) => (
+                <FieldRow key={option} label={t('settings.fields.optionGone', { option })} htmlFor={`option-gone-${option}`} error={problem(`renamedOptions.${option}`)}>
+                  <Choice
+                    id={`option-gone-${option}`}
+                    testId="option-gone"
+                    value={newName(option)}
+                    onChange={(next) => setRenames((r) => ({ ...r, [option]: next }))}
+                    options={[...fresh.map((next) => ({ value: next, label: t('settings.fields.optionBecomes', { option: next }) })), { value: NONE, label: t('settings.fields.optionStays') }]}
+                  />
+                </FieldRow>
+              ))
+            : null}
           {CHOICE.includes(type) && optionList.length ? (
             <FieldRow label={t('settings.fields.optionImages')} error={problem('optionImages')}>
               <ul className="flex flex-col gap-1" data-testid="field-option-images">
@@ -427,6 +459,14 @@ export function FolderDialog({ open, kind, folder, onClose }: { open: boolean; k
   );
 }
 
+const USED_BY: Record<string, MessageKey> = {
+  'smart-list': 'settings.fields.usedBySmartList',
+  workflow: 'settings.fields.usedByWorkflow',
+  snippet: 'settings.fields.usedBySnippet',
+  'email-template': 'settings.fields.usedByEmailTemplate',
+  form: 'settings.fields.usedByForm',
+};
+
 export function DeleteFieldsDialog({ fields, onClose }: { fields: readonly CustomField[]; onClose: (deleted: boolean) => void }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
@@ -453,8 +493,7 @@ export function DeleteFieldsDialog({ fields, onClose }: { fields: readonly Custo
     if (result.ok) onClose(true);
   };
 
-  const usedBy = (u: { kind: string; name: string }): ReactNode =>
-    u.kind === 'smart-list' ? t('settings.fields.usedBySmartList', { name: u.name }) : t('settings.fields.usedByField', { name: u.name });
+  const usedBy = (u: { kind: string; name: string }): ReactNode => t(USED_BY[u.kind] ?? 'settings.fields.usedByField', { name: u.name });
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose(false))}>

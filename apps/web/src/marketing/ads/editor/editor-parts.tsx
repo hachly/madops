@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays } from '@mados/shared/local-time';
 import { Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, cn, Icon } from '@mados/ui';
 import { Lock } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { today } from '../../../i18n/format.ts';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import type { ToolCallError } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
-import { todayIn } from '../../../money/common.tsx';
 import { useFigureText, useFigureWords, type FigureKey } from '../campaigns-parts.tsx';
 import type { AdFigures } from '../common.tsx';
 import { humanize } from './editor-model.ts';
@@ -76,6 +77,7 @@ const DOT: Record<string, string> = {
   draft: 'bg-border-strong',
   'in-review': 'bg-accent',
   active: 'bg-success',
+  held: 'bg-danger',
   paused: 'bg-warning',
   rejected: 'bg-danger',
   ended: 'bg-text-muted',
@@ -109,7 +111,7 @@ export function LevelNotices({ delivery, reason, conflict }: { delivery: string;
   const { t } = useApp();
   return (
     <>
-      {reason ? <Notice tone={delivery === 'rejected' ? 'danger' : 'info'} title={t(`marketing.ads.delivery.${delivery}` as MessageKey)} description={reason} data-testid="ads-editor-reason" /> : null}
+      {reason ? <Notice tone={delivery === 'rejected' || delivery === 'held' ? 'danger' : 'info'} title={t(`marketing.ads.delivery.${delivery}` as MessageKey)} description={reason} data-testid="ads-editor-reason" /> : null}
       {conflict.length > 0 ? (
         <Notice
           tone="warning"
@@ -181,7 +183,7 @@ const STRIP: readonly FigureKey[] = ['spend', 'impressions', 'clicks', 'ctr', 'c
 export function FigureStrip({ kind, id, currency, timeZone }: { kind: 'campaign' | 'set' | 'ad'; id: string; currency: string; timeZone: string }) {
   const { t } = useApp();
   const [period, setPeriod] = useState<Period>('all');
-  const range = period === 'all' ? {} : { from: todayIn(timeZone, period === '7' ? -6 : -29), to: todayIn(timeZone) };
+  const range = period === 'all' ? {} : { from: addDays(today(timeZone), period === '7' ? -6 : -29), to: today(timeZone) };
   const campaign = useToolQuery('ad-campaigns.get', kind === 'campaign' ? { id, ...range } : null);
   const set = useToolQuery('ad-sets.get', kind === 'set' ? { id, ...range } : null);
   const ad = useToolQuery('ads.get', kind === 'ad' ? { id, ...range } : null);

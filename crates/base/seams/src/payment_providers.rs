@@ -2,20 +2,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use madops_base_core::error::Error;
+use madops_base_core::log::{Severity, log};
 use madops_base_core::seams::Seams;
 use madops_base_core::money;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 pub const IDEMPOTENCY_WINDOW_MS: i64 = 23 * 3_600_000;
 
+pub const NOTHING_IS_FINAL_MS: i64 = IDEMPOTENCY_WINDOW_MS + 3_600_000;
+
 pub const PROVIDER_BUSY: &str = "rate_limited";
+pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+pub const CARD_TOO_OLD: &str = "card_too_old";
+pub const KEYS_REFUSED: &str = "Payments are not set up correctly on this server; nothing was charged.";
+pub const DISPUTES_SHUT: &str = "Disputes can't be read with this key: at Stripe it needs the right Disputes: Read.";
+pub const ACCESS_REVOKED: &str = "access_revoked";
+pub const CARD_DECLINED: &str = "card_declined";
+pub const PAYER_MUST_APPROVE: &str = "payer_must_approve";
 
 pub const TAX_RATE_SAMPLE_MICROS: i64 = 10_000 * 1_000_000;
 
@@ -40,6 +50,14 @@ impl ProviderRefusal {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self { code: code.into(), message: message.into() }
     }
+
+    pub fn of_this_try(&self) -> bool {
+        matches!(self.code.as_str(), PROVIDER_BUSY | PROVIDER_UNAVAILABLE | ACCESS_REVOKED | CARD_TOO_OLD) || self.code.starts_with("relay_")
+    }
+
+    pub fn passes(&self) -> bool {
+        self.of_this_try() && !matches!(self.code.as_str(), ACCESS_REVOKED | CARD_TOO_OLD)
+    }
 }
 
 impl std::fmt::Display for ProviderRefusal {
@@ -47,8 +65,6 @@ impl std::fmt::Display for ProviderRefusal {
         f.write_str(&self.message)
     }
 }
-
-impl std::error::Error for ProviderRefusal {}
 
 #[derive(Debug)]
 pub enum ProviderError {
@@ -78,8 +94,6 @@ impl std::fmt::Display for ProviderError {
     }
 }
 
-impl std::error::Error for ProviderError {}
-
 impl From<ProviderRefusal> for ProviderError {
     fn from(refusal: ProviderRefusal) -> Self {
         Self::Refusal(refusal)
@@ -96,41 +110,106 @@ impl From<Error> for ProviderError {
 pub enum ProviderOutcome<T> {
     Done(T),
     Declined(ProviderRefusal),
-    Unknown(Error),
+    Unknown,
 }
 
 pub use madops_base_core::money::{ChargeGate, MoneyGate, charge_hold_gate, hold_money_calls_by, hold_money_calls_by_result};
 
-pub async fn ask_provider<T, F, Fut>(ask: F) -> ProviderOutcome<T>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Never,
+    First,
+    Before,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Case<'a> {
+    pub what: &'static str,
+    pub provider: &'a str,
+    pub reference: &'a str,
+}
+
+const PASSING: [&str; 7] = ["Stripe answered", "another invoice charge is already pending", "The relay ", "The operation was aborted", "This operation was aborted", "fetch failed", "terminated"];
+static LOGGED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+const MOST_LOGGED: usize = 10_000;
+
+impl Case<'_> {
+    fn key(self) -> String {
+        format!("{} {}", self.what, self.reference)
+    }
+
+    fn answered(self) {
+        LOGGED.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key());
+    }
+
+    pub fn unanswered(self, error: &ProviderError) {
+        let (severity, code, reason) = match error {
+            ProviderError::Refusal(refusal) if refusal.message == KEYS_REFUSED => (Severity::Error, refusal.code.as_str(), "the provider refused our keys".to_owned()),
+            ProviderError::Refusal(refusal) if refusal.of_this_try() && !refusal.code.starts_with("relay_") => (Severity::Warning, refusal.code.as_str(), refusal.message.clone()),
+            ProviderError::Refusal(refusal) => (Severity::Warning, refusal.code.as_str(), "refused".to_owned()),
+            ProviderError::Failed(Error::Db(error)) => (Severity::Error, error.code().unwrap_or("database"), "our own database failed".to_owned()),
+            ProviderError::Failed(error) => {
+                let text = error.to_string();
+                if PASSING.iter().any(|start| text.starts_with(start)) { (Severity::Warning, "no_answer", text) } else { (Severity::Error, "no_answer", "an error of another kind".to_owned()) }
+            }
+        };
+        {
+            let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+            if logged.len() >= MOST_LOGGED {
+                logged.clear();
+            }
+            let now = format!("{code} {reason}");
+            if logged.insert(self.key(), now.clone()) == Some(now) {
+                return;
+            }
+        }
+        log(severity, "a payment provider gave no clear answer", json!({ "asked": self.what, "provider": self.provider, "reference": self.reference, "code": code, "error": reason }));
+    }
+}
+
+pub async fn ask_provider<T, F, Fut>(asked: Asked, case: Case<'_>, ask: F) -> ProviderOutcome<T>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<T, ProviderError>>,
 {
-    match ask_provider_checked(ask).await {
+    match ask_provider_checked(asked, case, ask).await {
         Ok(outcome) => outcome,
-        Err(error) => ProviderOutcome::Unknown(money::refuse(error).await),
+        Err(error) => {
+            money::refuse(error).await;
+            ProviderOutcome::Unknown
+        }
     }
 }
 
-pub async fn ask_provider_checked<T, F, Fut>(ask: F) -> Result<ProviderOutcome<T>, Error>
+pub async fn ask_provider_checked<T, F, Fut>(asked: Asked, case: Case<'_>, ask: F) -> Result<ProviderOutcome<T>, Error>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<T, ProviderError>>,
 {
     money::check().await?;
-    let mut unknown: Option<Error> = None;
+    let mut lost = None;
     for _ in 0..2 {
         match ask().await {
-            Ok(value) => return Ok(ProviderOutcome::Done(value)),
-            Err(ProviderError::Refusal(refusal)) => return Ok(ProviderOutcome::Declined(refusal)),
-            Err(ProviderError::Failed(error)) => {
-                if unknown.is_none() {
-                    unknown = Some(error);
-                }
+            Ok(value) => {
+                case.answered();
+                return Ok(ProviderOutcome::Done(value));
             }
+            Err(ProviderError::Refusal(refusal)) => {
+                let unknown = refusal.of_this_try() && (lost.is_some() || asked == Asked::Before || (asked == Asked::First && refusal.passes()));
+                if !unknown && refusal.message != KEYS_REFUSED {
+                    case.answered();
+                    return Ok(ProviderOutcome::Declined(refusal));
+                }
+                case.unanswered(&refusal.clone().into());
+                return Ok(if unknown { ProviderOutcome::Unknown } else { ProviderOutcome::Declined(refusal) });
+            }
+            Err(error) => lost = Some(error),
         }
     }
-    Ok(ProviderOutcome::Unknown(unknown.unwrap_or_else(|| Error::other("undefined"))))
+    if let Some(error) = lost {
+        case.unanswered(&error);
+    }
+    Ok(ProviderOutcome::Unknown)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +237,8 @@ pub struct ChargeRequest {
     pub keep_card: Option<KeepCard>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wallet_top_up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoice_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,7 +289,11 @@ pub struct FoundRefund {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum FoundCharge {
-    Succeeded { id: String },
+    Succeeded {
+        id: String,
+        #[serde(default, rename = "tookMicros", skip_serializing_if = "Option::is_none")]
+        took_micros: Option<i64>,
+    },
     Processing { id: String },
     Failed { id: String, reason: String },
     ActionRequired { id: String, check: PayerCheck },
@@ -217,7 +302,7 @@ pub enum FoundCharge {
 impl FoundCharge {
     pub fn id(&self) -> &str {
         match self {
-            Self::Succeeded { id } | Self::Processing { id } | Self::Failed { id, .. } | Self::ActionRequired { id, .. } => id,
+            Self::Succeeded { id, .. } | Self::Processing { id } | Self::Failed { id, .. } | Self::ActionRequired { id, .. } => id,
         }
     }
 }
@@ -351,6 +436,8 @@ pub struct ProviderProfile {
 #[serde(rename_all = "camelCase")]
 pub struct TaxRequest {
     pub amount_micros: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivery: bool,
     pub currency: String,
     pub address: Option<TaxAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::calendar_providers::optional_null")]
@@ -362,6 +449,10 @@ pub struct TaxRequest {
 pub struct TaxAnswer {
     pub amount_micros: i64,
     pub rate_bps: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_ppm: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivery: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,13 +472,6 @@ pub struct ReverseTaxRequest {
     pub refund_id: String,
     pub amount_micros: i64,
     pub currency: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaxIdRequest {
-    pub country: String,
-    pub tax_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +521,8 @@ pub struct FindChargeRequest {
     pub idempotency_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_amount: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,6 +662,10 @@ pub struct SubscriptionChangeRequest {
     pub quantity: i64,
     pub interval: SubscriptionInterval,
     pub from: SubscriptionChangeFrom,
+    #[serde(default)]
+    pub ends_coupon: bool,
+    #[serde(default)]
+    pub proration_date: Option<String>,
     pub idempotency_key: String,
 }
 
@@ -610,16 +700,34 @@ pub struct SubscriptionResumeRequest {
     pub reference: SubscriptionReference,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::calendar_providers::optional_null")]
     pub provider_subscription_id: Option<Option<String>>,
+    #[serde(default)]
+    pub late_payment: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubscriptionChanged {
     pub changed: bool,
+    #[serde(default)]
+    pub period_end: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionChangePreview {
+    pub due_micros: i64,
+    pub proration_micros: i64,
+    pub period_end: Option<String>,
+    #[serde(default)]
+    pub applied: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubscriptionResumed {
     pub resumed: bool,
+    #[serde(default)]
+    pub pay_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,7 +758,6 @@ pub enum OptionalMethod {
     Tax,
     RecordTax,
     ReverseTax,
-    CheckTaxId,
     Payout,
     FindCharge,
     CancelCharge,
@@ -658,6 +765,7 @@ pub enum OptionalMethod {
     FindRefund,
     Subscriptions,
     ListProducts,
+    Disputes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -665,6 +773,7 @@ pub enum OptionalMethod {
 pub enum OptionalCheckoutMethod {
     PageExpired,
     Change,
+    Preview,
     Resume,
 }
 
@@ -677,8 +786,11 @@ pub trait SubscriptionCheckouts: Send + Sync {
         None
     }
     async fn start(&self, o: SubscriptionCheckoutRequest) -> Result<CheckoutStarted, ProviderError>;
-    async fn end(&self, o: SubscriptionEndRequest) -> Result<(), ProviderError>;
+    async fn end(&self, o: SubscriptionEndRequest) -> Result<Option<String>, ProviderError>;
     async fn change(&self, _o: SubscriptionChangeRequest) -> Option<Result<SubscriptionChanged, ProviderError>> {
+        None
+    }
+    async fn preview(&self, _o: SubscriptionChangeRequest) -> Option<Result<Option<SubscriptionChangePreview>, ProviderError>> {
         None
     }
     async fn resume(&self, _o: SubscriptionResumeRequest) -> Option<Result<SubscriptionResumed, ProviderError>> {
@@ -727,6 +839,9 @@ pub trait PaymentProvider: Send + Sync {
     async fn profile(&self, _provider_account_id: &str) -> Option<Result<ProviderProfile, ProviderError>> {
         None
     }
+    async fn standing(&self, _provider_account_id: &str) -> Option<Result<Map<String, Value>, ProviderError>> {
+        None
+    }
     async fn tax(&self, _o: TaxRequest) -> Option<Result<TaxAnswer, ProviderError>> {
         None
     }
@@ -734,9 +849,6 @@ pub trait PaymentProvider: Send + Sync {
         None
     }
     async fn reverse_tax(&self, _o: ReverseTaxRequest) -> Option<Result<(), ProviderError>> {
-        None
-    }
-    async fn check_tax_id(&self, _o: TaxIdRequest) -> Option<Result<Option<String>, ProviderError>> {
         None
     }
     async fn payout(&self, _o: PayoutRequest) -> Option<Result<PayoutAnswer, ProviderError>> {
@@ -760,6 +872,9 @@ pub trait PaymentProvider: Send + Sync {
     async fn list_products(&self, _o: ListProductsRequest) -> Option<Result<ProductPage, ProviderError>> {
         None
     }
+    async fn disputes(&self, _provider_account_id: &str) -> Option<Result<Vec<ProviderEvent>, ProviderError>> {
+        None
+    }
 }
 
 pub async fn opens_in(provider: &dyn PaymentProvider, country: &str) -> Option<bool> {
@@ -771,11 +886,15 @@ pub async fn opens_in(provider: &dyn PaymentProvider, country: &str) -> Option<b
 }
 
 pub async fn tax_rate_at(provider: &dyn PaymentProvider, currency: &str, address: Option<TaxAddress>, provider_account_id: Option<Option<String>>) -> Result<i64, ProviderError> {
-    let asked = TaxRequest { amount_micros: TAX_RATE_SAMPLE_MICROS, currency: currency.to_owned(), address, provider_account_id };
-    match provider.tax(asked).await {
-        None => Ok(0),
-        Some(answer) => Ok(answer?.rate_bps),
-    }
+    Ok(tax_answer_at(provider, false, currency, address, provider_account_id).await?.map_or(0, |answer| answer.rate_bps))
+}
+
+pub async fn tax_ppm_at(provider: &dyn PaymentProvider, delivery: bool, currency: &str, address: Option<TaxAddress>, provider_account_id: Option<Option<String>>) -> Result<i64, ProviderError> {
+    Ok(tax_answer_at(provider, delivery, currency, address, provider_account_id).await?.filter(|answer| answer.delivery == delivery).map_or(0, |answer| answer.rate_ppm.unwrap_or(answer.rate_bps * 100)))
+}
+
+async fn tax_answer_at(provider: &dyn PaymentProvider, delivery: bool, currency: &str, address: Option<TaxAddress>, provider_account_id: Option<Option<String>>) -> Result<Option<TaxAnswer>, ProviderError> {
+    provider.tax(TaxRequest { amount_micros: TAX_RATE_SAMPLE_MICROS, delivery, currency: currency.to_owned(), address, provider_account_id }).await.transpose()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -949,10 +1068,6 @@ pub fn requirement_words(requirements: &[String]) -> String {
     }
 }
 
-fn missing() -> Error {
-    Error::other("No payment provider is registered: the payment-providers crate provides it")
-}
-
 pub fn register_payment_provider(seams: &Seams, provider: Arc<dyn PaymentProvider>) {
     seams.add::<dyn PaymentProvider>(provider);
 }
@@ -961,18 +1076,10 @@ pub fn payment_providers(seams: &Seams) -> Vec<Arc<dyn PaymentProvider>> {
     seams.all::<dyn PaymentProvider>()
 }
 
-pub fn payment_provider(seams: &Seams, id: &str) -> Result<Arc<dyn PaymentProvider>, Error> {
-    payment_providers(seams).into_iter().find(|provider| provider.id() == id).ok_or_else(missing)
-}
-
 pub struct OurPayments(pub Arc<dyn PaymentProvider>);
 
 pub fn put_our_payments(seams: &Seams, provider: Arc<dyn PaymentProvider>) {
     seams.put(Arc::new(OurPayments(provider)));
-}
-
-pub fn our_payments(seams: &Seams) -> Result<Arc<dyn PaymentProvider>, Error> {
-    seams.find::<OurPayments>().map(|ours| ours.0.clone()).ok_or_else(|| Error::other("No payment provider is set for the platform's own billing: the payment-providers crate provides it"))
 }
 
 pub struct OwnAtRelayPayments(pub Arc<dyn PaymentProvider>);
@@ -1197,9 +1304,6 @@ pub mod bridged {
         async fn reverse_tax(&self, o: ReverseTaxRequest) -> Option<Result<(), ProviderError>> {
             self.maybe::<Value>(OptionalMethod::ReverseTax, "reverseTax", vec![arg(&o)]).await.map(|r| r.map(|_| ()))
         }
-        async fn check_tax_id(&self, o: TaxIdRequest) -> Option<Result<Option<String>, ProviderError>> {
-            self.maybe(OptionalMethod::CheckTaxId, "checkTaxId", vec![arg(&o)]).await
-        }
         async fn payout(&self, o: PayoutRequest) -> Option<Result<PayoutAnswer, ProviderError>> {
             self.maybe(OptionalMethod::Payout, "payout", vec![arg(&o)]).await
         }
@@ -1220,6 +1324,9 @@ pub mod bridged {
         }
         async fn list_products(&self, o: ListProductsRequest) -> Option<Result<ProductPage, ProviderError>> {
             self.maybe(OptionalMethod::ListProducts, "listProducts", vec![arg(&o)]).await
+        }
+        async fn disputes(&self, provider_account_id: &str) -> Option<Result<Vec<ProviderEvent>, ProviderError>> {
+            self.maybe::<Option<Vec<ProviderEvent>>>(OptionalMethod::Disputes, "disputes", vec![json!(provider_account_id)]).await?.transpose()
         }
     }
 
@@ -1251,14 +1358,20 @@ pub mod bridged {
         async fn start(&self, o: SubscriptionCheckoutRequest) -> Result<CheckoutStarted, ProviderError> {
             self.ask("start", vec![arg(&o)]).await
         }
-        async fn end(&self, o: SubscriptionEndRequest) -> Result<(), ProviderError> {
-            self.ask::<Value>("end", vec![arg(&o)]).await.map(|_| ())
+        async fn end(&self, o: SubscriptionEndRequest) -> Result<Option<String>, ProviderError> {
+            self.ask("end", vec![arg(&o)]).await
         }
         async fn change(&self, o: SubscriptionChangeRequest) -> Option<Result<SubscriptionChanged, ProviderError>> {
             if !self.offers.contains(&OptionalCheckoutMethod::Change) {
                 return None;
             }
             Some(self.ask("change", vec![arg(&o)]).await)
+        }
+        async fn preview(&self, o: SubscriptionChangeRequest) -> Option<Result<Option<SubscriptionChangePreview>, ProviderError>> {
+            if !self.offers.contains(&OptionalCheckoutMethod::Preview) {
+                return None;
+            }
+            Some(self.ask("preview", vec![arg(&o)]).await)
         }
         async fn resume(&self, o: SubscriptionResumeRequest) -> Option<Result<SubscriptionResumed, ProviderError>> {
             if !self.offers.contains(&OptionalCheckoutMethod::Resume) {

@@ -120,4 +120,29 @@ export function writeSession(session: Session | null): Session | null {
   return kept;
 }
 
+const DISCONNECTED_KEY = 'madops.session.disconnected';
+const NOTE_MS = 60_000;
+
+export interface Disconnected {
+  host: string;
+  domains: string[];
+}
+
+export function noteDisconnected(what: Disconnected): void {
+  if (what.domains.length === 0) return;
+  try {
+    window.sessionStorage.setItem(DISCONNECTED_KEY, JSON.stringify({ ...what, at: Date.now() }));
+  } catch {
+  }
+}
+
+export function justDisconnected(): Disconnected | null {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(DISCONNECTED_KEY) ?? 'null') as (Disconnected & { at: number }) | null;
+    return saved !== null && Date.now() - saved.at < NOTE_MS ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 export const isSingleBusiness = (session: Session | null): boolean => session?.account?.kind === 'single-business';

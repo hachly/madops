@@ -3,17 +3,19 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Dialog, DialogContent, Icon, Input, Notice, Skeleton } from '@mados/ui';
-import { useBlocker, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, Check, Eye, Pause, Pencil, Play, Save, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useOptionalApi, useToolQuery } from '../../../api/api-context.tsx';
 import type { ToolCallError } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
-import { todayIn, useAct } from '../../../money/common.tsx';
+import { useLeaveGuard } from '../../../shared/leave-guard.tsx';
+import { useAct } from '../../../money/common.tsx';
 import { ModulePage } from '../../../pages/module-page.tsx';
-import { addDays, instantOf, useZone } from '../../common.tsx';
-import { AdMayProvider, DeliveryChip, refusalDetail, useAdCan, useAdNetworks, type AdAccountRow, type AdRules } from '../common.tsx';
+import { useZone } from '../../common.tsx';
+import { adDaysIn, AdMayProvider, adStart, DeliveryChip, refusalDetail, switchOf, useAdCan, useAdNetworks, useSwitched, type AdAccountRow, type AdRules } from '../common.tsx';
 import type { AdEditorSearch } from '../search.ts';
+import { AskedChange } from '../ad-shown.tsx';
 import { AdForm } from './editor-ad.tsx';
 import { CampaignForm } from './editor-campaign.tsx';
 import { atNetwork, changedFields, isDirty, merged, NO_DRAFTS, type Ad, type AdPatch, type AdSet, type Campaign, type CampaignPatch, type Drafts, type SetPatch } from './editor-model.ts';
@@ -21,6 +23,7 @@ import { EDITOR_READS, Review } from './editor-review.tsx';
 import { ScoreDrawer, ScoreRow, type ScoreFix } from './editor-score.tsx';
 import { SetForm } from './editor-set.tsx';
 import { EditorTree, type LevelRef } from './editor-tree.tsx';
+import { useWholeList } from '../../../shared/pages.tsx';
 
 export function AdEditorScreen() {
   const { subAccountId, adCampaignId } = useParams({ strict: false });
@@ -46,8 +49,8 @@ function BackButton({ subAccountId }: { subAccountId: string }) {
 function Loader({ subAccountId, adCampaignId }: { subAccountId: string; adCampaignId: string }) {
   const { t } = useApp();
   const campaign = useToolQuery('ad-campaigns.get', { id: adCampaignId });
-  const sets = useToolQuery('ad-sets.list', { adCampaignId, limit: 200 });
-  const ads = useToolQuery('ads.list', { adCampaignId, limit: 200 });
+  const sets = useWholeList('ad-sets.list', 'adSets', { adCampaignId });
+  const ads = useWholeList('ads.list', 'ads', { adCampaignId });
   const accounts = useToolQuery('ad-accounts.list', {});
   const networks = useAdNetworks();
   const failed = [campaign.data === undefined ? campaign.error : null, sets.data === undefined ? sets.error : null, ads.data === undefined ? ads.error : null, accounts.data === undefined ? accounts.error : null].find((e) => e);
@@ -152,8 +155,9 @@ function NameEditor({ campaign, onRenamed, canRename }: { campaign: Campaign; on
   );
 }
 
-function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorProps) {
+function Editor({ subAccountId, campaign, sets, ads: running, account, rules }: EditorProps) {
   const { t } = useApp();
+  const ads = running.map((a) => (a.askedChange?.creatives ? { ...a, creatives: a.askedChange.creatives } : a));
   const can = useAdCan();
   const mayEdit = can('ad-campaigns.update');
   const act = useAct();
@@ -179,12 +183,13 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
     return a ? isDirty(drafts.ads[l.id], a) : false;
   };
   const dirty = levelDirty({ kind: 'campaign' }) || sets.some((s) => levelDirty({ kind: 'set', id: s.id })) || ads.some((a) => levelDirty({ kind: 'ad', id: a.id }));
-  const dirtyRef = useRef(dirty);
-  useEffect(() => {
-    dirtyRef.current = dirty;
-  }, [dirty]);
-
-  const blocker = useBlocker({ shouldBlockFn: ({ current, next }) => dirtyRef.current && current.pathname !== next.pathname, enableBeforeUnload: () => dirtyRef.current, withResolver: true });
+  const seen = (patch: object | undefined, saved: object, fields?: readonly string[]) => Object.keys(changedFields(patch, saved)).some((f) => (fields ? fields.includes(f) : f !== 'name' && f !== 'notes'));
+  const asksAgain = ads.some((a) => {
+    const set = sets.find((s) => s.id === a.adSetId);
+    return (a.approval === 'approved' || a.approval === 'requested')
+      && (seen(drafts.campaign, campaign, ['budget', 'budgetAt', 'shareBudget', 'bidding', 'negativeKeywords', 'specialAdCategories']) || (set !== undefined && seen(drafts.sets[set.id], set, ['budget', 'cpcBidMicros', 'startsAt', 'endsAt', 'audienceId', 'targeting'])) || seen(drafts.ads[a.id], a));
+  });
+  const guard = useLeaveGuard(() => dirty, { save: () => saveAll() });
 
   const go = (l: LevelRef, keepReview = false) =>
     void navigate({
@@ -244,13 +249,15 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
 
   const newSet = async () => {
     setBusy(true);
-    const startsAt = instantOf(addDays(todayIn(zone), 1), '09:00', zone);
+    const running = campaign.network === 'google-ads' ? sets.find((s) => s.delivery !== 'draft') : undefined;
+    const startsAt = running?.startsAt ?? adStart(account, zone);
     const made = await act({
       tool: 'ad-sets.create',
       input: {
         adCampaignId: campaign.id,
         name: t('ads.editor.newSetName', { n: sets.length + 1 }),
         startsAt,
+        endsAt: running?.endsAt ?? null,
         pageRef: account.defaultPageRef,
         ...(campaign.budgetAt === 'ad-set' ? { budget: { kind: 'daily' as const, amountMicros: rules.minDailyBudgetMicros } } : {}),
       },
@@ -278,10 +285,10 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
     setBusy(false);
     if (made) go({ kind: 'ad', id: made.id });
   };
-  const pauseWords = (paused: boolean, name: string) => t(paused ? 'ads.editor.pausedNamed' : 'ads.editor.resumedNamed', { name });
-  const pauseCampaign = (paused: boolean) => void act({ tool: 'ad-campaigns.pause', input: { id: campaign.id, paused }, done: (r) => pauseWords(paused, r.name), refresh: EDITOR_READS });
-  const pauseSet = (s: AdSet, paused: boolean) => void act({ tool: 'ad-sets.pause', input: { id: s.id, paused }, done: (r) => pauseWords(paused, r.name), refresh: EDITOR_READS });
-  const pauseAd = (a: Ad, paused: boolean) => void act({ tool: 'ads.pause', input: { id: a.id, paused }, done: (r) => pauseWords(paused, r.name), refresh: EDITOR_READS });
+  const switched = useSwitched();
+  const pauseCampaign = (paused: boolean) => void act({ tool: 'ad-campaigns.pause', input: { id: campaign.id, paused }, done: (r) => switched(paused, r), refresh: EDITOR_READS });
+  const pauseSet = (s: AdSet, paused: boolean) => void act({ tool: 'ad-sets.pause', input: { id: s.id, paused }, done: (r) => switched(paused, r), refresh: EDITOR_READS });
+  const pauseAd = (a: Ad, paused: boolean) => void act({ tool: 'ads.pause', input: { id: a.id, paused }, done: (r) => switched(paused, r), refresh: EDITOR_READS });
   const [removing, setRemoving] = useState<{ kind: 'set'; id: string; name: string; draft: boolean } | { kind: 'ad'; id: string; name: string; draft: boolean } | null>(null);
   const remove = async () => {
     const r = removing;
@@ -324,7 +331,7 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
 
   return (
     <div className="flex h-dvh flex-col bg-bg" data-testid="ads-editor" data-ad-campaign-id={campaign.id} data-review={review || undefined}>
-      <header className="z-10 flex h-top-bar shrink-0 items-center gap-3 bg-surface px-4 shadow-top-bar">
+      <header className="z-10 flex h-top-bar shrink-0 items-center gap-3 max-sm:gap-1 bg-surface px-4 shadow-top-bar">
         <BackButton subAccountId={subAccountId} />
         <NameEditor
           key={campaign.name}
@@ -340,22 +347,22 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
         />
         <DeliveryChip delivery={campaign.delivery} />
         <div className="ms-auto flex shrink-0 items-center gap-2">
-          {live && can('ad-campaigns.pause') && (campaign.delivery === 'active' || campaign.delivery === 'in-review') ? (
+          {live && can('ad-campaigns.pause') && switchOf(campaign) === 'pause' ? (
             <Button onClick={() => pauseCampaign(true)} data-testid="ads-editor-pause">
               <Icon icon={Pause} size="sm" />
-              {t('ads.editor.pauseCampaign')}
+              <span className="max-sm:sr-only">{t('ads.editor.pauseCampaign')}</span>
             </Button>
           ) : null}
-          {live && can('ad-campaigns.pause') && campaign.delivery === 'paused' ? (
+          {live && can('ad-campaigns.pause') && switchOf(campaign) === 'resume' ? (
             <Button onClick={() => pauseCampaign(false)} data-testid="ads-editor-resume">
               <Icon icon={Play} size="sm" />
-              {t('ads.editor.resumeCampaign')}
+              <span className="max-sm:sr-only">{t('ads.editor.resumeCampaign')}</span>
             </Button>
           ) : null}
           {review ? (
             <Button onClick={() => go(level)} data-testid="ads-editor-back-to-editing">
               <Icon icon={Pencil} size="sm" />
-              {t('ads.editor.backToEditing')}
+              <span className="max-sm:sr-only">{t('ads.editor.backToEditing')}</span>
             </Button>
           ) : (
             <>
@@ -363,25 +370,26 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
               <span className="relative inline-flex">
                 <Button disabled={!dirty || busy} onClick={() => void saveAll()} data-testid="ads-editor-save">
                   <Icon icon={Save} size="sm" />
-                  {t('ads.editor.save')}
+                  <span className="max-sm:sr-only">{t('ads.editor.save')}</span>
                 </Button>
                 {dirty ? <span className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full bg-accent ring-2 ring-surface" role="img" aria-label={t('ads.editor.unsaved')} data-testid="ads-editor-unsaved" /> : null}
               </span>
               ) : null}
               <Button variant="primary" disabled={busy} onClick={() => void openReview()} data-testid="ads-editor-review-open">
-                <Icon icon={Eye} size="sm" />
+                <Icon icon={Eye} size="sm" className="max-sm:hidden" />
                 {t('ads.editor.review')}
               </Button>
             </>
           )}
         </div>
       </header>
+      {asksAgain && !review ? <Notice tone="warning" title={t('ads.editor.asksAgain')} className="mx-4 mt-4 shrink-0" data-testid="ads-editor-asks-again" /> : null}
       <div className="flex min-h-0 flex-1 max-lg:flex-col max-lg:overflow-y-auto">
         <aside className="flex w-full shrink-0 flex-col gap-3 p-4 lg:w-92 lg:overflow-y-auto">
           {review ? <ScoreRow query={score} onOpen={() => setScoreOpen(true)} /> : null}
           <EditorTree
             campaign={view}
-            sets={sets.map((s) => merged(s, drafts.sets[s.id]))}
+            sets={sets.map((s) => ({ ...merged(s, drafts.sets[s.id]), ...(drafts.sets[s.id]?.audienceId === undefined ? {} : { audienceLeftOut: null }) }))}
             ads={ads.map((a) => merged(a, drafts.ads[a.id]))}
             open={level}
             dirty={levelDirty}
@@ -403,9 +411,10 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
             <div className={level.kind === 'ad' && !review ? 'max-w-312' : 'max-w-212'}>
               <h2 className="sr-only">{levelName}</h2>
               {campaign.outside ? <Notice tone="info" title={t('ads.editor.outside', { network: account.networkLabel })} className="mb-4" /> : null}
+              {review ? null : <AskedChange daysIn={adDaysIn(account)} ads={ads.filter((a) => level.kind === 'campaign' || (level.kind === 'set' ? a.adSetId === level.id : a.id === level.id))} />}
               <fieldset disabled={!mayEdit && !review} className="contents" data-read-only={!mayEdit || undefined}>
               {review ? (
-                <Review campaign={campaign} sets={sets} ads={ads} account={account} rules={rules} onEditAd={(id) => go({ kind: 'ad', id })} onEditSet={(id) => go({ kind: 'set', id })} onEditCampaign={() => go({ kind: 'campaign' })} saveFirst={saveFirst} mayPublish={can('ads.publish')} />
+                <Review campaign={campaign} sets={sets} ads={running} account={account} rules={rules} onEditAd={(id) => go({ kind: 'ad', id })} onEditSet={(id) => go({ kind: 'set', id })} onEditCampaign={() => go({ kind: 'campaign' })} saveFirst={saveFirst} mayPublish={can('ads.publish')} />
               ) : level.kind === 'campaign' ? (
                 <CampaignForm saved={campaign} patch={drafts.campaign} onPatch={(p) => setDrafts((now) => ({ ...now, campaign: p }))} rules={rules} timeZone={account.timeZone} error={errors[campaign.id] ?? null} />
               ) : openSet ? (
@@ -453,31 +462,7 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
           </div>
         </DialogContent>
       </Dialog>
-      <Dialog open={blocker.status === 'blocked'} onOpenChange={(o) => (o ? null : blocker.reset?.())}>
-        <DialogContent title={t('ads.editor.leaveTitle')} closeLabel={t('shell.close')} data-testid="ads-editor-leave">
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button size="lg" variant="ghost" onClick={() => blocker.reset?.()} data-testid="ads-editor-leave-stay">
-              {t('ads.editor.stay')}
-            </Button>
-            <Button size="lg" variant="danger" onClick={() => blocker.proceed?.()} data-testid="ads-editor-leave-discard">
-              {t('ads.editor.leaveDiscard')}
-            </Button>
-            <Button
-              size="lg"
-              variant="primary"
-              onClick={() =>
-                void saveAll().then((ok) => {
-                  if (ok) blocker.proceed?.();
-                  else blocker.reset?.();
-                })
-              }
-              data-testid="ads-editor-leave-save"
-            >
-              {t('ads.editor.leaveSave')}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {guard.question}
     </div>
   );
 }

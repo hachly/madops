@@ -17,7 +17,7 @@ use madops_base::shared::links::neutral_portal_host;
 use madops_base::shared::product_name;
 use madops_base::shared::system_emails::SystemEmailOverrides;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, ToolScope, VisitorEntry, handler};
 use madops_base::z::{self};
 use serde_json::{Map, Value, json};
 
@@ -28,6 +28,7 @@ use crate::store::{
     BRANDS_BY_ACCOUNT, BrandRow, BrandState, brand_image_link, brand_out, brands_out, default_colours, default_layout, domains_of, insert_brand, list_brands, load_brand, log_brand,
     look_here, name_taken, neutral_host_for, remove_brand, require_account_scope, unchanged_brand, write_brand,
 };
+pub use madops_base::json::string_of as text;
 
 pub async fn change_brand<F>(ctx: &Ctx, hosts: &BrandHosts, id: &str, change: F) -> Result<Value, Error>
 where
@@ -42,10 +43,6 @@ where
     let version = write_brand(db, id, &next).await?;
     log_brand(ctx, id, Some((&before.state, before.version)), (Some(&next), version));
     brand_out(db, hosts, &ctx.tenant.account_id, &load_brand(db, hosts, id, false).await?).await
-}
-
-pub fn text(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn manage() -> Permission {
@@ -197,6 +194,7 @@ fn remove() -> Tool {
         output: brand(),
         tables: vec!["brands", "brand_settings", "brand_domains"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: manage(),
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(|input, ctx| async move {
@@ -440,6 +438,7 @@ fn theme_get() -> Tool {
         action_class: ActionClass::Read,
         permission: view(),
         caller_own: true,
+        signs_in: true,
         examples: vec![json!({})],
         handler: handler(|_input, ctx| async move {
             let platform = platform_of(&ctx)?;

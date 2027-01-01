@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use base64::Engine;
-use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, OutsideOptions, kept};
+use madops_base::context::{BusinessEventInput, CallResult, Ctx, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
@@ -15,22 +15,21 @@ use madops_base::json::{iso_ms, same_value};
 use madops_base::kit::{
     ConnectionGate, NewProviderConnection, NewPublicToken, ProviderConnection,
     add_provider_connection, add_public_token, find_provider_connection, fix_page,
-    revoke_provider_connection, rotate_provider_secrets, secrets_with,
+    not_a_guess, revoke_provider_connection, rotate_provider_secrets, secrets_with,
 };
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
 use madops_base::record::util::{EXAMPLE_ID, PRINCIPALS};
 use madops_base::record::{Place, db_of, invalid, iso, iso_of, not_found, place_of, record_tool};
 use madops_base::seams::declared::Done;
 use madops_base::seams::declared::conversations::{
-    ChannelPlace, ChannelProvider, ChannelSignInPlace, ConnectOptions, ConnectedAccount, SignedIn,
+    ChannelPlace, ChannelProvider, ChannelSignInPlace, ConnectOptions, ConnectedAccount, SignedIn, whatsapp_pin,
 };
 use madops_base::seams::engine::{ReleaseLater, release_later};
 use madops_base::seams::relay::handle_of;
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::tenant::{PrincipalKind, acting_user_of};
 use madops_base::tool::{
-    ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler,
-};
+    ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler, WhenPaused};
 use madops_base::visibility::RecordVisibility;
 use madops_base::z;
 use regex::Regex;
@@ -49,10 +48,9 @@ use crate::schemas::{
 };
 use crate::store::MODULE;
 use crate::tools::same_account;
-use crate::util::{
-    Row, arr, get, id_of, iso_at, jp, ms, one_of, p, rows_of, s, str_of, strings, text, version,
-};
+use crate::util::{Row, arr, get, id_of, jp, ms, one_of, p, rows_of, s, str_of, strings, text};
 use crate::widget::widget_of;
+pub use madops_base::json::object_of as json_map;
 
 fn connections() -> ConnectionGate {
     ConnectionGate {
@@ -87,12 +85,13 @@ fn standing_of(row: &Row) -> Option<Value> {
     }
     let pick = |key: &str| kept.get(key).cloned().unwrap_or(Value::Null);
     Some(
-        json!({ "nameStatus": pick("nameStatus"), "nameRejection": pick("nameRejection"), "businessVerification": pick("businessVerification"), "checkedAt": pick("checkedAt") }),
+        json!({ "nameStatus": pick("nameStatus"), "nameRejection": pick("nameRejection"), "businessVerification": pick("businessVerification"), "checkedAt": pick("checkedAt"), "pinSet": kept.get("pinSet") == Some(&Value::Bool(true)) }),
     )
 }
 
 fn standing_after(row: &Row, told: &Map<String, Value>, now: i64) -> Option<Value> {
-    let before = standing_of(row).unwrap_or_else(|| json!({ "nameStatus": null, "nameRejection": null, "businessVerification": null, "checkedAt": null }));
+    let mut before = standing_of(row).unwrap_or_else(|| json!({ "nameStatus": null, "nameRejection": null, "businessVerification": null, "checkedAt": null, "pinSet": false }));
+    before["restrictedUntil"] = get(row, "standing").get("restrictedUntil").cloned().unwrap_or(Value::Null);
     let mut next = before.as_object().cloned().unwrap_or_default();
     for (k, v) in told {
         next.insert(k.clone(), v.clone());
@@ -106,6 +105,10 @@ fn standing_after(row: &Row, told: &Map<String, Value>, now: i64) -> Option<Valu
     }
     next.insert("checkedAt".into(), Value::String(iso_ms(now)));
     Some(Value::Object(next))
+}
+
+pub fn restriction_over(account: &Row, now: i64) -> bool {
+    s(account, "status") == "failing" && get(account, "standing").get("restrictedUntil").and_then(Value::as_str).is_some_and(|until| until <= iso_ms(now).as_str())
 }
 
 fn iso_or_null(row: &Row, column: &str) -> Value {
@@ -635,7 +638,7 @@ async fn match_connection(
                 .await?
             {
                 if let Some(key) = account_key(db, row).await?.filter(|k| !k.is_empty()) {
-                    if let Some(Err(error)) = provider.webhook(&key, &id_of(row), None, None).await
+                    if let Some(Err(error)) = provider.webhook(&key, &id_of(row), None).await
                     {
                         if !cut_off {
                             return Err(invalid("id", message_of(&error)).into());
@@ -833,13 +836,6 @@ async fn connect_number(deps: &Deps, ctx: &Ctx, input: NumberAsk) -> Result<Valu
     }
     let out = channel_account_out(&made.row)?;
     Ok(if ctx.activity.recorded() { out } else { kept(ctx, out) })
-}
-
-pub fn json_map(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 const HELD_NUMBERS: &str = "phone-numbers.list";
@@ -1110,7 +1106,7 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 kind: WIDGET_TOKEN.to_owned(),
                 value: Some(key),
                 expires_at: None,
-                uuid: false,
+                plain: true,
             },
         )
         .await?;
@@ -1238,7 +1234,13 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 abilities: account.abilities.clone(),
                 business_app: account.business_app,
                 quality: account.quality.as_ref().map(|q| json!({ "rating": q.rating, "messagingLimit": q.messaging_limit.map(madops_base::json::num) })),
-                standing: account.standing.as_ref().map(|st| json_map(json!({ "nameStatus": st.name_status, "nameRejection": st.name_rejection, "businessVerification": st.business_verification }))),
+                standing: account.standing.as_ref().map(|st| {
+                    let mut told = json_map(json!({ "nameStatus": st.name_status, "nameRejection": st.name_rejection, "businessVerification": st.business_verification }));
+                    if st.pin_set == Some(true) && handle_of(account.key.as_deref()).is_none() {
+                        told.insert("pinSet".into(), json!(true));
+                    }
+                    told
+                }),
                 ..NewAccount::default()
             },
             deps.now(),
@@ -1272,7 +1274,7 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
             account.webhook_secret.as_deref().filter(|s| !s.is_empty()),
         ) {
             if let Some(Err(error)) = provider
-                .webhook(key, &id_of(&got.row), Some(secret), Some(got.created))
+                .webhook(key, &id_of(&got.row), Some(secret))
                 .await
             {
                 return Err(invalid("credentials", message_of(&error)).into());
@@ -1575,7 +1577,14 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .iter()
         .map(channel_account_out)
         .collect::<Result<_, _>>()?;
-    Ok(json!({ "channelAccounts": out }))
+    let mut told = json!({ "channelAccounts": out });
+    if input.get("channel").is_none_or(|channel| channel == "email")
+        && let CallResult::Ok { data, .. } = ctx.tools().call("mailboxes.list", json!({})).await?
+    {
+        let open = data["mailboxes"].as_array().into_iter().flatten().filter(|mailbox| mailbox["disconnectedAt"].is_null());
+        told["mailboxes"] = open.map(|m| json!({ "id": m["id"], "address": m["address"], "status": m["status"], "visibility": m["visibility"] })).collect();
+    }
+    Ok(told)
 }
 
 async fn get_account(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1590,7 +1599,16 @@ async fn get_account(input: Value, ctx: Ctx) -> Result<Value, Error> {
     channel_account_detail_out(&row, deps.now())
 }
 
+async fn pin_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = deps_of(&ctx)?;
+    let row = channel_account_row(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["id"].as_str().unwrap_or_default(), false).await?;
+    let set = s(&row, "channel") == "whatsapp" && standing_of(&row).is_some_and(|standing| standing["pinSet"] == true);
+    let pin = if set { Some(whatsapp_pin(&deps.platform.key("whatsapp-pin")?, &s(&row, "external_id"))?) } else { None };
+    Ok(json!({ "pin": pin }))
+}
+
 async fn channels_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let providers = deps_of(&ctx)?.providers().await?;
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let apps = rows_of(
@@ -1643,6 +1661,7 @@ async fn channels_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "channel": c.channel,
                 "name": c.name,
                 "tier": c.tier,
+                "available": matches!(webhook_provider(&c.channel), None | Some("twilio")) || providers.contains_key(&c.channel),
                 "abilities": c.abilities,
                 "replyWindowHours": c.reply_window_hours.map(madops_base::json::num),
                 "personWritesFirst": c.person_writes_first,
@@ -1734,6 +1753,15 @@ async fn status_report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !reports_for(db, &place, &ctx, &row).await? {
         return Err(not_found().into());
     }
+    let status = input["status"].as_str();
+    if s(&row, "status") == "revoked" && status.is_some_and(|status| status != "revoked") && ctx.tenant.principal.kind == PrincipalKind::Provider {
+        return channel_account_out(&row);
+    }
+    let warned = status == Some("healthy") && input["reason"].is_string();
+    let over = input["standing"]["restrictedUntil"].as_str().is_some_and(|until| until <= iso_ms(deps.now()).as_str());
+    if s(&row, "status") == "failing" && s(&row, "channel") == "whatsapp" && (warned || over) {
+        return channel_account_out(&row);
+    }
     apply_account_report(&ctx, deps.now(), &row, &input).await
 }
 
@@ -1808,11 +1836,11 @@ pub fn tools() -> Vec<Tool> {
     let connect_tool = record_tool(Tool {
         name: "channel-accounts.connect",
         title: "Connect a Channel account",
-        description: "Connects a number, page, bot, account or chat widget for a Channel through the provider's own sign-in (credentials { code }) or key (a Telegram bot's { token }). A Sub-account can hold several per Channel. A number the phone module bought connects with { numberId, number }, keeping the number's id (ownAccount \"true\" for one on the Sub-account's own carrier account, whose bill carries its texts); its sender name with { senderNameId, senderName }, an SMS account that sends only. The Sub-account's own email is its one email Channel account (credentials {}), which adding its first sending domain connects. includeLinked also connects the linked accounts the provider offers in the same sign-in, such as a page's Instagram account. An account already here (the same account at its provider), even one the provider cut off or a person disconnected, is not added again: it comes back as the same Channel account, with its conversations, and reads connected. A Meta sign-in for Messenger or Instagram also refreshes the Facebook Pages and Instagram accounts already connected for posting that it covers.",
+        description: "Connects a number, page, bot, account or chat widget for a Channel through the provider's own sign-in (credentials { code }) or key (a Telegram bot's { token }; a bot whose messages go to another tool is refused with that tool's address, and { token, replace: \"true\" } moves them here). A WhatsApp number that already has a two-step PIN connects with it as pin beside the code, and keeps it; one without gets a PIN (channel-accounts.pin.get). A Sub-account can hold several per Channel. A number the phone module bought connects with { numberId, number }, keeping the number's id (ownAccount \"true\" for one on the Sub-account's own carrier account, whose bill carries its texts); its sender name with { senderNameId, senderName }, an SMS account that sends only. The Sub-account's own email is its one email Channel account (credentials {}), which adding its first sending domain connects. includeLinked also connects the linked accounts the provider offers in the same sign-in, such as a page's Instagram account. An account already here (the same account at its provider), even one the provider cut off or a person disconnected, is not added again: it comes back as the same Channel account, with its conversations, and reads connected. A Meta sign-in for Messenger or Instagram also refreshes the Facebook Pages and Instagram accounts already connected for posting that it covers.",
         input: z::object([
             ("channel", channel_kind()),
             ("name", z::string().trim().min(1.0).max(200.0).optional()),
-            ("credentials", z::record(z::string(), z::string())),
+            ("credentials", not_a_guess(z::record(z::string(), z::string()))),
             ("includeLinked", z::boolean().default(json!(false))),
         ]),
         output: z::object([
@@ -1920,12 +1948,15 @@ pub fn tools() -> Vec<Tool> {
     let list_tool = record_tool(Tool {
         name: "channel-accounts.list",
         title: "List Channel accounts",
-        description: "The Sub-account's Channel accounts with their health, optionally of one Channel. Disconnected ones only when asked.",
+        description: "The Sub-account's Channel accounts with their health, optionally of one Channel. Disconnected ones only when asked. Email comes and goes through a mailbox instead: mailboxes names the connected ones, which mailboxes.list tells in full.",
         input: z::object([
             ("channel", channel_kind().optional()),
             ("includeDisconnected", z::query_boolean().optional()),
         ]),
-        output: z::object([("channelAccounts", z::array(channel_account()))]),
+        output: z::object([
+            ("channelAccounts", z::array(channel_account())),
+            ("mailboxes", z::array(z::object([("id", id()), ("address", z::string()), ("status", z::string()), ("visibility", z::string())])).optional()),
+        ]),
         tables: Vec::new(),
         action_class: ActionClass::Read,
         permission: Permission {
@@ -1955,10 +1986,23 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(get_account),
         ..Tool::default()
     });
+    let pin = record_tool(Tool {
+        name: "channel-accounts.pin.get",
+        title: "Read a WhatsApp number's two-step PIN",
+        description: "The two-step PIN the WhatsApp number was registered with when it was connected here, which moving the number elsewhere needs. Null when it already had a PIN or was registered already, and for anyone but a person whose Role may manage settings in Conversations. A PIN changed at Meta since then reads as it was.",
+        input: z::object([("id", id())]),
+        output: z::object([("pin", z::string().nullable())]),
+        action_class: ActionClass::Read,
+        bearer: Some((vec!["pin"], RoleAction::ManageSettings)),
+        permission: Permission { module: MODULE, action: RoleAction::View },
+        examples: vec![json!({ "id": EXAMPLE_ID })],
+        handler: handler(pin_get),
+        ..Tool::default()
+    });
     let channels = record_tool(Tool {
         name: "channels.list",
         title: "List the Channels",
-        description: "Every Channel this Sub-account can use, built in or added by an App: what it can send, its reply window, whether the person must write first, where the network does not offer it, its rules in plain words (the same ones conversations.send refuses by), and how many Channel accounts are connected for it.",
+        description: "Every Channel this Sub-account can use, built in or added by an App: what it can send, its reply window, whether the person must write first, where the network does not offer it, its rules in plain words (the same ones conversations.send refuses by), whether a provider for it is set up here, and how many Channel accounts are connected for it.",
         input: z::object([("channel", z::string().trim().min(1.0).optional())]),
         output: z::object([("channels", z::array(channel_info()))]),
         tables: Vec::new(),
@@ -1996,7 +2040,7 @@ pub fn tools() -> Vec<Tool> {
         action_class: ActionClass::Reversible,
         permission: manage.clone(),
         examples: vec![
-            json!({ "name": "Acme pager", "webhookUrl": "https://pager.example.com/hooks/madops" }),
+            json!({ "name": "Acme pager", "webhookUrl": "https://pager.example.com/hooks/messages" }),
         ],
         handler: handler(register),
         ..Tool::default()
@@ -2010,7 +2054,7 @@ pub fn tools() -> Vec<Tool> {
         description: "A provider's change to a Channel account, as its signed event or an App's Channel reports it: it revoked our access, a check failed or passed again, or (WhatsApp) its quality rating and messaging limit changed, or Meta reviewed its display name (standing). A revoke stops sends on the account with the provider's reason and raises a Needs attention item.",
         input: z::object([
             ("channelAccountId", id()),
-            ("status", z::enumeration(&["healthy", "failing", "revoked"])),
+            ("status", z::enumeration(&["healthy", "failing", "revoked"]).optional()),
             ("reason", z::string().trim().min(1.0).optional()),
             (
                 "quality",
@@ -2029,6 +2073,7 @@ pub fn tools() -> Vec<Tool> {
                         z::string().trim().min(1.0).nullable().optional(),
                     ),
                     ("businessVerification", business_verification().optional()),
+                    ("restrictedUntil", z::bounded_instant().nullable().optional()),
                 ])
                 .optional(),
             ),
@@ -2111,6 +2156,7 @@ pub fn tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "social-accounts.signed-in", "recordKind": "sign-in", "recordId": EXAMPLE_ID })],
         on_events: vec!["social-accounts.signed-in"],
+        when_paused: Some(WhenPaused::Hold),
         handler: handler(signed_in_elsewhere),
         ..Tool::default()
     });
@@ -2123,6 +2169,7 @@ pub fn tools() -> Vec<Tool> {
         disconnect_tool,
         list_tool,
         get_tool,
+        pin,
         channels,
         register_tool,
         report,
@@ -2141,12 +2188,14 @@ pub async fn apply_account_report(
 ) -> Result<Value, Error> {
     let db = db_of(ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let status = input["status"].as_str().unwrap_or_default().to_owned();
-    let reason = input
-        .get("reason")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if status != "healthy" && reason.is_none() {
+    let told = input["status"].as_str();
+    let status = told.map_or_else(|| s(row, "status"), str::to_owned);
+    let reason = match told {
+        Some(_) => input.get("reason").and_then(Value::as_str).map(str::to_owned),
+        None => text(row, "status_reason"),
+    };
+    let reason = reason.filter(|_| status != "healthy" || matches!(s(row, "channel").as_str(), "telegram" | "whatsapp"));
+    if told.is_some() && status != "healthy" && reason.is_none() {
         return Err(invalid(
             "reason",
             format!("A {status} report needs the provider's reason."),
@@ -2163,14 +2212,7 @@ pub async fn apply_account_report(
     }
     let mut set = Map::new();
     set.insert("status".into(), json!(status));
-    set.insert(
-        "status_reason".into(),
-        if status == "healthy" {
-            Value::Null
-        } else {
-            json!(reason)
-        },
-    );
+    set.insert("status_reason".into(), json!(reason));
     let quality = input.get("quality").filter(|q| !q.is_null());
     if let Some(q) = quality {
         let mut q = q.as_object().cloned().unwrap_or_default();
@@ -2207,16 +2249,21 @@ pub async fn apply_account_report(
     }
     let after = change_object(ctx, db, &place, &CHANNEL_ACCOUNT, row, &set).await?;
     let row_id = id_of(row);
-    if status != "healthy" && s(row, "status") != status {
+    let sound = status == "healthy" && reason.is_none();
+    if !sound && (s(row, "status") != status || (status == "healthy" && get(row, "status_reason") != &set["status_reason"])) {
         let detail = reason.as_deref().map_or("", |r| madops_base::shared::js::trim(r).trim_end_matches('.')).to_owned();
         ctx.activity.event(BusinessEventInput::new(
             "needs-attention.raised",
             json_map(json!({
                 "kind": "channel-account-disconnected",
-                "title": format!("{name} needs to reconnect"),
+                "title": match (status.as_str(), s(row, "channel").as_str()) {
+                    ("healthy", "whatsapp") => format!("WhatsApp is about to disable {name}"),
+                    ("healthy", _) => format!("{name} gets no messages here"),
+                    _ => format!("{name} needs to reconnect"),
+                },
                 "detail": detail,
                 "about": { "kind": "channel-account", "id": row_id },
-                "fix": { "label": format!("Reconnect {name}"), "tool": null, "input": { "channel": s(row, "channel"), "channelAccountId": row_id }, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &reconnect_page(&s(row, "channel"), &row_id)) },
+                "fix": { "label": if status == "healthy" && s(row, "channel") == "whatsapp" { "Open Channels".to_owned() } else { format!("Reconnect {name}") }, "tool": null, "input": { "channel": s(row, "channel"), "channelAccountId": row_id }, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &reconnect_page(&s(row, "channel"), &row_id)) },
                 "right": { "module": MODULE, "action": "manage-settings" },
             })),
         ));
@@ -2227,7 +2274,7 @@ pub async fn apply_account_report(
         }
     }
     let mut data = json_map(json!({ "channelAccountId": row_id, "status": status, "reason": reason, "quality": quality.cloned().unwrap_or(Value::Null) }));
-    if status == "healthy" && s(row, "status") != "healthy" {
+    if sound && (s(row, "status") != "healthy" || !get(row, "status_reason").is_null()) {
         data.insert("attentionResolved".into(), json!(cut_off_key(&row_id)));
     }
     ctx.activity.event(BusinessEventInput::new("channel-accounts.status", data));
@@ -2299,12 +2346,4 @@ pub async fn reports_for(db: &Db, place: &Place, ctx: &Ctx, row: &Row) -> Result
     Ok(connection_of(db, row)
         .await?
         .is_some_and(|c| c.id == principal.id))
-}
-
-pub fn version_of(row: &Row) -> i64 {
-    version(row)
-}
-
-pub fn at_of(row: &Row, column: &str) -> Option<String> {
-    iso_at(row, column)
 }

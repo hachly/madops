@@ -6,12 +6,25 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use madops_base_core::context::Ctx;
+use madops_base_core::error::Error;
+
 use crate::payment_providers::*;
+
+#[async_trait]
+pub trait SentPaymentLinks: Send + Sync {
+    async fn marked(&self, account_id: &str, sub_account_id: &str, text: &str, contact_id: &str) -> Result<String, Error>;
+}
+
+#[async_trait]
+pub trait OrdersDue: Send + Sync {
+    async fn on(&self, ctx: &Ctx, days: &[String]) -> Result<Vec<(String, i64)>, Error>;
+}
 
 pub const PAYMENTS_OFF: &str = "Payments are not set up on this server yet.";
 
 fn off() -> ProviderError {
-    ProviderError::Refusal(ProviderRefusal::new("provider_unavailable", PAYMENTS_OFF))
+    ProviderError::Refusal(ProviderRefusal::new(PROVIDER_UNAVAILABLE, PAYMENTS_OFF))
 }
 
 struct PaymentProviderNotSetUp;
@@ -73,9 +86,6 @@ impl PaymentProvider for PaymentProviderNotSetUp {
         Some(Err(off()))
     }
     async fn reverse_tax(&self, _o: ReverseTaxRequest) -> Option<Result<(), ProviderError>> {
-        Some(Err(off()))
-    }
-    async fn check_tax_id(&self, _o: TaxIdRequest) -> Option<Result<Option<String>, ProviderError>> {
         Some(Err(off()))
     }
     async fn payout(&self, _o: PayoutRequest) -> Option<Result<PayoutAnswer, ProviderError>> {

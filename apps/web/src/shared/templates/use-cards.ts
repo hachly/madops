@@ -6,8 +6,7 @@ import type { TemplateCard, TemplateType } from '@mados/shared/templates';
 import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import type { ToolCallError } from '../../api/tools.ts';
-import { errorOf } from '../act.tsx';
+import { errorOf, type ToolCallError } from '../../api/tools.ts';
 
 export interface CardsRead {
   cards: TemplateCard[] | undefined;

@@ -8,7 +8,7 @@ use madops_base::error::{Error, ErrorCode, FieldProblem, NeedsPerson, ToolError}
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, place_of, record_tool};
 use madops_base::secrets::secrets;
-use madops_base::seams::engine::{EnqueueSend, enqueue_send, scheduled_by};
+use madops_base::seams::engine::scheduled_by;
 use madops_base::shared::wall_clock;
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
 use madops_base::z::{self, Schema};
@@ -17,17 +17,21 @@ use serde_json::{Map, Value, json};
 use crate::agents::{closed_to_outside_agents, hold_outside_agents, is_outside_agent};
 use crate::marketing::approval_state::{
     Approver, approval_request, approval_request_of, approver_me, approver_of, ask_again, keep_decidable, locked_campaign_series, overdue_attention, refresh_client_review, series_request,
-    waiting_request, waits_for, watch_approval,
+    waiting_request, waits_for,
 };
+use crate::marketing::calendar::tell_moved;
 use crate::marketing::common::{
-    ACCOUNT, CAMPAIGN, MARKETING, SCHEDULE_TOOL, SOCIAL_CHANNEL, SOCIAL_MODULE, SOCIAL_TOKEN, SocialNets, TARGET, accounts_here, approval_state, check_post, comment_failed_key, comment_takers, content_of,
-    instant, kept_sender, live_campaign, media_item, networks_of, post_answer, post_notes, post_tag, problem, social_post, targets_of, version, zone_here,
+    ACCOUNT, CAMPAIGN, MARKETING, SCHEDULE_TOOL, SOCIAL_TOKEN, SocialNets, TARGET, accounts_here, approval_state, check_post, comment_failed_key, comment_takers, content_of,
+    fixable, instant, is_gone, live_campaign, media_item, networks_of, post_answer, post_notes, post_tag, problem, social_post, targets_of, version, zone_here,
 };
+use crate::marketing::dispatch::{add_post, change_post, follow_post, none_leaving};
 use crate::marketing::post_values::{POST_VALUE_READS, filled_post};
 use crate::marketing::sync::{posts_ask, read_posts, sync_account};
 use crate::objects::{Row, change_row, field, id_of, insert_row, js_slice, load_row, log_change, number, obj, principal_of, rows_of, row_of, same_stored, sending_ask, str_list, text};
 use crate::outside::{again, outside};
 use crate::providers::Net;
+use madops_base::ids::unique_of as unique;
+use madops_base::record::place_params;
 
 pub const MEDIA_READ: &str = "media.files.get";
 
@@ -227,89 +231,6 @@ pub fn reopened(before: &Row, content_changed: bool) -> Row {
     values
 }
 
-pub async fn hold_targets(db: &Db, place: &Place, campaign_id: &str) -> Result<(), Error> {
-    db.execute(
-        "UPDATE campaign_targets SET status = 'pending', version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND campaign_id = $3 AND status IN ('queued', 'waiting-reconnect')",
-        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(campaign_id)],
-    )
-    .await?;
-    Ok(())
-}
-
-pub async fn queue_post(db: &Db, place: &Place, post: &Row, now: i64, only: Option<&[String]>) -> Result<(), Error> {
-    let account_ids: Vec<String> = str_list(field(post, "account_ids")).into_iter().filter(|id| only.is_none_or(|o| o.contains(id))).collect();
-    let accounts = accounts_here(db, place, &account_ids).await?;
-    let post_id = id_of(post);
-    let existing = targets_of(db, place, &post_id, true).await?;
-    let at = field(post, "scheduled_at").as_str().and_then(madops_base::js::date_parse).unwrap_or(now);
-    let after = ((at - now) as f64 / 1000.0).max(0.0);
-    let place_params = || vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())];
-    for account in &accounts {
-        let account_id = id_of(account);
-        let target = existing.iter().find(|t| text(field(t, "social_account_id")) == account_id);
-        if let Some(t) = target
-            && matches!(field(t, "status").as_str(), Some("published" | "queued" | "unknown"))
-        {
-            continue;
-        }
-        let waits = field(account, "status").as_str() != Some("connected");
-        let reason = if waits { Value::String(format!("{} needs to reconnect.", text(field(account, "name")))) } else { Value::Null };
-        let id = match target {
-            Some(t) => {
-                let mut id = id_of(t);
-                let mut params = place_params();
-                params.push(Param::from(id.as_str()));
-                params.push(Param::from(if waits { "waiting-reconnect" } else { "queued" }));
-                params.push(Param::from_value(&reason));
-                db.execute("UPDATE campaign_targets SET status = $4, reason = $5, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &params).await?;
-                if !waits {
-                    let fresh = madops_base::ids::new_id();
-                    let mut params = place_params();
-                    params.push(Param::from(id.as_str()));
-                    params.push(Param::from(fresh.as_str()));
-                    db.execute("UPDATE campaign_targets SET id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &params).await?;
-                    id = fresh;
-                }
-                id
-            }
-            None => {
-                let id = madops_base::ids::new_id();
-                insert_row(
-                    db,
-                    place,
-                    &TARGET,
-                    &obj(vec![
-                        ("id", json!(id)),
-                        ("campaign_id", json!(post_id)),
-                        ("social_account_id", json!(account_id)),
-                        ("status", json!(if waits { "waiting-reconnect" } else { "queued" })),
-                        ("reason", reason.clone()),
-                    ]),
-                )
-                .await?;
-                id
-            }
-        };
-        if !waits {
-            enqueue_send(
-                db,
-                &EnqueueSend {
-                    id,
-                    module: SOCIAL_MODULE.into(),
-                    channel: SOCIAL_CHANNEL.into(),
-                    purpose: "marketing".into(),
-                    after_seconds: Some(after),
-                    reservation_id: None,
-                    sender: kept_sender(field(post, "scheduled_by")),
-                    contact_id: None,
-                },
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
 pub fn ask_person(ctx: &Ctx, accounts: &[Row]) -> Result<(), Error> {
     if !ctx.approved && ctx.not_by_a_person() {
         let names: Vec<String> = accounts.iter().map(|a| text(field(a, "name"))).collect();
@@ -352,13 +273,8 @@ pub async fn outside_agent_rule(ctx: &Ctx, nets: &SocialNets, accounts: &[Row]) 
     Ok(Some(format!("{} let outside agents only draft posts: the post stays a draft for a person to publish.", labels.join(", "))))
 }
 
-
 const COPY: CopyRule = CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own posts, not configuration.") };
 const NOT_GONE: [&str; 3] = ["draft", "scheduled", "waiting-approval"];
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
 
 fn time_of(value: &Value) -> Option<i64> {
     value.as_str().and_then(madops_base::js::date_parse)
@@ -470,16 +386,6 @@ struct PostChange {
     scheduled_at: Option<Value>,
 }
 
-fn unique(list: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in list {
-        if !out.contains(item) {
-            out.push(item.clone());
-        }
-    }
-    out
-}
-
 fn plan_change(before: &Row, change: &PostChange, detach: bool) -> Row {
     let current = content_of(before);
     let account_ids = change.account_ids.clone().unwrap_or_else(|| str_list(field(before, "account_ids")));
@@ -564,12 +470,11 @@ fn changed_on(before: &Row, change: &PostChange) -> PostChange {
 }
 
 async fn apply_change(ctx: &Ctx, db: &Db, place: &Place, before: &Row, values: &Row, ask_from: Option<&str>) -> Result<(Row, bool), Error> {
-    let (row, changed) = change_row(ctx, db, place, &CAMPAIGN, before, values, false).await?;
+    let (row, changed) = change_post(ctx, db, place, before, values).await?;
     if !changed {
         return Ok((row, changed));
     }
     if field(&row, "status").as_str() == Some("waiting-approval") && field(before, "status").as_str() == Some("scheduled") {
-        hold_targets(db, place, &id_of(&row)).await?;
         ctx.activity.event(BusinessEventInput::new("marketing.campaign.approval-needed-again", obj(vec![("campaignId", json!(id_of(&row)))])));
     }
     if field(before, "approval").as_str() == Some("approved") && field(&row, "approval").as_str() == Some("requested") {
@@ -578,21 +483,15 @@ async fn apply_change(ctx: &Ctx, db: &Db, place: &Place, before: &Row, values: &
     if field(before, "approval").as_str() == Some("requested") && field(&row, "content_version") != field(before, "content_version") {
         refresh_client_review(ctx, db, place, &row).await?;
     }
-    if field(&row, "status") != field(before, "status") || text(field(&row, "scheduled_at")) != text(field(before, "scheduled_at")) {
-        watch_approval(db, &row, ctx.now()).await?;
+    if field(&row, "status").as_str() != Some("draft") && !same_stored(field(before, "scheduled_at"), field(&row, "scheduled_at")) {
+        tell_moved(ctx, &row);
     }
     Ok((row, changed))
 }
 
 async fn trash_unsent(ctx: &Ctx, db: &Db, place: &Place, before: &Row) -> Result<Row, Error> {
-    let id = id_of(before);
-    hold_targets(db, place, &id).await?;
-    let mut params = place_params(place);
-    params.push(Param::from(id.as_str()));
-    db.execute("UPDATE campaign_targets SET status = 'cancelled', version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND campaign_id = $3 AND status = 'pending'", &params).await?;
     let status = if field(before, "status").as_str() == Some("removed") { "removed" } else { "cancelled" };
-    let (row, _) = change_row(ctx, db, place, &CAMPAIGN, before, &obj(vec![("status", json!(status)), ("deleted_at", json!(madops_base::json::iso_ms(ctx.now())))]), false).await?;
-    watch_approval(db, &row, ctx.now()).await?;
+    let (row, _) = change_post(ctx, db, place, before, &obj(vec![("status", json!(status)), ("deleted_at", json!(madops_base::json::iso_ms(ctx.now())))])).await?;
     let mut data = obj(vec![("postId", json!(id_of(&row)))]);
     if field(before, "status").as_str() == Some("waiting-approval") {
         data.insert("attentionResolved".into(), json!(overdue_attention(&id_of(&row))));
@@ -623,17 +522,33 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let id = text(input.get("id").unwrap_or(&Value::Null));
     let before = locked_campaign_series(db, &place, &id, Some("social")).await?;
-    let touches_content = ["accountIds", "groupId", "text", "media", "link", "firstComment", "versions", "scheduledAt"].iter().any(|k| input.get(*k).is_some());
+    let touched: Vec<&str> = ["accountIds", "groupId", "text", "media", "link", "firstComment", "versions", "scheduledAt"].into_iter().filter(|k| input.get(*k).is_some()).collect();
+    let touches_content = !touched.is_empty();
     if field(&before, "outside").as_bool() == Some(true) && touches_content {
         return Err(invalid("id", "Posts made directly on the network are read-only here; only their notes and tags change.").into());
     }
-    let gone = matches!(field(&before, "status").as_str(), Some("published" | "partly-published" | "publishing" | "removed" | "cancelled"));
-    if gone && touches_content {
-        return Err(invalid("id", "This post has gone out already; publishing cannot be undone. Delete it to ask the network to remove it.").into());
+    let gone = is_gone(&before);
+    if matches!(field(&before, "status").as_str(), Some("scheduled" | "waiting-approval"))
+        && let Some(at) = input.get("scheduledAt")
+        && time_of(at) != time_of(field(&before, "scheduled_at"))
+        && time_of(at).is_none_or(|at| at < ctx.now() - 60_000)
+    {
+        return Err(invalid("scheduledAt", if at.is_null() { "A scheduled post needs a time." } else { "That time has passed; choose a later one." }).into());
     }
     let account_ids = chosen_accounts(db, &place, strings_of(&input, "accountIds").as_deref(), input.get("groupId").and_then(Value::as_str)).await?;
     let version_ids = account_ids.clone().unwrap_or_else(|| str_list(field(&before, "account_ids")));
-    let versions = versions_of(&ctx, input.get("versions").and_then(Value::as_object), &version_ids).await?;
+    let mut versions = versions_of(&ctx, input.get("versions").and_then(Value::as_object), &version_ids).await?;
+    if gone && touches_content {
+        let fix = fixable(&before, &targets_of(db, &place, &id, false).await?);
+        let mut kept = content_of(&before)["versions"].as_object().cloned().unwrap_or_default();
+        kept.retain(|id, _| !fix.contains(id));
+        let given = versions.unwrap_or_default();
+        if touched.iter().any(|k| *k != "versions") || !given.keys().all(|id| fix.contains(id)) {
+            return Err(invalid("id", "This post has gone out already; publishing cannot be undone. Delete it to ask the network to remove it.").into());
+        }
+        kept.extend(given);
+        versions = Some(kept);
+    }
     let media = resolve_media(&ctx, input.get("media").and_then(Value::as_array), "media").await?;
     let change = PostChange {
         account_ids,
@@ -661,7 +576,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let theirs = changed_on(&before, &change);
     let mut first_change = change.clone();
     first_change.scheduled_at = input.get("scheduledAt").cloned();
-    let mut plans: Vec<(Row, Row)> = vec![(before.clone(), plan_change(&before, &first_change, series_scope == "this"))];
+    let mut plans: Vec<(Row, Row)> = vec![(before.clone(), plan_change(&before, &first_change, series_scope == "this" && !gone))];
     for post in later {
         let values = plan_change(&post, &theirs, false);
         plans.push((post, values));
@@ -738,8 +653,9 @@ async fn validate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "ok": problems.is_empty(), "problems": problems }))
 }
 
-async fn go_live(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, before: &Row, at: &str, tool: &str) -> Result<(Row, Option<String>), Error> {
-    let accounts = accounts_here(db, place, &str_list(field(before, "account_ids"))).await?;
+async fn go_live(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, before: &Row, at: &str, tool: &str, again: Option<&[String]>) -> Result<(Row, Option<String>), Error> {
+    let chosen = again.map_or_else(|| str_list(field(before, "account_ids")), <[String]>::to_vec);
+    let accounts = accounts_here(db, place, &chosen).await?;
     if accounts.is_empty() {
         return Err(invalid("accountIds", "Choose at least one social account before scheduling.").into());
     }
@@ -759,20 +675,23 @@ async fn go_live(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, before: &
         return Ok((before.clone(), Some(draft_only)));
     }
     ask_person(ctx, &accounts)?;
-    if field(before, "status").as_str() == Some("scheduled") {
-        hold_targets(db, place, &id_of(before)).await?;
-    }
     let approval = field(before, "approval").as_str().unwrap_or_default().to_owned();
     let waiting = approval == "requested" || approval == "rejected";
     let kept_names = content_of(before).get("valueNames").cloned().unwrap_or_else(|| json!({}));
     let mut values = Map::new();
-    if !filled.value_names.is_empty() && !same_stored(&kept_names, &Value::Object(filled.value_names.clone())) {
+    if again.is_none() && !filled.value_names.is_empty() && !same_stored(&kept_names, &Value::Object(filled.value_names.clone())) {
         let mut content = field(before, "content").as_object().cloned().unwrap_or_default();
         content.insert("valueNames".into(), Value::Object(filled.value_names.clone()));
         values.insert("content".into(), Value::Object(content));
     }
-    values.insert("status".into(), json!(if waiting { "waiting-approval" } else { "scheduled" }));
-    values.insert("scheduled_at".into(), json!(at));
+    if !waiting {
+        values.insert("status".into(), json!(if again.is_some() { "publishing" } else { "scheduled" }));
+    } else if !is_gone(before) {
+        values.insert("status".into(), json!("waiting-approval"));
+    }
+    if again.is_none() || time_of(field(before, "scheduled_at")).is_none_or(|due| due > ctx.now()) {
+        values.insert("scheduled_at".into(), json!(at));
+    }
     values.insert("scheduled_by".into(), serde_json::to_value(scheduled_by(&ctx.tenant, tool)).unwrap_or(Value::Null));
     if approval == "rejected" {
         values.insert("approval".into(), json!("requested"));
@@ -781,10 +700,12 @@ async fn go_live(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, before: &
     if approval == "rejected" {
         ask_again(ctx, db, place, &row, None).await?;
     }
-    if !waiting {
-        queue_post(db, place, &row, ctx.now(), None).await?;
+    if again.is_some() {
+        let mut params = place_params(place);
+        params.extend([Param::from(id_of(&row)), Param::array(&ids)]);
+        db.execute("UPDATE campaign_targets SET status = 'pending', reason = NULL, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND campaign_id = $3 AND social_account_id = ANY ($4::uuid[])", &params).await?;
     }
-    watch_approval(db, &row, ctx.now()).await?;
+    follow_post(db, place, again.is_none().then_some(before), &row, ctx.now()).await?;
     ctx.activity.event(BusinessEventInput::new(
         if waiting { "marketing.social-post.waiting-approval" } else { "marketing.social-post.scheduled" },
         obj(vec![("postId", json!(id_of(&row))), ("scheduledAt", json!(at))]),
@@ -823,7 +744,7 @@ async fn schedule(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let post = post_answer(db, &place, &before).await?;
         return Ok(kept(&ctx, json!({ "post": post, "repeats": [], "note": null })));
     }
-    let (done, draft_only) = go_live(&ctx, db, &place, &nets, &before, &at, "social.posts.schedule").await?;
+    let (done, draft_only) = go_live(&ctx, db, &place, &nets, &before, &at, "social.posts.schedule", None).await?;
     if let Some(note) = draft_only {
         let post = post_answer(db, &place, &before).await?;
         return Ok(kept(&ctx, json!({ "post": post, "repeats": [], "note": note })));
@@ -840,10 +761,10 @@ async fn schedule(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let zone = zone_here(&ctx).await?;
         for n in 1..*count {
             let at_n = shift(&at, every, n, &zone);
-            let copy = insert_row(
+            let copy = add_post(
+                &ctx,
                 db,
                 &place,
-                &CAMPAIGN,
                 &obj(vec![
                     ("id", json!(madops_base::ids::new_id())),
                     ("type", json!("social")),
@@ -862,11 +783,6 @@ async fn schedule(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 ]),
             )
             .await?;
-            log_change(&ctx, &CAMPAIGN, None, &copy);
-            if field(&copy, "status").as_str() == Some("scheduled") {
-                queue_post(db, &place, &copy, ctx.now(), None).await?;
-            }
-            watch_approval(db, &copy, ctx.now()).await?;
             repeats.push(id_of(&copy));
         }
     }
@@ -883,37 +799,25 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if field(&before, "outside").as_bool() == Some(true) {
         return Err(invalid("id", "Posts made directly on the network are read-only here.").into());
     }
-    if let Some(wanted_in) = strings_of(&input, "accountIds") {
-        let failed: Vec<String> = targets_of(db, &place, &id_of(&before), false).await?.iter().filter(|t| field(t, "status").as_str() == Some("failed")).map(|t| text(field(t, "social_account_id"))).collect();
-        let wanted: Vec<String> = wanted_in.into_iter().filter(|id| failed.contains(id)).collect();
-        if wanted.is_empty() {
-            let post = post_answer(db, &place, &before).await?;
-            return Ok(kept(&ctx, json!({ "post": post, "note": "Nothing failed on those accounts." })));
+    let answer = async |row: &Row, note: Option<&str>| Ok::<_, Error>(json!({ "post": post_answer(db, &place, row).await?, "note": note }));
+    let again = match strings_of(&input, "accountIds") {
+        None => None,
+        Some(wanted) => {
+            let failed = fixable(&before, &targets_of(db, &place, &id_of(&before), false).await?);
+            Some(wanted.into_iter().filter(|id| failed.contains(id)).collect::<Vec<_>>())
         }
-        let accounts = accounts_here(db, &place, &wanted).await?;
-        if let Some(note) = outside_agent_rule(&ctx, &nets, &accounts).await? {
-            let post = post_answer(db, &place, &before).await?;
-            return Ok(kept(&ctx, json!({ "post": post, "note": note })));
-        }
-        ask_person(&ctx, &accounts)?;
-        let values = obj(vec![("status", json!("publishing")), ("scheduled_by", serde_json::to_value(scheduled_by(&ctx.tenant, "social.posts.publish")).unwrap_or(Value::Null))]);
-        let (row, _) = change_row(&ctx, db, &place, &CAMPAIGN, &before, &values, false).await?;
-        queue_post(db, &place, &row, ctx.now(), Some(&wanted)).await?;
-        let post = post_answer(db, &place, &row).await?;
-        return Ok(json!({ "post": post, "note": null }));
+    };
+    if again.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(kept(&ctx, answer(&before, Some("Nothing failed on those accounts.")).await?));
     }
-    if !matches!(field(&before, "status").as_str(), Some("draft" | "scheduled" | "waiting-approval" | "failed")) {
-        let post = post_answer(db, &place, &before).await?;
-        return Ok(kept(&ctx, json!({ "post": post, "note": null })));
+    if again.is_none() && !matches!(field(&before, "status").as_str(), Some("draft" | "scheduled" | "waiting-approval" | "failed")) {
+        return Ok(kept(&ctx, answer(&before, None).await?));
     }
-    let (_, draft_only) = go_live(&ctx, db, &place, &nets, &before, &madops_base::json::iso_ms(ctx.now()), "social.posts.publish").await?;
-    if let Some(note) = draft_only {
-        let post = post_answer(db, &place, &before).await?;
-        return Ok(kept(&ctx, json!({ "post": post, "note": note })));
+    let (row, draft_only) = go_live(&ctx, db, &place, &nets, &before, &madops_base::json::iso_ms(ctx.now()), "social.posts.publish", again.as_deref()).await?;
+    if draft_only.is_some() {
+        return Ok(kept(&ctx, answer(&before, draft_only.as_deref()).await?));
     }
-    let fresh = live_campaign(db, &place, &id_of(&before), false, None).await?;
-    let post = post_answer(db, &place, &fresh).await?;
-    Ok(json!({ "post": post, "note": null }))
+    answer(&row, (field(&row, "approval").as_str() == Some("requested")).then_some("It goes out once it is approved.")).await
 }
 
 #[derive(Clone)]
@@ -980,6 +884,7 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if outside_post && !field(&before, "external_id").is_null() {
             return Err(invalid("id", "Posts made directly on the network are read-only here; remove them on the network.").into());
         }
+        none_leaving(db, &targets).await?;
         let mut asks: Vec<RemoveAsk> = Vec::new();
         for t in live {
             let account = accounts_here(db, &place, &[text(field(t, "social_account_id"))]).await?.into_iter().next();
@@ -1025,7 +930,7 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
             obj(vec![("postId", json!(id_of(&now))), ("attentionResolved", json!(comment_failed_key(&id_of(&now), &a.account_id)))]),
         ));
     }
-    let (row, _) = change_row(&ctx, db, &place, &CAMPAIGN, &now, &obj(vec![("status", json!("removed"))]), false).await?;
+    let (row, _) = change_post(&ctx, db, &place, &now, &obj(vec![("status", json!("removed"))])).await?;
     ctx.activity.event(BusinessEventInput::new("marketing.social-post.removed", obj(vec![("postId", json!(id_of(&row)))])));
     let also_deleted = following(&ctx, db, &place, &scope, series_id.as_deref(), &before, &mut gone, &mut waited_on).await?;
     gone.push(row.clone());
@@ -1107,7 +1012,7 @@ async fn sync_now(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let mut asks = Vec::new();
         for account in &accounts {
-            if let Some(ask) = posts_ask(first, &nets, account).await? {
+            if let Some(ask) = posts_ask(&ctx, first, &nets, account).await? {
                 asks.push(ask);
             }
         }
@@ -1140,7 +1045,7 @@ pub fn post_tools() -> Vec<Tool> {
             ),
             ("notes", post_notes().optional().describe("Internal notes: they stay on the post and are never published.")),
             ("tags", z::array(post_tag()).max(50).optional()),
-            ("scheduledAt", instant().nullable().optional().describe("The time it is planned for, while it is a draft; social.posts.schedule sets it to go.")),
+            ("scheduledAt", instant().nullable().optional().describe("The time it goes out, or is planned for while it is a draft (social.posts.schedule sets it to go).")),
         ]
     };
     let series_scope = || z::enumeration(&["this", "following"]);
@@ -1174,7 +1079,7 @@ pub fn post_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "social.posts.update",
             title: "Change a social post",
-            description: "Changes a post that has not gone yet: its accounts, text, media, link, first comment, tailored versions, notes, tags or planned time. A change to what goes out after the post was approved asks for approval again, and it is not published at its time until approved. An internal agent's change to what a scheduled post says, where or when waits for a person, as scheduling it does. A post made directly on its network is read-only here but for notes and tags. On a repeating post, series 'following' makes the same change to every later post of its series not yet gone, only in the fields it changes on this post, so each keeps its own of the rest (alsoChanged names them; their times stay), in one Activity log entry; an internal agent's such change asks a person once, naming the whole series and how many posts change, and a change after approval asks the approvers once for the series; changed alone (series 'this', the default), a change to what it sends takes the post out of its series, so a later change to the series passes it by; one waiting for approval then waits on a request of its own to the same approvers, who are told of its change, and the series' posts that waited on its request keep that request.",
+            description: "Changes a post that has not gone yet: its accounts, text, media, link, first comment, tailored versions, notes, tags or time. Once it went out on some of its accounts, only the versions of those it did not reach change (editableAccountIds), to be published there again with social.posts.publish. A change to what goes out after the post was approved asks for approval again, and it is not published at its time until approved. An internal agent's change to what a scheduled post says, where or when waits for a person, as scheduling it does. A post made directly on its network is read-only here but for notes and tags. On a repeating post, series 'following' makes the same change to every later post of its series not yet gone, only in the fields it changes on this post, so each keeps its own of the rest (alsoChanged names them; their times stay), in one Activity log entry; an internal agent's such change asks a person once, naming the whole series and how many posts change, and a change after approval asks the approvers once for the series; changed alone (series 'this', the default), a change to what it sends takes the post out of its series, so a later change to the series passes it by; one waiting for approval then waits on a request of its own to the same approvers, who are told of its change, and the series' posts that waited on its request keep that request.",
             input: z::object(update_input),
             output: social_post().extend([("alsoChanged", z::array(ID.clone()).describe("The series' later posts the same change reached (series 'following')."))]),
             tables: vec!["campaigns", "campaign_targets", "campaign_approvals"],
@@ -1232,7 +1137,7 @@ pub fn post_tools() -> Vec<Tool> {
             description: "Publishes a post now: each account's version goes out on its own. With accountIds, only those accounts go again (a retry of the ones that failed). Publishing cannot be undone. An internal agent's publish needs a person's approval; some networks let outside agents only draft (the post stays a draft for a person, and the answer names the network's rule), and business profiles are closed to them.",
             input: z::object([("id", ID.clone()), ("accountIds", z::array(ID.clone()).max(50).optional())]),
             output: z::object([("post", social_post()), ("note", z::string().nullable())]),
-            tables: vec!["campaigns", "campaign_targets"],
+            tables: vec!["campaigns", "campaign_targets", "campaign_approvals"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Publishing cannot be undone; delete the post to ask the network to remove it."),
             sensitive: bulk_send(),
@@ -1304,7 +1209,7 @@ pub fn post_tools() -> Vec<Tool> {
             description: "Reads the posts of one connected social account (or every one) at its network now, as the 15-minute read does: posts made directly on the network join the calendar as published outside the app, figures update, and removed posts show as removed.",
             input: z::object([("accountId", ID.clone().optional())]),
             output: z::object([("captured", z::number().int()), ("updated", z::number().int()), ("removed", z::number().int())]),
-            tables: vec!["campaigns", "campaign_targets", "social_accounts"],
+            tables: vec!["campaigns", "campaign_targets", "social_accounts", "social_stages"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("What the network holds stands; its next read changes it."),
             permission: Permission { module: MARKETING, action: RoleAction::View },

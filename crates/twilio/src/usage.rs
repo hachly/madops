@@ -6,6 +6,7 @@ use madops_base::{
     error::Error,
     indexmap::IndexMap,
     js::date_parse,
+    params,
     seams::{
         declared::wallet::BigInt,
         twilio::{ExchangeRates, FeeKind},
@@ -117,9 +118,10 @@ impl Twilio {
                 "SELECT account_sid FROM twilio.accounts WHERE account_sid <> parent_sid
              UNION SELECT account_sid FROM twilio.numbers
              UNION SELECT account_sid FROM twilio.reviews
-             EXCEPT SELECT account_sid FROM twilio.accounts WHERE account_sid = parent_sid
+             EXCEPT SELECT account_sid FROM twilio.accounts
+              WHERE account_sid = parent_sid OR created_at >= ($1::date + 1)::timestamp AT TIME ZONE 'UTC'
              ORDER BY account_sid",
-                &[],
+                params![day],
             )
             .await?;
         let parents = self.parents();

@@ -14,18 +14,18 @@ export const CURRENCY_CODES: readonly string[] = (
   'ZMW ZWG'
 ).split(' ');
 
-export function currencyCodes(current: string): readonly string[] {
-  return current && !CURRENCY_CODES.includes(current) ? [current, ...CURRENCY_CODES] : CURRENCY_CODES;
+export function currencyCodes(current: string, offered: readonly string[] = CURRENCY_CODES): readonly string[] {
+  return current && !offered.includes(current) ? [current, ...offered] : offered;
 }
 
-export function CurrencyPicker({ id, value, onChange, disabled, placeholder, testId }: { id: string; value: string; onChange: (code: string) => void; disabled?: boolean; placeholder?: string; testId?: string }) {
+export function CurrencyPicker({ id, value, onChange, codes, disabled, placeholder, testId }: { id: string; value: string; onChange: (code: string) => void; codes?: readonly string[] | undefined; disabled?: boolean; placeholder?: string; testId?: string }) {
   const { t, prefs } = useApp();
   const options = useMemo(() => {
     const names = new Intl.DisplayNames([prefs.locale], { type: 'currency', fallback: 'code' });
-    return currencyCodes(value)
+    return currencyCodes(value, codes?.length ? codes : CURRENCY_CODES)
       .map((code) => ({ id: code, label: names.of(code) ?? code, hint: code, keywords: [code] }))
       .sort((a, b) => a.label.localeCompare(b.label, prefs.locale));
-  }, [prefs.locale, value]);
+  }, [prefs.locale, value, codes]);
   return (
     <Combobox
       id={id}

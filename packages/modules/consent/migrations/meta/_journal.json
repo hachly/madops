@@ -92,6 +92,20 @@
       "when": 1795540700000,
       "tag": "0013_text_opt_outs_by_time",
       "breakpoints": false
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795640700000,
+      "tag": "0014_import_opt_outs_taken_back",
+      "breakpoints": false
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795644300000,
+      "tag": "0015_empty_boxes_are_no_opt_outs",
+      "breakpoints": false
     }
   ]
 }

@@ -6,10 +6,10 @@ import { renewSession } from '../api/oidc.ts';
 import { readSession, writeSession, type Session } from '../api/session.ts';
 import { createToolClient } from '../api/tools.ts';
 
-export function homeOf(session: Session | null) {
+function homeOf(session: Session | null) {
   if (session === null) return { to: '/sign-in' } as const;
   if (session.operator === true) return { to: '/operator' } as const;
-  const first = session.subAccounts[0]?.id;
+  const first = session.subAccounts.find((sub) => sub.otherBrand !== true)?.id;
   return first === undefined ? ({ to: '/agency' } as const) : ({ to: '/s/$subAccountId/$module', params: { subAccountId: first, module: 'home' } } as const);
 }
 
@@ -31,13 +31,11 @@ export async function landingOf(session: Session | null): Promise<ReturnType<typ
       return renewed;
     },
   });
-  const billing = await api.call('billing.get', {}).catch(() => null);
-  if (billing === null || !billing.enabled) return home;
-  if (billing.mustStartPlan) return { href: BILLING_PLANS };
-  if (billing.suspended) return { href: BILLING };
-  if (billing.plan?.id === 'free' && billing.card === null && session.subAccounts.length === 1) {
-    const businesses = await api.call('clients.list', { limit: 1 }).catch(() => null);
-    if (businesses?.clients[0]?.operatingBusiness) return { to: '/agency' };
+  const [billing, mine] = await Promise.all([api.call('billing.get', {}).catch(() => null), api.call('session.get', { tools: ['clients.list', 'clients.create'] }).catch(() => null)]);
+  if (billing?.enabled) {
+    if (billing.mustStartPlan) return { href: BILLING_PLANS };
+    if (billing.suspended) return { href: BILLING };
   }
-  return home;
+  const runsAgency = mine?.account.kind === 'agency' && mine.may.includes('clients.list') && (session.subAccounts.length !== 1 || mine.may.includes('clients.create'));
+  return runsAgency ? { to: '/agency' } : home;
 }

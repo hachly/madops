@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::db::DbError;
+use crate::db::{CONFLICT, DbError, NO_CONNECTION};
 use crate::tool::{CostEstimate, SensitiveKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +72,7 @@ pub enum AccountStanding {
     AccountSuspended { why: String },
     ServiceUnavailable,
     AccountClosed,
+    SubAccountPaused,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +81,7 @@ pub struct ApprovalRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    pub kind: Option<crate::tool::SensitiveKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,7 @@ pub struct WaitsFor {
 #[serde(from = "OutsideToolError", into = "OutsideToolError")]
 pub struct ToolError {
     pub code: ErrorCode,
+    pub reason: Option<String>,
     pub message: String,
     pub fields: Option<Vec<FieldProblem>>,
     pub suggestions: Option<Vec<String>>,
@@ -108,15 +110,18 @@ pub struct ToolError {
     pub retry_after_exact: Option<serde_json::Number>,
     pub stopped_outside: Option<StoppedOutside>,
     pub not_delivered: bool,
+    pub sent_already: bool,
     pub waits_for: Option<WaitsFor>,
     pub setup: Option<bool>,
     pub standing: Option<AccountStanding>,
+    pub problems: Option<Vec<Value>>,
 }
 
 impl ToolError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
+            reason: None,
             message: message.into(),
             fields: None,
             suggestions: None,
@@ -126,9 +131,11 @@ impl ToolError {
             retry_after_exact: None,
             stopped_outside: None,
             not_delivered: false,
+            sent_already: false,
             waits_for: None,
             setup: None,
             standing: None,
+            problems: None,
         }
     }
 
@@ -148,8 +155,19 @@ impl ToolError {
         Self::new(ErrorCode::Internal, message)
     }
 
+    pub fn wallet_refused(reason: impl Into<String>, message: impl Into<String>) -> Self {
+        let reason = reason.into();
+        let reason = if reason == "agency_wallet_empty" { "wallet_empty".to_owned() } else { reason };
+        Self { reason: Some(reason), ..Self::new(ErrorCode::QuotaExceeded, message) }
+    }
+
     pub fn not_delivered(mut self) -> Self {
         self.not_delivered = true;
+        self
+    }
+
+    pub fn sent_already(mut self) -> Self {
+        self.sent_already = true;
         self
     }
 
@@ -202,12 +220,12 @@ impl std::fmt::Display for ToolError {
     }
 }
 
-impl std::error::Error for ToolError {}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutsideToolError {
     code: ErrorCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fields: Option<Vec<FieldProblem>>,
@@ -227,6 +245,8 @@ pub struct OutsideToolError {
     setup: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     standing: Option<AccountStanding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    problems: Option<Vec<Value>>,
 }
 
 impl OutsideToolError {
@@ -247,6 +267,7 @@ impl From<ToolError> for OutsideToolError {
     fn from(error: ToolError) -> Self {
         Self {
             code: error.code,
+            reason: error.reason,
             message: error.message,
             fields: error.fields,
             suggestions: error.suggestions,
@@ -257,6 +278,7 @@ impl From<ToolError> for OutsideToolError {
             waits_for: error.waits_for,
             setup: error.setup,
             standing: error.standing,
+            problems: error.problems,
         }
     }
 }
@@ -266,6 +288,7 @@ impl From<OutsideToolError> for ToolError {
         let retry_after_seconds = error.retry_after_seconds.as_ref().and_then(serde_json::Number::as_u64);
         Self {
             code: error.code,
+            reason: error.reason,
             message: error.message,
             fields: error.fields,
             suggestions: error.suggestions,
@@ -274,10 +297,12 @@ impl From<OutsideToolError> for ToolError {
             retry_after_seconds,
             retry_after_exact: error.retry_after_seconds.filter(|_| retry_after_seconds.is_none()),
             not_delivered: false,
+            sent_already: false,
             stopped_outside: error.stopped_outside,
             waits_for: error.waits_for,
             setup: error.setup,
             standing: error.standing,
+            problems: error.problems,
         }
     }
 }
@@ -294,8 +319,6 @@ impl std::fmt::Display for OutsideToolError {
     }
 }
 
-impl std::error::Error for OutsideToolError {}
-
 pub const SIGNED_OUT: &str = "You are not signed in, or your session ended. Sign in again.";
 
 pub fn unauthenticated() -> ToolError {
@@ -306,7 +329,11 @@ pub fn unauthenticated() -> ToolError {
 pub enum KeyEnded {
     Revoked,
     Expired,
+    Unknown,
+    SubAccount,
 }
+
+pub const NO_SUCH_SUB_ACCOUNT: &str = "No Sub-account you can use here has the id in Sub-Account-Id. Check the id.";
 
 pub fn key_ended(why: KeyEnded) -> ToolError {
     ToolError::new(
@@ -314,6 +341,8 @@ pub fn key_ended(why: KeyEnded) -> ToolError {
         match why {
             KeyEnded::Revoked => "This API key was revoked. Make a new key in Settings, API keys.",
             KeyEnded::Expired => "This API key expired. Make a new key in Settings, API keys.",
+            KeyEnded::Unknown => "This API key does not work here. Check that all of it was copied, or make a new key in Settings, API keys.",
+            KeyEnded::SubAccount => NO_SUCH_SUB_ACCOUNT,
         },
     )
 }
@@ -372,6 +401,35 @@ impl Error {
             _ => None,
         }
     }
+
+    pub fn no_connection(&self) -> bool {
+        self.pg_code() == Some(NO_CONNECTION)
+    }
+
+    pub fn conflict(&self) -> bool {
+        matches!(self.pg_code(), Some("40P01" | CONFLICT))
+    }
+
+    pub fn waits_turn(&self) -> bool {
+        matches!(self, Self::Db(error) if error.is_waiting_turn())
+    }
+
+    pub fn may_go_again(&self) -> Option<ToolError> {
+        let message = if self.no_connection() || self.waits_turn() {
+            "We are busier than usual and could not finish this. Send it again in a moment."
+        } else if self.conflict() {
+            "This call met another changing the same things at once and gave way. Send it again with the same operation id."
+        } else {
+            return None;
+        };
+        let mut error = ToolError::new(ErrorCode::OperationInProgress, message);
+        error.retry_after_seconds = Some(1);
+        Some(error)
+    }
+
+    pub fn in_progress(&self) -> bool {
+        self.may_go_again().is_some() || self.as_tool().is_some_and(|error| error.code == ErrorCode::OperationInProgress)
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -385,8 +443,6 @@ impl std::fmt::Display for Error {
         }
     }
 }
-
-impl std::error::Error for Error {}
 
 impl From<ToolError> for Error {
     fn from(error: ToolError) -> Self {
@@ -411,5 +467,3 @@ impl From<serde_json::Error> for Error {
         Self::Other(error.to_string())
     }
 }
-
-pub type Result<T, E = Error> = std::result::Result<T, E>;

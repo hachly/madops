@@ -11,7 +11,7 @@ Before we can merge your first pull request, sign the [Contributor Licence Agree
 | Part | Licence |
 |---|---|
 | The product | [AGPL-3.0-only](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) |
-| SDKs, CLI, n8n node, skills, embed scripts and templates, in `tools/` | [MIT](LICENSE-MIT) |
+| CLI, n8n node, Make app, Activepieces piece, Postman collection, browser extension and the other packages in `tools/` | [MIT](LICENSE-MIT) |
 
 Anyone may self-host every feature in this repository for free. [NOTICE](NOTICE) has the details.
 

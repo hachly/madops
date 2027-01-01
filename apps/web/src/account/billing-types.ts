@@ -95,29 +95,6 @@ export interface Invoice {
   receiptId: string | null;
 }
 
-export interface Estimate {
-  periodStart: string;
-  periodEnd: string;
-  plan: PlanOffer;
-  planPrice: Money;
-  active: number;
-  included: number;
-  extras: { subAccountId: string; usage: Money; owed: Money }[];
-  extrasTotal: Money;
-  credit: Money;
-  subtotal: Money;
-  tax: Money;
-  total: Money;
-  workings: string[];
-}
-
-export interface ActiveSubAccounts {
-  periodStart: string;
-  periodEnd: string;
-  count: number;
-  subAccounts: { subAccountId: string; name: string; firstActiveAt: string; firstActivity: string; usage: Money }[];
-}
-
 export interface BankCheck {
   url: string;
 }

@@ -49,7 +49,7 @@ export function AddressText({ address }: { address: PostalAddress }) {
     <>
       {addressLines(address, countryName).map((line, i) => (
         <span key={`${i}-${line}`} className="block">
-          {line}
+          <bdi>{line}</bdi>
         </span>
       ))}
     </>

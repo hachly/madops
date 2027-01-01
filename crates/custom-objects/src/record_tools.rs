@@ -10,7 +10,7 @@ use madops_base::indexmap::IndexSet;
 use madops_base::json::{JsonObject, iso_ms, same_value, stringify};
 use madops_base::params;
 use madops_base::record::{
-    ListFields, Place, QueryOptions, Sort, apply_values, changed, check_fields, check_operators, check_required, db_of, default_owner, ensure_tags,
+    ListFields, Place, QueryOptions, Sort, apply_values, changed, check_fields, check_operators, check_required, db_of, default_owner, ensure_tags, fills_in,
     find_records, forbidden, hidden_keys, invalid, json_object, linked_columns, list_counting, list_filter_env, list_key, list_viewer, load_fields,
     may_do, not_found, one, place_of, query_records, read_position, record_lines, require_kind_right, require_staff, resolve_kind, resolve_smart_list,
     state_of, tag_names, tag_out, write_position,
@@ -55,7 +55,9 @@ pub async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let defs = load_fields(db, &p, Some(&kind), Default::default()).await?;
     let hidden = hidden_keys(&defs, &ctx.visibility);
     let fields = apply_values(&defs, &JsonObject::new(), &json_object(&input["fields"]), &hidden, "fields")?;
-    check_required(&defs, &fields, "fields", None)?;
+    if fills_in(&ctx) {
+        check_required(&defs, &fields, "fields", None)?;
+    }
     refuse_taken(&ctx, &p, &object, &defs, &fields, &[], "fields").await?;
     let owner = input["ownerId"].as_str();
     if let Some(user) = owner {
@@ -238,7 +240,8 @@ pub async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let resolved = resolve_smart_list(db, &p, id, &viewer, &ctx.visibility)
             .await?
             .filter(|r| r.list.kind == kind)
-            .ok_or_else(not_found)?;
+            .ok_or_else(not_found)?
+            .readable(&env)?;
         broken.extend(resolved.broken);
         if let Some(saved) = resolved.list.filter {
             filter = Some(match filter {

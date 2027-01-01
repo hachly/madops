@@ -126,7 +126,7 @@ pub async fn create_backend(db: &Db, place: &Place, project_id: &str, now: &str,
         &[text(&place.sub_account_id), text(&place.account_id), text(project_id), text(&app_id), text(new_id()), text(now)],
     )
     .await?;
-    add_public_token(db, &NewPublicToken { kind: BACKEND_TOKEN.to_owned(), value: Some(project_id.to_owned()), expires_at: None, uuid: false }).await?;
+    add_public_token(db, &NewPublicToken { kind: BACKEND_TOKEN.to_owned(), value: Some(project_id.to_owned()), expires_at: None, plain: true }).await?;
     if by_person && let Err(refused) = put_app_reach(db, &AppReach { app_id, sub_account_ids: Some(vec![place.sub_account_id.clone()]) }).await? {
         return Err(Error::other(refused.0));
     }

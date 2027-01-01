@@ -4,11 +4,11 @@
 
 use crate::imports;
 use crate::{record_tools, records};
-use madops_base::record::{CUSTOM_FIELD, EXAMPLE_ID, FIELD_TYPE, ID, RECORD_KIND, WORKFLOW_USAGE, configuration, record_tool};
+use madops_base::record::{CUSTOM_FIELD, DATE_ORDER, EXAMPLE_ID, FIELD_TYPE, ID, RECORD_KIND, WORKFLOW_USAGE, configuration, record_tool};
 use madops_base::record::{FILTER, LIST_COUNT, SORT, TAG, json_param, list_param};
 use madops_base::record::{IMPORT_OUTCOME, IMPORT_STATUS, import_counts};
 use madops_base::shared::templates::{template_cards_page, template_list_input};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use serde_json::json;
 use std::sync::Arc;
@@ -204,7 +204,7 @@ pub fn definitions() -> Vec<Tool> {
         record_tool(Tool {
             name: "custom-objects.delete",
             title: "Delete a custom object",
-            description: "Moves a custom object, its Records and their links to the trash for 30 days, where they can be restored together. preview: true answers how many Records would go and what uses the object, and writes nothing. Built-in kinds cannot be deleted. For agents, deleting an object with more than 20 Records needs a person's approval.",
+            description: "Moves a custom object, its Records and their links to the trash, where they can be restored together for 90 days. preview: true answers how many Records would go and what uses the object, and writes nothing. Built-in kinds cannot be deleted. For agents, deleting an object with more than 20 Records needs a person's approval.",
             input: z::object([
                 ("id", z::union(vec![ID.clone(), z::enumeration(&BUILT_IN_KINDS)])),
                 ("preview", z::boolean().default(false)),
@@ -214,6 +214,7 @@ pub fn definitions() -> Vec<Tool> {
             copy: configuration(),
             includes: vec![WORKFLOW_USAGE],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: Permission {
                 module: "custom-objects",
                 action: RoleAction::ManageSettings,
@@ -350,7 +351,7 @@ pub fn records() -> Vec<Tool> {
         record_tool(Tool {
             name: "custom-objects.records.delete",
             title: "Delete a custom object Record",
-            description: "Moves a custom object Record, with its notes, files and links, to the trash, where it can be restored for 30 days. Needs delete in the object's rights module.",
+            description: "Moves a custom object Record, with its notes, files and links, to the trash, where it can be restored for 90 days. Needs delete in the object's rights module.",
             input: z::object([("id", ID.clone())]),
             output: record(),
             tables: vec!["records"],
@@ -432,6 +433,7 @@ fn import_input() -> Schema {
             z::record(z::string(), z::union(vec![z::string(), z::object([("link", link)]), z::null()])),
         ),
         ("updateExisting", z::boolean().default(false)),
+        ("dateOrder", DATE_ORDER.clone()),
     ])
 }
 
@@ -440,7 +442,7 @@ pub fn imports() -> Vec<Tool> {
         record_tool(Tool {
             name: "custom-objects.import.start",
             title: "Import custom object Records from a CSV file",
-            description: "Imports a CSV file of a custom object's Records: each column mapped to a field key, to a link ({ link: { labelId, matchBy } }: a Contact by email, a Company by domain, another object's Record by a unique field key), or null to skip it. A link that cannot be made is reported with its reason while the Record is still added. A row whose unique field matches a Record updates it when updateExisting is on, and is rejected naming the clash otherwise. One Activity log entry, undone in one step.",
+            description: "Imports a CSV file of a custom object's Records: each column mapped to a field key, to a link ({ link: { labelId, matchBy } }: a Contact by email, a Company by domain, another object's Record by a unique field key), or null to skip it. A link that cannot be made is reported with its reason while the Record is still added. A row whose unique field matches a Record updates it when updateExisting is on, and is rejected naming the clash otherwise; with updateExisting, a row that gives no unique field updates the one Record of the same name. One Activity log entry, undone in one step.",
             input: import_input(),
             output: import_job(),
             tables: vec![

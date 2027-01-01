@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Input, Popover, PopoverContent, PopoverTrigger, cn } from '@mados/ui';
+import { Button, Icon, Popover, PopoverContent, PopoverTrigger, cn } from '@mados/ui';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import ImageExtension from '@tiptap/extension-image';
 import StarterKit from '@tiptap/starter-kit';
@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { MediaPicker } from '../../money/media-picker.tsx';
+import { LinkField } from '../../shared/link-field.tsx';
 
 const PROSE =
   'text-body text-text outline-none [&_a]:text-text-accent [&_a]:underline [&_blockquote]:border-s-2 [&_blockquote]:border-border-strong [&_blockquote]:ps-3 [&_blockquote]:text-text-secondary [&_h2]:mt-4 [&_h2]:text-title-md [&_h3]:mt-3 [&_h3]:text-title-sm [&_img]:max-w-full [&_img]:rounded-md [&_li]:ms-5 [&_ol]:list-decimal [&_p]:my-2 [&_ul]:list-disc';
@@ -41,7 +42,7 @@ function ToolButton({ editor, word, icon, active, run }: { editor: Editor; word:
   );
 }
 
-function LinkButton({ editor }: { editor: Editor }) {
+export function LinkButton({ editor, active }: { editor: Editor; active: boolean }) {
   const { t } = useApp();
   const [open, setOpen] = useState(false);
   const [href, setHref] = useState('');
@@ -61,25 +62,12 @@ function LinkButton({ editor }: { editor: Editor }) {
       }}
     >
       <PopoverTrigger asChild>
-        <Button size="icon-sm" variant={editor.isActive('link') ? 'secondary' : 'ghost'} aria-label={t('helpdesk.editor.link')}>
+        <Button size="icon-sm" variant={active ? 'secondary' : 'ghost'} aria-label={t('helpdesk.editor.link')} title={t('helpdesk.editor.link')}>
           <Icon icon={Link2} size="sm" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="flex gap-2" aria-label={t('helpdesk.editor.link')}>
-        <Input
-          type="url"
-          autoFocus
-          aria-label={t('helpdesk.editor.linkAddress')}
-          placeholder={t('helpdesk.editor.linkAddress')}
-          value={href}
-          onChange={(e) => setHref(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              apply();
-            }
-          }}
-        />
+        <LinkField label={t('helpdesk.editor.linkAddress')} value={href} onChange={setHref} />
         <Button size="sm" variant="primary" onClick={apply}>
           {t('helpdesk.editor.linkApply')}
         </Button>
@@ -140,7 +128,7 @@ export function RichText({
         <ToolButton editor={editor} word="helpdesk.editor.bullets" icon={List} active={state.bullet} run={(e) => e.chain().focus().toggleBulletList().run()} />
         <ToolButton editor={editor} word="helpdesk.editor.numbers" icon={ListOrdered} active={state.ordered} run={(e) => e.chain().focus().toggleOrderedList().run()} />
         <ToolButton editor={editor} word="helpdesk.editor.quote" icon={Quote} active={state.quote} run={(e) => e.chain().focus().toggleBlockquote().run()} />
-        <LinkButton editor={editor} />
+        <LinkButton editor={editor} active={editor.isActive('link')} />
         <Button size="icon-sm" variant="ghost" aria-label={t('helpdesk.editor.image')} onClick={() => setPicking(true)}>
           <Icon icon={Image} size="sm" />
         </Button>

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
+import { useOfferedApps } from '../../account/offered-apps.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { usePeople } from '../../shared/people.tsx';
@@ -34,9 +35,9 @@ import { useToast } from '../../shell/toasts.tsx';
 import {
   addPath,
   afterStep,
-  branchOf,
   endPlace,
   fragmentOf,
+  goneFrom,
   insertBefore,
   insertStep,
   insertSteps,
@@ -50,16 +51,16 @@ import {
   replaceStep,
   runOrder,
   setDisabled,
-  takenKeys,
   type Place,
 } from './graph.ts';
 import { STICKY_FILL, stickyInput, type NotesChange } from './notes.tsx';
 import { useBootSession } from '../../api/boot.ts';
 import { useApi } from '../../api/api-context.tsx';
+import { branchWords } from './summaries.ts';
 import { groupWords, kindWords, STEP_CHOICES, STEP_GROUPS, stepsOf, type StepChoice } from './steps.ts';
 import { STICKY_COLOURS, type Definition, type Step, type StickyColour, type WorkflowNotes } from './types.ts';
 import type { Draft } from './use-draft.ts';
-import { deleteQuestion, stepsGoneWith, type Ask } from './confirm.tsx';
+import { deletePathsQuestion, deleteQuestion, stepsGoneWith, type Ask } from './confirm.tsx';
 
 const CLIPBOARD = 'madops.workflows.clipboard';
 
@@ -178,11 +179,11 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
     writeClipboard({ subAccountId: scopeKey, workflowId: draft.workflow.id, steps });
     toast({ message: t(said === 'cut' ? 'automation.menu.cutCount' : 'automation.menu.copiedCount', { count: steps.length }) });
   };
-  const gone = (ids: ReadonlySet<string>) => {
-    select(new Set([...selection].filter((id) => !ids.has(id))));
-    if (openId !== null && ids.has(openId)) open(null);
+  const gone = (ids: readonly string[]) => {
+    select(new Set([...selection].filter((id) => !ids.includes(id))));
+    if (openId !== null && ids.includes(openId)) open(null);
   };
-  const withBranches = (ids: readonly string[]) => new Set(ids.flatMap((id) => [...branchOf(def, id)]));
+  const goneWith = (ids: readonly string[], kept?: string) => goneFrom(def, removeSteps(def, ids, kept));
   const paste = (steps: readonly Step[], place: Place) => {
     let made: string[] = [];
     draft.edit((d) => {
@@ -193,7 +194,7 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
     select(new Set(made));
     return made;
   };
-  const make = (choice: StepChoice): Step[] => stepsOf(choice, takenKeys(def), api.session.userId);
+  const make = (choice: StepChoice): Step[] => stepsOf(choice, api.session.userId);
   const sticky = (change: (n: WorkflowNotes['sticky'][number]) => WorkflowNotes['sticky'][number] | null) =>
     saveNotes({ sticky: stickyInput(notes.sticky.flatMap((n) => change(n) ?? [])) });
   const step = (id: string, change: (s: Step) => Step) => {
@@ -207,9 +208,9 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
     copy: (ids) => copy(ids),
     cut: (ids) => {
       if (readOnly) return;
-      const all = withBranches(ids);
-      copy([...all], 'cut');
-      draft.edit((d) => removeSteps(d, all));
+      const all = goneWith(ids);
+      copy(all, 'cut');
+      draft.edit((d) => removeSteps(d, ids));
       gone(all);
     },
     paste: (place) => {
@@ -228,13 +229,15 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
     },
     remove: (ids) => {
       if (readOnly || ids.length === 0) return;
-      const all = withBranches(ids);
-      const go = () => {
-        draft.edit((d) => removeSteps(d, ids));
-        gone(all);
+      const go = (kept?: string) => {
+        draft.edit((d) => removeSteps(d, ids, kept));
+        gone(goneWith(ids, kept));
       };
-      if (all.size <= new Set(ids).size) return go();
-      void ask(deleteQuestion(def, all, t, format.list)).then((yes) => (yes ? go() : undefined));
+      const only = ids.length === 1 ? stepOf(ids[0] ?? '') : undefined;
+      const all = goneWith(ids);
+      const paths = only?.branches?.some((b) => b.next) === true;
+      if (!paths && all.every((id) => ids.includes(id))) return go();
+      void ask(only && paths ? deletePathsQuestion(def, only, t, format.list) : deleteQuestion(def, all, t, format.list)).then((answer) => (answer ? go(typeof answer === 'string' ? answer : undefined) : undefined));
     },
     switchOff: (ids, off) => (readOnly ? undefined : draft.edit((d) => setDisabled(d, new Set(ids), off))),
     move: (id, direction) => (readOnly ? undefined : draft.edit((d) => moveStep(d, id, direction) ?? d)),
@@ -256,7 +259,7 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
       draft.edit((d) => insertSteps(d, place, added));
       open(first.id);
     },
-    copyBranch: (id) => copy([...branchOf(def, id)]),
+    copyBranch: (id) => copy(goneWith([id])),
     edit: (id) => open(id),
     rename: (id, name) => step(id, (s) => ({ ...s, name })),
     addPath: (id) => step(id, addPath),
@@ -267,7 +270,7 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
       const go = () => draft.edit((d) => removeBranch(d, id, branchId));
       const gone = stepsGoneWith(def, id, [branchId]);
       if (gone.length === 0) go();
-      else void ask(deleteQuestion(def, new Set(gone), t, format.list)).then((yes) => (yes ? go() : undefined));
+      else void ask(deleteQuestion(def, gone, t, format.list)).then((yes) => (yes ? go() : undefined));
     },
     stepNote: (id, text) => saveNotes({ steps: { [id]: text } }),
     addSticky: () => saveNotes({ sticky: [...stickyInput(notes.sticky), { text: t('automation.notes.newSticky'), nearStepId: null }] }),
@@ -410,10 +413,12 @@ function ChooseStep({ onChoose, onBack }: { onChoose: (choice: StepChoice) => vo
   const [query, setQuery] = useState('');
   const q = fold(query.trim());
   const { accountScope } = useApi();
-  const found = (group: string) => (STEP_CHOICES as readonly StepChoice[]).filter((c) => c.group === group && c.unlisted !== true && (accountScope || c.kind !== 'copy-contact') && (!q || fold(t(c.label)).includes(q)));
+  const { offers, probe } = useOfferedApps(true);
+  const found = (group: string) => (STEP_CHOICES as readonly StepChoice[]).filter((c) => c.group === group && offers(c.app ?? '') && c.unlisted !== true && (accountScope || c.kind !== 'copy-contact') && (!q || fold(t(c.label)).includes(q)));
   const shown = STEP_GROUPS.filter((group) => found(group).length > 0);
   return (
     <>
+      {probe}
       <Item icon={ChevronLeft} label={t('automation.menu.back')} onSelect={onBack} stay testId="canvas-menu-back" />
       <div className="relative px-1 py-1">
         <Icon icon={Search} size="sm" className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-text-muted" />
@@ -549,8 +554,8 @@ export function CanvasMenu({
         <>
           <Item icon={ChevronLeft} label={t('automation.menu.back')} onSelect={() => setPage({ kind: 'main' })} stay testId="canvas-menu-back" />
           <MenuLabel>{t('automation.menu.pathsOf', { step: name })}</MenuLabel>
-          {paths.map((b, i) => (
-            <Item key={b.id} icon={GitBranch} label={b.name || (isDefaultPath(step, i) ? t('automation.panel.otherwise') : b.id)} stay onSelect={() => setPage({ kind: 'path', branchId: b.id })} testId={`canvas-menu-path-${b.id}`} />
+          {paths.map((b) => (
+            <Item key={b.id} icon={GitBranch} label={branchWords(step, b.id, t)} stay onSelect={() => setPage({ kind: 'path', branchId: b.id })} testId={`canvas-menu-path-${b.id}`} />
           ))}
           <MenuSeparator />
           <Item icon={Plus} label={t('automation.panel.addBranch')} disabled={off} stay onSelect={() => c.addPath(step.id)} testId="canvas-menu-add-path" />
@@ -562,7 +567,7 @@ export function CanvasMenu({
       const branch = paths[at];
       if (!branch) return null;
       const isDefault = isDefaultPath(step, at);
-      const label = branch.name || (isDefault ? t('automation.panel.otherwise') : branch.id);
+      const label = branchWords(step, branch.id, t);
       const place: Place = { step: step.id, branch: branch.id };
       return (
         <>
@@ -630,7 +635,7 @@ export function CanvasMenu({
         <MenuSeparator />
         <Item
           icon={Trash2}
-          label={t(paths.length > 0 || (step.branches?.length ?? 0) > 0 ? 'automation.panel.deleteWithBranches' : 'automation.menu.delete')}
+          label={t('automation.menu.delete')}
           keys={t('automation.keys.deleteShort')}
           danger
           disabled={off}

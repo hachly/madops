@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -10,6 +9,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use madops_base_core::error::Error;
 use serde_json::Value;
+pub(crate) use madops_base_core::js::encode_uri_component;
 
 #[async_trait]
 pub trait JournalStore: Send + Sync {
@@ -48,18 +48,6 @@ pub fn metadata_token() -> TokenSource {
             Ok(value)
         })
     })
-}
-
-pub(crate) fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 struct Gcs {
@@ -143,35 +131,4 @@ pub fn gcs_journal_store(bucket: &str, token: TokenSource, timeout_ms: Option<u6
         timeout: Duration::from_millis(timeout_ms.unwrap_or(5_000)),
         client: reqwest::Client::new(),
     })
-}
-
-pub struct MemoryJournalStore {
-    name: String,
-    pub objects: Mutex<BTreeMap<String, String>>,
-}
-
-pub fn memory_journal_store(name: Option<&str>) -> Arc<MemoryJournalStore> {
-    Arc::new(MemoryJournalStore { name: name.unwrap_or("memory").to_owned(), objects: Mutex::new(BTreeMap::new()) })
-}
-
-#[async_trait]
-impl JournalStore for MemoryJournalStore {
-    fn name(&self) -> String {
-        self.name.clone()
-    }
-
-    async fn put_once(&self, name: &str, body: &str) -> Result<(), Error> {
-        self.objects.lock().unwrap_or_else(PoisonError::into_inner).entry(name.to_owned()).or_insert_with(|| body.to_owned());
-        Ok(())
-    }
-
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, Error> {
-        let mut names: Vec<String> = self.objects.lock().unwrap_or_else(PoisonError::into_inner).keys().filter(|k| k.starts_with(prefix)).cloned().collect();
-        names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-        Ok(names)
-    }
-
-    async fn get(&self, name: &str) -> Result<Option<String>, Error> {
-        Ok(self.objects.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned())
-    }
 }

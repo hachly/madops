@@ -7,14 +7,10 @@ use std::sync::LazyLock;
 use madops_base::z::JsRegex;
 use serde_json::{Value, json};
 
-use super::{GREY, Job, MUTED, RenderError, date, day, list, rule, text, trim};
+use super::{GREY, Job, MUTED, RenderError, list, rule, text, trim};
 use crate::fonts::{signature_runs, standard_runs};
 
 pub(super) static IMAGE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::with_flags(r"^data:image\/(png|jpe?g);base64,", "i"));
-
-pub(super) fn date_of(at: &Value) -> Option<String> {
-    date(at.as_str()?).map(|at| day(&at, false))
-}
 
 fn typed_mark(typed: &str, small: bool) -> Value {
     let mut runs = signature_runs(typed);
@@ -63,31 +59,25 @@ impl Job<'_> {
             None
         };
         let (name, business) = self.signed_name(role);
-        let role = if role.is_empty() { "Signer" } else { role };
+        let role = if role.is_empty() { self.say("signer", &[]) } else { role.to_owned() };
         let mut under = Vec::new();
         if mark.is_some() {
             let shown = if image.is_none() && !typed.is_empty() { typed } else { name };
             if !small && !shown.is_empty() {
                 under.push(json!({"text":standard_runs(shown),"fontSize":8.5,"color":MUTED}));
             }
-            let mut what = if label.is_empty() { role.to_owned() } else { format!("{label} · {role}") };
-            if let Some(day) = date_of(&signed["at"]) {
-                what.push_str(&format!(" · Signed {day}"));
+            let mut what = if label.is_empty() { role } else { format!("{label} · {role}") };
+            if let Some(day) = self.day(&signed["at"]) {
+                what.push_str(&format!(" · {}", self.say("signedOn", &[("day", &day)])));
             }
-            under.push(json!({"text":what,"fontSize":7.5,"color":GREY}));
+            under.push(json!({"text":standard_runs(&what),"fontSize":7.5,"color":GREY}));
             if !small && !business.is_empty() {
-                let line = if name.is_empty() { format!("Signed for {business}") } else { format!("Signed for {business} by {name}") };
+                let line = self.say(if name.is_empty() { "signedFor" } else { "signedForBy" }, &[("business", business), ("name", name)]);
                 under.push(json!({"text":standard_runs(&line),"fontSize":7.5,"color":GREY}));
             }
         } else {
-            let what = if !label.is_empty() {
-                label
-            } else if small {
-                "Initials"
-            } else {
-                "Signature"
-            };
-            under.push(json!({"text":format!("{what} · {role}"),"fontSize":7.5,"color":GREY}));
+            let what = if label.is_empty() { self.say(if small { "initials" } else { "signature" }, &[]) } else { label.to_owned() };
+            under.push(json!({"text":standard_runs(&format!("{what} · {role}")),"fontSize":7.5,"color":GREY}));
         }
         Ok(json!({
             "unbreakable":true,
@@ -107,14 +97,17 @@ impl Job<'_> {
         if kind != "signed-date" {
             return self.signature(kind == "initials", signed, role, "");
         }
-        let date = date_of(&signed["at"]);
-        let label = if role.is_empty() { "Date signed".to_owned() } else { format!("Date signed · {role}") };
+        let date = self.day(&signed["at"]);
+        let mut label = self.say("dateSigned", &[]);
+        if !role.is_empty() {
+            label.push_str(&format!(" · {role}"));
+        }
         Ok(json!({
             "unbreakable":true,
             "stack":[
-                {"text":date.as_deref().unwrap_or(" "),"fontSize":11,"margin":[0,if date.is_none(){18}else{8},0,2]},
+                {"text":standard_runs(date.as_deref().unwrap_or(" ")),"fontSize":11,"margin":[0,if date.is_none(){18}else{8},0,2]},
                 rule(140.0,0.75,MUTED),
-                {"text":label,"fontSize":7.5,"color":GREY,"margin":[0,3,0,0]},
+                {"text":standard_runs(&label),"fontSize":7.5,"color":GREY,"margin":[0,3,0,0]},
             ],
             "margin":[0,4,0,10]
         }))

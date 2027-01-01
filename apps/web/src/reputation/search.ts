@@ -32,7 +32,7 @@ export const SETTINGS_SECTIONS = ['reviews-ai', 'review-link', 'sms', 'email', '
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 const CHANNELS = ['sms', 'email', 'whatsapp'] as const;
-export const REQUEST_STATUSES = ['sent', 'blocked', 'waiting', 'clicked', 'reviewed'] as const;
+export const REQUEST_STATUSES = ['sent', 'blocked', 'waiting', 'opened', 'clicked', 'feedback', 'reviewed'] as const;
 export const VIDEO_VIEWS = ['collectors', 'responses'] as const;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 

@@ -15,51 +15,54 @@ use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
-use madops_base::kit::input_json_schema;
+use madops_base::kit::{input_json_schema, not_a_guess};
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::record::Place;
 use madops_base::record::fields::{LoadFields, load_fields};
 use madops_base::record::hooks::can_see;
 use madops_base::record::merge::CUSTOM_VALUE_FIELD;
+use madops_base::record::merge_fields::{canonical_merge_field, merge_key};
 use madops_base::record::schemas::list_param;
 use madops_base::record::smart_lists::load_smart_list;
 use madops_base::record::state::{RecordUndoTarget, Restored, find_records, take_records};
-use madops_base::record::tags::tags_by_ids;
+use madops_base::record::tags::{tags_by_ids, tags_called};
 use madops_base::record::util::EXAMPLE_ID;
 use madops_base::seams::engine::move_enrollments;
 use madops_base::shared::templates::{TemplateCard, TemplatePreview, card_matches, template_cards_page, template_list_input};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, Spends, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Calls, CostEstimate, Permission, RoleAction, Spends, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::catalogue::{CATALOGUE_VERSION, STEP_SHARED, TRIGGER_CATALOGUE, step_branch_ids, step_summary};
+use crate::catalogue::{CATALOGUE_VERSION, FactSpec, OptionSpec, STEP_SHARED, TRIGGER_CATALOGUE, fact_note, reaches_contact, step_branch_ids, step_summary, trigger_refs};
 use crate::code::{CodeOptions, CodeStepError, run_code_step};
 use crate::definition::{merge_fields, steps_of, triggers_of};
+use crate::inbound::Proof;
 use crate::js::Obj;
 use crate::listen::Firing;
+use crate::other_names::another_crm;
 use crate::program::check_id;
 use crate::recipes::RECIPES;
 use crate::schemas::{STEP_KINDS, STEP_OWN, approval_request, definition, definition_example, id, instant, key, local_time, money, purpose, send_window, step_shared, trigger_listed, use_kind, use_schema};
 use crate::send_windows::{WindowRow, windows_of};
 use crate::approvals::{APPROVAL_COLUMNS, ApprovalRow, approval_out, log_approval};
-use crate::store::{Change, Scope, WorkflowRow, db_of, forbidden, invalid, not_found, parse_definition_value, save_workflow, scope_of, version_of, workflow_or_404};
+use crate::store::{Change, Scope, WorkflowRow, db_of, forbidden, invalid, not_found, parse_definition_value, readable, save_workflow, scope_of, version_of, workflow_or_404};
+use crate::tools::approvals::shown_one;
 use crate::tools::common::{APP_ACTION_SIGNING, MODULE, catalogue, closed_tool_reason, code_runtime, hook_base, place_of, workflow_tool};
-use crate::tools::running::{FiredEvent, enrol_firings};
+use crate::tools::enrollments::{IN_REACH, WAITS_ON_PROBLEM};
+use crate::tools::running::{FiredEvent, SUBJECT_READS, enrol_firings};
 
 pub const CREDENTIAL_KIND: &str = "workflow-credential";
 pub const SEND_WINDOW_KIND: &str = "workflow-send-window";
 pub use crate::approvals::APPROVAL_KIND;
+use madops_base::js::truthy;
+use madops_base::json::str_of as str_at;
 pub const APP_KIND: &str = "workflow-app-steps";
 
 fn is_uuid(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
     parts.len() == 5 && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
-}
-
-fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 async fn live_workflows(db: &Db, scope: &Scope) -> Result<Vec<WorkflowRow>, Error> {
@@ -73,25 +76,63 @@ async fn live_workflows(db: &Db, scope: &Scope) -> Result<Vec<WorkflowRow>, Erro
     Ok(rows.iter().map(WorkflowRow::from_row).collect())
 }
 
-struct UseOf {
+pub struct UseOf {
     workflow_id: String,
     workflow_name: String,
-    step_id: Option<String>,
-    trigger_id: Option<String>,
-    kind: &'static str,
-    ref_: String,
+    pub step_id: Option<String>,
+    pub trigger_id: Option<String>,
+    pub kind: &'static str,
+    pub ref_: String,
+}
+
+fn mentions(value: &Value, found: &mut dyn FnMut(&'static str, &str)) {
+    match value {
+        Value::String(_) => {
+            for field in merge_fields(value).iter().map(|name| canonical_merge_field(name)) {
+                if let Some(key) = field.strip_prefix("contact.") {
+                    found("field", key);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| mentions(item, found)),
+        Value::Object(map) => {
+            for (key, inner) in map {
+                match (key.as_str(), inner.as_str()) {
+                    ("field", Some(field)) => found("field", field.strip_prefix("fields.").unwrap_or(field)),
+                    ("from", Some(field)) if str_at(value, "op") == Some("copy") => found("field", field),
+                    ("stageId", Some(stage)) => found("stage", stage),
+                    ("pipelineId", Some(pipeline)) => found("pipeline", pipeline),
+                    _ => mentions(inner, found),
+                }
+            }
+            if str_at(value, "field") == Some("tags") {
+                let tags = value.get("value").map(|tags| tags.as_array().map_or(std::slice::from_ref(tags), Vec::as_slice));
+                for tag in tags.unwrap_or_default().iter().filter_map(Value::as_str) {
+                    found("tag", tag);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn uses_of(row: &WorkflowRow) -> Result<Vec<UseOf>, Error> {
-    let draft = parse_definition_value(&row.draft)?;
+    Ok(uses_in(&row.id, &row.name, &parse_definition_value(&row.draft)?))
+}
+
+pub fn uses_in(workflow_id: &str, workflow_name: &str, draft: &Value) -> Vec<UseOf> {
     let mut out: Vec<UseOf> = Vec::new();
     let mut at = |step_id: Option<&str>, trigger_id: Option<&str>, kind: &'static str, ref_: &str| {
-        out.push(UseOf { workflow_id: row.id.clone(), workflow_name: row.name.clone(), step_id: step_id.map(str::to_owned), trigger_id: trigger_id.map(str::to_owned), kind, ref_: ref_.to_owned() });
+        if out.iter().any(|u| u.step_id.as_deref() == step_id && u.trigger_id.as_deref() == trigger_id && u.kind == kind && u.ref_ == ref_) {
+            return;
+        }
+        out.push(UseOf { workflow_id: workflow_id.to_owned(), workflow_name: workflow_name.to_owned(), step_id: step_id.map(str::to_owned), trigger_id: trigger_id.map(str::to_owned), kind, ref_: ref_.to_owned() });
     };
-    for t in triggers_of(&draft) {
+    for t in triggers_of(draft) {
         let tid = str_at(&t, "id");
         let options = t.get("options").cloned().unwrap_or(Value::Null);
         let kind = str_at(&t, "kind");
+        at(None, tid, "trigger", kind.unwrap_or_default());
         if let (Some("tag.added" | "tag.removed"), Some(tag)) = (kind, str_at(&options, "tag")) {
             at(None, tid, "tag", tag);
         }
@@ -101,8 +142,11 @@ fn uses_of(row: &WorkflowRow) -> Result<Vec<UseOf>, Error> {
             }
         }
     }
+    for t in triggers_of(draft) {
+        mentions(&t, &mut |kind, ref_| at(None, str_at(&t, "id"), kind, ref_));
+    }
     let truthy_str = |v: Option<&Value>| v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-    for s in steps_of(&draft) {
+    for s in steps_of(draft) {
         let sid = str_at(&s, "id");
         let kind = str_at(&s, "kind").unwrap_or("");
         let input = s.get("input").cloned().unwrap_or(Value::Null);
@@ -121,10 +165,10 @@ fn uses_of(row: &WorkflowRow) -> Result<Vec<UseOf>, Error> {
         {
             at(sid, None, "template", &id);
         }
-        if kind == "send"
-            && let Some(id) = truthy_str(s.get("templateId"))
-        {
-            at(sid, None, "template", &id);
+        if ["send", "interactive"].contains(&kind) {
+            for id in ["templateId", "fallbackTemplateId"].into_iter().filter_map(|key| truthy_str(s.get(key))) {
+                at(sid, None, "template", &id);
+            }
         }
         if kind == "update" {
             for c in s.get("changes").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -166,6 +210,7 @@ fn uses_of(row: &WorkflowRow) -> Result<Vec<UseOf>, Error> {
         {
             at(sid, None, "connection", connection);
         }
+        mentions(&s, &mut |kind, ref_| at(sid, None, kind, ref_));
         let mut seen: Vec<String> = Vec::new();
         for name in merge_fields(&s) {
             if seen.contains(&name) {
@@ -189,16 +234,7 @@ fn uses_of(row: &WorkflowRow) -> Result<Vec<UseOf>, Error> {
     for id in senders {
         at(None, None, "channel-account", &id);
     }
-    Ok(out)
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
+    out
 }
 
 const CREDENTIAL_PURPOSE: &str = "workflows.credential";
@@ -330,7 +366,7 @@ fn sent_json_schema(schema: z::Schema) -> Value {
 }
 
 fn with_branch_ids(kind: &str, fields: Value) -> Value {
-    let Some(ids) = step_branch_ids(kind) else { return fields };
+    let Some(ids) = step_branch_ids(kind).filter(|_| kind != "ai") else { return fields };
     let mut copy = fields;
     let listed = copy
         .get_mut("properties")
@@ -351,7 +387,36 @@ const NAMED_TRIGGERS_MOST: usize = 20;
 
 const ROTATED: &str = "workflows.inbound-webhook.rotated";
 
+fn facts_listed(fact: &FactSpec) -> Vec<Value> {
+    if fact.type_ != "money" {
+        let mut listed = json!({ "name": fact.name, "type": fact.type_ });
+        if let Some(kind) = fact.of {
+            listed["of"] = json!(kind);
+        }
+        if let Some(note) = fact_note(fact.name) {
+            listed["note"] = json!(note);
+        }
+        return vec![listed];
+    }
+    let name = fact.name;
+    vec![
+        json!({ "name": format!("{name}.money"), "type": "number" }),
+        json!({ "name": name, "type": "money", "note": format!("The same amount in millionths, 50010000 for 50.01: right where a Workflow already counts with it, so leave it there, and write {{{{trigger.{name}.money}}}} in anything new.") }),
+    ]
+}
+
+fn option_listed(kind: &str, option: &OptionSpec) -> Value {
+    let mut listed = json!({ "name": option.name, "type": option.type_, "required": option.required });
+    if let Some(of) = trigger_refs(kind).iter().find(|r| r.option == option.name && r.option == "channelAccountId") {
+        listed["of"] = json!(of.label);
+    }
+    listed
+}
+
 async fn triggers_list(input: Value, _ctx: Ctx) -> Result<Value, Error> {
+    if input["otherNames"] == true {
+        return Ok(json!({ "catalogueVersion": CATALOGUE_VERSION, "triggers": [], "otherNames": crate::other_names::triggers() }));
+    }
     let asked: Option<Vec<String>> = input.get("kinds").filter(|k| !k.is_null()).map(|k| crate::js::strings(Some(k)));
     let triggers: Vec<Value> = match &asked {
         None => TRIGGER_CATALOGUE.iter().map(|t| json!({ "kind": t.kind, "description": t.description })).collect(),
@@ -363,8 +428,8 @@ async fn triggers_list(input: Value, _ctx: Ctx) -> Result<Value, Error> {
                     "kind": t.kind,
                     "module": t.module,
                     "description": t.description,
-                    "facts": t.facts.iter().map(|f| json!({ "name": f.name, "type": f.type_ })).collect::<Vec<_>>(),
-                    "options": t.options.iter().map(|o| json!({ "name": o.name, "type": o.type_, "required": o.required })).collect::<Vec<_>>(),
+                    "facts": t.facts.iter().flat_map(facts_listed).collect::<Vec<_>>(),
+                    "options": t.options.iter().map(|o| option_listed(t.kind, o)).collect::<Vec<_>>(),
                     "noRecord": t.no_record,
                 })
             })
@@ -373,7 +438,12 @@ async fn triggers_list(input: Value, _ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "catalogueVersion": CATALOGUE_VERSION, "triggers": triggers }))
 }
 
-async fn steps_list(input: Value, _ctx: Ctx) -> Result<Value, Error> {
+const SENDING_STEPS: [&str; 3] = ["send", "interactive", "review-request"];
+
+async fn steps_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    if input["otherNames"] == true {
+        return Ok(json!({ "shared": { "description": STEP_SHARED }, "steps": [], "otherNames": crate::other_names::steps() }));
+    }
     let asked: Option<Vec<String>> = input.get("kinds").filter(|k| !k.is_null()).map(|k| crate::js::strings(Some(k)));
     let mut shared = Map::new();
     shared.insert("description".into(), json!(STEP_SHARED));
@@ -403,7 +473,16 @@ async fn steps_list(input: Value, _ctx: Ctx) -> Result<Value, Error> {
             }
         })
         .collect();
-    Ok(json!({ "shared": shared, "steps": steps }))
+    let mut told = json!({ "shared": shared, "steps": steps });
+    if ctx.tenant.sub_account_id.is_some()
+        && asked.is_none_or(|kinds| kinds.iter().any(|kind| SENDING_STEPS.contains(&kind.as_str())))
+        && let CallResult::Ok { data, .. } = ctx.tools().call("channel-accounts.list", json!({})).await?
+    {
+        let accounts = data["channelAccounts"].as_array().into_iter().flatten().map(|a| json!({ "channel": a["channel"], "channelAccountId": a["id"], "name": a["name"], "address": a["address"], "status": a["status"] }));
+        let mailboxes = data["mailboxes"].as_array().into_iter().flatten().map(|m| json!({ "channel": "email", "address": m["address"], "status": m["status"] }));
+        told["senders"] = accounts.chain(mailboxes).collect();
+    }
+    Ok(told)
 }
 
 fn recipe_card(r: &Value) -> TemplateCard {
@@ -421,14 +500,32 @@ fn recipe_card(r: &Value) -> TemplateCard {
     }
 }
 
-async fn recipes_list(input: Value, _ctx: Ctx) -> Result<Value, Error> {
+fn needs_app(recipe: &Value) -> Option<&str> {
+    recipe["needsApp"].as_str()
+}
+
+async fn is_offered(ctx: &Ctx, app: &str) -> bool {
+    let found = ctx.tools().call(&format!("{app}.connections.list"), json!({})).await;
+    found.ok().and_then(|found| found.data().map(|data| data["available"] == true)).unwrap_or(false)
+}
+
+async fn recipes_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let query = input.get("query").and_then(Value::as_str);
     let category = input.get("category").and_then(Value::as_str);
     let source = input.get("source").and_then(Value::as_str);
-    let found: Vec<&Value> = RECIPES.iter().filter(|r| card_matches(&recipe_card(r), query, category, source)).collect();
+    let mut found: Vec<&Value> = Vec::new();
+    for r in RECIPES.iter().filter(|r| card_matches(&recipe_card(r), query, category, source)) {
+        if match needs_app(r) {
+            Some(app) => is_offered(&ctx, app).await,
+            None => true,
+        } {
+            found.push(r);
+        }
+    }
     let mut recipes = Vec::new();
     for r in &found {
         let mut out = r.as_object().cloned().unwrap_or_default();
+        out.remove("needsApp");
         out.insert("definition".into(), parse_definition_value(r.get("definition").unwrap_or(&Value::Null))?);
         recipes.push(Value::Object(out));
     }
@@ -460,14 +557,14 @@ async fn map_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let rows = live_workflows(db, &scope).await?;
     let failing = db
         .query(
-            "SELECT DISTINCT workflow_id FROM workflow_enrollments WHERE account_id = $1 AND status = 'active' AND waiting_on->>'kind' = 'problem' AND deleted_at IS NULL AND tenancy.sub_account_live(account_id, sub_account_id)",
+            &format!("SELECT DISTINCT e.workflow_id FROM workflow_enrollments e WHERE e.account_id = $1 AND e.status = 'active' AND {WAITS_ON_PROBLEM} AND e.deleted_at IS NULL AND {IN_REACH}"),
             &[Param::from(&scope.account_id)],
         )
         .await?;
     let failing_ids: HashSet<String> = failing.iter().map(|f| f.string("workflow_id")).collect();
     let mut links = Vec::new();
     for row in &rows {
-        for s in steps_of(&parse_definition_value(&row.draft)?) {
+        for s in readable(parse_definition_value(&row.draft))?.iter().flat_map(steps_of) {
             if str_at(&s, "kind") == Some("workflow") && str_at(&s, "action") == Some("add") {
                 for to_id in crate::js::strings(s.get("workflowIds")) {
                     links.push(json!({ "fromId": row.id, "toId": to_id, "stepId": s.get("id").cloned().unwrap_or(Value::Null) }));
@@ -477,7 +574,7 @@ async fn map_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let mut uses = Vec::new();
     for row in &rows {
-        for u in uses_of(row)? {
+        for u in readable(uses_of(row))?.into_iter().flatten() {
             uses.push(json!({ "workflowId": u.workflow_id, "workflowName": u.workflow_name, "stepId": u.step_id, "triggerId": u.trigger_id, "kind": u.kind, "ref": u.ref_ }));
         }
     }
@@ -502,7 +599,7 @@ async fn usage_find(input: Value, ctx: Ctx) -> Result<Value, Error> {
             None => None,
         };
         let Some(tag) = tag else { return Err(not_found().into()) };
-        ref_ = tag.name;
+        ref_ = tag.id;
     }
     if kind == "field"
         && let Some(place) = &place
@@ -528,22 +625,72 @@ async fn usage_find(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if kind == "workflow" && (!is_uuid(&ref_) || workflow_or_404(db, &scope, &ref_, false, false).await.is_err()) {
         return Err(not_found().into());
     }
-    if ["form", "calendar", "template", "channel-account", "connection", "custom-value", "pipeline"].contains(&kind.as_str()) && !is_uuid(&ref_) {
+    if ["form", "calendar", "template", "channel-account", "connection", "custom-value", "pipeline", "stage", "any-calendar"].contains(&kind.as_str()) && !is_uuid(&ref_) {
         return Err(not_found().into());
     }
     if kind == "custom-value" {
         ref_ = ref_.to_lowercase();
     }
-    let rows = live_workflows(db, &scope).await?;
-    let mut uses = Vec::new();
-    for row in &rows {
-        for u in uses_of(row)? {
-            let matches = u.kind == kind && if kind == "tag" { u.ref_.to_lowercase() == ref_.to_lowercase() } else { u.ref_ == ref_ };
-            if matches {
-                uses.push(json!({ "workflowId": u.workflow_id, "workflowName": u.workflow_name, "stepId": u.step_id, "triggerId": u.trigger_id }));
+    if kind == "any-calendar" {
+        let mut uses = Vec::new();
+        for row in live_workflows(db, &scope).await?.iter().filter(|row| row.status == "published") {
+            let Some(number) = row.live_version else { continue };
+            let Some(live) = version_of(db, &row.account_id, &row.id, number).await? else { continue };
+            let Some(live) = readable(parse_definition_value(&live.definition))? else { continue };
+            let any = triggers_of(&live).into_iter().find(|t| {
+                str_at(t, "kind").is_some_and(|k| k.starts_with("appointment.") || k == "class.place-opened") && t.get("options").and_then(|o| str_at(o, "calendarId")).is_none() && !t.to_string().contains(&ref_)
+            });
+            if let Some(t) = any {
+                uses.push(json!({ "workflowId": row.id, "workflowName": row.name, "stepId": null, "triggerId": t.get("id") }));
             }
         }
+        return Ok(json!({ "uses": uses }));
     }
+    if kind == "messages" {
+        let (trigger, calendar) = ref_.split_once(':').unwrap_or((&ref_, ""));
+        let mut uses = Vec::new();
+        for row in live_workflows(db, &scope).await?.iter().filter(|row| row.status == "published") {
+            let Some(draft) = readable(parse_definition_value(&row.draft))? else { continue };
+            let Some(step) = steps_of(&draft).into_iter().find(|s| s.get("disabled") != Some(&Value::Bool(true)) && reaches_contact(s)) else { continue };
+            for t in triggers_of(&draft) {
+                if str_at(&t, "kind") == Some(trigger) && t.get("options").and_then(|o| str_at(o, "calendarId")).is_none_or(|only| only == calendar) {
+                    uses.push(json!({ "workflowId": row.id, "workflowName": row.name, "stepId": step.get("id"), "triggerId": t.get("id") }));
+                }
+            }
+        }
+        return Ok(json!({ "uses": uses }));
+    }
+    let mut found = Vec::new();
+    let mut unread = Vec::new();
+    for row in live_workflows(db, &scope).await? {
+        match readable(uses_of(&row))? {
+            Some(uses) => found.extend(uses.into_iter().filter(|u| u.kind == kind)),
+            None => unread.push(row),
+        }
+    }
+    let named = [str_at(&input, "ref").unwrap_or("").to_owned(), ref_.clone()];
+    if let (Some(place), "tag") = (&place, kind.as_str()) {
+        let names: Vec<String> = found.iter().map(|u| u.ref_.clone()).chain([ref_.clone()]).collect();
+        let called = tags_called(db, place, &names).await?;
+        let meant = |name: &str| called.get(&name.to_lowercase()).map_or_else(|| name.to_lowercase(), |tag| tag.id.clone());
+        for u in &mut found {
+            u.ref_ = meant(&u.ref_);
+        }
+        ref_ = meant(&ref_);
+    }
+    if kind == "field" {
+        for u in &mut found {
+            u.ref_ = merge_key(&u.ref_);
+        }
+        ref_ = merge_key(&ref_);
+    }
+    let mut uses: Vec<Value> = found
+        .iter()
+        .filter(|u| u.ref_ == ref_)
+        .map(|u| json!({ "workflowId": u.workflow_id, "workflowName": u.workflow_name, "stepId": u.step_id, "triggerId": u.trigger_id }))
+        .collect();
+    let may_use = unread.iter().filter(|row| named.iter().any(|name| stringify(&row.draft).contains(name.as_str())));
+    uses.extend(may_use.map(|row| json!({ "workflowId": row.id, "workflowName": row.name, "stepId": null, "triggerId": null })));
     Ok(json!({ "uses": uses }))
 }
 
@@ -562,9 +709,15 @@ async fn rotate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let tid = str_at(&trigger, "id").unwrap_or("").to_owned();
     let token = random_text(24);
-    let secret = if trigger.get("options").and_then(|o| o.get("requireSignature")) == Some(&Value::Bool(true)) { Some(random_text(32)) } else { None };
+    let proof = Proof::asked_by(&trigger);
+    let secret = (proof != Proof::Unsigned).then(|| random_text(32));
+    let header = match proof {
+        Proof::Header(name) => Some(name),
+        _ => None,
+    };
     let mut inbound = row.inbound.clone();
-    inbound.insert(tid.clone(), json!({ "token": token, "secret": secret }));
+    let fields = inbound.get(&tid).and_then(|hook| hook.get("fields")).cloned();
+    inbound.insert(tid.clone(), json!({ "token": token, "secret": secret, "header": header, "fields": fields }));
     let next = save_workflow(&ctx, &row, Change { inbound: Some(inbound), ..Change::default() }).await?;
     let connection_of = |inbound: &Obj| inbound.get(&tid).and_then(|h| h.get("connectionId")).cloned().unwrap_or(Value::Null);
     let mut data = Map::new();
@@ -574,7 +727,7 @@ async fn rotate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("connectionId".into(), connection_of(&next.inbound));
     data.insert("tokenHash".into(), json!(Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()));
     ctx.activity.event(BusinessEventInput::new(ROTATED, data));
-    Ok(json!({ "url": format!("{}/hooks/workflows/{token}", hook_base()), "secret": secret }))
+    Ok(json!({ "url": format!("{}/hooks/workflows/{token}", hook_base()), "secret": secret, "header": header }))
 }
 
 async fn credentials_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -743,7 +896,7 @@ async fn app_steps(input: Value, ctx: Ctx) -> Result<Value, Error> {
         facts.insert("appId".into(), json!(app_id));
         facts.insert("key".into(), json!(event_key));
         let firing = Firing { kind: "app.event".to_owned(), record_kind: Some(record.kind.clone()), record_id: Some(record.id.clone()), facts, values: None, withheld: None, needs: None };
-        let fired = enrol_firings(&ctx, &FiredEvent { event_id: new_id(), type_: "app.event".to_owned(), record_kind: None, record_id: Some(record.id.clone()), occurred_at: None }, &[firing]).await?;
+        let fired = enrol_firings(&ctx, &FiredEvent { event_id: new_id(), type_: "app.event".to_owned(), record_kind: None, record_id: Some(record.id.clone()), occurred_at: None, activity_id: None, by: None }, &[firing]).await?;
         enrolled = fired.into_iter().map(|e| e.enrollment_id).collect();
     }
     let mut out = Map::new();
@@ -819,7 +972,10 @@ async fn approval_request_file(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .query(
             &format!(
                 "INSERT INTO workflow_approval_requests (sub_account_id, account_id, id, workflow_id, enrollment_id, step_id, status, approver_ids, subject, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'waiting', $7, $8, $9) RETURNING {APPROVAL_COLUMNS}"
+         VALUES ($1, $2, $3, $4, $5, $6, 'waiting', $7, $8, $9)
+         ON CONFLICT (sub_account_id, account_id, enrollment_id, step_id) DO UPDATE SET id = excluded.id, status = 'waiting', told_ids = '{{}}', approver_ids = excluded.approver_ids, subject = excluded.subject,
+            decided_by = NULL, decided_at = NULL, shown = NULL, comment = NULL, created_at = now(), expires_at = excluded.expires_at, version = workflow_approval_requests.version + 1
+         RETURNING {APPROVAL_COLUMNS}"
             ),
             &[
                 Param::from(scope.sub_account_id.clone()),
@@ -852,21 +1008,30 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .await?;
     let Some(row) = rows.first().map(ApprovalRow::from_row) else { return Err(not_found().into()) };
-    if !row.approver_ids.as_array().is_some_and(|ids| ids.iter().any(|i| i.as_str() == Some(ctx.tenant.principal.id.as_str()))) {
+    let Some(now) = shown_one(&ctx, &row.id).await? else {
         return Err(forbidden("You are not one of the approvers this step names.", None).into());
-    }
+    };
     let decided = if str_at(&input, "decision") == Some("approve") { "approved" } else { "rejected" };
-    if row.status == decided {
+    if row.status == decided && row.decided_by["id"] == ctx.tenant.principal.id.as_str() {
         return Ok(kept(&ctx, approval_out(&row)));
     }
-    let expired = row.expires_at.as_deref().and_then(date_parse).is_some_and(|at| at < ctx.now());
-    if row.status != "waiting" || expired {
-        let said = if row.status == "waiting" { "expired".to_owned() } else { row.status.clone() };
-        return Err(invalid("id", format!("This request is already {said}.")).into());
+    match str_at(&now, "status") {
+        Some("waiting") => {}
+        Some("withdrawn") => return Err(invalid("id", "Nothing waits for this answer any more: the workflow ended or went on.").into()),
+        said => {
+            let by = str_at(&now, "decider").map(|name| format!(" by {name}")).unwrap_or_default();
+            return Err(invalid("id", format!("This request is already {}{by}.", said.unwrap_or("over"))).into());
+        }
+    }
+    let subject = str_at(&now, "subject").unwrap_or_default();
+    let seen = str_at(&input, "seen");
+    if seen.is_some() && seen != str_at(&now, "seen") {
+        let about = str_at(&now, "recordName").map(|name| format!(", for {name}")).unwrap_or_default();
+        return Err(invalid("seen", format!("This changed since you saw it. It now asks: “{subject}”{about}. Look again, then answer.")).into());
     }
     let updated = db
         .query(
-            &format!("UPDATE workflow_approval_requests SET status = $4, decided_by = $5, comment = $6, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING {APPROVAL_COLUMNS}"),
+            &format!("UPDATE workflow_approval_requests SET status = $4, decided_by = $5, comment = $6, shown = $7, decided_at = now(), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING {APPROVAL_COLUMNS}"),
             &[
                 Param::from(scope.sub_account_id.clone()),
                 Param::from(&scope.account_id),
@@ -874,6 +1039,7 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 Param::from(decided),
                 Param::from(stringify(&json!({ "kind": "user", "id": ctx.tenant.principal.id }))),
                 Param::from(str_at(&input, "comment")),
+                Param::from(seen.map(|_| subject)),
             ],
         )
         .await?;
@@ -979,19 +1145,27 @@ static RECIPES_OUTPUT: LazyLock<z::Schema> = LazyLock::new(|| {
         .extend(shape.iter().map(|(k, s)| (k.as_str(), s.clone())))
 });
 
+fn other_names() -> (&'static str, z::Schema) {
+    ("otherNames", z::boolean().optional())
+}
+
+fn other_names_list() -> (&'static str, z::Schema) {
+    ("otherNames", z::array(z::object([("theirs", z::string()), ("kind", z::string().optional()), ("note", z::string().optional())])).optional())
+}
+
 pub fn tools() -> Vec<Tool> {
     let triggers = workflow_tool(Tool {
         name: "workflows.triggers.list",
         title: "List trigger kinds",
-        description: "Every trigger a workflow may start on, from one published catalogue. With no kinds it answers each kind and one line saying when it starts. With kinds (at most 20) it answers those kinds in full: the module whose events start it, the facts it hands steps as {{trigger.<fact>}}, its options, and whether it starts without a Record; a kind the catalogue does not have is left out.",
+        description: concat!("Every trigger a workflow may start on, from one published catalogue. With no kinds it answers each kind and one line saying when it starts. With kinds (at most 20) it answers those kinds in full: the module whose events start it, the facts it hands steps as {{trigger.<fact>}} (an amount, as {{trigger.amount.money}}, says $50.01 in a message and is 50.01 in a sum, a code step, a webhook or a condition), its options, and whether it starts without a Record; a kind the catalogue does not have is left out. An option left out lets everything in, so set one only to narrow the trigger: a message trigger hears every Channel until channel names one. A trigger's filter tests its facts and the Record's fields: { \"field\": \"trigger.formName\", \"op\": \"is\", \"value\": \"Free visit\" }, or several in { \"all\": [...] } or { \"any\": [...] }. To move a Workflow from ", another_crm!(), ", otherNames answers instead which trigger there is which here."),
         input: z::object([(
             "kinds",
             list_param(z::string().min(1))
                 .pipe(z::array(z::string()).max(NAMED_TRIGGERS_MOST))
                 .optional()
                 .describe("The trigger kinds to answer in full, with their facts and options. Left out: every kind, by name and one line."),
-        )]),
-        output: z::object([("catalogueVersion", z::string()), ("triggers", z::array(trigger_listed()))]),
+        ), other_names()]),
+        output: z::object([("catalogueVersion", z::string()), ("triggers", z::array(trigger_listed())), other_names_list()]),
         scope: ToolScope::Either,
         tables: vec![],
         action_class: ActionClass::Read,
@@ -1003,14 +1177,19 @@ pub fn tools() -> Vec<Tool> {
     let steps = workflow_tool(Tool {
         name: "workflows.steps.list",
         title: "List step kinds",
-        description: "Every kind of step a Workflow definition may hold. With no kinds it answers each kind's name and one line saying what it does. With kinds it answers those kinds with their fields as a JSON Schema, made from the schemas a definition is checked with, and one worked example where there is one. shared says once the fields every step has, which no kind's fields repeat.",
+        description: concat!("Every kind of step a Workflow definition may hold. With no kinds it answers each kind's name and one line saying what it does. With kinds it answers those kinds with their fields as a JSON Schema, made from the schemas a definition is checked with, and one worked example where there is one. shared says once the fields every step has, which no kind's fields repeat. senders is what messages can go from in this Sub-account. To move a Workflow from ", another_crm!(), ", otherNames answers instead which action or setting there is which here."),
         input: z::object([(
             "kinds",
             list_param(z::enumeration(&STEP_KINDS.iter().map(String::as_str).collect::<Vec<_>>())).optional().describe("The step kinds to answer with their fields. Left out: every kind, by name and one line."),
-        )]),
+        ), other_names()]),
         output: z::object([
             ("shared", z::object([("description", z::string()), ("fields", z::unknown().optional())])),
             ("steps", z::array(z::object([("kind", z::string()), ("description", z::string()), ("fields", z::unknown().optional()), ("example", z::unknown().optional())]))),
+            (
+                "senders",
+                z::array(z::object([("channel", z::string()), ("channelAccountId", z::string().optional()), ("name", z::string().optional()), ("address", z::string().nullable()), ("status", z::string())])).optional(),
+            ),
+            other_names_list(),
         ]),
         scope: ToolScope::Either,
         tables: vec![],
@@ -1023,13 +1202,14 @@ pub fn tools() -> Vec<Tool> {
     let recipes = workflow_tool(Tool {
         name: "workflows.recipes.list",
         title: "List ready-made workflows",
-        description: "Ready-made workflows to start from (a missed call texted back, a new lead followed up, a review asked for after a visit, and more): each with its name, what it does, its type (Purpose) and its whole definition, which workflows.create takes as from with that type. The draft it makes is changed like any other before it is published. Also as template cards (cards: category is the type).",
+        description: "Ready-made workflows to start from (a missed call texted back, a new lead followed up, a review asked for after a visit, and more; one that needs a work app is listed where that app can be connected): each with its name, what it does, its type (Purpose) and its whole definition, which workflows.create takes as from with that type. The draft it makes is changed like any other before it is published. Also as template cards (cards: category is the type).",
         input: template_list_input(),
         output: RECIPES_OUTPUT.clone(),
         scope: ToolScope::Either,
         tables: vec![],
         action_class: ActionClass::Read,
         permission: Permission { module: MODULE, action: RoleAction::View },
+        includes: vec!["notion.connections.list"],
         examples: vec![json!({})],
         handler: handler(recipes_list),
         ..Tool::default()
@@ -1075,7 +1255,7 @@ pub fn tools() -> Vec<Tool> {
     let usage = workflow_tool(Tool {
         name: "workflows.usage.find",
         title: "Find where something is used",
-        description: "The workflows, and the exact steps and triggers, that use a tag (by name or id), form, Calendar, template, field, smart list, workflow, Channel account (a step sends from it, or it is a default sender), connection (a tool step acts through it, such as a Slack connection), custom value (a step inserts it), pipeline (a trigger watches it, or a step adds Opportunities to it) or kind of Record (a trigger starts on its Records: \"contact\", or a custom object's \"custom:<object id>\").",
+        description: "The workflows, and the exact steps and triggers, that use a tag (by name or id), form, Calendar, template, field, smart list, workflow, Channel account (a step sends from it, or it is a default sender), connection (a tool step acts through it, such as a Slack or Linear connection), custom value (a step inserts it), pipeline (a trigger watches it, or a step adds Opportunities to it), pipeline stage or kind of Record (a trigger starts on its Records: \"contact\", or a custom object's \"custom:<object id>\"), or a kind of trigger (\"sentry.issue\"). Kind messages finds the published workflows that start on a trigger and write to or call the Contact: \"appointment.cancelled\", or \"appointment.cancelled:<Calendar id>\" for one Calendar. Kind any-calendar finds the published workflows that start on any Calendar's appointments or class places and don't name the one given by id.",
         input: z::object([("kind", use_kind()), ("ref", z::string())]),
         output: z::object([("uses", z::array(use_schema()))]),
         scope: ToolScope::Either,
@@ -1089,10 +1269,10 @@ pub fn tools() -> Vec<Tool> {
     let rotate_tool = workflow_tool(Tool {
         name: "workflows.inbound-webhooks.rotate",
         title: "Rotate an inbound webhook's address",
-        description: "Gives an inbound webhook trigger a new address and, when it requires signatures, a new signing secret, shown once. The old address stops answering at once.",
+        description: "Gives an inbound webhook trigger a new address and, when it requires signatures, a new signing secret, or, when it asks for a secret header, that header's name and its new value; each secret is shown once. The old address stops answering at once.",
         input: z::object([("workflowId", id()), ("triggerId", key())]),
-        output: z::object([("url", z::string()), ("secret", z::string().nullable())]),
-        shown_once: vec!["secret"],
+        output: z::object([("url", madops_base::kit::bearer_text(z::string())), ("secret", z::string().nullable()), ("header", z::string().nullable())]),
+        shown_once: vec!["url", "secret"],
         ends_access: Some(("journaled", ROTATED)),
         scope: ToolScope::Either,
         tables: vec!["workflows"],
@@ -1109,8 +1289,8 @@ pub fn tools() -> Vec<Tool> {
         input: z::object([
             ("name", z::string()),
             ("kind", z::enumeration(&["bearer", "basic", "header", "oauth2"])),
-            ("secret", z::string().min(1)),
-            ("refresh", z::object([("url", z::string().url()), ("token", z::string().min(1))]).optional()),
+            ("secret", not_a_guess(z::string().min(1))),
+            ("refresh", z::object([("url", z::string().url()), ("token", not_a_guess(z::string().min(1)))]).optional()),
             ("expiresAt", instant().optional()),
         ]),
         output: z::object([("id", id()), ("name", z::string()), ("kind", z::string()), ("createdAt", instant())]),
@@ -1170,6 +1350,7 @@ pub fn tools() -> Vec<Tool> {
         tables: vec!["workflow_app_steps"],
         action_class: ActionClass::Reversible,
         principals: vec![PrincipalKind::App],
+        includes: vec!["settings.get"],
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         examples: vec![json!({ "triggers": [{ "key": "signup", "name": "New signup", "facts": ["plan"] }] })],
         handler: handler(app_steps),
@@ -1215,7 +1396,8 @@ pub fn tools() -> Vec<Tool> {
         name: "workflows.approvals.decide",
         title: "Approve or reject an approval step",
         description: "A named approver approves or rejects an approval step's request, with an optional comment the workflow's later steps can read. Assistants can never decide one.",
-        input: z::object([("id", id()), ("decision", z::enumeration(&["approve", "reject"])), ("comment", z::string().optional())]),
+        input: z::object([("id", id()), ("decision", z::enumeration(&["approve", "reject"])), ("comment", z::string().optional()), ("seen", z::string().optional().describe("The request's seen, from workflows.approvals.list: the answer is refused when what it asks has changed since."))]),
+        calls: Some(Calls::Only(SUBJECT_READS.clone())),
         output: approval_request(),
         tables: vec!["workflow_approval_requests"],
         action_class: ActionClass::Irreversible,

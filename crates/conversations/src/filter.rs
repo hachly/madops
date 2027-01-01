@@ -11,11 +11,12 @@ use madops_base::json::iso_ms;
 use madops_base::record::{Place, acting_user};
 use serde_json::{Map, Value};
 
+use crate::deps::deps_of;
 use crate::store::{
     conversation_sight_from, message_sight_sql, synced_unread_from, unread_sql_from, visible_sql,
 };
 use crate::util::{get, num_of, one_of, placeholder, pv, rows_of, s};
-use crate::waiting::{DUE_SOON_MINUTES_SQL, OVERDUE_MINUTES_SQL, WAITING_SINCE_SQL};
+use crate::waiting::{DUE_SOON_MINUTES_SQL, OVERDUE_MINUTES_SQL, WAITING_SINCE_SQL, beside_tickets, went};
 
 pub struct Scope {
     pub where_: String,
@@ -34,11 +35,11 @@ async fn scope_of(
         "c.sub_account_id = $1".to_owned(),
         "c.account_id = $2".to_owned(),
         if trash {
-            "c.deleted_at IS NOT NULL"
+            let now = placeholder(params, Param::from(iso_ms(deps_of(ctx)?.now())));
+            format!("c.deleted_at > {now}::timestamptz - tenancy.trash_time()")
         } else {
-            "c.deleted_at IS NULL"
-        }
-        .to_owned(),
+            "c.deleted_at IS NULL".to_owned()
+        },
         live.clone(),
     ];
     let sight = message_sight_sql(ctx, place, params).await?;
@@ -76,8 +77,9 @@ fn matches(filter: &Value, ctx: &Ctx, params: &mut Vec<Param>, sight: &str) -> S
         ));
     }
     if let Some(v) = given(filter, "assignee") {
+        let owner = "SELECT 1 FROM record_state rs WHERE rs.sub_account_id = c.sub_account_id AND rs.account_id = c.account_id AND rs.record_id = c.contact_id AND rs.owner_id";
         if v.as_str() == Some("nobody") {
-            where_.push("c.assignee_id IS NULL".to_owned());
+            where_.push(format!("c.assignee_id IS NULL AND NOT EXISTS ({owner} IS NOT NULL)"));
         } else {
             let who = if v.as_str() == Some("me") {
                 acting_user(&ctx.tenant)
@@ -90,10 +92,8 @@ fn matches(filter: &Value, ctx: &Ctx, params: &mut Vec<Param>, sight: &str) -> S
                         .parse(&Value::String(who.clone()))
                         .is_ok() =>
                 {
-                    where_.push(format!(
-                        "c.assignee_id = {}",
-                        placeholder(params, Param::from(who))
-                    ))
+                    let who = placeholder(params, Param::from(who));
+                    where_.push(format!("(c.assignee_id = {who} OR (c.assignee_id IS NULL AND EXISTS ({owner} = {who})))"))
                 }
                 _ => where_.push("FALSE".to_owned()),
             }
@@ -101,6 +101,7 @@ fn matches(filter: &Value, ctx: &Ctx, params: &mut Vec<Param>, sight: &str) -> S
     }
     match given(filter, "status") {
         Some(v) => where_.push(format!("c.status = {}", placeholder(params, pv(v)))),
+        None if given(filter, "includeSpam").is_some() => where_.push("TRUE".to_owned()),
         None => where_.push("c.status <> 'spam'".to_owned()),
     }
     if let Some(v) = given(filter, "starred") {
@@ -120,7 +121,7 @@ fn matches(filter: &Value, ctx: &Ctx, params: &mut Vec<Param>, sight: &str) -> S
             let at = placeholder(params, pv(tag));
             where_.push(format!(
                 "EXISTS (SELECT 1 FROM record_tags rt JOIN tags tg ON tg.sub_account_id = rt.sub_account_id AND tg.account_id = rt.account_id AND tg.id = rt.tag_id
-      WHERE rt.sub_account_id = c.sub_account_id AND rt.account_id = c.account_id AND rt.record_id = c.contact_id AND lower(tg.name) = lower({at}) AND tg.deleted_at IS NULL)"
+      WHERE rt.sub_account_id = c.sub_account_id AND rt.account_id = c.account_id AND rt.record_id = c.contact_id AND tg.id = (SELECT public.tag_called($1, $2, {at})))"
             ));
         }
     }
@@ -161,7 +162,9 @@ fn matches(filter: &Value, ctx: &Ctx, params: &mut Vec<Param>, sight: &str) -> S
     if let Some(v) = given(filter, "lastDirection") {
         where_.push(format!(
             "(SELECT m.direction FROM messages m WHERE m.sub_account_id = c.sub_account_id AND m.account_id = c.account_id AND m.conversation_id = c.id
-      AND m.direction <> 'internal' AND m.status NOT IN ('scheduled', 'cancelled', 'blocked', 'failed') AND coalesce(m.author_kind, '') <> 'live-chat' AND NOT (m.mailbox_id IS NOT NULL AND m.author_kind IS NULL) ORDER BY m.at DESC, m.id DESC LIMIT 1) = {}",
+      AND m.direction <> 'internal' AND {} AND coalesce(m.author_kind, '') <> 'live-chat' AND NOT {} ORDER BY m.at DESC, m.id DESC LIMIT 1) = {}",
+            went("m"),
+            beside_tickets("m"),
             placeholder(params, pv(v))
         ));
     }
@@ -268,9 +271,6 @@ pub async fn unread_counts(
     if pending.is_empty() {
         return Ok(counts);
     }
-    if totals.is_none() {
-        no_jit(db).await?;
-    }
     let mut start = 0;
     while start < pending.len() {
         let mut params: Vec<Param> = vec![
@@ -325,7 +325,6 @@ pub async fn unread_counts(
 }
 
 pub async fn inbox_totals(db: &Db, place: &Place, ctx: &Ctx) -> Result<InboxTotals, Error> {
-    no_jit(db).await?;
     let mut params: Vec<Param> = vec![
         Param::from(place.sub_account_id.as_str()),
         Param::from(place.account_id.as_str()),
@@ -371,9 +370,4 @@ pub async fn inbox_totals(db: &Db, place: &Place, ctx: &Ctx) -> Result<InboxTota
         totals.unread += part.unread;
     }
     Ok(totals)
-}
-
-pub async fn no_jit(db: &Db) -> Result<(), Error> {
-    db.execute("SET LOCAL jit = off", &[]).await?;
-    Ok(())
 }

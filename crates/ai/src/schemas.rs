@@ -6,6 +6,9 @@ use madops_base::shared::wall_clock;
 use madops_base::z::{self, Schema};
 use serde_json::json;
 
+use crate::agents::definition::PIPELINE_HEARING;
+use crate::models::{LEVELS, TEXT_LEVELS};
+
 pub fn knowledge() -> Schema {
     z::array(crate::schemas::knowledge_item())
 }
@@ -60,23 +63,13 @@ pub fn goals_item_2() -> Schema {
     ])
 }
 
-pub fn http_actions_item() -> Schema {
-    z::object([
-        ("key", z::string().regex(r#"^[a-z0-9-]+$"#, None).max(60)),
-        ("name", z::string().min(1).max(200)),
-        ("method", z::enumeration(&["GET", "POST"])),
-        ("url", z::string().max(2000)),
-        ("params", z::array(z::object([("name", z::string().min(1).max(100)), ("description", z::string().max(500).optional())])).max(20)),
-    ])
-}
-
 pub fn text_actions_item() -> Schema {
     z::object([("key", z::string().regex(r#"^[a-z0-9-]+$"#, None).max(60)), ("name", z::string().min(1).max(200)), ("message", z::string().trim().min(1).max(1000))])
 }
 
-pub fn working_hours() -> Schema {
+pub fn working_hours(time_zone: Schema) -> Schema {
     z::object([
-        ("timeZone", z::string().refine(|v| v.as_str().is_some_and(wall_clock::is_named_time_zone), "Use a named time zone, such as Europe/London.")),
+        ("timeZone", time_zone),
         ("weekly", crate::schemas::weekly()),
         ("exceptions", crate::schemas::exceptions().default(json!([]))),
     ])
@@ -121,24 +114,29 @@ pub fn live_ai_agents_create_output_shape() -> Schema {
         ("greeting", z::string().nullable()),
         ("instructions", crate::schemas::instructions_2()),
         ("model", z::string()),
+        ("thinking", z::enumeration(&TEXT_LEVELS).nullable()),
         ("ownKeyId", z::uuid().nullable()),
         ("knowledgeBaseIds", z::array(z::uuid())),
         ("tools", z::array(z::string())),
         ("calendarIds", z::array(z::uuid())),
         ("workflowIds", z::array(z::uuid())),
-        ("httpActions", crate::schemas::http_actions_2()),
         ("textActions", crate::schemas::text_actions_2()),
         ("settableFields", z::array(z::string())),
         ("settableTags", z::array(z::string())),
         ("visibleFields", z::array(z::string())),
         ("choices", z::array(z::object([("name", z::string().min(1).max(200)), ("options", z::array(z::string().min(1).max(200)).max(20))]))),
         ("handoff", crate::schemas::handoff_2()),
-        ("workingHours", crate::schemas::working_hours().nullable()),
+        ("workingHours", crate::schemas::working_hours(wall_clock::known_time_zone()).nullable()),
         ("outsideHours", z::enumeration(&["reply", "silent"])),
         ("mode", z::enumeration(&["auto", "suggest"])),
         ("followUps", crate::schemas::follow_ups_2().nullable()),
         ("voice", crate::schemas::voice().nullable()),
         ("knowledgeOnly", z::boolean().optional()),
+        ("backAfterMinutes", back_after().optional()),
+        ("afterCall", after_call().nullable().optional()),
+        ("transfer", transfer().nullable().optional()),
+        ("noCallsWhy", z::string().nullable()),
+        ("idleTools", z::array(z::object([("tool", z::string()), ("why", z::string())])).optional()),
         ("channelAccountIds", z::array(z::uuid())),
         ("needs", z::array(z::object([("kind", z::enumeration(&["calendar", "workflow", "knowledge-base", "user"])), ("name", z::string()), ("detail", z::string())]))),
         ("sharedItemId", z::uuid().nullable()),
@@ -151,16 +149,30 @@ pub fn instructions_2() -> Schema {
     z::object([("prompt", z::string().max(40000).nullable()), ("flow", crate::schemas::flow().nullable()), ("goals", crate::schemas::goals_2())])
 }
 
-pub fn http_actions_2() -> Schema {
-    z::array(crate::schemas::http_actions_item())
-}
-
 pub fn text_actions_2() -> Schema {
     z::array(crate::schemas::text_actions_item())
 }
 
+pub fn back_after() -> Schema {
+    z::int().gte(0).lte(10_080).describe("Minutes after a person of the team last wrote in a conversation that the agent answers there again, 30 unless set. 0: only once someone hands it back.")
+}
+
+pub fn after_call() -> Schema {
+    let field = z::object([
+        ("key", z::string().trim().min(1).max(200).describe("name (the full name), phone, email, address, city, companyName, dateOfBirth or a custom field's key.")),
+        ("hint", z::string().trim().max(300).nullable().default(serde_json::json!(null)).describe("What to listen for, in the business's own words.")),
+    ]);
+    z::object([("fields", z::array(field).max(30)), ("workflowId", z::uuid().nullable().default(serde_json::json!(null)))])
+        .describe("What happens once a call has ended: the Contact's fields to save from what was said, and the workflow to start then, with those fields already saved. null does neither. It works with transcripts off too.")
+}
+
+pub fn transfer() -> Schema {
+    z::union(vec![z::object([("userId", z::uuid())]), z::object([("number", z::string().trim().min(1).max(40))])])
+        .describe("Who the agent can transfer a live phone call to: a User, whose app rings, or a phone number. The caller stays on the line meanwhile, and the agent carries on when nobody answers. Its instructions say when to. null, or never set: it can transfer no call.")
+}
+
 pub fn handoff_2() -> Schema {
-    z::object([("userId", z::uuid().nullable()), ("agentIds", z::array(z::uuid()).max(20)), ("ticket", z::object([("assigneeId", z::uuid().nullable())]).nullable().optional())])
+    z::object([("on", z::boolean().optional()), ("userId", z::uuid().nullable()), ("agentIds", z::array(z::uuid()).max(20)), ("ticket", z::object([("assigneeId", z::uuid().nullable())]).nullable().optional())])
 }
 
 pub fn follow_ups_2() -> Schema {
@@ -171,6 +183,10 @@ pub fn follow_ups_2() -> Schema {
     ])
 }
 
+pub fn voice_model() -> Schema {
+    z::string().regex(r#"^[a-z0-9][a-z0-9.-]{0,99}$"#, None)
+}
+
 pub fn voice() -> Schema {
     z::object([
         ("on", z::boolean()),
@@ -179,34 +195,21 @@ pub fn voice() -> Schema {
         ("otherLanguages", z::array(z::string().regex(r#"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$"#, None)).max(4).optional()),
         ("interruptions", z::enumeration(&["allow", "finish-sentence"])),
         ("silence", z::object([("seconds", z::int().gt(0)), ("prompt", z::string().min(1))]).nullable()),
+        ("silenceOff", z::boolean().optional()),
         ("recording", z::boolean()),
         ("transcripts", z::boolean()),
         ("aiNotice", z::string().nullable()),
         ("recordingNotice", z::string().nullable()),
-        ("maxMinutes", z::int().gt(0)),
+        ("maxMinutes", z::int().gt(0).nullable()),
         ("voicemail", z::string().max(1000).nullable().optional()),
-        (
-            "engine",
-            z::enumeration(&[
-                "gemini-3.8-live",
-                "gemini-3.8-live-extended-thinking",
-                "gemini-3.1-flash-live",
-                "gemini-2.5-flash-native-audio",
-                "gemini-planner",
-                "phonic",
-                "pipeline",
-                "pipeline-fish",
-                "pipeline-gemini-tts",
-                "gpt-live",
-                "fish-live",
-                "pipeline-elevenlabs-v4-turbo",
-                "pipeline-elevenlabs-v4",
-            ])
-            .optional(),
-        ),
-        ("hearing", z::enumeration(&["gemini-transcribe", "chirp-3", "deepgram-flux"]).optional()),
-        ("brain", z::enumeration(&["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.6-flash"]).optional()),
+        ("callsAnyTime", z::boolean().optional()),
+        ("engine", voice_model().optional()),
+        ("hearing", z::enumeration(&PIPELINE_HEARING).optional()),
+        ("brain", voice_model().optional()),
+        ("thinking", z::enumeration(&LEVELS).optional()),
         ("elevenVoiceId", z::string().max(64).optional()),
+        ("talker", voice_model().optional()),
+        ("talkerVoiceId", z::string().max(64).optional()),
         ("callOpening", z::string().max(500).optional()),
         ("testDirection", z::enumeration(&["inbound", "outbound"]).optional()),
         ("devWorker", z::boolean().optional()),
@@ -230,7 +233,7 @@ pub fn reply() -> Schema {
 }
 
 pub fn reply_2() -> Schema {
-    z::object([("kind", z::literal(json!("text"))), ("text", z::string()), ("usage", z::object([("input", z::int().gte(0)), ("output", z::int().gte(0))]))])
+    z::object([("kind", z::literal(json!("text"))), ("text", z::string()), ("cutShort", z::boolean().optional()), ("usage", z::object([("input", z::int().gte(0)), ("output", z::int().gte(0))]))])
 }
 
 pub fn reply_3() -> Schema {
@@ -238,6 +241,7 @@ pub fn reply_3() -> Schema {
         ("kind", z::literal(json!("tool-calls"))),
         ("calls", z::array(z::object([("id", z::string()), ("tool", z::string()), ("input", z::unknown()), ("meta", z::record(z::string(), z::unknown()).optional())]))),
         ("text", z::string().optional()),
+        ("cutShort", z::boolean().optional()),
         ("usage", z::object([("input", z::int().gte(0)), ("output", z::int().gte(0))])),
     ])
 }
@@ -251,7 +255,8 @@ pub fn reply_4() -> Schema {
 }
 
 pub fn reply_5() -> Schema {
-    z::object([("kind", z::literal(json!("transcript"))), ("text", z::string()), ("seconds", z::number().gte(0)), ("usage", z::object([("input", z::int().gte(0)), ("output", z::int().gte(0))]))])
+    let word = z::object([("text", z::string()), ("start", z::number().gte(0)), ("end", z::number().gte(0))]);
+    z::object([("kind", z::literal(json!("transcript"))), ("text", z::string()), ("language", z::string().optional()), ("words", z::array(word).optional()), ("seconds", z::number().gte(0)), ("usage", z::object([("input", z::int().gte(0)), ("output", z::int().gte(0))]))])
 }
 
 pub fn reply_6() -> Schema {

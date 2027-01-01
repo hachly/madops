@@ -22,6 +22,7 @@ use crate::components::{ComponentInfo, read_component};
 use crate::drawing::Renderer;
 use crate::jsjson::{js_parse, stringify_pretty};
 use crate::library::{Library, library};
+use crate::prop_labels::prop_label;
 use crate::seo_files::{MAX_LLMS, MAX_ROBOTS, robots_problems};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -61,10 +62,6 @@ static CONTENT_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^c
 static COMPONENT_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^components/([A-Z][A-Za-z0-9]{0,63})\.(jsx|tsx)$").expect("component file"));
 static ASSET_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^assets/(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}/){0,8}[A-Za-z0-9][A-Za-z0-9._-]{0,99}$").expect("asset file"));
 pub static SITE_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/(?:[a-z0-9][a-z0-9._~-]*(?:/[a-z0-9][a-z0-9._~-]*)*)?$").expect("site path"));
-
-pub fn site_path_ok(path: &str) -> bool {
-    SITE_PATH.is_match(path)
-}
 
 pub fn content_file_of(path: &str) -> Option<(String, String)> {
     let found = CONTENT_FILE.captures(path)?;
@@ -133,8 +130,10 @@ pub fn content_path(language: &str, page_id: &str) -> String {
     format!("content/{language}/{page_id}.json")
 }
 
+pub const UPLOADED: &str = "static.upload";
+
 pub fn visible_file(path: &str) -> bool {
-    path != SITE_FILE && path != "static.upload"
+    path != SITE_FILE && path != UPLOADED
 }
 
 pub const FILES_HELD: &str = "styles.json, pages/<page id>.json, components/<Name>.jsx, content/<language>/<page id>.json and assets/<path>";
@@ -346,8 +345,6 @@ static MERGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\{[^{}]+\}\}").e
 pub static TOKEN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{0,40}(?:\.[a-z0-9][a-z0-9-]{0,40}){1,3}$").expect("token name"));
 static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#[A-Za-z0-9_:-]{1,64}$").expect("place"));
 
-pub const LINK_SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];
-
 pub fn link_problem(value: &str, absolute: &[&str]) -> Option<String> {
     let trimmed = js::trim(value);
     if MERGE.is_match(trimmed) {
@@ -450,7 +447,8 @@ fn check_props(props: &JsonObject, specs: &[PropSpec], at: &str, problems: &mut 
         let value = props.get(&spec.name);
         if is_blank(value) {
             if options.required && spec.required {
-                problems.push(Problem::new(format!("{at}.{}", spec.name), format!("A {} needs its {}.", options.title, spec.name)));
+                let label = if spec.type_ == PropType::Url { "link".to_owned() } else { lower_first(&prop_label(&spec.name, None)) };
+                problems.push(Problem::new(format!("{at}.{}", spec.name), format!("The {} needs its {label}.", options.title)));
             }
             continue;
         }

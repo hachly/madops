@@ -4,7 +4,7 @@
 
 import dagre from '@dagrejs/dagre';
 import type { Translate } from '../../i18n/translator.ts';
-import { exitsOf, nameOf, newKey } from './steps.ts';
+import { exitsOf, nameOf, newId, newKey } from './steps.ts';
 import type { Branch, Definition, Step, Trigger } from './types.ts';
 
 export type Place = { trigger: string } | { step: string; branch: string | null };
@@ -59,18 +59,19 @@ export function insertBefore(def: Definition, id: string, step: Step): Definitio
   return { ...led, steps: [...led.steps, goingOn(step, id)] };
 }
 
-function reachable(def: Definition, starts: (string | null)[], skip: string | null): Set<string> {
+function reachable(def: Definition, starts: (string | null)[]): Set<string> {
   const byId = new Map(def.steps.map((s) => [s.id, s]));
   const seen = new Set<string>();
-  const queue = starts.filter((s): s is string => s !== null && s !== skip);
+  const queue = starts.filter((s) => s !== null);
   while (queue.length) {
     const id = queue.pop() as string;
     if (seen.has(id)) continue;
     const step = byId.get(id);
     if (!step) continue;
     seen.add(id);
-    for (const exit of exitsOf(step)) if (exit.next !== null && exit.next !== skip) queue.push(exit.next);
-    if (step.kind === 'goto' && typeof step['target'] === 'string' && step['target'] !== skip) queue.push(step['target']);
+    for (const exit of exitsOf(step)) if (exit.next !== null) queue.push(exit.next);
+    const aside = step.kind === 'goto' ? step['target'] : step.kind === 'loop' ? step['body'] : null;
+    if (typeof aside === 'string') queue.push(aside);
   }
   return seen;
 }
@@ -87,15 +88,20 @@ function redirect(def: Definition, id: string, to: string | null): Definition {
   };
 }
 
-export function removeStep(def: Definition, id: string): Definition {
+function pruned(def: Definition, now: Definition, cut: (string | null)[], kept: string | null): Definition {
+  const below = reachable(def, cut);
+  const starts = def.triggers.length > 0 ? now.triggers.map((t) => t.start) : [def.steps[0]?.id ?? null];
+  const left = reachable(now, [...starts, kept, ...now.steps.filter((s) => !below.has(s.id)).map((s) => s.id)]);
+  return { ...now, steps: now.steps.filter((s) => left.has(s.id)) };
+}
+
+export function removeStep(def: Definition, id: string, keptPath?: string): Definition {
   const step = def.steps.find((s) => s.id === id);
   if (!step) return def;
-  if (!step.branches || step.branches.length === 0) return { ...redirect(def, id, step.next ?? null), steps: redirect(def, id, step.next ?? null).steps.filter((s) => s.id !== id) };
-  const others = reachable(def, def.triggers.map((t) => t.start), id);
-  const mine = reachable(def, step.branches.map((b) => b.next ?? null), null);
-  const gone = new Set([id, ...[...mine].filter((s) => !others.has(s))]);
-  const cut = redirect(def, id, null);
-  return { ...cut, steps: cut.steps.filter((s) => !gone.has(s.id)) };
+  const branches = step.branches ?? [];
+  const after = branches.length === 0 ? (step.next ?? null) : (branches.find((b) => b.id === keptPath)?.next ?? null);
+  const joined = redirect({ ...def, steps: def.steps.filter((s) => s.id !== id) }, id, after);
+  return pruned(def, joined, branches.map((b) => b.next ?? null), after);
 }
 
 export function removeBranch(def: Definition, stepId: string, branchId: string): Definition {
@@ -110,10 +116,7 @@ export function removeBranch(def: Definition, stepId: string, branchId: string):
   }
   const kept: Step = { ...step, branches: left };
   const withKept = { ...def, steps: def.steps.map((s) => (s.id === stepId ? kept : s)) };
-  const others = reachable(withKept, withKept.triggers.map((t) => t.start), null);
-  const mine = reachable(def, [branch.next ?? null], null);
-  const gone = new Set([...mine].filter((s) => !others.has(s)));
-  return { ...withKept, steps: withKept.steps.filter((s) => !gone.has(s.id)) };
+  return pruned(def, withKept, [branch.next ?? null], null);
 }
 
 export function replaceStep(def: Definition, step: Step): Definition {
@@ -128,14 +131,15 @@ export function removeTrigger(def: Definition, id: string): Definition {
   return { ...def, triggers: def.triggers.filter((t) => t.id !== id) };
 }
 
-export function takenKeys(def: Definition): Set<string> {
-  return new Set([...def.triggers.map((t) => t.id), ...def.steps.map((s) => s.id)]);
+export function removeSteps(def: Definition, ids: Iterable<string>, keptPath?: string): Definition {
+  let out = def;
+  for (const id of ids) out = removeStep(out, id, keptPath);
+  return out;
 }
 
-export function removeSteps(def: Definition, ids: Iterable<string>): Definition {
-  let out = def;
-  for (const id of ids) out = removeStep(out, id);
-  return out;
+export function goneFrom(def: Definition, now: Definition): string[] {
+  const left = new Set(now.steps.map((s) => s.id));
+  return def.steps.filter((s) => !left.has(s.id)).map((s) => s.id);
 }
 
 export function setDisabled(def: Definition, ids: ReadonlySet<string>, off: boolean): Definition {
@@ -154,15 +158,6 @@ export function runOrder(def: Definition): string[] {
   for (const t of def.triggers) visit(t.start);
   for (const s of def.steps) visit(s.id);
   return [...seen];
-}
-
-export function branchOf(def: Definition, id: string): Set<string> {
-  const step = def.steps.find((s) => s.id === id);
-  if (!step) return new Set();
-  if (!branching(step)) return new Set([id]);
-  const others = reachable(def, def.triggers.map((t) => t.start), id);
-  const mine = reachable(def, (step.branches ?? []).map((b) => b.next ?? null), null);
-  return new Set([id, ...[...mine].filter((s) => !others.has(s))]);
 }
 
 function openEnd(steps: readonly Step[], entry: string): Place | null {
@@ -209,17 +204,9 @@ export function fragmentOf(def: Definition, ids: ReadonlySet<string>): Step[] {
   return steps;
 }
 
-const baseOf = (id: string) => id.replace(/-c?\d+$/, '') || 'step';
-
 export function pasteSteps(def: Definition, place: Place, fragment: readonly Step[]): { definition: Definition; ids: string[] } {
   if (fragment.length === 0) return { definition: def, ids: [] };
-  const taken = takenKeys(def);
-  const fresh = new Map<string, string>();
-  for (const s of fragment) {
-    const id = newKey(baseOf(s.id), taken);
-    taken.add(id);
-    fresh.set(s.id, id);
-  }
+  const fresh = new Map(fragment.map((s) => [s.id, newId(s.kind)]));
   const here = new Set(def.steps.map((s) => s.id));
   const renamed = (next: string | null | undefined) => (next ? (fresh.get(next) ?? null) : null);
   const copies: Step[] = fragment.map((s) => {
@@ -238,7 +225,7 @@ export function pasteSteps(def: Definition, place: Place, fragment: readonly Ste
 
 export function endPlace(def: Definition): Place {
   const targeted = new Set(def.steps.flatMap((s) => exitsOf(s).map((e) => e.next)).filter((n): n is string => n !== null));
-  const start = def.triggers[0]?.start ?? def.steps.find((s) => !targeted.has(s.id))?.id ?? null;
+  const { start } = def.triggers[0] ?? { start: def.steps.find((s) => !targeted.has(s.id))?.id ?? null };
   const end = start === null ? null : openEnd(def.steps, start);
   return end ?? { trigger: def.triggers[0]?.id ?? '' };
 }
@@ -289,14 +276,21 @@ export function movePath(step: Step, branchId: string, direction: 'up' | 'down')
   return { ...step, branches };
 }
 
+export interface Point {
+  x: number;
+  y: number;
+}
+
 interface LayoutGraph {
   setGraph(label: { rankdir: string; nodesep: number; ranksep: number }): void;
-  setDefaultEdgeLabel(label: () => object): void;
   setNode(id: string, label: { width: number; height: number }): void;
-  setEdge(from: string, to: string): void;
-  node(id: string): { x: number; y: number } | undefined;
+  setEdge(from: string, to: string, label: object, name: string): void;
+  edge(from: string, to: string, name: string): { points: Point[] } | undefined;
+  node(id: string): { x: number; y: number; width: number; rank: number; order: number; edgeObj?: { name: string } } | undefined;
+  nodes(): string[];
+  successors(id: string): string[] | undefined;
 }
-const layoutLib = dagre as unknown as { graphlib: { Graph: new () => LayoutGraph }; layout: (graph: LayoutGraph) => void };
+const layoutLib = dagre as unknown as { graphlib: { Graph: new (options: { multigraph: boolean }) => LayoutGraph }; layout: (graph: LayoutGraph, options: { customOrder: (graph: LayoutGraph) => void }) => void };
 
 export const SIZE = { trigger: { width: 280, height: 96 }, step: { width: 280, height: 68 }, end: { width: 120, height: 64 }, addTrigger: { width: 200, height: 96 } } as const;
 
@@ -313,33 +307,32 @@ export interface CanvasEdge {
   place: Place | null;
   branch: Branch | null;
   placeholder?: boolean;
+  bends: Point[];
 }
 
-function inListedOrder(centres: Map<string, { x: number; y: number; width: number }>, edges: readonly CanvasEdge[], roots: readonly string[]): void {
-  const out = new Map<string, string[]>();
-  for (const edge of edges) if (!edge.placeholder) out.set(edge.source, [...(out.get(edge.source) ?? []), edge.target]);
-  const reached = new Map<string, number>();
-  const stack = [...roots].reverse();
-  for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
-    if (reached.has(id)) continue;
-    reached.set(id, reached.size);
-    const next = out.get(id) ?? [];
-    for (let i = next.length - 1; i >= 0; i--) stack.push(next[i] as string);
-  }
-  const rows = new Map<number, string[]>();
-  for (const [id, at] of centres) if (id !== 'add-trigger') rows.set(Math.round(at.y), [...(rows.get(Math.round(at.y)) ?? []), id]);
-  const place = (id: string) => reached.get(id) ?? Number.MAX_SAFE_INTEGER;
-  for (const row of rows.values()) {
-    if (row.length < 2) continue;
-    const slots = row.map((id) => centres.get(id)?.x ?? 0).sort((a, b) => a - b);
-    let right = -Infinity;
-    [...row].sort((a, b) => place(a) - place(b) || (centres.get(a)?.x ?? 0) - (centres.get(b)?.x ?? 0)).forEach((id, i) => {
-      const at = centres.get(id);
-      if (!at) return;
-      at.x = Math.max(slots[i] ?? at.x, right + 48 + at.width / 2);
-      right = at.x + at.width / 2;
-    });
-  }
+const PATH_NAME_WIDTH = 176;
+
+function inListedOrder(graph: LayoutGraph, edges: readonly CanvasEdge[]): void {
+  const listed = new Map(edges.map((edge, i) => [edge.id, i]));
+  const reached = new Set<string>();
+  const taken = new Map<number, number>();
+  const visit = (id: string) => {
+    const node = graph.node(id);
+    if (!node || reached.has(id)) return;
+    reached.add(id);
+    node.order = taken.get(node.rank) ?? 0;
+    taken.set(node.rank, node.order + 1);
+    const at = (next: string) => listed.get(graph.node(next)?.edgeObj?.name ?? '') ?? edges.length;
+    const next = [...(graph.successors(id) ?? [])].sort((x, y) => at(x) - at(y));
+    for (const to of next) {
+      const bend = graph.node(to);
+      if (!node.edgeObj && bend?.edgeObj && edges[at(to)]?.branch) bend.width = PATH_NAME_WIDTH;
+    }
+    next.forEach(visit);
+  };
+  const nodes = graph.nodes();
+  const top = (id: string) => (id.startsWith('t:') ? 0 : id.startsWith('s:') ? 1 : 2);
+  [...nodes].sort((x, y) => top(x) - top(y)).forEach(visit);
 }
 
 export function layoutDefinition(def: Definition): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
@@ -351,13 +344,13 @@ export function layoutDefinition(def: Definition): { nodes: CanvasNode[]; edges:
   const edges: CanvasEdge[] = [];
   const target = (from: string, place: Place, next: string | null, branch: Branch | null) => {
     if (next !== null && ids.has(next)) {
-      edges.push({ id: `${from}->${next}:${placeKey(place)}`, source: from, target: `s:${next}`, place, branch });
+      edges.push({ id: `${from}->${next}:${placeKey(place)}`, source: from, target: `s:${next}`, place, branch, bends: [] });
       return;
     }
     const shared = 'trigger' in place ? 'e:triggers' : null;
     const endId = shared ?? `e:${placeKey(place)}`;
     if (!ends.some((e) => e.id === endId)) ends.push({ id: endId, size: SIZE.end, node: { id: endId, type: 'end', place } });
-    edges.push({ id: `${from}->${endId}`, source: from, target: endId, place: null, branch });
+    edges.push({ id: `${from}->${endId}`, source: from, target: endId, place: null, branch, bends: [] });
   };
   for (const trigger of def.triggers) specs.push({ id: `t:${trigger.id}`, size: SIZE.trigger, node: { id: `t:${trigger.id}`, type: 'trigger', trigger } });
   specs.push({ id: 'add-trigger', size: SIZE.addTrigger, node: { id: 'add-trigger', type: 'add-trigger' } });
@@ -367,12 +360,12 @@ export function layoutDefinition(def: Definition): { nodes: CanvasNode[]; edges:
   for (const step of def.steps) {
     for (const exit of exitsOf(step)) target(`s:${step.id}`, { step: step.id, branch: exit.branch?.id ?? null }, exit.next, exit.branch);
     if (step.kind === 'goto' && typeof step['target'] === 'string' && ids.has(step['target'])) {
-      edges.push({ id: `s:${step.id}->goto`, source: `s:${step.id}`, target: `s:${step['target']}`, place: null, branch: null });
+      edges.push({ id: `s:${step.id}->goto`, source: `s:${step.id}`, target: `s:${step['target']}`, place: null, branch: null, bends: [] });
     }
   }
   const first = def.triggers[0]?.start ?? null;
   const merge = first !== null && ids.has(first) ? `s:${first}` : ends.some((e) => e.id === 'e:triggers') ? 'e:triggers' : ends.some((e) => e.id === 'e:none') ? 'e:none' : null;
-  if (merge) edges.push({ id: 'add-trigger->merge', source: 'add-trigger', target: merge, place: null, branch: null, placeholder: true });
+  if (merge) edges.push({ id: 'add-trigger->merge', source: 'add-trigger', target: merge, place: null, branch: null, placeholder: true, bends: [] });
   const order = new Map<string, number>();
   const seen = (id: string) => (order.has(id) ? undefined : order.set(id, order.size));
   for (const trigger of def.triggers) seen(`t:${trigger.id}`);
@@ -387,17 +380,15 @@ export function layoutDefinition(def: Definition): { nodes: CanvasNode[]; edges:
   }
   const rank = (id: string) => order.get(id) ?? Number.MAX_SAFE_INTEGER;
   const all = [...specs, ...ends].sort((a, b) => rank(a.id) - rank(b.id));
-  const graph = new layoutLib.graphlib.Graph();
+  const graph = new layoutLib.graphlib.Graph({ multigraph: true });
   graph.setGraph({ rankdir: 'TB', nodesep: 48, ranksep: 56 });
-  graph.setDefaultEdgeLabel(() => ({}));
   const laidOut = (id: string) => id !== 'add-trigger' || def.triggers.length === 0;
   for (const spec of all) if (laidOut(spec.id)) graph.setNode(spec.id, { width: spec.size.width, height: spec.size.height });
-  for (const edge of edges) if (laidOut(edge.source)) graph.setEdge(edge.source, edge.target);
-  layoutLib.layout(graph);
-  const centres = new Map(all.map((spec) => [spec.id, { x: graph.node(spec.id)?.x ?? 0, y: graph.node(spec.id)?.y ?? 0, width: spec.size.width }]));
-  inListedOrder(centres, edges, [...def.triggers.map((t) => `t:${t.id}`), ...def.steps.map((s) => `s:${s.id}`)]);
+  for (const edge of edges) if (laidOut(edge.source)) graph.setEdge(edge.source, edge.target, {}, edge.id);
+  layoutLib.layout(graph, { customOrder: (ranked) => inListedOrder(ranked, edges) });
+  for (const edge of edges) edge.bends = graph.edge(edge.source, edge.target, edge.id)?.points.slice(1, -1) ?? [];
   const nodes = all.map((spec) => {
-    const at = centres.get(spec.id);
+    const at = graph.node(spec.id);
     return { ...spec.node, x: (at?.x ?? 0) - spec.size.width / 2, y: (at?.y ?? 0) - spec.size.height / 2 };
   });
   const triggers = nodes.filter((n) => n.type === 'trigger');
@@ -407,6 +398,27 @@ export function layoutDefinition(def: Definition): { nodes: CanvasNode[]; edges:
     add.y = triggers[0]?.y ?? add.y;
   }
   return { nodes, edges };
+}
+
+const TURN = 12;
+const CORNER = 8;
+
+export function linePath(from: Point, bends: readonly Point[], to: Point): string {
+  const corners: Point[] = [from];
+  [...bends, to].forEach((next, i) => {
+    const last = i === 0 ? from : (bends[i - 1] as Point);
+    const down = Math.sign(next.y - last.y) * TURN;
+    const y = i % 2 === 0 ? next.y - down : last.y + down;
+    if (next.x !== last.x) corners.push({ x: last.x, y }, { x: next.x, y });
+  });
+  corners.push(to);
+  const toward = (a: Point, b: Point) => {
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const part = Math.min(CORNER, length / 2) / length;
+    return `${a.x + (b.x - a.x) * part},${a.y + (b.y - a.y) * part}`;
+  };
+  const turns = corners.slice(1, -1).map((corner, i) => `L${toward(corner, corners[i] as Point)} Q${corner.x},${corner.y} ${toward(corner, corners[i + 2] as Point)}`);
+  return [`M${from.x},${from.y}`, ...turns, `L${to.x},${to.y}`].join(' ');
 }
 
 export function stepChoiceWords(definition: Definition, among: readonly Step[], id: string, t: Translate): string {

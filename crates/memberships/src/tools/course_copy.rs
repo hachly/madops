@@ -79,6 +79,7 @@ pub fn course_definition() -> Schema {
     z::object([
         ("name", z::string().max(200)),
         ("description", z::string().max(10_000).default("")),
+        ("coverUrl", z::string().max(2000).nullable().optional()),
         ("comments", z::boolean().default(true)),
         ("autoAdvance", z::boolean().default(true)),
         ("modules", z::array(module_definition()).max(100).default(json!([]))),
@@ -122,7 +123,7 @@ fn place_claims() -> Schema {
     z::object([("p", z::enumeration(&["course-file", "course-page"])), ("a", z::uuid()), ("s", z::uuid()), ("id", z::uuid())])
 }
 
-fn signing_key(key: &[u8]) -> Vec<u8> {
+pub(crate) fn signing_key(key: &[u8]) -> Vec<u8> {
     hmac_sha256(key, b"memberships.course-copy")
 }
 
@@ -275,7 +276,7 @@ async fn export_course(ctx: &Ctx, own: &Deps, id: &str) -> Result<Value, Error> 
         }
         modules.push(json!({ "key": m.id, "name": m.name, "release": module_data(m)["release"], "lessons": lessons }));
     }
-    let mut out = json!({ "name": course.name, "description": c["description"], "comments": c["comments"], "autoAdvance": c["autoAdvance"], "modules": modules });
+    let mut out = json!({ "name": course.name, "description": c["description"], "coverUrl": c["coverUrl"], "comments": c["comments"], "autoAdvance": c["autoAdvance"], "modules": modules });
     if let Some(certificate) = export_certificate(ctx, db, &place, c["certificateTemplateId"].as_str()).await? {
         out["certificate"] = certificate;
     }
@@ -359,6 +360,7 @@ async fn copy_course(ctx: &Ctx, own: &Deps, definition: &Value, name: Option<Str
         None => {
             let mut data = default_course();
             data["description"] = definition["description"].clone();
+            data["coverUrl"] = definition["coverUrl"].clone();
             data["comments"] = definition["comments"].clone();
             data["autoAdvance"] = definition["autoAdvance"].clone();
             course = insert_object(db, &place, at_ms, NewObject { name: Some(name.clone()), status: Some("draft".to_owned()), ..NewObject::new("course", data) }).await?;
@@ -501,7 +503,7 @@ async fn copy_course(ctx: &Ctx, own: &Deps, definition: &Value, name: Option<Str
     } else if was_certificate.is_some() && course_data(&course)["certificateTemplateId"].as_str() == was_certificate.as_deref() {
         certificate.insert("certificateTemplateId".to_owned(), Value::Null);
     }
-    let mut data = spread(&course.data, &json!({ "description": definition["description"], "comments": definition["comments"], "autoAdvance": definition["autoAdvance"], "copyParts": parts, "copyVideos": videos }));
+    let mut data = spread(&course.data, &json!({ "description": definition["description"], "coverUrl": definition["coverUrl"], "comments": definition["comments"], "autoAdvance": definition["autoAdvance"], "copyParts": parts, "copyVideos": videos }));
     data = spread(&data, &Value::Object(certificate));
     let patch = ObjectPatch { name: Some(name), data: Some(data), ..ObjectPatch::default() };
     if !patch_holds(&course, &patch) {

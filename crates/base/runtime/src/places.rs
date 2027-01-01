@@ -112,6 +112,7 @@ impl Places<'_> {
         request.db = Some(db.clone());
         request.via = if self.call.via.is_empty() { None } else { Some(self.call.via.clone()) };
         request.queued = self.call.held_to_rights_now;
+        request.started_with = self.call.started_with.clone();
         request
     }
 
@@ -219,7 +220,7 @@ impl Places<'_> {
     pub async fn sight_of(&self, principal: &Principal, name: &str) -> Result<RecordVisibility, Error> {
         let tenant = self.call.tenant();
         if tenant.principal.kind != PrincipalKind::System {
-            let asked = CheckFor { tool: Some(name.to_owned()), principal: Some(principal.clone()), queued: true, ..CheckFor::default() };
+            let asked = CheckFor { tool: Some(name.to_owned()), principal: Some(principal.clone()), queued: true, sight: true, ..CheckFor::default() };
             return Ok(match self.check_for(asked).await? {
                 CheckedFor::Allow(visibility) => visibility,
                 CheckedFor::Refused { .. } => sees_nothing(),
@@ -236,12 +237,14 @@ impl Places<'_> {
             action_class: Some(target.action_class),
             owner: target.owner,
             history: target.history,
+            any_role: target.any_role,
             ..CheckedTool::default()
         };
         let mut request = PermissionRequest::new(TenantContext::new(tenant.account_id.clone(), tenant.sub_account_id.clone(), principal.clone(), 1), self.call.surface, checked);
         request.db = Some(db.clone());
         request.queued = true;
         request.for_another = true;
+        request.sight = true;
         let decision = self.rt.0.permissions.check(&request).await;
         discard(&db, &savepoint).await?;
         Ok(seen_of(&decision?))
@@ -256,6 +259,15 @@ impl Places<'_> {
         let Some(target) = target else {
             return Ok(CheckedFor::Refused { approval_required: false, reason: format!("There is no tool named \"{}\".", asked.tool.clone().unwrap_or_default()) });
         };
+        if asked.called {
+            let by_code = if self.call.through_code.is_some() { Runtime::within_code_scopes(self.call, target.name, target.permission.module, target.permission.action) } else { Ok(()) };
+            if let Err(refused) = by_code {
+                return Ok(CheckedFor::Refused { approval_required: false, reason: refused.message });
+            }
+            if self.call.held_to.as_ref().and_then(|held| held.tools.as_ref()).is_some_and(|tools| !tools.iter().any(|name| name == target.name)) {
+                return Ok(CheckedFor::Refused { approval_required: false, reason: format!("The tools it is tested with do not include {}.", target.name) });
+            }
+        }
         let right = asked.permission.clone().unwrap_or_else(|| (target.permission.module.to_owned(), target.permission.action));
         let Some(db) = self.scope.db().cloned() else {
             return Ok(CheckedFor::Refused { approval_required: false, reason: "Not checked: the runtime has no database.".into() });
@@ -289,6 +301,7 @@ impl Places<'_> {
             } else {
                 let mut tool = Runtime::checked_tool_of(&target);
                 if let Some((module, action)) = &asked.permission {
+                    tool.any_role = false;
                     tool.permission = Some(Right { module: module.clone(), action: *action });
                 }
                 tool
@@ -297,8 +310,11 @@ impl Places<'_> {
             request.input = asked.input.clone().unwrap_or_else(|| Value::Object(Default::default()));
             request.db = Some(db.clone());
             request.queued = another.is_some() || asked.queued;
+            request.started_with = asked.started_with.clone();
             request.for_another = another.is_some();
-            Ok(match self.rt.0.permissions.check(&request).await? {
+            request.sight = asked.sight;
+            let decision = if another.is_some() { self.rt.0.permissions.check(&request).await? } else { self.rt.decide(self.call, &request).await? };
+            Ok(match decision {
                 PermissionDecision::Allow { visibility, .. } => CheckedFor::Allow(visibility.unwrap_or_else(sees_nothing)),
                 PermissionDecision::Deny { reason, .. } => CheckedFor::Refused { approval_required: false, reason },
                 PermissionDecision::ApprovalRequired { reason, .. } => CheckedFor::Refused { approval_required: true, reason },

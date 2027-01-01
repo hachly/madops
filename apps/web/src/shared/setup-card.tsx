@@ -10,7 +10,7 @@ import { useApp } from '../app-context.tsx';
 
 const hiddenKey = (subAccountId: string, id: string) => `madops.setup-hidden.${subAccountId}.${id}`;
 
-function wasHidden(key: string): boolean {
+export function wasHidden(key: string): boolean {
   try {
     return localStorage.getItem(key) === '1';
   } catch {

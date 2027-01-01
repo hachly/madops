@@ -4,8 +4,10 @@
 
 use madops_base::context::{Ctx, kept};
 use madops_base::error::Error;
+use madops_base::kit::not_a_guess;
 use madops_base::record::{db_of, not_found};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tenant::PrincipalKind;
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -77,24 +79,28 @@ fn later(name: &'static str, title: &'static str, description: &'static str, inp
     })
 }
 
+fn closed_until_built(tool: Tool) -> Tool {
+    Tool { principals: vec![PrincipalKind::System], scope: ToolScope::Account, ..tool }
+}
+
 const VIEW: Permission = Permission { module: "contacts", action: RoleAction::View };
 
 pub fn tools() -> Vec<Tool> {
     vec![
-        later("auth.device.sign-in", "Sign in to the team app", "Signs the team app on a phone in with a one-time code.", z::object([("code", z::string())]), ActionClass::Irreversible, json!({ "code": "123456" }), VIEW),
-        later("auth.device.sign-out", "Sign out of the team app", "Use this only from the team phone app, when someone signs out on it: it records that phone as signed out of the team app and changes nothing else.", z::object([]), ActionClass::Irreversible, json!({}), VIEW),
+        closed_until_built(later("auth.device.sign-in", "Sign in to the team app", "Signs the team app on a phone in with a one-time code.", z::object([("code", not_a_guess(z::string()))]), ActionClass::Irreversible, json!({ "code": "123456" }), VIEW)),
+        closed_until_built(later("auth.device.sign-out", "Sign out of the team app", "Use this only from the team phone app, when someone signs out on it: it records that phone as signed out of the team app and changes nothing else.", z::object([]), ActionClass::Irreversible, json!({}), VIEW)),
         later("mobile.working-set.manifest", "Read the offline working set", "The Records the team app keeps offline for you.", z::object([]), ActionClass::Read, json!({}), VIEW),
-        later(
+        closed_until_built(later(
             "notifications.push.register",
             "Register a phone for push",
             "Registers a phone to get your Notifications by push.",
-            z::object([("token", z::string()), ("platform", z::enumeration(&["ios", "android"]))]),
+            z::object([("token", not_a_guess(z::string())), ("platform", z::enumeration(&["ios", "android"]))]),
             ActionClass::Reversible,
             json!({ "token": "push-token", "platform": "ios" }),
             VIEW,
-        ),
+        )),
         later("mobile.links.resolve", "Resolve a link into the team app", "Answers which screen of the team app a link opens.", z::object([("url", z::string())]), ActionClass::Read, json!({ "url": "https://app.harbor.example/contacts" }), VIEW),
-        later(
+        closed_until_built(later(
             "branded-apps.configure",
             "Configure a branded team app",
             "Sets a Brand's own team app: its name, icon and colours.",
@@ -102,7 +108,7 @@ pub fn tools() -> Vec<Tool> {
             ActionClass::Reversible,
             json!({ "name": "Harbor" }),
             Permission { module: "brands", action: RoleAction::ManageSettings },
-        ),
-        later("branded-apps.build", "Build a branded team app", "Builds and publishes a Brand's own team app.", z::object([]).loose(), ActionClass::Reversible, json!({}), Permission { module: "brands", action: RoleAction::Publish }),
+        )),
+        closed_until_built(later("branded-apps.build", "Build a branded team app", "Builds and publishes a Brand's own team app.", z::object([]).loose(), ActionClass::Reversible, json!({}), Permission { module: "brands", action: RoleAction::Publish })),
     ]
 }

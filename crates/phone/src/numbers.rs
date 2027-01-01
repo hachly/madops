@@ -6,28 +6,31 @@ use std::collections::HashMap;
 
 use madops_base::context::{CallResult, Ctx, NestedCallOptions};
 use madops_base::db::Db;
-use madops_base::error::{Error, ErrorCode};
+use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::js::date_parse;
 use madops_base::json::JsonObject;
 use madops_base::kit::fix_page;
-use madops_base::record::access::require_staff;
+use madops_base::record::access::{require_staff, user_in_sub_account};
 use madops_base::record::{Place, not_found};
 use madops_base::shared::text_segments::text_country_of;
 use madops_base::tenant::PrincipalKind;
 use serde_json::{Value, json};
 
-use crate::common::{Deps, call_tool, invalid, now_iso, number_at, settings_right, shown_price};
+use crate::calls::notice_kept;
+use crate::common::{Deps, call_tool, event, invalid, now_iso, number_at, platform, settings_right, shown_price};
 use crate::store::{InsertOptions, LoadOptions, Obj, SaveOptions, Where, by_key, carrier_again, insert, list, load, number_service, save};
+use madops_base::json::str_in as s;
 
 pub const NUMBER: &str = "number";
+const A_US_PHONE: &str = "+12025550100";
 pub const RELEASE_DAYS: i64 = 30;
 pub const RECOVER_DAYS: i64 = 10;
 
 pub const EMERGENCY_ADDRESS_COUNTRIES: [&str; 3] = ["US", "CA", "GB"];
-const DAY: i64 = 86_400_000;
+pub const DAY: i64 = 86_400_000;
 
 pub fn default_recording() -> Value {
-    json!({ "record": false, "transcribe": false, "notice": true })
+    json!({ "record": false, "transcribe": false, "notice": true, "noticeWords": null })
 }
 
 pub fn default_routing(user_id: Option<&str>) -> Value {
@@ -41,10 +44,6 @@ pub fn default_routing(user_id: Option<&str>) -> Value {
         "hours": null,
         "outsideHours": null,
     })
-}
-
-fn s<'a>(data: &'a JsonObject, field: &str) -> Option<&'a str> {
-    data.get(field).and_then(Value::as_str)
 }
 
 pub fn restore_days(data: &JsonObject) -> i64 {
@@ -81,9 +80,60 @@ pub async fn calling_number(db: &Db, where_: &Where, id: &str, deps: &Deps, path
         } else {
             "not a voice number".to_owned()
         };
-        return Err(invalid(path, format!("{} cannot place calls: it is {why}.", chosen.str("name").unwrap_or(""))).into());
+        return Err(ToolError { setup: Some(true), ..invalid(path, format!("{} cannot place calls: it is {why}.", chosen.str("name").unwrap_or(""))) }.into());
     }
     Ok(chosen)
+}
+
+pub fn texting_keys(number_id: &str) -> Vec<String> {
+    ["no-texting-route", "toll-free-unverified", "brand-cannot-text", "number-registration-failed", "number-registering", "number-not-in-campaign"]
+        .iter()
+        .map(|kind| format!("{kind}:phone-number:{number_id}"))
+        .collect()
+}
+
+pub fn lacks_emergency_address(data: &JsonObject) -> bool {
+    s(data, "status") == Some("active")
+        && matches!(s(data, "source"), Some("bought" | "ported"))
+        && !is_whats_app(data)
+        && s(data, "country").is_some_and(|c| EMERGENCY_ADDRESS_COUNTRIES.contains(&c))
+        && data.get("abilities").and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| v.as_str() == Some("voice")))
+        && !matches!(data.get("emergencyAddress").and_then(|e| e.get("status")).and_then(Value::as_str), Some("pending" | "approved"))
+}
+
+pub async fn emergency_attention(ctx: &Ctx, db: &Db, where_: &Where) -> Result<(), Error> {
+    let key = "emergency-address-missing";
+    let open: Vec<Obj> = list(db, where_, NUMBER, false).await?.into_iter().filter(|n| lacks_emergency_address(&n.data)).collect();
+    let Some(first) = open.first() else {
+        event(ctx, "phone.emergency.addresses", json!({ "attentionResolved": key }), None);
+        return Ok(());
+    };
+    let name = s(&first.data, "name").unwrap_or("");
+    let (title, whose) = match open.len() - 1 {
+        0 => (format!("{name} has no confirmed emergency address"), "it".to_owned()),
+        1 => (format!("{name} and 1 other number have no confirmed emergency address"), "them".to_owned()),
+        more => (format!("{name} and {more} other numbers have no confirmed emergency address"), "them".to_owned()),
+    };
+    let attention = json!({
+        "key": key,
+        "kind": key,
+        "title": title,
+        "detail": format!("If someone calls 911 from {whose}, help may not find them"),
+        "about": { "kind": "phone-number", "id": first.id },
+        "fix": { "label": "Add the address", "tool": null, "input": null, "url": fix_page(where_.sub_account_id.as_deref(), "settings/phone-numbers") },
+        "deadline": null,
+        "right": settings_right(),
+    });
+    event(ctx, "phone.emergency.addresses", json!({ "numberIds": open.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), "attention": attention }), None);
+    Ok(())
+}
+
+const NOTICE_LOST_MS: i64 = 14 * 86_400_000;
+
+const SINCE_KEPT_MS: i64 = 1_798_761_600_000;
+
+fn registering_since(registration: &Value) -> i64 {
+    ["at", "since"].iter().filter_map(|key| registration.get(*key)?.as_f64()).map(|ms| ms as i64).max().unwrap_or(SINCE_KEPT_MS)
 }
 
 pub async fn text_stop(db: &Db, where_: &Where, number: &Obj, to: &str) -> Result<Option<Value>, Error> {
@@ -169,6 +219,9 @@ pub async fn text_stop(db: &Db, where_: &Where, number: &Obj, to: &str) -> Resul
             return Ok(None);
         }
         let failed = same_campaign && r_status == Some("failed");
+        if same_campaign && !failed && Deps::of_platform(platform()?).await?.now() - registering_since(r) > NOTICE_LOST_MS {
+            return Ok(None);
+        }
         let reason_text = match r.get("reason").and_then(Value::as_str) {
             None => String::new(),
             Some(why) => format!(" ({why})"),
@@ -214,7 +267,18 @@ pub async fn text_stop(db: &Db, where_: &Where, number: &Obj, to: &str) -> Resul
     })))
 }
 
-pub fn number_out(obj: &Obj, uses: Vec<Value>, now: i64, monthly_price: Option<Value>) -> Value {
+async fn cannot_text(db: &Db, obj: &Obj, now: i64) -> Result<Value, Error> {
+    let d = &obj.data;
+    let texts = d.get("abilities").and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| v == "sms"));
+    if !texts || is_whats_app(d) || s(d, "status") != Some("active") || gone(d, now) || !s(d, "number").is_some_and(|n| n.starts_with("+1")) {
+        return Ok(Value::Null);
+    }
+    let Some(stop) = text_stop(db, &obj.where_(), obj, A_US_PHONE).await? else { return Ok(Value::Null) };
+    let attention = &stop["attention"];
+    Ok(json!({ "title": attention["title"], "detail": attention["detail"], "fix": attention["fix"] }))
+}
+
+pub fn number_out(obj: &Obj, uses: Vec<Value>, now: i64, monthly_price: Option<Value>, cannot_text: Value) -> Value {
     let d = &obj.data;
     let get = |k: &str| d.get(k).cloned().unwrap_or(Value::Null);
     json!({
@@ -230,10 +294,11 @@ pub fn number_out(obj: &Obj, uses: Vec<Value>, now: i64, monthly_price: Option<V
         "releasedAt": get("releasedAt"),
         "monthlyPrice": monthly_price.unwrap_or(Value::Null),
         "emergencyAddress": get("emergencyAddress"),
+        "channel": if is_whats_app(d) { "whatsapp" } else { "call" },
         "canCall": can_call(d, now),
+        "cannotText": cannot_text,
         "routing": get("routing"),
-        "forwarding": get("forwarding"),
-        "recording": get("recording"),
+        "recording": { "record": get("recording")["record"], "transcribe": get("recording")["transcribe"], "noticeWords": notice_kept(&get("recording")) },
         "campaignId": get("campaignId"),
         "displayName": match d.get("displayName").filter(|v| !v.is_null()) {
             None => Value::Null,
@@ -276,20 +341,22 @@ fn money_of(micros: Option<&Value>) -> Value {
     json!({ "amountMicros": micros.cloned().unwrap_or(Value::Null), "currency": crate::common::USD })
 }
 
-pub struct NumberReader {
+pub struct NumberReader<'a> {
+    db: &'a Db,
     uses: HashMap<String, Vec<Value>>,
     prices: HashMap<String, Option<Value>>,
     deps: Deps,
 }
 
-impl NumberReader {
+impl NumberReader<'_> {
     pub async fn read(&mut self, obj: &Obj) -> Result<Value, Error> {
         let price = monthly_price_of(obj, &self.deps, &mut self.prices).await?;
-        Ok(number_out(obj, self.uses.get(&obj.id).cloned().unwrap_or_default(), self.deps.now(), price))
+        let cannot_text = cannot_text(self.db, obj, self.deps.now()).await?;
+        Ok(number_out(obj, self.uses.get(&obj.id).cloned().unwrap_or_default(), self.deps.now(), price, cannot_text))
     }
 }
 
-pub async fn number_reader(db: &Db, where_: &Where, deps: &Deps) -> Result<NumberReader, Error> {
+pub async fn number_reader<'a>(db: &'a Db, where_: &Where, deps: &Deps) -> Result<NumberReader<'a>, Error> {
     let mut uses: HashMap<String, Vec<Value>> = HashMap::new();
     for ivr in list(db, where_, "ivr", false).await? {
         let number_id = ivr.str("numberId").unwrap_or("").to_owned();
@@ -306,7 +373,7 @@ pub async fn number_reader(db: &Db, where_: &Where, deps: &Deps) -> Result<Numbe
             uses.entry(id).or_default().push(json!({ "kind": "pool", "id": pool.id, "name": pool.get("name").cloned().unwrap_or(Value::Null) }));
         }
     }
-    Ok(NumberReader { uses, prices: HashMap::new(), deps: deps.clone() })
+    Ok(NumberReader { db, uses, prices: HashMap::new(), deps: deps.clone() })
 }
 
 pub async fn answer(db: &Db, obj: &Obj, deps: &Deps) -> Result<Value, Error> {
@@ -364,12 +431,62 @@ pub async fn check_target(db: &Db, place: &Place, where_: &Where, target: &Value
         Some("menu") => {
             let ivr_id = target.get("ivrId").and_then(Value::as_str).unwrap_or("");
             if load(db, where_, "ivr", ivr_id, LoadOptions::default()).await?.is_none() {
-                return Err(invalid(&format!("{path}.ivrId"), format!("There is no phone menu {ivr_id} here.")).into());
+                return Err(invalid(&format!("{path}.ivrId"), "That phone menu no longer exists. Choose another.").into());
             }
             Ok(target.clone())
         }
         _ => Ok(target.clone()),
     }
+}
+
+pub const AGENT_GET: &str = "live-ai-agents.get";
+
+pub fn steps_of(target: &Value) -> Vec<Value> {
+    let mut last = target.as_object().cloned().unwrap_or_default();
+    let mut steps = last.remove("first").and_then(|first| first.as_array().cloned()).unwrap_or_default();
+    steps.push(Value::Object(last));
+    steps
+}
+
+pub fn with_first(target: &Value, first: Vec<Value>) -> Value {
+    let mut out = target.as_object().cloned().unwrap_or_default();
+    out.remove("first");
+    if !first.is_empty() {
+        out.insert("first".into(), Value::Array(first));
+    }
+    Value::Object(out)
+}
+
+pub fn kind_of(step: &Value) -> &str {
+    step.get("kind").and_then(Value::as_str).unwrap_or("")
+}
+
+pub async fn check_answering(ctx: &Ctx, db: &Db, place: &Place, where_: &Where, target: &Value, path: &str) -> Result<Value, Error> {
+    let mut first = steps_of(target);
+    first.pop();
+    for (i, step) in first.iter_mut().enumerate() {
+        let at = format!("{path}.first.{i}");
+        match kind_of(step) {
+            "owner" => {}
+            "agent" => match call_tool(ctx, AGENT_GET, json!({ "id": step.get("agentId") }), None).await? {
+                CallResult::Ok { .. } => {}
+                CallResult::Err(error) if error.code == ErrorCode::NotFound => return Err(invalid(&format!("{at}.agentId"), "That AI agent no longer exists. Choose another.").into()),
+                CallResult::Err(error) => return Err(error.into()),
+            },
+            _ => *step = check_target(db, place, where_, step, &at).await?,
+        }
+    }
+    let mut checked = check_target(db, place, where_, target, path).await?;
+    if let (Some(told), Some(checked)) = (target.get("told").and_then(Value::as_array), checked.as_object_mut()) {
+        let mut here = Vec::new();
+        for user_id in told {
+            if user_in_sub_account(db, place, user_id.as_str().unwrap_or("")).await?.ok {
+                here.push(user_id.clone());
+            }
+        }
+        checked.insert("told".into(), Value::Array(here));
+    }
+    Ok(with_first(&checked, first))
 }
 
 pub async fn not_held_here(db: &Db, where_: &Where, number: &str, lock: bool) -> Result<Option<Obj>, Error> {
@@ -408,6 +525,14 @@ pub async fn add_number(ctx: &Ctx, db: &Db, where_: &Where, data: &JsonObject, d
 pub const CONNECT_NUMBER: &str = "channel-accounts.connect";
 pub const DISCONNECT_NUMBER: &str = "channel-accounts.disconnect";
 pub const DISCONNECT_UNPAID: &str = "channel-accounts.numbers.disconnect";
+
+pub async fn hand_over(ctx: &Ctx, number: &Obj, from: &str) -> Result<(), Error> {
+    let left = ctx.tools().call_with(DISCONNECT_NUMBER, json!({ "id": number.id }), NestedCallOptions { sub_account_id: Some(from.to_owned()), ..NestedCallOptions::default() }).await?;
+    match left {
+        CallResult::Err(error) if error.code != ErrorCode::UnknownTool && error.code != ErrorCode::NotFound => Err(error.into()),
+        _ => connect_channel(ctx, number, number.sub_account_id.clone()).await,
+    }
+}
 
 pub async fn connect_channel(ctx: &Ctx, number: &Obj, sub_account_id: Option<String>) -> Result<(), Error> {
     let abilities: Vec<String> = number.data.get("abilities").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -485,6 +610,9 @@ pub async fn release_number(ctx: &Ctx, db: &Db, number: &Obj, deps: &Deps, unpai
         data.insert("releasedFor".into(), json!("unpaid"));
     }
     let saved = save(ctx, db, number, &data, SaveOptions::default()).await?;
+    if lacks_emergency_address(&number.data) {
+        emergency_attention(ctx, db, &number.where_()).await?;
+    }
     number_service(db, &number.id, false).await?;
     let disconnected = call_tool(ctx, if unpaid { DISCONNECT_UNPAID } else { DISCONNECT_NUMBER }, json!({ "id": number.id }), None).await?;
     match disconnected {
@@ -492,4 +620,3 @@ pub async fn release_number(ctx: &Ctx, db: &Db, number: &Obj, deps: &Deps, unpai
         _ => Ok(saved),
     }
 }
-

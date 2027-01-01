@@ -8,14 +8,16 @@ use std::sync::{Arc, LazyLock, Mutex};
 use async_trait::async_trait;
 use madops_base::context::{CallResult, Ctx};
 use madops_base::db::{Db, TxOptions};
-use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::error::{Error, ToolError};
 use madops_base::js::date_parse;
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::kit::wallet_top_up_page;
-use madops_base::record::{AfterProvider, EXAMPLE_ID};
+use madops_base::record::{AfterProvider, EXAMPLE_ID, Place, account_zone, place_zone};
 use madops_base::seams::engine::{DUE_EVENTS, EventAt, ScheduledEventInput, due_event, due_events, schedule_event, still_due, take_due};
 use madops_base::shared::js::{date_utc, parts};
 use madops_base::shared::money::format;
+use madops_base::shared::wall_clock::date_of;
+use madops_base::shared::wallet_refusal::AGENCY_WALLET_EMPTY;
 use madops_base::tenant::{PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, HeldReservation, ReserveRequest, Spends, Tool, ToolScope, UndoRule, WhenRefused, handler};
 use madops_base::z::{self, Schema};
@@ -23,10 +25,12 @@ use serde_json::{Value, json};
 
 use crate::campaigns::{campaign_month_item, campaign_status};
 use crate::common::{Deps, SETTINGS, call_tool, charge, event, guide_with, guided_at, here, missing_tool, phone_tool, priced_by};
-use crate::numbers::{DISCONNECT_UNPAID, NUMBER, RECOVER_DAYS, gone, is_whats_app, release_at_carrier, release_number};
+use crate::numbers::{DISCONNECT_UNPAID, NUMBER, RECOVER_DAYS, gone, is_whats_app, release_at_carrier, release_number, texting_keys};
 use crate::prices::{month_item_word, month_line};
 use crate::store::{BoughtBack, LoadOptions, Obj, Where, load, reset_carrier_state};
 use crate::tools::campaigns::{delete_campaign, withdraw_campaign};
+use madops_base::json::str_in as str_of;
+use crate::common::kept_ok as kept;
 
 pub const MONTHS_TOOL: &str = "phone.months.charge";
 pub const MONTH_EVENT: &str = "phone.month-due";
@@ -139,24 +143,6 @@ pub fn month_start(from: &str, n: i64) -> Option<i64> {
         k += 1;
     }
     Some(date_utc(p.year, month0 + n, day, p.hour, p.minute, p.second) + p.ms)
-}
-
-pub fn next_month(from: &str, now: i64) -> i64 {
-    let Some(at) = date_parse(from) else { return 1 };
-    let a = parts(at);
-    let t = parts(now);
-    let mut n = 1.max((t.year - a.year) * 12 + t.month - a.month);
-    while n > 1 && month_start(from, n - 1).is_some_and(|s| s > now) {
-        n -= 1;
-    }
-    while month_start(from, n).is_some_and(|s| s <= now) {
-        n += 1;
-    }
-    n
-}
-
-fn str_of<'a>(data: &'a JsonObject, key: &str) -> Option<&'a str> {
-    data.get(key).and_then(Value::as_str)
 }
 
 pub fn number_billed(n: Option<&Obj>) -> bool {
@@ -295,9 +281,9 @@ impl BoughtBackWith {
     }
 }
 
-fn hold_refused_message(data: &JsonObject, message: &str) -> ToolError {
+fn hold_refused(data: &JsonObject, reason: &str, message: &str) -> ToolError {
     let name = str_of(data, "name").unwrap_or("the number");
-    ToolError::new(ErrorCode::QuotaExceeded, format!("Putting {name} back buys it from the carrier again with a month charged at once, and {message}"))
+    ToolError::wallet_refused(reason, format!("Putting {name} back buys it from the carrier again with a month charged at once, and {message}"))
 }
 
 #[async_trait]
@@ -331,7 +317,7 @@ impl BoughtBack for BoughtBackWith {
     async fn hold(&self, ctx: &Ctx, id: &str, data: &JsonObject, sub_account_id: Option<&str>) -> Result<(), Error> {
         let got = ctx.services.reserve(ReserveRequest { item: self.priced_item(data), units: 1.0, sub_account_id: sub_account_id.map(str::to_owned), hold_days: None }).await?;
         match got {
-            Some(HeldReservation::Refused { message, .. }) => Err(hold_refused_message(data, &message).into()),
+            Some(HeldReservation::Refused { reason, message, .. }) => Err(hold_refused(data, &reason, &message).into()),
             Some(HeldReservation::Reserved { id: hold_id, item, .. }) => {
                 if let Ok(mut holds) = UNDO_HOLDS.lock() {
                     holds.entry(ctx.activity.entry_id()).or_default().insert(id.to_owned(), (hold_id, item));
@@ -372,7 +358,7 @@ impl BoughtBack for BoughtBackWith {
     }
 }
 
-const SHORT: [&str; 3] = ["wallet_empty", "client_wallet_empty", "account_paused"];
+const SHORT: [&str; 4] = ["wallet_empty", "client_wallet_empty", AGENCY_WALLET_EMPTY, "account_paused"];
 
 pub fn fee_owed_key(kind: &str, id: &str) -> String {
     format!("phone-fee-owed:{}:{id}", if kind == "number" { "phone-number" } else { "a2p-campaign" })
@@ -511,7 +497,7 @@ async fn due_of(db: &Db, where_: &Where, d: &MonthData, start: i64, now: i64, pr
     let Some(c) = c.filter(|c| campaign_billed(Some(c))) else { return Ok(Due::Stop) };
     Ok(Due::Charge {
         item: campaign_item(db, where_, &c).await?,
-        name: format!("the {} A2P campaign", str_of(&c.data, "useCase").unwrap_or("")),
+        name: "your US texting registration".to_owned(),
         usage_key: format!("a2p-campaign-month:{}:{}", c.id, iso_ms(start).chars().take(7).collect::<String>()),
         service_location: Some("US".to_owned()),
     })
@@ -529,7 +515,7 @@ async fn billed_here(db: &Db, where_: &Where, kind: &str, id: &str, lock: bool) 
         return Ok(n.filter(|n| number_billed(Some(n))).map(|n| Billed { kind: "number", name: str_of(&n.data, "name").unwrap_or("").to_owned(), obj: n }));
     }
     let c = load(db, where_, CAMPAIGN, id, LoadOptions { lock, trash: false }).await?;
-    Ok(c.filter(|c| campaign_billed(Some(c))).map(|c| Billed { kind: "campaign", name: format!("the {} A2P campaign", str_of(&c.data, "useCase").unwrap_or("")), obj: c }))
+    Ok(c.filter(|c| campaign_billed(Some(c))).map(|c| Billed { kind: "campaign", name: "your US texting registration".to_owned(), obj: c }))
 }
 
 async fn others_due_by(db: &Db, where_: &Where, d: &MonthData, start: i64, priced: &(dyn Fn(&str) -> bool + Sync)) -> Result<Vec<String>, Error> {
@@ -584,11 +570,6 @@ async fn reserve_one(ctx: &Ctx, item: &str) -> Result<Hold, Error> {
         Some(HeldReservation::Reserved { id, item, .. }) => Hold::Held(id, item),
         None => Hold::Nothing,
     })
-}
-
-fn kept(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
 }
 
 async fn months(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -703,10 +684,6 @@ async fn months(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(outcome(Some(&d.id), "charged"))
 }
 
-fn day_of_ms(at: i64) -> String {
-    iso_day(at)
-}
-
 async fn arrears(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
     let none = |ctx: &Ctx| kept(ctx, outcome(None, "none"));
@@ -782,7 +759,7 @@ async fn arrears(input: Value, ctx: Ctx) -> Result<Value, Error> {
             data.insert("numberId".into(), json!(id));
             data.insert("number".into(), held.obj.data.get("number").cloned().unwrap_or(Value::Null));
             data.insert("unpaidSince".into(), json!(since));
-            data.insert("attentionResolved".into(), json!(key));
+            data.insert("attentionResolved".into(), json!([vec![key.clone()], texting_keys(&id)].concat()));
             event(&ctx, "phone.number.released", with(data, &notify(&title, &body)), Some(&id));
             let mut attention = JsonObject::new();
             attention.insert("key".into(), json!(fee_released_key(&id)));
@@ -798,8 +775,8 @@ async fn arrears(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         if campaign_status(&held.obj.data) != "suspended" {
             let _ = delete_campaign(&ctx, &deps, db, &where_, &held.obj).await?;
-            let title = format!("{name} was deleted: its carrier fees went unpaid");
-            let body = format!("Its numbers left it, and their texts to US numbers stopped. Top up {} and register a campaign again to text US numbers; it is vetted and charged again.", wallet.name);
+            let title = "Your US texting registration was deleted: its carrier fees went unpaid".to_owned();
+            let body = format!("Its numbers left it, and their texts to US numbers stopped. Top up {} and register again to text US numbers; the carriers check and charge it again.", wallet.name);
             let mut data = JsonObject::new();
             data.insert("campaignId".into(), json!(id));
             data.insert("attentionResolved".into(), json!(key));
@@ -829,7 +806,7 @@ async fn arrears(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ends = if kind == "number" {
         format!("{name} is released: its calls and texts stop, and it can be restored for {RECOVER_DAYS} days after")
     } else {
-        format!("{name} is deleted at the carriers: its numbers leave it and their texts to US numbers stop, and one registered again is vetted and charged again")
+        format!("{name} is deleted at the carriers: its numbers leave it and their texts to US numbers stop, and registering again is checked and charged again")
     };
     if same && let Some(release_at) = &d_release_at {
         let mut next = tell.clone();
@@ -841,10 +818,15 @@ async fn arrears(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(since_ms) = date_parse(&oldest.since) else { return Err(Error::other("Invalid time value")) };
     if now >= since_ms + ARREARS_WARN_MS {
         let release_at = now + ARREARS_NOTICE_MS;
-        let title = format!("{name} will be {} on {}: {} owes its carrier fees", if kind == "number" { "released" } else { "deleted" }, day_of_ms(release_at), wallet.name);
+        let zone = match &where_.sub_account_id {
+            Some(sub) => place_zone(db, &Place::new(sub.clone(), where_.account_id.clone())).await?,
+            None => account_zone(db, &where_.account_id).await?,
+        };
+        let last = date_of(release_at, &zone).into_string();
+        let title = format!("{} will be {} on {}: {} owes its carrier fees", if kind == "number" { name.as_str() } else { "Your US texting registration" }, if kind == "number" { "released" } else { "deleted" }, last, wallet.name);
         let first = billing_first(db).await?;
         let body = |owed: Option<&Value>| {
-            format!("{first}Top up {} {} by {}, or {ends}.", wallet.name, top_up_by(owed), day_of_ms(release_at))
+            format!("{first}Top up {} {} by {}, or {ends}.", wallet.name, top_up_by(owed), last)
         };
         let mut attention = JsonObject::new();
         attention.insert("key".into(), json!(key));

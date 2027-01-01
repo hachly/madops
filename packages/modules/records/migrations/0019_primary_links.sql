@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new nullable column that the release still running during a deploy neither reads nor writes
 ALTER TABLE record_links ADD COLUMN primary_side text CHECK (primary_side IN ('from', 'to'));
 CREATE INDEX record_links_primary_from ON record_links (sub_account_id, account_id, from_id) WHERE primary_side = 'from' AND deleted_at IS NULL;
 CREATE INDEX record_links_primary_to ON record_links (sub_account_id, account_id, to_id) WHERE primary_side = 'to' AND deleted_at IS NULL;

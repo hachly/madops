@@ -8,19 +8,22 @@ import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useApi, useToolQuery, type Query } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { useLocalDate } from '../../money/common.tsx';
 import type { JoinQuestion } from '../types.ts';
 
 export interface MemberHome {
   portal: { id: string; name: string; url: string | null };
   member: { contactId: string; name: string | null };
   parts: string[];
-  courses: { id: string; name: string; description: string; lessons: number; completed: number; nextLessonId: string | null }[];
-  communities: { id: string; name: string }[];
-  groupsToJoin: { id: string; name: string; description: string; joinPolicy: 'invite' | 'request' | 'open'; joinsAtOnce: boolean; questions: string[]; fields: JoinQuestion[]; requested: boolean }[];
+  courses: { id: string; name: string; description: string; coverUrl: string | null; lessons: number; completed: number; nextLessonId: string | null }[];
+  communities: { id: string; name: string; coverUrl: string | null }[];
+  groupsToJoin: { id: string; name: string; description: string; coverUrl: string | null; joinPolicy: 'invite' | 'request' | 'open'; joinsAtOnce: boolean; questions: string[]; fields: JoinQuestion[]; requested: boolean }[];
   pages: { id: string; name: string }[];
   events: { id: string; name: string; startsAt: string | null }[];
   offers: { id: string; name: string }[];
+  paused: { id: string; name: string; until: string | null }[];
   homePage: { id: string; name: string; url: string; expiresAt: string } | null;
+  booking: boolean;
   readOnly: boolean;
 }
 
@@ -69,6 +72,22 @@ export function MemberTitle({ title, description, actions }: { title: string; de
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   );
+}
+
+export function PausedOffers() {
+  const { t } = useApp();
+  const localDate = useLocalDate();
+  const home = useHome().data;
+  return home?.paused.map((o) => (
+    <div key={o.id} className="pb-4">
+      <Notice
+        tone="warning"
+        title={o.until ? t('portal.m.pausedOfferUntil', { name: o.name, date: localDate(o.until) }) : t('portal.m.pausedOffer', { name: o.name })}
+        {...(home.parts.includes('invoices') ? { action: <PortalLink to="billing" className="text-body-medium text-accent">{t('portal.m.billing')}</PortalLink> } : {})}
+        data-testid="member-home-paused"
+      />
+    </div>
+  ));
 }
 
 export function MemberRead<T>({ query, empty, icon, emptyTitle, children }: { query: Query<T>; empty: (data: T) => boolean; icon: LucideIcon; emptyTitle: string; children: (data: T) => ReactNode }) {

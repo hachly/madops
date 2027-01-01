@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, which the release before does not call
 CREATE FUNCTION engine.move_enrollment_records(p_ids uuid[], p_record_id uuid) RETURNS SETOF uuid
   LANGUAGE sql
   SECURITY DEFINER

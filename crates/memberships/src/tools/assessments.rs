@@ -2,32 +2,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx, kept};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
+use madops_base::js::date_parse;
+use madops_base::event_jobs::event_job_input;
 use madops_base::json::same_value;
 use madops_base::kit::uuidv7;
 use madops_base::record::state::Restored;
 use madops_base::record::util::acting_user;
 use madops_base::record::{EXAMPLE_ID, Place, RecordUndoTarget, db_of, forbidden, invalid, json_object, not_found, one, place_of, record_tool, rows, text};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::shared::words;
+use madops_base::tenant::PrincipalKind;
+use madops_base::tool::{ActionClass, RoleAction, Tool, UndoRule, WhenPaused, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
 
-use super::common::{ID, MEMBER, instant, require_contacts, visible_contacts};
-use super::learn::{OpenedLesson, open_lesson};
-use super::portal::member_part;
-use crate::access::member_here;
-use crate::courses::{answered_right, assignment, lesson_data, plain_question, quiz, quiz_answers, quiz_input, quiz_key};
+use super::common::{ID, MEMBER, held_contacts, instant, require_contacts, visible_contacts};
+use super::learn::{OpenedLesson, complete_lesson, course_of_lesson, open_lesson};
+use super::portal::{MemberEmail, member_part, tell_member};
+use crate::access::held_member_here;
+use crate::courses::{Outline, answered_right, assignment, lesson_data, outline_of, plain_question, progress_of, quiz, quiz_answers, quiz_input, quiz_key};
 use crate::points::{AwardOptions, award};
-use crate::store::{Find, MEMBERSHIPS, ObjectPatch, config_copy, get_object, log_object, member_data, update_object};
-use crate::util::{at, big, event, iso, ms_of};
+use crate::progress::take_back_completion;
+use crate::portal::PORTAL_URL_CALLS;
+use crate::store::{Find, ObjectPatch, ObjectRow, config_copy, find_object, get_object, log_object, member_data, update_object};
+use crate::util::{at, big, event, iso, ms_of, unique};
+use crate::store::permission;
 
 pub const QUIZ_PASSED: &str = "memberships.quiz.passed";
 pub const ASSIGNMENT_APPROVED: &str = "memberships.assignment.approved";
+pub const ASSIGNMENT_REVIEWED: &str = "memberships.assignment.reviewed";
 pub const ATTEMPT_LINE: &str = "membership-attempt";
+const HOMEWORK_PURPOSE: &str = "informational:portal-homework";
 
 const STATUSES: [&str; 4] = ["marked", "submitted", "approved", "rejected"];
 
@@ -112,6 +123,40 @@ fn attempt_out(a: &AttemptRow, retakes_left: Option<i64>) -> Value {
 async fn attempts_of(db: &Db, place: &Place, contact_id: &str, lesson_id: &str, kind: &str) -> Result<Vec<AttemptRow>, Error> {
     let sql = format!("SELECT {COLUMNS} FROM membership_attempts WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND lesson_id = $4 AND kind = $5 ORDER BY attempt");
     Ok(rows(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(lesson_id), text(kind)]).await?.iter().map(AttemptRow::from_row).collect())
+}
+
+struct Tries {
+    latest: i64,
+    left: i64,
+}
+
+async fn quiz_tries(db: &Db, place: &Place, lesson_ids: &[String], contact_ids: &[String]) -> Result<BTreeMap<(String, String), Tries>, Error> {
+    let found = rows(
+        db,
+        "SELECT a.lesson_id, a.contact_id, max(a.attempt) AS latest,
+                CASE WHEN bool_or(a.passed) THEN 0 ELSE greatest(0, coalesce((o.data -> 'quiz' ->> 'retakes')::numeric, 0) + 1 + count(*) FILTER (WHERE a.review -> 'anotherTry' = 'true') - count(*)) END::int AS tries_left
+           FROM membership_attempts a
+           JOIN membership_objects o ON o.sub_account_id = a.sub_account_id AND o.account_id = a.account_id AND o.id = a.lesson_id
+          WHERE a.sub_account_id = $1 AND a.account_id = $2 AND a.kind = 'quiz' AND a.lesson_id = ANY ($3::uuid[]) AND a.contact_id = ANY ($4::uuid[])
+          GROUP BY a.lesson_id, a.contact_id, o.data",
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(lesson_ids), Param::array(contact_ids)],
+    )
+    .await?;
+    Ok(found.iter().map(|r| ((r.string("lesson_id"), r.string("contact_id")), Tries { latest: r.i64("latest").unwrap_or(0), left: r.i64("tries_left").unwrap_or(0) })).collect())
+}
+
+pub async fn quiz_tries_left(db: &Db, place: &Place, contact_id: &str, lesson_id: &str, quiz: &Value) -> Result<i64, Error> {
+    let tries = quiz_tries(db, place, &[lesson_id.to_owned()], &[contact_id.to_owned()]).await?;
+    Ok(tries.values().next().map_or_else(|| quiz["retakes"].as_i64().unwrap_or(0) + 1, |t| t.left))
+}
+
+async fn finish_lesson(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, lesson: &ObjectRow, outline: &Outline, finished_since: Option<i64>) -> Result<(), Error> {
+    if progress_of(db, place, contact_id, std::slice::from_ref(&outline.course.id)).await?.to_finish(lesson).is_empty() {
+        complete_lesson(ctx, db, place, contact_id, lesson, outline).await?;
+    } else if let Some(since) = finished_since {
+        take_back_completion(ctx, db, place, contact_id, &lesson.id, since).await?;
+    }
+    Ok(())
 }
 
 pub async fn latest_attempt(db: &Db, place: &Place, contact_id: &str, lesson_id: &str) -> Result<Value, Error> {
@@ -219,8 +264,8 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     member_part(db, &place, "courses").await?;
-    let contact_id = member_here(&ctx, db, &place).await?;
-    let OpenedLesson { lesson, course, .. } = open_lesson(&ctx, db, &place, &contact_id, input["lessonId"].as_str().unwrap_or("")).await?;
+    let contact_id = held_member_here(&ctx, db, &place, &[]).await?;
+    let OpenedLesson { lesson, course, outline, .. } = open_lesson(&ctx, db, &place, &contact_id, input["lessonId"].as_str().unwrap_or("")).await?;
     let d = lesson_data(&lesson);
     let answers = input.get("answers");
     let kind = if answers.is_some() { "quiz" } else { "assignment" };
@@ -238,9 +283,9 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if past.iter().any(|a| a.passed == Value::Bool(true)) {
             return Err(invalid("answers", "You passed this quiz already.").into());
         }
-        let allowed = d["quiz"]["retakes"].as_i64().unwrap_or(0) + 1;
-        if past.len() as i64 >= allowed {
-            return Err(forbidden(format!("You have no retakes left on this quiz ({allowed} attempts). Ask the business for another try; the lesson after it stays locked until then."), None).into());
+        let left = quiz_tries_left(db, &place, &contact_id, &lesson.id, &d["quiz"]).await?;
+        if left == 0 {
+            return Err(forbidden(format!("You have no retakes left on this quiz ({} attempts). Ask the business for another try; the lesson after it stays locked until then.", past.len()), None).into());
         }
         let questions = d["quiz"]["questions"].as_array().cloned().unwrap_or_default();
         let right = questions.iter().map(plain_question).filter(|q| answered_right(q, answers.and_then(|a| a.get(&q.id)))).count();
@@ -248,7 +293,7 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let pass = percent as f64 >= d["quiz"]["passPercent"].as_f64().unwrap_or(0.0);
         score = Some(percent);
         passed = Some(pass);
-        retakes_left = Some(if pass { 0 } else { allowed - past.len() as i64 - 1 });
+        retakes_left = Some(if pass { 0 } else { left - 1 });
     }
     let handed = if kind == "quiz" {
         json!({ "answers": answers })
@@ -284,13 +329,21 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if passed == Some(true) {
         event(&ctx, QUIZ_PASSED, Some(("contact", &contact_id)), json!({ "contactId": contact_id, "courseId": course.id, "lessonId": lesson.id, "scorePercent": score }));
         award(&ctx, db, &place, &contact_id, "quiz-passed", &lesson.id, AwardOptions::default()).await?;
+        finish_lesson(&ctx, db, &place, &contact_id, &lesson, &outline, None).await?;
     }
     Ok(attempt_out(&row, retakes_left))
+}
+
+async fn hold_attempt_contact(ctx: &Ctx, db: &Db, place: &Place, id: &str) -> Result<(), Error> {
+    let found = one(db, "SELECT contact_id FROM membership_attempts WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?;
+    held_contacts(ctx, db, place, &[found.ok_or_else(not_found)?.string("contact_id")]).await?;
+    Ok(())
 }
 
 async fn review(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
+    hold_attempt_contact(&ctx, db, &place, input["id"].as_str().unwrap_or("")).await?;
     let sql = format!("SELECT {COLUMNS} FROM membership_attempts WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND kind = 'assignment' FOR UPDATE");
     let before = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(input["id"].as_str().unwrap_or(""))]).await?.map(|r| AttemptRow::from_row(&r));
     let Some(before) = before else { return Err(not_found().into()) };
@@ -306,10 +359,66 @@ async fn review(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let after = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(&before.id), text(status), Param::json(&reviewed), at(ctx.now())]).await?.map(|r| AttemptRow::from_row(&r));
     let Some(after) = after else { return Err(not_found().into()) };
     log_attempt(&ctx, Some(&before), &after);
+    event(&ctx, ASSIGNMENT_REVIEWED, Some((ATTEMPT_LINE, &after.id)), json!({ "approved": approve }));
     if approve {
         event(&ctx, ASSIGNMENT_APPROVED, Some(("contact", &before.contact_id)), json!({ "contactId": before.contact_id, "courseId": before.course_id, "lessonId": before.lesson_id }));
     }
+    let approved_at = before.review_part("at").as_str().filter(|_| !approve && before.status == "approved").and_then(date_parse);
+    if approve || approved_at.is_some() {
+        if let Some(lesson) = find_object(db, &place, "lesson", &before.lesson_id, Find::default()).await? {
+            if let Some(course) = course_of_lesson(db, &place, &lesson).await? {
+                finish_lesson(&ctx, db, &place, &before.contact_id, &lesson, &outline_of(db, &place, course).await?, approved_at).await?;
+            }
+        }
+    }
     Ok(attempt_out(&after, None))
+}
+
+async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let nothing = |skipped: &str| Ok(kept(&ctx, json!({ "sent": false, "skipped": skipped })));
+    let sql = format!("SELECT {COLUMNS} FROM membership_attempts WHERE sub_account_id = $1 AND account_id = $2 AND id = $3");
+    let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(input["recordId"].as_str().unwrap_or(""))]).await?.map(|r| AttemptRow::from_row(&r));
+    let Some(row) = row.filter(|r| r.status == "approved" || r.status == "rejected") else { return nothing("The homework is not reviewed now.") };
+    let Some(lesson) = find_object(db, &place, "lesson", &row.lesson_id, Find::default()).await? else { return nothing("The lesson is gone.") };
+    let comment = row.review_part("comment").as_str().map(|c| format!("\n\n{c}")).unwrap_or_default();
+    let (subject, text) = if row.status == "approved" {
+        ("server.portal.homeworkApprovedSubject", "server.portal.homeworkApproved")
+    } else {
+        ("server.portal.homeworkBackSubject", "server.portal.homeworkBack")
+    };
+    tell_member(&ctx, db, &place, &row.contact_id, |_, language| MemberEmail {
+        purpose: HOMEWORK_PURPOSE,
+        key: format!("homework-{}", input["eventId"].as_str().unwrap_or("")),
+        subject: words::words(language, subject, &[("lesson", &lesson.name)]),
+        text: words::words(language, text, &[("lesson", &lesson.name)]) + &comment,
+        path: format!("/courses/{}/lessons/{}", row.course_id, row.lesson_id),
+        button: "server.portal.homeworkAction",
+    })
+    .await
+}
+
+async fn allow(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    hold_attempt_contact(&ctx, db, &place, input["id"].as_str().unwrap_or("")).await?;
+    let sql = format!("SELECT {COLUMNS} FROM membership_attempts WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND kind = 'quiz' FOR UPDATE");
+    let before = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(input["id"].as_str().unwrap_or(""))]).await?.map(|r| AttemptRow::from_row(&r));
+    let Some(before) = before else { return Err(not_found().into()) };
+    if before.passed == Value::Bool(true) {
+        return Err(invalid("id", "They passed this quiz already.").into());
+    }
+    let quiz = lesson_data(&get_object(db, &place, "lesson", &before.lesson_id, Find::default()).await?)["quiz"].clone();
+    if before.review_part("anotherTry") == Value::Bool(true) {
+        return Ok(kept(&ctx, attempt_out(&before, Some(quiz_tries_left(db, &place, &before.contact_id, &before.lesson_id, &quiz).await?))));
+    }
+    let allowed = json!({ "by": acting_user(&ctx.tenant).unwrap_or_else(|| ctx.tenant.principal.id.clone()), "anotherTry": true, "at": iso(ctx.now()) });
+    let sql = format!("UPDATE membership_attempts SET review = $4::jsonb, updated_at = $5, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING {COLUMNS}");
+    let after = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(&before.id), Param::json(&allowed), at(ctx.now())]).await?.map(|r| AttemptRow::from_row(&r));
+    let Some(after) = after else { return Err(not_found().into()) };
+    log_attempt(&ctx, Some(&before), &after);
+    Ok(attempt_out(&after, Some(quiz_tries_left(db, &place, &after.contact_id, &after.lesson_id, &quiz).await?)))
 }
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -329,6 +438,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let found: Vec<AttemptRow> = rows(db, &sql, &values).await?.iter().map(AttemptRow::from_row).collect();
     let ids: Vec<String> = found.iter().map(|a| a.contact_id.clone()).collect();
     let seen = visible_contacts(&ctx, db, &place, &ids).await?;
+    let quizzes: Vec<String> = found.iter().filter(|a| a.kind == "quiz").map(|a| a.lesson_id.clone()).collect();
+    let tries = quiz_tries(db, &place, &unique(&quizzes), &unique(&ids)).await?;
     let attempts: Vec<Value> = found
         .iter()
         .filter(|a| seen.contains(&a.contact_id))
@@ -338,7 +449,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 None | Some(Value::Null) => fallback,
                 Some(v) => v.clone(),
             };
-            let mut out = attempt_out(a, None);
+            let left = tries.get(&(a.lesson_id.clone(), a.contact_id.clone())).filter(|t| a.kind == "quiz" && t.latest == a.attempt).map(|t| t.left);
+            let mut out = attempt_out(a, left);
             out["courseId"] = json!(a.course_id);
             out["reviewedAt"] = a.review_part("at");
             out["submission"] = json!({
@@ -350,10 +462,6 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         })
         .collect();
     Ok(json!({ "attempts": attempts }))
-}
-
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -384,14 +492,15 @@ pub fn tools() -> Vec<Tool> {
     let submit_tool = record_tool(Tool {
         name: "memberships.assessments.submit",
         title: "Submit a quiz or an assignment",
-        description: "A Member answers a lesson's quiz (marked at once against its key: passed at its pass mark; refused once no retakes are left, saying how to ask for more) or submits its assignment (files and text) for staff to review. Only while the lesson is open to them.",
+        description: "A Member answers a lesson's quiz (marked at once against its key: passed at its pass mark, which completes the lesson; refused once no retakes are left, saying how to ask for more) or submits its assignment (files and text) for staff to review. Only while the lesson is open to them.",
         input: z::object([("lessonId", ID.clone()), ("answers", quiz_answers().optional()), ("fileIds", z::array(ID.clone()).max(10).optional()), ("text", z::string().max(20_000).optional())]),
         output: attempt_out_schema(),
-        tables: vec!["membership_attempts", "membership_points"],
+        tables: vec!["membership_attempts", "membership_points", "membership_progress", "membership_completions", "membership_certificates"],
         action_class: ActionClass::Irreversible,
-        undo: UndoRule::none("An attempt stays counted; staff can allow more retakes."),
+        undo: UndoRule::none("An attempt stays counted; staff can allow another try with memberships.attempts.allow."),
         permission: permission(RoleAction::Create),
         principals: MEMBER.to_vec(),
+        includes: vec!["contacts.get"],
         copy: member_data(),
         examples: vec![json!({ "lessonId": EXAMPLE_ID, "answers": { "q1": 1 } })],
         handler: handler(submit),
@@ -400,21 +509,55 @@ pub fn tools() -> Vec<Tool> {
     let review_tool = record_tool(Tool {
         name: "memberships.assignments.review",
         title: "Review an assignment",
-        description: "Staff approve a Member's submitted assignment (with a comment the Member sees; a lesson waiting on it opens) or send it back. Undo puts it back in review.",
+        description: "Staff approve a Member's submitted assignment (with a comment the Member sees; it completes the lesson, and one waiting on it opens) or send it back, which takes an earlier approval back with the lesson and course it completed. Undo puts it back in review.",
         input: z::object([("id", ID.clone()), ("approve", z::boolean()), ("comment", z::string().max(5000).optional())]),
         output: attempt_out_schema(),
-        tables: vec!["membership_attempts"],
+        tables: vec!["membership_attempts", "membership_points", "membership_progress", "membership_completions", "membership_certificates"],
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::Edit),
+        includes: vec!["contacts.get"],
         copy: member_data(),
         examples: vec![json!({ "id": EXAMPLE_ID, "approve": true, "comment": "Lovely work" })],
         handler: handler(review),
         ..Tool::default()
     });
+    let tell_tool = record_tool(Tool {
+        name: "memberships.assignments.tell",
+        title: "Tell a Member their assignment was reviewed",
+        description: "The platform's own job: once staff approve a Member's assignment or send it back, sends that Member one email saying so, with the comment and a link to the lesson, in its own informational category (portal homework) they can turn off; once per review.",
+        input: event_job_input(),
+        output: z::object([("sent", z::boolean()), ("skipped", z::string().nullable())]),
+        tables: vec!["messages"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("A message sent cannot be taken back."),
+        principals: vec![PrincipalKind::System],
+        permission: permission(RoleAction::View),
+        copy: member_data(),
+        on_events: vec![ASSIGNMENT_REVIEWED],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: [&["conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ASSIGNMENT_REVIEWED, "recordKind": ATTEMPT_LINE, "recordId": EXAMPLE_ID })],
+        handler: handler(tell),
+        ..Tool::default()
+    });
+    let allow_tool = record_tool(Tool {
+        name: "memberships.attempts.allow",
+        title: "Allow another try at a quiz",
+        description: "Staff give one Member one more try at a quiz they did not pass, by the attempt it follows (id); each attempt can be followed by one extra try. Other Members' tries are unchanged. Undo takes the extra try back.",
+        input: z::object([("id", ID.clone())]),
+        output: attempt_out_schema(),
+        tables: vec!["membership_attempts"],
+        action_class: ActionClass::Reversible,
+        permission: permission(RoleAction::Edit),
+        copy: member_data(),
+        examples: vec![json!({ "id": EXAMPLE_ID })],
+        handler: handler(allow),
+        ..Tool::default()
+    });
     let list_tool = record_tool(Tool {
         name: "memberships.attempts.list",
         title: "List quiz attempts and assignments",
-        description: "Members' quiz attempts and submitted assignments, newest first, for staff to review: each with its Member, course and lesson, its score or review, and what was handed in (an assignment's text and files, a quiz's answers). Narrow it by course, lesson, Member, kind or status (submitted: assignments waiting for review). Only Members whose Contact the caller's Role shows them are listed.",
+        description: "Members' quiz attempts and submitted assignments, newest first, for staff to review: each with its Member, course and lesson, its score or review, how many tries they have left at a quiz (retakesLeft, on their latest attempt), and what was handed in (an assignment's text and files, a quiz's answers). Narrow it by course, lesson, Member, kind or status (submitted: assignments waiting for review). Only Members whose Contact the caller's Role shows them are listed.",
         input: z::object([
             ("courseId", ID.clone().optional()),
             ("lessonId", ID.clone().optional()),
@@ -445,5 +588,5 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(list),
         ..Tool::default()
     });
-    vec![update_tool, submit_tool, review_tool, list_tool]
+    vec![update_tool, submit_tool, review_tool, tell_tool, allow_tool, list_tool]
 }

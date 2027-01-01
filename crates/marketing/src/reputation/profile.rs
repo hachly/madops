@@ -280,7 +280,6 @@ async fn business_profile_update(input: Value, ctx: Ctx) -> Result<Value, Error>
 
 pub fn profile_tools() -> Vec<Tool> {
     vec![
-        // business-profile.get
         record_tool(Tool {
             name: "business-profile.get",
             title: "See the business profile",
@@ -295,7 +294,6 @@ pub fn profile_tools() -> Vec<Tool> {
             handler: handler(business_profile_get),
             ..Tool::default()
         }),
-        // business-profile.update
         record_tool(Tool {
             name: "business-profile.update",
             title: "Edit the business profile",

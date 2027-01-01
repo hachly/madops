@@ -1,0 +1,23 @@
+{
+  "url": "/contacts/upsert",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.createOrUpdateContact.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}"
+  },
+  "body": {
+    "email": "{{ifempty(parameters.email, undefined)}}",
+    "phone": "{{ifempty(parameters.phone, undefined)}}",
+    "firstName": "{{ifempty(parameters.firstName, undefined)}}",
+    "lastName": "{{ifempty(parameters.lastName, undefined)}}",
+    "companyName": "{{ifempty(parameters.companyName, undefined)}}",
+    "city": "{{ifempty(parameters.city, undefined)}}",
+    "source": "{{ifempty(parameters.source, undefined)}}",
+    "timeZone": "{{ifempty(parameters.timeZone, undefined)}}",
+    "dateOfBirth": "{{ifempty(parameters.dateOfBirth, undefined)}}",
+    "tags": "{{parameters.tags}}",
+    "fields": "{{if(parameters.fields, toCollection(parameters.fields, 'key', 'value'), undefined)}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

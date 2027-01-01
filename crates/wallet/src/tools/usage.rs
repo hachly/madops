@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use madops_base::context::{ChangeLine, Ctx};
@@ -15,6 +15,7 @@ use madops_base::json::iso_ms;
 use madops_base::record::csv::to_csv;
 use madops_base::record::cursor::{ListAfter, ListPosition, input_key, read_cursor, read_position, write_cursor, write_list_position};
 use madops_base::record::hooks::{KindHooks, register_kind_hooks};
+use madops_base::shared::{micros_of, written_micros};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule};
 use madops_base::z;
@@ -27,12 +28,14 @@ use super::common::{
 };
 use super::shapes::{export_job, id, instant, local_date, money as money_shape, page, page_input, reconciliation_item, usage_event};
 use super::views::{number_value, rebilling_currency};
+use super::words::{item_name, words};
 use crate::close::{Actor, ReversalItem};
 use crate::db::{Fail, Pool, at};
 use crate::deps::Deps;
 use crate::follower::shown_prices;
 use crate::money::M;
 use crate::prices::{REBILL_KINDS, kind_of};
+use madops_base::json::string_of as opt_str;
 
 const REQUEST_COLUMNS: &str = "r.id, r.account_id, r.sub_account_id, r.usage_ids, r.amount::text as amount, r.reason, r.state, r.failure, r.principal_id, r.created_at, r.answered_at";
 const STUCK_MS: i64 = 10 * 60_000;
@@ -66,7 +69,6 @@ pub enum ReversalPass {
 pub async fn apply_reversals(deps: &Deps, on_error: &(dyn Fn(String) + Send + Sync), pass: ReversalPass) -> Result<(), Fail> {
     let pool = migrator(deps)?;
     let due = match pass {
-        // Leave one polling interval for the request to return through the harness.
         #[cfg(feature = "harness")]
         ReversalPass::Follower if deps.poll_only() => " and r.created_at <= now() - interval '250 milliseconds'",
         _ => "",
@@ -130,10 +132,6 @@ struct Filter {
     released: bool,
 }
 
-fn opt_str(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
 async fn usage_filter(deps: &Deps, ctx: &Ctx, input: &Value) -> Result<Filter, Error> {
     let (from, to) = (opt_str(input, "from"), opt_str(input, "to"));
     if let (Some(f), Some(t)) = (&from, &to)
@@ -193,19 +191,20 @@ const MARGIN_SQL: &str = "
   with c as (
     select l.sub_account_id, l.op_id,
            coalesce(sum(case when l.kind = 'credit' then -l.amount else l.amount end) filter (where l.ledger = 'USD'), 0) as charge,
-           coalesce(sum(case when l.kind = 'credit' then -l.amount else l.amount end) filter (where l.ledger <> 'USD'), 0) as client_charge
+           coalesce(sum(case when l.kind = 'credit' then -l.amount else l.amount end) filter (where l.ledger <> 'USD'), 0) as client_charge,
+           bool_or(l.ledger <> 'USD') as rebilled
       from wallet.line l
      where l.sub_account_id = any($2::uuid[]) and l.kind in ('settle', 'charge', 'credit')
      group by l.sub_account_id, l.op_id)
   select u.sub_account_id, to_char(u.happened_at at time zone 'UTC', $5) as period, u.item,
          sum(u.quantity)::text as units, sum(coalesce(c.charge, 0))::text as charge, sum(coalesce(c.client_charge, 0))::text as client_charge,
-         exists (select 1 from wallet.balance_row b where b.kind = 'sub_wallet' and b.account_id = $1 and b.sub_account_id = u.sub_account_id) as rebilled
+         coalesce(c.rebilled, false) as rebilled
     from wallet.usage_event u
     left join c on c.sub_account_id = u.sub_account_id and c.op_id = u.op_id
    where u.account_id = $1 and u.sub_account_id = any($2::uuid[])
      and u.happened_at >= $3::date and u.happened_at < $4::date + 1
-   group by u.sub_account_id, period, u.item
-   order by period, u.sub_account_id, u.item";
+   group by u.sub_account_id, period, u.item, coalesce(c.rebilled, false)
+   order by period, u.sub_account_id, u.item, rebilled";
 
 const SUMMARY_BY: [&str; 3] = ["sub-account", "item", "month"];
 const SUMMARY_MONTHS: i64 = 13;
@@ -353,7 +352,7 @@ async fn rebilling_usage(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Valu
         if wanted.as_deref().is_some_and(|w| w != kind) {
             continue;
         }
-        let key = format!("{}:{}:{kind}", r.sub_account_id, r.period);
+        let key = format!("{}:{}:{kind}:{}", r.sub_account_id, r.period, r.rebilled);
         let row = rows.entry(key).or_insert_with(|| (r.sub_account_id.clone(), r.period.clone(), kind, 0, 0, None));
         row.3 += r.units;
         row.4 += r.charge;
@@ -432,21 +431,29 @@ async fn usage_export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, 
     let client_currency = rebilling_currency(&pool, &ctx.tenant.account_id).await?;
     let found = pool.query(&usage_sql(), &filter_params(&ctx.tenant.account_id, &f)).await?;
     let rows: Vec<Value> = found.iter().map(|r| usage_out(r, ours, client_currency.as_deref())).collect();
-    let header = ["id", "subAccountId", "opId", "item", "direction", "units", "unitsOut", "priceVersion", "outcome", "charge", "clientCharge", "currency", "clientCurrency", "providerRef", "happenedAt"];
+    let named = pool.query("select id, name from sub_accounts where account_id = $1 and id = any($2::uuid[]) and purged_at is null", &[Param::from(ctx.tenant.account_id.as_str()), Param::array(&f.subs)]).await?;
+    let names: HashMap<String, String> = named.iter().map(|r| (text_of(r, "id"), text_of(r, "name"))).collect();
+    let amount = |money: &Value| money["currency"].as_str().map_or(Value::Null, |currency| json!(written_micros(micros_of(&money["amountMicros"]) as i64, currency)));
+    let header = [
+        "id", "subAccountId", "subAccount", "opId", "item", "itemName", "direction", "units", "unitsOut", "priceVersion", "outcome", "charge", "clientCharge", "currency", "clientCurrency", "providerRef",
+        "happenedAt",
+    ];
     let mut lines: Vec<Vec<Value>> = vec![header.iter().map(|h| json!(h)).collect()];
     for u in &rows {
         lines.push(vec![
             u["id"].clone(),
             u["subAccountId"].clone(),
+            json!(names.get(u["subAccountId"].as_str().unwrap_or_default()).map_or(words("wallet.spend.removed"), String::as_str)),
             u["opId"].clone(),
             u["item"].clone(),
+            json!(item_name(u["item"].as_str().unwrap_or_default())),
             u["direction"].clone(),
             u["units"].clone(),
             u["unitsOut"].clone(),
             u["priceVersion"].clone(),
             u["outcome"].clone(),
-            u["charge"]["amountMicros"].clone(),
-            u["clientCharge"]["amountMicros"].clone(),
+            amount(&u["charge"]),
+            amount(&u["clientCharge"]),
             u["charge"]["currency"].clone(),
             u["clientCharge"]["currency"].clone(),
             u["providerRef"].clone(),
@@ -595,7 +602,7 @@ async fn reconciliation_list(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<
                 "id": derived_id(&["wallet-reconciliation", &provider, &provider_ref]),
                 "day": text_of(o, "day"),
                 "provider": provider,
-                "kind": if text_of(o, "reason") == "unattributed" { "unattributed" } else { "missing" },
+                "kind": match text_of(o, "reason").as_str() { "unattributed" => "unattributed", "never priced" => "never-priced", _ => "missing" },
                 "usageId": o.str("usage_id"),
                 "providerRef": provider_ref,
                 "amount": money_text(&o.str("amount").unwrap_or_else(|| "0".into()), USD),
@@ -713,7 +720,7 @@ pub fn usage_tools(deps: &Arc<Deps>) -> Vec<Tool> {
         Tool {
             name: "wallet.usage.summary",
             title: "Sum usage and charges",
-            description: "Sums usage and its charges over a range of UTC days (13 months at most), by Sub-account, by kind of usage (texts, calls, email, ai, numbers, other) or by month (YYYY-MM): units, our charge (Account staff only) and the client's charge when rebilled. Use it to see where spend goes; use wallet.usage.list for the events themselves.",
+            description: "Sums usage and its charges over a range of UTC days (13 months at most), by Sub-account, by kind of usage (texts, calls, email, ai, numbers, registrations, other) or by month (YYYY-MM): units, our charge (Account staff only) and the client's charge when rebilled. Use it to see where spend goes; use wallet.usage.list for the events themselves.",
             input: z::object([("from", local_date()), ("to", local_date()), ("subAccountId", id().optional()), ("by", z::enumeration(&SUMMARY_BY))]),
             output: z::object([
                 ("by", z::enumeration(&SUMMARY_BY)),
@@ -736,7 +743,7 @@ pub fn usage_tools(deps: &Arc<Deps>) -> Vec<Tool> {
         Tool {
             name: "wallet.rebilling.usage",
             title: "Sum usage for the rebilling margin",
-            description: "Usage per Sub-account in reach, UTC day or month and kind of usage (texts, calls, email, AI, numbers): units, what it cost the Account at our prices and what the client was charged at the Account's prices (null when the Sub-account is not rebilled), from the usage events and the ledger. Nested in rebilling.report only.",
+            description: "Usage per Sub-account in reach, UTC day or month and kind of usage (texts, calls, email, AI, numbers, registrations): units, what it cost the Account at our prices and what the client was charged at the Account's prices (null for usage it was not charged for, which is a row of its own), from the usage events and the ledger. Nested in rebilling.report only.",
             input: z::object([
                 ("from", local_date()),
                 ("to", local_date()),
@@ -770,7 +777,7 @@ pub fn usage_tools(deps: &Arc<Deps>) -> Vec<Tool> {
         Tool {
             name: "wallet.usage.export",
             title: "Export usage and charges",
-            description: "Exports usage events and their charges as a CSV, with wallet.usage.list's filters and rules (every match, not one page), released included: the file comes back in the answer (fileName, csv) for the person who asked, at Account scope and in a Sub-account alike. Every export is a disclosure, so an internal agent waits for a person's approval.",
+            description: "Exports usage events and their charges as a CSV, with wallet.usage.list's filters and rules (every match, not one page), released included: the file comes back in the answer (fileName, csv) for the person who asked, at Account scope and in a Sub-account alike. charge and clientCharge are exact decimals in the currency beside them, and each row names its Sub-account (subAccount) and item (itemName). Every export is a disclosure, so an internal agent waits for a person's approval.",
             input: z::object([
                 ("subAccountId", id().optional()),
                 ("item", z::string().optional()),

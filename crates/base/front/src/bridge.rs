@@ -102,6 +102,7 @@ impl FromBridge for AgentGrant {
             expires_at: ms_of(&v["expiresAt"]),
             revoked: flag(v, "revoked"),
             spending_left_micros: v.get("spendingLeftMicros").and_then(Value::as_f64).map(|n| n as i64),
+            acts_at_once: flag(v, "actsAtOnce"),
         }
     }
 }

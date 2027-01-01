@@ -7,16 +7,17 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use madops_base_core::db::Db;
 use madops_base_core::error::Error;
-use madops_base_core::ids::is_uuid;
+use madops_base_core::ids::{is_uuid, new_id};
 use madops_base_core::json::stringify;
 use madops_base_core::params;
 use madops_base_core::permission::RoleRef;
 use madops_base_core::seams::Seams;
 use madops_base_core::tenant::PrincipalKind;
+use madops_base_core::visibility::PublishedLimits;
 use madops_base_roles::is_built_in_role;
 use madops_base_schema as z;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(deserializer).map(Some)
@@ -38,23 +39,6 @@ pub fn step_control() -> z::Schema {
         ("end", z::literal(true).optional()),
         ("goto", step_id().optional()),
     ])
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepSkipped {
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepControl {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skipped: Option<StepSkipped>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goto: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +68,8 @@ pub struct AgentGrantInput {
     pub tools: AgentTools,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub spending_cap_micros: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acts_at_once: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -204,12 +190,18 @@ pub async fn unpublish_workflow(db: &Db, workflow_id: &str) -> Result<bool, Erro
     Ok(rows.first().and_then(|row| row.bool("ok")) == Some(true))
 }
 
+pub async fn put_back_workflow_version(db: &Db, workflow_id: &str, version: i64, type_: &str, limits: &PublishedLimits) -> Result<(), Error> {
+    db.query("SELECT engine.put_back_version($1, $2, $3, $4, $5::text::jsonb)", params![workflow_id, new_id(), version.to_string(), type_, json!(limits).to_string()]).await?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeptPublisher {
     pub publisher_role: RoleRef,
     pub publisher_user_id: Option<String>,
     pub publisher_grant: Option<PublisherGrant>,
+    pub publisher_tools: Option<Vec<String>>,
 }
 
 fn role_ref(value: &Value) -> Result<RoleRef, Error> {
@@ -245,5 +237,6 @@ pub async fn kept_publisher(db: &Db, workflow_id: &str) -> Result<Option<KeptPub
         .await?;
     let Some(row) = rows.first() else { return Ok(None) };
     let role = row.value("publisher_role");
-    Ok(Some(KeptPublisher { publisher_role: role_ref(&role)?, publisher_user_id: row.str("publisher_user_id"), publisher_grant: publisher_grant_of(&role)? }))
+    let publisher_tools = role["grant"]["tools"].as_array().map(|tools| tools.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    Ok(Some(KeptPublisher { publisher_role: role_ref(&role)?, publisher_user_id: row.str("publisher_user_id"), publisher_grant: publisher_grant_of(&role)?, publisher_tools }))
 }

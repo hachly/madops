@@ -123,7 +123,7 @@ function Analytics({ subAccountId }: { subAccountId: string }) {
               <TableBody>
                 {r.byDay.map((row) => (
                   <TableRow key={row.day}>
-                    <TableCell className="font-mono">{format.date(new Date(`${row.day}T12:00:00Z`))}</TableCell>
+                    <TableCell className="font-mono">{format.calendarDate(new Date(`${row.day}T12:00:00Z`))}</TableCell>
                     <TableCell className="text-end font-mono">{format.number(row.waits)}</TableCell>
                     <TableCell className="text-end font-mono">{format.number(row.answered)}</TableCell>
                     <TableCell className="text-end font-mono">{duration(row.medianSeconds)}</TableCell>

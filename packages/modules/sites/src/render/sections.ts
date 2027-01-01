@@ -37,20 +37,29 @@ export interface SectionLinks {
   annotate?: boolean | undefined;
   href: (value: unknown) => string | undefined;
   image: (value: unknown) => string | undefined;
+  canvas?: boolean | undefined;
+  cart?: boolean | undefined;
 }
 
 const str = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 const items = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter((v): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)) : []);
 const toneOf = (value: unknown, fallback: (typeof TONES)[number]) => ((TONES as readonly string[]).includes(str(value)) ? str(value) : fallback);
 
-function icon(name: string, key?: string | number): ReactNode {
-  const d = ICONS[name] ?? ICONS['check'] ?? '';
+const CART = 'M6 8h12l1 12H5zM9 8V7a3 3 0 0 1 6 0v1';
+
+function icon(name: string, key?: string | number, d = ICONS[name] ?? ICONS['check'] ?? ''): ReactNode {
   return h('svg', { key, viewBox: '0 0 24 24', 'aria-hidden': 'true', className: 'ps-icon', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('path', { d }));
 }
 
 function field(links: SectionLinks, name: string): Record<string, string> {
   return links.annotate ? { 'data-ps-field': name } : {};
 }
+
+export function hole(words: string, className: string, attrs: Record<string, unknown> = {}): ReactNode {
+  return h('div', { ...attrs, className: `ps-hole ${className}` }, words);
+}
+
+const missing = (links: SectionLinks, value: unknown) => links.canvas === true && value === '';
 
 function paragraphs(text: string, className: string, links: SectionLinks, name: string): ReactNode[] {
   return text
@@ -107,13 +116,15 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           h('a', { className: 'ps-brand', href: '/' }, logo ? h('img', { ...field(links, 'logo'), src: logo, alt: name || 'Home' }) : null, logo && name === '' ? null : h('span', field(links, 'name'), name)),
           nav.length ? h('nav', { className: 'ps-nav', 'aria-label': 'Menu' }, ...nav) : null,
           button(links, p['buttonText'], p['buttonHref']),
+          links.cart ? h('button', { type: 'button', className: 'ps-cart-open', 'aria-label': 'Cart' }, icon('cart', undefined, CART), h('span', { className: 'ps-cart-count', hidden: true })) : null,
           nav.length ? h('details', { className: 'ps-burger' }, h('summary', { 'aria-label': 'Menu' }, h('span', { 'aria-hidden': true }, '\u2630')), h('nav', { className: 'ps-burger-nav', 'aria-label': 'Menu' }, ...nav)) : null,
         ),
       );
     }
     case 'hero': {
       const img = links.image(p['image']);
-      const layout = ['split', 'centered', 'cover'].includes(str(p['layout'])) ? str(p['layout']) : img || kids.length ? 'split' : 'centered';
+      const empty = !kids.length && missing(links, p['image']);
+      const layout = ['split', 'centered', 'cover'].includes(str(p['layout'])) ? str(p['layout']) : img || empty || kids.length ? 'split' : 'centered';
       const copy = h(
         'div',
         { className: 'ps-hero-copy' },
@@ -131,7 +142,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           h('div', { className: 'ps-in' }, copy),
         );
       }
-      const side = layout === 'split' ? (kids.length ? h('div', { className: 'ps-hero-slot ps-card' }, ...kids) : img ? h('img', { className: 'ps-hero-img ps-part-image', ...field(links, 'image'), src: img, alt: str(p['imageAlt']) }) : null) : null;
+      const side = layout === 'split' ? (kids.length ? h('div', { className: 'ps-hero-slot ps-card' }, ...kids) : img ? h('img', { className: 'ps-hero-img ps-part-image', ...field(links, 'image'), src: img, alt: str(p['imageAlt']) }) : empty ? hole('Add a picture', 'ps-hero-img ps-part-image', field(links, 'image')) : null) : null;
       return wrap('section', toneOf(p['tone'], 'light'), [h('div', { className: layout === 'split' && side ? 'ps-hero-grid' : 'ps-hero-solo' }, copy, side)]);
     }
     case 'features': {
@@ -159,7 +170,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
         bullets.length ? h('ul', { className: 'ps-checks' }, ...bullets) : null,
         h('div', { className: 'ps-actions' }, button(links, p['buttonText'], p['buttonHref'])),
       );
-      const picture = img ? h('img', { className: 'ps-row-img ps-part-image', ...field(links, 'image'), src: img, alt: str(p['imageAlt']) }) : null;
+      const picture = img ? h('img', { className: 'ps-row-img ps-part-image', ...field(links, 'image'), src: img, alt: str(p['imageAlt']) }) : missing(links, p['image']) ? hole('Add a picture', 'ps-row-img ps-part-image', field(links, 'image')) : null;
       return wrap('section', toneOf(p['tone'], 'light'), [h('div', { className: `ps-row${str(p['side']) === 'left' ? ' ps-row-flip' : ''}${picture ? '' : ' ps-row-solo'}` }, copy, picture)]);
     }
     case 'testimonials': {
@@ -172,7 +183,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           h(
             'figcaption',
             null,
-            avatar ? h('img', { ...field(links, `items/${i}/avatar`), src: avatar, alt: '' }) : h('span', { className: 'ps-initial', 'aria-hidden': 'true' }, str(item['name']).charAt(0) || '·'),
+            avatar ? h('img', { ...field(links, `items/${i}/avatar`), src: avatar, alt: '' }) : h('span', { className: 'ps-initial', 'aria-hidden': 'true', ...(missing(links, item['avatar']) ? field(links, `items/${i}/avatar`) : {}) }, str(item['name']).charAt(0) || '·'),
             h('span', null, h('strong', field(links, `items/${i}/name`), str(item['name'])), str(item['role']) ? h('small', field(links, `items/${i}/role`), str(item['role'])) : null),
           ),
         );
@@ -186,7 +197,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
     case 'logos': {
       const logos = items(p['items']).map((item, i) => {
         const src = links.image(item['src']);
-        return h('div', { key: i, className: 'ps-logo' }, src ? h('img', { ...field(links, `items/${i}/src`), src, alt: str(item['name']) }) : h('span', field(links, `items/${i}/name`), str(item['name'])));
+        return h('div', { key: i, className: 'ps-logo' }, src ? h('img', { ...field(links, `items/${i}/src`), src, alt: str(item['name']) }) : missing(links, item['src']) ? hole(str(item['name']) || 'Add a logo', '', field(links, `items/${i}/src`)) : h('span', field(links, `items/${i}/name`), str(item['name'])));
       });
       return wrap('section', toneOf(p['tone'], 'light'), [str(p['title']) ? h('p', { className: 'ps-logos-title', ...field(links, 'title') }, str(p['title'])) : null, h('div', { className: 'ps-logos' }, ...logos)], 'ps-slim');
     }
@@ -199,6 +210,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
       return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('div', { className: 'ps-faq-list' }, ...qa)]);
     }
     case 'pricing': {
+      const several = items(p['plans']).length > 1;
       const plans = items(p['plans']).map((plan, i) => {
         const featured = str(plan['badge']) !== '';
         const features = str(plan['features'])
@@ -213,7 +225,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           h('p', { className: 'ps-price' }, h('strong', field(links, `plans/${i}/price`), str(plan['price'])), str(plan['period']) ? h('span', field(links, `plans/${i}/period`), ` ${str(plan['period'])}`) : null),
           str(plan['description']) ? h('p', { className: 'ps-muted', ...field(links, `plans/${i}/description`) }, str(plan['description'])) : null,
           features.length ? h('ul', { className: 'ps-checks' }, ...features.map((f, n) => h('li', { key: n }, icon('check'), h('span', field(links, `plans/${i}/features`), f)))) : null,
-          button(links, plan['buttonText'], plan['buttonHref'], !featured, undefined, 'button', `plans/${i}/buttonText`),
+          button(links, plan['buttonText'], plan['buttonHref'], !featured && several, undefined, 'button', `plans/${i}/buttonText`),
         );
       });
       return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('div', { className: `ps-grid ps-cols-${Math.min(3, Math.max(1, plans.length))}` }, ...plans)]);
@@ -234,9 +246,9 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           { className: 'ps-cta-box ps-center' },
           heading(2, str(p['title']), 'ps-h2', links, 'title'),
           ...paragraphs(str(p['text']), 'ps-lead', links, 'text'),
+          kids.length ? h('div', { className: 'ps-hero-slot' }, ...kids) : null,
           h('div', { className: 'ps-actions' }, button(links, p['buttonText'], p['buttonHref'])),
           str(p['note']) ? h('p', { className: 'ps-note', ...field(links, 'note') }, str(p['note'])) : null,
-          kids.length ? h('div', { className: 'ps-hero-slot' }, ...kids) : null,
         ),
       ]);
     case 'footer': {
@@ -287,6 +299,7 @@ export const SECTIONS_CSS = `
 .ps-btn:hover{transform:translateY(-1px)}
 .ps-btn-ghost{background:transparent;color:inherit;box-shadow:inset 0 0 0 1.5px color-mix(in srgb,currentColor 35%,transparent)}
 .ps-tone-brand .ps-btn:not(.ps-btn-ghost){background:var(--colour-button-text);color:var(--colour-primary)}
+.ps-tone-dark .ps-btn:not(.ps-btn-ghost){box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.32)}
 .ps-card{background:var(--colour-background);color:var(--colour-text);border:1px solid color-mix(in srgb,var(--colour-text) 9%,transparent);border-radius:18px;padding:28px;box-shadow:0 1px 2px rgba(15,23,42,.04),0 12px 32px -20px rgba(15,23,42,.18)}
 .ps-icon{width:22px;height:22px;flex:none}
 .ps-icon-tile{display:inline-flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:13px;background:color-mix(in srgb,var(--colour-primary) 12%,transparent);color:var(--colour-primary);margin-bottom:18px}
@@ -295,7 +308,7 @@ export const SECTIONS_CSS = `
 @media (min-width:960px){.ps-cols-3{grid-template-columns:repeat(3,1fr)}.ps-cols-4{grid-template-columns:repeat(4,1fr)}}
 .ps-b-header{padding:14px 20px;background:var(--colour-background);border-bottom:1px solid color-mix(in srgb,var(--colour-text) 8%,transparent);position:sticky;top:0;z-index:20}
 .ps-b-header>.ps-in{display:flex;align-items:center;gap:24px}
-.ps-brand{display:flex;align-items:center;gap:10px;font-weight:750;font-size:1.15rem;color:inherit;text-decoration:none;margin-right:auto}
+.ps-brand{display:flex;align-items:center;gap:10px;font-weight:750;font-size:1.15rem;color:inherit;text-decoration:none;margin-inline-end:auto}
 .ps-brand img{height:36px;width:auto}
 .ps-nav{display:none;gap:26px}.ps-nav a{color:inherit;text-decoration:none;opacity:.8;font-weight:500}.ps-nav a:hover{opacity:1}
 @media (min-width:900px){.ps-nav{display:flex}}
@@ -305,6 +318,9 @@ export const SECTIONS_CSS = `
 @media (min-width:900px){.ps-burger{display:none}}
 @media (max-width:479px){.ps-b-header>.ps-in{gap:12px}.ps-b-header .ps-btn{padding:10px 14px;font-size:.9rem}}
 .ps-b-header .ps-btn{min-height:44px;padding:10px 20px;font-size:.95rem}
+.ps-cart-open{position:relative;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:0;border-radius:10px;background:none;color:inherit;cursor:pointer}.ps-cart-open:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.ps-cart-count{position:absolute;top:3px;inset-inline-end:1px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--colour-primary);color:var(--colour-button-text);font-size:.72rem;line-height:18px;font-weight:700;text-align:center}.ps-cart-count[hidden]{display:none}
+.ps-cart-open+.ps-burger{margin-inline-start:-16px}
 .ps-hero-grid{display:grid;gap:44px;align-items:center}
 @media (min-width:900px){.ps-hero-grid{grid-template-columns:1.05fr .95fr;gap:64px}}
 .ps-hero-solo{max-width:820px;margin:0 auto;text-align:center}
@@ -312,10 +328,12 @@ export const SECTIONS_CSS = `
 .ps-hero-img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:22px;box-shadow:0 40px 80px -36px rgba(15,23,42,.45)}
 .ps-hero-slot{margin-top:28px}.ps-hero-grid .ps-hero-slot{margin-top:0}
 .ps-hero-slot iframe{display:block;width:100%;border:0}
+.ps-hero-slot.ps-card:has(>.ps-video){padding:0;border:0;overflow:hidden}
 .ps-hero-cover{background-size:cover;background-position:center;min-height:min(82vh,760px);display:flex;align-items:center}
 .ps-hero-cover>.ps-in{width:100%}.ps-hero-cover .ps-hero-copy{max-width:720px}
 .ps-row{display:grid;gap:40px;align-items:center}
-@media (min-width:900px){.ps-row{grid-template-columns:1fr 1fr;gap:72px}.ps-row-flip .ps-row-img{order:-1}.ps-row-solo{grid-template-columns:1fr;max-width:760px}}
+@media (min-width:900px){.ps-row{grid-template-columns:1fr 1fr;gap:72px}.ps-row-flip .ps-row-img{order:-1}.ps-row-solo{grid-template-columns:1fr}.ps-row-solo .ps-row-copy:has(.ps-checks){display:grid;grid-template-columns:1fr 1fr;column-gap:72px}.ps-row-solo .ps-row-copy>*{grid-column:1}.ps-row-solo .ps-row-copy>.ps-eyebrow{justify-self:start}.ps-row-solo .ps-row-copy>.ps-checks{grid-column:2;grid-row:1/span 9;align-content:center;margin:0}}
+.ps-row-solo .ps-row-copy:not(:has(.ps-checks)){max-width:720px;margin:0 auto;text-align:center}
 .ps-row-img{width:100%;aspect-ratio:5/4;object-fit:cover;border-radius:22px;box-shadow:0 30px 60px -32px rgba(15,23,42,.4)}
 .ps-checks{list-style:none;padding:0;margin:20px 0 0;display:grid;gap:12px}
 .ps-checks li{display:flex;gap:12px;align-items:flex-start;line-height:1.5}
@@ -345,13 +363,14 @@ export const SECTIONS_CSS = `
 .ps-qa summary::-webkit-details-marker{display:none}
 .ps-qa summary::after{content:"+";font-size:1.5rem;line-height:1;color:var(--colour-primary)}
 .ps-qa[open] summary::after{content:"−"}.ps-qa p{margin-top:12px}
+.ps-cols-1{max-width:480px;margin-left:auto;margin-right:auto}
 .ps-plan{display:flex;flex-direction:column;gap:6px;position:relative}
 .ps-plan .ps-btn{margin-top:auto}.ps-plan .ps-checks{margin-bottom:24px}
 .ps-plan-featured{border:2px solid var(--colour-primary);box-shadow:0 30px 60px -30px color-mix(in srgb,var(--colour-primary) 60%,transparent)}
-.ps-badge{position:absolute;top:-13px;left:24px;background:var(--colour-primary);color:var(--colour-button-text);font-size:.8rem;font-weight:700;padding:4px 12px;border-radius:999px}
+.ps-badge{position:absolute;top:-13px;inset-inline-start:24px;background:var(--colour-primary);color:var(--colour-button-text);font-size:.8rem;font-weight:700;padding:4px 12px;border-radius:999px}
 .ps-price{margin:4px 0 8px}.ps-price strong{font-size:2.4rem;letter-spacing:-.02em}.ps-price span{opacity:.65}
-.ps-b-guarantee{display:flex;flex-direction:column;gap:20px;align-items:flex-start;max-width:860px;margin:0 auto}
-@media (min-width:700px){.ps-b-guarantee{flex-direction:row;align-items:center;gap:32px}}
+.ps-guarantee{display:flex;flex-direction:column;gap:20px;align-items:flex-start;max-width:860px;margin:0 auto}
+@media (min-width:700px){.ps-guarantee{flex-direction:row;align-items:center;gap:32px}}
 .ps-seal{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:112px;height:112px;border-radius:50%;background:color-mix(in srgb,var(--colour-primary) 12%,transparent);color:var(--colour-primary);font-weight:700;font-size:.85rem;text-align:center;padding:12px}
 .ps-seal .ps-icon{width:34px;height:34px}
 .ps-cta-box{max-width:760px}

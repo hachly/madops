@@ -6,5 +6,4 @@ export type { AdDay, AdDelivery, AdLevel, AdNetwork, AdRules, AdSpec, NetworkAdS
 export { webFeeds } from './feeds.ts';
 export { liveSocial, socialAvailabilityFromEnv, type LiveSocialOptions } from './networks/index.ts';
 export { accountReferences, referenceHolders } from './networks/provider.ts';
-export { metaAds } from './networks/meta-ads.ts';
 export { SOCIAL_SEND_SEAM, relaySocialNetwork, relaySocialSend, socialNetworkName, socialSeam } from './networks/relay.ts';

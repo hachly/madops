@@ -2,37 +2,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock};
 
 use madops_base::context::{BusinessEventInput, ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
+use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, same_value};
+use madops_base::kit::hide_secrets_in;
 use madops_base::record::attachments::linked_records;
+use madops_base::record::fields::hidden_keys;
 use madops_base::record::asked::unseen_ids;
 use madops_base::record::hooks::RecordMerge;
 use madops_base::record::kinds::standard_values;
-use madops_base::record::merge::{MergeSpot, fill_merge_fields};
-use madops_base::record::merge_fields::contact_merge_text;
+use madops_base::record::merge::{MergeSpot, Whole, fill_blank, fill_whole_sentences, merge_fields_in};
+use madops_base::record::merge_fields::{MergeLookup, contact_merge_text, custom_values_for};
 use madops_base::record::state::{Taken, assignment_visibility, lock_records, take_again, take_records, trashed_among};
-use madops_base::record::{Place, json_object, not_found, one, rows, text};
+use madops_base::record::{Place, confirmed_addresses, json_object, may_do, not_found, one, rows, text, unconfirmed_addresses};
 use madops_base::seams::engine::{ScheduledEventInput, cancel_events, schedule_event};
+use madops_base::shared::HIDDEN_ADDRESS;
 use madops_base::shared::html::escape_html;
 use madops_base::shared::phone::contact_zone;
+use madops_base::shared::text_segments::text_segments;
 use madops_base::shared::wall_clock::{OpenHours, shut_until};
+use madops_base::shared::words::{counted, words};
 use madops_base::tenant::PrincipalKind;
+use madops_base::tool::RoleAction;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::availability::{Occurrence, OccurrenceRead, OccurrenceSource, SeriesException, SeriesRule, occurrences_read};
+use crate::availability::{handed_over, Occurrence, OccurrenceRead, OccurrenceSource, SeriesException, SeriesRule, ms_of, occurrences_read};
 use crate::schemas::BOOKING_SOURCES;
-use crate::time::{MINUTE, spoken_for};
+use crate::sight::hidden_calendars;
+use crate::store::kinds;
+use crate::time::{DAY, MINUTE, spoken_for};
+use crate::tools::bookings::{OUTCOME_STATUSES, no_payment};
+use crate::tools::waitlist::follow_booking;
 
 pub const BOOKING_KIND: &str = "booking";
 
-const NOTICES_KEPT: usize = 10;
+const NOTICES_KEPT: usize = 50;
 
 pub const NOTICE_FRESH_MS: i64 = 6 * 3_600_000;
 
@@ -46,7 +57,7 @@ pub fn tells_changes(cal: &Value, kind: &str) -> bool {
 
 pub fn tells_contact(cal: &Value, kind: &str) -> bool {
     let own = if kind == "moved" { cal.get("rescheduleMessages") } else { cal.get("cancellationMessages") };
-    has_items(cal.get("confirmations")) || has_items(own)
+    has_items(own.filter(|own| own.is_array()).or(cal.get("confirmations")))
 }
 
 pub fn with_notices(notices: &Value, added: Vec<Value>, now: i64) -> Vec<Value> {
@@ -101,8 +112,10 @@ pub struct BookingRow {
     pub public_token: Option<String>,
     pub source: Option<String>,
     pub reschedules: Option<i64>,
+    pub moved_at: Value,
     pub title: Option<String>,
     pub booked_as: Value,
+    pub booked_for: Option<String>,
     pub opportunity_id: Option<String>,
     pub occurrence_facts: bool,
     pub notices: Value,
@@ -116,6 +129,26 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 impl BookingRow {
+    pub fn send_to(&self) -> Option<&str> {
+        self.booked_as.get("sendTo").and_then(Value::as_str)
+    }
+
+    fn says_typed(&self) -> bool {
+        self.booked_as.get("typedPhone").is_some()
+    }
+
+    pub fn typed_on_page(&self) -> bool {
+        matches!(self.source.as_deref(), Some("booking-page" | "embed")) && self.says_typed()
+    }
+
+    pub fn text_to(&self) -> Option<&str> {
+        self.booked_as.get("phone").and_then(Value::as_str).filter(|_| self.says_typed())
+    }
+
+    pub fn greeted(&self) -> Option<&str> {
+        self.send_to().or(self.text_to()).and_then(|_| self.booked_as.get("firstName")).and_then(Value::as_str)
+    }
+
     pub fn from_row(row: &Row) -> Self {
         let recurrence_raw = row.value("recurrence");
         let exceptions_raw = row.value("exceptions");
@@ -153,8 +186,10 @@ impl BookingRow {
             public_token: row.str("public_token"),
             source: row.str("source"),
             reschedules: row.i64("reschedules"),
+            moved_at: row.value("moved_at"),
             title: row.str("title"),
             booked_as: row.value("booked_as"),
+            booked_for: row.str("booked_for"),
             opportunity_id: None,
             occurrence_facts: row.bool("occurrence_facts").unwrap_or(false),
             notices: row.value("notices"),
@@ -185,16 +220,32 @@ impl BookingRow {
         self.exceptions_raw = raw;
     }
 
+    pub fn count_move(&mut self, now: i64) {
+        let count = self.reschedules.unwrap_or(0) + 1;
+        self.moved_at = moved_again(&self.moved_at, count, now);
+        self.reschedules = Some(count);
+    }
+
     pub fn reminder_list(&self) -> Vec<Value> {
         self.reminders.as_array().cloned().unwrap_or_default()
     }
 }
 
+pub fn moved_again(times: &Value, count: i64, now: i64) -> Value {
+    let mut all = times.as_array().cloned().unwrap_or_default();
+    all.resize(usize::try_from(count - 1).unwrap_or(0), Value::Null);
+    all.push(Value::String(iso_ms(now)));
+    Value::Array(all)
+}
+
 pub const BOOKING_COLUMNS: &str = "id, calendar_id, contact_id, status, start_at, end_at, time_zone, seats, guests, user_ids, resource_ids, buffer_before,
   buffer_after, recurrence, exceptions, series_end_at, hold_expires_at, payment, location, lines, total, reminders, answers, imported,
-  outside_event_id, visit_id, link_id, public_token, created_at, cancelled_at, made_by_agent, source, reschedules, title, occurrence_facts, notices, erased_at, booked_as";
+  outside_event_id, visit_id, link_id, public_token, created_at, cancelled_at, made_by_agent, source, reschedules, moved_at, title, occurrence_facts, notices, erased_at, booked_as, booked_for";
 
 pub const FACTS_PER_OCCURRENCE: &str = "occurrence_facts = (recurrence IS NOT NULL)";
+
+pub const DAYS_WAIT: &str = r#"(moved_at IS NULL AND (status = 'cancelled' OR reschedules > 0
+  OR exceptions @? '$[*] ? (@.state == "cancelled" || @.state == "moved" || @.reschedules > 0)'))"#;
 
 fn placed_by(exceptions: &str) -> String {
     format!(
@@ -271,10 +322,38 @@ pub async fn refuse_erased(db: &Db, place: &Place, id: &str) -> Result<(), Error
     Ok(())
 }
 
+async fn booked_on(ctx: &Ctx, db: &Db, place: &Place, found: &[BookingRow]) -> Result<HashSet<String>, Error> {
+    let Some(me) = &ctx.visibility.viewer_id else { return Ok(HashSet::new()) };
+    let mut mine: HashSet<String> = found.iter().filter(|b| b.user_ids.contains(me)).map(|b| b.id.clone()).collect();
+    if let Some(from) = found.iter().filter(|b| b.recurrence.is_some() && !mine.contains(&b.id)).map(|b| b.start_at).min() {
+        let handed: HashSet<(String, i64)> = handed_over(db, place, from, ctx.now() + 3660 * DAY).await?.into_iter().filter(|(_, users)| users.contains(me)).map(|(class, _)| class).collect();
+        for b in found.iter().filter(|b| b.recurrence.is_some() && handed.iter().any(|(calendar, _)| *calendar == b.calendar_id)) {
+            if occurrences_read(&b.occurrence_source(), None)?.iter().any(|o| handed.contains(&(b.calendar_id.clone(), o.start))) {
+                mine.insert(b.id.clone());
+            }
+        }
+    }
+    Ok(mine)
+}
+
 pub async fn visible_only(ctx: &Ctx, db: &Db, place: &Place, found: Vec<BookingRow>) -> Result<Vec<BookingRow>, Error> {
     let ids: Vec<String> = found.iter().map(|b| b.contact_id.clone()).collect();
     let contacts = assignment_visibility(ctx, db, place, &ids).await?;
-    Ok(found.into_iter().filter(|b| contacts.get(&b.contact_id).copied().unwrap_or(false)).collect())
+    let hidden = if found.is_empty() { Vec::new() } else { hidden_calendars(ctx, db, place).await? };
+    let unseen = |b: &BookingRow| !contacts.get(&b.contact_id).copied().unwrap_or(false) || hidden.contains(&b.calendar_id);
+    let mine = if found.iter().any(unseen) { booked_on(ctx, db, place, &found).await? } else { HashSet::new() };
+    Ok(found.into_iter().filter(|b| !unseen(b) || mine.contains(&b.id)).collect())
+}
+
+pub async fn booked_contacts(ctx: &Ctx, db: &Db, place: &Place, found: &[BookingRow]) -> Result<HashMap<String, Value>, Error> {
+    let ids: Vec<String> = found.iter().map(|b| b.contact_id.clone()).collect();
+    let open = if may_do(ctx, place, "contacts", RoleAction::View).await? { assignment_visibility(ctx, db, place, &ids).await? } else { Default::default() };
+    let mine = booked_on(ctx, db, place, found).await?;
+    let hidden = hidden_keys(&[], &ctx.visibility);
+    let fields: Vec<String> = ["firstName", "lastName", "email", "phone"].into_iter().filter(|key| !hidden.contains(*key)).map(str::to_owned).collect();
+    let shown: Vec<&BookingRow> = found.iter().filter(|b| mine.contains(&b.id) || open.get(&b.contact_id) == Some(&true)).collect();
+    let values = standard_values(db, place, "contact", &shown.iter().map(|b| b.contact_id.clone()).collect::<Vec<_>>(), &fields, true).await?;
+    Ok(shown.into_iter().filter_map(|b| Some((b.id.clone(), Value::Object(values.get(&b.contact_id)?.clone())))).collect())
 }
 
 pub async fn bookings_taken(db: &Db, place: &Place, id: &str, visit: bool) -> Result<Vec<(String, String)>, Error> {
@@ -289,6 +368,10 @@ pub async fn bookings_taken(db: &Db, place: &Place, id: &str, visit: bool) -> Re
 }
 
 pub async fn take_under_contact(db: &Db, place: &Place, id: &str, visit: bool) -> Result<(), Error> {
+    take_with(db, place, id, visit, &[]).await
+}
+
+pub async fn take_with(db: &Db, place: &Place, id: &str, visit: bool, also: &[String]) -> Result<(), Error> {
     take_again(
         db,
         "This booking's Contact is being merged. Send this again.",
@@ -296,7 +379,7 @@ pub async fn take_under_contact(db: &Db, place: &Place, id: &str, visit: bool) -
             let before = bookings_taken(db, place, id, visit).await?;
             let booking_ids: Vec<String> = before.iter().map(|b| b.0.clone()).collect();
             let mut all: Vec<String> = before.iter().map(|b| b.1.clone()).collect();
-            all.extend(booking_ids.iter().cloned());
+            all.extend(booking_ids.iter().chain(also).cloned());
             take_records(db, place, &all, &booking_ids).await?;
             let after = bookings_taken(db, place, id, visit).await?;
             Ok(if after == before { Taken::Done(()) } else { Taken::MovedSince })
@@ -411,6 +494,10 @@ pub fn calendar_zone(cal: &Value, booking_zone: &str) -> String {
     cal.get("timeZone").and_then(Value::as_str).filter(|z| !z.is_empty()).unwrap_or(booking_zone).to_owned()
 }
 
+pub fn home_zone(row: &BookingRow, cal: &Value) -> Option<String> {
+    (!matches!(row.location.get("kind").and_then(Value::as_str), Some("video" | "phone"))).then(|| calendar_zone(cal, &row.time_zone))
+}
+
 pub async fn zone_for_contact(db: &Db, place: &Place, source: &Value, booking_zone: &str, contact_id: &str, cal: &Value, now: i64) -> Result<String, Error> {
     if contact_chose_zone(source) {
         return Ok(booking_zone.to_owned());
@@ -438,7 +525,7 @@ pub fn manage_link(id: &str, public_token: Option<&str>) -> String {
 pub async fn visit_manage_link(db: &Db, place: &Place, row: &BookingRow) -> Result<String, Error> {
     match &row.visit_id {
         Some(visit) if *visit != row.id => {
-            let found = rows(db, "SELECT id, public_token FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[text(&place.sub_account_id), text(&place.account_id), text(visit)]).await?;
+            let found = rows(db, "SELECT id, public_token FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND contact_id = $4", &[text(&place.sub_account_id), text(&place.account_id), text(visit), text(&row.contact_id)]).await?;
             Ok(match found.first() {
                 Some(first) => manage_link(&first.string("id"), first.str("public_token").as_deref()),
                 None => manage_link(&row.id, row.public_token.as_deref()),
@@ -451,6 +538,56 @@ pub async fn visit_manage_link(db: &Db, place: &Place, row: &BookingRow) -> Resu
 pub async fn keep_link(db: &Db, booking_id: &str) -> Result<(), Error> {
     db.query("SELECT calendars_booking_link_lasts($1::uuid)", &[text(booking_id)]).await?;
     Ok(())
+}
+
+#[derive(Clone)]
+pub struct LinkReach {
+    typed: Option<String>,
+    phone: Option<String>,
+    page: bool,
+    own: Vec<String>,
+    strange: Vec<String>,
+}
+
+impl LinkReach {
+    pub async fn of(db: &Db, place: &Place, row: &BookingRow) -> Result<LinkReach, Error> {
+        let given = ["email", "typedPhone"].map(|key| row.booked_as.get(key).and_then(Value::as_str));
+        let (on_file, strange): (Vec<String>, Vec<String>) = unconfirmed_addresses(db, place, &row.contact_id).await?.into_iter().partition(|a| given.contains(&Some(a.as_str())));
+        let own = [confirmed_addresses(db, place, &row.contact_id).await?, on_file].concat();
+        let still = |typed: Option<&str>| typed.filter(|a| row.says_typed() && own.iter().any(|o| o == a)).map(str::to_owned);
+        let typed = row.send_to().map(str::to_owned).or_else(|| still(given[0]));
+        let phone = row.text_to().map(str::to_owned).or_else(|| still(given[1]));
+        Ok(LinkReach { typed, phone, page: row.typed_on_page(), own, strange })
+    }
+
+    pub async fn of_waiting(db: &Db, place: &Place, contact_id: &str, typed: bool) -> Result<LinkReach, Error> {
+        let strange = if typed { Vec::new() } else { unconfirmed_addresses(db, place, contact_id).await? };
+        Ok(LinkReach { typed: None, phone: None, page: false, own: confirmed_addresses(db, place, contact_id).await?, strange })
+    }
+
+    pub fn sure_on(&self, channel: &str) -> bool {
+        self.own.iter().any(|a| a.contains('@') == (channel == "email"))
+    }
+
+    pub fn on_contact(&self, address: &str) -> bool {
+        self.own.iter().chain(&self.strange).any(|a| a == address)
+    }
+
+    pub fn on(&self, channel: &str) -> (Option<&str>, bool) {
+        let email = channel == "email";
+        if !(email || matches!(channel, "sms" | "mms" | "whatsapp")) {
+            return (None, true);
+        }
+        if let Some(typed) = if email { &self.typed } else { &self.phone } {
+            return (Some(typed), true);
+        }
+        let fits = |a: &&String| a.contains('@') == email;
+        if !self.strange.iter().any(|a| fits(&a)) {
+            return (None, !self.page);
+        }
+        let own = self.own.iter().find(fits);
+        (own.map(String::as_str), own.is_some() && !self.page)
+    }
 }
 
 static BOOK_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(^|[\s("'<>])(/book/[^\s)"'<>]+)"#).expect("book path pattern"));
@@ -482,9 +619,74 @@ pub fn email_html(text: &str, manage_url: Option<&str>) -> String {
     paragraphs.replace(&url, &format!("<a href=\"{url}\">{url}</a>"))
 }
 
-pub fn booking_out_at(origin: Option<&str>, row: &BookingRow, note_ids: &[String]) -> Value {
+pub struct BookingView {
+    pub origin: Option<String>,
+    pub amounts: bool,
+    pub contacts: bool,
+    pub me: Option<String>,
+    pub mine: HashSet<String>,
+}
+
+impl BookingView {
+    pub fn reads_given(&self, row: &BookingRow) -> bool {
+        self.contacts || self.mine.contains(&row.id) || self.me.as_ref().is_some_and(|me| row.user_ids.contains(me))
+    }
+}
+
+pub async fn sees_amounts(ctx: &Ctx, place: &Place) -> Result<bool, Error> {
+    Ok(matches!(ctx.tenant.principal.kind, PrincipalKind::Visitor | PrincipalKind::Member) || may_do(ctx, place, "payments", RoleAction::View).await?)
+}
+
+pub fn hide_given(booking: &mut Value) {
+    booking["answers"] = json!({});
+    if booking.get("selfService").is_some() {
+        booking["selfService"] = Value::Null;
+    }
+    if let Some(payment) = booking.get_mut("payment").and_then(Value::as_object_mut) {
+        payment.shift_remove("checkout");
+    }
+    for guest in booking.get_mut("guests").and_then(Value::as_array_mut).into_iter().flatten() {
+        guest["email"] = json!(HIDDEN_ADDRESS);
+    }
+    if let Some(location) = booking.get_mut("location").and_then(Value::as_object_mut) {
+        location.insert("phone".into(), Value::Null);
+        if location.get("kind").and_then(Value::as_str) == Some("customer") && location.get("address").and_then(Value::as_str).is_some_and(|a| !a.is_empty()) {
+            location.insert("address".into(), json!(HIDDEN_ADDRESS));
+        }
+    }
+}
+
+const NOT_SUMS: [&str; 15] = [
+    "status", "paid", "due", "refunded", "paymentAccountId", "paymentIds", "restHoursBefore", "restByInvoice", "restInvoiceId", "restPaymentId", "restFailedAt", "byHand", "visit", "visitDates", "checkout",
+];
+
+pub fn hide_amounts(booking: &mut Value) {
+    let paid = ["paid", "due", "refunded"].map(|key| format!("/payment/{key}"));
+    for at in paid.iter().map(String::as_str).chain(["/total"]) {
+        if let Some(amount) = booking.pointer_mut(at) {
+            *amount = Value::Null;
+        }
+    }
+    if let Some(payment) = booking.get_mut("payment").and_then(Value::as_object_mut) {
+        payment.retain(|key, _| NOT_SUMS.contains(&key.as_str()));
+    }
+    for line in booking.pointer_mut("/lines").and_then(Value::as_array_mut).into_iter().flatten() {
+        line["amount"] = Value::Null;
+        if let Some(line) = line.as_object_mut() {
+            line.retain(|key, _| ["kind", "name", "priceId", "amount", "units"].contains(&key.as_str()));
+        }
+    }
+}
+
+pub fn booking_out_at(view: &BookingView, row: &BookingRow, note_ids: &[String]) -> Value {
     let mut out = booking_out(row, note_ids);
-    if let (Some(origin), Some(Value::Object(service))) = (origin, out.get_mut("selfService")) {
+    if !view.amounts {
+        hide_amounts(&mut out);
+    }
+    if !view.reads_given(row) {
+        hide_given(&mut out);
+    }
+    if let (Some(origin), Some(Value::Object(service))) = (&view.origin, out.get_mut("selfService")) {
         let link = service.get("link").and_then(Value::as_str).unwrap_or("").to_owned();
         service.insert("link".into(), Value::String(format!("{origin}{link}")));
     }
@@ -492,6 +694,25 @@ pub fn booking_out_at(origin: Option<&str>, row: &BookingRow, note_ids: &[String
 }
 
 pub fn booking_out(row: &BookingRow, note_ids: &[String]) -> Value {
+    let mut payment = row.payment.clone();
+    if let Some(paid) = payment.as_object_mut() {
+        paid.shift_remove("datesOff");
+        paid.shift_remove("couponOff");
+        paid.shift_remove("productsOff");
+        paid.shift_remove("aside");
+        paid.shift_remove("movedFrom");
+        paid.shift_remove("movedLate");
+        paid.shift_remove("refundFullHoursBefore");
+        if row.status == "cancelled" && row.visit_id.is_none() {
+            paid.insert("due".into(), Value::Null);
+        }
+    }
+    if let Some(paid) = payment.as_object_mut().filter(|_| row.status != "held") {
+        paid.shift_remove("checkout");
+    }
+    if let Some(by_hand) = payment.get_mut("byHand").and_then(Value::as_object_mut) {
+        by_hand.shift_remove("was");
+    }
     let booked_as = match &row.booked_as {
         Value::Object(b) => json!({ "firstName": b.get("firstName"), "lastName": b.get("lastName") }),
         _ => Value::Null,
@@ -502,6 +723,7 @@ pub fn booking_out(row: &BookingRow, note_ids: &[String]) -> Value {
         "contactId": row.contact_id,
         "title": row.title,
         "bookedAs": booked_as,
+        "bookedFor": row.booked_for,
         "status": row.status,
         "start": iso_ms(row.start_at),
         "end": iso_ms(row.end_at),
@@ -510,13 +732,13 @@ pub fn booking_out(row: &BookingRow, note_ids: &[String]) -> Value {
         "guests": row.guests,
         "userIds": row.user_ids,
         "resourceIds": row.resource_ids,
-        "series": if row.recurrence.is_some() { json!({ "id": row.id, "originalDate": null }) } else { Value::Null },
+        "series": row.recurrence.as_ref().map(|r| json!({ "id": row.id, "originalDate": null, "timeZone": r.rule.time_zone })),
         "holdExpiresAt": iso(row.hold_expires_at),
-        "payment": row.payment,
+        "payment": payment,
         "location": row.location,
         "lines": row.lines,
         "total": row.total,
-        "reminders": row.reminders,
+        "reminders": hide_secrets_in(&row.reminders),
         "noteIds": note_ids,
         "answers": row.answers,
         "imported": row.imported,
@@ -550,8 +772,13 @@ pub fn occurrence_out(out: &Value, occurrence: &OccurrenceRead) -> Value {
         map.insert("start".into(), Value::String(iso_ms(occurrence.start)));
         map.insert("end".into(), Value::String(iso_ms(occurrence.end)));
         map.insert("reschedules".into(), json!(occurrence.reschedules));
+        if map["payment"]["visitDates"].as_array().is_some_and(|dates| dates.iter().any(|d| d.as_str() == occurrence.original_date.as_deref())) {
+            let mut payment = no_payment();
+            payment["visit"] = json!(true);
+            map.insert("payment".into(), payment);
+        }
         let id = map.get("id").cloned().unwrap_or(Value::Null);
-        map.insert("series".into(), json!({ "id": id, "originalDate": occurrence.original_date, "index": occurrence.index, "count": occurrence.count }));
+        map.insert("series".into(), json!({ "id": id, "originalDate": occurrence.original_date, "index": occurrence.index, "count": occurrence.count, "timeZone": out["series"]["timeZone"] }));
     }
     next
 }
@@ -561,11 +788,14 @@ pub fn booking_state(row: &BookingRow) -> Result<Value, Error> {
     state.insert("occurrences".into(), Value::Array(occurrences_out(row)?));
     if row.recurrence.is_some() {
         state.insert("rule".into(), row.recurrence_raw.clone());
+    }
+    if row.recurrence.is_some() || !row.exceptions.is_empty() {
         state.insert("exceptions".into(), row.exceptions_raw.clone());
     }
     if !row.notices.is_null() {
         state.insert("notices".into(), row.notices.clone());
     }
+    state.insert("reminders".into(), row.reminders.clone());
     state.shift_remove("selfService");
     state.shift_remove("opportunityId");
     Ok(Value::Object(state))
@@ -584,6 +814,27 @@ pub fn counted_start(row: &BookingRow) -> i64 {
     row.start_at
 }
 
+fn on_their_days(data: &mut Map<String, Value>, cancelled: Option<i64>, moved_at: &Value, count: i64) {
+    if let Some(at) = cancelled {
+        data.insert("cancelledAt".into(), Value::String(iso_ms(at)));
+    }
+    let moves: Vec<Value> = moved_at
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(1..=count)
+        .filter(|(at, _)| at.is_string())
+        .map(|(at, move_)| json!({ "move": move_, "movedAt": at }))
+        .collect();
+    if !moves.is_empty() {
+        data.insert("moves".into(), Value::Array(moves));
+    }
+}
+
+fn cancelled_on(row: &BookingRow, start: i64) -> i64 {
+    row.cancelled_at.filter(|_| !row.imported).unwrap_or(start)
+}
+
 pub fn booking_facts(row: &BookingRow) -> Result<Vec<(String, Value)>, Error> {
     let shared = |out: &mut Map<String, Value>| {
         out.insert("bookedAt".into(), Value::String(iso_ms(row.created_at)));
@@ -599,7 +850,9 @@ pub fn booking_facts(row: &BookingRow) -> Result<Vec<(String, Value)>, Error> {
         shared(&mut data);
         data.insert("startsAt".into(), Value::String(iso_ms(counted_start(row))));
         data.insert("status".into(), Value::String(row.status.clone()));
-        data.insert("reschedules".into(), json!(row.reschedules.unwrap_or(0)));
+        let count = row.reschedules.unwrap_or(0);
+        data.insert("reschedules".into(), json!(count));
+        on_their_days(&mut data, (row.status == "cancelled").then(|| cancelled_on(row, row.start_at)), &row.moved_at, count);
         return Ok(vec![(row.id.clone(), Value::Object(data))]);
     }
     Ok(occurrences_read(&row.occurrence_source(), None)?
@@ -614,6 +867,13 @@ pub fn booking_facts(row: &BookingRow) -> Result<Vec<(String, Value)>, Error> {
             data.insert("startsAt".into(), Value::String(iso_ms(o.start)));
             data.insert("status".into(), Value::String(o.status.clone()));
             data.insert("reschedules".into(), json!(o.reschedules));
+            let own = row.exceptions.iter().find(|e| Some(&e.original_date) == o.original_date.as_ref());
+            let cancelled = if o.state == "cancelled" {
+                Some(own.and_then(|e| e.cancelled_at.as_deref()).map_or(o.start, ms_of))
+            } else {
+                Some(cancelled_on(row, o.start)).filter(|at| o.cancelled && o.end > *at)
+            };
+            on_their_days(&mut data, cancelled, own.map_or(&Value::Null, |e| &e.moved_at), o.reschedules);
             (id, Value::Object(data))
         })
         .collect())
@@ -641,22 +901,49 @@ pub fn booking_withdrawn(ctx: &Ctx, row: &BookingRow) -> Result<(), Error> {
     Ok(())
 }
 
+fn outcome_left(was: &Value, now: &Value) -> Option<Value> {
+    let over = |fact: &Value| OUTCOME_STATUSES.contains(&fact["status"].as_str().unwrap_or(""));
+    if was["startsAt"] == now["startsAt"] || over(was) == over(now) {
+        return None;
+    }
+    let mut left = if over(was) { was.clone() } else { with_status_null(now) };
+    left["bookingId"] = json!(format!("{}@{}", left["bookingId"].as_str()?, left["startsAt"].as_str()?));
+    for key in ["cancelledAt", "moves"] {
+        left.as_object_mut()?.shift_remove(key);
+    }
+    Some(left)
+}
+
+fn taken_back(data: &mut Value, had: &Value) {
+    if data.get("cancelledAt").is_none() && had.get("cancelledAt").is_some() {
+        data["cancelledAt"] = Value::Null;
+    }
+    let moves = |v: &Value| v.get("moves").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut all = moves(data);
+    let gone: Vec<Value> = moves(had).into_iter().filter(|m| !all.iter().any(|n| n["move"] == m["move"])).collect();
+    if !gone.is_empty() {
+        all.extend(gone.into_iter().map(|m| json!({ "move": m["move"], "movedAt": m["movedAt"], "undone": true })));
+        data["moves"] = Value::Array(all);
+    }
+}
+
 pub fn booking_saved(ctx: &Ctx, before: Option<&BookingRow>, row: &BookingRow) -> Result<(), Error> {
     let now = booking_facts(row)?;
-    if row.recurrence.is_none() {
-        for (_, data) in now {
-            saved_event(ctx, row, data);
-        }
-        return Ok(());
-    }
     let was = match before {
         None => Vec::new(),
         Some(b) => booking_facts(b)?,
     };
     for (id, data) in &now {
         let had = was.iter().find(|(w, _)| w == id).map(|(_, d)| d);
-        if had.is_none_or(|h| !same_value(h, data)) {
-            saved_event(ctx, row, data.clone());
+        if row.recurrence.is_none() || had.is_none_or(|h| !same_value(h, data)) {
+            let mut data = data.clone();
+            if let Some(had) = had {
+                taken_back(&mut data, had);
+            }
+            saved_event(ctx, row, data);
+        }
+        if let Some(left) = had.and_then(|h| outcome_left(h, data)) {
+            saved_event(ctx, row, left);
         }
     }
     for (id, data) in &was {
@@ -675,6 +962,9 @@ pub async fn keep_occurrence_facts(db: &Db, place: &Place, mut row: BookingRow) 
     row.occurrence_facts = true;
     Ok(row)
 }
+
+pub const MOVING: &str = "SELECT count(*) AS n FROM bookings b JOIN records r ON r.sub_account_id = b.sub_account_id AND r.account_id = b.account_id AND r.id = b.id
+  WHERE b.sub_account_id = $1 AND b.account_id = $2 AND b.contact_id = $3 AND r.deleted_at IS NULL";
 
 pub async fn follow_booking_merge(ctx: Ctx, place: Place, merge: RecordMerge) -> Result<(), Error> {
     if merge.kind != "contact" {
@@ -709,32 +999,152 @@ pub async fn follow_booking_merge(ctx: Ctx, place: Place, merge: RecordMerge) ->
     Ok(())
 }
 
+pub fn location_words(location: &Value, language: &str) -> String {
+    let text = |key: &str| location.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    match location.get("kind").and_then(Value::as_str) {
+        Some("address") => text("address").unwrap_or_default(),
+        Some("customer") => text("address").unwrap_or_else(|| words(language, "server.booking.yourAddress", &[])),
+        Some("video") => text("videoUrl").unwrap_or_else(|| words(language, "server.booking.videoCall", &[])),
+        Some("phone") => words(language, "server.booking.phoneCall", &[]),
+        _ => String::new(),
+    }
+}
+
+pub async fn staff_names(db: &Db, user_ids: &[String]) -> Result<Option<String>, Error> {
+    if user_ids.is_empty() {
+        return Ok(None);
+    }
+    let found = db
+        .query(
+            "SELECT name FROM users WHERE account_id = tenancy.account_id() AND id::text = ANY($1::text[]) AND coalesce(trim(name), '') <> '' ORDER BY array_position($1::text[], id::text)",
+            &[Param::array(user_ids)],
+        )
+        .await?;
+    let names: Vec<String> = found.iter().filter_map(|r| r.str("name")).collect();
+    Ok((!names.is_empty()).then(|| names.join(", ")))
+}
+
+pub async fn with_names(db: &Db, place: &Place, row: &BookingRow, at: i64) -> Result<Option<String>, Error> {
+    let handed = handed_over(db, place, at, at + 1).await?;
+    staff_names(db, handed.get(&(row.calendar_id.clone(), at)).unwrap_or(&row.user_ids)).await
+}
+
+pub async fn visit_with_names(db: &Db, place: &Place, visit: &[BookingRow]) -> Result<Option<String>, Error> {
+    let (Some(from), Some(to)) = (visit.iter().map(|r| r.start_at).min(), visit.iter().map(|r| r.start_at + 1).max()) else { return Ok(None) };
+    let handed = handed_over(db, place, from, to).await?;
+    let users: Vec<String> = visit.iter().flat_map(|r| handed.get(&(r.calendar_id.clone(), r.start_at)).unwrap_or(&r.user_ids).clone()).collect();
+    staff_names(db, &users).await
+}
+
+pub async fn given_out(db: &Db, place: &Place, cal: &Value, row: &BookingRow) -> Result<String, Error> {
+    if cal["resources"]["pick"] != "one-of" || row.resource_ids.is_empty() {
+        return Ok(String::new());
+    }
+    let found = rows(
+        db,
+        "SELECT data->>'name' AS name FROM calendar_objects WHERE sub_account_id = $1 AND account_id = $2 AND kind = $3 AND id = ANY ($4::uuid[]) ORDER BY data->>'name'",
+        &[text(&place.sub_account_id), text(&place.account_id), text(kinds::RESOURCE), Param::array(&row.resource_ids)],
+    )
+    .await?;
+    Ok(found.iter().filter_map(|r| r.str("name")).collect::<Vec<_>>().join(", "))
+}
+
+pub fn with_join_link(text: String, location: &str, language: &str) -> String {
+    if text.is_empty() || !location.starts_with("https://") || text.contains(location) {
+        return text;
+    }
+    format!("{text}\n\n{}", words(language, "server.booking.joinCall", &[("link", location)]))
+}
+
+pub async fn business_words(ctx: &Ctx, cal: &Value) -> Result<Arc<MergeLookup>, Error> {
+    let mut used = merge_fields_in(&cal.to_string());
+    used.push(BUSINESS_NAME.to_owned());
+    Ok(Arc::new(custom_values_for(ctx, &used).await?))
+}
+
+pub const BUSINESS_NAME: &str = "business.name";
+
+pub fn in_one_part(channel: &str, named: String, unnamed: Option<String>) -> String {
+    let parts = |words: &str| text_segments(words, None).segments;
+    match unnamed {
+        Some(short) if channel == "sms" && parts(&short) < parts(&named) => short,
+        _ => named,
+    }
+}
+
+const MANAGE_LINK: &str = "{{booking.manageLink}}";
+
+pub fn only_the_link(message: &Value, said: &str) -> bool {
+    match message.get("templateId") {
+        Some(Value::String(_)) => message.get("variables").and_then(Value::as_object).into_iter().flatten().any(|(_, words)| words.as_str().is_some_and(|w| w.contains(MANAGE_LINK))),
+        _ => said.trim().is_empty(),
+    }
+}
+
 pub struct RenderValues<'a> {
     pub first_name: &'a str,
     pub at: i64,
     pub time_zone: &'a str,
+    pub home: Option<&'a str>,
     pub calendar: &'a str,
     pub location: &'a str,
+    pub with: &'a str,
+    pub business: &'a MergeLookup,
+    pub resource: &'a str,
     pub link: &'a str,
     pub manage_link: Option<&'a str>,
     pub with_year: bool,
     pub locale: Option<&'a str>,
 }
 
+pub fn said_name(row: &BookingRow, name: &str, language: &str) -> String {
+    let places = (row.seats > 1).then(|| counted(language, "server.booking.places", row.seats as u64, &[]));
+    let more: Vec<String> = row.booked_for.iter().cloned().chain(places).collect();
+    if more.is_empty() { name.to_owned() } else { format!("{name} ({})", more.join(", ")) }
+}
+
 pub fn render(body: &str, values: &RenderValues) -> String {
-    let start = spoken_for(values.at, values.time_zone, values.with_year, values.locale);
+    let whole = rendered(body, values);
+    if whole.held { String::new() } else { whole.text }
+}
+
+pub fn lacking(message: &Value, values: &RenderValues) -> Vec<String> {
+    let blanks: Vec<&Value> = match message.get("templateId") {
+        Some(Value::String(_)) => message.get("variables").and_then(Value::as_object).into_iter().flat_map(|v| v.values()).collect(),
+        _ => vec![&message["subject"], &message["body"]],
+    };
+    let named = blanks.into_iter().filter_map(Value::as_str).flat_map(|words| rendered(words, values).without);
+    named.filter(|field| !field.starts_with("booking.")).collect::<BTreeSet<String>>().into_iter().collect()
+}
+
+fn rendered(body: &str, values: &RenderValues) -> Whole {
+    let start = spoken_for(values.at, values.time_zone, values.with_year, values.locale, values.home);
     let contact = json!({ "firstName": values.first_name });
-    let value = |field: &str, _spot: &MergeSpot| -> Option<String> {
+    let value = |field: &str, spot: &MergeSpot| -> Option<String> {
         match field {
             "booking.start" => Some(start.clone()),
             "booking.calendar" => Some(values.calendar.to_owned()),
             "booking.location" => Some(values.location.to_owned()),
+            "booking.with" => Some(values.with.to_owned()),
+            "booking.resource" => Some(values.resource.to_owned()),
             "booking.link" => Some(values.link.to_owned()),
             "booking.manageLink" => Some(values.manage_link.unwrap_or("").to_owned()),
-            _ => contact_merge_text(Some(&contact), field, None, None).flatten(),
+            _ => (values.business)(field, Some(spot)).or_else(|| contact_merge_text(Some(&contact), field, None, None).flatten()),
         }
     };
-    fill_merge_fields(body, &value, MergeSpot::default())
+    let whole = fill_whole_sentences(body, &value);
+    let lost_start = values.manage_link.is_none_or(str::is_empty) && body.contains("{{booking.start}}") && !whole.text.contains(&start);
+    if lost_start { fill_whole_sentences(&body.replace(MANAGE_LINK, ""), &value) } else { whole }
+}
+
+pub fn template_of(message: &Value, say: impl Fn(&str) -> String) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Some(id) = message.get("templateId").filter(|id| id.is_string()) {
+        let filled: Map<String, Value> = message.get("variables").and_then(Value::as_object).into_iter().flatten().map(|(name, words)| (name.clone(), json!(fill_blank(words.as_str().unwrap_or(""), say(words.as_str().unwrap_or("")))))).collect();
+        out.insert("templateId".into(), id.clone());
+        out.insert("variables".into(), Value::Object(filled));
+    }
+    out
 }
 
 pub struct ReminderRun {
@@ -759,77 +1169,91 @@ pub fn reminder_run(window: &Value, zone: &str, at: i64, start: i64) -> Reminder
     }
 }
 
-pub struct ReminderContext<'a> {
-    pub first_name: &'a str,
-    pub location: &'a str,
-    pub link: &'a str,
-    pub manage_link: Option<&'a str>,
-    pub recipient_zone: Option<&'a str>,
-    pub reading_zone: &'a str,
-    pub locale: Option<&'a str>,
-    pub now: i64,
+fn list_in(v: &Value, key: &str) -> Vec<Value> {
+    v.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
-pub fn reminders_for(cal: &Value, occurrences: &[Occurrence], zone: &str, ctx: &ReminderContext) -> Vec<Value> {
-    let mut out = Vec::new();
-    let rules = cal.get("reminders").and_then(Value::as_array).cloned().unwrap_or_default();
+fn whole(v: &Value, key: &str) -> i64 {
+    v.get(key).and_then(Value::as_f64).unwrap_or(0.0) as i64
+}
+
+fn words_of(v: &Value, key: &str) -> String {
+    v.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+fn due_of(r: &Value) -> i64 {
+    r.get("dueAt").and_then(Value::as_str).and_then(date_parse).unwrap_or(0)
+}
+
+pub fn reminder_start(r: &Value) -> i64 {
+    due_of(r) + whole(r, "offsetMinutes") * MINUTE
+}
+
+pub fn reminder_with(r: &Value, status: &str, runs_at: Option<i64>, detail: Option<&str>) -> Value {
+    let mut next = r.as_object().cloned().unwrap_or_default();
+    next.insert("status".into(), json!(status));
+    next.insert("runsAt".into(), iso(runs_at));
+    next.insert("detail".into(), json!(detail));
+    Value::Object(next)
+}
+
+pub fn plan_reminders(cal: &Value, list: &[Value], starts: &[i64], zone: &str, now: i64, passed: &str) -> Vec<(Value, Option<Value>)> {
+    let rules = list_in(cal, "reminders");
     let window = cal.get("reminderWindow").cloned().unwrap_or(Value::Null);
-    let name = cal.get("name").and_then(Value::as_str).unwrap_or("");
-    for o in occurrences {
-        if o.state == "cancelled" {
-            continue;
-        }
+    let mut out: Vec<(Value, Option<Value>)> = list.iter().map(|r| (r.clone(), None)).collect();
+    let mut had: HashMap<(i64, i64, String), VecDeque<usize>> = HashMap::new();
+    for (i, r) in list.iter().enumerate().filter(|(_, r)| words_of(r, "status") != "removed") {
+        had.entry((reminder_start(r), whole(r, "offsetMinutes"), words_of(r, "channel"))).or_default().push_back(i);
+    }
+    let mut missing: Vec<(i64, &Value)> = Vec::new();
+    for &start in starts {
         for rule in &rules {
-            let minutes = rule.get("minutesBefore").and_then(Value::as_f64).unwrap_or(0.0) as i64;
-            let due = o.start - minutes * MINUTE;
-            let run = reminder_run(&window, ctx.recipient_zone.unwrap_or(zone), due, o.start);
-            let text = render(
-                rule.get("body").and_then(Value::as_str).unwrap_or(""),
-                &RenderValues {
-                    first_name: ctx.first_name,
-                    at: o.start,
-                    time_zone: ctx.reading_zone,
-                    calendar: name,
-                    location: ctx.location,
-                    link: ctx.link,
-                    manage_link: ctx.manage_link,
-                    with_year: false,
-                    locale: ctx.locale,
-                },
-            );
-            out.push(json!({
-                "id": new_id(),
-                "offsetMinutes": rule.get("minutesBefore"),
-                "channel": rule.get("channel"),
-                "dueAt": iso_ms(due),
-                "runsAt": iso(run.runs),
-                "status": if run.runs.is_none() { "dropped" } else { "queued" },
-                "detail": run.detail,
-                "text": text,
-                "timeZone": ctx.reading_zone,
-            }));
+            let Some(i) = had.get_mut(&(start, whole(rule, "minutesBefore"), words_of(rule, "channel"))).and_then(VecDeque::pop_front) else {
+                missing.push((start, rule));
+                continue;
+            };
+            let r = &list[i];
+            if due_of(r) > now && matches!(words_of(r, "status").as_str(), "queued" | "dropped") {
+                out[i].0 = with_run(r, &reminder_run(&window, zone, due_of(r), start));
+            }
+            out[i].1 = Some(rule.clone());
         }
     }
-    drop_passed(&out, ctx.now, "Dropped: its time had passed when the appointment was booked.")
+    let mut left: HashMap<(i64, String), Vec<usize>> = HashMap::new();
+    for (i, (r, rule)) in out.iter().enumerate().rev() {
+        if rule.is_none() && words_of(r, "status") == "queued" && reminder_start(r) > now {
+            left.entry((reminder_start(r), words_of(r, "channel"))).or_default().push(i);
+        }
+    }
+    for (start, rule) in missing {
+        let due = start - whole(rule, "minutesBefore") * MINUTE;
+        let run = reminder_run(&window, zone, due, start);
+        let late = run.runs.is_some_and(|at| at <= now);
+        let mut fresh = json!({ "id": new_id(), "offsetMinutes": rule.get("minutesBefore"), "channel": rule.get("channel"), "dueAt": iso_ms(due), "text": "" });
+        if let Some(i) = left.get_mut(&(start, words_of(rule, "channel"))).filter(|_| late).and_then(Vec::pop) {
+            let was = &out[i].0;
+            fresh["id"] = was["id"].clone();
+            out[i] = (reminder_with(&fresh, "queued", was.get("runsAt").and_then(Value::as_str).and_then(date_parse), was.get("detail").and_then(Value::as_str)), Some(rule.clone()));
+        } else {
+            out.push((if late { reminder_with(&fresh, "dropped", None, Some(passed)) } else { with_run(&fresh, &run) }, Some(rule.clone())));
+        }
+    }
+    for i in left.into_values().flatten() {
+        out[i].0 = reminder_with(&out[i].0, "removed", None, Some("The Calendar no longer sends this reminder."));
+    }
+    out
+}
+
+fn with_run(r: &Value, run: &ReminderRun) -> Value {
+    reminder_with(r, if run.runs.is_none() { "dropped" } else { "queued" }, run.runs, run.detail.as_deref())
 }
 
 pub fn drop_passed(reminders: &[Value], now: i64, why: &str) -> Vec<Value> {
     reminders
         .iter()
         .map(|r| {
-            let queued = r.get("status").and_then(Value::as_str) == Some("queued");
-            let runs = r.get("runsAt").and_then(Value::as_str).and_then(madops_base::js::date_parse);
-            if queued && runs.is_some_and(|at| at <= now) {
-                let mut next = r.clone();
-                if let Value::Object(map) = &mut next {
-                    map.insert("status".into(), Value::String("dropped".into()));
-                    map.insert("runsAt".into(), Value::Null);
-                    map.insert("detail".into(), Value::String(why.to_owned()));
-                }
-                next
-            } else {
-                r.clone()
-            }
+            let passed = words_of(r, "status") == "queued" && r.get("runsAt").and_then(Value::as_str).and_then(date_parse).is_some_and(|at| at <= now);
+            if passed { reminder_with(r, "dropped", None, Some(why)) } else { r.clone() }
         })
         .collect()
 }
@@ -874,24 +1298,66 @@ pub async fn keep_reminder_events(db: &Db, row: &ReminderEvents<'_>, now: i64) -
     Ok(())
 }
 
+pub async fn reminders_follow_rules(db: &Db, place: &Place, calendar_id: &str, before: &Value, after: &Value, undone: bool, now: i64) -> Result<(), Error> {
+    if ["reminders", "reminderWindow"].iter().all(|key| same_value(before.get(key).unwrap_or(&Value::Null), after.get(key).unwrap_or(&Value::Null))) {
+        return Ok(());
+    }
+    let switched_on = !undone && list_in(before, "reminders").is_empty();
+    let coming = rows(
+        db,
+        "SELECT id FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND calendar_id = $3 AND status <> 'cancelled' AND (NOT imported OR $5 OR reminders <> '[]'::jsonb) AND erased_at IS NULL
+       AND coalesce(series_end_at, CASE WHEN recurrence IS NULL THEN start_at ELSE 'infinity'::timestamptz END) > $4::timestamptz",
+        &[text(&place.sub_account_id), text(&place.account_id), text(calendar_id), text(&iso_ms(now)), Param::from(switched_on)],
+    )
+    .await?;
+    for b in &coming {
+        reminders_follow_booking(db, &b.string("id"), now).await?;
+    }
+    Ok(())
+}
+
+pub async fn reminders_follow_booking(db: &Db, id: &str, now: i64) -> Result<(), Error> {
+    let input = ScheduledEventInput { record_kind: Some(BOOKING_KIND.into()), record_id: Some(id.to_owned()), data: Some(Map::new()), now: Some(now), ..ScheduledEventInput::new(format!("calendar-reminder-rules:{id}"), REMINDER_DUE, iso_ms(now)) };
+    schedule_event(db, &input).await
+}
+
 pub async fn keep_row_events(db: &Db, row: &BookingRow, now: i64) -> Result<(), Error> {
-    keep_reminder_events(db, &ReminderEvents { id: &row.id, status: &row.status, reminders: &row.reminders, payment: Some(&row.payment), start_at: Some(row.start_at) }, now).await
+    keep_reminder_events(db, &ReminderEvents { id: &row.id, status: &row.status, reminders: &row.reminders, payment: Some(&row.payment), start_at: Some(row.start_at) }, now).await?;
+    follow_booking(db, row, now).await
 }
 
 pub const REST_DUE: &str = "calendars.booking.rest-due";
 
+pub fn rest_charge_at(payment: &Value, start_at: i64, now: i64) -> Option<i64> {
+    let hours = payment.get("restHoursBefore").and_then(Value::as_f64)?;
+    Some(now.max(start_at - (hours * 3_600_000.0) as i64))
+}
+
+pub fn went_back(payment: &Value) -> bool {
+    let of = |field: &str| payment[field]["amountMicros"].as_f64().unwrap_or(0.0);
+    of("paid") > 0.0 && of("refunded") >= of("paid")
+}
+
 async fn keep_rest_event(db: &Db, id: &str, status: &str, payment: &Value, start_at: i64, now: i64) -> Result<(), Error> {
     let key = format!("calendar-rest:{id}");
     cancel_events(db, &key).await?;
-    let hours = payment.get("restHoursBefore").and_then(Value::as_f64);
     let failed = payment.get("restFailedAt").is_some_and(madops_base::js::truthy);
     let due = payment.get("due").and_then(|d| d.get("amountMicros")).and_then(Value::as_f64).unwrap_or(0.0);
     let paid_null = payment.get("paid") == Some(&Value::Null);
-    let Some(hours) = hours else { return Ok(()) };
-    if failed || status == "cancelled" || status == "held" || due <= 0.0 || paid_null {
+    let Some(charge_at) = rest_charge_at(payment, start_at, now) else { return Ok(()) };
+    let invoiced = payment.get("restInvoiceId").is_some_and(madops_base::js::truthy);
+    let waiting = payment.get("restPaymentId").is_some_and(madops_base::js::truthy);
+    if waiting || status == "held" || paid_null || (due <= 0.0 && !invoiced) {
         return Ok(());
     }
-    let at = now.max(start_at - (hours * 3_600_000.0) as i64);
+    let over = status == "cancelled" && one(db, "SELECT 1 FROM bookings WHERE visit_id = $1 AND status <> 'cancelled' LIMIT 1", &[text(id)]).await?.is_none();
+    let at = if invoiced && (over || !failed) {
+        now
+    } else if over || failed || due <= 0.0 || went_back(payment) {
+        return Ok(());
+    } else {
+        charge_at
+    };
     let input = ScheduledEventInput {
         record_kind: Some(BOOKING_KIND.into()),
         record_id: Some(id.to_owned()),
@@ -921,23 +1387,8 @@ pub fn remove_reminders(reminders: &[Value], starts: Option<&[i64]>, why: &str) 
     reminders
         .iter()
         .map(|r| {
-            let status = r.get("status").and_then(Value::as_str).unwrap_or("");
-            if status != "queued" && status != "dropped" {
-                return r.clone();
-            }
-            let due = r.get("dueAt").and_then(Value::as_str).and_then(madops_base::js::date_parse).unwrap_or(0);
-            let offset = r.get("offsetMinutes").and_then(Value::as_f64).unwrap_or(0.0) as i64;
-            let start = due + offset * MINUTE;
-            if starts.is_some_and(|s| !s.contains(&start)) {
-                return r.clone();
-            }
-            let mut next = r.clone();
-            if let Value::Object(map) = &mut next {
-                map.insert("status".into(), Value::String("removed".into()));
-                map.insert("runsAt".into(), Value::Null);
-                map.insert("detail".into(), Value::String(why.to_owned()));
-            }
-            next
+            let waits = matches!(words_of(r, "status").as_str(), "queued" | "dropped");
+            if waits && starts.is_none_or(|s| s.contains(&reminder_start(r))) { reminder_with(r, "removed", None, Some(why)) } else { r.clone() }
         })
         .collect()
 }

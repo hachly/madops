@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the previous release ignores the nullable read time, per-lead ad and additional timer planner
 ALTER TABLE ad_accounts ADD COLUMN forms_read_at timestamptz;
 --> statement-breakpoint
 ALTER TABLE ad_leads ADD COLUMN ad_id uuid,

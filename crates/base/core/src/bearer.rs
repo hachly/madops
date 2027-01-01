@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use crate::tool::Tool;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use madops_base_schema::{self as z, Def, Schema};
+use regex::{Captures, Regex};
 use serde_json::Value;
 
 use crate::marks::{Marks, inner_or_out, union_options};
@@ -25,7 +31,107 @@ pub fn credential_text(what: &str, schema: Schema) -> Schema {
     bearer_text(schema)
 }
 
-fn marked(schema: &Schema) -> bool {
+pub const BEARER_PREFIX: &str = "CQ0KIAkN";
+pub const SIGNED_LEAD: &str = "\t\r\n \t\r";
+const BEARER_UUID: &str = "5ec2e7ed";
+pub const CODE_MASK: &str = "******";
+pub const HIDDEN: &str = "\u{2022}\u{2022}\u{2022}\u{2022}";
+
+pub fn new_bearer() -> String {
+    let mut bytes = [0u8; 24];
+    rand::fill(&mut bytes[..]);
+    format!("{BEARER_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn new_bearer_uuid() -> String {
+    format!("{BEARER_UUID}{}", &uuid::Uuid::new_v4().to_string()[BEARER_UUID.len()..])
+}
+
+pub fn is_bearer(value: &str) -> bool {
+    BEARER_TOKEN.is_match(value)
+}
+
+pub fn bare_token(given: &str) -> &str {
+    given.strip_prefix(BEARER_PREFIX).unwrap_or(given)
+}
+
+static BEARER_TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"{BEARER_PREFIX}[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]{{43}})?|{BEARER_UUID}-[0-9a-f]{{4}}-4[0-9a-f]{{3}}-[89ab][0-9a-f]{{3}}-[0-9a-f]{{12}}")).expect("a fixed pattern"));
+
+const PORTAL_LINKS: &str = "/portal/[^/?#\\s]+/(?:join|reset|sign-in|delete-account)\\?link=";
+
+static CUSTOMER_LINKS: LazyLock<[(String, String); 8]> = LazyLock::new(|| {
+    let id = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+    let of = |n: usize| format!("[A-Za-z0-9_-]{{{n}}}");
+    [
+        (format!("/book/manage/{id}/|/(?:estimates|purchase-review|snapshots/shared)/|/video/[^/?#\\s]+\\?response="), of(32)),
+        (format!("/book/details/{id}/|/trials/"), format!("{id}\\.{}", of(24))),
+        ("/(?:campaign-review|cards|documents|invoices|social-invite|testimonial)/".to_owned(), of(43)),
+        ("/watch/".to_owned(), format!("[0-9a-f]{{32}}{}", of(43))),
+        ("/site-review/".to_owned(), "[0-9a-f]{48}".to_owned()),
+        ("/checkouts/".to_owned(), id.to_owned()),
+        ("/reviews/[^/?#\\s]+\\?request=|/_ps/review-link/".to_owned(), "[0-9a-f]{24}".to_owned()),
+        ("/(?:consent/confirm|email/(?:unsubscribe|preferences|confirm)|reports/unsubscribe)\\?token=".to_owned(), format!("(?:eyJ|WyJ)[A-Za-z0-9_-]+\\.{}", of(43))),
+    ]
+});
+
+static OLD_LINKS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let portal = (PORTAL_LINKS.to_owned(), "[A-Za-z0-9_-]{43}".to_owned());
+    CUSTOMER_LINKS.iter().chain([&portal]).map(|(at, token)| Regex::new(&format!("({at})({token})([^A-Za-z0-9_-]|$)")).expect("a fixed pattern")).collect()
+});
+
+static SENT_WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+    let at = CUSTOMER_LINKS.iter().map(|(at, _)| at.as_str()).collect::<Vec<_>>().join("|");
+    Regex::new(&format!("(?:{at})[A-Za-z0-9._-]+|{BEARER_UUID}-[0-9a-f-]{{27}}")).expect("a fixed pattern")
+});
+
+pub fn hide_secrets(text: &str) -> String {
+    let short = |token: &str| format!("{}{HIDDEN}", &token[..4]);
+    let mut out = BEARER_TOKEN.replace_all(text, |c: &Captures| short(&c[0]));
+    for old in OLD_LINKS.iter() {
+        let next = old.replace_all(&out, |c: &Captures| {
+            let random = c[2].bytes().any(|b| b.is_ascii_uppercase()) || c[2].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+            if random { format!("{}{}{}", &c[1], short(&c[2]), &c[3]) } else { c[0].to_owned() }
+        });
+        if let Cow::Owned(changed) = next {
+            out = Cow::Owned(changed);
+        }
+    }
+    out.into_owned()
+}
+
+pub fn hide_sign_ins(text: &str) -> String {
+    let (mut out, mut at) = (String::new(), 0);
+    for whole in SENT_WHOLE.find_iter(text) {
+        out.push_str(&hide_secrets(&text[at..whole.start()]));
+        out.push_str(whole.as_str());
+        at = whole.end();
+    }
+    out + &hide_secrets(&text[at..])
+}
+
+pub fn with_code(text: &str, code: Option<&str>) -> String {
+    code.map_or_else(|| text.to_owned(), |code| text.replace(CODE_MASK, code))
+}
+
+pub fn hide_secrets_in(value: &Value) -> Value {
+    each_text(value, hide_secrets)
+}
+
+pub fn hide_sign_ins_in(value: &Value) -> Value {
+    each_text(value, hide_sign_ins)
+}
+
+fn each_text(value: &Value, hide: fn(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(hide(text)),
+        Value::Array(items) => Value::Array(items.iter().map(|item| each_text(item, hide)).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), each_text(v, hide))).collect()),
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn marked(schema: &Schema) -> bool {
     let mut node = Some(schema);
     for _ in 0..8 {
         let Some(at) = node else { return false };
@@ -57,7 +163,7 @@ pub struct TextLeaf {
     pub credential: Option<String>,
 }
 
-fn unwrapped(schema: &Schema) -> &Schema {
+pub(crate) fn unwrapped(schema: &Schema) -> &Schema {
     let mut at = schema;
     while let Some(next) = inner_or_out(at) {
         at = next;

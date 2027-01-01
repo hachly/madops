@@ -4,7 +4,7 @@
 
 import { Badge, Button, Icon } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
-import { Bot, CalendarSync, CreditCard, Hash, Mail, Megaphone, MessagesSquare, Phone, Share2, Star, type LucideIcon } from 'lucide-react';
+import { CalendarSync, CreditCard, Mail, Megaphone, MessagesSquare, Phone, Share2, Star, type LucideIcon } from 'lucide-react';
 import { useNamedToolQuery } from '../api/api-context.tsx';
 import type { ToolName } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
@@ -12,6 +12,7 @@ import type { MessageKey } from '../i18n/translator.ts';
 import { SectionHeader } from '../settings/access.tsx';
 import { SettingsSection } from '../settings/section.tsx';
 import { useMay } from '../shared/may.tsx';
+import { offered, WORK_APPS } from './work-apps.ts';
 
 interface Kind {
   id: string;
@@ -21,6 +22,7 @@ interface Kind {
   icon: LucideIcon;
   about?: MessageKey;
   shows?: (row: Record<string, unknown>) => boolean;
+  offered?: (read: Record<string, unknown>) => boolean;
 }
 
 const ON_CHANNELS_PAGE = new Set(['whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok']);
@@ -36,8 +38,7 @@ const KINDS: readonly Kind[] = [
   { id: 'social', section: 'social-accounts', tool: 'social-accounts.list', key: 'accounts', icon: Share2 },
   { id: 'reviews', section: 'review-sites', tool: 'review-sources.list', key: 'sources', icon: Star },
   { id: 'ads', section: 'ad-accounts', tool: 'ad-accounts.list', key: 'adAccounts', icon: Megaphone },
-  { id: 'ai', section: 'ai-connectors', tool: 'connectors.list', key: 'connectors', icon: Bot, about: 'connections.ai.description' },
-  { id: 'slack', section: 'slack', tool: 'slack.connections.list', key: 'connections', icon: Hash },
+  ...Object.values(WORK_APPS).map((app): Kind => ({ id: app.id, section: app.id, tool: `${app.id}.connections.list`, key: 'connections', icon: app.icon, offered })),
 ];
 
 const TOOLS = KINDS.map((k) => k.tool);
@@ -72,6 +73,7 @@ function ConnectionCard({ kind }: { kind: Kind }) {
   const rows: unknown[] | null = Array.isArray(list) ? list.filter((r) => !kind.shows || (typeof r === 'object' && r !== null && kind.shows(r as Record<string, unknown>))) : null;
   const count = rows === null ? null : rows.filter((r) => statusOf(r) === null || LIVE.has(statusOf(r) ?? '')).length;
   const toReconnect = rows === null ? 0 : rows.filter((r) => TO_RECONNECT.has(statusOf(r) ?? '')).length;
+  if (read.data && kind.offered?.(read.data) === false) return null;
   return (
     <li className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-6 shadow-card" data-testid={`connection-${kind.id}`} data-count={count ?? undefined}>
       <div className="flex items-center gap-3">

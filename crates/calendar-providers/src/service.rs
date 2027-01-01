@@ -238,7 +238,7 @@ impl Driver {
                 let old = existing.as_ref().and_then(|r| r.str("token_id"));
                 let row = match existing {
                     Some(existing) => db.query_opt(
-                        "UPDATE calendar_providers.sign_ins SET token_id = $2, google_mailbox_id = $4, status = 'live', tags = CASE WHEN provider = 'google-meet' THEN tags ELSE '{}'::jsonb END, checked_at = NULL, watch_due = $3 WHERE ref = $1 RETURNING *",
+                        "UPDATE calendar_providers.sign_ins SET token_id = $2, google_mailbox_id = $4, status = 'live', tags = '{}'::jsonb, checked_at = NULL, watch_due = $3 WHERE ref = $1 RETURNING *",
                         params![existing.string("ref"), token, due, mailbox],
                     ).await?,
                     None => db.query_opt(
@@ -345,7 +345,7 @@ where
             Err(OutsideError::Trouble(t) | OutsideError::WriteRefused(t)) if matches!(t.kind, TroubleKind::Throttled | TroubleKind::Unavailable) => {
                 t.retry_after_seconds.unwrap_or(0)
             }
-            Err(OutsideError::Unreached(u)) if !u.before => 0,
+            Err(OutsideError::Unreached(_)) => 0,
             _ => return result,
         };
         if asked > 10 {
@@ -501,13 +501,11 @@ impl OutsideProvider for Driver {
             Ok(row) => row,
             Err(e) => return Some(Err(e)),
         };
-        if self.name == "google-meet" {
-            return Some(self.meet_for_booking(&row, &booking.booking_id).await);
-        }
         let again = options.and_then(|o| o.again).unwrap_or(false);
         Some(
             self.with_access(&row, |auth| async move {
                 match self.name {
+                    "google-meet" => self.google_meeting(&auth).await,
                     "teams" => self.teams_meeting(&auth, booking).await,
                     _ => self.zoom_meeting(&auth, booking, again).await,
                 }

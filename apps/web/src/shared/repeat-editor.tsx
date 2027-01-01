@@ -17,6 +17,9 @@ export interface Repeat {
 
 const FREQUENCIES = ['none', 'DAILY', 'WEEKLY', 'MONTHLY', 'custom'] as const;
 type Frequency = (typeof FREQUENCIES)[number];
+export const LAST_DAY = -1;
+const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
+const isLast = (day: number) => day === LAST_DAY || day === 31;
 const RULE_DAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const;
 const DAY_WORD = { MO: 'mon', TU: 'tue', WE: 'wed', TH: 'thu', FR: 'fri', SA: 'sat', SU: 'sun' } as const;
 
@@ -61,23 +64,23 @@ export function newRepeat(timeZone: string, today: string, at = '09:00'): Repeat
   return { rule: 'FREQ=WEEKLY;BYDAY=MO', timeZone, startsOn: today, startsAt: at };
 }
 
-export function RepeatEditor({ value, onChange, fallback, error, optional = false, fromToday = false, idPrefix = 'repeat', className }: {
+export function RepeatEditor({ value, onChange, fallback, error, optional = false, fromToday = false, skipsShortMonths = false, idPrefix = 'repeat' }: {
   value: Repeat | null;
   onChange: (next: Repeat | null) => void;
   fallback: Repeat;
   error?: string | null;
   optional?: boolean;
   fromToday?: boolean;
+  skipsShortMonths?: boolean;
   idPrefix?: string;
-  className?: string;
 }) {
   const { t } = useApp();
   const read = value ? readRule(value.rule) : { frequency: 'none' as Frequency, days: [] as string[], monthDay: 1 };
   const base: Repeat = value ?? fallback;
-  const set = (frequency: Frequency, days: readonly string[], monthDay: number, custom = base.rule) => onChange(frequency === 'none' ? null : { ...base, rule: writeRule(frequency, days, monthDay, custom) });
+  const set = (frequency: Frequency, days: readonly string[], monthDay: number) => onChange(frequency === 'none' ? null : { ...base, rule: writeRule(frequency, days, monthDay, base.rule) });
   const choices = optional ? FREQUENCIES : FREQUENCIES.filter((f) => f !== 'none');
   return (
-    <div className={cn('flex flex-col gap-3', className)}>
+    <div className="flex flex-col gap-3">
       <Part label={t('shared.repeat.repeat')} htmlFor={`${idPrefix}-frequency`} error={error ?? null}>
         <Select value={read.frequency} onValueChange={(next) => set(next as Frequency, next === 'WEEKLY' ? ['MO'] : read.days, read.monthDay)}>
           <SelectTrigger id={`${idPrefix}-frequency`} className="sm:w-64" data-testid={`${idPrefix}-frequency`}>
@@ -106,7 +109,18 @@ export function RepeatEditor({ value, onChange, fallback, error, optional = fals
       ) : null}
       {value && read.frequency === 'MONTHLY' ? (
         <Part label={t('shared.repeat.monthDay')} htmlFor={`${idPrefix}-month-day`}>
-          <Input id={`${idPrefix}-month-day`} type="number" min={1} max={31} className="w-24 font-mono text-mono" value={read.monthDay} onChange={(e) => set('MONTHLY', [], Math.min(31, Math.max(1, Number(e.target.value) || 1)))} />
+          <Select value={String(!skipsShortMonths && isLast(read.monthDay) ? 31 : read.monthDay)} onValueChange={(day) => set('MONTHLY', [], Number(day))}>
+            <SelectTrigger id={`${idPrefix}-month-day`} className="sm:w-64" data-testid={`${idPrefix}-month-day`}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(skipsShortMonths ? [...MONTH_DAYS, LAST_DAY] : MONTH_DAYS).map((day) => (
+                <SelectItem key={day} value={String(day)}>
+                  {day === LAST_DAY || (day === 31 && !skipsShortMonths) ? t('shared.repeat.lastDay') : day}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Part>
       ) : null}
       {value && read.frequency === 'custom' ? (
@@ -147,7 +161,9 @@ export function useRepeatText(): (repeat: Repeat) => ReactNode {
       read.frequency === 'WEEKLY' && days
         ? t('shared.repeat.weeklyOn', { days })
         : read.frequency === 'MONTHLY'
-          ? t('shared.repeat.monthlyOn', { day: read.monthDay })
+          ? isLast(read.monthDay)
+            ? t('shared.repeat.monthlyLast')
+            : t('shared.repeat.monthlyOn', { day: read.monthDay })
           : t(`shared.repeat.${read.frequency}` as MessageKey);
     return t('shared.repeat.text', { when, at, zone: zoneCity(repeat.timeZone) });
   };

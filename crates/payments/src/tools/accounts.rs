@@ -5,21 +5,26 @@
 use std::sync::Arc;
 
 use madops_base::context::{CallResult, Ctx, kept};
+use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::kit::{ConnectionGate, NewProviderConnection, add_provider_connection};
+use madops_base::front::log::report_error;
+use madops_base::kit::{ConnectionGate, NewProviderConnection, add_provider_connection, not_a_guess};
 use madops_base::params;
+use madops_base::record::util::lock_key;
 use madops_base::runtime::operations::hash_input;
 use madops_base::seams::payment_providers::{
-    CardFieldsRequest, ChargeAnswer, ChargeRequest, ConnectRequest, FindChargeRequest, FoundCharge, PaymentMatch, PaymentMethodKind, PaymentProvider, ProviderError, ProviderOutcome, ask_provider_checked, opens_in,
+    Asked, Case, CardFieldsRequest, ChargeAnswer, ChargeRequest, ConnectRequest, FindChargeRequest, FoundCharge, PaymentMatch, PaymentMethodKind, PaymentProvider, ProviderError, ProviderOutcome, ask_provider_checked, opens_in,
 };
+use madops_base::tenant::TenantContext;
 use madops_base::tool::{ActionClass, CostEstimate, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
-use crate::common::{RowPlace, account_of, can_take_payments, db_of, invalid, log_row, method_name, not_found, pay_tool, provider_error, provider_of, snap, sql_one, sql_rows};
+use crate::common::{RowPlace, account_of, business_event, can_take_payments, db_of, invalid, log_row, method_name, not_found, pay_tool, provider_error, provider_of, snap, sql_one, sql_rows};
 use crate::deps::deps;
-use crate::ledger::provider_unknown;
+use crate::ledger::lock_provider_key;
 use crate::schemas::{EXAMPLE_ID, country_code, id, money_input_ranged, payment_account};
+use crate::standing::{ANSWERS_IN, look, look_soon};
 use crate::store::account_out;
 use crate::util::{b, get, n, opt, s, st};
 
@@ -78,6 +83,33 @@ fn row_place(ctx: &Ctx) -> RowPlace {
     RowPlace::new(ctx.tenant.sub_account_id.clone(), ctx.tenant.account_id.clone())
 }
 
+async fn unfinished(db: &Db, tenant: &TenantContext, provider: &dyn PaymentProvider, country: Option<&str>, named: bool, label: Option<&str>) -> Result<Option<(Value, String)>, Error> {
+    let found = sql_rows(
+        db,
+        "SELECT * FROM payments.accounts p WHERE account_id = $1 AND sub_account_id IS NOT DISTINCT FROM $2::uuid AND provider = $3 AND status = 'onboarding' AND deleted_at IS NULL
+           AND ($4::text IS NULL OR label = $4)
+           AND NOT EXISTS (SELECT 1 FROM activity_log_lines l WHERE l.account_id = p.account_id AND l.sub_account_id IS NOT DISTINCT FROM p.sub_account_id
+             AND l.record_kind = 'payment-account' AND l.record_id = p.id AND l.after->>'status' = 'ready')
+         ORDER BY created_at DESC, id DESC",
+        params![tenant.account_id.as_str(), opt(tenant.sub_account_id.clone()), provider.id(), opt(label.map(str::to_owned))],
+    )
+    .await?;
+    for row in found {
+        let theirs = st(&row, "provider_account_id");
+        if let (Some(country), Some(Ok(held))) = (country, provider.profile(&theirs).await)
+            && held.country.map_or(named, |held| held != country)
+        {
+            continue;
+        }
+        match provider.onboarding_link(&theirs).await {
+            Some(Ok(link)) => return Ok(Some((row, link.onboarding_url))),
+            Some(Err(ProviderError::Failed(error))) => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps(&ctx)?;
     let offered = deps.offered().await?;
@@ -101,6 +133,10 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let label = s(&input, "label");
+    lock_key(db, &["payments.connect", &tenant.account_id, tenant.sub_account_id.as_deref().unwrap_or_default(), provider.id()]).await?;
+    if let Some((row, link)) = unfinished(db, tenant, provider.as_ref(), country.as_deref(), given_country.is_some(), label.as_deref()).await? {
+        return Ok(kept(&ctx, json!({ "account": account_out(&row), "onboardingUrl": link })));
+    }
     let operation = ctx.operation_id.as_deref().ok_or_else(|| Error::other("Connecting a Payment account requires an operation id."))?;
     let key = hash_input("payments.accounts.connect", &json!([tenant.account_id, tenant.sub_account_id, tenant.principal.kind.as_str(), tenant.principal.id, operation]));
     let request = ConnectRequest {
@@ -177,18 +213,40 @@ async fn onboarding(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
 }
 
-async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let deps = deps(&ctx)?;
-    let found = sql_rows(
-        db_of(&ctx)?,
+async fn listed_rows(ctx: &Ctx) -> Result<Vec<Value>, Error> {
+    sql_rows(
+        db_of(ctx)?,
         "SELECT * FROM payments.accounts WHERE account_id = $1 AND sub_account_id IS NOT DISTINCT FROM $2::uuid AND deleted_at IS NULL ORDER BY created_at, id",
         params![ctx.tenant.account_id.as_str(), opt(ctx.tenant.sub_account_id.clone())],
     )
-    .await?;
+    .await
+}
+
+async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = deps(&ctx)?;
+    let mut found = listed_rows(&ctx).await?;
+    let check = s(&input, "check");
+    if let Some(row) = check.as_ref().and_then(|id| found.iter().find(|row| st(row, "id") == *id)) {
+        let (platform, provider, theirs) = (deps.platform.clone(), st(row, "provider"), st(row, "provider_account_id"));
+        ctx.read_outside(async move {
+            let error = match tokio::time::timeout(ANSWERS_IN, look(&platform, &provider, &theirs)).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(error)) => error.to_string(),
+                Err(late) => late.to_string(),
+            };
+            report_error("payments.accounts.list", &error);
+            Err(invalid("check", "The payment provider has not answered. Try again in a moment.").into())
+        })
+        .await?;
+        found = listed_rows(&ctx).await?;
+    }
     let mut accounts = Vec::new();
     for row in &found {
         let provider = deps.provider(&st(row, "provider")).await?;
         let pa = st(row, "provider_account_id");
+        if check.is_none() && st(row, "status") != "disconnected" {
+            look_soon(&deps.platform, &st(row, "provider"), &pa)?;
+        }
         let currencies = match &provider {
             Some(p) => p.currencies(&pa).await.map_err(provider_error)?,
             None => Vec::new(),
@@ -268,6 +326,16 @@ async fn set_default(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(account_out(&row))
 }
 
+pub async fn running_on(db: &Db, account_id: &str, payment_account_id: &str) -> Result<i64, Error> {
+    let running = sql_one(
+        db,
+        "SELECT count(*) AS n FROM payments.subscriptions WHERE account_id = $1 AND payment_account_id = $2 AND status <> 'cancelled' AND deleted_at IS NULL",
+        params![account_id, payment_account_id],
+    )
+    .await?;
+    Ok(running.as_ref().map_or(0, |r| n(r, "n")))
+}
+
 async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let tenant = &ctx.tenant;
@@ -277,13 +345,7 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, account_out(&target)));
     }
     let target_id = st(&target, "id");
-    let running = sql_one(
-        db,
-        "SELECT count(*) AS n FROM payments.subscriptions WHERE account_id = $1 AND payment_account_id = $2 AND status <> 'cancelled' AND deleted_at IS NULL",
-        params![tenant.account_id.as_str(), target_id.as_str()],
-    )
-    .await?;
-    let count = running.as_ref().map_or(0, |r| n(r, "n"));
+    let count = running_on(db, &tenant.account_id, &target_id).await?;
     if count > 0 {
         let one = count == 1;
         return Err(invalid(
@@ -300,6 +362,8 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let before = snap(db, "payment-account", &place, &target_id, false).await?;
     db.query("SELECT payments.account_disconnect($1)", params![target_id.as_str()]).await?;
     log_row(&ctx, "payment-account", &place, &target_id, before.as_ref()).await?;
+    let gone = json!({ "paymentAccountId": target_id, "attentionResolved": format!("payments:payment-account:{target_id}") });
+    business_event(&ctx, "payments.account.disconnected", tenant.sub_account_id.as_deref(), gone);
     let row = account_of(db, tenant, &target_id, false).await?.ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Not found."))?;
     Ok(account_out(&row))
 }
@@ -356,6 +420,8 @@ async fn card_fields(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 const MOST: i64 = 1_000_000_000_000;
 
+pub const SALE_KEY: &str = "account-sale:";
+
 async fn account_sale(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps(&ctx)?;
     let db = db_of(&ctx)?;
@@ -379,12 +445,14 @@ async fn account_sale(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let payment_account_id = st(&target, "paymentAccountId");
     let paid = sql_one(
         db,
-        "SELECT status, provider_payment_id FROM payments.account_sales WHERE account_id = $1 AND counterparty_account_id = $2 AND direction = 'bought' AND reference = $3",
+        "SELECT status, provider_payment_id, amount::text, currency, created_at < now() - interval '1 hour' AS old FROM payments.account_sales
+          WHERE account_id = $1 AND counterparty_account_id = $2 AND direction = 'bought' AND reference = $3",
         params![account_id.as_str(), seller.as_str(), reference.as_str()],
     )
     .await?;
     let provider = provider_of(&deps, &st(&target, "provider")).await?;
-    let key = format!("account-sale:{account_id}:{reference}");
+    let key = format!("{SALE_KEY}{account_id}:{reference}");
+    lock_provider_key(db, &payment_account_id, &key).await?;
     if let Some(paid) = paid {
         let status = st(&paid, "status");
         let check = if status == "pending" {
@@ -392,10 +460,23 @@ async fn account_sale(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 provider_account_id: provider_account_id.clone(),
                 idempotency_key: key.clone(),
                 payment_id: None,
-                expected: PaymentMatch { customer: Some(account_id.clone()), amount_micros, currency: currency.clone() },
+                any_amount: false,
+                expected: PaymentMatch { customer: Some(account_id.clone()), amount_micros: n(&paid, "amount"), currency: st(&paid, "currency") },
             };
             match provider.find_charge(lookup).await {
                 Some(Ok(Some(FoundCharge::ActionRequired { check, .. }))) => Some(check.url),
+                Some(Ok(Some(FoundCharge::Succeeded { id, .. }))) if st(&paid, "provider_payment_id") == key => {
+                    deps.sale_taken(&seller, &key, &id).await?;
+                    return Ok(kept(&ctx, json!({ "status": "paid", "providerPaymentId": id })));
+                }
+                Some(Ok(Some(FoundCharge::Failed { reason, .. }))) if st(&paid, "provider_payment_id") == key => {
+                    deps.sale_never_taken(&seller, &key).await?;
+                    return Err(invalid("card", format!("The payment was refused: {reason}")).into());
+                }
+                Some(Ok(None)) if b(&paid, "old") && st(&paid, "provider_payment_id") == key => {
+                    deps.sale_never_taken(&seller, &key).await?;
+                    return Err(invalid("reference", "The payment provider never received this payment, so nothing was taken.").into());
+                }
                 _ => None,
             }
         } else {
@@ -417,15 +498,16 @@ async fn account_sale(input: Value, ctx: Ctx) -> Result<Value, Error> {
         customer: account_id.clone(),
         description: description.clone(),
         sub_account_id: None,
-        idempotency_key: key,
+        idempotency_key: key.clone(),
         keep_card: None,
         wallet_top_up: false,
+        invoice_id: None,
     };
     ctx.services.costs(CostEstimate { amount_micros, currency: currency.clone(), description: description.clone() }).await?;
-    let charged = match ask_provider_checked(|| provider.charge(request.clone())).await? {
+    let charged = match ask_provider_checked(Asked::Never, Case { what: "charge", provider: provider.id(), reference: &key }, || provider.charge(request.clone())).await? {
         ProviderOutcome::Done(charged) => charged,
         ProviderOutcome::Declined(refusal) => return Err(invalid("card", format!("The payment was refused: {}", refusal.message)).into()),
-        ProviderOutcome::Unknown(error) => return Err(provider_unknown(Some(&error)).into()),
+        ProviderOutcome::Unknown => ChargeAnswer::Processing { id: key },
     };
     deps.record_sale_charge(crate::deps::SaleCharge {
         seller_account_id: seller.clone(),
@@ -527,8 +609,8 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.accounts.list",
                 title: "List Payment accounts",
-                description: "The Payment accounts of the Sub-account the call runs in, or at Account scope the Account's own, oldest first, each with the currencies its provider takes payments in, whether its provider runs subscriptions itself (runsSubscriptions: a Client plan's or resold product's page needs it), and the business name and country (ISO 3166-1 alpha-2) the provider holds for it, each null while the provider holds none (an onboarding not finished).",
-                input: z::object([]),
+                description: "The Payment accounts of the Sub-account the call runs in, or at Account scope the Account's own, oldest first, each with the currencies its provider takes payments in, whether its provider runs subscriptions itself (runsSubscriptions: a Client plan's or resold product's page needs it), and the business name and country (ISO 3166-1 alpha-2) the provider holds for it, each null while the provider holds none (an onboarding not finished). check asks the provider first how the Payment account of that id stands now.",
+                input: z::object([("check", id().optional())]),
                 output: z::object([("accounts", z::array(account_listed))]),
                 scope: ToolScope::Either,
                 tables: vec![],
@@ -628,7 +710,7 @@ pub fn tools() -> Vec<Tool> {
                 input: z::object([
                     ("sellerAccountId", id()),
                     ("amount", money_input_ranged(Some(0), Some(MOST))),
-                    ("card", z::string().min(1.0)),
+                    ("card", not_a_guess(z::string().min(1.0))),
                     ("description", z::string().min(1.0)),
                     ("reference", z::string().min(1.0)),
                 ]),

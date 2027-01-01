@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { apiOf, ownScript, store, stored, visitorCaller } from './api.ts';
+import { CAMPAIGN, apiOf, cameFrom, keepArrival, keepReferral, ownScript, referralOf, store, stored, tellable, visitorCaller } from './api.ts';
 
 const SECRET = /pass|pwd|card|cc-?(num|csc|exp)|cvv|cvc|iban|account|routing|ssn|security|secret|token|pin\b/i;
+
+const FRAMES = 'iframe.ps-form, iframe.ps-calendar';
 
 type Call = [string, unknown[]];
 type Methods = { track(name: unknown, properties?: unknown): void; identify(person: unknown): void; consent(choice: unknown): void };
@@ -64,21 +66,84 @@ async function start(): Promise<void> {
     chain = chain.then(work).catch(() => undefined);
   };
 
+  let referred = false;
+  const refer = (email: unknown) => {
+    const referral = referralOf(key);
+    if (referred || referral === null || typeof email !== 'string' || email.trim() === '') return;
+    referred = true;
+    void call('sites.referrals.record', { siteKey: key, ...referral, email: email.trim() }, { keepalive: true }).then((answer) => {
+      if (answer.ok) store(`ps-ref:${key}`, null);
+      else referred = false;
+    });
+  };
+  window.addEventListener('message', (event) => {
+    const data = event.data as { type?: unknown; person?: { email?: unknown } | null } | null;
+    const frame = Array.from(document.querySelectorAll('iframe')).find((f) => f.contentWindow === event.source);
+    if (frame === undefined) return;
+    if (data?.type === 'ps-person') refer(data.person?.email);
+    else if (data?.type === 'ps-height') tellForm(frame);
+  });
+  const tellForm = (frame: HTMLIFrameElement) => {
+    const visitor = own && frame.matches(FRAMES) ? device() : null;
+    frame.contentWindow?.postMessage({ type: 'ps-from', ...cameFrom(key), ...(visitor === null ? {} : { visitor }) }, new URL(frame.src).origin);
+  };
+  const tellForms = () => document.querySelectorAll<HTMLIFrameElement>(FRAMES).forEach(tellForm);
+  window.addEventListener('ps-choice', tellForms);
+  document.addEventListener(
+    'click',
+    (event) => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(link instanceof HTMLAnchorElement) || !/^\/(links|book)\/[^/]+$/.test(link.pathname) || link.host === location.host) return;
+      const to = new URL(link.href);
+      const { page, referrer } = cameFrom(key);
+      if (link.pathname.startsWith('/links/')) {
+        to.searchParams.set('from', page);
+        if (referrer !== undefined) to.searchParams.set('by', referrer);
+      } else {
+        for (const [name, value] of new URL(page).searchParams) if (CAMPAIGN.test(name) && !to.searchParams.has(name)) to.searchParams.set(name, value);
+      }
+      const referral = referralOf(key);
+      if (referral !== null && !to.searchParams.has('ref')) to.searchParams.set('ref', referral.ref);
+      link.href = to.href;
+    },
+    true,
+  );
+
+  const own = !key.startsWith('trk_');
+  const here = () => {
+    const url = location.href.replace(/#(?![!/]).*$/, '');
+    return own ? tellable(url) : url.slice(0, 2000);
+  };
   let previous = document.referrer;
   let counted = '';
+  const arrived = new URL(location.href);
+  if (own && arrived.searchParams.has('ps-counted')) {
+    arrived.searchParams.delete('ps-counted');
+    history.replaceState(history.state, '', arrived);
+    counted = here();
+  }
   const record = async () => {
-    const url = location.href.slice(0, 2000);
-    if (url === counted) return;
+    const url = here();
+    if (url === counted) return tellForms();
     counted = url;
     const token = device();
-    const answer = await call<{ counted: boolean; visitorToken: string | null }>('sites.visits.record', {
+    const answer = await call<{ counted: boolean; visitorToken: string | null; version: string | null }>('sites.visits.record', {
       url,
       siteKey: key,
       ...(previous !== '' ? { referrer: previous.slice(0, 2000) } : {}),
       ...(token !== null ? { visitorToken: token } : {}),
     });
     previous = url;
-    if (answer.ok) store(TOKEN, answer.data.visitorToken);
+    if (!answer.ok) return;
+    store(TOKEN, answer.data.visitorToken);
+    keepReferral(key, answer.data.visitorToken !== null);
+    keepArrival(key, answer.data.visitorToken !== null);
+    tellForms();
+    const second = new URL(location.href);
+    if (!own || answer.data.version !== 'b' || second.searchParams.get('ps-split') === 'b') return;
+    second.searchParams.set('ps-split', 'b');
+    second.searchParams.set('ps-counted', '1');
+    location.replace(second);
   };
 
   tracker.track = (name, properties) => {
@@ -109,6 +174,7 @@ async function start(): Promise<void> {
       warn('identify needs an email or a phone.');
       return;
     }
+    refer(named['email']);
     then(async () => {
       const token = stored(TOKEN);
       if (token === null) return;
@@ -133,6 +199,8 @@ async function start(): Promise<void> {
       }
       store(CHOICE, answer.data.visitorToken);
       store(TOKEN, choices.analytics ? answer.data.visitorToken : null);
+      keepReferral(key, choices.analytics);
+      keepArrival(key, choices.analytics);
     });
   };
 
@@ -144,6 +212,15 @@ async function start(): Promise<void> {
     };
   }
   window.addEventListener('popstate', () => void record());
+
+  document.addEventListener(
+    'submit',
+    (event) => {
+      const form = event.target;
+      if (form instanceof HTMLFormElement && (capture || form.hasAttribute('data-ps-form'))) refer(form.querySelector<HTMLInputElement>('input[type="email"], input[name="email" i]')?.value);
+    },
+    true,
+  );
 
   if (capture) document.addEventListener(
     'submit',

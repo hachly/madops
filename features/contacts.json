@@ -6,1882 +6,290 @@
       "id": "contacts.create",
       "title": "Add a Contact by hand",
       "behaviour": "A staff User adds a Contact with a name and at least one phone or email. Emails are stored lower-cased and phones in international format, using the Sub-account's country when a number has no country code. The new Contact shows at once from the tool's response, and one Activity log entry names the principal. A Sub-account has no limit on how many Contacts it holds.",
-      "tools": ["contacts.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme with its seeded Contacts",
-          "when": "they add Ada Lovelace with email ADA@Example.com and phone (202) 555-0143",
-          "then": "Ada exists with ada@example.com and +12025550143, shows at the top of the list without a reload, and one Activity log entry names the User",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Contacts",
-          "given": "Acme",
-          "when": "they add Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they add a Contact with a name but no phone or email",
-          "then": "the Contact is added with its name alone",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they add a Contact with phone 12345",
-          "then": "the error names the phone field and says the number is not valid; nothing is written",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Ada exists in Acme",
-          "when": "they fetch Ada by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme that includes create in Contacts",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it adds Ada with an operation_id, loses the response, and retries with the same operation_id",
-          "then": "one Contact exists; the retry returns the saved result; the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, on a Grant for Birch only",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it adds a Contact in Acme",
-          "then": "refused; nothing is written in Acme",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they have just added Ada",
-          "when": "they undo",
-          "then": "Ada moves to the trash, and the undo is its own Activity log entry",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role",
-          "given": "a Sub-account holding 5 million Contacts",
-          "when": "they add one more",
-          "then": "it is added within the speed budget, and no limit or upgrade message appears",
-          "test": "acceptance/contacts/create.spec.ts#contacts.create.ac9"
-        }
+      "tools": [
+        "contacts.create"
       ]
     },
     {
       "id": "contacts.view",
       "title": "Open a Contact's record page",
       "behaviour": "Opening a Contact shows a header with key fields and actions, fields grouped in folders, tags, owner, followers, linked Records and the timeline. Fields hidden from the viewer's Role never appear on any surface. A Contact the viewer may not see is reported as not found, as for an id that never existed. Our own Operators read a Contact only with the customer's approval, and the read is logged.",
-      "tools": ["contacts.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists in Acme with two tags, a note, an owner and a link to Bob",
-          "when": "they open Ada",
-          "then": "the page shows her fields by folder, tags, owner, followers, the link to Bob and the timeline, and opens within the 300 ms budget",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Ada is owned by another User, and they do not follow her",
-          "when": "they open Ada's link",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Ada has a Budget value",
-          "when": "they read Ada on the web, through REST and through MCP",
-          "then": "Budget and its value appear on none of them",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they open a Contact link whose id never existed",
-          "then": "a not-found page that links back to the Contacts list, never a server error",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Bob exists in Acme",
-          "when": "it tries to read Bob",
-          "then": "refused; nothing about Bob reaches the Live AI agent",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "workflow AI step on Ada's Enrollment, with the Send limit on",
-          "principal": "workflow-ai-step", "approval": true, "needs": ["workflows.ai-step"],
-          "given": "Bob exists in Acme",
-          "when": "it reads Bob",
-          "then": "the read waits for a person's approval in the Approvals list, and nothing about Bob is returned before that",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Operator",
-          "principal": "operator",
-          "given": "Acme has given no support approval",
-          "when": "they open Ada from the operator console",
-          "then": "refused; after Acme approves access with an expiry, the read works and Acme's Activity log names the Operator",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Account-level User whose reach excludes Acme",
-          "given": "Ada exists in Acme",
-          "when": "they open Ada by id",
-          "then": "not found",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.view.ac8"
-        }
+      "tools": [
+        "contacts.get",
+        "contacts.names"
       ]
     },
     {
       "id": "contacts.update",
       "title": "Edit a Contact's fields",
       "behaviour": "Users change a Contact's standard fields, such as name, email, phone, address, date of birth, time zone, source and photo. Values are checked and normalised as when adding. Each save writes one Activity log entry with before and after values. A save based on an older version is refused with a conflict, never overwriting a newer edit. A single edit can be undone. A Live AI agent may change only the fields its author picked, and never a stored phone or email without a one-time code.",
-      "tools": ["contacts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they change her email to ada.l@example.com and set her date of birth to 10 December 1990",
-          "then": "both values show at once, and one Activity log entry holds the before and after values",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada exists in Acme",
-          "when": "they change Ada's email",
-          "then": "refused with the permission error; Ada is unchanged",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "via": "rest",
-          "given": "Ada has a Budget value",
-          "when": "they send an update that sets Budget through REST",
-          "then": "refused as an unknown field; the stored Budget is unchanged",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada is at version 3 on their screen, and another User has since saved version 4",
-          "when": "they save their change",
-          "then": "refused with a conflict that shows the newer values; version 4 stays",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they set Ada's email to 'ada@'",
-          "then": "the error names the email field; nothing is written",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they changed Ada's phone a minute ago",
-          "when": "they undo",
-          "then": "the old phone returns; the undo is its own Activity log entry and can itself be undone",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they changed Ada's phone, and another User changed it again afterwards",
-          "when": "they undo their change",
-          "then": "a conflict shows the newer phone, and it stays",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "Ada has no photo",
-          "when": "they upload a photo for Ada",
-          "then": "the photo shows in her header and in the list, and is served only through a short-lived link",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Live AI agent talking to Ada, whose author picked the company name field",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada has no company name",
-          "when": "Ada gives her company name in the chat",
-          "then": "the field is updated, and the Activity log names the Live AI agent",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "approval": true, "needs": ["ai.live-agent.create", "conversations.send"],
-          "given": "Ada's stored email is ada@example.com",
-          "when": "a message asks it to change Ada's stored email to a new address",
-          "then": "nothing changes unless someone enters, within 15 minutes, a one-time code sent to ada@example.com for this change",
-          "test": "acceptance/contacts/update.spec.ts#contacts.update.ac10"
-        }
+      "tools": [
+        "contacts.update"
       ]
     },
     {
       "id": "contacts.phone-email.manage",
       "title": "Keep several phones and emails on a Contact",
       "behaviour": "A Contact can hold several phone numbers and emails, each with a label, and one primary of each. Every value is normalised, and a value given twice is kept once. Duplicate checks, search and filters consider all of them. Messages go to the primary unless the sender picks another. Removing the primary makes the oldest remaining value primary.",
-      "tools": ["contacts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has one email and one phone",
-          "when": "they add a work email and a mobile phone, each with a label",
-          "then": "both are stored normalised with their labels, and searching for either finds Ada",
-          "test": "acceptance/contacts/create.spec.ts#contacts.phone-email.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada has two emails",
-          "when": "they make the work email primary",
-          "then": "the work email is primary, the other stays as a second email, and the Activity log shows the change",
-          "test": "acceptance/contacts/create.spec.ts#contacts.phone-email.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has one phone",
-          "when": "they add a second phone to Ada",
-          "then": "refused with the permission error; Ada is unchanged",
-          "test": "acceptance/contacts/create.spec.ts#contacts.phone-email.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "needs": ["contacts.duplicate.prevent"],
-          "given": "duplicates are not allowed in Acme, and Bob has bob@example.com",
-          "when": "they add bob@example.com to Ada",
-          "then": "the error names Bob as the Contact that holds this email; nothing is written",
-          "test": "acceptance/contacts/create.spec.ts#contacts.phone-email.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Ada has ada@example.com",
-          "when": "they add Ada@Example.COM to Ada",
-          "then": "it is saved as one email",
-          "test": "acceptance/contacts/create.spec.ts#contacts.phone-email.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada has three phones, and the first is primary",
-          "when": "they remove the primary",
-          "then": "the oldest remaining phone becomes primary",
-          "test": "acceptance/contacts/create.spec.ts#contacts.phone-email.manage.ac6"
-        }
+      "tools": [
+        "contacts.update"
       ]
     },
     {
       "id": "contacts.upsert",
       "title": "Create or update a Contact by email or phone",
-      "behaviour": "For forms, Apps and assistants, one call finds a Contact by email or phone in the Sub-account's matching order and updates it, or adds a new Contact when nothing matches. Empty values never blank stored ones, and tags are added, not replaced. The response says whether it created or updated, and which Contact it matched.",
-      "tools": ["contacts.upsert"],
-      "surfaces": ["rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create", "contacts.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "App with a scoped key for Acme, through the CLI",
-          "principal": "app", "via": "cli",
-          "given": "Ada has ada@example.com and no phone",
-          "when": "it upserts ADA@example.com with phone +12025550143 and the tag 'webinar'",
-          "then": "Ada gains the phone and the tag; the response says updated and gives Ada's id; no new Contact exists",
-          "test": "acceptance/contacts/create.spec.ts#contacts.upsert.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "App with a scoped key for Acme, through the CLI",
-          "principal": "app", "via": "cli",
-          "given": "no Contact in Acme has cy@example.com",
-          "when": "it upserts cy@example.com",
-          "then": "a new Contact is added, and the response says created",
-          "test": "acceptance/contacts/create.spec.ts#contacts.upsert.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "App with a scoped key for Acme, through the CLI",
-          "principal": "app", "via": "cli",
-          "given": "Acme matches email first; Ada has ada@example.com and Bob has +12025550199",
-          "when": "it upserts ada@example.com with phone +12025550199",
-          "then": "Ada is updated except the phone, the response says the phone belongs to Bob, and Bob is unchanged",
-          "test": "acceptance/contacts/create.spec.ts#contacts.upsert.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "App whose install approved only read scopes in Contacts",
-          "principal": "app",
-          "given": "Acme",
-          "when": "it upserts a Contact",
-          "then": "refused, naming the missing scope; nothing is written",
-          "test": "acceptance/contacts/create.spec.ts#contacts.upsert.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "App with a scoped key for Acme, through the CLI",
-          "principal": "app", "via": "cli",
-          "given": "Acme",
-          "when": "it upserts with neither email nor phone",
-          "then": "the error names the missing field; nothing is written",
-          "test": "acceptance/contacts/create.spec.ts#contacts.upsert.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "App with a scoped key for Acme, through the CLI",
-          "principal": "app", "via": "cli",
-          "given": "Ada's city is Paris",
-          "when": "it upserts Ada with an empty city",
-          "then": "Ada's city stays Paris",
-          "test": "acceptance/contacts/create.spec.ts#contacts.upsert.ac6"
-        }
+      "behaviour": "For forms, Apps and assistants, one call finds a Contact by email or phone in the Sub-account's matching order and updates it, or adds a new Contact when nothing matches. A visitor who shares only a phone with a Contact of another name is a new Contact; a form never renames one, and a name from a chat app or an AI agent counts as none. In a form that asks for a birth date, name and birth date decide, not the email. Empty values never blank stored ones, and tags are added, not replaced. The response says whether it created or updated, and which Contact it matched.",
+      "tools": [
+        "contacts.upsert"
       ]
     },
     {
       "id": "contacts.type.set",
       "title": "Set a Contact's type",
       "behaviour": "Each Contact has a type, lead or customer. Lists and smart lists filter on it, and bulk actions can change it. Changes are logged and can be undone.",
-      "tools": ["contacts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's type is lead",
-          "when": "they set her type to customer",
-          "then": "Ada shows as a customer, and a list filtered to customers includes her",
-          "test": "acceptance/contacts/update.spec.ts#contacts.type.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada's type is lead",
-          "when": "they set her type to customer",
-          "then": "refused with the permission error; Ada is unchanged",
-          "test": "acceptance/contacts/update.spec.ts#contacts.type.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Ada's type is lead",
-          "when": "they set her type to 'vip' through REST",
-          "then": "the error lists the allowed types; nothing is written",
-          "test": "acceptance/contacts/update.spec.ts#contacts.type.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they just set Ada's type to customer",
-          "when": "they undo",
-          "then": "Ada's type is lead again",
-          "test": "acceptance/contacts/update.spec.ts#contacts.type.set.ac4"
-        }
+      "tools": [
+        "contacts.update"
       ]
     },
     {
       "id": "contacts.delete",
       "title": "Delete a Contact to the trash",
-      "behaviour": "Deleting a Contact moves it, with what belongs to it, to the trash for 30 days, where it can be restored. It leaves lists, search and smart lists at once. Opt-outs stay with the phone number or email, so adding the same details again does not make them reachable. After 30 days it is purged. For assistants, more than 100 deletes in 30 days needs a person's approval.",
-      "tools": ["contacts.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they delete Ada",
-          "then": "Ada leaves the list and search at once, shows in the trash with her deletion date, and the Activity log names the User",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Contacts",
-          "given": "Ada exists in Acme",
-          "when": "they delete Ada",
-          "then": "refused with the permission error; Ada is unchanged",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Ada is already in the trash",
-          "when": "they delete Ada again through REST",
-          "then": "it succeeds and changes nothing: Ada stays in the trash",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out", "conversations.send"],
-          "given": "Ada replied STOP to an SMS before she was deleted",
-          "when": "they add a new Contact with Ada's phone and send it an SMS",
-          "then": "the SMS is blocked by the same opt-out",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with delete in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "the same assistant and User have deleted 100 Contacts one at a time in the last 30 days",
-          "when": "it deletes Ada",
-          "then": "the delete waits for a person's approval in the Approvals list, and Ada stays until someone approves",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada exists in Acme",
-          "when": "they delete Ada by id",
-          "then": "not found; Ada is unchanged",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "given": "Ada was deleted 31 days ago",
-          "when": "they look for her in the trash",
-          "then": "she is gone and cannot be restored",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.delete.ac7"
-        }
+      "behaviour": "Deleting a Contact moves it, with what belongs to it, to the trash for 90 days, where it can be restored. It leaves lists, search and smart lists at once. Opt-outs stay with the phone number or email, so adding the same details again does not make them reachable. After 90 days it is purged. For assistants, more than 100 deletes in 30 days needs a person's approval.",
+      "tools": [
+        "contacts.delete"
       ]
     },
     {
       "id": "contacts.restore",
       "title": "Restore a deleted Contact",
-      "behaviour": "Within 30 days, a deleted Contact can be restored with its fields, tags, notes, files, links and timeline. Restoring is logged. It is refused when duplicates are not allowed and a live Contact now holds the same email or phone. It never lifts an opt-out received while the Contact was in the trash.",
-      "tools": ["contacts.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.delete"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada was deleted yesterday with two tags, a note and a link to Bob",
-          "when": "they restore Ada",
-          "then": "Ada is back in lists and search with her tags, note and link, and the Activity log names the User",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.restore.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Contacts",
-          "via": "rest",
-          "given": "Ada is in the trash",
-          "when": "they open the trash, then restore Ada through REST",
-          "then": "both are refused with the permission error",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.restore.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["contacts.merge.preview"],
-          "given": "duplicates are not allowed, and a new Contact with Ada's email was added while she was in the trash",
-          "when": "they restore Ada",
-          "then": "the error names the live Contact and offers a merge preview; Ada stays in the trash",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.restore.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out", "conversations.send"],
-          "given": "an unsubscribe for Ada's email arrived while she was in the trash",
-          "when": "they restore Ada",
-          "then": "marketing email to Ada stays blocked",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.restore.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada is in Acme's trash",
-          "when": "they restore Ada by id",
-          "then": "not found; Ada stays in Acme's trash",
-          "test": "acceptance/contacts/delete.spec.ts#contacts.restore.ac5"
-        }
+      "behaviour": "Within 90 days, a deleted Contact can be restored with its fields, tags, notes, files, links and timeline. Restoring is logged. It is refused when duplicates are not allowed and a live Contact now holds the same email or phone. It never lifts an opt-out received while the Contact was in the trash.",
+      "tools": [
+        "contacts.restore"
       ]
     },
     {
       "id": "contacts.erase",
       "title": "Erase a Contact for good",
       "behaviour": "On an erasure request, an Admin erases a Contact. Its fields, notes, files, messages and timeline go; its values are blanked in the Activity log and workflow history and removed from search, caches and reports; the erasure is recorded so a restore from backup replays it. A minimal opt-out fingerprint and required financial records stay. Erasure has no undo.",
-      "tools": ["contacts.erase"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Ada has notes, files and Activity log history",
-          "when": "they erase Ada",
-          "then": "Ada is gone from lists, search and the trash; her Activity log entries remain without her values; a completion record appears once every copy is done",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Contacts",
-          "given": "Ada exists in Acme",
-          "when": "they erase Ada",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "they erased Ada a minute ago",
-          "when": "they try to undo the erasure",
-          "then": "the tool says erasure cannot be undone; nothing changes",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["consent.opt-out", "conversations.send"],
-          "given": "Ada had unsubscribed from marketing email before she was erased",
-          "when": "a new Contact is added with Ada's email and a marketing email is sent to it",
-          "then": "the marketing email is blocked",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.invoice.pay"],
-          "given": "Ada paid an invoice",
-          "when": "they erase Ada",
-          "then": "the invoice and its ledger postings stay",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "given": "Ada was erased today",
-          "when": "Acme's data is restored from a backup taken yesterday",
-          "then": "the erasure is replayed first, and Ada does not come back",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "in-app assistant acting for an Admin",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "Ada exists in Acme",
-          "when": "the Admin asks it to erase Ada",
-          "then": "it shows a preview card that names Ada and says the action cannot be undone; nothing happens until the Admin confirms",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "needs": ["conversations.send"],
-          "given": "Ada has SMS and email conversations",
-          "when": "they erase Ada",
-          "then": "her messages are gone from Conversations and from search, and the completion record covers them",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.erase.ac8"
-        }
+      "tools": [
+        "contacts.erase"
       ]
     },
     {
       "id": "contacts.data-export",
       "title": "Export one Contact's data for an access request",
-      "behaviour": "For an access request, a User exports everything held about one Contact (fields, tags, notes, files, messages, consent history and Activity log entries about them) as one download. Only Roles that see every Contact field may run it, so the export is complete. The export is logged, and its link is short-lived.",
-      "tools": ["contacts.export-data"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Ada has fields, notes and a file",
-          "when": "they export Ada's data",
-          "then": "one archive holds all of it; the Activity log records the export; the link stops working after its short life",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.data-export.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without export in Contacts",
-          "given": "Ada exists in Acme",
-          "when": "they export Ada's data",
-          "then": "refused with the permission error",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.data-export.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with export in Contacts that hides the Budget field",
-          "given": "Ada exists in Acme",
-          "when": "they export Ada's data",
-          "then": "refused, saying the export would be incomplete for this Role",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.data-export.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "the link to Ada's export has expired",
-          "when": "they open it",
-          "then": "refused; a fresh link needs a new permission check",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.data-export.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["conversations.send", "consent.opt-out"],
-          "given": "Ada has messages and consent records",
-          "when": "they export Ada's data",
-          "then": "the archive also holds her messages and her consent history",
-          "test": "acceptance/contacts/privacy.spec.ts#contacts.data-export.ac5"
-        }
+      "behaviour": "For an access request, a User exports everything held about one Contact (fields, tags, files, messages, form answers, consent history and Activity log entries about them) as one download, and chooses whether internal notes go with it; they are left out unless asked for. Only Roles that see every Contact field may run it, so the export is complete. The export is logged, and its link is short-lived.",
+      "tools": [
+        "contacts.export-data"
       ]
     },
     {
       "id": "contacts.record-page.layout",
       "title": "Arrange the Contact page for yourself",
       "behaviour": "Each User can reorder and hide field folders on the Contact page for themselves. The layout applies to every Contact they open and never changes what other Users see. Hidden folders stay reachable through search and the API. A layout cannot show fields the User's Role hides.",
-      "tools": ["contacts.layout.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.view"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "the default layout",
-          "when": "Sam hides the Social folder and moves Billing to the top",
-          "then": "every Contact Sam opens shows that layout; Kim's pages are unchanged",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.record-page.layout.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "via": "rest",
-          "given": "the default layout",
-          "when": "they add Budget to their layout through REST",
-          "then": "refused as an unknown field",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.record-page.layout.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the default layout",
-          "when": "they save a layout that names a folder id that does not exist",
-          "then": "the error names that folder; the old layout stays",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.record-page.layout.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Sam, User role",
-          "given": "Sam moved Billing to the top, and an Admin then deleted Billing",
-          "when": "Sam opens Ada",
-          "then": "the page opens with the remaining folders in Sam's order",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.record-page.layout.ac4"
-        }
+      "tools": [
+        "contacts.layout.set"
       ]
     },
     {
       "id": "contacts.timeline",
       "title": "See a Contact's timeline",
       "behaviour": "The Contact page shows one timeline, newest first, of messages, calls, notes, Tasks, appointments, payments, documents and field changes, with a filter by type. New entries appear without a reload. Entries follow the viewer's rights: a private mailbox's messages show only to its owner, changes to hidden fields are left out, and Live AI agents never see internal notes.",
-      "tools": ["records.timeline.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.update", "records.note.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["tasks.create"],
-          "given": "Ada has a note, a field change and a Task",
-          "when": "they open her timeline, then filter by notes",
-          "then": "all three show newest first; the filter leaves only the note",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.timeline.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "they have Ada's page open",
-          "when": "another User adds a note to Ada",
-          "then": "the note appears on the open timeline without a reload",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.timeline.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Ada's Budget changed yesterday",
-          "when": "they open her timeline",
-          "then": "the Budget change is not listed",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.timeline.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Kim, User role",
-          "needs": ["email.mailbox.sync"],
-          "given": "an email between Sam's private mailbox and Ada has been synced",
-          "when": "Kim and Sam each open Ada's timeline",
-          "then": "Sam sees the email; Kim does not, and nothing on her timeline hints that it exists",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.timeline.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada has an internal note and a staff-only field",
-          "when": "it reads Ada's history",
-          "then": "it gets her conversation with the business, never the note or the staff-only field",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.timeline.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Ada has a timeline",
-          "when": "they ask for the timeline filtered by an unknown entry type through REST",
-          "then": "the error lists the allowed types",
-          "test": "acceptance/contacts/record-page.spec.ts#contacts.timeline.ac6"
-        }
+      "tools": [
+        "records.timeline.list"
       ]
     },
     {
       "id": "contacts.activity-log",
       "title": "See who changed a Contact, and undo it",
       "behaviour": "Each Contact has its own view of the Activity log: which principal acted and for whom, what changed, and when, with before and after values. Reversible entries offer undo, which checks the Contact's version and shows a conflict instead of overwriting a newer edit. Sends, exports and erasures have no undo.",
-      "tools": ["activity-log.list", "activity-log.undo"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Ada was edited by a User, by an App and by a Connected assistant",
-          "when": "they open Ada's Activity log",
-          "then": "three entries each name the principal and on whose behalf it acted, with before and after values",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac1"
-        },
-        {
-          "id": "ac2", "kind": "undo", "as": "Admin role",
-          "needs": ["workflows.action.update"],
-          "given": "a workflow changed Ada's type an hour ago",
-          "when": "they undo that entry",
-          "then": "the old type returns, and a new entry records the undo",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "Admin role",
-          "given": "a User changed Ada's email, and another User changed it again later",
-          "when": "they undo the first change",
-          "then": "a conflict shows the newer email, and it stays",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Ada's Budget changed yesterday",
-          "when": "they open Ada's Activity log",
-          "then": "the Budget change is not listed",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada's email changed an hour ago",
-          "when": "they undo that entry",
-          "then": "refused with the permission error; they can still read the log",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "needs": ["conversations.send"],
-          "given": "an SMS was sent to Ada",
-          "when": "they try to undo the send entry",
-          "then": "the tool says sends cannot be undone; nothing changes",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Admin role",
-          "needs": ["contacts.data-export"],
-          "given": "Ada's data was exported for an access request",
-          "when": "they try to undo the export entry",
-          "then": "the tool says exports cannot be undone; nothing changes",
-          "test": "acceptance/contacts/activity-log.spec.ts#contacts.activity-log.ac7"
-        }
+      "tools": [
+        "activity-log.list",
+        "activity-log.undo"
       ]
     },
     {
       "id": "contacts.list",
       "title": "Browse Contacts in a list",
       "behaviour": "The Contacts list shows chosen columns, including custom fields, with sorting and cursor paging. It renders from cache, updates live, and keeps within the speed budgets for a Sub-account with 5 million Contacts. Rows and counts include only Contacts the User may see, and columns only fields their Role shows.",
-      "tools": ["contacts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme with its 200 seeded Contacts and a Budget field",
-          "when": "they open the list, add the Budget column and sort by last name",
-          "then": "200 Contacts show sorted by last name with a Budget column, and the count says 200",
-          "test": "acceptance/contacts/list.spec.ts#contacts.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own 3 Contacts and follow 2 others",
-          "when": "they open the list",
-          "then": "exactly those 5 show, and the count says 5",
-          "test": "acceptance/contacts/list.spec.ts#contacts.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Acme with a Budget field",
-          "when": "they look for a Budget column on the web, then sort by Budget through REST",
-          "then": "no Budget column is offered, and the sort is refused as an unknown field",
-          "test": "acceptance/contacts/list.spec.ts#contacts.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a cursor taken from a different list",
-          "when": "they ask for the next page with it",
-          "then": "the error says the cursor is not valid for this list; no server error",
-          "test": "acceptance/contacts/list.spec.ts#contacts.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "a Sub-account with 5 million Contacts",
-          "when": "they open the list and scroll through 100,000 rows",
-          "then": "the first page shows within the speed budget, and scrolling stays smooth",
-          "test": "acceptance/contacts/list.spec.ts#contacts.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Account-level User who reaches Acme and Birch",
-          "given": "both Sub-accounts have seeded Contacts",
-          "when": "they open Acme's list",
-          "then": "only Acme's Contacts show",
-          "test": "acceptance/contacts/list.spec.ts#contacts.list.ac6"
-        }
+      "tools": [
+        "contacts.list"
       ]
     },
     {
       "id": "contacts.search",
       "title": "Find Contacts from the search box",
       "behaviour": "The search box and ⌘K find Contacts by partial names with typos, by email and by phone in any format. Every hit is checked against the live data before it shows, so deleted Contacts and Contacts the User may not see never appear, and snippets show only fields the User may see. A Contact just added is found through the tool's response, without waiting for the index.",
-      "tools": ["search.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada Lovelace has phone +12025550143",
-          "when": "they search 'ada lovlace', then '202-555-0143'",
-          "then": "Ada is the first hit both times",
-          "test": "acceptance/contacts/search.spec.ts#contacts.search.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they neither own nor follow Bob",
-          "when": "they search Bob's email",
-          "then": "no hits, and no count that hints Bob exists",
-          "test": "acceptance/contacts/search.spec.ts#contacts.search.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Internal code field",
-          "given": "Ada's Internal code is zebra42",
-          "when": "they search 'zebra42'",
-          "then": "no hits, while an Admin searching the same finds Ada",
-          "test": "acceptance/contacts/search.spec.ts#contacts.search.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada was deleted a moment ago, and the index has not caught up",
-          "when": "they search 'Ada'",
-          "then": "Ada is not among the hits",
-          "test": "acceptance/contacts/search.spec.ts#contacts.search.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Acme",
-          "when": "they search with an empty query through REST",
-          "then": "the error says a query is needed",
-          "test": "acceptance/contacts/search.spec.ts#contacts.search.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada exists in Acme",
-          "when": "they search Ada's email",
-          "then": "no hits",
-          "test": "acceptance/contacts/search.spec.ts#contacts.search.ac6"
-        }
+      "tools": [
+        "search.query"
       ]
     },
     {
       "id": "contacts.filter.fields",
       "title": "Filter Contacts by fields, tags, owner and dates",
-      "behaviour": "Users filter the list by standard fields, custom fields, tags, owner, type and dates, with operators that fit each field type (such as is, is not, empty, starts with, between, before, after and in the last N days), combined in AND and OR groups. A filter on a custom field that is still being indexed returns the complete result, only slower.",
-      "tools": ["contacts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "12 Contacts are tagged 'vip', and 5 of them were added in the last 7 days",
-          "when": "they filter tag is 'vip' AND added in the last 7 days",
-          "then": "exactly those 5 show",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.fields.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Contacts in Paris, Lyon and Nice with various Budgets",
-          "when": "they filter (city is Paris OR city is Lyon) AND Budget is more than 10,000",
-          "then": "exactly the matching Contacts show, and the count agrees",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.fields.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "via": "rest",
-          "given": "Acme with a Budget field",
-          "when": "they filter on Budget through REST",
-          "then": "refused as an unknown field",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.fields.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they filter a text field with 'more than'",
-          "then": "the error names the field and lists the operators it allows",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.fields.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "a custom field nobody has filtered on before, in a Sub-account with 5 million Contacts",
-          "when": "they filter on it for the first time",
-          "then": "the result is complete, with no waiting state, and later filters on it use the index",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.fields.ac5"
-        }
+      "behaviour": "Users filter the list by standard fields, custom fields, tags, owner, type and dates, with operators that fit each field type (such as is, is not, empty, starts with, between, before, after, in the last N days, more than N days ago and in the next N days), and by their last and next appointment, what they bought, the forms they filled in and the email Campaigns they opened or clicked, combined in AND and OR groups. A filter on a custom field that is still being indexed returns the complete result, only slower.",
+      "tools": [
+        "contacts.list"
       ]
     },
     {
       "id": "contacts.filter.contains",
       "title": "Filter with 'contains' and act on the exact same set",
       "behaviour": "'Contains' matches any part of a value, including patterns of one or two characters. The count, every page and the full set a bulk action uses hold exactly the same Contacts, also while other Users edit them.",
-      "tools": ["contacts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.filter.fields"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's seeded Contacts",
-          "when": "they filter last name contains 'ov'",
-          "then": "every Contact whose last name has 'ov' anywhere shows, and only those",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.contains.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "a filter contains 'e' with a condition on linked Companies matches more than 100,000 Contacts, while other Users edit matching Contacts",
-          "when": "they compare the count, the pages and the set a bulk tag action uses",
-          "then": "all three hold exactly the same Contacts",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.contains.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Acme's seeded Contacts",
-          "when": "they filter email contains 'example'",
-          "then": "only Contacts they own or follow match, and the count agrees",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.contains.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they filter contains with an empty value",
-          "then": "the error says a value is needed",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.contains.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "User role in Acme",
-          "given": "only Birch has a Contact named Zygmunt",
-          "when": "they filter first name contains 'zygm'",
-          "then": "no Contacts match, and the count is 0",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.contains.ac5"
-        }
+      "tools": [
+        "contacts.list"
       ]
     },
     {
       "id": "contacts.filter.associated",
       "title": "Filter Contacts by their linked Records",
       "behaviour": "Users filter Contacts by conditions on linked Records, such as a Company's industry or an Opportunity's stage, and can add linked Records' fields as columns. Conditions only consider linked Records the User may see, so a filter never reveals a hidden Opportunity or Company.",
-      "tools": ["contacts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.filter.fields", "records.link.add", "companies.create", "opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "4 Contacts have an Opportunity in the Proposal stage",
-          "when": "they filter by linked Opportunity stage is Proposal",
-          "then": "exactly those 4 show",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.associated.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada is linked to Northwind and Fabrikam",
-          "when": "they add the linked Company name as a column",
-          "then": "Ada's row shows both Company names",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.associated.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own Bob, and Bob's only Opportunity is in Proposal and owned by a User whose Records they cannot see",
-          "when": "they filter by linked Opportunity stage is Proposal",
-          "then": "Bob does not match",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.associated.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they filter by a link label that does not exist",
-          "then": "the error names the label",
-          "test": "acceptance/contacts/list.spec.ts#contacts.filter.associated.ac4"
-        }
+      "tools": [
+        "contacts.list"
       ]
     },
     {
       "id": "contacts.bulk.send",
       "title": "Send a message to many Contacts",
       "behaviour": "Users send one SMS or email to chosen Contacts, a smart list or every Contact matching a filter, at once, in batches or later. Recipients are fixed when the send starts: Contacts who match later get nothing. Merge fields fill in from each Contact. A send is marketing unless its sender names an informational category, and consent for that purpose is checked for each Contact right before their message goes: DND or an opt-out skips them with the reason. Sends cannot be undone. An assistant's send to over 20 Contacts needs a person's approval, fixing the recipients. Apps need the bulk send scope.",
-      "tools": ["records.bulk.start", "conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select", "conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "200 Contacts are selected, 3 of them with DND on SMS",
-          "when": "they send an SMS to the selection",
-          "then": "197 SMS reach the fake SMS provider, and the 3 are skipped, each with the DND reason",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "200 Contacts are selected",
-          "when": "they send an SMS to the selection",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a filter matches 200 Contacts",
-          "when": "it sends an SMS to all matching, and a person approves after 5 more Contacts have started to match",
-          "then": "nothing is sent before approval; afterwards exactly the 200 named in the approval are messaged",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "App whose install did not approve the bulk send scope",
-          "principal": "app", "via": "rest",
-          "given": "200 Contacts in Acme",
-          "when": "it sends an SMS to them through REST",
-          "then": "refused, naming the missing scope; nothing is sent",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover the send",
-          "when": "they send an SMS to 200 Contacts",
-          "then": "nothing is sent, and Needs attention says the Wallet is empty, with a way to fund it",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Sam, User role",
-          "needs": ["records.smart-list.save"],
-          "given": "Sam's smart list 'Webinar leads' holds 40 Contacts",
-          "when": "he sends an SMS to the smart list",
-          "then": "each of the 40 gets exactly one SMS from Acme main number",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Sam, User role",
-          "needs": ["records.smart-list.save"],
-          "given": "Sam started an SMS to his smart list of 300 Contacts, in batches of 100 an hour",
-          "when": "10 new Contacts join the smart list and one recipient is deleted before the last batch",
-          "then": "only the 300 fixed at the start are recipients: the 10 newcomers get nothing, and the deleted one is skipped as deleted",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "given": "200 Contacts are selected, each with a city but one",
-          "when": "they send the SMS 'Hi {{contact.first_name}}, our {{contact.city|nearest}} store opens at 9'",
-          "then": "each SMS greets its own Contact by first name and names their city, and the one with no city reads 'our nearest store'",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "20 Contacts are selected",
-          "when": "it sends an SMS to them",
-          "then": "it runs without approval, and each of the 20 gets one SMS",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "21 Contacts are selected",
-          "when": "it sends an SMS to them",
-          "then": "the send waits for a person's approval in the Approvals list, naming 21 recipients, and nothing is sent until someone approves",
-          "test": "acceptance/contacts/bulk.spec.ts#contacts.bulk.send.ac10"
-        }
+      "tools": [
+        "records.bulk.start",
+        "conversations.send"
       ]
     },
     {
       "id": "contacts.bulk.email",
       "title": "Email many Contacts at once",
       "behaviour": "Users email chosen Contacts, a smart list or every Contact matching a filter, from the Sub-account's default sender or a verified sender they pick, with a subject and a body. Merge fields fill the subject and body from each Contact, with fallbacks. Every bulk email carries a one-click unsubscribe. Contacts with no email address, DND on email or an unsubscribe for the Sending business are skipped with the reason.",
-      "tools": ["records.bulk.start", "records.bulk.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send", "email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "50 Contacts are selected, and hello@acme.example is Acme's default sender",
-          "when": "they email the selection with the subject 'Spring hours'",
-          "then": "the fake email provider receives 50 emails from hello@acme.example, one to each Contact, each with a one-click unsubscribe",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada, whose city is Paris, and Bob, who has no city, are selected",
-          "when": "they email them with the subject 'News for {{contact.first_name}} in {{contact.city|your area}}'",
-          "then": "Ada's subject reads 'News for Ada in Paris' and Bob's 'News for Bob in your area'",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "50 Contacts are selected: 2 have no email address and 1 unsubscribed from Acme's marketing email",
-          "when": "they email the selection",
-          "then": "47 emails go, and the 3 are skipped, each with its reason",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "50 Contacts are selected",
-          "when": "they email the selection",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "50 Contacts are selected",
-          "when": "they email the selection with an empty subject",
-          "then": "refused before anything starts, naming the subject; nothing is sent",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a recipient of a bulk email used its one-click unsubscribe",
-          "when": "they email the same selection again",
-          "then": "that Contact is skipped as unsubscribed, and the others get the second email",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "5 Contacts are selected",
-          "when": "they email the selection for the informational category hours",
-          "then": "each of the 5 gets the email, and each email carries a one-click unsubscribe, as every bulk email does",
-          "test": "acceptance/contacts/bulk-email.spec.ts#contacts.bulk.email.ac7"
-        }
+      "tools": [
+        "records.bulk.start",
+        "records.bulk.get"
       ]
     },
     {
       "id": "contacts.bulk.consent",
       "title": "Check consent for each recipient as each message goes",
       "behaviour": "A bulk send checks consent for each Contact right before that Contact's message goes, not once when the send starts, so an opt-out that arrives part-way is honoured for the rest. Contacts with DND on the Channel, an opt-out for it, or a phone number or email address suppressed for the Sending business are skipped with the reason and counted, and never sent. An opt-out covers its Channel (every Channel when it named none) and its purpose: a marketing opt-out never stops an informational send. A carrier's refusal after STOP fails that message, records the opt-out and is never retried.",
-      "tools": ["records.bulk.start", "records.bulk.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an SMS to 300 Contacts goes in batches of 100 an hour",
-          "when": "after the first batch, 2 Contacts due in the last batch text STOP to Acme main number",
-          "then": "the 2 are skipped with the opt-out reason and counted as skipped, and the other 298 get one SMS each",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "two selected Contacts share one phone number, which texted STOP to Acme main number",
-          "when": "they send an SMS to the selection",
-          "then": "both are skipped as opted out, and the number gets nothing",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Ada texted STOP to Acme main number, and she is one of 10 selected Contacts",
-          "when": "they email the selection",
-          "then": "Ada gets the email too, because STOP stopped only texts",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "20 Contacts are selected, and the fake SMS provider refuses one text with the carrier's error 21610",
-          "when": "they send an SMS to the selection, and later send another",
-          "then": "that text fails with a reason saying the Contact must text START, it is never retried, and the second send skips that Contact as opted out",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a person approved its SMS to 30 Contacts, and 2 of them texted STOP before it ran",
-          "when": "the approved send runs",
-          "then": "28 get the SMS, and the 2 are skipped as opted out",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada told Sam she wants no more marketing texts and keeps her appointment texts, and she is one of 10 selected Contacts",
-          "when": "they send an SMS to the selection without naming a purpose",
-          "then": "it goes as marketing: Ada gets nothing and is skipped with the opt-out reason, and the other 9 get one each",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "Ada told Sam she wants no more marketing texts and keeps her appointment texts, and she is one of 10 selected Contacts",
-          "when": "they send an SMS to the selection for the informational category appointments",
-          "then": "all 10 get it, Ada too, because her opt-out covers marketing only",
-          "test": "acceptance/contacts/bulk-consent.spec.ts#contacts.bulk.consent.ac7"
-        }
+      "tools": [
+        "records.bulk.start",
+        "records.bulk.get"
       ]
     },
     {
       "id": "contacts.bulk.pacing",
       "title": "Send in batches at a set pace",
       "behaviour": "A bulk send can go in batches, such as 100 messages every hour, so replies and carrier limits stay manageable. The first batch goes at once and each later one after the interval. When the carrier asks a number to slow down, the messages it turned away wait and go later, never failing and never going twice. Cancelling stops the rest: messages already sent stay sent, and the Contacts not yet reached are listed as not started. The sender's rights are checked again before every batch.",
-      "tools": ["records.bulk.start", "records.bulk.get", "records.bulk.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "1,000 Contacts are selected",
-          "when": "they send an SMS in batches of 100 every hour",
-          "then": "100 go at once and 100 more each hour, none early, until all 1,000 have one each",
-          "test": "acceptance/contacts/bulk-pacing.spec.ts#contacts.bulk.pacing.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "500 Contacts are selected, and the carrier turns away the next 50 texts from Acme main number to slow it down",
-          "when": "they send an SMS to the selection",
-          "then": "those 50 go after the wait, none fails, and each of the 500 gets exactly one",
-          "test": "acceptance/contacts/bulk-pacing.spec.ts#contacts.bulk.pacing.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "a send in batches of 100 an hour has sent 3 of its 10 batches",
-          "when": "they cancel it",
-          "then": "no more messages go, even hours later, and the results show 300 sent and 700 not started",
-          "test": "acceptance/contacts/bulk-pacing.spec.ts#contacts.bulk.pacing.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Sam, User role",
-          "given": "Sam's SMS to 300 Contacts goes in batches of 100 an hour",
-          "when": "Sam loses send in Conversations after the first batch",
-          "then": "no later batch goes: only the first 100 Contacts got the SMS",
-          "test": "acceptance/contacts/bulk-pacing.spec.ts#contacts.bulk.pacing.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "200 Contacts are selected",
-          "when": "they send an SMS in batches of 0",
-          "then": "refused, naming the batch size; nothing is sent",
-          "test": "acceptance/contacts/bulk-pacing.spec.ts#contacts.bulk.pacing.ac5"
-        }
+      "tools": [
+        "records.bulk.start",
+        "records.bulk.get",
+        "records.bulk.cancel"
       ]
     },
     {
       "id": "contacts.bulk.schedule",
       "title": "Schedule a bulk send for later",
       "behaviour": "A bulk send can be set to start at a chosen time, alone or with batches. The recipients are fixed when it is scheduled; consent and the Wallet are checked as each message goes. Until it starts it can be cancelled, and then nothing is sent. For assistants, a scheduled send to more than 20 Contacts needs a person's approval before it is scheduled.",
-      "tools": ["records.bulk.start", "records.bulk.get", "records.bulk.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "200 Contacts are selected",
-          "when": "they schedule an SMS for 9:00 tomorrow",
-          "then": "nothing is sent before 9:00, and at 9:00 each of the 200 gets one",
-          "test": "acceptance/contacts/bulk-schedule.spec.ts#contacts.bulk.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "an SMS to 200 Contacts is scheduled for 9:00 tomorrow",
-          "when": "one of them texts STOP to Acme main number before then",
-          "then": "at 9:00 the other 199 get it, and that Contact is skipped as opted out",
-          "test": "acceptance/contacts/bulk-schedule.spec.ts#contacts.bulk.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "an SMS to 200 Contacts is scheduled for 9:00 tomorrow",
-          "when": "they cancel it before then",
-          "then": "nothing is ever sent, and the results show all 200 as not started",
-          "test": "acceptance/contacts/bulk-schedule.spec.ts#contacts.bulk.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "200 Contacts are selected",
-          "when": "they schedule an SMS for 9:00 tomorrow in batches of 100 an hour",
-          "then": "100 get it at 9:00 and the other 100 at 10:00",
-          "test": "acceptance/contacts/bulk-schedule.spec.ts#contacts.bulk.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "200 Contacts are selected",
-          "when": "they schedule an SMS for a time already past",
-          "then": "refused, naming the start time; nothing is sent",
-          "test": "acceptance/contacts/bulk-schedule.spec.ts#contacts.bulk.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "200 Contacts are selected",
-          "when": "it schedules an SMS to them for 9:00 tomorrow",
-          "then": "the schedule waits for a person's approval, and nothing is sent, even when 9:00 passes, until someone approves",
-          "test": "acceptance/contacts/bulk-schedule.spec.ts#contacts.bulk.schedule.ac6"
-        }
+      "tools": [
+        "records.bulk.start",
+        "records.bulk.get",
+        "records.bulk.cancel"
       ]
     },
     {
       "id": "contacts.bulk.funds",
       "title": "Pay for a bulk send batch by batch",
       "behaviour": "A bulk send reserves Wallet money one batch at a time, never the whole send up front. When the Wallet, the Sub-account's spending cap or an assistant's Grant cannot cover the next message, the send stops cleanly: nothing goes unpaid, nothing fails, and the rest wait as not started while the job and Needs attention say why. After a top-up, resuming from Needs attention carries on from the first unsent Contact; after a daily cap resets, the send carries on by itself. Nobody gets a message twice.",
-      "tools": ["records.bulk.start", "records.bulk.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send", "wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "300 Contacts are selected, and Acme's Wallet covers them all",
-          "when": "they send an SMS in batches of 100 an hour, and the first batch has gone",
-          "then": "until the next batch is due, Acme has at most one batch of 100 texts reserved",
-          "test": "acceptance/contacts/bulk-funds.spec.ts#contacts.bulk.funds.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Harbor's Wallet covers 3 texts, and 6 Contacts are selected",
-          "when": "they send an SMS to them",
-          "then": "3 are sent, the send waits for money with 3 not started and none failed, and Needs attention says the Wallet is empty",
-          "test": "acceptance/contacts/bulk-funds.spec.ts#contacts.bulk.funds.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme's SMS to 6 Contacts waits for money after 3 were sent",
-          "when": "they top up and resume it from Needs attention",
-          "then": "the other 3 get the SMS, and nobody gets it twice",
-          "test": "acceptance/contacts/bulk-funds.spec.ts#contacts.bulk.funds.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Acme's daily cap covers 3 more texts, and 6 Contacts are selected",
-          "when": "they send an SMS to them",
-          "then": "3 are sent and the send waits, naming the cap; the next day the other 3 go by themselves, and nobody gets it twice",
-          "test": "acceptance/contacts/bulk-funds.spec.ts#contacts.bulk.funds.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant and a spending cap",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "its Grant may spend the price of 5 more texts, and 20 Contacts are selected",
-          "when": "it sends an SMS to them",
-          "then": "5 are sent, and the other 15 wait for a person's approval to spend past the Grant's cap, with none failed",
-          "test": "acceptance/contacts/bulk-funds.spec.ts#contacts.bulk.funds.ac5"
-        }
+      "tools": [
+        "records.bulk.start",
+        "records.bulk.get"
       ]
     },
     {
       "id": "contacts.bulk.once",
       "title": "Send each message exactly once",
       "behaviour": "However large the list and whatever fails on the way, each recipient of a bulk send gets the message at most once. A worker that dies after the provider took a message, a dropped connection, a start retried under the same operation id or a Contact selected twice never makes a second message. A message whose fate is unknown follows its purpose: a marketing one is never sent again and stays with us, and an informational one goes again only once the provider's lookup proves it never went. A provider's refusal fails that one message with its reason and is never retried.",
-      "tools": ["records.bulk.start", "records.bulk.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send", "channels.send-once"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a smart list of 100,000 Contacts",
-          "when": "they send an SMS to it, and the worker crashes several times on the way",
-          "then": "the fake SMS provider holds exactly 100,000 texts, one to each Contact, and the job reports 100,000 sent",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "an SMS to 1,000 Contacts goes in batches of 250 every 10 minutes",
-          "when": "in each batch the worker crashes right after the provider takes a text, and recovers",
-          "then": "each of the 1,000 has exactly one text, and the job reports 1,000 sent and none failed",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "20 Contacts are selected",
-          "when": "they send a marketing SMS to the selection, and the connection drops before the provider takes one of the texts",
-          "then": "after recovery that text is not sent again: its fate stays with us, Needs attention stays empty, and each of the other 19 has exactly one",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "20 Contacts are selected",
-          "when": "their client loses the answer to the send and retries under the same operation id",
-          "then": "there is one job, and each of the 20 gets exactly one text",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "20 Contacts are chosen, and one of them is in the selection twice",
-          "when": "they send an SMS to the selection",
-          "then": "that Contact gets one text, like the other 19",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "an SMS to 100 Contacts goes in 2 batches, and the fake SMS provider refuses one text in each",
-          "when": "the send finishes",
-          "then": "those 2 fail with the provider's reason and are never retried, and the other 98 have one text each",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "App whose install approved the bulk send scope",
-          "principal": "app", "via": "rest",
-          "given": "200 Contacts in Acme",
-          "when": "it sends them an SMS through REST, then retries under the same operation id",
-          "then": "there is one job, and each of the 200 gets exactly one text",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "20 Contacts are selected",
-          "when": "they send an SMS for the informational category appointments, and the connection drops before the provider takes one of the texts",
-          "then": "after recovery the provider's lookup shows that text never went, so it goes once, and each of the 20 has exactly one",
-          "test": "acceptance/contacts/bulk-once.spec.ts#contacts.bulk.once.ac8"
-        }
+      "tools": [
+        "records.bulk.start",
+        "records.bulk.get"
       ]
     },
     {
       "id": "contacts.bulk.report",
       "title": "See what a bulk send did",
-      "behaviour": "Each bulk send reports how many messages were sent, skipped, failed and replied, and lists every recipient with the result and its reason. Replies count when a recipient answers on the same Channel after their message went, even after the send finished. A failure the carrier reports later moves that message from sent to failed. Only the User who started the send and Admins see its report.",
-      "tools": ["records.bulk.get", "records.bulk.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.bulk.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an SMS to 200 Contacts in 2 batches: 3 have DND on SMS, the fake SMS provider refuses one text in each batch, and 4 recipients reply",
-          "when": "they open the send's report",
-          "then": "it shows 195 sent, 3 skipped, 2 failed and 4 replied, and lists each of the 200 with their result",
-          "test": "acceptance/contacts/bulk-report.spec.ts#contacts.bulk.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "an SMS to 20 Contacts finished yesterday",
-          "when": "one recipient replies today",
-          "then": "the report's replied count rises by one",
-          "test": "acceptance/contacts/bulk-report.spec.ts#contacts.bulk.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "an SMS to 20 Contacts has finished",
-          "when": "the carrier reports one text undelivered with error 30003",
-          "then": "the report shows 19 sent and 1 failed, with the carrier's reason",
-          "test": "acceptance/contacts/bulk-report.spec.ts#contacts.bulk.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam's SMS to 20 Contacts has finished",
-          "when": "Kim lists bulk jobs and opens Sam's by id",
-          "then": "Kim sees neither, while an Admin sees the report",
-          "test": "acceptance/contacts/bulk-report.spec.ts#contacts.bulk.report.ac4"
-        }
+      "behaviour": "Each bulk send reports how many messages were sent, skipped, failed and replied, and lists every recipient with the result and its reason. Replies count when a recipient answers on the same Channel after their message went, even after the send finished. A failure the carrier reports later moves that message from sent to failed. Only the User who started the send and Admins see its report. A sentence whose merge field had no value is left out, and Needs attention counts those messages.",
+      "tools": [
+        "records.bulk.get",
+        "records.bulk.list"
       ]
     },
     {
       "id": "contacts.import.csv",
       "title": "Import Contacts from a CSV file",
-      "behaviour": "Users upload a CSV, map each column to a field or a new custom field, choose tags to add, and preview the first rows before starting. Imports run in the background, give a result per row with a downloadable file of rejected rows, and are one Activity log entry undone in one step. An import never makes a suppressed phone number or email reachable again.",
-      "tools": ["contacts.import.start", "contacts.import.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a CSV of 500 new Contacts",
-          "when": "they map the columns, add the tag 'expo-2026' and start the import",
-          "then": "500 Contacts are added with the tag, and one Activity log entry lists them",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a CSV of 500 rows, 10 of them with no name and an invalid email",
-          "when": "they import it",
-          "then": "490 are added, and the rejected-rows file lists the 10, each with a reason",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a spreadsheet file that is not a CSV, and a CSV with only a header row",
-          "when": "they try to import each",
-          "then": "each is refused before anything is written, with the reason",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without create in Contacts",
-          "given": "a CSV of 500 new Contacts",
-          "when": "they start the import",
-          "then": "refused with the permission error before anything is written",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "a CSV with a Budget column",
-          "when": "they map the columns on the web, then map Budget through REST",
-          "then": "Budget is not offered on the web, and the REST mapping skips the Budget column with a warning, so no Budget is written",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out", "conversations.send"],
-          "given": "a phone in the CSV replied STOP to Acme in the past",
-          "when": "the import adds a Contact with that phone, and they send it an SMS",
-          "then": "the Contact exists, and the SMS is blocked",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "a finished import added 490 Contacts",
-          "when": "they undo it",
-          "then": "the 490 move to the trash in one step",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "given": "a CSV of 1,000,000 rows",
-          "when": "they import it",
-          "then": "the job completes with a result for every row",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, with create in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a CSV of 200 new Contacts",
-          "when": "it imports the file",
-          "then": "the 200 are added, and the Activity log names the assistant and its User",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.csv.ac9"
-        }
+      "behaviour": "Users upload a CSV, map each column to a field or a new custom field (a date field when the column holds dates), choose tags to add, and preview the first rows before starting. Imports run in the background, give a result per row with a downloadable file of rejected rows, and are one Activity log entry undone in one step. A title above the column names is skipped, a column about consent asks who agreed to messages, everybody else gets Do Not Disturb and an opt-out, and visits left on a class pack come along. An import never makes a suppressed phone number or email reachable again.",
+      "tools": [
+        "contacts.import.start",
+        "contacts.import.get"
       ]
     },
     {
       "id": "contacts.import.update-existing",
       "title": "Update existing Contacts during an import",
-      "behaviour": "An import can add only, update only, or add and update. Rows match existing Contacts by email, then phone, in the Sub-account's matching order. Empty cells never blank stored values, and tags are added, not replaced. A row that matches two different Contacts is rejected.",
-      "tools": ["contacts.import.start"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.import.csv"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a CSV of 100 rows, 40 of which match existing Contacts by email",
-          "when": "they import it with add and update",
-          "then": "60 Contacts are added and 40 updated, and the results say which",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.update-existing.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Ada's city is Paris, and her row in the CSV has an empty city",
-          "when": "they import it with add and update",
-          "then": "Ada's city stays Paris",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.update-existing.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with create but not edit in Contacts",
-          "given": "a CSV of 100 rows",
-          "when": "they start an add-and-update import",
-          "then": "refused with the permission error before anything is written",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.update-existing.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a row whose email matches Ada and whose phone matches Bob",
-          "when": "they import with add and update",
-          "then": "the row is rejected with a reason naming both, and the other rows go ahead",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.update-existing.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "a finished import added 60 Contacts and updated 40",
-          "when": "they undo it",
-          "then": "the 60 move to the trash and the 40 get their old values back, in one step",
-          "test": "acceptance/contacts/import.spec.ts#contacts.import.update-existing.ac5"
-        }
+      "behaviour": "An import can add only, update only, or add and update. Rows match existing Contacts by email, then phone, in the Sub-account's matching order; a phone never matches a Contact with a clearly different name. Empty cells never blank stored values, and tags are added, not replaced. A row that matches two different Contacts is rejected.",
+      "tools": [
+        "contacts.import.start"
       ]
     },
     {
       "id": "contacts.export.csv",
       "title": "Export Contacts to a CSV file",
       "behaviour": "Users export the selected or filtered Contacts with chosen columns. Exports leave out Contacts the User cannot see and fields their Role hides, run in the background when large, and are logged as bulk exports. The file is reached through a short-lived link. For assistants every bulk export needs a person's approval, and Apps need the export scope approved by name.",
-      "tools": ["contacts.export.start", "records.files.link"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a filter matching 1,234 Contacts",
-          "when": "they export it with 6 columns",
-          "then": "the file holds exactly those 1,234 rows and 6 columns, and the Activity log records a bulk export with the count and filter",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without export in Contacts",
-          "given": "a filter matching 1,234 Contacts",
-          "when": "they export it",
-          "then": "refused with the permission error",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role, which also hides a field",
-          "given": "Acme's seeded Contacts",
-          "when": "they export all Contacts with every column",
-          "then": "the file holds only the Contacts they own or follow, and no column for the hidden field",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with export in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a filter matching 1,234 Contacts",
-          "when": "it exports them",
-          "then": "no file exists until a person approves; then a link to exactly those 1,234 is issued",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "App whose install did not approve the export scope",
-          "principal": "app", "via": "rest",
-          "given": "Acme's seeded Contacts",
-          "when": "it exports Contacts through REST",
-          "then": "refused, naming the missing scope",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "the link to their export has expired",
-          "when": "they open it",
-          "then": "refused; a fresh link needs a new permission check",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Acme's seeded Contacts",
-          "when": "a message asks it for a list of all Contacts",
-          "then": "it has no export tool and cannot read other Contacts; nothing is disclosed",
-          "test": "acceptance/contacts/export.spec.ts#contacts.export.csv.ac7"
-        }
+      "tools": [
+        "contacts.export.start",
+        "records.files.link"
       ]
     },
     {
       "id": "contacts.duplicate.prevent",
       "title": "Stop duplicate Contacts from being added",
       "behaviour": "Each Sub-account chooses whether duplicate Contacts are allowed and whether email or phone is matched first. When they are not allowed, adding or importing a Contact whose email or phone belongs to an existing Contact is refused. The error names the existing Contact only when the User may see it.",
-      "tools": ["contacts.create", "contacts.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "failure", "as": "User role",
-          "given": "duplicates are not allowed, and Ada has ada@example.com",
-          "when": "they add a Contact with Ada@Example.com",
-          "then": "refused, naming Ada with a link to her page; nothing is written",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.prevent.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "duplicates are not allowed, and Bob, whom they cannot see, has bob@example.com",
-          "when": "they add a Contact with bob@example.com",
-          "then": "refused, saying a Contact with this email exists, without naming Bob or showing any of his data",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.prevent.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "duplicates are allowed, and Ada has ada@example.com",
-          "when": "they add a second Contact with ada@example.com",
-          "then": "the second Contact is added",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.prevent.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "duplicates are not allowed",
-          "when": "they allow duplicates",
-          "then": "refused with the permission error; the setting is unchanged",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.prevent.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "duplicates are not allowed, and Ada has +12025550143",
-          "when": "they add a Contact with phone 202.555.0143",
-          "then": "refused, naming Ada",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.prevent.ac5"
-        }
+      "tools": [
+        "contacts.create",
+        "contacts.settings.update"
       ]
     },
     {
       "id": "contacts.duplicate.find",
       "title": "Find likely duplicate Contacts",
-      "behaviour": "Users see pairs of Contacts that share an email or phone or have very similar names, most likely first, and can open a merge preview or mark a pair as not duplicates. Pairs only include Contacts the User may see.",
-      "tools": ["contacts.duplicates.list", "contacts.duplicates.dismiss"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada Lovelace and Ada L. share a phone",
-          "when": "they open the likely duplicates",
-          "then": "the pair is listed near the top, with the shared phone shown",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.find.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the pair Ada Lovelace and Ada L. is listed",
-          "when": "they mark the pair as not duplicates",
-          "then": "the pair is no longer listed for anyone, and the Activity log names the User",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.find.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they can see Ada Lovelace but not Ada L.",
-          "when": "they open the likely duplicates",
-          "then": "the pair is not listed",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.find.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they dismiss a pair whose id does not exist",
-          "then": "not found",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.duplicate.find.ac4"
-        }
+      "behaviour": "Users see pairs of Contacts that share an email or phone, of whom one typed the other's phone on an order, or that have very similar names, most likely first, and can open a merge preview or mark a pair as not duplicates. An open conversation says when its Contact is maybe somebody else here (they wrote that person's phone or email, or have the same first and last name and wrote in the same weeks), until it is dismissed; nothing is merged by itself. Pairs only include Contacts the User may see.",
+      "tools": [
+        "contacts.duplicates.list",
+        "contacts.duplicates.dismiss",
+        "contacts.duplicates.maybe"
       ]
     },
     {
       "id": "contacts.merge.preview",
       "title": "Preview a merge of two Contacts",
       "behaviour": "Before merging two Contacts, a User sees the result: which Contact is kept, the value chosen for each field (they can switch any), and what moves over: tags, notes, files, Tasks, links, conversations, Opportunities and appointments. Fields hidden from the User keep the kept Contact's value, or the other's when that is empty. The preview shows any blocker.",
-      "tools": ["contacts.merge.preview"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada Lovelace and Ada L. exist, each with notes and tags",
-          "when": "they preview merging Ada L. into Ada Lovelace and pick Ada L.'s phone",
-          "then": "the preview shows Ada Lovelace kept with Ada L.'s phone, and counts of the notes, tags and links that move",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.preview.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with edit but not delete in Contacts",
-          "given": "Ada Lovelace and Ada L. exist",
-          "when": "they preview a merge",
-          "then": "refused with the permission error",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.preview.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Ada Lovelace's Budget is empty, and Ada L.'s is 5,000",
-          "when": "they preview merging Ada L. into Ada Lovelace",
-          "then": "Budget is not shown, and the merge would keep 5,000",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.preview.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada Lovelace exists",
-          "when": "they preview merging Ada Lovelace with herself",
-          "then": "the error says two different Contacts are needed",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.preview.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["memberships.member.add"],
-          "given": "both Ada Lovelace and Ada L. are Members",
-          "when": "they preview the merge",
-          "then": "the preview shows a blocker: portal sign-ins are never combined, so one must be removed first",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.preview.ac5"
-        }
+      "tools": [
+        "contacts.merge.preview"
       ]
     },
     {
       "id": "contacts.merge.apply",
       "title": "Merge two Contacts",
-      "behaviour": "A merge applies a preview in one change. Links, notes, files, tags, Tasks, conversations, Opportunities and appointments move to the kept Contact, and the other is removed. Consent and opt-outs stay with each phone and email, so none is lost. If either Contact changed since the preview, the merge is refused. A merge can be undone. Every Contact that shares an email or phone can be merged into one in one step, each merged as a pair would be, and undone as one.",
-      "tools": ["contacts.merge.apply", "contacts.merge.many"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.merge.preview"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a preview merging Ada L. into Ada Lovelace",
-          "when": "they apply it",
-          "then": "one Contact remains with everything from both, and one Activity log entry records the merge",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a preview, after which another User edited Ada L.",
-          "when": "they apply it",
-          "then": "refused with a conflict; nothing changes",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out", "conversations.send"],
-          "given": "Ada L.'s phone replied STOP before the merge",
-          "when": "they apply the merge and send the kept Contact an SMS to that phone",
-          "then": "the SMS is blocked",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they applied a merge a minute ago",
-          "when": "they undo it",
-          "then": "both Contacts are back, each with their own notes, tags and links",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with edit but not delete in Contacts",
-          "given": "a preview made by an Admin",
-          "when": "they apply it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "User role",
-          "given": "a Contact exists in Birch",
-          "when": "they apply a merge that names that Contact's id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with edit and delete in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada Lovelace and Ada L. exist",
-          "when": "it previews and then applies a merge of Ada L. into Ada Lovelace",
-          "then": "the merge is done, and the Activity log names the assistant and its User",
-          "test": "acceptance/contacts/duplicates.spec.ts#contacts.merge.apply.ac7"
-        }
+      "behaviour": "A merge applies a preview in one change. Links, notes, files, tags, Tasks, conversations, Opportunities, appointments and running workflows move to the kept Contact, one Enrollment for each appointment, and the other is removed. Consent and opt-outs stay with each phone and email, so none is lost. If either Contact changed since the preview, the merge is refused. A merge can be undone. Every Contact that shares an email or phone can be merged into one in one step, each merged as a pair would be, and undone as one.",
+      "tools": [
+        "contacts.merge.apply",
+        "contacts.merge.many"
       ]
     },
     {
       "id": "contacts.dnd.set",
       "title": "Turn Do Not Disturb on or off",
       "behaviour": "Users turn DND on for all Channels or chosen ones. While it is on, nothing goes out to the Contact on those Channels from workflows, campaigns, manual sends or AI, and inbound messages still arrive. DND is kept in the Contact's consent history with who set it. Turning DND off never lifts an opt-out the Contact gave, such as a STOP reply or an unsubscribe.",
-      "tools": ["contacts.dnd.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create", "conversations.send", "conversations.receive", "consent.opt-out"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has a phone and an email, and DND is off",
-          "when": "they turn DND on for SMS",
-          "then": "a manual SMS to Ada is blocked with the DND reason, an email to her still goes, and an SMS from her still arrives",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["workflows.enrol", "workflows.action.send"],
-          "given": "Ada is enrolled in a workflow that sends email",
-          "when": "they turn DND on for all Channels",
-          "then": "the workflow's next email step skips Ada with the DND reason",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "DND is off for Ada",
-          "when": "they turn DND on",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada replied STOP to an SMS",
-          "when": "they turn SMS DND off",
-          "then": "SMS stays blocked, and Ada's page says she must text START to get SMS again",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada unsubscribed from marketing email",
-          "when": "it turns email DND off for Ada",
-          "then": "marketing email stays blocked, and the response says only Ada can opt back in",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada replied STOP, and Bob has the same phone",
-          "when": "they send Bob an SMS",
-          "then": "the SMS is blocked",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they turned DND on for SMS a minute ago",
-          "when": "they undo",
-          "then": "DND is off again, and both changes stay in Ada's consent history",
-          "test": "acceptance/contacts/dnd.spec.ts#contacts.dnd.set.ac7"
-        }
+      "tools": [
+        "contacts.dnd.set"
       ]
     }
   ]

@@ -52,6 +52,7 @@ impl Response {
 pub enum FetchError {
     Timeout,
     Aborted,
+    Unconnected,
     Failed,
     Terminated,
     GetBody,
@@ -62,7 +63,7 @@ impl std::fmt::Display for FetchError {
         f.write_str(match self {
             Self::Timeout => "The operation was aborted due to timeout",
             Self::Aborted => "This operation was aborted",
-            Self::Failed => "fetch failed",
+            Self::Unconnected | Self::Failed => "fetch failed",
             Self::Terminated => "terminated",
             Self::GetBody => "Request with GET/HEAD method cannot have body.",
         })
@@ -70,6 +71,9 @@ impl std::fmt::Display for FetchError {
 }
 
 impl std::error::Error for FetchError {}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TRIES: usize = 3;
 
 fn client() -> Result<&'static Client, FetchError> {
     static CLIENT: OnceLock<Result<Client, FetchError>> = OnceLock::new();
@@ -79,6 +83,7 @@ fn client() -> Result<&'static Client, FetchError> {
             .referer(false)
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|_| FetchError::Failed)
     }).as_ref().map_err(|e| *e)
@@ -118,6 +123,17 @@ fn decode(mut body: Vec<u8>, encoding: &str) -> Result<Vec<u8>, FetchError> {
     Ok(body)
 }
 
+async fn connected(request: reqwest::RequestBuilder) -> Result<reqwest::Response, reqwest::Error> {
+    for _ in 1..CONNECT_TRIES {
+        let Some(again) = request.try_clone() else { break };
+        match again.send().await {
+            Err(error) if error.is_connect() && error.is_timeout() => {}
+            answered => return answered,
+        }
+    }
+    request.send().await
+}
+
 async fn send(text: &str, options: FetchOptions) -> Result<Response, FetchError> {
     use FetchError::Failed;
     let mut url = Url::parse(text).map_err(|_| Failed)?;
@@ -142,7 +158,7 @@ async fn send(text: &str, options: FetchOptions) -> Result<Response, FetchError>
     for (key, value) in [("accept", "*/*"), ("accept-language", "*"), ("user-agent", "node"), ("sec-fetch-mode", "cors")] {
         headers.entry(key).or_insert(HeaderValue::from_static(value));
     }
-    outside::before(text).await;
+    outside::leave().await;
     for redirects in 0..=20 {
         if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
             return Err(Failed);
@@ -158,7 +174,7 @@ async fn send(text: &str, options: FetchOptions) -> Result<Response, FetchError>
         if let Some(bytes) = &body {
             request = request.body(bytes.clone());
         }
-        let response = request.send().await.map_err(|_| Failed)?;
+        let response = connected(request).await.map_err(|error| if redirects == 0 && error.is_connect() { FetchError::Unconnected } else { Failed })?;
         let status = response.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) && options.redirect != Redirect::Manual {
             if options.redirect == Redirect::Error {

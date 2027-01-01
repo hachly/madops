@@ -11,20 +11,22 @@ use madops_base::collate::locale_compare;
 use madops_base::context::{CallResult, ChangeLine, Ctx, Place as LinePlace};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::json::{iso_ms, js_cmp, num, stringify};
+use madops_base::json::{js_cmp, num, stringify};
 use madops_base::record::state::{RecordUndoTarget, Restored};
-use madops_base::record::{EXAMPLE_ID, KindHooks, PRINCIPALS, Place, db_of, forbidden, invalid, json_object, kept, not_found, one, register_kind_hooks, rows, util::derived_id};
+use madops_base::record::{EXAMPLE_ID, KindHooks, PRINCIPALS, Place, account_zone, db_of, forbidden, invalid, json_object, kept, not_found, one, register_kind_hooks, rows, util::derived_id};
 use madops_base::seams::declared::media::media_links;
+use madops_base::shared::wall_clock::date_of;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
 use madops_base::words::right_in_words;
 use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform};
 use serde_json::{Map, Value, json};
 
+use super::get_started::PROGRESS_KIND;
 use super::text;
 use crate::services::platform_of;
 use crate::shapes::{account_tool, defaults, id, local_date, money};
-use crate::store::{ClientOrder, acting_user, all_clients, attention_by_client, is_owner, may_do};
+use crate::store::{ClientOrder, PAYMENT_ACCOUNTS, acting_user, all_clients, attention_by_client, is_owner, may_do};
 
 pub const CHECKLIST_KIND: &str = "onboarding-checklist";
 pub const SKIP_KIND: &str = "onboarding-skip";
@@ -33,34 +35,31 @@ fn figures() -> Schema {
     z::object([("newContacts", z::number().int()), ("bookedAppointments", z::number().int()), ("wonRevenue", z::array(money()))])
 }
 
-fn this_month(now: i64) -> (String, String) {
-    let to = iso_ms(now)[..10].to_owned();
+fn this_month(now: i64, zone: &str) -> (String, String) {
+    let to = date_of(now, zone).into_string();
     (format!("{}01", &to[..8]), to)
 }
 
-const NEW_CONTACTS: &str = "contacts.new";
+pub const NEW_CONTACTS: &str = "contacts.new";
 const BOOKED_APPOINTMENTS: &str = "calendars.bookings";
 const WON_REVENUE: &str = "opportunities.won-revenue";
 
-async fn figures_by_client(ctx: &Ctx, metric: &str, client_ids: &[String], from: &str, to: &str) -> Result<HashMap<String, Value>, Error> {
+pub async fn figures_by_client(ctx: &Ctx, metric: &str, client_ids: &[String], zone: &str, from: &str, to: &str) -> Result<HashMap<String, Value>, Error> {
     let mut out = HashMap::new();
     if client_ids.is_empty() {
         return Ok(out);
     }
-    let after = iso_ms(madops_base::js::date_parse(&format!("{to}T00:00:00.000Z")).unwrap_or(0) + 86_400_000);
-    let answer = ctx
-        .tools()
-        .call(
-            "metrics.query",
-            json!({
-                "metric": metric,
-                "period": { "from": format!("{from}T00:00:00.000Z"), "to": after },
-                "timeZone": "UTC",
-                "breakdowns": ["clientId"],
-                "clientIds": client_ids,
-            }),
-        )
-        .await?;
+    let mut asked = json!({
+        "metric": metric,
+        "period": { "from": from, "to": to },
+        "timeZone": zone,
+        "breakdowns": ["clientId"],
+        "clientIds": client_ids,
+    });
+    if metric == BOOKED_APPOINTMENTS {
+        asked["dateBy"] = json!("booked");
+    }
+    let answer = ctx.tools().call("metrics.query", asked).await?;
     let CallResult::Ok { data, .. } = answer else { return Ok(out) };
     for row in data.get("rows").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
         if let Some(id) = row.get("key").and_then(|k| k.get("clientId")).and_then(Value::as_str).filter(|id| !id.is_empty()) {
@@ -87,17 +86,40 @@ fn sum_money(lists: &[Vec<Value>]) -> Vec<Value> {
 }
 
 async fn setup_exists(checks: &mut super::setup::Checklist, ctx: &Ctx, db: &Db, kind: Option<&str>) -> Result<bool, Error> {
-    let Some(kind) = kind else { return Ok(false) };
-    if kind == "logo" {
-        return Ok(one(
-            db,
-            "SELECT 1 FROM client_settings WHERE account_id = tenancy.account_id() AND sub_account_id = $1 AND logo_file_id IS NOT NULL",
-            &[Param::from(ctx.tenant.sub_account_id.clone())],
-        )
-        .await?
-        .is_some());
+    let own = async |column: &str| -> Result<bool, Error> {
+        let sql = format!("SELECT 1 FROM client_settings WHERE account_id = tenancy.account_id() AND sub_account_id = $1 AND {column} IS NOT NULL");
+        Ok(one(db, &sql, &[Param::from(ctx.tenant.sub_account_id.clone())]).await?.is_some())
+    };
+    let list = async |tool: &str, input: Value, field: &str| -> Result<Option<Vec<Value>>, Error> {
+        Ok(ctx.tools().call(tool, input).await?.data().and_then(|d| d.get(field)).and_then(Value::as_array).cloned())
+    };
+    let live = async |tool: &str, field: &str, draft: Value, published: Value| -> Result<bool, Error> {
+        Ok(list(tool, published, field).await?.is_some_and(|l| !l.is_empty()) || list(tool, draft, field).await?.is_some_and(|l| l.is_empty()))
+    };
+    match kind {
+        None => Ok(false),
+        Some("logo") => own("logo_file_id").await,
+        Some("address") => own("address").await,
+        Some("forms") => {
+            let forms = |status: &str| json!({ "type": "form", "status": status, "limit": 1 });
+            live("sites.projects.list", "projects", forms("draft"), forms("published")).await
+        }
+        Some("workflows") => {
+            let workflows = |status: &str| json!({ "status": [status], "limit": 1 });
+            live("workflows.list", "workflows", workflows("draft"), workflows("published")).await
+        }
+        Some("registration") => {
+            let Some(numbers) = list("phone-numbers.list", json!({}), "numbers").await? else { return Ok(false) };
+            let active = |n: &&Value| n["status"] == "active" && n["source"] != "own-provider";
+            if numbers.iter().filter(active).any(|n| n["type"] == "toll-free" && n["tollFree"]["status"] != "verified") {
+                return Ok(false);
+            }
+            Ok(!numbers.iter().filter(active).any(|n| n["type"] == "local" && n["country"] == "US")
+                || list("a2p-campaigns.list", json!({ "limit": 100 }), "campaigns").await?.is_some_and(|l| l.iter().any(|c| c["status"] == "approved")))
+        }
+        Some("payments") => Ok(list(PAYMENT_ACCOUNTS, json!({}), "accounts").await?.is_some_and(|l| l.iter().any(|a| a["canTakePayments"] == true))),
+        Some(kind) => checks.done(ctx, kind).await,
     }
-    checks.done(ctx, kind).await
 }
 
 #[derive(Clone, Debug)]
@@ -128,7 +150,15 @@ struct Loaded {
     stored: bool,
 }
 
-const DEFAULT_STEPS: [(&str, &str); 3] = [("Add your logo", "logo"), ("Set up a calendar", "calendar"), ("Import your Contacts", "contacts")];
+const DEFAULT_STEPS: [(&str, &str); 7] = [
+    ("Add your address", "address"),
+    ("Set up a calendar", "calendar"),
+    ("Publish your forms", "forms"),
+    ("Publish your workflows", "workflows"),
+    ("Get a phone number", "phone-number"),
+    ("Register your number for texts", "registration"),
+    ("Connect payments", "payments"),
+];
 
 fn default_steps(id: &str) -> Vec<Value> {
     DEFAULT_STEPS
@@ -335,7 +365,8 @@ fn permission(action: RoleAction) -> Permission {
 }
 
 async fn home(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let (month_from, month_to) = this_month(ctx.now());
+    let zone = account_zone(db_of(&ctx)?, &ctx.tenant.account_id).await?;
+    let (month_from, month_to) = this_month(ctx.now(), &zone);
     let from = match (text(&input, "from"), text(&input, "to")) {
         (Some(from), _) => from.to_owned(),
         (None, Some(to)) if js_cmp(to, &month_from).is_lt() => format!("{}01", &to[..8]),
@@ -348,10 +379,10 @@ async fn home(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let clients: Vec<_> = all_clients(db, ClientOrder::Name, None).await?.into_iter().filter(|c| c.deleted_at.is_none()).collect();
     let ids: Vec<String> = clients.iter().map(|c| c.id.clone()).collect();
-    let attention = attention_by_client(&ctx).await?;
-    let new_contacts = figures_by_client(&ctx, NEW_CONTACTS, &ids, &from, &to).await?;
-    let booked = figures_by_client(&ctx, BOOKED_APPOINTMENTS, &ids, &from, &to).await?;
-    let won = figures_by_client(&ctx, WON_REVENUE, &ids, &from, &to).await?;
+    let attention = attention_by_client(&ctx, &clients.iter().collect::<Vec<_>>()).await?;
+    let new_contacts = figures_by_client(&ctx, NEW_CONTACTS, &ids, &zone, &from, &to).await?;
+    let booked = figures_by_client(&ctx, BOOKED_APPOINTMENTS, &ids, &zone, &from, &to).await?;
+    let won = figures_by_client(&ctx, WON_REVENUE, &ids, &zone, &from, &to).await?;
     let value = |found: &HashMap<String, Value>, id: &str| found.get(id).and_then(|r| r.get("value")).and_then(Value::as_f64).unwrap_or(0.0);
     let mut totals_contacts = 0.0;
     let mut totals_booked = 0.0;
@@ -379,7 +410,9 @@ async fn home(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if c.operating_business {
             row.insert("operatingBusiness".into(), json!(true));
         }
-        row.insert("needsAttention".into(), json!(attention.get(&c.id).copied().unwrap_or(0)));
+        let needs = attention.get(&c.id).cloned().unwrap_or_default();
+        row.insert("needsAttention".into(), json!(needs.count));
+        row.insert("attentionReason".into(), json!(needs.reason));
         row.insert("figures".into(), json!({ "newContacts": num(contacts), "bookedAppointments": num(bookings), "wonRevenue": won_revenue }));
         out.push(Value::Object(row));
     }
@@ -394,6 +427,9 @@ async fn home(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if eligible {
         result.insert("canOpenOperatingBusiness".into(), json!(true));
     }
+    if one(db, "SELECT account_asks_found_us() AS asks", &[]).await?.and_then(|r| r.bool("asks")) == Some(true) {
+        result.insert("askFoundUs".into(), json!(true));
+    }
     if let Some(video) = onboarding_video(&ctx, db).await? {
         result.insert("onboardingVideo".into(), video);
     }
@@ -404,10 +440,11 @@ fn home_tool() -> Tool {
     account_tool(Tool {
         name: "account.home.get",
         title: "Read the Account's home page",
-        description: "Every Sub-account in reach at a glance: its count of Needs-attention items and its own figures for the period (new Contacts, booked appointments, won revenue per currency, never converted), and their sum. No health score, no badge, no promotion. Absent dates: this month so far. For an Agency's Owner, onboardingVideo links the install's onboarding video, its English captions and its poster, when the install has one.",
+        description: "Every Sub-account in reach at a glance: its count of Needs-attention items, why it needs a look (attentionReason: its most urgent item, or that new Contacts stopped) and its own figures for the period (new Contacts, booked appointments, won revenue per currency, never converted), and their sum. No health score, no badge, no promotion. Absent dates: this month so far. For an Agency's Owner, onboardingVideo links the install's onboarding video, its English captions and its poster, when the install has one. askFoundUs: the Owner who signed up has not yet said where they found madOps, or skipped it (accounts.found-us.set).",
         input: z::object([("from", local_date().optional()), ("to", local_date().optional())]),
         output: z::object([
             ("canOpenOperatingBusiness", z::literal(true).optional()),
+            ("askFoundUs", z::literal(true).optional()),
             ("onboardingVideo", z::object([("url", z::string()), ("captionsUrl", z::string()), ("posterUrl", z::string())]).optional()),
             (
                 "clients",
@@ -416,6 +453,7 @@ fn home_tool() -> Tool {
                     ("name", z::string()),
                     ("operatingBusiness", z::literal(true).optional()),
                     ("needsAttention", z::number().int()),
+                    ("attentionReason", z::string().nullable()),
                     ("figures", figures()),
                 ])),
             ),
@@ -460,6 +498,48 @@ fn get_tool() -> Tool {
     })
 }
 
+async fn tick_step(db: &Db, ctx: &Ctx, sub: &str, tick: &Value) -> Result<Value, Error> {
+    if !may_do(ctx, db, "clients", RoleAction::Edit).await? {
+        return Err(forbidden(format!("Your Role does not allow you to {}, which ticking a step needs.", right_in_words("clients", "edit")), None).into());
+    }
+    let step_id = text(tick, "stepId").unwrap_or_default().to_owned();
+    let done = tick.get("done").and_then(Value::as_bool).unwrap_or(true);
+    let list = load_checklist(db, &ctx.tenant.account_id, &session_brand(db, ctx).await?, false).await?;
+    let step = list.state.steps.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(step_id.as_str()));
+    let Some(step) = step else { return Err(invalid("tick.stepId", "That step is not on this checklist.").into()) };
+    if step.get("kind").and_then(Value::as_str).is_some() {
+        return Err(invalid("tick.stepId", "This step ticks itself once what it asks for exists.").into());
+    }
+    let id = derived_id(&["onboarding-step-done", sub, &step_id]);
+    let before = one(
+        db,
+        "SELECT done, version::text AS version FROM checklist_progress WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND id = $2 FOR UPDATE",
+        &[Param::from(sub), Param::from(id.as_str())],
+    )
+    .await?;
+    if before.as_ref().and_then(|r| r.bool("done")).unwrap_or(false) == done {
+        return Ok(kept(ctx, checklist_out(db, ctx, &list.state).await?));
+    }
+    let row = one(
+        db,
+        "INSERT INTO checklist_progress (sub_account_id, account_id, id, step_id, done) VALUES ($1, tenancy.account_id(), $2, $3, $4)
+       ON CONFLICT (sub_account_id, account_id, id) DO UPDATE SET done = EXCLUDED.done, version = checklist_progress.version + 1
+       RETURNING version::text AS version",
+        &[Param::from(sub), Param::from(id.as_str()), Param::from(step_id.as_str()), Param::from(done)],
+    )
+    .await?;
+    let line = |finished: bool| json_object(&json!({ "step": step.get("title"), "skipped": false, "finished": finished }));
+    ctx.activity.change(ChangeLine::new(
+        PROGRESS_KIND,
+        &id,
+        before.as_ref().map(|r| line(r.bool("done").unwrap_or(false))),
+        Some(line(done)),
+        before.as_ref().and_then(|r| r.i64("version")),
+        row.and_then(|r| r.i64("version")).unwrap_or(1),
+    ));
+    checklist_out(db, ctx, &list.state).await
+}
+
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let sub = ctx.tenant.sub_account_id.clone();
@@ -494,8 +574,12 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let list = load_checklist(db, &ctx.tenant.account_id, &session_brand(db, &ctx).await?, false).await?;
         return checklist_out(db, &ctx, &list.state).await;
     }
-    if sub.is_some() {
-        return Err(forbidden("A Brand's checklist is changed by the Account, not from a Sub-account.", None).into());
+    if let Some(sub) = sub {
+        let Some(tick) = input.get("tick") else { return Err(forbidden("A Brand's checklist is changed by the Account, not from a Sub-account.", None).into()) };
+        return tick_step(db, &ctx, &sub, tick).await;
+    }
+    if input.get("tick").is_some() {
+        return Err(invalid("tick", "A step is ticked in one Sub-account; open the checklist from that Sub-account.").into());
     }
     if !may_do(&ctx, db, "clients", RoleAction::ManageSettings).await? {
         return Err(forbidden(format!("Your Role does not allow you to {}, which changing a Brand's checklist needs.", right_in_words("clients", "manage-settings")), None).into());
@@ -544,12 +628,13 @@ fn update_tool() -> Tool {
     account_tool(Tool {
         name: "onboarding-checklists.update",
         title: "Change a Brand's onboarding checklist",
-        description: "At Account scope, changes a Brand's checklist (needs manage-settings in Sub-accounts): on or off, and its steps in order (a step without id is new). From a Sub-account session, skip hides the whole checklist for the caller only; every module stays usable.",
+        description: "At Account scope, changes a Brand's checklist (needs manage-settings in Sub-accounts): on or off, and its steps in order (a step without id is new). From a Sub-account session, skip hides the whole checklist for the caller only, and tick marks one step done or not done for everyone there (needs edit in Sub-accounts). Only a step without a kind is ticked; a step with a kind ticks itself once what it asks for exists. Every module stays usable.",
         input: z::object([
             ("brandId", id().optional()),
             ("on", z::boolean().optional()),
             ("steps", z::array(z::object([("id", id().optional()), ("title", z::string()), ("kind", z::string().optional())])).optional()),
             ("skip", z::boolean().optional()),
+            ("tick", z::object([("stepId", id()), ("done", z::boolean())]).optional()),
         ]),
         output: checklist(),
         scope: ToolScope::Either,
@@ -557,7 +642,7 @@ fn update_tool() -> Tool {
         tables: vec!["onboarding_checklists", "checklist_progress"],
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::View),
-        examples: vec![json!({ "skip": true }), json!({ "skip": false }), json!({ "brandId": EXAMPLE_ID, "on": false })],
+        examples: vec![json!({ "skip": true }), json!({ "skip": false }), json!({ "tick": { "stepId": EXAMPLE_ID, "done": true } }), json!({ "brandId": EXAMPLE_ID, "on": false })],
         handler: handler(update),
         ..defaults()
     })

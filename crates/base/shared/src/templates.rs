@@ -76,37 +76,12 @@ pub struct TemplateCard {
 pub const PREVIEW_TEXT_MAX: usize = 280;
 pub const TEMPLATE_PAGE_SIZE: usize = 500;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemplateListInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-}
-
 pub const TEMPLATE_LIST_INPUT_DESCRIPTIONS: [(&str, &str); 4] = [
     ("query", "Words in the template's name or description."),
     ("category", "One category, as cards name it."),
     ("source", "built-in (ours), saved (made here) or shared-item (the Account's)."),
     ("cursor", "nextCursor of the page before."),
 ];
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TemplateCards {
-    pub cards: Vec<TemplateCard>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemplateCardsPage {
-    pub cards: Vec<TemplateCard>,
-    pub next_cursor: Option<String>,
-}
 
 pub fn collapse_spaces(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -187,10 +162,6 @@ pub fn keyset_of(cursor: Option<&str>, count: usize) -> Option<Keyset> {
         Some(a) => Keyset::Values(a.iter().map(|v| v.as_str().unwrap_or("").to_owned()).collect()),
         None => Keyset::Problem(KEYSET_PROBLEM),
     })
-}
-
-pub fn matching_cards(cards: &[TemplateCard], query: Option<&str>, category: Option<&str>, source: Option<&str>) -> Vec<TemplateCard> {
-    cards.iter().filter(|c| card_matches(c, query, category, source)).cloned().collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -289,10 +260,6 @@ pub fn template_list_input_with<'a, I: IntoIterator<Item = (&'a str, Schema)>>(o
     let list = template_list_input();
     let shape: Vec<(String, Schema)> = list.shape().map(<[(String, Schema)]>::to_vec).unwrap_or_default();
     z::object(own).extend(shape.iter().map(|(key, schema)| (key.as_str(), schema.clone())))
-}
-
-pub fn template_cards() -> Schema {
-    z::object([("cards", z::array(template_card()))])
 }
 
 pub fn template_cards_page() -> Schema {

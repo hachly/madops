@@ -4,37 +4,42 @@
 
 use std::collections::BTreeMap;
 
-use madops_base::context::{ChangeLine, Ctx, NestedCallOptions, kept};
+use madops_base::context::{ChangeLine, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::event_jobs::event_job_input;
 use madops_base::js::truthy;
 use madops_base::json::js_ordered;
-use madops_base::record::kinds::standard_values;
+use madops_base::kit::list_query::Page;
+use madops_base::record::country::place_language;
 use madops_base::record::util::acting_user;
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, forbidden, hold_records, invalid, json_object, not_found, place_of, record_tool, rows, text};
+use madops_base::record::{EXAMPLE_ID, MEMBER_THREAD, MEMBER_WROTE, PRINCIPALS, Place, db_of, forbidden, hold_records, invalid, json_object, not_found, place_of, record_tool, rows, team_who_view, text};
 use madops_base::shared::js;
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, RoleAction, Tool, UndoBy, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Map, Value, json};
 
 use super::common::{ID, MEMBER, instant};
 use super::learn::open_lesson;
-use super::portal::{business_name, member_part};
+use super::portal::{Mailed, MemberEmail, mail_member, member_part};
 use crate::access::{member_here, opened_for};
-use crate::community::{GroupMemberRow, GroupWrite, blocked_by, channel_data, channel_open_to, community_data, group_member, group_member_line_id, held_by, hosts, in_group, log_group_member, members_in, put_group_member};
+use crate::community::{GroupMemberRow, GroupWrite, Held, blocked_by, channel_data, channel_open_to, community_data, group_member, group_member_line_id, held_by, hosts, in_group, log_group_member, members_in, put_group_member};
 use crate::courses::course_data;
-use crate::members::{Shown, is_member, member_row, shown_key, shown_names};
+use crate::files::no_exports;
+use crate::members::{Shown, member_row, shown_key, shown_names};
 use crate::points::{AwardOptions, award};
-use crate::portal::{PORTAL_URL_CALLS, portal_action, portal_of_place, portal_url};
+use crate::portal::{PORTAL_URL_CALLS, part_on, portal_of_place, portal_url};
 use crate::posts::{NewPost, POST_COLUMNS, POST_LINE, PostPatch, PostRow, comments_of, insert_post, log_post, member_sees, post_row, update_post};
 use crate::store::{Find, MEMBERSHIPS, ObjectRow, find_object, get_object, member_data};
 use crate::util::{at, event, iso, unique};
+use crate::store::permission;
 
 pub const POST_CREATED: &str = "memberships.post.created";
 pub const COMMENT_CREATED: &str = "memberships.comment.created";
+const POST_CHECKED: &str = "memberships.post.checked";
 pub const REPLIES_PURPOSE: &str = "informational:portal-replies";
 const ANNOUNCEMENT_PURPOSE: &str = "informational:portal-announcements";
 
@@ -205,6 +210,21 @@ fn author_of(ctx: &Ctx) -> Result<Author, Error> {
     }
 }
 
+async fn staff_hear(db: &Db, place: &Place, title: String, thread: &str, page: String) -> Result<Value, Error> {
+    let staff = team_who_view(db, place, MEMBERSHIPS).await?;
+    Ok(json!({ "userIds": staff, "kind": MEMBER_WROTE, "title": title, "recordId": thread, "recordKind": format!("{MEMBER_THREAD}{page}") }))
+}
+
+async fn staff_hear_group(db: &Db, place: &Place, community: &ObjectRow, post: &PostRow) -> Result<Value, Error> {
+    let page = format!("communities/{}?section=posts&channel={}", community.id, post.channel_id.as_deref().unwrap_or(""));
+    staff_hear(db, place, format!("A Member wrote in {}", community.name), post.parent_id.as_deref().unwrap_or(&post.id), page).await
+}
+
+async fn tell_checked(ctx: &Ctx, db: &Db, place: &Place, community: &ObjectRow, post: &PostRow) -> Result<(), Error> {
+    event(ctx, POST_CHECKED, None, json!({ "postId": post.id, "status": post.status, "notify": staff_hear_group(db, place, community, post).await? }));
+    Ok(())
+}
+
 struct Reached {
     channel: ObjectRow,
     community: ObjectRow,
@@ -249,7 +269,11 @@ async fn email_post(ctx: &Ctx, db: &Db, place: &Place, community: &ObjectRow, ch
         first
     };
     let subject = format!("{}: {headline}", community.name);
-    let text = if base.is_empty() { body.to_owned() } else { format!("{body}\n\nRead it and reply in {}:\n{base}", community.name) };
+    let text = if base.is_empty() {
+        body.to_owned()
+    } else {
+        format!("{body}\n\n{}\n{base}", words::words(place_language(db, place).await?, "server.portal.announcement", &[("group", &community.name)]))
+    };
     let job = ctx
         .tools()
         .call(
@@ -337,6 +361,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if body.is_empty() && poll.is_none() && attachments.as_array().is_none_or(Vec::is_empty) {
         return Err(invalid("body", "The post needs text, a poll or an attachment.").into());
     }
+    no_exports(db, &place, &attachments).await?;
     let c = community_data(&community);
     if author.kind == "member" {
         if let Some(contact_id) = &contact_id {
@@ -347,10 +372,8 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let held = if author.kind == "member" {
-        let question = poll.and_then(|p| p["question"].as_str()).unwrap_or("");
-        let choices: Vec<String> = poll.and_then(|p| p["choices"].as_array()).map(|c| c.iter().map(|v| v.as_str().unwrap_or("").to_owned()).collect()).unwrap_or_default();
         let rules = c["rules"].as_array().cloned().unwrap_or_default();
-        held_by(&rules, &format!("{body} {question} {}", choices.join(" ")), row.as_ref().and_then(|r| r.joined_at), ctx.now(), true)
+        post_held(&rules, &body, poll.unwrap_or(&Value::Null), row.as_ref().and_then(|r| r.joined_at), ctx.now())
     } else {
         None
     };
@@ -378,7 +401,11 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     log_post(&ctx, None, &post);
     if held.is_none() {
-        let mut raised = madops_base::context::BusinessEventInput::new(POST_CREATED, json_object(&json!({ "postId": post.id, "communityId": community.id, "channelId": channel.id, "author": author.to_json() })));
+        let mut data = json!({ "postId": post.id, "communityId": community.id, "channelId": channel.id, "author": author.to_json() });
+        if author.kind == "member" {
+            data["notify"] = staff_hear_group(db, &place, &community, &post).await?;
+        }
+        let mut raised = madops_base::context::BusinessEventInput::new(POST_CREATED, json_object(&data));
         raised.record_kind = Some("contact".to_owned());
         if author.kind == "member" {
             raised.record_id = Some(author.id.clone());
@@ -387,6 +414,8 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if author.kind == "member" {
             award(&ctx, db, &place, &author.id, "post", &post.id, AwardOptions { community_id: Some(community.id.clone()), ..AwardOptions::default() }).await?;
         }
+    } else {
+        tell_checked(&ctx, db, &place, &community, &post).await?;
     }
     let mut email_job_id = Value::Null;
     if input.get("email") == Some(&Value::Bool(true)) {
@@ -398,6 +427,17 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut out = post_out(db, &place, &post, contact_id.as_deref(), ctx.now()).await?;
     out["emailJobId"] = email_job_id;
     Ok(out)
+}
+
+fn post_held(rules: &[Value], body: &str, poll: &Value, joined_at: Option<i64>, now: i64) -> Option<Held> {
+    let choices: Vec<&str> = poll["choices"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let asked = format!("{} {}", poll["question"].as_str().unwrap_or(""), choices.join(" "));
+    let held = held_by(rules, &format!("{body} {asked}"), joined_at, now, true)?;
+    let words: Vec<Value> = rules.iter().filter(|r| r["kind"] == "words").cloned().collect();
+    match held_by(&words, &asked, joined_at, now, true) {
+        Some(in_poll) => Some(Held { reason: "Its poll contains words this group does not allow, so it waits for a moderator. You can write a new post without them.".to_owned(), ..in_poll }),
+        None => Some(held),
+    }
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -421,6 +461,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let mut patch = PostPatch::default();
+    let mut checked = None;
     if let Some(body) = input.get("body").and_then(Value::as_str) {
         let body = js::trim(body).to_owned();
         if before.author_kind == "member" && (before.status == "held" || before.status == "visible") {
@@ -428,9 +469,12 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 let community = get_object(db, &place, "community", community_id, Find::default()).await?;
                 let row = group_member(db, &place, &community.id, &before.author_id, false).await?;
                 let rules = community_data(&community)["rules"].as_array().cloned().unwrap_or_default();
-                let held = held_by(&rules, &body, row.as_ref().and_then(|r| r.joined_at), ctx.now(), true);
-                patch.status = Some(if held.is_some() { "held" } else { "visible" }.to_owned());
+                let poll = if before.status == "held" { &before.poll } else { &Value::Null };
+                let held = post_held(&rules, &body, poll, row.as_ref().and_then(|r| r.joined_at), ctx.now());
+                let status = if held.is_some() { "held" } else { "visible" };
+                patch.status = Some(status.to_owned());
                 patch.held_reason = Some(held.map(|h| h.reason));
+                checked = Some(community).filter(|_| status != before.status);
             }
         }
         patch.body = Some(body);
@@ -449,6 +493,9 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let after = update_post(db, &place, &before, ctx.now(), patch).await?;
     log_post(&ctx, Some(&before), &after);
+    if let Some(community) = checked {
+        tell_checked(&ctx, db, &place, &community, &after).await?;
+    }
     post_out(db, &place, &after, viewer.as_deref(), ctx.now()).await
 }
 
@@ -481,10 +528,12 @@ async fn comment(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let viewer = if author.kind == "member" { Some(author.id.clone()) } else { None };
     if let Some(lesson_id) = input.get("lessonId").and_then(Value::as_str) {
+        let mut heard = None;
         let course_ok = if author.kind == "member" {
             member_part(db, &place, "courses").await?;
             let contact_id = member_here(&ctx, db, &place).await?;
             let opened = open_lesson(&ctx, db, &place, &contact_id, lesson_id).await?;
+            heard = Some((opened.lesson.name, format!("courses/{}/lessons/{lesson_id}", opened.course.id)));
             truthy(&course_data(&opened.course)["comments"])
         } else {
             let lesson = get_object(db, &place, "lesson", lesson_id, Find::default()).await?;
@@ -507,7 +556,11 @@ async fn comment(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let made = insert_post(db, &place, ctx.now(), NewPost { lesson_id: Some(lesson_id.to_owned()), parent_id: parent_id.clone(), ..comment_row(&author, body) }).await?;
         log_post(&ctx, None, &made);
-        event(&ctx, COMMENT_CREATED, Some((POST_LINE, &made.id)), json!({ "commentId": made.id, "lessonId": lesson_id, "parentId": parent_id, "author": author.to_json() }));
+        let mut data = json!({ "commentId": made.id, "lessonId": lesson_id, "parentId": parent_id, "author": author.to_json() });
+        if let Some((lesson, page)) = heard {
+            data["notify"] = staff_hear(db, &place, format!("A Member wrote under {lesson}"), lesson_id, page).await?;
+        }
+        event(&ctx, COMMENT_CREATED, Some((POST_LINE, &made.id)), data);
         return post_out(db, &place, &made, viewer.as_deref(), ctx.now()).await;
     }
     let Some(post_id) = input.get("postId").and_then(Value::as_str) else { return Err(invalid("postId", "Name the post or the lesson to comment on.").into()) };
@@ -542,10 +595,16 @@ async fn comment(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     log_post(&ctx, None, &made);
     if held.is_none() {
-        event(&ctx, COMMENT_CREATED, Some((POST_LINE, &made.id)), json!({ "commentId": made.id, "postId": post.id, "communityId": community.id, "author": author.to_json() }));
+        let mut data = json!({ "commentId": made.id, "postId": post.id, "communityId": community.id, "author": author.to_json() });
+        if author.kind == "member" {
+            data["notify"] = staff_hear_group(db, &place, &community, &made).await?;
+        }
+        event(&ctx, COMMENT_CREATED, Some((POST_LINE, &made.id)), data);
         if author.kind == "member" {
             award(&ctx, db, &place, &author.id, "comment", &made.id, AwardOptions { community_id: Some(community.id.clone()), ..AwardOptions::default() }).await?;
         }
+    } else {
+        tell_checked(&ctx, db, &place, &community, &made).await?;
     }
     post_out(db, &place, &made, viewer.as_deref(), ctx.now()).await
 }
@@ -664,7 +723,8 @@ async fn vote(input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let limit = input.get("limit").and_then(Value::as_f64).map_or(50, |n| n as i64);
+    let page = Page::of(&input, 50);
+    let (limit, offset) = (page.limit + 1, page.offset);
     let mut viewer: Option<String> = None;
     let mut posts: Vec<PostRow> = if let Some(lesson_id) = input.get("lessonId").and_then(Value::as_str) {
         if ctx.tenant.principal.kind == PrincipalKind::Member {
@@ -677,7 +737,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         rows(
             db,
-            &format!("SELECT {POST_COLUMNS} FROM membership_posts p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.lesson_id = $3 AND p.parent_id IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT {limit}"),
+            &format!("SELECT {POST_COLUMNS} FROM membership_posts p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.lesson_id = $3 AND p.parent_id IS NULL AND p.deleted_at IS NULL ORDER BY p.created_at DESC, p.id LIMIT {limit} OFFSET {offset}"),
             &[text(&place.sub_account_id), text(&place.account_id), text(lesson_id)],
         )
         .await?
@@ -691,7 +751,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         rows(
             db,
             &format!(
-                "SELECT {POST_COLUMNS} FROM membership_posts p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.channel_id = $3 AND p.kind = 'post' AND p.deleted_at IS NULL ORDER BY p.pinned DESC, p.created_at DESC LIMIT {limit}"
+                "SELECT {POST_COLUMNS} FROM membership_posts p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.channel_id = $3 AND p.kind = 'post' AND p.deleted_at IS NULL ORDER BY p.pinned DESC, p.created_at DESC, p.id LIMIT {limit} OFFSET {offset}"
             ),
             &[text(&place.sub_account_id), text(&place.account_id), text(&reached.channel.id)],
         )
@@ -700,6 +760,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .map(PostRow::from_row)
         .collect()
     };
+    let cursor = page.cursor_after(&mut posts);
     let seen = match &viewer {
         Some(who) => {
             let blocked = blocked_by(db, &place, who).await?;
@@ -722,7 +783,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             p
         })
         .collect();
-    Ok(json!({ "posts": listed }))
+    Ok(json!({ "posts": listed, "cursor": cursor }))
 }
 
 static NOT_WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[^\p{L}\p{N}]+").expect("the word pattern compiles"));
@@ -790,54 +851,115 @@ async fn replied(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let record_id = input.get("recordId").and_then(Value::as_str);
     let Some(record_id) = record_id.filter(|_| input["recordKind"] == POST_LINE) else { return nothing("The event names no comment.") };
     let posted = post_row(db, &place, record_id, false).await?;
-    let Some(posted) = posted.filter(|p| p.lesson_id.is_some() && p.parent_id.is_some() && p.author_kind != "member") else { return nothing("Not a staff reply to a lesson comment.") };
+    let Some(posted) = posted.filter(|p| p.parent_id.is_some() && (p.lesson_id.is_none() || p.author_kind != "member")) else { return nothing("Not an answer to a Member.") };
     if posted.status != "visible" {
         return nothing("The reply is not shown.");
     }
     let parent = post_row(db, &place, posted.parent_id.as_deref().unwrap_or(""), false).await?;
-    let Some(parent) = parent.filter(|p| p.author_kind == "member") else { return nothing("The comment is not a Member's.") };
-    let contact_id = parent.author_id.clone();
-    hold_records(db, &place, std::slice::from_ref(&contact_id)).await?;
+    let Some(parent) = parent else { return nothing("The comment is gone.") };
+    let mut to: Vec<String> = Some(parent.author_id.clone()).filter(|id| parent.author_kind == "member" && *id != posted.author_id).into_iter().collect();
+    if posted.author_kind != "member" && parent.community_id.is_some() {
+        to.extend(wrote_since(db, &place, &posted).await?);
+    }
+    let to = unique(&to);
+    if to.is_empty() {
+        return nothing("No other Member wrote there.");
+    }
+    hold_records(db, &place, &to).await?;
     let reply = post_row(db, &place, &posted.id, false).await?;
     let Some(reply) = reply.filter(|r| r.status == "visible") else { return nothing("The reply is not shown.") };
-    if post_row(db, &place, &parent.id, false).await?.is_none() {
-        return nothing("The comment is not a Member's.");
+    let Some(parent) = post_row(db, &place, &parent.id, false).await? else { return nothing("The comment is gone.") };
+    let (mut sent, mut skipped) = (None, None);
+    for contact_id in &to {
+        match tell_of_reply(&ctx, db, &place, contact_id, &parent, &reply).await? {
+            Mailed::Sent => sent = Some(true),
+            Mailed::Refused(why) => {
+                sent = sent.or(Some(false));
+                skipped = Some(why);
+            }
+            Mailed::Nothing(why) => skipped = Some(why.to_owned()),
+        }
     }
-    if !is_member(member_row(db, &place, &contact_id, false).await?.as_ref()) {
-        return nothing("The Member left the portal.");
-    }
-    let portal = portal_of_place(db, &place, false).await?;
-    if !truthy(&portal.settings["enabled"]) || !portal.published {
-        return nothing("The portal is off.");
-    }
-    let reach = standard_values(db, &place, "contact", std::slice::from_ref(&contact_id), &["email".to_owned()], false).await?;
-    let email = reach.get(&contact_id).and_then(|r| r.get("email")).and_then(Value::as_str).unwrap_or("");
-    if email.is_empty() {
-        return nothing("The Member has no email.");
-    }
-    let lesson = find_object(db, &place, "lesson", posted.lesson_id.as_deref().unwrap_or(""), Find::default()).await?;
-    let name = business_name(&ctx, &portal).await?;
-    let url = portal_url(&ctx, &portal).await?.unwrap_or_default();
-    let base = url.strip_suffix('/').unwrap_or(&url);
-    let quoted = if js::len16(&reply.body) > 1_000 { format!("{}...", js::slice(&reply.body, 0, Some(1_000))) } else { reply.body.clone() };
-    let on = lesson.map(|l| format!(" on \"{}\"", l.name)).unwrap_or_default();
-    let body = format!("{name} replied to your comment{on}:\n\n{quoted}\n\nSee the reply: {base}");
-    let result = ctx
-        .tools()
-        .call_with(
-            "conversations.send",
-            json!({ "contactId": contact_id, "channel": "email", "subject": format!("{name} replied to your comment"), "body": body, "purpose": REPLIES_PURPOSE, "system": portal_action(base, "See the reply") }),
-            NestedCallOptions { key: Some(format!("comment-reply-{}", reply.id)), ..NestedCallOptions::default() },
-        )
-        .await?;
-    match result.into_result() {
-        Ok(_) => Ok(json!({ "sent": true, "skipped": null })),
-        Err(error) => Ok(json!({ "sent": false, "skipped": error.message })),
-    }
+    let out = json!({ "sent": sent == Some(true), "skipped": skipped.filter(|_| sent != Some(true)) });
+    Ok(if sent.is_none() { kept(&ctx, out) } else { out })
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
+async fn wrote_since(db: &Db, place: &Place, reply: &PostRow) -> Result<Vec<String>, Error> {
+    let found = rows(
+        db,
+        "SELECT DISTINCT c.author_id FROM membership_posts c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.parent_id = $3 AND c.id < $4 AND c.author_kind = 'member' AND c.status = 'visible' AND c.deleted_at IS NULL AND c.created_at >= $5::timestamptz - interval '30 days'
+            AND NOT EXISTS (SELECT 1 FROM membership_posts s WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.parent_id = $3 AND s.id > c.id AND s.id < $4 AND s.author_kind = 'user')
+          ORDER BY c.author_id",
+        &[text(&place.sub_account_id), text(&place.account_id), text(reply.parent_id.as_deref().unwrap_or("")), text(&reply.id), at(reply.created_at)],
+    )
+    .await?;
+    Ok(found.iter().map(|r| r.string("author_id")).collect())
+}
+
+async fn tell_of_reply(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, parent: &PostRow, reply: &PostRow) -> Result<Mailed, Error> {
+    let nothing = |why: &'static str| Ok(Mailed::Nothing(why));
+    let theirs = parent.author_kind == "member" && parent.author_id == contact_id;
+    let (on, path) = match (&parent.lesson_id, &parent.community_id) {
+        (Some(lesson_id), _) => (find_object(db, place, "lesson", lesson_id, Find::default()).await?.map(|l| l.name), String::new()),
+        (None, Some(community_id)) => {
+            if !part_on(&portal_of_place(db, place, false).await?, "communities") {
+                return nothing("The portal shows no communities.");
+            }
+            let opened = opened_for(db, place, contact_id, ctx.now()).await?;
+            let row = group_member(db, place, community_id, contact_id, false).await?;
+            let channel = find_object(db, place, "channel", parent.channel_id.as_deref().unwrap_or(""), Find::default()).await?;
+            let blocked = blocked_by(db, place, contact_id).await?;
+            let show_mature = member_row(db, place, contact_id, false).await?.is_some_and(|m| m.profile.get("showMature") == Some(&Value::Bool(true)));
+            let sees = in_group(row.as_ref().map(|r| r.status.as_str()), &opened, community_id) && channel.is_some_and(|c| channel_open_to(&c, contact_id, &opened)) && [parent, reply].iter().all(|p| member_sees(p, contact_id, &blocked, show_mature));
+            if !sees {
+                return nothing("The Member no longer sees the post.");
+            }
+            if reply.author_kind == "member" && comments_before(db, place, parent, reply).await? {
+                return nothing("They were told of the first answer already.");
+            }
+            (find_object(db, place, "community", community_id, Find::default()).await?.map(|c| c.name), format!("/communities/{community_id}"))
+        }
+        _ => (None, String::new()),
+    };
+    let named = [reply, parent].into_iter().find(|p| p.author_kind == "member" && p.author_id != contact_id);
+    let named = match named {
+        Some(p) => Some(shown_names(db, place, &[Shown::member(&p.author_id)]).await?.remove(&shown_key("member", &p.author_id)).flatten()),
+        None => None,
+    };
+    let quoted = if js::len16(&reply.body) > 1_000 { format!("{}...", js::slice(&reply.body, 0, Some(1_000))) } else { reply.body.clone() };
+    mail_member(ctx, db, place, contact_id, |business, language| {
+        let someone = words::words(language, "server.portal.someone", &[]);
+        let named = named.as_ref().map(|name| name.as_ref().unwrap_or(&someone).as_str());
+        let on_lesson = parent.lesson_id.is_some();
+        let name = named.filter(|_| reply.author_kind == "member").unwrap_or(business);
+        let said = [("business", name), (if on_lesson { "lesson" } else { "group" }, on.as_deref().unwrap_or("")), ("owner", named.unwrap_or(""))];
+        let (subject, opening) = match (on_lesson, on.is_some()) {
+            (true, true) => ("server.portal.replySubject", "server.portal.replyOn"),
+            (true, false) => ("server.portal.replySubject", "server.portal.reply"),
+            (false, _) if !theirs => ("server.portal.replyUnderSubject", if named.is_some() { "server.portal.replyUnderTheirs" } else { "server.portal.replyUnder" }),
+            (false, true) => ("server.portal.replyPostSubject", "server.portal.replyPostIn"),
+            (false, false) => ("server.portal.replyPostSubject", "server.portal.replyPost"),
+        };
+        MemberEmail {
+            purpose: REPLIES_PURPOSE,
+            key: if theirs { format!("comment-reply-{}", reply.id) } else { format!("comment-reply-{}-{contact_id}", reply.id) },
+            subject: words::words(language, subject, &said),
+            text: format!("{}\n\n{quoted}", words::words(language, opening, &said)),
+            path,
+            button: "server.portal.replyAction",
+        }
+    })
+    .await
+}
+
+async fn comments_before(db: &Db, place: &Place, post: &PostRow, reply: &PostRow) -> Result<bool, Error> {
+    let found = rows(
+        db,
+        "SELECT 1 FROM membership_posts WHERE sub_account_id = $1 AND account_id = $2 AND parent_id = $3 AND status = 'visible' AND deleted_at IS NULL AND author_id <> $4 AND id < $5 LIMIT 1",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&post.id), text(&post.author_id), text(&reply.id)],
+    )
+    .await?;
+    Ok(!found.is_empty())
 }
 
 fn staff_and_member() -> Vec<PrincipalKind> {
@@ -867,7 +989,7 @@ pub fn tools() -> Vec<Tool> {
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::Create),
         principals: staff_and_member(),
-        includes: [&["records.bulk.start"], PORTAL_URL_CALLS.as_slice()].concat(),
+        includes: [&["records.bulk.start", "conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
         copy: member_data(),
         examples: vec![
             json!({ "channelId": EXAMPLE_ID, "body": "Hello everyone" }),
@@ -890,6 +1012,7 @@ pub fn tools() -> Vec<Tool> {
         output: post_out_schema(),
         tables: vec!["membership_posts"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         permission: permission(RoleAction::Edit),
         principals: staff_and_member(),
         copy: member_data(),
@@ -954,8 +1077,8 @@ pub fn tools() -> Vec<Tool> {
         name: "memberships.posts.list",
         title: "List a channel's posts",
         description: "A channel's posts, pinned first then newest, each with its comments: for a Member only a channel open to them, without held or hidden posts but their own, posts by Members they blocked, or mature posts until they turned those on; staff see everything. A lesson's comments with lessonId.",
-        input: z::object([("channelId", ID.clone().optional()), ("lessonId", ID.clone().optional()), ("limit", z::coerce_number().int().min(1).max(100).optional())]),
-        output: z::object([("posts", z::array(post_out_schema().extend([("comments", z::array(post_out_schema()))])))]),
+        input: z::object([("channelId", ID.clone().optional()), ("lessonId", ID.clone().optional()), ("cursor", z::string().max(100).optional()), ("limit", z::coerce_number().int().min(1).max(100).optional())]),
+        output: z::object([("posts", z::array(post_out_schema().extend([("comments", z::array(post_out_schema()))]))), ("cursor", z::string().nullable())]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: permission(RoleAction::View),
@@ -982,8 +1105,8 @@ pub fn tools() -> Vec<Tool> {
     });
     let replied_tool = record_tool(Tool {
         name: "memberships.comments.tell",
-        title: "Tell a Member staff replied to their lesson comment",
-        description: "The platform's own job: once staff reply from the main app to a Member's comment on a lesson, sends that Member one email with the reply and a link to their portal, in its own informational category (portal replies) they can turn off; once per reply. A reply that is gone, hidden or a Member's own, or a Member who left or has no email, gets none.",
+        title: "Tell a Member their comment or post was answered",
+        description: "The platform's own job: once staff reply to a Member's comment on a lesson or post in a group, or another Member is the first to answer their post, sends that Member one email with the reply and a link to their portal, in its own informational category (portal replies) they can turn off; once per reply. When staff reply under a post in a group, the Members who commented there since staff last did, in the last 30 days, get one too. A reply that is gone, hidden or their own, or a Member who left, no longer sees the post or has no email, gets none.",
         input: event_job_input(),
         output: z::object([("sent", z::boolean()), ("skipped", z::string().nullable())]),
         tables: vec!["messages"],
@@ -993,6 +1116,7 @@ pub fn tools() -> Vec<Tool> {
         permission: permission(RoleAction::View),
         copy: member_data(),
         on_events: vec![COMMENT_CREATED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: [&["conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": COMMENT_CREATED, "recordKind": POST_LINE, "recordId": EXAMPLE_ID })],
         handler: handler(replied),

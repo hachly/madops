@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx};
-use madops_base::error::{Error, NeedsPerson};
+use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::{iso_ms, stringify};
 use madops_base::record::attachments::{CreatedBy, FileOwner, OwnedFile, add_owned_file};
-use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner};
+use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner, needs_export_approval};
 use madops_base::record::{
     EXAMPLE_ID, ExportCsv, FILTER, ID, ListFields, Place, QueryOptions, Selection, acting_user, check_fields, check_operators, db_of, export_csv, invalid, json_object, list_filter_env,
     not_found, one, place_of, query_records, record_tool, text,
@@ -118,14 +118,7 @@ async fn start(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
     if ctx.not_by_a_person() && !ctx.approved {
         let options = QueryOptions { filter, ids: ids.clone(), count_only: true, path: Some("selection.filter".to_owned()), ..QueryOptions::default() };
         let found = query_records(db, &env, &ctx.visibility, &options).await?;
-        return Err(NeedsPerson {
-            kind: SensitiveKind::BulkExport,
-            message: format!("This exports {} Opportunities, so a person must approve it.", found.count),
-            count: Some(found.count.max(0) as u64),
-            cost: None,
-            later: false,
-        }
-        .into());
+        return Err(needs_export_approval(found.count.max(0) as usize, "Opportunity", "Opportunities"));
     }
     let mut names: HashMap<String, HashMap<String, String>> = HashMap::new();
     if columns.iter().any(|c| c == "pipelineId" || c == "stageId") {
@@ -148,7 +141,7 @@ async fn start(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
             dates: vec!["expectedCloseDate".into(), "closedOn".into()],
             names: Some(names),
             contact_counts: None,
-            keep_ids: false,
+            keep_ids: true,
         },
     )
     .await?;
@@ -170,8 +163,8 @@ async fn start(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
     )
     .await?;
     db.query(
-        "INSERT INTO opportunity_exports (sub_account_id, account_id, id, status, count, columns, selection, file_id, created_by_kind, created_by_id, created_for)
-         VALUES ($1, $2, $3, 'finished', $4, $5, $6, $7, $8, $9, $10)",
+        "INSERT INTO opportunity_exports (sub_account_id, account_id, id, status, count, columns, selection, file_id, created_by_kind, created_by_id, created_for, opportunity_ids)
+         VALUES ($1, $2, $3, 'finished', $4, $5, $6, $7, $8, $9, $10, $11)",
         &[
             text(&place.sub_account_id),
             text(&place.account_id),
@@ -183,6 +176,7 @@ async fn start(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
             text(ctx.tenant.principal.kind.as_str()),
             text(&ctx.tenant.principal.id),
             madops_base::db::Param::from(acting_user(&ctx.tenant)),
+            madops_base::db::Param::array(&exported.ids),
         ],
     )
     .await?;

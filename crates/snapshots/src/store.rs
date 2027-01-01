@@ -12,6 +12,7 @@ use madops_base::json::{JsonObject, iso_ms};
 use madops_base::record::state::{RecordUndoTarget, Restored};
 use madops_base::record::{Place, call_reach_of, one, row_snapshot, rows, without_secrets};
 use madops_base::tool::RoleAction;
+use madops_base::seams::copying::setup_kind;
 use madops_base::seams::engine::read_job;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -20,6 +21,7 @@ pub const SNAPSHOT_KIND: &str = "snapshot";
 pub const VERSION_KIND: &str = "snapshot-version";
 pub const JOB_KIND: &str = "snapshot-job";
 pub const APPLIED_KIND: &str = "snapshot-applied";
+pub const PLAN_SIGNUP_TOOLS: [&str; 2] = ["client-plans.signups.approve", "client-plans.signups.load"];
 pub const LINK_KIND: &str = "snapshot-share-link";
 pub const PURCHASE_KIND: &str = "snapshot-purchase";
 
@@ -174,6 +176,16 @@ impl Version {
 
 const VERSION_COLUMNS: &str = "id, snapshot_id, version, from_sub_account_id, choice, items, bindings, counts, content, deleted_at, created_at, row_version";
 
+fn carried(mut content: Value) -> Value {
+    for item in content.as_array_mut().into_iter().flatten() {
+        let kind = item["kind"].as_str().and_then(setup_kind);
+        if let (Some(kind), Some(definition)) = (kind, item.get_mut("definition").and_then(Value::as_object_mut)) {
+            crate::addresses::carried(kind.as_ref(), definition);
+        }
+    }
+    content
+}
+
 fn to_version(r: &Row) -> Version {
     Version {
         id: r.string("id"),
@@ -184,7 +196,7 @@ fn to_version(r: &Row) -> Version {
         items: r.value("items"),
         bindings: r.value("bindings"),
         counts: r.value("counts"),
-        content: r.value("content"),
+        content: carried(r.value("content")),
         deleted_at: r.str("deleted_at"),
         created_at: r.string("created_at"),
         row_version: int(r, "row_version"),
@@ -426,6 +438,8 @@ pub struct PlacedItem {
     pub unresolved: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_print: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -503,19 +517,44 @@ pub async fn load_applied(db: &Db, sub_account_id: &str, source_key: &str, lock:
     Ok(one(db, &sql, &[Param::from(sub_account_id), Param::from(source_key)]).await?.as_ref().map(to_applied))
 }
 
+pub async fn only_signup_wrote(db: &Db, a: &Applied) -> Result<bool, Error> {
+    let found = one(
+        db,
+        "SELECT coalesce(bool_and(e.action IS NOT NULL AND e.action = ANY ($3::text[])), false) AS own FROM activity_log_lines l
+       LEFT JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+      WHERE l.account_id = tenancy.account_id() AND l.sub_account_id = $1 AND l.record_kind = $4 AND l.record_id = $2::uuid",
+        &[Param::from(a.sub_account_id.as_str()), Param::from(a.id.as_str()), Param::array(&PLAN_SIGNUP_TOOLS), Param::from(APPLIED_KIND)],
+    )
+    .await?;
+    Ok(found.and_then(|r| r.bool("own")).unwrap_or(false))
+}
+
 fn new_ids(items: &Value) -> Vec<String> {
     items.as_object().map_or_else(Vec::new, |m| m.values().map(|p| p.get("newId").and_then(Value::as_str).unwrap_or_default().to_owned()).collect())
 }
 
 pub async fn protected_placed(db: &Db, sub_account_id: &str) -> Result<HashSet<String>, Error> {
+    protected_in(db, sub_account_id, Param::Null).await
+}
+
+async fn protected_in(db: &Db, sub_account_id: &str, account_id: Param) -> Result<HashSet<String>, Error> {
     let found = rows(
         db,
         "SELECT a.items FROM snapshot_applied a JOIN snapshots s ON s.account_id = a.account_id AND s.id = a.snapshot_id
-     WHERE a.sub_account_id = $1 AND a.account_id = tenancy.account_id() AND NOT a.removed AND s.protected",
-        &[Param::from(sub_account_id)],
+     WHERE a.sub_account_id = $1 AND a.account_id = coalesce($2::uuid, tenancy.account_id()) AND NOT a.removed AND s.protected",
+        &[Param::from(sub_account_id), account_id],
     )
     .await?;
     Ok(found.iter().flat_map(|r| new_ids(&r.value("items"))).collect())
+}
+
+pub struct PlacedProtected(pub madops_base::Platform);
+
+#[async_trait]
+impl madops_base::seams::copying::ProtectedSetup for PlacedProtected {
+    async fn placed(&self, account_id: &str, sub_account_id: &str) -> Result<HashSet<String>, Error> {
+        self.0.database.system(|db| async move { protected_in(&db, sub_account_id, Param::from(account_id)).await }).await
+    }
 }
 
 pub async fn protected_placements(db: &Db) -> Result<Vec<(String, PlacedItem)>, Error> {
@@ -538,6 +577,19 @@ pub async fn protected_placements(db: &Db) -> Result<Vec<(String, PlacedItem)>, 
         }
     }
     Ok(out)
+}
+
+pub async fn left_by_choice(db: &Db, snapshot_id: &str) -> Result<HashSet<String>, Error> {
+    let found = rows(
+        db,
+        "SELECT sub_account_id FROM (SELECT DISTINCT ON (r.sub_account_id) r.sub_account_id, e.data ? 'skip' AS chosen
+       FROM snapshot_job_results r JOIN snapshot_jobs j ON j.account_id = r.account_id AND j.id = r.job_id
+       JOIN engine.jobs e ON e.account_id = j.account_id AND e.id = j.id
+      WHERE r.account_id = tenancy.account_id() AND j.snapshot_id = $1 AND j.undone_at IS NULL ORDER BY r.sub_account_id, j.at DESC, j.id DESC) last WHERE chosen",
+        &[Param::from(snapshot_id)],
+    )
+    .await?;
+    Ok(found.iter().map(|r| r.string("sub_account_id")).collect())
 }
 
 pub async fn applied_of(db: &Db, source_key: &str) -> Result<Vec<Applied>, Error> {
@@ -710,7 +762,7 @@ pub async fn shared_by_token(db: &Db, token: &str) -> Result<Option<Shared>, Err
         items: raw("items"),
         bindings: raw("bindings"),
         counts: raw("counts"),
-        content: raw("content"),
+        content: carried(raw("content")),
         failed_payments: shared.get("failedPayments").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
     }))
 }
@@ -770,16 +822,22 @@ pub fn payment_failed(status: &str, payment_id: Option<&str>, shared: &Shared) -
     status == "pending" && payment_id.is_some_and(|id| shared.failed_payments.iter().any(|f| f == id))
 }
 
+pub fn unanswered<'a>(account_id: &str, status: &str, payment_id: Option<&'a str>) -> Option<&'a str> {
+    payment_id.filter(|_| status == "pending")?.strip_prefix("account-sale:")?.strip_prefix(account_id)?.strip_prefix(':')
+}
+
 pub async fn purchase_status(db: &Db, token: &str, shared: &Shared) -> Result<Option<String>, Error> {
     let row = one(
         db,
-        "SELECT status, payment_id FROM snapshot_purchases WHERE account_id = tenancy.account_id() AND link_token = $1 AND status <> 'declined' ORDER BY created_at DESC, id DESC LIMIT 1",
+        "SELECT account_id, status, payment_id, created_at < now() - interval '1 hour' AS old FROM snapshot_purchases WHERE account_id = tenancy.account_id() AND link_token = $1 AND status <> 'declined' ORDER BY created_at DESC, id DESC LIMIT 1",
         &[Param::from(token)],
     )
     .await?;
     let Some(row) = row else { return Ok(None) };
     let status = row.string("status");
-    if payment_failed(&status, row.str("payment_id").as_deref(), shared) {
+    let payment_id = row.str("payment_id");
+    let given_up = row.bool("old") == Some(true) && unanswered(&row.string("account_id"), &status, payment_id.as_deref()).is_some();
+    if given_up || payment_failed(&status, payment_id.as_deref(), shared) {
         return Ok(None);
     }
     Ok(Some(status))

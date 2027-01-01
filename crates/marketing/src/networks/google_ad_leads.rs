@@ -6,15 +6,12 @@ use serde_json::{Map, Value, json};
 
 use super::http::{CallError, TroubleKind, obj, str, trouble};
 use super::live::Ordered;
+use madops_base::js::truthy_at as truthy;
 
 const CONTACT_QUESTIONS: [&str; 12] = ["FULL_NAME", "FIRST_NAME", "LAST_NAME", "EMAIL", "PHONE_NUMBER", "CITY", "COMPANY_NAME", "COUNTRY", "POSTAL_CODE", "JOB_TITLE", "WORK_EMAIL", "WORK_PHONE"];
 
 fn items(value: Option<&Value>) -> Vec<&Map<String, Value>> {
     value.and_then(Value::as_array).map(|a| a.iter().map(obj).collect()).unwrap_or_default()
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(madops_base::js::truthy)
 }
 
 pub fn lead_asset(form: &Value, delivery: Option<&Value>) -> Result<Value, CallError> {

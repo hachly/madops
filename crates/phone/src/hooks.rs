@@ -20,9 +20,10 @@ use serde_json::Value;
 
 use crate::calls::{CALL, SOURCE, call_logged_as, source_call_facts};
 use crate::common::{Deps, LOOKUP_ITEM, RECORDING_FILE, money_f, platform, priced_by, sees_call, shown_to};
-use crate::merge::{CALL_CONTACT, CallContactUndo, follow_call_merge};
+use crate::leaving::leaving;
+use crate::merge::{CALL_CONTACT, CallContactUndo, follow_call_merge, follow_moved_calls};
 use crate::months::BoughtBackWith;
-use crate::numbers::NUMBER;
+use crate::numbers::{CONNECT_NUMBER, DISCONNECT_NUMBER, NUMBER};
 use crate::prices::month_item_word;
 use crate::store::{LoadOptions, ObjectUndo, line_kind, load, where_of};
 use crate::tools::agency::{CLIENT_DEFAULTS, EXPORT_KIND, WARNINGS, after_warnings_undo, export_logged_as};
@@ -75,6 +76,10 @@ struct PhoneUndo {
 
 #[async_trait]
 impl RecordUndoTarget for PhoneUndo {
+    fn includes(&self) -> Vec<String> {
+        vec![CONNECT_NUMBER.to_owned(), DISCONNECT_NUMBER.to_owned()]
+    }
+
     fn has_provider(&self) -> bool {
         self.base.has_provider()
     }
@@ -203,6 +208,7 @@ pub fn kind_hooks() {
         KindHooks {
             logged_as: Some(Arc::new(|ctx, place, snapshot, hidden| Box::pin(call_logged_as(ctx, place, snapshot, hidden)))),
             merged: Some(Arc::new(|ctx, place, merge| Box::pin(follow_call_merge(ctx, place, merge)))),
+            entries_moved: Some(Arc::new(|ctx, place, moved| Box::pin(follow_moved_calls(ctx, place, moved)))),
             ..KindHooks::default()
         },
         by,
@@ -226,6 +232,6 @@ pub fn kind_hooks() {
     );
     register_kind_hooks(&line_kind("port"), KindHooks { logged_as: Some(Arc::new(|ctx, place, snapshot, _| Box::pin(port_logged_as(ctx, place, snapshot)))), ..KindHooks::default() }, by);
     register_kind_hooks(&line_kind("user-settings"), KindHooks { private: true, ..KindHooks::default() }, by);
-    register_kind_hooks(&line_kind(NUMBER), KindHooks { logged_as: Some(shown_hook("monthlyPriceMicros", month_of, not_billed)), ..KindHooks::default() }, by);
+    register_kind_hooks(&line_kind(NUMBER), KindHooks { logged_as: Some(shown_hook("monthlyPriceMicros", month_of, not_billed)), leaving: Some(leaving()), ..KindHooks::default() }, by);
     register_kind_hooks(&line_kind("lookup"), KindHooks { logged_as: Some(shown_hook("costMicros", lookup_item, never)), ..KindHooks::default() }, by);
 }

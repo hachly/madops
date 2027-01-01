@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the definer only lets more callers through, each for its own kind of request
-
 CREATE OR REPLACE FUNCTION public.approvals_withdraw(p_id uuid, p_reason text) RETURNS boolean
   LANGUAGE plpgsql
   SECURITY DEFINER

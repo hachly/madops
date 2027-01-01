@@ -9,7 +9,7 @@ import { useToolQuery } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
+import { Pager, useCursorPages } from '../shared/pages.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { FormDialog, Loaded } from './parts.tsx';
 

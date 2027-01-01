@@ -21,6 +21,8 @@ use crate::ledger::{AccountSpec, Accounts, PROMO, Posting, Q, USD, agency_ledger
 use crate::money::{M, format_minor};
 use crate::prices::{AiCaps, BoughtFromUs, PerUsd, PlanMargins, Prices, RebillTerm, kind_of, plan_price};
 use crate::supplier::{IMPORT_VERSIONS_FROM, MOST_WITHDRAWN_BPS, RateDetail, SupplierPricing, WITHDRAW_GUARD_FROM, same_price, stage};
+use crate::tools::words::{is_elsewhere, is_part};
+use crate::db::lock;
 
 pub const CLEAR: &str = "(b.available >= 0 and (b.kind <> 'slice' or not exists (
   select 1 from wallet.deferred_charge d where d.account_id = b.account_id and d.sub_account_id = b.sub_account_id and d.applied_at is null)))";
@@ -62,7 +64,6 @@ pub struct SubInfo {
     pub sub_account_id: String,
     pub slice_row: String,
     pub sub_row: Option<String>,
-    pub rebill: bool,
     pub ledger: Option<String>,
 }
 
@@ -76,7 +77,6 @@ pub struct AccountInfo {
 #[derive(Clone, Copy, Debug)]
 pub struct BalanceOwing {
     pub account_row: M,
-    pub slices_available: M,
     pub reserved: M,
     pub owed: M,
     pub short: M,
@@ -93,11 +93,10 @@ pub struct RefundRequest {
     pub state: String,
     pub provider_refund_id: Option<String>,
     pub ask_key: Option<String>,
-    pub asks: i64,
     pub created_at: i64,
 }
 
-pub const REFUND_COLUMNS: &str = "op_key, account_id, payment_ref, amount::text as amount, state, provider_refund_id, ask_key, asks, created_at";
+pub const REFUND_COLUMNS: &str = "op_key, account_id, payment_ref, amount::text as amount, state, provider_refund_id, ask_key, created_at";
 
 pub fn refund_request_of(r: &Row) -> RefundRequest {
     RefundRequest {
@@ -108,7 +107,6 @@ pub fn refund_request_of(r: &Row) -> RefundRequest {
         state: text(r, "state"),
         provider_refund_id: opt(r, "provider_refund_id"),
         ask_key: opt(r, "ask_key"),
-        asks: int(r, "asks"),
         created_at: r.ms("created_at").unwrap_or(0),
     }
 }
@@ -133,7 +131,6 @@ impl RowKind {
 #[derive(Clone, Copy, Debug)]
 pub struct RefillResult {
     pub moved: M,
-    pub returned: M,
     pub covered: bool,
     pub paused: bool,
 }
@@ -197,7 +194,6 @@ struct Move {
 pub struct Applied {
     pub ok: bool,
     pub failed_row: Option<String>,
-    pub failed_available: Option<M>,
 }
 
 #[derive(Clone)]
@@ -313,10 +309,6 @@ pub fn refusal_message(reason: &str) -> String {
     madops_base::shared::wallet_refusal::wallet_refused(reason, None)
 }
 
-pub fn member_op_id(batch_op_id: &str, n: i64) -> String {
-    format!("{batch_op_id}:{n}")
-}
-
 pub struct Wallet {
     pub pool: Pool,
     pub cfg: Arc<Config>,
@@ -330,10 +322,6 @@ pub struct Wallet {
     pub(crate) inbound_limits: Mutex<HashMap<String, M>>,
     pub(crate) refilling: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) batcher: Arc<SliceBatcher>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Wallet {
@@ -466,7 +454,8 @@ impl Wallet {
             self.pool
                 .execute(
                     "insert into wallet.price_book (version, item, per_units, price, cost, provider, valid_from)
-         select $1, item, per_units, price, cost, provider, $2
+         select $1, item, per_units, price, cost, provider,
+                coalesce((select min(valid_from) from wallet.price_book where version = $1), greatest($2, (select $8::timestamptz from wallet.price_book limit 1)))
          from unnest($3::text[], $4::int[], $5::bigint[], $6::bigint[], $7::text[]) as p(item, per_units, price, cost, provider)
          order by item on conflict do nothing",
                     &[
@@ -477,6 +466,7 @@ impl Wallet {
                         Param::array(&items.iter().map(|(_, p)| p.price.to_string()).collect::<Vec<_>>()),
                         Param::array(&items.iter().map(|(_, p)| p.cost.to_string()).collect::<Vec<_>>()),
                         Param::array(&items.iter().map(|(_, p)| p.provider.clone()).collect::<Vec<_>>()),
+                        at(self.now()),
                     ],
                 )
                 .await?;
@@ -719,7 +709,6 @@ impl Wallet {
             sub_account_id: sub_account_id.to_owned(),
             slice_row: text(slice, "id"),
             sub_row: sw.map(|x| text(x, "id")),
-            rebill: sw.is_some(),
             ledger: sw.map(|x| text(x, "ledger")),
         };
         lock(&self.subs).insert(key, info.clone());
@@ -841,13 +830,13 @@ impl Wallet {
         for (i, g) in groups.iter().enumerate() {
             moves.extend(self.moves_of(g, i)?);
         }
-        let mut out: Vec<Applied> = groups.iter().map(|_| Applied { ok: true, failed_row: None, failed_available: None }).collect();
+        let mut out: Vec<Applied> = groups.iter().map(|_| Applied { ok: true, failed_row: None }).collect();
         if moves.is_empty() {
             return Ok(out);
         }
         let r = tx
             .q(
-                "select grp, ok, failed_row, failed_available::text from wallet.apply_moves($1::int[], $2::uuid[], $3::bigint[], $4::bigint[], $5::bigint[], $6::text[], $7)",
+                "select grp, ok, failed_row from wallet.apply_moves($1::int[], $2::uuid[], $3::bigint[], $4::bigint[], $5::bigint[], $6::text[], $7)",
                 &[
                     Param::array(&moves.iter().map(|m| m.group.to_string()).collect::<Vec<_>>()),
                     Param::array(&moves.iter().map(|m| m.row.clone()).collect::<Vec<_>>()),
@@ -862,7 +851,7 @@ impl Wallet {
         for x in &r {
             let g = int(x, "grp") as usize;
             if let Some(slot) = out.get_mut(g) {
-                *slot = Applied { ok: flag(x, "ok"), failed_row: opt(x, "failed_row"), failed_available: crate::db::m_opt(x, "failed_available") };
+                *slot = Applied { ok: flag(x, "ok"), failed_row: opt(x, "failed_row") };
             }
         }
         Ok(out)
@@ -994,17 +983,67 @@ impl Wallet {
     pub fn holdable(&self, item: &str, at_ms: i64) -> bool {
         let book = self.prices.now();
         match crate::prices::token_items(item) {
-            Some((a, b)) => book.in_force(a, at_ms) && book.in_force(b, at_ms),
+            Some((a, b)) => book.in_force(&a, at_ms) && book.in_force(&b, at_ms),
             None => book.in_force(item, at_ms),
         }
     }
 
-    pub async fn estimate(&self, sub_account_id: &str, item: &str, units: M) -> R<M> {
-        let info = self.prepared(sub_account_id, None).await?;
-        let margins = self.margins_for(&info.account_id).await?;
+    pub async fn estimate(&self, account_id: &str, item: &str, units: M) -> R<M> {
+        let margins = self.margins_for(account_id).await?;
         let now = self.now();
         let book = self.prices.now();
-        Ok(book.estimate(&info.account_id, item, units, book.version_at(now)?, now, None, margins, self.cfg.ai)?.0)
+        Ok(book.estimate(account_id, item, units, book.version_at(now)?, now, None, margins, self.cfg.ai)?.0)
+    }
+
+    pub(crate) async fn is_agency(&self, account_id: &str) -> R<bool> {
+        Ok(self.pool.first("select 1 from public.accounts where id = $1 and kind <> 'single-business'", &[Param::from(account_id)]).await?.is_some())
+    }
+
+    pub async fn covers(&self, account_id: &str, sub_account_id: &str, item: &str, units: M) -> R<bool> {
+        Ok(self.holdable(item, self.now()) && self.short(account_id, &[(sub_account_id.to_owned(), item.to_owned(), units)], M::MAX).await? == [(None, None)])
+    }
+
+    pub async fn short(&self, account_id: &str, asks: &[(String, String, M)], most: M) -> R<Vec<(Option<bool>, Option<bool>)>> {
+        let now = self.now();
+        let mut subs: Vec<&str> = asks.iter().map(|(sub, ..)| sub.as_str()).collect();
+        subs.sort_unstable();
+        subs.dedup();
+        let args = [Param::from(account_id), Param::array(&subs)];
+        let rows = self
+            .pool
+            .query(
+                "select s.id as sub, w.id as sub_row, w.ledger, coalesce(l.available, 0)::text as slice, coalesce(w.available, 0)::text as client,
+                    (select coalesce(sum(d.slice_amount), 0) from wallet.deferred_charge d where d.account_id = $1 and d.sub_account_id = s.id and d.applied_at is null)::text as owed
+               from unnest($2::uuid[]) s(id)
+               left join wallet.balance_row l on l.account_id = $1 and l.sub_account_id = s.id and l.kind = 'slice'
+               left join wallet.balance_row w on w.account_id = $1 and w.sub_account_id = s.id and w.kind = 'sub_wallet'",
+                &args,
+            )
+            .await?;
+        let mut terms: HashMap<String, RebillTerms> = HashMap::new();
+        for r in self.pool.query("select s.id as sub, t.item, t.rebill, t.markup_bps, t.currency from unnest($2::uuid[]) s(id), lateral public.rebilling_terms($1, s.id) t", &args).await? {
+            terms.entry(text(&r, "sub")).or_default().insert(text(&r, "item"), RebillSet { rebill: flag(&r, "rebill"), markup_bps: r.i64("markup_bps"), currency: text(&r, "currency") });
+        }
+        let account = self.balance_owing(account_id).await?;
+        let margins = self.margins_for(account_id).await?;
+        let book = self.prices.now();
+        let version = book.version_at(now)?;
+        let mut out = Vec::with_capacity(asks.len());
+        for (sub, item, units) in asks {
+            let Some(here) = rows.iter().find(|r| text(r, "sub") == *sub).filter(|_| self.holdable(item, now)) else {
+                out.push((None, None));
+                continue;
+            };
+            let info = SubInfo { account_id: account_id.to_owned(), sub_account_id: sub.clone(), slice_row: String::new(), sub_row: opt(here, "sub_row"), ledger: opt(here, "ledger") };
+            self.load_rate(&info).await?;
+            let term = terms.get(sub).and_then(|terms| self.term_for(&info, terms, item));
+            let (slice, client) = book.estimate(account_id, item, *units, version, now, term.as_ref(), margins, self.cfg.ai)?;
+            let (slice, client) = if slice > most { (most, client * most / slice) } else { (slice, client) };
+            let free = m(here, "slice") - m(here, "owed") + (account.account_row - account.short).max(0);
+            let left = m(here, "client");
+            out.push(((term.is_some() && left < client).then_some(left > 0), (account.paused || free < slice).then_some(free > 0)));
+        }
+        Ok(out)
     }
 
     pub async fn usage_cost(&self, sub_account_id: &str, item: &str, quantity: M, quantity_out: M) -> R<(M, Option<(M, String)>)> {
@@ -1019,6 +1058,7 @@ impl Wallet {
         let mut ours: M = 0;
         let mut theirs: Option<M> = if term.is_none() { None } else { Some(0) };
         for (b_item, units) in crate::prices::billed_items(item, quantity, quantity_out) {
+            let version = book.last_priced(&b_item, version);
             ours += book.ours(&b_item, units, version, margins)?;
             let price = match &term {
                 None => None,
@@ -1248,15 +1288,16 @@ impl Wallet {
             .collect())
     }
 
-    pub async fn markup_prices(&self, account_id: &str, asks: &[(String, f64, String)]) -> R<Vec<Option<M>>> {
+    pub async fn markup_prices(&self, account_id: &str, asks: &[(String, M, i64, String)]) -> R<Vec<Option<M>>> {
         let margins = self.margins_for(account_id).await?;
         let now = self.now();
         let mut out = Vec::new();
-        for (item, markup_bps, currency) in asks {
+        for (item, units, markup_bps, currency) in asks {
             let got: R<Option<M>> = async {
-                let per_usd = self.per_usd(currency).await?;
+                let Some(per_usd) = self.per_usd(currency).await? else { return Ok(None) };
+                let term = RebillTerm::Markup { markup_bps: *markup_bps, per_usd: Some(Some(per_usd)) };
                 let book = self.prices.now();
-                book.their_price(account_id, &RebillTerm::Markup { markup_bps: *markup_bps as i64, per_usd: Some(per_usd) }, item, 1, book.version_at(now)?, now, margins)
+                Ok(Some(book.estimate(account_id, item, *units, book.version_at(now)?, now, Some(&term), margins, self.cfg.ai)?.1))
             }
             .await;
             out.push(got.ok().flatten());
@@ -1270,6 +1311,33 @@ impl Wallet {
         let book = self.prices.now();
         let Ok(version) = book.version_at(now) else { return Ok(asks.iter().map(|_| None).collect()) };
         Ok(asks.iter().map(|(item, units)| book.estimate(account_id, item, *units, version, now, None, margins, self.cfg.ai).ok().map(|e| e.0)).collect())
+    }
+
+    pub async fn kind_prices(&self, account_id: &str, kind: &str, markup: Option<(i64, String)>) -> R<Vec<(String, M, M, Option<M>)>> {
+        let margins = self.margins_for(account_id).await?;
+        let now = self.now();
+        let book = self.prices.now();
+        let version = book.version_at(now)?;
+        let term = match markup {
+            None => None,
+            Some((markup_bps, currency)) => Some(RebillTerm::Markup { markup_bps, per_usd: Some(self.per_usd(&currency).await?) }),
+        };
+        let mut out = Vec::new();
+        for item in book.items(version) {
+            if kind_of(&item) != Some(kind) || is_elsewhere(&item) || is_part(&item) || !book.in_force(&item, now) {
+                continue;
+            }
+            let (per, price) = book.line(&item, version)?;
+            if price == 0 {
+                continue;
+            }
+            let theirs = match &term {
+                None => None,
+                Some(term) => book.their_price(account_id, term, &item, per, version, now, margins)?,
+            };
+            out.push((item.clone(), per, book.ours(&item, per, version, margins)?, theirs));
+        }
+        Ok(out)
     }
 
     pub(crate) async fn margins_for(&self, account_id: &str) -> R<Option<PlanMargins>> {
@@ -1362,15 +1430,7 @@ impl Wallet {
             .await?;
         let get = |c: &str| r.as_ref().map_or(0, |r| m(r, c));
         let (row, av, res, owed) = (get("row"), get("av"), get("res"), get("owed"));
-        Ok(BalanceOwing { account_row: row, slices_available: av, reserved: res, owed, short: get("short"), total: row + av + res - owed, paused: r.as_ref().is_some_and(|r| flag(r, "paused")) })
-    }
-
-    pub async fn row(&self, account_code: &str) -> R<Option<(M, M)>> {
-        let r = self
-            .pool
-            .first("select b.available::text, b.reserved::text from wallet.balance_row b join wallet.ledger_account a on a.id = b.available_account_id where a.code = $1", &[Param::from(account_code)])
-            .await?;
-        Ok(r.map(|x| (m(&x, "available"), m(&x, "reserved"))))
+        Ok(BalanceOwing { account_row: row, reserved: res, owed, short: get("short"), total: row + av + res - owed, paused: r.as_ref().is_some_and(|r| flag(r, "paused")) })
     }
 
     pub fn format_minor(&self, amount: M) -> String {
@@ -1381,4 +1441,3 @@ impl Wallet {
 fn is_id(text: &str) -> bool {
     text.len() == 36 && text.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c) || c == b'-')
 }
-

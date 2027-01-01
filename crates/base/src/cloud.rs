@@ -13,7 +13,7 @@ use crate::tool::{ActionClass, Exposure, Permission, RoleAction, Tool, ToolScope
 use crate::z::{self, Schema};
 use serde_json::{Value, json};
 
-pub use crate::staff_mcp::{GET, LIST, PARTNERS, STUCK};
+pub use crate::staff_mcp::{GET, LIST, PARTNERS, SIGNUPS, STUCK};
 
 pub fn operator() -> Tool {
     Tool {
@@ -128,6 +128,13 @@ pub fn setup(module: &'static str, flags: &[&str], connections: &[&str], counts:
         fields.push((field, z::number().int()));
     }
     let args = if days { "$1, $2" } else { "$1" };
-    let sql = format!("SELECT id, {} FROM public.cloud_{module}({args})", columns(&fields));
-    vec![checklist, batch(leak(format!("cloud.{module}.read")), vec![GET, STUCK], sql, fields, days)]
+    let dates: Vec<&'static str> = flags.iter().chain(connections).flat_map(|k| [leak(format!("{k}DoneAt")), leak(format!("{k}StartedAt"))]).collect();
+    fields.extend(dates.into_iter().map(|k| (k, z::bounded_instant().nullable())));
+    if days {
+        fields.push((leak(format!("{module}Failures")), z::array(z::object([
+            ("channel", z::string().optional()), ("status", z::string()), ("reason", z::string()), ("count", z::number().int()), ("lastAt", z::bounded_instant()),
+        ]))));
+    }
+    let sql = format!("SELECT id, {} FROM public.cloud_{module}({args}) JOIN public.cloud_{module}_detail({args}) USING (id)", columns(&fields));
+    vec![checklist, batch(leak(format!("cloud.{module}.read")), vec![GET, LIST, STUCK], sql, fields, days)]
 }

@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::borrow::Cow;
 use std::fmt::Write;
+
+use madops_base::shared::words::figures_in;
+use unicode_bidi::{BidiInfo, Level};
 
 use super::*;
 
 #[derive(Clone)]
 pub(super) struct Style<'a> {
+    rtl: bool,
     family: &'a str,
     size: f64,
     bold: bool,
@@ -21,9 +26,10 @@ pub(super) struct Style<'a> {
     break_all: bool,
 }
 
-impl Default for Style<'_> {
-    fn default() -> Self {
+impl<'a> Style<'a> {
+    pub(super) fn of(rtl: bool) -> Self {
         Self {
+            rtl,
             family: "Helvetica",
             size: 10.,
             bold: false,
@@ -37,11 +43,10 @@ impl Default for Style<'_> {
             break_all: false,
         }
     }
-}
 
-impl<'a> Style<'a> {
     pub(super) fn apply(&self, obj: &'a Value) -> Self {
         Self {
+            rtl: self.rtl,
             family: obj["font"].as_str().unwrap_or(self.family),
             size: obj["fontSize"].as_f64().unwrap_or(self.size),
             bold: obj["bold"].as_bool().unwrap_or(self.bold),
@@ -95,6 +100,58 @@ fn runs<'a>(value: &'a Value, style: &Style<'a>, out: &mut Vec<Run<'a>>) {
     }
 }
 
+fn from_left<'a>(parts: &[(&'a str, usize)], rtl: bool) -> Vec<(usize, Cow<'a, str>, usize)> {
+    let text: String = parts.iter().map(|(part, _)| *part).collect();
+    let mut end = 0;
+    let placed: Vec<_> = parts
+        .iter()
+        .map(|&(part, index)| {
+            end += part.len();
+            (end - part.len(), part, index)
+        })
+        .collect();
+    if !text.chars().any(|ch| matches!(ch as u32, 0x590..=0x8ff)) {
+        return placed.into_iter().map(|(at, part, index)| (at, part.into(), index)).collect();
+    }
+    let mut bidi = BidiInfo::new(text.trim_end_matches([' ', '\t']), rtl.then(Level::rtl));
+    for figure in figures_in(bidi.text) {
+        bidi.levels[figure].fill(Level::new(2).expect("a level"));
+    }
+    let mut out = Vec::new();
+    for paragraph in &bidi.paragraphs {
+        let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        for run in runs {
+            let backwards = levels[run.start].is_rtl();
+            let mut pieces: Vec<_> = placed
+                .iter()
+                .filter_map(|&(at, part, index)| {
+                    let (from, to) = (run.start.max(at), run.end.min(at + part.len()));
+                    let piece = (from < to).then(|| &part[from - at..to - at])?;
+                    let turned = backwards && !piece.contains(char::is_alphabetic);
+                    Some((from, if turned { piece.chars().rev().map(mirrored).collect::<String>().into() } else { piece.into() }, index))
+                })
+                .collect();
+            if backwards {
+                pieces.reverse();
+            }
+            out.extend(pieces);
+        }
+    }
+    out
+}
+
+fn mirrored(ch: char) -> char {
+    match ch {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '«' => '»',
+        '»' => '«',
+        other => other,
+    }
+}
+
 #[derive(Default)]
 struct Line<'a> {
     parts: Vec<(&'a str, usize)>,
@@ -102,7 +159,7 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
-    fn flush(&mut self, lines: &mut Vec<Row>, width: f64, runs: &[Run<'a>], align: &str) {
+    fn flush(&mut self, lines: &mut Vec<Row>, width: f64, runs: &[Run<'a>], block: &Style) {
         if self.parts.is_empty() {
             return;
         }
@@ -122,20 +179,23 @@ impl<'a> Line<'a> {
             height = height.max((r.font.ascent - r.font.descent) * r.style.size * r.style.line_height);
             top = top.max(r.font.ascent * r.style.size);
         }
-        let mut x = match align {
+        let start = match block.align {
             "right" => width - end,
             "center" => (width - end) / 2.,
             _ => 0.,
         };
+        let mut along = 0.;
         let mut items = Vec::new();
-        for (text, index) in self.parts.drain(..) {
+        for (at, text, index) in from_left(&std::mem::take(&mut self.parts), block.rtl) {
             let r = &runs[index];
             let style = &r.style;
+            let text: String = text.chars().filter(|ch| !font::direction_mark(*ch)).collect();
             if text.is_empty() {
                 continue;
             }
-            let w = r.font.advance(text) * style.size;
-            items.push(Item {
+            let w = r.font.advance(&text) * style.size;
+            let x = start + if block.rtl { end - along - w } else { along };
+            let mark = Item {
                 x,
                 y: top,
                 mark: Mark::Text {
@@ -146,20 +206,26 @@ impl<'a> Line<'a> {
                     link: style.link.map(str::to_owned),
                     width: w,
                 },
-            });
+            };
+            items.push((at, mark));
             if !style.decoration.is_empty() {
                 let y = if style.decoration == "lineThrough" { top - style.size * 0.3 } else { top + style.size * 0.12 };
-                items.push(line(x, y, w, 0., style.size / 16., style.decoration_colour.unwrap_or(style.colour)));
+                items.push((at, line(x, y, w, 0., style.size / 16., style.decoration_colour.unwrap_or(style.colour))));
             }
-            x += w;
+            along += w;
         }
         self.width = 0.;
-        lines.push(Row { height, items, ..Default::default() });
+        items.sort_by_key(|(at, _)| *at);
+        lines.push(Row { height, items: items.into_iter().map(|(_, item)| item).collect(), ..Default::default() });
     }
 }
 
 fn separate(ch: char) -> bool {
     matches!(ch as u32,0x05be|0x3040..=0x30ff|0x3400..=0x9fff|0xac00..=0xd7af|0xf900..=0xfaff)
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(|ch| matches!(ch, ' ' | '\t' | '-' | '/' | '\u{200b}') || separate(ch))
 }
 
 fn text_rows(v: &Value, style: &Style, width: f64) -> Vec<Row> {
@@ -177,23 +243,23 @@ fn text_rows(v: &Value, style: &Style, width: f64) -> Vec<Row> {
                 if line.parts.is_empty() {
                     line.parts.push(("", i));
                 }
-                line.flush(&mut lines, width, &spans, style.align);
+                line.flush(&mut lines, width, &spans, style);
             }
             let text = text.trim_end_matches('\r');
             let mut start = 0;
-            for word in text.split_inclusive(|ch| matches!(ch, ' ' | '\t' | '-' | '/' | '\u{200b}') || separate(ch)) {
+            for word in words(text) {
                 let raw = word.trim_end_matches([' ', '\t']);
                 if line.width + measure(raw) > width + 0.00001 && (!line.parts.is_empty() || start != 0) {
-                    line.flush(&mut lines, width, &spans, style.align);
+                    line.flush(&mut lines, width, &spans, style);
                 }
                 let advance = measure(word);
-                if advance > width && (span.style.break_all || !raw.is_empty()) {
+                if advance > width + 0.00001 && (span.style.break_all || !raw.is_empty()) {
                     let mut begin = 0;
                     for (j, c) in word.char_indices() {
                         let next = span.font.width(span.font.code(c)) * span.style.size;
                         if j > begin && line.width + next > width && !c.is_whitespace() {
                             line.parts.push((&word[begin..j], i));
-                            line.flush(&mut lines, width, &spans, style.align);
+                            line.flush(&mut lines, width, &spans, style);
                             begin = j;
                         }
                         line.width += next;
@@ -216,7 +282,7 @@ fn text_rows(v: &Value, style: &Style, width: f64) -> Vec<Row> {
             }
         }
     }
-    line.flush(&mut lines, width, &spans, style.align);
+    line.flush(&mut lines, width, &spans, style);
     lines
 }
 
@@ -227,11 +293,13 @@ fn canvas(values: &Value) -> Row {
         let x = num(&v["x"]);
         let y = num(&v["y"]);
         let mut height = 0.;
+        let width;
         match v["type"].as_str().unwrap_or_default() {
             "line" => {
                 let (x1, y1, x2, y2) = (num(&v["x1"]), num(&v["y1"]), num(&v["x2"]), num(&v["y2"]));
                 path = format!("{x1:.4} {y1:.4} m {x2:.4} {y2:.4} l");
                 height = y1.max(y2);
+                width = x1 + x2;
             }
             "ellipse" | "rect" => {
                 let ellipse = v["type"] == "ellipse";
@@ -247,6 +315,7 @@ fn canvas(values: &Value) -> Row {
                     "{r} 0 m {a} 0 l {c} 0 {w} {k} {w} {r} c {w} {b} l {w} {d} {c} {h} {a} {h} c {r} {h} l {k} {h} 0 {d} 0 {b} c 0 {r} l 0 {k} {k} 0 {r} 0 c h"
                 );
                 height = y + h;
+                width = if ellipse { 0. } else { w };
                 if ellipse {
                     path = format!("1 0 0 1 {} {} cm {path}", -r, -r);
                     height -= r;
@@ -256,6 +325,8 @@ fn canvas(values: &Value) -> Row {
                 if v["lineCap"] == "round" {
                     path.push_str("1 J ");
                 }
+                let points = || list(&v["points"]).iter().map(|p| num(&p["x"]));
+                width = points().fold(f64::MAX, f64::min) + points().fold(0., f64::max);
                 for (i, p) in list(&v["points"]).iter().enumerate() {
                     let (px, py) = (num(&p["x"]), num(&p["y"]));
                     let _ = write!(path, "{px} {py} {} ", if i == 0 { "m" } else { "l" });
@@ -272,6 +343,7 @@ fn canvas(values: &Value) -> Row {
                 fill: v["color"].as_str().map(str::to_owned),
                 stroke: v["lineColor"].as_str().map(str::to_owned),
                 weight: v["lineWidth"].as_f64().unwrap_or(1.),
+                width,
             },
         });
         row.height = row.height.max(height);
@@ -321,7 +393,7 @@ fn natural(v: &Value, style: &Style) -> f64 {
         } else {
             let mut spans = Vec::new();
             runs(if v.is_string() { v } else { &v["text"] }, &style, &mut spans);
-            spans.iter().map(|span| span.font.advance(span.text) * span.style.size).sum::<f64>()
+            spans.iter().flat_map(|span| words(span.text).map(|word| span.font.advance(word) * span.style.size)).sum::<f64>()
         }
 }
 
@@ -404,6 +476,16 @@ impl Layout {
                 spans[i..end].fill(n + num(&cell["rowSpan"]).max(1.).min(rows.len() as f64) as usize);
                 cells.push((i, end, block));
                 i = end;
+            }
+            let lead = |cell: &Row| cell.items.iter().find_map(|item| if let Mark::Text { size, .. } = item.mark { Some((size, item.y)) } else { None });
+            let leads: Vec<_> = cells.iter().filter_map(|(_, _, cell)| lead(cell)).collect();
+            for (_, _, cell) in &mut cells {
+                if let Some((size, y)) = lead(cell) {
+                    let down = leads.iter().filter(|(other, _)| *other == size).map(|(_, lowest)| lowest - y).fold(0., f64::max);
+                    cell.move_by(0., down);
+                    cell.height += down;
+                    height = height.max(cell.total());
+                }
             }
             let start = if n == 0 { horiz(n) } else { 0. };
             let h = start + top + height + bottom;

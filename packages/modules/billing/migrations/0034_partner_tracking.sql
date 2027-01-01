@@ -2,14 +2,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none these functions are called only by the new sign-up and link handlers.
-
 CREATE INDEX partner_discount_uses ON partners.referrals (discount_code) WHERE discount_code IS NOT NULL;
 
--- The web server resolves the public link before entering the owning Account. A direct
--- landing counts as both a click and a view. Redirects count only the click.
--- This write-only view accepts only visit inputs, returning an opaque event id.
--- It exposes no historical rows and no caller-supplied owner, id or timestamp.
 CREATE VIEW partners.landing WITH (security_barrier=true) AS
   SELECT id,campaign_id,visitor,kind,country,device,source FROM partners.visits WHERE false;
 REVOKE ALL ON partners.landing FROM PUBLIC,mados_app;
@@ -49,8 +43,6 @@ REVOKE ALL ON FUNCTION partners.track_landing() FROM PUBLIC,mados_app;
 CREATE TRIGGER partner_landing INSTEAD OF INSERT ON partners.landing
   FOR EACH ROW EXECUTE FUNCTION partners.track_landing();
 
--- An Account can only acquire a referral in the transaction that creates it.
--- Browser tokens identify an actual server-recorded click, never a price or a rate.
 CREATE FUNCTION partners.on_signup(p_ref text, p_click uuid, p_recruit uuid, p_discount text, p_plan text)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -103,7 +95,6 @@ BEGIN
       WHERE p.account_id = partner.recruiter_id AND p.status = 'active' AND p.account_id NOT IN (customer,partner.account_id)
         AND (p.terms->>'secondBps')::int > 0 FOR SHARE;
 
-    -- Never reject a shared address. A matching business or email alias warrants review.
     SELECT CASE WHEN lower(btrim(a.name)) = lower(btrim(business)) THEN 'Matching business name'
                 WHEN regexp_replace(lower(c.owner_email), '\+[^@]*@', '@') = regexp_replace(email, '\+[^@]*@', '@')
                   THEN 'Matching sign-up email alias' END
@@ -149,7 +140,6 @@ $$;
 REVOKE ALL ON FUNCTION partners.on_signup(text,uuid,uuid,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION partners.on_signup(text,uuid,uuid,text,text) TO mados_app;
 
--- A sign-up visitor can ask only whether to display the code fields.
 CREATE VIEW partners.signup_enabled WITH (security_barrier=true) AS
   SELECT EXISTS (SELECT FROM partners.settings s WHERE s.id AND coalesce(s.data->>'mode','local') IN ('local','both'))
       AND EXISTS (SELECT FROM partners.partners p WHERE p.status='active') AS available

@@ -10,11 +10,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useCustomerWords } from '../../i18n/customer-words.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { contactKind } from '../../records/kinds.ts';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { SavedWithUnknownFields, useMergeCheck } from '../../shared/merge-fields.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import { WriteWithAi } from '../../shared/write-with-ai.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
@@ -55,13 +57,14 @@ const inField = (target: EventTarget | null): boolean => target instanceof HTMLE
 
 function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; templateId: string }) {
   const { t, format } = useApp();
+  const forCustomers = useCustomerWords();
   const act = useAct();
   const api = useApi();
   const backTo = useLocation({ select: (location) => location.state.backTo });
-  const list = useToolQuery('email-templates.list', { limit: 200 });
+  const template = useToolQuery('email-templates.get', { id: templateId });
   const components = useToolQuery('builder.components.list', { kind: 'email' });
   const look = useToolQuery('builder.format.get', {});
-  const saved = list.data?.templates.find((x) => x.id === templateId) ?? null;
+  const saved = template.data ?? null;
   const specs: ComponentSpec[] = useMemo(() => components.data?.components ?? [], [components.data]);
   const brandTokens = useMemo(() => Object.fromEntries((look.data?.tokens ?? []).map((x) => [x.name, x.value ?? null])), [look.data]);
   const tokens = useMemo(() => tokensFor(brandTokens, saved?.usesBrandStyles ?? true), [brandTokens, saved?.usesBrandStyles]);
@@ -69,8 +72,8 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
 
   const history = useHistory({ name: '', subject: '', blocks: [] });
   const { now } = history;
-  const savedBlocks = useToolQuery('email-blocks.list', { limit: 200 });
-  const savedById = useMemo(() => new Map((savedBlocks.data?.blocks ?? []).map((b) => [b.id, { name: b.name, blocks: blocksIn(b.document) }])), [savedBlocks.data]);
+  const savedBlocks = useWholeList('email-blocks.list', 'blocks', {});
+  const savedById = useMemo(() => new Map(savedBlocks.rows.map((b) => [b.id, { name: b.name, blocks: blocksIn(b.document) }])), [savedBlocks.rows]);
   const [blockEdit, setBlockEdit] = useState<{ id: string; name: string; count: number } | null>(null);
   const blockHistory = useHistory({ name: '', subject: '', blocks: [] });
   const doc = blockEdit ? blockHistory : history;
@@ -93,6 +96,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
   const [stale, setStale] = useState<number | null>(null);
   const draftHeld = useRef(false);
   const draftSaving = useRef<Promise<unknown> | null>(null);
+  const draftWaiting = useRef<(() => void) | null>(null);
   const merge = useMergeCheck();
   const checkFields = merge.stops;
   const subjectField = useRef<HTMLInputElement | null>(null);
@@ -133,10 +137,13 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
 
   useEffect(() => {
     if (loaded === null || blockEdit) return;
+    draftWaiting.current = null;
     if (offer && !dirty) return;
     if (!dirty && !draftHeld.current) return;
     const working = now;
-    const timer = window.setTimeout(() => {
+    const saveDraft = () => {
+      draftWaiting.current = null;
+      if (dirty) keep(subAccountId, templateId, working, loaded);
       setDraftState('saving');
       const sending = (dirty
         ? api.change('email-templates.drafts.save', { id: templateId, name: working.name, subject: working.subject, document: working.blocks, version: loaded })
@@ -146,7 +153,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
           draftHeld.current = out.data.draft !== null;
           setDraftState('saved');
           if ('stale' in out.data && out.data.stale === true) setStale(out.data.version);
-          api.cache.invalidate('email-templates.render');
+          api.cache.invalidate('email-templates.render', 'email-templates.get');
         },
         () => setDraftState('failed'),
       );
@@ -154,9 +161,13 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
       void sending.finally(() => {
         if (draftSaving.current === sending) draftSaving.current = null;
       });
-    }, DRAFT_AFTER_MS);
+    };
+    draftWaiting.current = saveDraft;
+    const timer = window.setTimeout(saveDraft, DRAFT_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [now, dirty, loaded, offer, blockEdit, api, templateId]);
+  }, [now, dirty, loaded, offer, blockEdit, api, subAccountId, templateId]);
+
+  useEffect(() => () => draftWaiting.current?.(), []);
 
   const change = useCallback((next: Partial<Working>, key?: string) => history.set({ ...history.now, ...next }, key), [history]);
   const setBlocks = useCallback((blocks: Block[], key?: string) => doc.set({ ...doc.now, blocks }, key), [doc]);
@@ -200,7 +211,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
     await api.change('email-templates.drafts.discard', { id: templateId }, { keepalive: true }).then(
       () => {
         draftHeld.current = false;
-        api.cache.invalidate('email-templates.render');
+        api.cache.invalidate('email-templates.render', 'email-templates.get');
       },
       () => setDraftState('failed'),
     );
@@ -293,11 +304,11 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
   const starterProps = (type: string): Record<string, unknown> => {
     switch (type) {
       case 'heading':
-        return { text: t('money.email.starter.heading') };
+        return { text: forCustomers('money.email.starter.heading') };
       case 'text':
-        return { text: t('money.email.starter.text') };
+        return { text: forCustomers('money.email.starter.text') };
       case 'button':
-        return { text: t('money.email.starter.button'), href: 'https://example.com' };
+        return { text: forCustomers('money.email.starter.button'), href: 'https://example.com' };
       case 'image':
         return { src: '' };
       case 'footer':
@@ -307,13 +318,13 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
       case 'logo':
         return { align: 'center' };
       case 'video-link':
-        return { href: '', src: '', label: t('money.email.canvas.playVideo') };
+        return { href: '', src: '', label: forCustomers('money.email.canvas.playVideo') };
       case 'products':
-        return { items: [], columns: '2', button: t('money.email.canvas.buyNow') };
+        return { items: [], columns: '2', button: forCustomers('money.email.canvas.buyNow') };
       case 'review':
-        return { text: t('money.email.canvas.reviewWords'), button: t('money.email.canvas.reviewButton'), href: '', stars: true };
+        return { text: forCustomers('money.email.canvas.reviewWords'), button: forCustomers('money.email.canvas.reviewButton'), href: '', stars: true };
       case 'faq':
-        return { items: [{ question: t('money.email.starter.question'), answer: t('money.email.starter.answer') }] };
+        return { items: [{ question: forCustomers('money.email.starter.question'), answer: forCustomers('money.email.starter.answer') }] };
       default:
         return {};
     }
@@ -342,9 +353,9 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
     setTiles(false);
   };
 
-  if (list.error && !list.data) return <div className="p-6"><Notice tone="danger" title={t('money.readError')} description={list.error.message} action={<Button size="sm" onClick={() => void list.refresh()}>{t('records.retry')}</Button>} /></div>;
-  if (!list.data) return <div className="flex flex-col gap-3 p-6" aria-busy="true"><Skeleton className="h-8 w-64" /><Skeleton className="h-96 w-full" /></div>;
-  if (!saved) return <div className="p-6"><Notice tone="warning" title={t('money.email.missing')} /></div>;
+  if (template.error?.code === 'not_found') return <div className="p-6"><Notice tone="warning" title={t('money.email.missing')} /></div>;
+  if (template.error && !saved) return <div className="p-6"><Notice tone="danger" title={t('money.readError')} description={template.error.message} action={<Button size="sm" onClick={() => void template.refresh()}>{t('records.retry')}</Button>} /></div>;
+  if (!saved) return <div className="flex flex-col gap-3 p-6" aria-busy="true"><Skeleton className="h-8 w-64" /><Skeleton className="h-96 w-full" /></div>;
 
   const block = selected ? blockAt(docBlocks, selected) : null;
   const sourceMode = blockEdit ? null : sourceModeOf(docBlocks);
@@ -554,7 +565,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
             />
           ) : null}
           {error ? <Notice tone="danger" title={t('money.email.refused')} description={error.message} action={<Button size="sm" variant="ghost" onClick={() => setError(null)}>{t('shell.close')}</Button>} /> : null}
-          {merge.unknown ? <SavedWithUnknownFields fields={merge.unknown} onDismiss={merge.clear} /> : null}
+          {merge.unknown ? <SavedWithUnknownFields fields={merge.unknown} held={merge.held} onDismiss={merge.clear} /> : null}
           {offer ? (
             <Notice
               tone="info"

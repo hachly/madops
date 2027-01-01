@@ -5,7 +5,6 @@
 import type { TemplateCard, TemplateType } from '@mados/shared/templates';
 import {
   BadgeCheck,
-  Blocks,
   ClipboardList,
   CircleHelp,
   Camera,
@@ -151,5 +150,3 @@ export const typeNoun = (type: TemplateType): MessageKey => `templates.noun.${ty
 
 export const TEMPLATE_GROUPS = ['sites', 'marketing', 'messaging', 'work'] as const;
 export const groupWords = (group: TemplateKind['group']): MessageKey => `templates.group.${group}` as MessageKey;
-
-export const fallbackIcon: LucideIcon = Blocks;

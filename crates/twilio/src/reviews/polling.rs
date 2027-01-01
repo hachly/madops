@@ -110,6 +110,13 @@ impl Signed<'_> {
                     found = Some(json!({"verification":v["sid"]}));
                 }
             }
+            PORT if r.get("port").is_none() => {
+                if let Some(asked) = review.resource("numbers")
+                    && let Some(port) = self.client.port_of(&review, asked.split(' ').collect()).await?
+                {
+                    found = Some(json!({"port":port}));
+                }
+            }
             BUNDLE => {
                 if let Some(bundle) = review.resource("bundle") {
                     let got = self
@@ -146,7 +153,81 @@ impl Signed<'_> {
     }
 }
 
+fn port_state(status: &Value) -> String {
+    text(status).to_lowercase().replace(|c| is_space(c) || matches!(c, '_' | '-'), "")
+}
+
 impl Twilio {
+    async fn port_of(&self, review: &Review, asked: HashSet<&str>) -> Result<Option<String>, Error> {
+        let parent = self.parent_of(&review.account).await?;
+        let since = iso_ms(self.review_time().await? - (review.age_seconds * 1000.0) as i64 - 60 * 86_400_000);
+        let path = "/v1/Porting/PortIn";
+        let mut token = Value::Null;
+        loop {
+            let listed = self
+                .request(
+                    Call::new("GET", format!("{path}/PortInRequests"))
+                        .host("numbers")
+                        .query(json!({"CreatedAfter":slice(&since, 0, Some(10)),"Size":"100","Token":token}))
+                        .parent(&parent),
+                )
+                .await?;
+            for sid in array(&listed["port_in_requests"]).iter().filter_map(|p| nonempty(&p["port_in_request_sid"])) {
+                if self.port_followed(sid, &review.reference).await? {
+                    continue;
+                }
+                let port = self.request(Call::new("GET", format!("{path}/{sid}")).host("numbers").parent(&parent)).await?;
+                let numbers = array(&port["phone_numbers"]).iter().filter_map(|n| nonempty(&n["phone_number"])).collect::<HashSet<_>>();
+                if port["account_sid"] == *review.account && !port_state(&port["port_in_request_status"]).starts_with("cancel") && numbers == asked {
+                    return Ok(Some(sid.to_owned()));
+                }
+            }
+            if nonempty(&listed["meta"]["next_token"]).is_none() {
+                return Ok(None);
+            }
+            token = listed["meta"]["next_token"].clone();
+        }
+    }
+    pub(super) async fn cancel_port(&self, mut review: Review) -> Result<Done<Nothing, NotDone>, Error> {
+        let port = match (nonempty(&review.resources["port"]), nonempty(&review.resources["numbers"])) {
+            (Some(port), _) => Some(port.to_owned()),
+            (None, Some(asked)) => self.port_of(&review, asked.split(' ').collect()).await?,
+            (None, None) => None,
+        };
+        let Some(port) = port else {
+            self.withdraw_review(&review.reference).await?;
+            return Ok(Done::Ok(Nothing {}));
+        };
+        let parent = self.parent_of(&review.account).await?;
+        let path = format!("/v1/Porting/PortIn/{port}");
+        let call = |method| Call::new(method, &path).host("numbers").parent(&parent);
+        let state = async || match self.request(call("GET")).await {
+            Err(e) if e.status == 404 => Ok("canceled".to_owned()),
+            got => got.map(|got| port_state(&got["port_in_request_status"])),
+        };
+        let over = |state: &str| matches!(state, "canceled" | "cancelled" | "expired");
+        let mut now = state().await?;
+        if !over(&now) && now != "completed" {
+            self.request(call("DELETE")).await?;
+            now = state().await?;
+        }
+        if now == "completed" {
+            let arrived = |r: &Review| r.resources.as_object().into_iter().flatten().filter(|(k, _)| k.starts_with("ported:")).map(|(_, v)| text(v).to_owned()).collect::<Vec<_>>();
+            if arrived(&review).is_empty() {
+                review.resources["port"] = json!(port);
+                self.port_decision(&mut review).await?;
+            }
+            for number in arrived(&review) {
+                self.release(&number).await?;
+                now = "cancelled".into();
+            }
+        }
+        if !over(&now) {
+            return Ok(Done::Not(NotDone::new(format!("The carrier has not cancelled the port request; it reads as {now}."))));
+        }
+        self.withdraw_review(&review.reference).await?;
+        Ok(Done::Ok(Nothing {}))
+    }
     async fn port_decision(&self, review: &mut Review) -> Result<(), Error> {
         let Some(port) = nonempty(&review.resources["port"]) else {
             return Ok(());
@@ -156,9 +237,7 @@ impl Twilio {
         let got = self
             .request(Call::new("GET", &path).host("numbers").parent(&parent))
             .await?;
-        let state = text(&got["port_in_request_status"])
-            .to_lowercase()
-            .replace(|c| is_space(c) || matches!(c, '_' | '-'), "");
+        let state = port_state(&got["port_in_request_status"]);
         let numbers = array(&got["phone_numbers"]);
         match state.as_str() {
             "completed" => {
@@ -168,10 +247,14 @@ impl Twilio {
                     bundle_ref: None,
                     ask: None,
                 };
-                for number in numbers.iter().filter_map(|n| nonempty(&n["phone_number"])) {
-                    if let Done::Ok(taken) = self.buy(number, &options).await? {
-                        ported[format!("ported:{number}")] = json!(taken.reference);
+                for number in numbers.iter().filter(|n| !port_state(&n["port_in_phone_number_status"]).starts_with("cancel")).filter_map(|n| nonempty(&n["phone_number"])) {
+                    if self.number_in(&review.account, number).await?.is_none() {
+                        return Ok(());
                     }
+                    let Done::Ok(taken) = self.buy(number, &options).await? else {
+                        return Ok(());
+                    };
+                    ported[format!("ported:{number}")] = json!(taken.reference);
                 }
                 self.kept(review, ported.clone()).await?;
                 if let Some(object) = review.resources.as_object_mut() {
@@ -180,6 +263,13 @@ impl Twilio {
                 review.status = "approved".into();
             }
             "canceled" | "cancelled" | "expired" | "actionrequired" => {
+                let barred = numbers.iter().find_map(|n| n["not_portability_reason_code"].as_i64());
+                if matches!(barred, Some(22131 | 22136))
+                    && let Some(first) = self.port_of(review, numbers.iter().filter_map(|n| nonempty(&n["phone_number"])).collect()).await?
+                {
+                    *review = self.kept(review, json!({"port":first})).await?;
+                    return Ok(());
+                }
                 let said = numbers
                     .iter()
                     .filter_map(|n| nonempty(&n["rejection_reason"]))
@@ -191,7 +281,13 @@ impl Twilio {
                 } else if state == "expired" {
                     "The port request expired before the letter of authorisation was signed.".into()
                 } else {
-                    "The carrier could not complete the port.".into()
+                    match barred {
+                        Some(22131 | 22136) => "This number is already with the carrier, or another port request is already moving it.",
+                        Some(22132) => "This number is already with the carrier under another owner, who has to give it up first.",
+                        Some(22130) => "The carrier does not take numbers of this country, area or current carrier.",
+                        Some(22133) => "The carrier moves this number only by hand. Contact support.",
+                        _ => "The carrier could not complete the port.",
+                    }.into()
                 });
                 if state == "actionrequired"
                     && let Err(e) = self
@@ -202,6 +298,49 @@ impl Twilio {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+    pub(super) async fn emergency_decision(&self, review: &mut Review) -> Result<(), Error> {
+        let path = format!("/2010-04-01/Accounts/{}/IncomingPhoneNumbers/{}.json", review.account, text(&review.resources["number"]));
+        let held = match self.request(Call::new("GET", &path)).await {
+            Err(e) if e.status == 404 => {
+                review.reported = true;
+                return self.drop_review(&review.reference).await;
+            }
+            held => held?,
+        };
+        let wanted = match &review.resources["address"] {
+            Value::Null if text(&held["emergency_address_sid"]).is_empty() || held["emergency_address_status"] == "unregistered" => {
+                review.status = "rejected".into();
+                review.reason = Some("The carrier holds no emergency address for this number. Save it again.".into());
+                return Ok(());
+            }
+            Value::Null => &held["emergency_address_sid"],
+            asked => asked,
+        };
+        let next = match (held["emergency_address_sid"] == *wanted, text(&held["emergency_address_status"])) {
+            (true, "registered") => {
+                review.status = "approved".into();
+                return Ok(());
+            }
+            (true, "registration-failure") => {
+                review.status = "rejected".into();
+                review.reason = Some("The emergency services could not confirm this address. Check the street, city and postal code, then save it again.".into());
+                return Ok(());
+            }
+            (false, "unregistered") => wanted.clone(),
+            (false, "registered" | "registration-failure" | "unregistration-failure") => json!(""),
+            _ => return Ok(()),
+        };
+        match self.request(Call::new("POST", &path).form(json!({"EmergencyAddressSid":next}))).await {
+            Err(e) if (400..500).contains(&e.status) && e.status != 429 => {
+                review.status = "rejected".into();
+                review.reason = Some(carrier_words(&e, None));
+            }
+            asked => {
+                asked?;
+            }
         }
         Ok(())
     }
@@ -296,9 +435,9 @@ impl Twilio {
                         row.reason = Some(if !said.is_empty() {
                             said
                         } else if facts["status"] == "suspended" {
-                            "The carriers suspended the brand.".into()
+                            "The carriers suspended the registration.".into()
                         } else {
-                            "The carrier did not register the brand.".into()
+                            "The carrier did not register the business.".into()
                         });
                     }
                     row.facts = Some(facts);
@@ -373,6 +512,7 @@ impl Twilio {
                 }
             }
             PORT => Box::pin(self.port_decision(&mut row)).await?,
+            EMERGENCY => self.emergency_decision(&mut row).await?,
             "caller-id" => self.caller_decision(&mut row).await?,
             _ => {}
         }
@@ -396,7 +536,7 @@ impl Twilio {
 
     async fn report_review(&self, mut row: Review) -> Result<(), Error> {
         let brand = row.kind == BRAND;
-        if !brand && (row.status == "pending" || row.reported) {
+        if !brand && (row.reported || (row.status == "pending" && row.kind != EMERGENCY)) {
             return Ok(());
         }
         if brand && row.facts.is_none() && row.status != "pending" && !row.reported {
@@ -454,6 +594,7 @@ impl Twilio {
             if status != 404 || self.not_kept_for(&row.reference).await? < 86_400.0 {
                 return Ok(());
             }
+            fail(format!("twilio: {} {} in {} is filed, but no Sub-account holds it", row.kind, row.reference, row.account));
         } else if row.resource("notKeptAt").is_some() {
             self.drop_ask(&row.reference, "notKeptAt").await?;
         }
@@ -482,6 +623,7 @@ impl Twilio {
     }
 
     pub(crate) async fn sweep_reviews(&self, account: Option<&str>) -> Result<(), Error> {
+        self.review_addresses(account).await?;
         for row in self.pending_reviews(account).await? {
             if let Err(e) = Box::pin(self.check_and_report(row)).await {
                 fail(e);

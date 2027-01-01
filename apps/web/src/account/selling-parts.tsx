@@ -4,14 +4,57 @@
 
 import { Button, cn, Icon, PageHeader } from '@mados/ui';
 import { Minus, Plus } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useApp } from '../app-context.tsx';
+import { ConfirmDialog } from '../money/payments/list-parts.tsx';
+import { useSettingsChange, type ChangeOptions } from '../settings/access.tsx';
 import { MoneyInput } from '../shared/money-input.tsx';
 import type { Money } from './parts.tsx';
 
 export function useUnitPrice(): (value: Money) => string {
   const { format } = useApp();
   return (value) => format.unitPrice(value.amountMicros, value.currency);
+}
+
+type RebillTool = 'rebilling.set' | 'rebilling.clear';
+
+export function useRebillChange(): { change: <N extends RebillTool>(options: ChangeOptions<N>) => Promise<{ ok: boolean }>; asking: ReactNode } {
+  const { change } = useSettingsChange();
+  const [asked, setAsked] = useState<{ stops: string; answer: (yes: boolean) => void } | null>(null);
+  const ask = async <N extends RebillTool>(options: ChangeOptions<N>): Promise<{ ok: boolean }> => {
+    if ('rebill' in options.input && !options.input.rebill) return change(options);
+    const result = await change({ ...options, input: { ...options.input, askFirst: true }, onError: (error) => error.fieldMessage('askFirst') !== null || (options.onError?.(error) ?? false) });
+    const stops = result.ok ? null : result.error.fieldMessage('askFirst');
+    if (stops === null) return result;
+    const yes = await new Promise<boolean>((resolve) => setAsked({ stops, answer: resolve }));
+    setAsked(null);
+    return yes ? change(options) : result;
+  };
+  return {
+    change: ask,
+    asking: <RebillAsk stops={asked?.stops ?? null} onYes={() => asked?.answer(true)} onClose={() => asked?.answer(false)} />,
+  };
+}
+
+export function RebillAsk({ stops, onYes, onClose }: { stops: string | null; onYes: () => void; onClose: () => void }) {
+  const { t } = useApp();
+  return (
+    <ConfirmDialog
+      open={stops !== null}
+      title={t('agency.rebilling.ask.title')}
+      confirm={t('agency.rebilling.ask.go')}
+      keep={t('agency.rebilling.ask.keep')}
+      onConfirm={onYes}
+      onClose={onClose}
+      testId="rebill-ask"
+    >
+      {stops?.split('\n').map((line) => (
+        <p key={line} className="text-body text-text-secondary">
+          {line}
+        </p>
+      ))}
+    </ConfirmDialog>
+  );
 }
 
 export function SellingFrame({ testId, title, description, actions, children }: { testId: string; title: string; description?: string; actions?: ReactNode; children: ReactNode }) {

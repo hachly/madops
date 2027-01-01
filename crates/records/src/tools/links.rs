@@ -13,16 +13,16 @@ use madops_base::json::{iso_ms, same_value};
 use madops_base::kit::{NamedBy, names_id};
 use madops_base::record::{
     EXAMPLE_ID, ID, LinkTarget, Place, RECORD_ID, RECORD_KIND, RecordInfo, VisibleOptions, changed, configuration, db_of, find_records, hooks_of, invalid, iso, kind_spec, not_found,
-    one, place_of, record_names, record_tool, require_kind_right, row_version, rows, seen_ids, take_records, text, visible_record,
+    names_shown, one, place_of, record_tool, require_kind_right, row_version, rows, seen_ids, take_records, text, visible_record,
 };
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
-use madops_base::visibility::RecordVisibility;
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::schemas::{conversation_link, link, link_label};
 use crate::types::Records;
+use madops_base::json::str_of;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LabelRow {
@@ -313,7 +313,7 @@ async fn taken(db: &Db, place: &Place, label: &LabelRow, record_id: &str, sides:
     Ok(found.as_ref().map_or(0, |r| row_version(r, "n")) > 0)
 }
 
-async fn check_sides(db: &Db, place: &Place, label: &LabelRow, from: &RecordInfo, to: &RecordInfo, except: Option<&str>, seen_by: Option<&RecordVisibility>) -> Result<(), Error> {
+async fn check_sides(db: &Db, place: &Place, label: &LabelRow, from: &RecordInfo, to: &RecordInfo, except: Option<&str>, seen_by: Option<&Ctx>) -> Result<(), Error> {
     let both = symmetric(label);
     for (record, many, side) in [(from, label.from_many, "from_id"), (to, label.to_many, "to_id")] {
         if many {
@@ -323,14 +323,14 @@ async fn check_sides(db: &Db, place: &Place, label: &LabelRow, from: &RecordInfo
         if taken(db, place, label, &record.id, &sides, except).await? {
             let name = match seen_by {
                 None => None,
-                Some(seen_by) => record_names(db, &place.sub_account_id, std::slice::from_ref(&record.id), Some(seen_by)).await?.get(&record.id).cloned(),
+                Some(seen_by) => names_shown(seen_by, place, std::slice::from_ref(&record.id)).await?.get(&record.id).cloned(),
             }
             .unwrap_or_else(|| "This Record".to_owned());
             return Err(invalid(
                 "labelId",
                 format!(
                     "{name} already has a {} link, and the label \"{}\" takes only one.",
-                    if side == "from_id" { &label.name } else { &label.other_name },
+                    if side == "from_id" { &label.other_name } else { &label.name },
                     label.name
                 ),
             )
@@ -338,10 +338,6 @@ async fn check_sides(db: &Db, place: &Place, label: &LabelRow, from: &RecordInfo
         }
     }
     Ok(())
-}
-
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 fn id_of(input: &Value, key: &str) -> String {
@@ -411,11 +407,16 @@ async fn label_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         label_name_free(db, &place, &before.from_kind, &before.to_kind, &next.name, Some(&before.id)).await?;
     }
     if next.automatic && !before.automatic {
-        db.query(
-            "UPDATE link_labels SET automatic = false, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND from_kind = $3 AND to_kind = $4 AND automatic AND id <> $5",
+        let others = rows(
+            db,
+            &format!("SELECT {LABEL_COLUMNS} FROM link_labels WHERE sub_account_id = $1 AND account_id = $2 AND from_kind = $3 AND to_kind = $4 AND automatic AND id <> $5 FOR UPDATE"),
             &[text(&place.sub_account_id), text(&place.account_id), text(&before.from_kind), text(&before.to_kind), text(&before.id)],
         )
         .await?;
+        for was in others.iter().map(to_label) {
+            let now = write_label(db, &place, &was.id, &LabelNext::of(&LabelRow { automatic: false, ..was.clone() })).await?;
+            log_label(&ctx, Some(&was), &now);
+        }
     }
     let after = write_label(db, &place, &before.id, &LabelNext::of(&next)).await?;
     log_label(&ctx, Some(&before), &after);
@@ -473,7 +474,7 @@ async fn link_add(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if from.kind == label.to_kind && to.kind == label.from_kind {
             std::mem::swap(&mut from, &mut to);
         } else {
-            let names = record_names(db, &place.sub_account_id, &[from.id.clone(), to.id.clone()], Some(&ctx.visibility)).await?;
+            let names = names_shown(&ctx, &place, &[from.id.clone(), to.id.clone()]).await?;
             let wrong = if from.kind != label.from_kind { &from } else { &to };
             return Err(invalid(
                 "labelId",
@@ -503,7 +504,7 @@ async fn link_add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(existing) = existing {
         return Ok(kept(&ctx, link_out(&to_link(&existing))));
     }
-    check_sides(db, &place, &label, &from, &to, None, Some(&ctx.visibility)).await?;
+    check_sides(db, &place, &label, &from, &to, None, Some(&ctx)).await?;
     let made = one(
         db,
         &format!("INSERT INTO record_links (sub_account_id, account_id, id, from_id, to_id, label_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING {LINK_COLUMNS}"),
@@ -573,8 +574,10 @@ async fn link_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 o.id AS other_id, o.kind AS other_kind
          FROM record_links l
          JOIN link_labels b ON b.sub_account_id = l.sub_account_id AND b.account_id = l.account_id AND b.id = l.label_id
-         JOIN records o ON o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id
-           AND o.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND o.deleted_at IS NULL
+         CROSS JOIN LATERAL (
+           SELECT r.id, r.kind FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id
+             AND r.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND r.deleted_at IS NULL OFFSET 0
+         ) o
          WHERE l.sub_account_id = $1 AND l.account_id = $2 AND (l.from_id = $3 OR l.to_id = $3) AND l.deleted_at IS NULL
          ORDER BY l.created_at, l.id",
         &[text(&place.sub_account_id), text(&place.account_id), text(&record.id)],
@@ -586,7 +589,7 @@ async fn link_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let seen_others = seen_ids(&ctx, &place, &other_infos).await?;
     let seen: Vec<&Row> = found.iter().filter(|f| seen_others.contains(&f.string("other_id"))).collect();
     let seen_ids_list: Vec<String> = seen.iter().map(|f| f.string("other_id")).collect();
-    let names = record_names(db, &place.sub_account_id, &seen_ids_list, Some(&ctx.visibility)).await?;
+    let names = names_shown(&ctx, &place, &seen_ids_list).await?;
     let links: Vec<Value> = seen
         .iter()
         .map(|f| {
@@ -644,7 +647,7 @@ async fn primary_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
             )
             .await?;
             let Some(found) = found else {
-                let names = record_names(db, &place.sub_account_id, &[record.id.clone(), other.id.clone()], Some(&ctx.visibility)).await?;
+                let names = names_shown(&ctx, &place, &[record.id.clone(), other.id.clone()]).await?;
                 return Err(invalid(
                     "otherId",
                     format!(
@@ -850,6 +853,7 @@ pub fn tools(_records: &Arc<Records>) -> Vec<Tool> {
         output: link_label(),
         tables: vec!["link_labels"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: settings,
         copy: configuration(),
         examples: vec![json!({ "id": EXAMPLE_ID })],

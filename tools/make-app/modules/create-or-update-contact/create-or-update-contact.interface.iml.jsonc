@@ -1,0 +1,220 @@
+[
+  {
+    "name": "result",
+    "type": "text",
+    "label": "Result"
+  },
+  {
+    "name": "contact",
+    "type": "collection",
+    "label": "Contact",
+    "spec": [
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Contact ID"
+      },
+      {
+        "name": "firstName",
+        "type": "text",
+        "label": "First name"
+      },
+      {
+        "name": "lastName",
+        "type": "text",
+        "label": "Last name"
+      },
+      {
+        "name": "email",
+        "type": "email",
+        "label": "Email"
+      },
+      {
+        "name": "phone",
+        "type": "text",
+        "label": "Phone"
+      },
+      {
+        "name": "companyName",
+        "type": "text",
+        "label": "Company name"
+      },
+      {
+        "name": "type",
+        "type": "text",
+        "label": "Type"
+      },
+      {
+        "name": "city",
+        "type": "text",
+        "label": "City"
+      },
+      {
+        "name": "address",
+        "type": "collection",
+        "label": "Address",
+        "spec": [
+          {
+            "name": "lines",
+            "type": "array",
+            "label": "Lines",
+            "spec": {
+              "type": "text"
+            }
+          },
+          {
+            "name": "city",
+            "type": "text",
+            "label": "City"
+          },
+          {
+            "name": "region",
+            "type": "text",
+            "label": "Region"
+          },
+          {
+            "name": "postalCode",
+            "type": "text",
+            "label": "Postal code"
+          },
+          {
+            "name": "country",
+            "type": "text",
+            "label": "Country"
+          }
+        ]
+      },
+      {
+        "name": "dateOfBirth",
+        "type": "text",
+        "label": "Date of birth"
+      },
+      {
+        "name": "timeZone",
+        "type": "text",
+        "label": "Time zone"
+      },
+      {
+        "name": "source",
+        "type": "text",
+        "label": "Source"
+      },
+      {
+        "name": "ownerId",
+        "type": "text",
+        "label": "Owner ID"
+      },
+      {
+        "name": "tags",
+        "type": "array",
+        "label": "Tags",
+        "spec": [
+          {
+            "name": "id",
+            "type": "text",
+            "label": "Tag ID"
+          },
+          {
+            "name": "name",
+            "type": "text",
+            "label": "Name"
+          },
+          {
+            "name": "color",
+            "type": "text",
+            "label": "Colour"
+          },
+          {
+            "name": "category",
+            "type": "text",
+            "label": "Category"
+          }
+        ]
+      },
+      {
+        "name": "fields",
+        "type": "collection",
+        "label": "Custom fields"
+      },
+      {
+        "name": "emails",
+        "type": "array",
+        "label": "All emails",
+        "spec": [
+          {
+            "name": "value",
+            "type": "text",
+            "label": "Value"
+          },
+          {
+            "name": "label",
+            "type": "text",
+            "label": "Label"
+          },
+          {
+            "name": "primary",
+            "type": "boolean",
+            "label": "Main one"
+          }
+        ]
+      },
+      {
+        "name": "phones",
+        "type": "array",
+        "label": "All phones",
+        "spec": [
+          {
+            "name": "value",
+            "type": "text",
+            "label": "Value"
+          },
+          {
+            "name": "label",
+            "type": "text",
+            "label": "Label"
+          },
+          {
+            "name": "primary",
+            "type": "boolean",
+            "label": "Main one"
+          }
+        ]
+      },
+      {
+        "name": "dnd",
+        "type": "array",
+        "label": "Do not disturb on",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "createdAt",
+        "type": "date",
+        "label": "Created at"
+      },
+      {
+        "name": "lastActivityAt",
+        "type": "date",
+        "label": "Last activity at"
+      }
+    ]
+  },
+  {
+    "name": "skipped",
+    "type": "array",
+    "label": "Values left out",
+    "spec": [
+      {
+        "name": "field",
+        "type": "text",
+        "label": "Field"
+      },
+      {
+        "name": "heldBy",
+        "type": "text",
+        "label": "ID of the Contact that already has it"
+      }
+    ]
+  }
+]

@@ -15,49 +15,63 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::json::{iso_ms, js_number, stringify};
-use madops_base::kit::{APPROVAL_DECIDED, APPROVAL_KIND, AttemptRule, VISITOR_SENDS, count_visitor_sends, define_attempt_limit, event_job_input, reader_as, require_turnstile, turnstile_prompt, visitor_prompt, Turnstile};
+use madops_base::kit::{APPROVAL_DECIDED, APPROVAL_KIND, AttemptRule, CODE_MASK, VISITOR_SENDS, bearer_text, count_visitor_sends, define_attempt_limit, event_job_input, reader_as, require_turnstile, turnstile_prompt, visitor_prompt, Turnstile};
 use madops_base::params;
 use madops_base::record::access::users_by_email;
 use madops_base::record::asked::unseen_ids;
+use madops_base::record::country::{phone_country, place_language};
 use madops_base::record::attachments::{CreatedBy, FileOwner, FilePut, OwnedFile, add_owned_file};
+use madops_base::record::contact_answers::{BIRTH, CONTACT_FIELDS, UNANSWERED, contact_values, number_value};
 use madops_base::record::csv::csv_file;
-use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
+use madops_base::record::cursor::{input_key, list_key, read_cursor, write_cursor};
+use madops_base::record::kinds::kind_spec;
 use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner, holds_json, read_holds};
+use madops_base::record::merge_fields::merge_text;
 use madops_base::record::schemas::ID;
 use madops_base::record::util::{acting_user, lock_key};
-use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, not_found, one, place_of, record_tool, rows};
+use madops_base::record::{AGENT_PRINCIPALS, BoxesLeft, EXAMPLE_ID, Place, Told, VisibleOptions, changed, confirmed_addresses, db_of, find_records, keep_consent_boxes, names_shown, not_found, one, place_country, place_of, record_tool, rows, users_who_see, visible_record, who_is_told};
 use madops_base::seams::pages::{BrandTheme, Document, NO_FILL, PrintOptions, RenderError, render_pdf, resolve_tokens};
 use madops_base::shared::email::is_email_shaped;
-use madops_base::shared::form_fields::{Condition, FormField, holds, pattern_matches, pattern_message, shows};
+use madops_base::shared::form_fields::{Condition, FormField, holds, pattern_matches, pattern_message, shows, unanswered};
+use madops_base::shared::postal_address::{address_answer, address_text, country_code};
 use madops_base::shared::hidden_addresses::with_other_forms;
 use madops_base::js as core_js;
 use madops_base::shared::js;
+use madops_base::shared::phone::{display_phone, normalise_phone};
+use madops_base::shared::visitor_files::VISITOR_FILES_AT_ONCE;
+use madops_base::shared::words::{date_time_said, words};
 use madops_base::tenant::{Principal, PrincipalKind};
-use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use rand::RngExt;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::business_name::form_name;
 use crate::deps::{Deps, deps, now_iso};
 use crate::format::Problem;
-use crate::forms::definition::{CONTACT_FIELDS, calculate, fields_of, number_value, score, slides_of};
+use crate::forms::definition::{calculate, delivery_part, fields_of, map_to, score, slides_of};
+use crate::forms::files::{claim, file_names, fit_file_fields, keep, upload_tool};
 use crate::forms::sale::{SUBMISSION_REFERENCE, Sale, sale_of, tax_address};
-use crate::forms::store::{FormRow, SUBMISSION_KIND, SUBMISSION_SELECT, SubmissionRow, load_form, load_submission, mapping_of, public_form, require_form, submission_state, target_fields};
+use crate::forms::store::{ANSWERS_CLOSED, FormRow, SUBMISSION_KIND, SUBMISSION_SELECT, SubmissionRow, UNPAID_SELECT, forms_of, load_form, load_submission, mapping_of, public_form, reads_answers, require_form, submission_state, target_fields};
 use crate::save::refuse;
 use crate::schemas::instant;
 use crate::store::MODULE;
-use crate::tools::forms::FORM_TOKEN;
+use crate::tools::forms::{FORM_TOKEN, names_to_tell};
+use crate::tools::tracking::{own_networks, tie_visitor};
 use crate::url::parse;
-use crate::visitors::opt_in::{OPTED_IN, SOLD, StepSale, SubmissionVisitor, funnel_step_of, next_step_of, opt_in_of, step_sale_of, submission_visit, touch_of};
-use crate::visitors::place::{CLICK_KINDS, campaign_of, campaign_page, page_only, visitor_place};
-use crate::visitors::site::{device_hash, join_device, submission_source, visitor_hosts};
+use crate::visitors::opt_in::{OPTED_IN, SubmissionVisitor, next_step_of, opt_in_of, submission_visit, touch_of};
+use crate::visitors::place::{CLICK_KINDS, campaign_of, campaign_page, in_networks, page_only, visitor_place};
+use crate::visitors::site::{device_hash, join_device, submission_source, visit_now, visitor_hosts};
+use madops_base::json::object_of as object;
+use madops_base::json::str_of;
 
 pub const SPAM_PER_MINUTE: i64 = 10;
 const PHONE_CODE_MS: i64 = 10 * 60_000;
 pub const PHONE_CODE_DUE: &str = "sites.form.phone-code-due";
 const PHONE_CODE_KIND: &str = "sites-phone-code";
 const FORM_EMAIL_KIND: &str = "sites-form-email";
+const OPEN_SUBMISSION: &str = "Open the submission";
 pub const PHONE_CODE_TRIES: &str = "sites.phone-code";
 pub const PHONE_CODE_SENDS: &str = "sites.phone-code-sends";
 pub const PHONE_CODE_ADDRESS: &str = "sites.phone-code-address";
@@ -101,6 +115,7 @@ fn submission_out_fields() -> Vec<(&'static str, Schema)> {
         ("source", z::object([("referrer", z::string().nullable()), ("utm", z::record(z::string(), z::string())), ("click", z::object([("id", z::string()), ("kind", z::enumeration(&CLICK_KINDS))]).nullable())])),
         ("status", z::enumeration(&["finished", "partial", "spam"])),
         ("orderId", ID.clone().nullable()),
+        ("unused", z::array(z::object([("key", z::string().nullable()), ("reason", z::string())]))),
         ("at", instant()),
     ]
 }
@@ -109,33 +124,31 @@ fn submission_out_schema() -> Schema {
     z::object(submission_out_fields())
 }
 
-fn sha(text: &str) -> String {
+pub(crate) fn sha(text: &str) -> String {
     device_hash(text)
 }
 
-fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn object(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
+fn spoken_day(at: &str) -> Option<(&'static str, String)> {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let p = madops_base::shared::js::parts(madops_base::js::date_parse(at)?);
+    Some((DAYS[p.weekday as usize], format!("{} {} {}", p.day, MONTHS[(p.month - 1) as usize], p.year)))
 }
 
 fn spoken_minute(at: &str) -> String {
-    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let Some(ms) = madops_base::js::date_parse(at) else { return format!("{} UTC", minute_of(at)) };
-    let p = madops_base::shared::js::parts(ms);
-    format!("{} {} {} {} at {:02}:{:02} UTC", DAYS[p.weekday as usize], p.day, MONTHS[(p.month - 1) as usize], p.year, p.hour, p.minute)
+    let minute = minute_of(at);
+    spoken_day(at).zip(minute.get(11..)).map_or_else(|| format!("{minute} UTC"), |((weekday, day), time)| format!("{weekday} {day} at {time} UTC"))
 }
 
 async fn app_origin(ctx: &Ctx) -> Option<String> {
     let brands = madops_base::seams::declared::brands::brands(&ctx.services.seams())?;
     let host = brands.app_host(&ctx.tenant.account_id, ctx.tenant.sub_account_id.as_deref(), true).await.ok().flatten()?;
     madops_base::shared::domain_name::routable(&host).then(|| format!("https://{host}"))
+}
+
+async fn submission_link(ctx: &Ctx, place: &Place, form: &FormRow, id: &str) -> Option<String> {
+    let origin = app_origin(ctx).await?;
+    Some(format!("{origin}/s/{}/sites/{}?type=form&view=submissions&submission={id}", place.sub_account_id, form.project_id))
 }
 
 fn minute_of(at: &str) -> String {
@@ -172,21 +185,24 @@ fn dialled(text: &str) -> String {
 }
 
 struct Checked {
+    asked: HashSet<String>,
     answers: Map<String, Value>,
     calculated: Map<String, Value>,
 }
 
-fn check_answers(definition: &Value, raw: &Map<String, Value>, partial: bool) -> Result<Checked, Error> {
+fn check_answers(definition: &Value, raw: &Map<String, Value>, partial: bool, language: &str) -> Result<Checked, Error> {
     let fields = fields_of(definition);
     let mut given = Map::new();
     for field in &fields {
         if let Some(value) = raw.get(&field.key)
             && field.kind != "calculated"
             && field.kind != "content"
+            && !(partial && field.kind == "file")
         {
             given.insert(field.key.clone(), value.clone());
         }
     }
+    let mut asked = HashSet::new();
     let mut answers = Map::new();
     let mut problems = Vec::new();
     let reached = slides_reached(definition, &given);
@@ -203,22 +219,18 @@ fn check_answers(definition: &Value, raw: &Map<String, Value>, partial: bool) ->
         {
             continue;
         }
+        asked.insert(field.key.clone());
         let value = given.get(&field.key);
-        let unticked = field.kind == "checkbox" && field.options.is_none() && value == Some(&Value::Bool(false));
-        let empty = match value {
-            None | Some(Value::Null) => true,
-            Some(Value::String(s)) => s.is_empty(),
-            Some(Value::Array(items)) => items.is_empty(),
-            _ => false,
-        } || unticked;
-        let required = field.required == Some(true) || (field.required_when.is_some() && holds(field.required_when.as_ref(), &given));
-        let Some(value) = value.filter(|_| !empty) else {
+        let required = field.kind != "hidden" && (field.required == Some(true) || (field.required_when.is_some() && holds(field.required_when.as_ref(), &given)));
+        let Some(value) = value.filter(|_| !unanswered(field, value)) else {
             if required && !partial && field.kind != "consent" {
-                problems.push(Problem::new(format!("answers.{}", field.key), format!("{} is required.", field.label)));
+                problems.push(Problem::new(format!("answers.{}", field.key), words(language, "server.answer.required", &[("label", &field.label)])));
+            } else if field.kind == "payment" && value == Some(&Value::Bool(false)) {
+                answers.insert(field.key.clone(), json!(false));
             }
             continue;
         };
-        let problem = type_problem(field, value).or_else(|| (!pattern_matches(field, value)).then(|| pattern_message(field, Some(value))));
+        let problem = type_problem(field, value, language).or_else(|| (!pattern_matches(field, value)).then(|| pattern_message(field, Some(value), language)));
         match problem {
             Some(problem) => problems.push(Problem::new(format!("answers.{}", field.key), problem)),
             None => {
@@ -244,7 +256,7 @@ fn check_answers(definition: &Value, raw: &Map<String, Value>, partial: bool) ->
             answers.insert(field.key.clone(), number_value(value));
         }
     }
-    Ok(Checked { answers, calculated })
+    Ok(Checked { asked, answers, calculated })
 }
 
 fn slides_reached(definition: &Value, answers: &Map<String, Value>) -> Option<HashSet<i64>> {
@@ -267,82 +279,174 @@ fn slides_reached(definition: &Value, answers: &Map<String, Value>) -> Option<Ha
     Some(reached)
 }
 
-fn type_problem(field: &FormField, value: &Value) -> Option<String> {
+fn type_problem(field: &FormField, value: &Value, language: &str) -> Option<String> {
     let label = &field.label;
+    let options = field.options.clone().unwrap_or_default();
+    let must = |key: &str| words(language, &format!("server.answer.{key}"), &[("label", label), ("options", &options.join(", "))]);
     let is_text = |v: &Value| v.is_string();
     match field.kind.as_str() {
-        "email" => (!matches!(value, Value::String(s) if is_email_shaped(js::trim(s)))).then(|| format!("{label} must be an email address.")),
-        "phone" => (!matches!(value, Value::String(s) if PHONE.is_match(js::trim(s)))).then(|| format!("{label} must be a phone number.")),
-        "date" => (!matches!(value, Value::String(s) if DATE.is_match(js::trim(s)) && core_js::date_parse(s).is_some())).then(|| format!("{label} must be a date such as 2026-05-01.")),
+        "email" => (!matches!(value, Value::String(s) if is_email_shaped(js::trim(s)))).then(|| must("email")),
+        "phone" => (!matches!(value, Value::String(s) if PHONE.is_match(js::trim(s)))).then(|| must("phone")),
+        "date" => (!matches!(value, Value::String(s) if DATE.is_match(js::trim(s)) && core_js::date_parse(s).is_some())).then(|| must("date")),
         "number" => {
             let ok = match value {
                 Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
                 Value::String(s) => !js::trim(s).is_empty() && js::number(s).is_finite(),
                 _ => false,
             };
-            (!ok).then(|| format!("{label} must be a number."))
+            (!ok).then(|| must("number"))
         }
         "choice" => {
-            let options = field.options.clone().unwrap_or_default();
             let values: Vec<&Value> = match value {
                 Value::Array(items) => items.iter().collect(),
                 other => vec![other],
             };
             let ok = options.is_empty() || values.iter().all(|v| v.as_str().is_some_and(|s| options.iter().any(|o| o == s)));
-            (!ok).then(|| format!("{label} must be one of: {}.", options.join(", ")))
+            (!ok).then(|| must("choice"))
         }
         "checkbox" | "consent" => {
-            if field.kind == "checkbox"
-                && let Some(options) = &field.options
-            {
+            if field.kind == "checkbox" && field.options.is_some() {
                 let ok = matches!(value, Value::Array(items) if items.iter().all(|v| v.as_str().is_some_and(|s| options.iter().any(|o| o == s))));
-                return (!ok).then(|| format!("{label} must be among: {}.", options.join(", ")));
+                return (!ok).then(|| must("choice"));
             }
             let ok = value.is_boolean() || matches!(value, Value::Array(items) if items.iter().all(is_text));
             (!ok).then(|| format!("{label} must be ticked or not."))
         }
         "payment" => None,
+        "file" => match value.as_array() {
+            Some(items) if items.len() > VISITOR_FILES_AT_ONCE => Some(format!("{label} takes at most {VISITOR_FILES_AT_ONCE} files.")),
+            Some(items) if items.iter().all(is_text) => None,
+            _ => Some(format!("{label} must be files added to this form.")),
+        },
         "address" => (!(value.is_string() || value.is_object())).then(|| format!("{label} must be an address.")),
         _ => (!(value.is_string() || value.is_number())).then(|| format!("{label} must be text.")),
     }
 }
 
-pub fn contact_values(definition: &Value, answers: &Map<String, Value>) -> Map<String, Value> {
-    let mut values = Map::new();
-    let mut fields = Map::new();
-    for field in fields_of(definition) {
+pub const OTHER_NAME: &str = "Different name on this form: ";
+
+fn delivery_target(field: &FormField) -> Option<&str> {
+    map_to(field).and_then(delivery_part)
+}
+
+fn delivery_asked(fields: &[FormField], asked: &HashSet<String>, answers: &Map<String, Value>, home: Option<&str>) -> (Option<Value>, bool) {
+    let parts: Vec<(&str, &FormField)> = fields.iter().filter_map(|f| Some((delivery_target(f)?, f))).collect();
+    let mut told = Map::new();
+    for (part, field) in &parts {
         let Some(value) = answers.get(&field.key) else { continue };
-        let Some(target) = field.map_to.as_ref().and_then(Option::as_deref).and_then(|m| m.strip_prefix("contact.")) else { continue };
-        if target == "name"
-            && let Value::String(text) = value
-        {
-            let mut words = js::trim(text).split(js::is_space).filter(|w| !w.is_empty());
-            let trimmed = js::trim(text);
-            let first = if trimmed.is_empty() { None } else { words.next() };
-            let rest: Vec<&str> = words.collect();
-            if let Some(first) = first {
-                values.insert("firstName".into(), json!(first));
-            }
-            if !rest.is_empty() {
-                values.insert("lastName".into(), json!(rest.join(" ")));
-            }
-        } else if ["firstName", "lastName", "email", "phone", "companyName", "city", "dateOfBirth"].contains(&target) {
-            values.insert(target.to_owned(), match value {
-                Value::String(s) => json!(s),
-                other => json!(stringify(other)),
-            });
+        let value = if *part == "address" {
+            let Some(a) = address_answer(value) else { continue };
+            let given = |v: &str| (!v.is_empty()).then(|| v.to_owned());
+            let Some(country) = country_code(&a.country).or_else(|| home.map(str::to_owned)) else { continue };
+            let lines = if a.lines.is_empty() { vec![String::new()] } else { a.lines };
+            json!({ "lines": lines, "city": a.city, "region": given(&a.region), "postalCode": given(&a.postal_code), "country": country })
         } else {
-            let kept = match value {
-                Value::String(s) if field.kind == "number" => number_value(js::number(s)),
-                other => other.clone(),
-            };
-            fields.insert(target.to_owned(), kept);
+            json!(answer_text(value))
+        };
+        told.insert((*part).to_owned(), value);
+    }
+    let mut addresses = parts.iter().filter(|(part, _)| *part == "address").peekable();
+    let ships = !parts.is_empty() && (addresses.peek().is_none() || addresses.any(|(_, field)| asked.contains(&field.key)));
+    ((ships || !told.is_empty()).then_some(Value::Object(told)), ships)
+}
+fn of_question(error: Error, fields: &[FormField]) -> Error {
+    let Error::Tool(mut error) = error else { return error };
+    for refused in error.fields.iter_mut().flatten() {
+        if let Some(field) = delivery_part(&refused.path).and_then(|part| fields.iter().find(|f| delivery_target(f) == Some(part))) {
+            refused.path = format!("answers.{}", field.key);
         }
     }
-    if !fields.is_empty() {
-        values.insert("fields".into(), Value::Object(fields));
+    Error::Tool(error)
+}
+fn unused_of(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn unused_param(unused: &[Value]) -> Option<String> {
+    (!unused.is_empty()).then(|| stringify(&json!(unused)))
+}
+
+#[derive(Default)]
+pub struct Fitted {
+    pub contact_id: Option<String>,
+    pub made: bool,
+    pub created: bool,
+    pub unused: Vec<Value>,
+}
+
+pub fn arrival(form: &FormRow, touch: Option<&Value>, page_url: Option<&str>, referrer: Option<&str>, source: &Value) -> Map<String, Value> {
+    let named = touch.and_then(|t| t.get("source")).filter(|s| !s.is_null()).cloned();
+    let mut from = campaign_of(page_url, referrer).and_then(|c| c["utm"].as_object().cloned()).unwrap_or_default();
+    from.extend(object(json!({
+        "via": "form",
+        "page": page_only(page_url),
+        "referrer": page_only(referrer),
+        "clickId": source["click"]["id"],
+        "clickKind": source["click"]["kind"],
+        "adId": touch.map_or(Value::Null, |t| t["adId"].clone()),
+        "throughId": form.id,
+    })));
+    object(json!({ "source": named.unwrap_or_else(|| json!(format!("Form: {}", form_name(&form.name)))), "attribution": from, "updatesMatched": true }))
+}
+
+async fn made_by_form(ctx: &Ctx, contact: &Value, form_id: &Value) -> Result<bool, Error> {
+    if form_id.is_null() || contact["attribution"]["throughId"] != *form_id {
+        return Ok(false);
     }
-    values
+    let place = place_of(&ctx.tenant)?;
+    let sent = one(
+        db_of(ctx)?,
+        "SELECT 1 FROM sites_submissions WHERE sub_account_id = $1 AND account_id = $2 AND form_id = $3 AND contact_id = $4 AND status = 'finished' LIMIT 1",
+        params![&place.sub_account_id, &place.account_id, form_id.as_str(), contact["id"].as_str()],
+    )
+    .await?;
+    Ok(sent.is_none())
+}
+
+pub async fn fit_contact(ctx: &Ctx, mut upsert: Map<String, Value>, mapping: &Map<String, Value>) -> Result<Fitted, Error> {
+    let mut unused = Vec::new();
+    let through = upsert.get("attribution").map_or(Value::Null, |a| a["throughId"].clone());
+    let key_of = |name: &str| mapping.iter().find(|(_, to)| to.as_str().is_some_and(|to| delivery_part(to).is_none() && target_fields(to).iter().any(|f| f == name))).map(|(key, _)| key.clone());
+    while ["email", "phone"].iter().any(|kind| upsert.get(*kind).and_then(Value::as_str).is_some_and(|v| !js::trim(v).is_empty())) {
+        let error = match ctx.tools().call("contacts.upsert", Value::Object(upsert.clone())).await? {
+            CallResult::Ok { data, .. } => {
+                let created = data["result"] == json!("created");
+                let made = created || made_by_form(ctx, &data["contact"], &through).await?;
+                let skipped = |field: &str| data["skipped"].as_array().is_some_and(|s| s.iter().any(|one| one["field"] == field));
+                if skipped("name") {
+                    let name = ["firstName", "lastName"].iter().filter_map(|k| upsert.get(*k)?.as_str()).map(js::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+                    unused.push(json!({ "key": null, "field": "firstName", "reason": format!("{OTHER_NAME}{name}") }));
+                }
+                if let Some(field) = ["address", "city"].into_iter().find(|field| skipped(field)) {
+                    unused.push(json!({ "key": null, "field": field, "reason": format!("Different {field} on this form. The Contact keeps the one on file.") }));
+                }
+                if skipped(BIRTH) {
+                    unused.push(json!({ "key": null, "field": null, "reason": "The Contact with this email or phone is another person, and duplicates are not allowed here, so nothing was changed on the Contact." }));
+                }
+                return Ok(Fitted { contact_id: data["contact"]["id"].as_str().map(str::to_owned), made, created, unused });
+            }
+            CallResult::Err(error) => error,
+        };
+        let mut lighter = false;
+        for problem in error.fields.iter().flatten() {
+            let custom = problem.path.strip_prefix("fields.");
+            let name = custom.unwrap_or(&problem.path).split('.').next().unwrap_or("");
+            let gone = if custom.is_some() { upsert.get_mut("fields").and_then(Value::as_object_mut).and_then(|f| f.remove(name)) } else if name == BIRTH { upsert.insert(name.to_owned(), UNANSWERED.clone()).filter(|v| *v != UNANSWERED) } else {
+                upsert.remove(name).or_else(|| upsert.get_mut("fields").and_then(Value::as_object_mut)?.remove(name))
+            };
+            lighter |= gone.is_some();
+            if !["source", "attribution"].contains(&name) {
+                unused.push(json!({ "key": key_of(name), "field": name, "reason": problem.message }));
+            }
+        }
+        if !lighter {
+            if error.fields.as_ref().is_none_or(Vec::is_empty) {
+                unused.push(json!({ "key": null, "field": null, "reason": error.message }));
+            }
+            break;
+        }
+    }
+    Ok(Fitted { unused, ..Fitted::default() })
 }
 
 fn submission_out(row: &SubmissionRow, hidden: &HashSet<String>) -> Value {
@@ -350,6 +454,7 @@ fn submission_out(row: &SubmissionRow, hidden: &HashSet<String>) -> Value {
     let referrer = row.source.get("referrer").filter(|r| r.is_string()).cloned().unwrap_or(Value::Null);
     let utm = row.source.get("utm").filter(|u| !u.is_null()).cloned().unwrap_or_else(|| json!({}));
     let click = row.source.get("click").cloned().unwrap_or(Value::Null);
+    let unused: Vec<Value> = unused_of(&row.unused).filter(|u| str_of(u, "field").is_none_or(|f| !hidden.contains(&format!("contact.{f}")))).map(|u| json!({ "key": u["key"], "reason": u["reason"] })).collect();
     json!({
         "id": row.id,
         "formId": row.form_id,
@@ -359,6 +464,7 @@ fn submission_out(row: &SubmissionRow, hidden: &HashSet<String>) -> Value {
         "source": { "referrer": referrer, "utm": utm, "click": click },
         "status": row.status,
         "orderId": row.order_id,
+        "unused": unused,
         "at": row.created_at,
     })
 }
@@ -369,10 +475,11 @@ fn form_field_values(form: &FormRow) -> Vec<&Value> {
     draft.iter().chain(live.iter()).collect()
 }
 
-fn hidden_answers(ctx: &Ctx, form: &FormRow, row: &SubmissionRow) -> HashSet<String> {
+pub(crate) fn hidden_answers(ctx: &Ctx, form: &FormRow, row: &SubmissionRow) -> HashSet<String> {
     let hidden: HashSet<String> = with_other_forms(&ctx.visibility.hidden_fields).into_iter().collect();
     let hides = |target: &str| target_fields(target).iter().any(|f| hidden.contains(f));
-    let mut out = HashSet::new();
+    let mut out: HashSet<String> = unused_of(&row.unused).filter_map(|u| str_of(u, "field")).filter(|f| hides(f)).map(|f| format!("contact.{f}")).collect();
+    let fields = form_field_values(form);
     if let Some(mapped) = row.mapped.as_object() {
         for (key, target) in mapped {
             if target.as_str().is_some_and(hides) {
@@ -381,7 +488,6 @@ fn hidden_answers(ctx: &Ctx, form: &FormRow, row: &SubmissionRow) -> HashSet<Str
         }
         return out;
     }
-    let fields = form_field_values(form);
     for field in &fields {
         if let Some(target) = str_of(field, "mapTo").and_then(|m| m.strip_prefix("contact."))
             && hides(target)
@@ -404,16 +510,24 @@ fn hidden_answers(ctx: &Ctx, form: &FormRow, row: &SubmissionRow) -> HashSet<Str
 
 struct Shown {
     label: String,
+    kind: Option<String>,
     value: String,
 }
 
 fn answer_text(value: &Value) -> String {
+    if let Some(names) = file_names(value) {
+        return names.join(", ");
+    }
     match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => js_number(n.as_f64().unwrap_or(0.0)),
-        Value::Bool(b) => b.to_string(),
+        Value::Bool(b) => if *b { "Yes" } else { "No" }.to_owned(),
         Value::Array(items) if items.iter().all(Value::is_string) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
-        other => stringify(other),
+        Value::Array(items) if items.iter().all(|i| i["priceId"].is_string()) => merge_text(value, None).filter(|names| !names.is_empty()).unwrap_or_else(|| "Yes".to_owned()),
+        other => match (other["amountMicros"].as_i64(), other["currency"].as_str()) {
+            (Some(micros), Some(currency)) => madops_base::shared::money::display(micros, currency),
+            _ => address_text(other).unwrap_or_else(|| stringify(other)),
+        },
     }
 }
 
@@ -423,23 +537,27 @@ fn shown_answers(form: &FormRow, answers: &Map<String, Value>, hidden: &HashSet<
     let mut labels = IndexMap::new();
     for field in live.iter().chain(draft.iter()) {
         let key = str_of(field, "key").unwrap_or("");
-        labels.entry(key).or_insert_with(|| str_of(field, "label").unwrap_or(""));
+        labels.entry(key).or_insert_with(|| (str_of(field, "label").unwrap_or(""), str_of(field, "type")));
     }
     let extras = answers.keys().map(String::as_str).filter(|key| !labels.contains_key(*key));
     labels.keys().copied().chain(extras)
         .filter(|key| !hidden.contains(*key) && answers.contains_key(*key))
         .map(|key| {
-            let label = labels.get(key).copied().unwrap_or(key).to_owned();
-            let key = key.to_owned();
-            let value = answer_text(&answers[&key]);
-            (key, Shown { label, value })
+            let (label, kind) = labels.get(key).copied().unwrap_or((key, None));
+            let value = answer_text(&answers[key]);
+            let value = match kind {
+                Some("date") => spoken_day(&value).map_or(value, |(_, day)| day),
+                Some("phone") => display_phone(&value, None),
+                _ => value,
+            };
+            (key.to_owned(), Shown { label: label.to_owned(), kind: kind.map(str::to_owned), value })
         })
         .collect()
 }
 
 async fn answers_for(ctx: &Ctx, place: &Place, form: &FormRow, row: &SubmissionRow, user_id: &str) -> Result<Option<Vec<(String, Shown)>>, Error> {
     let Some(reader) = reader_as(ctx, Principal { kind: PrincipalKind::User, id: user_id.to_owned(), on_behalf_of: None }, "sites.submissions.get").await? else { return Ok(None) };
-    if !reader.services.may_do(MODULE, RoleAction::View).await? {
+    if !reader.services.may_do(MODULE, RoleAction::View).await? || !reads_answers(&reader, place).await? {
         return Ok(None);
     }
     if let Some(contact) = &row.contact_id
@@ -464,8 +582,8 @@ pub struct Finished {
     pub contact_made: bool,
     pub client_hash: Option<String>,
     pub order_id: Option<String>,
-    pub sale: Option<StepSale>,
     pub mapped: Option<Map<String, Value>>,
+    pub unused: Vec<Value>,
     pub site_key: Option<String>,
     pub join_device: bool,
 }
@@ -486,7 +604,7 @@ struct Submitted<'a> {
     order_id: Option<&'a str>,
 }
 
-fn event(type_: &str, record: Option<(&str, &str)>, data: Value) -> BusinessEventInput {
+pub(crate) fn event(type_: &str, record: Option<(&str, &str)>, data: Value) -> BusinessEventInput {
     let mut out = BusinessEventInput::new(type_, object(data));
     if let Some((kind, id)) = record {
         out.record_kind = Some(kind.to_owned());
@@ -499,8 +617,8 @@ pub async fn save_finished(ctx: &Ctx, sites_domain: &str, form: &FormRow, defini
     let db = db_of(ctx)?;
     let place = place_of(&ctx.tenant)?;
     db.execute(
-        "INSERT INTO sites_submissions (sub_account_id, account_id, id, form_id, contact_id, answers, page_url, source, status, slide, result, idempotency_key, device_hash, client_hash, order_id, mapped, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'finished', $9, $10, $11, $12, $13, $14, $15, $16, $16)",
+        "INSERT INTO sites_submissions (sub_account_id, account_id, id, form_id, contact_id, answers, page_url, source, status, slide, result, idempotency_key, device_hash, client_hash, order_id, mapped, unused, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'finished', $9, $10, $11, $12, $13, $14, $15, $16, $17, $17)",
         params![
             &place.sub_account_id,
             &place.account_id,
@@ -517,6 +635,7 @@ pub async fn save_finished(ctx: &Ctx, sites_domain: &str, form: &FormRow, defini
             sub.client_hash.clone(),
             sub.order_id.clone(),
             sub.mapped.as_ref().map(|m| stringify(&Value::Object(m.clone()))),
+            unused_param(&sub.unused),
             now
         ],
     )
@@ -537,14 +656,44 @@ pub async fn save_finished(ctx: &Ctx, sites_domain: &str, form: &FormRow, defini
         definition,
         Submitted { id: &sub.id, contact_id: sub.contact_id.as_deref(), answers: &sub.answers, page_url: sub.page_url.as_deref(), click: sub.source.get("click"), result: &sub.result, order_id: sub.order_id.as_deref() },
         FromVisit { opt_in, touch, contact_made: sub.contact_made },
-    );
-    if let Some(sold) = step_sale_of(now, &sub.id, sub.contact_id.as_deref(), sub.sale.as_ref()) {
-        ctx.activity.event(event(SOLD, sub.contact_id.as_deref().map(|c| ("contact", c)), sold));
-    }
+    )
+    .await?;
     Ok(())
 }
 
-fn submitted(ctx: &Ctx, form: &FormRow, definition: &Value, sub: Submitted<'_>, visit: FromVisit) {
+const AD_TRACKING: &str = "informational:ad-tracking";
+const COOKIE_BANNER: &str = "cookie-banner";
+
+async fn banner_word(ctx: &Ctx, db: &Db, place: &Place, visitor: &str, agrees: bool, about: Value, page: &str) -> Result<(), Error> {
+    let with = |more: Value| Value::Object(about.as_object().into_iter().chain(more.as_object()).flatten().map(|(k, v)| (k.clone(), v.clone())).collect());
+    if !agrees {
+        ctx.tools().call("consent.withdraw", with(json!({ "method": COOKIE_BANNER }))).await?;
+        return Ok(());
+    }
+    let Some(shown) = one(db, "SELECT wording FROM sites_visitor_choices WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 ORDER BY at DESC, id DESC LIMIT 1", params![&place.sub_account_id, &place.account_id, visitor]).await? else { return Ok(()) };
+    let yes = json!({ "kind": "consent", "source": COOKIE_BANNER, "wording": shown.string("wording"), "doubleOptIn": false, "evidence": { "pageUrl": page } });
+    ctx.tools().call("consent.record", with(yes)).await?;
+    Ok(())
+}
+
+async fn told_of(ctx: &Ctx, definition: &Value, contact_id: Option<&str>) -> Result<Told, Error> {
+    let (db, place) = (db_of(ctx)?, place_of(&ctx.tenant)?);
+    if let Some(named) = names_to_tell(db, &place, definition).await?.as_array() {
+        return Ok(Told { theirs: named.iter().filter_map(Value::as_str).map(str::to_owned).collect(), others: Vec::new() });
+    }
+    let contact = match contact_id {
+        Some(id) => find_records(db, &place, &[id.to_owned()], false).await?.shift_remove(id),
+        None => None,
+    };
+    let (module, owner, followers) = match &contact {
+        Some(contact) => ("contacts", contact.owner_id.clone(), contact.follower_ids.as_slice()),
+        None => (MODULE, None, [].as_slice()),
+    };
+    let may = users_who_see(db, &place, module, owner.as_deref(), followers).await?;
+    who_is_told(db, &place, &may, owner.as_slice()).await
+}
+
+async fn submitted(ctx: &Ctx, form: &FormRow, definition: &Value, sub: Submitted<'_>, visit: FromVisit) -> Result<(), Error> {
     if definition.get("emailTo").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
         ctx.activity.event(event(EMAIL_DUE, Some((SUBMISSION_KIND, sub.id)), json!({ "formId": form.id })));
     }
@@ -552,12 +701,17 @@ fn submitted(ctx: &Ctx, form: &FormRow, definition: &Value, sub: Submitted<'_>, 
     let fields = fields_of(definition);
     let terms = fields.iter().find(|f| f.kind == "checkbox" && f.terms == Some(true));
     let click = sub.click.filter(|c| core_js::truthy(c)).map(|c| json!({ "id": c.get("id").cloned().unwrap_or(Value::Null), "kind": c.get("kind").cloned().unwrap_or(Value::Null) }));
+    let mut answers = sub.answers.clone();
+    if answers.values().any(|a| file_names(a).is_some()) {
+        let link = submission_link(ctx, &place_of(&ctx.tenant)?, form, sub.id).await;
+        answers.values_mut().filter(|a| file_names(a).is_some()).for_each(|a| *a = json!(link.clone().unwrap_or_else(|| answer_text(a))));
+    }
     let mut data = Map::new();
     data.insert("formId".into(), json!(form.id));
     data.insert("kind".into(), json!(form.kind));
     data.insert("contactId".into(), json!(contact_id));
     data.insert("submissionId".into(), json!(sub.id));
-    data.insert("answers".into(), Value::Object(sub.answers.clone()));
+    data.insert("answers".into(), Value::Object(answers));
     data.insert("page".into(), json!(page_only(sub.page_url)));
     data.insert("click".into(), click.unwrap_or(Value::Null));
     data.insert("touch".into(), visit.touch.unwrap_or(Value::Null));
@@ -573,11 +727,13 @@ fn submitted(ctx: &Ctx, form: &FormRow, definition: &Value, sub: Submitted<'_>, 
         data.insert("score".into(), sub.result.get("score").cloned().unwrap_or(Value::Null));
         data.insert("category".into(), sub.result.get("category").cloned().unwrap_or(Value::Null));
     }
-    let notify = definition.get("notify").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !notify.is_empty() {
+    let told = told_of(ctx, definition, contact_id).await?;
+    if !told.theirs.is_empty() || !told.others.is_empty() {
         let mut note = Map::new();
-        note.insert("userIds".into(), Value::Array(notify));
+        note.insert("userIds".into(), json!(told.theirs));
+        note.insert("others".into(), json!(told.others));
         note.insert("kind".into(), json!("form"));
+        note.insert("module".into(), json!(if contact_id.is_some() { "contacts" } else { MODULE }));
         note.insert("title".into(), json!(format!("New {} submission: {}", form.kind, form.name)));
         if let Some(contact) = contact_id {
             note.insert("recordId".into(), json!(contact));
@@ -588,6 +744,7 @@ fn submitted(ctx: &Ctx, form: &FormRow, definition: &Value, sub: Submitted<'_>, 
     if let (Some(opt_in), Some(contact)) = (visit.opt_in, contact_id) {
         ctx.activity.event(event(OPTED_IN, Some(("contact", contact)), opt_in));
     }
+    Ok(())
 }
 
 struct WaitingRow {
@@ -650,7 +807,8 @@ impl FindExport for SubmissionExports {
         if form.is_none() {
             return Ok(None);
         }
-        Ok(Some(ExportFound { made_by: Some(MadeBy { kind: made.str("created_by_kind"), id: made.str("created_by_id"), for_user: made.str("created_for") }), holds: read_holds(&made.value("holds")) }))
+        let holds = read_holds(&made.value("holds")).map(|holds| ExportHolds { views: Some(vec!["contacts".to_owned()]), ..holds });
+        Ok(Some(ExportFound { made_by: Some(MadeBy { kind: made.str("created_by_kind"), id: made.str("created_by_id"), for_user: made.str("created_for") }), holds }))
     }
 }
 
@@ -673,7 +831,12 @@ async fn account_user_emails(db: &Db, place: &Place, emails: &[String]) -> Resul
     Ok(found.iter().map(|r| r.string("email")).collect())
 }
 
+async fn require_answers(ctx: &Ctx, place: &Place) -> Result<(), Error> {
+    if reads_answers(ctx, place).await? { Ok(()) } else { Err(ToolError::new(ErrorCode::Forbidden, ANSWERS_CLOSED).into()) }
+}
+
 async fn shown_submission(ctx: &Ctx, db: &Db, place: &Place, row: &SubmissionRow) -> Result<(FormRow, HashSet<String>), Error> {
+    require_answers(ctx, place).await?;
     if let Some(contact) = &row.contact_id
         && unseen_ids(ctx, place, std::slice::from_ref(contact)).await?.contains(contact)
     {
@@ -684,14 +847,22 @@ async fn shown_submission(ctx: &Ctx, db: &Db, place: &Place, row: &SubmissionRow
     Ok((form, hidden))
 }
 
-async fn visible_submissions(ctx: &Ctx, db: &Db, place: &Place, form_id: &str, trash: bool, from: Option<&str>, to: Option<&str>) -> Result<Vec<SubmissionRow>, Error> {
+struct Wanted<'a> {
+    form_id: Option<&'a str>,
+    contact_id: Option<&'a str>,
+    trash: bool,
+    from: Option<&'a str>,
+    to: Option<&'a str>,
+}
+
+async fn visible_submissions(ctx: &Ctx, db: &Db, place: &Place, wanted: Wanted<'_>) -> Result<Vec<SubmissionRow>, Error> {
     let all: Vec<SubmissionRow> = rows(
         db,
         &format!(
-            "{SUBMISSION_SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND form_id = $3 AND (deleted_at IS NOT NULL) = $4
-       AND ($5::timestamptz IS NULL OR created_at >= $5) AND ($6::timestamptz IS NULL OR created_at <= $6) ORDER BY created_at DESC, id DESC"
+            "{SUBMISSION_SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND ($3::uuid IS NULL OR form_id = $3) AND (deleted_at IS NOT NULL) = $4
+       AND ($5::timestamptz IS NULL OR created_at >= $5) AND ($6::timestamptz IS NULL OR created_at <= $6) AND ($7::uuid IS NULL OR contact_id = $7) ORDER BY created_at DESC, id DESC"
         ),
-        params![&place.sub_account_id, &place.account_id, form_id, trash, from, to],
+        params![&place.sub_account_id, &place.account_id, wanted.form_id, wanted.trash, wanted.from, wanted.to, wanted.contact_id],
     )
     .await?
     .iter()
@@ -712,9 +883,12 @@ async fn submission_pdf(ctx: &Ctx, form: &FormRow, row: &SubmissionRow, hidden: 
         CallResult::Ok { data, .. } => serde_json::from_value::<BrandTheme>(data).ok(),
         CallResult::Err(_) => None,
     };
-    let mut children = vec![json!({ "type": "heading", "props": { "text": plain(&form.name), "level": 1 } }), line(&format!("Submitted {} UTC", minute_of(&row.created_at)))];
+    let place = place_of(&ctx.tenant)?;
+    let language = place_language(db_of(ctx)?, &place).await?;
+    let at = core_js::date_parse(&row.created_at).filter(|_| language != "en").map_or_else(|| minute_of(&row.created_at), |at| date_time_said(language, at));
+    let mut children = vec![json!({ "type": "heading", "props": { "text": plain(&form.name), "level": 1 } }), line(&words(language, "server.pdf.submitted", &[("at", &at)]))];
     if let Some(page) = page_only(row.page_url.as_deref()) {
-        children.push(line(&format!("Page: {page}")));
+        children.push(line(&words(language, "server.pdf.formPage", &[("page", &page)])));
     }
     if let Some(utm) = row.source.get("utm").and_then(Value::as_object) {
         for (k, v) in utm {
@@ -728,6 +902,7 @@ async fn submission_pdf(ctx: &Ctx, form: &FormRow, row: &SubmissionRow, hidden: 
     let document: Document = serde_json::from_value(json!({ "format": 1, "kind": "print", "body": [{ "type": "section", "children": children }] })).map_err(|e| Error::other(e.to_string()))?;
     let options = PrintOptions {
         title: form.name.clone(),
+        language,
         saved_at: Some(row.created_at.clone()),
         tokens: resolve_tokens(theme.as_ref(), None),
         fill: Arc::new(NO_FILL),
@@ -737,7 +912,7 @@ async fn submission_pdf(ctx: &Ctx, form: &FormRow, row: &SubmissionRow, hidden: 
         image: None,
         sandbox: None,
         max_pages: None,
-        owner: Some(place_of(&ctx.tenant)?.sub_account_id),
+        owner: Some(place.sub_account_id),
     };
     let rendered = render_pdf(&ctx.services.seams(), &document, options).await.map_err(|e| match e {
         RenderError::Failed(error) => error,
@@ -761,15 +936,6 @@ async fn finish_waiting(ctx: &Ctx, deps: &Deps, waiting: &WaitingRow, order_id: 
     .await?;
     let definition = form.live().cloned().unwrap_or_else(|| form.draft.clone());
     let source = &waiting.source;
-    let sale = match source.get("step") {
-        Some(step) if core_js::truthy(step) => Some(StepSale {
-            step: step.as_object().cloned().unwrap_or_default(),
-            order_id: order_id.clone(),
-            total: waiting.total.clone(),
-            quantity: source.get("quantity").and_then(Value::as_i64).unwrap_or(1),
-        }),
-        _ => None,
-    };
     let page_url = source.get("page").and_then(Value::as_str).map(str::to_owned).or_else(|| waiting.page_url.clone());
     let sub = Finished {
         id: waiting.id.clone(),
@@ -780,6 +946,7 @@ async fn finish_waiting(ctx: &Ctx, deps: &Deps, waiting: &WaitingRow, order_id: 
             "referrer": source.get("referrer").filter(|r| r.is_string()).cloned().unwrap_or(Value::Null),
             "utm": source.get("utm").filter(|u| !u.is_null()).cloned().unwrap_or_else(|| json!({})),
             "click": source.get("click").cloned().unwrap_or(Value::Null),
+            "visit": source.get("visit").cloned().unwrap_or(Value::Null),
         }),
         result: waiting.result.clone(),
         idempotency_key: waiting.idempotency_key.clone(),
@@ -788,8 +955,8 @@ async fn finish_waiting(ctx: &Ctx, deps: &Deps, waiting: &WaitingRow, order_id: 
         contact_made: source.get("contactMade") == Some(&Value::Bool(true)),
         client_hash: waiting.client_hash.clone(),
         order_id,
-        sale,
         mapped: waiting.mapped.as_object().cloned(),
+        unused: unused_of(&source["unused"]).cloned().collect(),
         site_key: None,
         join_device: false,
     };
@@ -823,7 +990,7 @@ async fn sending_grant(db: &Db, place: &Place, deps: &Deps, definition: &Value, 
     Ok(str_of(definition, "publishedUnder").map(str::to_owned))
 }
 
-fn forms_entry(key: &'static str, may_call: Vec<&'static str>, turnstile: bool) -> VisitorEntry {
+pub(crate) fn forms_entry(key: &'static str, may_call: Vec<&'static str>, turnstile: bool) -> VisitorEntry {
     VisitorEntry {
         turnstile,
         token: Arc::new(move |input: &Value| Some(PublicToken { kind: FORM_TOKEN.to_owned(), value: input.get(key).and_then(Value::as_str).unwrap_or("").to_owned() })),
@@ -881,20 +1048,23 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 let mapped = field.map_to.as_ref().and_then(Option::as_deref).is_some_and(|m| m.starts_with("contact."));
                 if let Some(answer) = last.answers.get(&field.key)
                     && mapped
-                    && field.kind != "consent"
-                    && field.kind != "payment"
+                    && !["consent", "payment", "file"].contains(&field.kind.as_str())
                 {
                     prefill.insert(field.key.clone(), answer.clone());
                 }
             }
             if last.status == "partial" {
-                resume = json!({ "responseId": last.id, "slide": last.slide, "answers": last.answers });
+                let mut answers = last.answers;
+                if let Some(answers) = answers.as_object_mut() {
+                    typed.iter().filter(|f| f.kind == "file").for_each(|f| drop(answers.remove(&f.key)));
+                }
+                resume = json!({ "responseId": last.id, "slide": last.slide, "answers": answers });
             }
         }
     }
     if let Some(page) = input.get("pageUrl").and_then(Value::as_str).and_then(parse) {
         for field in &typed {
-            if let Some(from) = &field.prefill_from
+            if let Some(from) = field.prefill_from.as_ref().filter(|_| field.kind != "file")
                 && let Some(value) = page.param(from)
                 && !prefill.contains_key(&field.key)
             {
@@ -943,14 +1113,14 @@ fn with(mut base: Map<String, Value>, more: Value) -> Value {
     Value::Object(base)
 }
 
-async fn call_ok(ctx: &Ctx, name: &str, input: Value) -> Result<Value, Error> {
+pub async fn call_ok(ctx: &Ctx, name: &str, input: Value) -> Result<Value, Error> {
     match ctx.tools().call(name, input).await? {
         CallResult::Ok { data, .. } => Ok(data),
         CallResult::Err(error) => Err(error.into()),
     }
 }
 
-fn turnstile(ctx: &Ctx) -> Option<Arc<dyn Turnstile>> {
+pub(crate) fn turnstile(ctx: &Ctx) -> Option<Arc<dyn Turnstile>> {
     ctx.services.seams().find::<dyn Turnstile>()
 }
 
@@ -1003,20 +1173,25 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let partial = input.get("partial") == Some(&Value::Bool(true)) && (row.kind == "survey" || row.kind == "quiz");
     let empty_answers = Map::new();
-    let Checked { mut answers, calculated } = check_answers(&definition, input.get("answers").and_then(Value::as_object).unwrap_or(&empty_answers), partial)?;
+    let language = place_language(db, &place).await?;
+    let Checked { asked, mut answers, calculated } = check_answers(&definition, input.get("answers").and_then(Value::as_object).unwrap_or(&empty_answers), partial, language)?;
     let id = new_id();
+    let home = if input.get("address").is_some() || fields.iter().any(|f| f.kind == "address") { place_country(db, &place).await?.or_else(|| visitor_place(&ctx).country) } else { None };
     let mut sale: Option<Sale> = None;
     let mut address: Option<Value> = None;
     if !partial && fields.iter().any(|f| f.kind == "payment") {
-        let (worked, mut problems) = sale_of(&definition, &answers, &id);
+        let (worked, mut problems) = sale_of(&definition, &answers, &id, language);
         if !worked.items.is_empty() && worked.taxed {
-            let given = match input.get("address") {
-                Some(given) => Some(given.clone()),
-                None => fields.iter().filter(|f| f.kind == "address").find_map(|f| answers.get(&f.key).cloned()),
-            };
-            let (checked, more) = tax_address(given.as_ref());
-            problems.extend(more);
-            address = checked;
+            let answered = |delivered: bool| fields.iter().filter(|f| f.kind == "address" && delivery_target(f).is_some() == delivered).find_map(|f| Some((&f.key, answers.get(&f.key)?)));
+            let sent_to = answered(true).filter(|_| input.get("address").is_none());
+            let given = input.get("address").or_else(|| sent_to.or_else(|| answered(false)).map(|(_, value)| value));
+            match tax_address(given, home.as_deref()) {
+                Ok(whole) => address = Some(whole),
+                Err(problem) => problems.push(match sent_to {
+                    Some((key, _)) => Problem { path: format!("answers.{key}"), ..problem },
+                    None => problem,
+                }),
+            }
         }
         if !problems.is_empty() {
             return Err(refuse(&problems));
@@ -1029,7 +1204,26 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let contactless = definition.get("contactless") == Some(&Value::Bool(true));
+    let device_given = input_str("deviceToken").map(sha);
+    let mut source = submission_source(db, &place, page_url, referrer, device_given.as_deref(), &now).await?;
+    let from = visitor_place(&ctx);
+    let country = from.country.clone();
+    let visit = submission_visit(db, &place, &deps.sites_domain, &now, page_url, SubmissionVisitor { hash: Some(sha(&device_token)), country: Some(country.clone()) }, None).await?;
+    let mut ads: Option<bool> = None;
+    if let Some(visitor) = input_str("visitorToken").map(sha).filter(|_| !from.crawler) {
+        let seen = submission_visit(db, &place, &deps.sites_domain, &now, page_url, SubmissionVisitor { hash: Some(visitor.clone()), country: Some(country.clone()) }, None).await?;
+        ads = seen.ads;
+        if seen.tracked
+            && !in_networks(from.address.as_deref(), &own_networks(db, &place).await?)
+            && let Some(visit) = visit_now(db, &place, &visitor).await?
+        {
+            source["visit"] = json!({ "id": visit, "at": now });
+        }
+    }
+    let arrived = arrival(&row, touch_of(&visit, page_url, referrer).as_ref(), page_url, referrer, &source);
     let verified = if partial { None } else { fields.iter().find(|f| f.kind == "phone" && f.verify == Some(true) && answers.get(&f.key).and_then(Value::as_str).is_some_and(|v| !js::trim(v).is_empty())) };
+    let mut proven: Option<String> = None;
+    let mut code_passed: Option<String> = None;
     if let Some(checked) = verified.filter(|_| !contactless) {
         let phone = dialled(&answer_text(&answers[&checked.key]));
         let key = format!("{}:{phone}", row.id);
@@ -1042,7 +1236,9 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
             if let Some(refused) = count_visitor_sends(&ctx, std::slice::from_ref(&phone), None).await? {
                 return Err(refused.into());
             }
-            let upserted = call_ok(&ctx, "contacts.upsert", json!({ "phone": phone, "source": format!("Form: {}", row.name), "updatesMatched": true })).await?;
+            let mut upsert = arrived.clone();
+            upsert.insert("phone".into(), json!(phone));
+            let upserted = call_ok(&ctx, "contacts.upsert", Value::Object(upsert)).await?;
             let contact = upserted.get("contact").and_then(|c| c.get("id")).and_then(Value::as_str).unwrap_or("").to_owned();
             let code_id = new_id();
             db.execute(
@@ -1056,7 +1252,7 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         ctx.services.count_attempt(PHONE_CODE_TRIES, &key).await?;
         let code = one(
             db,
-            "SELECT id, code_hash, expires_at, used_at FROM sites_phone_codes WHERE sub_account_id = $1 AND account_id = $2 AND form_id = $3 AND phone = $4 AND code_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
+            "SELECT id, code_hash, expires_at, used_at, contact_id FROM sites_phone_codes WHERE sub_account_id = $1 AND account_id = $2 AND form_id = $3 AND phone = $4 AND code_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
             params![&place.sub_account_id, &place.account_id, &row.id, &phone],
         )
         .await?;
@@ -1067,7 +1263,13 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(refuse(&[Problem::new("phoneCode", "That code no longer works: ask for a new one.")]));
         }
         ctx.services.passed_attempt(PHONE_CODE_TRIES, &key).await?;
+        code_passed = Some(phone.clone());
         db.execute("UPDATE sites_phone_codes SET used_at = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, code.string("id"), &now]).await?;
+        if let (Some(contact), Some(number)) = (code.str("contact_id"), normalise_phone(&phone, Some(&phone_country(db, &place).await?)))
+            && confirmed_addresses(db, &place, &contact).await?.contains(&number)
+        {
+            proven = Some(contact);
+        }
     }
     let result = if row.kind == "quiz" && !partial { score(&definition, &answers) } else { Value::Null };
     let client = ctx.client_address.as_deref().filter(|a| !a.is_empty()).map(sha);
@@ -1081,12 +1283,17 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .await?;
         spam = recent.and_then(|r| r.i64("n")).unwrap_or(0) >= SPAM_PER_MINUTE;
     }
-    let country = visitor_place(&ctx).country;
+    let mut added = claim(&ctx, db, &place, &row.id, &fields, &mut answers, deps.now()).await?;
     let mut contact_id: Option<String> = None;
     let mut contact_made = false;
+    let mut unused: Vec<Value> = Vec::new();
+    let mapping = mapping_of(&definition, &answers);
     let unproven = partial && fields.iter().any(|f| f.kind == "phone" && f.verify == Some(true));
     if !spam && !contactless && !unproven {
-        let mut values = contact_values(&definition, &answers);
+        let mut values = contact_values(&fields, &answers);
+        if let Some(address) = values.get_mut("address").filter(|a| a["country"].is_null()) {
+            address["country"] = json!(home);
+        }
         let save_to = definition.get("scoring").and_then(|s| s.get("saveTo")).and_then(Value::as_str);
         if !result.is_null()
             && let Some(target) = save_to.and_then(|s| s.strip_prefix("contact."))
@@ -1095,7 +1302,7 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let message = result.get("message").filter(|m| m.as_str() != Some(""));
             let value = category.or(message).or(result.get("score")).cloned().unwrap_or(Value::Null);
             if !value.is_null() {
-                if CONTACT_FIELDS.contains(&target) {
+                if CONTACT_FIELDS.iter().any(|f| f == target) {
                     values.insert(target.to_owned(), json!(js_text_of(&value)));
                 } else {
                     let mut more = values.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -1104,55 +1311,56 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 }
             }
         }
-        let named_first = values.contains_key("firstName") || values.contains_key("lastName");
-        if values.contains_key("email") || values.contains_key("phone") || (!partial && named_first) {
-            let visit = submission_visit(db, &place, &deps.sites_domain, &now, page_url, SubmissionVisitor { hash: Some(sha(&device_token)), country: Some(country.clone()) }, None).await?;
-            let campaign = touch_of(&visit, page_url, referrer);
-            let named = campaign_of(page_url, referrer);
+        let nobody_yet = partial && values.contains_key(BIRTH) && !values.contains_key("firstName") && !values.contains_key("lastName");
+        if !nobody_yet && (values.contains_key("email") || values.contains_key("phone")) {
+            let misfits = fit_file_fields(db, &place, &fields, &mut values, &mut added).await?;
             let mut upsert = values.clone();
-            let source = campaign.as_ref().and_then(|c| c.get("source")).filter(|s| !s.is_null()).cloned().unwrap_or_else(|| json!(format!("Form: {}", row.name)));
-            upsert.insert("source".into(), source);
-            if let Some(named) = &named {
-                upsert.insert("attribution".into(), named.get("utm").cloned().unwrap_or(Value::Null));
+            upsert.extend(arrived);
+            let fitted = fit_contact(&ctx, upsert, &mapping).await?;
+            (contact_id, contact_made, unused) = (fitted.contact_id, fitted.made, fitted.unused);
+            let proven = proven.is_some() && proven == contact_id;
+            if let (Some(page), Some(visitor), Some(contact)) = (page_url, input_str("visitorToken"), contact_id.as_deref())
+                && (proven || fitted.created)
+            {
+                tie_visitor(&ctx, page, visitor, contact, proven).await?;
             }
-            upsert.insert("updatesMatched".into(), json!(true));
-            let upserted = call_ok(&ctx, "contacts.upsert", Value::Object(upsert)).await?;
-            contact_id = upserted.get("contact").and_then(|c| c.get("id")).and_then(Value::as_str).map(str::to_owned);
-            contact_made = upserted.get("result").and_then(Value::as_str) == Some("created");
+            unused.extend(misfits);
         }
         if !partial {
             let typed = |type_: &str| {
                 let target = format!("contact.{type_}");
-                let field = fields.iter().find(|f| f.map_to.as_ref().and_then(Option::as_deref) == Some(target.as_str())).or_else(|| fields.iter().find(|f| f.kind == type_));
-                field.and_then(|f| answers.get(&f.key)).and_then(Value::as_str).filter(|v| !js::trim(v).is_empty()).map(|v| js::trim(v).to_owned())
+                let answer = |f: &FormField| answers.get(&f.key).and_then(Value::as_str).map(js::trim).filter(|v| !v.is_empty());
+                let mapped = fields.iter().filter(|f| map_to(f) == Some(target.as_str()));
+                let given = mapped.rev().find_map(answer).or_else(|| fields.iter().filter(|f| f.kind == type_ && delivery_target(f).is_none()).find_map(answer));
+                given.map(str::to_owned)
             };
-            for field in &fields {
-                let Some(consent) = field.consent.as_ref().filter(|_| field.kind == "consent") else { continue };
-                if answers.get(&field.key) != Some(&Value::Bool(true)) {
-                    continue;
-                }
-                let email = if consent.channel == "email" { typed("email") } else { None };
-                let phone = if consent.channel == "email" { None } else { typed("phone") };
-                let destination = match (email, phone) {
-                    (Some(email), _) => json!({ "email": email }),
-                    (None, Some(phone)) => json!({ "phone": dialled(&phone) }),
-                    (None, None) => continue,
+            let phone = typed("phone").map(|p| dialled(&p));
+            let held = code_passed.is_some() && code_passed == phone;
+            let left = BoxesLeft {
+                email: typed("email"),
+                phone,
+                page: page_only(page_url).unwrap_or_else(|| format!("{}{}", deps.form_base, row.id)),
+                empty_counts: held || contact_made,
+                made: contact_id.as_deref().filter(|_| !held),
+            };
+            let shown: Vec<&FormField> = fields.iter().filter(|f| asked.contains(&f.key)).collect();
+            for (key, reason) in keep_consent_boxes(&ctx, db, &place, &shown, &answers, &left).await? {
+                unused.push(json!({ "key": key, "field": null, "reason": reason }));
+            }
+            let boxed = fields.iter().any(|f| f.consent.as_ref().is_some_and(|c| c.purpose == AD_TRACKING && c.checked_by_default != Some(true)) && answers.get(&f.key) == Some(&Value::Bool(true)));
+            if let (Some(agrees), Some(visitor), Some(page)) = (ads.filter(|_| !boxed), input_str("visitorToken").map(sha), page_only(page_url)) {
+                let at = match (typed("email"), typed("phone")) {
+                    (Some(email), _) => Some(("email", json!({ "email": email }))),
+                    (None, Some(phone)) => Some(("sms", json!({ "phone": dialled(&phone) }))),
+                    (None, None) => None,
                 };
-                let page = page_only(page_url).unwrap_or_else(|| format!("{}{}", deps.form_base, row.id));
-                call_ok(
-                    &ctx,
-                    "consent.record",
-                    json!({
-                        "kind": "consent",
-                        "channel": consent.channel,
-                        "purpose": consent.purpose,
-                        "source": "web-form",
-                        "wording": consent.wording,
-                        "destination": destination,
-                        "evidence": { "pageUrl": page },
-                    }),
-                )
-                .await?;
+                if let Some((channel, destination)) = at {
+                    let mut about = json!({ "channel": channel, "purpose": AD_TRACKING, "destination": destination });
+                    if let Some(contact) = &contact_id {
+                        about["contactId"] = json!(contact);
+                    }
+                    banner_word(&ctx, db, &place, &visitor, agrees, about, &page).await?;
+                }
             }
         }
     }
@@ -1163,11 +1371,9 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else {
         "finished"
     };
-    let device_given = input_str("deviceToken").map(sha);
-    let source = submission_source(db, &place, page_url, referrer, device_given.as_deref(), &now).await?;
     let result_with = |url: Value| if result.is_null() { Value::Null } else { with_url(&result, url) };
     if let Some(sale) = sale.as_ref().filter(|_| status == "finished") {
-        let values = contact_values(&definition, &answers);
+        let values = contact_values(&fields, &answers);
         let mut customer = Map::new();
         for key in ["email", "phone", "firstName", "lastName"] {
             if let Some(Value::String(v)) = values.get(key) {
@@ -1180,7 +1386,13 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let mut create = Map::new();
         create.insert("items".into(), Value::Array(sale.items.clone()));
         create.insert("reference".into(), json!({ "kind": SUBMISSION_REFERENCE, "id": id }));
-        create.insert("shipping".into(), json!(false));
+        let (delivery, ships) = delivery_asked(&fields, &asked, &answers, home.as_deref());
+        if let Some(delivery) = delivery {
+            create.insert("delivery".into(), delivery);
+        }
+        if !ships {
+            create.insert("shipping".into(), json!(false));
+        }
         create.insert("customer".into(), Value::Object(customer));
         if let Some(coupon) = input_str("couponCode").map(js::trim).filter(|c| !c.is_empty()) {
             create.insert("couponCode".into(), json!(coupon));
@@ -1191,21 +1403,29 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if let Some(contact) = &contact_id {
             create.insert("contactId".into(), json!(contact));
         }
+        if let Some(page) = page_url {
+            create.insert("cameFrom".into(), madops_base::json::without_nulls(&json!({ "page": page, "referrer": referrer, "formId": row.id })));
+        }
         if deps.form_base.starts_with("https://") {
             create.insert("returnUrl".into(), json!(format!("{}{}?paid=1", deps.form_base, row.id)));
         }
-        let checkout = call_ok(&ctx, "payments.checkouts.create", Value::Object(create)).await?;
+        let checkout = call_ok(&ctx, "payments.checkouts.create", Value::Object(create)).await.map_err(|e| of_question(e, &fields))?;
+        for field in fields.iter().filter(|f| f.payment.is_some()) {
+            for item in answers.get_mut(&field.key).and_then(Value::as_array_mut).into_iter().flatten() {
+                let lines = checkout["lines"].as_array().map_or(&[][..], Vec::as_slice);
+                let asked = |i: usize| lines.len() == sale.items.len() && sale.items[i]["priceId"] == item["priceId"];
+                if let Some((_, line)) = lines.iter().enumerate().find(|(i, line)| line["priceId"] == item["priceId"] || asked(*i)) {
+                    item["name"] = line["description"].clone();
+                }
+            }
+        }
         let checkout_id = checkout.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
         let total = checkout.get("total").cloned().unwrap_or(Value::Null);
         let tax = checkout.get("tax").cloned().unwrap_or(Value::Null);
-        let visit = submission_visit(db, &place, &deps.sites_domain, &now, page_url, SubmissionVisitor { hash: Some(sha(&device_token)), country: Some(country.clone()) }, None).await?;
-        let step = funnel_step_of(db, &place, &visit).await?;
-        let quantity: i64 = sale.items.iter().map(|item| item.get("quantity").and_then(Value::as_i64).unwrap_or(0)).sum();
         let mut kept_source = source.as_object().cloned().unwrap_or_default();
         kept_source.insert("contactMade".into(), json!(contact_made));
-        kept_source.insert("quantity".into(), json!(quantity));
-        kept_source.insert("step".into(), step.map_or(Value::Null, Value::Object));
         kept_source.insert("page".into(), json!(campaign_page(page_url)));
+        kept_source.insert("unused".into(), json!(unused));
         db.execute(
             "INSERT INTO sites_form_checkouts (sub_account_id, account_id, id, form_id, checkout_id, contact_id, answers, page_url, source, result, idempotency_key, device_hash, client_hash, total, tax, mapped, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
@@ -1225,12 +1445,14 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 client.clone(),
                 stringify(&total),
                 stringify(&tax),
-                stringify(&Value::Object(mapping_of(&definition, &answers))),
+                stringify(&Value::Object(mapping.clone())),
                 &now
             ],
         )
         .await?;
-        if total.get("amountMicros").and_then(Value::as_f64) == Some(0.0) {
+        keep(&ctx, db, &place, &added, &id, contact_id.as_deref()).await?;
+        let pays_on_page = checkout.get("asksOnPage") == Some(&Value::Bool(true)) || checkout.get("lines").and_then(Value::as_array).is_some_and(|lines| lines.is_empty() || lines.iter().any(|l| l.get("trial").is_some_and(|t| !t.is_null())));
+        if !pays_on_page && total.get("amountMicros").and_then(Value::as_f64) == Some(0.0) {
             let paid = call_ok(&ctx, "payments.checkouts.complete", json!({ "id": checkout_id })).await?;
             let waiting = waiting_row(db, &format!("{WAITING_SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE"), params![&place.sub_account_id, &place.account_id, &id]).await?;
             if let Some(waiting) = waiting.filter(|w| !w.paid) {
@@ -1246,11 +1468,12 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(response) => load_submission(db, &place, response, false, true).await?,
         None => None,
     };
-    let mut saved = id.clone();
-    let mapping = mapping_of(&definition, &answers);
-    match existing.filter(|e| e.form_id == row.id && e.status == "partial") {
+    let existing = existing.filter(|e| e.form_id == row.id && e.status == "partial");
+    let saved = existing.as_ref().map_or(&id, |e| &e.id).clone();
+    let filed_on = contact_id.clone().or_else(|| existing.as_ref().and_then(|e| e.contact_id.clone())).filter(|_| !spam);
+    keep(&ctx, db, &place, &added, &saved, filed_on.as_deref()).await?;
+    match existing {
         Some(existing) => {
-            saved = existing.id.clone();
             let mut merged = existing.answers.as_object().cloned().unwrap_or_default();
             for (k, v) in &answers {
                 merged.insert(k.clone(), v.clone());
@@ -1262,8 +1485,9 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 }
                 out
             });
+            unused.extend(unused_of(&existing.unused).filter(|u| str_of(u, "key").is_some_and(|key| !answers.contains_key(key))).cloned());
             db.execute(
-                "UPDATE sites_submissions SET answers = $4, contact_id = coalesce($5, contact_id), status = $6, slide = $7, result = $8, updated_at = $9, mapped = $10, idempotency_key = coalesce($11, idempotency_key), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+                "UPDATE sites_submissions SET answers = $4, contact_id = coalesce($5, contact_id), status = $6, slide = $7, result = $8, updated_at = $9, mapped = $10, idempotency_key = coalesce($11, idempotency_key), unused = $12, source = source || $13::jsonb, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
                 params![
                     &place.sub_account_id,
                     &place.account_id,
@@ -1275,7 +1499,9 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     (!result.is_null()).then(|| stringify(&result)),
                     &now,
                     mapped.as_ref().map(|m| stringify(&Value::Object(m.clone()))),
-                    request_key.as_deref().filter(|_| status == "finished")
+                    request_key.as_deref().filter(|_| status == "finished"),
+                    unused_param(&unused),
+                    stringify(&json!({ "visit": source.get("visit") }))
                 ],
             )
             .await?;
@@ -1283,7 +1509,6 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
             if status == "finished" {
                 let sub_contact = contact_id.clone().or_else(|| existing.contact_id.clone());
                 let click = existing.source.get("click").filter(|c| !c.is_null()).or(source.get("click")).cloned().unwrap_or(Value::Null);
-                let visit = submission_visit(db, &place, &deps.sites_domain, &now, page_url, SubmissionVisitor { hash: Some(sha(&device_token)), country: Some(country.clone()) }, None).await?;
                 let opt_in = opt_in_of(db, &place, &now, &saved, sub_contact.as_deref(), &visit).await?;
                 let touch = touch_of(&visit, page_url, str_of(&source, "referrer"));
                 let made = existing.source.get("contactMade") == Some(&Value::Bool(true)) || (existing.contact_id.is_none() && contact_made);
@@ -1293,7 +1518,8 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     &definition,
                     Submitted { id: &saved, contact_id: sub_contact.as_deref(), answers: &answers, page_url, click: Some(&click), result: &result, order_id: None },
                     FromVisit { opt_in, touch, contact_made: made },
-                );
+                )
+                .await?;
             }
         }
         None if status == "finished" => {
@@ -1310,10 +1536,10 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 contact_made,
                 client_hash: client.clone(),
                 order_id: None,
-                sale: None,
                 mapped: Some(mapping.clone()),
+                unused,
                 site_key: None,
-                join_device: true,
+                join_device: false,
             };
             save_finished(&ctx, &deps.sites_domain, &row, &definition, sub, &now).await?;
         }
@@ -1326,8 +1552,8 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 source.clone()
             };
             db.execute(
-                "INSERT INTO sites_submissions (sub_account_id, account_id, id, form_id, contact_id, answers, page_url, source, status, slide, result, idempotency_key, device_hash, client_hash, mapped, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16)",
+                "INSERT INTO sites_submissions (sub_account_id, account_id, id, form_id, contact_id, answers, page_url, source, status, slide, result, idempotency_key, device_hash, client_hash, mapped, unused, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17)",
                 params![
                     &place.sub_account_id,
                     &place.account_id,
@@ -1344,6 +1570,7 @@ async fn submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     sha(&device_token),
                     client.clone(),
                     stringify(&Value::Object(mapping.clone())),
+                    unused_param(&unused),
                     &now
                 ],
             )
@@ -1392,6 +1619,13 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(Value::Object(out))
 }
 
+fn page_of(input: &Value, key: &str, found: Vec<SubmissionRow>) -> Result<(Vec<SubmissionRow>, Value), Error> {
+    let offset = input["cursor"].as_str().map_or(Ok(0), |cursor| read_cursor(cursor, key))?;
+    let next = offset + input["limit"].as_i64().unwrap_or(50);
+    let cursor = if found.len() as i64 > next { json!(write_cursor(next, key)) } else { Value::Null };
+    Ok((found.into_iter().take(next as usize).skip(offset as usize).collect(), cursor))
+}
+
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -1407,22 +1641,62 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let status = input.get("status").and_then(Value::as_str);
     let trash = input.get("trash") == Some(&Value::Bool(true));
     let key = list_key(&json!({ "list": "sites.submissions.list", "formId": form.id, "from": from, "to": to, "status": status, "trash": trash }));
-    let offset = match input.get("cursor").and_then(Value::as_str) {
-        Some(cursor) => read_cursor(cursor, &key)?,
-        None => 0,
-    };
-    let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50);
-    let visible = visible_submissions(&ctx, db, &place, &form.id, trash, from, to).await?;
+    let visible = visible_submissions(&ctx, db, &place, Wanted { form_id: Some(&form.id), contact_id: None, trash, from, to }).await?;
     let mut counts: HashMap<&str, i64> = HashMap::from([("finished", 0), ("partial", 0), ("spam", 0)]);
     for r in &visible {
         if let Some(n) = counts.get_mut(r.status.as_str()) {
             *n += 1;
         }
     }
-    let wanted: Vec<&SubmissionRow> = visible.iter().filter(|r| status.is_none_or(|s| r.status == s)).collect();
-    let page: Vec<Value> = wanted.iter().skip(offset.max(0) as usize).take(limit.max(0) as usize).map(|r| submission_out(r, &hidden_answers(&ctx, &form, r))).collect();
-    let cursor = if (wanted.len() as i64) > offset + limit { json!(write_cursor(offset + limit, &key)) } else { Value::Null };
-    Ok(json!({ "submissions": page, "cursor": cursor, "counts": { "finished": counts["finished"], "partial": counts["partial"], "spam": counts["spam"] } }))
+    let (page, cursor) = page_of(&input, &key, visible.into_iter().filter(|r| status.is_none_or(|s| r.status == s)).collect())?;
+    let reads = reads_answers(&ctx, &place).await?;
+    let page: Vec<Value> = page
+        .into_iter()
+        .map(|mut r| {
+            if !reads {
+                r.answers = json!({});
+                r.unused = Value::Null;
+            }
+            submission_out(&r, &hidden_answers(&ctx, &form, &r))
+        })
+        .collect();
+    Ok(json!({ "submissions": page, "answersClosed": (!reads).then_some(ANSWERS_CLOSED), "cursor": cursor, "counts": { "finished": counts["finished"], "partial": counts["partial"], "spam": counts["spam"] } }))
+}
+
+async fn of_contact(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let contact = visible_record(&ctx, &place, input["contactId"].as_str().unwrap_or(""), VisibleOptions::default()).await?;
+    let only = input.get("id").and_then(Value::as_str);
+    let mut found = visible_submissions(&ctx, db, &place, Wanted { form_id: None, contact_id: Some(&contact.id), trash: false, from: None, to: None }).await?;
+    found.retain(|row| only.is_none_or(|id| row.id == id));
+    if let (Some(id), true) = (only, found.is_empty()) {
+        let unpaid = one(
+            db,
+            &format!("{UNPAID_SELECT} AND sub_account_id = $1 AND account_id = $2 AND id = $3 AND (contact_id = $4 OR ($5 AND contact_id IS NULL))"),
+            params![&place.sub_account_id, &place.account_id, id, &contact.id, ctx.services.may_do(MODULE, RoleAction::View).await?],
+        )
+        .await?;
+        found.extend(unpaid.as_ref().map(SubmissionRow::from_row));
+    }
+    let forms = forms_of(db, &place, &found).await?;
+    found.retain(|row| forms.contains_key(&row.form_id));
+    let (page, cursor) = page_of(&input, &input_key("sites.submissions.of-contact", &input), found)?;
+    let out = page.iter().map(|row| {
+        let form = &forms[&row.form_id];
+        let answers = row.answers.as_object().cloned().unwrap_or_default();
+        let shown = shown_answers(form, &answers, &hidden_answers(&ctx, form, row));
+        json!({
+            "id": row.id,
+            "projectId": (!form.gone).then_some(&form.project_id),
+            "form": form.name,
+            "status": row.status,
+            "pageUrl": page_only(row.page_url.as_deref()),
+            "at": row.created_at,
+            "answers": shown.into_iter().map(|(key, a)| json!({ "question": a.label, "type": a.kind, "answer": a.value, "value": answers[&key], "files": file_names(&answers[&key]).map_or_else(|| json!([]), |_| answers[&key].clone()) })).collect::<Vec<_>>(),
+        })
+    });
+    Ok(json!({ "submissions": out.collect::<Vec<_>>(), "cursor": cursor }))
 }
 
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1444,10 +1718,11 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let form = require_form(db, &place, input["formId"].as_str().unwrap_or(""), false).await?;
+    require_answers(&ctx, &place).await?;
     let Some(store) = ctx.services.seams().find::<dyn FilePut>() else {
         return Err(refuse(&[Problem::new("formId", "Exports are not set up on this server: it keeps no files.")]));
     };
-    let found = visible_submissions(&ctx, db, &place, &form.id, false, None, None).await?;
+    let found = visible_submissions(&ctx, db, &place, Wanted { form_id: Some(&form.id), contact_id: None, trash: false, from: None, to: None }).await?;
     let mut hidden_of: HashMap<String, HashSet<String>> = HashMap::new();
     let mut shown = Map::new();
     for (i, r) in found.iter().enumerate() {
@@ -1553,6 +1828,23 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "url": link.get("url").cloned().unwrap_or(Value::Null), "expiresAt": link.get("expiresAt").cloned().unwrap_or(Value::Null), "rows": found.len() }))
 }
 
+async fn describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let none = json!({ "rows": [], "from": null, "form": "" });
+    let Some(row) = load_submission(db, &place, input["id"].as_str().unwrap_or_default(), false, false).await? else { return Ok(none) };
+    let Some(form) = load_form(db, &place, &row.form_id, false).await? else { return Ok(none) };
+    let user_id = input["userId"].as_str().unwrap_or_default();
+    let shown = answers_for(&ctx, &place, &form, &row, user_id).await?;
+    let reader = reader_as(&ctx, Principal { kind: PrincipalKind::User, id: user_id.to_owned(), on_behalf_of: None }, "contacts.get").await?;
+    let from = match (&reader, &row.contact_id) {
+        (Some(reader), Some(contact)) if shown.is_some() => names_shown(reader, &place, std::slice::from_ref(contact)).await?.get(contact).cloned().filter(|name| *name != format!("this {}", kind_spec("contact").word)),
+        _ => None,
+    };
+    let shown = shown.unwrap_or_default();
+    Ok(json!({ "from": from, "form": form.name, "rows": shown.iter().filter(|(_, a)| !a.value.is_empty()).map(|(_, a)| json!({ "label": a.label, "value": a.value })).collect::<Vec<_>>() }))
+}
+
 async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps(&ctx)?;
     let db = db_of(&ctx)?;
@@ -1570,7 +1862,7 @@ async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let grant = sending_grant(db, &place, &deps, &definition, row.page_url.as_deref()).await?;
     let page = page_only(row.page_url.as_deref());
     let mut head = vec![format!("Submitted on {}", spoken_minute(&row.created_at))];
-    let opened = app_origin(&ctx).await.map(|origin| format!("{origin}/s/{}/sites/{}", place.sub_account_id, form.project_id));
+    let opened = submission_link(&ctx, &place, &form, &row.id).await;
     if let Some(page) = &page {
         head.push(format!("Page: {page}"));
     }
@@ -1581,7 +1873,7 @@ async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut waiting = 0;
     let mut skipped: Vec<String> = Vec::new();
     let answers = row.answers.as_object().cloned().unwrap_or_default();
-    let submitter = contact_values(&definition, &answers).get("email").cloned();
+    let submitter = contact_values(&fields_of(&definition), &answers).get("email").cloned();
     let reply_to = submitter.as_ref().and_then(Value::as_str).map(js::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let mut addresses: Vec<String> = Vec::new();
     for a in &email_to {
@@ -1610,9 +1902,9 @@ async fn email(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let link = opened.as_deref().filter(|_| user_id.is_some());
         if let Some(url) = link {
             lines.push(String::new());
-            lines.push(format!("See all its submissions: {url}"));
+            lines.push(format!("{OPEN_SUBMISSION}: {url}"));
         }
-        let system = link.map_or_else(|| json!({}), |url| json!({ "action": { "label": "See all its submissions", "url": url } }));
+        let system = link.map_or_else(|| json!({}), |url| json!({ "action": { "label": OPEN_SUBMISSION, "url": url } }));
         let notice = match &reply_to {
             Some(reply) if shown.iter().any(|(_, a)| js::to_lower(js::trim(&a.value)) == js::to_lower(reply)) => json!({ "replyTo": reply }),
             _ => json!({}),
@@ -1694,8 +1986,11 @@ async fn email_approved(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let after: Vec<&str> = text.split("\n\n").skip(1).collect();
         let after = after.join("\n\n");
         let kept_lines: Vec<&str> = after.split('\n').filter(|l| !l.is_empty()).collect();
-        let seen: HashSet<String> = shown.iter().flatten().map(|(_, a)| format!("{}: {}", a.label, a.value)).collect();
-        if shown.is_none() || kept_lines.iter().any(|l| !seen.contains(*l)) {
+        let action = &email["system"]["action"];
+        let own = action["label"].as_str().zip(action["url"].as_str());
+        let shown_text: Vec<String> = shown.iter().flatten().map(|(_, a)| format!("{}: {}", a.label, a.value)).chain(own.map(|(label, url)| format!("{label}: {url}"))).collect();
+        let seen: HashSet<&str> = shown_text.iter().flat_map(|a| a.split('\n')).collect();
+        if shown.is_none() || kept_lines.iter().any(|l| !seen.contains(l)) {
             return close().await;
         }
     }
@@ -1727,9 +2022,12 @@ async fn payment_report(input: Value, ctx: Ctx) -> Result<Value, Error> {
         params![&place.sub_account_id, &place.account_id, input["submissionId"].as_str().unwrap_or(""), input["checkoutId"].as_str().unwrap_or("")],
     )
     .await?;
-    let Some(waiting) = waiting else { return Err(not_found().into()) };
+    let Some(mut waiting) = waiting else { return Err(not_found().into()) };
     if input["status"].as_str() != Some("paid") || waiting.paid {
         return Ok(kept(&ctx, json!({ "submissionId": if waiting.paid { json!(waiting.id) } else { Value::Null }, "refund": null })));
+    }
+    if let Some(total) = input.get("orderTotal") {
+        waiting.total = total.clone();
     }
     finish_waiting(&ctx, &deps, &waiting, input.get("orderId").and_then(Value::as_str).map(str::to_owned), &now_iso(&ctx)).await?;
     Ok(json!({ "submissionId": waiting.id, "refund": null }))
@@ -1764,7 +2062,8 @@ async fn phone_code(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "contactId": asked.string("contact_id"),
             "channel": "sms",
             "to": asked.string("phone"),
-            "body": format!("{code} is your code for {}. It works for 10 minutes. If you did not ask for it, ignore this message.", form.name),
+            "code": code,
+            "body": words(place_language(db, &place).await?, "server.form.codeText", &[("code", CODE_MASK), ("form", &form.name)]),
             "purpose": "informational:verification",
         }),
     )
@@ -1783,6 +2082,7 @@ fn payment_report_input() -> Schema {
         ("checkoutId", ID.clone()),
         ("paymentId", ID.clone().optional()),
         ("orderId", ID.clone().optional()),
+        ("orderTotal", money().optional()),
         ("status", z::enumeration(&["paid", "failed", "refunded"])),
         ("amount", money()),
     ])
@@ -1802,7 +2102,7 @@ pub fn tools() -> Vec<Tool> {
             name: "sites.forms.open",
             title: "Open a form as a visitor",
             description: "What a visitor's device gets when a published form loads: whether it is open (and its closed message), its fields, what to prefill (only on a device that submitted before, from its own answers) and a partial survey to resume. If the answer includes turnstile, render that siteKey with its action and cData, keep Visitor-Session, and send a fresh proof as the Turnstile-Response header on each sites.forms.submit call.",
-            input: z::object([("id", ID.clone()), ("deviceToken", z::string().max(200).optional()), ("pageUrl", z::string().max(2000).optional())]),
+            input: z::object([("id", ID.clone()), ("deviceToken", bearer_text(z::string().max(200)).optional()), ("pageUrl", z::string().max(2000).optional())]),
             output: z::object([
                 ("open", z::boolean()),
                 ("turnstile", turnstile_prompt().optional()),
@@ -1822,14 +2122,15 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.forms.submit",
             title: "Submit a form",
-            description: "A visitor's answers to a published form, survey or quiz, checked again on our server: conditions decide which fields count, calculations and scores are worked out here, required fields and types are checked. The Contact is matched by email or phone, or made, unless the form is contactless; ticked consent boxes reach the consent ledger. partial saves a survey or quiz as it goes (responseId continues it until it is finished, after which it is answered as saved; a quiz is scored when finished); idempotencyKey saves a double press once. A form that sells answers awaiting-payment with the checkout to pay (payments.checkouts.complete), its total and tax: catalogue prices the field offers (a payment answer names them: true, a price id, or { priceId, quantity }), its fixed amount, or a donation ({ amountMicros, currency }) at or above its minimum; a taxed one needs address (country and postcode); couponCode applies a coupon. The submission is saved once the payment succeeds; a total of zero is saved at once, with no card.",
+            description: "A visitor's answers to a published form, survey or quiz, checked again on our server: conditions decide which fields count, calculations and scores are worked out here, required fields and types are checked. The Contact is matched by email or phone, or made, unless the form is contactless; ticked consent boxes reach the consent ledger. partial saves a survey or quiz as it goes (responseId continues it until it is finished, after which it is answered as saved; a quiz is scored when finished); idempotencyKey saves a double press once; visitorToken, the one sites.visits.record answered, counts it as a conversion of that visit. A form that sells answers awaiting-payment with the checkout to pay (payments.checkouts.complete), its total and tax: catalogue prices the field offers (a payment answer names them: true, a price id, or { priceId, quantity }), its fixed amount, or a donation ({ amountMicros, currency }) at or above its minimum; a taxed one needs address (street, city, postcode and country, by its name or code); couponCode applies a coupon. The submission is saved once the payment succeeds; a total of zero is saved at once, with no card.",
             input: z::object([
                 ("formId", ID.clone()),
                 ("revision", z::string().max(64).optional()),
                 ("answers", z::record(z::string(), z::unknown())),
                 ("pageUrl", z::string().max(2000).optional()),
                 ("referrer", z::string().max(2000).optional()),
-                ("deviceToken", z::string().max(200).optional()),
+                ("deviceToken", bearer_text(z::string().max(200)).optional()),
+                ("visitorToken", bearer_text(z::string().max(200)).optional()),
                 ("idempotencyKey", z::string().max(200).optional()),
                 ("partial", z::boolean().optional()),
                 ("responseId", ID.clone().optional()),
@@ -1865,21 +2166,22 @@ pub fn tools() -> Vec<Tool> {
                 ("calculated", z::record(z::string(), z::unknown())),
             ]),
             not_shown_once: vec!["deviceToken"],
-            tables: vec!["sites_submissions", "sites_phone_codes"],
+            tables: vec!["sites_submissions", "sites_phone_codes", "sites_form_uploads", "owned_files", "record_files", "record_file_blobs"],
             action_class: ActionClass::Irreversible,
-            undo: UndoRule::none(NO_SUBMISSION_UNDO),
+            undo: UndoRule::None { none: NO_SUBMISSION_UNDO, leaves: vec![SUBMISSION_KIND, "consent-entry", "checkout"] },
             permission: Permission { module: MODULE, action: RoleAction::Create },
             principals: principals_visitor(),
-            visitor: Some(forms_entry("formId", vec!["contacts.upsert", "consent.record", "payments.checkouts.create", "payments.checkouts.complete"], true)),
+            visitor: Some(forms_entry("formId", vec!["contacts.upsert", "consent.record", "consent.withdraw", "payments.checkouts.create", "payments.checkouts.complete"], true)),
             attempt_limits: phone_code_limits(),
             examples: vec![json!({ "formId": EXAMPLE_ID, "answers": { "email": "ada@example.com" } })],
             handler: handler(submit),
             ..Tool::default()
         }),
+        upload_tool(),
         record_tool(Tool {
             name: "sites.submissions.get",
             title: "Read a submission",
-            description: "One submission with every answer, its Contact, page, source and time; pdf: true adds it as a PDF (base64). Answers mapped to a field the caller's Role hides stay hidden, in the PDF too; one whose Contact the Role does not show is not found.",
+            description: "One submission with every answer, its Contact, page, source and time; pdf: true adds it as a PDF (base64). A question that takes files answers with each file's id and name; records.files.link opens one. Answers mapped to a field the caller's Role hides stay hidden, in the PDF too; one whose Contact the Role does not show is not found. Needs the right to view Contacts too.",
             input: z::object([("id", ID.clone()), ("pdf", flag())]),
             output: z::object({
                 let mut fields = submission_out_fields();
@@ -1894,9 +2196,22 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         record_tool(Tool {
+            name: "sites.submissions.describe",
+            title: "Read a submission's answers for a Notification",
+            description: "For the Notifications mailer only. The answers of one submission as its User may see them, by the form's own labels.",
+            input: z::object([("id", ID.clone()), ("userId", ID.clone())]),
+            output: z::object([("rows", z::array(z::object([("label", z::string()), ("value", z::string())]))), ("from", z::string().nullable()), ("form", z::string())]),
+            action_class: ActionClass::Read,
+            permission: Permission { module: MODULE, action: RoleAction::View },
+            principals: vec![PrincipalKind::System],
+            examples: vec![json!({ "id": EXAMPLE_ID, "userId": EXAMPLE_ID })],
+            handler: handler(describe),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
             name: "sites.submissions.list",
             title: "List a form's submissions",
-            description: "A form's submissions, newest first, by time and status (finished, partial, spam), or its trash, with counts of each. They follow the caller's Record visibility: one whose Contact the Role does not show is left out, and hidden fields stay hidden.",
+            description: "A form's submissions, newest first, by time and status (finished, partial, spam), or its trash, with counts of each. They follow the caller's Record visibility: one whose Contact the Role does not show is left out, and hidden fields stay hidden. Without the right to view Contacts it answers when, from which page and how many, without the answers.",
             input: z::object([
                 ("formId", ID.clone()),
                 ("cursor", z::string().optional()),
@@ -1908,6 +2223,7 @@ pub fn tools() -> Vec<Tool> {
             ]),
             output: z::object([
                 ("submissions", z::array(submission_out_schema())),
+                ("answersClosed", z::string().nullable().describe("Why the answers are left out; null when they are shown.")),
                 ("cursor", z::string().nullable()),
                 ("counts", z::object([("finished", z::number().int()), ("partial", z::number().int()), ("spam", z::number().int())])),
             ]),
@@ -1918,9 +2234,41 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         record_tool(Tool {
+            name: "sites.submissions.of-contact",
+            title: "Read a Contact's answers",
+            description: "What a Contact answered on forms, newest first: each form's name, the page, the time, whether it was finished, left partial or taken for spam, and its questions with their answers in words; records.files.link opens the files they sent. For whoever may open the Contact, also without the right to view Sites; answers in fields their Role hides are left out. id gives one submission only, also one whose payment never came (unpaid), as payments.checkouts.list names it.",
+            input: z::object([
+                ("contactId", ID.clone()),
+                ("id", ID.clone().optional()),
+                ("cursor", z::string().optional()),
+                ("limit", z::coerce_number().int().min(1.0).max(200.0).optional()),
+            ]),
+            output: z::object([
+                (
+                    "submissions",
+                    z::array(z::object([
+                        ("id", ID.clone()),
+                        ("projectId", ID.clone().nullable().describe("The form's Site; null once that is deleted.")),
+                        ("form", z::string()),
+                        ("status", z::enumeration(&["finished", "partial", "spam", "unpaid"])),
+                        ("pageUrl", z::string().nullable()),
+                        ("at", instant()),
+                        ("answers", z::array(z::object([("question", z::string()), ("type", z::string().nullable().describe("The field's type; null when the form no longer has it.")), ("answer", z::string()), ("value", z::unknown().describe("The answer as it was sent.")), ("files", z::array(z::object([("id", ID.clone()), ("name", z::string())])))]))),
+                    ])),
+                ),
+                ("cursor", z::string().nullable()),
+            ]),
+            action_class: ActionClass::Read,
+            permission: Permission { module: "contacts", action: RoleAction::View },
+            principals: AGENT_PRINCIPALS.to_vec(),
+            examples: vec![json!({ "contactId": EXAMPLE_ID })],
+            handler: handler(of_contact),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
             name: "sites.submissions.delete",
             title: "Delete a submission",
-            description: "Moves a submission to the trash; its Contact stays as it is. Undo brings it back.",
+            description: "Moves a submission to the trash; its Contact stays as it is. Undo brings it back. Needs the right to view Contacts too.",
             input: z::object([("id", ID.clone())]),
             output: submission_out_schema(),
             tables: vec!["sites_submissions"],
@@ -1933,7 +2281,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.submissions.export",
             title: "Export a form's submissions",
-            description: "A form's submissions as a CSV (every answer, its Contact, page, source and time) behind a short-lived link (records.files.link, at most 15 minutes); a fresh link needs a new call and its permission check. It follows the caller's Record visibility, and fields their Role hides are left out. An internal agent waits for a person: every bulk export does.",
+            description: "A form's submissions as a CSV (every answer, its Contact, page, source and time) behind a short-lived link (records.files.link, at most 15 minutes); a fresh link needs a new call and its permission check. It follows the caller's Record visibility, and fields their Role hides are left out. Needs the right to view Contacts too. An internal agent waits for a person: every bulk export does.",
             input: z::object([("formId", ID.clone())]),
             output: z::object([("url", z::string()), ("expiresAt", instant()), ("rows", z::number().int())]),
             tables: vec!["owned_files", "sites_submission_exports"],
@@ -1949,7 +2297,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.forms.email",
             title: "Email a form's answers",
-            description: "The platform's own job: emails a finished submission's answers to each address its form names (emailTo), as the Sub-account, under the Grant of the agent that published the page framing the form or the form itself: a User of the Sub-account gets them as they would read them now (sites.submissions.get: answers their Role hides left out, none when their Role does not let them view Sites or does not show its Contact); any other address gets every answer, as whoever set it chose (only a Role that sees every Contact field the form collects may set one). That Grant's Send limit holds a send to an address outside it for a person's approval; a form people published sends at once. It reads the submission and the form itself, never addresses or words from the event.",
+            description: "The platform's own job: emails a finished submission's answers to each address its form names (emailTo), as the Sub-account, under the Grant of the agent that published the page framing the form or the form itself: a User of the Sub-account gets them as they would read them now (sites.submissions.get: answers their Role hides left out, none when their Role does not let them view Sites and Contacts or does not show its Contact); any other address gets every answer, as whoever set it chose (only a Role that views Contacts and sees every Contact field the form collects may set one). That Grant's Send limit holds a send to an address outside it for a person's approval; a form people published sends at once. It reads the submission and the form itself, never addresses or words from the event.",
             input: event_job_input(),
             output: z::object([("sent", z::number().int()), ("waiting", z::number().int()), ("reason", z::string().nullable())]),
             tables: vec!["sites_form_emails", "email_messages"],
@@ -1958,6 +2306,7 @@ pub fn tools() -> Vec<Tool> {
             permission: Permission { module: MODULE, action: RoleAction::View },
             principals: vec![PrincipalKind::System],
             on_events: vec![EMAIL_DUE],
+            when_paused: Some(WhenPaused::Hold),
             platform_calls: vec!["email.send"],
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": EMAIL_DUE, "recordKind": SUBMISSION_KIND, "recordId": EXAMPLE_ID })],
             handler: handler(email),
@@ -1975,6 +2324,7 @@ pub fn tools() -> Vec<Tool> {
             permission: Permission { module: MODULE, action: RoleAction::View },
             principals: vec![PrincipalKind::System],
             on_events: vec![APPROVAL_DECIDED],
+            when_paused: Some(WhenPaused::Hold),
             platform_calls: vec!["email.send"],
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": APPROVAL_DECIDED, "recordKind": APPROVAL_KIND, "recordId": EXAMPLE_ID })],
             handler: handler(email_approved),
@@ -2023,6 +2373,7 @@ pub fn tools() -> Vec<Tool> {
             permission: Permission { module: MODULE, action: RoleAction::View },
             principals: vec![PrincipalKind::System],
             on_events: vec![PHONE_CODE_DUE],
+            when_paused: Some(WhenPaused::Drop),
             platform_calls: vec!["conversations.send"],
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": PHONE_CODE_DUE, "recordKind": PHONE_CODE_KIND, "recordId": EXAMPLE_ID })],
             handler: handler(phone_code),

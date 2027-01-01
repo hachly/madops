@@ -27,7 +27,7 @@ use futures::FutureExt;
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::record::{KindHooks, RecordUndoTarget, call_reach_of, register_kind_hooks};
-use madops_base::seams::declared::billing::{put_plan_margins, put_trial_terms};
+use madops_base::seams::declared::billing::{put_plan_margins, put_plan_standing, put_trial_terms};
 use madops_base::seams::declared::wallet::put_platform_payments;
 use madops_base::{Module, Platform};
 use serde_json::Value;
@@ -35,11 +35,9 @@ use serde_json::Value;
 use crate::card::CardOnFile;
 use crate::core::{DETAILS_KIND, INVOICE_KIND, SUBSCRIPTION_KIND, flush_mail, invoice_seen};
 use crate::deps::{Billing, Deps, billing_of, deps_of, on_error, set_clock, setup};
-use crate::margins::{MarginsByPlan, TrialTermsOfPlan};
+use crate::margins::{MarginsByPlan, StandingOfPlan, TrialTermsOfPlan};
 use crate::plans::check_plans;
 use crate::undo::{DetailsUndo, SubscriptionUndo};
-
-pub use crate::plans::{PlanConfig, plans_from_settings};
 
 pub fn module() -> Module {
     let module = Module::new("billing")
@@ -88,6 +86,7 @@ fn provide(platform: &Platform) {
         &platform.seams,
         Arc::new(MarginsByPlan::new(billing.clone())),
     );
+    put_plan_standing(&platform.seams, Arc::new(StandingOfPlan));
     put_trial_terms(&platform.seams, Arc::new(TrialTermsOfPlan::new(billing.clone())));
     put_platform_payments(&platform.seams, Arc::new(CardOnFile::new(billing.clone())));
     platform.add_keyed::<dyn RecordUndoTarget>(
@@ -139,6 +138,7 @@ pub(crate) async fn run(deps: &Deps, moved_ms: i64) -> Result<(), Error> {
         activity::track(&deps.platform, deps.now() - moved_ms).await?;
         job::run_due(deps, deps.now()).await?;
         job::remind_trials(deps, deps.now()).await?;
+        job::remind_endings(deps, deps.now()).await?;
     }
     deps.sql("SELECT partners.digests()", &[]).await?;
     deps.sql("SELECT partners.send_waiting_invites()", &[]).await?;

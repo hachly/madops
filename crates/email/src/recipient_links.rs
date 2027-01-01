@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use madops_base::Platform;
-use madops_base::kit::{Api, LinkOutcome, LinkView, RecipientLink, VisitorAnswer, as_visitor};
+use madops_base::kit::{Api, LinkOutcome, LinkRequest, LinkView, RecipientLink, VisitorAnswer, as_visitor};
+use madops_base::shared::words::{language_of, words};
 
-use crate::tools::recipient::link_state;
+use crate::tools::recipient::{at_its_business, link_language, link_state, stop_while_away, NOT_VALID};
 use serde_json::{Value, json};
 
 const UNSUBSCRIBE_ROUTE: &str = "/email/unsubscribe";
@@ -18,29 +19,31 @@ fn text(data: &Value, key: &str) -> String {
 }
 
 async fn view_of(platform: &Platform, token: String, unsubscribe_link: bool) -> Result<LinkView, String> {
-    let now = platform.now();
-    let data = platform.database.system(|db| async move { Ok::<_, madops_base::error::Error>(link_state(&db, &token, now).await) }).await.map_err(|error| error.to_string())??;
+    let data = link_state(platform, &token).await?;
     let (business, address) = (text(&data, "sendingBusiness"), text(&data, "address"));
+    let language = language_of(data.get("language").and_then(Value::as_str));
     let pending = data.get("pendingConfirmation") == Some(&Value::Bool(true));
     let topics: Vec<String> = data.get("subscribed").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let state = text(&data, "state");
+    let topics = topics.join(", ");
+    let say = |key: &str| words(language, key, &[("business", &business), ("address", &address), ("topics", &topics)]);
+    let view = |ask: &str, said: Option<&str>, options: &[(&str, &str)]| LinkView { ask: say(ask), said: said.map(say), choices: options.iter().map(|(value, label)| ((*value).to_owned(), say(label))).collect(), language };
+    if state == "stop-only" {
+        return Ok(view("server.email.unsubscribeAskFrom", None, &[(if unsubscribe_link { "unsubscribe" } else { "none" }, "server.email.unsubscribe")]));
+    }
     if unsubscribe_link {
-        return Ok(if state == "none" {
-            LinkView { ask: format!("You're unsubscribed from {business}"), said: None, choices: Vec::new() }
+        return Ok(if state == "none" && !pending {
+            view("server.email.unsubscribedFrom", None, &[])
         } else {
-            LinkView { ask: format!("Unsubscribe {address} from {business}'s marketing email?"), said: None, choices: choices(&[("unsubscribe", "Unsubscribe")]) }
+            view("server.email.unsubscribeAskFrom", None, &[("unsubscribe", "server.email.unsubscribe")])
         });
     }
-    let ask = format!("{business} emails you at {address}");
+    let ask = "server.email.emailsYou";
     Ok(match state.as_str() {
-        "none" if pending => LinkView { ask, said: Some("Confirm from the email we sent you".to_owned()), choices: choices(&[("all", "Send the email again")]) },
-        "none" => LinkView { ask, said: Some("You get none of its marketing email".to_owned()), choices: choices(&[("all", "Get its marketing email again")]) },
-        "some" if !topics.is_empty() => LinkView {
-            ask,
-            said: Some(format!("You get its marketing email about {} only", topics.join(", "))),
-            choices: choices(&[("all", "Get all its marketing email"), ("none", "Unsubscribe")]),
-        },
-        _ => LinkView { ask, said: None, choices: choices(&[("none", "Unsubscribe")]) },
+        "none" if pending => view(ask, Some("server.email.confirmSent"), &[("all", "server.email.sendAgain")]),
+        "none" => view(ask, Some("server.email.getsNone"), &[("all", "server.email.getItsAgain")]),
+        "some" if !topics.is_empty() => view(ask, Some("server.email.getsAbout"), &[("all", "server.email.getAll"), ("none", "server.email.unsubscribe")]),
+        _ => view(ask, None, &[("none", "server.email.unsubscribe")]),
     })
 }
 
@@ -49,16 +52,25 @@ fn choices(list: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 fn refused(said: String) -> LinkOutcome {
-    LinkOutcome { ok: false, said }
+    LinkOutcome { ok: false, said, language: "en" }
 }
 
-fn done(said: impl Into<String>) -> LinkOutcome {
-    LinkOutcome { ok: true, said: said.into() }
+async fn stop(api: &Api, platform: &Platform, request: &LinkRequest, token: &str) -> VisitorAnswer {
+    match as_visitor(api, request, UNSUBSCRIBE_ROUTE, &json!({ "token": token })).await {
+        VisitorAnswer::Refused(message) if message == NOT_VALID && stop_while_away(platform, token).await => VisitorAnswer::Ok(Value::Null),
+        answer => answer,
+    }
+}
+
+async fn done(platform: &Platform, token: &str, key: &str) -> LinkOutcome {
+    let language = link_language(platform, token).await;
+    LinkOutcome { ok: true, said: words(language, key, &[]), language }
 }
 
 pub fn email_recipient_links(api: Api, platform: Platform) -> Vec<RecipientLink> {
     let unsubscribe_api = api.clone();
     let unsubscribe_view = platform.clone();
+    let (unsubscribe_done, preferences_done, confirm_view, confirm_done) = (platform.clone(), platform.clone(), platform.clone(), platform.clone());
     let preferences_api = api.clone();
     let preferences_view = platform;
     let confirm_api = api;
@@ -73,11 +85,11 @@ pub fn email_recipient_links(api: Api, platform: Platform) -> Vec<RecipientLink>
                 Box::pin(async move { view_of(&platform, token, true).await })
             })),
             act: Arc::new(move |request, token, _choice| {
-                let api = unsubscribe_api.clone();
+                let (api, platform) = (unsubscribe_api.clone(), unsubscribe_done.clone());
                 Box::pin(async move {
-                    match as_visitor(&api, &request, UNSUBSCRIBE_ROUTE, &json!({ "token": token })).await {
+                    match stop(&api, &platform, &at_its_business(&platform, request, &token).await, &token).await {
                         VisitorAnswer::Refused(message) => refused(message),
-                        VisitorAnswer::Ok(_) => done("You're unsubscribed"),
+                        VisitorAnswer::Ok(_) => done(&platform, &token, "server.email.unsubscribed").await,
                     }
                 })
             }),
@@ -92,16 +104,21 @@ pub fn email_recipient_links(api: Api, platform: Platform) -> Vec<RecipientLink>
                 Box::pin(async move { view_of(&platform, token, false).await })
             })),
             act: Arc::new(move |request, token, choice| {
-                let api = preferences_api.clone();
+                let (api, platform) = (preferences_api.clone(), preferences_done.clone());
                 Box::pin(async move {
                     let subscribed = if choice == "all" { json!("all") } else { json!([]) };
-                    match as_visitor(&api, &request, PREFERENCES_ROUTE, &json!({ "token": token, "subscribed": subscribed })).await {
+                    let request = at_its_business(&platform, request, &token).await;
+                    let mut answer = as_visitor(&api, &request, PREFERENCES_ROUTE, &json!({ "token": token, "subscribed": subscribed })).await;
+                    if choice != "all" && matches!(answer, VisitorAnswer::Refused(_)) {
+                        answer = stop(&api, &platform, &request, &token).await;
+                    }
+                    match answer {
                         VisitorAnswer::Refused(message) => refused(message),
                         VisitorAnswer::Ok(data) => {
                             if data.get("pendingConfirmation") == Some(&Value::Bool(true)) {
-                                return done("Confirm from the email we just sent");
+                                return done(&platform, &token, "server.email.confirmJustSent").await;
                             }
-                            done(if choice == "all" { "You'll get marketing email again" } else { "You're unsubscribed" })
+                            done(&platform, &token, if choice == "all" { "server.email.willGet" } else { "server.email.unsubscribed" }).await
                         }
                     }
                 })
@@ -112,13 +129,20 @@ pub fn email_recipient_links(api: Api, platform: Platform) -> Vec<RecipientLink>
             ask: "Get marketing email again?".into(),
             choices: choices(&[("confirm", "Subscribe again")]),
             one_click: false,
-            describe: None,
-            act: Arc::new(move |request, token, _choice| {
-                let api = confirm_api.clone();
+            describe: Some(Arc::new(move |_request, token| {
+                let platform = confirm_view.clone();
                 Box::pin(async move {
-                    match as_visitor(&api, &request, PREFERENCES_ROUTE, &json!({ "token": token, "confirm": true })).await {
+                    let language = link_language(&platform, &token).await;
+                    let say = |key: &str| words(language, key, &[]);
+                    Ok(LinkView { ask: say("server.email.getAgainAsk"), said: None, choices: vec![("confirm".into(), say("server.email.subscribeAgain"))], language })
+                })
+            })),
+            act: Arc::new(move |request, token, _choice| {
+                let (api, platform) = (confirm_api.clone(), confirm_done.clone());
+                Box::pin(async move {
+                    match as_visitor(&api, &at_its_business(&platform, request, &token).await, PREFERENCES_ROUTE, &json!({ "token": token, "confirm": true })).await {
                         VisitorAnswer::Refused(message) => refused(message),
-                        VisitorAnswer::Ok(_) => done("You're subscribed again"),
+                        VisitorAnswer::Ok(_) => done(&platform, &token, "server.email.subscribedAgain").await,
                     }
                 })
             }),

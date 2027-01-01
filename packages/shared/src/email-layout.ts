@@ -2,25 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import * as z from 'zod';
 import { escapeHtml } from './html.ts';
 import { safeUrl } from './url.ts';
-
-export const SystemEmailInput = z.object({
-  action: z.object({ label: z.string().trim().min(1).max(80), url: z.url().max(4_000), quiet: z.boolean().optional() }).optional(),
-  lang: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional(),
-  heading: z.string().trim().min(1).max(200).optional(),
-  card: z.array(z.unknown()).max(8).optional(),
-});
 
 function fieldValue(block: { value: string; url?: string }): string {
   const url = block.url === undefined ? null : safeUrl(block.url);
   if (url === null) return escapeHtml(block.value);
   return `<a href="${escapeHtml(url)}" target="_blank" class="ml-ink" style="color:${INK};text-decoration:none">${escapeHtml(block.value)}</a>`;
-}
-
-export function systemEmailAllowed(context: { tenant: { principal: { kind: string } }; via?: readonly string[] | undefined; chosen?: true | undefined }): boolean {
-  return context.tenant.principal.kind === 'system' || ((context.via ?? []).length > 0 && context.chosen !== true);
 }
 
 export interface EmailBrand {
@@ -53,10 +41,6 @@ export type EmailBlock =
   | { kind: 'link'; label: string; url: string }
   | { kind: 'links'; links: readonly EmailLink[] }
   | { kind: 'video'; poster: string; url: string; label: string };
-
-const CARD_DETAILS = new Set(['text', 'note', 'rows', 'quote', 'choices', 'figure', 'field', 'person', 'code', 'ticket']);
-
-export const isCardDetail = (block: EmailBlock): boolean => CARD_DETAILS.has(block.kind);
 
 export interface EmailFooter {
   from?: readonly string[];
@@ -401,31 +385,6 @@ a{color:${c.link}}
 [data-ogsc] .ml-logo{background-color:#ffffff !important;padding:6px 10px !important}
 </style>
 <!--[if mso]><style>body,table,td,div,p,a,h1{font-family:'Segoe UI',Arial,sans-serif !important}</style><![endif]-->`;
-
-export const EMAIL_ACTION_MARK = '<!--email-action-->';
-export const EMAIL_ACTION_END = '<!--/email-action-->';
-
-export function emailActionHtml(label: string, url: string): string {
-  const href = safeUrl(url);
-  return `${EMAIL_ACTION_MARK}${href === null ? '' : `<p><a href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`}${EMAIL_ACTION_END}`;
-}
-
-export function emailBlocksHtml(blocks: readonly EmailBlock[]): string {
-  const c = coloursOf(null);
-  const out: string[] = [];
-  let prev: EmailBlock | undefined;
-  for (const block of blocks) {
-    const html = blockHtml(block, c);
-    if (html === '') continue;
-    out.push(`<div style="padding:${prev === undefined ? 0 : gap(prev, block)}px 0 0">${html}</div>`);
-    prev = block;
-  }
-  return out.join('\n');
-}
-
-export function emailBlocksText(blocks: readonly EmailBlock[]): string {
-  return blocks.map(blockText).filter((t) => t !== '').join('\n\n');
-}
 
 export function layoutEmail(email: LayoutEmail): LaidOutEmail {
   const c = coloursOf(email.brand.colour);

@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type pg from 'pg';
+import type { Harness } from './boot.ts';
 import type { FakeProviders } from './fakes.ts';
 import type { ObjectMakerContext } from './modules/define.ts';
 
@@ -47,4 +48,14 @@ export async function textingNumber(context: Pick<ObjectMakerContext, 'call' | '
   const id = idOf(await context.call('phone-numbers.buy', { number, name: name ?? `Number ${number}`, emergencyAddress: ADDRESS }));
   await context.call('phone-numbers.link-campaign', { id, campaignId: await campaignOf(context) });
   return { id, number };
+}
+
+export async function acmeTexts(h: Harness): Promise<void> {
+  const owner = h.as('Owner of Harbor', { subAccount: 'Acme' }).driver('rest');
+  const call: ObjectMakerContext['call'] = async (tool, input) => {
+    const made = await owner.call(tool, input);
+    if (!made.ok) throw new Error(`${tool}: ${JSON.stringify(made.error)}`);
+    return made.data as Record<string, unknown>;
+  };
+  await textingNumber({ call, fakes: h.fakes, subAccountId: null }, h.pools.migrator);
 }

@@ -10,6 +10,7 @@ import { useState, type ReactNode } from 'react';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { MediaPicker } from '../../money/media-picker.tsx';
 import { useAct } from '../../money/common.tsx';
@@ -85,6 +86,7 @@ function Builder({ collector, subAccountId }: { collector: Collector; subAccount
   const [saved, setSaved] = useState(collector);
   const [draft, setDraft] = useState<CollectorDraft>(() => draftOf(collector));
   const [dirty, setDirty] = useState(false);
+  const guard = useLeaveGuard(() => dirty);
   const [busy, setBusy] = useState(false);
   const [pane, setPane] = useState<Pane>('welcome');
   const [device, setDevice] = useState<'phone' | 'desktop'>('phone');
@@ -122,6 +124,7 @@ function Builder({ collector, subAccountId }: { collector: Collector; subAccount
   const pagePath = new URL(saved.url).pathname;
   return (
     <div className="flex h-dvh flex-col bg-surface" data-testid="collector-builder" data-collector-id={collector.id}>
+      {guard.question}
       <header className="flex h-17 shrink-0 items-center gap-3 border-b border-border px-6 max-md:px-3">
         <div className="flex flex-1">
           <BackButton subAccountId={subAccountId} />

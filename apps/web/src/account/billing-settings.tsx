@@ -32,7 +32,6 @@ import { isSingleBusiness } from '../api/session.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { latestEntry } from '../records/undo.ts';
 import { SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { CardFields, useCardStep } from './billing-card.tsx';
@@ -40,9 +39,13 @@ import { BILLING_READS, onPlan, type Billing, type BillingDetails, type BillingI
 import { useIntent } from '../shared/act.tsx';
 import { actionWords } from '../shared/actions.ts';
 import { CountryPicker } from '../shared/country-picker.tsx';
-import { Amount, AppLink, errorOf, FormDialog, Loaded, SkeletonRows } from './parts.tsx';
+import { IfMay } from '../shared/may.tsx';
+import { ConfirmDialog } from '../money/payments/list-parts.tsx';
+import { Amount, AppLink, errorOf, FormDialog, Loaded, SkeletonRows, type Money } from './parts.tsx';
+import { RunningAds, useRunningAds } from './running-ads.tsx';
 import { appPath } from './search.ts';
 import { laterLines, linesFrom } from './address-lines.ts';
+import { usePagedList } from '../shared/pages.tsx';
 
 export const BILLING_HREF = '/agency/settings/billing';
 export const CHOOSE_PLAN_HREF = `${BILLING_HREF}?plans=1`;
@@ -155,6 +158,7 @@ function BillingBody({ billing, onChoose, onCard }: { billing: Billing; onChoose
             <DetailsCard details={billing.details} />
           </div>
         </div>
+        {billing.suspended ? <ClientsChargedCard /> : null}
         {running ? <EstimateCard /> : null}
         {running ? <ActiveCard /> : null}
         <InvoicesCard />
@@ -210,7 +214,7 @@ function Standing({ billing, onChoose, onCard }: { billing: Billing; onChoose: (
         tone="warning"
         data-testid="billing-standing"
         title={t('account.billing.standing.ending', { date: date(billing.cancelAt) })}
-        action={<KeepPlanButton subscriptionId={billing.subscriptionId} />}
+        action={<KeepPlanButton />}
       />
     );
   }
@@ -233,28 +237,21 @@ function PayOpenButton({ id }: { id: string | null }) {
   );
 }
 
-function KeepPlanButton({ subscriptionId }: { subscriptionId: string | null }) {
+function KeepPlanButton() {
   const { t } = useApp();
-  const api = useApi();
-  const { undo } = useSettingsChange();
-  const toast = useToast();
+  const { change } = useSettingsChange();
   const [busy, setBusy] = useState(false);
-  if (subscriptionId === null) return null;
   const keep = async () => {
     setBusy(true);
-    try {
-      const entry = await latestEntry(api, subscriptionId, ['billing.subscription.cancel']);
-      if (entry) await undo([entry.id], BILLING_READS);
-      else toast({ message: t('account.billing.keep.none'), tone: 'danger' });
-    } catch (caught) {
-      toast({ message: errorOf(caught).message, tone: 'danger' });
-    }
+    await change({ tool: 'billing.subscription.keep', input: {}, manage: false, refresh: BILLING_READS, done: () => t('account.billing.kept') });
     setBusy(false);
   };
   return (
-    <Button size="sm" variant="secondary" onClick={() => void keep()} disabled={busy} data-testid="billing-keep">
-      {t('account.billing.keep')}
-    </Button>
+    <IfMay tool="activity-log.undo">
+      <Button size="sm" variant="secondary" onClick={() => void keep()} disabled={busy} data-testid="billing-keep">
+        {t('account.billing.keep')}
+      </Button>
+    </IfMay>
   );
 }
 
@@ -270,7 +267,7 @@ function PlanCard({ billing, onChoose }: { billing: Billing; onChoose: () => voi
       : billing.cancelAt !== null
         ? t('account.billing.plan.ends', { date: date(billing.cancelAt) })
         :
-          billing.currentPeriodEnd && (plan?.price.amountMicros ?? 0) > 0
+          billing.status !== 'ended' && billing.currentPeriodEnd && (plan?.price.amountMicros ?? 0) > 0
           ? t('account.billing.plan.renews', { date: date(billing.currentPeriodEnd) })
           : null;
   return (
@@ -336,6 +333,18 @@ function CancelDialog({ open, onClose, billing }: { open: boolean; onClose: () =
   const { change } = useSettingsChange();
   const end = billing.status === 'trialing' ? billing.trialEndsAt : billing.currentPeriodEnd;
   const date = end ? format.date(new Date(end)) : '';
+  const { session } = useSession();
+  const agency = open && !isSingleBusiness(session);
+  const found = useToolQuery('clients.list', agency ? { paused: false, limit: 200 } : null);
+  const clients = (found.data?.clients ?? []).filter((c) => !c.operatingBusiness);
+  const charged = useToolQuery('client-plans.subscriptions.list', agency ? {} : null);
+  const paying = charged.data?.subscriptions ?? [];
+  const unread = agency ? [found, charged].find((q) => q.data === undefined && q.error?.code !== 'forbidden') : undefined;
+  const interval = billing.nextInterval ?? billing.interval;
+  const quote = useToolQuery('billing.estimate.get', open && billing.plan ? { planId: billing.plan.id, interval } : null);
+  const again = quote.error ? null : quote.data;
+  const money = (m: Money) => format.micros(m.amountMicros, m.currency);
+  const names = (of: { name: string }[], more: string | null | undefined) => format.list(of.map((c) => c.name)) + (more ? ' …' : '');
   return (
     <FormDialog
       open={open}
@@ -345,6 +354,7 @@ function CancelDialog({ open, onClose, billing }: { open: boolean; onClose: () =
       description={t('account.billing.cancelDescription', { date })}
       submit={t('account.billing.cancelSubmit')}
       tone="danger"
+      disabled={unread !== undefined}
       onSubmit={async () => {
         let refused: ToolCallError | null = null;
         await change({
@@ -361,7 +371,23 @@ function CancelDialog({ open, onClose, billing }: { open: boolean; onClose: () =
         return refused;
       }}
     >
-      {() => <p className="text-body text-text-secondary">{t('account.billing.cancelKeep')}</p>}
+      {() => (
+        <div className="flex max-h-80 flex-col gap-2 overflow-y-auto text-body text-text-secondary">
+          <p>{t('account.billing.cancelKeep')}</p>
+          {unread ? <Loaded<unknown> query={unread} rows={1}>{() => null}</Loaded> : null}
+          {clients.length > 0 ? <p data-testid="billing-cancel-clients">{t('account.billing.cancelClients', { clients: names(clients, found.data?.cursor) })}</p> : null}
+          {paying.length > 0 ? <p data-testid="billing-cancel-paying">{t('account.billing.cancelPaying', { clients: names(paying, null) })}</p> : null}
+          {again ? (
+            <p data-testid="billing-cancel-return">
+              {t(again.tax.amountMicros > 0 ? 'account.billing.cancelReturnTax' : 'account.billing.cancelReturn', {
+                price: t(interval === 'year' ? 'account.billing.perYear' : 'account.billing.perMonth', { price: money(again.total) }),
+                tax: money(again.tax),
+              })}
+            </p>
+          ) : null}
+          {billing.plan?.launchPrice && billing.status !== 'trialing' ? <p>{t('account.billing.cancelFounding')}</p> : null}
+        </div>
+      )}
     </FormDialog>
   );
 }
@@ -575,6 +601,63 @@ function Line({ label, value }: { label: string; value: { amountMicros: number; 
   );
 }
 
+function ClientsChargedCard() {
+  const { t, format } = useApp();
+  const { session } = useSession();
+  const { change } = useSettingsChange();
+  const query = useToolQuery('client-plans.subscriptions.list', isSingleBusiness(session) ? null : {});
+  const charged = query.data?.subscriptions ?? [];
+  const [ending, setEnding] = useState<(typeof charged)[number] | null>(null);
+  const failed = query.data === undefined && query.error !== null && query.error.code !== 'forbidden';
+  if (charged.length === 0 && !failed) return null;
+  return (
+    <Card title={t('account.billing.clientsCharged')} data-testid="billing-clients-charged">
+      <ul className="flex flex-col divide-y divide-border px-4 pb-4">
+        {failed ? (
+          <li>
+            <Loaded query={query}>{() => null}</Loaded>
+          </li>
+        ) : null}
+        {charged.map((s) => (
+          <li key={s.id} className="flex items-center justify-between gap-3 py-2">
+            <div className="flex min-w-0 flex-col">
+              <span className="truncate text-body text-text">{s.name}</span>
+              <span className="text-small text-text-muted">
+                {s.planName}
+                {s.status === 'past-due' ? <> · {t('agency.clients.billing.past-due')}</> : s.currentPeriodEnd ? <> · {t('agency.plan.renews', { date: format.date(new Date(s.currentPeriodEnd)) })}</> : null}
+              </span>
+            </div>
+            <Button size="sm" variant="danger" className="shrink-0" onClick={() => setEnding(s)}>
+              {t('agency.plan.cancelAtOnce')}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {ending ? (
+        <ConfirmDialog
+          open
+          title={t('agency.plan.cancelNamed', { name: `${ending.planName} (${ending.name})` })}
+          confirm={t('agency.plan.cancelAtOnce')}
+          keep={t('shell.close')}
+          testId="billing-client-cancel"
+          onClose={() => setEnding(null)}
+          onConfirm={() => {
+            setEnding(null);
+            void change({
+              tool: 'client-plans.cancel',
+              input: { subAccountId: ending.subAccountId, subscriptionId: ending.id },
+              done: (d) => t(d.status === 'ended' ? 'agency.plan.ended' : 'agency.plan.cancelled'),
+              refresh: ['client-plans.subscriptions.list'],
+              undoable: false,
+              manage: false,
+            });
+          }}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
 function ActiveCard() {
   const { t, format } = useApp();
   const [all, setAll] = useState(false);
@@ -604,7 +687,7 @@ function ActiveCard() {
                       <span className="text-body text-text">{s.name}</span>
                       <span className="text-small text-text-muted">
                         {t('account.billing.active.first', {
-                          what: s.firstActivity === 'usage' ? t('account.billing.active.usage') : t(`account.billing.active.action.${s.firstActivity}` as MessageKey) || actionWords(s.firstActivity),
+                          what: s.firstActivity === 'usage' ? t('account.billing.active.usage') : t(`account.billing.active.action.${s.firstActivity}` as MessageKey) || actionWords(s.firstActivity, t),
                           when: format.dateTime(new Date(s.firstActiveAt)),
                         })}
                       </span>
@@ -629,9 +712,8 @@ const INVOICE_TONE = { open: 'warning', paid: 'success', void: 'neutral' } as co
 
 function InvoicesCard() {
   const { t, format } = useApp();
-  const [limit, setLimit] = useState(25);
   const [openId, setOpenId] = useState<string | null>(null);
-  const invoices = useToolQuery('billing.invoices.list', { limit });
+  const invoices = usePagedList('billing.invoices.list', { limit: 25 });
   return (
     <Card title={t('account.billing.invoices.title')} data-testid="billing-invoices">
       <div className="flex flex-col gap-2 px-4 pb-4">
@@ -672,11 +754,7 @@ function InvoicesCard() {
                     ))}
                   </TableBody>
                 </Table>
-                {data.cursor ? (
-                  <Button size="sm" variant="ghost" className="self-start" onClick={() => setLimit((n) => Math.min(200, n + 25))} disabled={limit >= 200}>
-                    {t('account.billing.invoices.more')}
-                  </Button>
-                ) : null}
+                {invoices.pager}
               </>
             )
           }
@@ -821,8 +899,9 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
   const current = running(billing) ? billing.plan : null;
   const [picked, setPicked] = useState<string | null>(null);
   const [newCard, setNewCard] = useState(false);
-  const plan = offers.find((p) => p.id === picked) ?? (current === null ? offers.find((p) => p.id === billing.suggestedPlanId) : undefined) ?? offers.find((p) => p.id !== current?.id) ?? null;
   const costsNothing = (p: PlanOffer) => p.price.amountMicros === 0 && p.extraMinimum === null;
+  const paying = current !== null && !costsNothing(current);
+  const plan = offers.find((p) => p.id === picked) ?? offers.find((p) => p.id === (paying ? current.id : current === null ? billing.suggestedPlanId : null)) ?? (paying ? undefined : offers.find((p) => p.id !== current?.id)) ?? null;
   const starting = current === null || (costsNothing(current) && plan !== null && !costsNothing(plan));
   const openList = useToolQuery('billing.keep-active.list', open ? {} : null);
   const openNow = openList.data?.subAccounts ?? [];
@@ -830,9 +909,10 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
   const mustChoose = limit !== null && openNow.length > limit;
   const [keep, setKeep] = useState<string[] | null>(null);
   const kept = keep ?? openNow.slice(0, limit ?? 0).map((s) => s.id);
-  const withKeep = mustChoose ? { keepActive: kept } : {};
+  const ads = useRunningAds(open && mustChoose, { within: openNow.map((s) => s.id).filter((id) => !kept.includes(id)) });
+  const withKeep = mustChoose ? { keepActive: kept, ...ads.answer } : {};
   const pastDue = billing.status === 'past_due';
-  const pastDuePaid = pastDue && plan !== null && !costsNothing(plan);
+  const pastDuePaid = pastDue && plan !== null && plan.id !== current?.id && !costsNothing(plan);
   const owingOnFree = pastDuePaid && current !== null && costsNothing(current);
   const needsCard = !owingOnFree && ((starting && plan !== null && !costsNothing(plan)) || pastDuePaid) && (newCard || billing.card === null);
   const step = useCardStep(open && needsCard);
@@ -865,20 +945,33 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
     }
   };
 
-  const note = !plan || (starting && costsNothing(plan))
-    ? null
+  const unchanged = plan !== null && plan.id === current?.id && !intervalOnly;
+  const paysNow = plan !== null && !unchanged && !costsNothing(plan) && !owingOnFree && (pastDuePaid || (starting && !trial));
+  const quote = useToolQuery('billing.estimate.get', open && paysNow ? { planId: plan.id, interval, ...withCode } : null);
+  const now = quote.error ? null : (quote.data ?? null);
+  const paidNote = (due: typeof now) => {
+    if (!due) return quote.error?.message ?? null;
+    const total = format.micros(due.total.amountMicros + (due.unpaid?.amountMicros ?? 0), due.total.currency);
+    return due.tax.amountMicros > 0 && !due.unpaid?.amountMicros
+      ? t(interval === 'year' ? 'account.billing.choose.paidTaxNoteYearly' : 'account.billing.choose.paidTaxNote', { total, tax: format.micros(due.tax.amountMicros, due.tax.currency) })
+      : t(interval === 'year' ? 'account.billing.choose.paidNoteYearly' : 'account.billing.choose.paidNote', { price: total });
+  };
+  const note = !plan || unchanged || (starting && costsNothing(plan))
+    ? plan && starting && billing.openInvoiceId ? t('account.billing.choose.unpaidNow') : null
     : intervalOnly
       ? t(interval === 'year' ? 'account.billing.choose.yearlyNext' : 'account.billing.choose.monthlyNext', { price: price(plan), date: billing.currentPeriodEnd ? format.date(new Date(billing.currentPeriodEnd)) : '' })
     : owingOnFree
       ? t('account.billing.choose.payFirstNote')
       : pastDue && costsNothing(plan)
       ? t('account.billing.choose.pastDueFreeNote')
+      : paysNow
+      ? paidNote(now)
       : starting
-      ? trial
-        ? t(interval === 'year' ? 'account.billing.choose.trialNoteYearly' : 'account.billing.choose.trialNote', { days: format.number(plan.trialDays), price: price(plan), date: format.date(new Date(Date.now() + plan.trialDays * 86_400_000)) })
-        : t(interval === 'year' ? 'account.billing.choose.paidNoteYearly' : 'account.billing.choose.paidNote', { price: price(plan) })
+      ? t(interval === 'year' ? 'account.billing.choose.trialNoteYearly' : 'account.billing.choose.trialNote', { days: format.number(plan.trialDays), price: price(plan), date: format.date(new Date(Date.now() + plan.trialDays * 86_400_000)) })
       : billing.status === 'trialing'
-        ? t('account.billing.choose.trialChangeNote', { date: billing.trialEndsAt ? format.date(new Date(billing.trialEndsAt)) : '' })
+        ? costsNothing(plan)
+          ? t('account.billing.choose.trialEndsNote')
+          : t('account.billing.choose.trialChangeNote', { date: billing.trialEndsAt ? format.date(new Date(billing.trialEndsAt)) : '' })
         : current && plan.price.amountMicros > current.price.amountMicros
           ? t('account.billing.choose.upNote')
           : t('account.billing.choose.downNote');
@@ -899,9 +992,9 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
       }}
       testId="billing-plans"
       title={starting ? (trial && plan ? t('account.billing.choose.trialTitle', { days: format.number(plan.trialDays) }) : t('account.billing.choose.title')) : t('account.billing.change')}
-      submit={!plan ? t('account.billing.choose') : starting ? (trial ? t('account.billing.choose.startTrial') : t('account.billing.choose.start', { name: plan.name })) : intervalOnly ? t(interval === 'year' ? 'account.billing.choose.billYearly' : 'account.billing.choose.billMonthly') : t('account.billing.choose.changeTo', { name: plan.name })}
-      disabled={!plan || (plan.id === current?.id && !intervalOnly) || owingOnFree || (needsCard && (!step.fieldsUrl || step.check !== null)) || (mustChoose && limit !== null && kept.length > limit)}
-      fields={['planId', 'paymentMethodToken', 'keepActive', 'interval']}
+      submit={!plan || unchanged ? t('account.billing.choose') : starting ? (trial ? t('account.billing.choose.startTrial') : t('account.billing.choose.start', { name: plan.name })) : intervalOnly ? t(interval === 'year' ? 'account.billing.choose.billYearly' : 'account.billing.choose.billMonthly') : t('account.billing.choose.changeTo', { name: plan.name })}
+      disabled={!plan || unchanged || owingOnFree || (paysNow && (!now || quote.refreshing)) || (needsCard && (!step.fieldsUrl || step.check !== null)) || (mustChoose && limit !== null && kept.length > limit) || ads.loading}
+      fields={['planId', 'paymentMethodToken', 'keepActive', 'runningAds', 'interval']}
       onSubmit={async () => {
         if (!plan) return null;
         try {
@@ -926,6 +1019,7 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
         } catch (caught) {
           const failed = errorOf(caught);
           intent.after(failed);
+          ads.refresh();
           return failed;
         }
       }}
@@ -1021,6 +1115,8 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
               </ul>
               <p className="text-small text-text-muted">{t('account.billing.keep.count', { chosen: format.number(kept.length), count: format.number(limit) })}</p>
               {error?.fieldMessage('keepActive') ? <p className="text-small text-danger">{error.fieldMessage('keepActive')}</p> : null}
+              <RunningAds ads={ads} named />
+              {error?.fieldMessage('runningAds') ? <p className="text-small text-danger">{error.fieldMessage('runningAds')}</p> : null}
             </div>
           ) : null}
           {codeOpen ? (
@@ -1067,6 +1163,14 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
                 </Button>
               </div>
             ) : null
+          ) : null}
+          {plan && paysNow && now && (now.credit.amountMicros > 0 || (now.unpaid?.amountMicros ?? 0) > 0) ? (
+            <dl className="flex flex-col gap-1 text-body" data-testid="billing-plan-credit">
+              <Line label={t('account.billing.estimate.plan', { name: plan.name })} value={now.planPrice} />
+              {now.credit.amountMicros > 0 ? <Line label={t('account.billing.estimate.credit')} value={{ ...now.credit, amountMicros: -now.credit.amountMicros }} /> : null}
+              <Line label={t('account.billing.estimate.tax')} value={now.tax} />
+              {now.unpaid && now.unpaid.amountMicros > 0 ? <Line label={t('account.billing.choose.unpaid')} value={now.unpaid} /> : null}
+            </dl>
           ) : null}
           {note ? <p className="text-small text-text-muted" data-testid="billing-plan-note">{note}</p> : null}
         </>

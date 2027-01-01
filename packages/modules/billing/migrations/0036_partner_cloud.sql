@@ -1,10 +1,7 @@
 -- Copyright (c) 2026 Hachly Limited and contributors
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
--- contract: none. Additive tables for optional public partner link sharing.
 
--- Each installation holds only its own side of a connection. Neither side
--- stores the other Account's ID, user details, commissions or credentials.
 CREATE TABLE partners.cloud_requests (
   account_id uuid PRIMARY KEY REFERENCES public.accounts,
   id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),

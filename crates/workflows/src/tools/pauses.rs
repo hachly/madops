@@ -24,7 +24,8 @@ use serde_json::{Map, Value, json};
 
 use crate::js::Obj;
 use crate::pause_history::PauseCause;
-use crate::schemas::{id, instant, time_zone};
+use madops_base::shared::wall_clock::time_zone;
+use crate::schemas::{id, instant};
 use crate::store::{Change, Scope, db_of, find_workflow, save_workflow, scope_of};
 use crate::timed::{ZONE_READ, timed_now};
 use crate::tools::common::{MODULE, workflow_tool};

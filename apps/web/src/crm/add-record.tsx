@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Checkbox, Dialog, DialogContent, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
+import { Button, Dialog, DialogContent, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { Link, useNavigate, useRouter } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useApi, useNamedToolQuery, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { kindWord } from '../records/kinds.ts';
+import { askedFields, givenFields, lacks, NewField, useNewFiles } from '../records/new-fields.tsx';
 import { useNamedChange } from '../records/page/side-cards.tsx';
 import type { RecordKindConfig, RecordRow } from '../records/types.ts';
 import { choiceText } from '../records/values.tsx';
@@ -16,28 +17,11 @@ import { CreateFooter } from '../shared/create-dialog.tsx';
 import { PersonPicker } from '../shared/people.tsx';
 import { TagsPicker } from '../shared/tag-picker.tsx';
 
-interface Question {
-  path: string;
-  key: string;
-  label: string;
-  type: string;
-  custom: boolean;
-  required: boolean;
-  options: { value: string; label: string }[];
-}
+const STANDARD = new Set(['text', 'email', 'phone', 'date', 'choice']);
 
-const ASKABLE = new Set(['text', 'long-text', 'number', 'date', 'checkbox', 'single-choice', 'phone', 'email', 'link']);
-const STANDARD = new Set(['text', 'long-text', 'email', 'phone', 'date', 'choice']);
-
-function toValue(question: Question, raw: string | boolean): unknown {
-  if (question.type === 'checkbox') return raw === true;
-  if (question.type === 'number') return Number(raw);
-  return typeof raw === 'string' ? raw.trim() : raw;
-}
-
-function LookAlikes({ kind, subAccountId, values, onOpen, onPick }: { kind: RecordKindConfig; subAccountId: string; values: Record<string, string | boolean>; onOpen: () => void; onPick: AddRecordDialogProps['onPick'] }) {
+function LookAlikes({ kind, subAccountId, values, onOpen, onPick }: { kind: RecordKindConfig; subAccountId: string; values: Record<string, string>; onOpen: () => void; onPick: AddRecordDialogProps['onPick'] }) {
   const { t } = useApp();
-  const text = (key: string) => (typeof values[key] === 'string' ? values[key].trim() : '');
+  const text = (key: string) => values[key]?.trim() ?? '';
   const conditions = [
     ...(text('name').length >= 3 ? [{ field: 'name', op: 'contains', value: text('name') }] : []),
     ...(['domain', 'email', 'phone'] as const).filter((key) => kind.standardFields.some((f) => f.key === key) && text(key).length >= 5).map((key) => ({ field: key, op: 'is', value: text(key) })),
@@ -91,7 +75,9 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, onPick, onU
   const navigate = useNavigate();
   const router = useRouter();
   const fieldsQuery = useToolQuery('custom-fields.list', open ? { kind: kind.kind } : null);
-  const [values, setValues] = useState<Record<string, string | boolean>>({});
+  const uploadFiles = useNewFiles();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<Record<string, unknown>>({});
   const [ownerId, setOwnerId] = useState<string | null>(null);
   const [tags, setTags] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -100,44 +86,25 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, onPick, onU
   const [round, setRound] = useState(0);
 
   useEffect(() => {
-    if (!open) return;
     setValues({});
+    setTyped({});
     setOwnerId(null);
     setTags([]);
     setErrors({});
     setGeneral(null);
   }, [open]);
 
-  const questions = useMemo<Question[]>(() => {
-    const standard = kind.standardFields
-      .filter((f) => f.editable && STANDARD.has(f.type))
-      .map((f) => ({
-        path: f.key,
-        key: f.key,
-        label: t(f.label),
-        type: f.type,
-        custom: false,
-        required: kind.identifiedBy === undefined && kind.searchFields[0] === f.key,
-        options: (f.options ?? []).map((o) => ({ value: o.value, label: choiceText(t, o.label) })),
-      }));
-    const custom = (fieldsQuery.data?.fields ?? [])
-      .filter((f) => ASKABLE.has(f.type) && (allCustom || f.required))
-      .map((f) => ({ path: `fields.${f.key}`, key: f.key, label: f.name, type: f.type, custom: true, required: f.required, options: f.options.map((o) => ({ value: o, label: o })) }));
-    return [...standard, ...custom];
-  }, [kind, fieldsQuery.data, allCustom, t]);
-
-  const filled = (path: string) => String(values[path] ?? '').trim() !== '';
-  const missing = questions.some((q) => q.required && q.type !== 'checkbox' && !filled(q.path)) || (kind.identifiedBy !== undefined && !kind.identifiedBy.some(filled));
+  const standard = useMemo(() => kind.standardFields.filter((f) => f.editable && STANDARD.has(f.type)), [kind]);
+  const asked = askedFields(fieldsQuery.data?.fields ?? [], typed, allCustom);
+  const needed = (key: string) => kind.identifiedBy === undefined && kind.nameField === key;
+  const labelled = (label: string, required: boolean) => (required ? t('crm.add.requiredLabel', { label }) : label);
+  const filled = (key: string) => (values[key] ?? '').trim() !== '';
+  const missing = standard.some((f) => needed(f.key) && !filled(f.key)) || asked.some((f) => lacks(f, typed)) || (kind.identifiedBy !== undefined && !kind.identifiedBy.some(filled));
 
   const save = async (another = false) => {
     const input: Record<string, unknown> = { ...kind.scope };
-    const fields: Record<string, unknown> = {};
-    for (const q of questions) {
-      const raw = values[q.path];
-      if (raw === undefined || raw === '') continue;
-      if (q.custom) fields[q.key] = toValue(q, raw);
-      else input[q.key] = toValue(q, raw);
-    }
+    for (const f of standard) if (filled(f.key)) input[f.key] = values[f.key]?.trim();
+    const { fields, files } = givenFields(asked, typed);
     if (Object.keys(fields).length || allCustom) input['fields'] = fields;
     if (ownerId) input['ownerId'] = ownerId;
     if (tags.length) input['tags'] = tags;
@@ -158,17 +125,22 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, onPick, onU
         api.cache.invalidate(kind.tools.list);
       },
       onError: (error: ToolCallError) => {
-        const named = error.fieldMessages();
-        if (Object.keys(named).length) setErrors(named);
-        else setGeneral(error.message);
+        const said = error.under([...standard.map((f) => f.key), ...asked.map((f) => `fields.${f.key}`), 'ownerId', 'tags']);
+        setErrors(said.errors);
+        setGeneral(said.rest);
         return true;
       },
     });
+    if (added) {
+      await uploadFiles(added.id, files);
+      if (files.length) api.cache.invalidate(kind.tools.get, kind.tools.list);
+    }
     setBusy(false);
     if (added) {
       made = added.id;
       if (another) {
         setValues({});
+        setTyped({});
         setOwnerId(null);
         setTags([]);
         setRound((n) => n + 1);
@@ -194,46 +166,52 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, onPick, onU
         >
           {general ? <Notice tone="danger" title={t('crm.add.refused')} description={general} /> : null}
           {kind.tools.duplicates ? <LookAlikes kind={kind} subAccountId={subAccountId} values={values} onOpen={onClose} onPick={onPick} /> : null}
-          {questions.map((q, index) => {
-            const id = `add-${q.key}`;
-            const value = values[q.path];
-            const set = (next: string | boolean) => setValues((v) => ({ ...v, [q.path]: next }));
+          {standard.map((f, index) => {
+            const id = `add-${f.key}`;
+            const label = t(f.label);
+            const set = (next: string) => setValues((v) => ({ ...v, [f.key]: next }));
             return (
-              <FieldRow key={q.path} label={q.required ? t('crm.add.requiredLabel', { label: q.label }) : q.label} htmlFor={id} error={errors[q.path]}>
-                {q.type === 'choice' || q.type === 'single-choice' ? (
-                  <Select value={typeof value === 'string' ? value : ''} onValueChange={set}>
-                    <SelectTrigger id={id} aria-label={q.label}>
+              <FieldRow key={f.key} label={labelled(label, needed(f.key))} htmlFor={id} error={errors[f.key]}>
+                {f.type === 'choice' ? (
+                  <Select value={values[f.key] ?? ''} onValueChange={set}>
+                    <SelectTrigger id={id} aria-label={label}>
                       <SelectValue placeholder={t('crm.add.choose')} />
                     </SelectTrigger>
                     <SelectContent>
-                      {q.options.map((o) => (
+                      {(f.options ?? []).map((o) => (
                         <SelectItem key={o.value} value={o.value}>
-                          {o.label}
+                          {choiceText(t, o.label)}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                ) : q.type === 'checkbox' ? (
-                  <span className="flex min-h-control items-center">
-                    <Checkbox id={id} checked={value === true} onCheckedChange={(next) => set(next === true)} />
-                  </span>
-                ) : q.type === 'long-text' ? (
-                  <Textarea id={id} value={typeof value === 'string' ? value : ''} onChange={(e) => set(e.target.value)} />
                 ) : (
                   <Input
                     key={index === 0 ? round : undefined}
                     id={id}
                     autoFocus={index === 0}
-                    type={q.type === 'email' ? 'email' : q.type === 'phone' ? 'tel' : q.type === 'date' ? 'date' : q.type === 'number' ? 'number' : 'text'}
-                    value={typeof value === 'string' ? value : ''}
+                    type={f.type === 'email' ? 'email' : f.type === 'phone' ? 'tel' : f.type === 'date' ? 'date' : 'text'}
+                    value={values[f.key] ?? ''}
                     onChange={(e) => set(e.target.value)}
-                    aria-invalid={errors[q.path] ? true : undefined}
-                    data-testid={`add-${q.key}`}
+                    aria-invalid={errors[f.key] ? true : undefined}
+                    data-testid={`add-${f.key}`}
                   />
                 )}
               </FieldRow>
             );
           })}
+          {asked.map((field, index) => (
+            <NewField
+              key={`${field.id} ${String(round)}`}
+              field={field}
+              typed={typed}
+              id={`add-${field.key}`}
+              label={labelled(field.name, field.required)}
+              error={errors[`fields.${field.key}`]}
+              autoFocus={index === 0 && standard.length === 0}
+              onChange={(next) => setTyped((now) => ({ ...now, [field.key]: next }))}
+            />
+          ))}
           {kind.hasOwner === false ? null : (
             <FieldRow label={t('records.field.owner')} htmlFor="add-owner" error={errors['ownerId']}>
               <PersonPicker id="add-owner" label={t('records.field.owner')} value={ownerId} onChange={setOwnerId} clearable />

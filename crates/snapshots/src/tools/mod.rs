@@ -10,6 +10,7 @@ use madops_base::tool::{Permission, RoleAction, Tool};
 use serde_json::Value;
 
 use crate::define::MODULE;
+pub use madops_base::json::str_of;
 
 pub fn all() -> Vec<Tool> {
     let mut tools = snapshots::tools();
@@ -20,10 +21,6 @@ pub fn all() -> Vec<Tool> {
 
 pub fn permission(action: RoleAction) -> Permission {
     Permission { module: MODULE, action }
-}
-
-pub fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 pub fn int_of(input: &Value, key: &str) -> Option<i64> {

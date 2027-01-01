@@ -11,7 +11,7 @@ use madops_base::record::{
     AGENT_BULK_LIMIT, AGENT_PRINCIPALS, EXAMPLE_ID, FILTER, FOLLOWERS_OUT, ID, OWNER_OUT, PRINCIPAL_REF, PURPOSE, RECORD_ID, RECORD_KIND, TAG, USER_ID, db_of, find_records,
     follow_on_records, json_param, not_found, place_of, record_tool, rows, text,
 };
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -88,6 +88,7 @@ fn bulk_job() -> Schema {
         ("finishedAt", z::bounded_instant().nullable().optional()),
         ("waitingFor", z::object([("kind", z::enumeration(&["schedule", "batch", "wallet", "cap", "approval", "paused"])), ("detail", z::string())]).nullable().optional()),
         ("replied", z::number().int().optional()),
+        ("underWay", z::number().int().optional().describe("How many of a send's done messages are still to go out.")),
         ("source", z::object([("module", z::string()), ("id", ID.clone())]).nullable().optional()),
     ])
 }
@@ -215,11 +216,12 @@ pub fn tools() -> Vec<Tool> {
     let bulk = record_tool(Tool {
         name: "opportunities.bulk.start",
         title: "Change many Opportunities at once",
-        description: "Use this to tag, untag, set one field on or delete many Opportunities (chosen by id, matching a filter, or a smart list) in a background job, as records.bulk.start does for this kind alone. Follow it with opportunities.bulk.get; undo a change through its Activity log entry.",
+        description: "Use this to tag, untag, set one field on or delete many Opportunities (chosen by id, matching a filter, or a smart list) in a background job, as records.bulk.start does for this kind alone. A caller with a list of tools also needs the one that does the same to one Opportunity, such as opportunities.delete. Follow it with opportunities.bulk.get, which with results names the Activity log entries that undo it.",
         input: kind_bulk_input(),
         output: bulk_job(),
         tables: vec!["bulk_jobs", "bulk_job_items", "asked_selections"],
         action_class: ActionClass::Compensatable,
+        takes_away: TakesAway::when(|input| input["action"]["type"] == "delete"),
         permission: right(RoleAction::Edit),
         includes: vec!["records.bulk.start"],
         sensitive: Some(Sensitivity {
@@ -251,9 +253,9 @@ pub fn tools() -> Vec<Tool> {
     let get = record_tool(Tool {
         name: "opportunities.bulk.get",
         title: "Read a bulk change of Opportunities",
-        description: "A bulk job on Opportunities: its status and counts, and with results each one's outcome. A job on another kind answers not found.",
+        description: "A bulk job on Opportunities: its status and counts, and with results each one's outcome and the job's own Activity log entries (entryIds, newest first): undo each, in that order, with opportunities.undo to take the whole job back. A job on another kind answers not found.",
         input: z::object([("id", ID.clone()), ("results", z::query_boolean().optional())]),
-        output: bulk_job().extend([("results", z::array(bulk_result()).optional())]),
+        output: bulk_job().extend([("results", z::array(bulk_result()).optional()), ("entryIds", z::array(ID.clone()).optional())]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: right(RoleAction::View),
@@ -270,6 +272,7 @@ pub fn tools() -> Vec<Tool> {
         output: bulk_job(),
         tables: vec!["bulk_jobs"],
         action_class: ActionClass::Compensatable,
+        takes_away: TakesAway::Yes,
         permission: right(RoleAction::Edit),
         includes: vec!["records.bulk.get", "records.bulk.cancel"],
         examples: vec![json!({ "id": EXAMPLE_ID })],

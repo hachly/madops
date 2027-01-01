@@ -11,9 +11,10 @@ use madops_base::context::{Ctx, OutsideAgain, OutsideOptions};
 use madops_base::error::{Error, ToolError};
 use madops_base::json::iso_ms;
 use madops_base::js::date_parse;
-use madops_base::record::invalid;
+use madops_base::record::{RecordInfo, db_of, find_records, invalid, place_of, spoken_names};
 use madops_base::seams::Seams;
 use madops_base::seams::pages::{RenderError, TranscriptDay, TranscriptEntry, TranscriptJob, TranscriptOptions, TranscriptQuote, TranscriptSection, printable, render_transcript};
+use madops_base::shared::HIDDEN_ADDRESS;
 use madops_base::shared::js::{slice, to_lower, trim};
 use madops_base::shared::wall_clock::{is_time_zone, offset_at};
 use madops_base::tenant::PrincipalKind;
@@ -21,12 +22,15 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::calls::call_tool;
+use madops_base::js::truthy_at as truthy;
+use madops_base::json::str_of as text_of;
+use madops_base::json::strings_of;
 
 const MISSING: &str = "\u{fffd}";
 
 pub const EXPORT_MAX_PAGES: u32 = 2000;
 
-fn channel_word(channel: &str) -> Option<&'static str> {
+pub fn channel_word(channel: &str) -> Option<&'static str> {
     Some(match channel {
         "sms" => "SMS",
         "mms" => "MMS",
@@ -55,7 +59,7 @@ fn not_gone(status: &str) -> Option<&'static str> {
     })
 }
 
-const ACTIVITY: [(&str, &str); 7] = [
+const ACTIVITY: [(&str, &str); 8] = [
     ("appointment", "Appointment"),
     ("payment", "Payment"),
     ("document", "Document"),
@@ -63,6 +67,7 @@ const ACTIVITY: [(&str, &str); 7] = [
     ("note", "Note"),
     ("review", "Review"),
     ("review-request", "Review request"),
+    ("form", "Form"),
 ];
 const ACTIVITY_MAX: usize = 2000;
 
@@ -77,10 +82,14 @@ async fn read_data(ctx: &Ctx, tool: &str, input: Value) -> Result<Option<Value>,
     Ok(result.data().cloned())
 }
 
-async fn activity_of(ctx: &Ctx, contact_id: &str, from: Option<&str>, to: Option<&str>) -> Result<Vec<Activity>, Error> {
+async fn name_alone(ctx: &Ctx, contact_id: &str) -> Result<Option<String>, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let found: Vec<RecordInfo> = find_records(db_of(ctx)?, &place, &[contact_id.to_owned()], false).await?.into_values().collect();
+    Ok(spoken_names(ctx, &place, &found).await?.remove(contact_id))
+}
+
+async fn activity_of(ctx: &Ctx, contact_id: &str, start: Option<i64>, end: Option<i64>) -> Result<Vec<Activity>, Error> {
     let mut out = Vec::new();
-    let start = from.and_then(|f| date_parse(&format!("{f}T00:00:00Z")));
-    let end = to.and_then(|t| date_parse(&format!("{t}T00:00:00Z")).map(|d| d + 86_400_000));
     let mut cursor: Option<String> = None;
     loop {
         let mut ask = json!({ "recordId": contact_id, "types": ACTIVITY.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "limit": 100 });
@@ -139,6 +148,18 @@ fn duration(seconds: f64) -> String {
     if m == 0.0 { format!("{} s", n(s)) } else { format!("{} min {} s", n(m), n(s)) }
 }
 
+pub fn call_words(call: &Value) -> String {
+    let said = |key: &str| text_of(call, key).filter(|t| !t.is_empty()).map(str::to_owned);
+    let parts = [
+        Some(format!("{} call", if text_of(call, "direction") == Some("inbound") { "Incoming" } else { "Outgoing" })),
+        said("result").map(|r| r.replace('-', " ")),
+        call.get("durationSeconds").and_then(Value::as_f64).filter(|s| *s != 0.0 || text_of(call, "result") == Some("answered")).map(duration),
+        said("outcome"),
+        if truthy(call.get("byAiAgent")) { said("aiAgentName").or_else(|| Some("AI agent".to_owned())) } else { None },
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+}
+
 fn recording(state: &str) -> Option<&'static str> {
     match state {
         "kept" => Some("Recorded"),
@@ -192,6 +213,7 @@ pub struct ExportInput {
     pub conversations: Vec<ExportedConversation>,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub within: (Option<i64>, Option<i64>),
     pub now: i64,
     pub owner: String,
 }
@@ -213,18 +235,6 @@ impl Notes<'_> {
         }
         Ok(text.to_owned())
     }
-}
-
-fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn strings_of(value: &Value, key: &str) -> Vec<String> {
-    value.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(madops_base::js::truthy)
 }
 
 struct Users<'a> {
@@ -256,11 +266,11 @@ async fn entry_of(m: &Value, contact_name: &str, business: Option<&str>, users: 
     } else if author_kind == Some("workflow") || author_kind == Some("workflow-ai-step") {
         "Workflow".to_owned()
     } else if author_kind == Some("live-ai-agent") {
-        "AI agent".to_owned()
+        text_of(m, "aiAgentName").map_or_else(|| "AI agent".to_owned(), |name| format!("{name} (AI)"))
     } else {
         business.unwrap_or("Team").to_owned()
     };
-    if truthy(m.get("writtenByAi")) && !who.starts_with("AI") {
+    if truthy(m.get("writtenByAi")) && !who.starts_with("AI") && !who.ends_with("(AI)") {
         who = format!("{who} (AI)");
     }
     let channel = channel_word(text_of(m, "channel").unwrap_or_default()).unwrap_or("App channel");
@@ -275,13 +285,13 @@ async fn entry_of(m: &Value, contact_name: &str, business: Option<&str>, users: 
     } else {
         " \u{b7} Sent"
     };
-    let body = text_of(m, "body").unwrap_or_default();
+    let body = crate::tools::inbox::words_and_link(m);
     let mut entry = TranscriptEntry {
         who,
         meta: format!("{}{shown_direction} \u{b7} {time}", if kind == "voicemail" { "Voicemail" } else { channel }),
         details: None,
         subject: None,
-        text: notes.note(body)?,
+        text: notes.note(&body)?,
         quote: None,
         flag: None,
         files: None,
@@ -304,14 +314,7 @@ async fn entry_of(m: &Value, contact_name: &str, business: Option<&str>, users: 
         }
     }
     if let Some(c) = m.get("call").filter(|c| truthy(Some(c))) {
-        let seconds = c.get("durationSeconds").and_then(Value::as_f64).filter(|s| *s != 0.0);
-        let parts = [
-            Some(format!("{} call", if text_of(c, "direction") == Some("inbound") { "Incoming" } else { "Outgoing" })),
-            text_of(c, "result").filter(|r| !r.is_empty()).map(str::to_owned),
-            seconds.map(duration),
-            text_of(c, "outcome").filter(|o| !o.is_empty()).map(str::to_owned),
-        ];
-        entry.text = parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        entry.text = call_words(c);
         let said_recording = if truthy(c.get("noVoicemail")) { None } else { recording(text_of(c, "recordingState").unwrap_or_default()) };
         if let Some(r) = said_recording {
             details.push(r.to_owned());
@@ -321,7 +324,7 @@ async fn entry_of(m: &Value, contact_name: &str, business: Option<&str>, users: 
         }
         let said = trim(match c.get("transcript") {
             Some(Value::String(t)) => t,
-            _ => body,
+            _ => &body,
         })
         .to_owned();
         if !said.is_empty() {
@@ -400,12 +403,14 @@ pub async fn export_pdf(ctx: &Ctx, seams: &Seams, input: ExportInput) -> Result<
             email
         } else if let Some(phone) = truthy_text("phone") {
             phone
-        } else if let Some(from) = conversation.messages.iter().find(|m| text_of(m, "direction") == Some("inbound") && text_of(m, "from").is_some_and(|f| !f.is_empty())).and_then(|m| text_of(m, "from")) {
+        } else if let Some(name) = name_alone(ctx, &conversation.contact_id).await? {
+            notes.note(&name)?
+        } else if let Some(from) = conversation.messages.iter().find(|m| text_of(m, "direction") == Some("inbound") && text_of(m, "from").is_some_and(|f| !f.is_empty() && f != HIDDEN_ADDRESS)).and_then(|m| text_of(m, "from")) {
             from.to_owned()
         } else {
             "Contact".to_owned()
         };
-        let activity = activity_of(ctx, &conversation.contact_id, input.from.as_deref(), input.to.as_deref()).await?;
+        let activity = activity_of(ctx, &conversation.contact_id, input.within.0, input.within.1).await?;
         enum Item<'a> {
             Message(&'a Value),
             Activity(&'a Activity),

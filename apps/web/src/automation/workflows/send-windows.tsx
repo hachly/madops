@@ -26,6 +26,10 @@ export function purposeName(purpose: string, t: ReturnType<typeof useApp>['t']):
   return t('automation.sendWindows.informational', { name });
 }
 
+export function typeName(type: string, t: ReturnType<typeof useApp>['t']): string {
+  return type === 'marketing' ? t('automation.type.marketing') : purposeName(type, t);
+}
+
 export function SendWindowsSection() {
   const { t } = useApp();
   const api = useApi();

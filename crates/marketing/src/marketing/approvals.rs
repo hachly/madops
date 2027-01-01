@@ -11,25 +11,29 @@ use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::kit::{NewPublicToken, add_public_token};
 use madops_base::record::access::{user_access, user_in_sub_account};
 use madops_base::record::schemas::ID;
-use madops_base::record::{EXAMPLE_ID, Place, db_of, forbidden, invalid, not_found, place_of, record_tool};
+use madops_base::record::{EXAMPLE_ID, Place, db_of, forbidden, invalid, may_do, not_found, place_of, place_zone, record_tool};
 use madops_base::secrets::{PutSecret, secrets};
-use madops_base::seams::engine::{DueEvent, due_event, scheduled_by, take_due};
+use madops_base::seams::engine::{DispatchSender, DueEvent, due_event, scheduled_by, take_due};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
 use madops_base::z;
+use madops_base::shared::wall_clock::date_of;
 use serde_json::{Map, Value, json};
 
+use crate::marketing::ads::asked_change::{ad_to_approve, ad_to_approve_schema, counted, drop_changes};
+use crate::marketing::ads::common::ad_row;
 use crate::marketing::approval_state::{
-    APPROVAL, ask_as, campaign_words, file_request, kind_words, last_decided, link_out, links_of, locked_campaign_series, overdue_attention, review_link, sends_same, series_followers, series_request,
-    share_review_attention, tell_approvers, waiting_request, watch_approval,
+    APPROVAL, ask_as, by_version, campaign_words, file_request, kind_words, last_decided, link_out, links_of, locked_campaign_series, overdue_attention, page_kind, review_link, sends_same, series_followers, series_request,
+    share_review_attention, tell_approvers, waiting_request,
 };
 use crate::marketing::calendar::item_out;
 use crate::marketing::common::{CAMPAIGN, MARKETING, SCHEDULE_TOOL, SocialNets, accounts_here, approval_state, campaign_status, check_post, content_of, instant, kept_sender, live_campaign, networks_of, stored_media, version_for};
-use crate::marketing::email_campaigns::{TEMPLATE_RENDER, email_content_of, jobs_of, read};
-use crate::marketing::email_sends::{unschedule, version_of};
-use crate::marketing::posts::{hold_targets, queue_post};
+use crate::marketing::email_campaigns::{TEMPLATE_RENDER, email_shown, jobs_of, unsent_again};
+use crate::marketing::email_sends::unschedule;
+use crate::marketing::dispatch::change_post;
 use crate::marketing::post_values::{filled_post, filled_problems};
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, log_change, number, obj, principal_of, row_of, same_stored, sha256_hex, str_list, text};
+use madops_base::record::place_params;
 
 pub static REVIEW_LINK: ObjectKind = ObjectKind::new(
     "campaign-review-link",
@@ -40,6 +44,7 @@ pub static REVIEW_LINK: ObjectKind = ObjectKind::new(
 
 pub const LINK_TOKEN: &str = "marketing.campaign-review";
 const LINK_SECRET: &str = "marketing.review-link";
+const EMAIL_SCHEDULE: &str = "email-campaigns.schedule";
 const LINK_DAYS: i64 = 7;
 const EXPIRED_GRACE_DAYS: i64 = 30;
 const DAY: i64 = 86_400_000;
@@ -47,10 +52,6 @@ const NOT_GONE: [&str; 4] = ["draft", "scheduled", "waiting-approval", "failed"]
 
 fn normal_email(email: &str) -> String {
     madops_base::z::js_trim(email).to_lowercase()
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 fn or_null(v: &Value) -> Value {
@@ -92,22 +93,23 @@ async fn link_url(ctx: &Ctx, token: &str) -> Result<String, Error> {
 }
 
 fn link_shows_version(link: &Row, campaign: &Row, request: Option<&Row>) -> bool {
-    if field(campaign, "type").as_str() != Some("social") {
+    if !by_version(campaign) {
         return true;
     }
+    let email = field(campaign, "type").as_str() == Some("email");
     if let Some(request) = request
         && madops_base::js::truthy(field(request, "client_review_email"))
     {
         return field(link, "approval_request_id").as_str() == Some(id_of(request).as_str())
             && field(link, "email") == field(request, "client_review_email")
-            && field(link, "content_version") == field(campaign, "content_version");
+            && (email || field(link, "content_version") == field(campaign, "content_version"));
     }
     if let Some(request) = request
         && field(link, "approval_request_id").as_str() == Some(id_of(request).as_str())
     {
         return true;
     }
-    if !field(link, "content_version").is_null() && field(link, "content_version") != field(campaign, "content_version") {
+    if !email && !field(link, "content_version").is_null() && field(link, "content_version") != field(campaign, "content_version") {
         return false;
     }
     let request_id = match request {
@@ -115,6 +117,10 @@ fn link_shows_version(link: &Row, campaign: &Row, request: Option<&Row>) -> bool
         None => field(campaign, "approved_request_id").clone(),
     };
     !madops_base::js::truthy(&request_id) || field(link, "approval_request_id").is_null() || &request_id == field(link, "approval_request_id")
+}
+
+fn link_outdated() -> ToolError {
+    invalid("contentVersion", "This changed after the review link was sent. A new link shows it as it is now.")
 }
 
 async fn request_for_sharing(db: &Db, place: &Place, campaign: &Row) -> Result<Option<Row>, Error> {
@@ -133,21 +139,21 @@ async fn link_by_token(db: &Db, place: &Place, token: &str, lock: bool) -> Resul
     Ok(row.filter(|r| field(r, "status").as_str() == Some("active")))
 }
 
-fn expired_link(row: &Row, now: i64) -> Option<Error> {
+async fn refuse_expired(db: &Db, place: &Place, row: &Row, now: i64) -> Result<(), Error> {
     let end = field(row, "expires_at").as_str().and_then(madops_base::js::date_parse);
-    if end.is_some_and(|end| end > now) {
-        return None;
+    let Some(end) = end else { return Err(Error::other("Invalid time value")) };
+    if end > now {
+        return Ok(());
     }
-    match end {
-        Some(end) => {
-            let day: String = madops_base::json::iso_ms(end).chars().take(10).collect();
-            Some(forbidden(format!("This review link expired on {day}. Ask whoever sent it for a new one."), None).into())
-        }
-        None => Some(Error::other("Invalid time value")),
-    }
+    let day = date_of(end, &place_zone(db, place).await?).into_string();
+    Err(forbidden(format!("This review link expired on {day}. Ask whoever sent it for a new one."), None).into())
 }
 
-async fn approvers_ok(db: &Db, place: &Place, ids: &[String]) -> Result<Vec<String>, Error> {
+fn release_right(campaign: &Row) -> RoleAction {
+    if field(campaign, "type").as_str() == Some("email") { RoleAction::Send } else { RoleAction::Publish }
+}
+
+async fn approvers_ok(ctx: &Ctx, db: &Db, place: &Place, campaign: &Row, ids: &[String]) -> Result<Vec<String>, Error> {
     let mut unique: Vec<String> = Vec::new();
     for id in ids {
         if !unique.contains(id) {
@@ -155,11 +161,17 @@ async fn approvers_ok(db: &Db, place: &Place, ids: &[String]) -> Result<Vec<Stri
         }
     }
     for (i, id) in ids.iter().enumerate() {
+        if ctx.tenant.principal.kind == PrincipalKind::User && ctx.tenant.principal.id == *id {
+            return Err(invalid(&format!("approverIds.{i}"), "Choose someone else: you cannot approve what you send for approval yourself.").into());
+        }
         let user = user_in_sub_account(db, place, id).await?;
         let access = if user.ok { user_access(db, place, id).await? } else { None };
         let Some(access) = access else { return Err(invalid(&format!("approverIds.{i}"), "There is no such User in this Sub-account.").into()) };
         if !access.may(MARKETING, RoleAction::View) {
             return Err(invalid(&format!("approverIds.{i}"), format!("{} cannot see this Campaign: their Role has no view in Marketing, so they cannot approve it.", user.name)).into());
+        }
+        if !access.may(MARKETING, release_right(campaign)) {
+            return Err(invalid(&format!("approverIds.{i}"), format!("{} cannot approve this {}: their Role may not {} one.", user.name, kind_words(campaign), release_right(campaign).as_str())).into());
         }
     }
     Ok(unique)
@@ -168,6 +180,9 @@ async fn approvers_ok(db: &Db, place: &Place, ids: &[String]) -> Result<Vec<Stri
 async fn approvable(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, campaign: &Row) -> Result<(), Error> {
     if field(campaign, "outside").as_bool() == Some(true) {
         return Err(invalid("id", "Posts made directly on the network went out already; there is nothing to approve.").into());
+    }
+    if matches!(field(campaign, "type").as_str(), Some("ad" | "email")) && field(campaign, "approval").as_str() == Some("requested") {
+        return Ok(());
     }
     if !NOT_GONE.contains(&madops_base::z::value_string(field(campaign, "status")).as_str()) {
         return Err(invalid("id", "This Campaign went out already; there is nothing to approve.").into());
@@ -190,29 +205,29 @@ async fn approvable(ctx: &Ctx, db: &Db, place: &Place, nets: &SocialNets, campai
     Ok(())
 }
 
-async fn mark_requested(ctx: &Ctx, db: &Db, place: &Place, campaign: &Row) -> Result<Row, Error> {
+pub async fn mark_requested(ctx: &Ctx, db: &Db, place: &Place, campaign: &Row) -> Result<Row, Error> {
     let mut values = obj(vec![("approval", json!("requested")), ("approval_comment", Value::Null)]);
     let status = field(campaign, "status").as_str() == Some("scheduled");
-    if field(campaign, "type").as_str() == Some("email") && !jobs_of(campaign).is_empty() {
-        unschedule(ctx, db, place, campaign).await?;
+    let email = field(campaign, "type").as_str() == Some("email");
+    if email && !jobs_of(campaign).is_empty() {
+        if unschedule(ctx, db, place, campaign).await?.is_some() {
+            values.insert("scheduled_at".into(), Value::Null);
+        }
+        values.insert("status".into(), json!("draft"));
+    } else if email && field(campaign, "status").as_str() == Some("failed") {
         values.insert("status".into(), json!("draft"));
     } else if status {
         values.insert("status".into(), json!("waiting-approval"));
     }
-    let (row, _) = change_row(ctx, db, place, &CAMPAIGN, campaign, &values, false).await?;
-    if status {
-        hold_targets(db, place, &id_of(campaign)).await?;
-    }
-    watch_approval(db, &row, ctx.now()).await?;
-    Ok(row)
+    Ok(change_post(ctx, db, place, campaign, &values).await?.0)
 }
 
 async fn approval_request(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let nets = networks_of(&ctx);
-    let before = live_campaign(db, &place, &text(&input["id"]), true, None).await?;
-    let approver_ids = approvers_ok(db, &place, &str_list(&input["approverIds"])).await?;
+    let before = counted(&ctx, db, &place, unsent_again(&ctx, db, &place, live_campaign(db, &place, &text(&input["id"]), true, None).await?).await?).await?;
+    let approver_ids = approvers_ok(&ctx, db, &place, &before, &str_list(&input["approverIds"])).await?;
     approvable(&ctx, db, &place, &nets, &before).await?;
     let open = request_for_sharing(db, &place, &before).await?;
     if open.is_none() && field(&before, "approval").as_str() == Some("approved") && number(field(&before, "approved_version")) == number(field(&before, "content_version")) {
@@ -257,15 +272,15 @@ async fn review_links_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let nets = networks_of(&ctx);
     let now = ctx.now();
-    let before = live_campaign(db, &place, &text(&input["id"]), true, None).await?;
+    let before = counted(&ctx, db, &place, unsent_again(&ctx, db, &place, live_campaign(db, &place, &text(&input["id"]), true, None).await?).await?).await?;
     approvable(&ctx, db, &place, &nets, &before).await?;
     let email = normal_email(&text(&input["email"]));
     let open = request_for_sharing(db, &place, &before).await?;
-    let version = if field(&before, "type").as_str() == Some("social") { Some(number(field(&before, "content_version"))) } else { None };
+    let version = if by_version(&before) { Some(number(field(&before, "content_version"))) } else { None };
     if let Some(client) = open.as_ref().and_then(|o| field(o, "client_review_email").as_str().filter(|c| !c.is_empty()))
         && email != client
     {
-        return Err(invalid("email", "Share this revised post with the client who approved the previous version.").into());
+        return Err(invalid("email", "Share this revised version with the client who approved the previous version.").into());
     }
     let live = links_of(db, &place, &id_of(&before)).await?.into_iter().find(|l| {
         field(l, "email").as_str() == Some(email.as_str())
@@ -293,7 +308,7 @@ async fn review_links_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut link = live.clone();
     if link.is_none() || token.is_none() {
         let expires_at = now + LINK_DAYS * DAY;
-        let made = add_public_token(db, &NewPublicToken { kind: LINK_TOKEN.into(), value: None, expires_at: Some(now + (LINK_DAYS + EXPIRED_GRACE_DAYS) * DAY), uuid: false }).await?;
+        let made = add_public_token(db, &NewPublicToken { kind: LINK_TOKEN.into(), value: None, expires_at: Some(now + (LINK_DAYS + EXPIRED_GRACE_DAYS) * DAY), plain: false }).await?;
         let secret_id = secrets::put(db, PutSecret { purpose: LINK_SECRET.into(), value: made.clone(), sub_account_id: None }).await?;
         let row = insert_row(
             db,
@@ -351,43 +366,22 @@ async fn review_links_open(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let nets = networks_of(&ctx);
     let Some(link) = link_by_token(db, &place, &text(&input["link"]), false).await? else { return Err(not_found().into()) };
-    if let Some(expired) = expired_link(&link, ctx.now()) {
-        return Err(expired);
-    }
-    let campaign = live_campaign(db, &place, &madops_base::z::value_string(field(&link, "campaign_id")), false, None).await?;
+    refuse_expired(db, &place, &link, ctx.now()).await?;
+    let campaign = counted(&ctx, db, &place, live_campaign(db, &place, &madops_base::z::value_string(field(&link, "campaign_id")), false, None).await?).await?;
     let open = match waiting_request(db, &place, &id_of(&campaign), false).await? {
         Some(o) => Some(o),
         None => series_request(db, &place, &campaign, false).await?,
     };
     if !link_shows_version(&link, &campaign, open.as_ref()) {
-        return Err(invalid("link", "This review link is for an earlier version. Ask for the current review link.").into());
+        return Err(link_outdated().into());
     }
     let accounts = if field(&campaign, "type").as_str() == Some("social") { accounts_here(db, &place, &str_list(field(&campaign, "account_ids"))).await? } else { Vec::new() };
     let content = content_of(&campaign);
     let mut email = Value::Null;
     if field(&campaign, "type").as_str() == Some("email") {
-        let saved = email_content_of(&campaign);
-        let render = |version: &'static str| {
-            let ctx = &ctx;
-            let saved = &saved;
-            async move {
-                let v = version_of(saved, version);
-                let mut ask = obj(vec![("id", v["templateId"].clone())]);
-                if v["subject"].as_str() != Some("") {
-                    ask.insert("subject".into(), v["subject"].clone());
-                }
-                ask.insert("previewText".into(), v["previewText"].clone());
-                let result = read(ctx, TEMPLATE_RENDER, Value::Object(ask)).await?;
-                for key in ["subject", "html", "text"] {
-                    if !result[key].is_string() {
-                        return Err(Error::other(format!("{key}: expected string")));
-                    }
-                }
-                Ok::<Value, Error>(json!({ "subject": result["subject"], "html": result["html"], "text": result["text"] }))
-            }
-        };
-        let mut a = render("a").await?;
-        a["variantB"] = if saved["abTest"].is_null() { Value::Null } else { render("b").await? };
+        let ([a, b], _) = email_shown(&ctx, &campaign).await?;
+        let mut a = a.ok_or_else(not_found)?;
+        a["variantB"] = b.unwrap_or(Value::Null);
         email = a;
     }
     let mut versions = Vec::new();
@@ -421,6 +415,7 @@ async fn review_links_open(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "approval": field(&campaign, "approval"),
             "versions": versions,
             "email": email,
+            "ad": ad_to_approve(db, &place, &campaign).await?,
         },
         "waiting": open.is_some(),
     }))
@@ -437,7 +432,7 @@ fn review_visitor(opens: bool) -> VisitorEntry {
         host: false,
         portal_host: false,
         form_on: None,
-        may_call: if opens { vec![TEMPLATE_RENDER] } else { Vec::new() },
+        may_call: vec![TEMPLATE_RENDER],
         own_object: false,
         proves: None,
         allowed_hosts: None,
@@ -484,8 +479,29 @@ struct Settle<'a> {
 }
 
 impl Settle<'_> {
+    async fn sender(&self, campaign: &Row) -> Result<Option<DispatchSender>, Error> {
+        if self.ctx.tenant.principal.kind != PrincipalKind::Visitor {
+            return Ok(scheduled_by(&self.ctx.tenant, SCHEDULE_TOOL));
+        }
+        let Some(sender) = kept_sender(field(campaign, "scheduled_by")).or_else(|| kept_sender(field(self.open, "requester"))) else { return Ok(None) };
+        let user = if sender.kind == PrincipalKind::User { Some(&sender.id) } else { sender.on_behalf_of.as_ref() };
+        let may = match user {
+            Some(user) => user_access(self.db, self.place, user).await?.is_some_and(|a| a.may(MARKETING, release_right(campaign))),
+            None => true,
+        };
+        Ok(may.then_some(sender))
+    }
+
     async fn settle(&self, campaign: &Row) -> Result<Row, Error> {
         let (ctx, db, place) = (self.ctx, self.db, self.place);
+        if !self.approve
+            && field(campaign, "type").as_str() == Some("ad")
+            && let Some(ad) = ad_row(db, place, &id_of(campaign), false).await?.filter(|a| field(a, "asked_change").is_object())
+        {
+            drop_changes(ctx, db, place, &ad).await?;
+            let now = live_campaign(db, place, &id_of(campaign), true, None).await?;
+            return Ok(change_post(ctx, db, place, &now, &obj(vec![("approval_comment", self.comment.clone())])).await?.0);
+        }
         let mut values = obj(vec![("approval", json!(if self.approve { "approved" } else { "rejected" })), ("approval_comment", self.comment.clone())]);
         let status = madops_base::z::value_string(field(campaign, "status"));
         if self.approve {
@@ -493,12 +509,12 @@ impl Settle<'_> {
             if field(campaign, "type").as_str() == Some("social") {
                 values.insert("approved_request_id".into(), json!(id_of(self.open)));
             }
-            if matches!(status.as_str(), "draft" | "waiting-approval" | "failed") && goes_out(ctx, db, place, self.nets, campaign).await? {
+            let sender = self.sender(campaign).await?;
+            if sender.is_none() && status == "waiting-approval" {
+                values.insert("status".into(), json!("draft"));
+            } else if sender.is_some() && matches!(status.as_str(), "draft" | "waiting-approval" | "failed") && goes_out(ctx, db, place, self.nets, campaign).await? {
                 values.insert("status".into(), json!("scheduled"));
-                if kept_sender(field(campaign, "scheduled_by")).is_none() {
-                    let sender = kept_sender(field(self.open, "requester"));
-                    values.insert("scheduled_by".into(), sender.map_or(Value::Null, |s| serde_json::to_value(s).unwrap_or(Value::Null)));
-                }
+                values.insert("scheduled_by".into(), serde_json::to_value(sender).unwrap_or(Value::Null));
                 let at = field(campaign, "scheduled_at").as_str().and_then(madops_base::js::date_parse);
                 if at.is_none_or(|at| at < self.now) {
                     values.insert("scheduled_at".into(), json!(madops_base::json::iso_ms(self.now)));
@@ -518,15 +534,7 @@ impl Settle<'_> {
         } else if matches!(status.as_str(), "scheduled" | "waiting-approval") {
             values.insert("status".into(), json!("draft"));
         }
-        let (settled, _) = change_row(ctx, db, place, &CAMPAIGN, campaign, &values, false).await?;
-        if field(&settled, "status").as_str() == Some("scheduled") && field(&settled, "type").as_str() == Some("social") {
-            queue_post(db, place, &settled, self.now, None).await?;
-        }
-        if field(&settled, "status").as_str() == Some("draft") {
-            hold_targets(db, place, &id_of(&settled)).await?;
-        }
-        watch_approval(db, &settled, self.now).await?;
-        Ok(settled)
+        Ok(change_post(ctx, db, place, campaign, &values).await?.0)
     }
 }
 
@@ -535,7 +543,7 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let nets = networks_of(&ctx);
     let now = ctx.now();
-    let before = locked_campaign_series(db, &place, &text(&input["id"]), None).await?;
+    let before = counted(&ctx, db, &place, locked_campaign_series(db, &place, &text(&input["id"]), None).await?).await?;
     let visitor = ctx.tenant.principal.kind == PrincipalKind::Visitor;
     let decided_by: String;
     let decider: String;
@@ -546,9 +554,7 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Some(token) => link_by_token(db, &place, token, true).await?,
         };
         let Some(link) = link.filter(|l| field(l, "campaign_id").as_str() == Some(id_of(&before).as_str())) else { return Err(not_found().into()) };
-        if let Some(expired) = expired_link(&link, now) {
-            return Err(expired);
-        }
+        refuse_expired(db, &place, &link, now).await?;
         decided_by = format!("review-link:{}", id_of(&link));
         decider = madops_base::z::value_string(field(&link, "email"));
         reviewed_link = Some(link);
@@ -566,7 +572,7 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(link) = &reviewed_link
         && !link_shows_version(link, &before, open.as_ref())
     {
-        return Err(invalid("link", "This review link is for an earlier version. Ask for the current review link.").into());
+        return Err(link_outdated().into());
     }
     let word = if approve { "approved" } else { "rejected" };
     let Some(open) = open else {
@@ -586,10 +592,26 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !visitor && !requester_review && !str_list(field(&open, "approver_ids")).contains(&principal_id) {
         return Err(forbidden("Only the Users this Campaign was sent to for approval decide it.", None).into());
     }
+    if approve && !visitor && required_client.as_deref().is_none_or(str::is_empty) {
+        let asked = kept_sender(field(&open, "requester"));
+        if asked.is_some_and(|a| a.kind == PrincipalKind::User && a.id == principal_id) {
+            return Err(forbidden("You asked for this approval, so someone else has to give it.", None).into());
+        }
+        let right = release_right(&before);
+        if !may_do(&ctx, &place, MARKETING, right).await? {
+            return Err(forbidden(format!("Approving this {} lets it go out, and your Role may not {} one.", kind_words(&before), right.as_str()), None).into());
+        }
+    }
     let version = number(field(&before, "content_version"));
-    if let Some(shown) = input.get("contentVersion").and_then(Value::as_f64)
+    let made_of = field(reviewed_link.as_ref().unwrap_or(&open), "content_version");
+    let ad = field(&before, "type").as_str() == Some("ad");
+    let asked = Some(number(made_of)).filter(|_| ad || (field(&before, "type").as_str() == Some("email") && !made_of.is_null()));
+    if let Some(shown) = input.get("contentVersion").and_then(Value::as_f64).or(asked)
         && shown != version
     {
+        if ad {
+            return Err(invalid("contentVersion", "This ad changed since you saw it. Look at it as it is now, then decide.").into());
+        }
         return Err(invalid(
             "contentVersion",
             format!(
@@ -643,7 +665,17 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     )
     .await?;
     let settler = Settle { ctx: &ctx, db, place: &place, nets: &nets, open: &open, approve, comment: comment.clone(), now };
-    let row = settler.settle(&before).await?;
+    let mut row = settler.settle(&before).await?;
+    if approve && !visitor && field(&row, "type").as_str() == Some("email") && field(&row, "status").as_str() == Some("draft")
+        && let Some(at) = field(&row, "scheduled_at").as_str().and_then(madops_base::js::date_parse)
+    {
+        let mut ask = obj(vec![("id", json!(id_of(&row)))]);
+        if at > now {
+            ask.insert("at".into(), json!(madops_base::json::iso_ms(at)));
+        }
+        ctx.tools().call(EMAIL_SCHEDULE, Value::Object(ask)).await?.into_result()?;
+        row = live_campaign(db, &place, &id_of(&row), false, None).await?;
+    }
     let event_type = if approve { "marketing.campaign.approved" } else { "marketing.campaign.rejected" };
     if let Some(series_id) = field(&before, "series_id").as_str() {
         let mut unseen: Vec<Row> = Vec::new();
@@ -657,6 +689,7 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 event_type,
                 obj(vec![
                     ("campaignId", json!(id_of(&settled))),
+                    ("type", field(&settled, "type").clone()),
                     ("requestId", json!(id_of(&open))),
                     ("decidedBy", json!(decided_by)),
                     ("comment", comment.clone()),
@@ -673,6 +706,7 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let requester = field(&open, "requested_by_user").as_str().map(str::to_owned);
     let mut data = obj(vec![
         ("campaignId", json!(id_of(&row))),
+        ("type", field(&row, "type").clone()),
         ("requestId", json!(id_of(&open))),
         ("decidedBy", json!(decided_by)),
         ("comment", comment.clone()),
@@ -683,8 +717,13 @@ async fn approval_decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Some(c) => c.to_owned(),
             None => campaign_words(&row),
         };
-        let title = format!("Your {} was {}", kind_words(&row), if approve { "approved" } else { "not approved" });
-        data.insert("notify".into(), json!({ "userIds": [requester], "kind": "record.changed", "title": title, "body": body, "recordId": id_of(&row), "recordKind": "approval" }));
+        let word = match (approve, field(&row, "status").as_str()) {
+            (false, _) => "not approved",
+            (true, Some("draft")) => "approved and is ready to schedule",
+            (true, _) => "approved",
+        };
+        let title = format!("Your {} was {word}", kind_words(&row));
+        data.insert("notify".into(), json!({ "userIds": [requester], "kind": "record.changed", "title": title, "body": body, "recordId": id_of(&row), "recordKind": page_kind(&row) }));
     }
     ctx.activity.event(BusinessEventInput::new(event_type, data));
     Ok(decision_out(&decided, &row))
@@ -737,11 +776,10 @@ async fn approval_overdue(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn approval_tools() -> Vec<Tool> {
     vec![
-        // campaigns.approval.request
         record_tool(Tool {
             name: "campaigns.approval.request",
             title: "Send a Campaign for approval",
-            description: "Sends a Campaign to chosen approvers (Users of the Sub-account who may view Marketing, such as the client's Owner), who each get a Notification, see each network's version and approve or reject it. Asking again adds approvers to the open request. A scheduled Campaign waits until approved; one still waiting at its time is not sent, and Needs attention says so. A scheduled email Campaign's send is taken back before it starts, and it is sent again once approved. A change to what goes out after approval asks the same approvers again. Agents can ask for approval but never give it. For someone outside the Sub-account, use campaigns.review-links.create.",
+            description: "Sends a Campaign to chosen approvers (Users of the Sub-account other than whoever asks, who may view Marketing and publish posts and ads or send email Campaigns, such as the client's Owner), who each get a Notification, see each network's version and approve or reject it. Asking again adds approvers to the open request. A scheduled Campaign waits until approved; one still waiting at its time is not sent, and Needs attention says so. A scheduled email Campaign's send is taken back before it starts, and it is sent again once approved. A change to what goes out after approval asks the same approvers again. Agents can ask for approval but never give it. For someone outside the Sub-account, use campaigns.review-links.create.",
             input: z::object([("id", ID.clone()), ("approverIds", z::array(ID.clone()).min(1).max(20)), ("message", z::string().max(2000).optional().describe("A note to the approvers."))]),
             output: z::object([("id", ID.clone()), ("requestId", ID.clone()), ("campaignId", ID.clone()), ("status", z::enumeration(&["waiting", "approved", "rejected", "withdrawn"])), ("contentVersion", z::number().int()), ("approverIds", z::array(ID.clone())), ("message", z::string()), ("requestedBy", z::string()), ("requestedAt", instant()), ("decidedBy", z::string().nullable()), ("decider", z::string().nullable()), ("decidedAt", instant().nullable()), ("comment", z::string().nullable()), ("reviewLinks", z::array(review_link())), ("campaign", z::object([("id", ID.clone()), ("type", z::enumeration(&["social", "email", "ad", "profile-post"])), ("name", z::string()), ("status", campaign_status()), ("at", instant()), ("scheduledAt", instant().nullable()), ("endsAt", instant().nullable()), ("accountIds", z::array(ID.clone())), ("tags", z::array(z::string())), ("approval", approval_state()), ("outside", z::boolean()), ("summary", z::string()), ("seriesId", ID.clone().nullable().describe("The repeating series a social post belongs to, null when it does not repeat."))]))]),
             tables: vec!["campaigns", "campaign_approvals", "campaign_targets", "email_ab_tests"],
@@ -749,11 +787,10 @@ pub fn approval_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Create },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID, "approverIds": [EXAMPLE_ID] })],
-            includes: vec!["records.bulk.get", "records.bulk.cancel", "custom-values.list", "phone-numbers.list"],
+            includes: vec!["records.bulk.get", "records.bulk.status", "records.bulk.cancel", "custom-values.list", "phone-numbers.list", "email-templates.render"],
             handler: handler(approval_request),
             ..Tool::default()
         }),
-        // campaigns.review-links.create
         record_tool(Tool {
             name: "campaigns.review-links.create",
             title: "Make a review link for an outside reviewer",
@@ -766,12 +803,11 @@ pub fn approval_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Create },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID, "email": "owner@acme.example" })],
-            includes: vec!["brands.theme.get", "custom-values.list", "phone-numbers.list"],
+            includes: vec!["records.bulk.status", "brands.theme.get", "custom-values.list", "phone-numbers.list", "email-templates.render"],
             bearer: Some((vec!["url"], RoleAction::Create)),
             handler: handler(review_links_create),
             ..Tool::default()
         }),
-        // campaigns.review-links.revoke
         record_tool(Tool {
             name: "campaigns.review-links.revoke",
             title: "Revoke an outside reviewer's link",
@@ -787,13 +823,12 @@ pub fn approval_tools() -> Vec<Tool> {
             handler: handler(review_links_revoke),
             ..Tool::default()
         }),
-        // campaigns.review-links.open
         record_tool(Tool {
             name: "campaigns.review-links.open",
             title: "Open a Campaign from its review link",
-            description: "What an outside reviewer's link opens, with no sign-in: the one Campaign it was made for, with its saved email or each social network's version, its time and whether it waits for a decision. An expired link says so.",
+            description: "What an outside reviewer's link opens, with no sign-in: the one Campaign it was made for, with its saved email, each social network's version or the ad as it would run, its time and whether it waits for a decision. An expired link says so.",
             input: z::object([("link", z::string().min(22).max(512))]),
-            output: z::object([("email", z::string()), ("expiresAt", instant()), ("campaign", z::object([("id", ID.clone()), ("type", z::string()), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("contentVersion", z::number().int()), ("approval", approval_state()), ("versions", z::array(z::object([("accountId", ID.clone()), ("network", z::string()), ("networkLabel", z::string()), ("name", z::string()), ("text", z::string()), ("media", z::array(stored_media())), ("firstComment", z::string().nullable()), ("link", z::string().nullable()), ("options", z::record(z::string(), z::union(vec![z::string(), z::number(), z::boolean(), z::null()])).describe("The network's own settings this version goes with (a title, a privacy level); empty when none."))]))), ("email", z::object([("subject", z::string()), ("html", z::string()), ("text", z::string()), ("variantB", z::object([("subject", z::string()), ("html", z::string()), ("text", z::string())]).nullable())]).nullable())])), ("waiting", z::boolean())]),
+            output: z::object([("email", z::string()), ("expiresAt", instant()), ("campaign", z::object([("id", ID.clone()), ("type", z::string()), ("name", z::string()), ("status", campaign_status()), ("scheduledAt", instant().nullable()), ("contentVersion", z::number().int()), ("approval", approval_state()), ("versions", z::array(z::object([("accountId", ID.clone()), ("network", z::string()), ("networkLabel", z::string()), ("name", z::string()), ("text", z::string()), ("media", z::array(stored_media())), ("firstComment", z::string().nullable()), ("link", z::string().nullable()), ("options", z::record(z::string(), z::union(vec![z::string(), z::number(), z::boolean(), z::null()])).describe("The network's own settings this version goes with (a title, a privacy level); empty when none."))]))), ("email", z::object([("subject", z::string()), ("html", z::string()), ("text", z::string()), ("variantB", z::object([("subject", z::string()), ("html", z::string()), ("text", z::string())]).nullable())]).nullable()), ("ad", ad_to_approve_schema())])), ("waiting", z::boolean())]),
             tables: vec![],
             action_class: ActionClass::Read,
             principals: vec![PrincipalKind::Visitor],
@@ -805,11 +840,10 @@ pub fn approval_tools() -> Vec<Tool> {
             handler: handler(review_links_open),
             ..Tool::default()
         }),
-        // campaigns.approval.decide
         record_tool(Tool {
             name: "campaigns.approval.decide",
             title: "Approve or reject a Campaign",
-            description: "An approver's decision on a Campaign waiting for approval: approve (a draft or a post waiting at its time is then scheduled, at its time or now if that passed), or reject with a comment (it goes back to a draft with the comment, and whoever asked gets a Notification). Give contentVersion, the version you were shown: if the Campaign changed since, the decision is refused with what it says now. Only the Users it was sent to decide, or an outside reviewer with its review link (link); agents never give approval. A repeating post's series waits on one request: deciding it, from any of its posts, decides every post of the series waiting on it that sends what you were shown (the post you decide from); a post changed since is not decided and is asked again on its own, its approvers told of the change. On a revised social post waiting specifically for its previous outside reviewer, staff feedback leaves the request waiting for that client's decision. A decision cannot be undone; send it for approval again.",
+            description: "An approver's decision on a Campaign waiting for approval: approve (a draft post, one waiting at its time or an email Campaign with a time is then scheduled in the approver's name, at its time or now if that passed; an email Campaign with no time stays a draft, ready to schedule), or reject with a comment (it goes back to a draft with the comment, and whoever asked gets a Notification). Give contentVersion, the version you were shown: if the Campaign changed since, the decision is refused with what it says now. Only the Users it was sent to decide, or an outside reviewer with its review link (link); agents never give approval. A repeating post's series waits on one request: deciding it, from any of its posts, decides every post of the series waiting on it that sends what you were shown (the post you decide from); a post changed since is not decided and is asked again on its own, its approvers told of the change. On a revised social post waiting specifically for its previous outside reviewer, staff feedback leaves the request waiting for that client's decision. A decision cannot be undone; send it for approval again.",
             input: z::object([("id", ID.clone()), ("decision", z::enumeration(&["approve", "reject"])), ("comment", z::string().trim().max(2000).optional()), ("contentVersion", z::number().int().gt(0).optional()), ("link", z::string().min(22).max(512).optional().describe("An outside reviewer's review link token."))]),
             output: z::object([("id", ID.clone()), ("campaignId", ID.clone()), ("status", z::enumeration(&["waiting", "approved", "rejected", "withdrawn"])), ("decidedAt", instant().nullable()), ("comment", z::string().nullable()), ("campaignStatus", campaign_status()), ("scheduledAt", instant().nullable())]),
             tables: vec!["campaigns", "campaign_approvals", "campaign_targets"],
@@ -819,12 +853,11 @@ pub fn approval_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::View },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own Campaigns, not configuration.") },
             examples: vec![json!({ "id": EXAMPLE_ID, "decision": "approve" }), json!({ "id": EXAMPLE_ID, "decision": "reject", "comment": "too long" })],
-            includes: vec!["custom-values.list", "phone-numbers.list"],
+            includes: vec!["custom-values.list", "phone-numbers.list", "email-campaigns.schedule", "email-templates.render"],
             visitor: Some(review_visitor(false)),
             handler: handler(approval_decide),
             ..Tool::default()
         }),
-        // campaigns.approval.overdue
         record_tool(Tool {
             name: "campaigns.approval.overdue",
             title: "Say a Campaign waits for approval past its time",

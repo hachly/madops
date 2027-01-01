@@ -6,6 +6,7 @@ use std::collections::{HashSet, VecDeque};
 
 use madops_base_core::db::{Database, Param};
 use madops_base_core::error::Error;
+use madops_base_core::permission::also_allowed_by;
 use serde_json::{Value, json};
 
 use crate::Registry;
@@ -20,7 +21,8 @@ fn tool_rights(registry: &Registry) -> Vec<Value> {
             let module = next.permission.module;
             let action = next.permission.action.as_str();
             if rights.insert((module, action)) {
-                rows.push(json!({"tool": tool.name, "module": module, "action": action, "own": next.name == tool.name}));
+                let own = next.name == tool.name;
+                rows.push(json!({"tool": tool.name, "module": module, "action": action, "own": own, "also": also_allowed_by(tool.name).filter(|_| own)}));
             }
             for &name in &next.includes {
                 if seen.insert(name) && let Some(inner) = registry.get(name) {
@@ -39,8 +41,8 @@ pub async fn sync_tool_rights(database: &Database, registry: &Registry) -> Resul
         db.execute("DELETE FROM tool_rights WHERE tool = ANY ($1::text[])", &[Param::array(&names)]).await?;
         let count = rows.len();
         db.execute(
-            "INSERT INTO tool_rights (tool, module, action, own)
-             SELECT r.tool, r.module, r.action, r.own FROM jsonb_to_recordset($1::jsonb) AS r(tool text, module text, action text, own boolean)
+            "INSERT INTO tool_rights (tool, module, action, own, also)
+             SELECT r.tool, r.module, r.action, r.own, r.also FROM jsonb_to_recordset($1::jsonb) AS r(tool text, module text, action text, own boolean, also text)
              ON CONFLICT DO NOTHING",
             &[Param::json(&Value::Array(rows))],
         ).await?;

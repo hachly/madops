@@ -19,8 +19,8 @@ use crate::booking::{BOOKING_COLUMNS, BookingRow, Versioned, log_booking, remove
 use crate::defs;
 use crate::schemas::id;
 use crate::store::{Find, get_object, kinds};
-use crate::time::rule_problem;
-use crate::tools::bookings::{Entry, RefundDueCause, close_checkout, refund_due, rule_of, series_cut_before, series_cut_rule, update_booking, with_entry};
+use crate::time::rule_dates;
+use crate::tools::bookings::{Entry, RefundDueCause, close_checkout, refund_due, rule_of, series_cut_before, series_cut_rule, unpaid, update_booking, was_paid, with_entry};
 use crate::tools::common::str_of;
 use crate::tools::elsewhere::{recheck_clashes_elsewhere, timed};
 
@@ -67,7 +67,7 @@ fn cancelled_for(row: &BookingRow, now: i64) -> Result<Option<Made>, Error> {
         if let Value::Object(map) = &mut cut {
             map.insert("startsAt".into(), json!(str_of(rule, "startsAt").unwrap_or("00:00")));
         }
-        if rule_problem(&rule_of(&cut)).is_some() {
+        if rule_dates(&rule_of(&cut)).is_err() {
             from = None;
         }
     }
@@ -75,7 +75,7 @@ fn cancelled_for(row: &BookingRow, now: i64) -> Result<Option<Made>, Error> {
     for o in &coming {
         let date = date_of(o);
         if from.as_ref().is_none_or(|f| date < *f) {
-            let exceptions = with_entry(&next.exceptions_raw, &date, &Entry { status: Some(None), ..Entry::placed("cancelled") });
+            let exceptions = with_entry(&next.exceptions_raw, &date, &Entry { status: Some(None), ..Entry::placed("cancelled") }, now);
             next.set_exceptions(exceptions);
         }
     }
@@ -116,27 +116,26 @@ async fn follow(input: Value, ctx: Ctx) -> Result<Value, Error> {
     )
     .await?;
     let mut cancelled = 0;
-    let mut unpaid: BTreeSet<String> = BTreeSet::new();
+    let mut pages: BTreeSet<String> = BTreeSet::new();
     for row in found.iter().map(BookingRow::from_row) {
         let Some(made) = cancelled_for(&row, now)? else { continue };
         let saved = update_booking(db, &place, &made.next, now).await?;
         let version = versions.get(&row.id).copied().unwrap_or(1);
         log_booking(&ctx, Some(&Versioned { row: row.clone(), version }), &saved)?;
         recheck_clashes_elsewhere(&ctx, db, &place, &timed(&row), now).await?;
-        let payment_status = str_of(&row.payment, "status");
         let paid_for = row.payment.get("paid") != Some(&Value::Null)
-            && matches!(payment_status, Some("paid") | Some("part-paid"))
+            && was_paid(&row)
             && row.payment.get("paymentIds").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
         if made.whole && paid_for {
             let cal = get_object(db, &place, kinds::CALENDAR, &row.calendar_id, Find { lock: false, trash: true }).await?;
             refund_due(&ctx, &row, &cal.data, &RefundDueCause::Erased);
         }
-        if made.whole && row.status == "held" {
-            unpaid.insert(row.visit_id.clone().unwrap_or_else(|| row.id.clone()));
+        if made.whole && unpaid(&row) {
+            pages.insert(row.visit_id.clone().unwrap_or_else(|| row.id.clone()));
         }
         cancelled += 1;
     }
-    for id in &unpaid {
+    for id in &pages {
         close_checkout(&ctx, id, CLOSE_FOUND).await?;
     }
     let out = json!({ "contactId": contact_id, "cancelled": cancelled });

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::context::{BusinessEventInput, CallResult, ChangeLine, Ctx};
+use std::collections::HashMap;
+
+use madops_base::context::{BusinessEventInput, ChangeLine, Ctx};
 use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::ids::new_id;
@@ -11,9 +13,9 @@ use madops_base::json::iso_ms;
 use madops_base::record::attachments::{CreatedBy, RecordFile, add_record_file};
 use madops_base::record::hooks::seen_ids;
 use madops_base::record::schemas::json_param;
-use madops_base::record::state::{find_records, hold_records};
+use madops_base::record::state::{find_records, hold_records, lock_records};
 use madops_base::record::util::{EXAMPLE_ID, PRINCIPALS, record_data};
-use madops_base::record::{forbidden, invalid, json_object};
+use madops_base::record::{forbidden, invalid, json_object, kept};
 use madops_base::shared::hidden_addresses::hidden_addresses;
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
@@ -22,18 +24,20 @@ use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::businesses::{Business, business_of, stored_business_of};
-use crate::channels::{channel_kind, channel_of, same_channel};
-use crate::contacts::{ContactInfo, Dest, check_destination, check_destination_kind, contact_of, destinations_of, primary_for, require_contact, was_erased};
+use crate::channels::{BUILT_IN_CHANNELS, channel_kind, channel_of, same_channel};
+use crate::contacts::{ADDRESSES, ADDRESSES_MANY, ContactInfo, Dest, check_destination, check_destination_kind, contact_of, destinations_of, primary_for, require_contact, was_erased};
 use crate::deps::{Deps, deps_of};
 use crate::ledger::{
-    Asked, CHANNEL_HANDLERS, CONFIRMATION_REQUESTED, ENTRY_KIND, EntryRow, LedgerSight, Match, NewEntry, append_entry, carrier_block, confirm_entry, confirmation_subject,
-    contact_entries, entries_for, entry_out, entry_seen, hash_of, is_own_act, is_written, load_entry, no_evidence, person_match, standing_withdrawal, state_seen, states_of,
+    AD_TRACKING, Asked, BOX_LEFT_EMPTY, CHANNEL_HANDLERS, CONFIRMATION_REQUESTED, CONVERSATION, COOKIE_BANNER, ENTRY_KIND, EntryRow, LedgerSight, Match, NewEntry, append_entry, carrier_block, confirm_entry, confirmation_subject,
+    contact_entries, email_opt_outs, entries_for, import_undone, entry_out, entry_seen, hash_of, is_own_act, is_written, load_entry, no_evidence, person_match, STARTED_TICKED, standing_withdrawal, state_seen, states_of, stopped_ai, stops_person, opt_outs_undone, undoable, stopped_by_box,
     withdrawal_covers,
 };
-use crate::schemas::{consent_state, destination, evidence_input, id, instant, ledger_entry, page_input, purpose, time_zone};
-use crate::scope::{SubPlace, db_of, page_of, principal_of, sub_of};
+use madops_base::shared::wall_clock::known_time_zone;
+use crate::schemas::{consent_state, destination, evidence_input, id, instant, ledger_entry, page_input, purpose};
+use crate::scope::{SubPlace, db_of, page_of, principal_of, read_destination, sub_of};
 use crate::settings::{load_scope, value_of};
-use crate::words::{ReplyMeaning, email_meaning, own_words, reply_meaning, starts_with_opt_out};
+use crate::words::{ReplyMeaning, email_meaning, own_words, plain_meaning, reply_meaning, says_yes, starts_with_opt_out};
+use madops_base::json::str_of;
 
 const DND_BY_PERSON: &str = "contacts.dnd.by-person";
 const OPTED_OUT: [&str; 3] = ["keyword", "unsubscribe-link", "import"];
@@ -41,7 +45,17 @@ const IMPORTED: &str = "import";
 const DND_GROUPS: [&str; 5] = ["sms", "email", "calls", "whatsapp", "social"];
 const VISITOR_METHODS: [&str; 2] = ["unsubscribe-link", "preferences"];
 const VISITOR_CALLERS: [&str; 2] = ["email.unsubscribe", "email.preferences.update"];
+const BOX_CALLERS: [&str; 3] = ["sites.forms.submit", "live-chat.visitor.details", "calendars.bookings.create"];
+const CHAT_CALLERS: [&str; 2] = ["live-chat.visitor.write", "live-chat.member.write"];
+const CHANNEL_CALLERS: [&str; 2] = ["conversations.inbound.add", "conversations.stop-writing"];
 const WORDS_KEPT: i64 = 160;
+
+const SITE_FORM: &str = "sites.forms.submit";
+const BANNER_ONLY: &str = "Only a form on the site that showed the cookie banner records what was answered there: for ad tracking, and the address typed on it.";
+
+fn from_banner(ctx: &Ctx, input: &Value) -> bool {
+    ctx.via.last().is_some_and(|c| c == SITE_FORM) && input.get("destination").is_some() && str_of(input, "purpose") == Some(AD_TRACKING)
+}
 
 fn readers() -> Vec<PrincipalKind> {
     PRINCIPALS.iter().copied().chain([PrincipalKind::LiveAiAgent, PrincipalKind::WorkflowAiStep]).collect()
@@ -57,10 +71,6 @@ fn withdrawers() -> Vec<PrincipalKind> {
 
 fn channel_handlers() -> Vec<PrincipalKind> {
     vec![PrincipalKind::Provider, PrincipalKind::App]
-}
-
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 fn owned(input: &Value, key: &str) -> Option<String> {
@@ -80,7 +90,7 @@ fn at_of(given: Option<&str>, now: i64) -> Result<String, ToolError> {
     Ok(iso_ms(at))
 }
 
-async fn informational_span(db: &Db, place: &SubPlace) -> Result<bool, Error> {
+pub(crate) async fn informational_span(db: &Db, place: &SubPlace) -> Result<bool, Error> {
     Ok(value_of(&load_scope(db, &place.scope(), false).await?, "informationalOptOutsSpanChannels") == Value::Bool(true))
 }
 
@@ -107,12 +117,34 @@ fn event(type_: &str, contact_id: Option<&str>, data: Value) -> BusinessEventInp
     event
 }
 
+fn from_chat(ctx: &Ctx, input: &Value) -> bool {
+    in_chat(ctx)
+        && str_of(input, "channel") == Some("live-chat")
+        && input.get("destination").and_then(Dest::of).as_ref().is_some_and(Dest::is_chat)
+        && str_of(input, "contactId").is_none_or(|id| ctx.tenant.principal.kind == PrincipalKind::Member && ctx.tenant.principal.id == id)
+}
+
+fn in_chat(ctx: &Ctx) -> bool {
+    ctx.via.last().is_some_and(|c| CHAT_CALLERS.contains(&c.as_str()))
+}
+
+fn reported(ctx: &Ctx) -> bool {
+    match ctx.tenant.principal.kind {
+        PrincipalKind::Provider => true,
+        PrincipalKind::App | PrincipalKind::LiveAiAgent => ctx.via.last().is_some_and(|c| CHANNEL_CALLERS.contains(&c.as_str())),
+        _ => false,
+    }
+}
+
 async fn contact_for(ctx: &Ctx, db: &Db, place: &SubPlace, id: &str, destination_given: bool) -> Result<Option<ContactInfo>, Error> {
-    if ctx.tenant.principal.kind == PrincipalKind::Provider && destination_given {
+    if (in_chat(ctx) || ctx.via.last().is_some_and(|c| c == SITE_FORM)) && destination_given {
+        return Ok(None);
+    }
+    if reported(ctx) && destination_given {
         require_contact(ctx, db, place, id).await?;
         return Ok(None);
     }
-    Ok(Some(contact_of(ctx, id, "contacts.get").await?))
+    Ok(Some(contact_of(ctx, id, "contacts.get", false).await?))
 }
 
 async fn ledger_sight(ctx: &Ctx, db: &Db, place: &SubPlace, contact_ids: impl Iterator<Item = Option<String>>) -> Result<LedgerSight, Error> {
@@ -160,15 +192,14 @@ fn kept_words(channel: Option<&str>, words: Option<&str>) -> Option<String> {
 
 enum Added {
     Standing(EntryRow),
-    New { entry: Box<NewEntry>, hash: String, business: Business },
+    New { entry: Box<NewEntry>, hash: String },
 }
 
-async fn add_withdrawal(deps: &Deps, ctx: &Ctx, db: &Db, place: &SubPlace, w: Withdrawal) -> Result<Added, Error> {
+async fn add_withdrawal(deps: &Deps, ctx: &Ctx, db: &Db, place: &SubPlace, business: &Business, w: Withdrawal) -> Result<Added, Error> {
     let hash = hash_of(&deps.hash_key, &w.destination);
-    let business = stored_business_of(db, &place.account_id, &place.sub_account_id).await?;
     if w.kind == "carrier-block" {
-        let entries = entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash.clone()], contact_id: None }, None).await?;
-        if let Some(standing) = carrier_block(&entries, &hash) {
+        let entries = entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash.clone()], ..Match::default() }, None).await?;
+        if let Some(standing) = carrier_block(&entries, &hash).filter(|standing| w.method != "keyword" || standing.at >= madops_base::js::date_parse(&w.at).unwrap_or(0)) {
             ctx.activity.event(event("consent.kept", None, json!({ "entryId": standing.id, "kind": w.kind, "sendingBusinessId": business.id })));
             return Ok(Added::Standing(standing.clone()));
         }
@@ -200,7 +231,27 @@ async fn add_withdrawal(deps: &Deps, ctx: &Ctx, db: &Db, place: &SubPlace, w: Wi
     };
     append_entry(db, &entry).await?;
     log_entry(ctx, &entry);
-    Ok(Added::New { entry: Box::new(entry), hash, business })
+    Ok(Added::New { entry: Box::new(entry), hash })
+}
+
+async fn keep_everywhere(ctx: &Ctx, db: &Db, deps: &Deps, entry: &NewEntry, others: Vec<Dest>) -> Result<(), Error> {
+    let mut kept = vec![journaled(entry)];
+    let mut seen = IndexSet::from([entry.hash.clone()]);
+    for other in others {
+        let hash = hash_of(&deps.hash_key, &other);
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        let copy = NewEntry { id: new_id(), destination: other, hash, copy_of: Some(entry.id.clone()), ..entry.clone() };
+        append_entry(db, &copy).await?;
+        kept.push(journaled(&copy));
+    }
+    ctx.activity.event(event(
+        "consent.withdrawn",
+        entry.contact_id.as_deref(),
+        json!({ "entryId": entry.id, "kind": entry.kind, "channel": entry.channel, "purpose": entry.purpose, "sendingBusinessId": entry.sending_business_id, "method": entry.source, "entries": kept }),
+    ));
+    Ok(())
 }
 
 fn journaled(e: &NewEntry) -> Value {
@@ -226,10 +277,11 @@ async fn nested(ctx: &Ctx, tool: &str, input: Value) -> Result<Value, Error> {
     Ok(ctx.tools().call(tool, input).await?.into_result()?)
 }
 
-async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn record(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
+    read_destination(db, &place, &mut input).await?;
     let now = ctx.now();
     let kind = str_of(&input, "kind").unwrap_or("consent").to_owned();
     let consent = kind == "consent";
@@ -261,20 +313,27 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(forbidden("Only the person's own START reply lifts the carrier's block; it is recorded when the reply arrives.", None).into());
     }
     let source = str_of(&input, "source").unwrap_or_default().to_owned();
-    if recorder == PrincipalKind::Visitor {
+    if source == COOKIE_BANNER && !(consent && from_banner(&ctx, &input)) {
+        return Err(forbidden(BANNER_ONLY, None).into());
+    }
+    if from_chat(&ctx, &input) {
+        if !(consent && source == "keyword" && str_of(&input, "purpose") == Some(CONVERSATION)) {
+            return Err(forbidden("A chat records only the START its own visitor wrote.", None).into());
+        }
+    } else if recorder == PrincipalKind::Visitor {
         if ctx.via.is_empty() {
             return Err(forbidden("A visitor records consent only through the page that shows the consent box.", None).into());
         }
         let own = consent
-            && contact_id.is_none()
+            && (contact_id.is_none() || source == COOKIE_BANNER)
             && input.get("destination").is_some()
-            && source == "web-form"
+            && (source == "web-form" || source == COOKIE_BANNER)
             && evidence_in.and_then(|e| e.get("pageUrl")).is_some()
             && input.get("at").is_none();
         if !own {
             return Err(forbidden("A consent box on a page records only its own consent: for the destination typed on it, as a web form, with the page as evidence.", None).into());
         }
-    } else if contact_id.is_none() {
+    } else if contact_id.is_none() && !(reported(&ctx) && given.is_some()) {
         return Err(invalid("contactId", "Name the Contact the consent is for.").into());
     }
     if recorder == PrincipalKind::LiveAiAgent {
@@ -318,7 +377,7 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let double_opt_in = consent
         && match input.get("doubleOptIn").and_then(Value::as_bool) {
             Some(given) => given,
-            None => opt_in_setting.is_some_and(|s| value_of(&settings, s) == Value::Bool(true)),
+            None => str_of(&input, "purpose") != Some("informational:ad-tracking") && opt_in_setting.is_some_and(|s| value_of(&settings, s) == Value::Bool(true)),
         };
     let request = match value_of(&settings, "confirmationRequest") {
         Value::String(text) => text,
@@ -330,17 +389,17 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let (true, true, Some(channel), Some(purpose)) = (consent, claims_the_person, channel.as_deref(), str_of(&input, "purpose")) {
         let found = person_match(&deps.hash_key, contact.as_ref(), Some(&destination), contact_id.clone().or_else(|| contact.as_ref().map(|c| c.id.clone())));
         let entries = entries_for(db, &place.account_id, &business.id, &found, Some(&at)).await?;
-        let asked = Asked { channel, purpose, informational_span: value_of(&settings, "informationalOptOutsSpanChannels") == Value::Bool(true) };
-        if standing_withdrawal(&entries, &asked).is_some() {
+        let asked = Asked { sub_account_id: &place.sub_account_id, channel, purpose, informational_span: value_of(&settings, "informationalOptOutsSpanChannels") == Value::Bool(true) };
+        if standing_withdrawal(&entries, &asked).is_some_and(|w| w.source != BOX_LEFT_EMPTY) {
             return Err(invalid(
                 "source",
-                "The person withdrew this consent; only their own act lifts it: a form they fill in or sign, or a keyword reply as the Channel receives it or as they confirm it. Consent recorded by staff, or a keyword a User records, does not.",
+                "The person withdrew this consent. Their own act lifts it: a form they fill in or sign, or a keyword reply as the Channel receives it or as they confirm it. When they asked staff, undo the opt-out instead (consent.opt-outs.undo).",
             )
             .into());
         }
     }
     let from_evidence = |key: &str| evidence_in.and_then(|e| e.get(key)).cloned().unwrap_or(Value::Null);
-    let evidence = json!({
+    let mut evidence = json!({
         "pageUrl": from_evidence("pageUrl"),
         "ipAddress": from_evidence("ipAddress"),
         "userAgent": from_evidence("userAgent"),
@@ -348,6 +407,9 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "recordingFileId": from_evidence("recordingFileId"),
         "confirmation": if double_opt_in { json!({ "requestedAt": iso_ms(now), "requestWording": request, "confirmedAt": null, "reply": null }) } else { Value::Null },
     });
+    if from_evidence(STARTED_TICKED) == true {
+        evidence[STARTED_TICKED] = json!(true);
+    }
     let principal = principal_of(&ctx);
     let entry = NewEntry {
         id: new_id(),
@@ -416,18 +478,19 @@ async fn record(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let kept = read_back(db, &place.account_id, &entry.id).await?;
-    entry_as_seen(&ctx, db, &place, entry_out(&kept, None)).await
+    entry_as_seen(&ctx, db, &place, entry_out(&kept, &place.sub_account_id)).await
 }
 
-async fn withdraw(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn withdraw(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
+    read_destination(db, &place, &mut input).await?;
     let now = ctx.now();
     let Some(method) = owned(&input, "method") else {
         return Err(invalid(
             "method",
-            "Say how the person asked (the method): keyword, spoken, email-reply, staff-request, unsubscribe-link, preferences, complaint or carrier. Any of them counts.",
+            "Say how the person asked (the method): keyword, written, spoken, email-reply, staff-request, unsubscribe-link, preferences, complaint or carrier. Any of them counts.",
         )
         .into());
     };
@@ -438,7 +501,24 @@ async fn withdraw(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let input_kind = str_of(&input, "kind").unwrap_or("opt-out");
     let every_purpose = input.get("everyPurpose") == Some(&Value::Bool(true));
-    if ctx.tenant.principal.kind == PrincipalKind::Visitor {
+    if method == BOX_LEFT_EMPTY {
+        let own = ctx.via.last().is_some_and(|c| BOX_CALLERS.contains(&c.as_str()))
+            && contact_id.is_none()
+            && given.as_ref().is_some_and(Dest::is_phone)
+            && input_kind == "opt-out"
+            && str_of(&input, "purpose").is_some_and(|p| p.starts_with("informational:"));
+        if !own {
+            return Err(forbidden("Only the page that shows the box records that it was left empty, for the number typed there.", None).into());
+        }
+    } else if method == COOKIE_BANNER {
+        if !(from_banner(&ctx, &input) && input_kind == "opt-out") {
+            return Err(forbidden(BANNER_ONLY, None).into());
+        }
+    } else if from_chat(&ctx, &input) {
+        if !(input_kind == "opt-out" && method == "keyword") {
+            return Err(forbidden("A chat withdraws only what its own visitor asked to stop.", None).into());
+        }
+    } else if ctx.tenant.principal.kind == PrincipalKind::Visitor {
         let caller = ctx.via.last();
         if !caller.is_some_and(|c| VISITOR_CALLERS.contains(&c.as_str())) {
             return Err(forbidden("A visitor withdraws consent only through an unsubscribe link or a preferences page.", None).into());
@@ -471,11 +551,14 @@ async fn withdraw(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else {
         None
     };
+    let whole_address = channel.is_some() && purpose.is_none();
+    let business = stored_business_of(db, &place.account_id, &place.sub_account_id).await?;
     let added = add_withdrawal(
         &deps,
         &ctx,
         db,
         &place,
+        &business,
         Withdrawal {
             kind,
             destination,
@@ -496,45 +579,138 @@ async fn withdraw(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 None => DND_GROUPS.to_vec(),
                 Some(channel) => vec![channel_of(channel).dnd],
             };
-            nested(&ctx, DND_BY_PERSON, json!({ "id": id, "channels": groups, "on": true })).await?;
-        }
-    }
-    let (entry, hash, business) = match added {
-        Added::Standing(standing) => return Ok(json!({ "entry": entry_as_seen(&ctx, db, &place, entry_out(&standing, None)).await?, "states": [] })),
-        Added::New { entry, hash, business } => (*entry, hash, business),
-    };
-    let mut kept = vec![journaled(&entry)];
-    if let (None, Some(contact), true) = (&given, &contact, kind != "carrier-block") {
-        for other in destinations_of(contact, channel.as_deref()) {
-            let other_hash = hash_of(&deps.hash_key, &other);
-            if other_hash == hash {
-                continue;
+            let mut ask = json!({ "id": id, "channels": groups, "on": true });
+            if let (true, Some(Dest::Phone(address) | Dest::Email(address))) = (whole_address, &given) {
+                ask["address"] = json!(address);
             }
-            let copy = NewEntry { id: new_id(), destination: other, hash: other_hash, copy_of: Some(entry.id.clone()), ..entry.clone() };
-            append_entry(db, &copy).await?;
-            kept.push(journaled(&copy));
+            nested(&ctx, DND_BY_PERSON, ask).await?;
         }
     }
-    ctx.activity.event(event(
-        "consent.withdrawn",
-        entry.contact_id.as_deref(),
-        json!({ "entryId": entry.id, "kind": kind, "channel": channel, "purpose": entry.purpose, "sendingBusinessId": business.id, "method": method, "entries": kept }),
-    ));
-    let entries = entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash], contact_id: entry.contact_id.clone() }, None).await?;
-    let states: Vec<Value> = states_of(&entries, &business.id, ctx.now() + 1000, span)
+    let (entry, hash) = match added {
+        Added::Standing(standing) => return Ok(json!({ "entry": entry_as_seen(&ctx, db, &place, entry_out(&standing, &place.sub_account_id)).await?, "states": [] })),
+        Added::New { entry, hash } => (*entry, hash),
+    };
+    let others = match (&given, &contact) {
+        (None, Some(contact)) if kind != "carrier-block" => destinations_of(contact, channel.as_deref()),
+        _ => Vec::new(),
+    };
+    keep_everywhere(&ctx, db, &deps, &entry, others).await?;
+    let entries = entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash.clone()], contact_id: entry.contact_id.clone(), ..Match::default() }, None).await?;
+    let states: Vec<Value> = states_of(&entries, &[hash], &place.sub_account_id, &business.id, ctx.now() + 1000, span)
         .into_iter()
         .filter(|s| {
             let s_channel = s["channel"].as_str().unwrap_or_default();
             let s_purpose = s["purpose"].as_str().unwrap_or_default();
             s["status"] == "withdrawn"
                 && kind == "withdrawal"
-                && withdrawal_covers(channel.as_deref(), entry.purpose.as_deref(), &entry.source, &Asked { channel: s_channel, purpose: s_purpose, informational_span: span })
+                && withdrawal_covers(channel.as_deref(), entry.purpose.as_deref(), &entry.source, &Asked { sub_account_id: &place.sub_account_id, channel: s_channel, purpose: s_purpose, informational_span: span })
         })
         .collect();
     let read = read_back(db, &place.account_id, &entry.id).await?;
-    let shown = entry_as_seen(&ctx, db, &place, entry_out(&read, None)).await?;
+    let shown = entry_as_seen(&ctx, db, &place, entry_out(&read, &place.sub_account_id)).await?;
     let (_, states) = as_seen(&ctx, db, &place, Vec::new(), states).await?;
     Ok(json!({ "entry": shown, "states": states }))
+}
+
+async fn import_opt_outs(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = deps_of(&ctx)?;
+    let db = db_of(&ctx)?;
+    let place = sub_of(&ctx.tenant)?;
+    let asked = input["rows"].as_array().map_or(&[][..], Vec::as_slice);
+    let ids: IndexSet<&str> = asked.iter().filter_map(|one| str_of(one, "contactId")).collect();
+    let mut contacts: Vec<ContactInfo> = Vec::new();
+    if !ids.is_empty() {
+        let read = nested(&ctx, ADDRESSES_MANY, json!({ "ids": ids })).await?;
+        contacts.extend(read["contacts"].as_array().into_iter().flatten().map(ContactInfo::of));
+    }
+    let business = stored_business_of(db, &place.account_id, &place.sub_account_id).await?;
+    let mut count = 0;
+    for one in asked {
+        let channel = owned(one, "channel");
+        let contact = str_of(one, "contactId").and_then(|id| contacts.iter().find(|c| c.id == id));
+        let given: Vec<Dest> = one["destinations"].as_array().into_iter().flatten().filter_map(Dest::of).collect();
+        let reached = given.iter().filter(|d| check_destination_kind(d, channel.as_deref(), "destinations").is_ok()).cloned();
+        let mut addresses: Vec<Dest> = contact.map_or_else(Vec::new, |c| destinations_of(c, channel.as_deref())).into_iter().chain(reached).collect();
+        if addresses.is_empty() {
+            addresses = contact.map_or_else(Vec::new, |c| destinations_of(c, None)).into_iter().chain(given).filter(|d| d.is_phone() || d.is_email()).collect();
+        }
+        if addresses.is_empty() {
+            continue;
+        }
+        let withdrawal = Withdrawal {
+            kind: "withdrawal",
+            destination: addresses.remove(0),
+            contact_id: contact.map(|c| c.id.clone()),
+            channel,
+            purpose: None,
+            method: IMPORTED.to_owned(),
+            words: None,
+            note: owned(one, "note"),
+            at: iso_ms(ctx.now()),
+            time_zone: time_zone_of(contact, None),
+        };
+        if let Added::New { entry, .. } = add_withdrawal(&deps, &ctx, db, &place, &business, withdrawal).await? {
+            keep_everywhere(&ctx, db, &deps, &entry, addresses).await?;
+            count += 1;
+        }
+    }
+    let out = json!({ "kept": count });
+    Ok(if count == 0 { kept(&ctx, out) } else { out })
+}
+async fn undo_import(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = sub_of(&ctx.tenant)?;
+    let ids: Vec<String> = input["entryIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let count = import_undone(db, &place.account_id, &ids, input["standing"] == true, &principal_of(&ctx)).await?;
+    Ok(kept(&ctx, json!({ "entries": count })))
+}
+
+async fn undo_opt_outs(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = deps_of(&ctx)?;
+    let db = db_of(&ctx)?;
+    let place = sub_of(&ctx.tenant)?;
+    let id = str_of(&input, "contactId").unwrap_or_default();
+    lock_records(db, &place.place(), &[id.to_owned()]).await?;
+    let contact = contact_of(&ctx, id, ADDRESSES, false).await?;
+    let business = business_of(db, &place.account_id, &place.sub_account_id).await?;
+    let mut entries = undoable(db, &place, &business.id, &deps.hash_key, &contact).await?;
+    let ads = |e: &EntryRow| e.purpose.as_deref() == Some(AD_TRACKING);
+    if let Some(act) = str_of(&input, "entryId") {
+        let of_it: Vec<EntryRow> = entries.iter().filter(|e| e.act() == act).cloned().collect();
+        entries.retain(|e| of_it.iter().any(|o| e.destination_hash == o.destination_hash && e.channel == o.channel && e.purpose == o.purpose && e.at <= o.at));
+    } else {
+        entries.retain(|e| !ads(e));
+    }
+    if let Some(channel) = str_of(&input, "channel") {
+        entries.retain(|e| e.channel.as_deref().is_some_and(|c| same_channel(c, channel)));
+    }
+    let out = json!({ "contactId": contact.id, "undone": entries.len() });
+    if entries.is_empty() {
+        return Ok(kept(&ctx, out));
+    }
+    opt_outs_undone(db, &place.account_id, &entries, &principal_of(&ctx)).await?;
+    for e in &entries {
+        ctx.activity.change(ChangeLine::new("consent-opt-out-undo", &e.id, None, Some(json_object(&json!({ "contactId": contact.id, "channel": e.channel, "purpose": e.purpose, "source": e.source }))), None, 1));
+    }
+    let own = person_match(&deps.hash_key, Some(&contact), None, Some(contact.id.clone()));
+    let mut left = entries_for(db, &place.account_id, &business.id, &own, None).await?;
+    left.retain(|e| own.hashes.contains(&e.destination_hash) || e.told() || (e.kind == "withdrawal" && !e.moved && e.channel.as_deref().is_some_and(stops_person)));
+    let blocked = left.iter().any(|e| carrier_block(&left, &e.destination_hash).is_some());
+    let brings = |e: &EntryRow| (OPTED_OUT.contains(&e.source.as_str()) || e.source == "complaint") && e.purpose.as_deref().is_none_or(|p| p == "marketing");
+    let stands = |group: &str| {
+        left.iter().filter(|e| e.kind == "withdrawal" && brings(e)).any(|e| {
+            let here: Vec<&EntryRow> = left.iter().filter(|o| o.id == e.id || (o.kind == "consent" && o.destination_hash == e.destination_hash)).collect();
+            e.channel.as_deref().map_or_else(|| BUILT_IN_CHANNELS.to_vec(), |c| vec![c]).into_iter().any(|on| {
+                let asked = Asked { sub_account_id: &place.sub_account_id, channel: on, purpose: "marketing", informational_span: false };
+                channel_of(on).dnd == group && e.dest().is_none_or(|d| check_destination_kind(&d, Some(on), "destination").is_ok()) && standing_withdrawal(&here, &asked).is_some()
+            })
+        })
+    };
+    let groups: IndexSet<&str> = entries.iter().filter(|e| !ads(e)).flat_map(|e| e.channel.as_deref().map_or_else(|| DND_GROUPS.to_vec(), |c| vec![channel_of(c).dnd])).filter(|g| (*g != "sms" || !blocked) && !stands(g)).collect();
+    if !groups.is_empty() {
+        nested(&ctx, DND_BY_PERSON, json!({ "id": contact.id, "channels": groups, "on": false })).await?;
+    }
+    Ok(out)
 }
 
 async fn dispatch_block(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -544,11 +720,13 @@ async fn dispatch_block(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let phone = input.get("destination").and_then(|d| d.get("phone")).and_then(Value::as_str).unwrap_or_default().to_owned();
     let destination = Dest::Phone(phone);
     check_destination_kind(&destination, Some("sms"), "destination")?;
+    let business = stored_business_of(db, &place.account_id, &place.sub_account_id).await?;
     let added = add_withdrawal(
         &deps,
         &ctx,
         db,
         &place,
+        &business,
         Withdrawal {
             kind: "carrier-block",
             destination,
@@ -563,44 +741,43 @@ async fn dispatch_block(input: Value, ctx: Ctx) -> Result<Value, Error> {
         },
     )
     .await?;
-    let (entry, business) = match added {
-        Added::Standing(standing) => return Ok(json!({ "entry": entry_as_seen(&ctx, db, &place, entry_out(&standing, None)).await? })),
-        Added::New { entry, business, .. } => (*entry, business),
+    let entry = match added {
+        Added::Standing(standing) => return Ok(json!({ "entry": entry_as_seen(&ctx, db, &place, entry_out(&standing, &place.sub_account_id)).await? })),
+        Added::New { entry, .. } => *entry,
     };
-    ctx.activity.event(event(
-        "consent.withdrawn",
-        entry.contact_id.as_deref(),
-        json!({ "entryId": entry.id, "kind": entry.kind, "channel": entry.channel, "purpose": null, "sendingBusinessId": business.id, "method": "carrier", "entries": [journaled(&entry)] }),
-    ));
+    keep_everywhere(&ctx, db, &deps, &entry, Vec::new()).await?;
     let read = read_back(db, &place.account_id, &entry.id).await?;
-    Ok(json!({ "entry": entry_as_seen(&ctx, db, &place, entry_out(&read, None)).await? }))
+    Ok(json!({ "entry": entry_as_seen(&ctx, db, &place, entry_out(&read, &place.sub_account_id)).await? }))
 }
 
-async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn list(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
+    read_destination(db, &place, &mut input).await?;
     let contact_id = owned(&input, "contactId");
     let given = input.get("destination").and_then(Dest::of);
     if contact_id.is_none() && given.is_none() {
         return Err(invalid("contactId", "Name the Contact or the destination whose ledger to read.").into());
     }
     let business = business_of(db, &place.account_id, &place.sub_account_id).await?;
+    let mut known: HashMap<String, Value> = given.iter().map(|d| (hash_of(&deps.hash_key, d), d.to_json())).collect();
     let found = match &contact_id {
         Some(id) => {
             require_contact(&ctx, db, &place, id).await?;
-            let person = match contact_of(&ctx, id, "contacts.get").await {
+            let person = match contact_of(&ctx, id, "contacts.get", false).await {
                 Ok(person) => Some(person),
                 Err(Error::Tool(error)) if error.code == ErrorCode::NotFound => None,
                 Err(error) => return Err(error),
             };
             let hashes = person_match(&deps.hash_key, person.as_ref(), None, None).hashes;
+            known.extend(person.iter().flat_map(|p| destinations_of(p, None)).map(|d| (hash_of(&deps.hash_key, &d), d.to_json())));
             let hash = given.as_ref().map(|d| hash_of(&deps.hash_key, d));
             contact_entries(db, &place.account_id, id, hash.as_deref(), Some((&business.id, &hashes))).await?
         }
         None => {
             let hash = given.as_ref().map(|d| hash_of(&deps.hash_key, d)).unwrap_or_default();
-            entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash], contact_id: None }, None).await?
+            entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash], ..Match::default() }, None).await?
         }
     };
     let mut erased: IndexSet<String> = IndexSet::new();
@@ -613,12 +790,12 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let shown: Vec<EntryRow> = found
         .into_iter()
-        .map(|e| if e.contact_id.as_ref().is_some_and(|c| erased.contains(c)) { EntryRow { erased: true, ..e } } else { e })
+        .map(|e| if e.contact_id.as_ref().is_some_and(|c| erased.contains(c)) { EntryRow { erased: true, ..e } } else { e.read_in(&place.sub_account_id, &known) })
         .collect();
     let span = informational_span(db, &place).await?;
     let mine: Vec<EntryRow> = shown.iter().filter(|e| e.sending_business_id == business.id).cloned().collect();
-    let states = states_of(&mine, &business.id, ctx.now(), span);
-    let outs: Vec<Value> = shown.iter().map(|e| entry_out(e, None)).collect();
+    let states = states_of(&mine, &known.keys().cloned().collect::<Vec<_>>(), &place.sub_account_id, &business.id, ctx.now(), span);
+    let outs: Vec<Value> = shown.iter().map(|e| entry_out(e, &place.sub_account_id)).collect();
     let all = match (&contact_id, &given) {
         (Some(id), None) => with_dnd(outs, dnd_changes(&ctx, &business.id, id).await?),
         _ => outs,
@@ -628,15 +805,31 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "entries": entries[page.start..page.end], "cursor": page.cursor, "states": states }))
 }
 
+async fn email_opt_outs_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = sub_of(&ctx.tenant)?;
+    let key = &deps_of(&ctx)?.hash_key;
+    let asked = input.get("addresses").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(|a| Dest::Email(a.to_owned())));
+    let known: Option<HashMap<String, Value>> = asked.map(|asked| asked.map(|d| (hash_of(key, &d), d.to_json())).collect());
+    let business = business_of(db, &place.account_id, &place.sub_account_id).await?;
+    let found = email_opt_outs(db, &place, &business.id, known.as_ref()).await?;
+    let out: Vec<Value> = found
+        .iter()
+        .map(|e| json!({ "id": e.id, "address": e.destination.as_ref().map(|d| &d["email"]), "method": e.source, "at": iso_ms(e.at) }))
+        .collect();
+    Ok(json!({ "optOuts": out }))
+}
+
 async fn export_evidence(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
-    let contact = contact_of(&ctx, str_of(&input, "contactId").unwrap_or_default(), "contacts.get").await?;
+    let contact = contact_of(&ctx, str_of(&input, "contactId").unwrap_or_default(), "contacts.get", false).await?;
     let business = business_of(db, &place.account_id, &place.sub_account_id).await?;
     let hashes = person_match(&deps.hash_key, Some(&contact), None, None).hashes;
+    let known: HashMap<String, Value> = destinations_of(&contact, None).iter().map(|d| (hash_of(&deps.hash_key, d), d.to_json())).collect();
     let found = contact_entries(db, &place.account_id, &contact.id, None, Some((&business.id, &hashes))).await?;
-    let (entries, _) = as_seen(&ctx, db, &place, found.iter().map(|e| entry_out(e, None)).collect(), Vec::new()).await?;
+    let (entries, _) = as_seen(&ctx, db, &place, found.iter().map(|e| entry_out(&e.clone().read_in(&place.sub_account_id, &known), &place.sub_account_id)).collect(), Vec::new()).await?;
     let file = json!({ "contactId": contact.id, "sendingBusiness": { "id": business.id, "name": business.state.name }, "entries": entries });
     let content = madops_base::json::stringify_pretty(&file);
     let principal = principal_of(&ctx);
@@ -651,6 +844,7 @@ async fn export_evidence(input: Value, ctx: Ctx) -> Result<Value, Error> {
             name: &name,
             content_type: "application/json",
             content: content.as_bytes(),
+            owner: None,
             created_by: CreatedBy { kind: principal["kind"].as_str().unwrap_or_default().to_owned(), id: principal["id"].as_str().unwrap_or_default().to_owned() },
         },
     )
@@ -666,10 +860,11 @@ async fn export_evidence(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "fileId": saved.id, "entries": found.len() }))
 }
 
-async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn confirm(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
+    read_destination(db, &place, &mut input).await?;
     let contact_id = owned(&input, "contactId");
     let given = input.get("destination").and_then(Dest::of);
     let channel = str_of(&input, "channel").unwrap_or_default().to_owned();
@@ -691,28 +886,32 @@ async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let hash = hash_of(&deps.hash_key, &destination);
     let business = business_of(db, &place.account_id, &place.sub_account_id).await?;
     let entries = if business.stored {
-        entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash.clone()], contact_id: None }, Some(&at)).await?
+        entries_for(db, &place.account_id, &business.id, &Match { hashes: vec![hash.clone()], ..Match::default() }, Some(&at)).await?
     } else {
         Vec::new()
     };
-    let waiting = entries
-        .iter()
-        .filter(|e| e.kind == "consent" && e.awaiting_confirmation && e.destination_hash == hash && e.channel.as_deref().is_some_and(|c| same_channel(c, &channel)))
-        .next_back();
-    let Some(waiting) = waiting else { return Err(invalid("reply", "No consent waits for an answer on that destination and Channel.").into()) };
+    let Some(waiting) = waiting_for(&entries, &hash, &channel, &place.sub_account_id) else { return Err(invalid("reply", "No consent waits for an answer on that destination and Channel.").into()) };
     confirm_entry(&ctx, db, &place.account_id, waiting, &channel, &reply, &at).await?;
     let read = read_back(db, &place.account_id, &waiting.id).await?;
-    entry_as_seen(&ctx, db, &place, entry_out(&read, None)).await
+    entry_as_seen(&ctx, db, &place, entry_out(&read, &place.sub_account_id)).await
 }
 
-async fn replies(input: Value, ctx: Ctx) -> Result<Value, Error> {
+fn waiting_for<'a>(entries: &'a [EntryRow], hash: &str, channel: &str, sub_account_id: &str) -> Option<&'a EntryRow> {
+    entries.iter().filter(|e| e.kind == "consent" && !e.erased && e.awaiting_confirmation && e.recorded_in.as_deref() == Some(sub_account_id) && e.destination_hash == hash && e.channel.as_deref().is_some_and(|c| same_channel(c, channel))).next_back()
+}
+
+async fn replies(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
     let place = sub_of(&ctx.tenant)?;
+    read_destination(db, &place, &mut input).await?;
     let contact_id = owned(&input, "contactId");
     let given = input.get("destination").and_then(Dest::of);
     let channel = str_of(&input, "channel").unwrap_or_default().to_owned();
     let reply = str_of(&input, "reply").unwrap_or_default();
+    if ctx.tenant.principal.kind == PrincipalKind::Visitor && !from_chat(&ctx, &input) {
+        return Err(forbidden("A visitor's reply is read only in the chat they wrote it in.", None).into());
+    }
     if contact_id.is_none() && given.is_none() {
         return Err(invalid("contactId", "Name the Contact or the destination the reply came from.").into());
     }
@@ -726,7 +925,14 @@ async fn replies(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let email = same_channel(&channel, "email");
     let said = if email { own_words(reply) } else { reply.to_owned() };
-    let read = if email { email_meaning(&said) } else { reply_meaning(&said) };
+    let texts = same_channel(&channel, "sms");
+    let read = if email {
+        email_meaning(&said)
+    } else if texts || matches!(channel.as_str(), "whatsapp" | "facebook") {
+        reply_meaning(&said, texts)
+    } else {
+        plain_meaning(&said)
+    };
     let meaning = match str_of(&input, "carrier") {
         Some("opt-out") => {
             if matches!(read, ReplyMeaning::OptOut { .. }) {
@@ -761,10 +967,14 @@ async fn replies(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let phone = destination.as_ref().is_some_and(Dest::is_phone);
-    let texts = same_channel(&channel, "sms");
     let blocked = phone && texts && destination.as_ref().is_some_and(|d| carrier_block(&entries, &hash_of(&deps.hash_key, d)).is_some());
     let opting_out = matches!(meaning, ReplyMeaning::OptOut { .. });
     let starts = meaning == ReplyMeaning::None && starts_with_opt_out(&said);
+    let starts_again = meaning == ReplyMeaning::OptIn && !says_yes(&said);
+    let resumes = starts_again && {
+        let asked = Asked { sub_account_id: &place.sub_account_id, channel: &channel, purpose: CONVERSATION, informational_span: informational_span(db, &place).await? };
+        (reported(&ctx) && contact.is_none() && contact_id.is_some()) || standing_withdrawal(&entries, &asked).is_some() || (!blocked && stopped_by_box(&entries, &place.sub_account_id, &channel)) || (!blocked && stopped_ai(&entries, &channel, CONVERSATION).is_some())
+    };
     let word = match meaning {
         ReplyMeaning::OptOut { .. } => "opt-out",
         ReplyMeaning::OptIn => "opt-in",
@@ -774,9 +984,11 @@ async fn replies(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "meaning": word,
         "withdraws": withdraws,
         "everyPurpose": opting_out && every,
-        "carrierBlocked": blocked,
         "blocksTexts": opting_out && phone && texts,
+        "unblocksTexts": starts_again && blocked,
         "startsWithOptOut": starts,
+        "resumes": resumes,
+        "confirms": meaning == ReplyMeaning::OptIn && destination.as_ref().is_some_and(|d| waiting_for(&entries, &hash_of(&deps.hash_key, d), &channel, &place.sub_account_id).is_some()),
     }))
 }
 
@@ -794,7 +1006,7 @@ async fn dnd_changes(ctx: &Ctx, sending_business_id: &str, contact_id: &str) -> 
         if let Some(cursor) = &cursor {
             ask["cursor"] = Value::String(cursor.clone());
         }
-        let CallResult::Ok { data, .. } = ctx.tools().call("activity-log.list", ask).await? else { return Ok(Vec::new()) };
+        let data = ctx.tools().call("activity-log.list", ask).await?.into_result()?;
         logged.extend(data.get("entries").and_then(Value::as_array).cloned().unwrap_or_default());
         cursor = data.get("cursor").and_then(Value::as_str).map(str::to_owned);
         if cursor.is_none() {
@@ -878,7 +1090,7 @@ pub fn tools() -> Vec<Tool> {
             name: "consent.record",
             calls: Some(Calls::Only(vec!["conversations.send"])),
             title: "Record consent",
-            description: "Records a Contact’s consent (or, from a hosted page’s consent box, a destination’s) for a Channel and Purpose with the exact wording shown, how it was given and its evidence; under double opt-in it sends the Sending business’s configured confirmation request (consent-settings), never the caller’s text; and, from a Channel’s own reply handler only, the person’s START that lifts a carrier’s block. Entries are added, never edited; answer a mistake with consent.withdraw. Agents never record consent for a person. Consent \"given to staff\" never lifts the person’s own opt-out.",
+            description: "Records a Contact’s consent (or, from a hosted page’s consent box, a destination’s) for a Channel and Purpose with the exact wording shown, how it was given and its evidence; under double opt-in it sends the Sending business’s configured confirmation request (consent-settings), never the caller’s text; and, from a Channel’s own reply handler only, the person’s START that lifts a carrier’s block. Entries are added, never edited; answer a mistake with consent.withdraw. Agents never record consent for a person. Consent \"given to staff\" lifts no opt-out: consent.opt-outs.undo does.",
             input: z::object([
                 ("contactId", id().optional()),
                 ("kind", z::enumeration(&["consent", "carrier-unblock"]).default("consent")),
@@ -892,7 +1104,7 @@ pub fn tools() -> Vec<Tool> {
                 ("evidence", evidence_input().optional()),
                 ("note", z::string().optional()),
                 ("at", instant().optional()),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
                 ("doubleOptIn", z::boolean().optional()),
             ]),
             output: ledger_entry(),
@@ -914,7 +1126,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "consent.withdraw",
             title: "Record a withdrawal or opt-out",
-            description: "Records that a person withdrew consent, however they asked: an opt-out word, a spoken request, an email reply, a request to staff, an unsubscribe link, a complaint, or the carrier’s block after STOP. It covers the Channel it names, or every Channel when it names none, takes effect before the next send and cannot be undone.",
+            description: "Records that a person withdrew consent, however they asked: an opt-out word, a written or spoken request, an email reply, a request to staff, an unsubscribe link, a complaint, or the carrier’s block after STOP. It covers the Channel it names, or every Channel when it names none. A stop to marketing by text or WhatsApp ends marketing by both at every number of the person (one to calls or on a social Channel, on that Channel); email is stopped per address, and other messages elsewhere go on. A later consent brings back only the Channel and address it is given for. It takes effect before the next send; consent.opt-outs.undo takes it back.",
             input: z::object([
                 ("contactId", id().optional()),
                 ("destination", destination().optional()),
@@ -926,14 +1138,14 @@ pub fn tools() -> Vec<Tool> {
                 ("words", z::string().optional()),
                 ("note", z::string().optional()),
                 ("at", instant().optional()),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
             ]),
             output: z::object([("entry", ledger_entry()), ("states", z::array(consent_state()))]),
             includes: vec![DND_BY_PERSON],
             scope: ToolScope::SubAccount,
             tables: vec!["consent_entries", "sending_businesses"],
             action_class: ActionClass::Irreversible,
-            undo: UndoRule::none("Only the person’s own act lifts a withdrawal: a form they fill in or sign, a keyword reply, or START for a carrier’s block."),
+            undo: UndoRule::none("consent.opt-outs.undo takes an opt-out back; a carrier’s block ends with the person’s START."),
             permission: edit,
             principals: withdrawers(),
             history: true,
@@ -943,6 +1155,71 @@ pub fn tools() -> Vec<Tool> {
                 json!({ "destination": { "phone": "+14155550100" }, "channel": "call", "method": "staff-request" }),
             ],
             handler: handler(withdraw),
+            ..Tool::default()
+        },
+        Tool {
+            name: "consent.opt-outs.import",
+            title: "Record the opt-outs of a Contacts file",
+            description: "For contacts.import.start only: keeps an opt-out for each row that says not to contact somebody, as consent.withdraw does with the method import: at every address of the Contact for the Channel it names, or for all when it names none, and at the addresses given. One without an address for its Channel is kept at the person's email or phone, still for that Channel only (a no to texts or WhatsApp ends marketing by both); one with no address is left out. From another Contact who shares only an address the message doesn't go to, it holds back marketing alone, until they say yes to marketing on that Channel. Undoing the import takes them back (consent.opt-outs.undo-import).",
+            input: z::object([(
+                "rows",
+                z::array(z::object([
+                    ("contactId", id().optional()),
+                    ("destinations", z::array(destination()).max(10).default(json!([]))),
+                    ("channel", channel_kind().optional()),
+                    ("note", z::string().optional()),
+                ]))
+                .min(1)
+                .max(1000),
+            )]),
+            output: z::object([("kept", z::number().int())]),
+            includes: vec![ADDRESSES_MANY],
+            scope: ToolScope::SubAccount,
+            tables: vec!["consent_entries", "sending_businesses"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::None { none: "Undo the import, or take one person's back with consent.opt-outs.undo.", leaves: vec![ENTRY_KIND] },
+            permission: edit,
+            principals: withdrawers(),
+            nested_in: Some(vec!["contacts.import.start"]),
+            copy: record_data(),
+            examples: vec![json!({ "rows": [{ "contactId": EXAMPLE_ID, "note": "customers.csv: \"OK to contact?\" says \"no\"" }] })],
+            handler: handler(import_opt_outs),
+            ..Tool::default()
+        },
+        Tool {
+            name: "consent.opt-outs.undo-import",
+            title: "Take back the opt-outs of an undone Contacts import",
+            description: "For the undo of a Contacts import only: the opt-outs that import wrote no longer count, as if it had not been, and no consent is recorded in their place. A stop from anywhere else, before or after, stays. With standing they count again, when the undo itself is undone.",
+            input: z::object([("entryIds", z::array(id()).min(1).max(1000)), ("standing", z::boolean())]),
+            output: z::object([("entries", z::number().int())]),
+            scope: ToolScope::SubAccount,
+            tables: vec!["consent_import_undos"],
+            action_class: ActionClass::Reversible,
+            undo: UndoRule::by("activity-log.undo"),
+            permission: edit,
+            principals: withdrawers(),
+            nested_in: Some(vec!["activity-log.undo", "activity-log.check-undone"]),
+            copy: record_data(),
+            examples: vec![json!({ "entryIds": [EXAMPLE_ID], "standing": false })],
+            handler: handler(undo_import),
+            ..Tool::default()
+        },
+        Tool {
+            name: "consent.opt-outs.undo",
+            title: "Undo a Contact's opt-out",
+            description: "Takes back the opt-outs that stand for a Contact, or one of them, when the person asks to get messages or calls again: an unsubscribe, a stop by email or WhatsApp, a no to calls, and what staff or an import noted. Do Not Disturb that came with one goes off, unless another that brought it still stands; what staff turned on stays. With entryId (undo in consent.blocks.list), only that opt-out, at every address it was kept for; without it all of them but a no to ad tracking given by itself; undoing an opt-out from everything ends its ad tracking part too. With a channel, only those that name it. A STOP by text stays until the person texts START, as do a spam complaint and what they turned off in a network's own app: undone counts what was taken back, and consent.blocks.list says what still stands. No consent is recorded.",
+            input: z::object([("contactId", id()), ("entryId", id().optional()), ("channel", channel_kind().optional())]),
+            output: z::object([("contactId", id()), ("undone", z::number().int().nonnegative())]),
+            includes: vec![DND_BY_PERSON, ADDRESSES],
+            scope: ToolScope::SubAccount,
+            tables: vec!["consent_import_undos"],
+            action_class: ActionClass::Compensatable,
+            undo: UndoRule::none("Record the opt-out again with consent.withdraw."),
+            permission: edit,
+            copy: record_data(),
+            principals: PRINCIPALS.to_vec(),
+            examples: vec![json!({ "contactId": EXAMPLE_ID }), json!({ "contactId": EXAMPLE_ID, "entryId": EXAMPLE_ID })],
+            handler: handler(undo_opt_outs),
             ..Tool::default()
         },
         Tool {
@@ -969,7 +1246,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "consent.confirm",
             title: "Confirm a double opt-in",
-            description: "Records the person's answer to a double opt-in request: the waiting consent for that destination, Channel and Sending business counts from then, with the reply and its time as evidence. Called by a Channel's inbound reply handler only; Users and agents cannot confirm for the person.",
+            description: "Records the person's answer to a double opt-in request: the waiting consent this Sub-account asked for on that destination and Channel counts from then, with the reply and its time as evidence. Called by a Channel's inbound reply handler only; Users and agents cannot confirm for the person.",
             input: z::object([
                 ("contactId", id().optional()),
                 ("destination", destination().optional()),
@@ -1007,9 +1284,26 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         },
         Tool {
+            name: "consent.email-opt-outs.list",
+            title: "List who opted out of marketing email",
+            description: "For Email's suppression list only: each address whose opt-out from marketing email stands, with how and when it was made; one opted in again is left out. The address is null when the person opted out at another business this one shared its Sending business with.",
+            input: z::object([("addresses", z::array(z::string()).max(200).optional())]),
+            output: z::object([("optOuts", z::array(z::object([("id", id()), ("address", z::string().nullable()), ("method", z::string()), ("at", instant())])))]),
+            scope: ToolScope::SubAccount,
+            action_class: ActionClass::Read,
+            undo: UndoRule::none("Reads change nothing."),
+            permission: view,
+            principals: readers(),
+            nested_in: Some(vec!["email-suppressions.list"]),
+            copy: record_data(),
+            examples: vec![json!({ "addresses": ["ada@example.com"] })],
+            handler: handler(email_opt_outs_list),
+            ..Tool::default()
+        },
+        Tool {
             name: "consent.evidence.export",
             title: "Export consent evidence",
-            description: "Writes a JSON file among the Contact’s files with every consent and withdrawal on file for it, each with its wording, source, time and evidence, and the Sending business it is kept for. Read it through records.files.link. It is a disclosure and cannot be undone.",
+            description: "Writes a JSON file among the Contact’s files with every consent and withdrawal on file for it, each with its wording, source, time and evidence, and the Sending business it is kept for; one that another Sub-account with the same company number recorded comes without its evidence, its note and the person’s words. Read it through records.files.link. It is a disclosure and cannot be undone.",
             input: z::object([("contactId", id())]),
             output: z::object([("fileId", id()), ("entries", z::number().int().nonnegative())]),
             scope: ToolScope::SubAccount,
@@ -1026,7 +1320,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "consent.replies.read",
             title: "Read what a reply means for consent",
-            description: "What a person's reply means for consent, as Consent reads every reply: an opt-out (stop, stopall, quit, end, revoke, opt out, cancel or unsubscribe, in any casing, with punctuation, emoji, spaces or wide letters, or the usual opt-out word of a language of the countries we text abroad, such as STOPP, ARRÊT or BAJA, each alone or with only filler words around it, such as 'stop please', 'please stop', 'stop texting me', 'unsubscribe me' or 'no more texts', an email's above the original it quotes, or as its first line whatever sign-off follows; a reply that says more, such as 'Cancel my 3pm' or 'stop by at 3', opts out of nothing and says so for staff) and the Purposes it withdraws, one consent.withdraw each (STOPALL also one with everyPurpose, for every Purpose none is on file for); for an opt-out texted from a phone number, that it also stops every text to the number until START, as the carrier does (one consent.withdraw with kind carrier-block); or a START, YES or UNSTOP; and whether the carrier's block after STOP stands on the number, so START is recorded with consent.record only then. A Channel's reply handler calls it for every inbound message. Nothing is written.",
+            description: "What a person's reply means for consent, as Consent reads every reply: an opt-out (on a text, STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, REVOKE, OPT OUT or QUIT as the whole message; on every Channel, 'stop' or 'unsubscribe' with nothing but politeness, 'texting me', 'emailing me' or 'messaging me' around it, such as 'please stop' or 'stop texting me', an email's above the original it quotes, or as its first line whatever sign-off follows; by text, WhatsApp and Facebook also STOPALL, and 'stop' or 'unsubscribe' with 'all', 'messages' or 'texts', such as 'stop all messages'; in any casing, with punctuation or emoji; a reply that starts so but says more, such as 'stop by at 3', opts out of nothing and says so for staff) and the Purposes it withdraws, one consent.withdraw each (STOPALL, and 'stop' or 'unsubscribe' with 'all' right after it, also one with everyPurpose, for every Purpose none is on file for); for an opt-out texted from a phone number, that every text to the number stops until START (one consent.withdraw with kind carrier-block); or a START, YES or UNSTOP; and whether a START or UNSTOP (never a YES, which may only answer a question or a double opt-in request) lifts the carrier's block that stands on the number (unblocksTexts, one consent.record with kind carrier-unblock) and ends an opt-out that stands for the conversation itself (resumes, one consent.record for informational:conversation; always for what a Channel reports from a Contact, whose other addresses it doesn't read), after which AI agents may write again. A Channel's reply handler calls it for every inbound message. Nothing is written.",
             input: z::object([
                 ("contactId", id().optional()),
                 ("destination", json_param(destination()).optional()),
@@ -1038,15 +1332,17 @@ pub fn tools() -> Vec<Tool> {
                 ("meaning", z::enumeration(&["opt-out", "opt-in", "none"])),
                 ("withdraws", z::array(purpose())),
                 ("everyPurpose", z::boolean()),
-                ("carrierBlocked", z::boolean()),
                 ("blocksTexts", z::boolean()),
+                ("unblocksTexts", z::boolean()),
                 ("startsWithOptOut", z::boolean()),
+                ("resumes", z::boolean()),
+                ("confirms", z::boolean()),
             ]),
             scope: ToolScope::SubAccount,
             action_class: ActionClass::Read,
             undo: UndoRule::none("Reads change nothing."),
             permission: view,
-            principals: readers().into_iter().chain([PrincipalKind::Provider]).collect(),
+            principals: readers().into_iter().chain([PrincipalKind::Provider, PrincipalKind::Visitor]).collect(),
             copy: record_data(),
             examples: vec![
                 json!({ "destination": { "phone": "+14155550100" }, "channel": "sms", "reply": "Stop." }),

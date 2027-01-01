@@ -3,14 +3,18 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, cn, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Notice, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, Tag, Tooltip } from '@mados/ui';
-import { CalendarDays, ChartBarBig, ChartColumn, ChartLine, ChartPie, Check, ChevronDown, CircleCheck, Download, Filter, Grid3x3, Hash, ListFilter, MessagesSquare, Plus, Sparkles, Trophy, X } from 'lucide-react';
+import { Boxes, CalendarDays, ChartBarBig, ChartColumn, ChartLine, ChartPie, Check, ChevronDown, CircleCheck, Download, Filter, Grid3x3, Hash, ListFilter, MessagesSquare, Plus, Sparkles, Trophy, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type { TemplateCard } from '@mados/shared/templates';
+import { addDays, isLocalDate } from '@mados/shared/local-time';
+import { today as todayIn } from '../../i18n/format.ts';
+import { ZoneNote } from '../../shared/date-input.tsx';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
+import { useBusinessZone } from '../../shared/business-zone.ts';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { PersonName, PersonPicker } from '../../shared/people.tsx';
 import { TemplateFieldControl } from '../../shared/templates/template-field.tsx';
@@ -37,19 +41,6 @@ export interface DashboardState {
   calendar?: string;
 }
 
-export function useDashboardState(): [DashboardState, (next: DashboardState) => void] {
-  const [state, setState] = useState<DashboardState>({});
-  return [state, (next) => setState((now) => ({ ...now, ...next }))];
-}
-
-function lastThirtyDays(): { from: string; to: string } {
-  const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const to = new Date();
-  const from = new Date(to);
-  from.setDate(from.getDate() - 29);
-  return { from: day(from), to: day(to) };
-}
-
 export interface CompareChoice {
   value: Compare;
   onChange: (next: Compare) => void;
@@ -57,6 +48,8 @@ export interface CompareChoice {
 
 export function PeriodSelect({ value, onChange, custom, compare, quiet = false }: { value: Preset; onChange: (p: Preset) => void; custom?: { from?: string | undefined; to?: string | undefined; onChange: (from: string, to: string) => void }; compare?: CompareChoice; quiet?: boolean }) {
   const { t } = useApp();
+  const { zone } = useBusinessZone();
+  const today = todayIn(zone);
   const ranged = custom !== undefined && Boolean(custom.from && custom.to);
   const CUSTOM = 'custom';
   return (
@@ -65,8 +58,7 @@ export function PeriodSelect({ value, onChange, custom, compare, quiet = false }
         value={ranged ? CUSTOM : value}
         onValueChange={(v) => {
           if (v === CUSTOM) {
-            const range = lastThirtyDays();
-            custom?.onChange(range.from, range.to);
+            custom?.onChange(addDays(today, -29), today);
           } else onChange(v as Preset);
         }}
       >
@@ -94,6 +86,7 @@ export function PeriodSelect({ value, onChange, custom, compare, quiet = false }
         <>
           <Input type="date" className="w-40" aria-label={t('money.report.from')} value={custom.from ?? ''} max={custom.to} onChange={(e) => custom.onChange(e.target.value, custom.to ?? '')} data-testid="filter-from" />
           <Input type="date" className="w-40" aria-label={t('money.report.to')} value={custom.to ?? ''} min={custom.from} onChange={(e) => custom.onChange(custom.from ?? '', e.target.value)} data-testid="filter-to" />
+          <ZoneNote zone={zone} />
         </>
       ) : null}
       {compare ? <CompareSelect value={compare.value} onChange={compare.onChange} quiet={quiet} /> : null}
@@ -117,13 +110,6 @@ export function CompareSelect({ value, onChange, quiet = false }: CompareChoice 
       </SelectContent>
     </Select>
   );
-}
-
-function rangeOf(from: string, to: string): { from: string; to: string } | null {
-  const start = new Date(`${from}T00:00:00`);
-  const end = new Date(`${to}T00:00:00`);
-  end.setDate(end.getDate() + 1);
-  return Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start ? null : { from: start.toISOString(), to: end.toISOString() };
 }
 
 function FilterControl({ search, go }: { search: DashboardState; go: (next: DashboardState) => void }) {
@@ -224,7 +210,6 @@ const waitingForFigures = (
 );
 
 function WidgetGrid(props: ComponentProps<typeof Widgets>) {
-  // When the figures arrive first, show them as soon as the chart module finishes loading.
   const [Grid, setGrid] = useState(widgetGrid.current);
   useEffect(() => {
     if (Grid) return;
@@ -249,7 +234,8 @@ export function DashboardPart({ state, onChange, withPeriod, canCreate, canSumma
   const [adding, setAdding] = useState(false);
   const list = useToolQuery('dashboards.list', {});
   const none = list.data?.dashboards.length === 0;
-  const range = search.from && search.to ? rangeOf(search.from, search.to) : null;
+  const { from = '', to = '' } = search;
+  const range = isLocalDate(from) && isLocalDate(to) && from <= to ? { from, to } : null;
   const asked: ToolInput<'dashboards.get'>['period'] = range ?? { preset: period };
   const quick = { ...(search.owner ? { ownerId: search.owner } : {}), ...(search.source ? { source: search.source } : {}), ...(search.calendar ? { calendarId: search.calendar } : {}) };
   const compareTo = search.compare ?? 'previous-period';
@@ -344,7 +330,7 @@ export function DashboardPart({ state, onChange, withPeriod, canCreate, canSumma
   const exportAs = async (format: 'pdf' | 'csv') => {
     if (!chosen) return;
     try {
-      const { data } = await api.change('reports.export', { format, dashboardId: chosen, period: asked });
+      const { data } = await api.change('reports.export', { format, dashboardId: chosen, ...view });
       const link = await api.call('records.files.link', { fileId: data.fileId });
       window.open(link.url, '_blank', 'noopener');
       toast({ message: t('money.report.exported') });
@@ -491,10 +477,7 @@ function MadeFor({ made, edited }: { made: SummaryFor; edited: boolean }) {
   const { t, format } = useApp();
   const calendars = useToolQuery('calendars.list', made.quick.calendarId ? {} : null);
   const calendarName = calendars.data?.calendars.find((c) => c.id === made.quick.calendarId)?.name ?? '';
-  const day = (value: string | null) => {
-    const at = new Date(`${value ?? ''}T00:00:00`);
-    return Number.isNaN(at.getTime()) ? (value ?? '') : format.date(at);
-  };
+  const day = (value: string | null) => (value && isLocalDate(value) ? format.calendarDate(new Date(value)) : (value ?? ''));
   const chip = (label: string, value: ReactNode) => (
     <>
       {label}: {value}
@@ -646,9 +629,9 @@ function NewDashboardDialog({ open, onClose, onMade }: { open: boolean; onClose:
 }
 
 const NONE = 'none';
-const WIDTHS: Record<WidgetType, number> = { number: 3, line: 6, bar: 6, pie: 4, funnel: 6, table: 6, heatmap: 12, heading: 12, text: 6, image: 4, embed: 6, 'upcoming-bookings': 4, 'unread-conversations': 4, 'my-tasks': 4 };
+const WIDTHS: Record<WidgetType, number> = { number: 3, line: 6, bar: 6, pie: 4, funnel: 6, table: 6, heatmap: 12, heading: 12, text: 6, image: 4, embed: 6, 'upcoming-bookings': 4, 'unread-conversations': 4, 'my-tasks': 4, 'low-stock': 4 };
 
-const KIND_ICON: Record<LibraryPreset['type'], typeof ChartColumn> = { number: Hash, line: ChartLine, bar: ChartBarBig, pie: ChartPie, funnel: Filter, table: Trophy, heatmap: Grid3x3, 'upcoming-bookings': CalendarDays, 'unread-conversations': MessagesSquare, 'my-tasks': CircleCheck };
+const KIND_ICON: Record<LibraryPreset['type'], typeof ChartColumn> = { number: Hash, line: ChartLine, bar: ChartBarBig, pie: ChartPie, funnel: Filter, table: Trophy, heatmap: Grid3x3, 'upcoming-bookings': CalendarDays, 'unread-conversations': MessagesSquare, 'my-tasks': CircleCheck, 'low-stock': Boxes };
 
 function AddWidgetDialog({ open, dashboard, onClose }: { open: boolean; dashboard: Dashboard; onClose: () => void }) {
   const { t } = useApp();
@@ -666,7 +649,10 @@ function AddWidgetDialog({ open, dashboard, onClose }: { open: boolean; dashboar
   const [text, setText] = useState('');
   const [error, setError] = useState<ToolCallError | null>(null);
   const spec = metrics.data?.metrics.find((m) => m.key === metric);
-  const needsMetric = type !== 'heading' && type !== 'text';
+  const [address, setAddress] = useState('');
+  const embeds = type === 'embed';
+  const needsMetric = !embeds && type !== 'heading' && type !== 'text';
+  const ready = embeds ? /^https:\/\/\S+$/i.test(address.trim()) : needsMetric ? metric !== '' : (text.trim() || title.trim()) !== '';
   const twoWays = type === 'bar' || type === 'heatmap';
   const edit = useEdit(dashboard);
   const save = async (widget: ToolInput<'dashboards.widgets.add'>['widget']) => {
@@ -689,9 +675,9 @@ function AddWidgetDialog({ open, dashboard, onClose }: { open: boolean; dashboar
     save({
       type,
       ...(title.trim() ? { title: title.trim() } : {}),
-      ...(needsMetric ? { metric, compare: type === 'number' || type === 'line' } : { text: text.trim() || title.trim() }),
+      ...(embeds ? { embed: { url: address.trim() } } : needsMetric ? { metric, compare: type === 'number' || type === 'line' } : { text: text.trim() || title.trim() }),
       ...(needsMetric && breakdown !== NONE ? { breakdowns: twoWays && second !== NONE && second !== breakdown ? [breakdown, second] : [breakdown] } : {}),
-      layout: { x: 0, y: 1000, w: WIDTHS[type], h: type === 'number' ? 3 : type === 'heatmap' ? 5 : 4 },
+      layout: { x: 0, y: 1000, w: WIDTHS[type], h: type === 'number' ? 3 : type === 'heatmap' ? 5 : embeds ? 6 : 4 },
     });
   const addPreset = (preset: LibraryPreset) => {
     const [widget] = widgetsOf([preset], readable, t);
@@ -788,10 +774,15 @@ function AddWidgetDialog({ open, dashboard, onClose }: { open: boolean; dashboar
                         ))}
                       </SelectContent>
                     </Select>
+                    {spec?.note ? <p className="pt-1 text-small text-text-muted">{spec.note}</p> : null}
                   </FieldRow>
                   {spec && spec.breakdowns.length > 0 && type !== 'number' && type !== 'line' ? breakdownSelect('widget-breakdown', breakdown, setBreakdown, t('money.report.breakdown')) : null}
                   {spec && twoWays && breakdown !== NONE && spec.breakdowns.length > 1 ? breakdownSelect('widget-breakdown-2', second, setSecond, t(type === 'heatmap' ? 'money.report.columns' : 'money.report.stackBy')) : null}
                 </>
+              ) : embeds ? (
+                <FieldRow label={t('money.report.embedAddress')} htmlFor="widget-embed">
+                  <Input id="widget-embed" type="url" value={address} onChange={(e) => setAddress(e.target.value)} data-testid="widget-embed" />
+                </FieldRow>
               ) : (
                 <FieldRow label={t('money.report.text')} htmlFor="widget-text">
                   <Input id="widget-text" value={text} onChange={(e) => setText(e.target.value)} />
@@ -804,7 +795,7 @@ function AddWidgetDialog({ open, dashboard, onClose }: { open: boolean; dashboar
                 <Button variant="ghost" onClick={onClose}>
                   {t('records.cancel')}
                 </Button>
-                <Button variant="primary" disabled={needsMetric ? !metric : !(text.trim() || title.trim())} onClick={() => void add()} data-testid="widget-add">
+                <Button variant="primary" disabled={!ready} onClick={() => void add()} data-testid="widget-add">
                   {t('money.report.add')}
                 </Button>
               </div>

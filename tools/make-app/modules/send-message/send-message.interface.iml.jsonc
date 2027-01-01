@@ -1,0 +1,70 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Message ID"
+  },
+  {
+    "name": "status",
+    "type": "text",
+    "label": "Status"
+  },
+  {
+    "name": "statusDetail",
+    "type": "text",
+    "label": "Why it has this status"
+  },
+  {
+    "name": "channel",
+    "type": "text",
+    "label": "Channel"
+  },
+  {
+    "name": "direction",
+    "type": "text",
+    "label": "Direction"
+  },
+  {
+    "name": "subject",
+    "type": "text",
+    "label": "Subject"
+  },
+  {
+    "name": "body",
+    "type": "text",
+    "label": "Message"
+  },
+  {
+    "name": "from",
+    "type": "text",
+    "label": "From"
+  },
+  {
+    "name": "to",
+    "type": "array",
+    "label": "To",
+    "spec": {
+      "type": "text"
+    }
+  },
+  {
+    "name": "contactId",
+    "type": "text",
+    "label": "Contact ID"
+  },
+  {
+    "name": "conversationId",
+    "type": "text",
+    "label": "Conversation ID"
+  },
+  {
+    "name": "at",
+    "type": "date",
+    "label": "Written at"
+  },
+  {
+    "name": "scheduledFor",
+    "type": "date",
+    "label": "Scheduled for"
+  }
+]

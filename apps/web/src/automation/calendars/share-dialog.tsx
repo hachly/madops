@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, FieldRow, Icon, Input, Mono, Notice, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from '@mados/ui';
+import { Button, Dialog, DialogContent, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from '@mados/ui';
 import { Copy, Download, ExternalLink, QrCode } from 'lucide-react';
 import { useState } from 'react';
+import { ZoneNote } from '../../shared/date-input.tsx';
+import { dayEnd } from '../../i18n/format.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
@@ -13,7 +15,7 @@ import { contactKind } from '../../records/kinds.ts';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { CustomLinkField, bookingLink, customSlugInput } from './custom-link.tsx';
+import { CustomLinkField, WITH, bookingLink, customSlugInput } from './custom-link.tsx';
 import { REFRESH, pageUrl } from './parts.tsx';
 import type { CalendarRow, OneTimeLink } from './types.ts';
 
@@ -27,11 +29,6 @@ export function useCopy(): (text: string) => void {
       () => toast({ message: t('calendars.extras.copied') }),
       () => toast({ message: text }),
     );
-}
-
-export function embedCode(url: string, title: string): string {
-  const safe = title.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-  return `<iframe src="${url}?embed=1" title="${safe}" style="width:100%;min-height:640px;border:0"></iframe>`;
 }
 
 export function ShareDialog({ cal, tab, onTab, onClose }: { cal: CalendarRow | null; tab: ShareTab; onTab: (tab: ShareTab) => void; onClose: () => void }) {
@@ -74,7 +71,7 @@ export function ShareDialog({ cal, tab, onTab, onClose }: { cal: CalendarRow | n
   );
 }
 
-function AddressRow({ id, url, testId }: { id: string; url: string; testId: string }) {
+export function AddressRow({ id, url, testId }: { id: string; url: string; testId: string }) {
   const { t } = useApp();
   const copy = useCopy();
   return (
@@ -92,18 +89,40 @@ function AddressRow({ id, url, testId }: { id: string; url: string; testId: stri
   );
 }
 
+const ANYONE = 'anyone';
+
 function SchedulingLink({ cal }: { cal: CalendarRow }) {
   const { t } = useApp();
   const readable = cal.customSlug ? bookingLink(cal) : null;
+  const people = useToolQuery('calendars.pages.get', cal.assignment.bookerPicks ? { link: cal.link } : null).data?.calendars[0]?.people ?? [];
+  const [who, setWho] = useState(ANYONE);
+  const address = (link: string) => `${pageUrl(link)}${who === ANYONE ? '' : `?${WITH}=${who}`}`;
   return (
     <div className="flex flex-col gap-3">
+      {people.length > 1 ? (
+        <FieldRow label={t('calendars.settings.teamMember')} htmlFor="share-with">
+          <Select value={who} onValueChange={setWho}>
+            <SelectTrigger id="share-with" className="w-full" data-testid="share-with">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ANYONE}>{t('booking.with.anyone')}</SelectItem>
+              {people.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FieldRow>
+      ) : null}
       {readable ? (
         <FieldRow label={t('calendars.share.schedulingLink')} htmlFor="share-custom-url">
-          <AddressRow id="share-custom-url" url={pageUrl(readable)} testId="share-custom-link-url" />
+          <AddressRow id="share-custom-url" url={address(readable)} testId="share-custom-link-url" />
         </FieldRow>
       ) : null}
       <FieldRow label={t(readable ? 'calendars.editor.basics.permanentLink' : 'calendars.share.schedulingLink')} htmlFor="share-link">
-        <AddressRow id="share-link" url={pageUrl(cal.link)} testId="share-link-url" />
+        <AddressRow id="share-link" url={address(cal.link)} testId="share-link-url" />
       </FieldRow>
       <CustomLinkForm key={`${cal.id}:${cal.customSlug ?? ''}`} cal={cal} />
     </div>
@@ -152,7 +171,7 @@ function CustomLinkForm({ cal }: { cal: CalendarRow }) {
 }
 
 export function OneTimeLinkForm({ cal }: { cal: CalendarRow }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const { change } = useSettingsChange();
   const copy = useCopy();
   const [contactId, setContactId] = useState<string | null>(null);
@@ -160,12 +179,13 @@ export function OneTimeLinkForm({ cal }: { cal: CalendarRow }) {
   const [made, setMade] = useState<OneTimeLink | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
+  const expiresAt = dayEnd(until, prefs.timeZone);
   const save = async () => {
     setError(null);
     setBusy(true);
     const result = await change({
       tool: 'calendars.links.create',
-      input: { calendarId: cal.id, ...(contactId ? { contactId } : {}), ...(until ? { expiresAt: new Date(`${until}T23:59:59`).toISOString() } : {}) },
+      input: { calendarId: cal.id, ...(contactId ? { contactId } : {}), ...(expiresAt ? { expiresAt } : {}) },
       manage: false,
       done: () => t('calendars.extras.linkMade'),
       refresh: REFRESH,
@@ -213,6 +233,7 @@ export function OneTimeLinkForm({ cal }: { cal: CalendarRow }) {
       </FieldRow>
       <FieldRow label={t('calendars.extras.until')} htmlFor="one-time-until">
         <Input id="one-time-until" type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+        <ZoneNote zone={prefs.timeZone} at={expiresAt} className="block pt-1" />
       </FieldRow>
       <Button variant="primary" type="submit" className="self-end" disabled={busy} data-testid="one-time-link-submit">
         {t('calendars.extras.makeLink')}
@@ -224,13 +245,13 @@ export function OneTimeLinkForm({ cal }: { cal: CalendarRow }) {
 function Embed({ cal }: { cal: CalendarRow }) {
   const { t } = useApp();
   const copy = useCopy();
-  const code = embedCode(pageUrl(cal.link), cal.name);
+  const code = useToolQuery('calendars.get', { id: cal.id }).data?.embed ?? '';
   return (
     <div className="flex flex-col gap-3">
       <FieldRow label={t('calendars.share.embedCode')} htmlFor="share-embed">
         <Textarea id="share-embed" readOnly value={code} className="font-code text-mono-small" rows={4} data-testid="share-embed-code" />
       </FieldRow>
-      <Button variant="secondary" className="self-start" onClick={() => copy(code)} data-testid="share-embed-copy">
+      <Button variant="secondary" className="self-start" disabled={!code} onClick={() => copy(code)} data-testid="share-embed-copy">
         <Icon icon={Copy} size="sm" />
         {t('calendars.share.copyCode')}
       </Button>
@@ -244,7 +265,7 @@ function QrCodePanel({ cal }: { cal: CalendarRow }) {
   const toast = useToast();
   const { change } = useSettingsChange();
   const url = pageUrl(cal.link);
-  const links = useToolQuery('links.list', { kind: 'qr', limit: 200 });
+  const links = useToolQuery('links.list', { kind: 'qr', query: url });
   const found = links.data?.links.find((l) => l.target === url || ('url' in l.destination && l.destination.url === url)) ?? null;
   const [madeId, setMadeId] = useState<string | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);

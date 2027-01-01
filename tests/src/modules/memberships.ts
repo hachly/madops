@@ -8,7 +8,7 @@ import { moduleTools } from '../rust-tools.ts';
 import { bridgeMethods } from '../rust-server.ts';
 import { readyPaymentAccount } from './payments.ts';
 import type { Harness } from '../boot.ts';
-import { signIn } from '../sign-in.ts';
+import { hashable, signIn } from '../sign-in.ts';
 
 export const MEDIA_ORIGIN = 'https://media.mados-cdn.test';
 
@@ -103,7 +103,7 @@ function memberPasswords(harness: () => Harness) {
       const was = people.get(key(portal, email));
       const salt = randomBytes(16);
       const subject = was?.subject ?? `portal-member-${randomUUID()}`;
-      people.set(key(portal, email), { subject, salt, hash: hash(password, salt) });
+      people.set(key(portal, email), { subject, salt, hash: hash(hashable(password), salt) });
       return Promise.resolve({ subject });
     },
     checkPassword(portal: { portalId: string }, email: string, password: string) {
@@ -150,22 +150,22 @@ export default defineHarnessModule({
       if (!filed.ok) throw new Error(`the Member's report was refused: ${filed.error.message}`);
       return String((filed.data as { id: string }).id);
     };
-    const assignment = async (context: ObjectMakerContext): Promise<string> => {
+    const handedIn = async (context: ObjectMakerContext, lesson: Record<string, unknown>, work: Record<string, unknown>): Promise<string> => {
       const sub = harness().world.subAccounts.find((s) => s.id === context.subAccountId);
-      if (!sub) throw new Error('an assignment is made in a Sub-account');
+      if (!sub) throw new Error('a lesson is handed in inside a Sub-account');
       await context.call('memberships.portal.publish', {});
-      const course = await context.call('memberships.courses.create', {
-        name: 'Essays',
-        modules: [{ name: 'Write', lessons: [{ name: 'Your essay', kind: 'assignment', assignment: { instructions: 'Write a page.' } }] }],
-      });
+      const course = await context.call('memberships.courses.create', { name: 'Essays', modules: [{ name: 'Write', lessons: [lesson] }] });
       await context.call('memberships.courses.publish', { id: course['id'] });
       const lessonId = (course['modules'] as { lessons: { id: string }[] }[])[0]?.lessons[0]?.id ?? '';
       const offer = await context.call('memberships.offers.create', { name: 'Essays', items: [{ kind: 'course', id: course['id'] }] });
       await context.call('memberships.offers.publish', { id: offer['id'] });
       const contactId = await member(context);
       await context.call('memberships.entitlements.grant', { offerId: offer['id'], contactIds: [contactId] });
-      const sent = await harness().member(sub.name, contactId).driver('internal').call('memberships.assessments.submit', { lessonId, text: 'My essay' });
-      if (!sent.ok) throw new Error(`the Member's assignment was refused: ${sent.error.message}`);
+      const learner = harness().member(sub.name, contactId).driver('internal');
+      const opened = await learner.call('memberships.lessons.start', { lessonId });
+      if (!opened.ok) throw new Error(`the Member could not open the lesson: ${opened.error.message}`);
+      const sent = await learner.call('memberships.assessments.submit', { lessonId, ...work });
+      if (!sent.ok) throw new Error(`the Member's work was refused: ${sent.error.message}`);
       return String((sent.data as { id: string }).id);
     };
     const recorded = new Set<string>();
@@ -190,12 +190,9 @@ export default defineHarnessModule({
         lesson: async (context) => (await publishedCourse(context)).lessonId,
         'memberships.courses.schedule:schedule': async (context) => (await publishedCourse(context)).lessonId,
         'memberships.members:contact': contact,
+        'memberships.visits:booking': () => Promise.resolve(randomUUID()),
         'memberships.portal:contact': member,
         'memberships.lessons:contact': member,
-        'memberships.app.branded:setup': async ({ call }) => {
-          for (const platform of ['ios', 'android']) await call('memberships.app.branded.configure', { developerAccount: { platform, owner: 'Acme Studio LLC' } });
-          return '';
-        },
         community: async (context) => (await community(context)).id,
         channel: async (context) => {
           const group = await community(context);
@@ -213,7 +210,9 @@ export default defineHarnessModule({
         'memberships.join-requests:contact': member,
         report,
         certificate,
-        'memberships.assignments:assignment': assignment,
+        'memberships.assignments:assignment': (context) => handedIn(context, { name: 'Your essay', kind: 'assignment', assignment: { instructions: 'Write a page.' } }, { text: 'My essay' }),
+        'memberships.attempts:attempt': (context) =>
+          handedIn(context, { name: 'Your quiz', kind: 'quiz', quiz: { questions: [{ key: 'q1', label: 'How many breaths?', type: 'choice', options: ['One', 'Two'], correct: [1] }], passPercent: 80, retakes: 0 } }, { answers: { q1: 0 } }),
         'memberships.erasure-requests:request': async (context) => {
           const contactId = await contact(context);
           const made = await context.call('erasure-requests.create', { contactId, source: 'portal' });

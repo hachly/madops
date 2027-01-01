@@ -46,13 +46,6 @@ pub fn decode_uri_component(text: &str) -> String {
     decode_with(text, &[])
 }
 
-pub fn decode_uri(text: &str) -> String {
-    if !text.contains('%') {
-        return text.to_owned();
-    }
-    decode_with(text, b";/?:@&=+$,#")
-}
-
 fn decode_runs<'a>(text: &'a str, keep: &[u8]) -> Cow<'a, str> {
     static ESCAPES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:%[0-9a-fA-F]{2})+").expect("percent escapes"));
     ESCAPES.replace_all(text, |part: &regex::Captures<'_>| decode_with(&part[0], keep))
@@ -151,10 +144,6 @@ impl PathPattern {
         }
         out.push('$');
         Self { regex: Regex::new(&out).unwrap_or_else(|_| Regex::new("^\u{0}$").expect("never pattern")), names }
-    }
-
-    pub fn matches(&self, path: &str) -> Option<BTreeMap<String, String>> {
-        self.matches_decoded(&route_path(path))
     }
 
     pub(crate) fn matches_decoded(&self, path: &str) -> Option<BTreeMap<String, String>> {

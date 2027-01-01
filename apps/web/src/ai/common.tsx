@@ -3,7 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Checkbox, cn, Dialog, DialogContent, FieldRow, Input, Label, Notice } from '@mados/ui';
+import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
+import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -11,6 +13,25 @@ import { actionWords } from '../shared/actions.ts';
 import { CreateFooter } from '../shared/create-dialog.tsx';
 import type { AgentStatus, LiveAgent } from './types.ts';
 import { type AgentType } from './search.ts';
+
+export function FeatureOffNotice({ feature, subAccountId, className }: { feature: 'live-agents' | 'routines'; subAccountId: string; className?: string }) {
+  const { t } = useApp();
+  const settings = useToolQuery('ai.settings.get', {});
+  if (settings.data?.features.find((f) => f.feature === feature)?.on !== false) return null;
+  return (
+    <Notice
+      tone="warning"
+      {...(className ? { className } : {})}
+      title={t(feature === 'routines' ? 'ai.list.routinesOff' : 'ai.list.liveOff')}
+      description={
+        <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'ai' }} className="text-text-accent hover:underline">
+          {t('ai.list.switchOn')}
+        </Link>
+      }
+      data-testid={`${feature}-off`}
+    />
+  );
+}
 
 export function Field({ label, htmlFor, hint, error, children, className }: { label: ReactNode; htmlFor?: string; hint?: ReactNode; error?: string | null; children: ReactNode; className?: string }) {
   return (
@@ -73,20 +94,22 @@ export function SaveBar({ dirty, busy, onSave, onDiscard, testId }: { dirty: boo
   return (
     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2.5">
       {dirty ? <span className="me-auto text-small text-text-muted">{t('ai.unsaved')}</span> : null}
-      <Button size="sm" variant="ghost" disabled={!dirty || busy} onClick={onDiscard}>
-        {t('ai.discard')}
-      </Button>
-      <Button size="sm" variant="primary" disabled={!dirty || busy} onClick={onSave} data-testid={`${testId}-save`}>
-        {t('ai.save')}
-      </Button>
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="ghost" disabled={!dirty || busy} onClick={onDiscard}>
+          {t('ai.discard')}
+        </Button>
+        <Button size="sm" variant="primary" disabled={!dirty || busy} onClick={onSave} data-testid={`${testId}-save`}>
+          {t('ai.save')}
+        </Button>
+      </div>
     </div>
   );
 }
 
-export function Refusal({ error, title }: { error: ToolCallError | null; title?: string }) {
+export function Refusal({ error }: { error: ToolCallError | null }) {
   const { t } = useApp();
   if (!error) return null;
-  return <Notice tone="danger" title={title ?? t('ai.refused')} description={error.message} />;
+  return <Notice tone="danger" title={t('ai.refused')} description={error.message} />;
 }
 
 export function NameDialog({ open, title, label, initial, submit, onClose, onDone, testId }: { open: boolean; title: string; label: string; initial: string; submit: string; onClose: () => void; onDone: (name: string) => Promise<ToolCallError | null>; testId: string }) {

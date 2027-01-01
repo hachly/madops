@@ -10,7 +10,7 @@ use madops_base::db::{Param, Row};
 use madops_base::ids::new_id;
 use madops_base::indexmap;
 
-use crate::db::{Fail, Pool, R, Tx, m, nulls, pm};
+use crate::db::{Fail, Pool, R, Tx, nulls, pm};
 use crate::money::M;
 
 pub const USD: &str = "USD";
@@ -21,8 +21,6 @@ pub fn agency_ledger(account_id: &str, currency: &str) -> String {
 }
 
 pub mod code {
-    use super::USD;
-
     pub fn wallet(a: &str) -> String {
         format!("{a}:wallet")
     }
@@ -48,6 +46,7 @@ pub mod code {
         format!("owed:{provider}")
     }
     pub const PROMO_EXPENSE: &str = "ours:promo-expense";
+    pub const EXPIRED_BALANCE: &str = "ours:expired-balance";
     pub const REFUNDS_DUE: &str = "ours:refunds-due";
     pub const DISPUTE_FEES: &str = "ours:dispute-fees";
     pub const UNATTRIBUTED: &str = "ours:unattributed";
@@ -66,9 +65,6 @@ pub mod code {
         format!("{a}:promo")
     }
     pub const PROMO_USED: &str = "promo:used";
-    pub fn fixture(ledger: &str) -> String {
-        if ledger == USD { "fixture:opening".to_owned() } else { format!("fixture:opening:{ledger}") }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -297,23 +293,4 @@ pub async fn post(tx: &Tx, accounts: &Accounts, p: &Posting, now: &str) -> R<boo
         )
         .await?;
     Ok(!rows.is_empty())
-}
-
-pub struct Balance {
-    pub ledger: String,
-    pub kind: String,
-    pub balance: M,
-}
-
-pub async fn posted_balances(q: Q<'_>) -> R<IndexMap<String, Balance>> {
-    let rows = q
-        .rows(
-            "select a.code, a.ledger, a.type,
-            (coalesce((select sum(t.amount) from wallet.transfer t where t.credit_account_id = a.id), 0)
-           - coalesce((select sum(t.amount) from wallet.transfer t where t.debit_account_id = a.id), 0))::text as balance
-       from wallet.ledger_account a",
-            &[],
-        )
-        .await?;
-    Ok(rows.iter().map(|r| (r.string("code"), Balance { ledger: r.string("ledger"), kind: r.string("type"), balance: m(r, "balance") })).collect())
 }

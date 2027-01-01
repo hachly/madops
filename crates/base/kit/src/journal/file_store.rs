@@ -11,20 +11,9 @@ use async_trait::async_trait;
 use madops_base_core::error::Error;
 
 use super::store::JournalStore;
+use madops_base_core::js::encode_uri_component;
 
 const OBJECT: &str = "object-";
-
-fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
 
 fn decode_uri_component(text: &str) -> Result<String, Error> {
     let bytes = text.as_bytes();

@@ -14,7 +14,7 @@ use madops_base::record::attachments::{Attachments, set_attachments};
 use madops_base::record::{
     FieldDef, LoadFields, LoadedRecord, PLAN_ROOM_CHECK, Place, Put, RecordInfo, RecordTable, RecordUndoTarget, Restored, RestoredMany, RoomKind, SaveOptions, SharedState, StateChange, UndoItem,
     UndoLine, bump_versions, contact_display_name, find_records, hidden_keys, invalid, load_fields, lock_records, lock_room, plan_room, row_snapshot, save_states, state_of, tag_out, tags_by_ids,
-    text, values_by_key,
+    text, unconfirmed_addresses, values_by_key,
 };
 use madops_base::shared::with_other_forms;
 use madops_base::visibility::RecordVisibility;
@@ -24,6 +24,8 @@ use crate::contact::defs_of;
 use crate::rules::{held_message, holders, load_settings, lock_values};
 use crate::score::{move_score_events, move_score_events_back, read_score, score_in, score_snapshot, take_back};
 use crate::values::{ContactValue, ValueKind, values_from, values_json};
+use madops_base::json::string_of as snapshot_text;
+use madops_base::json::string_of as string;
 
 pub const KIND: &str = "contact";
 
@@ -31,11 +33,29 @@ pub const KIND: &str = "contact";
 pub struct ContactHandle {
     pub channel: String,
     pub value: String,
+    pub username: Option<String>,
 }
 
 impl ContactHandle {
+    pub fn read(value: &Value) -> Self {
+        let of = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+        Self { channel: of("channel").unwrap_or_default(), value: of("value").unwrap_or_default(), username: of("username") }
+    }
+
+    pub fn given(value: &Value) -> Self {
+        let mut handle = Self::read(value);
+        if handle.username.is_none() && !matches!(handle.channel.as_str(), "facebook" | "instagram" | "live-chat") {
+            handle.username = Some(handle.value.clone());
+        }
+        handle
+    }
+
     pub fn to_json(&self) -> Value {
-        json!({ "channel": self.channel, "value": self.value })
+        let mut out = json!({ "channel": self.channel, "value": self.value });
+        if let Some(username) = &self.username {
+            out["username"] = json!(username);
+        }
+        out
     }
 }
 
@@ -44,15 +64,7 @@ pub fn handle_key(h: &ContactHandle) -> String {
 }
 
 fn handles_from(value: &Value) -> Vec<ContactHandle> {
-    value.as_array().map_or_else(Vec::new, |items| {
-        items
-            .iter()
-            .map(|h| ContactHandle {
-                channel: h.get("channel").and_then(Value::as_str).unwrap_or("").to_owned(),
-                value: h.get("value").and_then(Value::as_str).unwrap_or("").to_owned(),
-            })
-            .collect()
-    })
+    value.as_array().map_or_else(Vec::new, |items| items.iter().map(ContactHandle::read).collect())
 }
 
 fn handles_json(list: &[ContactHandle]) -> Value {
@@ -77,9 +89,23 @@ pub struct Typed {
     pub time_zone: Option<String>,
     pub source: Option<String>,
     pub dnd: Vec<String>,
+    pub confirmed: Vec<String>,
 }
 
 impl Typed {
+    pub fn addresses(&self) -> impl Iterator<Item = &String> {
+        self.emails.iter().chain(&self.phones).map(|v| &v.value)
+    }
+
+    pub fn unconfirmed(&self) -> Vec<String> {
+        self.addresses().filter(|a| !self.confirmed.contains(a)).cloned().collect()
+    }
+
+    pub fn confirm_added(&mut self, before: &Typed) {
+        let added: Vec<String> = self.addresses().filter(|a| !before.addresses().any(|had| had == *a)).cloned().collect();
+        self.confirmed.extend(added);
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "firstName": self.first_name,
@@ -98,6 +124,7 @@ impl Typed {
             "timeZone": self.time_zone,
             "source": self.source,
             "dnd": self.dnd,
+            "unconfirmed": self.unconfirmed(),
         })
     }
 }
@@ -116,14 +143,15 @@ pub struct ContactRow {
 
 const COLUMNS: &str = "id, first_name, last_name, email, phone, emails, phones, handles, type, city, company_name, to_char(date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
   photo_file_id, address, time_zone, source, dnd, erased_at, last_activity_at, attribution, email_status, email_checked_at,
-  coalesce((SELECT s.score FROM contact_scores s WHERE s.sub_account_id = tt.sub_account_id AND s.account_id = tt.account_id AND s.contact_id = tt.id), 0) AS engagement_score";
+  coalesce((SELECT s.score FROM contact_scores s WHERE s.sub_account_id = tt.sub_account_id AND s.account_id = tt.account_id AND s.contact_id = tt.id), 0) AS engagement_score,
+  (SELECT jsonb_agg(v.value) FROM contact_values v WHERE v.sub_account_id = tt.sub_account_id AND v.account_id = tt.account_id AND v.contact_id = tt.id AND v.confirmed) AS confirmed";
 
 fn columns() -> String {
     COLUMNS.to_owned()
 }
 
-fn string(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
+pub(crate) fn strings(value: &Value) -> Option<Vec<String>> {
+    value.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 fn to_row(row: &Value) -> ContactRow {
@@ -146,7 +174,8 @@ fn to_row(row: &Value) -> ContactRow {
             address: Some(get("address")).filter(|a| !a.is_null()),
             time_zone: string(row, "time_zone"),
             source: string(row, "source"),
-            dnd: get("dnd").as_array().map_or_else(Vec::new, |d| d.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
+            dnd: strings(&get("dnd")).unwrap_or_default(),
+            confirmed: strings(&get("confirmed")).unwrap_or_default(),
         },
         erased_at: string(row, "erased_at"),
         last_activity_at: string(row, "last_activity_at"),
@@ -198,17 +227,19 @@ fn params(place: &Place, id: &str, t: &Typed) -> Vec<Param> {
     ]
 }
 
-pub async fn insert_contact(db: &Db, place: &Place, id: &str, t: &Typed) -> Result<RecordInfo, Error> {
+pub async fn insert_contact(db: &Db, place: &Place, id: &str, t: &Typed, came_from: &Value) -> Result<RecordInfo, Error> {
+    let mut params = params(place, id, t);
+    params.push(if came_from.is_null() { Param::Null } else { Param::json(came_from) });
     let made = CONTACT_TABLE
         .insert(
             db,
             "(sub_account_id, account_id, id, first_name, last_name, email, phone, emails, phones, type, city, company_name,
-       date_of_birth, photo_file_id, address, time_zone, source, dnd, handles)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
-            &params(place, id, t),
+       date_of_birth, photo_file_id, address, time_zone, source, dnd, handles, attribution)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)",
+            &params,
         )
         .await?;
-    insert_values(db, place, &[(id.to_owned(), t.emails.clone(), t.phones.clone(), t.handles.clone())]).await?;
+    put_values(db, place, &[(id, t)]).await?;
     made.into_iter().next().ok_or_else(|| Error::other("a new Contact has no identity row"))
 }
 
@@ -220,27 +251,32 @@ pub async fn write_typed(db: &Db, place: &Place, id: &str, t: &Typed) -> Result<
         &params(place, id, t),
     )
     .await?;
-    db.query("DELETE FROM contact_values WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3", &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?;
-    insert_values(db, place, &[(id.to_owned(), t.emails.clone(), t.phones.clone(), t.handles.clone())]).await
+    db.query(
+        "DELETE FROM contact_values v WHERE v.sub_account_id = $1 AND v.account_id = $2 AND v.contact_id = $3
+       AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS x(kind text, value text) WHERE x.kind = v.kind AND x.value = v.value)",
+        &[text(&place.sub_account_id), text(&place.account_id), text(id), Param::json(&values_of(id, t))],
+    )
+    .await?;
+    put_values(db, place, &[(id, t)]).await
 }
 
-pub async fn insert_values(db: &Db, place: &Place, contacts: &[(String, Vec<ContactValue>, Vec<ContactValue>, Vec<ContactHandle>)]) -> Result<(), Error> {
-    if contacts.is_empty() {
-        return Ok(());
-    }
-    let mut values: Vec<Value> = Vec::new();
-    for (id, emails, phones, handles) in contacts {
-        values.extend(emails.iter().map(|v| json!({ "kind": "email", "value": v.value, "contact_id": id })));
-        values.extend(phones.iter().map(|v| json!({ "kind": "phone", "value": v.value, "contact_id": id })));
-        values.extend(handles.iter().map(|h| json!({ "kind": "handle", "value": handle_key(h), "contact_id": id })));
-    }
+fn values_of(id: &str, t: &Typed) -> Value {
+    let row = |kind: &str, value: &str, confirmed: bool| json!({ "kind": kind, "value": value, "contact_id": id, "confirmed": confirmed });
+    let own = |kind: &'static str, list: &[ContactValue]| list.iter().map(|v| row(kind, &v.value, t.confirmed.contains(&v.value))).collect::<Vec<_>>();
+    let handles = t.handles.iter().map(|h| row("handle", &handle_key(h), true)).collect();
+    Value::Array([own("email", &t.emails), own("phone", &t.phones), handles].concat())
+}
+
+pub async fn put_values(db: &Db, place: &Place, contacts: &[(&str, &Typed)]) -> Result<(), Error> {
+    let values: Vec<Value> = contacts.iter().flat_map(|(id, t)| values_of(id, t).as_array().cloned().unwrap_or_default()).collect();
     if values.is_empty() {
         return Ok(());
     }
     db.query(
-        "INSERT INTO contact_values (sub_account_id, account_id, kind, value, contact_id)
-     SELECT $1, $2, x.kind, x.value, x.contact_id FROM jsonb_to_recordset($3::jsonb) AS x(kind text, value text, contact_id uuid)
-     ON CONFLICT DO NOTHING",
+        "INSERT INTO contact_values AS v (sub_account_id, account_id, kind, value, contact_id, confirmed)
+     SELECT DISTINCT ON (x.kind, x.value, x.contact_id) $1::uuid, $2::uuid, x.kind, x.value, x.contact_id, x.confirmed
+       FROM jsonb_to_recordset($3::jsonb) AS x(kind text, value text, contact_id uuid, confirmed boolean)
+     ON CONFLICT (sub_account_id, account_id, kind, value, contact_id) DO UPDATE SET confirmed = excluded.confirmed WHERE v.confirmed <> excluded.confirmed",
         &[text(&place.sub_account_id), text(&place.account_id), Param::json(&Value::Array(values))],
     )
     .await?;
@@ -367,6 +403,10 @@ pub fn contact_out(record: &RecordInfo, row: &ContactRow, defs: &[FieldDef], hid
     out.insert("attribution".into(), row.attribution.clone());
     out.insert("emailStatus".into(), some(&row.email_status));
     out.insert("emailCheckedAt".into(), some(&row.email_checked_at));
+    let unconfirmed = t.unconfirmed();
+    if !unconfirmed.is_empty() {
+        out.insert("unconfirmed".into(), json!(unconfirmed));
+    }
     without_hidden(&Value::Object(out), hidden)
 }
 
@@ -490,13 +530,9 @@ async fn lock_undo_contact_values(db: &Db, place: &Place, ours: &[&UndoLine]) ->
     lock_values(db, place, &values).await
 }
 
-fn snapshot_text(state: &Value, key: &str) -> Option<String> {
-    state.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
 pub fn typed_from_snapshot(state: &Value) -> Typed {
     let get = |key: &str| state.get(key).cloned().unwrap_or(Value::Null);
-    Typed {
+    let mut typed = Typed {
         first_name: snapshot_text(state, "firstName"),
         last_name: snapshot_text(state, "lastName"),
         email: snapshot_text(state, "email"),
@@ -512,8 +548,12 @@ pub fn typed_from_snapshot(state: &Value) -> Typed {
         address: Some(get("address")).filter(|a| !a.is_null()),
         time_zone: snapshot_text(state, "timeZone"),
         source: snapshot_text(state, "source"),
-        dnd: get("dnd").as_array().map_or_else(Vec::new, |d| d.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
-    }
+        dnd: strings(&get("dnd")).unwrap_or_default(),
+        confirmed: Vec::new(),
+    };
+    let waiting = strings(&get("unconfirmed")).unwrap_or_default();
+    typed.confirmed = typed.addresses().filter(|a| !waiting.contains(a)).cloned().collect();
+    typed
 }
 
 async fn put_shared(db: &Db, place: &Place, record: &RecordInfo, next: SharedState) -> Result<i64, Error> {
@@ -531,10 +571,6 @@ struct RestoredContact {
     score: Option<(i64, i64)>,
 }
 
-fn strings(value: &Value) -> Option<Vec<String>> {
-    value.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-}
-
 async fn restore_one(db: &Db, place: &Place, record: &RecordInfo, state: &Value, was: Option<&Value>) -> Result<RestoredContact, Error> {
     if state.is_null() {
         let mut next = state_of(&record.shared());
@@ -547,7 +583,12 @@ async fn restore_one(db: &Db, place: &Place, record: &RecordInfo, state: &Value,
     if !is_snapshot(state) {
         return Err(Error::other(format!("a contact line of {} holds no Contact", record.id)));
     }
-    write_typed(db, place, &record.id, &typed_from_snapshot(state)).await?;
+    let mut typed = typed_from_snapshot(state);
+    if state.get("unconfirmed").is_none() {
+        let waiting = unconfirmed_addresses(db, place, &record.id).await?;
+        typed.confirmed.retain(|a| !waiting.contains(a));
+    }
+    write_typed(db, place, &record.id, &typed).await?;
     if let Some(attached) = state.get("attached").filter(|a| !a.is_null()) {
         let attached: Attachments = serde_json::from_value(attached.clone()).map_err(|e| Error::other(e.to_string()))?;
         set_attachments(db, place, &record.id, &attached).await?;
@@ -587,22 +628,20 @@ fn put_of(restored: &RestoredContact, state: &Value, was: Option<&Value>) -> Opt
     Some(Put { before: Some(before), after: Some(after) })
 }
 
-struct MergePair {
+struct Merged {
     kept_id: String,
-    merged_id: String,
+    id: String,
     undone: bool,
 }
 
-fn merge_pair(items: &[UndoItem]) -> Option<MergePair> {
+fn merged_in(items: &[UndoItem]) -> Vec<Merged> {
     let kept: Vec<&UndoItem> = items.iter().filter(|i| is_snapshot(&i.state) && score_in(&i.state).is_some()).collect();
     let merged: Vec<&UndoItem> = items
         .iter()
         .filter(|i| is_snapshot(&i.state) && i.state.get("attached").is_some() && score_in(&i.state).is_none() && in_trash(&i.state) != i.was.as_ref().is_some_and(in_trash))
         .collect();
-    if kept.len() != 1 || merged.len() != 1 || kept[0].record_id == merged[0].record_id {
-        return None;
-    }
-    Some(MergePair { kept_id: kept[0].record_id.clone(), merged_id: merged[0].record_id.clone(), undone: !in_trash(&merged[0].state) })
+    let [kept] = kept[..] else { return Vec::new() };
+    merged.into_iter().filter(|m| m.record_id != kept.record_id).map(|m| Merged { kept_id: kept.record_id.clone(), id: m.record_id.clone(), undone: !in_trash(&m.state) }).collect()
 }
 
 fn values_in(state: &Value) -> BTreeSet<String> {
@@ -680,13 +719,13 @@ impl RecordUndoTarget for ContactUndo {
             let put = put_of(&restored, &item.state, Some(item.was.as_ref().unwrap_or(&Value::Null)));
             out.insert(item.record_id.clone(), RestoredMany { version: restored.version, put });
         }
-        if let Some(pair) = merge_pair(items) {
-            let live = load_rows(db, place, &[pair.kept_id.clone(), pair.merged_id.clone()], false).await?;
-            if [&pair.kept_id, &pair.merged_id].iter().all(|id| live.get(*id).is_some_and(|r| r.erased_at.is_none())) {
-                if pair.undone {
-                    move_score_events_back(db, place, &pair.kept_id, &pair.merged_id).await?;
+        for merged in merged_in(items) {
+            let live = load_rows(db, place, &[merged.kept_id.clone(), merged.id.clone()], false).await?;
+            if [&merged.kept_id, &merged.id].iter().all(|id| live.get(*id).is_some_and(|r| r.erased_at.is_none())) {
+                if merged.undone {
+                    move_score_events_back(db, place, &merged.kept_id, &merged.id).await?;
                 } else {
-                    move_score_events(db, place, &pair.merged_id, &pair.kept_id).await?;
+                    move_score_events(db, place, &merged.id, &merged.kept_id).await?;
                 }
             }
         }

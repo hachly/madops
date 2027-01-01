@@ -9,6 +9,8 @@ import { ApiProvider, useApi, useSession, useToolQuery } from '../api/api-contex
 import type { ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
+import { CALENDAR_SENDS } from '../automation/calendars/parts.tsx';
+import { WalletSendNotice } from '../conversations/not-sent.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { AppLink, errorOf } from './parts.tsx';
 import { useOpenSetupStep, useSetupReturn, type SetupStep } from './setup-steps.tsx';
@@ -190,7 +192,7 @@ function StepBody({ step, state, business, busy, onSkip, onUnskip, onDone }: Bod
       {step === 'team' ? <p className="text-body text-text-secondary">{t('getStarted.team.body')}</p> : null}
       {step === 'business' ? <BusinessStep business={business} done={s?.done === true} actions={actions} onDone={onDone} /> : null}
       {step === 'channel' ? <ChannelStep subAccountId={state.subAccountId} done={s?.done === true} actions={actions} onDone={onDone} /> : null}
-      {step === 'calendar' ? <CalendarStep subAccountId={state.subAccountId} business={business} done={s?.done === true} actions={actions} onDone={onDone} /> : null}
+      {step === 'calendar' ? <CalendarStep subAccountId={state.subAccountId} done={s?.done === true} actions={actions} onDone={onDone} /> : null}
       {step === 'team' ? <TeamStep done={s?.done === true} actions={actions} onDone={onDone} /> : null}
     </div>
   );
@@ -311,7 +313,7 @@ function ChannelStep({ subAccountId, done, actions, onDone }: { subAccountId: st
   );
 }
 
-function CalendarStep({ subAccountId, business, done, actions, onDone }: { subAccountId: string; business: ToolOutput<'clients.get'> | undefined; done: boolean; actions: Actions; onDone: () => void }) {
+function CalendarStep({ subAccountId, done, actions, onDone }: { subAccountId: string; done: boolean; actions: Actions; onDone: () => void }) {
   const { t } = useApp();
   const api = useApi();
   const calendars = useToolQuery('calendars.list', {});
@@ -324,7 +326,7 @@ function CalendarStep({ subAccountId, business, done, actions, onDone }: { subAc
     setMaking(true);
     setError(null);
     try {
-      await api.change('calendars.create', { name: t('getStarted.calendar.defaultName'), timeZone: business?.timeZone ?? 'UTC', durationMinutes: 30, assignment: { mode: 'one', userIds: [api.session.userId] } });
+      await api.change('calendars.create', { name: t('getStarted.calendar.defaultName'), durationMinutes: 30, assignment: { mode: 'one', userIds: [api.session.userId] } });
       api.cache.invalidate('calendars.list');
       await calendars.refresh();
     } catch (caught) {
@@ -368,6 +370,7 @@ function CalendarStep({ subAccountId, business, done, actions, onDone }: { subAc
             </Button>
           </div>
         </div>
+        <WalletSendNotice sends={CALENDAR_SENDS} />
         {actions(
           <Button variant="primary" onClick={onDone} data-testid="get-started-continue">
             {t('getStarted.continue')}
@@ -532,6 +535,7 @@ function Celebration({ name, state, onDone, busy }: { name: string; state: State
             </a>
           </p>
         ) : null}
+        {calendarDone ? <WalletSendNotice sends={CALENDAR_SENDS} /> : null}
         <div className="flex flex-col gap-3">
           <h3 className="text-heading text-text">{t('getStarted.nextTitle')}</h3>
           <ul className="grid gap-3 md:grid-cols-3">

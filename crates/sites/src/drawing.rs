@@ -238,7 +238,6 @@ impl DenoChild {
                 "--import-map=packages/modules/sites/drawing-imports.json",
                 "--deny-net", "--deny-import", "--deny-run", "--deny-write", "--deny-sys",
                 "--ignore-env", "--allow-env=NODE_ENV,MADOS_NEUTRAL_DOMAIN,MADOS_APP_HOSTS,MADOS_SIGNUP_HOSTS,MADOS_NATIVE,NAPI_RS_NATIVE_LIBRARY_PATH",
-                // The unused engine watchdog probes procfs at import time.
                 "--ignore-read=/proc/self/stat",
             ])
             .arg(format!("--allow-read=packages/modules/sites/node_modules/tailwindcss,packages/modules/sites/node_modules/tw-animate-css/dist,{}", puck.display()))

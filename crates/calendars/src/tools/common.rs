@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashSet;
+
 use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::{Error, ToolError};
-use madops_base::record::{Place, invalid, text};
+use madops_base::record::{Place, invalid, one, place_of, reads_contacts, text};
 use madops_base::seams::declared::brands::require_brands;
 use madops_base::tenant::PrincipalKind;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+use crate::booking::{BookingView, sees_amounts};
 use crate::store::{Find, Obj, find_by_slug, find_object, kinds};
 use crate::time::{local_of, resolve_local};
 
@@ -35,6 +38,10 @@ pub fn visitor_answer(ctx: &Ctx, answer: Value) -> Value {
 
 pub fn self_service(ctx: &Ctx) -> bool {
     matches!(ctx.tenant.principal.kind, PrincipalKind::Visitor | PrincipalKind::Member)
+}
+
+pub fn open_slots_only(ctx: &Ctx) -> bool {
+    self_service(ctx) || ctx.tenant.principal.kind == PrincipalKind::LiveAiAgent
 }
 
 pub struct Start {
@@ -64,19 +71,22 @@ pub fn start_of(input: &Value, zone: &str) -> Result<Start, Error> {
     Err(invalid("start", "Give the start, as an instant or as a local date and time.").into())
 }
 
-pub fn link_problem(link: &Obj, now: i64) -> Option<&'static str> {
+pub async fn link_problem(db: &Db, place: &Place, link: &Obj, now: i64) -> Result<Option<&'static str>, Error> {
     if link.deleted_at.is_some() {
-        return Some("This link no longer works.");
+        return Ok(Some("This link no longer works."));
     }
     if link.data.get("usedAt").is_some_and(|v| !v.is_null()) {
-        return Some("This link was used and no longer works.");
+        let sql = "SELECT 1 AS one FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND link_id = $3 HAVING bool_and(status = 'cancelled' OR (status = 'held' AND hold_expires_at <= now())) AND (array_agg(status ORDER BY created_at DESC))[1] = 'held'";
+        if one(db, sql, &[text(&place.sub_account_id), text(&place.account_id), text(&link.id)]).await?.is_none() {
+            return Ok(Some("This link was used and no longer works."));
+        }
     }
     if let Some(expires) = link.data.get("expiresAt").and_then(Value::as_str) {
         if madops_base::js::date_parse(expires).is_some_and(|at| at <= now) {
-            return Some("This link expired and no longer works.");
+            return Ok(Some("This link expired and no longer works."));
         }
     }
-    None
+    Ok(None)
 }
 
 pub async fn find_link(db: &Db, place: &Place, token: &str) -> Result<Option<Obj>, Error> {
@@ -128,18 +138,33 @@ pub async fn booking_origin(ctx: &Ctx) -> Result<Option<String>, Error> {
     Ok(host.filter(|h| !h.is_empty()).map(|h| format!("https://{h}")))
 }
 
+pub async fn booking_view(ctx: &Ctx) -> Result<BookingView, Error> {
+    let place = place_of(&ctx.tenant)?;
+    Ok(BookingView {
+        origin: booking_origin(ctx).await?,
+        amounts: sees_amounts(ctx, &place).await?,
+        contacts: reads_contacts(ctx, &place).await?,
+        me: ctx.visibility.viewer_id.clone(),
+        mine: HashSet::new(),
+    })
+}
+
+pub async fn whole_links(ctx: &Ctx, mut out: Value) -> Result<Value, Error> {
+    let Some(origin) = booking_origin(ctx).await? else { return Ok(out) };
+    let mut whole = |of: &mut Value| {
+        for key in ["link", "url"] {
+            if let Some(path) = of.get(key).and_then(Value::as_str).filter(|path| path.starts_with("/book/")) {
+                of[key] = Value::String(format!("{origin}{path}"));
+            }
+        }
+    };
+    whole(&mut out);
+    for key in ["calendars", "groups"] {
+        out.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().for_each(&mut whole);
+    }
+    Ok(out)
+}
+
 pub fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
-}
-
-pub fn given<'a>(input: &'a Value, key: &str) -> Option<&'a Value> {
-    input.as_object().and_then(|o| o.get(key))
-}
-
-pub fn obj(pairs: Vec<(&str, Value)>) -> Value {
-    let mut map = Map::new();
-    for (k, v) in pairs {
-        map.insert(k.to_owned(), v);
-    }
-    Value::Object(map)
 }

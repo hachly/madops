@@ -4,8 +4,9 @@
 
 import { Badge, Button, cn, EmptyState, Icon, Input, Notice, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tooltip } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
-import { ArrowRight, ChevronLeft, ChevronRight, CircleCheck } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { ArrowRight, CircleCheck } from 'lucide-react';
+import { type ReactNode } from 'react';
+import { ZoneNote } from '../../shared/date-input.tsx';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
@@ -200,51 +201,16 @@ export function ReviewTable({ subAccountId, problems, loading, nameOf }: { subAc
   );
 }
 
-export function useCursorPages(input: object) {
-  const key = JSON.stringify(input);
-  const [pages, setPages] = useState<{ key: string; cursors: string[] }>({ key, cursors: [] });
-  const cursors = pages.key === key ? pages.cursors : [];
-  const cursor = cursors.at(-1);
-  return {
-    cursorInput: cursor === undefined ? {} : { cursor },
-    page: cursors.length + 1,
-    next: (cursorAfter: string) => setPages({ key, cursors: [...cursors, cursorAfter] }),
-    previous: () => setPages({ key, cursors: cursors.slice(0, -1) }),
-  };
-}
-
-export function CursorPager({ pages, cursor, testId }: { pages: ReturnType<typeof useCursorPages>; cursor: string | null | undefined; testId: string }) {
-  const { t, format } = useApp();
-  if (pages.page === 1 && !cursor) return null;
-  return (
-    <nav className="flex items-center justify-end gap-2" aria-label={t('automation.list.pages')} data-testid={testId}>
-      <Button size="sm" variant="ghost" disabled={pages.page === 1} onClick={pages.previous}>
-        <Icon icon={ChevronLeft} size="sm" className="rtl:-scale-x-100" />
-        {t('automation.list.previousPage')}
-      </Button>
-      <span className="text-small text-text-secondary">{t('automation.list.page', { page: format.number(pages.page) })}</span>
-      <Button size="sm" variant="ghost" disabled={!cursor} onClick={() => (cursor ? pages.next(cursor) : undefined)}>
-        {t('automation.list.nextPage')}
-        <Icon icon={ChevronRight} size="sm" className="rtl:-scale-x-100" />
-      </Button>
-    </nav>
-  );
-}
-
-export function dayStart(day: string): string {
-  return new Date(`${day}T00:00:00`).toISOString();
-}
-export function dayEnd(day: string): string {
-  return new Date(`${day}T23:59:59.999`).toISOString();
-}
-
 export function DateRange({ from, to, onFrom, onTo, label, testId }: { from: string; to: string; onFrom: (day: string) => void; onTo: (day: string) => void; label: string; testId: string }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   return (
-    <div className="flex items-center gap-1 rounded-md border border-border-strong bg-surface ps-1" role="group" aria-label={label} data-testid={testId}>
-      <Input className="w-36 border-0" type="date" aria-label={t('automation.history.from')} value={from} max={to || undefined} onChange={(e) => onFrom(e.target.value)} />
-      <Icon icon={ArrowRight} size="sm" className="shrink-0 text-text-muted rtl:-scale-x-100" />
-      <Input className="w-36 border-0" type="date" aria-label={t('automation.history.to')} value={to} min={from || undefined} onChange={(e) => onTo(e.target.value)} />
-    </div>
+    <>
+      <div className="flex items-center gap-1 rounded-md border border-border-strong bg-surface ps-1" role="group" aria-label={label} data-testid={testId}>
+        <Input className="w-36 border-0" type="date" aria-label={t('automation.history.from')} value={from} max={to || undefined} onChange={(e) => onFrom(e.target.value)} />
+        <Icon icon={ArrowRight} size="sm" className="shrink-0 text-text-muted rtl:-scale-x-100" />
+        <Input className="w-36 border-0" type="date" aria-label={t('automation.history.to')} value={to} min={from || undefined} onChange={(e) => onTo(e.target.value)} />
+      </div>
+      {from || to ? <ZoneNote zone={prefs.timeZone} /> : null}
+    </>
   );
 }

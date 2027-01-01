@@ -7,15 +7,38 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use indexmap::{IndexMap, IndexSet};
 use madops_base_core::context::Ctx;
-use madops_base_core::error::Error;
-use madops_base_core::tool::RoleAction;
+use madops_base_core::error::{Error, NeedsPerson};
+use madops_base_core::tool::{RoleAction, SensitiveKind};
 use madops_base_shared::js;
 use serde_json::{Map, Value, json};
 
 use crate::access::may_do;
 use crate::attachments::FileOwner;
 use crate::fields::{LoadFields, hidden_keys, load_fields};
-use crate::util::{Place, acting_user, db_of, forbidden};
+use crate::util::{Place, acting_user, db_of, forbidden, one, text};
+
+pub const EXPORT_KINDS: [&str; 10] = [
+    "agent-log-export",
+    "booking-export",
+    "company-export",
+    "contact-data-export",
+    "contact-export",
+    "conversation-export",
+    "opportunity-export",
+    "payment-export",
+    "report-export",
+    "sites-submissions-export",
+];
+pub const EXPORT_DAYS: i64 = 30;
+
+pub fn export_is_over() -> String {
+    format!("This export is over: its file is kept for {EXPORT_DAYS} days. Make the export again to get a new one.")
+}
+
+pub fn needs_export_approval(n: usize, one: &str, many: &str) -> Error {
+    let what = if n == 1 { one } else { many };
+    NeedsPerson { kind: SensitiveKind::BulkExport, message: format!("This exports {n} {what}, so a person must approve it."), count: Some(n as u64), cost: None, later: false }.into()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeldKeys {
@@ -111,6 +134,21 @@ pub async fn require_export_seen(ctx: &Ctx, place: &Place, holds: Option<&Export
     Ok(())
 }
 
+async fn limited_since(ctx: &Ctx, place: &Place, owner_id: &str) -> Result<bool, Error> {
+    let Some(user_id) = &ctx.visibility.viewer_id else { return Ok(false) };
+    let found = one(
+        db_of(ctx)?,
+        "SELECT 1 FROM owned_files f WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.owner_id = $3 AND f.created_at < (
+         SELECT greatest(a.assigned_at, r.updated_at) FROM (
+           SELECT 0 AS n, assigned_at, role_id FROM sub_account_user_roles WHERE sub_account_id = $1 AND account_id = $2 AND user_id = $4
+           UNION ALL SELECT 1, assigned_at, role_id FROM account_user_roles WHERE account_id = $2 AND user_id = $4) a
+         LEFT JOIN roles r ON r.account_id = $2 AND r.id = a.role_id ORDER BY a.n LIMIT 1) LIMIT 1",
+        &[text(&place.sub_account_id), text(&place.account_id), text(owner_id), text(user_id)],
+    )
+    .await?;
+    Ok(found.is_some())
+}
+
 fn made_by_caller(ctx: &Ctx, made_by: &MadeBy) -> bool {
     let principal = &ctx.tenant.principal;
     if let (Some(kind), Some(id)) = (&made_by.kind, &made_by.id)
@@ -146,6 +184,9 @@ impl FileOwner for ExportOwner {
             return Ok(true);
         }
         require_export_seen(ctx, place, found.holds.as_ref()).await?;
+        if ctx.visibility.only_assigned && limited_since(ctx, place, owner_id).await? {
+            return Err(forbidden(format!("This export may hold Records your Role no longer lets you see, {RUN_AGAIN}"), None).into());
+        }
         Ok(true)
     }
 

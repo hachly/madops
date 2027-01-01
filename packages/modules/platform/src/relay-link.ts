@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { openSealedSecret } from '@mados/db';
-import { FILES_SEAM, INSTALL_SEAM, RelayRefusal, relayConnector, relaySignIn, type RelayFilesPort, type RelayInstallPort, type RelaySignInPort, type RelayStanding, type TakenEvents } from '@mados/relay';
+import { FILES_SEAM, INSTALL_SEAM, RelayRefusal, relayConnector, relaySignIn, type RelayFilesPort, type RelayInstallPort, type RelaySignInPort, type RelayStanding } from '@mados/relay';
 import type { Pool } from 'pg';
 export const RELAY_CONNECTION = 'relay-connection';
 export const RELAY_KEY_PURPOSE = 'platform.relay-key';
@@ -203,30 +203,3 @@ export function either<T extends object>(link: Pick<RelayLink, 'uses'>, provider
   return new Proxy(own, { get: (_target, name) => Reflect.get(now(), name) as unknown, has: (_target, name) => Reflect.has(now(), name) });
 }
 
-const TAKEN_DAYS = 8;
-const TAKING_SECONDS = 30;
-
-export function takenRelayEvents(migrator: Pool): TakenEvents {
-  let swept = 0;
-  return {
-    async begin(id, digest) {
-      if (performance.now() - swept > 3_600_000 || swept === 0) {
-        swept = performance.now();
-        await migrator.query(`DELETE FROM platform_relay_events WHERE taken_at < now() - make_interval(days => $1)`, [TAKEN_DAYS]);
-      }
-      const made = await migrator.query('INSERT INTO platform_relay_events (id, digest) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id', [id, digest]);
-      if (made.rowCount === 1) return 'run';
-      const { rows } = await migrator.query<{ digest: string; status: number | null; body: string | null }>('SELECT digest, status, body FROM platform_relay_events WHERE id = $1', [id]);
-      const earlier = rows[0];
-      if (!earlier) return 'running';
-      if (earlier.digest !== digest) return 'different';
-      if (earlier.status !== null) return { status: earlier.status, body: earlier.body ?? '' };
-      const over = await migrator.query(`UPDATE platform_relay_events SET taken_at = now() WHERE id = $1 AND status IS NULL AND taken_at < now() - make_interval(secs => $2) RETURNING id`, [id, TAKING_SECONDS]);
-      return over.rowCount === 1 ? 'run' : 'running';
-    },
-    async finish(id, answer) {
-      if (answer === null) await migrator.query('DELETE FROM platform_relay_events WHERE id = $1 AND status IS NULL', [id]);
-      else await migrator.query('UPDATE platform_relay_events SET status = $2, body = $3 WHERE id = $1', [id, answer.status, answer.body]);
-    },
-  };
-}

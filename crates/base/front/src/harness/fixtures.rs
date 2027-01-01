@@ -82,8 +82,9 @@ pub(crate) fn install(tools: &mut Vec<Tool>, bridge: &Bridge, config: Value) -> 
             });
             if let Some(ingress) = &mut tool.ingress {
                 ingress.verify = verify;
+                ingress.verify_all = None;
             } else {
-                tool.ingress = Some(SignedIngress { verify, replayed: None, quota: None, after_region_loss: None, address: None });
+                tool.ingress = Some(SignedIngress { verify, verify_all: None, replayed: None, quota: None, after_region_loss: None, address: None });
             }
         }
         if let Some(existing) = tools.iter_mut().find(|t| t.name == name) {
@@ -112,6 +113,7 @@ pub(super) fn line(v: &Value) -> ChangeLine {
         after: v["after"].as_object().cloned(),
         version_before: v["versionBefore"].as_i64(),
         version_after: v["versionAfter"].as_i64().unwrap_or_default(),
+        follow_on: None,
     }
 }
 
@@ -153,10 +155,13 @@ fn options(v: &Value) -> Result<NestedCallOptions, Error> {
         sub_account_id: text_opt(&v["subAccountId"]),
         as_own_action: v["asOwnAction"] == true,
         own_right: v["ownRight"] == true,
+        rights_now: false,
         our_prices: v["ourPrices"] == true,
+        as_of: None,
         under_grant: text_opt(&v["underGrant"]),
         visitor_field_keys: serde_json::from_value(v["visitorFieldKeys"].clone())?,
         code_scopes: serde_json::from_value(v["codeScopes"].clone())?,
+        held_to: None,
         sensitive: if let Some(s) = v.get("sensitive") { Some((serde_json::from_value(s["kind"].clone())?, text(&s["reason"]))) } else { None },
     })
 }

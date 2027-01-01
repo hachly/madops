@@ -1,0 +1,17 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000008",
+  "status": "queued",
+  "statusDetail": null,
+  "channel": "sms",
+  "direction": "outbound",
+  "subject": null,
+  "body": "Your order is ready.",
+  "from": "+12025550100",
+  "to": [
+    "+12025550143"
+  ],
+  "contactId": "01890a5d-ac96-774b-bcce-b30200000001",
+  "conversationId": "01890a5d-ac96-774b-bcce-b30200000009",
+  "at": "2027-01-14T09:30:00.000Z",
+  "scheduledFor": null
+}

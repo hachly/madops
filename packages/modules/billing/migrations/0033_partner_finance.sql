@@ -2,9 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. New tables, triggers and nullable columns. Existing billing
--- function signatures and the format of provider charge attempts stay unchanged.
-
 ALTER TABLE partners.referrals
   ADD COLUMN reviewed_signals text[] NOT NULL DEFAULT '{}',
   ADD COLUMN discount_terms jsonb,
@@ -16,7 +13,6 @@ ALTER TABLE partners.ledger
   ADD COLUMN fx_rate numeric CHECK (fx_rate > 0);
 CREATE INDEX partner_invoice_entries ON partners.ledger(customer_id, invoice_id);
 
--- A redeemed offer keeps the original terms even if the offer is edited or expires.
 CREATE FUNCTION partners.freeze_discount() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -33,9 +29,6 @@ REVOKE ALL ON FUNCTION partners.freeze_discount() FROM PUBLIC;
 CREATE TRIGGER freeze_discount BEFORE INSERT OR UPDATE OF discount_code ON partners.referrals
   FOR EACH ROW EXECUTE FUNCTION partners.freeze_discount();
 
--- Called by start, proration, scheduled renewal, estimates and trial reminders.
--- Keep credits, tax and usage separate from the subscription discount. For a
--- prepaid year a three-month percentage offer covers 3/12 of that year's price.
 CREATE FUNCTION billing.discounted_price(p_account_id uuid, p_plan_id text, p_interval text, p_at timestamptz)
   RETURNS bigint LANGUAGE plpgsql STABLE
   SET search_path = pg_catalog, pg_temp SET timezone = 'UTC' AS $$
@@ -121,8 +114,6 @@ CREATE TRIGGER start_partner_discount AFTER INSERT ON billing.invoices
   FOR EACH ROW WHEN (NEW.kind IN ('start','renewal'))
   EXECUTE FUNCTION partners.start_discount();
 
--- Provider adjustments may arrive before the invoice settlement commits, or
--- before a flagged referral is approved. Keep them regardless of payout state.
 CREATE TABLE billing.partner_adjustments (
   account_id uuid NOT NULL REFERENCES public.accounts(id),
   payment_id text NOT NULL,
@@ -138,8 +129,6 @@ CREATE POLICY migrator_all ON billing.partner_adjustments TO mados_migrator USIN
 INSERT INTO tenancy.purge_keeps(relation,rows,why) VALUES
   ('billing.partner_adjustments', NULL, 'Provider refunds and chargebacks retained with the invoice and partner statements.');
 
--- Round the cumulative reversal, not each incremental event. A final full
--- refund unwinds every minor unit, even after partial refunds and FX changes.
 CREATE FUNCTION partners.reverse_invoice(i billing.invoices) RETURNS void
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -191,8 +180,6 @@ BEGIN
   IF NOT FOUND THEN RETURN false; END IF;
   SELECT * INTO i FROM billing.invoices WHERE account_id = p_account_id AND status = 'paid' AND payment_id = p_payment_id;
   IF FOUND THEN PERFORM partners.reverse_invoice(i); END IF;
-  -- Keep reversals even during a review. Repeated partial refunds of one
-  -- charge count once. A new refund on another invoice can prompt fresh review.
   UPDATE partners.referrals r SET risk = 'Three or more refunded subscription payments in 90 days'
     WHERE r.customer_id = p_account_id AND r.partner_id IS NOT NULL AND r.risk IS NULL
       AND NOT EXISTS (SELECT FROM billing.partner_adjustments a WHERE a.account_id = p_account_id
@@ -206,8 +193,6 @@ END
 $$;
 REVOKE ALL ON FUNCTION partners.record_adjustment(uuid,text,text,text,bigint) FROM PUBLIC;
 
--- A billing match is only a review signal. Never retain the card reference
--- or address in partner tables, or block the customer's subscription payment.
 CREATE FUNCTION partners.identity_signal(i billing.invoices, r partners.referrals)
   RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   WITH buyer AS (
@@ -219,7 +204,6 @@ CREATE FUNCTION partners.identity_signal(i billing.invoices, r partners.referral
       WHERE a.account_id = i.account_id
   )
   SELECT CASE
-    -- Stripe saves cus_…:pm_… . Last four digits alone identify no one.
     WHEN bool_or(b.token ~ '^cus_[[:alnum:]]+:pm_[[:alnum:]]+$'
              AND p.card_ref ~ '^cus_[[:alnum:]]+:pm_[[:alnum:]]+$'
              AND (split_part(b.token,':',1) = split_part(p.card_ref,':',1)
@@ -232,8 +216,6 @@ CREATE FUNCTION partners.identity_signal(i billing.invoices, r partners.referral
 $$;
 REVOKE ALL ON FUNCTION partners.identity_signal(billing.invoices,partners.referrals) FROM PUBLIC;
 
--- A reviewed match stays cleared for this referral. Otherwise replay would
--- immediately re-open the same review on the same paid invoice.
 CREATE FUNCTION partners.remember_review() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -275,8 +257,6 @@ BEGIN
   IF NOT FOUND OR r.partner_id IS NULL OR r.risk IS NOT NULL OR paid < r.signed_up_at OR r.partner_id = i.account_id THEN RETURN; END IF;
   IF EXISTS (SELECT FROM partners.ledger WHERE customer_id = i.account_id AND invoice_id = i.id::text) THEN RETURN; END IF;
 
-  -- Include only subscription charges and Plan credits. Tax, resale, usage and
-  -- unrelated invoice lines do not enter the commission base.
   SELECT least(i.subtotal_micros,coalesce(sum((l->'amount'->>'amountMicros')::bigint),0))
     INTO revenue_micros FROM jsonb_array_elements(i.lines) l
     WHERE l->>'kind' IN ('plan','proration','extra','credit');
@@ -296,7 +276,6 @@ BEGIN
       AND (config->'rates'->>i.currency)::numeric > 0 THEN
       fx := (config->'rates'->>i.currency)::numeric;
     ELSE
-      -- Never invent an exchange rate or combine unrelated currencies.
       settlement := i.currency;
     END IF;
   END IF;
@@ -345,7 +324,6 @@ CREATE TRIGGER partner_invoice_collected AFTER UPDATE OF status ON billing.invoi
   FOR EACH ROW WHEN (NEW.status = 'paid' AND OLD.status <> 'paid' AND NEW.payment_id IS NOT NULL)
   EXECUTE FUNCTION partners.invoice_collected();
 
--- A delayed claim or cleared review must include transactions already received.
 CREATE FUNCTION partners.replay_customer() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE

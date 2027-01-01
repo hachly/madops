@@ -9,13 +9,14 @@ use async_trait::async_trait;
 use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::Error;
-use madops_base::json::JsonObject;
+use madops_base::json::{JsonObject, same_value};
 use madops_base::params;
-use madops_base::record::{KindHooks, LoadFields, Place, RecordUndoTarget, Restored, Sight, UndoItem, find_records, hidden_keys, load_fields, tag_out, tags_by_ids, values_by_key};
+use madops_base::record::{KindHooks, LoadFields, Place, Put, RecordUndoTarget, Restored, Sight, UndoItem, find_records, hidden_keys, load_fields, tag_out, tags_by_ids, values_by_key};
 use madops_base::visibility::RecordVisibility;
 use serde_json::Value;
 
-use crate::common::RowUndo;
+use crate::common::{RowUndo, invalid};
+use crate::tools::catalogue::{PLAN_AT, plan_misfit, price_at, price_used};
 use crate::util::{ids, num, unique};
 
 pub const PRODUCT_KIND: &str = "product";
@@ -112,7 +113,7 @@ impl RecordUndoTarget for ProductPartUndo {
         vec![PRODUCT_KIND.to_owned()]
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         if state.is_null() && made_with_standing_product(db, place, self.kind, record_id).await? {
             let table = if self.kind == "price" { "prices" } else { "variants" };
             let now = db
@@ -121,9 +122,34 @@ impl RecordUndoTarget for ProductPartUndo {
                     params![place.sub_account_id.as_str(), place.account_id.as_str(), record_id],
                 )
                 .await?;
-            return Ok(Restored { version: now.first().map_or(0, |r| num(&r.value("version"))), ..Restored::default() });
+            let stays = was.and_then(Value::as_object).cloned();
+            return Ok(Restored { version: now.first().map_or(0, |r| num(&r.value("version"))), put: Some(Put { before: stays.clone(), after: stays }), ..Restored::default() });
+        }
+        let other = |key: &str| was.is_some_and(|was| !was.is_null() && !same_value(&was[key], &state[key]));
+        if self.kind == "price" && !state.is_null() && ["amount_micros", "currency", "interval", "every", "payments"].into_iter().any(other) && price_used(db, place, record_id).await? {
+            return Err(invalid("entryId", "Nothing could be undone: It was edited since.").into());
         }
         self.row.restore_row(db, place, record_id, state).await
+    }
+
+    fn includes(&self) -> Vec<String> {
+        if self.kind == "price" { vec![PLAN_AT.to_owned()] } else { Vec::new() }
+    }
+
+    async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        if self.kind != "price" {
+            return Ok(());
+        }
+        let list: Vec<String> = items.iter().map(|i| i.record_id.clone()).collect();
+        let prices = crate::common::db_of(ctx)?
+            .query("SELECT * FROM payments.prices WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[]) ORDER BY id", params![place.sub_account_id.as_str(), place.account_id.as_str(), ids(&list)])
+            .await?;
+        for price in prices.iter().map(|row| row.to_json()) {
+            if let Some(offer) = plan_misfit(ctx, price_at(&price)).await? {
+                return Err(invalid("entryId", format!("Nothing could be undone: the Offer \"{offer}\" was edited since, and one of its plans sells at this price. Change it in the Offer.")).into());
+            }
+        }
+        Ok(())
     }
 }
 

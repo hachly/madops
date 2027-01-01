@@ -120,6 +120,13 @@
       "when": 1798010000000,
       "tag": "0017_ad_campaign_catalogue",
       "breakpoints": false
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798010100000,
+      "tag": "0018_erasure_takes_facts_in_order",
+      "breakpoints": false
     }
   ]
 }

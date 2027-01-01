@@ -7,6 +7,7 @@ use std::sync::Arc;
 use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
+use madops_base::kit::not_a_guess;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, acting_user, db_of, invalid, place_of, record_tool};
 use madops_base::secrets::{PutSecret, secrets};
@@ -22,10 +23,7 @@ use crate::outside::{again, outside};
 use crate::reputation::common::{SOURCE, TOKEN_PURPOSE, keep_sync, read_reviews, reconnected, review_source, reviews_ask, sites_of, source_out, sync_source, ReviewsAsk};
 use crate::reputation::forget::plan_source_forget;
 use crate::reputation::settings::notify_new_reviews;
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
+use madops_base::record::place_params;
 
 async fn held_by_another(db: &Db, place: &Place, source: &Row) -> Result<bool, Error> {
     let Some(own) = field(source, "token_secret_id").as_str() else { return Ok(false) };
@@ -79,6 +77,7 @@ async fn review_sources_connect(input: Value, ctx: Ctx) -> Result<Value, Error> 
     };
     let signer = json!({ "accountId": place.account_id, "subAccountId": place.sub_account_id });
     let (net, chosen_refs, given_pending, given_code) = (site.clone(), refs.clone(), pending.clone(), code.clone());
+    let read_from = ctx.now();
     let got = outside(&ctx, again(OutsideAgain::ChecksFirst), move || async move {
         let answer = match (&given_pending, &chosen_refs) {
             (Some(pending), Some(refs)) if net.has("choose") => {
@@ -203,7 +202,7 @@ async fn review_sources_connect(input: Value, ctx: Ctx) -> Result<Value, Error> 
             }
         };
         ctx.activity.event(BusinessEventInput::new("reputation.source.connected", obj(vec![("sourceId", json!(id_of(&row))), ("site", json!(site.name()))])));
-        let synced = sync_source(&ctx, db, &place, &sites, &row, &notify, Some(&entry["reviews"]), existing.is_some()).await?;
+        let synced = sync_source(&ctx, db, &place, &sites, &row, &notify, Some(&entry["reviews"]), read_from, existing.is_some()).await?;
         keep_sync(db, &ctx, &id_of(&row)).await?;
         imported += synced.added;
         connected.push(must_load(db, &place, &SOURCE, &id_of(&row), false).await?);
@@ -299,6 +298,7 @@ async fn review_sources_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let Some(first) = first.filter(|f| field(f, "status").as_str() == Some("connected")) else { return Ok(kept(&ctx, none)) };
     keep_sync(db, &ctx, &id_of(&first)).await?;
+    let read_from = ctx.now();
     let answer = match reviews_ask(db, &sites, &first).await? {
         None => None,
         Some(ask) => Some(outside(&ctx, again(OutsideAgain::Reads), move || async move { Ok(read_reviews(ask).await) }).await?),
@@ -307,7 +307,7 @@ async fn review_sources_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let source = tx.query("SELECT * FROM review_sources WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE", &params).await?.first().map(row_of);
     let Some(source) = source else { return Ok(kept(&ctx, none)) };
     let notify = notify_new_reviews(tx, &place).await?;
-    let synced = sync_source(&ctx, tx, &place, &sites, &source, &notify, answer.as_ref(), true).await?;
+    let synced = sync_source(&ctx, tx, &place, &sites, &source, &notify, answer.as_ref(), read_from, true).await?;
     if !synced.revoked && field(&source, "status").as_str() == Some("connected") {
         keep_sync(tx, &ctx, &id_of(&source)).await?;
     }
@@ -339,12 +339,11 @@ async fn review_sources_sites(_input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn source_tools() -> Vec<Tool> {
     vec![
-        // review-sources.connect
         record_tool(Tool {
             name: "review-sources.connect",
             title: "Connect a review site",
             description: "Connects a review site (a business profile, a social page's reviews or a review site) through the site's own sign-in. Without code it answers the site's sign-in link for a person to finish; with the code the sign-in handed back (and the state, where the link carried one) it connects the profile, brings its reviews in and offers its review link in review requests. A sign-in that reaches several locations connects nothing at first: it answers them as choices with a pending reference, and a second call with pending and refs (at most 25) connects each chosen location as a source of its own. Connecting a profile already here again signs it in afresh. The site's token is never shown. An agent's connect needs a person's approval, since it stores a key.",
-            input: z::object([("site", z::string().min(1).max(63)), ("code", z::string().min(1).max(4000).optional()), ("state", z::string().min(1).max(2000).optional().describe("The state the site's sign-in link carried, which its callback hands back beside the code; a site whose link differs each time takes a code only with it.")), ("pending", z::string().min(1).max(4000).optional().describe("The pending sign-in an earlier call answered with its choices: give it back with refs to connect the chosen locations.")), ("refs", z::array(z::string().min(1).max(500)).min(1).max(25).optional().describe("With pending: the ref of each location to connect, among the choices.")), ("ownCredentials", z::boolean().optional().describe("The business signed in with its own developer credentials for this site, which opens it to outside agents."))]),
+            input: z::object([("site", z::string().min(1).max(63)), ("code", not_a_guess(z::string().min(1).max(4000)).optional()), ("state", z::string().min(1).max(2000).optional().describe("The state the site's sign-in link carried, which its callback hands back beside the code; a site whose link differs each time takes a code only with it.")), ("pending", z::string().min(1).max(4000).optional().describe("The pending sign-in an earlier call answered with its choices: give it back with refs to connect the chosen locations.")), ("refs", z::array(z::string().min(1).max(500)).min(1).max(25).optional().describe("With pending: the ref of each location to connect, among the choices.")), ("ownCredentials", z::boolean().optional().describe("The business signed in with its own developer credentials for this site, which opens it to outside agents."))]),
             output: z::object([("source", review_source().nullable()), ("sources", z::array(review_source())), ("signInUrl", z::string().nullable()), ("imported", z::number().int().gte(0)), ("choices", z::array(z::object([("ref", z::string()), ("name", z::string())]))), ("leftOut", z::array(z::object([("name", z::string()), ("why", z::string())]))), ("notConnected", z::array(z::string())), ("pending", z::string().nullable())]),
             tables: vec!["review_sources", "reviews"],
             action_class: ActionClass::Compensatable,
@@ -353,11 +352,10 @@ pub fn source_tools() -> Vec<Tool> {
             permission: Permission { module: "reputation", action: RoleAction::ManageSettings },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A connection holds a key of one Sub-account.") },
             examples: vec![json!({ "site": "fake-reviews", "code": "review-code" }), json!({ "site": "fake-reviews" })],
-            includes: vec!["contacts.get"],
+            includes: vec!["contacts.list"],
             handler: handler(review_sources_connect),
             ..Tool::default()
         }),
-        // review-sources.disconnect
         record_tool(Tool {
             name: "review-sources.disconnect",
             title: "Disconnect a review site",
@@ -373,7 +371,6 @@ pub fn source_tools() -> Vec<Tool> {
             handler: handler(review_sources_disconnect),
             ..Tool::default()
         }),
-        // review-sources.list
         record_tool(Tool {
             name: "review-sources.list",
             title: "List review sites",
@@ -388,7 +385,6 @@ pub fn source_tools() -> Vec<Tool> {
             handler: handler(review_sources_list),
             ..Tool::default()
         }),
-        // review-sources.get
         record_tool(Tool {
             name: "review-sources.get",
             title: "Read a review site",
@@ -403,7 +399,6 @@ pub fn source_tools() -> Vec<Tool> {
             handler: handler(review_sources_get),
             ..Tool::default()
         }),
-        // review-sources.sync
         record_tool(Tool {
             name: "review-sources.sync",
             title: "Read a review site's reviews again",
@@ -417,11 +412,10 @@ pub fn source_tools() -> Vec<Tool> {
             permission: Permission { module: "reputation", action: RoleAction::View },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A connection holds a key of one Sub-account.") },
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "review-sources.sync-due", "recordKind": null, "recordId": null, "data": { "sourceId": EXAMPLE_ID }, "activityId": null, "occurredAt": "2027-01-18T09:00:00.000Z" })],
-            platform_calls: vec!["contacts.get"],
+            platform_calls: vec!["contacts.list"],
             handler: handler(review_sources_sync),
             ..Tool::default()
         }),
-        // review-sources.sites
         record_tool(Tool {
             name: "review-sources.sites",
             title: "List the review sites you can connect",

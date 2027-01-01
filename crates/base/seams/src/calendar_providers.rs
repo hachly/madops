@@ -7,15 +7,46 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use madops_base_core::error::Error;
+use madops_base_core::js::date_parse;
 use madops_base_core::seams::Seams;
 use madops_base_core::tool::BoxFuture;
+use madops_base_shared::wall_clock::offset_at;
+use madops_base_shared::words::long_date;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::networks::{CallError, Trouble, TroubleKind, Unreached};
 use crate::relay::RelayError;
 
 pub const GOOGLE_CALENDAR_SCOPES: [&str; 3] = ["openid", "https://www.googleapis.com/auth/calendar.calendarlist.readonly", "https://www.googleapis.com/auth/calendar.events"];
 pub const GOOGLE_MEET_SCOPES: [&str; 2] = ["openid", "https://www.googleapis.com/auth/meetings.space.created"];
+
+pub fn outside_provider_title(name: &str) -> &str {
+    match name {
+        "google" => "Google Calendar",
+        "google-meet" => "Google Meet",
+        "outlook" => "Outlook",
+        "teams" => "Microsoft Teams",
+        "icloud" => "iCloud Calendar",
+        "zoom" => "Zoom",
+        other => other,
+    }
+}
+
+pub const UNREAD_CALENDAR: &str = "We can't read this calendar any more.";
+
+pub fn last_busy_words(connection: &Value, time_zone: &str) -> Option<String> {
+    let blocks = connection["calendars"].as_array()?.iter().any(|c| c["blocks"] == true);
+    let at = connection["lastSyncedAt"].as_str().and_then(date_parse).filter(|_| blocks)?;
+    let day = long_date("en", at + offset_at(at, time_zone));
+    Some(format!("The busy times we last saw on {day} still block your slots; anything added since doesn't."))
+}
+
+pub fn broken_calendar_words(connection: &Value, time_zone: &str) -> String {
+    let receives = connection["calendars"].as_array().is_some_and(|all| all.iter().any(|c| c["receivesBookings"] == true));
+    let not_added = receives.then(|| "New appointments aren't added to it until you reconnect.".to_owned());
+    [Some(UNREAD_CALENDAR.to_owned()), last_busy_words(connection, time_zone), not_added].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +118,12 @@ pub struct ConnectSign {
 pub struct OutsideCalendar {
     pub id: String,
     pub name: String,
+    #[serde(default = "its_own")]
+    pub own: bool,
+}
+
+fn its_own() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,8 +257,6 @@ impl std::fmt::Display for OutsideError {
     }
 }
 
-impl std::error::Error for OutsideError {}
-
 impl From<Trouble> for OutsideError {
     fn from(trouble: Trouble) -> Self {
         Self::Trouble(trouble)
@@ -314,10 +349,6 @@ pub struct NamedOutsideProvider {
 
 pub fn register_outside_provider(seams: &Seams, name: impl Into<String>, provider: Arc<dyn OutsideProvider>) {
     seams.add::<NamedOutsideProvider>(Arc::new(NamedOutsideProvider { name: name.into(), provider }));
-}
-
-pub fn outside_providers(seams: &Seams) -> OutsideProviders {
-    seams.all::<NamedOutsideProvider>().into_iter().map(|named| (named.name.clone(), named.provider.clone())).collect()
 }
 
 pub const OWN_OUTSIDE_ORDER: [&str; 6] = ["google", "google-meet", "outlook", "teams", "icloud", "zoom"];
@@ -486,7 +517,7 @@ pub mod bridged {
             return crate::relay::RelayError::refusal(status, thrown.message, code).into();
         }
         if thrown.is("RelayUncertain") {
-            return crate::relay::RelayError::uncertain(thrown.message).into();
+            return crate::relay::RelayError::uncertain(thrown.message, false).into();
         }
         if thrown.is("Unreached") {
             let before = thrown.fields.get("before").and_then(serde_json::Value::as_bool).unwrap_or(false);

@@ -14,6 +14,8 @@ import { StatusBadge } from '../common.tsx';
 import type { LinkItem } from '../types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
+import { LinkField } from '../../shared/link-field.tsx';
 
 interface Link extends LinkItem {
   destination: { url?: string } & Record<string, unknown>;
@@ -30,7 +32,7 @@ export function QrCodes({ creating, onCloseCreate }: { creating: boolean; onClos
   const { t, format } = useApp();
   const act = useAct();
   const [opened, setOpened] = useState<string | null>(null);
-  const list = useToolQuery('links.list', { kind: 'qr', limit: 200 });
+  const list = usePagedList('links.list', { kind: 'qr', limit: 200 });
   return (
     <>
       {list.error && !list.data ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
@@ -89,6 +91,7 @@ export function QrCodes({ creating, onCloseCreate }: { creating: boolean; onClos
           </Table>
         </div>
       ) : null}
+      {list.pager}
       <NewQrDialog open={creating} onClose={onCloseCreate} onMade={(id) => setOpened(id)} />
       <Sheet open={opened !== null} onOpenChange={(next) => (next ? null : setOpened(null))}>
         <SheetContent title={t('sites.type.qr-code')} closeLabel={t('shell.close')} className="w-full overflow-y-auto sm:w-120" data-testid="qr-sheet">
@@ -145,7 +148,7 @@ function NewQrDialog({ open, onClose, onMade }: { open: boolean; onClose: () => 
             <Input id="qr-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="qr-name" />
           </FieldRow>
           <FieldRow label={t('sites.qr.leadsTo')} htmlFor="qr-url">
-            <Input id="qr-url" type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('sites.create.importPlaceholder')} data-testid="qr-url" />
+            <LinkField id="qr-url" label={t('sites.qr.leadsTo')} value={url} onChange={setUrl} placeholder={t('sites.create.importPlaceholder')} testId="qr-url" />
           </FieldRow>
           <CreateFooter onCancel={onClose} action={t('sites.create.submit')} disabled={!name.trim() || !url.trim()} testId="qr-create-submit" />
         </form>
@@ -168,7 +171,8 @@ function QrForm({ link }: { link: Link }) {
   const act = useAct();
   const toast = useToast();
   const [name, setName] = useState(link.name);
-  const [url, setUrl] = useState(link.destination.url ?? '');
+  const leadsTo = link.destination.url ?? link.target;
+  const [url, setUrl] = useState(leadsTo);
   const [foreground, setForeground] = useState(link.style.foreground);
   const [background, setBackground] = useState(link.style.background);
   const [error, setError] = useState<ToolCallError | null>(null);
@@ -189,7 +193,7 @@ function QrForm({ link }: { link: Link }) {
   const save = async () => {
     const done = await act({
       tool: 'links.update',
-      input: { id: link.id, name: name.trim(), ...(link.destination.url !== undefined || url.trim() ? { destination: { url: url.trim() } } : {}), style: { foreground, background } },
+      input: { id: link.id, name: name.trim(), ...(url.trim() !== leadsTo ? { destination: { url: url.trim() } } : {}), style: { foreground, background } },
       done: () => t('sites.qr.saved'),
       refresh: [...LINK_READS, 'links.qr.render'],
       onError: (refused) => {
@@ -229,7 +233,7 @@ function QrForm({ link }: { link: Link }) {
             <Input id="qr-edit-name" value={name} onChange={(e) => setName(e.target.value)} />
           </FieldRow>
           <FieldRow label={t('sites.qr.leadsTo')} htmlFor="qr-edit-url">
-            <Input id="qr-edit-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={link.target} data-testid="qr-edit-url" />
+            <LinkField id="qr-edit-url" label={t('sites.qr.leadsTo')} value={url} onChange={setUrl} placeholder={link.target} testId="qr-edit-url" />
           </FieldRow>
           <FieldRow label={t('sites.qr.foreground')} htmlFor="qr-fg">
             <div className="flex items-center gap-2">

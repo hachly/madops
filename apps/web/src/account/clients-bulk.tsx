@@ -2,28 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, FieldRow, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
+import { Badge, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
 import { useEffect, useState } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi, useToolQuery, useEvery } from '../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import type { MessageKey } from '../i18n/translator.ts';
 import { Segments } from '../money/payments/list-parts.tsx';
+import { featureLabel } from '../shell/features.ts';
 import { errorOf, FormDialog } from './parts.tsx';
+import { RunningAds, useRunningAds } from './running-ads.tsx';
 import { FEATURE_GROUPS } from './selling-plan-editor.tsx';
+import { bpsOf } from './client-rebilling.tsx';
 
 type Change = ToolInput<'clients.bulk.start'>['change'];
 type Job = ToolOutput<'clients.bulk.start'>;
 type RebillItem = NonNullable<Change['rebilling']>['item'];
 type Switching = 'keep' | 'on' | 'off';
 
-const REBILL_ITEMS: readonly RebillItem[] = ['texts', 'calls', 'email', 'ai', 'numbers'];
+const REBILL_ITEMS: readonly RebillItem[] = ['texts', 'calls', 'email', 'ai', 'numbers', 'registrations'];
 const STATUS_TONE = { pending: 'neutral', done: 'success', skipped: 'neutral', failed: 'danger' } as const;
-
-const bpsOf = (typed: string) => {
-  const times = Number(typed.trim().replace(',', '.'));
-  return typed.trim() !== '' && Number.isFinite(times) ? Math.round(times * 10_000) : null;
-};
 
 export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clients: readonly { id: string; name: string }[] | null; mayRebill: boolean; onClose: () => void; onDone: () => void }) {
   const { t } = useApp();
@@ -46,15 +43,11 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
     setStarted(null);
   }
 
+  const ads = useRunningAds(preview !== null && started === null && preview.losingMarketing.length > 0, { within: preview?.losingMarketing ?? [] });
   const progress = useToolQuery('clients.bulk.get', started && started.status !== 'finished' ? { id: started.id } : null);
   const job = progress.data ?? started;
   const running = job !== null && job.status !== 'finished';
-  const refresh = progress.refresh;
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => void refresh(), 2000);
-    return () => window.clearInterval(timer);
-  }, [running, refresh]);
+  useEvery(running, progress.refresh);
   useEffect(() => {
     if (job?.status === 'finished') api.cache.invalidate('clients.list', 'clients.get', 'client-plans.seats.get', 'rebilling.get');
   }, [job?.status, api]);
@@ -66,7 +59,7 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
   const chosen = Object.keys(change).length > 0 && rebilling !== null;
   const ids = (clients ?? []).map((c) => c.id);
   const count = ids.length;
-  const nameOf = (module: string) => t(`agency.feature.${module}` as MessageKey) || module;
+  const nameOf = (module: string) => t(featureLabel(module)) || module;
 
   const step = job ? 'job' : preview ? 'preview' : 'edit';
   const submit = step === 'job' ? t('agency.clients.bulkChange.close') : step === 'preview' ? t('agency.clients.bulkChange.start', { count }) : t('agency.clients.bulkChange.preview');
@@ -80,14 +73,14 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
       submit={submit}
       keepOpen
       wide
-      disabled={step === 'edit' ? !chosen : step === 'job' ? running : false}
+      disabled={step === 'edit' ? !chosen : step === 'job' ? running : ads.loading}
       fields={['change', 'change.features', 'change.rebilling', 'subAccountIds']}
       onSubmit={async () => {
         try {
           if (step === 'edit') {
             setPreview(await api.call('clients.bulk.preview', { subAccountIds: ids, change }));
           } else if (step === 'preview') {
-            const { data } = await api.change('clients.bulk.start', { subAccountIds: ids, change });
+            const { data } = await api.change('clients.bulk.start', { subAccountIds: ids, change, ...ads.answer });
             setStarted(data);
             onDone();
           } else {
@@ -95,6 +88,7 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
           }
           return null;
         } catch (caught) {
+          if (step === 'preview') ads.refresh();
           return errorOf(caught);
         }
       }}
@@ -157,6 +151,8 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
         ) : step === 'preview' && preview ? (
           <div className="flex flex-col gap-2" data-testid="clients-bulk-preview">
             <ChangeWords change={preview.change} nameOf={nameOf} />
+            {preview.stops ? <Notice tone="warning" title={preview.stops} data-testid="clients-bulk-stops" /> : null}
+            <RunningAds ads={ads} named />
             <ul className="flex max-h-64 flex-col divide-y divide-border overflow-y-auto">
               {preview.items.map((item) => (
                 <li key={item.subAccountId} className="py-1.5 text-body text-text">

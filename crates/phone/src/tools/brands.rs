@@ -16,7 +16,7 @@ use madops_base::seams::engine::{OpenDuty, close_duty, open_duty};
 use madops_base::shared::js::{len16, number, parts, slice};
 use madops_base::tenant::{PrincipalKind, operator_on_duty};
 use madops_base::tool::{
-    ActionClass, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, Tool, ToolScope, UndoRule, handler,
+    ActionClass, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, TakesAway, Tool, ToolScope, UndoRule, handler,
 };
 use madops_base::z;
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ use crate::tools::numbers::from_carrier_account;
 
 pub const DECIDE: &str = "a2p-brands.requests.decide";
 
-const ASKING_MS: f64 = 10.0 * 60_000.0;
+pub const ASKING_MS: f64 = 10.0 * 60_000.0;
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -53,7 +53,7 @@ pub fn confirms_by(deps: &Deps) -> &'static str {
     }
 }
 
-fn asking_of(brand: &Obj) -> Option<(String, f64)> {
+pub fn asking_of(brand: &Obj) -> Option<(String, f64)> {
     let Some(Value::String(mark)) = brand.data.get("asking") else { return None };
     match mark.rfind('@') {
         Some(cut) => Some((mark[..cut].to_owned(), number(&mark[cut + 1..]))),
@@ -67,7 +67,7 @@ pub fn ask_free(ctx: &Ctx, deps: &Deps, brand: &Obj) -> Result<(), Error> {
     if mine.as_deref() == Some(by.as_str()) || !((deps.now() as f64) - at < ASKING_MS) {
         return Ok(());
     }
-    let mut busy = ToolError::new(ErrorCode::OperationInProgress, "Another change to this brand is with the carrier now. Try again once it is done.");
+    let mut busy = ToolError::new(ErrorCode::OperationInProgress, "Another change to this registration is with the carrier now. Try again once it is done.");
     busy.retry_after_seconds = Some(5);
     Err(busy.into())
 }
@@ -147,7 +147,6 @@ async fn ask(ctx: &Ctx, deps: &Deps, brand: &Obj, what: BrandAsk, attempt: Optio
             }
         },
         None,
-        false,
     )
     .await?;
     decoded(answer)
@@ -235,7 +234,7 @@ fn one_at_a_time(brand: &Obj) -> Result<(), Error> {
             Some("delete") => "its deletion",
             _ => "undefined",
         };
-        return Err(invalid("id", format!("The carrier's support has {what} for this brand; ask again once they answered.")).into());
+        return Err(invalid("id", format!("The carrier's support has {what} already; ask again once they answered.")).into());
     }
     Ok(())
 }
@@ -458,9 +457,9 @@ async fn a2p_brands_appeal(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let item = if revet { "a2p.brand.vetting" } else { "a2p.brand.appeal" };
     let (asks, key) = counted(&brand, "appeals");
     let held = ctx.services.reserve(ReserveRequest { item: item.into(), units: 1.0, sub_account_id: None, hold_days: None }).await?;
-    if let Some(HeldReservation::Refused { message, .. }) = &held {
+    if let Some(HeldReservation::Refused { reason, message, .. }) = &held {
         let what = if revet { "new vetting of the score" } else { "appeal" };
-        return Err(ToolError::new(ErrorCode::QuotaExceeded, format!("The Wallet cannot cover the {what}. {message}")).into());
+        return Err(ToolError::wallet_refused(reason, format!("The Wallet cannot cover the {what}. {message}")).into());
     }
     let reservation_id = match &held {
         Some(HeldReservation::Reserved { id, .. }) => Some(id.clone()),
@@ -512,6 +511,15 @@ async fn a2p_brands_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, brand_now(&deps, &brand)));
     }
     let Here { db, where_, .. } = here(&ctx)?;
+    if status == Some("draft") {
+        let gone = || SaveOptions { deleted_at: Some(Some(now_iso(&deps))), ..SaveOptions::default() };
+        for campaign in list(db, &where_, "campaign", false).await?.iter().filter(|c| c.str("brandId") == Some(brand.id.as_str())) {
+            save(&ctx, db, campaign, &campaign.data, gone()).await?;
+        }
+        let mut next = brand.data.clone();
+        next.insert("status".into(), json!("deleted"));
+        return Ok(brand_now(&deps, &save(&ctx, db, &brand, &next, gone()).await?));
+    }
     let held = |reference: Option<&Value>| matches!(reference, Some(Value::String(r)) if !r.is_empty() && !r.starts_with("refused:"));
     let live = list(db, &where_, "campaign", false)
         .await?
@@ -519,8 +527,8 @@ async fn a2p_brands_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .filter(|c| c.str("brandId") == Some(brand.id.as_str()) && campaign_status(&c.data) != "expired" && held(c.data.get("ref")))
         .count();
     if live > 0 {
-        let many = if live == 1 { "one campaign is".to_owned() } else { format!("{live} campaigns are") };
-        return Err(invalid("id", format!("The carriers delete a brand only once its campaigns are gone: {many} still filed under it.")).into());
+        let many = if live == 1 { "one is".to_owned() } else { format!("{live} are") };
+        return Err(invalid("id", format!("Delete what you text about first: {many} still registered.")).into());
     }
     one_at_a_time(&brand)?;
     let filed = brand.str("ref").is_some_and(|r| !r.starts_with("refused:"));
@@ -769,6 +777,7 @@ fn a2p_brands_delete_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["phone.objects", "operator_duties"],
         action_class: ActionClass::Irreversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::none("The carriers keep no deleted brand: register a new one."),
         permission: Permission { module: "phone", action: RoleAction::ManageSettings },
         examples: vec![json!({"id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"})],

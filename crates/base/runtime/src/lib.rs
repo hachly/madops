@@ -7,6 +7,7 @@ pub mod contracts;
 pub mod bearer;
 pub(crate) mod call;
 pub(crate) mod checks;
+pub mod failures;
 pub mod hidden;
 pub mod module;
 pub mod operations;
@@ -16,14 +17,15 @@ pub mod receive;
 mod spending;
 pub mod registry;
 pub mod runtime;
+mod too_long;
 mod tool_rights;
 pub use tool_rights::sync_tool_rights;
 pub(crate) mod services;
 
 pub use batch::BatchCall;
-pub use call::{BeforeRelease, CallOptions, Job, PartOf, WalletRefusal, deleted_state, deletes};
-pub use module::{ComputedIncludes, EveryRoleWorker, HarnessHook, IncludesOf, KeyOf, Module, Platform, Provide, Routes, Settings, StartHook, Worker};
-pub use receive::{InboundArchive, KeptInboundEvent, ReceiveOptions, RefusedEvents};
+pub use call::{BeforeRelease, CallOptions, Job, PartOf, WalletRefusal, deletes};
+pub use module::{ComputedIncludes, EveryRoleWorker, HarnessHook, KeyOf, Module, Platform, Routes, Settings, StartHook, Worker};
+pub use receive::{InboundArchive, KeptInboundEvent, ReceiveOptions};
 pub use registry::Registry;
 pub use runtime::{JournalFlush, Runtime, RuntimeOptions, Strictness};
 

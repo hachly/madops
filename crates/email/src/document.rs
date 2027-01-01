@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use madops_base::indexmap::IndexSet;
-use madops_base::record::merge::{MergeSpot, fill_merge_fields, merge_fields_in as shared_merge_fields_in};
-use madops_base::seams::pages::{FORMAT_VERSION, Kind, component_set};
-use madops_base::shared::js;
+use madops_base::record::merge::{MergeSpot, MergeValue, address_words, empty_merge_fields, fill_merge_fields, meant_for, merge_fields_in as shared_merge_fields_in, whole_sentences};
+use madops_base::seams::pages::{FORMAT_VERSION, Kind, ListFieldType, PropType, component_set, component_spec};
+use madops_base::shared::{MergeGrammar, js, merge_field_uses};
 use madops_base::shared::text_marks::{MarkPart, mark_link, mark_parts};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -43,12 +43,41 @@ fn children_of(component: &Value) -> Option<&Vec<Value>> {
     component.get("children").and_then(Value::as_array)
 }
 
+static HEX_COLOUR: LazyLock<Regex> = LazyLock::new(|| Regex::new("^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$").expect("a fixed pattern"));
+
+fn lost_words(component: &Value, path: &str) -> Option<Problem> {
+    let spec = component_spec(Kind::Email, type_of(component))?;
+    let lost = |props: &Map<String, Value>, words: &[&str], known: &[&str], path: &str| {
+        if words.is_empty() || words.iter().any(|name| !js::trim(&str_of(props.get(*name))).is_empty()) {
+            return None;
+        }
+        let (name, _) = props.iter().find(|(name, value)| !known.contains(&name.as_str()) && value.as_str().is_some_and(|text| !js::trim(text).is_empty() && !HEX_COLOUR.is_match(text)))?;
+        Some(Problem {
+            path: format!("{path}.{name}"),
+            message: format!("A \"{}\" component has no \"{name}\", so what it says there would not be shown. It takes: {}.", spec.type_, known.join(", ")),
+        })
+    };
+    let listed = spec.props.iter().any(|p| p.fields.is_some());
+    let words: Vec<&str> = spec.props.iter().filter(|p| matches!(p.type_, PropType::Text | PropType::RichText | PropType::Html) && p.name != "alt" && !listed).map(|p| p.name.as_str()).collect();
+    let known: Vec<&str> = spec.props.iter().map(|p| p.name.as_str()).collect();
+    lost(props_of(component), &words, &known, path).or_else(|| {
+        spec.props.iter().filter_map(|p| Some((p, p.fields.as_ref()?))).find_map(|(p, fields)| {
+            let known: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+            let words: Vec<&str> = fields.iter().filter(|f| f.type_ == ListFieldType::Text).map(|f| f.name.as_str()).collect();
+            prop(component, &p.name)?.as_array()?.iter().enumerate().find_map(|(i, item)| lost(item.as_object()?, &words, &known, &format!("{path}.{}.{i}", p.name)))
+        })
+    })
+}
+
 pub fn unsafe_component(document: &[Value], path: &str) -> Option<Problem> {
     let safe = safe_components();
     for (i, component) in document.iter().enumerate() {
         let kind = type_of(component);
         if !safe.iter().any(|s| s == kind) {
             return Some(Problem { path: format!("{path}.{i}.type"), message: format!("\"{kind}\" is not an email-safe component. Use one of: {}.", safe.join(", ")) });
+        }
+        if let Some(problem) = lost_words(component, &format!("{path}.{i}.props")) {
+            return Some(problem);
         }
         if let Some(children) = children_of(component) {
             if let Some(inner) = unsafe_component(children, &format!("{path}.{i}.children")) {
@@ -72,14 +101,18 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-pub fn document_fields(document: &[Value]) -> Vec<String> {
+pub fn document_texts(document: &[Value]) -> Vec<String> {
     let shaped: Vec<Value> = document
         .iter()
         .map(|c| json!({ "props": c.get("props").cloned().unwrap_or(Value::Null), "children": children_of(c).cloned().unwrap_or_default() }))
         .collect();
     let mut texts = Vec::new();
     strings(&Value::Array(shaped), &mut texts);
-    unique(texts.into_iter().flat_map(|text| merge_fields_in(&text)))
+    texts
+}
+
+pub fn document_fields(document: &[Value]) -> Vec<String> {
+    unique(document_texts(document).into_iter().flat_map(|text| merge_fields_in(&text)))
 }
 
 pub fn fill(text: &str, value: &dyn Fn(&str, &MergeSpot) -> Option<String>) -> String {
@@ -155,6 +188,123 @@ pub fn page_document(document: &[Value], blocks: &Blocks) -> Value {
     json!({ "format": FORMAT_VERSION, "kind": "email", "body": convert(document, blocks, 0) })
 }
 
+#[derive(Default)]
+pub struct LeftOut {
+    pub without: Vec<String>,
+    pub held: bool,
+}
+
+struct Leaving<'a> {
+    value: MergeValue<'a>,
+    out: LeftOut,
+    said: Vec<String>,
+    kept_button: bool,
+    lost_button: bool,
+}
+
+impl Leaving<'_> {
+    fn words(&mut self, words: &mut Value, html: bool) -> bool {
+        let Some(text) = words.as_str() else { return false };
+        let whole = whole_sentences(text, self.value, MergeGrammar::default(), html);
+        self.said.push(if html { TAGS.replace_all(text, "\n").into_owned() } else { text.to_owned() });
+        if whole.without.is_empty() {
+            return true;
+        }
+        self.out.held |= whole.without.iter().any(|field| meant_for(field));
+        self.out.without.extend(whole.without);
+        let left = !js::trim(&whole.text).is_empty();
+        *words = json!(whole.text);
+        left
+    }
+
+    fn no_address(&mut self, href: Option<&Value>) -> bool {
+        let Some(href) = href.and_then(Value::as_str) else { return false };
+        let empty = empty_merge_fields(href, self.value, MergeGrammar::default());
+        let start = href.split_once("://").map_or(href, |(_, rest)| rest);
+        let gone = merge_field_uses(start, MergeGrammar::default()).first().is_some_and(|first| first.index == 0 && empty.contains(&first.field));
+        if gone {
+            self.out.without.extend(empty);
+        }
+        gone
+    }
+
+    fn keep(&mut self, component: &mut Value) -> bool {
+        if let Some(children) = component.get_mut("children").and_then(Value::as_array_mut) {
+            children.retain_mut(|child| self.keep(child));
+        }
+        let kind = type_of(component).to_owned();
+        let Some(props) = component.get_mut("props").and_then(Value::as_object_mut) else { return true };
+        match kind.as_str() {
+            "heading" | "text" => props.get_mut("text").is_none_or(|text| self.words(text, false)),
+            "html" => props.get_mut("html").is_none_or(|html| self.words(html, true)),
+            "footer" => {
+                let said = self.said.len();
+                let kept = props.get_mut("text").is_none_or(|text| self.words(text, false));
+                self.said.truncate(said);
+                kept
+            }
+            "button" | "video-link" | "review" => {
+                if self.no_address(props.get("href")) {
+                    self.lost_button = true;
+                    return false;
+                }
+                self.kept_button = true;
+                let address = address_words(props.get("href").and_then(Value::as_str).unwrap_or(""));
+                for key in ["text", "label", "button", "alt"] {
+                    let Some(words) = props.get(key).and_then(Value::as_str) else { continue };
+                    let empty = empty_merge_fields(words, self.value, MergeGrammar::default());
+                    if empty.is_empty() {
+                        continue;
+                    }
+                    self.out.without.extend(empty);
+                    if kind == "button" { props.insert(key.into(), json!(address)) } else { props.shift_remove(key) };
+                }
+                true
+            }
+            "image" | "logo" => {
+                if self.no_address(props.get("href")) {
+                    props.shift_remove("href");
+                }
+                true
+            }
+            "products" | "faq" => {
+                if let Some(items) = props.get_mut("items").and_then(Value::as_array_mut) {
+                    items.retain_mut(|item| {
+                        let Some(item) = item.as_object_mut() else { return true };
+                        if self.no_address(item.get("href")) {
+                            item.shift_remove("href");
+                        }
+                        let first = if kind == "faq" { ["question", "answer"] } else { ["name", "description"] };
+                        first.map(|key| item.get_mut(key).is_none_or(|words| self.words(words, false))) == [true, true] || kind == "products"
+                    });
+                    return !items.is_empty();
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
+pub fn leave_out(page: &mut Value, value: MergeValue<'_>) -> LeftOut {
+    let mut leaving = Leaving { value, out: LeftOut::default(), said: Vec::new(), kept_button: false, lost_button: false };
+    if let Some(body) = page.get_mut("body").and_then(Value::as_array_mut) {
+        body.retain_mut(|component| leaving.keep(component));
+    }
+    let says = leaving.kept_button || !whole_sentences(&leaving.said.join("\n"), value, MergeGrammar::default(), false).held;
+    let mut out = leaving.out;
+    out.held |= !says || (leaving.lost_button && !leaving.kept_button);
+    out.without.sort();
+    out.without.dedup();
+    out
+}
+
+pub fn mark_code(document: &mut [Value], code: bool) {
+    if let [only] = document && type_of(only) == "html" && let Some(props) = only.get_mut("props").and_then(Value::as_object_mut) {
+        props.entry("code").or_insert(Value::Bool(code));
+    }
+}
+
 pub fn is_plain(document: &[Value]) -> bool {
     document.len() == 1 && type_of(&document[0]) == "text" && prop(&document[0], "plain") == Some(&Value::Bool(true))
 }
@@ -177,6 +327,8 @@ pub fn flatten(document: &[Value], blocks: &Blocks, depth: usize) -> Vec<Value> 
     }
     out
 }
+
+static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").expect("a fixed pattern"));
 
 const CLIENTS: [&str; 3] = ["gmail", "outlook", "apple-mail"];
 
@@ -217,10 +369,13 @@ pub fn render_checks(document: &[Value], blocks: &Blocks) -> Vec<Value> {
             for mode in ["light", "dark"] {
                 let image = all.iter().any(|c| type_of(c) == "image" && str_of(prop(c, "alt")).is_empty()) || written.iter().any(|i| !i.alt);
                 let button = all.iter().any(|c| ["button", "video-link", "review"].contains(&type_of(c)) && str_of(prop(c, "href")).is_empty());
+                let wordless = all.iter().any(|c| type_of(c) == "button" && js::trim(&str_of(prop(c, "text"))).is_empty());
                 let problem = if image {
                     Some("An image has no alt text, so readers who block images see nothing there.")
                 } else if button {
                     Some("A button has no link.")
+                } else if wordless {
+                    Some("A button has no words.")
                 } else if client == "outlook" && (all.iter().any(|c| type_of(c) == "image" && num(prop(c, "width")).is_none()) || written.iter().any(|i| !i.width)) {
                     Some("Outlook ignores CSS widths: give each image a width.")
                 } else {
@@ -277,7 +432,32 @@ pub fn subject_problem(subject: &str) -> Option<String> {
     SPAM_WORDS.iter().find(|w| lower.contains(*w)).map(|word| format!("The subject says \"{word}\", a phrase spam filters look for."))
 }
 
+pub const DEAD_BUTTON: &str = "button-link";
+
+fn dead_button(c: &Value) -> Option<String> {
+    if !["button", "video-link", "review"].contains(&type_of(c)) {
+        return None;
+    }
+    let href = str_of(prop(c, "href"));
+    if type_of(c) == "button" && js::trim(&str_of(prop(c, "text"))).is_empty() {
+        return Some(if js::trim(&href).is_empty() { "A button has no words and no link.".to_owned() } else { format!("The button to {href} has no words.") });
+    }
+    if link_works(&href) && !placeholder_link(&href) {
+        return None;
+    }
+    let words = ["button", "text", "label"].iter().map(|key| str_of(prop(c, key))).find(|words| !js::trim(words).is_empty()).unwrap_or_else(|| "Untitled".into());
+    let state = if js::trim(&href).is_empty() {
+        "has no link".to_owned()
+    } else if link_works(&href) {
+        format!("still goes to the example address {href}")
+    } else {
+        format!("goes to {href}, which is not a web address")
+    };
+    Some(format!("The button \"{}\" {state}.", js::trim(&words)))
+}
+
 pub struct Content {
+    pub dead_buttons: Vec<String>,
     pub links: Vec<String>,
     pub images: Vec<(f64, f64)>,
     pub text_length: usize,
@@ -289,7 +469,10 @@ fn unique(items: impl Iterator<Item = String>) -> Vec<String> {
 
 pub fn content_warnings(content: &Content, subject: &str) -> Vec<Value> {
     let mut warnings = Vec::new();
-    let broken = unique(content.links.iter().filter(|href| !link_works(href)).cloned());
+    if !content.dead_buttons.is_empty() {
+        warnings.push(json!({ "code": DEAD_BUTTON, "message": content.dead_buttons.join(" "), "fix": "Open the email and give each button its words and where it goes.", "blocking": true }));
+    }
+    let broken = unique(content.links.iter().filter(|href| !js::trim(href).is_empty() && !link_works(href)).cloned());
     if !broken.is_empty() {
         warnings.push(json!({
             "code": "broken-link",
@@ -362,7 +545,7 @@ pub fn document_content(document: &[Value], blocks: &Blocks) -> Content {
         .map(|c| str_of(prop(c, "text")))
         .collect::<Vec<_>>()
         .join(" ");
-    Content { links, images, text_length: js::len16(&text) }
+    Content { dead_buttons: unique(all.iter().filter_map(dead_button)), links, images, text_length: js::len16(&text) }
 }
 
 pub fn marked_links(text: &str) -> Vec<String> {
@@ -402,7 +585,7 @@ pub fn html_content(html: &str) -> Content {
     let stripped = STYLE.replace_all(html, "");
     let tagless = TAG.replace_all(&stripped, " ");
     let collapsed = SPACES.replace_all(&tagless, " ");
-    Content { links, images, text_length: js::len16(js::trim(&collapsed)) }
+    Content { dead_buttons: Vec::new(), links, images, text_length: js::len16(js::trim(&collapsed)) }
 }
 
 pub fn placements(document: &[Value], path: &str) -> Vec<(String, String)> {

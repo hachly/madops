@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use madops_base::Platform;
-use madops_base::db::{Param, Row, database_now};
-use madops_base::error::{Error, ErrorCode};
-use madops_base::json::iso_ms;
+use madops_base::db::{Param, Row};
+use madops_base::error::Error;
+use madops_base::kit::outbox::Waits;
 use madops_base::permission::{RoleRef, Source, WorkflowIdentity};
 use madops_base::runtime::CallOptions;
-use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
+use madops_base::tenant::{PLAN_SIGNUP_PREFIX, Principal, PrincipalKind, TenantContext};
 use madops_base::tool::Surface;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ static PLAN_PRINCIPAL: LazyLock<Regex> =
 const CONSUMER: &str = "account.plan-setup";
 const SET_UP_TOOL: &str = "client-plans.signups.set-up";
 const STUCK_TOOL: &str = "client-plans.signups.stuck";
+const LOAD_TOOL: &str = "client-plans.signups.load";
 
 pub fn plan_principal_id(plan_id: &str) -> String {
     format!("client-plan:{plan_id}")
@@ -56,7 +57,7 @@ impl Source<WorkflowIdentity> for PlanPrincipals {
             (None, Some(role_id)) => RoleRef::RoleId(role_id),
             (None, None) => return Ok(None),
         };
-        Ok(Some(WorkflowIdentity { publisher_role, sub_account_id: tenant.sub_account_id.clone(), publisher_user_id: None, grant: None }))
+        Ok(Some(WorkflowIdentity { publisher_role, sub_account_id: tenant.sub_account_id.clone(), publisher_user_id: None, grant: None, limits: None }))
     }
 }
 
@@ -117,18 +118,20 @@ fn js_slice(text: &str, end: usize) -> String {
     String::from_utf16_lossy(&units[..end])
 }
 
-async fn run_once(platform: &Platform, started_at: i64, legacy: bool, on_error: &(dyn Fn(String) + Send + Sync)) -> Result<(), Error> {
-    let from = iso_ms(started_at);
+type OnError<'a> = &'a (dyn Fn(String) + Send + Sync);
+
+async fn run_once(platform: &Platform, waits: &mut Waits, legacy: bool, on_error: OnError<'_>) -> Result<(), Error> {
+    let waiting = waits.not_yet(platform.now());
     let mut events: Vec<SetupEvent> = platform
         .database
         .system(|db| async move {
             Ok(db
                 .query(
                     "SELECT e.event_id, e.event_id AS setup_event_id, e.account_id, e.sub_account_id, e.data FROM outbox_events e
-      WHERE e.kind = 'business' AND e.event_type IN ('client-plans.signup.paid', 'client-plans.signup.retried') AND e.data->>'setUp' = 'true' AND e.created_at >= $1
-        AND NOT EXISTS (SELECT 1 FROM outbox_receipts r WHERE r.consumer = $2 AND r.event_id = e.event_id)
+      WHERE e.kind = 'business' AND e.event_type IN ('client-plans.signup.paid', 'client-plans.signup.retried') AND e.data->>'setUp' = 'true' AND e.event_id <> ALL ($2::uuid[])
+        AND NOT EXISTS (SELECT 1 FROM outbox_receipts r WHERE r.consumer = $1 AND r.event_id = e.event_id)
       ORDER BY e.created_at, e.seq LIMIT 50",
-                    &[Param::from(from), Param::from(CONSUMER)],
+                    &[Param::from(CONSUMER), Param::array(&waiting)],
                 )
                 .await?
                 .iter()
@@ -164,7 +167,7 @@ async fn run_once(platform: &Platform, started_at: i64, legacy: bool, on_error: 
             call.operation_id = Some(json!(format!("plan-setup-{}", event.setup_event_id)));
             let result = platform.runtime().run(SET_UP_TOOL, json!({ "signupId": signup_id }), call).await;
             if let madops_base::context::CallResult::Err(error) = result {
-                if event.setup_event_id != event.event_id && error.code == ErrorCode::OperationInProgress {
+                if waits.put_off(&event.event_id, &error, platform.now(), on_error) {
                     continue;
                 }
                 let tenant = TenantContext::new(event.account_id.clone(), None, Principal::new(PrincipalKind::System, "due-events"), 1);
@@ -172,10 +175,27 @@ async fn run_once(platform: &Platform, started_at: i64, legacy: bool, on_error: 
                 call.operation_id = Some(json!(format!("plan-stuck-{}", event.event_id)));
                 let reported = platform.runtime().run(STUCK_TOOL, json!({ "signupId": signup_id, "reason": js_slice(&error.message, 500) }), call).await;
                 if let madops_base::context::CallResult::Err(problem) = reported {
+                    if waits.put_off(&event.event_id, &problem, platform.now(), on_error) {
+                        continue;
+                    }
                     on_error(format!("{STUCK_TOOL} for sign-up {signup_id}: {}: {}", problem.code.as_str(), problem.message));
                 }
             }
+            let load = |input: Value, key: &str| {
+                let tenant = TenantContext::new(event.account_id.clone(), None, Principal::new(PrincipalKind::System, format!("{PLAN_SIGNUP_PREFIX}{signup_id}")), 1);
+                let mut call = CallOptions::new(tenant, Surface::Workflow);
+                call.operation_id = Some(json!(format!("{key}-{}", event.event_id)));
+                platform.runtime().run(LOAD_TOOL, input, call)
+            };
+            if let madops_base::context::CallResult::Err(error) = load(json!({ "signupId": signup_id }), "plan-load").await {
+                if waits.put_off(&event.event_id, &error, platform.now(), on_error) {
+                    continue;
+                }
+                on_error(format!("{LOAD_TOOL} for sign-up {signup_id}: {}: {}", error.code.as_str(), error.message));
+                load(json!({ "signupId": signup_id, "reason": js_slice(&error.message, 500) }), "plan-not-loaded").await;
+            }
         }
+        waits.done(&event.event_id);
         let (event_id, account_id, sub_account_id) = (event.event_id.clone(), event.account_id.clone(), event.sub_account_id.clone());
         platform
             .database
@@ -192,29 +212,9 @@ async fn run_once(platform: &Platform, started_at: i64, legacy: bool, on_error: 
     Ok(())
 }
 
-async fn resume_from(platform: &Platform) -> Result<i64, Error> {
-    platform
-        .database
-        .system(|db| async move {
-            let row = db
-                .query_opt(
-                    "SELECT max(e.created_at) AS at FROM outbox_receipts r JOIN outbox_events e ON e.event_id = r.event_id
-      WHERE r.consumer = $1 AND e.kind = 'business' AND e.event_type IN ('client-plans.signup.paid', 'client-plans.signup.retried')",
-                    &[Param::from(CONSUMER)],
-                )
-                .await?;
-            let from = match row.and_then(|r| r.ms("at")) {
-                Some(at) => at,
-                None => database_now(&db).await?,
-            };
-            Ok(from - 10 * 60_000)
-        })
-        .await
-}
-
 #[derive(Default)]
 struct State {
-    started: Option<i64>,
+    waits: Waits,
     next_legacy: Option<Instant>,
 }
 
@@ -222,27 +222,14 @@ struct State {
 pub struct PlanSetup(Arc<Mutex<State>>);
 
 impl PlanSetup {
-    pub async fn pass(&self, platform: &Platform, on_error: &(dyn Fn(String) + Send + Sync)) {
+    pub async fn pass(&self, platform: &Platform, on_error: OnError<'_>) {
         let mut state = self.0.lock().await;
-        let started = match state.started {
-            Some(at) => at,
-            None => match resume_from(platform).await {
-                Ok(at) => {
-                    state.started = Some(at);
-                    at
-                }
-                Err(error) => {
-                    on_error(error_text(&error));
-                    return;
-                }
-            },
-        };
         let now = Instant::now();
         let legacy = state.next_legacy.is_none_or(|next| now >= next);
         if legacy {
             state.next_legacy = Some(now + Duration::from_secs(10));
         }
-        if let Err(error) = run_once(platform, started, legacy, on_error).await {
+        if let Err(error) = run_once(platform, &mut state.waits, legacy, on_error).await {
             on_error(error_text(&error));
         }
     }

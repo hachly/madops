@@ -7,11 +7,14 @@ import { useNavigate, useParams } from '@tanstack/react-router';
 import { Banknote, HandCoins, Plus, Receipt, UserPlus, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
+import { useOwnCurrency } from '../api/boot.ts';
+import type { ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { useContactPage } from '../shared/contact-page.ts';
 import { addMicros } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
+import { ContactPicker } from '../crm/contact-picker.tsx';
 import { ContactLabel, ContactName, ReadState, useAct, useMoney, type Money } from '../money/common.tsx';
 import { contactKind } from '../records/kinds.ts';
 import { MoneyInput } from '../shared/money-input.tsx';
@@ -35,23 +38,6 @@ export interface Program {
   levels: { percent: number }[];
   rateSteps: { afterSales: number; percent: number }[];
   affiliates: number;
-  createdAt: string;
-}
-
-export interface Affiliate {
-  id: string;
-  programId: string;
-  contactId: string;
-  firstName: string | null;
-  status: (typeof AFFILIATE_STATUSES)[number];
-  referralUrl: string;
-  recruitUrl: string;
-  coupon: string | null;
-  parentAffiliateId: string | null;
-  payoutEmail: string | null;
-  sales: number;
-  owed: Money;
-  paid: Money;
   createdAt: string;
 }
 
@@ -348,6 +334,18 @@ function useAffiliateNames(read = true): (id: string) => string | null {
   return (id) => byId.get(id) ?? null;
 }
 
+type Affiliate = ToolOutput<'affiliates.list'>['affiliates'][number];
+
+function AffiliateOptions({ affiliates, owed }: { affiliates: readonly Affiliate[]; owed?: (amount: Money) => string }) {
+  const contacts = useContactPage(affiliates.map((a) => a.contactId));
+  return affiliates.map((a) => (
+    <SelectItem key={a.id} value={a.id}>
+      <ContactLabel id={a.contactId} row={contacts.rows.get(a.contactId)} loading={contacts.loading} />
+      {owed ? ` · ${owed(a.owed)}` : null}
+    </SelectItem>
+  ));
+}
+
 function useAffiliateContactLabels(rows: readonly { affiliateId: string }[]) {
   const contactOf = useAffiliateNames(rows.length > 0);
   const ids = rows.map(row => contactOf(row.affiliateId)).filter((id): id is string => id !== null);
@@ -579,11 +577,7 @@ function AffiliateBody({ id, onGone }: { id: string; onGone: () => void }) {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ALL}>{t('marketing.aff.noRecruiter')}</SelectItem>
-                {others.map((o) => (
-                  <SelectItem key={o.id} value={o.id}>
-                    {o.firstName ?? o.coupon ?? o.id.slice(0, 8)}
-                  </SelectItem>
-                ))}
+                <AffiliateOptions affiliates={others} />
               </SelectContent>
             </Select>
           </div>
@@ -696,7 +690,7 @@ export function AddAffiliateDialog({ open, onClose, programId }: { open: boolean
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.aff.add')} closeLabel={t('shell.close')} data-testid="affiliate-dialog">
+      <DialogContent title={t('marketing.aff.add')} description={t('marketing.aff.addAbout')} closeLabel={t('shell.close')} data-testid="affiliate-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -717,7 +711,12 @@ export function AddAffiliateDialog({ open, onClose, programId }: { open: boolean
               ))}
             </SelectContent>
           </Select>
-          <RecordPicker kind={contactKind} value={form.contactId} onChange={(contactId) => setForm({ ...form, contactId })} label={t('reputation.contact')} />
+          <ContactPicker
+            value={form.contactId}
+            onChange={(contactId) => setForm((now) => ({ ...now, contactId }))}
+            onUndo={(id) => setForm((now) => (now.contactId === id ? { ...now, contactId: null } : now))}
+            label={t('reputation.contact')}
+          />
           <Label htmlFor="affiliate-new-coupon">{t('marketing.aff.coupon')}</Label>
           <Input id="affiliate-new-coupon" className="font-mono" value={form.coupon} onChange={(e) => setForm({ ...form, coupon: e.target.value.toUpperCase() })} placeholder={t('marketing.aff.couponMade')} data-testid="affiliate-new-coupon" />
           <Label htmlFor="affiliate-new-recruiter">{t('marketing.aff.recruiter')}</Label>
@@ -727,13 +726,7 @@ export function AddAffiliateDialog({ open, onClose, programId }: { open: boolean
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={ALL}>{t('marketing.aff.noRecruiter')}</SelectItem>
-              {(siblings.data?.affiliates ?? [])
-                .filter((a) => a.status !== 'removed')
-                .map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.firstName ?? a.coupon ?? a.id.slice(0, 8)}
-                  </SelectItem>
-                ))}
+              <AffiliateOptions affiliates={(siblings.data?.affiliates ?? []).filter((a) => a.status !== 'removed')} />
             </SelectContent>
           </Select>
           <Label htmlFor="affiliate-new-email">{t('marketing.aff.payoutEmail')}</Label>
@@ -754,7 +747,8 @@ const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD'] as const;
 
 function CurrencySelect({ value, onChange, id }: { value: string; onChange: (currency: string) => void; id?: string }) {
   const { t } = useApp();
-  const options = (CURRENCIES as readonly string[]).includes(value) ? CURRENCIES : [value, ...CURRENCIES];
+  const own = useOwnCurrency();
+  const options = [...new Set([...(own ? [own] : []), ...(value ? [value] : []), ...CURRENCIES])];
   return (
     <Select value={value} onValueChange={onChange}>
       <SelectTrigger className="w-24" aria-label={t('marketing.aff.currency')} {...(id ? { id } : {})}>
@@ -781,7 +775,9 @@ function AddSaleDialog({ open, onClose, affiliateId }: { open: boolean; onClose:
   const [who, setWho] = useState('');
   const [contactId, setContactId] = useState<string | null>(null);
   const [amount, setAmount] = useState<number | null>(null);
-  const [currency, setCurrency] = useState('USD');
+  const own = useOwnCurrency() ?? '';
+  const [picked, setCurrency] = useState<string | null>(null);
+  const currency = picked ?? own;
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
   const chosen = affiliateId ?? who;
@@ -825,11 +821,7 @@ function AddSaleDialog({ open, onClose, affiliateId }: { open: boolean; onClose:
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ALL}>{t('marketing.aff.whoReferred')}</SelectItem>
-                  {(all.data?.affiliates ?? []).map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.firstName ?? a.coupon ?? a.id.slice(0, 8)}
-                    </SelectItem>
-                  ))}
+                  <AffiliateOptions affiliates={all.data?.affiliates ?? []} />
                 </SelectContent>
               </Select>
             </>
@@ -957,7 +949,9 @@ function RecordPayoutDialog({ open, onClose, affiliateId }: { open: boolean; onC
   const all = useToolQuery('affiliates.list', open && !affiliateId ? {} : null);
   const [who, setWho] = useState('');
   const [amount, setAmount] = useState<number | null>(null);
-  const [currency, setCurrency] = useState('USD');
+  const own = useOwnCurrency() ?? '';
+  const [picked, setCurrency] = useState<string | null>(null);
+  const currency = picked ?? own;
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const chosen = affiliateId ?? who;
@@ -999,11 +993,7 @@ function RecordPayoutDialog({ open, onClose, affiliateId }: { open: boolean; onC
                   <SelectValue placeholder={t('marketing.aff.pickAffiliate')} />
                 </SelectTrigger>
                 <SelectContent>
-                  {(all.data?.affiliates ?? []).map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.firstName ?? a.coupon ?? a.id.slice(0, 8)} · {money(a.owed)}
-                    </SelectItem>
-                  ))}
+                  <AffiliateOptions affiliates={all.data?.affiliates ?? []} owed={money} />
                 </SelectContent>
               </Select>
             </>

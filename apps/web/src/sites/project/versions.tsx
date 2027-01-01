@@ -4,7 +4,6 @@
 
 import { Badge, Button, EmptyState, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Skeleton } from '@mados/ui';
 import { History, MoreHorizontal } from 'lucide-react';
-import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import { PersonName } from '../../shared/people.tsx';
@@ -12,12 +11,13 @@ import { PROJECT_READS } from '../common.tsx';
 import type { Project } from '../types.ts';
 import { usePreview } from './actions.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 export function Versions({ project }: { project: Project }) {
   const { t, format } = useApp();
   const act = useAct();
   const preview = usePreview();
-  const list = useToolQuery('sites.versions.list', { projectId: project.id, limit: 100 });
+  const list = usePagedList('sites.versions.list', { projectId: project.id, limit: 100 });
   return (
     <section className="flex max-w-3xl flex-col gap-3" data-testid="versions" aria-labelledby="versions-title">
       <h2 id="versions-title" className="text-title-sm text-text">
@@ -74,6 +74,7 @@ export function Versions({ project }: { project: Project }) {
           ))}
         </ol>
       ) : null}
+      {list.pager}
     </section>
   );
 }

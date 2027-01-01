@@ -5,22 +5,43 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use madops_base::context::{Ctx, NestedCallOptions};
+use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, NestedCallOptions};
 use madops_base::db::Param;
-use madops_base::error::Error;
-use madops_base::js::{date_parse, truthy};
+use madops_base::error::{Error, ErrorCode};
+use madops_base::front::start::url_host;
+use madops_base::indexmap::IndexSet;
+use madops_base::js::{date_parse, encode_uri_component, truthy};
 use madops_base::json::{iso_ms, js_number};
-use madops_base::kit::{FixTool, fix_page, fix_problem, wallet_top_up_page};
-use madops_base::record::{db_of, one, rows};
-use madops_base::roles::{Role, allows, find_role, role_of_user};
+use madops_base::kit::approvals::APPROVAL_TTL_MS;
+use madops_base::kit::{FixTool, fix_page, fix_problem, is_app_page, wallet_top_up_page, work_apps};
+use madops_base::record::running_ads;
+use madops_base::record::access::may_do_in;
+use madops_base::record::country::reader_language;
+use madops_base::record::filter::Sql;
+use madops_base::record::{Place, account_zone, acting_user, db_of, json_object, not_found, one, reads_contacts, rows, sight_of};
+use madops_base::roles::{INVITATION_REACHED, Role, allows, approval_reached, find_role, role_of_user};
 use madops_base::permission::RoleRef;
-use madops_base::tool::{ActionClass, Permission, ROLE_ACTIONS, RoleAction, Tool, handler};
+use madops_base::seams::calendar_providers::{UNREAD_CALENDAR, last_busy_words, outside_provider_title};
+use madops_base::seams::declared::wallet::{UnitsAsk, UsagePricing};
+use madops_base::shared::email::{EmailsInText, replace_emails};
+use madops_base::shared::hidden_addresses::{HIDDEN_ADDRESS, HiddenAddresses, hidden_addresses, words_as_seen};
+use madops_base::shared::phone::display_phones;
+use madops_base::shared::words::words;
+use madops_base::tool::{ActionClass, Calls, Permission, ROLE_ACTIONS, RoleAction, Tool, handler};
 use madops_base::z;
+use madops_base::shared::wall_clock::date_of;
 use serde_json::{Map, Value, json};
 
 use super::js_string;
+use super::subjects::{subject_action, subject_page};
+use crate::auth::company;
+use crate::people::time_zone_for;
 use crate::store::{list, list_kinds};
-use crate::util::{defaults, id, instant, platform_of, platform_tool, role_here};
+use crate::util::{PEOPLE, defaults, id, instant, platform_of, platform_tool, role_here};
+use madops_base::json::list_of as array_at;
+use madops_base::json::str_of as str_at;
+
+pub const DISMISSED: &str = "needs-attention.dismissed";
 
 const WAITING_HERE: &str = "o.data->>'status' = 'waiting' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(o.data->'subAccountIds') x WHERE NOT (x::uuid = ANY ((SELECT tenancy.sub_account_ids())::uuid[])))";
 
@@ -35,22 +56,26 @@ fn attention_item() -> z::Schema {
         ("fix", z::object([("label", z::string()), ("tool", z::string().nullable()), ("input", z::unknown()), ("url", z::string().nullable())])),
         ("createdAt", instant()),
         ("deadline", instant().nullable()),
+        ("dismissible", z::boolean()),
     ])
 }
 
 fn kept_item() -> z::Schema {
     let actions: Vec<&str> = ROLE_ACTIONS.iter().map(|a| a.as_str()).collect();
     attention_item().extend([
+        ("key", z::string().optional()),
         ("right", z::object([("module", z::string()), ("action", z::enumeration(&actions))])),
         ("forAccount", z::boolean().optional()),
         ("othersSee", z::string().min(1).optional()),
         ("accountSees", z::string().min(1).optional()),
+        ("refused", z::object([("item", z::string()), ("units", z::number())]).optional()),
     ])
 }
 
 #[derive(Clone, Debug)]
 struct Item {
     id: String,
+    key: String,
     kind: String,
     title: String,
     detail: String,
@@ -63,12 +88,16 @@ struct Item {
     for_account: Option<bool>,
     others_see: Option<String>,
     account_sees: Option<String>,
+    dismissible: bool,
+    refused: Option<UnitsAsk>,
+    held_up: Vec<String>,
 }
 
 impl Item {
     fn new(id: String, kind: &str, title: String, detail: String, sub_account_id: Option<String>, about: Option<(&str, String)>, fix: Map<String, Value>, created_at: String, deadline: Option<String>, right: (&str, &str)) -> Self {
         Self {
             id,
+            key: String::new(),
             kind: kind.to_owned(),
             title,
             detail,
@@ -81,6 +110,9 @@ impl Item {
             for_account: None,
             others_see: None,
             account_sees: None,
+            dismissible: false,
+            refused: None,
+            held_up: Vec::new(),
         }
     }
 
@@ -92,13 +124,14 @@ impl Item {
         let mut out = Map::new();
         out.insert("id".into(), json!(self.id));
         out.insert("kind".into(), json!(self.kind));
-        out.insert("title".into(), json!(self.title));
-        out.insert("detail".into(), json!(self.detail));
+        out.insert("title".into(), json!(display_phones(&self.title)));
+        out.insert("detail".into(), json!(display_phones(&self.detail)));
         out.insert("subAccountId".into(), json!(self.sub_account_id));
         out.insert("about".into(), self.about.as_ref().map_or(Value::Null, |(kind, id)| json!({ "kind": kind, "id": id })));
         out.insert("fix".into(), Value::Object(self.fix.clone()));
         out.insert("createdAt".into(), json!(self.created_at));
         out.insert("deadline".into(), json!(self.deadline));
+        out.insert("dismissible".into(), json!(self.dismissible));
         Value::Object(out)
     }
 }
@@ -121,16 +154,8 @@ fn fix(label: impl Into<String>, tool: Option<&str>, input: Value, url: Option<S
     out
 }
 
-fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 fn present<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get(key).filter(|v| !v.is_null())
-}
-
-fn array_at(value: &Value, key: &str) -> Vec<Value> {
-    value.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
 fn last_by_id<'a>(list: &'a [Value], id: &str) -> Option<&'a Value> {
@@ -166,6 +191,12 @@ fn big(value: Option<&Value>) -> Result<i128, Error> {
         Some(Value::Bool(b)) => Ok(i128::from(*b)),
         _ => Err(bad()),
     }
+}
+
+fn person_name(contact: &Value) -> Option<String> {
+    let said = |key: &str| str_at(contact, key).map(str::trim).filter(|v| !v.is_empty());
+    let name = [said("firstName"), said("lastName")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    if name.is_empty() { said("email").or_else(|| said("phone")).map(str::to_owned) } else { Some(name) }
 }
 
 fn js_num(value: Option<&Value>) -> f64 {
@@ -267,6 +298,17 @@ async fn call_data(ctx: &Ctx, tool: &str, input: Value) -> Result<Option<Value>,
     Ok(ctx.tools().call(tool, input).await?.into_result().ok())
 }
 
+async fn client_wallet(ctx: &Ctx, own: &Option<Value>, sub_account_id: &str) -> Result<Option<Option<Value>>, Error> {
+    match ctx.tenant.sub_account_id.as_deref() {
+        Some(here) => Ok((here == sub_account_id).then(|| own.clone())),
+        None => Ok(match ctx.tools().call("wallet.get", json!({ "subAccountId": sub_account_id })).await?.into_result() {
+            Ok(view) => Some(present(&view, "subAccountWallet").cloned()),
+            Err(error) if error.code == ErrorCode::InvalidInput => Some(None),
+            Err(_) => None,
+        }),
+    }
+}
+
 async fn asked_now(ctx: &Ctx, developer_app_ids: &[String]) -> Result<HashMap<String, Value>, Error> {
     let mut asked: HashMap<String, Value> = HashMap::new();
     let mut ids: Vec<String> = Vec::new();
@@ -308,6 +350,7 @@ fn kept_from(raw: &Value) -> Item {
     let right = raw.get("right").map_or((String::new(), String::new()), |r| (str_at(r, "module").unwrap_or("").to_owned(), str_at(r, "action").unwrap_or("").to_owned()));
     Item {
         id: text("id"),
+        key: text("key"),
         kind: text("kind"),
         title: text("title"),
         detail: text("detail"),
@@ -320,6 +363,9 @@ fn kept_from(raw: &Value) -> Item {
         for_account: raw.get("forAccount").and_then(Value::as_bool),
         others_see: str_at(raw, "othersSee").map(str::to_owned),
         account_sees: str_at(raw, "accountSees").map(str::to_owned),
+        dismissible: true,
+        refused: raw.get("refused").and_then(|r| Some(UnitsAsk { item: str_at(r, "item")?.to_owned(), units: r.get("units")?.as_f64()? })),
+        held_up: Vec::new(),
     }
 }
 
@@ -329,6 +375,31 @@ fn utc_month_start(ms: i64) -> Option<i64> {
     Utc.with_ymd_and_hms(day.year(), day.month(), 1, 0, 0, 0).single().map(|d| d.timestamp_millis())
 }
 
+const APPROVALS_NAMED: usize = 20;
+const REFUNDS_NAMED: usize = 20;
+
+async fn requests_on_whatsapp(ctx: &Ctx, accounts: &[Value]) -> Result<Vec<(&'static str, Value)>, Error> {
+    if !accounts.iter().any(|a| str_at(a, "channel") == Some("whatsapp") && str_at(a, "status") != Some("disconnected")) {
+        return Ok(Vec::new());
+    }
+    let Some(settings) = call_data(ctx, "review-requests.settings.get", json!({})).await? else { return Ok(Vec::new()) };
+    let whatsapp = &settings["whatsapp"];
+    let went = async |tool: &str, key: &str| -> Result<bool, Error> { Ok(call_data(ctx, tool, json!({ "channel": "whatsapp", "limit": 1 })).await?.is_some_and(|d| !array_at(&d, key).is_empty())) };
+    let mut out = Vec::new();
+    if whatsapp["enabled"] == true && (str_at(&settings, "channel") == Some("whatsapp") || went("review-requests.list", "requests").await?) {
+        out.push(("review requests", json!({ "templateId": whatsapp["fallbackTemplateId"] })));
+    }
+    if went("testimonials.list", "testimonials").await? {
+        out.push(("video testimonials", json!({ "templateId": whatsapp["testimonialTemplateId"] })));
+    }
+    Ok(out)
+}
+
+fn work_app_page(sub_account_id: &str, app: &str) -> String {
+    let own = fix_page(Some(sub_account_id), &format!("settings/{app}"));
+    if is_app_page(&own) { own } else { fix_page(Some(sub_account_id), "settings/connections") }
+}
+
 async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) -> Result<Vec<Item>, Error> {
     let db = db_of(ctx)?;
     let now = ctx.now();
@@ -336,20 +407,26 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
     let mut items: Vec<Item> = Vec::new();
     let approvals = rows(
         db,
-        "SELECT id, sub_account_id, tool, reason, module, action, created_at, expires_at FROM approvals
+        &format!(
+            "SELECT id, sub_account_id, tool, reason, module, action, created_at, expires_at FROM approvals
      WHERE account_id = tenancy.account_id() AND status = 'waiting' AND expires_at > now()
        AND (sub_account_id IS NULL OR tenancy.sub_account_live(account_id, sub_account_id))
-       AND public.approval_in_reach(named_sub_accounts, filer_reach)",
+       AND {}",
+            approval_reached()
+        ),
         &[],
     )
     .await?;
+    let told = if approvals.is_empty() { None } else { call_data(ctx, "approvals.list", json!({ "status": "waiting", "limit": APPROVALS_NAMED })).await? };
+    let told = told.map(|d| array_at(&d, "approvals")).unwrap_or_default();
     for a in &approvals {
         let id = a.string("id");
+        let named = told.iter().find(|t| str_at(t, "id") == Some(id.as_str()) && t.get("button").is_some()).and_then(|t| str_at(t, "summary"));
         let sub = a.str("sub_account_id");
         items.push(Item::new(
             format!("approval:{id}"),
             "approval-waiting",
-            format!("An agent asks to {}", title_of(&a.string("tool"))),
+            format!("An agent asks to {}", named.map_or_else(|| title_of(&a.string("tool")), action_words)),
             a.string("reason"),
             sub.clone(),
             Some(("approval", id.clone())),
@@ -359,9 +436,35 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             (&a.string("module"), &a.string("action")),
         ));
     }
+    for r in call_data(ctx, "workflows.approvals.list", json!({ "status": "waiting", "limit": 100 })).await?.map(|d| array_at(&d, "requests")).unwrap_or_default() {
+        let text = |key: &str| str_at(&r, key).unwrap_or("").to_owned();
+        let sub = str_at(&r, "subAccountId").map(str::to_owned);
+        let kind = r["record"]["kind"].as_str();
+        let page = subject_page(kind, sub.as_deref(), r["record"]["id"].as_str().unwrap_or(""));
+        let about: Vec<String> = ["recordName", "workflowName"].iter().map(|key| text(key)).filter(|said| !said.is_empty()).collect();
+        items.push(Item::new(
+            format!("workflow-approval:{}", text("id")),
+            "workflow-approval",
+            text("subject"),
+            about.join(" · "),
+            sub.clone(),
+            Some(("workflow-approval-request", text("id"))),
+            match page {
+                Some(page) => fix(subject_action(kind), None, json!({ "seen": r["seen"] }), Some(page)),
+                None => fix(subject_action(Some("approval")), None, json!({ "seen": r["seen"] }), Some(fix_page(sub.as_deref(), "approvals"))),
+            },
+            text("createdAt"),
+            str_at(&r, "expiresAt").map(str::to_owned),
+            ("workflows", "view"),
+        ));
+    }
     let raised = rows(
         db,
-        "SELECT id, sub_account_id, data, updated_at FROM platform_attention WHERE account_id = tenancy.account_id() AND (sub_account_id IS NULL OR tenancy.sub_account_live(account_id, sub_account_id))",
+        &format!(
+            "SELECT id, sub_account_id, data, updated_at FROM platform_attention a WHERE account_id = tenancy.account_id() AND (sub_account_id IS NULL OR tenancy.sub_account_live(account_id, sub_account_id))
+       AND (sub_account_id IS NOT NULL OR data->>'kind' NOT IN ('invitation-email-failed', 'ad-audience-left') OR (SELECT tenancy.whole_account())
+         OR EXISTS (SELECT 1 FROM platform_objects o WHERE o.account_id = a.account_id AND o.kind = 'invitation' AND o.sub_account_id IS NULL AND 'invitation-mail:' || lower(o.data->>'email') = a.data->>'key' AND {INVITATION_REACHED}))"
+        ),
         &[],
     )
     .await?;
@@ -378,6 +481,7 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
         }
         given.insert("subAccountId".into(), json!(o.str("sub_account_id")));
         given.insert("createdAt".into(), json!(iso_at(o, "updated_at").unwrap_or_default()));
+        given.insert("dismissible".into(), json!(true));
         let parsed = match shape.parse(&Value::Object(given)) {
             Ok(parsed) => parsed,
             Err(issues) => {
@@ -392,6 +496,13 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             }
         };
         let mut item = kept_from(&parsed);
+        if js_num(data.get("count")) > 1.0 && item.kind == "workflow-step-failed" && item.fix.get("url").and_then(Value::as_str).is_some_and(|url| url.contains("&run=")) {
+            let language = reader_language(db, &ctx.tenant.account_id, ctx.tenant.brand_id.as_deref(), acting_user(&ctx.tenant).as_deref()).await?;
+            item.fix.insert("label".into(), json!(words(language, "server.notice.seeLatest", &[])));
+        }
+        if item.kind == "message-not-sent" && date_parse(&item.created_at).is_some_and(|at| at + 7 * 86_400_000 < now) {
+            continue;
+        }
         if let Some(mailbox) = item.about_is("mailbox").map(str::to_owned) {
             let listed = match &item.sub_account_id {
                 None => None,
@@ -424,14 +535,15 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             let fine = if item.kind == "whatsapp-quality" {
                 account.as_ref().and_then(|a| a.get("quality")).and_then(|q| str_at(q, "rating")) == Some("high")
             } else {
-                status == Some("healthy")
+                status == Some("healthy") && !account.as_ref().and_then(|a| a.get("statusReason")).is_some_and(truthy)
             };
             if fine {
                 continue;
             }
             if let Some(reason) = account.as_ref().and_then(|a| a.get("statusReason")).filter(|r| truthy(r)) {
                 let reason = js_string(Some(reason));
-                if !item.detail.contains(&reason) {
+                let reason = without_final_dot(&reason);
+                if !item.detail.contains(reason) {
                     item.detail = format!("{reason}. {}", item.detail);
                 }
             }
@@ -492,6 +604,49 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
         ));
     }
     if let Some(here_sub) = &here {
+        let calendars = call_data(ctx, "calendars.list", json!({})).await?.map(|d| array_at(&d, "calendars")).unwrap_or_default();
+        for c in &calendars {
+            let people = c.get("assignment").map(|a| array_at(a, "userIds")).unwrap_or_default();
+            if c.get("active") != Some(&Value::Bool(true)) || people.is_empty() || people.len() != array_at(c, "goneUserIds").len() {
+                continue;
+            }
+            let id = js_string(c.get("id"));
+            items.push(Item::new(
+                format!("calendar-nobody:{id}"),
+                "calendar-nobody",
+                format!("Nobody takes bookings on {}", js_string(c.get("name"))),
+                "Everyone it books has left, so it shows no times".into(),
+                here.clone(),
+                Some(("calendar", id.clone())),
+                fix("Choose who takes them", None, Value::Null, Some(fix_page(Some(here_sub), &format!("calendars/settings/{id}")))),
+                now_iso.clone(),
+                None,
+                ("calendars", "manage-settings"),
+            ));
+        }
+        let paid_into = |c: &Value| c.get("payment").and_then(|p| str_at(p, "paymentAccountId")).map(str::to_owned);
+        let selling: Vec<&Value> = calendars.iter().filter(|c| c["active"] == true && paid_into(c).is_some()).collect();
+        let accounts = if selling.is_empty() { None } else { call_data(ctx, "payments.accounts.list", json!({})).await? };
+        let accounts = accounts.map(|d| array_at(&d, "accounts"));
+        for c in selling {
+            let Some(accounts) = &accounts else { break };
+            if accounts.iter().any(|a| a["canTakePayments"] == true && str_at(a, "id") == paid_into(c).as_deref()) {
+                continue;
+            }
+            let id = js_string(c.get("id"));
+            items.push(Item::new(
+                format!("calendar-not-payable:{id}"),
+                "calendar-not-payable",
+                format!("Nobody can book {} online", js_string(c.get("name"))),
+                "It takes payment, but its Payment account can't take any".into(),
+                here.clone(),
+                Some(("calendar", id.clone())),
+                fix("Choose where it is paid", None, Value::Null, Some(fix_page(Some(here_sub), &format!("calendars/settings/{id}")))),
+                now_iso.clone(),
+                None,
+                ("calendars", "manage-settings"),
+            ));
+        }
         let listed = call_data(ctx, "calendars.connections.list", json!({})).await?;
         let all = listed.map(|d| array_at(&d, "connections")).unwrap_or_default();
         let google_broken = |user: Option<&str>| all.iter().any(|g| str_at(g, "provider") == Some("google") && str_at(g, "status") == Some("broken") && str_at(g, "userId") == user);
@@ -501,31 +656,39 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
                 continue;
             }
             let calendar = if status == Some("connected") { present(&c, "refusedCalendar").map(|v| js_string(Some(v))) } else { None };
-            if status != Some("broken") && calendar.is_none() {
-                continue;
-            }
-            let missed: Vec<String> = array_at(&c, "withoutLink")
-                .iter()
-                .map(|b| {
-                    let start: String = js_string(b.get("start")).chars().take(16).collect();
-                    format!("{} ({} UTC)", js_string(b.get("calendar")), start.replacen('T', " ", 1))
-                })
-                .collect();
+            let when = |b: &Value| {
+                let start: String = js_string(b.get("start")).chars().take(16).collect();
+                format!("{} UTC", start.replacen('T', " ", 1))
+            };
+            let unlinked = array_at(&c, "withoutLink");
+            let missed: Vec<String> = unlinked.iter().map(|b| format!("{} ({})", js_string(b.get("calendar")), when(b))).collect();
             let without = if missed.is_empty() {
                 String::new()
             } else {
                 format!(" {} made without a video link: {}.", if missed.len() == 1 { "This appointment was" } else { "These appointments were" }, missed.join(", "))
             };
             let kind = str_at(&c, "kind");
-            let provider = match str_at(&c, "provider") {
-                Some("google") => "Google Calendar".to_owned(),
-                Some("google-meet") => "Google Meet".to_owned(),
-                Some("outlook") => "Outlook".to_owned(),
-                Some("teams") => "Microsoft Teams".to_owned(),
-                Some("icloud") => "iCloud Calendar".to_owned(),
-                Some("zoom") => "Zoom".to_owned(),
-                _ => js_string(c.get("provider")),
-            };
+            let provider = outside_provider_title(str_at(&c, "provider").unwrap_or_default());
+            if status == Some("connected") {
+                for b in &unlinked {
+                    let booking = js_string(b.get("bookingId"));
+                    items.push(Item::new(
+                        format!("calendar-no-video-link:{booking}"),
+                        "calendar-no-video-link",
+                        format!("{provider} made no video link for {}", js_string(b.get("calendar"))),
+                        format!("{}. Send the Contact another link.", when(b)),
+                        here.clone(),
+                        Some(("booking", booking.clone())),
+                        fix("Open the appointment", None, Value::Null, Some(fix_page(Some(here_sub), &format!("calendars/appointments/{booking}")))),
+                        now_iso.clone(),
+                        None,
+                        ("calendars", "edit"),
+                    ));
+                }
+            }
+            if status != Some("broken") && calendar.is_none() {
+                continue;
+            }
             let url = Some(fix_page(Some(here_sub), "settings/calendar-sync"));
             let fixed = match &calendar {
                 None => {
@@ -547,7 +710,10 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             let detail = match (&calendar, kind) {
                 (Some(_), _) => "It was deleted or we lost access to it".to_owned(),
                 (None, Some("video")) => if without.is_empty() { "New appointments get no video link".to_owned() } else { format!("New appointments get no video link.{without}") },
-                (None, _) => "Its busy times are not seen and new appointments are not added to it".to_owned(),
+                (None, _) => {
+                    let zone = time_zone_for(db, &ctx.tenant.account_id, str_at(&c, "userId").unwrap_or_default(), Some(here_sub)).await?;
+                    last_busy_words(&c, &zone).unwrap_or_else(|| UNREAD_CALENDAR.to_owned())
+                }
             };
             items.push(Item::new(
                 format!("calendar-connection:{}", js_string(c.get("id"))),
@@ -562,110 +728,264 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
                 ("calendars", "edit"),
             ));
         }
+        let on_whatsapp = |list: &[Value]| list.iter().filter(|m| str_at(m, "channel") == Some("whatsapp")).cloned().collect::<Vec<_>>();
+        let uses: Vec<(Value, Vec<(&str, Vec<Value>)>)> = calendars
+            .into_iter()
+            .filter(|cal| cal["active"] == true)
+            .map(|cal| {
+                let booked = on_whatsapp(&array_at(&cal, "confirmations"));
+                let change = |key: &str| if present(&cal, key).is_some() { on_whatsapp(&array_at(&cal, key)) } else { booked.iter().map(|_| Value::Null).collect() };
+                let uses = vec![
+                    ("reminders", on_whatsapp(&array_at(&cal, "reminders"))),
+                    ("cancellations", change("cancellationMessages")),
+                    ("changed times", change("rescheduleMessages")),
+                    ("follow-ups", on_whatsapp(&array_at(&cal["followUp"], "messages"))),
+                    ("confirmations", booked),
+                ];
+                (cal, uses)
+            })
+            .filter(|(_, uses)| uses.iter().any(|(_, messages)| !messages.is_empty()))
+            .collect();
+        let requests = requests_on_whatsapp(ctx, &here_accounts).await?;
+        let approved = if uses.is_empty() && requests.is_empty() { None } else { call_data(ctx, "whatsapp-templates.list", json!({ "status": ["approved"] })).await? };
+        let known: Option<Vec<Value>> = approved.filter(|d| present(d, "nextCursor").is_none()).map(|d| array_at(&d, "templates"));
+        let chosen = |m: &Value| str_at(m, "templateId").is_some_and(|id| known.as_ref().is_none_or(|all| all.iter().any(|t| str_at(t, "id") == Some(id))));
+        for (cal, uses) in &uses {
+            let open: Vec<&str> = uses.iter().filter(|(_, messages)| messages.iter().any(|m| !chosen(m))).map(|(name, _)| *name).collect();
+            let Some((last, rest)) = open.split_last() else { continue };
+            let named = if rest.is_empty() { *last } else { "messages" };
+            let id = js_string(cal.get("id"));
+            items.push(Item::new(
+                format!("calendar-whatsapp-template:{id}"),
+                "calendar-whatsapp-template",
+                format!("Choose a WhatsApp template for {named} of {}", js_string(cal.get("name"))),
+                "They reach only people who wrote in the last 24 hours".into(),
+                here.clone(),
+                Some(("calendar", id.clone())),
+                fix("Choose a template", None, Value::Null, Some(fix_page(Some(here_sub), &format!("calendars/settings/{id}?section=notifications")))),
+                now_iso.clone(),
+                None,
+                ("calendars", "manage-settings"),
+            ));
+        }
+        let open: Vec<&str> = requests.iter().filter(|(_, m)| !chosen(m)).map(|(name, _)| *name).collect();
+        if !open.is_empty() {
+            items.push(Item::new(
+                format!("request-whatsapp-template:{here_sub}"),
+                "request-whatsapp-template",
+                format!("Choose a WhatsApp template for {}", open.join(" and ")),
+                "They reach only people who wrote in the last 24 hours".into(),
+                here.clone(),
+                None,
+                fix("Choose a template", None, Value::Null, Some(fix_page(Some(here_sub), "reputation/settings?section=whatsapp"))),
+                now_iso.clone(),
+                None,
+                ("reputation", "manage-settings"),
+            ));
+        }
     }
-    let slack = match &here {
+    let chats = match &here {
         None => None,
-        Some(_) => call_data(ctx, "slack.connections.list", json!({})).await?,
+        Some(_) => call_data(ctx, "assistant.chats.list", json!({})).await?,
     };
-    for connection in slack.map(|d| array_at(&d, "connections")).unwrap_or_default() {
-        if str_at(&connection, "status") == Some("connected") {
+    for chat in chats.map(|d| array_at(&d, "chats")).unwrap_or_default() {
+        let chat_id = js_string(chat.get("id"));
+        for card in array_at(&chat, "waiting") {
+            let listed = str_at(&card, "approvalId").is_some_and(|id| approvals.iter().any(|a| a.string("id") == id));
+            if listed || str_at(&card, "at").and_then(date_parse).is_none_or(|at| at + APPROVAL_TTL_MS <= now) {
+                continue;
+            }
+            items.push(Item::new(
+                format!("assistant-card:{}", js_string(card.get("id"))),
+                "assistant-card",
+                "The assistant is waiting for you to check something".into(),
+                js_string(card.get("summary")),
+                here.clone(),
+                Some(("assistant-chat", chat_id.clone())),
+                fix("Open the chat", None, Value::Null, Some(fix_page(here.as_deref(), &format!("home?assistant={chat_id}")))),
+                js_string(card.get("at")),
+                None,
+                ("contacts", "view"),
+            ));
+        }
+    }
+    let mut connected_apps = Vec::new();
+    if here.is_some() {
+        for app in work_apps(&ctx.services.seams()) {
+            let listed = call_data(ctx, app.list, json!({})).await?;
+            connected_apps.extend(listed.map(|d| array_at(&d, "connections")).unwrap_or_default().into_iter().map(|connection| (app.clone(), connection)));
+        }
+    }
+    let live: Vec<&str> = connected_apps.iter().filter(|(_, connection)| str_at(connection, "status") == Some("connected")).map(|(app, _)| app.id).collect();
+    for (app, connection) in &connected_apps {
+        let connected = str_at(connection, "status") == Some("connected");
+        let problems = array_at(connection, "problems");
+        if connected && problems.is_empty() {
             continue;
         }
-        let used = call_data(ctx, "workflows.usage.find", json!({ "kind": "connection", "ref": connection.get("id") })).await?;
+        let started = app.starts.filter(|_| !live.contains(&app.id)).map(|kind| json!({ "kind": "trigger", "ref": kind }));
         let mut workflows: Vec<String> = Vec::new();
-        if let Some(data) = &used {
-            for u in array_at(data, "uses") {
+        for asked in [Some(json!({ "kind": "connection", "ref": connection.get("id") })), started].into_iter().flatten() {
+            let used = call_data(ctx, "workflows.usage.find", asked).await?;
+            for u in used.iter().flat_map(|data| array_at(data, "uses")) {
                 let name = js_string(u.get("workflowName"));
                 if !workflows.contains(&name) {
                     workflows.push(name);
                 }
             }
         }
-        let revoked = str_at(&connection, "status") == Some("revoked");
+        let steps = if workflows.is_empty() { String::new() } else { format!("Used in: {}", workflows.join(", ")) };
+        if connected {
+            for problem in &problems {
+                let place = js_string(problem.get("place"));
+                items.push(Item::new(
+                    format!("{}:{}:{place}", app.kind, js_string(connection.get("id"))),
+                    &format!("{}-place-lost", app.id),
+                    format!("{} refused {place}, so its steps wait", app.name),
+                    format!("{} {steps}", js_string(problem.get("message"))).trim().to_owned(),
+                    here.clone(),
+                    Some((app.kind, js_string(connection.get("id")))),
+                    fix(format!("Open {} settings", app.name), None, Value::Null, here.as_deref().map(|sub| work_app_page(sub, app.id))),
+                    js_string(connection.get("connectedAt")),
+                    None,
+                    ("integrations", "manage-settings"),
+                ));
+            }
+            continue;
+        }
+        let revoked = str_at(connection, "status") == Some("revoked");
         if !revoked && workflows.is_empty() {
             continue;
         }
-        let workspace = js_string(connection.get("workspace"));
-        let steps = if workflows.is_empty() { String::new() } else { format!("Used in: {}", workflows.join(", ")) };
+        let workspace = js_string(present(&connection, "workspaceName").or_else(|| connection.get("workspace")));
         let title = if revoked {
-            format!("Slack took back access to {workspace}")
+            format!("{} took back access to {workspace}", app.name)
         } else {
-            format!("Slack is disconnected, and {} to it", if workflows.len() == 1 { "a workflow still posts".to_owned() } else { format!("{} workflows still post", workflows.len()) })
+            format!("{} is disconnected, and {} it", app.name, if workflows.len() == 1 { "a workflow still uses".to_owned() } else { format!("{} workflows still use", workflows.len()) })
         };
         items.push(Item::new(
-            format!("slack-connection:{}", js_string(connection.get("id"))),
-            "slack-disconnected",
+            format!("{}:{}", app.kind, js_string(connection.get("id"))),
+            &format!("{}-disconnected", app.id),
             title,
             steps,
             here.clone(),
-            Some(("slack-connection", js_string(connection.get("id")))),
-            fix("Reconnect Slack", None, Value::Null, here.as_deref().map(|sub| fix_page(Some(sub), "settings/slack"))),
+            Some((app.kind, js_string(connection.get("id")))),
+            fix(format!("Reconnect {}", app.name), None, Value::Null, here.as_deref().map(|sub| work_app_page(sub, app.id))),
             js_string(connection.get("connectedAt")),
             None,
             ("integrations", "manage-settings"),
+        ));
+    }
+    let stopped = match &here {
+        None => None,
+        Some(_) => call_data(ctx, "workflows.problems.list", json!({})).await?,
+    };
+    for problem in stopped.map(|d| array_at(&d, "problems")).unwrap_or_default().iter().filter(|p| p.get("stopped") == Some(&Value::Bool(true))) {
+        let (workflow, waiting) = (js_string(problem.get("workflowId")), js_num(problem.get("waiting")));
+        let name = str_at(problem, "workflowName").unwrap_or("A workflow");
+        let runs = if waiting == 1.0 { "1 Record waits".to_owned() } else { format!("{} Records wait", js_number(waiting)) };
+        let step = str_at(problem, "stepId").map_or(String::new(), |step| format!("&step={}", encode_uri_component(step)));
+        items.push(Item::new(
+            format!("workflow-runs-stopped:{}", js_string(problem.get("id"))),
+            "workflow-runs-stopped",
+            format!("{name}: {runs} at a step that could not run"),
+            js_string(problem.get("message")),
+            here.clone(),
+            Some(("workflow", workflow.clone())),
+            fix("See who is waiting", None, Value::Null, Some(fix_page(here.as_deref(), &format!("automation/workflows/{workflow}?tab=history{step}")))),
+            str_at(problem, "lastAt").map_or_else(|| now_iso.clone(), str::to_owned),
+            None,
+            ("workflows", "edit"),
         ));
     }
     if let Some(view) = call_data(ctx, "wallet.get", json!({})).await? {
         let account_id = ctx.tenant.account_id.clone();
         let account = present(&view, "account").cloned();
         let sub_wallet = present(&view, "subAccountWallet").cloned();
-        let sub_wallet_of = |id: &str| sub_wallet.as_ref().filter(|w| str_at(w, "subAccountId") == Some(id));
-        let pays = |id: &str| -> Result<Option<bool>, Error> {
-            if id == account_id {
-                return match &account {
-                    Some(account) => Ok(Some(big(present(account, "row").or_else(|| account.get("balance")).and_then(|a| a.get("amountMicros")))? > 0)),
-                    None => Ok(present(&view, "accountPays").and_then(Value::as_bool)),
-                };
+        let mut names: HashMap<String, String> = HashMap::new();
+        let (at, refused): (Vec<usize>, Vec<(String, UnitsAsk)>) = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kind == "wallet-empty")
+            .filter_map(|(i, item)| {
+                let wallet = item.about_is("wallet")?;
+                let place = if wallet == account_id { item.sub_account_id.as_deref().unwrap_or(&account_id) } else { wallet };
+                Some((i, (place.to_owned(), item.refused.clone()?)))
+            })
+            .unzip();
+        let mut short = vec![(None, None); items.len()];
+        if let Some(pricing) = ctx.services.seams().find::<dyn UsagePricing>().filter(|_| !refused.is_empty()) {
+            for (i, answer) in at.into_iter().zip(pricing.short(&account_id, &refused).await?) {
+                short[i] = answer;
             }
-            match sub_wallet_of(id) {
-                Some(w) => Ok(Some(big(w.get("available").and_then(|a| a.get("amountMicros")))? > 0)),
-                None => Ok(None),
-            }
-        };
-        let mut sub_paused: HashMap<String, Option<bool>> = HashMap::new();
+            let ids: Vec<&str> = refused.iter().map(|(place, _)| place.as_str()).collect();
+            names = rows(db, "SELECT id, name FROM sub_accounts WHERE id = ANY ($1::uuid[])", &[Param::array(&ids)]).await?.iter().map(|r| (r.string("id"), r.string("name"))).collect();
+        }
+        let mut read: HashMap<String, Option<Option<Value>>> = HashMap::new();
         let mut i = items.len();
         while i > 0 {
             i -= 1;
-            let (kind, wallet) = (items[i].kind.clone(), items[i].about_is("wallet").map(str::to_owned));
-            let Some(wallet) = wallet else { continue };
-            if kind == "wallet-empty" && pays(&wallet)? == Some(true) {
-                items.remove(i);
-            } else if kind == "wallet-dispute" {
-                let paused = if let Some(w) = sub_wallet_of(&wallet) {
-                    match present(w, "paused") {
-                        Some(p) => p.as_bool(),
-                        None => Some(big(w.get("available").and_then(|a| a.get("amountMicros")))? < 0),
-                    }
-                } else if here.is_some() {
-                    None
-                } else {
-                    if !sub_paused.contains_key(&wallet) {
-                        let read = call_data(ctx, "wallet.get", json!({ "subAccountId": wallet })).await?;
-                        let sub = read.as_ref().and_then(|d| present(d, "subAccountWallet")).cloned();
-                        let paused = match sub {
-                            Some(sub) => match present(&sub, "paused") {
-                                Some(p) => p.as_bool(),
-                                None => Some(big(sub.get("available").and_then(|a| a.get("amountMicros")))? < 0),
-                            },
-                            None => None,
-                        };
-                        sub_paused.insert(wallet.clone(), paused);
-                    }
-                    sub_paused.get(&wallet).cloned().flatten()
-                };
-                if paused == Some(false) {
+            let empty = items[i].kind == "wallet-empty";
+            let Some(wallet) = items[i].about_is("wallet").filter(|_| empty || items[i].kind == "wallet-dispute").map(str::to_owned) else { continue };
+            if empty {
+                let (client, account) = short[i];
+                let Some(left) = (if wallet == account_id { account } else { client }) else {
                     items.remove(i);
+                    continue;
+                };
+                let item = &mut items[i];
+                if wallet != account_id {
+                    item.fix.insert("url".into(), json!(wallet_top_up_page(Some(&wallet))));
                 }
+                let whose = names.get(&wallet).map_or_else(|| "The Wallet".to_owned(), |name| format!("{name}'s Wallet"));
+                item.title = format!("{whose} is {}", if left { "too low" } else { "empty" });
+                continue;
+            }
+            if wallet == account_id {
+                continue;
+            }
+            if !read.contains_key(&wallet) {
+                read.insert(wallet.clone(), client_wallet(ctx, &sub_wallet, &wallet).await?);
+            }
+            let holds = match read.get(&wallet).and_then(Option::as_ref) {
+                None | Some(None) => None,
+                Some(Some(w)) => Some(big(w.get("available").and_then(|a| a.get("amountMicros")))?),
+            };
+            if holds.is_some_and(|holds| holds >= 0) {
+                items.remove(i);
             }
         }
-        if items.iter().any(|item| item.kind == "wallet-empty") {
-            let problems = call_data(ctx, "workflows.problems.list", json!({})).await?.map(|d| array_at(&d, "problems")).unwrap_or_default();
+        let of_account = |item: &Item| item.kind == "wallet-empty" && item.about_is("wallet") == Some(account_id.as_str());
+        if here.is_none() && account.as_ref().is_some_and(|a| a.get("paused") == Some(&Value::Bool(true))) {
+            items.retain(|item| !of_account(item));
+        }
+        if here.is_none() && items.iter().any(of_account) {
+            let mut held_up: Vec<String> = items.iter().filter(|item| of_account(item)).filter_map(|item| item.sub_account_id.clone()).collect();
+            held_up.sort_by_key(|sub| names.get(sub).cloned());
+            let mut one = true;
+            items.retain(|item| !of_account(item) || std::mem::take(&mut one));
+            if let Some(item) = items.iter_mut().find(|item| of_account(item) && !held_up.is_empty()) {
+                let mut who: Vec<String> = held_up.iter().take(3).filter_map(|sub| names.get(sub).cloned()).collect();
+                if held_up.len() > 3 {
+                    who.push(format!("{} more", held_up.len() - 3));
+                }
+                item.detail = format!("Held up: {}. {}", who.join(", "), item.detail);
+                item.sub_account_id = Some(held_up[0].clone()).filter(|_| held_up.len() == 1);
+                item.held_up = held_up;
+            }
+        }
+        for item in items.iter_mut().filter(|item| item.kind == "wallet-empty") {
+            let mut problems = Vec::new();
+            for sub in item.held_up.iter().chain(item.sub_account_id.iter().filter(|_| item.held_up.is_empty())) {
+                problems.extend(lists.listed_in("workflows.problems.list", "problems", json!({}), sub).await?.unwrap_or_default());
+            }
+            if item.held_up.is_empty() && item.sub_account_id.is_none() {
+                problems = call_data(ctx, "workflows.problems.list", json!({})).await?.map(|d| array_at(&d, "problems")).unwrap_or_default();
+            }
             let waiting = problems.iter().fold(0f64, |sum, p| sum + if p.get("wallet") == Some(&Value::Bool(true)) { js_num(p.get("waiting")) } else { 0.0 });
             if waiting > 0.0 {
                 let runs = format!("{} {} in workflows until the Wallet can pay.", js_number(waiting), if waiting == 1.0 { "Record waits" } else { "Records wait" });
-                for item in items.iter_mut().filter(|item| item.kind == "wallet-empty") {
-                    item.detail = if item.detail.is_empty() { runs.clone() } else { format!("{}. {runs}", item.detail.trim_end_matches('.')) };
-                }
+                item.detail = if item.detail.is_empty() { runs } else { format!("{}. {runs}", item.detail.trim_end_matches('.')) };
             }
         }
         if here.is_none()
@@ -733,22 +1053,75 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
         items.retain(|item| item.about_is("wallet").is_none());
     }
     if ctx.tenant.sub_account_id.is_none() {
+        let resold = call_data(ctx, "reselling.products.list", json!({})).await?.map(|d| array_at(&d, "products")).unwrap_or_default();
+        let mut charged: Vec<(String, String, Vec<String>)> = Vec::new();
+        for product in &resold {
+            for held in array_at(product, "holders").iter().filter(|h| h.get("deleted") == Some(&Value::Bool(true)) && matches!(str_at(h, "status"), Some("active" | "past-due"))) {
+                let (id, title) = (js_string(held.get("subAccountId")), js_string(product.get("title")));
+                match charged.iter_mut().find(|(known, ..)| *known == id) {
+                    Some((.., titles)) => titles.push(title),
+                    None => charged.push((id, js_string(held.get("name")), vec![title])),
+                }
+            }
+        }
+        for (id, name, titles) in charged {
+            items.push(Item::new(
+                format!("resale-of-deleted:{id}"),
+                "reselling",
+                format!("{name} is deleted, but {} still {} them", titles.join(" and "), if titles.len() > 1 { "charge" } else { "charges" }),
+                String::new(),
+                None,
+                None,
+                fix("See who holds it", None, Value::Null, Some(fix_page(None, "reselling"))),
+                now_iso.clone(),
+                None,
+                ("reselling", "manage-settings"),
+            ));
+        }
+        let mut spending: Vec<(String, String, Vec<Value>)> = Vec::new();
+        for ad in call_data(ctx, running_ads::RUNNING, json!({ "planEnded": true })).await?.map(|d| array_at(&d, "ads")).unwrap_or_default() {
+            let id = js_string(ad["subAccount"].get("id"));
+            match spending.iter_mut().find(|(known, ..)| *known == id) {
+                Some((.., ads)) => ads.push(ad),
+                None => spending.push((id, js_string(ad["subAccount"].get("name")), vec![ad])),
+            }
+        }
+        for (id, name, ads) in spending {
+            let runs = if ads.iter().all(|ad| ad["unanswered"] == true) { "may still run" } else { "still run" };
+            let mut named: Vec<String> = ads.iter().take(3).map(|ad| format!("{} ({})", js_string(ad.get("name")), js_string(ad.get("network")))).collect();
+            if ads.len() > 3 {
+                named.push(format!("{} more", ads.len() - 3));
+            }
+            items.push(Item::new(
+                format!("ads-of-paused:{id}"),
+                "client-plans",
+                format!("{name} is paused, but its ads {runs}"),
+                named.join(", "),
+                None,
+                None,
+                fix("Open its ads", None, Value::Null, Some(fix_page(Some(&id), "marketing/ads"))),
+                now_iso.clone(),
+                None,
+                ("clients", "edit"),
+            ));
+        }
         if let Some(b) = call_data(ctx, "billing.get", json!({})).await? {
             let open = b.get("openInvoiceId");
             let suspended = b.get("suspended").is_some_and(truthy);
             if open != Some(&Value::Null) && (str_at(&b, "status") == Some("past_due") || suspended) {
                 let open = js_string(open);
+                let zone = account_zone(db_of(ctx)?, &ctx.tenant.account_id).await?;
                 let suspends_at = b.get("suspendsAt").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
                 items.push(Item::new(
                     format!("billing-payment:{open}"),
                     "billing-payment-failed",
                     if suspended { "The Account is suspended until its invoice is paid".into() } else { "A payment for the Plan failed".into() },
                     if suspended {
-                        "Only billing works until then".into()
+                        "Until then your team can only open billing".into()
                     } else {
                         suspends_at.as_deref().map_or_else(
                             || "The card was declined".to_owned(),
-                            |at| format!("The card was declined. Pay by {} to keep the Account working", at.chars().take(10).collect::<String>()),
+                            |at| format!("The card was declined. Pay by {} to keep the Account working", date_parse(at).map(|at| date_of(at, &zone).into_string()).unwrap_or_default()),
                         )
                     },
                     None,
@@ -799,7 +1172,7 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             ("key", "o.data->>'status' = 'active'"),
             ("webhook-subscription", "o.data->>'status' = 'failing'"),
             ("erasure-request", "o.data->>'status' = 'open'"),
-            ("own-provider", "o.data->>'status' = 'failing'"),
+            ("own-provider", "o.data->>'status' = 'failing' OR (o.data->>'status' = 'healthy' AND o.data->>'problem' IS NOT NULL)"),
             ("app", "o.data->>'status' = 'needs-approval' OR (o.data->>'status' = 'active' AND jsonb_typeof(o.data->'asked') = 'array')"),
             ("operator-access", WAITING_HERE),
         ],
@@ -872,22 +1245,23 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             js_string(s.get("url")),
             s.sub_account_id.clone(),
             Some(("webhook-subscription", s.id.clone())),
-            fix("See the deliveries", None, Value::Null, s.sub_account_id.as_deref().map(|sub| fix_page(Some(sub), "settings/webhooks"))),
+            fix("Turn on again", Some("webhooks.subscriptions.resume"), json!({ "id": s.id }), s.sub_account_id.as_deref().map(|sub| fix_page(Some(sub), "settings/webhooks"))),
             s.updated_at.clone(),
             None,
             ("apps", "manage-settings"),
         ));
     }
     for r in objects.of("erasure-request") {
-        let deadline = js_string(r.get("deadline"));
+        let options = NestedCallOptions { sub_account_id: if here.is_none() { r.sub_account_id.clone() } else { None }, ..NestedCallOptions::default() };
+        let person = ctx.tools().call_with("contacts.get", json!({ "id": r.get("contactId") }), options).await?.into_result().ok();
         items.push(Item::new(
             format!("erasure:{}", r.id),
             "erasure-request",
-            "A person asked to have their data erased".into(),
-            format!("Due by {deadline}"),
+            format!("{} asked to have their data erased", person.as_ref().and_then(person_name).unwrap_or_else(|| "A person".into())),
+            String::new(),
             r.sub_account_id.clone(),
             Some(("erasure-request", r.id.clone())),
-            fix("Complete the erasure", Some("erasure-requests.complete"), json!({ "id": r.id }), None),
+            fix("Erase their data", Some("erasure-requests.complete"), json!({ "id": r.id }), None),
             r.created_at.clone(),
             r.get("deadline").and_then(Value::as_str).map(str::to_owned),
             ("contacts", "delete"),
@@ -897,7 +1271,11 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
         items.push(Item::new(
             format!("own-provider:{}", p.id),
             "integration-disconnected",
-            format!("Your own {} {} provider is {}", js_string(p.get("provider")), js_string(p.get("kind")), js_string(p.get("status"))),
+            if p.text("status") == Some("failing") {
+                format!("Your own {} {} provider is failing", js_string(p.get("provider")), js_string(p.get("kind")))
+            } else {
+                "A number of your own carrier doesn't reach us".to_owned()
+            },
             present(&p.data, "problem").map_or_else(|| "Messages through it cannot go out".to_owned(), |v| js_string(Some(v))),
             p.sub_account_id.clone(),
             Some(("own-provider", p.id.clone())),
@@ -970,6 +1348,22 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
         ));
     }
     for script in call_data(ctx, "scripts.list", json!({})).await?.map(|d| array_at(&d, "scripts")).unwrap_or_default() {
+        if let Some(ask) = array_at(&script, "asks").last() {
+            let script_id = js_string(script.get("id"));
+            let new = [strings(ask.get("hosts")), strings(ask.get("scopes"))].concat();
+            items.push(Item::new(
+                format!("script-waiting:{script_id}"),
+                "script-approval",
+                format!("Version {} of the script '{}' waits for approval", js_string(ask.get("version")), js_string(script.get("name"))),
+                if new.is_empty() { "It asks for nothing new".into() } else { format!("New: {}", new.join(", ")) },
+                None,
+                Some(("script", script_id)),
+                fix("Look at it", None, Value::Null, Some(fix_page(None, "settings/account-scripts"))),
+                now_iso.clone(),
+                None,
+                ("settings", "manage-settings"),
+            ));
+        }
         let blocked = strings(script.get("blockedHosts"));
         if blocked.is_empty() {
             continue;
@@ -984,6 +1378,21 @@ async fn attention_items(ctx: &Ctx, title_of: &(dyn Fn(&str) -> String + Sync)) 
             None,
             Some(("script", script_id.clone())),
             fix("Publish a new version", Some("scripts.publish"), json!({ "id": script.get("id") }), Some(fix_page(None, "settings/account-scripts"))),
+            now_iso.clone(),
+            None,
+            ("settings", "manage-settings"),
+        ));
+    }
+    for left in company::left_by_their_owner(ctx).await? {
+        let made_by = left.get("connectedBy").map_or_else(String::new, |by| js_string(by.get("name")));
+        items.push(Item::new(
+            format!("company-sign-in:{}", js_string(left.get("id"))),
+            "company-sign-in-left",
+            format!("{made_by} connected a company sign-in and is no longer an Owner"),
+            format!("{} signs in everyone at {}", str_at(&left, "issuer").and_then(url_host).unwrap_or_default(), strings(left.get("emailDomains")).join(", ")),
+            None,
+            None,
+            fix("Disconnect it or keep it", None, Value::Null, Some(fix_page(None, "settings/sso"))),
             now_iso.clone(),
             None,
             ("settings", "manage-settings"),
@@ -1133,6 +1542,10 @@ fn nothing_missing(role: &Role, rights: &Value) -> bool {
 }
 
 fn rank(a: &Item, b: &Item) -> Ordering {
+    let stops = |item: &Item| item.kind == "wallet-empty";
+    if stops(a) != stops(b) {
+        return stops(b).cmp(&stops(a));
+    }
     let at = |deadline: &Option<String>| deadline.as_deref().map_or(f64::INFINITY, |d| date_parse(d).map_or(f64::NAN, |ms| ms as f64));
     let (da, dbt) = (at(&a.deadline), at(&b.deadline));
     if da != dbt {
@@ -1142,21 +1555,24 @@ fn rank(a: &Item, b: &Item) -> Ordering {
     (created(b) - created(a)).partial_cmp(&0.0).unwrap_or(Ordering::Equal)
 }
 
-const PERSONAL_KINDS: [&str; 2] = ["own-email-bounced", "grant-held-after-restore"];
-const ACCOUNT_WALLET_KINDS: [&str; 2] = ["wallet-empty", "wallet-dispute"];
+const PERSONAL_KINDS: [&str; 3] = ["own-email-bounced", "grant-held-after-restore", "assistant-card"];
+pub(super) const AGENCY_MODULES: [&str; 4] = ["brands", "client-plans", "clients", "reselling"];
+const SPENDING_CAP: &str = "wallet-cap";
 
-fn shown_here(item: &Item, here: Option<&str>, account_id: &str, whole_account: bool, single: bool) -> bool {
+fn for_agency(item: &Item) -> bool {
+    let agency_page = item.fix.get("url").and_then(Value::as_str).is_some_and(|url| url.starts_with("/agency/"));
+    item.kind != "approval-waiting" && item.account_sees.is_none() && !item.key.starts_with("reselling:subscription:") && (agency_page || AGENCY_MODULES.contains(&item.right.0.as_str()))
+}
+
+fn shown_here(item: &Item, here: Option<&str>, whole_account: bool, single: bool) -> bool {
     if PERSONAL_KINDS.contains(&item.kind.as_str()) {
         return true;
     }
-    let Some(here) = here else { return whole_account || item.sub_account_id.is_none() || item.for_account == Some(true) };
+    let Some(here) = here else { return whole_account || item.sub_account_id.is_none() || item.for_account == Some(true) || for_agency(item) };
     if item.sub_account_id.as_deref() == Some(here) {
-        return true;
+        return (single || item.kind == SPENDING_CAP || !for_agency(item)) && (item.about_is("workflow").is_none() || item.for_account != Some(true));
     }
-    if item.sub_account_id.is_some() {
-        return false;
-    }
-    single || (ACCOUNT_WALLET_KINDS.contains(&item.kind.as_str()) && item.about_is("wallet") == Some(account_id))
+    single && item.sub_account_id.is_none()
 }
 
 fn can_fix(role: Option<&Role>, item: &Item) -> bool {
@@ -1172,13 +1588,24 @@ fn as_seen_by(role: Option<&Role>, item: Item) -> Option<Item> {
     }
     let others = item.others_see.clone()?;
     role?;
-    let label = item.fix.get("label").cloned().unwrap_or(Value::Null);
-    let mut fixed = Map::new();
-    fixed.insert("label".into(), label);
-    fixed.insert("tool".into(), Value::Null);
-    fixed.insert("input".into(), Value::Null);
-    fixed.insert("url".into(), Value::Null);
-    Some(Item { detail: others, fix: fixed, ..item })
+    Some(without_button(Item { detail: others, ..item }))
+}
+
+fn without_button(item: Item) -> Item {
+    let label = str_at(&Value::Object(item.fix.clone()), "label").unwrap_or("").to_owned();
+    Item { fix: fix(label, None, Value::Null, None), dismissible: false, ..item }
+}
+
+fn without_customer_address(item: Item, reads: bool, hidden: &HiddenAddresses) -> Item {
+    if ["approval-waiting", "invoice-unsent", "payment-failed", "workflow-step-failed"].contains(&item.kind.as_str()) {
+        return Item { title: words_as_seen(&item.title, hidden), detail: words_as_seen(&item.detail, hidden), ..item };
+    }
+    if reads || !["memberships-portal-link", "app-link-email-failed", "erasure-request"].contains(&item.kind.as_str()) {
+        return item;
+    }
+    let hide = |words: &str| replace_emails(words, HIDDEN_ADDRESS, &EmailsInText { stops: None, dotted: true });
+    let item = Item { title: hide(&item.title), detail: hide(&item.detail), ..item };
+    if item.kind == "memberships-portal-link" { without_button(item) } else { item }
 }
 
 fn runnable_fix(item: Item, ctx: &Ctx, tool_of: &dyn Fn(&str) -> Option<FixTool>) -> Result<Item, Error> {
@@ -1194,6 +1621,70 @@ fn runnable_fix(item: Item, ctx: &Ctx, tool_of: &dyn Fn(&str) -> Option<FixTool>
     Ok(Item { fix: fixed, ..item })
 }
 
+async fn name_refund(ctx: &Ctx, item: &mut Item) -> Result<(), Error> {
+    let (Some(sub), Some(mut input)) = (item.sub_account_id.clone(), item.fix.get("input").cloned()) else { return Ok(()) };
+    if ctx.tenant.sub_account_id.as_ref().is_some_and(|here| *here != sub) {
+        return Ok(());
+    }
+    let there = || NestedCallOptions { sub_account_id: ctx.tenant.sub_account_id.is_none().then(|| sub.clone()), ..NestedCallOptions::default() };
+    let name_of = async |id: &str| Ok::<_, Error>(ctx.tools().call_with("contacts.get", json!({ "id": id }), there()).await?.into_result().ok().as_ref().and_then(person_name));
+    if input["paymentId"].is_null() {
+        let Some(booking) = item.about_is("booking") else { return Ok(()) };
+        let place = [Param::from(sub.as_str()), Param::from(ctx.tenant.account_id.as_str()), Param::from(booking)];
+        let ids = rows(db_of(ctx)?, "SELECT jsonb_array_elements_text(payment->'paymentIds') AS id FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &place).await?;
+        let mut payers = IndexSet::new();
+        for id in ids {
+            let Ok(payment) = ctx.tools().call_with("payments.payments.get", json!({ "id": id.string("id") }), there()).await?.into_result() else { return Ok(()) };
+            payers.insert(str_at(&payment, "contactId").map(str::to_owned));
+        }
+        if let (1, Some(Some(payer))) = (payers.len(), payers.first())
+            && let Some(who) = name_of(payer).await?.map(|who| display_phones(&who)).filter(|who| !item.title.contains(who.as_str()))
+        {
+            item.title = format!("{} ({who})", item.title);
+        }
+        return Ok(());
+    }
+    let Ok(payment) = ctx.tools().call_with("payments.payments.get", json!({ "id": input["paymentId"] }), there()).await?.into_result() else { return Ok(()) };
+    let micros = |money: &Value| js_num(money.get("amountMicros")) as i64;
+    let amount = present(&input, "amount").unwrap_or(&payment["refundable"]).clone();
+    if micros(&amount) <= 0 {
+        return Ok(());
+    }
+    let who = match str_at(&payment, "contactId") {
+        Some(id) => name_of(id).await?,
+        None => None,
+    };
+    let what = if payment["byHand"] == true { "Record the refund of" } else { "Refund" };
+    let fee = if micros(&payment["fee"]) > micros(&payment["feeRefunded"]) { " plus fee" } else { "" };
+    let to = who.map_or_else(String::new, |who| format!(" to {who}"));
+    let said = madops_base::shared::money::format(micros(&amount), str_at(&amount, "currency").unwrap_or(""));
+    item.fix.insert("label".into(), json!(display_phones(&format!("{what} {said}{fee}{to}"))));
+    if input["amount"].is_null() {
+        input["left"] = amount;
+        item.fix.insert("input".into(), input);
+    }
+    Ok(())
+}
+
+async fn without_unseen_bookings(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, Error> {
+    let subs: IndexSet<String> = items.iter().filter(|item| item.about_is("booking").is_some()).filter_map(|item| item.sub_account_id.clone()).collect();
+    let mut out = items;
+    for sub in subs {
+        let place = Place { sub_account_id: sub.clone(), account_id: ctx.tenant.account_id.clone() };
+        let mut reader = ctx.clone();
+        if ctx.tenant.sub_account_id.is_none() {
+            reader.visibility = ctx.services.visibility_in(&sub).await?;
+        }
+        let Some(limit) = sight_of(&reader, &place, "booking").await?.where_ else { continue };
+        let ids: Vec<String> = out.iter().filter(|item| item.sub_account_id.as_ref() == Some(&sub)).filter_map(|item| item.about_is("booking").map(str::to_owned)).collect();
+        let mut sql = Sql::new(vec![Param::array(&ids)]);
+        let seen = limit(&mut |v| sql.p(v));
+        let unseen: IndexSet<String> = rows(db_of(ctx)?, &format!("SELECT r.id FROM bookings r WHERE r.id = ANY ($1::uuid[]) AND NOT ({seen})"), &sql.params).await?.iter().map(|r| r.string("id")).collect();
+        out.retain(|item| item.sub_account_id.as_ref() != Some(&sub) || item.about_is("booking").is_none_or(|id| item.kind != "booking-clash" && !unseen.contains(id)));
+    }
+    Ok(out)
+}
+
 async fn needs_attention(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let role = role_here(&ctx).await?;
     let here = ctx.tenant.sub_account_id.clone();
@@ -1206,34 +1697,93 @@ async fn needs_attention(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let title_of = |name: &str| action_words(tool_named(name).map_or(name, |t| t.title));
     let tool_of = |name: &str| tool_named(name).map(|t| FixTool { action_class: t.action_class, input: t.input.clone() });
     let whole_account = input.get("wholeAccount") == Some(&Value::Bool(true));
+    let reads = match &here {
+        Some(sub) => reads_contacts(&ctx, &Place { sub_account_id: sub.clone(), account_id: ctx.tenant.account_id.clone() }).await?,
+        None => role.as_ref().is_none_or(|role| allows(role, "contacts", RoleAction::View)),
+    };
     let mut items: Vec<Item> = Vec::new();
-    for item in attention_items(&ctx, &title_of).await? {
+    let found = without_unseen_bookings(&ctx, attention_items(&ctx, &title_of).await?).await?;
+    let from_account = here.is_none() && acting_user(&ctx.tenant).is_some();
+    let places: Vec<Place> = found.iter().filter(|_| from_account).filter_map(|item| Some(Place::new(item.sub_account_id.clone()?, ctx.tenant.account_id.clone()))).collect();
+    let read_there = may_do_in(&ctx, &places, "contacts", RoleAction::View).await?;
+    let seen_there = ctx.services.visibility_across(&places.iter().map(|place| place.sub_account_id.clone()).collect::<Vec<_>>()).await?;
+    for item in found {
         let item = runnable_fix(item, &ctx, &tool_of)?;
-        if !shown_here(&item, here.as_deref(), &ctx.tenant.account_id, whole_account, single) {
+        if !shown_here(&item, here.as_deref(), whole_account, single) {
             continue;
         }
+        let told_only = here.is_some() && !single && for_agency(&item);
         let item = match (&here, item.account_sees.clone()) {
             (None, Some(sees)) => Item { detail: sees, ..item },
             _ => item,
         };
+        let unread_there = from_account && item.sub_account_id.as_ref().is_some_and(|sub| !read_there.contains(sub));
+        let reads = reads && !unread_there;
+        let hides_there = item.sub_account_id.as_ref().and_then(|sub| seen_there.get(sub)).map_or(&[][..], |seen| &seen.hidden_fields);
+        let hidden = if reads { hidden_addresses(&[&ctx.visibility.hidden_fields[..], hides_there].concat()) } else { HiddenAddresses { email: true, phone: true } };
+        let item = without_customer_address(item, reads, &hidden);
         if let Some(seen) = as_seen_by(role.as_ref(), item) {
-            items.push(seen);
+            items.push(if told_only { without_button(seen) } else { seen });
         }
     }
     items.sort_by(rank);
+    for item in items.iter_mut().filter(|item| item.kind == "refund-due" && item.fix.get("label") == Some(&json!("Refund the payment"))).take(REFUNDS_NAMED) {
+        name_refund(&ctx, item).await?;
+    }
     Ok(json!({ "items": items.iter().map(Item::out).collect::<Vec<Value>>() }))
+}
+
+async fn dismiss(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let asked = str_at(&input, "id").unwrap_or("").to_owned();
+    let listed = needs_attention(json!({ "wholeAccount": true }), ctx.clone()).await?;
+    let item = array_at(&listed, "items").into_iter().find(|i| str_at(i, "id") == Some(asked.as_str()) && i.get("dismissible") == Some(&Value::Bool(true)));
+    let Some(item) = item else { return Err(not_found().into()) };
+    let id = asked.trim_start_matches("attention:");
+    let same_wallet = rows(
+        db_of(&ctx)?,
+        "SELECT o.id FROM platform_attention a JOIN platform_attention o ON o.account_id = a.account_id AND o.data->>'kind' = 'wallet-empty' AND o.data->>'key' = a.data->>'key'
+          WHERE a.account_id = tenancy.account_id() AND a.id::text = $1",
+        &[Param::from(id)],
+    )
+    .await?;
+    let ids: Vec<String> = same_wallet.iter().map(|row| row.string("id")).collect();
+    let data = json!({ "attentionId": id, "attentionIds": ids, "kind": item.get("kind") });
+    ctx.activity.change(ChangeLine::new("platform.attention", id, Some(json_object(&json!({ "kind": item.get("kind") }))), None, None, 0));
+    ctx.activity.event(BusinessEventInput::new(DISMISSED, json_object(&data)));
+    Ok(json!({ "id": asked }))
+}
+
+pub fn dismiss_tool() -> Tool {
+    platform_tool(Tool {
+        name: "needs-attention.dismiss",
+        title: "Put away a Needs attention item",
+        description: "Takes an item off Needs attention for everyone, once a person has dealt with it: only one marked dismissible in needs-attention.list, which your Role can fix. It comes back if the same thing happens again. The others go by themselves when their cause is fixed.",
+        input: z::object([("id", z::string().min(1).max(200))]),
+        output: z::object([("id", z::string())]),
+        tables: vec!["outbox_events"],
+        action_class: ActionClass::Compensatable,
+        principals: PEOPLE.to_vec(),
+        permission: Permission { module: "contacts", action: RoleAction::View },
+        any_role: true,
+        calls: Some(Calls::Only(vec!["approvals.list", "workflows.approvals.list"])),
+        examples: vec![json!({ "id": "attention:0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        handler: handler(dismiss),
+        ..defaults()
+    })
 }
 
 pub fn attention_tool() -> Tool {
     platform_tool(Tool {
         name: "needs-attention.list",
         title: "List what needs attention",
-        description: "The one ranked list of things to fix here, most urgent first, each with its fix: approvals waiting, disconnected accounts, expiring keys, failing webhooks, erasure requests and more. Only items your Role can fix are shown. In a Sub-account it lists that Sub-account's items and your own; the Account's items show at Account scope, where wholeAccount adds every Sub-account in your reach.",
+        description: "The one ranked list of things to fix here, most urgent first, each with its fix: approvals waiting, disconnected accounts, expiring keys, failing webhooks, erasure requests and more. Only items your Role can fix are shown. In a Sub-account it lists that Sub-account's items and your own; the Account's items, and what only the Account can settle about a Sub-account, show at Account scope, where wholeAccount adds every Sub-account in your reach.",
         input: z::object([("wholeAccount", z::query_boolean().optional())]),
         output: z::object([("items", z::array(attention_item()))]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
+        any_role: true,
+        calls: Some(Calls::Only(vec!["approvals.list", "workflows.approvals.list"])),
         examples: vec![json!({})],
         handler: handler(needs_attention),
         ..defaults()

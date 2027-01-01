@@ -4,6 +4,7 @@
 
 pub mod definition;
 pub mod designs;
+pub mod files;
 pub mod html;
 pub mod sale;
 pub mod store;

@@ -5,6 +5,7 @@
 import { Badge, Icon } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, ClipboardList, CircleHelp, Funnel, Globe, ListChecks, MessageCircle, Newspaper, QrCode, Store, Video, type LucideIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import type { ListType } from './types.ts';
@@ -25,7 +26,7 @@ export const TYPE_ICONS: Readonly<Record<ListType, LucideIcon>> = {
 export const typesKey = (type: ListType) => `sites.types.${type}` as MessageKey;
 export const typeKey = (type: ListType) => `sites.type.${type}` as MessageKey;
 
-export const PROJECT_READS = ['sites.projects.list', 'sites.projects.get', 'sites.versions.list', 'sites.trash.empty.preview'] as const;
+export const PROJECT_READS = ['sites.projects.list', 'sites.projects.get', 'sites.versions.list', 'sites.trash.empty.preview', 'sites.blog.posts.list', 'sites.blog.posts.get', 'sites.blog.feed.get'] as const;
 
 export function StatusBadge({ status }: { status: 'draft' | 'published' | 'active' | 'off' | 'closed' }) {
   const { t } = useApp();
@@ -45,4 +46,22 @@ export function BackToList({ subAccountId, type }: { subAccountId: string; type?
       {t('sites.project.back')}
     </Link>
   );
+}
+
+export function PartButton({ current, onClick, testId, children }: { current: boolean; onClick: () => void; testId: string; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-current={current ? 'page' : undefined}
+      onClick={onClick}
+      data-testid={testId}
+      className={current ? 'flex w-full items-center gap-2 rounded-md bg-selected px-2 py-1.5 text-text' : 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-text-secondary hover:bg-hover hover:text-text'}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function PartHeader({ title }: { title: string }) {
+  return <h2 className="text-title-sm text-text">{title}</h2>;
 }

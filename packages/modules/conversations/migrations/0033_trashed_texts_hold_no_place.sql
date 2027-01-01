@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, and both replaced functions keep their signatures and answers
-
 CREATE FUNCTION public.conversations_text_days_trashed(p_account uuid, p_from date, p_days integer)
   RETURNS TABLE (day date, texts integer)
   LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp

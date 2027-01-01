@@ -10,9 +10,17 @@ export interface LiveTokens {
   expiresAt: string;
 }
 
+export interface LiveChange {
+  kind: string;
+  id: string;
+  version: number;
+  tombstone: boolean;
+}
+
 export interface LiveNotice {
-  changes: { kind: string; id: string; version: number; tombstone: boolean }[];
+  changes: LiveChange[];
   many: string[];
+  apart?: LiveChange[];
 }
 
 export interface LiveOptions {
@@ -108,8 +116,8 @@ export function followLive(options: LiveOptions): () => void {
           continue;
         }
         const push = reply['push'] as { channel?: string; pub?: { data?: unknown } } | undefined;
-        const data = push?.pub?.data as LiveNotice | undefined;
-        if (push?.channel === tokens.feed && data && Array.isArray(data.changes)) options.onChange(data);
+        const data = push?.pub?.data as Partial<LiveNotice> | undefined;
+        if (push?.channel === tokens.feed && data && (Array.isArray(data.changes) || Array.isArray(data.apart))) options.onChange({ changes: [], many: [], ...data });
       }
     };
     ws.onclose = () => {

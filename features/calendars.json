@@ -6,1840 +6,330 @@
       "id": "calendars.calendar.create",
       "title": "Set up a Calendar",
       "behaviour": "Staff with manage settings in Calendars create a Calendar and set its options: who is booked (one User, round robin, everyone, Resources or a mix), seats, duration, slot interval, buffers, notice, booking window, payment and form fields. Presets such as Class, Round robin, Rental and Table booking only fill in options, and every option can change later on the same Calendar. Each Calendar has a named time zone. A Calendar can be duplicated, and Snapshots copy it with its Users and Payment account as bindings to set.",
-      "tools": ["calendars.create", "calendars.update", "calendars.duplicate"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme, with Sam and Kim as Users",
-          "when": "they create 'Intro call' in 'Europe/London' for Sam, 30 minutes long with 30-minute slots",
-          "then": "the Calendar exists with those options, offers Sam's open slots at once, and one Activity log entry names the Admin",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "they made 'Spin class' from the 'Class' preset with 12 seats, and it has past bookings",
-          "when": "they change it to round robin across Sam and Kim with one seat",
-          "then": "the same Calendar keeps its id, link and past bookings, and new bookings take one seat with Sam or Kim",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "Acme",
-          "when": "they create a Calendar",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they create a Calendar with 0 seats",
-          "then": "the error names the seats field; nothing is written",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they create a Calendar in the time zone 'GMT+2'",
-          "then": "the error says the zone must be a named zone such as 'Europe/Berlin'; nothing is written",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "'Intro call' exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme that includes manage settings in Calendars",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it creates 'Intro call' for Sam",
-          "then": "the Calendar exists, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "Admin role",
-          "given": "they have just created 'Intro call'",
-          "when": "they undo",
-          "then": "the Calendar moves to the trash and offers no slots, and the undo is its own Activity log entry",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' has bookings",
-          "when": "they duplicate it",
-          "then": "a new Calendar has the same options under a new link, with no bookings",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "Admin role",
-          "needs": ["snapshots.apply"],
-          "given": "a Snapshot of Acme holds 'Intro call', which books Sam and takes payment",
-          "when": "the Snapshot is applied to Cedar",
-          "then": "Cedar gets 'Intro call' switched off until a Cedar User and a Cedar Payment account are bound, and no booking from Acme is copied",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.create.ac10"
-        }
+      "tools": [
+        "calendars.create",
+        "calendars.update",
+        "calendars.duplicate"
+      ]
+    },
+    {
+      "id": "calendars.calendar.visibility",
+      "title": "Limit who sees a Calendar",
+      "behaviour": "Admins can limit a Calendar to chosen Users. Others then see neither the Calendar nor its appointments on any read path: the calendar page, lists, Contact pages, reports, exports, live updates, REST and MCP, and cannot book it. Its own team and Admins always see it, and whoever is booked for an appointment still sees that one. The Contact itself stays visible. Booking pages, the Client Portal, live AI agents and reminders work as before. It is logged and can be undone.",
+      "tools": [
+        "calendars.visibility.set"
       ]
     },
     {
       "id": "calendars.calendar.delete",
       "title": "Delete and restore a Calendar",
-      "behaviour": "Deleting a Calendar moves it to the trash for 30 days, where it can be restored with its link and options. It stops offering slots at once. A Calendar with future bookings can be deleted; its bookings stay as they are. Past bookings stay on their Contacts' timelines. An ordinary delete can be restored, so an agent may do it when its Grant allows.",
-      "tools": ["calendars.delete", "calendars.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.calendar.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' has no future bookings",
-          "when": "they delete it",
-          "then": "it leaves the list, shows in the trash with its deletion date, and its booking page says it is not available",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "'Intro call' exists in Acme",
-          "when": "they delete it",
-          "then": "refused with the permission error; the Calendar is unchanged",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role", "via": "rest",
-          "given": "'Intro call' is already in the trash",
-          "when": "they delete it again through REST",
-          "then": "it succeeds and changes nothing: it stays in the trash",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["calendars.book"],
-          "given": "Ada has a booking on 'Intro call' next Tuesday",
-          "when": "they delete 'Intro call'",
-          "then": "it goes to the trash; the booking stays",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' was deleted yesterday",
-          "when": "they restore it",
-          "then": "it is back with the same link and options and offers slots again",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "given": "they deleted 'Intro call' a minute ago",
-          "when": "they undo",
-          "then": "the Calendar is back, and both the delete and the undo stay in the Activity log",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with manage settings in Calendars in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Intro call' has no future bookings",
-          "when": "it deletes 'Intro call'",
-          "then": "the Calendar goes to the trash without waiting for a person, and the Activity log names the assistant and its User",
-          "test": "acceptance/calendars/setup.spec.ts#calendars.calendar.delete.ac7"
-        }
+      "behaviour": "Deleting a Calendar moves it to the trash, where it can be restored with its link and options. It stops offering slots at once. A Calendar with future bookings can be deleted; its bookings stay as they are. Past bookings stay on their Contacts' timelines. An ordinary delete can be restored, so an agent may do it when its Grant allows.",
+      "tools": [
+        "calendars.delete",
+        "calendars.restore"
       ]
     },
     {
       "id": "calendars.availability.set",
       "title": "Set opening hours, date overrides and buffers",
-      "behaviour": "Opening hours, breaks and date overrides are wall-clock rules in a named time zone, expanded date by date, so 9:00 stays 9:00 across daylight-saving changes. Each User has weekly hours in their own zone, shared by every Calendar they are on, and a Calendar can narrow them. Buffers before and after a booking block the time of its Users and Resources. Minimum notice and how far ahead people may book are set per Calendar. A rule that lands in a skipped hour uses the offset before the gap.",
-      "tools": ["calendars.availability.set", "calendars.schedules.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.calendar.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Tax review' in 'Asia/Kolkata' with 30-minute slots",
-          "when": "they open it Monday to Saturday 09:30 to 18:00, closed 13:00 to 14:00",
-          "then": "Tuesday 12 January 2027 offers 15 slots, from 09:30 IST (04:00 UTC) to 17:30 IST (12:00 UTC), with none from 13:00 to 13:30",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam is on 'Intro call' and 'Site visit'",
-          "when": "Sam sets their own weekly hours to 10:00 to 16:00",
-          "then": "both Calendars offer Sam only from 10:00 to 16:00 in Sam's zone",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam works 09:00 to 17:00",
-          "when": "Kim changes Sam's weekly hours",
-          "then": "refused with the permission error; Sam's hours are unchanged",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "'Intro call' exists",
-          "when": "they set Monday's hours to end at 09:00 and start at 17:00",
-          "then": "the error names Monday and says the hours end before they start; nothing changes",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "'Intro call' in 'Europe/London' is open 09:00 to 17:00 on weekdays",
-          "when": "they add a date override that closes Friday 24 December 2027",
-          "then": "that day offers no slots, and 23 and 27 December are unchanged",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "given": "'Night line' in 'America/New_York' opens every day at 02:30",
-          "when": "they look at Sunday 14 March 2027, when 02:00 EST becomes 03:00 EDT",
-          "then": "it opens at 03:30 EDT that day and at 02:30 on the days around it",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "needs": ["calendars.book"],
-          "given": "'Intro call' has a 15-minute buffer after each booking, and Ada is booked with Sam from 10:00 to 10:30",
-          "when": "they list Sam's slots that day",
-          "then": "10:30 is not offered and 11:00 is",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "Admin role",
-          "given": "they changed the hours of 'Intro call' a minute ago",
-          "when": "they undo",
-          "then": "the old hours are back and slots follow them at once",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, with manage settings in Calendars in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Intro call' requires 4 hours' notice",
-          "when": "it sets the notice to 24 hours",
-          "then": "slots in the next 24 hours stop being offered, and the Activity log names the assistant and its User",
-          "test": "acceptance/calendars/availability.spec.ts#calendars.availability.set.ac9"
-        }
+      "behaviour": "Opening hours, breaks and date overrides are wall-clock times in a named zone, so 9:00 stays 9:00 all year; a rule in a skipped hour uses the offset before the gap. A User may set weekly hours, shared by every Calendar they are on; without any they work when it opens. A new Calendar keeps the business's hours and zone until it has its own. Only Users who can still work here are booked; a Calendar left with none offers no times, and Needs attention says so. Buffers block a booking's Users and Resources. Each Calendar sets how far ahead to book and its minimum notice, for customers, not staff.",
+      "tools": [
+        "calendars.availability.set",
+        "calendars.schedules.set"
       ]
     },
     {
       "id": "calendars.slots.list",
       "title": "Offer open slots in the booker's time zone",
       "behaviour": "Slots start every slot interval from local midnight in the Calendar's zone and are shown in the zone the booker picks. A slot is offered only when every User and Resource it needs is free for the whole booking with buffers, across all Calendars and connected outside calendars. A skipped local time is never offered; a repeated hour is offered twice, labelled with its offset, and a time without an offset means the first. A Calendar may offer several durations.",
-      "tools": ["calendars.slots.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.availability.set"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page, in 'America/New_York'", "principal": "visitor",
-          "given": "'Tax review' in 'Asia/Kolkata' is open Monday to Saturday 09:30 to 18:00",
-          "when": "they look at Monday 11 January 2027",
-          "then": "the day ends with 23:00 and 23:30 EST, which are Tuesday morning in the Calendar's zone",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "'Van hire' in 'America/New_York' is open around the clock with hourly slots",
-          "when": "they list Sunday 14 March 2027 and then ask to book 02:30",
-          "then": "23 slots are offered (00:00, 01:00, then 03:00 to 23:00), and 02:30 is refused as a time that does not exist",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the same Calendar",
-          "when": "they list Sunday 7 November 2027",
-          "then": "25 slots are offered, with 01:00 EDT (05:00 UTC) and 01:00 EST (06:00 UTC) listed apart, and 01:30 with no offset means 05:30 UTC",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "'Tax review' is moved to 'Asia/Kathmandu' and opens at 10:00",
-          "when": "they list a weekday",
-          "then": "the first slot is 04:15 UTC, and slots stay on the local half hour",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Consultation' offers 30 or 60 minutes, and Sam is free 10:00 to 10:30 and from 11:00",
-          "when": "they pick 60 minutes",
-          "then": "10:00 is not offered and 11:00 is",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant for Birch only",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Intro call' exists in Acme",
-          "when": "it lists slots for 'Intro call'",
-          "then": "refused; nothing about Acme's Calendar is returned",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "User role",
-          "given": "'Intro call' exists",
-          "when": "they ask for slots in the zone 'Mars/Base'",
-          "then": "the error names the time zone; no slots are returned",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "App with a scoped key for Birch",
-          "principal": "app", "via": "rest",
-          "given": "'Intro call' exists in Acme",
-          "when": "it lists slots for that Calendar's id through REST",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/calendars/slots.spec.ts#calendars.slots.list.ac8"
-        }
+      "tools": [
+        "calendars.slots.list"
       ]
     },
     {
       "id": "calendars.book",
       "title": "Book a slot",
-      "behaviour": "A booking has a Calendar, a Contact, seats and a slot, and takes its Users and Resources, buffers included, in one database change that succeeds only if all are still free. It is stored as exact start and end instants plus the zone it was made in: the booker's, the staff User's own, the API's input, else the Calendar's. One operation id makes at most one booking, and a Contact cannot hold two bookings at the same time on one Calendar. Booking cannot be undone; it is cancelled. An Import writes past bookings without messages or workflows.",
-      "tools": ["calendars.bookings.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.slots.list", "contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Intro call' in 'Europe/London' books Sam, and Ada exists",
-          "when": "they book Ada for Tuesday 15 June 2027 at 14:00 BST",
-          "then": "the booking is booked from 13:00 to 13:30 UTC with zone 'Europe/London', Sam is busy then on every Calendar, and one Activity log entry names the User",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Intro call' has free slots",
-          "when": "they book Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Bob is booked with Sam on Tuesday at 14:00",
-          "when": "they book Ada with Sam for the same slot",
-          "then": "refused because the slot is taken; nothing is written",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "one slot with Sam is free",
-          "when": "two Users book it for Ada and Bob at the same instant, a thousand times over",
-          "then": "each time exactly one booking is made and the other is refused; Sam is never booked twice",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme that includes create in Calendars",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Intro call' in 'Australia/Sydney' books Sam or Kim by round robin",
-          "when": "it books Ada for Tuesday 4 May 2027 at 10:00 AEST with operation_id op-7f3a, loses the response, and retries with the same operation_id and input",
-          "then": "one booking exists at 00:00 UTC, and the retry returns it after a fresh rights check",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Connected assistant through MCP, on the same Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "it booked Ada with op-7f3a",
-          "when": "it calls again with op-7f3a and 11:00 instead of 10:00",
-          "then": "refused because the operation id was used with different input; nothing changes",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Connected assistant through MCP, on the same Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it books Ada with no operation_id, then sends the same call again 2 minutes later",
-          "then": "the second call returns the first booking, with a note on how to book again on purpose",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "Ada is booked on 'Intro call' at 10:00 with Sam",
-          "when": "the same booking is sent with a new operation id",
-          "then": "refused because Ada already has a booking then on this Calendar; Kim is not booked instead",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada exists in Acme",
-          "when": "they book Ada's Contact id on a Birch Calendar",
-          "then": "not found; nothing is written",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "its author let it book 'Intro call'",
-          "when": "Ada asks for Tuesday at 10:00",
-          "then": "Ada is booked, and the Activity log names the Live AI agent",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Import of past bookings from another platform",
-          "principal": "import",
-          "given": "Ada had a booking with Sam last year",
-          "when": "the booking is imported with its source",
-          "then": "it shows on Ada's timeline marked as imported, and no message, reminder or workflow runs",
-          "test": "acceptance/calendars/booking.spec.ts#calendars.book.ac11"
-        }
+      "behaviour": "A booking has a Calendar, a Contact, seats and a slot, and takes its Users and Resources, buffers included, in one database change that succeeds only if all are still free. It is stored as exact start and end instants plus the zone it was made in: the booker's, the staff User's own, the API's input, else the Calendar's. One operation id makes at most one booking, and only staff can double-book a person on a Calendar; whoever else a Contact books for has their own. Booking cannot be undone, only cancelled. The number typed fills an empty phone. An Import writes past bookings without messages.",
+      "tools": [
+        "calendars.bookings.create"
       ]
     },
     {
       "id": "calendars.seats.book",
       "title": "Book seats in a class",
-      "behaviour": "A Calendar with several seats books people into the same occurrence until it is full. The seat check and the booking are one change that succeeds only if booked, held and requested seats fit, so the last seat is never sold twice. A request for more seats than are left is refused whole, never split. Booking pages can show how many seats are left. One booking can bring guests, each taking a seat.",
-      "tools": ["calendars.bookings.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Spin class' has 12 seats on Saturday 4 September 2027 at 10:00 BST, and 10 are booked",
-          "when": "they book Ada",
-          "then": "11 seats are booked, and the booking page shows 1 seat left",
-          "test": "acceptance/calendars/seats.spec.ts#calendars.seats.book.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "11 of the 12 seats are booked",
-          "when": "Ada and Bob each ask for the last seat at the same instant, a thousand times over",
-          "then": "each time exactly one is booked and the other is told the class is full; 13 seats are never booked",
-          "test": "acceptance/calendars/seats.spec.ts#calendars.seats.book.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "11 of the 12 seats are booked",
-          "when": "Cy asks for two seats",
-          "then": "refused whole, saying 1 seat is left; no seat is booked",
-          "test": "acceptance/calendars/seats.spec.ts#calendars.seats.book.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Spin class' has free seats",
-          "when": "they book Ada",
-          "then": "refused with the permission error; the seat count is unchanged",
-          "test": "acceptance/calendars/seats.spec.ts#calendars.seats.book.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "8 of the 12 seats are booked",
-          "when": "Ada books with two guests, giving their names and emails",
-          "then": "one booking holds 3 seats with both guests on it, and 1 seat is left",
-          "test": "acceptance/calendars/seats.spec.ts#calendars.seats.book.ac5"
-        }
+      "behaviour": "A Calendar with several seats books people into the same occurrence until it is full. The seat check and the booking are one change that succeeds only if booked, held and requested seats fit, so the last seat is never sold twice. A request for more seats than are left is refused whole, never split. Booking pages can show how many seats are left. One booking can take several places, named or not, and pays for each. Everyone booked at one time is a class: staff see who is in it, hand it to someone else or cancel it as one thing, and each person is told once.",
+      "tools": [
+        "calendars.classes.list",
+        "calendars.classes.hand-over",
+        "calendars.classes.cancel",
+        "calendars.bookings.create"
+      ]
+    },
+    {
+      "id": "calendars.seats.wait",
+      "title": "Wait for a place in a full class",
+      "behaviour": "A full class has a waiting list. A visitor, a Member, staff or an AI agent puts someone on it; they see their number and can leave with one tap. When a place opens, everyone waiting is told once with a link, by text, else WhatsApp, else email, and the first to use it books by the normal path; a place held until it is paid leaves them on the list until they pay. The others are told the place is taken and stay on it. The list closes when the class starts or the business cancels it. Staff see who waits and can put someone in.",
+      "tools": [
+        "calendars.waitlist.join",
+        "calendars.waitlist.leave",
+        "calendars.waitlist.list",
+        "calendars.bookings.create"
       ]
     },
     {
       "id": "calendars.round-robin.assign",
       "title": "Share bookings by round robin",
       "behaviour": "A round robin Calendar books one User from its pool. Among the Users free for the whole slot, it picks the one with the fewest bookings on this Calendar in the last 30 days, then the one assigned longest ago, then the lowest id. A slot is offered while any pool User is free. A Calendar can let the booker pick a User. Removing a User from the pool keeps their existing bookings.",
-      "tools": ["calendars.bookings.create", "calendars.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page, in 'Europe/Berlin'", "principal": "visitor",
-          "given": "'Discovery call' in 'Europe/London' runs round robin across Sam ('America/New_York'), Kim ('Europe/London') and the Admin ('Asia/Kolkata'), each open 09:00 to 17:00 local, with no bookings",
-          "when": "they book Tuesday 15 June 2027 at 14:00, 16:00, 11:00 and 15:30 CEST, in that order",
-          "then": "the bookings go to Kim, Sam, the Admin and Kim; Sam sees the second at 10:00 EDT, and all four store 'Europe/Berlin'",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.round-robin.assign.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page, in 'Europe/Berlin'", "principal": "visitor",
-          "given": "the same Calendar with no bookings",
-          "when": "they list Tuesday 15 June 2027",
-          "then": "slots run every half hour from 05:30 to 22:30 CEST",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.round-robin.assign.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "Sam and Kim are in the pool",
-          "when": "they remove Kim from the pool",
-          "then": "refused with the permission error; the pool is unchanged",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.round-robin.assign.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role", "via": "rest",
-          "given": "Sam and Kim are both booked at 10:00, and the Admin is off that day",
-          "when": "they book 10:00 through REST",
-          "then": "refused because no User in the pool is free; nothing is written",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.round-robin.assign.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Kim has 3 future bookings on 'Discovery call'",
-          "when": "they remove Kim from the pool",
-          "then": "Kim keeps the 3 bookings, and new bookings go only to Sam and the Admin",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.round-robin.assign.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "the Calendar lets bookers pick a User, and Sam has more bookings than Kim",
-          "when": "they pick Sam for a slot both are free in",
-          "then": "Sam is booked",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.round-robin.assign.ac6"
-        }
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.update"
       ]
     },
     {
       "id": "calendars.collective.book",
       "title": "Book several Users together",
       "behaviour": "A Calendar can need several Users at once, with or without Resources. A slot is offered only when all of them are free, and one change takes them all or none. Rows are locked in a fixed order by id, so two bookers at once never deadlock or leave a partial booking.",
-      "tools": ["calendars.bookings.create", "calendars.slots.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Colour consultation' in 'America/Chicago' takes 60 minutes and needs Sam and Kim; on Tuesday 20 July 2027 Sam works 09:00 to 17:00 and is booked 10:00 to 11:00, and Kim works 09:00 to 15:00",
-          "when": "they list that day",
-          "then": "09:00 and 11:00 to 14:00 are offered; 10:00, 15:00 and 16:00 are not",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.collective.book.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["calendars.resource.manage"],
-          "given": "the Calendar also needs one of 'Room 1' or 'Room 2'; another Calendar has 'Room 1' from 11:00 to 12:00, and 'Room 2' is blocked 09:00 to 13:00",
-          "when": "they list that day",
-          "then": "11:00 is no longer offered because no room is free; 09:00 and 12:00 to 14:00 still are, with 'Room 1'",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.collective.book.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["calendars.resource.manage"],
-          "given": "the same Calendar and rooms",
-          "when": "Ada and Bob ask for 13:00 at the same instant",
-          "then": "one gets Sam, Kim and 'Room 1' together, and the other is refused; no partial booking exists and neither request deadlocks",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.collective.book.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Sam is booked 10:00 to 11:00",
-          "when": "they book Ada on 'Colour consultation' at 10:00",
-          "then": "refused because Sam is busy; Kim is not booked either",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.collective.book.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "09:00 is free",
-          "when": "they book Ada at 09:00",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/assignment.spec.ts#calendars.collective.book.ac5"
-        }
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.slots.list"
       ]
     },
     {
       "id": "calendars.resource.manage",
       "title": "Manage Resources",
       "behaviour": "Resources are bookable things that aren't Users, such as rooms, chairs, tables and vehicles. Each has its own hours and time zone and takes one booking at a time across every Calendar that uses it. A Calendar names Resources, or asks for one from a pool, taken in pool order. Deleting a Resource moves it to the trash; its bookings stay and nothing new books it.",
-      "tools": ["calendars.resources.create", "calendars.resources.update", "calendars.resources.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.calendar.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme",
-          "when": "they add 'Room 1' in 'America/Chicago', open 09:00 to 18:00 on weekdays",
-          "then": "the Resource exists with those hours, can be named on any Acme Calendar, and one Activity log entry names the Admin",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "Acme",
-          "when": "they add a Resource",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they add a Resource with no name",
-          "then": "the error names the name field; nothing is written",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Lee, a User who reaches Birch and Cedar but not Acme",
-          "given": "'Room 1' exists in Acme",
-          "when": "Lee fetches it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["calendars.resource.book"],
-          "given": "'Room 1' has a booking next week",
-          "when": "they delete 'Room 1'",
-          "then": "it goes to the trash; the booking stays",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "given": "they renamed 'Room 1' to 'Studio' a minute ago",
-          "when": "they undo",
-          "then": "it is called 'Room 1' again",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.manage.ac6"
-        }
+      "tools": [
+        "calendars.resources.create",
+        "calendars.resources.update",
+        "calendars.resources.delete"
       ]
     },
     {
       "id": "calendars.resource.book",
       "title": "Book a Resource with a person",
-      "behaviour": "A Calendar can book a User and a Resource together, such as a stylist and a chair. The Resource is picked inside the booking's change, from the pool in order, so Calendars that share a Resource never book it twice. A slot is offered only while a Resource is free, whoever else is. Cancelling frees the User and the Resource together.",
-      "tools": ["calendars.bookings.create", "calendars.slots.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "calendars.resource.manage"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role in Birch",
-          "given": "Birch's 'Haircut' in 'Asia/Dubai' takes 45 minutes with Lee or the Admin by round robin, plus one of 'Chair 1' or 'Chair 2'; 'Chair rental' rents the same chairs by the hour, and on Wednesday 10 February 2027 'Chair 1' is rented 10:00 to 14:00",
-          "when": "they book Zygmunt a haircut at 10:00",
-          "then": "Zygmunt is booked from 06:00 to 06:45 UTC with one stylist and 'Chair 2'",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.book.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "that booking exists, and the other stylist is free at 10:00",
-          "when": "they list 'Haircut' for that day",
-          "then": "10:00 is not offered, because no chair is left",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.book.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role in Birch",
-          "given": "Zygmunt has 'Chair 2' until 10:45",
-          "when": "they rent 'Chair 2' on 'Chair rental' for 10:30 to 11:30",
-          "then": "refused because the chair is in use until 10:45; nothing is written",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.book.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role in Birch",
-          "needs": ["calendars.booking.cancel"],
-          "given": "Zygmunt's haircut is booked with 'Chair 2'",
-          "when": "they cancel it",
-          "then": "the stylist and 'Chair 2' are freed together, and both Calendars offer 10:00 again",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.book.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "'Colour consultation' takes one of 'Room 1' or 'Room 2', and 'Room hire' rents 'Room 1'",
-          "when": "'Room hire' takes 'Room 1' at 14:00 at the same instant as the consultation books 14:00",
-          "then": "neither books 'Room 1' twice; if the hire wins, the consultation gets 'Room 2'",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.book.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Chair 2' is free",
-          "when": "they rent it on 'Chair rental'",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/resources.spec.ts#calendars.resource.book.ac6"
-        }
+      "behaviour": "A Calendar can book a User and a Resource together, such as a stylist and a chair. The Resource is picked inside the booking's change, from the pool in order, so Calendars that share a Resource never book it twice. A slot is offered only while a Resource is free, whoever else is. Cancelling frees the User and the Resource together. The Contact is told which Resource they were given. Staff can give them another free one, and an appointment whose own is taken at its new time gets one by itself.",
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.slots.list",
+        "calendars.bookings.update"
       ]
     },
     {
       "id": "calendars.booking.pay",
       "title": "Take payment when booking",
-      "behaviour": "A Calendar can charge a price or a deposit through a chosen Payment account. While payment is pending the booking is held until its hold expires, and after that it counts for nothing even if no clean-up has run. A payment that arrives after expiry books the slot only if it is still free; otherwise it is refunded in full at once on the Payment account that took it, and the customer is told. Every booking payment ends linked to one booking or refunded. Changing the Payment account is a payment setting.",
-      "tools": ["calendars.bookings.create", "calendars.update", "payments.refunds.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "payments.account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Massage' with Kim in 'Europe/London' has a price, a 10-minute hold and the fake Payment account",
-          "when": "Ada picks Friday 15 October 2027 at 14:00 BST and pays within the hold",
-          "then": "she is booked from 13:00 to 14:00 UTC, and the payment is linked to the booking on that Payment account",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Ada starts checkout at 09:00:00 UTC on 10 October, so her hold expires at 09:10:00",
-          "when": "her payment succeeds at 09:13:20, with the slot still free",
-          "then": "the payment event runs the normal check, which passes; Ada is booked with Kim and the payment is linked",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["conversations.send"],
-          "given": "Ada's hold expired at 09:10:00, then Bob held the same slot at 09:11 and paid at 09:12",
-          "when": "Ada's payment succeeds at 09:13:20",
-          "then": "Ada gets no booking and Kim has only Bob's; Ada's payment is refunded in full at once on the Payment account that took it, and Ada is told the time ran out and the slot was taken",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Ada was booked by her payment",
-          "when": "the provider sends the same payment event again",
-          "then": "nothing changes: one booking, one payment",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Ada's late payment must be refunded",
-          "when": "the provider refuses the refund",
-          "then": "Ada still has no booking, and Needs attention shows the failed refund with a way to retry it",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Ada started checkout and never paid",
-          "when": "Bob lists the slot right after her hold expires, before any clean-up has run",
-          "then": "the slot is offered to Bob",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role with manage settings in Calendars but not in Payments",
-          "given": "'Massage' uses the fake Payment account",
-          "when": "they pick another Payment account for it",
-          "then": "refused with the permission error; the Payment account is unchanged",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Calendars and Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'Massage' uses the fake Payment account",
-          "when": "it picks another Payment account for 'Massage'",
-          "then": "the change waits for a person's approval in the Approvals list, and the old Payment account stays until someone approves",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Massage' asks for a deposit of a quarter of the price",
-          "when": "Ada pays the deposit",
-          "then": "she is booked, and the rest shows as due on the booking",
-          "test": "acceptance/calendars/payment.spec.ts#calendars.booking.pay.ac9"
-        }
+      "behaviour": "A Calendar can charge a price or a deposit. An unpaid booking is held until its hold expires, then counts for nothing. A held time or deposit is paid online at once, never by cash or transfer; a Payment account that can take none says so, and Needs attention names the Calendar. A payment after expiry books the slot if free, or is refunded at once and the customer told. An AI agent says what to pay and where; staff can ask for the deposit in the confirmation. Staff can mark one paid another way or undo it. Only those who may view Payments see amounts. Changing the account is a payment setting.",
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.update",
+        "payments.refunds.create",
+        "calendars.bookings.mark-paid",
+        "calendars.bookings.mark-unpaid"
       ]
     },
     {
       "id": "calendars.booking.reschedule",
       "title": "Reschedule a booking",
-      "behaviour": "Staff, the Contact through their booking link, or an agent move a booking to another free slot. The new slot is checked and taken in one change that frees the old one and rewrites its reminders. A Calendar's policy can stop self-service moves close to the start. A Live AI agent moves an existing booking only after the person enters a one-time code or opens a one-time link sent to the phone or email on file, valid for 15 minutes; a received message never counts on its own.",
-      "tools": ["calendars.bookings.reschedule"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada is booked with Sam on Tuesday at 10:00",
-          "when": "they move her to Wednesday at 11:00",
-          "then": "she is booked Wednesday at 11:00, Tuesday 10:00 is offered again, and the Activity log shows the move with before and after",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Ada is booked Tuesday at 10:00, and Bob has Wednesday at 11:00 with Sam",
-          "when": "they move Ada to Wednesday at 11:00",
-          "then": "refused because the slot is taken; Ada keeps Tuesday at 10:00",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Calendars",
-          "given": "Ada is booked Tuesday at 10:00",
-          "when": "they move her booking",
-          "then": "refused with the permission error; the booking is unchanged",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Ada, a visitor through the link in her confirmation", "principal": "visitor",
-          "given": "'Intro call' stops self-service moves within 24 hours of the start, and her booking starts in 3 hours",
-          "when": "she tries to move it",
-          "then": "she cannot, and is shown how to reach the business; staff can still move it",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent answering email",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "an email that claims to be from Ada, from an address not on file, asks to move her booking",
-          "when": "the agent handles it",
-          "then": "the booking is unchanged; the agent says it can only help after a one-time code reaches the phone or email on file",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "Ada texts from her phone on file asking to move to Wednesday",
-          "when": "she enters the one-time code the agent sent to that phone",
-          "then": "the booking moves to Wednesday, and the Activity log names the Live AI agent and the verified code",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with edit in Calendars in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada is booked Tuesday at 10:00",
-          "when": "it moves her to Thursday at 09:00",
-          "then": "the booking moves, and the Activity log names the assistant and its User",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.reschedule.ac7"
-        }
+      "behaviour": "Staff, the Contact through their booking link, or an agent move a booking to another free slot. The new slot is checked and taken in one change that frees the old one and rewrites its reminders. A Calendar's policy can stop self-service moves close to the start. A Live AI agent moves an existing booking for someone who writes by text, WhatsApp or a proven email from the phone or address on file; anyone else, such as a visitor on live chat, enters a one-time code sent to that phone or address, valid for 15 minutes.",
+      "tools": [
+        "calendars.bookings.reschedule"
       ]
     },
     {
       "id": "calendars.booking.cancel",
       "title": "Cancel a booking",
-      "behaviour": "Cancelling keeps the booking with a cancelled status and frees its Users, Resources and seats at once. Its unsent reminders are removed in the same change, and the cancellation notice goes at once. A reminder already being sent when the cancellation commits has gone once, and the notice follows it. A paid booking is refunded only as the Calendar's policy says. A Live AI agent cancels only for a person it has verified, as for a reschedule.",
-      "tools": ["calendars.bookings.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada is booked with Sam on Tuesday at 10:00",
-          "when": "they cancel it",
-          "then": "the booking stays with the cancelled status, 10:00 is offered again, and the Activity log names the User",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Calendars",
-          "given": "Ada is booked Tuesday at 10:00",
-          "when": "they cancel it",
-          "then": "refused with the permission error; the booking is unchanged",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role", "via": "cli",
-          "given": "Ada's booking is already cancelled",
-          "when": "they cancel it again through the CLI",
-          "then": "it succeeds and changes nothing: it stays cancelled and no notice is sent",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["calendars.reminder.schedule"],
-          "given": "a reminder for Ada's booking is marked sending at 15:00:00 and the provider is called",
-          "when": "a cancellation commits at 15:00:00.4",
-          "then": "the reminder has gone once and the cancellation notice follows it; in a run where the cancellation commits first, the reminder never goes",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent answering email",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "a forged email with Ada's name asks to cancel her booking",
-          "when": "the agent handles it",
-          "then": "nothing changes; the booking stays booked",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "Ada asks from her phone on file to cancel",
-          "when": "she enters the one-time code the agent sent to that phone",
-          "then": "the booking is cancelled, and the Activity log names the Live AI agent",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["calendars.booking.pay"],
-          "given": "Ada paid for 'Massage', whose policy refunds in full when cancelled more than 2 days ahead",
-          "when": "they cancel it 3 days ahead",
-          "then": "a full refund goes out on the Payment account that took the payment, and the booking shows it",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada's booking exists in Acme",
-          "when": "they cancel it by id",
-          "then": "not found; the booking is unchanged",
-          "test": "acceptance/calendars/changes.spec.ts#calendars.booking.cancel.ac8"
-        }
+      "behaviour": "Cancelling keeps the booking with a cancelled status and frees its Users, Resources and seats at once. Its unsent reminders are removed in the same change, and the cancellation notice goes at once, unless a merge left the same appointment standing. A reminder already being sent when the cancellation commits has gone once, and the notice follows it. A paid booking is refunded as the Calendar's policy says or staff choose. A booking of several places can give back some and keep the rest. A Live AI agent cancels only for a person it has verified, or who writes from the phone or email on file.",
+      "tools": [
+        "calendars.bookings.cancel"
       ]
     },
     {
       "id": "calendars.booking.recurring",
       "title": "Book a recurring series",
-      "behaviour": "A booking can repeat on a local rule in a named zone, so a weekly 17:00 lesson stays at 17:00 across clock changes. The series is one row; a moved or cancelled occurrence is one exception row keyed by its original local date, never a copy. Every occurrence is checked when the series is made, and a clash refuses the series with the clashing dates. Changing the whole series later keeps its exceptions.",
-      "tools": ["calendars.bookings.create", "calendars.bookings.reschedule", "calendars.bookings.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Piano lesson' with Sam in 'Europe/London', where clocks go forward on 28 March 2027",
-          "when": "they book Ada on Tuesdays 17:00 to 17:45 from 2 March 2027, six times",
-          "then": "2, 9, 16 and 23 March are at 17:00 UTC, and 30 March and 6 April are at 16:00 UTC, all 17:00 local",
-          "test": "acceptance/calendars/recurring.spec.ts#calendars.booking.recurring.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "that series",
-          "when": "they move 16 March to Thursday 18 March at 18:00 and cancel 30 March",
-          "then": "one series row and two exception rows exist; Sam is free on 16 and 30 March at 17:00 and busy on 18 March from 18:00 to 18:45",
-          "test": "acceptance/calendars/recurring.spec.ts#calendars.booking.recurring.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Bob is booked with Sam on 23 March at 17:00",
-          "when": "they create Ada's series",
-          "then": "the series is refused, and the error lists 23 March so it can be sent again with that date excluded; nothing is written",
-          "test": "acceptance/calendars/recurring.spec.ts#calendars.booking.recurring.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the series with its two exceptions",
-          "when": "they change the whole series to start at 17:30",
-          "then": "the other occurrences move to 17:30, and both exceptions stay as they were",
-          "test": "acceptance/calendars/recurring.spec.ts#calendars.booking.recurring.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["calendars.reminder.schedule"],
-          "given": "every occurrence has reminders queued",
-          "when": "they cancel 30 March",
-          "then": "only that occurrence's reminders are removed",
-          "test": "acceptance/calendars/recurring.spec.ts#calendars.booking.recurring.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Piano lesson' has free Tuesdays",
-          "when": "they create a weekly series for Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/recurring.spec.ts#calendars.booking.recurring.ac6"
-        }
+      "behaviour": "A booking can repeat on a local rule that keeps its hour in the Calendar's zone, whatever zone it was booked in, so a weekly 17:00 lesson stays at 17:00 there across clock changes. The series is one row; a moved or cancelled occurrence is one exception row keyed by its original local date, never a copy. Clashing dates refuse the series; dates on closed days are named, to skip or to book. It costs each of its appointments, in one payment, and one that is cancelled gives back its own price by the Calendar's refund rule. Changing the whole series later keeps its exceptions.",
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.bookings.reschedule",
+        "calendars.bookings.cancel"
       ]
     },
     {
       "id": "calendars.booking.status",
       "title": "Track a booking's status",
-      "behaviour": "A booking moves through booked, confirmed, showed, no-show and cancelled, and a Sub-account can add its own statuses with names and colours. Each change records who made it, can be undone, and emits the event that workflow triggers start from. Metrics such as show rate read the same statuses. A custom status in use can be removed; its bookings keep it.",
-      "tools": ["calendars.bookings.update", "calendars.statuses.create", "calendars.statuses.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's booking this morning is booked",
-          "when": "they mark it showed",
-          "then": "the status is showed, and the Activity log names the User with before and after",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Acme has only the built-in statuses",
-          "when": "they add the status 'Arrived late' in orange",
-          "then": "it can be set on every Acme booking and filtered in the list",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Calendars",
-          "given": "Ada's booking is booked",
-          "when": "they mark it no-show",
-          "then": "refused with the permission error; the status is unchanged",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role", "via": "rest",
-          "given": "Ada's booking is booked",
-          "when": "they set the status 'gone fishing' through REST",
-          "then": "the error lists the allowed statuses; nothing changes",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "4 bookings have the status 'Arrived late'",
-          "when": "they remove that status",
-          "then": "it is removed, and the 4 bookings keep it as their status",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they marked Ada no-show a minute ago",
-          "when": "they undo",
-          "then": "the status is booked again, and the undo is its own Activity log entry",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.appointment"],
-          "given": "a workflow starts when a booking is marked no-show",
-          "when": "they mark Ada no-show",
-          "then": "Ada is enrolled once, even if the status is set to no-show twice",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.status.ac7"
-        }
+      "behaviour": "A booking moves through booked, confirmed, showed, no-show and cancelled, and a Sub-account can add its own statuses with names and colours. An appointment can go to another person, with what was paid. Each change records who made it, can be undone, and emits the event that workflow triggers start from. The day view asks who came to the day's ended appointments that nobody marked, and nothing is marked by itself. Metrics such as show rate read the same statuses. A custom status in use can be removed; its bookings keep it.",
+      "tools": [
+        "calendars.bookings.update",
+        "calendars.statuses.create",
+        "calendars.statuses.delete"
       ]
     },
     {
       "id": "calendars.booking.note",
       "title": "Add notes to a booking",
       "behaviour": "A note written on a booking is a note on the booked Contact, linked to the booking, so it shows on the booking and on the Contact's timeline alike. Editing or deleting it changes both views. Cancelling the booking leaves its notes on the Contact.",
-      "tools": ["records.notes.create", "calendars.bookings.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "records.note.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada is booked with Sam today",
-          "when": "Sam adds the note 'wants the longer plan' on the booking",
-          "then": "the note shows on the booking and on Ada's timeline, linked to the booking",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.note.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Calendars",
-          "given": "Ada's booking exists",
-          "when": "they add a note on it",
-          "then": "refused with the permission error; no note is written",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.note.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's booking exists",
-          "when": "they add an empty note",
-          "then": "the error says the note is empty; nothing is written",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.note.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["calendars.booking.cancel"],
-          "given": "Ada's booking has a note",
-          "when": "they cancel the booking",
-          "then": "the note stays on Ada's timeline and on the cancelled booking",
-          "test": "acceptance/calendars/details.spec.ts#calendars.booking.note.ac4"
-        }
+      "tools": [
+        "records.notes.create",
+        "calendars.bookings.get"
       ]
     },
     {
       "id": "calendars.booking.list",
       "title": "See bookings in a list and on a calendar",
-      "behaviour": "Bookings show in a list (upcoming, cancelled or all, with filters and columns) and in day, week and month views filtered by Calendar, User and group. Staff see times in their own zone. A Role limited to assigned Records sees only bookings with them or with Contacts they own or follow. Outside events show to other staff as busy blocks without details. Exporting bookings is a bulk export.",
-      "tools": ["calendars.bookings.list", "calendars.bookings.export"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada is booked Tuesday and Bob Wednesday, and Cy's Monday booking is cancelled",
-          "when": "they open the upcoming list",
-          "then": "Ada then Bob show in time order, and Cy shows only under cancelled",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Kim, User role, whose zone is 'Asia/Kolkata'",
-          "given": "Ada is booked with Sam at 13:00 BST",
-          "when": "Kim opens the day view",
-          "then": "the booking shows at 17:30 IST",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own Ada, Sam owns Bob, and both have bookings with Sam",
-          "when": "they list bookings",
-          "then": "only Ada's booking shows, and Bob's id answers not found",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme has bookings",
-          "when": "they list bookings from 10 May to 1 May",
-          "then": "the error says the range ends before it starts; nothing is returned",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "App with a scoped key for Birch",
-          "principal": "app", "via": "rest",
-          "given": "Acme has bookings",
-          "when": "it lists bookings through REST",
-          "then": "only Birch's bookings are returned",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Kim, User role",
-          "needs": ["calendars.sync.connect"],
-          "given": "Sam's connected outside calendar has 'Dentist' at 15:00",
-          "when": "Kim opens Sam's day",
-          "then": "15:00 shows as busy with no title or details",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with view and export in Calendars in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has 300 bookings",
-          "when": "it exports every booking to CSV",
-          "then": "the export waits for a person's approval in the Approvals list, and no file exists until someone approves",
-          "test": "acceptance/calendars/list.spec.ts#calendars.booking.list.ac7"
-        }
+      "behaviour": "Bookings show in a list (upcoming, cancelled or all, with filters and columns) and in day, week and month views filtered by Calendar, User and group. Staff see times in the time zone they saved, else the business's; where a Calendar's clock differs at that date, both hours stand there, each with its zone. A Role limited to assigned Records sees only bookings with them or with Contacts they own or follow. Outside events show to other staff as busy blocks without details. Exporting bookings is a bulk export.",
+      "tools": [
+        "calendars.bookings.list",
+        "calendars.bookings.export"
       ]
     },
     {
       "id": "calendars.confirmation.send",
       "title": "Send booking confirmations and notices",
-      "behaviour": "When a Contact books, moves or cancels, a confirmation goes at once by email, SMS or another Channel as the Calendar sets, in the booking's zone and the Contact's language. Staff get a Notification for the booking. Confirmations are informational, so a marketing opt-out does not stop them, but a withdrawal of booking messages does. Templates can use booking fields. A send the Wallet cannot cover does not stop the booking.",
-      "tools": ["calendars.notifications.update", "conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Intro call' in 'Europe/London' confirms by email and books Sam",
-          "when": "Ada books Tuesday 15 June 2027 at 14:00 BST",
-          "then": "the captured email to ada@example.com says 'Tuesday 15 June 2027, 2:00 PM BST', and Sam gets a Notification for the booking",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.confirmation.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["consent.opt-out"],
-          "given": "'Intro call' confirms by SMS, and Ada opted out of marketing texts",
-          "when": "Ada books",
-          "then": "the SMS confirmation still goes, as an informational message",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.confirmation.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["consent.opt-out"],
-          "given": "Ada told Acme to stop booking texts",
-          "when": "Ada books",
-          "then": "the SMS confirmation is blocked with the consent reason, and the email confirmation goes",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.confirmation.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "'Intro call' has a confirmation template",
-          "when": "they change it",
-          "then": "refused with the permission error; the template is unchanged",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.confirmation.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "'Intro call' has a confirmation template",
-          "when": "they save it with the field {{booking.colour_of_hat}}",
-          "then": "it is saved, and the field renders empty when the confirmation goes",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.confirmation.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["wallet.reserve"],
-          "given": "'Intro call' confirms by SMS, and Acme's Wallet cannot cover a text",
-          "when": "Ada books",
-          "then": "the booking is made, the SMS is not sent and its detail says the Wallet is empty, and Needs attention offers a way to fund it",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.confirmation.send.ac6"
-        }
+      "behaviour": "When a Contact books, moves or cancels, a confirmation goes at once by email, SMS or another Channel as the Calendar sets, in the booking's zone and the Contact's language. Staff get a Notification. When staff book, move or cancel, they see how the Contact would hear and can tell nobody; later reminders still go. The answer says who is told and how. Confirmations are informational, so a marketing opt-out does not stop them, but a withdrawal of booking messages does. Templates use booking fields; Needs attention names one with no value. A send the Wallet cannot cover does not stop the booking.",
+      "tools": [
+        "calendars.notifications.update",
+        "conversations.send",
+        "calendars.bookings.tell-preview"
       ]
     },
     {
       "id": "calendars.reminder.schedule",
       "title": "Send reminders inside a send window",
-      "behaviour": "Reminders are queued rows due at offsets before the start, written or removed in the booking change's own transaction. The send window is in the Contact's zone, else the booking's. A reminder due outside it moves to the next opening if that is before the start; otherwise it is dropped and its delivery detail says why. At dispatch it checks the booking's version, the window and consent again. A reminder states the time in the booking's zone.",
-      "tools": ["calendars.reminders.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Consultation' in 'America/Los_Angeles' sends SMS reminders 24 hours and 2 hours before, with a send window of 08:00 to 20:00, and Ada's zone is 'America/Los_Angeles'",
-          "when": "they book Ada for Tuesday 10 August 2027 at 09:00 PDT",
-          "then": "two reminders are queued: one runs Monday at 09:00 PDT, and the other moves from 07:00 to 08:00 PDT on Tuesday",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "those two reminders are queued",
-          "when": "on 5 August they move Ada to Wednesday 11 August at 07:30 PDT",
-          "then": "both are removed unsent in the same change; the new 24-hour reminder runs at 08:00 PDT on 10 August and reads 'Wednesday 11 August, 7:30 AM PDT'; the new 2-hour one is dropped, and its detail says the window opens after the start",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the same move, but Ada's zone is 'America/New_York'",
-          "when": "the 24-hour reminder comes due",
-          "then": "it runs at 10:30 EDT, inside Ada's window, and still reads 7:30 AM PDT",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a reminder was queued for 09:00 in Ada's zone 'America/Los_Angeles'",
-          "when": "Ada's zone changes to 'Asia/Tokyo' before it is due",
-          "then": "at dispatch the window is checked in Ada's new zone, and the reminder moves or drops instead of arriving at night",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "'Consultation' has two reminders",
-          "when": "they add a third",
-          "then": "refused with the permission error; the reminders are unchanged",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "given": "'Consultation' exists",
-          "when": "they set a reminder 30 minutes after the start",
-          "then": "the error says a reminder must come before the start; nothing changes",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada replied 'STOP' to an earlier reminder, and 'Consultation' reminds by SMS and email",
-          "when": "her next reminder comes due",
-          "then": "the SMS is blocked with the consent reason, and the email reminder goes",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "needs": ["conversations.whatsapp"],
-          "given": "'Consultation' reminds on the 'WhatsApp' Channel, and Ada has it",
-          "when": "her reminder comes due inside the window",
-          "then": "the reminder goes as an approved template message on that Channel",
-          "test": "acceptance/calendars/messages.spec.ts#calendars.reminder.schedule.ac8"
-        }
+      "behaviour": "Reminders are queued rows due before the start, kept in the booking's transaction. The send window is in the Contact's zone, else the booking's; one due outside it moves to the next opening before the start, or is dropped and its detail says why. Dispatch checks booking, window and consent again and writes the Calendar's words then, with the time in the booking's zone; a Contact's bookings at one time share a message. On WhatsApp the owner picks and fills a template, else Needs attention says so. C, a tap or a bare yes in its language or English confirms if asked; other words go to the inbox.",
+      "tools": [
+        "calendars.reminders.set"
       ]
     },
     {
       "id": "calendars.sync.connect",
       "title": "Connect an outside calendar",
-      "behaviour": "Each User connects their own Google, Outlook or iCloud calendars and picks which block their time and which one receives bookings. Events shown as busy block slots; events shown as free block nothing. Events made there are read in and never written by us; bookings made here are ours and are pushed out with our id. Other staff and agents see outside events only as busy. A broken connection goes to that User's Needs attention, and the last known busy times keep blocking.",
-      "tools": ["calendars.connections.connect", "calendars.connections.update", "calendars.connections.disconnect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.slots.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "'Site visit' in 'Europe/Madrid' books Sam, who connected the fake outside calendar",
-          "when": "Sam adds 'Dentist' there for Wednesday 12 May 2027, 15:00 to 16:00 CEST, shown as busy",
-          "then": "15:00 is not offered on 'Site visit', and the event is never written to by us",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Sam, User role",
-          "given": "the same connection",
-          "when": "Sam adds an event at 11:00 shown as free",
-          "then": "11:00 is still offered",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["calendars.book"],
-          "given": "Sam's outside calendar receives bookings",
-          "when": "Ada books 'Site visit' at 10:00 CEST",
-          "then": "the booking appears in Sam's outside calendar carrying our id, and we own it",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Admin role",
-          "given": "Sam has not connected an outside calendar",
-          "when": "they try to connect one on Sam's behalf",
-          "then": "refused; only Sam can connect Sam's own outside calendar",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam's outside calendar is connected with 'Dentist' at 15:00",
-          "when": "the outside provider revokes our access",
-          "then": "Sam gets a Needs attention item to reconnect, and 15:00 stays blocked from the last sync",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on Kim's Grant with view in Calendars",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Sam's outside calendar has 'Dentist' at 15:00",
-          "when": "it reads Sam's availability for that day",
-          "then": "15:00 comes back as busy, with no title or details",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.connect.ac6"
-        }
+      "behaviour": "Each User connects their own Google, Outlook or iCloud calendars and picks which block their time and which one receives bookings. Events shown as busy block slots (a whole day: in the User's time zone); those shown as free or declined block nothing. Events made there are read in, never written by us; bookings made here are pushed out with our id. Others see outside events only as busy. A broken connection goes to that User's Needs attention, and the last known busy times keep blocking. If the provider refused the sign-in, they also get one Notification. It ends when its User is removed.",
+      "tools": [
+        "calendars.connections.connect",
+        "calendars.connections.update",
+        "calendars.connections.disconnect",
+        "calendars.connections.release"
       ]
     },
     {
       "id": "calendars.sync.clash",
       "title": "Resolve a clash found after a sync",
-      "behaviour": "When a sync finds an outside event overlapping a booking, both stay as they are. The booked User gets one Needs attention item naming both, with three fixes: reschedule, cancel or keep both. The customer hears nothing until the User acts. Moving or deleting our pushed event in the outside calendar raises the same kind of item; we neither follow nor silently undo the move.",
-      "tools": ["calendars.clashes.list", "calendars.clashes.resolve"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.sync.connect", "calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "at 09:00 UTC Sam adds 'School pickup' outside for 17:00 to 18:00 CEST and the push notice is lost; at 09:05 Ada books 'Site visit' at 17:00 CEST",
-          "when": "reconciliation reads the event at 09:20 UTC",
-          "then": "the booking and the outside event stay; Sam gets one Needs attention item 'Site visit at 17:00 clashes with School pickup' with reschedule, cancel and keep both; Ada hears nothing",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.clash.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "that clash item",
-          "when": "Sam picks keep both",
-          "then": "the item closes, and the booking and the event are unchanged",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.clash.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Sam, User role",
-          "given": "Ada's 17:00 booking was pushed to Sam's outside calendar",
-          "when": "Sam drags that event to 18:00 in the outside calendar",
-          "then": "the booking stays at 17:00, and Sam gets the same kind of Needs attention item",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.clash.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam has a clash item",
-          "when": "Kim tries to resolve it by id",
-          "then": "not found; the item is Sam's alone",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.clash.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "the clash item, and Bob has just booked 18:00 with Sam",
-          "when": "Sam picks reschedule to 18:00",
-          "then": "refused because 18:00 is taken; the item stays open",
-          "test": "acceptance/calendars/sync.spec.ts#calendars.sync.clash.ac5"
-        }
+      "behaviour": "When a sync finds an outside event overlapping a booking, both stay as they are. The booked User gets one Needs attention item naming both, with three fixes: reschedule, cancel or keep both. The customer hears nothing until the User acts. Moving or deleting our pushed event in the outside calendar raises the same kind of item; we neither follow nor silently undo the move. A clash is worked out from the appointments and the outside calendar as they stand, so it goes once either side does; only keeping both is stored.",
+      "tools": [
+        "calendars.clashes.list",
+        "calendars.clashes.resolve"
       ]
     },
     {
       "id": "calendars.video.connect",
       "title": "Say where a meeting happens",
-      "behaviour": "A Calendar says where a meeting happens: a video meeting from the booked User's connected video account, a phone call, an address, or a choice among several that the booker makes. Each booking gets its own video link, added to the confirmation and the outside calendar event. If the video account is disconnected, the booking is still made without a link, and the User gets a Needs attention item naming the booking.",
-      "tools": ["calendars.update", "calendars.connections.connect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Intro call' meets on Sam's connected video account",
-          "when": "Ada books",
-          "then": "her booking has its own video link, different from every other booking's",
-          "test": "acceptance/calendars/video.spec.ts#calendars.video.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Intro call' offers a video meeting or a phone call",
-          "when": "Ada picks the phone call and gives her number",
-          "then": "the booking says phone call with that number and has no video link",
-          "test": "acceptance/calendars/video.spec.ts#calendars.video.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam has no video account connected",
-          "when": "Kim connects a video account for Sam",
-          "then": "refused; only Sam can connect Sam's own video account",
-          "test": "acceptance/calendars/video.spec.ts#calendars.video.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Sam's video account was disconnected",
-          "when": "Ada books 'Intro call'",
-          "then": "the booking is made without a link, and Sam's Needs attention names the booking and offers to reconnect",
-          "test": "acceptance/calendars/video.spec.ts#calendars.video.connect.ac4"
-        }
+      "behaviour": "A Calendar says where a meeting happens: a video meeting from the booked User's connected video account, a phone call, an address, or a choice among several that the booker makes. Each booking gets its own video link, added to the confirmation, its reminders and the outside calendar event. The confirmation waits for the link up to half a minute. If the video account is disconnected or makes no link, the booking is still made and confirmed without one, and the User gets a Needs attention item naming the booking.",
+      "tools": [
+        "calendars.update",
+        "calendars.connections.connect"
       ]
     },
     {
       "id": "calendars.booking-page.publish",
       "title": "Publish a booking page and embed it",
-      "behaviour": "Each Calendar has a public booking page in the Sub-account's Brand and languages, which can be embedded on sites. Bookers see slots in their own zone and may change it unless the Calendar fixes one. The form can ask custom fields and a consent checkbox, whose exact wording is kept in the consent ledger. A booking matches the Contact by email or phone, or adds one, and the page never reveals whether a Contact exists or shows anything from one.",
-      "tools": ["calendars.pages.update", "calendars.bookings.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "contacts.upsert"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on a site page with 'Intro call' embedded", "principal": "visitor",
-          "needs": ["sites.page.publish"],
-          "given": "Ada already exists in Acme",
-          "when": "a visitor with email ada@example.com books 10:00 there",
-          "then": "Ada's existing Contact gets the booking, and no second Contact is made",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.booking-page.publish.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "needs": ["consent.record"],
-          "given": "the page asks for consent to marketing texts with a checkbox",
-          "when": "Ada ticks it and books",
-          "then": "the consent ledger holds Ada's consent with the exact wording, the page and the time",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.booking-page.publish.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "the form requires the field 'Company size'",
-          "when": "they book without filling it in",
-          "then": "refused, naming the field; no booking or Contact is written",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.booking-page.publish.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "'Intro call' has a booking page",
-          "when": "they change its form",
-          "then": "refused with the permission error; the page is unchanged",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.booking-page.publish.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Bob exists with bob@example.com and an upcoming booking",
-          "when": "a visitor types bob@example.com and books",
-          "then": "the booking is made, and nothing on the page or in its responses shows Bob's name, bookings or other details",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.booking-page.publish.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "visitor on the booking page, in 'America/New_York'", "principal": "visitor",
-          "given": "'Intro call' fixes the zone to 'Europe/London'",
-          "when": "they open the page",
-          "then": "times show in the Calendar's zone, and the zone cannot be changed",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.booking-page.publish.ac6"
-        }
+      "behaviour": "Each Calendar has a public booking page in the Sub-account's Brand and languages, which can be embedded on sites. Bookers see slots in their own zone and may change it unless the Calendar fixes one. The form can ask custom fields and a consent checkbox, whose words start in the language chosen for customers and are kept as shown in the consent ledger. A booking matches the Contact by email or phone, or adds one, and the page never reveals whether a Contact exists or shows anything from one.",
+      "tools": [
+        "calendars.pages.update",
+        "calendars.bookings.create"
       ]
     },
     {
       "id": "calendars.link.one-time",
       "title": "Send a one-time booking link",
       "behaviour": "Staff or a workflow make a booking link that works for one booking and then stops, optionally only for a named Contact and until an expiry. A used or expired link says it no longer works and offers nothing.",
-      "tools": ["calendars.links.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking-page.publish"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Intro call' exists",
-          "when": "they make a one-time link for Ada and Ada books through it",
-          "then": "Ada is booked, and the link now says it has been used",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.link.one-time.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Ada's one-time link has been used",
-          "when": "someone opens it and tries to book",
-          "then": "refused; the page says the link no longer works",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.link.one-time.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Intro call' exists",
-          "when": "they make a one-time link",
-          "then": "refused with the permission error; no link exists",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.link.one-time.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "a one-time link for Ada expired yesterday, unused",
-          "when": "Ada opens it",
-          "then": "the page says the link has expired and offers no slots",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.link.one-time.ac4"
-        }
+      "tools": [
+        "calendars.links.create"
       ]
     },
     {
       "id": "calendars.group.manage",
       "title": "Group Calendars on one page",
       "behaviour": "A group shows several Calendars of one Sub-account on one page, where bookers pick one. Deactivating a group takes its page down, while its Calendars stay bookable on their own pages.",
-      "tools": ["calendars.groups.create", "calendars.groups.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking-page.publish"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' and 'Consultation' exist",
-          "when": "they group them as 'Sales'",
-          "then": "the group page lists both, and a booker can pick either and book",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.group.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "'Intro call' exists",
-          "when": "they make a group",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.group.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "a Calendar exists in Birch",
-          "when": "they add its id to the 'Sales' group in Acme",
-          "then": "not found; the group is unchanged",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.group.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "the 'Sales' group is live",
-          "when": "they deactivate it",
-          "then": "the group page says it is not available, and 'Intro call' still takes bookings on its own page",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.group.manage.ac4"
-        }
+      "tools": [
+        "calendars.groups.create",
+        "calendars.groups.update"
       ]
     },
     {
       "id": "calendars.service.menu",
       "title": "Offer a menu of services",
       "behaviour": "A service menu lists Calendars as services in categories, with durations, prices and add-ons that can lengthen them. A booker can pick several services in one visit; they are booked back to back with the staff and Resources each needs, all or none, and paid in one checkout. Retail products from the catalogue can be added to a booking and are paid with it.",
-      "tools": ["calendars.menus.update", "calendars.bookings.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking-page.publish", "calendars.booking.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Birch's menu lists 'Haircut' (45 minutes) and 'Colour' (60 minutes), both with Lee",
-          "when": "Zygmunt picks both for 10:00 and pays",
-          "then": "he is booked for 'Haircut' at 10:00 and 'Colour' at 10:45, both paid in one payment",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.service.menu.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Lee is free at 10:00 but booked from 10:45",
-          "when": "Zygmunt picks both services for 10:00",
-          "then": "10:00 is not offered for the pair, and a direct request for it is refused; nothing is booked or charged",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.service.menu.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "Birch's menu exists",
-          "when": "they add a category",
-          "then": "refused with the permission error; the menu is unchanged",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.service.menu.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "the add-on 'Deep conditioning' adds 15 minutes to 'Haircut'",
-          "when": "Zygmunt adds it",
-          "then": "only starts with 60 free minutes are offered",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.service.menu.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role in Birch",
-          "needs": ["payments.product.create"],
-          "given": "the product 'Hair oil' is in Birch's catalogue",
-          "when": "they add it to Zygmunt's booking at checkout",
-          "then": "it is paid in the same payment and listed on the booking",
-          "test": "acceptance/calendars/pages.spec.ts#calendars.service.menu.ac5"
-        }
+      "tools": [
+        "calendars.menus.update",
+        "calendars.bookings.create"
       ]
     },
     {
       "id": "calendars.rental.book",
       "title": "Rent a Resource by the hour or day",
-      "behaviour": "The Rental preset books Resources such as vehicles or rooms for hours or days, priced by duration, with add-ons and extra fees. Duration is real elapsed time, so a rental across a clock change is charged for the hours it really lasts. A rental can take a deposit at booking and charge the rest later to a saved card.",
-      "tools": ["calendars.bookings.create", "calendars.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.resource.book", "calendars.booking.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Van hire' rents 'Van' in 'America/New_York' by the hour and by the day",
-          "when": "Ada rents it from Friday 10:00 to Monday 10:00 and pays",
-          "then": "she is booked for 3 days, and 'Van' is busy for that time on every Calendar",
-          "test": "acceptance/calendars/rentals.spec.ts#calendars.rental.book.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Van hire' charges by the hour",
-          "when": "Ada rents 'Van' from Saturday 13 March 2027 at 22:00 to Sunday at 06:00, and Bob rents it from Saturday 6 November 2027 at 22:00 to Sunday at 06:00",
-          "then": "Ada is charged 7 hours (03:00 to 10:00 UTC) and Bob 9 hours (02:00 to 11:00 UTC)",
-          "test": "acceptance/calendars/rentals.spec.ts#calendars.rental.book.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Ada rents 'Van' from Friday to Monday",
-          "when": "Bob asks for it on Sunday",
-          "then": "refused because 'Van' is rented; nothing is booked or charged",
-          "test": "acceptance/calendars/rentals.spec.ts#calendars.rental.book.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Van' is free",
-          "when": "they rent it for Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/calendars/rentals.spec.ts#calendars.rental.book.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Van hire' has the add-on 'Roof rack'",
-          "when": "Ada adds it to her rental",
-          "then": "the total includes the add-on, listed as its own line",
-          "test": "acceptance/calendars/rentals.spec.ts#calendars.rental.book.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["payments.charge.saved-method"],
-          "given": "Ada paid a deposit and saved her card, with the rest due 2 days before pick-up",
-          "when": "that day comes and the card is declined",
-          "then": "the booking stays booked with the rest unpaid, Ada gets a link to pay, and Needs attention shows the failed payment",
-          "test": "acceptance/calendars/rentals.spec.ts#calendars.rental.book.ac6"
-        }
+      "behaviour": "The Rental preset books Resources such as vehicles or rooms for hours or days, priced by duration and the number of units, with add-ons and extra fees. Duration is real elapsed time, so a rental across a clock change is charged for the hours it really lasts. A rental can take a deposit at booking and charge the rest later to a saved card. The booked price is all the customer pays: an invoice for the rest adds no tax.",
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.update"
       ]
     },
     {
       "id": "calendars.block.manage",
       "title": "Block off time",
-      "behaviour": "Staff block off time for a User, a Calendar or a Resource, once or repeating, with a title such as 'Lunch'. Blocked time counts as busy: no slot is offered over it and nobody books it, staff by hand included. A block placed over appointments warns and moves none of them. Blocks show on the calendar grid, can be filtered, changed or removed, and removing one offers the time again.",
-      "tools": ["calendars.blocks.create", "calendars.blocks.update", "calendars.blocks.delete", "calendars.blocks.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.slots.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' books Sam, who works all day",
-          "when": "they block Sam's time from 12:00 to 13:00 as 'Lunch'",
-          "then": "'Intro call' offers no slot from 12:00 to 13:00, and Sam booking Ada Lovelace at 12:00 by hand is refused as taken",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.block.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "Ada Lovelace is booked with Sam at 12:30",
-          "when": "they block Sam's time from 12:00 to 13:00",
-          "then": "the answer names Ada's appointment under the block and warns about it; her appointment stays as it was",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.block.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "Admin role",
-          "given": "Sam's 'Lunch' block from 12:00 to 13:00",
-          "when": "they remove it",
-          "then": "12:00 is offered again and the block is no longer listed",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.block.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without edit in Calendars",
-          "given": "Acme",
-          "when": "they block Sam's time",
-          "then": "refused with the permission error; nothing is blocked",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.block.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role on the web", "via": "web",
-          "given": "Acme, on the calendar's week view",
-          "when": "on the web they open 'Book appointment', pick 'Blocked off time' and block Sam from 12:00 to 13:00",
-          "then": "the block shows on the grid in that place, and filtering to Sam still shows it",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.block.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they block Sam's time from 13:00 to 12:00",
-          "then": "the error names the end; nothing is blocked",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.block.manage.ac6"
-        }
+      "behaviour": "Staff block off time for a User, a Calendar or a Resource, for an hour or over several days, once or repeating, with a title such as 'Lunch'. Blocked time counts as busy: no slot is offered over it and nobody books it, staff by hand included. Appointments in it stay: the form names them before blocking, the open block until each is moved or cancelled. Blocks show on the calendar grid, can be filtered, changed or removed, and removing one offers the time again. A Role limited to assigned Records sees others' blocked time only as Busy, and blocks off, changes and removes only its holder's own.",
+      "tools": [
+        "calendars.blocks.create",
+        "calendars.blocks.update",
+        "calendars.blocks.delete",
+        "calendars.blocks.list"
       ]
     },
     {
       "id": "calendars.share",
       "title": "Share a booking page",
       "behaviour": "A Calendar's Share dialog gives its permanent link, a one-time link that books once (Generate new link makes another), the embed code that puts the booking page on any outside site, and a QR code of the link. The permanent link and the embed code always open the Calendar's page on the Brand's host.",
-      "tools": ["calendars.pages.update", "calendars.links.create", "calendars.pages.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking-page.publish", "calendars.link.one-time"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' with its page published",
-          "when": "a visitor opens its permanent link",
-          "then": "the page books 'Intro call'",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.share.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "'Intro call'",
-          "when": "they make a one-time link for Ada Lovelace, then generate a new link, and Ada books through the first",
-          "then": "each link is new; the used link no longer books and the new one still does",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.share.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' with its page published",
-          "when": "they copy the embed code onto an outside site",
-          "then": "its frame address is a whole address on the Brand's host, so the page loads there",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.share.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role on the web", "via": "web",
-          "given": "'Intro call'",
-          "when": "on the web they open 'Share' and download the QR code",
-          "then": "the QR code opens the permanent link",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.share.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not create in Calendars",
-          "given": "'Intro call'",
-          "when": "they make a one-time link",
-          "then": "refused with the permission error; no link is made",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.share.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "'Intro call' with its page unpublished",
-          "when": "a visitor opens its permanent link",
-          "then": "the page says it is not available and offers no times",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.share.ac6"
-        }
+      "tools": [
+        "calendars.pages.update",
+        "calendars.links.create",
+        "calendars.pages.get"
       ]
     },
     {
       "id": "calendars.booking.opportunity",
       "title": "Link an appointment to an Opportunity",
-      "behaviour": "Staff link an appointment to one of its Contact's Opportunities when booking it or later. The appointment shows the Opportunity, the Opportunity lists its appointments, and appointments can be filtered by Opportunity. A link follows a merge of the Opportunity and goes to the trash with it.",
-      "tools": ["calendars.bookings.create", "calendars.bookings.update", "calendars.bookings.get", "opportunities.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.book", "opportunities.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada Lovelace has an Opportunity in Sales",
-          "when": "Sam books her on 'Intro call' with that Opportunity",
-          "then": "the appointment shows the Opportunity, and the Opportunity lists the appointment",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.booking.opportunity.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "User role",
-          "given": "Bob has an Opportunity in Sales",
-          "when": "Sam books Ada Lovelace with Bob's Opportunity, then with an Opportunity of Birch",
-          "then": "both are refused naming the Opportunity; nothing is booked",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.booking.opportunity.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "User role",
-          "given": "Ada Lovelace's appointment linked to her Opportunity",
-          "when": "Sam removes the link, then undoes that",
-          "then": "the appointment is linked again, and both changes are in the Activity log",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.booking.opportunity.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Calendars",
-          "given": "Ada Lovelace's appointment and her Opportunity",
-          "when": "they link the appointment to the Opportunity",
-          "then": "refused with the permission error; nothing is linked",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.booking.opportunity.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Ada Lovelace's appointment",
-          "when": "Sam links it to an Opportunity that was deleted",
-          "then": "refused as not found; nothing is linked",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.booking.opportunity.ac5"
-        }
+      "behaviour": "Staff link an appointment to one of its Contact's Opportunities, or one the Contact was added to, when booking it or later. The Opportunity's other Contacts see it on their pages, and a Live AI agent tells them when it is, but only its own Contact changes it there. The appointment shows the Opportunity, the Opportunity lists its appointments, and appointments can be filtered by Opportunity. A link follows a merge of the Opportunity and goes to the trash with it.",
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.bookings.update",
+        "calendars.bookings.get",
+        "opportunities.get"
       ]
     },
     {
       "id": "calendars.metrics.show-rate",
       "title": "Show rate and no-show rate",
       "behaviour": "Reporting gives each Calendar's show rate and no-show rate: of the appointments in the period marked showed or no-show, the share that showed and the share that did not. Cancelled appointments are left out. Both break down by Calendar and by User and filter like the Bookings Metric.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking.status"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "10 appointments on 'Intro call' in one week: 7 showed, 2 no-show and 1 cancelled",
-          "when": "they read the show rate and no-show rate for that week",
-          "then": "the show rate is 7 of 9 and the no-show rate 2 of 9; the cancelled one is left out",
-          "test": "acceptance/calendars/attendance.spec.ts#calendars.metrics.show-rate.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Ada Lovelace's appointment marked no-show, then showed",
-          "when": "they read the rates again",
-          "then": "it counts once, as showed",
-          "test": "acceptance/calendars/attendance.spec.ts#calendars.metrics.show-rate.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "appointments on 'Intro call'",
-          "when": "they read the show rate",
-          "then": "refused with the permission error",
-          "test": "acceptance/calendars/attendance.spec.ts#calendars.metrics.show-rate.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "no appointment on 'Intro call' was marked showed or no-show in the week",
-          "when": "they read the show rate for that week",
-          "then": "it says there is nothing to measure, not 0%",
-          "test": "acceptance/calendars/attendance.spec.ts#calendars.metrics.show-rate.ac4"
-        }
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "calendars.trigger.rescheduled",
       "title": "Start a workflow when an appointment is rescheduled",
       "behaviour": "A workflow can start when an appointment is rescheduled, optionally only for chosen Calendars. It starts once for each move, by staff, by the Contact's own change link or by an agent, and carries the appointment's old and new times. A cancellation or a new booking does not start it.",
-      "tools": ["workflows.create", "workflows.publish", "workflows.triggers.list", "calendars.bookings.reschedule"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking.reschedule", "workflows.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "a published workflow starting when an appointment on 'Intro call' is rescheduled, and Ada Lovelace booked on it",
-          "when": "Sam moves Ada's appointment to the next day",
-          "then": "Ada is enrolled once, with the old and the new time",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.trigger.rescheduled.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Contact",
-          "given": "the same workflow",
-          "when": "Ada moves her appointment from her change link",
-          "then": "Ada is enrolled once more",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.trigger.rescheduled.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "the same workflow",
-          "when": "Sam cancels Ada's appointment, then books her again",
-          "then": "nobody is enrolled",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.trigger.rescheduled.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with edit but without publish in Workflows",
-          "given": "Acme",
-          "when": "they publish a workflow starting when an appointment is rescheduled",
-          "then": "refused with the permission error; nothing is published",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.trigger.rescheduled.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set the trigger to a Calendar of Birch",
-          "then": "the error names the Calendar; nothing is saved",
-          "test": "acceptance/calendars/top-tier.spec.ts#calendars.trigger.rescheduled.ac5"
-        }
+      "tools": [
+        "workflows.create",
+        "workflows.publish",
+        "workflows.triggers.list",
+        "calendars.bookings.reschedule"
       ]
     },
     {
       "id": "calendars.booking-page.custom-link",
       "title": "Custom booking link",
       "behaviour": "A new Calendar gets a booking link name from its own name on the Brand's host, such as /book/intro-call (or the free variant when another Calendar of the Brand has it), beside its permanent link, and staff can change it. A name is unique across the Brand's Sub-accounts: a taken name is refused with a free one offered. After a rename the old link opens the page under its new name, and no other Sub-account can take an old name. Words the booking pages use are refused, and a name that opens no published Calendar of that Brand answers as one nobody has.",
-      "tools": ["calendars.update", "calendars.get", "calendars.pages.resolve"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["calendars.booking-page.publish"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'Intro call' with its page published",
-          "when": "they give it the custom link 'intro-call'",
-          "then": "a visitor opening /book/intro-call on Harbor Digital's host sees the page of 'Intro call', and the Calendar shows its whole custom link",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "a Calendar of Acme has the custom link 'check-up'",
-          "when": "Birch's Admin gives a Calendar of Birch the link 'check-up'",
-          "then": "refused naming the link, with 'check-up-2' offered as free; Birch's Calendar keeps the link its name gave it",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "'Intro call' has the custom link 'site-visit'",
-          "when": "they rename it to 'first-visit' and a visitor opens /book/site-visit",
-          "then": "the visitor gets the page of 'Intro call' under its new name, first-visit",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "visitor on the booking page", "principal": "visitor",
-          "given": "Acme's Calendar has the custom link 'new-patient', and Birch is in the Brand Bay",
-          "when": "a visitor opens /book/new-patient on Bay's host",
-          "then": "nothing opens, with the same answer as a name nobody has",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without manage settings in Calendars",
-          "given": "'Intro call'",
-          "when": "they give it the custom link 'follow-up'",
-          "then": "refused with the permission error; the Calendar keeps the link its name gave it",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "given": "'Intro call' renamed from 'consult' to 'consultation'",
-          "when": "they undo the rename",
-          "then": "'consult' is its link again and opens its page",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Admin role",
-          "given": "'Intro call'",
-          "when": "they give it the link 'manage', 'details' or one shaped like a page's own address",
-          "then": "each is refused naming the link",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Admin role on the web", "via": "web",
-          "given": "'Intro call'",
-          "when": "on the web they set its custom link on its settings page and open 'Share'",
-          "then": "the dialog shows the custom link beside the permanent one",
-          "test": "acceptance/calendars/custom-link.spec.ts#calendars.booking-page.custom-link.ac8"
-        }
+      "tools": [
+        "calendars.update",
+        "calendars.get",
+        "calendars.pages.resolve"
       ]
     }
   ]

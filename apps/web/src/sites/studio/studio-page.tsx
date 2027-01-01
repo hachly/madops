@@ -7,7 +7,7 @@ import type { TemplateCard } from '@mados/shared/templates';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ChevronDown, LayoutTemplate, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { useApi, useOptionalApi, useToolQuery, useEvery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
@@ -19,10 +19,9 @@ import { TemplateBrowser } from '../../shared/templates/template-library.tsx';
 import { useOpenAssistant } from '../../shell/assistant-panel.tsx';
 import { PROJECT_READS, TYPE_ICONS, typeKey } from '../common.tsx';
 import { creation, madeId } from '../projects/create-dialog.tsx';
-import { Bar, GenerationsStrip, Stopped, useEvery } from '../projects/generations.tsx';
+import { Bar, GenerationsStrip, Stopped } from '../projects/generations.tsx';
 import { STUDIO_TYPES, type StudioSearch, type StudioType } from '../search.ts';
 import { opensInEditor, type Project } from '../types.ts';
-import { clearCarried, peekCarried } from './handoff.ts';
 
 const MAIN_TYPES: readonly StudioType[] = ['website', 'funnel', 'form', 'survey', 'quiz'];
 const MORE_TYPES: readonly StudioType[] = STUDIO_TYPES.filter((type) => !MAIN_TYPES.includes(type));
@@ -53,10 +52,8 @@ export function Studio({ subAccountId, embedded = false }: { subAccountId: strin
   const search: StudioSearch = useSearch({ strict: false });
   const [type, setType] = useState<StudioType>(STUDIO_TYPES.some((kind) => kind === search.type) && search.type ? search.type : 'website');
   const [how, setHow] = useState<'describe' | 'template'>('describe');
-  const [prompt, setPrompt] = useState(peekCarried);
-  useEffect(() => clearCarried(), []);
+  const [prompt, setPrompt] = useState('');
   const [waiting, setWaiting] = useState<string | null>(null);
-
 
   const open = useCallback(
     (projectId: string, made: StudioType, run?: string) =>
@@ -266,7 +263,7 @@ function Describe({
               <SelectItem value="auto">{t('sites.create.calendarAuto')}</SelectItem>
               {calendars.map((c) => (
                 <SelectItem key={c.id} value={c.id}>
-                  {t('sites.create.calendarChoice', { name: c.name, minutes: c.durationMinutes })}
+                  {`${c.name} (${format.length(c.durationMinutes)})`}
                 </SelectItem>
               ))}
             </SelectContent>

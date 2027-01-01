@@ -12,11 +12,11 @@ use madops_base::ids::new_id;
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::record::{
     AttachmentsOptions, EXAMPLE_ID, FieldDef, ID, LoadFields, LoadedRecord, Place, RecordMerge, RecordUndoTarget, Restored, SaveOptions, SharedState, StateChange, VisibleOptions,
-    assignment_visibility, attached_across, attachments_of, bump_versions, db_of, derived_id, follow_merge, hidden_keys, invalid, json_object, json_param, load_fields,
-    lock_owner_change, move_attachments, not_found, one, place_of, record_tool, rows, save_states, state_of, tags_by_ids, text,
+    assignment_visibility, attached_across, attachments_of, bump_versions, db_of, derived_id, doubles_of, follow_merge, hidden_keys, invalid, json_object, json_param, load_fields,
+    lock_owner_change, move_attachments, move_folders_and_conversations, not_found, one, place_of, record_tool, rows, save_states, state_of, tags_by_ids, text,
 };
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Exposure, Permission, RoleAction, Tool, handler};
 use madops_base::z::{self, Schema, number_value};
 use serde_json::{Map, Value, json};
 
@@ -45,23 +45,23 @@ const CANDIDATES: &str = r"WITH live AS (
        SELECT c.id, r.created_at, c.phone, nullif(split_part(c.email, '@', 2), '') AS email_domain,
               coalesce(nullif(btrim(regexp_replace(regexp_replace(lower(normalize(c.name, NFKC)), '[\x01-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]+', ' ', 'g'),
                 '\s(ltd|limited|inc|incorporated|llc|gmbh|sa|sas|sarl|corp|corporation|co|company|plc|bv|ag)\s*$', '')), ''), lower(btrim(normalize(c.name, NFKC)))) AS name_key
-       FROM companies c JOIN records r ON r.sub_account_id = c.sub_account_id AND r.account_id = c.account_id AND r.id = c.id AND r.deleted_at IS NULL
+       FROM companies c CROSS JOIN LATERAL (
+         SELECT r.created_at FROM records r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = c.id AND r.kind = 'company' AND r.deleted_at IS NULL OFFSET 0
+       ) r
        WHERE c.sub_account_id = $1 AND c.account_id = $2
-     ), matches AS (
-       SELECT a.id AS first, b.id AS second, 'phone' AS field, a.phone AS value FROM live a JOIN live b ON b.phone = a.phone AND a.id < b.id
-       UNION ALL
-       SELECT a.id, b.id, 'email-domain', a.email_domain FROM live a JOIN live b ON b.email_domain = a.email_domain AND a.id < b.id
-         WHERE NOT (a.email_domain = ANY ($3::text[]))
-       UNION ALL
-       SELECT a.id, b.id, 'name', a.name_key FROM live a JOIN live b ON b.name_key = a.name_key AND a.id < b.id WHERE a.name_key <> ''
+     ), sets AS (
+       SELECT k.field, k.value, array_agg(l.id ORDER BY l.id) AS ids, array_agg(l.created_at ORDER BY l.id) AS made
+       FROM live l, LATERAL (VALUES ('phone', l.phone), ('email-domain', CASE WHEN NOT (l.email_domain = ANY ($3::text[])) THEN l.email_domain END), ('name', nullif(l.name_key, ''))) k(field, value)
+       WHERE k.value IS NOT NULL
+       GROUP BY k.field, k.value HAVING count(*) > 1
+     ), pairs AS (
+       SELECT a.id AS first, b.id AS second, json_agg(json_build_object('field', s.field, 'value', s.value) ORDER BY s.field) AS reasons, max(greatest(a.at, b.at)) AS newest
+       FROM sets s, unnest(s.ids, s.made) WITH ORDINALITY a(id, at, n), unnest(s.ids[a.n + 1:], s.made[a.n + 1:]) b(id, at)
+       GROUP BY 1, 2
      )
-     SELECT m.first, m.second, json_agg(json_build_object('field', m.field, 'value', m.value) ORDER BY m.field) AS reasons,
-            greatest(a.created_at, b.created_at) AS newest
-     FROM matches m JOIN live a ON a.id = m.first JOIN live b ON b.id = m.second
-     WHERE NOT EXISTS (SELECT 1 FROM company_duplicate_dismissals d WHERE d.sub_account_id = $1 AND d.account_id = $2
-                         AND d.first_id = m.first AND d.second_id = m.second AND d.deleted_at IS NULL)
-     GROUP BY m.first, m.second, a.created_at, b.created_at
-     ORDER BY greatest(a.created_at, b.created_at) DESC
+     SELECT first, second, reasons, newest FROM pairs
+     WHERE (first, second) NOT IN (SELECT first_id, second_id FROM company_duplicate_dismissals WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL)
+     ORDER BY newest DESC
      LIMIT 2000";
 
 async fn candidates(db: &Db, place: &Place) -> Result<Vec<Candidate>, Error> {
@@ -168,7 +168,7 @@ impl RecordUndoTarget for PairUndo {
     }
 }
 
-const STANDARD: [&str; 6] = ["name", "domain", "phone", "email", "city", "address"];
+const STANDARD: [&str; 7] = ["name", "domain", "phone", "email", "city", "address", "taxNumber"];
 
 fn empty(value: Option<&Value>) -> bool {
     match value {
@@ -184,7 +184,7 @@ struct Merged {
     shared: SharedState,
 }
 
-const LOGGED: AttachmentsOptions = AttachmentsOptions { trashed_notes: true };
+const LOGGED: AttachmentsOptions = AttachmentsOptions { trashed_notes: true, folders_and_conversations: true };
 
 fn picked<'a>(pick: &Map<String, Value>, key: &str, mine: Option<&'a Value>, theirs: Option<&'a Value>) -> Option<&'a Value> {
     if pick.get(key).and_then(Value::as_str) == Some("merge") {
@@ -267,22 +267,29 @@ async fn move_counts(ctx: &Ctx, db: &Db, place: &Place, keep: &LoadedRecord<Comp
     let mine = attachments_of(db, place, &keep.record.id, AttachmentsOptions::default()).await?;
     let theirs = attachments_of(db, place, &other.record.id, AttachmentsOptions::default()).await?;
     let link_ids: HashSet<&str> = mine.links.iter().map(|l| l.id.as_str()).collect();
+    let doubles: Vec<String> = doubles_of(db, place, &other.record.id, &keep.record.id).await?.iter().map(|d| d.string("behind")).collect();
     let params = [text(&place.sub_account_id), text(&place.account_id), text(&other.record.id)];
     let tasks = one(
         db,
-        "SELECT count(*) AS n FROM record_links l JOIN records r ON r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id
-       AND r.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND r.kind = 'task' AND r.deleted_at IS NULL
-     WHERE l.sub_account_id = $1 AND l.account_id = $2 AND (l.from_id = $3 OR l.to_id = $3) AND l.deleted_at IS NULL",
-        &params,
+        "SELECT count(*) AS n FROM record_links l
+     CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND r.kind = 'task' AND r.deleted_at IS NULL OFFSET 0) r
+     WHERE l.sub_account_id = $1 AND l.account_id = $2 AND (l.from_id = $3 OR l.to_id = $3) AND l.deleted_at IS NULL AND NOT (l.id = ANY ($4::uuid[]))",
+        &[&params[..], &[Param::array(&doubles)]].concat(),
     )
     .await?;
-    let conversations =
-        one(db, "SELECT count(*) AS n FROM conversation_links WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND deleted_at IS NULL", &params).await?;
+    let conversations = one(
+        db,
+        "SELECT count(*) AS n FROM conversation_links l WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.record_id = $3 AND l.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM conversation_links k WHERE k.sub_account_id = $1 AND k.account_id = $2 AND k.record_id = $4 AND k.deleted_at IS NULL
+         AND k.conversation_id = l.conversation_id AND k.message_ids IS NOT DISTINCT FROM l.message_ids)",
+        &[&params[..], &[text(&keep.record.id)]].concat(),
+    )
+    .await?;
     let new_tags: Vec<String> = other.record.tag_ids.iter().filter(|t| !keep.record.tag_ids.contains(t)).cloned().collect();
     let tags = tags_by_ids(db, place, &new_tags, false).await?.iter().filter(|t| t.deleted_at.is_none()).count();
     let opportunities = opportunities_of(ctx, &other.record.id).await?.len();
     Ok(json!({
-        "links": theirs.links.iter().filter(|l| !link_ids.contains(l.id.as_str())).count(),
+        "links": theirs.links.iter().filter(|l| !link_ids.contains(l.id.as_str()) && !doubles.contains(&l.id)).count(),
         "notes": theirs.notes.iter().filter(|n| !mine.notes.contains(n)).count(),
         "files": theirs.files.len(),
         "tags": tags,
@@ -390,6 +397,26 @@ async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }))
 }
 
+async fn saved_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let saved = one(
+        db,
+        "SELECT keep_id, merge_id, pick FROM company_merge_previews WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        &[text(&place.sub_account_id), text(&place.account_id), text(input.get("id").and_then(Value::as_str).unwrap_or(""))],
+    )
+    .await?;
+    let Some(saved) = saved else { return Err(not_found().into()) };
+    let (keep_id, merge_id) = (saved.string("keep_id"), saved.string("merge_id"));
+    for id in [&keep_id, &merge_id] {
+        visible_company(&ctx, &place, id, VisibleOptions { lock: false, trash: true }).await?;
+    }
+    let hidden = hidden_keys(&load_fields(db, &place, Some(KIND), LoadFields::default()).await?, &ctx.visibility);
+    let mut pick = saved.value("pick").as_object().cloned().unwrap_or_default();
+    pick.retain(|field, _| !hidden.contains(field));
+    Ok(json!({ "keepId": keep_id, "mergeId": merge_id, "pick": pick }))
+}
+
 async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -423,8 +450,9 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let keep_before = attachments_of(db, &place, &keep.record.id, LOGGED).await?;
     let other_before = attachments_of(db, &place, &other.record.id, LOGGED).await?;
     move_attachments(db, &place, &other.record.id, &keep.record.id).await?;
-    let keep_sides = attached_across(&keep_before, &attachments_of(db, &place, &keep.record.id, LOGGED).await?);
-    let other_sides = attached_across(&other_before, &attachments_of(db, &place, &other.record.id, LOGGED).await?);
+    move_folders_and_conversations(db, &place, &other.record.id, &keep.record.id).await?;
+    let after = [attachments_of(db, &place, &keep.record.id, LOGGED).await?, attachments_of(db, &place, &other.record.id, LOGGED).await?];
+    let [keep_sides, other_sides] = attached_across([keep_before, other_before], after);
     follow_merge(&ctx, &place, &RecordMerge { kind: KIND.to_owned(), kept_id: keep.record.id.clone(), merged_id: other.record.id.clone(), kept_owner_id: None }).await?;
     let other_shared = SharedState { deleted_at: Some(iso_ms(database_now(db).await?)), ..state_of(&other.record.shared()) };
     let lines = save_states(
@@ -530,6 +558,20 @@ pub fn merge_tools() -> Vec<Tool> {
             permission: Permission { module: "companies", action: RoleAction::Delete },
             examples: vec![json!({ "keepId": EXAMPLE_ID, "mergeId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c" })],
             handler: handler(preview),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "companies.merge.previews.get",
+            title: "Get a merge preview of two Companies",
+            description: "Which Company a preview from companies.merge.preview keeps, which it merges into it, and whose value it picks for each field given.",
+            input: z::object([("id", ID.clone())]),
+            output: z::object([("keepId", ID.clone()), ("mergeId", ID.clone()), ("pick", z::record(z::string(), z::enumeration(&["keep", "merge"])))]),
+            tables: vec![],
+            action_class: ActionClass::Read,
+            permission: Permission { module: "companies", action: RoleAction::View },
+            exposure: Exposure::Unlisted { reason: "Names the Companies of a merge waiting for a person." },
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(saved_preview),
             ..Tool::default()
         }),
         record_tool(Tool {

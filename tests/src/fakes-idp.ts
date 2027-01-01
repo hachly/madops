@@ -4,6 +4,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { SignJWT, exportJWK, generateKeyPair, type JWK, type CryptoKey } from 'jose';
+import type { Driver } from './drivers.ts';
 import type { FakeHttp } from './fakes-http.ts';
 
 export interface IdpClaims {
@@ -102,4 +103,13 @@ export function fakeIdp(h: IdpWorld, host: string, standing: Readonly<Record<str
     },
     exchanged,
   };
+}
+
+export async function proveDomains(h: { fakes: { dns: { publish(records: { type: 'TXT'; host: string; value: string }[]): void } } }, owner: Pick<Driver, 'call'>, id: string): Promise<void> {
+  const listed = await owner.call('auth.sso.list', {});
+  if (!listed.ok) throw new Error(`listing the connection: ${JSON.stringify(listed.error)}`);
+  const { connections } = listed.data as { connections: { id: string; domains: { record: { name: string; value: string } }[] }[] };
+  h.fakes.dns.publish((connections.find((c) => c.id === id)?.domains ?? []).map(({ record }) => ({ type: 'TXT' as const, host: record.name, value: record.value })));
+  const checked = await owner.call('auth.sso.check', { id });
+  if (!checked.ok) throw new Error(`checking the connection's domains: ${JSON.stringify(checked.error)}`);
 }

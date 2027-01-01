@@ -1,9 +1,0 @@
-{
-  "$schema": "https://turborepo.com/schema.json",
-  "extends": ["//"],
-  "tasks": {
-    "test": {
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/*/*/migrations/**", "$TURBO_ROOT$/apps/*/src/**", "$TURBO_ROOT$/tests/src/**"]
-    }
-  }
-}

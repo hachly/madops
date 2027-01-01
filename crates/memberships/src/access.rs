@@ -36,10 +36,6 @@ pub struct OfferItem {
 }
 
 impl OfferItem {
-    pub fn to_json(&self) -> Value {
-        json!({ "kind": self.kind, "id": self.id })
-    }
-
     pub fn of(value: &Value) -> Option<Self> {
         Some(Self { kind: value.get("kind")?.as_str()?.to_owned(), id: value.get("id")?.as_str()?.to_owned() })
     }
@@ -66,9 +62,17 @@ pub struct EntitlementRow {
 }
 
 impl EntitlementRow {
+    pub fn subscription_id(&self) -> Option<&str> {
+        self.surfaces.get("subscriptionId").and_then(Value::as_str).filter(|_| self.source == "purchase")
+    }
+
+    pub fn paused(&self) -> Option<&Value> {
+        self.surfaces.get("paused").filter(|p| p.is_object())
+    }
+
     pub fn from_row(row: &Row) -> Self {
         let surfaces = row.value("surfaces");
-        Self {
+        let mut held = Self {
             id: row.string("id"),
             contact_id: row.string("contact_id"),
             offer_id: row.str("offer_id"),
@@ -85,14 +89,29 @@ impl EntitlementRow {
             surfaces: if surfaces.is_object() { surfaces } else { json!({}) },
             version: big(row, "version"),
             created_at: ms_of(row, "created_at"),
+        };
+        if held.subscription_id().is_some() && !paid_through(&held) {
+            held.ends_at = None;
         }
+        held
     }
 }
 
 const COLUMNS: &str = "e.id, e.contact_id, e.offer_id, e.item_kind, e.item_id, e.source, e.source_ref, e.plan_id, e.granted_by, e.starts_at, e.ends_at, e.ended_at, e.ended_reason, e.surfaces, e.version, e.created_at";
 
-pub fn opens_at(e: &EntitlementRow, at_ms: i64) -> bool {
+macro_rules! held_now {
+    () => {
+        "e.ended_at IS NULL AND e.starts_at <= $1::timestamptz AND (e.ends_at IS NULL OR e.ends_at > $1::timestamptz) AND (o.deleted_at IS NULL OR e.ends_at = (e.surfaces ->> 'paidUntil')::timestamptz)"
+    };
+}
+pub(crate) use held_now;
+
+pub fn held_at(e: &EntitlementRow, at_ms: i64) -> bool {
     e.ended_at.is_none() && e.starts_at <= at_ms && e.ends_at.is_none_or(|end| end > at_ms)
+}
+
+pub fn opens_at(e: &EntitlementRow, at_ms: i64) -> bool {
+    held_at(e, at_ms) && e.paused().is_none()
 }
 
 pub fn entitlement_status(e: &EntitlementRow, at_ms: i64) -> String {
@@ -105,6 +124,9 @@ pub fn entitlement_status(e: &EntitlementRow, at_ms: i64) -> String {
     if e.starts_at > at_ms {
         return "scheduled".to_owned();
     }
+    if e.paused().is_some() {
+        return "paused".to_owned();
+    }
     "active".to_owned()
 }
 
@@ -113,20 +135,9 @@ pub async fn entitlement_by_id(db: &Db, place: &Place, id: &str, lock: bool) -> 
     Ok(one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?.map(|r| EntitlementRow::from_row(&r)))
 }
 
-pub enum Target<'a> {
-    Offer(&'a str),
-    Item(&'a str),
-}
-
-pub async fn unended_entitlement(db: &Db, place: &Place, contact_id: &str, target: Target<'_>, lock: bool) -> Result<Option<EntitlementRow>, Error> {
-    let id = match target {
-        Target::Offer(id) | Target::Item(id) => id,
-    };
-    let sql = format!(
-        "SELECT {COLUMNS} FROM membership_entitlements e\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.contact_id = $3 AND coalesce(e.offer_id, e.item_id) = $4 AND e.ended_at IS NULL\n      {}",
-        if lock { "FOR UPDATE" } else { "" }
-    );
-    Ok(one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(id)]).await?.map(|r| EntitlementRow::from_row(&r)))
+pub async fn unended_item(db: &Db, place: &Place, contact_id: &str, item_id: &str) -> Result<Option<EntitlementRow>, Error> {
+    let sql = format!("SELECT {COLUMNS} FROM membership_entitlements e WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.contact_id = $3 AND e.item_id = $4 AND e.ended_at IS NULL");
+    Ok(one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(item_id)]).await?.map(|r| EntitlementRow::from_row(&r)))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -211,12 +222,18 @@ pub async fn insert_entitlement(db: &Db, place: &Place, at_ms: i64, e: NewEntitl
     row.map(|r| EntitlementRow::from_row(&r)).ok_or_else(|| Error::other("a new entitlement came back empty"))
 }
 
-pub async fn end_entitlement(db: &Db, place: &Place, id: &str, at_ms: i64, reason: &str) -> Result<EntitlementRow, Error> {
+pub async fn end_entitlement(db: &Db, place: &Place, id: &str, at_ms: i64, reason: &str) -> Result<Option<EntitlementRow>, Error> {
     let sql = format!(
-        "UPDATE membership_entitlements e SET ended_at = $4, ended_reason = $5, version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 RETURNING {COLUMNS}"
+        "UPDATE membership_entitlements e SET ended_at = $4, ended_reason = $5, version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 AND e.ended_at IS NULL RETURNING {COLUMNS}"
     );
-    let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id), at(at_ms), text(reason)]).await?;
-    row.map(|r| EntitlementRow::from_row(&r)).ok_or_else(|| not_found().into())
+    Ok(one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id), at(at_ms), text(reason)]).await?.map(|r| EntitlementRow::from_row(&r)))
+}
+
+pub async fn reopen_refunded(db: &Db, place: &Place, id: &str) -> Result<Option<EntitlementRow>, Error> {
+    let sql = format!(
+        "UPDATE membership_entitlements e SET ended_at = NULL, ended_reason = NULL, version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 AND e.ended_reason = 'refunded' RETURNING {COLUMNS}"
+    );
+    Ok(one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?.map(|r| EntitlementRow::from_row(&r)))
 }
 
 pub async fn keep_paid_until(db: &Db, place: &Place, id: &str, until: i64) -> Result<EntitlementRow, Error> {
@@ -224,6 +241,31 @@ pub async fn keep_paid_until(db: &Db, place: &Place, id: &str, until: i64) -> Re
         "UPDATE membership_entitlements e SET ends_at = $4, surfaces = e.surfaces || jsonb_build_object('paidUntil', $5::text), version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 RETURNING {COLUMNS}"
     );
     let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id), at(until), text(iso(until))]).await?;
+    row.map(|r| EntitlementRow::from_row(&r)).ok_or_else(|| not_found().into())
+}
+
+pub async fn pay_by(db: &Db, place: &Place, id: &str, subscription_id: &str) -> Result<EntitlementRow, Error> {
+    let sql = format!(
+        "UPDATE membership_entitlements e SET surfaces = e.surfaces || jsonb_build_object('subscriptionId', $4::text), version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 RETURNING {COLUMNS}"
+    );
+    let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id), text(subscription_id)]).await?;
+    row.map(|r| EntitlementRow::from_row(&r)).ok_or_else(|| not_found().into())
+}
+
+pub async fn keep_visit_terms(db: &Db, place: &Place, id: &str, visits: &Value) -> Result<EntitlementRow, Error> {
+    let sql = format!(
+        "UPDATE membership_entitlements e SET surfaces = e.surfaces || jsonb_build_object('visits', $4::jsonb), version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 RETURNING {COLUMNS}"
+    );
+    let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id), Param::json(visits)]).await?;
+    row.map(|r| EntitlementRow::from_row(&r)).ok_or_else(|| not_found().into())
+}
+
+pub async fn pause_entitlement(db: &Db, place: &Place, id: &str, paused: Option<&Value>) -> Result<EntitlementRow, Error> {
+    let sql = format!(
+        "UPDATE membership_entitlements e SET surfaces = (e.surfaces - 'paused') || $4::jsonb, starts_at = e.starts_at, version = e.version + 1\n      WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.id = $3 RETURNING {COLUMNS}"
+    );
+    let set = paused.map_or_else(|| json!({}), |paused| json!({ "paused": paused }));
+    let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id), Param::json(&set)]).await?;
     row.map(|r| EntitlementRow::from_row(&r)).ok_or_else(|| not_found().into())
 }
 
@@ -248,6 +290,8 @@ fn entitlement_state(e: &EntitlementRow) -> Value {
         "endsAt": iso_value(e.ends_at),
         "endedAt": iso_value(e.ended_at),
         "endedReason": e.ended_reason,
+        "subscriptionId": e.subscription_id(),
+        "paused": e.paused(),
     })
 }
 
@@ -285,15 +329,10 @@ impl RecordUndoTarget for EntitlementUndo {
             }
         };
         let reason = if state.is_null() { Some(current.ended_reason.clone().unwrap_or_else(|| "revoked".to_owned())) } else { state.get("endedReason").and_then(Value::as_str).map(str::to_owned) };
-        if ended_at.is_none() {
-            let target = match &current.offer_id {
-                Some(offer) => Target::Offer(offer),
-                None => Target::Item(current.item_id.as_deref().unwrap_or("")),
-            };
-            let other = unended_entitlement(db, place, &current.contact_id, target, false).await?;
-            if other.is_some_and(|o| o.id != id) {
-                return Err(not_found().into());
-            }
+        if let (None, Some(item)) = (&ended_at, &current.item_id)
+            && unended_item(db, place, &current.contact_id, item).await?.is_some_and(|o| o.id != id)
+        {
+            return Err(not_found().into());
         }
         let ends_at = if state.is_null() {
             at_opt(current.ends_at)
@@ -322,6 +361,7 @@ pub fn offer_items(data: &Value) -> Vec<OfferItem> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Opened {
     pub offers: BTreeSet<String>,
+    pub paused: BTreeMap<String, Value>,
     pub items: BTreeMap<String, BTreeSet<String>>,
     pub since: BTreeMap<String, i64>,
 }
@@ -340,7 +380,7 @@ pub async fn opened_for_each(db: &Db, place: &Place, contact_ids: &[String], at_
         return Ok(out);
     }
     let live: Vec<EntitlementRow> =
-        entitlements_of(db, place, &EntitlementFilter { contact_ids: Some(contact_ids.to_vec()), unended_only: true, ..EntitlementFilter::default() }).await?.into_iter().filter(|e| opens_at(e, at_ms)).collect();
+        entitlements_of(db, place, &EntitlementFilter { contact_ids: Some(contact_ids.to_vec()), unended_only: true, ..EntitlementFilter::default() }).await?.into_iter().filter(|e| held_at(e, at_ms)).collect();
     let offer_ids = crate::util::unique(&live.iter().filter_map(|e| e.offer_id.clone()).collect::<Vec<_>>());
     let offers = if offer_ids.is_empty() {
         Vec::new()
@@ -368,6 +408,10 @@ pub async fn opened_for_each(db: &Db, place: &Place, contact_ids: &[String], at_
             if *trashed && !paid_through(e) {
                 continue;
             }
+            if let Some(paused) = e.paused() {
+                opened.paused.insert(offer_id.clone(), paused["until"].clone());
+                continue;
+            }
             opened.offers.insert(offer_id.clone());
             for item in offer_items(data) {
                 add(&item);
@@ -375,6 +419,9 @@ pub async fn opened_for_each(db: &Db, place: &Place, contact_ids: &[String], at_
         } else if let (Some(kind), Some(id)) = (&e.item_kind, &e.item_id) {
             add(&OfferItem { kind: kind.clone(), id: id.clone() });
         }
+    }
+    for opened in out.values_mut() {
+        opened.paused.retain(|offer, _| !opened.offers.contains(offer));
     }
     Ok(out)
 }

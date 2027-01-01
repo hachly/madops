@@ -9,7 +9,7 @@ use madops_base::error::{Error, ErrorCode};
 use madops_base::kit::{UsageWhere, record_usage};
 use madops_base::record::db_of;
 use madops_base::seams::engine::{EnqueueSend, dispatch_prepared, dispatch_ref, dispatch_settlement, enqueue_send};
-use madops_base::shared::phone::is_e164;
+use madops_base::shared::phone::{display_phones, is_e164};
 use madops_base::shared::text_segments::{TEXT_ITEM, text_charge, text_item};
 use madops_base::shared::wallet_refusal::wallet_not_sent;
 use madops_base::tenant::PrincipalKind;
@@ -49,9 +49,11 @@ struct Sender {
 
 const SMS_ESTIMATE: &str = "phone.sms.estimate";
 
-pub const SENDING_NUMBER_READS: [&str; 2] = [SMS_ESTIMATE, "channel-accounts.list"];
+const CONFIRMED_MOBILES: &str = "users.phone-settings.mobiles";
 
-const NO_NUMBER: &str = "No number or sender name of this Sub-account texts this User's phone; buy or connect one that does.";
+pub const TEXTING_READS: [&str; 3] = [SMS_ESTIMATE, "channel-accounts.list", CONFIRMED_MOBILES];
+
+const NO_NUMBER: &str = "No number or sender name of this Sub-account texts their phone; buy or connect one that does.";
 
 fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     value.and_then(|v| v.get(key))
@@ -101,8 +103,24 @@ async fn sender_for(ctx: &Ctx, to: &str) -> Result<Option<Sender>, Error> {
     }
 }
 
+async fn mobiles_of(ctx: &Ctx, user_ids: &[String]) -> Result<HashMap<String, String>, Error> {
+    let mut out = crate::people::phones_of(db_of(ctx)?, user_ids).await?;
+    let missing: Vec<&String> = user_ids.iter().filter(|id| !out.contains_key(*id)).collect();
+    if missing.is_empty() {
+        return Ok(out);
+    }
+    if let Ok(found) = ctx.tools().call(CONFIRMED_MOBILES, json!({ "userIds": missing })).await?.into_result() {
+        for one in found.get("mobiles").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(Value::String(user_id)), Some(Value::String(mobile))) = (one.get("userId"), one.get("mobile")) {
+                out.insert(user_id.clone(), mobile.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn text_of(title: &str, body: &str) -> String {
-    [js_trim(title), js_trim(body)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join("\n")
+    [js_trim(title), js_trim(body)].into_iter().filter(|part| !part.is_empty()).map(display_phones).collect::<Vec<String>>().join("\n")
 }
 
 pub struct TextSend {
@@ -115,16 +133,16 @@ pub async fn text_users(ctx: &Ctx, sends: &[TextSend], title: &str, body: &str) 
     let mut out = HashMap::new();
     let wanted: Vec<&TextSend> = sends.iter().filter(|s| s.wants).collect();
     for s in sends.iter().filter(|s| !s.wants) {
-        out.insert(s.user_id.clone(), TextOutcome { status: "off", detail: Some("This User turned texts off for this kind of Notification.".into()) });
+        out.insert(s.user_id.clone(), TextOutcome { status: "off", detail: Some("They turned texts off for this kind of Notification.".into()) });
     }
     if wanted.is_empty() {
         return Ok(out);
     }
     let ids: Vec<String> = wanted.iter().map(|s| s.user_id.clone()).collect();
-    let phones = crate::people::phones_of(db_of(ctx)?, &ids).await?;
+    let phones = mobiles_of(ctx, &ids).await?;
     let with_phone: Vec<&&TextSend> = wanted.iter().filter(|s| phones.contains_key(&s.user_id)).collect();
     for s in wanted.iter().filter(|s| !phones.contains_key(&s.user_id)) {
-        out.insert(s.user_id.clone(), TextOutcome { status: "no-phone", detail: Some("This User has no phone in their profile to text.".into()) });
+        out.insert(s.user_id.clone(), TextOutcome { status: "no-phone", detail: Some("No phone in their profile and no mobile they confirmed.".into()) });
     }
     if with_phone.is_empty() {
         return Ok(out);

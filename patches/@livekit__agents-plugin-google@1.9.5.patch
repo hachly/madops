@@ -1,8 +1,57 @@
+diff --git a/dist/llm.cjs b/dist/llm.cjs
+index ca6d3e7a829be5d5437753129dc144000e262cd8..88eaf2c5d6231bc9bca6a0aeb6d685b0b449499c 100644
+--- a/dist/llm.cjs
++++ b/dist/llm.cjs
+@@ -618,7 +618,7 @@ class LLMStream extends import_agents.llm.LLMStream {
+           "gemini llm: long decode did not finish within its request limit, returning the answer truncated"
+         );
+       }
+-      if (!responseGenerated) {
++      if (!responseGenerated && this.chatCtx.items.at(-1)?.name !== "end_call") {
+         throw new import_agents.APIStatusError({
+           message: "Google LLM: no response generated",
+           options: { retryable, requestId }
+diff --git a/dist/llm.js b/dist/llm.js
+index 0e276ca9ffb986c1c23abfd8f05c7b7cac6e0bb2..488d04678e954d4bd5b67f492c020fde0dd6653d 100644
+--- a/dist/llm.js
++++ b/dist/llm.js
+@@ -601,7 +601,7 @@ class LLMStream extends llm.LLMStream {
+           "gemini llm: long decode did not finish within its request limit, returning the answer truncated"
+         );
+       }
+-      if (!responseGenerated) {
++      if (!responseGenerated && this.chatCtx.items.at(-1)?.name !== "end_call") {
+         throw new APIStatusError({
+           message: "Google LLM: no response generated",
+           options: { retryable, requestId }
 diff --git a/dist/realtime/realtime_api.cjs b/dist/realtime/realtime_api.cjs
-index 5b6b1817708e8bc8726f4f66eaee8df1474d18ea..7d7b7b72fb148baabdecb08546888ed6090c0ac6 100644
+index 5b6b1817708e8bc8726f4f66eaee8df1474d18ea..bfc47fce1c28cbaa172847d83c4768c2d5afb953 100644
 --- a/dist/realtime/realtime_api.cjs
 +++ b/dist/realtime/realtime_api.cjs
-@@ -320,11 +320,11 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+@@ -55,9 +55,8 @@ const KNOWN_GEMINI_API_MODELS = /* @__PURE__ */ new Set([
+   "gemini-3.1-flash-live-preview",
+   "gemini-2.5-flash-native-audio-preview-12-2025"
+ ]);
+-const MODELS_WITHOUT_REPLY_PLACEHOLDER = ["3.1", "3.8"];
+ function needsReplyPlaceholder(model) {
+-  return !MODELS_WITHOUT_REPLY_PLACEHOLDER.some((tag) => model.includes(tag));
++  return model.includes("2.5");
+ }
+ function replyTurns(model, instructions) {
+   const placeholder = needsReplyPlaceholder(model);
+@@ -252,8 +251,11 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+   hasReceivedAudioInput = false;
+   pendingInterruptText = false;
+   earlyCompletionPending = false;
++  modelInProgress = false;
+   pendingToolCallIds = /* @__PURE__ */ new Set();
+   syntheticCallIds = /* @__PURE__ */ new Set();
++  answeredCallIds = /* @__PURE__ */ new Set();
++  toolReplyDue = false;
+   toolCallStatuses = /* @__PURE__ */ new Map();
+   toolResponseCallIds = /* @__PURE__ */ new WeakMap();
+   generationPendingTurnComplete;
+@@ -320,11 +322,11 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
      return this.options.toolBehavior === types.Behavior.NON_BLOCKING;
    }
    shouldBlockRealtimeInputForPendingTools() {
@@ -16,7 +65,20 @@ index 5b6b1817708e8bc8726f4f66eaee8df1474d18ea..7d7b7b72fb148baabdecb08546888ed6
      for (const item of ctx.items) {
        if (item.type === "function_call_output") {
          const response = {
-@@ -429,7 +429,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+@@ -349,6 +351,12 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+     }
+     return toolResponses.length > 0 ? { functionResponses: toolResponses } : void 0;
+   }
++  answerTool(output) {
++    if (!this.activeSession || !this.pendingToolCallIds.has(output.callId)) return;
++    this.answeredCallIds.add(output.callId);
++    this.toolReplyDue = true;
++    this.sendClientEvent({ type: "tool_response", value: this.getToolResultsForRealtime({ items: [output] }, this.options.vertexai) });
++  }
+   updateOptions(options) {
+     let shouldRestart = false;
+     if (options.voice !== void 0 && this.options.voice !== options.voice) {
+@@ -429,7 +437,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
        }
      }
      if (appendCtx.items.length > 0) {
@@ -25,17 +87,129 @@ index 5b6b1817708e8bc8726f4f66eaee8df1474d18ea..7d7b7b72fb148baabdecb08546888ed6
        const silenced = appendCtx.items.filter(
          (item) => item.type === "function_call_output" && !item.replyRequired
        ).map((item) => item.name);
-@@ -1211,7 +1211,8 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+@@ -442,7 +450,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+       const [turns] = await appendCtx.copy({
+         excludeFunctionCall: true
+       }).toProviderFormat("google", false);
+-      const toolResults = this.getToolResultsForRealtime(appendCtx, this.options.vertexai);
++      const toolResults = this.getToolResultsForRealtime({ items: appendCtx.items.filter((item) => !this.answeredCallIds.has(item.callId)) }, this.options.vertexai);
+       if (turns.length > 0) {
+         const shouldSendRealtimeText = this.pendingInterruptText;
+         if (shouldSendRealtimeText) {
+@@ -482,7 +490,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+       return;
+     }
+     this._tools = tools;
+-    this.markRestartNeeded();
++    if (this._connecting) this.markRestartNeeded();
+   }
+   get chatCtx() {
+     return this._chatCtx.copy();
+@@ -645,6 +653,8 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+   }
+   async #mainTask() {
+     const maxRetries = this.options.connOptions.maxRetry;
++    await new Promise((resolve) => setTimeout(resolve, 0));
++    this._connecting = true;
+     while (!this.#closed) {
+       await this.closeActiveSession();
+       this.sessionShouldClose.clear();
+@@ -658,6 +668,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+           callbacks: {
+             onopen: () => sessionOpened.set(),
+             onmessage: (message) => {
++              if (message.goAway) connected.leaving = true;
+               if (connected.session) {
+                 this.onReceiveMessage(connected.session, message);
+               }
+@@ -671,7 +682,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+               }
+             },
+             onclose: (event) => {
+-              if (event.code !== WS_CLOSE_NORMAL) {
++              if (event.code !== WS_CLOSE_NORMAL && !connected.leaving) {
+                 const isTruncated = event.reason && event.reason.length >= 120;
+                 const truncationNote = isTruncated ? " (message may be truncated - check model name and API permissions)" : "";
+                 const errorMsg = event.reason || `WebSocket closed with code ${event.code}`;
+@@ -1129,9 +1140,10 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+       generationEvent.userInitiated = true;
+       this.pendingGenerationFut.resolve(generationEvent);
+       this.pendingGenerationFut = void 0;
+-    } else {
++    } else if (!this.modelInProgress && this.pendingToolCallIds.size === 0 && !this.toolReplyDue) {
+       this.handleInputSpeechStarted();
+     }
++    if (this.pendingToolCallIds.size === 0) this.toolReplyDue = false;
+     this.emit("generation_created", generationEvent);
+   }
+   handleInputSpeechStarted() {
+@@ -1164,6 +1176,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+           if (!gen._firstTokenTimestamp) {
+             gen._firstTokenTimestamp = Date.now();
+           }
++          gen._turnOpen = true;
+           try {
+             if (!part.inlineData.data) {
+               throw new Error("frameData is not bytes");
+@@ -1211,6 +1224,10 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
      if (serverContent.interrupted && !this.pendingGenerationFut) {
        this.handleInputSpeechStarted();
      }
--    if (serverContent.turnComplete && !this.earlyCompletionPending) {
-+    const stillWorking = serverContent.turnComplete && this.isNonBlockingToolBehavior() && serverContent.interactionStatus === "IN_PROGRESS";
-+    if (serverContent.turnComplete && !this.earlyCompletionPending && !stillWorking) {
++    if (serverContent.turnComplete) {
++      this.modelInProgress = serverContent.interactionStatus === "IN_PROGRESS";
++      gen._turnOpen = false;
++    }
+     if (serverContent.turnComplete && !this.earlyCompletionPending) {
        if (this.generationPendingTurnComplete) {
          this.markCurrentGenerationDone(false, this.generationPendingTurnComplete);
-         this.generationPendingTurnComplete = void 0;
-@@ -1406,10 +1407,15 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+@@ -1238,6 +1255,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+         this.#logger.warn("received function call without name, skipping");
+         continue;
+       }
++      fc.name = fc.name.replace(/^thinker:/, "");
+       const callId = fc.id || (0, import_agents.shortuuid)("fnc-call-");
+       this.pendingToolCallIds.add(callId);
+       if (!fc.id) {
+@@ -1249,29 +1267,6 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+         willContinueSent: false,
+         createdAt: Date.now()
+       });
+-      if (this.isNonBlockingToolBehavior()) {
+-        const continuingResponse = {
+-          id: fc.id || void 0,
+-          name: fc.name,
+-          response: {},
+-          willContinue: true
+-        };
+-        if (!this.options.vertexai && this.options.toolResponseScheduling !== void 0) {
+-          continuingResponse.scheduling = this.options.toolResponseScheduling;
+-        }
+-        this.sendClientEvent({
+-          type: "tool_response",
+-          value: {
+-            functionResponses: [continuingResponse]
+-          }
+-        });
+-        const status = this.toolCallStatuses.get(callId);
+-        if (status) {
+-          status.status = "continuing";
+-          status.willContinueSent = true;
+-          this.toolCallStatuses.set(callId, status);
+-        }
+-      }
+       gen.functionChannel.write(
+         import_agents.llm.FunctionCall.create({
+           callId,
+@@ -1280,7 +1275,7 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
+         })
+       );
+     }
+-    this.markCurrentGenerationDone();
++    if (!gen._turnOpen) this.markCurrentGenerationDone();
+   }
+   handleToolCallCancellation(cancellation) {
+     this.#logger.warn(
+@@ -1406,10 +1401,15 @@ class RealtimeSession extends import_agents.llm.RealtimeSession {
      if (this.earlyCompletionPending) {
        return false;
      }
@@ -52,10 +226,33 @@ index 5b6b1817708e8bc8726f4f66eaee8df1474d18ea..7d7b7b72fb148baabdecb08546888ed6
    }
  }
 diff --git a/dist/realtime/realtime_api.js b/dist/realtime/realtime_api.js
-index e04ff3671324c6375890c41065f8b33cea8b5272..d58823bd30b191cfb654c3dd708589558e17cf7d 100644
+index e04ff3671324c6375890c41065f8b33cea8b5272..6a9f5b5b36194ad22fee742d8ec2dd9490d0f9ce 100644
 --- a/dist/realtime/realtime_api.js
 +++ b/dist/realtime/realtime_api.js
-@@ -303,11 +303,11 @@ class RealtimeSession extends llm.RealtimeSession {
+@@ -38,9 +38,8 @@ const KNOWN_GEMINI_API_MODELS = /* @__PURE__ */ new Set([
+   "gemini-3.1-flash-live-preview",
+   "gemini-2.5-flash-native-audio-preview-12-2025"
+ ]);
+-const MODELS_WITHOUT_REPLY_PLACEHOLDER = ["3.1", "3.8"];
+ function needsReplyPlaceholder(model) {
+-  return !MODELS_WITHOUT_REPLY_PLACEHOLDER.some((tag) => model.includes(tag));
++  return model.includes("2.5");
+ }
+ function replyTurns(model, instructions) {
+   const placeholder = needsReplyPlaceholder(model);
+@@ -235,8 +234,11 @@ class RealtimeSession extends llm.RealtimeSession {
+   hasReceivedAudioInput = false;
+   pendingInterruptText = false;
+   earlyCompletionPending = false;
++  modelInProgress = false;
+   pendingToolCallIds = /* @__PURE__ */ new Set();
+   syntheticCallIds = /* @__PURE__ */ new Set();
++  answeredCallIds = /* @__PURE__ */ new Set();
++  toolReplyDue = false;
+   toolCallStatuses = /* @__PURE__ */ new Map();
+   toolResponseCallIds = /* @__PURE__ */ new WeakMap();
+   generationPendingTurnComplete;
+@@ -303,11 +305,11 @@ class RealtimeSession extends llm.RealtimeSession {
      return this.options.toolBehavior === types.Behavior.NON_BLOCKING;
    }
    shouldBlockRealtimeInputForPendingTools() {
@@ -69,7 +266,20 @@ index e04ff3671324c6375890c41065f8b33cea8b5272..d58823bd30b191cfb654c3dd70858955
      for (const item of ctx.items) {
        if (item.type === "function_call_output") {
          const response = {
-@@ -412,7 +412,7 @@ class RealtimeSession extends llm.RealtimeSession {
+@@ -332,6 +334,12 @@ class RealtimeSession extends llm.RealtimeSession {
+     }
+     return toolResponses.length > 0 ? { functionResponses: toolResponses } : void 0;
+   }
++  answerTool(output) {
++    if (!this.activeSession || !this.pendingToolCallIds.has(output.callId)) return;
++    this.answeredCallIds.add(output.callId);
++    this.toolReplyDue = true;
++    this.sendClientEvent({ type: "tool_response", value: this.getToolResultsForRealtime({ items: [output] }, this.options.vertexai) });
++  }
+   updateOptions(options) {
+     let shouldRestart = false;
+     if (options.voice !== void 0 && this.options.voice !== options.voice) {
+@@ -412,7 +420,7 @@ class RealtimeSession extends llm.RealtimeSession {
        }
      }
      if (appendCtx.items.length > 0) {
@@ -78,17 +288,129 @@ index e04ff3671324c6375890c41065f8b33cea8b5272..d58823bd30b191cfb654c3dd70858955
        const silenced = appendCtx.items.filter(
          (item) => item.type === "function_call_output" && !item.replyRequired
        ).map((item) => item.name);
-@@ -1194,7 +1194,8 @@ class RealtimeSession extends llm.RealtimeSession {
+@@ -425,7 +433,7 @@ class RealtimeSession extends llm.RealtimeSession {
+       const [turns] = await appendCtx.copy({
+         excludeFunctionCall: true
+       }).toProviderFormat("google", false);
+-      const toolResults = this.getToolResultsForRealtime(appendCtx, this.options.vertexai);
++      const toolResults = this.getToolResultsForRealtime({ items: appendCtx.items.filter((item) => !this.answeredCallIds.has(item.callId)) }, this.options.vertexai);
+       if (turns.length > 0) {
+         const shouldSendRealtimeText = this.pendingInterruptText;
+         if (shouldSendRealtimeText) {
+@@ -465,7 +473,7 @@ class RealtimeSession extends llm.RealtimeSession {
+       return;
+     }
+     this._tools = tools;
+-    this.markRestartNeeded();
++    if (this._connecting) this.markRestartNeeded();
+   }
+   get chatCtx() {
+     return this._chatCtx.copy();
+@@ -628,6 +636,8 @@ class RealtimeSession extends llm.RealtimeSession {
+   }
+   async #mainTask() {
+     const maxRetries = this.options.connOptions.maxRetry;
++    await new Promise((resolve) => setTimeout(resolve, 0));
++    this._connecting = true;
+     while (!this.#closed) {
+       await this.closeActiveSession();
+       this.sessionShouldClose.clear();
+@@ -641,6 +651,7 @@ class RealtimeSession extends llm.RealtimeSession {
+           callbacks: {
+             onopen: () => sessionOpened.set(),
+             onmessage: (message) => {
++              if (message.goAway) connected.leaving = true;
+               if (connected.session) {
+                 this.onReceiveMessage(connected.session, message);
+               }
+@@ -654,7 +665,7 @@ class RealtimeSession extends llm.RealtimeSession {
+               }
+             },
+             onclose: (event) => {
+-              if (event.code !== WS_CLOSE_NORMAL) {
++              if (event.code !== WS_CLOSE_NORMAL && !connected.leaving) {
+                 const isTruncated = event.reason && event.reason.length >= 120;
+                 const truncationNote = isTruncated ? " (message may be truncated - check model name and API permissions)" : "";
+                 const errorMsg = event.reason || `WebSocket closed with code ${event.code}`;
+@@ -1112,9 +1123,10 @@ class RealtimeSession extends llm.RealtimeSession {
+       generationEvent.userInitiated = true;
+       this.pendingGenerationFut.resolve(generationEvent);
+       this.pendingGenerationFut = void 0;
+-    } else {
++    } else if (!this.modelInProgress && this.pendingToolCallIds.size === 0 && !this.toolReplyDue) {
+       this.handleInputSpeechStarted();
+     }
++    if (this.pendingToolCallIds.size === 0) this.toolReplyDue = false;
+     this.emit("generation_created", generationEvent);
+   }
+   handleInputSpeechStarted() {
+@@ -1147,6 +1159,7 @@ class RealtimeSession extends llm.RealtimeSession {
+           if (!gen._firstTokenTimestamp) {
+             gen._firstTokenTimestamp = Date.now();
+           }
++          gen._turnOpen = true;
+           try {
+             if (!part.inlineData.data) {
+               throw new Error("frameData is not bytes");
+@@ -1194,6 +1207,10 @@ class RealtimeSession extends llm.RealtimeSession {
      if (serverContent.interrupted && !this.pendingGenerationFut) {
        this.handleInputSpeechStarted();
      }
--    if (serverContent.turnComplete && !this.earlyCompletionPending) {
-+    const stillWorking = serverContent.turnComplete && this.isNonBlockingToolBehavior() && serverContent.interactionStatus === "IN_PROGRESS";
-+    if (serverContent.turnComplete && !this.earlyCompletionPending && !stillWorking) {
++    if (serverContent.turnComplete) {
++      this.modelInProgress = serverContent.interactionStatus === "IN_PROGRESS";
++      gen._turnOpen = false;
++    }
+     if (serverContent.turnComplete && !this.earlyCompletionPending) {
        if (this.generationPendingTurnComplete) {
          this.markCurrentGenerationDone(false, this.generationPendingTurnComplete);
-         this.generationPendingTurnComplete = void 0;
-@@ -1389,10 +1390,15 @@ class RealtimeSession extends llm.RealtimeSession {
+@@ -1221,6 +1238,7 @@ class RealtimeSession extends llm.RealtimeSession {
+         this.#logger.warn("received function call without name, skipping");
+         continue;
+       }
++      fc.name = fc.name.replace(/^thinker:/, "");
+       const callId = fc.id || shortuuid("fnc-call-");
+       this.pendingToolCallIds.add(callId);
+       if (!fc.id) {
+@@ -1232,29 +1250,6 @@ class RealtimeSession extends llm.RealtimeSession {
+         willContinueSent: false,
+         createdAt: Date.now()
+       });
+-      if (this.isNonBlockingToolBehavior()) {
+-        const continuingResponse = {
+-          id: fc.id || void 0,
+-          name: fc.name,
+-          response: {},
+-          willContinue: true
+-        };
+-        if (!this.options.vertexai && this.options.toolResponseScheduling !== void 0) {
+-          continuingResponse.scheduling = this.options.toolResponseScheduling;
+-        }
+-        this.sendClientEvent({
+-          type: "tool_response",
+-          value: {
+-            functionResponses: [continuingResponse]
+-          }
+-        });
+-        const status = this.toolCallStatuses.get(callId);
+-        if (status) {
+-          status.status = "continuing";
+-          status.willContinueSent = true;
+-          this.toolCallStatuses.set(callId, status);
+-        }
+-      }
+       gen.functionChannel.write(
+         llm.FunctionCall.create({
+           callId,
+@@ -1263,7 +1258,7 @@ class RealtimeSession extends llm.RealtimeSession {
+         })
+       );
+     }
+-    this.markCurrentGenerationDone();
++    if (!gen._turnOpen) this.markCurrentGenerationDone();
+   }
+   handleToolCallCancellation(cancellation) {
+     this.#logger.warn(
+@@ -1389,10 +1384,15 @@ class RealtimeSession extends llm.RealtimeSession {
      if (this.earlyCompletionPending) {
        return false;
      }

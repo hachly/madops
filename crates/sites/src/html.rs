@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use madops_base::shared::html_text::{HtmlElement, HtmlNode, parse_html, parse_xml};
 use madops_base::shared::js;
 use regex::Regex;
+use serde_json::Value;
 
 pub enum Event<'a> {
     Open(&'a HtmlElement),
@@ -235,4 +236,15 @@ pub fn events(nodes: &[HtmlNode]) -> impl Iterator<Item = Event<'_>> {
             }
         }
     })
+}
+
+pub fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub(crate) fn trimmed(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => js::trim(s).to_owned(),
+        _ => String::new(),
+    }
 }

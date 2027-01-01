@@ -3,11 +3,15 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useApi } from '../../api/api-context.tsx';
-import { ToolCallError, type FieldProblem } from '../../api/tools.ts';
+import { useApi, useToolQuery } from '../../api/api-context.tsx';
+import { ToolCallError, type FieldProblem, errorOf } from '../../api/tools.ts';
+import { itemsOf, leadsTo, rebase, same, SETTINGS, type Item, type Landed } from './rebase.ts';
 import type { Definition, Step, Trigger, Workflow } from './types.ts';
+import { undoneWords } from '../../shared/act.tsx';
+import { useToast } from '../../shell/toasts.tsx';
+import { useApp } from '../../app-context.tsx';
 
-export type SaveState = 'saved' | 'saving' | 'held' | 'refused' | 'offline';
+export type SaveState = 'saved' | 'saving' | 'held' | 'clash' | 'refused' | 'offline';
 
 export type Check = (item: Readonly<Record<string, unknown>>, part: 'step' | 'trigger') => FieldProblem[] | null;
 
@@ -25,8 +29,6 @@ interface Patch {
   settings?: Definition['settings'];
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-
 export function diff(saved: Definition, local: Definition): Patch | null {
   const patch: Patch = {};
   const savedSteps = new Map(saved.steps.map((s) => [s.id, s]));
@@ -39,11 +41,10 @@ export function diff(saved: Definition, local: Definition): Patch | null {
   if (removeSteps.length) patch.removeSteps = removeSteps;
   if (triggers.length) patch.triggers = triggers;
   if (removeTriggers.length) patch.removeTriggers = removeTriggers;
-  if (!same(saved.settings, local.settings)) patch.settings = local.settings;
+  const settings = Object.entries(local.settings).filter(([key, value]) => !same(saved.settings[key], value));
+  if (settings.length) patch.settings = Object.fromEntries(settings);
   return Object.keys(patch).length ? patch : null;
 }
-
-type Item = { id: string } & Record<string, unknown>;
 
 function renamedOnly(as: string, now: string, problems: readonly FieldProblem[]): boolean {
   if (problems.some((p) => p.path === '' || p.path === 'name' || p.path.startsWith('name.'))) return false;
@@ -55,16 +56,9 @@ function renamedOnly(as: string, now: string, problems: readonly FieldProblem[])
   return same(unnamed(as), unnamed(now));
 }
 
-function leadsTo(item: Item): string[] {
-  const out: unknown[] = [item['next'], item['target'], item['start']];
-  const branches = item['branches'];
-  if (Array.isArray(branches)) for (const branch of branches as unknown[]) if (typeof branch === 'object' && branch !== null) out.push((branch as Record<string, unknown>)['next']);
-  return out.filter((id): id is string => typeof id === 'string');
-}
-
-function sendable(patch: Patch | null, held: ReadonlySet<string>, saved: Definition): { patch: Patch | null; waiting: Set<string> } {
+function sendable(patch: Patch | null, held: ReadonlySet<string>, saved: Definition): Patch | null {
   const waiting = new Set(held);
-  if (!patch) return { patch: null, waiting };
+  if (!patch) return null;
   const known = new Set([...saved.steps, ...saved.triggers].map((item) => item.id));
   const items: Item[] = [...(patch.steps ?? []), ...(patch.triggers ?? [])];
   for (let grew = true; grew; ) {
@@ -82,19 +76,8 @@ function sendable(patch: Patch | null, held: ReadonlySet<string>, saved: Definit
   if (patch.removeSteps) out.removeSteps = patch.removeSteps;
   if (triggers.length) out.triggers = triggers;
   if (patch.removeTriggers) out.removeTriggers = patch.removeTriggers;
-  if (patch.settings) out.settings = patch.settings;
-  return { patch: Object.keys(out).length ? out : null, waiting };
-}
-
-function withWaiting(saved: Definition, local: Definition, waiting: ReadonlySet<string>): Definition {
-  if (waiting.size === 0) return saved;
-  const merge = <T extends { id: string }>(savedItems: T[], localItems: T[]): T[] => {
-    const mine = new Map(localItems.filter((item) => waiting.has(item.id)).map((item) => [item.id, item]));
-    const out = savedItems.map((item) => mine.get(item.id) ?? item);
-    for (const item of mine.values()) if (!savedItems.some((s) => s.id === item.id)) out.push(item);
-    return out;
-  };
-  return { ...saved, steps: merge(saved.steps, local.steps), triggers: merge(saved.triggers, local.triggers) };
+  if (patch.settings && !waiting.has(SETTINGS)) out.settings = patch.settings;
+  return Object.keys(out).length ? out : null;
 }
 
 function namedIn(error: ToolCallError, patch: Patch): { items: Map<string, FieldProblem[]>; rest: FieldProblem[] } {
@@ -116,8 +99,12 @@ export interface Draft {
   state: SaveState;
   error: ToolCallError | null;
   held: ReadonlyMap<string, Held>;
+  clash: readonly string[] | null;
+  settle: (keep: 'mine' | 'theirs') => void;
+  adopted: ReadonlyMap<string, number>;
   edit: (change: (def: Definition) => Definition, options?: { soon?: boolean }) => void;
   flush: () => void;
+  finish: () => Promise<{ clash: boolean; held: string[]; unsent: boolean }>;
   retry: () => void;
   rename: (input: { name?: string; type?: string }) => Promise<void>;
   replace: (workflow: Workflow, drop?: boolean) => void;
@@ -128,6 +115,7 @@ export interface Draft {
   canRedo: boolean;
   redo: () => Promise<void>;
   remember: (entryId: string) => void;
+  forget: () => void;
   unsaved: () => boolean;
 }
 
@@ -141,7 +129,12 @@ export function useDraft(initial: Workflow): Draft {
   const [definition, setDefinition] = useState(initial.draft);
   const [state, setState] = useState<SaveState>('saved');
   const [error, setError] = useState<ToolCallError | null>(null);
+  const { t } = useApp();
+  const toast = useToast();
   const [held, setHeld] = useState<ReadonlyMap<string, Held>>(new Map());
+  const [clash, setClash] = useState<readonly string[] | null>(null);
+  const [adopted, setAdopted] = useState<ReadonlyMap<string, number>>(new Map());
+  const latest = useToolQuery('workflows.get', { id: initial.id }).data;
   const [entries, setEntries] = useState<SavedEdit[]>([]);
   const [redos, setRedos] = useState<SavedEdit[]>([]);
   const renames = useRef(0);
@@ -152,10 +145,14 @@ export function useDraft(initial: Workflow): Draft {
   const unread = useRef(new Set<string>());
   const renaming = useRef<{ input: { name?: string; type?: string }; refusal: ToolCallError } | null>(null);
   const saved = useRef(initial);
+  const base = useRef(initial);
   const local = useRef(initial.draft);
+  const clashes = useRef<ReadonlySet<string>>(new Set());
+  const tangled = useRef(false);
+  const followed = useRef<Workflow | undefined>(undefined);
   const edits = useRef(0);
-  const busy = useRef(0);
-  const lastSent = useRef(-1);
+  const sending = useRef<Promise<void> | null>(null);
+  const unanswered = useRef<{ patch: Patch; items: Landed; edits: number } | null>(null);
   const timer = useRef<number | null>(null);
 
   const apply = useCallback((next: Workflow) => {
@@ -165,9 +162,15 @@ export function useDraft(initial: Workflow): Draft {
     api.cache.invalidate('workflows.list', 'workflows.validate', 'workflows.versions.list');
   }, [api.cache]);
 
+  const undoFrom = useRef(0);
+  const forget = useCallback(() => {
+    undoFrom.current = saved.current.revision;
+    setEntries([]);
+    setRedos([]);
+  }, []);
   const remember = useCallback((id: string, revision = saved.current.revision, sent = ++order.current) => {
+    if (revision < undoFrom.current) return;
     setEntries((list) => {
-      // The draft change creates its revision before any renames at the same revision.
       const at = list.findLastIndex((e) => e.revision < revision || (e.revision === revision && e.order <= sent)) + 1;
       return list.toSpliced(at, 0, { id, revision, order: sent }).slice(-50);
     });
@@ -175,13 +178,31 @@ export function useDraft(initial: Workflow): Draft {
   }, []);
 
   const showHolds = useCallback(() => setHeld(new Map([...holds.current].map(([id, hold]) => [id, hold.held]))), []);
+  const showClashes = useCallback((now: ReadonlySet<string>, all = false) => {
+    clashes.current = now;
+    tangled.current = all;
+    setClash(all ? [] : now.size > 0 ? [...now] : null);
+  }, []);
   const settled = useCallback((): SaveState => {
     const failed = renaming.current?.refusal;
     if (failed) return failed.code === 'network' ? 'offline' : 'refused';
-    return renames.current || unread.current.size ? 'saving' : holds.current.size ? 'held' : 'saved';
+    if (tangled.current || clashes.current.size > 0) return 'clash';
+    return sending.current || renames.current || unread.current.size ? 'saving' : holds.current.size ? 'held' : 'saved';
   }, []);
 
-  const save = useCallback(async () => {
+  const catchUp = useCallback((to: Workflow, landed: Landed = new Map()) => {
+    if (unanswered.current || tangled.current || to.revision < base.current.revision || (to === base.current && landed.size === 0)) return;
+    const next = rebase(base.current.draft, to.draft, local.current, landed);
+    if (next === null) return showClashes(clashes.current, true);
+    base.current = to;
+    local.current = next.definition;
+    setDefinition(next.definition);
+    const [mine, theirs] = [itemsOf(next.definition), itemsOf(to.draft)];
+    showClashes(new Set([...clashes.current, ...next.clashes].filter((id) => !same(mine.get(id), theirs.get(id)))));
+    if (next.taken.size > 0) setAdopted((counts) => new Map([...counts, ...[...next.taken].map((id) => [id, (counts.get(id) ?? 0) + 1] as const)]));
+  }, [showClashes]);
+
+  const compose = useCallback((): Patch | null => {
     const now = new Map([...local.current.steps, ...local.current.triggers].map((item) => [item.id, JSON.stringify(item)]));
     let letGo = false;
     for (const [id, hold] of holds.current) {
@@ -193,8 +214,8 @@ export function useDraft(initial: Workflow): Draft {
         letGo = true;
       }
     }
-    const changed = diff(saved.current.draft, local.current);
-    const known = new Set([...saved.current.draft.steps, ...saved.current.draft.triggers].map((item) => item.id));
+    const changed = diff(base.current.draft, local.current);
+    const known = new Set([...base.current.draft.steps, ...base.current.draft.triggers].map((item) => item.id));
     unread.current = new Set();
     const judge = check.current;
     if (changed && judge) {
@@ -209,61 +230,92 @@ export function useDraft(initial: Workflow): Draft {
         }
       }
     }
-    const { patch, waiting } = sendable(changed, new Set([...holds.current.keys(), ...unread.current]), saved.current.draft);
-    if (!patch) {
-      if (letGo) showHolds();
-      if (busy.current === 0) setState(settled());
-      return;
-    }
-    if (busy.current > 0 && lastSent.current === edits.current) return;
-    const first = busy.current === 0;
-    busy.current++;
-    setState('saving');
-    const sent = edits.current;
-    lastSent.current = sent;
-    let newest: boolean;
-    try {
-      const { data, entryId } = await api.change('workflows.update', { id: saved.current.id, ...(first ? { basedOn: saved.current.revision } : {}), patch });
-      newest = data.revision >= saved.current.revision;
-      if (data.revision > saved.current.revision) apply(data);
-      if (entryId) remember(entryId, data.revision, 0);
-      setError(renaming.current?.refusal ?? null);
-      showHolds();
-    } catch (caught) {
-      const refusal = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
-      busy.current--;
-      const named = refusal.code === 'invalid_input' ? namedIn(refusal, patch) : null;
-      if (named && named.items.size > 0 && named.rest.length === 0) {
-        const known = new Set([...saved.current.draft.steps, ...saved.current.draft.triggers].map((item) => item.id));
-        for (const item of [...(patch.steps ?? []), ...(patch.triggers ?? [])]) {
-          const problems = named.items.get(item.id);
-          if (problems) holds.current.set(item.id, { as: JSON.stringify(item), held: { fresh: !known.has(item.id), problems, sent: item } });
-        }
-        showHolds();
-        setError(renaming.current?.refusal ?? null);
-        if (busy.current === 0) void save();
-        return;
-      }
-      showHolds();
-      setError(refusal);
-      setState(refusal.code === 'network' ? 'offline' : 'refused');
-      return;
-    }
-    busy.current--;
-    if (busy.current > 0) return;
-    if (edits.current === sent && newest) {
-      local.current = withWaiting(saved.current.draft, local.current, waiting);
-      setDefinition(local.current);
-      if ([...waiting].some((id) => !holds.current.has(id) && !unread.current.has(id))) void save();
-      else setState(settled());
-    } else void save();
-  }, [api, apply, showHolds, remember, settled]);
+    const patch = sendable(changed, new Set([...holds.current.keys(), ...unread.current, ...clashes.current]), base.current.draft);
+    if (!patch && letGo) showHolds();
+    return patch;
+  }, [showHolds]);
 
+  const latestSave = useRef<() => void>(() => undefined);
+  const save = useCallback(() => {
+    if (sending.current) return;
+    if (!unanswered.current) {
+      const patch = tangled.current ? null : compose();
+      if (!patch) return setState(settled());
+      const items = itemsOf(local.current);
+      const ids = [...(patch.steps ?? []), ...(patch.triggers ?? [])].map((item) => item.id).concat(patch.removeSteps ?? [], patch.removeTriggers ?? [], patch.settings ? [SETTINGS] : []);
+      unanswered.current = { patch, items: new Map(ids.map((id) => [id, JSON.stringify(items.get(id))])), edits: edits.current };
+    }
+    const { patch, edits: upTo } = unanswered.current;
+    const send = async () => {
+      try {
+        const { data, entryId } = await api.change('workflows.update', { id: base.current.id, basedOn: base.current.revision, patch });
+        const landed = unanswered.current?.items;
+        sending.current = unanswered.current = null;
+        if (data.revision > saved.current.revision) apply(data);
+        catchUp(data, landed);
+        if (entryId) remember(entryId, data.revision, 0);
+        setError(renaming.current?.refusal ?? null);
+        showHolds();
+        catchUp(saved.current);
+      } catch (caught) {
+        let refusal = errorOf(caught);
+        if (!unanswered.current) {
+          sending.current = null;
+          return latestSave.current();
+        }
+        if (refusal.code === 'network' || refusal.code === 'operation_in_progress') {
+          sending.current = null;
+          showHolds();
+          setError(refusal);
+          return setState(refusal.code === 'network' ? 'offline' : 'refused');
+        }
+        if (refusal.code === 'invalid_input') {
+          try {
+            const now = await api.call('workflows.get', { id: base.current.id });
+            if (now.revision > saved.current.revision) apply(now);
+          } catch (unreadable) {
+            if (unreadable instanceof ToolCallError) refusal = unreadable;
+          }
+        }
+        sending.current = unanswered.current = null;
+        if (saved.current.revision > base.current.revision) {
+          setError(renaming.current?.refusal ?? null);
+          catchUp(saved.current);
+        } else {
+          const known = itemsOf(base.current.draft);
+          const named = refusal.code === 'invalid_input' ? namedIn(refusal, patch) : null;
+          const holding = named !== null && named.items.size > 0 && named.rest.length === 0;
+          for (const item of holding ? [...(patch.steps ?? []), ...(patch.triggers ?? [])] : []) {
+            const problems = named?.items.get(item.id);
+            if (problems) holds.current.set(item.id, { as: JSON.stringify(item), held: { fresh: !known.has(item.id), problems, sent: item } });
+          }
+          showHolds();
+          setError(holding ? (renaming.current?.refusal ?? null) : refusal);
+          if (!holding && edits.current === upTo) return setState(refusal.code === 'network' ? 'offline' : 'refused');
+        }
+      }
+      latestSave.current();
+    };
+    setState('saving');
+    sending.current = send();
+  }, [api, apply, catchUp, compose, showHolds, remember, settled]);
+  latestSave.current = save;
+
+  const naming = useRef<Promise<unknown> | null>(null);
   const flush = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
-    void save();
+    save();
   }, [save]);
+
+  const unsent = useCallback(() => unanswered.current !== null || diff(base.current.draft, local.current) !== null, []);
+
+  const finish = useCallback(async () => {
+    flush();
+    await naming.current;
+    while (sending.current) await sending.current;
+    return { clash: tangled.current || clashes.current.size > 0, held: [...holds.current.keys()], unsent: unsent() };
+  }, [flush, unsent]);
 
   const edit = useCallback(
     (change: (def: Definition) => Definition, options: { soon?: boolean } = {}) => {
@@ -275,42 +327,43 @@ export function useDraft(initial: Workflow): Draft {
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
       if (options.soon) timer.current = window.setTimeout(flush, TYPING_MS);
-      else void save();
+      else save();
     },
     [flush, save],
   );
 
-  const latestSave = useRef(save);
-  latestSave.current = save;
   useEffect(() => () => {
     if (timer.current === null) return;
     window.clearTimeout(timer.current);
     timer.current = null;
-    void latestSave.current();
+    latestSave.current();
   }, []);
 
   const unsaved = useCallback(
-    () => holds.current.size > 0 || unread.current.size > 0 || renames.current > 0 || renaming.current !== null || (busy.current === 0 && timer.current === null && diff(saved.current.draft, local.current) !== null),
-    [],
+    () =>
+      holds.current.size > 0 || unread.current.size > 0 || tangled.current || clashes.current.size > 0 || renames.current > 0 || renaming.current !== null || unsent(),
+    [unsent],
   );
 
   const put = useCallback(
     (next: Workflow, drop: boolean) => {
-      apply(next);
+      if (next.revision >= saved.current.revision) apply(next);
       if (drop) {
         holds.current.clear();
         unread.current = new Set();
         renaming.current = null;
-      }
-      const kept = drop ? new Set<string>() : sendable(diff(next.draft, local.current), new Set([...holds.current.keys(), ...unread.current]), next.draft).waiting;
-      local.current = withWaiting(next.draft, local.current, kept);
+        unanswered.current = null;
+        base.current = saved.current;
+        local.current = saved.current.draft;
+        setDefinition(local.current);
+        showClashes(new Set());
+      } else catchUp(saved.current);
       edits.current++;
-      setDefinition(local.current);
       showHolds();
       setError(renaming.current?.refusal ?? null);
-      setState(settled());
+      save();
     },
-    [apply, showHolds, settled],
+    [apply, catchUp, save, showClashes, showHolds],
   );
   const replace = useCallback((next: Workflow, drop = false) => put(next, drop), [put]);
 
@@ -322,15 +375,49 @@ export function useDraft(initial: Workflow): Draft {
   );
   const reload = useCallback(() => read(true), [read]);
 
+  const settle = useCallback(
+    (keep: 'mine' | 'theirs') => {
+      const ids = clashes.current;
+      if (tangled.current) {
+        if (keep === 'theirs') return put(saved.current, true);
+        base.current = saved.current;
+      } else if (keep === 'theirs') {
+        const theirs = itemsOf(saved.current.draft);
+        const { [SETTINGS]: settings, ...items } = Object.fromEntries([...ids].map((id) => [id, theirs.get(id)]));
+        const taking = <T extends { id: string }>(item: T): T => (items[item.id] as T | undefined) ?? item;
+        for (const id of ids) holds.current.delete(id);
+        local.current = { ...local.current, steps: local.current.steps.map(taking), triggers: local.current.triggers.map(taking), settings: settings ? saved.current.draft.settings : local.current.settings };
+        setAdopted((counts) => new Map([...counts, ...[...ids].map((id) => [id, (counts.get(id) ?? 0) + 1] as const)]));
+      }
+      edits.current++;
+      setDefinition(local.current);
+      showClashes(new Set());
+      showHolds();
+      save();
+    },
+    [put, save, showClashes, showHolds],
+  );
+
+  useEffect(() => {
+    if (!latest || latest === followed.current || renames.current > 0) return;
+    followed.current = latest;
+    if (latest.revision < saved.current.revision || same(latest, saved.current)) return;
+    saved.current = latest;
+    setWorkflow(latest);
+    if (latest.revision > base.current.revision) api.cache.invalidate('workflows.validate', 'workflows.versions.list');
+    catchUp(latest);
+    if (timer.current === null) save();
+  }, [latest, state, api.cache, catchUp, save]);
+
   const setCheck = useCallback(
     (next: Check) => {
       check.current = next;
-      void save();
+      save();
     },
     [save],
   );
 
-  const rename = useCallback(
+  const sendName = useCallback(
     async (input: { name?: string; type?: string }) => {
       const sent = ++order.current;
       const keys = Object.keys(input) as (keyof typeof input)[];
@@ -353,15 +440,25 @@ export function useDraft(initial: Workflow): Draft {
         const failed = { ...input };
         for (const key of keys) if (latestRename.current[key] !== sent) delete failed[key];
         if (Object.keys(failed).length === 0) return;
-        const refusal = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
+        const refusal = errorOf(caught);
         renaming.current = { input: { ...(renaming.current?.input ?? {}), ...failed }, refusal };
       } finally {
         renames.current--;
         setError(renaming.current?.refusal ?? null);
-        if (busy.current === 0) setState(settled());
+        catchUp(saved.current);
+        save();
       }
     },
-    [api, apply, remember, settled],
+    [api, apply, catchUp, remember, save],
+  );
+
+  const rename = useCallback(
+    (input: { name?: string; type?: string }) => {
+      const job = sendName(input);
+      naming.current = Promise.all([naming.current, job]);
+      return job;
+    },
+    [sendName],
   );
 
   const retry = useCallback(() => {
@@ -370,31 +467,40 @@ export function useDraft(initial: Workflow): Draft {
     flush();
   }, [rename, flush]);
 
+  const undoStep = useCallback(
+    async (entryId: string) => {
+      const done = await api.call('activity-log.undo', { entryId });
+      if (done.conflicts.length) toast({ message: undoneWords(t, done.conflicts.map((c) => c.reason)) });
+      return done;
+    },
+    [api, t, toast],
+  );
+
   const undo = useCallback(async () => {
     const entry = entries.at(-1);
     if (!entry) return;
     try {
-      const done = await api.call('activity-log.undo', { entryId: entry.id });
+      const done = await undoStep(entry.id);
       setEntries((list) => list.slice(0, -1));
       setRedos((list) => [...list.slice(-49), { ...entry, id: done.entryId }]);
       await read(false);
     } catch (caught) {
-      setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      setError(errorOf(caught));
     }
-  }, [api, entries, read]);
+  }, [undoStep, entries, read]);
 
   const redo = useCallback(async () => {
     const entry = redos.at(-1);
     if (!entry) return;
     try {
-      const done = await api.call('activity-log.undo', { entryId: entry.id });
+      const done = await undoStep(entry.id);
       setRedos((list) => list.slice(0, -1));
       setEntries((list) => [...list.slice(-49), { ...entry, id: done.entryId }]);
       await read(false);
     } catch (caught) {
-      setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      setError(errorOf(caught));
     }
-  }, [api, redos, read]);
+  }, [undoStep, redos, read]);
 
-  return { workflow, definition, state, error, held, edit, flush, retry, rename, replace, reload, setCheck, lastEntry: entries.at(-1)?.id ?? null, undo, canRedo: redos.length > 0, redo, remember, unsaved };
+  return { workflow, definition, state, error, held, clash, settle, adopted, edit, flush, finish, retry, rename, replace, reload, setCheck, lastEntry: entries.at(-1)?.id ?? null, undo, canRedo: redos.length > 0, redo, remember, forget, unsaved };
 }

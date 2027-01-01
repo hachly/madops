@@ -3,28 +3,34 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
-use madops_base::db::Param;
+use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::json::iso_ms;
 use madops_base::kit::{LinkedCopy, NamedBy, linked_copy, names_id};
 use madops_base::record::kinds::KINDS;
+use madops_base::record::merge::CUSTOM_VALUE_FIELD;
+use madops_base::record::references::{USED_BY_READS, used_by};
+use madops_base::record::running_ads::PLAN_END_SETTING;
 use madops_base::record::schemas::{PURPOSE, RECORD_KIND};
 use madops_base::record::util::PRINCIPALS;
 use madops_base::record::{db_of, forbidden, invalid, not_found};
 use madops_base::roles::{Role, allows};
+use madops_base::seams::declared::payments::OrdersDue;
 use madops_base::seams::engine::due_event;
 use madops_base::shared::js::is_space;
 use madops_base::shared::postal_address::country_code;
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::wall_clock::{TIME_ZONE_WANTED, date_of, is_full_time_zone_name};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
-use super::business_hours::{BUSINESS_HOURS, business_hours, business_hours_value, hours_text, today_in};
+use super::business_hours::{BUSINESS_HOURS, business_hours, business_hours_value, dates_out, dates_that_differ, hours_text, hours_words};
 use crate::settings::{GEMINI_SEARCH_SETTING, GENERAL_SETTINGS, SETTINGS, SettingDef, SettingRead, own_setting, read_setting, setting_def, setting_here, write_setting};
 use crate::store::{FindOptions, NewObject, PlatformObject, create, find, list, list_all, save, save_as};
 use crate::util::{EXAMPLE_ID, PEOPLE, defaults, id, platform_tool, role_here, setup_copied};
+use madops_base::json::str_of as text;
+use crate::store::opt;
 
 fn sees(role: Option<&Role>, def: &SettingDef) -> bool {
     role.is_some_and(|role| allows(role, def.module, RoleAction::View) || allows(role, def.module, RoleAction::ManageSettings))
@@ -116,7 +122,6 @@ fn labels_with(overrides: &Value) -> Vec<Value> {
 }
 
 const CUSTOM_VALUE: &str = "custom-value";
-const USAGE_FIND: &str = "workflows.usage.find";
 
 fn custom_value() -> z::Schema {
     z::object([
@@ -152,10 +157,6 @@ async fn value_shown(ctx: &Ctx, object: &PlatformObject) -> Result<Value, Error>
 
 async fn live_value(ctx: &Ctx, id: &str, lock: bool) -> Result<PlatformObject, Error> {
     find(db_of(ctx)?, CUSTOM_VALUE, id, FindOptions { lock, ..FindOptions::default() }).await?.ok_or_else(|| not_found().into())
-}
-
-fn opt(value: Option<&str>) -> Param {
-    value.map_or(Param::Null, Param::from)
 }
 
 async fn refuse_value_name(ctx: &Ctx, name: &str, except: Option<&str>) -> Result<(), Error> {
@@ -200,37 +201,45 @@ async fn client_zone(ctx: &Ctx, key: &str) -> Result<Option<SettingRead>, Error>
     Ok(Some(SettingRead { value: client.get(field).cloned().unwrap_or(Value::Null), source: if locked { "account" } else { "sub-account" }, locked, sources: None }))
 }
 
+fn hours_in(saved: &Value, time_zone: &str) -> Option<Value> {
+    let value = business_hours_value().parse(saved).ok().filter(|_| !saved.is_null())?;
+    Some(json!({ "timeZone": time_zone, "weekly": value.get("weekly"), "exceptions": value.get("exceptions") }))
+}
+
+pub struct HoursOfBusiness;
+
+#[async_trait::async_trait]
+impl madops_base::seams::declared::platform::BusinessHoursOf for HoursOfBusiness {
+    async fn of(&self, db: &Db, account_id: &str, sub_account_id: &str, now: i64) -> Result<Value, Error> {
+        let read = read_setting(db, account_id, Some(sub_account_id), BUSINESS_HOURS).await?;
+        if read.value.is_null() {
+            return Ok(Value::Null);
+        }
+        let zone = db.query_opt("SELECT time_zone FROM client_settings WHERE sub_account_id = $1 AND account_id = $2", &[Param::from(sub_account_id), Param::from(account_id)]).await?.and_then(|row| row.str("time_zone"));
+        let time_zone = zone.as_deref().filter(|z| !z.is_empty()).unwrap_or("UTC");
+        let Some(mut hours) = hours_in(&read.value, time_zone) else { return Ok(Value::Null) };
+        hours["exceptions"] = json!(dates_that_differ(&hours, &date_of(now, time_zone)));
+        Ok(hours)
+    }
+
+    async fn in_words(&self, db: &Db, account_id: &str, sub_account_id: &str, now: i64) -> Result<Option<String>, Error> {
+        let hours = self.of(db, account_id, sub_account_id, now).await?;
+        let Some(zone) = hours.get("timeZone").and_then(Value::as_str) else { return Ok(None) };
+        let (week, tail) = hours_words(&hours, &date_of(now, zone), 3);
+        Ok(Some(format!("{week}.{tail}")))
+    }
+}
+
 async fn business_hours_here(ctx: &Ctx) -> Result<Value, Error> {
     let read = setting_here(ctx, BUSINESS_HOURS).await?;
-    let parsed = business_hours_value().parse(&read.value);
-    let value = match parsed {
-        Ok(value) if !read.value.is_null() => value,
-        _ => return Ok(json!({ "hours": null, "text": null, "source": read.source })),
-    };
     let own = match client_zone(ctx, TIME_ZONE).await? {
         Some(zone) => zone.value,
         None => setting_here(ctx, TIME_ZONE).await?.value,
     };
     let time_zone = own.as_str().filter(|z| !z.is_empty()).unwrap_or("UTC").to_owned();
-    let exceptions: Vec<Value> = value
-        .get("exceptions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|e| {
-            let mut out = Map::new();
-            out.insert("date".into(), e.get("date").cloned().unwrap_or(Value::Null));
-            out.insert("windows".into(), e.get("windows").cloned().unwrap_or(Value::Null));
-            if let Some(name) = e.get("name") {
-                out.insert("name".into(), name.clone());
-            }
-            Value::Object(out)
-        })
-        .collect();
-    let hours = json!({ "timeZone": time_zone, "weekly": value.get("weekly").cloned().unwrap_or(Value::Null), "exceptions": exceptions });
-    let text = hours_text(&hours, &today_in(&time_zone, ctx.now()), 10);
-    Ok(json!({ "hours": hours, "text": text, "source": read.source }))
+    let Some(hours) = hours_in(&read.value, &time_zone) else { return Ok(json!({ "hours": null, "text": null, "dates": [], "source": read.source })) };
+    let today = date_of(ctx.now(), &time_zone);
+    Ok(json!({ "text": hours_text(&hours, &today, 10), "dates": dates_that_differ(&hours, &today), "hours": hours, "source": read.source }))
 }
 
 async fn set_client_zone(ctx: &Ctx, key: &str, value: &str) -> Result<bool, Error> {
@@ -247,8 +256,8 @@ fn general_value(key: &str, raw: &str) -> Result<String, Error> {
     let value = crate::util::js_trim(raw).to_owned();
     match key {
         "general.time-zone" => {
-            if !is_named_time_zone(&value) {
-                return Err(invalid("value", format!("\"{raw}\" is not a time zone. Use a name such as Europe/London.")).into());
+            if !is_full_time_zone_name(&value) {
+                return Err(invalid("value", TIME_ZONE_WANTED).into());
             }
         }
         "general.date-format" => {
@@ -264,6 +273,11 @@ fn general_value(key: &str, raw: &str) -> Result<String, Error> {
         "general.business-name" => {
             if value.encode_utf16().count() > 200 {
                 return Err(invalid("value", "A business name is at most 200 characters.").into());
+            }
+        }
+        PLAN_END_SETTING => {
+            if value != "pause" && value != "keep" {
+                return Err(invalid("value", "Choose pause or keep.").into());
             }
         }
         _ => {}
@@ -288,7 +302,7 @@ fn retention(kind: &str) -> Retention {
     match kind {
         "activity-log" | "message-events" => Retention { default: json!(365), maximum: json!(730), choices: vec![json!(90), json!(180), json!(365), json!(730)] },
         "message-bodies" => Retention { default: kept_(), maximum: kept_(), choices: vec![json!(90), json!(180), json!(365), json!(730), kept_()] },
-        "recordings" | "transcripts" => Retention { default: json!(365), maximum: kept_(), choices: vec![json!(30), json!(90), json!(180), json!(365), kept_()] },
+        "recordings" | "transcripts" => Retention { default: kept_(), maximum: kept_(), choices: vec![json!(30), json!(90), json!(180), json!(365), kept_()] },
         _ => Retention { default: json!(90), maximum: json!(365), choices: vec![json!(30), json!(90), json!(180), json!(365)] },
     }
 }
@@ -331,7 +345,12 @@ async fn retention_row_of(ctx: &Ctx, kind: &str) -> Result<Value, Error> {
     let read = setting_here(ctx, &format!("retention.{kind}")).await?;
     let spec = retention(kind);
     let keep = if read.source == "default" { spec.default } else { read.value.clone() };
-    Ok(json!({ "kind": kind, "keep": keep, "maximum": spec.maximum, "choices": spec.choices, "source": read.source, "locked": read.locked }))
+    let mut choices = spec.choices;
+    if !choices.contains(&keep) {
+        let at = choices.iter().position(|c| c.as_f64().is_none_or(|days| Some(days) > keep.as_f64())).unwrap_or(choices.len());
+        choices.insert(at, keep.clone());
+    }
+    Ok(json!({ "kind": kind, "keep": keep, "maximum": spec.maximum, "choices": choices, "source": read.source, "locked": read.locked }))
 }
 
 const EU: [&str; 27] = ["AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE"];
@@ -363,6 +382,9 @@ fn tracking() -> z::Schema {
         ("marketingClicks", z::boolean()),
         ("callRecording", z::boolean()),
         ("transcription", z::boolean()),
+        ("emailAddress", z::boolean()),
+        ("marketingUnsubscribe", z::boolean()),
+        ("bulkUnsubscribe", z::boolean()),
         ("emailRules", z::array(email_tracking_rule()).max(50)),
     ])
 }
@@ -377,6 +399,9 @@ fn tracking_change() -> z::Schema {
         ("marketingClicks", z::boolean().nullable().optional()),
         ("callRecording", z::boolean().optional()),
         ("transcription", z::boolean().optional()),
+        ("emailAddress", z::boolean().optional()),
+        ("marketingUnsubscribe", z::boolean().optional()),
+        ("bulkUnsubscribe", z::boolean().optional()),
         ("emailRules", z::array(email_tracking_rule()).max(50).optional()),
     ])
 }
@@ -411,10 +436,6 @@ fn tracks(tracking: &SettingRead, which: &str, purpose: &str, country: Option<&s
 }
 
 pub const EMAIL_TRACKING: &str = "tracking.email.get";
-
-fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
 
 async fn search_handler(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let role = role_here(&ctx).await?;
@@ -456,7 +477,7 @@ async fn get_handler(input: Value, ctx: Ctx) -> Result<Value, Error> {
     out.insert("value".into(), value);
     out.insert("source".into(), json!(read.source));
     out.insert("locked".into(), json!(read.locked));
-    out.insert("editable".into(), json!(changes(role.as_ref(), def) && !read.locked));
+    out.insert("editable".into(), json!(changes(role.as_ref(), def) && !read.locked && !(def.key == PLAN_END_SETTING && ctx.tenant.sub_account_id.is_some())));
     if let Some(sources) = &read.sources {
         out.insert("sources".into(), Value::Object(sources.clone()));
     }
@@ -536,20 +557,10 @@ async fn value_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if found.sub_account_id.is_none() {
         return Err(forbidden("The Account set this value, so it cannot be deleted here.", None).into());
     }
-    let used = ctx.tools().call(USAGE_FIND, json!({ "kind": "custom-value", "ref": found.id })).await?;
-    let mut workflows: Vec<String> = Vec::new();
-    if let CallResult::Ok { data, .. } = used {
-        for usage in data.get("uses").and_then(Value::as_array).into_iter().flatten() {
-            let name = usage.get("workflowName").and_then(Value::as_str).unwrap_or("").to_owned();
-            if !workflows.contains(&name) {
-                workflows.push(name);
-            }
-        }
-    }
-    if !workflows.is_empty() {
-        let which = if workflows.len() == 1 { "the workflow" } else { "the workflows" };
-        let names = workflows.iter().map(|w| format!("'{w}'")).collect::<Vec<_>>().join(", ");
-        return Err(invalid("id", format!("'{}' is used in {which} {names}. Remove it there first, then delete it.", found.text("name").unwrap_or(""))).into());
+    let used = used_by(&ctx, "custom-value", &found.id, Some(&format!("{CUSTOM_VALUE_FIELD}{}", found.id))).await?;
+    if !used.is_empty() {
+        let names = used.iter().map(|one| format!("the {} '{}'", text(one, "kind").unwrap_or("").replace('-', " "), text(one, "name").unwrap_or(""))).collect::<Vec<_>>().join(", ");
+        return Err(invalid("id", format!("'{}' is used in {names}. Remove it there first, then delete it.", found.text("name").unwrap_or(""))).into());
     }
     let saved = save_as(&ctx, &found, found.data.clone(), Some(true)).await?;
     Ok(value_out(&saved, None))
@@ -596,7 +607,8 @@ async fn retention_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if over {
         return Err(invalid("keep", format!("That is longer than the platform maximum: {kind} is kept at most {} days.", js_string(&spec.maximum))).into());
     }
-    if !spec.choices.iter().any(|c| madops_base::json::same_value(c, &keep)) {
+    let taken_over = ctx.tenant.principal.kind == PrincipalKind::System;
+    if !taken_over && !spec.choices.iter().any(|c| madops_base::json::same_value(c, &keep)) {
         return Err(invalid("keep", format!("Choose one of: {}.", spec.choices.iter().map(js_string).collect::<Vec<_>>().join(", "))).into());
     }
     write_setting(&ctx, &format!("retention.{kind}"), keep).await?;
@@ -626,12 +638,21 @@ async fn email_tracking(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let tracking = read_setting(db_of(&ctx)?, &ctx.tenant.account_id, ctx.tenant.sub_account_id.as_deref(), "tracking").await?;
     let purpose = text(&input, "purpose").unwrap_or("");
     let country = text(&input, "country");
-    Ok(json!({ "opens": tracks(&tracking, "opens", purpose, country), "clicks": tracks(&tracking, "clicks", purpose, country) }))
+    let on = |field: &str| tracking.value.get(field) == Some(&Value::Bool(true));
+    Ok(json!({
+        "opens": tracks(&tracking, "opens", purpose, country),
+        "clicks": tracks(&tracking, "clicks", purpose, country),
+        "address": on("emailAddress"),
+        "unsubscribe": on(if purpose == "marketing" { "marketingUnsubscribe" } else { "bulkUnsubscribe" }),
+    }))
 }
 
 async fn general_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let key = text(&input, "key").unwrap_or("").to_owned();
     let value = general_value(&key, text(&input, "value").unwrap_or(""))?;
+    if key == PLAN_END_SETTING && ctx.tenant.sub_account_id.is_some() {
+        return Err(invalid("key", "This is set for the whole Account.").into());
+    }
     if let Some(held) = client_zone(&ctx, &key).await? {
         if held.value.as_str() == Some(value.as_str()) {
             return Ok(kept(&ctx, json!({ "key": key, "value": value, "source": held.source, "locked": held.locked })));
@@ -653,8 +674,24 @@ async fn hours_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn hours_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let was = closed_from_today(&ctx, &business_hours_here(&ctx).await?);
     write_setting(&ctx, BUSINESS_HOURS, input.get("hours").cloned().unwrap_or(Value::Null)).await?;
-    business_hours_here(&ctx).await
+    let mut set = business_hours_here(&ctx).await?;
+    let closed: Vec<String> = closed_from_today(&ctx, &set).into_iter().filter(|date| !was.contains(date)).collect();
+    let due = match ctx.services.seams().find::<dyn OrdersDue>() {
+        Some(orders) => orders.on(&ctx, &closed).await?,
+        None => Vec::new(),
+    };
+    if !due.is_empty() {
+        set["ordersDue"] = due.into_iter().map(|(date, orders)| json!({ "date": date, "orders": orders })).collect();
+    }
+    Ok(set)
+}
+
+fn closed_from_today(ctx: &Ctx, read: &Value) -> Vec<String> {
+    let today = date_of(ctx.now(), read["hours"]["timeZone"].as_str().unwrap_or("UTC")).to_string();
+    let closed = read["dates"].as_array().into_iter().flatten().filter(|date| date["windows"].as_array().is_some_and(Vec::is_empty));
+    closed.filter_map(|date| date["date"].as_str()).filter(|date| *date >= today.as_str()).map(str::to_owned).collect()
 }
 
 async fn retention_run(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -662,9 +699,20 @@ async fn retention_run(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let sub = ctx.tenant.sub_account_id.clone();
     let tools = ctx.tools();
     let mut removed: Vec<Value> = Vec::new();
+    let mut chosen = false;
     for kind in RETENTION_KINDS {
         let read = read_setting(db_of(&ctx)?, &account_id, sub.as_deref(), &format!("retention.{kind}")).await?;
-        let keep = if read.source == "default" { retention(kind).default } else { read.value.clone() };
+        let mut keep = if read.source == "default" { retention(kind).default } else { read.value.clone() };
+        if kind == "recordings"
+            && !read.locked
+            && let Some(older) = called(tools.call("phone.retention.purge", json!({ "kind": kind, "before": iso_ms(0), "handOver": true })).await?)?
+            && let Some(days) = older.get("keepDays")
+            && (read.source == "default" || keep.as_f64().is_some_and(|keep| days.as_f64().is_some_and(|days| days > keep)))
+        {
+            keep = days.clone();
+            called(tools.call("retention.set", json!({ "kind": kind, "keep": keep })).await?)?;
+            chosen = true;
+        }
         if keep.as_str() == Some("kept") {
             continue;
         }
@@ -690,7 +738,8 @@ async fn retention_run(_input: Value, ctx: Ctx) -> Result<Value, Error> {
         removed.push(json!({ "kind": kind, "before": before, "count": count }));
     }
     if removed.iter().all(|r| r.get("count").and_then(Value::as_f64) == Some(0.0)) {
-        return Ok(kept(&ctx, json!({ "removed": removed })));
+        let out = json!({ "removed": removed });
+        return Ok(if chosen { out } else { kept(&ctx, out) });
     }
     let mut data = Map::new();
     data.insert("removed".into(), json!(removed));
@@ -703,7 +752,7 @@ fn weekdays_example() -> Vec<Value> {
 }
 
 fn hours_out() -> z::Schema {
-    z::object([("hours", business_hours().nullable()), ("text", z::string().nullable()), ("source", z::enumeration(&["default", "sub-account", "account"]))])
+    z::object([("hours", business_hours().nullable()), ("text", z::string().nullable()), ("dates", dates_out()), ("source", z::enumeration(&["default", "sub-account", "account"]))])
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -785,7 +834,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "custom-values.create",
             title: "Add a custom value",
-            description: "Adds a custom value to this Sub-account, such as opening hours. Messages, pages, workflows and agent instructions insert it by its reference, which names its id, so renaming it keeps every use.",
+            description: "Adds a custom value to this Sub-account, such as opening hours. Messages, emails, site pages, workflows and agent instructions insert it by its reference, which names its id, so renaming it keeps every use.",
             input: z::object([("name", z::string().trim().min(1)), ("value", z::string())]),
             output: custom_value(),
             tables: vec!["platform_objects"],
@@ -820,10 +869,11 @@ pub fn tools() -> Vec<Tool> {
             output: custom_value(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             scope: ToolScope::SubAccount,
             copy: setup_copied(),
             permission: manage,
-            includes: vec![USAGE_FIND],
+            includes: USED_BY_READS.to_vec(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(value_delete),
             ..defaults()
@@ -891,8 +941,8 @@ pub fn tools() -> Vec<Tool> {
         }),
         platform_tool(Tool {
             name: "tracking.set",
-            title: "Choose tracking and recording",
-            description: "Turns email open and click tracking, call recording and transcription on or off here. marketingOpens and marketingClicks are for marketing email (on by default); opens and clicks for one-to-one and transactional email (off by default). null returns one of those four to the default (or to the Account's choice), and all four null is marketing only again. An opens or clicks chosen before marketingOpens and marketingClicks existed still covers marketing email until those are chosen. emailRules, in order, choose open and click tracking for some email only: by Purpose, and by the recipient's country (ISO codes, or EU for its member states); the first rule that covers an email and names opens or clicks decides it. The Account sets them for its Sub-accounts, and a Sub-account may change its own unless the Account locked them.",
+            title: "Choose email tracking, the email footer and recording",
+            description: "Turns email open and click tracking, call recording and transcription on or off here. marketingOpens and marketingClicks are for marketing email (on by default); opens and clicks for one-to-one and transactional email (off by default). null returns one of those four to the default (or to the Account's choice), and all four null is marketing only again. An opens or clicks chosen before marketingOpens and marketingClicks existed still covers marketing email until those are chosen. emailRules, in order, choose open and click tracking for some email only: by Purpose, and by the recipient's country (ISO codes, or EU for its member states); the first rule that covers an email and names opens or clicks decides it. emailAddress says whether emails carry the business's postal address at the bottom, when it has one (on by default). marketingUnsubscribe says whether marketing email shows our unsubscribe link at the bottom (on by default; an email that holds an unsubscribe link of its own never gets ours too), and bulkUnsubscribe the same for other email sent to many (off by default). The Account sets them for its Sub-accounts, and a Sub-account may change its own unless the Account locked them.",
             input: tracking_change(),
             output: tracking(),
             tables: vec!["platform_objects"],
@@ -911,6 +961,9 @@ pub fn tools() -> Vec<Tool> {
                 json!({ "callRecording": false }),
                 json!({ "transcription": true }),
                 json!({ "transcription": false }),
+                json!({ "emailAddress": false }),
+                json!({ "marketingUnsubscribe": false }),
+                json!({ "bulkUnsubscribe": true }),
                 json!({ "emailRules": [{ "purpose": "marketing", "countries": ["EU"], "opens": false }] }),
                 json!({ "emailRules": [] }),
             ],
@@ -919,10 +972,10 @@ pub fn tools() -> Vec<Tool> {
         }),
         platform_tool(Tool {
             name: EMAIL_TRACKING,
-            title: "Read the tracking of an email",
-            description: "Whether an email of a Purpose to a recipient in a country (none when it is not known) carries open and click tracking here: the first email rule that covers it and says so, else marketingOpens and marketingClicks for marketing email (on by default) and opens and clicks for one-to-one and transactional email (off by default). Only Email's send asks it, once for each recipient's country.",
+            title: "Read the tracking and footer of an email",
+            description: "Whether an email of a Purpose to a recipient in a country (none when it is not known) carries open and click tracking here: the first email rule that covers it and says so, else marketingOpens and marketingClicks for marketing email (on by default) and opens and clicks for one-to-one and transactional email (off by default). address says whether it carries the business's postal address, unsubscribe whether an email sent to many shows our unsubscribe link. Only Email's send asks it.",
             input: z::object([("purpose", PURPOSE.clone()), ("country", z::string().regex("^[A-Z]{2}$", None).optional())]),
-            output: z::object([("opens", z::boolean()), ("clicks", z::boolean())]),
+            output: z::object([("opens", z::boolean()), ("clicks", z::boolean()), ("address", z::boolean()), ("unsubscribe", z::boolean())]),
             tables: vec![],
             action_class: ActionClass::Read,
             scope: ToolScope::SubAccount,
@@ -936,7 +989,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "settings.general.set",
             title: "Change a general setting",
-            description: "Changes one of the General and Business profile settings here: the time zone (an IANA name such as Europe/London), the date format (month-day-year, day-month-year or year-month-day; never set, a Sub-account's is the one its country writes), the number format and language (a locale such as en or fr-CA), or the business name. A setting the Account locked cannot be changed here.",
+            description: "Changes one of the General and Business profile settings here: the time zone (an IANA name such as Europe/London), the date format (month-day-year, day-month-year or year-month-day; never set, a Sub-account's is the one its country writes), the number format and language (a locale such as en or fr-CA), or the business name. For the whole Account only, general.plan-end-ads: what happens to a client's ads when its Client plan ends (not paid, cancelled, or its trial over) and its Sub-account is paused. keep, the default: they go on spending in its own ad account. pause: those made here are paused at their networks within about an hour (switched on later, also for plans that ended in the last three days); one that can't be is tried again for three days and named in Needs attention for as long as it runs, and resuming the Sub-account switches none back on. A setting the Account locked cannot be changed here.",
             input: z::object([("key", z::enumeration(&GENERAL_SETTINGS)), ("value", z::string())]),
             output: z::object([("key", z::string()), ("value", z::string()), ("source", z::enumeration(&["default", "sub-account", "account"])), ("locked", z::boolean())]),
             tables: vec!["platform_objects", "client_settings", "sub_accounts"],
@@ -947,6 +1000,7 @@ pub fn tools() -> Vec<Tool> {
                 json!({ "key": "general.date-format", "value": "day-month-year" }),
                 json!({ "key": "general.date-format", "value": "month-day-year" }),
                 json!({ "key": "general.time-zone", "value": "Europe/London" }),
+                json!({ "key": "general.plan-end-ads", "value": "pause" }),
             ],
             includes: vec![CLIENT_READ, CLIENT_WRITE],
             handler: handler(general_set),
@@ -955,7 +1009,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "settings.business-hours.get",
             title: "Read business hours",
-            description: "This Sub-account's business hours: the open windows per day of the week and the dates that differ (a holiday closed, or other hours), in its time zone, with the same in words (text), and who set them (source: this Sub-account, the Account, or the default). Null while none are set. An AI agent with no working hours of its own keeps these.",
+            description: "This Sub-account's business hours: the open windows per day of the week and the dates that differ (a holiday closed, or other hours), in its time zone, with the same in words (text), every date that differs written out from a year ago to three years ahead (dates), and who set them (source: this Sub-account, the Account, or the default). Null while none are set. An AI agent with no working hours of its own keeps these, and so do people, Resources and Calendars that set none.",
             input: z::object([]),
             output: hours_out(),
             tables: vec![],
@@ -970,9 +1024,9 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "settings.business-hours.set",
             title: "Set business hours",
-            description: "Sets this Sub-account's business hours, in its time zone: for each day it opens, one or more windows (opens and closes as HH:MM; closes may be 24:00), a day not listed being closed; and dates that differ (exceptions: a date with no windows is closed all day, such as a holiday, with an optional name). null clears them. AI agents with no working hours of their own keep these, and {{business.hours}} says them in messages and agent briefs.",
+            description: "Sets this Sub-account's business hours, in its time zone: for each day it opens, one or more windows (opens and closes as HH:MM; one that closes at or before it opens runs past midnight into the next day, such as 12:00 to 02:00), a day not listed being closed; and dates that differ (exceptions: a date, or date to until, with no windows is closed all day, such as a holiday; yearly brings it back every year; name says what it is). null clears them. No Calendar takes online or agent bookings on a closed date unless its opensOnClosedDays is on, though the evening before still runs to its own closing time; appointments already there stay, and calendars.bookings.list over those dates names them. Shops deliver nothing on a closed date either; orders already due on a date closed now stay due, ordersDue says how many, and payments.orders.list by deliveryDay names them. AI agents with no working hours of their own keep these, as do people, Resources and Calendars that set none, and {{business.hours}} says them in messages and agent briefs.",
             input: z::object([("hours", business_hours_value().nullable())]),
-            output: hours_out(),
+            output: hours_out().extend([("ordersDue", z::array(z::object([("date", z::string()), ("orders", z::number().int())])).optional().describe("Orders still to be delivered on the dates this closed; only for who sees orders."))]),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
             scope: ToolScope::SubAccount,
@@ -981,7 +1035,7 @@ pub fn tools() -> Vec<Tool> {
             examples: vec![
                 json!({ "hours": {
                     "weekly": weekdays_example(),
-                    "exceptions": [{ "date": "2026-12-25", "windows": [], "name": "Christmas Day" }],
+                    "exceptions": [{ "date": "2026-12-25", "yearly": true, "windows": [], "name": "Christmas Day" }, { "date": "2027-08-02", "until": "2027-08-13", "windows": [], "name": "Summer break" }],
                 } }),
                 json!({ "hours": null }),
             ],
@@ -995,11 +1049,12 @@ pub fn tools() -> Vec<Tool> {
             description: "For the platform's timers only: once a night, removes this Sub-account's data older than the retention chosen for it (retention.set), each kind through the module that keeps it. A kind kept for good is left alone, and so are an opt-out's minimal record and the financial records the law requires.",
             input: due_event(),
             output: z::object([("removed", z::array(z::object([("kind", z::enumeration(&RETENTION_KINDS)), ("before", z::string()), ("count", z::number().int().nonnegative())])))]),
-            tables: vec!["messages", "email_messages", "email_events", "phone.objects", "activity_log", "activity_log_lines", "workflow_enrollments"],
+            tables: vec!["messages", "email_messages", "email_events", "phone.objects", "platform_objects", "activity_log", "activity_log_lines", "workflow_enrollments"],
             scope: ToolScope::SubAccount,
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("What the nightly run removes is gone for good."),
             principals: vec![PrincipalKind::System],
+            platform_calls: vec!["retention.set"],
             purges: true,
             permission: manage,
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "privacy.retention-nightly", "recordKind": null, "recordId": null, "data": {}, "activityId": null, "occurredAt": "2027-02-04T03:00:00.000Z" })],
@@ -1008,5 +1063,3 @@ pub fn tools() -> Vec<Tool> {
         }),
     ]
 }
-
-pub const SETTINGS_OBJECT_KINDS: [&str; 2] = ["setting", CUSTOM_VALUE];

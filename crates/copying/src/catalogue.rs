@@ -6,12 +6,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use madops_base::json::JsonObject;
-use madops_base::seams::copying::{Made, Placement, Ref, SetupCaller, SetupError, id_key};
+use madops_base::seams::copying::{Made, Placement, Ref, SetupCaller, SetupError, id_key, is_missing_tool, is_switched_off};
 use madops_base::z::{string_to_number, value_string};
 use serde_json::{Value, json};
 
 use crate::{
     Kind::{self, *},
+    along, calendar,
     shape::{Fields, reference},
 };
 
@@ -46,8 +47,19 @@ async fn payment_ready(c: &SetupCaller) -> Result<bool, SetupError> {
     }
 }
 
+pub async fn ready_account(c: &SetupCaller, chosen: Option<&str>) -> Result<Option<String>, SetupError> {
+    let got = match c.call_value("payments.accounts.list", json!({}), Some("payment-accounts")).await {
+        Err(error) if is_missing_tool(&error) || is_switched_off(&error) => return Ok(None),
+        got => got?,
+    };
+    let ready = || got.items("accounts").iter().filter(|a| a["status"] == "ready");
+    let found = ready().find(|a| a.text("id") == chosen).or_else(|| ready().find(|a| a["isDefault"] == true)).or_else(|| ready().next());
+    Ok(found.and_then(|a| a.text("id")).map(str::to_owned))
+}
+
 pub async fn lacks(kind: Kind, c: &SetupCaller, name: &str, d: &JsonObject) -> Result<Vec<String>, SetupError> {
     let warning = match kind {
+        Calendar => return calendar::lacks(c, d).await,
         Product => format!("No Payment account here is ready to take payments, so \"{name}\" sells nowhere until one is connected in Payments."),
         Offer if paid(d) => {
             format!("\"{name}\" has paid plans, but no Payment account here is ready to take them: connect one in Payments before it is published.")
@@ -78,7 +90,7 @@ fn placed_offer(d: &JsonObject, at: &Placement) -> JsonObject {
     out
 }
 
-pub async fn copy(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, key: &str) -> Result<Made, SetupError> {
+pub async fn copy(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, more: &JsonObject, key: &str) -> Result<Made, SetupError> {
     let mut input = json!({"definition": if kind == Offer { placed_offer(d, at) } else { d.clone() }, "name": name});
     if let Some(id) = id {
         input["into"] = json!(id);
@@ -87,7 +99,15 @@ pub async fn copy(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d: 
         }
     }
     let got = c.call_value(&kind.tool("copy"), input, Some(key)).await?;
-    let warnings = lacks(kind, c, name, d).await?;
+    let mut warnings = lacks(kind, c, name, d).await?;
+    for said in got.strings("warnings") {
+        if !warnings.iter().any(|w| w == said) {
+            warnings.push(said.to_owned());
+        }
+    }
+    if id.is_none() && kind == Product {
+        along::product(c, got.text("id").unwrap_or_default(), more, &mut warnings).await?;
+    }
     let enabled = kind != Product || (got.get("paymentAccountId") != Some(&Value::Null) && got.items("prices").iter().any(|p| p["active"] == true));
     let parts = got["parts"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
     Ok(Made { id: got.text("id").unwrap_or_default().into(), enabled, parts, warnings: (!warnings.is_empty()).then_some(warnings) })

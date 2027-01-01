@@ -12,6 +12,7 @@ use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::util::{defaults, derived_id, instant, migrator, platform_of, platform_tool};
+use madops_base::json::text_of as text;
 
 const KINDS: [&str; 3] = ["read-only", "no-send", "no-charge"];
 
@@ -42,10 +43,6 @@ fn logged(ctx: &Ctx, kind: &str, on: bool, note: &str) {
 
 fn hold() -> z::Schema {
     z::object([("stops", kind()), ("hold", z::string()), ("since", instant()), ("why", z::string())])
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 async fn list_handler(_input: Value, ctx: Ctx) -> Result<Value, Error> {

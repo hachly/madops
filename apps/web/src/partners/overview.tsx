@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays, addMonths, firstDateOf } from '@mados/shared/local-time';
 import { Card, Notice, Stat } from '@mados/ui';
 import { useState } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { today } from '../i18n/format.ts';
 import { useApp } from '../app-context.tsx';
 import { useProgram } from './context.tsx';
 import { Grid, line, Pick } from './shared.tsx';
@@ -21,10 +23,10 @@ function Earnings({ entries, currency }: { entries: Entry[]; currency: string })
     const month = e.occurredAt.slice(0, 7);
     byMonth.set(month, (byMonth.get(month) ?? 0) + e.commission);
   }
-  const now = new Date();
+  const thisMonth = firstDateOf(today('UTC'), 'month');
   const chart = Array.from({ length: 12 }, (_, i) => {
-    const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11 + i, 15));
-    return { month: format.month(first), value: byMonth.get(first.toISOString().slice(0, 7)) ?? 0 };
+    const first = addMonths(thisMonth, i - 11);
+    return { month: format.month(new Date(first)), value: byMonth.get(first.slice(0, 7)) ?? 0 };
   });
   return (
     <Card title={t('partner.trend')}>
@@ -103,7 +105,7 @@ export function Overview() {
   ]);
   const rows = data.ledger.filter((e) => e.currency === currency);
   const ledger = rows.filter(earned);
-  const from = Number(range) > 0 ? new Date(Date.now() - (Number(range) - 1) * 86_400_000).toISOString().slice(0, 10) : '';
+  const from = Number(range) > 0 ? addDays(today('UTC'), 1 - Number(range)) : '';
   const visits = data.visits.filter((v) => v.day >= from);
   const clicks = visits.filter((v) => v.kind === 'click');
   const { total } = trafficTotals(visits);

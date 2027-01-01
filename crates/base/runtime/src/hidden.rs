@@ -32,6 +32,11 @@ pub fn offered_to(tool: &Tool, kind: PrincipalKind, surface: Surface) -> bool {
     may_call(tool, kind, false)
 }
 
+pub fn open_to_apps(tool: &Tool) -> bool {
+    let own_sensitive = tool.app_own && tool.sensitive.as_ref().is_some_and(|rule| rule.applies_to.is_none() && !rule.agents_only);
+    offered_to(tool, PrincipalKind::App, Surface::Rest) && !tool.principals.contains(&PrincipalKind::Operator) && tool.ingress.is_none() && !tool.owner && tool.changes_sign_in.is_none() && !own_sensitive
+}
+
 pub fn unlisted(tool: &Tool) -> bool {
     matches!(tool.exposure, Exposure::Unlisted { .. })
 }

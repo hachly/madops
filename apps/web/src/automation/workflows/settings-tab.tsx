@@ -2,19 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, Combobox, FieldRow, Icon, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tag } from '@mados/ui';
+import { accountLabel } from '../../messaging/phone/types.ts';
+import { Button, Card, Checkbox, Combobox, FieldRow, Icon, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tag } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { Clock, Plus } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { timeZoneNames } from '@mados/shared/local-time';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../shared/act.tsx';
 import { SenderSelect } from '../../shared/sender-select.tsx';
+import { zoneOptions } from '../../shared/zone-picker.tsx';
 import { PURPOSE_CATEGORIES } from './list-dialogs.tsx';
 import type { NotesChange } from './notes.tsx';
-import { purposeName } from './send-windows.tsx';
+import { purposeName, typeName } from './send-windows.tsx';
 import { NoteField } from './step-panel.tsx';
 import type { Draft } from './use-draft.ts';
 import type { WorkflowNotes } from './types.ts';
@@ -45,14 +46,19 @@ function datesOf(value: unknown): string[] {
 
 const TOGGLE_WORDS = {
   reentry: 'automation.settings.reentry',
-  endOnReply: 'automation.settings.endOnReply',
-  continueOnCancel: 'automation.settings.continueOnCancel',
   allowMultipleOpportunities: 'automation.settings.allowMultipleOpportunities',
   markAsRead: 'automation.settings.markAsRead',
 } as const satisfies Record<string, MessageKey>;
 
+const STOP_WORDS = {
+  endOnReply: 'automation.settings.endOnReply',
+  endOnBooking: 'automation.settings.endOnBooking',
+  endOnPayment: 'automation.settings.endOnPayment',
+  endOnTeam: 'automation.settings.endOnTeam',
+} as const satisfies Record<string, MessageKey>;
+
 export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Draft; notes: WorkflowNotes; onSaveNotes: (change: NotesChange) => void; readOnly: boolean }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const act = useAct();
   const { subAccountId } = useParams({ strict: false });
   const windows = useToolQuery('workflows.send-windows.get', {});
@@ -76,13 +82,13 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
   const set = (change: Record<string, unknown>, soon = false) => draft.edit((def) => ({ ...def, settings: { ...def.settings, ...change } }), soon ? { soon } : {});
   const zone = settings.timeZone ?? CONTACT_ZONE;
   const subAccountZone = typeof placeZone.data?.value === 'string' && placeZone.data.value !== '' ? placeZone.data.value : null;
-  const zones = useMemo(() => timeZoneNames(zone === CONTACT_ZONE || zone === SUB_ACCOUNT_ZONE ? null : zone), [zone]);
-  const zoneOptions = [
+  const zones = useMemo(() => zoneOptions(zone === CONTACT_ZONE || zone === SUB_ACCOUNT_ZONE ? null : zone, prefs.locale), [zone, prefs.locale]);
+  const zoneChoices = [
     { id: CONTACT_ZONE, label: t('automation.settings.zoneContact') },
     { id: SUB_ACCOUNT_ZONE, label: subAccountZone ? t('automation.settings.zoneSubAccountNamed', { zone: subAccountZone.replace(/_/g, ' ') }) : t('automation.settings.zoneSubAccountPlain') },
-    ...zones.map((z) => ({ id: z, label: z.replace(/_/g, ' ') })),
+    ...zones,
   ];
-  const zoneLabel = zoneOptions.find((o) => o.id === zone)?.label ?? zone;
+  const zoneLabel = zoneChoices.find((o) => o.id === zone)?.label ?? zone;
   const senders = sendersOf(settings['senders']);
   const [fromName, setFromName] = useState(senders.fromName ?? '');
   const [notify, setNotifyShown] = useState(workflow.failureNotify === true);
@@ -136,7 +142,7 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
               <SelectContent>
                 {types.map((type) => (
                   <SelectItem key={type} value={type}>
-                    {type === 'marketing' ? t('automation.type.marketing') : purposeName(type, t)}
+                    {typeName(type, t)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -148,8 +154,15 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
       <Card title={t('automation.settings.contact')} data-testid="workflow-settings-contact">
         <div className="flex flex-col divide-y divide-border px-4 pb-1">
           {toggle('reentry')}
-          {toggle('endOnReply')}
-          {toggle('continueOnCancel')}
+          <fieldset className="flex flex-col gap-2 py-3" data-testid="workflow-stop-when">
+            <legend className="float-start mb-1 text-body font-medium text-text">{t('automation.settings.stopWhen')}</legend>
+            {(Object.keys(STOP_WORDS) as (keyof typeof STOP_WORDS)[]).map((key) => (
+              <label key={key} className="flex items-center gap-2 text-body text-text">
+                <Checkbox id={`setting-${key}`} checked={settings[key] === true} disabled={readOnly} onCheckedChange={(on) => set({ [key]: on === true })} />
+                {t(STOP_WORDS[key])}
+              </label>
+            ))}
+          </fieldset>
           {toggle('allowMultipleOpportunities')}
         </div>
       </Card>
@@ -160,7 +173,7 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
             <div className="flex flex-col gap-1">
               <Combobox
                 id="workflow-zone"
-                options={zoneOptions}
+                options={zoneChoices}
                 value={zone}
                 valueLabel={zoneLabel}
                 disabled={readOnly}
@@ -177,8 +190,8 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
             {quietDates.length ? (
               <div className="flex flex-wrap gap-1">
                 {quietDates.map((day) => (
-                  <Tag key={day} {...(readOnly ? {} : { removeLabel: t('automation.settings.quietDateRemove', { date: format.date(new Date(`${day}T12:00:00`)) }), onRemove: () => set({ quietDates: quietDates.filter((d) => d !== day) }) })}>
-                    {format.date(new Date(`${day}T12:00:00`))}
+                  <Tag key={day} {...(readOnly ? {} : { removeLabel: t('automation.settings.quietDateRemove', { date: format.calendarDate(new Date(`${day}T12:00:00Z`)) }), onRemove: () => set({ quietDates: quietDates.filter((d) => d !== day) }) })}>
+                    {format.calendarDate(new Date(`${day}T12:00:00Z`))}
                   </Tag>
                 ))}
               </div>
@@ -260,8 +273,7 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
                       <SelectItem value={NONE}>{t('automation.settings.senderDefault')}</SelectItem>
                       {list.map((a) => (
                         <SelectItem key={a.id} value={a.id}>
-                          {a.displayName ?? a.name}
-                          {a.address ? ` · ${a.address}` : ''}
+                          {accountLabel(a)}
                         </SelectItem>
                       ))}
                       {chosen && !list.some((a) => a.id === chosen) ? <SelectItem value={chosen}>{t('automation.settings.senderGone')}</SelectItem> : null}

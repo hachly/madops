@@ -6,7 +6,7 @@ import { cn, Combobox, Input, Tag } from '@mados/ui';
 import { useId, useMemo, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useAllowed } from '../api/boot.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 
 const NEW = '\u0000new:';
@@ -22,15 +22,12 @@ export interface TagPickerText {
 }
 
 interface Common {
-  by?: 'name' | 'id';
   creatable?: boolean;
   disabled?: boolean;
   id?: string;
-  className?: string;
-  onError?: (message: string) => void;
 }
 
-function useTags(by: 'name' | 'id', hasSelection: boolean, creatable: boolean, onError?: (message: string) => void) {
+function useTags(hasSelection: boolean, creatable: boolean) {
   const { t } = useApp();
   const api = useApi();
   const [opened, setOpened] = useState(false);
@@ -40,13 +37,12 @@ function useTags(by: 'name' | 'id', hasSelection: boolean, creatable: boolean, o
   const may = useAllowed(opened && creatable ? CREATE_TOOLS : null);
   const canCreate = opened && creatable && !query.loading && (may.failed || (may.allowed?.has(CREATE) ?? false));
   const [refusal, setRefusal] = useState<string | null>(null);
-  const keyOf = (tag: { id: string; name: string }) => (by === 'id' ? tag.id : tag.name);
   const options = useMemo(() => {
     const q = typed.trim().toLocaleLowerCase();
-    const found = tags.filter((tag) => q === '' || tag.name.toLocaleLowerCase().includes(q)).map((tag) => ({ id: keyOf(tag), label: tag.name, ...(tag.category ? { hint: tag.category } : {}) }));
+    const found = tags.filter((tag) => q === '' || tag.name.toLocaleLowerCase().includes(q)).map((tag) => ({ id: tag.name, label: tag.name, ...(tag.category ? { hint: tag.category } : {}) }));
     const exact = tags.some((tag) => tag.name.toLocaleLowerCase() === q);
     return canCreate && q !== '' && !exact ? [...found, { id: `${NEW}${typed.trim()}`, label: t('shared.tags.add', { name: typed.trim() }) }] : found;
-  }, [tags, typed, canCreate, t, by]);
+  }, [tags, typed, canCreate, t]);
   const resolve = async (picked: string): Promise<string | null> => {
     setRefusal(null);
     if (!picked.startsWith(NEW)) return picked;
@@ -54,15 +50,13 @@ function useTags(by: 'name' | 'id', hasSelection: boolean, creatable: boolean, o
     try {
       const made = (await api.change(CREATE, { name })).data;
       api.cache.invalidate('tags.list');
-      return by === 'id' ? made.id : made.name;
+      return made.name;
     } catch (caught) {
-      const message = caught instanceof ToolCallError ? caught.message : String(caught);
-      if (onError) onError(message);
-      else setRefusal(message);
+      setRefusal(errorOf(caught).message);
       return null;
     }
   };
-  const labelOf = (value: string) => tags.find((tag) => keyOf(tag) === value)?.name ?? null;
+  const labelOf = (value: string) => (tags.find((tag) => tag.name === value) ?? tags.find((tag) => tag.formerNames?.some((name) => name.toLocaleLowerCase() === value.toLocaleLowerCase())))?.name ?? null;
   return { onOpen: () => setOpened(true), options, setTyped, resolve, labelOf, canCreate, refusal, loading: query.loading, ready: query.data !== undefined };
 }
 
@@ -74,18 +68,17 @@ function Refusal({ message }: { message: string | null }) {
   );
 }
 
-export function TagPicker({ value, onChange, text, by = 'name', creatable = false, clearable = false, disabled, id, className, onError }: Common & { value: string | null; onChange: (value: string | null) => void; text: TagPickerText; clearable?: boolean }) {
+export function TagPicker({ value, onChange, text, creatable = false, clearable = false, disabled, id }: Common & { value: string | null; onChange: (value: string | null) => void; text: TagPickerText; clearable?: boolean }) {
   const { t } = useApp();
-  const { onOpen, options, setTyped, resolve, labelOf, canCreate, refusal, loading, ready } = useTags(by, value !== null, creatable, onError);
+  const { onOpen, options, setTyped, resolve, labelOf, canCreate, refusal, loading, ready } = useTags(value !== null, creatable);
   const known = value === null ? null : labelOf(value);
   return (
     <>
       <Combobox
         {...(id ? { id } : {})}
-        {...(className ? { className } : {})}
         options={options}
         value={value}
-        {...(value !== null && known === null ? { valueLabel: ready ? t('shared.tags.kept', { name: value }) : value } : {})}
+        {...(value !== null ? { valueLabel: known ?? (ready ? t('shared.tags.kept', { name: value }) : value) } : {})}
         loading={loading}
         {...(disabled ? { disabled } : {})}
         onOpen={onOpen}
@@ -101,12 +94,12 @@ export function TagPicker({ value, onChange, text, by = 'name', creatable = fals
   );
 }
 
-export function TagsPicker({ value, onChange, text, by = 'name', creatable = false, disabled, id, className, onError }: Common & { value: readonly string[]; onChange: (value: string[]) => void; text: TagPickerText }) {
+export function TagsPicker({ value, onChange, text, creatable = false, disabled, id }: Common & { value: readonly string[]; onChange: (value: string[]) => void; text: TagPickerText }) {
   const { t } = useApp();
-  const { onOpen, options, setTyped, resolve, labelOf, canCreate, refusal, loading, ready } = useTags(by, value.length > 0, creatable, onError);
+  const { onOpen, options, setTyped, resolve, labelOf, canCreate, refusal, loading, ready } = useTags(value.length > 0, creatable);
   const left = options.filter((o) => !value.includes(o.id));
   return (
-    <div className={cn('flex flex-col gap-2', className)} data-testid="tags-picker">
+    <div className="flex flex-col gap-2" data-testid="tags-picker">
       {value.length ? (
         <div className="flex flex-wrap gap-1" aria-label={text.label}>
           {value.map((v) => {

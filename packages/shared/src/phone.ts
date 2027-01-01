@@ -4,7 +4,6 @@
 
 import { getExampleNumber, isSupportedCountry, parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 import examples from 'libphonenumber-js/mobile/examples';
-import { isTimeZone, offsetAt } from './local-time.ts';
 
 export const DEFAULT_PHONE_COUNTRY = 'US';
 
@@ -47,25 +46,4 @@ export function phoneCountry(phone: string): string | null {
 
 export function phoneCallingCode(phone: string): string | null {
   return parsePhoneNumberFromString(phone.trim())?.countryCallingCode ?? null;
-}
-
-type WithZones = Intl.Locale & { getTimeZones?: () => string[] | undefined; timeZones?: string[] | undefined };
-
-const HALF_YEAR_MS = 182 * 86_400_000;
-
-export function phoneTimeZone(phone: string, now: number): string | null {
-  const country = parsePhoneNumberFromString(phone.trim())?.country;
-  if (country === undefined) return null;
-  const locale = new Intl.Locale(`und-${country}`) as WithZones;
-  const zones = locale.getTimeZones?.() ?? locale.timeZones ?? [];
-  const first = zones[0];
-  if (first === undefined) return null;
-  const oneClock = [now, now + HALF_YEAR_MS].every((at) => zones.every((zone) => offsetAt(at, zone) === offsetAt(at, first)));
-  return oneClock ? first : null;
-}
-
-export function contactZone(contact: { timeZone?: unknown; phone?: unknown }, now: number): string | null {
-  const own = contact.timeZone;
-  if (typeof own === 'string' && isTimeZone(own)) return own;
-  return typeof contact.phone === 'string' ? phoneTimeZone(contact.phone, now) : null;
 }

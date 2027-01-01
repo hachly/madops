@@ -187,7 +187,9 @@ impl Connection {
                 return page.render();
             };
             if answer != "connect" || !same_bytes(get("token").unwrap_or_default().as_bytes(), token.as_bytes()) {
-                return Page::new(200, &message, "Nothing was connected. You can close this window.").render();
+                let mut page = Page::new(200, &message, "Nothing was connected. You can close this window.");
+                page.closes = answer == "cancel";
+                return page.render();
             }
             address = Some(format!(
                 "{}?{}",

@@ -4,6 +4,7 @@
 
 use std::fmt::Write;
 
+use madops_base::error::ErrorCode;
 use madops_base::Platform;
 use madops_base::front::{Answer, Incoming, Reply, routes::routes};
 use madops_base::identity::{ProxyTrust, request::js_host, request_origin};
@@ -88,6 +89,10 @@ fn none() -> Answer {
     page(404, "Not found", "<p>This audit is not available.</p>")
 }
 
+fn broke() -> Answer {
+    Reply::default().body(500, Some("text/plain; charset=UTF-8"), b"Internal Server Error".to_vec())
+}
+
 async fn fetch(platform: Platform, request: Incoming) -> Answer {
     let path = request.url.path().strip_prefix(PATH).unwrap_or_default();
     let token = path.strip_suffix('/').unwrap_or(path);
@@ -108,7 +113,7 @@ async fn fetch(platform: Platform, request: Incoming) -> Answer {
     let audit = match found {
         Ok(Some(row)) => row,
         Ok(None) => return none(),
-        Err(_) => return Reply::default().body(500, Some("text/plain; charset=UTF-8"), b"Internal Server Error".to_vec()),
+        Err(_) => return broke(),
     };
     let host = platform
         .seams
@@ -125,5 +130,9 @@ async fn fetch(platform: Platform, request: Incoming) -> Answer {
         .runtime()
         .run(PAGE, json!({"audit":token}), CallOptions::new(tenant, Surface::Rest))
         .await;
-    result.data().map_or_else(none, report)
+    match result.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden]) {
+        Ok(Some(audit)) => report(&audit),
+        Ok(None) => none(),
+        Err(_) => broke(),
+    }
 }

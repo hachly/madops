@@ -50,7 +50,7 @@ pub fn continuation(live: &Value, turnstile: bool) -> Option<&'static str> {
         match text_of(f, "type") {
             Some("payment") => return Some("Complete payment in the hosted Form."),
             Some("phone") if f["verify"] == true => return Some("Verify the SMS code in the hosted Form."),
-            Some("address" | "file") => return Some("Use the hosted Form for address or file fields."),
+            Some("address" | "file") => return Some("Use the hosted Form for this kind of field."),
             _ if f.get("showWhen").is_some() || f.get("requiredWhen").is_some() || f.get("html").is_some() => return Some("Use the hosted Form for conditional fields or custom content."),
             _ => {}
         }
@@ -74,7 +74,8 @@ fn control(f: &Value) -> String {
         }
         "checkbox" | "consent" => {
             let words = text_of(&f["consent"], "wording").map(esc).unwrap_or(label);
-            format!(r#"<label><input type="checkbox" name="{name}" value="true"{required}>{words}</label>"#)
+            let ticked = if f["consent"]["checkedByDefault"] == true { " checked" } else { "" };
+            format!(r#"<label><input type="checkbox" name="{name}" value="true"{ticked}{required}>{words}</label>"#)
         }
         "choice" if !options.is_empty() => {
             let choices: String = options.iter().map(|o| format!(r#"<option value="{o}">{o}</option>"#)).collect();
@@ -168,6 +169,7 @@ pub async fn submit(platform: &madops_base::Platform, request: &madops_base::fro
     let origin = request.header("origin").unwrap_or_default();
     let Some(page) = crate::url::parse(&origin).filter(|u| u.origin == origin && matches!(u.protocol.as_str(), "http:" | "https:")) else { return reply.empty(403) };
     let Some(target) = text_of(hosts, &page.host).and_then(|url| destination(&page.host, url)) else { return reply.empty(403) };
+    let target = text_of(&live["after"], "url").and_then(|to| Url::parse(&target).ok()?.join(to).ok()).map_or(target, |url| url.to_string());
     if !request.header("content-type").is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")) {
         return reply.empty(415);
     }

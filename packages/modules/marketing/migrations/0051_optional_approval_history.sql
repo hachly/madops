@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the same scoped key and values remain valid for existing writers. Only deleting
 ALTER TABLE campaigns
   DROP CONSTRAINT campaigns_sub_account_id_account_id_approved_request_id_fkey,
   ADD CONSTRAINT campaigns_approved_request_fk

@@ -2,10 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
-use async_trait::async_trait;
 use axum::body::to_bytes;
 use madops_base::error::Error;
 use madops_base::front::{Answer, Incoming, Reply};
@@ -14,45 +10,9 @@ use madops_base::kit::{Algorithm, Encoding, SIGNED_TIMESTAMP_TOLERANCE_MS, signa
 use madops_base::seams::Seams;
 use madops_base::seams::declared::relay::relay_event_receiver;
 use madops_base::seams::relay::{RELAY_KEY_HEADER, RelayKey, TakenAnswer, TakenBegin, TakenEvents};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const RELAY_EVENT_PATH: &str = "/relay/v1/event";
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RelayEvent {
-    pub to: String,
-    pub body: String,
-}
-
-#[derive(Default)]
-pub struct MemoryTaken(Mutex<HashMap<String, (String, Option<TakenAnswer>)>>);
-
-#[async_trait]
-impl TakenEvents for MemoryTaken {
-    async fn begin(&self, id: &str, digest: &str) -> Result<TakenBegin, Error> {
-        let mut events = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(match events.get(id) {
-            None => {
-                events.insert(id.to_owned(), (digest.to_owned(), None));
-                TakenBegin::Run
-            }
-            Some((original, _)) if original != digest => TakenBegin::Different,
-            Some((_, Some(answer))) => TakenBegin::Answered(answer.clone()),
-            Some((_, None)) => TakenBegin::Running,
-        })
-    }
-
-    async fn finish(&self, id: &str, answer: Option<TakenAnswer>) -> Result<(), Error> {
-        let mut events = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if answer.is_none() {
-            events.remove(id);
-        } else if let Some(entry) = events.get_mut(id) {
-            entry.1 = answer;
-        }
-        Ok(())
-    }
-}
 
 pub fn verify_relay(request: &Incoming, body: &str, secrets: &[String], now: i64) -> Option<String> {
     let id = request.header("webhook-id")?;
@@ -110,7 +70,7 @@ pub async fn relay_events(request: &Incoming, key: Option<&RelayKey>, now: i64, 
         }
     };
     let body = text(&bytes);
-    let saved = (status < 500 && !matches!(status, 401 | 429)).then(|| TakenAnswer { status, body: body.clone() });
+    let saved = (status < 500 && !matches!(status, 401 | 409 | 425 | 429)).then(|| TakenAnswer { status, body: body.clone() });
     taken.finish(&id, saved).await?;
     let content_type = parts.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/json");
     Ok(Reply::default().body(status, Some(content_type), body.into_bytes()))

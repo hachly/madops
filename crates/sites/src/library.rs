@@ -113,8 +113,8 @@ fn site_only() -> Vec<ComponentSpec> {
     use PropType::{Boolean, Choice, List, Number, Text, Url};
     vec![
         spec("form", "Form", vec![p("formId", Text, true, None)], false),
-        spec("calendar", "Calendar", vec![p("link", Url, true, None)], false),
-        spec("video", "Video", vec![p("src", Url, true, None), o("title", Text), o("autoplay", Boolean)], false),
+        spec("calendar", "Calendar", vec![o("calendarId", Text), o("link", Url)], false),
+        spec("video", "Video", vec![o("src", Url), o("title", Text), o("autoplay", Boolean)], false),
         spec("popup", "Popup", vec![p("name", Text, true, None), p("trigger", Choice, false, Some(&["click", "load", "timer", "exit"])), o("delay", Number)], true),
         spec("menu", "Menu", vec![o("links", List), p("align", Choice, false, Some(&["left", "center", "right"]))], false),
         spec("countdown", "Countdown", vec![p("until", Text, true, None), o("message", Text)], false),

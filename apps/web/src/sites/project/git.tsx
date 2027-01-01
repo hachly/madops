@@ -2,43 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, FieldRow, Icon, Input, Mono, Notice, Skeleton, Switch } from '@mados/ui';
+import { Button, Card, FieldRow, Input, Mono, Notice, Skeleton, Switch } from '@mados/ui';
 import { GitBranch } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { base64ToBlob, errorOf, saveBlob, useAct } from '../../money/common.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { openSignInWindow, type SignInWindow } from '../../shared/sign-in-window.ts';
+import { BusyIcon, CONNECTING, useSignInWait } from '../../shared/sign-in-wait.tsx';
 import { PROJECT_READS } from '../common.tsx';
 import type { Project } from '../types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
 
-interface Synced {
-  applied: string[];
-  refused: { commit: string; file: string; reason: string }[];
-  conflicts: string[];
-}
-
 const READS = ['sites.git.get', ...PROJECT_READS];
 
-export function GitPart({ project }: { project: Project }) {
-  const { t, format } = useApp();
-  const act = useAct();
+export function useDownload(project: Project) {
+  const { t } = useApp();
   const api = useApi();
   const toast = useToast();
-  const read = useToolQuery('sites.git.get', { projectId: project.id });
-  const [synced, setSynced] = useState<Synced | null>(null);
-  const [busy, setBusy] = useState(false);
-  const link = read.data?.link?.status === 'linked' ? read.data.link : null;
-  const sync = async () => {
-    setBusy(true);
-    const out = await act({ tool: 'sites.git.sync', input: { projectId: project.id }, done: (s) => (s.applied.length ? t('sites.git.synced', { count: s.applied.length }) : t('sites.git.upToDate')), refresh: READS });
-    setBusy(false);
-    if (out) setSynced(out);
-  };
-  const download = async (format: 'zip' | 'bundle') => {
+  return async (format: 'zip' | 'bundle') => {
     try {
       const out = await api.call('sites.git.export', { projectId: project.id, format });
       saveBlob(base64ToBlob(out.bundle ?? out.content ?? '', out.contentType), out.fileName);
@@ -47,6 +30,24 @@ export function GitPart({ project }: { project: Project }) {
       toast({ message: errorOf(caught).message, tone: 'danger' });
     }
   };
+}
+
+export function GitPart({ project }: { project: Project }) {
+  const { t, format } = useApp();
+  const act = useAct();
+  const read = useToolQuery('sites.git.get', { projectId: project.id });
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const link = read.data?.link?.status === 'linked' ? read.data.link : null;
+  const held = link?.pending;
+  const heldTitle = (pending: NonNullable<typeof held>) => t(pending.state === 'waiting' ? 'sites.git.waits' : 'sites.git.refused', { commit: pending.commit.slice(0, 12) });
+  const sync = async () => {
+    setBusy(true);
+    const out = await act({ tool: 'sites.git.sync', input: { projectId: project.id }, done: (s) => (s.link.pending ? heldTitle(s.link.pending) : s.applied.length ? t('sites.git.synced', { count: s.applied.length }) : t('sites.git.upToDate')), refresh: READS });
+    setBusy(false);
+    if (out) setConflicts(out.conflicts);
+  };
+  const download = useDownload(project);
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-git-view">
       <div className="flex items-start justify-between gap-3">
@@ -110,19 +111,19 @@ export function GitPart({ project }: { project: Project }) {
           </div>
         </Card>
       ) : null}
-      {synced && synced.refused.length > 0 ? (
+      {held ? (
         <Notice
           tone="warning"
-          title={t('sites.git.refused')}
-          description={synced.refused.map((r) => (
-            <span key={`${r.commit}-${r.file}`} className="block">
-              {t('sites.git.refusedFile', { file: r.file, reason: r.reason })}
+          title={heldTitle(held)}
+          description={[...held.problems.map((p) => p.message), ...(held.state === 'refused' ? [t('sites.git.refusedFix')] : [])].map((line) => (
+            <span key={line} className="block">
+              {line}
             </span>
           ))}
           data-testid="git-refused"
         />
       ) : null}
-      {synced && synced.conflicts.length > 0 ? <Notice tone="warning" title={t('sites.git.conflicts')} description={t('sites.git.conflictsDetail', { files: synced.conflicts.join(', ') })} data-testid="git-conflicts" /> : null}
+      {conflicts.length > 0 ? <Notice tone="warning" title={t('sites.git.conflicts')} description={t('sites.git.conflictsDetail', { files: conflicts.join(', ') })} data-testid="git-conflicts" /> : null}
     </section>
   );
 }
@@ -136,45 +137,38 @@ function LinkCard({ project }: { project: Project }) {
   const [create, setCreate] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [waiting, setWaiting] = useState(false);
-  const open = useRef<SignInWindow | null>(null);
-  useEffect(() => () => open.current?.cancel(), []);
+  const wait = useSignInWait();
 
-  const start = () => {
+  const start = async () => {
     setError(null);
     setFailed(null);
-    open.current?.cancel();
     const named = { repository: repository.trim(), branch: branch.trim() };
     let provider = '';
-    const signIn = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-git-approval',
       type: 'git-sign-in',
       ask: () => api.call('sites.git.approval', { projectId: project.id, ...named }),
       onAsked: (approval) => {
         provider = approval.provider;
-        setWaiting(true);
       },
       onBlocked: (url) => void window.open(url, 'mados-git-approval', 'popup,width=640,height=760'),
     });
-    open.current = signIn;
-    void signIn.result.then((outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      setWaiting(false);
-      if (outcome.kind === 'closed') return;
-      if (outcome.kind === 'failed') return setError(errorOf(outcome.error));
-      if (outcome.kind === 'refused') return setFailed(outcome.reason ?? t('sites.git.noCode'));
-      void act({
-        tool: 'sites.git.connect',
-        input: { projectId: project.id, provider, repository: named.repository, branch: named.branch, code: outcome.code, state: outcome.state, ...(create ? { create: true } : {}) },
-        done: () => t('sites.git.linkedTo', { repository: named.repository }),
-        refresh: READS,
-        onError: (refused) => {
-          setError(refused);
-          return true;
-        },
-      });
+    if (outcome === null) return;
+    if (outcome.kind === 'closed') return;
+    if (outcome.kind === 'failed') return setError(errorOf(outcome.error));
+    if (outcome.kind === 'refused') return setFailed(outcome.reason ?? t('sites.git.noCode'));
+    const live = wait.connect();
+    await act({
+      tool: 'sites.git.connect',
+      input: { projectId: project.id, provider, repository: named.repository, branch: named.branch, code: outcome.code, state: outcome.state, ...(create ? { create: true } : {}) },
+      done: () => t('sites.git.linkedTo', { repository: named.repository }),
+      refresh: READS,
+      onError: (refused) => {
+        if (live()) setError(refused);
+        return live();
+      },
     });
+    if (live()) wait.rest();
   };
   const fieldError = (path: string) => error?.fieldMessage(path) ?? null;
   return (
@@ -183,7 +177,7 @@ function LinkCard({ project }: { project: Project }) {
         className="flex flex-col gap-1 p-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (repository.trim() && branch.trim()) start();
+          if (repository.trim() && branch.trim() && !wait.busy) void start();
         }}
       >
         {error && !fieldError('repository') && !fieldError('branch') ? <Notice tone="danger" title={t('sites.git.notLinked')} description={error.message} data-testid="git-error" /> : null}
@@ -200,10 +194,10 @@ function LinkCard({ project }: { project: Project }) {
           </label>
           <Switch id="git-create" checked={create} onCheckedChange={setCreate} data-testid="git-create" />
         </div>
-        {waiting ? <p className="text-small text-text-muted" data-testid="git-waiting">{t('sites.git.waiting')}</p> : null}
+        {wait.phase === 'connecting' || wait.phase === 'window' || wait.blocked ? <p className="text-small text-text-muted" role="status" data-testid="git-waiting">{t(wait.phase === 'connecting' ? CONNECTING : 'sites.git.waiting')}</p> : null}
         <div className="flex justify-end pt-1">
-          <Button type="submit" variant="primary" disabled={!repository.trim() || !branch.trim()} data-testid="git-link-start">
-            <Icon icon={GitBranch} size="sm" />
+          <Button type="submit" variant="primary" disabled={!repository.trim() || !branch.trim() || wait.busy} aria-busy={wait.busy || undefined} data-testid="git-link-start">
+            <BusyIcon busy={wait.busy} icon={GitBranch} />
             {create ? t('sites.git.createLink') : t('sites.git.link')}
           </Button>
         </div>

@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use madops_base::Platform;
 use madops_base::db::{Database, Db, Param};
 use madops_base::error::Error;
+use madops_base::front::log::report_error;
 use madops_base::indexmap::IndexMap;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
-use madops_base::kit::outbox::{Applied, Connect, EventBody, EventRef, OUTBOX_RETENTION_MS, OutboxEvent, PollResult, Publish, RelayOptions, SnapshotRelay, apply_once};
+use madops_base::kit::outbox::{ACCOUNT_NOW, Applied, Connect, EventBody, EventRef, OUTBOX_RETENTION_MS, OutboxEvent, PollResult, Publish, RelayOptions, SnapshotRelay, apply_once, under_account_now};
 use madops_base::seams::declared::reporting::{FactOf, Projection};
 use serde_json::{Map, Value};
 
@@ -22,7 +23,8 @@ const CHANGE_DATA: &str = "coalesce(l.after, '{}'::jsonb) || jsonb_build_object(
   'deleted', l.after IS NULL OR l.after ->> 'deleted_at' IS NOT NULL)";
 
 const PUT_FACT: &str = "INSERT INTO metric_facts (sub_account_id, account_id, metric, id, at, on_date, at_other, value, currency, contact_id, dims, deleted, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $12, $6, $7, $8, $9, $10, $11, now())
+     VALUES ($1, $2, $3, coalesce((SELECT replace($4::text, e.contact_id::text, gen_random_uuid()::text) FROM contact_erasures e
+         WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.contact_id::text = ANY (string_to_array($4::text, ':')) LIMIT 1), $4::text), $5, $12, $6, $7, $8, public.contact_kept($1, $2, $9), $10, $11, now())
      ON CONFLICT (sub_account_id, account_id, metric, id) DO UPDATE SET at = EXCLUDED.at, on_date = EXCLUDED.on_date, at_other = EXCLUDED.at_other, value = EXCLUDED.value,
        currency = EXCLUDED.currency, contact_id = EXCLUDED.contact_id, dims = EXCLUDED.dims, deleted = EXCLUDED.deleted, updated_at = now()
      WHERE EXCLUDED.metric NOT IN ('ad-campaign-catalogue', 'ad-account-catalogue') OR coalesce((metric_facts.dims ->> 'catalogueVersion')::bigint, 0) <= (EXCLUDED.dims ->> 'catalogueVersion')::bigint";
@@ -32,13 +34,25 @@ struct Fact {
     fact: String,
 }
 
-fn fact_row(projection: &Projection, data: &Map<String, Value>, at: i64) -> Option<Fact> {
-    let of = (projection.project)(data, &iso_ms(at))?;
-    let at_bad = of.at.as_deref().is_none_or(|at| date_parse(at).is_none());
-    if of.on.is_none() == at_bad {
-        return None;
-    }
-    Some(Fact { of, fact: projection.fact.clone() })
+fn fact_rows(projection: &Projection, data: &Map<String, Value>, at: i64) -> Vec<Fact> {
+    let row = |data: &Map<String, Value>| {
+        let of = (projection.project)(data, &iso_ms(at))?;
+        let at_bad = of.at.as_deref().is_none_or(|at| date_parse(at).is_none());
+        (of.on.is_none() != at_bad).then(|| Fact { of, fact: projection.fact.clone() })
+    };
+    let Some(list) = &projection.each else { return row(data).into_iter().collect() };
+    let mut entry = data.clone();
+    let entries = entry.remove(list);
+    entries
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|each| {
+            entry.extend(each.as_object()?.clone());
+            row(&entry)
+        })
+        .collect()
 }
 
 fn instant(text: &str) -> Param {
@@ -80,6 +94,70 @@ async fn put_fact(db: &Db, sub: &str, account: &str, fact: &Fact) -> Result<(), 
     Ok(())
 }
 
+async fn mend(db: &Db, sub: &str, account: &str, fact: &Fact) -> Result<bool, Error> {
+    let held = db
+        .query_opt(
+            "SELECT at, to_char(on_date, 'YYYY-MM-DD') AS on_date, at_other, value::text AS value, currency, contact_id, public.contact_kept($1, $2, $5) AS kept_id, dims, deleted FROM metric_facts
+    WHERE sub_account_id = $1 AND account_id = $2 AND metric = $3 AND id = $4",
+            &[
+                Param::from(sub),
+                Param::from(account),
+                Param::from(fact.fact.as_str()),
+                Param::from(fact.of.id.as_str()),
+                Param::from(fact.of.contact_id.clone().flatten()),
+            ],
+        )
+        .await?;
+    let of = &fact.of;
+    if let Some(kept) = &held {
+        let before = kept.value("dims").get("catalogueVersion").cloned();
+        let after = of.dims.as_ref().and_then(|d| d.get("catalogueVersion")).cloned();
+        if let (Some(Value::String(before)), Some(Value::String(after))) = (before, after) {
+            if digits(&before) && digits(&after) && bigger(&before, &after) {
+                return Ok(false);
+            }
+        }
+    }
+    let want_at = match (&of.on, &of.at) {
+        (None, Some(at)) => Some(date_parse(at)),
+        _ => None,
+    };
+    let want_other = at_other_of(of).map(date_parse);
+    let want_dims = sorted_entries(&dims_of(of));
+    let same = held.as_ref().is_some_and(|kept| {
+        kept.ms("at").map(Some) == want_at
+            && kept.str("on_date") == of.on
+            && kept.ms("at_other").map(Some) == want_other
+            && kept.string("value").parse::<f64>().ok() == Some(of.value.unwrap_or(1.0))
+            && kept.str("currency") == of.currency.clone().flatten()
+            && kept.str("contact_id") == kept.str("kept_id")
+            && sorted_entries(&kept.value("dims")) == want_dims
+            && kept.bool("deleted") == Some(of.deleted.unwrap_or(false))
+    });
+    if same {
+        return Ok(false);
+    }
+    let erased = db
+        .query_opt(
+            "SELECT 1 FROM contact_erasures WHERE sub_account_id = $1 AND account_id = $2 AND contact_id::text = ANY (string_to_array($3::text, ':'))",
+            &[Param::from(sub), Param::from(account), Param::from(of.id.as_str())],
+        )
+        .await?;
+    if erased.is_some() {
+        return Ok(false);
+    }
+    put_fact(db, sub, account, fact).await?;
+    Ok(true)
+}
+
+fn passed_over(event_id: &str, error: &Error) -> bool {
+    let unfit = matches!(error, Error::Db(refused) if refused.code().is_some_and(|code| code.starts_with("22") || code.starts_with("23")));
+    if unfit {
+        report_error(CONSUMER, &format!("Event {event_id} is not counted: {error}"));
+    }
+    unfit
+}
+
 pub struct Facts {
     last_day: Mutex<Option<String>>,
     due: tokio::sync::Mutex<()>,
@@ -111,7 +189,8 @@ impl Facts {
     pub async fn apply(&self, platform: &Platform, registry: &Registry, events: &[OutboxEvent]) -> Result<usize, Error> {
         let projections = self.projections(registry);
         let mut applied = 0;
-        for event in events {
+        let events = under_account_now(&Database::borrow(&platform.database.migrator).await?, events).await?;
+        for event in &events {
             let Some(sub) = event.sub_account_id.clone() else { continue };
             let key = match &event.body {
                 EventBody::Business(b) => b.type_.clone(),
@@ -142,16 +221,17 @@ impl Facts {
                         .and_then(|row| row.value("data").as_object().cloned()),
                 };
                 let Some(data) = data else { return Ok(()) };
-                for p in wanted {
-                    if let Some(fact) = fact_row(p, &data, event.created_at) {
-                        put_fact(&tx, &sub, &account, &fact).await?;
-                    }
+                let mut facts: Vec<Fact> = wanted.iter().flat_map(|p| fact_rows(p, &data, event.created_at)).collect();
+                facts.sort_by(|a, b| (&a.fact, &a.of.id).cmp(&(&b.fact, &b.of.id)));
+                for fact in &facts {
+                    put_fact(&tx, &sub, &account, fact).await?;
                 }
                 Ok(())
             })
-            .await?;
-            if result == Applied::Applied {
-                applied += 1;
+            .await;
+            match result {
+                Err(error) if passed_over(&event.event_id, &error) => {}
+                result => applied += usize::from(result? == Applied::Applied),
             }
         }
         Ok(applied)
@@ -168,11 +248,11 @@ impl Facts {
         let rows = db
             .query(
                 &format!(
-                    "SELECT e.sub_account_id, e.account_id, e.event_type, e.data, e.created_at, e.txid::text::numeric AS txid, e.seq FROM outbox_events e
+                    "SELECT e.event_id, e.sub_account_id, {ACCOUNT_NOW} AS account_id, e.event_type, e.data, e.created_at, e.txid::text::numeric AS txid, e.seq FROM outbox_events e
         WHERE e.kind = 'business' AND e.event_type = ANY ($1::text[]) AND e.sub_account_id IS NOT NULL AND e.created_at > now() - make_interval(secs => $2::double precision / 1000)
         UNION ALL
-        SELECT e.sub_account_id, e.account_id, 'change/' || e.record_kind, {CHANGE_DATA}, e.created_at, e.txid::text::numeric AS txid, e.seq FROM outbox_events e
-          JOIN activity_log_lines l ON l.account_id = e.account_id AND l.sub_account_id = e.sub_account_id AND l.entry_id = e.activity_id
+        SELECT e.event_id, e.sub_account_id, {ACCOUNT_NOW}, 'change/' || e.record_kind, {CHANGE_DATA}, e.created_at, e.txid::text::numeric AS txid, e.seq FROM outbox_events e
+          JOIN activity_log_lines l ON l.account_id = {ACCOUNT_NOW} AND l.sub_account_id = e.sub_account_id AND l.entry_id = e.activity_id
            AND l.record_kind = e.record_kind AND l.record_id = e.record_id AND l.version_after = e.record_version
         WHERE e.kind = 'change' AND e.record_kind = ANY ($3::text[]) AND e.sub_account_id IS NOT NULL AND e.created_at > now() - make_interval(secs => $2::double precision / 1000)
         ORDER BY txid, seq"
@@ -180,58 +260,24 @@ impl Facts {
                 &[Param::from(types), Param::from(OUTBOX_RETENTION_MS), Param::from(changes)],
             )
             .await?;
-        let mut latest: IndexMap<String, (String, String, Fact)> = IndexMap::new();
+        let mut latest: IndexMap<String, (String, String, String, Fact)> = IndexMap::new();
         for row in &rows {
             let sub = row.string("sub_account_id");
             let account = row.string("account_id");
             let data = row.value("data").as_object().cloned().unwrap_or_default();
             let at = row.ms("created_at").unwrap_or(0);
             for p in projections.get(&row.string("event_type")).into_iter().flatten() {
-                if let Some(fact) = fact_row(p, &data, at) {
-                    latest.insert(format!("{sub}/{account}/{}/{}", fact.fact, fact.of.id), (sub.clone(), account.clone(), fact));
+                for fact in fact_rows(p, &data, at) {
+                    latest.insert(format!("{sub}/{account}/{}/{}", fact.fact, fact.of.id), (row.string("event_id"), sub.clone(), account.clone(), fact));
                 }
             }
         }
         let mut rebuilt = 0;
-        for (sub, account, fact) in latest.values() {
-            let held = db
-                .query_opt(
-                    "SELECT at, to_char(on_date, 'YYYY-MM-DD') AS on_date, at_other, value::text AS value, currency, contact_id, dims, deleted FROM metric_facts
-          WHERE sub_account_id = $1 AND account_id = $2 AND metric = $3 AND id = $4",
-                    &[Param::from(sub.as_str()), Param::from(account.as_str()), Param::from(fact.fact.as_str()), Param::from(fact.of.id.as_str())],
-                )
-                .await?;
-            let of = &fact.of;
-            if let Some(kept) = &held {
-                let before = kept.value("dims").get("catalogueVersion").cloned();
-                let after = of.dims.as_ref().and_then(|d| d.get("catalogueVersion")).cloned();
-                if let (Some(Value::String(before)), Some(Value::String(after))) = (before, after) {
-                    if digits(&before) && digits(&after) && bigger(&before, &after) {
-                        continue;
-                    }
-                }
+        for (event_id, sub, account, fact) in latest.values() {
+            match mend(&db, sub, account, fact).await {
+                Err(error) if passed_over(event_id, &error) => {}
+                mended => rebuilt += usize::from(mended?),
             }
-            let want_at = match (&of.on, &of.at) {
-                (None, Some(at)) => Some(date_parse(at)),
-                _ => None,
-            };
-            let want_other = at_other_of(of).map(date_parse);
-            let want_dims = sorted_entries(&dims_of(of));
-            let same = held.as_ref().is_some_and(|kept| {
-                kept.ms("at").map(Some) == want_at
-                    && kept.str("on_date") == of.on
-                    && kept.ms("at_other").map(Some) == want_other
-                    && kept.string("value").parse::<f64>().ok() == Some(of.value.unwrap_or(1.0))
-                    && kept.str("currency") == of.currency.clone().flatten()
-                    && kept.str("contact_id") == of.contact_id.clone().flatten()
-                    && sorted_entries(&kept.value("dims")) == want_dims
-                    && kept.bool("deleted") == Some(of.deleted.unwrap_or(false))
-            });
-            if same {
-                continue;
-            }
-            put_fact(&db, sub, account, fact).await?;
-            rebuilt += 1;
         }
         Ok(rebuilt)
     }

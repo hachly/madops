@@ -9,16 +9,18 @@ use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::record::state::{Restored, UndoItem};
-use madops_base::record::{Place, RecordUndoTarget, forbidden, one};
+use madops_base::record::{Place, RecordUndoTarget, forbidden, not_found, one};
 use madops_base::roles::widening_reason;
 use madops_base::shared::hidden_addresses::never_hidden;
 use madops_base::tool::RoleAction;
 use serde_json::Value;
 
-use super::common::{INVITATION, as_caller, lock_name_version, lock_user_version, may_change_user, number_of, place_sub, role_ref_of, set_removed, usable_role, write_names, write_reach};
+use super::common::{INVITATION, as_caller, gives_an_admin, lock_name_version, lock_user_version, may_change_user, number_of, person_in_reach, place_sub, reach_of, require_change_in_reach, require_invitation_in_reach, role_ref_of, set_removed, usable_role, write_names, write_reach};
 use super::preferences::PROFILE;
+use super::leaving::{CONNECTIONS_HERE, follow_undone};
 use crate::store::{FindOptions, find, object_undo_target};
 use crate::util::role_here;
+use madops_base::json::strings;
 
 fn users_account() -> Option<(String, RoleAction)> {
     Some(("users".to_owned(), RoleAction::ManageSettings))
@@ -32,10 +34,6 @@ fn truthy(value: &Value) -> bool {
         Value::String(text) => !text.is_empty(),
         _ => true,
     }
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
 }
 
 struct RoleUndo;
@@ -76,10 +74,26 @@ impl RecordUndoTarget for RoleUndo {
     }
 }
 
+async fn reaches_person(ctx: &Ctx, place: &Place, user_id: &str) -> Result<(), Error> {
+    if place_sub(place).is_some() || person_in_reach(ctx, user_id).await? { Ok(()) } else { Err(not_found().into()) }
+}
+
+fn asked_by(ctx: Option<&Ctx>) -> Result<&Ctx, Error> {
+    ctx.ok_or_else(|| Error::other("undoing a change to a User needs who asks for it"))
+}
+
 struct UserUndo;
 
 #[async_trait]
 impl RecordUndoTarget for UserUndo {
+    fn includes(&self) -> Vec<String> {
+        vec![CONNECTIONS_HERE.to_owned()]
+    }
+
+    async fn after_undo(&self, ctx: &Ctx, _place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        follow_undone(ctx, items).await
+    }
+
     fn account(&self) -> Option<(String, RoleAction)> {
         users_account()
     }
@@ -88,46 +102,13 @@ impl RecordUndoTarget for UserUndo {
         lock_user_version(db, &place.account_id, record_id).await
     }
 
-    async fn restore(&self, db: &Db, _place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn may_undo(&self, ctx: &Ctx, place: &Place, record_id: &str) -> Result<(), Error> {
+        reaches_person(ctx, place, record_id).await
+    }
+
+    async fn restore(&self, _db: &Db, _place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let removed = state.get("status").and_then(Value::as_str) == Some("removed");
-        Ok(Restored { version: set_removed(db, record_id, removed).await?.1, ..Restored::default() })
-    }
-}
-
-struct UserRoleUndo;
-
-#[async_trait]
-impl RecordUndoTarget for UserRoleUndo {
-    fn account(&self) -> Option<(String, RoleAction)> {
-        users_account()
-    }
-
-    async fn lock_version(&self, db: &Db, place: &Place, record_id: &str) -> Result<Option<i64>, Error> {
-        lock_user_version(db, &place.account_id, record_id).await
-    }
-
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
-        let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_owned);
-        if state.is_null() || state.get("none") == Some(&Value::Bool(true)) {
-            let given = state.get("subAccountId").filter(|v| !v.is_null());
-            let place_where = match given {
-                Some(_) => text("subAccountId"),
-                None => place_sub(place),
-            };
-            if let Some(place_where) = place_where {
-                as_caller(db.query("SELECT staff_assignment_set($1, $2, NULL, NULL, true)", &[Param::from(record_id), Param::from(place_where.as_str())]).await.map_err(Error::from))?;
-            }
-        } else {
-            as_caller(
-                db.query(
-                    "SELECT staff_assignment_set($1, $2, $3, $4, false)",
-                    &[Param::from(record_id), Param::from(text("subAccountId")), Param::from(text("builtIn")), Param::from(text("roleId"))],
-                )
-                .await
-                .map_err(Error::from),
-            )?;
-        }
-        Ok(Restored { version: lock_user_version(db, &place.account_id, record_id).await?.unwrap_or(0), ..Restored::default() })
+        Ok(Restored { version: set_removed(asked_by(ctx)?, record_id, removed, None).await?.version_after, ..Restored::default() })
     }
 }
 
@@ -135,6 +116,14 @@ struct UserReachUndo;
 
 #[async_trait]
 impl RecordUndoTarget for UserReachUndo {
+    fn includes(&self) -> Vec<String> {
+        vec![CONNECTIONS_HERE.to_owned()]
+    }
+
+    async fn after_undo(&self, ctx: &Ctx, _place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        follow_undone(ctx, items).await
+    }
+
     fn account(&self) -> Option<(String, RoleAction)> {
         users_account()
     }
@@ -143,9 +132,15 @@ impl RecordUndoTarget for UserReachUndo {
         lock_user_version(db, &place.account_id, record_id).await
     }
 
-    async fn restore(&self, db: &Db, _place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let none = serde_json::json!({ "none": true });
         let reach = if state.is_null() { &none } else { state };
+        if let Some(ctx) = ctx {
+            if let Err(refused) = require_change_in_reach(ctx, record_id, &reach_of(db, record_id).await?, reach).await {
+                reaches_person(ctx, place, record_id).await?;
+                return Err(refused);
+            }
+        }
         Ok(Restored { version: write_reach(db, record_id, reach).await?, ..Restored::default() })
     }
 }
@@ -193,6 +188,9 @@ impl Guarded {
             return Ok(());
         }
         let Some(ctx) = ctx else { return Err(forbidden("Only whoever may invite with its Role can put this invitation back.", None).into()) };
+        if role["builtIn"] == "admin" {
+            gives_an_admin(ctx, "This undo invites somebody as an Admin, so a person must approve it.")?;
+        }
         let mut there = ctx.clone();
         there.tenant.sub_account_id = place_sub(place);
         let manager = role_here(&there).await?;
@@ -231,6 +229,10 @@ impl RecordUndoTarget for Guarded {
         self.inner.owner_of(state)
     }
 
+    async fn may_undo(&self, ctx: &Ctx, _place: &Place, record_id: &str) -> Result<(), Error> {
+        if self.profile { Ok(()) } else { require_invitation_in_reach(ctx, record_id).await }
+    }
+
     async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
         self.inner.after_undo(ctx, place, items).await
     }
@@ -250,7 +252,6 @@ pub fn people_undo_targets() -> Vec<(&'static str, Arc<dyn RecordUndoTarget>)> {
         ("platform.invitation", Arc::new(Guarded { inner: object_undo_target(INVITATION), profile: false })),
         ("platform.role", Arc::new(RoleUndo)),
         ("platform.user", Arc::new(UserUndo)),
-        ("platform.user-role", Arc::new(UserRoleUndo)),
         ("platform.user-reach", Arc::new(UserReachUndo)),
         ("platform.user-name", Arc::new(UserNameUndo)),
         ("platform.user-profile", Arc::new(Guarded { inner: object_undo_target(PROFILE), profile: true })),

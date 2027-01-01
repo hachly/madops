@@ -38,7 +38,7 @@ export function PostSettings({
   accounts: readonly SettingsAccount[];
   options: Readonly<Record<string, Options>>;
   problems: readonly { accountId: string | null; path: string; message: string }[];
-  readOnly: boolean;
+  readOnly: (accountId: string) => boolean;
   onChange: (accountId: string, next: Options) => void;
 }) {
   const { t } = useApp();
@@ -63,7 +63,7 @@ export function PostSettings({
               <h3 className="text-body-medium text-text">{t('marketing.post.settingsFor', { account: account.name, network: account.networkLabel })}</h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 {shown.map((s) => (
-                  <Setting key={s.key} id={`setting-${account.id}-${s.key}`} testId={`post-setting-${s.key}`} setting={s} value={own[s.key]} readOnly={readOnly} problem={problemFor(account, s.key)} onChange={(value) => set(s.key, value)} />
+                  <Setting key={s.key} id={`setting-${account.id}-${s.key}`} testId={`post-setting-${s.key}`} setting={s} value={own[s.key]} readOnly={readOnly(account.id)} problem={problemFor(account, s.key)} onChange={(value) => set(s.key, value)} />
                 ))}
               </div>
             </section>

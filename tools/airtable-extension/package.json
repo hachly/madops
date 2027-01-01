@@ -1,0 +1,30 @@
+{
+  "name": "madops-airtable-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Airtable extension that sends chosen records to madOps as Contacts.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite dev",
+    "standalone": "node scripts/standalone.ts",
+    "typecheck": "tsc -p . --pretty false",
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@airtable/blocks": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "eslint": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

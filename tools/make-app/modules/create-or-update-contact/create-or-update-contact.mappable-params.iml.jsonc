@@ -1,0 +1,92 @@
+[
+  {
+    "name": "email",
+    "type": "text",
+    "label": "Email",
+    "help": "Give an email, a phone or both: madOps uses them to find the Contact."
+  },
+  {
+    "name": "phone",
+    "type": "text",
+    "label": "Phone",
+    "help": "With the country code, such as `+12025550143`. Without one, the country of the Sub-account is used."
+  },
+  {
+    "name": "firstName",
+    "type": "text",
+    "label": "First name"
+  },
+  {
+    "name": "lastName",
+    "type": "text",
+    "label": "Last name"
+  },
+  {
+    "name": "companyName",
+    "type": "text",
+    "label": "Company name"
+  },
+  {
+    "name": "city",
+    "type": "text",
+    "label": "City"
+  },
+  {
+    "name": "tags",
+    "type": "array",
+    "label": "Tags",
+    "spec": {
+      "type": "text",
+      "label": "Tag"
+    },
+    "help": "Added to the tags the Contact already has."
+  },
+  {
+    "name": "source",
+    "type": "text",
+    "label": "Source",
+    "advanced": true,
+    "help": "Where the Contact came from, such as `webinar`."
+  },
+  {
+    "name": "timeZone",
+    "type": "text",
+    "label": "Time zone",
+    "advanced": true,
+    "help": "For example `Europe/Paris`."
+  },
+  {
+    "name": "dateOfBirth",
+    "type": "text",
+    "label": "Date of birth",
+    "advanced": true,
+    "help": "As year-month-day, such as `1990-05-31`."
+  },
+  {
+    "name": "fields",
+    "type": "array",
+    "label": "Custom fields",
+    "advanced": true,
+    "spec": [
+      {
+        "name": "key",
+        "type": "text",
+        "label": "Field key",
+        "required": true
+      },
+      {
+        "name": "value",
+        "type": "any",
+        "label": "Value"
+      }
+    ],
+    "help": "The key of each field is shown in madOps under **Settings**, **Custom fields**."
+  },
+  {
+    "name": "operationId",
+    "type": "text",
+    "label": "Operation ID",
+    "advanced": true,
+    "help": "Stops a scenario that runs again from making this change twice. Map something that stays the same when it runs again and is different for every change, such as the **Event ID** of a madOps trigger. madOps remembers it for 24 hours. If two modules in the scenario do the same thing, add a word to tell them apart. When empty, every run counts as a new change."
+  }
+]

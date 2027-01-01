@@ -210,21 +210,6 @@ export const DEFAULT_DESIGN: ChatDesign = {
   channelsOffered: ['live', 'sms-email'],
 };
 
-export function starterDesign(type: ChatType): Partial<ChatDesign> {
-  const shared: Partial<ChatDesign> = {
-    palette: 'blue',
-    offsetY: 24,
-    title: 'Have a question?',
-    prompt: 'Hi! Have a question? Chat with us here.',
-    returningPrompt: null,
-    liveMessage: type === 'live' || type === 'all-in-one' ? 'Thanks! Someone from our team will be with you shortly.' : null,
-    formIntro: 'Please leave your details so we can reach you.',
-    startLabel: 'Send',
-  };
-  if (type === 'sms-email') return { ...shared, optionalFields: ['email'], successMessage: "Thanks! We'll reply by text or email soon." };
-  return shared;
-}
-
 export function withName(words: string, name: string | null): string {
   const first = name?.trim().split(/\s+/)[0] ?? '';
   return words

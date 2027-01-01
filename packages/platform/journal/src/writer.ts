@@ -22,8 +22,10 @@ export const heartbeatPrefix = (cell: string): string => `heartbeat/${cell}/`;
 export const heartbeatName = (cell: string, position: number, atMs: number): string =>
   `${heartbeatPrefix(cell)}${String(position).padStart(20, '0')}-${String(atMs).padStart(15, '0')}.json`;
 
-export async function latestHeartbeat(store: JournalStore, cell: string): Promise<{ position: number; at: string; region: string } | null> {
-  const names = await store.list(heartbeatPrefix(cell));
+export async function latestHeartbeat(store: JournalStore, cell: string, position = 0): Promise<{ position: number; at: string; region: string } | null> {
+  const prefix = heartbeatPrefix(cell);
+  const since = await store.list(prefix, `${prefix}${String(position).padStart(20, '0')}`);
+  const names = since.length > 0 ? since : await store.list(prefix);
   const newest = names.at(-1);
   const body = newest === undefined ? null : await store.get(newest);
   return body === null ? null : (JSON.parse(body) as { position: number; at: string; region: string });

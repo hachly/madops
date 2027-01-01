@@ -10,13 +10,12 @@ use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, Place as LinePla
 use madops_base::db::{ConnectionId, Db, Param, Row};
 use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::ids::new_id;
-use madops_base::js::truthy;
 use madops_base::json::iso_ms;
 use madops_base::kit::approvals::withdraw_request;
 use madops_base::params;
 use madops_base::record::Place;
 use madops_base::record::fields::{LoadFields, hidden_keys, load_fields};
-use madops_base::record::hooks::{KindHooks, RecordMerge, TrashMove, UndoLine};
+use madops_base::record::hooks::{KindHooks, RecordMerge, TrashMove, UndoLine, count_moves};
 use madops_base::record::kinds::standard_values;
 use madops_base::record::asked::unseen_ids;
 use madops_base::record::merge_fields::{contact_merge_field, merge_key};
@@ -24,18 +23,23 @@ use madops_base::record::state::{Put, RecordUndoTarget, Restored, Taken, UndoIte
 use madops_base::json::JsonObject;
 use madops_base::seams::engine::{EnrollmentFilter, EnrollmentState, EnrollmentStatus, end_enrollments as end_in_engine, move_enrollment_records, move_enrollments_by_hand, read_enrollments};
 use madops_base::shared::email::normalise_email;
-use madops_base::shared::hidden_addresses::{HiddenAddresses, hidden_addresses, hides_any, without_addresses, without_copy_addresses};
+use madops_base::shared::hidden_addresses::{HiddenAddresses, hidden_addresses, hides_any, without_addresses, without_copy_addresses, words_as_seen};
 use madops_base::z::js_trim;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::definition::{merge_fields, steps_of};
+use crate::agent_tool::{PARTLY, ROUNDS};
+use crate::definition::{TEMPLATE_FIELDS, merge_fields, steps_of};
 use crate::js::Obj;
-use crate::sight::{Judge, Need, facts_as_seen, is_withheld};
+use crate::renew::NEW_VERSION;
+use crate::sight::{Judge, Need, facts_as_seen, is_withheld, one_or_many, withhold_answers};
 use crate::store::{db_of, kind_name, opt_str, parse_definition_value, version_of};
+use crate::tools::appointments::EACH_DATE;
+use crate::tools::failures::{FAULT, NOT_DELIVERED, OUTCOME_UNREAD};
 use crate::trash::{enrollments_following_records, follow_trash, plan_trash_follow_for_undo, trashed_reason};
 
 pub const ENROLLMENT_KIND: &str = "workflow-enrollment";
+pub const ALREADY_ACTIVE: &str = "already active";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnrollmentRow {
@@ -47,6 +51,7 @@ pub struct EnrollmentRow {
     pub version: i64,
     pub record_kind: Option<String>,
     pub record_id: Option<String>,
+    pub about: Option<String>,
     pub status: String,
     pub current_step_id: Option<String>,
     pub waiting_on: Value,
@@ -72,6 +77,7 @@ impl EnrollmentRow {
             version: row.i64("version").unwrap_or(0),
             record_kind: opt_str(row, "record_kind"),
             record_id: opt_str(row, "record_id"),
+            about: opt_str(row, "about"),
             status: row.string("status"),
             current_step_id: opt_str(row, "current_step_id"),
             waiting_on: row.value("waiting_on"),
@@ -92,13 +98,11 @@ pub fn next_run_of(row: &EnrollmentRow) -> Option<String> {
     if row.status != "active" {
         return None;
     }
-    if let Some(Some(next)) = &row.next_run_at {
-        return Some(next.clone());
-    }
-    row.waiting_on.get("until").and_then(Value::as_str).map(str::to_owned)
+    let until = row.waiting_on.get("until").and_then(Value::as_str).map(str::to_owned);
+    until.max(row.next_run_at.clone().flatten())
 }
 
-pub const ENROLLMENT_COLUMNS: &str = "e.sub_account_id, e.account_id, e.id, e.workflow_id, w.name AS workflow_name, e.version, e.record_kind, e.record_id, e.status, e.current_step_id, e.waiting_on, e.started_by, e.started_at, e.ended_at, e.end_reason, e.ended_by, e.test, e.log, e.row_version";
+pub const ENROLLMENT_COLUMNS: &str = "e.sub_account_id, e.account_id, e.id, e.workflow_id, w.name AS workflow_name, e.version, e.record_kind, e.record_id, e.about, e.status, e.current_step_id, e.waiting_on, e.started_by, e.started_at, e.ended_at, e.end_reason, e.ended_by, e.test, e.log, e.row_version";
 
 pub const ENROLLMENT_FROM: &str = "workflow_enrollments e JOIN workflows w ON w.account_id = e.account_id AND w.id = e.workflow_id";
 
@@ -121,8 +125,19 @@ pub fn to_enrollment(row: &EnrollmentRow) -> Value {
         "endedAt": row.ended_at,
         "endReason": row.end_reason,
         "endedBy": row.ended_by,
+        "failed": failed_step(&row.log),
         "test": row.test,
     })
+}
+
+fn failed_step(log: &[Value]) -> bool {
+    let mut last: HashMap<&str, bool> = HashMap::new();
+    for entry in log {
+        if let Some(step_id) = step_id_of(entry) {
+            last.insert(step_id, entry["outcome"] == "failed");
+        }
+    }
+    last.into_values().any(|failed| failed)
 }
 
 static RUNNING_STEPS: Mutex<Vec<(ConnectionId, String)>> = Mutex::new(Vec::new());
@@ -194,7 +209,7 @@ fn needs_kept(entry: &Value, facts: &Obj) -> Vec<(String, Need)> {
             let Value::Object(need) = need else { continue };
             let record = match need.get("record") {
                 Some(Value::Object(record)) => match record.get("kind") {
-                    Some(Value::String(kind)) => Some((kind.clone(), record.get("id").and_then(Value::as_str).unwrap_or("").to_owned())),
+                    Some(Value::String(kind)) => Some((kind.clone(), one_or_many(record.get("id")))),
                     _ => None,
                 },
                 _ => None,
@@ -227,8 +242,16 @@ async fn started_as_seen(entry: &Value, kind: Option<&str>, judge: &Judge<'_>) -
     let mut plain = entry.as_object().cloned().unwrap_or_default();
     plain.remove("holds");
     plain.remove("sight");
+    plain.remove("back");
+    plain.remove(EACH_DATE);
+    plain.insert("output".into(), Value::Null);
     let Some(Value::Object(input)) = plain.get("input").cloned() else { return Ok((Value::Object(plain), Vec::new())) };
-    let shown = facts_as_seen(&input, &needs_kept(entry, &input), kind, Some(judge)).await?;
+    let mut needs = needs_kept(entry, &input);
+    if entry.get("sight").is_none() && ["formId", "surveyId", "quizId"].iter().any(|form| input.contains_key(*form)) {
+        needs.push(("answers".to_owned(), Need { keyed: true, ..Need::default() }));
+    }
+    let mut shown = facts_as_seen(&input, &needs, kind, Some(judge)).await?;
+    withhold_answers(&mut shown, &needs, judge).await?;
     let hidden: BTreeSet<String> = match kind {
         None => BTreeSet::new(),
         Some(kind) => judge.hidden(kind).await?,
@@ -268,10 +291,10 @@ pub async fn log_as_seen(ctx: &Ctx, row: &EnrollmentRow) -> Result<Vec<Value>, E
     let kind = row.record_kind.as_deref();
     let hidden = hidden_for(ctx, db, &place, kind).await?;
     let judge = Judge::new(ctx, place.clone(), known_of(kind, &hidden));
-    let steps = VersionSteps::new(db, &row.account_id, Some(&row.workflow_id), Some(row.version));
+    let steps = VersionSteps::new(db, &row.account_id, Some(&row.workflow_id), Some(row.version), &row.log);
     let seen = log_seen_with(&row.log, &hidden, kind, &judge, &steps).await?;
     let records = records_as_seen(ctx, &place, row.record_id.as_deref(), seen, &steps).await?;
-    Ok(addresses_as_seen(&records, &hidden_addresses(&ctx.visibility.hidden_fields)))
+    Ok(with_versions(addresses_as_seen(&records, &hidden_addresses(&ctx.visibility.hidden_fields))))
 }
 
 const PHONE_CHANNELS: [&str; 4] = ["sms", "mms", "whatsapp", "call"];
@@ -291,6 +314,19 @@ fn texts_masked(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), texts_masked(v, mask))).collect()),
         other => other.clone(),
     }
+}
+
+pub fn said_as_seen(said: &Value, hidden: &HiddenAddresses) -> Value {
+    texts_masked(said, &|text| words_as_seen(text, hidden))
+}
+
+pub fn reasons_as_seen(mut enrollment: Value, hidden: &HiddenAddresses) -> Value {
+    for at in ["/waitingOn/reason", "/endReason"] {
+        if let Some(said) = enrollment.pointer_mut(at) {
+            *said = said_as_seen(said, hidden);
+        }
+    }
+    enrollment
 }
 
 pub fn addresses_as_seen(log: &[Value], hidden: &HiddenAddresses) -> Vec<Value> {
@@ -351,6 +387,14 @@ pub fn addresses_as_seen(log: &[Value], hidden: &HiddenAddresses) -> Vec<Value> 
             out.insert("reason".into(), reason);
             Value::Object(out)
         })
+        .map(|mut entry| {
+            for part in ["input", "output", "reason", "printed"] {
+                if let Some(said) = entry.get_mut(part) {
+                    *said = said_as_seen(said, hidden);
+                }
+            }
+            entry
+        })
         .collect()
 }
 
@@ -396,7 +440,7 @@ fn reads_steps(step: &Value, from: &HashSet<String>) -> bool {
 
 pub const UNSEEN_RECORD_REASON: &str = "Acts on a Record your Role can't see.";
 
-fn step_id_of(entry: &Value) -> Option<&str> {
+pub fn step_id_of(entry: &Value) -> Option<&str> {
     entry.get("stepId").and_then(Value::as_str)
 }
 
@@ -437,10 +481,7 @@ async fn records_as_seen(ctx: &Ctx, place: &Place, enrolled: Option<&str>, log: 
     let reads = |step_id: &str, from: &HashSet<String>| -> bool {
         match &definition {
             None => true,
-            Some(list) => match list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(step_id)) {
-                None => false,
-                Some(step) => reads_steps(step, from),
-            },
+            Some(list) => list.iter().any(|step| step.get("id").and_then(Value::as_str) == Some(step_id) && reads_steps(step, from)),
         }
     };
     let mut grew = true;
@@ -478,29 +519,51 @@ pub struct VersionSteps<'a> {
     db: &'a Db,
     account_id: String,
     workflow_id: Option<String>,
-    version: Option<i64>,
+    versions: Vec<i64>,
+    templates: Vec<Value>,
     read: Mutex<Option<Option<Vec<Value>>>>,
 }
 
 impl<'a> VersionSteps<'a> {
-    pub fn new(db: &'a Db, account_id: &str, workflow_id: Option<&str>, version: Option<i64>) -> Self {
-        VersionSteps { db, account_id: account_id.to_owned(), workflow_id: workflow_id.map(str::to_owned), version, read: Mutex::new(None) }
+    pub fn new(db: &'a Db, account_id: &str, workflow_id: Option<&str>, version: Option<i64>, log: &[Value]) -> Self {
+        let versions = version.into_iter().chain(log.iter().filter_map(version_before)).collect();
+        let templates = log.iter().filter_map(|entry| Some(json!({ "id": step_id_of(entry)?, TEMPLATE_FIELDS: entry["input"].get(TEMPLATE_FIELDS)? }))).collect();
+        VersionSteps { templates, db, account_id: account_id.to_owned(), workflow_id: workflow_id.map(str::to_owned), versions, read: Mutex::new(None) }
     }
 
     pub async fn get(&self) -> Option<Vec<Value>> {
         if let Some(read) = self.read.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
             return read;
         }
-        let read = match (&self.workflow_id, self.version) {
-            (Some(workflow_id), Some(version)) => match version_of(self.db, &self.account_id, workflow_id, version).await {
-                Ok(Some(found)) => parse_definition_value(&found.definition).ok().map(|d| steps_of(&d)),
-                _ => None,
-            },
-            _ => None,
-        };
+        let read = self.read_all().await;
         *self.read.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read.clone());
         read
     }
+
+    async fn read_all(&self) -> Option<Vec<Value>> {
+        let workflow_id = self.workflow_id.as_ref().filter(|_| !self.versions.is_empty())?;
+        let mut steps = self.templates.clone();
+        for version in &self.versions {
+            let found = version_of(self.db, &self.account_id, workflow_id, *version).await.ok()??;
+            steps.extend(steps_of(&parse_definition_value(&found.definition).ok()?));
+        }
+        Some(steps)
+    }
+}
+
+fn version_before(entry: &Value) -> Option<i64> {
+    entry.get("version").and_then(Value::as_i64).filter(|_| entry.get("outcome").and_then(Value::as_str) == Some(NEW_VERSION))
+}
+
+pub fn with_versions(mut log: Vec<Value>) -> Vec<Value> {
+    let mut ran = None;
+    for entry in log.iter_mut().rev() {
+        ran = version_before(entry).or(ran);
+        if let Some(ran) = ran {
+            entry["version"] = json!(ran);
+        }
+    }
+    log
 }
 
 pub async fn enrollment_logged_as(ctx: &Ctx, place: &Place, snapshot: Value, hidden: &BTreeSet<String>) -> Result<Value, Error> {
@@ -513,16 +576,17 @@ pub async fn enrollment_logged_as(ctx: &Ctx, place: &Place, snapshot: Value, hid
     let kind = record.and_then(|r| r.as_object()).and_then(|r| r.get("kind")).and_then(Value::as_str).map(str::to_owned);
     let judge = Judge::new(ctx, place.clone(), known_of(kind.as_deref(), hidden));
     let db = db_of(ctx)?;
-    let steps = VersionSteps::new(db, &ctx.tenant.account_id, workflow_id.as_deref(), version);
+    let steps = VersionSteps::new(db, &ctx.tenant.account_id, workflow_id.as_deref(), version, log);
     let seen = log_seen_with(log, hidden, kind.as_deref(), &judge, &steps).await?;
     let records = records_as_seen(ctx, place, enrolled.as_deref(), seen, &steps).await?;
     let mut out = state.clone();
-    out.insert("log".into(), Value::Array(addresses_as_seen(&records, &hidden_addresses(&ctx.visibility.hidden_fields))));
-    Ok(Value::Object(out))
+    let hidden = hidden_addresses(&ctx.visibility.hidden_fields);
+    out.insert("log".into(), Value::Array(addresses_as_seen(&records, &hidden)));
+    Ok(reasons_as_seen(Value::Object(out), &hidden))
 }
 
 async fn log_seen_with(log: &[Value], hidden: &BTreeSet<String>, kind: Option<&str>, judge: &Judge<'_>, steps: &VersionSteps<'_>) -> Result<Vec<Value>, Error> {
-    let rule = seen_rule(log, hidden, kind, judge, steps).await?;
+    let rule = seen_rule(log, hidden, kind, None, judge, steps).await?;
     Ok(rule
         .started
         .iter()
@@ -540,10 +604,17 @@ async fn log_seen_with(log: &[Value], hidden: &BTreeSet<String>, kind: Option<&s
         .collect())
 }
 
+pub const ABOUT_CONTACT: &str = "contactId";
+
+pub const WAITED: &str = "waited";
+pub const IN_UNPROVEN_CHAT: &str = "unproven";
+
 pub struct SeenRule {
     started: Vec<Value>,
     open: bool,
     hidden_as: HashSet<String>,
+    contact_hidden_as: HashSet<String>,
+    contact_unseen: bool,
     withheld: Vec<String>,
     steps: Option<Vec<Value>>,
     unseen: HashSet<String>,
@@ -559,9 +630,12 @@ impl SeenRule {
             let fact = if read == "trigger" { "" } else { &read["trigger.".len()..] };
             return !self.withheld.is_empty() && (fact.is_empty() || is_withheld(&self.withheld, fact) || self.withheld.iter().any(|w| w.starts_with(&format!("{fact}."))));
         }
-        if !read.starts_with("record.") && !read.starts_with("contact.") {
-            return false;
-        }
+        let hidden_as = match read.split('.').next() {
+            Some("record") => &self.hidden_as,
+            Some("contact") if self.contact_unseen => return true,
+            Some("contact") => &self.contact_hidden_as,
+            _ => return false,
+        };
         let standard = contact_merge_field(&read);
         let mut reads: Vec<String> = if standard.is_some_and(|s| s.name == "contact.name") {
             vec!["firstName".to_owned(), "lastName".to_owned()]
@@ -570,7 +644,7 @@ impl SeenRule {
         };
         let rest = RECORD_PREFIX.replace(&read, "").into_owned();
         reads.push(FIELD_SPLIT.split(&rest).next().unwrap_or("").to_owned());
-        reads.iter().any(|key| !key.is_empty() && self.hidden_as.contains(&merge_key(key)))
+        reads.iter().any(|key| !key.is_empty() && hidden_as.contains(&merge_key(key)))
     }
 
     pub fn hides(&self, step_id: Option<&str>) -> bool {
@@ -598,29 +672,50 @@ impl SeenRule {
     }
 }
 
-async fn seen_rule(log: &[Value], hidden: &BTreeSet<String>, kind: Option<&str>, judge: &Judge<'_>, steps_of_version: &VersionSteps<'_>) -> Result<SeenRule, Error> {
+async fn seen_rule(log: &[Value], hidden: &BTreeSet<String>, kind: Option<&str>, contact_id: Option<&str>, judge: &Judge<'_>, steps_of_version: &VersionSteps<'_>) -> Result<SeenRule, Error> {
     let mut started: Vec<Value> = Vec::new();
     let mut withheld: Vec<String> = Vec::new();
+    let mut about: Vec<String> = contact_id.filter(|_| kind != Some("contact")).map(str::to_owned).into_iter().collect();
     for entry in log {
         if step_id_of(entry).is_some() {
-            if !entry.get("visitorData").is_some_and(truthy) {
-                started.push(entry.clone());
-            } else {
-                let mut shown = entry.as_object().cloned().unwrap_or_default();
-                shown.remove("visitorData");
-                started.push(Value::Object(shown));
+            let mut shown = entry.as_object().cloned().unwrap_or_default();
+            shown.remove("visitorData");
+            shown.remove(WAITED);
+            shown.remove(IN_UNPROVEN_CHAT);
+            let refused = shown.remove(FAULT).is_some();
+            if refused
+                && let Some(rest) = entry.get("reason").and_then(Value::as_str).and_then(|reason| reason.strip_prefix(OUTCOME_UNREAD))
+                && judge.may("conversations").await?
+            {
+                shown.insert("reason".into(), json!(format!("{NOT_DELIVERED}{rest}")));
             }
+            shown.remove(PARTLY);
+            shown.remove(ROUNDS);
+            if let Some(Value::String(id)) = shown.remove(ABOUT_CONTACT) {
+                about.push(id);
+            }
+            started.push(Value::Object(shown));
             continue;
         }
         let (seen, held) = started_as_seen(entry, kind, judge).await?;
         started.push(seen);
         withheld.extend(held);
     }
-    if hidden.is_empty() && withheld.is_empty() {
-        return Ok(SeenRule { started, open: false, hidden_as: HashSet::new(), withheld, steps: None, unseen: HashSet::new() });
+    let of_contact = match (kind, about.is_empty()) {
+        (Some("contact"), _) => hidden.clone(),
+        (_, true) => BTreeSet::new(),
+        (_, false) => judge.hidden("contact").await?,
+    };
+    let mut contact_unseen = false;
+    for id in &about {
+        contact_unseen = contact_unseen || !judge.sees("contact", id).await?;
     }
-    let hidden_as: HashSet<String> = hidden.iter().map(|h| merge_key(h)).collect();
-    let mut rule = SeenRule { started, open: true, hidden_as, withheld, steps: None, unseen: HashSet::new() };
+    let keys = |hidden: &BTreeSet<String>| -> HashSet<String> { hidden.iter().map(|h| merge_key(h)).collect() };
+    let open = !(hidden.is_empty() && withheld.is_empty() && of_contact.is_empty() && !contact_unseen);
+    let mut rule = SeenRule { started, open, hidden_as: keys(hidden), contact_hidden_as: keys(&of_contact), contact_unseen, withheld, steps: None, unseen: HashSet::new() };
+    if !open {
+        return Ok(rule);
+    }
     let steps = steps_of_version.get().await;
     let named = |step: &Value| -> bool {
         let copies: Vec<String> = if step.get("kind").and_then(Value::as_str) == Some("update") {
@@ -660,14 +755,14 @@ async fn seen_rule(log: &[Value], hidden: &BTreeSet<String>, kind: Option<&str>,
 
 pub type ReadsHidden = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-pub async fn merge_fields_hidden_from(reader: &Ctx, row: &EnrollmentRow) -> Result<ReadsHidden, Error> {
+pub async fn merge_fields_hidden_from(reader: &Ctx, row: &EnrollmentRow, contact_id: Option<&str>) -> Result<ReadsHidden, Error> {
     let place = place_of_row(row);
     let kind = row.record_kind.as_deref();
     let db = db_of(reader)?;
     let hidden = hidden_for(reader, db, &place, kind).await?;
     let judge = Judge::new(reader, place.clone(), known_of(kind, &hidden));
-    let steps = VersionSteps::new(db, &row.account_id, Some(&row.workflow_id), Some(row.version));
-    let rule = seen_rule(&row.log, &hidden, kind, &judge, &steps).await?;
+    let steps = VersionSteps::new(db, &row.account_id, Some(&row.workflow_id), Some(row.version), &row.log);
+    let rule = seen_rule(&row.log, &hidden, kind, contact_id, &judge, &steps).await?;
     Ok(Arc::new(move |name: &str| rule.reads_hidden(name)))
 }
 
@@ -709,7 +804,6 @@ pub fn enrollment_events(ctx: &Ctx, before: Option<&EnrollmentRow>, after: &Enro
     if after.test {
         return;
     }
-    let sub = after.sub_account_id.clone();
     if before.is_none() {
         let mut data = Obj::new();
         data.insert("enrollmentId".into(), json!(after.id));
@@ -721,19 +815,26 @@ pub fn enrollment_events(ctx: &Ctx, before: Option<&EnrollmentRow>, after: &Enro
         data.insert("contactId".into(), if after.record_kind.as_deref() == Some("contact") { json!(after.record_id) } else { Value::Null });
         data.insert("at".into(), json!(after.started_at));
         let mut event = BusinessEventInput::new(ENROLLMENT_STARTED, data);
-        event.sub_account = LinePlace::SubAccount(sub.clone());
+        event.sub_account = LinePlace::SubAccount(after.sub_account_id.clone());
         ctx.activity.event(event);
     }
-    let from = before.map_or(0, |b| b.log.len());
-    for (n, entry) in after.log.iter().enumerate().skip(from) {
+    step_errors(ctx, after, before.map_or(&[], |b| &b.log), &after.log);
+}
+
+pub fn step_errors(ctx: &Ctx, row: &EnrollmentRow, before: &[Value], log: &[Value]) {
+    if row.test {
+        return;
+    }
+    for (n, entry) in log.iter().enumerate() {
         let Some(step_id) = step_id_of(entry) else { continue };
         let outcome = entry.get("outcome").and_then(Value::as_str).unwrap_or("");
-        if outcome != "failed" && outcome != "stopped" {
+        if (outcome != "failed" && outcome != "stopped") || before.get(n) == Some(entry) {
             continue;
         }
-        let data = json!({ "errorId": format!("{}:{}", after.id, n), "enrollmentId": after.id, "workflowId": after.workflow_id, "stepId": step_id, "outcome": outcome, "at": entry.get("at").cloned().unwrap_or(Value::Null) });
+        let at = entry.get("at").cloned().unwrap_or(Value::Null);
+        let data = json!({ "errorId": format!("{}:{n}:{}", row.id, at.as_str().unwrap_or("")), "enrollmentId": row.id, "workflowId": row.workflow_id, "stepId": step_id, "outcome": outcome, "at": at });
         let mut event = BusinessEventInput::new(STEP_ERRORED, data.as_object().cloned().unwrap_or_default());
-        event.sub_account = LinePlace::SubAccount(sub.clone());
+        event.sub_account = LinePlace::SubAccount(row.sub_account_id.clone());
         ctx.activity.event(event);
     }
 }
@@ -885,6 +986,7 @@ pub async fn with_engine_state(db: &Db, rows: Vec<EnrollmentRow>) -> Result<Vec<
                 waiting_on = waiting("approval", None, problem.map_or("", |p| p.message.as_str()), problem.and_then(|p| p.approval_id.as_deref()));
             } else if state.status == EnrollmentStatus::Stopped {
                 waiting_on = waiting("problem", None, state.problem.as_ref().map_or("A step cannot run.", |p| p.message.as_str()), None);
+                waiting_on["code"] = json!(state.problem.as_ref().map(|p| &p.code));
             } else if state.status == EnrollmentStatus::Waiting && state.waiting_for.as_ref().is_some_and(|w| w.kind == "approval") {
                 let wait = state.waiting_for.as_ref();
                 waiting_on = waiting("approval", None, wait.map_or("", |w| w.message.as_str()), wait.map(|w| w.id.as_str()));
@@ -968,6 +1070,8 @@ pub const MERGED_REASON: &str = "merged";
 
 pub const UNPUBLISHED_REASON: &str = "workflow unpublished";
 
+const MOVING: &str = "SELECT count(*) AS n FROM workflow_enrollments WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND status = 'active' AND deleted_at IS NULL";
+
 pub async fn follow_enrollment_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -> Result<(), Error> {
     let db = db_of(ctx)?;
     let moving = enrollments_here(
@@ -981,19 +1085,21 @@ pub async fn follow_enrollment_merge(ctx: &Ctx, place: &Place, merge: &RecordMer
     if moving.is_empty() {
         return Ok(());
     }
-    let kept = db
+    let twice = db
         .query(
-            "SELECT DISTINCT workflow_id FROM workflow_enrollments WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND status = 'active' AND NOT test AND deleted_at IS NULL",
-            &[Param::from(&place.sub_account_id), Param::from(&place.account_id), Param::from(&merge.kept_id)],
+            "SELECT m.id FROM workflow_enrollments m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.record_id = $3 AND m.status = 'active' AND NOT m.test AND EXISTS (
+               SELECT 1 FROM workflow_enrollments k WHERE k.sub_account_id = $1 AND k.account_id = $2 AND k.record_id = $4 AND k.workflow_id = m.workflow_id AND k.status = 'active' AND NOT k.test AND k.deleted_at IS NULL
+                  AND coalesce(k.about, k.log #>> '{0,input,bookingId}', '') = coalesce(m.about, m.log #>> '{0,input,bookingId}', ''))",
+            &[Param::from(&place.sub_account_id), Param::from(&place.account_id), Param::from(&merge.merged_id), Param::from(&merge.kept_id)],
         )
         .await?;
-    let running: HashSet<String> = kept.iter().map(|r| r.string("workflow_id")).collect();
+    let twice: HashSet<String> = twice.iter().map(|r| r.string("id")).collect();
     let by = by_of(ctx);
     let mut ended: Vec<String> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     for row in &moving {
         let values = [Param::from(&place.sub_account_id), Param::from(&place.account_id), Param::from(&row.id)];
-        if !row.test && running.contains(&row.workflow_id) {
+        if twice.contains(&row.id) {
             let mut log = row.log.clone();
             log.push(log_entry(ctx.now(), row.current_step_id.as_deref(), "ended", Some(MERGED_REASON), Obj::new()));
             let mut params = values.to_vec();
@@ -1013,7 +1119,7 @@ pub async fn follow_enrollment_merge(ctx: &Ctx, place: &Place, merge: &RecordMer
             let moves = record_moves(db, &place.account_id, &row.id).await?;
             let mut params = values.to_vec();
             params.push(Param::from(&merge.kept_id));
-            db.query("UPDATE workflow_enrollments SET record_id = $4, row_version = row_version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &params).await?;
+            db.query("UPDATE workflow_enrollments SET record_id = $4, about = coalesce(about, log #>> '{0,input,bookingId}'), row_version = row_version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &params).await?;
             moved.push(row.id.clone());
             let mv = new_id();
             let before = json!({ "record": { "kind": row.record_kind, "id": merge.merged_id }, "move": mv });
@@ -1039,6 +1145,29 @@ async fn record_moves(db: &Db, account_id: &str, enrollment_id: &str) -> Result<
         .query("SELECT max(version_after)::text AS n FROM activity_log_lines WHERE account_id = $1 AND record_kind = $2 AND record_id = $3", params![account_id, ENROLLMENT_RECORD_KIND, enrollment_id])
         .await?;
     Ok(rows.first().and_then(|r| r.str("n")).and_then(|n| n.parse::<f64>().ok()).map_or(0, |n| n as i64))
+}
+
+pub async fn came_by_merge(db: &Db, account_id: &str, enrollment_id: &str, record_id: &str) -> Result<bool, Error> {
+    let first = db
+        .query(
+            "SELECT before FROM activity_log_lines WHERE account_id = $1 AND record_kind = $2 AND record_id = $3 ORDER BY version_after, line LIMIT 1",
+            params![account_id, ENROLLMENT_RECORD_KIND, enrollment_id],
+        )
+        .await?;
+    Ok(first.first().is_some_and(|line| record_line_id(&line.value("before")).is_some_and(|id| id != record_id)))
+}
+
+pub async fn owner_was_given(db: &Db, account_id: &str, record_id: &str, owner_id: &str) -> Result<bool, Error> {
+    let added = db
+        .execute(
+            "SELECT 1 FROM activity_log_lines l JOIN activity_log a ON a.account_id = l.account_id AND a.id = l.entry_id
+              WHERE l.account_id = $1 AND l.record_id = $2 AND l.version_before IS NULL AND l.after ->> 'ownerId' = $3 AND coalesce(a.on_behalf_of, a.principal_id) = $3
+                AND NOT EXISTS (SELECT 1 FROM workflow_enrollments e WHERE e.account_id = l.account_id AND e.sub_account_id = l.sub_account_id AND e.record_id = l.record_id
+                                 AND e.log @> jsonb_build_array(jsonb_build_object('input', jsonb_build_object('ownerId', $3::text))))",
+            params![account_id, record_id, owner_id],
+        )
+        .await?;
+    Ok(added == 0)
 }
 
 fn record_line_id(value: &Value) -> Option<&str> {
@@ -1286,6 +1415,7 @@ pub fn enrollment_kind_hooks() -> KindHooks {
     KindHooks {
         logged_as: Some(Arc::new(|ctx: Ctx, place: Place, snapshot: Value, hidden: BTreeSet<String>| Box::pin(async move { enrollment_logged_as(&ctx, &place, snapshot, &hidden).await }))),
         merged: Some(Arc::new(|ctx: Ctx, place: Place, merge: RecordMerge| Box::pin(async move { follow_enrollment_merge(&ctx, &place, &merge).await }))),
+        merge_check: Some(Arc::new(|ctx: Ctx, place: Place, merge: RecordMerge| Box::pin(async move { count_moves(&ctx, &place, &merge, &[("workflows", MOVING)]).await }))),
         followers: Some(Arc::new(|db: Db, place: Place, moved: Vec<TrashMove>| Box::pin(async move { enrollments_following_records(&db, &place, &moved).await }))),
         before_undo_lock: Some(Arc::new(|db: Db, place: Place, lines: Vec<UndoLine>| Box::pin(async move { plan_trash_follow_for_undo(&db, &place, &lines).await }))),
         ..KindHooks::default()

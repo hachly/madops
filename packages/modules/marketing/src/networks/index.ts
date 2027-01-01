@@ -9,7 +9,6 @@ import type { FilePut } from '@mados/record-core';
 import type pg from 'pg';
 import type { AdNetwork, ReviewSite, SocialNetwork, SocialNetworkShape } from '../providers.ts';
 import { googleAds, type GoogleAdsApp } from './google-ads.ts';
-import { metaAds, type MetaAdsApp } from './meta-ads.ts';
 import { createComments } from './comments.ts';
 import { facebook } from './facebook.ts';
 import { googleBusiness } from './google-business.ts';
@@ -55,7 +54,6 @@ export function socialAvailabilityFromEnv(env: Readonly<Record<string, string | 
 }
 
 export interface AdApps {
-  meta?: MetaAdsApp;
   google?: GoogleAdsApp;
 }
 
@@ -120,7 +118,6 @@ export function liveSocial(options: LiveSocialOptions): LiveSocial {
   if (options.apps.youtube) live.push(youtube(options.apps.youtube, deps));
   const adDeps = { network: options.network, keeper, signIn, now: options.now };
   const ads: AdNetwork[] = [];
-  if (options.adApps?.meta) ads.push(metaAds(options.adApps.meta, adDeps, options.onError ? { onError: options.onError } : {}));
   if (options.adApps?.google) ads.push(googleAds(options.adApps.google, adDeps));
   const reviewSites: ReviewSite[] = [];
   if (options.apps.googleBusiness) {

@@ -9,10 +9,17 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 import { Field } from '../../ai/common.tsx';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { useCustomerWords } from '../../i18n/customer-words.ts';
+import { useOfficeHours } from '../../automation/calendars/office-hours.tsx';
+import { windowsFor } from '../../automation/calendars/opening-hours.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { useBusinessZone } from '../../shared/business-zone.ts';
+import { PurposeSelect } from '../../shared/purpose-select.tsx';
+import { OpenTimes } from '../../shared/open-times.tsx';
 import { ZonePicker } from '../../shared/zone-picker.tsx';
 import { Colour, Count, Optional, Picture, RadioCards, Section, SwitchRow, Tiles, Words, lines, modeOf, type Ask, type Design, type OfficeHours, type Ui, type Widget } from './chat-parts.tsx';
+import { AGENTS, ListedPicker, useListed } from '../../shared/listed-picker.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
+import { LinkField } from '../../shared/link-field.tsx';
 
 const ASKS: readonly Ask[] = ['name', 'phone', 'email'];
 const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -106,6 +113,7 @@ const SPOTS = [
 
 export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const d = ui.draft.design;
   const custom = d.palette === 'custom';
   const presets: Readonly<Record<string, string>> = widget.palettes;
@@ -178,7 +186,7 @@ export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
         <Optional ui={ui} name="prompt" label={t('sites.chat.style.welcome')} long />
         <SwitchRow
           checked={d.returningPrompt !== null}
-          onChange={(on) => ui.setDesign({ returningPrompt: on ? t('sites.chat.style.returningDefault') : null })}
+          onChange={(on) => ui.setDesign({ returningPrompt: on ? forCustomers('sites.chat.style.returningDefault') : null })}
           label={t('sites.chat.style.returning')}
           testId="widget-returning"
         />
@@ -329,8 +337,8 @@ function WhereAndWhen({ ui }: { ui: Ui }) {
   const d = ui.draft.design;
   const [shownPages, setShownPages] = useState(d.pagesShown.join('\n'));
   const [hiddenPages, setHiddenPages] = useState(d.pagesHidden.join('\n'));
-  const sites = useToolQuery('sites.projects.list', { limit: 200 });
-  const pages = (sites.data?.projects ?? []).filter((p) => p.type === 'website' || p.type === 'funnel' || p.type === 'store' || p.type === 'blog' || p.type === 'webinar');
+  const sites = useWholeList('sites.projects.list', 'projects', {});
+  const pages = sites.rows.filter((p) => p.type === 'website' || p.type === 'funnel' || p.type === 'store' || p.type === 'blog' || p.type === 'webinar');
   const toggleDevice = (device: Design['devices'][number], on: boolean) => ui.setDesign({ devices: on ? [...d.devices.filter((x) => x !== device), device] : d.devices.filter((x) => x !== device) });
   const toggleProject = (id: string, on: boolean) => ui.set({ projectIds: on ? [...ui.draft.projectIds.filter((x) => x !== id), id] : ui.draft.projectIds.filter((x) => x !== id) });
   return (
@@ -413,6 +421,7 @@ function WhereAndWhen({ ui }: { ui: Ui }) {
 
 export function WindowTab({ ui }: { ui: Ui }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const d = ui.draft.design;
   const [replies, setReplies] = useState(d.quickReplies.join('\n'));
   const toggleAsk = (field: Ask, on: boolean) => ui.set({ preChat: on ? ASKS.filter((f) => f === field || ui.draft.preChat.includes(f)) : ui.draft.preChat.filter((f) => f !== field) });
@@ -453,7 +462,9 @@ export function WindowTab({ ui }: { ui: Ui }) {
           <>
             <Words ui={ui} name="redirectText" label={t('sites.chat.window.redirectText')} />
             <Words ui={ui} name="redirectLabel" label={t('sites.chat.window.redirectLabel')} />
-            <UrlField ui={ui} name="redirectUrl" label={t('sites.chat.window.redirectUrl')} />
+            <Field label={t('sites.chat.window.redirectUrl')} htmlFor="widget-redirectUrl" error={ui.problem('design.redirectUrl')}>
+              <LinkField id="widget-redirectUrl" label={t('sites.chat.window.redirectUrl')} value={ui.draft.design.redirectUrl ?? ''} onChange={(url) => ui.setDesign({ redirectUrl: url.trim() || null })} testId="widget-redirectUrl" />
+            </Field>
           </>
         ) : null}
       </Section>
@@ -476,7 +487,7 @@ export function WindowTab({ ui }: { ui: Ui }) {
         <Optional ui={ui} name="liveMessage" label={t('sites.chat.window.liveMessage')} hint={t('sites.chat.window.liveMessageHint')} long />
         <SwitchRow checked={d.contactForm} onChange={(contactForm) => ui.setDesign({ contactForm })} label={t('sites.chat.window.contactForm')} testId="widget-contactForm" />
         {d.contactForm ? <Words ui={ui} name="formIntro" label={t('sites.chat.window.formMessage')} long /> : null}
-        <SwitchRow checked={d.liveWelcome !== null} onChange={(on) => ui.setDesign({ liveWelcome: on ? t('sites.chat.window.liveWelcomeDefault') : null })} label={t('sites.chat.window.liveWelcome')} testId="widget-liveWelcomeOn" />
+        <SwitchRow checked={d.liveWelcome !== null} onChange={(on) => ui.setDesign({ liveWelcome: on ? forCustomers('sites.chat.window.liveWelcomeDefault') : null })} label={t('sites.chat.window.liveWelcome')} testId="widget-liveWelcomeOn" />
         {d.liveWelcome !== null ? <Optional ui={ui} name="liveWelcome" label={t('sites.chat.window.liveWelcomeWords')} long /> : null}
         <MinutesChoice id="widget-idleMinutes" label={t('sites.chat.window.idleMinutes')} value={d.idleMinutes} onChange={(idleMinutes) => ui.setDesign({ idleMinutes })} />
         {d.idleMinutes !== null ? <Words ui={ui} name="idleMessage" label={t('sites.chat.window.idleMessage')} long /> : null}
@@ -513,7 +524,7 @@ export function WindowTab({ ui }: { ui: Ui }) {
         ) : null}
         <SwitchRow
           checked={compliance}
-          onChange={(on) => ui.setDesign(on ? { legalText: t('sites.chat.window.noticeDefault') } : { legalText: null, consent: null })}
+          onChange={(on) => ui.setDesign(on ? { legalText: forCustomers('sites.chat.window.noticeDefault') } : { legalText: null, consent: null })}
           label={t('sites.chat.window.compliance')}
           testId="widget-compliance"
         />
@@ -538,7 +549,7 @@ export function WindowTab({ ui }: { ui: Ui }) {
   );
 }
 
-function UrlField({ ui, name, label }: { ui: Ui; name: 'brandingUrl' | 'redirectUrl'; label: string }) {
+function UrlField({ ui, name, label }: { ui: Ui; name: 'brandingUrl'; label: string }) {
   const { t } = useApp();
   const id = `widget-${name}`;
   const held = ui.draft.design[name] ?? '';
@@ -567,12 +578,13 @@ function WorkflowsLink() {
 
 function Compliance({ ui }: { ui: Ui }) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const d = ui.draft.design;
   const box = d.consent;
   const setBox = (patch: Partial<NonNullable<Design['consent']>>) => (box ? ui.setDesign({ consent: { ...box, ...patch } }) : undefined);
   return (
     <div className="flex flex-col gap-3 ps-6">
-      <SwitchRow checked={d.legalText !== null} onChange={(on) => ui.setDesign({ legalText: on ? t('sites.chat.window.noticeDefault') : null })} label={t('sites.chat.window.notice')} testId="widget-legalOn" />
+      <SwitchRow checked={d.legalText !== null} onChange={(on) => ui.setDesign({ legalText: on ? forCustomers('sites.chat.window.noticeDefault') : null })} label={t('sites.chat.window.notice')} testId="widget-legalOn" />
       {d.legalText !== null ? <Optional ui={ui} name="legalText" label={t('sites.chat.window.noticeText')} hint={t('sites.widgets.legalHint')} long /> : null}
       <SwitchRow
         checked={box !== null}
@@ -596,8 +608,8 @@ function Compliance({ ui }: { ui: Ui }) {
               </SelectContent>
             </Select>
           </Field>
-          <Field label={t('sites.widgets.consent.purpose')} htmlFor="widget-consent-purpose" hint={t('sites.widgets.consent.purposeHint')} error={ui.problem('design.consent.purpose')}>
-            <Input id="widget-consent-purpose" className="font-mono" value={box.purpose} onChange={(e) => setBox({ purpose: e.target.value.trim() })} />
+          <Field label={t('sites.widgets.consent.purpose')} htmlFor="widget-consent-purpose" error={ui.problem('design.consent.purpose')}>
+            <PurposeSelect id="widget-consent-purpose" value={box.purpose} onChange={(purpose) => setBox({ purpose })} />
           </Field>
           <SwitchRow checked={box.required} onChange={(required) => setBox({ required })} label={t('sites.chat.window.consentRequired')} testId="widget-consent-required" />
           <SwitchRow checked={box.ticked} onChange={(ticked) => setBox({ ticked })} label={t('sites.chat.window.consentTicked')} testId="widget-consent-ticked" />
@@ -610,7 +622,7 @@ function Compliance({ ui }: { ui: Ui }) {
 
 function Hours({ ui }: { ui: Ui }) {
   const { t } = useApp();
-  const { zone: businessZone } = useBusinessZone();
+  const office = useOfficeHours();
   const hours = ui.draft.officeHours;
   const setHours = (officeHours: OfficeHours | null) => ui.set({ officeHours });
   const windowsOf = (day: Day) => hours?.weekly.find((w) => w.day === day)?.windows ?? [];
@@ -622,10 +634,11 @@ function Hours({ ui }: { ui: Ui }) {
     <>
       <SwitchRow
         checked={hours !== null}
-        onChange={(on) => setHours(on ? { timeZone: businessZone, weekly: DAYS.slice(0, 5).map((day) => ({ day, windows: [{ opens: '09:00', closes: '17:00' }] })), exceptions: [] } : null)}
+        onChange={(on) => (on ? office.take(setHours) : setHours(null))}
         label={t('sites.chat.window.hoursOn')}
         testId="widget-hours"
       />
+      {office.question}
       {hours ? (
         <>
           <Field label={t('ai.agent.hours.timeZone')} htmlFor="widget-zone" error={ui.problem('officeHours.timeZone')}>
@@ -636,15 +649,14 @@ function Hours({ ui }: { ui: Ui }) {
               const windows = windowsOf(day);
               return (
                 <li key={day} className="flex flex-wrap items-center gap-2">
-                  <label className="flex w-20 items-center gap-2 text-body text-text">
-                    <Switch checked={windows.length > 0} onCheckedChange={(on) => setDay(day, on ? [{ opens: '09:00', closes: '17:00' }] : [])} aria-label={t(`ai.day.${day}` as MessageKey)} />
+                  <label className="flex w-32 items-center gap-2 text-body text-text">
+                    <Switch checked={windows.length > 0} onCheckedChange={(on) => setDay(day, on ? windowsFor(day, hours, office.hours) : [])} aria-label={t(`ai.day.${day}` as MessageKey)} />
                     {t(`ai.day.${day}` as MessageKey)}
                   </label>
                   {windows.length === 0 ? <span className="text-small text-text-muted">{t('ai.agent.hours.closed')}</span> : null}
                   {windows.map((w, n) => (
                     <span key={n} className="flex items-center gap-1">
-                      <Input type="time" className="w-24 font-mono text-mono" aria-label={t('ai.agent.hours.opens')} value={w.opens} onChange={(e) => setDay(day, windows.map((x, m) => (m === n ? { ...x, opens: e.target.value } : x)))} />
-                      <Input type="time" className="w-24 font-mono text-mono" aria-label={t('ai.agent.hours.closes')} value={w.closes} onChange={(e) => setDay(day, windows.map((x, m) => (m === n ? { ...x, closes: e.target.value } : x)))} />
+                      <OpenTimes className="w-24 font-mono text-mono" value={w} onChange={(next) => setDay(day, windows.map((x, m) => (m === n ? next : x)))} opens={t('ai.agent.hours.opens')} closes={t('ai.agent.hours.closes')} />
                     </span>
                   ))}
                 </li>
@@ -721,9 +733,9 @@ export function MessagingTab({ ui }: { ui: Ui }) {
 
 export function AgentTab({ ui }: { ui: Ui }) {
   const { t } = useApp();
-  const agents = useToolQuery('live-ai-agents.list', {});
+  const agents = useListed(AGENTS, ui.draft.agentId ? [ui.draft.agentId] : []);
   const mode = modeOf(ui.draft);
-  const connected = (agents.data?.agents ?? []).find((a) => a.id === ui.draft.agentId) ?? null;
+  const connected = ui.draft.agentId ? agents.row(ui.draft.agentId) : undefined;
   return (
     <>
       <div className="flex flex-col gap-4 py-4">
@@ -734,7 +746,7 @@ export function AgentTab({ ui }: { ui: Ui }) {
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-body-medium text-text">{connected.name}</span>
-              <span className="text-small text-text-secondary">{t(mode === 'outside-hours' ? 'sites.widgets.outsideHours' : 'sites.widgets.always')}</span>
+              <span className="text-small text-text-secondary">{t(connected.status !== 'live' ? 'sites.widgets.agentNotLive' : mode === 'outside-hours' ? 'sites.widgets.outsideHours' : 'sites.widgets.always')}</span>
             </span>
             <Button size="sm" variant="ghost" onClick={() => ui.set({ agentId: null })} data-testid="widget-agent-remove">
               {t('sites.chat.agent.remove')}
@@ -742,19 +754,7 @@ export function AgentTab({ ui }: { ui: Ui }) {
           </div>
         ) : null}
         <Field label={t('sites.widgets.agent')} htmlFor="widget-agent" error={ui.problem('agentId')}>
-          <Select value={ui.draft.agentId ?? NONE} onValueChange={(value) => ui.set({ agentId: value === NONE ? null : value })}>
-            <SelectTrigger id="widget-agent" data-testid="widget-agent">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>{t('sites.widgets.noAgent')}</SelectItem>
-              {(agents.data?.agents ?? []).map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {a.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <ListedPicker of={AGENTS} id="widget-agent" label={t('sites.widgets.agent')} value={ui.draft.agentId} onChange={(agentId) => ui.set({ agentId })} none={t('sites.widgets.noAgent')} testId="widget-agent" />
         </Field>
         {ui.draft.agentId ? (
           <>

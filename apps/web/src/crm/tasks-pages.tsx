@@ -196,7 +196,7 @@ function ProjectsView({ subAccountId }: { subAccountId: string }) {
                           {t('tasks.progress', { done: format.number(project.progress.done), total: format.number(project.progress.total) })}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-text-secondary">{project.dueOn ? format.date(new Date(`${project.dueOn}T12:00:00Z`)) : null}</TableCell>
+                      <TableCell className="text-text-secondary">{project.dueOn ? format.calendarDate(new Date(`${project.dueOn}T12:00:00Z`)) : null}</TableCell>
                       <TableCell className="text-text-secondary">
                         <span className="flex items-center justify-between gap-2">
                           <OwnerName ownerId={project.ownerId} />

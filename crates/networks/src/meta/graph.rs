@@ -53,6 +53,9 @@ impl Failure {
     pub fn revoked(&self) -> bool {
         matches!(self.code, Some(190.0 | 102.0)) || matches!(self.sub, Some(458.0 | 459.0 | 460.0 | 463.0 | 464.0 | 467.0 | 492.0))
     }
+    pub fn role_lost(&self) -> bool {
+        self.sub == Some(492.0)
+    }
     pub fn limited(&self) -> bool {
         matches!(
             self.code,
@@ -69,7 +72,7 @@ impl Failure {
         if self.app_limited() {
             Trouble::new(TroubleKind::Throttled, format!("{label}'s rate limit was reached; it goes again later.")).with_code(Some(self.code_text())).with_retry_after(self.retry.or(Some(60)))
         } else if self.limited() {
-            Trouble::new(TroubleKind::Unavailable, format!("{label} takes no more calls for this Page for now: {}", self.said)).with_code(Some(self.code_text())).with_retry_after(self.retry)
+            Trouble::new(TroubleKind::Unavailable, format!("{label} takes no more calls for this account for now: {}", self.said)).with_code(Some(self.code_text())).with_retry_after(self.retry)
         } else {
             self.trouble(label, what)
         }
@@ -78,7 +81,9 @@ impl Failure {
         use TroubleKind::*;
         let said = &self.said;
         let mut retry = self.retry;
-        let (kind, message) = if self.revoked() {
+        let (kind, message) = if self.role_lost() {
+            (Revoked, format!("The person who connected this Page no longer has a role on it ({said}). Somebody who has one has to connect it."))
+        } else if self.revoked() {
             (Revoked, format!("{label} no longer accepts this sign-in ({said}). Connect it again."))
         } else if self.limited() {
             retry = retry.or(Some(60));
@@ -160,6 +165,14 @@ impl Meta {
             return Err(failed.trouble(label, what).into());
         }
         Ok(answer.json())
+    }
+
+    pub async fn one_account(&self, req: Request, token: &str, what: &str) -> Result<Value, CallError> {
+        let answer = self.request(req, token).await?;
+        match failure(&answer) {
+            Some(failed) => Err(failed.subscribe_trouble("WhatsApp", what).into()),
+            None => Ok(answer.json()),
+        }
     }
 
     pub async fn exchange(&self, code: &str, redirect: Option<&str>, label: &str) -> Result<String, CallError> {

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
+use madops_base::identity::APP_HOST_ORDER;
 use madops_base::identity::provider::SocialProvider;
 use madops_base::identity::zitadel::passthrough::Form;
 use madops_base::kit::{not_a_guess, read_claims, sign_claims};
@@ -28,6 +29,8 @@ const SIGNUP_IDENTITY: &str = "signup-identity";
 const SIGN_BACK: &str = "sign-back";
 const SOCIAL: [&str; 3] = ["google", "microsoft", "apple"];
 const SIGN_BACK_PROVIDERS: [&str; 2] = ["google", "apple"];
+const CAME_FROM: [&str; 3] = ["source", "campaign", "landing"];
+const ZITADEL_RETURN_URL_MAX: usize = 2048;
 
 fn visitors() -> Vec<PrincipalKind> {
     vec![PrincipalKind::Visitor]
@@ -76,8 +79,24 @@ async fn signup_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let unavailable = || Error::from(invalid("provider", "This way of signing up is not offered here."));
     let Some(service) = passwords(&ctx) else { return Err(unavailable()) };
     let provider = text_of(&input, "provider").unwrap_or_default();
-    let back = |failed: bool| format!("https://{host}/sign-up?identity={provider}{}", if failed { "&failed=1" } else { "" });
-    let started = match service.start_external(&host, provider, &back(false), &back(true)).await {
+    let back = |failed: bool| {
+        let page = format!("https://{host}/sign-up");
+        let mut form = Form::default();
+        form.set("identity", provider);
+        if failed {
+            form.set("failed", "1");
+        }
+        for key in CAME_FROM {
+            if let Some(value) = text_of(&input, key).filter(|value| !value.is_empty()) {
+                form.set(key, value);
+                if with_query(&page, &form)?.len() > ZITADEL_RETURN_URL_MAX {
+                    form.delete(key);
+                }
+            }
+        }
+        with_query(&page, &form)
+    };
+    let started = match service.start_external(&host, provider, &back(false)?, &back(true)?).await {
         Some(found) => found?,
         None => None,
     };
@@ -87,7 +106,12 @@ async fn signup_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn signup_start_tool() -> Tool {
     platform_tool(Tool {
-        input: z::object([("provider", z::enumeration(&SOCIAL))]),
+        input: z::object([
+            ("provider", z::enumeration(&SOCIAL)),
+            ("source", z::string().optional()),
+            ("campaign", z::string().optional()),
+            ("landing", z::string().optional()),
+        ]),
         output: z::object([("url", z::string())]),
         tables: vec![],
         action_class: ActionClass::Read,
@@ -287,14 +311,13 @@ async fn sign_back_read(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let m = migrator(&p).await?;
     let rows = m
         .query(
-            "SELECT u.account_id::text, u.id::text AS user_id, b.id::text AS brand_id, b.name, h.host
+            &format!("SELECT u.account_id::text, u.id::text AS user_id, b.id::text AS brand_id, b.name, h.host
            FROM public.users u
            JOIN public.brands b ON b.account_id = u.account_id
-           LEFT JOIN brand_settings s ON s.account_id = b.account_id AND s.brand_id = b.id AND s.deleted_at IS NULL
            JOIN identity.hosts h ON h.account_id = b.account_id AND h.brand_id = b.id AND h.kind = 'app' AND h.removed_at IS NULL
           WHERE lower(u.email) = $1 AND u.deactivated_at IS NULL AND u.account_id IS DISTINCT FROM tenancy.install_account_id()
-          ORDER BY u.account_id, b.is_default DESC, b.id, (h.host IS NOT DISTINCT FROM s.neutral_host), h.host
-          LIMIT 200",
+          ORDER BY u.account_id, b.is_default DESC, b.id, {APP_HOST_ORDER}
+          LIMIT 200"),
             &[Param::from(found.email.as_str())],
         )
         .await?;

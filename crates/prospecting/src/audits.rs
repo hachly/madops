@@ -226,6 +226,7 @@ pub async fn share(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &NewPublicToken {
             kind: AUDIT.into(),
             value: Some(token.clone()),
+            plain: true,
             ..Default::default()
         },
     )

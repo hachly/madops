@@ -17,15 +17,12 @@ use crate::marketing::common::{SOCIAL_TOKEN, instant, networks_of, zone_here};
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, log_change, obj, principal_of, row_of, rows_of, text};
 use crate::outside::{again, answer_of, outside};
 use crate::providers::Net;
+use madops_base::record::place_params;
 
 pub static COMPETITOR: ObjectKind = ObjectKind::new("social-competitor", "social_competitors", &["network", "handle", "name", "added_by", "deleted_at"], Remove::Trash);
 
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ENGAGEMENT_PARTS: [&str; 4] = ["likes", "comments", "shares", "clicks"];
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
 
 fn shown(names: &[String], figures: &Value) -> Map<String, Value> {
     let mut out = Map::new();
@@ -385,7 +382,6 @@ async fn competitors_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn insight_tools() -> Vec<Tool> {
     vec![
-        // social.insights.get
         record_tool(Tool {
             name: "social.insights.get",
             title: "See a social account's figures",
@@ -401,7 +397,6 @@ pub fn insight_tools() -> Vec<Tool> {
             handler: handler(insights_get),
             ..Tool::default()
         }),
-        // social.insights.best-time
         record_tool(Tool {
             name: "social.insights.best-time",
             title: "Suggest the best time to post",
@@ -417,7 +412,6 @@ pub fn insight_tools() -> Vec<Tool> {
             handler: handler(insights_best_time),
             ..Tool::default()
         }),
-        // social.insights.competitors.update
         record_tool(Tool {
             name: "social.insights.competitors.update",
             title: "Choose public accounts to compare with",
@@ -432,7 +426,6 @@ pub fn insight_tools() -> Vec<Tool> {
             handler: handler(competitors_update),
             ..Tool::default()
         }),
-        // social.insights.competitors.list
         record_tool(Tool {
             name: "social.insights.competitors.list",
             title: "Compare with public accounts",

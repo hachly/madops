@@ -21,8 +21,7 @@ pub fn https_transport(ca: Option<Vec<u8>>) -> Arc<dyn AwsTransport> {
 #[async_trait]
 impl AwsTransport for HttpsTransport {
     async fn send(&self, call: AwsCall) -> AwsOutcome {
-        let host = call.host.split(':').next().unwrap_or_default();
-        madops_base_core::outside::before_host(host).await;
+        madops_base_core::outside::leave().await;
         let written = Arc::new(AtomicBool::new(false));
         match self.exchange(call, written.clone()).await {
             Some(answer) => AwsOutcome::Answered(answer),

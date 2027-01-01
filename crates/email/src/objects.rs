@@ -7,6 +7,7 @@ use madops_base::json::JsonObject;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
+use madops_base::kit::hide_secrets_in;
 use madops_base::params;
 use madops_base::record::state::{RecordUndoTarget, Restored};
 use madops_base::record::{Place, invalid, one, row_snapshot, row_version, table_relation, without_secrets};
@@ -42,7 +43,7 @@ pub fn snapshot_of_json(row: &Value, kind: &ObjectKind) -> (JsonObject, i64) {
     state.insert("id".into(), row.get("id").cloned().unwrap_or(Value::Null));
     for column in kind.columns {
         if let Some(value) = row.get(*column) {
-            state.insert((*column).into(), value.clone());
+            state.insert((*column).into(), if *column == "subject" { hide_secrets_in(value) } else { value.clone() });
         }
     }
     (row_snapshot(&table_relation(kind.table), &state), version_of(row))

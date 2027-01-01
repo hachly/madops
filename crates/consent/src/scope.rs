@@ -5,7 +5,7 @@
 use madops_base::context::{ChangeLine, Ctx, Place as LinePlace};
 use madops_base::db::Db;
 use madops_base::error::{Error, ToolError};
-use madops_base::record::{Place, invalid, json_object};
+use madops_base::record::{Place, invalid, json_object, read_phones};
 use madops_base::tenant::TenantContext;
 use serde_json::{Value, json};
 
@@ -40,6 +40,10 @@ pub fn sub_of(tenant: &TenantContext) -> Result<SubPlace, ToolError> {
         Some(sub) => Ok(SubPlace { account_id: tenant.account_id.clone(), sub_account_id: sub.clone() }),
         None => Err(invalid("subAccountId", "Choose a Sub-account: this runs in one.")),
     }
+}
+
+pub async fn read_destination(db: &Db, place: &SubPlace, input: &mut Value) -> Result<(), Error> {
+    read_phones(db, &Place { account_id: place.account_id.clone(), sub_account_id: place.sub_account_id.clone() }, input, "destination.phone").await
 }
 
 pub fn db_of(ctx: &Ctx) -> Result<&Db, Error> {

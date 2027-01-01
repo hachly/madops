@@ -10,20 +10,25 @@ use madops_base_core::context::Ctx;
 use madops_base_core::db::{Db, Param, Row};
 use madops_base_core::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base_core::ids::is_uuid;
-use madops_base_core::json::num;
+use madops_base_core::json::{iso_ms, num, stringify};
+use madops_base_core::tool::RoleAction;
 use madops_base_core::visibility::RecordVisibility;
 use madops_base_shared::js;
 use madops_base_shared::money::micros_of_amount;
 use serde_json::{Map, Value, json};
 
+use crate::access::{contact_sight, may_do_all};
 use crate::cursor::{ListAfter, ListPosition};
 use crate::fields::{FieldDef, INDEX_BYTES, INDEX_UNITS, LoadFields, hidden_keys, index_type_of, load_fields};
-use crate::hooks::{DefinedField, KindSight, Owned, Where, hooks_of, read_kind_rights, resolved_sight};
-use crate::kinds::{BesideField, KINDS, KindSpec, SHARED_FIELDS, own, read_kind_tables, record_names, resolve_kind, typed_table};
+use crate::hooks::{DefinedField, KindSight, Owned, Where, hooks_of, read_kind_rights, resolved_sight, sight_of};
+use crate::kinds::{BesideField, Fact, KINDS, KindSpec, SHARED_FIELDS, own, read_kind_tables, record_names, resolve_kind, typed_table};
 use crate::helpers::{js_date_parse, model_call};
-use crate::util::{Place, escape_like, invalid, rows, text};
+use crate::search::{Found, search_records};
+use crate::util::{Place, escape_like, invalid, one, rows, text};
 
-pub const OPERATORS: [&str; 12] = ["is", "is_not", "contains", "starts_with", "empty", "not_empty", "more_than", "less_than", "between", "before", "after", "in_last_days"];
+pub const OPERATORS: [&str; 15] = ["is", "is_not", "contains", "starts_with", "empty", "not_empty", "more_than", "less_than", "between", "before", "after", "in_last_days", "in_next_days", "more_than_days_ago", "overdue"];
+
+pub const ANY_FIELD: &str = "*";
 
 pub const MONEY_FILTER_VALUE: &str = "Money (an Opportunity's value, a Product's price) is { \"amount\": 5000 }, never a bare number.";
 
@@ -90,6 +95,28 @@ pub struct FilterEnv {
     pub by_model: bool,
     pub self_: bool,
     pub defined: Option<Arc<Vec<DefinedFor>>>,
+    pub searched: Option<Arc<HashMap<String, Found>>>,
+}
+
+async fn seen_facts(ctx: &Ctx, place: &Place, mut spec: Arc<KindSpec>) -> Result<Arc<KindSpec>, Error> {
+    let kinds: BTreeSet<String> = spec.facts.iter().filter_map(|(_, f)| f.of.clone()).collect();
+    for kind in kinds {
+        let Some(limit) = sight_of(ctx, place, &kind).await?.where_ else { continue };
+        let mut id_literal = |v: Value| match v {
+            Value::Array(ids) => format!("'{{{}}}'", ids.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",").replace('\'', "''")),
+            v => v.as_str().map_or_else(|| "NULL".to_owned(), |id| format!("'{}'", id.replace('\'', "''"))),
+        };
+        let seen = limit(&mut id_literal).replace("r.id", &format!("(CASE WHEN f.metric = '{kind}' THEN f.id END)::uuid"));
+        let spec = Arc::make_mut(&mut spec);
+        for (field, fact) in spec.facts.iter_mut().filter(|(_, f)| f.of.as_ref() == Some(&kind)) {
+            let only = format!("{} AND {seen}", fact.only);
+            for (_, moment) in spec.columns.iter_mut().filter(|(column, _)| column == field) {
+                *moment = moment.replace(&fact.only, &only);
+            }
+            fact.only = only;
+        }
+    }
+    Ok(spec)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -104,12 +131,18 @@ async fn plain_env(
     management: Option<&BTreeMap<String, bool>>,
 ) -> Result<FilterEnv, Error> {
     let live: Vec<FieldDef> = defs.iter().filter(|d| d.deleted_at.is_none()).cloned().collect();
-    let hidden = hidden_keys(&live, visibility);
+    let mut hidden = hidden_keys(&live, visibility);
     let table = typed_table(db, kind).await?;
-    let spec = match spec {
+    let mut spec = match spec {
         Some(spec) => spec,
         None => resolve_kind(db, place, kind).await?,
     };
+    if let Some(ctx) = context.filter(|_| !spec.facts.is_empty()) {
+        spec = seen_facts(ctx, place, spec).await?;
+        let rights: Vec<(String, RoleAction)> = spec.facts.iter().map(|(_, f)| (f.module.clone(), RoleAction::View)).collect();
+        let seen = may_do_all(ctx, place, &rights).await?;
+        hidden.extend(spec.facts.iter().zip(seen).filter(|(_, sees)| !sees).map(|((field, _), _)| field.clone()));
+    }
     let mut env = FilterEnv {
         place: place.clone(),
         kind: kind.to_owned(),
@@ -124,6 +157,7 @@ async fn plain_env(
         by_model: false,
         self_: false,
         defined: None,
+        searched: None,
     };
     if let Some(ctx) = context {
         env.sight = Some(resolved_sight(ctx, place, kind, &env.spec.module.clone(), management).await?);
@@ -148,7 +182,7 @@ pub struct ListFields<'a> {
 
 fn linked_name(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("linked.")?;
-    let dot = rest.find('.')?;
+    let Some(dot) = rest.find('.') else { return (!rest.is_empty()).then_some((rest, "")) };
     let via = &rest[..dot];
     let field = &rest[dot + 1..];
     if via.is_empty() || field.is_empty() || field.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
@@ -187,7 +221,41 @@ fn list_linked_kinds(input: &ListFields<'_>, fields: &[DefinedField]) -> Option<
 }
 
 pub async fn list_filter_env(db: &Db, place: &Place, kind: &str, ctx: &Ctx, input: ListFields<'_>) -> Result<FilterEnv, Error> {
-    filter_env(db, place, kind, Reader::Context(ctx), FilterEnvOptions { linked: None, list: Some(input) }).await
+    let texts = searched_texts(input.filter);
+    let mut env = filter_env(db, place, kind, Reader::Context(ctx), FilterEnvOptions { linked: None, list: Some(input) }).await?;
+    if !texts.is_empty() {
+        env.searched = Some(Arc::new(search_records(db, ctx, &env, &texts).await?));
+    }
+    Ok(env)
+}
+
+fn searched_texts(filter: Option<&Value>) -> IndexSet<String> {
+    match filter.map(view) {
+        None => IndexSet::new(),
+        Some(View::All(items) | View::Any(items)) => items.iter().flat_map(|f| searched_texts(Some(f))).collect(),
+        Some(View::Cond(c)) => c.value.and_then(Value::as_str).filter(|_| c.field == ANY_FIELD).map(str::to_owned).into_iter().collect(),
+    }
+}
+
+fn found_anywhere<'a>(env: &'a FilterEnv, c: &Cond<'_>) -> Option<&'a Found> {
+    env.searched.as_ref().filter(|_| c.field == ANY_FIELD)?.get(c.value?.as_str()?)
+}
+
+fn compile_search(env: &FilterEnv, sql: &mut Sql, found: &Found, path: &str) -> Result<String, ToolError> {
+    let env = &FilterEnv { self_: false, ..env.clone() };
+    let typed = match search_words(env, &found.typed) {
+        Some(words) => matching_words(env, sql, &found.typed, &words, LARGE_SEARCH)?,
+        None => None,
+    };
+    let typed = match typed {
+        Some(typed) => typed,
+        None => compile_filter(env, sql, &found.typed, path, &mut Vec::new(), None)?,
+    };
+    let mut parts = vec![typed, format!("r.id = ANY ({}::uuid[])", sql.p(json!(found.ids)))];
+    if let (Some(column), Some(table)) = (own(&env.spec.columns, "recordIds").filter(|_| !found.about.is_empty()), &env.table) {
+        parts.push(format!("EXISTS (SELECT 1 FROM {table} tt WHERE {} AND tt.id = r.id AND tt.{column} && {}::uuid[])", tenant("tt"), sql.p(json!(found.about))));
+    }
+    Ok(format!("({})", parts.join(" OR ")))
 }
 
 pub async fn search_envs(db: &Db, place: &Place, requested: &[String], reader: &Ctx, visible: Option<&(dyn Fn(&KindSpec) -> bool + Sync)>) -> Result<Vec<FilterEnv>, Error> {
@@ -329,7 +397,11 @@ async fn env_of(
     if let Some(found) = envs.get(kind) {
         return Ok(found.clone());
     }
-    let made = Arc::new(plain_env(db, place, kind, visibility, defs_of(kind), context, None, None).await?);
+    let sight = match context.filter(|_| kind == "contact") {
+        Some(ctx) => &contact_sight(ctx, place).await?,
+        None => visibility,
+    };
+    let made = Arc::new(plain_env(db, place, kind, sight, defs_of(kind), context, None, None).await?);
     envs.insert(kind.to_owned(), made.clone());
     Ok(made)
 }
@@ -443,23 +515,10 @@ pub enum FieldRef {
     Created,
     Typed { column: String, list: Option<String> },
     Custom(FieldDef),
+    Fact(Fact),
+    Itself,
     Broken,
     Linked { target: Arc<LinkedTarget>, field: String, inner: Option<Box<FieldRef>> },
-}
-
-impl FieldRef {
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            FieldRef::Owner => "owner",
-            FieldRef::Followers => "followers",
-            FieldRef::Tags => "tags",
-            FieldRef::Created => "created",
-            FieldRef::Typed { .. } => "typed",
-            FieldRef::Custom(_) => "custom",
-            FieldRef::Broken => "broken",
-            FieldRef::Linked { .. } => "linked",
-        }
-    }
 }
 
 pub fn resolve_field(env: &FilterEnv, name: &str, path: &str) -> Result<FieldRef, ToolError> {
@@ -480,6 +539,9 @@ pub fn resolve_field(env: &FilterEnv, name: &str, path: &str) -> Result<FieldRef
         let Some(target) = linked.get(&js::to_lower(via)) else {
             return Err(invalid(path, format!("There is no linked kind or link label \"{via}\".")));
         };
+        if field.is_empty() {
+            return Ok(FieldRef::Linked { target: target.clone(), field: String::new(), inner: Some(Box::new(FieldRef::Itself)) });
+        }
         if field == "name" {
             let inner = resolve_field(&target.env, field, path).ok().map(Box::new);
             return Ok(FieldRef::Linked { target: target.clone(), field: field.to_owned(), inner });
@@ -496,6 +558,9 @@ pub fn resolve_field(env: &FilterEnv, name: &str, path: &str) -> Result<FieldRef
     }
     if let Some(column) = own(&env.spec.columns, name) {
         return Ok(FieldRef::Typed { column: column.clone(), list: own(&env.spec.list_columns, name).cloned() });
+    }
+    if let Some(fact) = own(&env.spec.facts, name) {
+        return Ok(FieldRef::Fact(fact.clone()));
     }
     if let Some(live) = env.defs.iter().find(|d| d.key == name && d.deleted_at.is_none()) {
         return Ok(FieldRef::Custom(live.clone()));
@@ -515,6 +580,7 @@ fn no_such_field(env: &FilterEnv, name: &str, path: &str) -> ToolError {
         .columns
         .iter()
         .map(|(k, _)| k.clone())
+        .chain(env.spec.facts.iter().map(|(k, _)| k.clone()))
         .chain(SHARED_FIELDS.iter().map(|s| (*s).to_owned()))
         .chain(env.defs.iter().filter(|d| d.deleted_at.is_none()).map(|d| d.key.clone()))
         .chain(env.defined.iter().flat_map(|d| d.iter().map(|d| d.field.field.clone())));
@@ -545,6 +611,7 @@ pub fn check_fields(env: &FilterEnv, filter: Option<&Value>, columns: &[String],
                     visit(env, g, &format!("{path}.any.{i}"), broken)?;
                 }
             }
+            View::Cond(c) if found_anywhere(env, &c).is_some() => {}
             View::Cond(c) => {
                 if let Some(defined) = defined_field(env, c.field) {
                     if !defined_known(defined, &c) {
@@ -566,16 +633,39 @@ pub fn check_fields(env: &FilterEnv, filter: Option<&Value>, columns: &[String],
         if env.defined.as_ref().is_some_and(|d| d.iter().any(|d| d.field.column.as_deref() == Some(c))) {
             continue;
         }
-        if is_broken(&resolve_field(env, c, &format!("columns.{i}"))?) {
+        if is_broken(&shown_field(env, c, &format!("columns.{i}"))?) {
             broken.push(c.clone());
         }
     }
     for (i, s) in sort.iter().enumerate() {
-        if is_broken(&resolve_field(env, &s.field, &format!("sort.{i}.field"))?) {
+        if is_broken(&shown_field(env, &s.field, &format!("sort.{i}.field"))?) {
             broken.push(s.field.clone());
         }
     }
     Ok(broken.into_iter().collect::<IndexSet<_>>().into_iter().collect())
+}
+
+pub fn names_field(env: &FilterEnv, name: &str) -> bool {
+    if defined_field(env, name).is_some() {
+        return !env.hidden.contains(name);
+    }
+    match resolve_field(env, name, "filter") {
+        Err(_) => false,
+        Ok(FieldRef::Linked { target, inner: None, .. }) => linked_name_expression(&target.env).is_some(),
+        Ok(found) => !is_broken(&found) || env.visibility.hidden_fields.is_empty(),
+    }
+}
+
+pub fn needs_a_value(op: &str, field: &str) -> ToolError {
+    invalid("filter", needs_value(op, field))
+}
+
+fn shown_field(env: &FilterEnv, name: &str, path: &str) -> Result<FieldRef, ToolError> {
+    match resolve_field(env, name, path)? {
+        FieldRef::Fact(_) => Err(invalid(path, format!("{name} only filters: a condition on it names what the Contact has by its id."))),
+        FieldRef::Linked { target, field, .. } if field.is_empty() => Err(invalid(path, format!("{name} only filters: a condition on it names the {} by its id.", target.env.spec.word))),
+        shown => Ok(shown),
+    }
 }
 
 fn is_broken(r: &FieldRef) -> bool {
@@ -588,7 +678,7 @@ fn is_broken(r: &FieldRef) -> bool {
 
 const TEXT_OPS: &[&str] = &["is", "is_not", "contains", "starts_with", "empty", "not_empty"];
 const NUMBER_OPS: &[&str] = &["is", "is_not", "more_than", "less_than", "between", "empty", "not_empty"];
-const DATE_OPS: &[&str] = &["is", "before", "after", "between", "in_last_days", "empty", "not_empty"];
+const DATE_OPS: &[&str] = &["is", "before", "after", "between", "in_last_days", "in_next_days", "more_than_days_ago", "overdue", "empty", "not_empty"];
 const BOOLEAN_OPS: &[&str] = &["is", "is_not", "empty", "not_empty"];
 const ID_OPS: &[&str] = &["is", "is_not", "empty", "not_empty"];
 
@@ -629,7 +719,9 @@ pub fn operators_for(env: &FilterEnv, name: &str, path: &str) -> Result<&'static
             }
         }
         FieldRef::Custom(def) => index_ops(index_type_of(&def.type_)),
+        FieldRef::Fact(_) | FieldRef::Itself => ID_OPS,
         FieldRef::Broken => &OPERATORS,
+        FieldRef::Linked { field, .. } if field.is_empty() => ID_OPS,
         FieldRef::Linked { target, field, inner } => {
             if inner.is_none() {
                 if linked_name_expression(&target.env).is_some() {
@@ -640,6 +732,19 @@ pub fn operators_for(env: &FilterEnv, name: &str, path: &str) -> Result<&'static
             return operators_for(&target.env, &field, path);
         }
     })
+}
+
+pub(crate) fn is_blank(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => js::trim(s).is_empty(),
+        Some(Value::Array(items)) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn needs_value(op: &str, field: &str) -> String {
+    format!("\"{op}\" on {field} needs a value to compare with.")
 }
 
 pub fn check_operators(env: &FilterEnv, filter: Option<&Value>, path: &str) -> Result<(), ToolError> {
@@ -659,21 +764,18 @@ pub fn check_operators(env: &FilterEnv, filter: Option<&Value>, path: &str) -> R
         }
         View::Cond(c) => c,
     };
-    let allowed = operators_for(env, c.field, &format!("{path}.field"))?;
+    let allowed = if found_anywhere(env, &c).is_some() { &["contains"] } else { operators_for(env, c.field, &format!("{path}.field"))? };
     if !allowed.contains(&c.op) {
         return Err(invalid(format!("{path}.op"), format!("The field {} does not allow \"{}\". Its operators are: {}.", c.field, c.op, allowed.join(", "))));
     }
-    if c.op == "empty" || c.op == "not_empty" {
+    if matches!(c.op, "empty" | "not_empty" | "overdue") {
         return Ok(());
     }
-    let blank = match c.value {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => js::trim(s).is_empty(),
-        Some(Value::Array(items)) => items.is_empty(),
-        _ => false,
-    };
-    if blank {
-        return Err(invalid(format!("{path}.value"), format!("\"{}\" on {} needs a value to compare with.", c.op, c.field)));
+    if is_blank(c.value) {
+        return Err(invalid(format!("{path}.value"), needs_value(c.op, c.field)));
+    }
+    if c.field == ANY_FIELD {
+        return Ok(());
     }
     if let Some(defined) = defined_field(env, c.field) {
         let unknown = defined_ids(&c)
@@ -687,7 +789,7 @@ pub fn check_operators(env: &FilterEnv, filter: Option<&Value>, path: &str) -> R
     refuse_bare_money(env, &c, path)
 }
 
-fn is_money_field(env: &FilterEnv, name: &str, path: &str) -> Result<bool, ToolError> {
+pub fn is_money_field(env: &FilterEnv, name: &str, path: &str) -> Result<bool, ToolError> {
     let r = resolve_field(env, name, path)?;
     Ok(match &r {
         FieldRef::Typed { .. } => has(&env.spec.money_columns, name),
@@ -765,6 +867,7 @@ enum ValueKind {
     Text,
     Number,
     Date,
+    Instant,
     Boolean,
     Uuid,
 }
@@ -775,6 +878,7 @@ impl ValueKind {
             ValueKind::Text => "text",
             ValueKind::Number => "numeric",
             ValueKind::Date => "date",
+            ValueKind::Instant => "timestamptz",
             ValueKind::Boolean => "boolean",
             ValueKind::Uuid => "uuid",
         }
@@ -825,7 +929,7 @@ fn value_of(kind: ValueKind, value: Option<&Value>, path: &str) -> Result<Value,
     let bad = || {
         let what = match kind {
             ValueKind::Number => "a number",
-            ValueKind::Date => "a date",
+            ValueKind::Date | ValueKind::Instant => "a date",
             ValueKind::Boolean => "true or false",
             ValueKind::Uuid => "an id",
             ValueKind::Text => "a value",
@@ -844,7 +948,7 @@ fn value_of(kind: ValueKind, value: Option<&Value>, path: &str) -> Result<Value,
             }
             Ok(num(n))
         }
-        ValueKind::Date => match value {
+        ValueKind::Date | ValueKind::Instant => match value {
             Some(Value::String(s)) if js_date_parse(s).is_some() => Ok(Value::String(s.clone())),
             _ => Err(bad()),
         },
@@ -866,6 +970,9 @@ fn value_of(kind: ValueKind, value: Option<&Value>, path: &str) -> Result<Value,
 fn number_of(v: &Value) -> f64 {
     v.as_f64().unwrap_or(f64::NAN)
 }
+
+const ZONE: &str = "coalesce((SELECT cs.time_zone FROM client_settings cs WHERE cs.sub_account_id = $1 AND cs.account_id = $2), 'UTC')";
+const TODAY: &str = "(now() AT TIME ZONE coalesce((SELECT cs.time_zone FROM client_settings cs WHERE cs.sub_account_id = $1 AND cs.account_id = $2), 'UTC'))::date";
 
 fn compare(sql: &mut Sql, c: &str, kind: ValueKind, condition: &Cond<'_>, path: &str) -> Result<String, ToolError> {
     let at = format!("{path}.value");
@@ -923,13 +1030,108 @@ fn compare(sql: &mut Sql, c: &str, kind: ValueKind, condition: &Cond<'_>, path: 
             let to = sql.p(to);
             format!("{c} BETWEEN {from}::{cast} AND {to}::{cast}")
         }
-        "in_last_days" => {
-            let days = number_of(&value_of(ValueKind::Number, condition.value, &at)?);
-            format!("{c} >= now() - make_interval(days => {}::int)", sql.p(num(days.ceil())))
-        }
         "empty" | "not_empty" => "true".to_owned(),
-        _ => "undefined".to_owned(),
+        op => return Err(invalid(format!("{path}.op"), format!("There is no operator \"{op}\". The operators are: {}.", OPERATORS.join(", ")))),
     })
+}
+
+const COUNTS_DAYS: [&str; 3] = ["in_last_days", "more_than_days_ago", "in_next_days"];
+
+fn days_from_today(condition: &Cond<'_>, path: &str) -> Result<Option<(Option<i64>, Option<i64>)>, ToolError> {
+    if condition.op == "overdue" {
+        return Ok(Some((None, Some(-1))));
+    }
+    if !COUNTS_DAYS.contains(&condition.op) {
+        return Ok(None);
+    }
+    let days = number_of(&value_of(ValueKind::Number, condition.value, &format!("{path}.value"))?).ceil().clamp(0.0, 36_500.0) as i64;
+    Ok(Some(match condition.op {
+        "in_last_days" => (Some(-days), Some(0)),
+        "more_than_days_ago" => (None, Some(-days - 1)),
+        _ => (Some(0), Some(days)),
+    }))
+}
+
+fn compare_dates(sql: &mut Sql, c: &str, condition: &Cond<'_>, path: &str) -> Result<String, ToolError> {
+    let Some((first, last)) = days_from_today(condition, path)? else { return compare(sql, c, ValueKind::Date, condition, path) };
+    let sides = [first.map(|n| format!("{c} >= {TODAY} + ({n})")), last.map(|n| format!("{c} <= {TODAY} + ({n})"))];
+    Ok(format!("({})", sides.into_iter().flatten().collect::<Vec<_>>().join(" AND ")))
+}
+
+type Span = (Option<String>, Option<String>);
+
+fn spans(sql: &mut Sql, condition: &Cond<'_>, path: &str) -> Result<Vec<Span>, ToolError> {
+    let at = format!("{path}.value");
+    if condition.op == "overdue" {
+        return Ok(vec![(None, Some("now()".to_owned()))]);
+    }
+    if let Some((first, last)) = days_from_today(condition, path)? {
+        let starts = |n: i64| format!("(({TODAY} + ({n}))::timestamp AT TIME ZONE {ZONE})");
+        return Ok(vec![(first.map(starts), last.map(|n| starts(n + 1)))]);
+    }
+    let days: Vec<(Option<&Value>, Option<&Value>)> = match (condition.op, condition.value) {
+        ("is" | "is_not", Some(Value::Array(items))) => items.iter().map(|v| (Some(v), Some(v))).collect(),
+        ("between", Some(Value::Array(range))) if range.len() == 2 => vec![(range.first(), range.get(1))],
+        ("between", _) => return Err(invalid(at, "Between needs two values, such as [10, 20].")),
+        (_, value) => vec![(value, value)],
+    };
+    let mut starts = |day: Option<&Value>, later: u8| {
+        if day.and_then(Value::as_str).is_some_and(|s| s.contains(':')) {
+            return value_of(ValueKind::Instant, day, &at).map(|v| format!("({}::timestamptz + interval '{later} milliseconds')", sql.p(v)));
+        }
+        value_of(ValueKind::Date, day, &at).map(|v| format!("(({}::date + {later})::timestamp AT TIME ZONE {ZONE})", sql.p(v)))
+    };
+    let mut out = Vec::new();
+    for (from, to) in days {
+        out.push(match condition.op {
+            "before" => (None, Some(starts(from, 0)?)),
+            "after" => (Some(starts(from, 1)?), None),
+            _ => (Some(starts(from, 0)?), Some(starts(to, 1)?)),
+        });
+    }
+    Ok(out)
+}
+
+fn within(c: &str, (from, to): &Span) -> String {
+    let sides = [from.as_ref().map(|v| format!("{c} >= {v}")), to.as_ref().map(|v| format!("{c} < {v}"))];
+    format!("({})", sides.into_iter().flatten().collect::<Vec<_>>().join(" AND "))
+}
+
+fn any_of(parts: Vec<String>) -> String {
+    if parts.is_empty() { "false".to_owned() } else { format!("({})", parts.join(" OR ")) }
+}
+
+fn compare_days(sql: &mut Sql, c: &str, condition: &Cond<'_>, path: &str) -> Result<String, ToolError> {
+    let timed = |v: &Value| v.as_str().is_some_and(|s| s.contains(':'));
+    if condition.value.is_some_and(|v| v.as_array().map_or_else(|| timed(v), |items| items.iter().any(timed))) {
+        return compare(sql, c, ValueKind::Instant, condition, path);
+    }
+    Ok(any_of(spans(sql, condition, path)?.iter().map(|span| within(c, span)).collect()))
+}
+
+fn fact_condition(env: &FilterEnv, sql: &mut Sql, fact: &Fact, condition: &Cond<'_>, path: &str) -> Result<String, ToolError> {
+    let found = |fact: &Fact, m: &str| {
+        format!("EXISTS (SELECT 1 FROM {} WHERE f.sub_account_id = r.sub_account_id AND f.account_id = r.account_id AND f.contact_id = r.id AND {} AND {m})", fact.from, fact.only)
+    };
+    let every = condition.op == "empty" || condition.op == "not_empty";
+    if let Some(at) = fact.at.as_ref().filter(|_| !every) {
+        let parts = spans(sql, condition, path)?.into_iter().map(|span| {
+            let beyond = if fact.first { span.0.as_ref().map(|v| format!("{at} < {v}")) } else { span.1.as_ref().map(|v| format!("{at} >= {v}")) };
+            let none = beyond.map_or_else(String::new, |m| format!(" AND NOT {}", found(fact, &m)));
+            format!("({}{none})", found(fact, &within(at, &span)))
+        });
+        return Ok(any_of(parts.collect()));
+    }
+    let mut matched = "true".to_owned();
+    if let Some(value) = fact.value.as_ref().filter(|_| !every) {
+        matched = compare(sql, value, ValueKind::Uuid, &negatable(condition), path)?;
+    }
+    let has = found(fact, &matched);
+    if condition.op == "is" || condition.op == "not_empty" {
+        return Ok(has);
+    }
+    let among = fact.among.as_ref().and_then(|name| own(&env.spec.facts, name));
+    Ok(among.map_or_else(|| format!("NOT {has}"), |among| format!("({} AND NOT {has})", found(among, &matched))))
 }
 
 fn folded_match(sql: &mut Sql, c: &str, condition: &Cond<'_>, path: &str) -> Result<String, ToolError> {
@@ -998,6 +1200,105 @@ fn existence(condition: &Cond<'_>, exists: &dyn Fn(&str) -> String, matched: &st
 
 fn negatable<'a>(condition: &Cond<'a>) -> Cond<'a> {
     if condition.op == "is_not" { condition.with_op("is") } else { *condition }
+}
+
+pub fn wrong_operator(type_: Option<&str>, field: &str, op: &str) -> Option<String> {
+    let allowed: &[&str] = match type_ {
+        Some("number" | "money") => &["is", "is_not", "contains", "starts_with", "more_than", "less_than", "between", "empty", "not_empty"],
+        Some("date") => &["is", "is_not", "contains", "starts_with", "before", "after", "between", "in_last_days", "in_next_days", "more_than_days_ago", "overdue", "empty", "not_empty"],
+        Some("boolean" | "id" | "list") => TEXT_OPS,
+        _ => &OPERATORS,
+    };
+    (!allowed.contains(&op)).then(|| format!("The field {field} does not allow \"{op}\". Its operators are: {}.", allowed.join(", ")))
+}
+
+pub fn wrong_value(field: &str, op: &str, value: Option<&Value>) -> Option<String> {
+    if matches!(op, "is" | "is_not" | "empty" | "not_empty" | "overdue") {
+        return None;
+    }
+    if lacks_value(op, value) {
+        return Some(needs_value(op, field));
+    }
+    value_match(&mut Sql::new(Vec::new()), &[], op, value).err().map(|error| format!("The condition on {field}: {}", error.message))
+}
+
+fn lacks_value(op: &str, value: Option<&Value>) -> bool {
+    is_blank(value) || (op == "between" && value.and_then(Value::as_array).is_some_and(|ends| ends.iter().any(|v| is_blank(Some(v)))))
+}
+
+fn moment(value: &Value) -> Option<String> {
+    let text = js::trim(value.as_str()?);
+    let at = iso_ms(js_date_parse(text)?);
+    Some(if text.len() == 10 && ISO_DAY.is_match(text) { at[..10].to_owned() } else { at })
+}
+
+static ISO_DAY: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\d{4}-\d{2}-\d{2}(T|$)").unwrap_or_else(|_| unreachable!()));
+
+fn held_in(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items.iter().flat_map(|v| held_in(Some(v.get("name").unwrap_or(v)))).collect(),
+        Some(Value::Object(o)) => vec![o.get("amountMicros").filter(|v| v.is_number()).cloned().unwrap_or_else(|| Value::String(stringify(&Value::Object(o.clone()))))],
+        value if is_blank(value) => Vec::new(),
+        value => value.cloned().into_iter().collect(),
+    }
+}
+
+fn value_match(sql: &mut Sql, held: &[Value], op: &str, want: Option<&Value>) -> Result<(String, Vec<String>), ToolError> {
+    let path = "condition";
+    let numeric = |v: &Value| value_of(ValueKind::Number, Some(v), path).ok().map(|n| js_text(&n));
+    let money = money_filter_value(want, path)?;
+    let asked = match &money {
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(one) => std::slice::from_ref(one),
+        None => &[],
+    };
+    let equal = matches!(op, "is" | "is_not");
+    let dated = match op {
+        "before" | "after" | "overdue" => true,
+        op if COUNTS_DAYS.contains(&op) => true,
+        "between" => asked.iter().any(|v| numeric(v).is_none()),
+        _ => equal && !held.is_empty() && held.iter().chain(asked).all(|v| v.as_str().is_some_and(|s| ISO_DAY.is_match(js::trim(s)))),
+    };
+    let kind = if dated {
+        if held.iter().filter_map(moment).any(|m| m.contains(':')) { ValueKind::Instant } else { ValueKind::Date }
+    } else if matches!(op, "more_than" | "less_than" | "between") || (equal && held.iter().all(Value::is_number) && asked.iter().all(|v| numeric(v).is_some())) {
+        ValueKind::Number
+    } else {
+        ValueKind::Text
+    };
+    let read = |v: &Value| match kind {
+        ValueKind::Number => numeric(v),
+        ValueKind::Date | ValueKind::Instant => moment(v),
+        _ => Some(js_text(v)),
+    };
+    let one = |v: &Value| if COUNTS_DAYS.contains(&op) || kind == ValueKind::Number { v.clone() } else { read(v).map_or(Value::Null, Value::String) };
+    let want = money.as_ref().map(|v| v.as_array().map_or_else(|| one(v), |items| Value::Array(items.iter().map(one).collect())));
+    let condition = Cond { field: "", op: if op == "is_not" { "is" } else { op }, value: want.as_ref(), key: 0 };
+    let column = format!("t.v::{}", kind.cast());
+    let matched = match kind {
+        ValueKind::Instant => compare_days(sql, &column, &condition, path)?,
+        ValueKind::Date => compare_dates(sql, &column, &condition, path)?,
+        _ => compare(sql, &column, kind, &condition, path)?,
+    };
+    Ok((matched, held.iter().filter_map(read).collect()))
+}
+
+pub async fn value_holds(db: &Db, place: &Place, value: Option<&Value>, field: &str, op: &str, want: Option<&Value>) -> Result<bool, Error> {
+    let op = match op {
+        "is" if is_blank(want) => "empty",
+        "is_not" if is_blank(want) => "not_empty",
+        op => op,
+    };
+    if !matches!(op, "empty" | "not_empty" | "overdue") && lacks_value(op, want) {
+        return Err(invalid("condition.value", needs_value(op, field)).into());
+    }
+    let mut sql = Sql::new(vec![text(&place.sub_account_id), text(&place.account_id), Param::Null]);
+    let (matched, held) = value_match(&mut sql, &held_in(value), op, want)?;
+    sql.params[2] = Param::array(&held);
+    let exists = |m: &str| format!("EXISTS (SELECT 1 FROM unnest($3::text[]) t(v) WHERE {m})");
+    let holds = existence(&Cond { field: "", op, value: None, key: 0 }, &exists, &matched);
+    let row = one(db, &format!("SELECT {holds} AS holds FROM (SELECT $1::uuid, $2::uuid) place"), &sql.params).await?;
+    Ok(row.and_then(|r| r.bool("holds")) == Some(true))
 }
 
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
@@ -1124,6 +1425,9 @@ fn index_kind(index_type: &str) -> ValueKind {
 }
 
 fn compile_condition(env: &FilterEnv, sql: &mut Sql, condition: &Cond<'_>, path: &str, broken: &mut Vec<String>, plans: Option<&LinkedPlans<'_>>) -> Result<String, ToolError> {
+    if let Some(found) = found_anywhere(env, condition) {
+        return compile_search(env, sql, found, path);
+    }
     if let Some(defined) = defined_field(env, condition.field) {
         return compile_defined(env, sql, defined, condition, path, broken);
     }
@@ -1147,6 +1451,8 @@ fn compile_condition(env: &FilterEnv, sql: &mut Sql, condition: &Cond<'_>, path:
                 _ => compare(sql, &owner, ValueKind::Uuid, condition, path),
             }
         }
+        FieldRef::Fact(fact) => fact_condition(env, sql, &fact, condition, path),
+        FieldRef::Itself => itself(sql, condition, path),
         FieldRef::Followers => {
             let exists = |m: &str| format!("EXISTS (SELECT 1 FROM record_followers f WHERE {} AND f.record_id = r.id AND {m})", tenant("f"));
             let matched = compare(sql, "f.user_id", ValueKind::Uuid, &positive, path)?;
@@ -1159,13 +1465,25 @@ fn compile_condition(env: &FilterEnv, sql: &mut Sql, condition: &Cond<'_>, path:
          WHERE rt.sub_account_id = $1 AND rt.account_id = $2 AND t.deleted_at IS NULL AND {m}"
                 )
             };
-            let matched = if op == "empty" || op == "not_empty" { "true".to_owned() } else { compare(sql, "t.name", ValueKind::Text, &positive, path)? };
+            let matched = match op {
+                "empty" | "not_empty" => "true".to_owned(),
+                "is" | "is_not" => {
+                    let named = compare(sql, "t.name", ValueKind::Text, &positive, path)?;
+                    let asked = match positive.value {
+                        Some(Value::Array(items)) => items.clone(),
+                        other => other.cloned().into_iter().collect(),
+                    };
+                    let asked = sql.p(Value::Array(asked.iter().map(|v| Value::String(js_text(v))).collect()));
+                    format!("({named} OR t.id = ANY (ARRAY(SELECT public.tag_called($1, $2, n) FROM unnest({asked}::text[]) n)))")
+                }
+                _ => compare(sql, "t.name", ValueKind::Text, &positive, path)?,
+            };
             Ok(if op == "is_not" || op == "empty" { format!("NOT (r.id IN ({}))", tagged(&matched)) } else { format!("r.id = ANY (ARRAY({}))", tagged(&matched)) })
         }
         FieldRef::Created => match op {
             "empty" => Ok("false".to_owned()),
             "not_empty" => Ok("true".to_owned()),
-            _ => compare(sql, "r.created_at", ValueKind::Date, condition, path),
+            _ => compare_days(sql, "r.created_at", condition, path),
         },
         FieldRef::Typed { column: typed, list } => {
             let Some(table) = env.table.clone() else {
@@ -1182,6 +1500,9 @@ fn compile_condition(env: &FilterEnv, sql: &mut Sql, condition: &Cond<'_>, path:
                         return Ok(format!("r.id = ANY ({ids})"));
                     }
                 }
+            }
+            if let Some(fact) = own(&env.spec.facts, condition.field) {
+                return fact_condition(env, sql, fact, condition, path);
             }
             if let Some(beside) = own(&env.spec.beside, condition.field) {
                 if let Some(found) = beside_condition(sql, beside, condition, path)? {
@@ -1230,7 +1551,17 @@ fn compile_condition(env: &FilterEnv, sql: &mut Sql, condition: &Cond<'_>, path:
                     Some(value) => positive.with_value(value.as_ref()),
                     None => positive,
                 };
-                let matched = compare(sql, &column, kind, &asked, path)?;
+                let instant = kind == ValueKind::Date && !has(&spec.date_columns, condition.field);
+                let mut matched = if instant {
+                    compare_days(sql, &column, &asked, path)?
+                } else if kind == ValueKind::Date {
+                    compare_dates(sql, &column, &asked, path)?
+                } else {
+                    compare(sql, &column, kind, &asked, path)?
+                };
+                if let Some(open) = spec.open.as_ref().filter(|_| op == "overdue") {
+                    matched = format!("({matched} AND {open})");
+                }
                 return Ok(if op == "is_not" { format!("NOT {}", exists(&matched)) } else { exists(&matched) });
             }
             let uuid_value = match positive.value {
@@ -1297,8 +1628,17 @@ fn compile_condition(env: &FilterEnv, sql: &mut Sql, condition: &Cond<'_>, path:
                  AND i.field_id = {field}::uuid AND i.record_id = r.id AND {m})"
                 )
             };
+            let asked = positive.value.map(|value| def.asked_value(value));
+            let positive = positive.with_value(asked.as_ref());
             let matched = if index_type == "text" && op != "empty" && op != "not_empty" {
                 custom_text_match(sql, &positive, path)?
+            } else if def.type_ == "datetime" && op != "empty" && op != "not_empty" {
+                format!(
+                    "EXISTS (SELECT 1 FROM record_state s WHERE s.sub_account_id = i.sub_account_id AND s.account_id = i.account_id AND s.record_id = i.record_id AND {})",
+                    compare_days(sql, "(s.fields ->> i.field_id::text)::timestamptz", &positive, path)?
+                )
+            } else if index_type == "date" && op != "empty" && op != "not_empty" {
+                compare_dates(sql, &column, &positive, path)?
             } else {
                 compare(sql, &column, index_kind(index_type), &positive, path)?
             };
@@ -1345,7 +1685,14 @@ fn linked_inner(sql: &mut Sql, condition: &Cond<'_>, target: &LinkedTarget, fiel
             env.table.clone().unwrap_or_default()
         ));
     }
+    if field.is_empty() {
+        return itself(sql, &condition.with_op(op), path);
+    }
     compile_condition(&target.env, sql, &condition.with_field(field).with_op(op), path, broken, None)
+}
+
+fn itself(sql: &mut Sql, condition: &Cond<'_>, path: &str) -> Result<String, ToolError> {
+    if condition.op == "not_empty" { Ok("true".to_owned()) } else { compare(sql, "r.id", ValueKind::Uuid, condition, path) }
 }
 
 fn linked_name_expression(env: &FilterEnv) -> Option<String> {
@@ -1968,6 +2315,7 @@ fn compile_filter(env: &FilterEnv, sql: &mut Sql, filter: &Value, path: &str, br
 #[derive(Clone, Default)]
 pub struct QueryOptions<'a> {
     pub filter: Option<&'a Value>,
+    pub dated_by: Option<DatedBy>,
     pub ids: Option<Vec<String>>,
     pub exclude: Vec<String>,
     pub sort: Vec<Sort>,
@@ -2047,6 +2395,36 @@ pub async fn live_kinds(db: &Db, place: &Place) -> Result<IndexMap<String, i64>,
     Ok(found.iter().map(|r| (r.string("kind"), count_of(&r.value("n")))).collect())
 }
 
+#[derive(Clone, Debug)]
+pub struct DatedBy {
+    pub field: String,
+    pub zone: String,
+}
+
+fn own_date(env: &FilterEnv, sql: &mut Sql, dated: &DatedBy) -> Result<Option<(String, String)>, ToolError> {
+    let def = match (resolve_field(env, &dated.field, "dateBy")?, &env.table) {
+        (FieldRef::Custom(def), _) => def,
+        (FieldRef::Typed { column, .. }, Some(table)) if has(&env.spec.date_columns, &dated.field) => {
+            let at = format!("({}::timestamp AT TIME ZONE {})", typed_column(&column), sql.p(dated.zone.clone()));
+            return Ok(Some((at, format!("FROM {table} tt WHERE tt.sub_account_id = r.sub_account_id AND tt.account_id = r.account_id AND tt.id = r.id"))));
+        }
+        _ => return Ok(None),
+    };
+    if index_type_of(&def.type_) != "date" {
+        return Ok(None);
+    }
+    let at = if def.type_ == "datetime" {
+        "(SELECT (s.fields ->> i.field_id::text)::timestamptz FROM record_state s WHERE s.sub_account_id = i.sub_account_id AND s.account_id = i.account_id AND s.record_id = i.record_id)".to_owned()
+    } else {
+        format!("(i.value_date::timestamp AT TIME ZONE {})", sql.p(dated.zone.clone()))
+    };
+    let row = format!(
+        "FROM custom_field_index i WHERE i.sub_account_id = r.sub_account_id AND i.account_id = r.account_id AND i.field_id = {}::uuid AND i.record_id = r.id",
+        sql.p(def.id.clone())
+    );
+    Ok(Some((at, row)))
+}
+
 const AT: &str = "to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
 
 fn same_where(a: &Where, b: Option<&Where>) -> bool {
@@ -2074,11 +2452,22 @@ fn match_conditions(
     if !options.exclude.is_empty() {
         conditions.push(format!("NOT (r.id = ANY ({}::uuid[]))", sql.p(json!(options.exclude))));
     }
+    let own = options.dated_by.as_ref().map(|dated| own_date(env, sql, dated)).transpose()?;
+    let at = match &own {
+        Some(Some((at, _))) => at,
+        _ => "r.created_at",
+    };
+    let mut span = Vec::new();
     if let Some(from) = &options.created_from {
-        conditions.push(format!("r.created_at >= {}::timestamptz", sql.p(from.clone())));
+        span.push(format!("{at} >= {}::timestamptz", sql.p(from.clone())));
     }
     if let Some(to) = &options.created_to {
-        conditions.push(format!("r.created_at < {}::timestamptz", sql.p(to.clone())));
+        span.push(format!("{at} < {}::timestamptz", sql.p(to.clone())));
+    }
+    match &own {
+        None => conditions.extend(span),
+        Some(Some((_, row))) => conditions.push(format!("EXISTS (SELECT 1 {row}{})", span.iter().map(|c| format!(" AND {c}")).collect::<String>())),
+        Some(None) => broken.extend(options.dated_by.iter().map(|dated| dated.field.clone())),
     }
     if let Some(as_of) = as_of {
         conditions.push(format!("r.created_at <= {}::timestamptz", sql.p(as_of.to_owned())));
@@ -2140,7 +2529,6 @@ pub async fn export_selection(db: &Db, env: &FilterEnv, selection: Selection<'_>
         Selection::Ids(ids) => QueryOptions { ids: Some(ids), path: Some("selection.filter".to_owned()), ..QueryOptions::default() },
         Selection::Filter(filter) => QueryOptions { filter: Some(filter), path: Some("selection.filter".to_owned()), ..QueryOptions::default() },
     };
-    db.execute("SET LOCAL jit = off", &[]).await?;
     let map = plan_root(db, env, options.filter, "selection.filter", true).await?;
     let mut sql = Sql::new(vec![text(&env.place.sub_account_id), text(&env.place.account_id), text(&env.kind)]);
     let mut broken = Vec::new();
@@ -2234,7 +2622,7 @@ pub async fn query_records(db: &Db, env: &FilterEnv, visibility: &RecordVisibili
     let clock = rows(
         db,
         &format!(
-            "SELECT set_config('jit', 'off', true), to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS at, {} AS n",
+            "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS at, {} AS n",
             if measure { format!("({LIVE_TOTAL})") } else { "NULL".to_owned() }
         ),
         &if measure { vec![text(&env.place.sub_account_id), text(&env.place.account_id), text(&env.kind)] } else { Vec::new() },
@@ -2642,7 +3030,6 @@ pub async fn defined_matches(db: &Db, env: &FilterEnv, visibility: &RecordVisibi
     if visibility.only_assigned && visibility.viewer_id.is_none() {
         return Ok(out);
     }
-    db.execute("SET LOCAL jit = off", &[]).await?;
     let mut sql = Sql::new(vec![text(&env.place.sub_account_id), text(&env.place.account_id), text(&env.kind)]);
     let mut broken = Vec::new();
     let query = QueryOptions { ids: Some(ids.to_vec()), trash, ..QueryOptions::default() };
@@ -2670,6 +3057,7 @@ pub async fn defined_matches(db: &Db, env: &FilterEnv, visibility: &RecordVisibi
 #[derive(Clone, Default)]
 pub struct AggregateOptions<'a> {
     pub filter: Option<&'a Value>,
+    pub dated_by: Option<DatedBy>,
     pub ids: Option<Vec<String>>,
     pub exclude: Vec<String>,
     pub trash: bool,
@@ -2728,12 +3116,12 @@ pub async fn aggregate_across(db: &Db, env: &FilterEnv, seen: &IndexMap<String, 
             )));
         }
     }
-    let options = AggregateOptions { filter: None, ids: None, exclude: Vec::new(), where_: None, owned: None, ..options.clone() };
+    let options = AggregateOptions { filter: None, ids: None, exclude: Vec::new(), owned: None, ..options.clone() };
     Ok(aggregate(db, env, &sees_all(), &options, Some(seen.keys().cloned().collect())).await?.0)
 }
 
 fn sees_all() -> RecordVisibility {
-    RecordVisibility { viewer_id: None, only_assigned: false, hidden_fields: Vec::new(), modules_off: None, record_ids: None, sub_accounts: None }
+    RecordVisibility { viewer_id: None, only_assigned: false, hidden_fields: Vec::new(), modules_off: None, record_ids: None, sub_accounts: None, published: None }
 }
 
 fn aggregated_field(env: &FilterEnv, field: &str, at: &str) -> Result<FieldRef, ToolError> {
@@ -2743,6 +3131,10 @@ fn aggregated_field(env: &FilterEnv, field: &str, at: &str) -> Result<FieldRef, 
         }
     }
     resolve_field(env, field, at)
+}
+
+pub fn field_is_gone(env: &FilterEnv, field: &str) -> bool {
+    aggregated_field(env, field, "field").is_ok_and(|r| is_broken(&r))
 }
 
 pub fn is_figure(spec: Option<&KindSpec>, field: &str) -> bool {
@@ -2806,6 +3198,7 @@ async fn aggregate(db: &Db, env: &FilterEnv, visibility: &RecordVisibility, opti
         path: Some(path.clone()),
         created_from: options.created_from.clone(),
         created_to: options.created_to.clone(),
+        dated_by: options.dated_by.clone(),
         where_: options.where_.clone(),
         owned: options.owned.clone(),
         ..QueryOptions::default()
@@ -2851,7 +3244,7 @@ async fn aggregate(db: &Db, env: &FilterEnv, visibility: &RecordVisibility, opti
         let r = aggregated_field(env, field, &at)?;
         numbers.push(matches!(&r, FieldRef::Custom(def) if index_type_of(&def.type_) == "number"));
         match r {
-            FieldRef::Broken => keys.push("NULL::text".to_owned()),
+            FieldRef::Broken | FieldRef::Itself | FieldRef::Fact(_) => keys.push("NULL::text".to_owned()),
             FieldRef::Owner => {
                 joins
                     .entry("gs".to_owned())
@@ -2920,7 +3313,11 @@ async fn aggregate(db: &Db, env: &FilterEnv, visibility: &RecordVisibility, opti
     }
     let day = match &options.day_in {
         None => "NULL::text".to_owned(),
-        Some(zone) => format!("(r.created_at AT TIME ZONE {})::date::text", sql.p(zone.clone())),
+        Some(zone) => {
+            let own = options.dated_by.as_ref().map(|dated| own_date(env, &mut sql, dated)).transpose()?.flatten();
+            let zone = sql.p(zone.clone());
+            own.map_or_else(|| format!("(r.created_at AT TIME ZONE {zone})::date::text"), |(at, row)| format!("(SELECT ({at} AT TIME ZONE {zone})::date::text {row} LIMIT 1)"))
+        }
     };
     let mut columns = vec![day];
     columns.extend(keys.iter().cloned());
@@ -3045,6 +3442,13 @@ pub async fn linked_columns(db: &Db, env: &FilterEnv, ids: &[String], columns: &
     let mut links: HashMap<usize, Pairs> = HashMap::new();
     let unique: IndexSet<&String> = columns.iter().collect();
     for column in unique {
+        if let (Some(_), Some(moment), Some(table)) = (own(&env.spec.facts, column), own(&env.spec.columns, column), &env.table) {
+            let sql = format!("SELECT tt.id, {moment} AS value FROM {table} tt WHERE tt.sub_account_id = $1 AND tt.account_id = $2 AND tt.id = ANY ($3::uuid[])");
+            for row in rows(db, &sql, &[text(&env.place.sub_account_id), text(&env.place.account_id), Param::array(ids)]).await? {
+                out.entry(row.string("id")).or_default().insert(column.clone(), row.value("value"));
+            }
+            continue;
+        }
         let FieldRef::Linked { target, field, inner } = resolve_field(env, column, "columns")? else { continue };
         let key = Arc::as_ptr(&target) as usize;
         if !links.contains_key(&key) {
@@ -3155,7 +3559,7 @@ pub async fn record_values(db: &Db, env: &FilterEnv, ids: &[String], field: &str
     let r = resolve_field(env, field, path)?;
     let listed = matches!(r, FieldRef::Tags | FieldRef::Followers);
     let mut out: IndexMap<String, Value> = ids.iter().map(|id| (id.clone(), if listed { Value::Array(Vec::new()) } else { Value::Null })).collect();
-    if ids.is_empty() || matches!(r, FieldRef::Broken) {
+    if ids.is_empty() || matches!(r, FieldRef::Broken | FieldRef::Itself | FieldRef::Fact(_)) {
         return Ok(out);
     }
     let base = vec![text(&env.place.sub_account_id), text(&env.place.account_id), Param::array(ids)];
@@ -3226,7 +3630,7 @@ pub async fn record_values(db: &Db, env: &FilterEnv, ids: &[String], field: &str
                 out.insert(id.clone(), linked.get(id).and_then(|m| m.get(field)).cloned().unwrap_or(Value::Array(Vec::new())));
             }
         }
-        FieldRef::Broken => {}
+        FieldRef::Broken | FieldRef::Itself | FieldRef::Fact(_) => {}
     }
     Ok(out)
 }

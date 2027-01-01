@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { FileText, Globe, ListChecks, Plus, RefreshCw, Trash2, Users, type LucideIcon } from 'lucide-react';
+import { FileText, Globe, ListChecks, Plus, Trash2, Users, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -11,6 +11,7 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { CountryPicker, useCountryName } from '../../shared/country-picker.tsx';
+import { AgreedBox, asksAgreed, SendAgain } from './audience-send.tsx';
 import { AdIf, type AdAccountRow } from './common.tsx';
 import { PartCard, SETTINGS_READS, TableBox } from './settings-common.tsx';
 
@@ -100,15 +101,7 @@ export function AudiencesPart({ label, accounts }: { label: string; accounts: re
                   <TableCell className="text-end whitespace-nowrap">
                     {a.smartListId ? (
                       <AdIf tool="ad-audiences.sync">
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label={t('ads.settings.audiences.sendAgain')}
-                        onClick={() => void act({ tool: 'ad-audiences.sync', input: { id: a.id }, done: () => t('ads.settings.audiences.sentAgain', { name: a.name }), refresh: [...SETTINGS_READS], undoable: false })}
-                        data-testid={`ads-settings-audience-sync-${a.name}`}
-                      >
-                        <Icon icon={RefreshCw} size="sm" />
-                      </Button>
+                        <SendAgain audience={a} network={accounts.find((x) => x.id === a.adAccountId)?.network} refresh={[...SETTINGS_READS]} testId={`ads-settings-audience-sync-${a.name}`} />
                       </AdIf>
                     ) : null}
                     <AdIf tool="ad-audiences.delete">
@@ -161,6 +154,7 @@ function CreateAudience({ accounts, lists, onClose }: { accounts: readonly AdAcc
   const [pageRef, setPageRef] = useState(account?.defaultPageRef ?? account?.pages[0]?.ref ?? '');
   const [smartListId, setSmartListId] = useState('');
   const [lookalike, setLookalike] = useState(false);
+  const [agreed, setAgreed] = useState(false);
   const [country, setCountry] = useState('US');
   const [percent, setPercent] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -185,7 +179,7 @@ function CreateAudience({ accounts, lists, onClose }: { accounts: readonly AdAcc
     const done = () => t('ads.settings.audiences.made', { name: name.trim() });
     const out =
       source === 'smart-list'
-        ? await act({ tool: 'ad-audiences.create', input: { adAccountId: account.id, name: name.trim(), smartListId, ...(lookalike ? { lookalike: { country, percent } } : {}) }, done, refresh: [...SETTINGS_READS], onError })
+        ? await act({ tool: 'ad-audiences.create', input: { adAccountId: account.id, name: name.trim(), smartListId, ...(lookalike ? { lookalike: { country, percent } } : {}), ...(asksAgreed(account.network) ? { adsConsent: agreed } : {}) }, done, refresh: [...SETTINGS_READS], onError })
         : await act({ tool: 'ad-audiences.activity.create', input: { adAccountId: account.id, name: name.trim(), source: { kind: source, ref: source === 'page' ? pageRef : ref, days } }, done, refresh: [...SETTINGS_READS], onError, undoable: false });
     setBusy(false);
     if (out) onClose();
@@ -322,7 +316,13 @@ function CreateAudience({ accounts, lists, onClose }: { accounts: readonly AdAcc
             {source === 'smart-list' ? (
               <>
                 <FieldRow label={t('ads.settings.audiences.smartList')} htmlFor="ads-audience-list">
-                  <Select value={smartListId} onValueChange={setSmartListId}>
+                  <Select
+                    value={smartListId}
+                    onValueChange={(v) => {
+                      setSmartListId(v);
+                      setAgreed(false);
+                    }}
+                  >
                     <SelectTrigger id="ads-audience-list" data-testid="ads-audience-list">
                       <SelectValue placeholder={lists.length === 0 ? t('ads.settings.audiences.noLists') : t('ads.settings.audiences.pickList')} />
                     </SelectTrigger>
@@ -349,6 +349,7 @@ function CreateAudience({ accounts, lists, onClose }: { accounts: readonly AdAcc
                     </FieldRow>
                   </div>
                 ) : null}
+                {asksAgreed(account?.network) ? <AgreedBox agreed={agreed} onChange={setAgreed} /> : null}
                 <p className="text-small text-text-muted">{t('marketing.audiences.privacy')}</p>
               </>
             ) : (

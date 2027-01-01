@@ -10,6 +10,7 @@ import { useApp } from '../app-context.tsx';
 import { deferred } from '../routes/deferred.ts';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { kindWord } from '../records/kinds.ts';
+import { BulkButton } from '../records/list/bulk-bar.tsx';
 import type { BulkContext } from '../records/list/record-list.tsx';
 import type { RecordKindConfig } from '../records/types.ts';
 import { AddRecordDialog } from './add-record.tsx';
@@ -42,24 +43,29 @@ export interface ListActionsProps {
   subAccountId: string;
   importConfig?: ImportConfig;
   duplicatesPath?: 'contacts/duplicates' | 'companies/duplicates';
-  trash?: boolean;
+  object?: string;
   allCustom?: boolean;
 }
 
-export function ListActions({ kind, subAccountId, importConfig, duplicatesPath, trash, allCustom }: ListActionsProps) {
+export function ListActions({ kind, subAccountId, importConfig, duplicatesPath, object, allCustom }: ListActionsProps) {
   const { t } = useApp();
   const navigate = useNavigate();
   const { may, probe } = useMay([
     ...(kind.tools.create ? [kind.tools.create] : []),
     ...(importConfig ? [importConfig.tools.start] : []),
     ...(kind.tools.duplicates ? [kind.tools.duplicates.list] : []),
-    ...(trash ? ['contacts.restore', 'contacts.settings.update'] : []),
+    ...(kind.tools.restore ? [kind.tools.restore] : []),
+    ...(kind.kind === 'contact' ? ['contacts.settings.update'] : []),
   ], { failedIsNone: true });
   const canCreate = kind.tools.create && mayShow(may, kind.tools.create);
   const canImport = importConfig && mayShow(may, importConfig.tools.start);
   const duplicates = duplicatesPath && kind.tools.duplicates && mayShow(may, kind.tools.duplicates.list);
-  const canRestore = trash && mayShow(may, 'contacts.restore');
-  const canConfigure = trash && mayShow(may, 'contacts.settings.update');
+  const canRestore = kind.tools.restore && mayShow(may, kind.tools.restore);
+  const canConfigure = kind.kind === 'contact' && mayShow(may, 'contacts.settings.update');
+  const openTrash = () =>
+    void (object === undefined
+      ? navigate({ to: kind.kind === 'company' ? '/s/$subAccountId/companies/trash' : '/s/$subAccountId/contacts/trash', params: { subAccountId } })
+      : navigate({ to: '/s/$subAccountId/objects/trash', params: { subAccountId }, search: { object } }));
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState<boolean | null>(null);
   return (
@@ -86,7 +92,7 @@ export function ListActions({ kind, subAccountId, importConfig, duplicatesPath, 
               </MenuItem>
             ) : null}
             {canRestore ? (
-              <MenuItem onSelect={() => void navigate({ to: '/s/$subAccountId/contacts/trash', params: { subAccountId } })} data-testid="open-trash">
+              <MenuItem onSelect={openTrash} data-testid="open-trash">
                 <Icon icon={Trash2} size="sm" />
                 {t('crm.trash.open')}
               </MenuItem>
@@ -131,16 +137,10 @@ export function ListBulkActions({ kind, subAccountId, bulk, lead, allowed }: { k
       {kind.tools.export && mayShow(may, kind.tools.export.start) ? <ExportButton kind={kind} bulk={bulk} lead={lead} allowed={allowed} /> : null}
       {kind.kind === 'contact' && mayShow(may, 'opportunities.create') ? <AddToPipelineButton bulk={bulk} subAccountId={subAccountId} /> : null}
       {canMerge && bulk.ids.length === 2 && a && b ? (
-        <Button variant="ghost" size="sm" onClick={() => setMerging([a, b])} data-testid="bulk-merge">
-          <Icon icon={GitMerge} size="sm" />
-          {t('crm.merge.button')}
-        </Button>
+        <BulkButton id="bulk-merge" icon={GitMerge} label={t('crm.merge.button')} onSelect={() => setMerging([a, b])} />
       ) : null}
       {canMergeMany && bulk.ids.length > 2 && bulk.ids.length === bulk.count && bulk.ids.length <= MERGE_MANY_MOST ? (
-        <Button variant="ghost" size="sm" onClick={() => setMergingMany([...bulk.ids])} data-testid="bulk-merge-many">
-          <Icon icon={GitMerge} size="sm" />
-          {t('crm.merge.button')}
-        </Button>
+        <BulkButton id="bulk-merge-many" icon={GitMerge} label={t('crm.merge.button')} onSelect={() => setMergingMany([...bulk.ids])} />
       ) : null}
       <MergeDialog
         kind={kind}

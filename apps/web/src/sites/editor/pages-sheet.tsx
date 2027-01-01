@@ -20,7 +20,6 @@ export function PagesSheet({ open, onOpenChange, project, pageId, onOpen, onChan
   const { cache } = useApi();
   const [ready, setReady] = useState(false);
   const { refresh, refreshing, error } = read;
-  // Only flush when opening. A page change replaces the editor session while the drawer stays open.
   const flush = useEffectEvent(saveFirst);
   useEffect(() => {
     if (!open) return;
@@ -116,7 +115,6 @@ export function PagesSheet({ open, onOpenChange, project, pageId, onOpen, onChan
   );
 }
 
-// Advance the version only if no one else edited these settings.
 function EditorPageSettings({ project, shown, onChanged }: { project: Project; shown: SitePage; onChanged: () => void }) {
   const [base, setBase] = useState(project);
   const page = base.pages.find((p) => p.id === shown.id);

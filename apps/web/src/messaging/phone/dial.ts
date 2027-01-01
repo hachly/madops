@@ -7,6 +7,7 @@ import { useApi, type ReadCache } from '../../api/api-context.tsx';
 
 export interface DialAsk {
   contactId?: string;
+  fromChatId?: string;
   number?: string;
   at: number;
 }
@@ -30,7 +31,7 @@ export function onDial(cache: ReadCache, listener: DialListener): () => void {
   };
 }
 
-export function useDial(): (ask: { contactId?: string; number?: string }) => void {
+export function useDial(): (ask: Omit<DialAsk, 'at'>) => void {
   const api = useApi();
   return useCallback(
     (ask) => {

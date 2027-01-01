@@ -4,9 +4,9 @@
 
 use std::sync::LazyLock;
 
-use madops_base::record::merge_spot_at;
+use madops_base::record::{contact_name_field, merge_spot_at};
 use madops_base::seams::pages::Fill;
-use madops_base::shared::{LINK_SCHEMES, MarkPart, MarkRun, MergeGrammar, WEB_SCHEMES, escape_html as esc, js, mark_link, mark_parts, replace_merge_fields, safe_url};
+use madops_base::shared::{LINK_SCHEMES, MarkPart, MarkRun, MergeGrammar, WEB_SCHEMES, escape_html as esc, js, mark_link, mark_parts, replace_merge_fields, safe_url, without_merge_fields};
 use regex::{Captures, Regex};
 
 use crate::fill::spot;
@@ -31,7 +31,8 @@ struct Protected {
 impl Protected {
     fn new(written: &str, fill: &dyn Fill) -> Self {
         let mut values = Vec::new();
-        let source = written.replace(SIGNS, "");
+        let blank = |field: &str| fill.value(field, &spot(&Default::default())).is_none_or(|s| js::trim(&s).is_empty());
+        let source = without_merge_fields(&written.replace(SIGNS, ""), |found| found.fallback.is_none() && contact_name_field(&found.field) && blank(&found.field), MergeGrammar::default());
         let text = replace_merge_fields(
             &source,
             |part| {

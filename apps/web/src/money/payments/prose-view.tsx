@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { figuresKept } from '@mados/shared/text-direction';
 import { cn } from '@mados/ui';
 import { Fragment, type ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
@@ -13,13 +14,14 @@ export const DOCUMENT_TEXT =
   'text-body text-text [&_h1]:mb-3 [&_h1]:text-title-lg [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-title-md [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:text-title-sm [&_p]:my-2 [&_li]:ms-5 [&_ol]:list-decimal [&_ul]:list-disc [&_blockquote]:border-s-2 [&_blockquote]:border-border-strong [&_blockquote]:ps-3 [&_blockquote]:text-text-secondary [&_a]:text-text-accent [&_a]:underline [&_hr]:my-4 [&_hr]:border-border';
 
 function Inline({ nodes, field }: { nodes: readonly ProseNode[] | undefined; field: (f: Fillable) => ReactNode }) {
+  const { dir } = useApp();
   return (
     <>
       {(nodes ?? []).map((n, i) => {
         if (n.type === 'hardBreak') return <br key={i} />;
         if (n.type === 'fillable') return <Fragment key={i}>{field(fillableOf(n.attrs ?? {}))}</Fragment>;
         if (n.type !== 'text' || typeof n.text !== 'string') return null;
-        let out: ReactNode = n.text;
+        let out: ReactNode = figuresKept(n.text, dir === 'rtl');
         for (const m of n.marks ?? []) {
           if (m.type === 'bold') out = <strong>{out}</strong>;
           else if (m.type === 'italic') out = <em>{out}</em>;
@@ -123,10 +125,10 @@ function Blocks({ nodes, field, lines, totals }: { nodes: readonly ProseNode[] |
   );
 }
 
-export function ProseView({ doc, field, lines, totals, className }: { doc: unknown; field: (f: Fillable) => ReactNode; lines: ReactNode; totals: ReactNode; className?: string }) {
+export function ProseView({ doc, field, lines, totals }: { doc: unknown; field: (f: Fillable) => ReactNode; lines: ReactNode; totals: ReactNode }) {
   const content = typeof doc === 'object' && doc !== null && Array.isArray((doc as ProseNode).content) ? (doc as ProseNode).content : [];
   return (
-    <div className={cn(DOCUMENT_TEXT, className)} data-testid="document-content">
+    <div className={DOCUMENT_TEXT} data-testid="document-content">
       <Blocks nodes={content} field={field} lines={lines} totals={totals} />
     </div>
   );

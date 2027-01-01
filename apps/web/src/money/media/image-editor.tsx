@@ -31,7 +31,7 @@ interface Edits {
   textColor: string;
 }
 
-// eslint-disable-next-line design/no-raw-styles -- a default for the image, not a UI colour
+// eslint-disable-next-line design/no-raw-styles
 const START: Edits = { crop: null, rotate: 0, flipH: false, flipV: false, brightness: 0, contrast: 0, saturation: 0, width: null, height: null, text: '', textX: 20, textY: 20, textSize: 32, textColor: '#ffffff' };
 
 function pixelCrop(crop: PercentCrop | null, w: number, h: number) {

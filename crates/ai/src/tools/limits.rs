@@ -143,7 +143,7 @@ fn live_ai_agents_limits_get_tool() -> Tool {
     Tool {
         name: "live-ai-agents.limits.get",
         title: "Read an AI agent's daily cap",
-        description: "An AI agent's effective daily spending cap, what it spent today at the price the Sub-account pays, and when the day resets. The default is 25 in the Sub-account's currency or the local equivalent of 25 USD rounded up, whichever is higher. Without a local rate the default is 25 USD. If spend cannot be converted, it is unavailable and a capped agent waits for a rate. An Admin can change or remove it.",
+        description: "An AI agent's daily spending cap, what it spent today at the price the Sub-account pays, and when the day resets. An agent has no cap (null) until an Admin sets one. If spend cannot be converted, it is unavailable and an agent with a cap waits for a rate.",
         input: live_ai_agents_limits_get_input(),
         output: live_ai_agents_limits_get_output(),
         scope: ToolScope::SubAccount,

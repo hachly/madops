@@ -87,7 +87,7 @@ fn ad_networks(bridge: Arc<dyn HarnessBridge>, live: &Live, options: &Value) -> 
     let meta = &options["metaAds"];
     if let (Some(id), Some(secret)) = (meta["appId"].as_str(), meta["appSecret"].as_str()) {
         let credentials = AppCredentials { client_id: id.into(), client_secret: secret.into(), comments: false };
-        let app = MetaAdsApp { credentials, shared_messaging_app: false, config_id: None, create_paused: false };
+        let app = MetaAdsApp { credentials, shared_messaging_app: false, config_id: meta["configId"].as_str().map(str::to_owned), create_paused: false };
         let http = BridgedHttp { bridge: bridge.clone(), which: "meta-http" };
         ads.push(live.meta_ads_over(app, Arc::new(http))?);
     }
@@ -146,10 +146,15 @@ pub async fn configure(platform: madops_base::Platform) -> Result<(), Error> {
     crate::marketing::ads::google_lead_webhook::put_hook_base(&platform.seams, &settings.hook_base);
     let live = crate::live_networks(&platform);
     live.configure(serde_json::from_value(options.clone())?)?;
+    let social = BridgedNets::new(bridge.clone(), "social");
+    let relayed = options["relaySocial"] == true;
+    if relayed {
+        live.through_relay(social.offered().await?)?;
+    }
     let review_sites = BridgedNets::new(bridge.clone(), "reviewSites");
     let networks = Networks {
         review_sites: if google_reviews { Arc::new(JoinedNets(vec![review_sites, live.review_sites()])) } else { review_sites },
-        social: Arc::new(JoinedNets(vec![BridgedNets::new(bridge.clone(), "social"), live.social_list()])),
+        social: if relayed { live.social_list() } else { Arc::new(JoinedNets(vec![social, live.social_list()])) },
         social_availability: Some(Arc::new(HarnessAvailability { bridge: bridge.clone(), live: live.clone() })),
         feeds: crate::feeds::web_feeds(platform.seams.clone()),
         listings: BridgedNets::new(bridge.clone(), "listings"),

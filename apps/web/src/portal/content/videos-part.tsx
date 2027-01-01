@@ -11,7 +11,7 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { errorOf, fileToBase64, ReadState, useAct } from '../../money/common.tsx';
 import type { Video } from '../types.ts';
-import { VideoPreview } from '../video-player.tsx';
+import { VideoPreview, captionLabel } from '../video-player.tsx';
 
 const READS = ['memberships.videos.list', 'memberships.videos.get'] as const;
 const TONE: Record<Video['status'], 'neutral' | 'warning' | 'success' | 'danger'> = { uploading: 'warning', processing: 'warning', ready: 'success', failed: 'danger' };
@@ -74,7 +74,7 @@ export function VideosPart() {
                     <Mono>{v.durationSeconds === null ? '—' : `${Math.floor(v.durationSeconds / 60)}:${String(Math.round(v.durationSeconds % 60)).padStart(2, '0')}`}</Mono>
                   </TableCell>
                   <TableCell className="text-body text-text-secondary">
-                    {v.captions.length ? v.captions.map((c) => `${c.label}${c.status === 'draft' ? ` (${t('portal.status.draft')})` : ''}`).join(', ') : '—'}
+                    {v.captions.length ? v.captions.map((c) => `${captionLabel(c)}${c.status === 'draft' ? ` (${t('portal.status.draft')})` : ''}`).join(', ') : '—'}
                   </TableCell>
                   <TableCell className="text-end">
                     <Menu>
@@ -156,21 +156,21 @@ function CaptionsDialog({ video, onClose }: { video: Video | null; onClose: () =
   };
   const generate = async () => {
     if (!video) return;
-    const done = await act({ tool: 'memberships.videos.captions.generate', input: { videoId: video.id, language, label }, done: () => t('portal.video.captionsGenerated'), refresh: READS, onError });
+    const done = await act({ tool: 'memberships.videos.captions.generate', input: { videoId: video.id }, done: () => t('portal.video.captionsGenerated'), refresh: READS, onError });
     if (done) onClose();
   };
   return (
     <Dialog open={video !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('portal.video.addCaptions')} closeLabel={t('shell.close')} data-testid="captions-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
-        <FieldRow label={t('portal.video.language')} htmlFor="captions-language">
-          <Input id="captions-language" className="w-24" value={language} onChange={(e) => setLanguage(e.target.value)} />
-        </FieldRow>
-        <FieldRow label={t('portal.video.label')} htmlFor="captions-label">
-          <Input id="captions-label" value={label} onChange={(e) => setLabel(e.target.value)} />
-        </FieldRow>
         <Card title={t('portal.video.fromFile')}>
           <div className="flex flex-col gap-2 p-3">
+            <FieldRow label={t('portal.video.language')} htmlFor="captions-language">
+              <Input id="captions-language" className="w-24" value={language} onChange={(e) => setLanguage(e.target.value)} />
+            </FieldRow>
+            <FieldRow label={t('portal.video.label')} htmlFor="captions-label">
+              <Input id="captions-label" value={label} onChange={(e) => setLabel(e.target.value)} />
+            </FieldRow>
             <FileDrop accept=".vtt,text/vtt" onFiles={(files) => setFile(files[0] ?? null)} text={{ choose: file ? file.name : t('portal.video.chooseVtt'), hint: t('portal.video.vttHint') }} />
             <Button disabled={!file} onClick={() => void uploadVtt()} data-testid="captions-upload">
               {t('portal.video.addFromFile')}
@@ -179,7 +179,7 @@ function CaptionsDialog({ video, onClose }: { video: Video | null; onClose: () =
         </Card>
         <Card title={t('portal.video.withAi')}>
           <div className="flex flex-col gap-2 p-3">
-            <p className="text-body text-text-muted">{t('portal.video.aiCost', { minutes: Math.max(1, Math.round((video?.durationSeconds ?? 60) / 60)) })}</p>
+            <p className="text-body text-text-muted">{t('portal.video.aiCost')}</p>
             <Button onClick={() => void generate()} data-testid="captions-generate">
               {t('portal.video.generate')}
             </Button>

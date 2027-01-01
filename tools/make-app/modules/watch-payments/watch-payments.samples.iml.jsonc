@@ -1,0 +1,19 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000012",
+  "event": "payment.received",
+  "occurredAt": "2027-01-14T09:30:00.000Z",
+  "subAccountId": "01890a5d-ac96-774b-bcce-b30200000011",
+  "version": "2026-11-01",
+  "data": {
+    "id": "01890a5d-ac96-774b-bcce-b3020000000e",
+    "kind": "payment",
+    "contactId": "01890a5d-ac96-774b-bcce-b30200000001",
+    "amount": {
+      "amountMicros": 120000000,
+      "currency": "USD"
+    },
+    "paidAt": "2027-01-14T09:30:00.000Z",
+    "paymentId": "01890a5d-ac96-774b-bcce-b3020000000e",
+    "opportunityId": null
+  }
+}

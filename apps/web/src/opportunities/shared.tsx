@@ -69,7 +69,7 @@ export interface OneOpen {
 }
 
 export async function oneOpenRefusal(api: Api, error: ToolCallError, contactId: string | null, pipelineId: string, except: string | null): Promise<OneOpen | null> {
-  if (error.code !== 'invalid_input' || contactId === null || error.fieldMessage('contactId') === null || !/open Opportunit/i.test(error.message)) return null;
+  if (contactId === null || error.body.reason !== 'one-open-opportunity') return null;
   const filter: Filter = {
     all: [
       { field: 'contactId', op: 'is', value: contactId },

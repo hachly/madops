@@ -201,19 +201,6 @@ function tag(mail: Record<string, unknown>, name: string): string | null {
 const obj = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
-export function sentLookup(system: Pick<Pool, 'query'>): (ref: string) => Promise<LookupResult> {
-  return async (ref) => {
-    if (!UUID.test(ref)) return false;
-    try {
-      const { rows } = await system.query<{ provider_id: string | null }>('SELECT provider_id FROM email_messages WHERE id = $1 LIMIT 1', [ref]);
-      const id = rows[0]?.provider_id ?? null;
-      return id === null ? false : { providerId: id };
-    } catch {
-      return null;
-    }
-  };
-}
-
 export const SES_SEND_TIMEOUT_MS = 15_000;
 
 export const SES_EVENT_WAIT_SECONDS = 10 * 60;

@@ -15,7 +15,7 @@ use madops_base::tool::SensitiveKind;
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::objects::{ObjectKind, Remove, Row, Sends, field, id_of, iso_or_null, js_slice, js_trim, load_row, number, row_of, rows_of, text, to_fixed};
+use crate::objects::{ObjectKind, Remove, Row, Sends, field, id_of, iso_or_null, js_slice, js_trim, load_row, number, rows_of, str_list, text, to_fixed};
 use crate::providers::{Net, NetList, SocialAvailability, networks};
 
 pub fn first_characters(value: &str, limit: usize) -> String {
@@ -60,7 +60,7 @@ pub static GROUP: ObjectKind = ObjectKind::new("social-account-group", "social_a
 fn campaign_going(row: &Row) -> bool {
     field(row, "deleted_at").is_null()
         && if field(row, "type").as_str() == Some("ad") {
-            matches!(field(row, "status").as_str(), Some("published" | "paused"))
+            matches!(field(row, "status").as_str(), Some("published" | "paused" | "failed"))
         } else {
             field(row, "status").as_str() == Some("scheduled")
         }
@@ -567,6 +567,10 @@ pub async fn targets_of(db: &Db, place: &Place, campaign_id: &str, lock: bool) -
     Ok(rows_of(&db.query(&sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(campaign_id)]).await?))
 }
 
+pub fn sent_to_schema() -> z::Schema {
+    z::object([("count", z::number().int()), ("of", z::number().int())]).nullable().describe("How many people an email Campaign's first send reached, of how many it was for; null before it ends, and for other types.")
+}
+
 pub const CAMPAIGN_STATUSES: [&str; 12] = ["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"];
 
 pub fn campaign_status() -> Schema {
@@ -594,6 +598,10 @@ pub fn social_post() -> Schema {
         ("status", campaign_status()),
         ("scheduledAt", instant().nullable()),
         ("accountIds", z::array(ID.clone())),
+        (
+            "editableAccountIds",
+            z::array(ID.clone()).nullable().describe("Null while the whole post can change. Once it went out: the accounts it did not reach, whose version can still change before it is published again there."),
+        ),
         ("text", z::string()),
         ("media", z::array(stored_media())),
         ("link", z::string().nullable()),
@@ -642,6 +650,21 @@ fn checked_enum(value: &Value, allowed: &[&str], what: &str) -> Result<Value, Er
     }
 }
 
+pub fn is_gone(row: &Row) -> bool {
+    field(row, "outside").as_bool() == Some(true) || matches!(field(row, "status").as_str(), Some("published" | "partly-published" | "publishing" | "removed" | "cancelled"))
+}
+
+pub fn fixable(row: &Row, targets: &[Row]) -> Vec<String> {
+    let waits: &[&str] = match field(row, "status").as_str() {
+        Some("failed") => &["failed"],
+        Some("publishing" | "partly-published") => &["failed", "pending"],
+        _ => &[],
+    };
+    let on = str_list(field(row, "account_ids"));
+    let missed = targets.iter().filter(|t| waits.contains(&field(t, "status").as_str().unwrap_or_default())).map(|t| text(field(t, "social_account_id")));
+    missed.filter(|id| on.contains(id)).collect()
+}
+
 pub fn post_out(row: &Row, targets: &[Row]) -> Result<Value, Error> {
     let c = content_of(row);
     Ok(json!({
@@ -650,6 +673,7 @@ pub fn post_out(row: &Row, targets: &[Row]) -> Result<Value, Error> {
         "status": checked_enum(field(row, "status"), &CAMPAIGN_STATUSES, "status")?,
         "scheduledAt": iso_or_null(field(row, "scheduled_at")),
         "accountIds": match field(row, "account_ids") { Value::Null => json!([]), v => v.clone() },
+        "editableAccountIds": if is_gone(row) { json!(fixable(row, targets)) } else { Value::Null },
         "text": c["text"],
         "media": c["media"],
         "link": c["link"],
@@ -681,11 +705,4 @@ pub async fn zone_here(ctx: &Ctx) -> Result<String, Error> {
         Value::String(s) if !s.is_empty() => s,
         _ => "UTC".into(),
     })
-}
-
-pub async fn count(db: &Db, sql: &str, params: &[Param]) -> Result<f64, Error> {
-    Ok(db.query(sql, params).await?.first().map(row_of).map_or(0.0, |r| match r.get("n") {
-        None | Some(Value::Null) => 0.0,
-        Some(v) => number(v),
-    }))
 }

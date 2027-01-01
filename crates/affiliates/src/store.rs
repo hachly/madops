@@ -30,6 +30,7 @@ pub const JOIN_PATH: &str = "/join/";
 
 pub const REF_TOKEN_KIND: &str = "affiliates.ref";
 pub const AFFILIATE_ENROLLED: &str = "affiliates.affiliate.enrolled";
+pub const LINK_READY: &str = "affiliates.link.ready";
 
 pub fn place_params(place: &Place) -> [Param; 2] {
     [text(&place.sub_account_id), text(&place.account_id)]
@@ -420,17 +421,13 @@ pub async fn take_referenced(db: &Db, place: &Place, take: Take<'_>) -> Result<(
 }
 
 pub async fn kept_contact(db: &Db, place: &Place, merged_id: &str) -> Result<Option<String>, Error> {
-    let mut id = merged_id.to_owned();
-    for _ in 0..5 {
-        let next = one(db, "SELECT kept_id FROM affiliate_contact_merges WHERE sub_account_id = $1 AND account_id = $2 AND merged_id = $3", &with_place(place, vec![text(&id)])).await?;
-        let Some(next) = next else { return Ok(None) };
-        id = next.string("kept_id");
-        let record = find_records(db, place, std::slice::from_ref(&id), false).await?.get(&id).cloned();
-        if record.is_some_and(|r| r.kind == "contact" && r.deleted_at.is_none()) {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
+    let kept = one(
+        db,
+        "SELECT r.id FROM records r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = public.contact_kept($1, $2, $3) AND r.id <> $3 AND r.kind = 'contact' AND r.deleted_at IS NULL",
+        &with_place(place, vec![text(merged_id)]),
+    )
+    .await?;
+    Ok(kept.map(|r| r.string("id")))
 }
 
 pub async fn merged_with_email(db: &Db, place: &Place, hash: &str, since: &str) -> Result<Vec<String>, Error> {
@@ -551,6 +548,10 @@ pub async fn add_affiliate(ctx: &Ctx, db: &Db, place: &Place, id: &str, s: &Affi
     event.record_kind = Some("contact".into());
     event.record_id = Some(s.contact_id.clone());
     ctx.activity.event(event);
+    let mut ready = BusinessEventInput::new(LINK_READY, json_object(&json!({ "affiliateId": id })));
+    ready.record_kind = Some(AFFILIATE_KIND.into());
+    ready.record_id = Some(id.to_owned());
+    ctx.activity.event(ready);
     Ok(made)
 }
 

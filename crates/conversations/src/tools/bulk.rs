@@ -7,14 +7,14 @@ use std::collections::{HashMap, HashSet};
 use madops_base::context::{CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::record::schemas::json_param;
+use madops_base::record::schemas::{failed_for, json_param};
 use madops_base::record::util::EXAMPLE_ID;
-use madops_base::record::{Place, db_of, invalid, place_of, record_tool};
+use madops_base::record::{Place, contact_sight, db_of, invalid, place_of, record_tool};
 use madops_base::seams::engine::withdraw_sends;
 use madops_base::shared::hidden_addresses::{hidden_addresses, hides_any};
 use madops_base::shared::js::{to_lower, trim};
 use madops_base::shared::normalise_email;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -25,11 +25,13 @@ use crate::util::{Row, get, id_of, num, one_of, p, rows_of, s, text};
 
 const OUTCOME_SQL: &str = "CASE WHEN m.status IN ('failed', 'undelivered') THEN 'failed' WHEN m.status = 'blocked' THEN 'skipped' WHEN m.status = 'cancelled' THEN 'not-started' ELSE 'done' END";
 
+const UNDER_WAY_SQL: &str = "(m.status = 'scheduled' OR (m.status = 'queued' AND m.status_reason IS DISTINCT FROM 'outcome-unknown'))";
+
 const EMAIL_CANCEL: &str = "email.bulk.cancel";
 
-const CANCELLED: &str = "Not sent: the bulk send was cancelled before it went.";
+pub const CANCELLED: &str = "Not sent: the bulk send was cancelled before it went.";
 
-const REPLIED_SQL: &str = "EXISTS (SELECT 1 FROM messages r
+const REPLIED_SQL: &str = "m.status NOT IN ('failed', 'undelivered', 'blocked', 'cancelled') AND EXISTS (SELECT 1 FROM messages r
   WHERE r.sub_account_id = m.sub_account_id AND r.account_id = m.account_id AND r.conversation_id = m.conversation_id
     AND r.direction = 'inbound' AND r.deleted_at IS NULL AND r.at > m.at
     AND (r.channel = m.channel OR (r.channel IN ('sms', 'mms') AND m.channel IN ('sms', 'mms'))))";
@@ -42,7 +44,7 @@ fn by() -> z::Schema {
     json_param(z::object([("kind", z::string().min(1.0)), ("id", z::string().min(1.0))]))
 }
 
-pub async fn once_in_bulk(db: &Db, place: &Place, job_id: &str, contact_id: &str, channel: &str, to: &str) -> Result<(), Error> {
+pub async fn once_in_bulk(db: &Db, place: &Place, job_id: &str, channel: &str, to: &str) -> Result<(), Error> {
     let lowered = to_lower(trim(to));
     let place_of_send = if channel == "email" { normalise_email(to).unwrap_or(lowered) } else { lowered };
     let held = one_of(
@@ -58,8 +60,8 @@ pub async fn once_in_bulk(db: &Db, place: &Place, job_id: &str, contact_id: &str
     }
     let twin = one_of(
         db,
-        "SELECT 1 FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND bulk_job_id = $3 AND lower(to_addresses[1]) = $4 AND contact_id IS DISTINCT FROM $5 AND direction = 'outbound' AND status NOT IN ('blocked', 'cancelled') LIMIT 1",
-        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(job_id), p(place_of_send.as_str()), p(contact_id)],
+        "SELECT 1 FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND bulk_job_id = $3 AND lower(to_addresses[1]) = $4 AND direction = 'outbound' AND status NOT IN ('blocked', 'cancelled') LIMIT 1",
+        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(job_id), p(place_of_send.as_str())],
     )
     .await?;
     let what = match channel {
@@ -84,6 +86,21 @@ fn job_params(place: &Place, input: &Value) -> Vec<Param> {
     vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(text_at(&["jobId"])), p(text_at(&["by", "kind"])), p(text_at(&["by", "id"]))]
 }
 
+async fn failures(ctx: &Ctx, db: &Db, sent: &str, params: &[Param]) -> Result<Vec<Value>, Error> {
+    let detail = if hides_any(&hidden_addresses(&contact_sight(ctx, &place_of(&ctx.tenant)?).await?.hidden_fields)) {
+        "replace(replace(m.status_detail, coalesce(m.to_addresses[1], ''), 'hidden'), coalesce(lower(m.to_addresses[1]), ''), 'hidden')"
+    } else {
+        "m.status_detail"
+    };
+    let found = rows_of(
+        db,
+        &format!("SELECT {detail} AS reason, count(*) AS count {sent} AND m.status IN ('failed', 'undelivered') AND m.status_detail IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3"),
+        params,
+    )
+    .await?;
+    Ok(found.iter().map(|r| json!({ "reason": get(r, "reason"), "count": z::number_value(num(r, "count")) })).collect())
+}
+
 async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -97,7 +114,7 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if input.get("messages") == Some(&Value::Bool(true)) {
         let found = rows_of(
             db,
-            &format!("SELECT m.id, m.contact_id, {OUTCOME_SQL} AS outcome, CASE WHEN {OUTCOME_SQL} = 'done' THEN NULL ELSE m.status_detail END AS reason, {REPLIED_SQL} AS replied {sent}"),
+            &format!("SELECT m.id, m.contact_id, {OUTCOME_SQL} AS outcome, CASE WHEN {OUTCOME_SQL} = 'done' THEN NULL ELSE m.status_detail END AS reason, {REPLIED_SQL} AS replied, {UNDER_WAY_SQL} AS under_way {sent}"),
             &params,
         )
         .await?;
@@ -105,14 +122,15 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let replied = |m: &Row| get(m, "replied") == &Value::Bool(true);
         let mut shown: HashMap<String, Value> = HashMap::new();
         let worded: Vec<String> = found.iter().filter(|m| !get(m, "reason").is_null()).map(id_of).collect();
-        if hides_any(&hidden_addresses(&ctx.visibility.hidden_fields)) && !worded.is_empty() {
+        let sight = contact_sight(&ctx, &place).await?;
+        if hides_any(&hidden_addresses(&sight.hidden_fields)) && !worded.is_empty() {
             let full = rows_of(
                 db,
                 "SELECT * FROM messages WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])",
                 &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), crate::util::arr(&worded)],
             )
             .await?;
-            for m in messages_out(db, &place, &full, &ctx.visibility).await? {
+            for m in messages_out(db, &place, &full, &sight).await? {
                 shown.insert(m.get("id").and_then(Value::as_str).unwrap_or("").to_owned(), m.get("statusDetail").cloned().unwrap_or(Value::Null));
             }
         }
@@ -129,6 +147,8 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "failed": count("failed"),
             "notStarted": count("not-started"),
             "replied": found.iter().filter(|m| replied(m)).count(),
+            "underWay": found.iter().filter(|m| get(m, "under_way") == &Value::Bool(true)).count(),
+            "reasons": if count("failed") > 0 { failures(&ctx, db, &sent, &params).await? } else { Vec::new() },
             "messages": messages,
         }));
     }
@@ -137,8 +157,8 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &format!(
             "SELECT count(*) FILTER (WHERE x.outcome = 'done') AS done, count(*) FILTER (WHERE x.outcome = 'skipped') AS skipped,
                 count(*) FILTER (WHERE x.outcome = 'failed') AS failed, count(*) FILTER (WHERE x.outcome = 'not-started') AS not_started,
-                count(*) FILTER (WHERE x.replied) AS replied
-           FROM (SELECT {OUTCOME_SQL} AS outcome, {REPLIED_SQL} AS replied {sent}) x"
+                count(*) FILTER (WHERE x.replied) AS replied, count(*) FILTER (WHERE x.under_way) AS under_way
+           FROM (SELECT {OUTCOME_SQL} AS outcome, {REPLIED_SQL} AS replied, {UNDER_WAY_SQL} AS under_way {sent}) x"
         ),
         &params,
     )
@@ -151,6 +171,8 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "failed": z::number_value(n("failed")),
         "notStarted": z::number_value(n("not_started")),
         "replied": z::number_value(n("replied")),
+        "underWay": z::number_value(n("under_way")),
+        "reasons": if n("failed") > 0.0 { failures(&ctx, db, &sent, &params).await? } else { Vec::new() },
     }))
 }
 
@@ -211,6 +233,8 @@ pub fn tools() -> Vec<Tool> {
                 ("failed", z::number().int()),
                 ("notStarted", z::number().int()),
                 ("replied", z::number().int()),
+                ("underWay", z::number().int().describe("Counted as done, and still to go out.")),
+                ("reasons", failed_for()),
                 ("messages", z::array(z::object([("id", id()), ("contactId", id()), ("outcome", outcome()), ("reason", z::string().nullable()), ("replied", z::boolean())])).optional()),
             ]),
             tables: vec![],
@@ -229,6 +253,7 @@ pub fn tools() -> Vec<Tool> {
             output: z::object([("cancelled", z::number().int())]),
             tables: vec!["messages"],
             action_class: ActionClass::Irreversible,
+            takes_away: TakesAway::Yes,
             undo: UndoRule::none("A cancelled message is not sent; send it again to reach the person."),
             permission: contacts(RoleAction::Edit),
             nested_in: Some(vec!["records.bulk.cancel"]),

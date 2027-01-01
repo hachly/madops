@@ -14,6 +14,7 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
 use madops_base::kit::db::{ConnectionGate, NewProviderConnection, ensure_provider_connection};
+use madops_base::record::running_ads::{self, Whose};
 use madops_base::record::{call_reach, db_of, invalid, json_object, kept, lock_key, one, rows};
 use madops_base::seams::payment_providers::{CardRequest, ProviderError, SaveCardAnswer};
 use madops_base::tenant::PrincipalKind;
@@ -25,14 +26,14 @@ use madops_base::z::Schema;
 use serde_json::{Value, json};
 
 use crate::core::{
-    ChargeAsk, ChargeOutcome, Holding, InvoiceRow, Period, Row, SUBSCRIPTION_KIND, awaiting_answer,
+    ChargeAsk, ChargeOutcome, Holding, InvoiceRow, PLATFORM_ACCOUNT, Period, Row, SUBSCRIPTION_KIND, awaiting_answer,
     billing_out, charge_invoice, charge_open, current_period, find_invoice, invoice_out,
-    invoice_seen, keep_tax_rate, mail_invoice, open_sub_accounts, over_limit, period_holding,
-    read_row, record_decline, save_row, subscription_snapshot, trial_days_of,
+    invoice_seen, keep_tax_rate, mail_invoice, on_plan, open_sub_accounts, over_limit, period_holding,
+    lock_row, read_row, record_decline, save_row, subscription_snapshot, trial_days_of,
 };
 use crate::deps::Deps;
 use crate::plans::{Interval, PlanConfig, is_free, offered};
-use crate::start_charge::{Attempt, AttemptKind, PendingCharge};
+use crate::start_charge::{Attempt, AttemptKind, PendingCharge, pending_proration, pending_start};
 
 pub const MODULE: &str = "billing";
 pub const PRINCIPALS: [PrincipalKind; 5] = [
@@ -57,6 +58,7 @@ pub fn all() -> Vec<Tool> {
         write::start(),
         write::change(),
         write::cancel(),
+        write::keep(),
         write::payment_methods(),
         write::details(),
         read::room(),
@@ -381,14 +383,43 @@ fn plural(n: i64) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-async fn keep_only(
-    deps: &Deps,
-    ctx: &Ctx,
-    db: &Db,
-    plan: &PlanConfig,
-    keep: Option<Vec<String>>,
-) -> Result<(), Error> {
-    lock_key(db, &["billing.room", &ctx.tenant.account_id]).await?;
+struct Move {
+    paused: Vec<String>,
+    start: Option<PendingCharge>,
+    change: Option<PendingCharge>,
+}
+
+impl Move {
+    fn is_still(&self, now: &Move) -> bool {
+        let key = |charge: &Option<PendingCharge>| charge.as_ref().map(|c| c.charge_key.clone());
+        self.paused == now.paused && key(&self.start) == key(&now.start) && key(&self.change) == key(&now.change)
+    }
+}
+
+async fn may_move(deps: &Deps, db: &Db, row: &Row, plan: &PlanConfig, keep: Option<&[String]>) -> Result<Move, Error> {
+    let start = pending_start(deps, &row.account_id, &plan.id, PLATFORM_ACCOUNT).await?;
+    let restarts = !on_plan(row) || (runs_free(deps, row) && !is_free(plan));
+    if start.is_some() && !restarts && row.status != "past_due" {
+        return Err(ToolError::new(ErrorCode::OperationInProgress, "The previous Plan start is awaiting a payment and the Account’s Plan has changed. Its original payment must be reconciled first.").into());
+    }
+    let paused = to_pause(deps, db, row, plan, keep).await?;
+    let change = if restarts {
+        None
+    } else if voids_unpaid(deps, row, plan, start.is_some()) {
+        refuse_unvoidable(deps, db, row).await?;
+        None
+    } else {
+        pending_proration(deps, &row.account_id, &plan.id, PLATFORM_ACCOUNT).await?
+    };
+    Ok(Move { paused, start, change })
+}
+
+fn voids_unpaid(deps: &Deps, row: &Row, plan: &PlanConfig, awaited: bool) -> bool {
+    row.status == "past_due" && (awaited || !is_free(plan)) && !deps.plan_of(row.plan_id.as_deref()).is_some_and(is_free)
+}
+
+async fn to_pause(deps: &Deps, db: &Db, row: &Row, plan: &PlanConfig, keep: Option<&[String]>) -> Result<Vec<String>, Error> {
+    lock_key(db, &["billing.room", &row.account_id]).await?;
     let reserved = paid_signup_reservations(db).await?;
     let limit = plan.sub_account_limit.map(|l| l - reserved);
     if reserved > 0
@@ -404,10 +435,10 @@ async fn keep_only(
     let open_count = open_sub_accounts(db).await?;
     let over = over_limit(deps, plan, open_count + reserved, false);
     let (Some(limit), Some(over)) = (limit, over) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let kept_ids: Option<Vec<String>> = keep.map(|ids| {
-        let mut unique: Vec<String> = Vec::new();
+    let kept_ids: Option<Vec<&String>> = keep.map(|ids| {
+        let mut unique: Vec<&String> = Vec::new();
         for id in ids {
             if !unique.contains(&id) {
                 unique.push(id);
@@ -451,7 +482,7 @@ async fn keep_only(
     let unknown: Vec<&str> = kept_ids
         .iter()
         .filter(|id| !open.contains(id))
-        .map(String::as_str)
+        .map(|id| id.as_str())
         .collect();
     if !unknown.is_empty() {
         return Err(invalid(
@@ -463,19 +494,38 @@ async fn keep_only(
         )
         .into());
     }
-    for id in &open {
-        if kept_ids.contains(id) {
-            continue;
-        }
-        ctx.tools()
-            .call("clients.pause", json!({ "id": id }))
-            .await?
-            .into_result()?;
-    }
-    if let Some(still) = over_limit(deps, plan, open_sub_accounts(db).await? + reserved, false) {
+    let paused: Vec<String> = open.into_iter().filter(|id| !kept_ids.contains(&id)).collect();
+    if let Some(still) = over_limit(deps, plan, open_count + reserved - paused.len() as i64, false) {
         return Err(invalid("keepActive", still).into());
     }
-    Ok(())
+    let own = rows(db, "SELECT operating_business_id::text AS id FROM accounts WHERE id = tenancy.account_id() AND operating_business_id IS NOT NULL", &[]).await?;
+    if own.iter().any(|r| paused.contains(&r.string("id"))) {
+        return Err(invalid("keepActive", "The agency’s own business stays active with its Account: keep it too.").into());
+    }
+    Ok(paused)
+}
+
+async fn pause_for(deps: &Deps, ctx: &Ctx, db: &Db, plan: &PlanConfig, input: &StartInput, allowed: Move) -> Result<Move, Error> {
+    if allowed.paused.is_empty() {
+        return Ok(allowed);
+    }
+    let before = read_row(db, &ctx.tenant.account_id).await?;
+    running_ads::settle(ctx, Whose::SubAccounts(&allowed.paused), &input.running_ads, "changed").await?;
+    let row = lock_row(db, &ctx.tenant.account_id, deps.now()).await?;
+    let changed = || invalid("planId", "The Plan, its billing or its Sub-accounts changed while the ads were being paused. The ads are paused; look at the Plan and try again.");
+    if row != before {
+        return Err(changed().into());
+    }
+    let now = may_move(deps, db, &row, plan, input.keep_active.as_deref()).await?;
+    if !allowed.is_still(&now) {
+        return Err(changed().into());
+    }
+    let keeps = input.running_ads["runningAds"] == "keep";
+    for id in &now.paused {
+        let asked = if keeps { json!({ "id": id, "runningAds": "keep" }) } else { json!({ "id": id }) };
+        ctx.tools().call("clients.pause", asked).await?.into_result()?;
+    }
+    Ok(now)
 }
 
 async fn start_paid(
@@ -488,6 +538,7 @@ async fn start_paid(
     field: &str,
     pending: Option<PendingCharge>,
 ) -> Result<InvoiceRow, Error> {
+    madops_base::outside::my_turn().await;
     hold_founding_place(deps, &row.account_id, &plan.id).await?;
     let settle = deps.clone();
     let account_id = row.account_id.clone();
@@ -599,6 +650,7 @@ struct StartInput {
     payment_method_token: Option<String>,
     code: Option<String>,
     keep_active: Option<Vec<String>>,
+    running_ads: Value,
     interval: Option<Interval>,
 }
 
@@ -616,6 +668,7 @@ impl StartInput {
                         .map(str::to_owned)
                         .collect()
                 }),
+            running_ads: json!({ "runningAds": input.get("runningAds") }),
             interval: input_interval(input),
         }
     }
@@ -645,9 +698,10 @@ async fn start_plan(
     plan: &PlanConfig,
     input: &StartInput,
     t: i64,
-    pending: Option<PendingCharge>,
+    allowed: Move,
 ) -> Result<Started, Error> {
     let before = row.clone();
+    let pending = allowed.start.clone();
     if input.interval == Some(Interval::Year) && plan.annual_months.is_none() {
         return Err(invalid(
             "interval",
@@ -714,7 +768,7 @@ async fn start_plan(
         )
         .into());
     }
-    keep_only(deps, ctx, db, plan, input.keep_active.clone()).await?;
+    pause_for(deps, ctx, db, plan, input, allowed).await?;
     let key = format!(
         "billing:{}",
         ctx.operation_id.as_deref().map_or_else(new_id, |id| operation_token(&ctx.tenant, id))

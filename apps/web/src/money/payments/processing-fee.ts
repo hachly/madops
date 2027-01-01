@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { minorUnit } from '@mados/shared/money';
+import { chargeStep } from '@mados/shared/money';
 import type { Money } from '../common.tsx';
 
 export interface FeeTerms {
@@ -17,9 +17,9 @@ export const FEE_CAP_BPS = 1000;
 export const FEE_METHODS = ['card', 'apple-pay', 'google-pay', 'bank-debit', 'pay-later'] as const;
 export type FeeMethod = (typeof FEE_METHODS)[number];
 
-function halfUpShare(amountMicros: number, numerator: number, denominator: number, currency: string): number {
+export function halfUpShare(amountMicros: number, numerator: number, denominator: number, currency: string): number {
   if (amountMicros <= 0 || numerator <= 0 || denominator <= 0) return 0;
-  const unit = BigInt(minorUnit(currency));
+  const unit = BigInt(chargeStep(currency));
   const scaled = BigInt(denominator) * unit;
   const units = (BigInt(amountMicros) * BigInt(numerator) * 2n + scaled) / (scaled * 2n);
   return Number(units * unit);
@@ -59,12 +59,11 @@ export interface RefundBack {
   part: number;
   fee: number;
   back: number;
-  all: boolean;
 }
 
-const refundOfPart = (p: FeeHeld, partMicros: number): RefundBack => {
+export const refundOfPart = (p: FeeHeld, partMicros: number): RefundBack => {
   const fee = refundFeeShare(p, partMicros);
-  return { part: partMicros, fee, back: Number(BigInt(partMicros) + BigInt(fee)), all: partMicros >= p.refundable.amountMicros };
+  return { part: partMicros, fee, back: Number(BigInt(partMicros) + BigInt(fee)) };
 };
 
 export const mostBack = (p: FeeHeld): RefundBack => refundOfPart(p, p.refundable.amountMicros);
@@ -72,7 +71,7 @@ export const mostBack = (p: FeeHeld): RefundBack => refundOfPart(p, p.refundable
 export function refundGiving(p: FeeHeld, backMicros: number): RefundBack {
   const most = mostBack(p);
   if (backMicros >= most.back) return most;
-  const unit = minorUnit(p.refundable.currency);
+  const unit = chargeStep(p.refundable.currency);
   let low = 0;
   let high = Math.floor(p.refundable.amountMicros / unit);
   while (low < high) {

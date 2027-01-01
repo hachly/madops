@@ -1,0 +1,36 @@
+[
+  {
+    "name": "opportunityId",
+    "type": "text",
+    "label": "Opportunity ID",
+    "required": true,
+    "help": "The ID of the Opportunity, from another madOps module."
+  },
+  {
+    "name": "pipelineId",
+    "type": "select",
+    "label": "Pipeline",
+    "required": true,
+    "mode": "choose",
+    "options": {
+      "store": "rpc://listPipelines",
+      "nested": [
+        {
+          "name": "stageId",
+          "type": "select",
+          "label": "Stage",
+          "required": true,
+          "mode": "choose",
+          "options": "rpc://listStages"
+        }
+      ]
+    }
+  },
+  {
+    "name": "operationId",
+    "type": "text",
+    "label": "Operation ID",
+    "advanced": true,
+    "help": "Stops a scenario that runs again from making this change twice. Map something that stays the same when it runs again and is different for every change, such as the **Event ID** of a madOps trigger. madOps remembers it for 24 hours. If two modules in the scenario do the same thing, add a word to tell them apart. When empty, every run counts as a new change."
+  }
+]

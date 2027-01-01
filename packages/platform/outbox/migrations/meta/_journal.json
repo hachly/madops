@@ -176,6 +176,20 @@
       "when": 1799300201000,
       "tag": "0024_cloud_activity",
       "breakpoints": false
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1799300201100,
+      "tag": "0025_cloud_activity_areas",
+      "breakpoints": false
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1799300301100,
+      "tag": "0026_log_lines_of_record",
+      "breakpoints": false
     }
   ]
 }

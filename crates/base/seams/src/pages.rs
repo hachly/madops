@@ -20,13 +20,14 @@ use madops_base_core::tool::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 pub use format::{
-    COMPONENT_SETS, Component, ComponentSpec, Document, EMAIL_SHOW, FORMAT_VERSION, KINDS, Kind, ListField, ListFieldType, MAX_COMPONENTS, MAX_DEPTH, Problem, PropRules, PropSpec, PropType, SECTION_ROLES,
-    STYLE_TYPES, SUPPORTED_VERSIONS, TOKENS, check_document, check_styles, component_schema, component_set, component_spec, document_schema, kind_schema, prop_problem, style_safe, token_ref,
+    Component, ComponentSpec, Document, FORMAT_VERSION, KINDS, Kind, ListField, ListFieldType, MAX_COMPONENTS, MAX_DEPTH, Problem, PropRules,
+    PropSpec, PropType, STYLE_TYPES, SUPPORTED_VERSIONS, TOKENS, check_document, check_styles, component_set, component_spec, document_schema,
+    kind_schema, prop_problem, style_safe, token_ref,
 };
-pub use print::{PDF_MAX_PAGES, certificate_schema, currency_schema, line_schema, money_schema, print_data_schema, signed_schema, totals_schema};
-pub use prose::{FILL_KINDS, Fillable, PROSE_LIMITS, ProseLimits, filled_in_schema, fillables_in, map_prose_text, prose_problem};
+pub use print::{PDF_MAX_PAGES, print_data_schema};
+pub use prose::{FILL_KINDS, Fillable, fillables_in, map_prose_text};
 pub use starters::{STARTERS, Starter, starter};
-pub use tokens::{BrandColours, BrandTheme, Fill, FillSpot, NO_FILL, NoFill, Tokens, Warning, default_tokens, resolve_tokens};
+pub use tokens::{BrandTheme, Fill, FillSpot, NO_FILL, NoFill, Tokens, Warning, default_tokens, resolve_tokens};
 pub use transcript::{TRANSCRIPT_TEXT_LIMIT, TranscriptDay, TranscriptEntry, TranscriptJob, TranscriptQuote, TranscriptSection};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +112,7 @@ pub type ImageLookup = Arc<dyn Fn(String) -> BoxFuture<Result<Option<String>, Er
 #[derive(Clone)]
 pub struct PrintOptions {
     pub title: String,
+    pub language: &'static str,
     pub saved_at: Option<String>,
     pub tokens: Tokens,
     pub fill: Arc<dyn Fill>,
@@ -198,6 +200,7 @@ pub trait PageRenderer: Send + Sync {
     async fn build_page(&self, document: &Document, options: PageOptions) -> Result<BuiltPage, RenderError>;
     async fn render_email(&self, document: &Document, options: EmailOptions) -> Result<RenderedEmail, RenderError>;
     fn clean_html(&self, html: &str) -> String;
+    fn clean_email_html(&self, html: &str) -> String;
     fn html_text(&self, html: &str) -> String;
     fn printable(&self, text: &str) -> String;
 }
@@ -232,6 +235,10 @@ pub async fn render_email(seams: &Seams, document: &Document, options: EmailOpti
 
 pub fn clean_html(seams: &Seams, html: &str) -> Result<String, Error> {
     Ok(page_renderer(seams)?.clean_html(html))
+}
+
+pub fn clean_email_html(seams: &Seams, html: &str) -> Result<String, Error> {
+    Ok(page_renderer(seams)?.clean_email_html(html))
 }
 
 pub fn html_text(seams: &Seams, html: &str) -> Result<String, Error> {

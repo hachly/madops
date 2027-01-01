@@ -5,18 +5,19 @@
 import { Button, Input, Notice } from '@mados/ui';
 import { useContext, useState } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
+import { useOwnCurrency } from '../../../api/boot.ts';
 import { useApp } from '../../../app-context.tsx';
-import { useCurrency } from '../../../money/common.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { useKindConfigs } from '../../../records/page/links.tsx';
 import { MoneyInput } from '../../../shared/money-input.tsx';
+import { LinearIssueDetails, LinearIssuePlace, linearIssueOf } from '../../../shared/linear-issue.tsx';
 import { PeoplePicker, PersonPicker } from '../../../shared/people.tsx';
 import { RecordPicker } from '../../../shared/record-picker.tsx';
-import { CONTACT, ENROLLED, foundBy, isContact, kindWords } from '../steps.ts';
+import { CONTACT, ENROLLED, foundBy, isContact, kindWords, RECORD } from '../steps.ts';
 import type { Definition } from '../types.ts';
-import { OpportunityPipelineFields, Choice, Field, ids, Named, num, NumberField, obj, str, StepPlace, TextField, useBusinessCurrency, type FormProps } from './fields.tsx';
+import { OpportunityPipelineFields, Choice, Field, ids, Named, num, NumberField, omit, obj, str, StepPlace, SwitchRow, TextField, useBusinessCurrency, type FormProps } from './fields.tsx';
 import { earlierSteps } from './conditions.tsx';
-import { useRecordKinds } from './target.tsx';
+import { useKindItems } from './target.tsx';
 
 const enrolsOpportunity = (definition: Definition): boolean =>
   definition.triggers.length === 0 || definition.triggers.some((tr) => tr.kind.startsWith('opportunity.') || ['kind', 'fromKind', 'toKind'].some((option) => tr.options[option] === 'opportunity'));
@@ -89,7 +90,7 @@ export function OpportunityFollowersForm({ step, definition, set, readOnly }: Fo
   return (
     <>
       <OpportunityChoice stepId={step.id} value={str(input['recordId'])} definition={definition} readOnly={readOnly} onChange={(recordId) => write({ recordId })} />
-      <PeoplePicker label={t('automation.panel.presets.followers')} value={ids(input['userIds'])} disabled={readOnly} onChange={(userIds) => write({ userIds })} />
+      <Field label={t('automation.panel.presets.followers')}>{(id) => <PeoplePicker id={id} label={t('automation.panel.presets.followers')} value={ids(input['userIds'])} disabled={readOnly} onChange={(userIds) => write({ userIds })} />}</Field>
     </>
   );
 }
@@ -189,12 +190,12 @@ export function OpportunityRemoveForm({ step, definition, set, readOnly }: FormP
 export function CertificateForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const input = obj(step['input']);
-  const templates = useToolQuery('memberships.certificates.templates.list', {}).data?.templates ?? [];
+  const templates = useToolQuery('memberships.certificates.templates.list', {}).data?.templates;
   return (
     <Named
       label={t('automation.panel.presets.certificate')}
       value={str(input['templateId'])}
-      items={templates.map((tpl) => ({ id: tpl.id, name: tpl.name || tpl.title }))}
+      items={templates?.map((tpl) => ({ id: tpl.id, name: tpl.name || tpl.title }))}
       readOnly={readOnly}
       onChange={(templateId) => set({ input: { ...input, templateId: templateId ?? '' } }, false)}
     />
@@ -205,20 +206,18 @@ const LINK_TO = ['found', 'record'] as const;
 
 const pickedKind = (label: { fromKind: string; toKind: string } | undefined): string => (label ? (label.toKind !== 'contact' ? label.toKind : label.fromKind) : 'contact');
 
-const omit = (input: Record<string, unknown>, ...keys: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(input).filter(([k]) => !keys.includes(k)));
-
 export function LinkRecordsForm({ step, definition, set, readOnly }: FormProps) {
   const { t } = useApp();
   const removes = step['tool'] === 'records.links.between.remove';
   const input = obj(step['input']);
   const write = (change: Record<string, unknown>) => set({ input: { ...input, ...change } }, false);
-  const labels = useToolQuery('records.link-labels.list', {}).data?.labels ?? [];
-  const kinds = useRecordKinds();
+  const labels = useToolQuery('records.link-labels.list', {}).data?.labels;
   const kindOf = useKindConfigs();
   const toId = str(input['toId']);
   const [to, setTo] = useState<(typeof LINK_TO)[number]>(toId !== '' && !toId.startsWith('{{') ? 'record' : 'found');
   const [kind, setKind] = useState<string | null>(null);
-  const shownKind = kind ?? pickedKind(labels.find((l) => l.id === str(input['labelId'])));
+  const shownKind = kind ?? pickedKind(labels?.find((l) => l.id === str(input['labelId'])));
+  const kinds = useKindItems(shownKind);
   const config = kindOf(shownKind);
   const finders = earlierSteps(definition, step.id).filter((s) => s.kind === 'find-create' || s.kind === 'find-opportunity');
   return (
@@ -226,7 +225,7 @@ export function LinkRecordsForm({ step, definition, set, readOnly }: FormProps) 
       <Named
         label={t('automation.panel.presets.linkLabel')}
         value={str(input['labelId'])}
-        items={labels.map((l) => ({ id: l.id, name: l.otherName && l.otherName !== l.name ? `${l.name} / ${l.otherName}` : l.name }))}
+        items={labels?.map((l) => ({ id: l.id, name: l.otherName && l.otherName !== l.name ? `${l.name} / ${l.otherName}` : l.name }))}
         readOnly={readOnly}
         onChange={(labelId) => {
           setKind(null);
@@ -333,23 +332,19 @@ export function MergeContactsForm({ step, definition, set, readOnly }: FormProps
 
 export function AdConversionForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  const fallback = useCurrency();
+  const own = useOwnCurrency();
   const input = obj(step['input']);
-  const accounts = useToolQuery('ad-accounts.list', {}).data?.adAccounts ?? [];
-  const account = accounts.find((a) => a.id === str(input['adAccountId']));
-  const currency = str(input['currency']) || account?.currency || fallback;
+  const accounts = useToolQuery('ad-accounts.list', {}).data?.adAccounts;
+  const currency = str(input['currency']) || own;
   const valueless = omit(input, 'valueMicros', 'currency');
   return (
     <>
       <Named
         label={t('automation.panel.presets.adAccount')}
         value={str(input['adAccountId'])}
-        items={accounts.map((a) => ({ id: a.id, name: `${a.name} (${a.networkLabel})` }))}
+        items={accounts?.map((a) => ({ id: a.id, name: `${a.name} (${a.networkLabel})` }))}
         readOnly={readOnly}
-        onChange={(adAccountId) => {
-          const next = accounts.find((a) => a.id === adAccountId);
-          set({ input: { ...input, adAccountId: adAccountId ?? '', ...(input['valueMicros'] !== undefined && next ? { currency: next.currency } : {}) } }, false);
-        }}
+        onChange={(adAccountId) => set({ input: { ...input, adAccountId: adAccountId ?? '' } }, false)}
       />
       <TextField label={t('automation.panel.presets.conversionName')} value={str(input['name'])} merge={false} placeholder={t('automation.panel.presets.conversionNameHint')} readOnly={readOnly} onChange={(name, soon) => set({ input: { ...input, name } }, soon)} />
       <Field label={t('automation.panel.presets.conversionValue')}>
@@ -357,9 +352,9 @@ export function AdConversionForm({ step, set, readOnly }: FormProps) {
           <MoneyInput
             id={id}
             label={t('automation.panel.presets.conversionValue')}
-            currency={currency}
+            {...(currency ? { currency } : {})}
             value={num(input['valueMicros']) ?? null}
-            disabled={readOnly}
+            disabled={readOnly || !currency}
             onChange={(micros) => set({ input: micros === null ? valueless : { ...valueless, valueMicros: micros, currency } }, false)}
           />
         )}
@@ -368,27 +363,57 @@ export function AdConversionForm({ step, set, readOnly }: FormProps) {
   );
 }
 
-export function SlackPostForm({ step, set, readOnly }: FormProps) {
+function RecordButtonRow({ input, set, readOnly }: { input: Record<string, unknown> } & Pick<FormProps, 'set' | 'readOnly'>) {
+  const { t } = useApp();
+  return <SwitchRow label={t('automation.panel.presets.recordButton')} checked={str(input['button']) !== ''} disabled={readOnly} onChange={(on) => set({ input: on ? { ...input, button: RECORD } : omit(input, 'button') }, false)} />;
+}
+
+const POSTS = {
+  slack: { workspace: 'automation.panel.presets.slackWorkspace', none: 'automation.panel.presets.slackNone' },
+  discord: { workspace: 'automation.panel.presets.discordServer', none: 'automation.panel.presets.discordNone' },
+} as const satisfies Record<string, Record<'workspace' | 'none', MessageKey>>;
+
+function PostFields({ app, step, set, readOnly }: FormProps & { app: keyof typeof POSTS }) {
   const { t } = useApp();
   const input = obj(step['input']);
-  const connections = (useToolQuery('slack.connections.list', {}).data?.connections ?? []).filter((c) => c.status !== 'disconnected');
-  const connection = connections.find((c) => c.id === str(input['connectionId']));
+  const connections = useToolQuery(`${app}.connections.list`, {}).data?.connections.filter((c) => c.status !== 'disconnected');
+  const connection = connections?.find((c) => c.id === str(input['connectionId']));
   const channel = str(input['channel']);
   return (
     <>
       <Named
-        label={t('automation.panel.presets.slackWorkspace')}
+        label={t(POSTS[app].workspace)}
         value={str(input['connectionId'])}
-        items={connections.map((c) => ({ id: c.id, name: c.workspaceName ?? c.workspace }))}
+        items={connections?.map((c) => ({ id: c.id, name: c.workspaceName ?? c.workspace }))}
         readOnly={readOnly}
-        {...(connections.length === 0 ? { hint: t('automation.panel.presets.slackNone') } : {})}
+        {...(connections?.length === 0 ? { hint: t(POSTS[app].none) } : {})}
         onChange={(connectionId) => {
-          const next = connections.find((c) => c.id === connectionId);
+          const next = connections?.find((c) => c.id === connectionId);
           set({ input: { ...input, connectionId: connectionId ?? '', channel: next?.channels.includes(channel) ? channel : (next?.channels[0] ?? '') } }, false);
         }}
       />
-      <Named label={t('automation.panel.presets.slackChannel')} value={channel} items={(connection?.channels ?? []).map((c) => ({ id: c, name: c }))} readOnly={readOnly} onChange={(next) => set({ input: { ...input, channel: next ?? '' } }, false)} />
+      <Named label={t('automation.panel.presets.slackChannel')} value={channel} items={connections && (connection?.channels ?? []).map((c) => ({ id: c, name: c }))} readOnly={readOnly} onChange={(next) => set({ input: { ...input, channel: next ?? '' } }, false)} />
       <TextField label={t('automation.panel.presets.slackText')} value={str(input['text'])} multiline readOnly={readOnly} onChange={(text, soon) => set({ input: { ...input, text } }, soon)} />
+      <RecordButtonRow input={input} set={set} readOnly={readOnly} />
+    </>
+  );
+}
+
+export const SlackPostForm = (props: FormProps) => <PostFields {...props} app="slack" />;
+
+export const DiscordPostForm = (props: FormProps) => <PostFields {...props} app="discord" />;
+
+export function LinearIssueForm({ step, set, readOnly }: FormProps) {
+  const { t } = useApp();
+  const input = obj(step['input']);
+  const issue = linearIssueOf(input);
+  const change = (next: object, soon = false) => set({ input: { ...input, ...next } }, soon);
+  return (
+    <>
+      <LinearIssuePlace issue={issue} readOnly={readOnly} onChange={change} />
+      <TextField label={t('shared.linear.title')} hint={t('shared.linear.titleHint')} value={issue.title} readOnly={readOnly} onChange={(title, soon) => set({ input: title === '' ? omit(input, 'title') : { ...input, title } }, soon)} />
+      <TextField label={t('shared.linear.description')} value={issue.description} multiline readOnly={readOnly} onChange={(description, soon) => set({ input: description === '' ? omit(input, 'description') : { ...input, description } }, soon)} />
+      <LinearIssueDetails issue={issue} readOnly={readOnly} onChange={(next) => ('priority' in next && next.priority === undefined ? set({ input: omit(input, 'priority') }, false) : change(next))} />
     </>
   );
 }
@@ -396,7 +421,7 @@ export function SlackPostForm({ step, set, readOnly }: FormProps) {
 export function CustomValueForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const input = obj(step['input']);
-  const values = (useToolQuery('custom-values.list', {}).data?.customValues ?? []).filter((v) => v.source === 'sub-account' && !v.locked);
+  const values = useToolQuery('custom-values.list', {}).data?.customValues.filter((v) => v.source === 'sub-account' && !v.locked);
   return (
     <>
       <Named label={t('automation.panel.presets.customValue')} value={str(input['id'])} items={values} readOnly={readOnly} onChange={(id) => set({ input: { ...input, id: id ?? '' } }, false)} />
@@ -473,12 +498,17 @@ export function CommentForm({ step, set, readOnly }: FormProps) {
   return (
     <>
       <TextField label={t('automation.panel.comment.body')} value={str(input['body'])} multiline readOnly={readOnly} onChange={(body, soon) => set({ input: { ...input, body } }, soon)} />
-      <PeoplePicker
-        label={t('automation.panel.comment.mentions')}
-        value={ids(input['mentionIds'])}
-        disabled={readOnly}
-        onChange={(mentionIds) => set({ input: mentionIds.length === 0 ? unmentioned : { ...unmentioned, mentionIds } }, false)}
-      />
+      <Field label={t('automation.panel.comment.mentions')}>
+        {(id) => (
+          <PeoplePicker
+            id={id}
+            label={t('automation.panel.comment.mentions')}
+            value={ids(input['mentionIds'])}
+            disabled={readOnly}
+            onChange={(mentionIds) => set({ input: mentionIds.length === 0 ? unmentioned : { ...unmentioned, mentionIds } }, false)}
+          />
+        )}
+      </Field>
     </>
   );
 }
@@ -488,13 +518,13 @@ const SEND_BY = ['email', 'sms', 'both'] as const;
 export function DocumentForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const input = obj(step['input']);
-  const templates = useToolQuery('payments.documents.templates.list', {}).data?.templates ?? [];
+  const templates = useToolQuery('payments.documents.templates.list', {}).data?.templates;
   return (
     <>
       <Named
         label={t('automation.panel.document.template')}
         value={str(input['templateId'])}
-        items={templates.map((tpl) => ({ id: tpl.id, name: tpl.title }))}
+        items={templates?.map((tpl) => ({ id: tpl.id, name: tpl.title }))}
         readOnly={readOnly}
         onChange={(templateId) => set({ input: { ...input, templateId: templateId ?? '' } }, false)}
       />

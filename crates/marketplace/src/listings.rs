@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::context::{ChangeLine, Ctx, Place};
+use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, Place};
 use madops_base::error::{Error, ToolError};
 use madops_base::identity::crypto::{random_b64url, sha256_hex};
 use madops_base::ids::new_id;
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::catalog::{Catalog, Content, Decision, State, Version};
 use crate::shapes::{Page, content_input, listing, market, page_fields, scope, version};
-use crate::store::{DECISION, NextListing, own_listing, write_listing};
+use crate::store::{DECISION, LISTING, NextListing, own_listing, write_listing, writes_of};
 
 pub fn tools() -> Vec<Tool> {
     let output = z::object([("listing", listing()), ("privateLinkToken", z::string().nullable())]);
@@ -36,6 +36,7 @@ pub fn tools() -> Vec<Tool> {
         ("version", version()),
         ("live", version().nullable()),
         ("scopesAdded", z::array(scope())),
+        ("takenDown", z::boolean()),
     ]);
     vec![
         Tool {
@@ -57,7 +58,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "marketplace.listings.update",
             title: "Change an app listing",
-            description: "Changes your listing: any content change (name, tagline, description, screenshots, support contact, or the scopes, which follow the app's own when left out) is a new version that goes back to review, while the approved one stays public and installed copies keep the scopes they were approved for. listed false takes the app out of the marketplace (installed copies keep working) and true puts it back; newPrivateLink makes a new private install link, shown once, and the old one stops working.",
+            description: "Changes your listing: any content change (name, tagline, description, screenshots, support contact, or the scopes, which follow the app's own when left out) is a new version that goes back to review, while the approved one stays public and installed copies keep the scopes they were approved for. listed false takes the app out of the marketplace (installed copies keep working) and true puts it back; while it is out, a version waiting for review is not reviewed; newPrivateLink makes a new private install link, shown once, and the old one stops working.",
             examples: vec![json!({"developerAppId": EXAMPLE_ID, "tagline": "Two-way calendar sync"})],
             input: content_input()
                 .partial_keys(&["description", "supportContact"])
@@ -73,9 +74,9 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "marketplace.listings.review",
             title: "Review an app listing",
-            description: "Operators only: approves or rejects the version of a listing that waits for review (a rejection says why), or takes a listed app out of the marketplace, saying why. An approved version is public at once and installed copies keep their scopes until an Admin approves new ones; approving a newer version puts a taken-down app back. A later decision replaces an earlier one.",
-            examples: vec![json!({"developerAppId": EXAMPLE_ID, "decision": "approve"})],
-            input: z::object([("developerAppId", z::uuid()), ("decision", decision), ("note", z::string().trim().min(1).max(2000).optional())]),
+            description: "Operators only: approves or rejects the version of a listing that waits for review (a rejection says why), or takes a listed app out of the marketplace, saying why. To approve or reject, give n, the number of the version you looked at: if the developer has changed it since, nothing is decided. Taking an app out needs no n. An approved version is public at once and installed copies keep their scopes until an Admin approves new ones; approving a newer version puts a taken-down app back. A later decision replaces an earlier one.",
+            examples: vec![json!({"developerAppId": EXAMPLE_ID, "decision": "approve", "n": 1})],
+            input: z::object([("developerAppId", z::uuid()), ("decision", decision), ("n", z::number().int().optional()), ("note", z::string().trim().min(1).max(2000).optional())]),
             output: z::object([("decision", decision_out.nullable()), ("listing", listing())]),
             scope: ToolScope::Account,
             principals: vec![PrincipalKind::Operator],
@@ -170,7 +171,7 @@ async fn publish(input: Value, ctx: Ctx, update: bool) -> Result<Value, Error> {
     };
     lock_review(&ctx, id).await?;
     let catalog = Catalog::of(&ctx)?;
-    let decisions = catalog.decisions(&ctx.tenant.account_id, str_of(&app, "id").unwrap_or(id)).await?;
+    let decisions = catalog.decisions(str_of(&app, "id").unwrap_or(id)).await?;
     let reviewed = decisions.iter().map(|d| d.n).max().unwrap_or(0);
     let state = row.map(|r| State::new(r, decisions));
     let before = state.as_ref().map(|s| &s.row);
@@ -186,8 +187,9 @@ async fn publish(input: Value, ctx: Ctx, update: bool) -> Result<Value, Error> {
             return Ok(kept(&ctx, json!({ "listing": s.out(), "privateLinkToken": null })));
         }
     }
+    let writes = writes_of(&ctx, id).await?;
     let next = changed.then(|| {
-        let n = latest.map_or(0, |v| v.n).max(reviewed) + 1;
+        let n = latest.map_or(0, |v| v.n).max(reviewed).max(writes) + 1;
         Version { n, content, submitted_at: iso_ms(ctx.now()) }
     });
     let new_hash = token.as_deref().map(sha256_hex);
@@ -204,7 +206,16 @@ async fn publish(input: Value, ctx: Ctx, update: bool) -> Result<Value, Error> {
         },
     )
     .await?;
-    Ok(json!({ "listing": catalog.state(written).await?.out(), "privateLinkToken": token }))
+    let after = catalog.state(written).await?;
+    if let Some(version) = after.pending().filter(|_| after.waits() && !state.as_ref().is_some_and(State::waits)) {
+        let told = json!({ "operatorListing": { "name": version.content.name, "new": after.live().is_none() } });
+        ctx.activity.event(BusinessEventInput {
+            record_kind: Some(LISTING.to_owned()),
+            record_id: Some(id.to_owned()),
+            ..BusinessEventInput::new("marketplace.listing.submitted", json_object(&told))
+        });
+    }
+    Ok(json!({ "listing": after.out(), "privateLinkToken": token }))
 }
 
 async fn in_staff_realm(ctx: &Ctx) -> Result<(), Error> {
@@ -243,6 +254,10 @@ async fn review(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .as_ref()
             .filter(|_| !(state.pending_approved && choice == "reject"))
             .ok_or_else(|| invalid("decision", "No version of this listing waits for review."))?;
+        let seen = input["n"].as_i64().ok_or_else(|| invalid("n", "Give n, the number of the version you looked at."))?;
+        if seen != waiting.n {
+            return Err(invalid("n", "The app was changed since you opened it. Look at the new version first.").into());
+        }
         if (choice == "approve" && state.pending_approved)
             || (choice == "reject" && state.pending_state == Some("rejected") && state.review_note.as_deref() == note)
         {
@@ -280,7 +295,7 @@ async fn queue(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let added: Vec<_> = pending.content.scopes.iter().filter(|scope| !s.live().is_some_and(|v| v.content.scopes.contains(scope))).collect();
             Some(json!({
                 "developerAppId": s.row.id, "accountId": s.row.account_id, "accountName": name,
-                "version": pending, "live": s.live(), "scopesAdded": added,
+                "version": pending, "live": s.live(), "scopesAdded": added, "takenDown": s.taken_down,
             }))
         })
         .collect();

@@ -5,19 +5,31 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use madops_base::indexmap::IndexMap;
 use madops_base::json::js_number;
-use madops_base::shared::form_fields::{FormField, condition, same_answer, pattern_problem};
+use madops_base::record::contact_answers::{ADDRESS_TARGET, Mappable, mapping_problem, number_value};
+use madops_base::shared::form_fields::{Condition, FieldPayment, FormField, any_answer, condition, pattern_problem};
 use madops_base::shared::js;
 use madops_base::z::{self, Schema};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::format::Problem;
+pub use madops_base::json::str_of as text_of;
 
 pub const FORM_KINDS: [&str; 3] = ["form", "survey", "quiz"];
 
 pub fn slide() -> Schema {
     z::object([("id", z::string()), ("jumpTo", z::array(z::object([("when", condition().nullable()), ("slide", z::string())])))])
+}
+
+fn next_page() -> Schema {
+    z::string().max(2000).regex(r#"^(https:\/\/|\/)[^\s"'<>]*$"#, Some("An address starting with https:// or a page of the site starting with /."))
+}
+
+pub fn after() -> Schema {
+    z::union(vec![z::object([("message", z::string().trim().min(1).max(1000))]).strict(), z::object([("url", next_page())]).strict()])
+        .describe("What a person sees once the form is sent: words of thanks, or the page or Calendar they go on to. null says a plain thank-you. A funnel's next step and a quiz's result come first.")
 }
 
 pub fn score_range() -> Schema {
@@ -31,7 +43,7 @@ pub fn score_range() -> Schema {
             "button",
             z::object([
                 ("text", z::string().trim().min(1).max(60)),
-                ("url", z::string().max(2000).regex(r#"^(https:\/\/|\/)[^\s"'<>]*$"#, Some("An address starting with https:// or a page of the site starting with /."))),
+                ("url", next_page()),
             ])
             .optional(),
         ),
@@ -84,6 +96,7 @@ pub fn empty_definition() -> Value {
     json!({
         "fields": [],
         "notify": [],
+        "notifyChosen": false,
         "emailTo": [],
         "contactless": false,
         "paymentAccountId": null,
@@ -98,7 +111,11 @@ pub fn empty_definition() -> Value {
     })
 }
 
-pub const CONTACT_FIELDS: [&str; 8] = ["name", "firstName", "lastName", "email", "phone", "companyName", "city", "dateOfBirth"];
+const DELIVERY: [(&str, &str); 5] = [("name", "text"), ("phone", "phone"), ("address", "address"), ("day", "date"), ("note", "text")];
+
+pub fn delivery_part(target: &str) -> Option<&str> {
+    target.strip_prefix("delivery.").filter(|part| DELIVERY.iter().any(|(known, _)| known == part))
+}
 
 pub fn field_values(definition: &Value) -> &[Value] {
     definition.get("fields").and_then(Value::as_array).map_or(&[], Vec::as_slice)
@@ -110,10 +127,6 @@ pub fn fields_of(definition: &Value) -> Vec<FormField> {
 
 pub fn slides_of(definition: &Value) -> &[Value] {
     definition.get("slides").and_then(Value::as_array).map_or(&[], Vec::as_slice)
-}
-
-pub fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 pub fn map_to(field: &FormField) -> Option<&str> {
@@ -269,13 +282,12 @@ pub fn calculate(formula: &str, answers: &Map<String, Value>) -> Option<f64> {
 }
 
 pub struct DefinitionCheck {
-    pub mappable: HashSet<String>,
+    pub mappable: Mappable,
     pub kept: Option<(HashSet<String>, Option<String>)>,
-    pub business_name: Option<String>,
 }
 
 pub fn kept_mapping(field: &FormField) -> String {
-    format!("{}\u{0}{}", field.key, map_to(field).unwrap_or(""))
+    format!("{}\u{0}{}\u{0}{}", field.key, map_to(field).unwrap_or(""), field.kind == "file")
 }
 
 static CONSENT_PURPOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(marketing|informational:[a-z0-9-]+)$").expect("consent purpose"));
@@ -284,12 +296,47 @@ fn truthy_text(text: Option<&str>) -> bool {
     text.is_some_and(|t| !t.is_empty())
 }
 
+fn conditions<'a>(field: &'a FormField, fields: &'a [FormField]) -> Vec<&'a Condition> {
+    let mut out: Vec<&Condition> = Vec::new();
+    let mut next = field.show_when.as_ref();
+    while let Some(c) = next.filter(|c| !out.contains(c)) {
+        out.push(c);
+        next = fields.iter().find(|f| f.key == c.field).and_then(|f| f.show_when.as_ref());
+    }
+    out
+}
+
+fn never_together(a: &FormField, b: &FormField, fields: &[FormField]) -> bool {
+    let one_answer = |key: &str| fields.iter().any(|f| f.key == key && (f.kind != "checkbox" || f.options.is_none()));
+    let other = conditions(b, fields);
+    conditions(a, fields).iter().any(|x| other.iter().any(|y| x.field == y.field && one_answer(&x.field) && !any_answer(&x.equals, &y.equals)))
+}
+
+fn clashes(fields: &[FormField]) -> IndexMap<&str, Vec<usize>> {
+    let mut by_target: IndexMap<&str, Vec<usize>> = IndexMap::new();
+    for (i, field) in fields.iter().enumerate() {
+        if let Some(target) = map_to(field).filter(|t| !t.is_empty()) {
+            by_target.entry(target).or_default().push(i);
+        }
+    }
+    for at in by_target.values_mut() {
+        let all = at.clone();
+        at.retain(|i| all.iter().any(|j| i != j && !never_together(&fields[*i], &fields[*j], fields)));
+    }
+    by_target.retain(|_, at| !at.is_empty());
+    by_target
+}
+
+fn one_field(fields: &[FormField], clash: &[usize]) -> String {
+    let labels: Vec<&str> = clash.iter().map(|i| fields[*i].label.as_str()).collect();
+    format!("{} save to the same field. Give each its own, or show only one of them at a time.", labels.join(" and "))
+}
+
 pub fn definition_problems(definition: &Value, check: &DefinitionCheck) -> Vec<Problem> {
     let mut problems = Vec::new();
     let fields = fields_of(definition);
     let contactless = definition.get("contactless") == Some(&Value::Bool(true));
     let mut keys: Vec<String> = Vec::new();
-    let mut targets: Vec<(String, Vec<usize>)> = Vec::new();
     let first_terms = fields.iter().position(|f| f.terms == Some(true));
     for (i, field) in fields.iter().enumerate() {
         let at = format!("fields.{i}");
@@ -300,12 +347,12 @@ pub fn definition_problems(definition: &Value, check: &DefinitionCheck) -> Vec<P
         }
         if let Some(target) = map_to(field).filter(|t| !t.is_empty()) {
             let kept = check.kept.as_ref().is_some_and(|(mappings, _)| mappings.contains(&kept_mapping(field)));
-            if !check.mappable.contains(target) && !kept {
-                problems.push(Problem::new(format!("{at}.mapTo"), format!("There is no field \"{target}\" to map {} to.", field.label)));
-            } else if let Some(entry) = targets.iter_mut().find(|(t, _)| t == target) {
-                entry.1.push(i);
-            } else {
-                targets.push((target.to_owned(), vec![i]));
+            if let Some((part, kind)) = DELIVERY.iter().find(|(part, _)| Some(*part) == delivery_part(target)) {
+                if field.kind != *kind {
+                    problems.push(Problem::new(format!("{at}.mapTo"), format!("delivery.{part} is filled by a {kind} question; {} is not one.", field.label)));
+                }
+            } else if let Some(why) = mapping_problem(field, target, &check.mappable).filter(|_| !kept) {
+                problems.push(Problem::new(format!("{at}.mapTo"), why));
             }
         }
         if let Some(consent) = &field.consent
@@ -345,37 +392,29 @@ pub fn definition_problems(definition: &Value, check: &DefinitionCheck) -> Vec<P
             problems.push(Problem::new(format!("{at}.formula"), format!("{} needs a calculation such as \"Quantity * 10\", over numbers and other fields.", field.label)));
         }
         if field.kind == "consent" {
-            match &field.consent {
-                None => problems.push(Problem::new(format!("{at}.consent"), format!("{} needs its Channel, Purpose and wording.", field.label))),
-                Some(consent) => {
-                    if consent.checked_by_default == Some(true) {
-                        problems.push(Problem::new(format!("{at}.consent.checkedByDefault"), "A consent box always starts unticked: the person ticks it themselves."));
-                    }
-                    if let Some(name) = &check.business_name
-                        && !js::to_lower(&consent.wording).contains(&js::to_lower(name))
-                    {
-                        problems.push(Problem::new(format!("{at}.consent.wording"), format!("The consent wording must name who sends: {name}.")));
-                    }
-                }
+            if field.consent.is_none() {
+                problems.push(Problem::new(format!("{at}.consent"), format!("{} needs its Channel, Purpose and wording.", field.label)));
             }
             if contactless {
                 problems.push(Problem::new("contactless", "A contactless form cannot collect consent: it keeps no Contact to hold it."));
             }
         }
+        if field.payment.as_ref().is_some_and(|p| p.extra.is_some() && p.price_ids.as_ref().is_none_or(Vec::is_empty)) {
+            problems.push(Problem::new(format!("{at}.payment.extra"), format!("{} offers an extra with nothing to buy it with: choose what it sells first.", field.label)));
+        }
         if field.kind == "payment" && contactless {
             problems.push(Problem::new("contactless", "A contactless form cannot take payment: it keeps no Contact to pay."));
+        }
+        if field.verify == Some(true) && map_to(field).and_then(delivery_part).is_some() {
+            problems.push(Problem::new(format!("{at}.verify"), format!("A code proves the phone of who sends the form, and {} is the recipient's.", field.label)));
         }
         if field.verify == Some(true) && field.kind == "phone" && contactless {
             problems.push(Problem::new("contactless", "A contactless form cannot check a phone by SMS: it keeps no Contact to text the code to."));
         }
     }
-    for (target, at) in &targets {
-        if at.len() < 2 {
-            continue;
-        }
-        let labels: Vec<&str> = at.iter().map(|n| fields.get(*n).map_or("", |f| f.label.as_str())).collect();
-        for i in at {
-            problems.push(Problem::new(format!("fields.{i}.mapTo"), format!("{} both map to {target}: map each field to its own.", labels.join(" and "))));
+    for clash in clashes(&fields).values() {
+        for i in clash {
+            problems.push(Problem::new(format!("fields.{i}.mapTo"), one_field(&fields, clash)));
         }
     }
     for (i, field) in fields.iter().enumerate() {
@@ -389,7 +428,7 @@ pub fn definition_problems(definition: &Value, check: &DefinitionCheck) -> Vec<P
     }
     if let Some(save_to) = definition.get("scoring").and_then(|s| s.get("saveTo")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
         let kept = check.kept.as_ref().is_some_and(|(_, kept)| kept.as_deref() == Some(save_to));
-        if !check.mappable.contains(save_to) && !kept {
+        if (!check.mappable.text.contains(save_to) || save_to == ADDRESS_TARGET) && !kept {
             problems.push(Problem::new("scoring.saveTo", format!("There is no field \"{save_to}\" to save the result to.")));
         }
     }
@@ -414,9 +453,8 @@ pub fn definition_problems(definition: &Value, check: &DefinitionCheck) -> Vec<P
 
 pub fn warnings(definition: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    let raw = field_values(definition);
     let fields = fields_of(definition);
-    for (n, field) in fields.iter().enumerate() {
+    for field in &fields {
         let Some(c) = &field.show_when else { continue };
         let Some(parent) = fields.iter().find(|f| f.key == c.field) else { continue };
         let options: Option<Vec<Value>> = if parent.kind == "checkbox" && parent.options.is_none() {
@@ -424,10 +462,12 @@ pub fn warnings(definition: &Value) -> Vec<Value> {
         } else {
             parent.options.as_ref().map(|o| o.iter().map(|s| json!(s)).collect())
         };
-        let equals = raw.get(n).and_then(|f| f.get("showWhen")).and_then(|w| w.get("equals"));
-        let never = c.field == field.key || options.as_ref().is_some_and(|o| !o.iter().any(|o| same_answer(o, &c.equals)));
-        if never {
-            out.push(json!({ "field": field.key, "message": format!("{} will never show: {} has no answer \"{}\".", field.label, parent.label, js_text(equals)) }));
+        let never = c.field == field.key || options.as_ref().is_some_and(|o| !o.iter().any(|o| any_answer(o, &c.equals)));
+        if c.equals == json!([]) || c.equals == json!("") {
+            out.push(json!({ "field": field.key, "message": format!("{} will never show: choose the answer to {} it shows for.", field.label, parent.label) }));
+        } else if never {
+            let wanted: Vec<String> = c.equals.as_array().map_or(std::slice::from_ref(&c.equals), Vec::as_slice).iter().map(|w| js_text(Some(w))).collect();
+            out.push(json!({ "field": field.key, "message": format!("{} will never show: {} has no answer \"{}\".", field.label, parent.label, wanted.join("\" or \"")) }));
         }
     }
     out
@@ -464,23 +504,34 @@ pub fn form_checks(definition: &Value, kind: &str, form_id: &str, sending_number
     let mut out = Vec::new();
     let fix = |what: &str| format!("/sites/forms/{form_id}#{what}");
     let fields = fields_of(definition);
-    let mut mapped: Vec<(String, usize)> = Vec::new();
-    for field in &fields {
-        if let Some(target) = map_to(field).filter(|t| !t.is_empty()) {
-            match mapped.iter_mut().find(|(t, _)| t == target) {
-                Some(entry) => entry.1 += 1,
-                None => mapped.push((target.to_owned(), 1)),
-            }
-        }
-    }
-    for (target, n) in &mapped {
-        if *n > 1 {
-            out.push(json!({ "id": format!("two-fields-{target}"), "level": "error", "message": format!("Two fields map to {target}."), "fix": fix("fields"), "dismissed": false }));
-        }
+    for (target, clash) in clashes(&fields) {
+        out.push(json!({ "id": format!("two-fields-{target}"), "level": "error", "message": one_field(&fields, &clash), "fix": fix("fields"), "dismissed": false }));
     }
     let contactless = definition.get("contactless") == Some(&Value::Bool(true));
     if fields.iter().any(|f| f.kind == "payment") && definition.get("paymentAccountId").is_none_or(Value::is_null) {
         out.push(json!({ "id": "payment-account", "level": "error", "message": "A payment field needs a Payment account to take the money: choose one.", "fix": fix("settings/payment-account"), "dismissed": false }));
+    }
+    let prices: Vec<&FormField> = fields.iter().filter(|f| f.kind == "payment").collect();
+    for field in prices.iter().filter(|f| !f.payment.as_ref().is_some_and(FieldPayment::charges)) {
+        let id = format!("payment-price-{}", field.key);
+        let free = field.payment.as_ref().is_some_and(|p| p.amount.is_some());
+        out.push(json!({
+            "id": id,
+            "level": if free { "recommendation" } else { "error" },
+            "message": format!("{} has no price, so nothing is charged for it: set its price.", field.label),
+            "fix": fix("fields"),
+            "dismissed": free && dismissed(definition, &id)
+        }));
+    }
+    let sells = prices.iter().any(|f| f.payment.as_ref().is_some_and(|p| p.charges() && p.donation.is_none()));
+    if sells && !prices.iter().any(|f| f.required == Some(true) || f.required_when.is_some()) {
+        out.push(json!({
+            "id": "payment-optional",
+            "level": "recommendation",
+            "message": "This form can be sent without paying: mark a price as required if everyone must pay.",
+            "fix": fix("fields"),
+            "dismissed": dismissed(definition, "payment-optional")
+        }));
     }
     if kind == "quiz" {
         if !fields.iter().any(|f| f.scoring.is_some()) {
@@ -492,7 +543,7 @@ pub fn form_checks(definition: &Value, kind: &str, form_id: &str, sending_number
         }
     }
     let reachable = !contactless && fields.iter().any(|f| matches!(map_to(f), Some("contact.email" | "contact.phone")));
-    let told = ["notify", "emailTo"].iter().any(|key| definition.get(key).and_then(Value::as_array).is_some_and(|list| !list.is_empty()));
+    let told = definition["notifyChosen"] == false || ["notify", "emailTo"].iter().any(|key| definition.get(key).and_then(Value::as_array).is_some_and(|list| !list.is_empty()));
     if !reachable && !told {
         let (message, at) = if contactless {
             ("This form keeps no Contact and tells nobody, so its answers wait unseen in Submissions: choose who to tell, or an address to email the answers to, in Settings.", "settings/notify")
@@ -510,7 +561,7 @@ pub fn form_checks(definition: &Value, kind: &str, form_id: &str, sending_number
         }));
     }
     let phone = fields.iter().any(|f| f.kind == "phone");
-    let sms_consent = fields.iter().any(|f| f.kind == "consent" && f.consent.as_ref().is_some_and(|c| c.channel == "sms"));
+    let sms_consent = fields.iter().any(|f| f.kind == "consent" && f.consent.as_ref().is_some_and(|c| c.channel == "sms" && c.purpose != "informational:ad-tracking"));
     if phone && !sms_consent && !contactless {
         out.push(json!({
             "id": "sms-consent",
@@ -532,7 +583,12 @@ pub fn form_checks(definition: &Value, kind: &str, form_id: &str, sending_number
     out
 }
 
-pub fn consent_problem(field: &FormField, business_name: Option<&str>) -> Option<String> {
+fn former_name<'a>(wording: &str, business_name: Option<&str>, saved_under: Option<&'a str>) -> Option<&'a str> {
+    let (name, old) = (business_name?, saved_under.filter(|old| !old.is_empty())?);
+    (wording.contains(old) && !js::to_lower(wording).contains(&js::to_lower(name))).then_some(old)
+}
+
+pub fn consent_problem(field: &FormField, business_name: Option<&str>, saved_under: Option<&str>) -> Option<String> {
     if field.kind != "consent" {
         return None;
     }
@@ -541,12 +597,8 @@ pub fn consent_problem(field: &FormField, business_name: Option<&str>) -> Option
     if wording.is_empty() {
         return Some(format!("{} has no consent wording.", field.label));
     }
-    if let Some(name) = business_name
-        && !js::to_lower(wording).contains(&js::to_lower(name))
-    {
-        return Some(format!("{}'s wording does not name {name}, who sends now.", field.label));
-    }
-    None
+    let old = former_name(wording, business_name, saved_under)?;
+    Some(format!("{}'s wording still says {old}; the business is called {} now.", field.label, business_name?))
 }
 
 fn channel_words(channel: &str) -> &'static str {
@@ -565,26 +617,25 @@ pub fn fresh_wording(field: &FormField, business_name: &str, old_name: Option<&s
     if wording.is_empty() {
         return format!("Yes, {business_name} may {} me about {}.", channel_words(&consent.channel), consent.purpose);
     }
-    if let Some(old) = old_name.filter(|o| !o.is_empty())
-        && wording.contains(old)
-    {
-        return wording.split(old).collect::<Vec<_>>().join(business_name);
-    }
-    format!("{business_name}: {wording}")
+    former_name(wording, Some(business_name), old_name).map_or_else(|| wording.to_owned(), |old| wording.replace(old, business_name))
+}
+
+pub fn saved_under(definition: &Value) -> Option<&str> {
+    definition.get("consentBusiness").and_then(Value::as_str)
 }
 
 pub fn with_fresh_consent(definition: &Value, business_name: &str) -> Value {
     let fields = fields_of(definition);
-    if !fields.iter().any(|f| consent_problem(f, Some(business_name)).is_some()) {
+    let old = saved_under(definition);
+    if !fields.iter().any(|f| consent_problem(f, Some(business_name), old).is_some()) {
         return definition.clone();
     }
-    let old = definition.get("consentBusiness").and_then(Value::as_str);
     let raw = field_values(definition);
     let next_fields: Vec<Value> = raw
         .iter()
         .zip(fields.iter())
         .map(|(value, f)| {
-            if consent_problem(f, Some(business_name)).is_some() && f.consent.is_some() {
+            if consent_problem(f, Some(business_name), old).is_some() && f.consent.is_some() {
                 let mut next = value.clone();
                 next["consent"]["wording"] = json!(fresh_wording(f, business_name, old));
                 next
@@ -677,6 +728,3 @@ pub fn score(definition: &Value, answers: &Map<String, Value>) -> Value {
     })
 }
 
-pub fn number_value(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 { json!(n as i64) } else { json!(n) }
-}

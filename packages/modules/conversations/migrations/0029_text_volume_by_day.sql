@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none new objects, and conversations_text_volume keeps its signature and answer
-
 CREATE TABLE conversations_text_days (
   account_id uuid NOT NULL REFERENCES accounts (id),
   day date NOT NULL,

@@ -5,20 +5,20 @@
 import { Badge, Button, Card, Icon, Skeleton } from '@mados/ui';
 import { FileSignature, Plus } from 'lucide-react';
 import { Suspense, lazy, useState } from 'react';
-import { useToolQuery } from '../../api/api-context.tsx';
 import { useAllowed } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { TONE } from './types.ts';
+import { usePagedList } from '../../shared/pages.tsx';
 
 const DocumentDetail = lazy(async () => ({ default: (await import('./document-detail.tsx')).DocumentDetail }));
 const DocumentDialog = lazy(async () => ({ default: (await import('./documents.tsx')).DocumentDialog }));
 
 export function DocumentsCard({ contactId, recordId }: { contactId: string | null; recordId?: string }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const { allowed } = useAllowed(['payments.documents.create', 'payments.documents.send']);
   const canSend = allowed?.has('payments.documents.create') && allowed.has('payments.documents.send');
-  const list = useToolQuery('payments.documents.list', recordId ? { recordId } : contactId ? { contactId } : null);
+  const list = usePagedList('payments.documents.list', recordId ? { recordId, limit: 10 } : contactId ? { contactId, limit: 10 } : null);
   const [sending, setSending] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const docs = list.data?.documents ?? [];
@@ -49,16 +49,27 @@ export function DocumentsCard({ contactId, recordId }: { contactId: string | nul
         </div>
       ) : (
         <ul className="flex flex-col p-1">
-          {docs.slice(0, 10).map((d) => (
+          {docs.map((d) => (
             <li key={d.id}>
               <button type="button" className="flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-start hover:bg-hover" onClick={() => setOpen(d.id)} data-testid="record-document">
-                <span className="min-w-0 truncate text-body">{d.title}</span>
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-body">{d.title}</span>
+                  {d.recipients.map((r) =>
+                    r.status === 'signed' && r.signedAt ? (
+                      <span key={r.contactId} className="text-small text-text-muted">
+                        {t(r.role === 'approver' ? 'money.docDetail.approvedBy' : 'money.docDetail.signedBy', { name: r.name ?? '', when: format.dateTime(new Date(r.signedAt)) })}
+                        {r.signedAs ? ` ${t('money.docDetail.signedUnder', { name: r.signedAs })}` : null}
+                      </span>
+                    ) : null,
+                  )}
+                </span>
                 <Badge tone={TONE[d.status] ?? 'neutral'}>{t(`money.document.status.${d.status}` as MessageKey)}</Badge>
               </button>
             </li>
           ))}
         </ul>
       )}
+      {list.pager}
       <Suspense fallback={null}>
         {canSend && sending ? <DocumentDialog open onClose={() => setSending(false)} templateId={null} contactId={contactId} {...(recordId ? { recordId } : {})} /> : null}
         <DocumentDetail id={open} onClose={() => setOpen(null)} />

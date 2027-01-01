@@ -191,7 +191,8 @@ impl Smtp {
 
     fn outcome(&self, error: SmtpError, reference: &str, asked: bool, streamed: bool) -> SendResult {
         let SmtpError { response_code: reply, code, message: reason, .. } = error;
-        if matches!(reply, Some(530 | 534 | 535)) || matches!(code, "EAUTH" | "ENOAUTH") {
+        let for_now = reply.is_some_and(|n| (400..500).contains(&n));
+        if !for_now && (matches!(reply, Some(530 | 534 | 535)) || matches!(code, "EAUTH" | "ENOAUTH")) {
             report_error("email.smtp", &format!("the SMTP server refused our sign-in: {reason}"));
             return SendResult::Refused { reason: "our SMTP sign-in was not accepted".into(), code: Some(reply.map_or_else(|| code.into(), |n| n.to_string())) };
         }

@@ -56,7 +56,7 @@ export interface FakeMetaGraph {
     numbers: { display: string; name?: string; onBizApp?: boolean; platform?: string; pinSet?: boolean; quality?: string; nameStatus?: string; limit?: string }[];
     verification?: string;
   }): { code: string; token: string; waba: string; numbers: { id: string; display: string }[] };
-  pagesSignIn(input: { pages: { name: string; tasks?: string[]; instagram?: string }[] }): { code: string; pages: { id: string; token: string; instagram: string | null }[] };
+  pagesSignIn(input: { pages: { name: string; tasks?: string[]; instagram?: string }[]; business?: boolean }): { code: string; pages: { id: string; token: string; instagram: string | null }[] };
   media(bytes: Buffer, mimeType: string): string;
   callPermission(numberId: string, user: string, status: 'granted' | 'denied' | 'no_permission'): void;
   person(input: { account: string; firstName?: string; lastName?: string; name?: string; username?: string; picture?: string | { bytes: Buffer; mimeType: string }; consent?: boolean }): string;
@@ -67,12 +67,14 @@ export interface FakeMetaGraph {
   webhook(body: unknown, secret?: string): { body: string; signature: string };
 }
 
+const AD_SCOPES = ['ads_management', 'pages_show_list', 'leads_retrieval', 'pages_manage_metadata'];
 const id = () => String(10 ** 14 + Math.floor(Math.random() * 9 * 10 ** 14));
 
 export function installMetaGraph(http: FakeHttp, app = { appId: id(), appSecret: randomBytes(16).toString('hex') }): FakeMetaGraph {
   const codes = new Map<string, { kind: 'whatsapp'; token: string } | { kind: 'pages'; token: string }>();
   const businessTokens = new Map<string, string>();
   const userTokens = new Map<string, string[]>();
+  const businessOf = new Map<string, string>();
   const numbers = new Map<string, Number_>();
   const verifications = new Map<string, string>();
   const pages = new Map<string, Page>();
@@ -150,7 +152,9 @@ export function installMetaGraph(http: FakeHttp, app = { appId: id(), appSecret:
     }
     if (path === '/debug_token') {
       if (tokenOf(request, url) !== `${app.appId}|${app.appSecret}`) return bad('Invalid app token.', 190);
-      const waba = wabaOfToken(q.get('input_token') ?? '');
+      const asked = q.get('input_token') ?? '';
+      if (userTokens.has(asked)) return { status: 200, body: { data: { app_id: app.appId, is_valid: true, ...(businessOf.has(asked) ? { expires_at: 0 } : { type: 'USER' }), scopes: AD_SCOPES } } };
+      const waba = wabaOfToken(asked);
       if (!waba) return { status: 200, body: { data: { is_valid: false } } };
       return { status: 200, body: { data: { app_id: app.appId, is_valid: true, scopes: ['whatsapp_business_management', 'whatsapp_business_messaging'], granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: [waba] }, { scope: 'whatsapp_business_messaging', target_ids: [waba] }] } } };
     }
@@ -159,12 +163,17 @@ export function installMetaGraph(http: FakeHttp, app = { appId: id(), appSecret:
     const parts = path.split('/').filter(Boolean);
     const [first, second] = parts;
     const owned = userTokens.get(token);
+    if (owned && path === '/me' && (q.get('fields') ?? '').split(',').includes('client_business_id')) {
+      const business = businessOf.get(token);
+      if (!business) return bad('(#190) The client_business_id field can only be accessed using a Business Integration System User access token.', 190);
+      return { status: 200, body: { id: owned[0], client_business_id: business } };
+    }
     const ownAds = [...ads].filter(([, ad]) => owned?.includes(ad.pageId));
     const accountId = owned?.[0];
     if (ownAds.length && accountId) {
       const account = { id: `act_${accountId}`, currency: 'USD', timezone_name: 'UTC', name: 'Test ads', user_tasks: ['MANAGE'] };
       if (path === '/me') return { status: 200, body: { id: accountId } };
-      if (path === '/me/permissions') return { status: 200, body: { data: ['ads_management', 'pages_show_list', 'leads_retrieval', 'pages_manage_metadata'].map(permission => ({ permission, status: 'granted' })) } };
+      if (path === '/me/permissions') return { status: 200, body: { data: AD_SCOPES.map(permission => ({ permission, status: 'granted' })) } };
       if (path === '/me/adaccounts') return { status: 200, body: { data: [account] } };
       if (path === `/${accountId}/events` && request.method === 'POST') return { status: 200, body: { events_received: 1, messages: [], fbtrace_id: `trace-${id()}` } };
       if (first === account.id) {
@@ -383,6 +392,7 @@ export function installMetaGraph(http: FakeHttp, app = { appId: id(), appSecret:
         return { id: page.id, token: page.token, instagram: page.instagram?.id ?? null };
       });
       userTokens.set(user, made.map((p) => p.id));
+      if (input.business) businessOf.set(user, id());
       const code = `code-${randomBytes(12).toString('hex')}`;
       codes.set(code, { kind: 'pages', token: user });
       return { code, pages: made };

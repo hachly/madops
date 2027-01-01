@@ -6,345 +6,56 @@
       "id": "brands.create",
       "title": "Run several Brands from one Account",
       "behaviour": "An Account's Owners and Admins create Brands, each with its own name, logo, favicon, colours, default language, help content and app host. Each Sub-account belongs to one Brand, and everything its Users, Members and Contacts see uses that Brand, never ours. The Account keeps one team, one console and one Wallet across its Brands. Sign-in is per Brand. A Brand that still holds Sub-accounts cannot be deleted. Changes are logged and can be undone.",
-      "tools": ["brands.create", "brands.update", "brands.delete", "brands.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor has only the Brand 'Harbor Digital'",
-          "when": "they create the Brand Bay with a logo, a favicon and its colours",
-          "then": "Bay is listed beside 'Harbor Digital', its app host shows Bay's name and logo on the sign-in page and never ours, and the Activity log names the Owner",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Brands",
-          "given": "Harbor has only the Brand 'Harbor Digital'",
-          "when": "they create a Brand",
-          "then": "refused with the permission error; nothing is created",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Admin of Acme, who is Sub-account staff only",
-          "given": "Acme is in 'Harbor Digital'",
-          "when": "they change the Brand's logo",
-          "then": "refused; only Account staff manage Brands, and nothing changes",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor has the Brand 'Harbor Digital'",
-          "when": "they create another Brand named 'Harbor Digital', and one with no name",
-          "then": "each is refused with an error naming the field; nothing is created",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Birch is in Bay",
-          "when": "they delete Bay",
-          "then": "refused, naming Birch as a Sub-account to move first; nothing changes",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Brands",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor has only the Brand 'Harbor Digital'",
-          "when": "it creates the Brand Bay",
-          "then": "Bay exists, and the Activity log names the assistant and the Owner",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Owner of Kestrel",
-          "given": "Harbor runs Bay",
-          "when": "they fetch Bay by its id",
-          "then": "not found",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they changed Bay's main colour a minute ago",
-          "when": "they undo",
-          "then": "Bay's pages show the old colour from their next load, and the undo is logged",
-          "test": "acceptance/brands/brands.spec.ts#brands.create.ac8"
-        }
+      "tools": [
+        "brands.create",
+        "brands.update",
+        "brands.delete",
+        "brands.list"
       ]
     },
     {
       "id": "brands.domain.connect",
       "title": "Put each Brand on its own domains",
       "behaviour": "A Brand's app, Client portal, help site and MCP address each answer on a domain the Account owns, such as app.bay.example, with a certificate issued automatically. Ownership is checked before a domain is bound, and a domain belongs to one Brand only. Until then the Brand answers on a neutral host that never shows our name. Removing a domain stops routing and sign-in on it at once.",
-      "tools": ["brands.domains.add", "brands.domains.verify", "brands.domains.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["brands.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Birch is in Bay, and app.bay.example points to us",
-          "when": "they add app.bay.example as Bay's app domain and its ownership check passes",
-          "then": "Bay's app and sign-in answer on app.bay.example with a valid certificate, Birch's Users reach Birch there, and the Activity log names the Owner",
-          "test": "acceptance/brands/domains.spec.ts#brands.domain.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Owner of Harbor",
-          "given": "app.bay.example does not yet carry the ownership record",
-          "when": "they add it as Bay's app domain",
-          "then": "refused until ownership is shown, with the record to add; Bay keeps its current host",
-          "test": "acceptance/brands/domains.spec.ts#brands.domain.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Brands",
-          "given": "app.bay.example points to us",
-          "when": "they add it to Bay",
-          "then": "refused with the permission error; nothing is bound",
-          "test": "acceptance/brands/domains.spec.ts#brands.domain.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Owner of Kestrel",
-          "given": "app.bay.example is bound to Bay",
-          "when": "they add app.bay.example to Kestrel",
-          "then": "refused as taken, without naming the Account that holds it",
-          "test": "acceptance/brands/domains.spec.ts#brands.domain.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Birch's Users sign in on app.bay.example",
-          "when": "they remove app.bay.example from Bay",
-          "then": "requests to app.bay.example no longer reach Bay, and a sign-in there fails at once",
-          "test": "acceptance/brands/domains.spec.ts#brands.domain.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["memberships.portal.setup"],
-          "given": "Birch's Client portal is on, and portal.bay.example points to us",
-          "when": "they add portal.bay.example as Bay's portal domain and its ownership check passes",
-          "then": "Birch's Client portal answers on portal.bay.example with Bay's name and logo",
-          "test": "acceptance/brands/domains.spec.ts#brands.domain.connect.ac6"
-        }
+      "tools": [
+        "brands.domains.add",
+        "brands.domains.verify",
+        "brands.domains.remove"
       ]
     },
     {
       "id": "brands.links",
       "title": "Brand the links we generate",
       "behaviour": "Every link we generate for a Brand's Sub-accounts, such as tracked and short links, file, invoice, booking and payment links, unsubscribe links and the API docs, uses the Brand's verified link domain instead of ours. A Brand without one uses a neutral host that never shows our name. Links already sent keep working after the link domain changes. Changes are logged.",
-      "tools": ["brands.links.set", "links.resolve"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["brands.domain.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Birch is in Bay, and links.bay.example passed its ownership check",
-          "when": "they make links.bay.example Bay's link domain and generate a test link for Birch",
-          "then": "the test link starts with links.bay.example, and the Activity log names the Owner",
-          "test": "acceptance/brands/links.spec.ts#brands.links.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin of Birch",
-          "needs": ["payments.invoice.send"],
-          "given": "Bay's link domain is links.bay.example",
-          "when": "they send Zygmunt an invoice by email",
-          "then": "the invoice link in the email starts with links.bay.example and shows nothing of ours",
-          "test": "acceptance/brands/links.spec.ts#brands.links.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["payments.invoice.send"],
-          "given": "Zygmunt was sent an invoice link on links.bay.example last week",
-          "when": "they change Bay's link domain to go.bay.example, and Zygmunt opens the old link",
-          "then": "the old link still opens his invoice",
-          "test": "acceptance/brands/links.spec.ts#brands.links.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "go.bay.example has not passed its ownership check",
-          "when": "they make it Bay's link domain",
-          "then": "refused until ownership is shown; Bay's link domain is unchanged",
-          "test": "acceptance/brands/links.spec.ts#brands.links.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Brands",
-          "given": "links.bay.example passed its ownership check",
-          "when": "they make it Bay's link domain",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/brands/links.spec.ts#brands.links.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "User role",
-          "needs": ["payments.invoice.send"],
-          "given": "Acme is in 'Harbor Digital', and Bay's link domain is links.bay.example",
-          "when": "they send Ada an invoice",
-          "then": "its link uses the link domain of 'Harbor Digital', never Bay's",
-          "test": "acceptance/brands/links.spec.ts#brands.links.ac6"
-        }
+      "tools": [
+        "brands.links.set",
+        "links.resolve"
       ]
     },
     {
       "id": "brands.email-domain",
       "title": "Send each Brand's system email from its own domain",
       "behaviour": "Email the app sends for a Brand, such as invitations, sign-in and password emails, Notifications and receipts, comes from the Brand's verified sending domain and name. Until the domain passes its checks, it comes from a neutral domain with the Brand's name and no mention of us. A domain that later fails its checks falls back the same way and raises a Needs attention item. A Sub-account's email never uses another Brand's domain.",
-      "tools": ["brands.email-domain.set", "brands.email-domain.check"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["brands.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Birch is in Bay, and mail.bay.example passes its sending checks",
-          "when": "they make mail.bay.example Bay's email domain, and the Admin of Birch invites pat@example.com",
-          "then": "the invitation comes from mail.bay.example under Bay's name",
-          "test": "acceptance/brands/email-domain.spec.ts#brands.email-domain.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Owner of Harbor",
-          "given": "mail.bay.example fails its sending checks",
-          "when": "they make it Bay's email domain",
-          "then": "refused, naming the failed check; Bay's email still comes from the neutral domain under Bay's name",
-          "test": "acceptance/brands/email-domain.spec.ts#brands.email-domain.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Bay sends from mail.bay.example",
-          "when": "its sending records are removed and the daily check runs",
-          "then": "Bay's email falls back to the neutral domain under Bay's name, and Needs attention tells Harbor's admins what to fix",
-          "test": "acceptance/brands/email-domain.spec.ts#brands.email-domain.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Brands",
-          "given": "mail.bay.example passes its sending checks",
-          "when": "they make it Bay's email domain",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/brands/email-domain.spec.ts#brands.email-domain.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin role",
-          "given": "Acme is in 'Harbor Digital', and Bay sends from mail.bay.example",
-          "when": "they invite pat@example.com to Acme",
-          "then": "the invitation comes under the name of 'Harbor Digital', never from Bay's domain",
-          "test": "acceptance/brands/email-domain.spec.ts#brands.email-domain.ac5"
-        }
+      "tools": [
+        "brands.email-domain.set",
+        "brands.email-domain.check"
       ]
     },
     {
       "id": "brands.menu",
       "title": "Shape each Brand's menu",
       "behaviour": "For each Brand, and optionally each Client plan, the Account renames, reorders and hides menu items and adds custom links that open an outside page in a new tab or inside the app. Hiding an item never changes anyone's rights, and a User without rights in a module never sees its item. Custom links use https and pass the User's and Sub-account's ids only when an Admin turns that on. Sub-accounts follow their Brand's menu. Changes are logged and can be undone.",
-      "tools": ["brands.menu.get", "brands.menu.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["brands.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' has the default menu",
-          "when": "they add the link 'Training' to https://learn.harbor.example, opening inside the app, and move it to the top",
-          "then": "Acme's Users see 'Training' first in the menu, it opens the page inside the app, and the Activity log names the Owner",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Harbor hid the item 'Payments' in the menu of 'Harbor Digital', and this Role has view in Payments",
-          "when": "they open Acme's payments page by its address",
-          "then": "the page opens; hiding an item changes no rights",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "'Harbor Digital' has the default menu",
-          "when": "they add a link to http://learn.harbor.example, and one to 'javascript:alert(1)'",
-          "then": "both are refused: custom links must use https; the menu is unchanged",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Brands",
-          "given": "'Harbor Digital' has the default menu",
-          "when": "they add a link",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Admin of Acme, who is Sub-account staff only",
-          "given": "Acme is in 'Harbor Digital'",
-          "when": "they reorder the Brand's menu",
-          "then": "refused; only Account staff shape a Brand's menu",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without view in Conversations",
-          "given": "the menu of 'Harbor Digital' shows Conversations",
-          "when": "they open Acme",
-          "then": "their menu has no Conversations item",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["account.client-plan.subscribe"],
-          "given": "the Client plan 'Pro' adds the link 'Coaching', Acme is on 'Pro' and Cedar is not",
-          "when": "Users of Acme and of Cedar open the app",
-          "then": "only Acme's Users see 'Coaching'",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Sam, User role",
-          "given": "'Training' is set to pass the User's and Sub-account's ids, but an Admin has not turned that on",
-          "when": "Sam opens 'Training'",
-          "then": "the page opens without any ids",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they removed 'Training' from the menu a minute ago",
-          "when": "they undo",
-          "then": "'Training' is back in its place for every Sub-account in the Brand",
-          "test": "acceptance/brands/menu.spec.ts#brands.menu.ac9"
-        }
+      "tools": [
+        "brands.menu.get",
+        "brands.menu.update"
       ]
     },
     {
       "id": "brands.layout",
       "title": "Pick each Brand's navigation layout",
       "behaviour": "Each Brand picks a navigation layout, such as a side menu or a top bar, collapsed or open by default, in its own colours, and each User can collapse the menu for themselves. A layout changes only where things sit, never what anyone can reach. It applies from each User's next page, on the web and in the installed app. Changes are logged and can be undone.",
-      "tools": ["brands.layout.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["brands.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Birch is in Bay, which uses the side menu",
-          "when": "they switch Bay to the top bar",
-          "then": "Birch's Users see the top bar from their next page, with the same items, and the Activity log names the Owner",
-          "test": "acceptance/brands/layout.spec.ts#brands.layout.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Brands",
-          "given": "Bay uses the side menu",
-          "when": "they switch Bay to the top bar",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/brands/layout.spec.ts#brands.layout.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Bay uses the side menu",
-          "when": "they pick a layout that does not exist",
-          "then": "the error names the layouts on offer; nothing changes",
-          "test": "acceptance/brands/layout.spec.ts#brands.layout.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Sam, User role",
-          "given": "'Harbor Digital' opens the side menu by default",
-          "when": "Sam collapses it",
-          "then": "it stays collapsed for Sam on his next visits, and Kim still sees it open",
-          "test": "acceptance/brands/layout.spec.ts#brands.layout.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "User role",
-          "given": "Bay switched to the top bar, and Acme is in 'Harbor Digital'",
-          "when": "they open Acme",
-          "then": "Acme keeps the layout of 'Harbor Digital'",
-          "test": "acceptance/brands/layout.spec.ts#brands.layout.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they switched Bay to the top bar a minute ago",
-          "when": "they undo",
-          "then": "Bay uses the side menu again from each User's next page",
-          "test": "acceptance/brands/layout.spec.ts#brands.layout.ac6"
-        }
+      "tools": [
+        "brands.layout.set"
       ]
     }
   ]

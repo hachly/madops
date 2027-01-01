@@ -13,7 +13,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../tools/agent/eslint-formatter.cjs .",
+    "lint": "eslint --max-warnings 0 --format ../../tools/dev/eslint-formatter.cjs .",
     "test": "vitest run",
     "tokens": "node scripts/tokens.ts"
   },
@@ -31,7 +31,6 @@
     "react-dom": "catalog:"
   },
   "devDependencies": {
-    "@types/estree": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

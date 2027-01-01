@@ -10,9 +10,9 @@ export function isWalletRefusal(code: unknown): code is WalletRefusalReason {
   return typeof code === 'string' && REFUSAL_REASONS.has(code);
 }
 
-export type WalletStop = 'wallet-empty' | 'spending-cap' | 'sending-paused';
+export type WalletStop = 'wallet-empty' | 'client-wallet-empty' | 'spending-cap' | 'sending-paused';
 
-export const WALLET_STOPS: readonly WalletStop[] = ['wallet-empty', 'spending-cap', 'sending-paused'];
+export const WALLET_STOPS: readonly WalletStop[] = ['wallet-empty', 'client-wallet-empty', 'spending-cap', 'sending-paused'];
 
 export function isWalletStop(reason: unknown): reason is WalletStop {
   return typeof reason === 'string' && (WALLET_STOPS as readonly string[]).includes(reason);
@@ -21,6 +21,7 @@ export function isWalletStop(reason: unknown): reason is WalletStop {
 export function walletStop(reason: string): WalletStop {
   if (reason === 'daily_cap' || reason === 'monthly_cap') return 'spending-cap';
   if (reason === 'account_paused') return 'sending-paused';
+  if (reason === 'client_wallet_empty') return 'client-wallet-empty';
   return 'wallet-empty';
 }
 
@@ -32,7 +33,7 @@ export function walletCause(reason: string): string {
   if (reason === 'account_paused') return 'paid sending is paused after a disputed top-up';
   if (reason === 'daily_cap') return "the Sub-account's daily spending cap is reached";
   if (reason === 'monthly_cap') return "the Sub-account's monthly spending cap is reached";
-  return 'the Wallet is empty';
+  return 'the Wallet is too low';
 }
 
 export function walletRemedy(reason: string, then: string | null = null): string {
@@ -45,17 +46,11 @@ export function walletRemedy(reason: string, then: string | null = null): string
   return `Top up the Wallet${after}.`;
 }
 
-export function walletReasonIn(message: string): 'wallet_empty' | 'client_wallet_empty' | 'account_paused' | null {
-  const said = message.toLowerCase();
-  for (const reason of ['client_wallet_empty', 'account_paused', 'wallet_empty'] as const) if (said.includes(walletCause(reason).toLowerCase())) return reason;
-  return null;
-}
+const TOP_UP_FIXES: ReadonlySet<string> = new Set(['wallet_empty', 'client_wallet_empty', 'account_paused', 'wallet-empty', 'client-wallet-empty', 'sending-paused']);
 
-export function toppingUpFixes(message: string): boolean {
-  return /\bTop (it up|up the Wallet)\b/.test(message);
+export function toppingUpFixes(reason: string | null | undefined): boolean {
+  return TOP_UP_FIXES.has(reason ?? '');
 }
-
-export const WALLET_PAID_CHANNELS: readonly string[] = ['sms', 'mms', 'email'];
 
 export interface SendingWallet {
   accountPays?: boolean | undefined;
@@ -68,14 +63,6 @@ export function walletCannotPay(view: SendingWallet | null | undefined): 'wallet
   const own = view.subAccountWallet;
   if (own && (own.paused === true || BigInt(own.available.amountMicros) <= 0n)) return 'client_wallet_empty';
   return (view.paysHere ?? view.accountPays) === false ? 'wallet_empty' : null;
-}
-
-export function walletStopped(what: string, reason: string, then: string | null = null): string {
-  return `${what}: ${walletCause(reason)}. ${walletRemedy(reason, then)}`;
-}
-
-export function walletNotSent(reason: string, then: string | null = 'send it again'): string {
-  return walletStopped('Not sent', reason, then);
 }
 
 export function walletRefused(reason: string, then: string | null = 'try again'): string {

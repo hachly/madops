@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, EmptyState, FieldRow, Icon, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
+import { Badge, Button, Card, EmptyState, FieldRow, FieldRowsStacked, Icon, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
 import { CheckCircle2, Globe, ImageUp, Mail, Palette, Plus, Trash2, XCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAllowed } from '../api/boot.ts';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi, useToolQuery, useEvery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
+import { languageName } from '../i18n/translator.ts';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
-import { CopyValue } from '../settings/section.tsx';
 import { DnsRecords, FoundBadge, type DnsRecordRow } from '../settings/dns-records.tsx';
 import { useToast } from '../shell/toasts.tsx';
-import type { MessageKey } from '../i18n/translator.ts';
+import { featureLabel } from '../shell/features.ts';
 import { accentHex, ColourInput } from '../shared/colour-input.tsx';
 import { errorOf, FormDialog, Loaded } from './parts.tsx';
 import { FEATURE_GROUPS } from './selling-plan-editor.tsx';
@@ -24,7 +24,8 @@ interface Domain {
   purpose: string;
   status: 'pending' | 'verified' | 'failing';
   verification: { type: 'TXT'; name: string; value: string };
-  records: { type: 'TXT' | 'CNAME'; name: string; value: string }[];
+  zone: string;
+  records: { type: 'TXT' | 'CNAME'; name: string; enterHost: string; value: string }[];
   certificate: string;
 }
 
@@ -104,7 +105,7 @@ function BrandWording({ brand }: { brand: Brand }) {
   const [adding, setAdding] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const label = (key: string) => (key.startsWith('module.') ? t(`agency.feature.${key.slice('module.'.length)}` as MessageKey) || key : key);
+  const label = (key: string) => (key.startsWith('module.') ? t(featureLabel(key.slice('module.'.length))) || key : key);
   const keys = [...new Set([...Object.keys(saved), ...Object.keys(words)])];
   const changed = Object.fromEntries(keys.flatMap((key) => ((words[key] ?? '').trim() === (saved[key] ?? '') ? [] : [[key, (words[key] ?? '').trim()]])));
   const free = WORD_KEYS.filter((key) => !(key in words));
@@ -135,7 +136,7 @@ function BrandWording({ brand }: { brand: Brand }) {
       data-testid="brand-wording"
     >
       <span className="text-body-medium text-text">{t('brands.wording')}</span>
-      <p className="text-small text-text-muted">{t('brands.wordingHint', { language: brand.defaultLocale })}</p>
+      <p className="text-small text-text-muted">{t('brands.wordingHint', { language: languageName(brand.defaultLocale) })}</p>
       {Object.keys(words).map((key) => (
         <div key={key} className="flex flex-wrap items-center gap-2" data-testid="brand-word">
           <span className="w-48 text-body text-text" title={key}>
@@ -332,39 +333,27 @@ function BrandPayments({ brand }: { brand: Brand }) {
   );
 }
 
-function DnsRecordLine({ type, name, value }: { type: string; name: string; value: string | null }) {
-  const { t } = useApp();
-  return (
-    <span className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1" data-testid="dns-record">
-      <Mono className="text-text-secondary">{type}</Mono>
-      <CopyValue wrap value={name} copyLabel={t('brands.copyName')} copiedLabel={t('brands.copied')} data-testid="dns-name" />
-      {value !== null ? <CopyValue wrap value={value} copyLabel={t('brands.copyValue')} copiedLabel={t('brands.copied')} data-testid="dns-value" /> : null}
-    </span>
-  );
-}
-
 const LOOK_AGAIN_MS = 20_000;
 
-function BrandDomainRecords({ brandId, domain }: { brandId: string; domain: Brand['domains'][number] }) {
+function BrandDomainRecords({ brandId, domain, sender }: { brandId: string; domain: Brand['domains'][number]; sender: string }) {
   const { t } = useApp();
   const check = useToolQuery('brands.domains.check', { brandId, host: domain.host });
-  const { refresh } = check;
   const ready = check.data?.ready === true;
-  useEffect(() => {
-    if (ready) return;
-    const timer = window.setInterval(() => void refresh(), LOOK_AGAIN_MS);
-    return () => window.clearInterval(timer);
-  }, [ready, refresh]);
-  const seen = (name: string, type: string) => check.data?.records.find((r) => r.name === name && r.type === type);
-  const rows: DnsRecordRow[] = domain.records.map((r) => {
-    const found = seen(r.name, r.type);
-    const other = found && !found.found && found.holds.length > 0 ? t('brands.dnsHolds', { value: found.holds.join(', ') }) : null;
-    return { type: r.type, name: r.name, value: r.value, status: <FoundBadge found={found ? found.found : null} />, note: other };
-  });
+  useEvery(!ready, check.refresh, LOOK_AGAIN_MS);
+  const rows = (check.data?.records ?? domain.records.map((r) => ({ ...r, found: null, holds: [], note: null }))).map((r): DnsRecordRow => ({
+    type: r.type,
+    name: r.name,
+    enterHost: r.enterHost,
+    value: r.value,
+    status: <FoundBadge found={r.found} />,
+    note: r.note ?? (r.found === false && r.holds.length > 0 ? t('brands.dnsHolds', { value: r.holds.join(', ') }) : null),
+  }));
   return (
     <div className="flex flex-col gap-2" data-testid="brand-domain-records">
-      <p className="text-small text-text-secondary">{t(ready ? 'brands.recordsReady' : 'brands.recordsNeeded', { count: domain.records.length })}</p>
-      <DnsRecords domain={domain.host} records={rows} testId="brand-dns" />
+      <p className="text-small text-text-secondary">
+        {domain.purpose === 'email' ? t(ready ? 'brands.emailReady' : 'brands.emailRecords', { from: sender }) : t(ready ? 'brands.recordsReady' : 'brands.recordsNeeded', { count: domain.records.length })}
+      </p>
+      <DnsRecords zone={domain.zone} records={rows} testId="brand-dns" />
     </div>
   );
 }
@@ -373,7 +362,8 @@ function BrandEmail({ brand }: { brand: Brand }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
-  const [domain, setDomain] = useState(brand.email.neutral ? '' : brand.email.domain);
+  const waiting = brand.domains.filter((d) => d.purpose === 'email' && d.host !== brand.email.domain);
+  const [domain, setDomain] = useState(brand.email.neutral ? (waiting[0]?.host ?? '') : brand.email.domain);
   const [fromName, setFromName] = useState(brand.email.fromName);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -385,12 +375,14 @@ function BrandEmail({ brand }: { brand: Brand }) {
       if (!brand.domains.some((d) => d.host === host)) {
         await api.change('brands.domains.add', { brandId: brand.id, host, purpose: 'email' });
         api.cache.invalidate('brands.list');
+        return;
       }
       await api.change('brands.email-domain.set', { brandId: brand.id, domain: host, ...(fromName.trim() ? { fromName: fromName.trim() } : {}) });
       api.cache.invalidate('brands.list', 'brands.email-domain.check');
       toast({ message: t('brands.emailSaved', { domain: domain.trim() }) });
     } catch (caught) {
       setError(errorOf(caught).message);
+      api.cache.invalidate('brands.domains.check');
     }
   };
   return (
@@ -409,12 +401,14 @@ function BrandEmail({ brand }: { brand: Brand }) {
           if (domain.trim()) void save();
         }}
       >
-        <FieldRow label={t('brands.emailDomain')} htmlFor={`brand-email-${brand.id}`} error={error} className="w-72">
-          <Input id={`brand-email-${brand.id}`} placeholder={t('brands.emailDomainPlaceholder')} value={domain} onChange={(e) => setDomain(e.target.value)} data-testid="brand-email-domain" />
-        </FieldRow>
-        <FieldRow label={t('brands.fromName')} htmlFor={`brand-from-${brand.id}`} className="w-56">
-          <Input id={`brand-from-${brand.id}`} value={fromName} onChange={(e) => setFromName(e.target.value)} data-testid="brand-email-from" />
-        </FieldRow>
+        <FieldRowsStacked.Provider value={true}>
+          <FieldRow label={t('brands.emailDomain')} htmlFor={`brand-email-${brand.id}`} className="w-72">
+            <Input id={`brand-email-${brand.id}`} placeholder={t('brands.emailDomainPlaceholder')} value={domain} onChange={(e) => setDomain(e.target.value)} data-testid="brand-email-domain" />
+          </FieldRow>
+          <FieldRow label={t('brands.fromName')} htmlFor={`brand-from-${brand.id}`} className="w-56">
+            <Input id={`brand-from-${brand.id}`} value={fromName} onChange={(e) => setFromName(e.target.value)} data-testid="brand-email-from" />
+          </FieldRow>
+        </FieldRowsStacked.Provider>
         <Button type="submit" disabled={!domain.trim()} data-testid="brand-email-save">
           {t('brands.emailUse')}
         </Button>
@@ -424,22 +418,26 @@ function BrandEmail({ brand }: { brand: Brand }) {
           </Button>
         )}
       </form>
+      {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
       {checking && check.data ? (
-        <ul className="flex flex-col gap-1 text-small" data-testid="brand-email-checks">
-          {check.data.checks.map((c) => (
-            <li key={c.check} className="flex items-start gap-2">
-              <Icon icon={c.passed ? CheckCircle2 : XCircle} size="sm" className={c.passed ? 'text-success' : 'text-danger'} />
-              <span className="flex min-w-0 flex-col gap-1">
-                <span>
+        <div className="flex flex-col gap-2" data-testid="brand-email-checks">
+          <ul className="flex flex-col gap-1 text-small">
+            {check.data.checks.map((c, i) => (
+              <li key={`${c.check}-${i}`} className="flex items-start gap-2">
+                <Icon icon={c.passed ? CheckCircle2 : XCircle} size="sm" className={c.passed ? 'text-success' : 'text-danger'} />
+                <span className="min-w-0">
                   <span className="text-text">{c.check}</span>
                   {c.fix ? <span className="text-text-muted"> {c.fix}</span> : null}
                 </span>
-                {c.record ? <DnsRecordLine type={c.record.type} name={c.record.name} value={c.record.value} /> : null}
-              </span>
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+          {check.data.checks.some((c) => c.record) ? <DnsRecords zone={check.data.zone} records={check.data.checks.flatMap((c) => c.record ?? [])} testId="brand-email-dns" /> : null}
+        </div>
       ) : null}
+      {waiting.map((d) => (
+        <BrandDomainRecords key={d.host} brandId={brand.id} domain={d} sender={brand.email.domain} />
+      ))}
     </div>
   );
 }
@@ -495,7 +493,7 @@ function BrandCard({ brand }: { brand: Brand }) {
         id: brand.id,
         ...(name.trim() !== brand.name ? { name: name.trim() } : {}),
         ...(colour !== brand.colours.primary ? { colours: { ...brand.colours, primary: colour } } : {}),
-        ...(help.trim() && help.trim() !== brand.helpUrl ? { helpUrl: help.trim() } : {}),
+        ...(help.trim() !== (brand.helpUrl ?? '') ? { helpUrl: help.trim() || null } : {}),
         ...(terms.trim() !== (brand.termsUrl ?? '') ? { termsUrl: terms.trim() || null } : {}),
         ...(privacy.trim() !== (brand.privacyUrl ?? '') ? { privacyUrl: privacy.trim() || null } : {}),
       },
@@ -583,14 +581,14 @@ function BrandCard({ brand }: { brand: Brand }) {
               <Icon icon={Globe} size="sm" className="text-text-muted" />
               <Mono>{d.host}</Mono>
               <Badge>{t(`brands.purpose.${d.purpose}` as Parameters<typeof t>[0])}</Badge>
-              <Badge tone={d.status === 'verified' ? 'success' : d.status === 'failing' ? 'danger' : 'warning'}>{t(`brands.status.${d.status}`)}</Badge>
-              {d.status !== 'verified' ? (
+              {d.purpose === 'email' && d.host !== brand.email.domain ? <Badge>{t('brands.emailUnused')}</Badge> : <Badge tone={d.status === 'verified' ? 'success' : d.status === 'failing' ? 'danger' : 'warning'}>{t(`brands.status.${d.status}`)}</Badge>}
+              {d.status !== 'verified' && d.purpose !== 'email' ? (
                 <div className="order-last basis-full pt-1">
-                  <BrandDomainRecords brandId={brand.id} domain={d} />
+                  <BrandDomainRecords brandId={brand.id} domain={d} sender={brand.email.domain} />
                 </div>
               ) : null}
               <span className="ms-auto flex gap-1">
-                {d.status !== 'verified' ? (
+                {d.status !== 'verified' && d.purpose !== 'email' ? (
                   <Button size="sm" onClick={() => void change({ tool: 'brands.domains.verify', input: { brandId: brand.id, host: d.host }, done: () => t('brands.verified', { host: d.host }), refresh })}>
                     {t('brands.verify')}
                   </Button>
@@ -608,23 +606,25 @@ function BrandCard({ brand }: { brand: Brand }) {
               if (host.trim()) void addDomain();
             }}
           >
-            <FieldRow label={t('brands.domain')} htmlFor={`brand-host-${brand.id}`} error={hostError} className="w-72">
-              <Input id={`brand-host-${brand.id}`} placeholder={t('brands.domainPlaceholder')} value={host} onChange={(e) => setHost(e.target.value)} />
-            </FieldRow>
-            <FieldRow label={t('brands.purpose')} htmlFor={`brand-purpose-${brand.id}`} className="w-56">
-              <Select value={purpose} onValueChange={(v) => setPurpose(PURPOSES.find((p) => p === v) ?? 'app')}>
-                <SelectTrigger id={`brand-purpose-${brand.id}`} className="min-w-52">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PURPOSES.map((p) => (
-                    <SelectItem key={p} value={p}>
-                      {t(`brands.purpose.${p}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FieldRow>
+            <FieldRowsStacked.Provider value={true}>
+              <FieldRow label={t('brands.domain')} htmlFor={`brand-host-${brand.id}`} error={hostError} className="w-72">
+                <Input id={`brand-host-${brand.id}`} placeholder={t('brands.domainPlaceholder')} value={host} onChange={(e) => setHost(e.target.value)} />
+              </FieldRow>
+              <FieldRow label={t('brands.purpose')} htmlFor={`brand-purpose-${brand.id}`} className="w-56">
+                <Select value={purpose} onValueChange={(v) => setPurpose(PURPOSES.find((p) => p === v) ?? 'app')}>
+                  <SelectTrigger id={`brand-purpose-${brand.id}`} className="min-w-52">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PURPOSES.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {t(`brands.purpose.${p}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FieldRow>
+            </FieldRowsStacked.Provider>
             <Button type="submit" disabled={!host.trim()}>
               {t('brands.addDomain')}
             </Button>

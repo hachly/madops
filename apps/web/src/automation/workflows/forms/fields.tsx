@@ -3,13 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Combobox, FieldRow, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from '@mados/ui';
-import { useParams } from '@tanstack/react-router';
 import { createContext, useId, type ReactNode } from 'react';
-import { useToolQuery } from '../../../api/api-context.tsx';
+import { useApi, useToolQuery } from '../../../api/api-context.tsx';
+import { useOwnCurrency } from '../../../api/boot.ts';
 import { useApp } from '../../../app-context.tsx';
 import { contactKind } from '../../../records/kinds.ts';
 import { allFields } from '../../../records/values.tsx';
-import { useBusiness } from '../../../money/payments/commerce-data.ts';
 import { fieldById, lineAdapter } from '../../../money/email/write-adapters.ts';
 import { PipelinePicker, StagePicker, usePipelines } from '../../../shared/pipeline-picker.tsx';
 import { useNewPipeline } from './create-in-place.tsx';
@@ -68,15 +67,24 @@ export const str = (value: unknown): string => (typeof value === 'string' ? valu
 export const num = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
 export function useBusinessCurrency(): string | undefined {
-  const { subAccountId = '' } = useParams({ strict: false });
-  return useBusiness(subAccountId).currency ?? undefined;
+  const { accountScope } = useApi();
+  const own = useOwnCurrency();
+  return accountScope ? undefined : own;
 }
+
+export function useStartCurrency(): string | undefined {
+  const { accountScope } = useApi();
+  return useOwnCurrency() ?? (accountScope ? 'USD' : undefined);
+}
+
 export const lines = (value: unknown): string => (Array.isArray(value) ? (value as unknown[]).map(str).join('\n') : '');
 export const fromLines = (value: string): string[] =>
   value
     .split(/[\n,]/)
     .map((v) => v.trim())
     .filter(Boolean);
+export const omit = (input: Record<string, unknown>, ...keys: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(input).filter(([k]) => !keys.includes(k)));
+
 export const obj = (value: unknown): Record<string, unknown> => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 export const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
 
@@ -171,7 +179,7 @@ export function TextField({
   merge?: boolean;
   mergeFor?: 'message' | 'email';
   placeholder?: string;
-  type?: 'text' | 'url' | 'number' | 'time' | 'date' | 'datetime-local';
+  type?: 'text' | 'url' | 'number' | 'time' | 'date';
   write?: string;
   place?: WritePlace;
 }) {
@@ -215,7 +223,7 @@ export function TextField({
   );
 }
 
-export function NumberField({ label, value, onChange, readOnly, min, hint }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void; readOnly: boolean; min?: number; hint?: string }) {
+export function NumberField({ label, value, onChange, readOnly, min, max, hint }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void; readOnly: boolean; min?: number; max?: number; hint?: string }) {
   return (
     <Field label={label} {...(hint ? { hint } : {})}>
       {(id) => (
@@ -223,6 +231,7 @@ export function NumberField({ label, value, onChange, readOnly, min, hint }: { l
           id={id}
           type="number"
           {...(min === undefined ? {} : { min })}
+          {...(max === undefined ? {} : { max })}
           value={value ?? ''}
           readOnly={readOnly}
           onChange={(e) => onChange(e.target.value === '' ? undefined : Math.trunc(Number(e.target.value)))}
@@ -245,7 +254,7 @@ export function ContactFieldPicker({ label, value, onChange, readOnly, hint }: {
           id={id}
           options={fields}
           value={value || null}
-          valueLabel={fields.find((f) => f.id === value)?.label ?? value}
+          {...(custom ? { valueLabel: t('automation.trigger.gone') } : {})}
           disabled={readOnly}
           onValueChange={(key) => onChange(key ?? undefined)}
           text={{ label, placeholder: t('automation.panel.cond.pickField'), search: t('automation.panel.cond.searchFields'), empty: t('automation.panel.cond.noFields') }}
@@ -266,7 +275,7 @@ export function Section({ title, children, testId }: { title: string; children: 
 
 const NONE = '\u0000none';
 
-export function Named({ label, value, items, onChange, readOnly, none, hint }: { label: string; value: string; items: readonly { id: string; name: string }[]; onChange: (id: string | undefined) => void; readOnly: boolean; none?: string; hint?: string }) {
+export function Named({ label, value, items, onChange, readOnly, none, hint }: { label: string; value: string; items: readonly { id: string; name: string }[] | undefined; onChange: (id: string | undefined) => void; readOnly: boolean; none?: string; hint?: string }) {
   const { t } = useApp();
   return (
     <Field label={label} {...(hint ? { hint } : {})}>
@@ -277,8 +286,8 @@ export function Named({ label, value, items, onChange, readOnly, none, hint }: {
           </SelectTrigger>
           <SelectContent>
             {none ? <SelectItem value={NONE}>{none}</SelectItem> : null}
-            {value && !items.some((i) => i.id === value) ? <SelectItem value={value}>{t('automation.trigger.gone')}</SelectItem> : null}
-            {items.map((i) => (
+            {value && items && !items.some((i) => i.id === value) ? <SelectItem value={value}>{t('automation.trigger.gone')}</SelectItem> : null}
+            {items?.map((i) => (
               <SelectItem key={i.id} value={i.id}>
                 {i.name}
               </SelectItem>

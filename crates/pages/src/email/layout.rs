@@ -53,6 +53,7 @@ pub(super) struct Layout {
     images: bool,
     visibility: bool,
     previous_phone: bool,
+    rtl: bool,
 }
 
 fn styles(options: &EmailOptions, visibility: bool) -> String {
@@ -142,21 +143,19 @@ fn media(widths: &[String], images: bool) -> String {
 }
 
 impl Layout {
+    pub(super) fn of(rtl: bool) -> Self {
+        Self { rtl, ..Self::default() }
+    }
+
+    pub(super) fn start(&self) -> &'static str {
+        if self.rtl { "right" } else { "left" }
+    }
+
     pub(super) fn html(self, options: &EmailOptions, bg: &str) -> String {
+        let dir = if self.rtl { "rtl" } else { "auto" };
         let title = esc(js::trim(options.title.as_deref().unwrap_or("")));
         let label = if title.is_empty() { String::new() } else { format!("aria-label=\"{title}\" ") };
-        let preview = options.preview.as_deref().unwrap_or("").split(js::is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-        let preheader = if preview.is_empty() {
-            String::new()
-        } else {
-            let preview = esc(&preview);
-            let pad = "&#847;&zwnj;&nbsp;".repeat(24);
-            format!(
-                r#"
-    <div style="display:none;font-size:1px;color:#ffffff;line-height:1px;max-height:0px;max-width:0px;opacity:0;overflow:hidden;">{preview}{pad}</div>
-{SPACE:2}"#
-            )
-        };
+        let preheader = preheader(options);
         let media = media(&self.widths, self.images);
         let css = styles(options, self.visibility);
         let bg = expand(bg);
@@ -166,7 +165,7 @@ impl Layout {
         }
         format!(
             r##"<!doctype html>
-<html lang="und" dir="auto" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<html lang="und" dir="{dir}" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
   <head>
     <title>{title}</title>
     <!--[if !mso]><!-->
@@ -208,7 +207,7 @@ impl Layout {
       <body  class="ps-body" style="word-spacing:normal;background-color:{bg};">
 {SPACE:8}{preheader}
         <div
-           {label}aria-roledescription="email" role="article" lang="und" dir="auto" style="word-spacing:normal;background-color:{bg};"
+           {label}aria-roledescription="email" role="article" lang="und" dir="{dir}" style="word-spacing:normal;background-color:{bg};"
         >
 {SPACE:8}{body}
       </div>
@@ -221,6 +220,7 @@ impl Layout {
 
     pub(super) fn section(&mut self, columns: Vec<Column>, bg: &str, padding: u32, screen: Screen) {
         let bg = expand(bg);
+        let (start, direction) = (self.start(), if self.rtl { "rtl" } else { "ltr" });
         let class = screen.classes("ps-section", true);
         let outlook = class.split(' ').map(|s| format!("{s}-outlook")).collect::<Vec<_>>().join(" ");
         let (hide, show) = if screen == Screen::Phone { (HIDE, SHOW) } else { ("", "") };
@@ -240,7 +240,7 @@ impl Layout {
                 r#"<td class="" style="vertical-align:top;width:{px}px;" >{END}{hide}
 {SPACE:12}
       <div
-         class="mj-column-per-{class} mj-outlook-group-fix" style="font-size:0px;text-align:left;direction:ltr;display:inline-block;vertical-align:top;width:100%;"
+         class="mj-column-per-{class} mj-outlook-group-fix" style="font-size:0px;text-align:{start};direction:{direction};display:inline-block;vertical-align:top;width:100%;"
       >
 {SPACE:8}
       <table
@@ -276,7 +276,7 @@ impl Layout {
           <tbody>
             <tr>
               <td
-                 style="direction:ltr;font-size:0px;padding:{padding}px 0;text-align:center;"
+                 style="direction:{direction};font-size:0px;padding:{padding}px 0;text-align:center;"
               >
                 {show}{OUTLOOK}<table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>{inner}</tr></table>{END}{hide}
               </td>
@@ -396,6 +396,20 @@ pub(super) struct Image<'a> {
     pub alt: &'a str,
     pub width: u32,
     pub href: Option<&'a str>,
+}
+
+pub(super) fn preheader(options: &EmailOptions) -> String {
+    let preview = options.preview.as_deref().unwrap_or("").split(js::is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if preview.is_empty() {
+        return String::new();
+    }
+    let preview = esc(&preview);
+    let pad = "&#847;&zwnj;&nbsp;".repeat(24);
+    format!(
+        r#"
+    <div style="display:none;font-size:1px;color:#ffffff;line-height:1px;max-height:0px;max-width:0px;opacity:0;overflow:hidden;">{preview}{pad}</div>
+{SPACE:2}"#
+    )
 }
 
 pub(super) fn text(content: &str, font: &str, size: u32, heading: bool, align: &str, colour: &str) -> String {

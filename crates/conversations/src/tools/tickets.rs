@@ -15,10 +15,10 @@ use madops_base::record::kinds::kind_spec;
 use madops_base::record::schemas::{json_param, list_param};
 use madops_base::record::state::{Taken, find_records, lock_records, take_again, take_records};
 use madops_base::record::util::{EXAMPLE_ID, acting_user, forbidden, plural};
-use madops_base::record::{configuration, db_of, invalid, not_found, place_of, record_tool};
+use madops_base::record::{Place, configuration, db_of, invalid, not_found, place_of, record_tool};
 use madops_base::seams::engine::{due_event, take_due};
-use madops_base::shared::js::{is_space, slice, trim};
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::js::trim;
+use madops_base::shared::wall_clock::{is_named_time_zone, time_zone};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
 use madops_base::z;
@@ -29,13 +29,14 @@ use crate::deps::deps_of;
 use crate::objects::{SLA_POLICY, change_object, log_object};
 use crate::schemas::{business_hours, channel_kind, id, instant, priority, record_ref, sla_policy, sla_target, target_state as target_state_schema, ticket, ticket_status};
 use crate::sla::always_open_value;
-use crate::store::{TICKETS, everyone_sight_sql, sees_contact, visible_conversation, visible_sql};
+use crate::store::{MAILBOX_MAIL, TICKETS, everyone_sight_sql, message_sight_sql, sees_contact, visible_conversation, visible_sql};
 use crate::tickets::{
-    NewTicket, SLA_WARN_EVENT, SLA_WARN_TOOL, TICKET_COLUMNS, TICKET_KIND, TicketRow, due_dates, insert_ticket, log_ticket, open_ticket_of, paused_for, policy_of, target_state, ticket_out,
+    NewTicket, SLA_WARN_EVENT, SLA_WARN_TOOL, TICKET_COLUMNS, TICKET_KIND, TicketRow, insert_ticket, log_ticket, moved_to, open_ticket_of, policy_of, subject_of, target_state, ticket_out,
     ticket_row, tickets_out, write_ticket,
 };
 use crate::tools::channels::json_map;
-use crate::util::{Row, arr, get, id_of, iso_at, jp, ms, num, one_of, p, pv, rows_of, s, str_of};
+use crate::util::{Row, arr, get, id_of, jp, ms, num, one_of, p, pv, rows_of, s, str_of, strings, text, unique};
+use madops_base::json::string_of as given;
 
 const ZONE_READ: &str = "settings.get";
 const MAX_TICKETS: f64 = 200.0;
@@ -84,31 +85,21 @@ fn policy_out(row: &Row) -> Value {
     })
 }
 
-pub fn subject_from(body: Option<&str>) -> String {
-    let mut collapsed = String::new();
-    let mut in_space = false;
-    for c in body.unwrap_or("").chars() {
-        if is_space(c) {
-            if !in_space {
-                collapsed.push(' ');
-            }
-            in_space = true;
-        } else {
-            collapsed.push(c);
-            in_space = false;
-        }
-    }
-    let text = trim(&collapsed);
-    if text.is_empty() { "Ticket".to_owned() } else { slice(text, 0, Some(200)) }
+pub(crate) async fn last_heard(ctx: &Ctx, place: &Place, conversation_id: &str) -> Result<Option<Row>, Error> {
+    let mut params = vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(conversation_id)];
+    let sight = message_sight_sql(ctx, place, &mut params).await?;
+    let everyone = everyone_sight_sql(ctx, place, &mut params).await?;
+    let sql = format!(
+        "SELECT m.subject, m.body, m.direction = 'inbound' AND {everyone} AS shown, CASE WHEN {MAILBOX_MAIL} THEN m.mailbox_id END AS mailbox_id FROM messages m
+          WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.conversation_id = $3 AND m.direction IN ('inbound', 'outbound') AND m.deleted_at IS NULL AND {sight}
+          ORDER BY m.direction = 'inbound' DESC, m.at DESC LIMIT 1"
+    );
+    one_of(db_of(ctx)?, &sql, &params).await
 }
 
 fn js_round(n: f64) -> f64 {
     let floor = n.floor();
     if n - floor >= 0.5 { floor + 1.0 } else { floor }
-}
-
-fn given(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -166,23 +157,15 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let contact_id = s(&conversation, "contact_id");
-    let mut params: Vec<Param> = vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(&conversation))];
-    let everyone = everyone_sight_sql(&ctx, &place, &mut params).await?;
-    let last = one_of(
-        db,
-        &format!(
-            "SELECT m.body FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.conversation_id = $3 AND m.direction = 'inbound' AND m.deleted_at IS NULL AND {everyone} ORDER BY m.at DESC LIMIT 1"
-        ),
-        &params,
-    )
-    .await?;
     let priority = given(&input, "priority").unwrap_or_else(|| "normal".to_owned());
-    let subject = subject_from(last.as_ref().and_then(|l| get(l, "body").as_str()));
     let conversation_key = id_of(&conversation);
+    let last = last_heard(&ctx, &place, &conversation_key).await?;
+    let subject = subject_of(last.as_ref().filter(|l| get(l, "shown") == &Value::Bool(true)));
+    let mailbox_ids: Vec<String> = last.as_ref().and_then(|l| text(l, "mailbox_id")).into_iter().collect();
     let row = insert_ticket(
         db,
         &place,
-        NewTicket { conversation_id: &conversation_key, contact_id: &contact_id, subject: &subject, priority: &priority, assignee_id: assignee.as_deref(), opened_at: deps.now() },
+        NewTicket { conversation_id: &conversation_key, contact_id: &contact_id, subject: &subject, priority: &priority, assignee_id: assignee.as_deref(), mailbox_ids: &mailbox_ids, opened_at: deps.now() },
     )
     .await?;
     let ticket_id = id_of(&row);
@@ -208,8 +191,10 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "ticketId": ticket_id,
                 "conversationId": conversation_key,
                 "contactId": contact_id,
+                "status": get(&row, "status"),
                 "priority": priority,
-                "notify": assignee.map_or_else(Vec::new, |a| vec![a]),
+                "assigneeId": assignee,
+                "notify": assignee.filter(|_| ctx.tenant.principal.kind != PrincipalKind::LiveAiAgent).map_or_else(Vec::new, |a| vec![a]),
             })),
         )
     });
@@ -277,54 +262,22 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
             fields = Some((stored, next));
         }
     }
-    let row_priority = s(&row, "priority");
-    let created = ms(&row, "created_at").unwrap_or(0);
-    if let Some(next_priority) = given(&input, "priority").filter(|p| *p != row_priority) {
-        set.insert("priority".into(), json!(next_priority));
-        let (response_due, resolution_due) = due_dates(policy.as_ref(), &next_priority, created, 0.0);
-        let kept_or = |at: &str, due: &str, computed: Option<String>| if get(&row, at).is_null() { json!(computed) } else { json!(iso_at(&row, due)) };
-        set.insert("responseDueAt".into(), kept_or("response_at", "response_due_at", response_due));
-        set.insert("resolutionDueAt".into(), kept_or("resolution_at", "resolution_due_at", resolution_due));
-    }
     if let Some(assignee) = input.get("assigneeId") {
         if assignee != get(&row, "assignee_id") {
             if let Some(user) = assignee.as_str() {
                 require_staff(db, &place, user, "assigneeId").await?;
+                let mut shared = strings(get(&row, "mailbox_ids"));
+                let through = last_heard(&ctx, &place, &s(&row, "conversation_id")).await?.and_then(|l| text(&l, "mailbox_id"));
+                if let Some(mailbox) = through.filter(|m| !shared.contains(m)) {
+                    shared.push(mailbox);
+                    set.insert("mailboxIds".into(), json!(shared));
+                }
             }
             set.insert("assigneeId".into(), assignee.clone());
         }
     }
-    let row_status = s(&row, "status");
-    if let Some(status) = given(&input, "status").filter(|st| *st != row_status) {
-        set.insert("status".into(), json!(status));
-        if status == "waiting" {
-            set.insert("waitingSince".into(), json!(iso_ms(now)));
-        }
-        if let (true, Some(since), Some(policy)) = (row_status == "waiting", ms(&row, "waiting_since"), policy.as_ref()) {
-            let paused = paused_for(Some(policy), since, now);
-            let priority = set.get("priority").map_or_else(|| row_priority.clone(), str_of);
-            let (response_due, resolution_due) = due_dates(Some(policy), &priority, created, paused as f64);
-            if get(&row, "response_at").is_null() {
-                set.insert("responseDueAt".into(), json!(response_due));
-            }
-            if get(&row, "resolution_at").is_null() {
-                set.insert("resolutionDueAt".into(), json!(resolution_due));
-            }
-            set.insert("waitingSince".into(), Value::Null);
-        }
-        if status == "solved" || status == "closed" {
-            if get(&row, "resolution_at").is_null() {
-                set.insert("resolutionAt".into(), json!(iso_ms(now)));
-            }
-            if status == "solved" {
-                set.insert("solvedAt".into(), json!(iso_ms(now)));
-            }
-        }
-        if status == "open" && (row_status == "solved" || row_status == "closed") {
-            set.insert("solvedAt".into(), Value::Null);
-            set.insert("resolutionAt".into(), Value::Null);
-        }
-    }
+    let kept_or = |key: &str, column: &str| given(&input, key).unwrap_or_else(|| s(&row, column));
+    set.extend(moved_to(policy.as_ref(), &row, &kept_or("status", "status"), &kept_or("priority", "priority"), now));
     if set.is_empty() && fields.is_none() {
         return Ok(kept(&ctx, ticket_out(&ctx, db, &place, &row, deps.now()).await?));
     }
@@ -400,7 +353,7 @@ async fn sla_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let priorities: Vec<String> = targets.iter().map(|t| t.get("priority").map(str_of).unwrap_or_default()).collect();
-    if crate::util::unique(priorities.clone()).len() != priorities.len() {
+    if unique(priorities.clone()).len() != priorities.len() {
         return Err(invalid("tickets", "Give each priority one target.").into());
     }
     let existing = one_of(
@@ -535,7 +488,7 @@ async fn sla_warn(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let (Some(id), Some(which)) = (id, which) else { return Ok(none()) };
     let row = ticket_row(db, &place, &id, true).await?;
-    let Some(row) = row.filter(|r| get(r, "deleted_at").is_null() && s(r, "status") == "open" && !get(r, "assignee_id").is_null()) else {
+    let Some(row) = row.filter(|r| get(r, "deleted_at").is_null() && s(r, "status") == "open") else {
         return Ok(none());
     };
     let (due, met) = if which == "response" { (ms(&row, "response_due_at"), get(&row, "response_at")) } else { (ms(&row, "resolution_due_at"), get(&row, "resolution_at")) };
@@ -545,7 +498,7 @@ async fn sla_warn(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let minutes = js_round((due - deps.now()) as f64 / 60_000.0).max(1.0) as i64;
     let title = format!("\"{}\" misses its {which} target in {}", s(&row, "subject"), plural(minutes, "minute"));
-    let assignee = s(&row, "assignee_id");
+    let assignee: Vec<String> = text(&row, "assignee_id").into_iter().collect();
     ctx.activity.event(BusinessEventInput {
         record_kind: Some(TICKET_KIND.to_owned()),
         record_id: Some(id_of(&row)),
@@ -556,17 +509,18 @@ async fn sla_warn(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "conversationId": s(&row, "conversation_id"),
                 "target": which,
                 "dueAt": iso_ms(due),
-                "notify": { "userIds": [assignee], "kind": "record.changed", "title": title, "recordId": id_of(&row) },
+                "notify": { "userIds": assignee, "kind": "record.changed", "title": title, "recordId": id_of(&row) },
             })),
         )
     });
-    Ok(json!({ "ticketId": id_of(&row), "warned": [assignee] }))
+    Ok(json!({ "ticketId": id_of(&row), "warned": assignee }))
 }
 
 fn state_sql(due: &str, at: &str, now: &str) -> String {
     format!(
         "CASE WHEN {at} IS NOT NULL THEN CASE WHEN {due} IS NOT NULL AND {at} > {due} THEN 'breached' ELSE 'met' END
-    WHEN {due} IS NULL THEN 'none' WHEN {due} < {now} THEN 'breached' WHEN t.status = 'waiting' THEN 'paused' ELSE 'running' END"
+    WHEN {due} IS NULL THEN 'none' WHEN {due} < coalesce(CASE t.status WHEN 'open' THEN NULL WHEN 'waiting' THEN t.waiting_since ELSE t.resolution_at END, {now}) THEN 'breached'
+    WHEN t.status <> 'open' THEN 'paused' ELSE 'running' END"
     )
 }
 
@@ -599,7 +553,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let filter = input.get("filter").cloned().unwrap_or_else(|| json!({}));
     let sort = given(&input, "sort").unwrap_or_else(|| "newest".to_owned());
     let limit = input.get("limit").and_then(Value::as_f64).map_or(50, |l| l as i64);
-    let key = list_key(&json!({ "filter": filter, "sort": sort }));
+    let closed_too = input.get("includeClosed") == Some(&Value::Bool(true));
+    let key = list_key(&json!({ "filter": filter, "includeClosed": closed_too, "sort": sort }));
     let offset = match given(&input, "cursor") {
         None => 0,
         Some(cursor) => read_cursor(&cursor, &key)?,
@@ -608,10 +563,12 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut where_ = vec!["t.sub_account_id = $1".to_owned(), "t.account_id = $2".to_owned(), "r.deleted_at IS NULL".to_owned()];
     let visible = visible_sql("t.contact_id", &ctx.visibility, &mut params.0);
     where_.push(visible);
-    let list_of = |k: &str| filter.get(k).map(crate::util::strings);
-    let status = list_of("status").unwrap_or_else(|| vec!["open".to_owned(), "waiting".to_owned()]);
-    let status_param = params.add(arr(&status));
-    where_.push(format!("t.status = ANY ({status_param}::text[])"));
+    let list_of = |k: &str| filter.get(k).map(strings);
+    if list_of("status").is_some() || !closed_too {
+        let status = list_of("status").unwrap_or_else(|| vec!["open".to_owned(), "waiting".to_owned()]);
+        let status_param = params.add(arr(&status));
+        where_.push(format!("t.status = ANY ({status_param}::text[])"));
+    }
     if let Some(priorities) = list_of("priority") {
         let at = params.add(arr(&priorities));
         where_.push(format!("t.priority = ANY ({at}::text[])"));
@@ -646,7 +603,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let at = params.add(p(tag));
         where_.push(format!(
             "EXISTS (SELECT 1 FROM record_tags rt JOIN tags tg ON tg.sub_account_id = rt.sub_account_id AND tg.account_id = rt.account_id AND tg.id = rt.tag_id AND tg.deleted_at IS NULL
-          WHERE rt.sub_account_id = $1 AND rt.account_id = $2 AND rt.record_id = t.id AND lower(tg.name) = lower({at}))"
+          WHERE rt.sub_account_id = $1 AND rt.account_id = $2 AND rt.record_id = t.id AND tg.id = (SELECT public.tag_called($1, $2, {at})))"
         ));
     }
     let mut now: Option<String> = None;
@@ -768,9 +725,10 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "tickets.list",
             title: "Ticket queue",
-            description: "The Sub-account's Tickets as one queue, newest first unless sorted oldest or by next due (the soonest running SLA target first). Filters combine: status (open and waiting unless given), priority, assignee (me, nobody or a User), SLA state, the Contact, a linked Record (a Company or an Opportunity) and tags (every one given). Only Tickets whose Contact the caller sees, never one in the trash; count is every match. At most 200 a page.",
+            description: "The Sub-account's Tickets as one queue, newest first unless sorted oldest or by next due (the soonest running SLA target first). Filters combine: status (open and waiting unless given, or every one with includeClosed), priority, assignee (me, nobody or a User), SLA state, the Contact, a linked Record (a Company or an Opportunity) and tags (every one given). Only Tickets whose Contact the caller sees, never one in the trash; count is every match. At most 200 a page.",
             input: z::object([
                 ("filter", json_param(ticket_filter()).optional()),
+                ("includeClosed", z::query_boolean().optional()),
                 ("sort", z::enumeration(&["newest", "oldest", "next-due"]).optional()),
                 ("cursor", z::string().optional()),
                 ("limit", z::coerce_number().int().min(1.0).max(MAX_TICKETS).optional()),
@@ -808,7 +766,7 @@ pub fn tools() -> Vec<Tool> {
                 ("countAutomation", z::boolean().optional()),
                 ("countAi", z::boolean().optional()),
                 ("tickets", z::array(sla_target()).optional()),
-                ("hours", business_hours().optional()),
+                ("hours", business_hours(time_zone()).optional()),
                 ("warnMinutes", z::number().int().positive().optional()),
             ]),
             output: sla_policy(),

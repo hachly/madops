@@ -1,0 +1,10 @@
+{
+  "url": "/webhooks/subscriptions/delete",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.detach.{{uuid}}"
+  },
+  "body": {
+    "id": "{{webhook.subscriptionId}}"
+  }
+}

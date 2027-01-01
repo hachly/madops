@@ -18,10 +18,6 @@ pub fn is_whatsapp_language(code: &str) -> bool {
     WHATSAPP_TEMPLATE_LANGUAGES.contains(&code)
 }
 
-pub fn whatsapp_language_tag(code: &str) -> String {
-    code.replace('_', "-")
-}
-
 pub const WHATSAPP_ERRORS: [(i64, &str); 24] = [
     (131026, "This number can't get WhatsApp messages: it has no WhatsApp account, an old app, or hasn't accepted WhatsApp's terms."),
     (131047, "The 24-hour window is closed: send an approved template."),

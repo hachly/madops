@@ -5,322 +5,50 @@
     {
       "id": "consent.sending-business",
       "title": "Set up the Sending business behind each Sub-account",
-      "behaviour": "Every message and call goes out under a Sending business: the legal entity with its name, company number or tax id, country and postal address. Each Sub-account has its own by default. Sub-accounts share one only when they hold the same company number, never because an Account groups them. Consent and opt-outs stay with the business, also through a handover.",
-      "tools": ["sending-businesses.create", "sending-businesses.update", "sending-businesses.share"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no Sending business yet",
-          "when": "they enter Acme's legal name, company number, country 'US' and postal address",
-          "then": "Acme's Sending business exists, every new message and call from Acme carries it, and the Activity log names the Admin",
-          "test": "acceptance/consent/sending-business.spec.ts#consent.sending-business.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Conversations",
-          "given": "Acme has a Sending business",
-          "when": "they change its postal address",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/consent/sending-business.spec.ts#consent.sending-business.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no Sending business yet",
-          "when": "they save one with no company number or tax id",
-          "then": "the error names the missing field; nothing is saved",
-          "test": "acceptance/consent/sending-business.spec.ts#consent.sending-business.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme and Cedar hold the same company number",
-          "when": "they make Cedar use Acme's Sending business",
-          "then": "Cedar's messages carry the same Sending business, and the two Sub-accounts share one suppression list",
-          "test": "acceptance/consent/sending-business.spec.ts#consent.sending-business.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Owner of Harbor",
-          "given": "Acme and Birch hold different company numbers",
-          "when": "they make Birch use Acme's Sending business",
-          "then": "refused; Sub-accounts share a Sending business only when they are the same legal entity, and nothing changes",
-          "test": "acceptance/consent/sending-business.spec.ts#consent.sending-business.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Kestrel",
-          "needs": ["account.handover.complete", "consent.opt-out"],
-          "given": "Zygmunt opted out of Birch's marketing, and Birch's Sending business is its own",
-          "when": "Kestrel accepts Birch in a handover and checks a marketing SMS to Zygmunt",
-          "then": "the opt-out came with the Sending business, and the SMS is blocked",
-          "test": "acceptance/consent/sending-business.spec.ts#consent.sending-business.ac6"
-        }
+      "behaviour": "Every message and call goes out under a Sending business: the legal entity with its name, country, postal address and, where it has one, company number or tax id. Each Sub-account has its own by default. Sub-accounts share one only when they hold the same company number, never because an Account groups them. Consent and opt-outs stay with the business, also through a handover.",
+      "tools": [
+        "sending-businesses.create",
+        "sending-businesses.update",
+        "sending-businesses.share"
       ]
     },
     {
       "id": "consent.record",
       "title": "Record consent with its evidence",
       "behaviour": "Consent is recorded per Contact, destination, Channel, Purpose and Sending business, with the exact wording and its version, the source, the time with its time zone, and the evidence: page, IP address and browser for web capture, the reply for a keyword, the audio for a spoken yes, and any double opt-in confirmation. Uses and withdrawals are added, never edited. Evidence is kept 6 years after the consent was last used or withdrawn, and a minimal record survives a Contact's erasure. Agents never record consent for someone.",
-      "tools": ["consent.record", "consent.list", "consent.evidence.export", "consent.confirm"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create", "consent.sending-business"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["conversations.receive"],
-          "given": "Ada asked for offers by text, and Acme sent its confirmation request",
-          "when": "Ada replies YES",
-          "then": "her marketing SMS consent records the wording she was sent, her reply and its time as evidence",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has no consent on file",
-          "when": "they record consent for Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada has no consent on file",
-          "when": "they record consent without the wording shown or how it was given",
-          "then": "the error names the missing evidence; nothing is written",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada has no consent on file",
-          "when": "it records marketing consent for Ada",
-          "then": "refused; agents never record consent for a person, and nothing is written",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.channels"],
-          "given": "Ada has no marketing consent on file",
-          "when": "Ada writes that the agent may send her offers",
-          "then": "nothing is recorded; the agent can only send Acme's consent request, and consent counts once Ada answers it",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["contacts.erase"],
-          "given": "Ada gave and later withdrew marketing SMS consent",
-          "when": "they erase Ada",
-          "then": "her name and details are gone, and only the hashed destination, the dates, the wording version and the withdrawal remain as the legal record",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "given": "Ada gave consent on a form and withdrew it by text",
-          "when": "they export Ada's consent evidence",
-          "then": "the file lists each consent and withdrawal with its wording, source, time and evidence",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "Sam recorded consent for Ada by mistake",
-          "when": "they try to delete the consent record",
-          "then": "refused; they can add a withdrawal instead, and both stay in Ada's consent history",
-          "test": "acceptance/consent/record.spec.ts#consent.record.ac8"
-        }
+      "tools": [
+        "consent.record",
+        "consent.list",
+        "consent.evidence.export",
+        "consent.confirm"
       ]
     },
     {
       "id": "consent.check",
       "title": "Check every send before it goes",
       "behaviour": "Right before any message or call leaves, from a User, workflow, Campaign, assistant or Live AI agent, the tool layer checks the destination. Only three things block: DND on the Contact, the person's opt-out (STOP, an unsubscribe, a complaint) and the carrier's block after STOP. Nothing needs to be on file, and nothing else asks for a confirmation. A blocked send names its reason and how it is lifted. The same check answers whether a send may go now, and why not, without sending.",
-      "tools": ["consent.check"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["consent.record"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "permission", "as": "custom Role without view in Contacts",
-          "given": "Ada exists in Acme",
-          "when": "they check a marketing SMS to Ada",
-          "then": "refused with the permission error; nothing about Ada's consent is shown",
-          "test": "acceptance/consent/check.spec.ts#consent.check.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada exists in Acme",
-          "when": "they check a send to Ada by her id",
-          "then": "not found",
-          "test": "acceptance/consent/check.spec.ts#consent.check.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "needs": ["conversations.send", "consent.opt-out"],
-          "given": "Ada replied STOP to 'Acme main number' yesterday",
-          "when": "it sends Ada a marketing SMS",
-          "then": "the send is blocked before the provider with the same opt-out reason a User would get",
-          "test": "acceptance/consent/check.spec.ts#consent.check.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "Ada has nothing on file in the consent ledger",
-          "when": "they check a marketing SMS to Ada",
-          "then": "allowed: no consent on file is needed",
-          "test": "acceptance/consent/check.spec.ts#consent.check.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "DND is on for SMS on Ada's Contact",
-          "when": "they check an SMS to Ada",
-          "then": "blocked, naming DND and that a User can turn it off",
-          "test": "acceptance/consent/check.spec.ts#consent.check.ac5"
-        }
+      "tools": [
+        "consent.check"
       ]
     },
     {
       "id": "consent.opt-out",
       "title": "Honour opt-outs on every Channel",
-      "behaviour": "A withdrawal counts however it comes: any opt-out word or STOPALL, a spoken request, an email reply or a request to staff; no single method is required. It takes effect before the next send, and at most one confirmation text follows, within 5 minutes, with no marketing. It covers the Channel it names, or every Channel when it names none. Suppression is kept per Sending business and normalised destination, so duplicates, imports, deletions, restores and handovers never bring it back. A carrier STOP blocks texts until the person texts START, and only the person's own act lifts an opt-out.",
-      "tools": ["consent.withdraw", "consent.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["consent.record"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["conversations.receive"],
-          "given": "Ada has marketing SMS consent for Acme",
-          "when": "Ada replies 'Stop' to 'Acme main number'",
-          "then": "the opt-out is recorded with her words and time before any further send, she gets at most one confirmation text within 5 minutes with no marketing, and a marketing SMS to her is then blocked",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada tells Sam on a call that she wants no more marketing",
-          "when": "Sam records her request",
-          "then": "Ada's marketing opt-out for Acme's Sending business is recorded under Sam's name, and marketing calls, texts and WhatsApp to her are blocked",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Ada has written marketing consent and said 'stop the reminders' on a call yesterday",
-          "when": "they check an appointment reminder SMS and a marketing SMS to her",
-          "then": "the reminder is blocked because that category is withdrawn, and the marketing SMS is allowed",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada texted STOP and the carrier blocks texts to her, and since then she ticked a marketing box on a form",
-          "when": "they check a marketing SMS to her",
-          "then": "blocked until she texts START, and the answer says so",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "needs": ["conversations.receive"],
-          "given": "the carrier blocks texts to Ada after her STOP, and she gave written consent to marketing texts",
-          "when": "Ada texts START",
-          "then": "the carrier block is lifted in the ledger, and texts she agreed to can go again",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada replied STOP, and Ada L. has the same phone number",
-          "when": "they check a marketing SMS to Ada L.",
-          "then": "blocked by Ada's opt-out, because suppression follows the number",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Admin role",
-          "given": "Ada opted out of Acme's marketing texts",
-          "when": "they remove her opt-out",
-          "then": "refused; only Ada's own act, such as texting START or giving consent again herself, lifts it",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada opted out of Acme's marketing texts",
-          "when": "it removes her opt-out",
-          "then": "refused; nothing changes",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "User role",
-          "given": "Ada has marketing consent",
-          "when": "they record a withdrawal for Ada without saying how she gave it",
-          "then": "the error names the missing method; nothing is written",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada opted out of Acme's marketing, and a Birch Contact with her number gave Birch's separate Sending business written consent",
-          "when": "they check a marketing SMS to that Contact",
-          "then": "allowed; Acme's opt-out stays with Acme's Sending business",
-          "test": "acceptance/consent/opt-out.spec.ts#consent.opt-out.ac10"
-        }
+      "behaviour": "A withdrawal counts however it comes: a plain stop or unsubscribe, a text of only the carrier's own stop word, a spoken request, an email reply or a request to staff. It takes effect before the next send, and at most one confirmation text follows, within 5 minutes, with no marketing. It covers the Channel it names, or every Channel when it names none. Suppression is kept per Sending business and normalised destination, so duplicates, imports, deletions, restores and handovers never bring it back. A texted STOP blocks texts until START; staff can undo any other but a spam complaint.",
+      "tools": [
+        "consent.withdraw",
+        "consent.list",
+        "consent.blocks.list",
+        "consent.opt-outs.undo"
       ]
     },
     {
       "id": "consent.defaults",
       "title": "Choose consent defaults above the legal floor",
-      "behaviour": "Each Account sets defaults above the floor, which its Sub-accounts can tighten where the Account allows: double opt-in per Channel, whether informational opt-outs also cover other Channels, a recording notice and an AI disclosure of the business's own (each off by default), and how long evidence is kept beyond the legal minimum. Strong defaults come first, and the rest sit in an advanced section. A setting below the floor is refused. Changes are logged and can be undone. Send windows are set with workflows' send windows.",
-      "tools": ["consent-settings.get", "consent-settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["consent.record"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "double opt-in for marketing email is off",
-          "when": "they turn it on for every Sub-account",
-          "then": "Acme, Birch and Cedar show double opt-in on, marked as set by Harbor, and the Activity log names the Owner",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role",
-          "given": "double opt-in for marketing email is off in Acme",
-          "when": "they turn it on",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin of Harbor",
-          "given": "consent evidence is kept for the legal minimum",
-          "when": "they set it to be kept 2 years",
-          "then": "refused: evidence is kept at least 6 years after last use or withdrawal; nothing changes",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Admin role",
-          "given": "Acme's recording notice is off, as it is by default",
-          "when": "they write a recording notice, then empty it again",
-          "then": "the notice is kept as written, with no fixed words, and once emptied it is off again; the page says it is off by default and that some places require telling callers they are recorded",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Admin of Acme",
-          "given": "Harbor turned double opt-in on and locked it",
-          "when": "they turn it off for Acme",
-          "then": "refused, saying Harbor manages it",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["conversations.receive", "consent.opt-out"],
-          "given": "Acme sets informational opt-outs to cover every Channel",
-          "when": "Ada replies 'STOPALL' by SMS",
-          "then": "appointment reminders to Ada are blocked by email as well as SMS",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with full access",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "consent evidence is kept for the legal minimum",
-          "when": "it sets evidence to be kept 1 year",
-          "then": "refused like any other change below the floor; nothing changes",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they turned double opt-in on a minute ago",
-          "when": "they undo",
-          "then": "double opt-in is off again, and the undo is logged",
-          "test": "acceptance/consent/defaults.spec.ts#consent.defaults.ac8"
-        }
+      "behaviour": "Each Account sets defaults above the floor, which its Sub-accounts can tighten where the Account allows: double opt-in per Channel, whether informational opt-outs also cover other Channels, an AI disclosure of the business's own (off by default), and how long evidence is kept beyond the legal minimum. Strong defaults come first, and the rest sit in an advanced section. A setting below the floor is refused. Changes are logged and can be undone. Send windows are set with workflows' send windows.",
+      "tools": [
+        "consent-settings.get",
+        "consent-settings.update"
       ]
     }
   ]

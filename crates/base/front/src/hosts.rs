@@ -51,11 +51,12 @@ pub struct Hosts {
     install: BTreeSet<String>,
     web: Mutex<HashMap<String, (i64, bool)>>,
     pages: Mutex<HashMap<String, (i64, Option<String>)>>,
+    products: Mutex<HashMap<String, (i64, Option<String>)>>,
 }
 
 impl Hosts {
     pub fn new(database: Database, clock: SharedClock, seams: Seams, app_hosts: &[String]) -> Self {
-        Self { database, clock, seams, install: app_hosts.iter().map(|h| h.to_lowercase()).collect(), web: Mutex::new(HashMap::new()), pages: Mutex::new(HashMap::new()) }
+        Self { database, clock, seams, install: app_hosts.iter().map(|h| h.to_lowercase()).collect(), web: Mutex::new(HashMap::new()), pages: Mutex::new(HashMap::new()), products: Mutex::new(HashMap::new()) }
     }
 
     pub async fn web_host(&self, host: &str) -> Result<bool, Error> {
@@ -88,13 +89,6 @@ impl Hosts {
         }
     }
 
-    pub async fn wake(&self) -> Result<(), Error> {
-        match self.seams.find::<dyn BrandHostsSeam>() {
-            Some(brands) => brands.wake().await,
-            None => Ok(()),
-        }
-    }
-
     async fn link_domain_pages(&self, name: &str) -> Result<Option<String>, Error> {
         match self.seams.find::<dyn PageHosts>() {
             Some(pages) => pages.app_host(name).await,
@@ -117,6 +111,27 @@ impl Hosts {
         }
         pages.insert(name, (self.clock.now(), to.clone()));
         Ok(to)
+    }
+
+    pub async fn product(&self, host: &str) -> Result<Option<String>, Error> {
+        let name = host.to_lowercase();
+        let now = self.clock.now();
+        if let Some((at, product)) = self.products.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).cloned() {
+            if now - at < WEB_HOST_MS {
+                return Ok(product);
+            }
+        }
+        let db = Database::borrow(&self.database.migrator).await?;
+        let row = db
+            .query_opt(
+                "SELECT b.name FROM identity.hosts h JOIN public.brands b ON b.account_id = h.account_id AND b.id = h.brand_id
+                  WHERE h.removed_at IS NULL AND split_part(h.host, ':', 1) = $1 LIMIT 1",
+                params![name.as_str()],
+            )
+            .await?;
+        let product = row.and_then(|r| r.str("name"));
+        self.products.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name, (self.clock.now(), product.clone()));
+        Ok(product)
     }
 
     pub async fn live_host(&self, name: &str) -> Result<bool, Error> {

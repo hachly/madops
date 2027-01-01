@@ -12,7 +12,7 @@ use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, Und
 use madops_base::z::{self, value_string};
 use serde_json::{Value, json};
 
-use crate::marketing::ads::ads::ad_here;
+use crate::marketing::ads::ads::{ad_here, rejected_key};
 use crate::marketing::ads::common::{AD, AD_ACCOUNT, AdNets, ad_networks_of, connection, refused_by};
 use crate::marketing::ads::levels::{AD_CAMPAIGN, AD_SET, ad_campaign_here, ad_set_here};
 use crate::marketing::ads::sync::{AdAsk, read_ad_account, sync_ad_account};
@@ -112,7 +112,6 @@ async fn remove_level(ctx: &Ctx, nets: &AdNets, level: &'static str, id: &str) -
                 ref_: link.ref_.clone(),
                 click_ids: Vec::new(),
                 forms_synced_at: None,
-                subscribe_pages: false,
                 since: None,
             })
             .await?;
@@ -155,7 +154,7 @@ async fn remove_level(ctx: &Ctx, nets: &AdNets, level: &'static str, id: &str) -
         if changed || (at_network && was.as_ref().and_then(Value::as_str) != Some("ended")) {
             ctx.activity.event(BusinessEventInput::new(
                 "marketing.ad.removed",
-                obj(vec![("campaignId", json!(id_of(ad))), ("adAccountId", json!(id_of(&account))), ("attentionResolved", json!(format!("ad-rejected:ad:{}", id_of(ad))))]),
+                obj(vec![("campaignId", json!(id_of(ad))), ("adAccountId", json!(id_of(&account))), ("attentionResolved", json!(rejected_key(&id_of(ad))))]),
             ));
         }
     }
@@ -185,7 +184,6 @@ async fn ads_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn remove_tools() -> Vec<Tool> {
     vec![
-        // ad-campaigns.delete
         record_tool(Tool {
             name: "ad-campaigns.delete",
             title: "Delete an Ad campaign",
@@ -201,7 +199,6 @@ pub fn remove_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_delete),
             ..Tool::default()
         }),
-        // ad-sets.delete
         record_tool(Tool {
             name: "ad-sets.delete",
             title: "Delete an Ad set",
@@ -217,7 +214,6 @@ pub fn remove_tools() -> Vec<Tool> {
             handler: handler(ad_sets_delete),
             ..Tool::default()
         }),
-        // ads.delete
         record_tool(Tool {
             name: "ads.delete",
             title: "Delete an ad",

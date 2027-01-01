@@ -5,6 +5,7 @@
 import {
   Button,
   Card,
+  Combobox,
   Dialog,
   DialogContent,
   FieldRow,
@@ -33,12 +34,12 @@ import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import { TemplateField } from '../../shared/templates/template-picker.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
-import { contactKind } from '../../records/kinds.ts';
-import { RecordPicker } from '../../shared/record-picker.tsx';
 import { ReadState, useAct } from '../../money/common.tsx';
+import { PictureInput } from '../../money/picture-input.tsx';
 import { BackToPart, NameDialog, StatusBadge } from '../common.tsx';
 import { COURSE_READS, LESSON_KINDS, type Course, type CourseModule, type Lesson, type LessonKind, type Release } from '../types.ts';
 import { lessonsOf, ReleaseEditor, useReleaseText } from './release.tsx';
@@ -124,7 +125,7 @@ function CoursePage({ subAccountId, courseId }: { subAccountId: string; courseId
                   <MenuItem
                     onSelect={() =>
                       void act({ tool: 'memberships.courses.delete', input: { id: c.id }, done: () => t('portal.course.deleted', { name: c.name }), refresh: COURSE_READS }).then((done) => {
-                        if (done) void navigate({ to: '/s/$subAccountId/memberships/$part', params: { subAccountId, part: 'courses' } });
+                        if (done) void navigate({ to: '/s/$subAccountId/memberships/$part', params: { subAccountId, part: 'courses' }, ignoreBlocker: true });
                       })
                     }
                   >
@@ -303,7 +304,7 @@ function ModuleCard({ subAccountId, course, module, index }: { subAccountId: str
           return refused;
         }}
       />
-      <UnlockDialog target={unlocking} onClose={() => setUnlocking(null)} />
+      <UnlockDialog courseId={course.id} target={unlocking} onClose={() => setUnlocking(null)} />
     </Card>
   );
 }
@@ -375,9 +376,10 @@ function AddLessonDialog({ open, onClose, onAdd }: { open: boolean; onClose: () 
   );
 }
 
-export function UnlockDialog({ target, onClose }: { target: { id: string; name: string } | null; onClose: () => void }) {
+function UnlockDialog({ courseId, target, onClose }: { courseId: string; target: { id: string; name: string } | null; onClose: () => void }) {
   const { t } = useApp();
   const act = useAct();
+  const members = useToolQuery('memberships.courses.members', target ? { id: courseId } : null);
   const [contactId, setContactId] = useState<string | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [seen, setSeen] = useState<string | null>(null);
@@ -404,7 +406,15 @@ export function UnlockDialog({ target, onClose }: { target: { id: string; name: 
     <Dialog open={target !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('portal.lesson.unlockTitle', { name: target?.name ?? '' })} closeLabel={t('shell.close')} data-testid="unlock-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
-        <RecordPicker kind={contactKind} value={contactId} onChange={(id) => setContactId(id)} label={t('portal.member')} id="unlock-contact" />
+        {members.error ? <Notice tone="danger" title={t('money.readError')} description={members.error.message} /> : null}
+        <Combobox
+          id="unlock-contact"
+          options={(members.data?.members ?? []).map((m) => ({ id: m.contactId, label: m.name ?? t('shared.record.unnamed') }))}
+          value={contactId}
+          onValueChange={setContactId}
+          loading={members.loading}
+          text={{ label: t('portal.member'), placeholder: t('portal.lesson.unlockPick'), search: t('portal.lesson.unlockSearch'), empty: t('portal.lesson.unlockNobody'), loading: t('shared.loading') }}
+        />
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
             {t('records.cancel')}
@@ -427,6 +437,7 @@ function CourseDetails({ course }: { course: Course }) {
   const [seen, setSeen] = useState<number | null>(null);
   const [name, setName] = useState(course.name);
   const [description, setDescription] = useState(course.description);
+  const [cover, setCover] = useState(course.coverUrl ?? '');
   const [comments, setComments] = useState(course.comments);
   const [autoAdvance, setAutoAdvance] = useState(course.autoAdvance);
   const [certificate, setCertificate] = useState(course.certificateTemplateId ?? NONE);
@@ -435,17 +446,19 @@ function CourseDetails({ course }: { course: Course }) {
     setSeen(course.version);
     setName(course.name);
     setDescription(course.description);
+    setCover(course.coverUrl ?? '');
     setComments(course.comments);
     setAutoAdvance(course.autoAdvance);
     setCertificate(course.certificateTemplateId ?? NONE);
     setError(null);
   }
   const dirty =
-    name.trim() !== course.name || description.trim() !== course.description || comments !== course.comments || autoAdvance !== course.autoAdvance || (certificate === NONE ? null : certificate) !== course.certificateTemplateId;
+    name.trim() !== course.name || description.trim() !== course.description || cover !== (course.coverUrl ?? '') || comments !== course.comments || autoAdvance !== course.autoAdvance || (certificate === NONE ? null : certificate) !== course.certificateTemplateId;
+  const guard = useLeaveGuard(() => dirty);
   const save = () =>
     void act({
       tool: 'memberships.courses.update',
-      input: { id: course.id, name: name.trim(), description: description.trim(), comments, autoAdvance, certificateTemplateId: certificate === NONE ? null : certificate },
+      input: { id: course.id, name: name.trim(), description: description.trim(), coverUrl: cover || null, comments, autoAdvance, certificateTemplateId: certificate === NONE ? null : certificate },
       done: (c) => t('portal.course.saved', { name: c.name }),
       refresh: COURSE_READS,
       onError: (e) => {
@@ -455,6 +468,7 @@ function CourseDetails({ course }: { course: Course }) {
     });
   return (
     <Card title={t('portal.course.details')} className="self-start" data-testid="course-details">
+      {guard.question}
       <form
         className="flex flex-col gap-3 p-3"
         onSubmit={(e) => {
@@ -472,6 +486,11 @@ function CourseDetails({ course }: { course: Course }) {
           {t('portal.course.descriptionLabel')}
           <Textarea id="course-description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
+        <div className="flex flex-col gap-1 text-small text-text-muted">
+          <label htmlFor="course-cover">{t('portal.cover')}</label>
+          <PictureInput id="course-cover" value={cover} onChange={setCover} testId="course-cover" />
+          {error?.fieldMessage('coverUrl') ? <p className="text-danger">{error.fieldMessage('coverUrl')}</p> : null}
+        </div>
         <label htmlFor="course-comments" className="flex items-center justify-between gap-3 text-body text-text">
           {t('portal.course.comments')}
           <Switch id="course-comments" checked={comments} onCheckedChange={setComments} />

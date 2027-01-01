@@ -18,6 +18,7 @@ use super::live::{
 };
 use super::variants::JpegOptions;
 use crate::providers::{Provider, Thrown};
+use crate::networks::data;
 
 const NAME: &str = "threads";
 const LABEL: &str = "Threads";
@@ -154,10 +155,6 @@ fn post_id(id: &str, permalink: Option<&str>) -> String {
         Some(m) => format!("{id}~{}", m.get(1).map_or("", |g| g.as_str())),
         None => id.to_owned(),
     }
-}
-
-fn data(body: &Map<String, Value>) -> Vec<Map<String, Value>> {
-    body.get("data").and_then(Value::as_array).map(|d| d.iter().map(|x| obj(x).clone()).collect()).unwrap_or_default()
 }
 
 fn item(m: &Value) -> Vec<(&'static str, String)> {

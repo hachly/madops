@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node"],
+    "allowJs": true
+  },
+  "include": ["build.ts", "figma-rules.mjs", "vitest.config.ts", "core", "ui", "test"]
+}

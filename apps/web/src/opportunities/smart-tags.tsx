@@ -37,14 +37,13 @@ import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { microsToDecimal } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
-import { opportunityKind } from '../records/kinds.ts';
-import { EMPTY_FILTER, FilterBuilder, type FilterDraft } from '../records/list/filter-builder.tsx';
-import { linkedFields } from '../records/list/linked-fields.ts';
+import { needsValue, opportunityKind } from '../records/kinds.ts';
+import { DAY_COUNTS, EMPTY_FILTER, FilterBuilder, type FilterDraft } from '../records/list/filter-builder.tsx';
+import { linkedFields, useReadsContacts } from '../records/list/linked-fields.ts';
 import { draftOf } from '../records/list/smart-lists.tsx';
 import type { Condition, Filter, StandardField } from '../records/types.ts';
-import { allFields, choiceText, type FieldRef } from '../records/values.tsx';
+import { allFields, choiceText, OwnMoney, unitMicros, type FieldRef } from '../records/values.tsx';
 import { ReadError, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { SettingsList } from '../settings/section.tsx';
 import { PersonName } from '../shared/people.tsx';
@@ -129,7 +128,8 @@ export function SmartTagsSettings({ readOnly }: { readOnly: boolean }) {
   const kind = useMemo(() => opportunityKind(pipelines.data?.pipelines ?? []), [pipelines.data]);
   const fieldsQuery = useToolQuery('custom-fields.list', { kind: kind.kind });
   const linkLabels = useToolQuery('records.link-labels.list', {});
-  const fields = useMemo(() => allFields(kind, [...(fieldsQuery.data?.fields ?? []), ...linkedFields(t, kind.kind, linkLabels.data?.labels ?? [])]), [kind, fieldsQuery.data, linkLabels.data, t]);
+  const readsContacts = useReadsContacts();
+  const fields = useMemo(() => allFields(kind, [...(fieldsQuery.data?.fields ?? []), ...linkedFields(t, kind.kind, linkLabels.data?.labels ?? [], readsContacts)]), [kind, fieldsQuery.data, linkLabels.data, t, readsContacts]);
   const tags = query.data?.smartTags ?? [];
   const pipelineName = (id: string | null) => (id === null ? t('opportunities.smartTags.allPipelines') : (pipelines.data?.pipelines.find((p) => p.id === id)?.name ?? t('opportunities.card.noPipeline')));
 
@@ -249,17 +249,17 @@ function RuleWords({ rule, fields }: { rule: FilterDraft | null; fields: readonl
 function ConditionWords({ condition, field: ref }: { condition: Condition; field: FieldRef | undefined }) {
   const { t, format } = useApp();
   const label = ref ? (ref.source === 'standard' ? t(ref.field.label) : ref.field.name) : condition.field;
-  if (condition.op === 'in_last_days') return <span>{t('opportunities.smartTags.inLastDays', { field: label, count: format.number(Number(condition.value)) })}</span>;
+  if (DAY_COUNTS.has(condition.op)) return <span>{t(`opportunities.smartTags.${condition.op}` as MessageKey, { field: label, count: format.number(Number(condition.value)) })}</span>;
   const person = ref?.source === 'standard' && (ref.field.type === 'owner' || ref.field.type === 'followers' || ref.field.type === 'assignees');
   const one = (value: unknown) => {
     if (person && typeof value === 'string') return <PersonName userId={value} />;
-    if (ref?.source === 'standard' && ref.field.type === 'money' && typeof value === 'number') return <span className="tabular-nums">{format.number(Number(microsToDecimal(value)))}</span>;
+    if (ref?.field.type === 'money' && typeof value === 'number') return <OwnMoney micros={ref.source === 'custom' ? unitMicros(value) : value} />;
     const option = ref?.source === 'standard' && ref.field.type === 'choice' ? ref.field.options?.find((o) => o.value === value) : undefined;
     if (option) return <span>{choiceText(t, option.label)}</span>;
     if (typeof value === 'boolean') return <span>{value ? t('records.value.yes') : t('records.value.no')}</span>;
     return <span>{typeof value === 'string' || typeof value === 'number' ? String(value) : ''}</span>;
   };
-  const values = condition.op === 'empty' || condition.op === 'not_empty' ? [] : Array.isArray(condition.value) ? condition.value : [condition.value];
+  const values = !needsValue(condition.op) ? [] : Array.isArray(condition.value) ? condition.value : [condition.value];
   return (
     <>
       <span className="text-text">{label}</span>

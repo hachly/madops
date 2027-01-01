@@ -7,16 +7,16 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { ArrowLeft, BookOpen, Search, SearchX } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { type ToolCallError, errorOf } from '../../api/tools.ts';
 import { visitorForLink, type LinkLookup, type VisitorClient } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
+import { pageTitle } from '../../index.ts';
+import { useTabTitle } from '../../shared/tab-title.ts';
 import { RichTextView } from './rich-text.tsx';
 
 type Home = ToolOutput<'help-centre.home'>;
 type Category = Home['categories'][number];
 type ArticleRef = Category['articles'][number];
-
-const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
 
 interface CentreRead<T> {
   client: VisitorClient | null;
@@ -176,6 +176,7 @@ export function HelpCentreScreen() {
   const [busy, setBusy] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const home = read.data;
+  useTabTitle(home?.name);
   const shown = pages !== null && pages.key === key ? pages : home ? { key, categories: home.categories, cursor: home.cursor } : null;
 
   const more = async () => {
@@ -237,11 +238,18 @@ export function HelpArticleScreen() {
   const { t, format } = useApp();
   const { slug, article } = useParams({ from: '/help/$slug/$article' });
   const read = useCentreRead(slug, `${slug}\n${article}`, async (client) => {
-    const [found, home] = await Promise.all([client.call('help-centre.articles.get', { centre: slug, article }), client.call('help-centre.home', { centre: slug, limit: 1 })]);
+    const [found, home] = await Promise.all([
+      client.call('help-centre.articles.get', { centre: slug, article }).catch((caught: unknown) => {
+        if (errorOf(caught).code === 'not_found') return null;
+        throw caught;
+      }),
+      client.call('help-centre.home', { centre: slug, limit: 1 }),
+    ]);
     return { article: found, name: home.name };
   });
-  if (read.error?.code === 'not_found') return <NotHere title={t('helpdesk.article.notFound')} />;
   const shown = read.data;
+  useTabTitle(shown ? pageTitle(shown.article?.title ?? '', shown.name) : null);
+  if (read.error?.code === 'not_found') return <NotHere title={t('helpdesk.centre.notFound')} />;
   return (
     <CentreFrame slug={slug} name={shown?.name ?? null} titled={false}>
       <Link to="/help/$slug" params={{ slug }} search={{}} className="inline-flex items-center gap-1 self-start text-small text-text-accent" data-testid="help-centre-back">
@@ -250,7 +258,8 @@ export function HelpArticleScreen() {
       </Link>
       {read.error ? <ReadFailed error={read.error} retry={read.retry} /> : null}
       {shown === null && read.error === null ? <Loading /> : null}
-      {shown !== null ? (
+      {shown?.article === null ? <EmptyState icon={SearchX} title={t('helpdesk.article.notFound')} data-testid="help-centre-article-missing" /> : null}
+      {shown?.article ? (
         <article className="flex flex-col gap-4" data-testid="help-centre-article-page">
           <header className="flex flex-col gap-1">
             {shown.article.category ? <p className="text-small text-text-muted">{shown.article.category}</p> : null}

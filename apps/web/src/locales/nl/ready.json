@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Je afspraak voor {{booking.calendar}} bij {{business.name}} op {{booking.start}} is geannuleerd.",
+  "calendars.editor.notify.rescheduledBody": "Je afspraak voor {{booking.calendar}} bij {{business.name}} is verzet naar {{booking.start}}. Wijzigen kan hier: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Bedankt voor je bezoek. We hopen dat alles goed is gegaan.",
+  "calendars.editor.notify.defaultBody": "Je afspraak bij {{business.name}} op {{booking.start}} staat vast.\n{{booking.location}}\nWijzigen of annuleren: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Een herinnering aan je afspraak bij {{business.name}} op {{booking.start}}.\n{{booking.location}}\nWijzigen kan hier: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "Ik ga akkoord met berichten over mijn afspraak en aanbiedingen.",
+  "sites.chat.style.returningDefault": "Welkom terug, {{name}}! Waarmee kunnen we je vandaag helpen?",
+  "sites.chat.window.noticeDefault": "We gebruiken de gegevens die je deelt om je te antwoorden. Er kunnen kosten voor berichten en data gelden.",
+  "sites.chat.window.liveWelcomeDefault": "Je chat nu met ons team.",
+  "ads.editor.form.greetingDefault": "Neem contact op",
+  "ads.editor.form.greetingTextDefault": "Laat je gegevens achter, dan nemen we contact met je op.",
+  "ads.editor.form.thanksDefault": "Bedankt, alles is gelukt",
+  "ads.editor.form.thanksTextDefault": "We nemen snel contact met je op.",
+  "ads.editor.form.buttonDefault": "Bezoek onze website",
+  "money.email.blankText": "Beste {{contact.first_name|klant}},",
+  "money.email.source.startHeading": "Beste {{contact.first_name|klant}},",
+  "money.email.starter.heading": "Je kop",
+  "money.email.starter.text": "Schrijf hier je bericht. {{contact.first_name|Iemand}} leest het.",
+  "money.email.starter.button": "Meer informatie",
+  "money.email.starter.question": "Wanneer zijn jullie open?",
+  "money.email.starter.answer": "Maandag tot en met vrijdag van 9.00 tot 18.00 uur, en zaterdagochtend."
+}

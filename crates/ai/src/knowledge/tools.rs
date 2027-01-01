@@ -7,43 +7,60 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base::attention::fix_page;
-use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, OutsideAgain, OutsideOptions, kept};
+use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::{Db, Row, database_now};
 use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::event_jobs::event_job_input;
+use madops_base::front::pdf::pdf_text;
 use madops_base::ids::new_id;
 use madops_base::js::node_base64;
 use madops_base::json::{iso_ms, js_number, stringify};
 use madops_base::params;
-use madops_base::record::csv::{parse_csv, to_csv};
+use madops_base::record::csv::parse_csv;
 use madops_base::record::state::{RecordUndoTarget, Restored};
-use madops_base::record::{Place, db_of, invalid, not_found, one, place_of, rows};
+use madops_base::record::{Place, db_of, forbidden, invalid, not_found, list_param, one, place_of, rows};
 use madops_base::seams::code_runtime::Network;
 use madops_base::seams::engine::{self, ScheduledEventInput, cancel_events, schedule_event, take_due};
 use madops_base::shared::html_text::{HtmlTextOptions, html_to_text};
 use madops_base::shared::js::{to_lower, trim as js_trim};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, ToolNeed, ToolScope, UndoRule, estimate_at, handler};
+use madops_base::tool::{ActionClass, CopyRule, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, ToolNeed, ToolScope, UndoRule, WhenPaused, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::agents::tools::parse_int_prefix;
-use crate::assistant::prompt::pdf_text;
 use crate::knowledge::crawl::{CRAWLER, CrawlOutcome, CrawledPage, SiteUrl, crawl_site, site_url};
+use crate::files::{is_office, read_as};
+use crate::knowledge::reading::{FOUND, LISTS_READ, OBJECT_GET, PRODUCTS_LIST, RECORDS_LIST, Table, csv_of, every_base, found, listed, object_of, read};
+use crate::knowledge::scans::{MOST_SCANNED, Scanned, read_scans, say_reading_cost};
 use crate::knowledge::store::{
-    BASE_KIND, PAGE_KIND, PageRow, SITE_REFRESH, SOURCE_KIND, SourceAt, SourceRow, TABLE_KIND, base_out, cut, keep_passages, load_base, load_source, nearest, source_line, source_out, sources_of, users_of,
+    BASE_KIND, PAGE_KIND, PageRow, SITE_REFRESH, SOURCE_KIND, SourceRow, TABLE_KIND, base_out, load_base, load_base_anywhere, load_source, source_line, source_out, sources_of, users_of,
 };
-use crate::shapes::embed_estimate;
+use crate::ports::ModelFile;
+use crate::refusals::js_len;
 use crate::state::ai_of;
+use madops_base::json::object_of as obj;
 
 const MB: usize = 1024 * 1024;
 const DOCUMENT_LIMIT: usize = 20 * MB;
 const REFRESH_TOOL: &str = "knowledge-bases.crawl.refresh";
 const DAY: i64 = 86_400_000;
-const READABLE: &str = "PDF, plain text, Markdown, HTML or CSV";
+const READABLE: &str = "PDF, Word, Excel, PowerPoint, picture, plain text, Markdown, HTML or CSV";
+const SCANNED_BELOW: usize = 50;
+const COPIED: &str = "definition.sources";
+const SOURCE_KINDS: [&str; 7] = ["document", "text", "qa", "site", "table", "products", "records"];
 
 fn refresh_key(source_id: &str) -> String {
     format!("kb-refresh:{source_id}")
+}
+
+fn crawl_attention(source_id: &str) -> String {
+    format!("kb-crawl:{source_id}")
+}
+
+fn list_attention(source_id: &str) -> String {
+    format!("kb-list:{source_id}")
 }
 
 fn period_of(refresh: &str) -> Option<i64> {
@@ -59,14 +76,7 @@ fn text_of(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
-fn obj(v: Value) -> Map<String, Value> {
-    match v {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    }
-}
-
-fn document_text(source: &Value, path: &str) -> Result<String, Error> {
+fn document_text(source: &Value, path: &str) -> Result<(Vec<String>, Option<Scanned>), Error> {
     let content_type = text_of(source, "contentType");
     let file_name = text_of(source, "fileName");
     let kind = to_lower(js_trim(content_type.split(';').next().unwrap_or_default()));
@@ -74,14 +84,29 @@ fn document_text(source: &Value, path: &str) -> Result<String, Error> {
     if bytes.len() > DOCUMENT_LIMIT {
         return Err(invalid(path, &format!("{file_name} is over the 20 MB a knowledge base reads.")).into());
     }
+    let scan = |pages| Some(Scanned { path: path.to_owned(), file: ModelFile { name: Some(file_name.clone()), content_type: kind.clone(), content_base64: text_of(source, "contentBase64") }, pages });
     if kind == "application/pdf" {
-        return pdf_text(&bytes).map_err(|_| invalid(&format!("{path}.contentBase64"), &format!("{file_name} could not be read as a PDF.")).into());
+        let Ok(text) = pdf_text(&bytes) else { return Ok((Vec::new(), scan(None))) };
+        let pages: Vec<String> = text.split("\n\n").map(str::to_owned).collect();
+        let scanned: Vec<usize> = (1..=pages.len()).filter(|n| js_len(&pages[n - 1]) < SCANNED_BELOW).collect();
+        if scanned.len() > MOST_SCANNED {
+            return Err(invalid(path, &format!("{file_name} has {} scanned pages, and a knowledge base reads {MOST_SCANNED} from one file. Split it and add the parts.", scanned.len())).into());
+        }
+        let scan = if scanned.is_empty() { None } else { scan(Some(scanned)) };
+        return Ok((pages, scan));
+    }
+    if kind.starts_with("image/") && kind != "image/svg+xml" {
+        return Ok((Vec::new(), scan(Some(vec![1]))));
+    }
+    if let Some(office) = read_as(&file_name, &kind).filter(|kind| is_office(kind)) {
+        let file = ModelFile { name: Some(file_name), content_type: office, content_base64: text_of(source, "contentBase64") };
+        return Ok((Vec::new(), Some(Scanned { path: path.to_owned(), file, pages: None })));
     }
     if kind == "text/html" {
-        return html_to_text(&String::from_utf8_lossy(&bytes), &HtmlTextOptions::default()).map_err(|error| Error::other(error.0));
+        return html_to_text(&String::from_utf8_lossy(&bytes), &HtmlTextOptions::default()).map(|text| (vec![text], None)).map_err(|error| Error::other(error.0));
     }
     if kind.starts_with("text/") || kind == "application/json" || kind == "application/csv" {
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        return Ok((vec![String::from_utf8_lossy(&bytes).into_owned()], None));
     }
     let named = if kind.is_empty() { "that type of".to_owned() } else { kind };
     Err(invalid(&format!("{path}.contentType"), &format!("A knowledge base cannot read {named} files ({file_name}); add a {READABLE} file.")).into())
@@ -108,11 +133,6 @@ impl NewSource {
     }
 }
 
-struct ReadSource {
-    row: NewSource,
-    passages: Vec<(String, String)>,
-}
-
 #[allow(clippy::too_many_arguments)]
 fn same_source(kind: &str, name: &str, question: Option<&str>, answer: Option<&str>, file_name: Option<&str>, content_type: Option<&str>, body: &str) -> String {
     stringify(&json!([kind, name, question, answer, file_name, content_type, body]))
@@ -126,56 +146,120 @@ fn same_row(r: &SourceRow) -> String {
     same_source(&r.kind, &r.name, r.question.as_deref(), r.answer.as_deref(), r.file_name.as_deref(), r.content_type.as_deref(), &r.body)
 }
 
-fn read_sources(sources: &[Value], at: &str) -> Result<Vec<ReadSource>, Error> {
+async fn documents(ctx: &Ctx, sources: &[Value], at: &str) -> Result<HashMap<usize, String>, Error> {
+    let mut texts: HashMap<usize, Vec<String>> = HashMap::new();
+    let (mut scanned, mut scans) = (Vec::new(), Vec::new());
+    for (n, s) in sources.iter().enumerate().filter(|(_, s)| s["kind"] == "document") {
+        let (pages, scan) = document_text(s, &format!("{at}.{n}"))?;
+        texts.insert(n, pages);
+        if let Some(scan) = scan {
+            scanned.push(n);
+            scans.push(scan);
+        }
+    }
+    say_reading_cost(ctx, &scans).await?;
+    for (n, read) in scanned.into_iter().zip(read_scans(ctx, scans).await?) {
+        let pages = texts.entry(n).or_default();
+        for (page, text) in read.into_iter().filter(|(_, text)| !text.is_empty()) {
+            pages.resize(pages.len().max(page), String::new());
+            pages[page - 1] = text;
+        }
+    }
+    let mut out = HashMap::new();
+    for (n, pages) in texts {
+        let text = pages.join("\n\n");
+        if js_trim(&text).is_empty() {
+            return Err(invalid(&format!("{at}.{n}"), &format!("There is nothing to read in {}, so it was not added.", text_of(&sources[n], "fileName"))).into());
+        }
+        out.insert(n, text);
+    }
+    Ok(out)
+}
+
+async fn read_sources(ctx: &Ctx, sources: &[Value], at: &str) -> Result<Vec<NewSource>, Error> {
+    let mut documents = documents(ctx, sources, at).await?;
     let mut read = Vec::new();
     for (n, s) in sources.iter().enumerate() {
-        match s["kind"].as_str().unwrap_or_default() {
+        read.push(match s["kind"].as_str().unwrap_or_default() {
             "document" => {
-                let id = new_id();
-                let text = document_text(s, &format!("{at}.{n}"))?;
                 let file_name = text_of(s, "fileName");
-                let passages = cut(&text, 900).into_iter().map(|t| (file_name.clone(), t)).collect();
-                let row = NewSource { id, file_name: Some(file_name.clone()), content_type: Some(text_of(s, "contentType")), ..NewSource::plain("document", file_name, text) };
-                read.push(ReadSource { row, passages });
+                NewSource { file_name: Some(file_name.clone()), content_type: Some(text_of(s, "contentType")), ..NewSource::plain("document", file_name, documents.remove(&n).unwrap_or_default()) }
             }
-            "text" => {
-                let name = text_of(s, "name");
-                let text = text_of(s, "text");
-                let passages = cut(&text, 900).into_iter().map(|t| (name.clone(), t)).collect();
-                read.push(ReadSource { row: NewSource::plain("text", name, text), passages });
+            "text" => NewSource::plain("text", text_of(s, "name"), text_of(s, "text")),
+            kind @ ("products" | "records") => {
+                let (name, list) = picked_list(ctx, s, at == COPIED).await?;
+                NewSource::plain(kind, name, stringify(&list))
             }
             _ => {
                 let question = text_of(s, "question");
-                let answer = text_of(s, "answer");
-                let passages = vec![(question.clone(), format!("{question}\n{answer}"))];
-                let row = NewSource { question: Some(question.clone()), answer: Some(answer), ..NewSource::plain("qa", question, String::new()) };
-                read.push(ReadSource { row, passages });
+                NewSource { question: Some(question.clone()), answer: Some(text_of(s, "answer")), ..NewSource::plain("qa", question, String::new()) }
             }
-        }
+        });
     }
     Ok(read)
 }
 
-async fn insert_read(ctx: &Ctx, db: &Db, place: &Place, base_id: &str, read: &[ReadSource]) -> Result<usize, Error> {
+async fn picked_list(ctx: &Ctx, source: &Value, copied: bool) -> Result<(String, Value), Error> {
+    if ctx.visibility.only_assigned {
+        return Err(forbidden("Your Role sees only the Records assigned to you, and AI agents would answer from all of them. Ask someone who sees them all to add this.", None).into());
+    }
+    let own = |tool: &'static str, input: Value| async move { ctx.tools().call_with(tool, input, NestedCallOptions { as_own_action: true, ..NestedCallOptions::default() }).await?.into_result().map_err(Error::from) };
+    if source["kind"] == "products" {
+        own(PRODUCTS_LIST, json!({ "limit": 1 })).await?;
+        return Ok(("Products".to_owned(), json!({ "kind": "products" })));
+    }
+    let object = match own(OBJECT_GET, json!({ "key": source["object"] })).await {
+        Err(Error::Tool(error)) if copied && error.code == ErrorCode::NotFound => return Ok((text_of(source, "object"), source.clone())),
+        object => object?,
+    };
+    let all: Vec<&str> = object["fields"].as_array().into_iter().flatten().filter_map(|f| f["key"].as_str()).collect();
+    let fields = match source.get("fields") {
+        Some(picked) => strings(picked),
+        None => all.iter().map(|key| (*key).to_owned()).collect(),
+    };
+    if let Some(unknown) = fields.iter().find(|key| !all.contains(&key.as_str())) {
+        return Err(invalid("fields", &format!("{} has no field {unknown}.", text_of(&object, "plural"))).into());
+    }
+    if let Some(hidden) = object["fields"].as_array().into_iter().flatten().find(|f| f["key"].as_str().is_some_and(|key| ctx.visibility.hidden_fields.iter().any(|h| h == key) && fields.iter().any(|picked| picked == key))) {
+        return Err(forbidden(&format!("Your Role hides {}, so AI agents can't get it from you: leave it out.", text_of(hidden, "name")), None).into());
+    }
+    own(RECORDS_LIST, json!({ "objectId": object["id"], "limit": 1, "columns": fields })).await?;
+    Ok((text_of(&object, "plural"), json!({ "kind": "records", "object": source["object"], "fields": fields })))
+}
+
+fn typed_source(s: &SourceRow) -> Option<Value> {
+    match s.kind.as_str() {
+        "text" => Some(json!({ "kind": "text", "name": s.name, "text": s.body })),
+        "qa" => Some(json!({ "kind": "qa", "question": s.question, "answer": s.answer })),
+        _ => None,
+    }
+}
+
+fn content_out(s: &SourceRow) -> Value {
+    json!({
+        "id": s.id,
+        "knowledgeBaseId": s.knowledge_base_id,
+        "kind": s.kind,
+        "name": s.name,
+        "question": s.question,
+        "answer": s.answer,
+        "text": if matches!(s.kind.as_str(), "text" | "document") { json!(s.body) } else { Value::Null },
+        "updatedAt": s.updated_at,
+    })
+}
+
+async fn insert_read(ctx: &Ctx, db: &Db, place: &Place, base_id: &str, read: &[NewSource]) -> Result<usize, Error> {
     let found = rows(db, "SELECT *, version::text FROM ai_knowledge_sources WHERE sub_account_id = $1 AND account_id = $2 AND knowledge_base_id = $3 AND removed_at IS NULL", params![&place.sub_account_id, &place.account_id, base_id]).await?;
     let mut held: HashSet<String> = found.iter().map(|r| same_row(&SourceRow::of(r))).collect();
     let mut added = 0;
     for r in read {
-        if held.contains(&same_new(&r.row)) {
+        if !held.insert(same_new(r)) {
             continue;
         }
-        held.insert(same_new(&r.row));
-        let row = insert_source(db, place, base_id, &r.row, ctx.now()).await?;
-        source_line(ctx, None, &row);
-        keep_passages(ctx, db, place, &SourceAt { id: &row.id, base_id }, &r.passages, None).await?;
+        source_line(ctx, None, &insert_source(db, place, base_id, r, ctx.now()).await?);
         added += 1;
     }
     Ok(added)
-}
-
-async fn add_sources(ctx: &Ctx, db: &Db, place: &Place, base_id: &str, sources: &[Value], at: &str) -> Result<usize, Error> {
-    let read = read_sources(sources, at)?;
-    insert_read(ctx, db, place, base_id, &read).await
 }
 
 async fn insert_source(db: &Db, place: &Place, base_id: &str, r: &NewSource, now: i64) -> Result<SourceRow, Error> {
@@ -188,7 +272,7 @@ async fn insert_source(db: &Db, place: &Place, base_id: &str, r: &NewSource, now
             &place.account_id,
             &r.id,
             base_id,
-            &r.kind,
+            if matches!(r.kind.as_str(), "products" | "records") { "table" } else { &r.kind },
             &r.name,
             r.question.clone(),
             r.answer.clone(),
@@ -231,14 +315,24 @@ async fn remove_sources(ctx: &Ctx, db: &Db, place: &Place, base_id: &str, source
         if before.kind == "site" {
             cancel_events(db, &refresh_key(source_id)).await?;
         }
+        gone_from_attention(ctx, std::slice::from_ref(&before));
         changed = true;
     }
     Ok(changed)
 }
 
-struct Table {
-    columns: Vec<String>,
-    rows: Vec<Vec<String>>,
+fn gone_from_attention(ctx: &Ctx, sources: &[SourceRow]) {
+    let keys: Vec<String> = sources
+        .iter()
+        .filter_map(|s| match s.kind.as_str() {
+            "site" => Some(crawl_attention(&s.id)),
+            "records" => Some(list_attention(&s.id)),
+            _ => None,
+        })
+        .collect();
+    if !keys.is_empty() {
+        ctx.activity.event(BusinessEventInput::new("knowledge-bases.sources.removed", obj(json!({ "attentionResolved": keys }))));
+    }
 }
 
 fn table_of(csv: &str, at: &str) -> Result<Table, Error> {
@@ -277,7 +371,6 @@ fn strings(value: &Value) -> Vec<String> {
 struct TableRow {
     id: String,
     knowledge_base_id: String,
-    source_id: String,
     name: String,
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
@@ -290,7 +383,6 @@ impl TableRow {
         Self {
             id: row.string("id"),
             knowledge_base_id: row.string("knowledge_base_id"),
-            source_id: row.string("source_id"),
             name: row.string("name"),
             columns: strings(&row.value("columns")),
             rows: row.value("rows").as_array().into_iter().flatten().map(strings).collect(),
@@ -298,21 +390,6 @@ impl TableRow {
             updated_at: row.ms("updated_at").map(iso_ms).unwrap_or_default(),
         }
     }
-}
-
-fn csv_of(columns: &[String], rows: &[Vec<String>]) -> String {
-    let mut all: Vec<Vec<Value>> = vec![columns.iter().map(|c| json!(c)).collect()];
-    all.extend(rows.iter().map(|r| r.iter().map(|c| json!(c)).collect()));
-    to_csv(&all)
-}
-
-fn row_passages(name: &str, columns: &[String], rows: &[Vec<String>]) -> Vec<(String, String)> {
-    rows.iter()
-        .map(|r| {
-            let cells: Vec<String> = columns.iter().enumerate().map(|(i, c)| format!("{c}: {}", r.get(i).map(String::as_str).unwrap_or_default())).collect();
-            (name.to_owned(), format!("{name}: {}", cells.join("; ")))
-        })
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -329,7 +406,6 @@ async fn import_table(ctx: &Ctx, db: &Db, place: &Place, base_id: &str, name: &s
     )
     .await?;
     let Some(table) = table.as_ref().map(TableRow::of) else { return Err(Error::other("a table came back empty")) };
-    keep_passages(ctx, db, place, &SourceAt { id: &source.id, base_id }, &row_passages(name, &columns, &body), None).await?;
     ctx.activity.change(ChangeLine::new(TABLE_KIND, &table.id, None, Some(obj(json!({ "name": table.name, "columns": columns, "rows": body }))), None, 1));
     Ok(table)
 }
@@ -387,15 +463,12 @@ async fn place_pages(ctx: &Ctx, db: &Db, place: &Place, source: &SourceRow, craw
             params![&place.sub_account_id, &place.account_id, &id, &source.id, &page.url, &page.title, &page.text, &hash, now],
         )
         .await?;
-        let passages: Vec<(String, String)> = cut(&page.text, 900).into_iter().map(|t| (page.title.clone(), t)).collect();
-        keep_passages(ctx, db, place, &SourceAt { id: &source.id, base_id: &source.knowledge_base_id }, &passages, Some(&id)).await?;
     }
     for old in &existing {
         if seen.contains(&old.url) || skipped.contains(&old.url) || old.removed_at.is_some() {
             continue;
         }
         db.query("UPDATE ai_knowledge_pages SET removed_at = to_timestamp($4 / 1000.0), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &old.id, now]).await?;
-        db.query("DELETE FROM ai_knowledge_passages WHERE sub_account_id = $1 AND account_id = $2 AND page_id = $3", params![&place.sub_account_id, &place.account_id, &old.id]).await?;
     }
     Ok(())
 }
@@ -419,6 +492,13 @@ async fn schedule_refresh(db: &Db, source: &SourceRow, site: &Value, now: i64) -
         },
     )
     .await?;
+    Ok(())
+}
+
+async fn refresh_again(db: &Db, place: &Place, base_id: &str, now: i64) -> Result<(), Error> {
+    for source in sources_of(db, place, base_id).await?.iter().filter(|s| s.has_site()) {
+        schedule_refresh(db, source, &source.site, now).await?;
+    }
     Ok(())
 }
 
@@ -471,8 +551,8 @@ fn offset_of(input: &Value) -> i64 {
     input["cursor"].as_str().map_or(0, |c| parse_int_prefix(c).max(0))
 }
 
-fn embed_cost(_input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
-    estimate_at(price, &[(crate::gateway::FLASH_ITEM, 1.0)], embed_estimate())
+fn reading_cost(_input: &Value, _price: Option<&GuidePrice>) -> CostEstimate {
+    CostEstimate { amount_micros: 0, currency: "USD".to_owned(), description: "AI reading, by what is added".to_owned() }
 }
 
 async fn knowledge_bases_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -480,16 +560,80 @@ async fn knowledge_bases_create(input: Value, ctx: Ctx) -> Result<Value, Error> 
     let place = place_of(&ctx.tenant)?;
     let id = new_id();
     let name = text_of(&input, "name");
+    let read = read_sources(&ctx, &sources_in(&input), "sources").await?;
     db.query("INSERT INTO ai_knowledge_bases (sub_account_id, account_id, id, name, created_at) VALUES ($1, $2, $3, $4, to_timestamp($5 / 1000.0))", params![&place.sub_account_id, &place.account_id, &id, &name, ctx.now()]).await?;
     base_line(&ctx, None, (&id, &name, false, 1));
-    add_sources(&ctx, db, &place, &id, &sources_in(&input), "sources").await?;
+    insert_read(&ctx, db, &place, &id, &read).await?;
     base_out(db, &place, &load_base(db, &place, &id, false).await?).await
+}
+
+const LIST_GONE: &str = "The custom object or the fields picked are not here, so answers can't use it.";
+
+async fn knowledge_bases_lists_read(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let source = load_source(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["sourceId"].as_str().unwrap_or_default(), false).await?;
+    if !matches!(source.kind.as_str(), "products" | "records") {
+        return Err(not_found().into());
+    }
+    let Some((table, more)) = listed(&ctx, &serde_json::from_str(&source.body)?).await? else { return Err(not_found().into()) };
+    Ok(json!({ "columns": table.columns, "rows": table.rows, "more": more }))
+}
+
+async fn knowledge_bases_lists_check(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let found = rows(
+        db_of(&ctx)?,
+        "SELECT s.*, s.version::text, b.name AS base_name FROM ai_knowledge_sources s JOIN ai_knowledge_bases b ON b.sub_account_id = s.sub_account_id AND b.account_id = s.account_id AND b.id = s.knowledge_base_id AND b.deleted_at IS NULL
+      WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.kind = 'table' AND s.removed_at IS NULL ORDER BY s.id",
+        params![&place.sub_account_id, &place.account_id],
+    )
+    .await?;
+    let (mut lists, mut unread) = (0, 0);
+    for (row, source) in found.iter().map(|r| (r, SourceRow::of(r))).filter(|(_, s)| s.kind == "records") {
+        lists += 1;
+        let key = list_attention(&source.id);
+        if object_of(&ctx, &serde_json::from_str(&source.body)?).await?.is_some() {
+            ctx.activity.event(BusinessEventInput::new("knowledge-bases.list.back", obj(json!({ "sourceId": source.id, "attentionResolved": key }))));
+            continue;
+        }
+        unread += 1;
+        let data = json!({
+            "sourceId": source.id,
+            "attention": {
+                "key": key,
+                "kind": "knowledge-base",
+                "title": format!("{} can't be read for '{}'", source.name, row.string("base_name")),
+                "detail": "Its custom object was deleted, so AI agents can't answer from it. Restore the custom object, or remove it from the knowledge base.",
+                "about": { "kind": "knowledge-base", "id": source.knowledge_base_id },
+                "fix": knowledge_fix(&ctx, &source),
+                "right": { "module": "ai", "action": "manage-settings" },
+            },
+        });
+        ctx.activity.event(BusinessEventInput::new("knowledge-bases.list.unread", obj(data)));
+    }
+    let out = json!({ "lists": lists, "unread": unread });
+    Ok(if lists == 0 { kept(&ctx, out) } else { out })
+}
+
+fn knowledge_fix(ctx: &Ctx, source: &SourceRow) -> Value {
+    json!({ "label": "Open the knowledge base", "tool": null, "input": null, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("ai-agents/knowledge/{}", source.knowledge_base_id)) })
 }
 
 async fn knowledge_bases_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    base_out(db, &place, &load_base(db, &place, input["id"].as_str().unwrap_or_default(), false).await?).await
+    let base = load_base(db, &place, input["id"].as_str().unwrap_or_default(), false).await?;
+    let mut out = base_out(db, &place, &base).await?;
+    for source in sources_of(db, &place, &base.id).await?.iter().filter(|s| s.kind == "records") {
+        let list: Value = serde_json::from_str(&source.body).unwrap_or_default();
+        if object_of(&ctx, &list).await?.is_some() {
+            continue;
+        }
+        for shown in out["sources"].as_array_mut().into_iter().flatten().filter(|shown| shown["id"] == source.id.as_str()) {
+            shown["status"] = json!("failed");
+            shown["statusDetail"] = json!(LIST_GONE);
+        }
+    }
+    Ok(out)
 }
 
 async fn knowledge_bases_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -499,13 +643,13 @@ async fn knowledge_bases_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let offset = offset_of(&input);
     let found = rows(
         db,
-        "SELECT id FROM ai_knowledge_bases WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL ORDER BY lower(name), id LIMIT $3 OFFSET $4",
-        params![&place.sub_account_id, &place.account_id, limit + 1, offset],
+        "SELECT id FROM ai_knowledge_bases WHERE sub_account_id = $1 AND account_id = $2 AND (deleted_at IS NOT NULL) = $5 AND ($6::text IS NULL OR strpos(lower(name), lower($6)) > 0) ORDER BY lower(name), id LIMIT $3 OFFSET $4",
+        params![&place.sub_account_id, &place.account_id, limit + 1, offset, input["trash"] == true, input["query"].as_str()],
     )
     .await?;
     let mut out = Vec::new();
     for r in found.iter().take(limit as usize) {
-        out.push(base_out(db, &place, &load_base(db, &place, &r.string("id"), false).await?).await?);
+        out.push(base_out(db, &place, &load_base_anywhere(db, &place, &r.string("id"), false).await?).await?);
     }
     let cursor = if found.len() as i64 > limit { json!((offset + limit).to_string()) } else { Value::Null };
     Ok(json!({ "knowledgeBases": out, "cursor": cursor }))
@@ -514,8 +658,11 @@ async fn knowledge_bases_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn knowledge_bases_sources_add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let base = load_base(db, &place, input["id"].as_str().unwrap_or_default(), true).await?;
-    let added = add_sources(&ctx, db, &place, &base.id, &sources_in(&input), "sources").await?;
+    let id = input["id"].as_str().unwrap_or_default();
+    load_base(db, &place, id, false).await?;
+    let read = read_sources(&ctx, &sources_in(&input), "sources").await?;
+    let base = load_base(db, &place, id, true).await?;
+    let added = insert_read(&ctx, db, &place, &base.id, &read).await?;
     let out = base_out(db, &place, &base).await?;
     Ok(if added > 0 { out } else { kept(&ctx, out) })
 }
@@ -529,22 +676,52 @@ async fn knowledge_bases_sources_remove(input: Value, ctx: Ctx) -> Result<Value,
     Ok(if changed { out } else { kept(&ctx, out) })
 }
 
+async fn knowledge_bases_sources_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    Ok(content_out(&load_source(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["sourceId"].as_str().unwrap_or_default(), false).await?))
+}
+
+async fn knowledge_bases_sources_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let source = load_source(db, &place, input["sourceId"].as_str().unwrap_or_default(), true).await?;
+    let Some(mut next) = typed_source(&source) else { return Err(invalid("sourceId", "Only a text or a question and its answer can be changed.").into()) };
+    for field in ["name", "text", "question", "answer"] {
+        let Some(value) = input.get(field) else { continue };
+        if next.get(field).is_none() {
+            return Err(invalid(field, if source.kind == "qa" { "A question and its answer takes question and answer." } else { "A text takes name and text." }).into());
+        }
+        next[field] = value.clone();
+    }
+    let Some(new) = read_sources(&ctx, &[next], "source").await?.into_iter().next() else { return Err(not_found().into()) };
+    if same_new(&new) == same_row(&source) {
+        return Ok(kept(&ctx, content_out(&source)));
+    }
+    let saved = one(
+        db,
+        "UPDATE ai_knowledge_sources SET name = $4, question = $5, answer = $6, body = $7, updated_at = to_timestamp($8 / 1000.0), version = version + 1
+      WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING *, version::text",
+        params![&place.sub_account_id, &place.account_id, &source.id, &new.name, new.question, new.answer, &new.body, ctx.now()],
+    )
+    .await?;
+    let Some(saved) = saved.as_ref().map(SourceRow::of) else { return Err(not_found().into()) };
+    source_line(&ctx, Some(&source), &saved);
+    Ok(content_out(&saved))
+}
+
 async fn knowledge_bases_search(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let ids = strings(&input["ids"]);
+    let mut ids = strings(&input["ids"]);
     for id in &ids {
         load_base(db, &place, id, false).await?;
     }
-    let mut unique: Vec<String> = Vec::new();
-    for id in ids {
-        if !unique.contains(&id) {
-            unique.push(id);
-        }
+    if ids.is_empty() {
+        ids = every_base(&ctx).await?;
     }
-    let limit = input["limit"].as_f64().map_or(5, |l| l as usize);
-    let feature = input.get("feature").and_then(Value::as_str);
-    Ok(json!({ "passages": nearest(&ctx, db, &place, &unique, input["query"].as_str().unwrap_or_default(), limit, feature).await? }))
+    let limit = input["limit"].as_f64().map_or(usize::MAX, |l| l as usize);
+    let most = input["whole"].as_u64().map_or(FOUND, |bytes| bytes as usize);
+    let (passages, whole) = found(&read(&ctx, &ids).await?, input["query"].as_str().unwrap_or_default(), limit, most);
+    Ok(json!({ "passages": passages, "whole": whole }))
 }
 
 async fn knowledge_bases_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -571,9 +748,24 @@ async fn knowledge_bases_delete(input: Value, ctx: Ctx) -> Result<Value, Error> 
     let version = base.version + 1;
     db.query("UPDATE ai_knowledge_bases SET deleted_at = to_timestamp($4 / 1000.0), version = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &base.id, ctx.now(), version]).await?;
     base_line(&ctx, Some((&base.name, false, base.version)), (&base.id, &base.name, true, version));
+    gone_from_attention(&ctx, &sources_of(db, &place, &base.id).await?);
     let mut out = base_out(db, &place, &base).await?;
     out["deletedAt"] = json!(iso_ms(ctx.now()));
     Ok(out)
+}
+
+async fn knowledge_bases_restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let base = load_base_anywhere(db, &place, input["id"].as_str().unwrap_or_default(), true).await?;
+    if base.deleted_at.is_none() {
+        return Err(invalid("id", &format!("{} is not in the trash.", base.name)).into());
+    }
+    let version = base.version + 1;
+    db.query("UPDATE ai_knowledge_bases SET deleted_at = NULL, version = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &base.id, version]).await?;
+    refresh_again(db, &place, &base.id, ctx.now()).await?;
+    base_line(&ctx, Some((&base.name, true, base.version)), (&base.id, &base.name, false, version));
+    base_out(db, &place, &load_base(db, &place, &base.id, false).await?).await
 }
 
 async fn knowledge_bases_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -599,6 +791,8 @@ async fn knowledge_bases_export(input: Value, ctx: Ctx) -> Result<Value, Error> 
                     sources.push(json!({ "kind": "text", "name": p.url, "text": p.text }));
                 }
             }
+        } else if s.kind == "products" || s.kind == "records" {
+            sources.push(serde_json::from_str(&s.body)?);
         } else if s.kind == "table" {
             let t = one(db, "SELECT *, version::text FROM ai_knowledge_tables WHERE sub_account_id = $1 AND account_id = $2 AND source_id = $3", params![&place.sub_account_id, &place.account_id, &s.id]).await?;
             if let Some(t) = t.as_ref().map(TableRow::of) {
@@ -613,7 +807,7 @@ async fn knowledge_bases_copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let name = text_of(&input, "name");
-    let read = read_sources(&input["definition"]["sources"].as_array().cloned().unwrap_or_default(), "definition.sources")?;
+    let read = read_sources(&ctx, &input["definition"]["sources"].as_array().cloned().unwrap_or_default(), COPIED).await?;
     let mut wanted: Vec<(String, String, Table)> = Vec::new();
     for (i, t) in input["definition"]["tables"].as_array().into_iter().flatten().enumerate() {
         let csv = text_of(t, "csv");
@@ -643,7 +837,7 @@ async fn knowledge_bases_copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 db.query("UPDATE ai_knowledge_bases SET name = $4, version = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &base.id, &name, version]).await?;
                 base_line(&ctx, Some((&base.name, false, base.version)), (&base.id, &name, false, version));
             }
-            let keys: HashSet<String> = read.iter().map(|r| same_new(&r.row)).collect();
+            let keys: HashSet<String> = read.iter().map(same_new).collect();
             let mut drop: Vec<String> = Vec::new();
             for s in sources_of(db, &place, &base.id).await? {
                 if s.kind != "table" {
@@ -745,22 +939,22 @@ async fn knowledge_bases_crawl_refresh(input: Value, ctx: Ctx) -> Result<Value, 
     }
     let (Some(source_id), Some(network)) = (source_id, network) else { return Ok(kept(&ctx, nothing)) };
     let place = place_of(&ctx.tenant)?;
-    let first = one(db_of(&ctx)?, "SELECT *, version::text FROM ai_knowledge_sources WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND removed_at IS NULL", params![&place.sub_account_id, &place.account_id, &source_id]).await?;
+    let first = one(db_of(&ctx)?, "SELECT s.*, s.version::text FROM ai_knowledge_sources s JOIN ai_knowledge_bases b ON b.sub_account_id = s.sub_account_id AND b.account_id = s.account_id AND b.id = s.knowledge_base_id WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.id = $3 AND s.removed_at IS NULL AND b.deleted_at IS NULL", params![&place.sub_account_id, &place.account_id, &source_id]).await?;
     let Some(first) = first.as_ref().map(SourceRow::of).filter(|f| f.has_site() && f.site["refresh"] != "never") else { return Ok(kept(&ctx, nothing)) };
     let skip = excluded_urls(db_of(&ctx)?, &place, &source_id).await?;
     let Some(home) = site_url(first.site["url"].as_str().unwrap_or_default()) else { return Ok(kept(&ctx, nothing)) };
     let limit = first.site["pageLimit"].as_f64().map_or(0, |l| l as i64);
+    schedule_refresh(db_of(&ctx)?, &first, &first.site, ctx.now()).await?;
     let outcome = crawled(&ctx, network, &home, limit.max(0) as usize, skip.clone()).await?;
     let db = db_of(&ctx)?;
     let Some(source) = load_source(db, &place, &source_id, true).await.ok().filter(SourceRow::has_site) else { return Ok(kept(&ctx, nothing)) };
     let now = ctx.now();
     let base = one(db, "SELECT name FROM ai_knowledge_bases WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &source.knowledge_base_id]).await?;
-    let key = format!("kb-crawl:{}", source.id);
+    let key = crawl_attention(&source.id);
     let pages = match outcome {
         CrawlOutcome::Pages(pages) => pages,
         CrawlOutcome::Failed { reason, .. } => {
-            let saved = save_site(db, &place, &source, &with_crawl(&source.site, now, Some(&reason)), &source.status, Some(&format!("The last refresh failed: {reason}")), now).await?;
-            schedule_refresh(db, &saved, &source.site, now).await?;
+            save_site(db, &place, &source, &with_crawl(&source.site, now, Some(&reason)), &source.status, Some(&format!("The last refresh failed: {reason}")), now).await?;
             let base_name = base.as_ref().map_or_else(|| "a knowledge base".to_owned(), |b| b.string("name"));
             let data = json!({
                 "sourceId": source.id,
@@ -770,7 +964,7 @@ async fn knowledge_bases_crawl_refresh(input: Value, ctx: Ctx) -> Result<Value, 
                     "title": format!("{} could not be refreshed for '{base_name}'", home.hostname),
                     "detail": format!("Reading {} failed: {reason}. Let our crawler ({CRAWLER}) read the site, or remove it from the knowledge base.", home.hostname),
                     "about": { "kind": "knowledge-base", "id": source.knowledge_base_id },
-                    "fix": { "label": "Open the knowledge base", "tool": null, "input": null, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("ai-agents/knowledge/{}", source.knowledge_base_id)) },
+                    "fix": knowledge_fix(&ctx, &source),
                     "right": { "module": "ai", "action": "manage-settings" },
                 },
             });
@@ -779,8 +973,7 @@ async fn knowledge_bases_crawl_refresh(input: Value, ctx: Ctx) -> Result<Value, 
         }
     };
     place_pages(&ctx, db, &place, &source, &pages, &skip).await?;
-    let saved = save_site(db, &place, &source, &with_crawl(&source.site, now, None), "ready", None, now).await?;
-    schedule_refresh(db, &saved, &source.site, now).await?;
+    save_site(db, &place, &source, &with_crawl(&source.site, now, None), "ready", None, now).await?;
     ctx.activity.event(BusinessEventInput::new("knowledge-bases.refreshed", obj(json!({ "sourceId": source.id, "pages": pages.len(), "attentionResolved": key }))));
     Ok(json!({ "pages": pages.len(), "error": null }))
 }
@@ -808,7 +1001,7 @@ async fn knowledge_bases_pages_update(input: Value, ctx: Ctx) -> Result<Value, E
     let place = place_of(&ctx.tenant)?;
     let page = one(db, "SELECT *, version::text FROM ai_knowledge_pages WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND removed_at IS NULL FOR UPDATE", params![&place.sub_account_id, &place.account_id, input["id"].as_str().unwrap_or_default()]).await?;
     let Some(page) = page.as_ref().map(PageRow::of) else { return Err(not_found().into()) };
-    let source = load_source(db, &place, &page.source_id, false).await?;
+    load_source(db, &place, &page.source_id, false).await?;
     let excluded = input["excluded"].as_bool().unwrap_or(page.excluded);
     let text = input["text"].as_str().map_or_else(|| page.text.clone(), str::to_owned);
     if excluded == page.excluded && text == page.text {
@@ -821,15 +1014,11 @@ async fn knowledge_bases_pages_update(input: Value, ctx: Ctx) -> Result<Value, E
     )
     .await?;
     let Some(after) = after.as_ref().map(PageRow::of) else { return Err(not_found().into()) };
-    if text != page.text {
-        let passages: Vec<(String, String)> = cut(&text, 900).into_iter().map(|t| (page.title.clone(), t)).collect();
-        keep_passages(&ctx, db, &place, &SourceAt { id: &source.id, base_id: &source.knowledge_base_id }, &passages, Some(&page.id)).await?;
-    }
     ctx.activity.change(ChangeLine::new(
         PAGE_KIND,
         &page.id,
-        Some(obj(json!({ "excluded": page.excluded, "text": page.text }))),
-        Some(obj(json!({ "excluded": excluded, "text": text }))),
+        Some(obj(json!({ "excluded": page.excluded, "text": page.text, "edited": page.edited }))),
+        Some(obj(json!({ "excluded": excluded, "text": text, "edited": after.edited }))),
         Some(page.version),
         after.version,
     ));
@@ -874,7 +1063,6 @@ async fn knowledge_bases_tables_update(input: Value, ctx: Ctx) -> Result<Value, 
     )
     .await?;
     let Some(saved) = saved.as_ref().map(TableRow::of) else { return Err(not_found().into()) };
-    keep_passages(&ctx, db, &place, &SourceAt { id: &table.source_id, base_id: &table.knowledge_base_id }, &row_passages(&table.name, &table.columns, &next), None).await?;
     ctx.activity.change(ChangeLine::new(
         TABLE_KIND,
         &table.id,
@@ -914,9 +1102,10 @@ impl RecordUndoTarget for SourceUndo {
         let row = one(
             db,
             "UPDATE ai_knowledge_sources SET removed_at = CASE WHEN $4 THEN coalesce(removed_at, now()) ELSE NULL END,
-                  site = CASE WHEN site IS NOT NULL AND $5::text IS NOT NULL THEN jsonb_set(site, '{refresh}', to_jsonb($5::text)) ELSE site END, version = version + 1
+                  site = CASE WHEN site IS NOT NULL AND $5::text IS NOT NULL THEN jsonb_set(site, '{refresh}', to_jsonb($5::text)) ELSE site END,
+                  name = coalesce($6, name), question = coalesce($7, question), answer = coalesce($8, answer), body = coalesce($9, body), version = version + 1
             WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING *, version::text",
-            params![&place.sub_account_id, &place.account_id, id, removed, refresh.clone()],
+            params![&place.sub_account_id, &place.account_id, id, removed, refresh.clone(), state["name"].as_str(), state["question"].as_str(), state["answer"].as_str(), state["text"].as_str()],
         )
         .await?;
         if let Some(source) = row.as_ref().map(SourceRow::of) {
@@ -939,7 +1128,7 @@ impl RecordUndoTarget for BaseUndo {
         version_in(db, "SELECT version::text FROM ai_knowledge_bases WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE", place, id).await
     }
 
-    async fn restore(&self, db: &Db, place: &Place, id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, id: &str, state: &Value, was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let deleted = state.is_null() || state["deleted"] == true;
         let name = state["name"].as_str().map(str::to_owned);
         let row = one(
@@ -948,6 +1137,9 @@ impl RecordUndoTarget for BaseUndo {
             params![&place.sub_account_id, &place.account_id, id, deleted, name],
         )
         .await?;
+        if !deleted && was.is_some_and(|w| w["deleted"] == true) {
+            refresh_again(db, place, id, database_now(db).await?).await?;
+        }
         Ok(restored(row.as_ref()))
     }
 }
@@ -963,8 +1155,8 @@ impl RecordUndoTarget for PageUndo {
     async fn restore(&self, db: &Db, place: &Place, id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let row = one(
             db,
-            "UPDATE ai_knowledge_pages SET excluded = coalesce($4, excluded), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text",
-            params![&place.sub_account_id, &place.account_id, id, state["excluded"].as_bool()],
+            "UPDATE ai_knowledge_pages SET excluded = coalesce($4, excluded), text = coalesce($5, text), edited = coalesce($6, edited), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text",
+            params![&place.sub_account_id, &place.account_id, id, state["excluded"].as_bool(), state["text"].as_str(), state["edited"].as_bool()],
         )
         .await?;
         Ok(restored(row.as_ref()))
@@ -1005,6 +1197,8 @@ fn sources_item() -> Schema {
         z::object([("kind", z::literal(json!("document"))), ("fileName", z::string().min(1).max(300)), ("contentType", z::string().min(1).max(200)), ("contentBase64", z::string().min(1))]),
         z::object([("kind", z::literal(json!("text"))), ("name", z::string().min(1).max(300)), ("text", z::string().min(1).max(2000000))]),
         z::object([("kind", z::literal(json!("qa"))), ("question", z::string().min(1).max(2000)), ("answer", z::string().min(1).max(20000))]),
+        z::object([("kind", z::literal(json!("products")))]),
+        z::object([("kind", z::literal(json!("records"))), ("object", z::string().min(1).max(100).describe("The custom object's key.")), ("fields", z::array(z::string()).min(1).max(200).optional().describe("The keys of the fields to read; all of them when left out."))]),
     ])
 }
 
@@ -1022,7 +1216,7 @@ fn site() -> Schema {
 fn sources_item_2() -> Schema {
     z::object([
         ("id", z::uuid()),
-        ("kind", z::enumeration(&["document", "text", "qa", "site", "table"])),
+        ("kind", z::enumeration(&SOURCE_KINDS)),
         ("name", z::string()),
         ("question", z::string().nullable()),
         ("answer", z::string().nullable()),
@@ -1088,18 +1282,19 @@ fn knowledge_bases_create_tool() -> Tool {
     Tool {
         name: "knowledge-bases.create",
         title: "Create a knowledge base",
-        description: "Makes a knowledge base, optionally with its first documents (PDF, text, Markdown, HTML, CSV), rich text and question-and-answer pairs. AI agents, the assistant and the helpdesk answer from it; one can serve several agents.",
+        description: "Makes a knowledge base, optionally with its first documents (PDF, picture, text, Markdown, HTML, CSV), rich text and question-and-answer pairs. AI agents, the assistant and the helpdesk answer from it; one can serve several agents.",
         input: knowledge_bases_create_input(),
         output: knowledge_bases_create_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_bases", "ai_knowledge_sources", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_bases", "ai_knowledge_sources"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
+        spends: Some(Spends { estimate: Arc::new(reading_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::Create },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
         examples: vec![json!({ "name": "FAQ", "sources": [{ "kind": "qa", "question": "Do you work Sundays?", "answer": "No" }] })],
+        includes: vec!["ai.gateway.call"],
         handler: handler(knowledge_bases_create),
         ..Tool::default()
     }
@@ -1128,13 +1323,19 @@ fn knowledge_bases_get_tool() -> Tool {
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("AI usage and keys are the Sub-account's own, not setup a Snapshot copies.") },
         examples: vec![json!({ "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        includes: vec![OBJECT_GET],
         handler: handler(knowledge_bases_get),
         ..Tool::default()
     }
 }
 
 fn knowledge_bases_list_input() -> Schema {
-    z::object([("cursor", z::string().max(100).optional()), ("limit", z::coerce_number().int().gte(1).lte(200).optional())])
+    z::object([
+        ("cursor", z::string().max(100).optional()),
+        ("limit", z::coerce_number().int().gte(1).lte(200).optional()),
+        ("query", z::string().trim().max(200).optional()),
+        ("trash", z::union(vec![z::boolean(), z::enumeration(&["true", "false"]).transform(|v| Value::Bool(v == "true"))]).optional()),
+    ])
 }
 
 fn knowledge_bases_list_output() -> Schema {
@@ -1145,7 +1346,7 @@ fn knowledge_bases_list_tool() -> Tool {
     Tool {
         name: "knowledge-bases.list",
         title: "List knowledge bases",
-        description: "The Sub-account's knowledge bases, by name.",
+        description: "The Sub-account's knowledge bases, by name; query finds words in the name; trash: true lists the deleted ones instead.",
         input: knowledge_bases_list_input(),
         output: knowledge_bases_list_output(),
         scope: ToolScope::SubAccount,
@@ -1173,18 +1374,19 @@ fn knowledge_bases_sources_add_tool() -> Tool {
     Tool {
         name: "knowledge-bases.sources.add",
         title: "Add to a knowledge base",
-        description: "Adds documents (PDF, plain text, Markdown, HTML or CSV), rich text or question-and-answer pairs to a knowledge base. Answers use them within a minute. A file that cannot be read is refused, naming its type, and nothing is added; one it holds already, as it is, is left as it is.",
+        description: "Adds documents (PDF, Word, Excel, PowerPoint, picture, plain text, Markdown, HTML or CSV), rich text or question-and-answer pairs to a knowledge base. products adds the catalogue and records a custom object, such as services with their prices: they are read where they live at every answer, so they are never out of date; prefer them to copying a list in. Answers use what is added at once. AI reads scanned pages and pictures, charged to the Wallet as AI. A file that cannot be read, or holds nothing to read, is refused and nothing is added; one it holds already, as it is, is left as it is.",
         input: knowledge_bases_sources_add_input(),
         output: knowledge_bases_sources_add_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_sources", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_sources"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
+        spends: Some(Spends { estimate: Arc::new(reading_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
         examples: vec![json!({ "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "sources": [{ "kind": "qa", "question": "Do you clean ovens?", "answer": "Yes" }] })],
+        includes: vec!["ai.gateway.call"],
         handler: handler(knowledge_bases_sources_add),
         ..Tool::default()
     }
@@ -1202,7 +1404,7 @@ fn knowledge_bases_sources_remove_tool() -> Tool {
     Tool {
         name: "knowledge-bases.sources.remove",
         title: "Remove from a knowledge base",
-        description: "Removes sources (documents, text, pairs, websites, tables) from a knowledge base; answers stop using them within a minute. A source not in it is left as it is. Undo puts them back.",
+        description: "Removes sources (documents, text, pairs, websites, tables) from a knowledge base; answers stop using them at once. A source not in it is left as it is. Undo puts them back.",
         input: knowledge_bases_sources_remove_input(),
         output: knowledge_bases_sources_remove_output(),
         scope: ToolScope::SubAccount,
@@ -1218,19 +1420,83 @@ fn knowledge_bases_sources_remove_tool() -> Tool {
     }
 }
 
+fn source_content() -> Schema {
+    z::object([
+        ("id", z::uuid()),
+        ("knowledgeBaseId", z::uuid()),
+        ("kind", z::enumeration(&SOURCE_KINDS)),
+        ("name", z::string()),
+        ("question", z::string().nullable()),
+        ("answer", z::string().nullable()),
+        ("text", z::string().nullable()),
+        ("updatedAt", z::bounded_instant()),
+    ])
+}
+
+fn knowledge_bases_sources_get_tool() -> Tool {
+    Tool {
+        name: "knowledge-bases.sources.get",
+        title: "Read a knowledge base's source",
+        description: "One source of a knowledge base with its content: a text's or a document's words (text), or a question and its answer. A website's pages are in knowledge-bases.pages.list and a table's rows in knowledge-bases.tables.export.",
+        input: z::object([("sourceId", z::uuid())]),
+        output: source_content(),
+        scope: ToolScope::SubAccount,
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "ai", action: RoleAction::View },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("AI usage and keys are the Sub-account's own, not setup a Snapshot copies.") },
+        examples: vec![json!({ "sourceId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        handler: handler(knowledge_bases_sources_get),
+        ..Tool::default()
+    }
+}
+
+fn knowledge_bases_sources_update_input() -> Schema {
+    z::object([
+        ("sourceId", z::uuid()),
+        ("name", z::string().min(1).max(300).optional()),
+        ("text", z::string().min(1).max(2000000).optional()),
+        ("question", z::string().min(1).max(2000).optional()),
+        ("answer", z::string().min(1).max(20000).optional()),
+    ])
+}
+
+fn knowledge_bases_sources_update_tool() -> Tool {
+    Tool {
+        name: "knowledge-bases.sources.update",
+        title: "Change a text or question in a knowledge base",
+        description: "Changes a text's name or words (name, text), or a question or its answer (question, answer), in a knowledge base; fields left out stay as they are. Answers use the new words at once. Undo puts them back.",
+        input: knowledge_bases_sources_update_input(),
+        output: source_content(),
+        scope: ToolScope::SubAccount,
+        tables: vec!["ai_knowledge_sources"],
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        spends: Some(Spends { estimate: Arc::new(reading_cost), reserve: None, when_refused: None, named: None }),
+        permission: Permission { module: "ai", action: RoleAction::ManageSettings },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
+        copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
+        examples: vec![json!({ "sourceId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "answer": "Yes, 10 to 14" })],
+        handler: handler(knowledge_bases_sources_update),
+        ..Tool::default()
+    }
+}
+
 fn knowledge_bases_search_input() -> Schema {
     z::object([
-        ("ids", z::array(z::uuid()).min(1).max(20)),
+        ("ids", list_param(z::uuid()).describe("The knowledge bases to look in; all of them when left out.").optional()),
         ("query", z::string().min(1).max(2000)),
         ("limit", z::coerce_number().int().gte(1).lte(50).optional()),
-        ("feature", z::internal_field(z::enumeration(&["drafting"]).describe("The AI feature the search serves, charged and switched as it."), &["ai.text.draft", "ai.replies.ground"]).optional()),
+        ("whole", z::internal_field(z::int().gte(0).describe("Everything they hold when it comes to at most this many bytes."), &["ai.text.draft", "ai.replies.ground"]).optional()),
     ])
 }
 
 fn knowledge_bases_search_output() -> Schema {
-    z::object([(
+    z::object([("whole", z::boolean().describe("These passages are everything the knowledge bases hold.")), (
         "passages",
-        z::array(z::object([("knowledgeBaseId", z::uuid()), ("sourceId", z::uuid()), ("pageId", z::uuid().nullable()), ("title", z::string()), ("text", z::string()), ("score", z::number())])),
+        z::array(z::object([("knowledgeBaseId", z::uuid()), ("sourceId", z::uuid()), ("pageId", z::uuid().nullable()), ("title", z::string()), ("text", z::string())])),
     )])
 }
 
@@ -1238,14 +1504,13 @@ fn knowledge_bases_search_tool() -> Tool {
     Tool {
         name: "knowledge-bases.search",
         title: "Find what a knowledge base says",
-        description: "The retrieval tester, and what AI agents answer from: the passages of these knowledge bases nearest a question, best first, each with its source. Changes reach it within a minute. The question is embedded through the AI gateway, charged as AI usage under Live AI agents, or under drafting while Live AI agents are switched off; a reply draft's search is drafting's.",
+        description: "Finds the parts of what the business has written down that hold your words: its services, prices, hours and policies. Name the words it would use, with other names for the same thing and in the languages it writes in, separated by spaces; a part of a word or a code finds it too. When that finds nothing of use, search again with other words.",
         input: knowledge_bases_search_input(),
         output: knowledge_bases_search_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_calls"],
-        action_class: ActionClass::Irreversible,
-        undo: UndoRule::none("A search changes nothing; the model call it made stays charged."),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
         permission: Permission { module: "ai", action: RoleAction::View },
         principals: vec![
             PrincipalKind::User,
@@ -1258,8 +1523,50 @@ fn knowledge_bases_search_tool() -> Tool {
             PrincipalKind::App,
         ],
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A knowledge base's working state, not setup.") },
-        examples: vec![json!({ "ids": ["0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"], "query": "Are you open on Sunday?" })],
+        examples: vec![json!({ "ids": ["0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"], "query": "sunday saturday weekend open hours" })],
         handler: handler(knowledge_bases_search),
+        ..Tool::default()
+    }
+}
+
+fn knowledge_bases_lists_read_tool() -> Tool {
+    Tool {
+        name: LISTS_READ,
+        title: "Read a list a knowledge base holds",
+        description: "The platform's own read for whoever answers from a knowledge base: the products, or the picked fields of a custom object's Records, that one of its sources names, as they are now. Only while the source is in the knowledge base.",
+        input: z::object([("sourceId", z::uuid())]),
+        output: z::object([("columns", z::array(z::string())), ("rows", z::array(z::array(z::string()))), ("more", z::boolean())]),
+        scope: ToolScope::SubAccount,
+        action_class: ActionClass::Read,
+        permission: Permission { module: "ai", action: RoleAction::View },
+        principals: vec![PrincipalKind::System],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A knowledge base's working state, not setup.") },
+        examples: vec![json!({ "sourceId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        platform_calls: vec![OBJECT_GET, PRODUCTS_LIST, RECORDS_LIST],
+        handler: handler(knowledge_bases_lists_read),
+        ..Tool::default()
+    }
+}
+
+fn knowledge_bases_lists_check_tool() -> Tool {
+    Tool {
+        name: "knowledge-bases.lists.check",
+        title: "Say when a knowledge base's list cannot be read",
+        description: "For the platform's event relay only: when the custom object a knowledge base reads is deleted, Needs attention says which list AI agents cannot answer from; once it is back the item goes.",
+        input: event_job_input(),
+        output: z::object([("lists", z::int()), ("unread", z::int())]),
+        scope: ToolScope::SubAccount,
+        tables: vec!["ai_knowledge_sources"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
+        permission: Permission { module: "ai", action: RoleAction::View },
+        principals: vec![PrincipalKind::System],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A knowledge base's working state, not setup.") },
+        examples: vec![json!({ "eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "custom-objects.deleted", "recordKind": null, "recordId": null })],
+        platform_calls: vec![OBJECT_GET],
+        on_events: vec!["custom-objects.deleted", "custom-objects.restored"],
+        when_paused: Some(WhenPaused::Hold),
+        handler: handler(knowledge_bases_lists_check),
         ..Tool::default()
     }
 }
@@ -1288,6 +1595,26 @@ fn knowledge_bases_delete_tool() -> Tool {
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
         examples: vec![json!({ "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
         handler: handler(knowledge_bases_delete),
+        ..Tool::default()
+    }
+}
+
+fn knowledge_bases_restore_tool() -> Tool {
+    Tool {
+        name: "knowledge-bases.restore",
+        title: "Restore a knowledge base",
+        description: "Brings a deleted knowledge base back from the trash with its sources; its websites are refreshed on schedule again.",
+        input: knowledge_bases_delete_input(),
+        output: knowledge_bases_delete_output(),
+        scope: ToolScope::SubAccount,
+        tables: vec!["ai_knowledge_bases"],
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        permission: Permission { module: "ai", action: RoleAction::Delete },
+        principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
+        copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
+        examples: vec![json!({ "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
+        handler: handler(knowledge_bases_restore),
         ..Tool::default()
     }
 }
@@ -1346,10 +1673,10 @@ fn knowledge_bases_copy_tool() -> Tool {
         input: knowledge_bases_copy_input(),
         output: knowledge_bases_copy_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_bases", "ai_knowledge_sources", "ai_knowledge_tables", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_bases", "ai_knowledge_sources", "ai_knowledge_tables"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
+        spends: Some(Spends { estimate: Arc::new(reading_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::Create },
         needs: vec![ToolNeed { action: RoleAction::ManageSettings, module: None, for_: "changing a knowledge base's sources (into)", when: Some(Arc::new(|input: &Value| input.get("into").is_some())) }],
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
@@ -1358,6 +1685,7 @@ fn knowledge_bases_copy_tool() -> Tool {
             json!({ "name": "FAQ", "definition": { "sources": [{ "kind": "qa", "question": "Do you work Sundays?", "answer": "No" }], "tables": [{ "name": "Prices", "csv": "Service,Price\nDeep clean,120\n" }] } }),
             json!({ "name": "FAQ", "definition": { "sources": [{ "kind": "text", "name": "Opening hours", "text": "Monday to Friday, 9 to 5." }] }, "into": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" }),
         ],
+        includes: vec!["ai.gateway.call"],
         handler: handler(knowledge_bases_copy),
         ..Tool::default()
     }
@@ -1384,10 +1712,9 @@ fn knowledge_bases_crawl_start_tool() -> Tool {
         input: knowledge_bases_crawl_start_input(),
         output: knowledge_bases_crawl_start_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_sources", "ai_knowledge_pages", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_sources", "ai_knowledge_pages"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
@@ -1441,7 +1768,7 @@ fn knowledge_bases_crawl_refresh_tool() -> Tool {
         input: knowledge_bases_crawl_refresh_input(),
         output: knowledge_bases_crawl_refresh_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_sources", "ai_knowledge_pages", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_sources", "ai_knowledge_pages"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("Undo the changes it made through their own Activity log entries."),
         permission: Permission { module: "ai", action: RoleAction::View },
@@ -1499,10 +1826,9 @@ fn knowledge_bases_pages_update_tool() -> Tool {
         input: knowledge_bases_pages_update_input(),
         output: knowledge_bases_pages_update_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_pages", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_pages"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
@@ -1528,10 +1854,9 @@ fn knowledge_bases_tables_import_tool() -> Tool {
         input: knowledge_bases_tables_import_input(),
         output: knowledge_bases_tables_import_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_sources", "ai_knowledge_tables", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_sources", "ai_knowledge_tables"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
@@ -1553,14 +1878,13 @@ fn knowledge_bases_tables_update_tool() -> Tool {
     Tool {
         name: "knowledge-bases.tables.update",
         title: "Edit a table in a knowledge base",
-        description: "Sets cells of a knowledge base table in place, by row (0 is the first row under the header) and column name; answers use the new values within a minute.",
+        description: "Sets cells of a knowledge base table in place, by row (0 is the first row under the header) and column name; answers use the new values at once.",
         input: knowledge_bases_tables_update_input(),
         output: knowledge_bases_tables_update_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["ai_knowledge_tables", "ai_knowledge_passages"],
+        tables: vec!["ai_knowledge_tables"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
-        spends: Some(Spends { estimate: Arc::new(embed_cost), reserve: None, when_refused: None, named: None }),
         permission: Permission { module: "ai", action: RoleAction::ManageSettings },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::App],
         copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
@@ -1605,8 +1929,13 @@ pub fn knowledge_tools() -> Vec<Tool> {
         knowledge_bases_list_tool(),
         knowledge_bases_sources_add_tool(),
         knowledge_bases_sources_remove_tool(),
+        knowledge_bases_sources_get_tool(),
+        knowledge_bases_sources_update_tool(),
         knowledge_bases_search_tool(),
+        knowledge_bases_lists_read_tool(),
+        knowledge_bases_lists_check_tool(),
         knowledge_bases_delete_tool(),
+        knowledge_bases_restore_tool(),
         knowledge_bases_export_tool(),
         knowledge_bases_copy_tool(),
         knowledge_bases_crawl_start_tool(),

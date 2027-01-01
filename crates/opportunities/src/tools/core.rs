@@ -6,35 +6,33 @@ use std::sync::Arc;
 
 use madops_base::context::{ChangeLine, Ctx, kept};
 use madops_base::db::{Param, database_now};
-use madops_base::error::{Error, NeedsPerson};
+use madops_base::error::{Error, ErrorCode, NeedsPerson, ToolError};
 use madops_base::json::{JsonObject, iso_ms, same_value};
 use madops_base::record::{
     EXAMPLE_ID, FilterEnvOptions, ID, Reader, SaveOptions, SharedState, StateChange, apply_values, check_required, configuration, db_of, derived_id, ensure_tags, filter_env,
-    invalid, json_object, lock_owner_change, not_found, one, place_of, record_lines, record_tool, require_right, require_staff, rows, save_states, state_of, tag_names, text,
+    find_records, invalid, json_object, lock_owner_change, not_found, one, place_of, place_today, record_lines, record_tool, require_right, require_staff, rows, save_states, state_of, tag_names, text,
 };
 use madops_base::shared::js;
-use madops_base::tenant::{INTERNAL_AGENTS, acting_user_of};
-use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, Surface, Tool, handler};
+use madops_base::event_jobs::event_job_input;
+use madops_base::tenant::{INTERNAL_AGENTS, PrincipalKind, acting_user_of};
+use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, Surface, Tool, WhenPaused, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
 use crate::nested::call_tool;
 use crate::opportunity::{
     Extras, MetricSide, add_opportunity, check_linked, check_stage, checked_followers, checked_lost_reason, checked_value, event, fields_for, followers_added, hold_linked,
-    log_new_tag, moved, needs_for, refuse_second_open, save_opportunity, today, won_revenue_event,
+    log_new_tag, moved, needs_for, refuse_second_open, save_opportunity, stage_event, status_event, won_revenue_event,
 };
 use crate::schemas::{at_risk_input, local_date, new_contact, new_contact_input, new_values, opportunity, owner_setting, probability, settings_out, source, status, value_input};
 use crate::smart_tags::smart_tags_of;
 use crate::store::{
     KIND, MODULE, OpportunityRow, PipelineRow, RiskThresholds, SETTINGS_KIND, SettingsNow, Source, Typed, describe_typed, fixed_defs, hold_pipelines, load_pipeline, load_rows,
-    load_settings, lock_contacts_open, open_for, open_in_turn, read_opportunity, settings_of, visible_opportunity, visible_pipeline,
+    load_settings, lock_contacts_open, open_for, open_in_all, open_in_turn, read_opportunity, settings_of, visible_opportunity, visible_pipeline,
 };
+use madops_base::json::str_of;
 
 const AGENT_DELETE_LIMIT: i64 = 100;
-
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
 
 fn strings_of(input: &Value, key: &str) -> Option<Vec<String>> {
     input.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
@@ -149,7 +147,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let stage_id = str_of(&input, "stageId").unwrap_or("").to_owned();
     hold_pipelines(db, &place, std::slice::from_ref(&pipeline_id)).await?;
     let p = visible_pipeline(&ctx, &place, &pipeline_id, false, false).await?;
-    check_stage(db, &place, &p, &stage_id, "stageId").await?;
+    let stage = check_stage(db, &place, &p, &stage_id, "stageId").await?;
     let new_contact = input.get("newContact").filter(|v| v.is_object());
     let given_contact = str_of(&input, "contactId").filter(|c| !c.is_empty());
     if new_contact.is_some() && given_contact.is_some() {
@@ -171,7 +169,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(company) = company_id.as_deref().filter(|c| !c.is_empty()) {
         check_linked(&ctx, &place, company, "company").await?;
     }
-    let status = str_of(&input, "status").unwrap_or("open").to_owned();
+    let status = str_of(&input, "status").unwrap_or(stage.status()).to_owned();
     let given = str_of(&input, "lostReason").map(js::trim).filter(|g| !g.is_empty());
     let lost_reason = match (status.as_str(), given) {
         ("lost", Some(given)) => Some(checked_lost_reason(db, &place, given, "lostReason").await?),
@@ -200,7 +198,11 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         contact_id,
         company_id,
         expected_close_date: str_of(&input, "expectedCloseDate").map(str::to_owned),
-        closed_on: if closes { Some(today(ctx.now())) } else { None },
+        closed_on: match str_of(&input, "closedOn").filter(|_| ctx.tenant.principal.kind == PrincipalKind::Import) {
+            _ if !closes => None,
+            Some(day) => Some(day.to_owned()),
+            None => Some(place_today(db, &place, ctx.now()).await?),
+        },
         source: str_of(&input, "source").map(str::to_owned),
         probability: input.get("probability").and_then(Value::as_i64),
         close_date_slips: 0,
@@ -247,7 +249,9 @@ async fn upsert(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if length > 300 {
             return Err(invalid("nameIfNew", format!("A new Opportunity's name is at most 300 characters; this has {length}.")).into());
         }
-        let stage_id = str_of(&input, "stageId").map(str::to_owned).or_else(|| p.state.stages.first().map(|s| s.id.clone())).unwrap_or_default();
+        let stage = p.state.stages.iter().find(|s| Some(s.id.as_str()) == str_of(&input, "stageId")).or_else(|| p.state.stages.first());
+        let stage_id = stage.map(|s| s.id.clone()).unwrap_or_default();
+        let won = stage.is_some_and(|s| s.won);
         let at = iso_ms(ctx.now());
         let (amount_micros, currency) = match &value {
             Some((micros, currency)) => (*micros, currency.clone()),
@@ -259,14 +263,14 @@ async fn upsert(input: Value, ctx: Ctx) -> Result<Value, Error> {
             stage_id: stage_id.clone(),
             stage_entered_at: at.clone(),
             stage_history: vec![json!({ "stageId": stage_id, "enteredAt": at })],
-            status: "open".to_owned(),
+            status: if won { "won" } else { "open" }.to_owned(),
             lost_reason: None,
             amount_micros,
             currency,
             contact_id: Some(contact_id.clone()),
             company_id,
             expected_close_date: str_of(&input, "expectedCloseDate").map(str::to_owned),
-            closed_on: None,
+            closed_on: if won { Some(place_today(db, &place, ctx.now()).await?) } else { None },
             source: str_of(&input, "source").map(str::to_owned),
             probability: input.get("probability").and_then(Value::as_i64),
             close_date_slips: 0,
@@ -308,11 +312,10 @@ async fn upsert(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(probability) = input.get("probability").and_then(Value::as_i64) {
         next.probability = Some(probability);
     }
-    if let Some(stage_id) = str_of(&input, "stageId") {
-        if stage_id != next.stage_id {
-            next = moved(&next, &p.id, stage_id, &iso_ms(ctx.now()));
-        }
+    if let Some(stage) = p.state.stages.iter().find(|s| Some(s.id.as_str()) == str_of(&input, "stageId") && s.id != next.stage_id) {
+        next = moved(&next, &p.id, stage, &iso_ms(ctx.now()), &place_today(db, &place, ctx.now()).await?);
     }
+    let status_change = (row.typed.status != next.status).then(|| status_event(&open.id, &row.typed, &next));
     let (defs, hidden) = fields_for(&ctx, db, &place).await?;
     let mut shared = state_of(&record.shared());
     if let Some(owner) = str_of(&input, "ownerId") {
@@ -345,6 +348,9 @@ async fn upsert(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     followers_added(&ctx, &open.id, &record.follower_ids, &shared.follower_ids, None);
     ctx.activity.event(event("opportunities.updated", &open.id, json!({ "opportunityId": open.id })));
+    if let Some(e) = status_change {
+        ctx.activity.event(e);
+    }
     Ok(json!({ "result": "updated", "opportunity": read_one(&ctx, &open.id).await? }))
 }
 
@@ -454,6 +460,19 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     read_one(&ctx, &record.id).await
 }
 
+async fn customer_update(mut input: Value, mut ctx: Ctx) -> Result<Value, Error> {
+    let Some(contact_id) = ctx.tenant.talking_to.clone().filter(|id| !id.is_empty()) else { return Err(not_found().into()) };
+    let open = open_in_all(db_of(&ctx)?, &place_of(&ctx.tenant)?, &contact_id).await?;
+    let [id] = open.as_slice() else {
+        let why = if open.is_empty() { "They have no open Opportunity" } else { "They have several open Opportunities, and which one this is about isn't clear" };
+        return Err(ToolError::new(ErrorCode::InvalidInput, format!("{why}, so nothing was saved.")).into());
+    };
+    ctx.visibility.record_ids = Some(vec![id.clone()]);
+    input["id"] = json!(id);
+    update(input, ctx).await?;
+    Ok(json!({ "done": true }))
+}
+
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -531,7 +550,7 @@ async fn move_one(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None if pipeline_id == row.typed.pipeline_id => row.typed.stage_id.clone(),
         None => p.state.stages.first().map_or_else(|| row.typed.stage_id.clone(), |s| s.id.clone()),
     };
-    check_stage(db, &place, &p, &stage_id, "stageId").await?;
+    let stage = check_stage(db, &place, &p, &stage_id, "stageId").await?;
     if pipeline_id == row.typed.pipeline_id && stage_id == row.typed.stage_id {
         let out = read_one(&ctx, &record.id).await?;
         return Ok(kept(&ctx, out));
@@ -539,14 +558,34 @@ async fn move_one(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if pipeline_id != row.typed.pipeline_id && row.typed.status == "open" {
         refuse_second_open(&ctx, &place, row.typed.contact_id.as_deref(), &pipeline_id, Some(&row.id), "contactId").await?;
     }
-    let next = moved(&row.typed, &pipeline_id, &stage_id, &iso_ms(ctx.now()));
-    save_opportunity(&ctx, db, &place, (&record, &row), next, state_of(&record.shared()), &[], None).await?;
-    ctx.activity.event(event(
-        "opportunities.stage-changed",
-        &record.id,
-        json!({ "opportunityId": record.id, "fromPipelineId": row.typed.pipeline_id, "fromStageId": row.typed.stage_id, "pipelineId": pipeline_id, "stageId": stage_id }),
-    ));
+    let next = moved(&row.typed, &pipeline_id, stage, &iso_ms(ctx.now()), &place_today(db, &place, ctx.now()).await?);
+    let status_change = (row.typed.status != next.status).then(|| status_event(&record.id, &row.typed, &next));
+    save_opportunity(&ctx, db, &place, (&record, &row), next.clone(), state_of(&record.shared()), &[], None).await?;
+    ctx.activity.event(stage_event(&record.id, &row.typed, &next));
+    if let Some(e) = status_change {
+        ctx.activity.event(e);
+    }
     read_one(&ctx, &record.id).await
+}
+
+async fn value_from_estimate(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let unchanged = || Ok(kept(&ctx, json!({ "filled": false })));
+    let Some(estimate_id) = str_of(&input, "recordId") else { return unchanged() };
+    let estimate = call_tool(&ctx, "payments.estimates.get", json!({ "id": estimate_id }), None).await?;
+    let (Some(id), Some(micros)) = (str_of(&estimate, "opportunityId"), estimate["total"]["amountMicros"].as_i64().filter(|m| *m > 0)) else { return unchanged() };
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let currency = settings_of(db, &place).await?.currency;
+    let record = find_records(db, &place, &[id.to_owned()], true).await?.swap_remove(id).filter(|r| r.kind == KIND && r.deleted_at.is_none());
+    let row = load_rows(db, &place, &[id.to_owned()], true).await?.remove(id);
+    let (Some(record), Some(row)) = (record, row) else { return unchanged() };
+    if row.typed.amount_micros != 0 || str_of(&estimate, "status") != Some("accepted") || str_of(&estimate["total"], "currency") != Some(currency.as_str()) {
+        return unchanged();
+    }
+    let next = Typed { amount_micros: micros, currency, ..row.typed.clone() };
+    save_opportunity(&ctx, db, &place, (&record, &row), next, state_of(&record.shared()), &[], None).await?;
+    ctx.activity.event(event("opportunities.updated", id, json!({ "opportunityId": id })));
+    Ok(json!({ "filled": true }))
 }
 
 async fn status_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -570,7 +609,7 @@ async fn status_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Some(date) => Some(date.to_owned()),
             None => match &row.typed.closed_on {
                 Some(on) if row.typed.status == "won" || row.typed.status == "lost" => Some(on.clone()),
-                _ => Some(today(ctx.now())),
+                _ => Some(place_today(db, &place, ctx.now()).await?),
             },
         }
     } else {
@@ -584,11 +623,7 @@ async fn status_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let out = read_one(&ctx, &record.id).await?;
         return Ok(kept(&ctx, out));
     }
-    ctx.activity.event(event(
-        "opportunities.status-changed",
-        &record.id,
-        json!({ "opportunityId": record.id, "from": row.typed.status, "status": next.status, "lostReason": next.lost_reason, "closedOn": next.closed_on }),
-    ));
+    ctx.activity.event(status_event(&record.id, &row.typed, &next));
     read_one(&ctx, &record.id).await
 }
 
@@ -701,6 +736,7 @@ pub fn tools() -> Vec<Tool> {
             ("newContact", new_contact().optional().describe("A person to add as a Contact and make the Opportunity for, instead of contactId; at least a name, email or phone.")),
             ("status", status().optional()),
             ("lostReason", z::string().max(200).optional().describe("One of the lost reasons, when status is lost; ignored otherwise.")),
+            ("closedOn", local_date().optional().describe("The day it was won or lost. Taken only from an import: anyone else sets it with opportunities.status.set.")),
             (
                 "severalOpen",
                 z::boolean().optional().describe(
@@ -727,6 +763,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "opportunities.create",
             title: "Add an Opportunity",
+            asked_as: vec!["add a deal"],
             description: "Use this to add an Opportunity for a Contact or Company in a pipeline stage (ids from pipelines.list), with a value in the Sub-account's currency. For a person not yet in the CRM, give newContact instead of contactId: they are added as a Contact in the same step. It starts open unless status is won, lost (with a lost reason) or abandoned.",
             input: z::object(create_input),
             output: opportunity(),
@@ -808,9 +845,27 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         record_tool(Tool {
+            name: "opportunities.customer.update",
+            title: "Fill in the customer's Opportunity",
+            description: "Use this to save what the customer you are talking to says on the one open Opportunity they have, only in the fields the agent's author picked (settableFields, as opportunity.value). With none open, or several, it saves nothing and says so.",
+            input: z::object([
+                ("value", value_input().optional()),
+                ("expectedCloseDate", local_date().nullable().optional().describe("The day they want it by, or mean to decide.")),
+                ("fields", z::record(z::string(), z::unknown()).optional().describe("Custom field values by key; null clears one.")),
+            ]),
+            output: z::object([("done", z::boolean())]),
+            tables: vec!["records", "opportunities", "record_state", "custom_field_index"],
+            action_class: ActionClass::Reversible,
+            permission: Permission { module: MODULE, action: RoleAction::Edit },
+            principals: vec![PrincipalKind::LiveAiAgent],
+            examples: vec![json!({ "value": { "amountMicros": 7_500_000_000_i64 } }), json!({ "expectedCloseDate": "2027-03-01" })],
+            handler: handler(customer_update),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
             name: "opportunities.delete",
             title: "Delete an Opportunity",
-            description: "Moves an Opportunity to the trash for 30 days, where it can be restored to its stage with its notes, Tasks and files. It leaves the board, lists and search at once.",
+            description: "Moves an Opportunity to the trash for 90 days, where it can be restored to its stage with its notes, Tasks and files. It leaves the board, lists and search at once.",
             input: z::object([("id", ID.clone())]),
             output: opportunity(),
             tables: vec!["records"],
@@ -837,6 +892,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "opportunities.move",
             title: "Move an Opportunity",
+            asked_as: vec!["move a deal"],
             description: "Use this to move an Opportunity to another stage of its pipeline, or to another pipeline (ids from pipelines.list). Without stageId it goes to that pipeline's first stage.",
             input: z::object([
                 ("id", ID.clone()),
@@ -944,6 +1000,23 @@ pub fn tools() -> Vec<Tool> {
             permission: Permission { module: MODULE, action: RoleAction::View },
             examples: vec![json!({})],
             handler: handler(money_held),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "opportunities.estimate-value.fill",
+            title: "Fill an Opportunity's value from its accepted estimate",
+            description: "The platform's own job: once an estimate made for an Opportunity is accepted, its total becomes the Opportunity's value when that is empty. A value someone gave stays.",
+            input: event_job_input(),
+            output: z::object([("filled", z::boolean())]),
+            tables: vec!["records", "opportunities"],
+            action_class: ActionClass::Reversible,
+            principals: vec![PrincipalKind::System],
+            permission: Permission { module: MODULE, action: RoleAction::Edit },
+            platform_calls: vec!["payments.estimates.get"],
+            on_events: vec!["payments.estimate.accepted"],
+            when_paused: Some(WhenPaused::Hold),
+            examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "payments.estimate.accepted", "recordKind": "estimate", "recordId": EXAMPLE_ID })],
+            handler: handler(value_from_estimate),
             ..Tool::default()
         }),
     ]

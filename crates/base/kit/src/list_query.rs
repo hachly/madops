@@ -9,6 +9,24 @@ use madops_base_core::tool::Handler;
 use madops_base_schema::Schema;
 use serde_json::Value;
 
+pub struct Page {
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl Page {
+    pub fn of(input: &Value, limit: i64) -> Self {
+        let offset = input["cursor"].as_str().and_then(|c| c.parse::<i64>().ok()).unwrap_or(0).max(0);
+        Self { limit: input["limit"].as_f64().map_or(limit, |n| n as i64), offset }
+    }
+
+    pub fn cursor_after<T>(&self, rows_and_one_more: &mut Vec<T>) -> Value {
+        let more = rows_and_one_more.len() as i64 > self.limit;
+        rows_and_one_more.truncate(self.limit as usize);
+        if more { Value::String((self.offset + self.limit).to_string()) } else { Value::Null }
+    }
+}
+
 pub fn with_query(input: Schema, field: &str) -> Schema {
     let words = input.field(field).cloned().unwrap_or_else(|| madops_base_schema::string().optional());
     input.extend([("query", words)])

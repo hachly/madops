@@ -4,7 +4,7 @@
 
 import { Button, Dialog, DialogContent, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
-import { FileCheck, Plus } from 'lucide-react';
+import { FileCheck } from 'lucide-react';
 import { own, splitName } from '@mados/shared';
 import type { FormField } from '@mados/shared/form-fields';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -25,6 +25,7 @@ import { useDraft } from '../../shared/drafts.ts';
 import { contactOf, registrationOf } from './known-business.ts';
 import { StatusBadge } from './phone-status.tsx';
 import { ProviderText, plainOf } from '../../shared/provider-text.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 export type NumberType = 'local' | 'mobile' | 'toll-free';
 
@@ -39,6 +40,15 @@ export function useHomeCountry(): string | null {
   const { subAccountId } = useParams({ strict: false });
   const profile = useToolQuery('clients.get', subAccountId ? { id: subAccountId } : null);
   return profile.data?.address?.country ?? profile.data?.country ?? null;
+}
+
+export function useBusinessAddress(country: string | null) {
+  const { subAccountId } = useParams({ strict: false });
+  const businesses = useToolQuery('sending-businesses.list', country && subAccountId ? { limit: 100 } : null);
+  const profile = useToolQuery('clients.get', country && subAccountId ? { id: subAccountId } : null);
+  const known = [businesses.data?.sendingBusinesses.find((b) => b.subAccountIds.includes(subAccountId ?? ''))?.postalAddress, profile.data?.address];
+  const address = known.find((a) => a?.country === country);
+  return address ? { ...address, lines: [address.lines.join(', ')], region: address.region ?? null, postalCode: address.postalCode ?? null } : null;
 }
 
 type Detail = ToolOutput<'regulatory-bundles.requirements'>['fields'][number];
@@ -89,7 +99,7 @@ function questionOf(f: Detail, words: DetailWords): FormField {
 function useKnownDetails(enabled: boolean): Record<string, string> | undefined {
   const { subAccountId } = useParams({ strict: false });
   const profile = useToolQuery('clients.get', enabled && subAccountId ? { id: subAccountId } : null);
-  const businesses = useToolQuery('sending-businesses.list', enabled ? { limit: 100 } : null);
+  const businesses = useWholeList('sending-businesses.list', 'sendingBusinesses', enabled ? {} : null);
   const session = useBootSession().data;
   if (!enabled || profile.loading || businesses.loading) return undefined;
   const p = profile.data;
@@ -116,8 +126,6 @@ const useRequirements = (country: string, numberType: NumberType | null) => useT
 type Picked = { kind: string; fileName: string; contentType: string; contentBase64: string };
 
 interface BundleDraft {
-  country: string;
-  numberType: NumberType;
   businessName: string;
   details: Answers;
   lines: string;
@@ -130,20 +138,14 @@ interface BundleDraft {
   kinds: Record<string, string>;
 }
 
-export function BundleDialog({ country: fixed, numberType: fixedType, bundle, onClose }: { country?: string; numberType?: NumberType; bundle?: Bundle; onClose: () => void }) {
+export function BundleDialog({ country, numberType, bundle, onClose }: { country: string; numberType: NumberType; bundle?: Bundle; onClose: () => void }) {
   const { t } = useApp();
   const name = useCountryName();
   const words = useDetailWords();
   const { change } = useSettingsChange();
-  const countries = useNumberCountries();
-  const needing = (countries.data?.countries ?? []).map((c) => ({ country: c.country, types: c.types.filter((o) => o.bundle).map((o) => o.type) })).filter((c) => c.types.length > 0);
-  const draft = useDraft<BundleDraft>(bundle ? `bundle:${bundle.id}` : `bundle:new:${fixed ?? ''}:${fixedType ?? ''}`);
+  const draft = useDraft<BundleDraft>(bundle ? `bundle:${bundle.id}` : `bundle:new:${country}:${numberType}`);
   const was = draft.start;
-  const [country, setCountry] = useState(was?.country ?? bundle?.country ?? fixed ?? '');
-  const [chosenType, setNumberType] = useState<NumberType>(was?.numberType ?? bundle?.numberType ?? fixedType ?? 'local');
-  const typesHere = needing.find((c) => c.country === country)?.types ?? [];
-  const numberType = bundle || fixedType || typesHere.includes(chosenType) ? chosenType : (typesHere[0] ?? chosenType);
-  const rules = useRequirements(country, country ? numberType : null);
+  const rules = useRequirements(country, numberType);
   const asked = rules.data;
   const [businessName, setBusinessName] = useState(was?.businessName ?? bundle?.businessName ?? '');
   const [details, setDetails] = useState<Answers>(was?.details ?? bundle?.details ?? {});
@@ -156,8 +158,8 @@ export function BundleDialog({ country: fixed, numberType: fixedType, bundle, on
   const [files, setFiles] = useState<Record<string, Picked>>(was?.files ?? {});
   const [kinds, setKinds] = useState<Record<string, string>>(was?.kinds ?? {});
   useEffect(() => {
-    draft.keep({ country, numberType: chosenType, businessName, details, lines, city, region, postal, addressCountry, addressFor, files, kinds });
-  }, [country, chosenType, businessName, details, lines, city, region, postal, addressCountry, addressFor, files, kinds]);
+    draft.keep({ businessName, details, lines, city, region, postal, addressCountry, addressFor, files, kinds });
+  }, [businessName, details, lines, city, region, postal, addressCountry, addressFor, files, kinds]);
   const chooseKind = (key: string, kind: string) => {
     setKinds((now) => ({ ...now, [key]: kind }));
     setFiles((now) => {
@@ -234,7 +236,7 @@ export function BundleDialog({ country: fixed, numberType: fixedType, bundle, on
     const typed = own(details, key);
     return typeof typed === 'string' ? typed : '';
   };
-  const ready = country !== '' && asked !== undefined && address.lines.length > 0 && address.city !== '' && uploads.every(hasFile) && businessName.trim() !== '';
+  const ready = asked !== undefined && address.lines.length > 0 && address.city !== '' && uploads.every(hasFile) && businessName.trim() !== '';
   const pick = (key: string, kind: string, file: File | undefined) => {
     setProblem(null);
     if (!file) return setFiles((now) => Object.fromEntries(Object.entries(now).filter(([k]) => k !== key)));
@@ -272,35 +274,13 @@ export function BundleDialog({ country: fixed, numberType: fixedType, bundle, on
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent title={t(bundle ? 'messaging.bundle.fixTitle' : 'messaging.bundle.title')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3" data-testid="bundle-form">
-          {bundle || fixed ? (
-            <p className="text-small text-text-secondary">{t('messaging.bundle.for', { country: name(country), type: t(`messaging.numbers.type.${numberType}` as MessageKey) })}</p>
-          ) : (
-            <>
-              <FieldRow label={t('messaging.numbers.country')} htmlFor="bundle-country">
-                <CountryPicker id="bundle-country" value={country} onChange={setCountry} countries={needing.map((c) => c.country)} />
-              </FieldRow>
-              <FieldRow label={t('messaging.numbers.type')} htmlFor="bundle-type">
-                <Select value={numberType} onValueChange={(v) => setNumberType(v as NumberType)}>
-                  <SelectTrigger id="bundle-type" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {typesHere.map((type) => (
-                      <SelectItem key={type} value={type}>
-                        {t(`messaging.numbers.type.${type}` as MessageKey)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FieldRow>
-            </>
-          )}
+          <p className="text-small text-text-secondary">{t('messaging.bundle.for', { country: name(country), type: t(`messaging.numbers.type.${numberType}` as MessageKey) })}</p>
           {bundle?.status === 'rejected' && bundle.rejectionReason ? <Notice tone="danger" title={t('messaging.bundle.rejected')} description={<ProviderText message={bundle.rejectionReason} />} /> : null}
           <FieldRow label={t('messaging.bundle.businessName')} htmlFor="bundle-business">
             <Input id="bundle-business" value={businessName} onChange={(e) => setBusinessName(e.target.value)} data-testid="bundle-business" />
           </FieldRow>
-          {country && rules.error ? <ReadError error={rules.error} onRetry={() => void rules.refresh()} /> : null}
-          {country && asked ? (
+          {rules.error ? <ReadError error={rules.error} onRetry={() => void rules.refresh()} /> : null}
+          {asked ? (
             <>
               {asked.needed ? null : <Notice tone="info" title={t('messaging.bundle.notNeeded', { country: name(country), type: t(`messaging.numbers.type.${numberType}` as MessageKey) })} />}
               {questions.length > 0 ? (
@@ -374,7 +354,7 @@ export function BundleDialog({ country: fixed, numberType: fixedType, bundle, on
 export function useBundleGate(country: string | null, numberType: NumberType | null) {
   const countries = useNumberCountries();
   const needs = country !== null && (countries.data?.countries.find((c) => c.country === country)?.types.find((o) => o.type === numberType)?.bundle ?? false);
-  const list = useToolQuery('regulatory-bundles.list', needs && country ? { country, limit: 100 } : null);
+  const list = useWholeList('regulatory-bundles.list', 'bundles', needs && country ? { country } : null);
   const bundles = (list.data?.bundles ?? []).filter((b) => b.numberType === numberType);
   const bundle = bundles.find((b) => b.status === 'approved') ?? bundles[0] ?? null;
   return { needs, bundle, blocked: needs && bundle?.status !== 'approved', loading: needs && list.loading };
@@ -387,7 +367,7 @@ export function BundleNotice({ country, numberType, bundle, readOnly }: { countr
   const what = { country: name(country), type: t(`messaging.numbers.type.${numberType}` as MessageKey) };
   const words = useDetailWords();
   const rules = useRequirements(country, bundle === null ? numberType : null).data;
-  const asks = rules ? [...rules.fields.filter((f) => f.required).map((f) => words.label(f.key, f.label)), ...rules.documents.map((d) => d.label)] : [];
+  const asks = rules ? [...rules.fields.filter((f) => f.required).map((f) => words.label(f.key, f.label)), ...rules.documents.map((d) => (d.description.trim() === '' ? d.label : t('messaging.bundle.neededDocument', { document: d.label, what: d.description.trim().replace(/\.$/, '') })))] : [];
   if (bundle?.status === 'approved') return null;
   const withheld = bundle !== null && bundle.details === null;
   const action = (label: MessageKey) => (
@@ -406,11 +386,10 @@ export function BundleNotice({ country, numberType, bundle, readOnly }: { countr
         <Notice tone="info" title={t('messaging.bundle.inReview', what)} description={t('messaging.bundle.inReviewHint')} />
       )}
       {bundle === null ? <span>{action('messaging.bundle.start')}</span> : bundle.status === 'rejected' ? <span>{action('messaging.bundle.resubmit')}</span> : null}
-      {open ? bundle ? <BundleDialog bundle={bundle} onClose={() => setOpen(false)} /> : <BundleDialog country={country} numberType={numberType} onClose={() => setOpen(false)} /> : null}
+      {open ? bundle ? <BundleDialog country={bundle.country} numberType={bundle.numberType} bundle={bundle} onClose={() => setOpen(false)} /> : <BundleDialog country={country} numberType={numberType} onClose={() => setOpen(false)} /> : null}
     </div>
   );
 }
-
 
 function useFieldName(rules: ToolOutput<'regulatory-bundles.requirements'> | undefined): (field: string) => string {
   const { t } = useApp();
@@ -525,61 +504,46 @@ function BundleDetails({ bundle: b, readOnly, onFix }: { bundle: Bundle; readOnl
 export function Bundles({ readOnly }: { readOnly: boolean }) {
   const { t } = useApp();
   const name = useCountryName();
-  const list = useToolQuery('regulatory-bundles.list', { limit: 100 });
-  const [editing, setEditing] = useState<Bundle | 'new' | null>(null);
+  const list = useWholeList('regulatory-bundles.list', 'bundles', {});
+  const [editing, setEditing] = useState<Bundle | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const rows = list.data?.bundles ?? [];
   const opened = rows.find((b) => b.id === openId) ?? null;
+  if (list.error) return <ReadError error={list.error} onRetry={() => void list.refresh()} />;
+  if (rows.length === 0) return null;
   return (
-    <SettingsCard
-      title={t('messaging.bundle.list')}
-      data-testid="phone-bundles"
-      aside={
-        <Button size="sm" disabled={readOnly} onClick={() => setEditing('new')} data-testid="bundle-add">
-          <Icon icon={Plus} size="sm" />
-          {t('messaging.bundle.title')}
-        </Button>
-      }
-    >
-      {list.error ? (
-        <div className="px-6 py-4">
-          <ReadError error={list.error} onRetry={() => void list.refresh()} />
-        </div>
-      ) : null}
-      {list.data && rows.length === 0 ? <p className="px-6 py-4 text-small text-text-muted">{t('messaging.bundle.none')}</p> : null}
-      {rows.length ? (
-          <Table aria-label={t('messaging.bundle.list')}>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="ps-6">{t('messaging.numbers.country')}</TableHead>
-                <TableHead>{t('messaging.numbers.type')}</TableHead>
-                <TableHead>{t('messaging.phone.state')}</TableHead>
-                <TableHead className="pe-6">
-                  <span className="sr-only">{t('settings.actions')}</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((b) => (
-                <TableRow key={b.id} className="cursor-pointer" {...openRowDetails(() => setOpenId(b.id))} data-testid="phone-bundle" data-status={b.status}>
-                  <TableCell className="ps-6 text-small text-text">{name(b.country)}</TableCell>
-                  <TableCell className="text-small text-text-secondary">{t(`messaging.numbers.type.${b.numberType}` as MessageKey)}</TableCell>
-                  <TableCell>
-                    <StatusBadge status={b.status} />
-                    {b.status === 'rejected' && b.rejectionReason ? <span className="block text-caption text-danger">{plainOf(b.rejectionReason)}</span> : null}
-                  </TableCell>
-                  <TableCell className="pe-6 text-end" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                    {b.status === 'rejected' || b.status === 'draft' ? (
-                      <Button size="sm" disabled={readOnly || b.details === null} onClick={() => setEditing(b)} data-testid="bundle-fix">
-                        {t('messaging.bundle.resubmit')}
-                      </Button>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-      ) : null}
+    <SettingsCard title={t('messaging.bundle.list')} data-testid="phone-bundles">
+      <Table aria-label={t('messaging.bundle.list')}>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="ps-0">{t('messaging.numbers.country')}</TableHead>
+            <TableHead>{t('messaging.numbers.type')}</TableHead>
+            <TableHead>{t('messaging.phone.state')}</TableHead>
+            <TableHead className="pe-0">
+              <span className="sr-only">{t('settings.actions')}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((b) => (
+            <TableRow key={b.id} className="cursor-pointer" {...openRowDetails(() => setOpenId(b.id))} data-testid="phone-bundle" data-status={b.status}>
+              <TableCell className="ps-0 text-small text-text">{name(b.country)}</TableCell>
+              <TableCell className="text-small text-text-secondary">{t(`messaging.numbers.type.${b.numberType}` as MessageKey)}</TableCell>
+              <TableCell>
+                <StatusBadge status={b.status} />
+                {b.status === 'rejected' && b.rejectionReason ? <span className="block text-caption text-danger">{plainOf(b.rejectionReason)}</span> : null}
+              </TableCell>
+              <TableCell className="pe-0 text-end" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                {b.status === 'rejected' || b.status === 'draft' ? (
+                  <Button size="sm" disabled={readOnly || b.details === null} onClick={() => setEditing(b)} data-testid="bundle-fix">
+                    {t('messaging.bundle.resubmit')}
+                  </Button>
+                ) : null}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
       <BundleSheet
         bundle={opened}
         readOnly={readOnly}
@@ -589,7 +553,7 @@ export function Bundles({ readOnly }: { readOnly: boolean }) {
         }}
         onClose={() => setOpenId(null)}
       />
-      {editing === 'new' ? <BundleDialog onClose={() => setEditing(null)} /> : editing ? <BundleDialog key={editing.id} bundle={editing} onClose={() => setEditing(null)} /> : null}
+      {editing ? <BundleDialog key={editing.id} country={editing.country} numberType={editing.numberType} bundle={editing} onClose={() => setEditing(null)} /> : null}
     </SettingsCard>
   );
 }

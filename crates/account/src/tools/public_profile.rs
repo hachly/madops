@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::shapes::{account_tool, defaults, id};
 use crate::store::contact_of;
 
-const PUBLIC_PAGES: [&str; 8] = ["review-pages.get", "payments.invoice-pages.get", "payments.estimate-pages.get", "payments.checkout-pages.get", "payments.card-links.page", "payments.card-links.confirm", "payments.documents.open", "payments.product-reviews.open"];
+const PUBLIC_PAGES: [&str; 16] = ["memberships.portal.name.get", "links.wallet-pass.create", "email.send", "calendars.pages.get", "email-templates.render", "email-templates.send-test", "review-pages.get", "payments.invoice-pages.get", "payments.estimate-pages.get", "payments.checkout-pages.get", "payments.card-links.page", "payments.card-links.confirm", "payments.trial-pages.get", "payments.trial-pages.cancel", "payments.documents.open", "payments.product-reviews.open"];
 
 async fn get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(sub) = ctx.tenant.sub_account_id.clone() else { return Err(not_found().into()) };
@@ -36,7 +36,7 @@ fn get_tool() -> Tool {
     account_tool(Tool {
         name: "clients.public-profile.get",
         title: "Read the Sub-account's public name, logo and website",
-        description: "The name, logo (its media library file's id) and website of the Sub-account the call is in, as its public pages show them: the ones Settings > Business profile edits. It runs only inside a public page's own read (the review page, and the pages a business's payer opens: invoice, estimate, checkout, card link, document to sign and product review form), never on its own, and names no other Sub-account.",
+        description: "The name, logo (its media library file's id) and website of the Sub-account the call is in, as its public pages show them: the ones Settings > Business profile edits. It runs only for an email the business sends and inside what shows them to the public (the booking page, the review page, the Client portal's own pages, a link's wallet pass, and the pages a business's payer opens: invoice, estimate, checkout, card link, document to sign and product review form), never on its own, and names no other Sub-account.",
         input: z::object([]),
         output: z::object([("name", z::string()), ("logoFileId", id().nullable()), ("website", z::string().nullable())]),
         scope: ToolScope::SubAccount,

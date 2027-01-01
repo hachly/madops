@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { useSearch } from '@tanstack/react-router';
+import { Link, useSearch } from '@tanstack/react-router';
 import { Button, Notice, Skeleton } from '@mados/ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { keepConnect, pendingConnect, withConnect } from '../../api/oidc.ts';
+import { keepConnect, pendingConnect, withKept } from '../../api/oidc.ts';
 import { visitorClient } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
 import { ProblemNotice, problemOf, SignInFrame, type Problem } from './frame.tsx';
@@ -49,7 +49,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
       .call('auth.sign-back.providers', {})
       .then(() => client.call('auth.sign-back.read', { provider: known, code: `${id}:${token}`, ...(from === null ? {} : { from }) }))
       .then((found) => {
-        if (found.next !== null) window.location.assign(withConnect(found.next));
+        if (found.next !== null) window.location.assign(withKept(found.next));
         else if (found.choices.length === 0) setStep({ kind: 'none', email: found.email });
         else setStep({ kind: 'choose', email: found.email, choices: found.choices });
       }, stop);
@@ -60,7 +60,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
     setProblem(null);
     try {
       const chosen = await client.call('auth.sign-back.choose', { choice });
-      window.location.assign(withConnect(chosen.next));
+      window.location.assign(withKept(chosen.next));
     } catch (error) {
       setProblem(problemOf(error, t('signIn.outsideFailed')));
       setBusy(false);
@@ -73,6 +73,12 @@ export function SignBack(props: { provider: string; from: string | null; failed:
         {t('signIn.withProvider', { provider: known === 'google' ? t('signIn.google') : t('signIn.apple') })}
       </Button>
     );
+
+  const back = (
+    <Link to="/sign-in" className="self-start text-body-medium text-text-accent hover:underline" data-testid="back-to-sign-in">
+      {t('signIn.backToSignIn')}
+    </Link>
+  );
 
   if (step.kind === 'choose') {
     return (
@@ -98,6 +104,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
           </Button>
         )}
         {again}
+        {back}
       </SignInFrame>
     );
   }
@@ -106,6 +113,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
       <SignInFrame title={t('signIn.title')} testId="sign-back">
         <ProblemNotice problem={problem} seconds={0} />
         {again}
+        {back}
       </SignInFrame>
     );
   }

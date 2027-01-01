@@ -2,20 +2,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { PageHeader, Skeleton } from '@mados/ui';
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { EmptyState, Icon, PageHeader, Skeleton } from '@mados/ui';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { LayoutDashboard } from 'lucide-react';
 import { Suspense, useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { isSingleBusiness } from '../api/session.ts';
 import { useAllowed } from '../api/boot.ts';
+import { moduleTools } from '../api/shell-tools.ts';
 import type { ToolName } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { preloadable } from '../routes/intent.ts';
 import { homeDashboard } from '../routes/screens.ts';
-import { moduleText } from '../menu.ts';
+import { moduleIcons, moduleIds, moduleText } from '../menu.ts';
 import type { DashboardState } from '../money/reporting/dashboard-part.tsx';
 import { Bookings, MyTasks, Unread } from '../money/reporting/live-lists.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
+import { pageOf, toolsOf, type MenuPage } from '../shell/menu-pages.ts';
+import { useSwitchedOff } from '../shell/parked.tsx';
 import { GetStarted } from './get-started.tsx';
 import { ChooseSignIn } from './choose-sign-in.tsx';
 import { HomeChecklist } from './onboarding.tsx';
@@ -35,7 +39,8 @@ const SPANS: Record<number, readonly string[]> = {
   3: ['md:col-span-2 xl:col-span-5', 'xl:col-span-4', 'xl:col-span-3'],
 };
 
-const HOME_READS: readonly ToolName[] = ['dashboards.list', 'calendars.bookings.list', 'tasks.list', 'conversations.list'];
+const HOME_READS: readonly ToolName[] = ['dashboards.list', 'calendars.bookings.list', 'tasks.list', 'conversations.list', 'payments.orders.list', ...Object.values(moduleTools)];
+const opensWith = (page: MenuPage | null, allowed: ReadonlySet<string>) => page !== null && toolsOf(page).some((tool) => allowed.has(tool));
 
 function Home({ subAccountId, userId }: { subAccountId: string; userId: string }) {
   const { t } = useApp();
@@ -58,6 +63,8 @@ function Home({ subAccountId, userId }: { subAccountId: string; userId: string }
         can('tasks.list') ? (className: string) => <MyTasks key="tasks" {...list} userId={userId} className={className} /> : null,
       ].filter((tile) => tile !== null)
     : [];
+  const switchedOff = useSwitchedOff();
+  const areas = alone && today.length === 0 ? moduleIds.filter((id) => switchedOff(id) === null && opensWith(pageOf(id), allowed)) : null;
   return (
     <div className="flex flex-col" data-testid="module-home">
       <PageHeader title={t(moduleText('home').name)} />
@@ -66,6 +73,20 @@ function Home({ subAccountId, userId }: { subAccountId: string; userId: string }
         {own ? <GetStarted onOffered={setFirstRun} /> : null}
         {own && firstRun !== false ? null : <HomeChecklist subAccountId={subAccountId} />}
         {today.length ? <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-12">{today.map((tile, i) => tile(SPANS[today.length]?.[i] ?? ''))}</div> : null}
+        {areas === null ? null : areas.length === 0 ? (
+          <EmptyState icon={LayoutDashboard} title={t('home.noAreas')} description={t('home.noAreas.ask')} data-testid="home-no-areas" />
+        ) : (
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="home-areas">
+            {areas.map((module) => (
+              <li key={module}>
+                <Link to="/s/$subAccountId/$module" params={{ subAccountId, module }} className="flex items-center gap-3 rounded-md border border-border bg-surface px-4 py-3 text-body-medium text-text hover:bg-hover">
+                  <Icon icon={moduleIcons[module]} className="text-text-muted" />
+                  {t(moduleText(module).name)}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
         <Suspense fallback={<Skeleton className="h-control w-64" />}>
           {dashboard ? (
             <DashboardPart

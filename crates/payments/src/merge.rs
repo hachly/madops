@@ -11,6 +11,7 @@ use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::kit::outbox::{UndoLine, unchanged_since};
 use madops_base::params;
+use madops_base::record::hooks::count_moves;
 use madops_base::record::{AfterProvider, MergeCheck, Place, RecordMerge, RecordUndoTarget, Restored, UndoItem};
 use madops_base::tool::RoleAction;
 use madops_base::visibility::RecordVisibility;
@@ -20,6 +21,25 @@ use crate::common::{RowPlace, db_of, invalid, log_row, snap, sql_one, sql_rows, 
 use crate::util::{arr, get, n, numf, s, st};
 
 const MOVES: [&str; 8] = ["invoice", "payment", "order", "checkout", "subscription", "invoice-schedule", "saved-card", "gift-card"];
+
+const MOVING: [(&str, &str); 7] = [
+    (
+        "invoices",
+        "SELECT (SELECT count(*) FROM payments.invoices WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL)
+              + (SELECT count(*) FROM payments.schedules WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL) AS n",
+    ),
+    ("payments", "SELECT count(*) AS n FROM payments.payments WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL"),
+    ("orders", "SELECT count(*) AS n FROM payments.orders WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL"),
+    ("subscriptions", "SELECT count(*) AS n FROM payments.subscriptions WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL"),
+    ("cards", "SELECT count(*) AS n FROM payments.cards WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL"),
+    (
+        "documents",
+        "SELECT count(DISTINCT r.document_id) AS n FROM payments.document_recipients r
+           JOIN payments.documents d ON d.sub_account_id = r.sub_account_id AND d.account_id = r.account_id AND d.id = r.document_id
+          WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.contact_id = $3 AND r.deleted_at IS NULL AND d.deleted_at IS NULL AND d.status NOT IN ('draft', 'sent')",
+    ),
+    ("giftCards", "SELECT count(*) AS n FROM payments.gift_cards WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL"),
+];
 
 const MOVE_PASSES: usize = 4;
 
@@ -38,14 +58,16 @@ async fn moved_row(ctx: &Ctx, place: &Place, kind: &str, table: &str, column: &s
 
 async fn follow_company_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -> Result<(), Error> {
     let db = db_of(ctx)?;
-    let found = sql_rows(
-        db,
-        "SELECT id FROM payments.invoices WHERE sub_account_id = $1 AND account_id = $2 AND company_id = $3 ORDER BY id FOR UPDATE",
-        params![place.sub_account_id.as_str(), place.account_id.as_str(), merge.merged_id.as_str()],
-    )
-    .await?;
-    for row in &found {
-        moved_row(ctx, place, "invoice", "invoices", "company_id", &st(row, "id"), &merge.kept_id).await?;
+    for (kind, table) in [("invoice", "invoices"), ("invoice-schedule", "schedules")] {
+        let found = sql_rows(
+            db,
+            &format!("SELECT id FROM payments.{table} WHERE sub_account_id = $1 AND account_id = $2 AND company_id = $3 ORDER BY id FOR UPDATE"),
+            params![place.sub_account_id.as_str(), place.account_id.as_str(), merge.merged_id.as_str()],
+        )
+        .await?;
+        for row in &found {
+            moved_row(ctx, place, kind, table, "company_id", &st(row, "id"), &merge.kept_id).await?;
+        }
     }
     Ok(())
 }
@@ -260,6 +282,9 @@ impl RecordUndoTarget for MergeUndo {
     fn judges_itself(&self) -> bool {
         self.inner.judges_itself()
     }
+    fn only_whole(&self, before: &Value, after: &Value) -> Result<bool, Error> {
+        self.inner.only_whole(before, after)
+    }
     async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         self.inner.restore(db, place, record_id, state, was, ctx).await
     }
@@ -327,7 +352,7 @@ pub async fn check_payments_merge(ctx: Ctx, place: Place, merge: RecordMerge) ->
           JOIN payments.documents d ON d.sub_account_id = r.sub_account_id AND d.account_id = r.account_id AND d.id = r.document_id
          WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.contact_id = $3 AND r.deleted_at IS NULL
            AND d.deleted_at IS NULL AND d.status IN ('draft', 'sent')) AS documents,
-       (SELECT count(*) FROM payments.estimates e WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.deleted_at IS NULL AND e.state = 'sent'
+       (SELECT count(*) FROM payments.estimates e WHERE e.sub_account_id = $1 AND e.account_id = $2 AND e.deleted_at IS NULL AND e.state = 'sent' AND e.withdrawn_at IS NULL
            AND e.recipients @> jsonb_build_array(jsonb_build_object('contactId', $3::text))) AS estimates",
         params![place.sub_account_id.as_str(), place.account_id.as_str(), merge.merged_id.as_str()],
     )
@@ -354,5 +379,7 @@ pub async fn check_payments_merge(ctx: Ctx, place: Place, merge: RecordMerge) ->
             plural(estimates, "estimate", "estimates")
         ));
     }
-    Ok(MergeCheck { blockers, ..MergeCheck::default() })
+    let mut check = count_moves(&ctx, &place, &merge, &MOVING).await?;
+    check.blockers = blockers;
+    Ok(check)
 }

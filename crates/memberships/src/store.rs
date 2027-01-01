@@ -8,13 +8,15 @@ use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::same_value;
-use madops_base::record::{Place, RecordUndoTarget, json_object, not_found, one, rows, text};
+use madops_base::record::{Place, RecordUndoTarget, UndoItem, db_of, json_object, not_found, one, rows, text};
 use madops_base::record::state::Restored;
-use madops_base::tool::CopyRule;
+use madops_base::tool::{CopyRule, Permission, RoleAction};
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Value, json};
 
-use crate::util::{at, at_opt, big, iso, iso_value, ms_of};
+use crate::community::require_may_transfer;
+use crate::tools::visits::with_visits;
+use crate::util::{at, at_opt, big, iso_value, ms_of};
 
 pub const MEMBERSHIPS: &str = "memberships";
 
@@ -78,10 +80,6 @@ impl ObjectRow {
             updated_at: ms_of(row, "updated_at"),
             deleted_at: row.ms("deleted_at"),
         }
-    }
-
-    pub fn d(&self, key: &str) -> Option<&Value> {
-        self.data.get(key)
     }
 }
 
@@ -278,7 +276,7 @@ impl RecordUndoTarget for ObjectUndo {
         Ok(row.map(|r| big(&r, "version")))
     }
 
-    async fn restore(&self, db: &Db, place: &Place, id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         if state.is_null() {
             let row = one(
                 db,
@@ -289,10 +287,21 @@ impl RecordUndoTarget for ObjectUndo {
             let row = row.ok_or_else(not_found)?;
             return Ok(Restored { version: big(&row, "version"), ..Restored::default() });
         }
-        let data = match state.get("data") {
+        let mut data = match state.get("data") {
             None | Some(Value::Null) => json!({}),
             Some(d) => d.clone(),
         };
+        if self.kind == "plan" {
+            let now = one(db, "SELECT data FROM membership_objects WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?.map_or(Value::Null, |r| r.value("data"));
+            let mut former = data["formerPriceIds"].as_array().cloned().unwrap_or_default();
+            for id in now["formerPriceIds"].as_array().into_iter().flatten().chain([&now["priceId"]]) {
+                if id.is_string() && *id != data["priceId"] && !former.contains(id) {
+                    former.push(id.clone());
+                }
+            }
+            data["formerPriceIds"] = json!(former);
+            data["formerVisits"] = with_visits(&now, &data["visits"], ctx.map_or(0, Ctx::now))["formerVisits"].clone();
+        }
         let row = one(
             db,
             "UPDATE membership_objects SET parent_id = $5, position = $6, status = $7, name = $8, data = $9::jsonb, deleted_at = $10::timestamptz, updated_at = now(), version = version + 1\n          WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND kind = $4 RETURNING version",
@@ -325,12 +334,23 @@ impl RecordUndoTarget for ObjectUndo {
         let name = row.string("name");
         Ok(Some(if row.ms("deleted_at").is_some() { format!("\"{name}\" is in the trash") } else { format!("\"{name}\" is now {}", row.string("status")) }))
     }
+
+    async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        if self.kind != "community" {
+            return Ok(());
+        }
+        for item in items {
+            let Some(was) = item.was.as_ref().filter(|was| !was.is_null()) else { continue };
+            let owner = was["data"]["ownerId"].as_str();
+            let now = get_object(db_of(ctx)?, place, self.kind, &item.record_id, Find { lock: false, trash: true }).await?;
+            if now.data["ownerId"].as_str() != owner {
+                require_may_transfer(ctx, place, owner).await?;
+            }
+        }
+        Ok(())
+    }
 }
 
-pub fn iso_opt(value: Option<i64>) -> Value {
-    iso_value(value)
-}
-
-pub fn iso_at(value: i64) -> String {
-    iso(value)
+pub(crate) fn permission(action: RoleAction) -> Permission {
+    Permission { module: MEMBERSHIPS, action }
 }

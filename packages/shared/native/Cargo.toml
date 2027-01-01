@@ -15,12 +15,9 @@ crate-type = ["cdylib"]
 [dependencies]
 brotli.workspace = true
 flate2.workspace = true
-http-body-util.workspace = true
 hyper.workspace = true
-hyper-util.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-tokio.workspace = true
 
 [build-dependencies]
 napi-build.workspace = true

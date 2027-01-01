@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { BarChart3, BookOpen, CalendarClock, KeyRound, Plug, Sparkles, SlidersHorizontal } from 'lucide-react';
+import { BarChart3, BookOpen, CalendarClock, KeyRound, Sparkles, SlidersHorizontal } from 'lucide-react';
 import { lazyPart } from '../areas/lazy.ts';
 import type { Area } from '../areas/types.ts';
 
@@ -11,7 +11,6 @@ export const area: Area = {
     { id: 'assistant', group: 'you', icon: Sparkles, needsApi: true, tool: 'assistant.projects.list', component: lazyPart(async () => (await import('./assistant/assistant-page.tsx')).AssistantSettingsSection) },
     { id: 'ai', group: 'business', icon: SlidersHorizontal, needsApi: true, tool: 'ai.settings.get', component: lazyPart(async () => (await import('./settings/ai-settings.tsx')).AiSettingsSection) },
     { id: 'ai-usage', group: 'business', icon: BarChart3, needsApi: true, tool: 'ai.usage.list', component: lazyPart(async () => (await import('./settings/usage.tsx')).AiUsageSection) },
-    { id: 'ai-connectors', group: 'integrations', icon: Plug, needsApi: true, tool: 'connectors.list', component: lazyPart(async () => (await import('./settings/connectors.tsx')).ConnectorsSection) },
     { id: 'ai-own-keys', group: 'integrations', icon: KeyRound, needsApi: true, tool: 'ai.settings.get', component: lazyPart(async () => (await import('./settings/ai-settings.tsx')).OwnKeysSection) },
   ],
   commands: [

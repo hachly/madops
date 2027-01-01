@@ -1,0 +1,19 @@
+{
+  "url": "/contacts/list",
+  "method": "GET",
+  "qs": {
+    "filter": "{{if(parameters.findBy = 'email', '{\"field\":\"email\",\"op\":\"is\",\"value\":\"' + replace(parameters.email, '/\"/g', '') + '\"}', if(parameters.findBy = 'phone', '{\"field\":\"phone\",\"op\":\"is\",\"value\":\"' + replace(parameters.phone, '/\"/g', '') + '\"}', if(parameters.findBy = 'filter', parameters.filter, undefined)))}}",
+    "limit": "{{min(parameters.limit, 500)}}"
+  },
+  "response": {
+    "iterate": "{{body.data.contacts}}",
+    "output": "{{item}}",
+    "limit": "{{parameters.limit}}"
+  },
+  "pagination": {
+    "condition": "{{body.data.cursor}}",
+    "qs": {
+      "cursor": "{{body.data.cursor}}"
+    }
+  }
+}

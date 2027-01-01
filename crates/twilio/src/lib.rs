@@ -15,6 +15,7 @@ mod params;
 mod paths;
 mod pricing;
 mod rates;
+mod recordings;
 mod reviews;
 mod senders;
 mod settings;
@@ -27,6 +28,7 @@ mod voice;
 use async_trait::async_trait;
 use madops_base::db::Database;
 use madops_base::error::Error;
+use madops_base::front::erasing::{ERASE_EVERY_MS, Pass};
 use madops_base::front::log::report_error;
 use madops_base::kit::db::{ProviderConnection, find_provider_connection};
 use madops_base::seams::declared::platform::{OwnProviderCheck, OwnProviderKind, OwnProviderVerdict, RelayProvider, add_own_provider_check, add_relay_own};
@@ -88,6 +90,9 @@ impl OwnProviderCheck for Twilio {
     async fn verify(&self, _provider: &str, keys: &BTreeMap<String, String>, _sub_account_id: Option<&str>) -> Result<OwnProviderVerdict, Error> {
         self.own_account(keys).await
     }
+    async fn point_here(&self, keys: &BTreeMap<String, String>, numbers: &[String]) -> Result<(), Error> {
+        self.point_own_numbers(keys, numbers).await
+    }
 }
 
 fn provide(platform: &Platform) {
@@ -141,26 +146,50 @@ async fn dialing(platform: Platform) -> Result<(), Error> {
     Ok(())
 }
 
+async fn sweep(platform: Platform) {
+    let Some(twilio) = platform.seams.find::<Twilio>() else { return };
+    let (reviews, numbers) = tokio::join!(twilio.sweep_reviews(None), twilio.sweep_numbers());
+    if let Err(error) = reviews {
+        report_error("twilio.reviews", &error.to_string());
+    }
+    if let Err(error) = numbers {
+        report_error("twilio.numbers", &error.to_string());
+    }
+}
+
+async fn recordings(platform: Platform, pass: Pass) -> Result<(), Error> {
+    match platform.seams.find::<Twilio>() {
+        Some(twilio) => twilio.sweep_recordings(pass).await,
+        None => Ok(()),
+    }
+}
+
+async fn calls(platform: Platform) -> Result<(), Error> {
+    if let Some(twilio) = platform.seams.find::<Twilio>() {
+        twilio.sweep_calls().await?;
+    }
+    Ok(())
+}
+
 pub fn module() -> Module {
-    Module::new("twilio")
+    let module = Module::new("twilio")
         .provide(provide)
         .routes(front::register)
         .worker("dialing", SWEEP_MS, dialing)
         .worker_after("sweep", SWEEP_MS, SWEEP_MS, |platform| async move {
-            if let Some(twilio) = platform.seams.find::<Twilio>() {
-                let reviews = twilio.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = reviews.sweep_reviews(None).await {
-                        report_error("twilio.reviews", &error.to_string());
-                    }
-                });
-                tokio::spawn(async move {
-                    if let Err(error) = twilio.sweep_numbers().await {
-                        report_error("twilio.numbers", &error.to_string());
-                    }
-                });
-            }
+            tokio::spawn(sweep(platform));
             Ok(())
         })
-        .at_start("settings", |platform| async move { settings::read(&platform).map(|_| ()) })
+        .worker("recordings", ERASE_EVERY_MS, |platform| recordings(platform, Pass::Worker))
+        .worker_after("calls", SWEEP_MS, SWEEP_MS, calls)
+        .at_start("settings", |platform| async move { settings::read(&platform).map(|_| ()) });
+    #[cfg(feature = "harness")]
+    let module = module.harness("advance", |platform, _input| async move {
+        dialing(platform.clone()).await?;
+        sweep(platform.clone()).await;
+        recordings(platform.clone(), Pass::Now).await?;
+        calls(platform).await?;
+        Ok(serde_json::json!({}))
+    });
+    module
 }

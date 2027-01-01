@@ -44,19 +44,18 @@ impl GrantSeams {
     async fn live_grant(&self, account_id: &str, brand_id: &str, user_id: &str, match_: &str, value: &str) -> Result<Option<Grant>, Error> {
         let db = migrator(&self.0).await?;
         let sql = format!(
-            "SELECT o.id, o.data,
+            "SELECT o.id, o.data, o.deleted_at IS NULL AND o.data->>'status' = 'active' AND NOT o.data ? 'heldSince' AS live,
               ARRAY(SELECT s FROM jsonb_array_elements_text(o.data->'subAccountIds') s
                      JOIN sub_accounts sa ON sa.id = s::uuid WHERE sa.account_id = o.account_id AND sa.brand_id = $4) AS here
          FROM platform_objects o
-        WHERE o.account_id = $1 AND o.kind = 'grant' AND o.user_id = $2 AND o.deleted_at IS NULL AND {match_}
-          AND o.data->>'status' = 'active' AND NOT o.data ? 'heldSince'
+        WHERE o.account_id = $1 AND o.kind = 'grant' AND o.user_id = $2 AND {match_}
           AND (o.data->>'accountScope' = 'true'
                OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(o.data->'subAccountIds') s
                            JOIN sub_accounts sa ON sa.id = s::uuid WHERE sa.account_id = o.account_id AND sa.brand_id = $4))
-        ORDER BY o.created_at DESC LIMIT 1"
+        ORDER BY o.created_at DESC, o.id DESC LIMIT 1"
         );
         let found = db.query(&sql, &[Param::from(account_id), Param::from(user_id), Param::from(value), Param::from(brand_id)]).await?;
-        let Some(grant) = found.into_iter().next() else { return Ok(None) };
+        let Some(grant) = found.into_iter().next().filter(|newest| newest.bool("live") == Some(true)) else { return Ok(None) };
         let data = grant.value("data");
         let here = strings(Some(&grant.value("here"))).unwrap_or_default();
         let one = if data.get("accountScope") != Some(&Value::Bool(true)) && here.len() == 1 { here.into_iter().next() } else { None };
@@ -74,6 +73,12 @@ impl GrantLookup for GrantSeams {
     async fn find(&self, query: &GrantQuery) -> Result<Option<Grant>, Error> {
         if !uuid_shaped(&query.user_id) {
             return Ok(None);
+        }
+        if let Some(session) = &query.session {
+            let own = migrator(&self.0).await?.query("SELECT grant_id FROM identity.grant_sessions WHERE host = $1 AND session = $2", &[Param::from(query.host.as_str()), Param::from(session.as_str())]).await?;
+            if let Some(own) = own.first() {
+                return self.live_grant(&query.account_id, &query.brand_id, &query.user_id, "o.id = $3::uuid", &own.string("grant_id")).await;
+            }
         }
         self.live_grant(&query.account_id, &query.brand_id, &query.user_id, "o.data->>'clientId' = $3", &query.client_id).await
     }
@@ -137,6 +142,7 @@ impl Source<AgentGrant> for GrantSeams {
             expires_at,
             revoked: data.get("status").and_then(Value::as_str) != Some("active") || data.get("heldSince").is_some(),
             spending_left_micros,
+            acts_at_once: data.get("approvals").and_then(Value::as_str) == Some("at-once"),
         }))
     }
 }

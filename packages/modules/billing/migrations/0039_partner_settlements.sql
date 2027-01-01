@@ -2,10 +2,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. Keep historical ledger entries and existing payment references.
 ALTER TABLE partners.referrals ADD COLUMN last_cancel_alert_at timestamptz;
 
--- A reversal still offsets earnings if the original commission was paid.
 CREATE FUNCTION partners.review_state(entry partners.ledger, flag text) RETURNS text
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   SELECT CASE
@@ -367,7 +365,6 @@ DECLARE
   nid uuid;
   recipients text[];
 BEGIN
-  -- Enqueue once per currency and month, even if workers overlap.
   FOR rec IN
     WITH periods AS (
       SELECT l.partner_id, date_trunc('month',occurred_at)::date AS period, currency,

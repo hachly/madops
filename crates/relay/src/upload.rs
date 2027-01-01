@@ -10,46 +10,20 @@ use madops_base::seams::Seams;
 use madops_base::seams::declared::platform::{RelayProvider, relay_link};
 use madops_base::seams::engine::{StageMedia, Staged};
 use madops_base::seams::relay::{
-    BackupEncryption, BackupStart, FILES_SEAM, FetchRequest, RelayConnector, RelayError, RelayFetch, RelayFilesPort, SeamOptions, StageFile, StagedFile,
-    Unstage, relay_files, relay_seam,
+    FILES_SEAM, FetchRequest, LONG_ANSWER_LIMIT, RelayConnector, RelayError, RelayFetch, RelayFilesPort, SeamOptions, StagedFile, Unstage, relay_files, relay_seam,
 };
 use serde_json::{Value, json};
 
 async fn put(fetch: &dyn RelayFetch, url: &str, content: &[u8]) -> Result<(), RelayError> {
     let headers = vec![("content-type".to_owned(), "application/octet-stream".to_owned())];
-    let response = fetch.fetch(FetchRequest::new("PUT", url, headers, Some(content))).await.map_err(|e| RelayError::Other(e.to_string()))?;
+    let mut request = FetchRequest::new("PUT", url, headers, Some(content));
+    request.limit = Some(LONG_ANSWER_LIMIT);
+    let response = fetch.fetch(request).await.map_err(|e| RelayError::Other(e.to_string()))?;
     if response.status == 200 {
         return Ok(());
     }
     let answer = serde_json::from_str::<Value>(&response.body).unwrap_or(Value::Null);
     Err(RelayError::Other(answer["reason"].as_str().map(str::to_owned).unwrap_or_else(|| format!("The relay answered {} to the file.", response.status))))
-}
-
-pub struct File<'a> {
-    pub name: String,
-    pub content_type: String,
-    pub content: &'a [u8],
-    pub sub_account_id: Option<String>,
-    pub seconds: Option<f64>,
-}
-
-impl File<'_> {
-    fn declared(&self) -> StageFile {
-        StageFile {
-            name: self.name.clone(),
-            content_type: self.content_type.clone(),
-            bytes: self.content.len() as f64,
-            sha256: Some(hex(&sha256(self.content))),
-            sub_account_id: self.sub_account_id.clone(),
-            seconds: self.seconds,
-        }
-    }
-}
-
-pub async fn stage_file(files: &dyn RelayFilesPort, fetch: &dyn RelayFetch, file: File<'_>) -> Result<String, RelayError> {
-    let staged = files.stage(&file.declared()).await?;
-    put(fetch, &staged.upload_url, file.content).await?;
-    Ok(staged.url)
 }
 
 async fn upload(files: &dyn RelayFilesPort, fetch: &dyn RelayFetch, staged: StagedFile, content: &[u8]) -> Result<Staged, RelayError> {
@@ -58,23 +32,6 @@ async fn upload(files: &dyn RelayFilesPort, fetch: &dyn RelayFetch, staged: Stag
         return Err(error);
     }
     Ok(Staged::Releasable { id: staged.id, url: staged.url })
-}
-
-pub async fn stage_releasable(files: &dyn RelayFilesPort, fetch: &dyn RelayFetch, file: File<'_>) -> Result<Staged, RelayError> {
-    let staged = files.stage(&file.declared()).await?;
-    upload(files, fetch, staged, file.content).await
-}
-
-pub async fn send_backup(
-    files: &dyn RelayFilesPort,
-    fetch: &dyn RelayFetch,
-    name: String,
-    content: &[u8],
-    encryption: BackupEncryption,
-) -> Result<String, RelayError> {
-    let started = files.backup_start(&BackupStart { name, bytes: content.len() as f64, sha256: hex(&sha256(content)), encryption }).await?;
-    put(fetch, &started.upload_url, content).await?;
-    Ok(started.id)
 }
 
 pub(crate) fn media(seams: Seams, connector: Arc<dyn RelayConnector>, fetch: Arc<dyn RelayFetch>) -> StageMedia {

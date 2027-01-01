@@ -9,6 +9,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use madops_base::db::{Database, Db, Row, TxOptions};
 use madops_base::error::Error;
+use madops_base::kit::find_provider_connection;
 use madops_base::params;
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
@@ -17,8 +18,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::http::{CallError, Trouble, TroubleKind, pause};
+use crate::marketing::ads::common::schedule_ad_sync;
 
 pub const GRANT_SECRET: &str = "marketing.social-grant";
+pub const META_OWN: &str = "meta-ads-own";
+pub const META_OWN_PENDING: &str = "meta-ads-own-pending";
 const SYSTEM_ID: &str = "social-networks";
 const PREFIX: &str = "grant:";
 const LEASE_SECONDS: i64 = 120;
@@ -427,7 +431,8 @@ impl Keeper {
                 let secret_id = secrets::put(&db, PutSecret { purpose: GRANT_SECRET.into(), value, sub_account_id: None }).await?;
                 let older = db
                     .query(
-                        "SELECT * FROM social_grants WHERE sub_account_id = $1 AND account_id = $2 AND network = $3 AND subject = $4 AND status = 'live' FOR UPDATE",
+                        "SELECT * FROM social_grants WHERE sub_account_id = $1 AND account_id = $2 AND status = 'live'
+                           AND ((network = $3 AND subject = $4) OR (network <> $3 AND $3 IN ('meta-ads', 'meta-ads-own') AND network IN ('meta-ads', 'meta-ads-own')) OR (network = $3 AND $3 = 'meta-ads-own')) FOR UPDATE",
                         &params![sub.clone(), account.clone(), network.clone(), subject.clone()],
                     )
                     .await?;
@@ -437,7 +442,7 @@ impl Keeper {
                         continue;
                     }
                     let left: Vec<String> = old.refs.iter().filter(|r| !overlap.contains(r)).cloned().collect();
-                    let holders = (old.holders - overlap.len() as i64).max(0);
+                    let holders = old.holders.min(left.len() as i64);
                     if left.is_empty() || holders == 0 {
                         db.execute(
                             "UPDATE social_grants SET status = 'revoked', status_reason = 'A newer sign-in replaced it.', secret_id = NULL, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
@@ -560,7 +565,40 @@ impl Keeper {
         Ok(row.as_ref().map(grant_of))
     }
 
+    pub async fn page_used(&self, own: &Grant, page: &str, channels: &[String]) -> Result<bool, CallError> {
+        let listed = self
+            .system_query(
+                "SELECT sub_account_id = $3 AND external_ref = ANY($4) AS own FROM ad_accounts WHERE network = $1 AND status <> 'disconnected' AND pages @> jsonb_build_array(jsonb_build_object('ref', $2::text)) LIMIT 2",
+                &params![if own.network.starts_with(META_OWN) { "meta-ads".to_owned() } else { own.network.clone() }, page.to_owned(), own.place.sub_account_id.clone(), own.refs.clone()],
+            )
+            .await?;
+        if listed.len() > 1 || listed.iter().any(|row| row.bool("own") != Some(true)) {
+            return Ok(true);
+        }
+        let channels = channels.to_vec();
+        self.0
+            .database
+            .system(|db| async move {
+                for channel in &channels {
+                    if find_provider_connection(&db, "meta", channel).await?.is_some() {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
+            .map_err(other)
+    }
+
     pub async fn drop_older(&self, place: &GrantPlace, network: &str, ms: i64) -> Result<(), CallError> {
+        self.forget(place, network, ms, None).await
+    }
+
+    pub async fn drop_one(&self, grant: &Grant) -> Result<(), CallError> {
+        self.forget(&grant.place, &grant.network, 0, Some(grant.id.clone())).await
+    }
+
+    async fn forget(&self, place: &GrantPlace, network: &str, ms: i64, only: Option<String>) -> Result<(), CallError> {
         let (sub, account, network) = (place.sub_account_id.clone(), place.account_id.clone(), network.to_owned());
         let seconds = madops_base::json::js_number(ms as f64 / 1000.0);
         let dropped = self
@@ -568,9 +606,9 @@ impl Keeper {
                 let rows = db
                     .query(
                         "UPDATE social_grants SET holders = 0, status = 'revoked', status_reason = 'Nobody chose from it.', secret_id = NULL, version = version + 1
-            FROM (SELECT id, secret_id FROM social_grants WHERE sub_account_id = $1 AND account_id = $2 AND network = $3 AND status = 'live' AND created_at < now() - make_interval(secs => $4) FOR UPDATE) old
+            FROM (SELECT id, secret_id FROM social_grants WHERE sub_account_id = $1 AND account_id = $2 AND network = $3 AND status = 'live' AND created_at < now() - make_interval(secs => $4) AND ($5::uuid IS NULL OR id = $5) FOR UPDATE) old
             WHERE social_grants.sub_account_id = $1 AND social_grants.account_id = $2 AND social_grants.id = old.id RETURNING old.id, old.secret_id",
-                        &params![sub, account, network, seconds],
+                        &params![sub, account, network, seconds, only],
                     )
                     .await?;
                 let mut dropped = Vec::new();
@@ -585,6 +623,55 @@ impl Keeper {
         let mut opened = self.0.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for secret_id in dropped {
             opened.remove(&secret_id);
+        }
+        Ok(())
+    }
+
+    pub async fn waiting(&self, reference: &str, network: &str) -> Result<Option<(Grant, Tokens)>, CallError> {
+        let row = match id_of(reference) {
+            Some(id) => self.load(&id).await?,
+            None => None,
+        };
+        let Some(row) = row.filter(|r| r.status == "live" && r.network == network) else { return Ok(None) };
+        Ok(Some((grant_of(&row), self.open(&row).await?)))
+    }
+
+    pub async fn hold(&self, grant: &Grant) -> Result<Option<String>, CallError> {
+        self.claim(&grant.id).await
+    }
+
+    pub async fn let_go(&self, grant: &Grant, owner: &str) -> Result<(), CallError> {
+        self.release_lease(&grant.id, owner).await
+    }
+
+    pub async fn meta_held(&self, place: &GrantPlace, refs: &[String]) -> Result<Vec<Tokens>, CallError> {
+        let rows = self
+            .system_query(
+                "SELECT * FROM social_grants WHERE sub_account_id = $1 AND account_id = $2 AND network IN ('meta-ads', 'meta-ads-own') AND status = 'live' AND refs && $3::text[]",
+                &params![place.sub_account_id.clone(), place.account_id.clone(), madops_base::db::Param::array(refs)],
+            )
+            .await?;
+        let mut out = Vec::new();
+        for row in rows.iter().map(grant_row) {
+            out.push(self.open(&row).await?);
+        }
+        Ok(out)
+    }
+
+    pub async fn read_others_now(&self, subject: &str, app: &str) -> Result<(), CallError> {
+        let rows = self
+            .system_query(
+                "SELECT DISTINCT a.account_id, a.sub_account_id, a.id FROM social_grants g JOIN ad_accounts a ON a.sub_account_id = g.sub_account_id AND a.account_id = g.account_id AND a.network = 'meta-ads' AND a.external_ref = ANY (g.refs)
+                 WHERE g.network = 'meta-ads-own' AND g.status = 'live' AND g.subject = $1 AND g.app = $2 AND a.status <> 'disconnected'",
+                &params![subject.to_owned(), app.to_owned()],
+            )
+            .await?;
+        for row in rows {
+            let place = GrantPlace { account_id: row.string("account_id"), sub_account_id: row.string("sub_account_id") };
+            let (id, now) = (row.string("id"), self.now());
+            if let Err(error) = self.tenant(&place, |db| async move { schedule_ad_sync(&db, &id, now, now).await }).await {
+                self.report(&error);
+            }
         }
         Ok(())
     }

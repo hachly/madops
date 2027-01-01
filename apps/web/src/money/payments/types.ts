@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { Money } from '../common.tsx';
 
 export type InvoiceStatus = 'draft' | 'sent' | 'processing' | 'partly-paid' | 'paid' | 'refunded' | 'partly-refunded' | 'overdue' | 'void';
@@ -10,9 +11,10 @@ export type PaymentMethod = 'card' | 'apple-pay' | 'google-pay' | 'bank-debit' |
 
 export interface Line {
   id: string;
-  kind: 'item' | 'late-fee';
+  kind: 'item' | 'late-fee' | 'closed';
   productId: string | null;
   priceId: string | null;
+  variantId: string | null;
   description: string;
   quantity: number;
   unitAmount: Money;
@@ -36,6 +38,7 @@ export interface Tips {
 
 export interface PaymentPart {
   id: string;
+  deposit: boolean;
   dueOn: string;
   amount: Money;
   fee: Money;
@@ -102,7 +105,7 @@ export interface SendResult {
   reason: string | null;
 }
 
-export type EstimateStatus = 'draft' | 'sent' | 'accepted' | 'declined' | 'expired';
+export type EstimateStatus = 'draft' | 'sent' | 'accepted' | 'declined' | 'expired' | 'withdrawn';
 
 export interface Estimate {
   id: string;
@@ -110,10 +113,12 @@ export interface Estimate {
   status: EstimateStatus;
   lines: Line[];
   total: Money;
+  startsFrom: Money | null;
   expiresOn: string;
   convertToInvoice: boolean;
   recipients: { contactId: string; url: string | null }[];
   answeredBy: string | null;
+  answeredAt: string | null;
   declineReason: string | null;
   invoiceId: string | null;
   createdAt: string;
@@ -122,7 +127,7 @@ export interface Estimate {
 export interface Price {
   id: string;
   amount: Money;
-  recurring: { interval: 'day' | 'week' | 'month' | 'year'; every: number } | null;
+  recurring: { interval: 'day' | 'week' | 'month' | 'year'; every: number; payments?: number | undefined } | null;
   active: boolean;
 }
 
@@ -133,92 +138,13 @@ export interface Product {
   imageUrl: string | null;
   collection: string | null;
   taxCode: string | null;
+  ships: boolean;
+  giftCard: boolean;
+  weightGrams: number | null;
   seo: { title: string | null; description: string | null; handle: string | null };
   prices: Price[];
   deletedAt: string | null;
   createdAt: string;
-}
-
-export interface OrderLine {
-  id: string;
-  description: string;
-  quantity: number;
-  fulfilled: number;
-  total: Money;
-}
-
-export interface Order {
-  id: string;
-  number: string;
-  contactId: string | null;
-  status: 'unpaid' | 'paid' | 'partly-refunded' | 'refunded';
-  fulfilment: 'unfulfilled' | 'partial' | 'fulfilled';
-  lines: OrderLine[];
-  total: Money;
-  source: string | null;
-  createdAt: string;
-}
-
-export type SubscriptionStatus = 'active' | 'paused' | 'past-due' | 'cancelled' | 'moving';
-
-export interface Subscription {
-  id: string;
-  contactId: string;
-  priceId: string;
-  quantity: number;
-  status: SubscriptionStatus;
-  currentPeriodEnd: string;
-  cancelAtPeriodEnd: boolean;
-  resumesOn: string | null;
-  paymentAccountId: string;
-  paymentMethodId: string | null;
-  couponCode: string | null;
-  scheduledChange: { priceId: string; quantity: number; at: string } | null;
-  createdAt: string;
-}
-
-export interface SubscriptionListed extends Subscription {
-  provider: string | null;
-  source: 'checkout' | 'move' | 'manual';
-  productId: string | null;
-  productName: string | null;
-  unitAmount: Money | null;
-  recurring: { interval: 'day' | 'week' | 'month' | 'year'; every: number } | null;
-}
-
-export interface Transaction {
-  id: string;
-  kind: 'payment' | 'refund' | 'payout';
-  amount: Money;
-  method: string;
-  status: 'processing' | 'succeeded' | 'failed' | 'pending';
-  paymentAccountId: string | null;
-  contactId: string | null;
-  invoiceId: string | null;
-  orderId: string | null;
-  subscriptionId: string | null;
-  at: string;
-  provider: string | null;
-  source: TransactionSource;
-  refunded: Money | null;
-  refundable: Money | null;
-  dispute: { status: 'created' | 'won' | 'lost'; amount: Money } | null;
-}
-
-export type TransactionSource = 'invoice' | 'payment-link' | 'checkout' | 'subscription' | 'import' | 'direct' | 'account-sale' | 'payout';
-
-export interface ListSort {
-  field: string;
-  direction: 'asc' | 'desc';
-}
-
-export interface ListInput {
-  cursor?: string;
-  limit?: number;
-  from?: string;
-  to?: string;
-  query?: string;
-  sort?: ListSort[];
 }
 
 export interface Provider {
@@ -258,13 +184,7 @@ export interface PaymentLink {
   createdAt: string;
 }
 
-export interface GiftCard {
-  id: string;
-  last4: string;
-  initial: Money;
-  balance: Money;
-  contactId: string | null;
-}
+export type GiftCard = ToolOutput<'payments.gift-cards.list'>['giftCards'][number];
 
 export interface IssuedGiftCard {
   id: string;
@@ -275,6 +195,7 @@ export interface IssuedGiftCard {
 
 export interface ScheduleLine {
   priceId?: string;
+  variantId?: string;
   description?: string;
   quantity: number;
   unitAmount?: Money;
@@ -284,6 +205,7 @@ export interface InvoiceSchedule {
   id: string;
   name: string | null;
   contactId: string;
+  companyId: string | null;
   interval: 'week' | 'month' | 'year';
   every: number;
   startsOn: string;
@@ -297,7 +219,9 @@ export interface InvoiceSchedule {
   autoCharge: boolean;
   paymentMethodId: string | null;
   channels: ('email' | 'sms')[];
-  lastIssuedOn?: string | null;
+  dueDays: number | null;
+  lastIssuedOn: string | null;
+  contactInTrash: boolean;
 }
 
 export interface TaxRate {
@@ -306,21 +230,29 @@ export interface TaxRate {
   rateBps: number;
   region: { country: string; city: string | null; region: string | null } | null;
   productIds: string[];
+  onDelivery?: boolean;
 }
 
 export interface ShippingRate {
   id: string;
   label: string;
   countries: string[];
+  region: string | null;
+  city: string | null;
   kind: 'flat' | 'weight' | 'total' | 'pickup';
   amount: Money | null;
   freeAbove: Money | null;
+  steps: { from: number; amount: Money }[];
+  postalCodes: string[];
+  days: ('sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat')[];
+  cutoff: string | null;
   active: boolean;
 }
 
 export interface PaymentSettings {
   pricesIncludeTax: boolean;
   automaticTax: boolean;
+  automaticTaxOnDelivery?: boolean;
   taxRates: TaxRate[];
   reminderDays: number[];
   lateFee: { amount: Money; afterDays: number } | null;
@@ -334,7 +266,7 @@ export interface InvoiceSettings {
   business: { name: string | null; logoUrl: string | null; address: string | null; phone: string | null; website: string | null };
   sender: { fromName: string | null; fromEmail: string | null; fromNumber: string | null };
   invoices: { title: string | null; terms: string | null; prefix: string; dueDays: number };
-  estimates: { title: string | null; terms: string | null; prefix: string; expiryDays: number | null };
+  estimates: { title: string | null; terms: string | null; prefix: string; expiryDays: number };
   partialPayments: { allowed: boolean; minimumBps: number | null };
   lateFee: LateFee | null;
   tips: Tips | null;
@@ -349,6 +281,8 @@ export const PAYMENT_READS = [
   'payments.estimates.get',
   'payments.orders.list',
   'payments.subscriptions.list',
+  'payments.subscriptions.get',
+  'payments.subscriptions.preview',
   'payments.transactions.list',
   'payments.products.list',
   'payments.accounts.list',
@@ -356,9 +290,15 @@ export const PAYMENT_READS = [
   'payments.links.list',
   'payments.gift-cards.list',
   'payments.taxes.list',
+  'payments.taxes.preview',
   'payments.shipping.list',
   'payments.settings.get',
 ] as const;
+
+export const taxIncluded = (subtotal: number, discount: number, tax: number, total: number): boolean => tax > 0 && subtotal - discount === total;
+
+export const subscriptionStatus = (s: { status: string; paymentsMade: number | null; recurring: { payments?: number | undefined } | null }): string =>
+  s.status === 'cancelled' && s.paymentsMade !== null && s.paymentsMade === s.recurring?.payments ? 'paid-in-full' : s.status;
 
 export const TONE: Record<string, 'neutral' | 'accent' | 'danger' | 'warning' | 'success'> = {
   draft: 'neutral',
@@ -366,11 +306,13 @@ export const TONE: Record<string, 'neutral' | 'accent' | 'danger' | 'warning' | 
   processing: 'warning',
   'partly-paid': 'warning',
   paid: 'success',
+  'paid-in-full': 'success',
   overdue: 'danger',
   void: 'neutral',
   accepted: 'success',
   declined: 'danger',
   expired: 'neutral',
+  withdrawn: 'neutral',
   unpaid: 'warning',
   'partly-refunded': 'warning',
   refunded: 'neutral',
@@ -381,6 +323,7 @@ export const TONE: Record<string, 'neutral' | 'accent' | 'danger' | 'warning' | 
   moving: 'warning',
   succeeded: 'success',
   failed: 'danger',
+  'taken-back': 'neutral',
   pending: 'warning',
   ready: 'success',
   onboarding: 'warning',
@@ -388,6 +331,9 @@ export const TONE: Record<string, 'neutral' | 'accent' | 'danger' | 'warning' | 
   unfulfilled: 'warning',
   partial: 'warning',
   fulfilled: 'success',
+  'nothing-to-send': 'neutral',
   on: 'success',
   off: 'neutral',
 };
+
+export const USUAL_REMINDER_DAYS = [3, 7, 14];

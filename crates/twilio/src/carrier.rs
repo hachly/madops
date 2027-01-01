@@ -83,7 +83,7 @@ impl Carrier for Twilio {
         Ok(Done::refused(NO_WHATS_APP))
     }
     async fn control(&self, reference: &str, change: &CallControl) -> Result<Done<Nothing, NotDone>, Error> {
-        Twilio::control(self, reference, change).await
+        Twilio::control(self, reference, change, true).await
     }
     async fn drop_message(&self, drop: &DropRequest) -> Result<CarrierResult, Error> {
         Twilio::drop_message(self, drop).await

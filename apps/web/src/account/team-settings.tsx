@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { ZoneNote } from '../shared/date-input.tsx';
 import {
   Avatar,
   Badge,
@@ -17,6 +18,7 @@ import {
   MenuTrigger,
   Mono,
   Notice,
+  ScopeDialog,
   Select,
   SelectContent,
   SelectItem,
@@ -29,30 +31,44 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  cn,
 } from '@mados/ui';
 import { isPrincipalKind, type PrincipalKind } from '@mados/shared';
-import { Download, History, KeyRound, MoreHorizontal, Plus, Undo2, UserPlus, Users } from 'lucide-react';
+import { ChevronRight, Download, History, KeyRound, MoreHorizontal, Plus, Undo2, UserPlus, Users } from 'lucide-react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
-import { useEffect, useState, type ComponentType } from 'react';
+import { Fragment, useEffect, useState, type ComponentType } from 'react';
 import { displayPhone, examplePhone } from '@mados/shared/phone';
-import { useApi, useSession, useToolQuery } from '../api/api-context.tsx';
-import { useBootSession } from '../api/boot.ts';
-import { deviceRegion } from '../i18n/format.ts';
+import { ApiProvider, useApi, useSession, useToolQuery } from '../api/api-context.tsx';
+import { noteDisconnected } from '../api/session.ts';
+import { useBoot, useBootSession } from '../api/boot.ts';
+import { deviceRegion, dayEnd, dayRange } from '../i18n/format.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { undoEntry } from '../records/undo.ts';
+import { brandMenuKeys } from '../menu.ts';
+import { recordRoutes, routeOfKind } from '../records/routes.ts';
+import { mayUndo } from '../records/undo.ts';
+import { useConfirm } from '../automation/workflows/confirm.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
-import { SettingsList, SettingsSearch, SettingsSection } from '../settings/section.tsx';
+import { CopyValue, SettingsField, SettingsList, SettingsSearch, SettingsSection } from '../settings/section.tsx';
 import { AccountScope } from '../shell/scope.tsx';
 import { KeepCardCountry } from './billing-card.tsx';
+import { ChangedValues, changesIn } from './changed-values.tsx';
 import { useToast } from '../shell/toasts.tsx';
-import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
-import { errorOf, FormDialog, Loaded } from './parts.tsx';
-import { useMoney } from '../money/common.tsx';
+import { useUndo } from '../shared/act.tsx';
+import { DateRange, type DayRange } from '../money/payments/list-parts.tsx';
+import { Pager, useCursorPages, usePagedList } from '../shared/pages.tsx';
+import { LeavingDialog, signInsOf } from './leaving-dialog.tsx';
+import { AppLink, errorOf, FormDialog, Loaded } from './parts.tsx';
+import { useDisconnectWords } from './sso-settings.tsx';
+import { saveBlob, useMoney } from '../money/common.tsx';
 import { actionWords } from '../shared/actions.ts';
 import { IfMay, mayShow, useMay } from '../shared/may.tsx';
+import { PersonName, PersonPicker, usePeople } from '../shared/people.tsx';
+import { featureLabel } from '../shell/features.ts';
 import type { ToolName, ToolOutput } from '../api/tools.generated.ts';
+import { clientTabHref } from './client-parts.ts';
 import { RoleDialog, type Rights, type Role, type RoleEditing } from './role-editor.tsx';
+import { ScopePicker, useRightsWords } from './scope-picker.tsx';
 
 type RoleRef = { builtIn: 'owner' | 'admin' | 'user' } | { roleId: string };
 
@@ -64,8 +80,15 @@ interface StaffUser {
   email: string;
   status: 'active' | 'removed';
   role: RoleRef | null;
+  roleName: string | null;
   phone?: string | null;
   reach?: Reach | null;
+  beyondReach?: boolean | null;
+  companySignIns?: { host: string; emailDomains: string[] }[] | undefined;
+  accountStaff?: boolean;
+  widerRole?: boolean | null;
+  onlyAccountRestores?: boolean | null;
+  emailUnconfirmed?: boolean;
 }
 
 type Reach = { all: true } | { subAccountIds: string[] } | { none: true };
@@ -74,6 +97,7 @@ function ReachPicker({ value, onChange, idPrefix, allowNone = false }: { value: 
   const { t } = useApp();
   const kind = 'all' in value ? 'all' : 'none' in value ? 'none' : 'chosen';
   const picked = 'subAccountIds' in value ? value.subAccountIds : [];
+  const mine = useToolQuery('users.get', { id: useApi().session.userId }).data?.reach;
   const pages = useCursorPages(kind);
   const list = useToolQuery('clients.list', kind === 'chosen' ? { limit: 50, ...(pages.cursor ? { cursor: pages.cursor } : {}) } : null);
   return (
@@ -83,7 +107,7 @@ function ReachPicker({ value, onChange, idPrefix, allowNone = false }: { value: 
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="all">{t('team.reachAll')}</SelectItem>
+          {kind !== 'all' && mine && !('all' in mine) ? null : <SelectItem value="all">{t('team.reachAll')}</SelectItem>}
           <SelectItem value="chosen">{t('team.reachChosen')}</SelectItem>
           {allowNone ? <SelectItem value="none">{t('team.reachNone')}</SelectItem> : null}
         </SelectContent>
@@ -112,16 +136,20 @@ function ReachPicker({ value, onChange, idPrefix, allowNone = false }: { value: 
   );
 }
 
-function ReachDialog({ user, onClose }: { user: StaffUser | null; onClose: () => void }) {
+function ReachDialog({ user, roles, onClose }: { user: StaffUser | null; roles: Role[]; onClose: () => void }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
   const [reach, setReach] = useState<Reach>(user?.reach ?? { all: true });
+  const [role, setRole] = useState('');
   const [seen, setSeen] = useState(user);
   if (user !== seen) {
     setSeen(user);
     setReach(user?.reach ?? { all: true });
+    setRole('');
   }
+  const had = user?.reach && 'subAccountIds' in user.reach ? user.reach.subAccountIds : [];
+  const asksRole = user !== null && user.role === null && ('all' in reach ? !(user.reach && 'all' in user.reach) : 'subAccountIds' in reach && reach.subAccountIds.some((id) => !had.includes(id)));
   return (
     <FormDialog
       open={user !== null}
@@ -129,12 +157,12 @@ function ReachDialog({ user, onClose }: { user: StaffUser | null; onClose: () =>
       testId="user-reach"
       title={t('team.reachTitle', { name: user?.name ?? '' })}
       submit={t('wallet.save')}
-      disabled={'subAccountIds' in reach && reach.subAccountIds.length === 0}
-      fields={['reach']}
+      disabled={('subAccountIds' in reach && reach.subAccountIds.length === 0 && !user?.beyondReach) || (asksRole && role === '')}
+      fields={['reach', 'role']}
       onSubmit={async () => {
         if (!user) return null;
         try {
-          await api.change('users.reach.set', { userId: user.id, reach });
+          await api.change('users.reach.set', { userId: user.id, reach, ...(asksRole ? { role: roleRef(role) } : {}) });
           api.cache.invalidate('users.list', 'users.get');
           toast({ message: t('team.reachSaved', { name: user.name }) });
           return null;
@@ -144,9 +172,24 @@ function ReachDialog({ user, onClose }: { user: StaffUser | null; onClose: () =>
       }}
     >
       {(error) => (
-        <FieldRow label={t('team.reach')} htmlFor="user-reach-reach" error={error?.fieldMessage('reach') ?? null}>
-          <ReachPicker value={reach} onChange={setReach} idPrefix="user-reach" allowNone />
-        </FieldRow>
+        <>
+          <FieldRow label={t('team.reach')} htmlFor="user-reach-reach" error={error?.fieldMessage('reach') ?? null}>
+            <ReachPicker value={reach} onChange={setReach} idPrefix="user-reach" allowNone={!user?.beyondReach} />
+            {user?.beyondReach ? <p className="pt-1 text-small text-text-muted">{t('team.reachBeyond')}</p> : null}
+          </FieldRow>
+          {asksRole ? (
+            <FieldRow label={t('team.reachRole')} htmlFor="user-reach-role" error={error?.fieldMessage('role') ?? null}>
+              <Select value={role} onValueChange={setRole}>
+                <SelectTrigger id="user-reach-role" data-testid="user-reach-role">
+                  <SelectValue placeholder={t('team.chooseRole')} />
+                </SelectTrigger>
+                <SelectContent>
+                  <RoleOptions roles={roles} />
+                </SelectContent>
+              </Select>
+            </FieldRow>
+          ) : null}
+        </>
       )}
     </FormDialog>
   );
@@ -267,12 +310,27 @@ function RoleOptions({ roles }: { roles: Role[] }) {
   );
 }
 
+function useRoleOpens(): (role: Pick<Role, 'builtIn' | 'rights'>) => string {
+  const { t } = useApp();
+  const { accountScope } = useApi();
+  const nameOf = useRightsWords().module;
+  return ({ builtIn, rights }) => {
+    if (builtIn) return t(builtIn === 'user' && accountScope ? 'team.roles.opens.accountUser' : `team.roles.opens.${builtIn}`);
+    const on = Object.keys(rights).filter((m) => (rights[m] ?? []).length > 0);
+    return on.length === 0 ? t('team.roles.opens.nothing') : [...new Set(on.map(nameOf))].join(', ');
+  };
+}
+
 function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => void; roles: Role[] }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('built:user');
+  const opens = useRoleOpens();
+  const picked = roleRef(role);
+  const chosen = 'builtIn' in picked ? { builtIn: picked.builtIn, rights: {} } : roles.find((r) => r.id === picked.roleId);
+  const [days, setDays] = useState('7');
   const [reach, setReach] = useState<Reach>({ subAccountIds: [] });
   const money = useMoney();
   const [quote, setQuote] = useState<ToolOutput<'client-plans.seats.quote'>>();
@@ -292,6 +350,7 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
   function close() {
     setEmail('');
     setRole('built:user');
+    setDays('7');
     setReach({ subAccountIds: [] });
     setQuote(undefined);
     setQuoteError(null);
@@ -305,10 +364,10 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
       title={t('team.invite')}
       submit={t('team.inviteSubmit')}
       disabled={waitingForQuote || !email.trim() || (api.accountScope && 'subAccountIds' in reach && reach.subAccountIds.length === 0)}
-      fields={['email', 'role', 'reach']}
+      fields={['email', 'role', 'days', 'reach']}
       onSubmit={async () => {
         try {
-          await api.change('users.invite', { email: email.trim(), role: roleRef(role), ...(api.accountScope ? { reach } : { expectedSeatPrice: quote?.seatPrice ?? null }) });
+          await api.change('users.invite', { email: email.trim(), role: roleRef(role), days: Number(days), ...(api.accountScope ? { reach } : { expectedSeatPrice: quote?.seatPrice ?? null }) });
           api.cache.invalidate('users.list', 'users.invitations.list');
           toast({ message: t('team.invited', { email: email.trim() }) });
           return null;
@@ -342,6 +401,14 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
                 <RoleOptions roles={roles} />
               </SelectContent>
             </Select>
+            {chosen ? (
+              <p className="line-clamp-2 pt-1 text-small text-text-muted" data-testid="invite-role-opens">
+                {opens(chosen)}
+              </p>
+            ) : null}
+          </FieldRow>
+          <FieldRow label={t('team.inviteDays')} htmlFor="invite-days" error={error?.fieldMessage('days') ?? null}>
+            <Input id="invite-days" type="number" required min={1} max={365} step={1} value={days} onChange={(e) => setDays(e.target.value)} />
           </FieldRow>
           {api.accountScope ? (
             <FieldRow label={t('team.reach')} htmlFor="invite-reach" error={error?.fieldMessage('reach') ?? null}>
@@ -362,8 +429,12 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
 const STAFF_CHANGES: readonly ToolName[] = ['users.invite', 'users.invitations.list', 'users.remove', 'users.role.set', 'users.reach.set'];
 
 export function StaffSection() {
-  const { t } = useApp();
+  const { t, brand } = useApp();
   const { session } = useSession();
+  const api = useApi();
+  const { accountScope } = api;
+  const toast = useToast();
+  const accountName = brand.adopted ? brand.name : (session?.brand?.name ?? session?.account?.name ?? brand.name);
   const { change } = useSettingsChange();
   const [removed, setRemoved] = useState(false);
   const [q, setQ] = useState('');
@@ -371,14 +442,52 @@ export function StaffSection() {
   const [phoneOf, setPhoneOf] = useState<StaffUser | null>(null);
   const [nameOf, setNameOf] = useState<StaffUser | null>(null);
   const [reachOf, setReachOf] = useState<StaffUser | null>(null);
-  const users = useToolQuery('users.list', { limit: 200, ...(removed ? { removed: true } : {}), ...(q.trim() ? { query: q.trim() } : {}) });
+  const [leaving, setLeaving] = useState<StaffUser | null>(null);
+  const [demoting, setDemoting] = useState<{ user: StaffUser; role: RoleRef } | null>(null);
+  const holding = useToolQuery('users.list', removed ? { limit: 200, holding: true } : null);
+  const left = new Set((holding.data?.users ?? []).filter((u) => u.status === 'removed').map((u) => u.id));
+  const users = usePagedList('users.list', { limit: 200, ...(removed ? { removed: true } : {}), ...(q.trim() ? { query: q.trim() } : {}) });
   const roles = useToolQuery('roles.list', {});
   const roleList = roles.data?.roles ?? [];
   const { may, probe } = useMay(STAFF_CHANGES);
   const can = (tool: string) => may !== undefined && mayShow(may, tool);
   const invited = useToolQuery('users.invitations.list', can('users.invitations.list') && !removed && !q.trim() ? {} : null).data?.invitations ?? [];
   const reachShown = (users.data?.users ?? []).some((u) => u.reach != null);
+  const reachWords = (reach: Reach) => ('all' in reach ? t('team.reachAll') : 'none' in reach ? t('team.reachNone') : t('team.reachCount', { count: reach.subAccountIds.length }));
+  const reachNames = (reach: Reach) => {
+    const names = 'subAccountIds' in reach ? reach.subAccountIds.flatMap((id) => session?.subAccounts.find((sub) => sub.id === id)?.name ?? []) : [];
+    return names.length > 0 && names.length <= 2 && 'subAccountIds' in reach && names.length === reach.subAccountIds.length ? names.join(', ') : reachWords(reach);
+  };
+  const fixed = (u: StaffUser) => u.beyondReach === true || (!accountScope && u.accountStaff === true);
   const roleName = (role: RoleRef): string => ('builtIn' in role ? t(`team.role.${role.builtIn}`) : (roleList.find((r) => r.id === role.roleId)?.name ?? t('team.noRole')));
+  const resend = (inv: ToolOutput<'users.invitations.list'>['invitations'][number]) =>
+    change({
+      tool: 'users.invite',
+      input: { email: inv.email, role: inv.role, days: inv.days, ...(inv.subAccountId === null ? (inv.reach ? { reach: inv.reach } : {}) : { expectedSeatPrice: null }) },
+      done: () => t('team.invited', { email: inv.email }),
+      refresh: ['users.invitations.list'],
+    });
+  const copyLink = (id: string) => {
+    const link = api.change('users.invitations.link', { id }).then(({ data }) => data.link);
+    void Promise.all([link, navigator.clipboard.write([new ClipboardItem({ 'text/plain': link })])]).then(
+      () => toast({ message: t('team.linkCopied') }),
+      (error: unknown) => toast({ message: errorOf(error).message, tone: 'danger' }),
+    );
+  };
+  const refresh = ['users.list', 'auth.sso.list', 'needs-attention.list'];
+  const disconnectWords = useDisconnectWords();
+  const noteOf = (u: StaffUser, companySignIn: 'disconnect' | 'keep' | undefined) => (companySignIn === 'disconnect' ? { apply: () => noteDisconnected(signInsOf(u)) } : {});
+  const setRole = (u: StaffUser, role: RoleRef, companySignIn?: 'disconnect' | 'keep') =>
+    void change({ tool: 'users.role.set', input: { userId: u.id, role, ...(companySignIn ? { companySignIn } : {}) }, ...noteOf(u, companySignIn), done: () => t('team.roleChanged', { name: u.name }), refresh });
+  const isOwner = (u: StaffUser) => u.role !== null && 'builtIn' in u.role && u.role.builtIn === 'owner';
+  const ofClient = (u: StaffUser | undefined) => accountScope && u?.role === null;
+  const groupRow = (title: string) => (
+    <TableRow key={title}>
+      <TableCell colSpan={6} className="pt-5 text-body-medium text-text-secondary">
+        {title}
+      </TableCell>
+    </TableRow>
+  );
   return (
     <SettingsSection data-testid="settings-staff">
       <SectionHeader
@@ -424,42 +533,49 @@ export function StaffSection() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {data.users.map((u) => (
+                  {data.users.flatMap((u, at) => [
+                    ofClient(u) && !ofClient(data.users[at - 1]) ? groupRow(t('team.ofClients')) : null,
                     <TableRow key={u.id}>
                       <TableCell className="font-medium">
                         <span className="flex min-w-0 items-center gap-2">
                           <Avatar name={u.name} aria-hidden />
-                          {u.status === 'active' && (u.id === session?.userId || can('users.role.set')) ? (
+                          {u.status === 'active' && (u.id === session?.userId || (!fixed(u) && can('users.role.set'))) ? (
                             <button type="button" className="truncate rounded-sm text-start hover:underline" onClick={() => setNameOf(u)} aria-label={t('team.nameTitle', { name: u.name })} data-testid={`name-${u.email}`}>
                               {u.name}
                             </button>
                           ) : (
                             <span className="truncate">{u.name}</span>
                           )}
-                          {u.status === 'removed' ? <Badge>{t('team.removed')}</Badge> : null}
+                          {u.status === 'removed' ? <Badge>{t('team.removed')}</Badge> : u.emailUnconfirmed ? <Badge>{t('team.emailUnconfirmed')}</Badge> : null}
                         </span>
                       </TableCell>
                       <TableCell className="text-text-secondary">{u.email}</TableCell>
                       <TableCell>
-                        <button type="button" className="rounded-sm text-start hover:underline" onClick={() => setPhoneOf(u)} aria-label={t('team.phoneTitle', { name: u.name })} data-testid={`phone-${u.name}`}>
-                          {u.phone ? <Mono>{displayPhone(u.phone)}</Mono> : <span className="text-text-muted">{t('team.addPhone')}</span>}
-                        </button>
+                        {u.id !== session?.userId && (fixed(u) || !can('users.role.set')) ? (
+                          u.phone ? <Mono>{displayPhone(u.phone)}</Mono> : null
+                        ) : (
+                          <button type="button" className="rounded-sm text-start hover:underline" onClick={() => setPhoneOf(u)} aria-label={t('team.phoneTitle', { name: u.name })} data-testid={`phone-${u.name}`}>
+                            {u.phone ? <Mono>{displayPhone(u.phone)}</Mono> : <span className="text-text-muted">{t('team.addPhone')}</span>}
+                          </button>
+                        )}
                       </TableCell>
                       <TableCell className="w-56">
-                        <Select
-                          value={roleValue(u.role)}
-                          disabled={u.status === 'removed' || u.id === session?.userId || !can('users.role.set')}
-                          onValueChange={(v) =>
-                            void change({ tool: 'users.role.set', input: { userId: u.id, role: roleRef(v) }, done: () => t('team.roleChanged', { name: u.name }), refresh: ['users.list'] })
-                          }
-                        >
-                          <SelectTrigger aria-label={t('team.roleOf', { name: u.name })}>
-                            <SelectValue placeholder={t('team.noRole')} />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <RoleOptions roles={roleList} />
-                          </SelectContent>
-                        </Select>
+                        {ofClient(u) ? null : can('users.role.set') ? (
+                          <Select
+                            value={roleValue(u.role)}
+                            disabled={u.status === 'removed' || u.id === session?.userId || (accountScope ? u.beyondReach === true : u.accountStaff === true)}
+                            onValueChange={(v) => (accountScope && u.companySignIns && isOwner(u) ? setDemoting({ user: u, role: roleRef(v) }) : setRole(u, roleRef(v)))}
+                          >
+                            <SelectTrigger aria-label={t('team.roleOf', { name: u.name })}>
+                              <SelectValue placeholder={t('team.noRole')} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <RoleOptions roles={roleList} />
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <span className="text-text-secondary">{u.role === null ? t('team.noRole') : 'builtIn' in u.role ? t(`team.role.${u.role.builtIn}`) : u.roleName}</span>
+                        )}
                       </TableCell>
                       {reachShown ? (
                         <TableCell>
@@ -467,28 +583,41 @@ export function StaffSection() {
                             <button
                               type="button"
                               className="rounded-sm text-start hover:underline disabled:no-underline"
-                              disabled={u.status === 'removed' || u.id === session?.userId || !can('users.reach.set') || (u.role !== null && 'builtIn' in u.role && u.role.builtIn === 'owner')}
+                              disabled={u.status === 'removed' || u.id === session?.userId || !can('users.reach.set') || (u.beyondReach === true && 'all' in u.reach) || (u.role !== null && 'builtIn' in u.role && u.role.builtIn === 'owner')}
                               onClick={() => setReachOf(u)}
                               data-testid={`reach-${u.name}`}
                             >
-                              {'all' in u.reach ? t('team.reachAll') : 'none' in u.reach ? t('team.reachNone') : t('team.reachCount', { count: u.reach.subAccountIds.length })}
+                              {reachNames(u.reach)}
                             </button>
                           ) : null}
+                          {u.reach && u.beyondReach && !('all' in u.reach) ? <p className="text-small text-text-muted">{t('team.reachBeyond')}</p> : null}
                         </TableCell>
                       ) : null}
                       <TableCell className="w-32 text-end">
                         {u.id === session?.userId || !can('users.remove') ? null : u.status === 'removed' ? (
-                          <Button size="sm" variant="ghost" onClick={() => void change({ tool: 'users.restore', input: { userId: u.id }, done: () => t('team.restored', { name: u.name }), refresh: ['users.list'] })}>
-                            {t('team.restore')}
-                          </Button>
-                        ) : (
-                          <Button size="sm" variant="ghost" onClick={() => void change({ tool: 'users.remove', input: { userId: u.id }, done: () => t('team.removedDone', { name: u.name }), refresh: ['users.list'] })}>
+                          <span className="flex justify-end gap-1">
+                            {left.has(u.id) && !u.widerRole && !(accountScope && u.beyondReach) ? (
+                              <Button size="sm" variant="ghost" onClick={() => setLeaving(u)} data-testid={`hand-over-${u.name}`}>
+                                {t('team.leaves.giveOpen')}
+                              </Button>
+                            ) : null}
+                            {fixed(u) || u.onlyAccountRestores ? null : (
+                              <Button size="sm" variant="ghost" onClick={() => void change({ tool: 'users.restore', input: { userId: u.id }, done: () => t('team.restored', { name: u.name }), refresh: ['users.list'] })}>
+                                {t('team.restore')}
+                              </Button>
+                            )}
+                          </span>
+                        ) : fixed(u) ? (
+                          accountScope ? null : <span className="text-small text-text-muted">{t('team.removeByAccount', { account: accountName })}</span>
+                        ) : u.widerRole ? null : (
+                          <Button size="sm" variant="ghost" onClick={() => setLeaving(u)} data-testid={`remove-${u.name}`}>
                             {t('team.remove')}
                           </Button>
                         )}
                       </TableCell>
-                    </TableRow>
-                  ))}
+                    </TableRow>,
+                  ])}
+                  {accountScope && invited.length > 0 ? groupRow(t('team.invitedBadge')) : null}
                   {invited.map((inv) => (
                     <TableRow key={inv.id} data-testid={`invited-${inv.email}`}>
                       <TableCell className="font-medium">
@@ -500,15 +629,32 @@ export function StaffSection() {
                       <TableCell className="text-text-secondary">{inv.email}</TableCell>
                       <TableCell />
                       <TableCell className="w-56 text-text-secondary">{roleName(inv.role)}</TableCell>
-                      {reachShown ? <TableCell /> : null}
-                      <TableCell className="w-32 text-end">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => void change({ tool: 'users.invitations.cancel', input: { id: inv.id }, done: () => t('team.invitationCancelled', { email: inv.email }), refresh: ['users.invitations.list'] })}
-                        >
-                          {t('team.cancelInvitation')}
-                        </Button>
+                      {reachShown ? (
+                        <TableCell>
+                          {inv.reach ? reachNames(inv.reach) : null}
+                          {inv.reach && inv.beyondReach && !('all' in inv.reach) ? <p className="text-small text-text-muted">{t('team.invitedBeyond')}</p> : null}
+                        </TableCell>
+                      ) : null}
+                      <TableCell className="text-end md:whitespace-normal">
+                        {can('users.invite') && !inv.beyondReach ? (
+                          <span className="whitespace-nowrap">
+                            <Button size="sm" variant="ghost" onClick={() => copyLink(inv.id)} data-testid={`copy-link-${inv.email}`}>
+                              {t('team.copyLink')}
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => void resend(inv)} data-testid={`resend-${inv.email}`}>
+                              {t('team.resendInvitation')}
+                            </Button>
+                          </span>
+                        ) : null}
+                        {inv.beyondReach ? null : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void change({ tool: 'users.invitations.cancel', input: { id: inv.id }, done: () => t('team.invitationCancelled', { email: inv.email }), refresh: ['users.invitations.list'] })}
+                          >
+                            {t('team.cancelInvitation')}
+                          </Button>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -517,11 +663,32 @@ export function StaffSection() {
             )
           }
         </Loaded>
+        {users.pager}
       </SettingsList>
       <InviteDialog open={inviting} onClose={() => setInviting(false)} roles={roleList} />
       <PhoneDialog user={phoneOf} onClose={() => setPhoneOf(null)} />
       <NameDialog user={nameOf} onClose={() => setNameOf(null)} />
-      <ReachDialog user={reachOf} onClose={() => setReachOf(null)} />
+      <ReachDialog user={reachOf} roles={roleList} onClose={() => setReachOf(null)} />
+      <ScopeDialog
+        open={demoting !== null}
+        title={t('team.leaveOwner', { name: demoting?.user.name ?? '', role: demoting ? roleName(demoting.role) : '' })}
+        description={t('team.connectedSignIn', { name: demoting?.user.name ?? '', hosts: signInsOf(demoting?.user).host })}
+        label={t('settings.section.sso')}
+        options={[
+          { value: 'disconnect', label: t('team.disconnectSignIn'), description: disconnectWords(signInsOf(demoting?.user).domains) },
+          { value: 'keep', label: t('sso.keep'), description: t('team.keepSignInHint') },
+        ]}
+        confirmLabel={t('team.changeRole')}
+        cancelLabel={t('records.cancel')}
+        closeLabel={t('shell.close')}
+        onCancel={() => setDemoting(null)}
+        onConfirm={(value) => {
+          const asked = demoting;
+          setDemoting(null);
+          if (asked) setRole(asked.user, asked.role, value === 'keep' ? 'keep' : 'disconnect');
+        }}
+      />
+      <LeavingDialog user={leaving} onClose={() => setLeaving(null)} />
     </SettingsSection>
   );
 }
@@ -538,6 +705,7 @@ export function RolesSection() {
   };
   const roleList = roles.data?.roles ?? [];
   const modules = Object.keys(roleList.find((r) => r.builtIn === 'owner')?.rights ?? {});
+  const opens = useRoleOpens();
   return (
     <SettingsSection data-testid="settings-roles">
       <SectionHeader
@@ -571,7 +739,9 @@ export function RolesSection() {
                       {r.builtIn ? t(`team.role.${r.builtIn}`) : r.name}
                       {r.builtIn ? <Badge className="ms-2">{t('team.roles.builtIn')}</Badge> : null}
                     </TableCell>
-                    <TableCell className="text-text-muted">{t('team.roles.moduleCount', { count: Object.values(r.rights).filter((a) => a.length > 0).length })}</TableCell>
+                    <TableCell className="text-text-muted">
+                      <span className={r.builtIn ? 'whitespace-normal' : 'line-clamp-4 whitespace-normal sm:line-clamp-2'}>{opens(r)}</span>
+                    </TableCell>
                     <TableCell className="text-text-muted">{r.onlyAssigned ? t('team.roles.onlyAssignedShort') : t('team.roles.everything')}</TableCell>
                     <TableCell className="text-end">
                       <Menu>
@@ -603,39 +773,52 @@ export function RolesSection() {
   );
 }
 
-interface Key {
-  id: string;
-  name: string;
-  kind: 'master' | 'scoped';
-  subAccountIds: string[] | null;
-  rights: Record<string, string[]> | null;
-  lastFour: string;
-  expiresAt: string | null;
-  status: string;
+const KEY_PRESETS: Record<string, readonly string[]> = {
+  read: ['contacts.view', 'opportunities.view', 'conversations.view', 'calendars.view'],
+  crm: ['contacts.view', 'contacts.create', 'contacts.edit', 'opportunities.view', 'opportunities.create', 'opportunities.edit', 'tasks.view', 'tasks.create', 'tasks.edit'],
+  messaging: ['contacts.view', 'conversations.view', 'conversations.send'],
+};
+const KEY_TONE = { active: 'success', expired: 'neutral', revoked: 'neutral', stopped: 'warning' } as const;
+
+type Key = ToolOutput<'keys.list'>['keys'][number];
+
+function rightsOf(scopes: readonly string[]): Rights {
+  const rights: Record<string, string[]> = {};
+  for (const scope of scopes) {
+    const [module = '', action = ''] = scope.split('.');
+    (rights[module] ??= []).push(action);
+  }
+  return rights as Rights;
 }
 
-const KEY_PRESETS: Record<string, Rights> = {
-  read: { contacts: ['view'], opportunities: ['view'], conversations: ['view'], calendars: ['view'] },
-  crm: { contacts: ['view', 'create', 'edit'], opportunities: ['view', 'create', 'edit'], tasks: ['view', 'create', 'edit'] },
-  messaging: { contacts: ['view'], conversations: ['view', 'send'] },
-};
-
 export function KeysSection() {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const api = useApi();
   const toast = useToast();
   const { change } = useSettingsChange();
+  const words = useRightsWords();
   const keys = useToolQuery('keys.list', {});
+  const places = new Map(api.session.subAccounts.map((s) => [s.id, s.name]));
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [kind, setKind] = useState<'scoped' | 'master'>('scoped');
-  const [preset, setPreset] = useState('crm');
-  const [secret, setSecret] = useState<string | null>(null);
+  const [scopes, setScopes] = useState<readonly string[]>(KEY_PRESETS['crm'] ?? []);
+  const [endsOn, setEndsOn] = useState('');
+  const [secret, setSecret] = useState<{ value: string; oldUntil?: string } | null>(null);
+  const preset = Object.entries(KEY_PRESETS).find(([, own]) => own.length === scopes.length && own.every((s) => scopes.includes(s)))?.[0] ?? '';
   const rotate = async (key: Key) => {
     try {
       const { data } = await api.change('keys.rotate', { id: key.id });
-      setSecret(data.secret);
+      setSecret({ value: data.secret, oldUntil: data.oldSecretValidUntil });
       api.cache.invalidate('keys.list');
+    } catch (caught) {
+      toast({ message: errorOf(caught).message, tone: 'danger' });
+    }
+  };
+  const docs = async () => {
+    try {
+      const { openapi } = await api.call('api.docs.get', {});
+      saveBlob(new Blob([JSON.stringify(openapi, null, 2)], { type: 'application/json' }), 'openapi.json');
     } catch (caught) {
       toast({ message: errorOf(caught).message, tone: 'danger' });
     }
@@ -662,17 +845,29 @@ export function KeysSection() {
             <span className="flex flex-col gap-2">
               {t('keys.secretOnce')}
               <Mono className="break-all" data-testid="key-secret">
-                {secret}
+                {secret.value}
               </Mono>
+              {secret.oldUntil ? <span data-testid="key-old-secret">{t('keys.oldSecret', { until: format.dateTime(new Date(secret.oldUntil)) })}</span> : null}
             </span>
           }
           action={
-            <Button size="sm" onClick={() => void navigator.clipboard.writeText(secret)}>
+            <Button size="sm" onClick={() => void navigator.clipboard.writeText(secret.value)}>
               {t('snapshots.copy')}
             </Button>
           }
         />
       ) : null}
+      <SettingsField
+        label={t('keys.address')}
+        aside={
+          <Button size="sm" variant="ghost" onClick={() => void docs()} data-testid="api-docs">
+            <Icon icon={Download} size="sm" />
+            {t('keys.docs')}
+          </Button>
+        }
+      >
+        <CopyValue wrap value={`${window.location.origin}/api`} copyLabel={t('snapshots.copy')} copiedLabel={t('snapshots.sharedLink.copied')} data-testid="api-address" />
+      </SettingsField>
       <SettingsList>
         <Loaded query={keys}>
           {(data) =>
@@ -683,8 +878,10 @@ export function KeysSection() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('keys.name')}</TableHead>
-                    <TableHead>{t('keys.kind')}</TableHead>
-                    <TableHead>{t('keys.secret')}</TableHead>
+                    <TableHead>{t('keys.rights')}</TableHead>
+                    <TableHead>{t('keys.where')}</TableHead>
+                    <TableHead>{t('keys.madeBy')}</TableHead>
+                    <TableHead>{t('keys.ends')}</TableHead>
                     <TableHead>{t('keys.status')}</TableHead>
                     <TableHead className="text-end">
                       <span className="sr-only">{t('agency.clients.actions')}</span>
@@ -693,15 +890,28 @@ export function KeysSection() {
                 </TableHeader>
                 <TableBody>
                   {data.keys.map((k) => (
-                    <TableRow key={k.id}>
-                      <TableCell className="font-medium">{k.name}</TableCell>
-                      <TableCell>{k.kind === 'master' ? t('keys.master') : t('keys.scoped')}</TableCell>
-                      <TableCell>
-                        <Mono>…{k.lastFour}</Mono>
+                    <TableRow key={k.id} data-key={k.name}>
+                      <TableCell className="font-medium">
+                        {k.name} <Mono className="text-text-muted">…{k.lastFour}</Mono>
                       </TableCell>
+                      <TableCell className="min-w-56 py-2 whitespace-normal">
+                        {k.kind === 'master' || k.rights === null ? (
+                          t('keys.master')
+                        ) : (
+                          <ul>
+                            {Object.entries(k.rights).map(([module, actions]) => (
+                              <li key={module}>{`${words.module(module)}: ${actions.map(words.action).join(', ')}`}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </TableCell>
+                      <TableCell>{k.subAccountIds === null ? t('assistants.wholeAccount') : k.subAccountIds.map((id) => places.get(id) ?? t('assistants.otherSubAccount')).join(', ')}</TableCell>
                       <TableCell>
-                        <Badge tone={k.status === 'active' ? 'success' : 'neutral'}>{k.status}</Badge>
-                        {k.expiresAt ? <span className="ms-2 text-small text-text-muted">{format.date(new Date(k.expiresAt))}</span> : null}
+                        <PersonName userId={k.createdBy} />
+                      </TableCell>
+                      <TableCell>{k.expiresAt ? format.date(new Date(k.expiresAt)) : t('assistants.never')}</TableCell>
+                      <TableCell>
+                        <Badge tone={KEY_TONE[k.status]}>{t(`keys.status.${k.status}`)}</Badge>
                       </TableCell>
                       <TableCell className="text-end">
                         {k.status === 'active' ? (
@@ -729,13 +939,15 @@ export function KeysSection() {
         testId="key-create"
         title={t('keys.create')}
         submit={t('keys.createSubmit')}
-        disabled={!name.trim()}
+        disabled={!name.trim() || (kind === 'scoped' && scopes.length === 0)}
         fields={['name', 'rights', 'expiresAt']}
         onSubmit={async () => {
           try {
-            const { data } = await api.change('keys.create', { name: name.trim(), kind, ...(kind === 'scoped' ? { rights: KEY_PRESETS[preset] } : {}) });
-            setSecret(data.secret);
+            const expiresAt = dayEnd(endsOn, prefs.timeZone);
+            const { data } = await api.change('keys.create', { name: name.trim(), kind, ...(kind === 'scoped' ? { rights: rightsOf(scopes) } : {}), ...(expiresAt ? { expiresAt } : {}) });
+            setSecret({ value: data.secret });
             setName('');
+            setEndsOn('');
             api.cache.invalidate('keys.list');
             return null;
           } catch (caught) {
@@ -760,21 +972,28 @@ export function KeysSection() {
               </Select>
             </FieldRow>
             {kind === 'scoped' ? (
-              <FieldRow label={t('keys.rights')} htmlFor="key-rights" error={error?.fieldMessage('rights') ?? null}>
-                <Select value={preset} onValueChange={setPreset}>
-                  <SelectTrigger id="key-rights">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.keys(KEY_PRESETS).map((p) => (
-                      <SelectItem key={p} value={p}>
-                        {t(`keys.preset.${p}` as Parameters<typeof t>[0])}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FieldRow>
+              <>
+                <FieldRow label={t('keys.preset')} htmlFor="key-rights">
+                  <Select value={preset} onValueChange={(p) => setScopes(KEY_PRESETS[p] ?? [])}>
+                    <SelectTrigger id="key-rights">
+                      <SelectValue placeholder={t('keys.preset.own')} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.keys(KEY_PRESETS).map((p) => (
+                        <SelectItem key={p} value={p}>
+                          {t(`keys.preset.${p}` as Parameters<typeof t>[0])}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FieldRow>
+                <ScopePicker label={t('keys.rights')} value={scopes} onChange={setScopes} error={error?.fieldMessage('rights') ?? null} testId="key-scopes" />
+              </>
             ) : null}
+            <FieldRow label={t('keys.endsOn')} htmlFor="key-ends" error={error?.fieldMessage('expiresAt') ?? null}>
+              <Input id="key-ends" type="date" className="w-44" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
+              <ZoneNote zone={prefs.timeZone} at={dayEnd(endsOn, prefs.timeZone)} className="block pt-1" />
+            </FieldRow>
           </>
         )}
       </FormDialog>
@@ -782,16 +1001,7 @@ export function KeysSection() {
   );
 }
 
-interface LogEntry {
-  id: string;
-  at: string;
-  action: string;
-  actionClass: 'reversible' | 'compensatable' | 'irreversible';
-  principal: { kind: string; id: string };
-  undoOf: string | null;
-  lines: { recordKind: string; recordId: string }[];
-  module?: string;
-}
+type LogEntry = ToolOutput<'activity-log.list'>['entries'][number];
 
 const LOG_EXPORT_TOOLS = ['activity-log.export'] as const;
 
@@ -853,35 +1063,142 @@ const PRINCIPAL_WORDS: Readonly<Record<PrincipalKind, MessageKey>> = {
 };
 const principalWords = (kind: string): MessageKey => (isPrincipalKind(kind) ? PRINCIPAL_WORDS[kind] : 'activity.principal.system');
 
+const OTHER_MODULES: readonly (readonly [module: string, label: MessageKey, accountOnly?: true])[] = [
+  ['clients', 'agency.nav.clients', true],
+  ['client-plans', 'agency.nav.plans', true],
+  ['brands', 'settings.section.brands', true],
+  ['users', 'settings.section.staff'],
+  ['settings', 'module.settings'],
+];
+
+const PAGES: Readonly<Record<string, string>> = {
+  'object-record': 'objects',
+  conversation: 'conversations',
+  booking: 'calendars/appointments',
+  calendar: 'calendars/settings',
+  workflow: 'automation/workflows',
+};
+
+type LogLine = LogEntry['lines'][number];
+
+function pageOfLine(line: LogLine, subAccountId: string | null, accountScope: boolean): string | null {
+  if (line.recordKind === 'client') return accountScope ? clientTabHref(line.recordId, 'details') : null;
+  if (subAccountId === null) return null;
+  const route = routeOfKind(line.recordKind);
+  if (route) return route.replace('$subAccountId', subAccountId).replace('$recordId', line.recordId);
+  const page = PAGES[line.recordKind];
+  return page ? `/s/${subAccountId}/${page}/${line.recordId}` : null;
+}
+
+function nameOfLine(line: LogLine, userName: (id: string) => string | undefined): string | undefined {
+  if (line.recordName) return line.recordName;
+  for (const side of [line.after, line.before]) {
+    const held: Record<string, unknown> = typeof side === 'object' && side !== null ? { ...side } : {};
+    const name = [...['name', 'title', 'subject', 'fileName', 'number', 'email'].map((key) => held[key]), typeof held['userId'] === 'string' ? userName(held['userId']) : undefined].find((value) => typeof value === 'string' && value !== '');
+    if (typeof name === 'string') return name;
+  }
+  return undefined;
+}
+
+function ChangedRecords({ entry, subAccountId, userName }: { entry: LogEntry; subAccountId: string | null; userName: (id: string) => string | undefined }) {
+  const { t } = useApp();
+  const { accountScope } = useApi();
+  const lines = [...new Map(entry.lines.map((line) => [line.recordId, line])).values()];
+  const kindWords = (kind: string) => {
+    if (Object.hasOwn(recordRoutes, kind)) return t(`shell.kind.${kind}` as MessageKey);
+    if (kind === 'object-record' || kind.startsWith('custom:')) return t('shell.kind.record');
+    if (kind === 'booking') return t('calendars.booking.details');
+    if (kind === 'client') return t('activity.subAccount');
+    if (kind.startsWith('platform.user-')) return t('shell.kind.user');
+    const words = kind.replace(/^platform\./, '').replace(/[-.:]/g, ' ').replace(/^ai\b/, 'AI');
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  };
+  return (
+    <span className="flex min-w-0 flex-wrap gap-x-3">
+      {lines.slice(0, 2).map((line) => {
+        const href = pageOfLine(line, subAccountId, accountScope);
+        const name = nameOfLine(line, userName);
+        const shown = name ?? kindWords(line.recordKind);
+        return (
+          <span key={line.recordId} className="flex min-w-0 max-w-full gap-1.5">
+            {name === undefined ? null : <span className="shrink-0 text-text-muted">{kindWords(line.recordKind)}</span>}
+            {href === null ? (
+              <span className="truncate">{shown}</span>
+            ) : (
+              <AppLink href={href} className="truncate rounded-sm text-text-accent hover:underline">
+                {shown}
+              </AppLink>
+            )}
+          </span>
+        );
+      })}
+      {lines.length > 2 ? <span className="text-text-muted">{t('activity.more', { count: lines.length - 2 })}</span> : null}
+    </span>
+  );
+}
+
+function Opened({ entry, userName }: { entry: LogEntry; userName: (id: string) => string | undefined }) {
+  const { t } = useApp();
+  const records = [...new Set(entry.lines.map((line) => line.recordId))].flatMap((id) => {
+    const changed = entry.lines.flatMap((line) => (line.recordId === id ? [{ line, changes: changesIn(line) }] : [])).filter((c) => c.changes.length > 0);
+    return changed.length > 0 ? [changed] : [];
+  });
+  return (
+    <div className="flex flex-col gap-3 py-2" data-testid="activity-opened">
+      {records.slice(0, 20).map((changed) => (
+        <div key={changed[0]?.line.recordId} className="flex flex-col gap-1.5">
+          {records.length > 1 && changed[0] ? <span className="text-body-medium">{nameOfLine(changed[0].line, userName)}</span> : null}
+          {changed.map(({ line, changes }, i) => (
+            <ChangedValues key={i} line={line} changes={changes} />
+          ))}
+        </div>
+      ))}
+      {records.length > 20 ? <span className="text-text-muted">{t('activity.more', { count: records.length - 20 })}</span> : null}
+    </div>
+  );
+}
+
 export function ActivitySection() {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const api = useApi();
-  const toast = useToast();
   const [module, setModule] = useState('');
+  const [person, setPerson] = useState<string | null>(null);
+  const [days, setDays] = useState<DayRange>({ from: '', to: '' });
+  const [opened, setOpened] = useState<string | null>(null);
+  const { session } = useSession();
   const record = useRouterState({ select: (s) => new URLSearchParams(s.location.searchStr).get('record') });
   const navigate = useNavigate();
-  const moduleFilter = module.trim();
-  const pages = useCursorPages(JSON.stringify([api.session.host, api.session.userId, api.subAccountId, record, moduleFilter]));
+  const filters = {
+    ...(module ? { module } : {}),
+    ...(person ? { principal: { kind: 'user' as const, id: person } } : {}),
+    ...dayRange(days, prefs.timeZone),
+  };
+  const modules = [
+    ...brandMenuKeys.map(({ key }) => ({ value: key, label: t(featureLabel(key)) })),
+    ...OTHER_MODULES.flatMap(([value, label, accountOnly]) => (accountOnly && !api.accountScope ? [] : [{ value, label: t(label) }])),
+  ].sort((a, b) => a.label.localeCompare(b.label));
+  const pages = useCursorPages(JSON.stringify([api.session.host, api.session.userId, api.subAccountId, record, filters]));
   const log = useToolQuery('activity-log.list', {
     limit: 50,
     ...(pages.cursor ? { cursor: pages.cursor } : {}),
     ...(record ? { recordId: record } : {}),
-    ...(moduleFilter ? { module: moduleFilter } : {}),
+    ...filters,
     ...(api.accountScope ? { wholeAccount: true } : {}),
   });
-  const people = useToolQuery('users.list', { limit: 200 });
-  const who = (p: { kind: string; id: string }) => (p.kind === 'user' ? (people.data?.users.find((u) => u.id === p.id)?.name ?? t('activity.someone')) : t(principalWords(p.kind)));
-  const undo = async (entry: LogEntry) => {
-    try {
-      const result = await undoEntry(api, entry.id);
-      api.cache.invalidate('activity-log.list');
-      toast({ message: result.conflicts.length ? t('records.undoConflict', { reason: result.conflicts.map((c) => c.reason).join(' ') }) : t('records.undone') });
-    } catch (caught) {
-      toast({ message: errorOf(caught).message, tone: 'danger' });
-    }
+  const { byId } = usePeople();
+  const who = (p: { kind: string; id: string }) => (p.kind === 'user' ? (byId(p.id)?.name ?? t('activity.someone')) : t(principalWords(p.kind)));
+  const placeOf = (entry: LogEntry) => api.session.subAccounts.find((sub) => sub.id === entry.subAccountId);
+  const boot = useBoot();
+  const undo = useUndo();
+  const { ask, dialog } = useConfirm();
+  const undoOf = async (entry: LogEntry) => {
+    const optOuts = entry.action === 'contacts.import.start' ? entry.lines.filter((line) => line.recordKind === 'consent-entry').length : 0;
+    const question = { title: t('activity.undoImport'), description: t('activity.undoImport.optOuts', { count: optOuts }), confirm: t('records.undo'), cancel: t('activity.undoImport.keep') };
+    if (optOuts === 0 || (await ask(question))) await undo([entry.id], ['activity-log.list'], entry.action);
   };
   return (
     <SettingsSection data-testid="settings-activity">
+      {dialog}
       <SectionHeader title={t('settings.section.activity')} actions={<ActivityExport />} />
       {record ? (
         <p className="flex items-center gap-2 text-body text-text-secondary" data-testid="activity-one-record">
@@ -891,19 +1208,40 @@ export function ActivitySection() {
           </Button>
         </p>
       ) : null}
-      <SettingsList toolbar={<SettingsSearch label={t('activity.module')} value={module} onChange={setModule} />}>
+      <SettingsList
+        toolbar={
+          <>
+            <DateRange value={days} onChange={setDays} testId="activity-dates" />
+            <PersonPicker value={person} onChange={setPerson} label={t('activity.person')} placeholder={t('activity.anyone')} clearable className="w-full sm:w-52" />
+            <Select value={module || 'all'} onValueChange={(value) => setModule(value === 'all' ? '' : value)}>
+              <SelectTrigger aria-label={t('activity.module')} className="w-full sm:w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('activity.allModules')}</SelectItem>
+                {modules.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        }
+      >
         <Loaded query={log}>
           {(data) => (
             <>
               {data.entries.length === 0 ? (
-                <EmptyState icon={History} title={t('activity.empty')} />
+                <EmptyState icon={History} title={t(Object.keys(filters).length > 0 ? 'activity.noMatch' : 'activity.empty')} />
               ) : (
-                <Table data-testid="activity-table">
-                  <TableHeader>
+                <Table data-testid="activity-table" className="max-md:block max-md:[&_tbody]:block">
+                  <TableHeader className="max-md:sr-only">
                     <TableRow>
                       <TableHead>{t('activity.when')}</TableHead>
                       <TableHead>{t('activity.who')}</TableHead>
                       <TableHead>{t('activity.what')}</TableHead>
+                      {api.accountScope ? <TableHead>{t('activity.subAccount')}</TableHead> : null}
                       <TableHead>{t('activity.records')}</TableHead>
                       <TableHead className="text-end">
                         <span className="sr-only">{t('records.undo')}</span>
@@ -912,28 +1250,57 @@ export function ActivitySection() {
                   </TableHeader>
                   <TableBody>
                     {data.entries.map((e) => (
-                      <TableRow key={e.id}>
-                        <TableCell className="whitespace-nowrap text-text-muted">{format.dateTime(new Date(e.at))}</TableCell>
-                        <TableCell>
+                      <Fragment key={e.id}>
+                      <TableRow className="max-md:flex max-md:h-auto max-md:flex-wrap max-md:items-center max-md:gap-x-3 max-md:gap-y-1 max-md:border-b max-md:border-border max-md:py-3 max-md:[&>td]:h-auto max-md:[&>td]:border-0 max-md:[&>td]:p-0">
+                        <TableCell className="whitespace-nowrap text-text-muted max-md:order-5">{format.dateTime(new Date(e.at))}</TableCell>
+                        <TableCell className="max-md:order-4">
                           <span className="flex min-w-0 items-center gap-2">
                             {e.principal.kind === 'user' ? <Avatar name={who(e.principal)} size={22} aria-hidden /> : null}
-                            <span className="truncate">{who(e.principal)}</span>
+                            <span className="truncate">
+                              {e.onBehalfOf && e.principal.kind !== 'user' ? t('activity.for', { who: who(e.principal), person: who({ kind: 'user', id: e.onBehalfOf }) }) : who(e.principal)}
+                            </span>
                           </span>
                         </TableCell>
-                        <TableCell>
-                          <span>{actionWords(e.action)}</span>
+                        <TableCell className="max-md:order-1 max-md:min-w-0 max-md:flex-1">
+                          {e.lines.some((line) => changesIn(line).length > 0) ? (
+                            <button
+                              type="button"
+                              aria-expanded={opened === e.id}
+                              onClick={() => setOpened(opened === e.id ? null : e.id)}
+                              className="inline-flex md:-ms-1.5 min-h-control-sm max-w-full items-center gap-1 rounded-sm pe-1 text-start hover:underline"
+                              data-testid="activity-open"
+                            >
+                              <Icon icon={ChevronRight} size="sm" className={cn('shrink-0 text-text-muted transition-transform rtl:-scale-x-100', opened === e.id && 'rotate-90 rtl:rotate-90')} />
+                              <span className="truncate">{actionWords(e.action, t)}</span>
+                            </button>
+                          ) : (
+                            <span>{actionWords(e.action, t)}</span>
+                          )}
                           {e.undoOf ? <Badge className="ms-2">{t('activity.undo')}</Badge> : null}
                         </TableCell>
-                        <TableCell className="text-text-muted">{format.number(e.lines.length)}</TableCell>
-                        <TableCell className="text-end">
-                          {e.actionClass === 'reversible' && !e.undoOf ? (
-                            <Button size="sm" variant="ghost" onClick={() => void undo(e)} aria-label={t('activity.undoEntry', { action: actionWords(e.action) })}>
+                        {api.accountScope ? <TableCell className="max-md:order-6">{placeOf(e)?.name}</TableCell> : null}
+                        <TableCell className="max-md:order-3 max-md:w-full max-md:max-w-none">
+                          <ChangedRecords entry={e} subAccountId={api.accountScope ? (placeOf(e)?.id ?? null) : api.subAccountId} userName={(id) => byId(id)?.name} />
+                        </TableCell>
+                        <TableCell className="text-end max-md:order-2">
+                          {e.actionClass === 'reversible' && !e.undoOf && boot.data && mayUndo(api.cache, api.accountScope ? undefined : e.action) ? (
+                            <Button size="sm" variant="ghost" onClick={() => void undoOf(e)} aria-label={t('activity.undoEntry', { action: actionWords(e.action, t) })}>
                               <Icon icon={Undo2} size="sm" />
                               {t('records.undo')}
                             </Button>
                           ) : null}
                         </TableCell>
                       </TableRow>
+                      {opened === e.id && session ? (
+                        <TableRow className="hover:bg-surface max-md:block max-md:h-auto">
+                          <TableCell colSpan={api.accountScope ? 6 : 5} className="h-auto max-w-none whitespace-normal max-md:block">
+                            <ApiProvider session={session} subAccountId={e.subAccountId ?? (api.accountScope ? null : api.subAccountId)}>
+                              <Opened entry={e} userName={(id) => byId(id)?.name} />
+                            </ApiProvider>
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                      </Fragment>
                     ))}
                   </TableBody>
                 </Table>

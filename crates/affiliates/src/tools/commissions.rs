@@ -13,9 +13,9 @@ use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::deps::first_names;
-use crate::earn::{Sale, earn, latest_referral, take_earners};
+use crate::earn::{BACK, Sale, earn, latest_referral, take_earners};
 use crate::schemas::{commission_out, commission_status, id, money};
-use crate::store::{COMMISSION_KIND, MODULE, Take, int, load_program, number_value, str_of, take_referenced, with_place};
+use crate::store::{AffiliateRow, COMMISSION_KIND, MODULE, Take, int, load_program, number_value, str_of, take_referenced, with_place};
 use crate::tools::affiliates::live_affiliate;
 
 #[derive(Clone, Debug)]
@@ -131,7 +131,7 @@ pub fn commission_event(ctx: &Ctx, after: &CommissionRow, made: bool) {
             "programId": after.program_id,
             "affiliateContactId": after.affiliate_contact_id,
             "level": after.level,
-            "saleKind": if after.sale_key.starts_with("contact:") { "sign-up" } else { "sale" },
+            "saleKind": if after.sale_key.starts_with("contact:") { "sign-up" } else if after.sale_key.contains(BACK) { "refund-failed" } else { "sale" },
             "customerContactId": after.customer_contact_id,
             "paymentId": after.payment_id,
             "currency": after.currency,
@@ -156,7 +156,7 @@ pub const COMMISSION_REVERSED: &str = "affiliates.commission.reversed";
 pub fn commission_reversed(ctx: &Ctx, after: &CommissionRow, before: &CommissionRow, at: &str) {
     let commission = after.commission_micros;
     let delta = after.reversed_micros - before.reversed_micros;
-    if delta <= 0 {
+    if delta == 0 {
         return;
     }
     let sale = after.sale_micros;
@@ -242,6 +242,13 @@ pub async fn list_commissions(db: &Db, place: &Place, filter: CommissionFilter<'
 
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
+pub fn in_program(affiliate: &AffiliateRow, input: &Value) -> Result<(), Error> {
+    if input.get("programId").and_then(Value::as_str).is_some_and(|program| program != affiliate.program_id) {
+        return Err(invalid("affiliateId", "This affiliate is in another program.").into());
+    }
+    Ok(())
+}
+
 async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -265,14 +272,17 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let Some(contact_id) = &contact_id else {
                 return Err(invalid("affiliateId", "Name the affiliate (affiliateId), or the customer (contactId) whose referrer earns.").into());
             };
-            match latest_referral(db, &place, contact_id, at).await? {
+            let program_id = input.get("programId").and_then(Value::as_str);
+            match latest_referral(db, &place, contact_id, at, program_id).await? {
                 Some(referral) => referral.affiliate_id,
+                None if program_id.is_some() => return Err(invalid("contactId", "No affiliate of this program referred this Contact within its referral window.").into()),
                 None => return Err(invalid("contactId", "No affiliate referred this Contact within their program's referral window.").into()),
             }
         }
     };
     take_earners(db, &place, &affiliate_id).await?;
     let affiliate = live_affiliate(&ctx, &affiliate_id, false).await?;
+    in_program(&affiliate, &input)?;
     if affiliate.status == "paused" {
         return Err(invalid("affiliateId", "This affiliate is paused: a sale earns them nothing until they are active again.").into());
     }
@@ -337,8 +347,8 @@ pub fn tools() -> Vec<Tool> {
     let add = record_tool(Tool {
         name: "affiliates.sales.add",
         title: "Add a sale for an affiliate",
-        description: "Adds a sale by hand, so the affiliate's commission is worked out under their program, with the recruiters above them earning their levels. Name the affiliate (affiliateId), or only the customer (contactId) to credit whoever referred them last. A paused or removed affiliate, a customer no one referred, an affiliate's own purchase, or a sale past the program's months earns nothing and is refused saying why. Answers the commission the affiliate earned.",
-        input: z::object([("affiliateId", id().optional()), ("amount", money()), ("contactId", id().optional()), ("description", z::string().trim().max(500).optional())]),
+        description: "Adds a sale by hand, so the affiliate's commission is worked out under their program, with the recruiters above them earning their levels. Name the affiliate (affiliateId), or only the customer (contactId) to credit whoever referred them last, in one program (programId) or any. A paused or removed affiliate, a customer no one referred, an affiliate's own purchase, or a sale past the program's months earns nothing and is refused saying why. Answers the commission the affiliate earned.",
+        input: z::object([("affiliateId", id().optional()), ("programId", id().optional()), ("amount", money()), ("contactId", id().optional()), ("description", z::string().trim().max(500).optional())]),
         output: commission_out(),
         tables: vec!["affiliate_commissions", "affiliate_referrals"],
         action_class: ActionClass::Irreversible,

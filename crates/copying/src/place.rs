@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::BTreeMap;
+
 use madops_base::json::JsonObject;
 use madops_base::seams::copying::{Made, Placement, SetupCaller, SetupError, SetupKind, id_key};
 use madops_base::z::value_string;
@@ -9,53 +11,19 @@ use serde_json::{Value, json};
 
 use crate::{
     Kind::{self, *},
-    agent, catalogue, review_id, settings,
-    shape::{Fields, error, made, non_null, object, select},
+    agent, along, calendar, catalogue,
+    fit::{Fitted, fitted},
+    list::FIELD_RECORDS,
+    review_id, settings,
+    shape::{Fields, error, goes_live, made, non_null, object, select},
     sites, stages, templates, workflow,
 };
 
-const CALENDAR_OPTIONS: &[&str] = &[
-    "timeZone",
-    "durationMinutes",
-    "durations",
-    "slotIntervalMinutes",
-    "seats",
-    "resources",
-    "hours",
-    "bufferBeforeMinutes",
-    "bufferAfterMinutes",
-    "noticeMinutes",
-    "windowDays",
-    "payment",
-    "rental",
-    "locations",
-    "selfServiceUntilHours",
-    "fixedTimeZone",
-    "form",
-];
-
-const WIDGET_FIELDS: &[&str] = &["type", "title", "metric", "period", "compare", "breakdowns", "filter", "riseIsGood", "columns", "text", "embed", "layout"];
-
-fn calendar_input(id: Option<&str>, name: &str, d: &JsonObject, at: &Placement) -> (JsonObject, bool) {
-    let user = at.bound.get("user-to-book");
-    let enabled = Calendar.bindings_of(d).is_empty() || user.is_some();
-    let mut input = JsonObject::new();
-    if id.is_none() {
-        input.insert("timeZone".into(), json!("UTC"));
-    }
-    input.extend(select(d, CALENDAR_OPTIONS));
-    if let Some(id) = id {
-        input.insert("id".into(), json!(id));
-    }
-    input.insert("name".into(), json!(name));
-    if let Some(user) = user {
-        input.insert("assignment".into(), json!({"mode": "one", "userIds": [user]}));
-    }
-    input.insert("active".into(), json!(enabled));
-    (input, enabled)
-}
+const WIDGET_FIELDS: &[&str] = &["type", "title", "metric", "period", "compare", "breakdowns", "filter", "riseIsGood", "dateBy", "columns", "text", "embed", "layout"];
 
 fn field_input(id: Option<&str>, name: &str, d: &JsonObject) -> JsonObject {
+    let called = FIELD_RECORDS.iter().find(|(record, _)| d.text("kind") == Some(record)).map_or("", |(_, called)| called);
+    let name = name.strip_suffix(called).unwrap_or(name);
     let mut input =
         if let Some(id) = id { object(json!({"id": id, "name": name})) } else { object(json!({"kind": d.text("kind").unwrap_or("contact"), "name": name})) };
     input.extend(select(d, &["type", "required"]));
@@ -79,6 +47,25 @@ fn strings(input: &mut JsonObject, d: &JsonObject, keys: &[&str], nullable: bool
 }
 
 pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement) -> Result<Made, SetupError> {
+    let drafts = matches!(kind, Site | Form);
+    let was_on = match id {
+        Some(id) if drafts => kind.is_on(c, id).await? == Some(true),
+        _ => false,
+    };
+    let Fitted { d, at, along, needs } = fitted(kind, c, d, at).await?;
+    let mut out = placed(kind, c, id, name, &d, &at, &along).await?;
+    if was_on {
+        goes_live(kind, c, &mut out).await?;
+    } else if drafts && at.live.is_none() {
+        out.enabled = false;
+    }
+    if !needs.is_empty() {
+        out.warnings.get_or_insert_default().extend(needs);
+    }
+    Ok(out)
+}
+
+async fn placed(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject, at: &Placement, more: &JsonObject) -> Result<Made, SetupError> {
     let action = if id.is_some() { "update" } else { "create" };
     let key = match id {
         None => format!("create:{name}"),
@@ -87,7 +74,8 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
     };
     let mut tool = kind.tool(action);
     let mut input = JsonObject::new();
-    let mut enabled = true;
+    let mut parts = BTreeMap::new();
+    let mut said = vec![];
     if let Some(id) = id {
         input.insert("id".into(), json!(id));
     }
@@ -101,12 +89,17 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
     input.insert(title.into(), json!(name));
 
     match kind {
-        CustomField => input = field_input(id, name, d),
+        CustomField => {
+            input = field_input(id, name, d);
+            if id.is_none() {
+                along::field(c, &mut input, more, &mut said).await?;
+            }
+        }
         Tag => strings(&mut input, d, &["color", "category"], id.is_some()),
         Setting => return settings::write(c, d).await,
         Pipeline => return stages::place(c, id, name, d, at).await,
         Workflow => return workflow::place(c, id, name, d, at).await,
-        Calendar => (input, enabled) = calendar_input(id, name, d, at),
+        Calendar => return calendar::place(c, id, name, d, at, more).await,
         Role => {
             input.extend(select(d, &["rights", "onlyAssigned", "hiddenFields"]));
             if let Some(Value::Array(hidden)) = input.get_mut("hiddenFields") {
@@ -122,18 +115,29 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
                 input.insert("scope".into(), json!("sub-account"));
             }
         }
-        LiveAgent => return agent::place(c, id, name, d, at).await,
+        LiveAgent => {
+            let made = agent::place(c, id, name, d, at, more).await?;
+            if id.is_none() {
+                along::cap(c, &made.id, more).await?;
+            }
+            return Ok(made);
+        }
         ProjectTemplate => {
             input.insert("definition".into(), json!({"roles": d.items("roles"), "tasks": d.items("tasks")}));
         }
         Dashboard => {
-            let widgets: Vec<_> = d.items("widgets").iter().filter_map(Value::as_object).map(|w| non_null(w, WIDGET_FIELDS)).collect();
+            let widgets;
+            (widgets, parts) = along::widgets(c, d, at, more, &mut said).await?;
+            let widgets: Vec<_> = widgets.iter().filter_map(Value::as_object).map(|w| non_null(w, WIDGET_FIELDS)).collect();
             input.insert("widgets".into(), json!(widgets));
+            if let Some(id) = id {
+                along::hosts(c, id, false, d, more, &mut said).await?;
+            }
         }
         CampaignTemplate => {
             input.insert("definition".into(), Value::Object(d.clone()));
         }
-        Site => return sites::site(c, id, name, d, &key).await,
+        Site => return sites::site(c, id, name, d, at, &key).await,
         Form => {
             if id.is_none() {
                 tool = match d.text("formKind") {
@@ -144,11 +148,18 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
                 .into();
             }
             input.extend(sites::form_input(d));
+            if id.is_none() {
+                along::theme(c, &mut input, more).await?;
+            }
         }
-        Course | Product | Offer => return catalogue::copy(kind, c, id, name, d, at, &key).await,
+        Course | Product | Offer => return catalogue::copy(kind, c, id, name, d, at, more, &key).await,
         EmailTemplate => {
             input.insert("subject".into(), json!(d.text("subject").unwrap_or_default()));
-            input.insert("document".into(), json!(d.items("document")));
+            let mut document = d.items("document").to_vec();
+            if let [only] = &mut document[..] && only["type"] == "html" && let Some(props) = only.get_mut("props").and_then(Value::as_object_mut) {
+                props.entry("code").or_insert(json!(false));
+            }
+            input.insert("document".into(), json!(document));
             let styles = d.field("usesBrandStyles");
             if id.is_none() || styles.is_boolean() {
                 input.insert("usesBrandStyles".into(), json!(styles != false));
@@ -189,7 +200,12 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
                 input.insert("status".into(), json!(if published { "published" } else { "draft" }));
             }
         }
-        ReviewWidget => input.extend(non_null(d, templates::WIDGET_PARTS)),
+        ReviewWidget => {
+            input.extend(non_null(d, templates::WIDGET_PARTS));
+            if id.is_none() {
+                along::usual(c, &mut input, at, more).await?;
+            }
+        }
         CalendarGroup => {
             let calendars: Vec<_> = d.strings("calendarIds").filter_map(|id| at.ids.get(&id_key("calendar", id))).collect();
             input.insert("calendarIds".into(), json!(calendars));
@@ -211,7 +227,7 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
             };
             input = object(templates::custom_input(id, name, d, &now));
         }
-        ChatWidget => return sites::chat(c, id, name, d, at, &key).await,
+        ChatWidget => return sites::chat(c, id, name, d, at, more, &key).await,
         ReviewSettings => {
             c.call_value("reputation.settings.copy", json!({"definition": d}), Some("copy")).await?;
             return Ok(made(&review_id(&c.sub_account_id)));
@@ -223,11 +239,16 @@ pub async fn place(kind: Kind, c: &SetupCaller, id: Option<&str>, name: &str, d:
         (CustomObject, None) => got["object"].text("id").ok_or_else(|| error(format!("The custom object \"{name}\" was not made.")))?,
         _ => got.text("id").unwrap_or_default(),
     };
+    if kind == CustomObject {
+        along::link(c, saved, at, more).await?;
+    }
     if id.is_none() && kind == Dashboard {
         c.call_value("dashboards.share", json!({"id": saved, "wholeSubAccount": "view"}), Some(&format!("share:{saved}"))).await?;
+        along::look(c, saved, more).await?;
+        along::hosts(c, saved, true, d, more, &mut said).await?;
     }
     if id.is_none() && kind == CalendarGroup && d.field("active") == false {
         c.call_value("calendars.groups.update", json!({"id": saved, "active": false}), Some(&format!("off:{saved}"))).await?;
     }
-    Ok(Made { enabled, ..made(saved) })
+    Ok(Made { parts, warnings: (!said.is_empty()).then_some(said), ..made(saved) })
 }

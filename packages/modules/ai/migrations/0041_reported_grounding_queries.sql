@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none older releases leave this nullable column empty.
 ALTER TABLE ai_calls ADD COLUMN reported_grounding_queries integer CHECK (reported_grounding_queries >= 0);
 
 INSERT INTO tenancy.move_rules (relation, rule, why) VALUES

@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use base64::Engine;
 use madops_base::runtime::operations::operation_token;
 use madops_base::attention::{app_link, fix_page};
 use madops_base::context::{BusinessEventInput, CheckFor, CheckedFor, Ctx, Place as LinePlace, kept};
-use madops_base::error::{Error, ErrorCode, NeedsPerson};
+use madops_base::error::{Error, ErrorCode, NeedsPerson, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::date_parse;
-use madops_base::json::{JsonObject, iso_ms};
+use madops_base::json::iso_ms;
+use madops_base::kit::{bearer_text, new_bearer, not_a_guess};
 use madops_base::record::{db_of, forbidden, invalid, lock_key, not_found};
 use madops_base::seams::copying::{SetupError, caller_here};
 use madops_base::seams::declared::brands::brands;
@@ -26,8 +26,9 @@ use crate::schemas::{id, instant, money, share_link, snapshot};
 use crate::snapshot::{live_snap, snap_out, version_of};
 use crate::store::{
     LINK_KIND, Link, PURCHASE_KIND, Purchase, PurchaseBy, SNAPSHOT_KIND, Shared, Snap, SnapLoad, VERSION_KIND, Version, links_of, load_link, load_snap, load_version, load_versions,
-    locked_purchase, log_row, payment_failed, purchase_status, save_link, save_purchase, save_snap, save_version, shared_by_token,
+    locked_purchase, log_row, payment_failed, purchase_status, save_link, save_purchase, save_snap, save_version, shared_by_token, unanswered,
 };
+use madops_base::json::object_of as object;
 
 pub fn tools() -> Vec<Tool> {
     vec![create_tool(), revoke_tool(), list_tool(), import_tool(), shared_tool(), purchase_tool(), complete_tool(), stuck_tool()]
@@ -139,13 +140,6 @@ fn attention_key(purchase_id: &str) -> String {
     format!("snapshot-purchase:{purchase_id}")
 }
 
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
-}
-
 fn account_event(type_: &str, data: Value) -> BusinessEventInput {
     let mut event = BusinessEventInput::new(type_, object(data));
     event.sub_account = LinePlace::Account;
@@ -236,12 +230,6 @@ async fn can_sell(ctx: &Ctx) -> Result<bool, Error> {
     }
 }
 
-fn random_token() -> String {
-    let mut bytes = [0u8; 24];
-    rand::fill(&mut bytes[..]);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let snap = live_snap(&ctx, str_of(&input, "id").unwrap_or_default(), false).await?;
     if snap.protected {
@@ -281,7 +269,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             id: new_id(),
             snapshot_id: snap.id.clone(),
             version: Some(pinned.version),
-            token: random_token(),
+            token: new_bearer(),
             expires_at: expires_at.and_then(date_parse).map(iso_ms),
             protected: input.get("protected").and_then(Value::as_bool).unwrap_or(false),
             price: price.unwrap_or(Value::Null),
@@ -376,7 +364,7 @@ fn import_tool() -> Tool {
         name: "snapshots.import",
         title: "Import a shared Snapshot",
         description: "Imports a copy of the Snapshot another Account shared by link into this Account's Snapshots, recorded with where it came from. A priced link is bought with snapshots.purchase. A link of this Account's own imports only for someone who reaches the Sub-account its Snapshot was made from.",
-        input: z::object([("token", z::string().min(1))]),
+        input: z::object([("token", bearer_text(z::string().min(1)))]),
         output: snapshot(),
         tables: vec!["snapshots", "snapshot_versions"],
         action_class: ActionClass::Reversible,
@@ -394,7 +382,7 @@ async fn import(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("token", why).into());
     }
     if !shared.price.is_null() {
-        return Err(invalid("token", "This Snapshot is for sale: buy it with snapshots.purchase.").into());
+        return Err(ToolError { reason: Some("for_sale".into()), ..invalid("token", "This Snapshot is for sale: buy it with snapshots.purchase.") }.into());
     }
     let snap = import_shared(&ctx, &shared, "shared").await?;
     snap_out(&ctx, &snap).await
@@ -405,7 +393,7 @@ fn shared_tool() -> Tool {
         name: "snapshots.shared.get",
         title: "Read what a share link offers",
         description: "Use this to see what a Snapshot share link from another Account offers, by its token, before importing or buying it. It answers the Snapshot's and the sharing Account's names, its price (null: free, imported with snapshots.import), whether its copies are protected, whether the link still opens, how this Account's purchase of it stands (null: not bought, or its payment failed, so it can be bought again), and mayPay: whether your Role may pay for it (create in Payments, which snapshots.purchase needs beyond its own right). For a priced link still open and not bought yet that you may pay for, fieldsUrl is the seller's payment provider's own card fields, to show in a frame: the page asks the frame for a token (the CARD_FIELDS_* messages) and gives it to snapshots.purchase as its card. The card number never reaches us.",
-        input: z::object([("token", z::string().min(1))]),
+        input: z::object([("token", bearer_text(z::string().min(1)))]),
         output: z::object([
             ("snapshotName", z::string()),
             ("accountName", z::string()),
@@ -459,7 +447,7 @@ fn purchase_tool() -> Tool {
         calls: Some(Calls::Only(vec!["payments.account-sales.charge"])),
         title: "Buy a Snapshot",
         description: "Buys a Snapshot another Account sells by link, paying its price through the seller's Payment account with the card given: a token from the seller's provider's own card fields, which snapshots.shared.get answers as fieldsUrl. It answers pending until the payment provider reports the payment (with `check`, the page of the buyer's own bank check when their bank asks for it first, to show in a frame); then the platform imports the copy into this Account's Snapshots by itself, and tells whoever bought it. Buying the same link again never charges again: it answers the purchase as it stands. A purchase whose payment failed (the bank's check failed or was called off, as the provider reports it) is declined, and buying again charges the card given. It needs create in Payments beyond its own right, and says so before anything is charged. An agent needs a person's approval to buy.",
-        input: z::object([("token", z::string().min(1)), ("card", z::string())]),
+        input: z::object([("token", bearer_text(z::string().min(1))), ("card", not_a_guess(z::string()))]),
         output: purchase_out(),
         tables: vec!["snapshot_purchases", "snapshots", "snapshot_versions"],
         action_class: ActionClass::Compensatable,
@@ -476,6 +464,15 @@ async fn purchase(input: Value, ctx: Ctx) -> Result<Value, Error> {
     lock_key(db, &["snapshots.purchase", &ctx.tenant.account_id, token]).await?;
     let Some(shared) = shared_by_token(db, token).await? else { return Err(not_found().into()) };
     require_own_link_origin(&ctx, &shared).await?;
+    let charge = |reference: &str| {
+        json!({
+            "sellerAccountId": shared.account_id,
+            "amount": shared.price,
+            "card": str_of(&input, "card").unwrap_or_default(),
+            "description": shared.snapshot_name,
+            "reference": reference,
+        })
+    };
     if let Some(earlier) = locked_purchase(db, PurchaseBy::Token(token)).await? {
         if earlier.status != "pending" {
             return standing(&ctx, &earlier).await;
@@ -483,8 +480,22 @@ async fn purchase(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if let Some(imported) = complete_purchase(&ctx, &earlier).await? {
             return Ok(imported);
         }
-        if !payment_failed(&earlier.status, earlier.payment_id.as_deref(), &shared) {
+        if purchase_status(db, token, &shared).await?.is_some() {
             return standing(&ctx, &earlier).await;
+        }
+        if let Some(reference) = unanswered(&ctx.tenant.account_id, &earlier.status, earlier.payment_id.as_deref())
+            && !payment_failed(&earlier.status, earlier.payment_id.as_deref(), &shared)
+        {
+            if let Err(SetupError::Error(error)) = caller_here(&ctx).call_value("payments.account-sales.charge", charge(reference), None).await {
+                return Err(error);
+            }
+            if let Some(imported) = complete_purchase(&ctx, &earlier).await? {
+                return Ok(imported);
+            }
+            let now = shared_by_token(db, token).await?;
+            if !now.is_some_and(|now| payment_failed(&earlier.status, earlier.payment_id.as_deref(), &now)) {
+                return standing(&ctx, &earlier).await;
+            }
         }
         let declined = save_purchase(db, &Purchase { status: "declined".into(), ..earlier.clone() }).await?;
         log_row(&ctx, PURCHASE_KIND, Some(&earlier), &declined, None)?;
@@ -512,19 +523,13 @@ async fn purchase(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("token", unpaid).into());
     }
     let purchase_id = new_id();
-    let charge = json!({
-        "sellerAccountId": shared.account_id,
-        "amount": shared.price,
-        "card": str_of(&input, "card").unwrap_or_default(),
-        "description": shared.snapshot_name,
-        "reference": format!("snapshot:{token}:{}", ctx.operation_id.as_deref().map_or_else(|| purchase_id.clone(), |id| operation_token(&ctx.tenant, id))),
-    });
-    let paid = match caller_here(&ctx).call_value("payments.account-sales.charge", charge, None).await {
+    let reference = format!("snapshot:{token}:{}", ctx.operation_id.as_deref().map_or_else(|| purchase_id.clone(), |id| operation_token(&ctx.tenant, id)));
+    let paid = match caller_here(&ctx).call_value("payments.account-sales.charge", charge(&reference), None).await {
         Ok(paid) => paid,
         Err(SetupError::Failed(failed)) => {
             let declined = failed.error.code == ErrorCode::InvalidInput && failed.error.fields.as_deref().unwrap_or_default().iter().any(|f| f.path == "card");
             return Err(if declined {
-                invalid("card", format!("The card was declined: {}", failed.error.message))
+                invalid("card", failed.error.message.clone())
             } else {
                 invalid("token", format!("The payment could not start: {failed}"))
             }

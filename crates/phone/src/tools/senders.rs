@@ -29,6 +29,7 @@ use crate::schemas;
 use crate::store::{InsertOptions, LoadOptions, Obj, SaveOptions, Where, by_key, insert, list, load, save};
 use crate::texting_countries::{TEXTING_COUNTRIES, TEXTING_RULE, texting_country};
 use crate::tools::numbers::from_carrier_account;
+use crate::common::kept_ok as kept;
 
 const PHONE_EDIT: Permission = Permission { module: "phone", action: RoleAction::Edit };
 
@@ -102,11 +103,6 @@ async fn connect_sender_name(ctx: &Ctx, named: &Obj) -> Result<(), Error> {
     Ok(())
 }
 
-fn kept(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
-}
-
 async fn get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Here { db, where_, .. } = here(&ctx)?;
     sender_name_answer(db, &where_).await
@@ -116,7 +112,7 @@ fn active_named(obj: &Obj, name: &str) -> bool {
     obj.str("status") == Some("active") && obj.str("name") == Some(name) && obj.deleted_at.is_none()
 }
 
-async fn ask_sender_name(ctx: &Ctx, deps: &Deps, name: Option<String>, reference: String, keep_first: bool) -> Result<CarrierResult, Error> {
+async fn ask_sender_name(ctx: &Ctx, deps: &Deps, name: Option<String>, reference: String) -> Result<CarrierResult, Error> {
     let carrier = deps.carrier.clone();
     let asked = from_carrier_account(
         ctx,
@@ -129,7 +125,6 @@ async fn ask_sender_name(ctx: &Ctx, deps: &Deps, name: Option<String>, reference
             serde_json::to_value(answer).map_err(|e| Error::other(e.to_string()))
         },
         None,
-        keep_first,
     )
     .await?;
     serde_json::from_value(asked).map_err(|e| Error::other(e.to_string()))
@@ -152,7 +147,7 @@ async fn set(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("name", "Sender names are not offered on this carrier.").into());
     }
     let id = found.as_ref().map(|f| f.id.clone()).unwrap_or_else(new_id);
-    let asked = ask_sender_name(&ctx, &deps, Some(name.clone()), sender_ref(&id), true).await?;
+    let asked = ask_sender_name(&ctx, &deps, Some(name.clone()), sender_ref(&id)).await?;
     let reference = match asked {
         Done::Ok(got) => got.reference,
         Done::Not(not) => return Err(invalid("name", format!("The carrier did not take {name}: {}", not.reason)).into()),
@@ -199,7 +194,7 @@ async fn remove(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Here { db, where_, .. } = here(&ctx)?;
     let Some(found) = sender_name_of(db, &where_, false).await? else { return kept(&ctx, none_named()) };
     if deps.carrier.offers("senderName") {
-        let asked = ask_sender_name(&ctx, &deps, None, sender_ref(&found.id), false).await?;
+        let asked = ask_sender_name(&ctx, &deps, None, sender_ref(&found.id)).await?;
         if let Done::Not(not) = asked {
             return Err(invalid("id", format!("The carrier did not let go of {}: {}", found.str("name").unwrap_or(""), not.reason)).into());
         }
@@ -457,7 +452,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "sender-names.get",
             title: "Read the sender name",
-            description: "The Sub-account's sender name (an alphanumeric sender ID, such as HACHLY), which texts countries that take one in place of a number, and its registrations in countries that ask one (pending until the carrier approved it). Nobody can reply to a sender name. Null when there is none: sender-names.set makes one.",
+            description: "The Sub-account's sender name (an alphanumeric sender ID, such as ACME), which texts countries that take one in place of a number, and its registrations in countries that ask one (pending until the carrier approved it). Nobody can reply to a sender name. Null when there is none: sender-names.set makes one.",
             input: z::object([]),
             output: sender_name_out(),
             scope: ToolScope::SubAccount,
@@ -471,10 +466,10 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "sender-names.set",
             title: "Set the sender name",
-            description: "Sets the name texts show as their sender in countries that take one, in place of a number: 1 to 11 letters and digits with at least one letter, such as HACHLY, never a generic word such as INFO. Nobody can reply to it. The carrier attaches it at once and it becomes an SMS Channel account that sends only; a text to a country goes from it when the business has no number there (texting-countries.list says where). Countries that ask a registration (Spain, Austria, Ireland, France and others) take it only once registered there (sender-names.registrations.request). A new name replaces the one before, and its registrations start again.",
+            description: "Sets the name texts show as their sender in countries that take one, in place of a number: 1 to 11 letters and digits with at least one letter, such as ACME, never a generic word such as INFO. Nobody can reply to it. The carrier attaches it at once and it becomes an SMS Channel account that sends only; a text to a country goes from it when the business has no number there (texting-countries.list says where). Countries that ask a registration (Spain, Austria, Ireland, France and others) take it only once registered there (sender-names.registrations.request). A new name replaces the one before, and its registrations start again.",
             input: z::object([(
                 "name",
-                z::string().trim().min(1).max(11).regex(SENDER_NAME_FORM.as_str(), Some("A sender name is 1 to 11 letters and digits, with at least one letter, such as HACHLY.")),
+                z::string().trim().min(1).max(11).regex(SENDER_NAME_FORM.as_str(), Some("A sender name is 1 to 11 letters and digits, with at least one letter, such as ACME.")),
             )]),
             output: sender_name_out(),
             scope: ToolScope::SubAccount,
@@ -483,7 +478,7 @@ pub fn tools() -> Vec<Tool> {
             undo: UndoRule::none("Change it again with sender-names.set, or give it back with sender-names.remove."),
             permission: SETTINGS,
             includes: vec![CONNECT_NUMBER],
-            examples: vec![json!({ "name": "HACHLY" }), json!({ "name": "AcmeDental" })],
+            examples: vec![json!({ "name": "ACME" }), json!({ "name": "AcmeDental" })],
             handler: handler(set),
             ..Tool::default()
         }),

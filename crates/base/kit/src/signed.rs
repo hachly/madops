@@ -6,6 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use hmac::{Hmac, KeyInit, Mac};
+use madops_base_core::bearer::SIGNED_LEAD;
 use madops_base_core::json::stringify;
 use serde_json::Value;
 use sha2::Sha256;
@@ -19,7 +20,15 @@ fn mac(key: &[u8], body: &str) -> Vec<u8> {
 }
 
 pub fn sign_claims(key: &[u8], claims: &Value) -> String {
-    let body = URL_SAFE_NO_PAD.encode(stringify(claims));
+    signed(key, format!("{SIGNED_LEAD}{}", stringify(claims)))
+}
+
+pub fn sign_public(key: &[u8], claims: &Value) -> String {
+    signed(key, stringify(claims))
+}
+
+fn signed(key: &[u8], claims: String) -> String {
+    let body = URL_SAFE_NO_PAD.encode(claims);
     let signature = URL_SAFE_NO_PAD.encode(mac(key, &body));
     format!("{body}.{signature}")
 }

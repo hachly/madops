@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-const MODULE_WORDS: [(&str, &str); 48] = [
+const MODULE_WORDS: [(&str, &str); 49] = [
     ("account", "the Account"),
     ("affiliates", "Affiliates"),
     ("ai", "AI Agents"),
@@ -32,6 +32,7 @@ const MODULE_WORDS: [(&str, &str); 48] = [
     ("operations", "Operations"),
     ("operator-access", "Operator access"),
     ("opportunities", "Opportunities"),
+    ("orders", "Orders"),
     ("payments", "Payments"),
     ("phone", "Phone"),
     ("projects", "Projects"),

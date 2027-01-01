@@ -7,6 +7,7 @@ import { ExternalLink, Monitor, MousePointerClick, Smartphone, Sparkles } from '
 import { useEffect, useRef, useState } from 'react';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { PictureInput } from '../../money/picture-input.tsx';
@@ -91,6 +92,7 @@ export function DesignEditor({ form }: { form: Form }) {
   };
   const empty = Object.keys(design).length === 0;
   const dirty = JSON.stringify(empty ? null : design) !== JSON.stringify(form.design && Object.keys(form.design).length > 0 ? form.design : null);
+  const guard = useLeaveGuard(() => dirty, { place: (search) => search['view'] ?? 'fields' });
 
   const save = async (next: FormDesign | null) => {
     setBusy(true);
@@ -113,6 +115,7 @@ export function DesignEditor({ form }: { form: Form }) {
 
   return (
     <section className="flex flex-col gap-4" data-testid="form-design" aria-labelledby="form-design-title">
+      {guard.question}
       <h2 id="form-design-title" className="text-title-sm text-text">
         {t('sites.design.title')}
       </h2>

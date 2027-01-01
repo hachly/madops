@@ -3,9 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::record::{ID, TAG};
-use madops_base::shared::is_named_time_zone;
+use madops_base::shared::recurrence::LAST_DAY_WORDS;
+use madops_base::shared::wall_clock::known_time_zone;
 use madops_base::z::{self, Schema};
-use serde_json::Value;
 
 pub const PRIORITIES: [&str; 4] = ["low", "normal", "high", "urgent"];
 
@@ -17,20 +17,13 @@ pub fn local_date() -> Schema {
     z::bounded_local_date()
 }
 
-pub fn time_zone() -> Schema {
-    z::string().refine(
-        |v: &Value| v.as_str().is_some_and(is_named_time_zone),
-        "a named time zone, such as Europe/London",
-    )
-}
-
-pub fn recurrence() -> Schema {
+pub fn recurrence(time_zone: Schema) -> Schema {
     z::object([
         (
             "rule",
-            z::string().regex("^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$", None),
+            z::string().regex("^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$", None).describe(LAST_DAY_WORDS),
         ),
-        ("timeZone", time_zone()),
+        ("timeZone", time_zone),
         ("startsOn", local_date()),
         (
             "startsAt",
@@ -85,8 +78,31 @@ pub fn task() -> Schema {
         ("waitsOn", z::array(ID.clone()).optional()),
         ("blocks", z::array(ID.clone()).optional()),
         ("recordIds", z::array(ID.clone()).optional()),
+        (
+            "about",
+            z::array(z::object([
+                ("id", ID.clone()),
+                ("kind", z::string()),
+                ("name", z::string()),
+            ]))
+            .optional()
+            .describe("The linked Records you may see, by name, on tasks.get and tasks.list."),
+        ),
         ("reminders", z::array(reminder()).optional()),
         ("seriesId", ID.clone().nullable().optional()),
+        (
+            "series",
+            z::object([
+                ("id", ID.clone()),
+                ("recurrence", recurrence(known_time_zone())),
+                ("endsOn", local_date().nullable()),
+                ("active", z::boolean()),
+                ("nextAt", instant().nullable()),
+            ])
+            .nullable()
+            .optional()
+            .describe("How it repeats, on tasks.get; null when it does not."),
+        ),
         ("followerIds", z::array(ID.clone())),
         ("tags", z::array(TAG.clone())),
         ("fields", z::record(z::string(), z::unknown())),
@@ -103,7 +119,7 @@ pub fn series() -> Schema {
         ("assigneeIds", z::array(ID.clone())),
         ("recordIds", z::array(ID.clone())),
         ("projectId", ID.clone().nullable()),
-        ("recurrence", recurrence()),
+        ("recurrence", recurrence(known_time_zone())),
         ("endsOn", local_date().nullable()),
         ("active", z::boolean()),
         ("nextAt", instant().nullable()),

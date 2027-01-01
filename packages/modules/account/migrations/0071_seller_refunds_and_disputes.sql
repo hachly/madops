@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the existing money writer inserts with ON CONFLICT DO NOTHING. Both old and
 CREATE UNIQUE INDEX plan_payments_one_seller_refund ON public.plan_payments
   (account_id, provider, payment_account_id, provider_refund_id) NULLS NOT DISTINCT
   WHERE kind = 'refunded' AND provider_refund_id IS NOT NULL;

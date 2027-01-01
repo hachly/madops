@@ -1,0 +1,27 @@
+{
+  "name": "@mados/figma-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Figma plugin that sends selected frames to a client's madOps media library.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "tsc -p . --pretty false && tsc -p figma --pretty false",
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs . && eslint --max-warnings 0 --config figma-rules.mjs figma",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@figma/eslint-plugin-figma-plugins": "catalog:",
+    "@figma/plugin-typings": "catalog:",
+    "@fontsource-variable/inter": "catalog:",
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "rolldown": "catalog:",
+    "typescript": "catalog:",
+    "typescript-eslint": "catalog:",
+    "vitest": "catalog:"
+  },
+  "homepage": "https://madops.ai",
+  "author": "Hachly Limited"
+}

@@ -13,15 +13,15 @@ import { useApi, useToolQuery, type Api } from '../../api/api-context.tsx';
 import { ReadCache } from '../../api/read-cache.ts';
 import { useBootSession } from '../../api/boot.ts';
 import { displayPhone, examplePhone, isE164 } from '@mados/shared/phone';
-import { ToolCallError } from '../../api/tools.ts';
+import { ToolCallError, errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { PersonPicker } from '../../shared/people.tsx';
+import { PersonPicker, usePeople } from '../../shared/people.tsx';
 import { useKeyboard } from '../../shell/keyboard.ts';
 import { useTopBarSlot } from '../../shell/slots.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { ContactName } from '../../conversations/contact-name.tsx';
-import { CALL_READS, clock, isLive, numberLabel, otherParty, type Call } from './types.ts';
+import { CALL_READS, clock, isLive, leftBy, mutedFor, numberLabel, shownParty, shownStatus, type Call } from './types.ts';
 
 const LIVE_POLL_MS = 1_500;
 const CALL_CHANGE = 'phone-call';
@@ -38,17 +38,26 @@ function useTicker(on: boolean): number {
   return now;
 }
 
+const AUTOMATIC = 'automatic';
+const TAKEN_MS = 6_000;
+
 function Party({ call, className }: { call: Call; className?: string }) {
-  return call.contactId ? <ContactName contactId={call.contactId} className={className ?? ''} /> : <Mono className={className}>{displayPhone(otherParty(call))}</Mono>;
+  const { t } = useApp();
+  if (call.contactId) return <ContactName contactId={call.contactId} className={className ?? ''} />;
+  return call.contactName ? <span className={className}>{call.contactName}</span> : <Mono className={className}>{shownParty(call, t)}</Mono>;
+}
+
+function PartyNumber({ call }: { call: Call }) {
+  const { t } = useApp();
+  return call.contactId || call.contactName ? <Mono className="text-mono-meta text-text-muted">{shownParty(call, t)}</Mono> : null;
 }
 
 async function freshCall(api: Api, id: string): Promise<Call | null> {
-  const page = await api.call('calls.list', { limit: 20 });
-  return page.calls.find((c) => c.id === id) ?? null;
+  return (await api.call('calls.list', { id }).catch(() => null))?.calls[0] ?? null;
 }
 
 function errorText(error: unknown): string {
-  return error instanceof ToolCallError ? error.message : String(error);
+  return errorOf(error).message;
 }
 
 function Keypad({ onKey, label }: { onKey: (key: string) => void; label: string }) {
@@ -66,7 +75,8 @@ function Keypad({ onKey, label }: { onKey: (key: string) => void; label: string 
 function Dialer({ initial, onCall, voice, onNavigate }: { initial: DialAsk | null; onCall: (call: Call) => void; voice: Voice; onNavigate: () => void }) {
   const { t } = useApp();
   const api = useApi();
-  const example = examplePhone(useBootSession().data?.country ?? null);
+  const session = useBootSession().data;
+  const example = examplePhone(session?.country ?? null);
   const numbers = useToolQuery('phone-numbers.list', {});
   const lines = (numbers.data?.numbers ?? []).filter((n) => n.abilities.includes('voice'));
   const [from, setFrom] = useState<string>('');
@@ -74,6 +84,7 @@ function Dialer({ initial, onCall, voice, onNavigate }: { initial: DialAsk | nul
   const [contactId, setContactId] = useState<string | null>(initial?.contactId ?? null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [unfinished, setUnfinished] = useState<Call | null>(null);
   const chosen = lines.find((n) => n.id === from) ?? lines.find((n) => n.default && n.canCall) ?? lines.find((n) => n.canCall) ?? lines[0] ?? null;
   const callControl = chosen?.voiceMode === 'telnyx-call-control';
   const [fine] = useState(() => window.matchMedia('(pointer: fine)').matches);
@@ -84,24 +95,47 @@ function Dialer({ initial, onCall, voice, onNavigate }: { initial: DialAsk | nul
     setContactId(initial?.contactId ?? null);
   }, [initial]);
 
+  const lastOwnCall = async () => {
+    for (let cursor: string | null | undefined = undefined; cursor !== null; ) {
+      const page: { calls: Call[]; cursor: string | null } = await api.call('calls.list', { direction: 'outbound', limit: 100, ...(cursor ? { cursor } : {}) });
+      const mine = page.calls.find((c) => c.userId === session?.user?.id && !c.logged && !c.emergency && c.status !== 'blocked');
+      if (mine) return mine;
+      cursor = page.cursor;
+    }
+    return null;
+  };
+  const finish = async (outcomeId: string | null) => {
+    if (!unfinished || !outcomeId) return;
+    try {
+      await api.call('calls.update', { id: unfinished.id, outcomeId });
+      api.cache.invalidate(...CALL_READS);
+      setUnfinished(null);
+      setProblem(null);
+    } catch (error) {
+      setProblem(errorText(error));
+    }
+  };
+
   const dial = async () => {
     if (callControl || numbers.loading || busy) return;
     setBusy(true);
     setProblem(null);
-    if (chosen) voice.expectOwn(chosen.number);
+    setUnfinished(null);
     try {
       const call = await api.call('calls.start', {
-        ...(contactId ? { contactId } : { to: to.trim() }),
-        ...(chosen ? { channelAccountId: chosen.id } : {}),
+        ...(contactId ? { contactId, ...(initial?.fromChatId ? { fromChatId: initial.fromChatId } : {}) } : { to: to.trim() }),
+        ...(from ? { channelAccountId: from } : {}),
       });
       api.cache.invalidate(...CALL_READS);
       if (call.status === 'blocked' || call.status === 'failed') {
-        voice.cancelOwn();
         setProblem(call.statusDetail ?? t('phone.call.notPlaced'));
-      } else onCall(call);
+      } else {
+        voice.join(call.id);
+        onCall(call);
+      }
     } catch (error) {
-      voice.cancelOwn();
       setProblem(errorText(error));
+      if (error instanceof ToolCallError && error.fieldMessage('outcomeId')) setUnfinished(await lastOwnCall().catch(() => null));
     } finally {
       setBusy(false);
     }
@@ -121,11 +155,12 @@ function Dialer({ initial, onCall, voice, onNavigate }: { initial: DialAsk | nul
         {t('phone.dial.from')}
         {numbers.loading ? <Skeleton className="h-control w-full" /> : null}
         {numbers.error ? <span className="text-small text-danger">{numbers.error.message}</span> : null}
-        <Select value={chosen?.id ?? ''} onValueChange={setFrom} disabled={lines.length === 0}>
+        <Select value={from || (lines.length > 1 ? AUTOMATIC : (chosen?.id ?? ''))} onValueChange={(id) => setFrom(id === AUTOMATIC ? '' : id)} disabled={lines.length === 0}>
           <SelectTrigger aria-label={t('phone.dial.from')} className={numbers.loading ? 'hidden' : ''} data-testid="dial-from">
             <SelectValue placeholder={t('phone.dial.noNumber')} />
           </SelectTrigger>
           <SelectContent>
+            {lines.length > 1 ? <SelectItem value={AUTOMATIC}>{t('conversations.new.fromAutomatic')}</SelectItem> : null}
             {lines.map((n) => (
               <SelectItem key={n.id} value={n.id}>
                 {numberLabel(n.name, displayPhone(n.number), (name) => t('phone.dial.fromNumber', { name, number: displayPhone(n.number) }))}
@@ -171,6 +206,7 @@ function Dialer({ initial, onCall, voice, onNavigate }: { initial: DialAsk | nul
       )}
       {contactId || keyboard.open ? null : <Keypad label={t('phone.dial.keypad')} onKey={(key) => setTo((v) => v + key)} />}
       {problem ? <Notice tone="danger" title={t('phone.call.notPlaced')} description={problem} data-testid="dial-problem" /> : null}
+      {unfinished ? <OutcomePick call={unfinished} onPick={(outcomeId) => void finish(outcomeId)} /> : null}
       <Button variant="primary" disabled={busy || numbers.loading || callControl || (!contactId && !to.trim())} onClick={() => void dial()} data-testid="dial-call">
         <Icon icon={Phone} size="sm" />
         {t('phone.dial.call')}
@@ -281,12 +317,14 @@ function OutcomePick({ call, onPick }: { call: Call; onPick: (outcomeId: string 
   );
 }
 
-const STATUS_KEY = (status: Call['status']) => `phone.status.${status}` as MessageKey;
+const STATUS_KEY = (status: string) => `phone.status.${status}` as MessageKey;
 
 function LiveCall({ call, onChange, onClose, voice }: { call: Call; onChange: (call: Call) => void; onClose: () => void; voice: Voice }) {
   const { t } = useApp();
   const api = useApi();
-  const live = isLive(call);
+  const me = useBootSession().data?.user?.id;
+  const live = isLive(call, me);
+  const muted = mutedFor(call, me);
   const now = useTicker(live && call.answeredAt !== null);
   const [keys, setKeys] = useState(false);
   const [notes, setNotes] = useState(call.notes ?? '');
@@ -320,10 +358,11 @@ function LiveCall({ call, onChange, onClose, voice }: { call: Call; onChange: (c
           <Party call={call} className="truncate text-title-sm text-text" />
           <span className="flex items-center gap-2 text-small text-text-muted">
             <Badge tone={live ? (call.status === 'in-progress' ? 'success' : 'warning') : 'neutral'} data-testid="call-status">
-              {call.onHold && live ? t('phone.live.onHold') : t(STATUS_KEY(call.status))}
+              {call.onHold && live ? t('phone.live.onHold') : t(STATUS_KEY(call.endedAt === null && leftBy(call, me) ? 'completed' : shownStatus(call)))}
             </Badge>
             {call.answeredAt ? <Mono className="text-mono-meta" data-testid="call-timer">{clock(talked / 1000)}</Mono> : null}
           </span>
+          {call.direction === 'outbound' ? <span className="text-caption text-text-muted" data-testid="call-from">{t('phone.live.from', { number: displayPhone(call.callerId) })}</span> : null}
         </div>
       </div>
       {call.recording.state === 'recording' && live ? (
@@ -337,12 +376,12 @@ function LiveCall({ call, onChange, onClose, voice }: { call: Call; onChange: (c
       {live ? (
         <>
           <div className="grid grid-cols-3 gap-1">
-            {control(call.muted ? 'phone.live.unmute' : 'phone.live.mute', call.muted ? MicOff : Mic, call.muted, () => void run('calls.update', { muted: !call.muted }), 'call-mute', call.status !== 'in-progress')}
+            {control(muted ? 'phone.live.unmute' : 'phone.live.mute', muted ? MicOff : Mic, muted, () => void run('calls.update', { muted: !muted }), 'call-mute', call.status !== 'in-progress')}
             {control(call.onHold ? 'phone.live.resume' : 'phone.live.hold', call.onHold ? Play : Pause, call.onHold, () => void run('calls.update', { onHold: !call.onHold }), 'call-hold', call.status !== 'in-progress')}
             {control('phone.live.keypad', Grip, keys, () => setKeys((v) => !v), 'call-keys', call.status !== 'in-progress')}
             <TransferPopover call={call} onDone={onChange} />
             <AddPersonPopover call={call} onDone={onChange} />
-            {control('phone.live.stopRecording', CircleStop, false, () => void run('calls.recording.stop', {}), 'call-stop-recording', call.recording.state !== 'recording' && call.recording.state !== 'failed')}
+            {control('phone.live.stopRecording', CircleStop, false, () => void run('calls.recording.stop', {}), 'call-stop-recording', call.recording.state !== 'recording' && call.recording.state !== 'failed' && call.transcription.state !== 'pending')}
           </div>
           {keys ? <Keypad label={t('phone.dial.keypad')} onKey={(digits) => (voice.digits(digits) ? undefined : void run('calls.update', { digits }))} /> : null}
           <Button variant="danger" className="bg-danger text-accent-text hover:bg-danger/90" onClick={() => void run('calls.hangup', {}).then(() => voice.hangUp())} data-testid="call-hangup">
@@ -374,16 +413,17 @@ function LiveCall({ call, onChange, onClose, voice }: { call: Call; onChange: (c
 
 function Incoming({ call, onAnswer, onDecline }: { call: Call; onAnswer: () => void; onDecline: () => void }) {
   const { t } = useApp();
+  const title = t(call.direction === 'outbound' ? 'phone.incoming.dialling' : call.spam ? 'phone.incoming.spam' : 'phone.incoming.title');
   return (
-    <div role="alertdialog" aria-label={t('phone.incoming.title')} className="flex flex-col gap-3" data-testid="incoming-call">
+    <div role="alertdialog" aria-label={title} className="flex flex-col gap-3" data-testid="incoming-call">
       <div className="flex items-center gap-3">
         <span className="flex size-avatar-44 items-center justify-center rounded-full bg-success-soft text-success">
-          <Icon icon={PhoneIncoming} />
+          <Icon icon={call.direction === 'outbound' ? Phone : PhoneIncoming} />
         </span>
         <div className="flex min-w-0 flex-col">
-          <span className="text-caption text-text-muted">{call.spam ? t('phone.incoming.spam') : t('phone.incoming.title')}</span>
+          <span className="text-caption text-text-muted">{title}</span>
           <Party call={call} className="truncate text-title-sm text-text" />
-          {call.contactId ? <Mono className="text-mono-meta text-text-muted">{displayPhone(call.from)}</Mono> : null}
+          <PartyNumber call={call} />
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
@@ -396,6 +436,17 @@ function Incoming({ call, onAnswer, onDecline }: { call: Call; onAnswer: () => v
           {t('phone.incoming.answer')}
         </Button>
       </div>
+    </div>
+  );
+}
+
+function Taken({ call, by }: { call: Call; by: string }) {
+  const { t } = useApp();
+  const name = usePeople().byId(by)?.name;
+  return (
+    <div role="status" className="flex min-w-0 flex-col" data-testid="call-taken">
+      <span className="text-caption text-text-muted">{t('phone.incoming.taken', { name: name ?? t('shared.person.someone') })}</span>
+      <Party call={call} className="truncate text-title-sm text-text" />
     </div>
   );
 }
@@ -442,6 +493,8 @@ function useCanReceiveCalls() {
   });
 }
 
+const ringOf = (call: Call) => `${call.id}:${call.legs.filter((leg) => leg.kind === 'transfer').length}`;
+
 export function Softphone() {
   const { t } = useApp();
   const api = useApi();
@@ -450,18 +503,25 @@ export function Softphone() {
   const [call, setCall] = useState<Call | null>(null);
   const [ask, setAsk] = useState<DialAsk | null>(null);
   const [ringing, setRinging] = useState<Call | null>(null);
+  const [taken, setTaken] = useState<Call | null>(null);
+  const ringingRef = useRef(ringing);
+  ringingRef.current = ringing;
   const declined = useRef(new Set<string>());
   const callRef = useRef<Call | null>(null);
   callRef.current = call;
   const canReceive = useCanReceiveCalls();
-  const live = call !== null && isLive(call);
+  const me = useBootSession().data?.user?.id;
+  const mine = (c: Call | null) => c !== null && isLive(c, me);
+  const mineRef = useRef(mine);
+  mineRef.current = mine;
+  const live = mine(call);
   const pollRef = useRef<(() => void) | null>(null);
   const voice = useVoice(api, live || canReceive, () => pollRef.current?.());
 
   useEffect(
     () =>
       onDial(api.cache, (next) => {
-        if (callRef.current && isLive(callRef.current)) {
+        if (mineRef.current(callRef.current)) {
           setOpen(true);
           return;
         }
@@ -485,11 +545,16 @@ export function Softphone() {
     let stopped = false;
     let asked = 0;
     const poll = async () => {
-      if (callRef.current && isLive(callRef.current)) return;
+      if (mineRef.current(callRef.current)) return;
       const mine = ++asked;
       try {
+        const before = ringingRef.current;
         const page = await api.call('calls.list', { ringing: true });
-        if (!stopped && mine === asked) setRinging(page.calls.find((c) => !declined.current.has(c.id)) ?? null);
+        const next = page.calls.find((c) => !declined.current.has(ringOf(c))) ?? null;
+        const gone = before && !next ? await freshCall(api, before.id) : null;
+        if (stopped || mine !== asked || (before && !ringingRef.current)) return;
+        setRinging(next);
+        setTaken(gone?.answeredBy ? gone : null);
       } catch {
       }
     };
@@ -508,14 +573,20 @@ export function Softphone() {
     [api],
   );
 
-  const liveId = call && isLive(call) ? call.id : null;
+  useEffect(() => {
+    if (!taken) return;
+    const timer = window.setTimeout(() => setTaken(null), TAKEN_MS);
+    return () => window.clearTimeout(timer);
+  }, [taken]);
+
+  const liveId = call && live ? call.id : null;
   useEffect(() => {
     if (!liveId) return;
     const timer = window.setInterval(() => {
       void freshCall(api, liveId).then((fresh) => {
         if (!fresh) return;
         setCall(fresh);
-        if (!isLive(fresh)) api.cache.invalidate(...CALL_READS);
+        if (!mineRef.current(fresh)) api.cache.invalidate(...CALL_READS);
       });
     }, LIVE_POLL_MS);
     return () => {
@@ -527,7 +598,7 @@ export function Softphone() {
   const answer = async (incoming: Call) => {
     try {
       const answered = await api.call('calls.answer', { id: incoming.id });
-      voice.accept([incoming.from, incoming.to, incoming.callerId]);
+      voice.join(incoming.id);
       setRinging(null);
       setCall(answered);
       setOpen(true);
@@ -537,12 +608,12 @@ export function Softphone() {
     }
   };
   const decline = (incoming: Call) => {
-    declined.current.add(incoming.id);
-    voice.reject([incoming.from, incoming.to, incoming.callerId]);
+    declined.current.add(ringOf(incoming));
+    voice.reject(incoming.id);
     setRinging(null);
   };
 
-  const shown = ringing && !(call && isLive(call)) ? 'ringing' : open ? (call ? 'call' : 'dial') : null;
+  const shown = ringing && !live ? 'ringing' : open ? (call ? 'call' : 'dial') : taken && taken.answeredBy !== me ? 'taken' : null;
   const keyboard = useKeyboard();
   const bar = useTopBarSlot();
   const focused = useMatches({ select: (matches) => matches.some((m) => m.staticData.focus === true) });
@@ -571,7 +642,7 @@ export function Softphone() {
       {bar ? createPortal(<Tooltip label={live ? t('phone.onCall') : t('phone.open')}>{toggle(true)}</Tooltip>, bar) : null}
       <div
         className={cn(
-          'pointer-events-none fixed z-40 flex flex-col items-end gap-2',
+          'pointer-events-none fixed z-40 flex flex-col items-end gap-2 docked:end-94',
           bar ? 'start-3 end-3 top-top-bar bottom-3 pt-2 md:start-auto md:end-4' : shown ? 'bottom-3 end-3 start-3 md:bottom-4 md:end-4 md:start-auto' : 'bottom-3 end-3 md:bottom-4 md:end-4',
           !bar && focused && !shown && !live && !ringing ? 'hidden' : '',
           keyboard.inset > 0 && 'mb-(--keyboard-inset)',
@@ -597,7 +668,7 @@ export function Softphone() {
                     <Icon icon={History} size="sm" />
                   </Link>
                 </Button>
-                {shown === 'ringing' ? null : (
+                {shown === 'ringing' || shown === 'taken' ? null : (
                   <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('shell.close')} onClick={close} data-testid="softphone-close">
                     <Icon icon={X} size="sm" />
                   </Button>
@@ -606,6 +677,8 @@ export function Softphone() {
             </header>
             {shown === 'ringing' && ringing ? (
               <Incoming call={ringing} onAnswer={() => void answer(ringing)} onDecline={() => decline(ringing)} />
+            ) : shown === 'taken' && taken?.answeredBy ? (
+              <Taken call={taken} by={taken.answeredBy} />
             ) : shown === 'call' && call ? (
               <LiveCall
                 call={call}

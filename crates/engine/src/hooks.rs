@@ -42,7 +42,8 @@ struct Workers {
 impl Workers {
     async fn halt(&mut self, p: &Platform) -> Result<(), Error> {
         state(p).relay(p)?.close().await;
-        steps::drain(p).await;
+        triggers::drain(p).await;
+        state(p).alone.idle().await;
         self.stopped = true;
         Ok(())
     }
@@ -188,6 +189,7 @@ async fn pass(p: &Platform, background: bool) -> Result<usize, Error> {
     work += queue::promote(p).await?;
     work += triggers::raise(p).await?;
     work += triggers::redeliver(p).await?;
+    work += triggers::release(p).await?;
     let (stop, mut stopped) = tokio::sync::oneshot::channel();
     let arrivals = async {
         let mut total = 0;
@@ -225,7 +227,7 @@ async fn settle(p: &Platform) -> Result<(), Error> {
         return sends(p).await;
     }
     for _ in 0..500 {
-        if pass(p, false).await? == 0 && steps::drain(p).await == 0 {
+        if pass(p, false).await? + triggers::drain(p).await == 0 && state(p).alone.idle().await == 0 {
             sends(p).await?;
             if pass(p, false).await? == 0 {
                 return Ok(());
@@ -247,7 +249,8 @@ async fn advance(p: Platform, input: Value) -> Result<Value, Error> {
         let mut workers = t.workers.lock().await;
         let db = system(&p).await?;
         db.execute("UPDATE engine.pending SET run_at = run_at - make_interval(secs => $1) WHERE state IN (0, 3)",params![ms/1000.]).await?;
-        db.execute("UPDATE engine.scheduled_event SET run_at = run_at - make_interval(secs => $1), missed_at = missed_at - make_interval(secs => $1)",params![ms/1000.]).await?;
+        db.execute(r"UPDATE engine.scheduled_event SET run_at = run_at - make_interval(secs => $1), missed_at = missed_at - make_interval(secs => $1),
+              key = CASE WHEN run_at - make_interval(secs => $1) <= now() AND key ~ ':\d{4}-\d{2}-\d{2}$' AND tool IN (SELECT tool FROM engine.platform_tools) THEN key || ':' || gen_random_uuid() ELSE key END",params![ms/1000.]).await?;
         if let Some(at) = &workers.relay_stopped_since {
             let ids = workers.waiting.iter().cloned().collect::<Vec<_>>();
             let rows=db.query("UPDATE outbox_events SET created_at = created_at - make_interval(secs => $1::float8 / 1000)
@@ -365,6 +368,10 @@ pub fn wire(module: Module) -> Module {
                 sends(&p).await?;
             }
             Ok(json!({}))
+        })
+        .harness("rest", |p, _| async move {
+            triggers::drain(&p).await;
+            Ok(Value::Null)
         })
         .harness("advance", advance)
         .harness("enrol", |p, input| async move {

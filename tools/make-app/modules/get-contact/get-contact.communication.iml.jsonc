@@ -1,0 +1,10 @@
+{
+  "url": "/contacts/get",
+  "method": "GET",
+  "qs": {
+    "id": "{{parameters.contactId}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

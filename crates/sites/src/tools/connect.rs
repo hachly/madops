@@ -16,6 +16,7 @@ use crate::save::refuse_one;
 use crate::store::MODULE;
 use crate::tools::tracking::host_test;
 use crate::url::parse;
+use madops_base::json::text_of as text;
 
 const DESCRIPTION: &str = r#"Use this to connect a website or add a contact form to it. Example {"host":"shop.example.com","forms":["Contact"]}. Use project instead of host for a Site. Choose by name or id. For a new Form use sites.forms.create with publish true. Pass tracking, consent (false for your own banner using pst.consent), chatWidget, enhanceForms, calendar or paymentLinks as needed. thankYouUrl is a path or HTTPS address on the same host. To check existing HTML pass forms [{form, fields, revision, contactWorkflow}]. Capture is advanced, only for forms you cannot edit. Resolve choices by id, then paste the returned snippet once and place the examples where needed."#;
 
@@ -64,10 +65,6 @@ async fn call(ctx: &Ctx, tool: &'static str, input: Value) -> Result<Value, Erro
         CallResult::Ok { data, .. } => Ok(data),
         CallResult::Err(error) => Err(error.into()),
     }
-}
-
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
-    v[key].as_str().unwrap_or_default()
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {

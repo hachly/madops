@@ -10,7 +10,7 @@ use madops_base::error::Error;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, db_of, place_of, record_tool};
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -168,15 +168,9 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(refuse(&[Problem::new("pageId", "This page has no text to draft markup from yet.")]));
     }
     let kind = input["type"].as_str().unwrap_or("");
-    let brief = [
-        format!("Write schema.org structured data of type {kind} as JSON-LD for this web page of {}.", row.name),
-        "Use only facts the page states. Answer with the JSON alone: no code fences and no words around it.".to_owned(),
-        String::new(),
-        "The page:".to_owned(),
-        words,
-    ]
-    .join("\n");
-    let answer = ask_model(&ctx, &ModelAsk { brief, ..ModelAsk::default() }).await?;
+    let system = format!("You write schema.org structured data of type {kind} for a business's web page, which search engines read. Use only facts the page states. Answer with the JSON-LD alone.");
+    let brief = format!("The page, on the website of {}:\n{words}", row.name);
+    let answer = ask_model(&ctx, &ModelAsk { system, brief, ..ModelAsk::default() }).await?;
     let markup = markup_of(&unfenced(suggestion_of(&answer)), "type")?;
     set_markup(&ctx, &row, page_id, Some(&markup), format!("Drafted {kind} structured data for a page")).await?;
     let cost = answer.get("usage").and_then(|u| u.get("cost")).filter(|c| !c.is_null()).cloned().unwrap_or_else(|| json!({ "amountMicros": 0, "currency": "USD" }));
@@ -211,6 +205,7 @@ pub fn tools() -> Vec<Tool> {
             output: z::object([("pageId", ID.clone()), ("version", z::number().int())]),
             tables: vec!["sites_projects", "sites_versions"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: edit(),
             examples: vec![json!({ "projectId": EXAMPLE_ID, "pageId": EXAMPLE_ID })],
             handler: handler(remove),

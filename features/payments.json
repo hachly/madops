@@ -5,1960 +5,314 @@
     {
       "id": "payments.account.connect",
       "title": "Connect a Payment account",
-      "behaviour": "Admins connect Payment accounts to an Account or a Sub-account through the provider's own onboarding: Stripe through Connect with direct charges by default, and PayPal, Square, Authorize.net, Wise and community providers through the same open interface. A Sub-account can have several. The Account or Sub-account is the seller, and we take no platform fee. Card details go only into the provider's hosted fields. An account with running subscriptions cannot be disconnected until they are moved or ended.",
-      "tools": ["payments.accounts.connect", "payments.accounts.list", "payments.accounts.disconnect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no Payment account",
-          "when": "they connect the fake provider and finish its onboarding",
-          "then": "the Payment account shows as ready, can take payments, and one Activity log entry names the Admin",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme has no Payment account",
-          "when": "they connect one",
-          "then": "refused with the permission error; nothing is connected",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no Payment account",
-          "when": "they leave the provider's onboarding unfinished",
-          "then": "the account shows as not ready and takes no payments, and Needs attention says what the provider still needs",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Admin role",
-          "given": "Acme has one ready Payment account",
-          "when": "they connect a second account from another provider",
-          "then": "both are listed as ready, and the first stays the default for new sales",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "needs": ["payments.subscription.manage"],
-          "given": "Ada's subscription runs on Acme's first Payment account",
-          "when": "they disconnect that account",
-          "then": "refused; the error says one running subscription must be moved or ended first",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has one ready Payment account",
-          "when": "it connects a second Payment account",
-          "then": "the connection waits for a person's approval in the Approvals list, and nothing is connected until someone approves",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has a ready Payment account",
-          "when": "they list Payment accounts",
-          "then": "only Birch's are listed, and Acme's id answers not found",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "visitor on a checkout page", "principal": "visitor",
-          "needs": ["payments.checkout.pay"],
-          "given": "Acme sells through its fake Payment account",
-          "when": "they pay with a test card",
-          "then": "the card number goes only to the provider's hosted fields; no request to our servers, and no log or row of ours, holds it",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor has no Payment account of its own",
-          "when": "they connect the fake provider for Harbor",
-          "then": "Harbor's Payment account is ready for its Brands to sell Client plans and take Sub-account Wallet top-ups, and Acme, Birch and Cedar cannot sell through it",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.connect.ac9"
-        }
+      "behaviour": "Admins connect Payment accounts to an Account or a Sub-account through the provider's own onboarding: Stripe through Connect with direct charges by default, and PayPal, Square, Authorize.net, Wise and community providers through the same open interface. A Sub-account can have several. The Account or Sub-account is the seller, and we take no platform fee. Card details go only into the provider's hosted fields. An account with running subscriptions cannot be disconnected until they are moved or ended. One ended at the provider shows as disconnected, and whoever manages them is told once.",
+      "tools": [
+        "payments.accounts.connect",
+        "payments.accounts.list",
+        "payments.accounts.disconnect"
       ]
     },
     {
       "id": "payments.account.default",
       "title": "Choose which Payment account takes new sales",
       "behaviour": "Each Sub-account picks a default Payment account, and a Calendar, form, link or store can pick another. Switching changes only new sales. Old payments, refunds and subscriptions stay on the account that took them, and moving a subscription is a separate action. Changing the default is a payment setting.",
-      "tools": ["payments.accounts.set-default"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["payments.invoice.pay"],
-          "given": "Ada paid an invoice on Acme's first Payment account, and a second account is ready",
-          "when": "they make the second the default and Bob pays a new invoice",
-          "then": "Bob's payment is on the second account, and Ada's stays on the first",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.default.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme has two ready Payment accounts",
-          "when": "they change the default",
-          "then": "refused with the permission error; the default is unchanged",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.default.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme's second Payment account is not ready",
-          "when": "they make it the default",
-          "then": "refused; the error says the account cannot take payments yet",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.default.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has two ready Payment accounts",
-          "when": "it makes the second the default",
-          "then": "the change waits for a person's approval in the Approvals list, and the default stays until someone approves",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.default.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they changed the default a minute ago",
-          "when": "they undo",
-          "then": "the old default is back for new sales",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.default.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.subscription.manage"],
-          "given": "Ada's subscription runs on the first account",
-          "when": "they make the second account the default",
-          "then": "Ada's next renewal is still charged on the first account",
-          "test": "acceptance/payments/accounts.spec.ts#payments.account.default.ac6"
-        }
+      "tools": [
+        "payments.accounts.set-default"
       ]
     },
     {
       "id": "payments.event.receive",
       "title": "Apply payment events from providers once",
-      "behaviour": "Providers report payments, refunds, disputes and subscription changes by signed events. Each event is checked against the provider's signature and the Payment account it names, applied once by the provider's event id, and applied in a safe order when events arrive late or out of order. An event with a bad signature, or for a payment we do not know, changes nothing and raises an internal alert.",
-      "tools": ["payments.events.receive"],
-      "surfaces": ["rest"],
-      "dependsOn": ["payments.account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "fake payment provider",
-          "needs": ["payments.invoice.send"],
-          "given": "Ada has a sent invoice",
-          "when": "it reports the invoice's payment as succeeded",
-          "then": "the invoice shows paid, and one payment is linked to it on the Payment account named in the event",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "fake payment provider",
-          "needs": ["payments.invoice.send"],
-          "given": "Ada's invoice was paid by an event",
-          "when": "it sends the same event again",
-          "then": "nothing changes: one payment, one receipt",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "fake payment provider",
-          "needs": ["payments.invoice.send"],
-          "given": "Ada paid her invoice and was then refunded half",
-          "when": "the refund event arrives before the payment event",
-          "then": "the invoice ends paid in full and half refunded, reading partly refunded, the same as when the events arrive in order",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "fake payment provider",
-          "given": "Acme's Payment account is connected",
-          "when": "an event arrives with a bad signature",
-          "then": "it is refused and an internal alert is raised; nothing changes",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "App with a scoped key for Acme that includes edit in Payments",
-          "principal": "app", "via": "rest",
-          "needs": ["payments.invoice.send"],
-          "given": "Ada has a sent invoice",
-          "when": "it posts a made-up payment succeeded event through REST",
-          "then": "refused; only events signed by the provider count, and the invoice stays sent",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "fake payment provider",
-          "needs": ["payments.invoice.send"],
-          "given": "Ada has a sent invoice in Acme",
-          "when": "an event signed for Birch's Payment account names Ada's invoice",
-          "then": "it changes nothing in Acme or Birch, and an internal alert is raised",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "fake payment provider",
-          "needs": ["payments.subscription.manage"],
-          "given": "Ada's weekly subscription is active on Acme's Payment account",
-          "when": "it reports the subscription renewed, and sends the same event again",
-          "then": "her period moves on one week, once, and her next renewal comes due at the new period's end",
-          "test": "acceptance/payments/events.spec.ts#payments.event.receive.ac7"
-        }
+      "behaviour": "Providers report payments, refunds, disputes and subscription changes by signed events. Each event is checked against the provider's signature and the Payment account it names, applied once by the provider's event id, and applied in a safe order when events arrive late or out of order. An event with a bad signature, or for a payment we do not know, changes nothing and raises an internal alert. A dispute, or a bank's inquiry before one, shows its reason and the date to answer by on the payment, and tells those who may refund, with a link to answer at the provider.",
+      "tools": [
+        "payments.events.receive"
       ]
     },
     {
       "id": "payments.product.create",
       "title": "Add products and prices to the catalogue",
-      "behaviour": "Products are a kind of Record in the Sub-account's catalogue, with a name, description, images and one or more prices: one-time or recurring, in a currency, with tax settings. A price that has been used is never edited in place; changing it makes a new price, and past orders and running subscriptions keep theirs. Deleting a product moves it to the trash and stops new sales, while past orders keep their lines.",
-      "tools": ["payments.products.create", "payments.products.update", "payments.products.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's catalogue is empty",
-          "when": "they add 'Starter kit' with a one-time price and a monthly price in USD",
-          "then": "the product exists with both prices, shows in the catalogue at once, and one Activity log entry names the User",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "Acme's catalogue",
-          "when": "they add a product",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme's catalogue",
-          "when": "they add a product with a negative price",
-          "then": "the error names the price; nothing is written",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.manage"],
-          "given": "Ada subscribes to the monthly price of 'Starter kit'",
-          "when": "they change that price",
-          "then": "a new price is used for new sales, and Ada's subscription keeps the old one",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["payments.checkout.pay"],
-          "given": "Ada bought 'Starter kit' last month",
-          "when": "they delete 'Starter kit'",
-          "then": "it leaves the catalogue and checkout, sits in the trash, and Ada's order keeps its line and price",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they deleted 'Starter kit' a minute ago",
-          "when": "they undo",
-          "then": "it is back in the catalogue with its prices",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'Starter kit' exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Connected assistant through MCP, with create in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's catalogue",
-          "when": "it adds 'Starter kit' with a one-time price",
-          "then": "the product exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.create.ac8"
-        }
+      "behaviour": "Products are a kind of Record in the Sub-account's catalogue, with a name, description, images and one or more prices: one-time or recurring, in a currency, with tax settings. A price is never edited in place: changing it makes a new price, and past orders and running subscriptions keep theirs; forms, payment links, carts and pay pages still open go on selling at the new one, and a price taken off sale stays off. Deleting a product moves it to the trash and stops new sales, while past orders keep their lines.",
+      "tools": [
+        "payments.products.create",
+        "payments.products.update",
+        "payments.products.delete"
       ]
     },
     {
       "id": "payments.product.variant",
       "title": "Sell variants and track stock",
-      "behaviour": "A product can have options such as size and colour, giving variants with their own price, SKU and stock. Stock goes down when an order is paid, in the same change that checks it, so the last unit is never sold twice. A sold-out variant cannot be bought unless the product allows backorders. Stock changes by hand are logged and can be undone.",
-      "tools": ["payments.products.update", "payments.inventory.adjust"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.product.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'T-shirt' exists",
-          "when": "they add sizes 'S', 'M' and 'L' with stock 5, 5 and 1",
-          "then": "three variants exist, each with its own SKU and stock",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.variant.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "visitor on a checkout page", "principal": "visitor",
-          "needs": ["payments.checkout.pay"],
-          "given": "one 'L' is left",
-          "when": "Ada and Bob check out an 'L' at the same instant",
-          "then": "one order is paid and stock is 0; the other checkout is told it is sold out before any charge",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.variant.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'S' has stock 5",
-          "when": "they take 6 off by hand",
-          "then": "refused; the error says stock cannot go below zero",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.variant.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "'S' has stock 5",
-          "when": "they change its stock",
-          "then": "refused with the permission error; stock is unchanged",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.variant.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they added 10 to 'M' a minute ago",
-          "when": "they undo",
-          "then": "'M' is back to its old stock, and both changes stay in the Activity log",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.product.variant.ac5"
-        }
+      "behaviour": "A product can have options such as size and colour, giving variants with their own price, SKU and stock. Stock goes down when an order is paid, in the same change that checks it, so the last unit is never sold twice. A sold-out variant cannot be bought unless the product allows backorders. Stock changes by hand are logged and can be undone. A dashboard's 'Low on stock' lists the variants with a tracked stock of five or fewer, the sold-out ones first.",
+      "tools": [
+        "payments.products.update",
+        "payments.inventory.adjust",
+        "payments.inventory.low"
       ]
     },
     {
       "id": "payments.tax.set",
       "title": "Charge tax on sales",
-      "behaviour": "Tax rates are set by hand per product and region, or worked out by the provider's automatic tax service from the buyer's address. Prices are tax-inclusive or tax-exclusive per Sub-account, and invoices can show the business's and the buyer's tax ids. The tax on each line is stored with the sale and never worked out again, so a later rate change leaves sent invoices as they were.",
-      "tools": ["payments.taxes.create", "payments.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.product.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["payments.invoice.create"],
-          "given": "'Starter kit' is priced tax-exclusive",
-          "when": "they add a 20% rate for buyers in Paris and invoice Ada, whose address is in Paris",
-          "then": "the invoice line shows 20% tax on top of the price, and the total includes it",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.tax.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.invoice.create"],
-          "given": "Acme prices tax-inclusive with the same 20% rate",
-          "when": "they invoice Ada for 'Starter kit'",
-          "then": "the total equals the price, and the tax inside it is shown",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.tax.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme has a 20% rate",
-          "when": "they change it",
-          "then": "refused with the permission error; the rate is unchanged",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.tax.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they add a rate of 120%",
-          "then": "the error names the rate; nothing is written",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.tax.set.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.invoice.send"],
-          "given": "Ada's invoice was sent with 20% tax",
-          "when": "they change the rate to 22%",
-          "then": "Ada's invoice still shows 20%, and new invoices use 22%",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.tax.set.ac5"
-        }
+      "behaviour": "Tax rates are set by hand per product and region, or worked out by the provider's automatic tax service from the buyer's address. Each rate, and automatic tax, says whether an order's delivery is taxed too; the delivery is then shared over the goods it brings by what they cost. Prices are tax-inclusive or tax-exclusive per Sub-account, and invoices can show the business's and the buyer's tax ids. The tax on each line is stored with the sale and never worked out again, so a later rate change leaves sent invoices as they were.",
+      "tools": [
+        "payments.taxes.create",
+        "payments.settings.update"
       ]
     },
     {
       "id": "payments.coupon.manage",
       "title": "Offer coupons",
-      "behaviour": "Coupons take a percentage or an amount off chosen products or prices, with a code, start and end dates, and limits on total and per-customer redemptions. On a subscription a coupon lasts once, for some cycles, or for good. A coupon past its limit or end date is refused at checkout with the reason. Live AI agents cannot give coupons or change prices.",
-      "tools": ["payments.coupons.create", "payments.coupons.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.product.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["payments.checkout.pay"],
-          "given": "'Starter kit' is in the catalogue",
-          "when": "they create 'SPRING10' for 10% off it, and Ada uses the code at checkout",
-          "then": "Ada pays 10% less, and the order records the coupon",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor on a checkout page", "principal": "visitor",
-          "needs": ["payments.checkout.pay"],
-          "given": "'SPRING10' allows 100 redemptions and has had 100",
-          "when": "Bob enters it",
-          "then": "refused with the reason that the coupon's limit is reached; the price is unchanged",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they create a coupon that ends before it starts",
-          "then": "the error names the dates; nothing is written",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "Acme",
-          "when": "they create a coupon",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "visitor on a checkout page", "principal": "visitor",
-          "needs": ["payments.subscription.manage"],
-          "given": "'FIRST3' takes 50% off the monthly price for 3 cycles",
-          "when": "Ada subscribes with it",
-          "then": "her first 3 renewals are half price and the fourth is full price",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "'SPRING10' exists",
-          "when": "Ada asks it for a discount",
-          "then": "it has no coupon or price tool, offers only the catalogue price, and nothing changes",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.manage"],
-          "given": "'HALF' takes 50% off for good, and Ada has a saved card",
-          "when": "they start Ada's monthly subscription with 'HALF'",
-          "then": "her first payment is half the price, and so is each renewal",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.renew"],
-          "given": "Ada's monthly subscription has 'HALF' (50% off for good), and her renewal was declined",
-          "when": "they retry the payment by hand",
-          "then": "half the price is charged, once, and the subscription is active again",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "User role",
-          "needs": ["payments.subscription.manage"],
-          "given": "'ONCE' allows 1 redemption, and Ada and Bob have saved cards",
-          "when": "they start Ada's subscription with 'ONCE', then Bob's",
-          "then": "Ada's starts; Bob's is refused with the reason that the coupon's limit is reached, nothing is charged to Bob, and 'ONCE' shows 1 redemption",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.renew"],
-          "given": "Ada's monthly subscription has 'FREE', which takes 100% off for good",
-          "when": "her period ends",
-          "then": "it renews with nothing charged: it stays active, its next period starts, and Needs attention shows nothing",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.subscription.move"],
-          "given": "Ada's monthly subscription has 'FIRST3' (50% off for 3 cycles), and 2 of its renewals were half price",
-          "when": "they move it to Acme's second Payment account and Ada adds her card through the link",
-          "then": "her next renewal, on the second account, is half price, and the one after is full price",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.renew"],
-          "given": "Ada's monthly subscription has renewed 5 times at full price",
-          "when": "they apply 'ONCE20', 20% off once, to it",
-          "then": "her next renewal is 20% off, and the one after is full price",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac12"
-        },
-        {
-          "id": "ac13", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.renew"],
-          "given": "Ada's monthly subscription has renewed 5 times at full price",
-          "when": "they apply 'FIRST3' (50% off for 3 cycles) to it",
-          "then": "her next renewal and the 3 after it are half price, as for a subscription started with 'FIRST3', and the fifth is full price",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac13"
-        },
-        {
-          "id": "ac14", "kind": "edge", "as": "User role",
-          "needs": ["payments.subscription.manage"],
-          "given": "Ada is halfway through a month on a $100 monthly price with 'HALF' (50% off for good)",
-          "when": "they move her to a $200 monthly price",
-          "then": "her invoice charges $25, half the difference after the coupon, not $50, and her next renewal is $100",
-          "test": "acceptance/payments/catalogue.spec.ts#payments.coupon.manage.ac14"
-        }
+      "behaviour": "Coupons take a percentage or an amount off chosen products or prices, with a code, start and end dates, and limits on total and per-customer redemptions. On a subscription a coupon comes off the first payment, a number of payments from the first on, or every one. A coupon past its limit or end date is refused at checkout with the reason. Live AI agents cannot give coupons or change prices.",
+      "tools": [
+        "payments.coupons.create",
+        "payments.coupons.update"
       ]
     },
     {
       "id": "payments.invoice.create",
       "title": "Create an invoice",
-      "behaviour": "An invoice has a Contact, optional links to a Company or Opportunity, line items from the catalogue or typed in, quantities, discounts, tax, a due date, terms and attachments. Its number comes from the Sub-account's sequence and is never reused. Totals are worked in whole minor units of the currency. Its look comes from the document builder, and it renders to PDF. A draft can be edited and undone; once sent, it changes only by voiding or refunding.",
-      "tools": ["payments.invoices.create", "payments.invoices.update", "payments.invoices.pdf"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists, and 'Starter kit' is in the catalogue",
-          "when": "they draft an invoice for Ada with two 'Starter kit' and a typed line 'Setup'",
-          "then": "the draft has the next number in Acme's sequence and the right totals, and one Activity log entry names the User",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "Ada exists",
-          "when": "they draft an invoice for Ada",
-          "then": "refused with the permission error; nothing is written and no number is used",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada exists",
-          "when": "they draft an invoice with no lines",
-          "then": "the error says an invoice needs at least one line; nothing is written",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada exists",
-          "when": "they set a due date before the issue date",
-          "then": "the error names the due date; nothing is written",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Acme's next invoice number is free",
-          "when": "Sam and Kim each draft an invoice at the same instant",
-          "then": "they get two different numbers in sequence, and no number is used twice",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "Ada has an Opportunity at the Proposal stage, with Northwind as her Company",
-          "when": "they link the draft to that Opportunity and to Northwind",
-          "then": "the invoice shows on the Opportunity and on Northwind with its status and total",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they changed a draft's quantity from 2 to 3 a minute ago",
-          "when": "they undo",
-          "then": "the quantity and totals are back as they were",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has a draft invoice in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "App with a scoped key for Acme that includes create in Payments",
-          "principal": "app", "via": "rest",
-          "given": "Ada exists",
-          "when": "it drafts an invoice for Ada through REST",
-          "then": "the draft exists, and the Activity log names the App",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "User role",
-          "given": "Ada's draft has 40 lines",
-          "when": "they download its PDF",
-          "then": "the PDF uses the Brand's styles, repeats the header and footer on each page, and its total matches the invoice",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.create.ac10"
-        }
+      "behaviour": "An invoice has a Contact, optional links to a Company or Opportunity, line items from the catalogue or typed in, quantities, discounts, tax, a due date, terms and attachments. Its number comes from the Sub-account's sequence and is never reused. Totals are worked in whole minor units of the currency. A Company billed is shown with its tax number, as when it was sent. Its look comes from the document builder, and it renders to PDF in the business's language. A draft can be edited and undone; once sent, it changes only by voiding or refunding.",
+      "tools": [
+        "payments.invoices.create",
+        "payments.invoices.update",
+        "payments.invoices.pdf"
       ]
     },
     {
       "id": "payments.invoice.send",
       "title": "Send an invoice",
-      "behaviour": "Sending marks the invoice sent and delivers a link to its hosted payment page by email, SMS or both, from the Sub-account's Channel accounts, with the PDF attached to the email. Invoices are informational messages under the consent rules. Sending cannot be undone. Sending invoices to many Contacts at once is a bulk send.",
-      "tools": ["payments.invoices.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.create", "conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has a draft invoice",
-          "when": "they send it by email",
-          "then": "the captured email to ada@example.com has the payment link and the PDF, the invoice is sent, and the Activity log names the User",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Bob has a draft invoice",
-          "when": "they send it by SMS",
-          "then": "the captured SMS to +12025550199 has the payment link",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with create but not send in Payments",
-          "given": "Ada has a draft invoice",
-          "when": "they send it",
-          "then": "refused with the permission error; the invoice stays a draft and nothing is sent",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Cy has a draft invoice and no phone",
-          "when": "they send it by SMS",
-          "then": "the error says Cy has no phone; nothing is sent and the invoice stays a draft",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada replied STOP to an SMS, and her invoice goes by SMS and email",
-          "when": "they send it",
-          "then": "the SMS is blocked with the opt-out reason, and the email goes",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "50 Contacts each have a draft invoice",
-          "when": "it sends all 50 in one call",
-          "then": "the send waits for a person's approval in the Approvals list, naming the 50 recipients and totals, and nothing goes until someone approves",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "Ada's invoice was sent yesterday",
-          "when": "they send it again",
-          "then": "the same link and number go again, and both sends are in the Activity log",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.send.ac7"
-        }
+      "behaviour": "Sending marks the invoice sent and delivers a link to its hosted payment page by email, SMS or both, from the Sub-account's Channel accounts, with the PDF attached to the email and links to the invoice's files, which its payment page lists too. Invoices are informational messages under the consent rules. Sending cannot be undone. A draft whose due date has passed goes out issued that day with as many days to pay as it gave, unless staff keep its dates. Sending invoices to many Contacts at once is a bulk send.",
+      "tools": [
+        "payments.invoices.send"
       ]
     },
     {
       "id": "payments.invoice.pay",
       "title": "Pay an invoice",
-      "behaviour": "The Contact pays on the invoice's hosted page through the Payment account that issued it, in full, or in parts or by schedule where the invoice allows. Each payment is applied once from the provider's event, posts to the payments ledger and sends a receipt. An invoice moves through sent, partly paid, paid and overdue. Staff can record a payment made outside, such as cash, with a note. Paid invoices and their payments are financial records kept even when the Contact is erased.",
-      "tools": ["payments.invoices.pay", "payments.invoices.record-payment", "payments.invoices.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.send", "payments.event.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "Ada's invoice is sent",
-          "when": "she pays in full with the fake provider's test card",
-          "then": "the invoice is paid, the payment is linked to it on the Payment account that issued it, and a receipt email goes to Ada",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "Ada's invoice allows part payments",
-          "when": "she pays half, then pays the rest a week later",
-          "then": "the invoice is partly paid with the rest due after the first payment, and paid after the second",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "Ada's invoice is sent",
-          "when": "she pays with the fake provider's declined card",
-          "then": "she sees the decline reason; the invoice stays sent, and no payment is recorded",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "Ada's invoice is sent",
-          "when": "they record a cash payment on it",
-          "then": "refused with the permission error; the invoice stays sent",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "Bob paid his invoice in cash at the counter",
-          "when": "they record the cash payment with the note 'paid at the counter'",
-          "then": "the invoice is paid, the payment shows as cash with the note, and the Activity log names the User",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "Ada's invoice is open in two browser tabs",
-          "when": "she pays in both at the same instant",
-          "then": "one payment is kept; a second charge, if the provider took one, is refunded at once",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "Ada's invoice was due yesterday and is unpaid",
-          "when": "they open the invoice list",
-          "then": "it shows as overdue, and Ada can still pay it",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role", "needs": ["contacts.erase"],
-          "given": "Ada paid an invoice",
-          "when": "they erase Ada",
-          "then": "the invoice, its payment and its ledger postings stay as financial records",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "User role",
-          "given": "Ada paid half of an invoice that was due three days ago",
-          "when": "they list invoices",
-          "then": "the invoice counts under 'Overdue' and not under 'Due', and 'Overdue' grows by what is still owed",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.pay.ac9"
-        }
+      "behaviour": "The Contact pays on the invoice's hosted page through the Payment account that issued it, in full, or in parts or by schedule where the invoice allows. Each payment is applied once from the provider's event, posts to the payments ledger and sends a receipt. An invoice moves through sent, partly paid, paid and overdue. Whoever looks after the Contact is told of a refused payment and an overdue invoice or part. Staff can record a payment made outside, such as cash or a card at the counter, with a note. Paid invoices and their payments are financial records kept even when the Contact is erased.",
+      "tools": [
+        "payments.invoices.pay",
+        "payments.invoices.record-payment",
+        "payments.invoices.list"
       ]
     },
     {
       "id": "payments.invoice.void",
       "title": "Void an invoice",
-      "behaviour": "An unpaid invoice can be voided: it keeps its number, shows as void, and its payment page stops taking payments. A paid or partly paid invoice cannot be voided; it is refunded instead. Voiding cannot be undone.",
-      "tools": ["payments.invoices.void"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's invoice is sent and unpaid",
-          "when": "they void it",
-          "then": "it shows as void with its number kept, and the Activity log names the User",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.void.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with edit but not delete in Payments",
-          "given": "Ada's invoice is sent",
-          "when": "they void it",
-          "then": "refused with the permission error; the invoice is unchanged",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.void.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["payments.invoice.pay"],
-          "given": "Ada paid half of her invoice",
-          "when": "they void it",
-          "then": "refused; the error says to refund the payment instead",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.void.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "they voided Ada's invoice a minute ago",
-          "when": "they try to undo it",
-          "then": "the tool says voiding cannot be undone; the invoice stays void",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.void.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "Ada's invoice was voided after she opened the page",
-          "when": "she pays",
-          "then": "refused before any charge; the page says the invoice is void",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.void.ac5"
-        }
+      "behaviour": "An unpaid invoice can be voided: it keeps its number, shows as void, and its payment page stops taking payments. A paid or partly paid invoice cannot be voided; it is refunded, or its rest closed, instead. Voiding cannot be undone.",
+      "tools": [
+        "payments.invoices.void"
+      ]
+    },
+    {
+      "id": "payments.invoice.revise",
+      "title": "Change a sent invoice, or close its rest",
+      "behaviour": "A sent invoice with something left to pay can be changed: its lines, discount, terms and the due dates of what nobody has paid. A line that stays keeps its price and tax. The invoice never comes to less than what is paid. With a payment schedule the last open part takes the difference. Its page and reminders follow at once; a payment from a page opened before is refused. The rest of a partly paid invoice can be closed: it is no longer due, and the Contact's timeline says so. An appointment owes what the invoice for its rest says. Neither waits for a payment on its way; closing can't be undone.",
+      "tools": [
+        "payments.invoices.revise",
+        "payments.invoices.close"
       ]
     },
     {
       "id": "payments.invoice.recurring",
       "title": "Send invoices on a schedule",
-      "behaviour": "A recurring invoice makes and sends a new invoice on a schedule (weekly, monthly, yearly or custom) from a start date, until an end date or a count. With the Contact's saved card and their agreement to automatic payment, each invoice is charged when it is issued. A monthly date past the end of a short month uses that month's last day. Editing the schedule changes only future invoices.",
-      "tools": ["payments.invoices.schedules.create", "payments.invoices.schedules.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.send", "payments.charge.saved-method"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists",
-          "when": "they schedule a monthly invoice for Ada from 1 December 2026, 3 times",
-          "then": "invoices are made and sent on 1 December, 1 January and 1 February, and none after",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.recurring.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada saved her card and agreed to automatic payment",
-          "when": "the next scheduled invoice is issued",
-          "then": "it is charged to her card at once, marked paid, and she gets a receipt",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.recurring.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada pays automatically, and her card is now declined",
-          "when": "the next invoice is issued",
-          "then": "it stays sent with a link for Ada to pay, and Needs attention shows the failed payment",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.recurring.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "Ada exists",
-          "when": "they schedule a recurring invoice",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.recurring.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada's schedule has sent one invoice",
-          "when": "they add a line to the schedule",
-          "then": "the sent invoice is unchanged, and the next one has the new line",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.recurring.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a monthly schedule on the 31st, starting 31 January 2027",
-          "when": "February comes",
-          "then": "the invoice is issued on 28 February, and March's on 31 March",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.recurring.ac6"
-        }
+      "behaviour": "A recurring invoice makes and sends an invoice weekly, monthly, yearly or custom from a start date, until an end date, a count or staff end it. With the Contact's saved card and their agreement to automatic payment, each is charged when issued. A monthly date past a short month's end uses its last day. Each bills the Company the schedule names, if any. Edits change only future invoices. Of the dates that passed, only the latest gets an invoice. A Contact in the trash is sent and charged nothing. Staff see each date left out, and why one can't be sent or made, which is tried again hourly.",
+      "tools": [
+        "payments.invoices.schedules.create",
+        "payments.invoices.schedules.update"
       ]
     },
     {
       "id": "payments.invoice.reminder",
       "title": "Remind about unpaid invoices",
-      "behaviour": "A Sub-account can send reminders before and after an invoice's due date and add late fees on a schedule it sets. A late fee is its own line with its own Activity log entry. Reminders stop as soon as the invoice is paid or voided, and check payment status and consent again when they go.",
-      "tools": ["payments.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme reminds 3 days after the due date, and Ada's invoice is unpaid",
-          "when": "3 days pass after its due date",
-          "then": "one reminder email with the payment link goes to Ada",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.reminder.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.invoice.pay"],
-          "given": "the same setting",
-          "when": "Ada pays one day before the reminder is due",
-          "then": "no reminder goes",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.reminder.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme reminds 3 days after the due date",
-          "when": "they change it to 1 day",
-          "then": "refused with the permission error; the setting is unchanged",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.reminder.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they set a negative late fee",
-          "then": "the error names the fee; nothing changes",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.reminder.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme adds a late fee 7 days after the due date, and Ada's invoice is unpaid",
-          "when": "7 days pass",
-          "then": "the fee is added once as its own line, the total rises, and the Activity log records it",
-          "test": "acceptance/payments/invoices.spec.ts#payments.invoice.reminder.ac5"
-        }
+      "behaviour": "A Sub-account can send reminders before and after an invoice's due date, by the channels it was sent with and in the hours messages may go, and add late fees on a schedule it sets. They count from the due date or, for one sent after it, from as many days after it was sent; none goes on the day it was sent. Switched on or given new days, they reach invoices already sent: past days are not made up, and one nothing was planned for gets no late fee. A late fee is its own line and log entry. They check payment and consent when they go: stop once paid or voided, wait while a bank payment runs.",
+      "tools": [
+        "payments.settings.update"
       ]
     },
     {
       "id": "payments.estimate.send",
       "title": "Send an estimate",
-      "behaviour": "An estimate is a priced offer with line items, optional items the customer can tick, an expiry date and one or more recipients. The customer accepts or declines it with a reason on its hosted page, and acceptance can turn it into an invoice at once with the chosen items. The first answer wins. An expired estimate cannot be accepted.",
-      "tools": ["payments.estimates.create", "payments.estimates.send", "payments.estimates.respond"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["conversations.send"],
-          "given": "Ada exists",
-          "when": "they send Ada an estimate with two lines and one optional line, expiring in 14 days",
-          "then": "the captured email has the estimate link, the estimate is sent, and the Activity log names the User",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Ada, a visitor on her estimate's page", "principal": "visitor",
-          "needs": ["payments.invoice.create"],
-          "given": "the estimate turns into an invoice on acceptance",
-          "when": "she ticks the optional line and accepts",
-          "then": "the estimate is accepted, and an invoice with all three lines exists for Ada",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a visitor on her estimate's page", "principal": "visitor",
-          "given": "the estimate expired yesterday",
-          "when": "she tries to accept it",
-          "then": "refused; the page says the estimate has expired",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "Ada exists",
-          "when": "they create an estimate",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Bob, a visitor on the estimate's page", "principal": "visitor",
-          "given": "an estimate went to Ada and Bob, and Ada accepted it",
-          "when": "Bob opens it and declines",
-          "then": "his answer is refused, and the page says it was already accepted",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Ada, a visitor on her estimate's page", "principal": "visitor",
-          "given": "the estimate is sent",
-          "when": "she declines with the reason 'too expensive'",
-          "then": "the estimate is declined, and the reason shows to staff",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they removed a line from a draft estimate a minute ago",
-          "when": "they undo",
-          "then": "the line is back with its totals",
-          "test": "acceptance/payments/estimates.spec.ts#payments.estimate.send.ac7"
-        }
+      "behaviour": "An estimate is a priced offer with line items, lines the customer picks one of, optional items they can tick, an expiry date, one or more recipients and an optional Opportunity. The customer accepts or declines it with a reason on its hosted page; accepting needs something chosen. Acceptance can turn it into an invoice at once with the chosen items, and with a deposit the invoice asks for it that day and for the rest on the day the estimate says, else after the usual due days. The first answer wins. An expired estimate cannot be accepted.",
+      "tools": [
+        "payments.estimates.create",
+        "payments.estimates.send",
+        "payments.estimates.respond"
       ]
     },
     {
       "id": "payments.payment-link.send",
       "title": "Send a Contact a payment link by text",
-      "behaviour": "Staff text a Contact a link to pay an amount or chosen products, which makes an invoice behind it. A Live AI agent may send the Contact it is talking to a payment link at catalogue prices, and nothing else: it cannot change prices or give discounts.",
-      "tools": ["payments.payment-link.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Bob exists, and 'Starter kit' is in the catalogue",
-          "when": "they text Bob a payment link for 'Starter kit', and Bob pays it",
-          "then": "the captured SMS to +12025550199 has the link, and the invoice behind it is paid",
-          "test": "acceptance/payments/links.spec.ts#payments.payment-link.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with create but not send in Payments",
-          "given": "Bob exists",
-          "when": "they text Bob a payment link",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/payments/links.spec.ts#payments.payment-link.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Cy has no phone",
-          "when": "they text Cy a payment link",
-          "then": "the error says Cy has no phone; nothing is sent and no invoice is made",
-          "test": "acceptance/payments/links.spec.ts#payments.payment-link.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create", "ai.live-agent.channels"],
-          "given": "its author let it send payment links for 'Starter kit'",
-          "when": "Ada asks how to pay",
-          "then": "Ada gets a link at the catalogue price, and the Activity log names the Live AI agent",
-          "test": "acceptance/payments/links.spec.ts#payments.payment-link.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "the same agent",
-          "when": "Ada asks for a link at half price",
-          "then": "it can only send the catalogue price, or hand Ada to a person; no other price is sent",
-          "test": "acceptance/payments/links.spec.ts#payments.payment-link.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Bob replied STOP to an earlier SMS",
-          "when": "they text Bob a payment link",
-          "then": "the SMS is blocked with the opt-out reason",
-          "test": "acceptance/payments/links.spec.ts#payments.payment-link.send.ac6"
-        }
+      "behaviour": "Staff text a Contact a link to pay an amount or chosen products. The invoice it makes is in Payments and on the Contact's timeline like any other, paid or not. A Live AI agent may send the Contact it is talking to a payment link at catalogue prices, and nothing else: it cannot change prices or give discounts.",
+      "tools": [
+        "payments.payment-link.send"
       ]
     },
     {
       "id": "payments.link.create",
       "title": "Share a payment link",
       "behaviour": "A payment link sells one or more products, one-time or recurring, on a hosted page in the Brand's colours, with optional editable quantities within limits. Anyone with the link can pay, and each payment makes an order and adds or matches the Contact. A link can be switched off, after which it says it no longer works. Sending a link to many Contacts is a bulk send.",
-      "tools": ["payments.links.create", "payments.links.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.product.create", "payments.account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Starter kit' is in the catalogue",
-          "when": "they make a link for it, and Bob pays through the link",
-          "then": "an order for Bob is paid on the default Payment account and linked to his Contact",
-          "test": "acceptance/payments/links.spec.ts#payments.link.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor on a payment link", "principal": "visitor",
-          "given": "the link was switched off",
-          "when": "they try to pay",
-          "then": "refused before any charge; the page says the link no longer works",
-          "test": "acceptance/payments/links.spec.ts#payments.link.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "'Starter kit' is in the catalogue",
-          "when": "they make a payment link",
-          "then": "refused with the permission error; no link exists",
-          "test": "acceptance/payments/links.spec.ts#payments.link.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "visitor on a payment link", "principal": "visitor",
-          "given": "the link lets buyers pick 1 to 5 'Starter kit'",
-          "when": "they ask for 6",
-          "then": "refused, saying 5 is the most; nothing is charged",
-          "test": "acceptance/payments/links.spec.ts#payments.link.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with send in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["contacts.bulk.send"],
-          "given": "a link for 'Starter kit' exists",
-          "when": "it sends the link to 200 Contacts",
-          "then": "the send waits for a person's approval in the Approvals list, and nothing goes until someone approves",
-          "test": "acceptance/payments/links.spec.ts#payments.link.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they switched the link off a minute ago",
-          "when": "they undo",
-          "then": "the link takes payments again",
-          "test": "acceptance/payments/links.spec.ts#payments.link.create.ac6"
-        }
+      "tools": [
+        "payments.links.create",
+        "payments.links.update"
       ]
     },
     {
       "id": "payments.checkout.pay",
       "title": "Sell on an order form",
       "behaviour": "An order form on a site page sells chosen products, with optional order bumps, and collects contact details and payment in one step through the provider's hosted fields. A paid checkout makes one order, adds or matches the Contact, starts any subscription and sends a receipt. A repeated submit of the same checkout charges once. A declined payment makes no paid order.",
-      "tools": ["payments.checkouts.create", "payments.checkouts.complete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.product.create", "payments.account.connect", "contacts.upsert"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on an order form", "principal": "visitor",
-          "needs": ["sites.page.publish"],
-          "given": "Acme's order form sells 'Starter kit' with the bump 'Quick start call', and Ada exists",
-          "when": "a visitor with email ada@example.com buys both",
-          "then": "one paid order with two lines is linked to Ada's existing Contact, and a receipt email goes to her",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor on an order form", "principal": "visitor",
-          "given": "the same form",
-          "when": "they pay with the fake provider's declined card",
-          "then": "they see the decline reason, and no paid order exists",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor on an order form", "principal": "visitor",
-          "given": "the same form",
-          "when": "they press pay twice and the network repeats the request",
-          "then": "one charge and one order exist",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "visitor on an order form", "principal": "visitor",
-          "given": "the bank asks for an extra check on the card",
-          "when": "the visitor fails it",
-          "then": "no charge is taken and no paid order exists",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "the order form sells 'Starter kit'",
-          "when": "they change which products it sells",
-          "then": "refused with the permission error; the form is unchanged",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "visitor on an order form", "principal": "visitor",
-          "given": "the form sells the monthly price of 'Starter kit'",
-          "when": "Bob buys it",
-          "then": "a subscription starts for Bob on that price, and the first payment is linked to it",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "visitor on an order form", "principal": "visitor",
-          "given": "the form sells the $10 monthly price of 'Starter kit' with the $20 monthly bump 'Support plan'",
-          "when": "Bob buys both with his card",
-          "then": "one payment of $30 is taken, a subscription starts for each price, both renew on the card he paid with, and at the period's end $10 and $20 are charged, once each",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.pay.ac7"
-        }
+      "tools": [
+        "payments.checkouts.create",
+        "payments.checkouts.complete"
       ]
     },
     {
       "id": "payments.cart.checkout",
       "title": "Check out a store cart",
-      "behaviour": "A store keeps each visitor's cart, and checkout checks stock, prices, coupons, shipping and tax again before taking payment. A price or stock change since the cart was filled is shown before paying and never charged silently. Signed-in Members can reuse their saved addresses and see only their own.",
-      "tools": ["payments.carts.update", "payments.checkouts.complete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.checkout.pay", "payments.product.variant"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor in Acme's store", "principal": "visitor",
-          "given": "their cart holds a 'T-shirt' in 'M' and 'Starter kit'",
-          "when": "they check out and pay",
-          "then": "one paid order has both lines, and 'M' stock goes down by one",
-          "test": "acceptance/payments/checkout.spec.ts#payments.cart.checkout.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor in Acme's store", "principal": "visitor",
-          "given": "'Starter kit' cost more when added than it does now",
-          "when": "they go to pay",
-          "then": "checkout shows the new total and asks them to confirm it; nothing is charged until they do",
-          "test": "acceptance/payments/checkout.spec.ts#payments.cart.checkout.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor in Acme's store", "principal": "visitor",
-          "given": "the last 'L' sold after it went into their cart",
-          "when": "they check out",
-          "then": "checkout says 'L' is sold out and removes it before payment",
-          "test": "acceptance/payments/checkout.spec.ts#payments.cart.checkout.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme's store checkout",
-          "when": "they turn off guest checkout",
-          "then": "refused with the permission error; the setting is unchanged",
-          "test": "acceptance/payments/checkout.spec.ts#payments.cart.checkout.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Ada, signed in to the store as a Member", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Ada and Bob have each saved an address",
-          "when": "she opens checkout",
-          "then": "only Ada's saved address is offered, and Bob's never reaches her browser",
-          "test": "acceptance/payments/checkout.spec.ts#payments.cart.checkout.ac5"
-        }
+      "behaviour": "A store keeps each visitor's cart, and checkout checks stock, prices, coupons, shipping and tax again before taking payment. A price or stock change since the cart was filled is shown before paying and never charged silently. Items that are no longer sold, or whose price was replaced, are taken out of the cart by name and the rest stays. Signed-in Members can reuse their saved addresses and see only their own.",
+      "tools": [
+        "payments.carts.update",
+        "payments.checkouts.complete"
       ]
     },
     {
       "id": "payments.shipping.rate",
       "title": "Charge shipping",
       "behaviour": "Shipping zones by country and region hold rates that are flat, by weight or by order total, with free shipping above an amount. Checkout offers the rates that fit the address and blocks the order when none does. Pickup in store is a rate with no address.",
-      "tools": ["payments.shipping.create", "payments.shipping.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.cart.checkout"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme ships to 'France'",
-          "when": "they add a flat rate for 'France', and Ada checks out to an address in Lyon",
-          "then": "the rate is offered and added to her total",
-          "test": "acceptance/payments/checkout.spec.ts#payments.shipping.rate.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "visitor in Acme's store", "principal": "visitor",
-          "given": "Acme has no rate for 'Japan'",
-          "when": "they check out to an address in 'Japan'",
-          "then": "checkout says Acme does not ship there, and the order cannot be paid",
-          "test": "acceptance/payments/checkout.spec.ts#payments.shipping.rate.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme's flat rate for 'France'",
-          "when": "they change it",
-          "then": "refused with the permission error; the rate is unchanged",
-          "test": "acceptance/payments/checkout.spec.ts#payments.shipping.rate.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "visitor in Acme's store", "principal": "visitor",
-          "given": "shipping to 'France' is free above a set order total",
-          "when": "their order is above it",
-          "then": "shipping costs nothing",
-          "test": "acceptance/payments/checkout.spec.ts#payments.shipping.rate.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "visitor in Acme's store", "principal": "visitor",
-          "given": "Acme offers pickup in store",
-          "when": "they pick it",
-          "then": "no address is asked for, and the order says pickup",
-          "test": "acceptance/payments/checkout.spec.ts#payments.shipping.rate.ac5"
-        }
+      "tools": [
+        "payments.shipping.create",
+        "payments.shipping.update"
       ]
     },
     {
       "id": "payments.checkout.abandoned",
       "title": "Recover abandoned checkouts",
-      "behaviour": "A checkout where the visitor gave an email or phone but did not pay is recorded as abandoned after a quiet period. Staff see and export them, and a workflow can start recovery messages, which are marketing and need the right consent. Paying later closes it. Exporting them is a bulk export.",
-      "tools": ["payments.checkouts.list", "payments.checkouts.export"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.checkout.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada typed her email on the order form and left without paying",
-          "when": "the quiet period passes",
-          "then": "an abandoned checkout for Ada shows with its products and total",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.abandoned.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Ada's checkout is abandoned",
-          "when": "she comes back and pays",
-          "then": "it closes as recovered and leaves the abandoned list",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.abandoned.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Payments",
-          "given": "Acme has abandoned checkouts",
-          "when": "they list them",
-          "then": "refused with the permission error",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.abandoned.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["workflows.enrol", "consent.opt-out"],
-          "given": "a workflow emails abandoned checkouts, and Bob unsubscribed from marketing email",
-          "when": "Ada's and Bob's checkouts are abandoned",
-          "then": "Ada gets the recovery email, and Bob's is blocked with the unsubscribe reason",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.abandoned.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme has abandoned checkouts",
-          "when": "they filter them by the field 'shoe size'",
-          "then": "the error names the unknown field; nothing is returned",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.abandoned.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with view and export in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has 400 abandoned checkouts",
-          "when": "it exports them all",
-          "then": "the export waits for a person's approval in the Approvals list, and no file exists until someone approves",
-          "test": "acceptance/payments/checkout.spec.ts#payments.checkout.abandoned.ac6"
-        }
+      "behaviour": "A checkout where the visitor gave an email or phone but did not pay is recorded as abandoned after a quiet period. Staff see and export them, with those whose payment was refused later or never confirmed at the bank, and the answers of whoever came from a form, and a workflow can start recovery messages, which are marketing and need the right consent. Paying later closes it, also in a new checkout: the same form sent again, or one of its products bought, but not while the bank still waits for the payer to confirm. Each appointment is paid on its own. Exporting them is a bulk export.",
+      "tools": [
+        "payments.checkouts.list",
+        "payments.checkouts.export"
       ]
     },
     {
       "id": "payments.subscription.manage",
       "title": "Manage subscriptions",
-      "behaviour": "Subscriptions start from checkouts, links, invoices or staff, on a recurring price. Staff pause and resume them, change the price or quantity with proration, apply a coupon, and cancel at once or at the period's end. Each change goes to the provider under the same operation id, so a retry changes nothing twice. A cancelled subscription cannot be resumed; a new one is started instead.",
-      "tools": ["payments.subscriptions.create", "payments.subscriptions.update", "payments.subscriptions.pause", "payments.subscriptions.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.checkout.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's monthly subscription renews on the 1st",
-          "when": "on the 10th they cancel it at the period's end",
-          "then": "it stays active until the 1st, is not charged again, then shows as cancelled",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada's subscription is active",
-          "when": "they pause it for two months and then resume it",
-          "then": "no renewal is charged while it is paused, and renewals start again after",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Ada is halfway through a month on 'Starter kit' monthly",
-          "when": "they move her to a dearer monthly price",
-          "then": "her next invoice charges the difference for the rest of the month, then the new price",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "Ada's subscription is active",
-          "when": "they cancel it",
-          "then": "refused with the permission error; the subscription is unchanged",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Ada's subscription was cancelled last month",
-          "when": "they resume it",
-          "then": "refused; the error says to start a new subscription",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada's subscription exists in Acme",
-          "when": "they cancel it by id",
-          "then": "not found; the subscription is unchanged",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with edit in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada's subscription is active",
-          "when": "it pauses the subscription with an operation_id, loses the response and retries",
-          "then": "the subscription is paused once, and the Activity log names the assistant and its User",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "Ada's monthly subscription renews on the 1st, and they paused it on the 15th",
-          "when": "the 1st passes, and they resume it on the 2nd",
-          "then": "nothing is charged for the period that ended while it was paused or on resuming, and her next renewal is charged on the 1st of the month after",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "User role",
-          "given": "Ada's monthly subscription renews on the 1st",
-          "when": "they pause it until the 10th of the month after next, and that day comes",
-          "then": "it is active again on the 10th with nothing charged then, no renewal was charged while it was paused, and its next renewal is charged on the 1st after",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac9"
-        },
-        {
-          "id": "ac10", "kind": "undo", "as": "User role",
-          "given": "they paused Ada's monthly subscription a minute ago",
-          "when": "they undo",
-          "then": "it is active again and its next renewal is charged at its period's end",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "User role",
-          "given": "Ada is halfway through a week on a weekly price of $70",
-          "when": "they move her to a weekly price of $140",
-          "then": "her invoice charges $35, half the weekly difference, and her next renewal is $140 at the week's end",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.manage.ac11"
-        }
+      "behaviour": "Subscriptions start from checkouts, links, invoices or staff, on a recurring price. Staff change the price or quantity with proration, apply a coupon, and cancel at once or at the period's end, which they can take back before it. A pause closes what it pays for and keeps the paid or free days left: the next charge comes after them; with none left, resuming starts and charges a new period. 7 days before a longer free trial turns into a charge, the Contact is told the amount and date, with a cancel link. A retry changes nothing twice. A cancelled subscription cannot be resumed; start a new one.",
+      "tools": [
+        "payments.subscriptions.create",
+        "payments.subscriptions.update",
+        "payments.subscriptions.pause",
+        "payments.subscriptions.cancel",
+        "payments.subscriptions.keep"
       ]
     },
     {
       "id": "payments.subscription.move",
       "title": "Move a subscription to another Payment account",
-      "behaviour": "Moving a running subscription to another Payment account is its own action, never a side effect of changing the default. Card details cannot move between accounts, so the Contact gets a link to add a card on the new account. The new subscription starts at the next period and the old one ends at its period's end only once the new one is ready, so no period is charged twice or missed.",
-      "tools": ["payments.subscriptions.move"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.subscription.manage", "payments.account.default"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Ada's monthly subscription is on Acme's first Payment account",
-          "when": "they move it to the second, and Ada adds her card through the link she is sent",
-          "then": "the next renewal is charged on the second account only, and the old subscription ends at its period's end",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.move.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "they started moving Ada's subscription",
-          "when": "Ada never adds a card on the new account",
-          "then": "the old subscription keeps renewing on the first account, and Needs attention lists the unfinished move",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.move.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Ada's subscription is on the first account",
-          "when": "they move it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.move.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Ada's subscription is on the first account",
-          "when": "it moves the subscription",
-          "then": "the move waits for a person's approval in the Approvals list, and nothing is sent to Ada until someone approves",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.move.ac4"
-        }
+      "behaviour": "Moving a running subscription to another Payment account is its own action, never a side effect of changing the default. Card details cannot move between accounts, so the Contact gets a link to add a card on the new account. Until they add it, the subscription renews on its old account; once they have, the same subscription is charged on the new one from its next payment on, so no period is charged twice or missed.",
+      "tools": [
+        "payments.subscriptions.move"
       ]
     },
     {
       "id": "payments.subscription.renew",
       "title": "Renew subscriptions and retry failed payments",
-      "behaviour": "Each period a subscription renews by charging its saved payment method on the Payment account that holds it. When a renewal fails, the subscription becomes past due, and the payment is retried on the schedule the Sub-account sets. The Contact gets a link to update their card, and staff see the failed payment in Needs attention. After the last retry the subscription is cancelled or left unpaid, as set. Staff can also retry by hand, one attempt at a time.",
-      "tools": ["payments.subscriptions.retry", "payments.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.subscription.manage"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme retries after 1, 3 and 5 days, and Ada's renewal is declined",
-          "when": "the second retry succeeds",
-          "then": "the subscription is active again, and the Needs attention item closes",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "Acme cancels after the last retry",
-          "when": "all three retries fail",
-          "then": "the subscription is cancelled, and Ada is told how to start again",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "Ada's subscription is past due",
-          "when": "they retry the payment by hand",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a retry of Ada's payment is in progress",
-          "when": "they retry it by hand",
-          "then": "refused; the error says a retry is already running, and at most one charge is made",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a visitor through the link in her failed payment email", "principal": "visitor",
-          "given": "her subscription is past due",
-          "when": "she adds a new card",
-          "then": "the payment is retried at once on the new card",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada's monthly subscription started on 31 January at noon",
-          "when": "its periods end",
-          "then": "it renews on the last day of February at noon, then on 31 March at noon, once each",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "fake payment provider",
-          "given": "Ada's 30 USD monthly renewal comes due, and the provider takes the charge but does not answer, even when asked again at once",
-          "when": "it answers a minute later",
-          "then": "while unanswered her subscription stays active with no past due, email or Needs attention; then it renews once, with one charge of 30 USD, never two",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "the provider has not answered Ada's 30 USD renewal",
-          "when": "they retry the payment by hand",
-          "then": "the renewal the provider took is answered, not charged again: one charge of 30 USD, and her period moves on once",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "Admin role",
-          "given": "the provider has not answered Ada's renewal for a day",
-          "when": "a minute more passes",
-          "then": "it is asked no more, so nothing is charged again; Needs attention asks staff to check the payment in the Payment account and retry it if it was not taken, and her subscription stays active, not past due",
-          "test": "acceptance/payments/subscriptions.spec.ts#payments.subscription.renew.ac9"
-        }
+      "behaviour": "Each period a subscription charges its saved payment method on its Payment account, with a receipt. A failed renewal makes it past due and is retried on the Sub-account's schedule: the Contact gets a link to update their card, staff see it in Needs attention. After the last it is cancelled or left unpaid, as set. While the Payment account can't take payments, renewals wait; an untraceable payment is never charged again. Staff can retry by hand. When its Offer closed or access ended, it ends without a charge, Contact and staff are told once. The Sub-account can stop or reword each message.",
+      "tools": [
+        "payments.subscriptions.retry",
+        "payments.settings.update"
       ]
     },
     {
       "id": "payments.refund.issue",
       "title": "Refund a payment",
       "behaviour": "Staff whose Role has refund in Payments refund a payment in full or in part, always on the Payment account that took it, with a provider key derived from the payment, so a retry never refunds twice. A refund is a compensating entry that is never undone, and it updates the invoice or order. Live AI agents can never refund. Other agents refund within their Grant's money cap, and above it a person must approve.",
-      "tools": ["payments.refunds.create", "payments.invoices.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada paid her invoice in full",
-          "when": "they refund half",
-          "then": "half goes back on the Payment account that took it, the invoice shows partly refunded, Ada gets a receipt, and the Activity log names the User",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Ada's payment was already half refunded",
-          "when": "they refund the full amount again",
-          "then": "refused; the error says only half is left to refund",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada paid her invoice",
-          "when": "the provider refuses the refund",
-          "then": "the payment shows as not refunded, and Needs attention shows the failed refund with the provider's reason",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "Ada paid her invoice",
-          "when": "they refund it",
-          "then": "refused with the permission error; nothing is refunded",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "in-app assistant acting for an Admin, on a Grant whose money cap is below the refund", "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "Ada paid her invoice",
-          "when": "the Admin asks it to refund Ada in full",
-          "then": "a preview card shows the payment, the amount and the Payment account; nothing is refunded until a person approves",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with refund in Payments and a money cap above the refund in its Grant", "principal": "connected-assistant", "via": "mcp",
-          "given": "Bob paid his invoice",
-          "when": "it refunds Bob with an operation_id, loses the response and retries",
-          "then": "one refund is made, and the Activity log names the assistant and its User",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Live AI agent talking to Ada", "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada paid her invoice",
-          "when": "Ada asks it for her money back",
-          "then": "it has no refund tool and hands Ada to a person; nothing is refunded",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role", "needs": ["payments.account.default"],
-          "given": "Ada paid on Acme's first Payment account, and the second is now the default",
-          "when": "they refund Ada",
-          "then": "the refund goes out on the first account",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "User role",
-          "given": "they refunded Ada a minute ago",
-          "when": "they try to undo the refund",
-          "then": "the tool says a refund cannot be undone; nothing changes",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "custom Role with view and edit but not refund in Payments",
-          "given": "Ada paid her invoice",
-          "when": "they refund it",
-          "then": "refused with the permission error; nothing is refunded, and they can still edit Ada's open invoices",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Connected assistant through MCP, with edit but not refund in Payments in its Grant", "principal": "connected-assistant", "via": "mcp",
-          "given": "Bob paid his invoice",
-          "when": "it refunds Bob",
-          "then": "refused with the permission error, and no approval request is made; nothing is refunded",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "User role", "via": "web",
-          "given": "three paid invoices in Acme, the first then refunded in full and the second by half",
-          "when": "they list invoices, and open 'Payments › Invoices' on the web",
-          "then": "'Received' counts the second and third invoices but not the first, grows by the second net of its refund and the third in full, and the page's 'Received' tile shows that count and total",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac12"
-        },
-        {
-          "id": "ac13", "kind": "edge", "as": "User role",
-          "given": "Ada paid half of an invoice due in a week, and half of that payment was refunded",
-          "when": "they list invoices",
-          "then": "the invoice, still owing, counts under 'Due' and not under 'Overdue', and 'Due' grows by what is still owed",
-          "test": "acceptance/payments/refunds.spec.ts#payments.refund.issue.ac13"
-        }
+      "tools": [
+        "payments.refunds.create",
+        "payments.invoices.list"
       ]
     },
     {
       "id": "payments.order.manage",
       "title": "Manage orders",
-      "behaviour": "Orders from checkouts, links and stores show their items, payments, shipping and fulfilment status. Staff mark items fulfilled with tracking details, which can tell the customer. Orders can be filtered and exported; an export by an agent needs a person's approval. An Import writes past orders without charges, receipts or workflows.",
-      "tools": ["payments.orders.list", "payments.orders.fulfil", "payments.orders.export"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.checkout.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's paid order has two items",
-          "when": "they mark both fulfilled with a tracking number",
-          "then": "the order shows as fulfilled with the tracking number, and the Activity log names the User",
-          "test": "acceptance/payments/sales.spec.ts#payments.order.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "Ada's order is paid",
-          "when": "they mark it fulfilled",
-          "then": "refused with the permission error; the order is unchanged",
-          "test": "acceptance/payments/sales.spec.ts#payments.order.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada ordered 2 of 'Starter kit'",
-          "when": "they mark 3 fulfilled",
-          "then": "the error says only 2 were ordered; nothing changes",
-          "test": "acceptance/payments/sales.spec.ts#payments.order.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada's order exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/payments/sales.spec.ts#payments.order.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with view and export in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has 1,000 orders",
-          "when": "it exports them all",
-          "then": "the export waits for a person's approval in the Approvals list, and no file exists until someone approves",
-          "test": "acceptance/payments/sales.spec.ts#payments.order.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Import of past orders from another platform",
-          "principal": "import",
-          "given": "Ada had two orders on the old platform",
-          "when": "they are imported with their source",
-          "then": "both show as imported orders linked to Ada; nothing is charged, no receipt goes and no workflow starts",
-          "test": "acceptance/payments/sales.spec.ts#payments.order.manage.ac6"
-        }
+      "behaviour": "Orders from checkouts, links and stores show items, payments, shipping and fulfilment status. Staff mark items fulfilled with tracking details, which can tell the customer. Until everything is sent they change who gets it, where, on which day and the card text; another delivery price there is shown, never charged or refunded by itself. They can always correct the email its later mail goes to. The receipt tells the delivery only at the Contact's main email. Orders can be filtered and exported; an agent's export needs approval. Imports write past orders without charges, receipts or workflows.",
+      "tools": [
+        "payments.orders.list",
+        "payments.orders.fulfil",
+        "payments.orders.update",
+        "payments.orders.export"
       ]
     },
     {
       "id": "payments.transaction.list",
       "title": "See every transaction",
-      "behaviour": "One list shows every payment and refund across invoices, orders, subscriptions, bookings and documents, with its Payment account, method, status and linked Contact, Company or Opportunity. It reads from the payments ledger, can be filtered, and exports to CSV. Staff limited to assigned Records see only their Contacts' transactions.",
-      "tools": ["payments.transactions.list", "payments.transactions.export"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada paid an invoice and Bob was refunded for an order",
-          "when": "they open transactions for this month",
-          "then": "both show with their Payment account, method, status and Contact, newest first",
-          "test": "acceptance/payments/sales.spec.ts#payments.transaction.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own Ada, and Kim owns Bob",
-          "when": "they list transactions",
-          "then": "only Ada's show",
-          "test": "acceptance/payments/sales.spec.ts#payments.transaction.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme has transactions",
-          "when": "they list from 10 May to 1 May",
-          "then": "the error says the range ends before it starts; nothing is returned",
-          "test": "acceptance/payments/sales.spec.ts#payments.transaction.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "App with a scoped key for Birch",
-          "principal": "app", "via": "rest",
-          "given": "Acme has transactions",
-          "when": "it lists transactions through REST",
-          "then": "only Birch's are returned",
-          "test": "acceptance/payments/sales.spec.ts#payments.transaction.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with view and export in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has 2,000 transactions",
-          "when": "it exports them all to CSV",
-          "then": "the export waits for a person's approval in the Approvals list, and no file exists until someone approves",
-          "test": "acceptance/payments/sales.spec.ts#payments.transaction.list.ac5"
-        }
+      "behaviour": "One list shows every payment and refund across invoices, orders, subscriptions, bookings and documents, with its Payment account, method, status and linked Contact, Company or Opportunity. It reads from the payments ledger, can be filtered, and exports to CSV. Staff limited to assigned Records see only their Contacts' transactions. Net sales is what customers paid for goods, services and delivery before tax, tips and passed-on card fees, less refunds and lost disputes, each on the day it happened; a gift card counts when it is sold, and what it pays or gets back is new money in no total.",
+      "tools": [
+        "payments.transactions.list",
+        "payments.transactions.export"
       ]
     },
     {
       "id": "payments.charge.saved-method",
       "title": "Save a payment method and charge it later",
       "behaviour": "A Contact saves a card in the provider's hosted fields, and their agreement to future charges is recorded. Staff see only the card's brand, last four digits and expiry. Staff or a workflow can charge a saved card for an amount the Contact agreed to; an agent above its Grant's money cap needs a person's approval. Removing a card stops future automatic charges.",
-      "tools": ["payments.cards.save", "payments.cards.charge", "payments.cards.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.account.connect", "contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a visitor through a link to save her card", "principal": "visitor",
-          "given": "Acme has a ready Payment account",
-          "when": "she saves a test card and agrees to future charges",
-          "then": "Ada's record shows the card's brand, last four digits and expiry, and her agreement with its wording and time",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada has a saved card",
-          "when": "they charge it for an agreed amount",
-          "then": "the payment succeeds on the account holding the card, Ada gets a receipt, and the Activity log names the User",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Payments",
-          "given": "Ada has a saved card",
-          "when": "they charge it",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada's saved card has expired",
-          "when": "they charge it",
-          "then": "refused with the provider's reason; nothing is charged",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with edit in Payments in its Grant and a money cap below the amount",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Ada has a saved card",
-          "when": "it charges her card",
-          "then": "the charge waits for a person's approval in the Approvals list, and nothing is charged until someone approves",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a visitor through a link to save her card", "principal": "visitor",
-          "given": "Acme has a ready Payment account",
-          "when": "she saves a card",
-          "then": "no request to our servers, and no log or row of ours, holds the full card number or security code",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["payments.invoice.recurring"],
-          "given": "Ada pays a recurring invoice automatically",
-          "when": "they remove her card and the next invoice is issued",
-          "then": "nothing is charged, and Ada is sent the link to pay",
-          "test": "acceptance/payments/cards.spec.ts#payments.charge.saved-method.ac7"
-        }
+      "tools": [
+        "payments.cards.save",
+        "payments.cards.charge",
+        "payments.cards.remove"
       ]
     },
     {
       "id": "payments.gift-card.manage",
       "title": "Sell and redeem gift cards",
-      "behaviour": "Gift cards are sold as products or issued by staff, each with a unique code and a balance in the Sub-account's currency. They can be redeemed in part at checkout or by staff, and two redemptions at once never spend the same balance twice. Every issue and redemption is kept with who did it.",
-      "tools": ["payments.gift-cards.issue", "payments.gift-cards.redeem"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.checkout.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on an order form", "principal": "visitor",
-          "given": "Acme sells a gift card of 50 USD",
-          "when": "Ada buys one for Bob",
-          "then": "a gift card with a unique code and a balance of 50 USD exists, and Bob's email gets the code",
-          "test": "acceptance/payments/gift-cards.spec.ts#payments.gift-card.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "visitor on an order form", "principal": "visitor",
-          "given": "Bob's gift card holds 50 USD",
-          "when": "he uses it on a 30 USD order",
-          "then": "the order is paid and the card holds 20 USD",
-          "test": "acceptance/payments/gift-cards.spec.ts#payments.gift-card.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "visitor on an order form", "principal": "visitor",
-          "given": "Bob's gift card holds 20 USD",
-          "when": "two 20 USD orders use it at the same instant",
-          "then": "one is paid by the card and the other is asked for another way to pay; the balance never goes below zero",
-          "test": "acceptance/payments/gift-cards.spec.ts#payments.gift-card.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Bob's gift card holds 20 USD",
-          "when": "they redeem 25 USD from it at the counter",
-          "then": "refused; the error says 20 USD is left",
-          "test": "acceptance/payments/gift-cards.spec.ts#payments.gift-card.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not create in Payments",
-          "given": "Acme sells gift cards",
-          "when": "they issue a gift card to Cy",
-          "then": "refused with the permission error; no card exists",
-          "test": "acceptance/payments/gift-cards.spec.ts#payments.gift-card.manage.ac5"
-        }
+      "behaviour": "Gift cards are sold as products or issued by staff, each with its own code and a balance in the Sub-account's currency. One sold is issued once its order is paid, its code sent by email or by text to a Contact without one, at once or on a day the buyer chooses, to the buyer or whoever it is for; the checkout and receipt say who gets it and when. A refund takes back at most what is unspent. They are redeemed in part at checkout or by staff, never twice for one balance; each is kept with who did it. One can pay an appointment with a card, and a refund gives each part back where it came from.",
+      "tools": [
+        "payments.gift-cards.issue",
+        "payments.gift-cards.redeem",
+        "payments.gift-cards.send"
       ]
     },
     {
       "id": "payments.method.extra",
       "title": "Take wallets, bank payments and pay-later",
       "behaviour": "Every payment method the Payment account has switched on (cards, Apple Pay, Google Pay, bank debits and transfers, pay-later) can be offered per invoice, link or form. Bank payments stay processing until the provider confirms them, and a later failure reopens the invoice and goes to Needs attention. A method the account has not switched on is never offered.",
-      "tools": ["payments.settings.update", "payments.invoices.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.invoice.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "her invoice offers bank debit",
-          "when": "she pays by bank debit and the provider confirms 3 days later",
-          "then": "the invoice is processing until the confirmation, then paid",
-          "test": "acceptance/payments/methods.spec.ts#payments.method.extra.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Ada, a visitor on her invoice's payment page", "principal": "visitor",
-          "given": "she paid by bank debit",
-          "when": "the debit fails 3 days later",
-          "then": "the invoice is open again with the amount due, and Needs attention shows the failed payment",
-          "test": "acceptance/payments/methods.spec.ts#payments.method.extra.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "Acme offers cards only",
-          "when": "they switch on bank debit for invoices",
-          "then": "refused with the permission error; the setting is unchanged",
-          "test": "acceptance/payments/methods.spec.ts#payments.method.extra.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role", "via": "rest",
-          "given": "Acme's Payment account has pay-later switched off",
-          "when": "they offer pay-later on an invoice through REST",
-          "then": "the error says the Payment account does not support it; the invoice is unchanged",
-          "test": "acceptance/payments/methods.spec.ts#payments.method.extra.ac4"
-        }
+      "tools": [
+        "payments.settings.update",
+        "payments.invoices.update"
       ]
     },
     {
       "id": "payments.document.template",
       "title": "Build document templates",
       "behaviour": "Proposals, contracts and other documents are templates in the same builder as pages and emails, with the Brand's styles, page breaks, headers and footers, line items, totals and tax, and signature, initials and date fields. Fields can come from any Record and show as readable labels. Templates have versions and undo, and any agent or the visual editor can edit them.",
-      "tools": ["payments.documents.templates.create", "payments.documents.templates.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "Ada has an Opportunity at the Proposal stage",
-          "when": "they build a 'Service agreement' template with the Contact's name, the Opportunity's value and a signature field, and preview it for Ada",
-          "then": "the preview shows Ada's name and the Opportunity's value under readable labels",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.template.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in Payments",
-          "given": "'Service agreement' exists",
-          "when": "they change it",
-          "then": "refused with the permission error; the template is unchanged",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.template.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the custom field 'Contract' was deleted",
-          "when": "they save a template that uses it",
-          "then": "refused; the error names the missing field",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.template.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "Admin role",
-          "given": "they changed the terms in 'Service agreement' a minute ago",
-          "when": "they undo",
-          "then": "the earlier version is back, and both versions stay in its history",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.template.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Connected assistant through MCP, with manage settings in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Service agreement' exists",
-          "when": "it adds a payment terms section",
-          "then": "a new version exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.template.ac5"
-        }
+      "tools": [
+        "payments.documents.templates.create",
+        "payments.documents.templates.update"
       ]
     },
     {
       "id": "payments.document.send",
       "title": "Send a document for signing",
-      "behaviour": "A document made from a template goes to one or more recipients by email or SMS, each with a role (signer, approver or viewer) and an optional signing order. Each recipient gets their own link, and later signers get theirs when it is their turn. A document can expire or be sent again, and can be withdrawn at any time before it is completed, with an optional reason its links show, but not once a payment was taken for it. Sending to many is a bulk send.",
-      "tools": ["payments.documents.create", "payments.documents.send", "payments.documents.withdraw"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.document.template", "conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Service agreement' exists",
-          "when": "they send it to Ada and then Bob, in that signing order",
-          "then": "Ada gets her own link at once, and Bob gets nothing yet",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "'Service agreement' exists",
-          "when": "they send it to Bob by SMS",
-          "then": "the captured SMS to +12025550199 has Bob's own signing link",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with create but not send in Payments",
-          "given": "a document for Ada is ready",
-          "when": "they send it",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Cy has no phone",
-          "when": "they send Cy a document by SMS",
-          "then": "the error says Cy has no phone; nothing is sent",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada's document was withdrawn before she signed",
-          "when": "Ada opens her link",
-          "then": "the page says the document was withdrawn, and nothing can be signed",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'Service agreement' exists",
-          "when": "it sends it to 30 Contacts at once",
-          "then": "the send waits for a person's approval in the Approvals list, and nothing goes until someone approves",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "User role",
-          "given": "Ada signed a document that charges on signing and paid by card, and Bob has not signed yet",
-          "when": "they withdraw it",
-          "then": "refused, saying a payment was taken and must be refunded first; the document stays as it was",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.send.ac7"
-        }
+      "behaviour": "A document made from a template goes to one or more recipients by email or SMS, each with a role (signer, approver or viewer) and an optional signing order. Each recipient gets their own link, and later signers get theirs when it is their turn. A document can be sent again, or expire, which tells the business who left it unsigned and is an event workflows can start from. It can be withdrawn at any time before it is completed, with an optional reason its links show, but not once a payment was taken for it. Sending to many is a bulk send.",
+      "tools": [
+        "payments.documents.create",
+        "payments.documents.send",
+        "payments.documents.withdraw"
       ]
     },
     {
       "id": "payments.document.sign",
       "title": "Sign a document",
       "behaviour": "Each signer signs on their own link by drawing or typing, with initials and dates where asked, in the set order. Every view, signature and decline is kept with its time and device details. When the last signer finishes, the document freezes its exact bytes and the versions it used, and everyone gets the signed PDF. A signer can decline with a reason. No agent and no staff User can sign for someone else.",
-      "tools": ["payments.documents.sign", "payments.documents.decline"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.document.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, then Bob, as visitors on their own signing links", "principal": "visitor",
-          "given": "'Service agreement' went to Ada and then Bob",
-          "when": "Ada signs, Bob gets his link, and Bob signs",
-          "then": "the document is completed, both get the signed PDF, and its history lists each view and signature with time and device",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.sign.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "the document is completed",
-          "when": "they change the 'Service agreement' template and Ada's name",
-          "then": "the signed document keeps its exact bytes, and its stored hash still matches",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.sign.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Bob, a visitor on his signing link", "principal": "visitor",
-          "given": "Ada must sign first and has not",
-          "when": "Bob tries to sign",
-          "then": "refused; the page says it is not his turn yet",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.sign.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Ada, a visitor on her signing link", "principal": "visitor",
-          "given": "the document went to Ada and then Bob",
-          "when": "she declines with the reason 'wrong dates'",
-          "then": "the document is declined with her reason, and Bob is never asked to sign",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.sign.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with send in Payments in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada has not signed",
-          "when": "it tries to sign the document as Ada",
-          "then": "refused; no tool can sign for a signer, and the document is unchanged",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.sign.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Ada, a visitor on her signing link", "principal": "visitor",
-          "given": "the document expired yesterday",
-          "when": "she tries to sign",
-          "then": "refused; the page says the document has expired",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.sign.ac6"
-        }
+      "tools": [
+        "payments.documents.sign",
+        "payments.documents.decline"
       ]
     },
     {
       "id": "payments.document.pay",
       "title": "Take payment with a signed document",
-      "behaviour": "A document with products can ask the signer to pay or save a card as they sign, or make and send an invoice once everyone has signed. Payment goes through the Sub-account's Payment account like any invoice, and the document links to its invoice and payments. A failed payment keeps the signature and leaves the document waiting for payment.",
-      "tools": ["payments.documents.sign", "payments.invoices.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.document.sign", "payments.invoice.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a visitor on her signing link", "principal": "visitor",
-          "given": "her 'Service agreement' has 'Starter kit' and asks for payment on signing",
-          "when": "she signs and pays",
-          "then": "the document is completed, an invoice for 'Starter kit' is paid, and the document links to both",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.pay.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Bob, a visitor on his signing link", "principal": "visitor",
-          "given": "his document makes an invoice once all have signed",
-          "when": "he signs last",
-          "then": "an invoice with the document's products is made and sent to Bob",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.pay.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a visitor on her signing link", "principal": "visitor",
-          "given": "her document asks for payment on signing",
-          "when": "she signs and her card is declined",
-          "then": "her signature is kept, the document waits for payment, and she can pay again from the same link",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.pay.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with send but not create in Payments",
-          "given": "'Service agreement' has products",
-          "when": "they send it to Ada",
-          "then": "refused with the permission error, because it would make an invoice; nothing is sent",
-          "test": "acceptance/payments/documents.spec.ts#payments.document.pay.ac4"
-        }
+      "behaviour": "A document with products can ask the signer to pay or save a card as they sign, or make and send an invoice once everyone has signed: to the first signer, whose details the document shows, and due as the invoice settings say. Payment goes through the Sub-account's Payment account like any invoice, and the document links to its invoice and payments. A failed payment keeps the signature and leaves the document waiting for payment.",
+      "tools": [
+        "payments.documents.sign",
+        "payments.invoices.create"
       ]
     }
   ]

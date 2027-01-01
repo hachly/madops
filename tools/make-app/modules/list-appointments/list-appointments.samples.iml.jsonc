@@ -1,0 +1,26 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b3020000000b",
+  "title": "First visit",
+  "status": "confirmed",
+  "start": "2027-01-15T10:00:00.000Z",
+  "end": "2027-01-15T10:30:00.000Z",
+  "timeZone": "Europe/Paris",
+  "contactId": "01890a5d-ac96-774b-bcce-b30200000001",
+  "calendarId": "01890a5d-ac96-774b-bcce-b3020000000a",
+  "userIds": [
+    "01890a5d-ac96-774b-bcce-b30200000005"
+  ],
+  "seats": 1,
+  "guests": [],
+  "opportunityId": null,
+  "createdAt": "2027-01-14T09:30:00.000Z",
+  "cancelledAt": null,
+  "display": {
+    "timeZone": "Europe/Paris",
+    "start": {
+      "date": "2027-01-15",
+      "time": "11:00",
+      "offset": "+01:00"
+    }
+  }
+}

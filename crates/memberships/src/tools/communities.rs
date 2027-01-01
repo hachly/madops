@@ -7,36 +7,43 @@ use std::collections::BTreeSet;
 use madops_base::context::{Ctx, NestedCallOptions, kept};
 use madops_base::db::Db;
 use madops_base::error::{Error, ToolError};
+use madops_base::event_jobs::event_job_input;
 use madops_base::js::{js_keys, truthy};
 use madops_base::json::same_value;
 use madops_base::kit::setup_problem;
-use madops_base::record::access::{is_admin, require_staff};
+use madops_base::record::access::{reads_contacts, require_staff};
+use madops_base::record::country::place_language;
 use madops_base::record::kinds::standard_values;
 use madops_base::record::util::acting_user;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, forbidden, hold_records, invalid, json_object, not_found, one, place_of, record_tool, text};
 use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::shared::form_fields::{FormField, answer_problems};
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, RoleAction, TakesAway, Tool, UndoBy, UndoRule, WhenPaused, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Map, Value, json};
 
 use super::common::{ID, MEMBER, held_contacts, instant, name_of, require_contacts, visible_contacts};
+use super::covers::{cover_input, cover_out};
 use super::dms::welcome;
+use super::entitlements::{ENTITLEMENT_GRANTED, PAYMENT_READ, payments_running};
 use super::events::{live_now, live_now_schema};
 use super::portal::{business_name, member_part};
-use crate::access::{member_here, opened_for, opens};
+use crate::access::{member_here, offer_items, opened_for, opens};
 use crate::community::{
     GroupMemberRow, GroupWrite, MAX_JOIN_QUESTIONS, answer_rows, asked_questions, channel_data, channel_listed_to, channel_open_to, channels_of, community_data, default_channel, default_community, group_member, group_members,
-    in_group, in_group_now, join_question, join_question_out, join_question_problems, join_questions, joined_as, log_group_member, members_in, put_group_member, raise_channel_access, rule, step,
+    in_group, in_group_now, join_question, join_question_out, join_question_problems, join_questions, joined_as, log_group_member, members_in, put_group_member, raise_channel_access, require_may_transfer, rule, step,
 };
 use crate::members::{contact_name, is_member, live_member, member_row};
 use crate::points::{Moment, award_by_rule};
 use crate::portal::{PORTAL_URL_CALLS, portal_action, portal_of_place, portal_url};
-use crate::store::{Find, ListOptions, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, list_objects, log_object, member_data, patch_holds, update_object};
+use crate::store::{Find, ListOptions, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, list_objects, log_object, member_data, patch_holds, update_object};
 use crate::util::{event, iso_value, unique, with};
+use crate::store::permission;
 
+pub const GROUPS_ADMIT: &str = "memberships.communities.admit";
 const JOIN_TOLD: &str = "memberships.join-request.told";
 const JOIN_TELL_TOOL: &str = "memberships.join-requests.tell";
 pub const JOIN_REQUESTED: &str = "memberships.join-request.made";
@@ -69,6 +76,7 @@ pub fn community_out_schema() -> Schema {
         ("id", ID.clone()),
         ("name", z::string()),
         ("description", z::string()),
+        ("coverUrl", cover_out()),
         ("joinPolicy", z::enumeration(&POLICIES)),
         ("questions", z::array(z::string())),
         ("fields", z::array(join_question_out())),
@@ -107,6 +115,7 @@ pub async fn community_out(db: &Db, place: &Place, c: &ObjectRow) -> Result<Valu
         "id": c.id,
         "name": c.name,
         "description": d["description"],
+        "coverUrl": d["coverUrl"],
         "joinPolicy": d["joinPolicy"],
         "questions": fields.iter().map(|q| q["label"].clone()).collect::<Vec<_>>(),
         "fields": fields,
@@ -229,6 +238,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &default_community(),
         vec![
             ("description", input.get("description").cloned().unwrap_or_else(|| json!(""))),
+            ("coverUrl", input.get("coverUrl").cloned().unwrap_or(Value::Null)),
             ("joinPolicy", input.get("joinPolicy").cloned().unwrap_or_else(|| json!("invite"))),
             ("questions", Value::Array(asked(input.get("questions"), &[])?)),
             ("allowDms", input.get("allowDms").cloned().unwrap_or(Value::Bool(true))),
@@ -256,11 +266,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let before = get_object(db, &place, "community", input["id"].as_str().unwrap_or(""), Find { lock: true, trash: false }).await?;
     let was = community_data(&before);
     if let Some(owner_id) = input.get("ownerId").and_then(Value::as_str).filter(|o| was["ownerId"].as_str() != Some(*o)) {
-        let me = acting_user(&ctx.tenant);
-        let mine = me.is_some() && me.as_deref() == was["ownerId"].as_str();
-        if !mine && !is_admin(&ctx, &place, Some(MEMBERSHIPS)).await? {
-            return Err(forbidden("Only the group's owner or an Admin can transfer its ownership.", None).into());
-        }
+        require_may_transfer(&ctx, &place, was["ownerId"].as_str()).await?;
         require_staff(db, &place, owner_id, "ownerId").await?;
     }
     for id in str_list(input.get("hostIds").unwrap_or(&Value::Null)) {
@@ -274,6 +280,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &was,
         vec![
             ("description", input.get("description").cloned().unwrap_or_else(|| was["description"].clone())),
+            ("coverUrl", input.get("coverUrl").cloned().unwrap_or_else(|| was["coverUrl"].clone())),
             ("listed", input.get("listed").cloned().unwrap_or_else(|| was["listed"].clone())),
             ("joinPolicy", input.get("joinPolicy").cloned().unwrap_or_else(|| was["joinPolicy"].clone())),
             ("questions", questions),
@@ -334,9 +341,10 @@ async fn members_of(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .collect();
     let ids: Vec<String> = listed.iter().map(|m| m.0.clone()).collect();
     let seen = visible_contacts(&ctx, db, &place, &ids).await?;
+    let reads = reads_contacts(&ctx, &place).await?;
     let mut out = Vec::new();
     for (contact_id, status, row) in listed.iter().filter(|m| seen.contains(&m.0)) {
-        let answers = row.as_ref().map(|r| r.answers.clone()).filter(|a| !a.is_null()).unwrap_or_else(|| json!([]));
+        let answers = row.as_ref().map(|r| r.answers.clone()).filter(|a| reads && !a.is_null()).unwrap_or_else(|| json!([]));
         out.push(json!({
             "contactId": contact_id,
             "name": contact_name(&ctx, &place, contact_id).await?,
@@ -408,6 +416,28 @@ async fn join(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "communityId": community.id, "status": "requested" }))
 }
 
+async fn admit(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let mut joined = 0;
+    if let Some(contact_id) = input.get("recordId").and_then(Value::as_str).filter(|_| input["recordKind"] == "contact") {
+        hold_records(db, &place, &[contact_id.to_owned()]).await?;
+        if is_member(member_row(db, &place, contact_id, false).await?.as_ref()) {
+            let opened = opened_for(db, &place, contact_id, ctx.now()).await?;
+            let ids = opened.items.get("community").map(|ids| ids.iter().cloned().collect()).unwrap_or_default();
+            for community in list_objects(db, &place, "community", ListOptions::ids(ids)).await? {
+                let before = group_member(db, &place, &community.id, contact_id, true).await?;
+                if before.as_ref().is_none_or(|b| b.status == "requested" || b.status == "declined") {
+                    join_group(&ctx, db, &place, &community, contact_id, before.as_ref(), json!([]), "offer").await?;
+                    joined += 1;
+                }
+            }
+        }
+    }
+    let out = json!({ "joined": joined });
+    Ok(if joined == 0 { kept(&ctx, out) } else { out })
+}
+
 async fn decide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -477,6 +507,24 @@ async fn leave(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "communityId": community.id, "status": "left" }))
 }
 
+async fn leave_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    member_part(db, &place, "communities").await?;
+    let contact_id = member_here(&ctx, db, &place).await?;
+    let community = get_object(db, &place, "community", input["id"].as_str().unwrap_or(""), Find::default()).await?;
+    let mut held = vec![community.id.clone()];
+    held.extend(channels_of(db, &place, &community.id).await?.into_iter().map(|c| c.id));
+    let mut paying = Vec::new();
+    for payment in payments_running(&ctx, db, &place, &contact_id, None).await? {
+        let offer = find_object(db, &place, "offer", payment["offerId"].as_str().unwrap_or(""), Find { lock: false, trash: true }).await?;
+        if offer.is_some_and(|o| offer_items(&o.data).iter().any(|i| held.contains(&i.id))) {
+            paying.push(json!({ "subscriptionId": payment["id"], "offerName": payment["offerName"] }));
+        }
+    }
+    Ok(json!({ "paying": paying }))
+}
+
 async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -503,6 +551,7 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "id": community.id,
         "name": community.name,
         "description": d["description"],
+        "coverUrl": d["coverUrl"],
         "terms": d["terms"],
         "termsAccepted": d["terms"] == "" || row.as_ref().is_some_and(|r| r.terms_accepted_at.is_some()),
         "allowDms": d["allowDms"],
@@ -713,12 +762,15 @@ async fn told(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let name = business_name(&ctx, &portal).await?;
     let url = portal_url(&ctx, &portal).await?.unwrap_or_default();
     let base = url.strip_suffix('/').unwrap_or(&url);
-    let body = format!("{name} approved your request to join \"{}\".\n\nOpen the group: {base}", community.name);
+    let language = place_language(db, &place).await?;
+    let said = [("business", name.as_str()), ("group", community.name.as_str())];
+    let open = words::labelled(language, &words::words(language, "server.portal.groupAction", &[]), base);
+    let body = format!("{}\n\n{open}", words::words(language, "server.portal.group", &said));
     let sent = ctx
         .tools()
         .call_with(
             "conversations.send",
-            json!({ "contactId": contact_id, "channel": "email", "subject": format!("You're in: {}", community.name), "body": body, "purpose": GROUPS_PURPOSE, "system": portal_action(base, "Open the group") }),
+            json!({ "contactId": contact_id, "channel": "email", "subject": words::words(language, "server.portal.groupSubject", &said), "body": body, "purpose": GROUPS_PURPOSE, "system": portal_action(language, base, "server.portal.groupAction") }),
             NestedCallOptions { key: Some(format!("join-approved-{event_id}")), ..NestedCallOptions::default() },
         )
         .await?;
@@ -726,10 +778,6 @@ async fn told(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Ok(_) => Ok(json!({ "sent": true, "skipped": null })),
         Err(error) => Ok(json!({ "sent": false, "skipped": error.message })),
     }
-}
-
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
 }
 
 fn channel_access_tool(grant: bool) -> Tool {
@@ -745,6 +793,7 @@ fn channel_access_tool(grant: bool) -> Tool {
         output: channel_access_out(),
         tables: vec!["membership_objects"],
         action_class: ActionClass::Reversible,
+        takes_away: if grant { TakesAway::No } else { TakesAway::Yes },
         permission: permission(RoleAction::Edit),
         copy: config_copy(),
         examples: vec![json!({ "channelId": EXAMPLE_ID, "contactId": EXAMPLE_ID })],
@@ -761,6 +810,7 @@ pub fn tools() -> Vec<Tool> {
         input: z::object([
             ("name", z::string().max(120)),
             ("description", z::string().max(5000).optional()),
+            ("coverUrl", cover_input()),
             ("joinPolicy", z::enumeration(&POLICIES).optional()),
             ("questions", questions_schema().optional()),
             ("allowDms", z::boolean().optional()),
@@ -789,11 +839,12 @@ pub fn tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "memberships.communities.update",
         title: "Change a community group",
-        description: "Changes a group's name, description, whether it is listed in the portal, how Members join (invite only, ask with questions, or open), direct messages between Members, its terms, its hosts and whether it is marked mature. Only its owner or an Admin transfers ownership (ownerId).",
+        description: "Changes a group's name, description, cover picture, whether it is listed in the portal, how Members join (invite only, ask with questions, or open), direct messages between Members, its terms, its hosts and whether it is marked mature. Only its owner or an Admin transfers ownership (ownerId).",
         input: z::object([
             ("id", ID.clone()),
             ("name", z::string().max(120).optional()),
             ("description", z::string().max(5000).optional()),
+            ("coverUrl", cover_input()),
             ("listed", z::boolean().optional()),
             ("joinPolicy", z::enumeration(&POLICIES).optional()),
             ("questions", questions_schema().optional()),
@@ -903,11 +954,28 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("communityId", ID.clone()), ("status", z::literal(json!("left")))]),
         tables: vec!["membership_group_members"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         permission: permission(RoleAction::Edit),
         principals: MEMBER.to_vec(),
         copy: member_data(),
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(leave),
+        ..Tool::default()
+    });
+    let leave_preview_tool = record_tool(Tool {
+        name: "memberships.communities.leave.preview",
+        title: "What leaving a group does not stop",
+        description: "A signed-in Member, before leaving a group: the recurring payments for Offers that open it (paying), which leaving does not cancel.",
+        input: z::object([("id", ID.clone())]),
+        output: z::object([("paying", z::array(z::object([("subscriptionId", ID.clone()), ("offerName", z::string())])))]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::View),
+        principals: MEMBER.to_vec(),
+        includes: vec![PAYMENT_READ],
+        copy: member_data(),
+        examples: vec![json!({ "id": EXAMPLE_ID })],
+        handler: handler(leave_preview),
         ..Tool::default()
     });
     let open_tool = record_tool(Tool {
@@ -919,6 +987,7 @@ pub fn tools() -> Vec<Tool> {
             ("id", ID.clone()),
             ("name", z::string()),
             ("description", z::string()),
+            ("coverUrl", cover_out()),
             ("terms", z::string()),
             ("termsAccepted", z::boolean()),
             ("allowDms", z::boolean()),
@@ -988,6 +1057,7 @@ pub fn tools() -> Vec<Tool> {
         output: channel_out_schema(),
         tables: vec!["membership_objects", "membership_posts"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission(RoleAction::Edit),
         copy: config_copy(),
         examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -1019,6 +1089,24 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(told),
         ..Tool::default()
     });
+    let admit_tool = record_tool(Tool {
+        name: GROUPS_ADMIT,
+        title: "Join a Member to the groups their Offers open",
+        description: "The platform's own job, once something a Member holds opens a group for them: they join it as anyone does, with its welcome message, its joining badge, a join date and the one event Workflows start on. A group they left, were removed from or are in already is kept as it is.",
+        input: event_job_input(),
+        output: z::object([("joined", z::number().int())]),
+        tables: vec!["membership_group_members", "membership_dms", "membership_badge_awards"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("They are in the group while they hold what opens it; they leave it themselves, or a moderator removes them."),
+        principals: vec![PrincipalKind::System],
+        permission: permission(RoleAction::View),
+        copy: member_data(),
+        on_events: vec![ENTITLEMENT_GRANTED],
+        when_paused: Some(WhenPaused::Hold),
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ENTITLEMENT_GRANTED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
+        handler: handler(admit),
+        ..Tool::default()
+    });
     vec![
         create_tool,
         update_tool,
@@ -1028,6 +1116,7 @@ pub fn tools() -> Vec<Tool> {
         join_tool,
         decide_tool,
         leave_tool,
+        leave_preview_tool,
         open_tool,
         channel_create_tool,
         channel_update_tool,
@@ -1035,5 +1124,6 @@ pub fn tools() -> Vec<Tool> {
         channel_access_tool(false),
         channel_delete_tool,
         told_tool,
+        admit_tool,
     ]
 }

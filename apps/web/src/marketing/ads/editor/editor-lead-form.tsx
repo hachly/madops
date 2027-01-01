@@ -8,7 +8,8 @@ import { ChevronDown, ChevronLeft, ChevronRight, FileText, Pencil, Plus, X } fro
 import { useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
-import type { MessageKey } from '../../../i18n/translator.ts';
+import { useCustomerWords } from '../../../i18n/customer-words.ts';
+import type { MessageKey, Translate } from '../../../i18n/translator.ts';
 import { useAct } from '../../../money/common.tsx';
 import { mayShow, useMay } from '../../../shared/may.tsx';
 import { QuestionsEditor } from '../../../shared/questions/questions-editor.tsx';
@@ -115,6 +116,7 @@ export interface LeadFormFieldProps {
 
 export function LeadFormField({ adAccountId, pageRef, leadForm, leadFormRef, onChange, fixed, adName, pageName, picture, error }: LeadFormFieldProps) {
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const questionWords = useQuestionWords();
   const [building, setBuilding] = useState(false);
   const forms = useToolQuery('ad-leads.forms.list', { adAccountId, ...(pageRef ? { pageRef } : {}) });
@@ -169,6 +171,7 @@ export function LeadFormField({ adAccountId, pageRef, leadForm, leadFormRef, onC
       {fixed ? <FixedLine /> : null}
       {building ? (
         <LeadFormBuilder
+          forCustomers={forCustomers}
           initial={leadForm}
           fallbackName={adName}
           pageName={pageName}
@@ -204,16 +207,16 @@ export function Counter({ n, max }: { n: number; max: number }) {
   return <span className={cn('text-small tabular-nums', n > max ? 'text-danger' : 'text-text-muted')}>{t('ads.editor.count', { n: format.number(n), max: format.number(max) })}</span>;
 }
 
-function LeadFormBuilder({ initial, fallbackName, pageName, picture, onClose, onKeep }: { initial: LeadFormInput | null; fallbackName: string; pageName: string; picture: string | null; onClose: () => void; onKeep: (form: LeadFormInput) => void }) {
+function LeadFormBuilder({ forCustomers, initial, fallbackName, pageName, picture, onClose, onKeep }: { forCustomers: Translate; initial: LeadFormInput | null; fallbackName: string; pageName: string; picture: string | null; onClose: () => void; onKeep: (form: LeadFormInput) => void }) {
   const { t } = useApp();
   const questionWords = useQuestionWords();
   const [d, setD] = useState<FormDraft>(() =>
     draftOf(initial, fallbackName, {
-      greeting: t('ads.editor.form.greetingDefault'),
-      greetingText: t('ads.editor.form.greetingTextDefault'),
-      thanks: t('ads.editor.form.thanksDefault'),
-      thanksText: t('ads.editor.form.thanksTextDefault'),
-      button: t('ads.editor.form.buttonDefault'),
+      greeting: forCustomers('ads.editor.form.greetingDefault'),
+      greetingText: forCustomers('ads.editor.form.greetingTextDefault'),
+      thanks: forCustomers('ads.editor.form.thanksDefault'),
+      thanksText: forCustomers('ads.editor.form.thanksTextDefault'),
+      button: forCustomers('ads.editor.form.buttonDefault'),
       question: questionWords,
     }),
   );
@@ -422,19 +425,23 @@ function Phone({ draft: d, step, pageName, picture }: { draft: FormDraft; step: 
   );
 }
 
-export function LeadMapping({ source, questions: asked }: { source: { adId: string } | { formId: string }; questions: readonly string[] }) {
+const HAS_USUAL: ReadonlySet<string> = new Set(['full_name', 'name', 'first_name', 'last_name', 'email', 'work_email', 'work_phone', 'phone_number', 'phone', 'city', 'company_name']);
+
+export function LeadMapping({ source, questions: asked, labels = {} }: { source: { adId: string } | { adAccountId: string; formRef: string }; questions: readonly string[]; labels?: Readonly<Record<string, string>> }) {
   const { t, format } = useApp();
   const act = useAct();
-  const questionWords = useQuestionWords();
+  const usualWords = useQuestionWords();
+  const questionWords = (q: string) => labels[q] ?? usualWords(q);
   const leads = useToolQuery('ad-leads.rejected.list', source);
   const fields = useToolQuery('custom-fields.list', { kind: 'contact' });
   const [mapping, setMapping] = useState<Record<string, string> | null>(null);
   const { may, probe } = useMay(MAPPING_TOOLS);
   const mayChange = may !== undefined && mayShow(may, 'ad-leads.mapping.update');
   const form = leads.data?.form;
-  if (!form) return null;
-  const current = mapping ?? form.mapping;
-  const questions = [...new Set([...asked, ...Object.keys(form.mapping)])];
+  if (!leads.data || (!form && 'adId' in source)) return null;
+  const saved = form?.mapping ?? {};
+  const current = mapping ?? saved;
+  const questions = [...new Set([...asked, ...Object.keys(saved)])];
   const USUAL = '__usual';
   const targets = [...CONTACT_FIELDS.map((f) => ({ id: f, label: t(`ads.editor.contactField.${f}` as MessageKey) })), ...(fields.data?.fields ?? []).map((f) => ({ id: f.key, label: f.name }))];
   return (
@@ -450,7 +457,7 @@ export function LeadMapping({ source, questions: asked }: { source: { adId: stri
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={USUAL}>{t('ads.editor.usualMeaning')}</SelectItem>
+              <SelectItem value={USUAL}>{t(HAS_USUAL.has(q.toLowerCase()) ? 'ads.editor.usualMeaning' : 'ads.editor.noField')}</SelectItem>
               {targets.map((f) => (
                 <SelectItem key={f.id} value={f.id}>
                   {f.label}
@@ -469,7 +476,7 @@ export function LeadMapping({ source, questions: asked }: { source: { adId: stri
                 tool: 'ad-leads.mapping.update',
                 input: { ...source, mapping: Object.fromEntries(Object.entries(current).filter(([, v]) => v !== '')) },
                 done: () => t('ads.editor.mappingSaved'),
-                refresh: ['ad-leads.rejected.list'],
+                refresh: ['ad-leads.rejected.list', 'ad-leads.sources.list'],
               }).then((done) => (done ? setMapping(null) : undefined))
             }
             data-testid="ads-editor-mapping-save"

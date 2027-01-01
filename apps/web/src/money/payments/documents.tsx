@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, cn, Dialog, DialogContent, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { Badge, Button, cn, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import type { TemplateCard } from '@mados/shared/templates';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, FileSignature, FileText, Link2, MoreHorizontal, Plus, Send, Trash2, UserPlus } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import type { ToolCallError } from '../../api/tools.ts';
+import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { contactKind } from '../../records/kinds.ts';
@@ -19,12 +19,11 @@ import { RecordPicker } from '../../shared/record-picker.tsx';
 import { TemplateField } from '../../shared/templates/template-picker.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { ContactName, errorOf, useAct, useLocalDate } from '../common.tsx';
-import { PdfView } from '../pdf-view.tsx';
-import { ListBody, ListCard, openRowDetails, SearchBox, Segments, type Segment } from './list-parts.tsx';
+import { ListBody, ListCard, openRowDetails, SearchBox, Segments, type Segment, DateRange, rangeInput, type DayRange } from './list-parts.tsx';
 import { PAYMENT_READS, TONE } from './types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
 import { useCopyDocument } from './document-copy.ts';
-import { DocumentDetail, WithdrawDialog } from './document-detail.tsx';
+import { DocumentDetail, DocumentPdf, EmptyBlanks, WithdrawDialog } from './document-detail.tsx';
 import { RoleChip } from './prose-view.tsx';
 import { AddressPick, useEmailPick } from './send-to.tsx';
 
@@ -34,11 +33,12 @@ type Role = 'signer' | 'approver' | 'viewer';
 const ROLES: readonly Role[] = ['signer', 'approver', 'viewer'];
 
 type Doc = ToolOutput<'payments.documents.list'>['documents'][number];
-
+type Read = ToolOutput<'payments.documents.get'>;
+export type Draft = Read & { draft: NonNullable<Read['draft']> };
 
 const SAVED_ONLY = ['saved', 'shared-item'] as const;
 
-export const DOCUMENT_READS = [...PAYMENT_READS, 'payments.documents.list', 'payments.documents.templates.list', 'payments.documents.templates.get', 'payments.documents.pdf'] as const;
+export const DOCUMENT_READS = [...PAYMENT_READS, 'payments.documents.list', 'payments.documents.get', 'payments.documents.templates.list', 'payments.documents.templates.get', 'payments.documents.pdf'] as const;
 
 const ALL = 'all';
 
@@ -58,25 +58,29 @@ export function useSendDocument(): { send: (d: Pick<Doc, 'id' | 'title' | 'recip
   return { send, picker };
 }
 
+export function useEditDraft(): (d: Pick<Doc, 'id' | 'status' | 'business'>) => (() => void) | null {
+  const navigate = useNavigate();
+  const { subAccountId } = useParams({ strict: false });
+  return (d) => (subAccountId && d.status === 'draft' && !d.business?.signedAt ? () => void navigate({ to: '/s/$subAccountId/payments/documents/$documentId', params: { subAccountId, documentId: d.id } }) : null);
+}
+
 export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean; onNew: () => void; onClosed: () => void }) {
   const { t, format } = useApp();
   const act = useAct();
   const localDate = useLocalDate();
   const [status, setStatus] = useState<typeof ALL | DocStatus>(ALL);
   const [query, setQuery] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [range, setRange] = useState<DayRange>({ from: '', to: '' });
   const [viewing, setViewing] = useState<Doc | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState<Doc | null>(null);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const cursor = cursors[cursors.length - 1];
-  useEffect(() => setCursors([undefined]), [status, query, from, to]);
+  useEffect(() => setCursors([undefined]), [status, query, range]);
   const list = useToolQuery('payments.documents.list', {
     ...(status === ALL ? {} : { status }),
     ...(query === '' ? {} : { query }),
-    ...(from === '' ? {} : { from }),
-    ...(to === '' ? {} : { to }),
+    ...rangeInput(range),
     ...(cursor === undefined ? {} : { cursor }),
   });
   const counts = list.data?.counts;
@@ -84,6 +88,7 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
   const remind = (d: Doc) => void act({ tool: 'payments.documents.remind', input: { id: d.id }, done: (out) => t('money.docDetail.reminded', { n: out.reminded }), refresh: DOCUMENT_READS, undoable: false });
   const copyDocument = useCopyDocument();
   const clone = (d: Doc) => void copyDocument(d.id);
+  const editDraft = useEditDraft();
   const last = (d: Doc) => d.history.reduce<string | null>((at, h) => (at === null || h.at > at ? h.at : at), null);
   const views: readonly (typeof ALL | DocStatus)[] = [ALL, ...DOC_STATUSES];
   const segments: Segment<typeof ALL | DocStatus>[] = views.map((s) => ({
@@ -91,7 +96,7 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
     label: s === ALL ? t('money.payments.all') : t(`money.document.status.${s}` as MessageKey),
     ...(counts ? { count: s === ALL ? Object.values(counts).reduce((a, b) => a + b, 0) : counts[s] } : {}),
   }));
-  const filtered = status !== ALL || query !== '' || from !== '' || to !== '';
+  const filtered = status !== ALL || query !== '' || range.from !== '' || range.to !== '';
   return (
     <>
       <ListCard
@@ -99,10 +104,7 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
         toolbar={
           <>
             <Segments label={t('money.payments.status')} segments={segments} value={status} onChange={setStatus} testId="documents-status" />
-            <span className="flex items-center gap-1">
-              <Input type="date" className="w-36" aria-label={t('money.docDetail.from')} value={from} onChange={(e) => setFrom(e.target.value)} data-testid="documents-from" />
-              <Input type="date" className="w-36" aria-label={t('money.docDetail.to')} value={to} onChange={(e) => setTo(e.target.value)} data-testid="documents-to" />
-            </span>
+            <DateRange value={range} onChange={setRange} testId="documents" />
             <SearchBox label={t('money.document.search')} onSearch={setQuery} testId="documents-search" />
           </>
         }
@@ -112,11 +114,11 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
           empty={(d) => d.documents.length === 0}
           icon={FileSignature}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.document.empty')}
-          emptyAction={filtered ? undefined : <Button variant="primary" onClick={onNew}>{t('money.document.new')}</Button>}
+          emptyAction={filtered ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.document.new')}</Button></IfMay>}
           testId="documents"
         >
           {(d) => (
-            <Table data-testid="documents-table">
+            <Table phone={[1, 2, 6]} data-testid="documents-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('money.document.title')}</TableHead>
@@ -132,6 +134,7 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
               <TableBody>
                 {d.documents.map((doc) => {
                   const at = last(doc);
+                  const edit = editDraft(doc);
                   return (
                     <TableRow
                       key={doc.id}
@@ -175,6 +178,13 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
                           </MenuTrigger>
                           <MenuContent>
                             <MenuItem onSelect={() => setDetail(doc.id)}>{t('money.docDetail.open')}</MenuItem>
+                            {edit ? (
+                              <IfMay tool="payments.documents.update">
+                                <MenuItem onSelect={edit} data-testid="document-edit">
+                                  {t('money.docDetail.edit')}
+                                </MenuItem>
+                              </IfMay>
+                            ) : null}
                             <MenuItem onSelect={() => setViewing(doc)}>{t('money.document.view')}</MenuItem>
                             {doc.status === 'draft' || doc.status === 'sent' ? (
                               <MenuItem onSelect={() => send(doc)} data-testid="document-send">
@@ -224,20 +234,6 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
   );
 }
 
-function DocumentPdf({ doc, onClose }: { doc: Doc | null; onClose: () => void }) {
-  const { t } = useApp();
-  const pdf = useToolQuery('payments.documents.pdf', doc ? { id: doc.id } : null);
-  return (
-    <Dialog open={doc !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={doc?.title ?? ''} closeLabel={t('shell.close')} className="sm:max-w-3xl" data-testid="document-pdf">
-        {pdf.data?.signed ? <Badge tone="success">{t('money.document.signedCopy')}</Badge> : null}
-        {pdf.error ? <ReadNotice title={t('money.readError')} error={pdf.error} /> : null}
-        {pdf.data ? <PdfView base64={pdf.data.pdfBase64} label={doc?.title ?? ''} /> : null}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 interface Person {
   contactId: string | null;
   label?: string;
@@ -256,22 +252,22 @@ interface Extra {
 const NONE = '-';
 const newExtra = (role: Role, contactId: string | null = null): Extra => ({ key: crypto.randomUUID(), contactId, role });
 
-export function DocumentDialog({ open, onClose, templateId, contactId = null, recordId }: { open: boolean; onClose: () => void; templateId: string | null; contactId?: string | null; recordId?: string }) {
+export function DocumentDialog({ open, onClose, templateId, contactId = null, recordId, draft = null, onSent = onClose }: { open: boolean; onClose: () => void; templateId: string | null; contactId?: string | null; recordId?: string; draft?: Draft | null; onSent?: () => void }) {
   const { t } = useApp();
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? null : onClose())}>
       <SheetContent title={t('money.document.requestTitle')} closeLabel={t('shell.close')} className="md:w-120" data-testid="document-dialog">
-        {open ? <RequestSignature onClose={onClose} given={templateId} forContact={contactId} {...(recordId ? { recordId } : {})} /> : null}
+        {open ? <RequestSignature onClose={onClose} onSent={onSent} draft={draft} given={templateId} forContact={contactId} {...(recordId ? { recordId } : {})} /> : null}
       </SheetContent>
     </Sheet>
   );
 }
 
-function RequestSignature({ onClose, given, forContact, recordId }: { onClose: () => void; given: string | null; forContact: string | null; recordId?: string }) {
+function RequestSignature({ onClose, onSent, draft, given, forContact, recordId }: { onClose: () => void; onSent: () => void; draft: Draft | null; given: string | null; forContact: string | null; recordId?: string }) {
   const { t, format } = useApp();
   const api = useApi();
   const toast = useToast();
-  const templates = useToolQuery('payments.documents.templates.list', given ? null : {});
+  const templates = useToolQuery('payments.documents.templates.list', given || draft ? null : {});
   const navigate = useNavigate();
   const { subAccountId } = useParams({ strict: false });
   const [picked, setPicked] = useState<TemplateCard | null>(null);
@@ -279,17 +275,22 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   const listedTemplate = templates.data?.templates.find((tp) => tp.id === templateId);
   const lookup = given ?? (!listedTemplate && !templates.loading ? templateId : null);
   const current = useToolQuery('payments.documents.templates.get', lookup ? { id: lookup } : null);
-  const template = lookup ? current.data : listedTemplate;
+  const template = draft ? draft.draft : lookup ? current.data : listedTemplate;
   const readError = lookup ? current.error : templates.error;
   const roles = template?.roles ?? [];
-  const [people, setPeople] = useState<Readonly<Record<string, Person>>>({});
-  const [sequence, setSequence] = useState<readonly string[]>([]);
-  const [extras, setExtras] = useState<readonly Extra[] | null>(null);
-  const [ordered, setOrdered] = useState(false);
-  const [expiresOn, setExpiresOn] = useState('');
+  const [had] = useState(() => [...(draft?.recipients ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
+  const [people, setPeople] = useState<Readonly<Record<string, Person>>>(() =>
+    Object.fromEntries(had.flatMap((r) => (r.as && r.role !== 'viewer' ? [[r.as, { contactId: r.contactId, email: r.email ?? undefined, kind: r.role }]] : []))),
+  );
+  const [sequence, setSequence] = useState<readonly string[]>(() => had.flatMap((r) => r.as ?? []));
+  const [extras, setExtras] = useState<readonly Extra[] | null>(() =>
+    draft ? had.filter((r) => !r.as || !draft.draft.roles.includes(r.as)).map((r) => ({ ...newExtra(r.role, r.contactId), email: r.email ?? undefined })) : null,
+  );
+  const [ordered, setOrdered] = useState(had.some((r) => r.order !== null));
+  const [expiresOn, setExpiresOn] = useState(draft?.expiresOn ?? '');
   const [message, setMessage] = useState('');
-  const [remindEvery, setRemindEvery] = useState('0');
-  const [businessChoice, setBusinessRole] = useState<string | null>(null);
+  const [remindEvery, setRemindEvery] = useState(String(draft?.remindEveryDays ?? 0));
+  const [businessChoice, setBusinessRole] = useState<string | null>(draft ? (draft.business?.role ?? NONE) : null);
   const business = t('money.docEditor.business');
   const businessRole = businessChoice ?? (roles.includes(business) ? business : NONE);
   const [links, setLinks] = useState<{ contactId: string; url: string }[] | null>(null);
@@ -297,7 +298,9 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   const [busy, setBusy] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
-  const [made, setMade] = useState<{ id: string; title: string; entryId: string | null; choice: string; refused?: boolean } | null>(null);
+  const [chosenDeal, setChosenDeal] = useState<string | null>();
+  const [made, setMade] = useState<{ id: string; title: string; entryId: string | null; choice: string; blanks: readonly string[]; refused?: boolean } | null>(null);
+  const [warned, setWarned] = useState<string | null>(null);
   const discarding = useRef<{ id: string; done: Promise<boolean | ToolCallError> } | null>(null);
   const submitting = useRef(false);
   const form = useRef<HTMLFieldSetElement>(null);
@@ -340,11 +343,19 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   });
   const shownPaths = listed.flatMap((_, i) => [`recipients.${i}.contactId`, `recipients.${i}.as`, `recipients.${i}.email`]);
   const noSigner = signers.length === 0;
+  const signerId = recordId ? null : (signers[0]?.contactId ?? null);
+  const open = useToolQuery(
+    'opportunities.list',
+    signerId === null ? null : { filter: { all: [{ field: 'linked.contact', op: 'is', value: signerId }, { field: 'status', op: 'is', value: 'open' }] }, sort: [{ field: 'createdAt', direction: 'desc' }], limit: 50 },
+  );
+  const openDeals = open.data?.opportunities ?? [];
+  const deal = chosenDeal === null ? null : (openDeals.find((d) => (chosenDeal !== undefined ? d.id === chosenDeal : draft ? d.id === draft.recordId : openDeals.length === 1))?.id ?? null);
+  const about = recordId ?? (draft && chosenDeal === undefined ? draft.recordId : deal);
   const choosing = adding !== null && keys.includes(adding);
-  const disabled = busy || !template || choosing;
+  const disabled = busy || !template || choosing || (signerId !== null && open.loading);
 
   const fields = {
-    ...(recordId ? { recordId } : {}),
+    ...(about ? { recordId: about } : {}),
     recipients,
     ...(expiresOn ? { expiresOn } : {}),
     ...(remindEvery !== '0' ? { remindEveryDays: Number(remindEvery) } : {}),
@@ -354,11 +365,8 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
 
   const discard = (draft: NonNullable<typeof made>) => {
     if (discarding.current?.id === draft.id) return discarding.current.done;
-    if (draft.entryId === null) {
-      toast({ message: t('records.nothingToUndo'), tone: 'danger' });
-      return Promise.resolve(false);
-    }
-    const done = undoEntry(api, draft.entryId, 'payments.documents.create').then(
+    const undone = draft.entryId === null ? Promise.reject(new ToolCallError({ code: 'forbidden', message: t('records.nothingToUndo') })) : undoEntry(api, draft.entryId, 'payments.documents.create');
+    const done = undone.then(
       ({ conflicts }) => {
         api.cache.invalidate(...DOCUMENT_READS);
         if (!conflicts.length) {
@@ -385,11 +393,12 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   useEffect(() => {
     if (!made || made.choice === choice || submitting.current || !template) return;
     setError(null);
-    void discard(made);
+    if (draft) setMade(null);
+    else void discard(made);
   }, [made, choice]);
 
   const make = async (mode: 'send' | 'link' | 'draft') => {
-    if (submitting.current || disabled || !templateId) return;
+    if (submitting.current || disabled) return;
     setAttempted(true);
     if (noSigner || local.size > 0) {
       const first = keys.find((k) => local.has(k));
@@ -399,7 +408,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
     submitting.current = true;
     setBusy(true);
     setError(null);
-    let doc = made;
+    let doc = draft && made?.choice !== choice ? null : made;
     try {
       if (doc && (doc.choice !== choice || discarding.current?.id === doc.id)) {
         const discarded = await discard(doc);
@@ -407,7 +416,6 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
         if (discarded === true) doc = null;
         else if (doc.choice === choice) discarding.current = null;
         else {
-          // A sender without Contacts edit cannot undo a refused draft.
           const previous = await api.call('payments.documents.get', { id: doc.id });
           if (previous.status !== 'draft') throw discarded;
           toast({ message: t('money.document.made', { title: doc.title }) });
@@ -416,8 +424,16 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
         }
       }
       if (!doc) {
-        const { data, entryId } = await api.change('payments.documents.create', { templateId, ...fields });
-        doc = { id: data.id, title: data.title, entryId, choice };
+        const { data, entryId } = draft
+          ? await api.change('payments.documents.update', { id: draft.id, recordId: null, expiresOn: null, remindEveryDays: null, businessRole: null, ...fields })
+          : await api.change('payments.documents.create', { templateId: templateId ?? '', ...fields });
+        doc = { id: data.id, title: data.title, entryId, choice, blanks: data.blanks };
+      }
+      if (mode !== 'draft' && doc.blanks.length > 0 && warned !== doc.id) {
+        setMade(doc);
+        setWarned(doc.id);
+        api.cache.invalidate(...DOCUMENT_READS);
+        return;
       }
       if (mode === 'link') {
         const out = await api.change('payments.documents.send', { ids: [doc.id], channels: ['link'] });
@@ -428,7 +444,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
       if (mode === 'send') await api.change('payments.documents.send', { ids: [doc.id], channels: ['email'], ...(message.trim() ? { message: message.trim() } : {}) });
       api.cache.invalidate(...DOCUMENT_READS);
       toast({ message: mode === 'send' ? t('money.document.sent', { title: doc.title }) : t('money.document.made', { title: doc.title }) });
-      if (form.current) onClose();
+      if (form.current) (mode === 'send' ? onSent : onClose)();
     } catch (caught) {
       const reason = errorOf(caught);
       if (doc && doc.choice === choice) setMade({ ...doc, refused: reason.code === 'invalid_input' && reason.fieldMessage('channels') !== null });
@@ -465,7 +481,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
           ))}
         </ul>
         <div className="flex justify-end">
-          <Button variant="primary" onClick={onClose} data-testid="document-links-done">
+          <Button variant="primary" onClick={onSent} data-testid="document-links-done">
             {t('money.document.done')}
           </Button>
         </div>
@@ -475,7 +491,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   return (
     <fieldset ref={form} className="flex min-w-0 flex-col gap-4" disabled={busy}>
       {notice ? <Notice tone="danger" title={made ? t('money.document.notSent') : t('money.document.refused')} description={notice} /> : null}
-      {given ? null : (
+      {given || draft ? null : (
         <div className="flex flex-col gap-2">
           {none ? null : (
             <Stacked label={t('money.document.template')} htmlFor="document-template">
@@ -492,17 +508,19 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
           )}
           <div className={none ? 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3' : 'flex justify-end'}>
             {none ? <span className="text-small text-text-secondary">{t('money.docDetail.writeFirst')}</span> : null}
-            <Button
-              size="sm"
-              variant={none ? 'primary' : 'secondary'}
-              onClick={() => {
-                onClose();
-                if (subAccountId) void navigate({ to: '/s/$subAccountId/payments/documents/templates/$templateId', params: { subAccountId, templateId: 'new' } });
-              }}
-              data-testid="document-write-new"
-            >
-              {t('money.docDetail.writeNew')}
-            </Button>
+            <IfMay tool="payments.documents.templates.create">
+              <Button
+                size="sm"
+                variant={none ? 'primary' : 'secondary'}
+                onClick={() => {
+                  onClose();
+                  if (subAccountId) void navigate({ to: '/s/$subAccountId/payments/documents/templates/$templateId', params: { subAccountId, templateId: 'new' } });
+                }}
+                data-testid="document-write-new"
+              >
+                {t('money.docDetail.writeNew')}
+              </Button>
+            </IfMay>
           </div>
         </div>
       )}
@@ -654,6 +672,23 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
           )}
         </section>
       ) : null}
+      {signerId === null || openDeals.length === 0 ? null : (
+        <Stacked label={t('money.invoice.opportunity')} htmlFor="document-opportunity" error={error?.fieldMessage('recordId') ?? null}>
+          <Select value={deal ?? (chosenDeal === null ? NONE : '')} onValueChange={(v) => setChosenDeal(v === NONE ? null : v)}>
+            <SelectTrigger id="document-opportunity" data-testid="document-opportunity">
+              <SelectValue placeholder={t('money.invoice.pickOpportunity')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NONE}>{t('records.page.none')}</SelectItem>
+              {openDeals.map((d) => (
+                <SelectItem key={d.id} value={d.id}>
+                  {d.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Stacked>
+      )}
       <Stacked label={t('money.docDetail.message')} htmlFor="document-message">
         <Textarea id="document-message" value={message} maxLength={2000} placeholder={t('money.docDetail.messagePlaceholder')} onChange={(e) => setMessage(e.target.value)} data-testid="document-message" />
       </Stacked>
@@ -667,7 +702,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {['0', '1', '2', '3', '7'].map((n) => (
+              {[...new Set(['0', '1', '2', '3', '7', remindEvery])].map((n) => (
                 <SelectItem key={n} value={n}>
                   {n === '0' ? t('money.docDetail.noReminders') : t('money.docDetail.remindsEvery', { n: Number(n) })}
                 </SelectItem>
@@ -677,6 +712,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
         </Stacked>
       </div>
       <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border bg-inherit p-4">
+        {made && made.choice === choice && warned === made.id ? <EmptyBlanks names={made.blanks} className="w-full" /> : null}
         <Button variant="ghost" className="me-auto" disabled={disabled} onClick={() => void make('draft')} data-testid="document-save">
           {t('money.estimate.saveDraft')}
         </Button>
@@ -687,7 +723,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
           </Button>
           <Button variant="primary" disabled={disabled} onClick={() => void make('send')} data-testid="document-send-now">
             <Icon icon={Send} size="sm" />
-            {t('money.document.send')}
+            {t(made && made.choice === choice && warned === made.id ? 'money.document.sendAnyway' : 'money.document.send')}
           </Button>
         </IfMay>
       </div>
@@ -858,11 +894,11 @@ export function TemplatesList({ creating, onNew, onClosed }: { creating: boolean
           empty={(d) => shown(d.templates).length === 0}
           icon={FileText}
           emptyTitle={query ? t('money.payments.noMatch') : t('money.template.empty')}
-          emptyAction={query ? undefined : <Button variant="primary" onClick={onNew}>{t('money.template.new')}</Button>}
+          emptyAction={query ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.template.new')}</Button></IfMay>}
           testId="templates"
         >
           {(d) => (
-            <Table data-testid="templates-table">
+            <Table phone={[1, 6]} data-testid="templates-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('money.document.title')}</TableHead>

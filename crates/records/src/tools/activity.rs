@@ -5,36 +5,39 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use madops_base::indexmap::IndexSet;
+use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::json::JsonObject;
-use madops_base::context::{ChangeLine, Ctx, OutsideAgain, OutsideOptions, Place as CorePlace, kept};
+use madops_base::context::{CallResult, ChangeLine, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, Place as CorePlace, kept};
 use madops_base::db::{Db, Param, Row};
-use madops_base::error::{Error, NeedsPerson};
-use madops_base::kit::AGENT_BULK_LIMIT;
+use madops_base::error::{Error, NeedsPerson, ToolError};
+use madops_base::kit::{AGENT_BULK_LIMIT, COPY_OVERRIDE, hide_secrets_in, refuse_locked_copies};
 use madops_base::kit::outbox::{UndoLine as VersionLine, unchanged_since};
-use madops_base::outbox::WORK_REFERENCE;
+use madops_base::outbox::{WORK_REFERENCE, called_in};
 use madops_base::permission::{CheckedTool, PermissionDecision, PermissionRequest, Right};
 use madops_base::record::{
-    AfterProvider, RecordUndoTarget, SaveOptions, SharedState, StateChange, UndoItem, UndoLine as HeldLine, follow_on_records, hold_before_undo, holds_owner_role, json_object, lock_key,
+    ARRIVAL, AfterProvider, RecordUndoTarget, SaveOptions, SharedState, StateChange, UndoItem, UndoLine as HeldLine, follow_on_records, hold_before_undo, holds_owner_role, json_object, lock_key,
     require_kind_right, save_states, tags_by_name,
 };
 use madops_base::runtime::deletes;
-use madops_base::tool::{ROLE_ACTIONS, SensitiveKind, UndoRule};
+use madops_base::seams::copying::setting_id;
+use madops_base::tenant::PrincipalKind;
+use madops_base::tool::{ROLE_ACTIONS, SensitiveKind, UndoBy, UndoRule};
 use madops_base::words::right_in_words;
 use std::collections::BTreeMap;
 
-use crate::tools::kind_names::{UNDO_TOOLS, is_kind_tool};
+use crate::tools::kind_names::is_kind_tool;
 use crate::tools::{fields, files, links, notes, smart_lists};
 use madops_base::js::date_parse;
-use madops_base::json::same_value;
+use madops_base::json::{iso_ms, same_value};
 use madops_base::record::{
-    EXAMPLE_ID, ID, ListViewer, LoadFields, PRINCIPAL_REF, Place, RecordInfo, account_role_allows, acting_user, db_of, find_records, forbidden, hidden_keys, hooks_of, invalid, is_admin,
-    is_record_kind, is_state_snapshot, json_param, kind_hidden, load_fields, load_smart_list, logged_seen, may_do, not_found, one, place_of, record_tool, rows, seen_ids, sees_list,
-    sees_record, text, unseen_objects,
+    EXAMPLE_ID, FilterEnv, ID, ListViewer, LoadFields, PRINCIPAL_REF, Place, RecordInfo, TimelineSubject, timeline_of, account_role_allows, acting_user, db_of, fields_read, filter_read, find_records, forbidden, hidden_keys, hooks_of, TrashMove, ahead_choice, ahead_of, ahead_shown, asked_ahead, cancel_ahead, invalid, is_admin,
+    is_record_kind, is_state_snapshot, json_param, kind_hidden, load_fields, load_smart_list, logged_seen, may_do, names_shown, not_found, one, out_of_reach, place_of, record_tool, rows, seen_ids, sees_list,
+    sees_record, text, trash_followers, unseen_objects,
 };
+use madops_base::record::contact_sight;
 use madops_base::shared::js;
 use madops_base::shared::{with_other_forms, with_other_forms_set};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -65,6 +68,15 @@ fn snapshot_without(kind: &str, value: &Value, hidden: &BTreeSet<String>, hidden
     Value::Object(out)
 }
 
+fn filtered_kind<'a>(kind: &str, value: &'a Value) -> Option<&'a str> {
+    match kind {
+        _ if value.get("filter").is_none_or(Value::is_null) => None,
+        "smart-list" => Some(value.get("kind").and_then(Value::as_str).unwrap_or("")),
+        "opportunity-smart-tag" => Some("opportunity"),
+        _ => None,
+    }
+}
+
 fn records_of(value: &Value) -> Vec<String> {
     let Some(v) = value.as_object() else { return Vec::new() };
     let mut out = Vec::new();
@@ -83,9 +95,10 @@ fn records_of(value: &Value) -> Vec<String> {
 struct Writing {
     writers: Option<Vec<String>>,
     own: bool,
+    by_me: bool,
 }
 
-const UNKNOWN: Writing = Writing { writers: None, own: false };
+const UNKNOWN: Writing = Writing { writers: None, own: false, by_me: false };
 
 #[derive(Clone, Debug)]
 struct Logged {
@@ -115,20 +128,29 @@ const WHOLE_LOG: (&str, RoleAction) = ("settings", RoleAction::ManageSettings);
 const WHOLE_LOG_ONLY: [&str; 1] = ["approvals."];
 
 const GATE_PAGE: usize = 100;
+const REASONS_SAID: usize = 3;
 const GATE_PAGES: usize = 10;
-
-fn called_in(reason: Option<&str>) -> Vec<String> {
-    let reason = reason.unwrap_or("");
-    let Some(rest) = reason.strip_prefix("Called ") else { return Vec::new() };
-    let Some(named) = rest.strip_suffix('.') else { return Vec::new() };
-    if named.is_empty() || named.chars().any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')) {
-        return Vec::new();
-    }
-    named.split(", ").map(str::to_owned).collect()
-}
 
 fn ran_by(action: &str, reason: Option<&str>) -> Vec<String> {
     std::iter::once(action.to_owned()).chain(called_in(reason)).filter(|name| !is_undo_tool(name)).collect()
+}
+
+const PASS_ON: [&str; 2] = ["tools.call", "scripts.tools.call"];
+
+fn changed_back(records: &Records, action: &str, reason: Option<&str>) -> Option<&'static str> {
+    let ran = ran_by(action, reason).into_iter().find(|name| !PASS_ON.contains(&name.as_str()))?;
+    records.tool(&ran)?.changed_back()
+}
+
+async fn set_back_by_hand(records: &Records, db: &Db, page: &[EntryRow]) -> Result<HashSet<String>, Error> {
+    let undoing: Vec<String> = page.iter().filter(|e| e.undo_of.is_some()).map(|e| e.id.clone()).collect();
+    let chains = if undoing.is_empty() { HashMap::new() } else { chains_of(db, &undoing).await? };
+    let by_hand = |e: &&EntryRow| {
+        let first = chains.get(&e.id).and_then(|chain| chain.first());
+        let (action, reason) = first.map_or((&e.action, &e.reason), |first| (&first.action, &first.reason));
+        changed_back(records, action, reason.as_deref()).is_some()
+    };
+    Ok(page.iter().filter(by_hand).map(|e| e.id.clone()).collect())
 }
 
 fn contacts_of(value: &Value) -> Vec<String> {
@@ -153,7 +175,7 @@ fn judged_by_writers(kind: &str) -> bool {
 
 fn list_input_schema() -> z::Schema {
     z::object([
-        ("recordId", ID.clone().optional()),
+        ("recordId", z::guid().optional()),
         ("principal", json_param(PRINCIPAL_REF.clone()).optional()),
         ("action", z::string().optional()),
         ("module", z::string().optional()),
@@ -242,8 +264,13 @@ fn own_entry(ctx: &Ctx, entry: &WrittenEntry) -> bool {
     entry.principal_kind == principal.kind.as_str() && entry.principal_id == principal.id && entry.on_behalf_of == principal.on_behalf_of
 }
 
+fn made_by_me(ctx: &Ctx, entry: &WrittenEntry) -> bool {
+    let by_user = (entry.principal_kind == PrincipalKind::User.as_str()).then(|| entry.principal_id.clone());
+    own_entry(ctx, entry) || acting_user(&ctx.tenant).is_some_and(|me| entry.on_behalf_of.clone().or(by_user) == Some(me))
+}
+
 async fn permits(records: &Records, ctx: &Ctx, db: &Db, tool: &Tool) -> Result<bool, Error> {
-    let checked = CheckedTool { name: tool.name.to_owned(), permission: Some(Right::from(tool.permission)), action_class: Some(tool.action_class), ..CheckedTool::default() };
+    let checked = CheckedTool { name: tool.name.to_owned(), permission: Some(Right::from(tool.permission)), action_class: Some(tool.action_class), any_role: tool.any_role, ..CheckedTool::default() };
     let mut request = PermissionRequest::new(ctx.tenant.clone(), ctx.surface, checked);
     request.db = Some(db.clone());
     Ok(matches!(records.permissions().check(&request).await?, PermissionDecision::Allow { .. }))
@@ -318,6 +345,11 @@ async fn unreadable(records: &Records, ctx: &Ctx, db: &Db, place: Option<&Place>
     let pairs: Vec<(String, String)> = objects.iter().map(|o| (o.kind.clone(), o.id.clone())).collect();
     let unseen = unseen_objects(ctx, place, &pairs).await?;
     let mut out: HashSet<usize> = objects.iter().enumerate().filter(|(_, o)| unseen.contains(&o.id)).map(|(i, _)| i).collect();
+    if place.is_none() {
+        let others: Vec<(String, String)> = objects.iter().filter(|o| !o.writing.by_me).map(|o| (o.kind.clone(), o.id.clone())).collect();
+        let beyond = out_of_reach(ctx, &others).await?;
+        out.extend(objects.iter().enumerate().filter(|(_, o)| !o.writing.by_me && beyond.contains(&o.id)).map(|(i, _)| i));
+    }
     let hidden = match place {
         None => HashSet::new(),
         Some(place) => hidden_record_lines(ctx, place, &pairs).await?,
@@ -377,41 +409,40 @@ async fn unreadable_lines(records: &Records, ctx: &Ctx, db: &Db, place: Option<&
     Ok(lines.iter().enumerate().filter(|(i, _)| hidden.contains(i)).map(|(_, (at, _))| *at).collect())
 }
 
-async fn writers_by_entry(db: &Db, entries: &[&WrittenEntry]) -> Result<HashMap<String, Option<Vec<String>>>, Error> {
-    let mut out: HashMap<String, Option<Vec<String>>> = HashMap::new();
-    let undos: Vec<&&WrittenEntry> = entries.iter().filter(|e| is_undo_tool(&e.action)).collect();
-    for e in entries {
-        if !is_undo_tool(&e.action) {
-            out.insert(e.id.clone(), Some(ran_by(&e.action, e.reason.as_deref())));
-        }
-    }
-    if undos.is_empty() {
-        return Ok(out);
-    }
-    let ids: Vec<String> = undos.iter().map(|e| e.id.clone()).collect::<IndexSet<_>>().into_iter().collect();
-    let changes = rows(
+async fn chains_of(db: &Db, ids: &[String]) -> Result<HashMap<String, Vec<Change>>, Error> {
+    let found = rows(
         db,
         "WITH RECURSIVE chain (start, id, action, reason, undo_of, depth) AS (
          SELECT id, id, action, reason, undo_of, 0 FROM activity_log WHERE account_id = tenancy.account_id() AND id = ANY ($1::uuid[])
          UNION ALL
          SELECT c.start, e.id, e.action, e.reason, e.undo_of, c.depth + 1 FROM chain c JOIN activity_log e ON e.account_id = tenancy.account_id() AND e.id = c.undo_of
-          WHERE c.action = ANY ($2::text[]) AND c.depth < 1000)
-       SELECT DISTINCT ON (start) start::text AS start, action, reason FROM chain ORDER BY start, depth DESC",
-        &[Param::array(&ids), Param::array(&crate::tools::kind_names::UNDO_TOOLS)],
+          WHERE c.depth < 1000)
+       SELECT start::text AS start, id, action, reason, undo_of FROM chain ORDER BY start, depth DESC",
+        &[Param::array(ids)],
     )
     .await?;
-    let by_start: HashMap<String, (String, Option<String>)> = changes.iter().map(|c| (c.string("start"), (c.string("action"), c.str("reason")))).collect();
-    for e in undos {
-        let writers = match by_start.get(&e.id) {
-            Some((action, reason)) if !is_undo_tool(action) => {
-                let all: IndexSet<_> = ran_by(action, reason.as_deref()).into_iter().chain(ran_by(&e.action, e.reason.as_deref())).collect();
-                Some(all.into_iter().collect())
-            }
-            _ => None,
-        };
-        out.insert(e.id.clone(), writers);
+    let mut out: HashMap<String, Vec<Change>> = HashMap::new();
+    for row in &found {
+        out.entry(row.string("start")).or_default().push(Change { id: row.string("id"), action: row.string("action"), reason: row.str("reason"), undo_of: row.str("undo_of") });
     }
     Ok(out)
+}
+
+fn ran_in(chain: &[Change]) -> Option<Vec<String>> {
+    let first = chain.first().filter(|first| first.undo_of.is_none() && !is_undo_tool(&first.action))?;
+    if called_in(first.reason.as_deref()).iter().any(|name| is_undo_tool(name)) {
+        return None;
+    }
+    let all: IndexSet<String> = chain.iter().flat_map(|change| ran_by(&change.action, change.reason.as_deref())).collect();
+    Some(all.into_iter().collect())
+}
+
+async fn writers_by_entry(db: &Db, entries: &[&WrittenEntry]) -> Result<HashMap<String, Option<Vec<String>>>, Error> {
+    if entries.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect::<IndexSet<_>>().into_iter().collect();
+    Ok(chains_of(db, &ids).await?.into_iter().map(|(id, chain)| (id, ran_in(&chain))).collect())
 }
 
 async fn writing_of(ctx: &Ctx, db: &Db, entries: &[WrittenEntry], lines: &[(String, String)]) -> Result<HashMap<String, Writing>, Error> {
@@ -419,7 +450,7 @@ async fn writing_of(ctx: &Ctx, db: &Db, entries: &[WrittenEntry], lines: &[(Stri
     let own: HashSet<&String> = entries.iter().filter(|e| own_entry(ctx, e)).map(|e| &e.id).collect();
     let asked: Vec<&WrittenEntry> = entries.iter().filter(|e| judged.contains(&e.id) && !own.contains(&e.id)).collect();
     let writers = writers_by_entry(db, &asked).await?;
-    Ok(entries.iter().map(|e| (e.id.clone(), Writing { writers: writers.get(&e.id).cloned().flatten(), own: own.contains(&e.id) })).collect())
+    Ok(entries.iter().map(|e| (e.id.clone(), Writing { writers: writers.get(&e.id).cloned().flatten(), own: own.contains(&e.id), by_me: made_by_me(ctx, e) })).collect())
 }
 
 struct View {
@@ -428,7 +459,9 @@ struct View {
     list_seen: HashMap<String, bool>,
     hidden_key_set: BTreeSet<String>,
     hidden_ids: BTreeSet<String>,
+    names: IndexMap<String, String>,
     shown_as: HashMap<usize, (Value, Value)>,
+    filtered: HashMap<String, Option<FilterEnv>>,
 }
 
 fn in_hidden_field(value: &Value, hidden_ids: &BTreeSet<String>) -> bool {
@@ -437,7 +470,11 @@ fn in_hidden_field(value: &Value, hidden_ids: &BTreeSet<String>) -> bool {
 
 impl View {
     fn strip(&self, kind: &str, value: &Value) -> Value {
-        snapshot_without(kind, value, &self.hidden_key_set, &self.hidden_ids)
+        let mut out = snapshot_without(kind, value, &self.hidden_key_set, &self.hidden_ids);
+        if let Some(of) = filtered_kind(kind, value) {
+            out["filter"] = filter_read(self.filtered.get(of).and_then(Option::as_ref), &value["filter"]);
+        }
+        out
     }
 
     fn shows(&self, at: usize, l: &ListLine) -> bool {
@@ -492,35 +529,52 @@ async fn view_in(records: &Records, ctx: &Ctx, db: &Db, place: &Place, lines: &[
         let sees = current.is_some_and(|list| me.as_deref() == Some(list.owner_id.as_str()) || sees_list(&list, &viewer));
         list_seen.insert(l.record_id.clone(), sees);
     }
-    let mut view = View { unseen, hidden_lines, list_seen, hidden_key_set, hidden_ids, shown_as: HashMap::new() };
+    let named: Vec<String> = found.iter().filter(|r| seen.contains(&r.id)).map(|r| r.id.clone()).collect();
+    let names = names_shown(ctx, place, &named).await?;
+    let theirs = hidden_keys(&defs, &contact_sight(ctx, place).await?);
+    let mut kinds: BTreeSet<String> = BTreeSet::new();
+    for (_, l) in lines {
+        kinds.extend([&l.before, &l.after].into_iter().filter_map(|value| filtered_kind(&l.record_kind, value)).map(str::to_owned));
+    }
+    let mut filtered: HashMap<String, Option<FilterEnv>> = HashMap::new();
+    for of in kinds {
+        let env = if of.is_empty() { None } else { fields_read(ctx, place, &of).await? };
+        filtered.insert(of, env);
+    }
+    let mut view = View { unseen, hidden_lines, list_seen, hidden_key_set, hidden_ids, names, shown_as: HashMap::new(), filtered };
     for (at, l) in lines {
         let Some(as_) = hooks_of(&l.record_kind).and_then(|h| h.logged_as.clone()) else { continue };
         if !view.shows(*at, l) {
             continue;
         }
-        let before = as_(ctx.clone(), place.clone(), view.strip(&l.record_kind, &l.before), view.hidden_key_set.clone()).await?;
-        let after = as_(ctx.clone(), place.clone(), view.strip(&l.record_kind, &l.after), view.hidden_key_set.clone()).await?;
+        let before = as_(ctx.clone(), place.clone(), view.strip(&l.record_kind, &l.before), theirs.clone()).await?;
+        let after = as_(ctx.clone(), place.clone(), view.strip(&l.record_kind, &l.after), theirs.clone()).await?;
         view.shown_as.insert(*at, (before, after));
     }
     Ok(view)
 }
 
-fn page_out(page: &[EntryRow], lines: &[ListLine], view: &dyn Fn(usize, &ListLine) -> (bool, Value, Value), with_place: bool) -> Vec<Value> {
+fn page_out(by_hand: &HashSet<String>, page: &[EntryRow], lines: &[ListLine], view: &dyn Fn(usize, &ListLine) -> (bool, Value, Value, Option<String>), with_place: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for e in page {
         let mut had = 0;
         let mut shown: Vec<Value> = Vec::new();
         for (at, l) in lines.iter().enumerate() {
-            if l.entry_id != e.id {
+            if l.entry_id != e.id || l.record_kind == WORK_REFERENCE {
                 continue;
             }
             had += 1;
-            let (shows, before, after) = view(at, l);
+            let (shows, before, after, name) = view(at, l);
             if !shows {
                 continue;
             }
-            if !same_value(&before, &after) || before.is_null() {
-                shown.push(json!({ "recordKind": l.record_kind, "recordId": l.record_id, "before": before, "after": after }));
+            let joined = l.before.get("attached").is_some() && l.after.get("attached").is_some();
+            if !same_value(&before, &after) || before.is_null() || joined {
+                let mut line = json!({ "recordKind": l.record_kind, "recordId": l.record_id, "before": hide_secrets_in(&before), "after": hide_secrets_in(&after) });
+                if let (Some(line), Some(name)) = (line.as_object_mut(), name) {
+                    line.insert("recordName".into(), json!(name));
+                }
+                shown.push(line);
             }
         }
         if had != 0 && shown.is_empty() {
@@ -530,7 +584,8 @@ fn page_out(page: &[EntryRow], lines: &[ListLine], view: &dyn Fn(usize, &ListLin
         entry.insert("id".into(), Value::String(e.id.clone()));
         entry.insert("at".into(), Value::String(e.at.clone()));
         entry.insert("action".into(), Value::String(e.action.clone()));
-        entry.insert("actionClass".into(), Value::String(e.action_class.clone()));
+        let class = if by_hand.contains(&e.id) { "compensatable" } else { &e.action_class };
+        entry.insert("actionClass".into(), json!(class));
         entry.insert("principal".into(), json!({ "kind": e.principal_kind, "id": e.principal_id }));
         entry.insert("onBehalfOf".into(), json!(e.on_behalf_of));
         entry.insert("undoOf".into(), json!(e.undo_of));
@@ -547,7 +602,7 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str)
 }
 
-fn entry_filters(input: &Value, next: usize) -> Result<(String, Vec<Param>), Error> {
+fn entry_filters(records: &Records, input: &Value, next: usize) -> Result<(String, Vec<Param>), Error> {
     if let (Some(from), Some(to)) = (input_str(input, "from"), input_str(input, "to")) {
         if let (Some(t), Some(f)) = (date_parse(to), date_parse(from)) {
             if t < f {
@@ -570,7 +625,8 @@ fn entry_filters(input: &Value, next: usize) -> Result<(String, Vec<Param>), Err
         parts.push(format!("e.action = {}", p(text(action))));
     }
     if let Some(module) = input_str(input, "module") {
-        parts.push(format!("split_part(e.action, '.', 1) = {}", p(text(module))));
+        let actions: Vec<String> = records.tools().iter().filter(|tool| tool.permission.module == module).map(|tool| tool.name.to_string()).collect();
+        parts.push(format!("(split_part(e.action, '.', 1) = {} OR e.action = ANY ({}::text[]))", p(text(module)), p(Param::array(&actions))));
     }
     if let Some(from) = input_str(input, "from") {
         parts.push(format!("e.at >= {}::timestamptz", p(text(from))));
@@ -595,6 +651,7 @@ async fn require_whole_log(ctx: &Ctx, place: Option<&Place>) -> Result<(), Error
 async fn reads_logged(records: &Records, ctx: &Ctx, db: &Db, place: &Place, id: &str) -> Result<bool, Error> {
     let mut cache = SightCache::default();
     let mut after: Option<(String, String)> = None;
+    let contacts_hidden = kind_hidden(ctx, place, "contact").await?;
     for _ in 0..GATE_PAGES {
         let found = rows(
             db,
@@ -633,7 +690,7 @@ async fn reads_logged(records: &Records, ctx: &Ctx, db: &Db, place: &Place, id: 
         let entries: Vec<WrittenEntry> = logged.iter().map(|(e, _)| e.clone()).collect();
         let kinds: Vec<(String, String)> = logged.iter().map(|(e, kind)| (e.id.clone(), kind.clone())).collect();
         let writing = writing_of(ctx, db, &entries, &kinds).await?;
-        let objects: Vec<Logged> = logged.iter().map(|(e, kind)| Logged { kind: kind.clone(), id: id.to_owned(), writing: writing.get(&e.id).cloned().unwrap_or(UNKNOWN) }).collect();
+        let objects: Vec<Logged> = logged.iter().filter(|(_, kind)| !(contacts_hidden && object_table(kind).is_some_and(|(_, settings)| settings))).map(|(e, kind)| Logged { kind: kind.clone(), id: id.to_owned(), writing: writing.get(&e.id).cloned().unwrap_or(UNKNOWN) }).collect();
         if unreadable(records, ctx, db, Some(place), &objects, &mut cache).await?.len() < objects.len() {
             return Ok(true);
         }
@@ -666,7 +723,7 @@ async fn list_at_account(records: &Records, ctx: &Ctx, db: &Db, input: &Value) -
     if record_id.is_none() {
         require_whole_log(ctx, None).await?;
     }
-    let (filters, filter_params) = entry_filters(input, 4)?;
+    let (filters, filter_params) = entry_filters(records, input, 4)?;
     if let Some(record_id) = &record_id {
         let logged = one(
             db,
@@ -689,8 +746,9 @@ async fn list_at_account(records: &Records, ctx: &Ctx, db: &Db, input: &Value) -
         &format!(
             "SELECT e.id, e.at, e.action, e.action_class, e.principal_kind, e.principal_id, e.on_behalf_of, e.undo_of, e.reason, e.sub_account_id FROM activity_log e
        WHERE e.account_id = tenancy.account_id() AND {where_}
-         AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM activity_log_lines l WHERE l.account_id = e.account_id AND l.entry_id = e.id AND l.record_id = $1)){filters}
-       ORDER BY e.at DESC, e.id DESC LIMIT $2 OFFSET $3"
+         AND {of_record}{filters}
+       ORDER BY e.at DESC, e.id DESC LIMIT $2 OFFSET $3",
+            of_record = if record_id.is_some() { "e.id = ANY (ARRAY(SELECT l.entry_id FROM activity_log_lines l WHERE l.account_id = tenancy.account_id() AND l.record_id = $1))" } else { "$1::uuid IS NULL" },
         ),
         &params,
     )
@@ -738,19 +796,39 @@ async fn list_at_account(records: &Records, ctx: &Ctx, db: &Db, input: &Value) -
         let after = as_(ctx.clone(), l.after.clone()).await?;
         own_as.insert(*at, (before, after));
     }
-    let view = |at: usize, l: &ListLine| -> (bool, Value, Value) {
+    let view = |at: usize, l: &ListLine| -> (bool, Value, Value, Option<String>) {
         match l.sub_account_id.as_ref().and_then(|sub| views.get(sub)) {
             Some(v) => {
                 let (before, after) = v.line_out(at, l);
-                (v.shows(at, l), before, after)
+                (v.shows(at, l), before, after, v.names.get(&l.record_id).cloned())
             }
             None => {
                 let (before, after) = own_as.get(&at).cloned().unwrap_or_else(|| (l.before.clone(), l.after.clone()));
-                (!unread_own.contains(&at), before, after)
+                (!unread_own.contains(&at), before, after, None)
             }
         }
     };
-    Ok(json!({ "entries": page_out(&page, &lines, &view, true), "cursor": cursor_of(found.len(), limit, offset) }))
+    let shown = page_out(&set_back_by_hand(records, db, &page).await?, &page, &lines, &view, true);
+    if record_id.is_some() && shown.is_empty() && offset == 0.0 && found.len() as f64 <= limit {
+        let hidden: Vec<(String, String)> = own_lines.iter().map(|(_, l)| (l.record_kind.clone(), l.record_id.clone())).collect();
+        if !out_of_reach(ctx, &hidden).await?.is_empty() {
+            return Err(not_found().into());
+        }
+    }
+    Ok(json!({ "entries": shown, "cursor": cursor_of(found.len(), limit, offset) }))
+}
+
+async fn with_what_it_holds(ctx: &Ctx, db: &Db, place: &Place, record: &RecordInfo) -> Result<Vec<String>, Error> {
+    let own = rows(
+        db,
+        "SELECT note_id AS id FROM record_note_records WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3
+         UNION ALL SELECT id FROM record_files WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&record.id)],
+    )
+    .await?;
+    let subject = TimelineSubject { record: record.clone(), types: vec!["payment".into(), "document".into()], conversations: Vec::new() };
+    let told = timeline_of(ctx, place, &subject).await?;
+    Ok(std::iter::once(record.id.clone()).chain(own.iter().map(|r| r.string("id"))).chain(told.into_iter().filter_map(|e| e.ref_id)).collect())
 }
 
 async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -763,7 +841,8 @@ async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
     if record_id.is_none() {
         require_whole_log(&ctx, Some(&place)).await?;
     }
-    let (filters, filter_params) = entry_filters(&input, 6)?;
+    let (filters, filter_params) = entry_filters(&records, &input, 6)?;
+    let mut about: Option<Vec<String>> = record_id.clone().map(|id| vec![id]);
     if let Some(record_id) = &record_id {
         let found = find_records(db, &place, std::slice::from_ref(record_id), false).await?;
         match found.get(record_id) {
@@ -771,6 +850,7 @@ async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
                 if !sees_record(&ctx, &place, record).await? {
                     return Err(not_found().into());
                 }
+                about = Some(with_what_it_holds(&ctx, db, &place, record).await?);
             }
             None => {
                 if !reads_logged(&records, &ctx, db, &place, record_id).await? {
@@ -780,7 +860,8 @@ async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
         }
     }
     let (limit, offset) = bounds(&input);
-    let mut params = vec![text(&place.account_id), text(&place.sub_account_id), record_id.as_ref().map_or(Param::Null, text), number(limit + 1.0), number(offset)];
+    let about = about.as_ref().map_or(Param::Null, |ids| Param::array(ids));
+    let mut params = vec![text(&place.account_id), text(&place.sub_account_id), about.clone(), number(limit + 1.0), number(offset)];
     params.extend(filter_params);
     let found: Vec<EntryRow> = rows(
         db,
@@ -789,8 +870,9 @@ async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
          WHERE e.account_id = $1
            AND (e.sub_account_id = $2
              OR (e.sub_account_id IS NULL AND e.id IN (SELECT w.entry_id FROM activity_log_lines w WHERE w.account_id = $1 AND w.sub_account_id = $2)))
-           AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM activity_log_lines l WHERE l.account_id = e.account_id AND l.entry_id = e.id AND l.record_id = $3)){filters}
-         ORDER BY e.at DESC, e.id DESC LIMIT $4 OFFSET $5"
+           AND {of_record}{filters}
+         ORDER BY e.at DESC, e.id DESC LIMIT $4 OFFSET $5",
+            of_record = if record_id.is_some() { "e.id = ANY (ARRAY(SELECT l.entry_id FROM activity_log_lines l WHERE l.account_id = $1 AND l.record_id = ANY ($3::uuid[])))" } else { "$3::uuid[] IS NULL" },
         ),
         &params,
     )
@@ -803,8 +885,8 @@ async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
     let lines: Vec<ListLine> = rows(
         db,
         "SELECT entry_id, sub_account_id, record_kind, record_id, before, after FROM activity_log_lines WHERE account_id = $1 AND entry_id = ANY ($2::uuid[])
-           AND ($3::uuid IS NULL OR record_id = $3) ORDER BY entry_id, line",
-        &[text(&place.account_id), Param::array(&page_ids), record_id.as_ref().map_or(Param::Null, text)],
+           AND ($3::uuid[] IS NULL OR record_id = ANY ($3::uuid[])) ORDER BY entry_id, line",
+        &[text(&place.account_id), Param::array(&page_ids), about],
     )
     .await?
     .iter()
@@ -815,11 +897,12 @@ async fn list(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
     let writing = writing_of(&ctx, db, &entries, &kinds).await?;
     let all: Vec<(usize, &ListLine)> = lines.iter().enumerate().collect();
     let seen = view_in(&records, &ctx, db, &place, &all, &writing).await?;
-    let view = |at: usize, l: &ListLine| -> (bool, Value, Value) {
+    let view = |at: usize, l: &ListLine| -> (bool, Value, Value, Option<String>) {
         let (before, after) = seen.line_out(at, l);
-        (seen.shows(at, l), before, after)
+        (seen.shows(at, l), before, after, seen.names.get(&l.record_id).cloned())
     };
-    Ok(json!({ "entries": page_out(&page, &lines, &view, false), "cursor": cursor_of(found.len(), limit, offset) }))
+    let by_hand = set_back_by_hand(&records, db, &page).await?;
+    Ok(json!({ "entries": page_out(&by_hand, &page, &lines, &view, false), "cursor": cursor_of(found.len(), limit, offset) }))
 }
 
 struct Ordered<K, V> {
@@ -973,7 +1056,7 @@ async fn restore_tag(db: &Db, place: &Place, id: &str, state: Option<&Map<String
         .await?,
         Some(state) => one(
             db,
-            "UPDATE tags SET name = $4, color = $5, category = $6, deleted_at = $7, version = version + 1
+            "UPDATE tags SET name = $4, former_names = array_remove(former_names, lower($4::text)), color = $5, category = $6, deleted_at = $7, version = version + 1
          WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version",
             &[
                 text(&place.sub_account_id),
@@ -1117,11 +1200,13 @@ struct Change {
     id: String,
     action: String,
     reason: Option<String>,
+    undo_of: Option<String>,
 }
 
 struct Undoing {
     entry: UndoneEntry,
     change: Change,
+    tools: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1148,6 +1233,9 @@ fn why_not(class: &str) -> &'static str {
 
 const UNDO_SELECT: &str = "SELECT id, action, action_class, sub_account_id, reason, principal_kind, principal_id, on_behalf_of FROM activity_log WHERE account_id = tenancy.account_id() AND id = $1 AND ";
 
+pub const CHECK_UNDONE: &str = "activity-log.check-undone";
+const UNDO_TABLES: [&str; 10] = ["activity_log", "record_state", "record_tags", "record_followers", "tags", "field_definitions", "smart_lists", "record_notes", "record_files", "record_links"];
+
 async fn context_in(ctx: &Ctx, place: &Place) -> Result<Ctx, Error> {
     let mut out = ctx.clone();
     out.visibility = ctx.services.visibility_in(&place.sub_account_id).await?;
@@ -1159,7 +1247,7 @@ fn undo_place(account_id: &str, sub_account_id: Option<&str>) -> Place {
 }
 
 enum Step {
-    Again,
+    Again(bool),
     Done(Value),
 }
 
@@ -1176,6 +1264,20 @@ fn spared_kind_rights(ctx: &Ctx, undoing: &Undoing) -> bool {
 
 async fn require_kind_edit(ctx: &Ctx, place: &Place, kind: &str) -> Result<(), Error> {
     require_kind_right(ctx, place, kind, RoleAction::Edit, Some(if ctx.via.is_empty() { "contacts" } else { "" }), None).await
+}
+
+async fn seen_before(ctx: &Ctx, place: &Place, undoing: &Undoing, lines: &[LineRow], records: &[RecordInfo]) -> Result<HashSet<String>, Error> {
+    if !own_entry(ctx, &undoing.entry.written) {
+        return Ok(HashSet::new());
+    }
+    let was: Vec<RecordInfo> = records
+        .iter()
+        .filter_map(|record| {
+            let before = shared_state_of(&lines.iter().find(|l| l.record_id == record.id && is_state_snapshot(&l.before))?.before);
+            Some(RecordInfo { owner_id: before.owner_id, follower_ids: before.follower_ids, ..record.clone() })
+        })
+        .collect();
+    Ok(seen_ids(ctx, place, &was).await?.into_iter().collect())
 }
 
 async fn require_owner_for(ctx: &Ctx, db: &Db, target: &Arc<dyn RecordUndoTarget>, sub_account_id: Option<&str>) -> Result<(), Error> {
@@ -1214,51 +1316,42 @@ fn not_undone(records: &Records, action: &str, action_class: &str, reason: Optio
     format!("This change cannot be undone: {}.{}", why_not(action_class), said.iter().map(|none| format!(" {none}")).collect::<String>())
 }
 
-fn left_by_undo(records: &Records, action: &str, reason: Option<&str>) -> HashSet<String> {
+fn left_by_undo(records: &Records, undoing: &Undoing) -> HashSet<String> {
     let mut kinds: HashSet<String> = HashSet::from([WORK_REFERENCE.to_owned()]);
-    for name in std::iter::once(action.to_owned()).chain(called_in(reason)) {
+    let written = &undoing.entry.written;
+    let called = [&written.reason, &undoing.change.reason].into_iter().flat_map(|reason| called_in(reason.as_deref()));
+    for name in [written.action.clone(), undoing.change.action.clone()].into_iter().chain(called) {
         if let Some(tool) = records.tool(&name) {
-            if let UndoRule::None { leaves, .. } = &tool.undo {
-                kinds.extend(leaves.iter().map(|k| (*k).to_owned()));
-            }
+            let (UndoRule::None { leaves, .. } | UndoRule::Tool { leaves, .. }) = &tool.undo;
+            kinds.extend(leaves.iter().map(|k| (*k).to_owned()));
         }
     }
     kinds
 }
 
-async fn change_of(db: &Db, entry: Change) -> Result<Change, Error> {
-    if !is_undo_tool(&entry.action) {
-        return Ok(entry);
-    }
-    let found = one(
-        db,
-        "WITH RECURSIVE chain (id, action, reason, undo_of, depth) AS (
-         SELECT id, action, reason, undo_of, 0 FROM activity_log WHERE account_id = tenancy.account_id() AND id = $1
-         UNION ALL
-         SELECT e.id, e.action, e.reason, e.undo_of, c.depth + 1 FROM chain c JOIN activity_log e ON e.account_id = tenancy.account_id() AND e.id = c.undo_of
-          WHERE c.action = ANY ($2::text[]) AND c.depth < 1000)
-       SELECT id, action, reason FROM chain ORDER BY depth DESC LIMIT 1",
-        &[text(&entry.id), Param::array(&UNDO_TOOLS)],
-    )
-    .await?;
-    let Some(found) = found else { return Err(not_found().into()) };
-    let change = Change { id: found.string("id"), action: found.string("action"), reason: found.str("reason") };
-    if is_undo_tool(&change.action) {
-        return Err(not_found().into());
-    }
-    Ok(change)
+fn copied_setting(place: &Place, line: &ChangeLine) -> Option<ChangeLine> {
+    let word = |state: &Option<JsonObject>, key: &str| state.as_ref()?.get(key)?.as_str().map(str::to_owned);
+    let key = match line.record_kind.as_str() {
+        "platform.setting" => word(&line.after, "key").or_else(|| word(&line.before, "key"))?,
+        "client" if word(&line.before, "timeZone") != word(&line.after, "timeZone") => "general.time-zone".to_owned(),
+        _ => return None,
+    };
+    Some(ChangeLine::new("setting", setting_id(&place.sub_account_id, &key), None, None, None, 0))
 }
 
-async fn require_change_rights(ctx: &Ctx, db: &Db, entry: UndoneEntry) -> Result<Undoing, Error> {
-    let change = change_of(db, Change { id: entry.written.id.clone(), action: entry.written.action.clone(), reason: entry.written.reason.clone() }).await?;
-    let tools: Vec<String> = std::iter::once(change.action.clone()).chain(called_in(change.reason.as_deref())).collect();
+async fn require_change_rights(records: &Records, ctx: &Ctx, db: &Db, entry: UndoneEntry) -> Result<Undoing, Error> {
+    let chain = chains_of(db, std::slice::from_ref(&entry.written.id)).await?.remove(&entry.written.id).unwrap_or_default();
+    let (Some(tools), Some(change)) = (ran_in(&chain), chain.into_iter().next()) else { return Err(not_found().into()) };
     ctx.services.authorize_change(&tools).await?;
+    if !made_by_me(ctx, &entry.written) && tools.iter().filter_map(|name| records.tool(name)).any(|tool| tool.undo_by == UndoBy::Doer) {
+        return Err(forbidden("Only whoever made this change can undo it. You can still change it directly if your Role allows.", None).into());
+    }
     let mut ids = vec![entry.written.id.clone()];
     if change.id != entry.written.id {
         ids.push(change.id.clone());
     }
     require_needed_rights(ctx, db, &ids).await?;
-    Ok(Undoing { entry, change })
+    Ok(Undoing { entry, change, tools })
 }
 
 async fn require_needed_rights(ctx: &Ctx, db: &Db, entry_ids: &[String]) -> Result<(), Error> {
@@ -1319,8 +1412,8 @@ async fn writing_of_entry(ctx: &Ctx, db: &Db, entry: &WrittenEntry, kinds: &[Str
     Ok(writing_of(ctx, db, std::slice::from_ref(entry), &lines).await?.remove(&entry.id).unwrap_or(UNKNOWN))
 }
 
-async fn require_sight(records: &Records, ctx: &Ctx, db: &Db, place: &Place, lines: &[LineRow], writing: &Writing, spared: bool) -> Result<(), Error> {
-    let put_back = if spared { hidden_record_lines(ctx, place, &pairs_of(lines)).await? } else { HashSet::new() };
+async fn require_sight(records: &Records, ctx: &Ctx, db: &Db, place: &Place, lines: &[LineRow], writing: &Writing, undoing: &Undoing) -> Result<(), Error> {
+    let put_back = if spared_kind_rights(ctx, undoing) { hidden_record_lines(ctx, place, &pairs_of(lines)).await? } else { HashSet::new() };
     let ids: Vec<String> = lines
         .iter()
         .flat_map(|line| line_records(&line.record_kind, &line.record_id, &line.before, &line.after))
@@ -1329,7 +1422,8 @@ async fn require_sight(records: &Records, ctx: &Ctx, db: &Db, place: &Place, lin
         .collect();
     let found = find_records(db, place, &ids, false).await?;
     let all: Vec<RecordInfo> = found.values().cloned().collect();
-    let seen = seen_ids(ctx, place, &all).await?;
+    let mut seen = seen_ids(ctx, place, &all).await?;
+    seen.extend(seen_before(ctx, place, undoing, lines, &all).await?);
     if all.iter().any(|record| !seen.contains(&record.id) && !put_back.contains(&record.id)) {
         return Err(not_found().into());
     }
@@ -1385,7 +1479,12 @@ async fn hides_a_line(records: &Records, ctx: &Ctx, db: &Db, place: Option<&Plac
     Ok(false)
 }
 
-async fn not_undoable(records: &Records, ctx: &Ctx, db: &Db, place: Option<&Place>, entry: &UndoneEntry) -> Result<Error, Error> {
+async fn refuse_not_undoable(records: &Records, ctx: &Ctx, db: &Db, place: Option<&Place>, entry: &UndoneEntry) -> Result<(), Error> {
+    let chain = chains_of(db, std::slice::from_ref(&entry.written.id)).await?.remove(&entry.written.id).unwrap_or_default();
+    let instead = chain.first().and_then(|first| changed_back(records, &first.action, first.reason.as_deref()));
+    if entry.action_class == "reversible" && instead.is_none() {
+        return Ok(());
+    }
     let scope = if place.is_none() { IN_SCOPE } else { LINES_IN_SCOPE };
     let found = rows(
         db,
@@ -1397,9 +1496,12 @@ async fn not_undoable(records: &Records, ctx: &Ctx, db: &Db, place: Option<&Plac
     let kinds: Vec<String> = lines.iter().map(|(_, kind, _)| kind.clone()).collect();
     let writing = writing_of_entry(ctx, db, &entry.written, &kinds).await?;
     if hides_a_line(records, ctx, db, place, &lines, &writing).await? {
-        return Ok(not_found().into());
+        return Err(not_found().into());
     }
-    Ok(invalid("entryId", not_undone(records, &entry.written.action, &entry.action_class, entry.written.reason.as_deref())).into())
+    if let Some(instead) = instead {
+        return Err(invalid("entryId", format!("This change cannot be undone. {instead}")).into());
+    }
+    Err(invalid("entryId", not_undone(records, &entry.written.action, &entry.action_class, entry.written.reason.as_deref())).into())
 }
 
 fn parents_first(targets: &BTreeMap<String, Arc<dyn RecordUndoTarget>>, lines: &[LineRow]) -> Vec<LineRow> {
@@ -1426,6 +1528,13 @@ fn parents_first(targets: &BTreeMap<String, Arc<dyn RecordUndoTarget>>, lines: &
 
 fn edited_since(now: &str) -> String {
     if now.is_empty() { "It was edited since.".to_owned() } else { format!("It was edited since; {now}.") }
+}
+
+fn before_all(mut before: Value, after: &Value) -> Value {
+    if let (Some(were), Some(now)) = (before.pointer_mut("/attached/notesWere"), after.pointer("/attached/notes")) {
+        *were = now.clone();
+    }
+    before
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1459,12 +1568,14 @@ async fn restore_objects(
     }
     let unseen = hidden_record_lines(ctx, place, &pairs_of(lines)).await?;
     let mut many: Ordered<String, Vec<LineRow>> = Ordered::new();
-    let before_of = |line: &LineRow| firsts.get(&key_of(line)).map_or(Value::Null, |f| f.before.clone());
+    let before_of = |line: &LineRow| firsts.get(&key_of(line)).map_or(Value::Null, |f| before_all(f.before.clone(), &line.after));
     for line in parents_first(&targets, lines) {
         let before = before_of(&line);
         let Some((table, settings)) = object_table(&line.record_kind) else {
             let Some(target) = targets.get(&line.record_kind) else {
-                conflicts.push(conflict(&line.record_id, format!("Changes to {} cannot be undone here.", line.record_kind)));
+                if line.record_kind != "ai-call" {
+                    conflicts.push(conflict(&line.record_id, "There is no Undo for this, so it stays as it is."));
+                }
                 continue;
             };
             if !own {
@@ -1481,8 +1592,16 @@ async fn restore_objects(
                 continue;
             }
             let version = target.lock_version(db, place, &line.record_id).await?;
-            let stands = if target.judges_itself() && version.is_some() { true } else { unchanged(db, &line, version, target.history_kinds()).await? };
-            if !stands {
+            let erased = [&before, &line.after].iter().any(|state| state["erased"] == true);
+            let stands = if erased {
+                false
+            } else if target.judges_itself() && version.is_some() {
+                true
+            } else {
+                unchanged(db, &line, version, target.history_kinds()).await?
+            };
+            let left = target.goes_with(&line.after).is_some_and(|id| conflicts.iter().any(|c| c.record_id == id));
+            if !stands || left || (!conflicts.is_empty() && target.only_whole(&before, &line.after)?) {
                 let now = if unseen.contains(&line.record_id) { String::new() } else { target.describe(db, place, &line.record_id, &ctx.visibility).await?.unwrap_or_default() };
                 conflicts.push(conflict(&line.record_id, edited_since(&now)));
                 continue;
@@ -1627,6 +1746,13 @@ async fn follow_on_lines(db: &Db, place: &Place, shared: &[LineRow], firsts: &Or
     Ok(shared.iter().filter(|line| named.contains(&line.record_id) && people_only(line)).map(|line| line.record_id.clone()).collect())
 }
 
+async fn hold_lines(db: &Db, place: &Place, lines: &[LineRow]) -> Result<(), Error> {
+    let held: Vec<HeldLine> = lines.iter().map(|l| HeldLine { record_kind: l.record_kind.clone(), record_id: l.record_id.clone(), before: l.before.clone(), after: l.after.clone() }).collect();
+    hold_before_undo(db, place, &held).await?;
+    let taken: Vec<(&str, &str, &Value, &Value)> = lines.iter().map(|l| (l.record_kind.as_str(), l.record_id.as_str(), &l.before, &l.after)).collect();
+    links::take_link_records(db, place, &taken).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn undo_lines_in(
     records: &Records,
@@ -1639,10 +1765,7 @@ async fn undo_lines_in(
     own: bool,
     mine: bool,
 ) -> Result<Vec<ChangeLine>, Error> {
-    let held: Vec<HeldLine> = lines.iter().map(|l| HeldLine { record_kind: l.record_kind.clone(), record_id: l.record_id.clone(), before: l.before.clone(), after: l.after.clone() }).collect();
-    hold_before_undo(db, place, &held).await?;
-    let taken: Vec<(&str, &str, &Value, &Value)> = lines.iter().map(|l| (l.record_kind.as_str(), l.record_id.as_str(), &l.before, &l.after)).collect();
-    links::take_link_records(db, place, &taken).await?;
+    hold_lines(db, place, lines).await?;
     let mut reverse: Vec<ChangeLine> = Vec::new();
     let mut latest: Ordered<String, LineRow> = Ordered::new();
     for line in lines {
@@ -1673,11 +1796,14 @@ async fn undo_lines_in(
     };
     let implicit_settings: HashSet<String> = creations.iter().filter(|(kind, _, before)| before.is_null() && could_be_implicit(kind)).map(|(kind, id, _)| line_key(kind, id)).collect();
     let takes_setting_away = |line: &LineRow| implicit_settings.contains(&key_of(line)) && firsts.get(&key_of(line)).is_some_and(|f| f.before.is_null());
+    let targets = records.undo_targets();
+    let only_whole = |line: &LineRow| targets.get(&line.record_kind).is_some_and(|t| t.goes_with(&line.after).is_some() || t.only_whole(&firsts.get(&key_of(line)).map_or(Value::Null, |f| f.before.clone()), &line.after).unwrap_or(true));
     let shared: Vec<LineRow> = latest.values().filter(|l| state_line(l) && firsts.get(&key_of(l)).is_some_and(state_line)).cloned().collect();
     if shared.is_empty() {
         let objects = last_changed_first(&latest);
-        let first: Vec<LineRow> = objects.iter().filter(|l| !takes_setting_away(l)).cloned().collect();
+        let (whole, first): (Vec<LineRow>, Vec<LineRow>) = objects.iter().filter(|l| !takes_setting_away(l)).cloned().partition(only_whole);
         reverse.extend(restore_objects(records, ctx, db, place, &first, &firsts, conflicts, own, &implicit_settings).await?);
+        reverse.extend(restore_objects(records, ctx, db, place, &whole, &firsts, conflicts, own, &implicit_settings).await?);
         let last: Vec<LineRow> = objects.iter().filter(|l| takes_setting_away(l)).cloned().collect();
         reverse.extend(restore_objects(records, ctx, db, place, &last, &firsts, conflicts, own, &implicit_settings).await?);
     } else {
@@ -1685,6 +1811,8 @@ async fn undo_lines_in(
         let found: Ordered<String, RecordInfo> = find_records(db, place, &ids, true).await?.into_iter().collect();
         let all: Vec<RecordInfo> = found.values().cloned().collect();
         let mut seen = seen_ids(ctx, place, &all).await?;
+        let away: HashSet<String> = seen_before(ctx, place, undoing, lines, &all).await?.into_iter().filter(|id| !seen.contains(id)).collect();
+        seen.extend(away.iter().cloned());
         if own {
             for id in hidden_record_lines(ctx, place, &pairs_of(&shared)).await? {
                 seen.insert(id);
@@ -1692,6 +1820,7 @@ async fn undo_lines_in(
         }
         let along = if !own && mine { follow_on_lines(db, place, &shared, &firsts, &found).await? } else { HashSet::new() };
         let mut changes: Vec<StateChange> = Vec::new();
+        let mut edited: Vec<String> = Vec::new();
         for line in &shared {
             let before = firsts.get(&key_of(line)).map_or(Value::Null, |f| f.before.clone());
             let Some(record) = found.get(&line.record_id).filter(|r| seen.contains(&r.id)) else {
@@ -1699,7 +1828,7 @@ async fn undo_lines_in(
                 continue;
             };
             if !unchanged(db, line, Some(record.version), None).await? {
-                conflicts.push(conflict(&line.record_id, format!("The Record was edited since (version {}, not {}).", record.version, line.version_after)));
+                edited.push(line.record_id.clone());
                 continue;
             }
             if !is_state_snapshot(&before) {
@@ -1711,10 +1840,15 @@ async fn undo_lines_in(
             }
             changes.push(StateChange { record: record.clone(), next: shared_state_of(&before) });
         }
+        let names = names_shown(ctx, place, &edited).await?;
+        for id in &edited {
+            conflicts.push(conflict(id, format!("{} was edited since.", names.get(id).map_or("The Record", String::as_str))));
+        }
         let shared_keys: HashSet<String> = shared.iter().map(key_of).collect();
         let objects: Vec<LineRow> = last_changed_first(&latest).into_iter().filter(|l| !shared_keys.contains(&key_of(l))).collect();
-        let first: Vec<LineRow> = objects.iter().filter(|l| !takes_setting_away(l)).cloned().collect();
+        let (whole, first): (Vec<LineRow>, Vec<LineRow>) = objects.iter().filter(|l| !takes_setting_away(l)).cloned().partition(only_whole);
         reverse.extend(restore_objects(records, ctx, db, place, &first, &firsts, conflicts, own, &implicit_settings).await?);
+        reverse.extend(restore_objects(records, ctx, db, place, &whole, &firsts, conflicts, own, &implicit_settings).await?);
         let defs = Records::defs_of(db, place);
         let saved = save_states(db, place, &changes, &defs, SaveOptions { follow: None, owners: Some(false) }).await?;
         let mut followed: HashMap<String, ChangeLine> = HashMap::new();
@@ -1895,12 +2029,39 @@ async fn check_after_undo(records: &Records, ctx: &Ctx, place: &Place, reverse: 
         let Some(kind) = kind.filter(|k| targets.contains_key(k)) else { continue };
         by_kind.or_insert_with(kind, Vec::new).push(UndoItem { record_id: line.record_id.clone(), state: Value::Null, was: Some(line.before.clone().map_or(Value::Null, Value::Object)) });
     }
+    if ctx.tenant.sub_account_id.is_none() {
+        let items: Vec<Value> = by_kind.iter().flat_map(|(kind, items)| items.iter().map(move |item| json!({ "recordKind": kind, "recordId": item.record_id, "was": item.was }))).collect();
+        if items.is_empty() {
+            return Ok(());
+        }
+        let options = NestedCallOptions { sub_account_id: Some(place.sub_account_id.clone()), ..NestedCallOptions::default() };
+        return match ctx.tools().call_with(CHECK_UNDONE, json!({ "items": items }), options).await? {
+            CallResult::Ok { .. } => Ok(()),
+            CallResult::Err(error) => Err(error.into()),
+        };
+    }
     for (kind, items) in by_kind {
         if let Some(target) = targets.get(&kind) {
             target.after_undo(ctx, place, &items).await?;
         }
     }
     Ok(())
+}
+
+async fn check_undone(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let mut by_kind: Ordered<String, Vec<UndoItem>> = Ordered::new();
+    for item in input["items"].as_array().into_iter().flatten() {
+        let word = |key: &str| item[key].as_str().unwrap_or("").to_owned();
+        by_kind.or_insert_with(word("recordKind"), Vec::new).push(UndoItem { record_id: word("recordId"), state: Value::Null, was: Some(item["was"].clone()) });
+    }
+    let targets = records.undo_targets();
+    for (kind, items) in by_kind {
+        if let Some(target) = targets.get(&kind) {
+            target.after_undo(&ctx, &place, &items).await?;
+        }
+    }
+    Ok(if ctx.activity.recorded() { json!({}) } else { kept(&ctx, json!({})) })
 }
 
 async fn select_lines(db: &Db, entry: &UndoneEntry, scope: &str, left: &HashSet<String>) -> Result<Vec<LineRow>, Error> {
@@ -1915,7 +2076,7 @@ async fn select_lines(db: &Db, entry: &UndoneEntry, scope: &str, left: &HashSet<
     .await?
     .iter()
     .map(line_row)
-    .filter(|line| !left.contains(&line.record_kind))
+    .filter(|line| line.record_kind != ARRIVAL && !left.contains(&line.record_kind))
     .collect())
 }
 
@@ -1923,7 +2084,63 @@ fn kinds_of(lines: &[LineRow]) -> Vec<String> {
     lines.iter().map(|l| l.record_kind.clone()).collect()
 }
 
-async fn undo_step(records: &Records, ctx: &Ctx, entry_id: &str, asked: bool) -> Result<Step, Error> {
+fn nothing_undone(conflicts: &[Conflict]) -> Error {
+    let reasons: IndexSet<&str> = conflicts.iter().map(|c| c.reason.as_str()).collect();
+    let more = reasons.len().saturating_sub(REASONS_SAID);
+    let mut said: Vec<String> = reasons.into_iter().take(REASONS_SAID).map(str::to_owned).collect();
+    if said.is_empty() {
+        said.push("the change left nothing to put back.".to_owned());
+    }
+    if more > 0 {
+        said.push(format!("And {more} more."));
+    }
+    let why = said.join(" ");
+    ToolError { message: format!("Nothing could be undone: {why}"), ..invalid("entryId", why) }.into()
+}
+
+async fn staying(records: &Records, ctx: &Ctx, db: &Db, place: &Place, undoing: &Undoing, lines: &[LineRow], input: &Value) -> Result<Option<HashSet<String>>, Error> {
+    let leaving = leaving_with(db, place, lines).await?;
+    let gone: Vec<ChangeLine> = leaving.iter().map(|id| ChangeLine::new("contact", id, Some(JsonObject::new()), None, None, 0)).collect();
+    require_delete_right(records, ctx, db, undoing, &gone).await?;
+    let keep = input["appointments"] == "keep";
+    let ahead = asked_ahead(ctx, place, &leaving, "appointments", input).await?;
+    if ahead.is_empty() || keep {
+        return Ok(Some(ahead.into_iter().map(|a| a.record_id).collect()));
+    }
+    if let Some(paid) = ahead.iter().find(|a| a.paid.as_ref().is_some_and(|paid| paid.back_micros > 0 && !paid.promised)) {
+        let names = names_shown(ctx, place, std::slice::from_ref(&paid.record_id)).await?;
+        let who = names.get(&paid.record_id).map_or("A Contact", String::as_str);
+        return Err(invalid("entryId", format!("{who} has a coming appointment whose payment goes back when it is cancelled. Cancel that appointment first, then undo this, or keep the Contact and the appointment. Nothing was undone.")).into());
+    }
+    cancel_ahead(ctx, &ahead).await?;
+    Ok(None)
+}
+
+async fn leaving_with(db: &Db, place: &Place, lines: &[LineRow]) -> Result<Vec<String>, Error> {
+    let mut going: Ordered<String, (&LineRow, &LineRow)> = Ordered::new();
+    for line in lines.iter().filter(|l| l.record_kind == "contact") {
+        going.or_insert_with(line.record_id.clone(), || (line, line)).1 = line;
+    }
+    let absent = |state: &Value| state.is_null() || state.get("deletedAt").is_some_and(Value::is_string);
+    let ids: Vec<String> = going.iter().filter(|(_, (first, last))| absent(&first.before) && !absent(&last.after) && last.after.get("attached").is_none()).map(|(id, _)| id.clone()).collect();
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let others: Vec<LineRow> = lines.iter().filter(|l| !["contact", "booking"].contains(&l.record_kind.as_str())).cloned().collect();
+    hold_lines(db, place, &others).await?;
+    let all: Vec<String> = lines.iter().filter(|l| is_record_kind(&l.record_kind)).map(|l| l.record_id.clone()).collect();
+    let found = find_records(db, place, &all, true).await?;
+    let mut leaving: Vec<String> = Vec::new();
+    for id in ids {
+        let (Some(record), Some((_, last))) = (found.get(&id).filter(|r| r.deleted_at.is_none()), going.get(&id)) else { continue };
+        if unchanged(db, last, Some(record.version), None).await? {
+            leaving.push(id);
+        }
+    }
+    Ok(leaving)
+}
+
+async fn undo_step(records: &Records, ctx: &Ctx, entry_id: &str, asked: bool, input: &Value) -> Result<Step, Error> {
     let db = db_of(ctx)?;
     if ctx.tenant.sub_account_id.is_none() {
         return undo_at_account(records, ctx, db, entry_id, asked).await;
@@ -1931,26 +2148,37 @@ async fn undo_step(records: &Records, ctx: &Ctx, entry_id: &str, asked: bool) ->
     let place = place_of(&ctx.tenant)?;
     let found = one(db, &format!("{UNDO_SELECT}{IN_SCOPE}"), &[text(entry_id)]).await?;
     let Some(entry) = found.as_ref().map(undone_entry) else { return Err(not_found().into()) };
-    if entry.action_class != "reversible" {
-        return Err(not_undoable(records, ctx, db, Some(&place), &entry).await?);
-    }
+    refuse_not_undoable(records, ctx, db, Some(&place), &entry).await?;
     lock_key(db, &["activity-log.undo", &place.account_id, &entry.written.id]).await?;
-    let left = left_by_undo(records, &entry.written.action, entry.written.reason.as_deref());
-    let lines = select_lines(db, &entry, LINES_IN_SCOPE, &left).await?;
+    let undoing = require_change_rights(records, ctx, db, entry).await?;
+    let left = left_by_undo(records, &undoing);
+    let mut lines = select_lines(db, &undoing.entry, LINES_IN_SCOPE, &left).await?;
     let mut conflicts: Vec<Conflict> = Vec::new();
-    let undoing = require_change_rights(ctx, db, entry).await?;
     let writing = writing_of_entry(ctx, db, &undoing.entry.written, &kinds_of(&lines)).await?;
-    require_sight(records, ctx, db, &place, &lines, &writing, spared_kind_rights(ctx, &undoing)).await?;
+    require_sight(records, ctx, db, &place, &lines, &writing, &undoing).await?;
     let entry_id = undoing.entry.written.id.clone();
     let undone_by = one(db, "SELECT id FROM activity_log WHERE account_id = tenancy.account_id() AND undo_of = $1", &[text(&entry_id)]).await?;
     if let Some(row) = undone_by {
         return Ok(Step::Done(kept(ctx, json!({ "entryId": row.string("id"), "undoOf": entry_id, "conflicts": [] }))));
     }
     refuse_merge_out_of_order(db, &place, &entry_id, &lines).await?;
+    let Some(stay) = staying(records, ctx, db, &place, &undoing, &lines, input).await? else { return Ok(Step::Again(asked)) };
+    let names = names_shown(ctx, &place, &stay.iter().cloned().collect::<Vec<_>>()).await?;
+    conflicts.extend(stay.iter().map(|id| conflict(id, format!("{} keeps an appointment that is still to come.", names.get(id).map_or("A Contact", String::as_str)))));
+    let mut theirs = stay.clone();
+    let away: Vec<TrashMove> = stay.iter().map(|id| TrashMove { id: id.clone(), kind: "contact".to_owned(), was: None, deleted_at: Some(iso_ms(ctx.now())) }).collect();
+    if !away.is_empty() {
+        db.execute("SAVEPOINT undo_keeps", &[]).await?;
+        for hook in trash_followers() {
+            theirs.extend(hook(db.clone(), place.clone(), away.clone()).await?.into_iter().map(|f| f.id));
+        }
+        db.execute("ROLLBACK TO SAVEPOINT undo_keeps", &[]).await?;
+    }
+    lines.retain(|line| !theirs.contains(&line.record_id) && !line_records(&line.record_kind, &line.record_id, &line.before, &line.after).iter().any(|id| stay.contains(id)));
     if !asked {
         let items: Vec<Asked> = lines.iter().map(|line| Asked { line: line.clone(), place: place.clone(), at: Some(ctx.clone()) }).collect();
         if ask_providers(records, ctx, db, &undoing, items).await? {
-            return Ok(Step::Again);
+            return Ok(Step::Again(true));
         }
     }
     let spared = spared_kind_rights(ctx, &undoing);
@@ -1958,13 +2186,16 @@ async fn undo_step(records: &Records, ctx: &Ctx, entry_id: &str, asked: bool) ->
     let reverse = undo_lines_in(records, ctx, db, &place, &undoing, &lines, &mut conflicts, spared, mine).await?;
     require_delete_right(records, ctx, db, &undoing, &reverse).await?;
     if reverse.is_empty() {
-        let said = conflicts.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>().join(" ");
-        return Err(invalid("entryId", format!("Nothing could be undone: {}", if said.is_empty() { "the change left nothing to put back." } else { said.as_str() })).into());
+        return Err(nothing_undone(&conflicts));
+    }
+    for line in &reverse {
+        ctx.activity.change(line.clone());
+    }
+    if undoing.tools.iter().filter_map(|name| records.tool(name)).any(|tool| tool.includes(COPY_OVERRIDE)) {
+        let settings = reverse.iter().filter_map(|line| copied_setting(&place, line));
+        refuse_locked_copies(ctx, &reverse.iter().cloned().chain(settings).collect::<Vec<_>>()).await?;
     }
     check_after_undo(records, ctx, &place, &reverse).await?;
-    for line in reverse {
-        ctx.activity.change(line);
-    }
     ctx.activity.undo_of(&entry_id)?;
     Ok(Step::Done(json!({ "entryId": ctx.activity.entry_id(), "undoOf": entry_id, "conflicts": conflicts_out(&conflicts) })))
 }
@@ -1980,9 +2211,7 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
     if outside.map(|r| r.value("outside")) != Some(Value::Bool(false)) {
         return Err(not_found().into());
     }
-    if entry.action_class != "reversible" {
-        return Err(not_undoable(records, ctx, db, None, &entry).await?);
-    }
+    refuse_not_undoable(records, ctx, db, None, &entry).await?;
     if ctx.not_by_a_person() && !ctx.approved {
         return Err(NeedsPerson {
             kind: SensitiveKind::KeysPermissionsPayments,
@@ -1993,14 +2222,14 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
         }
         .into());
     }
-    let undoing = require_change_rights(ctx, db, entry).await?;
+    let undoing = require_change_rights(records, ctx, db, entry).await?;
     let entry_id = undoing.entry.written.id.clone();
     lock_key(db, &["activity-log.undo", &account_id, &entry_id]).await?;
     let undone_by = one(db, "SELECT id FROM activity_log WHERE account_id = tenancy.account_id() AND undo_of = $1", &[text(&entry_id)]).await?;
     if let Some(row) = undone_by {
         return Ok(Step::Done(kept(ctx, json!({ "entryId": row.string("id"), "undoOf": entry_id, "conflicts": [] }))));
     }
-    let left = left_by_undo(records, &undoing.entry.written.action, undoing.entry.written.reason.as_deref());
+    let left = left_by_undo(records, &undoing);
     let written = select_lines(db, &undoing.entry, IN_SCOPE, &left).await?;
     let places: Vec<String> = written.iter().filter_map(|line| line.sub_account_id.clone()).collect::<IndexSet<_>>().into_iter().collect();
     let trashed: HashSet<String> = if places.is_empty() {
@@ -2041,7 +2270,7 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
     }
     for (sub, group) in back_from_account.iter() {
         let place = Place::new(sub.clone(), account_id.clone());
-        require_sight(records, &context_in(ctx, &place).await?, db, &place, group, &writing, spared).await?;
+        require_sight(records, &context_in(ctx, &place).await?, db, &place, group, &writing, &undoing).await?;
     }
     let mut latest: Ordered<String, LineRow> = Ordered::new();
     let mut firsts: Ordered<String, LineRow> = Ordered::new();
@@ -2075,7 +2304,10 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
         if !may_do(ctx, &place, "contacts", RoleAction::Edit).await? {
             return Err(forbidden("Undoing this change needs the right to edit in every Sub-account it changed.", None).into());
         }
-        require_sight(records, &in_place, db, &place, group, &writing, spared).await?;
+        require_sight(records, &in_place, db, &place, group, &writing, &undoing).await?;
+        if !ahead_of(db, &place, &leaving_with(db, &place, group).await?, ctx.now()).await?.is_empty() {
+            return Err(invalid("entryId", "This would delete a Contact who has an appointment still to come. Delete the Contact in its Sub-account, where you choose what happens to the appointment. Nothing was undone.").into());
+        }
     }
     if !asked {
         let mut items: Vec<Asked> = Vec::new();
@@ -2088,7 +2320,7 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
             items.push(Asked { line: line.clone(), place: undo_place(&account_id, line.sub_account_id.as_deref()), at: None });
         }
         if ask_providers(records, ctx, db, &undoing, items).await? {
-            return Ok(Step::Again);
+            return Ok(Step::Again(true));
         }
     }
     let mut conflicts: Vec<Conflict> = Vec::new();
@@ -2104,11 +2336,13 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
     for (sub, group) in in_sub_accounts.iter() {
         let place = Place::new(sub.clone(), account_id.clone());
         let at = there.get(sub).cloned().unwrap_or_else(|| ctx.clone());
-        reverse.extend(undo_lines_in(records, &at, db, &place, &undoing, group, &mut conflicts, spared, mine).await?);
+        let back = undo_lines_in(records, &at, db, &place, &undoing, group, &mut conflicts, spared, mine).await?;
+        check_after_undo(records, &at, &place, &back).await?;
+        reverse.extend(back);
     }
     for line in last_changed_first(&latest) {
         let Some(target) = chosen.get(&line.record_kind) else {
-            conflicts.push(conflict(&line.record_id, format!("Changes to {} cannot be undone at Account scope.", line.record_kind)));
+            conflicts.push(conflict(&line.record_id, "There is no Undo for this at Account scope, so it stays as it is."));
             continue;
         };
         let at = undo_place(&account_id, line.sub_account_id.as_deref());
@@ -2120,7 +2354,11 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
         }
         let before = firsts.get(&key_of(&line)).map_or(Value::Null, |f| f.before.clone());
         let restored = target.restore(db, &at, &line.record_id, &before, None, Some(ctx)).await?;
-        let mut change = ChangeLine::new(&line.record_kind, &line.record_id, object_of(&line.after), object_of(&before), version, restored.version);
+        let (put_before, put_after) = match restored.put {
+            Some(put) => (put.before, put.after),
+            None => (object_of(&line.after), object_of(&before)),
+        };
+        let mut change = ChangeLine::new(&line.record_kind, &line.record_id, put_before, put_after, version, restored.version);
         change.sub_account = CorePlace::of(line.sub_account_id.clone());
         reverse.push(change);
         for mut also in restored.also_changed.unwrap_or_default() {
@@ -2133,17 +2371,16 @@ async fn undo_at_account(records: &Records, ctx: &Ctx, db: &Db, entry_id: &str, 
     }
     require_delete_right(records, ctx, db, &undoing, &reverse).await?;
     if reverse.is_empty() {
-        let said = conflicts.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>().join(" ");
-        return Err(invalid("entryId", format!("Nothing could be undone: {}", if said.is_empty() { "the change left nothing to put back." } else { said.as_str() })).into());
+        return Err(nothing_undone(&conflicts));
+    }
+    for line in reverse {
+        ctx.activity.change(line);
     }
     let at = undo_place(&account_id, None);
     for (kind, items) in back_at_account {
         if let Some(target) = targets.get(&kind) {
             target.after_undo(ctx, &at, &items).await?;
         }
-    }
-    for line in reverse {
-        ctx.activity.change(line);
     }
     ctx.activity.undo_of(&entry_id)?;
     Ok(Step::Done(json!({ "entryId": ctx.activity.entry_id(), "undoOf": entry_id, "conflicts": conflicts_out(&conflicts) })))
@@ -2153,8 +2390,8 @@ async fn undo(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
     let entry_id = input.get("entryId").and_then(Value::as_str).unwrap_or("").to_owned();
     let mut asked = false;
     loop {
-        match undo_step(&records, &ctx, &entry_id, asked).await? {
-            Step::Again => asked = true,
+        match undo_step(&records, &ctx, &entry_id, asked, &input).await? {
+            Step::Again(now) => asked = now,
             Step::Done(out) => return Ok(out),
         }
     }
@@ -2162,15 +2399,34 @@ async fn undo(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Er
 
 pub fn activity_tools(records: Arc<Records>) -> Vec<Tool> {
     let undoes = records.clone();
+    let checks = records.clone();
+    let check = record_tool(Tool {
+        name: CHECK_UNDONE,
+        title: "Check what an undo put back",
+        description: "The part of activity-log.undo at Account scope that checks one Sub-account after its lines are back.",
+        input: z::object([("items", z::array(z::object([("recordKind", z::string()), ("recordId", z::string()), ("was", z::unknown())])))]),
+        output: z::object([]),
+        tables: UNDO_TABLES.to_vec(),
+        action_class: ActionClass::Reversible,
+        undo: UndoRule::by("activity-log.undo"),
+        scope: ToolScope::SubAccount,
+        permission: Permission { module: "contacts", action: RoleAction::Edit },
+        nested_in: Some(vec!["activity-log.undo"]),
+        examples: vec![json!({ "items": [{ "recordKind": "contact", "recordId": EXAMPLE_ID, "was": null }] })],
+        handler: handler(move |input, ctx| check_undone(checks.clone(), input, ctx)),
+        ..Tool::default()
+    });
     let undo = record_tool(Tool {
         name: "activity-log.undo",
         title: "Undo a change",
-        description: "Undoes one Activity log entry as a new entry. Objects edited since are left as they are and listed as conflicts. Sends, exports and erasures cannot be undone. An entry is undone at most once: undoing it again answers the undo that did it.",
-        input: z::object([("entryId", ID.clone())]),
-        output: z::object([("entryId", ID.clone()), ("undoOf", ID.clone()), ("conflicts", z::array(z::object([("recordId", ID.clone()), ("reason", z::string())])))]),
-        tables: vec!["activity_log", "record_state", "record_tags", "record_followers", "tags", "field_definitions", "smart_lists", "record_notes", "record_files", "record_links"],
+        description: "Undoes one Activity log entry as a new entry. Objects edited since are left as they are and listed as conflicts. Sends, exports and erasures cannot be undone. An entry is undone at most once: undoing it again answers the undo that did it. One that would take away a Contact with coming appointments is refused, naming them, until appointments says what happens to them.",
+        input: z::object([("entryId", z::guid()), ("appointments", ahead_choice()), ("appointmentsShown", ahead_shown())]),
+        output: z::object([("entryId", ID.clone()), ("undoOf", z::guid()), ("conflicts", z::array(z::object([("recordId", z::guid()), ("reason", z::string())])))]),
+        tables: UNDO_TABLES.to_vec(),
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
+        calls: Some(Calls::Only(vec!["calendars.bookings.cancel", "payments.payments.get"])),
+        includes: vec![CHECK_UNDONE],
         scope: ToolScope::Either,
         permission: Permission { module: "contacts", action: RoleAction::Edit },
         examples: vec![json!({ "entryId": EXAMPLE_ID })],
@@ -2180,16 +2436,17 @@ pub fn activity_tools(records: Arc<Records>) -> Vec<Tool> {
     let list = record_tool(Tool {
         name: "activity-log.list",
         title: "Read the Activity log",
-        description: "Who changed what and when, newest first, for one Record or object or the whole Sub-account, optionally only one principal's (principal), one action or module's, or a period (from, to). From Account scope, the Account's own entries, or with wholeAccount those of every Sub-account in reach too. A Record's own history needs view of it; the whole log needs manage-settings in Settings. Values of fields the caller's Role hides are left out.",
+        description: "Who changed what and when, newest first, for one Record or object or the whole Sub-account, optionally only one principal's (principal), one action or module's, or a period (from, to). From Account scope, the Account's own entries, or with wholeAccount those of every Sub-account in reach too. A Record's own history includes its notes, files, invoices and documents, and needs view of it; the whole log needs manage-settings in Settings. Values of fields the caller's Role hides are left out.",
         input: list_input_schema(),
         output: z::object([("entries", z::array(activity_entry())), ("cursor", z::string().nullable())]),
         tables: Vec::new(),
         action_class: ActionClass::Read,
         scope: ToolScope::Either,
         permission: Permission { module: "contacts", action: RoleAction::View },
+        any_role: true,
         examples: vec![json!({ "recordId": EXAMPLE_ID })],
         handler: handler(move |input, ctx| list(records.clone(), input, ctx)),
         ..Tool::default()
     });
-    vec![undo, list]
+    vec![undo, check, list]
 }

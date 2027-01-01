@@ -15,6 +15,7 @@ use madops_base::seams::rooms::file_video_get;
 pub trait VideoStore: Send + Sync {
     async fn put(&self, key: &str, content: &[u8], content_type: &str) -> Result<(), Error>;
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error>;
+    async fn list(&self, folder: &str) -> Result<Vec<(String, u64)>, Error>;
     async fn remove(&self, prefix: &str) -> Result<(), Error>;
 }
 
@@ -39,16 +40,6 @@ pub struct MemoryVideoStore {
     objects: Mutex<BTreeMap<String, (Vec<u8>, String)>>,
 }
 
-impl MemoryVideoStore {
-    pub fn content_type_of(&self, key: &str) -> Option<String> {
-        self.objects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).map(|(_, t)| t.clone())
-    }
-
-    pub fn keys(&self) -> Vec<String> {
-        self.objects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect()
-    }
-}
-
 #[async_trait]
 impl VideoStore for MemoryVideoStore {
     async fn put(&self, key: &str, content: &[u8], content_type: &str) -> Result<(), Error> {
@@ -58,6 +49,11 @@ impl VideoStore for MemoryVideoStore {
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         Ok(self.objects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).map(|(c, _)| c.clone()))
+    }
+
+    async fn list(&self, folder: &str) -> Result<Vec<(String, u64)>, Error> {
+        let objects = self.objects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(objects.iter().filter(|(key, _)| key.starts_with(folder)).map(|(key, (content, _))| (key.clone(), content.len() as u64)).collect())
     }
 
     async fn remove(&self, prefix: &str) -> Result<(), Error> {
@@ -113,6 +109,28 @@ impl VideoStore for FileVideoStore {
         file_video_get(&self.dir, key).await
     }
 
+    async fn list(&self, folder: &str) -> Result<Vec<(String, u64)>, Error> {
+        let failed = |e: std::io::Error| Error::other(e.to_string());
+        let mut found = Vec::new();
+        let mut folders = vec![folder.trim_end_matches('/').to_owned()];
+        while let Some(folder) = folders.pop() {
+            let mut entries = match tokio::fs::read_dir(under(&self.dir, &folder)?).await {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                entries => entries.map_err(failed)?,
+            };
+            while let Some(entry) = entries.next_entry().await.map_err(failed)? {
+                let key = format!("{folder}/{}", entry.file_name().to_string_lossy());
+                let meta = entry.metadata().await.map_err(failed)?;
+                if meta.is_dir() {
+                    folders.push(key);
+                } else {
+                    found.push((key, meta.len()));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     async fn remove(&self, prefix: &str) -> Result<(), Error> {
         let full = under(&self.dir, prefix)?;
         let removed = match tokio::fs::metadata(&full).await {
@@ -135,6 +153,10 @@ impl VideoStore for CloudVideoStore {
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         self.0.get(key).await
+    }
+
+    async fn list(&self, folder: &str) -> Result<Vec<(String, u64)>, Error> {
+        self.0.list(folder).await
     }
 
     async fn remove(&self, prefix: &str) -> Result<(), Error> {

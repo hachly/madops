@@ -4,56 +4,47 @@
 
 use std::sync::{Arc, LazyLock};
 
-use madops_base::attention::mask_app_links;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx};
-use madops_base::db::{Db, Param};
+use madops_base::db::{Db, Param, Row};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
+use madops_base::kit::hide_secrets;
 use madops_base::kit::ingress::{HmacIngressOptions, hmac_ingress_async};
 use madops_base::params;
 use madops_base::record::{Place, db_of, invalid, json_object, not_found, one, place_of, record_tool, rows, staged_files};
 use madops_base::seams::engine::report_sender_paused;
 use madops_base::seams::pages::html_text;
-use madops_base::shared::email::{AUTO_GENERATED, normalise_email};
+use madops_base::shared::email::{AUTO_GENERATED, normalise_email, sender_proven};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, IngressQuota, Permission, RoleAction, Tool, handler};
+use madops_base::visit_source::without_campaign;
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::attention::marketing_paused;
-use crate::common::{BusinessAddresses, call_tool, pass_up, take_email_message};
+use crate::common::{BusinessAddresses, call_tool, pass_up, sent_by_us, take_email_message};
 use crate::notices::{InboundMail, Notice, parse_mailbox_notice, parse_notice};
 use crate::objects::{DOMAIN, EMAIL, SUPPRESSION, load_row, log_change_json};
 use crate::providers::email;
 use crate::schemas::suppression;
 use crate::sync::sync_mailbox;
-use crate::tools::log::{BOUNCE_LIMIT, COMPLAINT_LIMIT, limit_percent, percent};
+use crate::tools::log::Health;
 use crate::tools::sending::{NewEmail, insert_email};
+use madops_base::json::str_of as opt;
+use madops_base::json::strings_of as list;
+use madops_base::json::text_of as s;
 
 const PLATFORM_SUPPRESSION_MS: i64 = 365 * 86_400_000;
 const SCANNER_MS: i64 = 2_000;
-const WEEK: i64 = 7 * 86_400_000;
 const SOFT_IN_A_ROW: usize = 3;
 const SOFT_SPAN_MS: i64 = 7 * 24 * 3_600_000;
 const TYPES: [&str; 8] = ["sent", "delivered", "deferred", "bounced", "complained", "opened", "clicked", "received"];
 
 static TRACKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^r-([0-9a-f]{32})@").expect("a fixed pattern"));
 
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn opt<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str)
-}
-
-fn list(v: &Value, key: &str) -> Vec<String> {
-    v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
-}
-
-fn tracked_email_id(address: &str) -> Option<String> {
+pub fn tracked_email_id(address: &str) -> Option<String> {
     let hex = TRACKED.captures(address)?.get(1)?.as_str().to_ascii_lowercase();
     Some(format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
@@ -105,7 +96,7 @@ async fn keeps_bouncing_softly(db: &Db, place: &Place, address: &str) -> Result<
     Ok(emails.len() >= 2 && matches!((earliest, latest), (Some(e), Some(l)) if l - e >= SOFT_SPAN_MS))
 }
 
-async fn suppress(ctx: &Ctx, db: &Db, place: &Place, email: &Value, notice: &Notice, now: i64, consent: bool) -> Result<Value, Error> {
+async fn suppress(ctx: &Ctx, db: &Db, place: &Place, email: &Value, notice: &Notice, now: i64) -> Result<Value, Error> {
     let kind = notice.bounce;
     let complaint = notice.type_ == "complained";
     if !complaint && kind.is_none() {
@@ -151,12 +142,10 @@ async fn suppress(ctx: &Ctx, db: &Db, place: &Place, email: &Value, notice: &Not
         let Some(row) = load_row(db, place, &SUPPRESSION, &id, false).await? else { continue };
         let row = row.to_json();
         log_change_json(ctx, &SUPPRESSION, None, &row);
-        if complaint && consent {
+        if complaint {
             let ask = json!({ "destination": { "email": address }, "kind": "opt-out", "channel": "email", "purpose": "marketing", "method": "complaint" });
             if let CallResult::Err(error) = call_tool(ctx, "consent.withdraw", ask, None).await? {
-                if error.code != ErrorCode::UnknownTool {
-                    return Err(pass_up(error));
-                }
+                return Err(pass_up(error));
             }
         }
         if first.is_null() {
@@ -187,32 +176,7 @@ async fn check_health(ctx: &Ctx, db: &Db, place: &Place, email: &Value, now: i64
     .await?
     .map(|r| r.to_json());
     let Some(domain) = domain.filter(|d| d.get("marketing_paused_at").is_none_or(Value::is_null)) else { return Ok(false) };
-    let counts = one(
-        db,
-        "SELECT count(*) FILTER (WHERE m.status IN ('sent', 'delivered', 'bounced', 'complained')) AS sent,
-            count(*) FILTER (WHERE m.status = 'bounced' AND coalesce(m.bounce->>'kind', '') <> 'temporary') AS bounced,
-            count(*) FILTER (WHERE m.status = 'complained') AS complained
-     FROM email_messages m
-     WHERE m.sub_account_id = $1 AND m.account_id = $2 AND NOT m.test AND m.via = 'ours' AND m.created_at >= $4
-       AND m.from_address IN (SELECT address FROM email_senders WHERE sub_account_id = $1 AND account_id = $2 AND domain_id = $3)",
-        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(s(&domain, "id")), Param::from(iso_ms(now - WEEK))],
-    )
-    .await?
-    .map(|r| r.to_json());
-    let n = |key: &str| counts.as_ref().and_then(|c| opt(c, key)).map_or(0.0, madops_base::shared::js::number);
-    let sent = n("sent");
-    if sent == 0.0 {
-        return Ok(false);
-    }
-    let complaint_rate = n("complained") / sent;
-    let bounce_rate = n("bounced") / sent;
-    let reason = if complaint_rate > COMPLAINT_LIMIT {
-        format!("The complaint rate is {}%, over its limit of {}%.", percent(complaint_rate), limit_percent(COMPLAINT_LIMIT))
-    } else if bounce_rate > BOUNCE_LIMIT {
-        format!("The bounce rate is {}%, over its limit of {}%.", percent(bounce_rate), limit_percent(BOUNCE_LIMIT))
-    } else {
-        return Ok(false);
-    };
+    let Some(reason) = Health::of(db, place, s(&domain, "id"), now).await?.problem() else { return Ok(false) };
     let domain_id = s(&domain, "id").to_owned();
     let before = load_row(db, place, &DOMAIN, &domain_id, true).await?;
     db.query(
@@ -296,7 +260,7 @@ async fn apply_report(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice) -> Res
             Param::from(iso_ms(at)),
             Param::from(automated),
             Param::from(notice.bounce.map(str::to_owned)),
-            Param::from(notice.url.as_deref().map(mask_app_links)),
+            Param::from(notice.url.as_deref().map(hide_secrets)),
             Param::from(notice.id.as_str()),
         ],
     )
@@ -354,7 +318,7 @@ async fn apply_report(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice) -> Res
             log_change_json(ctx, &EMAIL, Some(&email), &after.to_json());
         }
     }
-    out["suppression"] = suppress(ctx, db, place, &email, notice, at, crate::providers::email().consent()).await?;
+    out["suppression"] = suppress(ctx, db, place, &email, notice, at).await?;
     let test = email.get("test") == Some(&Value::Bool(true));
     if !test && (notice.type_ == "bounced" || notice.type_ == "complained") {
         out["healthPaused"] = json!(check_health(ctx, db, place, &email, at).await?);
@@ -362,6 +326,7 @@ async fn apply_report(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice) -> Res
     if !copies_only {
         report_to_message(ctx, &email, notice).await?;
     }
+    let by = json!({ "kind": email.get("created_by_kind"), "id": email.get("created_by_id") });
     let for_workflows = match notice.type_ {
         "delivered" => Some("email.delivered"),
         "opened" => Some("email.opened"),
@@ -385,10 +350,13 @@ async fn apply_report(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice) -> Res
                 "human": true,
             });
             if let Some(url) = notice.url.as_deref().filter(|u| !u.is_empty()) {
-                data["url"] = json!(mask_app_links(url));
+                data["url"] = json!(hide_secrets(url));
             }
             if let Some(link) = link {
                 data["link"] = json!(link);
+            }
+            if type_ == "email.delivered" {
+                data["by"] = by;
             }
             event(ctx, type_, data);
         }
@@ -404,6 +372,7 @@ async fn apply_report(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice) -> Res
                 "messageId": email.get("message_id"),
                 "test": email.get("test"),
                 "bounce": notice.bounce,
+                "by": by,
             }),
         ),
     }
@@ -486,7 +455,7 @@ async fn forwarded_to(db: &Db, place: &Place, address: &str) -> Result<Option<St
     let found = one(
         db,
         "SELECT s.address FROM email_senders s JOIN email_domains d ON d.sub_account_id = s.sub_account_id AND d.account_id = s.account_id AND d.id = s.domain_id
-          WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL AND d.deleted_at IS NULL AND d.status = 'verified'
+          WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL AND d.deleted_at IS NULL AND d.status <> 'pending'
             AND lower(d.reply_domain) = lower($3) AND split_part(s.address, '@', 1) = lower($4)
           ORDER BY s.created_at, s.id LIMIT 1",
         params![place.sub_account_id.as_str(), place.account_id.as_str(), reply_domain, local],
@@ -495,10 +464,29 @@ async fn forwarded_to(db: &Db, place: &Place, address: &str) -> Result<Option<St
     Ok(found.and_then(|row| row.str("address")))
 }
 
+async fn sent_for(ctx: &Ctx, business: &BusinessAddresses, domains: &[Row], mail: &InboundMail) -> Result<Option<(String, Option<String>)>, Error> {
+    let Some(person) = mail.reply_to.clone().filter(|_| sender_proven(mail.authentication.as_ref())) else { return Ok(None) };
+    let domain = |address: &str| address.rsplit_once('@').map(|(_, domain)| domain.to_owned());
+    let (sender, theirs) = (domain(&mail.from), domain(&person.0));
+    let ours = theirs.as_deref() == Some(&*email().zones().neutral_reply_domain) || domains.iter().any(|d| d.str("domain") == theirs || d.str("reply_domain") == theirs);
+    if ours || business.holds(&person.0) || users_own(ctx, &person.0).await? {
+        return Ok(None);
+    }
+    let own = domains.iter().any(|d| d.str("domain") == sender && d.str("status").as_deref() == Some("verified")) || users_own(ctx, &mail.from).await?;
+    Ok(own.then_some(person))
+}
+
+async fn users_own(ctx: &Ctx, address: &str) -> Result<bool, Error> {
+    match call_tool(ctx, "users.addresses.held", json!({ "address": address }), None).await? {
+        CallResult::Ok { data, .. } => Ok(data["held"] == true),
+        CallResult::Err(error) => Err(pass_up(error)),
+    }
+}
+
 async fn apply_received(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice, mail: &InboundMail, raw: &str) -> Result<Value, Error> {
     let mut out = out_of(&notice.id, "received");
-    let domains = rows(db, "SELECT reply_domain FROM email_domains WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND status = 'verified'", params![place.sub_account_id.as_str(), place.account_id.as_str()]).await?;
-    let own: Vec<String> = domains.into_iter().filter_map(|d| d.str("reply_domain")).collect();
+    let domains = rows(db, "SELECT domain, reply_domain, status FROM email_domains WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND status <> 'pending'", params![place.sub_account_id.as_str(), place.account_id.as_str()]).await?;
+    let own: Vec<String> = domains.iter().filter_map(|d| d.str("reply_domain")).collect();
     let neutral_reply = email().zones().neutral_reply_domain;
     let mut to: Option<String> = None;
     let mut answers: Option<Value> = None;
@@ -531,8 +519,10 @@ async fn apply_received(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice, mail
         event(ctx, "email-events.dropped", json!({ "eventId": notice.id, "reason": "spam" }));
         return Ok(out);
     }
-    if BusinessAddresses::of(db, place).await?.holds(&mail.from) {
-        event(ctx, "email-events.dropped", json!({ "eventId": notice.id, "reason": "own-address" }));
+    let business = BusinessAddresses::of(db, place).await?;
+    let from_team = business.holds(&mail.from);
+    if (from_team && mail.automated) || sent_by_us(db, place, mail.message_id.as_deref()).await? {
+        event(ctx, "email-events.dropped", json!({ "eventId": notice.id, "reason": "own-mail" }));
         return Ok(out);
     }
     if let Some(store) = email().raw_store() {
@@ -554,9 +544,14 @@ async fn apply_received(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice, mail
             x
         })
         .collect();
+    let person = if answers.is_none() { sent_for(ctx, &business, &domains, mail).await? } else { None };
+    let (from, name) = person.as_ref().map_or((&mail.from, &mail.from_name), |(address, name)| (address, name));
     let mut ask = Map::new();
     ask.insert("channel".into(), json!("email"));
-    ask.insert("from".into(), json!(mail.from));
+    ask.insert("from".into(), json!(from));
+    if let Some(name) = name {
+        ask.insert("name".into(), json!(name));
+    }
     ask.insert("to".into(), match &forwarded {
         Some(public) => json!(std::iter::once(public.clone()).chain(mail.to.iter().filter(|a| a.as_str() != public.as_str()).cloned()).collect::<Vec<_>>()),
         None => json!(mail.to),
@@ -579,16 +574,16 @@ async fn apply_received(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice, mail
     if !shown.is_empty() {
         ask.insert("attachments".into(), json!(shown));
     }
-    if let Some(authentication) = &mail.authentication {
+    if person.is_some() {
+        ask.insert("sentFrom".into(), json!(mail.from));
+    } else if let Some(authentication) = &mail.authentication {
         ask.insert("authentication".into(), serde_json::to_value(authentication).unwrap_or(Value::Null));
     }
     if mail.automated {
         ask.insert("automated".into(), json!(true));
     }
-    if let Some(a) = &answers {
-        if a.get("contact_id").is_none_or(Value::is_null) && a.get("message_id").is_none_or(Value::is_null) {
-            ask.insert("knownOnly".into(), json!(true));
-        }
+    if from_team && person.is_none() {
+        ask.insert("fromTeam".into(), json!(true));
     }
     match call_tool(ctx, "conversations.inbound.add", Value::Object(ask), None).await? {
         CallResult::Ok { data, .. } => {
@@ -614,15 +609,15 @@ async fn apply_received(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice, mail
             NewEmail {
                 to: vec![forward],
                 from: email().neutral_from().await?,
-                from_name: Some(mail.from.clone()),
+                from_name: Some(from.clone()),
                 subject: format!("Fwd: {}", mail.subject),
                 html: mail.html.clone(),
-                text: Some(format!("From {} to {}:\n\n{}", mail.from, to, mail.text)),
+                text: Some(format!("From {from} to {to}:\n\n{}", mail.text)),
                 attachments: clean,
                 headers,
                 purpose: "informational:reply-copy".into(),
                 status: "queued".into(),
-                reply_to: Some(mail.from.clone()),
+                reply_to: Some(from.clone()),
                 via: "ours".into(),
                 ..NewEmail::default()
             },
@@ -630,7 +625,7 @@ async fn apply_received(ctx: &Ctx, db: &Db, place: &Place, notice: &Notice, mail
         .await?;
     }
     if !mail.automated {
-        event(ctx, "email.received", json!({ "to": to, "from": mail.from, "subject": mail.subject, "text": mail.text, "emailId": out["emailId"], "messageId": out["messageId"] }));
+        event(ctx, "email.received", json!({ "to": to, "from": from, "subject": mail.subject, "text": mail.text, "emailId": out["emailId"], "messageId": out["messageId"] }));
     }
     Ok(out)
 }
@@ -658,7 +653,8 @@ async fn receive(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let text_of = html_text_of();
-    let notice = parse_notice(payload, &text_of).ok_or_else(|| invalid("payload", "The notification could not be read."))?;
+    let mut notice = parse_notice(payload, &text_of).ok_or_else(|| invalid("payload", "The notification could not be read."))?;
+    notice.url = notice.url.as_deref().map(without_campaign);
     match notice.type_ {
         "sent" => apply_sent(&ctx, db, &place, &notice).await,
         "received" => {

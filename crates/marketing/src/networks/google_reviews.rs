@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use madops_base::front::log::report_error;
 use madops_base::js::encode_uri_component;
+use madops_base::outside::google_refused_us;
 use serde_json::{Map, Value, json};
 
 use super::google::{CallFn, GoogleOptions, GoogleSignIn, google_sign_in};
@@ -47,12 +49,15 @@ pub fn review_of(r: &Map<String, Value>) -> Option<Value> {
     let reviewer = obj(r.get("reviewer").unwrap_or(&Value::Null)).clone();
     let answer = obj(r.get("reviewReply").unwrap_or(&Value::Null)).clone();
     let said = answer.get("comment").and_then(|v| str(v));
-    let reply = match said {
-        Some(said) if answer.get("reviewReplyState").and_then(|v| str(v)) != Some("REJECTED") => json!({ "body": said, "at": answer.get("updateTime").and_then(|v| str(v)).unwrap_or(left_at) }),
-        _ => Value::Null,
+    let (reply, refused) = match said {
+        Some(said) if answer.get("reviewReplyState").and_then(|v| str(v)) == Some("REJECTED") => {
+            (Value::Null, json!({ "body": said, "why": answer.get("policyViolation").and_then(|v| str(v)).unwrap_or("") }))
+        }
+        Some(said) => (json!({ "body": said, "at": answer.get("updateTime").and_then(|v| str(v)).unwrap_or(left_at) }), Value::Null),
+        None => (Value::Null, Value::Null),
     };
     let author = if reviewer.get("isAnonymous") == Some(&json!(true)) { "A Google user" } else { reviewer.get("displayName").and_then(|v| str(v)).unwrap_or("A Google user") };
-    Some(json!({ "id": id, "rating": rating, "body": r.get("comment").and_then(|v| str(v)).unwrap_or(""), "author": author, "leftAt": left_at, "reply": reply }))
+    Some(json!({ "id": id, "rating": rating, "body": r.get("comment").and_then(|v| str(v)).unwrap_or(""), "author": author, "leftAt": left_at, "reply": reply, "refused": refused }))
 }
 
 fn failure(answer: &Answer, what: &str, on_location: bool) -> Trouble {
@@ -75,6 +80,10 @@ fn failure(answer: &Answer, what: &str, on_location: bool) -> Trouble {
     }
     if answer.status >= 500 {
         return made(TroubleKind::Unavailable, format!("{LABEL} failed on its side: {said}"), later);
+    }
+    if answer.status == 403 && google_refused_us(&raw) {
+        report_error("marketing.google-reviews", &format!("Google refused this server's own project: {said}"));
+        return made(TroubleKind::Unavailable, format!("{LABEL} does not answer this server at the moment. Try again later."), Some(later.unwrap_or(300)));
     }
     if on_location && (answer.status == 403 || answer.status == 404) {
         return made(

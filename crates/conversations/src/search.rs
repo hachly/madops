@@ -5,13 +5,14 @@
 use async_trait::async_trait;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::json::{JsonObject, js_number};
+use madops_base::js::date_parse;
+use madops_base::json::JsonObject;
 use madops_base::seams::search::{
-    IndexName, Keyset, KeysetKind, OneSearch, SearchIndex, SearchPlace, SearchSource, SourceIndex,
-    quoted,
+    IndexQuery, Keyset, KeysetKind, SearchFilter, SearchIndex, SearchPlace, SearchSource, SourceIndex,
 };
 use serde_json::json;
 
+use crate::history::IMPORTED;
 use crate::objects::MESSAGE;
 use crate::util::{arr, id_of, ms, rows_of, s, text};
 
@@ -26,24 +27,29 @@ impl SearchSource for Messages {
     }
 
     fn takes(&self, kind: &str) -> bool {
-        kind == MESSAGE.kind
+        kind == MESSAGE.kind || kind == IMPORTED
     }
 
     async fn documents(
         &self,
         db: &Db,
         place: &SearchPlace,
-        _kind: &str,
+        kind: &str,
         ids: &[String],
         _hidden: &[String],
     ) -> Result<Vec<JsonObject>, Error> {
-        let found = rows_of(
-            db,
-            &format!(
+        let sql = if kind == IMPORTED {
+            "SELECT id, channel, at, subject, body FROM conversation_history WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])".to_owned()
+        } else {
+            format!(
                 "SELECT m.id, m.channel, m.at, m.subject, m.body FROM messages m
        JOIN conversations c ON c.sub_account_id = m.sub_account_id AND c.account_id = m.account_id AND c.id = m.conversation_id
        WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.id = ANY ($3::uuid[]) AND {SEARCHED_SQL} AND m.deleted_at IS NULL AND c.deleted_at IS NULL"
-            ),
+            )
+        };
+        let found = rows_of(
+            db,
+            &sql,
             &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), arr(ids)],
         )
         .await?;
@@ -67,8 +73,11 @@ impl SearchSource for Messages {
         let found = rows_of(
             db,
             &format!(
-                "SELECT sub_account_id AS sub, account_id AS acct, kind, id FROM messages m
-       WHERE {SEARCHED_SQL} AND deleted_at IS NULL AND ($1::uuid IS NULL OR (sub_account_id, account_id, id) > ($1::uuid, $2::uuid, $3::uuid))
+                "SELECT sub_account_id AS sub, account_id AS acct, kind, id FROM (
+         SELECT m.sub_account_id, m.account_id, m.kind, m.id FROM messages m WHERE {SEARCHED_SQL} AND m.deleted_at IS NULL
+         UNION ALL
+         SELECT h.sub_account_id, h.account_id, '{IMPORTED}', h.id FROM conversation_history h) x
+       WHERE ($1::uuid IS NULL OR (sub_account_id, account_id, id) > ($1::uuid, $2::uuid, $3::uuid))
        ORDER BY sub_account_id, account_id, id LIMIT $4"
             ),
             &[
@@ -101,37 +110,19 @@ pub async fn message_candidates(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<Vec<String>, Error> {
-    let mut conditions = vec![format!("sub = {}", quoted(sub_account_id))];
-    if let Some(channel) = channel {
-        conditions.push(format!("channel = {}", quoted(channel)));
-    }
-    let parsed = |text: &str| {
-        madops_base::js::date_parse(text).map_or_else(|| "NaN".to_owned(), |n| js_number(n as f64))
-    };
-    if let Some(from) = from {
-        conditions.push(format!("at >= {}", parsed(from)));
-    }
-    if let Some(to) = to {
-        conditions.push(format!("at <= {}", parsed(to)));
-    }
-    let asked = OneSearch {
+    let query = IndexQuery {
         q: q.to_owned(),
-        filter: conditions.join(" AND "),
-        limit: CANDIDATES,
-        attributes_to_retrieve: vec!["id".to_owned()],
+        filter: SearchFilter {
+            subs: vec![sub_account_id.to_owned()],
+            channel: channel.map(str::to_owned),
+            from: from.and_then(date_parse),
+            to: to.and_then(date_parse),
+            ..SearchFilter::default()
+        },
         attributes_to_search_on: vec!["text".to_owned()],
-        matching_strategy: "all".to_owned(),
     };
-    match index.search(IndexName::Messages, asked).await {
-        Ok(hits) => Ok(hits
-            .iter()
-            .map(|hit| hit.get("id").map(crate::util::str_of).unwrap_or_default())
-            .collect()),
-        Err(error) if error.is("index_not_found") || error.is("invalid_search_filter") => {
-            Ok(Vec::new())
-        }
-        Err(error) => Err(error.into()),
-    }
+    let hits = index.search(SourceIndex::Messages, &[query], CANDIDATES, &["id"]).await?;
+    Ok(hits.iter().map(|hit| s(hit, "id")).collect())
 }
 
 pub fn messages_source() -> std::sync::Arc<dyn SearchSource> {

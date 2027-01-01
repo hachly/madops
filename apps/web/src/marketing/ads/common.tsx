@@ -8,8 +8,10 @@ import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
+import { today } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { mayShow, useMay } from '../../shared/may.tsx';
+import { addDays, instantOf } from '../date-range.ts';
 
 export type AdNetworkInfo = ToolOutput<'ad-accounts.networks'>['networks'][number];
 export type AdRules = AdNetworkInfo['rules'];
@@ -41,6 +43,15 @@ export function useAdNetworks(): { networks: readonly AdNetworkInfo[]; byName: R
   return { networks, byName: new Map(networks.map((n) => [n.name, n])), loading: query.loading };
 }
 
+type InZone = { network: string; timeZone: string };
+
+export const adDaysIn = (account: InZone | undefined): string | null => (account?.network === 'google-ads' ? account.timeZone : null);
+
+export function adStart(account: InZone, zone: string, day?: string): string {
+  const days = adDaysIn(account);
+  return instantOf(day ?? addDays(today(days ?? zone), 1), days ? '00:00' : '09:00', days ?? zone);
+}
+
 export function useNetworkLabel(): (network: string) => string {
   const { byName } = useAdNetworks();
   return (network) => byName.get(network)?.label ?? network;
@@ -50,6 +61,7 @@ const DELIVERY_TONE: Record<string, 'neutral' | 'accent' | 'danger' | 'warning' 
   draft: 'neutral',
   'in-review': 'accent',
   active: 'success',
+  held: 'danger',
   paused: 'warning',
   rejected: 'danger',
   ended: 'neutral',
@@ -62,6 +74,15 @@ export function DeliveryChip({ delivery }: { delivery: string }) {
       {t(`marketing.ads.delivery.${delivery}` as MessageKey)}
     </Badge>
   );
+}
+
+export const switchOf = (level: { delivery: string; paused: boolean; adSetId?: string | null }): 'pause' | 'resume' | null =>
+  ['draft', 'ended'].includes(level.delivery) || (level.delivery === 'rejected' && 'adSetId' in level) ? null : level.paused ? 'resume' : 'pause';
+
+export function useSwitched(): (paused: boolean, level: { name: string; delivery: string; deliveryReason: string | null }) => string {
+  const { t } = useApp();
+  return (paused, { name, delivery, deliveryReason }) =>
+    paused ? t('ads.campaigns.paused', { name }) : delivery === 'active' ? t('ads.campaigns.resumed', { name }) : t('ads.campaigns.resumedNothing', { name, reason: deliveryReason ?? '' });
 }
 
 export function useObjectiveLabel(): (objective: string) => string {

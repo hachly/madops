@@ -62,14 +62,24 @@ export function spanOf(widget: Widget): string {
   return SPAN[Math.min(12, Math.max(1, widget.layout.w))] ?? SPAN[6] ?? '';
 }
 
+export function useMetricTitle(): (widget: Widget) => string {
+  const { t } = useApp();
+  const metrics = useToolQuery('metrics.list', {});
+  return (widget) => widget.title ?? (metrics.data?.metrics.find((m) => m.key === widget.metric)?.name ?? (metrics.data && widget.metric ? t('money.report.goneMetric') : ''));
+}
+
 export function WidgetCard({ widget, figure, fill = false }: { widget: Widget; figure: DashboardFigure | null; fill?: boolean }) {
   const { t, format } = useApp();
   const show = useMetricValue();
   const span = fill ? 'h-full' : spanOf(widget);
-  const metrics = useToolQuery('metrics.list', {});
-  const title = widget.title ?? metrics.data?.metrics.find((m) => m.key === widget.metric)?.name ?? widget.metric ?? '';
+  const named = useMetricTitle()(widget);
   const result = figure?.result ?? null;
+  const by = result?.dateName ? t('money.metric.byDate', { date: result.dateName }) : result?.dateBy === 'booked' ? t('money.metric.byDayBooked') : '';
+  const title = by && !named.toLowerCase().includes(by.toLowerCase()) ? `${named}, ${by}` : named;
   const problem = figure && (figure.state === 'broken' || figure.state === 'missing-metric') ? <Notice tone="warning" title={t('money.report.broken')} description={figure.problem ?? ''} /> : null;
+
+  const words = { ownerId: t('money.report.owner'), source: t('money.report.source'), calendarId: t('money.report.calendar') };
+  const notFiltered = figure?.ignored?.length ? t('money.report.notFiltered', { filters: figure.ignored.map((f) => words[f]).join(', ') }) : null;
 
   if (isLive(widget.type)) return <LiveWidget widget={widget} type={widget.type} className={fill ? 'h-full' : cn('min-h-64', span)} />;
   if (widget.type === 'heading')
@@ -79,13 +89,13 @@ export function WidgetCard({ widget, figure, fill = false }: { widget: Widget; f
       </h2>
     );
   if (widget.type === 'number')
-    return <div className={span}>{problem ?? <MetricStat label={title} result={result} riseIsGood={widget.riseIsGood} testId={`widget-${widget.id}`} />}</div>;
+    return <div className={span}>{problem ?? <MetricStat label={title} result={result} riseIsGood={widget.riseIsGood} testId={`widget-${widget.id}`} {...(notFiltered ? { note: notFiltered } : {})} />}</div>;
 
   let body = problem;
   if (!body) {
     if (widget.type === 'text') body = <p className="whitespace-pre-wrap text-body text-text-secondary">{widget.text}</p>;
     else if (widget.type === 'image' && widget.imageFileId) body = <ImageWidget fileId={widget.imageFileId} alt={title} />;
-    else if (widget.type === 'embed' && figure?.embed) body = <iframe title={title} src={figure.embed.src} sandbox={figure.embed.sandbox} className="h-64 w-full rounded-sm border border-border" />;
+    else if (widget.type === 'embed' && figure?.embed) body = <iframe title={title} src={figure.embed.src} sandbox={figure.embed.sandbox} className="block h-full min-h-64 w-full rounded-sm border border-border" />;
     else if (!result) body = null;
     else if (isEmpty(result)) body = <EmptyFigure />;
     else if (widget.type === 'table' && result.rows.length) body = <Leaderboard result={result} caption={title} />;
@@ -101,7 +111,7 @@ export function WidgetCard({ widget, figure, fill = false }: { widget: Widget; f
           <TableBody>
             {result.series.map((r) => (
               <TableRow key={r.date}>
-                <TableCell>{format.date(new Date(`${r.date}T12:00:00`))}</TableCell>
+                <TableCell>{format.calendarDate(new Date(`${r.date}T12:00:00Z`))}</TableCell>
                 <TableCell className="text-end">
                   <Mono>{show(r.value, result.unit, result.total.currency)}</Mono>
                 </TableCell>
@@ -122,9 +132,10 @@ export function WidgetCard({ widget, figure, fill = false }: { widget: Widget; f
       );
   }
   return (
-    <Card title={title} className={fill ? 'h-full' : cn('min-h-64', span)} data-testid={`widget-${widget.id}`} data-type={widget.type}>
+    <Card title={result?.note ? <span title={result.note}>{title}</span> : title} className={fill ? 'h-full' : cn('min-h-64', span)} data-testid={`widget-${widget.id}`} data-type={widget.type}>
       <div className={cn('flex-1 p-4 pt-3', fill && 'min-h-0 overflow-y-auto scrollbar-quiet')}>
         {body}
+        {notFiltered ? <p className="pt-2 text-small text-text-muted">{notFiltered}</p> : null}
         {result && result.gaps.length ? <p className="pt-2 text-small text-text-muted">{t('money.report.gaps', { reason: result.gaps[0]?.reason ?? '' })}</p> : null}
         {result && !result.exact ? <p className="pt-1 text-small text-text-muted">{t('money.report.approximate')}</p> : null}
       </div>

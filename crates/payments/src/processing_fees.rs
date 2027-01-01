@@ -7,7 +7,7 @@ use madops_base::tenant::PrincipalKind;
 use serde_json::{Value, json};
 
 use crate::common::invalid;
-use crate::money::{format, minor_unit};
+use crate::money::{charge_step, format};
 use crate::util::{get, num, st};
 
 pub const FEE_BPS_MAX: i64 = 1000;
@@ -73,7 +73,7 @@ pub fn half_up_share(amount_micros: i64, numerator: i64, denominator: i64, curre
     if amount_micros <= 0 || numerator <= 0 || denominator <= 0 {
         return 0;
     }
-    let unit = i128::from(minor_unit(currency));
+    let unit = i128::from(charge_step(currency));
     let scaled = i128::from(denominator) * unit;
     let units = (i128::from(amount_micros) * i128::from(numerator) * 2 + scaled) / (scaled * 2);
     (units * unit) as i64

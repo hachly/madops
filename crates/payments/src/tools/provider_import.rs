@@ -132,9 +132,6 @@ async fn import_products(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 let mut price = Map::new();
                 price.insert("id".into(), get(p, "id").clone());
                 price.insert("amount".into(), json!({ "amountMicros": num(get(p, "amount_micros")), "currency": get(p, "currency") }));
-                if !get(p, "interval").is_null() {
-                    price.insert("recurring".into(), json!({ "interval": get(p, "interval"), "every": if get(p, "every").is_null() { 1 } else { n(p, "every") } }));
-                }
                 price.insert("active".into(), json!(true));
                 Value::Object(price)
             })

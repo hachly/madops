@@ -121,7 +121,7 @@ async fn answer(ctx: &Ctx, db: &Db, sub: &str) -> Result<Value, Error> {
     let kept_rows = progress(db, sub).await?;
     let saved = |step: &str| kept_rows.iter().find(|p| p.step == step);
     let finished = saved(FINISHED).is_some_and(|p| p.done);
-    let offered = !finished && offered(ctx, db, sub).await?;
+    let offered = !finished && ctx.services.may_do("clients", RoleAction::Edit).await? && offered(ctx, db, sub).await?;
     let mut steps = Vec::new();
     for step in STEPS {
         steps.push(json!({ "id": step, "done": done(ctx, sub, step).await?, "skipped": saved(step).is_some_and(|p| p.skipped) }));
@@ -190,7 +190,7 @@ fn get_tool() -> Tool {
     account_tool(Tool {
         name: "get-started.get",
         title: "Read the getting-started steps",
-        description: "In the Account's own business (the Sub-account account.home.get marks operatingBusiness, or a single business's one Sub-account): the four short first steps a new sign-up is offered, each done once the thing it sets up exists, never by being ticked: business (its phone, website, address or logo, set with clients.update), channel (an email mailbox, a phone number or another Channel account connected), calendar (a Calendar people book Appointments on, calendars.create) and team (another User or a waiting invitation, users.invite). skipped says a step was put aside with get-started.update. offered says the home page shows them: only in the first 30 days of an Account made by sign-up, until they are finished.",
+        description: "In the Account's own business (the Sub-account account.home.get marks operatingBusiness, or a single business's one Sub-account): the four short first steps a new sign-up is offered, each done once the thing it sets up exists, never by being ticked: business (its phone, website, address or logo, set with clients.update), channel (an email mailbox, a phone number or another Channel account connected), calendar (a Calendar people book Appointments on, calendars.create) and team (another User or a waiting invitation, users.invite). skipped says a step was put aside with get-started.update. offered says the home page shows them: only in the first 30 days of an Account made by sign-up, until they are finished, and only to someone who may change the business.",
         input: z::object([]),
         output: shape(),
         scope: ToolScope::SubAccount,
@@ -213,7 +213,7 @@ fn update_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["checklist_progress"],
         action_class: ActionClass::Reversible,
-        permission: Permission { module: "clients", action: RoleAction::View },
+        permission: Permission { module: "clients", action: RoleAction::Edit },
         examples: vec![json!({ "step": "channel", "skipped": true }), json!({ "finished": true })],
         handler: handler(update),
         ..defaults()
@@ -225,7 +225,7 @@ pub struct ProgressUndo;
 #[async_trait]
 impl RecordUndoTarget for ProgressUndo {
     fn account(&self) -> Option<(String, RoleAction)> {
-        Some(("clients".to_owned(), RoleAction::View))
+        Some(("clients".to_owned(), RoleAction::Edit))
     }
 
     async fn lock_version(&self, db: &Db, place: &Place, id: &str) -> Result<Option<i64>, Error> {

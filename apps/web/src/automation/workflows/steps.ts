@@ -15,6 +15,7 @@ import {
   Bot,
   BotOff,
   Brackets,
+  Bug,
   Building2,
   Calculator,
   CalendarCheck,
@@ -38,6 +39,7 @@ import {
   Flag,
   FlaskConical,
   FolderCheck,
+  FolderKanban,
   FolderOpen,
   Gauge,
   Gift,
@@ -54,6 +56,7 @@ import {
   Inbox,
   Languages,
   Link,
+  ListTodo,
   Link2,
   ListChecks,
   ListPlus,
@@ -68,6 +71,7 @@ import {
   Megaphone,
   Merge,
   MessageCircle,
+  MessageCircleMore,
   MessageSquare,
   MessageSquareMore,
   MessageSquarePlus,
@@ -75,12 +79,15 @@ import {
   MessagesSquare,
   MousePointerClick,
   NotebookPen,
+  NotebookText,
   Pencil,
   Phone,
   PhoneCall,
   PhoneForwarded,
   PhoneIncoming,
+  PhoneMissed,
   PhoneOutgoing,
+  Presentation,
   Puzzle,
   Receipt,
   RefreshCw,
@@ -95,11 +102,12 @@ import {
   ShoppingCart,
   Sparkles,
   Split,
+  SquareKanban,
   Star,
   StickyNote,
-  Store,
   Tag,
   Tags,
+  Tent,
   Ticket,
   Trash2,
   Trophy,
@@ -113,6 +121,7 @@ import {
   UserX,
   Users,
   Video,
+  VideoOff,
   Voicemail,
   Webhook,
   Workflow,
@@ -120,6 +129,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
+import type { WorkApp } from '../../account/work-apps.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
 import type { Branch, Definition, Step, Trigger } from './types.ts';
@@ -144,12 +154,14 @@ export interface StepChoice {
   then?: (firstId: string) => NewStep;
   unlisted?: true;
   fits?: (step: Step) => boolean;
+  app?: WorkApp['id'];
 }
 
 const code = 'async function main(inputs, tools) {\n  return {};\n}\n';
 const APPOINTMENT = '{{trigger.bookingId}}';
 export const CONTACT = '{{contact.id}}';
-const RECORD = '{{record.id}}';
+export const RECORD = '{{record.id}}';
+const CONTACT_BODY = { id: CONTACT, first_name: '{{contact.first_name}}', last_name: '{{contact.last_name}}', email: '{{contact.email}}', phone: '{{contact.phone}}' };
 export const isContact = (value: unknown): boolean => value === CONTACT || value === RECORD;
 const inputField = (step: Step, field: string): unknown => {
   const input = step['input'];
@@ -235,7 +247,7 @@ export const STEP_CHOICES = [
   { id: 'whatsapp-window', kind: 'channel-window', group: 'communication', icon: Clock, label: 'automation.picker.action.whatsapp-window', make: () => ({ kind: 'channel-window', channel: 'whatsapp', branches: paths('open', 'closed') }) },
   { id: 'messenger', kind: 'send', group: 'communication', icon: MessagesSquare, label: 'automation.picker.action.messenger', make: () => ({ kind: 'send', channel: 'facebook', body: '' }) },
   { id: 'instagram', kind: 'send', group: 'communication', icon: MessagesSquare, label: 'automation.picker.action.instagram', make: () => ({ kind: 'send', channel: 'instagram', body: '' }) },
-  { id: 'interactive', kind: 'interactive', group: 'communication', icon: ListChecks, label: 'automation.picker.action.interactive', make: () => ({ kind: 'interactive', channel: 'facebook', body: '', choices: [''], waitMinutes: 60, branches: paths('choice-1', 'no-answer') }) },
+  { id: 'interactive', kind: 'interactive', group: 'communication', icon: ListChecks, label: 'automation.picker.action.interactive', make: () => ({ kind: 'interactive', channel: 'sms', body: '', choices: [''], waitMinutes: 1440, branches: paths('choice-1', 'no-answer') }) },
   { id: 'live-chat', kind: 'send', group: 'communication', icon: Globe, label: 'automation.picker.action.live-chat', make: () => ({ kind: 'send', channel: 'live-chat', body: '' }) },
   { id: 'comment-reply', kind: 'comment-reply', group: 'communication', icon: MessageSquareReply, label: 'automation.picker.action.comment-reply', make: () => ({ kind: 'comment-reply', publicReply: '' }) },
   { id: 'call', kind: 'call', group: 'communication', icon: PhoneCall, label: 'automation.picker.action.call', make: () => ({ kind: 'call', channelAccountId: '', ringFirst: 'owner', detectVoicemail: true, branches: paths('answered', 'voicemail', 'busy', 'user-no-answer', 'no-answer') }) },
@@ -244,7 +256,7 @@ export const STEP_CHOICES = [
   { id: 'phone-menu', kind: 'phone-menu', group: 'communication', icon: PhoneForwarded, label: 'automation.picker.action.phone-menu', make: () => ({ kind: 'phone-menu', transferTo: { option: '' } }) },
   { id: 'manual-sms', kind: 'manual-action', group: 'communication', icon: MessageSquareMore, label: 'automation.step.manual-sms', make: () => ({ kind: 'manual-action', action: 'sms', message: '' }) },
   { id: 'manual-call', kind: 'manual-action', group: 'communication', icon: PhoneOutgoing, label: 'automation.step.manual-call', make: () => ({ kind: 'manual-action', action: 'call' }) },
-  { id: 'notify', kind: 'notify', group: 'communication', icon: Bell, label: 'automation.step.notify', make: () => ({ kind: 'notify', to: ['owner'], title: '' }) },
+  { id: 'notify', kind: 'notify', group: 'communication', icon: Bell, label: 'automation.step.notify', make: (me) => ({ kind: 'notify', to: [me ? { userId: me } : 'owner'], title: '' }) },
   { id: 'review-request', kind: 'review-request', group: 'communication', icon: Star, label: 'automation.picker.action.review-request', make: () => ({ kind: 'review-request', channels: ['sms'] }) },
   { id: 'edit-conversation', kind: 'conversation', group: 'communication', icon: Inbox, label: 'automation.picker.action.edit-conversation', make: () => ({ kind: 'conversation', action: 'mark-read' }) },
   {
@@ -256,9 +268,40 @@ export const STEP_CHOICES = [
     make: () => ({ kind: 'tool', tool: 'conversations.comments.contact.add', input: { contactId: CONTACT, body: '' } }),
     fits: (step) => isContact(inputField(step, 'contactId')),
   },
-  { id: 'slack-post', kind: 'tool', group: 'communication', icon: Hash, label: 'automation.picker.action.slack-post', make: () => ({ kind: 'tool', tool: 'slack.messages.post', input: { connectionId: '', channel: '', text: '' } }) },
+  { id: 'slack-post', kind: 'tool', group: 'communication', icon: Hash, label: 'automation.picker.action.slack-post', app: 'slack', make: () => ({ kind: 'tool', tool: 'slack.messages.post', input: { connectionId: '', channel: '', text: '' } }) },
+  {
+    id: 'linear-issue',
+    kind: 'tool',
+    group: 'internal',
+    icon: SquareKanban,
+    label: 'automation.picker.action.linear-issue',
+    app: 'linear',
+    make: () => ({ kind: 'tool', tool: 'linear.issues.create', input: { connectionId: '', team: '', ticketId: RECORD, include: ['message'] } }),
+  },
+  { id: 'discord-post', kind: 'tool', group: 'communication', icon: MessageCircleMore, label: 'automation.picker.action.discord-post', app: 'discord', make: () => ({ kind: 'tool', tool: 'discord.messages.post', input: { connectionId: '', channel: '', text: '' } }) },
+  {
+    id: 'asana-project',
+    kind: 'tool',
+    group: 'send-data',
+    icon: FolderKanban,
+    label: 'automation.picker.action.asana-project',
+    app: 'asana',
+    make: () => ({ kind: 'tool', tool: 'asana.projects.create', input: { connectionId: '', template: '', name: '{{contact.name}}', startInDays: 0 } }),
+  },
+  { id: 'asana-task', kind: 'tool', group: 'send-data', icon: ListTodo, label: 'automation.picker.action.asana-task', app: 'asana', make: () => ({ kind: 'tool', tool: 'asana.tasks.create', input: { connectionId: '', project: '', title: '' } }) },
+  {
+    id: 'basecamp-project',
+    kind: 'tool',
+    group: 'send-data',
+    icon: Tent,
+    label: 'automation.picker.action.basecamp-project',
+    app: 'basecamp',
+    make: () => ({ kind: 'tool', tool: 'basecamp.projects.create', input: { connectionId: '', template: '', name: '{{contact.name}}', startInDays: 0 } }),
+  },
+  { id: 'basecamp-todo', kind: 'tool', group: 'send-data', icon: ListTodo, label: 'automation.picker.action.basecamp-todo', app: 'basecamp', make: () => ({ kind: 'tool', tool: 'basecamp.todos.create', input: { connectionId: '', project: '', list: '', title: '' } }) },
   { id: 'log-call', kind: 'log-call', group: 'communication', icon: PhoneIncoming, label: 'automation.picker.action.log-call', make: () => ({ kind: 'log-call', direction: 'outbound', durationSeconds: 0 }) },
-  { id: 'webhook', kind: 'webhook', group: 'send-data', icon: Webhook, label: 'automation.step.webhook', make: () => ({ kind: 'webhook', method: 'POST', url: '', headers: {} }) },
+  { id: 'notion-page', kind: 'tool', group: 'send-data', icon: NotebookText, label: 'automation.picker.action.notion-page', app: 'notion', make: () => ({ kind: 'tool', tool: 'notion.pages.create', input: { connectionId: '', database: '', columns: [] } }) },
+  { id: 'webhook', kind: 'webhook', group: 'send-data', icon: Webhook, label: 'automation.step.webhook', make: () => ({ kind: 'webhook', method: 'POST', url: '', headers: {}, body: CONTACT_BODY }) },
   { id: 'tool', kind: 'tool', group: 'send-data', icon: Wrench, label: 'automation.step.tool', make: () => ({ kind: 'tool', tool: '', input: {} }) },
   { id: 'if-else', kind: 'if-else', group: 'internal', icon: GitBranch, label: 'automation.step.if-else', make: () => ({ kind: 'if-else', branches: [{ id: 'yes', name: '', condition: { field: 'tags', op: 'contains', value: '' }, next: null }, { id: 'none', name: '', next: null }] }) },
   { id: 'wait', kind: 'wait', group: 'internal', icon: Hourglass, label: 'automation.step.wait', make: () => ({ kind: 'wait', for: { amount: 1, unit: 'days' } }) },
@@ -288,12 +331,13 @@ export const STEP_CHOICES = [
     make: () => ({ kind: 'tool', tool: 'custom-values.update', input: { id: '', value: '' } }),
     fits: (step) => typeof inputField(step, 'id') === 'string' && inputField(step, 'name') === undefined,
   },
+  { id: 'answer-agent', kind: 'answer-agent', group: 'ai', icon: MessageSquareReply, label: 'automation.step.answer-agent', make: () => ({ kind: 'answer-agent', worked: 'yes', rows: [] }) },
   { id: 'ai', kind: 'ai', group: 'ai', icon: Bot, label: 'automation.picker.action.ai-write', make: () => ({ kind: 'ai', task: 'write', prompt: '', writeTo: 'note' }) },
-  { id: 'ai-summarise', kind: 'ai', group: 'ai', icon: Sparkles, label: 'automation.picker.action.ai-summarise', make: () => ({ kind: 'ai', task: 'summarise', prompt: '', writeTo: 'note' }) },
-  { id: 'ai-translate', kind: 'ai', group: 'ai', icon: Languages, label: 'automation.picker.action.ai-translate', make: () => ({ kind: 'ai', task: 'translate', prompt: '', writeTo: 'note' }) },
-  { id: 'ai-classify', kind: 'ai', group: 'ai', icon: Tags, label: 'automation.picker.action.ai-classify', make: () => ({ kind: 'ai', task: 'classify', prompt: '', writeTo: 'note' }) },
-  { id: 'ai-extract', kind: 'ai', group: 'ai', icon: Search, label: 'automation.picker.action.ai-extract', make: () => ({ kind: 'ai', task: 'extract', prompt: '', fields: [] }) },
-  { id: 'ai-decide', kind: 'ai', group: 'ai', icon: GitFork, label: 'automation.picker.action.ai-decide', make: () => ({ kind: 'ai', task: 'decide', prompt: '' }) },
+  { id: 'ai-summarise', kind: 'ai', group: 'ai', icon: Sparkles, label: 'automation.picker.action.ai-summarise', make: () => ({ kind: 'ai', task: 'summarise', source: 'latest-conversation', prompt: '', writeTo: 'note' }) },
+  { id: 'ai-translate', kind: 'ai', group: 'ai', icon: Languages, label: 'automation.picker.action.ai-translate', make: () => ({ kind: 'ai', task: 'translate', source: 'latest-message', prompt: '', writeTo: 'note' }) },
+  { id: 'ai-classify', kind: 'ai', group: 'ai', icon: Tags, label: 'automation.picker.action.ai-classify', make: () => ({ kind: 'ai', task: 'classify', source: 'latest-message', prompt: '', writeTo: 'note' }) },
+  { id: 'ai-extract', kind: 'ai', group: 'ai', icon: Search, label: 'automation.picker.action.ai-extract', make: () => ({ kind: 'ai', task: 'extract', source: 'latest-message', prompt: '', fields: [] }) },
+  { id: 'ai-decide', kind: 'ai', group: 'ai', icon: GitFork, label: 'automation.picker.action.ai-decide', make: () => ({ kind: 'ai', task: 'decide', source: 'latest-message', prompt: '' }) },
   { id: 'ai-agent', kind: 'ai', group: 'ai', icon: Bot, label: 'automation.picker.action.ai-agent', make: () => ({ kind: 'ai', task: 'agent', prompt: '', writeTo: 'note' }) },
   { id: 'ai-media', kind: 'ai', group: 'ai', icon: Image, label: 'automation.picker.action.ai-media', make: () => ({ kind: 'ai', task: 'media', prompt: '', media: { mode: 'image' }, writeTo: 'note' }) },
   {
@@ -498,11 +542,9 @@ function choiceOf(step: Step): StepChoice | undefined {
   return [...fitting].sort((a, b) => weight(b) - weight(a))[0] ?? same[0];
 }
 
-export function stepsOf(choice: StepChoice, taken: ReadonlySet<string>, me?: string): Step[] {
-  const first: Step = { ...choice.make(me), id: newKey(choice.id, taken) };
-  if (!choice.then) return [first];
-  const second: Step = { ...choice.then(first.id), id: newKey(choice.id, new Set([...taken, first.id])) };
-  return [first, second];
+export function stepsOf(choice: StepChoice, me?: string): Step[] {
+  const first: Step = { ...choice.make(me), id: newId(choice.id) };
+  return choice.then ? [first, { ...choice.then(first.id), id: newId(choice.id) }] : [first];
 }
 
 export function choiceIdOf(step: Step): string | undefined {
@@ -561,6 +603,7 @@ const KIND_WORDS: Readonly<Record<string, MessageKey>> = {
   formatter: 'automation.step.formatter',
   code: 'automation.step.code',
   ai: 'automation.step.ai',
+  'answer-agent': 'automation.step.answer-agent',
   'find-opportunity': 'automation.kind.find-opportunity',
   conversation: 'automation.kind.conversation',
   'log-call': 'automation.kind.log-call',
@@ -569,11 +612,9 @@ const KIND_WORDS: Readonly<Record<string, MessageKey>> = {
 
 export const STEP_KINDS = Object.keys(KIND_WORDS) as StepKind[];
 
-const PLAIN_NAMED: ReadonlySet<string> = new Set(['ai', 'find-create']);
-
 export function kindWords(step: Step): MessageKey {
   if (step.kind === 'send' && !['sms', 'email', 'whatsapp', 'facebook', 'instagram', 'live-chat'].includes(String(step['channel']))) return 'automation.step.send';
-  if (!PLAIN_NAMED.has(step.kind)) {
+  if (step.kind !== 'find-create') {
     const choice = choiceOf(step);
     if (choice) return choice.label;
   }
@@ -585,6 +626,8 @@ export function exitsOf(step: Step): { branch: Branch | null; next: string | nul
   if (step.kind === 'goto') return [];
   return [{ branch: null, next: step.next ?? null }];
 }
+
+export const newId = (prefix: string): string => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
 export function newKey(prefix: string, taken: ReadonlySet<string>): string {
   const base = prefix.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 40) || 'step';
@@ -622,7 +665,10 @@ export interface TriggerChoice {
   icon: LucideIcon;
   label: MessageKey;
   options?: Readonly<Record<string, unknown>>;
+  starts?: Readonly<Record<string, unknown>>;
 }
+
+export const AGENT_TOOL = 'agent-tool.used';
 
 const tc = (id: string, kind: string, group: TriggerGroup, icon: LucideIcon, options?: Record<string, unknown>): TriggerChoice => ({
   id,
@@ -635,15 +681,15 @@ const tc = (id: string, kind: string, group: TriggerGroup, icon: LucideIcon, opt
 
 export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('contact-created', 'contact.created', 'contact', UserPlus),
-  tc('contact-changed', 'record.field-changed', 'contact', Pencil),
-  tc('tag-added', 'tag.added', 'contact', Tag),
-  tc('tag-removed', 'tag.removed', 'contact', Tags),
+  tc('contact-changed', 'record.field-changed', 'contact', Pencil, { kind: 'contact' }),
+  tc('tag-added', 'tag.added', 'contact', Tag, { kind: 'contact' }),
+  tc('tag-removed', 'tag.removed', 'contact', Tags, { kind: 'contact' }),
   tc('contact-dnd', 'dnd.changed', 'contact', Bell),
   tc('engagement-score-changed', 'engagement-score.changed', 'contact', Gauge),
   tc('birthday', 'record.date', 'contact', Gift, { field: 'dateOfBirth', offsetDays: 0, at: '09:00', yearly: true }),
   tc('custom-date', 'record.date', 'contact', CalendarClock),
-  tc('note-added', 'note.added', 'contact', NotebookPen),
-  tc('note-changed', 'note.changed', 'contact', NotebookPen),
+  tc('note-added', 'note.added', 'contact', NotebookPen, { kind: 'contact' }),
+  tc('note-changed', 'note.changed', 'contact', NotebookPen, { kind: 'contact' }),
   tc('task-completed', 'task.completed', 'contact', ListChecks),
   tc('task-added', 'task.added', 'contact', ListPlus),
   tc('task-due', 'task.due', 'contact', Clock),
@@ -651,11 +697,15 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('record-created', 'record.created', 'custom-objects', Database),
   tc('records-linked', 'record.linked', 'custom-objects', Link2),
   tc('records-unlinked', 'record.unlinked', 'custom-objects', Unlink),
-  tc('inbound-webhook', 'inbound-webhook', 'events', Webhook),
+  { ...tc('agent-tool', AGENT_TOOL, 'events', Wrench), starts: { inputs: [], looksUp: false } },
+  { ...tc('inbound-webhook', 'inbound-webhook', 'events', Webhook), starts: { mapping: { email: 'email', phone: 'phone', name: 'name' }, mayAddContacts: true } },
+  { ...tc('supabase-row', 'inbound-webhook', 'integrations', Database), starts: { mapping: { email: 'record.email', phone: 'record.phone' }, keep: ['record.id', 'table'], mayAddContacts: true, requireSignature: false, secretHeader: 'x-webhook-secret', onceBy: 'record.id' } },
   tc('scheduler', 'schedule', 'events', CalendarClock),
   tc('form-submitted', 'form.submitted', 'events', ClipboardList),
   tc('survey-submitted', 'survey.answered', 'events', ClipboardList),
   tc('quiz-submitted', 'quiz.scored', 'events', Trophy),
+  tc('webinar-attended', 'webinar.attended', 'events', Presentation),
+  tc('webinar-missed', 'webinar.missed', 'events', VideoOff),
   tc('email-opened', 'email.opened', 'events', MailOpen),
   tc('email-clicked', 'email.clicked', 'events', MousePointerClick),
   tc('email-unsubscribed', 'email.unsubscribed', 'events', MailX),
@@ -665,6 +715,7 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('trigger-link-clicked', 'trigger-link.clicked', 'events', Link),
   tc('page-viewed', 'page.viewed', 'events', Eye),
   tc('website-event', 'website.event', 'events', Globe),
+  tc('missed-call', 'call.ended', 'events', PhoneMissed, { direction: 'inbound', outcome: 'missed' }),
   tc('call-details', 'call.ended', 'events', PhoneCall),
   tc('call-transcript', 'call.transcript-ready', 'events', FileText),
   tc('ai-handed-off', 'ai-agent.handed-off', 'events', Bot),
@@ -685,11 +736,13 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('appointment-status', 'appointment.status-changed', 'appointments', CalendarCheck),
   tc('appointment-cancelled', 'appointment.cancelled', 'appointments', CalendarX),
   tc('appointment-rescheduled', 'appointment.rescheduled', 'appointments', CalendarClock),
+  tc('class-place-opened', 'class.place-opened', 'appointments', CalendarCheck),
   tc('stage-changed', 'opportunity.stage-entered', 'opportunities', Route),
   tc('opportunity-status', 'opportunity.status-changed', 'opportunities', CircleDollarSign),
   tc('stale-opportunity', 'opportunity.stale', 'opportunities', Clock),
   tc('opportunity-created', 'record.created', 'opportunities', CirclePlus, { kind: 'opportunity' }),
   tc('opportunity-changed', 'record.field-changed', 'opportunities', Pencil, { kind: 'opportunity' }),
+  tc('opportunity-date', 'record.date', 'opportunities', CalendarClock, { kind: 'opportunity' }),
   tc('invoice-paid', 'invoice.paid', 'payments', Receipt),
   tc('subscription-failed', 'subscription.payment-failed', 'payments', CreditCard),
   tc('payment-received', 'payment.received', 'payments', Banknote),
@@ -698,6 +751,7 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('invoice-partly-paid', 'invoice.changed', 'payments', Banknote, { change: 'partly-paid' }),
   tc('invoice-overdue', 'invoice.changed', 'payments', Clock, { change: 'overdue' }),
   tc('invoice-voided', 'invoice.changed', 'payments', FileX, { change: 'voided' }),
+  tc('invoice-closed', 'invoice.changed', 'payments', FileX, { change: 'closed' }),
   tc('invoice-viewed', 'invoice.changed', 'payments', Eye, { change: 'viewed' }),
   tc('estimate-sent', 'estimate.changed', 'payments', Send, { change: 'sent' }),
   tc('estimate-viewed', 'estimate.changed', 'payments', Eye, { change: 'viewed' }),
@@ -718,11 +772,11 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('added-to-cart', 'cart.added', 'ecommerce', ShoppingCart),
   tc('product-viewed', 'product.viewed', 'ecommerce', Eye),
   tc('product-review-submitted', 'product-review.submitted', 'ecommerce', Star),
-  tc('shopify-order', 'shopify.order', 'ecommerce', Store),
   tc('document-viewed', 'document.viewed', 'documents', Eye),
   tc('document-signed', 'document.signed', 'documents', FilePen),
   tc('document-completed', 'document.completed', 'documents', FileCheck),
   tc('document-declined', 'document.declined', 'documents', FileX),
+  tc('document-expired', 'document.expired', 'documents', Clock),
   tc('offer-granted', 'offer.granted', 'courses', Gift),
   tc('course-completed', 'course.completed', 'courses', BookOpen),
   tc('lesson-completed', 'lesson.completed', 'courses', BookCheck),
@@ -731,6 +785,9 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('module-completed', 'module.completed', 'courses', FolderCheck),
   tc('lesson-started', 'lesson.started', 'courses', CirclePlay),
   tc('offer-removed', 'offer.removed', 'courses', BookX),
+  tc('visits-low', 'visits.low', 'courses', Ticket),
+  tc('visits-ending', 'visits.ending', 'courses', Ticket),
+  tc('visits-ended', 'visits.ended', 'courses', Ticket),
   tc('new-signup', 'member.added', 'courses', UserPlus),
   tc('portal-file', 'portal.file-uploaded', 'courses', Upload),
   tc('certificate-issued', 'certificate.issued', 'courses', Award),
@@ -760,6 +817,9 @@ export const TRIGGER_CHOICES: readonly TriggerChoice[] = [
   tc('phone-menu-reached', 'phone-menu.reached', 'ivr', PhoneForwarded),
   tc('phone-menu-option', 'phone-menu.option', 'ivr', PhoneForwarded),
   tc('slack-message', 'slack.message', 'integrations', Hash),
+  tc('sentry-issue', 'sentry.issue', 'integrations', Bug),
+  tc('linear-status', 'linear.status-changed', 'integrations', SquareKanban),
+  tc('asana-task-completed', 'asana.task-completed', 'integrations', ListTodo),
   tc('app-event', 'app.event', 'apps', Puzzle),
 ];
 
@@ -786,9 +846,41 @@ export const TRIGGER_GROUPS: readonly TriggerGroup[] = [
 
 export const triggerGroupWords = (group: TriggerGroup): MessageKey => `automation.picker.triggerGroup.${group}` as MessageKey;
 
+export function takesSupabaseRows({ kind, options }: Pick<Trigger, 'kind' | 'options'>): boolean {
+  if (kind !== 'inbound-webhook' || options['secretHeader'] == null) return false;
+  const mapping = (options['mapping'] ?? {}) as Record<string, unknown>;
+  return [mapping['email'], mapping['phone'], options['onceBy']].some((path) => typeof path === 'string' && path.startsWith('record.'));
+}
+
+export const TRIGGER_VALUES: Readonly<Record<string, readonly string[]>> = {
+  'ticket-status': ['open', 'waiting', 'solved', 'closed'],
+  'ticket-priority': ['low', 'normal', 'high', 'urgent'],
+  'sla-target': ['response', 'resolution'],
+  'booking-item': ['appointment', 'service', 'rental'],
+  'booking-by': ['contact', 'business'],
+  'call-type': ['human', 'ai'],
+  'handoff-outcome': ['person', 'waiting', 'agent', 'ticket'],
+  direction: ['inbound', 'outbound'],
+  'call-outcome': ['answered', 'missed', 'voicemail', 'busy', 'failed', 'blocked'],
+  'opportunity-status': ['open', 'won', 'lost', 'abandoned'],
+  side: ['from', 'to'],
+  'subscription-change': ['created', 'ended', 'unpaid', 'recovered', 'moved'],
+  'email-event': ['delivered', 'bounced', 'complained'],
+  'invoice-change': ['sent', 'partly-paid', 'overdue', 'voided', 'closed', 'viewed'],
+  'estimate-change': ['sent', 'viewed', 'accepted', 'declined'],
+  'score-crossing': ['above', 'below'],
+  'prospect-source': ['manual', 'provider'],
+  'issue-change': ['new', 'returned', 'resolved'],
+  'issue-level': ['fatal', 'error', 'warning', 'info', 'debug'],
+  'linear-status': ['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled', 'duplicate'],
+};
+
+const RECORD_CHANGED = tc('record-changed', 'record.field-changed', 'custom-objects', Pencil);
+
 export function triggerChoiceOf(trigger: Pick<Trigger, 'kind' | 'options'>): TriggerChoice | undefined {
+  if (takesSupabaseRows(trigger)) return TRIGGER_CHOICES.find((c) => c.id === 'supabase-row');
   const same = TRIGGER_CHOICES.filter((c) => c.kind === trigger.kind);
-  return same.find((c) => c.options && Object.entries(c.options).every(([k, v]) => trigger.options[k] === v)) ?? same.find((c) => !c.options) ?? same[0];
+  return same.find((c) => c.options && Object.entries(c.options).every(([k, v]) => trigger.options[k] === v)) ?? same.find((c) => !c.options) ?? (trigger.kind === RECORD_CHANGED.kind ? RECORD_CHANGED : same[0]);
 }
 
 export function triggerIcon(trigger: Pick<Trigger, 'kind' | 'options'>): LucideIcon {

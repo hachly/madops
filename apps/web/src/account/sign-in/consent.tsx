@@ -43,8 +43,9 @@ export function ConsentStep({
   const client = useMemo(() => visitorClient(null), []);
   const [whole, setWhole] = useState(() => wholeAccount && subAccounts.length !== 1);
   const [chosen, setChosen] = useState<string[]>(() => (subAccounts.length === 1 && subAccounts[0] ? [subAccounts[0].id] : []));
-  const [access, setAccess] = useState<'read-draft' | 'full'>('read-draft');
-  const [cap, setCap] = useState<number | null>(0);
+  const [access, setAccess] = useState<'read-draft' | 'full'>('full');
+  const [asks, setAsks] = useState(false);
+  const [cap, setCap] = useState<number | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
   const seconds = useSecondsLeft(problem?.until ?? null);
@@ -58,9 +59,10 @@ export function ConsentStep({
     try {
       const done = await client.call('auth.connect.approve', staff ? { ticket } : {
         ticket,
-        ...(single ? {} : whole ? { accountScope: true } : { subAccountIds: chosen }),
+        ...(whole && !single ? { accountScope: true } : single && chosen.length === 0 ? {} : { subAccountIds: chosen }),
         access,
-        spendingCap: { amountMicros: cap ?? 0, currency: CAP_CURRENCY },
+        approvals: asks ? 'ask' : 'at-once',
+        ...(cap === null ? {} : { spendingCap: { amountMicros: cap, currency: CAP_CURRENCY } }),
       });
       window.location.assign(done.callbackUrl);
     } catch (error) {
@@ -130,14 +132,34 @@ export function ConsentStep({
             <span className="text-small text-text-muted">{t('signIn.consent.readDraftHelp')}</span>
           </span>
         </label>
-        <label className={cn('-mx-1 flex items-start gap-2 rounded-md px-1 py-1', access === 'full' && 'bg-warning-soft')}>
+        <label className="flex items-start gap-3">
           <input type="radio" name="consent-access" className="mt-1" checked={access === 'full'} onChange={() => setAccess('full')} data-testid="consent-full" />
           <span className="flex flex-col">
-            <span className="text-body-medium text-text">{t('signIn.consent.full')}</span>
+            <span className="text-body text-text">{t('signIn.consent.full')}</span>
             <span className="text-small text-text-muted">{t('signIn.consent.fullHelp')}</span>
           </span>
         </label>
       </fieldset>
+
+      {access === 'full' ? (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="pb-1 text-body-medium text-text">{t('assistants.approvals')}</legend>
+          <label className="flex items-start gap-3">
+            <input type="radio" name="consent-approvals" className="mt-1" checked={!asks} onChange={() => setAsks(false)} data-testid="consent-at-once" />
+            <span className="flex flex-col">
+              <span className="text-body text-text">{t('assistant.mode.auto')}</span>
+              <span className="text-small text-text-muted">{t('assistants.autoHint')}</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-3">
+            <input type="radio" name="consent-approvals" className="mt-1" checked={asks} onChange={() => setAsks(true)} data-testid="consent-ask" />
+            <span className="flex flex-col">
+              <span className="text-body text-text">{t('assistant.mode.ask')}</span>
+              <span className="text-small text-text-muted">{t('assistants.askHint')}</span>
+            </span>
+          </label>
+        </fieldset>
+      ) : null}
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="consent-cap">{t('signIn.consent.cap')}</Label>

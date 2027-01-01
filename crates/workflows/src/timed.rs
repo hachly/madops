@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use madops_base::context::{CallResult, Ctx};
+use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
@@ -13,11 +13,12 @@ use madops_base::record::Place;
 use madops_base::record::fields::{LoadFields, load_fields};
 use madops_base::record::kinds::{kind_spec, standard_values};
 use madops_base::seams::engine::{ScheduledEventInput, cancel_events, schedule_event};
-use madops_base::shared::phone::contact_zone;
+use madops_base::shared::phone::{contact_zone, zone_from_home};
 use madops_base::shared::wall_clock::{add_days, date_of, instant_at, is_local_date, is_local_time, is_time_zone, weekday_of};
 use serde_json::{Map, Value, json};
 
 use crate::js::Obj;
+use crate::publishing::enrolled_kind;
 use crate::store::Scope;
 
 pub const TIMED_TOOL: &str = "workflows.timed.fire";
@@ -82,10 +83,7 @@ pub async fn place_zone_of(ctx: &Ctx) -> Result<Option<String>, Error> {
         return Ok(None);
     }
     let read = ctx.tools().call(ZONE_READ, json!({ "key": "general.time-zone" })).await?;
-    let value = match read {
-        CallResult::Ok { data, .. } => data.get("value").cloned(),
-        CallResult::Err(_) => None,
-    };
+    let value = read.answered()?.and_then(|data| data.get("value").cloned());
     Ok(match value {
         Some(Value::String(zone)) if is_time_zone(&zone) => Some(zone),
         _ => None,
@@ -127,7 +125,10 @@ pub fn next_scheduled(options: &Obj, zone: &str, after: i64) -> Option<i64> {
                 let weekday = weekday_of(&date).and_then(|w| WEEKDAYS.get(w as usize)).copied().unwrap_or("");
                 days.iter().any(|d| d == weekday)
             }
-            Some("monthly") => date.get(8..10).and_then(|d| d.parse::<f64>().ok()) == Some(month_day),
+            Some("monthly") => {
+                let month_ends = add_days(&date, 1).as_str().ends_with("-01");
+                date.get(8..10).and_then(|d| d.parse::<f64>().ok()).is_some_and(|d| d == month_day || (month_ends && d < month_day))
+            }
             _ => false,
         };
         if fits {
@@ -224,7 +225,7 @@ pub struct Dated {
 
 pub async fn dates_of(db: &Db, place: &Place, definition: &Value, trigger: &Value, ids: Option<&[String]>, place_zone: Option<&str>) -> Result<Vec<Dated>, Error> {
     let task = trigger_kind(trigger) == "task.due";
-    let kind = if task { "task" } else { "contact" };
+    let kind = &*enrolled_kind(trigger);
     let options = options_of(trigger);
     let field = if task {
         "dueAt".to_owned()
@@ -258,6 +259,7 @@ pub async fn dates_of(db: &Db, place: &Place, definition: &Value, trigger: &Valu
         if by_contact {
             fields.push("timeZone".to_owned());
             fields.push("phone".to_owned());
+            fields.push("address".to_owned());
         }
         let values = standard_values(db, place, kind, slice, &fields, false).await?;
         let mut custom: HashMap<String, Value> = HashMap::new();
@@ -287,7 +289,7 @@ pub async fn dates_of(db: &Db, place: &Place, definition: &Value, trigger: &Valu
             let zone = if by_contact {
                 let time_zone = row.and_then(|r| r.get("timeZone")).and_then(Value::as_str);
                 let phone = row.and_then(|r| r.get("phone")).and_then(Value::as_str);
-                contact_zone(time_zone, phone, timed_now()).unwrap_or_else(|| own.clone())
+                contact_zone(time_zone, phone, timed_now()).unwrap_or_else(|| zone_from_home(phone, row.and_then(|r| r.get("address")), &own, timed_now()))
             } else {
                 own.clone()
             };
@@ -337,6 +339,10 @@ pub async fn stale_of(db: &Db, place: &Place, trigger: &Value, ids: Option<&[Str
     Ok(out)
 }
 
+pub fn once_by_date(trigger: &Value) -> bool {
+    trigger_kind(trigger) == "record.date" && options_of(trigger).get("yearly") != Some(&Value::Bool(true))
+}
+
 fn stale_at(trigger: &Value, from: i64) -> i64 {
     let days = match options_of(trigger).get("days") {
         Some(Value::Number(n)) if n.as_f64().is_some_and(|d| d > 0.0) => n.as_f64().unwrap_or(1.0),
@@ -382,8 +388,7 @@ pub async fn keep_timed(db: &Db, scope: &Scope, workflow_id: &str, definition: O
         } else if kind == "record.date" || kind == "task.due" {
             for dated in dates_of(db, &here, definition, &trigger, None, place_zone).await? {
                 let at = if at_once && kind == "record.date" { Some(now) } else { next_for(&trigger, &dated, now) };
-                let record_kind = if kind == "task.due" { "task" } else { "contact" };
-                keep_timed_event(db, &timed_key(workflow_id, tid, Some(&dated.id)), at, data_of(workflow_id, tid, Some(&dated.id)), Some(record_kind), Some(&dated.id)).await?;
+                keep_timed_event(db, &timed_key(workflow_id, tid, Some(&dated.id)), at, data_of(workflow_id, tid, Some(&dated.id)), Some(&enrolled_kind(&trigger)), Some(&dated.id)).await?;
             }
         } else if kind == "opportunity.stale" {
             for id in stale_of(db, &here, &trigger, None).await? {
@@ -412,7 +417,7 @@ pub async fn replan_in_zone(db: &Db, place: &Place, workflow_id: &str, definitio
             for dated in dates_of(db, place, definition, &trigger, None, place_zone).await? {
                 let key = timed_key(workflow_id, tid, Some(&dated.id));
                 if cancel_events(db, &key).await? > 0 {
-                    keep_timed_event(db, &key, next_for(&trigger, &dated, now), data_of(workflow_id, tid, Some(&dated.id)), Some("contact"), Some(&dated.id)).await?;
+                    keep_timed_event(db, &key, next_for(&trigger, &dated, now), data_of(workflow_id, tid, Some(&dated.id)), Some(&enrolled_kind(&trigger)), Some(&dated.id)).await?;
                 }
             }
         }
@@ -420,16 +425,18 @@ pub async fn replan_in_zone(db: &Db, place: &Place, workflow_id: &str, definitio
     Ok(())
 }
 
-pub async fn replan_dates(db: &Db, place: &Place, workflow_id: &str, definition: &Value, trigger: &Value, ids: &[String], place_zone: Option<&str>) -> Result<(), Error> {
-    let dated: HashMap<String, Dated> = dates_of(db, place, definition, trigger, Some(ids), place_zone).await?.into_iter().map(|d| (d.id.clone(), d)).collect();
+pub async fn replan_dates(db: &Db, place: &Place, workflow_id: &str, definition: &Value, trigger: &Value, ids: &[String], place_zone: Option<&str>) -> Result<Vec<(Dated, bool)>, Error> {
+    let mut dated: HashMap<String, Dated> = dates_of(db, place, definition, trigger, Some(ids), place_zone).await?.into_iter().map(|d| (d.id.clone(), d)).collect();
     let now = timed_now();
     let tid = trigger_id(trigger);
-    let record_kind = if trigger_kind(trigger) == "task.due" { "task" } else { "contact" };
+    let mut out = Vec::new();
     for id in ids {
-        let at = dated.get(id).and_then(|d| next_for(trigger, d, now));
-        keep_timed_event(db, &timed_key(workflow_id, tid, Some(id)), at, data_of(workflow_id, tid, Some(id)), Some(record_kind), Some(id)).await?;
+        let one = dated.remove(id);
+        let at = one.as_ref().and_then(|d| next_for(trigger, d, now));
+        out.extend(one.map(|d| (d, at.is_some())));
+        keep_timed_event(db, &timed_key(workflow_id, tid, Some(id)), at, data_of(workflow_id, tid, Some(id)), Some(&enrolled_kind(trigger)), Some(id)).await?;
     }
-    Ok(())
+    Ok(out)
 }
 
 pub fn still_at(trigger: &Value, dated: &Dated, at: i64) -> bool {
@@ -446,7 +453,7 @@ pub fn next_after(trigger: &Value, definition: &Value, dated: Option<&Dated>, at
         return next_scheduled(&options, &workflow_zone(definition, place_zone), at + 1_000);
     }
     let dated = dated?;
-    if kind == "task.due" || options.get("yearly") != Some(&Value::Bool(true)) {
+    if kind == "task.due" || once_by_date(trigger) {
         return None;
     }
     next_dated(&dated.value, &options, &dated.zone, at + DAY_MS)

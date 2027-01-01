@@ -10,10 +10,6 @@ use crate::money::{MAX_SAFE_INTEGER, micros_of_amount};
 pub const CURRENCY_CODE_SOURCE: &str = "^[A-Z]{3}$";
 pub const CURRENCY_CODE_MESSAGE: &str = "a currency code of three capital letters, such as USD";
 
-pub fn is_currency_code(text: &str) -> bool {
-    text.len() == 3 && text.bytes().all(|b| b.is_ascii_uppercase())
-}
-
 pub const MONEY_INPUT_SAID: &str = "Money: amount in dollars (or the currency's own unit), such as 49.99, or amountMicros in millionths, such as 49990000; with its currency.";
 pub const MONEY_INPUT_ANY_SAID: &str = "Money: amount in dollars (or the currency's own unit), such as 49.99, or amountMicros in millionths, such as 49990000; currency may be left out.";
 pub const MONEY_INPUT_WORDS: [&str; 2] = [MONEY_INPUT_SAID, MONEY_INPUT_ANY_SAID];

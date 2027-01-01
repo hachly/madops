@@ -5,11 +5,11 @@
 use madops_base::db::{Param, Row};
 use madops_base::error::Error;
 use madops_base::ids::uuidv7;
-use madops_base::seams::payment_providers::IDEMPOTENCY_WINDOW_MS;
+use madops_base::seams::payment_providers::{IDEMPOTENCY_WINDOW_MS, NOTHING_IS_FINAL_MS};
 use serde_json::json;
 
 use super::common::{ASK_AGAIN_MS, migrator, text_of};
-use super::topups::{ASKED_FROM, TOPUP_COLUMNS, ask_refund, charge_client_top_up, charge_top_up, top_up_row};
+use super::topups::{ASKED_FROM, HOLDS_NONE, TOPUP_COLUMNS, ask_refund, charge_client_top_up, charge_top_up, top_up_row};
 use crate::close::Actor;
 use crate::db::{R, at};
 use crate::deps::Deps;
@@ -25,14 +25,14 @@ async fn alert(deps: &Deps, kind: &str, account_id: &str, sub_account_id: Option
     Ok(())
 }
 
-async fn refunds(deps: &Deps, on_error: &OnError, since: i64, asked_before: i64) -> R<()> {
+async fn refunds(deps: &Deps, on_error: &OnError, asked_before: i64) -> R<()> {
     let w = deps.service()?;
-    for r in w.refunds_to_ask(asked_before, since, 100).await? {
+    for r in w.refunds_to_ask(asked_before, 100).await? {
         if let Err(error) = ask_refund(deps, &w, &r).await {
             on_error(Error::from(error).to_string());
         }
     }
-    for r in w.refunds_past_asking(since, 100).await? {
+    for r in w.refunds_past_asking(NOTHING_IS_FINAL_MS, 100).await? {
         let why = if r.ask_key.is_none() { "asked before its key was kept" } else { "past the provider idempotency window" };
         alert(deps, "refund_outcome_unknown", &r.account_id, None, json!({ "op": r.op_key, "paymentRef": r.payment_ref, "amount": r.amount.to_string(), "why": why })).await?;
     }
@@ -79,10 +79,10 @@ async fn top_ups(deps: &Deps, on_error: &OnError, since: i64, before: i64) -> R<
             &format!(
                 "select {TOPUP_COLUMNS} from wallet.topup t
         where t.state = 'charging' and {ASKED_FROM} < $1
-          and not exists (select 1 from wallet.internal_alert a where a.kind = 'topup_outcome_unknown' and a.detail ->> 'op' = t.op_key)
+          and not exists (select 1 from wallet.internal_alert a where a.kind = 'topup_outcome_unknown' and a.detail ->> 'op' = t.op_key and (a.detail ->> 'found' is distinct from $2 or t.charge_ref is not null))
         order by t.created_at limit 100"
             ),
-            &[at(since)],
+            &[at(since), Param::from(HOLDS_NONE)],
         )
         .await?;
     for row in &past {
@@ -95,7 +95,7 @@ pub async fn sweep_pending(deps: &Deps, on_error: &OnError) {
     let now = deps.now();
     let since = now - IDEMPOTENCY_WINDOW_MS;
     let before = now - ASK_AGAIN_MS;
-    if let Err(error) = refunds(deps, on_error, since, before).await {
+    if let Err(error) = refunds(deps, on_error, before).await {
         on_error(Error::from(error).to_string());
     }
     if let Err(error) = top_ups(deps, on_error, since, before).await {

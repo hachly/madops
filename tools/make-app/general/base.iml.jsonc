@@ -1,0 +1,21 @@
+{
+  "baseUrl": "https://api.chtly.com/api",
+  "headers": {
+    "accept": "application/json",
+    "authorization": "Bearer {{connection.apiKey}}",
+    "sub-account-id": "{{ifempty(connection.subAccountId, undefined)}}"
+  },
+  "followRedirects": false,
+  "followAllRedirects": false,
+  "response": {
+    "error": {
+      "message": "{{ifempty(body.error.message, 'madOps answered with status ' + statusCode + '. Try again in a few minutes.')}}{{if(body.error.fields, ' Fields at fault: ' + join(map(body.error.fields, 'path'), ', ') + '. ' + join(map(body.error.fields, 'message'), ' '), '')}}{{if(body.error.next, ' ' + body.error.next, '')}}{{if(body.error.approval.id, ' Someone must approve this in madOps first. Then run it again with the Approval ID ' + body.error.approval.id + '.', '')}}{{if(connection.subAccountId, '', if(body.error.fields, '', if(statusCode = 400, ' If your key reaches several Sub-accounts, give the Sub-account ID in the connection.', '')))}}"
+    }
+  },
+  "log": {
+    "sanitize": [
+      "request.headers.authorization",
+      "request.headers.Authorization"
+    ]
+  }
+}

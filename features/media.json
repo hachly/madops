@@ -5,244 +5,41 @@
     {
       "id": "media.file.upload",
       "title": "Upload files to the media library",
-      "behaviour": "Each Sub-account has one media library that every builder and tool uses: sites, emails, forms, posts, courses, documents and AI. Users add images, video, audio, documents and other common types from the web, from the mobile app's camera and gallery, or through tools. Each upload is checked for its real type and size, images get thumbnails, and files open through short-lived links from a file domain that shares no cookies with the app. Files that could run code download instead of opening. Uploads are logged.",
-      "tools": ["media.files.upload", "media.files.get", "media.files.list"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's media library is empty",
-          "when": "they upload 'logo.png'",
-          "then": "the image is listed with a thumbnail, its size and type, opens from a link on the file domain, and one Activity log entry names the User",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role that cannot create in the media library",
-          "given": "Acme's media library is empty",
-          "when": "they upload 'logo.png'",
-          "then": "refused with the permission error; nothing is stored",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme's media library",
-          "when": "they upload a file above the size limit for its type",
-          "then": "the error names the limit; nothing is stored",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme's media library",
-          "when": "they upload a program renamed 'photo.jpg'",
-          "then": "refused because its content is not an image; nothing is stored",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Acme's media library",
-          "when": "they upload 'icon.svg' and 'page.html' and open each",
-          "then": "both download as files, and neither renders in the browser",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Sam, User role, in the mobile app",
-          "via": "mobile",
-          "needs": ["platform.mobile.sign-in"],
-          "given": "Sam is signed in to Acme",
-          "when": "he takes a photo and adds it to the media library",
-          "then": "the photo is listed in Acme's media library on the web, and the Activity log names Sam",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with create in the media library in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's media library",
-          "when": "it uploads 'price-list.pdf'",
-          "then": "the file is listed, owned by the assistant's User, and the Activity log names the assistant and the User",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme's media library holds 'logo.png'",
-          "when": "they ask for a link to it by its id",
-          "then": "not found",
-          "test": "acceptance/media/upload.spec.ts#media.file.upload.ac8"
-        }
+      "behaviour": "Each Sub-account has one media library that every builder and tool uses: sites, emails, forms, posts, courses, documents and AI. Users add images, video, audio, documents and other common types from the web or through tools. Each upload is checked for its real type and size, images get thumbnails, and files open through short-lived links from a file domain that shares no cookies with the app. Files that could run code download instead of opening. Uploads are logged.",
+      "tools": [
+        "media.files.upload",
+        "media.files.get",
+        "media.files.list"
       ]
     },
     {
       "id": "media.library.organise",
       "title": "Organise, find and pick media",
       "behaviour": "Users sort files into nested folders, rename and move them, search by name and filter by type, and select many at once to move or delete. Every builder opens the same library through one picker, which shows only the Sub-account's own files and can upload in place. Moving or renaming a file never breaks a page, email or course that uses it. Changes are logged and can be undone.",
-      "tools": ["media.folders.create", "media.files.move", "media.files.rename", "media.files.search"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["media.file.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's media library holds three logo images",
-          "when": "they create the folder 'Logos' and move the three images into it",
-          "then": "the folder lists the three images, and one Activity log entry names the User",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Acme's media library holds images, videos and documents",
-          "when": "they filter by video",
-          "then": "only the videos are listed",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "needs": ["sites.page.publish"],
-          "given": "'logo.png' is on the published page of 'Acme home'",
-          "when": "they rename it 'acme-logo.png' and move it into 'Logos'",
-          "then": "the page still shows the logo",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in the media library",
-          "given": "Acme's media library holds 'logo.png'",
-          "when": "they move it into 'Logos'",
-          "then": "refused with the permission error; nothing moves",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "the folder 'Old' was deleted",
-          "when": "they move 'logo.png' into 'Old' by its id",
-          "then": "the error says the folder is not found; nothing moves",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "User role",
-          "needs": ["sites.form.create"],
-          "given": "Acme and Birch each hold images",
-          "when": "they open the media picker in the form builder",
-          "then": "it shows only Acme's files",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they moved three images into 'Logos' a minute ago",
-          "when": "they undo",
-          "then": "the three images are back where they were",
-          "test": "acceptance/media/organise.spec.ts#media.library.organise.ac7"
-        }
+      "tools": [
+        "media.folders.create",
+        "media.files.move",
+        "media.files.rename",
+        "media.files.search"
       ]
     },
     {
       "id": "media.file.delete",
       "title": "Delete media to the trash, and restore it",
-      "behaviour": "Deleting files moves them to the trash for 30 days, where they can be restored to their folder. Before deleting, the User sees where each file is used, such as pages, emails, templates and courses. Anything that still uses a deleted file shows it as missing and names it. After 30 days files are purged. For assistants, deleting more than 20 files in one call, or emptying the trash, needs a person's approval.",
-      "tools": ["media.files.delete", "media.files.restore", "media.trash.empty"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["media.file.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's media library holds 'old-banner.png', which nothing uses",
-          "when": "they delete it",
-          "then": "it leaves the library, shows in the trash with its purge date, and the Activity log names the User",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["email.templates.edit"],
-          "given": "'logo.png' is used in the email template 'Welcome'",
-          "when": "they start deleting it",
-          "then": "the confirmation names 'Welcome' before anything is deleted",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without delete in the media library",
-          "given": "Acme's media library holds 'old-banner.png'",
-          "when": "they delete it",
-          "then": "refused with the permission error; the file stays",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'old-banner.png' is already in the trash",
-          "when": "they delete it again",
-          "then": "it succeeds and changes nothing: the same delete and purge dates",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they deleted 'logo.png' from 'Logos' 10 days ago",
-          "when": "they restore it",
-          "then": "it is back in 'Logos' and opens again wherever it is used",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with delete in the media library in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme's media library holds 30 images",
-          "when": "it deletes 21 of them in one call",
-          "then": "the delete waits for a person's approval in the Approvals list, and all 21 stay until someone approves",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "'old-banner.png' was deleted 31 days ago",
-          "when": "they look for it in the trash",
-          "then": "it is gone and cannot be restored",
-          "test": "acceptance/media/delete.spec.ts#media.file.delete.ac7"
-        }
+      "behaviour": "Deleting files moves them to the trash for 90 days, where they can be restored to their folder. Before deleting, the User sees where each file is used, such as pages, emails, templates and courses. Anything that still uses a deleted file shows it as missing and names it. After 90 days files are purged. For assistants, deleting more than 20 files in one call, or emptying the trash, needs a person's approval.",
+      "tools": [
+        "media.files.delete",
+        "media.files.restore",
+        "media.trash.empty"
       ]
     },
     {
       "id": "media.image.edit",
       "title": "Edit images in the media library",
       "behaviour": "Users crop, resize, rotate, flip and adjust images and add text, then save the result as a new file or as a new version of the same file. Saving a new version updates every place that uses the file, and earlier versions stay listed and can be restored; saving a new file changes nothing else. Only images can be edited here; editing with AI is a separate, paid feature.",
-      "tools": ["media.images.edit", "media.files.versions.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["media.file.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's media library holds 'logo.png'",
-          "when": "they crop it to a square and save it as 'logo-square.png'",
-          "then": "'logo-square.png' is listed, 'logo.png' is unchanged, and the Activity log names the User",
-          "test": "acceptance/media/image-edit.spec.ts#media.image.edit.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["sites.page.publish"],
-          "given": "'logo.png' is on the published page of 'Acme home'",
-          "when": "they rotate it and save it as a new version",
-          "then": "the page shows the rotated logo, and the earlier version is listed under the file's versions",
-          "test": "acceptance/media/image-edit.spec.ts#media.image.edit.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in the media library",
-          "given": "Acme's media library holds 'logo.png'",
-          "when": "they crop it and save a new version",
-          "then": "refused with the permission error; the file is unchanged",
-          "test": "acceptance/media/image-edit.spec.ts#media.image.edit.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme's media library holds 'intro.mp4'",
-          "when": "they open it in the image editor",
-          "then": "refused: only images can be edited here",
-          "test": "acceptance/media/image-edit.spec.ts#media.image.edit.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they saved a rotated version of 'logo.png'",
-          "when": "they restore the earlier version",
-          "then": "'logo.png' is the unrotated image again everywhere it is used",
-          "test": "acceptance/media/image-edit.spec.ts#media.image.edit.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme's media library holds 'logo.png'",
-          "when": "they edit it by its id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/media/image-edit.spec.ts#media.image.edit.ac6"
-        }
+      "tools": [
+        "media.images.edit",
+        "media.files.versions.restore"
       ]
     }
   ]

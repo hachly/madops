@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new column and a new function, which the release before never uses
-
 ALTER TABLE campaign_targets ADD COLUMN read_at timestamptz;
 UPDATE campaign_targets SET read_at = now() WHERE read_at IS NULL;
 

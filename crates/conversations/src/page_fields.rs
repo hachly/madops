@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use madops_base::Platform;
 use madops_base::error::Error;
 use madops_base::front::log::report_error;
-use madops_base::seams::declared::conversations::{ChannelError, PageChannel, PageFieldsPort, PageSubscribe, page_fields};
+use madops_base::seams::declared::conversations::{ChannelError, PageChannel, PageFieldsPort, PageRevoked, PageSubscribe, page_fields};
 use madops_base::seams::relay::handle_of;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use serde_json::Value;
@@ -24,7 +24,7 @@ const HOUR_MS: i64 = 3_600_000;
 const EVERY_MS: i64 = 24 * HOUR_MS;
 
 const LIVE: &str = "a.channel IN ('facebook', 'instagram') AND a.deleted_at IS NULL AND a.status NOT IN ('disconnected', 'revoked') AND a.key_secret_id IS NOT NULL";
-const PLACE_LIVE: &str = "tenancy.sub_account_live(a.account_id, a.sub_account_id)
+pub const PLACE_LIVE: &str = "tenancy.sub_account_live(a.account_id, a.sub_account_id)
   AND EXISTS (SELECT 1 FROM sub_accounts s WHERE s.account_id = a.account_id AND s.id = a.sub_account_id AND s.paused_at IS NULL)
   AND EXISTS (SELECT 1 FROM accounts c WHERE c.id = a.account_id AND c.closed_at IS NULL AND c.purged_at IS NULL)";
 
@@ -51,6 +51,16 @@ fn channel_of(channel: &str) -> PageChannel {
     if channel == "facebook" { PageChannel::Facebook } else { PageChannel::Instagram }
 }
 
+async fn keep_fields(platform: &Platform, ctx: &TenantContext, found: &Row, key_id: &str, fields: &[String]) -> Result<(), ChannelError> {
+    if matches!(found.get("webhook_fields"), Some(had @ Value::Array(_)) if strings(had) == fields) {
+        return Ok(());
+    }
+    let update = "UPDATE channel_accounts SET webhook_fields = $4::text[] WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND key_secret_id = $5";
+    let params = vec![p(s(found, "sub_account_id")), p(s(found, "account_id")), p(s(found, "id")), arr(fields), p(key_id)];
+    platform.database.with_side_tenant(ctx, |db| async move { rows_of(&db, update, &params).await }).await?;
+    Ok(())
+}
+
 async fn renew(platform: &Platform, port: &Arc<dyn PageFieldsPort>, found: &Row, fields: &[String]) -> Result<(), ChannelError> {
     let (account_id, sub_account_id, id, channel) = (s(found, "account_id"), s(found, "sub_account_id"), s(found, "id"), s(found, "channel"));
     let ctx = TenantContext::new(account_id.clone(), Some(sub_account_id.clone()), Principal::new(PrincipalKind::System, "conversations.page-fields"), 1);
@@ -75,18 +85,21 @@ async fn renew(platform: &Platform, port: &Arc<dyn PageFieldsPort>, found: &Row,
     if handle_of(Some(&key)).is_some() {
         return Ok(());
     }
-    let took = port.subscribe_detailed(&PageSubscribe { channel: channel_of(&channel), account, key }).await?;
-    let kept = recorded(&took.fields);
-    let had = match found.get("webhook_fields") {
-        Some(Value::Array(items)) => Some(strings(&Value::Array(items.clone()))),
-        _ => None,
+    let page = PageSubscribe { channel: channel_of(&channel), account, key };
+    let gone = match port.subscribed(&page).await {
+        Ok(Ok(now)) if fields.iter().all(|field| now.contains(field)) => return keep_fields(platform, &ctx, found, &key_id, &recorded(&now)).await,
+        Ok(Ok(_)) => None,
+        Ok(Err(reason)) => Some(reason),
+        Err(error) if error.kind.as_deref() == Some("revoked") => Some(error.error.to_string()),
+        Err(error) => return Err(error),
     };
-    if had.as_ref() == Some(&kept) {
-        return Ok(());
+    if let Some(reason) = gone {
+        let revoked = PageRevoked { channel: page.channel, account: page.account, reason, at: platform.now() as f64 };
+        return port.revoked(&revoked).await.transpose().map(|_| ()).map_err(Into::into);
     }
-    let update = "UPDATE channel_accounts SET webhook_fields = $4::text[] WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND key_secret_id = $5";
-    let params = vec![p(sub_account_id.clone()), p(account_id.clone()), p(id.clone()), arr(&kept), p(key_id)];
-    platform.database.with_side_tenant(&ctx, |db| async move { rows_of(&db, update, &params).await }).await?;
+    let took = port.subscribe_detailed(&page).await?;
+    let kept = recorded(&took.fields);
+    keep_fields(platform, &ctx, found, &key_id, &kept).await?;
     if let Some(refused) = took.refused {
         let missing: Vec<&str> = fields.iter().filter(|field| !kept.contains(field)).map(String::as_str).collect();
         report_error(SOURCE, &format!("{} account {id} in Sub-account {sub_account_id}: its Page took no {} ({refused}); asked again at the next pass.", label(&channel), missing.join(", ")));
@@ -94,7 +107,7 @@ async fn renew(platform: &Platform, port: &Arc<dyn PageFieldsPort>, found: &Row,
     Ok(())
 }
 
-fn throttled_for(error: &ChannelError) -> Option<i64> {
+pub fn throttled_for(error: &ChannelError) -> Option<i64> {
     (error.kind.as_deref() == Some("throttled")).then(|| error.retry_after_seconds.map_or(HOUR_MS, |seconds| (seconds * 1000).max(HOUR_MS)))
 }
 

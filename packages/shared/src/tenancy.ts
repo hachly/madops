@@ -35,7 +35,7 @@ export interface TenantContext {
   brandId?: string;
   workflowContactCopy?: { enrollmentId: string; stepId: string; sourceBusinessId: string; destinationBusinessId: string };
   talkingTo?: string;
-  contactProven?: 'member-sign-in' | 'placed-call';
+  contactProven?: 'member-sign-in' | 'caller-name';
   startedOn?: { recordId: string; at: string };
   limitedTo?: { tools: readonly string[]; object: string; origin?: string };
   work?: { kind: string; id: string };
@@ -65,21 +65,6 @@ export function actingUserOf(principal: Principal): string | null {
   return null;
 }
 
-export const SEND_LIMITED_AGENTS: readonly PrincipalKind[] = INTERNAL_AGENTS;
-
-export function sendLimitMayHold(tenant: TenantContext, grantId: string | undefined): boolean {
-  return grantId !== undefined || SEND_LIMITED_AGENTS.includes(tenant.principal.kind);
-}
-
 export function isPrincipalKind(value: unknown): value is PrincipalKind {
   return typeof value === 'string' && (PRINCIPAL_KINDS as readonly string[]).includes(value);
 }
-
-export function isAccountScope(ctx: TenantContext): boolean {
-  return ctx.subAccountId === null;
-}
-
-export const BUILT_IN_RECORD_KINDS = ['contact', 'company', 'opportunity', 'task', 'project', 'ticket'] as const;
-
-export type BuiltInRecordKind = (typeof BUILT_IN_RECORD_KINDS)[number];
-export type RecordKind = BuiltInRecordKind | `custom:${string}`;

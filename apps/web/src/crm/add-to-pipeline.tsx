@@ -2,21 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, FieldRow, Icon, Notice } from '@mados/ui';
+import { Button, Dialog, DialogContent, FieldRow, Notice } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { Target } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { contactKind } from '../records/kinds.ts';
+import { BulkButton } from '../records/list/bulk-bar.tsx';
 import type { BulkContext } from '../records/list/record-list.tsx';
 import type { RecordRow } from '../records/types.ts';
-import { undoEntry } from '../records/undo.ts';
 import { OPPORTUNITY_READS } from '../opportunities/shared.tsx';
 import { PipelinePicker, StagePicker, usePipelines } from '../shared/pipeline-picker.tsx';
-import { useToast } from '../shell/toasts.tsx';
+import { useUndo } from '../shared/act.tsx';
 
 const MOST = 1000;
 const PAGE = 500;
@@ -54,10 +54,7 @@ export function AddToPipelineButton({ bulk, subAccountId }: { bulk: BulkContext;
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={() => setOpen(true)} data-testid="bulk-add-to-pipeline">
-        <Icon icon={Target} size="sm" />
-        {t('crm.addToPipeline.button')}
-      </Button>
+      <BulkButton id="bulk-add-to-pipeline" icon={Target} label={t('crm.addToPipeline.button')} onSelect={() => setOpen(true)} />
       <AddToPipelineDialog bulk={bulk} subAccountId={subAccountId} open={open} onClose={() => setOpen(false)} />
     </>
   );
@@ -66,7 +63,7 @@ export function AddToPipelineButton({ bulk, subAccountId }: { bulk: BulkContext;
 function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: BulkContext; subAccountId: string; open: boolean; onClose: () => void }) {
   const { t, format } = useApp();
   const api = useApi();
-  const toast = useToast();
+  const undo = useUndo();
   const { pipelines } = usePipelines([], open);
   const [pipelineId, setPipelineId] = useState<string | null>(null);
   const [stageId, setStageId] = useState<string | null>(null);
@@ -122,7 +119,7 @@ function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: Bulk
     try {
       chosen = await contacts();
     } catch (error) {
-      setStep({ name: 'failed', message: error instanceof ToolCallError ? error.message : String(error) });
+      setStep({ name: 'failed', message: errorOf(error).message });
       return;
     }
     if (chosen === 'too-many') {
@@ -147,7 +144,7 @@ function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: Bulk
           const made = await api.change('opportunities.create', { name: name.slice(0, 200), pipelineId, stageId, contactId: row.id }, { operationId });
           if (made.entryId !== null) entryIds.push(made.entryId);
         } catch (error) {
-          skipped.push({ name, reason: error instanceof ToolCallError ? error.message : String(error) });
+          skipped.push({ name, reason: errorOf(error).message });
         }
         done += 1;
         if (alive.current) setStep({ name: 'running', done, total: queue.length });
@@ -164,16 +161,10 @@ function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: Bulk
     if (step.name === 'done') bulk.clear();
   };
 
-  const undo = async (entryIds: readonly string[]) => {
-    try {
-      for (const entryId of entryIds) await undoEntry(api, entryId, 'opportunities.create');
-      selectionRun(selectionKey(), true);
-      api.cache.invalidate(...OPPORTUNITY_READS);
-      toast({ message: t('records.undone') });
-      onClose();
-    } catch (error) {
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
-    }
+  const undoAll = async (entryIds: readonly string[]) => {
+    if (!(await undo(entryIds, OPPORTUNITY_READS, 'opportunities.create'))) return;
+    selectionRun(selectionKey(), true);
+    onClose();
   };
 
   const where = pipeline ? t('crm.addToPipeline.where', { pipeline: pipeline.name, stage: pipeline.stages.find((s) => s.id === stageId)?.name ?? '' }) : '';
@@ -234,7 +225,7 @@ function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: Bulk
               ) : null}
               <div className="flex flex-wrap justify-end gap-2">
                 {step.entryIds.length ? (
-                  <Button variant="ghost" onClick={() => void undo(step.entryIds)} data-testid="add-to-pipeline-undo">
+                  <Button variant="ghost" onClick={() => void undoAll(step.entryIds)} data-testid="add-to-pipeline-undo">
                     {t('records.undo')}
                   </Button>
                 ) : null}

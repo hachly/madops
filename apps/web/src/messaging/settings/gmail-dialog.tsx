@@ -7,9 +7,10 @@ import { ExternalLink, KeyRound, LogIn, type LucideIcon } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
 import { useSettingsChange } from '../../settings/access.tsx';
+import { BusyIcon, CONNECTING, useSignInWait } from '../../shared/sign-in-wait.tsx';
 import { CopyValue } from '../../settings/section.tsx';
 import { appPasswordOf, GMAIL_SERVERS, GOOGLE_ADMIN_API_CONTROLS, GOOGLE_APP_PASSWORDS, type GoogleProblem } from './google-sign-in.ts';
-import { MAILBOX_READS, type MailboxSignIn } from './mailbox-sign-in.ts';
+import { MAILBOX_READS, type Mailbox, type MailboxSignIn } from './mailbox-sign-in.ts';
 import { isEmailShaped } from '@mados/shared';
 
 export interface GoogleLink {
@@ -113,17 +114,19 @@ function Stopped({ google, problem, onRetry, onPassword }: { google: GoogleProbl
   );
 }
 
-function AppPasswordForm({ onBack, onDone, onCancel }: { onBack: (() => void) | null; onDone: () => void; onCancel: () => void }) {
+function AppPasswordForm({ onBack, onDone, onCancel }: { onBack: (() => void) | null; onDone: (mailbox: Mailbox, newest: boolean) => void; onCancel: () => void }) {
   const { t, brand } = useApp();
   const { change } = useSettingsChange();
   const [address, setAddress] = useState('');
   const [password, setPassword] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  const wait = useSignInWait();
   const ready = isEmailShaped(address.trim()) && appPasswordOf(password) !== '';
   const connect = async (event: FormEvent) => {
     event.preventDefault();
-    if (!ready) return;
+    if (!ready || wait.busy) return;
     setProblem(null);
+    const live = wait.connect();
     const done = await change({
       tool: 'mailboxes.connect',
       input: { provider: 'imap', credentials: { ...GMAIL_SERVERS, username: address.trim(), password: appPasswordOf(password) } },
@@ -131,11 +134,12 @@ function AppPasswordForm({ onBack, onDone, onCancel }: { onBack: (() => void) | 
       refresh: MAILBOX_READS,
       manage: false,
       onError: (error) => {
-        setProblem(error.message);
-        return true;
+        if (live()) setProblem(error.message);
+        return live();
       },
     });
-    if (done.ok) onDone();
+    if (done.ok) onDone(done.value, live());
+    if (live()) wait.rest();
   };
   return (
     <form className="flex flex-col gap-3" onSubmit={(e) => void connect(e)} data-testid="gmail-app-password">
@@ -164,7 +168,8 @@ function AppPasswordForm({ onBack, onDone, onCancel }: { onBack: (() => void) | 
           <Button variant="ghost" onClick={onCancel}>
             {t('records.cancel')}
           </Button>
-          <Button variant="primary" type="submit" disabled={!ready} data-testid="gmail-password-connect">
+          <Button variant="primary" type="submit" disabled={!ready || wait.busy} aria-busy={wait.busy || undefined} data-testid="gmail-password-connect">
+            <BusyIcon busy={wait.busy} />
             {t('messaging.email.connect')}
           </Button>
         </span>
@@ -173,7 +178,7 @@ function AppPasswordForm({ onBack, onDone, onCancel }: { onBack: (() => void) | 
   );
 }
 
-export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { open: boolean; onOpenChange: (open: boolean) => void; link: GoogleLink | null; signIn: MailboxSignIn; askGoogle: (go: () => void) => void }) {
+export function GmailDialog({ open, onOpenChange, onConnected, link, signIn, askGoogle }: { open: boolean; onOpenChange: (open: boolean) => void; onConnected: (mailbox: Mailbox) => void; link: GoogleLink | null; signIn: MailboxSignIn; askGoogle: (go: () => void) => void }) {
   const { t, brand } = useApp();
   const product = brand.name;
   const offered = link?.available === true;
@@ -189,7 +194,11 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
     if (wait !== null) signIn.cancel();
     onOpenChange(false);
   };
-  const google = () => askGoogle(() => signIn.start('gmail', () => onOpenChange(false)));
+  const connected = (mailbox: Mailbox, newest = true) => {
+    if (newest) onOpenChange(false);
+    onConnected(mailbox);
+  };
+  const google = () => askGoogle(() => signIn.start('gmail', connected));
   const password = () => {
     if (wait !== null) signIn.cancel();
     setView('password');
@@ -198,7 +207,7 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent title={t('messaging.email.gmail.title')} description={view === 'password' && !offered ? t('messaging.email.gmail.passwordDescription') : undefined} closeLabel={t('shell.close')} data-testid="gmail-dialog">
         {view === 'password' ? (
-          <AppPasswordForm onBack={offered ? () => setView('choose') : null} onDone={() => onOpenChange(false)} onCancel={close} />
+          <AppPasswordForm onBack={offered ? () => setView('choose') : null} onDone={connected} onCancel={close} />
         ) : (
           <div className="flex flex-col gap-3">
             <div className="grid gap-3 sm:grid-cols-2">
@@ -207,7 +216,8 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
                 description={t('messaging.email.gmail.googleHint', { product })}
                 testId="gmail-way-google"
                 action={
-                  <Button variant={suggestPassword ? 'secondary' : 'primary'} disabled={signingIn} onClick={google} data-testid="gmail-sign-in">
+                  <Button variant={suggestPassword ? 'secondary' : 'primary'} disabled={signingIn} aria-busy={signIn.busy || undefined} onClick={google} data-testid="gmail-sign-in">
+                    <BusyIcon busy={signIn.busy} />
                     {t('messaging.email.gmail.signIn')}
                   </Button>
                 }
@@ -227,7 +237,7 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
               <Notice
                 tone="info"
                 title={t('messaging.email.signingIn', { provider: t('messaging.email.provider.gmail') })}
-                description={t('messaging.email.signingInHint')}
+                description={t(signIn.phase === 'connecting' ? CONNECTING : 'messaging.email.signingInHint')}
                 action={
                   <Button size="sm" variant="ghost" onClick={signIn.cancel}>
                     {t('records.cancel')}

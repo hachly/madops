@@ -6,7 +6,7 @@ import { useMemo } from 'react';
 import { useApp } from '../../app-context.tsx';
 import { clockOptions } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { dateAt, type GridView } from './calendar-layout.ts';
+import { dateAt, instantOf, type GridView } from './calendar-layout.ts';
 
 export interface CalendarWords {
   weekday: (date: string) => string;
@@ -19,8 +19,8 @@ export interface CalendarWords {
   shortRange: (start: string, end: string) => string;
   shortTime: (at: string) => string;
   minutesRange: (from: number, to: number) => string;
-  zoneName: string;
-  status: (status: string) => string;
+  zoneName: (date: string) => string;
+  status: (status: string, held?: string | null) => string;
 }
 
 const BUILT_IN = new Set(['held', 'booked', 'confirmed', 'showed', 'no-show', 'cancelled']);
@@ -28,7 +28,8 @@ const BUILT_IN = new Set(['held', 'booked', 'confirmed', 'showed', 'no-show', 'c
 export function useCalendarWords(): CalendarWords {
   const { t, prefs, format } = useApp();
   return useMemo(() => {
-    const { dateLocale: locale, hourCycle, timeZone } = prefs;
+    const { hourCycle, timeZone } = prefs;
+    const locale = format.dateLocale;
     const day = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' });
     const weekday = day({ weekday: 'short' });
     const dayLong = day({ weekday: 'long', month: 'long', day: 'numeric' });
@@ -46,7 +47,7 @@ export function useCalendarWords(): CalendarWords {
         .map((p) => p.value)
         .join('')
         .trim();
-    const zone = new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: 'short' }).formatToParts(dateAt('2026-01-15')).find((p) => p.type === 'timeZoneName')?.value ?? timeZone;
+    const zone = new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: 'short' });
     return {
       weekday: (date) => weekday.format(dateAt(date)),
       dayLong: (date) => dayLong.format(dateAt(date)),
@@ -64,8 +65,8 @@ export function useCalendarWords(): CalendarWords {
       minutesRange: (from, to) => wall.formatRange(minute(from), minute(to)),
       shortRange: (start, end) => `${bare(start)}–${bare(end)}`,
       shortTime: (at) => bare(at),
-      zoneName: zone,
-      status: (status) => (BUILT_IN.has(status) ? t(`calendars.status.${status}` as MessageKey) : status),
+      zoneName: (date) => zone.formatToParts(new Date(instantOf(date, 12 * 60, timeZone) ?? dateAt(date))).find((p) => p.type === 'timeZoneName')?.value ?? timeZone,
+      status: (status, held) => (status === 'held' && held && Date.parse(held) <= Date.now() ? t('calendars.status.notPaid') : BUILT_IN.has(status) ? t(`calendars.status.${status}` as MessageKey) : status),
     };
   }, [prefs, t, format]);
 }

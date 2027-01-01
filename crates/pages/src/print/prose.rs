@@ -6,10 +6,11 @@ use std::sync::LazyLock;
 
 use madops_base::seams::pages::{Fillable, fillables_in};
 use madops_base::shared::js::is_space;
+use madops_base::shared::words::{only_left_to_right, right_to_left};
 use madops_base::z::JsRegex;
 use serde_json::{Value, json};
 
-use super::signature::{IMAGE, date_of};
+use super::signature::IMAGE;
 use super::{GREY, Job, PAGE_WIDTH, PROSE_SIDE, RenderError, font, list, rule, stack, text, trim};
 use crate::fonts::standard_runs;
 
@@ -39,24 +40,29 @@ fn tick_box(checked: bool) -> Value {
     json!({"width":15.5,"canvas":canvas})
 }
 
-fn inline(field: &Fillable, done: &Value) -> Value {
+fn inline(job: &Job, field: &Fillable, done: &Value) -> Value {
     let kind = field.kind.as_ref().and_then(Value::as_str).unwrap_or("text");
-    let answer = if kind == "date" { date_of(&done["at"]).unwrap_or_default() } else { trim(text(&done["text"])).to_owned() };
+    let answer = if kind == "date" { job.day(&done["at"]).unwrap_or_default() } else { trim(text(&done["text"])).to_owned() };
     if !answer.is_empty() {
-        return json!({"text":answer,"decoration":"underline","decorationColor":RULE});
+        let mut said = standard_runs(&answer);
+        if right_to_left(job.language) && only_left_to_right(&answer) {
+            said.insert(0, json!({"text":"\u{200e}"}));
+        }
+        return json!({"text":said,"decoration":"underline","decorationColor":RULE});
     }
     let label = match trim(&field.label) {
-        "" => match kind {
-            "signature" => "Signature",
-            "initials" => "Initials",
-            "date" => "Date signed",
-            "checkbox" => "Checkbox",
-            "dropdown" => "Choice",
-            _ => "Text",
-        },
-        label => label,
+        "" => job.say(
+            match kind {
+                "date" => "dateSigned",
+                "dropdown" => "choice",
+                "signature" | "initials" | "checkbox" => kind,
+                _ => "text",
+            },
+            &[],
+        ),
+        label => label.to_owned(),
     };
-    json!({"text":format!("[{label} ({})]",field.role),"color":GREY})
+    json!({"text":standard_runs(&format!("[{label} ({})]",field.role)),"color":GREY})
 }
 
 fn marked_runs(job: &Job, out: &mut Vec<Value>, node: &Value, value: &str) -> Result<(), RenderError> {
@@ -114,7 +120,7 @@ impl Line<'_> {
         if let Some((label, checked)) = self.checkbox.take() {
             let label = trim(&label);
             if !label.is_empty() {
-                let mut prefix = vec![json!({"text":label})];
+                let mut prefix = vec![json!({"text":standard_runs(label)})];
                 if let Some(first) = words.first()
                     && !text(&first["text"]).starts_with(is_space)
                 {
@@ -128,7 +134,7 @@ impl Line<'_> {
             part["columns"] = Value::Array(vec![tick_box(checked), content]);
             part["columnGap"] = json!(0);
         } else {
-            if words.iter().all(|w| trim(text(&w["text"])).is_empty()) {
+            if words.iter().all(|w| w["text"].as_str().is_some_and(|said| trim(said).is_empty())) {
                 return;
             }
             part["text"] = Value::Array(words);
@@ -168,7 +174,7 @@ impl Job<'_> {
                             line.flush(true);
                             line.checkbox = Some((f.label, done["checked"] == true));
                         }
-                        _ => line.words.push(inline(&f, done)),
+                        _ => line.words.push(inline(self, &f, done)),
                     }
                 }
                 "hardBreak" => line.words.push(json!({"text":"\n"})),

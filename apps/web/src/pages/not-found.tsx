@@ -9,7 +9,6 @@ import { useEffect } from 'react';
 import { useSession } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { pageTitle } from '../index.ts';
-import { homeOf } from '../routes/home.ts';
 import { SubAccountSwitcher } from '../shell/switcher.tsx';
 
 export function NotFound() {
@@ -18,7 +17,6 @@ export function NotFound() {
   useEffect(() => {
     document.title = pageTitle(t('notFound.title'), brand.name);
   }, [t, brand.name]);
-  const home = homeOf(session);
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-bg">
       {session ? (
@@ -36,7 +34,7 @@ export function NotFound() {
         title={t('notFound.title')}
         action={
           <Button asChild variant="primary">
-            <Link {...home} data-testid="not-found-home">
+            <Link to={session ? '/' : '/sign-in'} data-testid="not-found-home">
               {session ? t('notFound.home') : t('notFound.signIn')}
             </Link>
           </Button>

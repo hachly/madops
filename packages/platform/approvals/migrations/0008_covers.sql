@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new column and trigger, which the release before neither writes nor reads
-
 ALTER TABLE approvals ADD COLUMN covers jsonb;
 
 CREATE FUNCTION approvals_covers_guard() RETURNS trigger

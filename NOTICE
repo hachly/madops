@@ -15,16 +15,11 @@ Anyone may self-host every feature in this repository for free.
       AGPL-3.0-only, see LICENSE, with the additional permission in
       LICENSE-EXCEPTION.md.
 
-  tools/agent/, tools/sdks/, tools/cli/, tools/n8n-node/, tools/skills/,
-  tools/embed/, tools/templates/:
+  tools/dev/, tools/cli/, tools/make-app/, tools/n8n-node/,
+  tools/pabbly-app/, tools/albato-app/, tools/postman/, tools/raycast-extension/,
+  tools/browser-extension/, tools/emdash-plugin/, tools/figma-plugin/,
+  tools/airtable-extension/, tools/activepieces-piece/:
       MIT, see LICENSE-MIT.
-
-  apps/mobile/, and each package it uses that is marked MIT in its own
-  package.json:
-      MIT, see LICENSE-MIT.
-
-  brand/:
-      Names and logos. Not licensed under the AGPL or MIT.
 
 Third-party components keep their own licences. Files in this repository that
 contain third-party code or data:
@@ -34,7 +29,13 @@ contain third-party code or data:
       LICENSE-MIT. Metadata from libphonenumber, Copyright (C) 2009 The
       Libphonenumber Authors, Apache-2.0, see LICENSE-APACHE.
 
-  crates/base/src/user_agent.rs, crates/sites/src/visitors/agents.rs:
+  packages/modules/phone/src/area-codes.ts, crates/phone/src/area_codes.rs:
+      City names from libphonenumber's geocoding data, Copyright (C) The
+      Libphonenumber Authors, Apache-2.0, see LICENSE-APACHE, shortened to up
+      to three cities for each area code. Area codes from NANPA's public NPA
+      report.
+
+  crates/base/src/user_agent.rs:
       isbot, The Unlicense.
       Bowser, Copyright 2015, Dustin Diaz (the "Original Author")
       All rights reserved. MIT, see LICENSE-MIT, with this condition:
@@ -165,13 +166,45 @@ The following licences also apply to the server binary.
       (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
       OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+  lol_html, BSD-3-Clause.
+
+      Copyright (C) 2019, Cloudflare, Inc.
+      All rights reserved.
+
+      Redistribution and use in source and binary forms, with or without modification,
+      are permitted provided that the following conditions are met:
+
+      1. Redistributions of source code must retain the above copyright notice, this
+      list of conditions and the following disclaimer.
+
+      2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation and/or
+      other materials provided with the distribution.
+
+      3. Neither the name of the copyright holder nor the names of its contributors
+      may be used to endorse or promote products derived from this software without
+      specific prior written permission.
+
+      THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+      ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+      WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+      DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+      ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+      (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+      LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+      ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+      SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+  cssparser, cssparser-macros, dtoa-short and selectors, Mozilla Public License
+  2.0, https://mozilla.org/MPL/2.0/. Used unchanged; their source is at
+  https://crates.io.
+
 
 NAMES AND LOGOS
 
 The madOps and Hachly names and logos aren't licensed under the AGPL or MIT.
-For the AGPL-licensed parts, this is a term under AGPL section 7(e). The files
-in brand/ are a separate work, not part of the AGPL-licensed program, and may be
-copied unchanged with this repository. See TRADEMARKS.md.
+For the AGPL-licensed parts, this is a term under AGPL section 7(e). See TRADEMARKS.md.
 
 
 NOT AFFILIATED

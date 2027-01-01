@@ -18,6 +18,7 @@ use crate::objects::{MANUAL_ACTION, change_object, load_object, log_object};
 use crate::schemas::{id, instant};
 use crate::store::{MODULE, sees_contact, visible_sql};
 use crate::util::{Row, get, id_of, iso_at, one_of, p, parse_int, rows_of, s};
+use madops_base::json::string_of as given;
 
 fn manual_action() -> z::Schema {
     z::object([
@@ -55,10 +56,6 @@ async fn live_action(ctx: &Ctx, db: &Db, place: &Place, id: &str) -> Result<Row,
         Some(row) if get(&row, "deleted_at").is_null() && sees_contact(ctx, db, place, &s(&row, "contact_id")).await? => Ok(row),
         _ => Err(not_found().into()),
     }
-}
-
-fn given(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {

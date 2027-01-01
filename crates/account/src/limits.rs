@@ -7,7 +7,7 @@ use madops_base::error::Error;
 use madops_base::record::one;
 use serde_json::{Value, json};
 
-use crate::plan_store::{PlanRow, SubscriptionRow, current_subscription, subscribers_plan};
+use crate::plan_store::{PlanRow, SubscriptionRow, running_subscription, subscribers_plan};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct OwnLimits {
@@ -58,10 +58,7 @@ pub struct Applied {
 }
 
 pub async fn applied_plan(db: &Db, sub_account_id: &str) -> Result<Option<Applied>, Error> {
-    let Some(sub) = current_subscription(db, sub_account_id, false).await? else { return Ok(None) };
-    if sub.status == "awaiting-payment" || sub.status == "ended" {
-        return Ok(None);
-    }
+    let Some(sub) = running_subscription(db, sub_account_id).await? else { return Ok(None) };
     let plan = subscribers_plan(db, &sub.client_plan_id, false).await?;
     Ok(Some(Applied { sub, plan }))
 }
@@ -69,7 +66,7 @@ pub async fn applied_plan(db: &Db, sub_account_id: &str) -> Result<Option<Applie
 pub fn plan_limits(applied: Option<&Applied>) -> OwnLimits {
     match applied {
         None => NO_LIMITS,
-        Some(a) => OwnLimits { users: if a.plan.per_seat { None } else { a.sub.seats }, contacts: a.plan.contacts_limit },
+        Some(a) => OwnLimits { users: if a.plan.per_seat && a.sub.status != "ended" { None } else { a.sub.seats }, contacts: a.plan.contacts_limit },
     }
 }
 

@@ -1,6 +1,6 @@
 # Cookie notice
 
-Effective 28 November 2026. Updated 1 December 2026.
+Effective 28 November 2026. Updated 22 December 2026.
 
 This notice explains the cookies and similar storage that Hachly Limited uses on madops.ai and in the madOps™ app. Our [privacy policy](privacy-policy.md) explains the rest of how we handle personal data.
 
@@ -19,7 +19,7 @@ A cookie is a small file a website saves in your browser. Browsers can also keep
 
 **Preferences.** These remember your choices, such as language and theme. They stay in your browser and are not used to track you.
 
-**Analytics and advertising.** We do not use analytics or advertising cookies. We count website visits with Cloudflare Web Analytics, which sets no cookie, keeps nothing in your browser and does not follow you across sites. In the app, we count which screens are used with Umami, analytics software we run ourselves on our own servers, so no third party receives it. It sets no cookie, keeps nothing in your browser, does not follow you across sites, and counts nothing when your browser sends a Do Not Track or Global Privacy Control signal. Our [privacy policy](privacy-policy.md) says what it records. If we add analytics or advertising cookies, we will ask for your consent first, and the site will work fully if you say no.
+**Analytics and advertising.** We may use cookies and similar technologies to count visits, see how our website and app are used, learn how people found us and measure our marketing. We may run these tools ourselves or use providers that work for us. Where the law requires your consent, we ask for it first, and the site works fully if you say no. Our [privacy policy](privacy-policy.md) says what we may collect.
 
 ## Sites and forms that businesses build on madOps
 
@@ -27,7 +27,7 @@ Businesses can build their own sites, forms, booking pages and portals on madOps
 
 ## Your choices
 
-If we add cookies that need consent, a link at the foot of each page will let you change your choice at any time. You can also block or delete cookies in your browser settings. If you block strictly necessary cookies, signing in and paying will not work.
+Where we ask for your consent, you can change your choice at any time. You can also object to analytics by writing to privacy@madops.ai. You can also block or delete cookies in your browser settings. If you block strictly necessary cookies, signing in and paying will not work.
 
 ## Contact
 

@@ -12,9 +12,9 @@ export const BUILT_IN_ROLE_NAMES: Readonly<Record<BuiltInRole, string>> = { owne
 
 export const BUILT_IN_ROLE_VERSION = 1;
 
-export const ADMINISTRATION_MODULES: readonly string[] = ['roles', 'users', 'keys', 'apps', 'operator-access', 'billing'];
+export const ADMINISTRATION_MODULES: readonly string[] = ['roles', 'users', 'keys', 'apps', 'operator-access', 'billing', 'client-plans', 'rebilling', 'reselling'];
 
-export const BUILT_IN_USER_LACKS: readonly string[] = ['clients:create', 'clients:delete'];
+export const BUILT_IN_USER_LACKS: readonly string[] = ['clients:create', 'clients:edit', 'clients:delete'];
 
 export type Rights = Readonly<Record<string, readonly RoleAction[]>>;
 

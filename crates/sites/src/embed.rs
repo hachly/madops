@@ -6,12 +6,15 @@ use std::sync::LazyLock;
 
 use madops_base::db::Db;
 use madops_base::error::Error;
+use madops_base::identity::APP_HOST_ORDER;
 use madops_base::params;
+use madops_base::record::Place;
+use madops_base::shared::words::by_english;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::chat_design::{CHAT_TYPES, design_of};
-use crate::visitors::site::TRACKING_PREFIX;
+use crate::visitors::site::{TRACKING_PREFIX, page_language};
 
 static SITE_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]{8,40}$").unwrap_or_else(|_| unreachable!()));
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^https://(wa\.me|m\.me|ig\.me)/").unwrap_or_else(|_| unreachable!()));
@@ -23,7 +26,15 @@ fn link_of(links: &Value, name: &str) -> Value {
     }
 }
 
-pub async fn api_for(db: &Db, scheme: &str, key: &str, host: Option<&str>) -> Result<Option<Map<String, Value>>, Error> {
+pub fn speak(out: &mut Map<String, Value>, language: &str, area: &str) {
+    let words = by_english(language, area);
+    if !words.is_empty() {
+        out.insert("language".into(), json!(language));
+        out.insert("words".into(), Value::Object(words));
+    }
+}
+
+pub async fn api_for(db: &Db, scheme: &str, key: &str, host: Option<&str>, page: Option<&str>) -> Result<Option<Map<String, Value>>, Error> {
     if key.is_empty() || key.encode_utf16().count() > 200 {
         return Ok(None);
     }
@@ -37,18 +48,21 @@ pub async fn api_for(db: &Db, scheme: &str, key: &str, host: Option<&str>) -> Re
         "SELECT sub_account_id, account_id, state->'design' AS design, jsonb_build_object('type', state->'type', 'links', state->'links') AS facts FROM sites_chat_widgets WHERE widget_key = $1"
     };
     let sql = format!(
-        "SELECT h.host, o.design, o.facts, b.name AS brand, s.name AS business FROM ({owner}) o
+        "SELECT h.host, o.sub_account_id::text AS sub_account_id, o.account_id::text AS account_id, o.design, o.facts, b.name AS brand, s.name AS business FROM ({owner}) o
        JOIN public.sub_accounts s ON s.id = o.sub_account_id AND s.account_id = o.account_id AND s.deleted_at IS NULL
        JOIN public.brands b ON b.account_id = s.account_id AND b.id = s.brand_id
        JOIN identity.hosts h ON h.account_id = s.account_id AND h.brand_id = s.brand_id AND h.kind = 'app' AND h.removed_at IS NULL
       WHERE tenancy.sub_account_live(o.account_id, o.sub_account_id)
-      ORDER BY h.host = $2 DESC, h.created_at, h.host LIMIT 1"
+      ORDER BY h.host = $2 DESC, {APP_HOST_ORDER} LIMIT 1"
     );
     let found = db.query(&sql, params![key, host.unwrap_or("")]).await?;
     let Some(found) = found.first() else { return Ok(None) };
     let api = format!("{scheme}://{}", found.string("host"));
     let mut out = Map::new();
     out.insert("api".into(), json!(api));
+    let place = Place::new(found.string("sub_account_id"), found.string("account_id"));
+    let language = page_language(db, &place, page.filter(|_| !tracking)).await?;
+    speak(&mut out, language, if widget { "chat" } else { "cookies" });
     if !widget {
         return Ok(Some(out));
     }

@@ -3,7 +3,6 @@
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 ALTER TABLE identity.hosts ADD COLUMN sub_account_id uuid;
--- contract: none the check and the key hold only sub_account_id, added above, which no deployed release writes (null passes both)
 ALTER TABLE identity.hosts ADD CONSTRAINT hosts_sub_account_is_a_portal CHECK (sub_account_id IS NULL OR kind = 'portal');
 ALTER TABLE identity.hosts ADD CONSTRAINT hosts_sub_account FOREIGN KEY (sub_account_id, account_id) REFERENCES public.sub_accounts (id, account_id);
 

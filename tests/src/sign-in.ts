@@ -9,7 +9,7 @@ import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 import { Secret, TOTP } from 'otpauth';
 import type pg from 'pg';
 import type { Harness } from './boot.ts';
-import { restDriver, type Driver } from './drivers.ts';
+import { restDriver, type Driver, type Outcome } from './drivers.ts';
 
 export const SIGN_IN_PATHS = {
   authorization: new URL(signInEndpoints('host.invalid').authorization).pathname,
@@ -75,6 +75,7 @@ export interface SignInService {
   token(request: Request, host?: string): Promise<Response>;
   revoke(request: Request, host?: string): Promise<Response>;
   serve(request: Request): Promise<Response>;
+  removePerson(host: string, email: string): Promise<void>;
   setActive(host: string, email: string, active: boolean): Promise<void>;
   setName(host: string, email: string, name: { firstName: string; lastName: string; displayName: string }): Promise<void>;
   nameOf(accountId: string, email: string): { firstName: string; lastName: string; displayName: string } | null;
@@ -115,8 +116,20 @@ const oauthError = (status: number, error: string, description: string, extra: R
 
 const services = new WeakMap<Harness, SignInService>();
 
+export function hashable(password: string): string {
+  if (Buffer.byteLength(password) > 72) throw new Error('Zitadel answered 500 to POST /v2/users/human: bcrypt: password length exceeds 72 bytes ()');
+  return password;
+}
+
 export function newPassword(): string {
   return `pw-${randomBytes(9).toString('base64url')}`;
+}
+
+export async function enrolApp(h: Harness, person: Driver, proof?: string): Promise<{ secret: string; outcome: Outcome }> {
+  const started = await person.call('auth.mfa.enrol', { method: 'authenticator', ...(proof === undefined ? {} : { proof }) });
+  if (!started.ok) return { secret: '', outcome: started };
+  const { secret, setUp } = started.data as { secret: string; setUp: string };
+  return { secret, outcome: await person.call('auth.mfa.enrol', { method: 'authenticator', setUp, code: signIn(h).codeFor(secret) }) };
 }
 
 export function signIn(h: Harness): SignInService {
@@ -285,7 +298,7 @@ export function signIn(h: Harness): SignInService {
       return password;
     },
     setPasswordFor(accountId, email, password) {
-      passwords.set(`${accountId} ${email.trim().toLowerCase()}`, password);
+      passwords.set(`${accountId} ${email.trim().toLowerCase()}`, hashable(password));
     },
     async checkPassword(host, email, password) {
       const accountId = await accountOfHost(host);
@@ -728,6 +741,13 @@ export function signIn(h: Harness): SignInService {
       if (request.method === 'POST' && url.pathname === SIGN_IN_PATHS.token) return service.token(request, host);
       if (request.method === 'POST' && url.pathname === REVOKE_PATH) return service.revoke(request, host);
       return oauthError(404, 'not_found', `${request.method} ${url.pathname} is not served by the stand-in`);
+    },
+    async removePerson(host, email) {
+      const accountId = await accountOfHost(host);
+      const address = email.trim().toLowerCase();
+      for (const held of [passwords, authenticators, recoveryCodes, names]) held.delete(`${accountId} ${address}`);
+      for (const [key, linked] of socialLinks) if (key.startsWith(`${accountId} `) && linked === address) socialLinks.delete(key);
+      for (const key of passkeys.keys()) if (key.startsWith(`${accountId} `) && key.endsWith(` ${address}`)) passkeys.delete(key);
     },
     async setActive(host, email, active) {
       const accountId = await accountOfHost(host);

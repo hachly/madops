@@ -16,8 +16,8 @@ use madops_base::seams::declared::relay::{RelayEventReceiver, add_relay_event_re
 use madops_base::seams::payment_providers::{
     CancelChargeRequest, CardFields, CardFieldsRequest, CardRequest, CardSetup, CardSetupConfirmed, CardSetupRequest, ChargeAnswer, ChargeRequest, CheckoutStarted, ConfirmCardSetupRequest, ConnectRequest,
     Connected, FindChargeRequest, FindRefundRequest, FoundCharge, FoundRefund, ListProductsRequest, OnboardingLink, OptionalCheckoutMethod, OptionalMethod, PaymentMethodKind, PaymentProvider, PayoutAnswer,
-    PayoutRequest, ProductPage, ProviderError, ProviderProfile, ProviderRefusal, RecordTaxRequest, RefundAnswer, RefundRequest, ReverseTaxRequest, SaveCardAnswer, SubscriptionChangeRequest,
-    SubscriptionChanged, SubscriptionCheckoutRequest, SubscriptionCheckouts, SubscriptionEndRequest, SubscriptionResumeRequest, SubscriptionResumed, TaxAnswer, TaxIdRequest, TaxRequest, Wallets,
+    PROVIDER_UNAVAILABLE, PayoutRequest, ProductPage, ProviderError, ProviderProfile, ProviderRefusal, RecordTaxRequest, RefundAnswer, RefundRequest, ReverseTaxRequest, SaveCardAnswer, SubscriptionChangeRequest,
+    SubscriptionChangePreview, SubscriptionChanged, SubscriptionCheckoutRequest, SubscriptionCheckouts, SubscriptionEndRequest, SubscriptionResumeRequest, SubscriptionResumed, TaxAnswer, TaxRequest, Wallets,
     OurPayments, RELAY_STRIPE, RELAY_STRIPE_TRAITS, put_own_at_relay_payments, register_payment_provider,
 };
 use madops_base::seams::relay::{RelayAnswer, RelayError, Seam, SeamOptions, SeamRules, define_seam, relay_connector_of, relay_seam};
@@ -42,7 +42,6 @@ const METHODS: [&str; 18] = [
     "currencies",
     "countries",
     "tax",
-    "checkTaxId",
     "payout",
     "findCharge",
     "cancelCharge",
@@ -50,18 +49,14 @@ const METHODS: [&str; 18] = [
     "subscriptionStart",
     "subscriptionEnd",
     "subscriptionChange",
+    "subscriptionPreview",
     "subscriptionResume",
 ];
-
-pub const PAYMENTS_ALWAYS: [&str; 7] = ["refund", "cancelCharge", "subscriptionEnd", "findCharge", "findRefund", "currencies", "countries"];
-
-pub const PAYMENTS_FOR_A_BROWSER_ANSWERS: [&str; 3] = ["onboardingUrl", "check.url", "url"];
-pub const PAYMENTS_FOR_A_BROWSER_ARGUMENTS: [&str; 1] = ["card"];
 
 const NOT_FINAL: [&str; 3] = ["action_required", "processing", "pending"];
 
 pub fn payment_account_of(method: &str, args: &[Value]) -> Option<String> {
-    if method == "connect" || method == "checkTaxId" || method == "countries" {
+    if method == "connect" || method == "countries" {
         return None;
     }
     args.first().and_then(|a| a.get("providerAccountId")).and_then(Value::as_str).map(str::to_owned)
@@ -116,7 +111,7 @@ fn relay_error(error: RelayError) -> ProviderError {
         RelayError::Refusal { status, reason, code } => ProviderError::Refusal(ProviderRefusal::new(format!("relay_{}", code.unwrap_or_else(|| status.to_string())), reason)),
         RelayError::Failed(failure) if failure.name == "ProviderRefusal" => ProviderError::Refusal(ProviderRefusal::new(failure.code.unwrap_or_else(|| "refused".to_owned()), failure.message)),
         RelayError::Failed(failure) => ProviderError::Failed(Error::other(failure.message)),
-        RelayError::Uncertain { message } => ProviderError::Failed(Error::other(message)),
+        RelayError::Uncertain { message, .. } => ProviderError::Failed(Error::other(message)),
         RelayError::Other(message) => ProviderError::Failed(Error::other(message)),
     }
 }
@@ -143,6 +138,7 @@ impl Asked {
     }
 
     async fn ask<R: DeserializeOwned>(&self, method: &str, args: Vec<Value>) -> Result<R, ProviderError> {
+        madops_base::outside::my_turn().await;
         let connector = relay_connector_of(&self.seams).map_err(ProviderError::Failed)?;
         relay_seam(&connector, &self.seam, self.options()).call_as(method, args).await.map_err(relay_error)
     }
@@ -173,7 +169,6 @@ impl PaymentProvider for RelayPayments {
             OptionalMethod::Offered
             | OptionalMethod::Countries
             | OptionalMethod::Tax
-            | OptionalMethod::CheckTaxId
             | OptionalMethod::Payout
             | OptionalMethod::FindCharge
             | OptionalMethod::CancelCharge
@@ -229,11 +224,8 @@ impl PaymentProvider for RelayPayments {
     async fn tax(&self, o: TaxRequest) -> Option<Result<TaxAnswer, ProviderError>> {
         Some(match &o.provider_account_id {
             Some(Some(_)) => self.asked.ask("tax", vec![arg(&o)]).await,
-            _ => Ok(TaxAnswer { amount_micros: 0, rate_bps: 0 }),
+            _ => Ok(TaxAnswer { amount_micros: 0, rate_bps: 0, rate_ppm: None, delivery: o.delivery }),
         })
-    }
-    async fn check_tax_id(&self, o: TaxIdRequest) -> Option<Result<Option<String>, ProviderError>> {
-        Some(self.asked.ask("checkTaxId", vec![arg(&o)]).await)
     }
     async fn payout(&self, o: PayoutRequest) -> Option<Result<PayoutAnswer, ProviderError>> {
         Some(self.asked.ask("payout", vec![arg(&o)]).await)
@@ -259,16 +251,19 @@ struct RelayCheckouts {
 #[async_trait]
 impl SubscriptionCheckouts for RelayCheckouts {
     fn offers(&self, method: OptionalCheckoutMethod) -> bool {
-        matches!(method, OptionalCheckoutMethod::Change | OptionalCheckoutMethod::Resume)
+        matches!(method, OptionalCheckoutMethod::Change | OptionalCheckoutMethod::Preview | OptionalCheckoutMethod::Resume)
     }
     async fn start(&self, o: SubscriptionCheckoutRequest) -> Result<CheckoutStarted, ProviderError> {
         self.asked.ask("subscriptionStart", vec![arg(&o)]).await
     }
-    async fn end(&self, o: SubscriptionEndRequest) -> Result<(), ProviderError> {
-        self.asked.ask::<Value>("subscriptionEnd", vec![arg(&o)]).await.map(|_| ())
+    async fn end(&self, o: SubscriptionEndRequest) -> Result<Option<String>, ProviderError> {
+        self.asked.ask("subscriptionEnd", vec![arg(&o)]).await
     }
     async fn change(&self, o: SubscriptionChangeRequest) -> Option<Result<SubscriptionChanged, ProviderError>> {
         Some(self.asked.ask("subscriptionChange", vec![arg(&o)]).await)
+    }
+    async fn preview(&self, o: SubscriptionChangeRequest) -> Option<Result<Option<SubscriptionChangePreview>, ProviderError>> {
+        Some(self.asked.ask("subscriptionPreview", vec![arg(&o)]).await)
     }
     async fn resume(&self, o: SubscriptionResumeRequest) -> Option<Result<SubscriptionResumed, ProviderError>> {
         Some(self.asked.ask("subscriptionResume", vec![arg(&o)]).await)
@@ -330,7 +325,7 @@ pub async fn start_own_payments(platform: Platform) -> Result<(), Error> {
     if let Some(bridge) = madops_base::harness::bridge(seams) {
         let own = madops_base::harness::bridged(bridge.as_ref(), "fakes/payment-providers/own", &json!({})).await?;
         if let Some(shape) = own {
-            let provider = crate::harness::provider(bridge, shape);
+            let provider = crate::harness::provider(&platform, bridge, shape);
             put_own_at_relay_payments(seams, own_business_payments(provider, OwnAccount::Harness(platform.database)));
         }
         return Ok(());
@@ -374,7 +369,7 @@ impl OwnBusinessPayments {
             return Ok(named.to_owned());
         }
         opened.ok_or_else(|| {
-            ProviderError::Refusal(ProviderRefusal::new("provider_unavailable", "This install's own payment account at its relay is not opened yet: open it in the Relay settings."))
+            ProviderError::Refusal(ProviderRefusal::new(PROVIDER_UNAVAILABLE, "This install's own payment account at its relay is not opened yet: open it in the Relay settings."))
         })
     }
 
@@ -480,12 +475,6 @@ impl PaymentProvider for OwnBusinessPayments {
         match self.owned(o).await {
             Ok(o) => self.relayed.reverse_tax(o).await,
             Err(error) => self.relayed.offers(OptionalMethod::ReverseTax).then_some(Err(error)),
-        }
-    }
-    async fn check_tax_id(&self, o: TaxIdRequest) -> Option<Result<Option<String>, ProviderError>> {
-        match self.owned(o).await {
-            Ok(o) => self.relayed.check_tax_id(o).await,
-            Err(error) => self.relayed.offers(OptionalMethod::CheckTaxId).then_some(Err(error)),
         }
     }
     async fn payout(&self, o: PayoutRequest) -> Option<Result<PayoutAnswer, ProviderError>> {

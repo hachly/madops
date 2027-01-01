@@ -72,9 +72,19 @@ export type FakeConnectResult =
   | { ok: true; accounts: FakeConnectedAccount[]; offered: { channel: string; name: string; externalId: string }[] }
   | { ok: false; reason: string };
 
+export interface FakeReaction {
+  account: string;
+  person: string;
+  messageId: string;
+  emoji: string | null;
+  reference: string;
+  key?: string;
+}
+
 export interface FakeConnector {
   connect(credentials: Readonly<Record<string, string>>, options: { name: string | null; includeLinked: boolean }): Promise<FakeConnectResult>;
   hideComment?(request: { account: string; commentId: string; hidden: boolean }): Promise<{ success: true }>;
+  react?(request: FakeReaction): Promise<{ ok: true } | { ok: false; reason: string }>;
   profile?(request: { account: string; person: string; key?: string }): Promise<FakeProfile | null>;
   media?(request: { account: string; source: { id?: string; url?: string; fileName?: string; contentType?: string }; key?: string; maxBytes?: number }): Promise<{ fileName: string; contentType: string; contentBase64: string } | null>;
   post?(request: { account: string; postId: string; key?: string; commentId?: string }): Promise<FakePost | null>;
@@ -108,6 +118,8 @@ export interface FakeChannelSend {
 export interface FakeChannel {
   readonly sent: FakeChannelSend[];
   readonly refused: { to: string; at: string; reason: string }[];
+  readonly reactions: FakeReaction[];
+  reactWith(react: FakeConnector['react'] | null): void;
   failNext(failure: { code: string; message: string }): void;
   connectThrough(connect: FakeConnector['connect'] | null): void;
   raw(account: string, body: unknown): Promise<number>;
@@ -346,6 +358,8 @@ function network(spec: NetworkSpec, sender: () => WebhookSender | null, others: 
   const tokens = new Map<string, FakeProviderAccount | null>();
   const sent: FakeChannelSend[] = [];
   const refused: { to: string; at: string; reason: string }[] = [];
+  const reactions: FakeReaction[] = [];
+  let reactThrough: FakeConnector['react'] | null = null;
   let failure: { code: string; message: string } | null = null;
   let through: FakeConnector['connect'] | null = null;
 
@@ -486,7 +500,19 @@ function network(spec: NetworkSpec, sender: () => WebhookSender | null, others: 
       owner.revoked = reason;
       return { status: await post(owner, spec.revoked(owner, reason), {}), externalId: owner.externalId };
     },
+    reactions,
+    reactWith(react: FakeConnector['react'] | null) {
+      reactThrough = react;
+    },
     connector: {
+      ...(spec.channel === 'tiktok'
+        ? {}
+        : {
+            react(request: FakeReaction) {
+              reactions.push(request);
+              return reactThrough ? reactThrough(request) : Promise.resolve({ ok: true as const });
+            },
+          }),
       connect(credentials: Readonly<Record<string, string>>, options: { name: string | null; includeLinked: boolean }): Promise<FakeConnectResult> {
         if (through) return through(credentials, options);
         if (failure) {

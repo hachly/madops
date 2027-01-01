@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod cards;
+pub mod history;
 pub mod prompt;
 pub mod shapes;
 pub mod turn;

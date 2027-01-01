@@ -503,15 +503,18 @@ impl Twilio {
         else {
             return Ok(Done::Ok(Nothing {}));
         };
-        if kind != ReviewKind::A2pCampaign {
+        if !matches!(kind, ReviewKind::A2pCampaign | ReviewKind::Port) {
             return Ok(Done::Not(NotDone::new(
-                "Only an A2P campaign is withdrawn from the carrier here.",
+                "Only an A2P campaign or a number move is withdrawn from the carrier here.",
             )));
         }
         if row.account != opts.account {
             return Ok(Done::Not(NotDone::new(
                 "The carrier does not know this campaign in the Sub-account.",
             )));
+        }
+        if kind == ReviewKind::Port {
+            return self.cancel_port(row).await;
         }
         let call = self.review_sign_in(&row.account).await?;
         match call.withdraw_campaign(&row).await {

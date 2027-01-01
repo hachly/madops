@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the running release has no suspensions, and site_key is already unique on projects.
 ALTER TABLE sites_projects ADD UNIQUE (sub_account_id, account_id, site_key);
 ALTER TABLE sites_suspensions ADD COLUMN sub_account_id uuid, ADD COLUMN account_id uuid;
 

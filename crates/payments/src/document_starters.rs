@@ -88,7 +88,7 @@ pub fn document_starters() -> Vec<DocumentStarter> {
         starter("service-agreement", "Service agreement", "The work, its price and payment, notice terms, and both sides signing.", |f| {
             let mut out = vec![
                 h(1, "Service agreement"),
-                p(vec![Part::W("This agreement is between {{business.name|our business}} and "), Part::N(bold("{{contact.first_name}} {{contact.last_name}}")), Part::W(".")]),
+                p(vec![Part::W("This agreement is between {{business.name|our business}} and "), Part::N(bold("{{contact.name|the client}}")), Part::W(".")]),
                 h(2, "What we will do"),
                 list(&["Describe the work here.", "Say when each part is delivered."]),
                 h(2, "Price and payment"),
@@ -103,7 +103,7 @@ pub fn document_starters() -> Vec<DocumentStarter> {
         }),
         starter("proposal", "Proposal", "A plan in steps, the investment, a preferred start date, and both sides signing.", |f| {
             let mut out = vec![
-                h(1, "Proposal for {{contact.first_name}}"),
+                h(1, "Proposal for {{contact.first_name|you}}"),
                 p(vec![Part::W("Thank you for the chance to work with you. Here is what we suggest.")]),
                 h(2, "The plan"),
                 json!({
@@ -128,7 +128,7 @@ pub fn document_starters() -> Vec<DocumentStarter> {
                 h(1, "Non-disclosure agreement"),
                 p(vec![
                     Part::W("{{business.name|We}} and "),
-                    Part::N(bold("{{contact.first_name}} {{contact.last_name}}")),
+                    Part::N(bold("{{contact.name|the client}}")),
                     Part::W(" agree to keep private what each shares with the other about their business."),
                 ]),
                 list(&[

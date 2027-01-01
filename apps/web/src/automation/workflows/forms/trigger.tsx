@@ -3,24 +3,28 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Icon, Input, Notice } from '@mados/ui';
-import { addDays, dateOf, instantAt, isLocalDate, isTimeZone } from '@mados/shared/local-time';
+import { addDays, dateOf, instantAt, isLocalDate } from '@mados/shared/local-time';
 import { Copy, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useParams } from '@tanstack/react-router';
+import { zoneCity } from '../../../shared/zone-picker.tsx';
+import { useWorkflowZone } from '../merge-values.tsx';
 import { useApi, useToolQuery } from '../../../api/api-context.tsx';
-import { ToolCallError } from '../../../api/tools.ts';
+import { errorOf } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { TriggerPicker, type TriggerPick } from '../picker-panel.tsx';
 import { clockWords } from '../summaries.ts';
-import { triggerChoiceOf, triggerIcon } from '../steps.ts';
+import { AGENT_TOOL, takesSupabaseRows, triggerChoiceOf, triggerIcon } from '../steps.ts';
 import type { Definition, Trigger, TriggerKind } from '../types.ts';
 import type { Held } from '../use-draft.ts';
 import { filterOf, SegmentsEditor, segmentsOf, triggerRecordKind, useConditionFields } from './conditions.tsx';
+import { SecretOnce } from '../../../account/parts.tsx';
+import { CopyLine } from '../../../marketing/common.tsx';
 import { changeQuestion, filled, useConfirm } from '../confirm.tsx';
-import { Field, Section, str } from './fields.tsx';
+import { Choice, Field, Section, str } from './fields.tsx';
 import { PanelFrame, RefusalNotice, type ProblemWords } from './frame.tsx';
-import { OptionField, optionWords } from './trigger-options.tsx';
+import { OptionField, optionWords, useArrived } from './trigger-options.tsx';
 
 export interface TriggerPanelProps {
   trigger: Trigger;
@@ -31,6 +35,7 @@ export interface TriggerPanelProps {
   onClose: () => void;
   refusal: Held | null;
   problem: string | null;
+  warning: string | null;
   readOnly: boolean;
   definition?: Definition;
   publishedAt?: string | null;
@@ -48,12 +53,9 @@ const NEEDS: Readonly<Record<string, MessageKey>> = {
 function RunsOnce({ trigger, definition, publishedAt }: { trigger: Trigger; definition: Definition | undefined; publishedAt: string | null }) {
   const { t, prefs, format } = useApp();
   const [now] = useState(() => Date.now());
-  const own = str(definition?.settings.timeZone);
-  const place = useToolQuery('settings.get', isTimeZone(own) ? null : { key: 'general.time-zone' });
+  const { zone } = useWorkflowZone(definition);
   const at = str(trigger.options['at']).slice(0, 5);
   if (trigger.options['every'] !== 'once' || !/^\d{2}:\d{2}$/.test(at)) return null;
-  const placeZone = str(place.data?.value);
-  const zone = isTimeZone(own) ? own : isTimeZone(placeZone) ? placeZone : 'UTC';
   const given = str(trigger.options['date']);
   let when: number;
   if (isLocalDate(given)) when = instantAt(given, at, zone);
@@ -67,9 +69,9 @@ function RunsOnce({ trigger, definition, publishedAt }: { trigger: Trigger; defi
       when = instantAt(date, at, zone);
     }
   }
-  const day = new Intl.DateTimeFormat(prefs.dateLocale, { weekday: 'long', day: 'numeric', month: 'long', timeZone: zone }).format(when);
-  const time = clockWords(prefs.dateLocale, prefs.hourCycle, format.list).time(at);
-  const city = (zone.split('/').at(-1) ?? zone).replace(/_/g, ' ');
+  const day = new Intl.DateTimeFormat(format.dateLocale, { weekday: 'long', day: 'numeric', month: 'long', timeZone: zone }).format(when);
+  const time = clockWords(format.dateLocale, prefs.hourCycle, format.list).time(at);
+  const city = zoneCity(zone);
   const key = when <= now ? 'automation.schedule.onceRan' : publishedAt === null ? 'automation.schedule.onceDraft' : 'automation.schedule.onceLive';
   return (
     <p className="text-small text-text-secondary" data-testid="schedule-runs-once">
@@ -78,26 +80,143 @@ function RunsOnce({ trigger, definition, publishedAt }: { trigger: Trigger; defi
   );
 }
 
-function WebhookAddress({ trigger, readOnly }: { trigger: Trigger; readOnly: boolean }) {
+const SENDERS = ['anyone', 'header', 'signed'] as const;
+const FIRST_HEADER = 'x-webhook-secret';
+
+function WebhookSenders({ trigger, readOnly, onChange }: { trigger: Trigger; readOnly: boolean; onChange: (options: Record<string, unknown>, soon: boolean) => void }) {
   const { t } = useApp();
+  const { secretHeader: header, ...rest } = trigger.options;
+  const sender = rest['requireSignature'] === true ? 'signed' : header == null ? 'anyone' : 'header';
+  return (
+    <>
+      <Choice
+        label={t('automation.trigger.option.requireSignature')}
+        value={sender}
+        options={SENDERS}
+        disabled={readOnly}
+        words={(v) => t(`automation.trigger.sender.${v}`)}
+        onChange={(v) => onChange({ ...rest, requireSignature: v === 'signed', ...(v === 'header' ? { secretHeader: FIRST_HEADER } : {}) }, false)}
+      />
+      {sender === 'header' ? (
+        <Field label={t('automation.trigger.option.secretHeader')}>
+          {(id) => <Input id={id} value={str(header)} readOnly={readOnly} className="font-mono text-mono-small" data-testid="trigger-option-secretHeader" onChange={(e) => onChange({ ...trigger.options, secretHeader: e.target.value.trim() }, true)} />}
+        </Field>
+      ) : null}
+    </>
+  );
+}
+
+const SUPABASE_ROW = `{
+  "type": "INSERT",
+  "table": "users",
+  "record": {
+    "id": 42,
+    "email": "ada@example.com",
+    "phone": "+14155550123"
+  }
+}`;
+
+function Labelled({ label, value, testId }: { label: string; value: string; testId: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-caption text-text-muted">{label}</span>
+      <CopyLine value={value} testId={testId} />
+    </div>
+  );
+}
+
+function Arrival({ waiting, arrived }: { waiting: boolean; arrived: boolean }) {
+  const { t } = useApp();
+  return (
+    <>
+      {waiting ? <p className="text-small text-text-secondary" data-testid="webhook-waiting">{t('automation.trigger.webhook.waiting')}</p> : null}
+      {arrived ? <p className="text-small text-text-secondary" data-testid="webhook-arrived">{t('automation.trigger.webhook.arrived')}</p> : null}
+    </>
+  );
+}
+
+function HeaderWebhook({ trigger, readOnly }: { trigger: Trigger; readOnly: boolean }) {
+  const { t } = useApp();
+  const { workflowId, hook, made, url, waiting, arrived, problem, rotate } = useWebhookAddress(trigger, readOnly);
+  const supabase = takesSupabaseRows(trigger);
+  const steps = [
+    ...(supabase ? [{ words: t('automation.trigger.supabase.open') }, { words: t('automation.trigger.supabase.table') }] : []),
+    { words: t(supabase ? 'automation.trigger.supabase.url' : 'automation.trigger.webhook.sendTo'), parts: url ? <Labelled label={t('automation.trigger.webhook.url')} value={url} testId="webhook-url" /> : null },
+    {
+      words: t(supabase ? 'automation.trigger.supabase.header' : 'automation.trigger.webhook.sendHeader'),
+      parts: (
+        <>
+          <Labelled label={t('automation.trigger.option.secretHeader')} value={made?.header ?? str(trigger.options['secretHeader'])} testId="webhook-header" />
+          {made?.secret ? <SecretOnce title={t('automation.trigger.webhook.headerValue')} value={made.secret} testId="webhook-secret" /> : <p className="text-small text-text-secondary">{t('automation.trigger.webhook.valueShown')}</p>}
+        </>
+      ),
+    },
+  ];
+  return (
+    <Section title={t(supabase ? 'automation.trigger.supabase.title' : 'automation.trigger.webhook.title')} testId="webhook-address">
+      {url ? (
+        <ol className="flex list-none flex-col gap-3">
+          {steps.map((step, i) => (
+            <li key={step.words} className="flex min-w-0 flex-col gap-2 text-small text-text">
+              <span>{`${i + 1}. ${step.words}`}</span>
+              {step.parts}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-small text-text-secondary">{t(hook ? 'automation.trigger.webhook.makeFirst' : 'automation.trigger.webhook.notYet')}</p>
+      )}
+      <Arrival waiting={waiting} arrived={arrived} />
+      {!readOnly && workflowId && (hook || made) ? (
+        <Button size="sm" variant={url ? 'secondary' : 'primary'} className="self-start" onClick={() => void rotate()} data-testid="webhook-rotate">
+          <Icon icon={RefreshCw} size="sm" />
+          {t(url ? 'automation.trigger.webhook.rotate' : 'automation.trigger.webhook.make')}
+        </Button>
+      ) : null}
+      {problem ? <Notice tone="danger" title={t('automation.trigger.webhook.failed')} description={problem} /> : null}
+      {supabase ? (
+        <div className="flex flex-col gap-1">
+          <p className="text-small text-text-secondary">{t('automation.trigger.supabase.sample')}</p>
+          <pre dir="ltr" className="overflow-x-auto rounded-md border border-border bg-surface-subtle p-2 font-mono text-mono-small text-text">{SUPABASE_ROW}</pre>
+        </div>
+      ) : null}
+    </Section>
+  );
+}
+
+function useWebhookAddress(trigger: Trigger, readOnly: boolean) {
   const api = useApi();
   const { workflowId } = useParams({ strict: false });
   const workflow = useToolQuery('workflows.get', workflowId ? { id: workflowId } : null).data;
-  const saved = workflow?.inboundWebhooks.find((h) => h.triggerId === trigger.id)?.url ?? null;
-  const [made, setMade] = useState<{ url: string; secret: string | null } | null>(null);
+  const hook = workflow?.inboundWebhooks.find((h) => h.triggerId === trigger.id);
+  const [made, setMade] = useState<{ url: string; secret: string | null; header: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const url = made?.url ?? saved;
+  const url = made?.url ?? hook?.url ?? null;
+  const arrived = useArrived(trigger).length > 0;
+  const waiting = url !== null && !arrived && !readOnly;
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const timer = window.setInterval(() => api.cache.invalidate('workflows.get'), 3000);
+    return () => window.clearInterval(timer);
+  }, [waiting, api]);
   const rotate = async () => {
     if (!workflowId) return;
     setProblem(null);
     try {
       setMade(await api.call('workflows.inbound-webhooks.rotate', { workflowId, triggerId: trigger.id }));
       api.cache.invalidate('workflows.get');
+      api.cache.invalidate('workflows.validate');
     } catch (caught) {
-      setProblem(caught instanceof ToolCallError ? caught.message : String(caught));
+      setProblem(errorOf(caught).message);
     }
   };
+  return { workflowId, hook, made, url, waiting, arrived, problem, rotate };
+}
+
+function WebhookAddress({ trigger, readOnly }: { trigger: Trigger; readOnly: boolean }) {
+  const { t } = useApp();
+  const { workflowId, made, url, waiting, arrived, problem, rotate } = useWebhookAddress(trigger, readOnly);
+  const [copied, setCopied] = useState(false);
   return (
     <Section title={t('automation.trigger.webhook.title')} testId="webhook-address">
       {url ? (
@@ -115,6 +234,7 @@ function WebhookAddress({ trigger, readOnly }: { trigger: Trigger; readOnly: boo
       ) : (
         <p className="text-small text-text-secondary">{t('automation.trigger.webhook.notYet')}</p>
       )}
+      <Arrival waiting={waiting} arrived={arrived} />
       {made?.secret ? <Notice tone="info" title={t('automation.trigger.webhook.secret')} description={made.secret} data-testid="webhook-secret" /> : null}
       <p className="text-caption text-text-muted">{t('automation.trigger.webhook.hint')}</p>
       {!readOnly && workflowId ? (
@@ -206,7 +326,7 @@ function keepsFilter(trigger: Trigger, pick: TriggerPick, spec: TriggerKind | un
   return !testsFact && triggerRecordKind(trigger) === triggerRecordKind({ ...trigger, kind: pick.kind, options: pick.options });
 }
 
-export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onClose, refusal, problem, readOnly, definition, publishedAt = null }: TriggerPanelProps) {
+export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onClose, refusal, problem, warning, readOnly, definition, publishedAt = null }: TriggerPanelProps) {
   const { t, format } = useApp();
   const confirm = useConfirm();
   const [changing, setChanging] = useState(false);
@@ -214,6 +334,7 @@ export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onCl
   const shownName = typed.trim() === (trigger.name ?? '') ? typed : (trigger.name ?? '');
   const spec = kinds.find((k) => k.kind === trigger.kind);
   const choice = triggerChoiceOf(trigger);
+  const header = trigger.options['secretHeader'] != null;
   const name = choice ? t(choice.label) : (spec?.description ?? trigger.kind);
   const words: ProblemWords = (problem, sent) => {
     const key = /^options\.([^.]+)$/.exec(problem.path)?.[1];
@@ -221,7 +342,8 @@ export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onCl
     if (key === undefined || !option) return null;
     const value = (sent['options'] as Record<string, unknown> | undefined)?.[key];
     const empty = value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
-    return { label: optionWords(key, t, trigger.kind), message: empty ? t(NEEDS[option.type] ?? 'automation.trigger.needs.choose') : problem.message };
+    const needs = trigger.kind === 'schedule' && key === 'smartListId' ? 'automation.trigger.needs.who' : NEEDS[option.type];
+    return { label: optionWords(key, t, trigger.kind), message: empty ? t(needs ?? 'automation.trigger.needs.choose') : problem.message };
   };
   if (changing && !readOnly) {
     return (
@@ -245,6 +367,7 @@ export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onCl
       <div className="flex flex-col gap-3" onBlur={onLeave}>
         {refusal ? <RefusalNotice refusal={refusal} finish="automation.trigger.finish" words={words} /> : null}
         {!refusal && problem ? <Notice tone="warning" title={t('automation.panel.problem')} description={problem} /> : null}
+        {!refusal && !problem && warning ? <Notice title={t('automation.editor.warnings')} description={warning} data-testid="trigger-warning" /> : null}
         <Field label={t('automation.trigger.kind')}>
           {(id) => (
             <div className="flex items-center gap-2">
@@ -257,25 +380,30 @@ export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onCl
             </div>
           )}
         </Field>
-        <Field label={t('automation.trigger.name')}>
-          {(id) => (
-            <Input
-              id={id}
-              value={shownName}
-              placeholder={name}
-              maxLength={100}
-              readOnly={readOnly}
-              data-testid="trigger-name"
-              onChange={(e) => {
-                setTyped(e.target.value);
-                const next: Trigger = { ...trigger, name: e.target.value.trim() };
-                if (next.name === '') delete next.name;
-                onChange(next, true);
-              }}
-            />
-          )}
-        </Field>
-        {spec?.options.map((option) => (
+        {trigger.kind === AGENT_TOOL ? null : (
+          <Field label={t('automation.trigger.name')}>
+            {(id) => (
+              <Input
+                id={id}
+                value={shownName}
+                placeholder={name}
+                maxLength={100}
+                readOnly={readOnly}
+                data-testid="trigger-name"
+                onChange={(e) => {
+                  setTyped(e.target.value);
+                  const next: Trigger = { ...trigger, name: e.target.value.trim() };
+                  if (next.name === '') delete next.name;
+                  onChange(next, true);
+                }}
+              />
+            )}
+          </Field>
+        )}
+        {header ? <HeaderWebhook trigger={trigger} readOnly={readOnly} /> : trigger.kind === 'inbound-webhook' ? <WebhookAddress trigger={trigger} readOnly={readOnly} /> : null}
+        {spec?.options.filter((option) => option.name !== 'secretHeader').map((option) => option.name === 'requireSignature' ? (
+          <WebhookSenders key={option.name} trigger={trigger} readOnly={readOnly} onChange={(options, soon) => onChange({ ...trigger, options }, soon)} />
+        ) : (
           <OptionField
             key={option.name}
             option={option}
@@ -287,13 +415,14 @@ export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onCl
               if (v === undefined || v === '') delete options[option.name];
               else options[option.name] = v;
               if (option.name === 'pipelineId' && v !== trigger.options['pipelineId']) delete options['stageId'];
+              if (option.name === 'channelAccountId' && trigger.kind === 'lead-form.submitted' && v !== trigger.options['channelAccountId']) delete options['formId'];
+              if (option.name === 'kind' && v !== trigger.options['kind']) delete options['field'];
               onChange({ ...trigger, options }, soon);
             }}
           />
         ))}
         {trigger.kind === 'schedule' ? <RunsOnce trigger={trigger} definition={definition} publishedAt={publishedAt} /> : null}
-        {trigger.kind === 'inbound-webhook' ? <WebhookAddress trigger={trigger} readOnly={readOnly} /> : null}
-        {spec ? <TriggerFilters trigger={trigger} definition={definition} readOnly={readOnly} onChange={(filter, soon) => onChange({ ...trigger, filter }, soon)} /> : null}
+        {spec && trigger.kind !== AGENT_TOOL ? <TriggerFilters trigger={trigger} definition={definition} readOnly={readOnly} onChange={(filter, soon) => onChange({ ...trigger, filter }, soon)} /> : null}
       </div>
       {!readOnly && trigger.kind ? (
         <Button variant="danger" onClick={onDelete} className="self-start" data-testid="delete-trigger">

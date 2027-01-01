@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { parsePhoneNumberFromString } from 'libphonenumber-js';
-
 const GSM_BASIC = new Set('@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà');
 const GSM_EXTENSION = new Set('^{}\\[~]|€\f');
 
@@ -36,29 +34,4 @@ export function textSegments(body: string, from?: string | null): { segments: nu
     used += u;
   }
   return { segments, encoding };
-}
-
-export const TEXT_ITEM = 'sms.out';
-
-const TEXTED_AS: Readonly<Record<string, string>> = { GG: 'GB', JE: 'GB', IM: 'GB', AX: 'FI' };
-
-export function textCountryOf(phone: string): string | null {
-  const parsed = parsePhoneNumberFromString(phone.trim());
-  const country = parsed?.country ?? parsed?.getPossibleCountries()[0] ?? null;
-  return country === null ? null : (TEXTED_AS[country] ?? country);
-}
-
-export function textItem(to?: string | null, base: 'sms.out' | 'mms.out' = TEXT_ITEM): string {
-  if (to === undefined || to === null) return base;
-  const country = textCountryOf(to);
-  return country === 'US' ? base : `${base}.${(country ?? 'ZZ').toLowerCase()}`;
-}
-
-export function textCharge(body: string, to?: string | null, from?: string | null): { item: string; units: number } {
-  return { item: textItem(to), units: Math.max(1, textSegments(body, from).segments) };
-}
-
-export function withFooter(body: string, footer: string | null): string {
-  if (footer === null || footer === '') return body;
-  return body.trim() === '' ? footer : `${body}\n\n${footer}`;
 }

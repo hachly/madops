@@ -3,11 +3,14 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from '@mados/ui';
+import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { Field } from '../common.tsx';
-import type { LiveAgent } from '../types.ts';
+import { LevelSelect, ModelSelect } from '../model-select.tsx';
+import { modelName, type TextLevel } from '../models.ts';
+import { USUAL_SILENCE, type LiveAgent } from '../types.ts';
+import { voiceEndsAfter } from './catalogue.ts';
 import { useAgentOptions } from './options.ts';
 import { AGENT_READS, SectionCard, useSection } from './section.tsx';
 
@@ -17,23 +20,27 @@ function CallsOff() {
 }
 
 export function CallSettingsCard({ agent }: { agent: LiveAgent }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
+  const catalogue = useToolQuery('live-ai-agents.voices.list', { id: agent.id }).data?.catalogue;
+  const voiceEnds = agent.voice?.on && catalogue ? voiceEndsAfter(catalogue, agent.voice) : Infinity;
+  const longest = Math.min(agent.voice?.maxMinutes ?? Infinity, voiceEnds);
   const s = useSection(
     agent,
-    (a) => ({ maxMinutes: a.voice?.maxMinutes ?? 10, silence: a.voice?.silence ?? null, interruptions: a.voice?.interruptions ?? 'allow', voicemail: a.voice?.voicemail ?? '' }),
-    (d) => ({ maxMinutes: d.maxMinutes, silence: d.silence, interruptions: d.interruptions, voicemail: d.voicemail.trim() ? d.voicemail : null }),
+    'call-settings',
+    (a) => ({ maxMinutes: a.voice?.maxMinutes ?? null, silence: a.voice?.silenceOff ? null : (a.voice?.silence ?? USUAL_SILENCE), interruptions: a.voice?.interruptions ?? 'allow', voicemail: a.voice?.voicemail ?? '', callsAnyTime: a.voice?.callsAnyTime ?? false }),
+    (d) => ({ maxMinutes: d.maxMinutes, silence: d.silence, silenceOff: d.silence === null, interruptions: d.interruptions, voicemail: d.voicemail.trim() ? d.voicemail : null, callsAnyTime: d.callsAnyTime }),
     'live-ai-agents.voice.set',
   );
   const d = s.draft;
   const set = (patch: Partial<typeof d>) => s.setDraft({ ...d, ...patch });
   return (
-    <SectionCard id="call-settings" title={t('ai.builder.callSettings')} summary={agent.voice?.on ? t('ai.builder.callSettingsSummary', { minutes: String(agent.voice.maxMinutes) }) : t('ai.builder.callsOffShort')} {...(agent.voice?.on ? { state: s } : {})}>
+    <SectionCard id="call-settings" title={t('ai.builder.callSettings')} summary={agent.voice?.on ? longest === Infinity ? t('ai.builder.callsNoLimit') : t('ai.builder.callSettingsSummary', { minutes: String(longest) }) : t('ai.builder.callsOffShort')} {...(agent.voice?.on ? { state: s } : {})}>
       {!agent.voice?.on ? (
         <CallsOff />
       ) : (
         <>
-          <Field label={t('ai.agent.voice.maxMinutes')} htmlFor="call-max" error={s.problem('maxMinutes')}>
-            <Input id="call-max" type="number" min={1} className="w-24 font-mono text-mono" value={d.maxMinutes} onChange={(e) => set({ maxMinutes: Math.max(1, Number(e.target.value) || 1) })} />
+          <Field label={t('ai.agent.voice.maxMinutes')} htmlFor="call-max" hint={(d.maxMinutes ?? Infinity) > voiceEnds ? t('ai.builder.voiceEnds', { time: format.length(voiceEnds) }) : undefined} error={s.problem('maxMinutes')}>
+            <Input id="call-max" type="number" min={1} max={120} placeholder={t('ai.builder.callsNoLimit')} className="w-48" value={d.maxMinutes ?? ''} onChange={(e) => set({ maxMinutes: e.target.value === '' ? null : Math.max(1, Number(e.target.value) || 1) })} />
           </Field>
           <Field label={t('ai.agent.voice.interruptions')} htmlFor="call-interruptions">
             <Select value={d.interruptions} onValueChange={(next) => set({ interruptions: next as typeof d.interruptions })}>
@@ -47,7 +54,7 @@ export function CallSettingsCard({ agent }: { agent: LiveAgent }) {
             </Select>
           </Field>
           <label className="flex items-center gap-2 text-body text-text">
-            <Switch checked={d.silence !== null} onCheckedChange={(on) => set({ silence: on ? { seconds: 10, prompt: '' } : null })} />
+            <Switch checked={d.silence !== null} onCheckedChange={(on) => set({ silence: on ? USUAL_SILENCE : null })} />
             {t('ai.agent.voice.silence')}
           </label>
           {d.silence ? (
@@ -63,6 +70,17 @@ export function CallSettingsCard({ agent }: { agent: LiveAgent }) {
           <Field label={t('ai.builder.voicemail')} htmlFor="call-voicemail" hint={t('ai.builder.voicemailHint')} error={s.problem('voicemail')}>
             <Textarea id="call-voicemail" rows={2} value={d.voicemail} onChange={(e) => set({ voicemail: e.target.value })} />
           </Field>
+          <Field label={t('ai.builder.callHours')} htmlFor="call-hours">
+            <Select value={d.callsAnyTime ? 'any' : 'day'} onValueChange={(next) => set({ callsAnyTime: next === 'any' })}>
+              <SelectTrigger id="call-hours">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="day">{t('ai.builder.callHours.day')}</SelectItem>
+                <SelectItem value="any">{t('ai.builder.callHours.any')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
         </>
       )}
     </SectionCard>
@@ -73,6 +91,7 @@ export function NoticesCard({ agent }: { agent: LiveAgent }) {
   const { t } = useApp();
   const s = useSection(
     agent,
+    'notices',
     (a) => ({ aiNotice: a.voice?.aiNotice ?? null, recording: a.voice?.recording ?? false, transcripts: a.voice?.transcripts ?? false, recordingNotice: a.voice?.recordingNotice ?? null }),
     (d) => ({ aiNotice: d.aiNotice, recording: d.recording, transcripts: d.transcripts, recordingNotice: d.recordingNotice !== null && d.recordingNotice.trim() ? d.recordingNotice : null }),
     'live-ai-agents.voice.set',
@@ -121,42 +140,24 @@ export function NoticesCard({ agent }: { agent: LiveAgent }) {
   );
 }
 
-export function modelName(id: string, t: ReturnType<typeof useApp>['t'], names: Readonly<Record<string, string>> = {}): string {
-  const name =
-    names[id] ??
-    id
-    .replace(/(\d)-(?=\d)/g, '$1.')
-    .replace('flash-lite', 'flash_lite')
-    .split('-')
-    .map((w) => (w === 'gpt' ? 'GPT' : w === 'flash_lite' ? 'Flash-Lite' : w ? w[0]?.toUpperCase() + w.slice(1) : w))
-    .join(' ');
-  const hint = /lite/.test(id) ? 'fastest' : /hydrogen/.test(id) ? 'slower' : null;
-  return hint ? t('ai.builder.modelHinted', { name, hint: t(`ai.builder.modelHint.${hint}` as MessageKey) }) : name;
-}
-
 export function AdvancedCard({ agent }: { agent: LiveAgent }) {
   const { t } = useApp();
   const act = useAct();
-  const options = useAgentOptions();
-  const models = options?.models ?? [];
+  const options = useAgentOptions(agent.id);
+  const models = options?.modelChoices ?? (options?.models ?? []).map((id) => ({ id, name: modelName(id), levels: [] }));
+  const levels = models.find((m) => m.id === agent.model)?.levels ?? [];
+  const save = (patch: { model?: string; thinking?: TextLevel | null }) =>
+    void act({ tool: 'live-ai-agents.update', input: { id: agent.id, ...patch }, done: () => t('ai.builder.savedAdvanced'), refresh: AGENT_READS });
   return (
     <SectionCard id="advanced" title={t('ai.builder.advanced')} summary={null}>
       <Field label={t('ai.builder.brain')} htmlFor="advanced-model">
-        <Select value={agent.model} onValueChange={(next) => {
-          if (models.includes(next)) void act({ tool: 'live-ai-agents.update', input: { id: agent.id, model: next }, done: () => t('ai.builder.savedAdvanced'), refresh: AGENT_READS });
-        }}>
-          <SelectTrigger id="advanced-model" data-testid="advanced-model">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {[...new Set([agent.model, ...models])].map((m) => (
-              <SelectItem key={m} value={m}>
-                {modelName(m, t)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <ModelSelect id="advanced-model" value={agent.model} models={models} onChange={(model) => save({ model: model.id, ...(agent.thinking && !model.levels.includes(agent.thinking) ? { thinking: null } : {}) })} />
       </Field>
+      {levels.length > 0 ? (
+        <Field label={t('ai.level.label')} htmlFor="advanced-thinking">
+          <LevelSelect id="advanced-thinking" value={agent.thinking ?? null} levels={levels} onChange={(thinking) => save({ thinking })} />
+        </Field>
+      ) : null}
     </SectionCard>
   );
 }

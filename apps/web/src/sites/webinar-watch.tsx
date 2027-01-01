@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Notice, Skeleton } from '@mados/ui';
+import { Button, Notice, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { type ToolCallError, errorOf } from '../api/tools.ts';
 import { visitorForLink, type VisitorClient } from '../api/visitor.ts';
 import { useApp } from '../app-context.tsx';
 import { VideoPlayer } from '../portal/video-player.tsx';
@@ -46,7 +46,7 @@ export function WebinarWatchScreen() {
 }
 
 function WebinarWatch({ token }: { token: string }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const device = useRef(deviceToken());
   const client = useRef<VisitorClient | null>(null);
   const [watch, setWatch] = useState<Watch | null>(null);
@@ -70,14 +70,14 @@ function WebinarWatch({ token }: { token: string }) {
         setProblem(null);
         setWatch(answer);
       },
-      (caught: unknown) => live && setProblem(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) })),
+      (caught: unknown) => live && setProblem(errorOf(caught)),
     );
     return () => {
       live = false;
     };
   }, [open, tick]);
 
-  const waiting = watch !== null && watch.roomUrl === null && watch.stream === null && !watch.ended;
+  const waiting = watch !== null && watch.roomUrl === null && watch.stream === null && (!watch.ended || watch.replay !== null);
   useEffect(() => {
     if (!waiting) return;
     const timer = window.setTimeout(() => setTick((n) => n + 1), AGAIN_MS);
@@ -100,8 +100,10 @@ function WebinarWatch({ token }: { token: string }) {
   const recording = watch?.recordingNotice === true;
   return (
     <main className="flex min-h-dvh flex-col items-stretch justify-center bg-surface p-4 text-text" data-testid="webinar-watch">
-      {problem ? (
-        <Notice tone="danger" title={problem.code === 'not_found' ? t('sites.webinar.watch.gone') : t('sites.webinar.watch.refused')} description={problem.code === 'not_found' ? t('sites.webinar.watch.goneHint') : problem.message} data-testid="webinar-watch-refused" />
+      {problem?.code === 'forbidden' && client.current ? (
+        <OpenedElsewhere client={client.current} token={token} />
+      ) : problem ? (
+        <Notice tone="danger" title={problem.code === 'not_found' ? t('sites.webinar.watch.gone') : problem.message} description={problem.code === 'not_found' ? t('sites.webinar.watch.goneHint') : undefined} data-testid="webinar-watch-refused" />
       ) : watch === null ? (
         <Skeleton className="aspect-video w-full" />
       ) : room ? (
@@ -126,9 +128,12 @@ function WebinarWatch({ token }: { token: string }) {
           }}
         />
       ) : watch.stream ? (
-        <div ref={box}>
-          <VideoPlayer stream={watch.stream} testId="webinar-recording" />
+        <div ref={box} className="mx-auto flex w-full max-w-5xl flex-col gap-3">
+          <VideoPlayer stream={watch.stream} testId={watch.replay ? 'webinar-replay' : 'webinar-recording'} />
+          {watch.replay ? <p className="text-body text-text-secondary">{t('sites.webinar.watch.replayUntil', { date: format.date(new Date(watch.replay.until)) })}</p> : null}
         </div>
+      ) : watch.replay ? (
+        <Notice tone="info" title={t('sites.webinar.watch.replaySoon')} description={t('sites.webinar.watch.replaySoonHint')} data-testid="webinar-replay-soon" />
       ) : watch.ended ? (
         <Notice tone="info" title={t('sites.webinar.watch.ended')} data-testid="webinar-watch-ended" />
       ) : (
@@ -138,5 +143,32 @@ function WebinarWatch({ token }: { token: string }) {
         </div>
       )}
     </main>
+  );
+}
+
+function OpenedElsewhere({ client, token }: { client: VisitorClient; token: string }) {
+  const { t } = useApp();
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [failed, setFailed] = useState<string | null>(null);
+  const send = async () => {
+    setState('sending');
+    setFailed(null);
+    try {
+      await client.call('sites.webinars.links.send', { token });
+      setState('sent');
+    } catch (caught) {
+      setFailed(errorOf(caught).message);
+      setState('idle');
+    }
+  };
+  if (state === 'sent') return <Notice tone="success" title={t('sites.webinar.watch.linkSent')} description={t('sites.webinar.watch.linkSentHint')} data-testid="webinar-link-sent" />;
+  return (
+    <div className="mx-auto flex w-full max-w-100 flex-col gap-3">
+      <Notice tone="info" title={t('sites.webinar.watch.refused')} description={t('sites.webinar.watch.refusedHint')} data-testid="webinar-watch-refused" />
+      {failed ? <Notice tone="danger" title={failed} /> : null}
+      <Button variant="primary" disabled={state === 'sending'} onClick={() => void send()} data-testid="webinar-link-send">
+        {t('sites.webinar.watch.sendLink')}
+      </Button>
+    </div>
   );
 }

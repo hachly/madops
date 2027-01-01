@@ -7,19 +7,85 @@ use std::sync::LazyLock;
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::ids::new_id;
+use madops_base::record::country::chosen_language;
 use madops_base::record::{Place, invalid, require_staff, slug as slug_from, text};
+use madops_base::shared::FRAME_GROWS;
 use madops_base::shared::form_fields::pattern_problem;
+use madops_base::shared::words::{labelled, language_of, ready_said, words};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::availability::{follows_business, opens_on_closed_days, pool_of};
 use crate::store::{Obj, kinds};
-use crate::time::{Hours, hours_problem};
+use crate::tools::bookings::strings_of;
+
+const CONFIRMATION: &str = "You are booked for {{booking.calendar}} at {{business.name}} on {{booking.start}}.\nWith {{booking.with}}\n{{booking.resource}}\n{{booking.location}}\nChange or cancel: {{booking.manageLink}}";
+
+const STANDARD: [(&str, &str); 5] = [
+    ("You are booked for {{booking.calendar}} on {{booking.start}}.\n{{booking.location}}\nChange or cancel: {{booking.manageLink}}", CONFIRMATION),
+    (
+        "You're booked for {{booking.start}}.\n{{booking.location}}\nTo change or cancel: {{booking.manageLink}}",
+        "You're booked at {{business.name}} for {{booking.start}}.\n{{booking.location}}\nTo change or cancel: {{booking.manageLink}}",
+    ),
+    (
+        "A reminder of your appointment on {{booking.start}}.\n{{booking.location}}\nTo change it: {{booking.manageLink}}",
+        "A reminder of your appointment at {{business.name}} on {{booking.start}}.\n{{booking.location}}\nTo change it: {{booking.manageLink}}",
+    ),
+    ("Your appointment for {{booking.calendar}} on {{booking.start}} is cancelled.", "Your appointment for {{booking.calendar}} at {{business.name}} on {{booking.start}} is cancelled."),
+    (
+        "Your appointment for {{booking.calendar}} has moved to {{booking.start}}. To change it: {{booking.manageLink}}",
+        "Your appointment for {{booking.calendar}} at {{business.name}} has moved to {{booking.start}}. To change it: {{booking.manageLink}}",
+    ),
+];
 
 pub fn default_confirmation() -> Value {
-    json!({
-        "channel": "email",
-        "subject": "Booked: {{booking.calendar}}",
-        "body": "You are booked for {{booking.calendar}} on {{booking.start}}. Change or cancel: {{booking.manageLink}}",
+    json!({ "channel": "email", "subject": "Booked: {{booking.calendar}}", "body": CONFIRMATION })
+}
+
+pub fn with_current_words(cal: &mut Value) {
+    for key in ["confirmations", "reminders", "cancellationMessages", "rescheduleMessages"] {
+        for message in cal.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some((_, now)) = STANDARD.iter().find(|(before, _)| message.get("body").and_then(Value::as_str) == Some(before)) {
+                message["body"] = json!(now);
+            }
+        }
+    }
+}
+
+pub async fn ready_for_customers(db: &Db, place: &Place, cal: &mut Value) -> Result<(), Error> {
+    let Some(chosen) = chosen_language(db, place).await? else { return Ok(()) };
+    for list in ["/confirmations", "/reminders", "/cancellationMessages", "/rescheduleMessages", "/followUp/messages"] {
+        let Some(messages) = cal.pointer_mut(list).and_then(Value::as_array_mut) else { continue };
+        for i in 0..messages.len() {
+            let Some(ours) = messages[i]["body"].as_str().and_then(|saved| ready_said("calendars.", saved, language_of(Some(&chosen)))) else { continue };
+            let mut said = messages[i].clone();
+            said["body"] = json!(ours);
+            if !messages.contains(&said) {
+                messages[i] = said;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn unnamed(words: &str) -> Option<&'static str> {
+    STANDARD.iter().find(|(_, now)| *now == words).map(|(before, _)| *before)
+}
+
+pub fn default_said(field: &str, saved: &str, language: &str) -> Option<String> {
+    let short = field == "body" && unnamed(CONFIRMATION) == Some(saved);
+    if !short && default_confirmation()[field] != saved {
+        return None;
+    }
+    let name = ("name", "{{booking.calendar}}");
+    Some(match field {
+        "subject" => words(language, "server.booking.defaultSubject", &[name]),
+        _ => {
+            let key = if short { "server.booking.defaultBody" } else { "server.booking.defaultBodyAt" };
+            let (business, with, resource) = (("business", "{{business.name}}"), ("with", "{{booking.with}}"), ("resource", "{{booking.resource}}"));
+            let body = words(language, key, &[name, ("when", "{{booking.start}}"), ("place", "{{booking.location}}"), business, with, resource]);
+            format!("{body}\n{}", labelled(language, &words(language, "server.booking.manageAction", &[]), "{{booking.manageLink}}"))
+        }
     })
 }
 
@@ -53,10 +119,6 @@ pub fn defaults(name: &str, time_zone: &str) -> Value {
         "reminders": [],
         "reminderWindow": null,
     })
-}
-
-pub fn num(d: &Value, key: &str) -> i64 {
-    d.get(key).and_then(Value::as_f64).map_or(0, |n| n as i64)
 }
 
 fn preset_options(preset: &str, current: &Map<String, Value>) -> Vec<(&'static str, Value)> {
@@ -105,6 +167,10 @@ pub async fn apply_options(db: &Db, place: &Place, current: &Value, input: &Valu
             next.insert(key.into(), v.clone());
         }
     }
+    let follows = given("followsBusiness").and_then(Value::as_bool).or_else(|| given("timeZone").map(|_| false));
+    if let Some(follows) = follows.filter(|f| *f != follows_business(current)) {
+        next.insert("followsBusiness".into(), json!(follows));
+    }
     if let Some(duration) = given("durationMinutes") {
         if given("slotIntervalMinutes").is_none() && cur.get("slotIntervalMinutes") == cur.get("durationMinutes") {
             next.insert("slotIntervalMinutes".into(), duration.clone());
@@ -118,6 +184,9 @@ pub async fn apply_options(db: &Db, place: &Place, current: &Value, input: &Valu
     if let Some(a) = given("assignment") {
         let ids = a.get("userIds").and_then(Value::as_array).map(|l| unique_strings(l)).unwrap_or_default();
         next.insert("assignment".into(), json!({ "mode": a.get("mode"), "userIds": ids, "bookerPicks": a.get("bookerPicks") }));
+    }
+    if let Some(tell) = given("tellUserIds").and_then(Value::as_array) {
+        next.insert("tellUserIds".into(), Value::Array(unique_strings(tell)));
     }
     for key in ["resources", "hours", "bufferBeforeMinutes", "bufferAfterMinutes", "noticeMinutes", "windowDays", "payment"] {
         if let Some(v) = given(key) {
@@ -150,7 +219,7 @@ pub async fn apply_options(db: &Db, place: &Place, current: &Value, input: &Valu
         };
         next.insert("rental".into(), value);
     }
-    for key in ["locations", "selfServiceUntilHours", "fixedTimeZone", "form", "active", "outsideTitle", "maxPerDay"] {
+    for key in ["locations", "selfServiceUntilHours", "fixedTimeZone", "form", "active", "published", "outsideTitle", "maxPerDay", "opensOnClosedDays"] {
         if let Some(v) = given(key) {
             next.insert(key.into(), v.clone());
         }
@@ -172,19 +241,18 @@ pub async fn apply_options(db: &Db, place: &Place, current: &Value, input: &Valu
         }
     }
     let next = Value::Object(next);
-    check(db, place, &next).await?;
+    check(db, place, current, &next).await?;
     Ok(next)
 }
 
-async fn check(db: &Db, place: &Place, data: &Value) -> Result<(), Error> {
-    if let Some(hours) = data.get("hours").filter(|h| !h.is_null()).and_then(Hours::from_value) {
-        if let Some((path, message)) = hours_problem(&hours, "hours") {
-            return Err(invalid(path, message).into());
-        }
+async fn check(db: &Db, place: &Place, current: &Value, data: &Value) -> Result<(), Error> {
+    let had = pool_of(current).user_ids;
+    for (i, user) in pool_of(data).user_ids.iter().enumerate().filter(|(_, user)| !had.contains(user)) {
+        require_staff(db, place, user, &format!("assignment.userIds.{i}")).await?;
     }
-    let users = data.get("assignment").and_then(|a| a.get("userIds")).and_then(Value::as_array).cloned().unwrap_or_default();
-    for (i, user) in users.iter().enumerate() {
-        require_staff(db, place, user.as_str().unwrap_or(""), &format!("assignment.userIds.{i}")).await?;
+    let (told, tell) = (strings_of(current.get("tellUserIds")), strings_of(data.get("tellUserIds")));
+    for (i, user) in tell.iter().enumerate().filter(|(_, user)| !told.contains(user)) {
+        require_staff(db, place, user, &format!("tellUserIds.{i}")).await?;
     }
     if let Some(resources) = data.get("resources").filter(|r| !r.is_null()) {
         let ids = resources.get("resourceIds").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -266,6 +334,8 @@ pub fn message_out(c: &Value) -> Value {
         "from": or_null(c.get("from")),
         "subject": or_null(c.get("subject")),
         "body": or_null(c.get("body")),
+        "templateId": or_null(c.get("templateId")),
+        "variables": c.get("variables").cloned().unwrap_or_else(|| json!({})),
     })
 }
 
@@ -289,7 +359,12 @@ pub fn calendar_out(obj: &Obj) -> Value {
         .and_then(Value::as_array)
         .map(|l| {
             l.iter()
-                .map(|r| json!({ "minutesBefore": or_null(r.get("minutesBefore")), "channel": or_null(r.get("channel")), "channelAccountId": or_null(r.get("channelAccountId")), "body": or_null(r.get("body")) }))
+                .map(|r| {
+                    let mut out = message_out(r);
+                    out["minutesBefore"] = or_null(r.get("minutesBefore"));
+                    out["confirm"] = json!(r.get("confirm") == Some(&Value::Bool(true)));
+                    out
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -298,6 +373,8 @@ pub fn calendar_out(obj: &Obj) -> Value {
         "name": g("name"),
         "link": page_link(obj.slug.as_deref().unwrap_or("")),
         "timeZone": g("timeZone"),
+        "followsBusiness": follows_business(d),
+        "opensOnClosedDays": opens_on_closed_days(d),
         "preset": g("preset"),
         "durationMinutes": g("durationMinutes"),
         "durations": durations_of(d),
@@ -333,6 +410,8 @@ pub fn calendar_out(obj: &Obj) -> Value {
         "color": g("color"),
         "published": g("published"),
         "notifyEmails": d.get("notifyEmails").cloned().unwrap_or_else(|| json!([])),
+        "tellUserIds": strings_of(d.get("tellUserIds")),
+        "visibleTo": g("visibleTo"),
         "product": g("product"),
         "customSlug": g("customSlug"),
         "deletedAt": obj.deleted_at,
@@ -345,13 +424,9 @@ pub fn durations_of(d: &Value) -> Vec<Value> {
     unique_strings(&all)
 }
 
-pub fn duration_numbers(d: &Value) -> Vec<i64> {
-    durations_of(d).iter().filter_map(Value::as_f64).map(|n| n as i64).collect()
-}
-
 pub fn embed_code(url: &str, name: &str) -> String {
     let title = name.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
-    format!("<iframe src=\"{url}?embed=1\" title=\"{title}\" style=\"width:100%;min-height:640px;border:0\"></iframe>")
+    format!("<iframe src=\"{url}?embed=1\" title=\"{title}\" style=\"width:100%;min-height:640px;border:0\"></iframe><script>{FRAME_GROWS}</script>")
 }
 
 pub fn page_link(slug: &str) -> String {

@@ -10,20 +10,23 @@ use madops_base::context::{CallResult, Ctx, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::{Param, database_now};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::json::{iso_ms, same_value, stringify};
-use madops_base::kit::{event_job_input, secrets, uuidv7};
+use madops_base::kit::{event_job_input, not_a_guess, secrets, uuidv7};
 use madops_base::record::util::{ACCOUNT_PLAN_LIMIT, AccountPlanLimit, account_plan_limit, account_plan_refusal};
 use madops_base::record::{db_of, invalid, not_found};
 use madops_base::seams::declared::Done;
-use madops_base::seams::declared::platform::{OwnProviderKind, OwnProviderService, OwnProviderVerdict, own_provider_service};
+use madops_base::seams::declared::platform::{CarrierNumber, Goes, OwnProviderKind, OwnProviderService, OwnProviderVerdict, own_provider_service};
 use madops_base::seams::engine::{EventAt, ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::secrets::PutSecret;
+use madops_base::shared::phone::display_phone;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::store::{NewObject, PlatformObject, create, find_here, list, save, save_scheduled_provider_health};
 use crate::util::{EXAMPLE_ID, defaults, hash, id, instant, js_trim, platform_of, platform_tool, require_user};
+use madops_base::json::strings;
+use madops_base::json::text_of as text;
 
 pub const OWN_PROVIDER: &str = "own-provider";
 const KEYS_PURPOSE: &str = "platform.own-provider-keys";
@@ -69,6 +72,10 @@ fn own_provider() -> z::Schema {
     ])
 }
 
+fn place() -> z::Schema {
+    z::object([("goes", z::enumeration(&["here", "nowhere", "elsewhere"])), ("to", z::string().nullable())]).nullable()
+}
+
 fn checked_provider() -> z::Schema {
     own_provider().extend([("checkedAt", instant()), ("problem", z::string().nullable())])
 }
@@ -106,10 +113,6 @@ fn account_hash(account: Option<&str>) -> Option<String> {
 
 fn account_named_by(provider: &str, keys: &BTreeMap<String, String>) -> Option<String> {
     if provider == "twilio" { account_hash(Some(js_trim(keys.get("accountSid").map_or("", String::as_str)))) } else { None }
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 fn keys_of(value: Option<&Value>) -> BTreeMap<String, String> {
@@ -173,6 +176,40 @@ async fn verify_outside(ctx: &Ctx, kind: &str, provider: &str, keys: &BTreeMap<S
     verdict_of(got)
 }
 
+fn goes_words(what: &str, number: &str, goes: &Goes) -> Option<String> {
+    let number = display_phone(number, None);
+    match goes {
+        Goes::Here => None,
+        Goes::Nowhere => Some(format!("{what} to {number} go nowhere: the carrier has no address for them.")),
+        Goes::To(place) => Some(format!("{what} to {number} go to {place}, not here.")),
+    }
+}
+
+fn away_words(n: &CarrierNumber) -> Vec<String> {
+    match (&n.calls, &n.texts) {
+        (Some(calls), Some(texts)) if calls == texts => goes_words("Calls and texts", &n.number, calls).into_iter().collect(),
+        (calls, texts) => [("Calls", calls), ("Texts", texts)].into_iter().filter_map(|(what, goes)| goes_words(what, &n.number, goes.as_ref()?)).collect(),
+    }
+}
+
+async fn away(ctx: &Ctx, p: &PlatformObject, held: &[CarrierNumber]) -> Result<Option<String>, Error> {
+    let said: Vec<(&str, Vec<String>)> = held.iter().map(|n| (n.number.as_str(), away_words(n))).filter(|(_, words)| !words.is_empty()).collect();
+    if said.is_empty() {
+        return Ok(None);
+    }
+    let used = used_here(ctx, p).await?;
+    let said: Vec<Vec<String>> = said.into_iter().filter(|(number, _)| used.iter().any(|u| u == number)).map(|(_, words)| words).collect();
+    if said.is_empty() {
+        return Ok(None);
+    }
+    let more = said.len().saturating_sub(3);
+    let mut words = said.into_iter().take(3).flatten().collect::<Vec<_>>().join(" ");
+    if more > 0 {
+        words.push_str(&format!(" The same goes for {more} more."));
+    }
+    Ok(Some(words))
+}
+
 fn reason_of(verdict: &OwnProviderVerdict) -> &str {
     match verdict {
         Done::Not(refused) => &refused.reason,
@@ -185,10 +222,6 @@ fn events_account(verdict: &OwnProviderVerdict) -> Option<&str> {
         Done::Ok(checked) => checked.events.as_ref().map(|e| e.account.as_str()),
         Done::Not(_) => None,
     }
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 async fn connected(ctx: &Ctx, kind: &str, provider: &str) -> Result<Option<PlatformObject>, Error> {
@@ -356,7 +389,7 @@ async fn connect_kept(input: &Value, ctx: &Ctx, trunk: &mut Option<PutBack>) -> 
     let all: String = needed(&provider).iter().map(|key| keys.get(*key).cloned().unwrap_or_default()).collect();
     let now = iso_ms(ctx.now());
     let checked_at = iso_ms(database_now(db).await?);
-    let accepted = json!({ "by": require_user(&ctx.tenant)?, "at": now, "wordingVersion": input.get("accepted").and_then(|a| a.get("wordingVersion")).cloned().unwrap_or(Value::Null) });
+    let accepted = json!({ "by": require_user(&ctx.tenant)?, "at": now, "wordingVersion": input.get("accepted").and_then(|a| a.get("wordingVersion")).cloned().unwrap_or(json!("")) });
     if let Some(before) = before {
         let mut data = before.data_map();
         data.insert("lastFour".into(), json!(last_four(&all)));
@@ -376,7 +409,7 @@ async fn connect_kept(input: &Value, ctx: &Ctx, trunk: &mut Option<PutBack>) -> 
         data.insert("numbers".into(), json!(shown_numbers));
         data.insert("channelAccountIds".into(), json!(channel_account_ids));
         data.insert("status".into(), json!("healthy"));
-        data.insert("problem".into(), Value::Null);
+        data.insert("problem".into(), json!(away(ctx, &before, &checked.held).await?));
         data.insert("accepted".into(), accepted);
         data.insert("checkedAt".into(), json!(checked_at));
         data.insert("accountHash".into(), json!(account));
@@ -404,17 +437,115 @@ async fn connect_kept(input: &Value, ctx: &Ctx, trunk: &mut Option<PutBack>) -> 
     Ok(Value::Object(provider_out(&create(ctx, NewObject::new(OWN_PROVIDER, Value::Object(data)).with_id(id)).await?)))
 }
 
+async fn keys_held(ctx: &Ctx, p: &PlatformObject) -> Result<BTreeMap<String, String>, Error> {
+    match secrets::get(db_of(ctx)?, p.text("secretId").unwrap_or(""), KEYS_PURPOSE).await? {
+        Some(sealed) => Ok(keys_of(Some(&serde_json::from_str::<Value>(&sealed).map_err(|e| Error::other(e.to_string()))?))),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+async fn chosen_from(ctx: &Ctx, id: &str, lock: bool) -> Result<PlatformObject, Error> {
+    let p = find_here(ctx, OWN_PROVIDER, id, lock, false).await?.filter(|p| p.text("status") != Some("disconnected") && p.text("secretId").is_some());
+    let Some(p) = p else { return Err(not_found().into()) };
+    if p.text("provider") != Some("twilio") {
+        return Err(invalid("id", format!("Numbers are chosen in a Twilio account; {}'s are all used here.", title_of(p.text("provider").unwrap_or("")))).into());
+    }
+    Ok(p)
+}
+
+fn says(p: &PlatformObject, verdict: &OwnProviderVerdict) -> Error {
+    invalid("id", format!("{} says: {}", title_of(p.text("provider").unwrap_or("")), reason_of(verdict))).into()
+}
+
+async fn used_here(ctx: &Ctx, p: &PlatformObject) -> Result<Vec<String>, Error> {
+    let ids = strings(p.get("channelAccountIds"));
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = ctx.tools().call("channel-accounts.list", json!({ "channel": "sms" })).await?.into_result()?;
+    let ours = |c: &&Value| c["id"].as_str().is_some_and(|id| ids.iter().any(|i| i == id));
+    Ok(listed["channelAccounts"].as_array().into_iter().flatten().filter(ours).filter_map(|c| c["address"].as_str().map(str::to_owned)).collect())
+}
+
+async fn numbers_handler(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let p = chosen_from(&ctx, text(&input, "id"), false).await?;
+    let used = used_here(&ctx, &p).await?;
+    let verdict = verify_outside(&ctx, "phone", "twilio", &keys_held(&ctx, &p).await?).await?;
+    let Done::Ok(checked) = &verdict else { return Err(says(&p, &verdict)) };
+    let place = |goes: &Option<Goes>| match goes {
+        None => Value::Null,
+        Some(Goes::Here) => json!({ "goes": "here", "to": null }),
+        Some(Goes::Nowhere) => json!({ "goes": "nowhere", "to": null }),
+        Some(Goes::To(to)) => json!({ "goes": "elsewhere", "to": to }),
+    };
+    let numbers: Vec<Value> =
+        checked.held.iter().map(|n| json!({ "number": n.number, "used": used.contains(&n.number), "calls": place(&n.calls), "texts": place(&n.texts), "moves": n.moves })).collect();
+    Ok(json!({ "numbers": numbers }))
+}
+
+async fn choose_handler(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let first = chosen_from(&ctx, text(&input, "id"), false).await?;
+    let chosen = strings(input.get("numbers"));
+    let (keys, used) = (keys_held(&ctx, &first).await?, used_here(&ctx, &first).await?);
+    let (svc, sub, chosen_too) = (service(&ctx)?, ctx.tenant.sub_account_id.clone(), chosen.clone());
+    let verdict = outside(&ctx, move || async move {
+        let mut verdict = svc.verify(OwnProviderKind::Phone, "twilio", &keys, sub.as_deref()).await?;
+        if let Done::Ok(checked) = &mut verdict
+            && chosen_too.iter().all(|number| checked.held.iter().any(|n| n.number == *number))
+        {
+            let to_point: Vec<String> = checked.held.iter().filter(|n| chosen_too.contains(&n.number) && !(used.contains(&n.number) && away_words(n).is_empty())).map(|n| n.number.clone()).collect();
+            if !to_point.is_empty() {
+                if let Err(error) = svc.point_here("twilio", &keys, &to_point).await {
+                    madops_base::front::log::report_error("platform.own-provider-numbers", &error.to_string());
+                    return Ok(verdict_json(&Done::refused("not every number could be set. Choose them again to finish.")));
+                }
+            }
+            checked.numbers = to_point;
+        }
+        Ok(verdict_json(&verdict))
+    })
+    .await?;
+    let verdict = verdict_of(verdict)?;
+    let Done::Ok(checked) = &verdict else { return Err(says(&first, &verdict)) };
+    if let Some(number) = chosen.iter().find(|number| !checked.held.iter().any(|n| n.number == **number)) {
+        return Err(invalid("numbers", format!("{} is not in this Twilio account.", display_phone(number, None))).into());
+    }
+    let p = chosen_from(&ctx, &first.id, true).await?;
+    if p.text("secretId") != first.text("secretId") {
+        return Err(invalid("id", "Its keys were changed meanwhile; choose the numbers again.").into());
+    }
+    if checked.numbers.is_empty() {
+        return Ok(kept(&ctx, Value::Object(provider_out(&p))));
+    }
+    let mut add = Map::new();
+    add.insert("ownProviderId".into(), json!(p.id));
+    add.insert("provider".into(), json!("twilio"));
+    add.insert("numbers".into(), json!(checked.numbers));
+    if let Some(events) = &checked.events {
+        add.insert("events".into(), serde_json::to_value(events).unwrap_or(Value::Null));
+    }
+    let added = ctx.tools().call(NUMBERS_ADD, Value::Object(add)).await?.into_result()?;
+    let mut data = p.data_map();
+    let mut with = |key: &str, more: Vec<String>| {
+        let mut all = strings(p.get(key));
+        all.extend(more.into_iter().filter(|m| !strings(p.get(key)).contains(m)));
+        data.insert(key.into(), json!(all));
+    };
+    with("numbers", checked.numbers.clone());
+    with("channelAccountIds", added["numbers"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str().map(str::to_owned)).collect());
+    let still: Vec<CarrierNumber> = checked.held.iter().filter(|n| !checked.numbers.contains(&n.number)).cloned().collect();
+    data.insert("status".into(), json!("healthy"));
+    data.insert("problem".into(), json!(away(&ctx, &p, &still).await?));
+    Ok(Value::Object(provider_out(&save(&ctx, &p, Value::Object(data)).await?)))
+}
+
 async fn check_health(ctx: &Ctx, id: &str) -> Result<Value, Error> {
     let Some(first) = find_here(ctx, OWN_PROVIDER, id, false, false).await? else { return Err(not_found().into()) };
     let first_secret = first.text("secretId").map(str::to_owned);
     if first.text("status") == Some("disconnected") || first_secret.is_none() {
         return Ok(kept(ctx, checked_out(&first, field(&first, "checkedAt"), field(&first, "problem"))));
     }
-    let sealed = secrets::get(db_of(ctx)?, first_secret.as_deref().unwrap_or(""), KEYS_PURPOSE).await?;
-    let keys = match sealed {
-        Some(sealed) => keys_of(Some(&serde_json::from_str::<Value>(&sealed).map_err(|e| Error::other(e.to_string()))?)),
-        None => BTreeMap::new(),
-    };
+    let keys = keys_held(ctx, &first).await?;
     let verdict = verify_outside(ctx, first.text("kind").unwrap_or(""), first.text("provider").unwrap_or(""), &keys).await?;
     let Some(p) = find_here(ctx, OWN_PROVIDER, id, true, false).await? else { return Err(not_found().into()) };
     if p.text("status") == Some("disconnected") || p.text("secretId").map(str::to_owned) != first_secret {
@@ -424,17 +555,21 @@ async fn check_health(ctx: &Ctx, id: &str) -> Result<Value, Error> {
     let Some(now) = observation.first().and_then(|r| r.ms("checked_at")).map(iso_ms) else { return Err(not_found().into()) };
     let healthy = matches!(verdict, Done::Ok(_));
     let status = if healthy { "healthy" } else { "failing" };
-    let problem = if healthy { None } else { Some(format!("{} says: {}", title_of(p.text("provider").unwrap_or("")), reason_of(&verdict))) };
+    let problem = match &verdict {
+        Done::Ok(checked) => away(ctx, &p, &checked.held).await?,
+        Done::Not(_) => Some(format!("{} says: {}", title_of(p.text("provider").unwrap_or("")), reason_of(&verdict))),
+    };
     let problem_value = problem.as_ref().map_or(Value::Null, |p| json!(p));
     if p.text("status") == Some(status) && field(&p, "problem") == problem_value {
         return Ok(kept(ctx, checked_out(&p, json!(now), problem_value)));
     }
     let tools = ctx.tools();
-    for channel_account_id in strings(p.get("channelAccountIds")) {
+    let told = if healthy && p.text("status") == Some(status) { Vec::new() } else { strings(p.get("channelAccountIds")) };
+    for channel_account_id in told {
         let mut report = Map::new();
         report.insert("channelAccountId".into(), json!(channel_account_id));
         report.insert("status".into(), json!(status));
-        if let Some(problem) = &problem {
+        if let Some(problem) = problem.as_ref().filter(|_| !healthy) {
             report.insert("reason".into(), json!(problem));
         }
         if let CallResult::Err(error) = tools.call("channel-accounts.health.report", Value::Object(report)).await? {
@@ -459,6 +594,17 @@ async fn check_handler(input: Value, ctx: Ctx) -> Result<Value, Error> {
     check_health(&ctx, text(&input, "id")).await
 }
 
+async fn next_check(ctx: &Ctx, id: &str, in_ms: i64, tool: &str) -> Result<(), Error> {
+    let mut event = ScheduledEventInput::new(format!("own-provider-health:{id}"), "own-providers.health-due", EventAt::Ms(ctx.now() + in_ms));
+    event.record_kind = Some(OWN_PROVIDER.into());
+    event.record_id = Some(id.to_owned());
+    event.data = Some(Map::new());
+    event.now = Some(ctx.now());
+    event.tool = Some(tool.into());
+    schedule_event(db_of(ctx)?, &event).await?;
+    Ok(())
+}
+
 async fn recheck(input: Value, ctx: Ctx, tool: &'static str) -> Result<Value, Error> {
     let id = input.get("recordId").and_then(Value::as_str).map(str::to_owned);
     let db = db_of(&ctx)?;
@@ -471,16 +617,9 @@ async fn recheck(input: Value, ctx: Ctx, tool: &'static str) -> Result<Value, Er
     let Some(_) = p.filter(|p| p.sub_account_id == ctx.tenant.sub_account_id && p.text("status") != Some("disconnected") && p.text("secretId").is_some_and(|s| !s.is_empty())) else {
         return Ok(kept(&ctx, json!({ "checked": false })));
     };
-    if input.get("data").and_then(|d| d.get("failure")) != Some(&Value::Bool(true)) {
-        let mut event = ScheduledEventInput::new(format!("own-provider-health:{id}"), "own-providers.health-due", EventAt::Ms(ctx.now() + 24 * 60 * 60_000));
-        event.record_kind = Some(OWN_PROVIDER.into());
-        event.record_id = Some(id.clone());
-        event.data = Some(Map::new());
-        event.now = Some(ctx.now());
-        event.tool = Some(tool.into());
-        schedule_event(db, &event).await?;
-    }
+    next_check(&ctx, &id, 15 * 60_000, tool).await?;
     check_health(&ctx, &id).await?;
+    next_check(&ctx, &id, 24 * 60 * 60_000, tool).await?;
     Ok(json!({ "checked": true }))
 }
 
@@ -504,12 +643,10 @@ async fn failure_handler(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     });
     let Some(p) = p else { return Ok(kept(&ctx, json!({ "queued": false }))) };
-    let mut data = Map::new();
-    data.insert("failure".into(), json!(true));
     let mut event = ScheduledEventInput::new(format!("own-provider-failure:{}", p.id), "own-providers.health-due", EventAt::Ms(ctx.now()));
     event.record_kind = Some(OWN_PROVIDER.into());
     event.record_id = Some(p.id.clone());
-    event.data = Some(data);
+    event.data = Some(Map::new());
     event.now = Some(ctx.now());
     event.tool = Some("own-providers.recheck".into());
     schedule_event(db_of(&ctx)?, &event).await?;
@@ -608,7 +745,7 @@ fn recheck_tool(scope: ToolScope) -> Tool {
         action_class: ActionClass::Compensatable,
         undo: UndoRule::none("The provider's current health is observed again at the next check."),
         permission: Permission { module: "settings", action: RoleAction::View },
-        platform_calls: if account { vec![] } else { vec!["channel-accounts.health.report"] },
+        platform_calls: if account { vec![] } else { vec!["channel-accounts.health.report", "channel-accounts.list"] },
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "own-providers.health-due", "recordKind": OWN_PROVIDER, "recordId": EXAMPLE_ID, "data": {}, "activityId": null, "occurredAt": "2026-11-24T00:00:00.000Z" })],
         handler: if account { handler(recheck_account) } else { handler(recheck_sub) },
         ..defaults()
@@ -621,12 +758,12 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "own-providers.connect",
             title: "Connect the Account's own provider",
-            description: "Connects your own email or phone provider by its keys, once you accept the wording that you are responsible for it. The provider checks the keys first; they are kept sealed and only their last four characters are ever shown again. An own carrier's numbers become Channel accounts here. A SIP carrier (provider sip) takes keys carrier, one of those we take calls from (zadarma, didww, flynumber, twilio-sip; we add others on request), numbers (E.164, by commas), and for didww, which signs its calls, username and password (12 characters at least) set at the carrier too; calls are taken only from that carrier's own addresses. The answer's host is where the carrier sends each number's calls, as sip:<number>@<host>, and an AI agent put on a number answers them (calls come in only). Your own carrier (Twilio, Telnyx or a SIP carrier) is an Agency Plan feature, and a SIP carrier also for an Account the install lists: on a Plan without it (Free, Studio) a new one is refused, naming the Plan that has it, and texts and calls go through ours, paid from the Wallet; one already connected here keeps working and takes new keys for the same carrier account (its Twilio account SID, its Telnyx organization). Connecting a provider already connected here with the same keys changes nothing; with other keys it updates its credentials. Keys are a Sensitive action for an internal agent.",
+            description: "Connects your own email or phone provider by its keys. The provider checks the keys first; they are kept sealed and only their last four characters are ever shown again. A Telnyx account's and a SIP carrier's numbers become Channel accounts here. A Twilio account is only read: choose its numbers next, with own-providers.numbers.list and own-providers.numbers.choose. A SIP carrier (provider sip) takes keys carrier, one of those we take calls from (zadarma, didww, flynumber, twilio-sip; we add others on request), numbers (E.164, by commas), and for didww, which signs its calls, username and password (12 characters at least) set at the carrier too; calls are taken only from that carrier's own addresses. The answer's host is where the carrier sends each number's calls, as sip:<number>@<host>, and an AI agent put on a number answers them (calls come in only). Your own carrier (Twilio, Telnyx or a SIP carrier) is an Agency Plan feature, and a SIP carrier also for an Account the install lists: on a Plan without it (Free, Studio) a new one is refused, naming the Plan that has it, and texts and calls go through ours, paid from the Wallet; one already connected here keeps working and takes new keys for the same carrier account (its Twilio account SID, its Telnyx organization). Connecting a provider already connected here with the same keys changes nothing; with other keys it updates its credentials. Keys are a Sensitive action for an internal agent.",
             input: z::object([
                 ("kind", z::enumeration(&["email", "phone"])),
                 ("provider", z::enumeration(&PROVIDER_NAMES)),
-                ("keys", z::record(z::string(), z::string())),
-                ("accepted", z::object([("wordingVersion", z::string().min(1))])),
+                ("keys", not_a_guess(z::record(z::string(), z::string()))),
+                ("accepted", z::object([("wordingVersion", z::string().min(1))]).optional().describe("No longer needed.")),
                 ("domainIds", z::array(id()).optional()),
             ]),
             output: own_provider(),
@@ -634,22 +771,54 @@ pub fn tools() -> Vec<Tool> {
             action_class: ActionClass::Reversible,
             sensitive: keys_sensitive(),
             permission: Permission { module: "settings", action: RoleAction::ManageSettings },
-            includes: vec![NUMBERS_ADD, "channel-accounts.connect", ACCOUNT_PLAN_LIMIT],
-            examples: vec![json!({ "kind": "email", "provider": "mailgun", "keys": { "apiKey": "key-0123456789abcdef" }, "accepted": { "wordingVersion": "2026-11" } })],
+            includes: vec![NUMBERS_ADD, "channel-accounts.connect", "channel-accounts.list", ACCOUNT_PLAN_LIMIT],
+            examples: vec![json!({ "kind": "email", "provider": "mailgun", "keys": { "apiKey": "key-0123456789abcdef" } })],
             handler: handler(connect_handler),
+            ..defaults()
+        }),
+        platform_tool(Tool {
+            name: "own-providers.numbers.list",
+            title: "List what an own Twilio account holds",
+            description: "Every number of your own connected Twilio account: whether it is used here, and where its calls and its texts go now (here, nowhere, or elsewhere with the address or tool), null for what the number can't do. moves names other numbers whose texts would also go elsewhere if you used this one here, because they share a Messaging Service at Twilio. It changes nothing.",
+            input: z::object([("id", id())]),
+            output: z::object([(
+                "numbers",
+                z::array(z::object([("number", z::string()), ("used", z::boolean()), ("calls", place()), ("texts", place()), ("moves", z::array(z::string()))])),
+            )]),
+            tables: vec![],
+            action_class: ActionClass::Read,
+            permission: Permission { module: "settings", action: RoleAction::View },
+            includes: vec!["channel-accounts.list"],
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(numbers_handler),
+            ..defaults()
+        }),
+        platform_tool(Tool {
+            name: "own-providers.numbers.choose",
+            title: "Use an own Twilio account's numbers here",
+            description: "Has the calls and texts of these numbers of your own connected Twilio account come here, and makes each a number here. Only the numbers you name change, and those own-providers.numbers.list names under moves. A number another tool answers stops reaching that tool, so read the list first. Numbers already used here stay used.",
+            input: z::object([("id", id()), ("numbers", z::array(z::string().regex(r"^\+[1-9][0-9]{6,14}$", None)).min(1).max(1000))]),
+            output: own_provider(),
+            tables: vec!["platform_objects"],
+            action_class: ActionClass::Compensatable,
+            undo: UndoRule::none("Twilio sends the numbers here now: change a number's addresses at Twilio to send it elsewhere again."),
+            permission: Permission { module: "settings", action: RoleAction::ManageSettings },
+            includes: vec![NUMBERS_ADD, "channel-accounts.list"],
+            examples: vec![json!({ "id": EXAMPLE_ID, "numbers": ["+12025550190"] })],
+            handler: handler(choose_handler),
             ..defaults()
         }),
         platform_tool(Tool {
             name: "own-providers.check",
             title: "Check an own provider's health",
-            description: "Asks your own provider again whether its keys work, and answers whether it is healthy, when it was checked and what is wrong when it is not. What the provider answers stands: a failing provider's numbers stop sending with its reason until it is healthy again.",
+            description: "Asks your own provider again whether its keys work, and answers whether it is healthy, when it was checked and what is wrong when it is not. What the provider answers stands: a failing provider's numbers stop sending with its reason until it is healthy again. It changes nothing at the provider: a number whose calls or texts go elsewhere is named, and left there.",
             input: z::object([("id", id())]),
             output: checked_provider(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Compensatable,
             undo: UndoRule::none("A provider's health is what it answered; the next check changes it."),
             permission: Permission { module: "settings", action: RoleAction::View },
-            includes: vec!["channel-accounts.health.report"],
+            includes: vec!["channel-accounts.health.report", "channel-accounts.list"],
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(check_handler),
             ..defaults()
@@ -665,6 +834,7 @@ pub fn tools() -> Vec<Tool> {
             output: z::object([("queued", z::boolean())]),
             principals: vec![PrincipalKind::System],
             on_events: vec!["provider.credentials-refused"],
+            when_paused: Some(WhenPaused::Hold),
             permission: Permission { module: "settings", action: RoleAction::View },
             action_class: ActionClass::Compensatable,
             undo: UndoRule::none("The next health check observes the provider again."),
@@ -712,7 +882,7 @@ pub fn tools() -> Vec<Tool> {
 pub fn wire_service(platform: &madops_base::Platform) {
     #[cfg(feature = "harness")]
     if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
-        madops_base::seams::declared::platform::put_own_provider_service(&platform.seams, Arc::new(madops_base::seams::declared::platform::bridged::BridgedOwnProviders::new(bridge)));
+        madops_base::seams::declared::platform::put_own_provider_service(&platform.seams, Arc::new(madops_base::seams::declared::platform::bridged::BridgedOwnProviders::new(bridge, &platform.seams)));
     }
     #[cfg(not(feature = "harness"))]
     let _ = platform;

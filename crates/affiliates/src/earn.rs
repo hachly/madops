@@ -102,7 +102,7 @@ pub struct Referral {
     pub at: i64,
 }
 
-pub async fn latest_referral(db: &Db, place: &Place, contact_id: &str, at: i64) -> Result<Option<Referral>, Error> {
+pub async fn latest_referral(db: &Db, place: &Place, contact_id: &str, at: i64, program_id: Option<&str>) -> Result<Option<Referral>, Error> {
     let values = standard_values(db, place, "contact", &[contact_id.to_owned()], &["email".to_owned()], false).await?;
     let email = values.get(contact_id).and_then(|v| v.get("email")).and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_owned);
     let made = one(db, "SELECT created_at FROM records WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &with_place(place, vec![text(contact_id)])).await?;
@@ -111,6 +111,7 @@ pub async fn latest_referral(db: &Db, place: &Place, contact_id: &str, at: i64) 
         "SELECT affiliate_id, at FROM affiliate_referrals
       WHERE sub_account_id = $1 AND account_id = $2 AND at <= $4 AND expires_at > $4 AND NOT self_referral
         AND (contact_id = $3 OR (contact_id IS NULL AND $5::text IS NOT NULL AND email_hash = $5 AND $6::timestamptz >= at - make_interval(secs => $7)))
+        AND ($8::uuid IS NULL OR affiliate_id IN (SELECT id FROM affiliates WHERE sub_account_id = $1 AND account_id = $2 AND program_id = $8))
       ORDER BY (source = 'link' AND email_hash IS NOT NULL), CASE WHEN source = 'link' AND email_hash IS NOT NULL THEN at END, at DESC, id DESC LIMIT 1",
         &with_place(
             place,
@@ -120,6 +121,7 @@ pub async fn latest_referral(db: &Db, place: &Place, contact_id: &str, at: i64) 
                 opt_text(email.as_deref().map(email_hash)),
                 opt_text(made.and_then(|m| m.str("created_at"))),
                 Param::from(SIGN_UP_SLACK_MS / 1000),
+                opt_text(program_id.map(str::to_owned)),
             ],
         ),
     )
@@ -127,19 +129,24 @@ pub async fn latest_referral(db: &Db, place: &Place, contact_id: &str, at: i64) 
     Ok(row.map(|r| Referral { affiliate_id: r.string("affiliate_id"), at: r.ms("at").unwrap_or(0) }))
 }
 
-const CREDITABLE: &str = "a.id = $3 AND a.status = 'active' AND p.deleted_at IS NULL";
+const EARNS: &str = "p.deleted_at IS NULL AND a.status <> 'removed' AND coalesce((SELECT $4::timestamptz < x.erased_at FROM contact_erasures x
+  WHERE x.sub_account_id = a.sub_account_id AND x.account_id = a.account_id AND x.contact_id = a.contact_id), a.status = 'active')";
+
+async fn earning(db: &Db, place: &Place, id: &str, at: i64, trash: bool) -> Result<Option<AffiliateWithProgram>, Error> {
+    Ok(with_program(db, place, &format!("a.id = $3 AND {EARNS}"), vec![text(id), text(&iso_ms(at))], trash).await?.into_iter().next())
+}
 
 async fn credited_affiliate(db: &Db, place: &Place, sale: &Sale) -> Result<Option<AffiliateWithProgram>, Error> {
     let mut candidates: Vec<(AffiliateWithProgram, i64)> = Vec::new();
     if let Some(code) = sale.coupon_code.as_deref().filter(|c| !trim(c).is_empty()) {
-        let by_coupon = with_program(db, place, "lower(a.coupon) = lower($3) AND a.status = 'active' AND p.deleted_at IS NULL", vec![text(trim(code))], false).await?.into_iter().next();
+        let by_coupon = with_program(db, place, &format!("lower(a.coupon) = lower($3) AND {EARNS}"), vec![text(trim(code)), text(&iso_ms(sale.at))], false).await?.into_iter().next();
         if let Some(a) = by_coupon {
             candidates.push((a, sale.at));
         }
     }
     if let Some(contact_id) = &sale.customer_contact_id {
-        if let Some(referral) = latest_referral(db, place, contact_id, sale.at).await? {
-            if let Some(a) = with_program(db, place, CREDITABLE, vec![text(&referral.affiliate_id)], false).await?.into_iter().next() {
+        if let Some(referral) = latest_referral(db, place, contact_id, sale.at, None).await? {
+            if let Some(a) = earning(db, place, &referral.affiliate_id, sale.at, false).await? {
                 candidates.push((a, referral.at));
             }
         }
@@ -160,7 +167,7 @@ async fn credited_affiliate(db: &Db, place: &Place, sale: &Sale) -> Result<Optio
     )
     .await?;
     let Some(earlier) = earlier else { return Ok(None) };
-    Ok(with_program(db, place, CREDITABLE, vec![text(&earlier.string("affiliate_id"))], false).await?.into_iter().next())
+    earning(db, place, &earlier.string("affiliate_id"), sale.at, false).await
 }
 
 async fn program_pays(db: &Db, place: &Place, affiliate: &AffiliateWithProgram, sale: &Sale) -> Result<bool, Error> {
@@ -223,7 +230,7 @@ async fn rate_of(db: &Db, place: &Place, affiliate: &AffiliateWithProgram) -> Re
     }
     let sales = one(
         db,
-        "SELECT count(*)::int AS n FROM affiliate_commissions WHERE sub_account_id = $1 AND account_id = $2 AND affiliate_id = $3 AND level = 1 AND status <> 'reversed'",
+        "SELECT count(*)::int AS n FROM affiliate_commissions WHERE sub_account_id = $1 AND account_id = $2 AND affiliate_id = $3 AND level = 1 AND status <> 'reversed' AND sale_key NOT LIKE '%:back:%'",
         &with_place(place, vec![text(&affiliate.affiliate.id)]),
     )
     .await?;
@@ -334,10 +341,7 @@ pub async fn earn(ctx: &Ctx, place: &Place, sale: &Sale, named: &str) -> Result<
     if !before.is_empty() {
         return Ok(before);
     }
-    let Some(affiliate) = with_program(db, place, "a.id = $3", vec![text(&credited.affiliate.id)], false).await?.into_iter().next() else { return Ok(Vec::new()) };
-    if affiliate.affiliate.status != "active" || affiliate.program.deleted_at.is_some() {
-        return Ok(Vec::new());
-    }
+    let Some(affiliate) = earning(db, place, &credited.affiliate.id, sale.at, false).await? else { return Ok(Vec::new()) };
     if sale.customer_contact_id.is_some() && sale.customer_contact_id.as_deref() == Some(affiliate.affiliate.contact_id.as_str()) {
         return Ok(Vec::new());
     }
@@ -376,7 +380,7 @@ pub async fn earn(ctx: &Ctx, place: &Place, sale: &Sale, named: &str) -> Result<
     for (n, level) in affiliate.program.levels().iter().enumerate() {
         let Some(parent_id) = child.parent_affiliate_id.clone() else { break };
         let Some(parent) = with_program(db, place, "a.id = $3", vec![text(&parent_id)], true).await?.into_iter().next() else { break };
-        if parent.affiliate.status == "active" && sale.customer_contact_id.as_deref() != Some(parent.affiliate.contact_id.as_str()) {
+        if earning(db, place, &parent_id, sale.at, true).await?.is_some() && sale.customer_contact_id.as_deref() != Some(parent.affiliate.contact_id.as_str()) {
             let bps = field(level, "bps");
             let amount = share(base, int(&bps), 10_000, &sale.currency).map_err(money_error)?;
             out.push(insert_commission(db, place, &parent.affiliate, &affiliate.program, n as i64 + 2, sale, &json!({ "bps": bps }), amount).await?);
@@ -386,41 +390,76 @@ pub async fn earn(ctx: &Ctx, place: &Place, sale: &Sale, named: &str) -> Result<
     Ok(out)
 }
 
-#[derive(Clone, Debug)]
-pub struct Reversed {
-    pub id: String,
-    pub affiliate_id: String,
-    pub before: i64,
-    pub after: i64,
-    pub status: String,
-}
+pub const BACK: &str = ":back:";
 
-pub async fn reverse(db: &Db, place: &Place, payment_id: &str, lost_micros: i64, now: &str) -> Result<Vec<Reversed>, Error> {
+pub async fn reverse(db: &Db, place: &Place, payment_id: &str, lost_micros: i64, now: &str) -> Result<Vec<String>, Error> {
     let found = rows(
         db,
-        "SELECT id, affiliate_id, sale_micros::text, commission_micros::text, reversed_micros::text, status, currency, payout_id FROM affiliate_commissions
-      WHERE sub_account_id = $1 AND account_id = $2 AND payment_id = $3 ORDER BY id FOR UPDATE",
+        "SELECT c.id, c.level, c.sale_micros::text, c.commission_micros::text, c.reversed_micros::text, c.status, c.currency, c.payout_id,
+            (c.deducted_micros + coalesce((SELECT sum(k.amount_micros) FROM affiliate_clawbacks k
+               JOIN affiliate_payouts p ON p.sub_account_id = k.sub_account_id AND p.account_id = k.account_id AND p.id = k.payout_id
+              WHERE k.sub_account_id = c.sub_account_id AND k.account_id = c.account_id AND k.commission_id = c.id AND p.status <> 'failed'), 0))::text AS withheld_micros
+       FROM affiliate_commissions c
+      WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.payment_id = $3 ORDER BY c.level, c.id FOR UPDATE OF c",
         &with_place(place, vec![text(payment_id)]),
     )
     .await?;
     let mut out = Vec::new();
-    for c in found {
-        let sale = int(&c.value("sale_micros"));
-        let commission = int(&c.value("commission_micros"));
-        let currency = c.string("currency");
-        let target = if sale <= 0 { commission } else { commission.min(share(commission, lost_micros.min(sale), sale, &currency).map_err(money_error)?) };
-        let before = int(&c.value("reversed_micros"));
-        if target <= before {
-            continue;
+    for of_level in found.chunk_by(|a, b| a.i64("level") == b.i64("level")) {
+        let (first, backs) = (&of_level[0], &of_level[1..]);
+        let sale = int(&first.value("sale_micros"));
+        let commission = int(&first.value("commission_micros"));
+        let currency = first.string("currency");
+        let lost = match sale {
+            _ if lost_micros <= 0 => 0,
+            ..=0 => commission,
+            _ => commission.min(share(commission, lost_micros.min(sale), sale, &currency).map_err(money_error)?),
+        };
+        let given: i64 = backs.iter().map(|c| int(&c.value("commission_micros"))).sum();
+        let mut left = lost + given - of_level.iter().map(|c| int(&c.value("reversed_micros"))).sum::<i64>();
+        for c in of_level.iter().rev() {
+            let whole = int(&c.value("commission_micros"));
+            let before = int(&c.value("reversed_micros"));
+            let step = if left > 0 { left.min(whole - before) } else { left.max(int(&c.value("withheld_micros")) - before).min(0) };
+            if step == 0 {
+                continue;
+            }
+            left -= step;
+            let after = before + step;
+            let status = match c.string("status") {
+                was if c.str("payout_id").is_some() || !["earned", "reversed"].contains(&was.as_str()) => was,
+                _ if after >= whole => "reversed".to_owned(),
+                _ => "earned".to_owned(),
+            };
+            db.query(
+                "UPDATE affiliate_commissions SET reversed_micros = $4, status = $5, reversed_at = CASE WHEN $4::bigint > reversed_micros THEN $6::timestamptz WHEN $4::bigint > 0 THEN reversed_at END
+      WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+                &with_place(place, vec![text(&c.string("id")), Param::from(after), text(&status), text(now)]),
+            )
+            .await?;
+            out.push(c.string("id"));
         }
-        let status = c.string("status");
-        let status = if target >= commission && status == "earned" && c.str("payout_id").is_none() { "reversed".to_owned() } else { status };
-        db.query(
-            "UPDATE affiliate_commissions SET reversed_micros = $4, status = $5, reversed_at = $6 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-            &with_place(place, vec![text(&c.string("id")), Param::from(target), text(&status), text(now)]),
-        )
-        .await?;
-        out.push(Reversed { id: c.string("id"), affiliate_id: c.string("affiliate_id"), before, after: target, status });
+        if left < 0 {
+            let id = new_id();
+            db.query(
+                "INSERT INTO affiliate_commissions (sub_account_id, account_id, id, affiliate_id, program_id, level, customer_contact_id, payment_id, sale_key, sale_micros, currency, rate, commission_micros, status, earned_at, payable_at, description)
+     SELECT sub_account_id, account_id, $4, affiliate_id, program_id, level, customer_contact_id, payment_id, sale_key || $5, $6, currency, rate, $7, 'earned', $8, $8, description
+       FROM affiliate_commissions WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+                &with_place(
+                    place,
+                    vec![
+                        text(&first.string("id")),
+                        text(&id),
+                        text(format!("{BACK}{}", backs.len() + 1)),
+                        Param::from(share(sale, -left, commission, &currency).map_err(money_error)?),
+                        Param::from(-left),
+                        text(now),
+                    ],
+                ),
+            )
+            .await?;
+            out.push(id);
+        }
     }
     Ok(out)
 }

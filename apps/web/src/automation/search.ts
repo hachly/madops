@@ -19,11 +19,13 @@ export function validateWorkflowsSearch(search: Record<string, unknown>): Workfl
 export interface WorkflowSearch {
   tab?: 'builder' | 'settings' | 'history' | 'logs';
   step?: string;
-  outcome?: 'started' | 'done' | 'skipped' | 'waiting' | 'branched' | 'stopped' | 'failed' | 'switched-off' | 'ended' | 'paused' | 'resumed';
+  outcome?: 'started' | 'done' | 'skipped' | 'waiting' | 'branched' | 'stopped' | 'failed' | 'switched-off' | 'ended' | 'paused' | 'resumed' | 'appointment' | 'date' | 'new-version';
+  behind?: true;
+  run?: string | undefined;
 }
 
 const WORKFLOW_TABS = ['builder', 'settings', 'history', 'logs'] as const;
-const LOG_OUTCOMES = ['started', 'done', 'skipped', 'waiting', 'branched', 'stopped', 'failed', 'switched-off', 'ended', 'paused', 'resumed'] as const;
+const LOG_OUTCOMES = ['started', 'done', 'skipped', 'waiting', 'branched', 'stopped', 'failed', 'switched-off', 'ended', 'paused', 'resumed', 'appointment', 'date', 'new-version'] as const;
 
 export function validateWorkflowSearch(search: Record<string, unknown>): WorkflowSearch {
   const tab = WORKFLOW_TABS.find((x) => x === search['tab']);
@@ -32,7 +34,19 @@ export function validateWorkflowSearch(search: Record<string, unknown>): Workflo
     ...(tab ? { tab } : {}),
     ...(typeof search['step'] === 'string' && search['step'] ? { step: search['step'] } : {}),
     ...(outcome ? { outcome } : {}),
+    ...(search['behind'] === true || search['behind'] === 'true' ? { behind: true } : {}),
+    ...(typeof search['run'] === 'string' && search['run'] ? { run: search['run'] } : {}),
   };
+}
+
+export interface CalendarsSearch {
+  class?: string;
+  at?: string;
+}
+
+export function validateCalendarsSearch(search: Record<string, unknown>): CalendarsSearch {
+  const { class: calendarId, at } = search;
+  return typeof calendarId === 'string' && typeof at === 'string' && Number.isFinite(Date.parse(at)) ? { class: calendarId, at } : {};
 }
 
 export interface AppointmentListSearch {

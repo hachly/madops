@@ -76,9 +76,32 @@ impl Ses {
             let params = [("RuleSetName", self.rule_set.as_str())];
             tolerate(self.aws.query("ses", "CreateReceiptRuleSet", &params).await)?;
             self.write_rule(&inbound).await?;
-            self.aws.query("ses", "SetActiveReceiptRuleSet", &params).await?;
+            match self.active_rule_set().await {
+                Ok(None) => {
+                    self.aws.query("ses", "SetActiveReceiptRuleSet", &params).await?;
+                }
+                Ok(Some(active)) if active == self.rule_set => {}
+                Ok(Some(active)) => {
+                    self.report(format!(
+                        "SES receives by its rule set {active}, so no replies come in here. Either set MADOS_SES_RULE_SET={active} and MADOS_SES_RECEIVING=own, which adds one rule to it, or make {} active in SES; then restart.",
+                        self.rule_set
+                    ))
+                    .await;
+                }
+                Err(error) if error.status == 403 => {
+                    self.report(format!("SES did not say which receipt rule set is active, so {} was not made active: allow this key ses:DescribeActiveReceiptRuleSet. {error}", self.rule_set)).await;
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(inbound)
+    }
+
+    async fn active_rule_set(&self) -> Result<Option<String>, Failure> {
+        let answer = self.aws.query("ses", "DescribeActiveReceiptRuleSet", &[]).await?;
+        let Some(set) = xml_text(&answer, "Metadata") else { return Ok(None) };
+        let made = xml_text(&answer, "CreatedTimestamp").unwrap_or_default();
+        Ok(Some(set.replacen(&made, "", 1).trim().to_owned()).filter(|name| !name.is_empty()))
     }
 
     async fn reply_domains(&self) -> Result<Vec<String>, Error> {

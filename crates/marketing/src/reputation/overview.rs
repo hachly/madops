@@ -76,7 +76,6 @@ async fn overview_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn overview_tools() -> Vec<Tool> {
     vec![
-        // reputation.overview.get
         record_tool(Tool {
             name: "reputation.overview.get",
             title: "Read the Reputation overview's set-up",

@@ -17,7 +17,7 @@ use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform};
 use serde_json::{Map, Value, json};
 
-use crate::shapes::{account_tool, business_address, contact_email, contact_phone, contact_website, country_code, defaults, id, plain_address, stored_address};
+use crate::shapes::{account_tool, business_address, contact_email, contact_phone, contact_website, country_code, defaults, id, plain_address, stored_address, with_whole_phone};
 use crate::store::{require_account_scope, same};
 
 pub const PROFILE_KIND: &str = "account-profile";
@@ -170,6 +170,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     require_account_scope(&ctx, None)?;
     let db = db_of(&ctx)?;
     let (before, version_before) = load_profile(db, true).await?;
+    let input = with_whole_phone(input, field(&before, "address").get("country").and_then(Value::as_str).or(field(&before, "country").as_str()))?;
     let mut next = Map::new();
     for key in FIELDS {
         let value = match input.get(key) {

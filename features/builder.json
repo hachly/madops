@@ -6,531 +6,72 @@
       "id": "builder.format.read",
       "title": "Read the page format, its component sets and design tokens",
       "behaviour": "One versioned page format holds every web page, email and print document: a tree of components, each with a type, its settings and any children, plus a style file of design tokens. There are three component sets: web, email-safe and print-safe. Agents read the format, each set's components with the settings they take, and the tokens as they resolve for the Sub-account's Brand, so they write documents without guessing. The Brand's colours and logo are the tokens' starting values.",
-      "tools": ["builder.format.get", "builder.components.list"],
-      "surfaces": ["rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme belongs to the Brand 'Harbor Digital'",
-          "when": "they read the page format",
-          "then": "they get its current version, the web, email and print kinds, and the design tokens, with the main colour equal to the Brand's",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they list the email-safe components",
-          "then": "sections, columns, headings, text, images, buttons, dividers, spacers, social links, a footer and custom HTML are listed with the settings each takes, and nothing that mail apps break, such as a form, a video or a signature field",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they list the print-safe components",
-          "then": "page headers and footers, page breaks, page numbers, line-item tables, totals, Record fields, and signature, initials and date fields are listed with the settings each takes",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they list the components of a kind that does not exist",
-          "then": "refused, naming the kinds there are",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role that cannot view in the builder",
-          "given": "Acme",
-          "when": "they read the page format and list the email-safe components",
-          "then": "both are refused with the permission error",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["brands.create"],
-          "given": "the Owner of Harbor changes the main colour of 'Harbor Digital'",
-          "when": "they read the page format in Acme",
-          "then": "the main colour token is the new colour",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with view in the builder in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it reads the page format and lists the print-safe components",
-          "then": "it gets the same answers a User gets",
-          "test": "acceptance/builder/format.spec.ts#builder.format.read.ac7"
-        }
+      "tools": [
+        "builder.format.get",
+        "builder.components.list"
       ]
     },
     {
       "id": "builder.project.write",
       "title": "Save web pages, emails and print documents as checked projects",
       "behaviour": "Each web page, email or print document is a project of one kind: a style file and page files in the page format. Agents and the API write the same files the visual editor later edits. Every save is checked against the format and the kind's component set before it is kept, and a refusal lists every problem at once with the path of the part at fault. A save that started from an older version is refused instead of overwriting newer work. Each save is one version and one Activity log entry, and can be undone.",
-      "tools": ["builder.projects.create", "builder.projects.update", "builder.projects.get", "builder.projects.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.format.read"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they save the email 'Welcome' with a heading, a text with a merge field and a button",
-          "then": "the email is listed at version 1 with its page as saved, and one Activity log entry names the User",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role that cannot create in the builder",
-          "given": "Acme",
-          "when": "they save the email 'Welcome'",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they save an email whose button has no link and whose second component is of a type no set has",
-          "then": "refused, naming both problems at once, each with the path of the part at fault; nothing is saved",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they save an email holding a signature field",
-          "then": "refused, saying the signature field is not email-safe; nothing is saved",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they save a document that names a page format version that does not exist",
-          "then": "refused, naming the versions there are; nothing is saved",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Sam and Kim both opened version 1 of the email 'Welcome'",
-          "when": "Sam saves a new heading, then Kim saves another, each from version 1",
-          "then": "Sam's save is version 2, and Kim's is refused saying the email changed, naming version 2; Sam's heading stays",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "the email 'Welcome' with the heading 'Hello'",
-          "when": "they save the heading 'Hi there' and then undo it",
-          "then": "the email's heading is 'Hello' again",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "custom Role with view but not edit in the builder",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they save a new heading",
-          "then": "refused with the permission error; the email is unchanged",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, with create in the builder in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it saves a print document with a heading, a line-item table and totals",
-          "then": "the document is listed as a print project, and the Activity log names the assistant and the User",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has the email 'Welcome'",
-          "when": "they ask for it by its id, and save a change to it",
-          "then": "both answer not found, exactly as for an id that never existed",
-          "test": "acceptance/builder/projects.spec.ts#builder.project.write.ac10"
-        }
+      "tools": [
+        "builder.projects.create",
+        "builder.projects.update",
+        "builder.projects.get",
+        "builder.projects.list"
       ]
     },
     {
       "id": "builder.project.versions",
       "title": "See and restore earlier versions of a project",
       "behaviour": "Every save, by a person or an agent, is a version that records who made it and when. Users and agents list a project's versions and restore any earlier one as a new version, so a restore can itself be undone. Renders and previews can name an earlier version, and the draft never changes a published page until it is published.",
-      "tools": ["builder.versions.list", "builder.versions.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.project.write"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the email 'Welcome' was saved three times, once by Kim",
-          "when": "they list its versions and restore version 1",
-          "then": "versions 3, 2 and 1 are listed newest first with who saved each, and the restore makes version 4 with version 1's page",
-          "test": "acceptance/builder/versions.spec.ts#builder.project.versions.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in the builder",
-          "given": "the email 'Welcome' at version 2",
-          "when": "they list its versions and restore version 1",
-          "then": "the versions are listed, and the restore is refused with the permission error; the email is unchanged",
-          "test": "acceptance/builder/versions.spec.ts#builder.project.versions.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the email 'Welcome' at version 2",
-          "when": "they restore version 9",
-          "then": "refused, naming the version; the email is unchanged",
-          "test": "acceptance/builder/versions.spec.ts#builder.project.versions.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "the email 'Welcome' with version 1 restored over version 2",
-          "when": "they undo the restore",
-          "then": "the email shows version 2's page again",
-          "test": "acceptance/builder/versions.spec.ts#builder.project.versions.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "the email 'Welcome' whose heading changed from 'Hello' in version 1 to 'Hi there' in version 2",
-          "when": "they render version 1",
-          "then": "the email shows 'Hello', and the draft still shows 'Hi there'",
-          "test": "acceptance/builder/versions.spec.ts#builder.project.versions.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has the email 'Welcome' at version 2",
-          "when": "they list its versions and restore version 1",
-          "then": "both answer not found, exactly as for an id that never existed",
-          "test": "acceptance/builder/versions.spec.ts#builder.project.versions.ac6"
-        }
+      "tools": [
+        "builder.versions.list",
+        "builder.versions.restore"
       ]
     },
     {
       "id": "builder.email.render",
       "title": "Render emails that look right in the main mail apps",
       "behaviour": "An email project renders to one HTML email that the main mail apps show alike: table layout, inline styles, a width that adapts to phones, a dark-mode version, classic Outlook's own markup, and a plain-text part. Merge fields take fallbacks, and a field the Role hides renders as its fallback, never its value. Colours and fonts come from the Brand's tokens unless the email overrides them. Custom HTML keeps its markup but loses scripts, event handlers and script links.",
-      "tools": ["builder.emails.render"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.project.write"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the email 'Welcome' with the heading 'Welcome {{contact.first_name|there}}' and a button 'Book a call'",
-          "when": "they render it for Ada",
-          "then": "the HTML says 'Welcome Ada' in a table layout with inline styles and the button's link, holds no script or outside style sheet, and the plain-text part says 'Welcome Ada' with the link",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "the email 'Welcome'",
-          "when": "they render it with an empty first name",
-          "then": "it says 'Welcome there'",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the email 'Welcome'",
-          "when": "they render it",
-          "then": "the HTML declares light and dark colour schemes with dark-mode rules, adapts its width to phones, and carries classic Outlook's own markup",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the email 'Welcome' uses the Brand's main colour for its button, and the email 'Promo' overrides that colour with '#0a7f3f'",
-          "when": "they render both",
-          "then": "the button in 'Welcome' has the Brand's main colour, and the button in 'Promo' has '#0a7f3f'",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role whose Role hides 'Budget'",
-          "given": "Ada's 'Budget' is 4321 and the email says '{{contact.budget|your budget}}'",
-          "when": "they render it for Ada",
-          "then": "it says 'your budget' and never Ada's 'Budget'",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "the email 'Promo' holds custom HTML with a script, a click handler and a link that runs a script",
-          "when": "they render it",
-          "then": "the custom HTML's text and markup are kept, and the script, the handler and the link's script are gone",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "the email 'Welcome' says '{{contact.shoe_size|friend}}', a field Acme does not have",
-          "when": "they render it for Ada",
-          "then": "it says 'friend', with a warning naming the unknown field",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac7"
-        },
-        {
-          "id": "ac8", "kind": "failure", "as": "User role",
-          "given": "the print document 'Invoice layout' in Acme",
-          "when": "they render it as an email",
-          "then": "refused, saying it is not an email",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "custom Role that cannot view in the builder",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they render it",
-          "then": "refused with the permission error",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "User role",
-          "given": "Acme has the email 'Welcome' and Birch has the Contact Zygmunt",
-          "when": "the Admin of Birch renders 'Welcome', and the User renders it for Zygmunt",
-          "then": "both answer not found, exactly as for an id that never existed",
-          "test": "acceptance/builder/emails.spec.ts#builder.email.render.ac10"
-        }
+      "tools": [
+        "builder.emails.render"
       ]
     },
     {
       "id": "builder.pdf.render",
       "title": "Render print documents to PDF in a sandbox",
       "behaviour": "A print document renders to a paged PDF in a short-lived sandbox with no network, no secrets and limits on time, memory and pages. Headers and footers repeat on every page, line-item tables run across pages, and totals and tax come from the data given. Fields from any Record show their name and a readable value, and a field the Role hides is left out. Images come only from the media library or the request, never from the network; any other is left out with a warning. A render over a limit fails naming it.",
-      "tools": ["builder.pdfs.render"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.project.write"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the print document 'Invoice layout' with a header 'Acme invoice', a footer with page numbers, a line-item table and totals",
-          "when": "they render it with 40 lines and a total of 88.00",
-          "then": "the PDF runs to more than one page, every page shows the header and its page number, and the total 88.00 shows once at the end",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada has 'Has pets' ticked and 'Preferred day' set to Tuesday, and Acme has the Company Northwind",
-          "when": "they render a print document with those two fields and the Company's name for Ada and Northwind",
-          "then": "the PDF shows 'Has pets' with 'Yes', 'Preferred day' with 'Tuesday', and 'Northwind', and never a field's key",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role whose Role hides 'Budget'",
-          "given": "Ada's 'Budget' is 4321",
-          "when": "they render a print document with Ada's 'Budget' field",
-          "then": "the PDF never shows 4321",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a print document with an image from Acme's media library and an image at a private network address",
-          "when": "they render it",
-          "then": "the media library image is in the PDF, the private address is never asked for anything, and a warning names the image left out",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "a print document with 600 page breaks",
-          "when": "they render it, and then render 'Invoice layout'",
-          "then": "the first is refused naming the limit of 500 pages, and 'Invoice layout' renders as before",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they render it as a PDF",
-          "then": "refused, saying it is not a print document",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role that cannot view in the builder",
-          "given": "the print document 'Invoice layout' in Acme",
-          "when": "they render it",
-          "then": "refused with the permission error",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "User role",
-          "given": "Acme has the print document 'Invoice layout' and Birch has the Contact Zygmunt",
-          "when": "the Admin of Birch renders 'Invoice layout', and the User renders it for Zygmunt",
-          "then": "both answer not found, exactly as for an id that never existed",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, with view in the builder in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "the print document 'Invoice layout' in Acme",
-          "when": "it renders it with 3 lines",
-          "then": "it gets a one-page PDF showing the 3 lines and the total",
-          "test": "acceptance/builder/pdfs.spec.ts#builder.pdf.render.ac9"
-        }
+      "tools": [
+        "builder.pdfs.render"
       ]
     },
     {
       "id": "builder.starter.use",
       "title": "Start from ready invoice, estimate, receipt and email layouts",
       "behaviour": "The builder comes with ready layouts, so invoices, estimates, receipts and system emails never need placeholder designs: an invoice, an estimate and a receipt in the print-safe set, and a receipt email and a notification email in the email-safe set, all in the Brand's styles. A project started from a layout is the Sub-account's own copy; changing it never changes the layout.",
-      "tools": ["builder.starters.list", "builder.projects.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.project.write"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they list the ready layouts and start a project from each",
-          "then": "an invoice, an estimate and a receipt are print layouts, a receipt email and a notification email are email layouts, and every project saves at version 1",
-          "test": "acceptance/builder/starters.spec.ts#builder.starter.use.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they start a project from the receipt layout and render it with 2 lines and a total of 12.50",
-          "then": "the PDF shows both lines and 12.50",
-          "test": "acceptance/builder/starters.spec.ts#builder.starter.use.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they start a project from a layout that does not exist",
-          "then": "refused, naming the layout; nothing is saved",
-          "test": "acceptance/builder/starters.spec.ts#builder.starter.use.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they start an email from the invoice layout",
-          "then": "refused, saying the invoice layout is for print; nothing is saved",
-          "test": "acceptance/builder/starters.spec.ts#builder.starter.use.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role that cannot create in the builder",
-          "given": "Acme",
-          "when": "they start a project from the receipt layout",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/builder/starters.spec.ts#builder.starter.use.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a project started from the receipt email layout",
-          "when": "they change its heading",
-          "then": "the receipt email layout is as it was, and a new project from it has the original heading",
-          "test": "acceptance/builder/starters.spec.ts#builder.starter.use.ac6"
-        }
+      "tools": [
+        "builder.starters.list",
+        "builder.projects.create"
       ]
     },
     {
       "id": "builder.preview.link",
       "title": "Preview a project on an expiring link off the app's domain",
       "behaviour": "Users and agents open a draft email, print document or web page on a short-lived preview link, on a preview domain that shares no cookies with the app and never holds a session. Emails and pages preview on desktop or mobile, in light or dark mode, with a chosen Contact's data. Previews run no scripts, are never indexed by search engines, and stop working when the link expires.",
-      "tools": ["builder.previews.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.email.render", "builder.pdf.render"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they preview it for Ada on mobile in dark mode",
-          "then": "the link is on a host that is no Brand's app host, expires within 15 minutes, and shows 'Welcome Ada'",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "the email 'Promo' holds custom HTML with a script",
-          "when": "they open its preview",
-          "then": "the preview sets no cookie, allows no script to run, and asks search engines not to index it",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "the print document 'Invoice layout' in Acme",
-          "when": "they preview it",
-          "then": "the link opens a PDF",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they preview a page it does not have",
-          "then": "refused, naming the page",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a preview link of the email 'Welcome'",
-          "when": "they open it with one character of its token changed, and open the real link after it expires",
-          "then": "neither shows anything of the email",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role that cannot view in the builder",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they preview it",
-          "then": "refused with the permission error",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has the email 'Welcome'",
-          "when": "they preview it by its id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/builder/previews.spec.ts#builder.preview.link.ac7"
-        }
+      "tools": [
+        "builder.previews.create"
       ]
     },
     {
       "id": "builder.page.publish",
       "title": "Publish a web page as static files built in a sandbox",
       "behaviour": "Publishing a web page project builds it in a short-lived sandbox with no secrets and no network, then serves static files from a publish domain that never shares cookies with the app. The live page keeps its published version while the draft changes, until it is published again. A publish that fails says why and leaves the live page as it was. Publishing and unpublishing need publish in the builder; edit alone saves drafts. Both are logged and can be undone.",
-      "tools": ["builder.projects.publish", "builder.projects.unpublish", "builder.projects.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["builder.project.write"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the web page 'Acme home' with the heading 'Hello from Acme'",
-          "when": "they publish it",
-          "then": "its address is on a host that is no Brand's app host, shows 'Hello from Acme' and sets no cookie, and one Activity log entry names the User",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with edit but not publish in the builder",
-          "given": "the web page 'Acme home', not published",
-          "when": "they save a change and then publish it",
-          "then": "the change is saved, and the publish is refused with the permission error; the page is not live",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the web page 'Acme home' published with 'Hello from Acme'",
-          "when": "they save the heading 'Welcome to Acme', then publish again",
-          "then": "the address shows 'Hello from Acme' until the second publish, and 'Welcome to Acme' after it",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the email 'Welcome' in Acme",
-          "when": "they publish it",
-          "then": "refused, saying only web pages publish",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "the web page 'Acme home' published at version 1",
-          "when": "they publish version 9, which does not exist",
-          "then": "refused, naming the version; the address still shows version 1",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "the web page 'Acme home' published",
-          "when": "they unpublish it, and then undo that",
-          "then": "the address answers not found after the unpublish, and shows the page again after the undo",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "the web page 'Acme home' published with 'Hello from Acme' and then with 'Welcome to Acme'",
-          "when": "they undo the second publish",
-          "then": "the address shows 'Hello from Acme' again",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "the web page 'Acme home' holds custom HTML with a script",
-          "when": "they publish it",
-          "then": "the published page carries the script as written, on its own host, which sets no cookie",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme's web page 'Acme home' is published",
-          "when": "they unpublish it by its id",
-          "then": "not found, exactly as for an id that never existed, and the page stays live",
-          "test": "acceptance/builder/publish.spec.ts#builder.page.publish.ac9"
-        }
+      "tools": [
+        "builder.projects.publish",
+        "builder.projects.unpublish",
+        "builder.projects.get"
       ]
     }
   ]

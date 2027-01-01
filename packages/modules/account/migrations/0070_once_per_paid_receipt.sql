@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the previous settlement writer already uses ON CONFLICT DO NOTHING and treats
 ALTER TABLE public.plan_payments ADD COLUMN repeats_paid_receipt uuid;
 COMMENT ON COLUMN public.plan_payments.repeats_paid_receipt IS
   'The original ledger row for an identical paid receipt reported again before payment-level deduplication.';

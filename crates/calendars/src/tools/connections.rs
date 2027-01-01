@@ -7,16 +7,17 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, OutsideAgain, OutsideOptions, kept};
-use madops_base::db::{Db, Param};
+use madops_base::db::Db;
 use madops_base::error::Error;
+use madops_base::event_jobs::event_job_input;
 use madops_base::ids::new_id;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
-use madops_base::record::kinds::record_names;
-use madops_base::record::asked::unseen_ids;
-use madops_base::record::util::forbidden;
+use madops_base::kit::not_a_guess;
+use madops_base::record::hooks::{OwnConnection, OwnConnections};
+use madops_base::record::util::{contact_display_name, forbidden};
 use madops_base::record::{Place, RecordUndoTarget, Restored, acting_user, db_of, invalid, json_object, not_found, place_of, rows, text};
-use madops_base::seams::calendar_providers::{ConnectSign, Connected, OutsideCalendar, OutsideError, OutsideMethod, OutsideProvider, Place as OutsidePlace};
+use madops_base::seams::calendar_providers::{ConnectSign, Connected, OutsideCalendar, OutsideError, OutsideMethod, OutsideProvider, Place as OutsidePlace, outside_provider_title};
 use madops_base::seams::engine::{ReleaseLater, release_later};
 use madops_base::seams::networks::SignInPlace;
 use madops_base::seams::relay::{RelayError, handle_of};
@@ -25,10 +26,12 @@ use madops_base::tool::{Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
+use crate::booking::{booked_contacts, load_bookings};
 use crate::defs;
-use crate::schemas::{clash, connection, id, instant, local_when, time_zone};
-use crate::store::{LOCK, Obj, find_object, get_object, insert_object, kinds, list_objects, log_object, same_value, save_object};
-use crate::sync::{freed_busy, kind_name, sign_in, unpark, unpark_uncopied};
+use madops_base::shared::wall_clock::known_time_zone;
+use crate::schemas::{clash, connection, id, instant, local_when};
+use crate::store::{Find, LOCK, Obj, find_object, get_object, insert_object, kinds, list_objects, log_object, same_value, save_object, save_object_at};
+use crate::sync::{clash_id, clashes_now, freed_busy, kind_name, sign_in, unpark, unpark_uncopied, without_link};
 use crate::tools::common::{pass_on, start_of};
 use crate::tools::elsewhere::recheck_elsewhere;
 
@@ -66,7 +69,7 @@ fn connection_out(obj: &Obj) -> Value {
         "calendars": calendars,
         "refusedCalendar": refused,
         "lastSyncedAt": d.get("lastSyncedAt").cloned().unwrap_or(Value::Null),
-        "withoutLink": d.get("withoutLink").filter(|w| !w.is_null()).cloned().unwrap_or_else(|| json!([])),
+        "withoutLink": [],
     })
 }
 
@@ -143,15 +146,19 @@ impl RecordUndoTarget for ConnectionChoicesUndo {
     }
 }
 
-fn clash_out(obj: &Obj, named: Option<&str>) -> Value {
-    let d = &obj.data;
+async fn open_clashes(db: &Db, place: &Place, user_id: &str, stored: &[Obj], now: i64) -> Result<Vec<Value>, Error> {
+    let kept: HashSet<String> = stored.iter().filter(|c| s(&c.data, "fix") == Some("keep-both")).map(|c| clash_id(&c.data)).collect();
+    Ok(clashes_now(db, place, user_id, now).await?.into_iter().filter(|c| !kept.contains(&clash_id(c))).collect())
+}
+
+fn clash_out(id: &str, d: &Value, named: Option<&str>) -> Value {
     let deleted = s(d, "kind") == Some("deleted");
     let message = match (deleted, named, s(d, "calendar"), s(d, "when")) {
         (true, Some(named), Some(calendar), Some(when)) => json!(format!("Your {calendar} event for {named} {when} was deleted; the appointment still stands.")),
         _ => d.get("message").cloned().unwrap_or(Value::Null),
     };
     json!({
-        "id": obj.id,
+        "id": id,
         "userId": d.get("userId").cloned().unwrap_or(Value::Null),
         "bookingId": d.get("bookingId").cloned().unwrap_or(Value::Null),
         "outsideEventId": d.get("outsideEventId").cloned().unwrap_or(Value::Null),
@@ -313,13 +320,13 @@ async fn store_connection(ctx: &Ctx, place: &Place, user_id: &str, name: &str, k
         .min_by_key(|c| s(&c.data, "status") != Some("broken"));
     let row = if let Some(known) = known {
         let before = get_object(db, place, kinds::CONNECTION, &known.id, LOCK).await?;
-        let next = with(&before.data, vec![("account", json!(answer.account)), ("status", json!("connected")), ("withoutLink", json!([]))]);
+        let next = with(&before.data, vec![("account", json!(answer.account)), ("status", json!("connected"))]);
         let row = save_connection(db, place, &before, &next).await?;
         log_object(ctx, Some(&before), &row);
         unpark(db, &place.sub_account_id, user_id).await?;
         row
     } else {
-        let calendars: Vec<Value> = answer.calendars.iter().enumerate().map(|(i, c)| json!({ "id": c.id, "name": c.name, "blocks": true, "receivesBookings": i == 0 })).collect();
+        let calendars: Vec<Value> = answer.calendars.iter().enumerate().map(|(i, c)| json!({ "id": c.id, "name": c.name, "blocks": c.own, "receivesBookings": i == 0 })).collect();
         let data = json!({ "userId": user_id, "provider": name, "kind": kind, "account": answer.account, "status": "connected", "calendars": calendars, "lastSyncedAt": null });
         let row = insert_object(db, place, kinds::CONNECTION, &new_id(), &data, None).await?;
         log_object(ctx, None, &row);
@@ -507,27 +514,104 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
             release_untold(&ctx, &provider_name, released_of(&given).as_ref()).await?;
         }
     }
-    let db = db_of(&ctx)?;
     let current = own_connection(&ctx, &id).await?;
     if s(&current.data, "status") == Some("disconnected") {
         return Ok(kept(&ctx, connection_out(&current)));
     }
     let kept_account = s(&current.data, "account");
     let account = if handle_of(kept_account).is_none() { kept_account.map_or(Value::Null, |a| json!(a)) } else { json!("") };
-    let saved = save_connection(db, &place, &current, &with(&current.data, vec![("account", account), ("status", json!("disconnected"))])).await?;
+    let saved = end_connection(&ctx, &place, &current, ("account", account)).await?;
     log_object(&ctx, Some(&current), &saved);
+    Ok(connection_out(&saved))
+}
+
+async fn end_connection(ctx: &Ctx, place: &Place, current: &Obj, with_it: (&str, Value)) -> Result<Obj, Error> {
+    let db = db_of(ctx)?;
+    let saved = save_connection(db, place, current, &with(&current.data, vec![with_it, ("status", json!("disconnected"))])).await?;
     let user_id = s(&current.data, "userId").unwrap_or("").to_owned();
     unpark(db, &place.sub_account_id, &user_id).await?;
     if let Some((from, to)) = freed_busy(&current.data, ctx.now(), &[]) {
         recheck_elsewhere(db, &[user_id], from, to, false).await?;
     }
-    Ok(connection_out(&saved))
+    Ok(saved)
+}
+
+async fn held(db: Db, account_id: String, user_id: String) -> Result<Vec<OwnConnection>, Error> {
+    let found = rows(
+        &db,
+        "SELECT sub_account_id::text AS sub, data->>'provider' AS provider, data->>'status' = 'disconnected' AS ended FROM calendar_objects
+          WHERE account_id = $1 AND sub_account_id = ANY ((SELECT tenancy.sub_account_ids())::uuid[]) AND tenancy.sub_account_live(account_id, sub_account_id)
+            AND kind = $3 AND deleted_at IS NULL AND data->>'userId' = $2 AND (data->>'status' <> 'disconnected' OR data->'ownerLeft' = 'true'::jsonb) ORDER BY 2, id",
+        &[text(&account_id), text(&user_id), text(kinds::CONNECTION)],
+    )
+    .await?;
+    Ok(found
+        .iter()
+        .map(|r| OwnConnection { sub_account_id: r.string("sub"), name: outside_provider_title(&r.string("provider")).to_owned(), shared: false, ended: r.bool("ended") == Some(true) })
+        .collect())
+}
+
+async fn follow_owner(ctx: Ctx, place: Place, user_id: String, works_here: bool) -> Result<(), Error> {
+    let db = db_of(&ctx)?;
+    for found in list_objects(db, &place, kinds::CONNECTION, Some(false), None).await?.iter().filter(|c| s(&c.data, "userId") == Some(user_id.as_str())) {
+        let current = get_object(db, &place, kinds::CONNECTION, &found.id, LOCK).await?;
+        let ended = s(&current.data, "status") == Some("disconnected");
+        if works_here {
+            if !ended || !truthy(current.data.get("ownerLeft")) {
+                continue;
+            }
+            save_connection(db, &place, &current, &with(&current.data, vec![("ownerLeft", json!(false))])).await?;
+            let title = format!("{} needs to reconnect", outside_provider_title(s(&current.data, "provider").unwrap_or("")));
+            let notify = json!({ "userIds": [user_id], "title": title, "body": "It was disconnected when you left. Connect it again in Calendar sync.", "recordId": current.id, "recordKind": kinds::CONNECTION });
+            connection_event(&ctx, "calendars.connection.owner-back", &current.id, json!({ "connectionId": current.id, "notify": notify }));
+        } else if !ended {
+            end_connection(&ctx, &place, &current, ("ownerLeft", json!(true))).await?;
+            connection_event(&ctx, defs::OWNER_LEFT, &current.id, json!({ "connectionId": current.id }));
+        }
+    }
+    Ok(())
+}
+
+fn connection_event(ctx: &Ctx, kind: &str, id: &str, data: Value) {
+    ctx.activity.event(BusinessEventInput { record_kind: Some(kinds::CONNECTION.to_owned()), record_id: Some(id.to_owned()), ..BusinessEventInput::new(kind, json_object(&data)) });
+}
+
+pub fn own_connections() -> OwnConnections {
+    OwnConnections {
+        held: Arc::new(|db, account_id, user_id| Box::pin(held(db, account_id, user_id))),
+        follow: Arc::new(|ctx, place, user_id, works_here| Box::pin(follow_owner(ctx, place, user_id, works_here))),
+    }
+}
+
+async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let held = list_objects(db_of(&ctx)?, &place, kinds::CONNECTION, Some(false), None).await?;
+    let conn = held.iter().find(|c| Some(c.id.as_str()) == s(&input, "recordId") && s(&c.data, "status") == Some("disconnected"));
+    let account = conn.and_then(|c| s(&c.data, "account")).unwrap_or("").to_owned();
+    let provider = conn.and_then(|c| provider_named(&ctx, s(&c.data, "provider").unwrap_or(""))).filter(|p| p.offers(OutsideMethod::Release));
+    let (Some(conn), Some(provider)) = (conn.filter(|c| !account.is_empty() && !used_elsewhere(&held, c)), provider) else { return Ok(kept(&ctx, json!({ "released": false }))) };
+    if let Some(Err(error)) = provider.release(&account).await {
+        let Some(handle) = handle_of(Some(&account)) else { return Err(Error::other(error.to_string())) };
+        release_later(db_of(&ctx)?, &ReleaseLater { handle, name: s(&conn.data, "provider").map(str::to_owned), tries: None, now: ctx.now(), after_ms: None }).await?;
+    }
+    connection_event(&ctx, "calendars.connection.released", &conn.id, json!({ "connectionId": conn.id }));
+    Ok(json!({ "released": true }))
 }
 
 async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let user = acting_user(&ctx.tenant);
-    let found = list_objects(db_of(&ctx)?, &place_of(&ctx.tenant)?, kinds::CONNECTION, Some(false), None).await?;
-    let connections: Vec<Value> = found.iter().filter(|c| s(&c.data, "userId") == user.as_deref() && s(&c.data, "status") != Some("disconnected")).map(connection_out).collect();
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let found = list_objects(db, &place, kinds::CONNECTION, Some(false), None).await?;
+    let mut connections: Vec<Value> = found.iter().filter(|c| s(&c.data, "userId") == user.as_deref() && s(&c.data, "status") != Some("disconnected")).map(connection_out).collect();
+    if let Some(user) = user.filter(|_| connections.iter().any(|c| s(c, "kind") == Some("video"))) {
+        let without = without_link(db, &place, &user, ctx.now()).await?;
+        for c in &mut connections {
+            if let Some(missed) = s(c, "id").and_then(|id| without.get(id)) {
+                c["withoutLink"] = json!(missed);
+            }
+        }
+    }
     let signing = sign_in(&ctx.services.seams()).is_ok();
     let providers: Vec<Value> = madops_base::seams::calendar_providers::outside_providers_listed(&ctx.services.seams())
         .iter()
@@ -545,44 +629,31 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "connections": connections, "providers": providers }))
 }
 
+async fn resolved_clashes(db: &Db, place: &Place, user_id: &str) -> Result<Vec<Obj>, Error> {
+    let stored = list_objects(db, place, kinds::CLASH, Some(false), None).await?;
+    Ok(stored.into_iter().filter(|c| s(&c.data, "userId") == Some(user_id) && s(&c.data, "status") == Some("resolved")).collect())
+}
+
 async fn clashes(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let user = acting_user(&ctx.tenant);
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let status = s(&input, "status");
-    let found: Vec<Obj> = list_objects(db, &place, kinds::CLASH, Some(false), None)
-        .await?
-        .into_iter()
-        .filter(|c| s(&c.data, "userId") == user.as_deref() && (status.is_none() || s(&c.data, "status") == status))
-        .collect();
-    let deleted: Vec<String> = found.iter().filter(|c| s(&c.data, "kind") == Some("deleted")).filter_map(|c| s(&c.data, "bookingId").map(str::to_owned)).collect();
-    let mut contact_of: Vec<(String, String)> = Vec::new();
-    if !deleted.is_empty() {
-        let found = rows(db, "SELECT id, contact_id FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])", &[text(&place.sub_account_id), text(&place.account_id), Param::array(&deleted)]).await?;
-        for row in found {
-            let id = row.string("id");
-            let contact = row.string("contact_id");
-            match contact_of.iter_mut().find(|(b, _)| *b == id) {
-                Some(entry) => entry.1 = contact,
-                None => contact_of.push((id, contact)),
-            }
-        }
+    let Some(user) = acting_user(&ctx.tenant) else { return Ok(json!({ "clashes": [] })) };
+    let resolved = resolved_clashes(db, &place, &user).await?;
+    let mut found: Vec<(String, Value)> = Vec::new();
+    if status != Some("resolved") {
+        found.extend(open_clashes(db, &place, &user, &resolved, ctx.now()).await?.into_iter().map(|c| (clash_id(&c), c)));
     }
-    let contacts: Vec<String> = contact_of.iter().map(|(_, c)| c.clone()).collect();
-    let hidden = unseen_ids(&ctx, &place, &contacts).await?;
-    let mut shown: Vec<String> = Vec::new();
-    for id in &contacts {
-        if !shown.contains(id) && !hidden.contains(id) {
-            shown.push(id.clone());
-        }
+    if status != Some("open") {
+        let again: HashSet<String> = found.iter().map(|(id, _)| id.clone()).collect();
+        found.extend(resolved.into_iter().filter(|c| !again.contains(&c.id)).map(|c| (c.id, c.data)));
     }
-    let names = record_names(db, &place.sub_account_id, &shown, Some(&ctx.visibility)).await?;
+    let deleted: Vec<String> = found.iter().filter(|(_, c)| s(c, "kind") == Some("deleted")).filter_map(|(_, c)| s(c, "bookingId").map(str::to_owned)).collect();
+    let names = booked_contacts(&ctx, db, &place, &load_bookings(db, &place, &deleted).await?).await?;
     let out: Vec<Value> = found
         .iter()
-        .map(|c| {
-            let booking = s(&c.data, "bookingId").unwrap_or("");
-            let contact = contact_of.iter().find(|(b, _)| b == booking).map_or("", |(_, c)| c.as_str());
-            clash_out(c, names.get(contact).map(String::as_str))
+        .map(|(id, c)| {
+            clash_out(id, c, s(c, "bookingId").and_then(|booking| names.get(booking)).map(contact_display_name).as_deref())
         })
         .collect();
     Ok(json!({ "clashes": out }))
@@ -616,22 +687,22 @@ async fn moved_to(ctx: &Ctx, clash: &Value, input: &Value) -> Result<bool, Error
 async fn resolve(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let current = get_object(db, &place, kinds::CLASH, s(&input, "id").unwrap_or(""), LOCK).await?;
-    if s(&current.data, "userId").map(str::to_owned) != acting_user(&ctx.tenant) {
-        return Err(not_found().into());
-    }
-    let fix = s(&input, "fix").unwrap_or("");
-    let resolved = s(&current.data, "status") == Some("resolved");
-    if resolved && s(&current.data, "fix") == Some(fix) && (fix != "reschedule" || moved_to(&ctx, &current.data, &input).await?) {
-        return Ok(kept(&ctx, clash_out(&current, None)));
-    }
-    if resolved {
+    let (id, fix) = (s(&input, "id").unwrap_or(""), s(&input, "fix").unwrap_or(""));
+    let Some(user) = acting_user(&ctx.tenant) else { return Err(not_found().into()) };
+    rows(db, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", &[text(&stringify(&json!(["calendar-clashes", place.sub_account_id, user])))]).await?;
+    let resolved = resolved_clashes(db, &place, &user).await?;
+    let open = open_clashes(db, &place, &user, &resolved, ctx.now()).await?.into_iter().find(|c| clash_id(c) == id);
+    let Some(current) = open else {
+        let Some(done) = resolved.iter().find(|c| c.id == id) else { return Err(not_found().into()) };
+        if s(&done.data, "fix") == Some(fix) && (fix != "reschedule" || moved_to(&ctx, &done.data, &input).await?) {
+            return Ok(kept(&ctx, clash_out(id, &done.data, None)));
+        }
         return Err(invalid("id", "This clash is already resolved.").into());
-    }
-    if fix == "reschedule" && s(&current.data, "kind") == Some("deleted") {
+    };
+    if fix == "reschedule" && s(&current, "kind") == Some("deleted") {
         return Err(invalid("fix", "Its copy outside was deleted, so it names no time to move to: keep the appointment (keep-both), cancel it, or move it as any appointment is moved.").into());
     }
-    let booking_id = current.data.get("bookingId").cloned().unwrap_or(Value::Null);
+    let booking_id = current.get("bookingId").cloned().unwrap_or(Value::Null);
     if fix == "reschedule" {
         let local = input.get("local").cloned();
         if input.get("start").is_none() && local.is_none() {
@@ -643,7 +714,7 @@ async fn resolve(input: Value, ctx: Ctx) -> Result<Value, Error> {
         };
         let mut ask = Map::new();
         ask.insert("id".into(), booking_id.clone());
-        for (key, value) in occurrence_of(&current.data) {
+        for (key, value) in occurrence_of(&current) {
             ask.insert(key.into(), value);
         }
         match (at, local) {
@@ -663,7 +734,7 @@ async fn resolve(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if fix == "cancel" {
         let mut ask = Map::new();
         ask.insert("id".into(), booking_id);
-        for (key, value) in occurrence_of(&current.data) {
+        for (key, value) in occurrence_of(&current) {
             ask.insert(key.into(), value);
         }
         ask.insert("reason".into(), json!("It clashed with an outside event."));
@@ -672,9 +743,14 @@ async fn resolve(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(pass_on(error));
         }
     }
-    let saved = save_object(db, &place, &current, &with(&current.data, vec![("status", json!("resolved")), ("fix", json!(fix))])).await?;
-    log_object(&ctx, Some(&current), &saved);
-    Ok(clash_out(&saved, None))
+    let data = with(&current, vec![("status", json!("resolved")), ("fix", json!(fix))]);
+    let before = find_object(db, &place, kinds::CLASH, id, Find { lock: true, trash: true }).await?;
+    let saved = match &before {
+        Some(before) => save_object_at(db, &place, before, &data, None).await?,
+        None => insert_object(db, &place, kinds::CLASH, id, &data, None).await?,
+    };
+    log_object(&ctx, before.as_ref(), &saved);
+    Ok(clash_out(id, &saved.data, None))
 }
 
 fn kinds_enum() -> z::Schema {
@@ -696,7 +772,7 @@ pub fn connect_tool() -> Tool {
             ("provider", z::string().min(1).max(100)),
             ("kind", kinds_enum()),
             ("userId", id().optional()),
-            ("code", z::string().min(1).max(2000).optional()),
+            ("code", not_a_guess(z::string().min(1).max(2000)).optional()),
             ("state", z::string().min(1).max(2000).optional()),
             ("googleMailboxId", id().optional()),
         ]),
@@ -720,6 +796,10 @@ pub fn update_tool() -> Tool {
 
 pub fn disconnect_tool() -> Tool {
     Tool { input: z::object([("id", id())]), output: connection(), handler: handler(disconnect), ..defs::calendars_connections_disconnect() }
+}
+
+pub fn release_tool() -> Tool {
+    Tool { input: event_job_input(), output: z::object([("released", z::boolean())]), handler: handler(release), ..defs::calendars_connections_release() }
 }
 
 pub fn list_tool() -> Tool {
@@ -750,7 +830,7 @@ pub fn resolve_tool() -> Tool {
             ("fix", z::enumeration(&["reschedule", "cancel", "keep-both"])),
             ("start", instant().optional()),
             ("local", local_when().optional()),
-            ("timeZone", time_zone().optional().describe("The zone `local` is in (the person's own, as their screen shows it); the booking's own zone when absent. The booking keeps its zone either way.")),
+            ("timeZone", known_time_zone().optional().describe("The zone `local` is in (the person's own, as their screen shows it); the booking's own zone when absent. The booking keeps its zone either way.")),
         ]),
         output: clash(),
         handler: handler(resolve),
@@ -759,5 +839,5 @@ pub fn resolve_tool() -> Tool {
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![approval_tool(), connect_tool(), update_tool(), disconnect_tool(), list_tool(), clashes_tool(), resolve_tool()]
+    vec![approval_tool(), connect_tool(), update_tool(), disconnect_tool(), release_tool(), list_tool(), clashes_tool(), resolve_tool()]
 }

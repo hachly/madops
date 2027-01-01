@@ -8,7 +8,7 @@ use axum::http::Method;
 use madops_base::Platform;
 use madops_base::context::{BusinessEventInput, Ctx};
 use madops_base::db::{Param, Row};
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::front::{Answer, Incoming, Reply, routes::{AsyncHostTest, routes}};
 use madops_base::identity::{ProxyTrust, edge_place, request::js_host, request_origin};
 use madops_base::ids::random_uuid;
@@ -354,11 +354,11 @@ async fn serve(platform: Platform, req: Incoming) -> Result<Answer, Error> {
         let mut call = CallOptions::new(tenant, Surface::Rest);
         call.client_address = origin.and_then(|o| o.client_address);
         let result = platform.runtime().run(VISIT, data, call).await;
-        let Some(answer) = result.data() else {
+        let Some(answer) = result.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden])? else {
             return Ok(out.empty(404));
         };
         if token.is_none() {
-            token = text(answer, "id").map(str::to_owned)
+            token = text(&answer, "id").map(str::to_owned)
         }
         if direct {
             return Ok(out.json(200,&json!({"click":token,"visitor":visitor,"kind":row.string("kind"),"windowDays":settings["windowDays"]})));
@@ -367,8 +367,6 @@ async fn serve(platform: Platform, req: Incoming) -> Result<Answer, Error> {
     if direct {
         return Ok(out.empty(204));
     }
-    // A link on the sign-up host can survive a trip through a separate site
-    // even if that site has no tracker. Never set a parent-domain cookie.
     if signup_host && let Some(id) = &token {
         let name = if row.string("kind") == "recruit" { "recruit" } else { "referral" };
         let ttl = settings["windowDays"].as_u64().unwrap_or(90).clamp(1,365)*86_400;
@@ -398,8 +396,6 @@ fn is_signup_host(platform: &Platform, host: &str) -> bool {
     platform.settings().is_ok_and(|settings| settings.signup_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)))
 }
 
-// Only claim routes on their designated hosts. A 404 returned by a handler
-// would already have displaced a customer's published file at the same path.
 fn tracking_host(platform: &Platform, signup: bool) -> AsyncHostTest {
     let platform = platform.clone();
     Arc::new(move |host| {

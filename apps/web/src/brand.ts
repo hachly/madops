@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { productName } from '@mados/shared';
-import { brandStyleSheet, checkBrandColours, type BrandColours, type BrandThemeColours, type Theme } from '@mados/ui';
+import { brandStyleSheet, checkBrandColours, themeAccent, type BrandColours } from '@mados/ui';
 import type { Locale, Messages } from './i18n/translator.ts';
 
 export interface Brand {
@@ -38,12 +38,8 @@ export function backgroundOf(colours: { background?: string } | undefined): stri
 export function accentOf(colours: { primary?: string } | undefined): BrandColours {
   const primary = colours?.primary;
   if (primary === undefined || !HEX.test(primary)) return {};
-  const out: BrandColours = {};
-  for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
-    const set: BrandThemeColours = { accent: primary };
-    if (checkBrandColours({ [theme]: set }).length === 0) out[theme] = set;
-  }
-  return out;
+  const light = { accent: primary };
+  return checkBrandColours({ light }).length > 0 ? {} : { light, dark: themeAccent('dark', primary) };
 }
 
 export interface IconDocument {

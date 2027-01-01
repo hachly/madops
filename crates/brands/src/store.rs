@@ -9,12 +9,12 @@ use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, stringify};
-use madops_base::kit::{read_claims, sign_claims};
+use madops_base::kit::{read_claims, sign_public};
 use madops_base::record::{
     ACCOUNT_PLAN_LIMIT, Place, RecordUndoTarget, Restored, UndoItem, db_of, forbidden, invalid, json_object, not_found, one, require_account_plan_feature, rows, slug,
 };
 use madops_base::seams::declared::brands::SystemSender;
-use madops_base::shared::domain_name::routable;
+use madops_base::shared::domain_name::{enter_host, routable, zone_of};
 use madops_base::shared::system_emails::{SYSTEM_EMAIL_KINDS, SystemEmailOverrides, canonical_system_emails};
 use madops_base::tool::RoleAction;
 use madops_base::visibility::RecordVisibility;
@@ -434,9 +434,11 @@ pub async fn require_link_domain(db: &Db, brand_id: &str, host: &str, path: &str
 }
 
 pub fn domain_out(brand_id: &str, host: &str, purpose: &str, status: &str, token: &str, certificate: &str, edge_target: Option<&str>) -> Value {
-    let mut records = vec![json!({ "type": "TXT", "name": verification_name(host), "value": token })];
+    let zone = zone_of(host);
+    let record = |kind: &str, name: &str, value: &str| json!({ "type": kind, "name": name, "enterHost": enter_host(name, &zone), "value": value });
+    let mut records = vec![record("TXT", &verification_name(host), token)];
     if let (Some(target), true) = (edge_target, purpose != "email") {
-        records.push(json!({ "type": "CNAME", "name": host, "value": target }));
+        records.push(record("CNAME", host, target));
     }
     json!({
         "brandId": brand_id,
@@ -444,6 +446,7 @@ pub fn domain_out(brand_id: &str, host: &str, purpose: &str, status: &str, token
         "purpose": purpose,
         "status": status,
         "verification": { "type": "TXT", "name": verification_name(host), "value": token },
+        "zone": zone,
         "records": records,
         "certificate": certificate,
     })
@@ -462,7 +465,7 @@ async fn sub_accounts_of(db: &Db, brand_ids: &[String]) -> Result<HashMap<String
 }
 
 pub fn image_link(image_origin: &str, key: &[u8; 32], account_id: &str, brand_id: &str, which: &str) -> String {
-    format!("{image_origin}/brand-images/{}", sign_claims(key, &json!({ "a": account_id, "b": brand_id, "w": which })))
+    format!("{image_origin}/brand-images/{}", sign_public(key, &json!({ "a": account_id, "b": brand_id, "w": which })))
 }
 
 pub fn brand_image_link(hosts: &BrandHosts, account_id: &str, brand_id: &str, which: &str) -> String {

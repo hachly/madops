@@ -4,11 +4,8 @@
 
 import { createTenantDatabase } from '@mados/db';
 import type { LookupResult, SendProvider, SendResult } from '@mados/engine';
-import { SOCIAL_SEND_SEAM, accountReferences, referenceHolders, liveSocial, relaySocialNetwork, relaySocialSend, socialNetworkName, socialSeam, webFeeds, type SocialNetwork, type SocialSignIn } from '@mados/marketing';
-import { createSignIn } from '@mados/networks';
-import { randomBytes } from 'node:crypto';
+import { SOCIAL_SEND_SEAM, liveSocial, socialNetworkName, socialSeam, webFeeds } from '@mados/marketing';
 import { servedSendProvider } from '@mados/engine';
-import { relaySignIn } from '@mados/relay';
 import type { FakeProviders } from '../fakes.ts';
 import { MEDIA_HOST } from '../fakes-social-apis.ts';
 import { postgresFileStore } from '@mados/records';
@@ -67,22 +64,9 @@ async function ownUser(call: ObjectMakerContext['call']): Promise<string> {
   return id;
 }
 
-const withStates = new WeakMap<object, boolean>();
-
-export function relaySocialStates(fakes: FakeProviders, on: boolean): void {
-  withStates.set(fakes.relay, on);
-}
-
-function relayedSocial(
-  fakes: FakeProviders,
-  now: () => number,
-  handle: (subAccountId: string, network: string, ref: string) => Promise<string | null>,
-  holders: (network: string, handle: string) => Promise<number>,
-): { networks: SocialNetwork[]; send: SendProvider } {
-  const asked = relaySignIn(fakes.relay.connector);
-  const ended = (of: string) => asked.status({ handle: of }).then((status) => status.state === 'ended');
+function serveSocial(fakes: FakeProviders): void {
   fakes.relay.serve(SOCIAL_SEND_SEAM, servedSendProvider(fakes.marketing.socialProvider));
-  const networks = fakes.marketing.socialNetworks().map((fake): SocialNetwork => {
+  for (const fake of fakes.marketing.socialNetworks()) {
     fakes.relay.serve(socialSeam(fake.name), fake);
     fakes.relay.signsInTo(socialNetworkName(fake.name), {
       label: fake.label,
@@ -92,36 +76,7 @@ function relayedSocial(
       },
       revoke: (token) => fake.revoke(token),
     });
-    const through = relaySocialNetwork(fakes.relay.connector, fake, {
-      relay: { finish: (code, state) => asked.finish({ code, state }), disconnect: (of) => asked.disconnect({ handle: of }), ended, holders },
-    });
-    const states = createSignIn({ key: randomBytes(32), hookBase: 'https://hooks.harness.example', now, purpose: 'social', path: '/social/callback', confirmation: null });
-    const signIn: SocialSignIn = {
-      async authorize(place, origin) {
-        const state = states.state(place, fake.name, origin);
-        const { url } = await asked.start({ network: socialNetworkName(fake.name), subAccountId: place.subAccountId, returnTo: `https://hooks.harness.example/social/callback/${fake.name}`, state });
-        return `${url}?state=${encodeURIComponent(state)}`;
-      },
-      checkState: (state, place) => states.check(state, place, fake.name),
-    };
-    const network: SocialNetwork = {
-      ...through,
-      async connect(code, context) {
-        if (!context) return { ok: false, reason: 'The sign-in named no Sub-account.' };
-        if (withStates.get(fakes.relay) === true) return through.connect(code, context);
-        const state = context.state ?? 'harness-sign-in';
-        const { url } = await asked.start({ network: socialNetworkName(fake.name), subAccountId: context.place.subAccountId, returnTo: `https://hooks.harness.example/social/callback/${fake.name}`, state });
-        const back = await fakes.relay.fetch(new Request(`${url}?code=${encodeURIComponent(code)}`));
-        const returned = new URL(back.headers.get('location') ?? 'https://none.invalid/');
-        const relayCode = returned.searchParams.get('code');
-        if (relayCode === null) return { ok: false, reason: returned.searchParams.get('error_description') ?? 'The sign-in was not finished at the relay.' };
-        return through.connect(relayCode, { ...context, state });
-      },
-    };
-    Object.defineProperty(network, 'signIn', { get: () => (withStates.get(fakes.relay) === true ? signIn : undefined), enumerable: true, configurable: true });
-    return network;
-  });
-  return { networks, send: relaySocialSend(fakes.relay.connector, { handle }) };
+  }
 }
 
 function factsOf(target: object): Record<string, unknown> {
@@ -176,11 +131,10 @@ function bridgeToRust(rust: RustSeam, groups: Record<string, () => readonly obje
   );
 }
 
-
 export default defineHarnessModule({
   name: 'marketing',
   after: ['records'],
-  compose({ db, fakes, now, onError, pools, records, linkKey, options, rust }) {
+  compose({ db, fakes, harness, now, onError, pools, records, linkKey, options, rust }) {
     if (!records) throw new Error('Marketing composes after Records, whose file store and links video testimonials use');
     const sidePool = new pg.Pool({ ...(pools.app.options.connectionString === undefined ? {} : { connectionString: pools.app.options.connectionString }), max: 2 });
     sidePool.on('error', () => undefined);
@@ -206,11 +160,9 @@ export default defineHarnessModule({
       links: records.links,
     });
     const liveNames = new Set(live.networks.map((n) => n.name));
-    const relayed = options.relay?.social
-      ? relayedSocial(fakes, now, async (subAccountId, network, ref) => (await accountReferences(pools.migrator, db)(subAccountId, network, ref))?.reference ?? null, referenceHolders(pools.migrator, db))
-      : null;
-    const fakeNetworks = relayed?.networks ?? fakes.marketing.socialNetworks();
-    const fakeSend = relayed?.send ?? fakes.marketing.socialProvider;
+    const relayed = options.relay?.social === true;
+    if (relayed) serveSocial(fakes);
+    const fakeSend = fakes.marketing.socialProvider;
     const liveSend: SendProvider = {
       send: (request, { timeoutMs, mayWrite }) => rust.server().hook('marketing', 'social-send', { request, timeoutMs, mayWrite: mayWrite() }) as Promise<SendResult>,
       lookup: (ref) => rust.server().hook('marketing', 'social-lookup', ref) as Promise<LookupResult>,
@@ -223,11 +175,11 @@ export default defineHarnessModule({
           network = (JSON.parse(request.body) as { network?: unknown }).network;
         } catch {
         }
-        return typeof network === 'string' && liveNames.has(network) ? liveSend.send(request, sendOptions) : fakeSend.send(request, sendOptions);
+        return typeof network === 'string' && (relayed || liveNames.has(network)) ? liveSend.send(request, sendOptions) : fakeSend.send(request, sendOptions);
       },
       async lookup(ref) {
         const found = await liveSend.lookup(ref);
-        return found === false ? fakeSend.lookup(ref) : found;
+        return found === false && !relayed ? fakeSend.lookup(ref) : found;
       },
     };
     const audienceTags = new Map<string, string>();
@@ -238,7 +190,7 @@ export default defineHarnessModule({
       rust,
       {
         reviewSites: () => (options.reviewSites === 'none' ? [] : fakes.marketing.reviewSites()),
-        social: () => fakeNetworks,
+        social: () => fakes.marketing.socialNetworks(),
         ads: () => fakes.marketing.adNetworks(),
         listings: () => [fakes.marketing.listings.port],
       },
@@ -251,8 +203,8 @@ export default defineHarnessModule({
           verifiedMedia,
           reviewSites: options.reviewSites ?? null,
           googleAds: options.googleAds !== false,
-          relaySocial: options.relay?.social === true,
-          metaAds: { appId: app.appId, appSecret: app.appSecret },
+          relaySocial: relayed,
+          metaAds: { appId: app.appId, appSecret: app.appSecret, configId: 'ads-portfolio' },
         }),
         feeds: (url) => feeds.read(url),
       },
@@ -290,10 +242,13 @@ export default defineHarnessModule({
           idOf(await call('social.posts.create', { accountIds: [await account(call)], text: 'A planned post.', scheduledAt: new Date(now() + 86_400_000).toISOString() })),
         'campaigns.approval:approval': async ({ call, tool }) => {
           const post = idOf(await call('social.posts.create', { accountIds: [await account(call)], text: 'A post for the client to approve.' }));
-          if (tool === 'campaigns.approval.decide') await call('campaigns.approval.request', { id: post, approverIds: [await ownUser(call)] });
+          if (tool === 'campaigns.approval.decide') {
+            const asked = await harness().as('Acme Admin', { subAccount: 'Acme' }).driver('rest').call('campaigns.approval.request', { id: post, approverIds: [await ownUser(call)] });
+            if (!asked.ok) throw new Error(`Acme's Admin could not ask for approval: ${JSON.stringify(asked)}`);
+          }
           return post;
         },
-        'campaigns.approval:approver': async ({ call }) => ownUser(call),
+        'campaigns.approval:approver': () => Promise.resolve(harness().world.user('Acme Admin').id),
         'campaigns.review-links:reviewLink': async ({ call, tool }) => {
           const post = idOf(await call('social.posts.create', { accountIds: [await account(call)], text: 'A post for an outside reviewer.' }));
           if (tool !== 'campaigns.review-links.revoke') return post;
@@ -302,12 +257,17 @@ export default defineHarnessModule({
         'social.queues:account': async ({ call }) => account(call),
         'email-campaigns:template': async ({ call }) =>
           idOf(await call('email-templates.create', { name: `Newsletter ${Date.now()}`, subject: 'News for {{contact.first_name|there}}', document: [{ type: 'text', props: { text: 'Hello {{contact.first_name|there}}' } }] })),
-        'email-campaigns:campaign': async ({ call }) => {
+        'email-campaigns:campaign': async ({ call, tool }) => {
           await call('sending-businesses.update', { postalAddress: { lines: ['1 Harbor Street'], city: 'Washington', region: 'DC', postalCode: '20001', country: 'US' } }).catch(() => undefined);
           const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           const template = idOf(await call('email-templates.create', { name: `Send check ${stamp}`, subject: 'News', document: [{ type: 'text', props: { text: 'Hello {{contact.first_name|there}}' } }] }));
           const contact = idOf(await call('contacts.create', { firstName: 'Reader', email: `reader-${stamp}@example.com` }));
-          return idOf(await call('email-campaigns.create', { templateId: template, audience: { contactIds: [contact] } }));
+          const campaign = idOf(await call('email-campaigns.create', { templateId: template, audience: { contactIds: [contact] } }));
+          if (tool === 'email-campaigns.resend') {
+            const { sends } = (await call('email-campaigns.schedule', { id: campaign })) as { sends?: { jobId: string }[] };
+            for (const { jobId } of sends ?? []) await call('records.bulk.cancel', { id: jobId });
+          }
+          return campaign;
         },
         'email-campaigns.rss:template': async ({ call, fakes: f }) => {
           f.http.route(EXAMPLE_FEED_HOST, [{ status: 200, body: EXAMPLE_FEED, headers: { 'content-type': 'application/rss+xml' } }]);

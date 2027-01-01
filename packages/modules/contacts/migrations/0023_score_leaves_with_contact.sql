@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the release before writes contact_score_events only for a Contact it holds (a records row), names no merged_from, and calls contact_erase with the same signature and grant
-
 CREATE OR REPLACE FUNCTION public.contact_erase(p_sub_account uuid, p_account uuid, p_contact uuid, OUT erased timestamptz, OUT record_version bigint)
   LANGUAGE plpgsql
   SECURITY DEFINER

@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { defineConfig } from 'vitest/config';
-import { testOptions } from '../../../tools/agent/vitest-plan.mjs';
+import { testOptions } from '../../../tools/dev/vitest-plan.mjs';
 
 export default defineConfig({
   test: {

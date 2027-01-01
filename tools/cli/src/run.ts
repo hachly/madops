@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { parseArgs } from 'node:util';
+import { readable, safe } from './print.ts';
 import { siteFolder } from './upload.ts';
 
 const UPLOAD = 'sites.projects.upload';
@@ -45,9 +46,10 @@ export type CliCall = (
 export interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
+  columns?: number;
 }
 
-export async function runCli(argv: readonly string[], deps: { manifest: CliManifest; call: CliCall; io: CliIo }): Promise<number> {
+export async function runCli(argv: readonly string[], deps: { manifest: CliManifest; call: CliCall; io: CliIo; stdin?: () => Promise<string> }): Promise<number> {
   const { manifest, call, io } = deps;
   const firstFlag = argv.findIndex((arg) => arg.startsWith('-'));
   const words = firstFlag === -1 ? [...argv] : argv.slice(0, firstFlag);
@@ -70,7 +72,7 @@ export async function runCli(argv: readonly string[], deps: { manifest: CliManif
       options: {
         ...(command.tool === UPLOAD ? { path: { type: 'string' as const } } : {}),
         json: { type: 'boolean' },
-        help: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
         input: { type: 'string' },
         'operation-id': { type: 'string' },
         'approval-id': { type: 'string' },
@@ -91,7 +93,7 @@ export async function runCli(argv: readonly string[], deps: { manifest: CliManif
 
   let input: Record<string, unknown> = {};
   try {
-    if (typeof values['input'] === 'string') input = JSON.parse(values['input']) as Record<string, unknown>;
+    if (typeof values['input'] === 'string') input = wholeInput(values['input'] === '-' && deps.stdin ? await deps.stdin() : values['input']);
     for (const flag of command.flags) {
       const value = values[flag.name];
       if (value === undefined) continue;
@@ -113,7 +115,7 @@ export async function runCli(argv: readonly string[], deps: { manifest: CliManif
   if (typeof values['sub-account'] === 'string') options.subAccountId = values['sub-account'];
   try {
     const result = await call(command.tool, input, options);
-    io.stdout(json ? JSON.stringify(result.data, null, 2) : plain(result.data));
+    io.stdout(json ? JSON.stringify(result.data, null, 2) : readable(result.data, io.columns));
     if (result.operation?.note) io.stderr(result.operation.note);
     if (result.operation?.entryId) io.stderr(`Activity log entry: ${result.operation.entryId}`);
     return 0;
@@ -122,6 +124,17 @@ export async function runCli(argv: readonly string[], deps: { manifest: CliManif
     io.stderr(json ? JSON.stringify({ error: body }, null, 2) : plainError(body));
     return 1;
   }
+}
+
+function wholeInput(text: string): Record<string, unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('--input must be a JSON object, such as {"limit": 5}.');
+  return value as Record<string, unknown>;
 }
 
 function convert(flag: CliFlag, value: unknown): unknown {
@@ -155,16 +168,9 @@ function usage(command: CliCommand): string {
     return `  --${flag.type === 'boolean' ? `[no-]${flag.name}` : flag.name}${kind}${notes ? `  (${notes})` : ''}${flag.description ? `  ${flag.description}` : ''}`;
   });
   if (command.tool === UPLOAD) flags.unshift('  --path <folder>  read built Site files locally, including index.html');
-  const common = ['  --input <json>  the whole input as JSON', '  --sub-account <id>  the Sub-account to act in', '  --json  print JSON'];
+  const common = ['  --input <json>  the whole input as JSON, or - to read it from stdin', '  --sub-account <id>  the Sub-account to act in', '  --json  print JSON'];
   if (command.changes) common.push('  --operation-id <id>  reuse to retry safely');
   return [`${command.words.join(' ')}: ${command.title}`, command.description, ...flags, ...common].join('\n');
-}
-
-function plain(data: unknown): string {
-  if (data === null || typeof data !== 'object' || Array.isArray(data)) return JSON.stringify(data, null, 2);
-  return Object.entries(data as Record<string, unknown>)
-    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-    .join('\n');
 }
 
 interface ErrorBody {
@@ -190,5 +196,5 @@ function plainError(body: ErrorBody): string {
   if (body.suggestions?.length) lines.push(`  Did you mean: ${body.suggestions.join(', ')}`);
   if (body.approval) lines.push(`  Approval id: ${body.approval.id}${body.approval.url ? ` (${body.approval.url})` : ''}`);
   if (body.next) lines.push(`  Next: ${body.next}`);
-  return lines.join('\n');
+  return safe(lines.join('\n'));
 }

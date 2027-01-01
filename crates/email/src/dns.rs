@@ -4,12 +4,17 @@
 
 use std::sync::LazyLock;
 
+use async_trait::async_trait;
+use madops_base::error::Error;
+use madops_base::seams::declared::email::BrandMail;
+use madops_base::seams::edge::{Dns, DnsRecord};
 use madops_base::shared::{js, spf};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::providers::{DnsResolver, EmailZones};
+use crate::providers::{EmailZones, email};
+use madops_base::json::text_of as field;
 
 fn kind_name(kind: &str) -> &'static str {
     match kind {
@@ -47,10 +52,6 @@ fn tidy(value: &str) -> String {
     let unquoted = QUOTES.replace_all(js::trim(value), "");
     let undotted = DOT_END.replace(&unquoted, "");
     js::to_lower(&SPACES.replace_all(&undotted, " "))
-}
-
-fn field<'a>(record: &'a Value, key: &str) -> &'a str {
-    record.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 fn fits(record: &Value, found: &str) -> bool {
@@ -102,11 +103,19 @@ fn with_publish(mut record: Value, publish: &str) -> Value {
     record
 }
 
-pub async fn advise_spf(dns: Option<&dyn DnsResolver>, records: &[Value]) -> Vec<Value> {
+async fn look_up(dns: &dyn Dns, type_: &str, host: &str) -> Result<Vec<String>, Error> {
+    match type_ {
+        "MX" => dns.resolve_mx(host).await,
+        "CNAME" => dns.resolve(DnsRecord::Cname, host).await,
+        _ => dns.resolve(DnsRecord::Txt, host).await,
+    }
+}
+
+pub async fn advise_spf(dns: &dyn Dns, records: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for record in records {
-        let found = match (dns, field(record, "kind")) {
-            (Some(dns), "spf") => dns.lookup("TXT", field(record, "host")).await,
+        let found = match field(record, "kind") {
+            "spf" => look_up(dns, "TXT", field(record, "host")).await.unwrap_or_default(),
             _ => Vec::new(),
         };
         out.push(match spf_merge(record, &found) {
@@ -117,22 +126,23 @@ pub async fn advise_spf(dns: Option<&dyn DnsResolver>, records: &[Value]) -> Vec
     out
 }
 
-pub async fn check_records(dns: Option<&dyn DnsResolver>, records: &[Value]) -> Vec<Value> {
+pub async fn check_records(dns: &dyn Dns, records: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for record in records {
         let kind = field(record, "kind");
         let type_ = field(record, "type");
         let host = field(record, "host");
         let value = field(record, "value");
-        let found = match dns {
-            Some(dns) => dns.lookup(type_, host).await,
-            None => Vec::new(),
+        let Ok(found) = look_up(dns, type_, host).await else {
+            out.push(record.clone());
+            continue;
         };
-        let relevant: Vec<String> = match kind {
+        let mut relevant: Vec<String> = match kind {
             "spf" => found.into_iter().filter(|v| tidy(v).starts_with("v=spf1")).collect(),
             "dmarc" => found.into_iter().filter(|v| tidy(v).starts_with("v=dmarc1")).collect(),
             _ => found,
         };
+        relevant.sort();
         let name = format!("{} record ({type_} at {host})", kind_name(kind));
         let tail = tidy(value).split(".dkim.").nth(1).unwrap_or("").to_owned();
         let stale = kind == "dkim" && !relevant.is_empty() && relevant.iter().all(|v| tidy(v).ends_with(&format!(".dkim.{tail}")));
@@ -176,4 +186,19 @@ pub fn failing_kinds(records: &[Value]) -> Vec<String> {
         }
     }
     out
+}
+
+pub struct OwnBrandMail;
+
+#[async_trait]
+impl BrandMail for OwnBrandMail {
+    async fn records(&self, domain_id: &str, domain: &str) -> Result<Vec<Value>, Error> {
+        let deps = email();
+        let wanted: Vec<Value> = records_for(&deps.zones(), domain_id, domain).as_array().into_iter().flatten().filter(|r| field(r, "kind") != "mx").cloned().collect();
+        Ok(check_records(deps.dns()?.as_ref(), &wanted).await)
+    }
+
+    async fn confirm(&self, domain: &str, account_id: &str) -> Result<Value, Error> {
+        email().confirm_domain(domain, account_id, None).await
+    }
 }

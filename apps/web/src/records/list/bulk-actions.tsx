@@ -4,16 +4,20 @@
 
 import { Button, Checkbox, DialogContent, Dialog, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { useApi, useToolQuery, type Api } from '../../api/api-context.tsx';
+import { DateTimeInput } from '../../shared/date-input.tsx';
+import { useApi, type Api } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import { newOperationId, ToolCallError } from '../../api/tools.ts';
+import { errorOf, newOperationId, ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { kindWord, sharedTool } from '../kinds.ts';
 import { Editable } from '../page/editable.tsx';
 import { isLinkedKey } from './linked-fields.ts';
 import type { BulkAction, ListSelection, RecordKindConfig, RecordRow, Selection, SelectionWithExclusions } from '../types.ts';
 import { fieldKey, isEmpty, type FieldRef } from '../values.tsx';
+import { useToast } from '../../shell/toasts.tsx';
+import { InTheWayList, inTheWay } from '../../shared/in-the-way.tsx';
 import { PersonPicker } from '../../shared/people.tsx';
+import { ListedPicker, PUBLISHED_WORKFLOWS } from '../../shared/listed-picker.tsx';
 
 const BLANK_ROW: RecordRow = { id: '', version: 0, ownerId: null, followerIds: [], tags: [], fields: {}, createdAt: '', deletedAt: null };
 
@@ -43,24 +47,9 @@ export async function matchingIds(api: Api, kind: RecordKindConfig, selection: S
 
 function WorkflowSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const { t } = useApp();
-  const list = useToolQuery('workflows.list', { status: ['published'], limit: 200 });
-  const workflows = list.data?.workflows ?? [];
-  if (list.error) return <Notice tone="danger" title={t('records.bulk.failed')} description={list.error.message} />;
-  if (list.data && workflows.length === 0) return <p className="text-body text-text-muted">{t('records.bulk.noWorkflows')}</p>;
   return (
     <FieldRow label={t('records.bulk.workflow')} htmlFor="bulk-workflow">
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger id="bulk-workflow" className="w-full" data-testid="bulk-workflow">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {workflows.map((w) => (
-            <SelectItem key={w.id} value={w.id}>
-              {w.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <ListedPicker of={PUBLISHED_WORKFLOWS} id="bulk-workflow" label={t('records.bulk.workflow')} value={value || null} onChange={(id) => onChange(id ?? '')} empty={t('records.bulk.noWorkflows')} testId="bulk-workflow" />
     </FieldRow>
   );
 }
@@ -72,6 +61,7 @@ type Step =
   | { name: 'approval'; approvalId: string; status: string }
   | { name: 'running'; job: BulkJob }
   | { name: 'done'; job: BulkJob; reasons: { reason: string; count: number }[] }
+  | { name: 'ahead'; lines: string[]; changed: boolean }
   | { name: 'failed'; message: string };
 
 export interface BulkDialogProps {
@@ -89,18 +79,18 @@ interface Drip {
   size: number;
   every: number;
   unit: 'hours' | 'days';
-  startAt: string;
+  startAt: string | null;
 }
-const NO_DRIP: Drip = { on: false, size: 25, every: 1, unit: 'days', startAt: '' };
+const NO_DRIP: Drip = { on: false, size: 25, every: 1, unit: 'days', startAt: null };
 function dripInput(drip: Drip): { batch?: { size: number; everyMinutes: number }; startAt?: string } {
   if (!drip.on) return {};
-  const startAt = drip.startAt === '' ? null : new Date(drip.startAt);
-  return { batch: { size: Math.max(1, drip.size), everyMinutes: Math.max(1, drip.every) * (drip.unit === 'days' ? 1440 : 60) }, ...(startAt && !Number.isNaN(startAt.getTime()) ? { startAt: startAt.toISOString() } : {}) };
+  return { batch: { size: Math.max(1, drip.size), everyMinutes: Math.max(1, drip.every) * (drip.unit === 'days' ? 1440 : 60) }, ...(drip.startAt ? { startAt: drip.startAt } : {}) };
 }
 
 export function BulkDialog({ kind, choice, selection, onClose, fields = [], labelOf }: BulkDialogProps) {
   const { t, format } = useApp();
   const api = useApi();
+  const toast = useToast();
   const [step, setStep] = useState<Step>({ name: 'input' });
   const [tag, setTag] = useState('');
   const [channel, setChannel] = useState<'sms' | 'email'>('sms');
@@ -143,12 +133,13 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
     try {
       let chosen: Selection;
       let count: number;
-      if ('matching' in selection) {
-        chosen = { ids: await matchingIds(api, kind, selection, next) };
+      const matching = 'matching' in selection ? selection : next.type === 'delete' && 'filter' in selection ? { matching: selection.filter, excluded: [] } : null;
+      if (matching) {
+        chosen = { ids: await matchingIds(api, kind, matching, next) };
         count = chosen.ids.length;
       } else {
-        chosen = selection;
-        const result = await api.call(sharedTool(kind, 'records.bulk.preview'), { ...(kind.sharedTools ? {} : { kind: kind.kind }), selection, action: next });
+        chosen = selection as Selection;
+        const result = await api.call(sharedTool(kind, 'records.bulk.preview'), { ...(kind.sharedTools ? {} : { kind: kind.kind }), selection: chosen, action: next });
         count = result.count;
       }
       if (id !== operation.current) return;
@@ -167,13 +158,10 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
       current = await api.call(sharedTool(kind, 'records.bulk.get'), { id: current.id });
       setStep({ name: 'running', job: current });
     }
-    let reasons: { reason: string; count: number }[] = [];
-    if (current.skipped + current.failed > 0) {
-      const read = await api.call(sharedTool(kind, 'records.bulk.get'), { id: current.id, results: true }).catch(() => ({ results: [] }));
-      const counts = new Map<string, number>();
-      for (const r of read.results ?? []) if ((r.outcome === 'skipped' || r.outcome === 'failed') && r.reason) counts.set(r.reason, (counts.get(r.reason) ?? 0) + 1);
-      reasons = [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count).slice(0, 5);
-    }
+    current = await api.call(sharedTool(kind, 'records.bulk.get'), { id: current.id, results: true }).catch(() => current);
+    const counts = new Map<string, number>();
+    for (const r of current.results ?? []) if ((r.outcome === 'skipped' || r.outcome === 'failed') && r.reason) counts.set(r.reason, (counts.get(r.reason) ?? 0) + 1);
+    const reasons = [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count).slice(0, 5);
     setStep({ name: 'done', job: current, reasons });
   }
 
@@ -192,8 +180,17 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
         await waitForApproval(error.body.approval.id);
         return;
       }
-      setStep({ name: 'failed', message: (error as Error).message });
+      const lines = error instanceof ToolCallError ? inTheWay(error, 'action.appointments') : null;
+      setStep(lines && previewed.current.action.type === 'delete' ? { name: 'ahead', lines, changed: previewed.current.action.appointments !== undefined } : { name: 'failed', message: (error as Error).message });
     }
+  }
+
+  function choose(appointments: 'cancel' | 'keep', appointmentsShown?: string[]) {
+    if (!previewed.current) return;
+    previewed.current = { ...previewed.current, action: { type: 'delete', appointments, ...(appointmentsShown ? { appointmentsShown } : {}) } };
+    operation.current = newOperationId();
+    setStep({ name: 'counting' });
+    void start();
   }
 
   async function waitForApproval(approvalId: string) {
@@ -383,6 +380,20 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
             </div>
           </div>
         ) : null}
+        {step.name === 'ahead' ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-body text-text-secondary">{t('records.bulk.ahead')}</p>
+            <InTheWayList lines={step.lines} changed={step.changed} />
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={() => choose('keep')} data-testid="bulk-ahead-keep">
+                {t('records.bulk.ahead.keep')}
+              </Button>
+              <Button variant="danger" onClick={() => choose('cancel', step.lines)} data-testid="bulk-ahead-cancel">
+                {t('records.ahead.cancel')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {step.name === 'approval' ? (
           <Notice
             tone={step.status === 'waiting' ? 'info' : 'danger'}
@@ -417,7 +428,7 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
             ) : null}
             <div className="flex justify-end gap-2">
               {step.name === 'running' ? (
-                <Button variant="ghost" onClick={() => void api.call(sharedTool(kind, 'records.bulk.cancel'), { id: step.job.id }).catch(() => undefined)}>
+                <Button variant="ghost" onClick={() => void api.call(sharedTool(kind, 'records.bulk.cancel'), { id: step.job.id }).catch((caught) => toast({ message: errorOf(caught).message, tone: 'danger' }))}>
                   {t('records.bulk.cancelJob')}
                 </Button>
               ) : (
@@ -441,7 +452,7 @@ function dripEvery(t: ReturnType<typeof useApp>['t'], minutes: number): string {
 }
 
 function DripFields({ drip, onChange, count }: { drip: Drip; onChange: (drip: Drip) => void; count: number }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const set = (patch: Partial<Drip>) => onChange({ ...drip, ...patch });
   const batches = Math.ceil(count / Math.max(1, drip.size));
   return (
@@ -469,7 +480,7 @@ function DripFields({ drip, onChange, count }: { drip: Drip; onChange: (drip: Dr
               </SelectContent>
             </Select>
             <FieldRow label={t('records.bulk.drip.start')} htmlFor="bulk-drip-start">
-              <Input id="bulk-drip-start" type="datetime-local" value={drip.startAt} onChange={(e) => set({ startAt: e.target.value })} data-testid="bulk-drip-start" />
+              <DateTimeInput id="bulk-drip-start" zone={prefs.timeZone} value={drip.startAt} onChange={(startAt) => set({ startAt })} data-testid="bulk-drip-start" />
             </FieldRow>
           </div>
           <p className="text-small text-text-secondary">{t('records.bulk.drip.summary', { batches: format.number(batches), size: format.number(Math.max(1, drip.size)) })}</p>

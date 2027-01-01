@@ -9,10 +9,11 @@ use madops_base::error::Error;
 use madops_base::js::truthy;
 use madops_base::seams::engine::{WORKFLOW_CONTACT_COPY, WorkflowDefinitionInput};
 use madops_base::tool::BoxFuture;
+use madops_base::visibility::PublishedLimits;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::Contracts;
-use crate::definition::{exits, steps_of, triggers_of};
+use crate::definition::{exits, start_of, steps_of};
 use crate::enrollments::EnrollmentRow;
 
 pub const STEP_TOOL: &str = "workflows.steps.run";
@@ -72,9 +73,6 @@ pub fn ai_step_tools(step: &Value) -> Vec<String> {
             if let Some(tool) = tool.as_str() {
                 add(&mut tools, tool);
             }
-        }
-        if truthy(agent.and_then(|a| a.get("webSearch")).unwrap_or(&Value::Null)) {
-            add(&mut tools, "ai.web.search");
         }
         if agent.and_then(|a| a.get("mcpServerIds")).and_then(Value::as_array).is_some_and(|l| !l.is_empty()) {
             add(&mut tools, CONNECTOR_TOOL);
@@ -251,6 +249,7 @@ pub struct Pinned {
     pub type_: String,
     pub sub_account_id: Option<String>,
     pub pins: Value,
+    pub limits: Option<PublishedLimits>,
     pub windows: Option<Vec<String>>,
     pub until_timers: Option<Vec<String>>,
 }
@@ -288,6 +287,9 @@ pub fn engine_program(definition: &Value, contracts: &Contracts, pinned: Option<
         b.insert("subAccountId".into(), p.sub_account_id.clone().map_or(Value::Null, Value::String));
         if !p.pins.is_null() {
             b.insert("pins".into(), p.pins.clone());
+        }
+        if let Some(limits) = &p.limits {
+            b.insert("limits".into(), json!(limits));
         }
         if let Some(windows) = &p.windows {
             b.insert("windows".into(), json!(windows));
@@ -335,7 +337,7 @@ pub fn engine_program(definition: &Value, contracts: &Contracts, pinned: Option<
         }
         if kind == "ai" && !off {
             let cap = step.get("spendingCap").and_then(|c| c.get("amountMicros")).cloned().filter(|v| !v.is_null()).unwrap_or(Value::Null);
-            own.insert("agent".into(), json!({ "tools": ai_step_tools(step), "spendingCapMicros": cap }));
+            own.insert("agent".into(), json!({ "tools": ai_step_tools(step), "spendingCapMicros": cap, "actsAtOnce": step.get("approvals").and_then(Value::as_str) == Some("at-once") }));
         }
         let seconds = wait_seconds(step);
         let after = |next: Option<&Value>| -> Option<String> {
@@ -399,9 +401,7 @@ pub fn engine_program(definition: &Value, contracts: &Contracts, pinned: Option<
             steps.push(json!({ "id": window_id(id), "kind": "wait", "until": format!("{{{{steps.{id}.until}}}}"), "next": id }));
         }
     }
-    let triggers = triggers_of(definition);
-    let start = triggers.first().and_then(|t| t.get("start")).and_then(Value::as_str).map(str::to_owned).or_else(|| steps_in.first().map(|s| id_of(s).to_owned()));
-    if let Some(start) = start.filter(|s| !s.is_empty()) {
+    if let Some(start) = start_of(definition).filter(|s| !s.is_empty()) {
         program.insert("start".into(), Value::String(start));
     }
     program.insert("steps".into(), Value::Array(steps));

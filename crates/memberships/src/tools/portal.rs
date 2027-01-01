@@ -5,28 +5,33 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
-use madops_base::context::{ChangeLine, Ctx, kept};
+use madops_base::context::{ChangeLine, Ctx, NestedCallOptions, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::same_value;
 use madops_base::kit::portal_parts::PORTAL_PARTS_READ;
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, invalid, json_object, not_found, one, place_of, record_tool, rows, text};
-use madops_base::shared::js;
+use madops_base::record::country::place_language;
+use madops_base::record::kinds::standard_values;
+use madops_base::record::{self, EXAMPLE_ID, PRINCIPALS, Place, db_of, invalid, json_object, may_do, not_found, one, place_of, record_tool, refuse_new_hidden_calendars, rows, text};
+use madops_base::shared::{js, words};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, PublicToken, RoleAction, Tool, UndoBy, UndoRule, VisitorEntry, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Map, Value, json};
 
-use super::common::{ID, MEMBER, instant, require_contacts, time_zone};
-use crate::access::{Opened, member_here, opened_for, opens};
+use super::catalogue::used_up;
+use super::common::{ID, MEMBER, browser_time_zone, instant, require_contacts};
+use super::covers::cover_out;
+use crate::access::{EntitlementFilter, Opened, entitlements_of, member_here, opened_for, opens};
 use crate::community::{community_data, in_group, join_question_out, join_questions};
 use crate::courses::{course_data, lesson_states, outline_of, progress_of};
-use crate::members::{MemberRow, MemberWrite, live_member, log_member, member_name, put_member};
+use crate::members::{MemberRow, MemberWrite, is_member, live_member, log_member, member_name, member_row, put_member};
 use crate::pages::{PAGE_LINK, page_holders, published_page_link};
-use crate::portal::{PARTS, PORTAL_TOKEN, PORTAL_URL_CALLS, Portal, domain_verified, log_portal, part_on, portal_by_slug, portal_of_place, portal_url, settings_schema, write_portal};
+use crate::portal::{PARTS, PORTAL_TOKEN, PORTAL_URL_CALLS, Portal, check_closing, domain_verified, log_portal, part_on, portal_action, portal_by_slug, portal_of_place, portal_url, settings_schema, write_portal};
 use crate::store::{Find, ListOptions, MEMBERSHIPS, ObjectRow, config_copy, find_object, get_object, list_objects, member_data};
 use crate::util::{at, iso, iso_value, parsed, spread, unique};
+use crate::store::permission;
 
 fn parts_schema() -> Schema {
     z::object(PARTS.iter().map(|p| (*p, z::boolean())))
@@ -104,16 +109,18 @@ fn home_schema() -> Schema {
                 ("id", ID.clone()),
                 ("name", z::string()),
                 ("description", z::string()),
+                ("coverUrl", cover_out()),
                 ("lessons", z::number().int()),
                 ("completed", z::number().int()),
                 ("nextLessonId", ID.clone().nullable()),
             ])),
         ),
-        ("communities", z::array(home_item())),
+        ("communities", z::array(home_item().extend([("coverUrl", cover_out())]))),
         (
             "groupsToJoin",
             z::array(home_item().extend([
                 ("description", z::string()),
+                ("coverUrl", cover_out()),
                 ("joinPolicy", z::enumeration(&["invite", "request", "open"])),
                 ("joinsAtOnce", z::boolean()),
                 ("questions", z::array(z::string())),
@@ -124,8 +131,10 @@ fn home_schema() -> Schema {
         ("pages", z::array(home_item())),
         ("events", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("startsAt", instant().nullable())]))),
         ("offers", z::array(home_item())),
+        ("paused", z::array(home_item().extend([("until", z::string().nullable())])).describe("Offers of theirs that are closed while the subscription that pays for each is paused: until when, if a day is planned.")),
         ("assistant", z::object([("widgetKey", z::string())]).nullable()),
         ("homePage", z::object([("id", ID.clone()), ("name", z::string()), ("url", z::string()), ("expiresAt", instant())]).nullable()),
+        ("booking", z::boolean().describe("Whether the business shows a Calendar here to book on.")),
         ("readOnly", z::boolean()),
     ])
 }
@@ -166,6 +175,7 @@ async fn groups_to_join_for(db: &Db, place: &Place, contact_id: &str, opened: &O
             "id": c.id,
             "name": c.name,
             "description": d["description"],
+            "coverUrl": d["coverUrl"],
             "joinPolicy": policy,
             "joinsAtOnce": policy == "open" || opens(opened, "community", &c.id),
             "questions": fields.iter().map(|q| q["label"].clone()).collect::<Vec<_>>(),
@@ -196,6 +206,7 @@ pub async fn home_of(ctx: &Ctx, db: &Db, place: &Place, portal: &Portal, contact
             "id": course.id,
             "name": course.name,
             "description": course_data(course)["description"],
+            "coverUrl": course_data(course)["coverUrl"],
             "lessons": outline.lessons.len(),
             "completed": completed,
             "nextLessonId": next.map(|l| l.id.clone()),
@@ -223,26 +234,28 @@ pub async fn home_of(ctx: &Ctx, db: &Db, place: &Place, portal: &Portal, contact
     } else {
         Vec::new()
     };
-    let offers = if opened.offers.is_empty() { Vec::new() } else { list_objects(db, place, "offer", ListOptions::ids(opened.offers.iter().cloned().collect())).await? };
+    let held: Vec<String> = opened.offers.iter().chain(opened.paused.keys()).cloned().collect();
+    let (offers, closed): (Vec<_>, Vec<_>) = if held.is_empty() { (Vec::new(), Vec::new()) } else { list_objects(db, place, "offer", ListOptions::ids(held)).await?.into_iter().partition(|o| opened.offers.contains(&o.id)) };
+    let theirs = entitlements_of(db, place, &EntitlementFilter { contact_ids: Some(vec![contact_id.to_owned()]), unended_only: true, ..EntitlementFilter::default() }).await?;
+    let used = used_up(db, place, contact_id, &offers, &theirs, at_ms).await?;
     let widget_key = assistant_key(portal);
     let home_page = home_page_of(ctx, db, place, portal, &opened).await?;
-    let name = match portal.name() {
-        Some(name) => name,
-        None => brand_name(ctx).await?.unwrap_or_else(|| "Client portal".to_owned()),
-    };
+    let name = business_name(ctx, portal).await?;
     let url = portal_url(ctx, portal).await?;
     Ok(json!({
         "portal": { "id": portal.id, "name": name, "url": url },
         "member": { "contactId": contact_id, "name": member_name(db, place, contact_id).await? },
         "parts": parts,
         "courses": home_courses,
-        "communities": communities.iter().map(|c| json!({ "id": c.id, "name": c.name })).collect::<Vec<_>>(),
+        "communities": communities.iter().map(|c| json!({ "id": c.id, "name": c.name, "coverUrl": community_data(c)["coverUrl"] })).collect::<Vec<_>>(),
         "groupsToJoin": groups_to_join,
         "pages": pages.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect::<Vec<_>>(),
         "events": events.iter().map(|e| json!({ "id": e.id, "name": e.name, "startsAt": match e.data.get("startsAt") { None => Value::Null, Some(v) => v.clone() } })).collect::<Vec<_>>(),
-        "offers": offers.iter().map(|o| json!({ "id": o.id, "name": o.name })).collect::<Vec<_>>(),
+        "offers": offers.iter().filter(|o| !used.contains(&o.id)).map(|o| json!({ "id": o.id, "name": o.name })).collect::<Vec<_>>(),
+        "paused": closed.iter().map(|o| json!({ "id": o.id, "name": o.name, "until": opened.paused[&o.id] })).collect::<Vec<_>>(),
         "assistant": if widget_key.is_null() { Value::Null } else { json!({ "widgetKey": widget_key }) },
         "homePage": home_page,
+        "booking": parts.contains(&"bookings") && portal.setting("calendarIds").as_array().is_some_and(|ids| !ids.is_empty()),
         "readOnly": read_only,
     }))
 }
@@ -265,7 +278,7 @@ async fn home_page_of(ctx: &Ctx, db: &Db, place: &Place, portal: &Portal, opened
 
 pub async fn member_portal(db: &Db, place: &Place) -> Result<Portal, Error> {
     let portal = portal_of_place(db, place, false).await?;
-    if !portal.enabled() || !portal.published {
+    if !portal.open() {
         return Err(not_found().into());
     }
     Ok(portal)
@@ -279,18 +292,79 @@ pub async fn member_part(db: &Db, place: &Place, part: &str) -> Result<Portal, E
     Ok(portal)
 }
 
-async fn brand_name(ctx: &Ctx) -> Result<Option<String>, Error> {
-    let theme = ctx.tools().call("brands.theme.get", json!({})).await?;
-    Ok(theme.data().and_then(|data| data.get("name").and_then(Value::as_str).map(str::to_owned)))
-}
-
 pub async fn business_name(ctx: &Ctx, portal: &Portal) -> Result<String, Error> {
-    if let Some(name) = portal.name() {
-        return Ok(name);
+    match portal.name() {
+        Some(name) => Ok(name),
+        None => record::business_name(db_of(ctx)?, &place_of(&ctx.tenant)?).await,
     }
-    Ok(brand_name(ctx).await?.unwrap_or_else(|| "The business".to_owned()))
 }
 
+const PUBLIC_PROFILE: &str = "clients.public-profile.get";
+const PUBLIC_LINK: &str = "media.files.public-link";
+
+async fn business_logo(ctx: &Ctx) -> Result<Value, Error> {
+    let profile = ctx.tools().call(PUBLIC_PROFILE, json!({})).await?;
+    let Some(file) = profile.data().and_then(|p| p["logoFileId"].as_str()) else { return Ok(Value::Null) };
+    let link = ctx.tools().call(PUBLIC_LINK, json!({ "id": file })).await?;
+    Ok(link.data().map_or(Value::Null, |l| l["publicUrl"].clone()))
+}
+
+pub struct MemberEmail {
+    pub purpose: &'static str,
+    pub key: String,
+    pub subject: String,
+    pub text: String,
+    pub path: String,
+    pub button: &'static str,
+}
+
+pub async fn tell_member(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, said: impl FnOnce(&str, &str) -> MemberEmail) -> Result<Value, Error> {
+    Ok(match mail_member(ctx, db, place, contact_id, said).await? {
+        Mailed::Sent => json!({ "sent": true, "skipped": null }),
+        Mailed::Refused(why) => json!({ "sent": false, "skipped": why }),
+        Mailed::Nothing(why) => kept(ctx, json!({ "sent": false, "skipped": why })),
+    })
+}
+
+pub enum Mailed {
+    Sent,
+    Refused(String),
+    Nothing(&'static str),
+}
+
+pub async fn mail_member(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, said: impl FnOnce(&str, &str) -> MemberEmail) -> Result<Mailed, Error> {
+    let nothing = |why: &'static str| Ok(Mailed::Nothing(why));
+    if !is_member(member_row(db, place, contact_id, false).await?.as_ref()) {
+        return nothing("The Member left the portal.");
+    }
+    let portal = portal_of_place(db, place, false).await?;
+    if !portal.open() {
+        return nothing("The portal is off.");
+    }
+    let reach = standard_values(db, place, "contact", &[contact_id.to_owned()], &["email".to_owned()], false).await?;
+    if reach.get(contact_id).and_then(|r| r.get("email")).and_then(Value::as_str).unwrap_or("").is_empty() {
+        return nothing("The Member has no email.");
+    }
+    let language = place_language(db, place).await?;
+    let mail = said(&business_name(ctx, &portal).await?, language);
+    let url = portal_url(ctx, &portal).await?.unwrap_or_default();
+    let link = if url.is_empty() { url } else { format!("{}{}", url.strip_suffix('/').unwrap_or(&url), mail.path) };
+    let see = words::labelled(language, &words::words(language, mail.button, &[]), &link);
+    let sent = ctx
+        .tools()
+        .call_with(
+            "conversations.send",
+            json!({ "contactId": contact_id, "channel": "email", "subject": mail.subject, "body": format!("{}\n\n{see}", mail.text), "purpose": mail.purpose, "system": portal_action(language, &link, mail.button) }),
+            NestedCallOptions { key: Some(mail.key), ..NestedCallOptions::default() },
+        )
+        .await?;
+    Ok(match sent.into_result() {
+        Ok(_) => Mailed::Sent,
+        Err(error) => Mailed::Refused(error.message),
+    })
+}
+
+const CLOSE_ANYWAY: &str = "Tell the person; to close the portal all the same, send evenIfPaying true.";
 const AGENT_GET: &str = "live-ai-agents.get";
 const AGENT_CHANNELS: &str = "live-ai-agents.channels.set";
 const CHANNEL_CONNECT: &str = "channel-accounts.connect";
@@ -332,7 +406,7 @@ async fn place_on(ctx: &Ctx, agent_id: &str, channel_account_id: &str, on: bool)
 }
 
 fn profile_schema() -> Schema {
-    z::object([("timeZone", time_zone().nullable()), ("showMature", z::boolean())])
+    z::object([("timeZone", browser_time_zone().nullable()), ("showMature", z::boolean())])
 }
 
 fn profile_out(m: &MemberRow) -> Value {
@@ -397,6 +471,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     next["uploads"] = up;
     if let Some(ids) = input.get("calendarIds").and_then(Value::as_array) {
         let ids: Vec<Value> = ids.clone();
+        refuse_new_hidden_calendars(&ctx, &place, &s["calendarIds"], &json!(ids)).await?;
         next["calendarIds"] = Value::Array(unique(&ids));
     }
     if let Some(home) = input.get("homePageId") {
@@ -434,6 +509,9 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if same_value(&next, &s) {
         return Ok(kept(&ctx, portal_out(&ctx, &before).await?));
     }
+    if input["evenIfPaying"] != true {
+        check_closing(db, &place, &before, before.published && next["enabled"] == Value::Bool(true), CLOSE_ANYWAY).await?;
+    }
     let after = write_portal(db, &place, &before.id, &next, before.published, before.published_at).await?;
     log_portal(&ctx, &before, &after);
     portal_out(&ctx, &after).await
@@ -444,15 +522,38 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let before = portal_of_place(db, &place, true).await?;
     let published = input.get("published") != Some(&Value::Bool(false));
-    let enabled = if published { true } else { before.enabled() };
-    if before.published == published && before.enabled() == enabled {
+    if if published { before.open() } else { !before.published } {
         return Ok(kept(&ctx, portal_out(&ctx, &before).await?));
     }
-    let mut settings = before.settings.clone();
-    settings["enabled"] = json!(enabled);
-    let after = write_portal(db, &place, &before.id, &settings, published, if published { Some(ctx.now()) } else { before.published_at }).await?;
+    if published {
+        return portal_out(&ctx, &open_portal(&ctx, db, &place, before).await?).await;
+    }
+    if input["evenIfPaying"] != true {
+        check_closing(db, &place, &before, false, CLOSE_ANYWAY).await?;
+    }
+    let after = write_portal(db, &place, &before.id, &before.settings, false, before.published_at).await?;
     log_portal(&ctx, &before, &after);
     portal_out(&ctx, &after).await
+}
+
+async fn open_portal(ctx: &Ctx, db: &Db, place: &Place, before: Portal) -> Result<Portal, Error> {
+    let mut settings = before.settings.clone();
+    settings["enabled"] = json!(true);
+    let after = write_portal(db, place, &before.id, &settings, true, Some(ctx.now())).await?;
+    log_portal(ctx, &before, &after);
+    Ok(after)
+}
+
+pub async fn open_to_sell(ctx: &Ctx, db: &Db, place: &Place) -> Result<(), Error> {
+    let before = portal_of_place(db, place, true).await?;
+    if before.open() {
+        return Ok(());
+    }
+    if !may_do(ctx, place, MEMBERSHIPS, RoleAction::ManageSettings).await? {
+        return Err(invalid("id", "Buyers open this Offer in your portal, which is not published, and you cannot publish it. Ask someone who can change the portal's settings to publish it first.").into());
+    }
+    open_portal(ctx, db, place, before).await?;
+    Ok(())
 }
 
 async fn parts(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -539,14 +640,19 @@ async fn assistant_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let portal = match input.get("portal").and_then(Value::as_str) {
         None => Some(member_portal(db, &place).await?),
-        Some(slug) => portal_by_slug(db, &place, slug).await.ok(),
+        Some(slug) => portal_by_slug(db, &place, slug).await?,
     };
-    let Some(portal) = portal.filter(|p| p.enabled() && p.published) else { return Err(not_found().into()) };
+    let Some(portal) = portal.filter(Portal::open) else { return Err(not_found().into()) };
     let widget_key = assistant_key(&portal);
     if widget_key.is_null() {
         return Err(not_found().into());
     }
     Ok(json!({ "widgetKey": widget_key }))
+}
+
+async fn name_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let portal = portal_by_slug(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["portal"].as_str().unwrap_or("")).await?.ok_or_else(not_found)?;
+    Ok(json!({ "name": business_name(&ctx, &portal).await?, "logoUrl": business_logo(&ctx).await?, "open": portal.open() }))
 }
 
 async fn profile_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -596,8 +702,8 @@ async fn profile_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(profile_out(&after))
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
+fn even_if_paying() -> Schema {
+    z::boolean().optional().describe("True once the person knows Members who paid lose what they bought and still wants to close the portal.")
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -630,6 +736,7 @@ pub fn tools() -> Vec<Tool> {
             ("uploads", z::object([("folderId", ID.clone().nullable().optional()), ("limitMb", z::number().int().min(1).max(500).optional())]).optional()),
             ("calendarIds", z::array(ID.clone()).max(50).optional()),
             ("homePageId", ID.clone().nullable().optional()),
+            ("evenIfPaying", even_if_paying()),
         ]),
         output: portal_out_schema(),
         tables: vec!["membership_portals"],
@@ -644,8 +751,8 @@ pub fn tools() -> Vec<Tool> {
     let publish = record_tool(Tool {
         name: "memberships.portal.publish",
         title: "Publish the Client Portal",
-        description: "Publishes the portal (turning it on), so Members can sign in and see the parts shown; or unpublishes it (published: false), so Members see nothing until it is published again.",
-        input: z::object([("published", z::boolean().optional())]),
+        description: "Publishes the portal (turning it on), so Members can sign in and see the parts shown; or unpublishes it (published: false), so Members see nothing until it is published again and no paid Offer can be bought. Unpublishing is refused while Members who paid still hold what they bought, unless evenIfPaying is true.",
+        input: z::object([("published", z::boolean().optional()), ("evenIfPaying", even_if_paying())]),
         output: portal_out_schema(),
         tables: vec!["membership_portals"],
         action_class: ActionClass::Reversible,
@@ -734,6 +841,23 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(assistant_get),
         ..Tool::default()
     });
+    let name_get = record_tool(Tool {
+        name: "memberships.portal.name.get",
+        title: "Read the portal's name and logo",
+        description: "The name and logo Members see at the head of the portal and on its sign-in, join and reset pages: the portal's own name, else the business's (the Sub-account's), and the logo of its Business profile (null when it has none); and whether it is open (false while it is off or unpublished, when nobody can sign in).",
+        input: z::object([("portal", z::string().min(1).max(100))]),
+        output: z::object([("name", z::string()), ("logoUrl", z::string().nullable()), ("open", z::boolean())]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::View),
+        principals: [PRINCIPALS.as_slice(), &[PrincipalKind::Visitor]].concat(),
+        visitor: Some(VisitorEntry { may_call: vec![PUBLIC_PROFILE, PUBLIC_LINK], ..portal_visitor() }),
+        copy: member_data(),
+        includes: vec![PUBLIC_PROFILE, PUBLIC_LINK],
+        examples: vec![json!({ "portal": "a5e7905efe404975a8dddcd4" })],
+        handler: handler(name_get),
+        ..Tool::default()
+    });
     let profile_get = record_tool(Tool {
         name: "memberships.portal.profile.get",
         title: "Read my portal profile",
@@ -753,10 +877,11 @@ pub fn tools() -> Vec<Tool> {
         name: "memberships.portal.profile.update",
         title: "Change my portal profile",
         description: "A signed-in Member changes their own portal profile: the time zone events show in (a named IANA zone such as Europe/Paris; null shows each event in its own) and whether posts marked mature show to them. Only their own; undo puts it back.",
-        input: z::object([("timeZone", time_zone().nullable().optional()), ("showMature", z::boolean().optional())]),
+        input: z::object([("timeZone", browser_time_zone().nullable().optional()), ("showMature", z::boolean().optional())]),
         output: profile_schema(),
         tables: vec!["membership_members"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         permission: permission(RoleAction::Edit),
         principals: MEMBER.to_vec(),
         copy: member_data(),
@@ -764,7 +889,7 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(profile_update),
         ..Tool::default()
     });
-    vec![get, update, publish, parts, home, view_as, assistant, assistant_get, profile_get, profile_update]
+    vec![get, update, publish, parts, home, view_as, assistant, assistant_get, name_get, profile_get, profile_update]
 }
 
 pub fn portal_visitor() -> VisitorEntry {

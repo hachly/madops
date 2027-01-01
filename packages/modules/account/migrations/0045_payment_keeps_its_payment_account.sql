@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new nullable column the release before never writes, and a function that
-
 ALTER TABLE plan_payments ADD COLUMN payment_account_id uuid;
 
 UPDATE plan_payments p SET payment_account_id = s.payment_account_id

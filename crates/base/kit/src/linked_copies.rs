@@ -61,7 +61,7 @@ pub async fn linked_copy(ctx: &Ctx, object_id: &str) -> Result<LinkedCopy, Error
     if ctx.tenant.sub_account_id.is_none() {
         return Ok(NOT_LINKED);
     }
-    let CallResult::Ok { data: answer, .. } = ctx.tools().call(LINKED_COPY_CHECK, json!({ "objectId": object_id })).await? else { return Ok(NOT_LINKED) };
+    let Some(answer) = ctx.tools().call(LINKED_COPY_CHECK, json!({ "objectId": object_id })).await?.answered()? else { return Ok(NOT_LINKED) };
     let flag = |key: &str| answer.get(key) == Some(&Value::Bool(true));
     Ok(LinkedCopy {
         linked: flag("linked"),
@@ -86,7 +86,7 @@ pub async fn linked_objects(ctx: &Ctx, object_ids: &[String]) -> Result<BTreeSet
     }
     for (n, chunk) in ids.chunks(COPIES_LIST_MOST).enumerate() {
         let options = NestedCallOptions { key: Some((n * COPIES_LIST_MOST).to_string()), ..NestedCallOptions::default() };
-        let CallResult::Ok { data, .. } = ctx.tools().call_with(COPIES_LIST, json!({ "objectIds": chunk }), options).await? else { return Ok(out) };
+        let Some(data) = ctx.tools().call_with(COPIES_LIST, json!({ "objectIds": chunk }), options).await?.answered()? else { return Ok(out) };
         for copy in data.get("copies").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
             if let Some(Value::String(id)) = copy.get("objectId") {
                 out.insert(id.clone());
@@ -133,6 +133,7 @@ pub fn persons_edit(ctx: &Ctx) -> bool {
 struct Drift {
     item_id: String,
     changes: Value,
+    content: Value,
 }
 
 enum Asked<'a> {
@@ -147,12 +148,12 @@ async fn drift_of(ctx: &Ctx, asked: Asked<'_>) -> Result<Vec<(String, Drift)>, E
         Asked::ObjectIds(ids) => json!({ "objectIds": ids }),
         Asked::Changes(changes) => json!({ "objectIds": changes.iter().map(|c| c.record_id.clone()).collect::<Vec<_>>(), "changes": changes.iter().map(LinkedChange::to_json).collect::<Vec<_>>() }),
     };
-    let CallResult::Ok { data, .. } = ctx.tools().call(COPY_DRIFT, input).await? else { return Ok(Vec::new()) };
+    let data = ctx.tools().call(COPY_DRIFT, input).await?.into_result()?;
     let Some(copies) = data.get("copies").and_then(Value::as_array) else { return Err(Error::other("shared-items.copies.drift answered no copies")) };
     let mut out: Vec<(String, Drift)> = Vec::new();
     for copy in copies {
         let object_id = copy.get("objectId").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let drift = Drift { item_id: copy.get("itemId").and_then(Value::as_str).unwrap_or_default().to_owned(), changes: copy.get("changes").cloned().unwrap_or(Value::Null) };
+        let drift = Drift { item_id: copy.get("itemId").and_then(Value::as_str).unwrap_or_default().to_owned(), changes: copy.get("changes").cloned().unwrap_or(Value::Null), content: copy.get("content").cloned().unwrap_or(Value::Null) };
         match out.iter_mut().find(|(id, _)| *id == object_id) {
             Some(slot) => slot.1 = drift,
             None => out.push((object_id, drift)),
@@ -231,12 +232,16 @@ async fn refuse_guarded_copies(ctx: &Ctx, list: &[LinkedChange]) -> Result<(), E
     }
 }
 
+pub async fn refuse_locked_copies(ctx: &Ctx, lines: &[ChangeLine]) -> Result<(), Error> {
+    refuse_guarded_copies(ctx, &changes_of(ctx, lines)).await
+}
+
 async fn override_what_the_edit_changed(ctx: &Ctx, changes: &[LinkedChange], before: &[(String, Drift)]) -> Result<(), Error> {
     for (object_id, after) in drift_of(ctx, Asked::Changes(changes)).await? {
         let was = before.iter().find(|(id, _)| *id == object_id).map(|(_, drift)| drift);
         let unchanged = match was {
             None => after.changes.as_array().is_some_and(Vec::is_empty),
-            Some(was) => same_value(&was.changes, &after.changes),
+            Some(was) => same_value(&was.changes, &after.changes) && was.content == after.content,
         };
         if !unchanged {
             copy_override(ctx, &after.item_id).await?;
@@ -270,7 +275,7 @@ pub fn guard_linked_copies(tool: Tool) -> Tool {
     }
     let inner = tool.handler.clone();
     let mut includes = tool.includes.clone();
-    includes.push(COPY_OVERRIDE);
+    includes.extend([COPY_DRIFT, COPY_OVERRIDE]);
     Tool {
         includes,
         handler: Arc::new(move |input, ctx| {

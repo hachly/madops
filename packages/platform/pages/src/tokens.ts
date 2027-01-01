@@ -49,9 +49,6 @@ export interface Fill {
   html?(field: string): string | undefined;
 }
 
-export const NO_FILL: Fill = { value: () => undefined, known: () => true };
-
-
 export interface Filled {
   type: string;
   props: Record<string, unknown>;

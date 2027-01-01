@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use crate::shape::{Fields, fields, made, non_null, select};
 
+pub const OWN_PROBABILITY: &str = "ownProbability";
+
 pub fn export(pipeline: &Value) -> Vec<JsonObject> {
     pipeline
         .items("stages")
@@ -20,6 +22,9 @@ pub fn export(pipeline: &Value) -> Vec<JsonObject> {
             out.extend(select(fields(stage), &["name", "color"]));
             out.extend(non_null(fields(stage), &["probability"]));
             out.insert("inReports".into(), json!(stage["inReports"] != false));
+            if stage["won"] == true {
+                out.insert("won".into(), json!(true));
+            }
             out
         })
         .collect()
@@ -43,7 +48,7 @@ pub async fn place(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject
     for (i, s, name) in stages(d) {
         let key = s.text("key").map(str::to_owned).unwrap_or_else(|| format!("stage-{}", i + 1));
         let mut stage = json!({});
-        if let Some(kept) = at.parts.get(&key).filter(|id| ids.contains(*id)) {
+        if let Some(kept) = at.parts.get(&key).or(Some(&key)).filter(|id| ids.contains(*id)) {
             stage["id"] = json!(kept);
         }
         stage["name"] = json!(name);
@@ -56,12 +61,16 @@ pub async fn place(c: &SetupCaller, id: Option<&str>, name: &str, d: &JsonObject
         if s["inReports"].is_boolean() {
             stage["inReports"] = s["inReports"].clone();
         }
+        stage["won"] = json!(s["won"] == true);
         keys.push((key, name));
         items.push(stage);
     }
     input["stages"] = Value::Array(items);
     let result = c.call_value(tool, input, Some(&key)).await?;
     let mut out = made(result.text("id").unwrap_or_default());
+    if d.field(OWN_PROBABILITY) == true && result[OWN_PROBABILITY] != true {
+        c.call_value("pipelines.update", json!({"id": out.id, (OWN_PROBABILITY): true}), Some(&format!("probability:{}", out.id))).await?;
+    }
     let saved = result.items("stages");
     let mut by_name = HashMap::new();
     for stage in saved {
@@ -91,7 +100,7 @@ pub fn differences(current: &JsonObject, wanted: &JsonObject) -> Vec<Change> {
             out.push(Change { path: "stages".into(), description: format!("The stage '{name}' comes back.") });
         }
     }
-    if out.is_empty() && canonical(&Value::Object(current.clone())) != canonical(&Value::Object(wanted.clone())) {
+    if out.is_empty() && canonical(current.field("stages")) != canonical(wanted.field("stages")) {
         out.push(Change { path: "stages".into(), description: "The stages go back to the shared order and names.".into() });
     }
     out

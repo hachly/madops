@@ -5,7 +5,9 @@
 pub mod ai_draft;
 pub mod blocks;
 pub mod blog_serve;
+pub mod booking_block;
 pub mod browser_scripts;
+pub mod business_name;
 pub mod chat_design;
 pub mod components;
 pub mod deps;
@@ -19,6 +21,7 @@ pub mod format;
 pub mod forms;
 pub mod git;
 pub mod git_bundle;
+pub mod gone;
 pub mod hooks;
 mod html;
 pub mod import;
@@ -28,6 +31,8 @@ pub mod languages;
 pub mod library;
 pub mod new_project;
 pub mod page_draft;
+pub mod page_fields;
+pub mod placeholders;
 pub mod prop_labels;
 pub mod review_embed;
 pub mod rrule;
@@ -41,8 +46,6 @@ pub mod starters;
 mod static_seo;
 pub mod store;
 pub mod store_serve;
-pub mod studio;
-pub mod studio_run;
 pub mod tools;
 pub mod url;
 pub mod visitors;
@@ -54,6 +57,7 @@ pub mod zip;
 use std::sync::Arc;
 
 use madops_base::Platform;
+use madops_base::front::erasing::{ERASE_EVERY_MS, Pass};
 use madops_base::record::state::RecordUndoTarget;
 use madops_base::seams::declared::sites::put_site_drawing;
 
@@ -118,20 +122,25 @@ pub fn module() -> madops_base::Module {
             platform.seams.add::<dyn madops_base::identity::ScopedCredentialLookup>(tools::editor::editor_credentials(platform, editor));
         }
         hooks::register_hooks();
-        for (kind, target) in store::undo_targets(platform).into_iter().chain(forms::store::form_undo_targets(platform)).chain(tools::blocks::block_undo_targets()).chain(tools::split_tests::split_undo_targets(platform)).chain(tools::domains::domain_undo_targets()).chain(tools::share::share_undo_targets(platform)).chain(tools::tracking::tracking_undo_targets()).chain(tools::chat_widgets::widget_undo_targets()).chain(tools::analytics::analytics_undo_targets()).chain(tools::blog::post_undo_targets()).chain(tools::git::git_undo_targets()).chain(tools::generate::generation_undo_targets(platform)) {
+        for (kind, target) in store::undo_targets(platform).into_iter().chain(forms::store::form_undo_targets(platform)).chain(tools::blocks::block_undo_targets()).chain(tools::split_tests::split_undo_targets(platform)).chain(tools::domains::domain_undo_targets()).chain(tools::share::share_undo_targets(platform)).chain(tools::tracking::tracking_undo_targets()).chain(tools::chat_widgets::widget_undo_targets()).chain(tools::analytics::analytics_undo_targets()).chain(tools::blog::post_undo_targets()).chain(tools::git::git_undo_targets()) {
             platform.add_keyed::<dyn RecordUndoTarget>(kind, target);
         }
         platform.add_keyed::<dyn RecordUndoTarget>(webinars::REGISTRANT_KIND, Arc::new(webinars::RegistrantTarget));
         madops_base::seams::declared::brands::put_portal_domains(&platform.seams, Arc::new(tools::domains::SitesPortalDomains(platform.clone())));
-        for (kind, owner) in tools::submit::export_owners() {
+        for (kind, owner) in tools::submit::export_owners().into_iter().chain([forms::files::submission_files()]) {
             platform.add_keyed::<dyn madops_base::record::attachments::FileOwner>(kind, owner);
         }
     });
-    let module = visitors::wire(tools::wire(module)).routes(site_routes);
+    let module = visitors::wire(tools::wire(module))
+        .worker(tools::projects::TRASH_WORKER, ERASE_EVERY_MS, |platform| tools::projects::purge_due(platform, Pass::Worker))
+        .routes(site_routes);
     #[cfg(feature = "harness")]
     let module = module.harness("code-run", |platform, input| async move {
         let runtime = madops_base::seams::code_runtime::code_runtime(&platform.seams).ok_or_else(|| madops_base::error::Error::other("No code runtime is registered: the code-runtime crate provides it"))?;
         drawing::run_code(runtime.as_ref(), &input).await
+    })
+    .harness("advance", |platform, _input| async move {
+        tools::projects::purge_due(platform, Pass::Now).await.map(|()| serde_json::Value::Null)
     });
     module
 }

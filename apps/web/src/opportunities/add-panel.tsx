@@ -47,7 +47,7 @@ export function AddPanelDialog({ pipeline, onClose }: { pipeline: { id: string; 
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const fields = draft ?? (panel.data?.fields ?? []).filter((f) => !FIXED.has(f.key));
-  const offered = [...STANDARD, ...custom.filter((f) => f.type !== 'calculated' && f.type !== 'file').map((f) => f.key)].filter((key) => !fields.some((f) => f.key === key));
+  const offered = [...STANDARD, ...custom.filter((f) => f.type !== 'calculated').map((f) => f.key)].filter((key) => !fields.some((f) => f.key === key));
   const move = (index: number, by: -1 | 1) => {
     const next = [...fields];
     const [item] = next.splice(index, 1);

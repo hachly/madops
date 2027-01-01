@@ -5,9 +5,12 @@
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::params;
-use madops_base::record::{Place, one};
+use madops_base::record::{Place, one, rows};
 use rand::RngExt;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use crate::format::{Files, page_of, page_path, write_json};
 
 pub const SPLIT_KIND: &str = "sites-split-test";
 
@@ -30,6 +33,32 @@ pub async fn split_version_for(db: &Db, place: &Place, project_id: &str, page_id
     )
     .await?;
     Ok(test.map(|t| version_for(&t.string("id"), t.i64("share_a").unwrap_or(0), visitor_token)))
+}
+
+pub struct SecondPage {
+    pub test_id: String,
+    pub project_id: String,
+    pub page_id: String,
+    pub body: Value,
+    pub html: String,
+}
+
+pub async fn running_tests(db: &Db, place: &Place, project_id: &str) -> Result<Vec<SecondPage>, Error> {
+    let found = rows(
+        db,
+        "SELECT id, page_id, variant, variant_html FROM sites_split_tests WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND status = 'running' AND deleted_at IS NULL ORDER BY id",
+        params![&place.sub_account_id, &place.account_id, project_id],
+    )
+    .await?;
+    Ok(found.iter().map(|r| SecondPage { test_id: r.string("id"), project_id: project_id.to_owned(), page_id: r.string("page_id"), body: r.value("variant"), html: r.string("variant_html") }).collect())
+}
+
+pub fn with_second(files: &Files, page_id: &str, body: &Value) -> Option<Files> {
+    let mut page = page_of(files, page_id)?.as_object()?.clone();
+    page.insert("body".into(), body.clone());
+    let mut next = files.clone();
+    next.insert(page_path(page_id), Value::String(write_json(&Value::Object(page))));
+    Some(next)
 }
 
 #[derive(Clone, Debug)]

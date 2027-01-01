@@ -10,9 +10,9 @@ use madops_base::seams::payment_providers::IDEMPOTENCY_WINDOW_MS;
 
 use crate::activity::{lines_of, work_out};
 use crate::core::{
-    ChargeAsk, ChargeOutcome, InvoiceRow, InvoiceSpec, PLATFORM_ACCOUNT, Period, Row, StepRow,
-    DAY, TRIAL_MAIL_ID, TRIAL_NOTICE_DAYS, charge_invoice, issue_invoice, lock_row,
-    mail_suspended, mail_trial_ending, next_interval_of, on_plan, past_due, save_row, settled,
+    ChargeAsk, ChargeOutcome, InvoiceRow, InvoiceSpec, PLATFORM_ACCOUNT, Period, PlanEnd, Row, StepRow,
+    DAY, END_MAIL_ID, END_NOTICE_DAYS, TRIAL_MAIL_ID, TRIAL_NOTICE_DAYS, charge_invoice, issue_invoice, keep_tax_rate, lock_row,
+    mail_plan_end, mail_suspended, mail_trial_ending, next_interval_of, on_plan, past_due, return_quote, save_row, settled,
 };
 use crate::deps::Deps;
 use crate::periods::{month_from, months_from_anchor, period_end_from};
@@ -365,7 +365,11 @@ async fn step(deps: &Deps, db: &Db, row: &mut Row, s: Step, now: i64) -> Result<
             Ok(())
         }
         StepKind::Suspend => {
-            if on_plan(row) && row.suspended_for.is_none() && !row.closed {
+            if row.closed {
+                row.suspends_at = Some(now + DAY);
+                return Ok(());
+            }
+            if on_plan(row) && row.suspended_for.is_none() {
                 row.suspended_for = Some("unpaid".to_owned());
                 row.suspended_at = Some(s.at);
                 db.query(
@@ -412,8 +416,14 @@ pub async fn run_due(deps: &Deps, now: i64) -> Result<(), Error> {
                         save_row(&db, &row, true).await?;
                         return Ok(false);
                     };
+                    let before = row.clone();
+                    let at = next.at;
                     step(deps, &db, &mut row, next, now).await?;
                     save_row(&db, &row, true).await?;
+                    if on_plan(&before) && row.suspended_for.as_deref() == Some("ended") {
+                        let quote = if keep_tax_rate(deps, &before).await.is_ok() { return_quote(deps, &db, &before).await } else { None };
+                        mail_plan_end(deps, &db, &before, at, quote, PlanEnd::Ended).await?;
+                    }
                     Ok(true)
                 })
                 .await;
@@ -460,6 +470,40 @@ pub async fn remind_trials(deps: &Deps, now: i64) -> Result<(), Error> {
             .system(|db| async move {
                 let row = lock_row(&db, &account_id, now).await?;
                 mail_trial_ending(deps, &db, &row, now).await
+            })
+            .await;
+        if let Err(error) = told {
+            deps.on_error("billing.job", &error.to_string());
+        }
+    }
+    Ok(())
+}
+
+pub async fn remind_endings(deps: &Deps, now: i64) -> Result<(), Error> {
+    if deps.plans.is_none() {
+        return Ok(());
+    }
+    let due = deps
+        .sql(
+            &format!(
+                "SELECT b.account_id::text AS account_id FROM billing.accounts b JOIN public.accounts a ON a.id = b.account_id
+          WHERE b.status IN ('trialing', 'active', 'past_due') AND a.closed_at IS NULL AND b.cancel_at > $1 AND b.cancel_at <= $2
+            AND NOT EXISTS (SELECT 1 FROM billing.mail m WHERE m.account_id = b.account_id AND m.id = {END_MAIL_ID})
+          ORDER BY b.cancel_at, b.account_id LIMIT 200"
+            ),
+            &[Param::from(iso_ms(now)), Param::from(iso_ms(now + END_NOTICE_DAYS * DAY))],
+        )
+        .await?;
+    for found in &due {
+        let account_id = found.string("account_id");
+        let told = deps
+            .platform
+            .database
+            .system(|db| async move {
+                let row = lock_row(&db, &account_id, now).await?;
+                let Some(end) = row.cancel_at.filter(|end| *end > now) else { return Ok(()) };
+                let quote = if keep_tax_rate(deps, &row).await.is_ok() { return_quote(deps, &db, &row).await } else { None };
+                mail_plan_end(deps, &db, &row, end, quote, PlanEnd::Soon).await
             })
             .await;
         if let Err(error) = told {

@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tag } from '@mados/ui';
-import { ListChecks, Pencil, Share2, Trash2, X } from 'lucide-react';
+import { Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Notice, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tag } from '@mados/ui';
+import { ListChecks, Pencil, Share2, Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { ReadError, SectionHeader, useSettingsChange } from './access.tsx';
 import { SettingsList, SettingsSection } from './section.tsx';
-import { PersonName } from '../shared/people.tsx';
+import { PeoplePicker, PersonName } from '../shared/people.tsx';
 
 type SmartList = ToolOutput<'records.smart-lists.list'>['smartLists'][number];
 
@@ -138,26 +138,11 @@ function ShareDialog({ list, onClose }: { list: SmartList | null; onClose: () =>
             {t('settings.smartLists.shareEveryone')}
             <Switch id="share-everyone" checked={everyone} onCheckedChange={setEveryone} data-testid="share-everyone" />
           </label>
-          <div className="flex flex-col gap-1">
-            <span className="text-small text-text-muted">{t('settings.smartLists.sharedUsers')}</span>
-            {userIds.length ? (
-              <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
-                {userIds.map((id) => (
-                  <li key={id} className="flex h-row items-center justify-between gap-2 px-3">
-                    <span className="flex min-w-0 items-center gap-2 text-body">
-                      <Owner ownerId={id} />
-                      <Mono className="truncate text-mono-meta text-text-muted">{id}</Mono>
-                    </span>
-                    <Button variant="ghost" size="icon-sm" aria-label={t('settings.smartLists.unshareUser')} onClick={() => setUserIds((c) => c.filter((x) => x !== id))}>
-                      <Icon icon={X} size="sm" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-small text-text-muted">{t('settings.smartLists.noUsers')}</p>
-            )}
-          </div>
+          {everyone ? null : (
+            <FieldRow label={t('settings.smartLists.sharedUsers')} htmlFor="share-users">
+              <PeoplePicker id="share-users" label={t('settings.smartLists.sharedUsers')} value={userIds} onChange={setUserIds} />
+            </FieldRow>
+          )}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}

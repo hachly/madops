@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: d17779e09
 DROP TRIGGER record_links_primary_sides ON record_links;
 DROP FUNCTION record_links_primary_sides();
 DROP INDEX record_links_primary_from;

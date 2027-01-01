@@ -7,7 +7,7 @@ import { moduleTools } from '../rust-tools.ts';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwPCfAUIBABvyA/3MQfc+AAAAAElFTkSuQmCC';
 
-async function image({ call }: ObjectMakerContext): Promise<string> {
+export async function image({ call }: Pick<ObjectMakerContext, 'call'>): Promise<string> {
   const file = await call('media.files.upload', { name: 'checks.png', contentType: 'image/png', contentBase64: PNG });
   return String(file['id']);
 }

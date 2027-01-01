@@ -6,1108 +6,146 @@
       "id": "wallet.balance.view",
       "title": "See Wallet balances",
       "behaviour": "An Account's Owner and Admins see its Wallet balance, which is the Account's own row plus every Budget slice, with the amount reserved. When the Account rebills, a Sub-account's Admins see its Sub-account Wallet in the Account's currency and prices, never our prices or the Account's balance. One read also says, in the currency's own unit, what is left, who pays for each live Sub-account and this month's spend. Amounts are kept in millionths and shown in the minor unit. The team app sells nothing.",
-      "tools": ["wallet.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor's own row and the slices of Acme, Birch and Cedar hold money, and Acme has a text reserved",
-          "when": "they open the Wallet",
-          "then": "the balance equals the row plus all three slices, and the reserved amount is shown apart",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role in Acme",
-          "given": "Harbor's Wallet is funded",
-          "when": "they open the Wallet",
-          "then": "refused with the permission error; no balance is shown",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "isolation", "as": "Admin of Acme",
-          "given": "Harbor rebills Acme in EUR, and Birch's Sub-account Wallet holds money",
-          "when": "they open Acme's Sub-account Wallet",
-          "then": "they see Acme's balance in EUR at Harbor's prices, and nothing about Harbor's own balance, Birch or our prices",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor", "via": "rest",
-          "given": "Harbor does not rebill Cedar",
-          "when": "they ask for Cedar's Sub-account Wallet through REST",
-          "then": "the error says Cedar has no Sub-account Wallet",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in Billing", "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor's Wallet is funded",
-          "when": "it reads the Wallet",
-          "then": "it gets the same balance and reserved amount the Owner sees",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in Billing", "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor's own row holds money, Cedar's slice holds 1.23, and Harbor rebills Birch in EUR with 3.00 in its Sub-account Wallet",
-          "when": "it reads the Wallet with nothing named, Cedar sends five texts at 0.01 each, and it reads the Wallet again",
-          "then": "its summary gives this month, Harbor's balance in dollars as the Owner sees it, this month's spend equal to the month's statement, and a line for each live Sub-account by name: Cedar paid by the Account with its slice and a spend 0.05 higher than before, and Birch paid by its own Wallet, 3.00 EUR",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in Billing", "principal": "connected-assistant", "via": "mcp",
-          "given": "Cedar is in Harbor's trash, and Harbor rebills Birch in EUR",
-          "when": "it reads the Wallet with nothing named, then naming Birch",
-          "then": "Cedar has no line while in the trash and the live Sub-accounts keep theirs, and naming Birch answers Birch's line alone, with its own Wallet",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Admin of Cedar, and Admin of Birch",
-          "given": "Harbor pays for Cedar from its slice, and rebills Birch in EUR",
-          "when": "each opens the Wallet, over MCP among the rest, and so does an assistant working in Cedar",
-          "then": "wherever a summary is shown, MCP always, each sees its own Sub-account's line only and no part of Harbor's Wallet: Cedar's says the Account pays, with no slice or spend at our prices, and neither Harbor's balance nor Cedar's slice appears anywhere; Birch's shows its own Wallet in EUR",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor over the whole Account", "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor",
-          "when": "it searches actions for 'how much is left', 'who pays' and 'wallet balance and what this month has cost', then for 'what tasks are due this week', 'who owns this contact' and 'how many contacts did we add this month'",
-          "then": "wallet_get comes first for each of the first three, and for none of the others",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in Billing", "principal": "connected-assistant", "via": "mcp",
-          "given": "Cedar is in Harbor's trash with nothing in its slice",
-          "when": "it reads the Wallet, and the Owner of Harbor reads it on REST; then 0.25 is left in Cedar's slice and it reads it again",
-          "then": "the assistant's answer leaves Cedar's empty slice out while the Owner's on REST keeps it, and Cedar's slice with money left shows to the assistant too",
-          "test": "acceptance/wallet/balance.spec.ts#wallet.balance.view.ac10"
-        }
+      "tools": [
+        "wallet.get"
       ]
     },
     {
       "id": "wallet.topup",
       "title": "Top up the Account Wallet",
-      "behaviour": "An Account's Owner and Admins add money to its Wallet on the web through our own payment account, in US dollars at launch. The top-up is posted at once, recording the payment that funded it and that the liability is ours. Tax is charged on the top-up, and a receipt is issued. A daily top-up limit applies per Account. Top-ups are final. A slice below zero is refilled right after a top-up. An agent's top-up above its Grant's money cap needs a person's approval.",
-      "tools": ["wallet.topups.create", "wallet.receipts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.balance.view"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor's card is on file with our payment account",
-          "when": "they top up 50 USD",
-          "then": "Harbor's row rises by 50 USD in one posting naming the payment, a receipt with the tax charged is issued, and the Activity log names the Owner",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role in Acme",
-          "given": "Harbor's Wallet",
-          "when": "they top it up",
-          "then": "refused with the permission error; nothing is charged or posted",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor's card is declined",
-          "when": "they top up",
-          "then": "they see the decline reason; nothing is posted and the balance is unchanged",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor has reached today's top-up limit",
-          "when": "they top up again",
-          "then": "refused; the error names the daily limit and when it resets, and says how to ask for more",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor's card is on file",
-          "when": "a top-up with an operation id is sent twice because the response was lost",
-          "then": "one charge and one posting exist",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["wallet.charge.after"],
-          "given": "Acme's slice is below zero after inbound texts on an empty Wallet",
-          "when": "they top up",
-          "then": "Acme's slice is refilled right after, and the shortfall is covered first",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "in-app assistant acting for the Owner of Harbor, on a Grant whose money cap is below the top-up",
-          "principal": "in-app-assistant", "approval": true,
-          "needs": ["ai.assistant.preview-card"],
-          "given": "Harbor's card is on file",
-          "when": "the Owner asks it to top up 200 USD",
-          "then": "a preview card shows the amount and the card; nothing is charged until the Owner confirms",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor's card is on file, and the provider takes a 50 USD top-up but its answer times out",
-          "when": "they top up 50 USD",
-          "then": "the top-up is asked again under the same key and posted once: Harbor's row rises by 50 USD in one posting, and the card is charged once",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor's card is on file, and the provider gives no answer to a 50 USD top-up, even when asked again at once",
-          "when": "they top up 50 USD and the provider answers a few minutes later that it took the charge",
-          "then": "the call says the top-up waits for the provider and nothing is posted or given back; once the provider answers, the top-up is posted once with its receipt, and the card is charged once",
-          "test": "acceptance/wallet/topup.spec.ts#wallet.topup.ac9"
-        }
+      "behaviour": "An Account's Owner and Admins add money to its Wallet on the web through our own payment account, in US dollars at launch. The top-up is posted at once, recording the payment that funded it and that the liability is ours. Tax is charged on the top-up, and a receipt is issued. A daily top-up limit applies in an Account's first 30 days. Top-ups are final. A slice below zero is refilled right after a top-up. An agent's top-up above its Grant's money cap needs a person's approval.",
+      "tools": [
+        "wallet.topups.create",
+        "wallet.receipts.list"
       ]
     },
     {
       "id": "wallet.refund",
       "title": "Keep top-ups final",
       "behaviour": "Top-ups are final. Wallet money is never refunded, cashed out or moved to another Account, while the Account is open or when it closes, and no User or agent can ask for a refund. Closing an Account refunds nothing, and the closing screen says so first. The one exception is a refund the law requires, which an Operator makes with the legal reason recorded: it goes back to the original payment method, never includes promotional credit or reserved money, and rounds down to the currency's minor unit, with the remainder kept as a tracked balance. Promotional credit is never refunded.",
-      "tools": ["wallet.refunds.request", "wallet.transfers.create", "wallet.refunds.legal"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.topup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor topped up last week and its Account is open",
-          "when": "they ask for the top-up back",
-          "then": "refused; the message says top-ups are final, and nothing is charged back or posted",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Owner of Harbor",
-          "given": "the same person is also the Owner of Juniper",
-          "when": "they move Wallet money from Harbor to Juniper",
-          "then": "refused; no money moves between Accounts, in any ledger",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Owner of Juniper",
-          "needs": ["account.close"],
-          "given": "Juniper has paid balance it never used, some unspent promotional credit and nothing reserved",
-          "when": "they close the Account",
-          "then": "the closing screen says the balance will not be refunded before they confirm; after closing, nothing goes back to the card, and the ledger keeps the unused paid balance and the promotional credit on record, unrefunded",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Admin of Acme",
-          "given": "Harbor's Wallet holds paid balance",
-          "when": "they ask for a refund of it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with full access",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Harbor's Wallet holds paid balance",
-          "when": "it asks for a refund",
-          "then": "refused; no agent can ask for a Wallet refund, and nothing changes",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Juniper",
-          "needs": ["account.close"],
-          "given": "all Juniper's remaining balance is unspent promotional credit",
-          "when": "they close the Account",
-          "then": "nothing is refunded, and the promotional credit is written off",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Operator, recording the law that requires a refund to Juniper",
-          "principal": "operator",
-          "needs": ["account.close"],
-          "given": "Juniper closed with 24.99 USD of unused paid balance, some unspent promotional credit and nothing reserved, and the law requires its paid balance back",
-          "when": "they refund it",
-          "then": "only the paid balance, rounded down to whole cents, goes back to the card that paid; the promotional credit stays unrefunded, the remainder stays tracked, and Juniper's Activity log names the Operator and the legal reason",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Operator, with no legal reason recorded",
-          "principal": "operator",
-          "given": "Harbor's Wallet holds paid balance and Harbor asked for it back",
-          "when": "they try to refund it",
-          "then": "refused; a refund needs a recorded legal reason, and nothing changes",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Operator, recording the law that requires a refund to Juniper", "principal": "operator",
-          "given": "Juniper's 100 USD top-up was paid, and the provider makes a 40 USD refund of it but its answer times out",
-          "when": "they refund 40 USD",
-          "then": "the refund stays requested and Juniper's Wallet is 40 USD less, never back to its full balance; once the provider answers under the same key the refund is paid once, and the money goes back to the Wallet only if the provider refuses it",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "Operator, recording the law that requires a refund to Juniper", "principal": "operator",
-          "given": "a 10 USD refund of Juniper's 100 USD top-up was paid, and a second refund of 20 USD of it waits for the provider",
-          "when": "the provider's late answer to the first refund arrives, and then the provider refuses the second",
-          "then": "the late answer changes nothing, and the second refund's 20 USD goes back to Juniper's Wallet: each answer closes only its own refund",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Operator, recording the law that requires a refund to Juniper", "principal": "operator",
-          "given": "an 80 USD refund of Juniper's 100 USD top-up was set aside, and the call crashed before the provider was asked",
-          "when": "they retry it with the same operation id",
-          "then": "it answers that refund and the provider is asked for it once: 80 USD is set aside once and refunded once, never refused as more than may be refunded",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "Operator, recording the law that requires a refund to Juniper", "principal": "operator",
-          "given": "the law requires two separate refunds of 10 USD each of Juniper's 100 USD top-up",
-          "when": "they make both",
-          "then": "the provider makes two refunds of 10 USD, each under its own key, and the Wallet records both paid",
-          "test": "acceptance/wallet/refund.spec.ts#wallet.refund.ac12"
-        }
+      "tools": [
+        "wallet.refunds.request",
+        "wallet.transfers.create",
+        "wallet.refunds.legal"
       ]
     },
     {
       "id": "wallet.reserve",
       "title": "Reserve before every paid action",
       "behaviour": "Before a paid action starts, the Wallet reserves the most it can cost (for AI, the most tokens and tool loops allowed) in the same change that queues it: on the Sub-account's Budget slice at our prices and, when the Account rebills, on its Sub-account Wallet at the Account's prices, both or neither. A reservation succeeds only if enough is available, so parallel workers never spend the same money. When the result is known it settles once and the rest is released. A result that never comes keeps its money until reconciliation; a queued action never attempted is cancelled with its release.",
-      "tools": ["wallet.reservations.get", "wallet.usage.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Harbor rebills Acme, and a text to Ada is estimated at 2 segments",
-          "when": "they send it and the provider bills 1 segment",
-          "then": "Acme's slice and Sub-account Wallet each reserve 2 segments, then settle 1 and release 1; Harbor's balance falls by exactly one segment at our price, and every ledger adds up to zero",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "that text has settled",
-          "when": "the provider sends the same delivery report again",
-          "then": "nothing changes: no new line, no change to any balance",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Acme's slice covers one text but not two, and Harbor's row is empty",
-          "when": "two workers each reserve a text at the same instant",
-          "then": "one reserves and sends; the other rolls back, finds nothing to refill, and its text is not sent; the same money is never spent twice",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Acme's slice is empty and Harbor has nothing to refill it with",
-          "when": "they text Ada",
-          "then": "nothing is sent, the message detail says the Wallet is empty, and Needs attention asks Harbor's admins to top up, with a way to do it",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "a worker recorded its attempt for one text, called the provider and crashed, and a second text waits in a paused queue",
-          "when": "both reach their deadline",
-          "then": "the unattempted text is cancelled and its money released in one change, and never sends; the attempted one keeps its reservation until reconciliation settles it",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in Conversations and a money cap in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["conversations.send"],
-          "given": "its spending today is just under its cap",
-          "when": "it sends a text whose reservation would pass the cap",
-          "then": "the send waits for a person's approval in the Approvals list, and nothing is reserved or sent until someone approves",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "a database abort hits a reservation after the slice was updated",
-          "when": "the change is retried under the same operation id",
-          "then": "it commits once: one reservation, one usage event, no duplicate",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "a text to Ada is estimated at 2 segments",
-          "when": "the provider bills 3",
-          "then": "the reserved 2 settle, the third is charged as its own line, and an internal alert is raised; Acme sees only the charges",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Owner of Harbor", "needs": ["account.handover.complete"],
-          "given": "Harbor reserved a text for Birch, then handed Birch over to Juniper, and the reservation passed its deadline unsent",
-          "when": "the Wallet expires reservations",
-          "then": "the held money goes back to Harbor's slice for Birch, Juniper's Wallet is untouched, and every other reservation past its deadline expires as usual",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role in Acme", "needs": ["conversations.send"],
-          "given": "Acme's Wallet covers the texts",
-          "when": "they text Ada 306 plain letters, then 71 characters with one emoji, then 160 plain letters",
-          "then": "the first is reserved and charged 2 segments of 153 letters, the second 2 segments (an emoji makes the whole text 70 characters a segment, 67 each when split), and the third 1 segment, as the carrier bills them",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "Owner of Harbor", "needs": ["account.handover.complete"],
-          "given": "Harbor reserved and sent a text for Birch, and Birch raised other usage Harbor had not been charged for yet, then Harbor handed Birch over to Juniper",
-          "when": "the text's delivery report and the other usage are applied after the handover",
-          "then": "both are charged once to Harbor's slice for Birch, the text from the money its reservation held there, nothing is dropped or left to expire unpaid, and Juniper's Wallet is untouched",
-          "test": "acceptance/wallet/reserve.spec.ts#wallet.reserve.ac11"
-        }
+      "tools": [
+        "wallet.reservations.get",
+        "wallet.usage.list"
       ]
     },
     {
       "id": "wallet.reserve.call",
       "title": "Reserve calls in blocks of minutes",
-      "behaviour": "A call reserves a first block of minutes before it is placed or answered, and extends by another block shortly before each runs out. When the Wallet cannot cover the next block, the call ends before the reserved time runs out, with a spoken notice on AI calls, so a call never costs more than it reserved. On an empty Wallet, inbound calls skip AI and go to voicemail or forward, as the number is set, within a small negative floor; past the floor they are rejected unanswered. Emergency calls never check the Wallet.",
-      "tools": ["wallet.reservations.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role in Acme",
-          "needs": ["phone.call.outbound"],
-          "given": "Acme's slice covers two blocks and Harbor's row can refill it",
-          "when": "they call Ada and talk for 12 minutes 20 seconds",
-          "then": "the call reserves three blocks with one refill on the way, settles 13 started minutes and releases the rest",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role in Acme",
-          "needs": ["phone.call.outbound"],
-          "given": "Acme's slice covers two blocks and Harbor has nothing to refill it with",
-          "when": "they call Ada for longer than two blocks",
-          "then": "the third block cannot be reserved, the call ends just before the second runs out, and it is charged no more than the two blocks reserved",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin of Acme",
-          "needs": ["phone.call.route", "ai.live-agent.create"],
-          "given": "a Live AI agent answers Acme's number, the number goes to voicemail on an empty Wallet, and the Wallet is empty",
-          "when": "Ada calls",
-          "then": "the AI is skipped and Ada reaches voicemail, reserved within the negative floor",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin of Acme",
-          "needs": ["phone.call.route"],
-          "given": "Acme's slice is already at its negative floor",
-          "when": "Bob calls Acme's number",
-          "then": "the call is rejected without answering, and Needs attention says inbound calls are being rejected until a top-up",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role in Acme",
-          "needs": ["phone.emergency.call"],
-          "given": "Acme's Wallet is empty and past its floor",
-          "when": "they dial the emergency number",
-          "then": "the call connects without any Wallet check or reservation",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin of Harbor",
-          "needs": ["phone.call.route", "ai.live-agent.create"],
-          "given": "Acme's toll-free number is answered by a Live AI agent, Birch's and Cedar's slices are idle, and Harbor has a set balance",
-          "when": "100 automated calls reach the number within 50 seconds",
-          "then": "the idle slices are taken back first, total spend stops at Harbor's balance plus one floor however many calls come, and later calls are rejected unanswered",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "User role in Acme",
-          "needs": ["phone.call.outbound", "wallet.cap.set"],
-          "given": "Acme has reached the daily cap Harbor set",
-          "when": "they call Ada",
-          "then": "the call is refused before dialling, with the cap as the reason",
-          "test": "acceptance/wallet/calls.spec.ts#wallet.reserve.call.ac7"
-        }
+      "behaviour": "A call reserves a first block of minutes before it is placed or answered, and extends by another shortly before each runs out. When the Wallet cannot cover the next block, the call ends before the reserved time runs out, with a spoken notice on AI calls, and never costs more than it reserved. On an empty Wallet, inbound calls skip AI and go on as the number is set, within a small negative floor. Past the floor, or to a number we have no price for, they are rejected unanswered and stand in the Contact's conversation as missed calls. Emergency calls never check the Wallet.",
+      "tools": [
+        "wallet.reservations.get"
       ]
     },
     {
       "id": "wallet.reserve.batch",
       "title": "Reserve sends to many in batches",
       "behaviour": "A send to many reserves in batches, such as the next 1,000 messages, in the change that queues them. When a Wallet cannot cover a full batch, the batch shrinks to what it covers, and when not one more message fits the send pauses for that Sub-account only, with a Needs attention item that offers to resume after a top-up. Undelivered messages the provider does not bill are released.",
-      "tools": ["wallet.reservations.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role in Acme",
-          "needs": ["contacts.bulk.send"],
-          "given": "Harbor rebills Acme, and both Wallets cover the whole send",
-          "when": "they text 10,000 Contacts and the provider rejects 5 in every 1,000 as unreachable",
-          "then": "10 batch reservations are posted at once on each side; delivered texts are charged and the unreachable ones released",
-          "test": "acceptance/wallet/batch.spec.ts#wallet.reserve.batch.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role in Acme",
-          "needs": ["contacts.bulk.send"],
-          "given": "Acme's Wallets and Harbor's row cover 25,100 texts of a 30,000-text send",
-          "when": "the send runs",
-          "then": "the last batch shrinks to what fits, the send pauses with 4,900 texts neither sent nor reserved, and Needs attention tells Harbor's admins",
-          "test": "acceptance/wallet/batch.spec.ts#wallet.reserve.batch.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["contacts.bulk.send"],
-          "given": "Acme's send paused for lack of funds",
-          "when": "they top up and press resume on the Needs attention item",
-          "then": "the send continues from the first unsent Contact, and nobody gets the text twice",
-          "test": "acceptance/wallet/batch.spec.ts#wallet.reserve.batch.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with send in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["contacts.bulk.send"],
-          "given": "200 Contacts are selected",
-          "when": "it texts all of them",
-          "then": "the send waits for a person's approval in the Approvals list, showing the recipients and the estimated cost, and nothing is reserved until someone approves",
-          "test": "acceptance/wallet/batch.spec.ts#wallet.reserve.batch.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role in Acme",
-          "needs": ["contacts.bulk.send"],
-          "given": "Acme's slice and Harbor's row are empty",
-          "when": "they start a text to 200 Contacts",
-          "then": "no batch is reserved, nothing is sent, and Needs attention says the Wallet is empty",
-          "test": "acceptance/wallet/batch.spec.ts#wallet.reserve.batch.ac5"
-        }
+      "tools": [
+        "wallet.reservations.get"
       ]
     },
     {
       "id": "wallet.charge.after",
       "title": "Charge usage we did not start",
       "behaviour": "Inbound texts are always received and processed, STOP included, and charged afterwards, even on an empty Wallet, because the carrier bills them anyway. A result that settles after its reservation expired is charged at the prices in force when the usage happened, even below zero. A Wallet below zero pauses paid sending until a top-up, which covers the shortfall first. With rebilling, the same charges also go to the Sub-account Wallet, and only that client's rebilled sending pauses.",
-      "tools": ["wallet.usage.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin of Acme",
-          "needs": ["conversations.receive"],
-          "given": "Harbor's row and Acme's slice are empty",
-          "when": "Ada texts Acme",
-          "then": "the text arrives in Conversations as usual, and its charge takes Acme's slice below zero",
-          "test": "acceptance/wallet/inbound.spec.ts#wallet.charge.after.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin of Acme",
-          "needs": ["conversations.receive", "consent.opt-out"],
-          "given": "Acme's slice is below zero",
-          "when": "Ada texts STOP",
-          "then": "the opt-out is recorded at once, and the text is charged like any other",
-          "test": "acceptance/wallet/inbound.spec.ts#wallet.charge.after.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin of Acme",
-          "needs": ["conversations.send"],
-          "given": "a text's result was unknown, its reservation expired after the longest wait, and a new price book took effect the next day",
-          "when": "reconciliation finds the text was delivered",
-          "then": "it is charged at the price in force when it was sent, even though that takes Acme's slice below zero; a repeat of the same result changes nothing",
-          "test": "acceptance/wallet/inbound.spec.ts#wallet.charge.after.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Acme's slice is below zero and Harbor's row is empty",
-          "when": "they text Ada",
-          "then": "nothing is sent, and Needs attention asks Harbor's admins to top up",
-          "test": "acceptance/wallet/inbound.spec.ts#wallet.charge.after.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "App with a scoped key for Acme without view in Billing",
-          "principal": "app", "via": "rest",
-          "given": "Acme has inbound charges today",
-          "when": "it lists Acme's usage through REST",
-          "then": "refused with the permission error; no usage is returned",
-          "test": "acceptance/wallet/inbound.spec.ts#wallet.charge.after.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "User role in Birch",
-          "needs": ["conversations.receive", "conversations.send"],
-          "given": "Harbor rebills Acme and Birch, and Acme's Sub-account Wallet went below zero from inbound texts",
-          "when": "they text Zygmunt",
-          "then": "Birch's text goes as usual; only Acme's rebilled sending is paused",
-          "test": "acceptance/wallet/inbound.spec.ts#wallet.charge.after.ac6"
-        }
+      "tools": [
+        "wallet.usage.list"
       ]
     },
     {
       "id": "wallet.slice.refill",
       "title": "Fund each Sub-account's Budget slice",
       "behaviour": "Each spending Sub-account has a Budget slice of its Account Wallet, and paid actions reserve only on their slice, never on the Account's own row. When a slice runs low, one short change moves a chunk from the Account row. Slices idle for a quiet period return to the row, and when the row is empty a refill first takes back idle slices, never an active one, so one busy Sub-account cannot drain the others. Rows are always locked in one order.",
-      "tools": ["wallet.get", "wallet.usage.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Acme's slice is too low for the next text, and Harbor's row holds money",
-          "when": "they text Ada",
-          "then": "the reservation rolls back, one refill moves a chunk from Harbor's row to Acme's slice, and the retried reservation succeeds",
-          "test": "acceptance/wallet/slices.spec.ts#wallet.slice.refill.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Cedar last spent 40 minutes ago, longer than the quiet period",
-          "when": "the idle sweep runs",
-          "then": "Cedar's available slice money returns to Harbor's row in one posting, and Harbor's balance is unchanged",
-          "test": "acceptance/wallet/slices.spec.ts#wallet.slice.refill.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["contacts.bulk.send"],
-          "given": "Harbor has Acme plus 299 other Sub-accounts; 249 are active, 50 are idle, and Acme runs a 30,000-text send",
-          "when": "Acme's send drains Harbor's row",
-          "then": "the next refill takes back all 50 idle slices in one change, no active slice is touched, the 249 active Sub-accounts finish their hour unaffected, and no row goes below zero",
-          "test": "acceptance/wallet/slices.spec.ts#wallet.slice.refill.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Acme's slice is empty, Harbor's row is empty, and Birch and Cedar are active",
-          "when": "they text Ada",
-          "then": "the refill moves nothing, the text is not sent, and Birch's and Cedar's slices are untouched",
-          "test": "acceptance/wallet/slices.spec.ts#wallet.slice.refill.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Admin of Acme",
-          "given": "Harbor's row holds money",
-          "when": "they ask to move money from Harbor's row into Acme's slice",
-          "then": "refused; slices are funded only by refills, and nothing moves",
-          "test": "acceptance/wallet/slices.spec.ts#wallet.slice.refill.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "a test change that locks Acme's slice before Harbor's row",
-          "when": "it runs against a refill",
-          "then": "the test harness fails it for breaking the lock order",
-          "test": "acceptance/wallet/slices.spec.ts#wallet.slice.refill.ac6"
-        }
+      "tools": [
+        "wallet.get",
+        "wallet.usage.list"
       ]
     },
     {
       "id": "wallet.rebill",
       "title": "Charge rebilled usage to the Sub-account Wallet",
       "behaviour": "When an Account rebills a Sub-account, each paid action reserves and settles twice: on the Budget slice at our prices and on the Sub-account Wallet at the Account's prices, both or neither. Sub-account Wallets sit in the Account's own ledger and currency, no transfer crosses ledgers, and the Account's prices absorb exchange-rate changes. Prices come from the version in force when the usage happened. This feature only charges: which usage is rebilled, the markup and the currency all come from the Account's rebilling settings.",
-      "tools": ["wallet.get", "wallet.usage.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve", "account.rebilling.set"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Harbor rebills Acme's texts at twice our price in USD",
-          "when": "they text Ada and the provider bills 1 segment",
-          "then": "Acme's slice is charged our price and Acme's Sub-account Wallet twice that, and our ledger and Harbor's each add up to zero",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Owner of Kestrel",
-          "needs": ["ai.gateway.call"],
-          "given": "Kestrel, an Account that rebills in EUR (an Account keeps one rebilling currency, and Harbor's is USD), rebills its Sub-account's AI",
-          "when": "an AI reply to Ada settles",
-          "then": "the Sub-account Wallet is charged in EUR at Kestrel's prices, our USD ledger gets only our price, and no transfer crosses the two",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin of Acme",
-          "needs": ["ai.gateway.call"],
-          "given": "Acme's Sub-account Wallet cannot cover an AI reply's bounded cost, though Acme's slice can",
-          "when": "Ada's message arrives",
-          "then": "nothing is reserved on either Wallet, the AI does not run, the conversation goes to a person, and Needs attention asks Acme's admins to top up",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Admin of Acme",
-          "given": "Harbor rebills Acme",
-          "when": "they ask for our prices behind Acme's charges",
-          "then": "refused; Acme sees only Harbor's prices",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Acme sent a text that is still reserved when Harbor raises its price",
-          "when": "the text settles after the change",
-          "then": "it settles at the price in force when it was sent, and texts sent after the change use the new one",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role in Cedar",
-          "needs": ["conversations.send"],
-          "given": "Harbor does not rebill Cedar",
-          "when": "they send a text",
-          "then": "only Cedar's slice is charged, and no Sub-account Wallet is touched",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role in Acme", "needs": ["conversations.send"],
-          "given": "Harbor rebills Acme's texts at twice our price and Birch's at three times",
-          "when": "they text Ada and the provider bills 1 segment",
-          "then": "Acme's Sub-account Wallet is charged twice our price for it, never Birch's three times, and Birch's texts are charged at three times",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role in Acme", "needs": ["conversations.send"],
-          "given": "Harbor rebills Acme's and Birch's texts at twice our price, then stops rebilling Birch's texts",
-          "when": "they text Ada and the provider bills 1 segment",
-          "then": "Acme's Sub-account Wallet is still charged twice our price, and Birch's texts are charged only to Birch's slice",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "User role in Acme", "needs": ["conversations.send", "account.client-plan.subscribe"],
-          "given": "'Pro' rebills texts at twice our price, and Acme is on 'Pro' with no rebilling setting of its own",
-          "when": "they text Ada and the provider bills 1 segment",
-          "then": "Acme's Sub-account Wallet is charged twice our price, the Client plan's markup, and Acme's slice our price",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role in Cedar", "needs": ["phone.call.outbound"],
-          "given": "the Brand 'Harbor Digital' rebills calls at twice our price, and Cedar, in that Brand, has no setting of its own and no Client plan",
-          "when": "they make a one-minute call",
-          "then": "Cedar has a Sub-account Wallet in Harbor's rebilling currency, charged twice our price for the minute, and Cedar's slice our price",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "User role in Cedar", "needs": ["conversations.send"],
-          "given": "the Brand 'Harbor Digital' rebills calls at twice our price and sets nothing for texts, and no setting for Cedar or its Client plan names texts",
-          "when": "they send a text",
-          "then": "only Cedar's slice is charged for the text, and its Sub-account Wallet is not touched",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.rebill.ac11"
-        }
+      "tools": [
+        "wallet.get",
+        "wallet.usage.list"
       ]
     },
     {
       "id": "wallet.client.topup",
       "title": "Let a client fund its Sub-account Wallet",
       "behaviour": "When an Account rebills, a Sub-account's Admins add money to its Sub-account Wallet through the Payment account its Brand sells through, at the Account's prices and currency. Rebilling needs that Payment account set so the provider, not us, carries negative balances. Each funding records the Payment account that took the money and that the liability is the Account's. The Account sets a daily limit on client top-ups. Client money never enters our own ledger.",
-      "tools": ["wallet.client-topups.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.rebill", "account.client-plan.payment-account"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin of Acme",
-          "given": "Harbor rebills Acme in USD through Harbor's own Payment account",
-          "when": "they top up Acme's Sub-account Wallet by 50 USD",
-          "then": "Acme's Sub-account Wallet rises by 50 USD, the payment is on Harbor's Payment account, the receipt comes from Harbor's Brand, and our own ledger has no posting for it",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.client.topup.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role in Acme",
-          "given": "Harbor rebills Acme",
-          "when": "they top up Acme's Sub-account Wallet",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.client.topup.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin of Acme",
-          "given": "Harbor rebills Acme, and Acme's card is declined",
-          "when": "they top up Acme's Sub-account Wallet",
-          "then": "they see the decline reason; nothing is posted and the balance is unchanged",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.client.topup.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin of Acme",
-          "given": "Acme reached Harbor's daily limit for client top-ups",
-          "when": "they top up again",
-          "then": "refused; the error names the limit; nothing is charged",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.client.topup.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Harbor rebills Acme and Birch",
-          "when": "they top up Acme's Sub-account Wallet by its id",
-          "then": "not found; nothing is charged",
-          "test": "acceptance/wallet/rebilling.spec.ts#wallet.client.topup.ac5"
-        }
+      "tools": [
+        "wallet.client-topups.create"
       ]
     },
     {
       "id": "wallet.dispute",
       "title": "Contain disputed top-ups",
       "behaviour": "A disputed top-up hits only the Wallet it funded. A disputed client top-up takes that Sub-account Wallet below zero and pauses only that client's rebilled sending, while other clients carry on. A disputed Account top-up takes the Account Wallet below zero, returns its slices' available money, refuses refills and pauses its paid sending; money already reserved settles as usual. Inbound texts and emergency calls still work. A won dispute puts the money back and sending resumes.",
-      "tools": ["payments.events.receive", "wallet.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.client.topup", "wallet.topup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Acme's client topped up its Sub-account Wallet through Harbor's Payment account and spent most of it, and Birch's Sub-account Wallet is funded",
-          "when": "Acme's top-up is disputed",
-          "then": "Acme's Sub-account Wallet goes below zero and its rebilled texts stop; Birch's texts still go; our own ledger has no posting; Harbor's Needs attention names Acme's balance",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor topped up through our payment account and spent part of it",
-          "when": "that top-up is disputed",
-          "then": "Harbor's balance goes below zero, the available money in its slices returns to its row, refills are refused, paid sending pauses, and Needs attention asks Harbor's admins to top up",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role in Acme",
-          "needs": ["phone.call.outbound"],
-          "given": "Acme is on a call with one block reserved when Harbor's top-up is disputed",
-          "when": "the call needs its next block",
-          "then": "the extension is refused, the call ends before its reserved block runs out, and it is charged only that block",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme's client top-up was disputed and Acme's rebilled sending paused",
-          "when": "Harbor wins the dispute",
-          "then": "the money is back in Acme's Sub-account Wallet, and Acme's sending resumes",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role in Acme",
-          "given": "Acme's client top-up was disputed",
-          "when": "they open Needs attention",
-          "then": "they see no Wallet item; only the Wallet's admins do",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Owner of Harbor",
-          "given": "no Wallet top-up has the payment id in a dispute event",
-          "when": "the dispute event arrives",
-          "then": "no Wallet changes, and an internal alert is raised",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor topped up 100 USD through our payment account, and the provider delivers the dispute's win before the dispute itself",
-          "when": "both events arrive",
-          "then": "Harbor's Wallet keeps the 100 USD: the win is held until its dispute arrives, which then takes nothing, and Harbor is never paused",
-          "test": "acceptance/wallet/disputes.spec.ts#wallet.dispute.ac7"
-        }
+      "tools": [
+        "payments.events.receive",
+        "wallet.get"
       ]
     },
     {
       "id": "wallet.auto-recharge",
       "title": "Top up automatically",
       "behaviour": "An Account, or a Sub-account for its own Sub-account Wallet, can turn on automatic top-ups: when the balance falls below a threshold, a set amount is charged to the saved card, up to a monthly limit. Automatic top-up never raises its own amount or limit. When the monthly limit is reached or a charge fails, it stops, spending stops at zero, and Needs attention tells the Wallet's admins. Changing it is a payment setting.",
-      "tools": ["wallet.auto-recharge.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.topup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Harbor tops up a set amount when its balance falls below a threshold, with a monthly limit",
-          "when": "a text takes the balance below the threshold",
-          "then": "one automatic top-up of the set amount is charged and posted, with a receipt",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "this month's automatic top-ups have reached the monthly limit",
-          "when": "the balance falls below the threshold again",
-          "then": "no top-up is charged, spending stops when the balance reaches zero, and Needs attention tells Harbor's admins the limit is reached",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor's saved card is declined",
-          "when": "an automatic top-up is due",
-          "then": "nothing is posted, automatic top-up stops until the card is fixed, and Needs attention says why",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role in Acme",
-          "given": "Harbor has automatic top-up off",
-          "when": "they turn it on",
-          "then": "refused with the permission error; the setting is unchanged",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Billing",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Harbor's monthly limit is set",
-          "when": "it raises the monthly limit",
-          "then": "the change waits for a person's approval in the Approvals list, and the old limit stays until someone approves",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["contacts.bulk.send"],
-          "given": "a send to many takes the balance below the threshold from many workers at once",
-          "when": "they all cross it together",
-          "then": "exactly one automatic top-up is charged",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor's usage has grown for three months",
-          "when": "automatic top-ups keep running",
-          "then": "the amount and the monthly limit stay exactly as Harbor set them",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.auto-recharge.ac7"
-        }
+      "tools": [
+        "wallet.auto-recharge.update"
       ]
     },
     {
       "id": "wallet.alert.low",
       "title": "Warn admins about low balances",
       "behaviour": "When a Wallet falls below the alert level its admins set, Needs attention tells only the admins of the Account or Sub-account that owns that Wallet, with a way to fund it. The item clears itself when the balance is back above the level. A spending cap reached shows the same way.",
-      "tools": ["wallet.alerts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.balance.view"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["wallet.reserve"],
-          "given": "Harbor's alert level is set",
-          "when": "spending takes Harbor's balance below it",
-          "then": "Harbor's Owner and Admins get one Needs attention item with a top-up button",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.alert.low.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role in Acme",
-          "given": "Harbor's balance is below its alert level",
-          "when": "they open Needs attention",
-          "then": "no Wallet item shows for them",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.alert.low.ac2"
-        },
-        {
-          "id": "ac3", "kind": "isolation", "as": "Admin of Acme",
-          "given": "Harbor rebills Acme, Harbor's balance is low and Acme's Sub-account Wallet is fine",
-          "when": "they open Needs attention",
-          "then": "nothing about Harbor's balance shows; when Acme's Sub-account Wallet later drops below its own level, only Acme's admins see that item",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.alert.low.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor's Wallet",
-          "when": "they set a negative alert level",
-          "then": "the error names the level; nothing changes",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.alert.low.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor has a low-balance item",
-          "when": "they top up above the level",
-          "then": "the item clears without anyone dismissing it",
-          "test": "acceptance/wallet/alerts.spec.ts#wallet.alert.low.ac5"
-        }
+      "tools": [
+        "wallet.alerts.update"
       ]
     },
     {
       "id": "wallet.cap.set",
       "title": "Cap spending",
       "behaviour": "An Account can cap each Sub-account's spending per day or month, and each Grant carries a money cap for its agent. A paid action that would pass a Sub-account cap is refused before it reserves, with the cap as its reason. An agent's action that would pass its Grant's cap waits for a person's approval. Caps count reservations, so parallel actions cannot pass them together. Daily caps reset at midnight in the Account's zone.",
-      "tools": ["wallet.caps.update", "wallet.caps.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Acme has no cap",
-          "when": "they set a daily cap for Acme, and Acme then sends texts past it",
-          "then": "texts within the cap go; the first text past it is refused with the cap as the reason, and Needs attention tells Harbor's and Acme's admins",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role in Acme",
-          "needs": ["conversations.send"],
-          "given": "Acme is one text below its daily cap",
-          "when": "two workers each reserve a text at the same instant",
-          "then": "one goes and the other is refused; the cap is never passed",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Admin of Acme",
-          "given": "Harbor set a daily cap for Acme",
-          "when": "they raise it",
-          "then": "refused with the permission error; the cap is unchanged",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme has a daily cap",
-          "when": "they set it to a negative amount",
-          "then": "the error names the cap; nothing changes",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with manage settings in Billing",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has a daily cap",
-          "when": "it raises Acme's cap",
-          "then": "the change waits for a person's approval in the Approvals list, and the old cap holds until someone approves",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["conversations.send"],
-          "given": "Acme hit its daily cap at 18:00 in Harbor's zone",
-          "when": "midnight passes in Harbor's zone",
-          "then": "Acme's texts go again",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they lowered Acme's daily cap a minute ago",
-          "when": "they undo",
-          "then": "the old cap applies at once, and both changes stay in the Activity log",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor", "needs": ["conversations.send"],
-          "given": "Acme's daily cap is 1 USD, and a 1 USD hold Acme made just before midnight UTC is released just after it, unused",
-          "when": "Acme spends during the new day",
-          "then": "Acme can spend 1 USD that day and no more: the release gives back to the day its hold was made in, never to the new day",
-          "test": "acceptance/wallet/caps.spec.ts#wallet.cap.set.ac8"
-        }
+      "tools": [
+        "wallet.caps.update",
+        "wallet.caps.get"
       ]
     },
     {
       "id": "wallet.usage.list",
       "title": "See usage and charges",
       "behaviour": "Usage lists every paid action with its item, units, price book version, charge and the message or call it came from, filtered by Sub-account, item and day, and it adds up to the ledger. Sub-account staff see their own usage at the Account's prices. Receipts and statements cover top-ups and Wallet charges. Usage on a customer's own provider keys shows as sent through their provider, with no provider charge from us. An export by an agent needs a person's approval.",
-      "tools": ["wallet.usage.list", "wallet.usage.export", "wallet.receipts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme sent 100 texts and made 2 calls on 3 October",
-          "when": "they open Acme's usage for that day",
-          "then": "each text and call is listed with its units, price book version and charge, linked to its message or call, and the day's total matches the ledger postings",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Admin of Acme",
-          "given": "Harbor rebills Acme",
-          "when": "they open Acme's usage",
-          "then": "they see only Acme's usage, at Harbor's prices, with no sign of our prices or of Birch and Cedar",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role in Acme",
-          "given": "Acme has usage",
-          "when": "they open usage",
-          "then": "refused with the permission error",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor", "via": "cli",
-          "given": "Harbor has usage",
-          "when": "they ask for usage from 10 May to 1 May through the CLI",
-          "then": "the error says the range ends before it starts; nothing is returned",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view and export in Billing",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Harbor has a year of usage",
-          "when": "it exports all of it",
-          "then": "the export waits for a person's approval in the Approvals list, and no file exists until someone approves",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["phone.own-carrier", "conversations.receive", "ai.live-agent.create"],
-          "given": "Acme texts through its own provider key, and its Live AI agent runs on our AI",
-          "when": "Ada texts Acme and the agent replies",
-          "then": "both texts show as sent through Acme's own provider with no provider charge from us, and the AI reply is charged as usual",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor topped up twice in October",
-          "when": "they open receipts",
-          "then": "each top-up has a receipt with its tax, and October's Wallet charges have a statement",
-          "test": "acceptance/wallet/usage.spec.ts#wallet.usage.list.ac7"
-        }
+      "tools": [
+        "wallet.usage.list",
+        "wallet.usage.export",
+        "wallet.receipts.list"
       ]
     },
     {
       "id": "wallet.reversal",
       "title": "Reverse a charge we caused",
       "behaviour": "When our fault caused a charge, such as a text sent twice by our bug, an Operator with the Account's approval reverses it back to the Account Wallet. A reversal is a new entry that never edits the original and never exceeds what was charged. It lands in the Account's Activity log under the Operator's name.",
-      "tools": ["wallet.reversals.create"],
-      "surfaces": ["web", "cli"],
-      "dependsOn": ["wallet.usage.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Operator, with Harbor's approval for this case",
-          "principal": "operator",
-          "given": "our bug sent 100 of Acme's texts twice",
-          "when": "they reverse the 100 duplicate charges",
-          "then": "Harbor's row rises by what those texts cost, the original charges stay as they were, and Harbor's Activity log names the Operator",
-          "test": "acceptance/wallet/reversal.spec.ts#wallet.reversal.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Operator, without Harbor's approval",
-          "principal": "operator",
-          "given": "the same duplicate charges",
-          "when": "they try to reverse them",
-          "then": "refused; nothing changes until Harbor approves access",
-          "test": "acceptance/wallet/reversal.spec.ts#wallet.reversal.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Operator, with Harbor's approval for this case",
-          "principal": "operator",
-          "given": "100 texts were charged",
-          "when": "they reverse 150",
-          "then": "refused; the error says only 100 were charged",
-          "test": "acceptance/wallet/reversal.spec.ts#wallet.reversal.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Owner of Harbor",
-          "given": "the duplicate charges",
-          "when": "they try to reverse them themselves",
-          "then": "refused; only an Operator can reverse a charge, and Harbor can ask for one",
-          "test": "acceptance/wallet/reversal.spec.ts#wallet.reversal.ac4"
-        }
+      "tools": [
+        "wallet.reversals.create"
       ]
     },
     {
       "id": "wallet.reconcile",
       "title": "Reconcile with providers every day",
       "behaviour": "Every day, usage is matched item by item, by provider id, against the providers' records, and every Wallet row is checked against its ledger. Differences post only to our own accounts and raise internal alerts; no customer row changes, and customers never see reconciliation. Usage missing at the provider stays open and goes to an Operator after three days. The Operator queue shows ids and amounts, never message content.",
-      "tools": ["wallet.reconciliation.list"],
-      "surfaces": ["web", "cli"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Operator",
-          "principal": "operator",
-          "given": "for one day the provider billed 20 of Acme's texts at a higher cost than our price book, billed one text we have no record of, and has no record of one text we sent",
-          "when": "the daily reconciliation runs",
-          "then": "the cost difference and the unknown text post to our own accounts with internal alerts, the missing text stays open, and Acme's and Harbor's charges are unchanged",
-          "test": "acceptance/wallet/reconcile.spec.ts#wallet.reconcile.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Owner of Harbor",
-          "given": "reconciliation found differences for Acme",
-          "when": "they open the Wallet, usage and Needs attention",
-          "then": "nothing about reconciliation shows",
-          "test": "acceptance/wallet/reconcile.spec.ts#wallet.reconcile.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Operator",
-          "principal": "operator",
-          "given": "the provider's records cannot be fetched",
-          "when": "the daily reconciliation runs",
-          "then": "it retries on the next run with an internal alert, and no row changes",
-          "test": "acceptance/wallet/reconcile.spec.ts#wallet.reconcile.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Operator",
-          "principal": "operator",
-          "given": "Acme's slice row is lower than its ledger because an hour close crashed after marking a line posted",
-          "when": "reconciliation re-runs that hour close",
-          "then": "only the missing posting is written, the row and the ledger agree, and a second run changes nothing",
-          "test": "acceptance/wallet/reconcile.spec.ts#wallet.reconcile.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Operator",
-          "principal": "operator",
-          "given": "a text to Ada is still missing at the provider after three days",
-          "when": "they open it in the queue",
-          "then": "they see its ids, amount and provider status, and never the message text or Ada's details",
-          "test": "acceptance/wallet/reconcile.spec.ts#wallet.reconcile.ac5"
-        }
+      "tools": [
+        "wallet.reconciliation.list"
       ]
     }
   ]

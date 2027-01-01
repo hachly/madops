@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub mod cdn;
+pub mod removals;
 pub mod serve;
 pub mod storage;
 pub mod transcode;

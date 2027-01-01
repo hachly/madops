@@ -340,7 +340,7 @@ impl Meta {
         Ok(parts)
     }
 
-    async fn connection(&self, account: &str) -> Result<Option<String>, Error> {
+    pub(super) async fn connection(&self, account: &str) -> Result<Option<String>, Error> {
         let db = Database::borrow(&self.platform.database.app).await?;
         Ok(find_provider_connection(&db, "meta", account)
             .await?
@@ -403,6 +403,19 @@ impl Meta {
             retry |= refused_for_now(status, str(&parsed["error"]["code"])) || (status >= 300 && once);
         }
         if retry { again() } else { received() }
+    }
+
+    pub(super) async fn standing_changed(&self, account: &str, changes: Vec<Value>) -> Result<(), Error> {
+        let Some(secret) = self.connection(account).await? else { return Ok(()) };
+        let part = Part { time: Some(json!(self.platform.now().div_euclid(1000))), changes, ..Default::default() };
+        let answer = self.forward(&secret, part.body("whatsapp_business_account", account)).await?;
+        let status = answer.status().as_u16();
+        log(
+            if status >= 400 { Severity::Warning } else { Severity::Info },
+            "WhatsApp standing read again",
+            json!({"account":account,"shape":part.shape(),"status":status}),
+        );
+        Ok(())
     }
 
     pub async fn page_revoked(&self, req: &PageRevoked) -> Result<bool, Error> {

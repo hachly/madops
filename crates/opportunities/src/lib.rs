@@ -10,6 +10,7 @@ use madops_base::record::{KindHooks, RecordUndoTarget, register_kind_hooks};
 pub mod bulk;
 pub mod deps;
 pub mod import_jobs;
+pub mod leaving;
 pub mod nested;
 pub mod opportunity;
 pub mod schemas;
@@ -28,17 +29,23 @@ fn register_hooks() {
             query_admin: Some(MODULE.to_owned()),
             query: Some(Arc::new(|ctx, place, admin| {
                 Box::pin(async move {
-                    Ok(if admin { madops_base::record::Sight::default() } else { madops_base::record::Sight { where_: Some(store::pipeline_limit(ctx.visibility.viewer_id.clone(), &place)), owned: None } })
+                    Ok(if admin { madops_base::record::Sight::default() } else { madops_base::record::Sight { where_: Some(store::pipeline_limit(&ctx.visibility, &place)), owned: None } })
                 })
             })),
+            leaving: Some(madops_base::record::Leaving {
+                held: Arc::new(|db, account_id, users| Box::pin(leaving::held(db, account_id, users))),
+                give: Arc::new(|ctx, place, to| Box::pin(leaving::give(ctx, place, to))),
+            }),
             followers: Some(Arc::new(|db, place, moved| Box::pin(store::trash_followers(db, place, moved)))),
             owner_changed: Some(Arc::new(|db, place, changes| Box::pin(store::owner_follow_ons(db, place, changes)))),
             owner_partners: Some(Arc::new(|db, place, ids| Box::pin(store::owner_partners(db, place, ids)))),
             follow_ons_of: Some(Arc::new(|db, place, ids| Box::pin(async move { Ok(store::follow_ons_of(db, place, ids).await?.into_iter().collect()) }))),
             merged: Some(Arc::new(|ctx, place, merge| Box::pin(opportunity::follow_opportunity_merge(ctx, place, merge)))),
+            merge_check: Some(Arc::new(|ctx, place, merge| Box::pin(async move { madops_base::record::count_moves(&ctx, &place, &merge, &[("opportunities", opportunity::MOVING)]).await }))),
             before_undo_lock: Some(Arc::new(|db, place, lines| Box::pin(opportunity::hold_undo_pipelines(db, place, lines)))),
             defined: Some(Arc::new(|db, place| Box::pin(smart_tags::defined_smart_tags(db, place)))),
             bulk: Some(bulk::opportunity_bulk()),
+            said_changes: Some(Arc::new(|db, place, before, after, hidden| Box::pin(timeline::said_changes(db, place, before, after, hidden)))),
             ..KindHooks::default()
         },
         "",

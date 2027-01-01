@@ -1,0 +1,43 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000012",
+  "event": "contact.created",
+  "occurredAt": "2027-01-14T09:30:00.000Z",
+  "subAccountId": "01890a5d-ac96-774b-bcce-b30200000011",
+  "version": "2026-11-01",
+  "data": {
+    "kind": "contact",
+    "id": "01890a5d-ac96-774b-bcce-b30200000001",
+    "firstName": "Ada",
+    "lastName": "Example",
+    "email": "ada@example.com",
+    "phone": "+12025550143",
+    "companyName": "Example Bakery",
+    "type": "lead",
+    "city": "Paris",
+    "address": null,
+    "dateOfBirth": null,
+    "timeZone": "Europe/Paris",
+    "source": "webinar",
+    "ownerId": "01890a5d-ac96-774b-bcce-b30200000005",
+    "fields": {},
+    "emails": [
+      {
+        "value": "ada@example.com",
+        "label": null,
+        "primary": true
+      }
+    ],
+    "phones": [
+      {
+        "value": "+12025550143",
+        "label": null,
+        "primary": true
+      }
+    ],
+    "dnd": [],
+    "tagIds": [
+      "01890a5d-ac96-774b-bcce-b3020000000c"
+    ],
+    "deletedAt": null
+  }
+}

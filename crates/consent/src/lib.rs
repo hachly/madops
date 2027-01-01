@@ -18,34 +18,22 @@ pub mod words;
 use std::sync::Arc;
 
 use madops_base::Module;
-use madops_base::front::Incoming;
-use madops_base::front::reply::text;
 use madops_base::record::state::RecordUndoTarget;
 
 use crate::deps::Deps;
-use crate::tools::confirmations::{CONFIRM_PATH, confirm_page};
-
-async fn confirm(platform: madops_base::Platform, request: Incoming) -> madops_base::front::Answer {
-    match platform.seams.find::<Deps>() {
-        Some(deps) => confirm_page(platform, deps, request).await,
-        None => text(404, "Not found"),
-    }
-}
+use crate::tools::confirmations::confirm_recipient_link;
 
 pub fn module() -> Module {
     let module = Module::new("consent")
         .tools(tools::all())
-        .provide(|platform| platform.seams.put(Arc::new(Deps::new(platform))))
+        .provide(|platform| {
+            let deps = Arc::new(Deps::new(platform));
+            platform.seams.add(Arc::new(confirm_recipient_link(platform.clone(), deps.clone())));
+            platform.seams.put(deps);
+        })
         .keyed::<dyn RecordUndoTarget>(businesses::BUSINESS_KIND, Arc::new(businesses::BusinessUndo))
         .keyed::<dyn RecordUndoTarget>(businesses::USE_KIND, Arc::new(businesses::UseUndo))
         .keyed::<dyn RecordUndoTarget>(settings::SETTINGS_KIND, Arc::new(settings::SettingsUndo))
-        .routes(|platform| {
-            let (get, post) = (platform.clone(), platform.clone());
-            madops_base::front::routes::routes(platform)
-                .get(CONFIRM_PATH, move |request| confirm(get.clone(), request))
-                .post(CONFIRM_PATH, move |request| confirm(post.clone(), request))
-                .done()
-        })
         .every_role("consent.erasures", 1000, |platform| async move { erasures::follow(&platform.database).await });
     #[cfg(feature = "harness")]
     let module = erasures::harness(module);

@@ -184,9 +184,10 @@ pub fn all() -> Vec<Tool> {
             input: z::object([
                 ("category", z::string().max(200).optional()),
                 ("city", z::string().max(200).optional()),
+                ("cursor", z::string().max(100).optional()),
                 ("limit", z::coerce_number().int().min(1).max(500).optional()),
             ]),
-            output: z::object([("prospects", z::array(prospect())), ("providerSearchAvailable", z::boolean())]),
+            output: z::object([("prospects", z::array(prospect())), ("cursor", z::string().nullable()), ("providerSearchAvailable", z::boolean())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission {

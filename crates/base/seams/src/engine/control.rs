@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
 use madops_base_core::db::{Db, Param, Row};
 use madops_base_core::error::Error;
 use madops_base_core::ids::{is_uuid_v7, uuidv7_time};
@@ -13,6 +17,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::triggers::ENGINE_WAKE;
+
+#[async_trait]
+pub trait RunsNow: Send + Sync {
+    async fn run_now(&self, run: (&str, &str, &str), until: Instant, held: Arc<dyn Send + Sync>) -> Result<bool, Error>;
+}
 
 pub(crate) fn json_param(value: &Value) -> Param {
     Param::Text(stringify(value))
@@ -73,11 +82,24 @@ pub async fn move_enrollments(db: &Db, ids: &[String], step_id: &str, caused_at:
     Ok(ids_of(&rows))
 }
 
+pub async fn follow_enrollment(db: &Db, from: &str, ids: &[String], step_id: &str, caused_at: Option<&str>) -> Result<Vec<String>, Error> {
+    let rows = db.query("SELECT engine.follow_enrollment($1::uuid, $2::uuid[], $3, $4::timestamptz) AS id", params![from, ids, step_id, caused_at]).await?;
+    if !rows.is_empty() {
+        db.mark(ENGINE_WAKE);
+    }
+    Ok(ids_of(&rows))
+}
+
 pub async fn move_enrollments_by_hand(db: &Db, ids: &[String], step_id: &str) -> Result<Vec<String>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let rows = db.query("SELECT engine.move_enrollments_by_hand($1::uuid[], $2) AS id", params![ids, step_id]).await?;
+    Ok(ids_of(&rows))
+}
+
+pub async fn renew_enrollments(db: &Db, workflow_id: &str, moves: &Value) -> Result<Vec<String>, Error> {
+    let rows = db.query("SELECT engine.renew_enrollments($1, $2) AS id", &[Param::from(workflow_id), json_param(moves)]).await?;
     Ok(ids_of(&rows))
 }
 

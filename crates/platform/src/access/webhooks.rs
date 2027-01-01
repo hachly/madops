@@ -6,36 +6,40 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use madops_base::context::Ctx;
+use madops_base::context::{Ctx, kept};
 use madops_base::db::{Database, Db, Param, TxOptions};
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, stringify};
 use madops_base::kit::outbox::{EventBody, OutboxEvent};
-use madops_base::kit::{mask_app_links, reader_as, secrets, uuidv7};
+use madops_base::kit::{hide_secrets_in, hide_sign_ins_in, reader_as, secrets, uuidv7};
 use madops_base::record::fields::{LoadFields, hidden_keys, load_fields};
-use madops_base::record::hooks::{KindHooks, register_kind_hooks, seen_ids, unseen_objects};
+use madops_base::record::hooks::{KindHooks, hooks_of, register_kind_hooks, seen_ids, unseen_objects};
 use madops_base::record::kinds::logged_seen;
 use madops_base::record::state::find_records;
-use madops_base::record::{Place, db_of};
+use madops_base::record::{Place, contact_sight, db_of, reads_contacts};
 use madops_base::seams::Seams;
 use madops_base::seams::code_runtime::{AddressFetch, ReachError, tenant_address_fetch};
 use madops_base::seams::engine::{
-    EnqueueSend, LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult, dispatch_prepared, dispatch_ref, dispatch_settlement, enqueue_send, sign_delivery,
+    EnqueueSend, LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult, awaiting_provider, dispatch_prepared, dispatch_ref, dispatch_settlement,
+    enqueue_send, sign_delivery, withdraw_sends,
 };
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
-use crate::store::{FindOptions, NewObject, PlatformObject, create, find, line_kind, save};
+use super::common::strings;
+use crate::store::{FindOptions, NewObject, create, find, line_kind, save};
 use crate::util::{EXAMPLE_ID, defaults, derived_id, not_copied, platform_tool};
 
 pub const SUBSCRIPTION: &str = "webhook-subscription";
 pub const DELIVERY: &str = "webhook-delivery";
 pub const WEBHOOKS_MODULE: &str = "webhooks";
 pub use madops_base::seams::engine::WEBHOOK_CHANNEL;
+use madops_base::ids::unique;
 pub const SIGNING_SECRET: &str = "platform.webhook-signing";
 const CONSUMER: &str = "platform.webhooks";
+pub const RESUMED: &str = "webhooks.subscription.resumed";
 pub const API_VERSION: &str = "2026-11-01";
 
 pub const WEBHOOK_EVENTS: [(&str, &str); 16] = [
@@ -111,10 +115,11 @@ fn webhook_event(type_: &str, data: &Map<String, Value>) -> Option<&'static str>
     FROM_OUTBOX.iter().find(|(from, _)| *from == type_).map(|(_, to)| *to)
 }
 
-const FACTS: [(&str, &[&str]); 4] = [
+const FACTS: [(&str, &[&str]); 5] = [
+    ("message.sent", &["messageId", "conversationId", "contactId", "channel", "channelAccountId", "status", "subject", "body", "attachments"]),
     ("message.received", &["messageId", "conversationId", "contactId", "channel", "channelAccountId", "subject", "body", "attachments", "at"]),
     ("invoice.paid", &["invoiceId", "contactId", "amount", "currency", "productIds"]),
-    ("payment.received", &["paymentId", "contactId", "amountMicros", "currency", "paidAt", "opportunityId"]),
+    ("payment.received", &["paymentId", "contactId", "amountMicros", "currency", "paidAt", "opportunityId", "paidFor", "invoiceId", "number", "instalment", "depositPaid", "paidInFull", "orderId", "subscriptionId", "bookingId"]),
     ("form.submitted", &["submissionId", "formId", "kind", "contactId", "answers", "page", "termsAccepted", "score", "category", "orderId"]),
 ];
 
@@ -188,25 +193,131 @@ fn opt_value(value: Option<&str>) -> Value {
     value.map_or(Value::Null, |v| Value::String(v.to_owned()))
 }
 
-pub async fn queue_deliveries(migrator: &Db, database: &Database, batch: &[OutboxEvent], now: &(dyn Fn() -> i64 + Send + Sync)) -> Result<(), Error> {
-    let mut named: Vec<Named<'_>> = Vec::new();
-    for event in batch {
-        let EventBody::Business(business) = &event.body else { continue };
-        let Some(sub) = &event.sub_account_id else { continue };
-        let Some(name) = webhook_event(&business.type_, &business.data) else { continue };
-        if business.data.get("history") == Some(&Value::Bool(true)) {
-            continue;
-        }
-        named.push(Named {
-            event,
-            type_: &business.type_,
-            record_kind: business.record_kind.as_deref(),
-            record_id: business.record_id.as_deref(),
-            data: &business.data,
-            sub: sub.clone(),
-            name,
-        });
+fn named_of(event: &OutboxEvent) -> Option<Named<'_>> {
+    let EventBody::Business(business) = &event.body else { return None };
+    let sub = event.sub_account_id.clone()?;
+    let name = webhook_event(&business.type_, &business.data)?;
+    if business.data.get("history") == Some(&Value::Bool(true)) {
+        return None;
     }
+    Some(Named { event, type_: &business.type_, record_kind: business.record_kind.as_deref(), record_id: business.record_id.as_deref(), data: &business.data, sub, name })
+}
+
+fn first_delivery(one: &Named<'_>, subscription: &str, occurred_at: i64) -> Value {
+    let mut source = Map::new();
+    source.insert("type".into(), Value::String(one.type_.to_owned()));
+    source.insert("recordKind".into(), opt_value(one.record_kind));
+    source.insert("recordId".into(), opt_value(one.record_id));
+    source.insert("activityId".into(), opt_value(one.event.activity_id.as_deref()));
+    source.insert("occurredAt".into(), Value::String(iso_ms(occurred_at)));
+    if let Some(occurrence) = occurrence_of(one.type_, one.data) {
+        source.insert("occurrence".into(), occurrence);
+    }
+    if let Some(facts) = facts_of(one.name, one.data) {
+        source.insert("facts".into(), facts);
+    }
+    json!({ "subscriptionId": subscription, "eventId": one.event.event_id, "event": one.name, "attempt": 1, "at": null, "result": null, "status": null, "source": source })
+}
+
+fn sending(id: String, after_seconds: Option<f64>) -> EnqueueSend {
+    EnqueueSend { id, module: WEBHOOKS_MODULE.into(), channel: WEBHOOK_CHANNEL.into(), purpose: "transactional".into(), after_seconds, ..EnqueueSend::default() }
+}
+
+async fn queue_missed(database: &Database, resumed: &OutboxEvent) -> Result<(), Error> {
+    let EventBody::Business(business) = &resumed.body else { return Ok(()) };
+    let subscription_id = business.data.get("subscriptionId").and_then(Value::as_str).unwrap_or_default();
+    let tenant = TenantContext::new(resumed.account_id.clone(), resumed.sub_account_id.clone(), Principal::new(PrincipalKind::System, "webhooks"), 1);
+    Database::tenant_on(&database.migrator, &tenant, &TxOptions::default(), |db| async move {
+        let taken = db
+            .query(
+                "INSERT INTO outbox_receipts (consumer, event_id, account_id, sub_account_id)
+       VALUES ($1, $2, tenancy.account_id(), tenancy.sub_account_id()) ON CONFLICT DO NOTHING RETURNING event_id",
+                &[Param::from(CONSUMER), Param::from(resumed.event_id.as_str())],
+            )
+            .await?;
+        let subscription = find(&db, SUBSCRIPTION, subscription_id, FindOptions::default()).await?.filter(|s| s.text("status") == Some("active"));
+        let Some(subscription) = subscription.filter(|_| !taken.is_empty()) else { return Ok(()) };
+        let events = strings(subscription.get("events")).unwrap_or_default();
+        let types: Vec<&str> = FROM_OUTBOX
+            .iter()
+            .chain(&[("contacts.upserted", "contact.updated")])
+            .filter(|(_, name)| events.iter().any(|e| e == name))
+            .map(|(type_, _)| *type_)
+            .collect();
+        let waiting = db
+            .query(
+                "UPDATE platform_objects SET deleted_at = now(), updated_at = now(), version = version + 1
+       WHERE account_id = tenancy.account_id() AND sub_account_id = tenancy.sub_account_id() AND kind = $1 AND deleted_at IS NULL
+         AND data->>'subscriptionId' = $2 AND data->>'result' IS NULL RETURNING id, data",
+                &[Param::from(DELIVERY), Param::from(subscription_id)],
+            )
+            .await?;
+        let ids: Vec<String> = waiting.iter().map(|r| r.string("id")).collect();
+        withdraw_sends(&db, WEBHOOKS_MODULE, &ids).await?;
+        let leaving: Vec<String> = awaiting_provider(&db, &ids).await?.into_iter().collect();
+        db.query(
+            "UPDATE platform_objects SET deleted_at = NULL WHERE account_id = tenancy.account_id() AND kind = $1 AND id = ANY ($2::uuid[])",
+            &[Param::from(DELIVERY), Param::array(&leaving)],
+        )
+        .await?;
+        let found = db
+            .query(
+                "SELECT o.txid::text AS txid, o.seq::text AS seq, o.event_id, o.account_id, o.sub_account_id, o.kind, o.record_kind, o.record_id,
+         o.record_version::text AS record_version, o.tombstone, o.event_type, o.schema_version, o.data, o.activity_id, o.created_at
+       FROM outbox_events o
+       WHERE o.kind = 'business' AND o.event_type = ANY ($1::text[]) AND o.created_at > now() - make_interval(secs => $2::float8)
+         AND o.account_id = tenancy.account_id() AND o.sub_account_id = tenancy.sub_account_id()
+         AND o.created_at >= (SELECT s.created_at FROM platform_objects s WHERE s.account_id = o.account_id AND s.id = $7::uuid)
+         AND EXISTS (SELECT FROM outbox_receipts r WHERE r.consumer = $3 AND r.event_id = o.event_id)
+         AND NOT EXISTS (SELECT FROM platform_objects d WHERE d.account_id = o.account_id AND d.sub_account_id = o.sub_account_id AND d.kind = $4
+           AND d.deleted_at IS NULL AND d.data->>'subscriptionId' = $5 AND d.data->>'eventId' = o.event_id::text
+           AND (d.data->>'result' = 'delivered' OR d.id = ANY ($6::uuid[])))
+       ORDER BY o.txid, o.seq",
+                &[
+                    Param::array(&types),
+                    Param::from(RETRY_FOR_MS as f64 / 1000.0),
+                    Param::from(CONSUMER),
+                    Param::from(DELIVERY),
+                    Param::from(subscription_id),
+                    Param::array(&leaving),
+                    Param::from(subscription_id),
+                ],
+            )
+            .await?;
+        let missed: Vec<OutboxEvent> = found.iter().map(OutboxEvent::from_row).collect();
+        let held: Vec<Value> = waiting.iter().map(|r| r.value("data")).collect();
+        let made: Vec<(String, Value)> = missed
+            .iter()
+            .filter_map(named_of)
+            .filter(|one| events.iter().any(|e| e == one.name))
+            .map(|one| {
+                let event_id = one.event.event_id.as_str();
+                let had = held.iter().find(|d| d.get("eventId").and_then(Value::as_str) == Some(event_id)).cloned();
+                (derived_id(&[DELIVERY, event_id, subscription_id, &resumed.event_id]), had.unwrap_or_else(|| first_delivery(&one, subscription_id, one.event.created_at)))
+            })
+            .collect();
+        let Some((first, _)) = made.first() else { return Ok(()) };
+        let next = |n: usize| made.get(n + 1).map_or(Value::Null, |(id, _)| json!(id));
+        let rows: Vec<Value> = made.iter().enumerate().map(|(n, (id, data))| json!({ "id": id, "data": with(data, &[("next", next(n))]) })).collect();
+        db.query(
+            "INSERT INTO platform_objects (account_id, id, sub_account_id, kind, data)
+       SELECT tenancy.account_id(), (e->>'id')::uuid, tenancy.sub_account_id(), $1, e->'data' FROM jsonb_array_elements($2::jsonb) e",
+            &[Param::from(DELIVERY), Param::json(&Value::Array(rows))],
+        )
+        .await?;
+        enqueue_send(&db, &sending(first.clone(), None)).await?;
+        Ok(())
+    })
+    .await
+}
+
+pub async fn queue_deliveries(migrator: &Db, database: &Database, batch: &[OutboxEvent], now: &(dyn Fn() -> i64 + Send + Sync)) -> Result<(), Error> {
+    for event in batch {
+        if matches!(&event.body, EventBody::Business(business) if business.type_ == RESUMED) {
+            queue_missed(database, event).await?;
+        }
+    }
+    let named: Vec<Named<'_>> = batch.iter().filter_map(named_of).collect();
     if named.is_empty() {
         return Ok(());
     }
@@ -252,42 +363,19 @@ pub async fn queue_deliveries(migrator: &Db, database: &Database, batch: &[Outbo
             )
             .await?;
         if !subscriptions.is_empty() {
-            let occurrence = occurrence_of(one.type_, one.data);
-            let facts = facts_of(one.name, one.data);
             let tenant = TenantContext::new(event.account_id.clone(), Some(one.sub.clone()), Principal::new(PrincipalKind::System, "webhooks"), 1);
             let ids: Vec<String> = subscriptions.iter().map(|r| r.string("id")).collect();
             database
                 .with_tenant(&tenant, &TxOptions::default(), |client| async move {
                     for subscription in &ids {
                         let id = derived_id(&[DELIVERY, &event.event_id, subscription, "1"]);
-                        let mut source = Map::new();
-                        source.insert("type".into(), Value::String(one.type_.to_owned()));
-                        source.insert("recordKind".into(), opt_value(one.record_kind));
-                        source.insert("recordId".into(), opt_value(one.record_id));
-                        source.insert("activityId".into(), opt_value(event.activity_id.as_deref()));
-                        source.insert("occurredAt".into(), Value::String(iso_ms(now())));
-                        if let Some(occurrence) = &occurrence {
-                            source.insert("occurrence".into(), occurrence.clone());
-                        }
-                        if let Some(facts) = &facts {
-                            source.insert("facts".into(), facts.clone());
-                        }
-                        let mut data = Map::new();
-                        data.insert("subscriptionId".into(), Value::String(subscription.clone()));
-                        data.insert("eventId".into(), Value::String(event.event_id.clone()));
-                        data.insert("event".into(), Value::String(one.name.to_owned()));
-                        data.insert("attempt".into(), json!(1));
-                        data.insert("at".into(), Value::Null);
-                        data.insert("result".into(), Value::Null);
-                        data.insert("status".into(), Value::Null);
-                        data.insert("source".into(), Value::Object(source));
                         migrator
                             .query(
                                 "INSERT INTO platform_objects (account_id, id, sub_account_id, kind, data) VALUES ($1, $2, $3, $4, $5::jsonb) ON CONFLICT DO NOTHING",
-                                &[Param::from(event.account_id.as_str()), Param::from(id.as_str()), Param::from(one.sub.as_str()), Param::from(DELIVERY), Param::json(&Value::Object(data))],
+                                &[Param::from(event.account_id.as_str()), Param::from(id.as_str()), Param::from(one.sub.as_str()), Param::from(DELIVERY), Param::json(&first_delivery(one, subscription, now()))],
                             )
                             .await?;
-                        enqueue_send(&client, &EnqueueSend { id, module: WEBHOOKS_MODULE.into(), channel: WEBHOOK_CHANNEL.into(), purpose: "transactional".into(), ..EnqueueSend::default() }).await?;
+                        enqueue_send(&client, &sending(id, None)).await?;
                     }
                     Ok(())
                 })
@@ -448,23 +536,13 @@ fn place_of_reader(reader: &Ctx) -> Place {
     Place { sub_account_id: reader.tenant.sub_account_id.clone().unwrap_or_default(), account_id: reader.tenant.account_id.clone() }
 }
 
-fn unique(ids: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in ids {
-        if !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    out
-}
-
 const MOVED_FROM: [(&str, &[(&str, &str)]); 1] = [("appointment.rescheduled", &[("previousStart", "start")])];
 
 async fn event_data(reader: &Ctx, delivery: &Value) -> Result<Option<Value>, Error> {
     let event = delivery.get("event").and_then(Value::as_str).unwrap_or_default();
     let empty = Value::Object(Map::new());
     let source = delivery.get("source").unwrap_or(&empty);
-    if fact_keys(event).is_some() {
+    if fact_keys(event).is_some() && (event != "message.sent" || source.get("facts").is_some()) {
         return fact_data(reader, delivery).await;
     }
     let Some(record_id) = source.get("recordId").and_then(Value::as_str) else { return Ok(Some(Value::Object(Map::new()))) };
@@ -536,6 +614,10 @@ async fn event_data(reader: &Ctx, delivery: &Value) -> Result<Option<Value>, Err
     }
     let none = BTreeSet::new();
     let state = logged_seen(record_kind, &logged, &hidden, &none);
+    let state = match record_kind.and_then(hooks_of).and_then(|h| h.logged_as.clone()) {
+        Some(as_) if !reads_contacts(reader, &place).await? => as_(reader.clone(), place.clone(), state, hidden_keys(&defs, &contact_sight(reader, &place).await?)).await?,
+        _ => state,
+    };
     let before = logged_before.map(|b| logged_seen(record_kind, &b, &hidden, &none));
     let mut fields = Map::new();
     if let Some(Value::Object(own)) = state.get("fields") {
@@ -612,10 +694,24 @@ fn fact_shape(event: &str, f: &Map<String, Value>, hides_any: bool, occurred_at:
             out.insert("channel".into(), t("channel"));
             out.insert("channelAccountId".into(), t("channelAccountId"));
             out.insert("direction".into(), json!("inbound"));
-            out.insert("subject".into(), f.get("subject").and_then(Value::as_str).map_or(Value::Null, |s| Value::String(mask_app_links(s))));
-            out.insert("body".into(), Value::String(mask_app_links(f.get("body").and_then(Value::as_str).unwrap_or(""))));
+            out.insert("subject".into(), t("subject"));
+            out.insert("body".into(), json!(f.get("body").and_then(Value::as_str).unwrap_or("")));
             out.insert("attachments".into(), f.get("attachments").filter(|v| v.is_number()).cloned().unwrap_or(json!(0)));
             out.insert("receivedAt".into(), f.get("at").filter(|v| v.is_string()).cloned().unwrap_or_else(|| occurred_at.clone()));
+        }
+        "message.sent" => {
+            out.insert("id".into(), t("contactId"));
+            out.insert("kind".into(), json!("contact"));
+            out.insert("messageId".into(), t("messageId"));
+            out.insert("conversationId".into(), t("conversationId"));
+            out.insert("contactId".into(), t("contactId"));
+            out.insert("channel".into(), t("channel"));
+            out.insert("channelAccountId".into(), t("channelAccountId"));
+            out.insert("direction".into(), json!("outbound"));
+            out.insert("status".into(), t("status"));
+            out.insert("subject".into(), t("subject"));
+            out.insert("body".into(), t("body"));
+            out.insert("attachments".into(), f.get("attachments").filter(|v| v.is_number()).cloned().unwrap_or(json!(0)));
         }
         "invoice.paid" => {
             out.insert("id".into(), t("invoiceId"));
@@ -633,6 +729,9 @@ fn fact_shape(event: &str, f: &Map<String, Value>, hides_any: bool, occurred_at:
             out.insert("amount".into(), money_of(f.get("amountMicros"), f.get("currency")));
             out.insert("paidAt".into(), t("paidAt"));
             out.insert("opportunityId".into(), t("opportunityId"));
+            for key in ["paidFor", "invoiceId", "number", "instalment", "depositPaid", "paidInFull", "orderId", "subscriptionId", "bookingId"] {
+                out.insert(key.into(), f.get(key).cloned().unwrap_or(Value::Null));
+            }
         }
         "form.submitted" => {
             out.insert("id".into(), t("submissionId"));
@@ -676,7 +775,8 @@ async fn fact_data(reader: &Ctx, delivery: &Value) -> Result<Option<Value>, Erro
         }
     }
     let occurred_at = source.and_then(|s| s.get("occurredAt")).cloned().unwrap_or(Value::Null);
-    Ok(fact_shape(event, facts, !reader.visibility.hidden_fields.is_empty(), &occurred_at))
+    let hides_any = !reader.visibility.hidden_fields.is_empty() || !reads_contacts(reader, &place_of_reader(reader)).await?;
+    Ok(fact_shape(event, facts, hides_any, &occurred_at))
 }
 
 fn module_of(event: &str) -> String {
@@ -701,7 +801,11 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(reader) => event_data(reader, &delivery.data).await?,
     };
     let Some(data) = data else {
-        return Ok(json!({ "dispatch": { "gone": { "reason": "The subscriber does not see what the event is about." } } }));
+        let reason = "The subscriber does not see what the event is about.";
+        return Ok(match delivery.text("next") {
+            Some(_) => json!({ "dispatch": { "stop": { "status": "unseen", "reason": reason } } }),
+            None => json!({ "dispatch": { "gone": { "reason": reason } } }),
+        });
     };
     let secret = match subscription.text("signingSecretId").filter(|s| !s.is_empty()) {
         Some(secret_id) => secrets::get(db, secret_id, SIGNING_SECRET).await?,
@@ -711,6 +815,7 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(json!({ "dispatch": { "stop": { "status": "cancelled", "reason": "The subscription has no signing secret; make it again." } } }));
     };
     let event_id = delivery.text("eventId").unwrap_or_default().to_owned();
+    let data = if module_of(&event) == "conversations" { hide_secrets_in(&data) } else { hide_sign_ins_in(&data) };
     let mut body = Map::new();
     let given = [
         ("id", delivery.get("eventId").cloned()),
@@ -764,8 +869,17 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let id = input.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
     let Some(delivery) = find(db, DELIVERY, &id, FindOptions { lock: true, ..FindOptions::default() }).await? else {
-        return Ok(json!({ "id": id, "status": "gone" }));
+        return Ok(kept(&ctx, json!({ "id": id, "status": "gone" })));
     };
+    let stopped = input.get("status").and_then(Value::as_str);
+    if let Some(next) = delivery.text("next").filter(|_| stopped != Some("cancelled")) {
+        if find(db, DELIVERY, next, FindOptions::default()).await?.is_some_and(|d| d.text("result").is_none()) {
+            enqueue_send(db, &sending(next.to_owned(), None)).await?;
+        }
+    }
+    if stopped == Some("unseen") {
+        return Ok(kept(&ctx, json!({ "id": delivery.id, "status": "unseen" })));
+    }
     let now = ctx.now();
     let at = iso_ms(now);
     let outcome = input.get("outcome").and_then(Value::as_str).unwrap_or_default();
@@ -794,20 +908,9 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .map_or(BACKOFF_SECONDS[BACKOFF_SECONDS.len() - 1], |a| BACKOFF_SECONDS[a as usize - 1]);
         let wait = backoff.min((left + 999).div_euclid(1000));
         let next_attempt = attempt.map_or(Value::Null, |a| number_value(a + 1.0));
-        let data = with(&delivery.data, &[("attempt", next_attempt), ("at", Value::Null), ("result", Value::Null), ("status", Value::Null)]);
+        let data = with(&delivery.data, &[("attempt", next_attempt), ("at", Value::Null), ("result", Value::Null), ("status", Value::Null), ("next", Value::Null)]);
         let next = create(&ctx, NewObject::new(DELIVERY, data).with_id(uuidv7())).await?;
-        enqueue_send(
-            db,
-            &EnqueueSend {
-                id: next.id.clone(),
-                module: WEBHOOKS_MODULE.into(),
-                channel: WEBHOOK_CHANNEL.into(),
-                purpose: "transactional".into(),
-                after_seconds: Some(wait as f64),
-                ..EnqueueSend::default()
-            },
-        )
-        .await?;
+        enqueue_send(db, &sending(next.id.clone(), Some(wait as f64))).await?;
     } else if subscription.text("status") != Some("failing") {
         save(&ctx, &subscription, with(&subscription.data, &[("status", json!("failing"))])).await?;
     }
@@ -853,8 +956,4 @@ pub fn settle_tool() -> Tool {
         handler: handler(settle),
         ..defaults()
     })
-}
-
-pub fn subscription_data(object: &PlatformObject) -> &Value {
-    &object.data
 }

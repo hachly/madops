@@ -16,6 +16,7 @@ pub mod deps;
 pub mod engine;
 pub mod facts;
 pub mod files;
+pub mod names;
 pub mod period;
 pub mod registry;
 pub mod rollups;
@@ -26,6 +27,7 @@ pub mod summary;
 pub mod tools;
 pub mod touches;
 pub mod widgets;
+pub mod words;
 
 use deps::Deps;
 use store::{DASHBOARD, METRIC, PREFS, REPORT, SCHEDULE, SETTINGS, State, TEMPLATE, UndoTarget};

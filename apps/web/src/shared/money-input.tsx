@@ -6,15 +6,17 @@ import { cn, Input } from '@mados/ui';
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { currencyDisplay } from '@mados/shared/money';
 import { useApp } from '../app-context.tsx';
-import { readMicros, typedMicros } from '../i18n/format.ts';
+import { isCurrencyCode, readMicros, typedMicros } from '../i18n/format.ts';
 
 export interface MoneyInputProps {
   value: number | null;
   onChange: (amountMicros: number | null) => void;
   currency?: string;
   label?: string;
+  placeholder?: number | null;
   id?: string;
   disabled?: boolean;
+  signed?: boolean;
   className?: string;
 }
 
@@ -27,18 +29,19 @@ export function useMoneyProblem(): (text: string, currency?: string) => string |
   };
 }
 
-export function MoneyInput({ value, onChange, currency, label, id, disabled, className }: MoneyInputProps) {
+export function MoneyInput({ value, onChange, currency, label, placeholder, id, disabled, signed = false, className }: MoneyInputProps) {
   const { prefs, t, format } = useApp();
   const noteId = useId();
-  const symbol = useMemo(
-    () => currency && (new Intl.NumberFormat(prefs.locale, { style: 'currency', currency, currencyDisplay: currencyDisplay(prefs.locale, currency) }).formatToParts(0).find((p) => p.type === 'currency')?.value ?? currency),
-    [prefs.locale, currency],
-  );
+  const symbol = useMemo(() => {
+    if (!currency || !isCurrencyCode(currency)) return currency;
+    const parts = new Intl.NumberFormat(prefs.locale, { style: 'currency', currency, currencyDisplay: currencyDisplay(prefs.locale, currency) }).formatToParts(0);
+    return parts.find((p) => p.type === 'currency')?.value ?? currency;
+  }, [prefs.locale, currency]);
   const shown = (micros: number | null) => (micros === null ? '' : typedMicros(micros, prefs.locale));
   const read = (words: string): number | null | undefined => {
     const reading = readMicros(words, currency);
     if (reading === null) return null;
-    return 'micros' in reading && reading.micros >= 0 ? reading.micros : undefined;
+    return 'micros' in reading && (signed || reading.micros >= 0) ? reading.micros : undefined;
   };
   const [text, setText] = useState(() => shown(value));
   const [note, setNote] = useState<string | null>(null);
@@ -77,6 +80,7 @@ export function MoneyInput({ value, onChange, currency, label, id, disabled, cla
         disabled={disabled}
         {...(note !== null ? { 'aria-describedby': noteId } : {})}
         className={cn('font-mono text-mono', symbol && (long ? 'ps-(--sign)' : 'ps-8'))}
+        placeholder={placeholder === undefined ? undefined : shown(placeholder)}
         value={text}
         onChange={(e) => {
           setText(e.target.value);

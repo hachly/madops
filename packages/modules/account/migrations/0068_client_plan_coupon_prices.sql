@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: couponed subscriptions keep their agreed unit prices; older workers can still settle a paid period.
 ALTER TABLE public.plan_subscriptions ADD COLUMN coupon_prices jsonb;
 
 CREATE FUNCTION public.account_coupon_prices(p_price jsonb, p_coupon jsonb) RETURNS jsonb

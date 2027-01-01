@@ -50,8 +50,6 @@ impl fmt::Display for MoneyError {
     }
 }
 
-impl std::error::Error for MoneyError {}
-
 pub const AMOUNT_PATH: &str = "amount";
 
 fn is_safe(n: i128) -> bool {
@@ -91,21 +89,6 @@ pub fn add(a: &Money, b: &Money, path: &str) -> Result<Money, MoneyError> {
     exact_micros(i128::from(x) + i128::from(y), &a.currency, path)
 }
 
-pub fn subtract(a: &Money, b: &Money, path: &str) -> Result<Money, MoneyError> {
-    require_same_currency(a, b, path)?;
-    let x = exact(a.clone(), path)?.amount_micros;
-    let y = exact(b.clone(), path)?.amount_micros;
-    exact_micros(i128::from(x) - i128::from(y), &a.currency, path)
-}
-
-pub fn times(a: &Money, quantity: f64, path: &str) -> Result<Money, MoneyError> {
-    if !(quantity.is_finite() && quantity.fract() == 0.0 && quantity.abs() <= MAX_SAFE_INTEGER as f64) {
-        return Err(MoneyError::new(path, MoneyErrorReason::Quantity, "A quantity is a whole number.".to_owned()));
-    }
-    let x = exact(a.clone(), path)?.amount_micros;
-    exact_micros(i128::from(x) * (quantity as i128), &a.currency, path)
-}
-
 pub fn sum(currency: &str, amounts: &[Money], path: &str) -> Result<Money, MoneyError> {
     let mut total = Money { amount_micros: 0, currency: currency.to_owned() };
     for a in amounts {
@@ -125,6 +108,10 @@ pub fn minor_unit(currency: &str) -> i64 {
     } else {
         10_000
     }
+}
+
+pub fn charge_step(currency: &str) -> i64 {
+    if currency == "MGA" { MICROS } else { minor_unit(currency).max(10_000) }
 }
 
 pub fn decimals_of(currency: &str) -> usize {
@@ -180,14 +167,9 @@ pub fn is_whole_minor(amount_micros: i64, currency: &str) -> bool {
 }
 
 pub fn round_minor(amount_micros: i64, currency: &str) -> i64 {
-    let unit = minor_unit(currency);
+    let unit = charge_step(currency);
     let sign = if amount_micros < 0 { -1 } else { 1 };
     sign * ((amount_micros.abs() + unit / 2) / unit) * unit
-}
-
-pub fn floor_minor(amount_micros: i64, currency: &str) -> i64 {
-    let unit = minor_unit(currency);
-    amount_micros.div_euclid(unit) * unit
 }
 
 pub fn share(amount_micros: i64, numerator: i64, denominator: i64, currency: &str) -> Result<i64, MoneyError> {
@@ -203,27 +185,12 @@ pub fn money(amount_micros: i64, currency: &str) -> Money {
     Money { amount_micros, currency: currency.to_owned() }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CurrencyDisplay {
-    Symbol,
-    NarrowSymbol,
-}
-
 fn en_gb(currency: &str) -> Option<&'static (&'static str, bool, &'static str, &'static str, u32)> {
     EN_GB_CURRENCIES.iter().find(|(c, ..)| *c == currency)
 }
 
 fn well_formed(currency: &str) -> bool {
     currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_alphabetic())
-}
-
-pub fn currency_display(locale: &str, currency: &str) -> Option<CurrencyDisplay> {
-    if locale != "en-GB" {
-        return None;
-    }
-    let narrow = en_gb(currency).is_some_and(|e| e.1);
-    Some(if narrow { CurrencyDisplay::NarrowSymbol } else { CurrencyDisplay::Symbol })
 }
 
 fn currency_parts(currency: &str, british: bool) -> Option<(String, usize)> {
@@ -258,21 +225,6 @@ pub fn format_currency_en(amount: f64, currency: &str) -> Option<String> {
         return Some(display(micros.round() as i128, currency));
     }
     Some(format_currency(amount, &prefix, "", digits))
-}
-
-pub fn format_currency_en_gb_symbol(amount: f64, currency: &str) -> Option<String> {
-    let (prefix, digits) = currency_parts(currency, true)?;
-    Some(format_currency(amount, &prefix, "", digits))
-}
-
-pub fn format_currency_en_gb(amount: f64, currency: &str) -> String {
-    let code = currency.to_ascii_uppercase();
-    assert!(well_formed(&code), "Invalid currency code : {currency}");
-    let (prefix, suffix, digits) = match en_gb(&code) {
-        Some(&(_, _, p, s, d)) => (p.to_owned(), s.to_owned(), d as usize),
-        None => (format!("{code}\u{a0}"), String::new(), 2),
-    };
-    format_currency(amount, &prefix, &suffix, digits)
 }
 
 fn format_currency(amount: f64, prefix: &str, suffix: &str, digits: usize) -> String {
@@ -447,10 +399,6 @@ impl<T: IntoMicros> IntoMicros for &T {
 
 pub fn micros_of(value: impl IntoMicros) -> i128 {
     value.micros()
-}
-
-pub fn total_of<T: IntoMicros>(amounts: &[T]) -> i128 {
-    amounts.iter().map(IntoMicros::micros).sum()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

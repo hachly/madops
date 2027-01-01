@@ -23,7 +23,7 @@ use crate::state::{RecordUndoTarget, Restored};
 use crate::util::{Place, acting_user, db_of, invalid, one, place_of, text};
 
 pub fn not_csv_file(file_name: &str) -> ToolError {
-    invalid("contentBase64", format!("{file_name} is not a CSV file; save it as CSV (comma-separated values) and try again."))
+    invalid("contentBase64", format!("{file_name} is not a CSV file; save it as CSV UTF-8 (comma-separated values) and try again."))
 }
 
 pub fn no_rows_in(file_name: &str) -> ToolError {
@@ -47,8 +47,27 @@ pub struct ImportTable {
     pub lines: Vec<Vec<String>>,
 }
 
+const LINES_ABOVE: usize = 10;
+
+fn from_names(content: &[u8]) -> &[u8] {
+    let (mut at, mut above) = (0, 0);
+    for line in content.split_inclusive(|b| *b == b'\n').take(LINES_ABOVE) {
+        let Some(rows) = parse_csv(line, true) else { return content };
+        let cells = rows.into_iter().next().unwrap_or_default();
+        let filled = cells.iter().filter(|c| !js::trim(c).is_empty()).count();
+        if filled > 1 {
+            return if filled > 2 || above == 0 || above == cells.len() { &content[at..] } else { content };
+        }
+        at += line.len();
+        if filled == 1 {
+            above = cells.len();
+        }
+    }
+    content
+}
+
 pub fn import_table(content: &[u8]) -> Option<ImportTable> {
-    let mut parsed = parse_csv(content, true)?.into_iter();
+    let mut parsed = parse_csv(from_names(content), true)?.into_iter();
     let header = parsed.next().unwrap_or_default();
     Some(ImportTable { header, lines: parsed.collect() })
 }
@@ -62,13 +81,16 @@ pub struct FirstImportBatch {
 }
 
 pub fn first_import_batch(content: &[u8], size: Option<i64>) -> Option<FirstImportBatch> {
+    let whole = content.len();
+    let content = from_names(content);
+    let above = whole - content.len();
     let index: Option<CsvIndex> = size.and_then(|size| csv_index(content, size));
     let table = import_table(match &index {
         Some(index) => &content[..index.ends[1].min(content.len())],
         None => content,
     })?;
     let count = index.as_ref().map_or(table.lines.len() as i64, |i| i.count);
-    Some(FirstImportBatch { header: table.header, lines: table.lines, count, ends: index.map(|i| i.ends) })
+    Some(FirstImportBatch { header: table.header, lines: table.lines, count, ends: index.map(|i| i.ends.iter().map(|end| end + above).collect()) })
 }
 
 pub fn read_import_file(file_name: &str, content_base64: &str) -> Result<ImportTable, ToolError> {
@@ -91,11 +113,15 @@ impl ImportBatches {
 }
 
 pub fn import_batches(file_name: &str, content: &[u8], size: i64, column: Option<usize>) -> ImportBatches {
-    ImportBatches { file_name: file_name.to_owned(), rows: csv_rows(content, Some(size), CsvRowsOptions { plain_data: true, column }) }
+    ImportBatches { file_name: file_name.to_owned(), rows: csv_rows(from_names(content), Some(size), CsvRowsOptions { plain_data: true, column }) }
 }
 
 pub fn column_index(header: &[String], column: &str) -> Result<usize, ToolError> {
-    header.iter().position(|h| js::trim(h) == column).ok_or_else(|| invalid(format!("mapping.{column}"), format!("The file has no column \"{column}\".")))
+    let found = header.iter().position(|h| h == column).or_else(|| header.iter().position(|h| js::trim(h) == js::trim(column)));
+    found.ok_or_else(|| {
+        let names: Vec<&str> = header.iter().map(|h| js::trim(h)).filter(|h| !h.is_empty()).take(100).collect();
+        invalid(format!("mapping.{column}"), format!("The file has no column \"{column}\". Its columns: {}.", names.join(", ")))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +188,11 @@ pub fn row_reason(error: Error) -> Result<String, Error> {
     match error {
         Error::Tool(error) => {
             let fields = error.fields.clone().unwrap_or_default();
-            Ok(if fields.is_empty() { error.message } else { fields.iter().map(|f| format!("{}: {}", f.path, f.message)).collect::<Vec<_>>().join(" ") })
+            Ok(match fields.as_slice() {
+                [] => error.message,
+                [first, rest @ ..] if !rest.is_empty() && rest.iter().all(|f| f.message == first.message) => first.message.clone(),
+                _ => fields.iter().map(|f| format!("{}: {}", f.path, f.message)).collect::<Vec<_>>().join(" "),
+            })
         }
         other => Err(other),
     }

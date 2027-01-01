@@ -32,8 +32,6 @@ pub struct Settings {
     pub billing_off: bool,
 }
 
-struct Keyed<T: ?Sized>(String, Arc<T>);
-
 struct SetupTokenSha256(Option<String>);
 
 #[derive(Clone)]
@@ -89,11 +87,11 @@ impl Platform {
     }
 
     pub fn add_keyed<T: ?Sized + Send + Sync + 'static>(&self, kind: impl Into<String>, value: Arc<T>) {
-        self.seams.add::<Keyed<T>>(Arc::new(Keyed(kind.into(), value)));
+        self.seams.add_keyed(kind, value);
     }
 
     pub fn keyed<T: ?Sized + Send + Sync + 'static>(&self) -> BTreeMap<String, Arc<T>> {
-        self.seams.all::<Keyed<T>>().iter().map(|one| (one.0.clone(), one.1.clone())).collect()
+        self.seams.keyed()
     }
 
     pub fn set_runtime(&self, runtime: Runtime) {

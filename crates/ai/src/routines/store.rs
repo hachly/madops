@@ -31,7 +31,7 @@ pub const STEP_TOOL: &str = "routines.runs.step";
 pub const HOOK_PROVIDER: &str = "ai-routine-hook";
 pub const HOOK_SECRET_PURPOSE: &str = "ai.routine-hook";
 pub const SIGNATURE_HEADER: &str = "x-routine-signature";
-pub const MAX_MODEL_CALLS: i64 = 10;
+pub const MAX_MODEL_CALLS: i64 = 100;
 const DEFAULT_START: &str = "09:00";
 
 pub fn due_key(routine_id: &str) -> String {
@@ -39,6 +39,9 @@ pub fn due_key(routine_id: &str) -> String {
 }
 pub fn queued_key(run_id: &str) -> String {
     format!("ai.routine-run:{run_id}")
+}
+pub fn unanswered_key(routine_id: &str) -> String {
+    format!("ai-routine-unanswered:{routine_id}")
 }
 pub fn takeover_key(routine_id: &str) -> String {
     format!("ai-routine-takeover:{routine_id}")
@@ -90,10 +93,6 @@ impl RoutineRow {
             deleted_at: row.str("deleted_at"),
             trashed: row.bool("trashed").unwrap_or(false),
         }
-    }
-
-    pub fn tags(&self) -> Vec<String> {
-        self.triggers.as_array().into_iter().flatten().filter(|t| t["kind"] == "tag-added").map(|t| t["tag"].as_str().unwrap_or_default().to_owned()).collect()
     }
 }
 
@@ -163,12 +162,13 @@ pub async fn routine_by_hook(db: &Db, place: &AiPlace, hook_id: &str) -> Result<
     Ok(row.as_ref().map(RoutineRow::of))
 }
 
-pub async fn routine_rows(db: &Db, place: &AiPlace, sponsor_id: Option<&str>) -> Result<Vec<RoutineRow>, Error> {
+pub async fn routine_rows(db: &Db, place: &AiPlace, sponsor_id: Option<&str>, trash: bool) -> Result<Vec<RoutineRow>, Error> {
     let found = rows(
         db,
         &format!(
-            "SELECT {ROUTINE_COLUMNS} FROM ai_routines WHERE {} AND account_id = $2 AND deleted_at IS NULL AND ($3::uuid IS NULL OR sponsor_id = $3::uuid) ORDER BY created_at, id",
-            in_place(1)
+            "SELECT {ROUTINE_COLUMNS} FROM ai_routines WHERE {} AND account_id = $2 AND {} AND ($3::uuid IS NULL OR sponsor_id = $3::uuid) ORDER BY created_at, id",
+            in_place(1),
+            if trash { "deleted_at IS NOT NULL AND trashed" } else { "deleted_at IS NULL" }
         ),
         params![place.sub_account_id.clone(), &place.account_id, sponsor_id],
     )
@@ -179,7 +179,7 @@ pub async fn routine_rows(db: &Db, place: &AiPlace, sponsor_id: Option<&str>) ->
 pub async fn run_rows(db: &Db, place: &AiPlace, routine_id: &str) -> Result<Vec<RunRow>, Error> {
     let found = rows(
         db,
-        &format!("SELECT {RUN_COLUMNS} FROM ai_routine_runs WHERE {} AND account_id = $2 AND routine_id = $3 ORDER BY started_at, id", in_place(1)),
+        &format!("SELECT {RUN_COLUMNS} FROM ai_routine_runs WHERE {} AND account_id = $2 AND routine_id = $3 ORDER BY started_at DESC, id DESC", in_place(1)),
         params![place.sub_account_id.clone(), &place.account_id, routine_id],
     )
     .await?;
@@ -213,6 +213,16 @@ pub async fn spent_on(db: &Db, place: &AiPlace, grant_id: &str) -> Result<f64, E
     )
     .await?;
     Ok(row.and_then(|r| r.str("spent")).map_or(0.0, |s| madops_base::shared::js::number(&s)))
+}
+
+pub async fn model_calls(db: &Db, place: &AiPlace, run_id: &str) -> Result<(f64, Option<i64>), Error> {
+    let row = one(
+        db,
+        &format!("SELECT sum(account_cost_micros)::text AS spent, max(at) AS last_at FROM ai_calls WHERE {} AND account_id = $2 AND turn_id = $3", in_place(1)),
+        params![place.sub_account_id.clone(), &place.account_id, run_id],
+    )
+    .await?;
+    Ok(row.map_or((0.0, None), |r| (r.str("spent").map_or(0.0, |s| madops_base::shared::js::number(&s)), r.ms("last_at"))))
 }
 
 fn iso_or_null(at: &Option<String>) -> Value {
@@ -326,16 +336,19 @@ pub async fn keep_listener(db: &Db, id: &str, triggers: &Value, status: &str, de
     Ok(())
 }
 
-pub async fn queue_run(ctx: &Ctx, run_id: &str, at: Option<i64>) -> Result<(), Error> {
+pub async fn queue_run(ctx: &Ctx, run_id: &str, at: i64, begun: Option<&Value>) -> Result<(), Error> {
     let mut data = Map::new();
     data.insert("runId".into(), json!(run_id));
+    if let Some(begun) = begun {
+        data.insert("begun".into(), begun.clone());
+    }
     schedule_event(
         db_of(ctx)?,
         &ScheduledEventInput {
             now: Some(ctx.now()),
             tool: Some(due_tool_in(ctx.tenant.sub_account_id.as_deref()).into()),
             data: Some(data),
-            ..ScheduledEventInput::new(queued_key(run_id), DUE_EVENT, at.unwrap_or_else(|| ctx.now()))
+            ..ScheduledEventInput::new(queued_key(run_id), DUE_EVENT, at)
         },
     )
     .await?;

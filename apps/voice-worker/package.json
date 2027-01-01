@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/main.ts start",
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../tools/agent/eslint-formatter.cjs .",
+    "lint": "eslint --max-warnings 0 --format ../../tools/dev/eslint-formatter.cjs .",
     "test": "vitest run"
   },
   "dependencies": {
@@ -24,8 +24,10 @@
     "@livekit/agents-plugin-google": "catalog:",
     "@livekit/agents-plugin-phonic": "catalog:",
     "@livekit/noise-cancellation-node": "catalog:",
+    "@livekit/rtc-ffi-bindings": "catalog:",
     "@livekit/rtc-node": "catalog:",
     "@mados/shared": "workspace:*",
+    "@msgpack/msgpack": "catalog:",
     "google-auth-library": "catalog:",
     "livekit-server-sdk": "catalog:",
     "zod": "catalog:"

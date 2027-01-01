@@ -16,18 +16,55 @@ use crate::json::iso_ms;
 use crate::seams::declared::billing::PlanMargins;
 
 pub const NEON_ITEM: &str = "ai.neon";
+pub const MODEL_ITEMS: &str = "ai.m.";
+pub const VOICE_ITEMS: &str = "ai.voice.";
 
 pub async fn text_item(ctx: &crate::context::Ctx) -> Result<&'static str, Error> {
     use crate::seams::declared::wallet::{UnitsAsk, UsagePricing};
     if let Some(pricing) = ctx.services.seams().find::<dyn UsagePricing>() {
         let ask = UnitsAsk { item: NEON_ITEM.into(), units: 1.0 };
         let prices = pricing.ours(&ctx.tenant.account_id, &[ask]).await?;
-        // Older custom price lists have a single rate for managed text.
         if prices.first().is_some_and(Option::is_none) {
             return Ok("ai");
         }
     }
     Ok(NEON_ITEM)
+}
+
+pub const WORDS_MODEL: &str = "gemini-3.5-transcribe";
+
+pub async fn words_item(ctx: &crate::context::Ctx) -> Result<String, Error> {
+    let own = format!("{MODEL_ITEMS}{WORDS_MODEL}");
+    if let Some(pricing) = ctx.services.seams().find::<dyn crate::seams::declared::wallet::UsagePricing>() {
+        if pricing.imported(&own).await?.len() >= 2 {
+            return Ok(own);
+        }
+    }
+    text_item(ctx).await.map(str::to_owned)
+}
+
+pub async fn say_whole_cost(ctx: &crate::context::Ctx, requests: &[(String, i64)], description: String) -> Result<(), Error> {
+    if !ctx.not_by_a_person() {
+        return Ok(());
+    }
+    let Some(wallet) = ctx.services.seams().find::<dyn crate::reservations::Reservations>() else { return Ok(()) };
+    let mut amount_micros = 0;
+    for (item, count) in requests {
+        if let Some(one) = wallet.estimate(&ctx.tenant, None, item, 1.0).await.transpose()?.flatten() {
+            amount_micros += one.amount_micros * count;
+        }
+    }
+    if ctx.cost_estimate.as_ref().is_some_and(|said| said.amount_micros >= amount_micros) {
+        return Ok(());
+    }
+    Err(crate::kit::cost_known(crate::tool::CostEstimate { amount_micros, currency: "USD".to_owned(), description }))
+}
+
+pub async fn our_price(ctx: &crate::context::Ctx, item: &str, typed: i64) -> Result<i64, Error> {
+    use crate::seams::declared::wallet::{UnitsAsk, UsagePricing};
+    let Some(pricing) = ctx.services.seams().find::<dyn UsagePricing>() else { return Ok(typed) };
+    let prices = pricing.ours(&ctx.tenant.account_id, &[UnitsAsk { item: item.into(), units: 1.0 }]).await?;
+    Ok(prices.first().copied().flatten().map_or(typed, |price| price as i64))
 }
 
 pub struct PriceList {
@@ -97,11 +134,11 @@ fn provider_costs() -> PriceList {
         ("number.mobile.month", "1150000", "twilio", 0),
         ("number.toll-free.month", "2150000", "twilio", 0),
         ("lookup", "8000", "twilio", 0),
-        ("email.validation", "2500", "ses", 0),
-        ("sms.out", "8300", "twilio", 0),
-        ("sms.in", "8300", "twilio", 0),
-        ("mms.out", "22000", "twilio", 0),
-        ("mms.in", "20000", "twilio", 0),
+        ("email.validation", "10000", "ses", 0),
+        ("sms.out", "13300", "twilio", 0),
+        ("sms.in", "11800", "twilio", 0),
+        ("mms.out", "32000", "twilio", 0),
+        ("mms.in", "30000", "twilio", 0),
         ("voice.out", "14000", "twilio", 0),
         ("voice.in", "8500", "twilio", 0),
         ("voice.tollfree.in", "22000", "twilio", 0),
@@ -119,22 +156,35 @@ fn provider_costs() -> PriceList {
         ("voice.conference.br1", "4000", "twilio", 0),
         ("voice.drop", "13000", "twilio", 0),
         ("voice.amd", "7500", "twilio", 0),
+        ("voice.recording", "2500", "twilio", 0),
         ("voice.transcript", "10000", "vertex", 0),
         ("voice.transcript.live", "27000", "twilio", 0),
-        ("ai.in", "750", "vertex", 1_000),
-        ("ai.out", "3750", "vertex", 1_000),
-        ("ai.cached", "75", "vertex", 1_000),
+        ("ai.in", "1500", "vertex", 1_000),
+        ("ai.out", "7500", "vertex", 1_000),
+        ("ai.cached", "150", "vertex", 1_000),
+        ("ai.embed", "250", "vertex", 10_000),
+        ("ai.speech", "30000", "vertex", 1_000),
         ("ai.neon.in", "3000", "vertex", 1_000),
         ("ai.neon.out", "15000", "vertex", 1_000),
         ("ai.neon.cached", "150", "vertex", 1_000),
         ("ai.pro.cached", "200", "vertex", 1_000),
         ("ai.pro.in", "4000", "vertex", 1_000),
         ("ai.pro.out", "20000", "vertex", 1_000),
-        ("ai.image", "20000", "vertex", 0),
-        ("ai.search", "5000", "search", 0),
-        ("ai.video", "150000", "vertex", 0),
-        ("ai.computer", "10000", "browser", 0),
-        ("ai.voice", "35000", "vertex", 0),
+        ("ai.image", "40725", "vertex", 0),
+        ("ai.search", "14000", "search", 0),
+        ("ai.video", "70404", "vertex", 0),
+        ("ai.voice", "51501", "vertex", 0),
+        ("ai.hearing.chirp-3", "16000", "google", 0),
+        ("ai.hearing.deepgram-flux", "7800", "deepgram", 0),
+        ("ai.hearing.elevenlabs-scribe", "3667", "elevenlabs", 0),
+        ("ai.hearing.gemini-transcribe", "9000", "google", 0),
+        ("ai.hearing.fish-transcribe", "4334", "fish", 0),
+        ("ai.speaking.pipeline", "30000", "google", 1_000),
+        ("ai.speaking.pipeline-elevenlabs-v4", "80000", "elevenlabs", 1_000),
+        ("ai.speaking.pipeline-elevenlabs-v4-turbo", "40000", "elevenlabs", 1_000),
+        ("ai.speaking.pipeline-gemini-flash-tts", "31800", "google", 1_000),
+        ("ai.speaking.pipeline-gemini-tts", "21300", "google", 1_000),
+        ("ai.speaking.pipeline-fish", "30000", "fish", 1_000),
         ("code.run", "0", "code-runtime", 1_000),
         ("email.out", "100", "ses", 0),
     ] {
@@ -272,10 +322,10 @@ pub fn parse_price_list(input: &Value) -> Result<PriceList, Vec<String>> {
             &mut faults,
         );
         let m = &supplier["marginBps"];
-        if !whole(&m["usage"], 0, 100000) || !whole(&m["fees"], 0, 100000) {
+        if !whole(&m["usage"], 0, 100000) || !whole(&m["fees"], 0, 100000) || ["ai", "texts"].iter().any(|k| !(m[*k].is_null() || whole(&m[*k], 0, 100000))) {
             faults.push("supplier.marginBps: not { usage, fees } in basis points from 0".into());
         } else {
-            only(m, &["usage", "fees"], "supplier.marginBps.", &mut faults);
+            only(m, &["usage", "fees", "ai", "texts"], "supplier.marginBps.", &mut faults);
         }
         for k in ["freshForMs", "everyMs"] {
             if !whole(&supplier[k], 60000, 3650 * 86400000) {
@@ -321,7 +371,7 @@ pub fn parse_price_list(input: &Value) -> Result<PriceList, Vec<String>> {
     Ok(PriceList {
         book: json!({"version":book["version"],"validFrom":book["validFrom"],"items":book["items"]}),
         supplier: json!({
-            "marginBps":{"usage":supplier["marginBps"]["usage"],"fees":supplier["marginBps"]["fees"]},
+            "marginBps":{"usage":supplier["marginBps"]["usage"],"fees":supplier["marginBps"]["fees"],"ai":supplier["marginBps"]["ai"],"texts":supplier["marginBps"]["texts"]},
             "freshForMs":supplier["freshForMs"],"everyMs":supplier["everyMs"]
         }),
         plan_margins,

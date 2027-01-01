@@ -9,7 +9,6 @@ export function preloadable<Props extends object>(load: (() => Promise<Component
   const { read, prepare, current } = typeof load === 'function' ? deferred(load) : load;
   const Lazy = lazy(async () => ({ default: await read() }));
   function View(props: Props) {
-    // Keep the same component for the life of the editor, including its selection.
     const [Component] = useState(() => current() ?? Lazy);
     return createElement<Props>(Component, props);
   }

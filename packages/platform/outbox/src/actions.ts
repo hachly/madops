@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import type { ClientBase, Pool, PoolClient } from 'pg';
+import type { ClientBase } from 'pg';
 import type { TenantContext } from './shared-shapes.ts';
-import { inTransaction } from './transaction.ts';
 import type { ActionInput, ChangeLine, Json, RecordedAction } from './types.ts';
 import { uuidv7 } from './uuidv7.ts';
 
@@ -15,18 +14,6 @@ export class ActionError extends Error {
     super(message);
     this.name = 'ActionError';
   }
-}
-
-export async function runAction<T>(
-  pool: Pool,
-  ctx: TenantContext,
-  change: (tx: PoolClient) => Promise<{ result: T; action: ActionInput }>,
-): Promise<{ result: T; recorded: RecordedAction }> {
-  return inTransaction(pool, async (tx) => {
-    const { result, action } = await change(tx);
-    const recorded = await appendAction(tx, ctx, action);
-    return { result, recorded };
-  });
 }
 
 export async function appendAction(
@@ -174,24 +161,6 @@ async function continueEntry(
   ];
   await insertEvents(tx, ctx, entryId, rowsOut, action.action, true);
   return { entryId, eventIds: rowsOut.map((row) => row.event_id) };
-}
-
-export async function appendRead(tx: ClientBase, ctx: TenantContext, read: { action: string; kind: string; ids: readonly string[]; input: unknown }): Promise<string> {
-  const ids = [...new Set(read.ids)];
-  const entryId = uuidv7();
-  const input = JSON.stringify(read.input ?? {});
-  await tx.query({
-    name: 'outbox.append_read',
-    text: `WITH entry AS (
-         INSERT INTO activity_log (account_id, sub_account_id, id, principal_kind, principal_id, on_behalf_of, action, action_class, reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'irreversible', $10)
-       )
-       INSERT INTO activity_log_lines (account_id, entry_id, line, sub_account_id, record_kind, record_id, before, after, version_before, version_after)
-       SELECT $1, $3, (x.n - 1)::integer, $2, coalesce((SELECT r.kind FROM records r WHERE r.account_id = $1 AND r.id = x.id LIMIT 1), $8), x.id, NULL, NULL, NULL, 0
-       FROM unnest($9::uuid[]) WITH ORDINALITY AS x(id, n)`,
-    values: [ctx.accountId, ctx.subAccountId, entryId, ctx.principal.kind, ctx.principal.id, ctx.principal.onBehalfOf ?? null, read.action, read.kind, ids, `read ${input.length > 4000 ? `${input.slice(0, 4000)}…` : input}`],
-  });
-  return entryId;
 }
 
 export interface AppendOptions {

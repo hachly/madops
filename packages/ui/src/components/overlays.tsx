@@ -120,7 +120,7 @@ export function DialogContent({ title, description, hideHeader, closeLabel, clas
         onInteractOutside={keepOpenForToast(onInteractOutside)}
         onOpenAutoFocus={focusFirstField(onOpenAutoFocus)}
         className={cn(
-          'pointer-events-none! fixed inset-x-0 top-24 bottom-6 z-50 mx-auto flex w-full max-w-140 flex-col',
+          'pointer-events-none! fixed inset-x-0 top-24 bottom-6 z-50 mx-auto flex max-w-140 flex-col docked:end-90',
           'max-sm:top-0 max-sm:bottom-0 max-sm:justify-end',
           className,
         )}
@@ -153,7 +153,7 @@ export function SheetContent({ title, description, hideHeader, closeLabel, side 
         className={cn(
           'fixed inset-y-0 z-50 flex w-100 max-w-full flex-col gap-4 overflow-y-auto p-4 md:inset-y-2 md:rounded-xl',
           PANE,
-          side === 'end' ? 'end-0 max-md:border-y-0 max-md:border-e-0 md:end-2' : 'start-0 max-md:border-y-0 max-md:border-s-0 md:start-2',
+          side === 'end' ? 'end-0 max-md:border-y-0 max-md:border-e-0 md:end-2 docked:end-92' : 'start-0 max-md:border-y-0 max-md:border-s-0 md:start-2',
           className,
         )}
         {...props}
@@ -207,7 +207,7 @@ export function MenuItem({ className, ...props }: ComponentProps<typeof MenuPrim
     <MenuPrimitive.Item
       data-slot="menu-item"
       className={cn(
-        'flex h-control cursor-default select-none items-center gap-2 rounded-mark px-2 text-body text-text [&_svg]:text-text-muted focus-visible:-outline-offset-2 data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-hover',
+        'flex min-h-control cursor-default select-none items-center gap-2 rounded-mark px-2 py-1 text-body text-text [&_svg]:text-text-muted focus-visible:-outline-offset-2 data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-hover',
         className,
       )}
       {...props}

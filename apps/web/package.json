@@ -10,21 +10,15 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc -p . --pretty false && tsc -p e2e --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run",
-    "test:e2e": "playwright test -c e2e/playwright.config.ts"
+    "typecheck": "tsc -p . --pretty false",
+    "lint": "eslint --concurrency ${LINT_THREADS:-off} --max-warnings 0 --format ../../tools/dev/eslint-formatter.cjs .",
+    "test": "vitest run"
   },
   "dependencies": {
     "@dagrejs/dagre": "catalog:",
     "@fontsource-variable/inter": "catalog:",
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@fontsource/dancing-script": "catalog:",
-    "@fullcalendar/core": "catalog:",
-    "@fullcalendar/daygrid": "catalog:",
-    "@fullcalendar/interaction": "catalog:",
-    "@fullcalendar/react": "catalog:",
-    "@fullcalendar/timegrid": "catalog:",
     "@mados/client": "workspace:*",
     "@mados/shared": "workspace:*",
     "@mados/ui": "workspace:*",
@@ -48,7 +42,6 @@
     "recharts": "catalog:"
   },
   "devDependencies": {
-    "@playwright/test": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

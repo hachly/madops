@@ -6,16 +6,13 @@ use madops_base_core::json::{JsonObject, same_value};
 use madops_base_core::visibility::RecordVisibility;
 use madops_base_roles::{Visibility, without_hidden_fields};
 use serde_json::Value;
+use madops_base_core::json::str_in as text;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalReader {
     pub principal_kind: String,
     pub principal_id: String,
     pub visibility: Option<RecordVisibility>,
-}
-
-fn text<'a>(approval: &'a JsonObject, key: &str) -> Option<&'a str> {
-    approval.get(key).and_then(Value::as_str)
 }
 
 fn requested_by<'a>(approval: &'a JsonObject, key: &str) -> Option<&'a str> {

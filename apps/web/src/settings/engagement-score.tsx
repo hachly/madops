@@ -13,6 +13,7 @@ import type { MessageKey } from '../i18n/translator.ts';
 import { CalendarPicker } from '../shared/calendar-picker.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from './access.tsx';
 import { SettingsSection } from './section.tsx';
+import { EMAIL_TEMPLATES, FORMS, ListedPicker, type Listed } from '../shared/listed-picker.tsx';
 
 type SavedRule = ToolOutput<'contacts.engagement-score.rules.get'>['rules'][number];
 type RuleInput = ToolInput<'contacts.engagement-score.rules.set'>['rules'][number];
@@ -228,21 +229,16 @@ function Labelled({ id, label, error, children }: { id: string; label: string; e
 
 function Narrower({ id, by, value, readOnly, onChange }: { id: string; by: 'formId' | 'calendarId' | 'templateId' | 'path' | 'channel'; value: string; readOnly: boolean; onChange: (value: string) => void }) {
   const { t } = useApp();
-  const forms = useToolQuery('sites.projects.list', by === 'formId' ? { type: 'form', limit: 200 } : null).data?.projects;
-  const templates = useToolQuery('email-templates.list', by === 'templateId' ? { limit: 200 } : null).data?.templates;
   if (by === 'path') {
     return <Input id={id} value={value} placeholder={t('settings.engagementScore.pathExample')} disabled={readOnly} onChange={(e) => onChange(e.target.value.slice(0, 500))} data-testid="score-rule-path" />;
   }
   if (by === 'calendarId') {
     return <CalendarPicker id={id} label={t('settings.engagementScore.narrow.calendarId')} value={value || null} clearable placeholder={t('settings.engagementScore.any')} disabled={readOnly} onChange={(calendarId) => onChange(calendarId ?? '')} />;
   }
-  const items =
-    by === 'formId'
-      ? (forms ?? []).flatMap((p) => (p.formId === null ? [] : [{ id: p.formId, name: p.name }]))
-      : by === 'templateId'
-        ? (templates ?? []).map((tpl) => ({ id: tpl.id, name: tpl.name }))
-        : CHANNELS.map((c) => ({ id: c, name: t(`conversations.channel.${c}` as MessageKey) }));
-  const known = value === '' || items.some((i) => i.id === value);
+  if (by === 'formId' || by === 'templateId') {
+    const of: Listed<{ id: string }> = by === 'formId' ? FORMS : EMAIL_TEMPLATES;
+    return <ListedPicker of={of} id={id} label={t(`settings.engagementScore.narrow.${by}`)} value={value || null} none={t('settings.engagementScore.any')} disabled={readOnly} onChange={(chosen) => onChange(chosen ?? '')} testId="score-rule-narrow" />;
+  }
   return (
     <Select value={value || ANY} disabled={readOnly} onValueChange={(v) => onChange(v === ANY ? '' : v)}>
       <SelectTrigger id={id} data-testid="score-rule-narrow">
@@ -250,10 +246,9 @@ function Narrower({ id, by, value, readOnly, onChange }: { id: string; by: 'form
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={ANY}>{t('settings.engagementScore.any')}</SelectItem>
-        {known ? null : <SelectItem value={value}>{t('settings.engagementScore.gone')}</SelectItem>}
-        {items.map((item) => (
-          <SelectItem key={item.id} value={item.id}>
-            {item.name}
+        {CHANNELS.map((channel) => (
+          <SelectItem key={channel} value={channel}>
+            {t(`conversations.channel.${channel}` as MessageKey)}
           </SelectItem>
         ))}
       </SelectContent>

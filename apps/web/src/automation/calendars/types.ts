@@ -13,7 +13,7 @@ export interface OpenWindow {
 export interface BusinessHours {
   timeZone: string;
   weekly: { day: Weekday; windows: OpenWindow[] }[];
-  exceptions: { date: string; windows: OpenWindow[] }[];
+  exceptions: { date: string; until?: string; yearly?: boolean; name?: string; windows: OpenWindow[] }[];
 }
 
 export interface Money {
@@ -21,12 +21,15 @@ export interface Money {
   currency: string;
 }
 
+export const wentBack = ({ paid, refunded }: { paid?: Money | null; refunded?: Money | null }): boolean => Boolean(paid && refunded && refunded.amountMicros >= paid.amountMicros);
+
 export interface CalendarRow {
   id: string;
   name: string;
   link: string;
   customSlug?: string | null;
   timeZone: string;
+  goneUserIds?: string[];
   durationMinutes: number;
   durations: number[];
   slotIntervalMinutes: number;
@@ -37,8 +40,8 @@ export interface CalendarRow {
   bufferAfterMinutes: number;
   noticeMinutes: number;
   windowDays: number;
-  payment: { price: Money | null } | null;
-  locations: { kind: 'video' | 'phone' | 'address'; address?: string }[];
+  payment: { price: Money | null; deposit?: Money | null } | null;
+  locations: { kind: 'video' | 'phone' | 'address' | 'customer'; address?: string }[];
   form: { fields: FormField[]; consent: { wording: string; purpose: string } | null };
   active: boolean;
   resources: { pick: 'all' | 'one-of'; resourceIds: string[] } | null;
@@ -48,6 +51,7 @@ export interface CalendarRow {
   rescheduleMessages?: CalendarMessage[] | null;
   followUp?: { minutesAfter: number; messages: CalendarMessage[] } | null;
   outsideTitle?: 'calendar' | 'busy';
+  visibleTo: string[] | null;
   maxPerDay?: number | null;
   description?: string | null;
   color?: string | null;
@@ -90,21 +94,6 @@ export interface Reminder {
   body: string;
 }
 
-export interface CalendarBlock {
-  id: string;
-  title: string;
-  userId: string | null;
-  calendarId: string | null;
-  resourceId: string | null;
-  start: string;
-  end: string;
-  timeZone: string;
-  recurrence: { rule: string; timeZone: string; startsOn: string; startsAt?: string; count?: number; until?: string } | null;
-  deletedAt: string | null;
-  occurrences?: { start: string; end: string }[];
-  covers?: { bookings: { id: string; calendarId: string; contactId: string; start: string; end: string }[]; hidden: number; warning: string | null };
-}
-
 export interface CalendarGroup {
   id: string;
   name: string;
@@ -138,12 +127,6 @@ export interface Connection {
   calendars: { id: string; name: string; blocks: boolean; receivesBookings: boolean }[];
   lastSyncedAt: string | null;
   withoutLink: { bookingId: string; calendar: string; start: string }[];
-}
-
-export interface OutsideProvider {
-  name: string;
-  kind: 'calendar' | 'video';
-  approval: boolean;
 }
 
 export interface Clash {
@@ -182,55 +165,21 @@ export interface Slot {
   resourceIds: string[];
 }
 
-export interface Booking {
-  id: string;
-  calendarId: string;
-  contactId: string;
-  status: string;
-  start: string;
-  end: string;
-  timeZone: string;
-  seats: number;
-  userIds: string[];
-  location: { kind: string; videoUrl: string | null; phone: string | null; address: string | null };
-  reminders: { id: string; status: string; dueAt: string; channel: string }[];
-  title?: string | null;
-  source?: BookingSource | null;
-  reschedules?: number;
-  opportunityId?: string | null;
-  createdAt: string;
-  cancelledAt: string | null;
-}
-
-export type BookingSource = 'booking-page' | 'embed' | 'staff' | 'ai-agent' | 'workflow' | 'client-portal' | 'app' | 'import';
-
-export interface BookingPage {
-  bookings: BookingRow[];
-  cursor: string | null;
-  busy: { userId: string; start: string; end: string; title: string | null }[];
-}
-
-export interface BookingRow extends Booking {
-  display: { timeZone: string; start: LocalStart };
-}
-
-export interface Status {
-  id: string;
-  name: string;
-  color: string | null;
-  builtIn: boolean;
-}
-
 export interface PageView {
   available: boolean;
+  logo: string | null;
   message: string | null;
   kind: 'calendar' | 'group' | 'link' | 'menu';
   timeZone: string;
   fixedTimeZone: boolean;
+  waiting?: { start: string; end: string; number: number | null; open: boolean; told: boolean; held: { until: string | null; payUrl: string | null } | null } | null;
+  visits?: { left: number | null; from: string; until: string }[];
   calendars: {
     id: string;
     name: string;
     durations: number[];
+    timeZone: string;
+    fixedTimeZone: boolean;
     seatsLeft?: number | null;
     form?: { fields: FormField[]; consent: { wording: string } | null };
     payment?: { price: Money | null; deposit: Money | null } | null;
@@ -238,6 +187,8 @@ export interface PageView {
     guests?: boolean;
     rental?: Rental | null;
     description?: string | null;
+    locations?: { kind: string; address: string | null }[];
+    people?: { id: string; name: string }[];
   }[];
   menu?: { categories: { name: string; services: { calendarId: string; price: Money; addOns: AddOn[] }[] }[] } | null;
   form: { fields: FormField[]; consent: { wording: string } | null };

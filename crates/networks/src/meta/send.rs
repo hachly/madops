@@ -47,7 +47,11 @@ fn send_failure(channel: &str, e: Failure) -> SendResult {
     let said = &e.said;
     if e.revoked() {
         return SendResult::Refused {
-            reason: format!("{label} no longer accepts this account's sign-in ({said}, code {code}); reconnect it."),
+            reason: if e.role_lost() {
+                format!("The person who connected this Page no longer has a role on it ({said}, code {code}). Somebody who has one has to connect it.")
+            } else {
+                format!("{label} no longer accepts this account's sign-in ({said}, code {code}); reconnect it.")
+            },
             code: Some("revoked".into()),
         };
     }
@@ -469,10 +473,13 @@ impl SendProvider for Sender {
                         );
                         return Ok(partial(i));
                     }
-                    if guard.refused.load(Ordering::Relaxed) || matches!(e,CallError::Unreached(u) if u.before) {
+                    if guard.refused.load(Ordering::Relaxed) {
                         return Ok(SendResult::NotWritten);
                     }
-                    return Ok(SendResult::Uncertain);
+                    return Ok(match e {
+                        CallError::Unreached(u) if u.before => SendResult::unconnected(label),
+                        _ => SendResult::Uncertain,
+                    });
                 }
             };
             if let Some(e) = failure(&answer) {

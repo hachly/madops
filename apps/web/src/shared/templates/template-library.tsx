@@ -61,7 +61,7 @@ export function TemplateLibrary({
         title={title ?? libraryTitle(shown, t)}
         description={description}
         closeLabel={t('shell.close')}
-        className="w-full bg-surface"
+        className="start-0 w-auto bg-surface md:start-2"
         data-testid={`${prefix}s`}
       >
         {open ? (
@@ -327,7 +327,9 @@ function TypeBrowser({ type, category, also, sources, categorise, art, subAccoun
                 </div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-col gap-1">
-                    <span className="truncate text-body-medium text-text">{card.name}</span>
+                    <button type="button" tabIndex={-1} className="truncate text-start text-body-medium text-text hover:text-text-accent" onClick={() => onChoose(card)}>
+                      {card.name}
+                    </button>
                     <span className="flex min-w-0 items-center gap-2 text-small text-text-muted">
                       {categoryOf(card) ? <Tag className="shrink-0">{categoryLabel(categoryOf(card) ?? '')}</Tag> : null}
                       {extras?.meta ? extras.meta(card) : null}

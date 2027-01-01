@@ -3,13 +3,11 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { startTransition, useEffect, useRef, useState, type ChangeEvent, type CompositionEvent } from 'react';
-import type { Filter, RecordKindConfig } from '../records/types.ts';
+import type { Filter } from '../records/types.ts';
 
-export function searchFilter(kind: RecordKindConfig, search: string): Filter | null {
-  const words = [...new Set(search.trim().split(/\s+/u).filter(Boolean))];
-  if (words.length === 0) return null;
-  const each = words.map((word): Filter => ({ any: kind.searchFields.map((field) => ({ field, op: 'contains' as const, value: word })) }));
-  return each.length === 1 && each[0] ? each[0] : { all: each };
+export function searchFilter(search: string): Filter | null {
+  const value = search.trim();
+  return value ? { field: '*', op: 'contains', value } : null;
 }
 
 export function useSearchQuery() {

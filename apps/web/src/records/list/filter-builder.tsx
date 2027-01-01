@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { dateOf, isLocalDate } from '@mados/shared/local-time';
 import { Button, cn, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, SheetTrigger } from '@mados/ui';
 import { ListFilter, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { TagPicker } from '../../shared/tag-picker.tsx';
+import { FactPicker } from '../../shared/fact-picker.tsx';
 import { PersonPicker } from '../../shared/people.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { customOperators, needsValue, standardOperators } from '../kinds.ts';
 import type { Condition, Operator } from '../types.ts';
-import { parseMicros, typedMicros } from '../../i18n/format.ts';
-import { choiceText, type FieldRef } from '../values.tsx';
+import { microsToDecimal } from '../../i18n/format.ts';
+import { useOwnCurrency } from '../../api/boot.ts';
+import { MoneyInput } from '../../shared/money-input.tsx';
+import { choiceText, isEmpty, unitMicros, type FieldRef } from '../values.tsx';
 import { matchesField, type FieldGroup } from './field-groups.ts';
 
 export interface FilterDraft {
@@ -28,30 +32,22 @@ export function operatorsOf(ref: FieldRef | undefined): readonly Operator[] {
   return customOperators(ref.field.type);
 }
 
-const opText = (op: Operator) => `records.filter.op.${op}` as MessageKey;
+export function opText(ref: FieldRef | undefined, op: Operator): MessageKey {
+  const words = ref?.source === 'standard' ? ref.field.fact?.words : undefined;
+  return (words ? `records.filter.op.${words}.${op}` : `records.filter.op.${op}`) as MessageKey;
+}
+
+export const DAY_COUNTS: ReadonlySet<Operator> = new Set(['in_last_days', 'more_than_days_ago', 'in_next_days']);
 
 export function coerce(ref: FieldRef | undefined, op: Operator, raw: unknown): unknown {
   const numeric = (ref?.source === 'custom' && ['number', 'money', 'calculated'].includes(ref.field.type)) || (ref?.source === 'standard' && ref.field.type === 'number');
-  const micros = ref?.source === 'standard' && ref.field.type === 'money';
   const one = (v: unknown) => {
     if (typeof v !== 'string' || v.trim() === '') return v;
-    if (micros && op !== 'in_last_days') return parseMicros(v) ?? v;
-    return (numeric || op === 'in_last_days') && !Number.isNaN(Number(v)) ? Number(v) : v;
+    return (numeric || DAY_COUNTS.has(op)) && !Number.isNaN(Number(v)) ? Number(v) : v;
   };
   if (op === 'between') return Array.isArray(raw) ? raw.map(one) : [one(raw), ''];
   if ((ref?.source === 'custom' && ref.field.type === 'checkbox') || (ref?.source === 'standard' && ref.field.type === 'boolean')) return raw === 'true';
   return one(raw);
-}
-
-function shownIn(draft: FilterDraft, fields: readonly FieldRef[], locale: string): FilterDraft {
-  const units = (value: unknown): unknown => (Array.isArray(value) ? value.map(units) : typeof value === 'number' ? typedMicros(value, locale) : value);
-  return {
-    match: draft.match,
-    conditions: draft.conditions.map((c) => {
-      const ref = fields.find((f) => f.field.key === c.field);
-      return ref?.source === 'standard' && ref.field.type === 'money' && c.op !== 'in_last_days' ? { ...c, value: units(c.value) } : c;
-    }),
-  };
 }
 
 export function pillClass(on: boolean): string {
@@ -67,9 +63,9 @@ export interface FilterBuilderProps {
 }
 
 export function FilterBuilder({ fields, groups, value, onChange, labelOf }: FilterBuilderProps) {
-  const { t, prefs } = useApp();
+  const { t } = useApp();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<FilterDraft>(() => shownIn(value, fields, prefs.locale));
+  const [draft, setDraft] = useState<FilterDraft>(value);
   const [picking, setPicking] = useState<number | 'new' | null>(null);
   const filterable = fields.filter((ref) => operatorsOf(ref).length > 0);
   const find = (key: string) => filterable.find((ref) => ref.field.key === key);
@@ -112,7 +108,7 @@ export function FilterBuilder({ fields, groups, value, onChange, labelOf }: Filt
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          setDraft(shownIn(value, fields, prefs.locale));
+          setDraft(value);
           setPicking(value.conditions.length ? null : 'new');
         }
         setOpen(next);
@@ -161,13 +157,13 @@ export function FilterBuilder({ fields, groups, value, onChange, labelOf }: Filt
                         <Icon icon={Pencil} size="sm" className="shrink-0 text-text-muted" />
                       </button>
                       <Select value={condition.op} onValueChange={(op) => setCondition(index, { op: op as Operator, value: op === 'between' ? ['', ''] : '' })}>
-                        <SelectTrigger className="w-40 bg-surface" aria-label={t('records.filter.operator')}>
+                        <SelectTrigger className="w-44 bg-surface" aria-label={t('records.filter.operator')}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
                           {ops.map((op) => (
                             <SelectItem key={op} value={op}>
-                              {t(opText(op))}
+                              {t(opText(ref, op))}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -225,19 +221,31 @@ export function FilterBuilder({ fields, groups, value, onChange, labelOf }: Filt
   );
 }
 
+function dayOf(value: unknown, zone: string): string {
+  if (typeof value !== 'string' || value === '') return '';
+  if (isLocalDate(value)) return value;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? '' : dateOf(at, zone);
+}
+
 export function ValueInput({ field: ref, condition, onChange, onEnter }: { field: FieldRef | undefined; condition: Condition; onChange: (value: unknown) => void; onEnter: () => void }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const person = (ref?.source === 'standard' && (ref.field.type === 'owner' || ref.field.type === 'followers' || ref.field.type === 'assignees')) || (ref?.source === 'custom' && ref.field.type === 'users');
   const choice = ref?.source === 'standard' && ref.field.type === 'choice' ? ref.field.options : undefined;
   const customChoice = ref?.source === 'custom' && ref.field.type === 'single-choice' ? ref.field.options : undefined;
   const checkbox = (ref?.source === 'custom' && ref.field.type === 'checkbox') || (ref?.source === 'standard' && ref.field.type === 'boolean');
+  const count = DAY_COUNTS.has(condition.op);
+  const date = !count && ref !== undefined && ['date', 'datetime', 'created'].includes(ref.field.type);
   const raw = condition.value;
   const label = t('records.filter.value');
-  if (person) return <PersonPicker label={label} value={typeof raw === 'string' && raw !== '' ? raw : null} onChange={(id) => onChange(id ?? '')} placeholder={t('records.filter.pick')} />;
+  const said = typeof raw === 'string' || typeof raw === 'boolean' ? String(raw) : '';
+  const picked = customChoice?.includes(said) !== false ? said : ((ref?.source === 'custom' ? ref.field.formerOptions?.[said] : undefined) ?? said);
+  if (person) return <PersonPicker withLeft label={label} value={typeof raw === 'string' && raw !== '' ? raw : null} onChange={(id) => onChange(id ?? '')} placeholder={t('records.filter.pick')} />;
   if (ref?.source === 'standard' && ref.field.type === 'tags') return <TagValue value={typeof raw === 'string' ? raw : ''} onChange={onChange} />;
+  if (ref?.source === 'standard' && ref.field.fact) return <FactPicker of={ref.field.fact.of} label={label} value={typeof raw === 'string' && raw !== '' ? raw : null} onChange={(id) => onChange(id ?? '')} />;
   if (choice || customChoice || checkbox) {
     return (
-      <Select value={typeof raw === 'string' ? raw : ''} onValueChange={onChange}>
+      <Select value={picked} onValueChange={onChange}>
         <SelectTrigger className="w-full bg-surface" aria-label={label}>
           <SelectValue placeholder={t('records.filter.pick')} />
         </SelectTrigger>
@@ -262,26 +270,63 @@ export function ValueInput({ field: ref, condition, onChange, onEnter }: { field
       </Select>
     );
   }
+  if (ref?.field.type === 'money') return <MoneyValues custom={ref.source === 'custom'} condition={condition} onChange={onChange} onEnter={onEnter} />;
+  const shown = (value: unknown) => (date ? dayOf(value, prefs.timeZone) : typeof value === 'string' || typeof value === 'number' ? String(value) : '');
   if (condition.op === 'between') {
-    const pair = Array.isArray(raw) ? raw.map((v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '')) : ['', ''];
+    const [from = '', to = ''] = Array.isArray(raw) ? raw.map(shown) : [];
     return (
       <div className="flex items-center gap-2">
-        <Input aria-label={t('records.filter.from')} placeholder={t('records.filter.from')} value={pair[0] ?? ''} onChange={(e) => onChange([e.target.value, pair[1] ?? ''])} />
-        <Input aria-label={t('records.filter.to')} placeholder={t('records.filter.to')} value={pair[1] ?? ''} onChange={(e) => onChange([pair[0] ?? '', e.target.value])} />
+        <Input aria-label={t('records.filter.from')} type={date ? 'date' : 'text'} placeholder={t('records.filter.from')} value={from} onChange={(e) => onChange([e.target.value, to])} />
+        <Input aria-label={t('records.filter.to')} type={date ? 'date' : 'text'} placeholder={t('records.filter.to')} value={to} onChange={(e) => onChange([from, e.target.value])} />
       </div>
     );
   }
   return (
     <Input
       aria-label={label}
-      type={condition.op === 'in_last_days' ? 'number' : 'text'}
-      placeholder={condition.op === 'in_last_days' ? t('records.filter.days') : label}
-      value={typeof raw === 'string' || typeof raw === 'number' ? String(raw) : ''}
+      type={date ? 'date' : count ? 'number' : 'text'}
+      {...(count ? { min: 0 } : {})}
+      placeholder={count ? t('records.filter.days') : label}
+      value={shown(raw)}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') onEnter();
       }}
     />
+  );
+}
+
+function MoneyValues({ custom, condition, onChange, onEnter }: { custom: boolean; condition: Condition; onChange: (value: unknown) => void; onEnter: () => void }) {
+  const { t } = useApp();
+  const currency = useOwnCurrency();
+  const between = condition.op === 'between';
+  const values: unknown[] = between ? (Array.isArray(condition.value) ? condition.value : ['', '']) : [condition.value];
+  const labels = between ? [t('records.filter.from'), t('records.filter.to')] : [t('records.filter.value')];
+  return (
+    <div
+      className="flex items-start gap-2"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') onEnter();
+      }}
+    >
+      {labels.map((label, i) => {
+        const micros = isEmpty(values[i]) || !Number.isFinite(Number(values[i])) ? null : custom ? unitMicros(Number(values[i])) : Number(values[i]);
+        return (
+          <MoneyInput
+            key={label}
+            label={label}
+            className="flex-1"
+            signed={custom}
+            value={micros}
+            {...(currency ? { currency } : {})}
+            onChange={(next) => {
+              const typed = next === null ? '' : custom ? Number(microsToDecimal(next)) : next;
+              onChange(between ? labels.map((_, n) => (n === i ? typed : (values[n] ?? ''))) : typed);
+            }}
+          />
+        );
+      })}
+    </div>
   );
 }
 

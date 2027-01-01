@@ -7,26 +7,33 @@ use std::sync::Arc;
 use madops_base::context::{Ctx, kept};
 use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::kit::{bearer_text, not_a_guess};
 use madops_base::params;
 use madops_base::record::Place;
+use madops_base::record::country::place_language;
+use madops_base::record::util::derived_id;
 use madops_base::seams::payment_providers::{CardFieldsRequest, ProviderEvent};
+use madops_base::shared::words::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, RoleAction, Spends, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, RoleAction, Spends, Tool, UndoRule, VisitorEntry, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::card_link_store::{CARD_LINK_KIND, CardLinkAsked, agree_on_card_link, business_name, confirm_card_setup, make_card_link};
-use crate::checkout_theme::{business_logo, checkout_theme};
+use crate::checkout_theme::{BUSINESS_LOOK_CALLS, business_logo, page_theme};
 use crate::common::{
-    Message, RowPlace, SEND_MESSAGE, SMS_ESTIMATE, Text, account_of, can_take_payments, db_of, each_once, invalid, lock_under, log_row, not_found, page_links, pay_tool, payable, place_of, price_texts, provider_error, provider_name, provider_of,
+    Message, RowPlace, SEND_MESSAGE, SMS_ESTIMATE, Text, account_of, can_take_payments, db_of, each_once, invalid, lock_under, log_row, not_found, page_links, pay_tool, payable, place_of, plan_ended, price_texts, provider_error, provider_name, provider_of,
     sales_account, send_to_contact, snap, sql_one, sql_rows, staff_and_visitors, take_referenced, texts_estimate, visitor_page_on,
 };
 use crate::deps::{Deps, deps};
-use crate::schemas::{EXAMPLE_ID, card_link_page, channel, id, instant, saved_card, send_result};
-use crate::store::{card_out, card_row, subscription_row};
+use crate::money::money_of;
+use crate::schemas::{EXAMPLE_ID, card_link_page, channel, id, instant, money_input_schema, saved_card, send_result};
+use crate::store::{KEPT_FOR_REST_SQL, card_out, card_row, subscription_row};
 use crate::tools::invoices::visible_contact_or_missing;
-use crate::tools::subscriptions::{stopped, subscription_card_saved};
+use crate::tools::subscriptions::{OFFER_ACCESS, charged_at_once, paid_in_full, stopped, subscription_card_saved};
 use crate::util::{get, iso, s, st};
+
+const PAGE_CALLS: [&str; 4] = [BUSINESS_LOOK_CALLS[0], BUSINESS_LOOK_CALLS[1], BUSINESS_LOOK_CALLS[2], OFFER_ACCESS];
 
 async fn link_by_token(db: &Db, place: &Place, token: &str, lock: bool) -> Result<Option<Value>, Error> {
     sql_one(
@@ -44,13 +51,38 @@ async fn staff_see(ctx: &Ctx, place: &Place, row: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+async fn open_payment(db: &Db, place: &Place, link: &Value) -> Result<Value, Error> {
+    let (Some(subscription_id), Some(card_id)) = (s(link, "subscription_id"), s(link, "card_id")) else { return Ok(Value::Null) };
+    let tried = sql_one(
+        db,
+        "SELECT status, amount_micros, currency FROM payments.payments WHERE sub_account_id = $1 AND account_id = $2 AND subscription_id = $3 AND deleted_at IS NULL
+          AND (status = 'processing' OR (status = 'succeeded' AND provider_key LIKE '%:card:' || $4::text || '%')) ORDER BY created_at DESC, id DESC LIMIT 1",
+        params![place.sub_account_id.as_str(), place.account_id.as_str(), subscription_id.as_str(), card_id.as_str()],
+    )
+    .await?;
+    if let Some(tried) = tried {
+        let outcome = if st(&tried, "status") == "succeeded" { "paid" } else { "processing" };
+        return Ok(json!({ "outcome": outcome, "amount": money_of(get(&tried, "amount_micros"), &st(&tried, "currency")) }));
+    }
+    let owes = subscription_row(db, place, &subscription_id, false, None).await?.is_some_and(|sub| st(&sub, "status") == "past-due") && !plan_ended(db, place).await?;
+    Ok(if owes { json!({ "outcome": "refused", "amount": null }) } else { Value::Null })
+}
+
+async fn ended(db: &Db, place: &Place, link: &Value, open: &Value) -> Result<bool, Error> {
+    let Some(id) = s(link, "subscription_id") else { return Ok(false) };
+    let Some(sub) = subscription_row(db, place, &id, false, None).await? else { return Ok(true) };
+    Ok(st(&sub, "status") == "cancelled" && !(get(open, "outcome") == "paid" && paid_in_full(db, place, &sub).await?))
+}
+
 async fn page_out(ctx: &Ctx, deps: &Deps, place: &Place, row: &Value) -> Result<Value, Error> {
     let db = db_of(ctx)?;
     let card = match s(row, "card_id") {
         None => None,
         Some(card_id) => card_row(db, place, &card_id).await?,
     };
-    let account = if card.is_none() { account_of(db, &ctx.tenant, &st(row, "payment_account_id"), false).await? } else { None };
+    let open = open_payment(db, place, row).await?;
+    let ended = ended(db, place, row, &open).await?;
+    let account = if card.is_none() && !ended { account_of(db, &ctx.tenant, &st(row, "payment_account_id"), false).await? } else { None };
     let fields = match &account {
         Some(account) if can_take_payments(account) => {
             let provider = provider_of(deps, &st(account, "provider")).await?;
@@ -58,6 +90,7 @@ async fn page_out(ctx: &Ctx, deps: &Deps, place: &Place, row: &Value) -> Result<
         }
         _ => None,
     };
+    let charged_now = if fields.is_some() { charged_at_once(ctx, deps, place, row).await.ok().flatten() } else { None };
     let status = if card.is_some() {
         "saved"
     } else if !get(row, "agreed_at").is_null() {
@@ -68,12 +101,15 @@ async fn page_out(ctx: &Ctx, deps: &Deps, place: &Place, row: &Value) -> Result<
     Ok(json!({
         "business": business_name(db, place).await?,
         "businessLogoUrl": business_logo(ctx, db, place).await?,
-        "theme": checkout_theme(db, place).await?,
+        "theme": page_theme(ctx, db, place).await?,
         "agreement": get(row, "agreement_text"),
         "status": status,
         "provider": fields.as_ref().map(|(_, by)| by.clone()),
         "fieldsUrl": fields.map(|(f, _)| f.url),
         "card": card.as_ref().map_or(Value::Null, |c| json!({ "brand": get(c, "brand"), "last4": get(c, "last4"), "expMonth": get(c, "exp_month"), "expYear": get(c, "exp_year") })),
+        "openPayment": open,
+        "ended": ended,
+        "chargedNow": charged_now,
         "expiresAt": iso(get(row, "expires_at")),
     }))
 }
@@ -113,14 +149,13 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         sales_account(db, &place).await?
     };
     let business = business_name(db, &place).await?;
-    let who = if business.is_empty() { "We".to_owned() } else { business };
-    let text_of = |url: &str| {
-        if subscription.is_some() {
-            format!("{who} asked you to update the card your subscription is paid with. Add it here: {url}")
-        } else {
-            format!("{who} asked you to save a card for future payments. Save it here: {url}")
-        }
+    let language = place_language(db, &place).await?;
+    let (subject, asked, nameless, action) = if subscription.is_some() {
+        ("server.card.updateSubject", "server.card.update", "server.card.updateNoBusiness", "server.card.updateAction")
+    } else {
+        ("server.card.saveSubject", "server.card.save", "server.card.saveNoBusiness", "server.card.saveAction")
     };
+    let text_of = |url: &str| words(language, if business.is_empty() { nameless } else { asked }, &[("business", &business), ("link", url)]);
     let channels: Vec<String> = get(&input, "channels").as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let phone = s(&contact, "phone").filter(|p| !p.is_empty());
     if channels.iter().any(|c| c == "sms") && phone.is_some() {
@@ -137,7 +172,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             account: &account,
             agreement: s(&input, "agreement").as_deref(),
             subscription: subscription.as_ref().map(|sub| (get(sub, "id").as_str().unwrap_or_default(), "card")),
-            agreed: false,
+            agreed: false, only_for: None
         },
     )
     .await?;
@@ -157,11 +192,11 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 contact_id: st(&contact, "id"),
                 channel: channel.clone(),
                 to: Some(to),
-                subject: (if subscription.is_some() { "Update the card for your subscription" } else { "Save your card" }).to_owned(),
+                subject: words(language, subject, &[]),
                 body: text_of(&url),
                 key: Some(format!("{link_id}:{channel}")),
                 email: None,
-                action: Some(((if subscription.is_some() { "Update your card" } else { "Save your card" }).to_owned(), url.clone())),
+                action: Some((words(language, action, &[]), url.clone())),
             },
         )
         .await?;
@@ -195,10 +230,18 @@ async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let out = page_out(&ctx, &deps, &place, &row).await?;
         return Ok(kept(&ctx, out));
     }
+    if ended(db, &place, &row, &Value::Null).await? {
+        return Err(invalid("token", "This subscription has ended, so it takes no card.").into());
+    }
     let account = account_of(db, &ctx.tenant, &st(&row, "payment_account_id"), false).await?;
     let Some(account) = account.filter(can_take_payments) else {
         return Err(invalid("token", "This link cannot save a card any more: its Payment account cannot take payments.").into());
     };
+    if let Some(shown) = input.get("confirmTotal")
+        && *shown != charged_at_once(&ctx, &deps, &place, &row).await.ok().flatten().unwrap_or(Value::Null)
+    {
+        return Err(invalid("confirmTotal", "What is charged now has changed. Check it, then save the card.").into());
+    }
     let row_place = RowPlace::from(&place);
     let row_id = st(&row, "id");
     let before = snap(db, "card-link", &row_place, &row_id, false).await?;
@@ -213,14 +256,18 @@ async fn confirm(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx)?;
-    let contact_id = st(&input, "contactId");
-    visible_contact_or_missing(&ctx, &place, &contact_id, "contact", false).await?;
+    let given = |key: &str| input.get(key).and_then(Value::as_str);
+    if given("contactId").is_none() && given("id").is_none() {
+        return Err(invalid("contactId", "Name a Contact or a card.").into());
+    }
     let cards = sql_rows(
         db_of(&ctx)?,
-        "SELECT * FROM payments.cards WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL AND removed_at IS NULL ORDER BY created_at, id",
-        params![place.sub_account_id.as_str(), place.account_id.as_str(), contact_id.as_str()],
+        &format!("SELECT * FROM payments.cards k WHERE sub_account_id = $1 AND account_id = $2 AND ($3::uuid IS NULL OR contact_id = $3) AND ($4::uuid IS NULL OR id = $4) AND deleted_at IS NULL AND removed_at IS NULL AND ($5 OR NOT {KEPT_FOR_REST_SQL}) ORDER BY created_at, id"),
+        params![place.sub_account_id.as_str(), place.account_id.as_str(), given("contactId"), given("id"), input["alsoKept"] == true],
     )
     .await?;
+    let contact_id = given("contactId").map(str::to_owned).or_else(|| cards.first().map(|card| st(card, "contact_id"))).ok_or_else(not_found)?;
+    visible_contact_or_missing(&ctx, &place, &contact_id, "contact", false).await?;
     Ok(json!({ "cards": cards.iter().map(card_out).collect::<Vec<_>>() }))
 }
 
@@ -253,14 +300,19 @@ pub async fn card_saved(ctx: &Ctx, deps: &Deps, account: &Value, place: &Place, 
         params![place.sub_account_id.as_str(), place.account_id.as_str(), st(account, "id"), setup_id.as_str()],
     )
     .await?;
-    let Some(link) = link else { return Err(ToolError::new(ErrorCode::InvalidInput, "No card link holds this card setup yet; send the event again.").into()) };
+    let Some(link) = link else {
+        if event.type_ != "card.saved" {
+            return Ok(false);
+        }
+        return Err(ToolError::new(ErrorCode::InvalidInput, "No card link holds this card setup yet; send the event again.").into());
+    };
     if !get(&link, "card_id").is_null() {
         return Ok(false);
     }
     if get(&link, "agreed_at").is_null() {
         return Err(ToolError::new(ErrorCode::InvalidInput, "No one has agreed on this card link yet, so the card is not saved; send the event again once they have.").into());
     }
-    let id = madops_base::ids::new_id();
+    let id = derived_id(&["saved-card", &st(&link, "id"), &token]);
     db.execute(
         "INSERT INTO payments.cards (sub_account_id, account_id, id, contact_id, payment_account_id, provider_token, brand, last4, exp_month, exp_year, agreement_text, agreement_at, created_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp())",
@@ -333,14 +385,15 @@ pub fn tools() -> Vec<Tool> {
             RoleAction::View,
             Tool {
                 name: "payments.card-links.page",
+                includes: PAGE_CALLS.to_vec(),
                 title: "Open a link to save a card",
                 description: "What a link to save a card shows: who asks, the wording the Contact agrees to, the provider's hosted card fields, and the card once the provider has confirmed it.",
-                input: z::object([("token", z::string().min(1))]),
+                input: z::object([("token", bearer_text(z::string().min(1)))]),
                 output: card_link_page(),
                 tables: vec![],
                 action_class: ActionClass::Read,
                 principals: staff_and_visitors(),
-                visitor: Some(visitor_page_on(CARD_LINK_KIND, "token")),
+                visitor: Some(VisitorEntry { may_call: PAGE_CALLS.to_vec(), ..visitor_page_on(CARD_LINK_KIND, "token") }),
                 examples: vec![json!({ "token": "card-link-token" })],
                 handler: handler(page),
                 ..Tool::default()
@@ -350,15 +403,16 @@ pub fn tools() -> Vec<Tool> {
             RoleAction::Create,
             Tool {
                 name: "payments.card-links.confirm",
+                includes: PAGE_CALLS.to_vec(),
                 title: "Save a card through its link",
                 description: "The Contact on a link to save a card agrees to the wording it shows and hands the card from the provider's hosted fields (their token, never a card number) to the provider, which checks it with the bank. The card is saved, with the agreement and its time, once the provider confirms it with its signed event. When the bank asks the Contact for its own check (3D Secure), it answers that check, which the page shows in a frame; the card is saved once they pass it. A card the provider refuses records nothing.",
-                input: z::object([("token", z::string().min(1)), ("card", z::string().min(1))]),
+                input: z::object([("token", bearer_text(z::string().min(1))), ("card", not_a_guess(z::string().min(1))), ("confirmTotal", money_input_schema().nullable().optional().describe("The chargedNow the page showed: refused, with no card saved, when it changed since."))]),
                 output: card_link_page(),
                 tables: vec!["payments.card_links"],
                 action_class: ActionClass::Irreversible,
                 undo: UndoRule::none("A card handed to the provider cannot be taken back; remove a saved card with payments.cards.remove."),
                 principals: staff_and_visitors(),
-                visitor: Some(visitor_page_on(CARD_LINK_KIND, "token")),
+                visitor: Some(VisitorEntry { may_call: PAGE_CALLS.to_vec(), ..visitor_page_on(CARD_LINK_KIND, "token") }),
                 examples: vec![json!({ "token": "card-link-token", "card": "tok_fake_visa" })],
                 handler: handler(confirm),
                 ..Tool::default()
@@ -369,8 +423,8 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.cards.list",
                 title: "List a Contact's saved cards",
-                description: "A Contact's saved cards, oldest first, as their record shows them: brand, last four digits, expiry, the Payment account holding each, and the agreement to future charges with its time. Removed cards are left out.",
-                input: z::object([("contactId", id())]),
+                description: "A Contact's saved cards, oldest first, as their record shows them: brand, last four digits, expiry, the Payment account holding each, and the agreement to future charges with its time. Removed cards are left out, and so is a card kept only for the rest of a booking unless asked for (alsoKept): nothing else can be charged to it. Name the Contact (contactId), or one card (id).",
+                input: z::object([("contactId", id().optional()), ("id", id().optional()), ("alsoKept", z::boolean().optional())]),
                 output: z::object([("cards", z::array(saved_card()))]),
                 tables: vec![],
                 action_class: ActionClass::Read,

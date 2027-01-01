@@ -8,6 +8,11 @@ import { moduleTools } from '../rust-tools.ts';
 
 export const NEUTRAL_DOMAIN = 'brand-host.net';
 
+export async function brandDomainRecords(call: (tool: 'brands.domains.check', input: Record<string, unknown>) => Promise<Record<string, unknown>>, brandId: unknown, host: string): Promise<{ type: string; host: string; value: string }[]> {
+  const { records } = await call('brands.domains.check', { brandId, host });
+  return (records as { type: string; name: string; value: string }[]).map(({ type, name, value }) => ({ type, host: name, value }));
+}
+
 export default defineHarnessModule({
   name: 'brands',
   after: ['records'],
@@ -32,12 +37,7 @@ export default defineHarnessModule({
       },
       'brands.email-domain.set': async ({ call, input }) => {
         const domain = await added(call, input['brandId'], 'email');
-        fakes.dns.publish([
-          { type: 'TXT', host: domain, value: `v=spf1 include:_spf.${NEUTRAL_DOMAIN} ~all` },
-          { type: 'TXT', host: `brand._domainkey.${domain}`, value: 'v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC' },
-          { type: 'TXT', host: `_dmarc.${domain}`, value: 'v=DMARC1; p=none' },
-          { type: 'CNAME', host: `bounces.${domain}`, value: `bounces.${NEUTRAL_DOMAIN}` },
-        ]);
+        fakes.dns.publish(await brandDomainRecords(call, input['brandId'], domain));
         return { domain };
       },
     };

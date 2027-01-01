@@ -6,6 +6,7 @@ import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypt
 import { bridgeMethods } from '../rust-server.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
+import { hashable } from '../sign-in.ts';
 
 function appUserPasswords() {
   const people = new Map<string, { subject: string; salt: Buffer; hash: Buffer }>();
@@ -16,7 +17,7 @@ function appUserPasswords() {
       const was = people.get(key(at, email));
       const salt = randomBytes(16);
       const subject = was?.subject ?? `app-user-${randomUUID()}`;
-      people.set(key(at, email), { subject, salt, hash: hash(password, salt) });
+      people.set(key(at, email), { subject, salt, hash: hash(hashable(password), salt) });
       return Promise.resolve({ subject });
     },
     checkPassword(at: { accountId: string; organizationId: string }, email: string, password: string) {

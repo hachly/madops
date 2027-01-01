@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::db::Db;
-use crate::error::{Error, ToolError};
+use crate::error::{Error, ErrorCode, ToolError};
 use crate::json::JsonObject;
 use crate::tenant::{Principal, TenantContext};
 use crate::tool::{ActionClass, BoxFuture, CostEstimate, HeldReservation, ReserveRequest, RoleAction, SensitiveKind, Surface};
@@ -45,11 +45,18 @@ pub struct ChangeLine {
     pub after: Option<JsonObject>,
     pub version_before: Option<i64>,
     pub version_after: i64,
+    pub follow_on: Option<FollowOn>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FollowOn {
+    pub followers: Vec<String>,
+    pub owner_id: Option<String>,
 }
 
 impl ChangeLine {
     pub fn new(record_kind: impl Into<String>, record_id: impl Into<String>, before: Option<JsonObject>, after: Option<JsonObject>, version_before: Option<i64>, version_after: i64) -> Self {
-        Self { record_kind: record_kind.into(), record_id: record_id.into(), sub_account: Place::Unset, before, after, version_before, version_after }
+        Self { record_kind: record_kind.into(), record_id: record_id.into(), sub_account: Place::Unset, before, after, version_before, version_after, follow_on: None }
     }
 }
 
@@ -90,7 +97,7 @@ pub struct Held {
     pub events: Vec<BusinessEventInput>,
     pub undone: Option<String>,
     pub calls: Vec<String>,
-    pub classes: Vec<ActionClass>,
+    pub classes: Vec<(ActionClass, Vec<String>)>,
     pub needs: Vec<NeededRight>,
     pub kept: bool,
     pub nested_kept: bool,
@@ -197,6 +204,20 @@ impl Activity {
     pub fn recorded(&self) -> bool {
         !self.reads && self.held().recorded()
     }
+
+    pub fn so_far(&self) -> [usize; 5] {
+        let held = self.held();
+        [held.lines.len(), held.events.len(), held.calls.len(), held.classes.len(), held.needs.len()]
+    }
+
+    pub fn back_to(&self, [lines, events, calls, classes, needs]: [usize; 5]) {
+        let mut held = self.held();
+        held.lines.truncate(lines);
+        held.events.truncate(events);
+        held.calls.truncate(calls);
+        held.classes.truncate(classes);
+        held.needs.truncate(needs);
+    }
 }
 
 pub fn stand(held: &mut Held, entry_id: &str, lines: Vec<ChangeLine>, events: Vec<BusinessEventInput>) -> Result<(), Error> {
@@ -246,6 +267,18 @@ impl CallResult {
         }
     }
 
+    pub fn answered(self) -> Result<Option<Value>, Error> {
+        self.answered_or(&[])
+    }
+
+    pub fn answered_or(self, nothing: &[ErrorCode]) -> Result<Option<Value>, Error> {
+        match self {
+            Self::Ok { data, .. } => Ok(Some(data)),
+            Self::Err(error) if error.code == ErrorCode::UnknownTool || nothing.contains(&error.code) => Ok(None),
+            Self::Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         match self {
             Self::Ok { data, operation } => {
@@ -269,9 +302,24 @@ pub struct NestedCallOptions {
     pub as_own_action: bool,
     pub sensitive: Option<(SensitiveKind, String)>,
     pub our_prices: bool,
+    pub as_of: Option<i64>,
     pub own_right: bool,
+    pub rights_now: bool,
     pub under_grant: Option<String>,
     pub code_scopes: Option<Vec<String>>,
+    pub held_to: Option<HeldTo>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeldTo {
+    pub tools: Option<Vec<String>>,
+    pub live: Option<HeldLive>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldLive {
+    pub principal: Principal,
+    pub step_tool: (&'static str, &'static str),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -283,6 +331,9 @@ pub struct CheckFor {
     pub input: Option<Value>,
     pub surface: Option<Surface>,
     pub queued: bool,
+    pub sight: bool,
+    pub called: bool,
+    pub started_with: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -351,6 +402,9 @@ pub trait Services: Send + Sync {
     async fn reaches(&self, sub_account_id: &str) -> Result<bool, Error>;
     fn report(&self, problem: &str);
     async fn may_do(&self, module: &str, action: RoleAction) -> Result<bool, Error>;
+    async fn may_do_to_record(&self, module: &str, action: RoleAction) -> Result<bool, Error> {
+        self.may_do(module, action).await
+    }
     async fn may_take(&self, module: &str, action: RoleAction) -> Result<bool, Error>;
     async fn may_do_all(&self, rights: &[(String, RoleAction)]) -> Result<Vec<bool>, Error>;
     fn keep(&self, write: KeptWrite);
@@ -382,19 +436,25 @@ pub struct Ctx {
     pub visibility: RecordVisibility,
     pub grant_id: Option<String>,
     pub approved: bool,
+    pub approved_by_person: bool,
     pub approval_id: Option<String>,
+    pub run_approvals: Vec<String>,
     pub through_code: Option<String>,
     pub our_prices: bool,
     pub reservation: Option<HeldReservation>,
     pub via: Vec<String>,
+    pub listed_as: String,
     pub chosen: bool,
     pub client_address: Option<String>,
     pub client_place: Option<ClientPlace>,
     pub visitor_page: Option<VisitorPage>,
     pub client_agent: Option<String>,
     pub visitor_field_keys: Option<Vec<String>>,
+    pub runs_again: bool,
     pub services: Arc<dyn Services>,
 }
+
+const SENDS_CODE: &str = "live-ai-agents.verify.send-code";
 
 impl Ctx {
     pub fn now(&self) -> i64 {
@@ -421,6 +481,16 @@ impl Ctx {
         Ok(serde_json::from_value(outcome)?)
     }
 
+    pub async fn read_outside<T, Fut>(&self, asked: Fut) -> Result<T, Error>
+    where
+        T: Serialize + serde::de::DeserializeOwned,
+        Fut: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let work: OutsideWork = Box::new(move |_| Box::pin(async move { Ok(serde_json::to_value(asked.await?)?) }));
+        let answer = self.services.outside(work, Some(OutsideOptions { limit_seconds: None, again: Ok(OutsideAgain::Reads) })).await?;
+        Ok(serde_json::from_value(answer)?)
+    }
+
     pub fn work_went_out(&self) -> bool {
         self.services.work_went_out()
     }
@@ -439,6 +509,14 @@ impl Ctx {
         let out = self.services.enter_signed_in_user(ticket_sha256).await?;
         self.tenant = self.services.tenant();
         Ok(out)
+    }
+
+    pub fn written_by_ai(&self) -> bool {
+        crate::tenant::is_ai(self.tenant.principal.kind) && !self.approved_by_person && !self.via.iter().any(|v| v == SENDS_CODE)
+    }
+
+    pub fn yes_of_a_person(&self) -> bool {
+        self.approved && self.approved_by_person
     }
 
     pub fn not_by_a_person(&self) -> bool {

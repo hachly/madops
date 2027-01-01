@@ -5,7 +5,7 @@
 import { BrandMark, Icon, Input, Label, chosenAccent, cn } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft } from 'lucide-react';
-import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef } from 'react';
+import { type ClipboardEvent, type KeyboardEvent, type ReactNode, useEffect, useRef } from 'react';
 import { useApp } from '../../app-context.tsx';
 import type { Social } from './draft.ts';
 
@@ -72,32 +72,27 @@ export function Field({
   label,
   value,
   onChange,
-  onBlur,
   error,
   hint,
   type = 'text',
   autoComplete,
   autoFocus = false,
   suffix,
-  inputRef,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
-  onBlur?: () => void;
   error?: string | null | undefined;
   hint?: ReactNode;
   type?: 'text' | 'email';
   autoComplete: string;
   autoFocus?: boolean;
   suffix?: string;
-  inputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const described = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
   const input = (
     <Input
-      ref={inputRef}
       id={id}
       name={id}
       type={type}
@@ -106,7 +101,6 @@ export function Field({
       {...(type === 'email' ? { inputMode: 'email' as const, autoCapitalize: 'none', spellCheck: false } : {})}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      onBlur={onBlur}
       aria-invalid={error ? true : undefined}
       aria-describedby={described}
       className={cn('h-control-lg rounded-md text-message', suffix !== undefined && 'rounded-e-none')}

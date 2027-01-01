@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the new check holds only for rows of the new source 'import', which no deployed release writes, and the new columns have defaults it need not name.
-
 alter table wallet.price_book add column source text not null default 'book' check (source in ('book', 'import'));
 alter table wallet.price_book add column detail jsonb;
 alter table wallet.price_book add constraint price_book_import_not_below_cost check (source <> 'import' or (price >= cost and detail is not null));

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { Badge, Button, Dialog, DialogContent, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea, cn } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { Copy, EllipsisVertical, Mail, MessageCircle, MessageSquareText, Pencil, Plus, Trash2, type LucideIcon } from 'lucide-react';
@@ -9,6 +10,7 @@ import { useEffect, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
+import { NO_TEMPLATE, TemplateChoice } from '../../automation/calendars/extras.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadOnlyNotice, useSettingsChange } from '../../settings/access.tsx';
 import { SOURCE_READS, type Channel, type ChannelSettings } from '../types.ts';
@@ -18,7 +20,7 @@ const READS = [...SOURCE_READS];
 type Template = ChannelSettings['templates'][number];
 type Delay = ChannelSettings['delay'];
 type Repeat = ChannelSettings['repeat'];
-type ChannelChange = NonNullable<ToolInput<'review-requests.settings.update'>['sms']>;
+type ChannelChange = NonNullable<ToolInput<'review-requests.settings.update'>['whatsapp']>;
 
 const DELAYS: readonly Delay[] = [
   { value: 0, unit: 'minutes' },
@@ -43,6 +45,7 @@ const REPEATS: readonly Repeat[] = [
 ];
 const RETRIES = [1, 2, 3, 4, 5] as const;
 const USUAL = 'usual';
+const FILLS = ['link', 'contact.first_name', 'business.name', 'business.phone'];
 
 const delayKey = (d: Delay) => `${String(d.value)}-${d.unit}`;
 const repeatKey = (r: Repeat) => `${String(r.every)}-${r.unit}`;
@@ -99,8 +102,9 @@ function ChannelSection({ channel, icon, setUpSection }: { channel: Channel; ico
         <SetUpPanel channel={channel} icon={icon} section={setUpSection} />
       ) : (
         <>
-          <TimingForm key={JSON.stringify([mine.delay, mine.repeat, mine.maxRetries, mine.sender, mine.senderName])} channel={channel} settings={mine} onSave={(next) => void save(next, t('reputation.settings.saved'))} />
+          <TimingForm key={JSON.stringify([mine.delay, mine.repeat, mine.maxRetries, mine.sender, mine.senderName, mine.fallbackTemplateId, mine.variables])} channel={channel} settings={mine} onSave={(next) => void save(next, t('reputation.settings.saved'))} />
           <Templates channel={channel} settings={mine} onSave={(templates, done) => save({ templates }, done)} />
+          {channel === 'whatsapp' ? <VideoTemplate key={JSON.stringify([mine.sender, mine.testimonialTemplateId, mine.testimonialVariables])} settings={mine} onSave={(next) => void save(next, t('reputation.settings.saved'))} /> : null}
         </>
       )}
     </div>
@@ -133,10 +137,12 @@ function TimingForm({ channel, settings, onSave }: { channel: Channel; settings:
   const [retries, setRetries] = useState(settings.maxRetries);
   const [sender, setSender] = useState(settings.sender);
   const [senderName, setSenderName] = useState(settings.senderName ?? '');
+  const saved = { templateId: settings.fallbackTemplateId, variables: settings.variables };
+  const [after, setAfter] = useState(saved);
   const off = !settings.enabled;
   const delays = DELAYS.some((d) => delayKey(d) === delayKey(delay)) ? DELAYS : [...DELAYS, delay];
   const repeats = REPEATS.some((r) => repeatKey(r) === repeatKey(repeat)) ? REPEATS : [...REPEATS, repeat];
-  const changed = delayKey(delay) !== delayKey(settings.delay) || repeatKey(repeat) !== repeatKey(settings.repeat) || retries !== settings.maxRetries || sender !== settings.sender || (senderName.trim() || null) !== settings.senderName;
+  const changed = delayKey(delay) !== delayKey(settings.delay) || repeatKey(repeat) !== repeatKey(settings.repeat) || retries !== settings.maxRetries || sender !== settings.sender || (senderName.trim() || null) !== settings.senderName || JSON.stringify(after) !== JSON.stringify(saved);
   return (
     <fieldset disabled={off} className={cn('flex flex-col gap-4', off && 'opacity-60')} data-testid={`${channel}-timing`}>
       {off ? <p className="text-small text-text-muted">{t('reputation.channelSettings.turnOnFirst')}</p> : null}
@@ -187,7 +193,29 @@ function TimingForm({ channel, settings, onSave }: { channel: Channel; settings:
           </Select>
         </div>
       </div>
-      <SenderField channel={channel} value={sender} onChange={setSender} />
+      <SenderField
+        channel={channel}
+        value={sender}
+        onChange={(next) => {
+          setSender(next);
+          setAfter(NO_TEMPLATE);
+        }}
+      />
+      {channel === 'whatsapp' ? (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="whatsapp-after">{t('automation.panel.send.afterWindow')}</Label>
+          <TemplateChoice
+            id="whatsapp-after"
+            testId="whatsapp-after"
+            fills={FILLS}
+            value={{ channel, channelAccountId: sender, ...after }}
+            onChange={({ channelAccountId, ...next }) => {
+              setAfter({ ...after, ...next });
+              if (channelAccountId) setSender(channelAccountId);
+            }}
+          />
+        </div>
+      ) : null}
       {channel === 'email' ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="email-sender-name">{t('reputation.sender.name')}</Label>
@@ -204,15 +232,43 @@ function TimingForm({ channel, settings, onSave }: { channel: Channel; settings:
             setRetries(settings.maxRetries);
             setSender(settings.sender);
             setSenderName(settings.senderName ?? '');
+            setAfter(saved);
           }}
         >
           {t('records.cancel')}
         </Button>
-        <Button variant="primary" disabled={!changed} onClick={() => onSave({ delay, repeat, maxRetries: retries, sender, ...(channel === 'email' ? { senderName: senderName.trim() || null } : {}) })} data-testid={`${channel}-timing-save`}>
+        <Button variant="primary" disabled={!changed} onClick={() => onSave({ delay, repeat, maxRetries: retries, sender, ...(channel === 'email' ? { senderName: senderName.trim() || null } : {}), ...(channel === 'whatsapp' ? { fallbackTemplateId: after.templateId, variables: after.variables, ...(sender !== settings.sender ? { testimonialTemplateId: null, testimonialVariables: {} } : {}) } : {}) })} data-testid={`${channel}-timing-save`}>
           {t('reputation.settings.save')}
         </Button>
       </div>
     </fieldset>
+  );
+}
+
+function VideoTemplate({ settings, onSave }: { settings: ChannelSettings; onSave: (next: ChannelChange) => void }) {
+  const { t } = useApp();
+  const saved = { channelAccountId: settings.sender, templateId: settings.testimonialTemplateId, variables: settings.testimonialVariables };
+  const [chosen, setChosen] = useState(saved);
+  const changed = JSON.stringify(chosen) !== JSON.stringify(saved);
+  const moved = chosen.channelAccountId !== settings.sender;
+  const review = useToolQuery('whatsapp-templates.list', moved && settings.fallbackTemplateId ? { channelAccountId: chosen.channelAccountId ?? '', status: ['approved'] } : null);
+  const elsewhere = review.data !== undefined && !review.data.templates.some((x) => x.id === settings.fallbackTemplateId);
+  return (
+    <section className="flex flex-col gap-3" data-testid="whatsapp-video">
+      <SectionTitle title={t('reputation.tab.video-testimonials')} />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="whatsapp-video-after">{t('automation.panel.send.afterWindow')}</Label>
+        <TemplateChoice id="whatsapp-video-after" testId="whatsapp-video-after" fills={FILLS} linkLabel="calendars.extras.fill.videoLink" value={{ channel: 'whatsapp', ...chosen }} onChange={(next) => setChosen({ ...chosen, ...next })} />
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" disabled={!changed} onClick={() => setChosen(saved)}>
+          {t('records.cancel')}
+        </Button>
+        <Button variant="primary" disabled={!changed || review.refreshing} onClick={() => onSave({ sender: chosen.channelAccountId, testimonialTemplateId: chosen.templateId, testimonialVariables: chosen.variables, ...(moved && elsewhere ? { fallbackTemplateId: null, variables: {} } : {}) })} data-testid="whatsapp-video-save">
+          {t('reputation.settings.save')}
+        </Button>
+      </div>
+    </section>
   );
 }
 
@@ -223,7 +279,7 @@ function SenderField({ channel, value, onChange }: { channel: Channel; value: st
   const options =
     channel === 'email'
       ? (domains.data?.domains ?? []).filter((d) => d.canSend).flatMap((d) => d.senders.filter((s) => s.ready).map((s) => ({ id: s.address, label: s.displayName ? `${s.displayName} <${s.address}>` : s.address })))
-      : (accounts.data?.channelAccounts ?? []).filter((a) => a.status !== 'disconnected').map((a) => ({ id: a.id, label: a.address ? `${a.name} · ${a.address}` : a.name }));
+      : (accounts.data?.channelAccounts ?? []).filter((a) => a.status !== 'disconnected').map((a) => ({ id: a.id, label: a.address ? `${a.name} · ${displayPhone(a.address)}` : a.name }));
   const shown = value === null || options.some((o) => o.id === value) ? options : [...options, { id: value, label: value }];
   return (
     <div className="flex flex-col gap-1.5">

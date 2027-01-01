@@ -361,7 +361,7 @@ impl Twilio {
         &self,
         account: &str,
         d: &Value,
-        r: &mut Value,
+        asked_as: &str,
     ) -> Result<Filed, TwilioError> {
         let isv = if let Some(light) = &self.settings.light
             && self.parent_of(account).await? == light.account_sid
@@ -381,10 +381,11 @@ impl Twilio {
         let name = f.legal_name;
         if !truthy(f.address) {
             return Ok(Filed::refused(
-                "An A2P brand needs the business address.",
+                "Give the business address.",
                 Some("address"),
             ));
         }
+        let mut r = json!({});
         if f.sole {
             r["sole"] = json!("1");
         }
@@ -394,7 +395,7 @@ impl Twilio {
         if self.settings.mock_brands {
             r["mock"] = json!("1");
         }
-        let address = self.address_in(account, name, f.address).await?;
+        let address = self.address_in(account, name, f.address, false).await?;
         r["address"] = json!(address);
         let profile=sid_of(call.post("trusthub","/v1/CustomerProfiles",json!({
             "FriendlyName":short(&format!("mados {name}")),"Email":f.email,"PolicySid":f.profile_policy,"StatusCallback":self.review_callback()
@@ -441,15 +442,16 @@ impl Twilio {
         {
             return Ok(Filed::refused(reason, None));
         }
+        self.handing_over(BRAND, account, asked_as, &r).await?;
         let brand=sid_of(call.post("messaging","/v1/a2p/BrandRegistrations",json!({
             "CustomerProfileBundleSid":profile,"A2PProfileBundleSid":messaging,"BrandType":if f.sole{"SOLE_PROPRIETOR"}else{"STANDARD"},
             "SkipAutomaticSecVet":(d["type"]=="low-volume").then_some(true),"Mock":self.settings.mock_brands.then_some(true)
         })).await?,"BN")?;
         r["brand"] = json!(brand);
-        if let Err(e) = call.streams_for().await {
+        if let Err(e) = call.review_streams().await {
             fail(e.message);
         }
-        Ok(Filed::kept(r.take()))
+        Ok(Filed::kept(r))
     }
 
     pub(super) async fn resubmit_brand(
@@ -481,7 +483,7 @@ impl Twilio {
         let f = brand_filing(d);
         if !truthy(f.address) {
             return Ok(Some(Filed::refused(
-                "An A2P brand needs the business address.",
+                "Give the business address.",
                 Some("address"),
             )));
         }
@@ -510,7 +512,7 @@ impl Twilio {
         }
         call.update_user(&known["messagingInfo"], f.legal_name, &f.messaging)
             .await?;
-        let address = self.address_in(account, f.legal_name, f.address).await?;
+        let address = self.address_in(account, f.legal_name, f.address, false).await?;
         known["address"] = json!(address);
         if let Some(sid) = known["addressDocument"].as_str() {
             call.post("trusthub",&format!("/v1/SupportingDocuments/{sid}"),json!({"FriendlyName":format!("{} address",f.legal_name),"Attributes":stringify(&json!({"address_sids":address}))})).await?;

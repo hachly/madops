@@ -20,6 +20,8 @@ const METRICS = SALES.map((s) => s.metric);
 
 type Row = MetricResult['rows'][number];
 
+const noBuyerOfItsOwn = (buyers: number | null | undefined, revenue: number | null | undefined) => !buyers && (revenue ?? 0) > 0;
+
 function saleCell(row: Row | undefined, unit: MetricResult['unit']): string {
   if (!row || row.value === null) return '';
   if (unit === 'money') return microsToDecimal(Math.round(row.value));
@@ -45,7 +47,13 @@ export function useSaleColumns<R extends { id: string; currency: string }>(perio
         numeric: true,
         cell: (r) => {
           const row = rowOf(r);
-          return <span data-testid={`ads-sale-${sale.key}`}>{row ? text(row, result.unit) : '—'}</span>;
+          const revenue = sale.key === 'sales' ? reads[0]?.data?.rows.find((x) => x.key['adCampaignId'] === r.id) : undefined;
+          return (
+            <span data-testid={`ads-sale-${sale.key}`}>
+              {row ? text(row, result.unit) : '—'}
+              {revenue && noBuyerOfItsOwn(row?.value, revenue.value) ? <span className="block text-small text-text-muted">{t('ads.campaigns.figure.buyerCounted')}</span> : null}
+            </span>
+          );
         },
         csv: (r) => saleCell(rowOf(r), result.unit),
       },
@@ -64,7 +72,7 @@ export function SaleTiles({ period, campaignId, testId }: { period: AdPeriod; ca
   return (
     <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={t('ads.statistics.sales')} data-testid={testId}>
       {shown.map((s) => (
-        <MetricStat key={s.metric} label={t(s.label)} result={s.result} riseIsGood={s.riseIsGood} testId={`ads-statistics-${s.key}`} />
+        <MetricStat key={s.metric} label={t(s.label)} result={s.result} riseIsGood={s.riseIsGood} testId={`ads-statistics-${s.key}`} {...(s.key === 'sales' && noBuyerOfItsOwn(s.result.total.value, reads[0]?.data?.total.value) ? { note: t('ads.campaigns.figure.buyerCounted') } : {})} />
       ))}
     </section>
   );

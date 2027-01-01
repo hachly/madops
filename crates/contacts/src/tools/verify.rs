@@ -13,7 +13,7 @@ use madops_base::json::JsonObject;
 use madops_base::record::{EXAMPLE_ID, ID, Place, db_of, derived_id, find_records, forbidden, one, place_of, record_tool, row_iso, rows, text};
 use madops_base::seams::engine::{EventAt, ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, Permission, RoleAction, Tool, UndoRule, estimate_at, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -24,7 +24,8 @@ use crate::verifier::status_of;
 
 pub const CHECK_TOOL: &str = "email-validation.run";
 pub const CHECK_SETTINGS_TOOL: &str = "email-validation.settings.get";
-pub const EMAIL_VERIFY_PRICE_MICROS: i64 = 2_500;
+const VALIDATION_ITEM: &str = "email.validation";
+pub const EMAIL_VERIFY_PRICE_MICROS: i64 = 12_000;
 const IMPORT_BATCH: i64 = 100;
 const WALLET_WAIT_MS: i64 = 15 * 60_000;
 const WALLET_WAIT_AGAIN_MS: i64 = 60 * 60_000;
@@ -41,8 +42,8 @@ pub async fn email_verification(ctx: &Ctx) -> Result<(bool, Option<i64>), Error>
     match ctx.tools().call(CHECK_SETTINGS_TOOL, json!({})).await?.into_result() {
         Ok(settings) => Ok((settings.get("available").and_then(Value::as_bool).unwrap_or(false), settings.get("priceMicros").and_then(Value::as_i64))),
         Err(_) => {
-            let ours = Some((EMAIL_VERIFY_PRICE_MICROS, "USD".to_owned()));
-            let shown = ctx.services.shown_prices(&[("email.validation".to_owned(), 1.0)], vec![ours.clone()]).await?.unwrap_or_else(|| vec![ours]);
+            let ours = Some((madops_base::pricing::our_price(ctx, VALIDATION_ITEM, EMAIL_VERIFY_PRICE_MICROS).await?, "USD".to_owned()));
+            let shown = ctx.services.shown_prices(&[(VALIDATION_ITEM.to_owned(), 1.0)], vec![ours.clone()]).await?.unwrap_or_else(|| vec![ours]);
             let first = shown.into_iter().next().flatten();
             Ok((false, first.filter(|(_, currency)| currency == "USD").map(|(amount, _)| amount)))
         }
@@ -190,7 +191,7 @@ pub async fn plan_import_verify(ctx: &Ctx, import_id: &str, after_ms: i64) -> Re
     .await
 }
 
-pub fn import_verify_estimate(input: &Value) -> CostEstimate {
+pub fn import_verify_estimate(input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
     if input.get("verifyEmails").and_then(Value::as_bool) != Some(true) {
         return CostEstimate { amount_micros: 0, currency: "USD".to_owned(), description: "Importing Contacts".to_owned() };
     }
@@ -202,11 +203,12 @@ pub fn import_verify_estimate(input: &Value) -> CostEstimate {
         }
     }
     let rows_guess = lines.max(1);
-    CostEstimate {
+    let typed = CostEstimate {
         amount_micros: rows_guess * EMAIL_VERIFY_PRICE_MICROS,
         currency: "USD".to_owned(),
         description: format!("Verifying the email addresses of up to {rows_guess} imported Contacts"),
-    }
+    };
+    estimate_at(price, &[(VALIDATION_ITEM, rows_guess as f64)], typed)
 }
 
 async fn verify(input: Value, ctx: Ctx) -> Result<Value, Error> {

@@ -6,8 +6,11 @@ import { walletRefused } from '@mados/shared';
 import type { Harness } from '../boot.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
+import { textingNumber } from '../texting-number.ts';
 
 let made = 0;
+
+const texting = new Set<string | null>();
 
 const unique = () => `${Date.now().toString(36)}${++made}`;
 
@@ -123,9 +126,14 @@ export default defineHarnessModule({
           ]);
           return { id: enrollmentId, stepId: 'tag1' };
         },
-        'workflows.enrollments.retry': async ({ call, subAccountId }) => {
+        'workflows.enrollments.retry': async ({ call, fakes, subAccountId }) => {
           const h = harness();
           const place = placeOf(h, subAccountId);
+          if (!texting.has(subAccountId)) {
+            await h.as('Owner of Harbor', { subAccount: null }).driver('rest').call('wallet.topups.create', { amount: { amountMicros: 1_000_000_000, currency: 'USD' } });
+            await textingNumber({ call, fakes, subAccountId }, pools.migrator);
+            texting.add(subAccountId);
+          }
           const { workflowId, enrollmentId } = await liveWithOne(call, 'Welcome texts', [{ id: 'sms1', kind: 'send', channel: 'sms', body: 'Welcome aboard: reply with any question.', next: null }]);
           const { rows } = await pools.migrator.query<{ contract: number | null }>(
             `SELECT (v.contracts ->> 'send')::int AS contract FROM workflow_enrollments e

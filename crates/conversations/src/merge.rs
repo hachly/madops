@@ -4,16 +4,12 @@
 
 use std::sync::LazyLock;
 
-use madops_base::record::{MergeSpot, contact_merge_text, fill_merge_fields, merge_fields_in};
-use madops_base::shared::escape_html;
+use madops_base::record::{MergeSpot, MergeWords, contact_merge_text, Whole, empty_merge_fields, fill_merge_fields, merge_fields_in, whole_sentences};
+use madops_base::shared::{MergeGrammar, escape_html};
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 
 pub type Custom<'a> = &'a dyn Fn(&str, &MergeSpot) -> Option<String>;
-
-pub fn no_custom(_field: &str, _spot: &MergeSpot) -> Option<String> {
-    None
-}
 
 pub fn merge_fields_of(body: &str) -> Vec<String> {
     merge_fields_in(body)
@@ -23,30 +19,38 @@ fn contact_text(
     contact: &Value,
     field: &str,
     spot: &MergeSpot,
-    country: Option<&str>,
+    words: Option<&MergeWords>,
 ) -> Option<String> {
-    contact_merge_text(Some(contact), field, Some(spot), country).flatten()
+    contact_merge_text(Some(contact), field, Some(spot), words).flatten()
 }
 
-pub fn render(body: &str, contact: &Value, custom: Custom<'_>, country: Option<&str>) -> String {
+pub fn render(body: &str, contact: &Value, custom: Custom<'_>, words: Option<&MergeWords>) -> String {
     fill_merge_fields(
         body,
-        &|field, spot| custom(field, spot).or_else(|| contact_text(contact, field, spot, country)),
+        &|field, spot| custom(field, spot).or_else(|| contact_text(contact, field, spot, words)),
         MergeSpot::default(),
     )
+}
+
+pub fn empty_in(text: &str, contact: &Value, custom: Custom<'_>, words: Option<&MergeWords>) -> Vec<String> {
+    empty_merge_fields(text, &|field, spot| custom(field, spot).or_else(|| contact_text(contact, field, spot, words)), MergeGrammar::default())
+}
+
+pub fn whole_in(text: &str, contact: &Value, custom: Custom<'_>, words: Option<&MergeWords>, html: bool) -> Whole {
+    whole_sentences(text, &|field, spot| custom(field, spot).or_else(|| contact_text(contact, field, spot, words)), MergeGrammar::default(), html)
 }
 
 pub fn render_html(
     html: &str,
     contact: &Value,
     custom: Custom<'_>,
-    country: Option<&str>,
+    words: Option<&MergeWords>,
 ) -> String {
     fill_merge_fields(
         html,
         &|field, spot| {
             custom(field, spot)
-                .or_else(|| contact_text(contact, field, spot, country))
+                .or_else(|| contact_text(contact, field, spot, words))
                 .map(|v| escape_html(&v))
         },
         MergeSpot::default(),

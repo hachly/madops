@@ -5,7 +5,9 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { FAKE_SECRET } from '@mados/payments';
 import { createModuleSwitches, createPlanPrincipals } from '@mados/account';
+import type { Harness } from '../boot.ts';
 import { defineHarnessModule, type ExampleFill, type ObjectMakerContext } from './define.ts';
+import { withPeriodEnd } from '../fakes.ts';
 import { moduleTools } from '../rust-tools.ts';
 
 export const SETUP_TOKEN = 'harness-setup-token-for-tests-only-0123456789abcdef';
@@ -18,10 +20,19 @@ interface Assigned {
 
 const RESOLD = 'reputation-ai';
 
+export async function offerFromKestrel(h: Harness, to: { email: string } | { toAccountId: string }): Promise<string> {
+  const kestrel = h.as('Owner of Kestrel', { subAccount: null }).driver('rest');
+  const client = await kestrel.call('clients.create', { name: `Offered ${randomUUID().slice(0, 8)}`, timeZone: 'UTC' });
+  if (!client.ok) throw new Error(`Kestrel's Owner could not make a Sub-account to offer: ${JSON.stringify(client.error)}`);
+  const offer = await kestrel.call('handovers.start', { subAccountId: (client.data as { id: string }).id, ...to });
+  if (!offer.ok) throw new Error(`Kestrel's Owner could not offer a Sub-account: ${JSON.stringify(offer.error)}`);
+  return (offer.data as { id: string }).id;
+}
+
 export default defineHarnessModule({
   name: 'account',
   after: ['records', 'brands'],
-  compose({ pools, fakes, harness }) {
+  compose({ pools, fakes, harness, now }) {
     const { migrator } = pools;
     const tag = () => randomUUID().slice(0, 8);
 
@@ -33,7 +44,7 @@ export default defineHarnessModule({
     };
 
     const providerEvent = async (paymentAccountId: string, type: string, data: Record<string, unknown>): Promise<void> => {
-      const payload = JSON.stringify({ id: `evt_${randomUUID()}`, type, data });
+      const payload = JSON.stringify({ id: `evt_${randomUUID()}`, ...(await withPeriodEnd(migrator, fakes.payments.subscriptions, now(), { type, data })) });
       const signature = createHmac('sha256', FAKE_SECRET).update(payload).digest('hex');
       const answer = await fakes.webhook('fake', () => ({
         body: JSON.stringify({ provider: 'fake', paymentAccountId, payload, signature }),
@@ -83,6 +94,10 @@ export default defineHarnessModule({
         return { target: { subAccountId: await newClient(context) }, rebill: true, markupBps: 15_000 };
       },
       'clients.features.set': async (context) => ({ target: { subAccountId: context.subAccountId ?? (await newClient(context)) } }),
+      'client-plans.change': async ({ input, call }) => {
+        const preview = await call('client-plans.change.preview', { subAccountId: input['subAccountId'], clientPlanId: input['clientPlanId'] }).catch(() => null);
+        return preview ? { quote: preview['quote'] } : {};
+      },
     };
 
     const newPlan = async (context: ObjectMakerContext): Promise<string> => {
@@ -114,21 +129,23 @@ export default defineHarnessModule({
       return subscription.id;
     };
 
+    const toHandOver = async (context: ObjectMakerContext): Promise<string> => {
+      if (context.subAccountId === null) return newClient(context);
+      const h = harness();
+      await migrator.query(
+        `INSERT INTO sub_account_user_roles (sub_account_id, account_id, user_id, built_in) VALUES ($1, $2, $3, 'owner')
+         ON CONFLICT (sub_account_id, account_id, user_id) DO UPDATE SET built_in = 'owner', role_id = NULL`,
+        [context.subAccountId, h.world.account('Harbor').id, h.world.user('Owner of Harbor').id],
+      );
+      return context.subAccountId;
+    };
+
     return {
       tools: moduleTools('account'),
       principals: { sources: { switches: createModuleSwitches(pools.migrator), workflows: createPlanPrincipals(pools.migrator) } },
       exampleFills,
       makers: {
-        'handovers:subAccount': async (context) => {
-          if (context.subAccountId === null) return newClient(context);
-          const h = harness();
-          await migrator.query(
-            `INSERT INTO sub_account_user_roles (sub_account_id, account_id, user_id, built_in) VALUES ($1, $2, $3, 'owner')
-             ON CONFLICT (sub_account_id, account_id, user_id) DO UPDATE SET built_in = 'owner', role_id = NULL`,
-            [context.subAccountId, h.world.account('Harbor').id, h.world.user('Owner of Harbor').id],
-          );
-          return context.subAccountId;
-        },
+        'handovers:subAccount': toHandOver,
         'handovers:toAccount': () => Promise.resolve(harness().world.account('Kestrel').id),
         'accounts.operating-business:setup': (context) => oneAtATime(async () => {
           const accountId = harness().world.account('Harbor').id;
@@ -178,17 +195,11 @@ export default defineHarnessModule({
         },
         'handovers:handover': async (context) => {
           const h = harness();
-          if (context.tool === 'handovers.accept') {
-            const kestrel = h.as('Owner of Kestrel', { subAccount: null }).driver('rest');
-            const client = await kestrel.call('clients.create', { name: `Offered ${tag()}`, timeZone: 'UTC' });
-            if (!client.ok) throw new Error(`Kestrel's Owner could not make a Sub-account to offer: ${JSON.stringify(client.error)}`);
-            const offer = await kestrel.call('handovers.start', { subAccountId: (client.data as { id: string }).id, toAccountId: h.world.account('Harbor').id });
-            if (!offer.ok) throw new Error(`Kestrel's Owner could not offer a Sub-account to Harbor: ${JSON.stringify(offer.error)}`);
-            return (offer.data as { id: string }).id;
-          }
-          const offer = await context.call('handovers.start', { subAccountId: await newClient(context), toAccountId: h.world.account('Kestrel').id });
+          if (context.tool === 'handovers.accept') return offerFromKestrel(h, { toAccountId: h.world.account('Harbor').id });
+          const offer = await context.call('handovers.start', { subAccountId: await toHandOver(context), toAccountId: h.world.account('Kestrel').id });
           return String(offer['id']);
         },
+        'handovers.link:link': () => offerFromKestrel(harness(), { email: harness().world.user('Owner of Harbor').email }),
         'reselling:reselling': async (context) => {
           const { brandId, paymentAccountId } = await sells(context);
           const price = { amountMicros: 59_000_000, currency: 'USD' };

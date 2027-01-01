@@ -7,6 +7,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../../app-context.tsx';
 import { addPath, isDefaultPath } from '../graph.ts';
 import type { Branch, Step } from '../types.ts';
+import { branchWords } from '../summaries.ts';
 import { fromLines } from './fields.tsx';
 
 export function BranchList({ step, onChange, onRemove, readOnly }: { step: Step; onChange: (step: Step, soon?: boolean) => void; onRemove: (id: string) => void; readOnly: boolean }) {
@@ -22,7 +23,7 @@ export function BranchList({ step, onChange, onRemove, readOnly }: { step: Step;
         return (
           <div key={branch.id} className="flex flex-col gap-2 rounded-md border border-border p-2">
             <div className="flex items-center gap-2">
-              <Input aria-label={t('automation.panel.branchName')} value={branch.name ?? ''} placeholder={isDefault ? t('automation.panel.otherwise') : branch.id} readOnly={readOnly} onChange={(e) => set(branch.id, { name: e.target.value })} />
+              <Input aria-label={t('automation.panel.branchName')} value={branch.name ?? ''} placeholder={branchWords({ ...step, branches: branches.map((b) => ({ ...b, name: '' })) }, branch.id, t)} readOnly={readOnly} onChange={(e) => set(branch.id, { name: e.target.value })} />
               {step.kind === 'split' ? (
                 <Input type="number" className="w-20" aria-label={t('automation.panel.percent')} value={branch.percent ?? 0} readOnly={readOnly} onChange={(e) => set(branch.id, { percent: Number(e.target.value) })} />
               ) : null}

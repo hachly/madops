@@ -8,22 +8,25 @@ import type { ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { AdTabProps } from './ad-manager.tsx';
-import { DeliveryChip, refusalDetail, useObjectiveLabel, type AdRow, type AdSetRow } from './common.tsx';
+import { useZonedFormat } from '../common.tsx';
+import { adDaysIn, DeliveryChip, refusalDetail, useObjectiveLabel, type AdRow, type AdSetRow } from './common.tsx';
 import { AdPeriodPicker, NetworkMark, useAdPeriod } from './campaigns-parts.tsx';
 import { AdSummary, SUMMARY_METRICS, useAdMetrics } from './statistics-summary.tsx';
 import { StatTable, useFigureColumns, type StatColumn } from './statistics-table.tsx';
 import { SaleTiles } from './statistics-sales.tsx';
-
-const LIMIT = 200;
+import { useWholeList } from '../../shared/pages.tsx';
 
 export function CampaignStatistics({ search, set, campaignId }: AdTabProps & { campaignId: string }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const objective = useObjectiveLabel();
   const period = useAdPeriod(search);
   const range = { from: period.from, to: period.to };
   const campaign = useToolQuery('ad-campaigns.get', { id: campaignId, ...range });
-  const sets = useToolQuery('ad-sets.list', { adCampaignId: campaignId, ...range, limit: LIMIT });
-  const ads = useToolQuery('ads.list', { adCampaignId: campaignId, ...range, limit: LIMIT });
+  const accounts = useToolQuery('ad-accounts.list', {});
+  const daysIn = adDaysIn(accounts.data?.adAccounts.find((a) => a.id === campaign.data?.adAccountId));
+  const inAccount = useZonedFormat(daysIn ?? prefs.timeZone);
+  const sets = useWholeList('ad-sets.list', 'adSets', { adCampaignId: campaignId, ...range });
+  const ads = useWholeList('ads.list', 'ads', { adCampaignId: campaignId, ...range });
   const reads = useAdMetrics(SUMMARY_METRICS, period, { field: 'adCampaignId', op: 'is', value: campaignId });
   const setColumns = useFigureColumns<AdSetRow>();
   const adColumns = useFigureColumns<AdRow>();
@@ -55,7 +58,7 @@ export function CampaignStatistics({ search, set, campaignId }: AdTabProps & { c
   const openEnded = setRows.some((s) => s.startsAt !== null && s.endsAt === null);
   const ends = setRows.map((s) => s.endsAt).filter((d): d is string => d !== null);
   const ended = ends.length ? ends.reduce((a, b) => (a > b ? a : b)) : null;
-  const when = (iso: string) => `${format.date(new Date(iso))} ${format.time(new Date(iso))}`;
+  const when = (iso: string) => (daysIn ? inAccount.date(new Date(iso)) : `${format.date(new Date(iso))} ${format.time(new Date(iso))}`);
 
   const setNameColumn: StatColumn<AdSetRow> = { key: 'name', label: t('ads.statistics.col.adSet'), cell: (s) => <span className="truncate text-body-medium text-text">{s.name}</span>, csv: (s) => s.name };
   const adName: StatColumn<AdRow> = { key: 'name', label: t('ads.statistics.col.ad'), cell: (a) => <span className="truncate text-body-medium text-text">{a.name}</span>, csv: (a) => a.name };

@@ -18,7 +18,7 @@ use crate::js::Obj;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Need {
     pub fields: Option<Vec<String>>,
-    pub record: Option<(String, String)>,
+    pub record: Option<(String, Vec<String>)>,
     pub module: Option<String>,
     pub keyed: bool,
 }
@@ -29,8 +29,8 @@ impl Need {
         if let Some(fields) = &self.fields {
             out.insert("fields".into(), json!(fields));
         }
-        if let Some((kind, id)) = &self.record {
-            out.insert("record".into(), json!({ "kind": kind, "id": id }));
+        if let Some((kind, ids)) = &self.record {
+            out.insert("record".into(), json!({ "kind": kind, "id": if let [id] = ids.as_slice() { json!(id) } else { json!(ids) } }));
         }
         if let Some(module) = &self.module {
             out.insert("module".into(), json!(module));
@@ -40,18 +40,16 @@ impl Need {
         }
         Value::Object(out)
     }
+}
 
-    pub fn from_json(value: &Value) -> Need {
-        Need {
-            fields: value.get("fields").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
-            record: value.get("record").and_then(|r| Some((r.get("kind")?.as_str()?.to_owned(), r.get("id")?.as_str()?.to_owned()))),
-            module: value.get("module").and_then(Value::as_str).map(str::to_owned),
-            keyed: value.get("keyed") == Some(&Value::Bool(true)),
-        }
+pub fn one_or_many(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(id)) => vec![id.clone()],
+        other => crate::js::strings(other),
     }
 }
 
-const OWN_FACTS: [&str; 4] = ["eventId", "at", "actor", "contactId"];
+const OWN_FACTS: [&str; 5] = ["eventId", "at", "actor", "contactId", "formRef"];
 
 pub fn needs_of(kind: &str, facts: &Obj, values: Option<&BTreeMap<String, Vec<String>>>) -> Vec<(String, Need)> {
     let spec = trigger_spec(kind);
@@ -60,11 +58,17 @@ pub fn needs_of(kind: &str, facts: &Obj, values: Option<&BTreeMap<String, Vec<St
         if OWN_FACTS.contains(&fact.as_str()) {
             continue;
         }
+        let sight = spec.and_then(|s| s.facts.iter().find(|f| f.name == fact).map(|f| f.sight.clone()));
         if let Some(named) = values.and_then(|v| v.get(fact)) {
-            out.push((fact.clone(), Need { fields: Some(named.clone()), ..Need::default() }));
+            let record = match sight {
+                Some(FactSight::RecordName { kind_fact, kind, id_fact }) => {
+                    Some((facts.get(kind_fact).and_then(Value::as_str).unwrap_or(kind).to_owned(), one_or_many(facts.get(id_fact))))
+                }
+                _ => None,
+            };
+            out.push((fact.clone(), Need { fields: Some(named.clone()), record, ..Need::default() }));
             continue;
         }
-        let sight = spec.and_then(|s| s.facts.iter().find(|f| f.name == fact).map(|f| f.sight.clone()));
         let Some(sight) = sight else {
             if let Some(seen) = spec.and_then(|s| s.seen_in) {
                 out.push((fact.clone(), Need { module: Some(seen.to_owned()), ..Need::default() }));
@@ -72,12 +76,11 @@ pub fn needs_of(kind: &str, facts: &Obj, values: Option<&BTreeMap<String, Vec<St
             continue;
         };
         let need = match sight {
-            FactSight::Plain => continue,
+            FactSight::Plain | FactSight::RecordName { .. } => continue,
             FactSight::FieldKeyed => Need { keyed: true, ..Need::default() },
             FactSight::Module(module) => Need { module: Some(module.to_owned()), ..Need::default() },
             FactSight::Record { record, id_fact, fields } => {
-                let id = facts.get(id_fact).and_then(Value::as_str).unwrap_or("").to_owned();
-                Need { fields: Some(fields.iter().map(|s| (*s).to_owned()).collect()), record: Some((record.to_owned(), id)), ..Need::default() }
+                Need { fields: Some(fields.iter().map(|s| (*s).to_owned()).collect()), record: Some((record.to_owned(), one_or_many(facts.get(id_fact)))), ..Need::default() }
             }
             FactSight::FieldOf(of) => {
                 let field = facts.get(of).and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -145,6 +148,15 @@ impl<'a> Judge<'a> {
         Ok(asked)
     }
 
+    async fn sees_all(&self, kind: &str, ids: &[String]) -> Result<bool, Error> {
+        for id in ids {
+            if !self.sees(kind, id).await? {
+                return Ok(false);
+            }
+        }
+        Ok(!ids.is_empty())
+    }
+
     async fn sees_now(&self, kind: &str, id: &str) -> Result<bool, Error> {
         if id.is_empty() {
             return Ok(false);
@@ -186,8 +198,8 @@ pub async fn facts_as_seen(facts: &Obj, needs: &[(String, Need)], kind: Option<&
                 continue;
             }
         }
-        if let Some((record_kind, record_id)) = &need.record {
-            if !judge.sees(record_kind, record_id).await? {
+        if let Some((record_kind, record_ids)) = &need.record {
+            if !judge.sees_all(record_kind, record_ids).await? {
                 out.shift_remove(fact);
                 withheld.push(fact.clone());
                 continue;
@@ -222,6 +234,16 @@ pub async fn facts_as_seen(facts: &Obj, needs: &[(String, Need)], kind: Option<&
         }
     }
     Ok(AsSeen { facts: if withheld.is_empty() { facts.clone() } else { out }, withheld })
+}
+
+pub async fn withhold_answers(shown: &mut AsSeen, needs: &[(String, Need)], judge: &Judge<'_>) -> Result<(), Error> {
+    for (fact, _) in needs.iter().filter(|(_, need)| need.keyed) {
+        if shown.facts.contains_key(fact) && !judge.may("contacts").await? {
+            shown.facts.shift_remove(fact);
+            shown.withheld.push(fact.clone());
+        }
+    }
+    Ok(())
 }
 
 pub fn is_withheld(withheld: &[String], path: &str) -> bool {

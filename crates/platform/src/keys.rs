@@ -17,7 +17,7 @@ use crate::access::common::{KEY, capped_by, hold_reach, key_out, key_schema as k
 use crate::store::{NewObject, create};
 use crate::util::{STAFF, UNDO_TOOL, hash, id, instant, not_copied, require_user, role_here, secret};
 
-const API_VERSION: &str = "2026-11-01";
+pub(crate) const API_VERSION: &str = "2026-11-01";
 
 fn rights_json(rights: &Rights) -> Value {
     Value::Object(rights.iter().map(|(module, actions)| (module.clone(), Value::Array(actions.iter().map(|a| Value::String(a.as_str().to_owned())).collect()))).collect())

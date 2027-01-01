@@ -2,21 +2,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Combobox, Icon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Input } from '@mados/ui';
+import { Button, Combobox, Icon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { Plus, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
-import { companyKind, contactKind, kindWord, needsValue, opportunityKind } from '../../../records/kinds.ts';
-import { coerce, operatorsOf, ValueInput } from '../../../records/list/filter-builder.tsx';
-import type { Condition, Filter, Operator } from '../../../records/types.ts';
+import { kindWord, needsValue, standardOperators } from '../../../records/kinds.ts';
+import { coerce, operatorsOf, opText, ValueInput } from '../../../records/list/filter-builder.tsx';
+import type { Condition, Filter, Operator, StandardFieldType } from '../../../records/types.ts';
 import { allFields, type FieldRef } from '../../../records/values.tsx';
 import { plainKey } from '../../../records/field-label.ts';
-import { MoneyInput } from '../../../shared/money-input.tsx';
 import { usePipelines } from '../../../shared/pipeline-picker.tsx';
-import { useTriggerKinds } from '../trigger-kinds.ts';
+import { factName, factsOf, useTriggerKinds, toolInputs } from '../trigger-kinds.ts';
 import { exitsOf, kindWords } from '../steps.ts';
+import { useNamed } from '../names.ts';
+import { useKindConfig } from './target.tsx';
+import { NamedSelect } from './trigger-options.tsx';
 import type { Definition, Step, Trigger } from '../types.ts';
 
 export type Join = 'all' | 'any';
@@ -71,11 +73,24 @@ export interface ConditionField {
   label: string;
   hint: string;
   ref?: FieldRef;
-  money?: boolean;
+  type?: string | undefined;
   triggerAlias?: string;
+  idIn?: string;
 }
 
-const RUN_OPS: readonly Operator[] = ['is', 'is_not', 'contains', 'starts_with', 'empty', 'not_empty', 'more_than', 'less_than'];
+const NO_OPTIONS = {};
+
+const RUN_OPS: readonly Operator[] = ['is', 'is_not', 'contains', 'starts_with', 'empty', 'not_empty', 'more_than', 'less_than', 'between', 'before', 'after', 'in_last_days', 'in_next_days', 'more_than_days_ago', 'overdue'];
+
+const runRef = (type: StandardFieldType): FieldRef => ({ source: 'standard', field: { key: '', label: 'automation.panel.conditionField', type, editable: false, defaultColumn: false, sortable: false } });
+
+function editedAs(field: ConditionField | undefined, op: Operator): { ref: FieldRef | undefined; ops: readonly Operator[] } {
+  if (field?.ref) return { ref: field.ref, ops: operatorsOf(field.ref) };
+  const type = field?.type;
+  if (type === 'money' || type === 'number' || type === 'date' || type === 'boolean') return { ref: runRef(type), ops: standardOperators(type) };
+  if (type === 'id' || type === 'list') return { ref: undefined, ops: standardOperators('text') };
+  return { ref: op === 'before' || op === 'after' ? runRef('date') : undefined, ops: RUN_OPS };
+}
 
 export function earlierSteps(definition: Definition, stepId: string): Step[] {
   const before = new Map<string, string[]>();
@@ -111,7 +126,7 @@ export function stepOutputs(step: Step): StepOutput[] {
     case 'ai-call':
       return [out('outcome', 'callOutcome'), out('seconds', 'seconds'), out('summary', 'summary'), out('bookingId', 'appointment')];
     case 'interactive':
-      return [out('choice', 'choice')];
+      return [out('choice', 'choice'), out('comment', 'comment')];
     case 'loop':
       return [out('item', 'item')];
     case 'find-opportunity':
@@ -122,53 +137,69 @@ export function stepOutputs(step: Step): StepOutput[] {
       return [out('id', 'appointment'), out('start', 'appointmentStart', true)];
     case 'tool':
       if (step['tool'] === 'calendars.links.create') return [out('url', 'bookingLink')];
+      if (step['tool'] === 'notion.pages.create') return [out('link', 'notionPage')];
       if (step['tool'] === 'payments.documents.create') return [out('id', 'document')];
+      if (step['tool'] === 'asana.projects.create') return [out('link', 'projectLink')];
+      if (step['tool'] === 'asana.tasks.create') return [out('link', 'taskLink')];
+      if (step['tool'] === 'basecamp.projects.create') return [out('link', 'projectLink')];
+      if (step['tool'] === 'basecamp.todos.create') return [out('link', 'taskLink')];
       return [];
     default:
       return [];
   }
 }
 
-export type FieldsOf = 'contact' | 'opportunity' | 'company';
-
-export function triggerRecordKind(trigger: Trigger): FieldsOf | null {
+export function triggerRecordKind(trigger: Trigger): string | null {
   if (trigger.kind.startsWith('opportunity.')) return 'opportunity';
   if (trigger.kind.startsWith('ticket.') || trigger.kind === 'task.due' || trigger.kind === 'coupon.expired') return null;
   const named = trigger.options['kind'];
   if (typeof named !== 'string' || named === '' || named === 'contact') return 'contact';
-  return named === 'opportunity' || named === 'company' ? named : null;
+  return named === 'opportunity' || named === 'company' || named.startsWith('custom:') ? named : null;
 }
 
-export function useConditionFields(definition: Definition, stepId: string | null, record: FieldsOf | null = 'contact'): ConditionField[] {
+export function runRecordKind(definition: Definition): string | null {
+  return definition.triggers.map(triggerRecordKind).find((kind) => kind !== null && kind !== 'contact') ?? null;
+}
+
+function useRecordFields(record: string | null, prefix: string): ConditionField[] {
   const { t } = useApp();
   const custom = useToolQuery('custom-fields.list', record === null ? null : { kind: record }).data?.fields;
   const { pipelines } = usePipelines([], record === 'opportunity');
+  const kind = useKindConfig(record, pipelines);
+  return useMemo(() => {
+    const hint = kind === null || record === 'contact' ? t('automation.panel.cond.contact') : kindWord(t, kind, 'one');
+    return (kind === null ? [] : allFields(kind, custom ?? []))
+      .filter((ref) => operatorsOf(ref).length > 0)
+      .map((ref) => ({ key: `${prefix}${ref.field.key}`, label: ref.source === 'standard' ? t(ref.field.label) : ref.field.name, hint, ref }));
+  }, [t, custom, record, prefix, kind]);
+}
+
+export function useConditionFields(definition: Definition, stepId: string | null, record: string | null = 'contact'): ConditionField[] {
+  const { t } = useApp();
+  const about = stepId === null ? null : runRecordKind(definition);
+  const theirs = useRecordFields(about, `${about}.`);
+  const own = useRecordFields(record, '');
   const kinds = useTriggerKinds(definition.triggers.map((tr) => tr.kind));
   return useMemo(() => {
-    const kind = record === 'opportunity' ? opportunityKind(pipelines) : record === 'company' ? companyKind : contactKind;
-    const hint = record === 'contact' ? t('automation.panel.cond.contact') : kindWord(t, kind, 'one');
-    const out: ConditionField[] =
-      record === null
-        ? []
-        : allFields(kind, custom ?? [])
-            .filter((ref) => operatorsOf(ref).length > 0)
-            .map((ref) => ({ key: ref.field.key, label: ref.source === 'standard' ? t(ref.field.label) : ref.field.name, hint, ref }));
-    const facts = new Map<string, boolean>();
+    const out: ConditionField[] = [...theirs, ...own];
+    const facts = new Map<string, { type?: string | undefined; idIn?: string }>();
     for (const trigger of definition.triggers) {
-      for (const fact of kinds.find((k) => k.kind === trigger.kind)?.facts ?? []) {
-        facts.set(fact.name, fact.type === 'money' && facts.get(fact.name) !== false);
+      for (const fact of factsOf(kinds, trigger)) {
+        const kept = facts.get(fact.name);
+        facts.set(fact.name, { type: !kept || kept.type === fact.type ? fact.type : undefined, ...(fact.type === 'id' ? { idIn: trigger.kind } : {}) });
       }
     }
     const trigger = t('automation.panel.cond.trigger');
-    for (const [fact, money] of facts) out.push({ key: `trigger.${fact}`, label: plainKey(fact), hint: trigger, money, ...(stepId === null ? { triggerAlias: fact } : {}) });
+    for (const [fact, kept] of facts) out.push({ key: `trigger.${fact}`, label: plainKey(factName(fact)), hint: trigger, ...kept, ...(stepId === null ? { triggerAlias: fact } : {}) });
+    for (const input of definition.triggers.flatMap(toolInputs)) if (input.name) out.push({ key: `trigger.inputs.${input.name}`, label: input.name, hint: trigger, type: input.type === 'yes-no' ? 'boolean' : input.type === 'choice' ? 'text' : input.type });
     if (stepId !== null) {
       for (const step of earlierSteps(definition, stepId)) {
         const name = step.name || t(kindWords(step));
-        for (const kept of stepOutputs(step)) out.push({ key: `steps.${step.id}.${kept.name}`, label: `${name}: ${t(kept.label)}`, hint: t('automation.panel.cond.step') });
+        for (const kept of stepOutputs(step)) out.push({ key: `steps.${step.id}.${kept.name}`, label: `${name}: ${t(kept.label)}`, hint: t('automation.panel.cond.step'), type: kept.date ? 'date' : undefined });
       }
     }
     return out;
-  }, [t, custom, kinds, definition, stepId, record, pipelines]);
+  }, [t, theirs, own, kinds, definition, stepId]);
 }
 
 export function ConditionRow({
@@ -185,18 +216,20 @@ export function ConditionRow({
   readOnly: boolean;
 }) {
   const { t } = useApp();
+  const valueId = useId();
   const field = fields.find((f) => f.triggerAlias === condition.field) ?? fields.find((f) => f.key === condition.field);
-  const ops = field?.ref ? operatorsOf(field.ref) : RUN_OPS;
+  const { ref, ops } = editedAs(field, condition.op);
   const [raw, setRaw] = useState<unknown>(condition.value ?? '');
   useEffect(() => {
-    const typed = field?.ref ? coerce(field.ref, condition.op, raw) : raw;
+    const typed = coerce(ref, condition.op, raw);
     if (JSON.stringify(typed ?? '') !== JSON.stringify(condition.value ?? '')) setRaw(condition.value ?? '');
   }, [condition.value]);
   const write = (op: Operator, value: unknown) => {
     setRaw(value);
-    onChange(needsValue(op) ? { field: condition.field, op, value: field?.ref ? coerce(field.ref, op, value) : value } : { field: condition.field, op });
+    onChange(needsValue(op) ? { field: condition.field, op, value: coerce(editedAs(field, op).ref, op, value) } : { field: condition.field, op });
   };
-  const options = fields.map((f) => ({ id: f.key, label: f.label, hint: f.hint, keywords: [f.key] }));
+  const names = useNamed(field?.idIn ? field.key.replace(/^trigger\./, '') : '', field?.idIn ?? '', NO_OPTIONS);
+  const options = fields.filter((f) => (/^trigger\..*\.money$/.test(f.key) ? f.key === field?.key : `${f.key}.money` !== field?.key)).map((f) => ({ id: f.key, label: f.label, hint: f.hint, keywords: [f.key] }));
   return (
     <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-2" data-testid="condition-row">
       <div className="flex items-center gap-2">
@@ -204,12 +237,12 @@ export function ConditionRow({
           <Combobox
             options={options}
             value={field?.key ?? (condition.field || null)}
-            valueLabel={condition.field}
+            valueLabel={plainKey(condition.field.split('.').at(-1) ?? '')}
             disabled={readOnly}
             onValueChange={(key) => {
               if (!key) return;
               const next = fields.find((f) => f.key === key);
-              const nextOps = next?.ref ? operatorsOf(next.ref) : RUN_OPS;
+              const nextOps = editedAs(next, condition.op).ops;
               const op = nextOps.includes(condition.op) ? condition.op : (nextOps[0] ?? 'is');
               setRaw(op === 'between' ? ['', ''] : '');
               onChange(needsValue(op) ? { field: key, op, value: op === 'between' ? ['', ''] : '' } : { field: key, op });
@@ -223,29 +256,25 @@ export function ConditionRow({
           </Button>
         ) : null}
       </div>
-      <Select value={condition.op} disabled={readOnly} onValueChange={(op) => write(op as Operator, op === 'between' ? ['', ''] : needsValue(op as Operator) ? raw : '')}>
+      <Select value={condition.op} disabled={readOnly} onValueChange={(op) => write(op as Operator, op === 'between' ? ['', ''] : needsValue(op as Operator) && !Array.isArray(raw) ? raw : '')}>
         <SelectTrigger className="bg-surface" aria-label={t('automation.panel.conditionOp')}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           {(ops.includes(condition.op) ? ops : [condition.op, ...ops]).map((op) => (
             <SelectItem key={op} value={op}>
-              {t(`records.filter.op.${op}` as MessageKey)}
+              {t(opText(ref, op))}
             </SelectItem>
           ))}
         </SelectContent>
       </Select>
       {needsValue(condition.op) ? (
-        field?.ref ? (
-          readOnly ? (
-            <Input aria-label={t('automation.panel.conditionValue')} readOnly value={typeof raw === 'string' || typeof raw === 'number' ? String(raw) : JSON.stringify(raw)} />
-          ) : (
-            <ValueInput field={field.ref} condition={{ ...condition, value: raw }} onChange={(value) => write(condition.op, value)} onEnter={() => undefined} />
-          )
-        ) : field?.money && ['is', 'is_not', 'more_than', 'less_than'].includes(condition.op) ? (
-          <MoneyInput label={t('automation.panel.conditionValue')} value={raw !== '' && raw !== null && Number.isSafeInteger(Number(raw)) ? Number(raw) : null} disabled={readOnly} onChange={(micros) => write(condition.op, micros ?? '')} />
+        names !== null && ['is', 'is_not'].includes(condition.op) ? (
+          <NamedSelect id={valueId} label={t('records.filter.value')} value={typeof raw === 'string' ? raw : ''} items={names} required readOnly={readOnly} onChange={(id) => write(condition.op, id ?? '')} />
         ) : (
-          <Input aria-label={t('automation.panel.conditionValue')} value={typeof raw === 'string' || typeof raw === 'number' ? String(raw) : ''} readOnly={readOnly} onChange={(e) => write(condition.op, e.target.value)} />
+          <fieldset disabled={readOnly} className="contents">
+            <ValueInput field={ref} condition={{ ...condition, value: raw }} onChange={(value) => write(condition.op, value)} onEnter={() => undefined} />
+          </fieldset>
         )
       ) : null}
     </div>

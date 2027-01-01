@@ -92,6 +92,7 @@ pub fn tools() -> Vec<Tool> {
             output: project_schema(),
             tables: vec!["builder_projects", "builder_builds"],
             action_class: ActionClass::Reversible,
+            includes: vec!["phone-numbers.list"],
             permission: PUBLISH,
             examples: vec![json!({"id":EXAMPLE_ID})],
             handler: handler(publish),

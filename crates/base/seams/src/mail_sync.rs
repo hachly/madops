@@ -134,6 +134,10 @@ pub struct SyncedMail {
     pub bounce: Option<Bounce>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
     pub subject: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::calendar_providers::optional_null")]
@@ -149,6 +153,17 @@ pub struct SyncedMail {
     pub references: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ours: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
+}
+
+pub const MOST_MAIL_FILE_BYTES: usize = 50 * 1024 * 1024;
+
+pub struct MailFile {
+    pub name: String,
+    pub content_type: String,
+    pub size: usize,
+    pub content: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +281,12 @@ pub enum SendOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_seconds: Option<i64>,
     },
+    #[serde(rename_all = "camelCase")]
+    Unavailable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_seconds: Option<i64>,
+        reason: String,
+    },
 }
 
 pub type MailboxLookup = crate::engine::LookupResult;
@@ -326,7 +347,9 @@ pub trait MailSync: Send + Sync {
     fn oauth_app_name(&self, provider: OauthMailbox) -> Option<String>;
     fn signing_secret(&self, credential_ref: &str) -> String;
     async fn changes(&self, credential_ref: &str, cursor: Option<&str>) -> Result<Changes, Error>;
+    async fn files(&self, credential_ref: &str, at: &str) -> Result<Option<Vec<MailFile>>, Error>;
     async fn release(&self, credential_ref: &str) -> Result<(), Error>;
+    async fn sync_again(&self, credential_ref: &str) -> Result<(), Error>;
     fn backlog(&self, credential_ref: &str) -> i64;
     async fn reconcile(&self) -> Result<(), Error>;
     async fn receive(&self, request: axum::extract::Request) -> axum::response::Response;

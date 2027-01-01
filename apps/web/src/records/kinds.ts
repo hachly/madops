@@ -3,11 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { displayPhone } from '@mados/shared/phone';
-import type { Translate } from '../i18n/translator.ts';
+import type { MessageKey, Translate } from '../i18n/translator.ts';
+import type { FactOf } from '../shared/fact-picker.tsx';
 import { customRecordRoute, recordRoutes } from './routes.ts';
 import type { Operator, RecordKindConfig, RecordRow, StandardField, StandardFieldType } from './types.ts';
 
-const text = (row: RecordRow, key: string) => (typeof row[key] === 'string' ? row[key] : '');
+const text = (row: Readonly<Record<string, unknown>>, key: string) => (typeof row[key] === 'string' ? row[key] : '');
 
 const sharedFields = (owner: boolean): StandardField[] => [
   { key: 'tags', label: 'records.field.tags', type: 'tags', editable: false, defaultColumn: true, sortable: false },
@@ -15,6 +16,10 @@ const sharedFields = (owner: boolean): StandardField[] => [
   { key: 'followerIds', label: 'records.field.followers', type: 'followers', editable: false, defaultColumn: false, sortable: false },
   { key: 'createdAt', label: 'records.field.createdAt', type: 'created', editable: false, defaultColumn: true, sortable: true },
 ];
+
+function fact(key: string, label: MessageKey, of: FactOf, words: string): StandardField {
+  return { key, label, type: 'fact', fact: { of, words }, editable: false, defaultColumn: false, sortable: false, column: false };
+}
 
 export const contactKind: RecordKindConfig = {
   kind: 'contact',
@@ -33,6 +38,7 @@ export const contactKind: RecordKindConfig = {
     delete: 'contacts.delete',
     layout: { get: 'contacts.layout.get', set: 'contacts.layout.set' },
     create: 'contacts.create',
+    restore: 'contacts.restore',
     export: { start: 'contacts.export.start', get: 'contacts.export.get' },
     duplicates: { list: 'contacts.duplicates.list', dismiss: 'contacts.duplicates.dismiss', preview: 'contacts.merge.preview', apply: 'contacts.merge.apply', many: 'contacts.merge.many' },
   },
@@ -71,24 +77,36 @@ export const contactKind: RecordKindConfig = {
     { key: 'city', label: 'records.contact.field.city', type: 'text', editable: true, defaultColumn: true, sortable: true },
     { key: 'companyName', label: 'records.contact.field.companyName', type: 'text', editable: true, defaultColumn: false, sortable: true },
     { key: 'lastActivityAt', label: 'records.contact.field.lastActivity', type: 'created', editable: false, defaultColumn: true, sortable: true },
+    { key: 'lastVisitAt', label: 'records.contact.field.lastVisit', type: 'created', editable: false, defaultColumn: false, sortable: true, asked: true },
+    { key: 'nextVisitAt', label: 'records.contact.field.nextVisit', type: 'created', editable: false, defaultColumn: false, sortable: true, asked: true },
     { key: 'engagementScore', label: 'records.contact.field.engagementScore', type: 'number', editable: false, defaultColumn: false, sortable: true },
     { key: 'dateOfBirth', label: 'records.contact.field.dateOfBirth', type: 'date', editable: true, defaultColumn: false, sortable: true },
     { key: 'source', label: 'records.contact.field.source', type: 'text', editable: true, defaultColumn: false, sortable: true },
     { key: 'timeZone', label: 'records.contact.field.timeZone', type: 'text', editable: false, defaultColumn: false, sortable: true },
+    fact('boughtItems', 'records.contact.field.bought', 'bought', 'bought'),
+    fact('filledForms', 'records.contact.field.forms', 'form', 'forms'),
+    fact('sentCampaigns', 'records.contact.field.campaignSent', 'campaign', 'sent'),
+    fact('openedCampaigns', 'records.contact.field.campaignOpened', 'campaign', 'opened'),
+    fact('clickedCampaigns', 'records.contact.field.campaignClicked', 'campaign', 'clicked'),
     ...sharedFields(true),
   ],
-  searchFields: ['firstName', 'lastName', 'email', 'phone'],
+  nameField: 'firstName',
   identifiedBy: ['firstName', 'lastName', 'email', 'phone'],
-  name: (row) => [ownFirstName(row), text(row, 'lastName')].filter(Boolean).join(' ') || text(row, 'email') || displayPhone(text(row, 'phone')),
+  name: (row) =>
+    [text(row, 'firstName'), text(row, 'lastName')].filter(Boolean).join(' ') || text(row, 'email') || displayPhone(text(row, 'phone')) || channelUsername(row),
+  about: (row) => [displayPhone(text(row, 'phone')), text(row, 'email'), street(row)].filter((part) => part !== '' && part !== contactKind.name(row)).slice(0, 2).join(' · '),
+  nameFields: (row) => [['firstName', 'lastName'], ['email'], ['phone']].find((keys) => keys.some((key) => text(row, key))) ?? [],
   headerFields: ['email', 'phone', 'city'],
 };
 
-function ownFirstName(row: RecordRow): string {
-  const first = text(row, 'firstName');
-  if (!/^\d+$/.test(first)) return first;
-  const handles = Array.isArray(row['handles']) ? (row['handles'] as unknown[]) : [];
-  const network = (h: unknown) => typeof h === 'object' && h !== null && ['facebook', 'instagram'].includes(String((h as { channel?: unknown }).channel)) && (h as { value?: unknown }).value === first;
-  return handles.some(network) ? '' : first;
+function channelUsername(row: Readonly<Record<string, unknown>>): string {
+  const handles = Array.isArray(row['handles']) ? (row['handles'] as { username?: string }[]) : [];
+  return handles.find((h) => h.username)?.username ?? '';
+}
+
+function street(row: RecordRow): string {
+  const { lines, city } = (row['address'] ?? {}) as { lines?: string[]; city?: string | null };
+  return [lines?.[0], city].filter(Boolean).join(', ');
 }
 
 export const companyKind: RecordKindConfig = {
@@ -107,6 +125,7 @@ export const companyKind: RecordKindConfig = {
     update: 'companies.update',
     delete: 'companies.delete',
     create: 'companies.create',
+    restore: 'companies.restore',
     export: { start: 'companies.export.start', get: 'companies.export.get' },
     duplicates: { list: 'companies.duplicates.list', dismiss: 'companies.duplicates.dismiss', preview: 'companies.merge.preview', apply: 'companies.merge.apply' },
   },
@@ -117,9 +136,10 @@ export const companyKind: RecordKindConfig = {
     { key: 'phone', label: 'records.contact.field.phone', type: 'phone', editable: true, defaultColumn: true, sortable: true },
     { key: 'email', label: 'records.contact.field.email', type: 'email', editable: true, defaultColumn: false, sortable: true },
     { key: 'city', label: 'records.contact.field.city', type: 'text', editable: true, defaultColumn: true, sortable: true },
+    { key: 'taxNumber', label: 'records.company.field.taxNumber', type: 'text', editable: true, defaultColumn: false, sortable: true },
     ...sharedFields(true),
   ],
-  searchFields: ['name', 'domain', 'email', 'phone'],
+  nameField: 'name',
   name: (row) => text(row, 'name'),
   headerFields: ['domain', 'phone', 'city'],
 };
@@ -157,12 +177,13 @@ export function customObjectKind(object: CustomObject): RecordKindConfig {
       update: 'custom-objects.records.update',
       delete: 'custom-objects.records.delete',
       create: 'custom-objects.records.create',
+      restore: 'custom-objects.records.restore',
     },
     scope: { objectId: object.id },
     defaultColumns: [...object.fields.filter((f) => f.key !== object.nameFieldKey).slice(0, 5).map((f) => f.key), 'tags', 'createdAt'],
     rowsKey: 'records',
     standardFields: sharedFields(true),
-    searchFields: [object.nameFieldKey],
+    nameField: object.nameFieldKey,
     name: (row) => text(row, 'name'),
     headerFields: [],
   };
@@ -189,7 +210,7 @@ export function opportunityKind(pipelines: readonly PipelineRef[]): RecordKindCo
       empty: 'records.opportunity.empty',
       details: 'records.opportunity.details',
     },
-    tools: { list: 'opportunities.list', get: 'opportunities.get', update: 'opportunities.update', delete: 'opportunities.delete', export: { start: 'opportunities.export.start', get: 'opportunities.export.get', linked: 'linked.contact.' } },
+    tools: { list: 'opportunities.list', get: 'opportunities.get', update: 'opportunities.update', delete: 'opportunities.delete', restore: 'opportunities.restore', export: { start: 'opportunities.export.start', get: 'opportunities.export.get', linked: 'linked.contact.' } },
     rowsKey: 'opportunities',
     standardFields: [
       { key: 'name', label: 'records.field.name', type: 'text', editable: true, defaultColumn: false, sortable: true },
@@ -239,7 +260,7 @@ export function opportunityKind(pipelines: readonly PipelineRef[]): RecordKindCo
       },
       ...sharedFields(true),
     ],
-    searchFields: ['name'],
+    nameField: 'name',
     name: (row) => text(row, 'name'),
     headerFields: ['value'],
     timelineTold: ['stageId', 'pipelineId', 'status', 'closedOn', 'lostReason', 'amountMicros', 'currency'],
@@ -266,7 +287,8 @@ export function taskKind(statuses: readonly string[], projects: readonly { id: s
     standardFields: [
       { key: 'title', label: 'records.task.field.title', type: 'text', editable: true, defaultColumn: false, sortable: true },
       { key: 'description', label: 'records.task.field.description', type: 'long-text', editable: true, defaultColumn: false, sortable: false, filter: false },
-      { key: 'dueAt', label: 'records.task.field.dueAt', type: 'datetime', editable: true, defaultColumn: true, sortable: true },
+      { key: 'recordIds', label: 'records.task.field.about', type: 'records', editable: false, defaultColumn: true, sortable: false, filter: false },
+      { key: 'dueAt', label: 'records.task.field.dueAt', type: 'datetime', editable: true, defaultColumn: true, sortable: true, bulk: true },
       {
         key: 'priority',
         label: 'records.task.field.priority',
@@ -275,6 +297,7 @@ export function taskKind(statuses: readonly string[], projects: readonly { id: s
         editable: true,
         defaultColumn: true,
         sortable: true,
+        bulk: true,
       },
       {
         key: 'status',
@@ -286,7 +309,7 @@ export function taskKind(statuses: readonly string[], projects: readonly { id: s
         sortable: false,
         column: false,
       },
-      { key: 'assigneeIds', label: 'records.task.field.assignees', type: 'assignees', editable: false, defaultColumn: true, sortable: false },
+      { key: 'assigneeIds', label: 'records.task.field.assignees', type: 'assignees', editable: true, defaultColumn: true, sortable: false, bulk: true },
       {
         key: 'projectId',
         label: 'records.task.field.project',
@@ -300,9 +323,9 @@ export function taskKind(statuses: readonly string[], projects: readonly { id: s
       { key: 'overdue', label: 'records.task.field.overdue', type: 'boolean', editable: false, defaultColumn: false, sortable: false },
       ...sharedFields(false),
     ],
-    searchFields: ['title'],
+    nameField: 'title',
     name: (row) => text(row, 'title'),
-    headerFields: ['dueAt'],
+    headerFields: ['dueAt', 'assigneeIds'],
     hasOwner: false,
   };
 }
@@ -327,14 +350,14 @@ export const projectKind: RecordKindConfig = {
     { key: 'private', label: 'records.project.field.private', type: 'boolean', editable: false, defaultColumn: true, sortable: false },
     ...sharedFields(true),
   ],
-  searchFields: ['name'],
+  nameField: 'name',
   name: (row) => text(row, 'name'),
   headerFields: ['dueOn'],
 };
 
 const TEXT_OPS: readonly Operator[] = ['is', 'is_not', 'contains', 'starts_with', 'empty', 'not_empty'];
 const NUMBER_OPS: readonly Operator[] = ['is', 'is_not', 'more_than', 'less_than', 'between', 'empty', 'not_empty'];
-const DATE_OPS: readonly Operator[] = ['is', 'before', 'after', 'between', 'in_last_days', 'empty', 'not_empty'];
+const DATE_OPS: readonly Operator[] = ['is', 'before', 'after', 'between', 'in_last_days', 'in_next_days', 'more_than_days_ago', 'overdue', 'empty', 'not_empty'];
 const BOOLEAN_OPS: readonly Operator[] = ['is', 'is_not', 'empty', 'not_empty'];
 const ID_OPS: readonly Operator[] = ['is', 'is_not', 'empty', 'not_empty'];
 
@@ -344,6 +367,7 @@ export function standardOperators(type: StandardFieldType): readonly Operator[] 
     case 'assignees':
     case 'followers':
     case 'choice':
+    case 'fact':
       return ID_OPS;
     case 'created':
     case 'date':
@@ -376,12 +400,16 @@ export function customOperators(type: string): readonly Operator[] {
 }
 
 export function needsValue(op: Operator): boolean {
-  return op !== 'empty' && op !== 'not_empty';
+  return op !== 'empty' && op !== 'not_empty' && op !== 'overdue';
 }
 
 export function kindWord(t: Translate, kind: RecordKindConfig, word: keyof RecordKindConfig['words']): string {
   if ((word === 'one' || word === 'many') && kind.names) return kind.names[word];
   return t(kind.words[word]);
+}
+
+export function kindWordFor(t: Translate, kind: RecordKindConfig, count: number): string {
+  return kind.names ? kind.names[count === 1 ? 'one' : 'many'] : t(kind.words.many, { count });
 }
 
 type SharedRecordTool = 'records.tags.add' | 'records.tags.remove' | 'records.owner.set' | 'records.followers.add' | 'records.followers.remove' | 'records.bulk.start' | 'records.bulk.preview' | 'records.bulk.get' | 'records.bulk.cancel';

@@ -47,7 +47,7 @@ export function TemplatesPage() {
     void navigate({ href: `/s/${target}/${home.path}` });
   };
 
-  if (needsClient && client?.otherBrand) return <WorkspaceDestination key={client.id} business={client} />;
+  if (needsClient && client?.otherBrand) return <WorkspaceDestination key={client.id} subAccountId={client.id} />;
 
   const typePicker = (
     <Select value={type} onValueChange={(v) => set({ type: types.find((x) => x === v) ?? type, ...(clientId ? { client: clientId } : {}) })}>

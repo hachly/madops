@@ -21,6 +21,7 @@ use crate::company::{Extras, add_company, domain_holder};
 use crate::store::{KIND, Typed};
 use crate::tools::settings::load_settings;
 use crate::values::{business_domain, checked_domain, is_webmail};
+use madops_base::json::strings;
 
 const CONTACT: &str = "contact";
 pub const LINK_BATCH: usize = 1000;
@@ -62,10 +63,6 @@ fn unique(list: impl IntoIterator<Item = String>) -> Vec<String> {
 fn sorted(mut list: Vec<String>) -> Vec<String> {
     list.sort_by(|a, b| js::cmp16(a, b));
     list
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 fn link_out(contact_id: &str, company_id: &str, added: bool) -> Value {
@@ -183,7 +180,7 @@ async fn link(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let company_id = match company_id.take() {
             Some(id) => id,
             None => {
-                let typed = Typed { name: domain.clone(), domain: Some(domain.clone()), phone: None, email: None, city: None, address: None, auto_created: true };
+                let typed = Typed { name: domain.clone(), domain: Some(domain.clone()), phone: None, email: None, city: None, address: None, tax_number: None, auto_created: true };
                 add_company(&ctx, db, &place, &typed, Extras::default(), "").await?
             }
         };
@@ -275,7 +272,7 @@ async fn companies_holding(db: &Db, place: &Place, domains: &[String]) -> Result
     }
     let found = rows(
         db,
-        "SELECT c.id FROM companies c JOIN records r ON r.sub_account_id = c.sub_account_id AND r.account_id = c.account_id AND r.id = c.id AND r.deleted_at IS NULL
+        "SELECT c.id FROM companies c CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = c.sub_account_id AND r.account_id = c.account_id AND r.id = c.id AND r.deleted_at IS NULL OFFSET 0) r
      WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.domain = ANY ($3::text[])",
         &[text(&place.sub_account_id), text(&place.account_id), Param::array(domains)],
     )

@@ -77,7 +77,7 @@ let signInRead: Promise<SignInInfo | null> | null = null;
 
 export function readSignInInfo(): Promise<SignInInfo | null> {
   if (localDemo) return Promise.resolve(null);
-  signInRead ??= visitorClient(null)
+  signInRead ??= visitorClient(null, undefined, true)
     .call('auth.sign-in.get', {})
     .catch(() => {
       signInRead = null;
@@ -156,6 +156,7 @@ function readPending(peek = false): Pending | null {
 
 const HANDOVER_KEY = 'madops.sign-in.handover';
 const CONNECT_KEY = 'madops.sign-in.connect';
+const PAGE_KEY = 'madops.sign-in.page';
 
 export function keepConnect(fresh: boolean): void {
   const id = new URLSearchParams(window.location.search).get('connect');
@@ -169,26 +170,54 @@ export function keepConnect(fresh: boolean): void {
   }
 }
 
-export function pendingConnect(): string | null {
+function stillKept(key: string): string | null {
   let kept: string | null = null;
   try {
-    kept = window.sessionStorage.getItem(CONNECT_KEY);
+    kept = window.sessionStorage.getItem(key);
   } catch {
   }
-  const [id, at] = (kept ?? '').split(' ');
-  return id && Date.now() - Number(at) <= 30 * 60_000 ? id : null;
+  const cut = (kept ?? '').lastIndexOf(' ');
+  const [value, at] = [(kept ?? '').slice(0, Math.max(cut, 0)), (kept ?? '').slice(cut + 1)];
+  return value && Date.now() - Number(at) <= 30 * 60_000 ? value : null;
 }
 
-export function withConnect(next: string): string {
-  const id = pendingConnect();
+export const pendingConnect = (): string | null => stillKept(CONNECT_KEY);
+
+export function keepPage(page: string): void {
   try {
-    window.sessionStorage.removeItem(CONNECT_KEY);
+    window.sessionStorage.setItem(PAGE_KEY, `${page} ${Date.now()}`);
   } catch {
   }
-  if (id === null) return next;
+}
+
+export const keptPage = (): string | null => stillKept(PAGE_KEY);
+
+export const takingOver = (): boolean => (stillKept(PAGE_KEY) ?? '').startsWith('/handover');
+
+export function forgetPage(): void {
+  try {
+    window.sessionStorage.removeItem(PAGE_KEY);
+  } catch {
+  }
+}
+
+export function withKept(next: string): string {
   const url = new URL(next);
-  url.searchParams.set('connect', id);
+  for (const [name, key] of [['connect', CONNECT_KEY], ['next', PAGE_KEY]] as const) {
+    const value = stillKept(key);
+    if (value !== null) url.searchParams.set(name, value);
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+    }
+  }
   return url.href;
+}
+
+export function keepNext(fresh: boolean): void {
+  const next = safeNext(new URLSearchParams(window.location.search).get('next'));
+  if (next !== null) keepPage(next);
+  else if (fresh && !takingOver()) forgetPage();
 }
 
 export function keepHandover(code: string): void {
@@ -323,12 +352,19 @@ export async function finishSignIn(params: URLSearchParams): Promise<{ session: 
 const RENEW_LOCK = 'madops.session.renew';
 const RENEW_WAITS_MS = [1_000, 2_000, 4_000, 8_000];
 
-export function renewSession(session: Session): Promise<Session | null> {
-  if (session.via === 'dev') return renewDevSession(session).then((next) => keepRenewal(session, next));
+export interface SessionStore {
+  read: () => Session | null;
+  write: (session: Session) => Session | null;
+}
+
+const STAFF: SessionStore = { read: readSession, write: writeSession };
+
+export function renewSession(session: Session, store: SessionStore = STAFF): Promise<Session | null> {
+  if (session.via === 'dev') return store === STAFF ? renewDevSession(session).then((next) => keepRenewal(store, session, next)) : Promise.resolve(null);
   const running = renewing.get(session.token);
   if (running) return running;
   const asked = Date.now();
-  const renewal = (typeof navigator.locks === 'undefined' ? renewHeld(session, asked) : navigator.locks.request(RENEW_LOCK, () => renewHeld(session, asked))).finally(() => renewing.delete(session.token));
+  const renewal = (typeof navigator.locks === 'undefined' ? renewHeld(store, session, asked) : navigator.locks.request(RENEW_LOCK, () => renewHeld(store, session, asked))).finally(() => renewing.delete(session.token));
   renewing.set(session.token, renewal);
   return renewal;
 }
@@ -352,16 +388,16 @@ function markFailed(token: string): void {
   }
 }
 
-function keepRenewal(previous: Session, renewed: Session | null, newRefresh = false): Session | null {
-  const current = readSession();
+function keepRenewal(store: SessionStore, previous: Session, renewed: Session | null, newRefresh = false): Session | null {
+  const current = store.read();
   if (!sameSessionUser(current, previous)) return null;
-  if (current.token === previous.token) return renewed === null ? null : writeSession(renewed);
+  if (current.token === previous.token) return renewed === null ? null : store.write(renewed);
   if (renewed?.refresh === undefined || !newRefresh) return current;
-  return writeSession({ ...current, token: renewed.token, refresh: renewed.refresh });
+  return store.write({ ...current, token: renewed.token, refresh: renewed.refresh });
 }
 
-async function renewHeld(session: Session, asked: number): Promise<Session | null> {
-  const saved = readSession();
+async function renewHeld(store: SessionStore, session: Session, asked: number): Promise<Session | null> {
+  const saved = store.read();
   if (!sameSessionUser(saved, session)) return null;
   if (saved.token !== session.token) return saved;
   if (failedBefore(saved.token, asked)) throw new Error('The sign-in service did not answer; the session is kept.');
@@ -382,7 +418,7 @@ async function renewHeld(session: Session, asked: number): Promise<Session | nul
     }
     if (typeof answer.access_token === 'string') {
       const renewed: Session = { ...saved, token: answer.access_token, refresh: { ...refresh, token: answer.refresh_token ?? refresh.token } };
-      return keepRenewal(saved, renewed, typeof answer.refresh_token === 'string');
+      return keepRenewal(store, saved, renewed, typeof answer.refresh_token === 'string');
     }
     if (status === 400 || status === 401) return null;
     const wait = RENEW_WAITS_MS[attempt];

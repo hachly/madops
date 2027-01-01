@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { matchedColumns } from './notion-columns.ts';
 import { clockOptions, type HourCycle } from '../../i18n/format.ts';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
-import type { Step, Trigger, TriggerKind } from './types.ts';
+import type { Step } from './types.ts';
 import { plainKey } from '../../records/field-label.ts';
+import { contactKind } from '../../records/kinds.ts';
 import { isDefaultPath } from './graph.ts';
-import { triggerChoiceOf } from './steps.ts';
+import { TOOL_TITLES } from '../../api/tools.generated.ts';
+import { kindWords } from './steps.ts';
+import { factName } from './trigger-kinds.ts';
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
@@ -20,6 +24,8 @@ export function branchWords(step: Step | undefined, branchId: string, t: Transla
   const own = branches[at]?.name?.trim();
   if (own) return own;
   if (step && at >= 0 && isDefaultPath(step, at)) return t(step.kind === 'if-else' ? 'automation.panel.ifElse.none' : 'automation.panel.otherwise');
+  const choice = step?.kind === 'interactive' && Array.isArray(step['choices']) ? text(step['choices'][Number(branchId.replace('choice-', '')) - 1]).trim() : '';
+  if (choice) return choice;
   const fixed = t(`automation.path.${branchId}` as MessageKey);
   if (fixed) return fixed;
   const words = branchId.replace(/[-_]+/g, ' ').trim();
@@ -58,32 +64,60 @@ export function scheduleWords(options: Readonly<Record<string, unknown>>, t: Tra
     const days = WEEK.flatMap((d, i) => (kept.includes(d) ? [clock.weekday(i)] : []));
     return days.length ? t('automation.schedule.weekly', { days: clock.list(days), time }) : t('automation.schedule.weeklyNoDays', { time });
   }
+  if (every === 'monthly' && options['dayOfMonth'] === 31) return t('automation.schedule.monthlyLast', { time });
   if (every === 'monthly') return t('automation.schedule.monthly', { day: typeof options['dayOfMonth'] === 'number' ? options['dayOfMonth'] : 1, time });
   return t(`automation.schedule.${every}` as MessageKey, { time });
 }
 
-export function stepSummary(step: Step, t: Translate): string {
+export function stepSummary(step: Step, t: Translate, records: readonly { id: string; name: string }[]): string {
   const own = ownSummary(step, t);
   const linked = step['target'] !== null && typeof step['target'] === 'object' ? (step['target'] as { linked?: { kind?: unknown } }).linked : undefined;
   if (step.kind === 'goto' || !linked) return own;
-  const kind = typeof linked.kind === 'string' && ['contact', 'company', 'opportunity'].includes(linked.kind) ? t(`automation.trigger.value.${linked.kind}` as MessageKey) : '';
+  const kind = records.find((r) => r.id === linked.kind)?.name;
   const where = kind ? t('automation.summary.linkedKind', { kind }) : t('automation.summary.linked');
   return own ? `${where}: ${own}` : where;
+}
+
+function spanWords(amount: number, unit: string, t: Translate): string {
+  return t('automation.summary.waitFor', { amount, unit: t(`automation.unit.${unit}` as MessageKey, { count: amount }) });
+}
+
+function minutesWords(minutes: number, t: Translate): string {
+  const [size, unit] = minutes % 1440 === 0 ? [1440, 'days'] : minutes % 60 === 0 ? [60, 'hours'] : [1, 'minutes'];
+  return spanWords(minutes / Number(size), String(unit), t);
+}
+
+function waitSummary(step: Step, t: Translate): string {
+  const wait = step['for'] as { amount?: number; unit?: string } | undefined;
+  if (wait?.amount !== undefined && wait.unit) return spanWords(wait.amount, wait.unit, t);
+  const event = step['event'] as { kind?: string; within?: { amount?: number; unit?: string } } | undefined;
+  const conditions = step['conditions'] as { within?: { amount?: number; unit?: string } } | undefined;
+  const until = step['until'] as Record<string, unknown> | undefined;
+  const offset = (until?.['appointment'] as { offsetMinutes?: number } | undefined)?.offsetMinutes;
+  const at = offset !== undefined && typeof until?.['time'] === 'string' ? until['time'] : null;
+  const tied = offset ? t(offset < 0 ? 'automation.summary.beforeAppointment' : 'automation.summary.afterAppointment', { time: minutesWords(Math.abs(offset), t) }) : at ? t('automation.summary.appointmentDay') : '';
+  if (tied) return at ? t('automation.summary.atTime', { wait: tied, at }) : tied;
+  const type = event?.kind ?? (conditions ? 'conditions' : ['appointment', 'field', 'recurring'].find((key) => until?.[key] !== undefined) ?? (until?.['at'] !== undefined ? 'date' : until ? 'weekday' : ''));
+  const what = type ? t(`automation.panel.wait.type.${type}` as MessageKey) : '';
+  if (!what) return t('automation.summary.waitUntil');
+  const within = event?.within ?? conditions?.within;
+  return within?.amount !== undefined && within.unit ? t('automation.summary.waitAtMost', { what, time: spanWords(within.amount, within.unit, t) }) : what;
 }
 
 function ownSummary(step: Step, t: Translate): string {
   switch (step.kind) {
     case 'send':
-      return short(text(step['subject']) || text(step['body'])) || t('automation.summary.noMessage');
-    case 'wait': {
-      const wait = step['for'] as { amount?: number; unit?: string } | undefined;
-      if (wait?.amount !== undefined && wait.unit) return t('automation.summary.waitFor', { amount: wait.amount, unit: t(`automation.unit.${wait.unit}${wait.amount === 1 ? '.one' : ''}` as MessageKey) });
-      return t('automation.summary.waitUntil');
-    }
+      if (step['channel'] === 'email' && !text(step['emailTemplateId']) && !text(step['subject']).trim()) return t('automation.summary.noSubject');
+      if (step['channel'] === 'whatsapp' && text(step['templateId'])) return t('automation.panel.send.whatsappTemplate');
+      return short(text(step['subject']) || text(step['body'])) || (text(step['emailTemplateId']) && t('shared.email.way.template')) || t('automation.summary.noMessage');
+    case 'wait':
+      return step['advanceWindow'] ? t('automation.summary.inSetHours', { wait: waitSummary(step, t) }) : waitSummary(step, t);
     case 'tags': {
       const tags = Array.isArray(step['tags']) ? (step['tags'] as unknown[]).map(text).filter(Boolean) : [];
       return tags.length ? short(tags.join(', ')) : t('automation.summary.noTags');
     }
+    case 'interactive':
+      return short(text(step['body'])) || t('automation.summary.noMessage');
     case 'note':
       return short(text(step['body'])) || t('automation.summary.empty');
     case 'manual-action':
@@ -98,10 +132,14 @@ function ownSummary(step: Step, t: Translate): string {
       return t('automation.summary.branches', { count: step.branches?.length ?? 0 });
     case 'goal': {
       const condition = step['condition'] as { tag?: string; event?: string } | undefined;
-      return condition?.tag ? t('automation.summary.goalTag', { tag: condition.tag }) : condition?.event ?? t('automation.summary.empty');
+      return condition?.tag ? t('automation.summary.goalTag', { tag: condition.tag }) : condition?.event ? t(`automation.panel.goal.is.${condition.event}` as MessageKey) : t('automation.summary.empty');
+    }
+    case 'answer-agent': {
+      const rows = Array.isArray(step['rows']) ? (step['rows'] as { name?: unknown }[]).map((row) => text(row.name)).filter(Boolean) : [];
+      return short([t(step['worked'] === 'no' ? 'automation.panel.answerAgent.no' : 'automation.panel.answerAgent.yes'), ...rows].join(' · '));
     }
     case 'goto':
-      return text(step['target']) ? t('automation.summary.goto', { step: text(step['target']) }) : t('automation.summary.empty');
+      return t('automation.summary.empty');
     case 'webhook':
       return short(`${text(step['method'])} ${text(step['url'])}`.trim()) || t('automation.summary.empty');
     case 'code': {
@@ -111,7 +149,11 @@ function ownSummary(step: Step, t: Translate): string {
     case 'tool': {
       const input = (step['input'] ?? {}) as Record<string, unknown>;
       if (TITLE_SAYS_IT.has(text(step['tool']))) return '';
-      if (step['tool'] === 'slack.messages.post' && typeof input['text'] === 'string' && input['text'] !== '') return short(`${typeof input['channel'] === 'string' ? `${input['channel']} ` : ''}${input['text']}`);
+      if ((step['tool'] === 'slack.messages.post' || step['tool'] === 'discord.messages.post') && typeof input['text'] === 'string' && input['text'] !== '') return short(`${typeof input['channel'] === 'string' ? `${input['channel']} ` : ''}${input['text']}`);
+      if (step['tool'] === 'linear.issues.create') return short([text(input['team']), text(input['title'])].filter(Boolean).join(': '));
+      if (step['tool'] === 'notion.pages.create') return short(matchedColumns(input['columns']).map((c) => c.name).join(', ')) || t('automation.summary.empty');
+      if (step['tool'] === 'asana.projects.create' || step['tool'] === 'basecamp.projects.create') return short(text(input['name'])) || t('automation.summary.empty');
+      if (step['tool'] === 'asana.tasks.create' || step['tool'] === 'basecamp.todos.create') return short(text(input['title'])) || t('automation.summary.empty');
       if (step['tool'] === 'contacts.dnd.set') return t(input['on'] === false ? 'automation.summary.dndOff' : 'automation.summary.dndOn');
       if (step['tool'] === 'contacts.engagement-score.modify') {
         const points = typeof input['points'] === 'number' ? input['points'] : 0;
@@ -130,7 +172,8 @@ function ownSummary(step: Step, t: Translate): string {
       if (step['tool'] === 'ad-conversions.send') return typeof input['name'] === 'string' && input['name'] !== '' ? short(input['name']) : t('automation.summary.empty');
       if (step['tool'] === 'custom-values.update') return typeof input['value'] === 'string' && input['value'] !== '' ? short(input['value']) : t('automation.summary.clearsValue');
       if (step['tool'] === 'memberships.points.adjust' && typeof input['points'] === 'number') return t(input['points'] < 0 ? 'automation.summary.pointsTaken' : 'automation.summary.pointsGiven', { count: Math.abs(input['points']) });
-      return text(step['tool']) || t('automation.summary.empty');
+      if (kindWords(step) !== 'automation.step.tool') return '';
+      return TOOL_TITLES[text(step['tool'])] ?? t('automation.summary.empty');
     }
     case 'find-opportunity':
       return text(step['status']) && step['status'] !== 'any' ? t(`records.opportunity.status.${text(step['status'])}` as MessageKey) : t('automation.summary.anyOpportunity');
@@ -142,7 +185,7 @@ function ownSummary(step: Step, t: Translate): string {
       const every = step['every'] as { amount?: number; unit?: string } | undefined;
       const size = typeof step['batchSize'] === 'number' ? step['batchSize'] : 0;
       if (!size || every?.amount === undefined || !every.unit) return t('automation.summary.empty');
-      return t('automation.summary.drip', { size, amount: every.amount, unit: t(`automation.unit.${every.unit}${every.amount === 1 ? '.one' : ''}` as MessageKey) });
+      return t('automation.summary.drip', { size, amount: every.amount, unit: t(`automation.unit.${every.unit}` as MessageKey, { count: every.amount }) });
     }
     case 'opportunity':
       return step['action'] === 'remove' ? '' : short(text(step['opportunityName']));
@@ -154,8 +197,13 @@ function ownSummary(step: Step, t: Translate): string {
     case 'appointment-status':
       return text(step['status']) ? t(`money.report.value.status.${text(step['status'])}` as MessageKey) || text(step['status']) : t('automation.summary.empty');
     case 'update': {
-      const changes = Array.isArray(step['changes']) ? (step['changes'] as { field?: string }[]) : [];
-      return short(changes.map((c) => (c.field ? plainKey(c.field) : '')).filter(Boolean).join(', ')) || t('automation.summary.empty');
+      const changes = Array.isArray(step['changes']) ? (step['changes'] as { field?: string; op?: string; value?: unknown }[]) : [];
+      const words = ({ field, op, value }: (typeof changes)[number]) => {
+        if (!field || op !== 'add') return field ? plainKey(field) : '';
+        const amount = typeof value === 'number' || typeof value === 'string' ? String(value) : '';
+        return amount.startsWith('-') ? t('automation.summary.takesAway', { field: plainKey(field), amount: amount.slice(1) }) : t('automation.summary.adds', { field: plainKey(field), amount });
+      };
+      return short(changes.map(words).filter(Boolean).join(', ')) || t('automation.summary.empty');
     }
     default:
       return '';
@@ -173,17 +221,11 @@ function filterFields(filter: unknown, out: string[] = []): string[] {
 export function filterSummary(filter: unknown, t: Translate): string {
   const fields = filterFields(filter);
   if (fields.length === 0) return '';
-  return t('automation.canvas.filtersOn', { fields: short(fields.map((f) => plainKey(f.replace(/^trigger\./, ''))).join(', '), 36) });
+  const words = (key: string) => {
+    const known = contactKind.standardFields.find((f) => f.key === key);
+    return known ? t(known.label) : plainKey(factName(key));
+  };
+  return t('automation.canvas.filtersOn', { fields: short(fields.map(words).join(', '), 36) });
 }
 
-export function triggerTitle(trigger: Trigger, kinds: readonly TriggerKind[], t: Translate): string {
-  if (!trigger.kind) return t('automation.trigger.choose');
-  const own = trigger.name?.trim();
-  if (own) return own;
-  const spec = kinds.find((k) => k.kind === trigger.kind);
-  const choice = triggerChoiceOf(trigger);
-  const first = spec?.options.find((o) => o.required) ?? spec?.options[0];
-  const value = first && first.type !== 'schedule' && !(choice?.options && first.name in choice.options) ? trigger.options[first.name] : undefined;
-  const base = choice ? t(choice.label) : (spec?.description ?? t('automation.canvas.trigger'));
-  return typeof value === 'string' && value ? `${base}: ${value}` : base;
-}
+export const valueWords = (value: string, t: Translate): string => t(`automation.trigger.value.${value}` as MessageKey) || plainKey(value);

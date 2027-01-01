@@ -7,7 +7,11 @@ use std::sync::LazyLock;
 use madops_base::shared::js::{to_lower, trim as js_trim};
 use serde_json::{Map, Value, json};
 
-use crate::agents::definition::{DEFAULT_PIPELINE_BRAIN, DEFAULT_PIPELINE_HEARING, DEFAULT_VOICE_ENGINE, NEW_AGENTS_START_ON_RECOMMENDED_PARTS, Problem, RECOMMENDED_BRAIN, RECOMMENDED_ENGINE, RECOMMENDED_HEARING};
+use crate::agents::definition::{DEFAULT_VOICE_ENGINE, NEW_AGENTS_START_ON_RECOMMENDED_PARTS, Problem, RECOMMENDED_BRAIN, RECOMMENDED_ENGINE, RECOMMENDED_HEARING};
+use crate::agents::language::language_of;
+use crate::models::model_name;
+use crate::voice::catalogue::mode_name;
+use crate::voice::parts::{EVERY_SERVER, Models, PLANNER, is_pipeline, usual_level};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
@@ -21,39 +25,41 @@ pub const VOICE_LANGUAGES: [&str; 33] = [
     "pl-PL", "pt-BR", "ro-RO", "ru-RU", "ta-IN", "te-IN", "th-TH", "tr-TR", "uk-UA", "vi-VN",
 ];
 
-const LIVE: [&str; 2] = ["gemini-3.8-live", "gemini-planner"];
+const SPEECH_LOCALES: [&str; 44] = [
+    "ar-XA", "bg-BG", "bn-IN", "cmn-CN", "cs-CZ", "da-DK", "de-DE", "el-GR", "en-US", "es-ES", "et-EE", "fi-FI", "fr-FR", "gu-IN", "he-IL", "hi-IN", "hr-HR", "hu-HU", "it-IT", "ja-JP", "kn-IN", "ko-KR",
+    "lt-LT", "lv-LV", "ml-IN", "mr-IN", "nb-NO", "nl-NL", "pa-IN", "pl-PL", "pt-BR", "ro-RO", "ru-RU", "sk-SK", "sl-SI", "sr-RS", "sv-SE", "ta-IN", "te-IN", "th-TH", "tr-TR", "uk-UA", "ur-IN", "vi-VN",
+];
 
-fn base_of(language: &str) -> String {
+pub async fn speech_voice(words: &str) -> Option<String> {
+    let plain: Vec<&str> = words.split_whitespace().filter(|word| !word.starts_with(char::is_uppercase)).collect();
+    let language = language_of(&plain.join(" ")).await?;
+    let base = match language.as_str() {
+        "no" => "nb",
+        "zh" => "cmn",
+        other => other,
+    };
+    SPEECH_LOCALES.iter().find(|locale| base_of(locale) == base).map(|locale| format!("{locale}-Chirp3-HD-Aoede"))
+}
+
+pub fn base_of(language: &str) -> String {
     to_lower(language.split('-').next().unwrap_or_default())
 }
 
-fn only_on(base: &str) -> Option<&'static [&'static str]> {
-    (base == "ka").then_some(&LIVE[..])
-}
-
-pub fn engines_for(languages: &[String]) -> Option<Vec<String>> {
-    let mut lists: Vec<&[&str]> = languages.iter().filter_map(|l| only_on(&base_of(l))).collect();
-    let mut bases: Vec<String> = Vec::new();
-    for l in languages {
-        let b = base_of(l);
-        if !bases.contains(&b) {
-            bases.push(b);
-        }
-    }
-    if bases.len() > 1 {
-        lists.push(&LIVE[..]);
-    }
-    let first = lists.first()?;
-    let mut all: Vec<String> = first.iter().map(|e| (*e).to_owned()).collect();
-    for on in &lists[1..] {
-        all.retain(|e| on.contains(&e.as_str()));
-    }
-    Some(all)
+fn engines_for(languages: &[String], models: &Models) -> Option<Vec<String>> {
+    let first = base_of(languages.first()?);
+    (first == "ka" || languages.iter().any(|l| base_of(l) != first)).then(|| models.any_language())
 }
 
 pub fn language_name(code: &str) -> String {
     let base = code.split('-').next().unwrap_or(code);
     madops_base::language_name("en", base, "code").unwrap_or_else(|| code.to_owned())
+}
+
+fn and_list(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
 }
 
 pub fn speaks_line(languages: &[String]) -> String {
@@ -64,11 +70,12 @@ pub fn speaks_line(languages: &[String]) -> String {
             names.push(name);
         }
     }
-    if names.len() <= 1 {
-        return String::new();
+    let name = if names.iter().any(|n| n != "English") { " Keep the business's name untranslated." } else { "" };
+    match names.as_slice() {
+        [] => String::new(),
+        [only] => format!("You only speak to callers in {only}, no matter what language they speak to you in.{name}"),
+        [first, others @ ..] => format!("You speak {first}, and {} when they do.{name}", and_list(others)),
     }
-    let (last, rest) = names.split_last().map(|(l, r)| (l.clone(), r.to_vec())).unwrap_or_default();
-    format!("You speak {} and {last}: answer in whichever of them the caller speaks, switch when they do, and never answer in another language.", rest.join(", "))
 }
 
 const GEMINI_VOICES: [(&str, &str); 30] = [
@@ -147,14 +154,13 @@ pub fn spoken_languages(voice: &Value) -> Vec<String> {
     spoken_of(&strings(voice.get("languages")), &strings(voice.get("otherLanguages")))
 }
 
-pub const DEFAULT_MAX_MINUTES: i64 = 15;
 pub const DEFAULT_LANGUAGE: &str = "en-US";
 
 static ENGLISH: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^en(-|$)").expect("pattern"));
 
-pub fn default_voice(languages: &[String]) -> Value {
+fn default_voice(languages: &[String], models: &Models) -> Value {
     let voice = voices_for(languages).into_iter().next().unwrap_or_else(|| VOICES[0].clone());
-    let only = engines_for(&languages[..languages.len().min(1)]);
+    let only = engines_for(&languages[..languages.len().min(1)], models);
     let mut out = Map::new();
     out.insert("on".into(), json!(false));
     out.insert("voiceId".into(), json!(voice.id));
@@ -165,7 +171,7 @@ pub fn default_voice(languages: &[String]) -> Value {
     out.insert("transcripts".into(), json!(false));
     out.insert("aiNotice".into(), Value::Null);
     out.insert("recordingNotice".into(), Value::Null);
-    out.insert("maxMinutes".into(), json!(DEFAULT_MAX_MINUTES));
+    out.insert("maxMinutes".into(), Value::Null);
     match only {
         Some(only) => {
             if let Some(engine) = only.first() {
@@ -173,6 +179,13 @@ pub fn default_voice(languages: &[String]) -> Value {
             }
         }
         None if NEW_AGENTS_START_ON_RECOMMENDED_PARTS => {
+            if let Some(live) = models.live().first().filter(|m| m.id != EVERY_SERVER) {
+                if let Some(level) = usual_level(&live.levels) {
+                    out.insert("thinking".into(), json!(level));
+                }
+                out.insert("engine".into(), json!(live.id));
+                return Value::Object(out);
+            }
             out.insert("engine".into(), json!(RECOMMENDED_ENGINE));
             if ENGLISH.is_match(languages.first().map(String::as_str).unwrap_or_default()) {
                 out.insert("hearing".into(), json!(RECOMMENDED_HEARING));
@@ -182,17 +195,6 @@ pub fn default_voice(languages: &[String]) -> Value {
         None => {}
     }
     Value::Object(out)
-}
-
-pub struct VoiceParts {
-    pub engine: String,
-    pub hearing: String,
-    pub brain: String,
-}
-
-pub fn voice_parts(voice: &Value) -> VoiceParts {
-    let text = |key: &str, or: &str| voice.get(key).and_then(Value::as_str).unwrap_or(or).to_owned();
-    VoiceParts { engine: text("engine", DEFAULT_VOICE_ENGINE), hearing: text("hearing", DEFAULT_PIPELINE_HEARING), brain: text("brain", DEFAULT_PIPELINE_BRAIN) }
 }
 
 fn list_of(voices: &[Voice]) -> String {
@@ -223,12 +225,16 @@ fn truthy(value: &Option<Value>) -> bool {
     value.as_ref().is_some_and(madops_base::js::truthy)
 }
 
-pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<Problem>) -> Value {
+fn named(ids: impl IntoIterator<Item = String>) -> String {
+    ids.into_iter().map(|id| format!("{} ({id})", model_name(&id))).collect::<Vec<_>>().join(", ")
+}
+
+pub fn change_voice(before: Option<&Value>, change: &Value, models: &Models, off: &[(String, String)], problems: &mut Vec<Problem>) -> Value {
     let base = match before.filter(|b| !b.is_null()) {
         Some(b) => b.clone(),
         None => {
             let asked = change.get("languages").filter(|l| !l.is_null()).map(|l| strings(Some(l))).unwrap_or_else(|| vec![DEFAULT_LANGUAGE.to_owned()]);
-            default_voice(&asked)
+            default_voice(&asked, models)
         }
     };
     let languages = present(change, "languages").map_or_else(|| strings(base.get("languages")), |l| strings(Some(&l)));
@@ -260,7 +266,7 @@ pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<P
     } else if picked.as_ref().is_none_or(|p| !checked.iter().all(|l| speaks(p, l))) {
         match can.first() {
             Some(next) => voice_id = Some(next.id.clone()),
-            None if !checked.is_empty() => problems.push(Problem::new("languages", format!("No voice speaks all of {}. Pick fewer languages.", checked.join(", ")))),
+            None if !checked.is_empty() => problems.push(Problem::new("languages", format!("No voice speaks {}. Pick fewer languages.", and_list(&checked.iter().map(|l| language_name(l)).collect::<Vec<_>>())))),
             None => {}
         }
     }
@@ -280,21 +286,31 @@ pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<P
         None => present(&base, "engine"),
         Some(v) => Some(v.clone()).filter(|v| !v.is_null()),
     };
-    let only = engines_for(&spoken);
+    let asked_for = |key: &str| change.get(key).filter(|v| base.get(key) != Some(v)).and_then(Value::as_str);
+    let why_off = |id: &str| off.iter().find(|(engine, _)| engine == id).map(|(_, reason)| reason);
+    for key in ["engine", "talker", "hearing"] {
+        if let Some(reason) = asked_for(key).and_then(why_off) {
+            problems.push(Problem::new(key, reason.clone()));
+        }
+    }
+    if let Some(asked) = asked_for("engine").filter(|id| why_off(id).is_none() && !models.offers_engine(id)) {
+        problems.push(Problem::new("engine", format!("Calls here cannot run on {asked}. Realtime models that can: {}.", named(models.live().iter().map(|m| m.id.clone()).chain(models.partners().iter().map(|p| p.id.clone()))))));
+    }
+    let only = engines_for(&spoken, models);
     let runs = engine.as_ref().and_then(Value::as_str).unwrap_or(DEFAULT_VOICE_ENGINE).to_owned();
     if let Some(only) = only.filter(|only| !only.contains(&runs)) {
-        let said: Vec<String> = spoken.iter().map(|l| language_name(l)).collect();
         if change.get("engine").is_some() {
-            let engines = if only.is_empty() { "no single engine".to_owned() } else { only.join(" or ") };
-            problems.push(Problem::new(
-                "engine",
-                format!("Calls in {} run only on {engines}. Pick {} as the engine, or change the languages.", said.join(", "), if only.len() == 1 { "it" } else { "one of them" }),
-            ));
+            let said = and_list(&spoken.iter().map(|l| language_name(l)).collect::<Vec<_>>());
+            let on = if spoken.len() == 1 { "a call" } else { "the same call" };
+            let (what, instead) = if is_pipeline(&runs) {
+                (mode_name(&runs).to_owned(), format!("{} or {}", mode_name(&only[0]), mode_name(PLANNER)))
+            } else {
+                let names: Vec<String> = models.live().iter().map(|m| m.name.clone()).chain([mode_name(PLANNER).to_owned()]).collect();
+                (model_name(&runs), names.join(" or "))
+            };
+            problems.push(Problem::new("engine", format!("{what} can't speak {said} on {on}. Pick {instead}, or change the languages.")));
         } else if change.get("languages").is_some() || change.get("otherLanguages").is_some() {
-            match only.first() {
-                Some(first) => engine = Some(json!(first)),
-                None => problems.push(Problem::new("otherLanguages", format!("No engine speaks all of {}. Pick fewer languages.", said.join(", ")))),
-            }
+            engine = Some(json!(only[0]));
         }
     }
     let hearing = match change.get("hearing") {
@@ -304,6 +320,49 @@ pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<P
     let brain = match change.get("brain") {
         None => present(&base, "brain"),
         Some(v) => Some(v.clone()).filter(|v| !v.is_null()),
+    };
+    let runs = engine.as_ref().and_then(Value::as_str).unwrap_or(DEFAULT_VOICE_ENGINE).to_owned();
+    let talker = match change.get("talker") {
+        None => present(&base, "talker"),
+        Some(v) => Some(v.clone()).filter(|v| !v.is_null()),
+    };
+    if let Some(asked) = asked_for("talker").filter(|id| why_off(id).is_none() && !models.offers_talker(id)) {
+        problems.push(Problem::new("talker", format!("{asked} cannot talk on calls here.")));
+    }
+    let own = models.partner(&runs);
+    let partner = if runs == PLANNER { talker.as_ref().and_then(Value::as_str).and_then(|id| models.partner(id)) } else { own.clone() };
+    if let Some(partner) = &partner {
+        let missing: Vec<String> = spoken.iter().filter(|l| !partner.speaks(l)).map(|l| language_name(l)).collect();
+        if !partner.voices.is_empty() && !missing.is_empty() {
+            problems.push(Problem::new(if runs == PLANNER { "talker" } else { "engine" }, format!("{} does not speak {}.", partner.name, missing.join(", "))));
+        }
+    }
+    let talker_voice_id = match change.get("talkerVoiceId") {
+        None => present(&base, "talkerVoiceId"),
+        Some(v) => Some(v.clone()).filter(|v| !v.is_null()),
+    };
+    if let (Some(partner), Some(asked)) = (&partner, asked_for("talkerVoiceId")) {
+        if !partner.voices.iter().any(|v| v.id == asked) {
+            problems.push(Problem::new("talkerVoiceId", format!("{} has no voice {asked}.", partner.name)));
+        }
+    }
+    let talker_voice_id = talker_voice_id.filter(|id| partner.as_ref().is_none_or(|p| p.voices.is_empty() || p.voices.iter().any(|v| *id == v.id.as_str())));
+    let brains = own.as_ref().map_or_else(|| models.brains(), |p| &p.brains);
+    if let Some(asked) = asked_for("brain").filter(|id| !brains.iter().any(|m| m.id == *id)) {
+        let instead = if brains.is_empty() { "What this agent's calls run on thinks for itself.".to_owned() } else { format!("Models that can: {}.", named(brains.iter().map(|m| m.id.clone()))) };
+        problems.push(Problem::new("brain", format!("Calls here cannot think with {asked}. {instead}")));
+    }
+    let levels = models.levels(&runs, brain.as_ref().and_then(Value::as_str));
+    let takes = |level: &Value| levels.as_ref().is_none_or(|levels| levels.iter().any(|l| level == l.as_str()));
+    let thinking = match change.get("thinking") {
+        None => present(&base, "thinking").filter(takes),
+        Some(level) => {
+            if !level.is_null() && !takes(level) {
+                let levels = levels.clone().unwrap_or_default();
+                problems.push(Problem::new("thinking", if levels.is_empty() { "What this agent's calls run on has no thinking level to set.".to_owned() } else { format!("What this agent's calls run on thinks at: {}.", levels.join(", ")) }));
+            }
+            Some(level.clone()).filter(|level| !level.is_null())
+        }
     };
     let mut out = Map::new();
     let mut put = |key: &str, value: Option<Value>| {
@@ -318,12 +377,19 @@ pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<P
         put("otherLanguages", Some(json!(other_languages)));
     }
     put("interruptions", present(change, "interruptions").or_else(|| present(&base, "interruptions")));
-    put("silence", if change.get("silence").is_some() { given(change, "silence") } else { given(&base, "silence") });
+    let silence_off = match change.get("silenceOff") {
+        Some(off) => *off == true,
+        None => base.get("silenceOff") == Some(&json!(true)) && !change.get("silence").is_some_and(Value::is_object),
+    };
+    put("silence", if silence_off { Some(Value::Null) } else if change.get("silence").is_some() { given(change, "silence") } else { given(&base, "silence") });
+    if silence_off {
+        put("silenceOff", Some(json!(true)));
+    }
     put("recording", recording);
     put("transcripts", transcripts);
     put("aiNotice", ai_notice);
     put("recordingNotice", notice(change, &base, "recordingNotice"));
-    put("maxMinutes", present(change, "maxMinutes").or_else(|| present(&base, "maxMinutes")));
+    put("maxMinutes", if change.get("maxMinutes").is_some() { given(change, "maxMinutes") } else { given(&base, "maxMinutes") });
     put(
         "voicemail",
         Some(match change.get("voicemail") {
@@ -332,6 +398,10 @@ pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<P
             Some(_) => Value::Null,
         }),
     );
+    let calls_any_time = present(change, "callsAnyTime").or_else(|| present(&base, "callsAnyTime"));
+    if truthy(&calls_any_time) {
+        put("callsAnyTime", calls_any_time);
+    }
     if truthy(&engine) {
         put("engine", engine);
     }
@@ -340,6 +410,15 @@ pub fn change_voice(before: Option<&Value>, change: &Value, problems: &mut Vec<P
     }
     if truthy(&brain) {
         put("brain", brain);
+    }
+    if truthy(&thinking) {
+        put("thinking", thinking);
+    }
+    if truthy(&talker) {
+        put("talker", talker);
+    }
+    if truthy(&talker_voice_id) {
+        put("talkerVoiceId", talker_voice_id);
     }
     if truthy(&eleven_voice_id) {
         put("elevenVoiceId", eleven_voice_id);

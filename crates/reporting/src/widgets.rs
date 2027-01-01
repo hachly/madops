@@ -7,15 +7,18 @@ use madops_base::front::start::whatwg_url;
 use madops_base::ids::new_id;
 use madops_base::js::date_parse;
 use madops_base::record::{Place, invalid, not_found};
-use madops_base::seams::declared::reporting::MetricSource;
+use madops_base::seams::declared::reporting::{MetricSource, OrderedMetricDefinition};
 use serde_json::{Map, Value, json};
 
 use crate::common::{Paths, Reader};
-use crate::engine::{Ask, Failure, custom_id, load_custom, resolve_metric, run_query};
+use crate::engine::{Ask, Failure, counts_on, custom_id, load_custom, resolve_metric, run_query};
 use crate::period::Interval;
+use crate::words::{said, say};
+pub use madops_base::json::str_of;
+pub use madops_base::json::strings;
 
 pub const WORDS: [&str; 4] = ["heading", "text", "image", "embed"];
-pub const LIVE_LISTS: [&str; 3] = ["upcoming-bookings", "unread-conversations", "my-tasks"];
+pub const LIVE_LISTS: [&str; 4] = ["upcoming-bookings", "unread-conversations", "my-tasks", "low-stock"];
 pub const EMBED_SANDBOX: &str = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
 
 pub fn default_period() -> Value {
@@ -57,10 +60,6 @@ fn place_after(widgets: &[Value], kind: &str, path: &str) -> Result<Value, ToolE
     Ok(json!({ "x": 0, "y": bottom as i64, "w": w, "h": h }))
 }
 
-pub fn str_of<'a>(w: &'a Value, key: &str) -> Option<&'a str> {
-    w.get(key).and_then(Value::as_str)
-}
-
 pub fn to_widget(input: &Value, before: Option<&Value>, others: &[Value], rise_is_good: bool, path: &str) -> Result<Value, ToolError> {
     let kind = str_of(input, "type").unwrap_or("");
     let same = before.is_some_and(|b| str_of(b, "type") == Some(kind));
@@ -82,6 +81,7 @@ pub fn to_widget(input: &Value, before: Option<&Value>, others: &[Value], rise_i
     out.insert("filter".into(), pick("filter", Value::Null));
     let rise = input.get("riseIsGood").cloned().or_else(|| before.and_then(|b| b.get("riseIsGood")).cloned()).unwrap_or(json!(rise_is_good));
     out.insert("riseIsGood".into(), rise);
+    out.insert("dateBy".into(), pick("dateBy", Value::Null));
     out.insert("columns".into(), pick("columns", json!([])));
     out.insert("text".into(), pick("text", Value::Null));
     out.insert("imageFileId".into(), pick("imageFileId", Value::Null));
@@ -176,26 +176,40 @@ pub async fn check_widget(reader: &Reader, place: &Place, widget: Value, path: &
     };
     match run_query(&at, &ask).await {
         Ok(_) => Ok(named),
-        Err(Failure::Broken(fields)) => Err(invalid(&sub(path, "filter"), Failure::broken_message(&fields)).into()),
+        Err(Failure::Broken(fields)) => Err(invalid(&sub(path, "filter"), Failure::broken_message("en", &fields)).into()),
         Err(Failure::Error(e)) => Err(e),
     }
 }
 
-pub fn strings(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+pub const QUICK: [(&str, &str); 3] = [("ownerId", "Owner"), ("source", "Source"), ("calendarId", "Calendar")];
+
+pub fn titled(language: &str, title: &str, result: &Value) -> String {
+    let named = said(language, title);
+    if str_of(result, "dateBy") == Some("booked") && !title.to_lowercase().contains("booked") {
+        return say(language, "{title}, by day booked", &[("title", &named)]);
+    }
+    let by = str_of(result, "dateName").map(|date| say(language, "by {date}", &[("date", date)])).filter(|by| !named.to_lowercase().contains(&by.to_lowercase()));
+    by.map_or(named.clone(), |by| format!("{named}, {by}"))
 }
 
-fn quick_filter(allowed: &[String], quick: Option<&Value>) -> Vec<Value> {
-    let mut out = Vec::new();
-    let Some(quick) = quick else { return out };
-    for field in ["ownerId", "source", "calendarId"] {
-        if let Some(v) = quick.get(field).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
-            if allowed.iter().any(|a| a == field) {
-                out.push(json!({ "field": field, "op": "is", "value": v }));
-            }
-        }
+pub fn counted_by(def: &OrderedMetricDefinition, widget: &Value) -> Option<String> {
+    str_of(widget, "dateBy").filter(|day| counts_on(def, day)).map(str::to_owned)
+}
+
+fn takes_filter(def: &OrderedMetricDefinition, field: &str) -> bool {
+    def.filters.iter().any(|f| f == field) || (matches!(def.source, MetricSource::Records(_)) && ["ownerId", "source"].contains(&field))
+}
+
+fn quick_filters(quick: Option<&Value>) -> impl Iterator<Item = (&'static str, &Value)> {
+    QUICK.iter().filter_map(move |(field, _)| quick?.get(field).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())).map(|v| (*field, v)))
+}
+
+async fn ignored_filters(reader: &Reader, place: &Place, metric: &str, quick: Option<&Value>) -> Result<Vec<&'static str>, Error> {
+    if quick_filters(quick).next().is_none() {
+        return Ok(Vec::new());
     }
-    out
+    let (def, _) = resolve_metric(reader, place, metric, "metric").await?;
+    Ok(quick_filters(quick).map(|(field, _)| field).filter(|field| !takes_filter(&def, field)).collect())
 }
 
 #[derive(Clone, Default)]
@@ -213,16 +227,8 @@ pub async fn filter_for(reader: &Reader, place: &Place, widget: &Value, quick: O
     let own = widget.get("filter").filter(|f| !f.is_null()).cloned();
     let Some(metric) = str_of(widget, "metric") else { return Ok(own) };
     let (def, _) = resolve_metric(reader, place, metric, "metric").await?;
-    let allowed: Vec<String> = if matches!(def.source, MetricSource::Records(_)) {
-        let mut a = def.filters.clone();
-        a.push("ownerId".into());
-        a.push("source".into());
-        a
-    } else {
-        def.filters.clone()
-    };
     let mut parts: Vec<Value> = own.into_iter().collect();
-    parts.extend(quick_filter(&allowed, quick));
+    parts.extend(quick_filters(quick).filter(|(field, _)| takes_filter(&def, field)).map(|(field, value)| json!({ "field": field, "op": "is", "value": value })));
     Ok(match parts.len() {
         0 => None,
         1 => parts.pop(),
@@ -272,15 +278,18 @@ pub async fn figure_for(reader: &Reader, place: &Place, widget: &Value, options:
     if is_static(kind) {
         return Ok(figure(&id, "static", None, Value::Null, Value::Null, Value::Null));
     }
-    let shown_name = str_of(widget, "metricName").filter(|n| !n.is_empty()).unwrap_or(metric).to_owned();
+    let name = str_of(widget, "metricName").filter(|n| !n.is_empty()).map(str::to_owned).or_else(|| reader.registry.get(metric).map(|def| def.name.clone()));
+    let language = reader.language(options.places.as_deref().unwrap_or(std::slice::from_ref(place))).await?;
+    let about = |named: &str, unnamed: &str| name.as_deref().map_or_else(|| said(language, unnamed), |name| say(language, named, &[("name", &said(language, name))]));
     if let Some(custom) = custom_id(metric) {
         let row = load_custom(&reader.db, place, custom).await?;
         if row.as_ref().is_none_or(|r| r.deleted_at.is_some()) {
-            return Ok(figure(&id, "missing-metric", Some(format!("This Sub-account has no Metric \"{shown_name}\".")), Value::Null, Value::Null, Value::Null));
+            return Ok(figure(&id, "missing-metric", Some(about("This Sub-account no longer has the Metric \"{name}\".", "This Sub-account no longer has this card's Metric.")), Value::Null, Value::Null, Value::Null));
         }
     }
     let attempt = async {
         let filter = filter_for(reader, place, widget, options.quick.as_ref()).await.map_err(Failure::Error)?;
+        let (def, _) = resolve_metric(reader, place, metric, "metric").await.map_err(Failure::Error)?;
         let period = widget.get("period").filter(|p| !p.is_null()).cloned().or_else(|| options.period.clone()).unwrap_or_else(default_period);
         let compare = widget.get("compare").and_then(Value::as_bool).unwrap_or(false);
         let ask = Ask {
@@ -290,6 +299,7 @@ pub async fn figure_for(reader: &Reader, place: &Place, widget: &Value, options:
             compare: compare.then(|| options.compare_to.clone().unwrap_or_else(|| "previous-period".into())),
             breakdowns: Some(strings(widget.get("breakdowns"))),
             filter,
+            date_by: counted_by(&def, widget),
             saved: true,
             interval: series_of(widget, &period),
             places: options.places.clone().unwrap_or_else(|| vec![place.clone()]),
@@ -298,16 +308,22 @@ pub async fn figure_for(reader: &Reader, place: &Place, widget: &Value, options:
         run_query(reader, &ask).await
     };
     match attempt.await {
+        Err(Failure::Error(Error::Tool(e))) if e.code == ErrorCode::Forbidden => Ok(figure(&id, "missing-metric", Some(format!("{} {}", about("You may not read the Metric \"{name}\".", "You may not read this card's Metric."), e.message)), Value::Null, Value::Null, Value::Null)),
         Ok(result) => {
             let trend = result.get("previous").and_then(|p| p.get("trend")).and_then(Value::as_str).unwrap_or("flat").to_owned();
             let compare = widget.get("compare").and_then(Value::as_bool).unwrap_or(false);
             let rise = widget.get("riseIsGood").and_then(Value::as_bool).unwrap_or(true);
             let good = if compare && trend != "flat" { json!((trend == "up") == rise) } else { Value::Null };
-            Ok(figure(&id, "ok", None, result, good, Value::Null))
+            let mut shown = figure(&id, "ok", None, result, good, Value::Null);
+            let ignored = ignored_filters(reader, place, metric, options.quick.as_ref()).await?;
+            if !ignored.is_empty() {
+                shown["ignored"] = json!(ignored);
+            }
+            Ok(shown)
         }
-        Err(Failure::Broken(fields)) => Ok(figure(&id, "broken", Some(Failure::broken_message(&fields)), Value::Null, Value::Null, Value::Null)),
+        Err(Failure::Broken(fields)) => Ok(figure(&id, "broken", Some(Failure::broken_message(language, &fields)), Value::Null, Value::Null, Value::Null)),
         Err(Failure::Error(Error::Tool(e))) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => {
-            Ok(figure(&id, "missing-metric", Some(format!("You may not read the Metric \"{shown_name}\".")), Value::Null, Value::Null, Value::Null))
+            Ok(figure(&id, "missing-metric", Some(about("You may not read the Metric \"{name}\".", "You may not read this card's Metric.")), Value::Null, Value::Null, Value::Null))
         }
         Err(Failure::Error(Error::Tool(e))) if e.code == ErrorCode::InvalidInput => Ok(figure(&id, "broken", Some(e.message), Value::Null, Value::Null, Value::Null)),
         Err(Failure::Error(e)) => Err(e),

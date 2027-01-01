@@ -13,7 +13,7 @@ use madops_base::record::{Place, db_of};
 use madops_base::tool::RoleAction;
 
 use crate::objects::{field, id_of, iso_or_null, js_number_value, js_slice, number, rows_of};
-use crate::reputation::common::{REPUTATION, label_of, sites_of};
+use crate::reputation::common::{REPUTATION, review_from, sites_of};
 
 const TIMELINE_LIMIT: usize = 200;
 
@@ -34,7 +34,7 @@ async fn timeline(ctx: Ctx, place: Place, subject: TimelineSubject) -> Result<Ve
         let found = rows_of(
             &db.query(
                 &format!(
-                    "SELECT id, site, rating, body, left_at FROM reviews WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL
+                    "SELECT id, site, platform, rating, body, left_at FROM reviews WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL
          ORDER BY left_at DESC, id DESC LIMIT {TIMELINE_LIMIT}"
                 ),
                 &params,
@@ -43,9 +43,8 @@ async fn timeline(ctx: Ctx, place: Place, subject: TimelineSubject) -> Result<Ve
         );
         for r in &found {
             let words = madops_base::shared::js::trim(&madops_base::z::value_string(field(r, "body"))).to_owned();
-            let site = madops_base::z::value_string(field(r, "site"));
             let rating = madops_base::json::stringify(&js_number_value(number(field(r, "rating"))));
-            let summary = format!("{rating}-star review on {}{}", label_of(&sites, &site), if words.is_empty() { String::new() } else { format!(": {words}") });
+            let summary = format!("{rating}-star review {}{}", review_from(&sites, r), if words.is_empty() { String::new() } else { format!(": {words}") });
             out.push(TimelineEntry {
                 id: format!("review:{}", id_of(r)),
                 type_: "review".into(),

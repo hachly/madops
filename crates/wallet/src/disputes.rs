@@ -7,7 +7,7 @@ use madops_base::json::iso_ms;
 use regex::Regex;
 
 use crate::close::Actor;
-use crate::db::{Fail, LockKind, R, Tx, at, flag, int, m, opt, pm, text, with_tx};
+use crate::db::{LockKind, R, Tx, at, flag, int, m, opt, pm, text, with_tx};
 use crate::ledger::{AccountSpec, Posting, Q, USD, code, post};
 use crate::money::{M, format_minor, round_down_to_minor};
 use crate::wallet::{AccountInfo, REFUND_COLUMNS, RefundRequest, Wallet, dispute_key, dispute_won_key, own_reason, refund_request_of, refusal, refusal_with};
@@ -28,12 +28,6 @@ struct Held {
     disputable: M,
     disputed: M,
     fee_taken: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct AccountRowState {
-    pub account_row: M,
-    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -151,33 +145,33 @@ impl Wallet {
         Ok(r.as_ref().map(refund_request_of))
     }
 
-    pub async fn refunds_to_ask(&self, asked_before: i64, since: i64, limit: i64) -> R<Vec<RefundRequest>> {
+    pub async fn refunds_to_ask(&self, asked_before: i64, limit: i64) -> R<Vec<RefundRequest>> {
         let r = self
             .pool
             .query(
                 &format!(
                     "select {REFUND_COLUMNS} from wallet.refund_request
-        where state = 'requested' and ask_key is not null and (created_at >= $2 or provider_refund_id is not null) and (asked_at is null or asked_at < $1)
-        order by created_at limit $3"
+        where state = 'requested' and ask_key is not null and (asked_at is null or asked_at < $1)
+        order by created_at limit $2"
                 ),
-                &[at(asked_before), at(since), Param::from(limit)],
+                &[at(asked_before), Param::from(limit)],
             )
             .await?;
         Ok(r.iter().map(refund_request_of).collect())
     }
 
-    pub async fn refunds_past_asking(&self, since: i64, limit: i64) -> R<Vec<RefundRequest>> {
+    pub async fn refunds_past_asking(&self, age_ms: i64, limit: i64) -> R<Vec<RefundRequest>> {
         let r = self
             .pool
             .query(
                 &format!(
                     "update wallet.refund_request set alerted_at = $2
         where op_key in (select op_key from wallet.refund_request
-                          where state = 'requested' and alerted_at is null and (ask_key is null or created_at < $1)
+                          where state = 'requested' and alerted_at is null and (ask_key is null or asked_at - created_at >= $1 * interval '1 millisecond')
                           order by created_at limit $3)
         returning {REFUND_COLUMNS}"
                 ),
-                &[at(since), at(self.now()), Param::from(limit)],
+                &[Param::from(age_ms), at(self.now()), Param::from(limit)],
             )
             .await?;
         Ok(r.iter().map(refund_request_of).collect())
@@ -427,7 +421,7 @@ impl Wallet {
         Ok(Some(((took - won).max(0), false)))
     }
 
-    pub async fn dispute_platform(&self, account_id: &str, o: &DisputeAsk) -> R<AccountRowState> {
+    pub async fn dispute_platform(&self, account_id: &str, o: &DisputeAsk) -> R<()> {
         let acct = self.account(account_id).await?;
         if o.won {
             return self.dispute_platform_won(&acct, account_id, o).await;
@@ -436,10 +430,9 @@ impl Wallet {
         let own: Option<&str> = if o.refund { None } else { o.dispute.as_deref() };
         let acct = &acct;
         with_tx(&self.pool, |tx: Tx| async move {
-            let (available, paused) = self.lock_account(&tx, acct).await?;
-            let same = AccountRowState { account_row: available, paused };
+            let (available, _) = self.lock_account(&tx, acct).await?;
             if (o.refund || own.is_some()) && !tx.q("select 1 from wallet.transfer where op_key = $1", &[Param::from(o.op_id.as_str())]).await?.is_empty() {
-                return Ok(same);
+                return Ok(());
             }
             let slices = tx.q("select sub_account_id from wallet.balance_row where account_id = $1 and kind = 'slice' order by sub_account_id", &[Param::from(account_id)]).await?;
             for x in &slices {
@@ -455,7 +448,7 @@ impl Wallet {
                 None => Some(0),
                 Some(d) => self.one_dispute_takes(&tx, o, d, held, USD, account_id, None).await?,
             };
-            let Some(own_takes) = own_takes else { return Ok(same) };
+            let Some(own_takes) = own_takes else { return Ok(()) };
             let taken = if own.is_none() { self.dispute_take(&tx, held, o, account_id, None).await? } else { own_takes };
             let amount = if o.refund || own.is_some() { taken } else { taken - self.early_wins_back(&tx, account_id, &o.payment_ref, USD, taken).await? };
             let fee_due = own.is_some() || !held.fee_taken;
@@ -474,7 +467,7 @@ impl Wallet {
                 if (taken > 0 || own.is_some()) && o.fee > 0 && fee_due {
                     self.post_now(&tx, vec![(fee_post(), None, None)]).await?;
                 }
-                return Ok(same);
+                return Ok(());
             }
             let balance = available + locked.iter().map(|x| m(x, "available") + m(x, "reserved")).sum::<M>();
             let negative = balance - amount < 0;
@@ -535,13 +528,13 @@ impl Wallet {
             }
             self.post_now(&tx, after).await?;
             self.stop_auto_recharge(&tx, account_id, None, if o.refund { "was refunded at the payment provider" } else { "was disputed" }).await?;
-            Ok(AccountRowState { account_row: row - amount, paused: row - amount < 0 })
+            Ok(())
         })
         .await
     }
 
     async fn stop_auto_recharge(&self, tx: &Tx, account_id: &str, sub_account_id: Option<&str>, what: &str) -> R<()> {
-        let again = if sub_account_id.is_none() { "once the card on file is replaced in billing" } else { "once the client's card is replaced (wallet.billing-card.set)" };
+        let again = if sub_account_id.is_none() { "once the card on file is replaced in billing" } else { "once the client's card is replaced" };
         tx.q(
             "update wallet.auto_recharge set stopped_for = 'disputed', stopped_reason = $3, stopped_at = $4,
               stopped_card_version = case when $2::uuid is null then null else (select c.version from wallet.billing_card c where c.sub_account_id = $2::uuid and c.account_id = $1) end
@@ -559,19 +552,18 @@ impl Wallet {
         Ok(())
     }
 
-    async fn dispute_platform_won(&self, acct: &AccountInfo, account_id: &str, o: &DisputeAsk) -> R<AccountRowState> {
-        let r = with_tx(&self.pool, |tx: Tx| async move {
-            let (available, paused) = self.lock_account(&tx, acct).await?;
-            let same = AccountRowState { account_row: available, paused };
+    async fn dispute_platform_won(&self, acct: &AccountInfo, account_id: &str, o: &DisputeAsk) -> R<()> {
+        with_tx(&self.pool, |tx: Tx| async move {
+            self.lock_account(&tx, acct).await?;
             let amount;
             let mut reason: Option<String> = None;
             if let Some(dispute) = o.dispute.as_deref() {
-                let Some((back, legacy)) = self.one_dispute_won(&tx, o, dispute, USD, account_id, None).await? else { return Ok(same) };
+                let Some((back, legacy)) = self.one_dispute_won(&tx, o, dispute, USD, account_id, None).await? else { return Ok(()) };
                 amount = back;
                 reason = if legacy { None } else { Some(own_reason(dispute)) };
             } else {
                 if self.hold_early_win(&tx, o, USD, account_id, None).await? {
-                    return Ok(same);
+                    return Ok(());
                 }
                 amount = o.amount.min(self.disputed_of(&tx, &o.payment_ref, USD).await?.disputed);
             }
@@ -598,12 +590,11 @@ impl Wallet {
                 )
                 .await?;
             }
-            let after = tx.one("update wallet.balance_row set paused = paused and available < 0 where id = $1 returning available::text, paused", &[Param::from(acct.row.as_str())]).await?;
-            Ok(AccountRowState { account_row: m(&after, "available"), paused: flag(&after, "paused") })
+            tx.q("update wallet.balance_row set paused = paused and available < 0 where id = $1", &[Param::from(acct.row.as_str())]).await?;
+            Ok(())
         })
         .await?;
-        self.cover_short_slices(account_id).await?;
-        Ok(r)
+        self.cover_short_slices(account_id).await
     }
 
     pub async fn dispute_client(&self, sub_account_id: &str, account_id: Option<&str>, o: &DisputeAsk) -> R<()> {
@@ -756,8 +747,4 @@ impl Wallet {
         self.dispute_platform(&account_id, o).await?;
         Ok("platform")
     }
-}
-
-pub fn not_found_refusal(e: &Fail) -> bool {
-    e.refused().is_some_and(|r| r.code == "not_found")
 }

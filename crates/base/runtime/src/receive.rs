@@ -13,7 +13,7 @@ use madops_base_core::error::{Error, ErrorCode, ToolError, unauthenticated};
 use madops_base_core::ids::is_uuid;
 use madops_base_core::params;
 use madops_base_core::tenant::{Principal, PrincipalKind, TenantContext};
-use madops_base_core::tool::{IngressRequest, Surface, VerifiedEvent};
+use madops_base_core::tool::{IngressRequest, SignedIngress, Surface, Tool, VerifiedEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -23,6 +23,7 @@ use crate::operations::hash_input;
 use crate::runtime::{boxed, Origin, Runtime};
 
 const INGRESS_AT_ONCE: u32 = 2;
+const RECEIVED_AT_ONCE: usize = 4;
 const INGRESS_WAIT: Duration = Duration::from_millis(3_000);
 const INGRESS_WAITING: usize = 256;
 
@@ -126,6 +127,23 @@ impl Drop for Taken<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Arrived<'a> {
+    tool: &'a Tool,
+    ingress: &'a SignedIngress,
+    given: &'a Value,
+    parsed: &'a Value,
+    input: &'a Value,
+    request: &'a IngressRequest,
+    surface: Surface,
+}
+
+fn together(mut results: Vec<CallResult>) -> CallResult {
+    let again = |result: &CallResult| matches!(result, CallResult::Err(error) if error.status() == 429 || error.status() == 409 || error.status() >= 500);
+    let at = results.iter().position(again).or_else(|| results.iter().position(|result| matches!(result, CallResult::Ok { .. }))).unwrap_or(0);
+    results.swap_remove(at)
+}
+
 fn is_verified(verified: &VerifiedEvent) -> bool {
     let units = verified.event_id.encode_utf16().count();
     is_uuid(&verified.connection_id) && is_uuid(&verified.account_id) && verified.sub_account_id.as_deref().is_none_or(is_uuid) && units > 0 && units <= 512
@@ -214,13 +232,32 @@ impl Runtime {
         let given = if input.is_null() { Value::Object(serde_json::Map::new()) } else { input.clone() };
         let Ok(parsed) = tool.input.parse(&given) else { return self.refuse_event(name, "the input does not match the tool") };
         let request = receiving.request.clone().unwrap_or_default();
-        let verified = match (ingress.verify)(parsed.clone(), IngressRequest { now: Some(self.now()), ..request.clone() }).await {
-            Ok(verified) => verified,
+        let asked = IngressRequest { now: Some(self.now()), ..request.clone() };
+        let verified = match &ingress.verify_all {
+            Some(verify_all) => verify_all(parsed.clone(), asked).await,
+            None => (ingress.verify)(parsed.clone(), asked).await.map(|verified| verified.map(|one| vec![one])),
+        };
+        let verified: Vec<VerifiedEvent> = match verified {
+            Ok(Some(verified)) if verified.is_empty() => return CallResult::Ok { data: serde_json::json!({"applied": false}), operation: None },
+            Ok(verified) => verified.into_iter().flatten().filter(is_verified).collect(),
             Err(error) => return self.failure(Fail::Error(error), name),
         };
-        let Some(verified) = verified.filter(is_verified) else { return self.refuse_event(name, "the signature did not verify") };
+        if verified.is_empty() {
+            return self.refuse_event(name, "the signature did not verify");
+        }
+        let event = Arrived { tool: &tool, ingress, given: &given, parsed: &parsed, input: &input, request: &request, surface: receiving.surface.unwrap_or(Surface::Rest) };
+        let mut results = Vec::with_capacity(verified.len());
+        for some in verified.chunks(RECEIVED_AT_ONCE) {
+            results.extend(futures::future::join_all(some.iter().map(|verified| self.receive_verified(&event, verified))).await);
+        }
+        together(results)
+    }
+
+    async fn receive_verified(&self, event: &Arrived<'_>, verified: &VerifiedEvent) -> CallResult {
+        let Arrived { tool, ingress, given, parsed, input, request, surface } = *event;
+        let name = tool.name;
         let tenant = TenantContext::new(verified.account_id.clone(), verified.sub_account_id.clone(), Principal::new(PrincipalKind::Provider, verified.connection_id.clone()), 1);
-        let quota = ingress.quota.as_ref().and_then(|quota| quota(&parsed, &request));
+        let quota = ingress.quota.as_ref().and_then(|quota| quota(parsed, request));
         let admit = async {
             if let (Some(quota), Some(database)) = (&quota, self.database()) {
                 let values = params![event_operation_id(&verified.event_id), format!("{name}:{}", quota.key), i64::from(quota.calls), i64::from(quota.seconds)];
@@ -246,9 +283,8 @@ impl Runtime {
                     return CallResult::Err(refused);
                 }
             }
-            let loss = ingress.after_region_loss.as_ref().map_or("keep", |loss| loss(&parsed));
+            let loss = ingress.after_region_loss.as_ref().map_or("keep", |loss| loss(parsed));
             if let (Some(inbound), true) = (self.seams().find::<dyn InboundArchive>(), loss != "live") {
-                let surface = receiving.surface.unwrap_or(Surface::Rest);
                 let event = KeptInboundEvent { v: 1, tool: name.to_owned(), input: given.clone(), verified: verified.clone(), surface, at: iso(self.now()) };
                 if let Err(error) = inbound.keep(&event).await {
                     self.report(&error.to_string(), name);
@@ -258,8 +294,8 @@ impl Runtime {
                 }
             }
             let guide = self.guide_of(name, &tenant, None).await;
-            let call = CallOptions::new(tenant.clone(), receiving.surface.unwrap_or(Surface::Rest));
-            let prepared = match self.prepare(name, &input, &call, Origin { event_id: Some(verified.event_id.clone()), guide, ..Origin::default() }) {
+            let call = CallOptions::new(tenant.clone(), surface);
+            let prepared = match self.prepare(name, input, &call, Origin { event_id: Some(verified.event_id.clone()), guide, ..Origin::default() }) {
                 Ok(prepared) => prepared,
                 Err(fail) => return self.failure(fail, name),
             };
@@ -267,7 +303,7 @@ impl Runtime {
             match boxed(|| self.in_transaction_or(prepared, None, Some(&refused))).await {
                 Ok(CallResult::Ok { data, operation: Some(operation) }) if operation.replayed && ingress.replayed.is_some() => {
                     let replayed = ingress.replayed.as_ref().map_or(Value::Null, |replayed| replayed(data));
-                    match Self::parse_output(&tool, replayed) {
+                    match Self::parse_output(tool, replayed) {
                         Ok(data) => CallResult::Ok { data, operation: Some(operation) },
                         Err(fail) => self.failure(fail, name),
                     }

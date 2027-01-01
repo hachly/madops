@@ -1,0 +1,100 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "madops",
+  "title": "madOps",
+  "description": "Search madOps CRM contacts and opportunities, create contacts and tasks, and add notes in any client's Sub-account.",
+  "icon": "icon.png",
+  "author": "madops",
+  "platforms": [
+    "macOS",
+    "Windows"
+  ],
+  "categories": [
+    "Productivity",
+    "Communication"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "crm",
+    "contacts",
+    "deals",
+    "sales pipeline",
+    "agency"
+  ],
+  "preferences": [
+    {
+      "name": "apiKey",
+      "title": "API Key",
+      "description": "Make one in madOps under Settings, API keys. Raycast sends it only to madOps.",
+      "type": "password",
+      "required": true,
+      "placeholder": "psk_..."
+    },
+    {
+      "name": "subAccountId",
+      "title": "Default Sub-account ID",
+      "description": "Optional. The part after /s/ in the address when that Sub-account is open. If your key reaches only some Sub-accounts, list their IDs with commas between them.",
+      "type": "textfield",
+      "required": false,
+      "placeholder": "Leave empty to choose in Raycast"
+    }
+  ],
+  "commands": [
+    {
+      "name": "search-contacts",
+      "title": "Search Contacts",
+      "subtitle": "madOps",
+      "description": "Find a contact by name, email or phone, then open it, copy its details, add a note or create a task.",
+      "mode": "view"
+    },
+    {
+      "name": "create-contact",
+      "title": "Create Contact",
+      "subtitle": "madOps",
+      "description": "Add a contact with an email or phone. If someone already has it, their contact is filled in instead of added twice.",
+      "mode": "view"
+    },
+    {
+      "name": "add-note",
+      "title": "Add Note",
+      "subtitle": "madOps",
+      "description": "Add a note to a contact.",
+      "mode": "view"
+    },
+    {
+      "name": "create-task",
+      "title": "Create Task",
+      "subtitle": "madOps",
+      "description": "Create a task with a due date and priority, and link it to a contact.",
+      "mode": "view"
+    },
+    {
+      "name": "search-opportunities",
+      "title": "Search Opportunities",
+      "subtitle": "madOps",
+      "description": "Find an opportunity by name and see its stage, status and value.",
+      "mode": "view"
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "2.18.0",
+    "@raycast/utils": "2.3.3"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "2.2.0",
+    "@types/node": "26.6.5",
+    "@types/react": "19.3.0",
+    "eslint": "10.13.0",
+    "prettier": "3.8.4",
+    "typescript": "6.0.3"
+  },
+  "scripts": {
+    "build": "ray build",
+    "dev": "ray develop",
+    "fix-lint": "ray lint --fix",
+    "lint": "ray lint",
+    "prepublishOnly": "echo \"\\n\\nTo publish to the Raycast Store, use \\`npm run publish\\`, not \\`npm publish\\`.\\n\\n\" && exit 1",
+    "test": "node --test tests/*.test.ts",
+    "publish": "npx @raycast/api@latest publish"
+  }
+}

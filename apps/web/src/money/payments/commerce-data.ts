@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { useCallback } from 'react';
-import { ReadCache, useApi, useCachedToolRead, useSession, useToolQuery } from '../../api/api-context.tsx';
+import { addressLines } from '@mados/shared';
+import { useSession, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useAllowed } from '../../api/boot.ts';
 import { useCountryName } from '../../shared/country-picker.tsx';
-import { addressLines } from '@mados/shared';
+import { useWholeList } from '../../shared/pages.tsx';
 
 export type ListedProduct = ToolOutput<'payments.products.list'>['products'][number];
 
 const CLIENT_READ = ['clients.get'] as const;
 
-export function useBusiness(subAccountId: string): { name: string; address: string[]; currency: string | null; settled: boolean } {
+export function useBusiness(subAccountId: string): { name: string; address: string[]; country: string | null; currency: string | null; settled: boolean } {
   const { session } = useSession();
   const countryName = useCountryName();
   const may = useAllowed(CLIENT_READ);
@@ -24,7 +24,7 @@ export function useBusiness(subAccountId: string): { name: string; address: stri
   const name = profile.data?.name ?? session?.subAccounts.find((s) => s.id === subAccountId)?.name ?? '';
   const place = profile.data?.address ?? null;
   const address = place ? addressLines(place, countryName) : [];
-  return { name, address, currency: profile.data?.currency ?? null, settled };
+  return { name, address, country: profile.data?.country ?? null, currency: profile.data?.currency ?? null, settled };
 }
 
 export function useSellingCurrency(): string | null {
@@ -47,35 +47,12 @@ export function useGivenCurrency(lines: readonly { priceId?: string; unitAmount?
   return pricedIds.length === 0 || catalogue.complete ? place : { currency: null, error: null, retry: place.retry };
 }
 
+const ALL_PRODUCTS = {};
+const priceIdsOf = (product: ListedProduct) => product.prices.map((price) => price.id);
+
 export function useAllProducts(priceIds?: readonly string[]) {
-  const { cache, call } = useApi();
-  const first = useToolQuery('payments.products.list', priceIds?.length === 0 ? null : { limit: 200 });
-  const firstProducts = first.data?.products ?? [];
-  const missing = priceIds ? new Set(priceIds) : null;
-  if (missing) for (const product of firstProducts) for (const price of product.prices) missing.delete(price.id);
-  const cursor = first.data?.cursor;
-  const remainder = useCallback(async (input: { after: string; missing: string[] | null }) => {
-    const products: ListedProduct[] = [];
-    const seen = new Set<string>();
-    const wanted = input.missing ? new Set(input.missing) : null;
-    let next: string | null = input.after;
-    const watch = ReadCache.key('payments.products.list', input);
-    while (next !== null && !seen.has(next) && wanted?.size !== 0) {
-      if (!cache.observed(watch)) throw new DOMException('The catalogue is no longer open.', 'AbortError');
-      seen.add(next);
-      const ask: { limit: number; cursor: string } = { limit: 200, cursor: next };
-      const page: ToolOutput<'payments.products.list'> = await cache.share(ReadCache.key('payments.products.list', ask), () => call('payments.products.list', ask));
-      for (const product of page.products) {
-        products.push(product);
-        if (wanted) for (const price of product.prices) wanted.delete(price.id);
-      }
-      next = page.cursor;
-    }
-    return { products, complete: next === null };
-  }, [cache, call]);
-  const tail = useCachedToolRead('payments.products.list', cursor && missing?.size !== 0 ? { after: cursor, missing: missing ? [...missing].sort() : null } : null, remainder);
-  const products = [...firstProducts, ...(tail.data?.products ?? [])];
+  const list = useWholeList('payments.products.list', 'products', priceIds?.length === 0 ? null : ALL_PRODUCTS, priceIds ? { ids: priceIds, idsOf: priceIdsOf } : undefined);
   const prices = new Map<string, { product: ListedProduct; price: ListedProduct['prices'][number] }>();
-  for (const product of products) for (const price of product.prices) prices.set(price.id, { product, price });
-  return { products, prices, complete: first.data !== undefined && (!cursor || tail.data?.complete === true) };
+  for (const product of list.rows) for (const price of product.prices) prices.set(price.id, { product, price });
+  return { products: list.rows, prices, complete: list.complete };
 }

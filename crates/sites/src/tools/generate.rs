@@ -6,29 +6,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use madops_base::context::{BusinessEventInput, CallResult, Caller, ChangeLine, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
+use madops_base::context::{BusinessEventInput, CallResult, Caller, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::{Db, Param, Row, TxOptions};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::{date_parse, truthy};
 use madops_base::json::{iso_ms, same_value};
 use madops_base::record::schemas::ID;
-use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
-use madops_base::record::util::{acting_user, json_object};
+use madops_base::record::util::acting_user;
 use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, Place, changed, db_of, invalid, not_found, one, place_of, record_tool, rows};
 use madops_base::seams::engine::{ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
 use madops_base::shared::js;
+use madops_base::shared::local_time::length_in_words;
 use madops_base::shared::money::{Money, format_currency_en};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, UndoRule, handler};
-use madops_base::visibility::RecordVisibility;
 use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform, params};
+use madops_base::kit::bearer_text;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::ai_draft::{DRAFT, ModelAsk, Turn, answer_json, ask_model, ask_model_by, draft_cost, draft_estimate, draft_refusal, hold_run, release_run};
 use crate::deps::{Deps, deps, now_iso, project_out};
@@ -36,29 +34,25 @@ use crate::format::{Files, PROJECT_TYPES, Problem, SITE_FILE, SITE_PATH, page_pa
 use crate::library::{Library, library};
 use crate::new_project::{NewProject, brand_styles, insert_new_project, require_site_room};
 use crate::page_draft::{
-    BriefPage, Drafted, ImageWant, PageBrief, PageGoal, Sends, calendar_by_words, drafted_of, gaps_of, image_wants, kind_of, minutes_said, outline_for, outline_schema, page_brief, page_nodes, placeholders_in, promises_in, review_brief, sections_schema, sends_nothing, shaped, with_length,
-    without_promises,
+    BriefPage, Drafted, ImageWant, OUTLINE_SYSTEM, Outline, PAGE_SYSTEM, PageBrief, PageGoal, blanks_in, drafted_of, gaps_brief, gaps_of, image_wants, kind_of, outline_brief, outline_schema, page_brief, page_nodes, sections_schema, shaped,
 };
 use crate::save::{SaveOptions, checked, refuse, save_files};
 use crate::schemas::{instant, project};
 use crate::starters::start_files;
-use crate::store::{LoadOptions, MODULE, PROJECT_KIND, ProjectTarget, draft_of, load_project, require_project, state_of};
-use crate::studio_run::{AskOptions, StudioState, ask_studio, empty_answer, is_studio, judge_studio, prepare_studio, studio_ask, studio_progress, studio_turn};
+use crate::store::{LoadOptions, MODULE, load_project, require_project};
 use crate::tools::editor::{MadeFor, check_locks, project_of_input};
+use crate::tools::languages::LANGUAGE_CODES;
+use madops_base::digest::sha256_hex as hash_of;
 
 const GENERATED_TYPES: [&str; 4] = ["website", "funnel", "store", "blog"];
 const MEDIA: &str = "ai.media.generate";
 const MOST_IMAGES: usize = 4;
 const REQUEST_MS: i64 = 25_000;
-const STUDIO_MODEL_MS: i64 = 150_000;
-const STUDIO_CLAIM_MS: i64 = 200_000;
-const STUDIO_RESCUE_MS: i64 = STUDIO_CLAIM_MS + 10_000;
+const MODEL_MS: i64 = 150_000;
+const OUTSIDE_MS: i64 = 200_000;
 const LEASE_MS: i64 = 20_000;
 const RENEW_MS: u64 = 5_000;
 const RESCUE_MS: i64 = LEASE_MS + 2_000;
-const MOST_TRIES: i64 = 4;
-const BACKOFF_MS: [i64; 4] = [15_000, 45_000, 120_000, 240_000];
-const PICTURE_TRIES: i64 = 3;
 const LOCK_WAIT_MS: i64 = 60_000;
 const MOST_RUNNING: i64 = 3;
 pub const STEP_TOOL: &str = "sites.generations.step";
@@ -66,7 +60,6 @@ const FINISH_TOOL: &str = "sites.generations.finish";
 const PICTURE_TOOL: &str = "sites.generations.picture";
 const ANSWER_TOOL: &str = "sites.generations.answer";
 const EDITOR_GENERATION: &str = "sites.editor.generation";
-const STUDIO_RUN: &str = "sites.studio.run";
 const SETTLE: &str = "ai.turns.settle";
 const FINISH_BY_MS: i64 = 20_000;
 const STEP_DUE: &str = "sites.generation.step";
@@ -75,16 +68,13 @@ const SIGNUP_FORM: &str = "pending-signup";
 const CONTACT_FORM: &str = "pending-contact";
 const SYSTEM_FONT: &str = "system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif";
 const PLAIN_FONT: &str = "Helvetica, Arial, sans-serif";
-const PAGE_STATES: [&str; 6] = ["waiting", "writing", "written", "reviewing", "done", "failed"];
+const PAGE_STATES: [&str; 5] = ["waiting", "writing", "written", "done", "failed"];
 const JS_SPACE: &str = r"[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
 
 fn step_key(id: &str) -> String {
     format!("sites.generation:{id}")
 }
 
-static BOOKS_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^(?:book|booking|bookings|appointments?|consultations?|consult|discovery call|strategy call|sessions?|check-up|visit)\b").expect("books"));
-static FREE_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^(?:free|complimentary)\b").expect("free"));
-static FREE_PLAIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bno (?:charge|cost)\b|\bat no cost\b|\bwithout charge\b").expect("free plain"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("{JS_SPACE}+")).expect("spaces"));
 static TAIL_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("{JS_SPACE}+[^\\t\\n\\x0B\\x0C\\r \\x{{A0}}\\x{{1680}}\\x{{2000}}-\\x{{200A}}\\x{{2028}}\\x{{2029}}\\x{{202F}}\\x{{205F}}\\x{{3000}}\\x{{FEFF}}]*$")).expect("tail word"));
 static CONTROLS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}]").expect("controls"));
@@ -92,54 +82,18 @@ static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/+").expect("sl
 static UNSAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9/._~-]+").expect("unsafe"));
 static DOUBLE_SLASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").expect("double slash"));
 static EDGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-/]+|[-/]+$").expect("edges"));
-static BOOK_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(https?://[^/]+)?/book/").expect("book link"));
+static BOOK_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^https?://[^/]+/book/").expect("book link"));
 static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^.!?]+[.!?]*").expect("sentence"));
 static NOTHING_SAID: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{JS_SPACE}*Nothing was (?:kept|charged|saved)(?-u:\\b)")).expect("nothing said"));
 static LAST_STOP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!]?$").expect("last stop"));
 static PICTURES_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9]+) of ([0-9]+) pictures could not be made \(").expect("pictures note"));
 
-fn word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+fn most_pages(type_: &str) -> i64 {
+    if type_ == "funnel" { 4 } else { 8 }
 }
 
-fn starts(text: &str) -> impl Iterator<Item = (Option<char>, &str)> {
-    text.char_indices().map(move |(i, _)| (text[..i].chars().next_back(), &text[i..]))
-}
-
-fn books(prompt: &str) -> bool {
-    starts(prompt).any(|(before, rest)| !before.is_some_and(|c| c == '-' || word_char(c)) && BOOKS_AT.is_match(rest))
-}
-
-fn feel_before(text: &str, at: usize) -> bool {
-    let head = &text[..at];
-    if head.len() < 5 || !head.is_char_boundary(head.len() - 5) || !head[head.len() - 5..].eq_ignore_ascii_case("feel ") {
-        return false;
-    }
-    !head[..head.len() - 5].chars().next_back().is_some_and(word_char)
-}
-
-fn free(words: &str) -> bool {
-    let lead = words.char_indices().any(|(i, _)| {
-        let before = words[..i].chars().next_back();
-        !before.is_some_and(|c| c == '-' || word_char(c)) && !feel_before(words, i) && FREE_AT.is_match(&words[i..])
-    });
-    lead || FREE_PLAIN.is_match(words)
-}
-
-static SAID_PAGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(one|single|1|two|2|three|3|four|4|five|5|six|6|seven|7|eight|8)[- ]pages?(?:[- ](?:web ?site|site|funnel)\b|\s*[.:;!]|\s*$)").expect("said pages"));
-
-fn said_pages(prompt: &str) -> Option<i64> {
-    let said = SAID_PAGES.captures(prompt)?;
-    let words = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
-    let word = said[1].to_lowercase();
-    if word == "single" {
-        return Some(1);
-    }
-    word.parse::<i64>().ok().or_else(|| words.iter().position(|w| *w == word).map(|at| at as i64 + 1))
-}
-
-fn pages_for(type_: &str, pages: Option<i64>, prompt: &str) -> i64 {
-    pages.or_else(|| said_pages(prompt)).unwrap_or(if type_ == "funnel" { if books(prompt) { 3 } else { 2 } } else { 4 })
+fn pages_for(input: &Value) -> i64 {
+    input.get("pages").and_then(Value::as_i64).unwrap_or_else(|| most_pages(input.get("type").and_then(Value::as_str).unwrap_or("")))
 }
 
 fn price_text(amount_micros: f64, currency: &str) -> String {
@@ -151,20 +105,16 @@ fn images_for(pages: i64) -> i64 {
     (MOST_IMAGES as i64).min(2 * pages)
 }
 
-fn address_from(said: &Value, index: usize, taken: &mut BTreeSet<String>) -> String {
-    let raw = said.as_str().unwrap_or("");
-    let mut path = if index == 0 {
+fn address_from(said: &Value, title: &str, index: usize, taken: &mut BTreeSet<String>) -> String {
+    let path = if index == 0 {
         "/".to_owned()
     } else {
-        let lower = js::to_lower(raw);
+        let lower = js::to_lower(said.as_str().unwrap_or(""));
         let a = SLASHES.replace(&lower, "");
         let b = UNSAFE.replace_all(&a, "-");
         let c = DOUBLE_SLASH.replace_all(&b, "/");
-        format!("/{}", EDGES.replace_all(&c, ""))
+        [EDGES.replace_all(&c, "").into_owned(), super::blog::dashed(title), format!("page-{}", index + 1)].into_iter().map(|p| format!("/{p}")).find(|p| p != "/" && SITE_PATH.is_match(p)).unwrap_or_default()
     };
-    if !SITE_PATH.is_match(&path) || (path == "/" && index > 0) {
-        path = format!("/page-{}", index + 1);
-    }
     let mut unique = path.clone();
     let mut n = 2;
     while taken.contains(&unique) {
@@ -186,19 +136,20 @@ async fn must(ctx: &Ctx, name: &str, input: Value) -> Result<Value, Error> {
     call(&ctx.tools(), name, input).await?.map_err(Error::from)
 }
 
-async fn form_for(ctx: &Ctx, name: &str, holders: &[String], submit_text: &str, publish: bool) -> Result<String, Error> {
+async fn form_for(ctx: &Ctx, name: &str, holders: &[String], labels: &BTreeMap<String, String>, submit_text: &str, publish: bool) -> Result<String, Error> {
     let has = |kind: &str| holders.iter().any(|h| h == kind);
     let contact = has("contact");
     let apply = has("sales");
-    let mut fields = vec![json!({ "key": "name", "label": "Your name", "type": "text", "mapTo": "contact.name", "required": true }), json!({ "key": "email", "label": "Email", "type": "email", "mapTo": "contact.email", "required": true })];
+    let label = |key: &str, plain: &str| labels.get(key).cloned().unwrap_or_else(|| plain.to_owned());
+    let mut fields = vec![json!({ "key": "name", "label": label("name", "Your name"), "type": "text", "mapTo": "contact.name", "required": true }), json!({ "key": "email", "label": label("email", "Email"), "type": "email", "mapTo": "contact.email", "required": true })];
     if contact || apply || has("booking") {
-        fields.push(json!({ "key": "phone", "label": "Phone", "type": "phone", "mapTo": "contact.phone", "required": false }));
+        fields.push(json!({ "key": "phone", "label": label("phone", "Phone"), "type": "phone", "mapTo": "contact.phone", "required": false }));
     }
     if contact {
-        fields.push(json!({ "key": "message", "label": "How can we help?", "type": "text", "multiline": true, "mapTo": null, "required": true }));
+        fields.push(json!({ "key": "message", "label": label("message", "How can we help?"), "type": "text", "multiline": true, "mapTo": null, "required": true }));
     }
     if apply {
-        fields.push(json!({ "key": "about", "label": "Tell us a little about yourself and what you want from this", "type": "text", "multiline": true, "mapTo": null, "required": false }));
+        fields.push(json!({ "key": "about", "label": label("about", "Tell us a little about yourself and what you want from this"), "type": "text", "multiline": true, "mapTo": null, "required": false }));
     }
     let mut input = Map::new();
     input.insert("name".into(), json!(js::slice(name, 0, Some(255))));
@@ -230,42 +181,46 @@ struct Bookable {
     name: String,
     minutes: f64,
     link: String,
-    sends: Sends,
+    confirms: Vec<String>,
+    reminds: Vec<String>,
     price: Option<(f64, String)>,
 }
 
 fn channels(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|list| list.iter().map(|x| x.get("channel").and_then(Value::as_str).unwrap_or("").to_owned()).collect()).unwrap_or_default()
+    let mut said: Vec<String> = Vec::new();
+    for channel in value.and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.get("channel").and_then(Value::as_str)) {
+        let word = match channel {
+            "sms" | "mms" => "text",
+            "call" => "phone call",
+            other => other,
+        };
+        if !said.iter().any(|s| s == word) {
+            said.push(word.to_owned());
+        }
+    }
+    said
 }
 
-async fn bookable(tools: &Caller, host: Option<&str>) -> Result<Vec<Bookable>, Error> {
+async fn bookable(tools: &Caller) -> Result<Vec<Bookable>, Error> {
     let Ok(listed) = call(tools, "calendars.list", json!({})).await? else { return Ok(Vec::new()) };
     let calendars = listed.get("calendars").and_then(Value::as_array).cloned().unwrap_or_default();
     Ok(calendars
         .iter()
         .filter_map(|c| {
-            let raw = c.get("link").and_then(Value::as_str).unwrap_or("");
-            let link = if raw.starts_with("http:") || raw.starts_with("https:") {
-                Some(raw.to_owned())
-            } else {
-                host.map(|host| format!("https://{host}{raw}"))
-            };
+            let link = c.get("link").and_then(Value::as_str).filter(|link| BOOK_LINK.is_match(link))?.to_owned();
             let payment = c.get("payment").filter(|p| !p.is_null());
             let charged = [payment.and_then(|p| p.get("price")), payment.and_then(|p| p.get("deposit"))]
                 .into_iter()
                 .flatten()
                 .find(|m| !m.is_null() && m.get("amountMicros").and_then(Value::as_f64).is_some_and(|n| n > 0.0))
                 .map(|m| (m.get("amountMicros").and_then(Value::as_f64).unwrap_or(0.0), m.get("currency").and_then(Value::as_str).unwrap_or("").to_owned()));
-            let link = link?;
-            if !BOOK_LINK.is_match(raw) {
-                return None;
-            }
             Some(Bookable {
                 id: c.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
                 name: c.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
                 minutes: c.get("durationMinutes").and_then(Value::as_f64).unwrap_or(0.0),
                 link,
-                sends: Sends { confirm: channels(c.get("confirmations")), remind: channels(c.get("reminders")) },
+                confirms: channels(c.get("confirmations")),
+                reminds: channels(c.get("reminders")),
                 price: charged,
             })
         })
@@ -278,13 +233,6 @@ struct Planned {
     title: String,
     path: String,
     kind: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Tries {
-    unit: String,
-    count: i64,
-    next: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -306,23 +254,30 @@ struct RunState {
     type_: String,
     prompt: String,
     count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    least: Option<i64>,
     brand: Map<String, Value>,
     host: Option<String>,
     business: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     calendar_id: Option<String>,
     calendar: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sends: Option<Sends>,
+    sent: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     minutes: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notes: Option<Vec<String>>,
     plan: Option<Vec<Planned>>,
     drafts: Vec<Value>,
-    reviewed: Vec<Value>,
+    #[serde(rename = "reviewed")]
+    settled: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    labels: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     done: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,8 +314,6 @@ struct RunState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     costs: BTreeMap<String, Money>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    tries: Option<Tries>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     failed_page: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim: Option<Claim>,
@@ -390,15 +343,19 @@ impl RunState {
         self.drafts[page] = serde_json::to_value(drafted).unwrap_or(Value::Null);
     }
 
-    fn reviewed(&self, page: usize) -> bool {
-        self.reviewed.get(page) == Some(&Value::Bool(true))
+    fn gaps(&self, page: usize) -> Vec<String> {
+        self.draft(page).map(|draft| gaps_of(&draft, !goal_of(self, page).href.is_empty())).unwrap_or_default()
     }
 
-    fn set_reviewed(&mut self, page: usize) {
-        while self.reviewed.len() <= page {
-            self.reviewed.push(Value::Null);
+    fn settled(&self, page: usize) -> bool {
+        self.settled.get(page) == Some(&Value::Bool(true)) || (self.has_draft(page) && self.gaps(page).is_empty())
+    }
+
+    fn settle(&mut self, page: usize) {
+        while self.settled.len() <= page {
+            self.settled.push(Value::Null);
         }
-        self.reviewed[page] = Value::Bool(true);
+        self.settled[page] = Value::Bool(true);
     }
 
     fn theirs(&self) -> &[String] {
@@ -416,6 +373,10 @@ impl RunState {
     fn business_or_prompt(&self) -> String {
         self.business.clone().unwrap_or_else(|| js::slice(&self.prompt, 0, Some(80)))
     }
+
+    fn called(&self) -> String {
+        [self.business.clone(), self.name.clone()].into_iter().flatten().find(|name| !name.contains("{{")).unwrap_or_else(|| js::slice(&self.prompt, 0, Some(80)))
+    }
 }
 
 fn run_of(state: &Value) -> Result<RunState, Error> {
@@ -426,9 +387,7 @@ fn run_of(state: &Value) -> Result<RunState, Error> {
     serde_json::from_value(state).map_err(|error| Error::other(format!("a Sites generation's state does not read: {error}")))
 }
 
-fn studio_state(state: &Value) -> Result<StudioState, Error> {
-    serde_json::from_value(state.clone()).map_err(|error| Error::other(format!("an AI studio run's state does not read: {error}")))
-}
+const NOT_STUDIO: &str = "state->>'kind' IS DISTINCT FROM 'studio'";
 
 fn value_of<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
@@ -446,7 +405,7 @@ struct Want {
 enum Unit {
     Outline,
     Draft(usize),
-    Review(usize),
+    Fill(usize),
     Setup,
     Save(usize),
     Picture(Want),
@@ -456,25 +415,17 @@ enum Unit {
 
 impl Unit {
     fn is_text(&self) -> bool {
-        matches!(self, Unit::Outline | Unit::Draft(_) | Unit::Review(_))
+        matches!(self, Unit::Outline | Unit::Draft(_) | Unit::Fill(_))
     }
 
     fn key(&self) -> String {
         match self {
             Unit::Outline => "outline".to_owned(),
             Unit::Draft(page) => format!("draft-{page}"),
-            Unit::Review(page) => format!("review-{page}"),
+            Unit::Fill(page) => format!("fill-{page}"),
             _ => String::new(),
         }
     }
-}
-
-fn tries_of(state: &RunState, key: &str) -> i64 {
-    state.tries.as_ref().filter(|t| t.unit == key).map_or(0, |t| t.count)
-}
-
-fn hash_of(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn with_at(list: Option<&Vec<Option<String>>>, size: usize, index: usize, value: Option<String>) -> Vec<Option<String>> {
@@ -501,8 +452,8 @@ fn turn_of(id: &str, state: &RunState) -> Turn {
     Turn { id: format!("sites.generation:{id}:{}", state.attempt_key()), max_calls: 50.min(2 * state.count + 3), hold: Some(true) }
 }
 
-fn retried(error: &Error) -> bool {
-    error.as_tool().is_some_and(|t| matches!(t.code, ErrorCode::Internal | ErrorCode::OperationInProgress))
+fn unanswered(error: &Error) -> bool {
+    error.in_progress() || error.as_tool().is_some_and(|t| t.code == ErrorCode::Internal)
 }
 
 fn not_made(error: &ToolError) -> &'static str {
@@ -521,50 +472,50 @@ fn form_node(which: &str) -> Value {
     json!({ "type": "form", "props": { "formId": which } })
 }
 
-fn goal(href: &str, label: &str, holds: Option<Value>, place: &'static str) -> PageGoal {
-    PageGoal { href: href.to_owned(), label: label.to_owned(), holds, place }
-}
-
 fn goal_of(state: &RunState, index: usize) -> PageGoal {
     let plan = state.plan();
+    let here = plan.get(index).map(|p| p.title.clone()).unwrap_or_default();
+    let goal = |href: &str, action: &str, holds: Option<Value>, place: &'static str| PageGoal { href: href.to_owned(), action: action.to_owned(), named: here.clone(), holds, place };
+    let on = |page: &Planned, href: &str, action: &str| PageGoal { href: href.to_owned(), action: format!("{action}, on the page \"{}\"", page.title), named: page.title.clone(), holds: None, place: "hero" };
     let Some(page) = plan.get(index) else { return goal("", "", None, "hero") };
     let funnel = state.type_ == "funnel";
     let next = if funnel { plan.get(index + 1) } else { None };
     if page.kind == "booking" {
         return match &state.calendar {
-            Some(link) if !link.is_empty() => goal("#book", "Book now", Some(json!({ "type": "calendar", "props": { "link": link } })), "hero"),
-            _ => goal("#signup", "Request a time", Some(form_node(SIGNUP_FORM)), "hero"),
+            Some(link) if !link.is_empty() => {
+                let props = state.calendar_id.as_ref().map_or_else(|| json!({ "link": link }), |id| json!({ "calendarId": id }));
+                goal("#book", "pick a time on the calendar", Some(json!({ "type": "calendar", "props": props })), "hero")
+            }
+            _ => goal("#signup", "ask for a time with the form", Some(form_node(SIGNUP_FORM)), "hero"),
         };
     }
     if funnel {
-        if page.kind == "thank-you" {
-            return if next.is_some() { goal("#next", "Continue", None, "hero") } else { goal("", "", None, "hero") };
-        }
-        if page.kind == "sales" {
-            return match next {
-                Some(n) if n.kind != "thank-you" => goal("#next", "Get started", None, "hero"),
-                _ => goal("#signup", "Apply now", Some(form_node(SIGNUP_FORM)), "cta"),
-            };
-        }
-        return goal("#signup", "Sign up", Some(form_node(SIGNUP_FORM)), "hero");
+        return match (page.kind.as_str(), next) {
+            ("thank-you", Some(next)) => on(next, "#next", "go on to the next step"),
+            ("thank-you", None) => goal("", "", None, "hero"),
+            ("sales", Some(next)) if next.kind != "thank-you" => on(next, "#next", "go on to the next step"),
+            ("sales", _) => goal("#signup", "take the offer with the form", Some(form_node(SIGNUP_FORM)), "cta"),
+            _ => goal("#signup", "send the form", Some(form_node(SIGNUP_FORM)), "hero"),
+        };
     }
     if page.kind == "contact" {
-        return goal("#signup", "Send", Some(form_node(CONTACT_FORM)), "hero");
+        return goal("#signup", "send their message with the form", Some(form_node(CONTACT_FORM)), "hero");
     }
     if page.kind == "thank-you" {
-        return goal("/", "Back to the home page", None, "hero");
+        return goal("/", "go back to the home page", None, "hero");
     }
-    let towards = plan.iter().find(|p| p.kind == "booking").map(|p| p.path.clone()).or_else(|| plan.iter().find(|p| p.kind == "contact").map(|p| p.path.clone()));
-    if let Some(towards) = towards
-        && towards != page.path
+    let find = |kind: &str| plan.iter().find(|p| p.kind == kind);
+    let towards = find("booking").map(|p| (p, "book")).or_else(|| find("contact").map(|p| (p, "get in touch")));
+    if let Some((there, action)) = towards
+        && there.path != page.path
     {
-        return goal(&towards, "Get in touch", None, "hero");
+        return on(there, &there.path, action);
     }
-    goal("#signup", "Get in touch", Some(form_node(CONTACT_FORM)), "cta")
+    goal("#signup", "get in touch with the form", Some(form_node(CONTACT_FORM)), "cta")
 }
 
-fn all_reviewed(state: &RunState) -> bool {
-    state.plan.as_ref().is_some_and(|plan| (0..plan.len()).all(|page| state.reviewed(page)))
+fn all_settled(state: &RunState) -> bool {
+    state.plan.as_ref().is_some_and(|plan| (0..plan.len()).all(|page| state.settled(page)))
 }
 
 fn picture_wants(state: &RunState) -> Vec<Want> {
@@ -607,8 +558,8 @@ fn next_unit(state: &RunState, now: i64) -> Unit {
         if !state.has_draft(page) {
             return Unit::Draft(page);
         }
-        if !state.reviewed(page) {
-            return Unit::Review(page);
+        if !state.settled(page) {
+            return Unit::Fill(page);
         }
     }
     if let Some(want) = picture_wants(state).into_iter().find(|w| !pictured(state, &w.key)) {
@@ -633,8 +584,8 @@ fn text_unit_of(state: &RunState) -> Option<Unit> {
         if !state.has_draft(page) {
             return Some(Unit::Draft(page));
         }
-        if !state.reviewed(page) {
-            return Some(Unit::Review(page));
+        if !state.settled(page) {
+            return Some(Unit::Fill(page));
         }
     }
     None
@@ -649,13 +600,12 @@ struct Progress {
 
 fn progress_of(state: &RunState, status: &str, now: Option<i64>) -> Progress {
     let plan = state.plan();
-    let wants = if all_reviewed(state) { picture_wants(state) } else { Vec::new() };
+    let wants = if all_settled(state) { picture_wants(state) } else { Vec::new() };
     let settled = wants.iter().filter(|w| pictured(state, &w.key)).count() as i64;
-    let total = 3 + 2 * state.plan.as_ref().map_or(state.count, |p| p.len() as i64) + wants.len() as i64;
+    let total = 3 + state.plan.as_ref().map_or(state.count, |p| p.len() as i64) + wants.len() as i64;
     let counted = i64::from(state.plan.is_some())
         + i64::from(state.project_id.as_deref().is_some_and(|p| !p.is_empty()))
-        + state.drafts.iter().filter(|d| !d.is_null()).count() as i64
-        + state.reviewed.iter().filter(|r| truthy(r)).count() as i64
+        + (0..plan.len()).filter(|page| state.settled(*page)).count() as i64
         + settled
         + i64::from(state.finished == Some(true));
     let unit = if status == "running" && state.finished != Some(true) { Some(next_unit(state, 0)) } else { None };
@@ -665,39 +615,25 @@ fn progress_of(state: &RunState, status: &str, now: Option<i64>) -> Progress {
         None => "Done".to_owned(),
         Some(Unit::Outline) => "Planning the pages".to_owned(),
         Some(Unit::Setup) => "Setting up the Site".to_owned(),
-        Some(Unit::Draft(page)) => format!("Writing {}", state.title(*page)),
-        Some(Unit::Review(page)) => format!("Reviewing {}", state.title(*page)),
+        Some(Unit::Draft(page) | Unit::Fill(page)) => format!("Writing {}", state.title(*page)),
         Some(Unit::Picture(_)) => format!("Making the pictures ({} of {})", settled + 1, wants.len()),
         Some(Unit::Wait(_) | Unit::Save(_)) => format!("Waiting to save {}: someone is editing it", title_at(waiting_on)),
         Some(Unit::Finish) => "Putting the finishing touches".to_owned(),
     };
-    if let Some(unit) = &unit {
-        let trying = match unit {
-            u if u.is_text() => state.tries.as_ref().is_some_and(|t| t.unit == u.key()),
-            Unit::Picture(want) => state.tries.as_ref().is_some_and(|t| t.unit == format!("picture-{}", want.key)),
-            _ => false,
-        };
-        if trying {
-            doing = format!("{doing} (trying again shortly)");
-        }
-        if let (Some(now), Some(claim)) = (now, &state.claim)
-            && parse_ms(&claim.until) < now as f64
-        {
-            doing = "Resuming…".to_owned();
-        }
+    if unit.is_some()
+        && let (Some(now), Some(claim)) = (now, &state.claim)
+        && parse_ms(&claim.until) < now as f64
+    {
+        doing = "Resuming…".to_owned();
     }
     let page_state = |page: usize| -> &'static str {
         if status == "failed" && state.failed_page == Some(page as i64) {
             return "failed";
         }
-        if state.reviewed(page) {
-            return if state.pending_at(page) { "reviewing" } else { "done" };
+        if state.settled(page) {
+            return if state.pending_at(page) { "written" } else { "done" };
         }
-        let current = matches!(&unit, Some(Unit::Draft(p) | Unit::Review(p)) if *p == page);
-        if state.has_draft(page) {
-            return if current { "reviewing" } else { "written" };
-        }
-        if current { "writing" } else { "waiting" }
+        if matches!(&unit, Some(Unit::Draft(p) | Unit::Fill(p)) if *p == page) { "writing" } else { "waiting" }
     };
     let pages = plan.iter().enumerate().map(|(page, p)| json!({ "id": p.id, "title": p.title, "path": p.path, "state": page_state(page) })).collect();
     Progress { done: if status == "done" { total } else { counted.min(total) }, total, doing, pages }
@@ -742,13 +678,16 @@ fn page_text(lib: &Library, state: &RunState, index: usize, year: &str) -> Resul
         header_props.insert("logo".into(), logo);
     }
     header_props.insert("links".into(), Value::Array(links.clone()));
-    if !(funnel || aim.href.is_empty() || aim.href.starts_with('#')) {
-        header_props.insert("buttonText".into(), json!(aim.label));
+    let drafted = state.draft(index);
+    if let Some(drafted) = &drafted
+        && !(funnel || aim.href.is_empty() || aim.href.starts_with('#'))
+    {
+        header_props.insert("buttonText".into(), json!(aim.words(drafted)));
         header_props.insert("buttonHref".into(), json!(aim.href));
     }
     let header = json!({ "type": "header", "props": header_props });
     let footer = json!({ "type": "footer", "props": { "name": business, "links": links, "note": format!("© {year} {business}") } });
-    let Some(drafted) = state.draft(index) else {
+    let Some(drafted) = drafted else {
         let hero = json!({ "type": "hero", "props": { "headline": page.title, "subheadline": "This page is being written with AI. It fills in here on its own in a minute or two.", "layout": "centered" } });
         return Ok(write_json(&json!({ "format": 1, "kind": "web", "seo": { "title": page.title }, "body": [header, hero, footer] })));
     };
@@ -768,14 +707,8 @@ fn page_text(lib: &Library, state: &RunState, index: usize, year: &str) -> Resul
     Ok(write_json(&json!({ "format": 1, "kind": "web", "seo": seo, "body": body })))
 }
 
-fn length_of(state: &RunState, drafted: Drafted) -> Drafted {
-    match (minutes_said(&state.prompt), state.minutes) {
-        (Some(said), Some(minutes)) => with_length(&drafted, said, minutes as i64),
-        _ => drafted,
-    }
-}
-
 struct TextAsk {
+    system: &'static str,
     brief: String,
     schema: Value,
     thinking: Option<&'static str>,
@@ -800,45 +733,28 @@ fn plain(words: &Value) -> String {
 
 async fn text_ask(lib: &Library, tools: &Caller, state: &RunState, unit: &Unit) -> Result<Option<TextAsk>, Error> {
     if let Unit::Outline = unit {
-        let calendars = bookable(tools, state.host.as_deref()).await?;
+        let calendars = bookable(tools).await?;
         let asked = calendars.iter().find(|c| Some(&c.id) == state.calendar_id.as_ref()).cloned();
-        let names: Vec<String> = if asked.is_some() { Vec::new() } else { calendars.iter().map(|c| c.name.clone()).collect() };
-        let mut lines = vec![
-            format!(
-                "Plan a {}-page {} for this business. Answer with JSON alone, no code fences: {{ \"name\": \"...\", \"business\": \"...\", \"pages\": [{{ \"path\": \"/\", \"title\": \"...\", \"kind\": \"...\" }}, ...] }}, exactly {} pages, the first at \"/\", each path lower-case words joined by hyphens.",
-                state.count, state.type_, state.count
-            ),
-            format!("name: what this {} is, in 2 to 6 plain words ending with \"{}\" (\"Whitening consultation funnel\", \"Family dental website\"), as its list of projects shows it; not the business's name alone.", state.type_, state.type_),
-            "business: the business's own name as the description gives it; else 2 to 4 plain words naming what it is (\"Career coaching\", \"Bookkeeping workshop\"). Never an invented brand name, never the description itself.".to_owned(),
-        ];
-        if names.len() > 1 && asked.is_none() {
-            let shown: Vec<String> = calendars
-                .iter()
-                .map(|c| format!("{} ({} min, {})", js::json_string(&c.name), js::number_string(c.minutes), c.price.as_ref().map_or_else(|| "free".to_owned(), |(micros, currency)| price_text(*micros, currency))))
-                .collect();
-            lines.push(format!("calendar: the Calendar a booking page frames, the one whose name, length and price best fit what the description books (a free offer takes a free Calendar): {}.", shown.join(", ")));
-        }
-        lines.push(outline_for(&state.type_, state.count));
-        lines.push(String::new());
-        lines.push(state.prompt.clone());
-        return Ok(Some(TextAsk { brief: lines.join("\n"), schema: outline_schema(state.count, &names), thinking: Some("low"), calendars, asked }));
+        let shown: Vec<(String, String)> = if asked.is_some() {
+            Vec::new()
+        } else {
+            calendars.iter().map(|c| (c.name.clone(), format!("{}, {}", length_in_words(c.minutes as i64), c.price.as_ref().map_or_else(|| "free".to_owned(), |(micros, currency)| price_text(*micros, currency))))).collect()
+        };
+        let outline = Outline { kind: &state.type_, least: state.least.unwrap_or(1), most: state.count, prompt: &state.prompt };
+        return Ok(Some(TextAsk { system: OUTLINE_SYSTEM, brief: outline_brief(&outline), schema: outline_schema(&outline, &shown), thinking: Some("low"), calendars, asked }));
     }
     let plan = state.plan();
-    let (Unit::Draft(index) | Unit::Review(index)) = unit else { return Ok(None) };
+    let (Unit::Draft(index) | Unit::Fill(index)) = unit else { return Ok(None) };
     let Some(page) = plan.get(*index) else { return Ok(None) };
-    if let Unit::Draft(_) = unit {
-        let pages: Vec<BriefPage> = plan.iter().map(|p| BriefPage { title: &p.title, path: &p.path, kind: &p.kind }).collect();
-        let aim = goal_of(state, *index);
-        let business = state.business.clone().unwrap_or_default();
-        let brief = page_brief(&PageBrief { kind_of_site: &state.type_, kind: &page.kind, title: &page.title, path: &page.path, prompt: &state.prompt, business: &business, goal: &aim, pages, minutes: state.minutes.map(|m| m as i64) });
-        return Ok(Some(TextAsk { brief, schema: sections_schema(lib), thinking: None, calendars: Vec::new(), asked: None }));
+    let pages: Vec<BriefPage> = plan.iter().map(|p| BriefPage { title: &p.title, path: &p.path, kind: &p.kind }).collect();
+    let aim = goal_of(state, *index);
+    let business = state.business.clone().unwrap_or_default();
+    let mut brief = page_brief(&PageBrief { kind_of_site: &state.type_, kind: &page.kind, title: &page.title, path: &page.path, prompt: &state.prompt, business: &business, goal: &aim, pages, minutes: state.minutes.map(|m| m as i64), sent: state.sent.as_deref().unwrap_or_default() });
+    if let Unit::Fill(_) = unit {
+        let Some(draft) = state.drafts.get(*index).filter(|d| !d.is_null()) else { return Ok(None) };
+        brief = gaps_brief(&brief, draft, &state.gaps(*index));
     }
-    let Some(draft) = state.draft(*index) else { return Ok(None) };
-    let allowed = state.sends.clone().unwrap_or_else(sends_nothing);
-    let mut gaps = gaps_of(&draft);
-    gaps.extend(promises_in(&draft, &allowed).iter().map(|t| format!("it promises a message nothing sends (\"{}\"): take it out", js::slice(t, 0, Some(160)))));
-    let raw = state.drafts.get(*index).cloned().unwrap_or(Value::Null);
-    Ok(Some(TextAsk { brief: review_brief(&page.kind, &state.prompt, &raw, &gaps, state.minutes.map(|m| m as i64)), schema: sections_schema(lib), thinking: None, calendars: Vec::new(), asked: None }))
+    Ok(Some(TextAsk { system: PAGE_SYSTEM, brief, schema: sections_schema(lib), thinking: Some("medium"), calendars: Vec::new(), asked: None }))
 }
 
 fn apply_text(state: &mut RunState, unit: &Unit, ask: &TextAsk, answer: &Value) -> Result<(), Error> {
@@ -852,23 +768,23 @@ fn apply_text(state: &mut RunState, unit: &Unit, ask: &TextAsk, answer: &Value) 
             state.business = Some(if business.is_empty() { plain(&json!(state.prompt)) } else { business });
             let named = plain(answer.get("name").unwrap_or(&Value::Null));
             state.name = if named.is_empty() { None } else { Some(named) };
+            state.language = answer.get("language").and_then(Value::as_str).filter(|l| LANGUAGE_CODES.contains(l)).map(str::to_owned);
             let mut taken = BTreeSet::new();
             let plan: Vec<Planned> = listed_pages
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
                     let title = p.get("title").and_then(Value::as_str).map(js::trim).filter(|t| !t.is_empty()).map_or_else(|| format!("Page {}", i + 1), |t| js::slice(&t, 0, Some(120)));
-                    Planned { id: new_id(), title, path: address_from(p.get("path").unwrap_or(&Value::Null), i, &mut taken), kind: kind_of(p.get("kind").unwrap_or(&Value::Null), i, &state.type_) }
+                    let path = address_from(p.get("path").unwrap_or(&Value::Null), &title, i, &mut taken);
+                    Planned { id: new_id(), title, path, kind: kind_of(p.get("kind").unwrap_or(&Value::Null), i, &state.type_) }
                 })
                 .collect();
             state.drafts = plan.iter().map(|_| Value::Null).collect();
-            state.reviewed = plan.iter().map(|_| Value::Bool(false)).collect();
+            state.settled = plan.iter().map(|_| Value::Bool(false)).collect();
+            state.labels = Some(["name", "email", "phone", "message", "about"].into_iter().map(|key| (key.to_owned(), js::slice(&collapse(answer["formLabels"][key].as_str().unwrap_or("")), 0, Some(120)))).filter(|(_, label)| !label.is_empty()).collect());
             let booking = plan.iter().any(|p| p.kind == "booking");
-            let mut said = vec![state.prompt.clone()];
-            said.extend(plan.iter().map(|p| p.title.clone()));
-            let words = said.join(" ");
             state.plan = Some(plan);
-            let is_free = free(&words);
+            let is_free = answer.get("free") == Some(&Value::Bool(true));
             let pool: Vec<Bookable> = if is_free && ask.calendars.iter().any(|c| c.price.is_none()) { ask.calendars.iter().filter(|c| c.price.is_none()).cloned().collect() } else { ask.calendars.clone() };
             let chosen: Option<Bookable> = if !booking {
                 None
@@ -876,12 +792,16 @@ fn apply_text(state: &mut RunState, unit: &Unit, ask: &TextAsk, answer: &Value) 
                 ask.asked
                     .clone()
                     .or_else(|| pool.iter().find(|c| Some(c.name.as_str()) == answer.get("calendar").and_then(Value::as_str)).cloned())
-                    .or_else(|| if pool.len() == 1 { pool.first().cloned() } else { calendar_by_words(&pool, |c| c.name.as_str(), &words).cloned() })
+                    .or_else(|| if pool.len() == 1 { pool.first().cloned() } else { None })
             };
             state.calendar = chosen.as_ref().map(|c| c.link.clone());
-            state.sends = Some(chosen.as_ref().map_or_else(sends_nothing, |c| c.sends.clone()));
-            state.minutes = chosen.as_ref().map(|c| c.minutes);
-            let length = minutes_said(&state.prompt);
+            state.calendar_id = chosen.as_ref().map(|c| c.id.clone()).or(state.calendar_id.take());
+            let by = |what: &str, channels: &[String]| channels.iter().map(|c| format!("{what} by {c}")).collect::<Vec<_>>();
+            let mut sent = chosen.as_ref().map_or_else(Vec::new, |c| [by("a booking confirmation", &c.confirms), by("a reminder before the visit", &c.reminds)].concat());
+            sent.extend(answer.get("sends").and_then(Value::as_array).into_iter().flatten().take(8).map(|s| js::slice(&collapse(s.as_str().unwrap_or("")), 0, Some(120))).filter(|s| !s.is_empty()));
+            state.sent = Some(sent);
+            let length = answer.get("minutes").and_then(Value::as_i64).filter(|m| *m > 0);
+            state.minutes = chosen.as_ref().map(|c| c.minutes).filter(|m| length.is_none_or(|l| l as f64 != *m));
             let mut notes = Vec::new();
             if booking && chosen.is_none() && ask.calendars.len() > 1 {
                 notes.push("Several Calendars could fit, so the booking page asks for a time with a form. Put the Calendar it should show in its hero in the editor.".to_owned());
@@ -893,10 +813,10 @@ fn apply_text(state: &mut RunState, unit: &Unit, ask: &TextAsk, answer: &Value) 
                 if let Some(length) = length
                     && length as f64 != c.minutes
                 {
-                    let minutes = js::number_string(c.minutes);
-                    notes.push(format!("The description says {length} minutes, but the Calendar \"{}\" books {minutes}-minute visits, so the pages say {minutes} minutes. Change the Calendar's length in its settings if {length} minutes is right, then the pages' words.", c.name));
+                    let (said, books) = (length_in_words(length), length_in_words(c.minutes as i64));
+                    notes.push(format!("The description says {said}, but the Calendar \"{}\" books visits of {books}, so the pages say {books}. Change the Calendar's length in its settings if {said} is right, then the pages' words.", c.name));
                 }
-                if !c.sends.confirm.iter().any(|x| x == "email") {
+                if !c.confirms.iter().any(|x| x == "email") {
                     notes.push(format!("The Calendar \"{}\" sends no confirmation email, so the pages promise none. Turn one on in its settings to send one.", c.name));
                 }
             }
@@ -906,37 +826,33 @@ fn apply_text(state: &mut RunState, unit: &Unit, ask: &TextAsk, answer: &Value) 
         Unit::Draft(index) => {
             let title = state.title(*index);
             let Some(drafted) = drafted_of(answer) else { return Err(ToolError::internal(format!("The generation failed: the AI answered {title} with no sections.")).into()) };
-            let drafted = length_of(state, drafted);
             state.set_draft(*index, &drafted);
             Ok(())
         }
-        Unit::Review(index) => {
-            let Some(draft) = state.draft(*index) else { return Ok(()) };
-            let allowed = state.sends.clone().unwrap_or_else(sends_nothing);
-            let reviewed = without_promises(&drafted_of(answer).unwrap_or(draft), &allowed);
-            let reviewed = length_of(state, reviewed);
-            state.set_draft(*index, &reviewed);
-            state.set_reviewed(*index);
+        Unit::Fill(index) => {
+            if let Some(filled) = drafted_of(answer) {
+                state.set_draft(*index, &filled);
+            }
+            state.settle(*index);
             Ok(())
         }
         _ => Ok(()),
     }
 }
 
-fn stopped_by(error: &Error, state: &RunState, unit: &Unit, tries: i64) -> String {
+fn stopped_by(error: &Error, state: &RunState, unit: &Unit) -> String {
     let at = match unit {
         Unit::Outline => "planning the pages".to_owned(),
         Unit::Setup => "setting up the Site".to_owned(),
-        Unit::Draft(page) => format!("writing {}", state.title(*page)),
-        Unit::Review(page) => format!("reviewing {}", state.title(*page)),
+        Unit::Draft(page) | Unit::Fill(page) => format!("writing {}", state.title(*page)),
         Unit::Save(page) => format!("saving {}", state.title(*page)),
         Unit::Picture(_) => "making the pictures".to_owned(),
         _ => "finishing".to_owned(),
     };
     let body = error.as_tool();
     let said = body.map_or_else(String::new, |b| js::trim(&SENTENCE.find_iter(&b.message).map(|m| m.as_str()).filter(|s| !NOTHING_SAID.is_match(s)).collect::<String>()).to_owned());
-    let why = if unit.is_text() && retried(error) && tries > 0 {
-        format!("the AI service could not answer after {tries} {}.", if tries == 1 { "try" } else { "tries" })
+    let why = if unit.is_text() && unanswered(error) {
+        "the AI service could not answer.".to_owned()
     } else if body.is_some_and(|b| b.code == ErrorCode::NotFound) && state.project_id.is_some() {
         "the Site was deleted, so there was nowhere to save the pages.".to_owned()
     } else if !said.is_empty() {
@@ -956,7 +872,7 @@ fn stopped_by(error: &Error, state: &RunState, unit: &Unit, tries: i64) -> Strin
         format!("The Site and its pages are set up{}. Choose Retry to write the pages.", if state.kept == Some(true) { ", and its plan is charged" } else { "" })
     };
     let logged = body.map_or_else(|| json!(error.to_string()), value_of);
-    eprintln!("{}", json!({ "message": "sites.generation stopped", "unit": unit_name(unit), "tries": tries, "error": logged }));
+    eprintln!("{}", json!({ "message": "sites.generation stopped", "unit": unit_name(unit), "error": logged }));
     js::slice(&format!("It stopped {at}: {why} {kept_words}"), 0, Some(2000))
 }
 
@@ -964,7 +880,7 @@ fn unit_name(unit: &Unit) -> &'static str {
     match unit {
         Unit::Outline => "outline",
         Unit::Draft(_) => "draft",
-        Unit::Review(_) => "review",
+        Unit::Fill(_) => "fill",
         Unit::Setup => "setup",
         Unit::Save(_) => "save",
         Unit::Picture(_) => "picture",
@@ -1043,35 +959,23 @@ pub fn generation_out(row: &GenerationRow, now: Option<i64>) -> Result<Value, Er
     out.insert("name".into(), json!(row.name));
     out.insert("type".into(), row.state.get("type").cloned().unwrap_or(Value::Null));
     if let Some(page) = row.state.get("resultPage") { out.insert("resultPage".into(), page.clone()); }
-    let studio = is_studio(&row.state);
-    let notes: Vec<String>;
-    if studio {
-        let progress = studio_progress(&studio_state(&row.state)?);
-        out.insert("done".into(), json!(progress.done));
-        out.insert("total".into(), json!(progress.total));
-        out.insert("doing".into(), json!(progress.doing));
-        out.insert("since".into(), json!(progress.since));
-        out.insert("pages".into(), json!([]));
-        notes = Vec::new();
-    } else {
-        let state = run_of(&row.state)?;
-        let progress = progress_of(&state, &row.status, now);
-        let mut costs = state.costs.values();
-        if let Some(first) = costs.next() {
-            let total = costs.try_fold(first.amount_micros, |sum, cost| {
-                if cost.currency != first.currency { return None; }
-                sum.checked_add(cost.amount_micros)
-            });
-            if let Some(amount) = total {
-                out.insert("cost".into(), json!({"amountMicros":amount,"currency":first.currency}));
-            }
+    let state = run_of(&row.state)?;
+    let progress = progress_of(&state, &row.status, now);
+    let mut costs = state.costs.values();
+    if let Some(first) = costs.next() {
+        let total = costs.try_fold(first.amount_micros, |sum, cost| {
+            if cost.currency != first.currency { return None; }
+            sum.checked_add(cost.amount_micros)
+        });
+        if let Some(amount) = total {
+            out.insert("cost".into(), json!({"amountMicros":amount,"currency":first.currency}));
         }
-        out.insert("done".into(), json!(progress.done));
-        out.insert("total".into(), json!(progress.total));
-        out.insert("doing".into(), json!(progress.doing));
-        out.insert("pages".into(), Value::Array(progress.pages));
-        notes = state.notes.unwrap_or_default().iter().map(|n| plain_note(n)).collect();
     }
+    out.insert("done".into(), json!(progress.done));
+    out.insert("total".into(), json!(progress.total));
+    out.insert("doing".into(), json!(progress.doing));
+    out.insert("pages".into(), Value::Array(progress.pages));
+    let notes: Vec<String> = state.notes.unwrap_or_default().iter().map(|n| plain_note(n)).collect();
     let doing = match row.status.as_str() {
         "running" => out.get("doing").cloned().unwrap_or(Value::Null),
         "done" => json!("Done"),
@@ -1092,7 +996,7 @@ fn logged_of(row: &GenerationRow) -> Value {
 }
 
 pub async fn require_generation(db: &Db, place: &Place, id: &str, lock: bool) -> Result<GenerationRow, Error> {
-    let sql = format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3{}", if lock { " FOR UPDATE" } else { "" });
+    let sql = format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND {NOT_STUDIO}{}", if lock { " FOR UPDATE" } else { "" });
     match one(db, &sql, params![&place.sub_account_id, &place.account_id, id]).await? {
         Some(row) => Ok(generation_row(&row)),
         None => Err(not_found().into()),
@@ -1108,28 +1012,6 @@ fn collapse(text: &str) -> String {
     js::slice(&js::trim(&SPACES.replace_all(text, " ")), 0, Some(200))
 }
 
-pub async fn start_studio_run(ctx: &Ctx, place: &Place, state: &StudioState) -> Result<GenerationRow, Error> {
-    let db = db_of(ctx)?;
-    let id = new_id();
-    let sql = format!("INSERT INTO sites_generations (sub_account_id, account_id, id, status, name, state, user_id, project_id, created_at, updated_at) VALUES ($1, $2, $3, 'running', $4, $5, $6, $7, $8, $8) {RETURNING}");
-    let user = acting_user(&ctx.tenant);
-    let made = one(db, &sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id.as_str()), Param::from(collapse(&state.request)), Param::json(&value_of(state)), opt(user.as_deref()), Param::from(state.project_id.as_str()), Param::from(now_iso(ctx))])
-        .await?
-        .ok_or_else(|| Error::other("a new studio run came back empty"))?;
-    let made = generation_row(&made);
-    changed(ctx, GENERATION_KIND, &id, None, (&logged_of(&made), 1));
-    plan_step(db, &id, ctx.now(), ctx.now()).await?;
-    Ok(made)
-}
-
-pub async fn end_studio_run(ctx: &Ctx, place: &Place, before: &GenerationRow, state: &StudioState) -> Result<GenerationRow, Error> {
-    let sql = format!("UPDATE sites_generations SET status = 'done', state = $4, error = NULL, updated_at = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 {RETURNING}");
-    let row = one(db_of(ctx)?, &sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(before.id.as_str()), Param::json(&value_of(state)), Param::from(now_iso(ctx))])
-        .await?
-        .ok_or_else(|| Error::other("a studio run being ended came back empty"))?;
-    Ok(generation_row(&row))
-}
-
 async fn plan_step(db: &Db, id: &str, now: i64, at: i64) -> Result<(), Error> {
     let mut data = Map::new();
     data.insert("generationId".into(), json!(id));
@@ -1140,97 +1022,9 @@ async fn plan_step(db: &Db, id: &str, now: i64, at: i64) -> Result<(), Error> {
     .await
 }
 
-pub struct GenerationTarget(pub Platform);
-
 async fn locked(db: &Db, place: &Place, id: &str) -> Result<Option<GenerationRow>, Error> {
     let sql = format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE");
     Ok(one(db, &sql, params![&place.sub_account_id, &place.account_id, id]).await?.as_ref().map(generation_row))
-}
-
-async fn bump(db: &Db, place: &Place, id: &str, state: &StudioState) -> Result<i64, Error> {
-    let row = one(db, "UPDATE sites_generations SET state = $4, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version", &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id), Param::json(&value_of(state))]).await?;
-    Ok(row.and_then(|r| r.i64("version")).unwrap_or(0))
-}
-
-#[async_trait]
-impl RecordUndoTarget for GenerationTarget {
-    fn includes(&self) -> Vec<String> {
-        vec![SETTLE.to_owned()]
-    }
-
-    async fn lock_version(&self, db: &Db, place: &Place, record_id: &str) -> Result<Option<i64>, Error> {
-        queue_on(db, record_id).await?;
-        Ok(locked(db, place, record_id).await?.map(|row| row.version))
-    }
-
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
-        let row = locked(db, place, record_id).await?;
-        let run = match &row {
-            Some(row) if is_studio(&row.state) => Some(studio_state(&row.state)?),
-            _ => None,
-        };
-        if let Some(run) = &run
-            && run.undone == Some(true)
-        {
-            return Ok(Restored { version: bump(db, place, record_id, run).await?, ..Restored::default() });
-        }
-        if !state.is_null() {
-            return Err(ToolError::invalid("This AI ask was undone and cannot be brought back: ask again.").into());
-        }
-        let Some(row) = row else { return Err(Error::other(format!("AI run {record_id} is gone"))) };
-        if let Some(run) = &run
-            && row.status == "done"
-            && let Some(saved) = run.saved_version.as_ref().and_then(Value::as_f64)
-            && let Some(result) = &run.result
-        {
-            let at = iso_ms(self.0.now());
-            let Some(project) = load_project(db, place, &run.project_id, &at, LoadOptions { lock: true, trash: true }).await? else {
-                return Err(ToolError::invalid("The Site this AI ask changed is gone, so nothing was undone.").into());
-            };
-            if project.draft_version as f64 != saved {
-                let newer = one(db, "SELECT note FROM sites_versions WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND version = $4", params![&place.sub_account_id, &place.account_id, &project.id, project.draft_version]).await?;
-                let note = newer.and_then(|r| r.str("note")).unwrap_or_default();
-                let what = if note.is_empty() { String::new() } else { format!(" (\"{}\")", js::slice(&note, 0, Some(80))) };
-                return Err(ToolError::invalid(format!(
-                    "The Site changed after this AI ask saved version {}: its draft is now version {}{what}, so nothing was undone. To go back to before the ask, restore version {} in Version history.",
-                    js::number_string(saved),
-                    project.draft_version,
-                    result.before
-                ))
-                .into());
-            }
-            let was = draft_of(&state_of(&project));
-            let mut back = was.clone();
-            back["draftVersion"] = json!(result.before);
-            let put = ProjectTarget(self.0.clone()).restore(db, place, &project.id, &back, None, None).await?;
-            let mut undone = run.clone();
-            undone.undone = Some(true);
-            let version = bump(db, place, record_id, &undone).await?;
-            let line = ChangeLine::new(PROJECT_KIND, project.id.clone(), Some(json_object(&was)), Some(json_object(&back)), Some(project.row_version), put.version);
-            return Ok(Restored { version, also_changed: Some(vec![line]), put: None });
-        }
-        let gone = one(db, "DELETE FROM sites_generations WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version", params![&place.sub_account_id, &place.account_id, record_id]).await?;
-        let Some(gone) = gone else { return Err(Error::other(format!("AI run {record_id} is gone"))) };
-        cancel_events(db, &step_key(record_id)).await?;
-        Ok(Restored { version: gone.i64("version").unwrap_or(0) + 1, ..Restored::default() })
-    }
-
-    async fn describe(&self, db: &Db, place: &Place, record_id: &str, _visibility: &RecordVisibility) -> Result<Option<String>, Error> {
-        let row = one(db, "SELECT status FROM sites_generations WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, record_id]).await?;
-        let status = row.and_then(|r| r.str("status")).unwrap_or_default();
-        Ok(Some(if status == "failed" || status == "discarded" { "the AI ask has ended without changing the Site, so there is nothing to undo".to_owned() } else { String::new() }))
-    }
-
-    async fn after_undo(&self, ctx: &Ctx, _place: &Place, items: &[UndoItem]) -> Result<(), Error> {
-        for item in items {
-            ctx.tools().call(SETTLE, json!({ "turnId": studio_turn(&item.record_id), "charge": false })).await?;
-        }
-        Ok(())
-    }
-}
-
-pub fn generation_undo_targets(platform: &Platform) -> Vec<(&'static str, Arc<dyn RecordUndoTarget>)> {
-    vec![(GENERATION_KIND, Arc::new(GenerationTarget(platform.clone())))]
 }
 
 fn step_out(generation: Option<Value>, skipped: Option<&str>) -> Value {
@@ -1247,7 +1041,7 @@ async fn save(ctx: &Ctx, place: &Place, before: &GenerationRow, status: &str, st
         "UPDATE sites_generations SET status = $4, state = $5, error = $6, project_id = $7, name = $8, version = version + 1, updated_at = $9
         WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 {RETURNING}"
     );
-    let named = if is_studio(state) { None } else { state.get("name").filter(|n| !n.is_null()).or_else(|| state.get("business").filter(|b| !b.is_null())).and_then(Value::as_str).map(str::to_owned) };
+    let named = state.get("name").filter(|n| !n.is_null()).or_else(|| state.get("business").filter(|b| !b.is_null())).and_then(Value::as_str).map(str::to_owned);
     let name = js::slice(&named.unwrap_or_else(|| before.name.clone()), 0, Some(200));
     let project_id = state.get("projectId").and_then(Value::as_str);
     let row = one(
@@ -1304,7 +1098,7 @@ async fn describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(hidden);
     }
     let row = require_generation(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["id"].as_str().unwrap_or_default(), false).await?;
-    if row.user_id.as_deref() != Some(user) || is_studio(&row.state) {
+    if row.user_id.as_deref() != Some(user) {
         return Ok(hidden);
     }
     Ok(json!({"seen":true, "title":input["title"], "rows":[], "page":row.state.get("resultPage")}))
@@ -1365,7 +1159,7 @@ async fn save_page(ctx: &Ctx, all: &Deps, place: &Place, row: &GenerationRow, st
         if !theirs {
             state.theirs.get_or_insert_with(Vec::new).push(page.id.clone());
         }
-        state.set_reviewed(index);
+        state.settle(index);
         return Ok(Saved::Theirs);
     }
     let current = current.unwrap_or_default();
@@ -1385,7 +1179,7 @@ async fn save_page(ctx: &Ctx, all: &Deps, place: &Place, row: &GenerationRow, st
     }
     let mut files: Files = project.files.clone();
     files.insert(path.clone(), json!(text));
-    let after = save_files(ctx, &all.renderer, db, place, &project, &files, &now, SaveOptions { summary, upload: false, name: None, restored_from: None, map: None, expected_version: None }).await?;
+    let after = save_files(ctx, &all.renderer, db, place, &project, &files, &now, SaveOptions { summary, upload: false, name: None, restored_from: None, map: None, expected_version: None, settings: None }).await?;
     let written = after.files.get(&path).and_then(Value::as_str).map_or_else(|| text.clone(), str::to_owned);
     state.saved = Some(with_at(state.saved.as_ref(), plan.len(), index, Some(hash_of(&written))));
     state.pending = Some(with_at(state.pending.as_ref(), plan.len(), index, None));
@@ -1405,10 +1199,6 @@ fn holds_form(aim: &PageGoal) -> Option<String> {
     holds.get("props").and_then(|p| p.get("formId")).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn button_words(state: &RunState, index: usize) -> Vec<String> {
-    state.draft(index).map(|d| d.sections.iter().map(|s| s.get("buttonText").and_then(Value::as_str).map(|t| js::trim(t).to_owned()).unwrap_or_default()).collect()).unwrap_or_default()
-}
-
 async fn form_words(ctx: &Ctx, state: &mut RunState, index: usize) -> Result<(), Error> {
     let aim = goal_of(state, index);
     let Some(which) = holds_form(&aim) else { return Ok(()) };
@@ -1417,7 +1207,7 @@ async fn form_words(ctx: &Ctx, state: &mut RunState, index: usize) -> Result<(),
     }
     state.form_words.get_or_insert_with(Vec::new).push(which.clone());
     let form_id = state.forms.as_ref().and_then(|f| f.get(&which)).cloned();
-    let words = button_words(state, index).into_iter().find(|w| !w.is_empty());
+    let words = state.draft(index).map(|d| d.button_words()).filter(|w| !w.is_empty());
     let (Some(form_id), Some(words)) = (form_id, words) else { return Ok(()) };
     let mut input = Map::new();
     input.insert("id".into(), json!(form_id));
@@ -1430,15 +1220,13 @@ async fn form_words(ctx: &Ctx, state: &mut RunState, index: usize) -> Result<(),
 }
 
 async fn after_text(ctx: &Ctx, all: &Deps, place: &Place, row: &GenerationRow, state: &mut RunState, unit: &Unit) -> Result<(), Error> {
-    let (Unit::Draft(index) | Unit::Review(index)) = unit else { return Ok(()) };
+    let (Unit::Draft(index) | Unit::Fill(index)) = unit else { return Ok(()) };
     let Some(title) = state.plan().get(*index).map(|p| p.title.clone()) else { return Ok(()) };
-    let drafting = matches!(unit, Unit::Draft(_));
-    if drafting {
+    if state.settled(*index) {
         form_words(ctx, state, *index).await?;
     }
-    let summary = if drafting { format!("AI wrote {title}") } else { format!("AI reviewed {title}") };
-    if save_page(ctx, all, place, row, state, *index, summary).await? == Saved::Theirs {
-        kept_theirs(state, *index, if drafting { "the AI's draft" } else { "the AI's review" });
+    if save_page(ctx, all, place, row, state, *index, format!("AI wrote {title}")).await? == Saved::Theirs {
+        kept_theirs(state, *index, "the AI's draft");
     }
     Ok(())
 }
@@ -1456,20 +1244,20 @@ async fn setup(ctx: &Ctx, all: &Deps, place: &Place, state: &mut RunState) -> Re
         if holding.is_empty() {
             continue;
         }
-        let words: Vec<String> = holding.iter().flat_map(|i| button_words(state, *i)).filter(|w| !w.is_empty()).collect();
-        let first = holding[0];
+        let submit = holding.iter().filter_map(|i| state.draft(*i)).map(|d| d.button_words()).find(|w| !w.is_empty()).unwrap_or_default();
         let kinds: Vec<String> = holding.iter().map(|i| plan[*i].kind.clone()).collect();
-        let submit = words.first().cloned().unwrap_or_else(|| goals[first].label.clone());
-        let id = form_for(ctx, &format!("{business}: {label}"), &kinds, &submit, state.may_publish == Some(true)).await?;
+        let labels = state.labels.clone().unwrap_or_default();
+        let id = form_for(ctx, &format!("{}: {label}", state.called()), &kinds, &labels, &submit, state.may_publish == Some(true)).await?;
         state.forms.get_or_insert_with(BTreeMap::new).insert(which.to_owned(), id);
-        if !words.is_empty() {
+        if !submit.is_empty() {
             state.form_words.get_or_insert_with(Vec::new).push(which.to_owned());
         }
     }
     let id = new_id();
     let now = now_iso(ctx);
     let mut files: Files = start_files(&state.type_, &business, &id, &state.brand, None, &[], None);
-    let site = site_of(&files);
+    let mut site = site_of(&files);
+    site["seo"]["title"] = json!(business);
     for entry in site.get("pages").and_then(Value::as_array).into_iter().flatten() {
         files.shift_remove(&page_path(entry.get("id").and_then(Value::as_str).unwrap_or("")));
     }
@@ -1482,9 +1270,12 @@ async fn setup(ctx: &Ctx, all: &Deps, place: &Place, state: &mut RunState) -> Re
     let mut site = site.as_object().cloned().unwrap_or_default();
     site.insert("pages".into(), Value::Array(plan.iter().map(|p| json!({ "id": p.id, "name": p.title, "path": p.path })).collect()));
     site.insert("notFound".into(), Value::Null);
+    if let Some(language) = &state.language {
+        site.insert("languages".into(), json!({ "default": language, "others": [] }));
+    }
     files.insert(SITE_FILE.to_owned(), json!(write_json(&Value::Object(site))));
     checked(&all.renderer, &files, None).await?;
-    let name = state.name.clone().unwrap_or_else(|| business.clone());
+    let name = state.name.clone().filter(|name| !name.contains("{{")).unwrap_or_else(|| state.called());
     insert_new_project(ctx, db, place, &id, NewProject { name: &name, type_: &state.type_, origin: json!({ "kind": "blank" }) }, &files, &now).await?;
     state.project_id = Some(id);
     state.saved = Some(texts.iter().map(|t| Some(hash_of(t))).collect());
@@ -1502,7 +1293,7 @@ async fn save_again(ctx: &Ctx, all: &Deps, place: &Place, row: &GenerationRow, s
 }
 
 fn picture_ask(state: &RunState, want: &Want) -> (String, String) {
-    let prompt = js::slice(&format!("{} A real photograph for the website of {}: natural light, true to life, no text, letters or logos.", want.prompt, state.business_or_prompt()), 0, Some(4_000));
+    let prompt = js::slice(&format!("{} A real photograph for the website of {}: natural light, true to life, no text, letters or logos.", want.prompt, state.called()), 0, Some(4_000));
     let title = state.plan().get(want.page).map_or_else(|| "Picture".to_owned(), |p| p.title.clone());
     (prompt, js::slice(&format!("{title}.png"), 0, Some(255)))
 }
@@ -1533,59 +1324,55 @@ fn hard_refusal(error: Error) -> Error {
     }
 }
 
-async fn work(ctx: &Ctx, all: &Deps, place: &Place, row: &GenerationRow, budget: i64, finish_by: i64, background: bool) -> Result<(GenerationRow, i64), Error> {
+async fn work(ctx: &Ctx, all: &Deps, place: &Place, row: &GenerationRow, budget: i64, finish_by: i64, background: bool) -> Result<GenerationRow, Error> {
     let mut state = run_of(&row.state)?;
     let started = ctx.now();
-    let mut at = ctx.now();
     let lib = library(&all.renderer).await?;
     let tools = ctx.tools();
     while ctx.now() - started < budget && !(background && state.plan.is_some()) {
         let Some(unit) = text_unit_of(&state) else { break };
         let Some(ask) = text_ask(lib, &tools, &state, &unit).await? else { break };
-        let model = ModelAsk { brief: ask.brief.clone(), schema: Some(ask.schema.clone()), turn: Some(turn_of(&row.id, &state)), thinking: ask.thinking, ..ModelAsk::default() };
+        let model = ModelAsk { system: ask.system.to_owned(), brief: ask.brief.clone(), schema: Some(ask.schema.clone()), turn: Some(turn_of(&row.id, &state)), thinking: ask.thinking, ..ModelAsk::default() };
         let tried = match ask_model(ctx, &model).await {
             Ok(reply) => {
                 if let Ok(cost) = serde_json::from_value(reply["usage"]["cost"].clone()) {
-                    state.costs.insert(format!("unit-{}-{}-1", state.attempt_key(), unit.key()), cost);
+                    state.costs.insert(format!("unit-{}-request-{}", state.attempt_key(), unit.key()), cost);
                 }
                 answer_json(reply["suggestion"].as_str().unwrap_or_default()).and_then(|answer| apply_text(&mut state, &unit, &ask, &answer))
             },
             Err(error) => Err(error),
         };
         if let Err(error) = tried {
-            if !retried(&error) {
+            if !unanswered(&error) {
                 return Err(hard_refusal(error));
             }
-            let next = ctx.now() + BACKOFF_MS[0];
-            state.tries = Some(Tries { unit: unit.key(), count: 1, next: iso_ms(next) });
-            at = next;
             break;
         }
-        state.tries = None;
         state.kept = Some(true);
     }
     if state.plan.is_some() && state.project_id.is_none() {
         setup(ctx, all, place, &mut state).await?;
     }
-    if state.project_id.is_some() && state.tries.is_none() && matches!(next_unit(&state, ctx.now()), Unit::Finish) && ctx.now() - started < finish_by {
+    if state.project_id.is_some() && matches!(next_unit(&state, ctx.now()), Unit::Finish) && ctx.now() - started < finish_by {
         save(ctx, place, row, "running", &value_of(&state), None).await?;
         call(&tools, FINISH_TOOL, json!({ "id": row.id, "background": false })).await?.map_err(Error::from)?;
-        return Ok((require_generation(db_of(ctx)?, place, &row.id, true).await?, at));
+        return require_generation(db_of(ctx)?, place, &row.id, true).await;
     }
-    Ok((save(ctx, place, row, "running", &value_of(&state), None).await?, at))
+    save(ctx, place, row, "running", &value_of(&state), None).await
 }
 
 fn generate_estimate(input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
     let type_ = input.get("type").and_then(Value::as_str).unwrap_or("");
-    let pages = pages_for(type_, input.get("pages").and_then(Value::as_i64), input.get("prompt").and_then(Value::as_str).unwrap_or(""));
+    let pages = pages_for(input);
     if input.get("confirm").and_then(Value::as_bool) == Some(true) {
-        return draft_estimate(1 + 2 * pages, images_for(pages), format!("Drafting a {pages}-page {type_} with AI"), price);
+        let size = if input.get("pages").is_some() { format!("a {pages}-page {type_}") } else { format!("a {type_} of up to {pages} pages") };
+        return draft_estimate(1 + pages, images_for(pages), format!("Drafting {size} with AI"), price);
     }
     CostEstimate { amount_micros: 0, currency: "USD".to_owned(), description: "The cost of drafting, answered without spending".to_owned() }
 }
 
 async fn running_count(db: &Db, place: &Place) -> Result<i64, Error> {
-    let row = one(db, "SELECT count(*) AS n FROM sites_generations WHERE sub_account_id = $1 AND account_id = $2 AND status = 'running' AND state->>'kind' IS DISTINCT FROM 'studio'", params![&place.sub_account_id, &place.account_id]).await?;
+    let row = one(db, &format!("SELECT count(*) AS n FROM sites_generations WHERE sub_account_id = $1 AND account_id = $2 AND status = 'running' AND {NOT_STUDIO}"), params![&place.sub_account_id, &place.account_id]).await?;
     Ok(row.and_then(|r| r.i64("n")).unwrap_or(0))
 }
 
@@ -1596,8 +1383,8 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(refuse(&[Problem { path: "type".to_owned(), message: format!("There is no project type \"{type_}\".") }]));
     }
     let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("").to_owned();
-    let count = pages_for(&type_, input.get("pages").and_then(Value::as_i64), &prompt);
-    let cost = draft_cost(&ctx, 1 + 2 * count, images_for(count)).await?;
+    let count = pages_for(&input);
+    let cost = draft_cost(&ctx, 1 + count, images_for(count)).await?;
     if input.get("confirm").and_then(Value::as_bool) != Some(true) {
         return Ok(kept(&ctx, json!({ "cost": cost, "project": null, "generation": null, "reservationId": null })));
     }
@@ -1606,7 +1393,7 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let host = request_host(&ctx).await?;
     let calendar_id = input.get("calendarId").and_then(Value::as_str).map(str::to_owned);
     if let Some(calendar_id) = &calendar_id
-        && !bookable(&ctx.tools(), host.as_deref()).await?.iter().any(|c| &c.id == calendar_id)
+        && !bookable(&ctx.tools()).await?.iter().any(|c| &c.id == calendar_id)
     {
         return Err(invalid("calendarId", "Choose a Calendar here that has a booking page (calendars.list).").into());
     }
@@ -1616,7 +1403,7 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if crate::format::is_site(&type_) {
         require_site_room(&ctx, db, &place, "type").await?;
     }
-    let hold = hold_run(&ctx, 1 + 2 * count).await?;
+    let hold = hold_run(&ctx, 1 + count).await?;
     let mut brand = brand_styles(&ctx).await?;
     for font in ["font.body", "font.heading"] {
         if brand.get(font).is_none_or(|f| f.as_str() == Some(PLAIN_FONT)) {
@@ -1627,18 +1414,21 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         type_: type_.clone(),
         prompt: prompt.clone(),
         count,
+        least: input.get("pages").and_then(Value::as_i64),
         brand,
         host,
         business: None,
         name: None,
+        language: None,
         calendar_id,
         calendar: None,
-        sends: None,
+        sent: None,
         minutes: None,
         notes: None,
         plan: None,
         drafts: Vec::new(),
-        reviewed: Vec::new(),
+        settled: Vec::new(),
+        labels: None,
         done: None,
         attempt: Some(1),
         kept: None,
@@ -1657,7 +1447,6 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         missed_why: None,
         answers: None,
         costs: BTreeMap::new(),
-        tries: None,
         failed_page: None,
         claim: None,
     };
@@ -1673,9 +1462,9 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .ok_or_else(|| Error::other("a new generation came back empty"))?;
     let made = generation_row(&made);
     changed(&ctx, GENERATION_KIND, &id, None, (&logged_of(&made), 1));
-    let (row, at) = work(&ctx, &all, &place, &made, REQUEST_MS, FINISH_BY_MS, input.get("background").and_then(Value::as_bool) == Some(true)).await?;
+    let row = work(&ctx, &all, &place, &made, REQUEST_MS, FINISH_BY_MS, input.get("background").and_then(Value::as_bool) == Some(true)).await?;
     if row.status == "running" {
-        plan_step(db, &id, ctx.now(), at).await?;
+        plan_step(db, &id, ctx.now(), ctx.now()).await?;
     }
     release_run(&ctx, &format!("generate:{id}"), hold.as_deref()).await?;
     let project = match (&row.status[..], &row.project_id) {
@@ -1691,7 +1480,7 @@ async fn finish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = input.get("id").and_then(Value::as_str).unwrap_or("");
     let before = require_generation(db, &place, id, true).await?;
     let waiting = || invalid("id", "This draft is not waiting to be finished.");
-    if is_studio(&before.state) || before.status != "running" {
+    if before.status != "running" {
         return Err(waiting().into());
     }
     let mut state = run_of(&before.state)?;
@@ -1700,7 +1489,7 @@ async fn finish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let project_id = state.project_id.clone().unwrap_or_default();
     settle_turn(&ctx, &turn_of(&before.id, &state).id, true).await?;
-    let blanks: usize = (0..state.drafts.len()).filter_map(|i| state.draft(i)).map(|d| placeholders_in(&d)).sum();
+    let blanks: usize = (0..state.drafts.len()).filter_map(|i| state.draft(i)).map(|d| blanks_in(&d)).sum();
     let missed = state.missed.clone().unwrap_or_default();
     let wanted = picture_wants(&state).len();
     let mut notes = state.notes.clone().unwrap_or_default();
@@ -1720,7 +1509,6 @@ async fn finish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     state.notes = Some(notes);
     state.finished = Some(true);
     state.claim = None;
-    state.tries = None;
     let row = save(&ctx, &place, &before, "done", &result_state(&ctx, &place, id, &state).await?, None).await?;
     if input.get("background").and_then(Value::as_bool) == Some(true) {
         tell(&ctx, &row);
@@ -1734,7 +1522,7 @@ async fn keep_answer(ctx: &Ctx, id: &str, key: &str, token: &str, answer: &str, 
         .execute(
             "UPDATE sites_generations SET state = jsonb_set(state, '{answers}', coalesce(state->'answers', '{}'::jsonb) || jsonb_build_object($4::text, $5::text))
             || CASE WHEN $7::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('costs', coalesce(state->'costs', '{}'::jsonb) || jsonb_build_object($4::text, $7::text::jsonb)) END
-        WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND status = 'running' AND state->>'kind' IS DISTINCT FROM 'studio' AND state->'claim'->>'token' = $6",
+        WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND status = 'running' AND state->'claim'->>'token' = $6",
             params![&place.sub_account_id, &place.account_id, id, key, answer, token, if cost.is_object() { cost.to_string() } else { String::new() }],
         )
         .await?;
@@ -1771,93 +1559,7 @@ fn tool_error_of(body: &Value) -> ToolError {
 }
 
 fn outside_options() -> Option<OutsideOptions> {
-    Some(OutsideOptions { limit_seconds: Some((STUDIO_CLAIM_MS / 1000) as u64), again: Ok(OutsideAgain::KeptAnswers) })
-}
-
-async fn studio_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRow) -> Result<Value, Error> {
-    let state = studio_state(&before.state)?;
-    let turn = studio_turn(&before.id);
-    if let Some(until) = state.claim.as_ref().and_then(|c| c.get("until")).and_then(Value::as_str)
-        && parse_ms(until) > ctx.now() as f64
-    {
-        return Ok(idle(ctx, "Another step is working this run."));
-    }
-    let attempt = state.attempt.unwrap_or(0) + 1;
-    let fixing = state.problems.as_ref().is_some_and(|p| !p.is_empty());
-    let token = new_id();
-    let mut working = state.clone();
-    working.stage = Some(if fixing { "fixing" } else { "writing" }.to_owned());
-    working.stage_at = Some(now_iso(ctx));
-    working.attempt = Some(attempt);
-    working.claim = Some(json!({ "token": token, "until": iso_ms(ctx.now() + STUDIO_CLAIM_MS) }));
-    let db = db_of(ctx)?;
-    db.query("UPDATE sites_generations SET state = $4, updated_at = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(before.id.as_str()), Param::json(&value_of(&working)), Param::from(now_iso(ctx))]).await?;
-    let fail = |message: String, row: GenerationRow| {
-        let turn = turn.clone();
-        async move {
-            ctx.tools().call(SETTLE, json!({ "turnId": turn, "charge": false })).await?;
-            cancel_events(db, &step_key(&row.id)).await?;
-            let mut ended = row.state.clone();
-            if let Some(object) = ended.as_object_mut() {
-                object.insert("claim".into(), Value::Null);
-            }
-            let ended = save(ctx, place, &row, "failed", &ended, Some(&js::slice(&message, 0, Some(2000)))).await?;
-            Ok::<Value, Error>(step_out(Some(generation_out(&ended, Some(ctx.now()))?), None))
-        }
-    };
-    let prep = match prepare_studio(ctx, all, place, &working, 0).await {
-        Ok(prep) => prep,
-        Err(error) => return fail(error.as_tool().map_or_else(|| "The AI studio could not read the page.".to_owned(), |t| t.message.clone()), before.clone()).await,
-    };
-    let problems = if fixing { working.problems.clone() } else { None };
-    let ask = studio_ask(&prep, &working, problems.as_deref(), &AskOptions { turn: Some((turn.clone(), 6)), key: Some(format!("studio-{attempt}")), timeout_ms: Some(STUDIO_MODEL_MS), images: Vec::new() });
-    let asked = ctx
-        .services
-        .outside(
-            Box::new(move |tools| {
-                Box::pin(async move {
-                    Ok(match ask_studio(&tools, &ask).await {
-                        Ok(answer) => json!({ "answer": value_of(&answer) }),
-                        Err(error) => json!({ "failure": error.as_tool().map_or_else(|| "The AI could not answer.".to_owned(), |t| t.message.clone()) }),
-                    })
-                })
-            }),
-            outside_options(),
-        )
-        .await?;
-    queue_on(db, &before.id).await?;
-    let Some(now_row) = locked(db, place, &before.id).await? else {
-        ctx.tools().call(SETTLE, json!({ "turnId": turn, "charge": false })).await?;
-        return Ok(idle(ctx, "Undone while it ran."));
-    };
-    let now_state = studio_state(&now_row.state)?;
-    let token_now = now_state.claim.as_ref().and_then(|c| c.get("token")).and_then(Value::as_str);
-    if now_row.status != "running" || token_now != Some(token.as_str()) {
-        if now_row.status != "running" {
-            ctx.tools().call(SETTLE, json!({ "turnId": turn, "charge": false })).await?;
-        }
-        return Ok(idle(ctx, "Discarded while it ran."));
-    }
-    if let Some(failure) = asked.get("failure").and_then(Value::as_str) {
-        return fail(format!("{failure} Nothing was changed or charged; ask again."), now_row).await;
-    }
-    let got = asked.get("answer").and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_else(empty_answer);
-    let settled = judge_studio(all, &prep, &working, &got, fixing).await?;
-    if !settled.problems.is_empty() && got.question.is_none() && !fixing {
-        let mut next = now_state.clone();
-        next.problems = Some(settled.problems.clone());
-        next.claim = Some(Value::Null);
-        db.query("UPDATE sites_generations SET state = $4, updated_at = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(now_row.id.as_str()), Param::json(&value_of(&next)), Param::from(now_iso(ctx))]).await?;
-        plan_step(db, &now_row.id, ctx.now(), ctx.now()).await?;
-        return Ok(idle(ctx, "Asking again with what did not fit."));
-    }
-    let ran = call(&ctx.tools(), STUDIO_RUN, json!({ "id": now_row.id, "answer": madops_base::json::stringify(&value_of(&got)), "fixing": fixing })).await?;
-    if let Err(error) = ran {
-        return fail(error.message, now_row).await;
-    }
-    ctx.tools().call(SETTLE, json!({ "turnId": turn, "charge": true })).await?;
-    cancel_events(db, &step_key(&now_row.id)).await?;
-    Ok(step_out(Some(generation_out(&require_generation(db, place, &now_row.id, false).await?, Some(ctx.now()))?), None))
+    Some(OutsideOptions { limit_seconds: Some((OUTSIDE_MS / 1000) as u64), again: Ok(OutsideAgain::KeptAnswers) })
 }
 
 struct Beat(tokio::task::JoinHandle<()>);
@@ -1911,7 +1613,7 @@ fn heartbeat(platform: Platform, tenant: TenantContext, place: Place, id: String
 }
 
 enum Work {
-    Text { brief: String, schema: Value, thinking: Option<&'static str>, turn: Turn, key: String },
+    Text { system: &'static str, brief: String, schema: Value, thinking: Option<&'static str>, turn: Turn, key: String },
     Picture { prompt: String, name: String, key: String },
 }
 
@@ -1933,8 +1635,8 @@ async fn claimed(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRow, w
                     let _beat = heartbeat(platform, tenant, here, id.clone(), held.clone());
                     let got: Result<Value, Error> = async {
                         Ok(match job {
-                            Work::Text { brief, schema, thinking, turn, key } => {
-                                let ask = ModelAsk { brief, schema: Some(schema), turn: Some(turn), platform: true, timeout_ms: Some(STUDIO_MODEL_MS), key: Some(key.clone()), thinking, ..ModelAsk::default() };
+                            Work::Text { system, brief, schema, thinking, turn, key } => {
+                                let ask = ModelAsk { system: system.to_owned(), brief, schema: Some(schema), turn: Some(turn), platform: true, timeout_ms: Some(MODEL_MS), key: Some(key.clone()), thinking, ..ModelAsk::default() };
                                 match ask_model_by(&tools, &ask).await {
                                     Err(error) => json!({ "error": error_body(&error) }),
                                     Ok(answer) => {
@@ -1993,17 +1695,16 @@ async fn go_on(ctx: &Ctx, place: &Place, row: &GenerationRow, state: &RunState, 
     Ok(if ctx.activity.recorded() { answered } else { kept(ctx, answered) })
 }
 
-async fn stop(ctx: &Ctx, place: &Place, row: &GenerationRow, state: &RunState, error: &Error, unit: &Unit, tries: i64) -> Result<Value, Error> {
+async fn stop(ctx: &Ctx, place: &Place, row: &GenerationRow, state: &RunState, error: &Error, unit: &Unit) -> Result<Value, Error> {
     settle_try(ctx, &row.id, state).await?;
     let failed_page = match unit {
-        Unit::Draft(page) | Unit::Review(page) | Unit::Save(page) => Some(*page as i64),
+        Unit::Draft(page) | Unit::Fill(page) | Unit::Save(page) => Some(*page as i64),
         Unit::Picture(want) => Some(want.page as i64),
         _ => None,
     };
-    let words = stopped_by(error, state, unit, tries);
+    let words = stopped_by(error, state, unit);
     let mut ended = state.clone();
     ended.claim = None;
-    ended.tries = None;
     ended.failed_page = failed_page;
     ended.attempt = Some(state.attempt.unwrap_or(0) + 1);
     if state.kept != Some(true) {
@@ -2017,33 +1718,20 @@ async fn stop(ctx: &Ctx, place: &Place, row: &GenerationRow, state: &RunState, e
     Ok(step_out(Some(generation_out(&ended, Some(ctx.now()))?), None))
 }
 
-async fn failed_try(ctx: &Ctx, place: &Place, row: &GenerationRow, state: &RunState, error: &Error, unit: &Unit, try_no: i64) -> Result<Value, Error> {
-    if !retried(error) || try_no >= MOST_TRIES {
-        return stop(ctx, place, row, state, error, unit, try_no).await;
-    }
-    let next = ctx.now() + BACKOFF_MS.get((try_no - 1) as usize).copied().unwrap_or(240_000);
-    eprintln!("{}", json!({ "message": "sites.generation trying again", "unit": unit.key(), "try": try_no, "error": error.as_tool().map_or_else(|| json!(error.to_string()), value_of) }));
-    let mut tried = state.clone();
-    tried.tries = Some(Tries { unit: unit.key(), count: try_no, next: iso_ms(next) });
-    go_on(ctx, place, row, &tried, next).await
-}
-
 async fn text_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRow, unit: Unit) -> Result<Value, Error> {
     let mut working = run_of(&before.state)?;
     let lib = library(&all.renderer).await?;
     let ask = match text_ask(lib, &ctx.tools(), &working, &unit).await {
         Ok(ask) => ask,
-        Err(error) => return stop(ctx, place, before, &working, &error, &unit, 0).await,
+        Err(error) => return stop(ctx, place, before, &working, &error, &unit).await,
     };
     let Some(ask) = ask else { return Ok(idle(ctx, "Nothing to ask.")) };
-    let key = unit.key();
-    let try_no = tries_of(&working, &key) + 1;
     let turn = turn_of(&before.id, &working);
-    let answer_key = format!("unit-{}-{key}-{try_no}", working.attempt_key());
+    let answer_key = format!("unit-{}-{}", working.attempt_key(), unit.key());
     let (now_row, asked) = match working.answers.as_ref().and_then(|a| a.get(&answer_key)).cloned() {
         Some(left) => (before.clone(), json!({ "suggestion": left })),
         None => {
-            let job = Work::Text { brief: ask.brief.clone(), schema: ask.schema.clone(), thinking: ask.thinking, turn, key: answer_key.clone() };
+            let job = Work::Text { system: ask.system, brief: ask.brief.clone(), schema: ask.schema.clone(), thinking: ask.thinking, turn, key: answer_key.clone() };
             match claimed(ctx, all, place, before, &mut working, job).await? {
                 Ok(got) => got,
                 Err(skipped) => return Ok(skipped),
@@ -2057,12 +1745,12 @@ async fn text_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRow,
         None => answer_json(asked.get("suggestion").and_then(Value::as_str).unwrap_or("")).and_then(|answer| apply_text(&mut working, &unit, &ask, &answer)),
     };
     if let Err(error) = applied {
-        return failed_try(ctx, place, &now_row, &unchanged, &error, &unit, try_no).await;
+        return stop(ctx, place, &now_row, &unchanged, &error, &unit).await;
     }
-    working.tries = None;
     working.kept = Some(true);
     if let Err(error) = after_text(ctx, all, place, &now_row, &mut working, &unit).await {
-        return stop(ctx, place, &now_row, &unchanged, &error, &unit, 0).await;
+        let unit = if let Unit::Draft(page) | Unit::Fill(page) = unit { Unit::Save(page) } else { unit };
+        return stop(ctx, place, &now_row, &unchanged, &error, &unit).await;
     }
     go_on(ctx, place, &now_row, &working, ctx.now()).await
 }
@@ -2070,9 +1758,7 @@ async fn text_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRow,
 async fn picture_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRow, want: Want) -> Result<Value, Error> {
     let mut working = run_of(&before.state)?;
     let (prompt, name) = picture_ask(&working, &want);
-    let unit = format!("picture-{}", want.key);
-    let try_no = tries_of(&working, &unit) + 1;
-    let key = format!("picture-{}-{}{}", working.attempt_key(), want.key, if try_no == 1 { String::new() } else { format!("-{try_no}") });
+    let key = format!("picture-{}-{}", working.attempt_key(), want.key);
     let (now_row, got) = match working.answers.as_ref().and_then(|a| a.get(&key)).cloned() {
         Some(left) => (before.clone(), json!({ "url": left })),
         None => match claimed(ctx, all, place, before, &mut working, Work::Picture { prompt, name, key: key.clone() }).await? {
@@ -2083,18 +1769,11 @@ async fn picture_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationR
     working.answers = Some(without_key(working.answers.as_ref(), &key));
     let failure = got.get("error").map(tool_error_of);
     if let Some(error) = &failure {
-        eprintln!("{}", json!({ "message": "sites.generation picture not made", "picture": want.key, "try": try_no, "error": value_of(error) }));
-        if matches!(error.code, ErrorCode::Internal | ErrorCode::OperationInProgress) && try_no < PICTURE_TRIES {
-            let next = ctx.now() + BACKOFF_MS.get((try_no - 1) as usize).copied().unwrap_or(240_000);
-            let mut tried = working.clone();
-            tried.tries = Some(Tries { unit, count: try_no, next: iso_ms(next) });
-            return go_on(ctx, place, &now_row, &tried, next).await;
-        }
+        eprintln!("{}", json!({ "message": "sites.generation picture not made", "picture": want.key, "error": value_of(error) }));
     }
-    working.tries = None;
     let url = if failure.is_none() { got.get("url").and_then(Value::as_str).map(str::to_owned) } else { None };
     if let Err(error) = take_picture(ctx, all, place, &now_row, &mut working, &want, url, failure.as_ref().map(not_made)).await {
-        return stop(ctx, place, &now_row, &working, &error, &Unit::Picture(want), 0).await;
+        return stop(ctx, place, &now_row, &working, &error, &Unit::Picture(want)).await;
     }
     go_on(ctx, place, &now_row, &working, ctx.now()).await
 }
@@ -2122,7 +1801,7 @@ async fn inline_step(ctx: &Ctx, all: &Deps, place: &Place, before: &GenerationRo
     match done {
         Ok(Some(out)) => Ok(out),
         Ok(None) => go_on(ctx, place, before, &state, ctx.now()).await,
-        Err(error) => stop(ctx, place, before, &state, &error, &unit, 0).await,
+        Err(error) => stop(ctx, place, before, &state, &error, &unit).await,
     }
 }
 
@@ -2143,11 +1822,13 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => None,
     };
     let Some(before) = before.filter(|b| b.status == "running") else { return Ok(skip("Not running.")) };
-    let studio = is_studio(&before.state);
-    plan_step(db, &before.id, ctx.now(), ctx.now() + if studio { STUDIO_RESCUE_MS } else { RESCUE_MS }).await?;
-    if studio {
-        return studio_step(&ctx, &all, &place, &before).await;
+    if before.state.get("kind").and_then(Value::as_str) == Some("studio") {
+        cancel_events(db, &step_key(&before.id)).await?;
+        settle_turn(&ctx, &format!("sites.studio:{}", before.id), false).await?;
+        save(&ctx, &place, &before, "discarded", &before.state, None).await?;
+        return Ok(step_out(None, Some("An AI studio ask, which nothing works any more.")));
     }
+    plan_step(db, &before.id, ctx.now(), ctx.now() + RESCUE_MS).await?;
     let run = run_of(&before.state)?;
     if let Some(claim) = &run.claim
         && parse_ms(&claim.until) > ctx.now() as f64
@@ -2158,12 +1839,6 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
         cancel_events(db, &step_key(&before.id)).await?;
         return Ok(skip("Delivered already."));
     }
-    if let Some(tries) = &run.tries
-        && parse_ms(&tries.next) > ctx.now() as f64
-    {
-        plan_step(db, &before.id, ctx.now(), parse_ms(&tries.next) as i64).await?;
-        return Ok(skip("Waiting to ask the AI again."));
-    }
     match next_unit(&run, ctx.now()) {
         unit if unit.is_text() => text_step(&ctx, &all, &place, &before, unit).await,
         Unit::Picture(want) => picture_step(&ctx, &all, &place, &before, want).await,
@@ -2173,9 +1848,6 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let row = require_generation(db_of(&ctx)?, &place_of(&ctx.tenant)?, input.get("id").and_then(Value::as_str).unwrap_or(""), false).await?;
-    if is_studio(&row.state) {
-        return Err(not_found().into());
-    }
     generation_out(&row, Some(ctx.now()))
 }
 
@@ -2183,7 +1855,7 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let found = rows(
         db_of(&ctx)?,
-        &format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND state->>'kind' IS DISTINCT FROM 'studio' AND (status IN ('running', 'failed') OR (status = 'done' AND updated_at > $3)) ORDER BY created_at DESC LIMIT 20"),
+        &format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND {NOT_STUDIO} AND (status IN ('running', 'failed') OR (status = 'done' AND updated_at > $3)) ORDER BY created_at DESC LIMIT 20"),
         params![&place.sub_account_id, &place.account_id, iso_ms(ctx.now() - 86_400_000)],
     )
     .await?;
@@ -2197,9 +1869,6 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = input.get("id").and_then(Value::as_str).unwrap_or("");
     queue_on(db, id).await?;
     let before = require_generation(db, &place, id, true).await?;
-    if is_studio(&before.state) {
-        return Err(not_found().into());
-    }
     if before.status != "failed" {
         return Ok(kept(&ctx, generation_out(&before, Some(ctx.now()))?));
     }
@@ -2208,7 +1877,6 @@ async fn retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let mut state = run_of(&before.state)?;
     state.claim = None;
-    state.tries = None;
     state.failed_page = None;
     state.may_publish = Some(ctx.services.may_do(MODULE, RoleAction::Publish).await?);
     if let Some(project_id) = state.project_id.clone()
@@ -2233,11 +1901,7 @@ async fn discard(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if before.status != "running" && before.status != "failed" {
         return Ok(kept(&ctx, generation_out(&before, Some(ctx.now()))?));
     }
-    if is_studio(&before.state) {
-        ctx.tools().call(SETTLE, json!({ "turnId": studio_turn(&before.id), "charge": false })).await?;
-    } else {
-        settle_try(&ctx, &before.id, &run_of(&before.state)?).await?;
-    }
+    settle_try(&ctx, &before.id, &run_of(&before.state)?).await?;
     let row = save(&ctx, &place, &before, "discarded", &before.state, before.error.as_deref()).await?;
     cancel_events(db, &step_key(&row.id)).await?;
     generation_out(&row, Some(ctx.now()))
@@ -2250,7 +1914,7 @@ async fn editor_generation(input: Value, ctx: Ctx) -> Result<Value, Error> {
     require_project(db, &place, project_id, &now_iso(&ctx), LoadOptions::default()).await?;
     let row = one(
         db,
-        &format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND state->>'kind' IS DISTINCT FROM 'studio' ORDER BY created_at DESC LIMIT 1"),
+        &format!("{GENERATION} WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND {NOT_STUDIO} ORDER BY created_at DESC LIMIT 1"),
         params![&place.sub_account_id, &place.account_id, project_id],
     )
     .await?;
@@ -2296,12 +1960,12 @@ fn tools() -> Vec<Tool> {
             name: "sites.projects.generate",
             title: "Draft a project with AI",
             asked_as: vec!["make a website with AI", "draft a website", "generate a website", "write my website", "AI website builder", "make a one-page website", "build me a website from a description"],
-            description: "Drafts a whole project with AI from a description or notes (prompt). Call it with confirm: true to draft; without confirm it only answers the most it can cost and makes nothing. It plans an outline of `pages` pages (a funnel 2, anything else 4, unless given), each with its kind (an opt-in, sales, webinar, booking or thank-you step; a home, services, about or contact page), makes the project at once with every page listed, then writes each page as conversion sections (a hero with one call to action, features, steps, an FAQ, a closing call to action, and proof, pricing or a guarantee only where the description gives them) in the Brand's colours and fonts and reviews it, saving each into the project as it is made. A page that asks for sign-ups holds a real form mapped to the Contact (a funnel's form goes on to its next step), a booking page frames the booking page of the Calendar whose name fits the description, and up to 4 pictures are made with AI and kept in the media library. With confirm it answers the project when the run is done within the request; a longer run, or one asked with background (answered as soon as the project is made, after the outline), answers its generation as running and goes on in the background (sites.generations.get shows each page's progress; its User is told when it is done or stopped), at most 3 at once in a Sub-account. Only what is delivered is charged: its AI text once a try, when the draft is done or when it stops or is discarded having written something (what it wrote stays saved in the project), and each picture as it is made. A run that stops keeps the project and every page it wrote, and sites.generations.retry goes on from where it stopped. It never publishes.",
+            description: "Drafts a whole project with AI from a description (prompt). Without confirm it only answers the most it can cost and makes nothing; with confirm: true it drafts. It plans the pages (as many as `pages` says, else as many as the business needs, at most 8 and 4 for a funnel), makes the project with every page listed, then writes each page in the language of the description, in the Brand's colours and fonts, and saves it as it is made, with up to 4 AI pictures kept in the media library. A page that asks for details holds a real form mapped to the Contact, and a booking page shows the Calendar that fits the description, or calendarId. For a site that other businesses will get a copy of (a Snapshot), the prompt gives their details as merge fields ({{business.name}}, {{business.phone}}; merge-fields.list). The answer is the project when the draft is done within the request; a longer one, or one asked with background, goes on in the background as its generation (sites.generations.get), and its User is told when it ends. At most 3 run at once in a Sub-account. Only what is delivered is charged to the Wallet. A draft that stops keeps the pages it wrote, and sites.generations.retry goes on from there. It never publishes.",
             input: z::object([
                 ("type", z::enumeration(&GENERATED_TYPES)),
                 ("prompt", z::string().trim().min(1).max(10_000.0)),
-                ("pages", z::number().int().min(1.0).max(20.0).optional()),
-                ("calendarId", ID.clone().optional()),
+                ("pages", z::number().int().min(1.0).max(20.0).optional().describe("How many pages, when it must be that many.")),
+                ("calendarId", ID.clone().optional().describe("The Calendar a booking page shows.")),
                 ("confirm", z::boolean().optional()),
                 ("background", z::boolean().optional()),
             ]),
@@ -2318,7 +1982,7 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: FINISH_TOOL,
             title: "Deliver a project drafted with AI",
-            description: "Only as part of drafting a project with AI: once every page is written, reviewed and saved and its pictures made, charges the draft's AI text once (ai.turns.settle), marks the draft done with what is left for the person (pictures not made, placeholders to fill) and, for a run in the background, tells its User. It asks no AI and makes nothing.",
+            description: "Only as part of drafting a project with AI: once every page is written and saved and its pictures made, charges the draft's AI text once (ai.turns.settle), marks the draft done with what is left for the person (pictures not made, placeholders to fill) and, for a run in the background, tells its User. It asks no AI and makes nothing.",
             input: z::object([("id", ID.clone()), ("background", z::boolean())]),
             output: z::object([("projectId", ID.clone())]),
             tables: vec!["sites_generations", "sites_projects"],
@@ -2338,7 +2002,7 @@ fn tools() -> Vec<Tool> {
             input: z::object([
                 ("id", ID.clone()),
                 ("key", z::string().min(1).max(200.0)),
-                ("token", z::string().min(1).max(200.0)),
+                ("token", bearer_text(z::string().min(1).max(200.0))),
                 ("prompt", z::string().trim().min(1).max(4_000.0)),
                 ("name", z::string().trim().min(1).max(255.0)),
             ]),
@@ -2358,7 +2022,7 @@ fn tools() -> Vec<Tool> {
             name: ANSWER_TOOL,
             title: "Keep what a step of a project drafted with AI got",
             description: "Only as part of drafting a project with AI in the background: keeps a model's answer on the run as soon as the step's work outside its transaction has it, so a step that dies before taking it in leaves it for its rescue, which takes it in rather than asking the AI again. Kept only while the run is still that step's (token, its claim): a step taken over, or whose run ended, keeps nothing. Bookkeeping of the run: no change of the draft's.",
-            input: z::object([("id", ID.clone()), ("key", z::string().min(1).max(200.0)), ("token", z::string().min(1).max(200.0)), ("answer", z::string().max(2_000_000.0)), ("cost", money().nullable().optional())]),
+            input: z::object([("id", ID.clone()), ("key", z::string().min(1).max(200.0)), ("token", bearer_text(z::string().min(1).max(200.0))), ("answer", z::string().max(2_000_000.0)), ("cost", money().nullable().optional())]),
             output: z::object([("kept", z::boolean())]),
             tables: vec!["sites_generations"],
             action_class: ActionClass::Irreversible,
@@ -2373,7 +2037,7 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: STEP_TOOL,
             title: "Go on drafting a project with AI",
-            description: "The platform's own job: goes on with a project being drafted with AI that outlasted its request, one unit a step (the project set up, the next page written or reviewed and saved into it, a picture, then the finish that charges its text), saving after each and planning the next, until it is delivered, stops (keeping what it made and charging the text it kept, for a retry) or is discarded. A model call that fails is asked again later; its User is told when it is done or stopped.",
+            description: "The platform's own job: goes on with a project being drafted with AI that outlasted its request, one unit a step (the project set up, the next page written and saved into it, a picture, then the finish that charges its text), saving after each and planning the next, until it is delivered, stops (keeping what it made and charging the text it kept, for a retry) or is discarded. A model call that fails is asked again later; its User is told when it is done or stopped.",
             input: due_event(),
             output: z::object([("generation", generation_schema().nullable()), ("skipped", z::string().nullable())]),
             tables: vec!["sites_generations", "sites_projects", "sites_versions", "sites_forms", "engine.scheduled_event"],
@@ -2381,7 +2045,7 @@ fn tools() -> Vec<Tool> {
             undo: UndoRule::none("The draft it made goes to the trash with sites.projects.delete; its pictures stay in the media library."),
             principals: vec![PrincipalKind::System],
             permission: create(),
-            platform_calls: vec!["calendars.list", "sites.forms.create", "sites.forms.update", FINISH_TOOL, SETTLE, STUDIO_RUN, ACCOUNT_PLAN_LIMIT],
+            platform_calls: vec!["calendars.list", "sites.forms.create", "sites.forms.update", FINISH_TOOL, SETTLE, ACCOUNT_PLAN_LIMIT],
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": STEP_DUE, "recordKind": GENERATION_KIND, "recordId": EXAMPLE_ID, "data": { "generationId": EXAMPLE_ID }, "activityId": null, "occurredAt": "2026-11-15T09:00:00.000Z" })],
             handler: handler(step),
             ..Tool::default()
@@ -2401,7 +2065,7 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.generations.list",
             title: "List projects being drafted with AI",
-            description: "The projects being drafted with AI here that are running or stopped, and those done in the last day, newest first. An AI studio ask going on in the editor is not one: read it with sites.studio.runs.get.",
+            description: "The projects being drafted with AI here that are running or stopped, and those done in the last day, newest first.",
             input: z::object::<[(&str, Schema); 0]>([]),
             output: z::object([("generations", z::array(generation_schema()))]),
             action_class: ActionClass::Read,
@@ -2442,7 +2106,7 @@ fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: EDITOR_GENERATION,
             title: "Read how a project's AI draft is going",
-            description: "The latest AI draft (sites.projects.generate) of this project, or null: running, done, failed or discarded, its steps done and what it is doing, and each page's state (waiting, writing, written, reviewing, done or failed), so the visual editor shows the pages filling in. The editor's token reads it on its project.",
+            description: "The latest AI draft (sites.projects.generate) of this project, or null: running, done, failed or discarded, its steps done and what it is doing, and each page's state (waiting, writing, written, done or failed), so the visual editor shows the pages filling in. The editor's token reads it on its project.",
             input: z::object([("projectId", ID.clone())]),
             output: z::object([("generation", generation_schema().nullable())]),
             action_class: ActionClass::Read,

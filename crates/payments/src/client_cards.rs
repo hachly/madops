@@ -142,6 +142,7 @@ impl ClientCards for PaymentClientCards {
                 idempotency_key: o.op_key.clone(),
                 keep_card: None,
                 wallet_top_up: true,
+                invoice_id: None,
             })
             .await?;
         let status = match &charged {
@@ -155,7 +156,7 @@ impl ClientCards for PaymentClientCards {
     async fn find(&self, o: &ClientChargeLookup) -> Result<Option<FoundCharge>, ProviderError> {
         let unavailable = || ProviderError::Refusal(ProviderRefusal::new("lookup_unavailable", "The payment provider cannot look up this charge."));
         let (account, _) = self.fixed(&o.account_id, &o.target).await?.ok_or_else(unavailable)?;
-        let request = FindChargeRequest { expected: o.expected.clone(), provider_account_id: account.provider_account_id.clone(), idempotency_key: o.op_key.clone(), payment_id: o.payment_id.clone() };
+        let request = FindChargeRequest { expected: o.expected.clone(), provider_account_id: account.provider_account_id.clone(), idempotency_key: o.op_key.clone(), payment_id: o.payment_id.clone(), any_amount: false };
         let found = account.provider.find_charge(request).await.ok_or_else(unavailable)??;
         Ok(match found {
             Some(FoundCharge::ActionRequired { id, .. }) => Some(FoundCharge::Failed { id, reason: CHECK_NEEDED_WORDS.to_owned() }),

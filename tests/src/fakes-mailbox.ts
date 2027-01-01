@@ -810,6 +810,7 @@ export function createFakeMailProviders(): FakeMailProviders {
         { name: 'Message-ID', value: m.messageId },
         ...(m.inReplyTo ? [{ name: 'In-Reply-To', value: m.inReplyTo }] : []),
         ...(m.references.length ? [{ name: 'References', value: m.references.join(' ') }] : []),
+        ...Object.entries(m.headers ?? {}).map(([name, value]) => ({ name, value })),
       ];
     }
     if (select.length === 0) return all;
@@ -1039,15 +1040,15 @@ export function createFakeMailProviders(): FakeMailProviders {
       const prefer = request.headers.get('prefer') ?? '';
       const size = Math.min(Math.max(Number(/odata\.maxpagesize\s*=\s*(\d+)/i.exec(prefer)?.[1] ?? 10) || 10, 1), 50);
       const q = url.searchParams;
-      let state: { f: string; from: number; to: number; off: number; g: number | null };
+      let state: { f: string; from: number; to: number; off: number; g: number | null; sel: string[] };
       const skip = q.get('$skiptoken');
       const deltaToken = q.get('$deltatoken');
       try {
         if (skip !== null) state = JSON.parse(unb64(skip)) as typeof state;
         else if (deltaToken !== null) {
-          const d = JSON.parse(unb64(deltaToken)) as { f: string; s: number; g: number | null };
+          const d = JSON.parse(unb64(deltaToken)) as { f: string; s: number; g: number | null; sel: string[] };
           if (d.s < a.floor) return msError(410, 'SyncStateNotFound', 'The sync state generation is not valid or has expired. A full resync is required.');
-          state = { f: d.f, from: d.s, to: a.seq, off: 0, g: d.g };
+          state = { f: d.f, from: d.s, to: a.seq, off: 0, g: d.g, sel: d.sel };
         } else {
           const filter = q.get('$filter');
           let since: number | null = null;
@@ -1057,7 +1058,7 @@ export function createFakeMailProviders(): FakeMailProviders {
             since = Date.parse(f[2] ?? '') + (f[1]?.toLowerCase() === 'gt' ? 1 : 0);
             if (!Number.isFinite(since)) return msError(400, 'ErrorInvalidUrlQueryFilter', 'The query filter contains one or more invalid nodes.');
           }
-          state = { f: folder, from: 0, to: a.seq, off: 0, g: since };
+          state = { f: folder, from: 0, to: a.seq, off: 0, g: since, sel: select };
         }
       } catch {
         return msError(400, 'BadRequest', 'The skip or delta token is malformed.');
@@ -1072,8 +1073,8 @@ export function createFakeMailProviders(): FakeMailProviders {
       const more = state.off + size < list.length;
       const link = more
         ? { '@odata.nextLink': `${base}?$skiptoken=${b64url(JSON.stringify({ ...state, off: state.off + size }))}` }
-        : { '@odata.deltaLink': `${base}?$deltatoken=${b64url(JSON.stringify({ f: folder, s: state.to, g: state.g }))}` };
-      return json(200, { '@odata.context': `${GRAPH}/$metadata#Collection(message)`, value: items.map((m) => graphMessage(a, m, request, select)), ...link });
+        : { '@odata.deltaLink': `${base}?$deltatoken=${b64url(JSON.stringify({ f: folder, s: state.to, g: state.g, sel: state.sel }))}` };
+      return json(200, { '@odata.context': `${GRAPH}/$metadata#Collection(message)`, value: items.map((m) => graphMessage(a, m, request, state.sel)), ...link });
     }
 
     const inFolder = /^mailFolders(?:\/|\()['"]?[A-Za-z]+['"]?\)?\/messages\/([^/]+)$/.exec(rest);

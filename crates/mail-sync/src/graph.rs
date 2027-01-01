@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use crate::mime::{arrived_at, text_of};
+use crate::mime::{arrived_at, fits, text_of};
+use madops_base::front::mime::is_sent_file;
 use madops_base::identity::crypto::{hex, random_bytes};
 use madops_base::js::{date_parse, encode_uri_component as q, js_keys};
 use madops_base::json::{iso_ms, stringify};
-use madops_base::seams::mail_sync::{BACKFILL_DAYS, MailFolder, OrderedMailboxSend, SendOutcome, SyncedMail};
+use madops_base::seams::mail_sync::{BACKFILL_DAYS, MailFile, MailFolder, OrderedMailboxSend, SendOutcome, SyncedMail};
+use madops_base::shared::email::{Header, sent_by_machine, sent_by_person};
 use serde_json::{Value, json};
 
-use crate::http::{Client, Failure, Kind, Result, failure, list, nonempty};
+use crate::http::{Client, Failure, Kind, Result, failure, list, nonempty, numeric};
 use crate::provider::{DAY, HOUR, Pulled, Watch};
 use crate::service::SendHooks;
 
@@ -26,15 +28,23 @@ pub struct Graph {
     pub lifecycle: Option<String>,
 }
 
+const READ: &str = "id,isDraft,from,toRecipients,ccRecipients,bccRecipients,subject,body,createdDateTime,sentDateTime,receivedDateTime,conversationId,internetMessageId,internetMessageHeaders";
+
 fn start(path: &str, from: i64) -> Value {
     let filter = q(&format!("receivedDateTime ge {}", iso_ms(from)));
-    json!({"start": format!("{GRAPH}/me/mailFolders('{path}')/messages/delta?$filter={filter}")})
+    json!({"start": format!("{GRAPH}/me/mailFolders('{path}')/messages/delta?$select={READ}&$filter={filter}"), "headers":true})
 }
 
-fn state(value: &Value) -> Option<Value> {
+fn state(value: &Value, path: &str, t: i64) -> Option<Value> {
     for key in ["next", "delta", "start"] {
         if let Some(url) = value[key].as_str().filter(|url| url.starts_with("https://graph.microsoft.com/v1.0/")) {
-            return Some(json!({(key):url}));
+            return Some(if value["headers"] == true {
+                json!({(key):url, "headers":true})
+            } else if key == "delta" {
+                start(path, t.saturating_sub(HOUR))
+            } else {
+                json!({(key):url})
+            });
         }
     }
     None
@@ -50,12 +60,12 @@ fn read_cursor(cursor: Option<&str>) -> Option<(i64, Value)> {
     let mut under = json!({});
     if let Some(map) = f["under"].as_object() {
         for key in js_keys(map) {
-            if let Some(s) = state(&map[key]) {
+            if let Some(s) = state(&map[key], &key, t) {
                 under[key] = s;
             }
         }
     }
-    Some((t, json!({"inbox":state(&f["inbox"])?, "sent":state(&f["sent"])?, "under":under})))
+    Some((t, json!({"inbox":state(&f["inbox"], "inbox", t)?, "sent":state(&f["sent"], "sentitems", t)?, "under":under})))
 }
 
 fn addresses(values: &Value) -> Vec<String> {
@@ -75,6 +85,9 @@ fn mail_of(m: &Value, folder: MailFolder, now: i64) -> Result<Option<SyncedMail>
     let at = at.as_str().or_else(|| m["createdDateTime"].as_str()).and_then(date_parse).map(|ms| arrived_at(ms, now)).unwrap_or(now);
     let cc = addresses(&m["ccRecipients"]);
     let bcc = addresses(&m["bccRecipients"]);
+    let headers: Option<Vec<Header>> = m["internetMessageHeaders"].as_array().map(|all| {
+        all.iter().filter_map(|h| Some(Header { name: h["name"].as_str()?.to_owned(), value: h["value"].as_str()?.to_owned() })).collect()
+    });
     Ok(Some(SyncedMail {
         id: id.into(),
         folder,
@@ -90,10 +103,13 @@ fn mail_of(m: &Value, folder: MailFolder, now: i64) -> Result<Option<SyncedMail>
         message_id: nonempty(&m["internetMessageId"]).map(str::to_owned),
         authentication: None,
         bounce: None,
-        automated: None,
+        automated: headers.as_deref().is_some_and(sent_by_machine).then_some(true),
+        personal: headers.as_deref().map(sent_by_person),
+        from_name: m["from"]["emailAddress"]["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && !name.contains('@')).map(str::to_owned),
         in_reply_to: None,
         references: None,
         ours: None,
+        files: Some(id.into()),
     }))
 }
 
@@ -120,11 +136,11 @@ async fn folder(http: &Client, access: &str, state: &mut Value, path: &str, whic
             }
         }
         if let Some(next) = nonempty(&page["@odata.nextLink"]) {
-            *state = json!({"next":next});
+            *state = json!({"next":next, "headers":state["headers"] == true});
             continue;
         }
         if let Some(delta) = nonempty(&page["@odata.deltaLink"]) {
-            *state = json!({"delta":delta});
+            *state = json!({"delta":delta, "headers":state["headers"] == true});
         }
         break;
     }
@@ -220,13 +236,51 @@ impl Graph {
         }
         let mut under = json!({});
         for id in children(&self.http, access, now).await? {
-            under[&id] = state(&f["under"][&id]).unwrap_or_else(|| start(&id, now - BACKFILL_DAYS * DAY));
+            under[&id] = state(&f["under"][&id], &id, t).unwrap_or_else(|| start(&id, now - BACKFILL_DAYS * DAY));
             folder(&self.http, access, &mut under[&id], &id, MailFolder::Inbox, t, now, &mut mail).await?;
         }
         let more = FOLDERS.iter().any(|(key, _, _)| f[*key].get("delta").is_none()) || under.as_object().is_some_and(|map| map.values().any(|s| s.get("delta").is_none()));
         f["under"] = under;
         mail.sort_by_key(|m| date_parse(&m.at));
         Ok(Pulled { mail, cursor: stringify(&json!({"p":"outlook","t":now,"f":f})), more, backlog: i64::from(more) })
+    }
+
+    pub async fn files(&self, access: &str, id: &str, now: i64) -> Result<Vec<MailFile>> {
+        let all = format!("{GRAPH}/me/messages/{}/attachments", q(id));
+        let mut url = format!("{all}?$select=id,name,contentType,size,isInline");
+        let mut files = Vec::new();
+        let mut taken = 0;
+        loop {
+            let page = self.http.token(access).header("prefer", IMMUTABLE).read(&url, now, "listing the files of an Outlook message").await?;
+            for item in list(&page["value"]) {
+                let kind = item["@odata.type"].as_str().unwrap_or_default();
+                let name = item["name"].as_str().unwrap_or_default();
+                let (name, content_type) = if kind.ends_with("itemAttachment") {
+                    (format!("{name}.eml"), "message/rfc822".to_owned())
+                } else {
+                    (name.to_owned(), nonempty(&item["contentType"]).unwrap_or("application/octet-stream").to_ascii_lowercase())
+                };
+                let size = numeric(&item["size"]) as usize;
+                let shared = kind.ends_with("referenceAttachment");
+                let Some(file) = nonempty(&item["id"]).filter(|_| !shared) else { continue };
+                let content = if fits(&mut taken, size) {
+                    let answer = self.http.token(access).header("prefer", IMMUTABLE).send(&format!("{all}/{}/$value", q(file))).await?;
+                    if !(200..300).contains(&answer.status) {
+                        return Err(failure(&answer, now, "reading a file of an Outlook message"));
+                    }
+                    Some(answer.body)
+                } else {
+                    None
+                };
+                if is_sent_file(Some(&name), &content_type, content.as_deref().unwrap_or_default(), item["isInline"] == true) {
+                    files.push(MailFile { name, content_type, size: content.as_ref().map_or(size, Vec::len), content });
+                }
+            }
+            match nonempty(&page["@odata.nextLink"]) {
+                Some(next) => url = next.to_owned(),
+                None => return Ok(files),
+            }
+        }
     }
 
     pub async fn probe(&self, access: &str, cursor: Option<&str>, now: i64) -> Result<bool> {
@@ -272,7 +326,20 @@ impl Graph {
         self.http.token(access).header("prefer", IMMUTABLE).json(message).read(&format!("{GRAPH}/me/messages"), now, "drafting the Outlook message").await
     }
 
+    async fn delete_draft(&self, access: &str, id: &str, now: i64) -> Result<()> {
+        match self.http.token(access).method("DELETE").read(&format!("{GRAPH}/me/messages/{}", q(id)), now, "deleting the Outlook draft").await {
+            Err(e) if e.kind != Kind::Gone => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     pub async fn send(&self, access: &str, mail: &OrderedMailboxSend, hooks: &SendHooks<'_>, now: i64) -> Result<SendOutcome> {
+        if let Some(old) = hooks.left().await?
+            && let Err(e) = self.delete_draft(access, &old, now).await
+            && e.kind != Kind::Refused
+        {
+            return e.send_result(false);
+        }
         let draft = match self.draft(access, mail, now).await {
             Ok(draft) => draft,
             Err(e) => return e.send_result(false),
@@ -284,18 +351,21 @@ impl Graph {
         if allowed {
             hooks.record(&key).await?;
         }
-        if !allowed || !hooks.may_write() {
-            if allowed {
-                hooks.discard(&key).await?;
-            }
-            let _ = self.http.token(access).method("DELETE").send(&url).await;
-            return Ok(SendOutcome::NotWritten);
+        let answer = if allowed && hooks.may_write() {
+            Some(self.http.token(access).method("POST").header("prefer", IMMUTABLE).send(&format!("{url}/send")).await)
+        } else {
+            None
+        };
+        let unsent = match answer {
+            Some(Ok(answer)) if (200..300).contains(&answer.status) => return Ok(SendOutcome::Sent { provider_id: id.into() }),
+            Some(Ok(answer)) => return failure(&answer, now, "sending through Outlook").send_result(true),
+            Some(Err(e)) if !e.unconnected => return Ok(SendOutcome::Uncertain),
+            Some(Err(_)) => SendOutcome::Unavailable { retry_after_seconds: None, reason: "Microsoft could not be reached.".into() },
+            None => SendOutcome::NotWritten,
+        };
+        if self.delete_draft(access, id, now).await.is_ok() && allowed {
+            hooks.discard(&key).await?;
         }
-        let answer = self.http.token(access).method("POST").header("prefer", IMMUTABLE).send(&format!("{url}/send")).await;
-        match answer {
-            Err(_) => Ok(SendOutcome::Uncertain),
-            Ok(answer) if (200..300).contains(&answer.status) => Ok(SendOutcome::Sent { provider_id: id.into() }),
-            Ok(answer) => failure(&answer, now, "sending through Outlook").send_result(true),
-        }
+        Ok(unsent)
     }
 }

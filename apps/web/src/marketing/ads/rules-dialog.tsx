@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Checkbox, Dialog, DialogContent, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
-import { useState } from 'react';
-import { useToolQuery } from '../../api/api-context.tsx';
+import { Button, Dialog, DialogContent, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
+import { useMemo, useState } from 'react';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
 import { AD_READS, useAdMoney, type AdAccountRow } from './common.tsx';
+import { listed, ListedPickers, type Listed } from '../../shared/listed-picker.tsx';
 
 export type AdRule = ToolOutput<'ad-rules.list'>['rules'][number];
 type Metric = AdRule['metric'];
@@ -33,16 +33,11 @@ export function useRuleValue(): (metric: Metric, value: number, currency: string
   };
 }
 
-export function useRuleTargets(level: Level | null, adAccountId: string | null): { id: string; name: string }[] {
-  const input = adAccountId ? { adAccountId, limit: 200 } : null;
-  const campaigns = useToolQuery('ad-campaigns.list', level === 'campaign' ? input : null);
-  const sets = useToolQuery('ad-sets.list', level === 'ad-set' ? input : null);
-  const ads = useToolQuery('ads.list', level === 'ad' ? input : null);
-  if (level === 'campaign') return (campaigns.data?.adCampaigns ?? []).map((c) => ({ id: c.id, name: c.name }));
-  if (level === 'ad-set') return (sets.data?.adSets ?? []).map((s) => ({ id: s.id, name: s.name }));
-  if (level === 'ad') return (ads.data?.ads ?? []).map((a) => ({ id: a.id, name: a.name }));
-  return [];
-}
+const TARGETS = {
+  campaign: listed('ad-campaigns.list', 'adCampaigns'),
+  'ad-set': listed('ad-sets.list', 'adSets'),
+  ad: listed('ads.list', 'ads'),
+} satisfies Record<Level, Listed<never>>;
 
 export function RuleDialog({ rule, accounts, onClose }: { rule: AdRule | null; accounts: readonly AdAccountRow[]; onClose: () => void }) {
   const { t } = useApp();
@@ -61,7 +56,7 @@ export function RuleDialog({ rule, accounts, onClose }: { rule: AdRule | null; a
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const account = accounts.find((a) => a.id === adAccountId);
-  const targets = useRuleTargets(only ? level : null, adAccountId || null);
+  const targets: Listed<{ id: string }> = useMemo(() => ({ ...TARGETS[level], input: { adAccountId } }), [level, adAccountId]);
   const unit = unitOf(metric);
   const ready = name.trim() !== '' && adAccountId !== '' && value !== null && value >= 0 && days >= 1 && days <= 90 && (!only || targetIds.length > 0);
 
@@ -145,15 +140,7 @@ export function RuleDialog({ rule, accounts, onClose }: { rule: AdRule | null; a
               ))}
             </div>
             {only ? (
-              <div className="flex max-h-48 flex-col gap-0.5 overflow-y-auto rounded-md border border-border p-2" data-testid="ads-rule-targets">
-                {targets.length === 0 ? <p className="px-1 py-1 text-small text-text-muted">{t(`ads.rules.noTargets.${level}` as MessageKey)}</p> : null}
-                {targets.map((x) => (
-                  <label key={x.id} className="flex min-h-control items-center gap-2 rounded-sm px-1 text-body hover:bg-hover">
-                    <Checkbox checked={targetIds.includes(x.id)} onCheckedChange={(c) => setTargetIds((now) => (c === true ? [...now, x.id] : now.filter((id) => id !== x.id)))} data-testid={`ads-rule-target-${x.name}`} />
-                    <span className="min-w-0 truncate">{x.name}</span>
-                  </label>
-                ))}
-              </div>
+              <ListedPickers of={targets} label={t('ads.rules.onlyThese')} value={targetIds} onChange={setTargetIds} empty={t(`ads.rules.noTargets.${level}` as MessageKey)} testId="ads-rule-targets" />
             ) : null}
           </fieldset>
           <fieldset className="flex flex-col gap-2">

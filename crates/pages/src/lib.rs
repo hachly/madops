@@ -28,7 +28,7 @@ use madops_base::seams::pages::{
 use madops_base::shared::{html_text::email_text, js::len16};
 use serde_json::{Value, json};
 
-pub use sandbox::{DEFAULT_LIMITS, create_sandbox};
+pub use sandbox::create_sandbox;
 
 struct Renderer {
     seams: Seams,
@@ -101,6 +101,9 @@ impl PageRenderer for Renderer {
 
     fn clean_html(&self, html: &str) -> String {
         clean::clean_html(html)
+    }
+    fn clean_email_html(&self, html: &str) -> String {
+        clean::clean_email_html(html)
     }
     fn html_text(&self, html: &str) -> String {
         email_text(html).unwrap_or_default()

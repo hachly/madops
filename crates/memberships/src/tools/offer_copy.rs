@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::checkout::{sync_catalogue, withdraw_from_catalogue};
 use super::common::{ID, instant, money, name_of, recurring};
+use super::visits::{plan_visits, visits_here, with_visits};
 use super::offers::{CATALOGUE_SYNC, check_dates, check_items, default_offer, is_paid, offer_data, offer_out, offer_out_schema, plan_name, plans_of};
 use crate::store::{Find, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, log_object, patch_holds, update_object};
 use crate::util::spread;
@@ -34,6 +35,7 @@ fn plan_definition() -> Schema {
         ("amount", money()),
         ("recurring", recurring().nullable().default(Value::Null)),
         ("trialDays", z::number().int().min(0).max(365).default(0)),
+        ("visits", plan_visits().nullable().default(Value::Null)),
     ])
 }
 
@@ -47,6 +49,7 @@ pub fn offer_definition() -> Schema {
         ("closesAt", instant().nullable().default(Value::Null)),
         ("accessDays", z::number().int().min(1).max(36500).nullable().default(Value::Null)),
         ("hidden", z::boolean().default(false)),
+        ("oncePerPerson", z::boolean().default(false)),
         ("physical", z::boolean().default(false)),
         ("mature", z::boolean().default(false)),
         ("upsellOfferId", ID.clone().nullable().default(Value::Null)),
@@ -80,6 +83,7 @@ async fn export_offer(db: &Db, place: &Place, id: &str) -> Result<(Value, Vec<Va
                 "amount": p.data.get("amount").filter(|a| !a.is_null()).cloned().unwrap_or_else(|| json!({ "amountMicros": 0, "currency": "USD" })),
                 "recurring": p.data.get("recurring").cloned().unwrap_or(Value::Null),
                 "trialDays": p.data.get("trialDays").filter(|t| !t.is_null()).cloned().unwrap_or(json!(0)),
+                "visits": p.data.get("visits").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();
@@ -92,6 +96,7 @@ async fn export_offer(db: &Db, place: &Place, id: &str) -> Result<(Value, Vec<Va
         "closesAt": d["closesAt"],
         "accessDays": d["accessDays"],
         "hidden": d["hidden"],
+        "oncePerPerson": d["oncePerPerson"],
         "physical": d["physical"],
         "mature": d["mature"],
         "upsellOfferId": d["upsellOfferId"],
@@ -120,6 +125,7 @@ struct Copied {
     parts: Map<String, Value>,
     changed: bool,
     paid: bool,
+    calendars_missing: Vec<String>,
 }
 
 async fn copy_offer(ctx: &Ctx, definition: &Value, name: Option<String>, into: Option<&str>, items: Option<Vec<Value>>) -> Result<Copied, Error> {
@@ -144,6 +150,7 @@ async fn copy_offer(ctx: &Ctx, definition: &Value, name: Option<String>, into: O
         "closesAt": definition["closesAt"],
         "accessDays": definition["accessDays"],
         "hidden": definition["hidden"],
+        "oncePerPerson": definition["oncePerPerson"],
         "physical": definition["physical"],
         "mature": definition["mature"],
         "upsellOfferId": upsell,
@@ -163,10 +170,15 @@ async fn copy_offer(ctx: &Ctx, definition: &Value, name: Option<String>, into: O
     }
     let existing = plans_of(db, &place, std::slice::from_ref(&offer.id)).await?;
     let mut parts = Map::new();
+    let mut calendars_missing = Vec::new();
     let mut kept_plans = BTreeSet::new();
     for (i, p) in definition["plans"].as_array().cloned().unwrap_or_default().iter().enumerate() {
         let key = p.get("key").and_then(Value::as_str).map_or_else(|| format!("plan-{i}"), str::to_owned);
-        let plan_data = json!({ "amount": p["amount"], "recurring": p["recurring"], "trialDays": p["trialDays"] });
+        let (visits, all_here) = visits_here(ctx, &p["visits"]).await?;
+        if !all_here {
+            calendars_missing.push(p["name"].as_str().unwrap_or("").to_owned());
+        }
+        let plan_data = json!({ "amount": p["amount"], "recurring": p["recurring"], "trialDays": p["trialDays"], "visits": visits });
         let label = plan_name(&json!({ "name": p["name"], "amount": p["amount"], "recurring": p["recurring"] }));
         let earlier = was.get(&key).and_then(Value::as_str).and_then(|id| existing.iter().find(|e| e.id == id));
         let Some(earlier) = earlier else {
@@ -183,7 +195,7 @@ async fn copy_offer(ctx: &Ctx, definition: &Value, name: Option<String>, into: O
             kept_plans.insert(plan.id.clone());
             continue;
         };
-        let patch = ObjectPatch { name: Some(label), position: Some(i as i64), status: Some("on-sale".to_owned()), data: Some(spread(&earlier.data, &plan_data)), ..ObjectPatch::default() };
+        let patch = ObjectPatch { name: Some(label), position: Some(i as i64), status: Some("on-sale".to_owned()), data: Some(spread(&with_visits(&earlier.data, &visits, at_ms), &plan_data)), ..ObjectPatch::default() };
         if !patch_holds(earlier, &patch) {
             let after = update_object(db, &place, earlier, at_ms, patch).await?;
             log_object(ctx, Some(earlier), &after);
@@ -221,7 +233,7 @@ async fn copy_offer(ctx: &Ctx, definition: &Value, name: Option<String>, into: O
     }
     let now = find_object(db, &place, "offer", &offer.id, Find::default()).await?.unwrap_or(offer);
     let plans = plans_of(db, &place, std::slice::from_ref(&now.id)).await?;
-    Ok(Copied { out: offer_out(db, &place, &now, Some(&plans)).await?, parts, changed, paid: is_paid(&plans) })
+    Ok(Copied { out: offer_out(db, &place, &now, Some(&plans)).await?, parts, changed, paid: is_paid(&plans), calendars_missing })
 }
 
 async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -249,7 +261,8 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => id.as_ref().map(|_| format!("{} (copy)", definition["name"].as_str().unwrap_or(""))),
     };
     let made = copy_offer(&ctx, &definition, name, input.get("into").and_then(Value::as_str), items).await?;
-    let warnings = payment_warnings(&ctx, made.out["name"].as_str().unwrap_or(""), made.paid).await?;
+    let mut warnings = payment_warnings(&ctx, made.out["name"].as_str().unwrap_or(""), made.paid).await?;
+    warnings.extend(made.calendars_missing.iter().map(|name| format!("Some Calendars that the visits of \"{name}\" are for are not here: choose its Calendars before it is published.")));
     let mut out = made.out;
     out["parts"] = Value::Object(made.parts);
     out["warnings"] = json!(warnings);
@@ -277,7 +290,7 @@ pub fn tools() -> Vec<Tool> {
         description: "Makes an Offer here as a draft nobody can buy or be granted until it is published: a copy of one of this Sub-account's Offers (id), with everything it opens, or from a definition memberships.offers.export answered (a Snapshot's), whose items name courses here, with its plans, dates and settings. Its checkout uses this Sub-account's Payment account, and its product in Payments' catalogue is made when it is published; warnings says when a paid Offer has no Payment account ready here. With into, the definition replaces that Offer's words, dates, items and plans instead (a Snapshot applied again): plans it copied before change in place (a new price reaches new buyers only), the others are withdrawn from sale so Members paying on them keep them, and the Offer keeps its status, Payment account and store products; a published one's prices in Payments follow at once. That needs edit in Memberships, as memberships.offers.update does. Undo takes the copy away.",
         input: z::object([("id", ID.clone().optional()), ("definition", offer_definition().optional()), ("name", z::string().max(200).optional()), ("into", ID.clone().optional())]),
         output: offer_out_schema().extend([("parts", z::record(z::string(), ID.clone())), ("warnings", z::array(z::string()))]),
-        tables: vec!["membership_objects"],
+        tables: vec!["membership_objects", "membership_portals"],
         action_class: ActionClass::Reversible,
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::Create },
         needs: vec![ToolNeed { action: RoleAction::Edit, module: None, for_: "changing an Offer (into)", when: Some(Arc::new(|input: &Value| input.get("into").is_some())) }],

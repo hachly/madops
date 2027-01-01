@@ -97,7 +97,7 @@ fn ai_usage_list_input() -> Schema {
         ("from", z::bounded_local_date().optional()),
         ("to", z::bounded_local_date().optional()),
         ("wholeAccount", json_param(z::boolean()).optional()),
-        ("feature", z::enumeration(&["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "computer-use", "web-search", "media"]).optional()),
+        ("feature", z::enumeration(&["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "web-search", "media"]).optional()),
     ])
 }
 
@@ -107,8 +107,8 @@ fn ai_usage_list_output() -> Schema {
             "lines",
             z::array(z::object([
                 ("day", z::bounded_local_date()),
-                ("subAccountId", z::uuid()),
-                ("feature", z::enumeration(&["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "computer-use", "web-search", "media"])),
+                ("subAccountId", z::uuid().nullable()),
+                ("feature", z::enumeration(&["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "web-search", "media"])),
                 ("agent", z::object([("kind", z::enumeration(&["live-ai-agent", "routine"])), ("id", z::uuid()), ("name", z::string()), ("url", z::string())]).nullable()),
                 ("inputTokens", z::int().gte(0)),
                 ("outputTokens", z::int().gte(0)),

@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import type { FieldType, FormField } from '@mados/shared/form-fields';
-import { Badge, Button, Card, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from '@mados/ui';
+import { sameAnswer, type FieldType, type FormField } from '@mados/shared/form-fields';
+import { Badge, Button, Card, Checkbox, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from '@mados/ui';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
-import { Fragment, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useOwnCurrency } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
+import { useCustomerWords } from '../../i18n/customer-words.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { MoneyInput } from '../money-input.tsx';
+import { PurposeSelect } from '../purpose-select.tsx';
+import { SoldItems } from './sold-items.tsx';
 
 export type FieldPatch = { [K in keyof FormField]?: FormField[K] | undefined };
 
-export type QuestionFeature = 'key' | 'required' | 'mapTo' | 'prefill' | 'conditions' | 'slide' | 'checkboxOptions' | 'terms';
+export type QuestionFeature = 'key' | 'required' | 'mapTo' | 'prefill' | 'conditions' | 'slide' | 'checkboxOptions' | 'terms' | 'adTracking';
 
 export interface QuestionsEditorProps {
   value: readonly FormField[];
@@ -22,7 +26,7 @@ export interface QuestionsEditorProps {
   problems?: readonly { path: string; message: string }[];
   max?: number;
   min?: number;
-  mapChoices?: readonly { value: string; label: string }[];
+  mapChoices?: readonly { value: string; label: string; file?: boolean; only?: FieldType }[];
   extras?: (field: FormField, index: number, patch: (next: FieldPatch) => void) => ReactNode;
   newField?: (type: FieldType, fields: readonly FormField[]) => FormField;
   addOne?: FieldType;
@@ -70,6 +74,7 @@ export function withChange(field: FormField, next: FieldPatch): FormField {
 export function QuestionsEditor(props: QuestionsEditorProps) {
   const { value: fields, onChange, types, problems = [], max, min = 0, extras, addOne, adds, words, lead, notices, testIds = {}, idPrefix = 'field' } = props;
   const { t } = useApp();
+  const forCustomers = useCustomerWords();
   const typeName = (type: FieldType) => words.type?.(type) ?? t(`shared.questions.type.${type}` as MessageKey);
   const nameOf = (field: FormField, index: number) => (field.label.trim() === '' && words.untitled ? words.untitled(index) : field.label);
   const full = max !== undefined && fields.length >= max;
@@ -86,16 +91,21 @@ export function QuestionsEditor(props: QuestionsEditorProps) {
   const [openId, setOpenId] = useState<number | null>(null);
 
   const signature = JSON.stringify(problems);
-  const [given, setGiven] = useState({ signature, ids: rowIds });
+  const [given, setGiven] = useState<{ signature: string; ids: number[]; refused?: number | undefined }>({ signature, ids: rowIds });
+  const about = (at: number) => problems.filter((p) => p.path === `fields.${at}` || p.path.startsWith(`fields.${at}.`)).map((p) => p.message);
   let givenIds = given.ids;
   if (given.signature !== signature) {
     givenIds = rowIds;
-    setGiven({ signature, ids: rowIds });
+    const wrong = given.signature === '[]' ? rowIds.filter((_, at) => about(at).length > 0) : [];
+    const refused = wrong.find((id) => id === openId) ?? wrong[0];
+    setGiven({ signature, ids: rowIds, refused });
+    if (refused !== undefined) setOpenId(refused);
   }
-  const problemAt = (index: number) => {
-    const at = givenIds.indexOf(idAt(index));
-    return at === -1 ? [] : problems.filter((p) => p.path === `fields.${at}` || p.path.startsWith(`fields.${at}.`)).map((p) => p.message);
-  };
+  const problemAt = (index: number) => about(givenIds.indexOf(idAt(index)));
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (given.refused !== undefined) list.current?.children[given.ids.indexOf(given.refused)]?.querySelector('[aria-expanded]')?.scrollIntoView({ block: 'center' });
+  }, [given]);
 
   const change = (index: number, next: FieldPatch) => onChange(fields.map((f, i) => (i === index ? withChange(f, next) : f)));
   const move = (index: number, by: -1 | 1) => {
@@ -118,7 +128,7 @@ export function QuestionsEditor(props: QuestionsEditorProps) {
     setIds([...rowIds, id]);
     setOpenId(id);
   };
-  const add = (type: FieldType) => addField(props.newField ? props.newField(type, fields) : { key: freshKey(type, fields), label: typeName(type), type, ...(type === 'choice' ? { options: [] } : {}) });
+  const add = (type: FieldType) => addField(props.newField ? props.newField(type, fields) : { key: freshKey(type, fields), label: words.type?.(type) ?? forCustomers(`shared.questions.type.${type}` as MessageKey), type, ...(type === 'choice' ? { options: [] } : {}) });
   const remove = (index: number) => {
     onChange(fields.filter((_, i) => i !== index));
     setIds(rowIds.filter((_, i) => i !== index));
@@ -161,7 +171,7 @@ export function QuestionsEditor(props: QuestionsEditorProps) {
       </div>
       {notices}
       {fields.length === 0 && words.empty ? <p className="rounded-md border border-dashed border-border-strong p-6 text-center text-body text-text-muted">{words.empty}</p> : null}
-      <ol className="flex flex-col gap-2" data-testid={testIds.list ?? 'field-list'}>
+      <ol ref={list} className="flex flex-col gap-2" data-testid={testIds.list ?? 'field-list'}>
         {fields.map((field, index) => {
           const said = problemAt(index);
           const expanded = openId === idAt(index);
@@ -232,8 +242,8 @@ function FieldSettings({
   const id = (part: string) => `${idPrefix}-${index}-${part}`;
   const [advanced, setAdvanced] = useState(field.type === 'hidden');
   const showsKey = has('key');
-  const showsPrefill = has('prefill') && field.type !== 'hidden';
-  const earlier = fields.slice(0, index);
+  const showsPrefill = has('prefill') && field.type !== 'hidden' && field.type !== 'file';
+  const earlier = fields.slice(0, index).filter((f) => (f.type !== 'content' && f.type !== 'file') || f.key === field.showWhen?.field);
   const typed = (type: FieldType) => !plain && field.type === type;
   const takesOptions = typed('choice') || (typed('checkbox') && has('checkboxOptions'));
   return (
@@ -247,12 +257,12 @@ function FieldSettings({
       </FieldRow>
       {types.length > 1 && !plain ? (
         <FieldRow label={t('shared.questions.type')} htmlFor={id('type')}>
-          <Select value={field.type} onValueChange={(value) => onPatch({ type: value as FieldType })}>
+          <Select value={field.type} onValueChange={(value) => onPatch({ type: value as FieldType, ...((value === 'file') === (field.type === 'file') ? {} : { mapTo: null }) })}>
             <SelectTrigger id={id('type')} data-testid="field-type">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {types.map((type) => (
+              {(types.includes(field.type) ? types : [field.type, ...types]).map((type) => (
                 <SelectItem key={type} value={type}>
                   {typeName(type)}
                 </SelectItem>
@@ -286,7 +296,7 @@ function FieldSettings({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE}>{t('shared.questions.submissionOnly')}</SelectItem>
-              {mapChoices.map((choice) => (
+              {mapChoices.filter((choice) => (choice.file === true) === (field.type === 'file') || choice.value === field.mapTo).filter((choice) => !choice.only || choice.only === field.type).map((choice) => (
                 <SelectItem key={choice.value} value={choice.value}>
                   {choice.label}
                 </SelectItem>
@@ -326,13 +336,13 @@ function FieldSettings({
           </div>
         </FieldRow>
       ) : null}
-      {typed('consent') ? <ConsentSettings field={field} id={(part) => id(`consent-${part}`)} onPatch={onPatch} /> : null}
-      {typed('payment') ? <PaymentSettings field={field} id={(part) => id(`payment-${part}`)} onPatch={onPatch} /> : null}
+      {typed('consent') ? <ConsentSettings field={field} adTracking={has('adTracking')} id={(part) => id(`consent-${part}`)} onPatch={onPatch} /> : null}
+      {typed('payment') ? <PaymentSettings field={field} id={(part) => id(`payment-${part}`)} onPatch={onPatch} undelivered={has('mapTo') && !fields.some((f) => f.mapTo?.startsWith('delivery.'))} /> : null}
       {has('conditions') && earlier.length > 0 ? (
         <FieldRow label={t('shared.questions.showWhen')} htmlFor={id('show')}>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Select value={field.showWhen?.field ?? ALWAYS} onValueChange={(value) => onPatch({ showWhen: value === ALWAYS ? undefined : { field: value, equals: field.showWhen?.equals ?? '' } })}>
-              <SelectTrigger id={id('show')} className="sm:w-44" data-testid="field-show-when">
+          <div className="flex flex-col gap-2">
+            <Select value={field.showWhen?.field ?? ALWAYS} onValueChange={(value) => onPatch({ showWhen: value === ALWAYS ? undefined : { field: value, equals: takesYes(fields.find((f) => f.key === value)) ? true : [] } })}>
+              <SelectTrigger id={id('show')} data-testid="field-show-when">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -344,14 +354,7 @@ function FieldSettings({
                 ))}
               </SelectContent>
             </Select>
-            {field.showWhen ? (
-              <Input
-                aria-label={t('shared.questions.equals')}
-                placeholder={t('shared.questions.equals')}
-                value={typeof field.showWhen.equals === 'string' ? field.showWhen.equals : JSON.stringify(field.showWhen.equals)}
-                onChange={(e) => onPatch({ showWhen: { field: field.showWhen?.field ?? '', equals: e.target.value === 'true' ? true : e.target.value === 'false' ? false : e.target.value } })}
-              />
-            ) : null}
+            {field.showWhen ? <WantedAnswers asked={fields.find((f) => f.key === field.showWhen?.field)} wanted={field.showWhen.equals} onChange={(equals) => onPatch({ showWhen: { field: field.showWhen?.field ?? '', equals } })} /> : null}
           </div>
         </FieldRow>
       ) : null}
@@ -392,6 +395,31 @@ function FieldSettings({
   );
 }
 
+const takesYes = (field: FormField | undefined) => field !== undefined && (field.type === 'consent' || (field.type === 'checkbox' && (field.options ?? []).length === 0));
+
+function WantedAnswers({ asked, wanted, onChange }: { asked: FormField | undefined; wanted: unknown; onChange: (wanted: unknown) => void }) {
+  const { t } = useApp();
+  const list: unknown[] = Array.isArray(wanted) ? wanted : [wanted];
+  const choices = takesYes(asked) ? [true, false] : (asked?.options ?? []);
+  if (choices.length === 0)
+    return <Input aria-label={t('shared.questions.equals')} placeholder={t('shared.questions.equals')} value={list.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ')} onChange={(e) => onChange(e.target.value === 'true' ? true : e.target.value === 'false' ? false : e.target.value)} />;
+  const ticked = (choice: unknown) => list.some((v) => sameAnswer(v, choice));
+  const tick = (choice: unknown, on: boolean) => {
+    const next = choices.filter((c) => (c === choice ? on : ticked(c)));
+    onChange(next.length === 1 ? next[0] : next);
+  };
+  return (
+    <div role="group" aria-label={t('shared.questions.equals')} className="flex max-h-48 flex-col gap-2 overflow-y-auto pb-1" data-testid="field-show-when-answers">
+      {choices.map((choice) => (
+        <label key={String(choice)} className="flex items-start gap-2 text-body text-text">
+          <Checkbox className="mt-0.5" checked={ticked(choice)} onCheckedChange={(on) => tick(choice, on === true)} />
+          <span className="min-w-0 break-words">{choice === true ? t('records.value.yes') : choice === false ? t('records.value.no') : choice}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function OptionsInput({ id, options, onChange }: { id: string; options: string[]; onChange: (options: string[]) => void }) {
   const { t } = useApp();
   const [text, setText] = useState(options.join('\n'));
@@ -410,45 +438,52 @@ function OptionsInput({ id, options, onChange }: { id: string; options: string[]
   );
 }
 
-function ConsentSettings({ field, id, onPatch }: { field: FormField; id: (part: string) => string; onPatch: (next: FieldPatch) => void }) {
+function ConsentSettings({ field, adTracking, id, onPatch }: { field: FormField; adTracking: boolean; id: (part: string) => string; onPatch: (next: FieldPatch) => void }) {
   const { t } = useApp();
   const consent = field.consent ?? { channel: 'email' as const, purpose: 'marketing', wording: '' };
   const set = (next: Partial<NonNullable<FormField['consent']>>) => onPatch({ consent: { ...consent, ...next } });
   return (
     <>
-      <FieldRow label={t('shared.questions.consentChannel')} htmlFor={id('channel')}>
-        <Select value={consent.channel} onValueChange={(value) => set({ channel: value as NonNullable<FormField['consent']>['channel'] })}>
-          <SelectTrigger id={id('channel')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(['sms', 'email', 'whatsapp', 'call'] as const).map((channel) => (
-              <SelectItem key={channel} value={channel}>
-                {t(`shared.questions.consentChannel.${channel}` as MessageKey)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </FieldRow>
+      {consent.purpose === 'informational:ad-tracking' ? null : (
+        <FieldRow label={t('shared.questions.consentChannel')} htmlFor={id('channel')}>
+          <Select value={consent.channel} onValueChange={(value) => set({ channel: value as NonNullable<FormField['consent']>['channel'] })}>
+            <SelectTrigger id={id('channel')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(['sms', 'email', 'whatsapp', 'call'] as const).map((channel) => (
+                <SelectItem key={channel} value={channel}>
+                  {t(`shared.questions.consentChannel.${channel}` as MessageKey)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FieldRow>
+      )}
       <FieldRow label={t('shared.questions.consentPurpose')} htmlFor={id('purpose')}>
-        <Input id={id('purpose')} value={consent.purpose} onChange={(e) => set({ purpose: e.target.value })} />
+        <PurposeSelect id={id('purpose')} value={consent.purpose} adTracking={adTracking} onChange={(purpose) => set({ purpose })} />
       </FieldRow>
       <FieldRow label={t('shared.questions.consentWording')} htmlFor={id('wording')}>
         <Textarea id={id('wording')} rows={3} value={consent.wording} onChange={(e) => set({ wording: e.target.value })} data-testid="field-consent-wording" />
+      </FieldRow>
+      <FieldRow label={t('shared.questions.consentTicked')} htmlFor={id('ticked')}>
+        <Switch id={id('ticked')} checked={consent.checkedByDefault === true} onCheckedChange={(on) => set({ checkedByDefault: on ? true : undefined })} data-testid="field-consent-ticked" />
       </FieldRow>
     </>
   );
 }
 
-type PaymentKind = 'amount' | 'donation';
+type PaymentKind = 'sold' | 'amount' | 'donation';
 
-function PaymentSettings({ field, id, onPatch }: { field: FormField; id: (part: string) => string; onPatch: (next: FieldPatch) => void }) {
+function PaymentSettings({ field, id, onPatch, undelivered }: { field: FormField; id: (part: string) => string; onPatch: (next: FieldPatch) => void; undelivered: boolean }) {
   const { t } = useApp();
   const payment = field.payment ?? {};
-  const kind: PaymentKind = payment.donation ? 'donation' : 'amount';
-  const money = payment.donation?.minimum ?? payment.amount ?? { amountMicros: 0, currency: 'USD' };
+  const kind: PaymentKind = payment.priceIds ? 'sold' : payment.donation ? 'donation' : 'amount';
+  const given = payment.donation?.minimum ?? payment.amount;
+  const own = useOwnCurrency() ?? '';
+  const money = given ?? { amountMicros: 0, currency: own };
   const set = (nextKind: PaymentKind, amountMicros: number, currency: string) =>
-    onPatch({ payment: { ...(payment.tax ? { tax: true } : {}), ...(nextKind === 'donation' ? { donation: { minimum: { amountMicros, currency } } } : { amount: { amountMicros, currency } }) } });
+    onPatch({ payment: { ...(payment.tax ? { tax: true } : {}), ...(nextKind === 'sold' ? { priceIds: [] } : nextKind === 'donation' ? { donation: { minimum: { amountMicros, currency } } } : { amount: { amountMicros, currency } }) } });
   return (
     <>
       <FieldRow label={t('shared.questions.paymentKind')} htmlFor={id('kind')}>
@@ -457,17 +492,22 @@ function PaymentSettings({ field, id, onPatch }: { field: FormField; id: (part: 
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
+            <SelectItem value="sold">{t('shared.questions.paymentSold')}</SelectItem>
             <SelectItem value="amount">{t('shared.questions.paymentAmount')}</SelectItem>
             <SelectItem value="donation">{t('shared.questions.paymentDonation')}</SelectItem>
           </SelectContent>
         </Select>
       </FieldRow>
-      <FieldRow label={kind === 'donation' ? t('shared.questions.paymentMinimum') : t('shared.questions.paymentPrice')} htmlFor={id('amount')}>
-        <div className="flex gap-2">
-          <MoneyInput id={id('amount')} value={money.amountMicros} currency={money.currency} onChange={(micros) => set(kind, micros ?? 0, money.currency)} className="flex-1" />
-          <Input aria-label={t('shared.questions.currency')} className="w-20 font-mono uppercase" maxLength={3} value={money.currency} onChange={(e) => set(kind, money.amountMicros, e.target.value.toUpperCase())} />
-        </div>
-      </FieldRow>
+      {kind === 'sold' ? (
+        <SoldItems payment={payment} id={id} undelivered={undelivered} onChange={(next) => onPatch({ payment: next })} />
+      ) : (
+        <FieldRow label={kind === 'donation' ? t('shared.questions.paymentMinimum') : t('shared.questions.paymentPrice')} htmlFor={id('amount')}>
+          <div className="flex gap-2">
+            <MoneyInput id={id('amount')} disabled={money.currency === '' && !given} value={given?.amountMicros ?? null} currency={money.currency} onChange={(micros) => set(kind, micros ?? 0, money.currency)} className="flex-1" />
+            <Input aria-label={t('shared.questions.currency')} className="w-20 font-mono uppercase" maxLength={3} value={money.currency} onChange={(e) => set(kind, money.amountMicros, e.target.value.toUpperCase())} />
+          </div>
+        </FieldRow>
+      )}
       <FieldRow label={t('shared.questions.paymentTax')} htmlFor={id('tax')}>
         <div className="flex min-h-control items-center">
           <Switch

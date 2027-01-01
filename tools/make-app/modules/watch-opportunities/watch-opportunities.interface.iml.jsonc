@@ -1,0 +1,132 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Opportunity ID"
+      },
+      {
+        "name": "name",
+        "type": "text",
+        "label": "Name"
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "label": "Status"
+      },
+      {
+        "name": "pipelineId",
+        "type": "text",
+        "label": "Pipeline ID"
+      },
+      {
+        "name": "stageId",
+        "type": "text",
+        "label": "Stage ID"
+      },
+      {
+        "name": "stageEnteredAt",
+        "type": "date",
+        "label": "In this stage since"
+      },
+      {
+        "name": "amountMicros",
+        "type": "number",
+        "label": "Value in millionths (1,000,000 is 1.00)"
+      },
+      {
+        "name": "currency",
+        "type": "text",
+        "label": "Currency"
+      },
+      {
+        "name": "contactId",
+        "type": "text",
+        "label": "Contact ID"
+      },
+      {
+        "name": "companyId",
+        "type": "text",
+        "label": "Company ID"
+      },
+      {
+        "name": "ownerId",
+        "type": "text",
+        "label": "Owner ID"
+      },
+      {
+        "name": "expectedCloseDate",
+        "type": "text",
+        "label": "Expected close date"
+      },
+      {
+        "name": "closedOn",
+        "type": "text",
+        "label": "Closed on"
+      },
+      {
+        "name": "lostReason",
+        "type": "text",
+        "label": "Lost reason"
+      },
+      {
+        "name": "source",
+        "type": "text",
+        "label": "Source"
+      },
+      {
+        "name": "probability",
+        "type": "number",
+        "label": "Chance to win (%)"
+      },
+      {
+        "name": "tagIds",
+        "type": "array",
+        "label": "Tag IDs",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "fields",
+        "type": "collection",
+        "label": "Custom fields"
+      }
+    ]
+  }
+]

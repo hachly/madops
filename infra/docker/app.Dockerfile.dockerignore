@@ -5,15 +5,9 @@
 .git
 **/.check
 **/.verify
-.claude
-**/*.scratch.test.ts
-**/*.scratch.test.tsx
+docs
 specs/tla/.tools
 specs/tla/.out
-infra/tofu/.terraform
-infra/tofu/*.tfplan
-OWNER-NOTES.md
-CLAUDE.local.md
 **/.env
 **/.env.*
 !**/.env.example
@@ -24,3 +18,5 @@ CLAUDE.local.md
 **/*-credentials.json
 **/service-account*.json
 /target
+/madops.sql
+/media.tgz

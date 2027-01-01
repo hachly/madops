@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use crate::gateway::GatewayRequest;
+use crate::gateway::{GatewayRequest, IMAGE_ITEM, VIDEO_ITEM};
 use crate::ports::{ModelFile, ModelMessage, ModelReply};
 use crate::refusals::js_slice;
 use crate::shapes::{called, image_estimate};
+use crate::voice::parts::{minute_prices, money};
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::error::{ErrorCode, ToolError};
@@ -201,6 +202,41 @@ fn ai_media_edit_tool() -> Tool {
     }
 }
 
+async fn ai_prices_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let prices = minute_prices(&ctx, &[IMAGE_ITEM.to_owned(), VIDEO_ITEM.to_owned()]).await?;
+    Ok(json!({ "picture": money(prices.get(IMAGE_ITEM)), "videoSecond": money(prices.get(VIDEO_ITEM)) }))
+}
+
+fn ai_prices_get_tool() -> Tool {
+    let price = || z::object([("amountMicros", z::int()), ("currency", z::string())]).nullable();
+    Tool {
+        name: "ai.prices.get",
+        title: "See what AI pictures and videos cost",
+        description: "Use this to say what one picture made with AI and one second of a video made with AI cost here now, before making any. A price is null when it is not shown here.",
+        input: z::object([]),
+        output: z::object([("picture", price()), ("videoSecond", price())]),
+        scope: ToolScope::SubAccount,
+        tables: vec![],
+        action_class: ActionClass::Read,
+        undo: UndoRule::none("Reads change nothing."),
+        permission: Permission { module: "contacts", action: RoleAction::View },
+        principals: vec![
+            PrincipalKind::User,
+            PrincipalKind::ConnectedAssistant,
+            PrincipalKind::InAppAssistant,
+            PrincipalKind::LiveAiAgent,
+            PrincipalKind::Routine,
+            PrincipalKind::WorkflowAiStep,
+            PrincipalKind::Workflow,
+            PrincipalKind::App,
+        ],
+        copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("AI usage and keys are the Sub-account's own, not setup a Snapshot copies.") },
+        examples: vec![json!({})],
+        handler: handler(ai_prices_get),
+        ..Tool::default()
+    }
+}
+
 pub fn media_tools() -> Vec<Tool> {
-    vec![ai_media_generate_tool(), ai_media_edit_tool()]
+    vec![ai_media_generate_tool(), ai_media_edit_tool(), ai_prices_get_tool()]
 }

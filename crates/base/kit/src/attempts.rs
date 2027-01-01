@@ -4,7 +4,6 @@
 
 use madops_base_core::tool::AttemptLimit;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttemptRule {
@@ -59,13 +58,4 @@ pub fn define_attempt_limit(name: &'static str, per: &'static str, rule: Attempt
     }
     assert!(!message.trim().is_empty(), "attempt limit {name}: says what a refused attempt does instead");
     AttemptLimit { name, per, rule: rule_value(&rule), past, on_pass, message }
-}
-
-pub fn attempt_key_hash(name: &str, key: &str) -> String {
-    let digest = Sha256::digest(format!("{name}\n{key}").as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn same_attempt_limit(a: &AttemptLimit, b: &AttemptLimit) -> bool {
-    a == b
 }

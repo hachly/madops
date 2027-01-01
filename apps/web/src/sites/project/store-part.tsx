@@ -10,11 +10,13 @@ import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import type { Project } from '../types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
+import { useListSearch } from '../../shared/list-search.ts';
+import { usePagedList } from '../../shared/pages.tsx';
 
 interface CatalogueProduct {
   id: string;
   name: string;
-  prices: { id: string; amount: { amountMicros: number; currency: string }; active?: boolean }[];
+  prices: { id: string; amount: { amountMicros: number; currency: string }; active?: boolean; inStore?: boolean }[];
 }
 
 export function StorePart({ project }: { project: Project }) {
@@ -29,12 +31,13 @@ function StoreProducts({ project, chosen: saved }: { project: Project; chosen: s
   const { t, format } = useApp();
   const act = useAct();
   const [chosen, setChosen] = useState<string[]>(saved);
-  const [query, setQuery] = useState('');
-  const products = useToolQuery('payments.products.list', { limit: 200 });
-  const shown = (products.data?.products ?? []).filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const search = useListSearch();
+  const query = search.query.trim();
+  const products = usePagedList('payments.products.list', { limit: 50, ...(query ? { query } : {}) }, 'store-pager');
+  const shown = products.data?.products ?? [];
   const dirty = JSON.stringify([...chosen].sort()) !== JSON.stringify([...saved].sort());
   const price = (p: CatalogueProduct) => {
-    const first = p.prices.find((x) => x.active !== false) ?? p.prices[0];
+    const first = p.prices.find((x) => x.active !== false && x.inStore !== false);
     return first ? format.micros(first.amount.amountMicros, first.amount.currency) : '—';
   };
   return (
@@ -42,11 +45,11 @@ function StoreProducts({ project, chosen: saved }: { project: Project; chosen: s
       <h2 className="text-title-sm text-text">{t('sites.store.title')}</h2>
       <div className="relative w-full sm:w-72">
         <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text-muted" />
-        <Input className="ps-8" aria-label={t('sites.store.search')} placeholder={t('sites.store.search')} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <Input className="ps-8" aria-label={t('sites.store.search')} placeholder={t('sites.store.search')} {...search.input} />
       </div>
       {products.error ? <ReadNotice title={t('sites.list.readError')} error={products.error} /> : null}
       {!products.data && !products.error ? <Skeleton className="h-row w-full" /> : null}
-      {products.data && products.data.products.length === 0 ? <EmptyState icon={Package} title={t('sites.store.noProducts')} /> : null}
+      {products.data && shown.length === 0 ? <EmptyState icon={Package} title={t(query ? 'shared.record.empty' : 'sites.store.noProducts')} /> : null}
       {shown.length > 0 ? (
         <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="store-products">
           {shown.map((p) => (
@@ -60,6 +63,7 @@ function StoreProducts({ project, chosen: saved }: { project: Project; chosen: s
           ))}
         </ul>
       ) : null}
+      {products.pager}
       <div className="flex items-center justify-end gap-2">
         <span className="text-small text-text-muted">{t('sites.store.chosen', { count: format.number(chosen.length) })}</span>
         <Button

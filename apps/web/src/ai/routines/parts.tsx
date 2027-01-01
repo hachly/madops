@@ -3,13 +3,17 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
-import { addDays, instantAt, type LocalDate } from '@mados/shared/local-time';
-import { useMemo, useState } from 'react';
-import type { ToolInput } from '../../api/tools.generated.ts';
+import { useRef, useState } from 'react';
+import { ZoneNote } from '../../shared/date-input.tsx';
+import { dayEnd } from '../../i18n/format.ts';
+import { useToolQuery } from '../../api/api-context.tsx';
+import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { TOOL_TITLES } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useMoney, type Money } from '../../money/common.tsx';
+import { ApprovalsSelect, type Approvals } from '../../account/assistants-settings.tsx';
+import { useSearchQuery } from '../../shared/list-search.ts';
 import { MoneyInput } from '../../shared/money-input.tsx';
 import { useWalletPassChoices } from '../../shared/wallet-passes.ts';
 import { CheckList, Field } from '../common.tsx';
@@ -20,39 +24,51 @@ export interface GrantDraft {
   cap: number | null;
   expiresOn: string;
   sendLimit: SendLimit;
+  approvals: Approvals;
 }
 
 export function grantInput(draft: GrantDraft, currency: string, timeZone: string): ToolInput<'routines.create'>['grant'] {
+  const expiresAt = dayEnd(draft.expiresOn, timeZone);
   return {
     tools: draft.tools,
     ...(draft.cap !== null ? { spendingCap: { amountMicros: draft.cap, currency } } : {}),
-    ...(draft.expiresOn ? { expiresAt: endOfDay(draft.expiresOn, timeZone) } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
     sendLimit: draft.sendLimit,
+    approvals: draft.approvals,
   };
 }
 
-function endOfDay(day: string, timeZone: string): string {
-  return new Date(instantAt(addDays(day as LocalDate, 1), '00:00', timeZone)).toISOString();
-}
-
-const ALL_TOOLS = Object.entries(TOOL_TITLES).map(([name, title]) => ({ name, title }));
+const NONE: ToolOutput<'routines.tools.search'>['tools'] = [];
 
 export function ToolPicker({ value, onChange, error }: { value: readonly string[]; onChange: (next: string[]) => void; error: string | null }) {
   const { t } = useApp();
-  const tools = useWalletPassChoices(ALL_TOOLS);
   const [q, setQ] = useState('');
-  const found = useMemo(() => {
-    const needle = q.trim().toLocaleLowerCase();
-    if (!needle) return [];
-    return tools.filter((x) => !value.includes(x.name) && (x.title.toLocaleLowerCase().includes(needle) || x.name.includes(needle))).slice(0, 30);
-  }, [q, value, tools]);
+  const { query, update } = useSearchQuery();
+  const words = query.trim();
+  const answer = useToolQuery('routines.tools.search', words ? { query: words } : null);
+  const last = useRef(NONE);
+  if (answer.data) last.current = answer.data.tools;
+  const usable = useWalletPassChoices(words ? last.current : NONE);
+  const found = usable.filter((x) => !value.includes(x.name));
   const picked = value.map((name) => ({ id: name, label: TOOL_TITLES[name] ?? name, hint: <Mono className="text-mono-small">{name}</Mono> }));
   return (
     <Field label={t('ai.grant.tools')} error={error}>
       <CheckList idPrefix="grant-tool" value={value} onChange={onChange} options={picked} empty={t('ai.grant.noTools')} />
-      <Input aria-label={t('ai.grant.findTools')} placeholder={t('ai.grant.findTools')} value={q} onChange={(e) => setQ(e.target.value)} data-testid="grant-tool-search" />
+      <Input
+        aria-label={t('ai.grant.findTools')}
+        placeholder={t('ai.grant.findTools')}
+        value={q}
+        maxLength={200}
+        onChange={(e) => {
+          setQ(e.target.value);
+          update(e.target.value);
+        }}
+        data-testid="grant-tool-search"
+      />
       {found.length ? (
         <CheckList idPrefix="grant-found" value={[]} onChange={(next) => onChange([...value, ...next])} options={found.map((x) => ({ id: x.name, label: x.title, hint: <Mono className="text-mono-small">{x.name}</Mono> }))} />
+      ) : words && usable.length === 0 && (answer.data || answer.error) ? (
+        <p className="text-body text-text-muted">{answer.error ? answer.error.message : t('ai.list.noMatch')}</p>
       ) : null}
     </Field>
   );
@@ -66,7 +82,7 @@ export function GrantStatusBadge({ status }: { status: GrantStatus }) {
 }
 
 export function GrantFields({ draft, onChange, currency, problem }: { draft: GrantDraft; onChange: (next: GrantDraft) => void; currency: string; problem: (path: string) => string | null }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       <Field label={t('ai.grant.cap')} htmlFor="grant-cap" hint={t('ai.grant.capHint')} error={problem('grant.spendingCap')}>
@@ -74,6 +90,7 @@ export function GrantFields({ draft, onChange, currency, problem }: { draft: Gra
       </Field>
       <Field label={t('ai.grant.expires')} htmlFor="grant-expires" hint={t('ai.grant.expiresHint')} error={problem('grant.expiresAt')}>
         <Input id="grant-expires" type="date" className="font-mono text-mono" value={draft.expiresOn} onChange={(e) => onChange({ ...draft, expiresOn: e.target.value })} />
+        <ZoneNote zone={prefs.timeZone} at={dayEnd(draft.expiresOn, prefs.timeZone)} />
       </Field>
       <Field label={t('ai.grant.sendLimit')} htmlFor="grant-send-limit" hint={draft.sendLimit === 'inherit' ? null : t(`ai.grant.sendLimit.${draft.sendLimit}.hint` as MessageKey)}>
         <Select value={draft.sendLimit} onValueChange={(sendLimit) => onChange({ ...draft, sendLimit: sendLimit as SendLimit })}>
@@ -88,6 +105,9 @@ export function GrantFields({ draft, onChange, currency, problem }: { draft: Gra
             ))}
           </SelectContent>
         </Select>
+      </Field>
+      <Field label={t('assistants.approvals')} htmlFor="grant-approvals" hint={t(draft.approvals === 'ask' ? 'assistants.askHint' : 'assistants.autoHint')}>
+        <ApprovalsSelect id="grant-approvals" value={draft.approvals} onChange={(approvals) => onChange({ ...draft, approvals })} />
       </Field>
     </div>
   );

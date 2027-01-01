@@ -17,17 +17,14 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
+    "lint": "eslint --max-warnings 0 --format ../../../tools/dev/eslint-formatter.cjs ."
   },
   "dependencies": {
     "@mados/code-runtime": "workspace:*",
-    "@mados/engine": "workspace:*",
-    "@mados/shared": "workspace:*",
-    "pg": "catalog:"
+    "@mados/shared": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/pg": "catalog:",
     "eslint": "catalog:",
     "typescript": "catalog:"
   }

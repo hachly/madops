@@ -26,7 +26,7 @@ export function suggested(name: string): string {
     .replace(/^-|-$/g, '');
 }
 
-export function useWorkspaceAddress(client: AddressClient, name: string, enabled = true) {
+export function useWorkspaceAddress(client: AddressClient, name: string) {
   const { t } = useApp();
   const id = useId();
   const [edited, setEdited] = useState<string | null>(null);
@@ -34,7 +34,6 @@ export function useWorkspaceAddress(client: AddressClient, name: string, enabled
   const [domain, setDomain] = useState<string | null>();
   const [checked, setChecked] = useState<{ label: string; message: string; taken: boolean }>();
   useEffect(() => {
-    if (!enabled) return;
     let active = true;
     const timer = setTimeout(() => {
       void client.call('accounts.workspace-address.check', label ? { workspaceAddress: label } : {}).then((answer) => {
@@ -48,8 +47,8 @@ export function useWorkspaceAddress(client: AddressClient, name: string, enabled
       });
     }, label ? 250 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [client, label, enabled, t]);
-  const visible = enabled && domain !== null;
+  }, [client, label, t]);
+  const visible = domain !== null;
   const result = checked?.label === label ? checked : undefined;
   return {
     input: visible ? { workspaceAddress: label } : {},

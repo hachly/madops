@@ -14,23 +14,24 @@ use madops_base::json::{JsonObject, iso_ms, stringify};
 use madops_base::record::attachments::{FileOwner, FilePut};
 use madops_base::record::imports::{ImportTable, RejectedFile, RejectedRow, add_rejected_file, first_import_batch, import_file_owner, import_table};
 use madops_base::record::{
-    ContactValueKind, EXAMPLE_ID, FollowTally, ID, Place, RoomKind, acting_user, apply_values, db_of, ensure_tags, find_records, follow_summaries, invalid, lock_contact_values,
-    lock_owner_change, lock_records, lock_room, not_found, one, phone_country, place_money_text, place_of, record_tool, require_right, rows, sees_record, state_of, tag_names, text,
-    user_in_sub_account,
+    CellReader, ContactValueKind, EXAMPLE_ID, FollowTally, ID, NamedContact, Place, RoomKind, acting_user, apply_values, db_of, ensure_tags, find_records, follow_summaries, heard_names, invalid, listed_tags, lock_contact_values,
+    lock_owner_change, lock_records, lock_room, not_found, one, phone_country, place_money_text, place_of, place_today, record_tool, require_right, rows, sees_record, state_of, tag_names, text,
+    uncut_tags, user_in_sub_account,
 };
 use madops_base::shared::email::normalise_email;
 use madops_base::shared::js;
+use madops_base::shared::person_name::{person_named, split_name};
 use madops_base::shared::phone::normalise_phone;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::deps::Deps;
-use crate::opportunity::{Extras, add_opportunity, checked_lost_reason, event, fields_for, followers_added, hold_linked, log_new_tag, moved, refuse_second_open, save_opportunity, today};
+use crate::opportunity::{Extras, add_opportunity, checked_lost_reason, fields_for, followers_added, hold_linked, log_new_tag, moved, refuse_second_open, save_opportunity, status_event};
 use crate::schemas::{import_job, local_date, source};
 use crate::store::{
-    MODULE, PipelineRow, Typed, admin_here, hold_pipelines, load_pipelines, lock_contacts_open, named_for, open_for, sees_pipeline, settings_of, visible_opportunity,
+    MODULE, PipelineRow, StageRow, Typed, admin_here, hold_pipelines, load_pipelines, lock_contacts_open, named_for, open_for, sees_pipeline, settings_of, visible_opportunity,
     visible_pipeline,
 };
 
@@ -40,7 +41,7 @@ pub const IMPORT_STEP: &str = "opportunities.import.run";
 pub const IMPORT_BATCH: i64 = 100;
 const BACKGROUND: bool = true;
 
-const TARGETS: [&str; 17] = [
+const TARGETS: [&str; 18] = [
     "name",
     "pipeline",
     "stage",
@@ -58,6 +59,7 @@ const TARGETS: [&str; 17] = [
     "phone",
     "firstName",
     "lastName",
+    "fullName",
 ];
 const STATUSES: [&str; 4] = ["open", "won", "lost", "abandoned"];
 const JOB_COLUMNS: &str = "id, status, rows, added, updated, rejected, contacts_added, rejected_file_id";
@@ -137,6 +139,8 @@ struct Plan<'a> {
     lines: &'a [Vec<String>],
     mapping: &'a Map<String, Value>,
     pipeline_id: &'a str,
+    import_id: &'a str,
+    file: Option<&'a [u8]>,
 }
 
 fn tally_row(tally: &FollowTally) -> Value {
@@ -159,15 +163,14 @@ fn result(row: i64, outcome: &str, opportunity_id: Option<&str>, contact_id: Opt
     json!({ "row": row, "outcome": outcome, "opportunityId": opportunity_id, "contactId": contact_id, "reason": reason })
 }
 
-fn listed(text: Option<&str>) -> Vec<String> {
-    let Some(text) = text else { return Vec::new() };
-    let mark = if text.contains(';') { ';' } else { ',' };
-    text.split(mark).map(|v| js::trim(v).to_owned()).filter(|v| !v.is_empty()).collect()
+fn listed(text: Option<&str>, uncut: &[String]) -> Vec<String> {
+    let text = text.unwrap_or_default();
+    listed_tags(text, uncut, &[if text.contains(';') { ';' } else { ',' }])
 }
 
-fn date_of(text: &str) -> Option<String> {
+fn date_of(cells: &CellReader, text: &str) -> Option<String> {
     let day = DAY.captures(text).and_then(|c| c.get(1)).map_or(text, |m| m.as_str());
-    local_date().parse(&json!(day)).ok().and_then(|v| v.as_str().map(str::to_owned))
+    local_date().parse(&json!(cells.date(day).ok()?)).ok().and_then(|v| v.as_str().map(str::to_owned))
 }
 
 fn passes(error: &Error, codes: &[ErrorCode]) -> Option<String> {
@@ -175,6 +178,35 @@ fn passes(error: &Error, codes: &[ErrorCode]) -> Option<String> {
         Error::Tool(t) if !codes.contains(&t.code) => Some(t.message.clone()),
         _ => None,
     }
+}
+
+fn stays_open(status: Option<&str>, stage: Option<&str>, stages: &[StageRow]) -> bool {
+    match status {
+        Some(status) => !STATUSES[1..].contains(&js::to_lower(status).as_str()),
+        None => !stage.is_some_and(|name| stages.iter().any(|s| s.won && js::to_lower(&s.name) == js::to_lower(name))),
+    }
+}
+
+async fn earlier_rows(db: &Db, place: &Place, import_id: &str) -> Result<HashMap<String, i64>, Error> {
+    let found = rows(
+        db,
+        "SELECT r ->> 'opportunityId' AS id, min((r ->> 'row')::bigint) AS row FROM opportunity_imports, jsonb_array_elements(results) r
+          WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND r ->> 'opportunityId' IS NOT NULL GROUP BY 1",
+        &[text(&place.sub_account_id), text(&place.account_id), text(import_id)],
+    )
+    .await?;
+    Ok(found.iter().filter_map(|r| Some((r.string("id"), r.i64("row")?))).collect())
+}
+
+async fn kept_file(db: &Db, place: &Place, import_id: &str) -> Result<Vec<u8>, Error> {
+    let found = one(
+        db,
+        "SELECT content FROM opportunity_imports WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        &[text(&place.sub_account_id), text(&place.account_id), text(import_id)],
+    )
+    .await?;
+    let content: Option<Vec<u8>> = found.map(|row| row.get("content")).transpose().map_err(Error::Db)?.flatten();
+    Ok(content.unwrap_or_default())
 }
 
 async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progress) -> Result<(), Error> {
@@ -224,7 +256,8 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
     let mut values: Vec<(ContactValueKind, String)> = emails.iter().map(|v| (ContactValueKind::Email, v.clone())).collect();
     values.extend(phones.iter().map(|v| (ContactValueKind::Phone, v.clone())));
     lock_contact_values(db, &place, &values).await?;
-    let mut by_value: HashMap<String, String> = HashMap::new();
+    let mut email_holder: HashMap<String, String> = HashMap::new();
+    let mut phone_holders: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut conditions: Vec<Value> = Vec::new();
     if !emails.is_empty() {
         conditions.push(json!({ "field": "email", "op": "is", "value": emails }));
@@ -235,13 +268,17 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
     if !conditions.is_empty() {
         let mut cursor: Option<String> = None;
         loop {
-            let limit = if cursor.is_none() && emails.len() + phones.len() == 1 { 1 } else { 500 };
+            let limit = if emails.len() == 1 && phones.is_empty() { 1 } else { 500 };
             let mut input = json!({ "filter": { "any": conditions }, "limit": limit, "count": false, "sort": [{ "field": "createdAt", "direction": "asc" }] });
             if let Some(c) = &cursor {
                 input["cursor"] = json!(c);
             }
             let page = crate::nested::call_tool(ctx, "contacts.list", input, None).await?;
-            for c in page.get("contacts").and_then(Value::as_array).into_iter().flatten() {
+            let listed = page.get("contacts").and_then(Value::as_array).cloned().unwrap_or_default();
+            let part = |c: &Value, key: &str| c.get(key).and_then(Value::as_str).map(str::to_owned);
+            let on_file: Vec<NamedContact> = listed.iter().map(|c| (part(c, "id").unwrap_or_default(), part(c, "firstName"), part(c, "lastName"))).collect();
+            let heard = heard_names(db, &place, &on_file).await?;
+            for c in &listed {
                 let id = c.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 let listed_values = |one: &str, many: &str| -> Vec<String> {
                     let mut out: Vec<String> = c.get(one).and_then(Value::as_str).map(str::to_owned).into_iter().collect();
@@ -250,16 +287,15 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                 };
                 for v in listed_values("email", "emails") {
                     if !v.is_empty() {
-                        by_value.entry(format!("email:{}", js::to_lower(&v))).or_insert_with(|| id.clone());
+                        email_holder.entry(js::to_lower(&v)).or_insert_with(|| id.clone());
                     }
                 }
-                for v in listed_values("phone", "phones") {
-                    if !v.is_empty() {
-                        by_value.entry(format!("phone:{v}")).or_insert_with(|| id.clone());
-                    }
+                let name = ["firstName", "lastName"].iter().filter(|_| !heard.contains(&id)).filter_map(|k| c.get(*k).and_then(Value::as_str)).collect::<Vec<_>>().join(" ");
+                for v in listed_values("phone", "phones").into_iter().collect::<HashSet<_>>() {
+                    phone_holders.entry(v).or_default().push((id.clone(), name.clone()));
                 }
             }
-            if emails.iter().all(|v| by_value.contains_key(&format!("email:{v}"))) && phones.iter().all(|v| by_value.contains_key(&format!("phone:{v}"))) {
+            if phones.is_empty() && emails.iter().all(|v| email_holder.contains_key(v)) {
                 break;
             }
             cursor = page.get("cursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
@@ -269,19 +305,22 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
         }
     }
 
-    let needs_contact = inputs.iter().any(|(_, email, phone)| {
-        (email.is_some() || phone.is_some())
-            && !email.as_ref().is_some_and(|e| !e.is_empty() && by_value.contains_key(&format!("email:{e}")))
-            && !phone.as_ref().is_some_and(|p| !p.is_empty() && by_value.contains_key(&format!("phone:{p}")))
-    });
+    let name_of = |line: &[String]| {
+        let whole = at(line, "fullName").map(|whole| split_name(&whole)).unwrap_or_default();
+        (at(line, "firstName").or(whole.first_name), at(line, "lastName").or(whole.last_name))
+    };
+    let person_of = |line: &[String]| <[_; 2]>::from(name_of(line)).into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let contact_for = |email_holder: &HashMap<String, String>, phone_holders: &HashMap<String, Vec<(String, String)>>, line: &[String], email: &Option<String>, phone: &Option<String>| {
+        email.as_ref().and_then(|e| email_holder.get(e)).or_else(|| phone.as_ref().and_then(|p| phone_holders.get(p)).and_then(|held| person_named(&person_of(line), held))).cloned()
+    };
+    let needs_contact = inputs.iter().any(|(line, email, phone)| (email.is_some() || phone.is_some()) && contact_for(&email_holder, &phone_holders, line, email, phone).is_none());
     if needs_contact {
         lock_room(db, &place.sub_account_id, RoomKind::Contact).await?;
     }
 
     let admin = admin_here(ctx, &place).await?;
-    let viewer = ctx.visibility.viewer_id.clone();
     let visible = || async {
-        Ok::<_, Error>(load_pipelines(db, &place, None, false).await?.into_iter().filter(|p| p.state.deleted_at.is_none() && sees_pipeline(p, viewer.as_deref(), admin)).collect::<Vec<_>>())
+        Ok::<_, Error>(load_pipelines(db, &place, None, false).await?.into_iter().filter(|p| p.state.deleted_at.is_none() && sees_pipeline(p, &ctx.visibility, admin)).collect::<Vec<_>>())
     };
     let pipeline_of = |list: &[PipelineRow], line: &[String]| -> Option<PipelineRow> {
         match at(line, "pipeline") {
@@ -308,9 +347,13 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
     let by_email: HashMap<String, String> = users.iter().rev().map(|u| (u.string("email"), u.string("id"))).collect();
     let user_ids: HashSet<String> = users.iter().map(|u| u.string("id")).collect();
     let mut working: HashMap<String, bool> = HashMap::new();
+    let mut whole: Option<(HashMap<String, i64>, HashMap<String, Vec<(i64, Vec<String>)>>)> = None;
     let settings = settings_of(db, &place).await?;
     let currency = settings.currency.clone();
     let several_open = settings.several_open;
+    let today = place_today(db, &place, ctx.now()).await?;
+    let cells = CellReader::load(db, &place, None).await?;
+    let uncut = uncut_tags(db, &place).await?;
     let money = if has("value") { Some(place_money_text(db, &place, Some(&currency)).await?) } else { None };
 
     for (offset, (line, email, phone)) in inputs.iter().enumerate() {
@@ -374,9 +417,9 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
         let mut bad_date: Option<String> = None;
         for target in ["expectedCloseDate", "closedOn"] {
             let Some(text) = at(line, target) else { continue };
-            let parsed = date_of(&text);
+            let parsed = date_of(&cells, &text);
             if parsed.is_none() {
-                bad_date = Some(format!("\"{text}\" is not a date; write {target} as YYYY-MM-DD, such as 2027-03-31."));
+                bad_date = Some(format!("\"{text}\" is not a date; write it as YYYY-MM-DD, such as 2027-03-31."));
             }
             if target == "expectedCloseDate" {
                 expected_close_date = parsed;
@@ -419,7 +462,7 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
         }
         let mut follower_ids: Vec<String> = Vec::new();
         let mut no_follower: Option<String> = None;
-        for t in listed(at(line, "followerEmails").as_deref()) {
+        for t in listed(at(line, "followerEmails").as_deref(), &[]) {
             match staff(&t).await? {
                 None => no_follower = Some(t),
                 Some(id) => follower_ids.push(id),
@@ -429,18 +472,14 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
             progress.results.push(reject(&format!("There is no User {} who can follow it.", js::to_lower(&t)), None));
             continue;
         }
-        let tags = listed(at(line, "tags").as_deref());
+        let tags = listed(at(line, "tags").as_deref(), &uncut);
         let mut fields = JsonObject::new();
         for d in &defs {
             if let Some(v) = at(line, &d.key) {
-                fields.insert(d.key.clone(), json!(v));
+                fields.insert(d.key.clone(), cells.value(d, &v));
             }
         }
-        let mut contact_id: Option<String> = email
-            .as_ref()
-            .filter(|e| !e.is_empty())
-            .and_then(|e| by_value.get(&format!("email:{e}")).cloned())
-            .or_else(|| phone.as_ref().filter(|p| !p.is_empty()).and_then(|p| by_value.get(&format!("phone:{p}")).cloned()));
+        let mut contact_id = contact_for(&email_holder, &phone_holders, line, email, phone);
         let attempt: Result<Option<Value>, Error> = async {
             let lost_reason = match at(line, "lostReason") {
                 None => None,
@@ -452,12 +491,12 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                 if email.is_none() && phone.is_none() {
                     return Ok(Some(reject("The row has no email or phone to find or add its Contact.", None)));
                 }
-                let first_name = at(line, "firstName")
+                let (first_name, last_name) = name_of(line);
+                let first_name = first_name
                     .or_else(|| email.as_ref().map(|e| e.split('@').next().unwrap_or("").to_owned()))
                     .or_else(|| phone.clone())
                     .unwrap_or_else(|| "Contact".to_owned());
-                let last_name = at(line, "lastName");
-                let mut input = json!({ "firstName": first_name });
+                let mut input = json!({ "firstName": first_name, "attribution": { "via": "import" } });
                 if let Some(l) = last_name.filter(|l| !l.is_empty()) {
                     input["lastName"] = json!(l);
                 }
@@ -489,10 +528,10 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                 progress.contacts_added += 1;
                 let made_id = contact_id.clone().unwrap_or_default();
                 if let Some(e) = email.as_ref().filter(|e| !e.is_empty()) {
-                    by_value.insert(format!("email:{e}"), made_id.clone());
+                    email_holder.insert(e.clone(), made_id.clone());
                 }
                 if let Some(p) = phone.as_ref().filter(|p| !p.is_empty()) {
-                    by_value.insert(format!("phone:{p}"), made_id.clone());
+                    phone_holders.entry(p.clone()).or_default().push((made_id.clone(), person_of(line)));
                 }
             }
             let contact = contact_id.clone().unwrap_or_default();
@@ -540,8 +579,43 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                                 Some(&contact),
                             )));
                         }
-                        match_id = Some(open.id);
-                        by_open = true;
+                        if whole.is_none() {
+                            let kept = if has("name") && plan.file.is_none() { kept_file(db, &place, plan.import_id).await? } else { Vec::new() };
+                            let file = plan.file.filter(|_| has("name")).unwrap_or(&kept);
+                            let mut named: HashMap<String, Vec<(i64, Vec<String>)>> = HashMap::new();
+                            for (n, other) in import_table(file).map(|table| table.lines).unwrap_or_default().into_iter().enumerate() {
+                                if let Some(name) = at(&other, "name") {
+                                    named.entry(js::to_lower(&name)).or_default().push((n as i64 + 1, other));
+                                }
+                            }
+                            whole = Some((earlier_rows(db, &place, plan.import_id).await?, named));
+                        }
+                        let (earlier, named) = whole.as_ref().ok_or_else(|| Error::other("the import's file was not read"))?;
+                        let done = progress.results.iter().find(|r| r["opportunityId"] == open.id.as_str()).and_then(|r| r["row"].as_i64());
+                        let its_row = done.or_else(|| earlier.get(&open.id).copied()).or_else(|| {
+                            named.get(&js::to_lower(&open.name)).into_iter().flatten().find_map(|(n, other)| {
+                                let same = *n != row_number
+                                    && stays_open(at(other, "status").as_deref(), at(other, "stage").as_deref(), &p.state.stages)
+                                    && pipeline_of(&pipelines, other).is_some_and(|x| x.id == p.id)
+                                    && contact_for(&email_holder, &phone_holders, other, &email_at(other), &phone_at(other)).as_ref() == Some(&contact);
+                                same.then_some(*n)
+                            })
+                        });
+                        match its_row {
+                            None => {
+                                match_id = Some(open.id);
+                                by_open = true;
+                            }
+                            Some(its_row) if stays_open(status_text.as_deref(), stage_text.as_deref(), &p.state.stages) => {
+                                return Ok(Some(reject(
+                                    &format!(
+                                        "Row {its_row} of this file is the open Opportunity of the same Contact in this pipeline, and the Sub-account allows one per Contact. Import this row into another pipeline, or leave it out."
+                                    ),
+                                    Some(&contact),
+                                )));
+                            }
+                            Some(_) => {}
+                        }
                     }
                 }
             }
@@ -583,9 +657,9 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                     next.currency = currency.clone();
                 }
                 if stage_text.is_some() && stage.id != next.stage_id {
-                    next = moved(&next, &p.id, &stage.id, &now);
+                    next = moved(&next, &p.id, &stage, &now, &today);
                 }
-                if status_text.is_some() && status != was.status {
+                if status_text.is_some() && status != next.status {
                     if status == "open" {
                         refuse_second_open(ctx, &place, was.contact_id.as_deref(), &was.pipeline_id, Some(&was_row.id), &format!("rows.{i}.status")).await?;
                     }
@@ -594,7 +668,7 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                         Some(on) if was.status == "won" || was.status == "lost" => Some(on.clone()),
                         _ => None,
                     };
-                    next.closed_on = if status == "won" || status == "lost" { Some(closed_before.unwrap_or_else(|| today(ctx.now()))) } else { None };
+                    next.closed_on = if status == "won" || status == "lost" { Some(closed_before.unwrap_or_else(|| today.clone())) } else { None };
                     next.lost_reason = None;
                 }
                 if (next.status == "won" || next.status == "lost") && closed_on_date.is_some() {
@@ -641,15 +715,12 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                 if version.is_some() {
                     followers_added(ctx, &match_id, &record.follower_ids, &shared.follower_ids, Some(&mut progress.told));
                     if next.status != was.status {
-                        ctx.activity.event(event(
-                            "opportunities.status-changed",
-                            &match_id,
-                            json!({ "opportunityId": match_id, "from": was.status, "status": next.status, "lostReason": next.lost_reason, "closedOn": next.closed_on }),
-                        ));
+                        ctx.activity.event(status_event(&match_id, was, &next));
                     }
                 }
                 return Ok(Some(result(row_number, "updated", Some(&match_id), Some(&contact), None)));
             }
+            let status = if status_text.is_none() { stage.status().to_owned() } else { status.clone() };
             let closes = status == "won" || status == "lost";
             let typed = Typed {
                 name: name.unwrap_or_else(|| format!("Opportunity {}", i + 1)),
@@ -664,7 +735,7 @@ async fn import_rows(ctx: &Ctx, plan: Plan<'_>, from: i64, progress: &mut Progre
                 contact_id: Some(contact.clone()),
                 company_id: None,
                 expected_close_date: expected_close_date.clone(),
-                closed_on: if closes { Some(closed_on_date.clone().unwrap_or_else(|| now.chars().take(10).collect())) } else { None },
+                closed_on: if closes { Some(closed_on_date.clone().unwrap_or_else(|| today.clone())) } else { None },
                 source: source_value.clone(),
                 probability: None,
                 close_date_slips: 0,
@@ -793,7 +864,7 @@ async fn start(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
     let first = if background { IMPORT_BATCH } else { table.count };
     let mut progress = Progress::default();
     let lines: Vec<Vec<String>> = table.lines.iter().take(first.max(0) as usize).cloned().collect();
-    import_rows(&ctx, Plan { header: &table.header, lines: &lines, mapping: &mapping, pipeline_id: &p.id }, 0, &mut progress).await?;
+    import_rows(&ctx, Plan { header: &table.header, lines: &lines, mapping: &mapping, pipeline_id: &p.id, import_id: &id, file: Some(&content) }, 0, &mut progress).await?;
     let (added, updated, rejected) = counts_of(&progress.results);
     let told: Vec<&String> = progress.told.iter().collect();
     if background {
@@ -898,7 +969,9 @@ async fn step(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
         if lines.len() as i64 != to - step.next_row {
             return Err(Error::other(format!("import {} has an incomplete batch", job.id)));
         }
-        import_rows(&ctx, Plan { header: &table.header, lines: &lines, mapping, pipeline_id: &step.pipeline_id }, step.next_row, &mut progress).await?;
+        let file = step.content.as_deref().filter(|_| !step.sliced);
+        let plan = Plan { header: &table.header, lines: &lines, mapping, pipeline_id: &step.pipeline_id, import_id: &job.id, file };
+        import_rows(&ctx, plan, step.next_row, &mut progress).await?;
     }
     let done = to >= job.rows;
     let (added, updated, rejected_now) = counts_of(&progress.results);
@@ -1034,7 +1107,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: IMPORT_START,
             title: "Import Opportunities",
-            description: "Imports Opportunities from a CSV file. mapping names, for each CSV column, the field it fills, or null to skip it: name, pipeline (a pipeline's name, for a row that goes to another one than pipelineId), stage (a stage name of the row's pipeline), status, lostReason, value (such as 5,000.50, 5.000,50, 65,00 or $5,000.50: a point or comma before the last one or two digits is the decimal mark, in every Sub-account; another currency's symbol or code rejects the row), currency (must be the Sub-account's), expectedCloseDate and closedOn (YYYY-MM-DD), source, tags (parted by ; or ,), ownerEmail and followerEmails (a User's email or id), email, phone, firstName, lastName, or a custom field key. Each row's Contact is matched by email or phone and added when none matches. Matching: a row updates its Contact's Opportunity of the same name in that pipeline, whatever its status; else, where the Sub-account allows one open Opportunity per Contact, an open row updates the Contact's open one; else it adds one. A row that updates needs edit in Opportunities. A bad row is rejected with its reason and the rest go on. A file of over 100 rows answers once its first 100 are done and goes on in the background: read it with opportunities.import.get and stop it with opportunities.import.cancel. The import is one Activity log entry, undone in one step.",
+            description: "Imports Opportunities from a CSV file. mapping names, for each CSV column, the field it fills, or null to skip it: name, pipeline (a pipeline's name, for a row that goes to another one than pipelineId), stage (a stage name of the row's pipeline), status, lostReason, value (such as 5,000.50, 5.000,50, 65,00 or $5,000.50: a point or comma before the last one or two digits is the decimal mark, in every Sub-account; another currency's symbol or code rejects the row), currency (must be the Sub-account's), expectedCloseDate and closedOn (YYYY-MM-DD), source, tags (parted by ; or ,), ownerEmail and followerEmails (a User's email or id), email, phone, firstName, lastName, fullName (the Contact's whole name in one column), or a custom field key. Each row's Contact is matched by email or phone and added when none matches; a phone alone never matches a Contact with a clearly different name. Matching: a row updates its Contact's Opportunity of the same name in that pipeline, whatever its status; else, where the Sub-account allows one open Opportunity per Contact, an open row updates the Contact's open one, or is rejected when another row of the file is that one; else it adds one. A row that updates needs edit in Opportunities. A bad row is rejected with its reason and the rest go on. A file of over 100 rows answers once its first 100 are done and goes on in the background: read it with opportunities.import.get and stop it with opportunities.import.cancel. The import is one Activity log entry, undone in one step.",
             input: z::object([
                 ("fileName", z::string().min(1).max(255)),
                 ("contentBase64", z::string().max(70_000_000)),
@@ -1089,6 +1162,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             output: import_job(),
             tables: vec!["opportunity_imports", "owned_files"],
             action_class: ActionClass::Compensatable,
+            takes_away: TakesAway::Yes,
             permission: Permission { module: MODULE, action: RoleAction::Create },
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(move |input, ctx| cancel(cancelling.clone(), input, ctx)),

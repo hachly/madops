@@ -11,17 +11,27 @@ import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { errorOf, useAct } from '../common.tsx';
-import { usePriceLabel } from './lines-editor.tsx';
-import { ListBody, ListCard, PAGE_SIZE, Pager, SearchBox, useCursorPages } from './list-parts.tsx';
+import { priceWith, usePriceLabel } from './lines-editor.tsx';
+import { ListBody, ListCard, PAGE_SIZE, SearchBox } from './list-parts.tsx';
+import { Pager, useCursorPages } from '../../shared/pages.tsx';
 import { useAccountName } from './transaction-panel.tsx';
 import { PAYMENT_READS, type Product } from './types.ts';
 import { ImportDialog, type ImportTarget } from '../../crm/import-dialog.tsx';
 import { paymentAccountNames } from '../../shared/payment-account-name.ts';
+import { IfMay } from '../../shared/may.tsx';
 
 const typeOf = (p: Product): 'once' | 'recurring' | 'both' => {
   const live = p.prices.filter((x) => x.active);
   const repeats = live.filter((x) => x.recurring !== null).length;
   return repeats === 0 ? 'once' : repeats === live.length ? 'recurring' : 'both';
+};
+
+type Listed = ToolOutput<'payments.products.list'>['products'][number];
+
+const rangeOf = (p: Listed, price: Listed['prices'][number]) => {
+  const sold = p.variants.map((v) => priceWith(price, v)).sort((a, b) => a.amount.amountMicros - b.amount.amountMicros);
+  const [low, high] = [sold[0] ?? price, sold.at(-1) ?? price];
+  return low.amount.amountMicros === high.amount.amountMicros ? [low] : [low, high];
 };
 
 export function ProductsList({ onNew }: { onNew: () => void }) {
@@ -52,17 +62,18 @@ export function ProductsList({ onNew }: { onNew: () => void }) {
         empty={(d) => d.products.length === 0}
         icon={Package}
         emptyTitle={query ? t('money.payments.noMatch') : t('money.product.empty')}
-        emptyAction={query ? undefined : <Button variant="primary" onClick={onNew}>{t('money.product.new')}</Button>}
+        emptyAction={query ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.product.new')}</Button></IfMay>}
         testId="products"
       >
         {(d) => (
-          <Table data-testid="products-table">
+          <Table phone={[1, 3, 6]} data-testid="products-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('money.product.name')}</TableHead>
                 <TableHead>{t('money.product.type')}</TableHead>
                 <TableHead>{t('money.product.prices')}</TableHead>
                 <TableHead className="text-end">{t('money.productPage.variants')}</TableHead>
+                <TableHead className="text-end">{t('money.inventory.available')}</TableHead>
                 <TableHead>{t('money.product.created')}</TableHead>
                 <TableHead className="w-12">
                   <span className="sr-only">{t('money.payments.actions')}</span>
@@ -96,12 +107,15 @@ export function ProductsList({ onNew }: { onNew: () => void }) {
                       {p.prices
                         .filter((x) => x.active)
                         .map((x) => (
-                          <Mono key={x.id}>{priceLabel(x)}</Mono>
+                          <Mono key={x.id}>{rangeOf(p, x).map(priceLabel).join(' – ')}</Mono>
                         ))}
                     </span>
                   </TableCell>
                   <TableCell className="text-end">
                     <Mono>{p.variants.length > 0 ? format.number(p.variants.length) : '—'}</Mono>
+                  </TableCell>
+                  <TableCell className="text-end" data-testid={`product-stock-${p.name}`}>
+                    <StockLeft product={p} />
                   </TableCell>
                   <TableCell>{format.date(new Date(p.createdAt))}</TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
@@ -131,9 +145,39 @@ export function ProductsList({ onNew }: { onNew: () => void }) {
   );
 }
 
+function StockLeft({ product }: { product: Listed }) {
+  const { t, format } = useApp();
+  const counted = product.variants.flatMap((v) => (v.stock === null ? [] : [v.stock]));
+  if (counted.length === 0) return <span className="text-text-muted">{t('money.productPage.notTracked')}</span>;
+  return <Mono>{format.number(counted.reduce((sum, stock) => sum + stock, 0))}</Mono>;
+}
+
 type Imported = ToolOutput<'payments.products.import'>;
 
-const CSV_TARGETS = ['name', 'description', 'sku', 'price', 'currency', 'interval', 'every', 'option', 'stock', 'imageUrl', 'collection', 'taxCode', 'seoTitle', 'seoDescription', 'handle', 'allowBackorders'] as const;
+const CSV_TARGETS: Record<string, { aliases?: readonly string[]; many?: true }> = {
+  name: { aliases: ['Title'] },
+  description: { aliases: ['Body (HTML)'] },
+  sku: { aliases: ['Variant SKU'] },
+  price: { aliases: ['Variant Price'] },
+  currency: {},
+  interval: {},
+  every: {},
+  option: { aliases: ['Option1 Value', 'Option2 Value', 'Option3 Value'], many: true },
+  optionName: { aliases: ['Option1 Name', 'Option2 Name', 'Option3 Name'], many: true },
+  stock: { aliases: ['Variant Inventory Qty', 'Inventory quantity'] },
+  stockCounted: { aliases: ['Variant Inventory Tracker', 'Inventory tracker'] },
+  imageUrl: { aliases: ['Image Src', 'Product image URL'] },
+  collection: { aliases: ['Type'] },
+  taxCode: { aliases: ['Variant Tax Code'] },
+  seoTitle: { aliases: ['SEO Title'] },
+  seoDescription: { aliases: ['SEO Description'] },
+  handle: { aliases: ['URL handle'] },
+  allowBackorders: { aliases: ['Variant Inventory Policy', 'Continue selling when out of stock'] },
+  ships: { aliases: ['Variant Requires Shipping', 'Requires shipping'] },
+  weightGrams: { aliases: ['Variant Grams', 'Weight value (grams)'] },
+  giftCard: { aliases: ['Gift Card'] },
+  forSale: { aliases: ['Status', 'Published', 'Published on online store'], many: true },
+};
 
 export function ImportProducts() {
   return <><ImportProductsCsvButton /><ImportProductsButton /></>;
@@ -142,7 +186,7 @@ export function ImportProducts() {
 function ImportProductsCsvButton() {
   const { t } = useApp();
   const [open, setOpen] = useState(false);
-  const standard: ImportTarget[] = CSV_TARGETS.map((key) => ({ key, label: t(`money.productCsv.field.${key}` as MessageKey) }));
+  const standard: ImportTarget[] = Object.entries(CSV_TARGETS).map(([key, how]) => ({ key, label: t(`money.productCsv.field.${key}` as MessageKey), ...how }));
   return (
     <>
       <Button onClick={() => setOpen(true)} data-testid="products-import-csv">
@@ -372,7 +416,7 @@ export function InventoryList() {
         testId="inventory"
       >
         {(d) => (
-          <Table data-testid="inventory-table">
+          <Table phone={[1, 2, 4]} data-testid="inventory-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('money.product.name')}</TableHead>

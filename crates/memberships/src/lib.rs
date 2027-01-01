@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use axum::http::Method;
+use madops_base::front::erasing::{ERASE_EVERY_MS, Pass};
 use madops_base::identity::authenticate::MemberLookup;
 use madops_base::permission::{MemberAccess, Source};
-use madops_base::record::{KindHooks, RecordUndoTarget, register_kind_hooks};
+use madops_base::record::{FileOwner, KindHooks, PORTAL_FILES, RecordUndoTarget, RightOwner, register_kind_hooks};
 use madops_base::seams::declared::media::put_media_links;
 use madops_base::{Module, Platform};
 
@@ -16,7 +17,9 @@ pub mod community;
 pub mod courses;
 pub mod deps;
 pub mod files;
+pub mod headcount;
 pub mod members;
+pub mod openings;
 pub mod pages;
 pub mod points;
 pub mod portal;
@@ -26,6 +29,9 @@ pub mod store;
 pub mod tools;
 pub mod util;
 pub mod video;
+pub mod visits;
+
+use video::removals;
 
 struct StartError(String);
 
@@ -39,6 +45,7 @@ fn provide(platform: &Platform) {
     }
     platform.seams.add::<dyn Source<MemberAccess>>(Arc::new(members::MemberSource { database: platform.database.clone() }));
     platform.seams.put::<dyn MemberLookup>(Arc::new(members::MemberSubjects { database: platform.database.clone() }));
+    madops_base::seams::declared::reporting::add_metrics(&platform.seams, headcount::metrics());
     register_kind_hooks(
         "memberships-channels",
         KindHooks {
@@ -80,6 +87,7 @@ fn undo_targets() -> Vec<(String, Arc<dyn RecordUndoTarget>)> {
         (tools::certificates::CERTIFICATE_LINE.to_owned(), Arc::new(tools::certificates::CertificateUndo)),
         (tools::assessments::ATTEMPT_LINE.to_owned(), Arc::new(tools::assessments::AttemptUndo)),
         (files::SHARE_LINE.to_owned(), Arc::new(files::ShareUndo)),
+        (visits::VISITS_LINE.to_owned(), Arc::new(visits::VisitsUndo)),
     ];
     for kind in store::KINDS {
         out.push((store::line_kind(kind), Arc::new(store::ObjectUndo { kind })));
@@ -98,7 +106,14 @@ pub fn module() -> Module {
     for (kind, target) in undo_targets() {
         module = module.keyed::<dyn RecordUndoTarget>(kind, target);
     }
-    let module = module.routes(media_routes).worker("memberships.videos", 2000, drain_videos);
+    let module = module
+        .keyed::<dyn FileOwner>(files::SHARE_OWNER, Arc::new(files::ShareFileOwner))
+        .keyed::<dyn FileOwner>(PORTAL_FILES, Arc::new(RightOwner(store::MEMBERSHIPS)))
+        .routes(media_routes)
+        .worker("memberships.videos", 2000, drain_videos)
+        .worker(removals::WORKER, ERASE_EVERY_MS, |platform| removals::remove_files(platform, Pass::Worker))
+        .worker(openings::WORKER, openings::EVERY_MS, openings::follow)
+        .worker(headcount::WORKER, openings::EVERY_MS, headcount::follow);
     #[cfg(feature = "harness")]
     let module = harness(module);
     module
@@ -106,15 +121,13 @@ pub fn module() -> Module {
 
 #[cfg(feature = "harness")]
 fn harness(module: Module) -> Module {
-    use madops_base::record::attachments::FileOwner;
-    let can_see: files::CanSeeContact = Arc::new(|ctx, place, contact_id| {
-        Box::pin(async move {
-            let Some(db) = ctx.db.as_ref() else { return Ok(false) };
-            Ok(tools::common::visible_contacts(ctx, db, place, &[contact_id.to_owned()]).await?.contains(contact_id))
-        })
-    });
-    module.keyed::<dyn FileOwner>(files::SHARE_OWNER, Arc::new(files::ShareFileOwner { can_see_contact: can_see })).harness("settle", |platform, _input| async move {
+    module.harness("settle", |platform, _input| async move {
         drain_videos(platform).await?;
+        Ok(serde_json::json!({}))
+    }).harness("advance", |platform, _input| async move {
+        openings::follow(platform.clone()).await?;
+        headcount::follow(platform.clone()).await?;
+        removals::remove_files(platform, Pass::Now).await?;
         Ok(serde_json::json!({}))
     })
 }

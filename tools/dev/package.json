@@ -1,0 +1,21 @@
+{
+  "name": "@mados/dev-tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc -p . --pretty false",
+    "lint": "eslint --max-warnings 0 --format ./eslint-formatter.cjs ."
+  },
+  "devDependencies": {
+    "@playwright/test": "catalog:",
+    "@types/estree": "catalog:",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "eslint": "catalog:",
+    "pg": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

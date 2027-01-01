@@ -1,5 +1,5 @@
 diff --git a/dist/realtime/realtime_model.d.ts b/dist/realtime/realtime_model.d.ts
-index 26ed295998a7d10e6110e17b671e11c039f110ed..a784ecf0335649f7e4e0f8733b3d45a1a19206b3 100644
+index 26ed295998a7d10e6110e17b671e11c039f110ed..27070c7f0c536dbca050d21f22c78111489e8462 100644
 --- a/dist/realtime/realtime_model.d.ts
 +++ b/dist/realtime/realtime_model.d.ts
 @@ -46,6 +46,7 @@ export interface RealtimeModelOptions {
@@ -19,7 +19,7 @@ index 26ed295998a7d10e6110e17b671e11c039f110ed..a784ecf0335649f7e4e0f8733b3d45a1
           * Called with the Phonic conversation ID once the conversation is created
           */
 diff --git a/dist/realtime/realtime_model.js b/dist/realtime/realtime_model.js
-index 3056c9c98cf3703c3fbc2a9b09b057cd6eab9dd7..827005db57042aa6ae30df732ad0bfa123351019 100644
+index 3056c9c98cf3703c3fbc2a9b09b057cd6eab9dd7..5961dc4a43a6a9af71a3f3ca98ede58007f1ea0f 100644
 --- a/dist/realtime/realtime_model.js
 +++ b/dist/realtime/realtime_model.js
 @@ -11,8 +11,8 @@ import {
@@ -41,7 +41,55 @@ index 3056c9c98cf3703c3fbc2a9b09b057cd6eab9dd7..827005db57042aa6ae30df732ad0bfa1
        connOptions: options.connOptions ?? DEFAULT_API_CONNECT_OPTIONS,
        model: options.model ?? DEFAULT_MODEL,
        baseUrl: options.baseUrl
-@@ -823,8 +824,8 @@ ${userTextInstruction}` : userTextInstruction;
+@@ -529,6 +530,7 @@ ${userTextInstruction}` : userTextInstruction;
+   }
+   async close() {
+     var _a, _b;
++    this.finishInputText();
+     this.closed = true;
+     if (this.phonicModel._activeSession === this) {
+       this.phonicModel._activeSession = void 0;
+@@ -694,18 +696,22 @@ ${userTextInstruction}` : userTextInstruction;
+     }
+   }
+   handleInputText(message) {
+-    const itemId = shortuuid("PI_");
++    this.heard ??= { itemId: shortuuid("PI_"), words: [] };
++    this.heard.words.push(message.text.trim());
+     this.emit("input_audio_transcription_completed", {
+-      itemId,
+-      transcript: message.text,
+-      isFinal: true
+-    });
+-    this._chatCtx.addMessage({
+-      role: "user",
+-      content: message.text,
+-      id: itemId
++      itemId: this.heard.itemId,
++      transcript: this.heard.words.join(" "),
++      isFinal: false
+     });
+   }
++  finishInputText() {
++    const heard = this.heard;
++    if (heard === void 0) return;
++    this.heard = void 0;
++    const transcript = heard.words.join(" ");
++    this.emit("input_audio_transcription_completed", { itemId: heard.itemId, transcript, isFinal: true });
++    this._chatCtx.addMessage({ role: "user", content: transcript, id: heard.itemId });
++  }
+   handleToolCall(message) {
+     this.pendingToolCallIds.add(message.tool_call_id);
+     if (this.currentGeneration === void 0) {
+@@ -739,6 +745,7 @@ ${userTextInstruction}` : userTextInstruction;
+   startNewAssistantTurn({
+     userInitiated
+   }) {
++    this.finishInputText();
+     if (this.currentGeneration) {
+       this.closeCurrentGeneration({ interrupted: true });
+     }
+@@ -823,8 +830,8 @@ ${userTextInstruction}` : userTextInstruction;
        generate_welcome_message: this.options.generateWelcomeMessage,
        system_prompt: systemPrompt,
        voice_id: this.options.voice,
@@ -52,7 +100,7 @@ index 3056c9c98cf3703c3fbc2a9b09b057cd6eab9dd7..827005db57042aa6ae30df732ad0bfa1
        ...this.options.defaultLanguage !== void 0 && {
          default_language: this.options.defaultLanguage
        },
-@@ -862,7 +863,8 @@ ${userTextInstruction}` : userTextInstruction;
+@@ -862,7 +869,8 @@ ${userTextInstruction}` : userTextInstruction;
        configuration_endpoint: this.options.configurationEndpoint,
        additional_params: this.options.additionalParams,
        external_id: this.options.externalId,

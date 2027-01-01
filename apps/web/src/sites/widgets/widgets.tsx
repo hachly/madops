@@ -6,7 +6,7 @@ import { Badge, Button, EmptyState, Icon, Menu, MenuContent, MenuItem, MenuSepar
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { MessagesSquare, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { useOptionalApi } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
@@ -16,8 +16,7 @@ import type { ToolOutput } from '../../api/tools.generated.ts';
 import { CHAT_READS, typeKey } from './chat-parts.tsx';
 import { GetCodeDialog } from './install.tsx';
 import { TypeChooser } from './type-chooser.tsx';
-
-const PAGE = 10;
+import { usePagedList } from '../../shared/pages.tsx';
 
 type Listed = ToolOutput<'sites.chat-widgets.list'>['widgets'][number];
 
@@ -86,14 +85,10 @@ function ChatLibrary({ trash, query, onNew }: { trash: boolean; query: string | 
   const act = useAct();
   const navigate = useNavigate();
   const { subAccountId = '' } = useParams({ strict: false });
-  const [page, setPage] = useState(0);
   const [coding, setCoding] = useState<Listed | null>(null);
-  const list = useToolQuery('sites.chat-widgets.list', { limit: 200, ...(trash ? { trash: true } : {}), ...(query ? { query } : {}) });
+  const list = usePagedList('sites.chat-widgets.list', { limit: 50, ...(trash ? { trash: true } : {}), ...(query ? { query } : {}) });
   const open = (widgetId: string) => void navigate({ to: '/s/$subAccountId/sites/chat-widgets/$widgetId', params: { subAccountId, widgetId } });
   const widgets = list.data?.widgets ?? [];
-  const pages = Math.max(1, Math.ceil(widgets.length / PAGE));
-  const at = Math.min(page, pages - 1);
-  const shown = widgets.slice(at * PAGE, at * PAGE + PAGE);
 
   if (list.error && !list.data) return <ReadNotice title={t('sites.list.readError')} error={list.error} />;
   return (
@@ -118,7 +113,7 @@ function ChatLibrary({ trash, query, onNew }: { trash: boolean; query: string | 
                 </td>
               </tr>
             ) : null}
-            {shown.map((w) => (
+            {widgets.map((w) => (
               <TableRow key={w.id} data-testid="widget-row">
                 <TableCell className="max-w-0 md:max-w-none">
                   {trash ? (
@@ -181,24 +176,7 @@ function ChatLibrary({ trash, query, onNew }: { trash: boolean; query: string | 
           />
         </div>
       ) : null}
-      {widgets.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2.5">
-          <span className="text-small text-text-secondary" data-testid="chat-paging">
-            {t('sites.chat.showing', { from: format.number(at * PAGE + 1), to: format.number(at * PAGE + shown.length), total: format.number(widgets.length) })}
-          </span>
-          <div className="flex items-center gap-1">
-            <Button size="sm" variant="secondary" disabled={at === 0} onClick={() => setPage(at - 1)}>
-              {t('sites.chat.previous')}
-            </Button>
-            <span className="flex size-8 items-center justify-center rounded-md border border-accent text-small-medium text-accent" aria-current="page">
-              {format.number(at + 1)}
-            </span>
-            <Button size="sm" variant="secondary" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>
-              {t('sites.chat.next')}
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      {list.pager}
       {coding ? <GetCodeDialog widget={coding} open onClose={() => setCoding(null)} /> : null}
     </section>
   );

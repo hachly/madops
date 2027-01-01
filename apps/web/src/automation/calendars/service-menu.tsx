@@ -13,7 +13,9 @@ import { useApp } from '../../app-context.tsx';
 import { ReadError, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard } from '../../settings/section.tsx';
 import { CalendarPicker } from '../../shared/calendar-picker.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
+import { NewCalendarDialog } from './new-calendar.tsx';
 import { REFRESH, pageUrl } from './parts.tsx';
 import type { CalendarRow, Money } from './types.ts';
 
@@ -61,15 +63,22 @@ function MenuEditor({ menu, business, calendars, header }: { menu: Menu | null; 
   const [categories, setCategories] = useState<DraftCategory[]>(() => menu?.categories ?? []);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState<number | null>(null);
   const dirty = JSON.stringify(categories) !== JSON.stringify(menu?.categories ?? []);
   const setCategory = (i: number, next: DraftCategory) => setCategories(categories.map((c, j) => (j === i ? next : c)));
-  const firstFree = (taken: readonly string[]) => calendars.find((c) => !taken.includes(c.id))?.id ?? calendars[0]?.id ?? null;
+  const onMenu = categories.flatMap((c) => c.services.map((s) => s.calendarId));
+  const free = calendars.find((c) => c.active && !onMenu.includes(c.id))?.id;
+  const addService = (i: number, calendarId: string) => setCategories((now) => now.map((c, j) => (j === i ? { ...c, services: [...c.services, { calendarId, price: ownPrice(calendarId) ?? price(0), addOns: [] }] } : c)));
+  const ownPrice = (calendarId: string) => {
+    const own = calendars.find((c) => c.id === calendarId);
+    return own?.product?.price ?? own?.payment?.price ?? null;
+  };
   const currency = categories.flatMap((c) => c.services)[0]?.price.currency ?? business;
   const price = (amountMicros: number): Money => ({ amountMicros, currency });
   const save = async () => {
     setBusy(true);
     setError(null);
-    await change({
+    const result = await change({
       tool: 'calendars.menus.update',
       input: {
         categories: categories.map((c) => ({
@@ -86,7 +95,9 @@ function MenuEditor({ menu, business, calendars, header }: { menu: Menu | null; 
       },
     });
     setBusy(false);
+    return result.ok;
   };
+  const guard = useLeaveGuard(() => dirty, { place: (search) => search['show'], save });
   const actions = (
     <>
       {menu ? (
@@ -106,6 +117,8 @@ function MenuEditor({ menu, business, calendars, header }: { menu: Menu | null; 
   return (
     <>
       {header(actions)}
+      {guard.question}
+      <NewCalendarDialog service open={adding !== null} onClose={() => setAdding(null)} onCreated={(id) => (adding === null ? undefined : addService(adding, id))} />
       <div className="flex max-w-200 flex-col gap-8" data-testid="service-menu">
         {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
         {categories.length === 0 ? (
@@ -141,24 +154,23 @@ function MenuEditor({ menu, business, calendars, header }: { menu: Menu | null; 
                   onChange={(next) => setCategory(i, { ...cat, services: cat.services.map((x, j) => (j === k ? next : x)) })}
                   onRemove={() => setCategory(i, { ...cat, services: cat.services.filter((_, j) => j !== k) })}
                   newPrice={price}
+                  ownPrice={ownPrice}
                   testId={`menu-category-${i}-service-${k}`}
                 />
               ))}
             </div>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="mt-2 self-start"
-              disabled={calendars.length === 0}
-              onClick={() => {
-                const id = firstFree(cat.services.map((s) => s.calendarId));
-                if (id) setCategory(i, { ...cat, services: [...cat.services, { calendarId: id, price: price(0), addOns: [] }] });
-              }}
-              data-testid={`menu-category-${i}-add-service`}
-            >
-              <Icon icon={Plus} size="sm" />
-              {t('calendars.menu.addService')}
-            </Button>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setAdding(i)} data-testid={`menu-category-${i}-new-service`}>
+                <Icon icon={Plus} size="sm" />
+                {t('calendars.menu.newService')}
+              </Button>
+              {free ? (
+                <Button size="sm" variant="ghost" onClick={() => addService(i, free)} data-testid={`menu-category-${i}-add-service`}>
+                  <Icon icon={Plus} size="sm" />
+                  {t('calendars.menu.addCalendar')}
+                </Button>
+              ) : null}
+            </div>
           </SettingsCard>
         ))}
         {categories.length > 0 ? (
@@ -172,7 +184,7 @@ function MenuEditor({ menu, business, calendars, header }: { menu: Menu | null; 
   );
 }
 
-function ServiceRow({ n, service, calendars, onChange, onRemove, newPrice, testId }: { n: number; service: DraftService; calendars: readonly CalendarRow[]; onChange: (next: DraftService) => void; onRemove: () => void; newPrice: (micros: number) => Money; testId: string }) {
+function ServiceRow({ n, service, calendars, onChange, onRemove, newPrice, ownPrice, testId }: { n: number; service: DraftService; calendars: readonly CalendarRow[]; onChange: (next: DraftService) => void; onRemove: () => void; newPrice: (micros: number) => Money; ownPrice: (calendarId: string) => Money | null; testId: string }) {
   const { t } = useApp();
   const name = calendars.find((c) => c.id === service.calendarId)?.name ?? t('calendars.menu.service', { n });
   const setAddOn = (i: number, next: DraftAddOn) => onChange({ ...service, addOns: service.addOns.map((a, j) => (j === i ? next : a)) });
@@ -181,7 +193,7 @@ function ServiceRow({ n, service, calendars, onChange, onRemove, newPrice, testI
       <div className="flex flex-wrap items-end gap-3">
         <div className="flex min-w-56 flex-1 flex-col gap-1.5">
           <Label htmlFor={`${testId}-calendar`}>{t('calendars.menu.calendar')}</Label>
-          <CalendarPicker id={`${testId}-calendar`} label={t('calendars.menu.calendar')} value={service.calendarId} onChange={(calendarId) => (calendarId ? onChange({ ...service, calendarId }) : undefined)} />
+          <CalendarPicker id={`${testId}-calendar`} label={t('calendars.menu.calendar')} value={service.calendarId} onChange={(calendarId) => (calendarId ? onChange({ ...service, calendarId, price: ownPrice(calendarId) ?? service.price }) : undefined)} />
 
         </div>
         <div className="flex w-40 flex-col gap-1.5">

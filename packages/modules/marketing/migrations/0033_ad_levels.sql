@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the release before never writes ads.ad_set_id, ad_days.leads or ad_days.conversions: new columns (null, or 0 by default), so their key and checks hold for every row it writes
-
 CREATE TABLE ad_campaigns (
   sub_account_id uuid NOT NULL,
   account_id uuid NOT NULL,

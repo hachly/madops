@@ -13,6 +13,7 @@ pub mod dispatch;
 pub mod email_ab;
 pub mod email_campaigns;
 pub mod email_list;
+pub mod email_outcome;
 pub mod email_rss;
 pub mod email_sends;
 pub mod email_stats;

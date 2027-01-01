@@ -12,33 +12,13 @@ import { useApp } from '../../app-context.tsx';
 import { errorOf } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { ProjectActions } from '../project/actions.tsx';
-import type { EditorSession, Project } from '../types.ts';
+import type { Project } from '../types.ts';
 import { type EditorSearch } from '../search.ts';
 import { PagesSheet, type ProjectRead } from './pages-sheet.tsx';
+import { useEditorSession } from './session.ts';
 import { isStudioType } from '../search.ts';
 import { CanvasEditor } from './canvas-editor.tsx';
 import { PROJECT_READS } from '../common.tsx';
-
-function uiCss(): string {
-  const kept: string[] = [];
-  if (typeof CSSLayerBlockRule === 'undefined' || typeof CSSLayerStatementRule === 'undefined' || typeof CSSPropertyRule === 'undefined') return '';
-  const tokens = /(^|,)\s*(:root|\.light|\.dark|\[data-density)/;
-  for (const sheet of Array.from(document.styleSheets)) {
-    let rules: CSSRuleList;
-    try {
-      rules = sheet.cssRules;
-    } catch {
-      continue;
-    }
-    for (const rule of Array.from(rules)) {
-      if (rule instanceof CSSLayerStatementRule) kept.push(rule.cssText);
-      else if (rule instanceof CSSLayerBlockRule && ['theme', 'properties', 'utilities'].includes(rule.name)) kept.push(rule.cssText);
-      else if (rule instanceof CSSPropertyRule) kept.push(rule.cssText);
-      else if (rule instanceof CSSStyleRule && tokens.test(rule.selectorText)) kept.push(rule.cssText);
-    }
-  }
-  return kept.join('\n');
-}
 
 const themeNow = (): 'light' | 'dark' => (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
 
@@ -92,41 +72,11 @@ function EditorView({ project, pageId, subAccountId, read }: { project: Project;
   const navigate = useNavigate();
   const frame = useRef<HTMLIFrameElement>(null);
   const listening = useRef<string | null>(null);
-  const [session, setSession] = useState<EditorSession | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
+  const onError = useCallback((caught: unknown) => setError(errorOf(caught)), []);
+  const { session, reopen } = useEditorSession(project.id, pageId, onError);
   const [status, setStatus] = useState('');
-
-  const [opening, setOpening] = useState(0);
   const [pagesOpen, setPagesOpen] = useState(false);
-  useEffect(() => {
-    let closed = false;
-    let token: string | null = null;
-    const close = () => {
-      if (token !== null) void api.call('sites.editor.close', { token }, { keepalive: true }).catch(() => undefined);
-      token = null;
-    };
-    const onShow = (event: PageTransitionEvent) => {
-      if (event.persisted) setOpening((n) => n + 1);
-    };
-    window.addEventListener('pagehide', close);
-    window.addEventListener('pageshow', onShow);
-    api.call('sites.editor.open', { projectId: project.id, pageId }).then(
-      (opened) => {
-        token = opened.token;
-        if (closed) close();
-        else setSession(opened);
-      },
-      (caught: unknown) => {
-        if (!closed) setError(errorOf(caught));
-      },
-    );
-    return () => {
-      closed = true;
-      window.removeEventListener('pagehide', close);
-      window.removeEventListener('pageshow', onShow);
-      close();
-    };
-  }, [api, project.id, pageId, opening]);
 
   const pagesWritten = useRef(-1);
   const onGeneration = useCallback(
@@ -182,7 +132,7 @@ function EditorView({ project, pageId, subAccountId, read }: { project: Project;
       }
       if (data.type !== 'mados-editor-ready') return;
       frame.current?.contentWindow?.postMessage(
-        { type: 'mados-editor-init', token: session.token, api: `${window.location.origin}/api`, subAccountId: api.subAccountId, projectId: project.id, pageId: session.pageId, mode: session.mode, parts: session.parts, theme: themeNow(), uiCss: uiCss(), pages: project.pages.map((p) => ({ id: p.id, name: p.name, path: p.path })) },
+        { type: 'mados-editor-init', token: session.token, api: `${window.location.origin}/api`, subAccountId: api.subAccountId, projectId: project.id, pageId: session.pageId, mode: session.mode, parts: session.parts, theme: themeNow(), pages: project.pages.map((p) => ({ id: p.id, name: p.name, path: p.path })) },
         origin,
       );
     };
@@ -259,7 +209,7 @@ function EditorView({ project, pageId, subAccountId, read }: { project: Project;
           }}
           onChanged={() => {
             void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: pageId, legacy: true }, replace: true });
-            setOpening((n) => n + 1);
+            reopen();
           }}
         />
         {status ? (

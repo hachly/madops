@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Checkbox, cn, Icon } from '@mados/ui';
+import { Badge, Button, Checkbox, cn, Icon, Notice } from '@mados/ui';
 import { ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import type { ToolInput } from '../api/tools.generated.ts';
@@ -13,11 +13,33 @@ export type ItemKind = NonNullable<ToolInput<'snapshots.apply'>['skip']>[number]
 
 export interface PickKind {
   kind: ItemKind;
-  items: { id: string; name: string; needs?: readonly string[] }[];
+  items: { id: string; name: string; needs?: readonly string[]; isNew?: boolean }[];
 }
 
 export const kindWord = (kind: ItemKind): MessageKey =>
   kind === 'campaign-template' ? 'shared.kind.campaign-template' : kind === 'course' ? 'portal.item.kind.course' : `snapshots.kind.${kind}`;
+
+export function useHolds() {
+  const { t, format } = useApp();
+  return (s: { latestVersion: number; versions: readonly { version: number; counts: Record<string, number> }[] }) =>
+    Object.entries((s.versions.find((v) => v.version === s.latestVersion) ?? s.versions[s.versions.length - 1])?.counts ?? {})
+      .filter(([, n]) => n > 0)
+      .map(([kind, n]) => t('agency.clients.startHolds', { what: t(kindWord(kind as ItemKind)), count: format.number(n) }))
+      .join(', ');
+}
+
+export function SnapshotWarnings({ warnings, testId }: { warnings: readonly string[]; testId: string }) {
+  const { t } = useApp();
+  if (warnings.length === 0) return null;
+  const list = (
+    <ul className="flex flex-col gap-1">
+      {warnings.map((w) => (
+        <li key={w}>{w}</li>
+      ))}
+    </ul>
+  );
+  return <Notice tone="warning" title={t('snapshots.update.warnings', { count: warnings.length })} description={list} data-testid={testId} />;
+}
 
 export function sourceWord(source: { kind: 'own' | 'shared' | 'purchased' | 'starter' } | 'starter'): MessageKey | null {
   if (source === 'starter') return 'snapshots.pick.source.starter';
@@ -66,6 +88,7 @@ export function ItemsPicker({ kinds, off, onChange, testId }: { kinds: readonly 
         const ids = k.items.map((i) => i.id);
         const chosen = ids.filter((id) => !off.has(id)).length;
         const unfolded = open.includes(k.kind);
+        const fresh = k.items.filter((i) => i.isNew).length;
         const word = t(kindWord(k.kind));
         return (
           <li key={k.kind} data-kind={k.kind}>
@@ -80,7 +103,10 @@ export function ItemsPicker({ kinds, off, onChange, testId }: { kinds: readonly 
               >
                 <Icon icon={ChevronDown} size="sm" className={cn('transition-transform', !unfolded && '-rotate-90 rtl:rotate-90')} />
               </Button>
-              <span className="min-w-0 flex-1 truncate text-body-medium text-text">{word}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-2 text-body-medium text-text">
+                <span className="truncate">{word}</span>
+                {fresh > 0 ? <Badge tone="accent">{t('snapshots.pick.new', { count: fresh })}</Badge> : null}
+              </span>
               <span className="font-mono text-mono-small text-text-muted" data-testid="pick-count">
                 {t('snapshots.pick.count', { chosen: String(chosen), total: String(ids.length) })}
               </span>
@@ -100,6 +126,7 @@ export function ItemsPicker({ kinds, off, onChange, testId }: { kinds: readonly 
                       <label className="flex items-center gap-2 text-body text-text">
                         <Checkbox checked={!off.has(i.id)} onCheckedChange={(on) => set([i.id], on !== true)} />
                         <span className="min-w-0 truncate">{i.name}</span>
+                        {i.isNew ? <Badge tone="accent">{t('snapshots.pick.isNew')}</Badge> : null}
                       </label>
                       {users.length > 0 ? <span className="ps-6 text-small text-warning">{t('snapshots.pick.usedBy', { list: users.map((u) => names.get(u.id) ?? '').join(', ') })}</span> : null}
                     </li>

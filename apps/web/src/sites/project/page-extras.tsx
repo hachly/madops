@@ -11,6 +11,7 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { PROJECT_READS } from '../common.tsx';
+import { usePublish } from '../publish.tsx';
 import type { Project, SiteNode, SitePage } from '../types.ts';
 
 const SCHEMA_TYPES = ['Organization', 'LocalBusiness', 'Product', 'Article', 'Event', 'FAQPage'] as const;
@@ -120,6 +121,7 @@ const DRAFT = 'draft';
 export function SplitTestCard({ project, page }: { project: Project; page: SitePage }) {
   const { t, format } = useApp();
   const act = useAct();
+  const { publish, dialog: blanks } = usePublish();
   const tests = useToolQuery('sites.split-tests.list', { projectId: project.id, pageId: page.id });
   const running = tests.data?.tests.find((x) => x.status === 'running') ?? null;
   const [to] = useState(() => new Date().toISOString());
@@ -136,7 +138,7 @@ export function SplitTestCard({ project, page }: { project: Project; page: SiteP
     const body = (source === DRAFT ? own : other)?.body;
     if (!body) return;
     const b = Math.min(100, Math.max(0, Math.round(Number(shareB) || 0)));
-    const done = await act({
+    const done = await publish({
       tool: 'sites.split-tests.start',
       input: { projectId: project.id, pageId: page.id, variant: { format: 1, kind: 'web', body }, shares: [100 - b, b] },
       done: () => t('sites.split.started'),
@@ -150,6 +152,7 @@ export function SplitTestCard({ project, page }: { project: Project; page: SiteP
   return (
     <Card title={t('sites.split.title')} data-testid="split-card">
       <div className="flex flex-col gap-3 p-3">
+        {blanks}
         {error ? <Notice tone="danger" title={t('sites.split.refused')} description={error.message} data-testid="split-error" /> : null}
         {tests.loading && !tests.data ? <Skeleton className="h-row w-full" /> : null}
         {running ? (
@@ -164,7 +167,7 @@ export function SplitTestCard({ project, page }: { project: Project; page: SiteP
               {(['a', 'b'] as const).map((key) => (
                 <div key={key} className="flex flex-col gap-2 rounded-md border border-border p-3">
                   <span className="text-body-medium text-text">{t(`sites.split.version.${key}` as MessageKey)}</span>
-                  <div className="flex gap-4">
+                  <div className="grid grid-cols-2 gap-4">
                     <Stat label={t('sites.split.views')} value={format.number(row(key)['views'] ?? 0)} />
                     <Stat label={t('sites.split.conversions')} value={format.number(row(key)['conversions'] ?? 0)} />
                   </div>

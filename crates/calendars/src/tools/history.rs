@@ -6,27 +6,82 @@ use madops_base::context::{Ctx, kept};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::js::date_parse;
+use madops_base::kit::new_bearer;
 use madops_base::record::state::{find_records, lock_records};
 use madops_base::record::util::invalid;
 use madops_base::record::{db_of, not_found, one, place_of, rows, text};
 use madops_base::db::Param;
 use madops_base::tool::{Tool, handler};
 use madops_base::z::{self, bounded_offset_instant};
-use rand::RngExt;
 use serde_json::{Value, json};
 
 use crate::availability::Team;
-use crate::booking::{Versioned, booking_out_at, load_booking, load_bookings, log_booking};
+use crate::booking::{Versioned, booking_out_at, load_booking, load_bookings, log_booking, reminders_follow_booking, remove_reminders};
 use crate::defs;
 use crate::schemas::{booking, id};
 use crate::store::{Find, get_object, kinds};
 use crate::tools::bookings::{NewBooking, Token, insert_booking, no_payment, update_booking};
-use crate::tools::common::{booking_origin, str_of};
+use crate::tools::common::{booking_view, str_of};
 
 const PAST_STATUSES: [&str; 5] = ["booked", "confirmed", "showed", "no-show", "cancelled"];
 
+const CHANGED_HERE: &str = "SELECT 1 AS here FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+      WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.record_id = $3 AND l.before IS NOT NULL AND e.principal_kind <> 'import'
+        AND (l.before ->> 'status', l.before ->> 'start', l.before ->> 'end') IS DISTINCT FROM (l.after ->> 'status', l.after ->> 'start', l.after ->> 'end') LIMIT 1";
+
+async fn follow(input: &Value, ctx: &Ctx, id: &str) -> Result<Option<Value>, Error> {
+    let view = &booking_view(ctx).await?;
+    let db = db_of(ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let version = lock_records(db, &place, &[id.to_owned()]).await?.get(id).copied();
+    let row = load_booking(db, &place, id).await?.filter(|row| row.imported && row.erased_at.is_none());
+    let (Some(version), Some(row)) = (version, row) else { return Err(not_found().into()) };
+    let mut next = row.clone();
+    next.start_at = str_of(input, "startsAt").and_then(date_parse).unwrap_or(row.start_at);
+    next.end_at = str_of(input, "endsAt").and_then(date_parse).unwrap_or(next.start_at + row.end_at - row.start_at);
+    next.status = str_of(input, "status").unwrap_or(&row.status).to_owned();
+    if next.end_at <= next.start_at {
+        return Err(invalid("endsAt", "A booking ends after it starts.").into());
+    }
+    let moved = (next.start_at, next.end_at, &next.status) != (row.start_at, row.end_at, &row.status);
+    if moved && one(db, CHANGED_HERE, &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?.is_some() {
+        return Err(invalid("startsAt", "Its time or status was changed here, so it stays as it is here.").into());
+    }
+    if row.status == "cancelled" && next.status != "cancelled" {
+        return Ok(None);
+    }
+    if next.user_ids.is_empty() {
+        next.user_ids = users_in(input);
+    }
+    if !moved && next.user_ids == row.user_ids {
+        return Ok(Some(kept(ctx, booking_out_at(view, &row, &[]))));
+    }
+    if next.status != row.status {
+        next.cancelled_at = (next.status == "cancelled").then(|| ctx.now());
+    }
+    if next.status == "cancelled" {
+        next.reminders = Value::Array(remove_reminders(&row.reminder_list(), None, "The booking was cancelled."));
+    }
+    let saved = update_booking(db, &place, &next, ctx.now()).await?;
+    db.execute("UPDATE bookings SET synced_at = now() WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?;
+    if moved && !saved.row.reminder_list().is_empty() {
+        reminders_follow_booking(db, id, ctx.now()).await?;
+    }
+    log_booking(ctx, Some(&Versioned { row, version }), &saved)?;
+    Ok(Some(booking_out_at(view, &saved.row, &[])))
+}
+
+fn users_in(input: &Value) -> Vec<String> {
+    input.get("userIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
 async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let origin = booking_origin(&ctx).await?;
+    if let Some(id) = str_of(&input, "id")
+        && let Some(followed) = follow(&input, &ctx, id).await?
+    {
+        return Ok(followed);
+    }
+    let view = &booking_view(&ctx).await?;
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let external_id = str_of(&input, "externalId").unwrap_or("").to_owned();
@@ -38,7 +93,7 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     if let Some(done) = done {
         if let Some(row) = load_booking(db, &place, &done.string("id")).await? {
-            return Ok(kept(&ctx, booking_out_at(origin.as_deref(), &row, &[])));
+            return Ok(kept(&ctx, booking_out_at(view, &row, &[])));
         }
     }
     let cal = get_object(db, &place, kinds::CALENDAR, str_of(&input, "calendarId").unwrap_or(""), Find::default()).await?;
@@ -55,9 +110,6 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if end <= start {
         return Err(invalid("endsAt", "A booking ends after it starts.").into());
     }
-    let mut bytes = [0u8; 24];
-    rand::rng().fill(&mut bytes[..]);
-    let value = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes);
     let answers = match str_of(&input, "title") {
         None => json!({}),
         Some(title) => json!({ "title": title }),
@@ -75,7 +127,7 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
             zone: str_of(&cal.data, "timeZone").unwrap_or("").to_owned(),
             seats: 1,
             guests: Vec::new(),
-            team: Team { user_ids: Vec::new(), resource_ids: Vec::new() },
+            team: Team { user_ids: users_in(&input), resource_ids: Vec::new() },
             cal: &cal.data,
             rule: None,
             series_end: None,
@@ -88,18 +140,20 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
             answers,
             link_id: None,
             visit_id: None,
-            token: Token { value, expires_at: None },
+            token: Token { value: new_bearer(), expires_at: None },
             import_key: Some(external_id),
             source: None,
             title: None,
             booked_as: Value::Null,
+            booked_for: None,
+            quiet: false,
         },
         ctx.now(),
     )
     .await?;
     let saved = Versioned { row, version: 1 };
     log_booking(&ctx, None, &saved)?;
-    Ok(booking_out_at(origin.as_deref(), &saved.row, &[]))
+    Ok(booking_out_at(view, &saved.row, &[]))
 }
 
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -140,12 +194,14 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             input: z::object([
+                ("id", id().optional()),
                 ("calendarId", id()),
                 ("contactId", id()),
                 ("startsAt", bounded_offset_instant()),
                 ("endsAt", bounded_offset_instant().optional()),
                 ("title", z::string().trim().min(1).max(200).optional()),
                 ("status", z::enumeration(&PAST_STATUSES).optional()),
+                ("userIds", z::array(id()).max(1).optional()),
                 ("externalId", z::string().trim().min(1).max(200)),
             ]),
             output: booking(),

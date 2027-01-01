@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use madops_base::context::{Ctx, NestedCallOptions};
 use madops_base::db::Param;
 use madops_base::error::Error;
+use madops_base::indexmap::IndexMap;
 use madops_base::js::encode_uri_component;
-use madops_base::kit::fix_page;
+use madops_base::kit::{fix_page, wallet_page, wallet_top_up_page};
 use madops_base::record::hooks::{LinkTarget, hooks_of};
-use madops_base::record::kinds::{built_in, record_names, resolve_kind};
-use madops_base::record::{Place, db_of, may_do, rows, unseen_ids};
+use madops_base::record::kinds::{built_in, record_page, resolve_kind};
+use madops_base::record::names_shown;
+use madops_base::record::{MEMBER_THREAD, Place, db_of, may_do, may_do_all, rows, unseen_ids};
+use madops_base::shared::phone::display_phones;
 use madops_base::tool::RoleAction;
 use serde_json::{Value, json};
 
@@ -42,34 +45,33 @@ pub enum Seen {
 }
 
 struct Read {
-    tool: &'static str,
+    tool: Option<&'static str>,
     module: &'static str,
 }
 
 fn read_of(kind: &str) -> Option<Read> {
     match kind {
-        "sites-work" => Some(Read { tool: "sites.work.destination", module: "sites" }),
-        "sites-generation" => Some(Read { tool: "sites.generations.get", module: "sites" }),
-        "conversation" => Some(Read { tool: "conversations.get", module: "conversations" }),
-        "team-chat" => Some(Read { tool: "conversations.team-chats.get", module: "conversations" }),
+        "sites-work" => Some(Read { tool: Some("sites.work.destination"), module: "sites" }),
+        "sites-generation" => Some(Read { tool: Some("sites.generations.get"), module: "sites" }),
+        "conversation" => Some(Read { tool: None, module: "conversations" }),
+        "team-chat" => Some(Read { tool: Some("conversations.team-chats.get"), module: "conversations" }),
+        thread if thread.starts_with(MEMBER_THREAD) => Some(Read { tool: None, module: "memberships" }),
         _ => None,
     }
 }
 
-fn read_input(kind: &str, id: &str) -> Value {
-    if kind == "conversation" { json!({ "id": id, "markRead": false }) } else { json!({ "id": id }) }
-}
-
-fn read_record(kind: &str, out: &Value) -> Option<String> {
-    if kind == "conversation" { out.get("contactId").and_then(Value::as_str).map(str::to_owned) } else { None }
-}
-
-async fn seen_by_kind(reader: &Ctx, place: &Place, kind: &str, ids: &[String], module: &str) -> Result<HashSet<String>, Error> {
+async fn seen_by_kind(reader: &Ctx, place: &Place, kind: &str, ids: &[String], module: &str, names: bool) -> Result<HashSet<String>, Error> {
     if ids.is_empty() || !may_do(reader, place, module, RoleAction::View).await? {
         return Ok(HashSet::new());
     }
-    if matches!(kind, "sites-generation" | "sites-work") {
+    if kind.starts_with(MEMBER_THREAD) {
         return Ok(ids.iter().cloned().collect());
+    }
+    if matches!(kind, "sites-generation" | "sites-work") {
+        return Ok(match hooks_of(kind).and_then(|h| h.notification_names.clone()) {
+            Some(opens) if !names => opens(reader.clone(), place.clone(), ids.to_vec()).await?.into_keys().collect(),
+            _ => ids.iter().cloned().collect(),
+        });
     }
     let hooks = hooks_of(kind);
     if let Some(sees) = hooks.as_ref().and_then(|h| h.sees_objects.clone()) {
@@ -82,15 +84,13 @@ async fn seen_by_kind(reader: &Ctx, place: &Place, kind: &str, ids: &[String], m
     Ok(HashSet::new())
 }
 
-pub fn judged_by_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|k| read_of(k).is_some())
-}
-
-pub const SUBJECT_READS: [&str; 4] = ["conversations.get", "conversations.team-chats.get", "sites.generations.get", "sites.work.destination"];
-
-pub const UNSEEN_TITLE: &str = "About something you can no longer see";
+pub const SUBJECT_READS: [&str; 3] = ["conversations.team-chats.get", "sites.generations.get", "sites.work.destination"];
 
 pub const MAIL_SUBJECT: &str = "notifications.mail.subject";
+
+const CLASS: &str = "class:";
+
+pub const CUSTOMER_WROTE: [&str; 2] = ["New message", "New comment"];
 
 pub fn mail_described(kind: &str) -> Option<&'static str> {
     match kind {
@@ -104,7 +104,7 @@ pub fn mail_described(kind: &str) -> Option<&'static str> {
 pub fn subject_page(kind: Option<&str>, sub_account_id: Option<&str>, id: &str) -> Option<String> {
     let kind = kind?;
     let anywhere = match kind {
-        "handover" => Some("settings/handovers".to_owned()),
+        "handover" => Some(if sub_account_id.is_some() { "settings/handover" } else { "settings/handovers" }.to_owned()),
         "snapshot" => Some("snapshots".to_owned()),
         "import" => Some("settings/imports".to_owned()),
         _ => None,
@@ -113,70 +113,78 @@ pub fn subject_page(kind: Option<&str>, sub_account_id: Option<&str>, id: &str) 
         return Some(fix_page(sub_account_id, &page));
     }
     let sub_account_id = sub_account_id?;
+    if let Some((page, _)) = record_page(kind, id) {
+        return Some(fix_page(Some(sub_account_id), &page));
+    }
     let page = match kind {
-        "contact" => format!("contacts/{id}"),
-        "opportunity" => format!("opportunities/{id}"),
-        "task" => format!("tasks/{id}"),
-        "project" => format!("tasks/projects/{id}"),
-        "company" => format!("companies/{id}"),
         "conversation" => format!("conversations/{id}"),
-        "ticket" => format!("conversations/tickets/{id}"),
         "team-chat" => format!("conversations/internal-chat?chat={}", encode_uri_component(id)),
-        "prospect" => format!("marketing/prospects/{id}"),
-        "booking" => format!("calendars/appointments/{id}"),
-        "product" => format!("payments/products/{id}"),
+        "calendar-connection" => "settings/calendar-sync".to_owned(),
+        "payment" => "payments".to_owned(),
         "sites-editor" => format!("sites/{id}/editor"),
         "sites-project" => format!("sites/{id}"),
         "sites-generation" => "sites".to_owned(),
         "routine" => format!("ai-agents/routines/{id}"),
         "a2p-brand" | "a2p-campaign" | "regulatory-bundle" => "settings/phone-registration".to_owned(),
+        "regulatory-bundle-approved" => format!("settings/phone-numbers#buy-{id}"),
         "phone-number" => "settings/phone-numbers".to_owned(),
         "approval" => "approvals".to_owned(),
         "community-reports" => format!("memberships/communities/{id}?section=moderation"),
         "review" => "reputation".to_owned(),
         "ad-rule" => "marketing/ads".to_owned(),
-        other if other.starts_with("custom:") => format!("objects/{id}"),
+        "social-post" => format!("marketing/posts/{id}"),
+        "email-campaign" => format!("marketing/emails/{id}"),
+        "ad" => format!("marketing/ads/{id}"),
+        "campaign" => "marketing".to_owned(),
+        thread if thread.starts_with(MEMBER_THREAD) => format!("memberships/{}", &thread[MEMBER_THREAD.len()..]),
+        other if other.starts_with(CLASS) => format!("calendars?class={id}&at={}", encode_uri_component(&other[CLASS.len()..])),
         _ => return None,
     };
     Some(fix_page(Some(sub_account_id), &page))
 }
 
-pub fn kind_page(kind: &str) -> Option<(&'static str, &'static str)> {
+pub fn kind_page(kind: &str, sub_account_id: Option<&str>) -> Option<(String, &'static str)> {
+    let at = |page: &str| fix_page(sub_account_id, page);
     match kind {
-        "grant.revoked" => Some(("settings/connected-assistants", "Open Connected assistants")),
-        "emergency-call" => Some(("conversations/calls", "Open calls")),
-        "wallet.top-up-declined" => Some(("settings/billing", "Fix the card")),
-        "wallet.client-top-up-declined" => Some(("wallet", "Fix the card")),
-        "wallet.top-up-limit" => Some(("wallet", "Open the Wallet")),
-        "wallet.low" => Some(("wallet?topUp=1", "Top up the Wallet")),
-        "privacy.erasure-completed" => Some(("settings/privacy", "Open privacy settings")),
+        "grant.revoked" => Some((at("settings/connected-assistants"), "Open Connected assistants")),
+        "emergency-call" => Some((at("conversations/calls"), "Open calls")),
+        "wallet.top-up-declined" => Some((at("settings/billing"), "Fix the card")),
+        "wallet.client-top-up-declined" => Some((wallet_page(sub_account_id), "Fix the card")),
+        "wallet.top-up-limit" | "wallet.top-up-not-taken" => Some((wallet_page(sub_account_id), "Open the Wallet")),
+        "wallet.low" => Some((wallet_top_up_page(sub_account_id), "Top up the Wallet")),
+        "client-plans.payment-failed" => Some((at("settings/billing"), "Pay now")),
+        "data-export.ready" => Some((at("settings/privacy"), "Download it")),
+        "data-export.failed" => Some((at("settings/privacy"), "Start it again")),
+        "privacy.erasure-completed" => Some((at("settings/privacy"), "Open privacy settings")),
         _ => None,
     }
 }
 
 pub fn subject_action(kind: Option<&str>) -> &'static str {
+    if let Some((_, open)) = kind.and_then(|kind| record_page(kind, "")) {
+        return open;
+    }
     match kind.unwrap_or("") {
-        "contact" => "Open the Contact",
-        "opportunity" => "Open the Opportunity",
-        "task" => "Open the Task",
-        "project" => "Open the Project",
-        "company" => "Open the company",
+        class if class.starts_with(CLASS) => "Open the class",
         "conversation" => "Open the conversation",
-        "ticket" => "Open the Ticket",
         "team-chat" => "Open the chat",
-        "prospect" => "Open the prospect",
-        "booking" => "Open the Appointment",
-        "product" => "Open the product",
+        "calendar-connection" => "Reconnect the calendar",
+        "payment" => "Open payments",
         "sites-editor" => "Open the editor",
         "sites-project" => "Open the Site",
         "sites-generation" => "Open Sites",
         "routine" => "Open the Routine",
-        "a2p-brand" | "a2p-campaign" | "regulatory-bundle" => "Open texting registration",
+        "a2p-brand" | "a2p-campaign" => "Open texting registration",
+        "regulatory-bundle" => "Open the papers",
+        "regulatory-bundle-approved" => "Buy a number",
         "phone-number" => "Open phone numbers",
         "approval" => "Open Approvals",
         "community-reports" => "Open the reports",
         "review" => "Open reviews",
         "ad-rule" => "Open ads",
+        "social-post" => "Open the post",
+        "email-campaign" | "campaign" => "Open the Campaign",
+        "ad" => "Open the ad",
         "handover" => "Open handovers",
         "snapshot" => "Open Snapshots",
         "import" => "Open imports",
@@ -208,14 +216,13 @@ fn unique(items: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 pub fn notification_body(kind: &str, body: String, name: Option<&str>) -> String {
-    // Older booking notices stored the original name before the appointment time.
     if kind == "booking.new" && let Some((_, time)) = body.rsplit_once(" booked for ") {
         return format!("{} booked for {time}", name.filter(|s| !s.is_empty()).unwrap_or("A Contact"));
     }
-    body
+    display_phones(&body)
 }
 
-pub async fn subjects_of(ctx: &Ctx, notifications: &[AboutRow], reads: bool) -> Result<HashMap<String, Seen>, Error> {
+pub async fn subjects_of(ctx: &Ctx, notifications: &[AboutRow], names: bool, reads: bool) -> Result<HashMap<String, Seen>, Error> {
     let mut out = HashMap::new();
     let db = db_of(ctx)?;
     let here = ctx.tenant.sub_account_id.as_deref();
@@ -274,11 +281,13 @@ pub async fn subjects_of(ctx: &Ctx, notifications: &[AboutRow], reads: bool) -> 
                 let mut viewable: HashMap<String, bool> = HashMap::new();
                 let mut words: HashMap<String, String> = HashMap::new();
                 let kinds = unique(records.iter().map(|(_, kind)| kind.clone()));
-                for kind in kinds {
-                    let spec = resolve_kind(db, &place, &kind).await?;
-                    viewable.insert(kind.clone(), may_do(&reader, &place, &spec.module, RoleAction::View).await?);
+                let mut rights: Vec<(String, RoleAction)> = Vec::new();
+                for kind in &kinds {
+                    let spec = resolve_kind(db, &place, kind).await?;
+                    rights.push((spec.module.clone(), RoleAction::View));
                     words.insert(kind.clone(), spec.word.clone());
                 }
+                viewable.extend(kinds.into_iter().zip(may_do_all(&reader, &place, &rights).await?));
                 let mut shown: Vec<String> = Vec::new();
                 for (id, kind) in records.iter() {
                     if hidden.contains(id) || viewable.get(kind) != Some(&true) {
@@ -287,19 +296,18 @@ pub async fn subjects_of(ctx: &Ctx, notifications: &[AboutRow], reads: bool) -> 
                         shown.push(id.clone());
                     }
                 }
-                let mut names = record_names(db, &sub, &shown, Some(&reader.visibility)).await?;
-                for kind in viewable.keys() {
+                let mut named = if names { names_shown(&reader, &place, &shown).await? } else { IndexMap::new() };
+                for kind in viewable.keys().filter(|_| names) {
                     let Some(resolve) = hooks_of(kind).and_then(|h| h.notification_names.clone()) else { continue };
                     let ids: Vec<_> = shown.iter().filter(|id| kind_of(id).as_ref() == Some(kind)).cloned().collect();
                     if !ids.is_empty() {
-                        names.extend(resolve(reader.clone(), place.clone(), ids).await?);
+                        named.extend(resolve(reader.clone(), place.clone(), ids).await?);
                     }
                 }
                 for id in &shown {
                     let kind = kind_of(id).unwrap_or_default();
                     let word = words.get(&kind).cloned().unwrap_or_default();
-                    let named = names.get(id).cloned().unwrap_or_default();
-                    let name = if named == format!("this {word}") { String::new() } else { named };
+                    let name = named.get(id).filter(|name| **name != format!("this {word}")).cloned().unwrap_or_default();
                     seen.insert(id.clone(), Subject { page: None, kind, id: id.clone(), name, sub_account_id: sub.clone(), word });
                 }
                 let mut judged: Vec<(String, Vec<String>)> = Vec::new();
@@ -310,15 +318,15 @@ pub async fn subjects_of(ctx: &Ctx, notifications: &[AboutRow], reads: bool) -> 
                         continue;
                     }
                     let Some(read) = read_of(&kind) else { continue };
-                    if !reads {
+                    let Some(tool) = read.tool.filter(|_| reads) else {
                         match judged.iter_mut().find(|(k, _)| *k == kind) {
                             Some((_, ids)) => ids.push(id.clone()),
                             None => judged.push((kind.clone(), vec![id.clone()])),
                         }
                         continue;
-                    }
+                    };
                     let options = if here.is_none() { NestedCallOptions { sub_account_id: Some(sub.clone()), ..NestedCallOptions::default() } } else { NestedCallOptions::default() };
-                    let answer = ctx.tools().call_with(read.tool, read_input(&kind, id), options).await?;
+                    let answer = ctx.tools().call_with(tool, json!({ "id": id }), options).await?;
                     let data = match answer.into_result() {
                         Ok(data @ (Value::Object(_) | Value::Array(_))) => data,
                         _ => {
@@ -326,24 +334,20 @@ pub async fn subjects_of(ctx: &Ctx, notifications: &[AboutRow], reads: bool) -> 
                             continue;
                         }
                     };
-                    let named = read_record(&kind, &data);
-                    let named_seen = match &named {
-                        Some(named) => !unseen_ids(&reader, &place, std::slice::from_ref(named)).await?.contains(named),
-                        None => false,
-                    };
-                    let name = match (named_seen, &named) {
-                        (true, Some(named)) => record_names(db, &sub, std::slice::from_ref(named), Some(&reader.visibility)).await?.get(named).cloned().unwrap_or_default(),
-                        _ => String::new(),
-                    };
                     let page = data.get("resultPage").and_then(Value::as_str).filter(|_| matches!(kind.as_str(), "sites-generation" | "sites-work")).map(str::to_owned);
-                    seen.insert(id.clone(), Subject { page, kind: kind.clone(), id: id.clone(), name, sub_account_id: sub.clone(), word: String::new() });
+                    seen.insert(id.clone(), Subject { page, kind: kind.clone(), id: id.clone(), name: String::new(), sub_account_id: sub.clone(), word: String::new() });
                 }
                 for (kind, ids) in judged {
                     let Some(read) = read_of(&kind) else { continue };
-                    let sees = seen_by_kind(&reader, &place, &kind, &ids, read.module).await?;
+                    let sees = seen_by_kind(&reader, &place, &kind, &ids, read.module, names).await?;
+                    let mut names = match hooks_of(&kind).and_then(|h| h.notification_names.clone()) {
+                        Some(resolve) if reads && !sees.is_empty() => resolve(reader.clone(), place.clone(), sees.iter().cloned().collect()).await?,
+                        _ => BTreeMap::new(),
+                    };
                     for id in ids {
                         if sees.contains(&id) {
-                            seen.insert(id.clone(), Subject { page: None, kind: kind.clone(), id: id.clone(), name: String::new(), sub_account_id: sub.clone(), word: String::new() });
+                            let name = names.remove(&id).unwrap_or_default();
+                            seen.insert(id.clone(), Subject { page: None, kind: kind.clone(), id: id.clone(), name, sub_account_id: sub.clone(), word: String::new() });
                         } else {
                             unseen.insert(id);
                         }

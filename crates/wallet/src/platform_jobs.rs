@@ -18,12 +18,14 @@ use crate::money::M;
 use crate::recon::{CostRecord, FeeDifference};
 use crate::supplier::SupplierPricing;
 use crate::wallet::Wallet;
+use crate::db::lock;
 
-const LOSS_LOOK_BACK_DAYS: i64 = 7;
+const LOSS_LOOK_BACK_DAYS: i64 = 14;
 const LOSS_REVISIT_DAYS: i64 = 3;
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const LOOK_BACK_DAYS: i64 = 35;
+const UNPRICED_DAYS: i64 = 3;
 const PARTIAL_AGAIN_MS: i64 = 30 * 60_000;
 
 #[derive(Default)]
@@ -48,8 +50,13 @@ fn why(error: &impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+fn unpriced_yet(billed: &[BilledRecord], provider: &str, d: &str, today: &str) -> Option<String> {
+    let waiting = billed.iter().find(|r| r.unpriced && day_ms(today) - day_ms(d) < UNPRICED_DAYS * DAY_MS)?;
+    Some(format!("{provider} has not priced {} of {d} yet", waiting.reference))
+}
+
 fn records_of(billed: Vec<BilledRecord>) -> Vec<CostRecord> {
-    billed.into_iter().map(|r| CostRecord { r#ref: r.reference, cost: M::from(r.cost), parent: r.parent.flatten() }).collect()
+    billed.into_iter().map(|r| CostRecord { r#ref: r.reference, cost: M::from(r.cost), parent: r.parent.flatten(), app_leg: r.app_leg, unpriced: r.unpriced }).collect()
 }
 
 async fn query(database: &Database, sql: &str, params: &[Param]) -> R<Vec<madops_base::db::Row>> {
@@ -86,15 +93,33 @@ async fn reconcile_due(deps: &Deps, database: &Database, w: &Wallet, today: &str
     .await?;
     for row in &due {
         let (provider, d) = (text(row, "provider"), text(row, "day"));
-        let records = match billing.records(&provider, &d).await {
-            Ok(records) => records,
+        let read: R<_> = async {
+            let Some(records) = billing.records(&provider, &d).await? else { return Ok(None) };
+            if let Some(why) = unpriced_yet(&records, &provider, &d, today) {
+                return Err(Fail::other(why));
+            }
+            let listed: Vec<String> = records.iter().map(|r| r.reference.clone()).collect();
+            let unlisted = query(
+                database,
+                "select 1 from wallet.usage_event
+                where provider = $1 and happened_at >= $2::date and happened_at < $2::date + 1 and provider_ref is not null
+                  and outcome in ('settled', 'charged', 'charged_late', 'deferred') and not provider_ref = any($3::text[]) limit 1",
+                &[Param::from(provider.as_str()), Param::from(d.as_str()), Param::array(&listed)],
+            )
+            .await?;
+            let before = if unlisted.is_empty() { None } else { billing.records(&provider, &shift(&d, -1)).await? };
+            Ok(Some((records, before.unwrap_or_default())))
+        }
+        .await;
+        let (records, before) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => continue,
             Err(error) => {
-                alert(database, w, "reconciliation_fetch_failed", &[("provider", provider.clone()), ("day", d.clone()), ("why", why(&error))]).await?;
+                alert(database, w, "reconciliation_fetch_failed", &[("provider", provider.clone()), ("day", d.clone()), ("why", error.message())]).await?;
                 continue;
             }
         };
-        let Some(records) = records else { continue };
-        w.reconcile_provider(&provider, &d, &records_of(records), &format!("reconcile:{provider}:{d}")).await?;
+        w.reconcile_provider(&provider, &d, &records_of(records), &records_of(before), &format!("reconcile:{provider}:{d}")).await?;
     }
     Ok(())
 }
@@ -172,7 +197,7 @@ async fn fees_due(deps: &Deps, database: &Database, w: &Wallet, today: &str) -> 
     let last = day(today_at - 2 * DAY_MS);
     let rows = query(database, "select to_char(min(day), 'YYYY-MM-DD') as first from wallet.reconciled_day where provider = $1", &[Param::from(provider.as_str())]).await?;
     let floor = day(today_at - LOOK_BACK_DAYS * DAY_MS);
-    let first = rows.first().and_then(|r| r.str("first")).unwrap_or_else(|| last.clone());
+    let first = rows.first().and_then(|r| r.str("first")).unwrap_or_else(|| shift(&last, -1));
     let start = if first > floor { first } else { floor };
     let due = query(
         database,
@@ -211,17 +236,18 @@ async fn fees_due(deps: &Deps, database: &Database, w: &Wallet, today: &str) -> 
     Ok(())
 }
 
-async fn import_is_due(database: &Database, provider: &str, now: i64, every_ms: i64) -> R<bool> {
+async fn import_is_due(database: &Database, source: &Arc<dyn SupplierRates>, now: i64, every_ms: i64) -> R<bool> {
     let last = query(
         database,
-        "select started_at as at, exists (select 1 from jsonb_array_elements(unpriced) e where e ->> 'item' like '%:*') as partial
+        "select started_at as at, exists (select 1 from jsonb_array_elements(unpriced) e where e ->> 'item' like '%:*') as partial,
+                exists (select 1 from unnest($2::text[]) as e(item) where not exists (select 1 from wallet.price_fresh f where f.item = e.item)) as lacking
          from wallet.price_import where provider = $1 and outcome in ('published', 'confirmed') order by started_at desc limit 1",
-        &[Param::from(provider)],
+        &[Param::from(source.provider()), Param::array(&source.expects())],
     )
     .await?;
     let Some(row) = last.first() else { return Ok(true) };
     let age = now - row.ms("at").unwrap_or(0);
-    Ok(age >= every_ms || (row.bool("partial") == Some(true) && age >= PARTIAL_AGAIN_MS))
+    Ok(age >= every_ms || row.bool("lacking") == Some(true) || (row.bool("partial") == Some(true) && age >= PARTIAL_AGAIN_MS))
 }
 
 async fn import_one(database: &Database, w: &Wallet, source: &Arc<dyn SupplierRates>, pricing: SupplierPricing, now: i64) -> R<()> {
@@ -240,7 +266,7 @@ async fn import_one(database: &Database, w: &Wallet, source: &Arc<dyn SupplierRa
         return Ok(());
     }
     let done: R<()> = async {
-        if !import_is_due(database, &provider, now, pricing.every_ms).await? {
+        if !import_is_due(database, source, now, pricing.every_ms).await? {
             return Ok(());
         }
         let read = match source.read().await {
@@ -274,7 +300,7 @@ async fn import_one(database: &Database, w: &Wallet, source: &Arc<dyn SupplierRa
 async fn import_due(deps: &Deps, database: &Database, w: &Wallet, now: i64) -> R<()> {
     let Some((sources, pricing)) = deps.supplier()? else { return Ok(()) };
     for source in &sources {
-        if !import_is_due(database, source.provider(), now, pricing.every_ms).await? {
+        if !import_is_due(database, source, now, pricing.every_ms).await? {
             continue;
         }
         import_one(database, w, source, pricing, now).await?;
@@ -298,7 +324,7 @@ async fn loss_due(deps: &Deps, database: &Database, w: &Wallet, today: &str) -> 
         for back in (1..=LOSS_LOOK_BACK_DAYS).rev() {
             let d = day(day_ms(today) - back * 86_400_000);
             if let Some(on) = last_on.get(&d)
-                && (on == today || back > LOSS_REVISIT_DAYS)
+                && (on == today || day_ms(on) - day_ms(&d) >= LOSS_REVISIT_DAYS * DAY_MS)
             {
                 continue;
             }
@@ -310,7 +336,12 @@ async fn loss_due(deps: &Deps, database: &Database, w: &Wallet, today: &str) -> 
                 }
             };
             let Some(records) = records else { continue };
-            w.loss_check(&provider, &d, &records_of(records), None).await?;
+            if let Some(why) = unpriced_yet(&records, &provider, &d, today) {
+                alert(database, w, "loss_check_fetch_failed", &[("provider", provider.clone()), ("day", d.clone()), ("why", why)]).await?;
+                continue;
+            }
+            let priced = records.into_iter().filter(|r| !r.unpriced).collect();
+            w.loss_check(&provider, &d, &records_of(priced), None).await?;
         }
     }
     Ok(())
@@ -330,19 +361,15 @@ async fn pass(deps: &Deps) -> R<()> {
     w.reload_prices().await?;
     import_due(deps, &database, &w, now).await?;
     w.hour_close_all(None).await?;
-    reconcile_due(deps, &database, &w, &today).await?;
-    fees_due(deps, &database, &w, &today).await?;
-    loss_due(deps, &database, &w, &today).await?;
     if lock(&deps.jobs.last).1.as_deref() != Some(today.as_str()) {
+        reconcile_due(deps, &database, &w, &today).await?;
+        fees_due(deps, &database, &w, &today).await?;
+        loss_due(deps, &database, &w, &today).await?;
         w.repair_hour_closes(None).await?;
         lock(&deps.jobs.last).1 = Some(today.clone());
     }
     lock(&deps.jobs.last).0 = Some(hour);
     Ok(())
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub async fn run(deps: &Deps) -> R<()> {

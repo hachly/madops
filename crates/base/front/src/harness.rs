@@ -13,6 +13,7 @@ use madops_base_core::error::Error;
 use madops_base_core::tenant::TenantContext;
 use madops_base_core::tool::Surface;
 use madops_base_runtime::{BatchCall, CallOptions, HarnessHook, Platform, WalletRefusal};
+use madops_base_shared::words;
 use serde_json::{Value, json};
 
 use crate::reply::{Answer, Reply};
@@ -99,7 +100,13 @@ impl HarnessState {
     }
 
     pub(crate) async fn begin_advance(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        Some(self.clock.get()?.between_passes.lock().await)
+        let between = self.clock.get()?.between_passes.lock().await;
+        if let (Some(platform), Some(hooks)) = (self.platform.get(), self.hooks.get()) {
+            for (_, hook) in hooks.iter().filter(|(_, hook)| hook.name == "rest") {
+                let _ = (hook.run)(platform.clone(), Value::Null).await;
+            }
+        }
+        Some(between)
     }
 
     pub fn follow_clock(&self, headers: &axum::http::HeaderMap) {
@@ -141,9 +148,11 @@ fn batch_call(call: &Value) -> Result<BatchCall, String> {
         operation_id: call.get("operationId").cloned(),
         approval_id: call["approvalId"].as_str().map(str::to_owned),
         for_approval: call["forApproval"].as_str().map(str::to_owned),
+        confirmed: call["confirmed"] == true,
         wallet_refused,
         before_release: None,
         caused_at: None,
+        started_with: None,
     })
 }
 
@@ -186,6 +195,18 @@ impl Front {
                     Some(tool) => ok(madops_base_kit::input_json_schema(&tool)),
                     None => bad(format!("no tool {name} in the registry")),
                 }
+            }
+            "words" => {
+                let text = |key: &str| given[key].as_str().unwrap_or_default();
+                let language = words::language_of(Some(text("language")));
+                let money = words::money_said(language, 1_234_500_000, "EUR");
+                ok(json!({
+                    "said": words::counted(language, text("key"), given["count"].as_u64().unwrap_or_default(), &[]),
+                    "number": words::number_said(language, "4.8"),
+                    "sms": words::sms_said(&money),
+                    "money": money,
+                    "date": words::long_date(language, given["at"].as_i64().unwrap_or_default()),
+                }))
             }
             "catalogue" => {
                 let tools = self.rest.runtime().registry().tools();

@@ -1,0 +1,23 @@
+{
+  "url": "/webhooks/subscriptions/create",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.attach.{{uuid}}"
+  },
+  "body": {
+    "url": "{{webhook.url}}",
+    "events": "{{parameters.events}}"
+  },
+  "response": {
+    "data": {
+      "subscriptionId": "{{body.data.id}}"
+    }
+  },
+  "log": {
+    "sanitize": [
+      "request.headers.authorization",
+      "request.headers.Authorization",
+      "response.body.data.signingSecret"
+    ]
+  }
+}

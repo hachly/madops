@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Ihr Termin für {{booking.calendar}} bei {{business.name}} am {{booking.start}} ist abgesagt.",
+  "calendars.editor.notify.rescheduledBody": "Ihr Termin für {{booking.calendar}} bei {{business.name}} wurde auf {{booking.start}} verschoben. Zum Ändern: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Vielen Dank für Ihren Besuch. Wir hoffen, es war alles zu Ihrer Zufriedenheit.",
+  "calendars.editor.notify.defaultBody": "Ihr Termin ist gebucht: {{booking.start}} bei {{business.name}}.\n{{booking.location}}\nZum Ändern oder Absagen: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Erinnerung an Ihren Termin: {{booking.start}} bei {{business.name}}.\n{{booking.location}}\nZum Ändern: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "Ich bin damit einverstanden, Nachrichten zu meinem Termin und zu Angeboten zu erhalten.",
+  "sites.chat.style.returningDefault": "Willkommen zurück, {{name}}! Wie können wir heute helfen?",
+  "sites.chat.window.noticeDefault": "Wir verwenden Ihre Angaben, um Ihnen zu antworten. Es können Gebühren für Nachrichten und Daten anfallen.",
+  "sites.chat.window.liveWelcomeDefault": "Sie chatten jetzt mit unserem Team.",
+  "ads.editor.form.greetingDefault": "Kontakt aufnehmen",
+  "ads.editor.form.greetingTextDefault": "Hinterlassen Sie Ihre Daten, und wir melden uns bei Ihnen.",
+  "ads.editor.form.thanksDefault": "Danke, alles erledigt",
+  "ads.editor.form.thanksTextDefault": "Wir melden uns bald.",
+  "ads.editor.form.buttonDefault": "Unsere Website besuchen",
+  "money.email.blankText": "Guten Tag {{contact.first_name|zusammen}},",
+  "money.email.source.startHeading": "Guten Tag {{contact.first_name|zusammen}},",
+  "money.email.starter.heading": "Ihre Überschrift",
+  "money.email.starter.text": "Schreiben Sie hier Ihre Nachricht. {{contact.first_name|Ihr Kontakt}} liest sie.",
+  "money.email.starter.button": "Mehr erfahren",
+  "money.email.starter.question": "Wann haben Sie geöffnet?",
+  "money.email.starter.answer": "Montag bis Freitag von 9 bis 18 Uhr und am Samstagvormittag."
+}

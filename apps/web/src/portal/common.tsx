@@ -10,10 +10,25 @@ import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import type { OfferItem } from './types.ts';
-import { ContactLabel } from '../money/common.tsx';
+import type { OfferItem, Plan } from './types.ts';
+import { ContactLabel, useMoney } from '../money/common.tsx';
 import { useContactPage } from '../shared/contact-page.ts';
 import { CreateFooter } from '../shared/create-dialog.tsx';
+
+export function usePlanPrice(): (plan: Pick<Plan, 'amount' | 'recurring'> & { trialDays?: number }) => string {
+  const { t } = useApp();
+  const money = useMoney();
+  return (plan) => {
+    const price = plan.recurring?.payments
+      ? t('money.price.payments', { count: plan.recurring.payments, amount: money(plan.amount) })
+      : plan.recurring
+        ? plan.recurring.every === 1
+          ? t(`portal.plan.every.${plan.recurring.interval}` as MessageKey, { price: money(plan.amount) })
+          : t(`portal.plan.everyN.${plan.recurring.interval}` as MessageKey, { price: money(plan.amount), count: plan.recurring.every })
+        : t('portal.plan.once', { price: money(plan.amount) });
+    return plan.trialDays ? t('portal.plan.withTrial', { price, days: plan.trialDays }) : price;
+  };
+}
 
 type MemberRecord = { id: string; contactId: string };
 
@@ -119,11 +134,11 @@ export function NameDialog({
         >
           {error && !error.fieldMessage('name') ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
           <FieldRow label={nameLabel} htmlFor="portal-name" error={error?.fieldMessage('name') ?? null}>
-            <Input id="portal-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="portal-name" />
+            <Input id="portal-name" autoFocus readOnly={busy} value={name} onChange={(e) => setName(e.target.value)} data-testid="portal-name" />
           </FieldRow>
           {description !== undefined ? (
             <FieldRow label={description} htmlFor="portal-description">
-              <Textarea id="portal-description" value={text} onChange={(e) => setText(e.target.value)} />
+              <Textarea id="portal-description" readOnly={busy} value={text} onChange={(e) => setText(e.target.value)} />
             </FieldRow>
           ) : null}
           {children}
@@ -134,6 +149,12 @@ export function NameDialog({
   );
 }
 
+export function useHeldBy(offerId: string | null) {
+  const held = useToolQuery('memberships.entitlements.list', offerId ? { offerId } : null);
+  const active = (held.data?.entitlements ?? []).filter((e) => e.status === 'active' || e.status === 'paused');
+  return { holders: new Set(active.map((e) => e.contactId)).size, paying: new Set(active.filter((e) => e.subscriptionId !== null).map((e) => e.subscriptionId)).size };
+}
+
 export function useItemNames(): { name: (item: OfferItem) => string; loading: boolean } {
   const { t } = useApp();
   const courses = useToolQuery('memberships.courses.list', {});
@@ -142,6 +163,8 @@ export function useItemNames(): { name: (item: OfferItem) => string; loading: bo
   const events = useToolQuery('memberships.events.list', {});
   const name = useCallback(
     (item: OfferItem): string => {
+      const list = { course: courses.data, community: communities.data, channel: communities.data, page: pages.data, event: events.data, file: null }[item.kind];
+      if (list === undefined) return '…';
       const found =
         item.kind === 'course'
           ? courses.data?.courses.find((c) => c.id === item.id)?.name
@@ -159,6 +182,14 @@ export function useItemNames(): { name: (item: OfferItem) => string; loading: bo
     [communities.data, courses.data, events.data, pages.data, t],
   );
   return { name, loading: courses.data === undefined || communities.data === undefined };
+}
+
+export function Cover({ url, icon, className }: { url: string | null; icon: LucideIcon; className?: string }) {
+  return (
+    <span className={cn('flex aspect-video shrink-0 items-center justify-center overflow-hidden rounded-md bg-accent-soft text-text-accent', className)}>
+      {url ? <img src={url} alt="" className="size-full object-cover" data-testid="cover" /> : <Icon icon={icon} />}
+    </span>
+  );
 }
 
 export function ProgressBar({ done, of, label }: { done: number; of: number; label: string }) {

@@ -4,9 +4,10 @@
 
 import { defaultDensity } from '@mados/ui';
 import { isTimeZone } from '@mados/shared/local-time';
+import { textDirection } from '@mados/shared/text-direction';
 import { initialClock } from './i18n/device-clock.ts';
 import type { HourCycle } from './i18n/format.ts';
-import { isLocale, SOURCE_LOCALE, textDirection, type Locale } from './i18n/translator.ts';
+import { isLocale, SOURCE_LOCALE, type Locale } from './i18n/translator.ts';
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
 export type Density = 'compact' | 'comfortable';
@@ -47,6 +48,32 @@ export function parsePreferences(saved: string | null, defaults: Preferences = d
   };
 }
 
+export function languageAsked(url: URL): Locale | null {
+  if (url.pathname !== '/sign-up' && url.pathname !== '/sign-in') return null;
+  const language = url.searchParams.get('lang')?.toLowerCase().split(/[-_]/)[0];
+  return isLocale(language) ? language : null;
+}
+
+export const LANGUAGE_OWNER_KEY = 'madops.language-owner';
+
+export function languageOwner(): string | null {
+  try {
+    return window.localStorage.getItem(LANGUAGE_OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function browserLanguage(languages: readonly string[]): Locale | null {
+  return languages.map((language) => language.toLowerCase().split('-')[0]).find(isLocale) ?? null;
+}
+
+export function askingFor(next: string, locale: Locale): string {
+  const url = new URL(next);
+  if (locale !== SOURCE_LOCALE && url.pathname === '/sign-in') url.searchParams.set('lang', locale);
+  return url.href;
+}
+
 export function resolveTheme(choice: ThemeChoice, deviceIsDark: boolean): 'light' | 'dark' {
   return choice === 'system' ? (deviceIsDark ? 'dark' : 'light') : choice;
 }
@@ -62,7 +89,7 @@ export interface RootElement {
   setAttribute: (name: string, value: string) => void;
 }
 
-const STAFF_PATHS = ['/s/', '/agency', '/operator', '/gallery', '/first-run', '/sign-up', '/sign-in', '/auth/', '/l/'] as const;
+const STAFF_PATHS = ['/s/', '/agency', '/operator', '/gallery', '/first-run', '/sign-up', '/sign-in', '/auth/', '/l/', '/install/', '/connect/'] as const;
 
 export function isPublicPath(pathname: string): boolean {
   return pathname !== '/' && !STAFF_PATHS.some((p) => pathname.startsWith(p));

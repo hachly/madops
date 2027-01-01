@@ -1,6 +1,6 @@
 # Terms of service
 
-Effective 28 November 2026. Updated 21 December 2026.
+Effective 28 November 2026. Updated 30 December 2026.
 
 These terms are the agreement between Hachly Limited and the business that opens an Account on madOps™ (formerly madOS), the hosted service at madops.ai. Please read them. They are written in plain English on purpose.
 
@@ -41,14 +41,14 @@ These terms are the agreement between Hachly Limited and the business that opens
 3.3. **Founding prices, trials and early access.**
 
 - **Founding prices.** Where an Account takes a founding place on a paid Plan, that lower rate lasts while the Account stays continuously on that Plan. Ending the Plan, moving to Free, or changing to a different Plan ends the founding rate (moving up to a higher Plan takes that Plan's current price).
-- **Trials and introductory offers.** Free trials and early-access offers are limited to one per business. Do not open multiple Accounts to run back-to-back trials. Unless cancelled before a trial ends, paid billing starts on the stated terms.
+- **Trials and pilot offers.** Free trials, pilot periods and early-access offers are limited to one per business. Do not open multiple Accounts to run back-to-back trials. Unless cancelled before a trial or pilot period ends, paid billing starts on the stated terms.
 - **Early-access features.** Features labelled beta, preview or early access are provided as they are, may change or be withdrawn at any time, and carry no availability commitments.
 
 3.4. **Taxes.** Prices exclude VAT and other sales taxes unless the pricing page says otherwise. You pay any tax that applies. If you provide a valid VAT or tax registration number, we may rely on it and apply reverse-charge rules where the law allows.
 
 3.5. **Changing Plan.** An upgrade starts at once, and you pay the difference for the rest of the period. A downgrade starts at the next renewal. Moving to a smaller Plan can remove features or data limits. We will warn you before that happens.
 
-3.6. **Price changes.** We will give you at least 30 days' notice before a Plan price goes up. If you do not agree, you can cancel before the change takes effect.
+3.6. **Changes to Plans.** We may change Plan prices, what a Plan includes and its limits, add or withdraw Plans (including the Free Plan), and introduce new fees, at any time. We may do so for all customers or only for some, such as new customers. If you already pay for a Plan, a higher price or a new recurring fee for that Plan applies from your next renewal after we tell you. If you do not agree, cancel before that renewal. If we remove a main feature from a Plan you have paid for in advance, you may cancel, and we will refund the unused period. This section does not raise a founding rate while section 3.3 protects it.
 
 3.7. **Failed payments.** If a payment fails, we will tell you in Needs attention and by email. If it is still unpaid 14 days later, we may suspend paid features until it is paid.
 
@@ -60,11 +60,11 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 4.1. **What the Wallet is for.** Usage is paid from a prepaid Wallet. Usage includes texts, emails, phone numbers, call minutes, AI and other metered features.
 
-4.2. **Phone and messaging prices.** When you use madOps to send or receive texts or calls, rent a phone number or register for US A2P 10DLC, we charge your Wallet our carrier's applicable rate plus our margin. Rates depend on the service, country, carrier, direction and number type. US A2P charges include one-time brand, campaign and vetting fees and recurring campaign fees. Carrier and regulatory charges are added only where the rate does not already include them, and telecom taxes where they apply. We use the rate in effect when the message or call takes place, when a registration fee is incurred, or when a new rental or campaign billing period begins. Topping up buys Wallet credit. It does not fix the price of future use.
+4.2. **Phone and messaging prices.** When you use madOps to send or receive texts or calls, rent a phone number or register for US A2P 10DLC, we charge your Wallet our published price, plus any registration, carrier and regulatory charges and telecom taxes that apply. Prices depend on the service, country, carrier, direction and number type. US A2P charges include one-time brand, campaign and vetting fees and recurring campaign fees. Carrier and regulatory charges are added only where the price does not already include them. We use the price in effect when the message or call takes place, when a registration fee is incurred, or when a new rental or campaign billing period begins. Topping up buys Wallet credit. It does not fix the price of future use.
 
-4.3. **Other usage, and changes to prices.** Other metered features, such as email and AI, are charged at the prices on our published price list at the time of use. When our carrier changes an underlying rate, or a carrier, registry or regulator adds, changes or removes a fee, we update the affected madOps rate automatically, and the new rate applies from when it takes effect. We will give you at least 30 days' notice before we raise our own margin, or before a price on our published price list goes up for a reason of our own.
+4.3. **Usage prices and changes to them.** We charge all usage, including phone and messaging, email and AI, at our published price for your Plan at the time of use. We may change a usage price at any time, without notice and for any reason, including a change in our margin or in what a carrier, provider, registry or regulator charges. A new price applies to usage from when it takes effect. It does not change what you were charged for earlier usage. We may show balances and prices in credits, and may change how many credits any usage costs. Such a change does not reduce the number of credits you already hold. Plan prices are covered by section 3.6, not this section.
 
-4.4. **Reservations.** Before a paid action, the Wallet holds an amount for it, called a Reservation. When the outcome is known, the actual charge is taken and the rest is released. A paid action that the Wallet cannot cover does not start. A call ends when the Wallet cannot cover its next block of minutes. On AI calls, the caller hears a notice first.
+4.4. **Reservations.** Before a paid action, the Wallet holds an amount for it, called a Reservation. When the outcome is known, the actual charge is taken and the rest is released. A paid action that the Wallet cannot cover does not start. A call ends when the Wallet cannot cover its next block of minutes.
 
 4.5. **Usage you did not start.** Some costs arise even when the Wallet is empty, such as texts and calls people send to your numbers. We still receive them, so that opt-outs always work, and charge them afterwards. The Wallet can go slightly below zero because of this. You must top up to cover it.
 
@@ -76,15 +76,24 @@ These terms are the agreement between Hachly Limited and the business that opens
 - cannot be moved to another Account;
 - cannot be exchanged for cash.
 
-4.8. **Top-ups are final.** We do not refund money paid into a Wallet, except where the law requires it. Any unused Wallet balance expires when an Account is permanently deleted after the 30-day reopen window in section 11.3.
+4.8. **Top-ups are final, and unused balance can expire.** We do not refund money paid into a Wallet, except where the law requires it. This includes balance left when it expires or when the agreement ends.
 
-4.9. **Promotional credit.** We may give free credit. It has no cash value, cannot be refunded or moved, may expire on the date we state, and is used before paid balance.
+- **Balance or credits you buy later.** We may set a different expiry period for balance or credits bought after we introduce it. We will show it when you buy, and it then applies to that purchase instead of the periods below.
+- **On a paid Plan,** paid balance does not expire.
+- **Without a paid Plan,** including on the Free Plan, paid balance may expire after 12 months without Wallet activity. The 12 months start on the latest of your last Wallet activity, the day your last paid Plan ended, and 26 December 2026.
+- **Wallet activity** means a top-up, or usage your Account starts that is charged to the Wallet. Signing in, phone number rent, other recurring fees, and messages and calls you receive do not count.
+- **Notice.** We will email the Account's Owners at least 30 days before paid balance expires. Keep their email addresses up to date. A top-up, new usage or a paid Plan before the expiry date stops it.
+- **Closed Accounts.** Any unused balance expires when an Account is permanently deleted after the 30-day reopen window in section 11.3.
+
+Expired balance cannot be restored. This section covers your Account's Wallet, not the Sub-account Wallets your clients pay you into.
+
+4.9. **Promotional credit.** We may give free credit. It has no cash value, cannot be refunded or moved, and is used before paid balance. It expires 90 days after we give it, on any Plan, unless we state another date. Free credit given before 26 December 2026 expires 90 days after that date. Any credit included in a Plan expires at the end of each billing period, unless we state otherwise. We may withdraw free credit that was given by mistake or obtained by misuse.
 
 4.10. **Disputed payments.** If you dispute a top-up with your bank or card issuer, we take the disputed amount off the Wallet. If the Wallet goes below zero, paid sending pauses until you top up. You are responsible for any third-party chargeback fees we incur on an unjustified dispute.
 
 4.11. **Spending caps and alerts.** You can set spending caps on the Account, on Sub-accounts and on agents. We send low-balance alerts to the admins of the Wallet's owner. These are tools to help you. You remain responsible for usage under your Account.
 
-4.12. **Your own provider keys.** If you connect your own provider account, such as your own Twilio, email or AI provider, that provider bills you directly. We do not charge usage for traffic on your own keys. You accept responsibility for that provider account, its terms, its compliance and its costs.
+4.12. **Your own provider keys.** If you connect your own provider account, such as your own Twilio, email or AI provider, that provider bills you directly. We do not charge our usage prices for traffic on your own keys. We may charge a platform fee for it, which we will show on our pricing page before it applies. You accept responsibility for that provider account, its terms, its compliance and its costs.
 
 4.13. **Phone numbers, arrears and porting.** Monthly phone number rentals and carrier campaign fees are billed from the relevant Wallet. If carrier fees stay unpaid for 30 days in a row, we warn the Wallet's owner; if they are still unpaid 7 days later, or if an Account is closed, we may release the phone numbers or cancel the carrier campaign without liability. Released numbers can sometimes be restored within a short carrier window (typically 10 days) at carrier cost, but recovery is not guaranteed, and moving or restoring a number resets its carrier registrations. Phone numbers ported into madOps by a business remain that business's numbers, and we will cooperate reasonably with a valid port-out request while the Account or reopen window is active.
 
@@ -96,11 +105,11 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 5.3. **What we never do.** We never use your calls, messages or Contacts for our own purposes. We never use Your Data to train AI models. We never sell it.
 
-5.4. **Counts and trends.** We may use usage counts and trends that identify neither you nor any person, to run, plan and improve the service. We may also use your Account's setup status, activity and error counts, and billing status to help you get set up and to offer support, as our privacy policy describes.
+5.4. **Service information.** We may collect and use information about your Account and how madOps is set up, used and performing, such as setup, activity, usage, error, sign-in and billing information, to run, secure, support, plan and improve the service, as our privacy policy describes. This information is ours and is not Your Data. We may use counts and trends that identify neither you nor any person for any lawful business purpose.
 
 5.5. **Your responsibility.** You are responsible for Your Data and for having the rights, notices and consents needed to put it in madOps and to use it as you do.
 
-5.6. **Patient data.** Do not put protected health information under the US HIPAA rules into madOps unless we have turned on HIPAA mode for your Account in writing. HIPAA mode is not yet offered. If we learn that your Account holds such data without it, we will tell you, and you must remove it within 30 days.
+5.6. **Patient data.** Do not put protected health information under the US HIPAA rules into madOps unless we have turned on HIPAA mode for your Account in writing. HIPAA and similar compliance requirements are agreed case by case with each customer that needs them. If we learn that your Account holds such data without it, we will tell you, and you must remove it within 30 days.
 
 5.7. **Backups.** We keep backups to recover from failures (see the data processing agreement). They are not a service you can rely on to recover your own mistakes after the periods we state. Keep your own export of anything you cannot lose.
 
@@ -124,7 +133,7 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 7.3. **Approvals.** Some actions need a person's approval when an agent does them. Live AI agents can never do them. Do not try to get around these approvals.
 
-7.4. **Telling people.** Where the law requires it, people must be told that they are talking to an AI, or that a call is recorded. madOps includes standard wording for this, and you must not remove the core of it.
+7.4. **Telling people.** Where the law requires it, tell people that they are talking to an AI, or that a call is recorded. madOps has optional wording you can use.
 
 7.5. **Outside AI.** If you connect your own model key or an outside AI tool, that provider's terms apply to the data sent to it.
 
@@ -152,7 +161,7 @@ You may sell madOps to your clients under your own Brand. If you do, these rules
 
 8.8. **Selling goods, bookings, courses and tax tools.** Whenever you or a Sub-account sells products, services, paid appointments, courses, memberships or offers through madOps, you (or your client) are the seller and merchant of record, never Hachly Limited. You are responsible for product descriptions, fulfilment, consumer law disclosures, refunds, chargebacks, and determining, collecting, reporting and remitting all VAT, GST, sales tax and other taxes. Any tax calculation settings or third-party tax integrations in madOps are tools only and are not tax or accounting advice.
 
-8.9. **Migration assistance.** If we help you migrate data, snapshots or workflows from another platform, you confirm that you have the right to provide access and export that data under the other platform's terms and privacy law. Migration timelines are estimates, and we cannot guarantee identical preservation of every third-party integration, workflow or layout. You are responsible for verifying migrated data and reconnecting outside services before going live.
+8.9. **Migration assistance.** If we help you migrate data, snapshots or workflows from another platform (such as GoHighLevel), you confirm that you have the right to provide access and export that data under the other platform's terms and privacy law. Migration timelines are estimates, and we cannot guarantee identical preservation of every third-party integration, workflow or layout. You are responsible for verifying migrated data and reconnecting outside services before going live.
 
 ## 9. Apps and outside services
 
@@ -208,6 +217,8 @@ Each of us will keep the other's non-public business information confidential, u
 
 14.2. **What we do not promise.** Apart from that, the service is provided as it is and as available, to the extent the law allows. We do not promise that it will be uninterrupted or error-free, that every message or call will be delivered, that it fits a particular purpose, or that it will generate revenue or profit for your business. Your purchase is not contingent on the delivery of any future feature or roadmap item, or on any third-party platform keeping its APIs or integrations available.
 
+14.3. **The service can change.** We may change, add, limit or remove features and integrations at any time.
+
 ## 15. Liability
 
 15.1. **What we never limit.** Nothing in these terms limits liability for death or personal injury caused by negligence, for fraud or fraudulent misrepresentation, or for anything else the law does not allow to be limited.
@@ -233,13 +244,13 @@ We will tell you promptly about such a claim, let you lead the defence, and help
 
 ## 17. Changes to these terms
 
-17.1. **We may change these terms.** The current version, with the date it took effect, is always at madops.ai/terms.
+17.1. **We may change these terms.** We may do so at any time and for any reason. The current version, with the date it took effect, is always at madops.ai/terms. This section also applies to our acceptable use policy and our data processing agreement.
 
-17.2. **When a change applies.** We will tell your Owners about a change that matters, by email and in the app, before it takes effect. Other changes, and changes that the law, a regulator, a carrier or a payment network requires, or that address abuse or security, apply when we publish them.
+17.2. **When a change applies.** A change applies when we publish it, unless we give a later date. We will tell your Owners about a change that matters, by email or in the app. We may ask you to accept a new version before you carry on using madOps.
 
-17.3. **Prices.** Rate updates under section 4.3 are not changes to these terms; a change to how we work out a price is.
+17.3. **Prices.** A change to a usage price under section 4.3, including a change in our margin, is not a change to these terms, so section 17.2 does not apply to it.
 
-17.4. **If you do not agree.** Your only remedy is to stop using madOps and close your Account before the change takes effect. If you keep using madOps after that, the new terms apply to you.
+17.4. **If you do not agree.** Your only remedy is to stop using madOps and close your Account. If you keep using madOps after a change applies, you accept it.
 
 ## 18. General
 
@@ -249,7 +260,7 @@ We will tell you promptly about such a claim, let you lead the defence, and help
 
 18.3. **Transfer.** You may not transfer this agreement without our written consent. We may transfer it to a company that takes over our business, and we will tell you.
 
-18.4. **Notices and legal process.** We send notices to the email addresses of your Owners and in the app. Send formal contract notices to us at legal@madops.ai. Subpoenas, court orders and other formal legal process must be served on our registered office in accordance with applicable law; support chat or informal emails do not count as valid service (you may send a courtesy copy to legal@madops.ai for routing).
+18.4. **Notices and legal process.** We send notices to the email addresses of your Owners and in the app. Keep those addresses up to date: a notice counts as given when we send it, even if an address no longer works. Send formal contract notices to us at legal@madops.ai. Subpoenas, court orders and other formal legal process must be served on our registered office in accordance with applicable law; support chat or informal emails do not count as valid service (you may send a courtesy copy to legal@madops.ai for routing).
 
 18.5. **The whole agreement.** This agreement replaces anything else either of us said or agreed about its subject. Neither of us relies on any statement not written in it.
 
@@ -259,4 +270,4 @@ We will tell you promptly about such a claim, let you lead the defence, and help
 
 18.8. **No third-party rights.** Only you and we can enforce this agreement.
 
-18.9. **Law, courts and language.** This agreement, and any dispute about it, is governed by the law of England and Wales. The courts of England and Wales have exclusive jurisdiction. If these terms are translated into another language, the English version prevails.
+18.9. **Law, courts and language.** This agreement, and any dispute about it, is governed by the law of England and Wales. The courts of England and Wales have exclusive jurisdiction. As far as the law allows, each of us may bring a claim only in our own name, and not as part of a class or group action. If these terms are translated into another language, the English version prevails.

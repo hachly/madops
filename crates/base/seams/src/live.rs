@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -15,7 +15,7 @@ use madops_base_core::seams::Seams;
 use madops_base_core::tool::BoxFuture;
 use madops_base_kit::outbox::{EventBody, OutboxEvent};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::copying::digest;
 
@@ -23,6 +23,11 @@ pub const LIVE_NAMESPACE: &str = "live";
 pub const LIVE_RELAY: &str = "live.updates";
 pub const MANY_AT_ONCE: usize = 100;
 pub const LIVE_TOKEN_SECONDS: i64 = 300;
+
+pub const NOTIFIED: &str = "platform.notified";
+pub const NEEDS_ATTENTION: &str = "platform.needs-attention";
+pub const CONVERSATION_READ: &str = "conversation-read";
+const APART: [&str; 3] = [NOTIFIED, NEEDS_ATTENTION, CONVERSATION_READ];
 
 pub fn live_feed(sub_account_id: &str) -> String {
     format!("{LIVE_NAMESPACE}:{sub_account_id}")
@@ -32,27 +37,28 @@ pub fn own_feed(sub_account_id: &str, user_id: &str) -> String {
     format!("{}.{user_id}", live_feed(sub_account_id))
 }
 
-static FEED: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-    regex::Regex::new(&format!(r"^{LIVE_NAMESPACE}:({uuid})(?:\.({uuid}))?$")).expect("feed pattern")
-});
-
-pub fn sub_account_of_feed(feed: &str) -> Option<String> {
-    FEED.captures(feed).and_then(|found| found.get(1)).map(|m| m.as_str().to_owned())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveChange {
     pub kind: String,
     pub id: String,
     pub version: i64,
     pub tombstone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveNotice {
     pub changes: Vec<LiveChange>,
     pub many: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<LiveChange>,
+}
+
+impl LiveNotice {
+    pub fn sent(&self) -> Value {
+        if self.changes.is_empty() && self.many.is_empty() && !self.apart.is_empty() { json!({ "apart": self.apart }) } else { json!(self) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,12 +108,16 @@ pub fn changes_of(events: &[OutboxEvent], account_wide: Option<&AccountWide>) ->
             });
             place.event_ids.push(event.event_id.clone());
             let id = format!("{}/{}", change.record_kind, change.record_id);
-            if let Some(was) = place.changes.get(&id)
-                && (was.version > change.version || (was.version == change.version && was.tombstone))
-            {
-                continue;
+            let mut since = None;
+            if let Some(was) = place.changes.get_mut(&id) {
+                let first = was.since.unwrap_or(was.version).min(change.version);
+                since = Some(first);
+                if was.version > change.version || (was.version == change.version && was.tombstone) {
+                    was.since = since;
+                    continue;
+                }
             }
-            let next = LiveChange { kind: change.record_kind.clone(), id: change.record_id.clone(), version: change.version, tombstone: change.tombstone };
+            let next = LiveChange { kind: change.record_kind.clone(), id: change.record_id.clone(), version: change.version, tombstone: change.tombstone, since };
             place.changes.insert(id, next);
         }
     }
@@ -132,7 +142,8 @@ pub fn notice_of(changes: &[LiveChange]) -> LiveNotice {
         if list.len() > MANY_AT_ONCE {
             notice.many.push(kind.to_owned());
         } else {
-            notice.changes.extend(list.into_iter().cloned());
+            let told = if APART.contains(&kind) { &mut notice.apart } else { &mut notice.changes };
+            told.extend(list.into_iter().map(|change| LiveChange { since: None, ..change.clone() }));
         }
     }
     notice
@@ -144,10 +155,6 @@ pub fn publication_of(feed: &str, changes: &[LiveChange], event_ids: &[String], 
     let ids = sorted.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(",");
     let hashed = if own { digest::sha256_hex(&format!("{feed}|{ids}")) } else { digest::sha256_hex(&ids) };
     Publication { feed: feed.to_owned(), notice: notice_of(changes), key: hashed[..32].to_owned() }
-}
-
-pub fn notices_of(events: &[OutboxEvent], account_wide: Option<&AccountWide>) -> Vec<Publication> {
-    changes_of(events, account_wide).into_iter().map(|place| publication_of(&live_feed(&place.sub_account_id), &place.changes, &place.event_ids, false)).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

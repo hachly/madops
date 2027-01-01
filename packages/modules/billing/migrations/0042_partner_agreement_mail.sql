@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. New mail columns are optional; earlier workers keep sending billing emails.
 ALTER TABLE billing.mail ADD COLUMN page text, ADD COLUMN action text;
 
 UPDATE partners.settings SET data = jsonb_build_object('legalParty', '', 'legalLaw', '') || data;

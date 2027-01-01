@@ -17,19 +17,19 @@ use tokio::sync::OnceCell;
 use super::client::{Extra, Fail, NO_EXTRA, ZitadelClient, ZitadelError, instance_host};
 use super::instances::{Instances, idempotent, urlencoding_component};
 use super::lock::SignInLock;
-use crate::crypto::{hmac_sha256, node_base64, same_bytes, sha256_hex};
+use crate::crypto::{hmac_sha256, node_base64, random_bytes, same_bytes, sha256_hex};
 use crate::hosts::HostKind;
 use crate::jwt::{JoseError, JwkSet, KeyError, VerifyKey, VerifyOptions, b64url, b64url_decode, jwt_verify};
 use crate::provider::{
-    ExternalPerson, ExternalProvider, JsonObject, OidcProvider, Optional, PasskeyCheck, PasskeyStart, PasskeysToRemove, PasswordService, PendingSignIn, PersonName, SecondFactor, SignInError,
-    SignInRefusal, SignInResult, SocialProvider, issued_to,
+    CheckedSession, ExternalPerson, ExternalProvider, ExternalSignIn, JsonObject, OidcProvider, Optional, PasskeyCheck, PasskeyStart, PasskeysToRemove, PasswordService, PendingSignIn, PersonName,
+    SecondFactor, SignInError, SignInRefusal, SignInResult, SocialProvider, issued_to, password_too_long,
 };
 
-pub use super::mcp_clients::{OutsideAnswer, OutsideRead};
+pub use super::mcp_clients::OutsideRead;
 
 pub const LOCKOUT_MS: i64 = 5 * 60_000;
 const SESSION_SECONDS: i64 = 300;
-const HOLD_MS: i64 = 60_000;
+const UNLOCK_SETTLES: std::time::Duration = std::time::Duration::from_millis(200);
 const GOOGLE_ISSUER: &str = "https://accounts.google.com";
 const GOOGLE_ISSUERS: [&str; 2] = [GOOGLE_ISSUER, "accounts.google.com"];
 const SOCIAL: [&str; 3] = ["google", "microsoft", "apple"];
@@ -121,6 +121,8 @@ fn without_port(host: &str) -> String {
     PORT.replace(host, "").into_owned()
 }
 
+const NO_PASSKEY: &str = "WEBAU-4G8sw";
+
 fn refused(fail: &Fail) -> bool {
     fail.zitadel().is_some_and(ZitadelError::refused)
 }
@@ -203,15 +205,16 @@ fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8> {
     outer.finalize().to_vec()
 }
 
+const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
 fn base32_decode(text: &str) -> Result<Vec<u8>, Fail> {
-    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let cleaned = text.replace(' ', "").to_uppercase();
     let cleaned = cleaned.trim_end_matches('=');
     let mut bits: u32 = 0;
     let mut value: u32 = 0;
     let mut out = Vec::with_capacity(cleaned.len() * 5 / 8);
     for c in cleaned.chars() {
-        let index = ALPHABET.find(c).ok_or_else(|| Fail::other(format!("Invalid character found: {c}")))?;
+        let index = BASE32.iter().position(|b| char::from(*b) == c).ok_or_else(|| Fail::other(format!("Invalid character found: {c}")))?;
         value = (value << 5) | u32::try_from(index).unwrap_or(0);
         bits += 5;
         if bits >= 8 {
@@ -231,6 +234,15 @@ fn totp_code(secret: &str, timestamp_ms: i64) -> Result<String, Fail> {
     Ok(format!("{:06}", code % 1_000_000))
 }
 
+pub fn new_authenticator_secret() -> String {
+    let bits: String = random_bytes(20).iter().map(|b| format!("{b:08b}")).collect();
+    bits.as_bytes().chunks(5).map(|five| char::from(BASE32[five.iter().fold(0, |n, b| n * 2 + usize::from(b - b'0'))])).collect()
+}
+
+pub fn authenticator_code_matches(secret: &str, code: &str, now_ms: i64) -> bool {
+    [0, -30_000, 30_000].iter().any(|apart| totp_code(secret, now_ms + apart).is_ok_and(|right| same_bytes(right.as_bytes(), code.as_bytes())))
+}
+
 struct LocalKeys(JwkSet);
 
 #[async_trait]
@@ -238,14 +250,6 @@ impl OidcProvider for LocalKeys {
     async fn key(&self, _issuer: &str, header: &JsonObject) -> Result<VerifyKey, KeyError> {
         self.0.select(header)
     }
-}
-
-#[derive(Clone)]
-struct Held {
-    session_id: String,
-    session_token: String,
-    user_id: String,
-    until: i64,
 }
 
 enum Session {
@@ -264,6 +268,16 @@ impl Session {
     }
 }
 
+fn checked(made: &Value, user_id: String) -> CheckedSession {
+    CheckedSession { id: js_string(made.get("sessionId")), token: js_string(made.get("sessionToken")), user_id }
+}
+
+#[derive(Clone, Copy)]
+pub enum SignInProof<'a> {
+    Checked(&'a CheckedSession),
+    Link(&'a str),
+}
+
 #[derive(PartialEq, Eq)]
 enum Unlock {
     Unlocked,
@@ -275,16 +289,11 @@ struct Core {
     zitadel: Arc<ZitadelClient>,
     clock: SharedClock,
     floor_ms: i64,
-    held: Mutex<HashMap<String, Held>>,
-}
-
-fn held_key(org: &str, email: &str) -> String {
-    format!("{org}\n{}", normal_email(email))
 }
 
 impl Core {
     fn new(zitadel: Arc<ZitadelClient>, clock: SharedClock, floor_ms: Option<i64>) -> Self {
-        Self { zitadel, clock, floor_ms: floor_ms.unwrap_or(350), held: Mutex::new(HashMap::new()) }
+        Self { zitadel, clock, floor_ms: floor_ms.unwrap_or(350) }
     }
 
     fn now(&self) -> i64 {
@@ -293,6 +302,14 @@ impl Core {
 
     async fn call(&self, at: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value, Fail> {
         self.zitadel.call(Some(at), method, path, body.as_ref(), NO_EXTRA).await
+    }
+
+    async fn end_all_sessions(&self, at: &str, user_id: &str) -> Result<(), Fail> {
+        let listed = self.call(at, "POST", "/v2/sessions/search", Some(json!({ "query": { "limit": 1000 }, "queries": [{ "userIdQuery": { "id": user_id } }] }))).await?;
+        for found in listed.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default() {
+            swallow_refused(self.call(at, "DELETE", &format!("/v2/sessions/{}", js_string(found.get("id"))), Some(json!({}))).await)?;
+        }
+        Ok(())
     }
 
     async fn at_least<T>(&self, started: i64, work: impl Future<Output = T>) -> T {
@@ -340,6 +357,7 @@ impl Core {
             }
         }
         idempotent(self.call(at, "POST", &format!("/v2/users/{user_id}/unlock"), Some(json!({}))).await)?;
+        tokio::time::sleep(UNLOCK_SETTLES).await;
         Ok(Unlock::Unlocked)
     }
 
@@ -381,41 +399,22 @@ impl Core {
         swallow_refused(self.call(at, "DELETE", &format!("/v2/sessions/{session_id}"), Some(json!({ "sessionToken": session_token }))).await)
     }
 
-    async fn hold(&self, org: &str, email: &str, at: &str, session_id: String, session_token: String, user_id: String) -> Result<(), Fail> {
-        let key = held_key(org, email);
-        let old = {
-            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            held.insert(key, Held { session_id: session_id.clone(), session_token, user_id, until: self.now() + HOLD_MS })
-        };
-        if let Some(old) = old.filter(|o| o.session_id != session_id) {
-            self.drop_session(at, &old.session_id, &old.session_token).await?;
+    async fn password_session(&self, w: &Where, email: &str, password: &str) -> Result<Option<CheckedSession>, Fail> {
+        let check = json!({ "password": { "password": password } });
+        let mut user_id = person_id(&w.org, email);
+        let mut made = self.session(&w.at, &user_id, check.clone(), json!({})).await?;
+        if matches!(made, Session::Missing) {
+            let Some(user) = self.person(&w.at, &w.org, email).await? else { return Ok(None) };
+            user_id = user_id_of(&user);
+            made = self.session(&w.at, &user_id, check, json!({})).await?;
         }
-        let now = self.now();
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, v| v.until > now);
-        Ok(())
+        Ok(made.made().map(|made| checked(&made, user_id)))
     }
 
-    fn fresh(&self, org: &str, email: &str) -> Option<Held> {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.get(&held_key(org, email)).filter(|h| h.until > self.now()).cloned()
-    }
-
-    fn release(&self, org: &str, email: &str) {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).remove(&held_key(org, email));
-    }
-
-    async fn hold_made(&self, org: &str, email: &str, at: &str, made: &Value, user_id: String) -> Result<(), Fail> {
-        self.hold(org, email, at, js_string(made.get("sessionId")), js_string(made.get("sessionToken")), user_id).await
-    }
-
-    async fn finish(&self, at: &str, org: &str, id: &str, email: &str) -> Result<Option<String>, Fail> {
-        let Some(ongoing) = self.fresh(org, email) else { return Ok(None) };
-        let body = json!({ "session": { "sessionId": ongoing.session_id, "sessionToken": ongoing.session_token } });
+    async fn finish(&self, at: &str, id: &str, session: &CheckedSession) -> Result<Option<String>, Fail> {
+        let body = json!({ "session": { "sessionId": session.id, "sessionToken": session.token } });
         match self.call(at, "POST", &format!("/v2/oidc/auth_requests/{}", urlencoding_component(id)), Some(body)).await {
-            Ok(done) => {
-                self.release(org, email);
-                Ok(done.get("callbackUrl").and_then(Value::as_str).map(str::to_owned))
-            }
+            Ok(done) => Ok(done.get("callbackUrl").and_then(Value::as_str).map(str::to_owned)),
             Err(fail) if refused(&fail) => Ok(None),
             Err(fail) => Err(fail),
         }
@@ -432,15 +431,14 @@ impl Core {
         }
     }
 
-    async fn otp_email_session(&self, at: &str, org: &str, email: &str, user_id: &str) -> Result<bool, Fail> {
+    async fn otp_email_session(&self, at: &str, user_id: &str) -> Result<Option<CheckedSession>, Fail> {
         idempotent(self.call(at, "POST", &format!("/v2/users/{user_id}/otp_email"), Some(json!({}))).await)?;
-        let Some(started) = self.session(at, user_id, json!({}), json!({ "challenges": { "otpEmail": { "returnCode": {} } } })).await?.made() else { return Ok(false) };
-        let Some(code) = path(&started, &["challenges", "otpEmail"]).and_then(Value::as_str) else { return Ok(false) };
-        let session_id = js_string(started.get("sessionId"));
+        let Some(started) = self.session(at, user_id, json!({}), json!({ "challenges": { "otpEmail": { "returnCode": {} } } })).await?.made() else { return Ok(None) };
+        let Some(code) = path(&started, &["challenges", "otpEmail"]).and_then(Value::as_str) else { return Ok(None) };
+        let id = js_string(started.get("sessionId"));
         let body = json!({ "sessionToken": started.get("sessionToken"), "checks": { "otpEmail": { "code": code } } });
-        let checked = self.call(at, "PATCH", &format!("/v2/sessions/{session_id}"), Some(body)).await?;
-        self.hold(org, email, at, session_id, js_string(checked.get("sessionToken")), user_id.to_owned()).await?;
-        Ok(true)
+        let patched = self.call(at, "PATCH", &format!("/v2/sessions/{id}"), Some(body)).await?;
+        Ok(Some(CheckedSession { id, token: js_string(patched.get("sessionToken")), user_id: user_id.to_owned() }))
     }
 }
 
@@ -579,15 +577,10 @@ impl ZitadelPasswords {
         Ok(found)
     }
 
-    async fn end_all_sessions(&self, at: &str, user_id: &str) -> Result<(), Fail> {
-        let listed = self.call(at, "POST", "/v2/sessions/search", Some(json!({ "queries": [{ "userIdQuery": { "id": user_id } }] }))).await?;
-        for found in listed.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default() {
-            swallow_refused(self.call(at, "DELETE", &format!("/v2/sessions/{}", js_string(found.get("id"))), Some(json!({}))).await)?;
-        }
-        Ok(())
-    }
-
     async fn make_person(&self, w: &Where, email: &str, password: &str) -> Result<String, Fail> {
+        if let Some(problem) = password_too_long(password) {
+            return Err(SignInRefusal(problem.to_owned()).into());
+        }
         let address = normal_email(email);
         let name = address.split('@').next().filter(|n| !n.is_empty()).unwrap_or(&address).to_owned();
         let user_id = person_id(&w.org, &address);
@@ -744,7 +737,7 @@ impl ZitadelPasswords {
         json!({ "idpIntent": { "idpIntentId": id, "idpIntentToken": token } })
     }
 
-    async fn external_sign_in(&self, host: &str, provider: &str, code: &str) -> Result<Option<String>, Fail> {
+    async fn external_sign_in(&self, host: &str, provider: &str, code: &str) -> Result<Option<ExternalSignIn>, Fail> {
         let Some(w) = self.place(host).await? else { return Ok(None) };
         let Some(found) = self.intent(&w.at, provider, code).await? else { return Ok(None) };
         if SOCIAL.contains(&provider) {
@@ -757,10 +750,8 @@ impl ZitadelPasswords {
                 }
                 let Some(email) = path(user, &["human", "email", "email"]).and_then(Value::as_str) else { return Ok(None) };
                 let user_id = user_id_of(user);
-                if let Some(made) = self.core.session(&w.at, &user_id, Self::idp_intent_check(code), json!({})).await?.made() {
-                    self.core.hold_made(&w.org, email, &w.at, &made, user_id).await?;
-                }
-                Ok(Some(normal_email(email)))
+                let made = self.core.session(&w.at, &user_id, Self::idp_intent_check(code), json!({})).await?.made();
+                Ok(Some(ExternalSignIn { email: normal_email(email), session: made.map(|made| checked(&made, user_id)) }))
             };
             return match attempt.await {
                 Err(fail) if refused(&fail) => Ok(None),
@@ -771,27 +762,26 @@ impl ZitadelPasswords {
         if found.claims.get("email_verified") == Some(&Value::Bool(false)) {
             return Ok(None);
         }
+        let mut session = None;
         if let Some(user) = self.core.person(&w.at, &w.org, email).await? {
             let user_id = user_id_of(&user);
             self.link(&w.at, &user_id, &found, email).await?;
-            if let Some(made) = self.core.session(&w.at, &user_id, Self::idp_intent_check(code), json!({})).await?.made() {
-                self.core.hold_made(&w.org, email, &w.at, &made, user_id).await?;
-            }
+            session = self.core.session(&w.at, &user_id, Self::idp_intent_check(code), json!({})).await?.made().map(|made| checked(&made, user_id));
         }
-        Ok(Some(normal_email(email)))
+        Ok(Some(ExternalSignIn { email: normal_email(email), session }))
     }
 
-    async fn second_factor(&self, host: &str, email: &str, code: &str) -> Result<SecondFactor, Fail> {
+    async fn second_factor(&self, host: &str, email: &str, code: &str, session: Option<&mut CheckedSession>) -> Result<SecondFactor, Fail> {
         static SIX: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[0-9]{6}$").expect("six"));
         let Some(w) = self.place(host).await? else { return Ok(SecondFactor::Wrong) };
         let value = js::trim(code);
         let check = if SIX.is_match(value) { json!({ "totp": { "code": value } }) } else { json!({ "recoveryCode": { "code": js::to_lower(value) } }) };
-        if let Some(ongoing) = self.core.fresh(&w.org, email) {
+        if let Some(ongoing) = session {
             for attempt in 0..2 {
-                let body = json!({ "sessionToken": ongoing.session_token, "checks": check });
-                match self.call(&w.at, "PATCH", &format!("/v2/sessions/{}", ongoing.session_id), Some(body)).await {
+                let body = json!({ "sessionToken": ongoing.token, "checks": check });
+                match self.call(&w.at, "PATCH", &format!("/v2/sessions/{}", ongoing.id), Some(body)).await {
                     Ok(patched) => {
-                        self.core.hold(&w.org, email, &w.at, ongoing.session_id.clone(), js_string(patched.get("sessionToken")), ongoing.user_id.clone()).await?;
+                        ongoing.token = js_string(patched.get("sessionToken"));
                         return Ok(SecondFactor::Passed);
                     }
                     Err(fail) => {
@@ -857,36 +847,35 @@ impl ZitadelPasswords {
         Ok(js_string(made.get("id")))
     }
 
-    async fn passkey_checked(&self, host: &str, email: &str, assertion: &Value) -> Result<bool, Fail> {
-        let Some(w) = self.place(host).await? else { return Ok(false) };
-        let (Some(session), Some(credential)) = (assertion.get("session").and_then(Value::as_str), assertion.get("credential")) else { return Ok(false) };
+    async fn passkey_checked(&self, host: &str, email: &str, assertion: &Value) -> Result<Option<CheckedSession>, Fail> {
+        let Some(w) = self.place(host).await? else { return Ok(None) };
+        let (Some(session), Some(credential)) = (assertion.get("session").and_then(Value::as_str), assertion.get("credential")) else { return Ok(None) };
         let mut parts = session.split('.');
         let handle = parts.next().unwrap_or("");
         let sealed = parts.next();
         if let Some(key) = &self.options.seal_key {
             if sealed.is_none_or(|s| !same_seal(&seal(key, handle), s)) {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let parsed: Option<Value> = serde_json::from_str(&String::from_utf8_lossy(&node_base64(handle))).ok();
-        let Some(Value::Array(items)) = parsed else { return Ok(false) };
-        let (Some(Value::String(session_id)), Some(Value::String(session_token)), Some(Value::String(made_for))) = (items.first(), items.get(1), items.get(2)) else { return Ok(false) };
+        let Some(Value::Array(items)) = parsed else { return Ok(None) };
+        let (Some(Value::String(session_id)), Some(Value::String(session_token)), Some(Value::String(made_for))) = (items.first(), items.get(1), items.get(2)) else { return Ok(None) };
         if made_for != host {
-            return Ok(false);
+            return Ok(None);
         }
-        let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(false) };
+        let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(None) };
         let attempt = async {
             let current = self.call(&w.at, "GET", &format!("/v2/sessions/{}", urlencoding_component(session_id)), None).await?;
             if path(&current, &["session", "factors", "user", "id"]) != user.get("userId") {
-                return Ok(false);
+                return Ok(None);
             }
             let body = json!({ "sessionToken": session_token, "checks": { "webAuthN": { "credentialAssertionData": credential } } });
             let patched = self.call(&w.at, "PATCH", &format!("/v2/sessions/{}", urlencoding_component(session_id)), Some(body)).await?;
-            self.core.hold(&w.org, email, &w.at, session_id.clone(), js_string(patched.get("sessionToken")), user_id_of(&user)).await?;
-            Ok(true)
+            Ok(Some(CheckedSession { id: session_id.clone(), token: js_string(patched.get("sessionToken")), user_id: user_id_of(&user) }))
         };
         match attempt.await {
-            Err(fail) if refused(&fail) => Ok(false),
+            Err(fail) if refused(&fail) => Ok(None),
             other => other,
         }
     }
@@ -898,19 +887,10 @@ fn some<T>(result: Result<T, Fail>) -> Optional<T> {
 
 #[async_trait]
 impl PasswordService for ZitadelPasswords {
-    async fn check_password(&self, host: &str, email: &str, password: &str) -> SignInResult<bool> {
+    async fn check_password(&self, host: &str, email: &str, password: &str) -> SignInResult<Option<CheckedSession>> {
         let work = async {
-            let Some(w) = self.place(host).await? else { return Ok(false) };
-            let mut user_id = person_id(&w.org, email);
-            let mut made = self.core.session(&w.at, &user_id, json!({ "password": { "password": password } }), json!({})).await?;
-            if matches!(made, Session::Missing) {
-                let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(false) };
-                user_id = user_id_of(&user);
-                made = self.core.session(&w.at, &user_id, json!({ "password": { "password": password } }), json!({})).await?;
-            }
-            let Some(made) = made.made() else { return Ok(false) };
-            self.core.hold_made(&w.org, email, &w.at, &made, user_id).await?;
-            Ok::<_, Fail>(true)
+            let Some(w) = self.place(host).await? else { return Ok(None) };
+            self.core.password_session(&w, email, password).await
         };
         Ok(self.core.at_least(self.core.now(), work).await?)
     }
@@ -925,11 +905,17 @@ impl PasswordService for ZitadelPasswords {
         Ok(self.make_person(&w, email, password).await?)
     }
 
+    async fn remove_person(&self, host: &str, email: &str) -> SignInResult<()> {
+        let Some(w) = self.place(host).await? else { return Err(Fail::other(format!("the sign-in service serves no host {host}")).into()) };
+        let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(()) };
+        Ok(unless_gone(self.call(&w.at, "DELETE", &format!("/v2/users/{}", user_id_of(&user)), None).await)?)
+    }
+
     async fn end_sessions(&self, host: &str, email: &str) -> Optional<()> {
         some(async {
             let Some(w) = self.place(host).await? else { return Ok(()) };
             let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(()) };
-            self.end_all_sessions(&w.at, &user_id_of(&user)).await
+            self.core.end_all_sessions(&w.at, &user_id_of(&user)).await
         }
         .await)
     }
@@ -989,8 +975,8 @@ impl PasswordService for ZitadelPasswords {
         Ok(made.get("recoveryCodes").and_then(Value::as_array).map(|codes| codes.iter().map(|c| js_string(Some(c))).collect()).unwrap_or_default())
     }
 
-    async fn check_second_factor(&self, host: &str, email: &str, code: &str) -> SignInResult<SecondFactor> {
-        Ok(self.second_factor(host, email, code).await?)
+    async fn check_second_factor(&self, host: &str, email: &str, code: &str, session: Option<&mut CheckedSession>) -> SignInResult<SecondFactor> {
+        Ok(self.second_factor(host, email, code, session).await?)
     }
 
     async fn remove_authenticator(&self, host: &str, email: &str) -> Optional<()> {
@@ -1035,7 +1021,7 @@ impl PasswordService for ZitadelPasswords {
         Ok(self.identity_provider_added(host, provider).await?)
     }
 
-    async fn sign_in_externally(&self, host: &str, provider: &str, code: &str) -> SignInResult<Option<String>> {
+    async fn sign_in_externally(&self, host: &str, provider: &str, code: &str) -> SignInResult<Option<ExternalSignIn>> {
         Ok(self.external_sign_in(host, provider, code).await?)
     }
 
@@ -1131,7 +1117,11 @@ impl PasswordService for ZitadelPasswords {
             let Some(w) = self.place(host).await? else { return Ok(None) };
             let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(None) };
             let extra = json!({ "challenges": { "webAuthN": { "domain": without_port(host), "userVerificationRequirement": "USER_VERIFICATION_REQUIREMENT_REQUIRED" } } });
-            let Some(made) = self.core.session(&w.at, &user_id_of(&user), json!({}), extra).await?.made() else { return Ok(None) };
+            let made = match self.core.session(&w.at, &user_id_of(&user), json!({}), extra).await {
+                Err(fail) if fail.zitadel().is_some_and(|e| e.id.as_deref() == Some(NO_PASSKEY)) => return Ok(None),
+                made => made?.made(),
+            };
+            let Some(made) = made else { return Ok(None) };
             let challenge = path(&made, &["challenges", "webAuthN", "publicKeyCredentialRequestOptions"]).cloned().unwrap_or(Value::Null);
             let triple = json!([made.get("sessionId").cloned().unwrap_or(Value::Null), made.get("sessionToken").cloned().unwrap_or(Value::Null), host]);
             let handle = b64url(madops_base_core::json::stringify(&triple).as_bytes());
@@ -1144,7 +1134,7 @@ impl PasswordService for ZitadelPasswords {
         .await)
     }
 
-    async fn check_passkey(&self, host: &str, email: &str, assertion: &Value) -> SignInResult<bool> {
+    async fn check_passkey(&self, host: &str, email: &str, assertion: &Value) -> SignInResult<Option<CheckedSession>> {
         Ok(self.passkey_checked(host, email, assertion).await?)
     }
 
@@ -1158,11 +1148,11 @@ impl PasswordService for ZitadelPasswords {
         .await)
     }
 
-    async fn finish_sign_in(&self, host: &str, id: &str, email: &str) -> Optional<Option<String>> {
+    async fn finish_sign_in(&self, host: &str, id: &str, session: &CheckedSession) -> Optional<Option<String>> {
         some(async {
             match self.place(host).await? {
                 None => Ok(None),
-                Some(w) => self.core.finish(&w.at, &w.org, id, email).await,
+                Some(w) => self.core.finish(&w.at, id, session).await,
             }
         }
         .await)
@@ -1172,10 +1162,8 @@ impl PasswordService for ZitadelPasswords {
         some(async {
             let Some(w) = self.place(host).await? else { return Ok(None) };
             let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(None) };
-            if !self.core.otp_email_session(&w.at, &w.org, email, &user_id_of(&user)).await? {
-                return Ok(None);
-            }
-            self.core.finish(&w.at, &w.org, id, email).await
+            let Some(session) = self.core.otp_email_session(&w.at, &user_id_of(&user)).await? else { return Ok(None) };
+            self.core.finish(&w.at, id, &session).await
         }
         .await)
     }
@@ -1228,44 +1216,27 @@ impl ZitadelMemberPasswords {
         Ok(existing_id)
     }
 
-    pub async fn check_password(&self, place: &PortalPlace, email: &str, password: &str) -> Result<Option<String>, Fail> {
-        let work = async {
-            let w = self.place(place).await?;
-            let mut user_id = person_id(&w.org, email);
-            let mut made = self.core.session(&w.at, &user_id, json!({ "password": { "password": password } }), json!({})).await?;
-            if matches!(made, Session::Missing) {
-                let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(None) };
-                user_id = user_id_of(&user);
-                made = self.core.session(&w.at, &user_id, json!({ "password": { "password": password } }), json!({})).await?;
-            }
-            let Some(made) = made.made() else { return Ok(None) };
-            self.core.hold_made(&w.org, email, &w.at, &made, user_id.clone()).await?;
-            Ok(Some(user_id))
-        };
+    pub async fn check_password(&self, place: &PortalPlace, email: &str, password: &str) -> Result<Option<CheckedSession>, Fail> {
+        let work = async { self.core.password_session(&self.place(place).await?, email, password).await };
         self.core.at_least(self.core.now(), work).await
     }
 
     pub async fn end_sessions(&self, account_id: &str, subject: &str) -> Result<(), Fail> {
-        let at = instance_host(account_id);
-        let listed = self.core.call(&at, "POST", "/v2/sessions/search", Some(json!({ "queries": [{ "userIdQuery": { "id": subject } }] }))).await?;
-        for found in listed.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default() {
-            swallow_refused(self.core.call(&at, "DELETE", &format!("/v2/sessions/{}", js_string(found.get("id"))), Some(json!({}))).await)?;
-        }
-        Ok(())
+        self.core.end_all_sessions(&instance_host(account_id), subject).await
     }
 
-    pub async fn finish_sign_in(&self, place: &PortalPlace, id: &str, email: &str, proof_link: bool) -> Result<Option<String>, Fail> {
+    pub async fn finish_sign_in(&self, place: &PortalPlace, id: &str, proof: SignInProof<'_>) -> Result<Option<String>, Fail> {
         let w = self.place(place).await?;
         let Some(request) = self.core.waiting(&w.at, id).await? else { return Ok(None) };
         if !self.portal_clients.portal_client(&place.account_id, &place.brand_id, &request.client_id).await? {
             return Ok(None);
         }
-        if proof_link {
-            let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(None) };
-            if !self.core.otp_email_session(&w.at, &w.org, email, &user_id_of(&user)).await? {
-                return Ok(None);
-            }
-        }
-        self.core.finish(&w.at, &w.org, id, email).await
+        let email = match proof {
+            SignInProof::Checked(session) => return self.core.finish(&w.at, id, session).await,
+            SignInProof::Link(email) => email,
+        };
+        let Some(user) = self.core.person(&w.at, &w.org, email).await? else { return Ok(None) };
+        let Some(session) = self.core.otp_email_session(&w.at, &user_id_of(&user)).await? else { return Ok(None) };
+        self.core.finish(&w.at, id, &session).await
     }
 }

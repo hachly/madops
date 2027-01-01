@@ -10,6 +10,7 @@ use std::fmt::Write;
 
 use madops_base_core::error::Error;
 use madops_base_core::{js::date_parse, json::iso_ms};
+use madops_base_kit::images::image_size;
 use madops_base_shared::js::trim;
 use mail_parser::{Charset, HeaderForm, MessageParser, MessagePart};
 
@@ -34,6 +35,31 @@ pub struct Attachment {
     pub filename: Option<String>,
     pub mime_type: String,
     pub content: Vec<u8>,
+    pub content_id: Option<String>,
+}
+
+const LOGO_HEIGHT: u32 = 130;
+
+pub fn is_sent_file(name: Option<&str>, mime_type: &str, content: &[u8], in_text: bool) -> bool {
+    let picture = mime_type.starts_with("image/");
+    let for_programs = matches!(mime_type, "application/pgp-signature" | "application/pkcs7-signature" | "application/x-pkcs7-signature")
+        || (name.is_none_or(|name| trim(name).is_empty()) && !picture && mime_type != "message/rfc822");
+    !(for_programs || picture && in_text && image_size(content, mime_type).is_some_and(|(_, height)| height < LOGO_HEIGHT))
+}
+
+impl MimeMessage {
+    pub fn sent_files(&mut self) -> Vec<Attachment> {
+        let html = self.html.as_deref().unwrap_or_default();
+        let mut files = std::mem::take(&mut self.attachments);
+        files.retain(|a| is_sent_file(a.filename.as_deref(), &a.mime_type, &a.content, a.content_id.as_deref().is_some_and(|id| html.contains(&format!("cid:{id}")))));
+        files
+    }
+}
+
+pub fn sender_name(value: &str) -> Option<String> {
+    let parsed = HeaderForm::Addresses.parse(value.as_bytes());
+    let name = parsed.value().as_address()?.mailboxes().next()?.name()?.trim().to_owned();
+    Some(name).filter(|name| !name.is_empty() && !name.contains('@'))
 }
 
 pub fn addresses(value: &str) -> Vec<String> {
@@ -188,7 +214,8 @@ pub fn parse(raw: &[u8]) -> Result<MimeMessage, Error> {
                 part.decoded().into_owned()
             };
             let filename = part.attachment_name().filter(|s| !s.is_empty()).map(words);
-            mail.attachments.push(Attachment { filename, mime_type, content });
+            let content_id = part.content_id().map(|id| id.trim_matches(['<', '>']).to_owned()).filter(|id| !id.is_empty());
+            mail.attachments.push(Attachment { filename, mime_type, content, content_id });
         }
     }
     let has_text = bodies.iter().any(|body| !body.plain.is_empty());

@@ -26,6 +26,7 @@ use super::views::{AutoRechargeRow, auto_recharge_id, auto_recharge_out, auto_us
 use crate::deps::Deps;
 use crate::follower::shown_prices;
 use crate::money::M;
+use madops_base::json::object_of as object;
 
 const UNDO_TOOL: &str = "activity-log.undo";
 
@@ -57,13 +58,6 @@ fn micros(m: Option<&Value>) -> Option<String> {
 
 fn line(ctx: &Ctx, kind: &str, id: &str, before: Option<Map<String, Value>>, after: Map<String, Value>, version_before: Option<i64>, version_after: i64) {
     ctx.activity.change(ChangeLine::new(kind, id, before, Some(after), version_before, version_after));
-}
-
-fn object(v: Value) -> Map<String, Value> {
-    match v {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 fn caps_changed(sub: &str) -> BusinessEventInput {

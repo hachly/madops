@@ -9,7 +9,9 @@ use madops_base::error::Error;
 use madops_base::json::{iso_ms, same_value, stringify};
 use madops_base::record::{Place, RecordUndoTarget, Restored, changed, json_object, one, text};
 use madops_base::tool::RoleAction;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::engine::custom_id;
 
 pub type State = Map<String, Value>;
 
@@ -58,10 +60,29 @@ fn to_row(spec: &ObjectSpec, state: &State) -> Vec<Param> {
         .collect()
 }
 
+const NET_SALES_TITLES: [(&str, &str); 2] = [("Payments collected", "Net sales"), ("Payments collected over time", "Net sales over time")];
+
+fn as_saved(mut saved: Value) -> Value {
+    for item in saved.as_array_mut().into_iter().flatten() {
+        let title = NET_SALES_TITLES.iter().find(|(old, _)| item["title"] == *old).map(|(_, title)| *title);
+        let figure = if item["widget"].is_object() { &mut item["widget"] } else { &mut *item };
+        let metric = figure["metric"].as_str().unwrap_or("").to_owned();
+        if figure.get("dateBy").is_none() && (metric.starts_with("calendars.") || custom_id(&metric).is_some()) {
+            figure["dateBy"] = json!("booked");
+        }
+        if let (Some(title), "payments.collected") = (title, metric.as_str()) {
+            figure["metric"] = json!("payments.net");
+            item["title"] = json!(title);
+        }
+    }
+    saved
+}
+
 fn from_row(spec: &ObjectSpec, row: &madops_base::db::Row) -> State {
     let mut state = State::new();
     for (key, col, _) in keys(spec) {
-        state.insert(key.to_owned(), row.value(col));
+        let value = row.value(col);
+        state.insert(key.to_owned(), if ["widgets", "sections"].contains(&col) { as_saved(value) } else { value });
     }
     state
 }

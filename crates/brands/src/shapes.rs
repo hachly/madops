@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use madops_base::record::{configuration, require_own_brand};
 use madops_base::shared::brand_look;
-use madops_base::shared::domain_name::{DOMAIN_NAME_MAX, DOMAIN_NAME_SOURCE};
+use madops_base::shared::domain_name::{DOMAIN_NAME_MAX, DOMAIN_NAME_SOURCE, ENTER_HOST, ZONE};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Exposure, Handler, Tool, ToolScope, UndoRule};
 use madops_base::z::{self, Schema};
@@ -76,7 +76,8 @@ pub fn brand_domain() -> Schema {
         ("purpose", z::enumeration(&DOMAIN_PURPOSES)),
         ("status", z::enumeration(&["pending", "verified", "failing"])),
         ("verification", z::object([("type", z::literal("TXT")), ("name", z::string()), ("value", z::string())])),
-        ("records", z::array(z::object([("type", z::enumeration(&["TXT", "CNAME"])), ("name", z::string()), ("value", z::string())]))),
+        ("zone", z::string().describe(ZONE)),
+        ("records", z::array(z::object([("type", z::enumeration(&["TXT", "CNAME"])), ("name", z::string()), ("enterHost", z::string().describe(ENTER_HOST)), ("value", z::string())]))),
         ("certificate", z::enumeration(&["none", "issuing", "issued"])),
     ])
 }
@@ -116,7 +117,7 @@ pub fn brand_values() -> Vec<(&'static str, Schema)> {
         ("favicon", image().optional()),
         ("colours", colours().optional()),
         ("defaultLocale", locale().optional()),
-        ("helpUrl", z::url().optional()),
+        ("helpUrl", z::url().nullable().optional()),
         ("termsUrl", https_page().nullable().optional()),
         ("privacyUrl", https_page().nullable().optional()),
     ]

@@ -4,53 +4,42 @@
 
 import { Badge, Button, Mono, Skeleton } from '@mados/ui';
 import { useState } from 'react';
-import { ReadCache, useApi, useToolQuery } from '../../api/api-context.tsx';
-import type { ToolCallError } from '../../api/tools.ts';
+import { ReadCache, useToolQuery } from '../../api/api-context.tsx';
+import { useOwnCurrency } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
-import { useAct, useMoney } from '../../money/common.tsx';
+import { useMoney } from '../../money/common.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
 import { Field, Refusal } from '../common.tsx';
 import type { LiveAgent } from '../types.ts';
-import { SectionCard } from './section.tsx';
+import { SectionCard, useDraft } from './section.tsx';
 
 export function SpendingSection({ agent }: { agent: LiveAgent }) {
   const { t, format } = useApp();
-  const api = useApi();
-  const act = useAct();
   const money = useMoney();
-  const limits = useToolQuery('live-ai-agents.limits.get', { agentId: agent.id });
-  const [cap, setCap] = useState<number | null | undefined>(undefined);
-  const [error, setError] = useState<ToolCallError | null>(null);
-  const [busy, setBusy] = useState(false);
+  const here = useOwnCurrency();
+  const input = { agentId: agent.id };
+  const limits = useToolQuery('live-ai-agents.limits.get', input);
+  const [cleared, setCleared] = useState(false);
   const data = limits.data;
   const capText = data?.dailyCap ? money(data.dailyCap) : t('ai.agent.spending.noCap');
   const description = t('ai.agent.spending.description');
   const summary = data?.dailyCap ? `${t('ai.agent.spending.cap')} ${capText}` : capText;
   const saved = data?.dailyCap?.amountMicros ?? null;
-  const shown = cap === undefined ? saved : cap;
-  const currency = data?.dailyCap?.currency ?? data?.spentToday?.currency ?? 'USD';
-  const save = async (amount: number | null) => {
-    setBusy(true);
-    setError(null);
-    const answer = await act({
-      tool: 'live-ai-agents.limits.set',
-      input: { agentId: agent.id, dailyCap: amount === null ? null : { amountMicros: amount, currency } },
-      done: () => t('ai.agent.spending.saved'),
-      refresh: ['live-ai-agents.limits.get'],
-      onError: (refused) => {
-        setError(refused);
-        return true;
-      },
-    });
-    if (answer) {
-      api.cache.set(ReadCache.key('live-ai-agents.limits.get', { agentId: agent.id }), answer);
-      setCap(undefined);
-    }
-    setBusy(false);
+  const currency = data?.dailyCap?.currency ?? data?.spentToday?.currency ?? here ?? 'USD';
+  const s = useDraft('spending', saved, (amount) => ({
+    tool: 'live-ai-agents.limits.set',
+    input: { ...input, dailyCap: amount === null ? null : { amountMicros: amount, currency } },
+    done: t('ai.agent.spending.saved'),
+    refresh: ['live-ai-agents.limits.get'],
+    read: ReadCache.key('live-ai-agents.limits.get', input),
+  }));
+  const remove = () => {
+    s.setDraft(null);
+    s.save();
   };
   return (
-    <SectionCard id="spending" title={t('ai.agent.section.spending')} summary={data ? summary : description}>
-      <Refusal error={error ?? (limits.error && !data ? limits.error : null)} />
+    <SectionCard id="spending" title={t('ai.agent.section.spending')} summary={data ? summary : description} state={s}>
+      <Refusal error={data ? null : limits.error} />
       {data ? (
         <>
           <p className="text-body text-text-secondary">{description}</p>
@@ -79,14 +68,20 @@ export function SpendingSection({ agent }: { agent: LiveAgent }) {
               </dd>
             </div>
           </dl>
-          <Field label={t('ai.agent.spending.setCap')} htmlFor="daily-cap" hint={t('ai.agent.spending.capHint')} error={error?.fieldMessage('dailyCap') ?? null}>
+          <Field label={t('ai.agent.spending.setCap')} htmlFor="daily-cap" hint={t('ai.agent.spending.capHint')} error={s.problem('dailyCap')}>
             <div className="flex flex-wrap items-center gap-2">
-              <MoneyInput id="daily-cap" className="w-40" value={shown} currency={currency} onChange={(next) => setCap(next)} />
-              <Button size="sm" variant="primary" disabled={busy || shown === saved || shown === null} onClick={() => shown !== null && void save(shown)} data-testid="save-cap">
-                {t('ai.save')}
-              </Button>
+              <MoneyInput
+                id="daily-cap"
+                className="w-40"
+                value={cleared ? null : s.draft}
+                currency={currency}
+                onChange={(next) => {
+                  setCleared(next === null);
+                  s.setDraft(next ?? saved);
+                }}
+              />
               {saved !== null ? (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(null)}>
+                <Button size="sm" variant="ghost" disabled={s.busy} onClick={remove}>
                   {t('ai.agent.spending.removeCap')}
                 </Button>
               ) : null}

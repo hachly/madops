@@ -18,12 +18,9 @@ use serde_json::{Map, Value, json};
 use crate::marketing::common::{accounts_here, content_of, instant, live_campaign, options, post_answer, post_notes, social_post, stored_media};
 use crate::marketing::posts::{DraftInput, MEDIA_READ, draft_post};
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, load_row, log_change, obj, principal_of, rows_of, same_stored, text};
+use madops_base::record::place_params;
 
 pub static TEMPLATE: ObjectKind = ObjectKind { stamped: true, ..ObjectKind::new("campaign-template", "campaign_templates", &["name", "type", "definition", "deleted_at"], Remove::Trash) };
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
 
 fn stored_of(row: &Row) -> Value {
     let d = field(row, "definition").as_object().cloned().unwrap_or_default();
@@ -364,7 +361,6 @@ async fn campaign_templates_use(input: Value, ctx: Ctx) -> Result<Value, Error> 
 
 pub fn template_tools() -> Vec<Tool> {
     vec![
-        // campaign-templates.create
         record_tool(Tool {
             name: "campaign-templates.create",
             title: "Save a Campaign template",
@@ -380,7 +376,6 @@ pub fn template_tools() -> Vec<Tool> {
             handler: handler(campaign_templates_create),
             ..Tool::default()
         }),
-        // campaign-templates.update
         record_tool(Tool {
             name: "campaign-templates.update",
             title: "Change a Campaign template",
@@ -396,7 +391,6 @@ pub fn template_tools() -> Vec<Tool> {
             handler: handler(campaign_templates_update),
             ..Tool::default()
         }),
-        // campaign-templates.delete
         record_tool(Tool {
             name: "campaign-templates.delete",
             title: "Delete a Campaign template",
@@ -411,7 +405,6 @@ pub fn template_tools() -> Vec<Tool> {
             handler: handler(campaign_templates_delete),
             ..Tool::default()
         }),
-        // campaign-templates.get
         record_tool(Tool {
             name: "campaign-templates.get",
             title: "Read a Campaign template",
@@ -426,7 +419,6 @@ pub fn template_tools() -> Vec<Tool> {
             handler: handler(campaign_templates_get),
             ..Tool::default()
         }),
-        // campaign-templates.list
         record_tool(Tool {
             name: "campaign-templates.list",
             title: "List Campaign templates",
@@ -442,7 +434,6 @@ pub fn template_tools() -> Vec<Tool> {
             handler: handler(campaign_templates_list),
             ..Tool::default()
         }),
-        // campaign-templates.use
         record_tool(Tool {
             name: "campaign-templates.use",
             title: "Start a post from a Campaign template",

@@ -5,9 +5,9 @@
 use std::sync::LazyLock;
 
 use madops_base::kit::bearer_text;
-use madops_base::record::ID;
+use madops_base::record::{ID, typed_phone};
 use madops_base::shared::form_fields::fields_for;
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::wall_clock::{known_time_zone, time_zone};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -21,35 +21,6 @@ pub fn instant() -> Schema {
 
 pub fn local_date() -> Schema {
     z::bounded_local_date()
-}
-
-pub const ZONE_MESSAGE: &str = "Use a named time zone, such as Europe/Berlin or America/New_York; offsets such as GMT+2 are not accepted.";
-
-const COMMON_ZONES: [&str; 16] = [
-    "UTC",
-    "Europe/London",
-    "Europe/Berlin",
-    "Europe/Madrid",
-    "Europe/Paris",
-    "America/New_York",
-    "America/Chicago",
-    "America/Denver",
-    "America/Los_Angeles",
-    "America/Sao_Paulo",
-    "Asia/Kolkata",
-    "Asia/Dubai",
-    "Asia/Tokyo",
-    "Asia/Kathmandu",
-    "Australia/Sydney",
-    "Pacific/Auckland",
-];
-
-pub static TIME_ZONE: LazyLock<Schema> = LazyLock::new(|| {
-    z::union(vec![z::enumeration(&COMMON_ZONES), z::string().refine(|v| v.as_str().is_some_and(is_named_time_zone), ZONE_MESSAGE)]).error(ZONE_MESSAGE)
-});
-
-pub fn time_zone() -> Schema {
-    TIME_ZONE.clone()
 }
 
 pub fn local_time() -> Schema {
@@ -67,25 +38,21 @@ pub fn weekday() -> Schema {
 }
 
 pub fn open_window() -> Schema {
-    z::object([("opens", local_time()), ("closes", z::union(vec![local_time(), z::literal("24:00")]))])
+    z::object([("opens", local_time()), ("closes", z::union(vec![local_time(), z::literal("24:00")]).describe("A time at or before it opens is the next day's."))])
 }
 
-pub static BUSINESS_HOURS: LazyLock<Schema> = LazyLock::new(|| {
+pub fn business_hours(time_zone: Schema) -> Schema {
     z::object([
-        ("timeZone", time_zone()),
+        ("timeZone", time_zone),
         ("weekly", z::array(z::object([("day", weekday()), ("windows", z::array(open_window()).min(1))]))),
         ("exceptions", z::array(z::object([("date", local_date()), ("windows", z::array(open_window()))])).default(json!([]))),
     ])
-});
-
-pub fn business_hours() -> Schema {
-    BUSINESS_HOURS.clone()
 }
 
-pub fn recurrence() -> Schema {
+pub fn recurrence(time_zone: Schema) -> Schema {
     z::object([
-        ("rule", z::string().regex(r"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$", None)),
-        ("timeZone", time_zone()),
+        ("rule", z::string().regex(r"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[^;]+)*$", None).describe("An iCalendar rule. BYMONTHDAY=-1 is the last day of the month; a month without the day named is skipped.")),
+        ("timeZone", time_zone),
         ("startsOn", local_date()),
         ("startsAt", local_time().optional()),
     ])
@@ -93,20 +60,6 @@ pub fn recurrence() -> Schema {
 
 pub fn money() -> Schema {
     z::object([("amountMicros", z::number().int()), ("currency", z::string().regex("^[A-Z]{3}$", None))])
-}
-
-pub fn phone_number() -> Schema {
-    z::string().regex(r"^\+[1-9]\d{6,14}$", Some("a phone number in E.164, such as +14155550100"))
-}
-
-pub fn typed_phone() -> Schema {
-    z::string()
-        .trim()
-        .min(1)
-        .message("Give a phone number, or leave it out.")
-        .max(40)
-        .message("That phone number is too long.")
-        .describe("A phone number, with its country code or as written in the business's country; kept in E.164.")
 }
 
 pub fn email_address() -> Schema {
@@ -141,7 +94,7 @@ pub fn payment() -> Schema {
     z::object([
         ("price", money().nullable()),
         ("deposit", money().nullable().default(Value::Null)),
-        ("paymentAccountId", id()),
+        ("paymentAccountId", id().nullable().describe("null: none chosen yet. The usual one of the Sub-account is taken once the Calendar is active, and it can't be while none is ready.")),
         ("holdSeconds", z::number().int().positive()),
         ("refundFullHoursBefore", z::number().int().nonnegative().nullable().default(Value::Null)),
         ("chargeRestHoursBefore", z::number().int().positive().nullable().default(Value::Null)),
@@ -166,7 +119,7 @@ pub fn rental_out() -> Schema {
 
 pub fn location() -> Schema {
     z::object([
-        ("kind", z::enumeration(&["video", "phone", "address"])),
+        ("kind", z::enumeration(&["video", "phone", "address", "customer"]).describe("address: the business's own, given here. customer: wherever the Contact is.")),
         ("address", z::string().optional()),
         ("provider", z::string().trim().min(1).max(40).optional()),
     ])
@@ -208,15 +161,30 @@ pub fn redirect_url() -> Schema {
 pub fn calendar_options() -> Vec<(&'static str, Schema)> {
     vec![
         ("name", z::string().trim().min(1).max(200)),
-        ("timeZone", time_zone()),
+        ("timeZone", time_zone().optional().describe("Its own time zone; leave it out on a new Calendar to follow the business.")),
+        (
+            "followsBusiness",
+            z::boolean().optional().describe("Whether it keeps the business's time zone, and its business hours while neither the Calendar nor the person it books has hours of their own. A new Calendar does unless timeZone is given; giving timeZone later ends it, keeping the hours it had."),
+        ),
+        (
+            "opensOnClosedDays",
+            z::boolean().optional().describe("Whether it takes bookings on the business's closed days (the dates that differ in settings.business-hours.get), keeping its usual hours then. Off unless turned on."),
+        ),
         ("preset", preset().nullable().optional()),
         ("durationMinutes", z::number().int().positive().max(10_080).optional()),
         ("durations", z::array(z::number().int().positive().max(10_080)).optional()),
         ("slotIntervalMinutes", z::number().int().positive().max(1_440).optional()),
-        ("seats", z::number().int().min(1).max(10_000).optional()),
-        ("assignment", assignment().optional()),
+        (
+            "seats",
+            z::number().int().min(1).max(10_000).optional().describe("How many places each time has; a booking takes one or more. Above 1, a time already booked stays open to others until its places are gone, anyone on its booking page included, as in a class. For several crews or staff at work at once, leave it at 1 and give the Calendar several Users (round-robin) or Resources (one-of)."),
+        ),
+        (
+            "assignment",
+            assignment().optional().describe("Who takes its bookings. Nobody (mode one, no userIds) suits a crew, van or room that is not a person: bookings then clash only with each other, so make one Calendar for each crew, or one Calendar with the crews as its Resources (one-of)."),
+        ),
+        ("tellUserIds", z::array(id()).max(50).optional().describe("Who else is told of each booking made, moved or cancelled, though it does not take their time. With nobody here and nobody on the Calendar, the Contact's owner is told, else the Owner and Admins.")),
         ("resources", resource_need().nullable().optional()),
-        ("hours", business_hours().nullable().optional()),
+        ("hours", business_hours(time_zone()).nullable().optional()),
         ("bufferBeforeMinutes", z::number().int().nonnegative().max(1_440).optional()),
         ("bufferAfterMinutes", z::number().int().nonnegative().max(1_440).optional()),
         ("noticeMinutes", z::number().int().nonnegative().optional()),
@@ -228,6 +196,12 @@ pub fn calendar_options() -> Vec<(&'static str, Schema)> {
         ("fixedTimeZone", z::boolean().optional()),
         ("form", form().optional()),
         ("active", z::boolean().optional()),
+        (
+            "published",
+            z::boolean()
+                .optional()
+                .describe("Whether anybody who opens its link can book there by themselves, as on a new Calendar unless this is false. Off, it takes bookings only from the team, an AI agent given it, and one-time links (calendars.links.create)."),
+        ),
         ("description", z::string().trim().max(2_000).nullable().optional()),
         (
             "productId",
@@ -268,8 +242,18 @@ pub fn binding() -> Schema {
     z::object([("key", z::string()), ("kind", z::enumeration(&["user", "payment-account", "resource"])), ("value", id().nullable())])
 }
 
+fn words() -> Schema {
+    z::object([
+        ("channel", z::string()),
+        ("channelAccountId", id().nullable()),
+        ("body", z::string()),
+        ("templateId", id().nullable()),
+        ("variables", z::record(z::string(), z::string())),
+    ])
+}
+
 fn message() -> Schema {
-    z::object([("channel", z::string()), ("channelAccountId", id().nullable()), ("from", z::string().nullable()), ("subject", z::string().nullable()), ("body", z::string())])
+    words().extend([("from", z::string().nullable()), ("subject", z::string().nullable())])
 }
 
 pub static CALENDAR: LazyLock<Schema> = LazyLock::new(|| {
@@ -278,14 +262,17 @@ pub static CALENDAR: LazyLock<Schema> = LazyLock::new(|| {
         ("name", z::string()),
         ("link", z::string()),
         ("timeZone", z::string()),
+        ("followsBusiness", z::boolean()),
+        ("opensOnClosedDays", z::boolean()),
         ("preset", preset().nullable()),
         ("durationMinutes", z::number().int()),
         ("durations", z::array(z::number().int())),
         ("slotIntervalMinutes", z::number().int()),
         ("seats", z::number().int()),
         ("assignment", assignment()),
+        ("goneUserIds", z::array(id()).optional().describe("Who of its assignment can no longer work in this Sub-account: they are not booked. A Calendar whose people are all gone offers no times.")),
         ("resources", resource_need().nullable()),
-        ("hours", business_hours().nullable()),
+        ("hours", business_hours(known_time_zone()).nullable()),
         ("bufferBeforeMinutes", z::number().int()),
         ("bufferAfterMinutes", z::number().int()),
         ("noticeMinutes", z::number().int()),
@@ -298,12 +285,9 @@ pub static CALENDAR: LazyLock<Schema> = LazyLock::new(|| {
         ("form", stored_form()),
         ("active", z::boolean()),
         ("bindings", z::array(binding())),
-        (
-            "confirmations",
-            z::array(z::object([("channel", z::string()), ("channelAccountId", id().nullable()), ("from", z::string().nullable()), ("subject", z::string().nullable()), ("body", z::string())])),
-        ),
+        ("confirmations", z::array(message())),
         ("notifyStaff", z::boolean()),
-        ("reminders", z::array(z::object([("minutesBefore", z::number().int()), ("channel", z::string()), ("channelAccountId", id().nullable()), ("body", z::string())]))),
+        ("reminders", z::array(words().extend([("minutesBefore", z::number().int()), ("confirm", z::boolean())]))),
         ("reminderWindow", z::object([("opens", local_time()), ("closes", local_time())]).nullable()),
         ("cancellationMessages", z::array(message()).nullable()),
         ("rescheduleMessages", z::array(message()).nullable()),
@@ -316,6 +300,8 @@ pub static CALENDAR: LazyLock<Schema> = LazyLock::new(|| {
         ("color", z::string().nullable()),
         ("published", z::boolean()),
         ("notifyEmails", z::array(z::string())),
+        ("tellUserIds", z::array(id())),
+        ("visibleTo", z::array(id()).nullable().describe("Who sees it beside its own team and Admins; null means every User.")),
         ("product", z::object([("id", id()), ("name", z::string()), ("price", money())]).nullable()),
         ("url", z::string().optional()),
         ("embed", z::string().optional()),
@@ -330,11 +316,11 @@ pub fn calendar() -> Schema {
 }
 
 pub fn schedule() -> Schema {
-    z::object([("ownerKind", z::enumeration(&["user", "resource"])), ("ownerId", id()), ("hours", business_hours())])
+    z::object([("ownerKind", z::enumeration(&["user", "resource"])), ("ownerId", id()), ("hours", business_hours(known_time_zone()))])
 }
 
 pub fn resource() -> Schema {
-    z::object([("id", id()), ("name", z::string()), ("timeZone", z::string()), ("hours", business_hours()), ("deletedAt", instant().nullable())])
+    z::object([("id", id()), ("name", z::string()), ("timeZone", z::string()), ("hours", business_hours(known_time_zone())), ("deletedAt", instant().nullable())])
 }
 
 pub fn local_start() -> Schema {
@@ -375,12 +361,19 @@ pub fn reminder() -> Schema {
         ("runsAt", instant().nullable()),
         ("status", z::enumeration(&["queued", "sending", "sent", "dropped", "removed", "blocked"])),
         ("detail", z::string().nullable()),
-        ("text", z::string()),
     ])
 }
 
 pub fn booking_line() -> Schema {
-    z::object([("kind", z::enumeration(&["service", "add-on", "product", "rental", "fee"])), ("name", z::string()), ("amount", money())])
+    z::object([("kind", z::enumeration(&["service", "add-on", "product", "rental", "fee"])), ("name", z::string()), ("priceId", id().optional().describe("The price a product is sold at.")), ("amount", money().nullable().describe("null to a caller who may not view payments, as are the booking's total and what was paid, due and refunded.")), ("units", z::number().int().optional().describe("Of a rental of several units, how many the amount is for. Missing on a rental priced as one unit.")), ("each", money().optional().describe("In a series, what one of its appointments costs; the amount is for all of them. Missing on a series booked at one price for all."))])
+}
+
+pub fn open_checkout() -> Schema {
+    z::object([("id", id()), ("url", z::string()), ("expiresAt", instant())])
+}
+
+pub fn paid_by_hand() -> Schema {
+    z::enumeration(&["cash", "card-in-person", "check", "bank-transfer", "other"])
 }
 
 pub fn payment_state() -> Schema {
@@ -390,16 +383,25 @@ pub fn payment_state() -> Schema {
         ("paymentIds", z::array(id())),
         ("paid", money().nullable()),
         ("due", money().nullable()),
+        ("discount", money().optional()),
         ("refunded", money().nullable()),
+        ("depositEach", money().optional().describe("The deposit asked for each place, on each date of a series.")),
+        ("goesBack", money().optional().describe("How much goes back in all, for places or appointments of a series given back, or money paid too much.")),
         ("restHoursBefore", z::number().int().positive().nullable().optional()),
+        ("restByInvoice", z::boolean().optional().describe("It went to someone else since, so no saved card is charged for the rest: whoever owes it is sent an invoice.")),
         ("restInvoiceId", id().nullable().optional()),
+        ("restPaymentId", id().nullable().optional()),
         ("restFailedAt", instant().nullable().optional()),
+        ("byHand", z::object([("paymentId", id()), ("method", paid_by_hand()), ("methodName", z::string().nullable().optional())]).optional().describe("How staff marked it paid by hand.")),
+        ("visit", z::boolean().optional().describe("A visit from their class pack or membership pays for the place; in a series, for each of its appointments.")),
+        ("visitDates", z::array(local_date()).optional().describe("The appointments of a series (by originalDate) that a visit pays for, when visits do not reach them all: the price is for the others.")),
+        ("checkout", open_checkout().optional().describe("Where a held booking is paid for, which books it.")),
     ])
 }
 
 pub fn booking_location() -> Schema {
     z::object([
-        ("kind", z::enumeration(&["video", "phone", "address", "none"])),
+        ("kind", z::enumeration(&["video", "phone", "address", "customer", "none"])),
         ("provider", z::string().nullable().optional()),
         ("videoUrl", z::string().nullable()),
         ("phone", z::string().nullable()),
@@ -408,7 +410,7 @@ pub fn booking_location() -> Schema {
 }
 
 pub fn booked_as() -> Schema {
-    z::object([("firstName", z::string()), ("lastName", z::string().nullable())])
+    z::object([("firstName", z::string()), ("lastName", z::string().nullable()), ("phone", z::string().optional().describe("The number typed for this booking, when the Contact has another."))])
 }
 
 fn booking_fields() -> Vec<(&'static str, Schema)> {
@@ -418,6 +420,7 @@ fn booking_fields() -> Vec<(&'static str, Schema)> {
         ("contactId", id()),
         ("title", z::string().nullable()),
         ("bookedAs", booked_as().nullable()),
+        ("bookedFor", z::string().nullable().describe("Who comes when it is not the Contact, such as their child or guest; null for the Contact.")),
         ("status", z::string()),
         ("start", instant()),
         ("end", instant()),
@@ -428,7 +431,7 @@ fn booking_fields() -> Vec<(&'static str, Schema)> {
         ("resourceIds", z::array(id())),
         (
             "series",
-            z::object([("id", id()), ("originalDate", local_date().nullable()), ("index", z::number().int().optional()), ("count", z::number().int().optional())]).nullable(),
+            z::object([("id", id()), ("originalDate", local_date().nullable()), ("index", z::number().int().optional()), ("count", z::number().int().optional()), ("timeZone", z::string())]).nullable(),
         ),
         ("holdExpiresAt", instant().nullable()),
         ("payment", payment_state()),
@@ -455,6 +458,34 @@ pub fn booking() -> Schema {
     BOOKING.clone()
 }
 
+pub fn refund_term() -> Schema {
+    z::object([("until", instant().nullable()), ("timeZone", z::string())]).describe("Until when cancelling gives the deposit back in full, in the zone it was booked in: null when that time is past. Left out where no such rule holds, and for a series.")
+}
+
+pub fn rest_to_pay() -> Schema {
+    z::object([("amount", money()), ("on", local_date().nullable()), ("byInvoice", z::boolean().optional().describe("They are sent an invoice for it, as no card of theirs was kept for it or part of what was booked went to someone else.")), ("refund", refund_term().optional())]).describe("What the deposit leaves to pay, and the day the same card is charged for it: null when it is paid at the appointment or by invoice.")
+}
+
+pub fn to_pay() -> Schema {
+    z::object([("amount", money()), ("deposit", z::boolean()), ("url", z::string().nullable()), ("until", instant().nullable()), ("rest", rest_to_pay().nullable())])
+        .nullable()
+        .describe("What the Contact has to pay for it now: a deposit or the whole price, where to pay it online and until when, and what a deposit leaves (on: the day the same card is charged for that; null: it is paid at the appointment). url null: it is paid at the appointment, or, with until given, online at a link your Role does not show. Null when nothing is asked, or your Role sees no amounts.")
+}
+
+pub fn if_cancelled() -> Schema {
+    z::object([("amount", money()), ("deposit", z::boolean()), ("refunded", z::boolean()), ("back", money().nullable()), ("leftToRefund", money().nullable()), ("refundable", z::boolean()), ("ofAPlace", money().nullable()), ("extra", money().nullable())])
+        .nullable()
+        .describe("What was paid and is still kept (deposit: it was only a deposit), and what cancelling the whole appointment now does with it. back: what goes back by the Calendar's refund rule, refunded when that is all of it; the rest is kept, and where refundable, calendars.bookings.cancel's refund gives it back. leftToRefund: what that rule gives back, when you may not refund: your cancel sends none of it, and somebody who may refund has to (Needs attention asks them); null otherwise. Null when nothing is kept, or your Role sees no amounts. ofAPlace: what of it goes the same way when one place of a booking for several is given back; null for one place. extra: what staff added to the invoice for the rest, which stays owed when only some appointments of a series are cancelled, until staff take it off that invoice; null for none.")
+}
+
+pub fn booked_contact() -> Schema {
+    let field = || z::string().nullable().optional();
+    z::object([("firstName", field()), ("lastName", field()), ("email", field()), ("phone", field())])
+        .nullable()
+        .optional()
+        .describe("Who it is with, for whoever is booked or may open the Contact; null for anyone else. A field your Role hides is left out.")
+}
+
 pub fn occurrence() -> Schema {
     z::object([
         ("originalDate", local_date()),
@@ -469,7 +500,7 @@ pub fn series_scope() -> Schema {
     z::enumeration(&["this", "following", "all"])
 }
 
-pub static BOOKING_WITH_OCCURRENCES: LazyLock<Schema> = LazyLock::new(|| booking().extend([("occurrences", z::array(occurrence()))]));
+pub static BOOKING_WITH_OCCURRENCES: LazyLock<Schema> = LazyLock::new(|| booking().extend([("rest", rest_to_pay().nullable().optional()), ("occurrences", z::array(occurrence()))]));
 
 pub fn booking_with_occurrences() -> Schema {
     BOOKING_WITH_OCCURRENCES.clone()
@@ -497,14 +528,12 @@ pub fn local_when() -> Schema {
 }
 
 pub fn when() -> Vec<(&'static str, Schema)> {
-    vec![("start", instant().optional()), ("local", local_when().optional()), ("timeZone", time_zone().optional())]
+    vec![("start", instant().optional()), ("local", local_when().optional()), ("timeZone", known_time_zone().optional())]
 }
 
 pub fn status() -> Schema {
     z::object([("id", id()), ("name", z::string()), ("color", z::string().nullable()), ("builtIn", z::boolean())])
 }
-
-pub const BOOKING_FIELDS: [&str; 6] = ["{{contact.first_name}}", "{{booking.start}}", "{{booking.calendar}}", "{{booking.location}}", "{{booking.link}}", "{{booking.manageLink}}"];
 
 pub fn connection() -> Schema {
     z::object([
@@ -549,18 +578,45 @@ pub fn page_view() -> Schema {
         ("fixedTimeZone", z::boolean()),
         ("contact", z::object([("firstName", z::string())]).nullable().optional()),
         (
+            "visits",
+            z::array(z::object([("left", z::number().int().nullable()), ("from", z::string()), ("until", z::string())]))
+                .optional()
+                .describe("On a personal link: the visits its Contact has left that pay for this Calendar, with their first and last day (left null: unlimited)."),
+        ),
+        (
+            "waiting",
+            z::object([
+                ("start", instant()),
+                ("end", instant()),
+                ("number", z::number().int().nullable()),
+                ("open", z::boolean().describe("A place is free now: the first to book gets it.")),
+                ("told", z::boolean().describe("They were told of a free place before.")),
+                (
+                    "held",
+                    z::object([("until", instant().nullable()), ("payUrl", z::string().nullable())]).nullable().describe("The place in it held for them until they pay, and where they pay; null when none is."),
+                ),
+            ])
+            .nullable()
+            .optional()
+            .describe("On a waiting-list link: the full class its Contact waits for."),
+        ),
+        (
             "calendars",
             z::array(z::object([
                 ("id", id()),
                 ("name", z::string()),
                 ("durations", z::array(z::number().int())),
+                ("timeZone", z::string()),
+                ("fixedTimeZone", z::boolean().describe("Times of this Calendar are shown in its own time zone only.")),
                 ("seatsLeft", z::number().int().nullable().optional()),
                 ("form", page_form()),
-                ("payment", z::object([("price", money().nullable()), ("deposit", money().nullable())]).nullable()),
+                ("payment", z::object([("price", money().nullable()), ("deposit", money().nullable()), ("restHoursBefore", z::number().int().nullable().optional())]).nullable()),
                 ("redirectUrl", z::string().nullable().optional()),
                 ("guests", z::boolean().optional()),
                 ("rental", rental_out().nullable().optional()),
                 ("description", z::string().nullable().optional()),
+                ("locations", z::array(z::object([("kind", z::string()), ("address", z::string().nullable())])).describe("The ways an appointment booked here can meet; the person booking picks when there are several.")),
+                ("people", z::array(z::object([("id", id()), ("name", z::string())])).optional().describe("The Users to pick from, where the Calendar lets the person booking pick; empty where it doesn't.")),
             ])),
         ),
         ("menu", z::object([("categories", menu_categories())]).nullable().optional()),
@@ -568,6 +624,7 @@ pub fn page_view() -> Schema {
         ("country", z::string().nullable()),
         ("brand", z::string()),
         ("business", z::string()),
+        ("logo", z::url().nullable()),
     ])
 }
 

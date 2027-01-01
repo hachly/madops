@@ -49,7 +49,7 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
 
   const { shown: commands, probe } = useShownCommands(module ? areaCommands.filter((c) => !c.searchOnly && (c.path.split(/[/?]/)[0] === module || c.tabOf === module)) : []);
   const own = commands.find((c) => c.path === module);
-  const tabs: Tab[] = module ? [{ id: module, label: own ? t(own.label) : title, path: module, pages: [] }] : [];
+  const tabs: Tab[] = module && (own || !areaCommands.some((c) => c.path === module)) ? [{ id: module, label: own ? t(own.label) : title, path: module, pages: [] }] : [];
   for (const c of commands) {
     if (c.path === module || c.under) continue;
     tabs.push({ id: c.id, label: t(c.label), path: c.path, covers: c.covers, pages: [] });

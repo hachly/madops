@@ -8,22 +8,15 @@ coverage/
 .check/
 .verify/
 
-.agent-tasks/
-
 .env
 .env.*
 !.env.example
-CLAUDE.local.md
-.claude/settings.local.json
-.claude/worktrees/
 
 .DS_Store
 
-*.scratch.test.ts
-*.scratch.test.tsx
-
 specs/tla/.tools/
 specs/tla/.out/
-.voice-bench/
-*.tsbuildinfo
 /target/
+
+/madops.sql
+/media.tgz

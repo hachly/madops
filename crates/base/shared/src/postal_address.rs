@@ -14,6 +14,7 @@ use crate::address::{PostalAddress, address_lines};
 use crate::country_data::{COUNTRY_NAMES, CURRENT_CODES};
 use crate::js;
 use crate::own::own_in;
+use crate::regions::region_name;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +78,14 @@ fn key(name: &str) -> String {
 
 static BY_NAME: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| COUNTRY_NAMES.iter().copied().collect());
 static CODES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| COUNTRY_NAMES.iter().map(|(_, c)| *c).collect());
+
+const NOT_OFFERED: [&str; 10] = ["AC", "CP", "CQ", "DG", "EA", "IC", "TA", "XA", "XB", "XK"];
+
+pub fn countries() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<_> = CODES.iter().filter(|code| !NOT_OFFERED.contains(code)).map(|code| (*code, region_name(code).unwrap_or(code))).collect();
+    all.sort_unstable_by_key(|(_, name)| *name);
+    all
+}
 
 const ALIASES: [(&str, &str); 12] = [
     ("us", "US"),

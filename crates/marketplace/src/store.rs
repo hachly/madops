@@ -29,6 +29,11 @@ pub async fn own_listing(ctx: &Ctx, id: &str) -> Result<Option<ListingRow>, Erro
     Ok(row.filter(|r| ctx.tenant.sub_account_id.is_none() || r.sub_account_id == ctx.tenant.sub_account_id))
 }
 
+pub async fn writes_of(ctx: &Ctx, id: &str) -> Result<i64, Error> {
+    let sql = "SELECT version::text AS version FROM marketplace_listings WHERE account_id = tenancy.account_id() AND id = $1";
+    Ok(one(db_of(ctx)?, sql, params![id]).await?.and_then(|r| r.i64("version")).unwrap_or(0))
+}
+
 fn listing_line(row: &ListingRow) -> JsonObject {
     json_object(&json!({
         "subAccountId": row.sub_account_id, "live": row.live, "pending": row.pending,

@@ -14,7 +14,6 @@ export function SenderSelect({
   id,
   defaultLabel,
   label,
-  className,
 }: {
   value: string;
   onChange: (address: string) => void;
@@ -22,13 +21,12 @@ export function SenderSelect({
   id?: string;
   defaultLabel: string;
   label?: string;
-  className?: string;
 }) {
   const domains = useToolQuery('email-domains.list', {});
   const senders = (domains.data?.domains ?? []).flatMap((d) => d.senders).filter((s) => s.ready);
   return (
     <Select value={value || NONE} disabled={disabled || domains.loading} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
-      <SelectTrigger id={id} aria-label={label} aria-busy={domains.loading} className={className} data-testid="sender-select">
+      <SelectTrigger id={id} aria-label={label} aria-busy={domains.loading} data-testid="sender-select">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

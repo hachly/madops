@@ -11,6 +11,7 @@ pub fn refusal_of(error: &CallError, label: &str) -> Value {
         CallError::Trouble(trouble) => match trouble.kind {
             TroubleKind::Revoked => json!({ "ok": false, "revoked": true, "reason": trouble.message }),
             TroubleKind::Gone => json!({ "ok": false, "gone": true, "reason": trouble.message }),
+            TroubleKind::Throttled => json!({ "ok": false, "throttled": true, "reason": trouble.message }),
             _ => json!({ "ok": false, "reason": trouble.message }),
         },
         CallError::Unreached(unreached) => json!({ "ok": false, "reason": format!("{label} could not be reached: {}", unreached.message) }),

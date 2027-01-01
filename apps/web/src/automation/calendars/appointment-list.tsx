@@ -5,21 +5,26 @@
 import { Button, EmptyState, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, cn } from '@mados/ui';
 import { Calendar as CalendarIcon, Download, Search, X } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { ZoneNote } from '../../shared/date-input.tsx';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { today } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { RecordAvatar } from '../../shared/contact-avatar.tsx';
+import { IfMay } from '../../shared/may.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
+import { useAct } from '../../shared/act.tsx';
 import { useToast } from '../../shell/toasts.tsx';
+import { useVisitTime, type VisitTimeOf } from '../../shared/visit-time.ts';
 import { useContacts, useStaffLines, type ListedBooking, type ShownContact } from './booking-names.ts';
 import { LOOK_DOT, lookOf, useCalendarWords, type CalendarWords } from './calendar-words.ts';
 import { appointmentKey, offeredStatuses } from './occurrence.ts';
-import type { CalendarRow } from './types.ts';
+import { wentBack, type CalendarRow } from './types.ts';
 
-type ListFilter = 'upcoming' | 'cancelled' | 'all';
-const LIST_FILTERS: ListFilter[] = ['upcoming', 'cancelled', 'all'];
-const FILTER_WORDS = { upcoming: 'calendars.list.upcoming', cancelled: 'calendars.list.cancelled', all: 'calendars.list.all' } as const satisfies Record<ListFilter, MessageKey>;
+type ListFilter = 'upcoming' | 'unpaid' | 'cancelled' | 'all';
+const LIST_FILTERS: ListFilter[] = ['upcoming', 'unpaid', 'cancelled', 'all'];
+const FILTER_WORDS = { upcoming: 'calendars.list.upcoming', unpaid: 'calendars.list.unpaid', cancelled: 'calendars.list.cancelled', all: 'calendars.list.all' } as const satisfies Record<ListFilter, MessageKey>;
 const PAGE = 50;
 
 export interface AppointmentListProps {
@@ -70,7 +75,10 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
   const statuses = useToolQuery('calendars.statuses.list', {});
   const [cursors, setCursors] = useState<string[]>([]);
   const choose = (f: ListFilter) => {
+    if (f === filter) return;
     setFilter(f);
+    if (f === 'unpaid') narrowTo({ sort: '-start', to: narrow.to || today(prefs.timeZone) });
+    else if (filter === 'unpaid') narrowTo({ sort: 'start', to: '' });
     setCursors([]);
   };
   const narrowTo = (next: Partial<Narrow>) => {
@@ -94,7 +102,7 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
       toast({ message: t('calendars.list.exported', { count: format.number(data.count) }) });
       window.location.assign(link.url);
     } catch (caught) {
-      toast({ message: caught instanceof ToolCallError ? caught.message : String(caught), tone: 'danger' });
+      toast({ message: errorOf(caught).message, tone: 'danger' });
     } finally {
       setExporting(false);
     }
@@ -102,7 +110,7 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="appointment-list">
-      <div className="flex min-h-10 shrink-0 items-end gap-4 border-b border-border px-4" role="group" aria-label={t('calendars.list.filter')}>
+      <div className="flex min-h-10 shrink-0 flex-wrap items-end gap-x-2 border-b border-border px-4 sm:gap-x-4" role="group" aria-label={t('calendars.list.filter')}>
         {LIST_FILTERS.map((f) => (
           <button
             key={f}
@@ -110,7 +118,7 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
             aria-pressed={filter === f}
             onClick={() => choose(f)}
             className={cn(
-              '-mb-px inline-flex h-control items-center border-b-2 px-1 text-body-medium transition-colors',
+              '-mb-px inline-flex h-control items-center whitespace-nowrap border-b-2 px-1 text-body-medium transition-colors',
               filter === f ? 'border-accent text-text-accent' : 'border-transparent text-text-muted hover:text-text',
             )}
             data-testid={`list-${f}`}
@@ -118,10 +126,12 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
             {t(FILTER_WORDS[f])}
           </button>
         ))}
-        <Button variant="ghost" size="sm" className="ms-auto mb-1" disabled={exporting} onClick={() => void exportAll()} data-testid="list-export">
-          <Icon icon={Download} size="sm" />
-          {exporting ? t('calendars.list.exporting') : t('calendars.list.export')}
-        </Button>
+        <IfMay tool="calendars.bookings.export">
+          <Button variant="ghost" size="sm" className="ms-auto mb-1" disabled={exporting} onClick={() => void exportAll()} data-testid="list-export">
+            <Icon icon={Download} size="sm" />
+            <span className="max-sm:sr-only">{exporting ? t('calendars.list.exporting') : t('calendars.list.export')}</span>
+          </Button>
+        </IfMay>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2" role="group" aria-label={t('calendars.list.narrow')} data-testid="list-filters">
         <div className="w-full sm:w-64">
@@ -152,6 +162,7 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
           </span>
           <Input type="date" className="min-w-0 flex-1 sm:w-40 sm:flex-none" value={narrow.to} min={narrow.from || undefined} onChange={(e) => narrowTo({ to: e.target.value })} aria-label={t('calendars.list.to')} data-testid="list-to" />
         </div>
+        {narrow.from || narrow.to ? <ZoneNote zone={prefs.timeZone} /> : null}
         <div className="w-full sm:w-40">
           <Select value={narrow.sort} onValueChange={(v) => narrowTo({ sort: v === '-start' ? '-start' : 'start' })}>
             <SelectTrigger aria-label={t('calendars.list.sort')} data-testid="list-sort">
@@ -171,7 +182,7 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
         ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        <Table aria-label={t('calendars.list.label')}>
+        <Table phone={[1, 2, 3]} aria-label={t('calendars.list.label')}>
           <TableHeader>
             <tr>
               <TableHead>{t('calendars.list.contact')}</TableHead>
@@ -221,13 +232,20 @@ interface ListPageProps extends StatusProps, Omit<AppointmentListProps, 'calenda
 }
 
 const ListPage = memo(function ListPage({ filter, narrow, cursor, calendars, calendarIds, userIds, onOpen, last, onMore, choices, words }: ListPageProps) {
-  const { t, prefs } = useApp();
-  const rows = useToolQuery('calendars.bookings.list', { ...listFilters(filter, narrow, calendarIds, userIds, prefs.timeZone), sort: narrow.sort, view: 'list', expand: 'occurrences', limit: PAGE, ...(cursor ? { cursor } : {}) });
-  const bookings = rows.data?.bookings ?? [];
+  const { t, prefs, format } = useApp();
+  const [at, setAt] = useState(cursor);
+  const asked = listFilters(filter, narrow, calendarIds, userIds, prefs.timeZone);
+  const rows = useToolQuery('calendars.bookings.list', { ...asked, sort: narrow.sort, view: 'list', expand: 'occurrences', limit: PAGE, ...(at ? { cursor: at } : {}) });
+  const bookings = (rows.data?.bookings ?? []).filter((b) => !(filter === 'unpaid' && b.payment.visit && b.series && b.payment.status === 'none'));
   const next = rows.data?.cursor ?? null;
+  const blank = rows.data !== undefined && bookings.length === 0;
+  useEffect(() => {
+    if (blank && next) setAt(next);
+  }, [blank, next]);
+  const visitTime = useVisitTime();
   const staffLine = useStaffLines(bookings.some((b) => b.userIds.length > 0));
   const names = useMemo(() => new Map(calendars.map((c) => [c.id, c.name])), [calendars]);
-  const contactOf = useContacts(bookings.map((b) => b.contactId));
+  const contactOf = useContacts(bookings);
   return (
     <>
       {rows.error ? (
@@ -237,10 +255,10 @@ const ListPage = memo(function ListPage({ filter, narrow, cursor, calendars, cal
           </td>
         </tr>
       ) : null}
-      {rows.data && bookings.length === 0 && cursor === undefined ? (
+      {blank && !next && cursor === undefined ? (
         <tr>
           <td colSpan={5}>
-            <EmptyState icon={CalendarIcon} title={t(`calendars.list.empty.${filter}` as MessageKey)} />
+            <EmptyState icon={CalendarIcon} title={filter === 'unpaid' && asked.to ? t('calendars.list.empty.unpaidUntil', { date: format.calendarDate(new Date(`${asked.to}T12:00:00Z`)) }) : t(`calendars.list.empty.${filter}` as MessageKey)} />
           </td>
         </tr>
       ) : null}
@@ -248,15 +266,17 @@ const ListPage = memo(function ListPage({ filter, narrow, cursor, calendars, cal
         <ListRow
           key={appointmentKey(b)}
           booking={b}
-          contact={contactOf(b.contactId)}
+          owes={filter === 'unpaid'}
+          contact={contactOf(b)}
           calendar={names.get(b.calendarId) ?? ''}
           staff={staffLine(b.userIds)}
           choices={choices}
           words={words}
+          visitTime={visitTime}
           onOpen={() => onOpen(appointmentKey(b))}
         />
       ))}
-      {last && next ? (
+      {last && next && !blank ? (
         <tr>
           <td colSpan={5} className="p-2 text-center">
             <Button variant="ghost" onClick={() => onMore(next)} data-testid="list-more">
@@ -271,16 +291,20 @@ const ListPage = memo(function ListPage({ filter, narrow, cursor, calendars, cal
 
 interface ListRowProps extends StatusProps {
   booking: ListedBooking;
+  owes: boolean;
   contact: ShownContact;
   calendar: string;
   staff: string;
+  visitTime: VisitTimeOf;
   onOpen: () => void;
 }
 
-function ListRow({ booking: b, contact, calendar, staff, onOpen, words, choices }: ListRowProps) {
+function ListRow({ booking: b, owes, contact, calendar, staff, visitTime, onOpen, words, choices }: ListRowProps) {
   const { t, format } = useApp();
   const name = contact.name ?? '';
   const start = new Date(b.start);
+  const allDay = Date.parse(b.end) - Date.parse(b.start) >= 86_400_000;
+  const two = allDay ? null : visitTime(b.calendarId, b.start, b.end);
   return (
     <TableRow className="cursor-pointer" onClick={onOpen} data-testid="appointment-row" data-status={b.status}>
       <TableCell>
@@ -299,13 +323,15 @@ function ListRow({ booking: b, contact, calendar, staff, onOpen, words, choices 
           </span>
         </button>
       </TableCell>
-      <TableCell className="w-44" onClick={(event) => event.stopPropagation()}>
+      <TableCell className="md:w-44" onClick={(event) => event.stopPropagation()}>
         <StatusCell booking={b} words={words} choices={choices} />
+        {owes ? <Owed booking={b} /> : null}
       </TableCell>
       <TableCell className="tabular-nums">
-        <span className="text-text">{format.date(start)}</span>
-        <span className="text-text-muted">{' · '}</span>
-        <span className="text-text-secondary">{Date.parse(b.end) - Date.parse(b.start) >= 86_400_000 ? t('calendars.grid.allDay') : words.timeRange(b.start, b.end)}</span>
+        <span className="text-text max-md:block">{format.date(start)}</span>
+        <span className="text-text-muted max-md:hidden">{' · '}</span>
+        <span className="text-text-secondary max-md:block">{allDay ? t('calendars.grid.allDay') : (two?.shown ?? words.timeRange(b.start, b.end))}</span>
+        {two ? <span className="block text-text-secondary">{two.there}</span> : null}
       </TableCell>
       <TableCell className="text-text-secondary">{calendar}</TableCell>
       <TableCell className="text-text-secondary">{staff}</TableCell>
@@ -313,10 +339,25 @@ function ListRow({ booking: b, contact, calendar, staff, onOpen, words, choices 
   );
 }
 
+function Owed({ booking: { payment, total, lines, series, visitDue } }: { booking: ListedBooking }) {
+  const { t, format } = useApp();
+  const whole = total && (payment.status === 'none' || (payment.status === 'pending' && payment.due && payment.depositEach)) ? total.amountMicros - (payment.discount?.amountMicros ?? 0) : 0;
+  const amount = visitDue?.amountMicros ?? Math.max(whole, payment.due?.amountMicros ?? 0);
+  const carried = (total !== null || lines.length === 0) && payment.status !== 'none' && !payment.due && !visitDue;
+  if (amount <= 0 && !carried) return null;
+  const said = { amount: format.micros(amount, (payment.due ?? total)?.currency ?? '') };
+  const comes = payment.status === 'part-paid' && payment.restHoursBefore && !payment.restFailedAt && !visitDue && !wentBack(payment);
+  return (
+    <span className="block w-32 whitespace-normal ps-2 pb-1.5 text-small text-text-secondary sm:w-40" data-testid="appointment-owed">
+      {carried ? t('calendars.list.owedFirst') : payment.restInvoiceId ? t('booking.restInvoice', said) : comes ? t('calendars.list.owedAuto', said) : t('calendars.drawer.paid.open', said)}
+      {series ? ` · ${t('calendars.scope.all')}` : ''}
+    </span>
+  );
+}
+
 const StatusCell = memo(function StatusCell({ booking: b, choices, words }: StatusProps & { booking: ListedBooking }) {
   const { t } = useApp();
-  const api = useApi();
-  const toast = useToast();
+  const act = useAct();
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const look = lookOf(b.status);
@@ -325,28 +366,23 @@ const StatusCell = memo(function StatusCell({ booking: b, choices, words }: Stat
     return (
       <span className="inline-flex items-center gap-2 text-text-secondary">
         {dot}
-        {words.status(b.status)}
+        {words.status(b.status, b.holdExpiresAt)}
       </span>
     );
   }
   const names = offeredStatuses(choices, b);
   const options = names.includes(b.status) ? names : [b.status, ...names];
-  const change = async (status: string) => {
-    try {
-      const { entryId } = await api.change('calendars.bookings.update', { id: b.id, status, ...(b.occurrenceDate ? { occurrenceDate: b.occurrenceDate } : {}) });
-      api.cache.invalidate('calendars.bookings.list', 'calendars.bookings.get');
-      toast({
-        message: t('calendars.booking.statusChanged'),
-        ...(entryId ? { actionLabel: t('records.undo'), onAction: () => void api.call('activity-log.undo', { entryId }).then(() => api.cache.invalidate('calendars.bookings.list', 'calendars.bookings.get')) } : {}),
-      });
-    } catch (caught) {
-      toast({ message: caught instanceof ToolCallError ? caught.message : String(caught), tone: 'danger' });
-    }
-  };
+  const change = (status: string) =>
+    act({
+      tool: 'calendars.bookings.update',
+      input: { id: b.id, status, ...(b.occurrenceDate ? { occurrenceDate: b.occurrenceDate } : {}) },
+      done: () => t('calendars.booking.statusChanged'),
+      refresh: ['calendars.bookings.list', 'calendars.bookings.get'],
+    });
   return (
     <Select open={open} onOpenChange={setOpen} value={b.status} onValueChange={(status) => void change(status)}>
       <SelectTrigger
-        className="h-control-sm border-transparent bg-transparent px-2 shadow-none hover:border-border-strong"
+        className="h-control-sm border-transparent bg-transparent px-2 shadow-none hover:border-border-strong max-md:max-w-32"
         aria-label={t('calendars.list.statusOf')}
         data-testid="appointment-status"
         onFocus={() => setFocused(true)}
@@ -354,7 +390,7 @@ const StatusCell = memo(function StatusCell({ booking: b, choices, words }: Stat
       >
         <span className="inline-flex min-w-0 items-center gap-2">
           {dot}
-          <span className="truncate">{words.status(b.status)}</span>
+          <span className="truncate">{words.status(b.status, b.holdExpiresAt)}</span>
         </span>
       </SelectTrigger>
       {open || focused ? (

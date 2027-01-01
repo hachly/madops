@@ -1,0 +1,14 @@
+{
+  "url": "/pipelines/get",
+  "method": "GET",
+  "qs": {
+    "id": "{{parameters.pipelineId}}"
+  },
+  "response": {
+    "iterate": "{{body.data.stages}}",
+    "output": {
+      "label": "{{item.name}}",
+      "value": "{{item.id}}"
+    }
+  }
+}

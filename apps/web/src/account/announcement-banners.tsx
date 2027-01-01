@@ -2,26 +2,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Notice } from '@mados/ui';
-import { X } from 'lucide-react';
+import { Button, Icon, Menu, MenuContent, MenuLabel, MenuTrigger, Notice } from '@mados/ui';
+import { useNavigate } from '@tanstack/react-router';
+import { ChevronDown, X } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { asToolError } from '../settings/access.tsx';
+import { SubAccountChoices } from '../shell/switcher.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { AppLink } from './parts.tsx';
+import { errorOf } from '../api/tools.ts';
 
 type Banner = ToolOutput<'announcements.feed'>['announcements'][number];
 
 const TONES = { critical: 'danger', warning: 'warning', general: 'info' } as const;
 
-export function announcementHref(link: string, subAccountId: string | null): string {
-  if (subAccountId === null || link.startsWith('/s/') || link === '/agency' || link.startsWith('/agency/')) return link;
-  return `/s/${subAccountId}${link}`;
+const staysAsIs = (link: string) => link.startsWith('/s/') || link === '/agency' || link.startsWith('/agency/');
+
+function ChooseClient({ button }: { button: NonNullable<Banner['button']> }) {
+  const { t } = useApp();
+  const navigate = useNavigate();
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button size="sm" data-testid="announcement-button">
+          {button.text}
+          <Icon icon={ChevronDown} size="sm" />
+        </Button>
+      </MenuTrigger>
+      <MenuContent align="end" collisionPadding={8} className="w-80 max-w-(--radix-dropdown-menu-content-available-width) p-2">
+        <MenuLabel>{t('shell.subAccount.choose')}</MenuLabel>
+        <SubAccountChoices currentId={null} onPick={(id) => void navigate({ href: `/s/${id}${button.link}` })} />
+      </MenuContent>
+    </Menu>
+  );
 }
 
 export function AnnouncementButton({ button, subAccountId }: { button: NonNullable<Banner['button']>; subAccountId: string | null }) {
+  if (button.opens === 'inside' && subAccountId === null && !staysAsIs(button.link)) return <ChooseClient button={button} />;
   return button.opens === 'outside' ? (
     <Button asChild size="sm">
       <a href={button.link} target="_blank" rel="noopener noreferrer" data-testid="announcement-button">
@@ -30,7 +49,7 @@ export function AnnouncementButton({ button, subAccountId }: { button: NonNullab
     </Button>
   ) : (
     <Button asChild size="sm">
-      <AppLink href={announcementHref(button.link, subAccountId)} data-testid="announcement-button">
+      <AppLink href={staysAsIs(button.link) ? button.link : `/s/${subAccountId}${button.link}`} data-testid="announcement-button">
         {button.text}
       </AppLink>
     </Button>
@@ -55,7 +74,7 @@ export function AnnouncementBanners({ subAccountId }: { subAccountId: string | n
         next.delete(banner.id);
         return next;
       });
-      toast({ message: asToolError(error).message, tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
     });
   };
 

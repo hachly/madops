@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::borrow::Cow;
 use std::fmt;
 
 use madops_base_core::json;
@@ -16,11 +17,56 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn csv_data(content: &[u8]) -> Option<&[u8]> {
-    if content.contains(&0) || content.starts_with(b"PK") || std::str::from_utf8(content).is_err() || contains(content, &REPLACEMENT) {
+const FROM_128: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+];
+
+fn windows_text(content: &[u8]) -> Option<String> {
+    let strange = |b: &u8| matches!(b, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d | 0x7f) || (*b < 0x20 && !b"\t\r\n".contains(b));
+    let mut words = content.split(|b| !(b.is_ascii_alphabetic() || *b >= 0xc0));
+    if content.iter().any(strange) || words.any(|w| w.len() > 1 && w.iter().all(|b| *b >= 0xc0)) {
         return None;
     }
-    Some(content.strip_prefix(&BOM).unwrap_or(content))
+    Some(content.iter().map(|&b| if (0x80..0xa0).contains(&b) { FROM_128[b as usize - 0x80] } else { b as char }).collect())
+}
+
+fn separator(data: &[u8]) -> u8 {
+    let (mut quoted, mut semicolons, mut tabs) = (false, 0, 0);
+    for &b in data.trim_ascii_start() {
+        match b {
+            b'"' => quoted = !quoted,
+            _ if quoted => (),
+            b',' => return b',',
+            b'\r' | b'\n' => break,
+            b';' => semicolons += 1,
+            b'\t' => tabs += 1,
+            _ => (),
+        }
+    }
+    if semicolons + tabs == 0 {
+        b','
+    } else if tabs > semicolons {
+        b'\t'
+    } else {
+        b';'
+    }
+}
+
+fn csv_data(content: &[u8]) -> Option<Cow<'_, [u8]>> {
+    if content.contains(&0) || content.starts_with(b"PK") || content.starts_with(b"%PDF") || contains(content, &REPLACEMENT) {
+        return None;
+    }
+    let data = match std::str::from_utf8(content) {
+        Ok(_) => Cow::Borrowed(content.strip_prefix(&BOM).unwrap_or(content)),
+        Err(_) => Cow::Owned(windows_text(content)?.into_bytes()),
+    };
+    let between = separator(&data);
+    if between == b',' {
+        return Some(data);
+    }
+    let (rows, closed) = relaxed_rows(&data, between);
+    let cell = |c: &String| if c.contains(['"', ',', '\r', '\n']) { format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() };
+    closed.then(|| Cow::Owned(rows.iter().map(|row| row.iter().map(cell).collect::<Vec<_>>().join(",") + "\n").collect::<String>().into_bytes()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +79,7 @@ pub fn csv_index(content: &[u8], size: i64) -> Option<CsvIndex> {
     if !(1..=0xffff_ffff).contains(&size) || (content.len() as i64) < 2 * size {
         return None;
     }
-    let data = csv_data(content)?;
+    let Cow::Borrowed(data) = csv_data(content)? else { return None };
     let ends = native::csv_batches(data, size as u32, Some(true))?;
     if ends.len() < 4 || native::parse_csv(&data[..ends[0] as usize]).map(|rows| rows.len()) != Some(1) {
         return None;
@@ -58,7 +104,7 @@ fn record_end(data: &[u8], at: usize) -> usize {
     }
 }
 
-fn relaxed_rows(data: &[u8]) -> (Vec<Vec<String>>, bool) {
+fn relaxed_rows(data: &[u8], between: u8) -> (Vec<Vec<String>>, bool) {
     let mut rows = Vec::new();
     let mut record: Vec<String> = Vec::new();
     let mut field: Vec<u8> = Vec::new();
@@ -83,7 +129,7 @@ fn relaxed_rows(data: &[u8]) -> (Vec<Vec<String>>, bool) {
                 let next = data.get(pos + 1);
                 quoting = false;
                 was_quoting = true;
-                if matches!(next, None | Some(b',')) || record_end(data, pos + 1) > 0 {
+                if next.is_none_or(|b| *b == between) || record_end(data, pos + 1) > 0 {
                     pos += 1;
                     continue;
                 }
@@ -103,7 +149,7 @@ fn relaxed_rows(data: &[u8]) -> (Vec<Vec<String>>, bool) {
                 pos += end;
                 continue;
             }
-            if chr == b',' {
+            if chr == between {
                 record.push(take(&mut field));
                 was_quoting = false;
                 pos += 1;
@@ -129,10 +175,10 @@ fn blank_row(row: &[String]) -> bool {
 
 pub fn parse_csv(content: &[u8], plain_data: bool) -> Option<Vec<Vec<String>>> {
     let data = csv_data(content)?;
-    if let Some(fast) = native::csv_records(data, plain_data.then_some(1), None) {
+    if let Some(fast) = native::csv_records(&data, plain_data.then_some(1), None) {
         return Some(fast.iter().map(|line| unpack(line)).collect());
     }
-    let (rows, closed) = relaxed_rows(data);
+    let (rows, closed) = relaxed_rows(&data, b',');
     if !closed {
         return None;
     }
@@ -170,23 +216,18 @@ enum RowsState {
 
 pub struct CsvRows {
     content: Vec<u8>,
-    bom: usize,
     size: i64,
     options: CsvRowsOptions,
     state: RowsState,
 }
 
 pub fn csv_rows(content: &[u8], size: Option<i64>, options: CsvRowsOptions) -> CsvRows {
-    CsvRows { content: content.to_vec(), bom: 0, size: size.unwrap_or(10_000), options, state: RowsState::Start }
+    CsvRows { content: content.to_vec(), size: size.unwrap_or(10_000), options, state: RowsState::Start }
 }
 
 impl CsvRows {
-    fn data(&self) -> &[u8] {
-        &self.content[self.bom..]
-    }
-
     fn fallback(&self) -> RowsState {
-        let (mut rows, closed) = relaxed_rows(self.data());
+        let (mut rows, closed) = relaxed_rows(&self.content, b',');
         if !closed {
             rows.truncate(rows.len().saturating_sub(STREAM_HELD));
         }
@@ -222,8 +263,8 @@ impl CsvRows {
                         self.state = RowsState::Done;
                         return Err(NotCsv);
                     };
-                    self.bom = self.content.len() - data.len();
-                    let ends = if (1..=0xffff_ffff).contains(&self.size) { native::csv_batches(self.data(), self.size as u32, None) } else { None };
+                    self.content = data.into_owned();
+                    let ends = if (1..=0xffff_ffff).contains(&self.size) { native::csv_batches(&self.content, self.size as u32, None) } else { None };
                     self.state = match ends {
                         Some(ends) => RowsState::Native { ends, at: 0, start: 0 },
                         None => self.fallback(),
@@ -239,7 +280,7 @@ impl CsvRows {
                     *start = end;
                     let plain_from = self.options.plain_data.then_some(if from == 0 { 1 } else { 0 });
                     let column = self.options.column.map(|c| c as u32);
-                    let Some(lines) = native::csv_records(&self.content[self.bom + from..self.bom + end], plain_from, column) else {
+                    let Some(lines) = native::csv_records(&self.content[from..end], plain_from, column) else {
                         self.state = RowsState::Done;
                         return Err(NotCsv);
                     };
@@ -295,8 +336,10 @@ fn quoted_cell(value: &Value) -> String {
     if cell.contains(['"', ',', '\r', '\n']) { format!("\"{}\"", cell.replace('"', "\"\"")) } else { cell }
 }
 
+const MARK: &str = "\u{feff}";
+
 pub fn to_csv(rows: &[Vec<Value>]) -> String {
-    rows.iter().map(|row| row.iter().map(quoted_cell).collect::<Vec<_>>().join(",") + "\n").collect()
+    std::iter::once(MARK.to_owned()).chain(rows.iter().map(|row| row.iter().map(quoted_cell).collect::<Vec<_>>().join(",") + "\n")).collect()
 }
 
 fn strings_csv(rows: &[Vec<String>]) -> String {
@@ -304,7 +347,7 @@ fn strings_csv(rows: &[Vec<String>]) -> String {
 }
 
 pub fn header_csv(columns: &[String]) -> String {
-    strings_csv(&[columns.to_vec()])
+    format!("{MARK}{}", strings_csv(&[columns.to_vec()]))
 }
 
 pub fn csv_bytes(rows: &[Vec<String>]) -> Vec<u8> {

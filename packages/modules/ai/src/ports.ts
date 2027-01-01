@@ -43,7 +43,7 @@ export interface ModelRequest {
   voice?: string;
   responseSchema?: Record<string, unknown>;
   signal?: AbortSignal;
-  thinking?: 'low';
+  thinking?: 'minimal' | 'low' | 'medium' | 'high';
 }
 
 export type ModelReply =
@@ -80,21 +80,3 @@ export function failureOf(error: unknown): ModelFailure | null {
   return code === 'unavailable' || code === 'timeout' || code === 'invalid_key' || code === 'rejected' || code === 'too_long' ? code : null;
 }
 
-export interface SearchRequest {
-  requestId: string;
-  query: string;
-  maxResults?: number;
-  subAccountId?: string;
-}
-
-export interface SearchPage {
-  url: string;
-  title: string;
-  snippet: string;
-  text: string;
-}
-
-export interface SearchPort {
-  readonly provider: string;
-  search(request: SearchRequest): Promise<{ pages: SearchPage[] }>;
-}

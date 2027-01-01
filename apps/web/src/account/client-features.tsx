@@ -8,8 +8,10 @@ import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
+import { useAsksAds } from './running-ads.tsx';
 import { useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsSearch } from '../settings/section.tsx';
+import { featureLabel } from '../shell/features.ts';
 import { clientTabHref, type ClientDetails } from './client-parts.ts';
 import { AppLink, Loaded } from './parts.tsx';
 
@@ -23,15 +25,17 @@ const FEATURE_GROUPS: readonly { id: 'today' | 'customers' | 'grow' | 'run'; mod
   { id: 'run', modules: ['workflows', 'ai', 'payments', 'phone', 'reporting'] },
 ];
 
-export function ClientFeatures({ client }: { client: ClientDetails }) {
+export function ClientFeatures({ client, mayChange }: { client: ClientDetails; mayChange: boolean }) {
   const seats = useToolQuery('client-plans.seats.get', { subAccountId: client.id });
   return (
     <div className="flex max-w-240 flex-col gap-6">
       <Loaded query={seats} rows={6}>
         {(data) => (
           <>
-            <Limits client={client} seats={data} />
-            <Features client={client} features={data.features} />
+            <fieldset className="contents" disabled={!mayChange}>
+              <Limits client={client} seats={data} />
+            </fieldset>
+            <Features client={client} features={data.features} mayChange={mayChange} />
           </>
         )}
       </Loaded>
@@ -124,15 +128,15 @@ function LimitsForm({ client, change }: { client: ClientDetails; change: ReturnT
   );
 }
 
-function Features({ client, features }: { client: ClientDetails; features: Feature[] }) {
+function Features({ client, features, mayChange }: { client: ClientDetails; features: Feature[]; mayChange: boolean }) {
   const { t } = useApp();
-  const { change } = useSettingsChange();
+  const { start, dialog } = useAsksAds({ subAccountId: client.id }, t('agency.clients.bulkChange.turnsOff', { features: t(featureLabel('marketing')) }), t('agency.clients.bulkChange.start', { count: 1 }));
   const [q, setQ] = useState('');
   const [closed, setClosed] = useState<readonly string[]>([]);
-  const nameOf = (module: string) => (module.startsWith('ai.') ? t(`ai.feature.${module.slice(3)}` as Parameters<typeof t>[0]) : t(`agency.feature.${module}` as Parameters<typeof t>[0])) || module;
+  const nameOf = (module: string) => (module.startsWith('ai.') ? t(`ai.feature.${module.slice(3)}` as Parameters<typeof t>[0]) : t(featureLabel(module))) || module;
   const set = (switches: Record<string, boolean>, done: string) =>
-    void change({ tool: 'clients.features.set', input: { target: { subAccountId: client.id }, features: switches }, done: () => done, refresh: ['client-plans.seats.get'], manage: false });
-  const locked = client.deletedAt !== null;
+    start({ tool: 'clients.features.set', input: { target: { subAccountId: client.id }, features: switches }, done: () => done, refresh: ['client-plans.seats.get'], manage: false });
+  const locked = client.deletedAt !== null || !mayChange;
 
   const known = new Set(FEATURE_GROUPS.flatMap((g) => g.modules));
   const groups = [
@@ -207,6 +211,7 @@ function Features({ client, features }: { client: ClientDetails; features: Featu
           })}
         </>
       )}
+      {dialog}
     </SettingsCard>
   );
 }

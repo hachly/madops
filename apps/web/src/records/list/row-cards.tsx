@@ -21,9 +21,10 @@ export interface RowCardsProps {
   isSelected: (row: RecordRow) => boolean;
   onToggle: (row: RecordRow) => void;
   rowLead?: ((row: RecordRow) => ReactNode) | undefined;
+  reasonOf: (id: string) => string | null;
 }
 
-export function RowCards({ kind, subAccountId, label, rows, loading, shown, isSelected, onToggle, rowLead }: RowCardsProps) {
+export function RowCards({ kind, subAccountId, label, rows, loading, shown, isSelected, onToggle, rowLead, reasonOf }: RowCardsProps) {
   const { t } = useApp();
   if (loading) {
     return (
@@ -42,7 +43,9 @@ export function RowCards({ kind, subAccountId, label, rows, loading, shown, isSe
       {rows.map((row) => {
         const name = kind.name(row) || t('records.unnamed');
         const selected = isSelected(row);
-        const lines = shown.filter((ref) => !isEmpty(valueOf(row, ref))).slice(0, CARD_COLUMNS);
+        const reason = reasonOf(row.id);
+        const named = kind.nameFields?.(row) ?? [kind.nameField];
+        const lines = shown.filter((ref) => !named.includes(ref.field.key) && !isEmpty(valueOf(row, ref))).slice(0, CARD_COLUMNS);
         return (
           <li
             key={row.id}
@@ -60,6 +63,7 @@ export function RowCards({ kind, subAccountId, label, rows, loading, shown, isSe
                   {name}
                 </Link>
               </span>
+              {reason ? <span className="min-w-0 truncate text-small text-text-secondary">{reason}</span> : null}
               {lines.map((ref) => (
                 <span key={ref.field.key} className="min-w-0 truncate text-small text-text-secondary">
                   <Value of={ref} row={row} />

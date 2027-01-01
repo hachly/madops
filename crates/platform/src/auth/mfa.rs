@@ -2,22 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::context::{BusinessEventInput, Ctx};
+use std::sync::Arc;
+
+use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::identity::provider::{ExternalProvider, PasskeysToRemove, SecondFactor, SignInError, SocialProvider};
-use madops_base::identity::normal_email_domain;
-use madops_base::kit::{not_a_guess, proof_secret};
-use madops_base::record::{db_of, invalid, not_found, one};
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
+use madops_base::identity::provider::{CheckedSession, PasskeysToRemove, PasswordService, SecondFactor, SocialProvider};
+use madops_base::identity::zitadel::{authenticator_code_matches, new_authenticator_secret};
+use madops_base::kit::{not_a_guess, proof_secret, sign_claims};
+use madops_base::record::{db_of, invalid, not_found};
+use madops_base::secrets::{PutSecret, secrets};
+use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
+use madops_base::tool::{ActionClass, AttemptLimit, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
-use super::common::{At, SIGN_IN, brand_of, count, passed, passwords, quota, sign_in_host_of, social_name, text_of};
+use super::common::{At, SIGN_IN, brand_of, claim_is, claim_number, claim_text, claims_of, count, passed, passwords, quota, sign_in_host_of, social_name, text_of};
 use super::texts::{description, title};
 use crate::sign_in::{EMAIL_UNCONFIRMED_KIND, PASSWORD_UNCHOSEN, mfa_proof};
-use crate::store::{NewObject, PlatformObject, create, delete_on_migrator, find_here, list, save, save_as};
-use crate::util::{EXAMPLE_ID, PEOPLE, defaults, id, instant, is_https, js_trim, migrator, platform_of, platform_tool, require_owner, require_user, same};
+use crate::store::{NewObject, PlatformObject, create, delete_on_migrator, list, save, save_as};
+use crate::util::{EXAMPLE_ID, PEOPLE, defaults, id, instant, js_trim, migrator, platform_of, platform_tool, require_owner, require_user, same};
 
 fn tool(name: &'static str) -> Tool {
     Tool { name, title: title(name), description: description(name), ..defaults() }
@@ -78,12 +82,54 @@ fn second_factor_refused(verdict: SecondFactor, path: &str) -> Option<Error> {
     }
 }
 
+const APP_SECRET: &str = "platform.authenticator-app";
+const SET_UP: &str = "authenticator-set-up";
+const SET_UP_MS: i64 = 15 * 60_000;
+
+fn own(ctx: &Ctx, user_id: &str) -> TenantContext {
+    TenantContext::new(&ctx.tenant.account_id, None, Principal::new(PrincipalKind::User, user_id), 1)
+}
+
+async fn app_secret(ctx: &Ctx, m: &Db, user_id: &str) -> Result<Option<String>, Error> {
+    let newest = m
+        .query(
+            "SELECT data->>'secretId' AS secret FROM platform_objects WHERE account_id = $1 AND kind = 'sign-in' AND deleted_at IS NULL AND user_id = $2 AND data->>'what' = 'factor' AND data->>'method' = 'authenticator' ORDER BY created_at DESC, id DESC LIMIT 1",
+            &[Param::from(ctx.tenant.account_id.as_str()), Param::from(user_id)],
+        )
+        .await?;
+    let Some(id) = newest.first().and_then(|row| row.str("secret")) else { return Ok(None) };
+    let secret = platform_of(ctx)?.database.with_side_tenant(&own(ctx, user_id), |db| async move { secrets::get(&db, &id, APP_SECRET).await }).await?;
+    secret.map(Some).ok_or_else(|| Error::other("an authenticator app's secret is gone"))
+}
+
+pub(super) struct SigningIn<'a> {
+    pub limit: &'a AttemptLimit,
+    pub session: Option<&'a mut CheckedSession>,
+}
+
+pub(super) async fn check_code(ctx: &Ctx, m: &Db, service: &Arc<dyn PasswordService>, at: &At, user_id: &str, code: &str, signing_in: Option<SigningIn<'_>>) -> Result<SecondFactor, Error> {
+    let code = js_trim(code);
+    let app = if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) { app_secret(ctx, m, user_id).await? } else { None };
+    let (limit, session) = signing_in.map_or((None, None), |s| (Some(s.limit), s.session));
+    let Some(secret) = app else { return Ok(service.check_second_factor(&at.host, &at.email, code, session).await?) };
+    if let Some(limit) = limit {
+        count(ctx, limit, user_id).await?;
+    }
+    if !authenticator_code_matches(&secret, code, ctx.now()) {
+        return Ok(SecondFactor::Wrong);
+    }
+    if let Some(limit) = limit {
+        passed(ctx, limit, user_id).await?;
+    }
+    Ok(SecondFactor::Passed)
+}
+
 async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let me = require_user(&ctx.tenant)?;
     let p = platform_of(&ctx)?;
     let m = migrator(&p).await?;
     let at = sign_in_host_of(&ctx, &m, &me).await?;
-    let (Some(service), Some(At { host, email })) = (passwords(&ctx), at) else {
+    let (Some(service), Some(at)) = (passwords(&ctx), at) else {
         return Err(invalid("method", "Two-factor needs the sign-in service, which is not connected here.").into());
     };
     let existing = m
@@ -92,19 +138,46 @@ async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
             &[Param::from(ctx.tenant.account_id.as_str()), Param::from(me.as_str())],
         )
         .await?;
-    if !existing.is_empty() {
+    let method = text_of(&input, "method").unwrap_or_default().to_owned();
+    let key = p.key("tool-links")?;
+    let set_up = text_of(&input, "setUp").filter(|_| method == "authenticator").map(|token| claims_of(Some(&key), token));
+    if let Some(claims) = &set_up {
+        let mine = claim_is(claims, "k", Some(SET_UP)) && claim_is(claims, "a", Some(&ctx.tenant.account_id)) && claim_is(claims, "u", Some(&me));
+        if !mine || claim_number(claims, "x").is_none_or(|until| until <= ctx.now() as f64) {
+            return Err(invalid("setUp", "This set-up has expired. Start again.").into());
+        }
+    }
+    let proven = set_up.as_ref().is_some_and(|claims| claims.get("p") == Some(&Value::Bool(true)));
+    if !existing.is_empty() && !proven {
         let code = text_of(&input, "proof").map(js_trim).unwrap_or("");
         if code.is_empty() {
             return Err(invalid("proof", "Enter a code from your authenticator app, or a recovery code, to replace your second factor.").into());
         }
         count(&ctx, &mfa_proof(), &me).await?;
-        let verdict = service.check_second_factor(&host, &email, code).await?;
+        let verdict = check_code(&ctx, &m, &service, &at, &me, code, None).await?;
         if let Some(refused) = second_factor_refused(verdict, "proof") {
             return Err(refused);
         }
         passed(&ctx, &mfa_proof(), &me).await?;
     }
-    let method = text_of(&input, "method").unwrap_or_default().to_owned();
+    let brand = brand_of(&ctx).await?.map(|b| b.name).unwrap_or_default();
+    let mut secret_id = None;
+    if method == "authenticator" {
+        let Some(claims) = &set_up else {
+            let secret = new_authenticator_secret();
+            let started = sign_claims(&key, &json!({ "k": SET_UP, "a": ctx.tenant.account_id, "u": me, "s": secret, "p": !existing.is_empty(), "x": ctx.now() + SET_UP_MS }));
+            return Ok(kept(&ctx, json!({ "method": method, "secret": secret, "setUp": started, "recoveryCodes": [], "host": brand })));
+        };
+        let secret = claim_text(claims, "s").unwrap_or_default().to_owned();
+        count(&ctx, &mfa_proof(), &me).await?;
+        if !authenticator_code_matches(&secret, text_of(&input, "code").map(js_trim).unwrap_or(""), ctx.now()) {
+            return Err(invalid("code", "The code is wrong.").into());
+        }
+        passed(&ctx, &mfa_proof(), &me).await?;
+        let sealed = PutSecret { purpose: APP_SECRET.into(), value: secret, sub_account_id: None };
+        secret_id = Some(p.database.with_side_tenant(&own(&ctx, &me), |db| async move { secrets::put(&db, sealed).await }).await?);
+    }
+    let At { host, email } = at;
     let passkey = input.get("passkey");
     if method == "passkey" {
         let Some(registration) = passkey else { return Err(invalid("passkey", "Make the passkey with this device's authenticator first.").into()) };
@@ -112,7 +185,6 @@ async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(invalid("passkey", "The passkey did not verify; make it again on this page.").into());
         }
     }
-    let value = if method == "authenticator" { Some(service.add_authenticator(&host, &email).await?) } else { None };
     let codes = service.add_recovery_codes(&host, &email).await?;
     if method == "authenticator" {
         for old in factors_of(&ctx, &me).await?.into_iter().filter(|f| method_of(f) == Some("authenticator")) {
@@ -129,6 +201,9 @@ async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
             data.insert("passkeyId".into(), json!(id));
         }
     }
+    if let Some(id) = secret_id {
+        data.insert("secretId".into(), json!(id));
+    }
     create(&ctx, NewObject::new(SIGN_IN, Value::Object(data)).account().of_user(me.clone())).await?;
     if method == "passkey" {
         delete_on_migrator(
@@ -140,8 +215,7 @@ async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .await?;
     }
-    let brand = brand_of(&ctx).await?;
-    Ok(json!({ "method": method, "secret": value, "recoveryCodes": codes, "host": brand.map(|b| b.name).unwrap_or_default() }))
+    Ok(json!({ "method": method, "secret": null, "setUp": null, "recoveryCodes": codes, "host": brand }))
 }
 
 pub fn enrol_tool() -> Tool {
@@ -150,15 +224,18 @@ pub fn enrol_tool() -> Tool {
             ("method", method_enum()),
             ("proof", proof_secret(z::string().max(100), None).optional()),
             ("passkey", not_a_guess(z::unknown()).optional()),
+            ("setUp", not_a_guess(z::string().max(2000)).optional()),
+            ("code", proof_secret(z::string().max(100), None).optional()),
         ]),
-        output: z::object([("method", method_enum()), ("secret", z::string().nullable()), ("recoveryCodes", z::array(z::string())), ("host", z::string())]),
-        shown_once: vec!["secret", "recoveryCodes"],
+        output: z::object([("method", method_enum()), ("secret", z::string().nullable()), ("setUp", z::string().nullable()), ("recoveryCodes", z::array(z::string())), ("host", z::string())]),
+        shown_once: vec!["secret", "setUp", "recoveryCodes"],
         changes_sign_in: Some("the second factors you sign in with"),
         tables: vec!["platform_objects"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("Remove the factor with auth.mfa.remove, which asks for your password or a code first."),
         principals: PEOPLE.to_vec(),
         permission: contacts_view(),
+        any_role: true,
         attempt_limits: vec![mfa_proof()],
         examples: vec![json!({ "method": "authenticator" })],
         handler: handler(enrol),
@@ -191,6 +268,7 @@ pub fn passkey_options_tool() -> Tool {
         action_class: ActionClass::Read,
         principals: PEOPLE.to_vec(),
         permission: contacts_view(),
+        any_role: true,
         examples: vec![json!({})],
         handler: handler(passkey_options),
         ..tool("auth.mfa.passkey-options")
@@ -217,6 +295,7 @@ pub fn list_tool() -> Tool {
         action_class: ActionClass::Read,
         principals: PEOPLE.to_vec(),
         permission: contacts_view(),
+        any_role: true,
         examples: vec![json!({})],
         handler: handler(mfa_list),
         ..tool("auth.mfa.list")
@@ -232,7 +311,7 @@ async fn mfa_remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let p = platform_of(&ctx)?;
     let m = migrator(&p).await?;
     let at = sign_in_host_of(&ctx, &m, &me).await?;
-    let (Some(service), Some(At { host, email })) = (service, at) else {
+    let (Some(service), Some(at)) = (service, at) else {
         return Err(invalid("id", "Removing a factor needs the sign-in service, which is not connected here.").into());
     };
     let target_method = method_of(&target).map(str::to_owned);
@@ -255,14 +334,15 @@ async fn mfa_remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     count(&ctx, &mfa_proof(), &me).await?;
     if !code.is_empty() {
-        let verdict = service.check_second_factor(&host, &email, code).await?;
+        let verdict = check_code(&ctx, &m, &service, &at, &me, code, None).await?;
         if let Some(refused) = second_factor_refused(verdict, "code") {
             return Err(refused);
         }
-    } else if !service.check_password(&host, &email, password).await? {
+    } else if service.check_password(&at.host, &at.email, password).await?.is_none() {
         return Err(invalid("password", "The password is wrong.").into());
     }
     passed(&ctx, &mfa_proof(), &me).await?;
+    let At { host, email } = at;
     for row in &going {
         save_as(&ctx, row, row.data.clone(), Some(true)).await?;
     }
@@ -309,6 +389,7 @@ pub fn remove_tool() -> Tool {
         undo: UndoRule::none("Add the factor again with auth.mfa.enrol."),
         principals: PEOPLE.to_vec(),
         permission: contacts_view(),
+        any_role: true,
         account_shared: vec!["id"],
         attempt_limits: vec![mfa_proof()],
         examples: vec![json!({ "id": EXAMPLE_ID, "password": "example-password" })],
@@ -363,137 +444,6 @@ pub fn require_tool() -> Tool {
     })
 }
 
-async fn brand_app_host(m: &Db, account_id: &str, brand_id: &str) -> Result<Option<String>, Error> {
-    let found = m
-        .query(
-            "SELECT host FROM identity.hosts WHERE account_id = $1 AND brand_id = $2 AND kind = 'app' AND removed_at IS NULL ORDER BY created_at, host LIMIT 1",
-            &[Param::from(account_id), Param::from(brand_id)],
-        )
-        .await?;
-    Ok(found.first().and_then(|row| row.str("host")))
-}
-
-fn sso_schema() -> z::Schema {
-    z::object([("id", id()), ("brandId", id()), ("issuer", z::string()), ("enforced", z::boolean()), ("emailDomains", z::array(z::string()))])
-}
-
-fn sso_out(o: &PlatformObject) -> Value {
-    let field = |key: &str| o.get(key).cloned().unwrap_or(Value::Null);
-    json!({ "id": o.id, "brandId": field("brandId"), "issuer": field("issuer"), "enforced": field("enforced"), "emailDomains": field("emailDomains") })
-}
-
-async fn sso_connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    require_owner(&ctx).await?;
-    let brand_id = text_of(&input, "brandId").unwrap_or_default().to_owned();
-    if one(db_of(&ctx)?, "SELECT 1 FROM brands WHERE account_id = tenancy.account_id() AND id = $1", &[Param::from(brand_id.as_str())]).await?.is_none() {
-        return Err(not_found().into());
-    }
-    let issuer = text_of(&input, "issuer").unwrap_or_default().to_owned();
-    if !is_https(&issuer) {
-        return Err(invalid("issuer", "The provider must be reached over https.").into());
-    }
-    let mut email_domains: Vec<String> = Vec::new();
-    for domain in input.get("emailDomains").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        let normal = normal_email_domain(domain);
-        if !normal.is_empty() && !email_domains.contains(&normal) {
-            email_domains.push(normal);
-        }
-    }
-    if email_domains.is_empty() {
-        return Err(invalid("emailDomains", "Name the email domains whose people may sign in through this connection (at least one, such as your own work email's domain).").into());
-    }
-    let p = platform_of(&ctx)?;
-    let m = migrator(&p).await?;
-    let host = brand_app_host(&m, &ctx.tenant.account_id, &brand_id).await?;
-    let (Some(service), Some(host)) = (passwords(&ctx), host) else {
-        return Err(invalid("brandId", "Single sign-on needs the sign-in service on one of the Brand's app hosts, which is not set up here.").into());
-    };
-    let client_id = text_of(&input, "clientId").unwrap_or_default().to_owned();
-    let client_secret = text_of(&input, "clientSecret").unwrap_or_default().to_owned();
-    let provider = ExternalProvider { issuer: issuer.clone(), client_id: client_id.clone(), client_secret };
-    let idp = match service.add_identity_provider(&host, &provider).await {
-        Ok(idp) => idp,
-        Err(SignInError::Refused(refusal)) => return Err(invalid("issuer", format!("The identity provider could not be added: {}", refusal.0)).into()),
-        Err(SignInError::Failed(error)) => return Err(error),
-    };
-    let data = json!({ "what": "sso", "brandId": brand_id, "issuer": issuer, "clientId": client_id, "idpId": idp, "enforced": false, "emailDomains": email_domains });
-    let made = create(&ctx, NewObject::new(SIGN_IN, data).account()).await?;
-    Ok(json!({ "id": made.id, "brandId": brand_id, "issuer": issuer, "enforced": false, "emailDomains": email_domains }))
-}
-
-pub fn sso_connect_tool() -> Tool {
-    platform_tool(Tool {
-        input: z::object([
-            ("brandId", id()),
-            ("issuer", z::url()),
-            ("clientId", z::string()),
-            ("clientSecret", z::string()),
-            ("emailDomains", z::array(z::string()).default(json!([]))),
-        ]),
-        output: sso_schema(),
-        tables: vec!["platform_objects"],
-        action_class: ActionClass::Reversible,
-        scope: ToolScope::Account,
-        sensitive: Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments)),
-        permission: manage_settings(),
-        examples: vec![json!({ "brandId": EXAMPLE_ID, "issuer": "https://login.example.com", "clientId": "madops", "clientSecret": "secret-value", "emailDomains": ["example.com"] })],
-        owner: true,
-        handler: handler(sso_connect),
-        ..tool("auth.sso.connect")
-    })
-}
-
-async fn sso_enforce(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    require_owner(&ctx).await?;
-    let wanted = text_of(&input, "id").unwrap_or_default();
-    let found = find_here(&ctx, SIGN_IN, wanted, true, false).await?;
-    let Some(found) = found.filter(|f| f.text("what") == Some("sso")) else { return Err(not_found().into()) };
-    let mut data = found.data_map();
-    data.insert("enforced".into(), input.get("enforced").cloned().unwrap_or(Value::Bool(false)));
-    let saved = save(&ctx, &found, Value::Object(data)).await?;
-    if saved.version == found.version {
-        ctx.activity.keep();
-    }
-    Ok(sso_out(&saved))
-}
-
-pub fn sso_enforce_tool() -> Tool {
-    platform_tool(Tool {
-        input: z::object([("id", id()), ("enforced", z::boolean())]),
-        output: sso_schema(),
-        tables: vec!["platform_objects"],
-        action_class: ActionClass::Reversible,
-        scope: ToolScope::Account,
-        sensitive: Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments)),
-        permission: manage_settings(),
-        examples: vec![json!({ "id": EXAMPLE_ID, "enforced": true })],
-        owner: true,
-        handler: handler(sso_enforce),
-        ..tool("auth.sso.enforce")
-    })
-}
-
-async fn sso_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let brand = text_of(&input, "brandId");
-    let found = list(db_of(&ctx)?, SIGN_IN, "o.data->>'what' = 'sso' AND o.user_id IS NULL", &[]).await?;
-    let connections: Vec<Value> = found.iter().filter(|o| brand.is_none() || o.text("brandId") == brand).map(sso_out).collect();
-    Ok(json!({ "connections": connections }))
-}
-
-pub fn sso_list_tool() -> Tool {
-    platform_tool(Tool {
-        input: z::object([("brandId", id().optional())]),
-        output: z::object([("connections", z::array(sso_schema()))]),
-        tables: vec![],
-        action_class: ActionClass::Read,
-        scope: ToolScope::Account,
-        permission: manage_settings(),
-        examples: vec![json!({})],
-        handler: handler(sso_list),
-        ..tool("auth.sso.list")
-    })
-}
-
 async fn social_link(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let me = require_user(&ctx.tenant)?;
     let code = text_of(&input, "code").unwrap_or_default();
@@ -517,13 +467,14 @@ async fn social_link(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn social_link_tool() -> Tool {
     platform_tool(Tool {
-        input: z::object([("provider", z::enumeration(&["google", "microsoft", "apple"])), ("code", z::string())]),
+        input: z::object([("provider", z::enumeration(&["google", "microsoft", "apple"])), ("code", not_a_guess(z::string()))]),
         output: z::object([("provider", z::string()), ("linked", z::boolean())]),
         changes_sign_in: Some("the outside sign-ins you sign in with"),
         tables: vec!["platform_objects"],
         action_class: ActionClass::Reversible,
         principals: PEOPLE.to_vec(),
         permission: contacts_view(),
+        any_role: true,
         examples: vec![json!({ "provider": "google", "code": "code-from-google" })],
         handler: handler(social_link),
         ..tool("auth.social.link")

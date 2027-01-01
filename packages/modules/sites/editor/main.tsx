@@ -10,8 +10,6 @@ import { isSection, renderSection } from '../src/render/sections.ts';
 import { propLabel } from '../src/prop-labels.ts';
 import { baseCss } from '../src/render/base-css.ts';
 import { INNER_PARTS, lookCss, type InnerLook, type InnerPart, type Look, type Side } from '../src/render/look.ts';
-import { AiComposer, type ComposerChip, type ComposerText, type RecordedAudio } from '@mados/ui';
-import { Crosshair, Image as PictureIcon } from 'lucide-react';
 
 interface PropSpec {
   name: string;
@@ -35,7 +33,6 @@ interface Part {
 }
 interface Init {
   token: string;
-  uiCss?: string;
   api: string;
   subAccountId: string;
   projectId: string;
@@ -843,7 +840,7 @@ function render(type: string, props: Record<string, unknown>): ReactNode {
       case 'calendar': {
         const link = str(props['link']).trim();
         const page = /^https?:\/\//.test(link) && URL.canParse(link) ? new URL(link) : null;
-        return page !== null && page.pathname.startsWith('/book/') ? framed(page.href, 720, 'Book a time') : h('div', { className: `${cls} ed-empty` }, 'Calendar: give its booking page');
+        return page !== null && page.pathname.startsWith('/book/') ? framed(page.href, 720, 'Book a time') : h('div', { className: `${cls} ed-empty` }, str(props['calendarId']) === '' ? 'Calendar: choose one' : 'The booking calendar shows here on the published page.');
       }
       default:
         if (type.startsWith('custom/')) {
@@ -897,45 +894,9 @@ interface Session {
   version: number;
 }
 
-type Panel = 'ai' | 'add' | 'layers' | 'styles' | 'history' | null;
+type Panel = 'add' | 'layers' | 'styles' | 'history' | null;
 
-interface ChatTurn {
-  id: number;
-  who: 'you' | 'ai';
-  text: string;
-  chips?: string[];
-  before?: number;
-  changes?: { path: string; label: string }[];
-  missing?: string[];
-  seconds?: number;
-  undone?: boolean;
-  error?: boolean;
-}
-
-interface Chip {
-  path: string;
-  label: string;
-}
-
-interface StudioOut {
-  reply: string;
-  question: { text: string; options: string[] } | null;
-  missing: string[];
-  changes: { path: string; label: string }[];
-  before: number;
-  project: { version: number } | null;
-  run: { id: string; status: string; doing: string; error: string | null } | null;
-}
-
-interface Picture {
-  name: string;
-  contentType: string;
-  contentBase64: string;
-}
-const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-const PICTURE_BYTES = 7 * 1024 * 1024;
-
-type DraftPageState = 'waiting' | 'writing' | 'written' | 'reviewing' | 'done' | 'failed';
+type DraftPageState = 'waiting' | 'writing' | 'written' | 'done' | 'failed';
 interface Draft {
   id?: string;
   status: 'running' | 'done' | 'failed' | 'discarded';
@@ -952,11 +913,10 @@ const PAGE_STATE: Record<DraftPageState, [string, string]> = {
   waiting: ['○', 'Waiting'],
   writing: ['◐', 'Writing'],
   written: ['✓', 'Written'],
-  reviewing: ['◐', 'Checking'],
   done: ['✓', 'Done'],
   failed: ['✕', 'Not written'],
 };
-const KEPT_STATES: readonly DraftPageState[] = ['written', 'reviewing', 'done'];
+const KEPT_STATES: readonly DraftPageState[] = ['written', 'done'];
 
 function DraftCard(props: { draft: Draft; pageId: string; acting: 'retry' | 'discard' | null; problem: string | null; behind: boolean; onRetry: () => void; onDiscard: () => void; onShowLatest: () => void; onDismiss: () => void }) {
   const { draft } = props;
@@ -983,7 +943,6 @@ function DraftCard(props: { draft: Draft; pageId: string; acting: 'retry' | 'dis
       h('p', { className: 'ed-hint' }, `${draft.doing || 'Writing'}… ${draft.done} of ${draft.total} steps`),
       list,
       props.behind ? h('div', { className: 'ed-draft-behind' }, h('p', { className: 'ed-hint' }, 'The AI wrote more of this page while you were editing it.'), h('button', { className: 'ed-chip-btn', onClick: props.onShowLatest }, 'Show it')) : null,
-      h('p', { className: 'ed-hint' }, 'You can chat to change it as soon as it is written.'),
     );
   if (draft.status === 'failed')
     return h(
@@ -1007,189 +966,6 @@ function DraftCard(props: { draft: Draft; pageId: string; acting: 'retry' | 'dis
     { className: 'ed-draft ed-draft-done', 'data-status': 'done' },
     h('div', { className: 'ed-changes-head' }, h('strong', null, `Your ${what} is drafted`), h('button', { className: 'ed-chip-btn', onClick: props.onDismiss, 'aria-label': 'Hide this' }, 'Hide')),
     draft.notes.length ? h('div', { className: 'ed-missing' }, h('strong', null, 'To finish before you publish'), h('ul', null, ...draft.notes.map((n) => h('li', { key: n }, n)))) : null,
-    h('p', { className: 'ed-hint' }, 'Keep chatting below to change anything, or click a part of the page to ask about it.'),
-  );
-}
-
-const COMPOSER_TEXT: ComposerText = {
-  placeholder: 'Plan, build, change anything…',
-  send: 'Send',
-  stop: 'Stop',
-  removeChip: (label) => `Remove ${label}`,
-  micStart: 'Speak',
-  micStop: 'Done: put the words in the box',
-  micCancel: 'Cancel: throw the recording away',
-  nothingHeard: 'Nothing was heard. Try again, a little closer to the microphone.',
-  micWorking: 'Writing what you said…',
-  listening: 'Listening…',
-  micBlocked: 'The microphone is blocked. Allow it in your browser, or type instead.',
-  micUnavailable: 'No microphone found. Type instead.',
-};
-const FROM_PICTURE = 'Build this page from the picture.';
-
-const SUGGESTIONS = ['Make the first section say who this is for', 'Add a section answering the three questions people ask most', 'Make this page work better on phones'];
-
-function AskAi(props: {
-  turns: ChatTurn[];
-  working: number | null;
-  stoppable: boolean;
-  doing: string | null;
-  question: { text: string; options: string[] } | null;
-  chips: Chip[];
-  onRemoveChip: (path: string) => void;
-  onAsk: (text: string, answer?: string, pictures?: Picture[]) => void;
-  onRevert: (turn: ChatTurn) => void;
-  onUndo: (turn: ChatTurn) => void;
-  onStop: () => void;
-  onDictate: (audio: RecordedAudio) => Promise<string>;
-  locked: boolean;
-  draft: ReactNode;
-}) {
-  const [tab, setTab] = useState<'build' | 'assist'>('build');
-  const [text, setText] = useState('');
-  const [refused, setRefused] = useState<string | null>(null);
-  const [assist, setAssist] = useState({ business: '', goal: '', audience: '', offer: '' });
-  const [choice, setChoice] = useState<string>('');
-  const [pictures, setPictures] = useState<Picture[]>([]);
-  const [pictureProblem, setPictureProblem] = useState<string | null>(null);
-  const log = useRef<HTMLDivElement | null>(null);
-  const attach = (e: { target: HTMLInputElement }) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!PICTURE_TYPES.includes(file.type)) return setPictureProblem('Attach a PNG, JPEG or WebP picture.');
-    if (file.size > PICTURE_BYTES) return setPictureProblem('A picture is at most 7 MB.');
-    setPictureProblem(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const contentBase64 = (typeof reader.result === 'string' ? reader.result : '').replace(/^data:[^,]*,/, '');
-      setPictures((all) => [...all, { name: file.name, contentType: file.type, contentBase64 }].slice(-2));
-      setText((words) => (words.trim() === '' ? FROM_PICTURE : words));
-    };
-    reader.readAsDataURL(file);
-  };
-  useEffect(() => {
-    if (props.turns.length > 0 || props.working !== null) log.current?.scrollTo({ top: log.current.scrollHeight });
-  }, [props.turns.length, props.working]);
-  const send = () => {
-    if ((text.trim() === '' && pictures.length === 0) || props.working !== null || props.locked) return;
-    props.onAsk(text.trim() || FROM_PICTURE, undefined, pictures);
-    setText('');
-    setPictures([]);
-  };
-  const generate = () => {
-    const words = [`Build this page for ${assist.business || '[the business]'}.`, assist.goal && `The page's one goal: ${assist.goal}.`, assist.audience && `Who it is for: ${assist.audience}.`, assist.offer && `What we offer: ${assist.offer}.`].filter(Boolean).join(' ');
-    setTab('build');
-    props.onAsk(words);
-  };
-  return h(
-    'div',
-    { className: 'ed-ai' },
-    h('div', { className: 'ed-panel-head' }, h('span', { className: 'ed-ai-mark' }, '✦'), h('strong', null, 'Ask AI')),
-    h('div', { className: 'ed-seg' }, h('button', { 'aria-pressed': tab === 'assist', onClick: () => setTab('assist') }, 'Assist'), h('button', { 'aria-pressed': tab === 'build', onClick: () => setTab('build') }, 'Build')),
-    tab === 'assist'
-      ? h(
-          'div',
-          { className: 'ed-assist' },
-          h('p', { className: 'ed-ai-hello' }, "Let's set the foundations"),
-          ...(
-            [
-              ['business', 'Business and what it does'],
-              ['goal', 'Goal of this page'],
-              ['audience', 'Who it is for'],
-              ['offer', 'What you offer'],
-            ] as const
-          ).map(([key, label]) => h('label', { key, className: 'ed-field' }, h('span', null, label), h('input', { value: assist[key], onChange: (e: { target: HTMLInputElement }) => setAssist({ ...assist, [key]: e.target.value }) }))),
-          h('button', { className: 'ed-primary ed-ai-go', disabled: props.working !== null || props.locked || assist.business.trim() === '', onClick: generate }, '✦ Generate'),
-          h('p', { className: 'ed-hint' }, 'Or describe the page in Build, or paste a web address to rebuild it with your styles.'),
-        )
-      : h(
-          Fragment,
-          null,
-          h(
-            'div',
-            { className: 'ed-ai-log', ref: log },
-            props.draft,
-            props.turns.length === 0 && !props.locked
-              ? h(
-                  'div',
-                  { className: 'ed-ai-empty' },
-                  h('p', { className: 'ed-ai-hello' }, 'How can I help?'),
-                  h('p', { className: 'ed-hint' }, 'Click a part of the page to ask about it, or start with one of these.'),
-                  h('div', { className: 'ed-sugs' }, ...SUGGESTIONS.map((s) => h('button', { key: s, className: 'ed-sug', disabled: props.working !== null, onClick: () => props.onAsk(s) }, s))),
-                )
-              : null,
-            ...props.turns.map((turn) =>
-              turn.who === 'you'
-                ? h(
-                    'div',
-                    { key: turn.id, className: 'ed-msg-you' },
-                    turn.chips?.length ? h('div', { className: 'ed-chips' }, ...turn.chips.map((c) => h('span', { key: c, className: 'ed-chip' }, '⌖ ', c))) : null,
-                    h('p', null, turn.text),
-                    turn.before !== undefined ? h('button', { className: 'ed-revert', title: 'Revert: put the Site back as it was before this ask', onClick: () => props.onRevert(turn) }, '↺ Revert') : null,
-                  )
-                : h(
-                    'div',
-                    { key: turn.id, className: turn.error ? 'ed-msg-ai ed-msg-error' : 'ed-msg-ai' },
-                    h('p', null, turn.text),
-                    turn.missing?.length ? h('div', { className: 'ed-missing' }, h('strong', null, 'Still needs you'), h('ul', null, ...turn.missing.map((m) => h('li', { key: m }, m)))) : null,
-                    turn.changes?.length
-                      ? h(
-                          'div',
-                          { className: 'ed-changes' },
-                          h('div', { className: 'ed-changes-head' }, h('strong', null, 'Changes'), turn.undone ? h('span', { className: 'ed-hint' }, 'Undone') : h('button', { className: 'ed-chip-btn', onClick: () => props.onUndo(turn) }, 'Undo')),
-                          ...turn.changes.map((c) => h('div', { key: c.path, className: 'ed-change' }, c.label)),
-                        )
-                      : null,
-                    turn.seconds !== undefined ? h('p', { className: 'ed-time' }, `in ${turn.seconds} s`) : null,
-                  ),
-            ),
-            props.working !== null ? h('div', { className: 'ed-msg-ai ed-working' }, h('span', { className: 'ed-dots' }, '●●●'), props.working < 0 ? ' Stopping…' : ` ${props.doing ?? 'Working'}… ${props.working} s`) : null,
-          ),
-          props.question !== null
-            ? h(
-                'div',
-                { className: 'ed-question' },
-                h('p', { className: 'ed-hint' }, 'Question'),
-                h('p', { className: 'ed-q-text' }, props.question.text),
-                ...props.question.options.map((option, i) =>
-                  h('button', { key: option, className: 'ed-q-option', 'aria-pressed': choice === option, onClick: () => setChoice(option) }, h('span', { className: 'ed-q-letter' }, String.fromCharCode(65 + i)), option),
-                ),
-                h('input', { className: 'ed-q-free', placeholder: 'Something else…', maxLength: 500, value: props.question.options.includes(choice) ? '' : choice, onChange: (e: { target: HTMLInputElement }) => setChoice(e.target.value) }),
-                h('button', { className: 'ed-primary', disabled: choice.trim() === '', onClick: () => props.onAsk('', choice.trim()) }, 'Continue'),
-              )
-            : h(
-                'div',
-                { className: 'ed-composer' },
-                pictureProblem ? h('p', { className: 'ed-hint', role: 'alert' }, pictureProblem) : null,
-                refused ? h('p', { className: 'ed-hint', role: 'alert' }, refused) : null,
-                h(AiComposer, {
-                  value: text,
-                  onValueChange: (next: string) => {
-                    setRefused(null);
-                    setText(next);
-                  },
-                  onSubmit: send,
-                  text: COMPOSER_TEXT,
-                  disabled: props.locked,
-                  busy: props.working !== null,
-                  ...(props.working !== null && props.stoppable ? { onStop: props.onStop } : {}),
-                  chips: [
-                    ...props.chips.map((c): ComposerChip => ({ key: c.path, label: c.label, icon: Crosshair })),
-                    ...pictures.map((p, i): ComposerChip => ({ key: `picture-${i}`, label: `Picture: ${p.name.slice(0, 24)}`, icon: PictureIcon })),
-                  ],
-                  onRemoveChip: (key: string) => (key.startsWith('picture-') ? setPictures((all) => all.filter((_, j) => `picture-${j}` !== key)) : props.onRemoveChip(key)),
-                  transcribe: props.onDictate,
-                  onDictationProblem: setRefused,
-                  tools: h('label', { className: 'ed-attach', title: 'Build from a picture: a design, a screenshot or a sketch' }, '+ Picture', h('input', { type: 'file', accept: PICTURE_TYPES.join(','), hidden: true, disabled: props.locked, onChange: attach })),
-                  maxLength: 4000,
-                  placeholder: props.locked ? 'Ask once the draft is written' : props.chips.length ? 'Ask for a change to this part…' : COMPOSER_TEXT.placeholder,
-                  testId: 'ed-ask',
-                }),
-                h('p', { className: 'ed-hint' }, 'Click the page to pick a part'),
-              ),
-          h('p', { className: 'ed-foot-note' }, 'AI never makes up your facts: it leaves placeholders for you to fill.'),
-        ),
   );
 }
 
@@ -1409,20 +1185,11 @@ function useRoom(): [RefObject<HTMLElement | null>, number] {
   return [box, room];
 }
 
-function Canvas({ live, previewUrl, building, zoom, empty, onStart, onPicked, frameRef }: { live: boolean; previewUrl: string | null; building: boolean; zoom: 'fit' | '100'; empty: boolean; onStart: (how: 'blank' | 'element' | 'ai') => void; onPicked: (chip: Chip) => void; frameRef: RefObject<HTMLIFrameElement | null> }) {
+function Canvas({ live, previewUrl, building, zoom, empty, onStart }: { live: boolean; previewUrl: string | null; building: boolean; zoom: 'fit' | '100'; empty: boolean; onStart: (how: 'blank' | 'element') => void }) {
   const width = usePuck((s) => s.appState.ui.viewports.current.width);
   const [box, room] = useRoom();
   const px = width === '100%' ? room : width;
   const scale = zoom === 'fit' ? Math.min(1, room / px) : 1;
-  useEffect(() => {
-    const heard = (event: MessageEvent<unknown>) => {
-      if (event.source !== frameRef.current?.contentWindow) return;
-      const d = event.data as { type?: string; path?: string; tag?: string; text?: string };
-      if (d.type === 'mados-picked' && typeof d.path === 'string' && /^\d+(\.\d+)*$/.test(d.path)) onPicked({ path: d.path, label: (d.text ?? '').slice(0, 30) || d.tag || 'Part' });
-    };
-    window.addEventListener('message', heard);
-    return () => window.removeEventListener('message', heard);
-  }, [onPicked, frameRef]);
   const frame = { width: px, height: `${100 / scale}%`, transform: `scale(${scale})` };
   const sizer = { width: Math.round(px * scale) };
   return h(
@@ -1439,11 +1206,9 @@ function Canvas({ live, previewUrl, building, zoom, empty, onStart, onPicked, fr
           previewUrl
             ? h('iframe', {
                 key: previewUrl,
-                ref: frameRef,
                 src: previewUrl,
                 title: 'Live preview',
                 sandbox: 'allow-scripts allow-forms',
-                onLoad: () => frameRef.current?.contentWindow?.postMessage({ type: 'mados-pick', on: true }, '*'),
               })
             : null,
         ),
@@ -1455,8 +1220,8 @@ function Canvas({ live, previewUrl, building, zoom, empty, onStart, onPicked, fr
           'div',
           { className: 'ed-start' },
           h('h2', null, 'Start creating your page'),
-          h('p', null, 'Add a blank section, insert an element, or let AI build it from a description or a web address.'),
-          h('div', { className: 'ed-start-buttons' }, h('button', { onClick: () => onStart('blank') }, '▭ Blank section'), h('button', { onClick: () => onStart('element') }, '＋ Insert element'), h('button', { className: 'ed-ai-btn', onClick: () => onStart('ai') }, '✦ Generate with AI')),
+          h('p', null, 'Add a blank section or insert an element.'),
+          h('div', { className: 'ed-start-buttons' }, h('button', { onClick: () => onStart('blank') }, '▭ Blank section'), h('button', { onClick: () => onStart('element') }, '＋ Insert element')),
         )
       : null,
   );
@@ -1542,15 +1307,6 @@ function zoneItems(data: Data, zone: string | undefined): readonly { type: strin
   return find(data.content) ?? [];
 }
 
-function pathOf(items: readonly { props: Record<string, unknown> }[], id: string, at: number[] = []): string | null {
-  for (const [i, item] of items.entries()) {
-    if (item.props['id'] === id) return [...at, i].join('.');
-    const inner = Array.isArray(item.props['children']) ? pathOf(item.props['children'] as never, id, [...at, i]) : null;
-    if (inner) return inner;
-  }
-  return null;
-}
-
 function MoveBar({ label, children, parentAction, dragHandle }: { label?: string; children: ReactNode; parentAction: ReactNode; dragHandle?: ReactNode }) {
   const dispatch = usePuck((s) => s.dispatch);
   const selector = usePuck((s) => s.appState.ui.itemSelector);
@@ -1576,11 +1332,9 @@ function Frame(props: {
   holders: ReadonlySet<string>;
   onSaveTokens: (t: Record<string, string>) => void;
   onRestore: (version: number) => void;
-  ai: Parameters<typeof AskAi>[0];
+  draft: ReactNode;
   previewUrl: string | null;
   building: boolean;
-  onPicked: (chip: Chip) => void;
-  frameRef: RefObject<HTMLIFrameElement | null>;
   panel: Panel;
   setPanel: (p: Panel) => void;
   liveView: boolean;
@@ -1599,27 +1353,16 @@ function Frame(props: {
     step();
     dispatch({ type: 'setUi', ui: { viewports: { current: { width, height: 'auto' }, controlsVisible: false, options: VIEWPORTS } } });
   };
-  const selected = usePuck((s) => s.selectedItem);
-  const content = usePuck((s) => s.appState.data.content);
-  const { onPicked, panel } = props;
-  useEffect(() => {
-    const id: unknown = (selected?.props as Record<string, unknown> | undefined)?.['id'];
-    if (panel !== 'ai' || typeof id !== 'string') return;
-    const path = pathOf(content, id);
-    if (path) onPicked({ path, label: '' });
-  }, [selected, content, panel, onPicked]);
   useEffect(() => {
     dispatch({ type: 'setUi', ui: { viewports: { current: { width: 1280, height: 'auto' }, controlsVisible: false, options: VIEWPORTS } } });
   }, [dispatch]);
   const tools: [Exclude<Panel, null>, string, string][] = [
     ['add', '＋', 'Add elements'],
-    ['ai', '✦', 'Ask AI'],
     ['layers', '≡', 'Layers'],
     ['styles', 'Aa', 'Site styles'],
     ['history', '⟲', 'Version history'],
   ];
-  const start = (how: 'blank' | 'element' | 'ai') => {
-    if (how === 'ai') return props.setPanel('ai');
+  const start = (how: 'blank' | 'element') => {
     if (how === 'element') return props.setPanel('add');
     dispatch({ type: 'setData', recordHistory: true, data: (prev: Data) => ({ content: [...prev.content, { type: 'section', props: { id: madeId(), children: [] } } as Data['content'][number]] }) });
   };
@@ -1629,23 +1372,22 @@ function Frame(props: {
     h(
       'div',
       { className: 'ed-toolrow' },
-      h('div', { className: 'ed-tools' }, ...tools.map(([key, icon, label]) => h('button', { key, className: key === 'ai' ? 'ed-tool ed-tool-ai' : 'ed-tool', 'aria-pressed': props.panel === key, title: label, onClick: () => props.setPanel(props.panel === key ? null : key) }, h('span', { 'aria-hidden': true }, icon), h('span', { className: 'ed-tool-label' }, label)))),
+      h('div', { className: 'ed-tools' }, ...tools.map(([key, icon, label]) => h('button', { key, className: 'ed-tool', 'aria-pressed': props.panel === key, title: label, onClick: () => props.setPanel(props.panel === key ? null : key) }, h('span', { 'aria-hidden': true }, icon), h('span', { className: 'ed-tool-label' }, label)))),
       h(
         'div',
         { className: 'ed-center' },
         h('div', { className: 'ed-seg' }, ...VIEWPORTS.map((v) => h('button', { key: v.label, 'aria-pressed': current === v.width || (current === '100%' && v.width === 1280), title: `${v.label} ${v.width} px`, onClick: () => dispatch({ type: 'setUi', ui: { viewports: { current: { width: v.width, height: 'auto' }, controlsVisible: false, options: VIEWPORTS } } }) }, v.label))),
         h('select', { className: 'ed-zoom', 'aria-label': 'Zoom', value: zoom, onChange: (e: { target: HTMLSelectElement }) => setZoom(e.target.value === '100' ? '100' : 'fit') }, h('option', { value: 'fit' }, 'Fit'), h('option', { value: '100' }, '100%')),
       ),
-      h('div', { className: 'ed-tools-right' }, props.panel === 'ai' ? h('button', { className: 'ed-tool', 'aria-pressed': props.liveView, title: 'Show the built page, its own code running, in place of the editable canvas', onClick: () => props.setLiveView(!props.liveView) }, h('span', { className: 'ed-tool-label' }, 'Live page')) : null, h('button', { className: 'ed-icon', title: 'Undo', disabled: !history.hasPast, onClick: () => keepView(() => history.back()) }, '↶'), h('button', { className: 'ed-icon', title: 'Redo', disabled: !history.hasFuture, onClick: () => keepView(() => history.forward()) }, '↷')),
+      h('div', { className: 'ed-tools-right' }, h('button', { className: 'ed-tool', 'aria-pressed': props.liveView, title: 'Show the built page, its own code running, in place of the editable canvas', onClick: () => props.setLiveView(!props.liveView) }, h('span', { className: 'ed-tool-label' }, 'Live page')), h('button', { className: 'ed-icon', title: 'Undo', disabled: !history.hasPast, onClick: () => keepView(() => history.back()) }, '↶'), h('button', { className: 'ed-icon', title: 'Redo', disabled: !history.hasFuture, onClick: () => keepView(() => history.forward()) }, '↷')),
     ),
     h('div', { className: 'ed-address' }, props.previewUrl ? h('a', { href: props.previewUrl, target: '_blank', rel: 'noopener' }, props.previewUrl.replace(/^https?:\/\//, '')) : h('span', { className: 'ed-hint' }, 'The preview address shows once the page is built')),
     props.panel
       ? h(
           'aside',
           { className: `ed-left ed-left-${props.panel}` },
-          props.panel === 'ai'
-            ? h(AskAi, props.ai)
-            : props.panel === 'add'
+          props.draft,
+          props.panel === 'add'
               ? h(AddPanel, { holders: props.holders })
               : props.panel === 'layers'
                 ? h('div', null, h('div', { className: 'ed-panel-head' }, h('strong', null, 'Layers')), h(NamedOutline))
@@ -1654,7 +1396,7 @@ function Frame(props: {
                   : h(HistoryPanel, { session: props.session, onRestore: props.onRestore }),
         )
       : null,
-    h(Canvas, { live: props.panel === 'ai' && props.liveView, previewUrl: props.previewUrl, building: props.building, zoom, empty: empty && !props.drafting, onStart: start, onPicked: props.onPicked, frameRef: props.frameRef }),
+    h(Canvas, { live: props.liveView, previewUrl: props.previewUrl, building: props.building, zoom, empty: empty && !props.drafting, onStart: start }),
     h(Settings),
     h(Breadcrumb),
   );
@@ -1665,16 +1407,10 @@ function Editor({ init }: { init: Init }) {
   const [puckKey, setPuckKey] = useState(0);
   const [status, setStatus] = useState(init.mode === 'edit' ? 'Loading…' : 'Read only: someone else is editing this page, or you may not edit it.');
   const [forms, setForms] = useState<FormChoice[]>([]);
-  const [panel, setPanel] = useState<Panel>('ai');
+  const [panel, setPanel] = useState<Panel>('layers');
   const [liveView, setLiveView] = useState(false);
   const [zoom, setZoom] = useState<'fit' | '100'>('fit');
   const body = useRef<SiteNode[]>([]);
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [chips, setChips] = useState<Chip[]>([]);
-  const [question, setQuestion] = useState<{ text: string; options: string[]; ask: string } | null>(null);
-  const [working, setWorking] = useState<number | null>(null);
-  const [stoppable, setStoppable] = useState(true);
-  const [doing, setDoing] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [building, setBuilding] = useState(false);
   const session = useRef<Session>({ init, version: 0 });
@@ -1684,26 +1420,12 @@ function Editor({ init }: { init: Init }) {
   const pending = useRef<Data | null>(null);
   const stylesSaving = useRef<Promise<void>>(Promise.resolve());
   const previewAt = useRef(0);
-  const stopped = useRef(false);
-  const running = useRef<string | null>(null);
-  const followRun = async (runId: string): Promise<{ run: { status: string; error: string | null }; result: Omit<StudioOut, 'project' | 'run'> | null }> => {
-    for (;;) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      const read = await call<{ run: { status: string; doing: string; error: string | null }; result: Omit<StudioOut, 'project' | 'run'> | null }>(init, 'sites.studio.runs.get', { projectId: init.projectId, runId }, false);
-      if (read.run.status !== 'running') return read;
-      setDoing(read.run.doing);
-    }
-  };
-  const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftHidden, setDraftHidden] = useState(false);
   const [draftActing, setDraftActing] = useState<'retry' | 'discard' | null>(null);
   const [draftProblem, setDraftProblem] = useState<string | null>(null);
   const [behind, setBehind] = useState(false);
   const [following, setFollowing] = useState(0);
-  const workingNow = useRef<number | null>(null);
-  workingNow.current = working;
-  const turnId = useRef(0);
   const holders = useMemo(() => configFor(init.parts, []).holders, [init.parts]);
   const [knownParts, setKnownParts] = useState<Part[]>([]);
   useEffect(() => {
@@ -1714,7 +1436,6 @@ function Editor({ init }: { init: Init }) {
     };
   }, []);
   const config = useMemo(() => configFor([...init.parts, ...knownParts], forms).config, [init.parts, knownParts, forms]);
-  const nextId = () => ++turnId.current;
 
   const bumpVersion = (v: number) => {
     session.current.version = v;
@@ -1807,7 +1528,7 @@ function Editor({ init }: { init: Init }) {
       const moved = last !== null && next !== null && (was?.state !== now?.state || was?.version !== now?.version || (last.status === 'running' && next.status !== 'running'));
       last = next;
       if (moved) {
-        if (pending.current !== null || workingNow.current !== null) setBehind(true);
+        if (pending.current !== null) setBehind(true);
         else {
           await saving.current;
           if (over) return;
@@ -1865,7 +1586,7 @@ function Editor({ init }: { init: Init }) {
 
   const onChange = (next: Data) => {
     countChildren(next.content);
-    if (init.mode !== 'edit' || working !== null) return;
+    if (init.mode !== 'edit') return;
     pending.current = next;
     body.current = fromPuck(next.content, holders);
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -1881,13 +1602,13 @@ function Editor({ init }: { init: Init }) {
   };
 
   useEffect(() => {
-    if (panel !== 'ai') return;
+    if (!liveView) return;
     void (async () => {
       await flush();
       await stylesSaving.current;
       if (session.current.version !== previewAt.current) await refreshPreview();
     })();
-  }, [panel]);
+  }, [liveView]);
 
   const restore = async (to: number, what: string) => {
     await flush();
@@ -1900,67 +1621,6 @@ function Editor({ init }: { init: Init }) {
       void refreshPreview();
     } catch (error) {
       setStatus(`Not ${what === 'Undoing' ? 'undone' : 'restored'}: ${(error as Error).message}`);
-    }
-  };
-
-  const ask = async (text: string, answer?: string, pictures: Picture[] = []) => {
-    if (working !== null || init.mode !== 'edit' || draft?.status === 'running') return;
-    const request = answer !== undefined && question ? question.ask : text;
-    const picked = chips;
-    const history = turns.slice(-8).map((t) => ({ role: t.who, text: t.text.slice(0, 2000) }));
-    if (answer === undefined) setTurns((all) => [...all, { id: nextId(), who: 'you', text, chips: [...picked.map((c) => c.label), ...pictures.map((p) => `Picture: ${p.name.slice(0, 24)}`)] }]);
-    else setTurns((all) => [...all, { id: nextId(), who: 'you', text: answer }]);
-    setQuestion(null);
-    setChips([]);
-    stopped.current = false;
-    setStoppable(pictures.length === 0);
-    await flush();
-    const started = performance.now();
-    setWorking(0);
-    const tick = window.setInterval(() => setWorking((w) => (w !== null && w < 0 ? w : Math.round((performance.now() - started) / 1000))), 1000);
-    try {
-      let out = await call<StudioOut>(
-        init,
-        'sites.studio.ask',
-        { projectId: init.projectId, pageId: init.pageId, version: session.current.version, request, ...(pictures.length ? {} : { background: true }), ...(picked.length ? { picked: picked.map((c) => c.path) } : {}), ...(answer !== undefined ? { answer } : {}), ...(history.length ? { history } : {}), ...(pictures.length ? { images: pictures.map((p) => ({ contentType: p.contentType, contentBase64: p.contentBase64 })) } : {}) },
-        true,
-      );
-      if (out.run?.status === 'running') {
-        running.current = out.run.id;
-        if (stopped.current) await call(init, 'sites.studio.runs.discard', { projectId: init.projectId, runId: out.run.id }, true).catch(() => undefined);
-        const ended = await followRun(out.run.id);
-        running.current = null;
-        if (!ended.result && ended.run.status === 'discarded') {
-          setTurns((all) => [...all, { id: nextId(), who: 'ai', text: 'Stopped. Nothing changed and nothing was charged.' }]);
-          return;
-        }
-        if (!ended.result) throw new Error(ended.run.error ?? 'The AI studio could not finish this ask.');
-        out = { ...ended.result, project: null, run: null };
-      }
-      const seconds = Math.round((performance.now() - started) / 1000);
-      if (stopped.current && out.changes.length === 0) return;
-      if (stopped.current) out.reply = `Stopped too late: this was saved before you pressed Stop. ${out.reply}`;
-      if (out.question) {
-        setQuestion({ ...out.question, ask: request });
-        setTurns((all) => [...all, { id: nextId(), who: 'ai', text: out.reply || out.question?.text || '', seconds }]);
-        return;
-      }
-      setTurns((all) => [
-        ...all.map((t, i) => (i === all.length - 1 && t.who === 'you' && out.changes.length > 0 ? { ...t, before: out.before } : t)),
-        { id: nextId(), who: 'ai', text: out.reply, changes: out.changes, missing: out.missing, before: out.before, seconds },
-      ]);
-      if (out.changes.length > 0) {
-        if (out.project) bumpVersion(out.project.version);
-        await reload();
-        const failed = await refreshPreview();
-        if (failed !== null) setTurns((all) => [...all, { id: nextId(), who: 'ai', text: `The page did not build: ${failed}`, error: true }]);
-      }
-    } catch (error) {
-      setTurns((all) => [...all, { id: nextId(), who: 'ai', text: (error as Error).message, error: true }]);
-    } finally {
-      window.clearInterval(tick);
-      setWorking(null);
-      setDoing(null);
     }
   };
 
@@ -1995,18 +1655,6 @@ function Editor({ init }: { init: Init }) {
     return () => window.removeEventListener('message', heard);
   });
 
-  const onPicked = useCallback((chip: Chip) => {
-    let node: SiteNode | undefined;
-    let nodes: SiteNode[] | undefined = body.current;
-    for (const i of chip.path.split('.').map(Number)) {
-      node = nodes?.[i];
-      nodes = node?.children;
-    }
-    const kind = node ? (LIBRARY.find((s) => s.type === node?.type)?.title ?? node.type.replace(/^custom\//, '')) : null;
-    const label = kind ? `${kind}${chip.label ? `: ${chip.label.slice(0, 18)}` : ''}` : chip.label;
-    setChips((all) => (all.some((c) => c.path === chip.path) ? all : [...all, { path: chip.path, label }].slice(-5)));
-  }, []);
-
   if (!data) return h('p', { role: 'status', style: { padding: 24, font: '14px system-ui' } }, status);
   return h(
     Puck,
@@ -2020,8 +1668,6 @@ function Editor({ init }: { init: Init }) {
       onRestore: (v) => void restore(v, 'Restoring'),
       previewUrl,
       building,
-      onPicked,
-      frameRef,
       panel,
       setPanel,
       liveView,
@@ -2029,29 +1675,7 @@ function Editor({ init }: { init: Init }) {
       zoom,
       setZoom,
       drafting: draft?.status === 'running',
-      ai: {
-        turns,
-        working,
-        stoppable,
-        doing,
-        question,
-        chips,
-        onRemoveChip: (path) => setChips((all) => all.filter((c) => c.path !== path)),
-        onAsk: (text, answer, pictures) => void ask(text, answer, pictures),
-        onRevert: (turn) => turn.before !== undefined && void restore(turn.before, 'Reverting'),
-        onUndo: (turn) => {
-          if (turn.before === undefined) return;
-          setTurns((all) => all.map((t) => (t.id === turn.id ? { ...t, undone: true } : t)));
-          void restore(turn.before, 'Undoing');
-        },
-        onStop: () => {
-          stopped.current = true;
-          setWorking(-1);
-          if (running.current !== null) void call(init, 'sites.studio.runs.discard', { projectId: init.projectId, runId: running.current }, true).catch(() => undefined);
-        },
-        onDictate: async (audio) => (await call<{ text: string }>(init, 'sites.editor.transcribe', { projectId: init.projectId, audio }, true)).text,
-        locked: draft?.status === 'running',
-        draft:
+      draft:
           draft && !draftHidden
             ? h(DraftCard, {
                 draft,
@@ -2071,13 +1695,12 @@ function Editor({ init }: { init: Init }) {
                 onDismiss: () => setDraftHidden(true),
               })
             : null,
-      },
     }),
   );
 }
 
 const SHELL_CSS = `
-:root{--ed-warn-bg:#fffaeb;--ed-warn-soft:#fff4ed;--ed-accent:#155eef;--ed-ai:#155eef;--ed-line:#eaecf0;--ed-edge:#d0d5dd;--ed-muted:#667085;--ed-text:#101828;--ed-text-2:#344054;--ed-placeholder:#98a2b3;--ed-bg:#f2f4f7;--ed-surface:#fff;--ed-surface-subtle:#fcfcfd;--ed-accent-soft:#eff4ff;--ed-accent-text:#004eeb;--ed-ok-bg:#ecfdf3;--ed-ok-text:#067647;--ed-shadow:0 1px 2px rgba(16,24,40,.05);--ed-focus:0 0 0 4px #d1e0ff}
+:root{--ed-warn-bg:#fffaeb;--ed-warn-soft:#fff4ed;--ed-accent:#155eef;--ed-line:#eaecf0;--ed-edge:#d0d5dd;--ed-muted:#667085;--ed-text:#101828;--ed-text-2:#344054;--ed-placeholder:#98a2b3;--ed-bg:#f2f4f7;--ed-surface:#fff;--ed-surface-subtle:#fcfcfd;--ed-accent-soft:#eff4ff;--ed-accent-text:#004eeb;--ed-ok-bg:#ecfdf3;--ed-ok-text:#067647;--ed-shadow:0 1px 2px rgba(16,24,40,.05);--ed-focus:0 0 0 4px #d1e0ff}
 html.ed-dark{color-scheme:dark;--ed-warn-bg:#2a2210;--ed-warn-soft:#2b1a10;--ed-line:#25282d;--ed-edge:#343840;--ed-muted:#99a0aa;--ed-text:#e6e8eb;--ed-text-2:#c3c8cf;--ed-placeholder:#99a0aa;--ed-bg:#0f1012;--ed-surface:#141518;--ed-surface-subtle:#17191c;--ed-accent-soft:#1b2540;--ed-accent-text:#84adff;--ed-ok-bg:#0d2a1c;--ed-ok-text:#75e0a7;--ed-shadow:none;--ed-focus:0 0 0 4px #1b2540;--puck-color-surface:#141518;--puck-color-surface-subtle:#17191c;--puck-color-surface-muted:#1b1d21;--puck-color-border:#25282d;--puck-color-border-hover:#343840;--puck-color-border-muted:#25282d;--puck-color-text:#e6e8eb;--puck-color-text-secondary:#c3c8cf;--puck-color-text-muted:#99a0aa;--puck-color-text-subtle:#99a0aa;--puck-color-interactive-soft:#1b2540;--puck-color-interactive-soft-hover:#22305a;--puck-color-interactive-subtle:#1b2540}
 html.ed-dark body{background:var(--ed-surface)}
 body{margin:0}
@@ -2090,7 +1713,7 @@ body{margin:0}
 .ed-toolrow{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:0 10px;border-bottom:1px solid var(--ed-line)}
 .ed-tools{display:flex;gap:2px}
 .ed-tool{display:flex;align-items:center;gap:6px;border:0;background:none;height:32px;padding:0 9px;border-radius:4px;color:var(--ed-text-2)}.ed-tool:hover{background:var(--ed-bg)}
-.ed-tool[aria-pressed=true]{background:var(--ed-accent-soft);color:var(--ed-accent)}.ed-tool-ai span:first-child{color:var(--ed-ai)}.ed-tool-ai[aria-pressed=true]{background:var(--ed-accent-soft);color:var(--ed-ai)}
+.ed-tool[aria-pressed=true]{background:var(--ed-accent-soft);color:var(--ed-accent)}
 .ed-tool-label{font-size:13px}
 .ed-center{margin:0 auto;display:flex;gap:10px;align-items:center}
 .ed-seg{display:flex;gap:2px;background:var(--ed-bg);border-radius:4px;padding:2px}.ed-seg button{border:0;background:none;height:28px;padding:0 12px;border-radius:3px;font-size:13px;color:var(--ed-text-2)}.ed-seg button[aria-pressed=true]{background:var(--ed-surface);box-shadow:0 1px 2px rgba(16,24,40,.08);font-weight:600}
@@ -2108,7 +1731,7 @@ body{margin:0}
 .ed-live iframe{border:0;width:100%;height:100%;background:var(--ed-surface)}
 .ed-building{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:3;background:#101828;color:#fff;border-radius:999px;padding:6px 14px;font-size:13px}
 .ed-start{position:absolute;top:120px;left:50%;transform:translateX(-50%);text-align:center;max-width:560px;z-index:2}.ed-start h2{margin:0 0 8px;font-size:22px}.ed-start p{color:var(--ed-muted);margin:0 0 18px}
-.ed-start-buttons{display:flex;gap:10px;justify-content:center}.ed-start-buttons button{border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);background:var(--ed-surface);border-radius:8px;height:40px;padding:0 16px;font-weight:500}.ed-start-buttons .ed-ai-btn{background:var(--ed-ai);color:#fff;border-color:var(--ed-ai)}
+.ed-start-buttons{display:flex;gap:10px;justify-content:center}.ed-start-buttons button{border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);background:var(--ed-surface);border-radius:8px;height:40px;padding:0 16px;font-weight:500}
 .ed-right{grid-column:3;grid-row:3;overflow:auto;border-left:1px solid var(--ed-line);min-height:0}
 .ed-tabs{display:flex;gap:18px;padding:0 14px;border-bottom:1px solid var(--ed-line)}.ed-tabs button{border:0;background:none;height:40px;padding:0;color:var(--ed-muted);font-weight:500;border-bottom:2px solid transparent}.ed-tabs button[aria-pressed=true]{color:var(--ed-accent);border-bottom-color:var(--ed-accent)}
 .ed-trail{grid-column:2/-1;grid-row:4;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:12px;color:var(--ed-muted);border-top:1px solid var(--ed-line)}.ed-sep{opacity:.5}.ed-trail-last{color:#c4320a;background:var(--ed-warn-soft);border-radius:4px;padding:1px 6px;font-weight:600}
@@ -2124,37 +1747,14 @@ body{margin:0}
 .ed-tiles-wrap{padding:10px;overflow:auto}.ed-search{width:100%;box-sizing:border-box;height:32px;padding:0 10px;border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);border-radius:4px;font:inherit;margin-bottom:10px}
 .ed-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.ed-tile-wide{grid-column:span 3;align-items:stretch}.ed-preview{align-self:stretch;height:118px;min-width:0;border-radius:6px;border:1px solid var(--ed-line);background:#fff;overflow:hidden}.ed-tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 6px;border:1px solid var(--ed-line);border-radius:10px;background:var(--ed-surface);font-size:12.5px;color:var(--ed-text-2)}.ed-tile:hover{border-color:var(--ed-accent)}
 .ed-tile-icon{width:30px;height:30px;border-radius:8px;background:var(--ed-bg);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--ed-accent)}
-.ed-ai{display:flex;flex-direction:column;height:100%;min-height:0}
-.ed-ai-mark{color:var(--ed-ai)}
-.ed-ai .ed-seg{margin:10px 14px 0}.ed-ai .ed-seg button{flex:1}
-.ed-ai-hello{color:var(--ed-ai);font-weight:600;margin:4px 0}
-.ed-assist{padding:14px;display:flex;flex-direction:column;gap:10px}
 .ed-link select,.ed-link input,.ed-image input{width:100%}.ed-image-shown{max-width:100%;max-height:120px;object-fit:contain;border-radius:6px;border:1px solid var(--ed-line);background:var(--ed-surface-subtle)}.ed-image-none{padding:18px;text-align:center;border:1px dashed var(--ed-edge);border-radius:6px;color:var(--ed-muted)}.ed-image-actions{display:flex;gap:6px;flex-wrap:wrap}.ed-image-actions button,.ed-link-btn{padding:4px 10px;border:1px solid var(--ed-edge);border-radius:6px;background:var(--ed-surface);color:var(--ed-text);font:inherit;font-size:12.5px;cursor:pointer}.ed-library{display:flex;flex-direction:column;gap:6px}.ed-library-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-height:240px;overflow:auto}.ed-library-grid button{padding:0;border:1px solid var(--ed-line);border-radius:6px;overflow:hidden;aspect-ratio:1;background:var(--ed-surface-subtle);cursor:pointer}.ed-library-grid img{width:100%;height:100%;object-fit:cover}
 .ed-look{gap:8px}.ed-box{position:relative;border:1px dashed var(--ed-edge);border-radius:6px;padding:22px 34px;font-size:11px}.ed-box em{position:absolute;top:3px;left:6px;font-style:normal;color:var(--ed-muted)}.ed-box-padding{background:var(--ed-surface-subtle)}.ed-box-core{height:18px;border-radius:4px;background:var(--ed-accent-soft)}.ed-box-in{position:absolute;width:34px!important;height:20px!important;padding:0 2px!important;text-align:center;font-size:11px!important;border:0!important;background:transparent;box-shadow:none!important}.ed-box-t{top:1px;left:calc(50% - 17px)}.ed-box-b{bottom:1px;left:calc(50% - 17px)}.ed-box-l{left:1px;top:calc(50% - 10px)}.ed-box-r{right:1px;top:calc(50% - 10px)}.ed-look-row{display:flex;gap:8px}.ed-look-row label{display:flex;flex-direction:column;gap:3px;flex:1;font-size:12px}.ed-look-row input,.ed-look-row select{width:100%;min-width:0}
 .ed-swatches{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.ed-swatch{width:24px;height:24px;border-radius:50%;border:1px solid var(--ed-edge);cursor:pointer;padding:0}.ed-swatch[aria-pressed=true]{outline:2px solid var(--ed-accent-text);outline-offset:2px}.ed-swatches input[type=color]{width:28px;height:28px;padding:0;border:1px solid var(--ed-edge);border-radius:6px;background:none;cursor:pointer}.ed-field select{height:32px;border:1px solid var(--ed-edge);border-radius:4px;font:inherit;background:var(--ed-surface);color:var(--ed-text)}
 .ed-field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--ed-text-2)}.ed-field input{height:32px;box-sizing:border-box;padding:0 10px;border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);border-radius:4px;font:inherit}
-.ed-ai-go{background:var(--ed-ai)}
-.ed-ai-log{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:0}.ed-ai-log>*{flex-shrink:0}
-.ed-sugs{display:flex;flex-wrap:wrap;gap:6px}.ed-sug{border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);color:var(--ed-accent-text);background:var(--ed-surface);border-radius:4px;padding:5px 9px;font-size:12.5px;text-align:left}
-.ed-msg-you{align-self:flex-end;max-width:92%;background:var(--ed-bg);border:1px solid var(--ed-line);border-radius:14px;padding:8px 10px;position:relative}.ed-msg-you p{margin:0}
-.ed-revert{border:0;background:none;color:var(--ed-muted);font-size:12px;padding:2px 0 0}.ed-revert:hover{color:var(--ed-text)}
-.ed-msg-ai{max-width:100%;color:var(--ed-text-2)}.ed-msg-ai p{margin:0 0 6px}.ed-msg-error p{color:#b42318}
-.ed-working{color:var(--ed-muted);font-size:13px}.ed-dots{color:var(--ed-ai);letter-spacing:2px;animation:ed-pulse 1.2s infinite}@keyframes ed-pulse{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.ed-dots{animation:none}}
-.ed-time{color:var(--ed-placeholder);font-size:12px}
 .ed-missing{background:var(--ed-warn-bg);border:1px solid #fedf89;border-radius:10px;padding:8px 10px;font-size:13px;margin:6px 0}.ed-missing ul{margin:4px 0 0;padding-left:18px}
 .ed-changes{background:var(--ed-bg);border:1px solid var(--ed-line);border-radius:12px;padding:8px 10px;margin-top:6px}.ed-changes-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}.ed-change{font-size:13px;padding:3px 0;color:var(--ed-text-2)}
-.ed-composer{margin:0 14px;display:flex;flex-direction:column;gap:4px}
-@layer base{.ed-composer *,.ed-composer ::before,.ed-composer ::after{box-sizing:border-box;border:0 solid;margin:0;padding:0}.ed-composer button,.ed-composer textarea{font:inherit;color:inherit;background-color:transparent}.ed-composer button:not(:disabled){cursor:pointer}.ed-composer svg{display:block}.ed-composer ul{list-style:none}}
-.ed-shell .ed-composer textarea:focus{box-shadow:none}
-.ed-attach{border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);border-radius:4px;height:28px;display:inline-flex;align-items:center;padding:0 8px;font-size:12px;color:var(--ed-text);cursor:pointer;background:var(--ed-surface)}.ed-attach:hover{border-color:var(--ed-accent);color:var(--ed-accent)}
-.ed-chips{display:flex;flex-wrap:wrap;gap:4px}
 .ed-draft{margin:0 0 10px;border:1px solid var(--ed-line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;background:var(--ed-surface-subtle)}.ed-draft p{margin:0}.ed-draft-stopped{border-color:#fda29b}.ed-draft-actions{display:flex;gap:8px}.ed-draft-behind{display:flex;align-items:center;gap:8px;justify-content:space-between}
-.ed-plan{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}.ed-plan li{display:grid;grid-template-columns:18px 1fr auto;gap:6px;align-items:center;font-size:13px}.ed-plan li .ed-hint{margin:0}.ed-plan-mark{color:var(--ed-muted);text-align:center}.ed-plan-done .ed-plan-mark,.ed-plan-written .ed-plan-mark{color:var(--ed-ok-text)}.ed-plan-writing .ed-plan-mark,.ed-plan-reviewing .ed-plan-mark{color:var(--ed-ai);animation:ed-pulse 1.2s ease-in-out infinite}.ed-plan-failed .ed-plan-mark{color:#d92d20}.ed-plan li[aria-current=page] .ed-plan-title{font-weight:600}@keyframes ed-pulse{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.ed-plan-mark{animation:none!important}}.ed-chip{display:inline-flex;align-items:center;gap:4px;background:var(--ed-accent-soft);color:var(--ed-accent-text);border-radius:999px;height:22px;padding:0 8px;font-size:12px;font-weight:500}.ed-chip button{border:0;background:none;color:inherit;padding:0 0 0 2px}
-.ed-question{margin:0 14px;border:1px solid var(--ed-line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:6px;background:var(--ed-bg)}
-.ed-q-text{margin:0;font-weight:600}.ed-q-option{display:flex;gap:8px;align-items:center;border:1px solid var(--ed-edge);background:var(--ed-surface);border-radius:4px;padding:7px 8px;text-align:left}.ed-q-option[aria-pressed=true]{border-color:var(--ed-ai);background:var(--ed-accent-soft)}
-.ed-q-letter{width:20px;height:20px;border-radius:5px;border:1px solid var(--ed-line);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:600}
-.ed-q-free{height:32px;box-sizing:border-box;padding:0 8px;border:1px solid var(--ed-edge);box-shadow:var(--ed-shadow);border-radius:4px;font:inherit}
-.ed-foot-note{margin:8px 14px 10px;font-size:11.5px;color:var(--ed-placeholder);text-align:center}
+.ed-plan{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}.ed-plan li{display:grid;grid-template-columns:18px 1fr auto;gap:6px;align-items:center;font-size:13px}.ed-plan li .ed-hint{margin:0}.ed-plan-mark{color:var(--ed-muted);text-align:center}.ed-plan-done .ed-plan-mark,.ed-plan-written .ed-plan-mark{color:var(--ed-ok-text)}.ed-plan-writing .ed-plan-mark{color:var(--ed-accent);animation:ed-pulse 1.2s ease-in-out infinite}@keyframes ed-pulse{50%{opacity:.35}}.ed-plan-failed .ed-plan-mark{color:#d92d20}.ed-plan li[aria-current=page] .ed-plan-title{font-weight:600}@keyframes ed-pulse{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.ed-plan-mark{animation:none!important}}.ed-chip{display:inline-flex;align-items:center;gap:4px;background:var(--ed-accent-soft);color:var(--ed-accent-text);border-radius:999px;height:22px;padding:0 8px;font-size:12px;font-weight:500}.ed-chip button{border:0;background:none;color:inherit;padding:0 0 0 2px}
 `;
 
 function start(init: Init) {
@@ -2169,11 +1769,6 @@ function start(init: Init) {
     const d = event.data as { type?: unknown; theme?: unknown } | null;
     if (event.source === window.parent && event.origin === appOrigin && d?.type === 'mados-editor-theme') theme(d.theme === 'dark');
   });
-  if (typeof init.uiCss === 'string' && init.uiCss !== '') {
-    const ui = document.createElement('style');
-    ui.textContent = `@layer properties, theme, base, components, utilities;\n${init.uiCss}`;
-    document.head.append(ui);
-  }
   const style = document.createElement('style');
   style.textContent = SHELL_CSS;
   document.head.append(style);

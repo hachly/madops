@@ -12,7 +12,6 @@ export type Design = ReviewWidget['design'];
 export type Layout = ReviewWidget['layout'];
 export type Colors = Design['colors'];
 export type ColorKey = keyof Colors;
-export type Shown = ToolOutput<'review-widgets.preview'>;
 export type PreviewInput = ToolInput<'review-widgets.preview'>;
 
 export const LAYOUTS: readonly Layout[] = ['list', 'grid', 'masonry', 'carousel', 'slider', 'badge', 'classic'];

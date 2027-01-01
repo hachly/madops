@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. Preserve the signup entry point and existing referrals.
 CREATE OR REPLACE FUNCTION partners.on_signup(p_ref text, p_click uuid, p_recruit uuid, p_discount text, p_plan text)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -77,7 +76,6 @@ BEGIN
           AND u.deactivated_at IS NULL AND lower(u.email) = lower(buyer_email)
     ) THEN RETURN CASE WHEN coupon IS NOT NULL THEN 'discountCode' ELSE 'referralCode' END; END IF;
 
-    -- Never reject a shared address. A matching business or email alias warrants review.
     SELECT CASE WHEN lower(btrim(a.name)) = lower(btrim(business)) THEN 'Matching business name'
                 WHEN regexp_replace(lower(c.owner_email), '\+[^@]*@', '@') = regexp_replace(buyer_email, '\+[^@]*@', '@')
                   THEN 'Matching sign-up email alias' END

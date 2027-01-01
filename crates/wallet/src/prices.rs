@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-
+use madops_base::db::Param;
 use madops_base::indexmap::IndexMap;
 use madops_base::json::{iso_ms, js_cmp};
 use madops_base::shared::phone::{phone_calling_code, phone_country};
@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::db::{Fail, Pool, R, m};
 use crate::money::{M, ceil_div};
-use crate::supplier::price_at;
+use crate::supplier::{IMPORT_VERSIONS_FROM, price_at};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PriceLine {
@@ -65,16 +65,12 @@ pub struct AiCaps {
 pub const AI: &str = "ai";
 pub const AI_PRO: &str = "ai.pro";
 
-pub fn token_items(item: &str) -> Option<(&'static str, &'static str)> {
-    match item {
-        AI => Some(("ai.in", "ai.out")),
-        AI_PRO => Some(("ai.pro.in", "ai.pro.out")),
-        madops_base::pricing::NEON_ITEM => Some(("ai.neon.in", "ai.neon.out")),
-        _ => None,
-    }
+pub fn token_items(item: &str) -> Option<(String, String)> {
+    let model = item.starts_with(madops_base::pricing::MODEL_ITEMS) && ![".in", ".out", ".cached"].iter().any(|part| item.ends_with(part));
+    (model || matches!(item, AI | AI_PRO | madops_base::pricing::NEON_ITEM)).then(|| (format!("{item}.in"), format!("{item}.out")))
 }
 
-pub const REBILL_KINDS: [&str; 5] = ["texts", "calls", "email", "ai", "numbers"];
+pub const REBILL_KINDS: [&str; 6] = ["texts", "calls", "email", "ai", "numbers", "registrations"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlanMargins {
@@ -87,8 +83,7 @@ pub fn plan_price(item: &str, price: M, cost: M, margins: Option<PlanMargins>) -
     let kind = kind_of(item);
     let bps = match kind {
         Some("ai") => Some(margins.ai),
-        Some("texts") | Some("calls") => Some(margins.usage),
-        Some("numbers") if !item.starts_with("a2p.") => Some(margins.usage),
+        Some("texts" | "calls" | "numbers") => Some(margins.usage),
         _ => None,
     };
     match bps {
@@ -110,10 +105,17 @@ pub fn kind_of(item: &str) -> Option<&'static str> {
     if item.starts_with("email.") {
         return Some("email");
     }
-    if item.starts_with("number.") || item.starts_with("a2p.") {
+    if item.starts_with("number.") {
         return Some("numbers");
     }
+    if item.starts_with("a2p.") {
+        return Some("registrations");
+    }
     None
+}
+
+pub fn phone_fee(item: &str) -> bool {
+    matches!(kind_of(item), Some("numbers" | "registrations"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,12 +144,7 @@ const APP_LEG: &str = "voice.app";
 
 static SNAPSHOT: Mutex<Option<(String, Arc<Snapshot>)>> = Mutex::new(None);
 
-const REVISION: &str = "select concat_ws('/',
-  b.n, b.total, b.latest, b.starts, (select count(*) from wallet.price_withdrawal), f.n, f.confirmed, f.expires) as revision
-  from (select count(*) as n, coalesce(sum(price), 0) as total, coalesce(max(version), 0) as latest, coalesce(max(valid_from)::text, '') as starts
-          from wallet.price_book) b
- cross join (select count(*) as n, coalesce(max(confirmed_at)::text, '') as confirmed, coalesce(sum(extract(epoch from fresh_until)), 0)::text as expires
-               from wallet.price_fresh) f";
+const REVISION: &str = "select concat_ws('/', (select count(*) from wallet.price_book where version < $1), (select count(*) from wallet.price_import)) as revision";
 
 fn shared_list(country: &str) -> &str {
     match country {
@@ -262,7 +259,7 @@ impl PriceBook {
     }
 
     async fn loaded(mut self, pool: &Pool) -> R<Self> {
-        let revision = pool.first(REVISION, &[]).await?.map(|r| r.string("revision")).unwrap_or_default();
+        let revision = pool.first(REVISION, &[Param::from(IMPORT_VERSIONS_FROM)]).await?.map(|r| r.string("revision")).unwrap_or_default();
         let kept = if pool.savepoints() { None } else { SNAPSHOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() };
         let snapshot = match kept {
             Some((at, snapshot)) if at == revision => snapshot,
@@ -307,6 +304,13 @@ impl PriceBook {
         e
     }
 
+    pub fn last_priced(&self, item: &str, version: i64) -> i64 {
+        let (None, Some(pos)) = (self.found(item, version), self.snap.positions.get(&version)) else { return version };
+        let steps = self.snap.steps.get(item).map(Vec::as_slice).unwrap_or(&[]);
+        let last = steps.iter().rev().find(|step| step.pos <= *pos && step.entry.is_some());
+        last.and_then(|step| self.snap.versions.get(step.pos)).map_or(version, |(version, _)| *version)
+    }
+
     pub fn entry(&self, item: &str, version: i64) -> R<Arc<Entry>> {
         self.found(item, version).ok_or_else(|| Fail::other(format!("no price for {item} in price book version {version}")))
     }
@@ -328,8 +332,9 @@ impl PriceBook {
         self.snap.fresh.get(item).is_some_and(|until| at < *until)
     }
 
-    pub fn fresh_until(&self, item: &str) -> Option<i64> {
-        self.snap.fresh.get(item).copied()
+    pub fn imported_under(&self, prefix: &str, at: i64) -> Vec<String> {
+        let Ok(version) = self.version_at(at) else { return Vec::new() };
+        self.snap.steps.keys().filter(|item| item.starts_with(prefix) && self.found(item, version).is_some_and(|e| e.source == Source::Import) && self.in_force(item, at)).cloned().collect()
     }
 
     pub fn route_item(&self, service: &str, to: &str, from: Option<&str>, at: i64) -> Option<String> {
@@ -525,20 +530,16 @@ impl PriceBook {
             let calls = units * M::from(ai.loops);
             let in_t = M::from(ai.in_tokens);
             let out_t = M::from(ai.out_tokens);
-            let slice = calls * (self.ours(input, in_t, version, margins)? + self.ours(output, out_t, version, margins)?);
-            return Ok((slice, calls * (theirs(input, in_t)? + theirs(output, out_t)?)));
+            let slice = calls * (self.ours(&input, in_t, version, margins)? + self.ours(&output, out_t, version, margins)?);
+            return Ok((slice, calls * (theirs(&input, in_t)? + theirs(&output, out_t)?)));
         }
         Ok((self.ours(item, units, version, margins)?, theirs(item, units)?))
-    }
-
-    pub fn snapshot_items(&self) -> Vec<String> {
-        self.snap.steps.keys().cloned().collect()
     }
 }
 
 pub fn billed_items(item: &str, quantity: M, quantity_out: M) -> Vec<(String, M)> {
     if let Some((a, b)) = token_items(item) {
-        return [(a.to_owned(), quantity), (b.to_owned(), quantity_out)].into_iter().filter(|(_, u)| *u > 0).collect();
+        return [(a, quantity), (b, quantity_out)].into_iter().filter(|(_, u)| *u > 0).collect();
     }
     if quantity > 0 { vec![(item.to_owned(), quantity)] } else { Vec::new() }
 }

@@ -9,41 +9,50 @@ use base64::engine::general_purpose::STANDARD;
 use madops_base::Module;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, ToolError};
+use madops_base::error::{Error, FieldProblem, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::node_base64;
 use madops_base::json::{iso_ms, same_value, stringify};
 use madops_base::kit::{NewPublicToken, add_public_token};
 use madops_base::params;
 use madops_base::record::attachments::{CreatedBy, FilePut, OwnedFile, add_owned_file};
+use madops_base::record::references::WORKFLOW_USAGE;
 use madops_base::record::schemas::ID;
 use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, Place, db_of, one, place_of, record_tool, rows};
 use madops_base::seams::code_runtime::code_runtime;
+use madops_base::seams::declared::records::{FilePlace, require_file_reads};
 use madops_base::seams::declared::sites::{BuildFailure, BuildJob, DrawError, SiteDrawing};
 use madops_base::tenant::SEND_LIMITED_AGENTS;
 use madops_base::tool::{ActionClass, Calls, PerformedAction, Permission, RoleAction, Tool, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
-use super::domains::{domain_host, domain_schema, plan_domain_check};
-use crate::blocks::{names_blocks, with_global_blocks};
+use super::domains::{domain_host, domain_schema, normal_host, plan_domain_check};
+use crate::blocks::{drawn_files, names_blocks};
+use crate::business_name::BUSINESS;
 use crate::components::SITE_PACKAGES;
 use crate::deps::{Deps, deps, now_iso, project_out};
 use crate::executables::{CodeChange, build_outside, hold_new_code, may_hold_code};
-use crate::format::{Checked, Files, Problem, check_files, component_types, content_of, keys, nodes, nodes_of, page_of, site_of};
+use crate::form_host::with_draft_forms;
+use crate::format::{Checked, Files, Problem, UPLOADED, check_files, component_types, content_of, keys, nodes, nodes_of, page_of, site_of};
 use crate::languages::translated_body;
+use crate::gone::{ADS_USING, anyway, asked_in_use};
 use crate::library::library;
 use crate::new_project::{NewProject, insert_new_project};
+use crate::placeholders::{AS_IT_IS, as_it_is, hold, places_in};
 use crate::save::{SaveOptions, place_of_problem, publisher, refuse, refuse_one, save_files};
 use crate::schemas::{instant, project};
 use crate::static_seo::static_pages;
-use crate::seo_site::{business_data, describes_business, hmac_hex, index_now_key, with_site_meta};
-use crate::store::{LoadOptions, MODULE, ProjectRow, change_project, require_project, state_of, version_of};
+use crate::seo_site::{business_now, describes_business, hmac_hex, index_now_key, with_site_meta};
+use crate::store::{LoadOptions, MODULE, ProjectRow, change_project, require_project, set_settings, start_settings, state_of, version_of};
+use crate::split_tests::{SecondPage, running_tests, with_second};
 use crate::tools::chat_widgets::chat_scripts;
 use crate::tools::editor::project_of_input;
-use crate::visitors::consent::{consent_head, gated_scripts_html, scripts_in, tracking_purpose_problems};
+use crate::visitors::consent::{consent_head, gated_scripts_html, with_banner};
 use crate::visitors::site::SITE_TOKEN;
+use crate::webinars::tell_moved;
+pub use madops_base::digest::sha256_hex as hash_token;
+use madops_base::json::text_of as text;
 
 pub const PREVIEW_SECONDS: i64 = 15 * 60;
 const REUSE_SECONDS: i64 = 10 * 60;
@@ -51,14 +60,6 @@ const FORM_UPDATE: &str = "sites.forms.update";
 
 pub fn preview_token(key: &[u8], id: &str) -> String {
     hmac_hex(key, id)[..48].to_owned()
-}
-
-pub fn hash_token(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 fn int(input: &Value, key: &str) -> Option<i64> {
@@ -263,6 +264,7 @@ async fn assets_of(deps: &Deps, files: &Files) -> Result<Map<String, Value>, Bui
 pub struct BuildOptions {
     pub preview: bool,
     pub editing: bool,
+    pub canvas: Option<i64>,
 }
 
 pub async fn build_project(deps: &Deps, sub_account_id: &str, row: &ProjectRow, files: &Files, saved_at: &str, options: BuildOptions) -> Result<Map<String, Value>, BuildErr> {
@@ -311,6 +313,7 @@ pub async fn build_project(deps: &Deps, sub_account_id: &str, row: &ProjectRow, 
             seo.insert(key.to_owned(), value.clone());
         }
     }
+    seo.entry("title").or_insert_with(|| json!(BUSINESS));
     let style_css = result.styles.get("css").and_then(Value::as_str).unwrap_or("");
     let site_css = site["code"].get("css").and_then(Value::as_str).unwrap_or("");
     let css: Vec<&str> = [style_css, site_css].into_iter().filter(|c| !c.is_empty()).collect();
@@ -338,6 +341,8 @@ pub async fn build_project(deps: &Deps, sub_account_id: &str, row: &ProjectRow, 
         inputs.insert("annotate".into(), json!(true));
         inputs.insert("preview".into(), json!(true));
         inputs.insert("editing".into(), json!(options.editing));
+        inputs.insert("canvas".into(), json!(options.canvas.is_some()));
+        inputs.insert("now".into(), json!(options.canvas));
     }
     let runtime = code_runtime(&deps.platform.seams).ok_or_else(|| BuildErr::Other(Error::other("No code runtime is registered: the code-runtime crate provides it")))?;
     let job = BuildJob { tenant: sub_account_id.to_owned(), files: files.clone(), components: result.components.iter().map(|(n, i)| (n.clone(), i.built())).collect(), used, inputs };
@@ -388,7 +393,26 @@ struct Built {
     type_: String,
 }
 
-async fn hold_new_code_of(ctx: &Ctx, all: &Deps, builds: &[Built]) -> Result<(), Error> {
+pub async fn code_of(all: &Deps, db: &Db, place: &Place, row: &ProjectRow, install: &Value) -> Result<String, Error> {
+    let chat = chat_scripts(all, db, place, &row.id).await?;
+    Ok(chat + &crate::tools::connect::snippet(all, &row.site_key, "", install["tracking"] == true, false, install["enhanceForms"] == true, false))
+}
+
+pub fn add_code(files: &mut Map<String, Value>, code: &str) {
+    if code.is_empty() {
+        return;
+    }
+    for file in files.values_mut().filter(|f| f["contentType"].as_str().is_some_and(|t| t.starts_with("text/html"))) {
+        let Some(body) = file["body"].as_str() else { continue };
+        let encoded = file["base64"] == true;
+        let mut bytes = if encoded { node_base64(body) } else { body.as_bytes().to_vec() };
+        let at = bytes.windows(7).rposition(|s| s.eq_ignore_ascii_case(b"</body>")).unwrap_or(bytes.len());
+        bytes.splice(at..at, code.bytes());
+        file["body"] = json!(if encoded { STANDARD.encode(bytes) } else { String::from_utf8_lossy(&bytes).into_owned() });
+    }
+}
+
+async fn hold_new_code_of(ctx: &Ctx, all: &Deps, builds: &[Built], seconds: &[(SecondPage, Map<String, Value>)]) -> Result<(), Error> {
     if !may_hold_code(ctx) {
         return Ok(());
     }
@@ -398,6 +422,11 @@ async fn hold_new_code_of(ctx: &Ctx, all: &Deps, builds: &[Built]) -> Result<(),
     for built in builds {
         let row = require_project(db, &place, &built.id, &now_iso(ctx), LoadOptions::default()).await?;
         let live = if row.live.is_null() || row.deleted_at.is_some() { None } else { build_files(db, &place, row.live["buildId"].as_str().unwrap_or("")).await? };
+        for (test, next) in seconds.iter().filter(|(test, _)| test.project_id == built.id) {
+            let mut was = live.clone().unwrap_or_default();
+            was.insert("second/index.html".into(), json!({ "contentType": "text/html; charset=utf-8", "body": test.html }));
+            changes.push(CodeChange { next: next.clone(), live: Some(was) });
+        }
         changes.push(CodeChange { next: built.files.clone(), live });
     }
     hold_new_code(ctx, &all.renderer, &all.form_base, &changes).await
@@ -495,7 +524,7 @@ async fn build_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let row = require_project(db, &place, text(&input, "projectId"), &now_iso(&ctx), LoadOptions::default()).await?;
-    let files = with_global_blocks(db, &place, &row.files).await?;
+    let files = drawn_files(&ctx, &place, &row.files).await?;
     match build_project(&all, &place.sub_account_id, &row, &files, &row.saved_at, BuildOptions::default()).await {
         Ok(built) => {
             if files.contains_key("static.upload") {
@@ -630,12 +659,21 @@ async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Ok(json!({ "id": reuse_id, "url": link_to(&preview_token(&key, &reuse_id), &path_of(&reuse_files)?), "expiresAt": reuse.string("expires_at") }));
         }
     }
-    let files = with_global_blocks(db, &place, &target.files).await?;
-    let options = if only.is_none() { BuildOptions { preview: true, editing: true } } else { BuildOptions::default() };
+    let files = drawn_files(&ctx, &place, &target.files).await?;
+    let options = if only.is_none() { BuildOptions { preview: true, editing: true, canvas: None } } else { BuildOptions::default() };
     let built = build_project(&all, &place.sub_account_id, &row, &files, &target.saved_at, options).await.map_err(BuildErr::into_error)?;
     let path = path_of(&built)?;
     let files = match &only {
-        None => built,
+        None => {
+            let until = (ctx.now() + PREVIEW_SECONDS * 1000) / 1000;
+            let mut built = built;
+            for file in built.values_mut().filter(|file| file["contentType"].as_str().is_some_and(|kind| kind.starts_with("text/html"))) {
+                if let Some(html) = file["body"].as_str() {
+                    file["body"] = json!(with_draft_forms(&key, html, until));
+                }
+            }
+            built
+        }
         Some(only) => one_page(&all, &built, only, &path).await?,
     };
     let id = new_id();
@@ -677,18 +715,11 @@ async fn with_live_seo(ctx: &Ctx, all: &Deps, built: &Built) -> Result<Map<Strin
         extra.insert("indexNowKey".into(), json!(index_now_key(&all.preview_key()?, &built.id)));
     }
     let own = site["pages"].as_array().into_iter().flatten().any(|entry| describes_business(page_of(&built.source, entry["id"].as_str().unwrap_or("")).as_ref().and_then(|p| p.get("schema"))));
-    let sub_account_id = place_of(&ctx.tenant)?.sub_account_id;
-    if !own && ["website", "funnel", "store", "blog", "webinar"].contains(&built.type_.as_str()) {
-        let client = ctx.tools().call("clients.get", json!({ "id": sub_account_id })).await?;
-        if let CallResult::Ok { data: client, .. } = client {
-            let hours = match ctx.tools().call("settings.business-hours.get", json!({})).await? {
-                CallResult::Ok { data, .. } => Some(data),
-                CallResult::Err(_) => None,
-            };
-            if let Some(business) = business_data(&client, hours.as_ref()) {
-                extra.insert("business".into(), business);
-            }
-        }
+    if !own
+        && ["website", "funnel", "store", "blog", "webinar"].contains(&built.type_.as_str())
+        && let Some(business) = business_now(ctx).await?
+    {
+        extra.insert("business".into(), business);
     }
     Ok(with_site_meta(&built.files, &extra))
 }
@@ -702,6 +733,24 @@ fn ids_input() -> Schema {
         },
         z::array(ID.clone()).max(100),
     )
+}
+
+fn left_blank(files: &Map<String, Value>) -> Vec<String> {
+    let meta = site_meta(files);
+    let name = |file: &str| {
+        let at = file.strip_suffix("index.html").map_or(file, |at| at.trim_end_matches('/'));
+        let page = meta["pages"].as_array().into_iter().flatten().find(|page| page["path"].as_str().is_some_and(|path| path.trim_matches('/') == at));
+        page.and_then(|page| page["name"].as_str()).map_or_else(|| file.to_owned(), str::to_owned)
+    };
+    let pages: Vec<(String, String)> = files
+        .iter()
+        .filter(|(_, file)| file["contentType"].as_str().is_some_and(|kind| kind.starts_with("text/html")))
+        .map(|(path, file)| {
+            let body = file["body"].as_str().unwrap_or("");
+            (name(path), if file["base64"] == true { String::from_utf8_lossy(&node_base64(body)).into_owned() } else { body.to_owned() })
+        })
+        .collect();
+    places_in(pages.iter().map(|(name, html)| (name.as_str(), html.as_str())))
 }
 
 async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -724,35 +773,37 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     for id in &ids {
         let first = require_project(db_of(&ctx)?, &place, id, &now_iso(&ctx), LoadOptions::default()).await?;
         let mut target = files_of(&ctx, &first, version).await?;
-        target.files = with_global_blocks(db_of(&ctx)?, &place, &target.files).await?;
+        target.files = drawn_files(&ctx, &place, &target.files).await?;
         targets.push((first, target));
     }
-    let mut unnamed: Vec<String> = Vec::new();
-    for (_, target) in &targets {
-        for name in tracking_purpose_problems(&scripts_in(&target.files)) {
-            if !unnamed.contains(&name) {
-                unnamed.push(name);
+    let mut jobs: Vec<(ProjectRow, Files, String, Option<String>)> = targets.iter().map(|(row, t)| (row.clone(), t.files.clone(), t.saved_at.clone(), None)).collect();
+    let mut tests: Vec<SecondPage> = Vec::new();
+    for (row, target) in &targets {
+        for test in running_tests(db_of(&ctx)?, &place, &row.id).await? {
+            let site = site_of(&target.files);
+            let path = site["pages"].as_array().into_iter().flatten().find(|p| p["id"] == *test.page_id).and_then(|p| p["path"].as_str()).map(str::to_owned);
+            if let (Some(path), Some(files)) = (path, with_second(&target.files, &test.page_id, &test.body)) {
+                jobs.push((row.clone(), drawn_files(&ctx, &place, &files).await?, target.saved_at.clone(), Some(path)));
+                tests.push(test);
             }
         }
     }
-    if !unnamed.is_empty() {
-        let named: Vec<String> = unnamed.iter().map(|n| format!("\"{n}\"")).collect();
-        return Err(refuse(&[Problem::new(
-            "id",
-            format!("Every tracking script needs a purpose before it can be published (necessary, preferences, analytics or marketing): set one for {}.", named.join(", ")),
-        )]));
-    }
-    let jobs: Vec<(ProjectRow, Files, String)> = targets.iter().map(|(row, t)| (row.clone(), t.files.clone(), t.saved_at.clone())).collect();
     let work_deps: Arc<Deps> = all.clone();
     let sub = place.sub_account_id.clone();
-    let local = jobs.iter().all(|(_, files, _)| files.contains_key("static.upload"));
+    let local = jobs.iter().all(|(_, files, ..)| files.contains_key("static.upload"));
     let work = move || -> futures::future::BoxFuture<'static, Result<Value, Error>> {
         Box::pin(async move {
             let mut out = Vec::new();
-            for (row, files, saved_at) in jobs {
+            for (row, files, saved_at, second) in jobs {
                 match build_project(&work_deps, &sub, &row, &files, &saved_at, BuildOptions::default()).await {
-                    Ok(built) => out.push(Value::Object(built)),
-                    Err(failed) => return Ok(json!({ "error": failed.to_value() })),
+                    Ok(mut built) => {
+                        if let Some(path) = second {
+                            let name = work_deps.renderer.file_for(&path).await?;
+                            built.retain(|file, _| *file == name);
+                        }
+                        out.push(Value::Object(built));
+                    }
+                    Err(failed) => return Ok(json!({ "error": failed.to_value(), "second": second })),
                 }
             }
             Ok(json!({ "built": out }))
@@ -760,27 +811,29 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let done = if local { work().await? } else { build_outside(&ctx, work).await? };
     if let Some(failed) = done.get("error") {
-        return Err(BuildErr::from_value(failed).map_or_else(|| Error::other("the build answered in another shape"), BuildErr::into_error));
+        let error = BuildErr::from_value(failed).map_or_else(|| Error::other("the build answered in another shape"), BuildErr::into_error);
+        return Err(match (done["second"].as_str(), error.as_tool()) {
+            (Some(path), Some(why)) => refuse_one("id", format!("The second version of {path} in its split test no longer builds: {} End that test, or change what it needs back, then publish.", why.message)),
+            _ => error,
+        });
     }
-    let built_files = done["built"].as_array().cloned().unwrap_or_default();
+    let mut built_files = done["built"].as_array().cloned().unwrap_or_default();
+    let mut seconds: Vec<(SecondPage, Map<String, Value>)> =
+        tests.into_iter().zip(built_files.split_off(targets.len().min(built_files.len()))).map(|(test, files)| (test, files.as_object().cloned().unwrap_or_default())).collect();
     let mut builds: Vec<Built> = Vec::new();
     for ((first, target), files) in targets.iter().zip(built_files) {
         builds.push(Built { id: first.id.clone(), version: target.version, files: files.as_object().cloned().unwrap_or_default(), source: target.files.clone(), type_: first.type_.clone() });
     }
+    let mut blanks = Vec::new();
+    for (built, (row, _)) in builds.iter().zip(&targets) {
+        blanks.extend(left_blank(&built.files).into_iter().map(|place| if builds.len() > 1 { format!("{}, {place}", row.name) } else { place }));
+    }
+    hold(&input, &blanks)?;
     for (built, (row, _)) in builds.iter_mut().zip(&targets) {
-        let mut code = chat_scripts(&all, db_of(&ctx)?, &place, &built.id).await?;
-        if let Some(install) = input.get("install") {
-            code.push_str(&crate::tools::connect::snippet(&all, &row.site_key, "", install["tracking"] == true, false, install["enhanceForms"] == true, false));
-        }
-        if !code.is_empty() {
-            for file in built.files.values_mut().filter(|f| f["contentType"].as_str().is_some_and(|t| t.starts_with("text/html"))) {
-                let Some(body) = file["body"].as_str() else { continue };
-                let encoded = file["base64"] == true;
-                let mut bytes = if encoded { node_base64(body) } else { body.as_bytes().to_vec() };
-                let at = bytes.windows(7).rposition(|s| s.eq_ignore_ascii_case(b"</body>")).unwrap_or(bytes.len());
-                bytes.splice(at..at, code.bytes());
-                file["body"] = json!(if encoded { STANDARD.encode(bytes) } else { String::from_utf8_lossy(&bytes).into_owned() });
-            }
+        let code = code_of(&all, db_of(&ctx)?, &place, row, input.get("install").unwrap_or(&row.settings["install"])).await?;
+        add_code(&mut built.files, &code);
+        for (_, files) in seconds.iter_mut().filter(|(test, _)| test.project_id == built.id) {
+            add_code(files, &code);
         }
     }
     for i in 0..builds.len() {
@@ -790,7 +843,7 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let files = with_live_seo(&ctx, &all, &builds[i]).await?;
         builds[i].files = files;
     }
-    hold_new_code_of(&ctx, &all, &builds).await?;
+    hold_new_code_of(&ctx, &all, &builds, &seconds).await?;
     let db = db_of(&ctx)?;
     let now = now_iso(&ctx);
     let mut answered: Vec<ProjectRow> = Vec::new();
@@ -799,6 +852,15 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     for built in &builds {
         let row = require_project(db, &place, &built.id, &now, LoadOptions { lock: true, trash: false }).await?;
         crate::store::require_serving(db, &row.site_key).await?;
+        if let Some(install) = input.get("install").filter(|install| **install != row.settings["install"]) {
+            let mut settings = row.settings.clone();
+            settings["install"] = install.clone();
+            set_settings(&ctx, db, &place, &row, &settings, &now).await?;
+        }
+        for (test, files) in seconds.iter().filter(|(test, _)| test.project_id == built.id) {
+            let Some(html) = files.values().next().and_then(|f| f["body"].as_str()) else { continue };
+            db.query("UPDATE sites_split_tests SET variant_html = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &test.test_id, html]).await?;
+        }
         let live = live_of(&ctx, built.version, "", &now);
         if !row.live.is_null()
             && row.live.get("version").and_then(Value::as_f64) == Some(built.version as f64)
@@ -834,7 +896,7 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .await?;
         let host = format!("{}.{}", row.site_key, all.sites_domain);
         let signals = all.renderer.value("reviewSignals", vec![Value::Object(built.files.clone()), json!(host)]).await?;
-        add_public_token(db, &NewPublicToken { kind: SITE_TOKEN.to_owned(), value: Some(row.site_key.clone()), expires_at: None, uuid: false }).await?;
+        add_public_token(db, &NewPublicToken { kind: SITE_TOKEN.to_owned(), value: Some(row.site_key.clone()), expires_at: None, plain: true }).await?;
         let mut next = state_of(&row);
         let mut next_live = live.clone();
         next_live["buildId"] = json!(build_id);
@@ -842,6 +904,9 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         crate::store::publication(&ctx, &row, &next_live).await?;
         next["live"] = next_live;
         answered.push(change_project(&ctx, db, &place, &row, &next, &now).await?);
+        if row.live.is_null() {
+            tell_moved(&ctx, &place, &row.id).await?;
+        }
         last_build = Some(build_id);
         changed_any = true;
     }
@@ -888,6 +953,158 @@ async fn static_files(all: &Deps, source: Value, key: &str) -> Result<Value, Err
     Ok(built)
 }
 
+pub struct Upload<'a> {
+    pub id: &'a str,
+    pub source: Value,
+    pub name: Option<String>,
+    pub summary: String,
+    pub expected_version: Option<i64>,
+    pub go_live: bool,
+    pub settings: Option<Value>,
+}
+
+pub async fn keep_upload(ctx: &Ctx, all: &Deps, row: Option<&ProjectRow>, upload: Upload<'_>) -> Result<(Value, Option<ProjectRow>), Error> {
+    let Upload { id, mut source, name, summary, expected_version, go_live, settings } = upload;
+    let db = db_of(ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let now = now_iso(ctx);
+    let key = row.map(|row| row.site_key.clone()).unwrap_or_else(|| id.replace('-', ""));
+    let result = static_files(all, source.clone(), &key).await?;
+    let pages = Value::Array(static_pages(result["files"].as_object().ok_or_else(|| Error::other("Missing static files."))?, &key));
+    let raw = stringify(&source);
+    let large = raw.len() > 1_000_000;
+    let file_bytes = stringify(&result["files"]).len();
+    let size = raw.len() + stringify(&pages).len() + if large { file_bytes } else { 0 } + if go_live { file_bytes } else { 0 };
+    if let Some(problem) = one(
+        db,
+        "SELECT sites_storage_problem($1,$2,$3,$4) AS problem",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id), Param::from(size as i64)],
+    )
+    .await?
+    .and_then(|r| r.str("problem"))
+    {
+        return Err(refuse_one("files", problem));
+    }
+    let stored = if large {
+        let store = ctx.services.seams().find::<dyn FilePut>().ok_or_else(|| refuse_one("files", "File storage is unavailable."))?;
+        let original = add_owned_file(
+            db,
+            &place,
+            store.as_ref(),
+            OwnedFile {
+                owner_kind: "site-upload",
+                owner_id: id,
+                name: "upload.json",
+                content_type: "application/json",
+                content: raw.as_bytes(),
+                created_by: CreatedBy { kind: ctx.tenant.principal.kind.as_str().to_owned(), id: ctx.tenant.principal.id.clone() },
+            },
+        )
+        .await?;
+        stringify(&json!({"original":original.id, "rawBytes":raw.len(), "validated":result["files"], "pages":pages}))
+    } else {
+        source["pages"] = pages;
+        stringify(&source)
+    };
+    let files = Map::from_iter([("static.upload".into(), Value::String(stored))]);
+    let saved = match row {
+        Some(row) => Some(save_files(ctx, &all.renderer, db, &place, row, &files, &now, SaveOptions { summary, upload: true, name, expected_version, settings, ..SaveOptions::default() }).await?),
+        None => {
+            let state = NewProject { name: name.as_deref().unwrap_or("Uploaded Site"), type_: "website", origin: json!({"kind":"blank"}) };
+            insert_new_project(ctx, db, &place, id, state, &files, &now).await?;
+            None
+        }
+    };
+    Ok((result, saved))
+}
+
+pub async fn uploaded_files(ctx: &Ctx, all: &Deps, raw: &str) -> Result<(Map<String, Value>, Option<Value>), Error> {
+    let broken = || Error::other("Invalid stored Site upload.");
+    let mut source: Value = serde_json::from_str(raw).map_err(|_| broken())?;
+    if let Some(original) = source.get("original").and_then(Value::as_str) {
+        let place = place_of(&ctx.tenant)?;
+        let found = one(
+            db_of(ctx)?,
+            "SELECT storage_key FROM owned_files WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(original)],
+        )
+        .await?;
+        let key = found.and_then(|r| r.str("storage_key")).ok_or_else(broken)?;
+        let at = FilePlace { account_id: place.account_id, sub_account_id: place.sub_account_id };
+        let bytes = require_file_reads(&ctx.services.seams())?.get(&at, &key).await?.ok_or_else(broken)?;
+        source = serde_json::from_slice(&bytes).map_err(|_| broken())?;
+    }
+    let analytics = source.as_object_mut().and_then(|s| {
+        s.remove("pages");
+        s.remove("analytics")
+    });
+    let mut files = static_files(all, source, "").await?["files"].as_object().cloned().ok_or_else(broken)?;
+    files.remove("_site.json");
+    Ok((files, analytics))
+}
+
+pub async fn upload_of(ctx: &Ctx, all: &Deps, raw: &str) -> Result<Value, Error> {
+    let (files, analytics) = uploaded_files(ctx, all, raw).await?;
+    let mut source = json!({ "files": files.iter().map(|(path, file)| json!({ "path": path, "contentBase64": file["body"] })).collect::<Vec<_>>() });
+    if let Some(analytics) = analytics {
+        source["analytics"] = analytics;
+    }
+    Ok(source)
+}
+
+pub async fn copy_upload(ctx: &Ctx, all: &Deps, raw: &str, target: Option<&ProjectRow>, name: &str, banner: Option<&Value>) -> Result<ProjectRow, Error> {
+    if target.is_some_and(|target| !target.files.contains_key(UPLOADED)) {
+        return Err(refuse_one("into", "This Site was uploaded, so it goes only into a Site that was uploaded too. Leave into out to copy it as a Site of its own."));
+    }
+    let mut source: Value = serde_json::from_str(raw).unwrap_or_default();
+    if source["original"].is_string() {
+        return Err(refuse_one("shareToken", "This Site is too large to copy by its link. Ask for its files and upload them as a new Site."));
+    }
+    if let Some(source) = source.as_object_mut() {
+        source.remove("pages");
+    }
+    let id = target.map_or_else(new_id, |target| target.id.clone());
+    let db = db_of(ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let settings = with_banner(target.map_or(&Value::Null, |target| &target.settings), banner, &now_iso(ctx));
+    let started = settings.clone().filter(|_| target.is_none());
+    keep_upload(ctx, all, target, Upload { id: &id, source, name: target.is_none().then(|| name.to_owned()), summary: "Copied in".into(), expected_version: None, go_live: false, settings }).await?;
+    if let Some(settings) = started {
+        start_settings(db, &place, &id, &settings).await?;
+    }
+    require_project(db, &place, &id, &now_iso(ctx), LoadOptions::default()).await
+}
+
+pub fn read_first(input: &Value) -> Result<(), Error> {
+    if int(input, "expectedVersion").is_some() {
+        return Ok(());
+    }
+    Err(refuse_one("expectedVersion", "This replaces what the Site holds now. Read its files first (sites.files.read), change those, and send back the version they came with."))
+}
+
+async fn sent_before(ctx: &Ctx, all: &Deps, host: &str, source: &Value) -> Result<Option<ProjectRow>, Error> {
+    let db = db_of(ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let Some(host) = normal_host(host) else { return Ok(None) };
+    let found = one(
+        db,
+        "SELECT p.id FROM sites_domains d JOIN sites_projects p ON p.sub_account_id = d.sub_account_id AND p.account_id = d.account_id AND p.id = d.project_id WHERE d.sub_account_id = $1 AND d.account_id = $2 AND d.host = $3 AND d.status IN ('pending', 'verified') AND p.deleted_at IS NULL",
+        params![&place.sub_account_id, &place.account_id, &host],
+    )
+    .await?;
+    let Some(id) = found.and_then(|r| r.str("id")) else { return Ok(None) };
+    let row = require_project(db, &place, &id, &now_iso(ctx), LoadOptions { lock: true, trash: false }).await?;
+    let Some(raw) = row.files.get(UPLOADED).and_then(Value::as_str) else { return Ok(None) };
+    if uploaded_files(ctx, all, raw).await? == uploaded_files(ctx, all, &stringify(source)).await? {
+        return Ok(Some(row));
+    }
+    let message = format!("{host} already shows {}, uploaded before. To replace it, upload again with its id.", row.name);
+    Err(ToolError::invalid(message.clone())
+        .with_fields(vec![FieldProblem::new("domain", message)])
+        .with_next(format!("Read its files and their version with sites.files.read (projectId {id}), then send this upload with that id and expectedVersion. For a new Site beside it, upload without the domain."))
+        .into())
+}
+
 async fn upload(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if input.get("domain").is_some() && input.get("publish") == Some(&Value::Bool(false)) {
         return Err(refuse_one("publish", "Connecting a domain publishes the Site. Remove the domain to save a draft."));
@@ -898,12 +1115,13 @@ async fn upload(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let now = now_iso(&ctx);
     ctx.services.count_attempt("sites.upload", &(ctx.now() / 60_000).to_string()).await?;
-    let id = input.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(new_id);
+    let mut id = input.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(new_id);
     let row = if input.get("id").is_some() {
         let found = require_project(db, &place, &id, &now, LoadOptions { lock: true, trash: false }).await?;
         if !found.files.contains_key("static.upload") {
             return Err(refuse_one("id", "Choose a static Site to replace."));
         }
+        read_first(&input)?;
         Some(found)
     } else {
         None
@@ -931,62 +1149,18 @@ async fn upload(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(refuse_one("fileId", "Choose a ZIP or HTML file."));
         }
     }
-    let key = row.as_ref().map(|row| row.site_key.clone()).unwrap_or_else(|| id.replace('-', ""));
-    let result = static_files(&all, source.clone(), &key).await?;
-    let pages = Value::Array(static_pages(result["files"].as_object().ok_or_else(|| Error::other("Missing static files."))?, &key));
-    let raw = stringify(&source);
-    let large = raw.len() > 1_000_000;
-    let file_bytes = stringify(&result["files"]).len();
-    let size = raw.len() + stringify(&pages).len() + if large { file_bytes } else { 0 } + if go_live { file_bytes } else { 0 };
-    if let Some(problem) = one(
-        db,
-        "SELECT sites_storage_problem($1,$2,$3,$4) AS problem",
-        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id.as_str()), Param::from(size as i64)],
-    )
-    .await?
-    .and_then(|r| r.str("problem"))
-    {
-        return Err(refuse_one("files", problem));
-    }
-    let stored = if large {
-        let store = ctx.services.seams().find::<dyn FilePut>().ok_or_else(|| refuse_one("files", "File storage is unavailable."))?;
-        let original = add_owned_file(
-            db,
-            &place,
-            store.as_ref(),
-            OwnedFile {
-                owner_kind: "site-upload",
-                owner_id: &id,
-                name: "upload.json",
-                content_type: "application/json",
-                content: raw.as_bytes(),
-                created_by: CreatedBy { kind: ctx.tenant.principal.kind.as_str().to_owned(), id: ctx.tenant.principal.id.clone() },
-            },
-        )
-        .await?;
-        stringify(&json!({"original":original.id, "rawBytes":raw.len(), "validated":result["files"], "pages":pages}))
-    } else {
-        source["pages"] = pages;
-        stringify(&source)
+    let name = input.get("name").and_then(Value::as_str).map(str::to_owned);
+    let there = match input.get("domain").and_then(Value::as_str) {
+        Some(host) if row.is_none() => sent_before(&ctx, &all, host, &source).await?,
+        _ => None,
     };
-    let files = Map::from_iter([("static.upload".into(), Value::String(stored))]);
-    let name = input.get("name").and_then(Value::as_str);
-    if let Some(row) = row {
-        save_files(
-            &ctx,
-            &all.renderer,
-            db,
-            &place,
-            &row,
-            &files,
-            &now,
-            SaveOptions { summary: "Uploaded a Site".into(), upload: true, name: name.map(str::to_owned), expected_version: int(&input, "expectedVersion"), ..SaveOptions::default() },
-        )
-        .await?;
+    let result = if let Some(there) = there {
+        id = there.id;
+        static_files(&all, source, &there.site_key).await?
     } else {
-        let state = NewProject { name: name.unwrap_or("Uploaded Site"), type_: "website", origin: json!({"kind":"blank"}) };
-        insert_new_project(&ctx, db, &place, &id, state, &files, &now).await?;
-    }
+        let kept_upload = Upload { id: &id, source, name, summary: "Uploaded a Site".into(), expected_version: int(&input, "expectedVersion"), go_live, settings: None };
+        keep_upload(&ctx, &all, row.as_ref(), kept_upload).await?.0
+    };
     let domain = if let Some(host) = input.get("domain") {
         let data = match ctx.tools().call("sites.domains.add", json!({"projectId":id, "host":host})).await? {
             CallResult::Ok { data, .. } => data,
@@ -1000,7 +1174,7 @@ async fn upload(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None
     };
     if go_live {
-        publish(json!({"id":id}), ctx.clone()).await?;
+        publish(json!({ "id": id, AS_IT_IS: input.get(AS_IT_IS) == Some(&Value::Bool(true)) }), ctx.clone()).await?;
     }
     let fresh = require_project(db, &place, &id, &now, LoadOptions::default()).await?;
     let project = project_out(&all, &fresh).await?;
@@ -1015,7 +1189,7 @@ fn upload_tool() -> Tool {
     record_tool(Tool {
         name: "sites.projects.upload",
         title: "Upload a site",
-        description: r#"Use this for “host HTML”, “upload my site” or “publish this folder”. Send {"html":"<h1>Hello</h1>","publish":true}, then open the returned URL. For local files, pass `sites projects upload --path ./dist --publish` to the CLI. Code Mode cannot read local files. With domain, the Site goes live immediately. Add the returned DNS records. Verification and certificate checks are automatic. Supply files (path and content or contentBase64), zipBase64 or a media fileId with index.html. Up to 500 files and 20 MB expanded. Use id to replace a draft and analytics to add the consent loader."#,
+        description: r#"Use this for “host HTML”, “upload my site” or “publish this folder”. Send {"html":"<h1>Hello</h1>","publish":true}, then open the returned URL. For local files, pass `sites projects upload --path ./dist --publish` to the CLI. Code Mode cannot read local files. With domain, the Site goes live immediately. Add the returned DNS records. Verification and certificate checks are automatic. Supply files (path and content or contentBase64), zipBase64 or a media fileId with index.html. Up to 500 files and 20 MB expanded; analytics adds the consent loader. To change a Site that was uploaded, change its files (sites.files.read, then sites.files.write). id replaces the whole Site and needs the version sites.files.read answered as expectedVersion."#,
         asked_as: vec!["host HTML", "upload my site", "publish this folder"],
         mcp_core: true,
         input: z::object([
@@ -1027,8 +1201,9 @@ fn upload_tool() -> Tool {
             ("fileId", ID.clone().optional()),
             ("files", z::array(z::object([("path", z::string().min(1).max(300)), ("content", z::string().optional()), ("contentBase64", z::string().optional())])).max(500).optional()),
             ("analytics", z::boolean().optional()),
-            ("publish", z::boolean().optional()),
+            ("publish", z::boolean().optional().describe("true puts it in front of visitors at once; without it, it is saved as a draft.")),
             ("domain", domain_host().optional()),
+            as_it_is(),
         ]),
         output: z::object([("project", project()), ("accepted", z::array(z::string())), ("bytes", z::number().int()), ("url", z::string().nullable()), ("domain", domain_schema().optional())]),
         tables: vec!["sites_projects", "sites_versions", "sites_builds", "owned_files", "engine.scheduled_event"],
@@ -1049,7 +1224,7 @@ fn upload_tool() -> Tool {
             }
             actions
         })),
-        includes: vec![ACCOUNT_PLAN_LIMIT, "send-limits.check"],
+        includes: vec![ACCOUNT_PLAN_LIMIT, "send-limits.check", "calendars.get"],
         calls: Some(Calls::Only(vec!["media.files.content", "sites.domains.add"])),
         attempt_limits: vec![crate::visitors::limits::upload_limit()],
         examples: vec![json!({"name":"Welcome", "html":"<h1>Welcome</h1>"})],
@@ -1068,6 +1243,7 @@ async fn unpublish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let made = project_out(&all, &row).await?;
         return Ok(kept(&ctx, made));
     }
+    asked_in_use(&ctx, &[&row], input["anyway"] == true).await?;
     let data = json!({ "projectId": row.id });
     ctx.activity.event(BusinessEventInput::new("sites.project.unpublished", data.as_object().cloned().unwrap_or_default()));
     let mut next = state_of(&row);
@@ -1156,6 +1332,7 @@ pub fn tools() -> Vec<Tool> {
             action_class: ActionClass::Read,
             permission: Permission { module: MODULE, action: RoleAction::Edit },
             examples: vec![json!({"projectId": EXAMPLE_ID})],
+            includes: vec!["calendars.get"],
             handler: handler(build_start),
             ..Tool::default()
         }),
@@ -1200,6 +1377,7 @@ pub fn tools() -> Vec<Tool> {
             permission: view(),
             limited_object: project_of_input(),
             examples: vec![json!({"projectId": EXAMPLE_ID})],
+            includes: vec!["calendars.get"],
             handler: handler(preview),
             ..Tool::default()
         }),
@@ -1208,18 +1386,19 @@ pub fn tools() -> Vec<Tool> {
             title: "Publish projects",
             mcp_core: true,
             asked_as: vec!["publish my site", "publish my website", "make my site live"],
-            description: "Use this to put a Site's draft (or the version named) live on its addresses. Pass install with tracking or enhanceForms to include the optional website script. It builds it in the build sandbox (no secrets, no network, limits on time, memory and output) and serves it on the project's addresses, which share no cookies with the app; ids republishes several projects in one step. The live site keeps its version while the draft changes. A failed build names the component or file and its error and leaves the live site as it was. A site an agent publishes keeps that agent's Grant, with its Send limit and spending cap, until a person publishes it again.",
-            input: z::object([("id", id().optional()), ("ids", ids_input().optional()), ("version", z::number().int().positive().optional()), ("install", z::object([("tracking", z::boolean().optional()), ("enhanceForms", z::boolean().optional())]).optional())]),
+            description: "Use this to put a Site's draft (or the version named) live on its addresses. Pass install with tracking or enhanceForms to include the optional website script; every later publish keeps it until install says otherwise. The second version in a split test is built with it. It builds it in the build sandbox (no secrets, no network, limits on time, memory and output) and serves it on the project's addresses, which share no cookies with the app; ids republishes several projects in one step. The live site keeps its version while the draft changes. A failed build names the component or file and its error and leaves the live site as it was, and so does text still in [square brackets]: it names each place, to fill in or take out first. A site an agent publishes keeps that agent's Grant, with its Send limit and spending cap, until a person publishes it again.",
+            input: z::object([("id", id().optional()), ("ids", ids_input().optional()), ("version", z::number().int().positive().optional()), ("install", z::object([("tracking", z::boolean().optional()), ("enhanceForms", z::boolean().optional())]).optional()), as_it_is()]),
             output: z::object([
                 ("projects", z::array(project())),
                 ("build", z::object([("id", id()), ("status", z::enumeration(&["succeeded", "failed"])), ("error", z::string().nullable())]).nullable()),
                 ("notes", z::array(z::string())),
             ]),
-            tables: vec!["sites_projects", "sites_builds"],
+            tables: vec!["sites_projects", "sites_builds", "sites_split_tests"],
             action_class: ActionClass::Reversible,
+            undo: UndoRule::none("Publish an earlier version, or unpublish the project, instead."),
             limited_object: publish_limited(),
             permission: publish_right(),
-            includes: vec!["send-limits.check", "clients.get", "settings.business-hours.get", FORM_UPDATE],
+            includes: vec!["send-limits.check", "clients.get", "settings.business-hours.get", FORM_UPDATE, "calendars.get"],
             examples: vec![json!({"id": EXAMPLE_ID})],
             handler: handler(publish),
             ..Tool::default()
@@ -1228,11 +1407,12 @@ pub fn tools() -> Vec<Tool> {
             name: "sites.projects.unpublish",
             title: "Unpublish a project",
             description: "Takes a project offline: its addresses answer not found at once. The draft and its versions stay; publishing again serves the same addresses. A project that is not live stays as it is.",
-            input: z::object([("id", id())]),
+            input: z::object([("id", id()), ("anyway", anyway())]),
             output: project(),
             tables: vec!["sites_projects"],
             action_class: ActionClass::Reversible,
             permission: publish_right(),
+            includes: vec![ADS_USING, WORKFLOW_USAGE],
             examples: vec![json!({"id": EXAMPLE_ID})],
             handler: handler(unpublish),
             ..Tool::default()

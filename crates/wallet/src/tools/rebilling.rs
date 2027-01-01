@@ -53,7 +53,7 @@ async fn apply(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
 }
 
 pub fn rebilling_tools(deps: &Arc<Deps>) -> Vec<Tool> {
-    let kind_price = z::object([("kind", z::enumeration(&REBILL_KINDS)), ("markupBps", z::number().int().gte(10_000).lte(1_000_000).nullable())]);
+    let kind_price = z::object([("kind", z::enumeration(&REBILL_KINDS)), ("markupBps", z::number().int().gte(0).lte(1_000_000).nullable())]);
     let price = z::object([("item", z::string()), ("kind", z::enumeration(&REBILL_KINDS).nullable()), ("price", money_shape())]);
     vec![Tool {
         name: "wallet.rebilling.apply",

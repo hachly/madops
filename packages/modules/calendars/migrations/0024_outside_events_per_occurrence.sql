@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the columns are new and defaulted, and the release before neither writes nor reads them
 ALTER TABLE bookings ADD COLUMN outside_event_ids jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE bookings ADD COLUMN outside_event_at jsonb NOT NULL DEFAULT '{}'::jsonb;
 

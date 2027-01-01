@@ -2,26 +2,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, Dialog, DialogContent, FieldRow, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { dateOf } from '@mados/shared/local-time';
 import { Copy, Gift, TicketPercent, Wand2 } from 'lucide-react';
 import { useState } from 'react';
+import { ZoneNote } from '../../shared/date-input.tsx';
+import { dayEnd, dayStart } from '../../i18n/format.ts';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { contactKind } from '../../records/kinds.ts';
+import { useBusinessZone } from '../../shared/business-zone.ts';
 import { useContactPage } from '../../shared/contact-page.ts';
 import { MoneyInput } from '../../shared/money-input.tsx';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import { ContactLabel, useAct, useMoney } from '../common.tsx';
 import { useSellingCurrency } from './commerce-data.ts';
-import { usePrices } from './lines-editor.tsx';
+import { ProductsChoice } from './products-choice.tsx';
+import { SendGiftCard, useGiftCardSent } from './gift-card-send.tsx';
 import { useCopyLink } from './links-list.tsx';
-import { DateRange, ListBody, ListCard, Pager, SearchBox, Segments, useListState } from './list-parts.tsx';
+import { DateRange, ListBody, ListCard, SearchBox, Segments, useListState } from './list-parts.tsx';
+import { Pager, useWholeList } from '../../shared/pages.tsx';
 import { PAYMENT_READS, type Coupon, type GiftCard, type IssuedGiftCard } from './types.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
-
-export const dayStart = (day: string): string => new Date(`${day}T00:00:00`).toISOString();
+import { IfMay } from '../../shared/may.tsx';
 
 export const wholeOf = (text: string): number | undefined => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : undefined);
 
@@ -65,11 +70,11 @@ export function CouponsList({ creating, onNew, onClosed }: { creating: boolean; 
           empty={(d) => shown(d.coupons).length === 0}
           icon={TicketPercent}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.coupon.empty')}
-          emptyAction={filtered ? undefined : <Button variant="primary" onClick={onNew}>{t('money.coupon.new')}</Button>}
+          emptyAction={filtered ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.coupon.new')}</Button></IfMay>}
           testId="coupons"
         >
           {(d) => (
-            <Table data-testid="coupons-table">
+            <Table phone={[1, 3, 8]} data-testid="coupons-table">
               <TableHeader>
                 <TableRow>
                   <TableHead {...state.sortOf('name')}>{t('money.coupon.name')}</TableHead>
@@ -148,14 +153,6 @@ export const bpsOf = (text: string): number | null => {
   return bps >= 1 && bps <= 10_000 ? bps : null;
 };
 
-export const dayEnd = (day: string): string => new Date(`${day}T23:59:59.999`).toISOString();
-
-const localDay = (iso: string | null): string => {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
 export function generateCode(): string {
   const letters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -164,10 +161,11 @@ export function generateCode(): string {
 
 function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon | null; onClose: () => void }) {
   const { t, format } = useApp();
+  const { zone } = useBusinessZone();
+  const dayOf = (iso: string | null | undefined) => (iso ? dateOf(Date.parse(iso), zone) : '');
   const act = useAct();
   const money = useMoney();
   const currency = useSellingCurrency();
-  const { products } = usePrices();
   const [seen, setSeen] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
@@ -178,6 +176,8 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
   const [cycles, setCycles] = useState('');
   const [startsOn, setStartsOn] = useState('');
   const [endsOn, setEndsOn] = useState('');
+  const startsAt = dayStart(startsOn, zone);
+  const endsAt = dayEnd(endsOn, zone);
   const [max, setMax] = useState('');
   const [perCustomer, setPerCustomer] = useState('');
   const [some, setSome] = useState<string[] | null>(null);
@@ -194,8 +194,8 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
     setAmount(coupon?.amountOff?.amountMicros ?? null);
     setDuration(coupon?.duration ?? 'once');
     setCycles(coupon?.cycles ? String(coupon.cycles) : '');
-    setStartsOn(localDay(coupon?.startsAt ?? null));
-    setEndsOn(localDay(coupon?.endsAt ?? null));
+    setStartsOn(dayOf(coupon?.startsAt));
+    setEndsOn(dayOf(coupon?.endsAt));
     setMax(coupon?.maxRedemptions ? String(coupon.maxRedemptions) : '');
     setPerCustomer(coupon?.perCustomer ? String(coupon.perCustomer) : '');
     setSome(coupon && coupon.productIds.length > 0 ? coupon.productIds : null);
@@ -207,7 +207,7 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
   const used = coupon !== null && coupon.redemptions > 0;
   const offCurrency = coupon?.amountOff?.currency ?? currency;
   const termsReady = code.trim() !== '' && (kind === 'percent' ? bps !== null : amount !== null && amount > 0 && offCurrency !== null);
-  const ready = used || termsReady;
+  const ready = used || (termsReady && some?.length !== 0);
   const terms = () => ({
     ...(kind === 'percent' ? { percentOffBps: bps ?? 0 } : { amountOff: { amountMicros: amount ?? 0, currency: offCurrency ?? '' } }),
     duration,
@@ -228,8 +228,8 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
             id: coupon.id,
             name: name.trim() || null,
             active,
-            startsAt: startsOn ? dayStart(startsOn) : null,
-            endsAt: endsOn ? dayEnd(endsOn) : null,
+            startsAt,
+            endsAt,
             maxRedemptions: wholeOf(max) ?? null,
             perCustomer: wholeOf(perCustomer) ?? null,
             ...(used ? {} : { code: code.trim(), ...terms(), ...(duration === 'repeating' ? {} : { cycles: null }), productIds: some ?? [] }),
@@ -244,8 +244,8 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
             code: code.trim(),
             ...(name.trim() ? { name: name.trim() } : {}),
             ...terms(),
-            ...(startsOn ? { startsAt: dayStart(startsOn) } : {}),
-            ...(endsOn ? { endsAt: dayEnd(endsOn) } : {}),
+            ...(startsAt ? { startsAt } : {}),
+            ...(endsAt ? { endsAt } : {}),
             ...(wholeOf(max) !== undefined ? { maxRedemptions: wholeOf(max) } : {}),
             ...(wholeOf(perCustomer) !== undefined ? { perCustomer: wholeOf(perCustomer) } : {}),
             ...(some !== null && some.length > 0 ? { productIds: some } : {}),
@@ -342,9 +342,11 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
           <div className="grid gap-3 sm:grid-cols-2">
             <FieldRow label={t('money.coupon.startsOn')} htmlFor="coupon-starts">
               <Input id="coupon-starts" type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} data-testid="coupon-starts" />
+              <ZoneNote zone={zone} at={startsAt} className="block pt-1" />
             </FieldRow>
             <FieldRow label={t('money.coupon.endsOn')} htmlFor="coupon-ends" error={field('endsAt')}>
               <Input id="coupon-ends" type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} data-testid="coupon-ends" />
+              <ZoneNote zone={zone} at={endsAt} className="block pt-1" />
             </FieldRow>
             <FieldRow label={t('money.coupon.max')} htmlFor="coupon-max" error={field('maxRedemptions') ?? (used && wholeOf(max) !== undefined && (wholeOf(max) ?? 0) < (coupon?.redemptions ?? 0) ? t('money.coupon.maxBelowUses', { count: format.number(coupon?.redemptions ?? 0) }) : null)}>
               <Input id="coupon-max" inputMode="numeric" value={max} onChange={(e) => setMax(e.target.value)} data-testid="coupon-max" />
@@ -359,26 +361,7 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
               <Label htmlFor="coupon-on">{t('money.coupon.active')}</Label>
             </div>
           ) : null}
-          {fixed ? null : (
-            <fieldset className="flex flex-col gap-2">
-              <legend className="pb-1 text-small text-text-muted">{t('money.coupon.appliesTo')}</legend>
-              <div className="flex items-center gap-2">
-                <Checkbox id="coupon-all" checked={some === null} onCheckedChange={(v) => setSome(v === true ? null : [])} />
-                <Label htmlFor="coupon-all">{t('money.coupon.allProducts')}</Label>
-              </div>
-              {some !== null ? (
-                <div className="flex max-h-40 flex-col gap-1 overflow-y-auto rounded-md border border-border p-2">
-                  {products.length === 0 ? <span className="text-small text-text-muted">{t('money.product.empty')}</span> : null}
-                  {products.map((p) => (
-                    <div key={p.id} className="flex items-center gap-2">
-                      <Checkbox id={`coupon-product-${p.id}`} checked={some.includes(p.id)} onCheckedChange={(v) => setSome(v === true ? [...some, p.id] : some.filter((x) => x !== p.id))} />
-                      <Label htmlFor={`coupon-product-${p.id}`}>{p.name}</Label>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </fieldset>
-          )}
+          {fixed ? null : <ProductsChoice id="coupon" some={some} onChange={setSome} />}
           <CreateFooter onCancel={onClose} action={coupon ? t('money.coupon.save') : t('money.coupon.create')} disabled={busy || !ready} testId="coupon-submit" />
         </form>
       </DialogContent>
@@ -392,9 +375,10 @@ type GiftView = (typeof GIFT_VIEWS)[number];
 export function GiftCardsList({ creating, onNew, onClosed }: { creating: boolean; onNew: () => void; onClosed: () => void }) {
   const { t } = useApp();
   const money = useMoney();
+  const giftCardSent = useGiftCardSent();
   const [redeeming, setRedeeming] = useState<GiftCard | null>(null);
   const [view, setView] = useState<GiftView>('all');
-  const list = useToolQuery('payments.gift-cards.list', { limit: 200 });
+  const list = useWholeList('payments.gift-cards.list', 'giftCards', {});
   const shown = (list.data?.giftCards ?? []).filter((g) => view === 'all' || (g.balance.amountMicros > 0) === (view === 'open'));
   const recipients = useContactPage(shown.flatMap(g => g.contactId ? [g.contactId] : []));
   const segments = GIFT_VIEWS.map((v) => ({ id: v, label: v === 'all' ? t('money.payments.all') : t(`money.gift.view.${v}` as MessageKey) }));
@@ -406,15 +390,16 @@ export function GiftCardsList({ creating, onNew, onClosed }: { creating: boolean
           empty={() => shown.length === 0}
           icon={Gift}
           emptyTitle={view !== 'all' ? t('money.payments.noMatch') : t('money.gift.empty')}
-          emptyAction={view !== 'all' ? undefined : <Button variant="primary" onClick={onNew}>{t('money.gift.new')}</Button>}
+          emptyAction={view !== 'all' ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.gift.new')}</Button></IfMay>}
           testId="gift-cards"
         >
           {() => (
-            <Table data-testid="gift-cards-table">
+            <Table phone={[1, 5, 6]} data-testid="gift-cards-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('money.gift.code')}</TableHead>
                   <TableHead>{t('money.gift.issuedTo')}</TableHead>
+                  <TableHead>{t('money.gift.from')}</TableHead>
                   <TableHead className="text-end">{t('money.gift.initial')}</TableHead>
                   <TableHead className="text-end">{t('money.gift.balance')}</TableHead>
                   <TableHead className="w-28">
@@ -431,17 +416,26 @@ export function GiftCardsList({ creating, onNew, onClosed }: { creating: boolean
                     <TableCell>
                       <ContactLabel id={g.contactId} row={g.contactId ? recipients.rows.get(g.contactId) : undefined} loading={recipients.loading} />
                     </TableCell>
+                    <TableCell>
+                      <span className="flex flex-col">
+                        {g.orderNumber ? t('money.orderPanel.title', { number: g.orderNumber }) : t('money.gift.byHand')}
+                        <span className="text-small text-text-muted">{giftCardSent(g)}</span>
+                      </span>
+                    </TableCell>
                     <TableCell className="text-end">
                       <Mono>{money(g.initial)}</Mono>
                     </TableCell>
                     <TableCell className="text-end">
-                      {g.balance.amountMicros === 0 ? <Badge tone="neutral">{t('money.gift.spent')}</Badge> : <Mono className="text-text">{money(g.balance)}</Mono>}
+                      {g.balance.amountMicros === 0 ? <Badge tone="neutral">{t(g.refunded.amountMicros > 0 ? 'money.gift.refunded' : 'money.gift.spent')}</Badge> : <Mono className="text-text">{money(g.balance)}</Mono>}
                     </TableCell>
                     <TableCell className="text-end">
                       {g.balance.amountMicros > 0 ? (
-                        <Button size="sm" onClick={() => setRedeeming(g)} data-testid="gift-card-redeem">
-                          {t('money.gift.redeem')}
-                        </Button>
+                        <span className="flex justify-end gap-2 max-md:flex-col max-md:py-2">
+                          <SendGiftCard card={g} />
+                          <Button size="sm" onClick={() => setRedeeming(g)} data-testid="gift-card-redeem">
+                            {t('money.gift.redeem')}
+                          </Button>
+                        </span>
                       ) : null}
                     </TableCell>
                   </TableRow>
@@ -569,7 +563,7 @@ function RedeemDialog({ card, onClose }: { card: GiftCard | null; onClose: () =>
     });
     if (done) close();
   };
-  const typed = code.trim().toUpperCase();
+  const typed = code.replace(/[^a-z0-9]/gi, '').toUpperCase();
   const mismatch = typed.length >= 4 && card !== null && !typed.endsWith(card.last4);
   return (
     <Dialog open={card !== null} onOpenChange={(next) => (next ? null : close())}>

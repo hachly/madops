@@ -3,8 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
+use crate::ads::BUYER;
 use madops_base::indexmap::IndexMap;
 use madops_base::seams::declared::reporting::{
     FactOf, FactRecord, FactSource, FormulaOp, FormulaSource, GapSource, Measure, MetricRef, MetricSource, MetricUnit, OrderedMetricDefinition, Projection, RecordSource,
@@ -12,12 +13,18 @@ use madops_base::seams::declared::reporting::{
 };
 use madops_base::shared::js;
 use madops_base::shared::wall_clock::is_local_date;
+use madops_base::visit_source::CLICK_KINDS;
 use serde_json::{Map, Value, json};
+
+use crate::words::say;
 
 pub const CALL_STATUSES: [&str; 6] = ["answered", "voicemail", "missed", "busy", "failed", "blocked"];
 pub const BOOKING_STATUSES: [&str; 5] = ["booked", "confirmed", "showed", "no-show", "cancelled"];
+pub const TAKES_PLACE: &str = "appointment";
+const CANCELLED: &str = "booking-cancelled";
+const MOVED: &str = "booking-moved";
+pub const BOOKING_FACTS: [&str; 3] = ["booking", CANCELLED, MOVED];
 pub const WORKFLOW_STATUSES: [&str; 4] = ["draft", "published", "paused", "unpublished"];
-pub const CLICK_KINDS: [&str; 4] = ["gclid", "fbclid", "msclkid", "ttclid"];
 
 type Data = Map<String, Value>;
 
@@ -65,7 +72,26 @@ fn values(pairs: &[(&str, &[&str])]) -> Option<IndexMap<String, Vec<String>>> {
 }
 
 fn projection(event: &str, fact: &str, project: impl Fn(&Data, &str) -> Option<FactOf> + Send + Sync + 'static) -> Projection {
-    Projection { event: event.into(), fact: fact.into(), project: Arc::new(project) }
+    Projection { event: event.into(), fact: fact.into(), each: None, project: Arc::new(project) }
+}
+
+fn counted(fact: &str, list: &str, measured: impl Fn(&Data) -> Option<Vec<(&'static str, Value)>> + Send + Sync + 'static) -> Projection {
+    Projection {
+        each: Some(list.into()),
+        ..projection("payments.sale.counted", fact, move |d, _| {
+            let micros = num_of(d.get("micros")).unwrap_or(0.0);
+            Some(FactOf {
+                id: str_of(d.get("id"))?,
+                at: str_of(d.get("at")),
+                value: Some(micros),
+                currency: Some(str_of(d.get("currency"))),
+                contact_id: Some(str_of(d.get("contactId"))),
+                deleted: Some(micros == 0.0 && num_of(d.get("quantity")).unwrap_or(0.0) == 0.0),
+                dims: dims(measured(d)?),
+                ..FactOf::default()
+            })
+        })
+    }
 }
 
 fn call_projections() -> Vec<Projection> {
@@ -96,29 +122,37 @@ fn call_projections() -> Vec<Projection> {
         .collect()
 }
 
+const BOOKING_EVENTS: [&str; 2] = ["calendars.booking.saved", "calendars.booking.deleted"];
+
+fn booking_dims(d: &Data) -> Vec<(&'static str, Value)> {
+    let status = str_of(d.get("status"));
+    vec![
+        ("status", sv(d.get("status"))),
+        ("calendarId", sv(d.get("calendarId"))),
+        ("userId", sv(d.get("userId"))),
+        ("userIds", d.get("userIds").cloned().unwrap_or(Value::Null)),
+        ("source", sv(d.get("source"))),
+        ("decided", Value::Bool(matches!(status.as_deref(), Some("showed" | "no-show")))),
+        ("rescheduled", Value::Bool(num_of(d.get("reschedules")).unwrap_or(0.0) > 0.0)),
+    ]
+}
+
+fn booking_gone(event: &str, d: &Data) -> bool {
+    event.ends_with(".deleted") || str_of(d.get("status")).is_none_or(|status| status == "held")
+}
+
 fn booking_projections() -> Vec<Projection> {
-    ["calendars.booking.saved", "calendars.booking.deleted"]
+    BOOKING_EVENTS
         .into_iter()
         .map(|event| {
-            let deleted_event = event.ends_with(".deleted");
             projection(event, "booking", move |d, _| {
-                let id = str_of(d.get("bookingId"))?;
-                let at = str_of(d.get("bookedAt"))?;
-                let status = str_of(d.get("status"));
                 Some(FactOf {
-                    id,
-                    at: Some(at),
+                    id: str_of(d.get("bookingId"))?,
+                    at: Some(str_of(d.get("bookedAt"))?),
                     at_other: Some(str_of(d.get("startsAt"))),
                     contact_id: Some(str_of(d.get("contactId"))),
-                    deleted: Some(deleted_event || status.is_none() || status.as_deref() == Some("held")),
-                    dims: dims(vec![
-                        ("status", sv(d.get("status"))),
-                        ("calendarId", sv(d.get("calendarId"))),
-                        ("userId", sv(d.get("userId"))),
-                        ("source", sv(d.get("source"))),
-                        ("decided", Value::Bool(matches!(status.as_deref(), Some("showed" | "no-show")))),
-                        ("rescheduled", Value::Bool(num_of(d.get("reschedules")).unwrap_or(0.0) > 0.0)),
-                    ]),
+                    deleted: Some(booking_gone(event, d)),
+                    dims: dims(booking_dims(d)),
                     ..FactOf::default()
                 })
             })
@@ -126,35 +160,113 @@ fn booking_projections() -> Vec<Projection> {
         .collect()
 }
 
+fn cancelled_projections() -> Vec<Projection> {
+    BOOKING_EVENTS
+        .into_iter()
+        .map(|event| {
+            projection(event, CANCELLED, move |d, _| {
+                let cancelled = str_of(Some(d.get("cancelledAt")?));
+                Some(FactOf {
+                    id: str_of(d.get("bookingId"))?,
+                    deleted: Some(cancelled.is_none() || booking_gone(event, d)),
+                    at: cancelled.or_else(|| str_of(d.get("bookedAt"))),
+                    contact_id: Some(str_of(d.get("contactId"))),
+                    dims: dims(booking_dims(d)),
+                    ..FactOf::default()
+                })
+            })
+        })
+        .collect()
+}
+
+fn moved_projections() -> Vec<Projection> {
+    BOOKING_EVENTS
+        .into_iter()
+        .map(|event| Projection {
+            each: Some("moves".into()),
+            ..projection(event, MOVED, move |d, _| {
+                let booking = str_of(d.get("bookingId"))?;
+                let mut pairs = booking_dims(d);
+                pairs.push(("bookingId", json!(booking)));
+                Some(FactOf {
+                    id: format!("{booking}:{}", d.get("move")?),
+                    at: Some(str_of(d.get("movedAt"))?),
+                    contact_id: Some(str_of(d.get("contactId"))),
+                    deleted: Some(booking_gone(event, d) || d.get("undone") == Some(&Value::Bool(true))),
+                    dims: dims(pairs),
+                    ..FactOf::default()
+                })
+            })
+        })
+        .collect()
+}
+
+fn sale_dims(d: &Data) -> Vec<(&'static str, Value)> {
+    let from = d.get("from");
+    let mut pairs = campaign_dims(from);
+    for key in ["campaignId", "pageId", "funnelId", "step", "version"] {
+        pairs.push((key, sv(from.and_then(|f| f.get(key)))));
+    }
+    pairs
+}
+
+fn no_new_money(d: &Data) -> bool {
+    d.get("isNewMoney") == Some(&Value::Bool(false))
+}
+
+fn only_new_money(fact: &str, paid: bool) -> Projection {
+    Projection {
+        each: Some("money".into()),
+        ..projection("payments.sale.counted", fact, move |d, _| {
+            (no_new_money(d) && (d.get("id") == d.get("paymentId")) == paid).then_some(())?;
+            Some(FactOf { id: str_of(d.get("id"))?, at: str_of(d.get("at")), deleted: Some(true), ..FactOf::default() })
+        })
+    }
+}
+
 fn payment_projections() -> Vec<Projection> {
-    vec![projection("payments.payment.succeeded", "payment", |d, at| {
+    vec![only_new_money("payment", true), projection("payments.payment.succeeded", "payment", |d, at| {
+        (!no_new_money(d)).then_some(())?;
         let id = str_of(d.get("paymentId"))?;
-        let dims = if d.contains_key("opportunityId") { dims(vec![("opportunityId", sv(d.get("opportunityId")))]) } else { Some(BTreeMap::new()) };
+        let mut pairs = sale_dims(d);
+        if d.contains_key("opportunityId") {
+            pairs.push(("opportunityId", sv(d.get("opportunityId"))));
+        }
         Some(FactOf {
             id,
             at: Some(str_of(d.get("paidAt")).unwrap_or_else(|| at.to_owned())),
             value: Some(num_of(d.get("amountMicros")).unwrap_or(0.0)),
             currency: Some(str_of(d.get("currency"))),
             contact_id: Some(str_of(d.get("contactId"))),
-            dims,
+            dims: dims(pairs),
             ..FactOf::default()
         })
+    }), projection("payments.payment.taken-back", "payment", |d, at| {
+        Some(FactOf { id: str_of(d.get("paymentId"))?, at: Some(at.to_owned()), deleted: Some(true), ..FactOf::default() })
     })]
 }
 
 fn refund_projections() -> Vec<Projection> {
-    vec![projection("payments.refund.made", "refund", |d, at| {
-        let id = str_of(d.get("refundId"))?;
-        Some(FactOf {
-            id,
-            at: Some(at.to_owned()),
-            value: Some(num_of(d.get("amount")).unwrap_or(0.0)),
-            currency: Some(str_of(d.get("currency"))),
-            contact_id: Some(str_of(d.get("contactId"))),
-            dims: Some(BTreeMap::new()),
-            ..FactOf::default()
-        })
-    })]
+    vec![
+        only_new_money("refund", false),
+        projection("payments.refund.made", "refund", |d, at| {
+            (!no_new_money(d)).then_some(())?;
+            let id = str_of(d.get("refundId"))?;
+            Some(FactOf {
+                id,
+                at: Some(at.to_owned()),
+                value: Some(num_of(d.get("amount")).unwrap_or(0.0)),
+                currency: Some(str_of(d.get("currency"))),
+                contact_id: Some(str_of(d.get("contactId"))),
+                dims: dims(sale_dims(d)),
+                ..FactOf::default()
+            })
+        }),
+        projection("payments.refund.settled", "refund", |d, at| {
+            (d.get("status")?.as_str()? == "failed").then_some(())?;
+            Some(FactOf { id: str_of(d.get("refundId"))?, at: Some(at.to_owned()), deleted: Some(true), ..FactOf::default() })
+        }),
+    ]
 }
 
 fn message_projections() -> Vec<Projection> {
@@ -240,20 +352,21 @@ fn date_part(v: Option<&Value>) -> String {
     str_of(v).map(|s| js::slice(&s, 0, Some(10))).unwrap_or_default()
 }
 
-fn won_fact(d: &Data, status: Option<&Value>, closed_on: Option<&Value>, value_micros: Option<&Value>, currency: Option<&Value>, pipeline_id: Option<&Value>) -> Option<FactOf> {
+fn won_fact(d: &Data, won: Option<&Data>) -> Option<FactOf> {
     let id = str_of(d.get("opportunityId"))?;
-    let date = date_part(closed_on);
-    let won = status.and_then(Value::as_str) == Some("won") && is_local_date(&date);
+    let of = |key: &str| won.and_then(|w| w.get(key));
+    let date = date_part(of("closedOn"));
+    let won = is_local_date(&date);
     Some(FactOf {
         id,
         on: Some(if won { date } else { EPOCH_DATE.to_owned() }),
-        value: Some(num_of(value_micros).unwrap_or(0.0)),
-        currency: Some(str_of(currency)),
+        value: Some(num_of(of("amountMicros")).unwrap_or(0.0)),
+        currency: Some(str_of(of("currency"))),
         contact_id: Some(str_of(d.get("contactId"))),
         deleted: Some(!won),
         dims: dims(vec![
             ("ownerId", sv(d.get("ownerId"))),
-            ("pipelineId", sv(pipeline_id)),
+            ("pipelineId", sv(of("pipelineId"))),
             ("firstSource", str_of(d.get("firstSource")).or_else(|| str_of(d.get("source"))).map_or(Value::Null, Value::String)),
             ("latestSource", str_of(d.get("latestSource")).or_else(|| str_of(d.get("source"))).map_or(Value::Null, Value::String)),
         ]),
@@ -262,21 +375,7 @@ fn won_fact(d: &Data, status: Option<&Value>, closed_on: Option<&Value>, value_m
 }
 
 fn won_projections() -> Vec<Projection> {
-    vec![
-        projection("opportunities.won-revenue", "won", |d, _| {
-            let now = obj(d.get("after"));
-            let won = Value::String("won".into());
-            won_fact(
-                d,
-                now.map(|_| &won),
-                now.and_then(|n| n.get("closedOn")),
-                now.and_then(|n| n.get("amountMicros")),
-                now.and_then(|n| n.get("currency")),
-                now.and_then(|n| n.get("pipelineId")),
-            )
-        }),
-        projection("opportunities.status.changed", "won", |d, _| won_fact(d, d.get("status"), d.get("closedOn"), d.get("valueMicros"), d.get("currency"), d.get("pipelineId"))),
-    ]
+    vec![projection("opportunities.won-revenue", "won", |d, _| won_fact(d, obj(d.get("after"))))]
 }
 
 fn closed_fact(d: &Data, state: Option<&Data>) -> Option<FactOf> {
@@ -301,10 +400,7 @@ fn closed_fact(d: &Data, state: Option<&Data>) -> Option<FactOf> {
 }
 
 fn closed_projections() -> Vec<Projection> {
-    vec![
-        projection("opportunities.closed-changed", "closed", |d, _| closed_fact(d, obj(d.get("after")))),
-        projection("opportunities.status.changed", "closed", |d, _| closed_fact(d, Some(d))),
-    ]
+    vec![projection("opportunities.closed-changed", "closed", |d, _| closed_fact(d, obj(d.get("after"))))]
 }
 
 const OPPORTUNITY_DIMS: [&str; 12] =
@@ -385,6 +481,15 @@ fn form_projections() -> Vec<Projection> {
             let mut pairs = vec![("page", sv(d.get("url")))];
             pairs.extend(campaign_dims(d.get("touch")));
             Some(FactOf { id, at: Some(at), contact_id: Some(Some(contact_id)), dims: dims(pairs), ..FactOf::default() })
+        }),
+        projection("conversations.ad.opened", "visit-touch", |d, at| {
+            Some(FactOf {
+                id: str_of(d.get("messageId"))?,
+                at: Some(at.to_owned()),
+                contact_id: Some(Some(str_of(d.get("contactId"))?)),
+                dims: dims(campaign_dims(d.get("touch"))),
+                ..FactOf::default()
+            })
         }),
     ]
 }
@@ -473,22 +578,48 @@ fn ad_contact_projections() -> Vec<Projection> {
     })]
 }
 
+fn funnel_of(d: &Data) -> Option<&str> {
+    d.get("from")?.get("funnelId")?.as_str()
+}
+
 fn sale_projections() -> Vec<Projection> {
-    vec![projection("sites.funnel.sale", "funnel-sale", |d, _| {
-        let id = str_of(d.get("saleId"))?;
-        let at = str_of(d.get("at"))?;
-        let mut pairs = site_dims(d);
-        pairs.push(("quantity", nv(num_of(d.get("quantity")).unwrap_or(1.0))));
-        Some(FactOf {
-            id,
-            at: Some(at),
-            value: Some(num_of(d.get("amountMicros")).unwrap_or(0.0)),
-            currency: Some(str_of(d.get("currency"))),
-            contact_id: Some(str_of(d.get("contactId"))),
-            dims: dims(pairs),
-            ..FactOf::default()
-        })
-    })]
+    vec![
+        projection("payments.order.paid", "funnel-sale", |d, at| {
+            funnel_of(d)?;
+            let mut pairs = sale_dims(d);
+            pairs.push(("quantity", nv(num_of(d.get("quantity")).unwrap_or(1.0))));
+            Some(FactOf {
+                id: str_of(d.get("orderId"))?,
+                at: Some(str_of(d.get("paidAt")).unwrap_or_else(|| at.to_owned())),
+                value: Some(0.0),
+                currency: Some(str_of(d.get("currency"))),
+                contact_id: Some(str_of(d.get("contactId"))),
+                dims: dims(pairs),
+                ..FactOf::default()
+            })
+        }),
+        counted("funnel-sale", "money", |d| {
+            funnel_of(d)?;
+            let mut pairs = sale_dims(d);
+            pairs.push(("part", json!("money")));
+            Some(pairs)
+        }),
+        projection("sites.funnel.sale", "funnel-sale", |d, _| {
+            let id = str_of(d.get("saleId"))?;
+            let at = str_of(d.get("at"))?;
+            let mut pairs = site_dims(d);
+            pairs.push(("quantity", nv(num_of(d.get("quantity")).unwrap_or(1.0))));
+            Some(FactOf {
+                id,
+                at: Some(at),
+                value: Some(num_of(d.get("amountMicros")).unwrap_or(0.0)),
+                currency: Some(str_of(d.get("currency"))),
+                contact_id: Some(str_of(d.get("contactId"))),
+                dims: dims(pairs),
+                ..FactOf::default()
+            })
+        }),
+    ]
 }
 
 fn strip_end_dots(text: &str) -> String {
@@ -508,7 +639,7 @@ fn ad_gaps() -> GapSource {
         tool: "ad-accounts.list".into(),
         input: Map::new(),
         field: "adAccountId".into(),
-        stopped: Arc::new(|data| {
+        stopped: Arc::new(|data, language| {
             data.get("adAccounts")
                 .and_then(Value::as_array)
                 .map(|accounts| {
@@ -525,9 +656,14 @@ fn ad_gaps() -> GapSource {
                             Stopped {
                                 id: js_text(a.get("id")),
                                 since: a.get("syncedAt").and_then(Value::as_str).map(str::to_owned),
-                                reason: format!(
-                                    "{name} {}{reason}, so its figures stop at its last sync. Reconnect it to fill in these days.",
-                                    if status == Some("disconnected") { "was disconnected" } else { "lost its connection and needs to reconnect" }
+                                reason: say(
+                                    language,
+                                    if status == Some("disconnected") {
+                                        "{name} was disconnected{reason}, so its figures stop at its last sync. Reconnect it to fill in these days."
+                                    } else {
+                                        "{name} lost its connection and needs to reconnect{reason}, so its figures stop at its last sync. Reconnect it to fill in these days."
+                                    },
+                                    &[("name", &name), ("reason", &reason)],
                                 ),
                             }
                         })
@@ -596,6 +732,7 @@ fn site_values() -> Option<IndexMap<String, Vec<String>>> {
     values(&[("version", &["a", "b"])])
 }
 
+const PAID_FROM: [&str; 6] = ["source", "utmSource", "utmCampaign", "campaignId", "pageId", "funnelId"];
 const SITE_FIELDS: [&str; 4] = ["pageId", "funnelId", "step", "version"];
 const AD_DIMS: [&str; 6] = ["adId", "adSetId", "adCampaignId", "adAccountId", "campaignId", "network"];
 const AD_SALE_DIMS: [&str; 5] = ["adId", "adSetId", "adCampaignId", "adAccountId", "network"];
@@ -624,11 +761,11 @@ pub(crate) fn def(key: &str, name: &str, module: &str, unit: MetricUnit, rise_is
 }
 
 fn records(kind: &str, sum: Option<&str>) -> RecordSource {
-    RecordSource { kind: kind.into(), sum: sum.map(str::to_owned), filter: None, aliases: None, latest: None, empty: None, touch_fields: None, custom_fields: true }
+    RecordSource { kind: kind.into(), sum: sum.map(str::to_owned), filter: None, aliases: None, latest: None, empty: None, touch_fields: None, custom_fields: true, without_imported: false, dated: None }
 }
 
 fn facts(fact: &str, measure: Measure) -> FactSource {
-    FactSource { fact: fact.into(), measure, site_totals: false, filter_where: None, contact_fields: None, latest: None, record: None, ads: false }
+    FactSource { fact: fact.into(), measure, running: false, site_totals: false, filter_where: None, contact_fields: None, latest: None, record: None, ads: false }
 }
 
 fn facts_where(fact: &str, measure: Measure, pairs: &[(&str, Value)]) -> MetricSource {
@@ -657,7 +794,7 @@ fn booking_names(m: &mut OrderedMetricDefinition) {
 }
 
 fn ad_sales(key: &str, name: &str, money: bool, won: bool) -> OrderedMetricDefinition {
-    let measure = if money { sum("value") } else { Measure::Count };
+    let measure = if money { sum("value") } else { Measure::Distinct(BUYER.into()) };
     let source = if won {
         FactSource {
             contact_fields: names(&[("firstSource", "source")]),
@@ -666,7 +803,7 @@ fn ad_sales(key: &str, name: &str, money: bool, won: bool) -> OrderedMetricDefin
             ..facts("won", measure)
         }
     } else {
-        FactSource { contact_fields: names(&[("source", "source")]), ads: true, ..facts("payment", measure) }
+        FactSource { contact_fields: names(&[("source", "source")]), ads: true, ..facts(if money { "sale" } else { "payment" }, measure) }
     };
     let mut m = def(
         key,
@@ -679,7 +816,7 @@ fn ad_sales(key: &str, name: &str, money: bool, won: bool) -> OrderedMetricDefin
         &[if won { "closedOn" } else { "paidAt" }],
         MetricSource::Facts(source),
     );
-    m.views = Some(vec![if won { "opportunities" } else { "payments" }.to_owned()]);
+    m.views = Some(if won { vec!["opportunities".to_owned()] } else { vec!["payments".to_owned(), "opportunities".to_owned()] });
     if key == "ads.won-revenue" {
         let mut p = ad_contact_projections();
         p.extend(ad_catalogue_projections());
@@ -714,8 +851,21 @@ fn closed(key: &str, name: &str, rise: bool, dims: &[&str], source: FactSource) 
     m
 }
 
+fn paid(key: &str, name: &str, unit: MetricUnit, rise: bool, date_by: &str, source: MetricSource) -> OrderedMetricDefinition {
+    let mut m = def(key, name, "payments", unit, rise, &PAID_FROM, &PAID_FROM, &[date_by], source);
+    m.refs = site_refs();
+    m.none_names = names(&[("source", "Other payments"), ("campaignId", "No Campaign"), ("pageId", "No page"), ("funnelId", "No funnel")]);
+    m
+}
+
+fn sold(key: &str, name: &str, unit: MetricUnit, summed: &str) -> OrderedMetricDefinition {
+    let mut m = def(key, name, "payments", unit, true, &["productId"], &["productId"], &["day"], MetricSource::Facts(facts("item-sold", sum(summed))));
+    m.refs = refs(vec![("productId", reference("product", "payments.products.get", by_id, None))]);
+    m
+}
+
 fn booking(key: &str, name: &str, unit: MetricUnit, rise: bool, breakdowns: &[&str], filters: &[&str], source: MetricSource, statuses: bool) -> OrderedMetricDefinition {
-    let mut m = def(key, name, "calendars", unit, rise, breakdowns, filters, &["booked", "appointment"], source);
+    let mut m = def(key, name, "calendars", unit, rise, breakdowns, filters, &[TAKES_PLACE, "booked"], source);
     m.refs = refs(vec![("calendarId", calendar_ref())]);
     if statuses {
         m.values = values(&[("status", &BOOKING_STATUSES)]);
@@ -757,7 +907,7 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
         &["source", "latestSource", "ownerId", "tags", "utmSource", "utmCampaign"],
         &["source", "latestSource", "ownerId", "tags", "utmSource", "utmCampaign"],
         &["createdAt"],
-        MetricSource::Records(RecordSource { latest: names(&[("latestSource", "source")]), touch_fields: Some(touch_fields()), ..records("contact", None) }),
+        MetricSource::Records(RecordSource { latest: names(&[("latestSource", "source")]), touch_fields: Some(touch_fields()), without_imported: true, ..records("contact", None) }),
     );
     contacts_new.source_model = Some(SourceModel { first: "source".into(), latest: "latestSource".into() });
     out.push(contacts_new);
@@ -765,7 +915,9 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
     out.push(opportunity_records("opportunities.new", "New Opportunities", MetricUnit::Count, true, None));
     out.push(opportunity_records("opportunities.value", "Opportunity value", MetricUnit::Money, true, Some("value")));
     out.push(opportunity_records("opportunities.weighted-value", "Weighted value", MetricUnit::Money, true, Some("weightedValue")));
-    out.push(opportunity_records("opportunities.days-to-win", "Days to win, added up", MetricUnit::Count, false, Some("daysToWin")));
+    let mut days_to_win = opportunity_records("opportunities.days-to-win", "Days to win, added up", MetricUnit::Count, false, Some("daysToWin"));
+    days_to_win.date_by = strings(&["closedOn"]);
+    out.push(days_to_win);
 
     let won_dims = ["source", "ownerId", "pipelineId", "tags"];
     let mut won_revenue = def(
@@ -813,11 +965,30 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
     win_rate.unit = MetricUnit::Ratio;
     out.push(win_rate);
 
-    let mut collected = def("payments.collected", "Payments collected", "payments", MetricUnit::Money, true, &[], &[], &["paidAt"], MetricSource::Facts(facts("payment", sum("value"))));
+    let mut net = paid(
+        "payments.net",
+        "Net sales",
+        MetricUnit::Money,
+        true,
+        "day",
+        MetricSource::Facts(FactSource { contact_fields: names(&[("firstSource", "source")]), latest: names(&[("latestSource", "source")]), ..facts("sale", sum("value")) }),
+    );
+    net.source_model = Some(SourceModel { first: "firstSource".into(), latest: "latestSource".into() });
+    net.projections = Some(vec![counted("sale", "money", |d| {
+        let mut pairs = sale_dims(d);
+        pairs.push(("opportunityId", sv(d.get("opportunityId"))));
+        Some(pairs)
+    })]);
+    out.push(net);
+    let mut product_sales = sold("payments.product-sales", "Product sales", MetricUnit::Money, "value");
+    product_sales.projections = Some(vec![counted("item-sold", "items", |d| Some(vec![("productId", sv(d.get("productId"))), ("quantity", nv(num_of(d.get("quantity")).unwrap_or(0.0)))]))]);
+    out.push(product_sales);
+    out.push(sold("payments.units-sold", "Units sold", MetricUnit::Count, "quantity"));
+    let mut collected = paid("payments.collected", "Payments before refunds", MetricUnit::Money, true, "paidAt", MetricSource::Facts(facts("payment", sum("value"))));
     collected.projections = Some(payment_projections());
     out.push(collected);
-    out.push(def("payments.count", "Payments", "payments", MetricUnit::Count, true, &[], &[], &["paidAt"], MetricSource::Facts(facts("payment", Measure::Count))));
-    let mut refunded = def("payments.refunded", "Refunds", "payments", MetricUnit::Money, false, &[], &[], &["refundedAt"], MetricSource::Facts(facts("refund", sum("value"))));
+    out.push(paid("payments.count", "Payments", MetricUnit::Count, true, "paidAt", MetricSource::Facts(facts("payment", Measure::Count))));
+    let mut refunded = paid("payments.refunded", "Refunds", MetricUnit::Money, false, "refundedAt", MetricSource::Facts(facts("refund", sum("value"))));
     refunded.projections = Some(refund_projections());
     out.push(refunded);
 
@@ -846,7 +1017,8 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
         facts_where("message", Measure::Count, &[("direction", json!("outbound"))]),
     ));
 
-    let booking_filters = ["status", "calendarId", "userId", "source"];
+    let with_status = ["status", "calendarId", "userId", "source"];
+    let booking_filters = ["status", "calendarId", "userId", "source", "rescheduled"];
     let mut bookings = booking(
         "calendars.bookings",
         "Appointments",
@@ -861,7 +1033,7 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
     out.push(bookings);
     out.push(booking(
         "calendars.unique-bookers",
-        "Contacts who booked",
+        "Contacts with appointments",
         MetricUnit::Count,
         true,
         &["calendarId", "userId"],
@@ -890,26 +1062,15 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
         facts_where("booking", ratio("status", "no-show"), &[("decided", json!(true))]),
         false,
     ));
-    out.push(booking(
-        "calendars.cancellations",
-        "Cancelled appointments",
-        MetricUnit::Count,
-        false,
-        &three,
-        &three,
-        facts_where("booking", Measure::Count, &[("status", json!("cancelled"))]),
-        false,
-    ));
-    out.push(booking(
-        "calendars.reschedules",
-        "Rescheduled appointments",
-        MetricUnit::Count,
-        false,
-        &booking_filters,
-        &booking_filters,
-        facts_where("booking", Measure::Count, &[("rescheduled", json!(true))]),
-        true,
-    ));
+    let mut cancellations = booking("calendars.cancellations", "Cancelled appointments", MetricUnit::Count, false, &three, &three, MetricSource::Facts(facts(CANCELLED, Measure::Count)), false);
+    cancellations.date_by = strings(&["cancelled"]);
+    cancellations.projections = Some(cancelled_projections());
+    out.push(cancellations);
+    let moved = MetricSource::Facts(facts(MOVED, Measure::Distinct("bookingId".into())));
+    let mut reschedules = booking("calendars.reschedules", "Rescheduled appointments", MetricUnit::Count, false, &with_status, &with_status, moved, true);
+    reschedules.date_by = strings(&["rescheduled"]);
+    reschedules.projections = Some(moved_projections());
+    out.push(reschedules);
 
     let call_all = ["direction", "status", "source", "numberId", "userId", "contactId"];
     let mut calls = call("calls.count", "Calls", MetricUnit::Count, &call_all, &call_all, MetricSource::Facts(facts("call", Measure::Count)));
@@ -961,11 +1122,11 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
     out.push(views);
     out.push(site("sites.unique-visitors", "Unique visitors", MetricUnit::Count, &SITE_FIELDS, "viewedAt", site_facts("page-view", Measure::Distinct("visitorId".into()))));
     out.push(site("sites.opt-ins", "Opt-ins", MetricUnit::Count, &SITE_FIELDS, "optedInAt", site_facts("opt-in", Measure::Count)));
-    let mut orders = site("sites.orders", "Funnel orders", MetricUnit::Count, &SITE_FIELDS, "orderedAt", site_facts("funnel-sale", Measure::Count));
+    let mut orders = site("sites.orders", "Funnel orders", MetricUnit::Count, &SITE_FIELDS, "paidAt", MetricSource::Facts(FactSource { site_totals: true, filter_where: Some([("part".to_owned(), Value::Null)].into_iter().collect()), ..facts("funnel-sale", Measure::Count) }));
     orders.projections = Some(sale_projections());
     out.push(orders);
-    out.push(site("sites.items-sold", "Funnel items sold", MetricUnit::Count, &SITE_FIELDS, "orderedAt", site_facts("funnel-sale", sum("quantity"))));
-    out.push(site("sites.sales", "Funnel sales", MetricUnit::Money, &SITE_FIELDS, "orderedAt", site_facts("funnel-sale", sum("value"))));
+    out.push(site("sites.items-sold", "Funnel items sold", MetricUnit::Count, &SITE_FIELDS, "paidAt", site_facts("funnel-sale", sum("quantity"))));
+    out.push(site("sites.sales", "Funnel sales", MetricUnit::Money, &SITE_FIELDS, "day", site_facts("funnel-sale", sum("value"))));
     let mut forms = def("sites.form-submissions", "Form submissions", "sites", MetricUnit::Count, true, &["formId"], &["formId"], &["submittedAt"], MetricSource::Facts(facts("form-submission", Measure::Count)));
     forms.projections = Some(form_projections());
     out.push(forms);
@@ -992,14 +1153,14 @@ pub fn built_in() -> Vec<OrderedMetricDefinition> {
     out.push(ad_ratio("ads.cost-per-result", "Cost per result", MetricUnit::Money, false, ["ads.spend", "ads.results"], None));
     out.push(ad_ratio("ads.cpm", "Cost per 1,000 impressions", MetricUnit::Money, false, ["ads.spend", "ads.impressions"], Some(1000.0)));
     out.push(ad_sales("ads.won-revenue", "Won revenue from ads", true, true));
-    out.push(ad_sales("ads.won-sales", "Won Opportunities from ads", false, true));
-    out.push(ad_sales("ads.payments", "Payments from ads", true, false));
-    out.push(ad_sales("ads.payment-sales", "Payment sales from ads", false, false));
+    out.push(ad_sales("ads.won-sales", "Buyers with a won Opportunity from ads", false, true));
+    out.push(ad_sales("ads.payments", "Net sales from ads", true, false));
+    out.push(ad_sales("ads.payment-sales", "Buyers who paid beyond a won Opportunity from ads", false, false));
     out.push(ad_formula("ads.revenue", "Ad revenue", MetricUnit::Money, true, FormulaOp::Sum, ["ads.won-revenue", "ads.payments"]));
-    out.push(ad_formula("ads.sales", "Ad sales", MetricUnit::Count, true, FormulaOp::Sum, ["ads.won-sales", "ads.payment-sales"]));
+    out.push(ad_formula("ads.sales", "Buyers from ads", MetricUnit::Count, true, FormulaOp::Sum, ["ads.won-sales", "ads.payment-sales"]));
     out.push(ad_formula("ads.revenue-after-spend", "Ad revenue after spend", MetricUnit::Money, true, FormulaOp::Difference, ["ads.revenue", "ads.spend"]));
     out.push(ad_formula("ads.roi", "ROI", MetricUnit::Ratio, true, FormulaOp::Ratio, ["ads.revenue-after-spend", "ads.spend"]));
-    out.push(ad_formula("ads.cost-per-sale", "Cost per sale", MetricUnit::Money, false, FormulaOp::Ratio, ["ads.spend", "ads.sales"]));
+    out.push(ad_formula("ads.cost-per-sale", "Cost per buyer", MetricUnit::Money, false, FormulaOp::Ratio, ["ads.spend", "ads.sales"]));
 
     let mut workflows = workflow("workflows.count", "Workflows", true, &["status"], &["status"], "created", MetricSource::Facts(facts("workflow", Measure::Count)));
     workflows.values = values(&[("status", &WORKFLOW_STATUSES)]);
@@ -1091,5 +1252,3 @@ pub fn projections_of(registry: &Registry) -> IndexMap<String, Vec<Projection>> 
     }
     out
 }
-
-pub static BUILT_IN_KEYS: LazyLock<Vec<String>> = LazyLock::new(|| built_in().into_iter().map(|d| d.key).collect());

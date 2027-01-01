@@ -9,7 +9,7 @@ use madops_base::front::log::report_error;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
 use madops_base::params;
-use madops_base::seams::mail_sync::MailFolder;
+use madops_base::seams::mail_sync::{MailFile, MailFolder};
 use madops_base::shared::js::len16;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use super::{SESSION_RETRY, imap_failure};
 use crate::http::{Failure, Kind, Result as Work};
-use crate::mime::{arrived_at, read};
+use crate::mime::{arrived_at, files, read};
 use crate::provider::{HOUR, Pulled};
 use crate::service::{Service, SignIn};
 
@@ -56,7 +56,7 @@ async fn pull(client: &mut ImapConnection, cursor: Option<Cursor>, now: i64, fro
         let page = client.pull(path, state, PER_PULL.saturating_sub(mail.len()), since).await?;
         let next = page.state;
         for message in page.messages {
-            let mut m = read(message.source.as_deref().unwrap_or_default(), folder, now);
+            let mut m = read(message.source.as_deref().unwrap_or_default(), folder, now, || format!("{}:{}:{path}", next.validity, message.uid));
             m.message_id = m.message_id.filter(|id| len16(id) <= 400);
             m.id = match &m.message_id {
                 Some(id) => format!("{key}:{id}"),
@@ -74,6 +74,14 @@ async fn pull(client: &mut ImapConnection, cursor: Option<Cursor>, now: i64, fro
     }
     mail.sort_by_key(|m| date_parse(&m.at));
     Ok(Pulled { mail, cursor: stringify(&json!({"p":"imap","t":now,"f":folders})), more, backlog: i64::from(more) })
+}
+
+async fn source(client: &mut ImapConnection, at: &str, now: i64) -> Result<Option<Vec<u8>>, ImapError> {
+    let mut parts = at.splitn(3, ':');
+    let (Some(validity), Some(uid), Some(path)) = (parts.next(), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next()) else { return Ok(None) };
+    let before = FolderCursor { validity: validity.into(), uid: uid.saturating_sub(1), since_ms: None };
+    let page = client.pull(path, Some(&before), 1, now).await?;
+    Ok(page.messages.into_iter().find(|m| m.uid == uid && page.state.validity == validity).and_then(|m| m.source))
 }
 
 async fn probe(client: &mut ImapConnection, cursor: Cursor) -> Result<bool, ImapError> {
@@ -96,6 +104,7 @@ type Reply<T> = oneshot::Sender<Work<T>>;
 enum Command {
     Pull(Option<Cursor>, i64, i64, Reply<Pulled>),
     Probe(Cursor, Reply<bool>),
+    Source(String, i64, Reply<Option<Vec<u8>>>),
     Sent(Reply<Option<String>>),
     Append(String, Vec<u8>, i64, Reply<()>),
     Close,
@@ -131,6 +140,11 @@ impl Session {
     pub async fn probe(&self, cursor: Option<&str>) -> Work<bool> {
         let Some(cursor) = read_cursor(cursor) else { return Ok(true) };
         self.call(|to| Command::Probe(cursor, to)).await
+    }
+
+    pub async fn files(&self, at: &str, now: i64) -> Work<Vec<MailFile>> {
+        let source = self.call(|to| Command::Source(at.into(), now, to)).await?;
+        Ok(files(&source.ok_or_else(|| Failure::new(Kind::Gone, "The mail is no longer in its folder."))?)?)
     }
 
     pub(super) async fn sent(&self) -> Work<Option<String>> {
@@ -203,6 +217,7 @@ impl Service {
                 }
                 Some(Command::Pull(cursor, now, from, to)) => reply(to, pull(&mut client, cursor, now, from).await, &host),
                 Some(Command::Probe(cursor, to)) => reply(to, probe(&mut client, cursor).await, &host),
+                Some(Command::Source(at, now, to)) => reply(to, source(&mut client, &at, now).await, &host),
                 Some(Command::Sent(to)) => reply(to, client.sent().await, &host),
                 Some(Command::Append(path, raw, now, to)) => reply(to, client.append_sent(&path, &raw, now).await, &host),
             };

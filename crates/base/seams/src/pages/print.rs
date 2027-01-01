@@ -25,7 +25,7 @@ pub fn totals_schema() -> Schema {
     z::object([
         ("subtotal", money_schema()),
         ("discount", money_schema().optional()),
-        ("taxes", z::array(z::object([("name", z::string()), ("rate", z::number()), ("amount", money_schema())])).default(json!([]))),
+        ("taxes", z::array(z::object([("name", z::string()), ("rate", z::number()), ("base", money_schema().optional()), ("amount", money_schema())])).default(json!([]))),
         ("total", money_schema()),
         ("paid", money_schema().optional()),
         ("refunded", money_schema().optional()),

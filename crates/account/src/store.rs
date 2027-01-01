@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::{Deref, DerefMut};
 
 use async_trait::async_trait;
@@ -13,8 +13,9 @@ use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::json::{iso_ms, same_value};
 use madops_base::record::access::{holds_owner_role, role_of};
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
-use madops_base::record::{Place, db_of, forbidden, invalid, json_object, kept, not_found, one, rows};
+use madops_base::record::{Place, TRASH_DAYS, account_zone, db_of, forbidden, invalid, json_object, kept, not_found, one, rows};
 use madops_base::roles::allows;
+use madops_base::shared::wall_clock::{add_days, date_of};
 use madops_base::tenant::{TenantContext, acting_user_of};
 use madops_base::tool::RoleAction;
 use madops_base::visibility::RecordVisibility;
@@ -314,6 +315,11 @@ pub async fn load_client(db: &Db, id: &str, options: LoadOptions) -> Result<Clie
     Ok(client)
 }
 
+pub async fn past_restoring(db: &Db, id: &str) -> Result<bool, Error> {
+    let sql = format!("SELECT deleted_at <= clock_timestamp() - interval '{TRASH_DAYS} days' AS past FROM sub_accounts WHERE account_id = tenancy.account_id() AND id = $1");
+    Ok(one(db, &sql, &[Param::from(id)]).await?.and_then(|r| r.bool("past")) == Some(true))
+}
+
 pub async fn load(db: &Db, id: &str) -> Result<ClientRow, Error> {
     load_client(db, id, LoadOptions::default()).await
 }
@@ -417,14 +423,18 @@ pub fn same_state(a: &ClientState, b: &ClientState) -> bool {
     same(&state_of(a).to_json(), &state_of(b).to_json())
 }
 
+pub fn refuse_own_business(client: &ClientRow) -> Result<(), Error> {
+    if client.operating_business { Err(invalid("id", "The agency’s own business stays active with its Account.").into()) } else { Ok(()) }
+}
+
 pub async fn change_client<F>(ctx: &Ctx, db: &Db, id: &str, change: F, trash: bool) -> Result<ClientRow, Error>
 where
     F: FnOnce(&ClientRow) -> Result<ClientState, Error>,
 {
     let before = load_client(db, id, LoadOptions { lock: true, trash }).await?;
     let next = change(&before)?;
-    if before.operating_business && (next.paused_at.is_some() || next.deleted_at.is_some()) {
-        return Err(invalid("id", "The agency’s own business stays active with its Account.").into());
+    if next.paused_at.is_some() || next.deleted_at.is_some() {
+        refuse_own_business(&before)?;
     }
     if same_state(&before, &next) {
         return Ok(kept(ctx, before));
@@ -452,13 +462,6 @@ pub fn at(sub_account_id: Option<&str>) -> NestedCallOptions {
 
 pub async fn call(ctx: &Ctx, tool: &str, input: Value, options: NestedCallOptions) -> Result<CallResult, Error> {
     ctx.tools().call_with(tool, input, options).await
-}
-
-pub fn code_of(result: &CallResult) -> Option<ErrorCode> {
-    match result {
-        CallResult::Err(error) => Some(error.code),
-        CallResult::Ok { .. } => None,
-    }
 }
 
 pub async fn require_nothing_priced(ctx: &Ctx, id: &str, currency: &str, path: &str) -> Result<(), Error> {
@@ -516,6 +519,9 @@ impl RecordUndoTarget for ClientUndo {
 
     async fn restore(&self, db: &Db, _place: &Place, id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let now = load_client(db, id, LoadOptions { lock: true, trash: true }).await?;
+        if matches!(state.get("deletedAt"), Some(Value::Null)) && past_restoring(db, id).await? {
+            return Err(invalid("entryId", format!("More than {TRASH_DAYS} days have passed since {} was deleted, so it cannot be restored.", now.name)).into());
+        }
         let at = iso_ms(database_now(db).await?);
         let next = if state.is_null() {
             ClientState { deleted_at: now.deleted_at.clone().or_else(|| Some(at.clone())), paused_at: now.paused_at.clone().or_else(|| Some(at.clone())), ..state_of(&now) }
@@ -604,24 +610,35 @@ pub async fn require_room_for_sub_account(ctx: &Ctx, path: &str) -> Result<(), E
             return Err(invalid(path, "A single business holds one Sub-account. Switch the Account to an agency to add another.").into());
         }
     }
-    require_plan_room(ctx, path).await?;
-    if kind.as_deref() == Some("agency") && one(db, "SELECT account_free_client_reserved() AS reserved", &[]).await?.and_then(|r| r.bool("reserved")) == Some(true) {
-        return Err(invalid(path, "Free includes the agency’s own business. Choose a paid Plan to add a client.").into());
-    }
-    Ok(())
+    require_room(ctx, path).await
+}
+
+pub async fn require_room(ctx: &Ctx, path: &str) -> Result<(), Error> {
+    refuse_full(no_room(ctx).await?, path)
 }
 
 pub async fn require_plan_room(ctx: &Ctx, path: &str) -> Result<(), Error> {
+    refuse_full(plan_full(ctx).await?, path)
+}
+
+fn refuse_full(full: Option<String>, path: &str) -> Result<(), Error> {
+    full.map_or(Ok(()), |message| Err(invalid(path, message).into()))
+}
+
+pub async fn no_room(ctx: &Ctx) -> Result<Option<String>, Error> {
+    if let Some(full) = plan_full(ctx).await? {
+        return Ok(Some(full));
+    }
+    let reserved = one(db_of(ctx)?, "SELECT account_free_client_reserved() AS reserved", &[]).await?.and_then(|r| r.bool("reserved")) == Some(true);
+    Ok(reserved.then(|| "Free includes the agency’s own business. Choose a paid Plan to add a client.".to_owned()))
+}
+
+async fn plan_full(ctx: &Ctx) -> Result<Option<String>, Error> {
     match ctx.tools().call(BILLING_ROOM, json!({})).await? {
-        CallResult::Err(error) if error.code == ErrorCode::NotFound || error.code == ErrorCode::UnknownTool => Ok(()),
+        CallResult::Err(error) if error.code == ErrorCode::NotFound || error.code == ErrorCode::UnknownTool => Ok(None),
         CallResult::Err(error) => Err(error.into()),
-        CallResult::Ok { data, .. } => {
-            if !madops_base::js::truthy(data.get("ok").unwrap_or(&Value::Null)) {
-                let message = data.get("message").and_then(Value::as_str).map_or_else(|| "The Account's Plan has no room for another Sub-account.".to_owned(), str::to_owned);
-                return Err(invalid(path, message).into());
-            }
-            Ok(())
-        }
+        CallResult::Ok { data, .. } if madops_base::js::truthy(data.get("ok").unwrap_or(&Value::Null)) => Ok(None),
+        CallResult::Ok { data, .. } => Ok(Some(data.get("message").and_then(Value::as_str).unwrap_or("The Account's Plan has no room for another Sub-account.").to_owned())),
     }
 }
 
@@ -632,8 +649,16 @@ pub async fn require_owner(db: &Db, tenant: &TenantContext, what: &str) -> Resul
     Ok(())
 }
 
-pub async fn attention_by_client(ctx: &Ctx) -> Result<BTreeMap<String, i64>, Error> {
-    let mut out = BTreeMap::new();
+#[derive(Clone, Default)]
+pub struct Attention {
+    pub count: i64,
+    pub reason: Option<String>,
+}
+
+const QUIET_DAYS: i64 = 14;
+
+pub async fn attention_by_client(ctx: &Ctx, clients: &[&ClientRow]) -> Result<BTreeMap<String, Attention>, Error> {
+    let mut out: BTreeMap<String, Attention> = BTreeMap::new();
     if ctx.tenant.sub_account_id.is_some() {
         return Ok(out);
     }
@@ -641,7 +666,22 @@ pub async fn attention_by_client(ctx: &Ctx) -> Result<BTreeMap<String, i64>, Err
     let items = listed.data().and_then(|d| d.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
     for item in items {
         if let Some(sub) = item.get("subAccountId").and_then(Value::as_str) {
-            *out.entry(sub.to_owned()).or_insert(0) += 1;
+            let here = out.entry(sub.to_owned()).or_default();
+            here.count += 1;
+            here.reason = here.reason.take().or_else(|| item.get("title").and_then(Value::as_str).map(str::to_owned));
+        }
+    }
+    let running: Vec<String> = clients.iter().filter(|c| c.deleted_at.is_none() && c.paused_at.is_none() && !out.contains_key(&c.id)).map(|c| c.id.clone()).collect();
+    let zone = account_zone(db_of(ctx)?, &ctx.tenant.account_id).await?;
+    let today = date_of(ctx.now(), &zone).into_string();
+    let day = |back: i64| add_days(&today, -back).into_string();
+    let contacts = async |from: String, to: String| crate::tools::home::figures_by_client(ctx, crate::tools::home::NEW_CONTACTS, &running, &zone, &from, &to).await;
+    let before = contacts(day(2 * QUIET_DAYS), day(QUIET_DAYS + 1)).await?;
+    if !before.is_empty() {
+        let lately = contacts(day(QUIET_DAYS), today.clone()).await?;
+        let some = |found: &HashMap<String, Value>, id: &str| found.get(id).and_then(|r| r["value"].as_f64()).unwrap_or(0.0) > 0.0;
+        for id in running.iter().filter(|id| some(&before, id) && !some(&lately, id)) {
+            out.insert(id.clone(), Attention { count: 0, reason: Some(format!("No new Contacts in {QUIET_DAYS} days")) });
         }
     }
     Ok(out)

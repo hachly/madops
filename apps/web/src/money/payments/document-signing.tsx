@@ -9,6 +9,8 @@ import { flushSync } from 'react-dom';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
+import type { Filled } from './document-kept.ts';
+import { CHOICE, pick, PricedLines, PricedTotals, withChosen, type PricedLine } from './priced-lines.tsx';
 import { ProseView } from './prose-view.tsx';
 import { downloadPdf, fillablesOf, roleColour, type Fillable } from './prose.ts';
 import { SignaturePad } from './signature-pad.tsx';
@@ -16,8 +18,6 @@ import { SignaturePad } from './signature-pad.tsx';
 type SignerPage = ToolOutput<'payments.documents.open'>;
 type Mark = ToolInput<'payments.documents.sign'>['signature'];
 type Values = Record<string, string | boolean>;
-export type SignInput = { signature: Mark; initials?: Mark; values: Values };
-
 export const initialsOf = (name: string) =>
   name
     .split(/\s+/)
@@ -60,6 +60,9 @@ export function stillToSign(doc: SignerPage['document'], you: SignerPage['you'],
 
 export function ProseSigning({
   page,
+  filled: { values, signature, initials, chosen: ticked },
+  onFill,
+  mustPick,
   canSign,
   busy,
   error,
@@ -70,19 +73,22 @@ export function ProseSigning({
   onDecline,
 }: {
   page: SignerPage;
+  filled: Filled;
+  onFill: (part: Partial<Filled>) => void;
+  mustPick: boolean;
   canSign: boolean;
   busy: boolean;
   error: string | null;
   payment: ReactNode;
   notices: ReactNode;
   onDownload: (() => void) | null;
-  onSign: (input: SignInput) => void;
+  onSign: () => void;
   onDecline: () => void;
 }) {
   const { t, format } = useApp();
-  const [values, setValues] = useState<Values>({});
-  const [signature, setSignature] = useState<Mark | null>(null);
-  const [initials, setInitials] = useState<Mark | null>(null);
+  const chosen = useMemo(() => new Set(ticked), [ticked]);
+  const offered = page.priced?.lines ?? [];
+  const choosing = canSign && page.you.chooses;
   const [adopting, setAdopting] = useState<'signature' | 'initials' | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [picked, setCurrent] = useState<string | null>(null);
@@ -107,9 +113,9 @@ export function ProseSigning({
   }, [canSign, page.you.as, page.signingFields, reading]);
   const todo = mine.filter((f) => missing(f, values, signature, initials));
   const bareSign = canSign && !mine.some((f) => f.kind === 'signature');
-  const total = mine.filter(asked).length + (bareSign ? 1 : 0);
-  const done = total - todo.length - (bareSign && signature === null ? 1 : 0);
-  const started = signature !== null || Object.keys(values).length > 0 || current !== null;
+  const total = mine.filter(asked).length + (bareSign ? 1 : 0) + (choosing && offered.some((l) => l.pickOne) ? 1 : 0);
+  const done = total - todo.length - (bareSign && signature === null ? 1 : 0) - (mustPick ? 1 : 0);
+  const started = signature !== null || Object.keys(values).length > 0 || ticked.length > 0 || current !== null;
   const today = format.date(new Date());
   const approver = page.you.role === 'approver';
 
@@ -133,7 +139,13 @@ export function ProseSigning({
     const at = current === null ? -1 : mine.findIndex((f) => f.id === current);
     return todo.find((f) => mine.indexOf(f) > at) ?? todo[0];
   };
-  const goNext = () => go(nextTodo());
+  const goChoice = () => {
+    setCurrent(CHOICE);
+    const el = elementOf(CHOICE);
+    el?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+    el?.querySelector('input')?.focus({ preventScroll: true });
+  };
+  const goNext = () => (choosing && (!started || todo.length === 0) ? goChoice() : go(nextTodo()));
   const afterAdopt = () => {
     const next = nextTodo();
     if (next) go(next);
@@ -159,8 +171,9 @@ export function ProseSigning({
     else primary.current?.focus();
   };
 
-  const markerFor = current ?? todo[0]?.id ?? null;
+  const markerFor = current ?? (choosing ? CHOICE : (todo[0]?.id ?? null));
   const markerField = mine.find((f) => f.id === markerFor);
+  const markerSays = markerField ? (markerField.kind === 'signature' ? 'money.signing.markerSign' : markerField.kind === 'initials' ? 'money.signing.markerInitial' : 'money.signing.markerFill') : offered.some((l) => l.pickOne) ? 'money.estimatePage.pickOne' : 'money.estimatePage.extras';
   useLayoutEffect(() => {
     const measure = () => {
       const box = sheet.current;
@@ -178,7 +191,7 @@ export function ProseSigning({
       watch?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [markerFor, values, signature, initials]);
+  }, [markerFor, values, signature, initials, ticked]);
 
   const mark = (m: Mark | null, small: boolean) =>
     m === null ? null : m.kind === 'drawn' ? <img src={m.value} alt="" className={cn('w-auto', small ? 'h-8' : 'h-12')} /> : <span className={cn('font-signature font-regular', small ? 'text-title-sm' : 'text-title-xl')}>{m.value}</span>;
@@ -220,7 +233,7 @@ export function ProseSigning({
         filled?.image !== undefined ? (
           <img src={filled.image} alt="" className="h-10 w-auto" />
         ) : filled?.text !== undefined ? (
-          <span className={f.kind === 'signature' || f.kind === 'initials' ? 'font-signature font-regular text-title-sm' : ''}>{filled.text}</span>
+          <span className={f.kind === 'signature' || f.kind === 'initials' ? 'font-signature font-regular text-title-sm' : ''}><bdi>{filled.text}</bdi></span>
         ) : filled?.checked !== undefined ? (
           <>
             <Icon icon={filled.checked ? CheckSquare : Square} size="sm" /> {label}
@@ -296,7 +309,7 @@ export function ProseSigning({
               checked={values[f.id] === true}
               onFocus={() => setCurrent(f.id)}
               onKeyDown={onEnter(f)}
-              onChange={(e) => setValues({ ...values, [f.id]: e.target.checked })}
+              onChange={(e) => onFill({ values: { ...values, [f.id]: e.target.checked } })}
             />
             <span>{label}</span>
             {star}
@@ -305,7 +318,7 @@ export function ProseSigning({
       case 'dropdown':
         return (
           <span className="mx-0.5 inline-flex items-center gap-1 align-baseline">
-            <Select value={typeof values[f.id] === 'string' ? String(values[f.id]) : ''} onValueChange={(v) => setValues({ ...values, [f.id]: v })}>
+            <Select value={typeof values[f.id] === 'string' ? String(values[f.id]) : ''} onValueChange={(v) => onFill({ values: { ...values, [f.id]: v } })}>
               <SelectTrigger
                 data-field-id={f.id}
                 data-current={here ? 'true' : undefined}
@@ -343,7 +356,7 @@ export function ProseSigning({
               value={String(values[f.id] ?? '')}
               onFocus={() => setCurrent(f.id)}
               onKeyDown={onEnter(f)}
-              onChange={(e) => setValues({ ...values, [f.id]: e.target.value })}
+              onChange={(e) => onFill({ values: { ...values, [f.id]: e.target.value } })}
               data-testid="fill-text"
             />
             {star}
@@ -352,46 +365,14 @@ export function ProseSigning({
     }
   };
 
-  const priced = page.priced;
-  const money = (m: { amountMicros: number; currency: string }) => format.micros(m.amountMicros, m.currency);
-  const lines = priced ? (
-    <div className="my-3 overflow-x-auto">
-      <table className="w-full border-collapse text-small">
-        <thead>
-          <tr className="border-b border-border text-text-secondary">
-            <th className="py-2 text-start font-medium">{t('money.docEditor.item')}</th>
-            <th className="py-2 text-end font-medium">{t('money.docEditor.qty')}</th>
-            <th className="py-2 text-end font-medium">{t('money.signing.price')}</th>
-            <th className="py-2 text-end font-medium">{t('money.signing.amount')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {priced.lines.map((l, i) => (
-            <tr key={i} className="border-b border-border">
-              <td className="py-2">{l.name}</td>
-              <td className="py-2 text-end tabular-nums">{l.quantity}</td>
-              <td className="py-2 text-end tabular-nums">{money(l.unitPrice)}</td>
-              <td className="py-2 text-end tabular-nums">{money(l.amount)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  ) : null;
-  const totals = priced ? (
-    <dl className="my-2 ms-auto grid w-64 grid-cols-2 gap-1 text-small">
-      <dt className="text-text-secondary">{t('money.docEditor.subtotal')}</dt>
-      <dd className="text-end tabular-nums">{money(priced.totals.subtotal)}</dd>
-      {priced.totals.taxes.map((tax, i) => (
-        <Fragment2 key={i} label={`${tax.name} (${tax.rate}%)`} value={money(tax.amount)} />
-      ))}
-      <dt className="font-medium">{t('money.docEditor.total')}</dt>
-      <dd className="text-end font-medium tabular-nums">{money(priced.totals.total)}</dd>
-    </dl>
-  ) : null;
+  const priced = page.priced && choosing ? withChosen(page.priced, chosen) : page.priced;
+  const pickLine = choosing ? (line: PricedLine, on: boolean) => onFill({ chosen: [...pick(offered, chosen, line, on)] }) : null;
+  const lines = page.priced ? <PricedLines priced={page.priced} chosen={chosen} onPick={pickLine} /> : null;
+  const totals = priced && priced.lines.some((l) => !l.optional) ? <PricedTotals totals={priced.totals} /> : null;
+  const tableless = useMemo(() => !JSON.stringify(page.content ?? null).includes('"lineItems"'), [page.content]);
 
   const step =
-    todo.length > 0 ? (
+    todo.length > 0 || mustPick || (choosing && !started) ? (
       <Button ref={primary} variant="primary" className="min-h-11 shrink-0 md:min-h-0" onClick={goNext} data-testid="signing-next">
         {started ? t('money.signing.next') : t('money.signing.start')}
         <Icon icon={ChevronRight} size="sm" className="rtl:-scale-x-100" />
@@ -408,7 +389,7 @@ export function ProseSigning({
       </Button>
     );
   const percent = total === 0 ? 100 : Math.round((done / total) * 100);
-  const progressText = todo.length === 0 && !(bareSign && signature === null) ? t(approver ? 'money.signing.allDoneApprove' : 'money.signing.allDone') : t('money.signing.progress', { done, count: total });
+  const progressText = done === total ? t(approver ? 'money.signing.allDoneApprove' : 'money.signing.allDone') : t('money.signing.progress', { done, count: total });
 
   const reviewRow = (f: Fillable) => {
     const has = holds(f, values, signature, initials);
@@ -422,7 +403,7 @@ export function ProseSigning({
             : f.kind === 'checkbox'
               ? t(has ? 'money.signing.ticked' : 'money.signing.notTicked')
               : has
-                ? String(values[f.id])
+                ? <bdi>{String(values[f.id])}</bdi>
                 : null;
     return (
       <li key={f.id} className="flex min-h-11 items-center gap-2 px-3 py-2" data-testid="review-row" data-filled={has ? 'true' : 'false'}>
@@ -511,18 +492,24 @@ export function ProseSigning({
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-3 py-4 md:px-6 md:py-8">
         {notices}
         <article ref={sheet} className="relative rounded-sm border border-border bg-surface px-5 py-8 shadow-card md:px-14 md:py-12" aria-label={page.document.title}>
-          {flow && markerField && markerTop !== null ? (
+          {flow && markerFor !== null && markerTop !== null ? (
             <div
               aria-hidden
               className="pointer-events-none absolute end-full top-(--marker) me-3 hidden h-8 -translate-y-1/2 items-center gap-1 rounded-sm bg-accent px-2 whitespace-nowrap text-small-medium text-accent-text shadow-card xl:flex"
               style={{ '--marker': `${String(markerTop)}px` } as CSSProperties}
               data-testid="signing-marker"
             >
-              {current === null ? t('money.signing.start') : t(markerField.kind === 'signature' ? 'money.signing.markerSign' : markerField.kind === 'initials' ? 'money.signing.markerInitial' : 'money.signing.markerFill')}
+              {t(current === null ? 'money.signing.start' : markerSays)}
               <Icon icon={ChevronRight} size="sm" className="rtl:-scale-x-100" />
             </div>
           ) : null}
           <ProseView doc={page.content} field={field} lines={lines} totals={totals} />
+          {choosing && tableless ? (
+            <>
+              {lines}
+              {totals}
+            </>
+          ) : null}
         </article>
       </div>
       <AdoptDialog
@@ -535,8 +522,7 @@ export function ProseSigning({
           setAdopting(null);
         }}
         onAdopt={(m) => {
-          if (adopting === 'initials') setInitials(m);
-          else setSignature(m);
+          onFill(adopting === 'initials' ? { initials: m } : { signature: m });
           adopted.current = true;
           setAdopting(null);
         }}
@@ -569,6 +555,16 @@ export function ProseSigning({
             ) : signature ? (
               <div className="flex items-center gap-3 rounded-sm border border-border p-3">{mark(signature, false)}</div>
             ) : null}
+            {choosing && priced ? (
+              <ul className="flex flex-col divide-y divide-border rounded-sm border border-border text-body" data-testid="signing-chosen">
+                {[...priced.lines.map((l) => ({ id: l.id, name: l.quantity === 1 ? l.name : `${l.quantity} × ${l.name}`, amount: l.amount })), { id: 'total', name: t('money.docEditor.total'), amount: priced.totals.total }].map((l) => (
+                  <li key={l.id} className="flex justify-between gap-3 px-3 py-2 last:text-body-medium">
+                    <bdi className="min-w-0">{l.name}</bdi>
+                    <span className="shrink-0 tabular-nums">{format.micros(l.amount.amountMicros, l.amount.currency)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {payment}
             <p className="text-small text-text-secondary">{t(approver ? 'money.documentSign.agreeApprove' : 'money.signing.consent')}</p>
             {error ? <Notice tone="danger" title={t('money.documentSign.refused')} description={error} /> : null}
@@ -580,10 +576,7 @@ export function ProseSigning({
                 variant="primary"
                 className="min-h-11 md:min-h-0"
                 disabled={busy || signature === null}
-                onClick={() => {
-                  if (!signature) return;
-                  onSign({ signature, ...(initials ? { initials } : {}), values });
-                }}
+                onClick={onSign}
                 data-testid="document-sign-submit"
               >
                 {t(approver ? 'money.signing.agreeApprove' : 'money.signing.agreeSign')}
@@ -593,15 +586,6 @@ export function ProseSigning({
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-function Fragment2({ label, value }: { label: string; value: string }) {
-  return (
-    <>
-      <dt className="text-text-secondary">{label}</dt>
-      <dd className="text-end tabular-nums">{value}</dd>
-    </>
   );
 }
 
@@ -741,8 +725,9 @@ export function AdoptDialog({
   );
 }
 
-export function SignedNotice({ title, description, waiting, pdf, name, children }: { title: string; description?: string; waiting: readonly string[]; pdf: string | null; name: string; children?: ReactNode }) {
+export function SignedNotice({ title, description, waiting, pdf, name, onDownload = null, busy = false, children }: { title: string; description?: ReactNode; waiting: readonly string[]; pdf: string | null; name: string; onDownload?: (() => void) | null; busy?: boolean; children?: ReactNode }) {
   const { t } = useApp();
+  const download = pdf ? () => downloadPdf(pdf, name) : onDownload;
   return (
     <section className="flex flex-col gap-4 rounded-sm border border-border bg-surface p-5 shadow-card md:p-6" aria-labelledby="signed-title" data-testid="signed-notice">
       <div className="flex items-start gap-3">
@@ -767,8 +752,8 @@ export function SignedNotice({ title, description, waiting, pdf, name, children 
         </div>
       ) : null}
       {children}
-      {pdf ? (
-        <Button variant="primary" className="min-h-11 self-start md:min-h-0" onClick={() => downloadPdf(pdf, name)} data-testid="download-pdf">
+      {download ? (
+        <Button variant="primary" className="min-h-11 self-start md:min-h-0" disabled={busy} onClick={download} data-testid="download-pdf">
           <Icon icon={Download} size="sm" />
           {t('money.signing.download')}
         </Button>

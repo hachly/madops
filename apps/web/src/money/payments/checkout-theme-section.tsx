@@ -49,13 +49,14 @@ function useBusinessHead(): PageBusiness {
   };
 }
 
-function ThemeForm({ saved }: { saved: CheckoutTheme }) {
+function ThemeForm({ saved }: { saved: CheckoutTheme & { siteAccent?: string | null } }) {
   const { t, format } = useApp();
   const business = useBusinessHead();
   const { change } = useSettingsChange();
   const { refused } = useSettingsAccess();
   const readOnly = refused !== null;
   const [form, setForm] = useState<CheckoutTheme>(saved);
+  const siteAccent = saved.siteAccent ?? null;
   const [error, setError] = useState<ToolCallError | null>(null);
   const set = (part: Partial<CheckoutTheme>) => setForm({ ...form, ...part });
   const changed = PARTS.filter((p) => (form[p] ?? null) !== (saved[p] ?? null));
@@ -79,7 +80,7 @@ function ThemeForm({ saved }: { saved: CheckoutTheme }) {
   };
   const amount = format.micros(SAMPLE_MICROS, 'USD');
   const preview: CheckoutTheme = {
-    accent: form.accent !== null && HEX.test(form.accent) ? form.accent : null,
+    accent: form.accent !== null && HEX.test(form.accent) ? form.accent : siteAccent,
     background: form.background !== null && HEX.test(form.background) ? form.background : null,
     logoUrl: form.logoUrl !== null && safeUrl(form.logoUrl, ['https']) === form.logoUrl ? form.logoUrl : null,
     buttonText: form.buttonText?.trim() ? form.buttonText.trim() : null,
@@ -87,9 +88,9 @@ function ThemeForm({ saved }: { saved: CheckoutTheme }) {
   const colour = (part: 'accent' | 'background', label: string, hint?: string) => (
     <SettingsField label={label} htmlFor={`theme-${part}`} hint={hint} half error={error?.fieldMessage(part) ?? (badColour(form[part]) ? t('money.theme.badColour') : null)}>
       <div className="flex items-center gap-2">
-        <ColourInput id={`theme-${part}`} label={label} value={form[part] ?? ''} placeholder={t('money.theme.brands')} disabled={readOnly} onChange={(v) => set({ [part]: v === '' ? null : v })} testId={`theme-${part}`} />
+        <ColourInput id={`theme-${part}`} label={label} value={form[part] ?? ''} placeholder={t(part === 'accent' && siteAccent ? 'money.theme.sites' : 'money.theme.brands')} disabled={readOnly} onChange={(v) => set({ [part]: v === '' ? null : v })} testId={`theme-${part}`} />
         {form[part] !== null ? (
-          <Button size="icon-sm" variant="ghost" aria-label={t('money.theme.useBrands')} disabled={readOnly} onClick={() => set({ [part]: null })} data-testid={`theme-${part}-clear`}>
+          <Button size="icon-sm" variant="ghost" aria-label={t(part === 'accent' && siteAccent ? 'money.theme.useSites' : 'money.theme.useBrands')} disabled={readOnly} onClick={() => set({ [part]: null })} data-testid={`theme-${part}-clear`}>
             <Icon icon={X} size="sm" />
           </Button>
         ) : null}

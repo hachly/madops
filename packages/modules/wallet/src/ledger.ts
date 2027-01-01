@@ -53,7 +53,6 @@ type LedgerAccount = { id: string; ledger: string };
 export class Accounts {
   private readonly committed = new WeakMap<Pick<Pool, 'query'>, Map<string, LedgerAccount>>();
 
-  // Savepoint releases and transaction reads can still roll back.
   private cache(q: Queryable): Map<string, LedgerAccount> | undefined {
     const pool = 'q' in q ? q.pool : q;
     if (!pool || 'walletSavepoints' in pool) return undefined;

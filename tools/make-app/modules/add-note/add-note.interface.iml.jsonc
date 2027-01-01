@@ -1,0 +1,25 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Note ID"
+  },
+  {
+    "name": "body",
+    "type": "text",
+    "label": "Note"
+  },
+  {
+    "name": "recordIds",
+    "type": "array",
+    "label": "IDs of the Records it is on",
+    "spec": {
+      "type": "text"
+    }
+  },
+  {
+    "name": "version",
+    "type": "number",
+    "label": "Version"
+  }
+]

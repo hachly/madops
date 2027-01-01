@@ -7,6 +7,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { Send, UserPlus, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
+import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { errorOf } from '../money/common.tsx';
@@ -14,7 +15,7 @@ import { contactKind } from '../records/kinds.ts';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { TabLink } from './parts.tsx';
-import { REQUEST_READS, type Channel } from './types.ts';
+import { REQUEST_READS, SOURCE_READS, type Channel } from './types.ts';
 
 const CHANNELS: readonly Channel[] = ['email', 'sms', 'whatsapp'];
 const DEFAULT_LINK = 'review-link';
@@ -35,11 +36,12 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
   const [contactId, setContactId] = useState<string | null>(given ?? null);
   const [person, setPerson] = useState({ firstName: '', lastName: '', phone: '', email: '' });
   const [link, setLink] = useState(collectorId ?? DEFAULT_LINK);
+  const [googleLink, setGoogleLink] = useState('');
   const [ticked, setTicked] = useState<Channel[]>([]);
   const [override, setOverride] = useState(false);
   const [sending, setSending] = useState(false);
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ToolCallError | null>(null);
   const contact = useToolQuery('contacts.get', open && contactId && !adding ? { id: contactId } : null);
 
   useEffect(() => {
@@ -73,7 +75,10 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
 
   const connectedSites = (sources.data?.sources ?? []).filter((x) => x.status === 'connected');
   const published = (collectors.data?.collectors ?? []).filter((c) => c.status === 'published' || c.id === collectorId);
-  const draftPage = link === DEFAULT_LINK && page.data?.status === 'draft' && settings.data !== undefined && settings.data.customLink === null;
+  const ownPage = link === DEFAULT_LINK && settings.data?.customLink === null && sources.data !== undefined;
+  const noPlace = ownPage && connectedSites.length === 0;
+  const needsLink = noPlace && !page.data?.feedback;
+  const draftPage = ownPage && !needsLink && page.data?.status === 'draft';
   const hasContact = adding ? (person.firstName.trim() !== '' || person.lastName.trim() !== '') && (phone !== '' || email !== '') : contactId !== null;
 
   const send = async () => {
@@ -94,6 +99,10 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
         setAdding(false);
       }
       if (!id) return;
+      if (noPlace && googleLink.trim() !== '') {
+        await api.change('review-requests.settings.update', { customLink: googleLink.trim() });
+        api.cache.invalidate(...SOURCE_READS);
+      }
       const picked = link === DEFAULT_LINK ? {} : link.startsWith(SITE) ? { sourceId: link.slice(SITE.length) } : { collectorId: link };
       const { data } = await api.change('review-requests.send', { contactId: id, channels: CHANNELS.filter((c) => ticked.includes(c)), ...picked, ...(override ? { override: true } : {}) });
       const done: Outcome[] = data.sends.length ? data.sends.map((x) => ({ channel: x.channel, status: x.status, detail: x.statusDetail })) : ticked.map((channel) => ({ channel, status: data.status, detail: data.statusDetail }));
@@ -105,11 +114,17 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
         onClose();
       }
     } catch (caught) {
-      setError(errorOf(caught).message);
+      setError(errorOf(caught));
     } finally {
       setSending(false);
     }
   };
+
+  const linkSettings = (
+    <TabLink tab="settings" search={{ section: 'review-link' }} onClick={onClose} className="text-text-accent hover:underline" testId="ask-draft-open">
+      {t('reputation.ask.draftOpen')}
+    </TabLink>
+  );
 
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
@@ -135,7 +150,7 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
                 <Input aria-label={t('reputation.ask.lastName')} placeholder={t('reputation.ask.lastName')} value={person.lastName} onChange={(e) => setPerson({ ...person, lastName: e.target.value })} data-testid="ask-last-name" />
               </div>
             ) : (
-              <RecordPicker id="ask-contact" kind={contactKind} value={contactId} onChange={(next) => setContactId(next)} label={t('reputation.ask.contact')} hint={(row) => (typeof row['email'] === 'string' ? row['email'] : undefined)} />
+              <RecordPicker id="ask-contact" kind={contactKind} value={contactId} onChange={(next) => setContactId(next)} label={t('reputation.ask.contact')} />
             )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -179,6 +194,15 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
               </SelectContent>
             </Select>
           </div>
+          {noPlace ? (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="ask-google-link">{t('reputation.ask.googleLink')}</Label>
+              <Input id="ask-google-link" type="url" inputMode="url" placeholder={t('reputation.ask.googleLinkExample')} value={googleLink} onChange={(e) => setGoogleLink(e.target.value)} aria-describedby="ask-google-link-help" data-testid="ask-google-link" />
+              <p id="ask-google-link-help" className="text-small text-text-muted">
+                {t('reputation.ask.googleLinkHelp')}
+              </p>
+            </div>
+          ) : null}
           <fieldset className="flex flex-col gap-2">
             <legend className="pb-1 text-small-medium text-text-secondary">{t('reputation.ask.channels')}</legend>
             {CHANNELS.map((c) => (
@@ -191,18 +215,7 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
               </div>
             ))}
           </fieldset>
-          {draftPage ? (
-            <Notice
-              tone="warning"
-              title={t('reputation.ask.draft')}
-              description={
-                <TabLink tab="settings" search={{ section: 'review-link' }} onClick={onClose} className="text-text-accent hover:underline" testId="ask-draft-open">
-                  {t('reputation.ask.draftOpen')}
-                </TabLink>
-              }
-              data-testid="ask-draft-warning"
-            />
-          ) : null}
+          {draftPage && !error?.fieldMessage('sourceId') ? <Notice tone="warning" title={t('reputation.ask.draft')} description={linkSettings} data-testid="ask-draft-warning" /> : null}
           <label className="flex items-center gap-2 text-body text-text-secondary">
             <Checkbox checked={override} onCheckedChange={(on) => setOverride(on === true)} data-testid="ask-override" />
             {t('reputation.override', { days: settings.data?.cooldownDays ?? 30 })}
@@ -214,9 +227,9 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
               ))}
             </div>
           ) : null}
-          {error ? <Notice tone="danger" title={error} data-testid="review-ask-error" /> : null}
+          {error ? <Notice tone="danger" title={error.message} {...(error.fieldMessage('sourceId') ? { description: linkSettings } : {})} data-testid="review-ask-error" /> : null}
           <div className="flex justify-end gap-2 border-t border-border pt-4">
-            <Button variant="primary" type="submit" disabled={!hasContact || ticked.length === 0 || sending} data-testid="review-ask-send">
+            <Button variant="primary" type="submit" disabled={!hasContact || ticked.length === 0 || sending || (needsLink && googleLink.trim() === '')} data-testid="review-ask-send">
               <Icon icon={Send} size="sm" />
               {t('reputation.ask')}
             </Button>

@@ -8,16 +8,20 @@ use madops_base::Platform;
 use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::identity::PasswordService;
+use madops_base::identity::{APP_HOST_ORDER, PasswordService};
 use madops_base::identity::provider::SocialProvider;
 use madops_base::json::iso_ms;
 use madops_base::record::{db_of, one};
 use madops_base::shared::js::to_lower;
 use madops_base::tool::{AttemptLimit, VisitorEntry};
+use madops_base::url::Url;
 use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::util::{hash, js_trim, request_host, secret};
+pub(crate) use crate::store::opt;
+pub use madops_base::json::str_in as claim_text;
+pub use madops_base::json::str_of as text_of;
 
 pub const SIGN_IN: &str = "sign-in";
 
@@ -39,10 +43,6 @@ pub fn host_visitor(portal_host: bool) -> VisitorEntry {
     }
 }
 
-pub fn opt(value: Option<&str>) -> Param {
-    value.map_or(Param::Null, Param::from)
-}
-
 pub fn unauthenticated(message: impl Into<String>) -> ToolError {
     ToolError::new(ErrorCode::Unauthenticated, message)
 }
@@ -53,10 +53,6 @@ pub fn quota(message: impl Into<String>) -> ToolError {
 
 pub fn trimmed_lower(text: &str) -> String {
     to_lower(js_trim(text))
-}
-
-pub fn text_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 pub struct Brand {
@@ -85,9 +81,9 @@ pub async fn sign_in_host_of(ctx: &Ctx, m: &Db, user_id: &str) -> Result<Option<
     let host = request_host(ctx).await?;
     let found = m
         .query(
-            "SELECT u.email::text AS email,
-              coalesce($3::text, (SELECT h.host FROM identity.hosts h WHERE h.account_id = u.account_id AND h.brand_id = $4::uuid AND h.kind = 'app' AND h.removed_at IS NULL ORDER BY h.created_at LIMIT 1)) AS host
-         FROM users u WHERE u.account_id = $1 AND u.id = $2",
+            &format!("SELECT u.email::text AS email,
+              coalesce($3::text, (SELECT h.host FROM identity.hosts h WHERE h.account_id = u.account_id AND h.brand_id = $4::uuid AND h.kind = 'app' AND h.removed_at IS NULL ORDER BY {APP_HOST_ORDER} LIMIT 1)) AS host
+         FROM users u WHERE u.account_id = $1 AND u.id = $2"),
             &[Param::from(ctx.tenant.account_id.as_str()), Param::from(user_id), opt(host.as_deref()), opt(brand.as_ref().map(|b| b.id.as_str()))],
         )
         .await?;
@@ -137,12 +133,17 @@ pub fn claim_number(claims: &Map<String, Value>, key: &str) -> Option<f64> {
     claims.get(key).and_then(Value::as_f64)
 }
 
-pub fn claim_text<'a>(claims: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    claims.get(key).and_then(Value::as_str)
-}
-
-pub async fn signed_in(m: &Db, account_id: &str, user_id: &str, now: i64) -> Result<(), Error> {
+pub async fn signed_in(m: &Db, account_id: &str, user_id: &str, callback_url: &str, now: i64) -> Result<(), Error> {
     m.query("UPDATE users SET signed_in_at = $3 WHERE account_id = $1 AND id = $2", &[Param::from(account_id), Param::from(user_id), Param::from(iso_ms(now))]).await?;
+    let code = Url::parse(callback_url).ok().and_then(|url| url.query_pairs().find(|(key, _)| key == "code").map(|(_, code)| hash(&code)));
+    if let Some(code) = code {
+        m.execute("DELETE FROM identity.sign_in_codes WHERE signed_in_at < now() - interval '1 day'", &[]).await?;
+        m.execute(
+            "INSERT INTO identity.sign_in_codes (account_id, code_sha256, user_id, signed_in_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            &[Param::from(account_id), Param::from(code), Param::from(user_id), Param::from(iso_ms(now))],
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -168,8 +169,10 @@ pub async fn sign_back_providers(platform: &Platform, service: Option<&Arc<dyn P
     Ok(listed?.into_iter().filter(|p| matches!(p, SocialProvider::Google | SocialProvider::Apple)).collect())
 }
 
+pub const SIGNED_BACK: &str = "phg";
+
 pub async fn hand_over(m: &Db, account_id: &str, user_id: &str, brand_id: &str, host: &str) -> Result<String, Error> {
-    let code = secret("pho");
+    let code = secret(SIGNED_BACK);
     m.query(
         "INSERT INTO identity.handover_tickets (account_id, ticket_sha256, user_id, brand_id, host, expires_at)
        SELECT u.account_id, $3, u.id, $4, lower($5), now() + interval '10 minutes'

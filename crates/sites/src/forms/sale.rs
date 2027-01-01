@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::shared::js;
 use madops_base::shared::money::currency_digits;
+use madops_base::shared::postal_address::{AddressAnswer, address_answer, country_code};
+use madops_base::shared::words::{money_said, words};
 use serde_json::{Map, Value, json};
 
 use crate::format::Problem;
 use crate::forms::definition::fields_of;
-use crate::store_serve::to_fixed;
 
 pub const SUBMISSION_REFERENCE: &str = "sites.submission";
 
@@ -32,7 +32,7 @@ fn whole(value: &Value) -> Option<i64> {
     (n.fract() == 0.0 && n.is_finite()).then_some(n as i64)
 }
 
-pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: &str) -> (Sale, Vec<Problem>) {
+pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: &str, language: &str) -> (Sale, Vec<Problem>) {
     let mut items = Vec::new();
     let mut kept = Map::new();
     let mut problems = Vec::new();
@@ -55,7 +55,7 @@ pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: 
                 Value::Array(items) => items.clone(),
                 other => vec![other.clone()],
             };
-            let picked: Vec<Value> = if *value == Value::Bool(true) {
+            let picked: Vec<Value> = if *value == Value::Bool(true) && !payment.picks_one() {
                 offered.iter().map(|price_id| json!({ "priceId": price_id })).collect()
             } else {
                 list.into_iter().map(|v| if let Value::String(s) = &v { json!({ "priceId": s }) } else { v }).collect()
@@ -63,11 +63,11 @@ pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: 
             let mut bought = Vec::new();
             for pick in picked {
                 let Some(price_id) = pick.as_object().and_then(|p| p.get("priceId")).and_then(Value::as_str) else {
-                    let how = if offered.len() == 1 { "tick it" } else { "one of the prices it offers" };
+                    let how = if offered.len() == 1 { "tick it" } else { "one of what it offers" };
                     problems.push(Problem::new(at.clone(), format!("Choose what to buy in {}: {how}.", field.label)));
                     continue;
                 };
-                if !offered.iter().any(|o| o == price_id) {
+                if !offered.iter().chain(payment.extra.iter().map(|e| &e.price_id)).any(|o| o == price_id) {
                     problems.push(Problem::new(at.clone(), format!("{} does not sell that price.", field.label)));
                     continue;
                 }
@@ -79,7 +79,17 @@ pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: 
                     problems.push(Problem::new(at.clone(), format!("Buy between 1 and {MOST} of each item in {}.", field.label)));
                     continue;
                 };
-                bought.push(json!({ "priceId": price_id, "quantity": quantity }));
+                let mut item = json!({ "priceId": price_id, "quantity": quantity });
+                if let Some(variant_id) = pick.get("variantId").filter(|v| v.is_string()) {
+                    item["variantId"] = variant_id.clone();
+                }
+                bought.push(item);
+            }
+            if !bought.is_empty() && !bought.iter().any(|item| offered.iter().any(|o| item["priceId"] == o.as_str())) {
+                problems.push(Problem::new(at.clone(), format!("{} is only an extra: choose what it goes with too.", payment.extra.as_ref().map_or("This", |e| e.label.as_str()))));
+            }
+            if payment.picks_one() && bought.iter().filter(|item| offered.iter().any(|o| item["priceId"] == o.as_str())).count() > 1 {
+                problems.push(Problem::new(at.clone(), format!("Choose only one in {}.", field.label)));
             }
             items.extend(bought.iter().cloned());
             kept.insert(field.key.clone(), Value::Array(bought));
@@ -92,13 +102,13 @@ pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: 
             let currency = gift.and_then(|g| g.get("currency")).and_then(Value::as_str);
             let digits = currency.and_then(minor_digits);
             let whole_micros = micros.and_then(whole);
-            let shown = minimum.amount_micros as f64 / 1e6;
+            let at_least = || words(language, "server.form.atLeast", &[("amount", &money_said(language, minimum.amount_micros, &minimum.currency))]);
             match (whole_micros, currency, digits) {
                 (Some(micros), Some(currency), Some(digits)) => {
                     if currency != minimum.currency {
                         problems.push(Problem::new(at.clone(), format!("{} is given in {}, not {currency}.", field.label, minimum.currency)));
                     } else if micros < minimum.amount_micros {
-                        problems.push(Problem::new(at.clone(), format!("{} must be at least {} {}.", field.label, to_fixed(shown, digits as usize), minimum.currency)));
+                        problems.push(Problem::new(at.clone(), at_least()));
                     } else if micros % 10_i64.pow(6_u32.saturating_sub(digits)) != 0 {
                         problems.push(Problem::new(at.clone(), format!("{} must be a whole number of {}.", field.label, if digits == 0 { "units" } else { "cents" })));
                     } else {
@@ -106,7 +116,7 @@ pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: 
                         kept.insert(field.key.clone(), json!({ "amountMicros": micros, "currency": currency }));
                     }
                 }
-                _ => problems.push(Problem::new(at.clone(), format!("{} must be an amount, such as {} {}.", field.label, to_fixed(shown, 2), minimum.currency))),
+                _ => problems.push(Problem::new(at.clone(), at_least())),
             }
             continue;
         }
@@ -118,26 +128,18 @@ pub fn sale_of(definition: &Value, answers: &Map<String, Value>, submission_id: 
     (Sale { items, answers: kept, taxed }, problems)
 }
 
-pub fn tax_address(raw: Option<&Value>) -> (Option<Value>, Vec<Problem>) {
-    let empty = Map::new();
-    let a = raw.and_then(Value::as_object).unwrap_or(&empty);
-    let text = |key: &str| a.get(key).and_then(Value::as_str).filter(|v| !js::trim(v).is_empty()).map(|v| js::trim(v).to_owned());
-    let mut problems = Vec::new();
-    let country = text("country").map(|c| c.to_uppercase());
-    let postal_code = text("postalCode");
-    if !country.as_deref().is_some_and(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase())) {
-        problems.push(Problem::new("address.country", "Give the country of the address, such as FR, to work out the tax."));
+const WITH_POSTCODES: &str = "AS AT AU AX BE BL BR CA CH CN CZ DE DK EE ES FI FK FM FR GB GF GG GL GP GR GS GU HU IM IN IO IT JE JP KR LI LT LU LV MF MH MP MQ MX MY NC NL NO NZ PF PL PM PN PR PT PW RE RO RU SE SG SH SJ SK SM TC TR TW UA US VI WF YT ZA";
+
+pub fn tax_address(raw: Option<&Value>, home: Option<&str>) -> Result<Value, Problem> {
+    let a = raw.and_then(address_answer);
+    let part = |of: fn(&AddressAnswer) -> &str| a.as_ref().map(of).filter(|text| !text.is_empty());
+    let lacks = |part: &str| Problem::new(format!("address.{part}"), words("en", "server.form.taxAddress", &[]));
+    let lines = a.as_ref().map(|a| &a.lines).filter(|lines| !lines.is_empty()).ok_or_else(|| lacks("lines"))?;
+    let city = part(|a| &a.city).ok_or_else(|| lacks("city"))?;
+    let country = part(|a| &a.country).map_or_else(|| home.map(str::to_owned), country_code).ok_or_else(|| lacks("country"))?;
+    let postal_code = part(|a| &a.postal_code);
+    if postal_code.is_none() && WITH_POSTCODES.contains(country.as_str()) {
+        return Err(lacks("postalCode"));
     }
-    if postal_code.is_none() {
-        problems.push(Problem::new("address.postalCode", "Give the postcode of the address to work out the tax."));
-    }
-    let (Some(country), Some(postal_code)) = (country, postal_code) else { return (None, problems) };
-    if !problems.is_empty() {
-        return (None, problems);
-    }
-    let lines: Vec<Value> = match a.get("lines") {
-        Some(Value::Array(lines)) => lines.iter().filter_map(Value::as_str).filter(|l| !js::trim(l).is_empty()).map(|l| json!(js::trim(l))).collect(),
-        _ => Vec::new(),
-    };
-    (Some(json!({ "lines": lines, "city": text("city"), "region": text("region"), "postalCode": postal_code, "country": country })), problems)
+    Ok(json!({ "lines": lines, "city": city, "region": part(|a| &a.region), "postalCode": postal_code, "country": country }))
 }

@@ -26,7 +26,7 @@ export const area: Area = {
     { id: 'marketing-ad-calendar', path: 'marketing?type=ad', label: 'marketing.command.adCalendar', keywords: 'marketing.command.adCalendar.keywords', icon: CalendarDays, under: 'marketing-ads' },
     { id: 'marketing-audiences', path: 'marketing?type=audiences', label: 'marketing.type.audiences', keywords: 'marketing.command.audiences.keywords', icon: Users, under: 'marketing-ads' },
     { id: 'marketing-trigger-links', path: 'marketing?type=trigger-links', label: 'marketing.type.trigger-links', keywords: 'marketing.command.trigger-links.keywords', icon: Link2 },
-    { id: 'marketing-affiliates', path: 'marketing?type=affiliates', label: 'marketing.command.affiliates', keywords: 'marketing.command.affiliates.keywords', icon: Handshake },
+    { id: 'marketing-affiliates', tool: 'affiliates.list', path: 'marketing?type=affiliates', label: 'marketing.command.affiliates', keywords: 'marketing.command.affiliates.keywords', icon: Handshake },
     { id: 'marketing-prospecting', path: 'marketing?type=prospecting', label: 'marketing.command.prospecting', keywords: 'marketing.command.prospecting.keywords', icon: Building2, covers: ['marketing/prospects'] },
     { id: 'marketing-approvals', path: 'marketing?mine=true&view=list', label: 'marketing.command.approvals', keywords: 'marketing.command.approvals.keywords', icon: UserCheck, searchOnly: true },
     { id: 'reputation-overview', path: 'reputation', label: 'reputation.tab.overview', keywords: 'reputation.command.overview.keywords', icon: ChartColumn },

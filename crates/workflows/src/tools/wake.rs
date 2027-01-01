@@ -11,30 +11,24 @@ use madops_base::js::date_parse;
 use madops_base::json::stringify;
 use madops_base::record::Place;
 use madops_base::record::fields::{LoadFields, load_fields};
+use madops_base::record::kinds::with_theirs;
+use madops_base::record::util::place_of;
 use madops_base::seams::engine::{end_enrollments as end_in_engine, move_enrollments};
 use serde_json::{Map, Value, json};
 
-use crate::definition::{exits, steps_of, triggers_of};
+use crate::definition::{Makes, exits, makes_awaited, steps_of, triggers_of};
 use crate::enrollments::{EnrollmentRow, end_enrollments, enrollments_here, find_enrollments, log_entry};
 use crate::js::{Obj, num_value, text};
-use crate::listen::{Firing, GOAL_EVENTS, WAIT_EVENTS};
+use crate::listen::{Firing, GOAL_EVENTS, WAIT_EVENTS, cause_of, fact_is, goal_events, is_stop, stop_reason};
 use crate::program::{PinnedOf, check_id, loop_bodies};
 use crate::running::facts_of;
-use crate::store::{db_of, find_workflow, parse_definition_value, scope_of, version_of};
+use crate::tools::running::FiredEvent;
+use crate::store::{db_of, find_workflow, parse_definition_value, readable, scope_of, version_of};
 use crate::tools::ab_tests::{GOAL_MET, end_test, ended, test_results};
-use crate::tools::steps::{choice_of, waiting_at};
-
-fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn same(a: Option<&Value>, b: &str) -> bool {
-    matches!(a, Some(Value::String(a)) if crate::js::js_lower_trim(a) == crate::js::js_lower_trim(b))
-}
-
-fn goal_event(name: &str) -> Option<&'static str> {
-    GOAL_EVENTS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
-}
+use crate::tools::plans::contact_on;
+use crate::tools::appointments::{NO_DATE, go_back, postponed};
+use crate::tools::steps::{choices_asked, reply_of, waiting_at};
+use madops_base::json::str_of as str_at;
 
 fn wait_event(name: &str) -> Option<&'static str> {
     WAIT_EVENTS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
@@ -54,6 +48,13 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
+fn bought(step: &Value, firing: &Firing) -> bool {
+    if firing.kind == "offer.granted" {
+        return fact_is(&firing.facts, "source", &json!("purchase")) && str_at(step, "productId").is_none() && str_at(step, "offerId").is_none_or(|id| fact_is(&firing.facts, "offerId", &json!(id)));
+    }
+    str_at(step, "offerId").is_none() && str_at(step, "productId").is_none_or(|id| firing.facts.get("productIds").is_some_and(|ids| holds(ids, &json!(id))))
+}
+
 fn goal_met(definition: &Value, firings: &[&Firing]) -> Option<(Value, String)> {
     for step in steps_of(definition) {
         if str_at(&step, "kind") != Some("goal") || disabled(&step) {
@@ -62,14 +63,13 @@ fn goal_met(definition: &Value, firings: &[&Firing]) -> Option<(Value, String)> 
         let condition = step.get("condition").cloned().unwrap_or(Value::Null);
         if let Some(tag) = condition.get("tag").filter(|t| !t.is_null()) {
             let tag_text = text(Some(tag));
-            if firings.iter().any(|f| f.kind == "tag.added" && same(f.facts.get("tag"), &tag_text)) {
+            if firings.iter().any(|f| f.kind == "tag.added" && fact_is(&f.facts, "tag", tag)) {
                 return Some((step.clone(), format!("the tag {tag_text} was added")));
             }
         }
         let event = condition.get("event").and_then(Value::as_str);
-        if let Some(kind) = event.and_then(goal_event)
-            && firings.iter().any(|f| f.kind == kind)
-        {
+        let kinds: Vec<&str> = event.into_iter().flat_map(goal_events).collect();
+        if firings.iter().any(|f| kinds.contains(&f.kind.as_str()) && (event != Some("purchase") || bought(&step, f))) {
             return Some((step.clone(), format!("a {} came", event.unwrap_or(""))));
         }
     }
@@ -97,6 +97,51 @@ fn ahead(definition: &Value, from: &str, to: &str) -> bool {
         }
     }
     false
+}
+
+fn holds(value: &Value, id: &Value) -> bool {
+    value == id || value.as_array().is_some_and(|l| l.iter().any(|v| holds(v, id))) || value.as_object().is_some_and(|o| o.values().any(|v| holds(v, id)))
+}
+
+fn emptied(firing: &Firing) -> bool {
+    firing.facts.get("to").is_none_or(|to| text(Some(to)).is_empty())
+}
+
+pub fn cleared(firings: &[Firing], field: &str) -> bool {
+    firings.iter().any(|f| f.kind == "record.field-changed" && fact_is(&f.facts, "field", &json!(field)) && emptied(f))
+}
+
+async fn changes_its_date(ctx: &Ctx, row: &EnrollmentRow, step: &Value, list: &[&Firing]) -> Result<bool, Error> {
+    let Some(field) = step.get("until").and_then(|u| u.get("field")).and_then(|f| str_at(f, "name")) else { return Ok(false) };
+    let mut names = vec![field.to_owned(), format!("fields.{field}")];
+    names.extend(field_ids(ctx, row, field).await?);
+    Ok(list.iter().any(|f| f.kind == "record.field-changed" && names.contains(&crate::js::string(f.facts.get("field")))))
+}
+
+pub async fn go_on_with_its_date(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -> Result<Vec<String>, Error> {
+    let filled: Vec<&Firing> = firings.iter().filter(|f| f.kind == "record.field-changed" && !emptied(f)).collect();
+    let Some(record_id) = filled.first().and_then(|f| f.record_id.clone()) else { return Ok(Vec::new()) };
+    let stopped = enrollments_here(
+        db_of(ctx)?,
+        "e.account_id = $1 AND e.record_id = $2 AND e.status = 'ended' AND e.end_reason = $3 AND NOT e.test AND w.status IN ('published', 'paused') AND w.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM workflow_enrollments n WHERE n.sub_account_id = e.sub_account_id AND n.account_id = e.account_id AND n.workflow_id = e.workflow_id AND n.record_id = e.record_id
+                             AND n.about IS NOT DISTINCT FROM e.about AND NOT n.test AND (n.started_at, n.id) > (e.started_at, e.id))
+        ORDER BY e.id FOR UPDATE OF e",
+        &[Param::from(&ctx.tenant.account_id), Param::from(&record_id), Param::from(NO_DATE)],
+        false,
+        None,
+    )
+    .await?;
+    let mut moved = Vec::new();
+    for row in stopped.into_iter().filter(|row| !postponed(&row.log)) {
+        let Some(pinned) = readable(pinned_of(row.clone()).await)? else { continue };
+        let Some(at) = row.log.iter().rev().find_map(|entry| str_at(entry, "stepId")) else { continue };
+        let Some(step) = steps_of(&pinned.definition).into_iter().find(|step| str_at(step, "id") == Some(at)) else { continue };
+        if changes_its_date(ctx, &row, &step, &filled).await? && go_back(ctx, &row, &pinned, row.log.clone(), at).await? {
+            moved.push(row.id.clone());
+        }
+    }
+    Ok(moved)
 }
 
 async fn field_ids(ctx: &Ctx, row: &EnrollmentRow, key: &str) -> Result<Vec<String>, Error> {
@@ -208,7 +253,30 @@ async fn moved_to_check(ctx: &Ctx, row: &EnrollmentRow, step_id: &str) -> Result
     Ok(!move_enrollments(db_of(ctx)?, std::slice::from_ref(&row.id), &check_id(step_id), ctx.tenant.caused_at.as_deref()).await?.is_empty())
 }
 
-pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -> Result<i64, Error> {
+async fn runs_about(ctx: &Ctx, record_id: &str, firings: &[&Firing]) -> Result<Vec<String>, Error> {
+    let awaited = |f: &&Firing| {
+        f.record_kind.as_deref() == Some("contact")
+            && (GOAL_EVENTS.iter().chain(&WAIT_EVENTS).any(|(_, kind)| *kind == f.kind) || ["payment.settled", "call.answered", "call.ended"].contains(&f.kind.as_str()))
+    };
+    if !firings.iter().any(|f| awaited(f)) {
+        return Ok(vec![record_id.to_owned()]);
+    }
+    with_their_deal(ctx, record_id, firings).await
+}
+
+async fn with_their_deal(ctx: &Ctx, contact_id: &str, firings: &[&Firing]) -> Result<Vec<String>, Error> {
+    let (db, place) = (db_of(ctx)?, place_of(&ctx.tenant)?);
+    let mut out = with_theirs(db, &place, contact_id).await?;
+    for deal in firings.iter().filter(|f| f.kind.starts_with("payment.") || f.kind.starts_with("invoice.")).filter_map(|f| f.facts.get("opportunityId")?.as_str()) {
+        if !out.iter().any(|id| id == deal) {
+            out.push(deal.to_owned());
+            out.extend(contact_on(ctx, &place, "opportunity", deal).await?);
+        }
+    }
+    Ok(out)
+}
+
+pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -> Result<Vec<String>, Error> {
     let db = db_of(ctx)?;
     let mut by_record: Vec<(String, Vec<&Firing>)> = Vec::new();
     for firing in firings {
@@ -218,11 +286,12 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
             None => by_record.push((record_id.clone(), vec![firing])),
         }
     }
-    let mut moved = 0;
+    let mut moved = Vec::new();
     for (record_id, list) in &by_record {
-        let active = enrollments_here(db, "e.account_id = $1 AND e.record_id = $2 AND e.status = 'active' AND NOT e.test ORDER BY e.id", &[Param::from(&ctx.tenant.account_id), Param::from(record_id)], false, None).await?;
+        let about = runs_about(ctx, record_id, list).await?;
+        let active = enrollments_here(db, "e.account_id = $1 AND e.record_id = ANY ($2::uuid[]) AND e.status = 'active' AND NOT e.test ORDER BY e.id", &[Param::from(&ctx.tenant.account_id), Param::array(&about)], false, None).await?;
         for seen in active {
-            let pinned = pinned_of(seen.clone()).await?;
+            let Some(pinned) = readable(pinned_of(seen.clone()).await)? else { continue };
             let definition = &pinned.definition;
             let steps = steps_of(definition);
             if !steps.iter().any(|s| matches!(str_at(s, "kind"), Some("goal" | "wait" | "interactive" | "charge" | "call" | "ai-call"))) {
@@ -260,7 +329,7 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                     continue;
                 }
                 save_log(ctx, &row, &log, next.as_deref(), next.is_none(), false).await?;
-                moved += 1;
+                moved.push(row.id.clone());
                 continue;
             }
             let step = steps.iter().find(|s| str_at(s, "id") == Some(current.as_str())).cloned();
@@ -273,6 +342,7 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
             match kind.as_str() {
                 "interactive" => {
                     let since = since_of(&state, &entry);
+                    let choices = choices_asked(&step, &state);
                     let mut met: Option<Value> = None;
                     for f in list {
                         if f.kind != "message.received" {
@@ -284,9 +354,9 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                         {
                             continue;
                         }
-                        if let Some(index) = choice_of(&step, f.facts.get("body")) {
-                            let choice = step.get("choices").and_then(Value::as_array).and_then(|c| c.get(index)).cloned().unwrap_or(Value::Null);
-                            met = Some(json!({ "index": index, "choice": choice, "messageId": f.facts.get("messageId").cloned().unwrap_or(Value::Null) }));
+                        if let Some((index, comment)) = reply_of(str_at(&step, "channel"), &choices, f.facts.get("body")) {
+                            let choice = choices.get(index).cloned();
+                            met = Some(json!({ "index": index, "choice": choice, "comment": comment, "messageId": f.facts.get("messageId").cloned().unwrap_or(Value::Null) }));
                             break;
                         }
                     }
@@ -295,7 +365,7 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                     log[at] = with_output(&entry, state);
                     save_log(ctx, &row, &log, Some(&current), false, true).await?;
                     if moved_to_check(ctx, &row, &step_id).await? {
-                        moved += 1;
+                        moved.push(row.id.clone());
                     }
                 }
                 "charge" => {
@@ -305,7 +375,7 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                     log[at] = with_output(&entry, state);
                     save_log(ctx, &row, &log, Some(&current), false, true).await?;
                     if moved_to_check(ctx, &row, &step_id).await? {
-                        moved += 1;
+                        moved.push(row.id.clone());
                     }
                 }
                 "call" => {
@@ -315,7 +385,7 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                     log[at] = with_output(&entry, state);
                     save_log(ctx, &row, &log, Some(&current), false, true).await?;
                     if moved_to_check(ctx, &row, &step_id).await? {
-                        moved += 1;
+                        moved.push(row.id.clone());
                     }
                 }
                 "ai-call" => {
@@ -327,36 +397,23 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                     log[at] = with_output(&entry, state);
                     save_log(ctx, &row, &log, Some(&current), false, true).await?;
                     if moved_to_check(ctx, &row, &step_id).await? {
-                        moved += 1;
+                        moved.push(row.id.clone());
                     }
                 }
                 "wait" => {
-                    let facts = facts_of(&row.log);
-                    let booking_id = facts.get("bookingId").cloned();
-                    let occurrence_date = facts.get("occurrenceDate").cloned().unwrap_or(Value::Null);
-                    let ours = |f: &Firing| {
-                        f.facts.get("bookingId") == booking_id.as_ref() && (f.facts.get("occurrenceDate").is_none_or(Value::is_null) || f.facts.get("occurrenceDate") == Some(&occurrence_date))
-                    };
-                    let until = step.get("until");
-                    let booking = if until.and_then(|u| u.get("appointment")).is_none() || !booking_id.as_ref().is_some_and(Value::is_string) {
-                        None
-                    } else {
-                        list.iter().rev().find(|f| (f.kind == "appointment.rescheduled" || f.kind == "appointment.cancelled") && ours(f))
-                    };
-                    if let Some(booking) = booking {
-                        let appointment = if booking.kind == "appointment.cancelled" { json!({ "cancelled": true }) } else { json!({ "start": booking.facts.get("start").cloned().unwrap_or(Value::Null) }) };
-                        state.insert("appointment".into(), appointment);
-                        log[at] = with_output(&entry, state);
-                        save_log(ctx, &row, &log, Some(&current), false, true).await?;
-                        if moved_to_check(ctx, &row, &step_id).await? {
-                            moved += 1;
-                        }
-                        continue;
-                    }
                     let event_kind = step.get("event").and_then(|e| str_at(e, "kind"));
                     let wanted = event_kind.and_then(wait_event);
                     let since = since_of(&state, &entry);
-                    let link_id = if event_kind == Some("link-click") { step.get("event").and_then(|e| e.get("linkId")).filter(|v| !v.is_null()) } else { None };
+                    let of = event_kind.and_then(|kind| [("link-click", "linkId"), ("visits-ended", "offerId")].into_iter().find(|(of, _)| *of == kind)).map(|(_, id)| id);
+                    let of = of.and_then(|id| Some((id, step.get("event")?.get(id).filter(|v| !v.is_null())?)));
+                    let made = log[..at].iter().rev().find_map(|e| {
+                        let by = steps.iter().find(|s| s.get("id") == e.get("stepId"))?;
+                        makes_awaited(by, event_kind?).map(|makes| (makes, e))
+                    });
+                    let awaited = |f: &Firing| match made {
+                        Some((Makes::Named, e)) => ["messageId", "emailId", "taskId"].iter().any(|key| f.facts.get(*key).is_some_and(|id| id.is_string() && holds(e, id))),
+                        Some((Makes::Unnamed, _)) | None => true,
+                    };
                     let event = wanted.and_then(|kind| {
                         list.iter().find(|f| {
                             f.kind == kind
@@ -364,20 +421,11 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                                     Some(Value::String(at)) => matches!((date_parse(at), since), (Some(at), Some(since)) if at >= since - 1_000),
                                     _ => true,
                                 }
-                                && link_id.is_none_or(|link| f.facts.get("linkId") == Some(link))
+                                && of.is_none_or(|(id, wanted)| f.facts.get(id) == Some(wanted))
+                                && awaited(f)
                         })
                     });
-                    let field = until.and_then(|u| u.get("field")).and_then(|f| f.get("name")).and_then(Value::as_str).map(str::to_owned);
-                    let names: Vec<String> = match &field {
-                        None => Vec::new(),
-                        Some(field) => {
-                            let mut names = vec![field.clone(), format!("fields.{field}")];
-                            names.extend(field_ids(ctx, &row, field).await?);
-                            names
-                        }
-                    };
-                    let changed = field.is_some() && list.iter().any(|f| f.kind == "record.field-changed" && names.contains(&crate::js::string(f.facts.get("field"))));
-                    if event.is_none() && !changed {
+                    if event.is_none() && !changes_its_date(ctx, &row, &step, list).await? {
                         continue;
                     }
                     if let Some(event) = event {
@@ -386,7 +434,7 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
                         save_log(ctx, &row, &log, Some(&current), false, true).await?;
                     }
                     if moved_to_check(ctx, &row, &step_id).await? {
-                        moved += 1;
+                        moved.push(row.id.clone());
                     }
                 }
                 _ => continue,
@@ -396,12 +444,13 @@ pub async fn wake_waiting(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -
     Ok(moved)
 }
 
-pub async fn wake_condition_waits(ctx: &Ctx, record_id: &str, pinned_of: &PinnedOf) -> Result<i64, Error> {
+pub async fn wake_condition_waits(ctx: &Ctx, record_id: &str, record_kind: Option<&str>, pinned_of: &PinnedOf) -> Result<Vec<String>, Error> {
     let db = db_of(ctx)?;
-    let mut moved = 0;
-    let active = enrollments_here(db, "e.account_id = $1 AND e.record_id = $2 AND e.status = 'active' AND NOT e.test ORDER BY e.id", &[Param::from(&ctx.tenant.account_id), Param::from(record_id)], false, None).await?;
+    let mut moved = Vec::new();
+    let about = if record_kind == Some("contact") { with_theirs(db, &place_of(&ctx.tenant)?, record_id).await? } else { vec![record_id.to_owned()] };
+    let active = enrollments_here(db, "e.account_id = $1 AND e.record_id = ANY ($2::uuid[]) AND e.status = 'active' AND NOT e.test ORDER BY e.id", &[Param::from(&ctx.tenant.account_id), Param::array(&about)], false, None).await?;
     for seen in active {
-        let pinned = pinned_of(seen.clone()).await?;
+        let Some(pinned) = readable(pinned_of(seen.clone()).await)? else { continue };
         let steps = steps_of(&pinned.definition);
         if !steps.iter().any(|s| str_at(s, "kind") == Some("wait") && !disabled(s) && s.get("conditions").is_some()) {
             continue;
@@ -416,7 +465,7 @@ pub async fn wake_condition_waits(ctx: &Ctx, record_id: &str, pinned_of: &Pinned
             continue;
         }
         if moved_to_check(ctx, &row, str_at(step, "id").unwrap_or("")).await? {
-            moved += 1;
+            moved.push(row.id.clone());
         }
     }
     Ok(moved)
@@ -436,7 +485,7 @@ pub async fn wake_post_approvals(ctx: &Ctx, firings: &[Firing], pinned_of: &Pinn
         )
         .await?;
         for seen in waiting {
-            let pinned = pinned_of(seen.clone()).await?;
+            let Some(pinned) = readable(pinned_of(seen.clone()).await)? else { continue };
             let Some(row) = lock_active(ctx, &seen.id).await? else { continue };
             let Some(current) = row.current_step_id.clone() else { continue };
             let steps = steps_of(&pinned.definition);
@@ -486,15 +535,15 @@ pub async fn ab_test_goals(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) 
     let db = db_of(ctx)?;
     let mut counted: Vec<(String, Vec<String>)> = Vec::new();
     for (record_id, kinds) in &kinds_of {
-        let seen = enrollments_here(db, "e.account_id = $1 AND e.record_id = $2 AND NOT e.test ORDER BY e.id", &[Param::from(&ctx.tenant.account_id), Param::from(record_id)], false, None).await?;
+        let about = runs_about(ctx, record_id, &firings.iter().filter(|f| f.record_id.as_ref() == Some(record_id)).collect::<Vec<_>>()).await?;
+        let seen = enrollments_here(db, "e.account_id = $1 AND e.record_id = ANY ($2::uuid[]) AND NOT e.test ORDER BY e.id", &[Param::from(&ctx.tenant.account_id), Param::array(&about)], false, None).await?;
         for one in seen {
-            let pinned = pinned_of(one.clone()).await?;
+            let Some(pinned) = readable(pinned_of(one.clone()).await)? else { continue };
             let tests: Vec<Value> = steps_of(&pinned.definition)
                 .into_iter()
                 .filter(|s| {
                     str_at(s, "kind") == Some("ab-test") && !disabled(s) && {
-                        let event = s.get("goal").and_then(|g| str_at(g, "event")).and_then(goal_event).unwrap_or("");
-                        kinds.iter().any(|k| k == event)
+                        s.get("goal").and_then(|g| str_at(g, "event")).into_iter().flat_map(goal_events).any(|event| kinds.iter().any(|k| k == event))
                     }
                 })
                 .collect();
@@ -556,7 +605,7 @@ async fn end_when_sure(ctx: &Ctx, workflow_id: &str, tests: &[String]) -> Result
     let Some(row) = find_workflow(db, &scope_of(ctx), workflow_id, true, false).await? else { return Ok(false) };
     let Some(live_number) = row.live_version.filter(|_| row.sub_account_id.is_some() && row.status == "published") else { return Ok(false) };
     let Some(live) = version_of(db, &row.account_id, &row.id, live_number).await? else { return Ok(false) };
-    for step in steps_of(&parse_definition_value(&live.definition)?) {
+    for step in readable(parse_definition_value(&live.definition))?.iter().flat_map(steps_of) {
         let step_id = str_at(&step, "id").unwrap_or("").to_owned();
         if str_at(&step, "kind") != Some("ab-test") || !tests.contains(&step_id) || !step.get("autoEnd").is_some_and(truthy) || disabled(&step) || ended(&step) {
             continue;
@@ -576,36 +625,57 @@ async fn end_when_sure(ctx: &Ctx, workflow_id: &str, tests: &[String]) -> Result
     Ok(false)
 }
 
-const CLOSED_BY: [(&str, &str, &str, &str); 3] = [
-    ("phone-menu.option", "call.ended", "callId", "call ended"),
-    ("phone-menu.reached", "call.ended", "callId", "call ended"),
-    ("checkout.abandoned", "order.placed", "checkoutId", "order placed"),
-];
+const SETTLED: [&str; 4] = ["accepted", "declined", "voided", "closed"];
+
+fn closed_by(firing: &Firing) -> Vec<(&'static str, &'static str, &'static str)> {
+    let invoice = |reason| vec![("invoice.changed", "invoiceId", reason), ("invoice.payment-failed", "invoiceId", reason)];
+    match (firing.kind.as_str(), firing.facts.get("change").and_then(Value::as_str)) {
+        ("call.ended", _) => vec![("phone-menu.option", "callId", "call ended"), ("phone-menu.reached", "callId", "call ended")],
+        ("order.placed", _) => ["checkoutId", "formId", "productIds"].map(|fact| ("checkout.abandoned", fact, "order placed")).to_vec(),
+        ("estimate.changed", Some("accepted")) => vec![("estimate.changed", "estimateId", "estimate accepted")],
+        ("estimate.changed", Some("declined")) => vec![("estimate.changed", "estimateId", "estimate declined")],
+        ("estimate.changed", Some("withdrawn")) => vec![("estimate.changed", "estimateId", "estimate withdrawn")],
+        ("invoice.paid", _) => invoice("invoice paid"),
+        ("invoice.changed", Some("voided")) => invoice("invoice voided"),
+        ("appointment.status-changed", _) if matches!(firing.facts.get("from").and_then(Value::as_str), Some("showed" | "no-show")) => vec![("appointment.status-changed", "bookingId", "appointment status changed")],
+        ("invoice.changed", Some("closed")) => invoice("invoice closed"),
+        _ => vec![],
+    }
+}
 
 pub async fn end_closed_runs(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -> Result<i64, Error> {
     let db = db_of(ctx)?;
     let mut ended_count = 0;
     for firing in firings {
         let Some(record_id) = &firing.record_id else { continue };
-        for (kind, closes, fact, reason) in CLOSED_BY {
-            let Some(Value::String(id)) = firing.facts.get(fact).filter(|_| firing.kind == closes) else { continue };
+        for (kind, fact, reason) in closed_by(firing) {
+            let ids: Vec<&str> = firing.facts.get(fact).map_or(vec![], |told| told.as_array().map_or(vec![told], |list| list.iter().collect())).into_iter().filter_map(Value::as_str).collect();
+            if ids.is_empty() {
+                continue;
+            }
             let active = enrollments_here(
                 db,
-                "e.account_id = $1 AND e.record_id = $2 AND e.status = 'active' AND NOT e.test AND e.log -> 0 -> 'input' ->> $4 = $3 FOR UPDATE OF e",
-                &[Param::from(&ctx.tenant.account_id), Param::from(record_id), Param::from(id), Param::from(fact)],
+                "e.account_id = $1 AND e.record_id = $2 AND e.status = 'active' AND NOT e.test AND e.log -> 0 -> 'input' -> $4 ?| $3 FOR UPDATE OF e",
+                &[Param::from(&ctx.tenant.account_id), Param::from(record_id), Param::array(&ids), Param::from(fact)],
                 false,
                 None,
             )
             .await?;
             let mut closed: Vec<EnrollmentRow> = Vec::new();
             for row in active {
-                let pinned = pinned_of(row.clone()).await?;
+                let Some(pinned) = readable(pinned_of(row.clone()).await)? else { continue };
                 let definition = &pinned.definition;
                 let trigger_id = row.started_by.get("triggerId");
                 if !triggers_of(definition).iter().any(|t| t.get("id") == trigger_id && str_at(t, "kind") == Some(kind)) {
                     continue;
                 }
-                // A recorded voicemail can end the call before its callback task runs.
+                let began = facts_of(&row.log);
+                if began.get("change").and_then(Value::as_str).is_some_and(|change| SETTLED.contains(&change)) {
+                    continue;
+                }
+                if kind == "appointment.status-changed" && [("status", "from"), ("occurrenceDate", "occurrenceDate")].iter().any(|(was, now)| began.get(*was).and_then(Value::as_str) != firing.facts.get(*now).and_then(Value::as_str)) {
+                    continue;
+                }
                 if kind == "phone-menu.option"
                     && firing.facts.get("outcome").and_then(Value::as_str) == Some("voicemail")
                     && facts_of(&row.log).get("option").and_then(Value::as_str) == Some("no-input")
@@ -624,29 +694,28 @@ pub async fn end_closed_runs(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf
     Ok(ended_count)
 }
 
-pub async fn end_on_replies(ctx: &Ctx, firings: &[Firing], pinned_of: &PinnedOf) -> Result<i64, Error> {
+pub async fn end_when_asked(ctx: &Ctx, fired: &FiredEvent, firings: &[Firing], pinned_of: &PinnedOf) -> Result<i64, Error> {
     let db = db_of(ctx)?;
     let mut ended_count = 0;
-    let mut contacts: Vec<String> = Vec::new();
-    for f in firings {
-        if f.kind == "message.received"
-            && f.record_kind.as_deref() == Some("contact")
-            && let Some(record_id) = &f.record_id
-            && !contacts.contains(record_id)
-        {
-            contacts.push(record_id.clone());
+    for firing in firings.iter().filter(|f| is_stop(&f.kind) && f.record_kind.as_deref() == Some("contact")) {
+        let Some(contact_id) = &firing.record_id else { continue };
+        let about = with_their_deal(ctx, contact_id, &[firing]).await?;
+        let active = enrollments_here(db, "e.account_id = $1 AND e.record_id = ANY ($2::uuid[]) AND e.status = 'active' AND NOT e.test FOR UPDATE OF e", &[Param::from(&ctx.tenant.account_id), Param::array(&about)], false, None).await?;
+        if active.is_empty() {
+            continue;
         }
-    }
-    for contact_id in contacts {
-        let active = enrollments_here(db, "e.account_id = $1 AND e.record_id = $2 AND e.status = 'active' AND NOT e.test FOR UPDATE OF e", &[Param::from(&ctx.tenant.account_id), Param::from(&contact_id)], false, None).await?;
-        let mut replied: Vec<EnrollmentRow> = Vec::new();
+        let cause = cause_of(db, fired.activity_id.as_deref(), fired.by.as_ref()).await?;
+        let at = fired.occurred_at.as_deref().and_then(date_parse);
         for row in active {
-            let pinned = pinned_of(row.clone()).await?;
-            if pinned.definition.get("settings").and_then(|s| s.get("endOnReply")).is_some_and(truthy) {
-                replied.push(row);
+            let before = matches!((at, date_parse(&row.started_at)), (Some(at), Some(started)) if at <= started);
+            if before || str_at(&row.started_by, "eventId") == Some(&fired.event_id) || cause.as_ref().is_some_and(|c| c.workflow_id() == row.workflow_id) {
+                continue;
+            }
+            let Some(pinned) = readable(pinned_of(row.clone()).await)? else { continue };
+            if let Some(reason) = stop_reason(&pinned.definition, firing) {
+                ended_count += end_enrollments(ctx, &[row], reason).await?.len() as i64;
             }
         }
-        ended_count += end_enrollments(ctx, &replied, "replied").await?.len() as i64;
     }
     Ok(ended_count)
 }
@@ -709,10 +778,15 @@ pub async fn really_erased(ctx: &Ctx, contact_id: &str) -> Result<bool, Error> {
     Err(Error::Tool(error))
 }
 
+const ON_THEIRS: &str = "e.record_id = ANY (ARRAY(SELECT $2::uuid
+  UNION ALL SELECT o.id FROM opportunities o WHERE o.sub_account_id = tenancy.sub_account_id() AND o.account_id = $1 AND o.contact_id = $2
+  UNION ALL SELECT k.id FROM tickets k WHERE k.sub_account_id = tenancy.sub_account_id() AND k.account_id = $1 AND k.contact_id = $2
+  UNION ALL SELECT f.id FROM affiliates f WHERE f.sub_account_id = tenancy.sub_account_id() AND f.account_id = $1 AND f.contact_id = $2))";
+
 pub async fn end_erased(ctx: &Ctx, contact_id: &str) -> Result<i64, Error> {
     let rows = enrollments_here(
         db_of(ctx)?,
-        "e.account_id = $1 AND e.record_id = $2 AND e.status = 'active' AND NOT e.test ORDER BY e.id FOR UPDATE OF e",
+        &format!("e.account_id = $1 AND {ON_THEIRS} AND e.status = 'active' AND NOT e.test ORDER BY e.id FOR UPDATE OF e"),
         &[Param::from(&ctx.tenant.account_id), Param::from(contact_id)],
         false,
         None,
@@ -723,7 +797,7 @@ pub async fn end_erased(ctx: &Ctx, contact_id: &str) -> Result<i64, Error> {
 
 pub async fn scrub_erased(ctx: &Ctx, contact_id: &str) -> Result<(), Error> {
     let db = db_of(ctx)?;
-    let rows = enrollments_here(db, "e.account_id = $1 AND e.record_id = $2 FOR UPDATE OF e", &[Param::from(&ctx.tenant.account_id), Param::from(contact_id)], false, None).await?;
+    let rows = enrollments_here(db, &format!("e.account_id = $1 AND {ON_THEIRS} AND (e.record_id = $2 OR e.contact_id = $2) FOR UPDATE OF e"), &[Param::from(&ctx.tenant.account_id), Param::from(contact_id)], false, None).await?;
     let mut enrollments = 0;
     for row in rows {
         let log: Vec<Value> = row
@@ -747,6 +821,16 @@ pub async fn scrub_erased(ctx: &Ctx, contact_id: &str) -> Result<(), Error> {
             )
             .await?;
     }
+    enrollments += db
+        .execute(
+            &format!(
+                "UPDATE workflow_approval_requests r SET shown = NULL, version = r.version + 1 FROM workflow_enrollments e
+                  WHERE r.sub_account_id = tenancy.sub_account_id() AND r.account_id = $1 AND r.shown IS NOT NULL
+                    AND e.sub_account_id = r.sub_account_id AND e.account_id = r.account_id AND e.id = r.enrollment_id AND {ON_THEIRS} AND (e.record_id = $2 OR e.contact_id = $2)"
+            ),
+            &[Param::from(&ctx.tenant.account_id), Param::from(contact_id)],
+        )
+        .await?;
     let tests = db
         .execute(
             "WITH scrubbed AS (

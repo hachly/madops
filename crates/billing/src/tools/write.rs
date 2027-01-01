@@ -8,34 +8,36 @@ use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::{iso_ms, same_value};
+use madops_base::kit::not_a_guess;
+use madops_base::record::running_ads;
 use madops_base::record::{
     EXAMPLE_ID, db_of, holds_owner_role, invalid, json_object, kept, not_found, one,
 };
 use madops_base::seams::payment_providers::{
-    CardRequest, ProviderError, SaveCardAnswer, TaxIdRequest,
+    CardRequest, ProviderError, SaveCardAnswer,
 };
 use madops_base::shared::money::format;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, TakesAway, Tool, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use super::{
-    SavedCard, StartInput, bill_by, billing_tool, connect_provider, day, give_plan_code,
-    input_interval, input_text, keep_only, log_subscription, no_proration, plan_named,
-    refuse_unvoidable, require_on, runs_free, save_card, seen_by, sensitive, start_paid,
-    start_plan,
+    Move, SavedCard, StartInput, bill_by, billing_tool, connect_provider, day, give_plan_code,
+    input_interval, input_text, log_subscription, may_move, no_proration, pause_for, plan_named,
+    require_on, runs_free, save_card, seen_by, sensitive, start_paid,
+    start_plan, voids_unpaid,
 };
 use crate::core::{
-    ChargeAsk, ChargeOutcome, DETAILS_KIND, INVOICE_KIND, InvoiceRow, PLATFORM_ACCOUNT, RefundSeen,
+    ChargeAsk, ChargeOutcome, DETAILS_KIND, INVOICE_KIND, InvoiceRow, PlanEnd, RefundSeen,
     Row, billing_out, charge_invoice, charge_open, find_invoice, invoice_out, keep_tax_rate,
-    lock_row, mail_invoice, money, on_plan, provider_error, read_row, record_decline,
+    lock_row, mail_invoice, mail_plan_end, money, next_interval_of, on_plan, read_row, record_decline, return_quote,
     reverse_tax_of_refund, save_row, settle_up,
 };
 use crate::deps::{Deps, deps};
 use crate::plans::{Interval, PlanConfig, is_free, offered, price_for};
 use crate::shapes;
-use crate::start_charge::{Attempt, AttemptKind, pending_proration, pending_resale, pending_start};
+use crate::start_charge::{Attempt, AttemptKind, pending_resale};
 
 pub fn invoices_pay() -> Tool {
     billing_tool(
@@ -130,9 +132,10 @@ async fn pay(input: Value, ctx: Ctx) -> Result<Value, Error> {
 fn start_input() -> z::Schema {
     z::object([
         ("planId", z::string().min(1)),
-        ("paymentMethodToken", z::string().min(1).optional()),
+        ("paymentMethodToken", not_a_guess(z::string().min(1)).optional()),
         ("code", z::string().trim().min(1).max(100).optional()),
         ("keepActive", z::array(shapes::id()).max(1000).optional()),
+        ("runningAds", running_ads::choice()),
         ("interval", shapes::interval().optional()),
     ])
 }
@@ -140,7 +143,7 @@ fn start_input() -> z::Schema {
 pub fn start() -> Tool {
     Tool {
         sensitive: sensitive(),
-        includes: vec!["clients.pause"],
+        includes: vec!["clients.pause", running_ads::RUNNING, running_ads::PAUSE[0], running_ads::PAUSE[1], running_ads::PAUSE[2]],
         ..billing_tool(
             "billing.subscription.start",
             "Start a Plan",
@@ -195,34 +198,26 @@ async fn start_subscription(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .into());
     }
-    let pending = pending_start(&deps, &row.account_id, &plan.id, PLATFORM_ACCOUNT).await?;
-    let started = start_plan(
-        &deps,
-        &ctx,
-        db,
-        &mut row,
-        &plan,
-        &StartInput::of(&input),
-        t,
-        pending,
-    )
-    .await?;
+    let start = StartInput::of(&input);
+    let allowed = may_move(&deps, db, &row, &plan, start.keep_active.as_deref()).await?;
+    let started = start_plan(&deps, &ctx, db, &mut row, &plan, &start, t, allowed).await?;
     Ok(started.out())
 }
 
 pub fn change() -> Tool {
     Tool {
         sensitive: sensitive(),
-        includes: vec!["clients.pause"],
+        includes: vec!["clients.pause", running_ads::RUNNING, running_ads::PAUSE[0], running_ads::PAUSE[1], running_ads::PAUSE[2]],
         ..billing_tool(
             "billing.plan.change",
             "Change the Plan",
-            "Moves the Account to another Plan at once, each at what the Account pays for it: the new Plan at the founding price of the place the Account holds on it, else of the next founding place left on it (its cohort open now, never a price it holds on another Plan), else its price. Founding places paid for on other Plans are kept for a move back, and one never paid for (a trial's) goes back to its Plan; moving to a Plan that costs nothing (Free) gives them all up. With interval (month or year; a year costs the Plan's annualMonths months of what the Account pays by the month), the same Plan or another is billed that way from the next period (at once during a trial or for a start); a move keeps the interval running, prorated by it, and a Plan billed by the month only is billed by the month from the next period. From a Plan that costs nothing (Free) to a paid one it is a start, as billing.subscription.start: a card is needed, and the paid Plan's free trial runs first, once per Account. A dearer Plan charges the difference for the rest of the period now, prorated to the second, with tax, as its own paid invoice; a declined card leaves the old Plan. A cheaper Plan credits the difference for the rest of the period to the next invoice; nothing is refunded to the card. A trial moved to a Plan that costs nothing ends there. A Plan that holds fewer Sub-accounts than are open keeps those named in keepActive and pauses the others in the same call (each keeps everything and resumes once the Plan has room); with none named, or more named than it allows, it is refused. Past due (a payment failed, suspended or not) on a paid Plan, to another paid Plan: the unpaid invoices of the Plan it leaves, on which nothing was taken, are voided and never charged (the credit they took off given back), and the new Plan starts at once from today, charged to the card on file: only the new Plan is billed, and paying it lifts a suspension. A resale invoice is never voided, nor one whose payment awaits our provider's answer: either refuses the move until it is paid. Past due, to a Plan that costs nothing (Free): nothing is voided or credited; the unpaid invoices stay owed and are tried again as before, the Account stays past due (suspended, or suspended on the same date) until they are paid, and a move from Free to a paid Plan is refused until they are paid (billing.invoices.pay).",
+            "Moves the Account to another Plan at once, each at what the Account pays for it: the new Plan at the founding price of the place the Account holds on it, else of the next founding place left on it (its cohort open now, never a price it holds on another Plan), else its price. Founding places paid for on other Plans are kept for a move back, and one never paid for (a trial's) goes back to its Plan; moving to a Plan that costs nothing (Free) gives them all up. With interval (month or year; a year costs the Plan's annualMonths months of what the Account pays by the month), the same Plan or another is billed that way from the next period (at once during a trial or for a start); a move keeps the interval running, prorated by it, and a Plan billed by the month only is billed by the month from the next period. From a Plan that costs nothing (Free) to a paid one it is a start, as billing.subscription.start: a card is needed, and the paid Plan's free trial runs first, once per Account. A dearer Plan charges the difference for the rest of the period now, prorated to the second, with tax, as its own paid invoice; a declined card leaves the old Plan. A cheaper Plan credits the difference for the rest of the period to the next invoice; nothing is refunded to the card. A trial moved to a Plan that costs nothing ends there. A Plan that holds fewer Sub-accounts than are open keeps those named in keepActive and pauses the others in the same call (each keeps everything and resumes once the Plan has room; runningAds says what becomes of their ads that still run); with none named, or more named than it allows, it is refused. Past due (a payment failed, suspended or not) on a paid Plan, to another paid Plan: the unpaid invoices of the Plan it leaves, on which nothing was taken, are voided and never charged (the credit they took off given back), and the new Plan starts at once from today, charged to the card on file: only the new Plan is billed, and paying it lifts a suspension. A resale invoice is never voided, nor one whose payment awaits our provider's answer: either refuses the move until it is paid. Past due, to a Plan that costs nothing (Free): nothing is voided or credited; the unpaid invoices stay owed and are tried again as before, the Account stays past due (suspended, or suspended on the same date) until they are paid, and a move from Free to a paid Plan is refused until they are paid (billing.invoices.pay).",
             z::object([
                 ("planId", z::string().min(1)),
                 ("code", z::string().trim().min(1).max(100).optional()),
                 ("keepActive", z::array(shapes::id()).max(1000).optional()),
-                ("paymentMethodToken", z::string().min(1).optional()),
+        ("runningAds", running_ads::choice()),
+                ("paymentMethodToken", not_a_guess(z::string().min(1)).optional()),
                 ("interval", shapes::interval().optional()),
             ]),
             z::object([
@@ -312,18 +307,15 @@ async fn change_plan(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .into());
     }
-    let pending = pending_start(&deps, &row.account_id, &plan.id, PLATFORM_ACCOUNT).await?;
+    let allowed = may_move(&deps, db, &row, &plan, start.keep_active.as_deref()).await?;
     if runs_free(&deps, &row) && !is_free(&plan) {
-        let started = start_plan(&deps, &ctx, db, &mut row, &plan, &start, t, pending).await?;
+        let started = start_plan(&deps, &ctx, db, &mut row, &plan, &start, t, allowed).await?;
         return Ok(changed_out(
             started.billing,
             no_proration(),
             started.invoice,
             started.check,
         ));
-    }
-    if pending.is_some() && row.status != "past_due" {
-        return Err(ToolError::new(ErrorCode::OperationInProgress, "The previous Plan start is awaiting a payment and the Account’s Plan has changed. Its original payment must be reconciled first.").into());
     }
     if let Some(token) = &start.payment_method_token {
         match save_card(&deps, &ctx, token, "paymentMethodToken").await? {
@@ -342,13 +334,14 @@ async fn change_plan(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 row.card = Some(card);
                 row.card_ref = Some(reference);
                 row.card_changed_at = Some(t);
-                save_row(db, &row, false).await?;
             }
         }
     }
-    keep_only(&deps, &ctx, db, &plan, start.keep_active.clone()).await?;
-    if row.status == "past_due" && (pending.is_some() || !is_free(&plan)) && !is_free(&old) {
-        refuse_unvoidable(&deps, db, &row).await?;
+    let Move { start: pending, change: pending_move, .. } = pause_for(&deps, &ctx, db, &plan, &start, allowed).await?;
+    if start.payment_method_token.is_some() {
+        save_row(db, &row, false).await?;
+    }
+    if voids_unpaid(&deps, &row, &plan, pending.is_some()) {
         give_plan_code(db, start.code.as_deref()).await?;
         db.query(
             "SELECT billing.void_unpaid($1)",
@@ -386,8 +379,6 @@ async fn change_plan(input: Value, ctx: Ctx) -> Result<Value, Error> {
         ));
     }
     let mut invoice: Option<InvoiceRow> = None;
-    let pending_move =
-        pending_proration(&deps, &row.account_id, &plan.id, PLATFORM_ACCOUNT).await?;
     give_plan_code(db, start.code.as_deref()).await?;
     if pending_move.is_none() {
         keep_tax_rate(&deps, &row).await?;
@@ -472,10 +463,11 @@ async fn change_plan(input: Value, ctx: Ctx) -> Result<Value, Error> {
 pub fn cancel() -> Tool {
     Tool {
         sensitive: sensitive(),
+        takes_away: TakesAway::Yes,
         ..billing_tool(
             "billing.subscription.cancel",
             "Cancel the Plan",
-            "Cancels the Plan at the end of the period (a trial's end during a trial); nothing is refunded and the Account works until then. At the end a last invoice bills the period's extra Sub-accounts, and the Account reaches only billing until a Plan is started again. Its Owner only; undo it through the Activity log before the end.",
+            "Cancels the Plan at the end of the period (a trial's end during a trial); nothing is refunded and the Account works until then. At the end a last invoice bills the period's extra Sub-accounts, and the Account reaches only billing until a Plan is started again. Its Owner only; take it back before the end with billing.subscription.keep.",
             z::object([]),
             shapes::billing(),
             ActionClass::Reversible,
@@ -485,18 +477,30 @@ pub fn cancel() -> Tool {
     }
 }
 
+async fn require_owner(ctx: &Ctx, what: &str) -> Result<(), Error> {
+    if holds_owner_role(db_of(ctx)?, &ctx.tenant, None).await? {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        ErrorCode::Forbidden,
+        format!("Only an Owner of the Account can {what} its Plan, whatever their Role allows."),
+    )
+    .into())
+}
+
 async fn cancel_plan(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps(&ctx)?;
     require_on(&deps, "planId")?;
     let db = db_of(&ctx)?;
-    if !holds_owner_role(db, &ctx.tenant, None).await? {
-        return Err(ToolError::new(
-            ErrorCode::Forbidden,
-            "Only an Owner of the Account can cancel its Plan, whatever their Role allows.",
-        )
-        .into());
-    }
+    require_owner(&ctx, "cancel").await?;
+    let shown = read_row(db, &ctx.tenant.account_id).await?;
+    let quote = if keep_tax_rate(&deps, &shown).await.is_ok() {
+        deps.platform.database.system(|db| { let (deps, shown) = (&deps, &shown); async move { Ok(return_quote(deps, &db, shown).await) } }).await?
+    } else {
+        None
+    };
     let mut row = lock_row(db, &ctx.tenant.account_id, deps.now()).await?;
+    let quote = quote.filter(|_| row.plan_id == shown.plan_id && next_interval_of(&row) == next_interval_of(&shown));
     let before = row.clone();
     if !on_plan(&row) {
         return Err(ToolError::new(
@@ -527,6 +531,47 @@ async fn cancel_plan(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     log_subscription(&deps, &ctx, &before, &mut row);
     save_row(db, &row, false).await?;
+    if let Some(end) = row.cancel_at {
+        mail_plan_end(&deps, db, &row, end, quote, PlanEnd::Cancelled).await?;
+    }
+    Ok(billing_out(&deps, &read_row(db, &row.account_id).await?))
+}
+
+pub fn keep() -> Tool {
+    Tool {
+        sensitive: sensitive(),
+        ..billing_tool(
+            "billing.subscription.keep",
+            "Keep the Plan",
+            "Takes back a cancel before the Plan ends, whichever Owner made it: the Plan goes on and renews as before, and nothing is charged now. A Plan not set to end stays as it is; one that has ended is refused: start it again with billing.subscription.start. An Owner of the Account only.",
+            z::object([]),
+            shapes::billing(),
+            ActionClass::Reversible,
+            vec![json!({})],
+            handler(keep_plan),
+        )
+    }
+}
+
+async fn keep_plan(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = deps(&ctx)?;
+    require_on(&deps, "planId")?;
+    let db = db_of(&ctx)?;
+    require_owner(&ctx, "keep").await?;
+    let mut row = lock_row(db, &ctx.tenant.account_id, deps.now()).await?;
+    let before = row.clone();
+    if !on_plan(&row) || row.cancel_at.is_some_and(|at| at <= deps.now()) {
+        return Err(ToolError::new(
+            ErrorCode::InvalidInput,
+            format!("{} has no Plan to keep: start one again.", row.account_name),
+        )
+        .into());
+    }
+    if row.cancel_at.take().is_none() {
+        return Ok(kept(&ctx, billing_out(&deps, &row)));
+    }
+    log_subscription(&deps, &ctx, &before, &mut row);
+    save_row(db, &row, false).await?;
     Ok(billing_out(&deps, &read_row(db, &row.account_id).await?))
 }
 
@@ -537,7 +582,7 @@ pub fn payment_methods() -> Tool {
             "billing.payment-methods.set",
             "Replace the card",
             "Replaces the card on file with one from our payment provider's hosted fields (a token; the card number never reaches us). We keep only the provider's reference, the brand, last four digits and expiry. An open invoice is tried on the new card at once. A card the provider refuses changes nothing. When the card's bank asks for its own check (3D Secure), nothing changes yet: `check` is its page, to show in a frame (it answers the CARD_FIELDS_CHECKED message), and setting the same token again once it passed saves the card.",
-            z::object([("token", z::string().min(1))]),
+            z::object([("token", not_a_guess(z::string().min(1)))]),
             z::object([
                 ("billing", shapes::billing()),
                 ("invoice", shapes::invoice().nullable()),
@@ -608,7 +653,7 @@ pub fn details() -> Tool {
         ..billing_tool(
             "billing.details.update",
             "Set billing details",
-            "Sets the name, email, address and tax id invoices are addressed to (null clears one). Our payment provider works out tax from the address and checks the tax id for its country. Changes apply from the next invoice; an issued invoice never changes.",
+            "Sets the name, email, address and tax id invoices are addressed to (null clears one). Our payment provider works out tax from the address; the tax id is printed as given and not checked. Changes apply from the next invoice; an issued invoice never changes.",
             z::object([
                 ("name", z::string().trim().min(1).nullable().optional()),
                 ("email", z::email().nullable().optional()),
@@ -652,20 +697,6 @@ async fn update_details(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let mut row = lock_row(db, &ctx.tenant.account_id, deps.now()).await?;
     let next = next_details(&input, &row.details);
-    if (input.get("taxId").is_some() || input.get("address").is_some())
-        && let Some(tax_id) = next["taxId"].as_str()
-        && let Some(country) = next["address"]["country"].as_str()
-    {
-        let asked = TaxIdRequest {
-            country: country.to_owned(),
-            tax_id: tax_id.to_owned(),
-        };
-        if let Some(answer) = deps.provider.check_tax_id(asked).await
-            && let Some(problem) = answer.map_err(provider_error)?
-        {
-            return Err(invalid("taxId", problem).into());
-        }
-    }
     if unchanged(&row) {
         return Ok(kept(&ctx, billing_out(&deps, &row)));
     }
@@ -906,7 +937,7 @@ pub fn signup_card() -> Tool {
             "billing.signup.card",
             "Save a sign-up's card",
             "Part of signing up (accounts.signup.card, or accounts.signup.create in one call), before any Account is made: saves the card our payment provider's fields gave (paymentMethodToken) on our own payment account for later charges, and answers it (card), or the bank's own check to pass first (check), with nothing saved. A declined card is refused at paymentMethodToken. Null card on an install with no billing set up.",
-            z::object([("paymentMethodToken", z::string().min(1).max(200))]),
+            z::object([("paymentMethodToken", not_a_guess(z::string().min(1).max(200)))]),
             z::object([
                 (
                     "card",

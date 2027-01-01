@@ -5,31 +5,31 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use madops_base::context::Ctx;
-use madops_base::db::Param;
+use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::js::{node_base64, parse_int};
 use madops_base::json::iso_ms;
 use madops_base::record::{EXAMPLE_ID, call_reach, db_of, invalid, not_found, one, rows};
 use madops_base::seams::payment_providers::CardFieldsRequest;
-use madops_base::shared::money::{MAX_SAFE_INTEGER, to_locale_string_en};
+use madops_base::shared::money::{MAX_SAFE_INTEGER, format, to_locale_string_en};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use super::{
-    PRINCIPALS, billing_tool, input_text, paid_signup_reservations, period_for, plural, require_on,
-    seen_by,
+    PRINCIPALS, billing_tool, input_interval, input_text, paid_signup_reservations, period_for, plan_named, plural, require_on,
+    runs_free, seen_by,
 };
 use crate::activity::{active_in, work_out};
 use crate::core::{
-    InvoiceRow, billing_out, current_period, find_invoice, founding_of, invoice_out, invoice_seen,
-    money, on_plan, open_sub_accounts, over_limit, plan_out, provider_error, read_row,
-    trial_days_of,
+    InvoiceRow, Row, billing_out, current_period, find_invoice, founding_of, invoice_out, invoice_seen,
+    keep_tax_rate, money, on_plan, open_sub_accounts, over_limit, plan_ends_at, plan_out, provider_error, read_row,
+    start_quote, trial_days_of,
 };
-use crate::deps::deps;
+use crate::deps::{Deps, deps};
 use crate::plans::{
-    PLAN_LIMITS, PlanConfig, founding_price_at, is_free, limit_of, offered, plan_above,
+    Interval, PLAN_LIMITS, PlanConfig, founding_price_at, is_free, limit_of, offered, plan_above,
 };
 use crate::shapes;
 
@@ -188,8 +188,13 @@ pub fn estimate() -> Tool {
     billing_tool(
         "billing.estimate.get",
         "Estimate the next billing invoice",
-        "What the invoice at the end of the period holding `at` (absent: the current one) charges so far, and how it was worked out: the Plan's price for the next period, the active Sub-accounts, the extra ones each owing the Plan's minimum less its usage (the included ones are those with the least usage), credit and tax. The totals are the whole Account's; extras lists only the Sub-accounts in your reach.",
-        z::object([("at", shapes::instant().optional())]),
+        "What the invoice at the end of the period holding `at` (absent: the current one) charges so far, and how it was worked out: the Plan's price for the next period, the active Sub-accounts, the extra ones each owing the Plan's minimum less its usage (the included ones are those with the least usage), credit and tax. The totals are the whole Account's; extras lists only the Sub-accounts in your reach. With planId instead: what starting that Plan now would charge at once, by the month unless interval says year and leaving out a free trial, with credit and tax, and in unpaid the open invoices charged before it; for the Plan running, what starting it again costs once it has ended, before any credit. It starts and charges nothing.",
+        z::object([
+            ("at", shapes::instant().optional()),
+            ("planId", z::string().min(1).optional()),
+            ("interval", shapes::interval().optional()),
+            ("code", z::string().trim().min(1).max(100).optional()),
+        ]),
         shapes::estimate(),
         ActionClass::Read,
         vec![json!({})],
@@ -201,6 +206,12 @@ async fn estimate_next(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps(&ctx)?;
     require_on(&deps, "at")?;
     let db = db_of(&ctx)?;
+    if let Some(plan_id) = input_text(&input, "planId") {
+        let row = read_row(db, &ctx.tenant.account_id).await?;
+        let running = deps.plan_of(row.plan_id.as_deref()).filter(|p| on_plan(&row) && p.id == plan_id);
+        let (again, plan) = (running.is_some(), running.map_or_else(|| plan_named(&deps, plan_id, input_text(&input, "code")), Ok)?);
+        return estimate_start(&deps, db, &row, plan, input_interval(&input).unwrap_or(Interval::Month), again).await;
+    }
     let row = read_row(db, &ctx.tenant.account_id).await?;
     let period = period_for(&row, input_text(&input, "at"), deps.now())?;
     let current = current_period(&row);
@@ -222,6 +233,42 @@ async fn estimate_next(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "tax": m(w.tax),
         "total": m(w.total),
         "workings": w.workings,
+    }))
+}
+
+async fn estimate_start(deps: &Deps, db: &Db, row: &Row, plan: &PlanConfig, interval: Interval, again: bool) -> Result<Value, Error> {
+    if interval == Interval::Year && plan.annual_months.is_none() {
+        return Err(invalid("interval", format!("The {} Plan is billed by the month only.", plan.name)).into());
+    }
+    let account_id = row.account_id.as_str();
+    keep_tax_rate(deps, row).await?;
+    let unpaid = if on_plan(row) && !(row.status == "active" && runs_free(deps, row)) {
+        0
+    } else {
+        one(db, "SELECT coalesce(sum(greatest(total_micros, 0)), 0)::bigint AS owed FROM billing.invoices WHERE account_id = $1 AND status = 'open'", &[Param::from(account_id)])
+            .await?
+            .and_then(|r| r.i64("owed"))
+            .unwrap_or(0)
+    };
+    let back_at = again.then(|| plan_ends_at(row).unwrap_or_else(|| deps.now()));
+    let quote = deps.platform.database.system(|db| async move { start_quote(deps, &db, account_id, plan, interval, back_at).await }).await?;
+    let m = |micros: i64| money(micros, &quote.currency);
+    let credit: i64 = quote.lines.as_array().into_iter().flatten().filter(|l| l["kind"] == "credit").filter_map(|l| l["amount"]["amountMicros"].as_i64()).sum();
+    Ok(json!({
+        "periodStart": iso_ms(quote.period_start),
+        "periodEnd": iso_ms(quote.period_end),
+        "plan": plan_out(plan, None, None),
+        "planPrice": m(quote.subtotal_micros - credit),
+        "active": 0,
+        "included": 0,
+        "extras": [],
+        "extrasTotal": m(0),
+        "credit": m(-credit),
+        "subtotal": m(quote.subtotal_micros),
+        "tax": m(quote.tax_micros),
+        "total": m(quote.total_micros),
+        "unpaid": m(unpaid),
+        "workings": [format!("Starting the {} Plan: {} with {} tax, a {}.", plan.name, format(quote.total_micros, &quote.currency), format(quote.tax_micros, &quote.currency), interval.as_str())],
     }))
 }
 
@@ -356,6 +403,7 @@ pub fn room() -> Tool {
             "clients.create",
             "clients.resume",
             "handovers.accept",
+            "handovers.offered",
             "activity-log.undo",
         ]),
         ..billing_tool(

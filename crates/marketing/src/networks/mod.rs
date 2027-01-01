@@ -37,7 +37,7 @@ use madops_base::seams::declared::platform::{RelayProvider, relay_link};
 use madops_base::seams::engine::{LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult};
 use madops_base::seams::networks::{CallError, SignIn, SignInOptions, create_sign_in};
 use madops_base::seams::relay::{RelayConnector, handle_of, relay_connector_of, relay_sign_in};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::providers::{Net, NetList, Provider, SocialAvailability};
 use grants::{Keeper, KeeperOptions, OnError, create_keeper};
@@ -196,6 +196,8 @@ pub struct Live {
     parts: Mutex<Option<Parts>>,
     ads: Mutex<Option<Vec<Net>>>,
     social: Mutex<Option<Social>>,
+    #[cfg(feature = "harness")]
+    at_relay: std::sync::OnceLock<Vec<Net>>,
 }
 
 fn reported(source: &'static str) -> OnError {
@@ -207,7 +209,17 @@ impl Live {
         let env = platform.env.clone();
         let ad_apps = ad_apps_from_env(|name| env.get(name).cloned());
         let social_on = social_availability_from_env(|name| env.get(name).cloned());
-        Arc::new(Self { platform, ad_apps, social_settings: Default::default(), social_on, parts: Mutex::new(None), ads: Mutex::new(None), social: Mutex::new(None) })
+        Arc::new(Self {
+            platform,
+            ad_apps,
+            social_settings: Default::default(),
+            social_on,
+            parts: Mutex::new(None),
+            ads: Mutex::new(None),
+            social: Mutex::new(None),
+            #[cfg(feature = "harness")]
+            at_relay: Default::default(),
+        })
     }
 
     fn social_settings(&self) -> Result<&SocialSettings, Error> {
@@ -222,6 +234,11 @@ impl Live {
     #[cfg(feature = "harness")]
     pub(crate) fn configure(&self, settings: SocialSettings) -> Result<(), Error> {
         self.social_settings.set(settings).map_err(|_| Error::other("The social networks are already configured."))
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn through_relay(&self, at_relay: Vec<Net>) -> Result<(), Error> {
+        self.at_relay.set(at_relay).map_err(|_| Error::other("The relay's social networks are already configured."))
     }
 
     #[cfg(feature = "harness")]
@@ -414,24 +431,19 @@ impl Live {
             on_error,
             comments: Some(comments.clone()),
         });
-        let relayed = if crate::bridged(&self.platform) {
-            None
-        } else {
-            relay_connector_of(&self.platform.seams).ok().map(|connector| self.relayed(&connector, &parts, &deps, apps, verified))
-        };
+        let shapes = self.relayed_shapes(&deps, apps, verified);
+        let relayed = relay_connector_of(&self.platform.seams).ok().filter(|_| !shapes.is_empty()).map(|connector| self.relayed(&connector, &parts, shapes));
         let social = Social { networks, linked: linked_nets, known, review_sites, own, relayed };
         *held = Some(social.clone());
         Ok(social)
     }
 
-    fn relayed(&self, connector: &Arc<dyn RelayConnector>, parts: &Parts, deps: &AdapterDeps, apps: &SocialApps, verified: Vec<String>) -> Relayed {
+    fn relayed_shapes(&self, deps: &AdapterDeps, apps: &SocialApps, verified: Vec<String>) -> Vec<Net> {
+        #[cfg(feature = "harness")]
+        if crate::bridged(&self.platform) {
+            return self.at_relay.get().cloned().unwrap_or_default();
+        }
         let none = AppCredentials::default();
-        let asked = relay_sign_in(connector);
-        let database = self.platform.database.clone();
-        let holders: Holders = Arc::new(move |network: String, reference: String| {
-            let database = database.clone();
-            Box::pin(async move { reference_holders(&database, &network, &reference).await })
-        });
         let shapes: Vec<Arc<dyn LiveNetwork>> = vec![
             facebook::facebook(apps.facebook.clone().unwrap_or_else(|| none.clone()), deps.clone(), None),
             instagram::instagram(apps.instagram.clone().unwrap_or_else(|| none.clone()), deps.clone(), InstagramOptions { version: None, facebook: None, facebook_messaging: false }),
@@ -439,10 +451,19 @@ impl Live {
             threads::threads(apps.threads.clone().unwrap_or_else(|| none.clone()), deps.clone(), None),
             tiktok::tiktok(apps.tiktok.clone().unwrap_or_else(|| none.clone()), deps.clone(), TikTokOptions { verified_media: verified }),
         ];
+        shapes.iter().map(shape_of).collect()
+    }
+
+    fn relayed(&self, connector: &Arc<dyn RelayConnector>, parts: &Parts, shapes: Vec<Net>) -> Relayed {
+        let asked = relay_sign_in(connector);
+        let database = self.platform.database.clone();
+        let holders: Holders = Arc::new(move |network: String, reference: String| {
+            let database = database.clone();
+            Box::pin(async move { reference_holders(&database, &network, &reference).await })
+        });
         let nets = shapes
-            .iter()
+            .into_iter()
             .map(|shape| {
-                let shape = shape_of(shape);
                 let sign_in = RelaySignInMethods { sign_in: parts.sign_in.clone() };
                 let relay = RelaySocialSignIn { port: asked.clone(), holders: holders.clone() };
                 (shape.name(), relay_social_network(connector, shape, Some(sign_in), relay))
@@ -569,4 +590,8 @@ impl SendProvider for LiveSocialSend {
             _ => Ok(found),
         }
     }
+}
+
+pub(crate) fn data(body: &Map<String, Value>) -> Vec<Map<String, Value>> {
+    body.get("data").and_then(Value::as_array).map(|d| d.iter().map(|x| http::obj(x).clone()).collect()).unwrap_or_default()
 }

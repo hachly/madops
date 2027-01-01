@@ -74,11 +74,15 @@ export function validateReviewFormSearch(search: Record<string, unknown>): Revie
 
 export interface DocumentSearch {
   contactId?: string;
+  opportunityId?: string;
 }
 
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function validateDocumentSearch(search: Record<string, unknown>): DocumentSearch {
-  const contactId = search['contactId'];
-  return typeof contactId === 'string' && RECORD_ID.test(contactId) ? { contactId } : {};
+  const { contactId, opportunityId } = search;
+  return {
+    ...(typeof contactId === 'string' && RECORD_ID.test(contactId) ? { contactId } : {}),
+    ...(typeof opportunityId === 'string' && RECORD_ID.test(opportunityId) ? { opportunityId } : {}),
+  };
 }

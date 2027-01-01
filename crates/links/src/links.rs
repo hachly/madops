@@ -13,11 +13,13 @@ use madops_base::identity::crypto::hmac_sha256;
 use madops_base::indexmap::IndexSet;
 use madops_base::js::{date_parse, node_base64};
 use madops_base::json::{iso_ms, same_value};
+use madops_base::kit::list_query::Page;
 use madops_base::params;
 use madops_base::record::{
     Place, changed, db_of, find_records, invalid, kept, may_do, not_found, one, parse_csv,
     place_of, require_right, unseen_ids,
 };
+use madops_base::seams::declared::payments::SentPaymentLinks;
 use madops_base::shared::js::{slice, trim};
 use madops_base::tool::RoleAction;
 use madops_base::url::Url;
@@ -307,19 +309,20 @@ pub async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
-    let limit = input["limit"].as_f64().unwrap_or(50.0) as usize;
-    let offset = input["offset"].as_f64().unwrap_or_default() as usize;
-    let found = db_of(&ctx)?.query(
-        &format!("{SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR kind = $3) ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5"),
-        params![place.sub_account_id,place.account_id,&input["kind"],limit+1,offset]).await?;
-    let links: Vec<_> = found
-        .iter()
-        .take(limit)
-        .map(|row| output(row, ctx.now()))
-        .collect();
+    let mut page = Page::of(&input, 50);
+    if let Some(offset) = input["offset"].as_f64() {
+        page.offset = offset as i64;
+    }
+    let mut found = db_of(&ctx)?.query(
+        &format!("{SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR kind = $3)
+            AND ($6::text IS NULL OR strpos(lower(name), lower($6)) > 0 OR strpos(lower(target), lower($6)) > 0) ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5"),
+        params![place.sub_account_id,place.account_id,&input["kind"],page.limit+1,page.offset,input["query"].as_str()]).await?;
+    let cursor = page.cursor_after(&mut found);
+    let links: Vec<_> = found.iter().map(|row| output(row, ctx.now())).collect();
     Ok(json!({
         "links": links,
-        "hasMore": found.len() > limit,
+        "hasMore": !cursor.is_null(),
+        "cursor": cursor,
         "walletPassesAvailable": crate::passes::available(&ctx),
     }))
 }
@@ -356,20 +359,10 @@ pub fn mac(key: &ContactKey, link: &str, contact: &str) -> [u8; 9] {
 }
 
 pub async fn personalize(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    static TRIGGER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"https://([A-Za-z0-9.:-]+)/go/([A-Za-z0-9]{6,16})(?![A-Za-z0-9/])").unwrap()
-    });
     let text = input["text"].as_str().unwrap_or_default();
-    let unchanged = || json!({"text":text,"linkIds":[]});
-    let Some(key) = ctx.services.seams().find::<ContactKey>() else {
-        return Ok(unchanged());
-    };
-    let matches: Vec<_> = TRIGGER
-        .captures_iter(text)
-        .collect::<Result<_, _>>()
-        .map_err(|e| Error::other(e.to_string()))?;
-    if matches.is_empty() {
-        return Ok(unchanged());
+    let unchanged = json!({"text":text,"linkIds":[]});
+    if !text.contains("/go/") && !text.contains("/links/") {
+        return Ok(unchanged);
     }
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -382,8 +375,38 @@ pub async fn personalize(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .get(&contact)
             .is_some_and(|r| r.kind == "contact")
     {
+        return Ok(unchanged);
+    }
+    let (mut text, used) = own_trigger_links(&ctx, &place, text, &contact).await?;
+    if let Some(payments) = ctx.services.seams().find::<dyn SentPaymentLinks>() {
+        text = payments
+            .marked(&place.account_id, &place.sub_account_id, &text, &contact)
+            .await?;
+    }
+    Ok(json!({"text":text,"linkIds":used}))
+}
+
+async fn own_trigger_links(
+    ctx: &Ctx,
+    place: &Place,
+    text: &str,
+    contact: &str,
+) -> Result<(String, Vec<String>), Error> {
+    static TRIGGER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"https://([A-Za-z0-9.:-]+)/go/([A-Za-z0-9]{6,16})(?![A-Za-z0-9/])").unwrap()
+    });
+    let unchanged = || (text.to_owned(), Vec::new());
+    let Some(key) = ctx.services.seams().find::<ContactKey>() else {
+        return Ok(unchanged());
+    };
+    let matches: Vec<_> = TRIGGER
+        .captures_iter(text)
+        .collect::<Result<_, _>>()
+        .map_err(|e| Error::other(e.to_string()))?;
+    if matches.is_empty() {
         return Ok(unchanged());
     }
+    let db = db_of(ctx)?;
     let codes = matches
         .iter()
         .map(|m| m[2].to_owned())
@@ -395,13 +418,13 @@ pub async fn personalize(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if links.is_empty() {
         return Ok(unchanged());
     }
-    let current = host_now(&ctx.services.seams(), &place).await?;
+    let current = host_now(&ctx.services.seams(), place).await?;
     let by_code: std::collections::HashMap<_, _> =
         links.iter().map(|l| (l.string("code"), l)).collect();
     let mut used = IndexSet::new();
     let mut result = String::new();
     let mut pos = 0;
-    let uuid = Uuid::parse_str(&contact).map_err(|e| Error::other(e.to_string()))?;
+    let uuid = Uuid::parse_str(contact).map_err(|e| Error::other(e.to_string()))?;
     for m in matches {
         let Some(link) = by_code.get(&m[2]) else {
             continue;
@@ -415,11 +438,11 @@ pub async fn personalize(input: Value, ctx: Ctx) -> Result<Value, Error> {
         result.push_str(&text[pos..end]);
         result.push('/');
         let mut bytes = uuid.as_bytes().to_vec();
-        bytes.extend(mac(&key, &id, &contact));
+        bytes.extend(mac(&key, &id, contact));
         result.push_str(&URL_SAFE_NO_PAD.encode(bytes));
         pos = end;
         used.insert(id);
     }
     result.push_str(&text[pos..]);
-    Ok(json!({"text":result,"linkIds":used.into_iter().collect::<Vec<_>>()}))
+    Ok((result, used.into_iter().collect()))
 }

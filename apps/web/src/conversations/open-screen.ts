@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { ReadCache, useApi, useToolQuery } from '../api/api-context.tsx';
 import { preloadable } from '../routes/intent.ts';
 import { loadConversation } from '../routes/screens.ts';
+import { threadInput } from './types.ts';
 
 export const { View: Open, prepare: prepareOpen } = preloadable(async () => (await loadConversation()).Open);
 
@@ -14,7 +15,7 @@ export function useOpenConversation(conversationId: string, channel: string | un
   const opened = useToolQuery('conversations.get', preview ? { id: conversationId, markRead: false } : { id: conversationId });
   const isEmail = channel === 'email' || channel === 'feedback';
   useEffect(() => {
-    const input = { conversationId, limit: 200 };
+    const input = threadInput(conversationId);
     api.cache.prepare(ReadCache.key('conversations.messages.list', input), () => api.call('conversations.messages.list', input));
     if (isEmail) api.cache.prepare(ReadCache.key('email-domains.list', {}), () => api.call('email-domains.list', {}));
   }, [api, conversationId, isEmail]);

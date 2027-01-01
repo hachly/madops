@@ -8,6 +8,7 @@ use madops_base::context::{CallResult, Ctx, OutsideOptions, kept};
 use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
+use madops_base::javascript::no_main;
 use madops_base::json::same_value;
 use madops_base::kit::{UsageWhere, record_usage};
 use madops_base::record::{EXAMPLE_ID, acting_user, db_of, not_found, one, place_of, record_tool, text};
@@ -33,6 +34,7 @@ use crate::values::refuse_one;
 
 pub const APP_TOOLS: [&str; 2] = ["sites.backend.rows.list", "sites.backend.rows.write"];
 
+const CODE_FORM: &str = "async function main(input, tools) and returns an object from it, such as { total: 5 }";
 const MAX_SOURCE: usize = 256 * 1024;
 const MAX_FUNCTIONS: usize = 50;
 const MAX_HOSTS: usize = 20;
@@ -142,6 +144,9 @@ async fn deploy(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 "deployedBy": { "kind": principal.kind.as_str(), "id": principal.id, "onBehalfOf": principal.on_behalf_of },
             });
         }
+    }
+    if let Some(why) = preview.get("source").and_then(Value::as_str).and_then(|source| no_main(source, "function", CODE_FORM)) {
+        return Err(refuse_one("source", why).into());
     }
     let mut live = was_live.clone();
     let mut app_role = before.app_role.clone();

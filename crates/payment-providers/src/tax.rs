@@ -38,12 +38,20 @@ fn numeric(value: &Value) -> f64 {
 impl Stripe {
     pub async fn tax(&self, o: TaxRequest) -> Result<TaxAnswer, ProviderError> {
         let Some(address) = o.address.filter(|_| o.amount_micros > 0) else {
-            return Ok(TaxAnswer { amount_micros: 0, rate_bps: 0 });
+            return Ok(TaxAnswer { amount_micros: 0, rate_bps: 0, rate_ppm: None, delivery: o.delivery });
         };
         let account = o.provider_account_id.flatten();
         let currency = o.currency.to_uppercase();
-        let form = calculation(o.amount_micros, &currency, "plan", &address)?;
+        let mut form = calculation(o.amount_micros, &currency, "plan", &address)?;
+        if o.delivery {
+            form["shipping_cost"] = json!({ "amount": to_stripe_amount(o.amount_micros, &currency)?, "tax_behavior": "exclusive", "tax_code": "txcd_92010001" });
+        }
         let calc = self.post(account.as_deref().unwrap_or(PLATFORM), "/v1/tax/calculations", None, form).await?;
+        if o.delivery {
+            let amount = from_stripe_amount(&calc["shipping_cost"]["amount_tax"], &currency);
+            let ppm = (amount * 1_000_000.0 / o.amount_micros as f64).round() as i64;
+            return Ok(TaxAnswer { amount_micros: amount as i64, rate_bps: (ppm + 50) / 100, rate_ppm: Some(ppm), delivery: true });
+        }
         let amount = from_stripe_amount(&calc["tax_amount_exclusive"], &currency);
         let mut percent = None;
         for part in list(&calc["tax_breakdown"]) {
@@ -56,7 +64,7 @@ impl Stripe {
         }
         let rate = percent.map_or(amount * 10_000.0 / o.amount_micros as f64, |p| p * 100.0);
         let rate_bps = if rate - rate.floor() < 0.5 { rate.floor() } else { rate.ceil() };
-        Ok(TaxAnswer { amount_micros: amount as i64, rate_bps: rate_bps as i64 })
+        Ok(TaxAnswer { amount_micros: amount as i64, rate_bps: rate_bps as i64, rate_ppm: Some((rate * 100.0).round() as i64), delivery: false })
     }
 
     pub async fn record_tax(&self, o: RecordTaxRequest) -> Result<(), ProviderError> {

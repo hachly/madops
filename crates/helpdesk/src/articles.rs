@@ -56,6 +56,13 @@ async fn output(ctx: &Ctx, place: &Place, row: &Row) -> Result<Value, Error> {
     article_out(row, &centre, centre.url(ctx).await?.as_deref())
 }
 
+fn who_reads_it(mut article: Value) -> Value {
+    if article["status"] == "published" {
+        article["note"] = "It is in the help centre and the Client Portal. AI agents do not read help articles: they answer from their knowledge bases, so add what it says there too (knowledge-bases.sources.add) if one should know it.".into();
+    }
+    article
+}
+
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -63,7 +70,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let state = edited(db, &place, &input, draft, ctx.now()).await?;
     let row = insert_article(db, &place, &new_id(), &state).await?;
     log_article(&ctx, None, &row);
-    output(&ctx, &place, &row).await
+    output(&ctx, &place, &row).await.map(who_reads_it)
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -75,11 +82,11 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let centre = Centre::load(db, &place, false).await?;
     let base = centre.url(&ctx).await?;
     if next == current {
-        return Ok(kept(&ctx, article_out(&before, &centre, base.as_deref())?));
+        return Ok(kept(&ctx, who_reads_it(article_out(&before, &centre, base.as_deref())?)));
     }
     let after = write_article(db, &place, &before.string("id"), &next).await?;
     log_article(&ctx, Some(&before), &after);
-    article_out(&after, &centre, base.as_deref())
+    article_out(&after, &centre, base.as_deref()).map(who_reads_it)
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -206,7 +213,7 @@ pub fn tools() -> Vec<Tool> {
             title: "Write a help article",
             description: "Writes a help article: a title, rich text (HTML; images from the media library by their links) and a category. It is a draft unless status is published, which needs a title and gives it its public link.",
             input: z::object(fields.clone()),
-            output: article.clone(),
+            output: article.clone().extend([("note", z::string().optional())]),
             tables: vec!["help_articles"],
             action_class: ActionClass::Reversible,
             permission: permission(RoleAction::Create),
@@ -223,7 +230,7 @@ pub fn tools() -> Vec<Tool> {
             title: "Change a help article",
             description: "Changes a help article's title, text, category or status: published puts it in the help centre (it needs a title), draft unpublishes it. Its link stays the same when its title changes.",
             input: by_id.clone().extend(fields),
-            output: article.clone(),
+            output: article.clone().extend([("note", z::string().optional())]),
             tables: vec!["help_articles"],
             action_class: ActionClass::Reversible,
             permission: permission(RoleAction::Edit),
@@ -277,7 +284,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "help-articles.delete",
             title: "Delete a help article",
-            description: "Moves a help article to the trash: it leaves the help centre, the Client Portal and AI agents' answers. Undo brings it back as it was, at the same link.",
+            description: "Moves a help article to the trash: it leaves the help centre and the Client Portal. Undo brings it back as it was, at the same link.",
             input: by_id,
             output: article,
             tables: vec!["help_articles"],
@@ -291,7 +298,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "help-articles.search",
             title: "Search help articles",
-            description: "Published help articles matching words, best match first, each with its link and an excerpt: for a reply in a conversation or on a Ticket, the Client Portal and AI agents. Drafts, unpublished and deleted articles are never offered.",
+            description: "Published help articles matching words, best match first, each with its link and an excerpt: for a reply in a conversation or on a Ticket, and the Client Portal. Drafts, unpublished and deleted articles are never offered.",
             input: z::object([
                 ("query", z::string().trim().min(1).max(200)),
                 ("limit", z::coerce_number().int().min(1).max(50).optional()),
@@ -308,6 +315,7 @@ pub fn tools() -> Vec<Tool> {
             )]),
             permission: permission(RoleAction::View),
             principals: searchers,
+            includes: vec!["brands.theme.get"],
             copy: copy_rule(),
             examples: vec![json!({"query": "return"})],
             handler: handler(search),

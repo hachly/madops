@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::plan_store::{SubscriptionRow, subscription_by_id};
 use crate::store::ClientRow;
 
-pub async fn restartable_ended_subscription(db: &Db, client: &ClientRow) -> Result<Option<SubscriptionRow>, Error> {
+pub async fn pause_waits_for(db: &Db, client: &ClientRow, status: &str) -> Result<Option<SubscriptionRow>, Error> {
     let Some(paused_at) = &client.paused_at else { return Ok(None) };
     if client.deleted_at.is_some() {
         return Ok(None);
@@ -21,8 +21,8 @@ pub async fn restartable_ended_subscription(db: &Db, client: &ClientRow) -> Resu
         "SELECT p.id FROM client_settings c JOIN plan_subscriptions p
     ON p.account_id = c.account_id AND p.sub_account_id = c.sub_account_id AND p.id = c.plan_pause_subscription_id
     WHERE c.account_id = tenancy.account_id() AND c.sub_account_id = $1 AND c.paused_at = $2
-      AND c.deleted_at IS NULL AND p.status = 'ended'",
-        &[Param::from(client.id.as_str()), Param::from(paused_at.as_str())],
+      AND c.deleted_at IS NULL AND p.status = $3",
+        &[Param::from(client.id.as_str()), Param::from(paused_at.as_str()), Param::from(status)],
     )
     .await?;
     match cause {

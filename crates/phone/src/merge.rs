@@ -7,6 +7,7 @@ use madops_base::context::{ChangeLine, Ctx, Place as LinePlace};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::JsonObject;
+use madops_base::record::hooks::EntriesMoved;
 use madops_base::record::{Place, Put, RecordMerge, RecordUndoTarget, Restored, UndoItem, db_of, find_records, invalid};
 use serde_json::{Value, json};
 
@@ -64,6 +65,16 @@ pub async fn follow_call_merge(ctx: Ctx, place: Place, merge: RecordMerge) -> Re
         );
         line.sub_account = LinePlace::of(Some(place.sub_account_id.clone()));
         ctx.activity.change(line);
+    }
+    Ok(())
+}
+
+pub async fn follow_moved_calls(ctx: Ctx, place: Place, moved: EntriesMoved) -> Result<(), Error> {
+    let db = db_of(&ctx)?;
+    for id in &moved.call_ids {
+        let calls = lock_contact_calls(db, &place, CallMatch::CallId(id)).await?;
+        let theirs: Vec<Obj> = calls.into_iter().filter(|call| call.data.get("contactId").and_then(Value::as_str) == Some(&moved.from_id)).collect();
+        move_calls(db, &place, &theirs, &moved.to_id, Some(&ctx)).await?;
     }
     Ok(())
 }

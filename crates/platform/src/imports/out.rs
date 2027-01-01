@@ -11,6 +11,7 @@ use madops_base::record::{db_of, rows};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
+use super::from_source::{LeftOut, kept_said};
 use super::history::{REMOVABLE_MS, ROW_KINDS};
 use crate::sources::port::{SOURCE_KINDS, SOURCES, source_title};
 use crate::store::PlatformObject;
@@ -19,7 +20,7 @@ use crate::util::{id, instant};
 const PROBLEMS: usize = 50;
 
 fn count() -> z::Schema {
-    z::object([("made", z::number().int()), ("updated", z::number().int()), ("skipped", z::number().int())])
+    z::object([("made", z::number().int()), ("updated", z::number().int()), ("unchanged", z::number().int()), ("skipped", z::number().int())])
 }
 
 pub fn import_schema() -> z::Schema {
@@ -66,7 +67,7 @@ pub fn import_schema() -> z::Schema {
         ("phase", z::enumeration(&SOURCE_KINDS).nullable().optional()),
         (
             "records",
-            z::object([("company", count()), ("contact", count()), ("opportunity", count()), ("appointment", count()), ("note", count()), ("task", count())]).nullable().optional(),
+            z::object([("company", count()), ("contact", count()), ("opportunity", count()), ("appointment", count()), ("note", count()), ("task", count()), ("message", count()), ("call", count()), ("recording", count())]).nullable().optional(),
         ),
         ("notes", z::array(z::string()).optional()),
         ("waiting", z::object([("reason", z::string()), ("until", instant())]).nullable().optional()),
@@ -106,7 +107,7 @@ pub async fn import_out(ctx: &Ctx, imp: &PlatformObject) -> Result<Value, Error>
         let problems = rows(
             db_of(ctx)?,
             "SELECT line, kind, reason FROM platform_import_rows
-        WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND import_id = $2 AND outcome = 'skipped' ORDER BY line LIMIT $3",
+        WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND import_id = $2 AND reason IS NOT NULL ORDER BY outcome, line LIMIT $3",
             &[Param::from(imp.sub_account_id.clone()), Param::from(imp.id.as_str()), Param::from(PROBLEMS as i64)],
         )
         .await?;
@@ -120,6 +121,7 @@ pub async fn import_out(ctx: &Ctx, imp: &PlatformObject) -> Result<Value, Error>
         let mut c = Map::new();
         c.insert("made".into(), json!(0));
         c.insert("updated".into(), json!(0));
+        c.insert("unchanged".into(), json!(0));
         c.insert("skipped".into(), json!(0));
         if let Some(Value::Object(given)) = counts.get(kind) {
             for (k, v) in given {
@@ -170,9 +172,13 @@ pub async fn import_out(ctx: &Ctx, imp: &PlatformObject) -> Result<Value, Error>
     out.insert("phase".into(), phase);
     out.insert(
         "records".into(),
-        json!({ "company": count_of("company"), "contact": count_of("contact"), "opportunity": count_of("opportunity"), "appointment": count_of("appointment"), "note": count_of("note"), "task": count_of("task") }),
+        json!({ "company": count_of("company"), "contact": count_of("contact"), "opportunity": count_of("opportunity"), "appointment": count_of("appointment"), "note": count_of("note"), "task": count_of("task"), "message": count_of("message"), "call": count_of("call"), "recording": count_of("recording") }),
     );
-    out.insert("notes".into(), field(api, "notes"));
+    let mut notes: Vec<Value> = api.get("notes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let left_out: Vec<LeftOut> = api.get("leftOut").cloned().and_then(|l| serde_json::from_value(l).ok()).unwrap_or_default();
+    notes.extend(left_out.iter().map(|l| json!(l.said())));
+    notes.extend(api.get("keptHere").and_then(Value::as_object).and_then(kept_said).map(|said| json!(said)));
+    out.insert("notes".into(), json!(notes));
     out.insert("waiting".into(), field(api, "waiting"));
     Ok(Value::Object(out))
 }

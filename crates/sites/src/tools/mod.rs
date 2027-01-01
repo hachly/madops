@@ -4,6 +4,7 @@
 
 pub mod projects;
 pub mod connect;
+mod link_targets;
 pub mod files;
 pub mod editor;
 pub mod canvas;
@@ -32,12 +33,11 @@ pub mod webinars;
 pub mod share;
 pub mod git;
 pub mod generate;
-pub mod studio;
 
 use madops_base::Module;
 
 pub fn wire(module: Module) -> Module {
-    let module = projects::wire(module).tools(vec![connect::tool()]);
+    let module = projects::wire(module).tools(vec![connect::tool(), link_targets::tool(), crate::page_fields::tool()]);
     let module = files::wire(module);
     let module = editor::wire(module);
     let module = canvas::wire(module);
@@ -66,6 +66,5 @@ pub fn wire(module: Module) -> Module {
     let module = share::wire(module);
     let module = git::wire(module);
     let module = generate::wire(module);
-    let module = studio::wire(module);
     module
 }

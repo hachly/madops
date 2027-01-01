@@ -149,7 +149,7 @@ impl ImapConnection {
         if options.tls == ImapTls::PlaintextLoopback && !options.address.ip().is_loopback() {
             return Err(ImapError::tls("Server does not support STARTTLS"));
         }
-        madops_base_core::outside::before_host(options.servername.unwrap_or(&options.address.ip().to_string())).await;
+        madops_base_core::outside::leave().await;
         let stream = timeout(Duration::from_secs(30), async {
             let stream = Stream::connect(&options).await?;
             if options.tls == ImapTls::Tls {

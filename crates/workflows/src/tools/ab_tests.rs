@@ -11,6 +11,7 @@ use crate::enrollments::EnrollmentRow;
 use crate::js::num_value;
 use crate::store::{Change, VersionRow, WorkflowRow, add_version, db_of, parse_definition_value, save_workflow};
 use crate::tools::common::step_contracts;
+use madops_base::json::str_of as str_at;
 
 pub const GOAL_MET: &str = "goal met";
 
@@ -43,10 +44,6 @@ fn beats(a: &Path, b: &Path) -> f64 {
 
 fn branches_of(step: &Value) -> Vec<Value> {
     step.get("branches").and_then(Value::as_array).cloned().unwrap_or_default()
-}
-
-fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 pub fn test_results(rows: &[EnrollmentRow], step: &Value) -> Value {
@@ -117,6 +114,6 @@ pub async fn end_test(ctx: &Ctx, row: &WorkflowRow, live: &VersionRow, step: &Va
     contracts.extend(recorded_contracts(&live.contracts, &definition));
     let version = add_version(db_of(ctx)?, row, &next, "ab-test-end", Some(live.number), &json!([]), &Value::Object(contracts), if keeps { Some(live) } else { None }).await?;
     let status = if row.status == "paused" { "paused" } else { "published" };
-    let saved = save_workflow(ctx, row, Change { live_version: Some(Some(version.number)), status: Some(status.to_owned()), ..Change::default() }).await?;
+    let saved = save_workflow(ctx, row, Change { live_version: Some(Some(version.number)), status: Some(status.to_owned()), runs_on: version.runs_as() == live.runs_as(), ..Change::default() }).await?;
     Ok((saved, version))
 }

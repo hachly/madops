@@ -155,7 +155,7 @@ export function MergeManyDialog({ kind, subAccountId, ids, onClose }: { kind: Re
                       </label>
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate text-body-medium text-text">{nameOf(id)}</span>
-                        {contact ? <span className="truncate text-small text-text-muted">{contact}</span> : null}
+                        {contact ? <span className="break-words text-small text-text-muted">{contact}</span> : null}
                       </span>
                       {row && typeof row['createdAt'] === 'string' ? <span className="ms-auto shrink-0 text-small text-text-muted">{t('crm.mergeMany.added', { date: format.date(new Date(row['createdAt'])) })}</span> : null}
                     </div>

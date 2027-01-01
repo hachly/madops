@@ -4,8 +4,7 @@
 
 use flate2::{Compression, write::GzEncoder};
 use hyper::body::Bytes;
-use napi::bindgen_prelude::{AsyncTask, Buffer, Utf16String};
-use napi::{Env, Task};
+use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 use std::collections::HashMap;
 use std::fs;
@@ -36,31 +35,22 @@ fn compress(path: &Path) -> io::Result<()> {
     if body.len() < 512 {
         return Ok(());
     }
-    fs::write(path.with_added_extension("br"), brotli_bytes(&body, 11)?)?;
-    fs::write(
-        path.with_added_extension("gz"),
-        gzip_bytes(&body, Compression::best())?,
-    )?;
+    fs::write(path.with_added_extension("br"), brotli_bytes(&body)?)?;
+    fs::write(path.with_added_extension("gz"), gzip_bytes(&body)?)?;
     Ok(())
 }
 
-fn brotli_bytes(body: &[u8], quality: u32) -> io::Result<Vec<u8>> {
-    // Brotli reserves 16 bytes in its history window.
-    let window = if quality == 2 && (16 * 1024..4 * 1024 * 1024).contains(&body.len()) {
-        (body.len() + 16).next_power_of_two().ilog2().clamp(18, 22)
-    } else {
-        22
-    };
+fn brotli_bytes(body: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     {
-        let mut writer = brotli::CompressorWriter::new(&mut out, 4096, quality, window);
+        let mut writer = brotli::CompressorWriter::new(&mut out, 4096, 11, 22);
         writer.write_all(body)?;
     }
     Ok(out)
 }
 
-fn gzip_bytes(body: &[u8], level: Compression) -> io::Result<Vec<u8>> {
-    let mut writer = GzEncoder::new(Vec::new(), level);
+fn gzip_bytes(body: &[u8]) -> io::Result<Vec<u8>> {
+    let mut writer = GzEncoder::new(Vec::new(), Compression::best());
     writer.write_all(body)?;
     writer.finish()
 }
@@ -220,7 +210,7 @@ pub struct AssetInfo {
 }
 
 impl Assets {
-    pub(crate) fn bytes(&self, path: &str, codec: &str) -> Option<&Bytes> {
+    fn bytes(&self, path: &str, codec: &str) -> Option<&Bytes> {
         let versions = self.versions.get(path)?;
         match codec {
             "br" => Some(&versions.br),
@@ -228,50 +218,6 @@ impl Assets {
             _ => None,
         }
     }
-}
-
-pub struct EncodeJson {
-    encoding: Encoding,
-    body: Utf16String,
-}
-
-impl Task for EncodeJson {
-    type Output = Option<Vec<u8>>;
-    type JsValue = Option<Encoded>;
-
-    fn compute(&mut self) -> napi::Result<Self::Output> {
-        // ASCII needs no surrogate decoding.
-        let body: Vec<u8> = if self.body.iter().fold(0u16, |bits, unit| bits | unit) < 128 {
-            self.body.iter().map(|&unit| unit as u8).collect()
-        } else {
-            String::from_utf16_lossy(&self.body).into_bytes()
-        };
-        self.body = Utf16String::from(Vec::new());
-        let data = match self.encoding {
-            Encoding::Brotli => brotli_bytes(&body, 2)?,
-            Encoding::Gzip => gzip_bytes(&body, Compression::fast())?,
-        };
-        Ok((data.len() < body.len()).then_some(data))
-    }
-
-    fn resolve(&mut self, _env: Env, data: Self::Output) -> napi::Result<Self::JsValue> {
-        let Some(data) = data else {
-            return Ok(None);
-        };
-        let encoding = match self.encoding {
-            Encoding::Brotli => "br",
-            Encoding::Gzip => "gzip",
-        };
-        Ok(Some(Encoded {
-            encoding: encoding.to_owned(),
-            data: data.into(),
-        }))
-    }
-}
-
-#[napi]
-pub fn encode_json(body: Utf16String, accept: String) -> Option<AsyncTask<EncodeJson>> {
-    preferred(&accept).map(|encoding| AsyncTask::new(EncodeJson { body, encoding }))
 }
 
 #[cfg(test)]

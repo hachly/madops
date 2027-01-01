@@ -8,7 +8,9 @@ import { validateWorkflowSearch } from '../automation/search.ts';
 import { readSession } from '../api/session.ts';
 import { rootRoute, subAccountRoute } from '../routes/base.tsx';
 import { AccountScope } from '../shell/scope.tsx';
+import type { CameFromSearch } from './sign-up/came-from.ts';
 import { validateClientSearch, validateClientsSearch, validateHomeSearch, validateSnapshotsSearch, validateTemplatesSearch, validateWalletSearch } from './search.ts';
+import { workApp } from './work-apps.ts';
 
 const accountScreens = () => import('./screens.tsx');
 
@@ -22,7 +24,7 @@ const agency = createRoute({
   getParentRoute: () => rootRoute,
   path: '/agency',
   beforeLoad: ({ location }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!readSession()) throw redirect({ to: '/sign-in', search: { next: location.href } });
   },
   component: lazyRouteComponent(() => import('./agency-shell.tsx'), 'AgencyShell'),
@@ -34,7 +36,7 @@ const agencyClients = createRoute({ getParentRoute: () => agency, path: 'sub-acc
 const agencyClient = createRoute({ getParentRoute: () => agency, path: 'sub-accounts/$clientId', validateSearch: validateClientSearch, component: lazyRouteComponent(() => import('./client-page.tsx'), 'ClientPage') });
 const agencyScheduledReports = createRoute({ getParentRoute: () => agency, path: 'sub-accounts/scheduled-reports', component: lazyRouteComponent(() => import('./scheduled-reports-page.tsx'), 'ScheduledReportsPage') });
 const toSubAccounts = ({ location }: { location: { href: string } }) => {
-  // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+  // eslint-disable-next-line @typescript-eslint/only-throw-error
   throw redirect({ href: location.href.replace('/agency/clients', '/agency/sub-accounts'), replace: true });
 };
 const oldClients = createRoute({ getParentRoute: () => agency, path: 'clients', beforeLoad: toSubAccounts });
@@ -55,7 +57,7 @@ const agencySettingsSection = createRoute({
   getParentRoute: () => agency,
   path: 'settings/$section',
   beforeLoad: async ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     if (!(await import('./agency-settings.tsx')).isAgencySection(params.section)) throw notFound();
   },
   component: lazyRouteComponent(() => import('./agency-settings.tsx'), 'AgencySettingsPage'),
@@ -64,8 +66,8 @@ const agencySettingsSection = createRoute({
 const signUp = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-up',
-  validateSearch: (search: Record<string, unknown>): { plan?: string; cycle?: string; identity?: string; id?: string; token?: string; failed?: string } =>
-    Object.fromEntries(['plan', 'cycle', 'identity', 'id', 'token', 'failed'].flatMap((key) => { const value = search[key]; return (typeof value === 'string' && value !== '') || typeof value === 'number' ? [[key, String(value)]] : []; })),
+  validateSearch: (search: Record<string, unknown>): { plan?: string; cycle?: string; identity?: string; id?: string; token?: string; failed?: string; next?: string } & CameFromSearch =>
+    Object.fromEntries(['plan', 'cycle', 'identity', 'id', 'token', 'failed', 'next', 'source', 'campaign', 'landing', 'utm_source', 'utm_campaign'].map((key) => { const value = search[key]; return [key, ['string', 'number', 'boolean'].includes(typeof value) && value !== '' ? String(value) : undefined]; })),
   component: lazyRouteComponent(accountScreens, 'SignUpPage'),
 });
 const source = createRoute({ getParentRoute: () => rootRoute, path: '/source', component: lazyRouteComponent(() => import('./source-page.tsx'), 'SourcePage') });
@@ -73,12 +75,33 @@ const firstRun = createRoute({ getParentRoute: () => rootRoute, path: '/first-ru
 
 const sharedSnapshot = createRoute({ getParentRoute: () => rootRoute, path: '/snapshots/shared/$token', component: lazyRouteComponent(() => import('./shared-snapshot.tsx'), 'SharedSnapshotScreen') });
 
+const installApp = createRoute({ getParentRoute: () => rootRoute, path: '/install/$developerAppId/$linkToken', component: lazyRouteComponent(() => import('./install-app.tsx'), 'InstallAppPage') });
+const connectApp = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/connect/$provider',
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    if (!workApp(params.provider)) throw notFound();
+  },
+  component: lazyRouteComponent(() => import('./connect-app.tsx'), 'ConnectAppPage'),
+});
+
+const handover = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/handover',
+  validateSearch: (search: Record<string, unknown>): { token?: string; id?: string } => ({ ...(typeof search['token'] === 'string' ? { token: search['token'] } : {}), ...(typeof search['id'] === 'string' ? { id: search['id'] } : {}) }),
+  component: lazyRouteComponent(() => import('./handover-page.tsx'), 'HandoverPage'),
+});
+
 export const routes = [home, wallet, snapshots] as const;
 export const rootRoutes = [
   source,
   signUp,
   firstRun,
   sharedSnapshot,
+  installApp,
+  handover,
+  connectApp,
   agency.addChildren([agencyHome, agencyWorkflows, agencyWorkflow, agencyClients, agencyScheduledReports, agencyClient, oldClients, oldScheduledReports, oldClient, agencyPlans, agencyReselling, agencyRebilling, agencyWallet, agencySnapshots, agencyTemplates, agencySharedItems, agencyPartners, agencyReports, agencyApprovals, agencySettings, agencySettingsSection]),
 ] as const;
 

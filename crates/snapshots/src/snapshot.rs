@@ -12,22 +12,24 @@ use madops_base::ids::new_id;
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::record::{db_of, forbidden, invalid, not_found};
 use madops_base::seams::copying::{
-    Exported, Listed, Made, PERMISSION_KINDS, Placement, Ref, SetupCaller, SetupError, caller_in, copy_print, fingerprint, id_key, is_missing_object, is_missing_tool, is_switched_off,
-    not_yet_copyable, reason_of, refs_of, refusal_of, setup_kind,
+    Exported, InPlace, Listed, Made, PERMISSION_KINDS, Placement, Ref, SetupCaller, SetupError, banner_print, caller_in, copy_print, fingerprint, id_key, is_forbidden, is_missing_object, is_missing_tool, is_switched_off,
+    ids_in, not_yet_copyable, reason_of, refusal_of, setup_kind, without_banner,
 };
+use madops_base::indexmap::IndexSet;
 use madops_base::seams::engine::{JobItemOutcome, JobItemStatus, JobPermission, JobStatus, JobStepInput, StartJob, finish_job_item, job_step, read_job, start_job};
 use madops_base::shared::js::to_lower;
-use madops_base::tenant::PrincipalKind;
+use madops_base::tenant::{PrincipalKind, plan_signup};
 use madops_base::z::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::addresses::{self, note};
 use crate::reach::require_origin;
 use crate::schemas::SNAPSHOT_KINDS;
 use crate::starters::starter_by_id;
 use crate::store::{
-    APPLIED_KIND, Applied, JOB_KIND, Job, JobResult, PlacedItem, Snap, SnapLoad, Version, load_applied, load_job, load_results, load_snap, load_version, load_versions, log_row, protected_placed,
-    protected_placements, save_applied, save_job, save_result,
+    APPLIED_KIND, Applied, JOB_KIND, Job, JobResult, PLAN_SIGNUP_TOOLS, PlacedItem, Snap, SnapLoad, Version, load_applied, load_job, load_results, load_snap, load_version, load_versions, log_row,
+    only_signup_wrote, protected_placed, protected_placements, save_applied, save_job, save_result,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,7 +212,7 @@ fn binding_kind(kind: madops_base::seams::copying::BindingKind) -> String {
     kind.as_str().to_owned()
 }
 
-fn push_unique(list: &mut Vec<String>, value: &str) {
+pub fn push_unique(list: &mut Vec<String>, value: &str) {
     if !list.iter().any(|v| v == value) {
         list.push(value.to_owned());
     }
@@ -268,6 +270,7 @@ async fn captured_in(ctx: &Ctx, c: &SetupCaller, choice: &[Value], shielded: &Ha
     let chosen_keys: HashSet<String> = chosen.iter().map(|r| id_key(&r.kind, &r.id)).collect();
     let mut content: Vec<(String, Exported)> = Vec::new();
     let mut needed_by: HashMap<String, Vec<String>> = HashMap::new();
+    let mut unread: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<Ref> = chosen.into_iter().collect();
     while let Some(r) = queue.pop_front() {
         let key = id_key(&r.kind, &r.id);
@@ -277,11 +280,12 @@ async fn captured_in(ctx: &Ctx, c: &SetupCaller, choice: &[Value], shielded: &Ha
         let Some(kind) = setup_kind(&r.kind) else { continue };
         let exported = match kind.export(c, &r.id).await {
             Ok(exported) => exported,
+            Err(error) if chosen_keys.contains(&key) || matches!(error, SetupError::Error(Error::Tool(_))) => return Err(error),
             Err(error) => {
-                if !chosen_keys.contains(&key) && (is_missing_object(&error) || is_missing_tool(&error) || is_switched_off(&error)) {
-                    continue;
+                if !is_missing_object(&error) && !is_missing_tool(&error) && !is_switched_off(&error) {
+                    unread.insert(key);
                 }
-                return Err(error);
+                continue;
             }
         };
         if let Some(print) = copy_print(&exported.kind, &exported.definition) {
@@ -292,7 +296,10 @@ async fn captured_in(ctx: &Ctx, c: &SetupCaller, choice: &[Value], shielded: &Ha
                 continue;
             }
         }
-        let refs = exported.refs.clone();
+        let mut exported = kind.taken(c, exported).await?;
+        note(c, &mut exported).await?;
+        addresses::carried(kind.as_ref(), &mut exported.definition);
+        let refs: Vec<Ref> = exported.refs.iter().filter(|used| id_key(&used.kind, &used.id) != key).cloned().collect();
         let name = exported.name.clone();
         content.push((key, exported));
         for found in refs {
@@ -305,7 +312,12 @@ async fn captured_in(ctx: &Ctx, c: &SetupCaller, choice: &[Value], shielded: &Ha
             }
         }
     }
-    let list: Vec<Exported> = content.into_iter().map(|(_, e)| e).collect();
+    let mut list: Vec<Exported> = content.into_iter().map(|(_, e)| e).collect();
+    for e in &mut list {
+        let gone: Vec<_> = e.refs.iter().filter(|r| unread.contains(&id_key(&r.kind, &r.id))).map(|r| stayed_behind(&e.definition, r)).collect();
+        e.left.extend(gone);
+    }
+    name_what_has_no_kind(c, &mut list).await;
     let mut bindings: Vec<BindingItem> = Vec::new();
     for e in &list {
         for b in &e.bindings {
@@ -328,6 +340,39 @@ async fn captured_in(ctx: &Ctx, c: &SetupCaller, choice: &[Value], shielded: &Ha
         .map(|e| json!({ "kind": e.kind, "sourceId": e.source_id, "name": e.name, "neededBy": needed_by.get(&id_key(&e.kind, &e.source_id)).cloned().unwrap_or_default() }))
         .collect();
     Ok(Captured { items: Value::Array(items), bindings: as_value(&bindings), counts: counts_of(&list), content: as_value(&list) })
+}
+
+async fn name_what_has_no_kind(c: &SetupCaller, list: &mut [Exported]) {
+    let read = async |tool: &str, input: Value| c.call_value(tool, input, Some(tool)).await.unwrap_or_default();
+    if let Some(first) = list.iter().position(|e| e.kind == "calendar") {
+        let menu = read("calendars.menus.get", json!({})).await["menu"].to_string();
+        if let Some(on_it) = list.iter_mut().find(|e| e.kind == "calendar" && menu.contains(&e.source_id)) {
+            on_it.left.push("It is on the service menu, which stayed behind: make one here.".into());
+        }
+        let statuses = read("calendars.statuses.list", json!({})).await;
+        if statuses["statuses"].as_array().is_some_and(|all| all.iter().any(|status| status["builtIn"] == false)) {
+            list[first].left.push("The business's own appointment statuses stayed behind: add them here.".into());
+        }
+    }
+    if let Some(product) = list.iter_mut().find(|e| e.kind == "product")
+        && read("payments.taxes.list", json!({})).await["taxRates"].as_array().is_some_and(|rates| !rates.is_empty())
+    {
+        product.left.push("Tax rates stayed behind: add this business's own.".into());
+    }
+    if let Some(first) = list.first_mut()
+        && read("settings.get", json!({"key": "record-labels"})).await["source"] == "sub-account"
+    {
+        first.left.push("The names the business gave its Records stayed behind: rename them here.".into());
+    }
+}
+
+fn stayed_behind(definition: &JsonObject, used: &Ref) -> String {
+    if used.kind == "product" {
+        return "It uses a product, which stayed behind.".into();
+    }
+    let named = definition.values().find(|v| v["id"] == used.id.as_str()).and_then(|v| v["name"].as_str());
+    let name = named.map(|name| format!(" \"{name}\"")).unwrap_or_default();
+    format!("It uses the {}{name}, which stayed behind.", label_of(&used.kind))
 }
 
 async fn protected_copies(ctx: &Ctx, c: &SetupCaller) -> Result<HashSet<String>, SetupError> {
@@ -378,12 +423,12 @@ pub struct Source {
     pub content: Vec<Exported>,
     pub bindings: Vec<BindingItem>,
     pub left: Option<Vec<String>>,
+    pub from: Option<String>,
+    pub foreign: bool,
 }
 
-const PLAN_SIGNUP_TOOLS: [&str; 2] = ["client-plans.signups.approve", "client-plans.signups.set-up"];
-
 fn in_plan_signup(ctx: &Ctx) -> bool {
-    ctx.tenant.principal.kind == PrincipalKind::Workflow || ctx.via.iter().any(|tool| PLAN_SIGNUP_TOOLS.contains(&tool.as_str()))
+    ctx.via.iter().any(|tool| PLAN_SIGNUP_TOOLS.contains(&tool.as_str()))
 }
 
 pub fn no_starter(starter_id: &str) -> Error {
@@ -403,12 +448,14 @@ pub async fn source_of(ctx: &Ctx, id: Option<&str>, starter_id: Option<&str>, ve
             content: s.content.clone(),
             bindings,
             left: None,
+            from: None,
+            foreign: false,
         });
     }
     let Some(id) = id else { return Err(invalid("id", "Name a Snapshot by its id, or one of our starters by starterId.").into()) };
     let snap = live_snap(ctx, id, false).await?;
     let version = version_of(ctx, &snap, version).await?;
-    if !in_plan_signup(ctx) {
+    if ctx.tenant.principal.kind != PrincipalKind::Workflow && !in_plan_signup(ctx) {
         require_origin(ctx, &snap.name, &[version.from_sub_account_id.clone()], "apply it").await?;
     }
     Ok(Source {
@@ -417,10 +464,36 @@ pub async fn source_of(ctx: &Ctx, id: Option<&str>, starter_id: Option<&str>, ve
         starter_id: None,
         version: Some(version.version),
         name: snap.name.clone(),
-        content: content_of(&version.content)?,
+        content: noted(ctx, version.from_sub_account_id.as_deref(), content_of(&version.content)?).await?,
         bindings: bindings_of(&version.bindings)?,
         left: None,
+        from: version.from_sub_account_id,
+        foreign: is_foreign(&snap),
     })
+}
+
+pub fn is_foreign(snap: &Snap) -> bool {
+    matches!(snap.source_kind.as_str(), "shared" | "purchased")
+}
+
+async fn sends_anew(c: &SetupCaller, item: &Exported, here: Option<&str>) -> Result<Option<String>, SetupError> {
+    let Some(kind) = setup_kind(&item.kind) else { return Ok(None) };
+    let mut to = kind.sends_to(&item.definition);
+    if !to.is_empty() && let Some(id) = here {
+        let now = kind.sends_to(&kind.export(c, id).await?.definition);
+        to.retain(|address| !now.contains(address));
+    }
+    Ok((!to.is_empty()).then(|| about_item(&item.name, &format!("It sends to {}, typed in by the business it came from: check that this is right here.", to.join(", ")))))
+}
+
+pub async fn noted(ctx: &Ctx, from: Option<&str>, mut content: Vec<Exported>) -> Result<Vec<Exported>, Error> {
+    if let Some(from) = from {
+        let from = caller_in(ctx, from, false);
+        for item in &mut content {
+            note(&from, item).await?;
+        }
+    }
+    Ok(content)
 }
 
 pub async fn version_of(ctx: &Ctx, snap: &Snap, wanted: Option<i64>) -> Result<Version, Error> {
@@ -442,12 +515,6 @@ pub enum SkipChoice {
 }
 
 impl SkipChoice {
-    pub fn kind(&self) -> &str {
-        match self {
-            Self::One { kind, .. } | Self::All { kind } => kind,
-        }
-    }
-
     pub fn value(&self) -> Value {
         match self {
             Self::One { kind, source_id } => json!({ "kind": kind, "sourceId": source_id }),
@@ -472,7 +539,7 @@ pub fn skip_of(value: Option<&Value>) -> Option<Vec<SkipChoice>> {
     )
 }
 
-fn label_of(kind: &str) -> String {
+pub fn label_of(kind: &str) -> String {
     setup_kind(kind).map_or_else(|| kind.to_owned(), |k| k.label().to_owned())
 }
 
@@ -513,6 +580,20 @@ pub fn skipped(source: &Source, skip: Option<&[SkipChoice]>) -> Result<Source, E
     Ok(Source { content, bindings, left: Some(left.into_iter().map(|(id, _)| id).collect()), ..source.clone() })
 }
 
+fn kinds_of(content: &[Exported]) -> HashMap<String, String> {
+    content.iter().map(|e| (e.source_id.clone(), e.kind.clone())).collect()
+}
+
+fn refs_of(item: &Exported, kinds: &HashMap<String, String>) -> Vec<Ref> {
+    let mut out = item.refs.clone();
+    for id in ids_in(&item.definition) {
+        if let Some(kind) = kinds.get(&id).filter(|_| !out.iter().any(|r| r.id == id)) {
+            out.push(Ref { kind: kind.clone(), id });
+        }
+    }
+    out
+}
+
 pub async fn check_skip(ctx: &Ctx, source: &Source, skip: Option<&[SkipChoice]>, sub_account_ids: &[String]) -> Result<(), Error> {
     let Some(skip) = skip.filter(|s| !s.is_empty()) else { return Ok(()) };
     let left = skipped_by(source, skip)?;
@@ -524,11 +605,12 @@ pub async fn check_skip(ctx: &Ctx, source: &Source, skip: Option<&[SkipChoice]>,
     }
     let by_key: HashMap<String, &Exported> = source.content.iter().map(|e| (id_key(&e.kind, &e.source_id), e)).collect();
     let left_of = |id: &str| left.iter().find(|(k, _)| k == id).map(|(_, n)| *n);
+    let kinds = kinds_of(&source.content);
     for kept in &source.content {
         if left_of(&kept.source_id).is_some() {
             continue;
         }
-        for r in refs_of(&kept.refs, &kept.definition) {
+        for r in refs_of(kept, &kinds) {
             let key = id_key(&r.kind, &r.id);
             let Some(needed) = by_key.get(&key) else { continue };
             if needed.source_id == kept.source_id {
@@ -558,10 +640,11 @@ pub async fn check_skip(ctx: &Ctx, source: &Source, skip: Option<&[SkipChoice]>,
 
 pub fn source_kinds(source: &Source) -> Value {
     let held: HashMap<String, &str> = source.content.iter().map(|e| (id_key(&e.kind, &e.source_id), e.source_id.as_str())).collect();
+    let kinds = kinds_of(&source.content);
     let mut out: Vec<(String, Vec<Value>)> = Vec::new();
     for e in sorted(&source.content) {
         let mut needs: Vec<String> = Vec::new();
-        for r in refs_of(&e.refs, &e.definition) {
+        for r in refs_of(&e, &kinds) {
             if let Some(id) = held.get(&id_key(&r.kind, &r.id)) {
                 if *id != e.source_id {
                     push_unique(&mut needs, id);
@@ -581,11 +664,23 @@ pub fn not_copyable_yet(kind: &str, name: &str, would: bool) -> String {
     format!("{name}: {kind} items cannot be copied yet, since no module here ships the tools to make them, so it {} left out.", if would { "would be" } else { "was" })
 }
 
+pub async fn is_unseen(c: &SetupCaller, kind: &str) -> bool {
+    match setup_kind(kind) {
+        Some(kind) => kind.list(c).await.is_err_and(|error| is_forbidden(&error) && !is_switched_off(&error)),
+        None => false,
+    }
+}
+
+fn unseen_here(kind: &str, error: &SetupError, would: bool) -> String {
+    let label = label_of(kind);
+    left_out_here(&format!("{}{}", label[..1].to_uppercase(), &label[1..]), error, would)
+}
+
 pub fn left_out_here(name: &str, error: &SetupError, would: bool) -> String {
     format!("{name}: {} It {} left out.", reason_of(error), if would { "would be" } else { "was" })
 }
 
-fn about_item(name: &str, said: &str) -> String {
+pub fn about_item(name: &str, said: &str) -> String {
     format!("{name}: {said}")
 }
 
@@ -602,6 +697,7 @@ const ORDER: [&str; 31] = [
     "role",
     "custom-object",
     "pipeline",
+    "product",
     "calendar",
     "calendar-group",
     "form",
@@ -620,7 +716,6 @@ const ORDER: [&str; 31] = [
     "site",
     "trigger-link",
     "course",
-    "product",
     "membership-offer",
     "live-ai-agent",
     "workflow",
@@ -633,8 +728,15 @@ fn order_of(kind: &str) -> i64 {
 }
 
 pub fn sorted(content: &[Exported]) -> Vec<Exported> {
-    let mut out = content.to_vec();
-    out.sort_by_key(|e| order_of(&e.kind));
+    let mut left = content.to_vec();
+    left.sort_by_key(|e| order_of(&e.kind));
+    let mut out = Vec::with_capacity(left.len());
+    while let Some(first) = left.first() {
+        let mut same = left.iter().take_while(|e| e.kind == first.kind);
+        let waits = |e: &Exported| e.refs.iter().any(|r| r.kind == e.kind && r.id != e.source_id && left.iter().any(|o| o.source_id == r.id && o.kind == r.kind));
+        let next = same.position(|e| !waits(e)).unwrap_or(0);
+        out.push(left.remove(next));
+    }
     out
 }
 
@@ -659,10 +761,10 @@ fn ids_map(ids: &JsonObject) -> BTreeMap<String, String> {
     ids.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect()
 }
 
-async fn prints_now(c: &SetupCaller, kind: &str, id: &str) -> Result<Option<(String, Option<String>)>, SetupError> {
+async fn prints_now(c: &SetupCaller, kind: &str, id: &str) -> Result<Option<(String, Option<String>, Option<String>)>, SetupError> {
     let Some(adapter) = setup_kind(kind) else { return Ok(None) };
     match adapter.export(c, id).await {
-        Ok(now) => Ok(Some((fingerprint(&now.name, &now.definition), copy_print(kind, &now.definition)))),
+        Ok(now) => Ok(Some((fingerprint(&now.name, &now.definition), copy_print(kind, &now.definition), banner_print(&now.definition)))),
         Err(SetupError::Error(Error::Tool(error))) => Err(tool_error(error)),
         Err(_) => Ok(None),
     }
@@ -672,10 +774,39 @@ async fn current_print(c: &SetupCaller, kind: &str, id: &str) -> Result<Option<S
     Ok(prints_now(c, kind, id).await?.map(|p| p.0))
 }
 
+enum Here {
+    Free,
+    Same(String),
+    Open(String),
+    Own(String),
+}
+
+async fn here(c: &SetupCaller, item: &Exported, placed: Option<&PlacedItem>, own: &[Listed], placed_ids: &HashSet<String>) -> Result<Here, SetupError> {
+    if let Some(placed) = placed {
+        let now = current_print(c, &item.kind, &placed.new_id).await?;
+        let id = placed.new_id.clone();
+        return Ok(if now.is_some_and(|now| now != placed.fingerprint) { Here::Own(id) } else { Here::Open(id) });
+    }
+    let Some(found) = own.iter().find(|o| same_name(&o.name, &item.name) && !placed_ids.contains(&o.id)) else { return Ok(Here::Free) };
+    let id = found.id.clone();
+    let Some(kind) = setup_kind(&item.kind) else { return Ok(Here::Own(id)) };
+    Ok(match kind.in_place(c, &id, &item.definition).await? {
+        InPlace::Same => Here::Same(id),
+        InPlace::Unset => Here::Open(id),
+        InPlace::Chosen => Here::Own(id),
+    })
+}
+
+fn unchanged(from: Option<&HashMap<String, Exported>>, item: &Exported) -> bool {
+    from.is_none_or(|from| from.get(&item.source_id).is_some_and(|old| fingerprint(&old.name, &old.definition) == fingerprint(&item.name, &item.definition) && banner_print(&old.definition) == banner_print(&item.definition)))
+}
+
 struct Placing<'a> {
     c: SetupCaller,
+    source: Option<SetupCaller>,
     sub_account_id: &'a str,
     replace: &'a HashSet<String>,
+    kinds: HashMap<String, String>,
     from: Option<HashMap<String, Exported>>,
     items: JsonObject,
     ids: JsonObject,
@@ -683,8 +814,10 @@ struct Placing<'a> {
     own: HashMap<String, Vec<Listed>>,
     copied: Vec<Value>,
     kept: Vec<Value>,
-    warnings: Vec<String>,
+    warnings: Vec<(String, String)>,
+    left: Vec<(String, String)>,
     settled: HashSet<String>,
+    foreign: bool,
 }
 
 impl Placing<'_> {
@@ -694,7 +827,7 @@ impl Placing<'_> {
 
     fn unresolved_of(&self, item: &Exported) -> Vec<String> {
         let mut keys: Vec<String> = Vec::new();
-        for r in refs_of(&item.refs, &item.definition) {
+        for r in refs_of(item, &self.kinds) {
             if setup_kind(&r.kind).is_some() {
                 push_unique(&mut keys, &id_key(&r.kind, &r.id));
             }
@@ -726,20 +859,19 @@ impl Placing<'_> {
         Ok(found)
     }
 
-    async fn record(&mut self, item: &Exported, placed_as: Made, made: bool) -> Result<(), SetupError> {
+    async fn record(&mut self, item: &Exported, placed_as: Made, made: bool, gave_banner: bool) -> Result<(), SetupError> {
+        let now = prints_now(&self.c, &item.kind, &placed_as.id).await?;
+        self.warnings.retain(|(id, _)| *id != item.source_id);
         for said in placed_as.warnings.as_deref().unwrap_or_default() {
-            let w = about_item(&item.name, said);
-            if !self.warnings.contains(&w) {
-                self.warnings.push(w);
-            }
+            self.warnings.push((item.source_id.clone(), about_item(&item.name, said)));
         }
         let unresolved = self.unresolved_of(item);
         self.ids.insert(id_key(&item.kind, &item.source_id), json!(placed_as.id));
         for (k, v) in &placed_as.parts {
             self.ids.insert(id_key(&format!("{}-part", item.kind), k), json!(v));
         }
-        let now = prints_now(&self.c, &item.kind, &placed_as.id).await?;
         let print = now.as_ref().map_or_else(|| fingerprint(&item.name, &item.definition), |p| p.0.clone());
+        let banner = if gave_banner { now.as_ref().and_then(|p| p.2.clone()) } else { self.placed(&item.source_id).and_then(|p| p.banner) };
         let copy = now.and_then(|p| p.1).or_else(|| copy_print(&item.kind, &item.definition));
         let placed = PlacedItem {
             kind: item.kind.clone(),
@@ -749,6 +881,7 @@ impl Placing<'_> {
             enabled: placed_as.enabled,
             unresolved: if unresolved.is_empty() { None } else { Some(unresolved) },
             copy_print: copy,
+            banner,
         };
         self.items.insert(item.source_id.clone(), as_value(&placed));
         self.placed_ids.insert(placed_as.id.clone());
@@ -756,57 +889,96 @@ impl Placing<'_> {
             self.copied.push(json!({ "kind": item.kind, "sourceId": item.source_id, "newId": placed_as.id, "name": item.name, "enabled": placed_as.enabled }));
         } else if let Some(listed) = self.copied.iter_mut().find(|x| x.get("sourceId").and_then(Value::as_str) == Some(item.source_id.as_str())) {
             listed["enabled"] = json!(placed_as.enabled);
+            if placed_as.enabled && let Some(listed) = listed.as_object_mut() {
+                listed.shift_remove("canSwitchOn");
+            }
         }
         Ok(())
     }
 
+    async fn definition(&self, item: &Exported, kind: &dyn madops_base::seams::copying::SetupKind, over: Option<&PlacedItem>) -> Result<(JsonObject, Vec<String>), SetupError> {
+        let mut definition = match &self.source {
+            Some(source) => kind.portable(source, item.definition.clone()).await?,
+            None => item.definition.clone(),
+        };
+        let lost = addresses::own(&self.c, &item.kind, &mut definition, &self.ids).await?;
+        if let Some(placed) = over.filter(|_| banner_print(&definition).is_some())
+            && prints_now(&self.c, &item.kind, &placed.new_id).await?.is_some_and(|now| now.2.is_some() && now.2 != placed.banner)
+        {
+            definition = without_banner(&definition);
+        }
+        Ok((definition, lost))
+    }
+
     async fn place_one(&mut self, item: &Exported, kind: &dyn madops_base::seams::copying::SetupKind, replace_it: bool) -> Result<(), SetupError> {
-        if let Some(placed) = self.placed(&item.source_id) {
-            let old = self.from.as_ref().map(|from| from.get(&item.source_id));
-            let unchanged = match old {
-                None => true,
-                Some(Some(old)) => fingerprint(&old.name, &old.definition) == fingerprint(&item.name, &item.definition),
-                Some(None) => false,
-            };
-            if unchanged {
+        let placed = self.placed(&item.source_id);
+        if placed.is_some() && unchanged(self.from.as_ref(), item) {
+            return Ok(());
+        }
+        let own = if placed.is_some() { Vec::new() } else { self.existing(&item.kind).await? };
+        let found = here(&self.c, item, placed.as_ref(), &own, &self.placed_ids).await?;
+        let id = match found {
+            Here::Free => None,
+            Here::Same(id) => {
+                self.ids.insert(id_key(&item.kind, &item.source_id), json!(id));
                 return Ok(());
             }
-            let now = current_print(&self.c, &item.kind, &placed.new_id).await?;
-            if now.is_some_and(|now| now != placed.fingerprint) && !replace_it {
+            Here::Own(id) if !replace_it => {
                 self.keep(item);
                 self.settled.insert(item.source_id.clone());
+                self.ids.insert(id_key(&item.kind, &item.source_id), json!(id));
                 return Ok(());
             }
-            let at = self.placement(parts_of(&item.kind, &self.ids));
-            let made = kind.replace(&self.c, &placed.new_id, &item.name, &item.definition, &at).await?;
-            return self.record(item, made, true).await;
-        }
-        let own = self.existing(&item.kind).await?;
-        if let Some(clash) = own.iter().find(|o| same_name(&o.name, &item.name) && !self.placed_ids.contains(&o.id)) {
-            if !replace_it {
-                self.keep(item);
-                self.ids.insert(id_key(&item.kind, &item.source_id), json!(clash.id));
-                return Ok(());
+            Here::Own(id) | Here::Open(id) => Some(id),
+        };
+        let (definition, lost) = self.definition(item, kind, placed.as_ref().filter(|_| !replace_it)).await?;
+        let at = self.placement(if placed.is_some() { parts_of(&item.kind, &self.ids) } else { BTreeMap::new() });
+        let sends = if self.foreign { sends_anew(&self.c, item, id.as_deref()).await? } else { None };
+        let (mut made, off) = match id {
+            Some(id) => {
+                let was_on = kind.is_on(&self.c, &id).await?;
+                let made = kind.replace(&self.c, &id, &item.name, &definition, &at).await?;
+                let off = was_on == Some(true) && !made.enabled;
+                (made, off)
             }
-            let at = self.placement(BTreeMap::new());
-            let made = kind.replace(&self.c, &clash.id, &item.name, &item.definition, &at).await?;
-            return self.record(item, made, true).await;
+            None => {
+                let made = kind.create(&self.c, &item.name, &definition, &at).await?;
+                let off = kind.is_on(&self.c, &made.id).await? == Some(false) && self.on_at_source(item, kind).await;
+                (made, off)
+            }
+        };
+        made.warnings.get_or_insert_default().extend(lost);
+        self.record(item, made, true, banner_print(&definition).is_some()).await?;
+        if placed.is_none() {
+            self.left.extend(item.left.iter().map(|said| (item.source_id.clone(), about_item(&item.name, said))));
         }
-        let at = self.placement(BTreeMap::new());
-        let made = kind.create(&self.c, &item.name, &item.definition, &at).await?;
-        self.record(item, made, true).await
+        self.left.extend(sends.map(|said| (item.source_id.clone(), said)));
+        if off && let Some(listed) = self.copied.last_mut() {
+            listed["canSwitchOn"] = json!(true);
+        }
+        Ok(())
+    }
+
+    async fn on_at_source(&self, item: &Exported, kind: &dyn madops_base::seams::copying::SetupKind) -> bool {
+        match &self.source {
+            Some(source) => !matches!(kind.is_on(source, &item.source_id).await, Ok(Some(false))),
+            None => true,
+        }
     }
 
     async fn repoint(&mut self, item: &Exported, kind: &dyn madops_base::seams::copying::SetupKind, placed: &PlacedItem) -> Result<(), SetupError> {
         let now = current_print(&self.c, &item.kind, &placed.new_id).await?;
-        if now.is_some_and(|now| now != placed.fingerprint) && !self.replace.contains(&replace_key(self.sub_account_id, &item.kind, &item.name)) {
+        let replace_it = self.replace.contains(&replace_key(self.sub_account_id, &item.kind, &item.name));
+        if now.is_some_and(|now| now != placed.fingerprint) && !replace_it {
             self.keep(item);
             return Ok(());
         }
         let at = self.placement(parts_of(&item.kind, &self.ids));
         let again = self.c.with_key_prefix("repoint:");
-        let made = kind.replace(&again, &placed.new_id, &item.name, &item.definition, &at).await?;
-        self.record(item, made, false).await
+        let (definition, lost) = self.definition(item, kind, Some(placed).filter(|_| !replace_it)).await?;
+        let mut made = kind.replace(&again, &placed.new_id, &item.name, &definition, &at).await?;
+        made.warnings.get_or_insert_default().extend(lost);
+        self.record(item, made, false, banner_print(&definition).is_some()).await
     }
 }
 
@@ -814,6 +986,19 @@ pub struct Placed {
     pub result: JobResult,
     pub before: Option<Applied>,
     pub after: Applied,
+}
+
+async fn whole(ctx: &Ctx, work: impl Future<Output = Result<(), SetupError>>) -> Result<Result<(), SetupError>, Error> {
+    let db = db_of(ctx)?;
+    let so_far = ctx.activity.so_far();
+    db.batch("SAVEPOINT snapshot_item").await?;
+    let done = work.await;
+    if done.is_err() {
+        db.batch("ROLLBACK TO SAVEPOINT snapshot_item").await?;
+        ctx.activity.back_to(so_far);
+    }
+    db.batch("RELEASE SAVEPOINT snapshot_item").await?;
+    Ok(done)
 }
 
 pub async fn place_into(ctx: &Ctx, sub_account_id: &str, source: &Source, replace: &HashSet<String>) -> Result<Placed, Error> {
@@ -824,15 +1009,22 @@ pub async fn place_into(ctx: &Ctx, sub_account_id: &str, source: &Source, replac
     )
     .await?;
     let before = load_applied(db, sub_account_id, &source.key, true).await?;
+    let adds_only = plan_signup(&ctx.tenant.principal).is_some();
+    if adds_only && let Some(theirs) = &before && (theirs.removed || !only_signup_wrote(db, theirs).await?) {
+        return Ok(Placed { result: JobResult { status: "done".into(), ..JobResult::pending(sub_account_id) }, after: theirs.clone(), before });
+    }
     let live = before.clone().filter(|b| !b.removed);
+    let had = |item: &Exported| adds_only && live.as_ref().is_some_and(|l| l.items.contains_key(&item.source_id));
     let from = placed_version(db, source, live.as_ref()).await?;
     let items = live.as_ref().map(|l| l.items.clone()).unwrap_or_default();
     let ids = live.as_ref().map(|l| l.ids.clone()).unwrap_or_default();
     let placed_ids = items.values().filter_map(|p| p.get("newId").and_then(Value::as_str).map(str::to_owned)).collect();
     let mut p = Placing {
         c: caller_in(ctx, sub_account_id, false),
+        source: source.from.as_deref().map(|from| caller_in(ctx, from, false)),
         sub_account_id,
         replace,
+        kinds: kinds_of(&source.content),
         from,
         items,
         ids,
@@ -841,21 +1033,33 @@ pub async fn place_into(ctx: &Ctx, sub_account_id: &str, source: &Source, replac
         copied: Vec::new(),
         kept: Vec::new(),
         warnings: Vec::new(),
+        left: Vec::new(),
         settled: HashSet::new(),
+        foreign: source.foreign,
     };
     let mut errors: Vec<String> = Vec::new();
     let mut held_back = false;
     let order = sorted(&source.content);
     for item in &order {
+        if had(item) {
+            continue;
+        }
         let Some(kind) = setup_kind(&item.kind) else {
-            p.warnings.push(not_copyable_yet(&item.kind, &item.name, false));
+            p.warnings.push((item.source_id.clone(), not_copyable_yet(&item.kind, &item.name, false)));
             continue;
         };
-        let replace_it = replace.contains(&replace_key(sub_account_id, &item.kind, &item.name));
-        if let Err(error) = p.place_one(item, kind.as_ref(), replace_it).await {
-            if is_missing_tool(&error) || is_switched_off(&error) {
-                p.warnings.push(left_out_here(&item.name, &error, false));
-                if p.items.contains_key(&item.source_id) {
+        let replace_it = !adds_only && replace.contains(&replace_key(sub_account_id, &item.kind, &item.name));
+        if let Err(error) = whole(ctx, p.place_one(item, kind.as_ref(), replace_it)).await? {
+            let unseen = is_forbidden(&error) && is_unseen(&p.c, &item.kind).await;
+            let left_out = unseen || is_missing_tool(&error) || is_switched_off(&error);
+            if left_out && in_plan_signup(ctx) {
+                errors.push(format!("{}: {}", item.name, reason_of(&error)));
+            } else if left_out {
+                let said = if unseen { unseen_here(&item.kind, &error, false) } else { left_out_here(&item.name, &error, false) };
+                if !unseen || p.warnings.iter().all(|(_, line)| *line != said) {
+                    p.warnings.push((item.source_id.clone(), said));
+                }
+                if unseen || p.items.contains_key(&item.source_id) {
                     held_back = true;
                 }
             } else {
@@ -870,9 +1074,15 @@ pub async fn place_into(ctx: &Ctx, sub_account_id: &str, source: &Source, replac
         if p.settled.contains(&item.source_id) || !placed.unresolved.as_deref().unwrap_or_default().iter().any(|k| p.ids.contains_key(k)) {
             continue;
         }
-        if let Err(error) = p.repoint(item, kind.as_ref(), &placed).await {
+        if had(item) {
+            if current_print(&p.c, &item.kind, &placed.new_id).await.ok().flatten().as_ref() == Some(&placed.fingerprint) {
+                errors.push(format!("{}: It came before something it uses, and a sign-up changes nothing that is there: load the Snapshot into this client yourself to join them.", item.name));
+            }
+            continue;
+        }
+        if let Err(error) = whole(ctx, p.repoint(item, kind.as_ref(), &placed)).await? {
             if is_missing_tool(&error) || is_switched_off(&error) {
-                p.warnings.push(left_out_here(&item.name, &error, false));
+                p.warnings.push((item.source_id.clone(), left_out_here(&item.name, &error, false)));
             } else {
                 errors.push(format!("{}: {}", item.name, failure_text(error)?));
             }
@@ -897,25 +1107,28 @@ pub async fn place_into(ctx: &Ctx, sub_account_id: &str, source: &Source, replac
     .await?;
     log_row(ctx, APPLIED_KIND, before.as_ref(), &after, Some(sub_account_id))?;
     let failed = !errors.is_empty();
+    let mut warnings = p.warnings;
+    warnings.extend(p.left);
+    warnings.sort_by_key(|(id, _)| order.iter().position(|item| item.source_id == *id));
     let result = JobResult {
         sub_account_id: sub_account_id.to_owned(),
         status: if failed { "failed" } else { "done" }.to_owned(),
         copied: Value::Array(p.copied),
         kept: Value::Array(p.kept),
         error: if failed { Some(errors.join(" ")) } else { None },
-        warnings: Some(json!(p.warnings)),
+        warnings: Some(json!(warnings.into_iter().map(|(_, said)| said).collect::<IndexSet<_>>())),
     };
     Ok(Placed { result, before, after })
 }
 
-async fn placed_version(db: &Db, source: &Source, live: Option<&Applied>) -> Result<Option<HashMap<String, Exported>>, Error> {
+pub async fn placed_version(db: &Db, source: &Source, live: Option<&Applied>) -> Result<Option<HashMap<String, Exported>>, Error> {
     let (Some(live), Some(snapshot_id), Some(version)) = (live, source.snapshot_id.as_deref(), source.version) else { return Ok(None) };
     if live.version == version {
         return Ok(None);
     }
     match load_version(db, snapshot_id, live.version, false).await? {
         Some(placed) => Ok(Some(by_id(&content_of(&placed.content)?))),
-        None => Ok(None),
+        None => Ok(Some(HashMap::new())),
     }
 }
 
@@ -1065,89 +1278,85 @@ pub async fn run_job_step(ctx: &Ctx, job_id: &str, sub_account_id: &str) -> Resu
     Ok(placed.result)
 }
 
-pub struct UpdatePlan {
+#[derive(Default)]
+pub struct Plan {
     pub changed: Vec<Value>,
     pub added: Vec<Value>,
-    pub edited_locally: Vec<Value>,
+    pub kept: Vec<Value>,
     pub warnings: Vec<String>,
+    pub unseen: HashMap<String, bool>,
 }
 
-struct Planning {
-    c: SetupCaller,
-    off_of: HashMap<String, Option<String>>,
-    warnings: Vec<String>,
-}
-
-impl Planning {
-    async fn off(&mut self, kind: &str) -> Option<String> {
-        if let Some(why) = self.off_of.get(kind) {
-            return why.clone();
+pub async fn plan_of(ctx: &Ctx, sub_account_id: &str, applied: Option<&Applied>, from: Option<&HashMap<String, Exported>>, to: &Source) -> Result<Plan, Error> {
+    let c = caller_in(ctx, sub_account_id, false);
+    let placed_ids: HashSet<String> = applied.map(|a| a.placed_items().into_iter().map(|p| p.new_id).collect()).unwrap_or_default();
+    let mut lists: HashMap<String, Result<Vec<Listed>, String>> = HashMap::new();
+    let mut plan = Plan::default();
+    let mut lands: Vec<Exported> = Vec::new();
+    for item in sorted(&to.content) {
+        let placed = applied.and_then(|a| a.placed(&item.source_id));
+        if placed.is_some() && unchanged(from, &item) {
+            continue;
         }
-        let mut why = None;
-        if let Some(adapter) = setup_kind(kind) {
-            if let Err(error) = adapter.list(&self.c).await {
-                if is_missing_tool(&error) || is_switched_off(&error) {
-                    why = Some(reason_of(&error));
-                }
-            }
-        }
-        self.off_of.insert(kind.to_owned(), why.clone());
-        why
-    }
-
-    async fn lands(&mut self, item: &Exported) -> bool {
-        if setup_kind(&item.kind).is_none() {
-            self.warnings.push(not_copyable_yet(&item.kind, &item.name, true));
-            return false;
-        }
-        match self.off(&item.kind).await {
-            Some(reason) => {
-                self.warnings.push(format!("{}: {reason} It would be left out.", item.name));
-                false
-            }
-            None => true,
-        }
-    }
-}
-
-pub async fn update_plan(ctx: &Ctx, applied: &Applied, from: &HashMap<String, Exported>, to: &[Exported]) -> Result<UpdatePlan, Error> {
-    let mut plan = Planning { c: caller_in(ctx, &applied.sub_account_id, false), off_of: HashMap::new(), warnings: Vec::new() };
-    let mut changed: Vec<Value> = Vec::new();
-    let mut added: Vec<Value> = Vec::new();
-    let mut edited_locally: Vec<Value> = Vec::new();
-    let named = |item: &Exported| json!({ "kind": item.kind, "name": item.name });
-    for item in sorted(to) {
-        let placed = applied.placed(&item.source_id);
-        let old = from.get(&item.source_id);
-        let (Some(placed), Some(old)) = (placed.as_ref(), old) else {
-            changed.push(named(&item));
-            if placed.is_none() {
-                added.push(named(&item));
-            }
-            if plan.lands(&item).await {
-                let lacks = lacks_here(&plan.c, &item).await.map_err(|e| Error::from(e))?;
-                plan.warnings.extend(lacks);
-            }
+        let Some(kind) = setup_kind(&item.kind) else {
+            plan.warnings.push(not_copyable_yet(&item.kind, &item.name, true));
             continue;
         };
-        if fingerprint(&old.name, &old.definition) == fingerprint(&item.name, &item.definition) {
+        if plan.unseen.get(&item.kind) == Some(&true) {
             continue;
         }
-        changed.push(named(&item));
-        if !plan.lands(&item).await {
-            continue;
+        if !lists.contains_key(&item.kind) {
+            let listed = match kind.list(&c).await {
+                Ok(listed) => Ok(listed),
+                Err(error) if is_missing_tool(&error) || is_switched_off(&error) => Err(reason_of(&error)),
+                Err(error) if is_forbidden(&error) => {
+                    plan.warnings.push(unseen_here(&item.kind, &error, true));
+                    plan.unseen.insert(item.kind.clone(), true);
+                    continue;
+                }
+                Err(error) => return Err(refusal(&error)),
+            };
+            plan.unseen.insert(item.kind.clone(), false);
+            lists.insert(item.kind.clone(), listed);
         }
-        let now = current_print(&plan.c, &item.kind, &placed.new_id).await.map_err(|e| refusal(&e))?;
-        if now.is_some_and(|now| now != placed.fingerprint) {
-            edited_locally.push(named(&item));
-        } else {
-            let lacks = lacks_here(&plan.c, &item).await.map_err(|e| refusal(&e))?;
-            plan.warnings.extend(lacks);
+        let own = match &lists[&item.kind] {
+            Ok(own) => own,
+            Err(reason) => {
+                plan.warnings.push(format!("{}: {reason} It would be left out.", item.name));
+                continue;
+            }
+        };
+        let named = json!({ "kind": item.kind, "name": item.name });
+        let found = here(&c, &item, placed.as_ref(), own, &placed_ids).await.map_err(|e| refusal(&e))?;
+        let over = match &found {
+            Here::Same(_) => continue,
+            Here::Own(id) => {
+                plan.kept.push(json!({ "kind": item.kind, "name": item.name, "existingId": id, "editedLocally": true }));
+                Some(id.as_str())
+            }
+            Here::Free | Here::Open(_) => {
+                if placed.is_none() {
+                    plan.added.push(named.clone());
+                    plan.warnings.extend(item.left.iter().map(|said| about_item(&item.name, said)));
+                }
+                plan.warnings.extend(lacks_here(&c, &item).await.map_err(|e| refusal(&e))?);
+                if let Here::Open(id) = &found { Some(id.as_str()) } else { None }
+            }
+        };
+        if to.foreign {
+            plan.warnings.extend(sends_anew(&c, &item, over).await.map_err(|e| refusal(&e))?);
         }
+        plan.changed.push(named);
+        lands.push(item);
     }
-    Ok(UpdatePlan { changed, added, edited_locally, warnings: plan.warnings })
+    for item in &lands {
+        let comes = |key: &str| applied.is_some_and(|a| a.ids.contains_key(key)) || to.content.iter().any(|e| id_key(&e.kind, &e.source_id) == key && lists.get(&e.kind).is_some_and(Result::is_ok));
+        let lost = addresses::lost(&c, item, comes).await.map_err(|e| refusal(&e))?;
+        plan.warnings.extend(lost.iter().map(|said| about_item(&item.name, said)));
+    }
+    Ok(plan)
 }
 
-pub fn by_id(content: &[Exported]) -> HashMap<String, Exported> {
+fn by_id(content: &[Exported]) -> HashMap<String, Exported> {
     content.iter().map(|e| (e.source_id.clone(), e.clone())).collect()
 }

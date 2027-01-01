@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the same functions with the same arguments; a held row the release before wrote
-
 CREATE OR REPLACE FUNCTION engine.hold_enrollments(p_ids uuid[]) RETURNS SETOF uuid
   LANGUAGE sql
   SECURITY DEFINER

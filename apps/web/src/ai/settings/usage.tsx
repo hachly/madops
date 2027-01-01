@@ -2,30 +2,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { addDays } from '@mados/shared/local-time';
+import { Badge, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { AI_FEATURES } from '@mados/shared';
 import { Link, useParams } from '@tanstack/react-router';
 import { BarChart3 } from 'lucide-react';
 import { useState } from 'react';
-import { useToolQuery } from '../../api/api-context.tsx';
+import { ZoneNote } from '../../shared/date-input.tsx';
 import { useApp } from '../../app-context.tsx';
-import { addMicros } from '../../i18n/format.ts';
+import { addMicros, today } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { ReadState, todayIn } from '../../money/common.tsx';
+import { ReadState } from '../../money/common.tsx';
 import { SectionHeader } from '../../settings/access.tsx';
 import { SettingsList, SettingsSection } from '../../settings/section.tsx';
 import { Field } from '../common.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 const FEATURES = [...AI_FEATURES, 'media'] as const;
 
 export function AiUsageSection() {
-  const { t, format, prefs } = useApp();
+  const { t, format } = useApp();
   const { subAccountId } = useParams({ strict: false });
-  const [from, setFrom] = useState(todayIn(prefs.timeZone, -29));
-  const [to, setTo] = useState(todayIn(prefs.timeZone));
+  const [from, setFrom] = useState<string>(addDays(today('UTC'), -29));
+  const [to, setTo] = useState<string>(today('UTC'));
   const [feature, setFeature] = useState<(typeof FEATURES)[number] | 'all'>('all');
-  const [limit, setLimit] = useState(100);
-  const usage = useToolQuery('ai.usage.list', { limit, ...(from ? { from } : {}), ...(to ? { to } : {}), ...(feature === 'all' ? {} : { feature }) });
+  const usage = useWholeList('ai.usage.list', 'lines', { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(feature === 'all' ? {} : { feature }) });
   const totals = new Map<string, number>();
   for (const line of usage.data?.lines ?? []) if (line.cost) totals.set(line.cost.currency, addMicros(totals.get(line.cost.currency) ?? 0, line.cost.amountMicros));
   return (
@@ -40,6 +41,7 @@ export function AiUsageSection() {
         <Field label={t('ai.usage.to')} htmlFor="usage-to">
           <Input id="usage-to" type="date" className="w-40 font-mono text-mono" value={to} onChange={(e) => setTo(e.target.value)} />
         </Field>
+        <ZoneNote zone="UTC" />
         <Field label={t('ai.usage.feature')} htmlFor="usage-feature">
           <Select value={feature} onValueChange={(next) => setFeature(FEATURES.find((f) => f === next) ?? 'all')}>
             <SelectTrigger id="usage-feature" className="w-56">
@@ -63,17 +65,6 @@ export function AiUsageSection() {
         </div>
       </div>
         }
-        footer={
-          usage.data?.cursor ? (
-            limit < 200 ? (
-              <Button size="sm" onClick={() => setLimit(200)}>
-                {t('ai.usage.more')}
-              </Button>
-            ) : (
-              <p className="text-small text-text-muted">{t('ai.usage.narrow')}</p>
-            )
-          ) : null
-        }
       >
       <ReadState query={usage} empty={(d) => d.lines.length === 0} icon={BarChart3} emptyTitle={t('ai.usage.empty')} testId="ai-usage">
         {(data) => (
@@ -93,7 +84,7 @@ export function AiUsageSection() {
                   {data.lines.map((line, i) => (
                     <TableRow key={`${line.day}-${line.feature}-${line.agent?.id ?? ''}-${i}`} data-testid="usage-line">
                       <TableCell>
-                        <Mono className="text-mono-meta">{format.date(new Date(`${line.day}T12:00:00`))}</Mono>
+                        <Mono className="text-mono-meta">{format.calendarDate(new Date(`${line.day}T12:00:00Z`))}</Mono>
                       </TableCell>
                       <TableCell>{t(`ai.feature.${line.feature}` as MessageKey)}</TableCell>
                       <TableCell>

@@ -47,7 +47,7 @@ impl AppUserPasswords for ZitadelPasswords {
     }
 
     async fn check_password(&self, at: &PasswordPlace, email: &str, password: &str) -> Result<Option<String>, Error> {
-        Ok(self.0.check_password(&portal_place(at), email, password).await?)
+        Ok(self.0.check_password(&portal_place(at), email, password).await?.map(|session| session.user_id))
     }
 
     async fn end_sessions(&self, account_id: &str, subject: &str) -> Result<(), Error> {

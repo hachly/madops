@@ -29,7 +29,7 @@ const outcome = (inner: Promise<unknown>): Promise<string> => inner.then(() => '
 const one = (client: pg.PoolClient) => client.query('SELECT 1 AS one').then((r) => r.rows[0] as { one: number });
 
 describe('a transaction inside another on the same pool', () => {
-  it('regression: is refused at once with NestedTransactionError, and the outer one still commits', async () => {
+  it('is refused at once with NestedTransactionError, and the outer one still commits', async () => {
     const db = createTenantDatabase(pool, { onNested: () => undefined });
     const seen: string[] = [];
     const outer = await db.withTenantClient(ctx, async (client) => {

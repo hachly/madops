@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Input, Sheet, SheetContent, Skeleton } from '@mados/ui';
+import { Button, cn, Icon, Input, Sheet, SheetContent, Skeleton } from '@mados/ui';
 import { ArrowLeft, MessageSquare, Phone, RotateCcw, Send } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { ContactName, errorOf, useMoney } from '../../money/common.tsx';
 import { contactKind } from '../../records/kinds.ts';
 import { RecordPicker } from '../../shared/record-picker.tsx';
+import { AppErrorBoundary } from '../../shell/stale-build.tsx';
 import type { LiveAgent, ToolCallShown } from '../types.ts';
+import { Bubbles, Duration, type Said } from './bubbles.tsx';
+import { useBuilder } from './drafts.ts';
 import { ToolCalls } from './versions-log.tsx';
-import { Bubbles, Duration, Segmented, VoiceTest, type Said } from './voice-test.tsx';
+import { saidAndDone } from './test-live.tsx';
+import { Segmented, VoiceTest } from './voice-test.tsx';
 
 const TEST_CONTACT_EMAIL = 'test.contact@example.com';
 
@@ -29,63 +33,92 @@ export function TestConsole({ agent, open, onOpenChange }: { agent: LiveAgent; o
   );
 }
 
-export function TestPanel({ agent }: { agent: LiveAgent }) {
+export function TestPanel({ agent, titled = false }: { agent: LiveAgent; titled?: boolean }) {
   const { t } = useApp();
   const api = useApi();
   const calls = agent.voice?.on === true;
-  const [view, setView] = useState<View>(calls ? 'call' : 'chat');
+  const [view, setView] = useState<View | null>(null);
+  const [onCall, setOnCall] = useState(false);
   const [contactId, setContactId] = useState<string | null>(null);
   const [testContactId, setTestContactId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const shown = view === null || (view === 'call' && !calls) ? (calls ? 'call' : 'chat') : view;
   const contact = async (): Promise<string> => {
+    setView((now) => now ?? shown);
     if (contactId) return contactId;
     if (testContactId) return testContactId;
     const { data } = await api.change('contacts.upsert', { firstName: t('ai.agent.test.contactFirst'), lastName: t('ai.agent.test.contactLast'), email: TEST_CONTACT_EMAIL });
     setTestContactId(data.contact.id);
     return data.contact.id;
   };
-  const views: { value: View; label: string }[] = [...(calls ? [{ value: 'call' as const, label: t('ai.agent.test.tab.call') }] : []), { value: 'chat', label: t('ai.agent.test.tab.chat') }, { value: 'history', label: t('ai.agent.test.tab.history') }];
-  const shown = calls || view !== 'call' ? view : 'chat';
+  const callTab = onCall ? (
+    <span className="inline-flex items-center gap-1.5" data-testid="test-call-running">
+      <span className="size-1.5 rounded-full bg-success" />
+      {t('ai.agent.test.tab.call')}
+      <span className="sr-only">{t('ai.agent.test.call.phase.live')}</span>
+    </span>
+  ) : (
+    t('ai.agent.test.tab.call')
+  );
+  const views: { value: View; label: ReactNode }[] = [...(calls ? [{ value: 'call' as const, label: callTab }] : []), { value: 'chat', label: t('ai.agent.test.tab.chat') }, { value: 'history', label: t('ai.agent.test.tab.history') }];
+  const testingAs = (
+    <div className="flex min-h-9 items-center gap-1.5 border-t border-border pt-3 text-small text-text-secondary" data-testid="test-as">
+      {picking ? (
+        <div className="flex-1">
+          <RecordPicker
+            id="test-contact"
+            kind={contactKind}
+            label={t('ai.agent.test.contact')}
+            value={contactId}
+            onChange={(id) => {
+              setContactId(id);
+              setPicking(false);
+            }}
+          />
+        </div>
+      ) : (
+        <>
+          <span>{t('ai.agent.test.testingAs')}</span>
+          <span className="text-text">{contactId ? <ContactName id={contactId} /> : t('ai.agent.test.testContact')}</span>
+          <button type="button" className="text-text-accent hover:underline" onClick={() => setPicking(true)} data-testid="test-as-change">
+            {t('ai.agent.test.change')}
+          </button>
+          {contactId ? (
+            <button type="button" className="ms-auto text-text-muted hover:text-text" onClick={() => setContactId(null)}>
+              {t('ai.agent.test.useTestContact')}
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="test-panel">
       <div className="flex items-center gap-3 pb-4">
-        <h2 className="text-heading text-text">{t('ai.agent.test.panel')}</h2>
-        <div className="ms-auto w-56">
+        {titled ? <h2 className="text-heading text-text">{t('ai.agent.test.panel')}</h2> : null}
+        <div className={titled ? 'ms-auto w-56' : 'flex-1'}>
           <Segmented label={t('ai.agent.test.panel')} value={shown} onChange={setView} options={views} testId="test-view" />
         </div>
       </div>
-      {shown === 'call' ? <VoiceTest key={contactId ?? 'test'} agent={agent} contact={contact} /> : shown === 'chat' ? <ChatTest key={contactId ?? 'test'} agent={agent} contact={contact} /> : <History agent={agent} />}
-      {shown !== 'history' ? (
-        <div className="flex min-h-9 items-center gap-1.5 border-t border-border pt-3 text-small text-text-secondary" data-testid="test-as">
-          {picking ? (
-            <div className="flex-1">
-              <RecordPicker
-                id="test-contact"
-                kind={contactKind}
-                label={t('ai.agent.test.contact')}
-                value={contactId}
-                onChange={(id) => {
-                  setContactId(id);
-                  setPicking(false);
-                }}
-              />
-            </div>
-          ) : (
-            <>
-              <span>{t('ai.agent.test.testingAs')}</span>
-              <span className="text-text">{contactId ? <ContactName id={contactId} /> : t('ai.agent.test.testContact')}</span>
-              <button type="button" className="text-text-accent hover:underline" onClick={() => setPicking(true)} data-testid="test-as-change">
-                {t('ai.agent.test.change')}
-              </button>
-              {contactId ? (
-                <button type="button" className="ms-auto text-text-muted hover:text-text" onClick={() => setContactId(null)}>
-                  {t('ai.agent.test.useTestContact')}
-                </button>
-              ) : null}
-            </>
-          )}
-        </div>
-      ) : null}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {calls ? (
+          <div className={cn('flex min-h-0 flex-1 flex-col', shown !== 'call' && 'invisible absolute inset-0')}>
+            <AppErrorBoundary part>
+              <VoiceTest agent={agent} contact={contact} testingAs={shown === 'call' ? testingAs : null} onRunning={setOnCall} />
+            </AppErrorBoundary>
+          </div>
+        ) : null}
+        {shown === 'chat' ? (
+          <AppErrorBoundary part>
+            <ChatTest key={contactId ?? 'test'} agent={agent} contact={contact} />
+            {testingAs}
+          </AppErrorBoundary>
+        ) : shown === 'history' ? (
+          <AppErrorBoundary key="history" part>
+            <History agent={agent} />
+          </AppErrorBoundary>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -93,6 +126,7 @@ export function TestPanel({ agent }: { agent: LiveAgent }) {
 function ChatTest({ agent, contact }: { agent: LiveAgent; contact: () => Promise<string> }) {
   const { t } = useApp();
   const api = useApi();
+  const { saveScreen } = useBuilder();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [lines, setLines] = useState<Said[]>([]);
   const [calls, setCalls] = useState<ToolCallShown[]>([]);
@@ -111,6 +145,12 @@ function ChatTest({ agent, contact }: { agent: LiveAgent; contact: () => Promise
     if (!message) return;
     setBusy(true);
     setProblem(null);
+    const refused = await saveScreen('draft');
+    if (refused !== null) {
+      setProblem(refused);
+      setBusy(false);
+      return;
+    }
     setText('');
     try {
       const contactId = await contact();
@@ -194,7 +234,7 @@ function History({ agent }: { agent: LiveAgent }) {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {open.summary ? <p className="pb-3 text-small text-text-secondary">{open.summary}</p> : null}
-          {open.transcript.length ? <Bubbles lines={open.transcript} /> : <p className="py-10 text-center text-body text-text-muted">{t('ai.agent.test.nothingSaid')}</p>}
+          {open.transcript.length ? <Bubbles lines={saidAndDone(open, t, format)} /> : <p className="py-10 text-center text-body text-text-muted">{t(open.kind === 'call' && !agent.voice?.transcripts ? 'ai.agent.test.notKept' : 'ai.agent.test.nothingSaid')}</p>}
         </div>
       </div>
     );

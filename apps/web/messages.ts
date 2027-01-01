@@ -31,12 +31,14 @@ export function screenMessages(): Plugin {
       screens.clear();
       const owners: Owners = new Map();
       const patterns: Owners = new Map();
+      const endings: Owners = new Map();
       for (const name of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
         if (!/\.tsx?$/.test(name) || name.endsWith('.generated.ts') || name.endsWith('.test.ts')) continue;
         const file = normalizePath(join(src, name));
         const source = readFileSync(file, 'utf8');
         for (const [, key] of source.matchAll(/['"`]([\w-]+\.[\w.-]+)['"`]/g)) if (key) claim(owners, key, file);
         for (const [, prefix] of source.matchAll(/`([\w-]+\.[\w.-]*)\$\{/g)) if (prefix) claim(patterns, prefix, file);
+        for (const [, ending] of source.matchAll(/`\$\{[^{}`]+\}\.([\w.-]+)`/g)) if (ending) claim(endings, ending, file);
       }
       for (const name of readdirSync(entries)) {
         if (!name.endsWith('.json')) continue;
@@ -51,6 +53,7 @@ export function screenMessages(): Plugin {
             patterns.get(prefix)?.forEach(file => files.add(file));
             if (key[i] === '.') owners.get(prefix)?.forEach(file => files.add(file));
           }
+          if (files.size) for (let i = key.indexOf('.'); i > 0; i = key.indexOf('.', i + 1)) endings.get(key.slice(i + 1))?.forEach((file) => files.add(file));
           if (!files.size || files.size >= SHARED_AT) common[key] = value;
           else for (const owner of files) {
             const own = screens.get(owner) ?? {};

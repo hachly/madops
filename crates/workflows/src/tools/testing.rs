@@ -7,49 +7,54 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base::runtime::operations::operation_token;
-use madops_base::context::{BusinessEventInput, CallResult, Caller, ChangeLine, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, Place as LinePlace};
+use madops_base::context::{BusinessEventInput, CallResult, Caller, ChangeLine, Ctx, HeldLive, HeldTo, NestedCallOptions, OutsideAgain, OutsideOptions, Place as LinePlace};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
+use madops_base::json::stringify;
 use madops_base::params;
 use madops_base::record::Place;
 use madops_base::record::asked::unseen_ids;
 use madops_base::record::hooks::sees_record;
 use madops_base::record::merge::MergeSpot;
-use madops_base::record::state::{RecordUndoTarget, Restored, find_records};
-use madops_base::record::util::{EXAMPLE_ID, derived_id, json_object};
+use madops_base::record::merge_fields::MergeWords;
+use madops_base::record::access::beyond_a_test;
+use madops_base::record::state::{RecordInfo, RecordUndoTarget, Restored, find_records};
+use madops_base::record::util::{EXAMPLE_ID, derived_id, json_object, place_of as tenant_place};
 use madops_base::seams::code_runtime::SEND_LIMIT_CHECK;
+use madops_base::seams::engine::{KeptPublisher, kept_publisher};
+use madops_base::shared::hidden_addresses::hidden_addresses;
+use madops_base::tenant::{Principal, PrincipalKind, is_internal_agent};
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
-use crate::code::{CodeOptions, CodeStepError, run_code_step};
-use crate::definition::{merge_fields, render, render_deep};
-use crate::enrollments::{find_enrollments, log_as_seen, log_entry};
+use crate::catalogue::{money_facts, named_thing};
+use crate::code::{CodeOptions, CodeStepError, UUIDS, run_code_step};
+use crate::definition::{merge_fields, met_path, render_deep, render_input, start_of, triggers_of};
+use crate::enrollments::{find_enrollments, log_as_seen, log_entry, said_as_seen};
 use crate::js::Obj;
-use crate::schemas::{id, key, money, test_run};
+use crate::program::{STEP_TOOL, ai_step_tools};
+use crate::schemas::{NOT_RUN, id, key, money, test_run};
 use crate::store::{Scope, db_of, invalid, not_found, parse_definition_value, scope_of, version_of, workflow_or_404};
 use crate::tools::acting::{Refused, WalletRefused};
 use crate::tools::ai_step::{ai_call, untrusted_of};
 use crate::tools::common::{MODULE, workflow_tool};
 use crate::tools::enrollments::{IN_REACH, sees_enrolled};
-use crate::tools::running::{TEST_STEP_TOOL, record_values};
-use crate::tools::steps::{Untrusted, Values, format};
+use crate::tools::running::{TEST_STEP_TOOL, amounts_told, name_of, reaches_others, record_values};
+use crate::tools::steps::{Untrusted, Values, format, handed_on, path_of, webhook_request};
+use madops_base::json::str_of as s;
 
 pub const TEST_KIND: &str = "workflow-test";
 
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn test_out(row: &madops_base::db::Row) -> Value {
+fn test_out(ctx: &Ctx, row: &madops_base::db::Row) -> Value {
     json!({
         "id": row.string("id"),
         "workflowId": row.string("workflow_id"),
         "recordId": row.string("record_id"),
         "real": row.bool("real").unwrap_or(false),
         "status": row.string("status"),
-        "steps": row.value("steps"),
+        "steps": said_as_seen(&row.value("steps"), &hidden_addresses(&ctx.visibility.hidden_fields)),
     })
 }
 
@@ -87,7 +92,7 @@ pub fn undo_targets() -> Vec<(&'static str, Arc<dyn RecordUndoTarget>)> {
     vec![(TEST_KIND, Arc::new(TestUndo))]
 }
 
-async fn require_live_record(ctx: &Ctx, scope: &Scope, record_id: &str) -> Result<(), Error> {
+async fn live_record(ctx: &Ctx, scope: &Scope, record_id: &str) -> Result<RecordInfo, Error> {
     let Some(sub) = &scope.sub_account_id else { return Err(invalid("recordId", "A test runs on a Record of a Sub-account; call it in one.").into()) };
     let place = Place { sub_account_id: sub.clone(), account_id: scope.account_id.clone() };
     let found = find_records(db_of(ctx)?, &place, &[record_id.to_owned()], false).await?;
@@ -98,7 +103,46 @@ async fn require_live_record(ctx: &Ctx, scope: &Scope, record_id: &str) -> Resul
     if record.deleted_at.is_some() {
         return Err(invalid("recordId", "This Record is in the trash; restore it to test on it.").into());
     }
-    Ok(())
+    Ok(record.clone())
+}
+
+async fn only_shown(ctx: &Ctx, record: &RecordInfo, sample: &Value) -> Result<Option<String>, Error> {
+    if !is_internal_agent(ctx.tenant.principal.kind) {
+        return Ok(None);
+    }
+    if record.kind != "contact" {
+        return Ok(Some("A real test runs only on the User's own Contact, and a test never reaches a customer.".to_owned()));
+    }
+    if UUIDS.find_iter(&stringify(sample)).any(|id| id.as_str() != record.id) {
+        return Ok(Some("The sample names another Record, and a test never reaches a customer.".to_owned()));
+    }
+    beyond_a_test(ctx, &record.id).await
+}
+
+async fn own_appointment(ctx: &Ctx, definition: &Value, contact_id: &str) -> Result<(bool, Obj), Error> {
+    let Some(trigger) = triggers_of(definition).into_iter().next().filter(|t| s(t, "kind").is_some_and(|kind| kind.starts_with("appointment."))) else { return Ok((false, Obj::new())) };
+    let kind = s(&trigger, "kind").unwrap_or("");
+    let mut ask = json!({ "contactId": contact_id, "filter": "all", "sort": "-start", "limit": 20 });
+    if let Some(calendar) = trigger["options"]["calendarId"].as_str() {
+        ask["calendarIds"] = json!([calendar]);
+    }
+    let CallResult::Ok { data, .. } = ctx.tools().call("calendars.bookings.list", ask).await? else { return Ok((true, Obj::new())) };
+    let wanted = |booking: &&Value| (s(booking, "status") == Some("cancelled")) == (kind == "appointment.cancelled");
+    let Some(booking) = data["bookings"].as_array().into_iter().flatten().find(wanted) else { return Ok((true, Obj::new())) };
+    let mut facts = Obj::new();
+    for (fact, from) in [("bookingId", "id"), ("calendarId", "calendarId"), ("contactId", "contactId"), ("start", "start"), ("end", "end"), ("status", "status")] {
+        facts.insert(fact.to_owned(), booking[from].clone());
+    }
+    if let (Some(thing), Some(calendar)) = (named_thing(kind, "calendarId"), s(booking, "calendarId")) {
+        facts.insert(thing.fact.to_owned(), json!(name_of(ctx, thing.read, calendar).await?));
+    }
+    Ok((true, facts))
+}
+
+fn without_appointment(result: &mut Value) {
+    if s(result, "outcome") != Some("done") && [&result["reason"], &result["changes"]].into_iter().any(|said| stringify(said).contains("{{trigger.")) {
+        result["reason"] = json!("This Contact has no appointment to test with. Book one for them, then test again.");
+    }
 }
 
 fn entry(step_id: Option<&str>, outcome: &str, reason: Option<&str>, extra: Obj) -> Value {
@@ -120,6 +164,19 @@ struct Plan {
     sample: Value,
     start: Option<String>,
     steps: HashMap<String, Value>,
+    publisher: Option<KeptPublisher>,
+}
+
+impl Plan {
+    fn held_to(&self, step: &Value) -> Option<HeldTo> {
+        let ai = s(step, "kind") == Some("ai") && !step.get("disabled").is_some_and(madops_base::js::truthy);
+        let live = self.publisher.as_ref().map(|publisher| {
+            let (kind, id) = if ai { (PrincipalKind::WorkflowAiStep, format!("{}/{}", self.workflow_id, s(step, "id").unwrap_or(""))) } else { (PrincipalKind::Workflow, self.workflow_id.clone()) };
+            HeldLive { principal: Principal { kind, id, on_behalf_of: publisher.publisher_user_id.clone() }, step_tool: (TEST_STEP_TOOL, STEP_TOOL) }
+        });
+        let tools = if ai { Some(ai_step_tools(step)) } else { self.publisher.as_ref().and_then(|publisher| publisher.publisher_tools.clone()) };
+        (ai || live.is_some()).then_some(HeldTo { tools, live })
+    }
 }
 
 async fn go(tools: Caller, plan: Arc<Plan>) -> Result<(Vec<Value>, &'static str), Error> {
@@ -141,10 +198,9 @@ async fn go(tools: Caller, plan: Arc<Plan>) -> Result<(Vec<Value>, &'static str)
         let disabled = step.get("disabled").is_some_and(madops_base::js::truthy);
         if s(step, "kind") == Some("wait") && plan.skip_waits && !disabled {
             let reason = "Passed at once: waits are skipped in this test.";
-            results.push(json!({ "stepId": step_id, "outcome": "done", "branch": null, "reason": reason, "reads": null, "changes": [], "sends": [], "output": null }));
+            results.push(bare_result(&step_id, NOT_RUN, reason));
             log.push(entry(Some(&step_id), "done", Some(reason), Obj::new()));
-            let first_next = step.get("branches").and_then(|b| b.get(0)).and_then(|b| b.get("next")).and_then(Value::as_str);
-            at = first_next.or_else(|| s(step, "next")).map(str::to_owned);
+            at = path_of(step, met_path(step)).unwrap_or(step).get("next").and_then(Value::as_str).map(str::to_owned);
             continue;
         }
         let input = json!({
@@ -157,7 +213,7 @@ async fn go(tools: Caller, plan: Arc<Plan>) -> Result<(Vec<Value>, &'static str)
             "dry": !plan.real,
             "log": log,
         });
-        let ran = tools.call_with(TEST_STEP_TOOL, input, NestedCallOptions { key: Some(format!("{step_id}.{count}")), ..NestedCallOptions::default() }).await?;
+        let ran = tools.call_with(TEST_STEP_TOOL, input, NestedCallOptions { key: Some(format!("{step_id}.{count}")), held_to: plan.held_to(step), ..NestedCallOptions::default() }).await?;
         let data = match ran {
             CallResult::Ok { data, .. } => data,
             CallResult::Err(error) => {
@@ -185,7 +241,7 @@ async fn go(tools: Caller, plan: Arc<Plan>) -> Result<(Vec<Value>, &'static str)
         let mut more = Obj::new();
         more.insert("branch".into(), one.get("branch").cloned().unwrap_or(Value::Null));
         more.insert("output".into(), one.get("output").cloned().unwrap_or(Value::Null));
-        let mut logged = entry(Some(&step_id), s(&one, "outcome").unwrap_or(""), s(&one, "reason"), more);
+        let mut logged = entry(Some(&step_id), s(&one, "outcome").filter(|outcome| *outcome != NOT_RUN).unwrap_or("done"), s(&one, "reason"), more);
         if madops_base::js::truthy(&visitor_data)
             && let Some(map) = logged.as_object_mut()
         {
@@ -207,18 +263,22 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let workflow_id = s(&input, "workflowId").unwrap_or("").to_owned();
     let record_id = s(&input, "recordId").unwrap_or("").to_owned();
     let row = workflow_or_404(db, &scope, &workflow_id, false, false).await?;
-    require_live_record(&ctx, &scope, &record_id).await?;
+    let record = live_record(&ctx, &scope, &record_id).await?;
     let flag = |name: &str| input.get(name) == Some(&Value::Bool(true));
+    let customer = if flag("real") { only_shown(&ctx, &record, &input["sample"]).await? } else { None };
+    let real = flag("real") && customer.is_none();
     let live = flag("live");
     let mut definition = parse_definition_value(&row.draft)?;
+    let mut publisher = None;
     if live {
         let Some(live_version) = row.live_version else { return Err(invalid("live", "This workflow has no live version to test; test the draft.").into()) };
         let version = version_of(db, &row.account_id, &row.id, live_version).await?;
         definition = parse_definition_value(version.as_ref().map_or(&json!({}), |v| &v.definition))?;
+        publisher = Some(kept_publisher(db, &row.id).await?.ok_or_else(not_found)?);
     }
     let steps: Vec<Value> = definition.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
     let charge = steps.iter().find(|s| s.get("kind").and_then(Value::as_str) == Some("charge") && !s.get("disabled").is_some_and(madops_base::js::truthy));
-    if flag("real")
+    if real
         && let Some(charge) = charge
         && !flag("confirm")
     {
@@ -232,20 +292,27 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     for step in &steps {
         by_id.insert(s(step, "id").unwrap_or("").to_owned(), step.clone());
     }
-    let first_trigger_start = definition.get("triggers").and_then(|t| t.get(0)).and_then(|t| t.get("start")).and_then(Value::as_str);
+    let mut sample = input.get("sample").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut no_appointment = false;
+    if sample.is_empty() && record.kind == "contact" {
+        let (asked, facts) = own_appointment(&ctx, &definition, &record_id).await?;
+        no_appointment = asked && facts.is_empty();
+        sample = facts;
+    }
     let plan = Arc::new(Plan {
         workflow_id: row.id.clone(),
         record_id: record_id.clone(),
         test_id: test_id.clone(),
         revision: row.revision,
         version: if live { row.live_version } else { None },
-        real: flag("real"),
+        real,
         skip_waits: flag("skipWaits"),
-        sample: input.get("sample").cloned().unwrap_or_else(|| json!({})),
-        start: first_trigger_start.or_else(|| steps.first().and_then(|s| s.get("id")).and_then(Value::as_str)).map(str::to_owned),
+        sample: Value::Object(sample),
+        start: start_of(&definition),
         steps: by_id,
+        publisher,
     });
-    let (results, status) = if plan.real {
+    let (mut results, status) = if plan.real {
         let held = plan.clone();
         let out = ctx
             .services
@@ -265,6 +332,14 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else {
         go(ctx.tools(), plan.clone()).await?
     };
+    if no_appointment {
+        results.iter_mut().for_each(without_appointment);
+    }
+    if let Some(customer) = customer {
+        for result in results.iter_mut().filter(|result| result["reason"].is_null()) {
+            result["reason"] = json!(format!("Shown, not done. {customer}"));
+        }
+    }
     let rows = db_of(&ctx)?
         .query(
             "INSERT INTO workflow_test_runs (sub_account_id, account_id, id, workflow_id, record_id, real, status, steps, started_by_kind, started_by_id)
@@ -285,7 +360,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .await?;
     let test = rows.first().ok_or_else(|| Error::other("workflow_test_runs kept no row"))?;
     log_test(&ctx, test);
-    Ok(test_out(test))
+    Ok(test_out(&ctx, test))
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -303,7 +378,7 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(not_found().into());
     }
     workflow_or_404(db_of(&ctx)?, &scope, &test.string("workflow_id"), false, false).await?;
-    Ok(test_out(test))
+    Ok(test_out(&ctx, test))
 }
 
 fn message_of(error: &Error) -> String {
@@ -313,8 +388,8 @@ fn message_of(error: &Error) -> String {
     if let Some(refused) = Refused::of(error) {
         return refused.message;
     }
-    if let Some(message) = WalletRefused::of(error) {
-        return message;
+    if let Some(refused) = WalletRefused::of(error) {
+        return refused.message;
     }
     error.to_string()
 }
@@ -327,31 +402,48 @@ struct Tried {
     printed: Option<Vec<String>>,
 }
 
+fn one_step(row: &crate::store::WorkflowRow, target: &Value, record_id: Option<&str>, trigger: &Obj, dry: bool) -> Value {
+    let mut extra = Obj::new();
+    extra.insert("input".into(), Value::Object(trigger.clone()));
+    json!({
+        "workflowId": row.id,
+        "stepId": s(target, "id").unwrap_or(""),
+        "recordId": record_id,
+        "testId": new_id(),
+        "revision": row.revision,
+        "version": null,
+        "dry": dry,
+        "log": [entry(None, "started", None, extra)],
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn try_step(ctx: &Ctx, row: &crate::store::WorkflowRow, draft: &Value, target: &Value, record_id: Option<&str>, trigger: &Obj, values: &Values, visitor: &Untrusted, tried: &mut Tried) -> Result<(), Error> {
     let kind = s(target, "kind").unwrap_or("");
+    let shown_only = kind == "ai" && is_internal_agent(ctx.tenant.principal.kind) && reaches_others(target);
     if kind == "formatter" {
         let inputs: Vec<Value> = target.get("inputs").and_then(Value::as_array).map(|l| l.iter().map(|i| render_deep(i, &**values)).collect()).unwrap_or_default();
         let mut shown = Map::new();
         shown.insert("inputs".into(), Value::Array(inputs.clone()));
-        if let Some(options) = target.get("options") {
+        let options = target.get("options").map(|options| render_deep(options, &**values));
+        if let Some(options) = &options {
             shown.insert("options".into(), options.clone());
         }
         tried.shown = Value::Object(shown);
-        let options = target.get("options").and_then(Value::as_object).cloned().unwrap_or_default();
+        let options = options.and_then(|options| options.as_object().cloned()).unwrap_or_default();
         let made = format(s(target, "op").unwrap_or(""), &inputs, &options).map_err(Error::other)?;
         let mut output = Map::new();
         output.insert(s(target, "output").unwrap_or("").to_owned(), made);
         tried.output = Value::Object(output);
     } else if kind == "code" {
-        let inputs = render_deep(target.get("inputs").unwrap_or(&Value::Null), &**values);
+        let inputs = render_deep(target.get("inputs").unwrap_or(&Value::Null), &handed_on(&**values));
         let mut shown = Map::new();
         if !inputs.is_null() || target.get("inputs").is_some() {
             shown.insert("inputs".into(), inputs.clone());
         }
         tried.shown = Value::Object(shown);
         let scope = Scope { account_id: row.account_id.clone(), sub_account_id: row.sub_account_id.clone() };
-        let options = CodeOptions { only_record: Some(record_id.map(str::to_owned)), record: None, ask: None };
+        let options = CodeOptions { only_record: Some(record_id.map(str::to_owned)), record: None, ask: None, for_agent: crate::agent_tool::offered(&row.draft).is_some() };
         let ran = run_code_step(ctx, &scope, target, inputs.as_object().cloned().unwrap_or_default(), options).await?;
         tried.output = ran.run.outputs.map(Value::Object).unwrap_or(Value::Null);
         tried.error = ran.run.error;
@@ -361,17 +453,31 @@ async fn try_step(ctx: &Ctx, row: &crate::store::WorkflowRow, draft: &Value, tar
         };
         tried.printed = Some(ran.run.printed);
     } else if kind == "webhook" {
-        tried.shown = json!({
-            "method": target.get("method").cloned().unwrap_or(Value::Null),
-            "url": render(s(target, "url").unwrap_or(""), &**values, false),
-            "body": render_deep(target.get("body").unwrap_or(&Value::Null), &**values),
-        });
-        tried.error = Some("Requests from webhook steps go out through the outbound HTTP runner, which is not connected to this server yet.".to_owned());
-    } else if kind == "ai" {
+        let request = webhook_request(target, &**values);
+        tried.shown = json!({ "method": request.method, "url": request.url, "body": request.body.map(|body| serde_json::from_str(&body).unwrap_or(Value::Null)) });
+        let asked = one_step(row, target, record_id, trigger, false);
+        let out = ctx
+            .services
+            .outside(
+                Box::new(move |caller| {
+                    Box::pin(async move {
+                        match caller.call_with(TEST_STEP_TOOL, asked, NestedCallOptions::default()).await? {
+                            CallResult::Ok { data, .. } => Ok(data),
+                            CallResult::Err(error) => Err(Error::Tool(error)),
+                        }
+                    })
+                }),
+                Some(OutsideOptions { limit_seconds: None, again: Ok(OutsideAgain::KeptAnswers) }),
+            )
+            .await?;
+        tried.output = out.get("output").cloned().unwrap_or(Value::Null);
+        tried.error = s(&out, "reason").map(str::to_owned);
+    } else if kind == "ai" && !shown_only {
         let untrusted = untrusted_of(draft, Some(visitor.clone()));
-        let asked = ai_call(target, &**values, record_id, &[], &*untrusted);
+        let asked = ai_call(target, &**values, record_id, &[], &*untrusted, trigger);
         tried.shown = Value::Object(asked.input.clone());
-        match ctx.tools().call(&asked.tool, Value::Object(asked.input)).await? {
+        let held = NestedCallOptions { held_to: Some(HeldTo { tools: Some(ai_step_tools(target)), live: None }), ..NestedCallOptions::default() };
+        match ctx.tools().call_with(&asked.tool, Value::Object(asked.input), held).await? {
             CallResult::Err(error) => tried.error = Some(error.message),
             CallResult::Ok { data, .. } => {
                 tried.output = data.clone();
@@ -386,19 +492,7 @@ async fn try_step(ctx: &Ctx, row: &crate::store::WorkflowRow, draft: &Value, tar
             }
         }
     } else {
-        let mut extra = Obj::new();
-        extra.insert("input".into(), Value::Object(trigger.clone()));
-        let asked = json!({
-            "workflowId": row.id,
-            "stepId": s(target, "id").unwrap_or(""),
-            "recordId": record_id,
-            "testId": new_id(),
-            "revision": row.revision,
-            "version": null,
-            "dry": true,
-            "log": [entry(None, "started", None, extra)],
-        });
-        let out = match ctx.tools().call(TEST_STEP_TOOL, asked).await? {
+        let out = match ctx.tools().call(TEST_STEP_TOOL, one_step(row, target, record_id, trigger, !shown_only)).await? {
             CallResult::Ok { data, .. } => data,
             CallResult::Err(error) => return Err(Error::Tool(error)),
         };
@@ -417,14 +511,16 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let target = draft.get("steps").and_then(Value::as_array).and_then(|l| l.iter().find(|st| s(st, "id") == Some(step_id.as_str()))).cloned();
     let Some(target) = target else { return Err(invalid("stepId", &format!("This workflow has no step {step_id}.")).into()) };
     let record_id = s(&input, "recordId").map(str::to_owned);
-    if let Some(record_id) = &record_id {
-        require_live_record(&ctx, &scope, record_id).await?;
-    }
-    if s(&target, "kind") == Some("charge") && input.get("confirm") != Some(&Value::Bool(true)) {
-        let to = if record_id.as_deref().is_some_and(|r| !r.is_empty()) { " to this Record" } else { "" };
-        return Err(invalid("confirm", &format!("Step {} charges for real{to}; send confirm to run it.", s(&target, "id").unwrap_or(""))).into());
-    }
     let mut trigger: Obj = input.get("values").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut no_appointment = false;
+    if let Some(record_id) = &record_id {
+        let record = live_record(&ctx, &scope, record_id).await?;
+        if trigger.is_empty() && s(&input, "eventId").is_none() && record.kind == "contact" {
+            let (asked, facts) = own_appointment(&ctx, &draft, record_id).await?;
+            no_appointment = asked && facts.is_empty();
+            trigger = facts;
+        }
+    }
     if let Some(event_id) = s(&input, "eventId") {
         let started = find_enrollments(
             db,
@@ -466,7 +562,14 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
             (got.values, got.visitor)
         }
     };
-    let mut tried = Tried { shown: render_deep(&target, &*values), output: Value::Null, error: None, cost: Value::Null, printed: None };
+    let words = MergeWords::load(db, &tenant_place(&ctx.tenant)?, &[]).await?;
+    let kinds: Vec<String> = triggers_of(&draft).iter().filter_map(|t| s(t, "kind")).map(str::to_owned).collect();
+    let values = amounts_told(values, &trigger, money_facts(&kinds), Some(&words));
+    let mut filled = render_deep(&target, &*values);
+    if let (Some("tool"), Some(tool), Some(input)) = (s(&target, "kind"), s(&target, "tool"), target.get("input")) {
+        filled["input"] = render_input(tool, input, &*values);
+    }
+    let mut tried = Tried { shown: filled, output: Value::Null, error: None, cost: Value::Null, printed: None };
     if let Err(failure) = try_step(&ctx, &row, &draft, &target, record_id.as_deref(), &trigger, &values, &visitor, &mut tried).await {
         match &failure {
             Error::NeedsPerson(_) => return Err(failure),
@@ -475,6 +578,9 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         tried.error = Some(message_of(&failure));
         tried.output = Value::Null;
+    }
+    if no_appointment {
+        without_appointment(&mut tried.output);
     }
     let mut shown = tried.shown;
     if !trigger.is_empty()
@@ -492,7 +598,7 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(printed) = tried.printed {
         out.insert("printed".into(), json!(printed));
     }
-    Ok(Value::Object(out))
+    Ok(said_as_seen(&Value::Object(out), &hidden_addresses(&ctx.visibility.hidden_fields)))
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -501,7 +607,7 @@ pub fn tools() -> Vec<Tool> {
         calls: Some(Calls::Any),
         includes: vec![TEST_STEP_TOOL],
         title: "Test a workflow",
-        description: "Runs a workflow on one Record before publishing: dry by default (what each step would read, change and send), or for real on that Record only, each step as a run runs it. Waits stop the test unless skipWaits. A real test of a workflow that charges money needs confirm. Tests never count in stats or live Enrollments.",
+        description: "Runs a workflow on one Record before publishing: dry by default (what each step would read, change and send; a step it only shows says not-run), or for real on that Record only, each step as a run runs it. An agent's real test runs only on the Contact of the User it works for; on anyone else, and in a step that could reach someone else, it shows what would be sent and to whom. Each step's sends say what went, or would have gone, and to whom. Waits stop the test unless skipWaits. A workflow an appointment starts is tested on the Contact's latest one unless sample gives another. A real test of a workflow that charges money needs confirm. Tests never count in stats or live Enrollments.",
         input: z::object([
             ("workflowId", id()),
             ("recordId", id()),
@@ -536,16 +642,15 @@ pub fn tools() -> Vec<Tool> {
     let step_tool = workflow_tool(Tool {
         name: "workflows.test.step",
         calls: Some(Calls::Any),
-        includes: vec![SEND_LIMIT_CHECK, TEST_STEP_TOOL],
+        includes: vec![SEND_LIMIT_CHECK, TEST_STEP_TOOL, "custom-values.list", "phone-numbers.list"],
         title: "Test one step",
-        description: "Runs one step with real data: a Record, a past event, or values given. A step that sends acts for real on that Record, as a test usually does; a step that charges money needs confirm.",
+        description: "Tests one step with real data: a Record, a past event, or values given. A formatter, a code step, an AI step (an agent's tools too) and a webhook's request really run, once; any other step, such as a message or a charge, is only shown.",
         input: z::object([
             ("workflowId", id()),
             ("stepId", key()),
             ("recordId", id().optional()),
             ("eventId", z::string().optional()),
             ("values", z::record(z::string(), z::unknown()).optional()),
-            ("confirm", z::boolean().default(false)),
         ]),
         output: z::object([("input", z::unknown()), ("output", z::unknown()), ("error", z::string().nullable()), ("cost", money().nullable()), ("printed", z::array(z::string()).optional())]),
         tables: vec!["workflow_test_runs"],

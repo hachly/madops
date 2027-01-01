@@ -9,6 +9,8 @@ export type CampaignStatus = 'draft' | 'waiting-approval' | 'scheduled' | 'publi
 export const STATUS_FILTERS = ['draft', 'waiting-approval', 'scheduled', 'sent', 'failed'] as const;
 export type ApprovalState = 'none' | 'requested' | 'approved' | 'rejected';
 
+export type SentTo = { count: number; of: number } | null;
+
 export interface CalendarItem {
   id: string;
   type: CampaignType;
@@ -22,6 +24,7 @@ export interface CalendarItem {
   approval: ApprovalState;
   outside: boolean;
   summary: string;
+  sentTo: SentTo;
   seriesId?: string | null;
 }
 
@@ -78,16 +81,6 @@ export interface PostRules {
   firstComment: boolean;
 }
 
-export interface SocialNetworkInfo {
-  name: string;
-  label: string;
-  kind: SocialAccount['kind'];
-  signIn: boolean;
-  closedToOutsideAgents: boolean;
-  outsideAgentsDraftOnly: boolean;
-  rules: PostRules;
-}
-
 export interface PostMedia {
   fileId: string | null;
   url: string;
@@ -117,6 +110,7 @@ export interface SocialPost {
   status: CampaignStatus;
   scheduledAt: string | null;
   accountIds: string[];
+  editableAccountIds: string[] | null;
   text: string;
   media: PostMedia[];
   link: string | null;
@@ -137,24 +131,9 @@ export interface SocialPost {
   approvalRequest?: ApprovalRequest | null;
 }
 
-export interface Invite {
-  id: string;
-  email: string;
-  status: 'active' | 'revoked';
-  expired: boolean;
-  expiresAt: string;
-  requestedBy: string;
-  requesterName: string;
-  emailStatus: string | null;
-  emailDetail: string | null;
-  accountIds: string[];
-  createdAt: string;
-}
-
 export const NOT_GONE: readonly CampaignStatus[] = ['draft', 'waiting-approval', 'scheduled', 'failed'];
 
 export const CAMPAIGN_READS = ['campaigns.list', 'campaigns.get', 'social.posts.list', 'social.posts.get', 'email-campaigns.get', 'ads.get', 'ads.list'] as const;
-export const ACCOUNT_READS = ['social-accounts.list', 'social-accounts.get', 'social-accounts.invites.list'] as const;
 
 export type Tone = 'neutral' | 'accent' | 'danger' | 'warning' | 'success';
 

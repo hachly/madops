@@ -16,7 +16,7 @@ use madops_base::z;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::availability::{Busy, BusyRow, SeriesException, SeriesRule, SeriesSource, busy_elsewhere, live, occurrences_of};
+use crate::availability::{Busy, BusyRow, SeriesException, SeriesRule, SeriesSource, busy_elsewhere, held_times, live, occurrences_of};
 use crate::booking::BOOKING_KIND;
 use crate::defs;
 use crate::schemas::id;
@@ -25,8 +25,6 @@ use crate::time::{DAY, spoken};
 use crate::tools::calendars::CALENDARS;
 use crate::tools::common::str_of;
 use crate::tools::trash::tell_restored_clashes;
-
-pub const CLASHES_CHECK: &str = "calendars.bookings.clashes.check";
 
 const ATTENTION_KEY: &str = "bookings-clash-elsewhere";
 const CLASHES_FOUND: &str = "calendars.bookings.clashes-elsewhere";
@@ -131,8 +129,8 @@ pub async fn clashes_elsewhere(db: &Db, place: &Place, now: i64) -> Result<Vec<C
     }
     let mut found: Vec<(String, ClashElsewhere)> = Vec::new();
     for (b, zone) in &timed {
-        for o in occurrences_of(&b.series(), None)? {
-            if o.state == "cancelled" || o.end <= now || o.start >= until {
+        for o in held_times(&b.series(), None)? {
+            if o.end <= now || o.start >= until {
                 continue;
             }
             let others = overlaps_of(&b.user_ids, o.start, o.end, &elsewhere);

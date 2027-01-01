@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use madops_base::db::{Database, TxOptions};
+use madops_base::db::Database;
 use madops_base::error::Error;
 use madops_base::params;
 use madops_base::secrets::secrets;
@@ -39,7 +39,7 @@ pub struct Held {
 
 async fn secret_of(database: &Database, place: &GrantPlace, secret_id: String) -> Result<Option<String>, CallError> {
     database
-        .with_tenant(&as_system(place), &TxOptions::default(), |db| async move { secrets::get(&db, &secret_id, SOCIAL_TOKEN).await })
+        .with_side_tenant(&as_system(place), |db| async move { secrets::get(&db, &secret_id, SOCIAL_TOKEN).await })
         .await
         .map_err(CallError::Other)
 }
@@ -352,7 +352,7 @@ impl SocialProvider {
         let result = committed.result;
         match &result {
             SendResult::Uncertain => return Ok(result),
-            SendResult::NotWritten => {
+            SendResult::NotWritten | SendResult::Unavailable { .. } => {
                 self.settle_quietly(&reference, Receipt::Drop).await;
                 return Ok(result);
             }
@@ -446,10 +446,6 @@ impl SocialProvider {
             Found::Lookup(LookupResult::ProviderId(id)) => {
                 self.settle_stage(reference, Receipt::Accepted(Some(id.clone()), None)).await?;
                 LookupResult::ProviderId(id)
-            }
-            Found::Lookup(LookupResult::Bool(false)) => {
-                self.settle_stage(reference, Receipt::Drop).await?;
-                LookupResult::Bool(false)
             }
             Found::Lookup(other) => other,
         })

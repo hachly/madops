@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, BrandMark, Button, Card, Icon, Mono, Skeleton } from '@mados/ui';
+import { Badge, BrandMark, Button, Card, Icon, Mono, Notice, Skeleton } from '@mados/ui';
 import { Download } from 'lucide-react';
 import { Link, useParams } from '@tanstack/react-router';
 import { ApiProvider, useSession, useToolQuery } from '../api/api-context.tsx';
@@ -51,6 +51,15 @@ function ExportLink({ id }: { id: string }) {
               <p className="text-small text-text-muted">
                 {t('toolLink.export.until')} <Mono>{format.dateTime(new Date(data.expiresAt))}</Mono>
               </p>
+            ) : null}
+            {data.error ? <Notice tone="danger" title={data.error} /> : null}
+            {data.downloadUrl && data.fileName ? (
+              <Button asChild variant="secondary" size="sm" className="self-start">
+                <a href={data.downloadUrl} data-testid="tool-link-export-file">
+                  <Icon icon={Download} size="sm" />
+                  {t('toolLink.export.download', { name: data.fileName })}
+                </a>
+              </Button>
             ) : null}
             {data.csv !== null && data.fileName !== null ? (
               <>

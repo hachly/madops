@@ -4,17 +4,20 @@
 
 use std::collections::{HashMap, HashSet};
 
+use madops_base::context::Ctx;
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
-use madops_base::record::{Place, rows, text};
+use madops_base::record::{Place, find_records, rows, staff_here, text};
+use madops_base::seams::declared::platform::BusinessHoursOf;
 use madops_base::shared::native::{self, Schedule};
+pub use madops_base::shared::native::Busy;
 use madops_base::shared::recurrence::recurrence_instant;
 use madops_base::shared::wall_clock;
 use serde_json::{Value, json};
 
 use crate::store::kinds;
-use crate::time::{DAY, Hours, MINUTE, Rule, Span, WEEKDAYS, Window, WeekDay, add_days, covers, intersect, local_of, merge, open_spans, overlaps, resolve_local, rule_dates};
+use crate::time::{windows_on, DAY, Hours, MINUTE, Rule, Span, Window, WeekDay, add_days, covers, intersect, local_of, merge, open_spans, overlaps, resolve_local, rule_dates};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeriesSegment {
@@ -102,6 +105,9 @@ pub struct SeriesException {
     pub end: Option<String>,
     pub status: Option<String>,
     pub reschedules: Option<i64>,
+    pub cancelled_at: Option<String>,
+    pub no_show_at: Option<String>,
+    pub moved_at: Value,
 }
 
 impl SeriesException {
@@ -113,6 +119,9 @@ impl SeriesException {
             end: opt_string(v, "end"),
             status: opt_string(v, "status"),
             reschedules: v.get("reschedules").and_then(Value::as_f64).map(|n| n as i64),
+            cancelled_at: opt_string(v, "cancelledAt"),
+            no_show_at: opt_string(v, "noShowAt"),
+            moved_at: v.get("movedAt").cloned().unwrap_or(Value::Null),
         }
     }
 
@@ -151,6 +160,22 @@ pub fn occurrences_of(row: &SeriesSource, range: Option<Range>) -> Result<Vec<Oc
         return Ok(vec![Occurrence { original_date: None, state: "booked", start: row.start_at, end: row.end_at }]);
     };
     map_series(rule, row.exceptions, |o, _, _| o, range)
+}
+
+fn no_show_at(exceptions: &[SeriesException], o: &Occurrence) -> Option<i64> {
+    let date = o.original_date.as_deref().unwrap_or("");
+    exceptions.iter().find(|e| e.original_date == date).and_then(|e| e.no_show_at.as_deref()).map(ms_of)
+}
+
+pub fn held_times(row: &SeriesSource, range: Option<Range>) -> Result<Vec<Occurrence>, Error> {
+    let mut found = occurrences_of(row, range)?;
+    found.retain_mut(|o| {
+        if let Some(at) = no_show_at(row.exceptions, o) {
+            o.end = o.end.min(at);
+        }
+        o.state != "cancelled" && o.start < o.end
+    });
+    Ok(found)
 }
 
 pub fn series_occurrences(rule: &SeriesRule, exceptions: &[SeriesException]) -> Result<Vec<Occurrence>, Error> {
@@ -289,20 +314,6 @@ pub fn block_occurrences(data: &Value, range: Option<Range>) -> Result<Vec<Occur
     occurrences_of(&source, range)
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Busy {
-    pub block_id: Option<String>,
-    pub booking_id: Option<String>,
-    pub calendar_id: Option<String>,
-    pub user_ids: Vec<String>,
-    pub resource_ids: Vec<String>,
-    pub start: i64,
-    pub end: i64,
-    pub seats: i64,
-    pub buffer_before: i64,
-    pub buffer_after: i64,
-}
-
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
@@ -354,6 +365,7 @@ pub async fn block_busy(db: &Db, place: &Place, who: &Who<'_>, from: i64, to: i6
                 seats: 1,
                 buffer_before: 0,
                 buffer_after: 0,
+                same_visit: false,
             });
         }
     }
@@ -377,6 +389,7 @@ pub struct BusyRow {
     pub resource_ids: Vec<String>,
     pub buffer_before: i64,
     pub buffer_after: i64,
+    pub same_visit: bool,
     pub recurrence: Option<SeriesRule>,
     pub exceptions: Vec<SeriesException>,
 }
@@ -394,6 +407,7 @@ impl BusyRow {
             resource_ids: strings(&row.value("resource_ids")),
             buffer_before: row.i64("buffer_before").unwrap_or(0),
             buffer_after: row.i64("buffer_after").unwrap_or(0),
+            same_visit: row.bool("same_visit") == Some(true),
             recurrence: SeriesRule::from_value(&row.value("recurrence")),
             exceptions: SeriesException::list(&row.value("exceptions")),
         }
@@ -404,17 +418,37 @@ impl BusyRow {
     }
 }
 
-pub async fn busy_times(db: &Db, place: &Place, user_ids: &[String], resource_ids: &[String], from: i64, to: i64, except_ids: &[String]) -> Result<Vec<Busy>, Error> {
-    if user_ids.is_empty() && resource_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+pub fn is_class(cal: &Value) -> bool {
+    int(cal, "seats") > 1 && cal.get("rental").is_none_or(Value::is_null)
+}
+
+pub type Handed = HashMap<(String, i64), Vec<String>>;
+
+pub async fn handed_over(db: &Db, place: &Place, from: i64, to: i64) -> Result<Handed, Error> {
+    let found = rows(
+        db,
+        "SELECT data FROM calendar_objects WHERE sub_account_id = $1 AND account_id = $2 AND kind = $3 AND deleted_at IS NULL
+       AND (data->>'start')::timestamptz >= $4 AND (data->>'start')::timestamptz < $5",
+        &[text(&place.sub_account_id), text(&place.account_id), text(kinds::HANDOVER), text(&iso_ms(from)), text(&iso_ms(to))],
+    )
+    .await?;
+    let data = found.iter().map(|row| row.value("data"));
+    Ok(data.map(|d| ((opt_string(&d, "calendarId").unwrap_or_default(), ms_of(d.get("start").and_then(Value::as_str).unwrap_or(""))), strings(d.get("userIds").unwrap_or(&Value::Null)))).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn busy_times(db: &Db, place: &Place, calendar_id: &str, user_ids: &[String], resource_ids: &[String], handed: &Handed, from: i64, to: i64, except_ids: &[String]) -> Result<Vec<Busy>, Error> {
+    let mut calendar_ids = vec![calendar_id.to_owned()];
+    calendar_ids.extend(handed.iter().filter(|(_, to)| to.iter().any(|id| user_ids.contains(id))).map(|((calendar, _), _)| calendar.clone()));
     let sql = format!(
-        "SELECT id, calendar_id, status, start_at, end_at, seats, user_ids, resource_ids, buffer_before, buffer_after, recurrence, exceptions
+        "SELECT id, calendar_id, status, start_at, end_at, seats, user_ids, resource_ids, buffer_before, buffer_after, recurrence, exceptions,
+       visit_id IN (SELECT visit_id FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($7::uuid[])) AS same_visit
      FROM bookings
      WHERE sub_account_id = $1 AND account_id = $2 AND {}
-       AND (user_ids && $3::uuid[] OR resource_ids && $4::uuid[])
+       AND (calendar_id = ANY ($8::uuid[]) OR user_ids && $3::uuid[] OR resource_ids && $4::uuid[])
        AND start_at < $6 AND coalesce(series_end_at, CASE WHEN recurrence IS NULL THEN end_at ELSE 'infinity'::timestamptz END) > $5
-       AND NOT (id = ANY ($7::uuid[]))",
+       AND NOT (id = ANY ($7::uuid[]))
+     ORDER BY created_at, id",
         live()
     );
     let found = rows(
@@ -428,28 +462,30 @@ pub async fn busy_times(db: &Db, place: &Place, user_ids: &[String], resource_id
             text(&iso_ms(from - DAY)),
             text(&iso_ms(to + DAY)),
             Param::array(except_ids),
+            Param::array(&calendar_ids),
         ],
     )
     .await?;
     let mut out = outside_busy(db, place, user_ids, from - DAY, to + DAY, except_ids).await?;
     out.extend(busy_elsewhere(db, user_ids, from, to).await?);
-    out.extend(block_busy(db, place, &Who { user_ids, resource_ids, calendar_ids: &[] }, from, to).await?);
+    out.extend(block_busy(db, place, &Who { user_ids, resource_ids, calendar_ids: &[calendar_id.to_owned()] }, from, to).await?);
     for row in found.iter().map(BusyRow::from_row) {
-        for o in occurrences_of(&row.series(), Some(Range { from: Some(from - DAY), to: Some(to + DAY) }))? {
-            if o.state == "cancelled" || o.end < from - DAY || o.start > to + DAY {
+        for o in held_times(&row.series(), Some(Range { from: Some(from - DAY), to: Some(to + DAY) }))? {
+            if o.end < from - DAY || o.start > to + DAY {
                 continue;
             }
             out.push(Busy {
                 block_id: None,
                 booking_id: Some(row.id.clone()),
                 calendar_id: Some(row.calendar_id.clone()),
-                user_ids: row.user_ids.clone(),
+                user_ids: handed.get(&(row.calendar_id.clone(), o.start)).unwrap_or(&row.user_ids).clone(),
                 resource_ids: row.resource_ids.clone(),
                 start: o.start,
                 end: o.end,
                 seats: row.seats,
                 buffer_before: row.buffer_before,
-                buffer_after: row.buffer_after,
+                buffer_after: if no_show_at(&row.exceptions, &o).is_some() { 0 } else { row.buffer_after },
+                same_visit: row.same_visit,
             });
         }
     }
@@ -468,8 +504,8 @@ pub async fn busy_elsewhere(db: &Db, user_ids: &[String], from: i64, to: i64) ->
     .await?;
     let mut out = Vec::new();
     for row in found.iter().map(BusyRow::from_row) {
-        for o in occurrences_of(&row.series(), Some(Range { from: Some(from - DAY), to: Some(to + DAY) }))? {
-            if o.state == "cancelled" || o.end < from - DAY || o.start > to + DAY {
+        for o in held_times(&row.series(), Some(Range { from: Some(from - DAY), to: Some(to + DAY) }))? {
+            if o.end < from - DAY || o.start > to + DAY {
                 continue;
             }
             out.push(Busy {
@@ -482,7 +518,8 @@ pub async fn busy_elsewhere(db: &Db, user_ids: &[String], from: i64, to: i64) ->
                 end: o.end,
                 seats: 1,
                 buffer_before: row.buffer_before,
-                buffer_after: row.buffer_after,
+                buffer_after: if no_show_at(&row.exceptions, &o).is_some() { 0 } else { row.buffer_after },
+                same_visit: row.same_visit,
             });
         }
     }
@@ -526,6 +563,7 @@ pub async fn outside_busy(db: &Db, place: &Place, user_ids: &[String], from: i64
             seats: 1,
             buffer_before: 0,
             buffer_after: 0,
+            same_visit: false,
         })
         .collect())
 }
@@ -574,12 +612,25 @@ pub struct Setting {
     pub calendar_id: String,
     pub cal: Value,
     pub rules: CalRules,
+    pub usual: Hours,
     pub user_hours: HashMap<String, Hours>,
     pub resource_hours: HashMap<String, Hours>,
     pub busy: Vec<Busy>,
+    pub classes: HashMap<(i64, i64), Team>,
+    pub handed: HashMap<i64, Vec<String>>,
     pub now: i64,
     pub window: bool,
     pub by_hand: bool,
+}
+
+impl Setting {
+    fn rents_units(&self) -> bool {
+        self.rules.seats > 1 && !is_class(&self.cal)
+    }
+
+    fn names_units(&self) -> bool {
+        self.cal["resources"]["pick"] == "one-of"
+    }
 }
 
 pub fn default_week(time_zone: &str) -> Hours {
@@ -590,6 +641,7 @@ pub fn default_week(time_zone: &str) -> Hours {
             .map(|day| WeekDay { day: (*day).to_owned(), windows: vec![Window { opens: "09:00".into(), closes: "17:00".into() }] })
             .collect(),
         exceptions: Vec::new(),
+        closed: Vec::new(),
     }
 }
 
@@ -598,7 +650,7 @@ pub struct TeamHours {
     pub resources: HashMap<String, Hours>,
 }
 
-pub async fn hours_of(db: &Db, place: &Place, user_ids: &[String], resource_ids: &[String], calendar_zone: &str) -> Result<TeamHours, Error> {
+pub async fn hours_of(db: &Db, place: &Place, user_ids: &[String], resource_ids: &[String]) -> Result<TeamHours, Error> {
     let mut users = HashMap::new();
     let mut resources = HashMap::new();
     if !user_ids.is_empty() {
@@ -628,11 +680,6 @@ pub async fn hours_of(db: &Db, place: &Place, user_ids: &[String], resource_ids:
             }
         }
     }
-    for id in user_ids {
-        if !users.contains_key(id) {
-            users.insert(id.clone(), default_week(calendar_zone));
-        }
-    }
     Ok(TeamHours { users, resources })
 }
 
@@ -640,6 +687,9 @@ pub fn teams_of(cal: &Value, picked_user: Option<&str>, round_robin_order: Optio
     let assignment = cal.get("assignment").cloned().unwrap_or(Value::Null);
     let pool = strings(assignment.get("userIds").unwrap_or(&Value::Null));
     let mode = assignment.get("mode").and_then(Value::as_str).unwrap_or("");
+    if mode == NOBODY {
+        return Vec::new();
+    }
     let users: Vec<Vec<String>> = if pool.is_empty() {
         vec![Vec::new()]
     } else if mode == "collective" {
@@ -679,25 +729,24 @@ fn refused(why: &'static str) -> Fit {
     Fit { ok: false, why: Some(why), seats_left: None }
 }
 
-fn user_hours<'a>(s: &'a Setting, id: &str, fallback: &'a Hours) -> &'a Hours {
-    s.user_hours.get(id).unwrap_or(fallback)
+fn user_hours<'a>(s: &'a Setting, id: &str) -> &'a Hours {
+    s.user_hours.get(id).or(s.rules.hours.as_ref()).unwrap_or(&s.usual)
 }
 
 fn open_for(s: &Setting, team: &Team, from: i64, to: i64, duration: i64) -> Vec<Span> {
     let spans = |hours: &Hours| merge(&booking_hours(hours, from, to, duration));
-    let fallback = default_week(&s.rules.time_zone);
     let mut sets: Vec<Vec<Span>> = Vec::new();
     if let Some(hours) = &s.rules.hours {
         sets.push(spans(hours));
     }
     for id in &team.user_ids {
-        sets.push(spans(user_hours(s, id, &fallback)));
+        sets.push(spans(user_hours(s, id)));
     }
     for id in &team.resource_ids {
         sets.push(s.resource_hours.get(id).map(spans).unwrap_or_default());
     }
     if sets.is_empty() {
-        sets.push(spans(&fallback));
+        sets.push(spans(&s.usual));
     }
     let mut open = sets[0].clone();
     for next in &sets[1..] {
@@ -712,15 +761,35 @@ pub struct FitOptions<'a> {
     pub skip_rules: bool,
 }
 
+pub fn class_team(s: &Setting, team: &Team, start: i64, end: i64) -> Option<Team> {
+    let (on, handed) = (s.classes.get(&(start, end)), s.handed.get(&start));
+    if on.is_none() && handed.is_none() {
+        return None;
+    }
+    let mut out = on.unwrap_or(team).clone();
+    if let Some(users) = handed {
+        out.user_ids = users.clone();
+    } else if out.user_ids.is_empty() {
+        out.user_ids = team.user_ids.clone();
+    }
+    Some(out)
+}
+
 pub fn fits(s: &Setting, team: &Team, start: i64, end: i64, seats: i64, options: FitOptions) -> Fit {
+    let class = class_team(s, team, start, end);
     let computed;
-    let open: &[Span] = match options.open {
-        Some(open) => open,
-        None => {
-            computed = open_for(s, team, start - DAY, start + DAY, end - start);
+    let open: &[Span] = match (options.open, &class) {
+        (Some(open), None) => open,
+        _ => {
+            let mut works = class.as_ref().unwrap_or(team).clone();
+            if s.handed.contains_key(&start) {
+                works.user_ids = if s.rules.hours.is_some() { Vec::new() } else { team.user_ids.clone() };
+            }
+            computed = open_for(s, &works, start - DAY, start + DAY, end - start);
             &computed
         }
     };
+    let team = class.as_ref().unwrap_or(team);
     if team.resource_ids.iter().any(|id| !s.resource_hours.contains_key(id)) {
         return refused("hours");
     }
@@ -745,7 +814,8 @@ pub fn fits(s: &Setting, team: &Team, start: i64, end: i64, seats: i64, options:
     let members: HashSet<&String> = team.user_ids.iter().chain(team.resource_ids.iter()).collect();
     let of_members = |b: &Busy| b.user_ids.iter().chain(b.resource_ids.iter()).any(|id| members.contains(id));
     let holds_the_team = |b: &Busy| if members.is_empty() { b.calendar_id.as_deref() == Some(s.calendar_id.as_str()) } else { of_members(b) };
-    let mut taken = 0;
+    let rental = s.rents_units();
+    let mut taken = if rental { native::UnitsInUse::of(&s.calendar_id, &s.busy, before, after).most(start, end) } else { 0 };
     for b in &s.busy {
         if b.block_id.is_some() {
             let blocks = match &b.calendar_id {
@@ -757,7 +827,11 @@ pub fn fits(s: &Setting, team: &Team, start: i64, end: i64, seats: i64, options:
             }
             continue;
         }
-        if s.rules.seats > 1 && b.calendar_id.as_deref() == Some(s.calendar_id.as_str()) && b.start == start && b.end == end {
+        if rental && b.calendar_id.as_deref() == Some(s.calendar_id.as_str()) {
+            if !s.names_units() || !b.resource_ids.iter().any(|id| team.resource_ids.contains(id)) {
+                continue;
+            }
+        } else if s.rules.seats > 1 && b.calendar_id.as_deref() == Some(s.calendar_id.as_str()) && b.start == start && b.end == end {
             taken += b.seats;
             continue;
         }
@@ -765,7 +839,8 @@ pub fn fits(s: &Setting, team: &Team, start: i64, end: i64, seats: i64, options:
             continue;
         }
         let theirs = Span { start: b.start - b.buffer_before * MINUTE, end: b.end + b.buffer_after * MINUTE };
-        if overlaps(padded, Span { start: b.start, end: b.end }) || overlaps(mine, theirs) {
+        let their_time = Span { start: b.start, end: b.end };
+        if overlaps(mine, their_time) || !b.same_visit && (overlaps(padded, their_time) || overlaps(mine, theirs)) {
             return refused("busy");
         }
     }
@@ -779,9 +854,26 @@ pub fn fits(s: &Setting, team: &Team, start: i64, end: i64, seats: i64, options:
     Fit { ok: true, why: None, seats_left: if s.rules.seats > 1 { Some(left) } else { None } }
 }
 
+pub fn outside_hours(s: &Setting, teams: &[Team], start: i64, end: i64) -> bool {
+    !teams.is_empty() && teams.iter().all(|team| fits(s, team, start, end, 1, FitOptions::default()).why == Some("hours"))
+}
+
 pub fn working(s: &Setting, team: &Team, start: i64, end: i64) -> bool {
-    let fallback = default_week(&s.rules.time_zone);
-    team.user_ids.iter().all(|id| covers(&merge(&open_spans(user_hours(s, id, &fallback), start - DAY, end + DAY)), start, end))
+    team.user_ids.iter().all(|id| covers(&merge(&open_spans(user_hours(s, id), start - DAY, end + DAY)), start, end))
+}
+
+pub fn closed_on(s: &Setting, team: &Team, start: i64, end: i64) -> bool {
+    let mut kept: Vec<&Hours> = s.rules.hours.iter().collect();
+    kept.extend(team.user_ids.iter().map(|id| user_hours(s, id)));
+    kept.extend(team.resource_ids.iter().filter_map(|id| s.resource_hours.get(id)));
+    if kept.is_empty() {
+        kept.push(&s.usual);
+    }
+    kept.into_iter().any(|hours| {
+        let date = local_of(start, &hours.time_zone).date;
+        let differs = hours.exceptions.iter().chain(&hours.closed).any(|e| e.date == date);
+        (differs || windows_on(hours, &date).is_empty()) && !covers(&merge(&open_spans(hours, start - DAY, end + DAY)), start, end)
+    })
 }
 
 pub fn by_hand_team(setting: &Setting, loose: &Setting, teams: &[Team], occurrences: &[Span], seats: i64, round_robin: bool) -> Option<Team> {
@@ -811,12 +903,11 @@ pub fn narrowed_by(s: &Setting, teams: &[Team], from: i64, to: i64) -> Team {
         return Team::default();
     }
     let lacks = |hours: Option<&Hours>| length_in(&intersect(&open, &hours.map(|h| merge(&open_spans(h, from, to))).unwrap_or_default()), from, to) < want;
-    let fallback = default_week(&s.rules.time_zone);
     let mut users: Vec<String> = Vec::new();
     let mut resources: Vec<String> = Vec::new();
     for team in teams {
         for id in &team.user_ids {
-            if lacks(Some(user_hours(s, id, &fallback))) && !users.contains(id) {
+            if lacks(Some(user_hours(s, id))) && !users.contains(id) {
                 users.push(id.clone());
             }
         }
@@ -833,10 +924,9 @@ fn anchors_of(s: &Setting, team: &Team, from: i64, to: i64) -> Vec<Span> {
     if let Some(hours) = &s.rules.hours {
         return open_spans(hours, from, to);
     }
-    let fallback = default_week(&s.rules.time_zone);
     let mut anchors = Vec::new();
     for id in &team.user_ids {
-        anchors.extend(open_spans(user_hours(s, id, &fallback), from, to));
+        anchors.extend(open_spans(user_hours(s, id), from, to));
     }
     for id in &team.resource_ids {
         if let Some(hours) = s.resource_hours.get(id) {
@@ -844,7 +934,7 @@ fn anchors_of(s: &Setting, team: &Team, from: i64, to: i64) -> Vec<Span> {
         }
     }
     if team.user_ids.is_empty() && team.resource_ids.is_empty() {
-        anchors.extend(open_spans(&fallback, from, to));
+        anchors.extend(open_spans(&s.usual, from, to));
     }
     anchors
 }
@@ -877,17 +967,8 @@ pub struct SlotFound {
 }
 
 fn open_all_week(hours: &Hours) -> bool {
-    WEEKDAYS.iter().all(|day| {
-        let mut ends: HashSet<String> = HashSet::from(["00:00".to_owned()]);
-        let mut windows: Vec<&Window> = hours.weekly.iter().filter(|w| w.day == *day).flat_map(|w| w.windows.iter()).collect();
-        windows.sort_by(|a, b| madops_base::json::js_cmp(&a.opens, &b.opens));
-        for w in windows {
-            if ends.contains(&w.opens) {
-                ends.insert(w.closes.clone());
-            }
-        }
-        ends.contains("24:00")
-    })
+    let plain = Hours { time_zone: "UTC".to_owned(), weekly: hours.weekly.clone(), exceptions: Vec::new(), closed: Vec::new() };
+    covers(&merge(&open_spans(&plain, 0, 7 * DAY)), 0, 7 * DAY)
 }
 
 fn booking_hours(hours: &Hours, from: i64, to: i64, duration: i64) -> Vec<Span> {
@@ -898,7 +979,7 @@ fn booking_hours(hours: &Hours, from: i64, to: i64, duration: i64) -> Vec<Span> 
         return spans;
     }
     let exceptions: Option<Vec<i64>> = if open_all_week(hours) {
-        let mut at: Vec<i64> = hours.exceptions.iter().map(|e| resolve_local(&e.date, "00:00", &hours.time_zone, None).at).collect();
+        let mut at: Vec<i64> = hours.exceptions.iter().chain(&hours.closed).map(|e| resolve_local(&e.date, "00:00", &hours.time_zone, None).at).collect();
         at.sort_unstable();
         Some(at)
     } else {
@@ -978,12 +1059,11 @@ fn schedule(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64, seats
         shared.insert(key, id);
         id
     };
-    let fallback = default_week(&cal.time_zone);
     let mut choices: Vec<native::Team> = Vec::new();
     for (id, team) in teams.iter().enumerate() {
         let mut spans: Vec<u32> = cal.hours.as_ref().map(|h| vec![index(h)]).unwrap_or_default();
         for user in &team.user_ids {
-            spans.push(index(s.user_hours.get(user).unwrap_or(&fallback)));
+            spans.push(index(user_hours(s, user)));
         }
         let mut missing = false;
         for resource in &team.resource_ids {
@@ -999,28 +1079,13 @@ fn schedule(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64, seats
             continue;
         }
         if spans.is_empty() {
-            spans.push(index(&fallback));
+            spans.push(index(&s.usual));
         }
         choices.push(native::Team { id: id as u32, user_ids: team.user_ids.clone(), resource_ids: team.resource_ids.clone(), hours: spans });
     }
     Some(Schedule {
         calendar_id: s.calendar_id.clone(),
-        busy: s
-            .busy
-            .iter()
-            .map(|b| native::Busy {
-                booking_id: b.booking_id.clone(),
-                block_id: b.block_id.clone(),
-                calendar_id: b.calendar_id.clone(),
-                user_ids: b.user_ids.clone(),
-                resource_ids: b.resource_ids.clone(),
-                start: b.start,
-                end: b.end,
-                seats: b.seats,
-                buffer_before: b.buffer_before,
-                buffer_after: b.buffer_after,
-            })
-            .collect(),
+        busy: s.busy.clone(),
         starts: None,
         teams: choices,
         hours,
@@ -1034,6 +1099,8 @@ fn schedule(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64, seats
         after: cal.buffer_after_minutes * MINUTE,
         capacity: cal.seats,
         requested: seats,
+        rental: s.rents_units(),
+        named_units: s.names_units(),
         step: cal.slot_interval_minutes.max(1) * MINUTE,
         duration: minutes * MINUTE,
     })
@@ -1049,14 +1116,46 @@ pub fn available_starts(s: &Setting, teams: &[Team], starts: &[i64], minutes: i6
     }
     let from = starts.iter().copied().min().unwrap_or(0);
     let to = starts.iter().map(|s| s + 1).max().unwrap_or(0);
-    let Some(mut plan) = schedule(s, teams, from, to, minutes, seats) else {
-        return Ok(starts.iter().copied().filter(|at| teams.iter().any(|team| fits(s, team, *at, at + minutes * MINUTE, seats, FitOptions::default()).ok)).collect());
-    };
-    plan.starts = Some(starts.to_vec());
-    Ok(run_slots(&plan)?.into_iter().map(|slot| slot.start).collect())
+    let length = minutes * MINUTE;
+    let free = |at: &i64| teams.iter().any(|team| fits(s, team, *at, at + length, seats, FitOptions::default()).ok);
+    let Some(mut plan) = schedule(s, teams, from, to, minutes, seats) else { return Ok(starts.iter().copied().filter(free).collect()) };
+    let (classes, others): (Vec<i64>, Vec<i64>) = starts.iter().partition(|at| teams.first().is_some_and(|t| class_team(s, t, **at, **at + length).is_some()));
+    plan.starts = Some(others);
+    Ok(run_slots(&plan)?.into_iter().map(|slot| slot.start).chain(classes.into_iter().filter(free)).collect())
 }
 
 pub fn slots(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64, seats: i64) -> Result<Vec<SlotFound>, Error> {
+    let mut found = open_slots(s, teams, from, to, minutes, seats)?;
+    let length = minutes * MINUTE;
+    let classes: HashSet<i64> = s.classes.keys().filter(|(start, end)| end - start == length).map(|(start, _)| *start).chain(s.handed.keys().copied()).filter(|at| *at >= from && *at < to).collect();
+    if classes.is_empty() || teams.is_empty() {
+        return Ok(found);
+    }
+    found.retain(|slot| !classes.contains(&slot.start));
+    for start in classes {
+        let Some(team) = teams.iter().find(|t| on_grid(s, t, start)) else { continue };
+        let fit = fits(s, team, start, start + length, seats, FitOptions::default());
+        if fit.ok {
+            found.push(SlotFound { start, end: start + length, team: class_team(s, team, start, start + length).unwrap_or_default(), seats_left: fit.seats_left });
+        }
+    }
+    found.sort_by_key(|slot| slot.start);
+    Ok(found)
+}
+
+pub fn full_classes(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64) -> Vec<SlotFound> {
+    let full = |start: i64, end: i64| teams.iter().any(|t| on_grid(s, t, start) && fits(s, t, start, end, 1, FitOptions::default()).why == Some("full"));
+    let mut found: Vec<SlotFound> = s
+        .classes
+        .iter()
+        .filter(|((start, end), _)| *start >= from && *start < to && end - start == minutes * MINUTE && full(*start, *end))
+        .map(|((start, end), team)| SlotFound { start: *start, end: *end, team: team.clone(), seats_left: Some(0) })
+        .collect();
+    found.sort_by_key(|slot| slot.start);
+    found
+}
+
+fn open_slots(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64, seats: i64) -> Result<Vec<SlotFound>, Error> {
     if let Some(plan) = schedule(s, teams, from, to, minutes, seats) {
         let free = run_slots(&plan)?;
         return free
@@ -1092,7 +1191,11 @@ pub fn slots(s: &Setting, teams: &[Team], from: i64, to: i64, minutes: i64, seat
 
 pub const ROUND_ROBIN_DAYS: i64 = 30;
 
-pub async fn round_robin_order(db: &Db, place: &Place, calendar_id: &str, pool: &[String]) -> Result<Vec<String>, Error> {
+pub async fn round_robin_order(db: &Db, place: &Place, calendar_id: &str, pool: &[String], contact_id: Option<&str>) -> Result<Vec<String>, Error> {
+    let owner = match contact_id {
+        Some(id) => find_records(db, place, &[id.to_owned()], false).await?.get(id).and_then(|c| c.owner_id.clone()),
+        None => None,
+    };
     let sql = format!(
         "SELECT u AS user_id, count(*) FILTER (WHERE created_at > now() - make_interval(days => $4)) AS n, max(created_at) AS last
      FROM bookings, unnest(user_ids) AS u
@@ -1106,7 +1209,8 @@ pub async fn round_robin_order(db: &Db, place: &Place, calendar_id: &str, pool: 
     out.sort_by(|a, b| {
         let x = stats.get(a).copied().unwrap_or((0.0, 0));
         let y = stats.get(b).copied().unwrap_or((0.0, 0));
-        x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal).then(x.1.cmp(&y.1)).then_with(|| madops_base::json::js_cmp(a, b))
+        let owns = |id: &String| owner.as_ref() == Some(id);
+        owns(b).cmp(&owns(a)).then(x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal)).then(x.1.cmp(&y.1)).then_with(|| madops_base::json::js_cmp(a, b))
     });
     Ok(out)
 }
@@ -1118,8 +1222,58 @@ pub fn pool_of(cal: &Value) -> Team {
     }
 }
 
-pub async fn setting_for(db: &Db, place: &Place, calendar_id: &str, cal: &Value, from: i64, to: i64, now: i64, except_ids: &[String]) -> Result<Setting, Error> {
-    let rules = CalRules::of(cal);
+pub async fn gone_from(db: &Db, place: &Place, user_ids: &[String]) -> Result<Vec<String>, Error> {
+    let here = staff_here(db, place, user_ids).await?;
+    Ok(user_ids.iter().filter(|id| !here.iter().any(|(known, _)| known == *id)).cloned().collect())
+}
+
+const NOBODY: &str = "nobody";
+
+pub async fn only_who_is_here(db: &Db, place: &Place, cal: &mut Value) -> Result<(), Error> {
+    let pool = pool_of(cal).user_ids;
+    let gone = gone_from(db, place, &pool).await?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let left: Vec<&String> = pool.iter().filter(|id| !gone.contains(id)).collect();
+    if left.is_empty() {
+        cal["assignment"]["mode"] = json!(NOBODY);
+    }
+    cal["assignment"]["userIds"] = json!(left);
+    Ok(())
+}
+
+async fn business_week(ctx: &Ctx, db: &Db, place: &Place) -> Result<Option<Hours>, Error> {
+    let Some(business) = ctx.services.seams().find::<dyn BusinessHoursOf>() else { return Ok(None) };
+    Ok(Hours::from_value(&business.of(db, &place.account_id, &place.sub_account_id, ctx.now()).await?))
+}
+
+pub async fn usual_week(ctx: &Ctx, db: &Db, place: &Place, cal: &Value) -> Result<Hours, Error> {
+    Ok(usual_of(cal, business_week(ctx, db, place).await?))
+}
+
+fn usual_of(cal: &Value, business: Option<Hours>) -> Hours {
+    let zone = cal.get("timeZone").and_then(Value::as_str).unwrap_or_default();
+    let Some(mut hours) = business else { return default_week(zone) };
+    if !follows_business(cal) {
+        hours.time_zone = zone.to_owned();
+    }
+    if opens_on_closed_days(cal) {
+        hours.exceptions.clear();
+    }
+    hours
+}
+
+pub fn opens_on_closed_days(cal: &Value) -> bool {
+    cal.get("opensOnClosedDays") == Some(&Value::Bool(true))
+}
+
+pub fn follows_business(cal: &Value) -> bool {
+    cal.get("followsBusiness") == Some(&Value::Bool(true))
+}
+
+pub async fn setting_for(ctx: &Ctx, db: &Db, place: &Place, calendar_id: &str, cal: &Value, from: i64, to: i64, now: i64, except_ids: &[String]) -> Result<Setting, Error> {
+    let mut rules = CalRules::of(cal);
     let (mut from, mut to) = (from, to);
     if cal.get("maxPerDay").is_some_and(|v| !v.is_null()) {
         let zone = &rules.time_zone;
@@ -1128,50 +1282,44 @@ pub async fn setting_for(db: &Db, place: &Place, calendar_id: &str, cal: &Value,
         from = from.min(resolve_local(&first, "00:00", zone, None).at + DAY);
         to = to.max(resolve_local(&add_days(&last, 1), "00:00", zone, None).at - DAY);
     }
-    let pool = pool_of(cal);
-    let hours = hours_of(db, place, &pool.user_ids, &pool.resource_ids, &rules.time_zone).await?;
-    let mut busy = busy_times(db, place, &pool.user_ids, &pool.resource_ids, from, to, except_ids).await?;
-    if pool.user_ids.is_empty() && pool.resource_ids.is_empty() {
-        busy.extend(calendar_busy(db, place, calendar_id, from, to, except_ids).await?);
+    let mut pool = pool_of(cal);
+    let business = business_week(ctx, db, place).await?;
+    let closed = business.as_ref().filter(|_| !opens_on_closed_days(cal)).map(|b| b.exceptions.clone()).unwrap_or_default();
+    let usual = usual_of(cal, business);
+    let mut handed = handed_over(db, place, from - DAY, to + DAY).await?;
+    let mut on_classes = Vec::new();
+    if is_class(cal) {
+        let on = class_people(db, place, calendar_id, from, to).await?;
+        on_classes = on.user_ids.iter().chain(handed.iter().filter(|((id, _), _)| id == calendar_id).flat_map(|(_, to)| to)).cloned().collect();
+        let gone = gone_from(db, place, &on_classes).await?;
+        handed.retain(|_, to| !to.iter().any(|id| gone.contains(id)));
+        on_classes.retain(|id| !gone.contains(id));
+        pool.user_ids.extend(on_classes.iter().cloned());
+        pool.resource_ids.extend(on.resource_ids);
     }
-    let calendar_ids = [calendar_id.to_owned()];
-    busy.extend(block_busy(db, place, &Who { user_ids: &[], resource_ids: &[], calendar_ids: &calendar_ids }, from, to).await?);
-    Ok(Setting { calendar_id: calendar_id.to_owned(), cal: cal.clone(), rules, user_hours: hours.users, resource_hours: hours.resources, busy, now, window: true, by_hand: false })
-}
-
-async fn calendar_busy(db: &Db, place: &Place, calendar_id: &str, from: i64, to: i64, except_ids: &[String]) -> Result<Vec<Busy>, Error> {
-    let sql = format!(
-        "SELECT id, calendar_id, status, start_at, end_at, seats, user_ids, resource_ids, buffer_before, buffer_after, recurrence, exceptions
-     FROM bookings WHERE sub_account_id = $1 AND account_id = $2 AND calendar_id = $3 AND {}
-       AND start_at < $5 AND coalesce(series_end_at, CASE WHEN recurrence IS NULL THEN end_at ELSE 'infinity'::timestamptz END) > $4
-       AND NOT (id = ANY ($6::uuid[]))",
-        live()
-    );
-    let found = rows(
-        db,
-        &sql,
-        &[text(&place.sub_account_id), text(&place.account_id), text(calendar_id), text(&iso_ms(from - DAY)), text(&iso_ms(to + DAY)), Param::array(except_ids)],
-    )
-    .await?;
-    let mut out = Vec::new();
-    for row in found.iter().map(BusyRow::from_row) {
-        for o in occurrences_of(&row.series(), Some(Range { from: Some(from - DAY), to: Some(to + DAY) }))? {
-            if o.state == "cancelled" {
-                continue;
-            }
-            out.push(Busy {
-                block_id: None,
-                booking_id: Some(row.id.clone()),
-                calendar_id: Some(row.calendar_id.clone()),
-                user_ids: Vec::new(),
-                resource_ids: Vec::new(),
-                start: o.start,
-                end: o.end,
-                seats: row.seats,
-                buffer_before: row.buffer_before,
-                buffer_after: row.buffer_after,
-            });
+    let mut hours = hours_of(db, place, &pool.user_ids, &pool.resource_ids).await?;
+    for own in hours.users.values_mut().chain(hours.resources.values_mut()).chain(rules.hours.as_mut()) {
+        own.closed = closed.clone();
+    }
+    let busy = busy_times(db, place, calendar_id, &pool.user_ids, &pool.resource_ids, &handed, from, to, except_ids).await?;
+    let mut classes: HashMap<(i64, i64), Team> = HashMap::new();
+    if is_class(cal) {
+        for b in busy.iter().filter(|b| b.booking_id.is_some() && b.calendar_id.as_deref() == Some(calendar_id) && b.user_ids.iter().all(|id| on_classes.contains(id))) {
+            classes.entry((b.start, b.end)).or_insert_with(|| Team { user_ids: b.user_ids.clone(), resource_ids: b.resource_ids.clone() });
         }
     }
-    Ok(out)
+    let handed = if is_class(cal) { handed.into_iter().filter(|((id, _), _)| id == calendar_id).map(|((_, start), to)| (start, to)).collect() } else { HashMap::new() };
+    Ok(Setting { calendar_id: calendar_id.to_owned(), cal: cal.clone(), rules, usual, user_hours: hours.users, resource_hours: hours.resources, busy, classes, handed, now, window: true, by_hand: false })
+}
+
+async fn class_people(db: &Db, place: &Place, calendar_id: &str, from: i64, to: i64) -> Result<Team, Error> {
+    let sql = format!(
+        "SELECT coalesce(jsonb_agg(DISTINCT u) FILTER (WHERE u IS NOT NULL), '[]') AS users, coalesce(jsonb_agg(DISTINCT r) FILTER (WHERE r IS NOT NULL), '[]') AS resources
+     FROM bookings LEFT JOIN LATERAL unnest(user_ids) AS u ON true LEFT JOIN LATERAL unnest(resource_ids) AS r ON true
+     WHERE sub_account_id = $1 AND account_id = $2 AND calendar_id = $3 AND {}
+       AND start_at < $5 AND coalesce(series_end_at, CASE WHEN recurrence IS NULL THEN end_at ELSE 'infinity'::timestamptz END) > $4",
+        live()
+    );
+    let found = rows(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(calendar_id), text(&iso_ms(from - DAY)), text(&iso_ms(to + DAY))]).await?;
+    Ok(found.first().map(|row| Team { user_ids: strings(&row.value("users")), resource_ids: strings(&row.value("resources")) }).unwrap_or_default())
 }

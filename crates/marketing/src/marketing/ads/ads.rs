@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base::attention::fix_page;
-use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, kept};
+use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, OutsideOptions, OutsideWork, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
+use madops_base::kit::list_query::Page;
+use madops_base::record::country::place_country;
 use madops_base::record::schemas::ID;
 use madops_base::record::state::AfterProvider;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool};
@@ -19,15 +21,16 @@ use madops_base::tool::{ActionClass, CopyRule, CostEstimate, Permission, RoleAct
 use madops_base::z::{self, value_string};
 use serde_json::{Map, Value, json};
 
+use crate::marketing::ads::asked_change::{Ask, ad_to_approve, ad_to_approve_schema, ad_version, approval_shown, approved_changes, ask_clients, asked_change, asked_change_out, changed, may_undo, not_lost, reopen};
 use crate::marketing::ads::common::{
-    AD, AD_ACCOUNT, AdNets, Connection, Levels, ad_account_here, ad_content_of, ad_networks_in, ad_networks_of, ad_row, check_ad, claim_on_account, claim_row, closed_to_caller, connection, filled_creatives, hold_ad_agents,
+    AD, AD_ACCOUNT, AdNets, Connection, Levels, ad_account_here, ad_content_of, ad_networks_in, ad_networks_of, ad_row, check_ad, problem, claim_on_account, claim_row, closed_to_caller, connection, hold_ad_agents, sent_creatives,
     lead_form_of, makes_ads_of, read_whole_next, refuse_read_only, refused_by, spec_of, status_of_delivery,
 };
 use crate::marketing::ads::google_lead_webhook::{google_lead_delivery, hook_base_of};
 use crate::marketing::ads::leads::{LeadAd, ensure_lead_form};
 use crate::marketing::ads::levels::{
-    AD_CAMPAIGN, AD_SET, AdLevels, Level, LevelPlan, NewCampaign, NewSet, Period, ad_set_here, ask_person_to_spend, at_network_row, audience_of_account, conflict_of, copy_ad, days_of, decide_level, delivery_of, effective_content,
-    ensure_levels, figures_by, figures_of, insert_ad_campaign, insert_ad_set, levels_of_ad, net_of, plan_level, planned_levels, record_level, send_level, str_or_null, targeting_of, unique_values,
+    AD_CAMPAIGN, AD_SET, AdLevels, Level, LevelPlan, NewCampaign, NewSet, Period, ad_set_here, ask_person_to_spend, at_network_row, audience_of_account, refuse_fixed, settled, conflict_of, copy_ad, days_of, decide_level, delivery_of, effective_content,
+    ensure_levels, figures_by, figures_of, insert_ad_campaign, insert_ad_set, levels_of_ad, net_of, plan_level, planned_levels, record_level, runs_while_paused, send_level, stand, standing_is, stopped_while_paused, str_or_null, switch_back, switched_off, targeting_of, tell_held, unique_values,
 };
 use crate::marketing::ads::publish_intent::{Note, PublishIntent, Raise, intent_of, keep_intent, step_words, unsure_key, unsure_of, write_intent};
 use crate::marketing::approval_state::{approval_request, approval_request_of, ask_again};
@@ -85,11 +88,14 @@ pub fn ad_out(campaign: &Row, ad: Option<&Row>, account: Option<&Row>, levels: O
     out.insert("creatives".into(), c["creatives"].clone());
     out.insert("leadForm".into(), c["leadForm"].clone());
     out.insert("leadFormRef".into(), c.get("leadFormRef").cloned().unwrap_or(Value::Null));
-    out.insert("status".into(), field(campaign, "status").clone());
+    let stands = ad.filter(|a| a.get("own_delivery").is_some_and(|own| own != field(a, "delivery")));
+    out.insert("status".into(), stands.map_or_else(|| field(campaign, "status").clone(), |a| json!(status_of_delivery(&delivery_of(Some(a))))));
     out.insert("delivery".into(), json!(delivery_of(ad)));
+    out.insert("paused".into(), json!(switched_off(ad)));
     out.insert("deliveryReason".into(), ad.map_or(Value::Null, |a| str_or_null(field(a, "delivery_reason"))));
-    out.insert("approval".into(), field(campaign, "approval").clone());
-    out.insert("contentVersion".into(), crate::objects::js_number_value(number(field(campaign, "content_version"))));
+    out.insert("approval".into(), approval_shown(campaign, ad, levels));
+    out.insert("askedChange".into(), asked_change_out(ad));
+    out.insert("contentVersion".into(), json!(ad_version(campaign, ad, levels)));
     out.insert("outside".into(), json!(field(campaign, "outside").as_bool() == Some(true)));
     out.insert("figures".into(), figures);
     out.insert("conflict".into(), Value::Array(conflicts));
@@ -114,10 +120,43 @@ pub async fn ad_here(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, id: &str,
     Ok(AdHere { campaign, ad, account, levels })
 }
 
+fn reason_or(reason: &Value) -> String {
+    reason.as_str().unwrap_or("The network gave no reason.").to_owned()
+}
+
+pub fn tell_delivery(ctx: &Ctx, event: &'static str, label: &str, campaign: &Row, account: &Row, delivery: &Value, reason: &Value) {
+    let id = id_of(campaign);
+    let key = rejected_key(&id);
+    let mut data = obj(vec![("campaignId", json!(id)), ("adAccountId", json!(id_of(account))), ("delivery", delivery.clone()), ("reason", reason.clone())]);
+    if delivery.as_str() == Some("rejected") {
+        data.insert(
+            "attention".into(),
+            json!({
+                "key": key,
+                "kind": "ad-rejected",
+                "title": format!("{label} rejected the ad \"{}\"", text(field(campaign, "name"))),
+                "detail": format!("{} Change its creative; saving the change sends it for review again.", reason_or(reason)),
+                "about": { "kind": CAMPAIGN.kind, "id": id },
+                "fix": { "label": "Edit the ad", "tool": "ads.update", "input": { "id": id }, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("marketing/ads/{id}")) },
+                "right": { "module": MARKETING, "action": "edit" },
+            }),
+        );
+    } else {
+        data.insert("attentionResolved".into(), json!(key));
+    }
+    ctx.activity.event(BusinessEventInput::new(event, data));
+}
+
+pub fn rejected_key(id: &str) -> String {
+    format!("ad-rejected:ad:{id}")
+}
+
 async fn shown_ad(db: &Db, place: &Place, campaign: &Row, ad: &Row, account: &Row, levels: Option<&AdLevels>, period: &Period) -> Result<Value, Error> {
     let id = id_of(ad);
+    let mut ad = ad.clone();
+    stand(db, place, Level::Ad, std::slice::from_mut(&mut ad)).await?;
     let figures = figures_by(db, place, Level::Ad, std::slice::from_ref(&id), period).await?.remove(&id).unwrap_or_else(|| figures_of(None));
-    Ok(ad_out(campaign, Some(ad), Some(account), levels, figures))
+    Ok(ad_out(campaign, Some(&ad), Some(account), levels, figures))
 }
 
 async fn audience_ref_of(db: &Db, place: &Place, audience_id: &Value) -> Result<Option<String>, Error> {
@@ -139,7 +178,7 @@ fn money(micros: f64, currency: &str) -> String {
     madops_base::shared::money::display(micros.round() as i128, currency)
 }
 
-fn creatives_of(given: &Value) -> Value {
+pub fn creatives_of(given: &Value) -> Value {
     let mut out = Map::new();
     for (k, v) in given.as_object().cloned().unwrap_or_default() {
         let mut one = Map::new();
@@ -163,6 +202,57 @@ fn creatives_of(given: &Value) -> Value {
         out.insert(k, Value::Object(one));
     }
     Value::Object(out)
+}
+
+fn is_meta(network: &Net) -> bool {
+    network.fact("rules")["needsCountries"].as_bool() == Some(true)
+}
+
+fn changed_creatives(network: &Net, content: &Value, to: &Value) -> Result<Value, Error> {
+    let mut out = to.clone();
+    let form = content["leadForm"].is_object() || content["leadFormRef"].is_string();
+    for (placement, was) in content["creatives"].as_object().into_iter().flatten() {
+        let Some(now) = out.get_mut(placement) else { continue };
+        let cards = now["cards"].as_array().is_some_and(|c| !c.is_empty());
+        let (old_cards, moved) = (was["cards"].as_array().cloned().unwrap_or_default(), was["link"] != now["link"]);
+        let to = now["link"].clone();
+        if is_meta(network)
+            && let Some(cards) = now.get_mut("cards").and_then(Value::as_array_mut)
+        {
+            let same = cards.len() == old_cards.len();
+            for (i, card) in cards.iter_mut().enumerate() {
+                let kept = same && card["link"] == old_cards[i]["link"];
+                if form && card["link"].is_string() && !old_cards.iter().any(|old| old["link"] == card["link"]) {
+                    return Err(invalid(&format!("creatives.{placement}.cards"), format!("Its lead form at {} opens from every card: a card's own link cannot be added or changed.", network.label())).into());
+                }
+                if card["link"].is_null() && (moved || !kept) {
+                    card["link"] = to.clone();
+                } else if kept {
+                    card["link"] = Value::Null;
+                }
+            }
+        }
+        for (key, what) in [("mediaUrl", "picture"), ("link", "link"), ("callToAction", "button")] {
+            let refuse = |why: String| Err(invalid(&format!("creatives.{placement}.{key}"), why).into());
+            if was[key].is_string() && !now[key].is_string() && !(cards && key != "callToAction") {
+                return refuse(format!("{} would go on showing the old {what}: choose another one, or draft a new ad without it.", network.label()));
+            }
+            if is_meta(network) && was[key] == now[key] {
+                now[key] = Value::Null;
+            } else if is_meta(network) && form && key == "link" {
+                return refuse(format!("Its lead form at {} keeps the link it was made with: draft a new ad to change it.", network.label()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn refuse_problems(content: &Value, rules: &Value, starts: Option<&str>, ends: Option<&str>, now: i64) -> Result<(), Error> {
+    let problems = check_ad(content, rules, starts, ends, now, None);
+    match problems.iter().find(|p| p["path"].as_str() != Some("startsAt") && p["path"].as_str() != Some("endsAt")) {
+        Some(problem) => Err(invalid(&value_string(&problem["path"]), value_string(&problem["message"])).into()),
+        None => Ok(()),
+    }
 }
 
 enum Back {
@@ -230,10 +320,9 @@ impl UndoHooks for AdUndo {
     }
 
     async fn provider(&self, db: &Db, place: &Place, id: &str, state: &Value, _ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
-        let back = state.get("delivery").cloned().unwrap_or(Value::Null);
         let nets = ad_networks_in(&self.seams).await?;
         let Some(there) = at_network(db, place, &nets, id).await? else { return Ok(None) };
-        let Some(back) = back.as_str().filter(|b| matches!(*b, "active" | "paused")).filter(|b| Some(*b) != field(&there.ad, "delivery").as_str()).map(str::to_owned) else { return Ok(None) };
+        let Some(back) = state.as_object().and_then(|was| switch_back(was, &there.ad)) else { return Ok(None) };
         Ok(Some(Box::new(move || Box::pin(async move { send_back(&there.link.network, &there.link.token, &there.link.ref_, &there.external_ref, Back::Delivery(back)).await }))))
     }
 
@@ -246,7 +335,7 @@ pub fn ad_undo(seams: Seams) -> ObjectUndo {
     undo_target_with(&AD, Arc::new(AdUndo { seams }))
 }
 
-pub async fn ad_campaign_undo_provider(seams: &Seams, db: &Db, place: &Place, id: &str, state: &Value) -> Result<Option<AfterProvider>, Error> {
+pub async fn ad_campaign_undo_provider(seams: &Seams, db: &Db, place: &Place, id: &str, state: &Value, ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
     let Some(now) = load_row(db, place, &CAMPAIGN, id, false).await? else { return Ok(None) };
     let Some(was) = state.as_object() else { return Ok(None) };
     if field(&now, "type").as_str() != Some("ad") {
@@ -261,13 +350,24 @@ pub async fn ad_campaign_undo_provider(seams: &Seams, db: &Db, place: &Place, id
         None | Some(Value::Null) => field(&now, "name").clone(),
         Some(name) => name.clone(),
     };
-    if same_stored(&was_content["creatives"], &now_content["creatives"]) && same_stored(&was_name, field(&now, "name")) {
+    let same_creatives = same_stored(&was_content["creatives"], &now_content["creatives"]);
+    let same_name = same_stored(&was_name, field(&now, "name"));
+    if same_creatives && same_name {
         return Ok(None);
     }
     let nets = ad_networks_in(seams).await?;
     let Some(there) = at_network(db, place, &nets, id).await? else { return Ok(None) };
-    let change = json!({ "name": text(&was_name), "creatives": was_content["creatives"] });
-    Ok(Some(Box::new(move || Box::pin(async move { send_back(&there.link.network, &there.link.token, &there.link.ref_, &there.external_ref, Back::Change(change)).await }))))
+    let mut change = Map::new();
+    if !same_name {
+        change.insert("name".into(), json!(text(&was_name)));
+    }
+    if !same_creatives {
+        may_undo(db, place, &[Ask::new(id, "ads.update", id, obj(vec![("creatives", was_content["creatives"].clone())]))]).await?;
+        let Some(ctx) = ctx else { return Err(Error::other("an ad goes back at its network for whoever undoes it")) };
+        let back = changed_creatives(&there.link.network, &now_content, &was_content["creatives"])?;
+        change.insert("creatives".into(), sent_creatives(ctx, &back, &there.link.network, id).await?);
+    }
+    Ok(Some(Box::new(move || Box::pin(async move { send_back(&there.link.network, &there.link.token, &there.link.ref_, &there.external_ref, Back::Change(Value::Object(change))).await }))))
 }
 
 async fn ads_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -327,7 +427,7 @@ async fn ads_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 page_ref: input.get("pageRef").cloned().unwrap_or(Value::Null),
                 starts_at: input["startsAt"].clone(),
                 ends_at: input.get("endsAt").cloned().unwrap_or(Value::Null),
-                targeting: json!({}),
+                targeting: place_country(db, &place).await?.map_or_else(|| json!({}), |country| json!({ "countries": [country.to_uppercase()] })),
                 extra: Row::new(),
             },
         )
@@ -432,6 +532,9 @@ async fn ads_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 local.insert(column.into(), v.clone());
             }
         }
+        if input.get("audienceId").is_some() {
+            local.insert("audience_left_out".into(), Value::Null);
+        }
         let mut ask = Map::new();
         if let Some(e) = input.get("endsAt") {
             ask.insert("endsAt".into(), e.clone());
@@ -478,6 +581,42 @@ async fn ads_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut change = Map::new();
     let at = iso_ms(now_ms);
     let theirs: Vec<usize> = plans.iter().enumerate().filter(|(_, p)| at_network_row(&p.row) && p.values.iter().any(|(c, v)| !same_stored(field(&p.row, c), v))).map(|(i, _)| i).collect();
+    let set_starts = iso_or_null(field(&levels.set, "starts_at"));
+    let set_ends = match input.get("endsAt") {
+        Some(e) => e.as_str().map(str::to_owned),
+        None => iso_or_null(field(&levels.set, "ends_at")),
+    };
+    for p in &plans {
+        refuse_fixed(p)?;
+        settled(db, &place, &p.row, &p.values, now_ms).await?;
+    }
+    if !published && (own_changed || values.get("name").is_some_and(|n| !same_stored(n, field(&campaign, "name")))) {
+        not_lost(db, &place, &id, Some("")).await?;
+    }
+    if own_changed && !published && let Some(mut intent) = intent_of(field(&ad, "publish_intent")) {
+        if intent.made.remove("creativeRef").is_some() {
+            write_intent(db, &place, &id, Some(&intent)).await?;
+        }
+    }
+    let network_name = value_string(field(&account, "network"));
+    let mut asks: Vec<Ask> = plans.iter().flat_map(|p| Ask::of_level(p.level, &p.row, p.ask.clone(), &network_name)).collect();
+    let own_input = input.as_object().into_iter().flatten().filter(|(k, _)| matches!(k.as_str(), "name" | "creatives")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    asks.push(Ask::new(&id, "ads.update", &id, own_input));
+    if let Some(network) = network.as_ref().filter(|_| published && field(&campaign, "approval").as_str() != Some("none")) {
+        changed_creatives(network, &own, &next_own["creatives"])?;
+        refuse_problems(&next, network.fact("rules"), set_starts.as_deref(), set_ends.as_deref(), now_ms)?;
+    }
+    let Some(seen_before) = ask_clients(&ctx, db, &place, &asks).await? else {
+        if own_changed && !published {
+            return Err(invalid("id", "Its Ad set or Ad campaign runs, and that change waits for a client: change the ad and those one at a time.").into());
+        }
+        let mut here = ad_here(&ctx, db, &place, &nets, &id, true).await?;
+        if let Some(notes) = values.remove("notes") {
+            here.campaign = change_row(&ctx, db, &place, &CAMPAIGN, &here.campaign, &obj(vec![("notes", notes)]), false).await?.0;
+        }
+        let out = shown_ad(db, &place, &here.campaign, &here.ad, &here.account, here.levels.as_ref(), &Period::default()).await?;
+        return Ok(if ctx.activity.recorded() { out } else { kept(&ctx, out) });
+    };
     if published || !theirs.is_empty() {
         if let Some(budget) = input.get("budget")
             && number(&budget["amountMicros"]) > number(&before["budget"]["amountMicros"])
@@ -512,13 +651,9 @@ async fn ads_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let name = text(field(&campaign, "name"));
         let going: Vec<LevelPlan> = theirs.iter().map(|&i| plans[i].clone()).collect();
         let rules = network.as_ref().map(|n| n.fact("rules").clone());
-        let set_starts = iso_or_null(field(&levels.set, "starts_at"));
-        let set_ends = match input.get("endsAt") {
-            Some(e) => e.as_str().map(str::to_owned),
-            None => iso_or_null(field(&levels.set, "ends_at")),
-        };
         let (input_name, input_creatives) = (input.get("name").cloned(), input.get("creatives").is_some());
         let (own_creatives, next_creatives) = (own["creatives"].clone(), next_own["creatives"].clone());
+        let going_creatives = if input_creatives && published { sent_creatives(&ctx, &changed_creatives(&link.network, &own, &next_creatives)?, &link.network, &id).await? } else { Value::Null };
         let (cur, at_now, mut values_now) = (currency.clone(), at.clone(), values.clone());
         let answer = outside(&ctx, again(OutsideAgain::ChecksFirst), move || async move {
             let mut going = going;
@@ -547,15 +682,12 @@ async fn ads_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     }
                 }
                 if input_creatives && !same_stored(&next_creatives, &own_creatives) {
-                    change.insert("creatives".into(), next_creatives.clone());
+                    change.insert("creatives".into(), going_creatives.clone());
                 }
                 if let Some(rules) = &rules
                     && (!change.is_empty() || !going.is_empty())
                 {
-                    let problems = check_ad(&next, rules, set_starts.as_deref(), set_ends.as_deref(), now_ms, None);
-                    if let Some(problem) = problems.iter().find(|p| p["path"].as_str() != Some("startsAt") && p["path"].as_str() != Some("endsAt")) {
-                        return Err(invalid(&value_string(&problem["path"]), value_string(&problem["message"])).into());
-                    }
+                    refuse_problems(&next, rules, set_starts.as_deref(), set_ends.as_deref(), now_ms)?;
                 }
             }
             for p in going.iter_mut() {
@@ -600,7 +732,15 @@ async fn ads_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if first.levels.is_none() {
         ad = ensure_levels(&ctx, db, &place, &ad, &levels).await?.0;
     }
-    let (row, changed) = change_row(&ctx, db, &place, &CAMPAIGN, &campaign, &values, false).await?;
+    let reviewed_again = field(&ad, "delivery").as_str() == Some("rejected") && change.contains_key("creatives");
+    if reviewed_again {
+        values.insert("status".into(), json!(status_of_delivery("in-review")));
+        change_row(&ctx, db, &place, &AD, &ad, &obj(vec![("delivery", json!("in-review")), ("delivery_reason", Value::Null)]), false).await?;
+    }
+    let (row, _) = change_row(&ctx, db, &place, &CAMPAIGN, &campaign, &values, false).await?;
+    if reviewed_again {
+        tell_delivery(&ctx, "marketing.ad.delivery-changed", "", &row, &account, &json!("in-review"), &Value::Null);
+    }
     for p in &plans {
         record_level(&ctx, db, &place, p, &at).await?;
     }
@@ -627,9 +767,7 @@ async fn ads_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .await?;
     }
-    if changed && values.contains_key("content") && field(&campaign, "approval").as_str() == Some("approved") {
-        ask_again(&ctx, db, &place, &row, None).await?;
-    }
+    changed(&ctx, db, &place, seen_before).await?;
     let after = ad_row(db, &place, &id_of(&ad), false).await?.unwrap_or_else(|| ad.clone());
     let shown_campaign = load_row(db, &place, &CAMPAIGN, &id_of(&row), false).await?.unwrap_or_else(|| row.clone());
     let after_levels = levels_of_ad(db, &place, Some(&after), false).await?;
@@ -641,10 +779,10 @@ fn find_by<'a>(list: &'a Value, key: &str, value: &Value) -> Option<&'a Value> {
     list.as_array().and_then(|a| a.iter().find(|x| x.get(key) == Some(value)))
 }
 
-fn look(spec: &Value, there: &Value, campaign_id: &str, held_ref: &Value) -> Value {
+fn look(spec: &Value, there: &Value, campaign_id: &str) -> Value {
     let lost_set = if spec["adSet"]["ref"].is_null() { find_by(&there["adSets"], "key", &spec["adSet"]["key"]).cloned() } else { None };
     let lost_campaign = if spec["campaign"]["ref"].is_null() { find_by(&there["campaigns"], "key", &spec["campaign"]["key"]).cloned() } else { None };
-    let lost = there["ads"].as_array().and_then(|a| a.iter().find(|x| x["key"].as_str() == Some(campaign_id) && &x["ref"] != held_ref)).cloned();
+    let lost = there["ads"].as_array().and_then(|a| a.iter().find(|x| x["key"].as_str() == Some(campaign_id))).cloned();
     json!({
         "lost": lost,
         "lostSet": lost_set,
@@ -655,13 +793,13 @@ fn look(spec: &Value, there: &Value, campaign_id: &str, held_ref: &Value) -> Val
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn ask_network(network: Net, token: String, ref_: String, spec: Value, campaign_id: String, held_ref: Value, made: Map<String, Value>, pending: Option<String>, earlier_reason: Option<String>) -> Result<Value, Error> {
+async fn ask_network(network: Net, token: String, ref_: String, spec: Value, campaign_id: String, made: Map<String, Value>, pending: Option<String>, earlier_reason: Option<String>) -> Result<Value, Error> {
     let refused = |refusal: Value, made: &Map<String, Value>, still: Option<&str>| json!({ "kind": "refused", "refusal": refusal, "made": made, "still": still });
     let mut there = network.call("ads", vec![json!(token), json!(ref_)]).await.map_err(Error::from)?;
     if there["ok"].as_bool() != Some(true) {
         return Ok(refused(there, &made, pending.as_deref()));
     }
-    let mut found = look(&spec, &there, &campaign_id, &held_ref);
+    let mut found = look(&spec, &there, &campaign_id);
     let mut i = 0;
     while let Some(step) = &pending
         && !found_at(step, &found)
@@ -673,7 +811,7 @@ async fn ask_network(network: Net, token: String, ref_: String, spec: Value, cam
             return Ok(refused(again, &made, pending.as_deref()));
         }
         there = again;
-        found = look(&spec, &there, &campaign_id, &held_ref);
+        found = look(&spec, &there, &campaign_id);
         i += 1;
     }
     let mut known = made.clone();
@@ -747,7 +885,32 @@ async fn ads_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let first = ad_here(&ctx, db, &place, &nets, &id, true).await?;
     let account = first.account.clone();
     let (mut campaign, mut ad) = (first.campaign.clone(), first.ad.clone());
-    if field(&ad, "external_ref").is_string() && field(&ad, "delivery").as_str() != Some("rejected") {
+    if field(&campaign, "approval").as_str() == Some("approved") && approval_shown(&campaign, Some(&ad), first.levels.as_ref()).as_str() == Some("requested") {
+        reopen(&ctx, db, &place, &id).await?;
+        ctx.activity.event(BusinessEventInput::new("marketing.campaign.approval-needed-again", obj(vec![("campaignId", json!(id))])));
+        let here = ad_here(&ctx, db, &place, &nets, &id, false).await?;
+        return shown_ad(db, &place, &here.campaign, &here.ad, &here.account, here.levels.as_ref(), &Period::default()).await;
+    }
+    if field(&ad, "external_ref").is_string() {
+        let changes = approved_changes(db, &place, &ad).await?;
+        if !changes.is_empty() {
+            let work: OutsideWork = Box::new(move |caller| {
+                Box::pin(async move {
+                    for (key, change) in changes {
+                        caller.call(key.split(':').next().unwrap_or_default(), change).await?.answered()?;
+                    }
+                    Ok(Value::Null)
+                })
+            });
+            ctx.services.outside(work, Some(OutsideOptions { limit_seconds: None, again: Ok(OutsideAgain::KeptAnswers) })).await?;
+            let db = db_of(&ctx)?;
+            let here = ad_here(&ctx, db, &place, &nets, &id, false).await?;
+            return Ok(kept(&ctx, shown_ad(db, &place, &here.campaign, &here.ad, &here.account, here.levels.as_ref(), &Period::default()).await?));
+        }
+        if field(&ad, "delivery").as_str() == Some("rejected") {
+            let why = reason_or(field(&ad, "delivery_reason"));
+            return Err(invalid("id", format!("The network rejected this ad: {why} Change its creative; saving the change sends it for review again.")).into());
+        }
         return Ok(kept(&ctx, shown_ad(db, &place, &campaign, &ad, &account, first.levels.as_ref(), &Period::default()).await?));
     }
     match field(&campaign, "approval").as_str() {
@@ -773,13 +936,16 @@ async fn ads_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let levels = first.levels.clone().unwrap_or_else(|| planned_levels(&campaign, &ad, earlier.as_ref().and_then(|e| e.planned.clone())));
     let mut content = effective_content(&campaign, Some(&levels));
     let targeting = targeting_of(Some(&levels.set));
-    let problems = check_ad(&content, &rules, iso_or_null(field(&levels.set, "starts_at")).as_deref(), iso_or_null(field(&levels.set, "ends_at")).as_deref(), now_ms, Some(&targeting));
+    let mut problems = check_ad(&content, &rules, iso_or_null(field(&levels.set, "starts_at")).as_deref(), iso_or_null(field(&levels.set, "ends_at")).as_deref(), now_ms, Some(&targeting));
+    if let Some(left) = field(&levels.set, "audience_left_out").as_str() {
+        problem(&mut problems, "audienceId".into(), format!("The template was made with the custom audience \"{left}\", which does not come along. Choose one for its Ad set, or none, before it publishes."));
+    }
     if let Some(problem) = problems.first() {
         return Err(invalid(&value_string(&problem["path"]), value_string(&problem["message"])).into());
     }
     let audience_ref = audience_ref_of(db, &place, &content["audienceId"]).await?;
     let currency = value_string(field(&account, "currency"));
-    content["creatives"] = filled_creatives(&ctx, &content["creatives"]).await?;
+    content["creatives"] = sent_creatives(&ctx, &content["creatives"], &network, &id_of(&campaign)).await?;
     let budget = number(&content["budget"]["amountMicros"]);
     let audience_words = if content["audienceId"].is_null() { "the network's broad targeting" } else { "its custom audience" };
     let also = if cleared && unsure_of(earlier.as_ref()).is_some() {
@@ -816,7 +982,6 @@ async fn ads_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(invalid("id", "Another ad of the same Ad set or Ad campaign is being sent to its network now; try again in two minutes.").into());
         }
     }
-    let held_ref = str_or_null(field(&ad, "external_ref"));
     let planned = if first.levels.is_none() { Some((id_of(&levels.campaign), id_of(&levels.set))) } else { None };
     let asked_at = iso_ms(now_ms);
     let made = earlier.as_ref().map(|e| e.made.clone()).unwrap_or_default();
@@ -824,9 +989,9 @@ async fn ads_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let intent = |state: &str, unsure: Option<String>, reason: Option<String>, made: Map<String, Value>| PublishIntent { at: asked_at.clone(), state: state.into(), unsure, reason, made, planned: planned.clone() };
     write_intent(db, &place, &id_of(&ad), Some(&intent("asking", pending.clone(), if cleared { None } else { earlier_reason.clone() }, made.clone()))).await?;
     let answer = {
-        let (network, token, ref_, spec, campaign_id, held_ref, made, pending, earlier_reason) =
-            (link.network.clone(), link.token.clone(), link.ref_.clone(), spec.clone(), id_of(&campaign), held_ref.clone(), made.clone(), pending.clone(), earlier_reason.clone());
-        outside(&ctx, again(OutsideAgain::ChecksFirst), move || ask_network(network, token, ref_, spec, campaign_id, held_ref, made, pending, earlier_reason)).await?
+        let (network, token, ref_, spec, campaign_id, made, pending, earlier_reason) =
+            (link.network.clone(), link.token.clone(), link.ref_.clone(), spec.clone(), id_of(&campaign), made.clone(), pending.clone(), earlier_reason.clone());
+        outside(&ctx, again(OutsideAgain::ChecksFirst), move || ask_network(network, token, ref_, spec, campaign_id, made, pending, earlier_reason)).await?
     };
     db = db_of(&ctx)?;
     let again_here = ad_here(&ctx, db, &place, &nets, &id, true).await?;
@@ -880,7 +1045,6 @@ async fn ads_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     read_whole_next(db, &place, &id_of(&account)).await?;
     let status = value_string(&answer["status"]);
-    let rejected = status == "rejected";
     let reason = answer.get("reason").cloned().unwrap_or(Value::Null);
     let (ad_after, _) = change_row(
         &ctx,
@@ -933,27 +1097,10 @@ async fn ads_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if unsure_of(earlier.as_ref()).is_some() {
         ctx.activity.event(BusinessEventInput::new("marketing.ad.answer-settled", obj(vec![("campaignId", json!(id_of(&campaign))), ("attentionResolved", json!(unsure_key(&id_of(&campaign))))])));
     }
-    let attention_key = format!("ad-rejected:ad:{}", id_of(&campaign));
-    let mut data = obj(vec![("campaignId", json!(id_of(&campaign))), ("adAccountId", json!(id_of(&account))), ("delivery", json!(status))]);
-    if rejected {
-        let detail = format!("{} Edit the ad and publish it again.", reason.as_str().map_or_else(|| "The network gave no reason.".to_owned(), str::to_owned));
-        data.insert("reason".into(), reason.clone());
-        data.insert(
-            "attention".into(),
-            json!({
-                "key": attention_key,
-                "kind": "ad-rejected",
-                "title": format!("{} rejected the ad \"{}\"", network.label(), text(field(&campaign, "name"))),
-                "detail": detail,
-                "about": { "kind": CAMPAIGN.kind, "id": id_of(&campaign) },
-                "fix": { "label": "Edit the ad", "tool": "ads.update", "input": { "id": id_of(&campaign) }, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("marketing/ads/{}", id_of(&campaign))) },
-                "right": { "module": MARKETING, "action": "edit" },
-            }),
-        );
-    } else {
-        data.insert("attentionResolved".into(), json!(attention_key));
+    tell_delivery(&ctx, if status == "rejected" { "marketing.ad.rejected" } else { "marketing.ad.published" }, &network.label(), &campaign, &account, &json!(status), &reason);
+    if status == "held" {
+        tell_held(&ctx, db, &place, &account, None).await?;
     }
-    ctx.activity.event(BusinessEventInput::new(if rejected { "marketing.ad.rejected" } else { "marketing.ad.published" }, data));
     let shown = ad_row(db, &place, &id_of(&ad), false).await?.unwrap_or_else(|| ad_after.clone());
     let after_levels = levels_of_ad(db, &place, Some(&ad_after), false).await?;
     shown_ad(db, &place, &row, &shown, &account, after_levels.as_ref(), &Period::default()).await
@@ -968,10 +1115,10 @@ async fn ads_pause(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let account = first.account.clone();
     let (mut campaign, mut ad) = (first.campaign.clone(), first.ad.clone());
     let want = if input.get("paused").and_then(Value::as_bool) == Some(false) { "active" } else { "paused" };
-    if field(&ad, "delivery").as_str() == Some(want) {
+    if field(&ad, "delivery").as_str() == Some(want) && !runs_while_paused(db, &place, &ad, want).await? {
         return Ok(kept(&ctx, shown_ad(db, &place, &campaign, &ad, &account, first.levels.as_ref(), &Period::default()).await?));
     }
-    if !field(&ad, "external_ref").is_string() || !matches!(field(&ad, "delivery").as_str(), Some("active" | "paused" | "in-review")) {
+    if !field(&ad, "external_ref").is_string() || !matches!(field(&ad, "delivery").as_str(), Some("active" | "paused" | "in-review" | "held")) {
         return Err(invalid("id", format!("Only an ad running at its network can be {}; this one is {}.", if want == "paused" { "paused" } else { "resumed" }, value_string(field(&ad, "delivery")))).into());
     }
     if want == "active" {
@@ -992,6 +1139,7 @@ async fn ads_pause(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     read_whole_next(db, &place, &id_of(&account)).await?;
     if field(&ad, "delivery").as_str() == Some(want) {
+        stopped_while_paused(db, &place, &AD, &ad, want).await?;
         let levels = levels_of_ad(db, &place, Some(&ad), false).await?;
         return Ok(kept(&ctx, shown_ad(db, &place, &campaign, &ad, &account, levels.as_ref(), &Period::default()).await?));
     }
@@ -1005,6 +1153,33 @@ async fn ads_pause(input: Value, ctx: Ctx) -> Result<Value, Error> {
     shown_ad(db, &place, &row, &ad_after, &account, levels.as_ref(), &Period::default()).await
 }
 
+async fn ads_usage_find(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let nets = ad_networks_of(&ctx).await?;
+    let found = rows_of(
+        &db.query(
+            "SELECT c.id, c.name, to_jsonb(k) AS account FROM campaigns c
+           JOIN ads a ON a.sub_account_id = c.sub_account_id AND a.account_id = c.account_id AND a.id = c.id
+           JOIN ad_accounts k ON k.sub_account_id = a.sub_account_id AND k.account_id = a.account_id AND k.id = a.ad_account_id
+          WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.type = 'ad' AND c.deleted_at IS NULL AND a.delivery IN ('in-review', 'active')
+            AND EXISTS (SELECT 1 FROM jsonb_path_query(c.content, '$.creatives.**.link') link, unnest($3::text[]) address
+                         WHERE starts_with(regexp_replace(lower(link #>> '{}'), '^https?://|[?#].*$', '', 'g') || '/', rtrim(regexp_replace(lower(address), '^https?://', ''), '/') || '/'))
+          ORDER BY c.created_at DESC, c.id LIMIT 50",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::array(&crate::objects::str_list(&input["addresses"]))],
+        )
+        .await?,
+    );
+    let ads: Vec<Value> = found
+        .iter()
+        .map(|r| {
+            let closed = field(r, "account").as_object().is_some_and(|account| closed_to_caller(&ctx, &nets, account));
+            json!({ "id": id_of(r), "name": if closed { Value::Null } else { field(r, "name").clone() } })
+        })
+        .collect();
+    Ok(json!({ "ads": ads }))
+}
+
 async fn ads_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -1015,27 +1190,31 @@ async fn ads_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(id) = input.get("adSetId").and_then(Value::as_str) {
         ad_set_here(&ctx, db, &place, &nets, id, false).await?;
     }
-    let found = rows_of(
+    let page = Page::of(&input, 50);
+    let mut found = rows_of(
         &db.query(
-            "SELECT c.*, to_jsonb(a) AS ad, to_jsonb(s) AS set, to_jsonb(k) AS level FROM campaigns c
+            &format!("SELECT c.*, to_jsonb(a) AS ad, to_jsonb(s) AS set, to_jsonb(k) AS level FROM campaigns c
            JOIN ads a ON a.sub_account_id = c.sub_account_id AND a.account_id = c.account_id AND a.id = c.id
            LEFT JOIN ad_sets s ON s.sub_account_id = a.sub_account_id AND s.account_id = a.account_id AND s.id = a.ad_set_id
            LEFT JOIN ad_campaigns k ON k.sub_account_id = s.sub_account_id AND k.account_id = s.account_id AND k.id = s.ad_campaign_id
-          WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.type = 'ad' AND c.deleted_at IS NULL AND ($3::uuid IS NULL OR a.ad_account_id = $3) AND ($4::text IS NULL OR a.delivery = $4)
-            AND ($6::uuid IS NULL OR a.ad_set_id = $6) AND ($7::uuid IS NULL OR s.ad_campaign_id = $7)
-          ORDER BY coalesce(c.scheduled_at, c.created_at) DESC, c.id DESC LIMIT $5",
+          WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.type = 'ad' AND c.deleted_at IS NULL AND ($3::uuid IS NULL OR a.ad_account_id = $3) AND {}
+            AND ($6::uuid IS NULL OR a.ad_set_id = $6) AND ($7::uuid IS NULL OR s.ad_campaign_id = $7) AND ($9::text IS NULL OR strpos(lower(c.name), lower($9)) > 0)
+          ORDER BY coalesce(c.scheduled_at, c.created_at) DESC, c.id DESC LIMIT $5 OFFSET $8", standing_is(Level::Ad, "a.id", "$4")),
             &[
                 Param::from(place.sub_account_id.as_str()),
                 Param::from(place.account_id.as_str()),
                 Param::from_value(input.get("adAccountId").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("delivery").unwrap_or(&Value::Null)),
-                Param::from_value(input.get("limit").unwrap_or(&json!(50))),
+                Param::from(page.limit + 1),
                 Param::from_value(input.get("adSetId").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("adCampaignId").unwrap_or(&Value::Null)),
+                Param::from(page.offset),
+                Param::from_value(input.get("query").unwrap_or(&Value::Null)),
             ],
         )
         .await?,
     );
+    let cursor = page.cursor_after(&mut found);
     let accounts: std::collections::HashMap<String, Row> = rows_of(
         &db.query("SELECT * FROM ad_accounts WHERE sub_account_id = $1 AND account_id = $2", &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]).await?,
     )
@@ -1058,19 +1237,21 @@ async fn ads_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let ids: Vec<String> = shown.iter().map(id_of).collect();
     let mut figures = figures_by(db, &place, Level::Ad, &ids, &Period::of(&input)).await?;
+    let mut rows: Vec<Row> = shown.iter().map(|r| field(r, "ad").as_object().cloned().unwrap_or_default()).collect();
+    stand(db, &place, Level::Ad, &mut rows).await?;
     let ads: Vec<Value> = shown
         .iter()
-        .map(|r| {
-            let ad = field(r, "ad").as_object().cloned().unwrap_or_default();
+        .zip(&rows)
+        .map(|(r, ad)| {
             let levels = match (field(r, "set").as_object(), field(r, "level").as_object()) {
                 (Some(set), Some(level)) => Some(AdLevels { set: set.clone(), campaign: level.clone() }),
                 _ => None,
             };
             let id = id_of(r);
-            ad_out(r, Some(&ad), accounts.get(&value_string(field(&ad, "ad_account_id"))), levels.as_ref(), figures.remove(&id).unwrap_or_else(|| figures_of(None)))
+            ad_out(r, Some(ad), accounts.get(&value_string(field(ad, "ad_account_id"))), levels.as_ref(), figures.remove(&id).unwrap_or_else(|| figures_of(None)))
         })
         .collect();
-    Ok(json!({ "ads": ads, "closedNetworks": closed }))
+    Ok(json!({ "ads": ads, "closedNetworks": closed, "cursor": cursor }))
 }
 
 async fn ads_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1081,6 +1262,7 @@ async fn ads_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let period = Period::of(&input);
     let mut out = shown_ad(db, &place, &here.campaign, &here.ad, &here.account, here.levels.as_ref(), &period).await?;
     out["approvalRequest"] = approval_request_of(&ctx, db, &place, &id_of(&here.campaign)).await?;
+    out["toApprove"] = ad_to_approve(db, &place, &here.campaign).await?;
     out["days"] = Value::Array(days_of(db, &place, Level::Ad, &id_of(&here.ad), &period).await?);
     Ok(out)
 }
@@ -1133,13 +1315,12 @@ async fn ads_duplicate(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn ad_tools() -> Vec<Tool> {
     vec![
-        // ads.create
         record_tool(Tool {
             name: "ads.create",
             title: "Draft an ad",
-            description: "Drafts an ad: in an Ad set (adSetId, from ad-sets.create), its name, a creative for each of the network's placements and a lead form where the goal needs one; or on its own (adAccountId with the objective, budget, start and end, page and custom audience), which makes an Ad campaign and an Ad set of its own for it. It sits on the calendar and is a draft until ads.publish sends it; it can go through client approval first (campaigns.approval.request).",
+            description: "Drafts an ad: in an Ad set (adSetId, from ad-sets.create), its name, a creative for each of the network's placements and a lead form where the goal needs one; or on its own (adAccountId with the objective, budget, start and end, page and custom audience), which makes an Ad campaign and an Ad set of its own for it, shown in the business's country until ad-sets.update says otherwise. It sits on the calendar and is a draft until ads.publish sends it; it can go through client approval first (campaigns.approval.request).",
             input: z::object([("adSetId", ID.clone().optional().describe("The Ad set it goes in; without it, adAccountId and the goal, budget and dates make one for it.")), ("adAccountId", ID.clone().optional()), ("name", z::string().trim().min(1).max(200)), ("objective", z::string().min(1).max(60).describe("What the network optimises for, such as traffic, leads or sales: its Ad campaign's goal.").optional()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).optional()), ("startsAt", instant().optional()), ("endsAt", instant().nullable().optional()), ("pageRef", z::string().min(1).max(500).nullable().optional().describe("The page it runs as; the ad account's default when absent.")), ("audienceId", ID.clone().nullable().optional().describe("A custom audience (ad-audiences.create); broad targeting when absent.")), ("creatives", z::record(z::string().min(1).max(60), z::object([("headline", z::string().max(500)), ("text", z::string().max(5000)), ("mediaUrl", z::url().max(2000).nullable().optional()), ("link", z::url().max(2000).nullable().optional()), ("callToAction", z::string().max(60).nullable().optional()), ("moreHeadlines", z::array(z::string().max(500)).max(20).optional().describe("More headlines the network mixes with the first, where its rules take them (Google's search ads need 3 in all).")), ("moreTexts", z::array(z::string().max(5000)).max(10).optional().describe("More texts the network mixes with the first, where its rules take them (Google: 2 to 4 in all).")), ("descriptions", z::array(z::string().max(1000)).max(10).optional().describe("Descriptions beside the headlines (Meta's link description), where its rules take them.")), ("cards", z::array(z::object([("mediaUrl", z::url().max(2000).nullable().optional()), ("headline", z::string().max(500)), ("description", z::string().max(1000).nullable().optional()), ("link", z::url().max(2000).nullable().optional())])).max(10).optional().describe("A carousel: its cards in order, each a picture with its own headline, description and link, where the network's rules take one; a single picture when absent."))])).describe("Each placement's creative (headline, text, media, link, call to action), by the network's placement name.").optional()), ("leadForm", z::object([("name", z::string().trim().min(1).max(200)), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("questions", z::array(z::string().trim().min(1).max(200)).min(1).max(20).describe("Such as full_name, email, phone_number, or a question of your own.")), ("consentWording", z::string().max(2000).nullable().optional().describe("Marketing consent wording the form shows; an answer that accepts it is recorded in the consent ledger.")), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional().describe("higher-intent adds a step where the person reviews their answers before sending.")), ("greeting", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000))]).nullable().optional()), ("privacyPolicy", z::object([("url", z::url().max(2000)), ("linkText", z::string().trim().max(70).nullable().optional())]).nullable().optional().describe("The business's privacy policy; the ad's link when absent.")), ("thankYou", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000)), ("callToAction", z::enumeration(&["view-website", "call-business", "download"])), ("buttonText", z::string().trim().min(1).max(60)), ("link", z::string().max(2000).nullable().optional().describe("The website or download address, or the phone number to call."))]).nullable().optional())]).nullable().optional()), ("leadFormRef", z::string().min(1).max(200).nullable().optional().describe("One of the page's lead forms at the network (ad-leads.forms.list), used instead of making one.")), ("notes", z::string().max(10000).optional().describe("Internal, never published.")), ("tags", z::array(z::string().trim().min(1).max(50)).max(20).optional())]),
-            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
+            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
             tables: vec!["campaigns", "ads", "ad_campaigns", "ad_sets"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -1148,29 +1329,28 @@ pub fn ad_tools() -> Vec<Tool> {
             handler: handler(ads_create),
             ..Tool::default()
         }),
-        // ads.update
         record_tool(Tool {
             name: "ads.update",
             title: "Change an ad",
-            description: "Changes an ad: its name, creatives, lead form and notes, and its levels' settings through it (the objective and budget are its Ad campaign's, the start, end, page and audience its Ad set's, changed for every ad in them). Before it is published, anything; once published, its name, creatives, budget and end, which go to the network at once (the objective, start, audience, page and lead form are fixed there: duplicate it to change them). A setting the network changed since the last sync keeps the network's value, and the ad shows both changes. An internal agent's change to an ad at its network (its creatives, link, budget or end) waits for a person, and the ad keeps what it had until then. A change to an approved ad's creatives asks its approvers again. Undo sends the earlier settings back.",
+            description: "Changes an ad: its name, creatives, lead form and notes, and its levels' settings through it (the objective and budget are its Ad campaign's, the start, end, page and audience its Ad set's, changed for every ad in them). Before it is published, anything; once published, its name, creatives, budget and end, which go to the network at once (the objective, start, audience, page and lead form are fixed there: duplicate it to change them). A new creative of a rejected ad sends the same ad for review again. A setting the network changed since the last sync keeps the network's value, and the ad shows both changes. An internal agent's change to an ad at its network (its creatives, link, budget or end) waits for a person, and the ad keeps what it had until then. A change of what a client approved (creatives, budget, bid, dates, audience), here or on its Ad set or Ad campaign, asks for the approval again: a draft changes at once, but for an ad at its network the change waits as askedChange, on every approved ad it touches, and what runs stays as it is until it is approved and ads.publish sends it. A new name keeps the approval. Undo sends the earlier settings back.",
             input: z::object([("id", ID.clone()), ("name", z::string().trim().min(1).max(200).optional()), ("objective", z::string().min(1).max(60).describe("What the network optimises for, such as traffic, leads or sales: its Ad campaign's goal.").optional()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).optional()), ("startsAt", instant().optional()), ("endsAt", instant().nullable().optional()), ("pageRef", z::string().min(1).max(500).nullable().optional().describe("The page it runs as; the ad account's default when absent.")), ("audienceId", ID.clone().nullable().optional().describe("A custom audience (ad-audiences.create); broad targeting when absent.")), ("creatives", z::record(z::string().min(1).max(60), z::object([("headline", z::string().max(500)), ("text", z::string().max(5000)), ("mediaUrl", z::url().max(2000).nullable().optional()), ("link", z::url().max(2000).nullable().optional()), ("callToAction", z::string().max(60).nullable().optional()), ("moreHeadlines", z::array(z::string().max(500)).max(20).optional().describe("More headlines the network mixes with the first, where its rules take them (Google's search ads need 3 in all).")), ("moreTexts", z::array(z::string().max(5000)).max(10).optional().describe("More texts the network mixes with the first, where its rules take them (Google: 2 to 4 in all).")), ("descriptions", z::array(z::string().max(1000)).max(10).optional().describe("Descriptions beside the headlines (Meta's link description), where its rules take them.")), ("cards", z::array(z::object([("mediaUrl", z::url().max(2000).nullable().optional()), ("headline", z::string().max(500)), ("description", z::string().max(1000).nullable().optional()), ("link", z::url().max(2000).nullable().optional())])).max(10).optional().describe("A carousel: its cards in order, each a picture with its own headline, description and link, where the network's rules take one; a single picture when absent."))])).describe("Each placement's creative (headline, text, media, link, call to action), by the network's placement name.").optional()), ("leadForm", z::object([("name", z::string().trim().min(1).max(200)), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("questions", z::array(z::string().trim().min(1).max(200)).min(1).max(20).describe("Such as full_name, email, phone_number, or a question of your own.")), ("consentWording", z::string().max(2000).nullable().optional().describe("Marketing consent wording the form shows; an answer that accepts it is recorded in the consent ledger.")), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional().describe("higher-intent adds a step where the person reviews their answers before sending.")), ("greeting", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000))]).nullable().optional()), ("privacyPolicy", z::object([("url", z::url().max(2000)), ("linkText", z::string().trim().max(70).nullable().optional())]).nullable().optional().describe("The business's privacy policy; the ad's link when absent.")), ("thankYou", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000)), ("callToAction", z::enumeration(&["view-website", "call-business", "download"])), ("buttonText", z::string().trim().min(1).max(60)), ("link", z::string().max(2000).nullable().optional().describe("The website or download address, or the phone number to call."))]).nullable().optional())]).nullable().optional()), ("leadFormRef", z::string().min(1).max(200).nullable().optional().describe("One of the page's lead forms at the network (ad-leads.forms.list), used instead of making one.")), ("notes", z::string().max(10000).optional().describe("Internal, never published."))]),
-            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
+            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
             tables: vec!["campaigns", "ads", "ad_campaigns", "ad_sets"],
             action_class: ActionClass::Reversible,
             sensitive: Some(Sensitivity { agents_only: true, agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::MoneyAboveCap) }),
             permission: Permission { module: "marketing", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("An ad runs on one Sub-account's own ad account.") },
             examples: vec![json!({ "id": EXAMPLE_ID, "name": "Spring offer, week 2" }), json!({ "id": EXAMPLE_ID, "budget": { "kind": "daily", "amountMicros": 30000000 } })],
+            includes: vec!["custom-values.list", "phone-numbers.list"],
             handler: handler(ads_update),
             ..Tool::default()
         }),
-        // ads.publish
         record_tool(Tool {
             name: "ads.publish",
             title: "Publish an ad",
-            description: "Sends a draft ad to its network, with its Ad set and Ad campaign where they are not there yet, after checking it against the network's rules (each placement needs a creative; a check that fails names it and nothing is sent). The network may review it first (in-review, then active) or reject it with a reason, which shows on the ad with Needs attention and a way to edit it; edit and publish it again. Budgets are spent on the customer's own ad account. An ad waiting for its client's approval is published once approved; one its client rejected goes to the same approvers again, and nothing reaches the network until they approve. An internal agent's publish waits for a person, naming its budget and audience. When the network's answer is lost (no answer in time, its own failure), it may have made the ad, its creative, Ad set or Ad campaign: nothing is sent again on its own. Publishing again looks for it by our key first (reading again a little later, as the network's lists lag) and takes it as made once found; until then it is refused, and Needs attention asks a person to check the network's own ad manager and, if it is not there, to publish again with notAtNetwork.",
+            description: "Sends a draft ad to its network, with its Ad set and Ad campaign where they are not there yet, after checking it against the network's rules (each placement needs a creative, and a search ad's Ad set at least one keyword; a check that fails names it and nothing is sent). The network may review it first (in-review, then active) or reject it with a reason, then or later, which shows on the ad with Needs attention and a way to edit it; a rejected ad is not published again: change its creative with ads.update, which sends it for review again. Budgets are spent on the customer's own ad account. An ad waiting for its client's approval is published once approved; one its client rejected goes to the same approvers again, and nothing reaches the network until they approve. For an ad already there, it sends the change its client approved (askedChange). An internal agent's publish waits for a person, naming its budget and audience. When the network's answer is lost (no answer in time, its own failure), it may have made the ad, its creative, Ad set or Ad campaign: nothing is sent again on its own. Publishing again looks for it by our key first (reading again a little later, as the network's lists lag) and takes it as made once found; until then it is refused, and Needs attention asks a person to check the network's own ad manager and, if it is not there, to publish again with notAtNetwork.",
             input: z::object([("id", ID.clone()), ("pausedOnly", z::boolean().optional().describe("Require this network to create the ad paused before any publish call.")), ("notAtNetwork", z::boolean().optional().describe("Only after an earlier publish lost the network's answer: a person checked the network's own ad manager and it holds no such ad (or the Ad campaign, Ad set or creative named). Publishing then goes on, still looking for it by our key first."))]),
-            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
+            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
             tables: vec!["campaigns", "ads", "campaign_approvals", "ad_campaigns", "ad_sets"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("An ad at its network cannot be taken back; pause it with ads.pause."),
@@ -1178,7 +1358,7 @@ pub fn ad_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Publish },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("An ad runs on one Sub-account's own ad account.") },
             examples: vec![json!({ "id": EXAMPLE_ID })],
-            includes: vec!["custom-values.list"],
+            includes: vec!["custom-values.list", "phone-numbers.list", "ads.update", "ad-sets.update", "ad-campaigns.update"],
             spends: Some(Spends {
                 estimate: Arc::new(|_input: &Value, _| CostEstimate { amount_micros: 0, currency: "USD".into(), description: "Spent on the customer's own ad account at the network, not through the Wallet".into() }),
                 reserve: None,
@@ -1188,13 +1368,12 @@ pub fn ad_tools() -> Vec<Tool> {
             handler: handler(ads_publish),
             ..Tool::default()
         }),
-        // ads.pause
         record_tool(Tool {
             name: "ads.pause",
             title: "Pause or resume an ad",
             description: "Pauses an ad at its network (paused true, the default) or resumes it (paused false); logged, and undo sends the earlier state back to the network. An internal agent's resume waits for a person. Its Ad set and Ad campaign pause with ad-sets.pause and ad-campaigns.pause.",
             input: z::object([("id", ID.clone()), ("paused", z::boolean().optional())]),
-            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
+            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
             tables: vec!["campaigns", "ads"],
             action_class: ActionClass::Reversible,
             sensitive: Some(Sensitivity { agents_only: true, agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::MoneyAboveCap) }),
@@ -1204,13 +1383,12 @@ pub fn ad_tools() -> Vec<Tool> {
             handler: handler(ads_pause),
             ..Tool::default()
         }),
-        // ads.list
         record_tool(Tool {
             name: "ads.list",
             title: "List ads",
             description: "The Sub-account's ads, made here or in the network's own ad manager, newest first, with their state at the network and their figures over the period (spend, impressions, clicks, CTR, CPC, leads, cost per lead, conversions) as of the last sync. By Ad set, Ad campaign, ad account or delivery. For an outside agent, the ads of networks closed to it are left out and named in closedNetworks; asking for such an ad account is refused.",
-            input: z::object([("adSetId", ID.clone().optional()), ("adCampaignId", ID.clone().optional()), ("adAccountId", ID.clone().optional()), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).optional()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent.")), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]),
-            output: z::object([("ads", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]))), ("closedNetworks", z::array(z::string()).describe("Networks whose terms close their ad tools to outside agents, whose ads are left out for one."))]),
+            input: z::object([("adSetId", ID.clone().optional()), ("adCampaignId", ID.clone().optional()), ("adAccountId", ID.clone().optional()), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).optional()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent.")), ("cursor", z::string().max(100).optional()), ("query", z::string().trim().max(200).optional().describe("Words in the name.")), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]),
+            output: z::object([("ads", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]))), ("closedNetworks", z::array(z::string()).describe("Networks whose terms close their ad tools to outside agents, whose ads are left out for one.")), ("cursor", z::string().nullable())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -1219,13 +1397,26 @@ pub fn ad_tools() -> Vec<Tool> {
             handler: handler(ads_list),
             ..Tool::default()
         }),
-        // ads.get
+        record_tool(Tool {
+            name: "ads.usage.find",
+            title: "Find the running ads that lead to an address",
+            description: "The ads running or in review whose link, or a card's link, leads to one of these addresses or a page under it, newest first, up to 50, so a page is not taken away under them (sites.projects.delete and sites.projects.unpublish ask it). An ad of a network closed to an outside agent comes without its name.",
+            input: z::object([("addresses", z::array(z::string().min(1).max(500)).min(1).max(200))]),
+            output: z::object([("ads", z::array(z::object([("id", ID.clone()), ("name", z::string().nullable())])))]),
+            tables: vec![],
+            action_class: ActionClass::Read,
+            permission: Permission { module: "marketing", action: RoleAction::View },
+            copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("An ad runs on one Sub-account's own ad account.") },
+            examples: vec![json!({ "addresses": ["https://acme.example/offer"] })],
+            handler: handler(ads_usage_find),
+            ..Tool::default()
+        }),
         record_tool(Tool {
             name: "ads.get",
             title: "Read an ad",
             description: "One ad: its settings and its levels', creatives, state at the network with its reason, figures over the period in all and day by day, any setting changed on both sides since the last sync, and its open approval request (who may approve it) or else the last one decided.",
             input: z::object([("id", ID.clone()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent."))]),
-            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("approvalRequest", approval_request()), ("days", z::array(z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions.")), ("day", z::bounded_local_date())])))]),
+            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("toApprove", ad_to_approve_schema().describe("The ad as its client is asked to approve it, with the change that waits.")), ("approvalRequest", approval_request()), ("days", z::array(z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions.")), ("day", z::bounded_local_date())])))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -1234,13 +1425,12 @@ pub fn ad_tools() -> Vec<Tool> {
             handler: handler(ads_get),
             ..Tool::default()
         }),
-        // ads.duplicate
         record_tool(Tool {
             name: "ads.duplicate",
             title: "Duplicate an ad",
             description: "Copies an ad (its creatives, lead form, tags and notes) as a draft into the same Ad set or another of the same ad account (adSetId), named \"<name> (copy)\" unless name is given.",
             input: z::object([("id", ID.clone()), ("adSetId", ID.clone().optional()), ("name", z::string().trim().min(1).max(200).optional())]),
-            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable().describe("The network's reason, such as why it rejected the ad.")), ("approval", approval_state()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
+            output: z::object([("id", ID.clone()), ("name", z::string()), ("adAccountId", ID.clone()), ("adCampaignId", ID.clone().nullable().describe("The Ad campaign it sits in (its goal and budget).")), ("adSetId", ID.clone().nullable().describe("The Ad set it sits in (its audience and schedule).")), ("network", z::string()), ("currency", z::string()), ("objective", z::string().describe("Its Ad campaign's goal.")), ("pageRef", z::string().nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).describe("Its Ad campaign's budget.")), ("startsAt", instant().nullable().describe("Its Ad set's start.")), ("endsAt", instant().nullable().describe("Its Ad set's end.")), ("creatives", z::record(z::string(), z::object([("headline", z::string()), ("text", z::string()), ("mediaUrl", z::string().nullable()), ("link", z::string().nullable()), ("callToAction", z::string().nullable()), ("moreHeadlines", z::array(z::string()).optional()), ("moreTexts", z::array(z::string()).optional()), ("descriptions", z::array(z::string()).optional()), ("cards", z::array(z::object([("mediaUrl", z::string().nullable()), ("headline", z::string()), ("description", z::string().nullable()), ("link", z::string().nullable())])).optional())]))), ("leadForm", z::object([("name", z::string()), ("questions", z::array(z::string())), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("consentWording", z::string().nullable()), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional()), ("greeting", z::object([("headline", z::string()), ("description", z::string())]).nullable().optional()), ("privacyPolicy", z::object([("url", z::string()), ("linkText", z::string().nullable())]).nullable().optional()), ("thankYou", z::object([("headline", z::string()), ("description", z::string()), ("callToAction", z::string()), ("buttonText", z::string()), ("link", z::string().nullable())]).nullable().optional())]).nullable()), ("leadFormRef", z::string().nullable().describe("One of the page's lead forms at the network it uses (ad-leads.forms.list), instead of making one.")), ("status", z::enumeration(&["draft", "waiting-approval", "scheduled", "publishing", "published", "partly-published", "failed", "sending", "sent", "paused", "cancelled", "removed"]).describe("Where it is on the calendar: draft, waiting-approval, published (at the network), paused, failed (rejected).")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable().describe("Why it is in that state, such as why the network rejected the ad or holds it.")), ("approval", approval_state()), ("askedChange", asked_change()), ("contentVersion", z::number().int()), ("outside", z::boolean().describe("Made in the network's own ad manager and synced here.")), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable())]),
             tables: vec!["campaigns", "ads", "ad_campaigns", "ad_sets"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },

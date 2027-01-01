@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use futures::FutureExt;
+use madops_base_core::attention::{fix_page, wallet_top_up_page};
 use madops_base_core::context::{BusinessEventInput, Place};
 use madops_base_core::db::Db;
-use madops_base_core::error::{Error, ErrorCode, NeedsPerson, ToolError};
+use madops_base_core::error::{Error, NeedsPerson, ToolError};
 use madops_base_core::json::js_number;
 use madops_base_core::permission::{ApprovedWallet, GrantSpend, RequestCovers};
 use madops_base_core::outbox::{ActionInput, AppendOptions, TOKEN_USAGE_RECORDED, append_action};
@@ -17,6 +18,7 @@ use madops_base_core::reservations::{HoldRef, ReserveAsk, Reservations, Reserved
 use madops_base_core::tenant::TenantContext;
 use madops_base_core::tool::{ActionClass, CostEstimate, HeldReservation, SensitiveKind, WhenRefused};
 use madops_base_schema::{self as z, MAX_SAFE_INTEGER};
+use madops_base_shared::wallet_refusal::AGENCY_WALLET_EMPTY;
 use serde_json::{Value, json};
 
 use crate::call::{Fail, Kept, Prepared, Recorder, Scope, lock};
@@ -400,6 +402,7 @@ impl Runtime {
             .or_else(|| add.cost.as_ref().map(|cost| cost.description.clone()))
             .unwrap_or_else(|| format!("What {tool} holds or moves"));
         let key = format!("{tool}:{}", madops_base_core::ids::new_id());
+        madops_base_core::outside::leave().await;
         let held = holds.hold(&tenant, &spend, &key, &CostEstimate { amount_micros: more, currency: currency.clone(), description: description.clone() }, tool).await?;
         if let Err(left) = held {
             let had = tally.state().held;
@@ -680,45 +683,11 @@ impl Runtime {
     }
 }
 
-const UNPRICED: &str = "unpriced";
 const TOP_UP_LABEL: &str = "Top up the Wallet";
 pub(crate) const WALLET_REFUSED_THEN: &str = "try again";
 
-fn wallet_cause(reason: &str) -> &'static str {
-    match reason {
-        UNPRICED => "it has no price here yet (texts to that country are not priced)",
-        "client_wallet_empty" => "the client's Wallet cannot cover it",
-        "account_paused" => "paid sending is paused after a disputed top-up",
-        "daily_cap" => "the Sub-account's daily spending cap is reached",
-        "monthly_cap" => "the Sub-account's monthly spending cap is reached",
-        _ => "the Wallet is empty",
-    }
-}
-
-fn wallet_remedy(reason: &str, then: Option<&str>) -> String {
-    let after = then.map_or_else(String::new, |then| format!(", then {then}"));
-    match reason {
-        UNPRICED => "It goes nowhere until a price for it is in force.".to_owned(),
-        "client_wallet_empty" => format!("Top it up{after}."),
-        "account_paused" => format!("Top up the Wallet to resume{after}."),
-        "daily_cap" => "It resets at midnight, or the Account can raise it.".to_owned(),
-        "monthly_cap" => "It resets on the 1st, or the Account can raise it.".to_owned(),
-        _ => format!("Top up the Wallet{after}."),
-    }
-}
-
 pub(crate) fn wallet_refused(reason: &str) -> String {
-    let cause = wallet_cause(reason);
-    let mut chars = cause.chars();
-    let first: String = chars.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    format!("{first}{}. {}", chars.as_str(), wallet_remedy(reason, Some(WALLET_REFUSED_THEN)))
-}
-
-fn fix_page(sub_account_id: Option<&str>, path: &str) -> String {
-    match sub_account_id {
-        None => format!("/agency/{path}"),
-        Some(id) => format!("/s/{id}/{path}"),
-    }
+    madops_base_shared::wallet_refusal::wallet_refused(reason, Some(WALLET_REFUSED_THEN))
 }
 
 pub(crate) fn refused_hold(reason: &str, item: &str, units: f64, sub_account_id: Option<String>) -> HeldReservation {
@@ -736,28 +705,29 @@ pub(crate) fn wallet_attention<'a>(holds: impl IntoIterator<Item = &'a HeldReser
     let mut told: Vec<&str> = Vec::new();
     let mut events = Vec::new();
     for hold in holds {
-        let HeldReservation::Refused { reason, sub_account_id, .. } = hold else { continue };
+        let HeldReservation::Refused { reason, sub_account_id, item, units, .. } = hold else { continue };
         if told.contains(&reason.as_str()) {
             continue;
         }
         told.push(reason);
-        if reason == "wallet_empty" || reason == "client_wallet_empty" {
+        if matches!(reason.as_str(), "wallet_empty" | "client_wallet_empty" | AGENCY_WALLET_EMPTY) {
             let client = reason == "client_wallet_empty";
             let about = if client { sub_account_id.clone().unwrap_or_else(|| account_id.to_owned()) } else { account_id.to_owned() };
             events.push(event_of(
                 "needs-attention.raised",
                 json!({
                     "kind": "wallet-empty",
-                    "title": "The Wallet is empty",
-                    "detail": "Paid texts, emails, calls and AI replies stop until it is topped up",
+                    "title": "The Wallet is too low",
+                    "detail": "Texts, emails, calls and AI replies stop when it can't pay for them",
                     "about": { "kind": "wallet", "id": about },
                     "fix": {
                         "label": TOP_UP_LABEL,
                         "tool": if client { "wallet.client-topups.create" } else { "wallet.topups.create" },
                         "input": {},
-                        "url": fix_page(if client { sub_account_id.as_deref() } else { None }, "wallet?topUp=1"),
+                        "url": wallet_top_up_page(if client { sub_account_id.as_deref() } else { None }),
                     },
                     "right": { "module": "billing", "action": "create" },
+                    "refused": { "item": item, "units": units },
                 }),
             ));
         } else if let (true, Some(sub)) = (reason == "daily_cap" || reason == "monthly_cap", sub_account_id) {
@@ -793,6 +763,7 @@ impl Runtime {
         let Some(spends) = &call.tool.spends else { return Ok(None) };
         let Some(reserve) = &spends.reserve else { return Ok(None) };
         let Some(ask) = reserve(&call.input) else { return Ok(None) };
+        madops_base_core::outside::leave().await;
         let tenant = call.tenant();
         let sub = ask.sub_account_id.clone().or_else(|| tenant.sub_account_id.clone());
         let key = format!("{}:{}", call.tool.name, madops_base_core::ids::new_id());
@@ -807,7 +778,7 @@ impl Runtime {
                 }
                 let message = wallet_refused(&reason);
                 recorder.spending().refused_here = Some(hold);
-                Err(Error::Tool(ToolError::new(ErrorCode::QuotaExceeded, message)))
+                Err(Error::Tool(ToolError::wallet_refused(reason, message)))
             }
         }
     }
@@ -835,6 +806,7 @@ impl Runtime {
         lock(&scope.kept).push(Kept {
             tenant: at,
             tool: tool.to_owned(),
+            claims: lock(&call.live).claims.all(),
             write: Box::new(move |db: Db| {
                 async move {
                     let action = ActionInput {

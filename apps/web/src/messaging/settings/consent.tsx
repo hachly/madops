@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Notice, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
-import { Building2, Plus } from 'lucide-react';
+import { Building2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -11,6 +11,7 @@ import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsSection } from '../../settings/section.tsx';
 import { CountryPicker, useCountryName } from '../../shared/country-picker.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 interface Setting<T> {
   value: T;
@@ -49,7 +50,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function TextSetting({ field, setting, disabled, hint }: { field: 'recordingNotice' | 'aiDisclosure' | 'confirmationRequest'; setting: Setting<string>; disabled: boolean; hint?: string }) {
+function TextSetting({ field, setting, disabled, hint }: { field: 'aiDisclosure' | 'confirmationRequest'; setting: Setting<string>; disabled: boolean; hint?: string }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [text, setText] = useState(setting.value);
@@ -107,9 +108,6 @@ function Defaults({ readOnly }: { readOnly: boolean }) {
             <Row label={t('messaging.consent.confirmationRequest')}>
               <TextSetting field="confirmationRequest" setting={s.confirmationRequest} disabled={readOnly} />
             </Row>
-            <Row label={t('messaging.consent.recordingNotice')}>
-              <TextSetting field="recordingNotice" setting={s.recordingNotice} disabled={readOnly} hint={t('messaging.consent.recordingNoticeOff')} />
-            </Row>
             <Row label={t('messaging.consent.aiDisclosure')}>
               <TextSetting field="aiDisclosure" setting={s.aiDisclosure} disabled={readOnly} hint={t('messaging.consent.aiDisclosureOff')} />
             </Row>
@@ -143,23 +141,22 @@ function RetentionSetting({ setting, floor, disabled }: { setting: Setting<numbe
   );
 }
 
-function BusinessDialog({ business, open, onClose }: { business: SendingBusiness | null; open: boolean; onClose: () => void }) {
+function BusinessDialog({ business, open, onClose }: { business: SendingBusiness; open: boolean; onClose: () => void }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
-  const [name, setName] = useState(business?.name ?? '');
-  const [companyNumber, setCompanyNumber] = useState(business?.companyNumber ?? '');
-  const [taxId, setTaxId] = useState(business?.taxId ?? '');
-  const [country, setCountry] = useState(business?.country ?? business?.postalAddress?.country ?? '');
-  const [lines, setLines] = useState(business?.postalAddress?.lines.join('\n') ?? '');
-  const [city, setCity] = useState(business?.postalAddress?.city ?? '');
-  const [region, setRegion] = useState(business?.postalAddress?.region ?? '');
-  const [postalCode, setPostalCode] = useState(business?.postalAddress?.postalCode ?? '');
+  const [name, setName] = useState(business.name);
+  const [companyNumber, setCompanyNumber] = useState(business.companyNumber ?? '');
+  const [taxId, setTaxId] = useState(business.taxId ?? '');
+  const [country, setCountry] = useState(business.country ?? business.postalAddress?.country ?? '');
+  const [lines, setLines] = useState(business.postalAddress?.lines.join('\n') ?? '');
+  const [city, setCity] = useState(business.postalAddress?.city ?? '');
+  const [region, setRegion] = useState(business.postalAddress?.region ?? '');
+  const [postalCode, setPostalCode] = useState(business.postalAddress?.postalCode ?? '');
   const [problem, setProblem] = useState<string | null>(null);
   const code = country.trim().toUpperCase();
   const address = { lines: lines.split('\n').map((l) => l.trim()).filter(Boolean), city: city.trim(), region: region.trim() || null, postalCode: postalCode.trim() || null, country: code };
   const missing = [
     ...(name.trim() ? [] : [t('messaging.consent.need.name')]),
-    ...(companyNumber.trim() || taxId.trim() ? [] : [t('messaging.consent.need.legalId')]),
     ...(address.lines.length > 0 ? [] : [t('messaging.consent.need.address')]),
     ...(address.city ? [] : [t('messaging.consent.need.city')]),
     ...(code.length === 2 ? [] : [t('messaging.consent.need.country')]),
@@ -168,7 +165,7 @@ function BusinessDialog({ business, open, onClose }: { business: SendingBusiness
   const save = async () => {
     setProblem(null);
     const legal = { name: name.trim(), country: code, postalAddress: address };
-    const done = business
+    const done = business.setUp
       ? await change({
           tool: 'sending-businesses.update',
           input: { id: business.id, version: business.version, ...legal, companyNumber: companyNumber.trim() || null, taxId: taxId.trim() || null },
@@ -198,7 +195,7 @@ function BusinessDialog({ business, open, onClose }: { business: SendingBusiness
   );
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={business ? t('messaging.consent.editBusiness') : t('messaging.consent.addBusiness')} closeLabel={t('shell.close')}>
+      <DialogContent title={t(business.setUp ? 'messaging.consent.editBusiness' : 'messaging.consent.setUpBusiness')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           {field('sb-name', 'messaging.consent.legalName', name, setName)}
           {field('sb-number', 'messaging.consent.companyNumber', companyNumber, setCompanyNumber)}
@@ -235,20 +232,11 @@ function BusinessDialog({ business, open, onClose }: { business: SendingBusiness
 function Businesses({ readOnly }: { readOnly: boolean }) {
   const { t } = useApp();
   const countryName = useCountryName();
-  const list = useToolQuery('sending-businesses.list', { limit: 100 });
-  const [editing, setEditing] = useState<SendingBusiness | 'new' | null>(null);
+  const list = useWholeList('sending-businesses.list', 'sendingBusinesses', {});
+  const [editing, setEditing] = useState<SendingBusiness | null>(null);
   const rows = list.data?.sendingBusinesses ?? [];
   return (
-    <SettingsCard
-      title={t('messaging.consent.businesses')}
-      data-testid="sending-businesses"
-      aside={
-        <Button size="sm" disabled={readOnly} onClick={() => setEditing('new')} data-testid="business-add">
-          <Icon icon={Plus} size="sm" />
-          {t('messaging.consent.addBusiness')}
-        </Button>
-      }
-    >
+    <SettingsCard title={t('messaging.consent.business')} data-testid="sending-businesses">
       {list.error ? (
         <div className="px-6 py-4">
           <ReadError error={list.error} onRetry={() => void list.refresh()} />
@@ -256,7 +244,7 @@ function Businesses({ readOnly }: { readOnly: boolean }) {
       ) : null}
       {!list.data && !list.error ? <Skeleton className="m-6 h-16" /> : null}
       {rows.length ? (
-          <Table aria-label={t('messaging.consent.businesses')}>
+          <Table aria-label={t('messaging.consent.business')}>
             <TableHeader>
               <TableRow>
                 <TableHead className="ps-6">{t('messaging.consent.legalName')}</TableHead>
@@ -284,8 +272,8 @@ function Businesses({ readOnly }: { readOnly: boolean }) {
                     <span className="text-small">{countryName(b.country ?? '')}</span>
                   </TableCell>
                   <TableCell className="pe-6 text-end">
-                    <Button size="sm" variant="ghost" disabled={readOnly} onClick={() => setEditing(b)}>
-                      {t('messaging.consent.edit')}
+                    <Button size="sm" variant="ghost" disabled={readOnly} onClick={() => setEditing(b)} data-testid="business-edit">
+                      {t(b.setUp ? 'messaging.consent.edit' : 'messaging.consent.setUp')}
                     </Button>
                   </TableCell>
                 </TableRow>
@@ -295,7 +283,7 @@ function Businesses({ readOnly }: { readOnly: boolean }) {
       ) : list.data ? (
         <p className="px-6 py-4 text-small text-text-muted">{t('messaging.consent.noBusinesses')}</p>
       ) : null}
-      {editing ? <BusinessDialog key={editing === 'new' ? 'new' : editing.id} business={editing === 'new' ? null : editing} open onClose={() => setEditing(null)} /> : null}
+      {editing ? <BusinessDialog key={editing.id} business={editing} open onClose={() => setEditing(null)} /> : null}
     </SettingsCard>
   );
 }

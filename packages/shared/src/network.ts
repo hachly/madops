@@ -14,13 +14,6 @@ export function isPublicAddress(address: string, blocked: readonly [ipaddr.IPv4 
   return !blocked.some(([range, bits]) => range.kind() === parsed.kind() && parsed.match(range, bits));
 }
 
-export function visitorNetwork(address: string): string {
-  const plain = address.split('%')[0] ?? address;
-  if (!ipaddr.isValid(plain)) return plain;
-  const parsed = ipaddr.process(plain);
-  return parsed.kind() === 'ipv4' ? parsed.toString() : `${(parsed as ipaddr.IPv6).parts.slice(0, 4).map((p) => p.toString(16)).join(':')}::/64`;
-}
-
 export function isLoopbackAddress(address: string): boolean {
   return ipaddr.isValid(address) && ipaddr.process(address).range() === 'loopback';
 }

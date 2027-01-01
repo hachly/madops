@@ -5,7 +5,7 @@
 import { Button } from '@mados/ui';
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
 
-// eslint-disable-next-line design/no-raw-styles -- the signature image's ink, part of the picture the signer makes, not a UI colour
+// eslint-disable-next-line design/no-raw-styles
 const INK = '#1f2328';
 const PAD_WIDTH = 600;
 const PAD_HEIGHT = 180;

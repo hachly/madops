@@ -4,16 +4,17 @@
 
 use std::collections::BTreeMap;
 
-use madops_base_core::db::{Database, Db, Param, Row, TxOptions};
+use madops_base_core::db::{Db, Param, Row};
 use madops_base_core::error::{Error, ToolError};
 use madops_base_core::ids::new_id;
 use madops_base_core::params;
 use madops_base_core::permission::RoleRef;
-use madops_base_core::tenant::{TenantContext, acting_user_of};
+use madops_base_core::tenant::{TenantContext, acting_user_of, plan_signup};
 use madops_base_shared::js;
 use madops_base_shared::never_hidden;
 use serde_json::Value;
 
+use crate::reach::PERSON_REACHED;
 use crate::rights::{
     BUILT_IN_ROLES, BuiltInRole, RangeError, Rights, Role, RoleShape, built_in_role, normalise_field_keys, normalise_rights, rights_as_text,
     rights_from_rows, rights_to_rows, widening_reason,
@@ -178,6 +179,7 @@ pub struct PlaceStanding {
 pub struct Standing {
     pub account_name: String,
     pub closed: bool,
+    pub closed_for_good: bool,
     pub suspended: Option<Suspension>,
     pub account_staff: bool,
     pub account_owner: bool,
@@ -211,7 +213,8 @@ const ACCESS_COLUMNS: &str = "u.permission_version::text AS permission_version, 
               r.id::uuid AS id, r.sub_account_id::uuid AS sub_account_id, r.name::text AS name, r.rights::text[] AS rights,
               r.only_assigned::boolean AS only_assigned, r.hidden_fields::text[] AS hidden_fields, r.version::text AS version,
               r.deleted_at::timestamptz AS deleted_at,
-              acc.name::text AS account_name, (acc.closed_at IS NOT NULL)::boolean AS account_closed, acc.suspended_for::text AS account_suspended,
+              acc.name::text AS account_name, (acc.closed_at IS NOT NULL)::boolean AS account_closed,
+              (acc.purged_at IS NOT NULL OR acc.closed_at <= now() - interval '30 days')::boolean AS account_final, acc.suspended_for::text AS account_suspended,
               (ar.user_id IS NOT NULL)::boolean AS account_staff, (ar.built_in IS NOT DISTINCT FROM 'owner')::boolean AS account_owner,
               s.name::text AS sub_name, (s.paused_at IS NOT NULL)::boolean AS sub_paused, (s.deleted_at IS NOT NULL)::boolean AS sub_deleted";
 
@@ -283,6 +286,7 @@ fn access_of(row: Option<&Row>) -> Result<UserAccess, Error> {
         Standing {
             account_name,
             closed: row.bool("account_closed") == Some(true),
+            closed_for_good: row.bool("account_final") == Some(true),
             suspended: suspension_of(row.str("account_suspended")),
             account_staff,
             account_owner: row.bool("account_owner") == Some(true) && account_staff,
@@ -321,7 +325,8 @@ fn access_of(row: Option<&Row>) -> Result<UserAccess, Error> {
 pub async fn place_standing_in(db: &Db, sub_account_id: Option<&str>) -> Result<Option<Standing>, Error> {
     let row = db
         .query_opt(
-            "SELECT acc.name::text AS account_name, (acc.closed_at IS NOT NULL)::boolean AS account_closed, acc.suspended_for::text AS account_suspended,
+            "SELECT acc.name::text AS account_name, (acc.closed_at IS NOT NULL)::boolean AS account_closed,
+              (acc.purged_at IS NOT NULL OR acc.closed_at <= now() - interval '30 days')::boolean AS account_final, acc.suspended_for::text AS account_suspended,
               s.name::text AS sub_name, (s.paused_at IS NOT NULL)::boolean AS sub_paused, (s.deleted_at IS NOT NULL)::boolean AS sub_deleted
        FROM (SELECT 1) AS one
        LEFT JOIN accounts acc ON acc.id = tenancy.account_id()
@@ -334,6 +339,7 @@ pub async fn place_standing_in(db: &Db, sub_account_id: Option<&str>) -> Result<
     Ok(Some(Standing {
         account_name,
         closed: row.bool("account_closed") == Some(true),
+        closed_for_good: row.bool("account_final") == Some(true),
         suspended: suspension_of(row.str("account_suspended")),
         account_staff: false,
         account_owner: false,
@@ -424,13 +430,6 @@ pub async fn find_role_in(db: &Db, role: &RoleRef) -> Result<Option<Role>, Error
     row.map(|r| to_role(role_row(&r))).transpose()
 }
 
-pub async fn permission_version_of(db: &Db, user_id: &str) -> Result<Option<i64>, Error> {
-    let row = db
-        .query_opt("SELECT permission_version FROM users WHERE id = $1::uuid AND deactivated_at IS NULL", params![user_id])
-        .await?;
-    Ok(row.map(|r| number(&r.string("permission_version"))))
-}
-
 pub fn acting_user_id(ctx: &TenantContext) -> Option<String> {
     acting_user_of(&ctx.principal).map(str::to_owned)
 }
@@ -438,6 +437,7 @@ pub fn acting_user_id(ctx: &TenantContext) -> Option<String> {
 async fn manager_role(db: &Db, ctx: &TenantContext) -> Result<Role, Error> {
     let role = match acting_user_id(ctx) {
         Some(user_id) => role_of_user(db, ctx.sub_account_id.as_deref(), &user_id).await?,
+        None if plan_signup(&ctx.principal).is_some() => Some(built_in_role(BuiltInRole::Owner)),
         None => None,
     };
     role.ok_or_else(|| forbidden("Only a User with a Role here, or an agent acting for one, manages Roles."))
@@ -518,6 +518,22 @@ fn refuse_wider_as_it_stands(role: &Role, manager: &Role) -> Result<(), Error> {
     }
 }
 
+async fn refuse_beyond_the_caller(db: &Db, rights: &Rights) -> Result<(), Error> {
+    let rows = db
+        .query(
+            "SELECT split_part(r, ':', 1) AS module, split_part(r, ':', 2) AS action
+           FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY x(r, n)
+          WHERE NOT tenancy.caller_may(split_part(r, ':', 1), split_part(r, ':', 2)) ORDER BY n",
+            &[json_texts(&rights_to_rows(rights))],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = rows.iter().map(|r| format!("{} in {}", r.string("action"), r.string("module"))).collect();
+    Err(forbidden(format!("A Role cannot allow more than whoever sets it may do here: it allows {}.", list.join(", "))))
+}
+
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
@@ -558,6 +574,7 @@ pub async fn create_role(db: &Db, ctx: &TenantContext, input: &RoleInput) -> Res
     refuse_never_hidden(input.hidden_fields.as_deref())?;
     let role = clean(input)?;
     refuse_wider(&role, &manager_role(db, ctx).await?)?;
+    refuse_beyond_the_caller(db, &role.rights).await?;
     refuse_name_clash(db, ctx, &role.name, None).await?;
     let values = [
         Param::from(new_id()),
@@ -599,6 +616,8 @@ pub async fn update_role(db: &Db, ctx: &TenantContext, role_id: &str, patch: &Ro
     let manager = manager_role(db, ctx).await?;
     refuse_wider_as_it_stands(&before, &manager)?;
     refuse_wider(&next, &manager)?;
+    refuse_beyond_the_caller(db, before.rights.as_ref().unwrap_or(&Rights::new())).await?;
+    refuse_beyond_the_caller(db, &next.rights).await?;
     if next.name.to_lowercase() != before.name.to_lowercase() {
         refuse_name_clash(db, ctx, &next.name, Some(role_id)).await?;
     }
@@ -616,45 +635,37 @@ pub async fn update_role(db: &Db, ctx: &TenantContext, role_id: &str, patch: &Ro
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleHolder {
     pub id: String,
-    pub name: String,
+    pub name: Option<String>,
 }
 
 pub async fn role_holders(db: &Db, role_id: &str) -> Result<Vec<RoleHolder>, Error> {
-    let rows = db
-        .query("SELECT id, name FROM users WHERE id IN (SELECT permissions.role_holders($1::uuid)) ORDER BY name, id", params![role_id])
-        .await?;
-    Ok(rows.iter().map(|r| RoleHolder { id: r.string("id"), name: r.string("name") }).collect())
+    let sql = format!(
+        "SELECT u.id, CASE WHEN (SELECT tenancy.sub_account_id()) IS NOT NULL OR {PERSON_REACHED} THEN u.name END AS name
+           FROM users u WHERE u.id IN (SELECT permissions.role_holders($1::uuid)) ORDER BY u.name, u.id"
+    );
+    let rows = db.query(&sql, params![role_id]).await?;
+    Ok(rows.iter().map(|r| RoleHolder { id: r.string("id"), name: r.str("name") }).collect())
+}
+
+pub fn held_by(role: &Role, holders: &[RoleHolder]) -> String {
+    let mut names: Vec<&str> = holders.iter().filter_map(|h| h.name.as_deref()).collect();
+    if names.len() < holders.len() {
+        names.push("others you do not reach");
+    }
+    format!("\"{}\" is held by {}, so it cannot be deleted. Give them another Role first.", role.name, names.join(", "))
 }
 
 pub async fn delete_role(db: &Db, ctx: &TenantContext, role_id: &str) -> Result<Role, Error> {
     let role = own_role(db, ctx, role_id, false).await?;
     refuse_wider_as_it_stands(&role, &manager_role(db, ctx).await?)?;
+    refuse_beyond_the_caller(db, role.rights.as_ref().unwrap_or(&Rights::new())).await?;
     let holders = role_holders(db, role_id).await?;
     if !holders.is_empty() {
-        let names: Vec<&str> = holders.iter().map(|h| h.name.as_str()).collect();
-        return Err(invalid(
-            format!("\"{}\" is held by {}, so it cannot be deleted. Give them another Role first.", role.name, names.join(", ")),
-            None,
-        ));
+        return Err(invalid(held_by(&role, &holders), None));
     }
     put_role(db, &format!("SELECT {COLUMNS} FROM staff_role_put($1::uuid, NULL, NULL, NULL, NULL, true)"), params![role_id])
         .await
         .map_err(refused_as_forbidden)
-}
-
-pub async fn restore_role(db: &Db, ctx: &TenantContext, role_id: &str) -> Result<Role, Error> {
-    let role = own_role(db, ctx, role_id, true).await?;
-    let shape = CleanRole {
-        name: role.name.clone(),
-        rights: role.rights.clone().unwrap_or_default(),
-        only_assigned: role.only_assigned,
-        hidden_fields: role.hidden_fields.clone(),
-    };
-    refuse_wider(&shape, &manager_role(db, ctx).await?)?;
-    refuse_name_clash(db, ctx, &role.name, Some(role_id)).await?;
-    put_role(db, &format!("SELECT {COLUMNS} FROM staff_role_put($1::uuid, NULL, NULL, NULL, NULL, false)"), params![role_id])
-        .await
-        .map_err(|e| saving(e, &role.name))
 }
 
 async fn refuse_wider_target(db: &Db, ctx: &TenantContext, manager: &Role, user_id: &str) -> Result<(), Error> {
@@ -715,65 +726,5 @@ pub async fn assign_role(db: &Db, ctx: &TenantContext, user_id: &str, role_ref: 
         Ok(_) => Ok(role),
         Err(error) if error.pg_code() == Some("23503") => Err(not_found()),
         Err(error) => Err(error),
-    }
-}
-
-pub async fn unassign_role(db: &Db, ctx: &TenantContext, user_id: &str) -> Result<(), Error> {
-    refuse_wider_target(db, ctx, &manager_role(db, ctx).await?, user_id).await?;
-    refuse_leaving_no_owner(db, ctx, user_id, None).await?;
-    db.query("SELECT staff_assignment_set($1::uuid, $2::uuid, NULL, NULL, true)", params![user_id, ctx.sub_account_id.clone()])
-        .await
-        .map_err(|e| refused_as_forbidden(e.into()))?;
-    Ok(())
-}
-
-#[derive(Clone)]
-pub struct RoleStore {
-    database: Database,
-}
-
-pub fn create_role_store(database: Database) -> RoleStore {
-    RoleStore { database }
-}
-
-impl RoleStore {
-    async fn within<T, F, Fut>(&self, ctx: &TenantContext, work: F) -> Result<T, Error>
-    where
-        F: FnOnce(Db) -> Fut,
-        Fut: Future<Output = Result<T, Error>>,
-    {
-        self.database.with_tenant(ctx, &TxOptions::default(), work).await
-    }
-
-    pub async fn list(&self, ctx: &TenantContext) -> Result<Vec<Role>, Error> {
-        self.within(ctx, |db| async move { list_roles(&db, ctx).await }).await
-    }
-
-    pub async fn create(&self, ctx: &TenantContext, input: &RoleInput) -> Result<Role, Error> {
-        self.within(ctx, |db| async move { create_role(&db, ctx, input).await }).await
-    }
-
-    pub async fn update(&self, ctx: &TenantContext, role_id: &str, patch: &RolePatch) -> Result<RoleChange, Error> {
-        self.within(ctx, |db| async move { update_role(&db, ctx, role_id, patch).await }).await
-    }
-
-    pub async fn delete(&self, ctx: &TenantContext, role_id: &str) -> Result<Role, Error> {
-        self.within(ctx, |db| async move { delete_role(&db, ctx, role_id).await }).await
-    }
-
-    pub async fn restore(&self, ctx: &TenantContext, role_id: &str) -> Result<Role, Error> {
-        self.within(ctx, |db| async move { restore_role(&db, ctx, role_id).await }).await
-    }
-
-    pub async fn assign(&self, ctx: &TenantContext, user_id: &str, role: &RoleRef) -> Result<Role, Error> {
-        self.within(ctx, |db| async move { assign_role(&db, ctx, user_id, role).await }).await
-    }
-
-    pub async fn unassign(&self, ctx: &TenantContext, user_id: &str) -> Result<(), Error> {
-        self.within(ctx, |db| async move { unassign_role(&db, ctx, user_id).await }).await
-    }
-
-    pub async fn role_of(&self, ctx: &TenantContext, user_id: &str) -> Result<Option<Role>, Error> {
-        self.within(ctx, |db| async move { role_of_user(&db, ctx.sub_account_id.as_deref(), user_id).await }).await
     }
 }

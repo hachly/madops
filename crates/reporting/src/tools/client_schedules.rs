@@ -12,7 +12,7 @@ use madops_base::json::stringify;
 use madops_base::record::{EXAMPLE_ID, ID, Place, configuration, db_of, forbidden, invalid, one, record_tool, text, user_access};
 use madops_base::shared::wall_clock::{date_of, is_time_zone};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Calls, CopyRule, Permission, RoleAction, Tool, ToolScope};
+use madops_base::tool::{ActionClass, Calls, CopyRule, Permission, RoleAction, Tool, ToolScope, WhenPaused};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -23,13 +23,14 @@ use crate::runs::keep_run;
 use crate::store::{REPORT, SCHEDULE, SETTINGS, State, Stored, insert, load, log_line, merged, update};
 use crate::tools::dashboards::Access;
 use crate::tools::reports::{LIBRARY_SECTIONS, next_run, to_sections};
+use madops_base::json::string_of as str_in;
 
 pub const CLIENT_CREATED: &str = "clients.created";
 const UPDATE: &str = "reports.schedules.update";
 const CLIENT_READ: &str = "clients.get";
-pub const AUTO_LIBRARY: &str = "attribution";
-pub const AUTO_NAME: &str = "Weekly leads and revenue";
-pub const AUTO_RULE: &str = "FREQ=WEEKLY;BYDAY=MO";
+pub const AUTO_LIBRARY: &str = "monthly-summary";
+pub const AUTO_NAME: &str = "Monthly results";
+pub const AUTO_RULE: &str = "FREQ=MONTHLY;BYMONTHDAY=1";
 const AUTO_AT: &str = "08:00";
 
 fn not_copied() -> CopyRule {
@@ -94,10 +95,6 @@ async fn changeable(ctx: &Ctx, client_id: &str, id: &str) -> Result<Stored, Erro
         return Err(needs_owner().into());
     }
     Ok(stored)
-}
-
-fn str_in(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 async fn pause_or_resume(input: Value, ctx: Ctx, paused: bool) -> Result<Value, Error> {
@@ -250,7 +247,7 @@ async fn auto_create(deps: Arc<Deps>, _input: Value, ctx: Ctx) -> Result<Value, 
             ("name", json!(AUTO_NAME)),
             ("ownerId", requester.clone().map_or(Value::Null, Value::String)),
             ("sections", Value::Array(sections)),
-            ("period", json!({ "preset": "last-week" })),
+            ("period", json!({ "preset": "last-month" })),
             ("compare", json!(true)),
             ("shares", json!([])),
         ]),
@@ -324,7 +321,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "reports.schedules.settings.get",
             title: "Read the Sub-accounts' scheduled report settings",
-            description: "The Account's settings for its Sub-accounts' scheduled reports: whether each new Sub-account gets a weekly report schedule of its own (autoCreate, off until switched on), and who switched it on, whose rights those schedules run with.",
+            description: "The Account's settings for its Sub-accounts' scheduled reports: whether each new Sub-account gets a monthly report schedule of its own (autoCreate, off until switched on), and who switched it on, whose rights those schedules run with.",
             input: z::object(Vec::<(&str, Schema)>::new()),
             output: settings_schema(),
             scope: ToolScope::Account,
@@ -338,7 +335,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "reports.schedules.settings.update",
             title: "Change the Sub-accounts' scheduled report settings",
-            description: "Switches on or off a weekly report schedule for each new Sub-account (autoCreate): every Sub-account made from then on (created, from a Snapshot, or by a Client plan sign-up) gets the library's attribution report, \"Weekly leads and revenue\", emailed every Monday at 08:00 in its time zone to its Owner and Admins as they are at each run, running with the rights of whoever switched it on. Sub-accounts made before are left as they are.",
+            description: "Switches on or off a monthly report schedule for each new Sub-account (autoCreate): every Sub-account made from then on (created, from a Snapshot, or by a Client plan sign-up) gets the library's results report, \"Monthly results\", emailed on the 1st of every month at 08:00 in its time zone to its Owner and Admins as they are at each run, running with the rights of whoever switched it on. Sub-accounts made before are left as they are.",
             input: z::object([("autoCreate", z::boolean())]),
             output: settings_schema(),
             scope: ToolScope::Account,
@@ -352,8 +349,8 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         }),
         record_tool(Tool {
             name: "reports.schedules.auto-create",
-            title: "Give a new Sub-account its weekly report schedule",
-            description: "For the platform's event relay only, once a Sub-account is made: when it was made while the Account's setting was on (reports.schedules.settings.update) and the setting is on still, makes the library's attribution report, \"Weekly leads and revenue\", in the new Sub-account and schedules it every Monday at 08:00 in its time zone to its Owner and Admins as they are at each run, under its Brand, running with the rights of whoever switched the setting on (else the Account's Owner). One with neither waits for an Admin to take it over. Once per Sub-account.",
+            title: "Give a new Sub-account its monthly report schedule",
+            description: "For the platform's event relay only, once a Sub-account is made: when it was made while the Account's setting was on (reports.schedules.settings.update) and the setting is on still, makes the library's results report, \"Monthly results\", in the new Sub-account and schedules it on the 1st of every month at 08:00 in its time zone to its Owner and Admins as they are at each run, under its Brand, running with the rights of whoever switched the setting on (else the Account's Owner). One with neither waits for an Admin to take it over. Once per Sub-account.",
             input: event_job_input(),
             output: z::object([("scheduleId", ID.clone().nullable())]),
             tables: vec![SCHEDULE.table, REPORT.table],
@@ -361,6 +358,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             permission: perm(RoleAction::Create),
             on_events: vec![CLIENT_CREATED],
+            when_paused: Some(WhenPaused::Hold),
             platform_calls: vec![CLIENT_READ],
             copy: not_copied(),
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": CLIENT_CREATED, "recordKind": "client", "recordId": EXAMPLE_ID })],

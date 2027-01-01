@@ -11,13 +11,6 @@ import type { MessageKey } from '../i18n/translator.ts';
 
 export type MergeFieldsFor = 'message' | 'email';
 
-export interface OfferedMergeField {
-  name: string;
-  label: string;
-  group: 'contact' | 'custom-field' | 'custom-value' | 'sender';
-  aliases: string[];
-}
-
 const GROUPS = ['contact', 'custom-field', 'custom-value', 'sender'] as const;
 
 export const mergeFieldText = (name: string): string => `{{${name}}}`;
@@ -115,6 +108,7 @@ export interface MergeCheckInput {
 
 export interface MergeCheck {
   unknown: readonly string[] | null;
+  held: boolean;
   stops: (input: MergeCheckInput) => Promise<boolean>;
   clear: () => void;
 }
@@ -122,6 +116,7 @@ export interface MergeCheck {
 export function useMergeCheck(): MergeCheck {
   const api = useApi();
   const [unknown, setUnknown] = useState<readonly string[] | null>(null);
+  const [held, setHeld] = useState(false);
   const stops = useCallback(
     async (input: MergeCheckInput) => {
       const texts = (input.texts ?? []).filter((text) => text.includes('{{'));
@@ -136,6 +131,7 @@ export function useMergeCheck(): MergeCheck {
           for: input.for ?? 'message',
         });
         setUnknown(found.unknown.length ? found.unknown : null);
+        setHeld(found.held.length > 0);
         return found.unknown.length > 0;
       } catch {
         setUnknown(null);
@@ -145,10 +141,10 @@ export function useMergeCheck(): MergeCheck {
     [api],
   );
   const clear = useCallback(() => setUnknown(null), []);
-  return { unknown, stops, clear };
+  return { unknown, held, stops, clear };
 }
 
-export function SavedWithUnknownFields({ fields, onDismiss, className }: { fields: readonly string[]; onDismiss: () => void; className?: string }) {
+export function SavedWithUnknownFields({ fields, held, onDismiss, className }: { fields: readonly string[]; held: boolean; onDismiss: () => void; className?: string }) {
   const { t } = useApp();
   return (
     <Notice
@@ -156,7 +152,7 @@ export function SavedWithUnknownFields({ fields, onDismiss, className }: { field
       className={className}
       data-testid="merge-fields-warning"
       title={t('shared.mergeFields.saved', { fields: fields.map(mergeFieldText).join(', ') })}
-      description={t('shared.mergeFields.unknownWhy')}
+      description={t(held ? 'shared.mergeFields.unknownWhy' : 'shared.mergeFields.unknownFallback')}
       action={
         <Button size="sm" variant="ghost" onClick={onDismiss} data-testid="merge-fields-dismiss">
           {t('shared.mergeFields.dismiss')}
@@ -166,22 +162,24 @@ export function SavedWithUnknownFields({ fields, onDismiss, className }: { field
   );
 }
 
-export function UnknownMergeFields({ fields, goAhead, onGoAhead, onBack }: { fields: readonly string[]; goAhead: string; onGoAhead: () => void; onBack: () => void }) {
+export function UnknownMergeFields({ fields, held, byHand = false, goAhead, onGoAhead, onBack }: { fields: readonly string[]; held: boolean; byHand?: boolean; goAhead: string; onGoAhead: (() => void) | null; onBack: () => void }) {
   const { t } = useApp();
   return (
     <Notice
       tone="warning"
       data-testid="merge-fields-warning"
       title={t('shared.mergeFields.unknown', { fields: fields.map(mergeFieldText).join(', ') })}
-      description={t('shared.mergeFields.unknownWhy')}
+      description={t(!held ? 'shared.mergeFields.unknownFallback' : byHand ? 'shared.mergeFields.unknownNotSent' : 'shared.mergeFields.unknownWhy')}
       action={
         <div className="flex gap-2">
           <Button size="sm" variant="ghost" onClick={onBack} data-testid="merge-fields-back">
             {t('shared.mergeFields.back')}
           </Button>
-          <Button size="sm" variant="secondary" onClick={onGoAhead} data-testid="merge-fields-go-ahead">
-            {goAhead}
-          </Button>
+          {onGoAhead ? (
+            <Button size="sm" variant="secondary" onClick={onGoAhead} data-testid="merge-fields-go-ahead">
+              {goAhead}
+            </Button>
+          ) : null}
         </div>
       }
     />

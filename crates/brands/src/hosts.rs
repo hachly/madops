@@ -127,6 +127,7 @@ impl HostsWorker {
             }
         }
         let busy = self.busy.clone();
+        let step = name.clone();
         let doing = tokio::spawn(async move {
             let out = work.await;
             busy.lock().unwrap_or_else(PoisonError::into_inner).remove(&name);
@@ -136,7 +137,7 @@ impl HostsWorker {
             Ok(Ok(Ok(()))) => None,
             Ok(Ok(Err(error))) => Some(error.to_string()),
             Ok(Err(joined)) => Some(joined.to_string()),
-            Err(_) => Some(format!("a Brand host's step took over {} seconds; the pass went on without it", HOST_STEP_MS / 1000)),
+            Err(_) => Some(format!("a Brand host's step took over {} seconds; the pass went on without it: {step}", HOST_STEP_MS / 1000)),
         };
         if let Some(problem) = problem {
             report(&self.platform, &problem);

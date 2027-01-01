@@ -14,13 +14,10 @@ use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::store::{KIND, MODULE, visible_opportunity};
+use madops_base::json::text_of as str_of;
 
 const CONTACT: &str = "contact";
 pub const MAX_ADDITIONAL: i64 = 10;
-
-fn str_of<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
 
 async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
@@ -49,8 +46,7 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let counted = one(
         db,
         "SELECT count(DISTINCT o.id) AS n FROM record_links l
-         JOIN records o ON o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id
-           AND o.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND o.kind = 'contact' AND o.deleted_at IS NULL
+         CROSS JOIN LATERAL (SELECT r.id FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = CASE WHEN l.from_id = $3 THEN l.to_id ELSE l.from_id END AND r.kind = 'contact' AND r.deleted_at IS NULL OFFSET 0) o
          WHERE l.sub_account_id = $1 AND l.account_id = $2 AND (l.from_id = $3 OR l.to_id = $3) AND l.deleted_at IS NULL
            AND o.id IS DISTINCT FROM $4::uuid",
         &[text(&place.sub_account_id), text(&place.account_id), text(&row.id), Param::from(row.typed.contact_id.clone())],

@@ -9,16 +9,12 @@ use madops_base::Platform;
 use madops_base::db::Database;
 use madops_base::error::Error;
 use madops_base::kit::{ProviderConnection, find_provider_connection};
-use madops_base::record::Place;
 use madops_base::seams::declared::brands::brands;
 use madops_base::seams::declared::platform::{RelayProvider, relay_link};
+use madops_base::seams::edge::{Dns, system_dns};
+use madops_base::seams::mail_sync::MailFile;
 use madops_base::shared::links::LinkHost;
 use serde_json::{Value, json};
-
-#[async_trait]
-pub trait DnsResolver: Send + Sync {
-    async fn lookup(&self, type_: &str, host: &str) -> Vec<String>;
-}
 
 #[async_trait]
 pub trait ValidationProvider: Send + Sync {
@@ -31,7 +27,7 @@ pub trait SendingProvider: Send + Sync {
     async fn signing_secret(&self, reference: &str) -> Result<String, Error>;
     async fn from(&self) -> Result<Option<String>, Error>;
     async fn has_domain(&self) -> Result<bool, Error>;
-    async fn domain(&self, domain: &str, place: &Place) -> Result<Value, Error>;
+    async fn domain(&self, domain: &str, account_id: &str, sub_account_id: Option<&str>) -> Result<Value, Error>;
 }
 
 #[async_trait]
@@ -48,6 +44,8 @@ pub trait MailboxService: Send + Sync {
     async fn send_only(&self, reference: &str) -> Option<bool>;
     async fn signing_secret(&self, reference: &str) -> Option<Result<String, Error>>;
     async fn changes(&self, reference: &str, cursor: Option<&str>) -> Option<Result<Value, Error>>;
+    async fn files(&self, reference: &str, at: &str) -> Result<Option<Vec<MailFile>>, Error>;
+    async fn sync_again(&self, reference: &str) -> Option<Result<(), Error>>;
     async fn reconcile(&self) -> Option<Result<(), Error>>;
     async fn backlog(&self, reference: &str) -> Option<f64>;
     async fn offers(&self, method: &str) -> bool;
@@ -96,7 +94,6 @@ pub const GMAIL_SEND_NETWORK: &str = "mail.gmail-send";
 pub struct Email {
     platform: OnceLock<Platform>,
     link_key: OnceLock<String>,
-    dns: OnceLock<Arc<dyn DnsResolver>>,
     validation: OnceLock<Option<Arc<dyn ValidationProvider>>>,
     sending: OnceLock<Option<Arc<dyn SendingProvider>>>,
     mailboxes: OnceLock<Option<Arc<dyn MailboxService>>>,
@@ -117,7 +114,6 @@ impl Email {
         Self {
             platform: OnceLock::new(),
             link_key: OnceLock::new(),
-            dns: OnceLock::new(),
             validation: OnceLock::new(),
             sending: OnceLock::new(),
             mailboxes: OnceLock::new(),
@@ -134,10 +130,6 @@ impl Email {
 
     pub fn set_link_key(&self, key: String) {
         let _ = self.link_key.set(key);
-    }
-
-    pub fn set_dns(&self, dns: Arc<dyn DnsResolver>) {
-        let _ = self.dns.set(dns);
     }
 
     pub fn set_validation(&self, validation: Option<Arc<dyn ValidationProvider>>) {
@@ -168,8 +160,15 @@ impl Email {
         self.link_key.get().map_or("", String::as_str)
     }
 
-    pub fn dns(&self) -> Option<Arc<dyn DnsResolver>> {
-        self.dns.get().cloned()
+    pub fn dns(&self) -> Result<Arc<dyn Dns>, Error> {
+        system_dns(&self.platform()?.seams)
+    }
+
+    pub async fn confirm_domain(&self, domain: &str, account_id: &str, sub_account_id: Option<&str>) -> Result<Value, Error> {
+        match self.sending() {
+            Some(sending) if sending.has_domain().await? => sending.domain(domain, account_id, sub_account_id).await,
+            _ => Ok(json!({ "ready": true })),
+        }
     }
 
     pub fn validation(&self) -> Option<Arc<dyn ValidationProvider>> {
@@ -186,10 +185,6 @@ impl Email {
 
     pub fn raw_store(&self) -> Option<Arc<dyn RawStore>> {
         self.raw_store.get().cloned().flatten()
-    }
-
-    pub fn consent(&self) -> bool {
-        true
     }
 
     pub fn zones(&self) -> EmailZones {

@@ -132,16 +132,12 @@ export function createApprovalSource(options: ApprovalSourceOptions): ApprovalSo
           });
         }
 
-        const input = request.input;
-        const shown = input && typeof input === 'object' && 'credentials' in input ? { ...input, credentials: '[redacted]' } : input;
         const { rows } = await client.query<ApprovalRow>(
           `INSERT INTO approvals (account_id, sub_account_id, id, principal_kind, principal_id, on_behalf_of, surface, tool, module,
              action, action_class, input, input_hash, sensitive, record_count, amount_micros, currency, cost_description, reason,
              created_at, expires_at, rights, through, named_sub_accounts, covers)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-             -- The Sub-accounts of the Account its input names, as the filer reaches them (migration 0006).
              ARRAY(SELECT s.id FROM sub_accounts s WHERE s.account_id = $1 AND s.id = ANY ($24::uuid[]) ORDER BY s.id),
-             -- The included call it covers (migration 0008).
              $25::jsonb)
            RETURNING ${COLUMNS}`,
           [
@@ -156,7 +152,7 @@ export function createApprovalSource(options: ApprovalSourceOptions): ApprovalSo
             tool.permission.module,
             tool.permission.action,
             tool.actionClass,
-            JSON.stringify(shown ?? null),
+            JSON.stringify(request.input ?? null),
             inputHash,
             request.sensitive,
             countOf(request),

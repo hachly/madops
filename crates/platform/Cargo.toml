@@ -16,6 +16,7 @@ axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 fancy-regex.workspace = true
+flate2.workspace = true
 futures.workspace = true
 hmac.workspace = true
 rand.workspace = true

@@ -7,10 +7,9 @@ use madops_base::ids::new_id;
 use madops_base::indexmap::IndexMap;
 use madops_base::json::iso_ms;
 
-use crate::db::{Fail, LockKind, R, Tx, at, flag, m, opt, pm, text, with_tx};
+use crate::db::{LockKind, R, Tx, at, flag, m, opt, pm, text, with_tx};
 use crate::ledger::{PROMO, Posting, USD, code, post};
 use crate::money::{M, format_minor};
-use crate::refill::AtLeast;
 use crate::wallet::{AccountInfo, Group, Limit, LineSpec, Wallet, reclaimable, refusal, refusal_with};
 
 #[derive(Clone, Debug)]
@@ -26,12 +25,33 @@ pub struct SeqRange {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct PromoLot {
+    pub at: i64,
+    pub left: M,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct PromoNumbers {
-    pub granted: M,
-    pub posted: M,
-    pub used_live: M,
-    pub used_posted: M,
-    pub written_off: M,
+    used: M,
+    pub(crate) written_off: M,
+    pub(crate) lots: Vec<PromoLot>,
+}
+
+impl PromoNumbers {
+    fn take(&mut self, mut amount: M) -> M {
+        let mut taken = 0;
+        for lot in &mut self.lots {
+            let part = lot.left.min(amount);
+            lot.left -= part;
+            amount -= part;
+            taken += part;
+        }
+        taken
+    }
+
+    pub(crate) fn unspent(&self) -> M {
+        self.lots.iter().map(|lot| lot.left).sum()
+    }
 }
 
 pub struct RefundCap {
@@ -200,10 +220,16 @@ impl Wallet {
         for x in &r {
             n += self.close_or_alert(&text(x, "account_id"), &text(x, "sub_account_id"), None).await?.unwrap_or(0);
         }
-        let accts = self.pool.query("select account_id from wallet.balance_row where kind = 'account' and ($1::uuid is null or account_id = $1) order by account_id", &[Param::from(account_id)]).await?;
+        let accts = self.pool.query("select distinct account_id from wallet.transfer where ledger = 'PROMO' and kind = 'promo-grant' and ($1::uuid is null or account_id = $1) order by account_id", &[Param::from(account_id)]).await?;
         for x in &accts {
             let a = text(x, "account_id");
-            if let Err(error) = self.promo_use(&a).await {
+            let posted: R<PromoNumbers> = async {
+                let acct = self.account(&a).await?;
+                let acct = &acct;
+                with_tx(&self.pool, |tx: Tx| async move { self.promo_use(&tx, acct).await }).await
+            }
+            .await;
+            if let Err(error) = posted {
                 self.alert(None, "promo_use_failed", Some(&a), None, &[("why", error.message())]).await?;
             }
         }
@@ -211,94 +237,105 @@ impl Wallet {
     }
 
     pub(crate) async fn promo_numbers(&self, q: &Tx, account_id: &str) -> R<PromoNumbers> {
-        let r = q
-            .one(
-                "with g as (select coalesce(sum(amount), 0) as granted, min(created_at) as since from wallet.transfer where ledger = 'PROMO' and kind = 'promo-grant' and account_id = $1),
-            u as (select coalesce(sum(amount), 0) as posted from wallet.transfer where ledger = 'PROMO' and kind = 'promo-use' and account_id = $1),
-            w as (select coalesce(sum(amount), 0) as written_off from wallet.transfer where ledger = 'PROMO' and kind = 'promo-writeoff' and account_id = $1),
-            np as (select coalesce(sum(case when c.type = 'usage' then t.amount when t.kind = 'reversal' or (t.kind = 'credit' and d.type = 'usage') then -t.amount else 0 end), 0) as net
-                     from wallet.transfer t join wallet.ledger_account c on c.id = t.credit_account_id join wallet.ledger_account d on d.id = t.debit_account_id cross join g
-                    where t.ledger = 'USD' and t.account_id = $1 and g.since is not null and t.created_at >= g.since
-                      and (c.type = 'usage' or t.kind = 'reversal' or (t.kind = 'credit' and d.type = 'usage'))),
-            nu as (select coalesce(sum(case when c.type = 'usage' then l.amount else -l.amount end), 0) as net
-                     from wallet.line l join wallet.ledger_account c on c.id = l.credit_account_id join wallet.ledger_account d on d.id = l.debit_account_id
-                     join wallet.balance_row b on b.kind = 'slice' and b.sub_account_id = l.sub_account_id
-                    where l.account_id = $1 and l.ledger = 'USD' and (c.type = 'usage' or (l.kind = 'credit' and d.type = 'usage')) and l.seq > b.posted_through)
-       select g.granted::text, u.posted::text, w.written_off::text, np.net::text as net_posted, nu.net::text as net_unposted from g, u, w, np, nu",
+        let rows = q
+            .q(
+                "with ev as (select id, kind, amount, created_at, lead(created_at) over (order by created_at, id) as next from wallet.transfer
+                      where ledger = 'PROMO' and kind in ('promo-grant', 'promo-writeoff') and account_id = $1),
+            reversed as (select e.sub_account_id, e.op_id, sum(t.amount) as amount
+                    from wallet.transfer t join wallet.usage_event e on e.id = substr(t.op_key, 10)::uuid
+                   where t.account_id = $1 and t.ledger = 'USD' and t.kind = 'reversal' group by 1, 2),
+            l as (select l.sub_account_id, l.op_id, l.kind, l.applied_at as at, l.amount,
+                         sum(l.amount) filter (where l.kind = 'credit') over (partition by l.sub_account_id, l.op_id) as back,
+                         sum(l.amount) filter (where l.kind <> 'credit') over (partition by l.sub_account_id, l.op_id order by l.applied_at desc, l.seq desc) as charged
+                    from wallet.line l
+                   where l.sub_account_id in (select b.sub_account_id from wallet.balance_row b where b.account_id = $1 and b.kind = 'slice')
+                     and l.account_id = $1 and l.ledger = 'USD' and l.kind in ('settle', 'charge', 'credit')
+                     and exists (select 1 from ev) and l.applied_at >= (select min(created_at) from ev)),
+            u as (select l.at, greatest(0, least(l.amount, l.charged - coalesce(l.back, 0) - coalesce(r.amount, 0))) as amount
+                    from l left join reversed r on r.sub_account_id = l.sub_account_id and r.op_id = l.op_id where l.kind <> 'credit')
+       select ev.kind, ev.amount::text, ev.created_at, coalesce(sum(u.amount), 0)::text as used
+         from ev left join u on u.at >= ev.created_at and (ev.next is null or u.at < ev.next)
+        group by ev.id, ev.kind, ev.amount, ev.created_at order by ev.created_at, ev.id",
                 &[Param::from(account_id)],
             )
             .await?;
-        let granted = m(&r, "granted");
-        let net_posted = m(&r, "net_posted");
-        let net = net_posted + m(&r, "net_unposted");
-        Ok(PromoNumbers { granted, posted: m(&r, "posted"), used_live: granted.min(net.max(0)), used_posted: granted.min(net_posted.max(0)), written_off: m(&r, "written_off") })
+        let mut p = PromoNumbers::default();
+        for row in &rows {
+            let amount = m(row, "amount");
+            if text(row, "kind") == "promo-grant" {
+                p.lots.push(PromoLot { at: row.ms("created_at").unwrap_or(0), left: amount });
+            } else {
+                p.written_off += amount;
+                p.take(amount);
+            }
+            p.used += p.take(m(row, "used"));
+        }
+        Ok(p)
     }
 
-    pub(crate) fn unspent_promo(p: &PromoNumbers) -> M {
-        (p.granted - p.used_live - p.written_off).max(0)
-    }
-
-    pub async fn promotional(&self, account_id: &str) -> R<(M, M, bool)> {
+    pub async fn promotional(&self, account_id: &str) -> R<(M, bool)> {
         with_tx(&self.pool, |tx: Tx| async move {
             let p = self.promo_numbers(&tx, account_id).await?;
-            Ok((p.granted, Self::unspent_promo(&p), p.written_off > 0))
+            Ok((p.unspent(), p.written_off > 0))
         })
         .await
     }
 
     pub async fn promo_write_off(&self, account_id: &str, op_id: &str) -> R<M> {
-        self.promo_use(account_id).await?;
-        let granted = self.pool.query("select 1 from wallet.transfer where account_id = $1 and ledger = $2 and kind = 'promo-grant' limit 1", &[Param::from(account_id), Param::from(PROMO)]).await?;
-        if granted.is_empty() {
+        if self.promotional(account_id).await?.0 == 0 {
             return Ok(0);
         }
         let acct = self.account(account_id).await?;
         let acct = &acct;
         with_tx(&self.pool, |tx: Tx| async move {
-            self.lock_account(&tx, acct).await?;
-            let p = self.promo_numbers(&tx, account_id).await?;
-            let left = p.granted - p.posted - p.written_off;
-            if left <= 0 {
-                return Ok(0);
+            self.lock_all(&tx, acct).await?;
+            let left = self.promo_use(&tx, acct).await?.unspent();
+            if left > 0 {
+                self.post_write_off(&tx, account_id, left, op_id).await?;
             }
-            self.post_now(
-                &tx,
-                vec![
-                    (
-                        Posting { op_key: format!("promo-writeoff:{op_id}:usd"), ledger: USD.into(), kind: "promo-writeoff".into(), account_id: Some(account_id.into()), debit: code::wallet(account_id), credit: code::PROMO_EXPENSE.into(), amount: left, ..Posting::default() },
-                        None,
-                        None,
-                    ),
-                    (
-                        Posting { op_key: format!("promo-writeoff:{op_id}:promo"), ledger: PROMO.into(), kind: "promo-writeoff".into(), account_id: Some(account_id.into()), debit: code::promo(account_id), credit: code::PROMO_ISSUED.into(), amount: left, ..Posting::default() },
-                        None,
-                        None,
-                    ),
-                ],
-            )
-            .await?;
             Ok(left)
         })
         .await
     }
 
-    pub async fn promo_use(&self, account_id: &str) -> R<M> {
-        with_tx(&self.pool, |tx: Tx| async move {
-            let p = self.promo_numbers(&tx, account_id).await?;
-            if p.used_posted <= p.posted {
-                return Ok(0);
-            }
-            let amount = p.used_posted - p.posted;
+    pub(crate) async fn post_write_off(&self, tx: &Tx, account_id: &str, amount: M, op_id: &str) -> R<()> {
+        self.post_now(
+            tx,
+            vec![
+                (
+                    Posting { op_key: format!("promo-writeoff:{op_id}:usd"), ledger: USD.into(), kind: "promo-writeoff".into(), account_id: Some(account_id.into()), debit: code::wallet(account_id), credit: code::PROMO_EXPENSE.into(), amount, ..Posting::default() },
+                    None,
+                    None,
+                ),
+                (
+                    Posting { op_key: format!("promo-writeoff:{op_id}:promo"), ledger: PROMO.into(), kind: "promo-writeoff".into(), account_id: Some(account_id.into()), debit: code::promo(account_id), credit: code::PROMO_ISSUED.into(), amount, ..Posting::default() },
+                    None,
+                    None,
+                ),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn promo_use(&self, tx: &Tx, acct: &AccountInfo) -> R<PromoNumbers> {
+        self.lock_account(tx, acct).await?;
+        let account_id = acct.account_id.as_str();
+        let p = self.promo_numbers(tx, account_id).await?;
+        let was = tx.one("select coalesce(sum(case when kind = 'promo-use' then amount else -amount end), 0)::text as posted, count(*)::text as uses from wallet.transfer where ledger = 'PROMO' and kind in ('promo-use', 'promo-unuse') and account_id = $1", &[Param::from(account_id)]).await?;
+        let amount = p.used - m(&was, "posted");
+        if amount != 0 {
+            let (account, used) = (code::promo(account_id), code::PROMO_USED.to_owned());
+            let (kind, debit, credit) = if amount > 0 { ("promo-use", account, used) } else { ("promo-unuse", used, account) };
             post(
-                &tx,
+                tx,
                 &self.accounts,
-                &Posting { op_key: format!("promo-use:{account_id}:{}", p.used_posted), ledger: PROMO.into(), kind: "promo-use".into(), account_id: Some(account_id.into()), debit: code::promo(account_id), credit: code::PROMO_USED.into(), amount, ..Posting::default() },
+                &Posting { op_key: format!("{kind}:{account_id}:{}:{}", m(&was, "uses"), p.used), ledger: PROMO.into(), kind: kind.into(), account_id: Some(account_id.into()), debit, credit, amount: amount.abs(), ..Posting::default() },
                 &iso_ms(self.now()),
             )
             .await?;
-            Ok(amount)
-        })
-        .await
+        }
+        Ok(p)
     }
 
     pub async fn top_up(&self, account_id: &str, amount: M, op_id: &str, payment_ref: &str, actor: &Actor, payment_account: Option<&str>) -> R<bool> {
@@ -397,7 +434,7 @@ impl Wallet {
             )
             .await?;
         let owed = owed.map_or(0, |r| m(&r, "t"));
-        self.refill(account_id, sub_account_id, Some(owed), if partly { Some(AtLeast::Any) } else { None }).await?;
+        self.refill(account_id, sub_account_id, Some(owed), partly).await?;
         self.apply_deferred(sub_account_id, Some(account_id)).await?;
         self.clear_arrears(None, Some((account_id, sub_account_id))).await
     }
@@ -504,14 +541,6 @@ impl Wallet {
         .await?;
         self.cover_short_slices(account_id).await?;
         Ok(fresh)
-    }
-
-    pub fn transfer_between_accounts() -> Fail {
-        refusal("no_transfers_between_accounts", "Wallet money cannot be moved to another Account")
-    }
-
-    pub fn request_refund() -> Fail {
-        refusal("top_ups_final", "Top-ups are final: Wallet money is not refunded")
     }
 
     pub async fn credit_usage(&self, sub_account_id: &str, account_id: Option<&str>, op_id: &str) -> R<bool> {
@@ -636,7 +665,8 @@ impl Wallet {
         Ok(reversed)
     }
 
-    pub(crate) async fn refund_cap(&self, tx: &Tx, acct: &AccountInfo, account_id: &str, payment_ref: &str) -> R<RefundCap> {
+    pub(crate) async fn lock_all(&self, tx: &Tx, acct: &AccountInfo) -> R<(M, Vec<(String, M)>)> {
+        let account_id = acct.account_id.as_str();
         let (available, _) = self.lock_account(tx, acct).await?;
         let slices = tx.q("select sub_account_id from wallet.balance_row where account_id = $1 and kind = 'slice' order by sub_account_id", &[Param::from(account_id)]).await?;
         for x in &slices {
@@ -645,10 +675,14 @@ impl Wallet {
             self.sub(&sub, Some(account_id), Some(tx)).await?;
         }
         let locked: Vec<Row> = tx.q("select sub_account_id, available::text from wallet.balance_row where account_id = $1 and kind = 'slice' order by sub_account_id for update", &[Param::from(account_id)]).await?;
+        Ok((available, locked.iter().map(|x| (text(x, "sub_account_id"), m(x, "available"))).collect()))
+    }
+
+    pub(crate) async fn refund_cap(&self, tx: &Tx, acct: &AccountInfo, account_id: &str, payment_ref: &str) -> R<RefundCap> {
+        let (available, locked) = self.lock_all(tx, acct).await?;
         let deferred = tx.one("select coalesce(sum(slice_amount), 0)::text as t from wallet.deferred_charge where account_id = $1 and applied_at is null", &[Param::from(account_id)]).await?;
-        let slice_avail: M = locked.iter().map(|x| m(x, "available")).sum::<M>() - m(&deferred, "t");
-        let promo = self.promo_numbers(tx, account_id).await?;
-        let unspent = Self::unspent_promo(&promo);
+        let slice_avail: M = locked.iter().map(|(_, available)| available).sum::<M>() - m(&deferred, "t");
+        let unspent = self.promo_numbers(tx, account_id).await?.unspent();
         let pay = tx
             .one(
                 "select coalesce(sum(amount) filter (where kind = 'topup'), 0)::text as paid,
@@ -662,7 +696,7 @@ impl Wallet {
             return Err(refusal("unknown_payment", format!("No top-up of this Account was paid by {payment_ref}")));
         }
         let cap = (available + slice_avail - unspent).min(paid - m(&pay, "refunded"));
-        Ok(RefundCap { available, locked: locked.iter().map(|x| (text(x, "sub_account_id"), m(x, "available"))).collect(), cap })
+        Ok(RefundCap { available, locked, cap })
     }
 
     pub async fn refundable_left(&self, account_id: &str, payment_ref: &str) -> R<M> {

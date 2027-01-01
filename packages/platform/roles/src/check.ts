@@ -11,7 +11,7 @@ import type { AgentGrant, PrincipalSources, WorkflowIdentity } from './sources.t
 import { accountKindIn, findRole, findRoleIn, linkedCustomRecordsIn, placeStandingIn, reachableNamesIn, recordsTouchedIn, userAccessAcrossIn, userAccessIn, userReachesIn, type Standing } from './store.ts';
 
 export const STALE_PERMISSIONS =
-  'Your permissions changed since this session started. Get a fresh session and call again.';
+  'Your access has just changed. Try again.';
 
 export const LIVE_AGENT_NEVER: readonly RoleAction[] = ['export', 'delete', 'refund', 'publish', 'manage-settings'];
 export const MEMBER_ACTIONS: readonly RoleAction[] = ['view', 'create', 'edit', 'delete'];
@@ -61,7 +61,6 @@ const SINGLE_BUSINESS_REFUSAL =
 function sees(role: Role, viewerId: string | null): RecordVisibility {
   return { viewerId, onlyAssigned: role.onlyAssigned, hiddenFields: [...role.hiddenFields] };
 }
-
 
 function limitedTo(decision: PermissionDecision, visibility: RecordVisibility): PermissionDecision {
   if (decision.outcome !== 'allow') return decision;
@@ -767,7 +766,6 @@ export function createPermissionCheck(options: PermissionCheckOptions): Permissi
       let prepared: PromiseSettledResult<Access> | undefined;
       if (switches && request.db && kind === 'user' && request.tenant.principal.onBehalfOf === undefined && request.forAnother !== true &&
           request.tool.actionClass === 'read' && request.tool.forAgencies !== true && !request.sensitive) {
-        // Switches use a separate pool. Finish both reads before returning the tenant client.
         const [modules, access] = await Promise.allSettled([switches, userAccess(request, request.tenant.principal.id)]);
         if (modules.status === 'rejected') throw modules.reason;
         off = modules.value;

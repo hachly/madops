@@ -4,49 +4,38 @@
 
 use std::sync::LazyLock;
 
-use madops_base::shared::js::{self, is_space, len16};
+use madops_base::js::date_parse;
+use madops_base::shared::js::{self, is_space, len16, parts};
 use regex::Regex;
 use serde_json::{Value, json};
 
 use super::billing::row_rules;
-use super::{GREY, LINE, date, day, list, rule, text, trim};
+use super::{GREY, Job, LINE, list, rule, text, trim, words};
 use crate::fonts::standard_runs;
 
 const DARK: &str = "#111827";
 const LIGHT: &str = "#f9fafb";
 
-fn stamp(at: &str) -> (String, String) {
-    match date(at) {
-        Some(utc) => (day(&utc, true), format!("{:02}:{:02}:{:02} UTC", utc.hour, utc.minute, utc.second)),
-        None => (at.to_owned(), String::new()),
+fn stamp(job: &Job, at: &Value) -> (String, String) {
+    match (job.day(at), date_parse(text(at)).map(parts)) {
+        (Some(day), Some(utc)) => (day, format!("{:02}:{:02}:{:02} UTC", utc.hour, utc.minute, utc.second)),
+        _ => (text(at).to_owned(), String::new()),
     }
 }
 
-fn time(at: &Value) -> String {
-    let (day, time) = stamp(text(at));
-    format!("{day}, {time}")
+fn time(job: &Job, at: &Value) -> Value {
+    let (day, time) = stamp(job, at);
+    words(&format!("{day}, {time}"))
 }
 
-fn action(name: &str) -> &str {
-    match name {
-        "created" => "Created",
-        "sent" => "Sent",
-        "viewed" => "Viewed",
-        "signed" => "Signed",
-        "approved" => "Approved",
-        "declined" => "Declined",
-        "withdrawn" => "Withdrawn",
-        "paid" => "Paid",
-        "payment-declined" => "Card declined",
-        "completed" => "Completed",
-        "countersigned" => "Countersigned",
-        "reminded" => "Reminded",
-        "link" => "Links shared",
-        other => other,
+fn action(job: &Job, name: &str) -> Value {
+    match job.say(&format!("did.{name}"), &[]).as_str() {
+        "" => words(name),
+        known => words(known),
     }
 }
 
-fn browser_of(agent: &str) -> Option<String> {
+fn browser_of(job: &Job, agent: &str) -> Option<String> {
     static BROWSERS: LazyLock<[(&str, Regex); 6]> = LazyLock::new(|| {
         [
             ("Edge", r"Edg(?:e|A|iOS)?/([0-9]+)"),
@@ -77,10 +66,10 @@ fn browser_of(agent: &str) -> Option<String> {
     } else {
         return browser;
     };
-    Some(format!("{} on {system}", browser.as_deref().unwrap_or("A browser")))
+    Some(job.say("browserOn", &[("browser", &browser.unwrap_or_else(|| job.say("aBrowser", &[]))), ("system", &system)]))
 }
 
-fn device_words(device: &str) -> String {
+fn device_words(job: &Job, device: &str) -> String {
     static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?:^|;{}*)(?i-u:address ([0-9a-f]{{6,64}}))$", js::SPACE_CLASS)).unwrap());
     let mut rest = trim(device);
     let hash = HASH.captures(rest);
@@ -97,13 +86,13 @@ fn device_words(device: &str) -> String {
     }
     let mut parts = Vec::new();
     if !rest.is_empty() {
-        parts.push(browser_of(rest).unwrap_or_else(|| if len16(rest) > 80 { format!("{}…", js::slice(rest, 0, Some(79))) } else { rest.to_owned() }));
+        parts.push(browser_of(job, rest).unwrap_or_else(|| if len16(rest) > 80 { format!("{}…", js::slice(rest, 0, Some(79))) } else { rest.to_owned() }));
     }
     if !place.is_empty() {
         parts.push(place.to_owned());
     }
     if let Some(m) = hash {
-        parts.push(format!("address hash {}", &m[1]));
+        parts.push(job.say("addressHash", &[("hash", &m[1])]));
     }
     parts.join(" · ")
 }
@@ -136,14 +125,14 @@ fn or_dash(value: &Value) -> &str {
     }
 }
 
-fn summary(cert: &Value, room: f64) -> Value {
-    let row = |key: &str, value: Value| json!([{"text":key,"color":GREY},value]);
+fn summary(job: &Job, cert: &Value, room: f64) -> Value {
+    let row = |key: &str, value: Value| json!([{"text":words(&job.say(key,&[])),"color":GREY},value]);
     let body = [
-        row("Document", json!({"text":cell(or_dash(&cert["title"]),room,9.0),"bold":true})),
-        row("Document ID", json!({"text":fitted(text(&cert["documentId"]),room),"font":"Courier","fontSize":7.5})),
-        row("Completed", json!({"text":time(&cert["completedAt"])})),
-        row("Recipients", json!({"text":list(&cert["recipients"]).len().to_string()})),
-        row("SHA-256 of the document shown and signed", json!({"text":fitted(text(&cert["shownSha256"]),room),"font":"Courier","fontSize":7.5,"margin":[0,1,0,0]})),
+        row("document", json!({"text":cell(or_dash(&cert["title"]),room,9.0),"bold":true})),
+        row("documentId", json!({"text":fitted(text(&cert["documentId"]),room),"font":"Courier","fontSize":7.5})),
+        row("completed", json!({"text":time(job,&cert["completedAt"])})),
+        row("recipients", json!({"text":list(&cert["recipients"]).len().to_string()})),
+        row("hash", json!({"text":fitted(text(&cert["shownSha256"]),room),"font":"Courier","fontSize":7.5,"margin":[0,1,0,0]})),
     ];
     json!({
         "table":{"widths":[120,room],"body":body},
@@ -155,24 +144,25 @@ fn summary(cert: &Value, room: f64) -> Value {
     })
 }
 
-fn recipients(cert: &Value, room: f64) -> Value {
+fn recipients(job: &Job, cert: &Value, room: f64) -> Value {
     let events = list(&cert["events"]);
     let mut used = vec![false; events.len()];
-    let head = |title: &str| json!({"text":title,"bold":true,"fontSize":7.5,"color":GREY,"fillColor":LIGHT});
-    let mut body = vec![json!([head("Recipient"), head("Signs as"), head("Part"), head("Done")])];
+    let say = |key: &str| words(&job.say(key, &[]));
+    let head = |key: &str| json!({"text":say(key),"bold":true,"fontSize":7.5,"color":GREY,"fillColor":LIGHT});
+    let mut body = vec![json!([head("recipient"), head("signsAs"), head("part"), head("done")])];
     for recipient in list(&cert["recipients"]) {
         let role = text(&recipient["role"]);
-        let (label, actions): (&str, &[&str]) = match role {
-            "viewer" => ("Viewer", &["viewed"]),
-            "approver" => ("Approver", &["approved", "declined"]),
-            _ => (if role == "signer" { "Signer" } else { role }, &["signed", "countersigned", "declined"]),
+        let (label, actions): (Value, &[&str]) = match role {
+            "viewer" => (say("viewer"), &["viewed"]),
+            "approver" => (say("approver"), &["approved", "declined"]),
+            _ => (if role == "signer" { say("signer") } else { words(role) }, &["signed", "countersigned", "declined"]),
         };
         let event = events.iter().enumerate().find(|(i, e)| !used[*i] && e["who"] == recipient["name"] && actions.contains(&text(&e["action"])));
         let done = if let Some((index, event)) = event {
             used[index] = true;
             json!({"stack":[
-                {"text":action(text(&event["action"])),"color":DARK},
-                {"text":time(&event["at"]),"color":GREY,"fontSize":7.5,"margin":[0,1.5,0,0]},
+                {"text":action(job,text(&event["action"])),"color":DARK},
+                {"text":time(job,&event["at"]),"color":GREY,"fontSize":7.5,"margin":[0,1.5,0,0]},
             ]})
         } else {
             json!({"text":"-","color":GREY})
@@ -194,7 +184,7 @@ fn recipients(cert: &Value, room: f64) -> Value {
         ]));
     }
     let mut result = json!({
-        "table":{"headerRows":1,"dontBreakRows":true,"widths":["*",60,48,112]},
+        "table":{"headerRows":1,"dontBreakRows":true,"widths":["*",60,60,124]},
         "layout":{"hLineWidth":row_rules(body.len()),"vLineWidth":0,"hLineColor":LINE,"paddingLeft":5,"paddingRight":5,"paddingTop":4,"paddingBottom":4},
         "fontSize":8.5,"margin":[0,0,0,16],
     });
@@ -202,34 +192,34 @@ fn recipients(cert: &Value, room: f64) -> Value {
     result
 }
 
-fn history(cert: &Value, room: f64) -> Value {
+fn history(job: &Job, cert: &Value, room: f64) -> Value {
     let events = list(&cert["events"]);
     if events.is_empty() {
-        return json!({"text":"No signing events recorded.","fontSize":8.5,"color":GREY});
+        return json!({"text":words(&job.say("noEvents",&[])),"fontSize":8.5,"color":GREY});
     }
     let mut rows = Vec::new();
     for (index, event) in events.iter().enumerate() {
-        let (day, time) = stamp(text(&event["at"]));
+        let (day, time) = stamp(job, &event["at"]);
         let mut detail = Vec::new();
-        let device = device_words(text(&event["device"]));
+        let device = device_words(job, text(&event["device"]));
         if !device.is_empty() {
             detail.push(device);
         }
         let address = text(&event["address"]);
         if !address.is_empty() {
-            detail.push(format!("IP address {address}"));
+            detail.push(job.say("ipAddress", &[("address", address)]));
         }
-        let mut words = vec![json!({"text":action(text(&event["action"])),"bold":true,"color":DARK}), json!({"text":"   "})];
+        let mut line = vec![json!({"text":action(job,text(&event["action"])),"bold":true,"color":DARK}), json!({"text":"   "})];
         for mut run in cell(or_dash(&event["who"]), room, 8.5) {
             run["color"] = json!(DARK);
-            words.push(run);
+            line.push(run);
         }
-        let mut lines = vec![json!({"text":words})];
+        let mut lines = vec![json!({"text":line})];
         if !detail.is_empty() {
             lines.push(json!({"text":cell(&detail.join(" · "),room,7.5),"color":GREY,"fontSize":7.5,"margin":[0,2,0,0]}));
         }
         rows.push(json!([
-            {"stack":[{"text":day,"color":DARK},{"text":time,"color":GREY,"fontSize":7.5,"margin":[0,1.5,0,0]}]},
+            {"stack":[{"text":words(&day),"color":DARK},{"text":time,"color":GREY,"fontSize":7.5,"margin":[0,1.5,0,0]}]},
             {"canvas":[{"type":"ellipse","x":3,"y":5,"r1":2.5,"r2":2.5,"color":if index+1==events.len(){"#16a34a"}else{"#9ca3af"}}]},
             {"stack":lines},
         ]));
@@ -237,7 +227,7 @@ fn history(cert: &Value, room: f64) -> Value {
     let mut rules = row_rules(rows.len());
     rules[rows.len()] = 0.0;
     let mut part = json!({
-        "table":{"dontBreakRows":true,"widths":[76,12,"*"]},
+        "table":{"dontBreakRows":true,"widths":[104,12,"*"]},
         "layout":{"hLineWidth":rules,"vLineWidth":0,"hLineColor":"#f3f4f6","paddingLeft":0,"paddingRight":0,"paddingTop":4,"paddingBottom":4},
         "fontSize":8.5,
     });
@@ -245,19 +235,20 @@ fn history(cert: &Value, room: f64) -> Value {
     part
 }
 
-pub(super) fn page(cert: &Value, width: f64) -> Vec<Value> {
+pub(super) fn page(job: &Job, cert: &Value, width: f64) -> Vec<Value> {
+    let say = |key: &str| words(&job.say(key, &[]));
     let mut divider = rule(width, 0.5, LINE);
     divider["margin"] = json!([0, 14, 0, 6]);
     vec![
         json!({"text":"","pageBreak":"before"}),
-        json!({"text":"Signing certificate","fontSize":18,"bold":true,"color":DARK,"margin":[0,0,0,3]}),
-        json!({"text":"Who was asked to sign this document, what each of them did, when, and from where. Times are in UTC.","fontSize":9,"color":GREY,"margin":[0,0,0,12]}),
-        summary(cert, width - 120.0 - 41.0),
-        json!({"text":"Recipients","fontSize":12,"bold":true,"color":DARK,"margin":[0,0,0,6]}),
-        recipients(cert, width - 220.0 - 40.0),
-        json!({"text":"History","fontSize":12,"bold":true,"color":DARK,"margin":[0,0,0,6]}),
-        history(cert, width - 88.0),
+        json!({"text":say("certificate"),"fontSize":18,"bold":true,"color":DARK,"margin":[0,0,0,3]}),
+        json!({"text":say("certificateIntro"),"fontSize":9,"color":GREY,"margin":[0,0,0,12]}),
+        summary(job, cert, width - 120.0 - 41.0),
+        json!({"text":say("recipients"),"fontSize":12,"bold":true,"color":DARK,"margin":[0,0,0,6]}),
+        recipients(job, cert, width - 244.0 - 40.0),
+        json!({"text":say("history"),"fontSize":12,"bold":true,"color":DARK,"margin":[0,0,0,6]}),
+        history(job, cert, width - 116.0),
         divider,
-        json!({"text":"Each signer agreed to sign electronically. The SHA-256 above is of the document as every recipient was shown it; the signed file, this page included, is kept with its own SHA-256 by the business that sent it.","fontSize":7.5,"color":GREY,"lineHeight":1.25}),
+        json!({"text":say("certificateClosing"),"fontSize":7.5,"color":GREY,"lineHeight":1.25}),
     ]
 }

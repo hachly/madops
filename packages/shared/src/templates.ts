@@ -58,8 +58,6 @@ export const TemplateCard = z.object({
 });
 export type TemplateCard = z.output<typeof TemplateCard>;
 
-export const PREVIEW_TEXT_MAX = 280;
-
 export const TemplateListInput = z.object({
   query: z.string().trim().max(200).optional().describe('Words in the template\'s name or description.'),
   category: z.string().trim().min(1).max(100).optional().describe('One category, as cards name it.'),
@@ -67,21 +65,6 @@ export const TemplateListInput = z.object({
   cursor: z.string().max(1000).optional().describe('nextCursor of the page before.'),
 });
 export type TemplateListInput = z.output<typeof TemplateListInput>;
-
-export function templateListInput<S extends z.ZodRawShape>(own: S) {
-  return z.object({ ...own, ...TemplateListInput.shape });
-}
-
-export const TEMPLATE_PAGE_SIZE = 500;
-
-export const TemplateCards = z.object({ cards: z.array(TemplateCard) });
-export const TemplateCardsPage = z.object({ cards: z.array(TemplateCard), nextCursor: z.string().nullable() });
-
-export function textPreview(text: string | null | undefined): TemplatePreview {
-  const words = (text ?? '').replace(/\s+/g, ' ').trim();
-  if (words === '') return { kind: 'none' };
-  return { kind: 'text', text: words.length > PREVIEW_TEXT_MAX ? `${words.slice(0, PREVIEW_TEXT_MAX - 1)}…` : words };
-}
 
 export function cardMatches(card: TemplateCard, input: Pick<TemplateListInput, 'query' | 'category' | 'source'>): boolean {
   if (input.source !== undefined && card.source !== input.source) return false;
@@ -94,30 +77,6 @@ export function cardMatches(card: TemplateCard, input: Pick<TemplateListInput, '
 
 export function queryWords(query: string | undefined): string[] {
   return (query ?? '').toLowerCase().split(/\s+/).filter((word) => word !== '');
-}
-
-export function queryWordsSql(expression: string, param: number): string {
-  return `NOT EXISTS (SELECT 1 FROM unnest($${param}::text[]) AS word WHERE strpos(lower(${expression}), word) = 0)`;
-}
-
-export function keysetCursor(values: readonly string[]): string {
-  return JSON.stringify(values);
-}
-
-export function keysetOf(cursor: string | undefined, count: number): { values: string[] } | { problem: string } | null {
-  if (cursor === undefined || cursor === '') return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cursor);
-  } catch {
-    parsed = null;
-  }
-  if (!Array.isArray(parsed) || parsed.length !== count || !parsed.every((v) => typeof v === 'string')) return { problem: 'That cursor is not one this list gave: pass nextCursor from its last page, or leave it out for the first.' };
-  return { values: parsed };
-}
-
-export function matchingCards(cards: readonly TemplateCard[], input: Pick<TemplateListInput, 'query' | 'category' | 'source'>): TemplateCard[] {
-  return cards.filter((card) => cardMatches(card, input));
 }
 
 export const TEMPLATE_LISTS: Readonly<Record<TemplateType, { tool: string; input?: Readonly<Record<string, string>> }>> = {
@@ -147,4 +106,3 @@ export const TEMPLATE_LISTS: Readonly<Record<TemplateType, { tool: string; input
   'page-starter': { tool: 'builder.starters.list' },
 };
 
-export const TEMPLATE_LIST_TOOLS: readonly string[] = [...new Set(Object.values(TEMPLATE_LISTS).map((list) => list.tool))];

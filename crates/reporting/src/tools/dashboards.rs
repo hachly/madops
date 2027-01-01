@@ -12,7 +12,7 @@ use madops_base::indexmap::IndexMap;
 use madops_base::json::{iso_ms, same_value};
 use madops_base::kit::at_account_price;
 use madops_base::record::{
-    EXAMPLE_ID, FILTER, ID, Place, configuration, db_of, derived_id, forbidden, invalid, json_param, may_do, not_found, one, record_tool, rows, text, user_in_sub_account,
+    EXAMPLE_ID, FILTER, ID, Place, configuration, db_of, derived_id, forbidden, invalid, json_param, may_do, not_found, one, place_zone, record_tool, rows, text, user_in_sub_account,
 };
 use madops_base::seams::copying::{CopyAsk, copy_allowed_in, copy_target};
 use madops_base::shared::ai::AI_REPLY_ESTIMATE;
@@ -23,15 +23,17 @@ use madops_base::tool::{ActionClass, CopyRule, CostEstimate, Permission, RoleAct
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::common::{MODULE, ZONE_READ, is_reporting_admin, me, reader_of, require_sub_account, role_id_of, sub_account_name, user_name, zone_here};
+use crate::common::{MODULE, is_reporting_admin, me, reader_of, require_sub_account, role_id_of, sub_account_name, user_name};
 use crate::dashboard_library::BUILT_IN_DASHBOARDS;
 use crate::deps::{Deps, using};
 use crate::engine::{custom_id, load_custom, measured_breakdowns, resolve_metric};
 use crate::period::resolve_period;
-use crate::schemas::{compare, dashboard, layout, metric_key, period, quick_filters, share, template, time_zone, widget, widget_figure, widget_input};
+use madops_base::shared::wall_clock::known_time_zone;
+use crate::schemas::{compare, counted_by, dashboard, layout, metric_key, period, quick_filters, share, template, widget, widget_figure, widget_input};
 use crate::store::{DASHBOARD, PREFS, State, Stored, TEMPLATE, insert, load, load_where, log_line, update};
 use crate::summary::{fact_digest, fact_of, summary_messages, summary_of, summary_out, summary_schema};
 use crate::widgets::{ViewOptions, check_widget, figure_for, rise_of, str_of, strings, to_widget, widget_in, widget_out};
+use madops_base::json::string_of as str_in;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -259,7 +261,7 @@ pub fn portable_input(w: &Value) -> Value {
     let mut out = Map::new();
     let field = |k: &str| w.get(k).cloned().unwrap_or(Value::Null);
     out.insert("type".into(), field("type"));
-    for k in ["title", "metric", "period"] {
+    for k in ["title", "metric", "period", "dateBy"] {
         if !field(k).is_null() {
             out.insert(k.into(), field(k));
         }
@@ -377,10 +379,13 @@ async fn default_for(ctx: &Ctx, place: &Place) -> Result<Option<String>, Error> 
     Ok(None)
 }
 
-async fn view_zone(ctx: &Ctx, place: &Place, input: &Value) -> Result<Option<String>, Error> {
-    let zone = zone_here(ctx, input.get("timeZone").and_then(Value::as_str)).await?;
+pub async fn view_zone(ctx: &Ctx, place: &Place, input: &Value) -> Result<String, Error> {
+    let zone = match str_in(input, "timeZone") {
+        Some(zone) => zone,
+        None => place_zone(db_of(ctx)?, place).await?,
+    };
     if let Some(period) = input.get("period").filter(|p| !p.is_null()) {
-        resolve_period(period, zone.as_deref().unwrap_or("UTC"), ctx.now(), "period")?;
+        resolve_period(period, &zone, ctx.now(), "period")?;
     }
     if let Some(owner) = input.get("quick").and_then(|q| q.get("ownerId")).and_then(Value::as_str).filter(|o| !o.is_empty()) {
         if !user_in_sub_account(db_of(ctx)?, place, owner).await?.ok {
@@ -390,11 +395,11 @@ async fn view_zone(ctx: &Ctx, place: &Place, input: &Value) -> Result<Option<Str
     Ok(zone)
 }
 
-fn view_options(input: &Value, zone: Option<String>, identity: Option<Value>, hosts: Vec<String>) -> ViewOptions {
+pub fn view_options(input: &Value, zone: String, identity: Option<Value>, hosts: Vec<String>) -> ViewOptions {
     ViewOptions {
         period: input.get("period").filter(|p| !p.is_null()).cloned(),
         compare_to: input.get("compareTo").and_then(Value::as_str).map(str::to_owned),
-        time_zone: zone,
+        time_zone: Some(zone),
         quick: input.get("quick").filter(|q| !q.is_null()).cloned(),
         identity,
         identity_hosts: hosts,
@@ -406,10 +411,6 @@ fn without_id(w: &Value) -> Value {
     let mut out = w.as_object().cloned().unwrap_or_default();
     out.shift_remove("id");
     Value::Object(out)
-}
-
-fn str_in(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn reader(ctx: &Ctx, deps: &Deps) -> Result<crate::common::Reader, Error> {
@@ -589,11 +590,16 @@ async fn summarize(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Err
         return Err(forbidden("Your Role does not let you use AI, so you cannot have a dashboard summed up. Nothing was charged.", None).into());
     }
     let shown: Vec<Value> = facts.iter().map(|(_, f)| f.clone()).collect();
+    let language = match ctx.tools().call("settings.get", json!({ "key": "general.language" })).await? {
+        CallResult::Ok { data, .. } => data["value"].as_str().and_then(|code| madops_base::language_name("en", code, "none")),
+        CallResult::Err(_) => None,
+    }
+    .unwrap_or_else(|| "English".to_owned());
     let answer = ctx
         .tools()
         .call(
             "ai.gateway.call",
-            json!({ "feature": "drafting", "messages": summary_messages(&name_of(&stored), &shown), "responseSchema": summary_schema(), "timeoutMs": 90_000 }),
+            json!({ "feature": "drafting", "messages": summary_messages(&name_of(&stored), &shown, &language), "responseSchema": summary_schema(), "timeoutMs": 90_000 }),
         )
         .await?;
     let data = match answer {
@@ -684,7 +690,7 @@ async fn widget_update(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value,
     let mut widgets = widgets_of(&stored);
     let old = widget_in(&widgets, &str_in(&input, "widgetId").unwrap_or_default())?.clone();
     let mut next = old.as_object().cloned().unwrap_or_default();
-    for k in ["title", "metric", "period", "compare", "breakdowns", "filter", "riseIsGood", "columns", "layout"] {
+    for k in ["title", "metric", "period", "compare", "breakdowns", "filter", "riseIsGood", "dateBy", "columns", "layout"] {
         if let Some(v) = input.get(k) {
             next.insert(k.into(), v.clone());
         }
@@ -1007,7 +1013,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "dashboards.create",
             title: "Create a dashboard",
-            description: "A dashboard of widgets over Metrics: numbers, charts, tables, headings, text, images, embedded https pages, and live lists (upcoming-bookings from calendars.bookings.list, unread-conversations from conversations.list, my-tasks from tasks.list, each showing the viewer their own rows). It is private to you until you share it.",
+            description: "A dashboard of widgets over Metrics: numbers, charts, tables, headings, text, images, embedded https pages, and live lists (upcoming-bookings from calendars.bookings.list, unread-conversations from conversations.list, my-tasks from tasks.list, low-stock from payments.inventory.low, each showing the viewer the rows they may see). It is private to you until you share it.",
             input: z::object([("name", name_schema()), ("widgets", z::array(widget_input()).max(60).optional())]),
             output: dashboard(),
             tables: vec![DASHBOARD.table],
@@ -1015,7 +1021,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             permission: perm(RoleAction::Create),
             copy: configuration(),
             examples: vec![
-                json!({ "name": "Leads", "widgets": [{ "type": "number", "title": "New Contacts", "metric": "contacts.new", "period": { "preset": "this-month" } }] }),
+                json!({ "name": "Leads", "widgets": [{ "type": "number", "title": "New Contacts", "metric": "contacts.new" }] }),
                 json!({ "name": "Sales" }),
             ],
             handler: using(deps, create),
@@ -1057,14 +1063,13 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 ("id", ID.clone().optional()),
                 ("period", json_param(period()).optional()),
                 ("compareTo", compare_to()),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
                 ("quick", json_param(quick_filters()).optional()),
             ]),
             output: z::object([("dashboard", dashboard().nullable()), ("figures", z::array(widget_figure()))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: perm(RoleAction::View),
-            includes: vec![ZONE_READ],
             examples: vec![json!({ "id": EXAMPLE_ID }), json!({})],
             handler: using(deps, get),
             ..Tool::default()
@@ -1087,14 +1092,13 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 ),
                 ("period", json_param(period()).optional()),
                 ("compareTo", compare_to()),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
                 ("quick", json_param(quick_filters()).optional()),
             ]),
             output: z::object([("widgets", z::array(widget())), ("figures", z::array(widget_figure()))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: perm(RoleAction::View),
-            includes: vec![ZONE_READ],
             examples: vec![json!({ "widgets": [{ "type": "number", "title": "New Contacts", "metric": "contacts.new" }], "period": { "preset": "this-month" } })],
             handler: using(deps, preview),
             ..Tool::default()
@@ -1102,12 +1106,12 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "dashboards.summarize",
             title: "Summarise a dashboard with AI",
-            description: "A short summary in plain words of what a dashboard's widgets show you for its period, or one you give (with dashboards.get's comparison, time zone and quick filters): what went up and what went down against the period before (or the same period a year earlier), what stands out, and one or two next steps the figures suggest. Only the figures you may see are read, each compared with its earlier period; a widget whose Metric your Role may not read, or that cannot be drawn, is left out and never sent, as are headings, text, pictures, embedded pages and live lists. It needs your own right to use AI (create in AI) beside view in Reporting. Each ask runs the model again, charged to the Wallet as AI, and is refused when drafting is switched off or the Wallet cannot cover it. A dashboard with no figure you can see is refused before anything is charged. The answer is kept only to answer the same ask again (its operation id), and only while you can still read every figure it was written from as it was: after the dashboard's share, your Role or its figures changed, that replay is refused with nothing charged, and you ask again with a new operation id.",
+            description: "A short summary in plain words of what a dashboard's widgets show you for its period, or one you give (with dashboards.get's comparison, time zone and quick filters): what went up and what went down against the period before (or the same period a year earlier), what stands out, and any next steps the figures suggest (at most two), in the Sub-account's language. Only the figures you may see are read, each compared with its earlier period; a widget whose Metric your Role may not read, or that cannot be drawn, is left out and never sent, as are headings, text, pictures, embedded pages and live lists. It needs your own right to use AI (create in AI) beside view in Reporting. Each ask runs the model again, charged to the Wallet as AI, and is refused when drafting is switched off or the Wallet cannot cover it. A dashboard with no figure you can see is refused before anything is charged. The answer is kept only to answer the same ask again (its operation id), and only while you can still read every figure it was written from as it was: after the dashboard's share, your Role or its figures changed, that replay is refused with nothing charged, and you ask again with a new operation id.",
             input: z::object([
                 ("id", ID.clone()),
                 ("period", period().optional()),
                 ("compareTo", compare().optional().describe("What each figure is compared with: the period before it (the default) or the same period a year earlier.")),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
                 ("quick", quick_filters().optional()),
             ]),
             output: summary_out(),
@@ -1116,7 +1120,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             undo: UndoRule::None { none: "A summary changes nothing, and what the model call cost stays charged.", leaves: vec![] },
             spends: Some(Spends { estimate: at_account_price(vec![(madops_base::pricing::NEON_ITEM, 1.0)], ai_estimate()), reserve: None, when_refused: None, named: None }),
             permission: perm(RoleAction::View),
-            includes: vec![ZONE_READ, "ai.gateway.call"],
+            includes: vec!["ai.gateway.call", "settings.get"],
             copy: CopyRule::not_applicable("A summary is written for the one who asks, and kept only to answer that ask again."),
             examples: vec![json!({ "id": EXAMPLE_ID }), json!({ "id": EXAMPLE_ID, "period": { "preset": "last-month" }, "compareTo": "previous-year" })],
             answer_replay: Some(Arc::new(move |saved, ctx, _input| Box::pin(summarize_replay(summarizing.clone(), saved, ctx)))),
@@ -1155,7 +1159,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "dashboards.widgets.add",
             title: "Add a widget",
-            description: "Adds a widget to a dashboard: a figure, chart or table over a Metric, a heading, text, an image, an embedded https page, or a live list (upcoming-bookings, unread-conversations or my-tasks: read their rows with calendars.bookings.list, conversations.list or tasks.list). Placed after the last widget unless you give its place.",
+            description: "Adds a widget to a dashboard: a figure, chart or table over a Metric, a heading, text, an image, an embedded https page, or a live list (upcoming-bookings, unread-conversations, my-tasks or low-stock: read their rows with calendars.bookings.list, conversations.list, tasks.list or payments.inventory.low). Placed after the last widget unless you give its place.",
             input: z::object([("dashboardId", ID.clone()), ("version", z::number().int().optional()), ("widget", widget_input())]),
             output: dashboard(),
             tables: vec![DASHBOARD.table],
@@ -1172,7 +1176,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "dashboards.widgets.update",
             title: "Change a widget",
-            description: "Changes one widget: its title, Metric, period, comparison, breakdowns, filter, whether a rise is good, a table's columns, its place on the grid, or its place in the order (moveTo).",
+            description: "Changes one widget: its title, Metric, period, comparison, breakdowns, filter, whether a rise is good, the day its appointments count on, a table's columns, its place on the grid, or its place in the order (moveTo).",
             input: z::object([
                 ("dashboardId", ID.clone()),
                 ("widgetId", ID.clone()),
@@ -1184,6 +1188,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 ("breakdowns", z::array(z::string()).max(3).optional()),
                 ("filter", FILTER.clone().nullable().optional()),
                 ("riseIsGood", z::boolean().optional()),
+                ("dateBy", counted_by().optional()),
                 ("columns", z::array(z::string()).max(50).optional()),
                 ("layout", layout().optional()),
                 ("moveTo", z::number().int().min(0).optional()),

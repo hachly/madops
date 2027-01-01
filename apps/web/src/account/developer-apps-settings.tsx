@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, EmptyState, FieldRow, Icon, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
+import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
 import { Code2, Plus } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { ReadOnlyNotice, SectionHeader } from '../settings/access.tsx';
+import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard, SettingsSection } from '../settings/section.tsx';
 import { useToast } from '../shell/toasts.tsx';
+import { AppApproval } from './install-app.tsx';
 import { errorOf, FormDialog, Loaded, SecretOnce } from './parts.tsx';
+import { ScopePicker } from './scope-picker.tsx';
 
 interface DeveloperApp {
   id: string;
@@ -31,7 +33,7 @@ const INSTALLS_ON = ['both', 'sub-account', 'account'] as const;
 
 const linesOf = (text: string) => [...new Set(text.split(/[\s,]+/).map((l) => l.trim()).filter((l) => l !== ''))];
 
-type Shown = { kind: 'secret'; app: string; value: string } | { kind: 'link'; app: string; value: string };
+type Shown = { kind: 'secret' | 'link' | 'token'; app: string; value: string };
 
 export function DeveloperAppsSection() {
   const { t } = useApp();
@@ -41,7 +43,11 @@ export function DeveloperAppsSection() {
   const listings = useToolQuery('marketplace.apps.list', { mine: true });
   const [editing, setEditing] = useState<DeveloperApp | 'new' | null>(null);
   const [submitting, setSubmitting] = useState<DeveloperApp | null>(null);
+  const [installing, setInstalling] = useState<DeveloperApp | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
+  const { change } = useSettingsChange();
+  const installs = useToolQuery('apps.list', {});
+  const installedHere = (id: string) => installs.data?.apps.some((i) => i.developerAppId === id && (!api.accountScope || i.subAccountIds === null)) === true;
   const listingOf = (id: string) => listings.data?.apps.find((l) => l.developerAppId === id)?.listing ?? null;
   const rotate = async (app: DeveloperApp) => {
     try {
@@ -66,9 +72,9 @@ export function DeveloperAppsSection() {
       <ReadOnlyNotice />
       {shown ? (
         <SecretOnce
-          title={shown.kind === 'secret' ? t('devApps.secretTitle', { name: shown.app }) : t('devApps.linkTitle', { name: shown.app })}
+          title={t(`devApps.${shown.kind}Title`, { name: shown.app })}
           value={shown.value}
-          testId={shown.kind === 'secret' ? 'dev-app-secret' : 'dev-app-link'}
+          testId={`dev-app-${shown.kind}`}
         />
       ) : null}
       <Loaded query={apps} rows={3}>
@@ -89,12 +95,29 @@ export function DeveloperAppsSection() {
                         <span className="inline-flex flex-wrap items-center gap-2">
                           {a.name}
                           <Badge tone={LISTING_TONE[state]}>{t(`devApps.listing.${state}` as MessageKey)}</Badge>
+                          {state !== 'in-review' && listing?.pendingState === 'in-review' && !listing.withdrawn ? <Badge tone={LISTING_TONE['in-review']}>{t('devApps.listing.in-review')}</Badge> : null}
+                          {installedHere(a.id) ? <Badge tone="success">{t('market.installed')}</Badge> : null}
                         </span>
                       }
                       aside={
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(a)} data-testid="dev-app-edit">
-                          {t('devApps.edit')}
-                        </Button>
+                        <>
+                          {installedHere(a.id) ? null : (
+                            <Button size="sm" variant="ghost" onClick={() => setInstalling(a)} data-testid="dev-app-install-open">
+                              {t('devApps.installHere')}
+                            </Button>
+                          )}
+                          <Button size="sm" variant="ghost" onClick={() => setEditing(a)} data-testid="dev-app-edit">
+                            {t('devApps.edit')}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void change({ tool: 'developer-apps.delete', input: { id: a.id }, refresh: READS, done: () => t('devApps.deleted', { name: a.name }) })}
+                            data-testid="dev-app-delete"
+                          >
+                            {t('devApps.delete')}
+                          </Button>
+                        </>
                       }
                       footer={
                         <>
@@ -161,11 +184,26 @@ export function DeveloperAppsSection() {
         <SubmitDialog
           app={submitting}
           onClose={() => setSubmitting(null)}
-          onLink={(value) => {
-            setShown({ kind: 'link', app: submitting.name, value });
+          onLink={(token) => {
+            setShown({ kind: 'link', app: submitting.name, value: `${window.location.origin}/install/${submitting.id}/${token}` });
             setSubmitting(null);
           }}
         />
+      ) : null}
+      {installing !== null ? (
+        <Dialog open onOpenChange={(next) => (next ? null : setInstalling(null))}>
+          <DialogContent title={t('devApps.installTitle', { name: installing.name })} closeLabel={t('shell.close')} data-testid="dev-app-install">
+            <AppApproval
+              developerAppId={installing.id}
+              onInstalled={(made) => {
+                if (made.credential) setShown({ kind: 'token', app: installing.name, value: made.credential.token });
+                toast({ message: t('market.installedToast', { name: installing.name }) });
+                setInstalling(null);
+              }}
+              onCancel={() => setInstalling(null)}
+            />
+          </DialogContent>
+        </Dialog>
       ) : null}
     </SettingsSection>
   );
@@ -177,37 +215,6 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
       <dt className="text-small-medium text-text-secondary">{label}</dt>
       <dd className="flex min-w-0 flex-col gap-0.5">{children}</dd>
     </div>
-  );
-}
-
-function ScopePicker({ value, onChange, error }: { value: string[]; onChange: (scopes: string[]) => void; error: string | null }) {
-  const { t } = useApp();
-  const roles = useToolQuery('roles.list', {});
-  const all = roles.data?.roles.find((r) => r.builtIn === 'owner')?.rights ?? {};
-  const toggle = (scope: string, on: boolean) => onChange(on ? [...value, scope] : value.filter((s) => s !== scope));
-  return (
-    <fieldset className="flex flex-col gap-2">
-      <legend className="pb-1 text-small-medium text-text-secondary">{t('devApps.scopes')}</legend>
-      <div className="flex max-h-64 flex-col gap-3 overflow-y-auto rounded-md border border-border p-3" data-testid="dev-app-scopes">
-        {Object.entries(all).map(([module, actions]) => (
-          <div key={module} className="flex flex-col gap-1">
-            <p className="font-mono text-mono-badge text-text-secondary">{module}</p>
-            <div className="flex flex-wrap gap-x-4 gap-y-1">
-              {actions.map((action) => {
-                const scope = `${module}.${action}`;
-                return (
-                  <label key={scope} className="flex items-center gap-2 text-body text-text">
-                    <Checkbox checked={value.includes(scope)} onCheckedChange={(on) => toggle(scope, on === true)} data-scope={scope} />
-                    {t(`team.action.${action}` as MessageKey) || action}
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-      {error ? <p className="text-small text-danger">{error}</p> : null}
-    </fieldset>
   );
 }
 
@@ -234,7 +241,7 @@ function AppDialog({ app, onClose, onCreated }: { app: DeveloperApp | null; onCl
         const common = { name: name.trim(), redirectUris: linesOf(redirects), scopes };
         try {
           if (app) {
-            await api.change('developer-apps.update', { id: app.id, ...common, ...(webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}) });
+            await api.change('developer-apps.update', { id: app.id, ...common, webhookUrl: webhookUrl.trim() || null });
             toast({ message: t('devApps.saved', { name: common.name }) });
           } else {
             const { data } = await api.change('developer-apps.create', {
@@ -260,7 +267,7 @@ function AppDialog({ app, onClose, onCreated }: { app: DeveloperApp | null; onCl
           <FieldRow label={t('devApps.redirects')} htmlFor="dev-redirects" error={error?.fieldMessage('redirectUris') ?? null}>
             <Textarea id="dev-redirects" rows={2} placeholder={t('devApps.redirectsPlaceholder')} value={redirects} onChange={(e) => setRedirects(e.target.value)} />
           </FieldRow>
-          <ScopePicker value={scopes} onChange={setScopes} error={error?.fieldMessage('scopes') ?? null} />
+          <ScopePicker label={t('devApps.scopes')} value={scopes} onChange={setScopes} error={error?.fieldMessage('scopes') ?? null} testId="dev-app-scopes" />
           <FieldRow label={t('devApps.webhook')} htmlFor="dev-webhook" error={error?.fieldMessage('webhookUrl') ?? null}>
             <Input id="dev-webhook" type="url" inputMode="url" placeholder={t('devApps.optional')} value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} />
           </FieldRow>

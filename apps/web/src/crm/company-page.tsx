@@ -26,7 +26,7 @@ export function CompanyScreen() {
         typeof row['contactCount'] === 'number' ? <Badge data-testid="company-contacts">{t('crm.company.contacts', { count: format.number(row['contactCount']) })}</Badge> : null
       }
       main={(row) => <RecordTasksCard recordId={row.id} subAccountId={subAccountId} />}
-      side={(row) => <OpportunitiesCard filter={{ field: 'companyId', op: 'is', value: row.id }} subAccountId={subAccountId} />}
+      side={(row) => <OpportunitiesCard filter={{ field: 'companyId', op: 'is', value: row.id }} subAccountId={subAccountId} companyId={row.id} />}
     />
   );
 }

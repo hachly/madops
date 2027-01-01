@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. Earlier workers send these emails without their attachment.
 ALTER TABLE billing.mail ADD COLUMN attachments jsonb;
 
 CREATE OR REPLACE FUNCTION partners.alert(p_id uuid,p_kind text,p_message text) RETURNS void

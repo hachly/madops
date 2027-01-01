@@ -10,6 +10,7 @@ import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import type { Sort } from '../records/types.ts';
 import { PipelinePicker } from '../shared/pipeline-picker.tsx';
+import { IfMay } from '../shared/may.tsx';
 import type { Pipeline } from './shared.tsx';
 
 export type OpportunitiesView = 'board' | 'list' | 'forecast';
@@ -36,7 +37,7 @@ export function TopBar({ subAccountId, pipeline, onPipeline, count, view, views,
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-4 pb-3 max-sm:pointer-coarse:gap-1 max-sm:pointer-coarse:py-1 md:px-6">
       <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 max-sm:pointer-coarse:contents">
-        <div className="w-full max-w-full sm:w-64" data-testid="pipeline-select">
+        <div className="w-full max-w-full max-sm:pointer-coarse:w-auto max-sm:pointer-coarse:min-w-0 max-sm:pointer-coarse:flex-1 max-sm:pointer-coarse:basis-24 sm:w-64" data-testid="pipeline-select">
           <PipelinePicker
             value={all?.offered && all.chosen ? null : pipeline.id}
             onChange={(id) => onPipeline(id ?? ALL_PIPELINES)}
@@ -81,14 +82,18 @@ export function TopBar({ subAccountId, pipeline, onPipeline, count, view, views,
             ))}
           </div>
         ) : null}
-        <Button variant="secondary" className="max-sm:pointer-coarse:size-control" onClick={onImport} data-testid="import-button">
-          <Icon icon={Import} size="sm" />
-          <span className="max-sm:pointer-coarse:sr-only">{t('crm.import.button')}</span>
-        </Button>
-        <Button variant="primary" className="max-sm:pointer-coarse:size-control" onClick={onAdd} data-testid="add-opportunity-button">
-          <Icon icon={Plus} size="sm" />
-          <span className="max-sm:pointer-coarse:sr-only">{t('opportunities.add.button')}</span>
-        </Button>
+        <IfMay tool="opportunities.import.start">
+          <Button variant="secondary" className="max-sm:pointer-coarse:size-control" onClick={onImport} data-testid="import-button">
+            <Icon icon={Import} size="sm" />
+            <span className="max-sm:pointer-coarse:sr-only">{t('crm.import.button')}</span>
+          </Button>
+        </IfMay>
+        <IfMay tool="opportunities.create">
+          <Button variant="primary" className="max-sm:pointer-coarse:size-control" onClick={onAdd} data-testid="add-opportunity-button">
+            <Icon icon={Plus} size="sm" />
+            <span className="max-sm:pointer-coarse:sr-only">{t('opportunities.add.button')}</span>
+          </Button>
+        </IfMay>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { dateOf } from '@mados/shared/local-time';
 import {
   Badge,
   BulkBar,
@@ -32,13 +33,14 @@ import {
 } from '@mados/ui';
 import { Link, useNavigate, useRouter } from '@tanstack/react-router';
 import { ArrowDownUp, Bookmark, Check, CheckCheck, ChevronDown, CircleAlert, Download, Eye, Inbox, LifeBuoy, ListFilter, Mail, MailOpen, RotateCcw, Search, SearchX, SquarePen, Star, Trash2, UserPlus, Users, X, type LucideIcon } from 'lucide-react';
-import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { today } from '../i18n/format.ts';
 import { prepareEmail, prepareEmailCore } from './email-editor.tsx';
 import { useIdleScreen, usePrepareOnIntent } from '../routes/intent.ts';
 import { prepareOpen } from './open-screen.ts';
 import { useListSearch } from '../shared/list-search.ts';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useToast } from '../shell/toasts.tsx';
 import { ANY, DEFAULT_INBOX, filterOf, inboxInput, useInboxTotals, type InboxState, type Scope, type StatusView } from './inbox-state.ts';
 import { useConversationChange } from './change.ts';
@@ -48,11 +50,12 @@ import { MessagingPageItems } from '../messaging/pages-menu.tsx';
 import { PersonPicker } from '../shared/people.tsx';
 import { useContactPage, type ListedContact } from '../shared/contact-page.ts';
 import { TagPicker } from '../shared/tag-picker.tsx';
-import { clock } from '../messaging/phone/types.ts';
+import { clock, isMissed } from '../messaging/phone/types.ts';
 import { channelIcon } from './channel-icon.ts';
-import { ContactAvatar, ContactLabel, ContactName, ContactPhoto } from './contact-name.tsx';
+import { ContactAvatar, ContactLabel, ContactName, ContactPhoto, useSender } from './contact-name.tsx';
 import { previewKey } from './message-media.tsx';
 import { CHANNELS, channelText, CONVERSATION_READS, STATUSES, type Conversation, type InboxView } from './types.ts';
+import { usePagedList } from '../shared/pages.tsx';
 
 export { ContactAvatar, ContactName };
 
@@ -99,19 +102,27 @@ export function waited(ms: number): string {
 
 function MessagePreview({ last }: { last: NonNullable<Conversation['lastMessage']> }) {
   const { t } = useApp();
+  const sender = useSender();
   const none = last.body.trim() === '' ? previewKey(last) : null;
   const text = none === null ? last.body : t(none);
-  return <>{last.direction === 'outbound' ? t('conversations.list.you', { text }) : text}</>;
+  if (last.direction !== 'outbound') return <>{text}</>;
+  const { own, name } = sender(last);
+  return <>{own ? t('conversations.list.you', { text }) : name ? t('conversations.list.agent', { agent: name, text }) : text}</>;
 }
 
 function CallPreview({ last }: { last: NonNullable<Conversation['lastMessage']> }) {
   const { t } = useApp();
   const call = last.call;
   const inbound = (call?.direction ?? last.direction) === 'inbound';
-  const missed = call !== null && inbound && !['answered', 'completed', 'forwarded'].includes(call.result);
+  const missed = call !== null && isMissed(call);
   const what = last.kind === 'voicemail' ? t('conversations.list.voicemail') : missed ? t('conversations.list.callMissed') : inbound ? t('conversations.list.callIn') : t('conversations.list.callOut');
   const seconds = call?.durationSeconds ?? 0;
   return <>{seconds > 0 ? t('conversations.list.callTime', { call: what, time: clock(seconds) }) : what}</>;
+}
+
+function LastLine({ last }: { last: Conversation['lastMessage'] }) {
+  const { t } = useApp();
+  return last ? last.kind === 'call' || last.kind === 'voicemail' ? <CallPreview last={last} /> : <MessagePreview last={last} /> : t('conversations.list.noMessages');
 }
 
 const UNSENT: Readonly<Record<string, MessageKey>> = { blocked: 'conversations.state.blockedTitle', failed: 'conversations.state.failed', undelivered: 'conversations.state.undelivered' };
@@ -133,7 +144,7 @@ function Row({
   picked: boolean;
   onPick: (event: { shiftKey: boolean }, on: boolean) => void;
 }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const run = useConversationChange();
   const email = conversation.channel === 'email' || conversation.channel === 'feedback';
   const intent = usePrepareOnIntent(email && !current ? prepareEmail : null, 25);
@@ -145,8 +156,9 @@ function Row({
   };
   const last = conversation.lastMessage;
   const unsent = last?.direction === 'outbound' && last.status ? UNSENT[last.status] : undefined;
+  const followedUp = last?.direction === 'outbound' && !unsent && !unread;
   const at = new Date(conversation.lastActivityAt);
-  const today = new Date().toDateString() === at.toDateString();
+  const isToday = dateOf(at.getTime(), prefs.timeZone) === today(prefs.timeZone);
   const late = conversation.sla === 'due-soon' || conversation.sla === 'overdue';
   const badges = (conversation.status === 'snoozed' && conversation.snoozedUntil !== null) || conversation.openTicketId !== null || Boolean(conversation.draft) || late;
   return (
@@ -183,11 +195,11 @@ function Row({
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex items-center gap-2">
             <ContactLabel row={contact} loading={loadingContact} className={cn('min-w-0 flex-1 truncate', unread ? 'text-body-strong text-text' : 'text-body-medium text-text')} />
-            <span className={cn('shrink-0 font-mono text-mono-meta', unread ? 'text-text' : 'text-text-muted')}>{today ? format.time(at) : format.date(at)}</span>
+            <span className={cn('shrink-0 font-mono text-mono-meta', unread ? 'text-text' : 'text-text-muted')}>{isToday ? format.time(at) : format.date(at)}</span>
           </span>
           <span className="flex items-center gap-2 pe-7 pointer-coarse:pe-9">
             <span className={cn('min-w-0 flex-1 truncate text-body', unread ? 'text-text-secondary' : 'text-text-muted')}>
-              {last ? last.kind === 'call' || last.kind === 'voicemail' ? <CallPreview last={last} /> : <MessagePreview last={last} /> : t('conversations.list.noMessages')}
+              <LastLine last={last} />
             </span>
             {unread ? (
               <Badge tone="accent" aria-label={t('conversations.list.unread', { count: format.number(conversation.unreadCount) })} data-testid="unread-count">
@@ -204,7 +216,7 @@ function Row({
                 {t(unsent)}
               </span>
             ) : null}
-            {!late && conversation.waitingSince ? <span>{t('conversations.list.waiting', { time: waited(Date.now() - Date.parse(conversation.waitingSince)) })}</span> : null}
+            {!late && !followedUp && conversation.waitingSince ? <span>{t('conversations.list.waiting', { time: waited(Date.now() - Date.parse(conversation.waitingSince)) })}</span> : null}
           </span>
           {badges ? (
             <span className="flex flex-wrap items-center gap-1 pt-0.5 text-caption text-text-muted">
@@ -246,31 +258,46 @@ function Matched({ text, q }: { text: string; q: string }) {
 
 function SearchResults({ q, subAccountId }: { q: string; subAccountId: string }) {
   const { t, format } = useApp();
-  const found = useToolQuery('conversations.search', { q, limit: 50 });
-  const contacts = useContactPage((found.data?.hits ?? []).map(hit => hit.contactId));
+  const found = usePagedList('conversations.search', { q, limit: 50 });
+  const people = found.data?.conversations ?? [];
+  const contacts = useContactPage([...people, ...(found.data?.hits ?? [])].map((x) => x.contactId));
   if (found.error) return <Notice tone="danger" className="m-4" title={t('conversations.search.error')} description={found.error.message} />;
   if (!found.data) return <Skeleton className="m-4 w-40" />;
-  if (found.data.hits.length === 0) return <EmptyState icon={SearchX} title={t('conversations.search.none', { q })} />;
+  if (people.length + found.data.hits.length === 0) return <EmptyState icon={SearchX} title={t('conversations.search.none', { q })} />;
+  const row = (conversationId: string | null, contactId: string, at: string, line: ReactNode) => (
+    <Link
+      {...(conversationId ? { to: '/s/$subAccountId/conversations/$conversationId', params: { subAccountId, conversationId } } : { to: '/s/$subAccountId/contacts/$recordId', params: { subAccountId, recordId: contactId } })}
+      className="flex flex-col gap-0.5 border-b border-border px-4 py-list-item-padding-y hover:bg-hover"
+    >
+      <div className="flex items-center gap-2">
+        <ContactLabel row={contacts.rows.get(contactId)} loading={contacts.loading} className="min-w-0 flex-1 truncate text-body-medium text-text" />
+        <Mono className="text-mono-meta text-text-muted">{format.date(new Date(at))}</Mono>
+      </div>
+      <span className="truncate text-small text-text-secondary">{line}</span>
+    </Link>
+  );
   return (
-    <ul aria-label={t('conversations.search.results', { count: format.number(found.data.count) })} data-testid="search-results">
-      {found.data.hits.map((hit) => (
-        <li key={hit.messageId}>
-          <Link
-            to="/s/$subAccountId/conversations/$conversationId"
-            params={{ subAccountId, conversationId: hit.conversationId }}
-            className="flex flex-col gap-0.5 border-b border-border px-4 py-list-item-padding-y hover:bg-hover"
-          >
-            <div className="flex items-center gap-2">
-              <ContactLabel row={contacts.rows.get(hit.contactId)} loading={contacts.loading} className="min-w-0 flex-1 truncate text-body-medium text-text" />
-              <Mono className="text-mono-meta text-text-muted">{format.date(new Date(hit.at))}</Mono>
-            </div>
-            <span className="truncate text-small text-text-secondary">
-              <Matched text={hit.snippet} q={q} />
-            </span>
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <>
+      {people.length ? (
+        <>
+          <h3 className="px-4 pt-3 pb-1 text-small-medium text-text-muted">{t('conversations.search.people')}</h3>
+          <ul aria-label={t('conversations.search.people')} data-testid="search-people">
+            {people.map((c) => (
+              <li key={c.id}>{row(c.id, c.contactId, c.lastActivityAt, <LastLine last={c.lastMessage} />)}</li>
+            ))}
+          </ul>
+          {found.data.hits.length ? <h3 className="px-4 pt-3 pb-1 text-small-medium text-text-muted">{t('conversations.search.messages')}</h3> : null}
+        </>
+      ) : null}
+      {found.data.hits.length ? (
+        <ul aria-label={t('conversations.search.results', { count: format.number(found.data.count) })} data-testid="search-results">
+          {found.data.hits.map((hit) => (
+            <li key={hit.messageId}>{row(hit.conversationId, hit.contactId, hit.at, <Matched text={hit.snippet} q={q} />)}</li>
+          ))}
+        </ul>
+      ) : null}
+      {found.pager}
+    </>
   );
 }
 
@@ -287,7 +314,7 @@ export function useExport(): (ids: string[], format: 'csv' | 'pdf') => Promise<b
       return true;
     } catch (error) {
       tab?.close();
-      toast({ message: error instanceof ToolCallError ? error.message : String(error), tone: 'danger' });
+      toast({ message: errorOf(error).message, tone: 'danger' });
       return false;
     }
   };
@@ -372,7 +399,6 @@ function Bulk({ ids, trash, onDone }: { ids: string[]; trash: boolean; onDone: (
     />
   );
 }
-
 
 function MenuTriggerIcon({ label, disabled }: { label: string; disabled: boolean }) {
   return (
@@ -503,6 +529,7 @@ function Filters({ state, views, onState }: { state: InboxState; views: readonly
             placeholder={t('conversations.filter.anyAssignee')}
             unresolvedValueLabel={t('conversations.filter.selectedAssignee')}
             clearable
+            withLeft
           />
         ) : null}
         <div className="grid grid-cols-2 gap-2">
@@ -513,8 +540,8 @@ function Filters({ state, views, onState }: { state: InboxState; views: readonly
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={ANY}>{t('conversations.filter.anyDirection')}</SelectItem>
-              <SelectItem value="inbound">{t('conversations.filter.waiting')}</SelectItem>
-              <SelectItem value="outbound">{t('conversations.filter.answered')}</SelectItem>
+              <SelectItem value="inbound">{t('conversations.filter.fromContact')}</SelectItem>
+              <SelectItem value="outbound">{t('conversations.filter.fromUs')}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -611,7 +638,6 @@ function InboxKeys({ rows, currentId, subAccountId, search }: {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || typing(event.target) || event.metaKey || event.ctrlKey || document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
-      // The URL can advance before React commits the selected row.
       const selected = router.latestLocation.pathname.replace(/\/$/, '').split('/').at(-1);
       const openAt = rows.findIndex((r) => r.id === selected);
       const current = (openAt >= 0 ? rows[openAt] : undefined) ?? (shown?.id === selected ? shown : undefined);

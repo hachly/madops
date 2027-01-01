@@ -11,28 +11,21 @@ use madops_base::db::{Db, Param};
 use madops_base::error::{ErrorCode, ToolError};
 use madops_base::error::Error;
 use madops_base::indexmap::{IndexMap, IndexSet};
-use madops_base::record::{FilterEnv, Place, acting_user, db_of, invalid, may_do, may_do_in, not_found, one, rows, text, user_in_sub_account};
-use madops_base::shared::wall_clock::is_time_zone;
+use madops_base::record::country::{place_language, reader_language};
+use madops_base::record::{FilterEnv, Place, acting_user, db_of, invalid, may_do, may_do_in, not_found, one, rows, text};
 use madops_base::seams::Seams;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::{CostEstimate, HeldReservation, ReserveRequest, RoleAction};
 use madops_base::visibility::{RecordVisibility, sees_nothing};
-use serde_json::{Value, json};
+use serde_json::Value;
+use tokio::sync::OnceCell;
 
 use crate::registry::Registry;
 use crate::rollups::{RollupState, Rollups};
+use crate::words::{said, say};
 
 pub const MODULE: &str = "reporting";
-pub const ZONE_READ: &str = "settings.get";
-
-pub async fn zone_here(ctx: &Ctx, given: Option<&str>) -> Result<Option<String>, Error> {
-    if given.is_some() || ctx.tenant.sub_account_id.is_none() {
-        return Ok(given.map(str::to_owned));
-    }
-    let read = ctx.tools().call(ZONE_READ, json!({ "key": "general.time-zone" })).await?;
-    let value = read.data().and_then(|d| d.get("value")).and_then(Value::as_str);
-    Ok(value.filter(|v| is_time_zone(v)).map(str::to_owned))
-}
+pub const QUERY_MANY: &str = "metrics.query-many";
 
 #[derive(Clone, Debug, Default)]
 pub struct Paths {
@@ -112,11 +105,13 @@ impl Access for ContextAccess {
 
 pub enum Memo {
     Currency(String),
+    Zone(String),
     Env(Box<FilterEnv>),
     State(RollupState),
     Live(i64),
     Views(BTreeSet<String>),
     Figure(Value),
+    Names(Option<HashMap<String, String>>),
 }
 
 pub struct Reader {
@@ -127,7 +122,9 @@ pub struct Reader {
     pub paths: Paths,
     pub rollups: Option<Arc<Rollups>>,
     pub only_contact: Option<String>,
+    pub names: bool,
     pub access: Arc<dyn Access>,
+    pub language: OnceCell<&'static str>,
     memo: Mutex<HashMap<String, Arc<Memo>>>,
     pub asked_opportunities: Mutex<HashMap<String, Option<String>>>,
 }
@@ -143,7 +140,9 @@ impl Reader {
             paths: Paths::default(),
             rollups: None,
             only_contact: None,
+            names: true,
             access,
+            language: OnceCell::new(),
             memo: Mutex::new(HashMap::new()),
             asked_opportunities: Mutex::new(HashMap::new()),
         }
@@ -163,11 +162,18 @@ impl Reader {
         self.access.visibility_in(place).await
     }
 
+    pub async fn language(&self, places: &[Place]) -> Result<&'static str, Error> {
+        let Some(first) = places.first() else { return Ok("en") };
+        self.language.get_or_try_init(|| language_at(&self.db, &first.account_id, Some(first).filter(|_| places.len() == 1))).await.copied()
+    }
+
     pub fn with_paths(&self, paths: Paths) -> Reader {
         let mut out = Reader::new(self.db.clone(), self.visibility.clone(), self.registry.clone(), self.now, self.access.clone());
         out.paths = paths;
         out.rollups = self.rollups.clone();
         out.only_contact = self.only_contact.clone();
+        out.names = false;
+        out.language = self.language.clone();
         out
     }
 }
@@ -175,11 +181,19 @@ impl Reader {
 pub fn reader_of(ctx: &Ctx, registry: Arc<Registry>, rollups: Option<Arc<Rollups>>, paths: Option<Paths>) -> Result<Reader, Error> {
     let mut reader = Reader::new(db_of(ctx)?.clone(), ctx.visibility.clone(), registry, ctx.now(), Arc::new(ContextAccess { ctx: ctx.clone() }));
     reader.rollups = rollups;
+    reader.names = ctx.chosen || ctx.via.last().is_none_or(|by| by == QUERY_MANY);
     if ctx.tenant.principal.kind == PrincipalKind::Member {
         reader.only_contact = Some(ctx.tenant.principal.id.clone());
     }
     reader.paths = paths.unwrap_or_default();
     Ok(reader)
+}
+
+pub async fn language_at(db: &Db, account_id: &str, here: Option<&Place>) -> Result<&'static str, Error> {
+    match here {
+        Some(place) => place_language(db, place).await,
+        None => reader_language(db, account_id, None, None).await,
+    }
 }
 
 pub fn here_of(ctx: &Ctx) -> Option<Place> {
@@ -207,8 +221,8 @@ pub async fn places_of(ctx: &Ctx, client_ids: Option<&[String]>) -> Result<Vec<P
     Ok(all.iter().map(|r| Place { sub_account_id: r.string("id"), account_id: account_id.clone() }).collect())
 }
 
-pub fn schedule_subject(report_name: &str) -> String {
-    format!("Your report: {report_name}")
+pub fn schedule_subject(language: &str, report_name: &str) -> String {
+    say(language, "Your report: {name}", &[("name", &said(language, report_name))])
 }
 
 pub fn me(ctx: &Ctx) -> Option<String> {
@@ -239,10 +253,6 @@ pub async fn user_name(db: &Db, account_id: &str, user_id: &str) -> Result<Strin
 
 pub async fn sub_account_name(db: &Db, place: &Place) -> Result<String, Error> {
     Ok(one(db, "SELECT name FROM sub_accounts WHERE account_id = $1 AND id = $2", &[text(&place.account_id), text(&place.sub_account_id)]).await?.and_then(|r| r.str("name")).unwrap_or_default())
-}
-
-pub async fn reaches(db: &Db, place: &Place, user_id: &str) -> Result<bool, Error> {
-    Ok(user_in_sub_account(db, place, user_id).await?.ok)
 }
 
 pub fn require_sub_account(ctx: &Ctx) -> Result<Place, ToolError> {

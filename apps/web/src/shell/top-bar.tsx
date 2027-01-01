@@ -56,7 +56,7 @@ export function TopBar({ account, live, wholeAccount = false, apple, assistantOp
             <div className={cn('order-last w-full min-w-0 self-stretch md:order-none md:w-auto md:flex-1', hideModuleRowOnPhone && 'max-md:pointer-coarse:hidden')}>{below}</div>
           </TopBarRow.Provider>
         ) : null}
-        {!below && title ? <h1 className="min-w-0 truncate text-heading text-text md:px-4">{title}</h1> : null}
+        {!below && title ? <h1 className="min-w-0 truncate px-2 text-heading text-text max-md:order-last max-md:w-full max-md:pb-3 md:px-4">{title}</h1> : null}
         <div className={cn('ms-auto flex h-top-bar shrink-0 items-center gap-1', under && 'md:absolute md:end-3 md:top-0')}>
           {extra}
           <TopBarSlot />

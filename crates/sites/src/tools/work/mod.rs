@@ -7,12 +7,12 @@ mod checks;
 mod registry;
 pub use registry::wire;
 
-use super::canvas::{Source, operations, render, stale, text};
+use super::canvas::{DRAWN_WITH, Source, operations, render, require_same_page, stale, text};
 use super::editor::{check_locks, pages_touched, project_of_input};
 use crate::ai_draft::{draft_cost, draft_estimate};
 use crate::deps::{deps, now_iso};
-use crate::format::{Files, check_files, custom_name, site_of};
-use crate::save::{SaveOptions, refuse, refuse_one, save_files};
+use crate::format::{Files, check_files, custom_name, page_path, site_of};
+use crate::save::{SaveOptions, changed_since, refuse, refuse_one, save_files};
 use crate::store::{LoadOptions, MODULE, ProjectRow, require_project};
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
 use madops_base::error::Error;
@@ -31,19 +31,13 @@ const STEP: &str = "sites.work.step";
 const KIND: &str = "sites-work";
 const MODEL: &str = "ai.turns.work";
 const SETTLE: &str = "ai.turns.settle";
-const ROUNDS: i64 = 6;
+const USUAL_ROUNDS: i64 = 6;
+const MOST_ROUNDS: i64 = 60;
 const EDIT: &str = "sites.work.edit";
 const ASK: &str = "sites.work.ask";
 const COMPONENT: &str = "sites.work.component";
 const INSPECT: &str = "sites.work.inspect";
 const CHECK: &str = "sites.work.check";
-
-fn plain(value: &str) -> bool {
-    static TECHNICAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)[#`<>{}]|://|\b[0-9a-f]{8}-[0-9a-f-]{27,}|\b[a-z_][a-z0-9_-]*:[a-z0-9_/]+|\b(?:sites\.|data-ps-|[a-z_]+_[a-z0-9_]{5,}|[a-f0-9]{16,})|\b(?:jsx|tsx|html|css|href|props|component id|element id)\b").expect("technical terms")
-    });
-    !TECHNICAL.is_match(value)
-}
 
 fn number(v: &Value, k: &str) -> i64 {
     v[k].as_i64().unwrap_or_default()
@@ -63,8 +57,6 @@ fn summary(w: &Value) -> Value {
         "target",
         "seq",
         "cost",
-        "budget",
-        "continuation",
         "browserUnavailable",
         "round",
         "limit",
@@ -114,6 +106,28 @@ async fn project(ctx: &Ctx, id: &str, lock: bool) -> Result<ProjectRow, Error> {
     )
     .await
 }
+async fn follow(ctx: &Ctx, row: &ProjectRow, w: &mut Value) -> Result<(), Error> {
+    if number(w, "revision") == 0 {
+        w["files"] = json!(row.files);
+        w["baseVersion"] = json!(row.draft_version);
+        return Ok(());
+    }
+    let page = page_path(text(w, "pageId"));
+    let mut mine = files(w)?.clone();
+    for (path, was) in changed_since(db_of(ctx)?, &place_of(&ctx.tenant)?, row, number(w, "baseVersion")).await? {
+        if path == page || mine.get(&path) != was.as_ref() {
+            return Err(stale());
+        }
+        if let Some(now) = row.files.get(&path) {
+            mine.insert(path, now.clone());
+        } else {
+            mine.remove(&path);
+        }
+    }
+    w["files"] = Value::Object(mine);
+    w["baseVersion"] = json!(row.draft_version);
+    Ok(())
+}
 async fn load(ctx: &Ctx, id: &str, lock: bool) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let suffix = if lock { " FOR UPDATE" } else { "" };
@@ -124,7 +138,10 @@ async fn load(ctx: &Ctx, id: &str, lock: bool) -> Result<Value, Error> {
     )
     .await?
     .ok_or_else(not_found)?;
-    let w = row.value("state");
+    let mut w = row.value("state");
+    if w["status"] == "paused_budget" {
+        w["status"] = json!("paused");
+    }
     if ctx.tenant.principal.kind != PrincipalKind::System && w["owner"] != owner(ctx)? {
         return Err(not_found().into());
     }
@@ -209,9 +226,7 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let project_id = text(&input, "projectId");
     let page = text(&input, "pageId");
     let row = project(&ctx, project_id, true).await?;
-    if row.draft_version != number(&input, "expectedVersion") {
-        return Err(stale());
-    }
+    require_same_page(db_of(&ctx)?, &place_of(&ctx.tenant)?, &row, &input, page, "").await?;
     let source = Source::read(&row.files, page)?;
     let target = text(&input, "target");
     if !target.is_empty() && source.find(target).is_err() {
@@ -229,10 +244,10 @@ async fn open(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         return Err(refuse_one("pageId", "Review the existing changes on this page before starting again."));
     }
-    let limit = input["rounds"].as_i64().unwrap_or(ROUNDS);
-    let budget = draft_cost(&ctx, limit, 0).await?;
+    let rounds = input["rounds"].as_i64().unwrap_or(MOST_ROUNDS);
+    let price = draft_cost(&ctx, 1, 0).await?;
     let mut w = json!({"id":new_id(),"projectId":project_id,"pageId":page,"owner":owner(&ctx)?,"by":ctx.tenant.principal.kind.as_str(),"baseVersion":row.draft_version,"revision":0,"seq":0,"created":ctx.now(),"files":row.files,"target":target,
- "status":if auto{"running"}else{"editing"},"goal":goal,"messages":[],"pending":[],"round":0,"limit":limit,"budget":budget,"cost":{"amountMicros":0,"currency":budget["currency"]},"repairs":0,"issues":[],"auto":auto});
+ "status":if auto{"running"}else{"editing"},"goal":goal,"messages":[],"pending":[],"round":0,"limit":rounds,"rounds":rounds,"cost":{"amountMicros":0,"currency":price["currency"]},"issues":[],"auto":auto});
     w["opening"] = json!(key);
     if auto {
         agent::start(&mut w)?;
@@ -291,7 +306,7 @@ async fn mutate(ctx: &Ctx, row: &ProjectRow, w: &mut Value, tool: &str, input: &
             .map_err(|_| refuse_one("operations", "Use a batch of canvas operations."))?;
         let ops = ops.ok_or_else(stale)?;
         target = Some(ops[0]["target"].clone());
-        Source::read(&next, &page)?.apply(&mut next, &ops)?;
+        Source::read(&next, &page)?.apply(&mut next, &ops, ctx.now())?;
         let count = ops.as_array().map_or(0, Vec::len);
         if count > 1 {
             format!("Applied {count} changes")
@@ -324,7 +339,7 @@ async fn mutate(ctx: &Ctx, row: &ProjectRow, w: &mut Value, tool: &str, input: &
         next.insert(path, json!(code));
         if input["insert"] == true {
             let ops = json!([{"op":"append","target":"page","value":{"type":format!("custom/{name}"),"props":input.get("props").cloned().unwrap_or_else(||json!({}))}}]);
-            Source::read(&next, &page)?.apply(&mut next, &ops)?;
+            Source::read(&next, &page)?.apply(&mut next, &ops, ctx.now())?;
         }
         "Updated a page section".to_owned()
     };
@@ -358,9 +373,7 @@ async fn manual(input: Value, ctx: Ctx, tool: &str) -> Result<Value, Error> {
         return Err(refuse_one("workId", "Stop the current run before editing its private copy."));
     }
     let row = project(&ctx, text(&w, "projectId"), false).await?;
-    if row.draft_version != number(&w, "baseVersion") {
-        return Err(stale());
-    }
+    follow(&ctx, &row, &mut w).await?;
     let label = match tool {
         CHECK => checks::check(&ctx, &row, &mut w).await?,
         ASK => agent::ask(&mut w, &input)?,
@@ -391,9 +404,7 @@ async fn control(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let label = match action {
         "accept" if w["status"] == "ready" && w["verified"] == w["revision"] && number(&w, "revision") > 0 => {
             let row = project(&ctx, text(&w, "projectId"), true).await?;
-            if row.draft_version != number(&w, "baseVersion") {
-                return Err(stale());
-            }
+            follow(&ctx, &row, &mut w).await?;
             let candidate = files(&w)?;
             check_locks(
                 &ctx,
@@ -415,7 +426,6 @@ async fn control(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 &now_iso(&ctx),
                 SaveOptions {
                     summary: "Accepted changes to the Site".into(),
-                    expected_version: Some(row.draft_version),
                     ..Default::default()
                 },
             )
@@ -445,9 +455,7 @@ async fn control(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         "fix" if w["status"] == "blocked" && w["browserUnavailable"] == true && message.is_empty() => {
             let row = project(&ctx, text(&w, "projectId"), false).await?;
-            if row.draft_version != number(&w, "baseVersion") {
-                return Err(stale());
-            }
+            follow(&ctx, &row, &mut w).await?;
             let label = checks::check(&ctx, &row, &mut w).await?;
             record(&ctx, &mut w, CHECK, &label, false).await?;
             return Ok(json!({"work":summary(&w)}));
@@ -465,16 +473,12 @@ async fn control(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 if ctx.tenant.principal.kind != PrincipalKind::User || !ctx.services.may_do("ai", RoleAction::Create).await? {
                     return Err(not_found().into());
                 }
-                if w["status"] == "paused_budget" {
-                    w["limit"] = json!(number(&w, "round") + ROUNDS);
-                    w["budget"] = draft_cost(&ctx, ROUNDS, 0).await?;
-                    w["budget"]["amountMicros"] = json!(number(&w["budget"], "amountMicros") + number(&w["cost"], "amountMicros"))
-                }
+                w["limit"] = json!(number(&w, "round") + w["rounds"].as_i64().unwrap_or(MOST_ROUNDS));
                 w["status"] = json!("running");
                 w["supersede"] = json!(!message.is_empty());
                 w["question"] = Value::Null;
                 w["message"] = Value::Null;
-                w["repairs"] = json!(0);
+                w["told"] = Value::Null;
                 w["direction"] = json!(if message.is_empty() {
                     "Continue from the last change and address any remaining issues."
                 } else {
@@ -527,7 +531,8 @@ async fn describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let still = match text(&w, "status") {
         "needs_input" => title.ends_with(" needs your input"),
         "ready" => title.starts_with("Changes to ") && title.ends_with(" are ready"),
-        "paused_budget" => title.starts_with("Work on ") && title.ends_with(" is paused"),
+        "answered" => title.starts_with("Your question about ") && title.ends_with(" is answered"),
+        "paused" => title.starts_with("Work on ") && title.ends_with(" is paused"),
         _ => false,
     };
     if !still {
@@ -542,11 +547,7 @@ async fn describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
             (json!(""), card)
         }
-        "paused_budget" => {
-            let cost = &w["continuation"];
-            let shown = cost["amountMicros"].as_i64().and_then(|micros| madops_base::shared::money::format_currency_en(micros as f64 / 1_000_000.0, cost["currency"].as_str().unwrap_or("USD")));
-            (json!("It reached your spending limit."), shown.map(|value| json!({"kind":"figure","label":"Estimated cost to continue","value":value})).into_iter().collect())
-        }
+        "paused" | "answered" => (w["message"].clone(), Vec::new()),
         _ => (Value::Null, Vec::new()),
     };
     let action = match text(&w, "status") {

@@ -19,6 +19,7 @@ use crate::pages::{PAGE_LINK, page_holders, published_page_link};
 use crate::portal::{PORTAL_URL_CALLS, portal_of_place, portal_url};
 use crate::store::{Find, ListOptions, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, config_copy, get_object, insert_object, list_objects, log_object, member_data, update_object};
 use crate::util::{iso, unique};
+use madops_base::json::strings_of as ids_of;
 
 fn member_page_out() -> Schema {
     z::object([
@@ -89,10 +90,6 @@ async fn sites_page(ctx: &Ctx, project_id: &str, page_id: Option<&str>) -> Resul
         Some(id) => pages.iter().find(|p| p["id"].as_str() == Some(id)),
     };
     page.and_then(|p| p["id"].as_str().map(str::to_owned)).ok_or_else(|| not_found().into())
-}
-
-fn ids_of(input: &Value, key: &str) -> Vec<String> {
-    input.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {

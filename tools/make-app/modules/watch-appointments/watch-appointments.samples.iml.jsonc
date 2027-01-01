@@ -1,0 +1,25 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000012",
+  "event": "appointment.booked",
+  "occurredAt": "2027-01-14T09:30:00.000Z",
+  "subAccountId": "01890a5d-ac96-774b-bcce-b30200000011",
+  "version": "2026-11-01",
+  "data": {
+    "kind": "booking",
+    "id": "01890a5d-ac96-774b-bcce-b3020000000b",
+    "title": "First visit",
+    "status": "confirmed",
+    "start": "2027-01-15T10:00:00.000Z",
+    "end": "2027-01-15T10:30:00.000Z",
+    "timeZone": "Europe/Paris",
+    "contactId": "01890a5d-ac96-774b-bcce-b30200000001",
+    "calendarId": "01890a5d-ac96-774b-bcce-b3020000000a",
+    "userIds": [
+      "01890a5d-ac96-774b-bcce-b30200000005"
+    ],
+    "seats": 1,
+    "guests": [],
+    "createdAt": "2027-01-14T09:30:00.000Z",
+    "cancelledAt": null
+  }
+}

@@ -14,7 +14,8 @@ use madops_base::kit::{approval_look_at, because_of, untrusted_write};
 use madops_base::record::Place;
 use madops_base::record::fields::{LoadFields, hidden_keys, load_fields};
 use madops_base::record::state::trashed_among;
-use madops_base::seams::engine::hold_enrollments;
+use madops_base::seams::declared::ai::NOT_STATED;
+use madops_base::seams::engine::{STEP_TRIES, hold_enrollments};
 use madops_base::tool::SensitiveKind;
 use madops_base::z::number_string;
 use serde_json::{Map, Value, json};
@@ -22,14 +23,18 @@ use sha2::{Digest, Sha256};
 
 use crate::catalogue::{CONTACT_FIELDS, untrusted_field};
 use crate::definition::{StepValues, merge_fields, render_quoting};
-use crate::enrollments::{EnrollmentRow, KEPT_IN_TRASH};
+use crate::enrollments::{EnrollmentRow, IN_UNPROVEN_CHAT, KEPT_IN_TRASH};
 use crate::js::{Obj, string as js_string};
 use crate::program::{HELD, ai_tool_of};
 use crate::store::db_of;
 use crate::timed::timed_now;
-use crate::tools::acting::{Done, Refused, act, data_of, plain, wallet_wait};
+use crate::tools::acting::{Done, Refused, act, act_fitting, data_of, joined, plain, wallet_wait};
 use crate::tools::common::catalogue;
+use crate::tools::plans::{acts_for_chat, started_by_chat};
 use crate::tools::steps::{StepRun, Untrusted, waiting_at};
+use madops_base::js::truthy_at as truthy;
+use madops_base::json::list_of;
+use madops_base::json::str_of as s;
 
 const WEBSITE_DATA_REASON: &str = "It acts on what a website's visitor sent (a website event's name, page or properties), which anyone can type: a person must approve this.";
 
@@ -38,19 +43,6 @@ const MEMORY: usize = 10;
 const MEMORY_TEXT: usize = 20_000;
 const IN_TRASH: &str = KEPT_IN_TRASH;
 const IN_TRASH_LOOK_MS: i64 = 60_000;
-
-fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null | Value::Bool(false)) => false,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
 
 struct Generated {
     visitor_data: bool,
@@ -65,17 +57,12 @@ struct Generated {
     tool_calls: Vec<Value>,
     approval_id: Option<String>,
     resume: Option<Value>,
-    sources: Vec<Value>,
     skills: Vec<Value>,
     cost: Value,
 }
 
 fn or_null(d: &Value, key: &str) -> Value {
     d.get(key).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
-}
-
-fn list_of(d: &Value, key: &str) -> Vec<Value> {
-    d.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
 fn generated(data: &Value) -> Generated {
@@ -101,7 +88,6 @@ fn generated(data: &Value) -> Generated {
         file: or_null(d, "file"),
         untrusted: d.get("untrusted").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
         tool_calls: list_of(d, "toolCalls"),
-        sources: list_of(d, "sources"),
         skills: list_of(d, "skills"),
         cost: or_null(d, "cost"),
     }
@@ -112,11 +98,22 @@ async fn settled_against(run: &StepRun, approval_id: &str) -> Result<bool, Error
     Ok(decided.is_some_and(|d| ["rejected", "expired", "withdrawn"].contains(&d.status.as_str())))
 }
 
+async fn on_last_try(run: &StepRun) -> Result<bool, Error> {
+    let row = &run.row;
+    let pending = db_of(&run.ctx)?
+        .query(
+            "SELECT attempts FROM engine.pending WHERE sub_account_id = $1 AND account_id = $2 AND enrollment_id = $3",
+            &[Param::from(&row.sub_account_id), Param::from(&row.account_id), Param::from(&row.id)],
+        )
+        .await?;
+    Ok(pending.first().and_then(|p| p.i64("attempts")).is_none_or(|tries| tries >= STEP_TRIES))
+}
+
 fn words(value: Option<&str>) -> String {
     crate::js::js_lower_trim(value.unwrap_or(""))
 }
 
-fn decides(step: &Value) -> bool {
+pub fn decides(step: &Value) -> bool {
     let task = s(step, "task");
     task == Some("decide") || (task == Some("classify") && !named(step).is_empty())
 }
@@ -126,7 +123,7 @@ fn branches_of(step: &Value) -> Vec<Value> {
 }
 
 fn named(step: &Value) -> Vec<Value> {
-    branches_of(step).into_iter().filter(|b| !["failure", "success", "unsure"].contains(&words(s(b, "id")).as_str()) && words(s(b, "name")) != "unsure").collect()
+    branches_of(step).into_iter().filter(|b| !["failure", "success", "unsure"].contains(&words(s(b, "id")).as_str())).collect()
 }
 
 const QUOTED_HEADING: &str =
@@ -200,10 +197,13 @@ pub struct AiCall {
     pub quoted: bool,
 }
 
-pub fn ai_call(step: &Value, values: StepValues, record_id: Option<&str>, memory: &[MemoryAnswer], untrusted: &dyn Fn(&str) -> bool) -> AiCall {
+pub fn ai_call(step: &Value, values: StepValues, record_id: Option<&str>, memory: &[MemoryAnswer], untrusted: &dyn Fn(&str) -> bool, facts: &Obj) -> AiCall {
     let mut quoted: Vec<String> = Vec::new();
     if s(step, "task") != Some("agent") {
-        let input = ai_input(step, values, record_id, memory, untrusted, &mut quoted);
+        let mut input = ai_input(step, values, record_id, memory, untrusted, &mut quoted);
+        if let Some(message) = started_by_chat(facts) {
+            input.insert("answers".into(), json!(message));
+        }
         let from_website = !quoted.is_empty() || names_untrusted(step, untrusted) || memory.iter().any(|m| m.visitor_data);
         return AiCall { tool: ai_tool_of(step).to_owned(), input, quoted: from_website };
     }
@@ -218,6 +218,9 @@ pub fn ai_call(step: &Value, values: StepValues, record_id: Option<&str>, memory
     if from_website {
         input.insert("untrustedTask".into(), json!(true));
     }
+    if let Some(message) = acts_for_chat(facts) {
+        input.insert("answers".into(), json!(message));
+    }
     input.insert("task".into(), json!(prompt));
     if let Some(record_id) = record_id {
         input.insert("recordId".into(), json!(record_id));
@@ -228,9 +231,8 @@ pub fn ai_call(step: &Value, values: StepValues, record_id: Option<&str>, memory
     let or = |key: &str, fallback: Value| agent.get(key).filter(|v| !v.is_null()).cloned().unwrap_or(fallback);
     input.insert("tools".into(), or("tools", json!([])));
     input.insert("mcpServerIds".into(), or("mcpServerIds", json!([])));
-    input.insert("webSearch".into(), or("webSearch", json!(false)));
     input.insert("skillIds".into(), or("skillIds", json!([])));
-    input.insert("maxToolCalls".into(), or("maxToolCalls", json!(20)));
+    input.insert("maxToolCalls".into(), or("maxToolCalls", json!(100)));
     AiCall { tool: ai_tool_of(step).to_owned(), input, quoted: from_website }
 }
 
@@ -250,6 +252,7 @@ fn ai_input(step: &Value, values: StepValues, record_id: Option<&str>, memory: &
         input.insert("text".into(), json!(render_quoting(&source, values, untrusted, quoted)));
     } else if !source.is_empty() {
         let held = values(&format!("record.{source}"), None);
+        input.insert("text".into(), json!(""));
         if let Some(held) = held.filter(|h| !h.is_null() && h.as_str() != Some("")) {
             let text = if untrusted(&format!("record.{source}")) {
                 render_quoting(&format!("{{{{record.{source}}}}}"), values, untrusted, quoted)
@@ -338,6 +341,7 @@ async fn memory_of(run: &StepRun, row: &EnrollmentRow, step: &Value) -> Result<V
         let log = row.value("log");
         for entry in log.as_array().into_iter().flatten() {
             if s(entry, "stepId") == Some(step_id)
+                && entry.get(IN_UNPROVEN_CHAT).is_none()
                 && let Some(answer) = entry.get("output").filter(|o| o.is_object()).and_then(|o| o.get("answer")).and_then(Value::as_str)
             {
                 out.push(MemoryAnswer { answer: answer.to_owned(), visitor_data: entry.get("visitorData") == Some(&Value::Bool(true)) });
@@ -348,7 +352,7 @@ async fn memory_of(run: &StepRun, row: &EnrollmentRow, step: &Value) -> Result<V
     Ok(out.split_off(skip))
 }
 
-async fn save_fields(run: &StepRun, step: &Value, set: &Obj, untrusted: &[String], from_website: bool) -> Result<Value, Error> {
+async fn save_fields(run: &StepRun, step: &Value, set: &Obj, untrusted: &[String], from_website: bool) -> Result<Vec<String>, Error> {
     let row = &run.row;
     let step_id = s(step, "id").unwrap_or("");
     let write = |name: &'static str, input: Value, visitor_keys: Vec<String>| async move {
@@ -362,9 +366,9 @@ async fn save_fields(run: &StepRun, step: &Value, set: &Obj, untrusted: &[String
         } else {
             None
         };
-        act(&run.ctx, name, input, &format!("{step_id}.fields"), sensitive, Some(&visitor_keys)).await
+        Ok(act_fitting(&run.ctx, name, input, None, &format!("{step_id}.fields"), sensitive, Some(&visitor_keys)).await?.1)
     };
-    let (Some(record_id), Some(record_kind)) = (&row.record_id, &row.record_kind) else { return Ok(Value::Null) };
+    let (Some(record_id), Some(record_kind)) = (&row.record_id, &row.record_kind) else { return Ok(Vec::new()) };
     if !run.ctx.visibility.hidden_fields.is_empty() {
         let place = Place { sub_account_id: row.sub_account_id.clone(), account_id: row.account_id.clone() };
         let defs = load_fields(db_of(&run.ctx)?, &place, Some(record_kind), LoadFields::default()).await?;
@@ -448,13 +452,12 @@ impl Ai<'_> {
     }
 
     fn failed(&self, rep: Rep, reason: String, output: Value) -> Done {
-        let unsure = if self.choosing { self.by_id("unsure").or_else(|| self.branches.iter().find(|b| words(s(b, "name")) == "unsure")) } else { None };
-        let to = unsure.or_else(|| self.by_id("failure")).or_else(|| if self.choosing { None } else { self.branches.get(1) });
+        let to = self.by_id("unsure").filter(|_| self.choosing).or_else(|| self.by_id("failure"));
         if let Some(to) = to {
             return self.by(rep, &to.clone(), Some(reason), output);
         }
         if !self.branches.is_empty() {
-            return rep.on(Done { input: self.shown.clone(), output, stops: Some(true), ..plain(self.next(), "skipped", Some(reason)) });
+            return rep.on(Done { refused: true, input: self.shown.clone(), output, stops: Some(true), ..plain(self.next(), "skipped", Some(reason)) });
         }
         rep.on(Done { input: self.shown.clone(), output, engine_branch: Some(HELD.on.to_owned()), ..plain(self.next(), "failed", Some(reason)) })
     }
@@ -520,7 +523,7 @@ pub async fn ai_step(run: &mut StepRun, step: &Value) -> Result<Done, Error> {
         None => {
             let row = &run.row;
             let memory = if truthy(step.get("memory")) && task != Some("agent") { memory_of(run, row, step).await? } else { Vec::new() };
-            let asked = ai_call(step, values, row.record_id.as_deref(), &memory, untrusted);
+            let asked = ai_call(step, values, row.record_id.as_deref(), &memory, untrusted, &run.facts);
             from_website = from_website || asked.quoted;
             let mut input = asked.input;
             if task == Some("agent") {
@@ -553,8 +556,13 @@ pub async fn ai_step(run: &mut StepRun, step: &Value) -> Result<Done, Error> {
             } else {
                 let error: ToolError = serde_json::from_value(answer.get("error").cloned().unwrap_or(Value::Null)).map_err(|e| Error::other(e.to_string()))?;
                 if error.code == ErrorCode::QuotaExceeded {
-                    Asked::Done(Box::new(Done { input: ai.shown.clone(), ..wallet_wait(&step_id, &error.message, timed_now()) }))
-                } else if (error.code == ErrorCode::Internal || error.code == ErrorCode::InvalidInput) && error.waits_for.is_none() {
+                    Asked::Done(Box::new(Done { input: ai.shown.clone(), ..wallet_wait(&step_id, error.reason.as_deref(), &error.message, timed_now()) }))
+                } else if error.code == ErrorCode::Internal
+                    && let Some(to) = ai.by_id("failure")
+                    && on_last_try(run).await?
+                {
+                    Asked::Done(Box::new(ai.by(rep, to, Some(error.message.clone()), Value::Null)))
+                } else if error.code == ErrorCode::InvalidInput && error.waits_for.is_none() {
                     Asked::Done(Box::new(ai.failed(rep, error.message.clone(), Value::Null)))
                 } else if error.code == ErrorCode::Forbidden
                     && let Some(approval_id) = &run.ctx.approval_id
@@ -589,9 +597,6 @@ pub async fn ai_step(run: &mut StepRun, step: &Value) -> Result<Done, Error> {
     if !out.tool_calls.is_empty() {
         output.insert("toolCalls".into(), Value::Array(out.tool_calls.clone()));
     }
-    if !out.sources.is_empty() {
-        output.insert("sources".into(), Value::Array(out.sources.clone()));
-    }
     if !out.skills.is_empty() {
         output.insert("skills".into(), Value::Array(out.skills.clone()));
     }
@@ -621,6 +626,7 @@ pub async fn ai_step(run: &mut StepRun, step: &Value) -> Result<Done, Error> {
     let write_to = s(step, "writeTo");
     let note = if write_to == Some("note") && truthy(Some(&out.answer)) && row.record_id.is_some() { Some(out.answer.clone()) } else { None };
     let mut set = Obj::new();
+    let mut partly = false;
     if let Some(write_to) = write_to
         && !["", "note", "files"].contains(&write_to)
         && truthy(Some(&out.answer))
@@ -629,11 +635,13 @@ pub async fn ai_step(run: &mut StepRun, step: &Value) -> Result<Done, Error> {
     }
     if task == Some("extract") {
         for field in step.get("fields").and_then(Value::as_array).cloned().unwrap_or_default() {
-            let value = out.values.get(s(&field, "name").unwrap_or("")).filter(|v| !v.is_null());
-            if let Some(field_to) = s(&field, "writeTo").filter(|w| !w.is_empty())
-                && let Some(value) = value
-            {
+            let name = s(&field, "name").unwrap_or("");
+            let Some(field_to) = s(&field, "writeTo").filter(|w| !w.is_empty()) else { continue };
+            if let Some(value) = out.values.get(name).filter(|v| !v.is_null()) {
                 set.insert(field_to.to_owned(), value.clone());
+            } else {
+                let about = format!("{name}: ");
+                partly |= out.problems.iter().filter_map(|p| p.as_str()?.strip_prefix(&about)).any(|why| why != NOT_STATED);
             }
         }
     }
@@ -664,13 +672,16 @@ pub async fn ai_step(run: &mut StepRun, step: &Value) -> Result<Done, Error> {
     if let (Some(note), Some(record_id)) = (&note, &row.record_id) {
         act(&run.ctx, "records.notes.create", json!({ "recordIds": [record_id], "body": note }), &format!("{step_id}.note"), None, None).await?;
     }
+    let mut problems: Vec<String> = out.problems.iter().map(|p| js_string(Some(p))).collect();
     if !set.is_empty() {
-        save_fields(run, step, &set, &out.untrusted, from_website || out.visitor_data).await?;
+        let unsaved = save_fields(run, step, &set, &out.untrusted, from_website || out.visitor_data).await?;
+        partly |= !unsaved.is_empty();
+        problems.extend(unsaved);
     }
-    let reason = if out.problems.is_empty() { None } else { Some(out.problems.iter().map(|p| js_string(Some(p))).collect::<Vec<_>>().join(" ")) };
-    let success = ai.by_id("success").or_else(|| ai.branches.first()).cloned();
+    let reason = joined(&problems);
+    let success = ai.by_id("success").cloned();
     if let Some(success) = success {
-        return Ok(ai.by(rep, &success, reason, Value::Object(output)));
+        return Ok(Done { partly, ..ai.by(rep, &success, reason, Value::Object(output)) });
     }
-    Ok(rep.on(Done { input: ai.shown.clone(), output: Value::Object(output), engine_branch: Some(HELD.on.to_owned()), ..plain(ai.next(), "done", reason) }))
+    Ok(rep.on(Done { input: ai.shown.clone(), output: Value::Object(output), engine_branch: Some(HELD.on.to_owned()), partly, ..plain(ai.next(), "done", reason) }))
 }

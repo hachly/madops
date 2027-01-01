@@ -12,6 +12,7 @@ export interface LiveChange {
 export interface LiveNotice {
   changes: LiveChange[];
   many: string[];
+  apart?: LiveChange[];
 }
 
 export interface Publication {

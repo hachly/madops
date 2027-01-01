@@ -7,46 +7,54 @@ use std::sync::{Arc, LazyLock};
 
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, NeedsPerson};
+use madops_base::error::{Error, ErrorCode, NeedsPerson};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
+use madops_base::kit::hide_secrets;
 use madops_base::js::date_parse;
-use madops_base::record::access::{may_do, require_staff, role_of};
+use madops_base::outbox::append_notices;
+use madops_base::record::access::{contact_sight, may_do, require_staff, role_of};
 use madops_base::record::attachments::{CreatedBy, OwnedFile, add_owned_file};
-use madops_base::record::csv::csv_bytes;
+use madops_base::record::country::phone_country;
+use madops_base::record::csv::{csv_bytes, header_csv};
 use madops_base::record::exports::{ExportHolds, HeldKeys, holds_json};
 use madops_base::record::schemas::json_param;
 use madops_base::record::state::{SaveOptions, StateChange, find_records, lock_records, record_lines, save_states, state_of};
-use madops_base::record::util::{EXAMPLE_ID, acting_user};
-use madops_base::record::{Place, db_of, invalid, not_found, place_of, record_tool};
+use madops_base::record::util::{EXAMPLE_ID, acting_user, contact_display_name};
+use madops_base::record::{Place, TRASH_DAYS, db_of, invalid, not_found, place_of, place_zone, record_tool};
 use madops_base::roles::rights::allows;
 use madops_base::runtime::runtime::AGENT_BULK_LIMIT;
+use madops_base::seams::live::CONVERSATION_READ;
 use madops_base::seams::engine::{EventAt, ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
 use madops_base::shared::hidden_addresses::hidden_addresses;
 use madops_base::shared::js::{slice, to_lower};
-use madops_base::shared::native::match_messages;
+use madops_base::shared::person_name::same_person;
+use madops_base::shared::phone::normalise_phone;
+use madops_base::shared::wall_clock::{add_days, start_of_day};
 use madops_base::tenant::{INTERNAL_AGENTS, PrincipalKind};
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolNeed, UndoRule, handler};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::calls::{call_tool, contacts_with};
+use crate::calls::{ADDRESSES, EMAIL_SENDER, SMS_ESTIMATE, call_tool, contacts_with, is_own_address};
 use crate::deps::deps_of;
 use crate::export_pdf::{ExportInput, ExportedConversation, export_pdf};
+use crate::hears::who_is_asked;
 use crate::filter::{filter_sql, inbox_totals, page_count};
+use crate::history::has_entries;
 use crate::objects::{CONVERSATION, change_object};
-use crate::schemas::{channel_kind, conversation, conversation_filter, entry_channel, id, instant, local_date};
+use crate::schemas::{channel_kind, conversation, conversation_filter, draft_addresses, entry_channel, id, instant, local_date};
 use crate::search::{SEARCHED_SQL, message_candidates};
-use crate::store::{MODULE, conversation_out, conversations_out, message_sight_sql, messages_out, newest_holder, synced_seen, visible_conversation, visible_sql};
+use crate::store::{MODULE, NOT_TYPED_KNOWN, conversation_out, conversations_out, everyone_sight_sql, message_sight_sql, messages_out, newest_holder, seen_contacts, synced_seen, unproven_chat, visible_conversation, visible_sql, words_seen};
 use crate::tickets::defs_loader;
+use crate::tools::messages::{answering_of, replies_of};
 use crate::tools::views::views_for;
-use crate::util::{Row, get, id_of, iso_at, ms, num, one_of, p, parse_int, rows_of, s, str_of, text};
+use crate::util::{Row, get, id_of, iso_at, ms, num, one_of, opt_str, p, parse_int, place_params, rows_of, s, str_of, text};
 use crate::waiting::WAITING_SINCE_SQL;
 use crate::widget::{spam_dnd, widget_of};
 
 const MAX_PAGE: i64 = 100;
-const TRASH_DAYS: i64 = 30;
 const AGENT_DELETE_LIMIT: f64 = 100.0;
 pub const EXPORT_OWNER: &str = "conversation-export";
 
@@ -186,7 +194,20 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("cursor", "This cursor is not valid; ask for the first page again.").into());
     };
     let mut params: Vec<Param> = vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str())];
-    let where_ = filter_sql(&filter, &ctx, &place, &mut params, trash).await?;
+    if input.get("includeSpam") == Some(&Value::Bool(true)) {
+        filter["includeSpam"] = json!(true);
+    }
+    let mut where_ = filter_sql(&filter, &ctx, &place, &mut params, trash).await?;
+    if let Some(typed) = input.get("typedKnown").and_then(Value::as_bool) {
+        where_ += &format!(" AND {}{NOT_TYPED_KNOWN}", if typed { "NOT " } else { "" });
+    }
+    if let Some(message) = input.get("withMessage").filter(|m| !m.is_null()) {
+        params.push(crate::util::pv(message));
+        let theirs = "AND EXISTS (SELECT 1 FROM channel_handles h WHERE h.sub_account_id = $1 AND h.account_id = $2 AND h.channel_account_id = w.channel_account_id
+            AND h.handle = w.from_address AND h.contact_id = c.contact_id AND (h.verified OR NOT h.typed_known))";
+        let theirs = if input.get("typedKnown") == Some(&Value::Bool(false)) { theirs } else { "" };
+        where_ += &format!(" AND c.id = (SELECT w.conversation_id FROM messages w WHERE w.sub_account_id = $1 AND w.account_id = $2 AND w.id = ${}::uuid {theirs})", params.len());
+    }
     let count_params = params.clone();
     let count_matches = || async {
         let row = one_of(db, &format!("SELECT count(*) AS total FROM conversations c WHERE {where_}"), &count_params).await?;
@@ -239,7 +260,6 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
              SELECT c.id, greatest(c.last_activity_at, v.at) AS at
              FROM (SELECT conversation_id, at FROM conversation_private_activity WHERE sub_account_id = $1 AND account_id = $2 AND user_id = {mine}
                    ORDER BY at DESC, conversation_id DESC) v
-             -- One lookup per row in that order, stopping at the top: LIMIT 1 keeps it a lookup.
              CROSS JOIN LATERAL (SELECT c.id, c.last_activity_at FROM conversations c WHERE c.id = v.conversation_id AND {where_} LIMIT 1) c
              ORDER BY v.at DESC, v.conversation_id DESC LIMIT {top}
            ), page AS (
@@ -257,13 +277,19 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let shown = found.len() as f64;
     let next = offset as f64 + shown;
-    Ok(json!({
+    let mut out = json!({
         "conversations": conversations_out(&ctx, db, &place, &found).await?,
         "count": z::number_value(count),
         "unreadTotal": z::number_value(whole.unread),
         "views": views,
         "cursor": if next < count && shown > 0.0 { json!(madops_base::json::js_number(next)) } else { Value::Null },
-    }))
+    });
+    if let Some(contact) = filter.get("contactId").and_then(Value::as_str).filter(|_| count == 0.0)
+        && has_entries(&ctx, db, &place, contact).await?
+    {
+        out["imported"] = json!(true);
+    }
+    Ok(out)
 }
 
 async fn get_one(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -281,24 +307,63 @@ async fn get_one(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else {
         row.clone()
     };
-    let out = conversation_out(&ctx, db, &place, &shown).await?;
+    let mut out = conversation_out(&ctx, db, &place, &shown).await?;
+    out["replies"] = json!(replies_of(&ctx, db, &place, &row, deps.now()).await?);
+    let (answer_channel, senders, draft_addresses) = answering_of(&ctx, db, &place, &row, &out["draft"]).await?;
+    out["answerChannel"] = json!(answer_channel);
+    out["senders"] = json!(senders);
+    out["draftAddresses"] = draft_addresses;
+    out["typed"] = json!(newly_typed(&ctx, db, &place, &row).await?);
+    if !unproven_chat(&row) && has_entries(&ctx, db, &place, &s(&row, "contact_id")).await? {
+        out["imported"] = json!(true);
+    }
     let unread_now = out.get("unreadCount").and_then(Value::as_f64) == Some(0.0);
     if !opening || (num(&row, "unread_count") == 0.0 && unread_now) {
         return Ok(out);
     }
     let (sub, account, conversation_id) = (place.sub_account_id.clone(), place.account_id.clone(), id_of(&row));
-    ctx.keep(Box::new(move |kept_db: Db| {
+    let platform = deps.platform.clone();
+    ctx.keep(Box::new(move |_kept: Db| {
         Box::pin(async move {
-            kept_db
-                .execute(
-                    "UPDATE conversations SET unread_count = 0, read_at = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-                    &[p(sub.as_str()), p(account.as_str()), p(conversation_id.as_str()), p(read.as_str())],
-                )
-                .await?;
-            Ok(())
+            platform
+                .database
+                .system(|db| async move {
+                    db.execute(
+                        "UPDATE conversations SET unread_count = 0, read_at = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+                        &[p(sub.as_str()), p(account.as_str()), p(conversation_id.as_str()), p(read.as_str())],
+                    )
+                    .await?;
+                    append_notices(&db, &account, Some(&sub), CONVERSATION_READ, &[conversation_id]).await
+                })
+                .await
         })
     }));
     Ok(out)
+}
+
+async fn newly_typed(ctx: &Ctx, db: &Db, place: &Place, conversation: &Row) -> Result<Vec<String>, Error> {
+    let mut params = place_params(place);
+    params.push(p(id_of(conversation)));
+    let typed = one_of(
+        db,
+        "SELECT v.name, v.email, v.phone FROM messages m JOIN live_chat_visitors v ON v.sub_account_id = m.sub_account_id AND v.account_id = m.account_id AND v.channel_account_id = m.channel_account_id AND v.handle = m.from_address
+          WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.conversation_id = $3 AND m.channel = 'live-chat' AND m.direction = 'inbound' ORDER BY m.at DESC, m.id DESC LIMIT 1",
+        &params,
+    )
+    .await?;
+    let Some(typed) = typed.filter(|_| ctx.tenant.principal.kind != PrincipalKind::LiveAiAgent) else { return Ok(Vec::new()) };
+    let CallResult::Ok { data: contact, .. } = call_tool(ctx, "contacts.get", json!({ "id": s(conversation, "contact_id") }), None).await? else { return Ok(Vec::new()) };
+    let country = phone_country(db, place).await?;
+    let held = |list: &str, value: Option<String>| contact[list].as_array().is_none_or(|all| all.iter().any(|v| v["value"].as_str() == value.as_deref()));
+    let name = ["firstName", "lastName"].iter().filter_map(|key| contact[*key].as_str()).collect::<Vec<_>>().join(" ");
+    Ok([
+        text(&typed, "name").filter(|n| contact.get("firstName").is_some() && contact.get("lastName").is_some() && !same_person(&name, n)),
+        text(&typed, "email").filter(|e| !held("emails", Some(to_lower(e)))),
+        text(&typed, "phone").filter(|n| !held("phones", normalise_phone(n, Some(&country)))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect())
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -355,6 +420,9 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "conversations.updated",
         crate::tools::channels::json_map(json!({ "conversationId": id_of(&row), "status": s(&after, "status"), "starred": madops_base::js::truthy(get(&after, "starred")) })),
     ));
+    if s(&after, "status") == "closed" && s(&row, "status") != "closed" {
+        ctx.activity.event(BusinessEventInput { record_kind: Some("conversation".into()), record_id: Some(id_of(&row)), ..BusinessEventInput::new("conversations.closed", Map::new()) });
+    }
     conversation_out(&ctx, db, &place, &after).await
 }
 
@@ -536,6 +604,51 @@ async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
     conversation_out(&ctx, db, &place, &after).await
 }
 
+async fn hearers(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let row = visible_conversation(&ctx, db, &place, &id_in(&input), false, false).await?;
+    let mut params = place_params(&place);
+    params.push(p(id_of(&row)));
+    let everyone = everyone_sight_sql(&ctx, &place, &mut params).await?;
+    let last = one_of(
+        db,
+        &format!(
+            "SELECT m.channel, m.body, m.from_address, m.at
+               FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.conversation_id = $3 AND m.direction = 'inbound' AND m.deleted_at IS NULL AND {everyone}
+              ORDER BY m.at DESC, m.id DESC LIMIT 1"
+        ),
+        &params,
+    )
+    .await?;
+    let last = last.unwrap_or_default();
+    let contact = match ctx.tools().call("contacts.get", json!({ "id": s(&row, "contact_id") })).await? {
+        CallResult::Ok { data, .. } => data,
+        CallResult::Err(_) => Value::Null,
+    };
+    let told = who_is_asked(db, &place, &row, input["userId"].as_str().map(str::to_owned), input["team"] == true).await?;
+    let name = Some(contact_display_name(&contact)).filter(|n| !n.is_empty()).unwrap_or_else(|| "A Contact".to_owned());
+    let someone_else = text(&last, "from_address").filter(|from| s(&last, "channel") == "email" && contact.as_object().is_some_and(|c| !is_own_address(c, from)));
+    let person = crate::hears::person_at(db, &place, &id_of(&row)).await?;
+    Ok(json!({
+        "name": match someone_else { Some(from) => format!("{from}, who wrote about {name},"), None => name },
+        "channel": text(&last, "channel").or_else(|| text(&row, "channel")),
+        "lastMessage": slice(&hide_secrets(&text(&last, "body").unwrap_or_default()), 0, Some(200)),
+        "answered": ms(&last, "at").is_some_and(|at| person > Some(at)),
+        "userIds": told.theirs,
+        "others": told.others,
+    }))
+}
+
+async fn hearer_names(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let row = visible_conversation(&ctx, db, &place, &id_in(&input), false, false).await?;
+    let asked = who_is_asked(db, &place, &row, input["userId"].as_str().map(str::to_owned), false).await?.theirs;
+    let names = rows_of(db, "SELECT name FROM users WHERE account_id = $1 AND id = ANY ($2::uuid[]) ORDER BY array_position($2::uuid[], id)", &[p(place.account_id.as_str()), crate::util::arr(&asked)]).await?;
+    Ok(json!({ "names": names.iter().map(|n| s(n, "name")).collect::<Vec<_>>() }))
+}
+
 async fn assign(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -577,7 +690,8 @@ async fn assign(input: Value, ctx: Ctx) -> Result<Value, Error> {
     set.insert("assignee_id".into(), json!(assignee));
     let after = change_object(&ctx, db, &place, &CONVERSATION, &row, &set).await?;
     let me = acting_user(&ctx.tenant);
-    let notify: Vec<String> = assignee.iter().filter(|a| Some(a.as_str()) != me.as_deref()).cloned().collect();
+    let by_agent = ctx.tenant.principal.kind == PrincipalKind::LiveAiAgent;
+    let notify: Vec<String> = assignee.iter().filter(|a| !by_agent && Some(a.as_str()) != me.as_deref()).cloned().collect();
     ctx.activity.event(BusinessEventInput {
         record_kind: Some("contact".to_owned()),
         record_id: Some(s(&row, "contact_id")),
@@ -595,24 +709,6 @@ async fn assign(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 static NOT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").expect("not word"));
-static NOT_ASCII: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\x00-\x7F]").expect("not ascii"));
-static NOT_ASCII_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\x00-\x7F\p{L}\p{N}]+").expect("not ascii word"));
-
-fn matching_messages(found: Vec<Row>, words: &[String]) -> Vec<Row> {
-    let texts: Vec<String> = found
-        .iter()
-        .map(|m| {
-            let text = format!("{} {}", text(m, "subject").unwrap_or_default(), s(m, "body"));
-            if NOT_ASCII.is_match(&text) { NOT_ASCII_WORD.replace_all(&to_lower(&text), " ").into_owned() } else { text }
-        })
-        .collect();
-    if texts.is_empty() {
-        return Vec::new();
-    }
-    let hits = match_messages(words.to_vec(), texts);
-    found.into_iter().enumerate().filter(|(i, _)| hits.get(*i).copied().unwrap_or(false)).map(|(_, m)| m).collect()
-}
-
 fn index_of(haystack: &[u16], needle: &[u16]) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
@@ -663,6 +759,29 @@ fn snippet_of(body: &str, words: &[String]) -> String {
     )
 }
 
+async fn conversations_with(ctx: &Ctx, db: &Db, place: &Place, q: &str, channel: Option<&str>) -> Result<Vec<Value>, Error> {
+    let people = match call_tool(ctx, "search.query", json!({ "q": q, "kinds": ["contact"] }), None).await? {
+        CallResult::Err(e) if e.code == ErrorCode::Forbidden => return Ok(Vec::new()),
+        found => found.into_result()?,
+    };
+    let ids: Vec<String> = people.get("hits").and_then(Value::as_array).into_iter().flatten().map(id_in).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut params: Vec<Param> = vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str())];
+    let filter = channel.map_or_else(|| json!({}), |channel| json!({ "channel": channel }));
+    let where_ = filter_sql(&filter, ctx, place, &mut params, false).await?;
+    params.push(crate::util::arr(&ids));
+    let at = params.len();
+    let found = rows_of(
+        db,
+        &format!("SELECT c.* FROM conversations c WHERE {where_} AND c.contact_id = ANY (${at}::uuid[]) ORDER BY array_position(${at}::uuid[], c.contact_id), c.last_activity_at DESC, c.id DESC LIMIT 20"),
+        &params,
+    )
+    .await?;
+    conversations_out(ctx, db, place, &found).await
+}
+
 async fn search(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = deps_of(&ctx)?;
     let db = db_of(&ctx)?;
@@ -691,22 +810,10 @@ async fn search(input: Value, ctx: Ctx) -> Result<Value, Error> {
     where_.push(message_sight_sql(&ctx, &place, &mut params).await?);
     params.push(crate::util::arr(&candidates));
     where_.push(format!("m.id = ANY (${}::uuid[])", params.len()));
-    if let Some(channel) = channel {
-        params.push(p(channel));
-        where_.push(format!("m.channel = ${}", params.len()));
-    }
-    if let Some(from) = from {
-        params.push(p(from));
-        where_.push(format!("m.at >= ${}", params.len()));
-    }
-    if let Some(to) = to {
-        params.push(p(to));
-        where_.push(format!("m.at <= ${}", params.len()));
-    }
-    let found = rows_of(
+    let mut found = rows_of(
         db,
         &format!(
-            "SELECT m.id, m.conversation_id, m.contact_id, m.channel, m.body, m.subject, m.at FROM messages m
+            "SELECT m.id, m.conversation_id, m.contact_id, m.channel, m.body, m.subject, m.purpose, m.at FROM messages m
          JOIN conversations c ON c.sub_account_id = m.sub_account_id AND c.account_id = m.account_id AND c.id = m.conversation_id
          WHERE {} ORDER BY m.at DESC, m.id DESC",
             where_.join(" AND ")
@@ -714,7 +821,11 @@ async fn search(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &params,
     )
     .await?;
-    let hits = matching_messages(found, &words);
+    let imported = "SELECT id, contact_id, channel, body, subject, at FROM conversation_history WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])";
+    let imported = rows_of(db, imported, &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), crate::util::arr(&candidates)]).await?;
+    let seen = seen_contacts(&ctx, db, &place, &imported.iter().map(|h| s(h, "contact_id")).collect::<Vec<_>>()).await?;
+    found.extend(imported.into_iter().filter(|h| seen.contains(&s(h, "contact_id"))));
+    found.sort_by_cached_key(|m| std::cmp::Reverse((ms(m, "at"), id_of(m))));
     let limit = input.get("limit").and_then(Value::as_f64).map_or(20, |l| l as usize);
     let offset = match input.get("cursor").and_then(Value::as_str) {
         None => Some(0),
@@ -723,20 +834,28 @@ async fn search(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(offset) = offset.filter(|o| *o >= 0).map(|o| o as usize) else {
         return Err(invalid("cursor", "This cursor is not valid; search again.").into());
     };
-    let page: Vec<&Row> = hits.iter().skip(offset).take(limit).collect();
+    let page: Vec<&Row> = found.iter().skip(offset).take(limit).collect();
     let next = offset + page.len();
+    let hidden_fields = contact_sight(&ctx, &place).await?.hidden_fields;
+    let people = if offset == 0 && from.is_none() && to.is_none() { conversations_with(&ctx, db, &place, q, channel).await? } else { Vec::new() };
     Ok(json!({
+        "conversations": people,
         "hits": page.iter().map(|m| json!({
             "messageId": id_of(m),
-            "conversationId": s(m, "conversation_id"),
+            "conversationId": opt_str(get(m, "conversation_id")),
             "contactId": s(m, "contact_id"),
             "channel": s(m, "channel"),
-            "snippet": snippet_of(&s(m, "body"), &words),
+            "snippet": snippet_of(&words_seen(m, &s(m, "body"), &hidden_fields), &words),
             "at": iso_at(m, "at"),
         })).collect::<Vec<_>>(),
-        "count": hits.len(),
-        "cursor": if next < hits.len() { json!(next.to_string()) } else { Value::Null },
+        "count": found.len(),
+        "cursor": if next < found.len() { json!(next.to_string()) } else { Value::Null },
     }))
+}
+
+pub(crate) fn words_and_link(m: &Value) -> String {
+    let link = m["shared"]["url"].as_str().filter(|_| matches!(m["shared"]["kind"].as_str(), Some("post" | "reel")));
+    m["body"].as_str().filter(|b| !b.is_empty()).into_iter().chain(link).collect::<Vec<_>>().join("\n")
 }
 
 fn call_line(m: &Value) -> String {
@@ -745,7 +864,7 @@ fn call_line(m: &Value) -> String {
             let seconds = call.get("durationSeconds").filter(|d| !d.is_null()).map(|d| format!(", {} s", str_of(d))).unwrap_or_default();
             format!("{} call, {}{seconds}", str_of(call.get("direction").unwrap_or(&Value::Null)), str_of(call.get("result").unwrap_or(&Value::Null)))
         }
-        None => str_of(m.get("body").unwrap_or(&Value::Null)),
+        None => words_and_link(m),
     }
 }
 
@@ -762,27 +881,30 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let format = input.get("format").and_then(Value::as_str).unwrap_or("csv").to_owned();
     let ids: Vec<String> = input.get("conversationIds").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    let mut lines: Vec<Vec<String>> = vec![["conversation", "at", "direction", "kind", "channel", "from", "to", "status", "text", "files"].iter().map(|s| (*s).to_owned()).collect()];
-    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    let mut parts = vec![header_csv(&["conversation", "at", "direction", "kind", "channel", "from", "to", "status", "text", "files"].map(str::to_owned)).into_bytes()];
     let mut buffered = 0usize;
     let mut read: Vec<ExportedConversation> = Vec::new();
     let mut entries = 0usize;
+    let db = db_of(&ctx)?;
+    let zone = place_zone(db, &place).await?;
+    let seen_as = contact_sight(&ctx, &place).await?;
+    let within = (from.as_deref().map(|day| start_of_day(day, &zone)), to.as_deref().map(|day| start_of_day(&add_days(day, 1), &zone)));
     {
-        let db = db_of(&ctx)?;
         for id in &ids {
             let conversation = visible_conversation(&ctx, db, &place, id, false, false).await?;
-            let mut params: Vec<Param> = vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(&conversation)), p(from.clone()), p(to.clone())];
+            let mut params: Vec<Param> = vec![p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(id_of(&conversation)), p(within.0.map(iso_ms)), p(within.1.map(iso_ms))];
             let sight = message_sight_sql(&ctx, &place, &mut params).await?;
             let found = rows_of(
                 db,
                 &format!(
                     "SELECT m.* FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.conversation_id = $3 AND m.deleted_at IS NULL AND NOT (m.kind = 'comment' AND m.direction = 'internal')
-             AND ($4::date IS NULL OR m.at >= $4::date) AND ($5::date IS NULL OR m.at < $5::date + 1) AND {sight} ORDER BY m.at, m.id"
+             AND ($4::timestamptz IS NULL OR m.at >= $4) AND ($5::timestamptz IS NULL OR m.at < $5) AND {sight} ORDER BY m.at, m.id"
                 ),
                 &params,
             )
             .await?;
-            let messages = messages_out(db, &place, &found, &ctx.visibility).await?;
+            let messages = messages_out(db, &place, &found, &seen_as).await?;
             entries += messages.len();
             if format == "pdf" {
                 read.push(ExportedConversation { contact_id: s(&conversation, "contact_id"), messages });
@@ -812,11 +934,10 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         content = parts.concat();
     } else {
-        let pdf = export_pdf(&ctx, &deps.platform.seams, ExportInput { conversations: read, from: from.clone(), to: to.clone(), now: deps.now(), owner: place.sub_account_id.clone() }).await?;
+        let pdf = export_pdf(&ctx, &deps.platform.seams, ExportInput { conversations: read, from: from.clone(), to: to.clone(), within, now: deps.now(), owner: place.sub_account_id.clone() }).await?;
         content = pdf.bytes;
         name = pdf.name;
     }
-    let db = db_of(&ctx)?;
     let export_id = new_id();
     let principal = &ctx.tenant.principal;
     let file = add_owned_file(
@@ -833,7 +954,7 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
         },
     )
     .await?;
-    let hidden = hidden_addresses(&ctx.visibility.hidden_fields);
+    let hidden = hidden_addresses(&seen_as.hidden_fields);
     let mut held: Vec<String> = Vec::new();
     if !hidden.email {
         held.push("email".to_owned());
@@ -905,15 +1026,18 @@ pub fn tools() -> Vec<Tool> {
     let list_tool = record_tool(Tool {
         name: "conversations.list",
         title: "Open the inbox",
-        description: "Use this to see the inbox: the Sub-account's conversations on every Channel, newest activity first, each with its Contact, last message and unread count. Read one with conversations.messages.list. Set totalsOnly for the whole inbox count and unreadTotal without conversations or views.",
+        description: "Use this to see the inbox: the Sub-account's conversations on every Channel, newest activity first, each with its Contact, last message and unread count. Read one with conversations.messages.list. Spam shows with its status, or among the rest with includeSpam. Set totalsOnly for the whole inbox count and unreadTotal without conversations or views.",
         input: z::object([
             ("filter", json_param(conversation_filter()).optional()),
             ("viewId", id().optional()),
+            ("includeSpam", z::query_boolean().optional()),
             ("trash", z::query_boolean().optional()),
             ("sort", z::enumeration(&["newest", "oldest", "waiting"]).optional()),
             ("cursor", z::string().optional()),
             ("limit", z::coerce_number().int().min(1.0).optional()),
             ("totalsOnly", z::query_boolean().optional()),
+            ("typedKnown", z::platform_field(z::boolean()).optional().describe("Only the website chats a stranger may have joined to the Contact by typing its address, or only the rest.")),
+            ("withMessage", z::platform_field(id()).optional()),
         ]),
         output: z::object([
             ("conversations", z::array(conversation())),
@@ -921,6 +1045,7 @@ pub fn tools() -> Vec<Tool> {
             ("unreadTotal", z::number().int().nonnegative()),
             ("views", z::array(crate::schemas::view())),
             ("cursor", z::string().nullable()),
+            ("imported", z::literal(json!(true)).optional().describe("The Contact in the filter has no conversation, but messages or calls an import brought: read them with conversations.messages.list and contactId.")),
         ]),
         tables: vec![],
         action_class: ActionClass::Read,
@@ -936,13 +1061,77 @@ pub fn tools() -> Vec<Tool> {
         title: "Open a conversation",
         description: "Use this to open one conversation (id from conversations.list): its Contact, Channel, last message and open Ticket. Opening it marks it read for everyone unless markRead is false.",
         input: z::object([("id", id()), ("markRead", z::query_boolean().optional())]),
-        output: conversation(),
+        output: conversation().extend([(
+            "imported",
+            z::literal(json!(true)).optional().describe("An import brought past messages or calls of its Contact: conversations.messages.list gives them too with history."),
+        ), (
+            "answerChannel",
+            entry_channel().nullable().describe("The Channel a message goes on when none is named: the one the Contact last wrote on, else the one your team last used, else one that reaches them."),
+        ), (
+            "replies",
+            z::array(z::object([
+                ("channelAccountId", id()),
+                ("channel", entry_channel()),
+                ("wroteAt", instant().nullable().describe("Their last direct message there.")),
+                ("openUntil", instant().nullable().describe("Until when you can answer that without a template; a past time means it is closed, null that the Channel has no limit.")),
+                ("privateReplyTo", id().nullable().describe("Their newest comment that can still get its one private reply.")),
+                ("reactions", z::object([("emoji", z::array(z::string()).describe("The only ones it takes; empty for any.")), ("takeBack", z::boolean())]).nullable().describe("How you can react to what they wrote there (conversations.messages.react). Null when you can't.")),
+            ]))
+            .describe("The Channel accounts, email aside, the Contact has written to."),
+        ), (
+            "senders",
+            z::array(z::object([
+                ("channel", entry_channel()),
+                ("channelAccountId", id().nullable()),
+                ("from", z::string().nullable().describe("For email, the address.")),
+                ("to", z::array(z::string()).describe("Whom an answer can go to, the one it goes to first. For email: whoever wrote last, who may not be the Contact, then the Contact's own address. For SMS and WhatsApp: the Contact's own numbers, the one that wrote last first. \"hidden\" stands for what you may not see. Else empty.")),
+            ]))
+            .describe("Per Channel, what a message goes from when none is picked: where their last message on it came in, else the default."),
+        ), (
+            "draftAddresses",
+            draft_addresses().extend([("gone", z::boolean().describe("Somebody it was kept for is left out, no longer valid or hidden from you: ask whom it goes to."))]).nullable().describe("Where your own draft here goes, as you left it. Null when that was not kept."),
+        ), (
+            "typed",
+            z::array(z::string()).describe("The name, email and phone last typed in the website chat that the Contact doesn't have: they prove nothing, and nobody put them on file."),
+        )]),
         tables: vec![],
+        includes: vec![ADDRESSES, "consent.check", SMS_ESTIMATE, EMAIL_SENDER],
         action_class: ActionClass::Read,
         permission: permission(RoleAction::View),
         examples: vec![json!({ "id": EXAMPLE_ID, "markRead": false })],
         mcp_core: true,
         handler: handler(get_one),
+        ..Tool::default()
+    });
+    let hearers_tool = record_tool(Tool {
+        name: "conversations.hearers.get",
+        title: "Read who a waiting conversation is for",
+        description: "For the notice that a conversation waits for a person only: whose it is, the Channel and words of the last message, whether a person has written since, and whom to tell: the User named, else its assignee, else its Contact's owner, else the business's Owner and Admins, and as others the rest of its team, who find it in the app; with team, as if it were nobody's.",
+        input: z::object([("id", id()), ("userId", id().nullable()), ("team", z::boolean().optional())]),
+        output: z::object([("name", z::string()), ("channel", z::string().nullable()), ("lastMessage", z::string()), ("answered", z::boolean()), ("userIds", z::array(id())), ("others", z::array(id()))]),
+        tables: vec![],
+        platform_calls: vec!["contacts.get"],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::View),
+        principals: vec![PrincipalKind::System],
+        nested_in: Some(vec!["live-ai-agents.waiting.tell", "live-ai-agents.work.lost"]),
+        examples: vec![json!({ "id": EXAMPLE_ID, "userId": null })],
+        handler: handler(hearers),
+        ..Tool::default()
+    });
+    let hearer_names_tool = record_tool(Tool {
+        name: "conversations.hearers.names",
+        title: "Name who a waiting conversation is for",
+        description: "For a Live AI agent handing a conversation over only: the names of the people who are told that it waits.",
+        input: z::object([("id", id()), ("userId", id().nullable())]),
+        output: z::object([("names", z::array(z::string()))]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: permission(RoleAction::View),
+        principals: vec![PrincipalKind::LiveAiAgent],
+        nested_in: Some(vec!["live-ai-agents.handoff"]),
+        examples: vec![json!({ "id": EXAMPLE_ID, "userId": null })],
+        handler: handler(hearer_names),
         ..Tool::default()
     });
     let update_tool = record_tool(Tool {
@@ -1042,7 +1231,7 @@ pub fn tools() -> Vec<Tool> {
     let remove_tool = record_tool(Tool {
         name: "conversations.delete",
         title: "Delete conversations",
-        description: "Moves conversations to the trash for 30 days, with their messages, comments and files; restore them from there. The Contact stays, and a new message from them starts a new conversation. An internal agent deleting more than 20 in one call, or 100 in 30 days, waits for a person.",
+        description: "Moves conversations to the trash, where they can be restored for 90 days with their messages, comments and files. A reply staff scheduled in one doesn't go while it is there. The Contact stays, and a new message from them starts a new conversation. An internal agent deleting more than 20 in one call, or 100 in 30 days, waits for a person.",
         input: many_input(),
         output: many_output(),
         tables: vec!["conversations"],
@@ -1056,7 +1245,7 @@ pub fn tools() -> Vec<Tool> {
     let restore_tool = record_tool(Tool {
         name: "conversations.restore",
         title: "Restore a conversation",
-        description: "Brings a conversation back from the trash, within 30 days, with its messages, comments and files.",
+        description: "Brings a conversation back from the trash, within 90 days, with its messages, comments and files.",
         input: z::object([("id", id())]),
         output: conversation(),
         tables: vec!["conversations"],
@@ -1081,8 +1270,8 @@ pub fn tools() -> Vec<Tool> {
     });
     let search_tool = record_tool(Tool {
         name: "conversations.search",
-        title: "Search messages",
-        description: "Searches message text, and the transcripts of calls and voicemails, across the conversations the caller may see, forgiving a typo, newest first, optionally on one Channel and between two times. Each hit names its message (or call entry) and conversation.",
+        title: "Search conversations",
+        description: "Searches the conversations the caller may see, forgiving a typo, optionally on one Channel and between two times. conversations are those with a Contact whose name, phone or email matches, best match first, on the first page of a search with no times. hits are message text and the transcripts of calls and voicemails, newest first; each names its message (or call entry) and conversation. One an import brought is on its Contact, in no conversation: its conversationId is null.",
         input: z::object([
             ("q", z::string()),
             ("channel", channel_kind().optional()),
@@ -1092,11 +1281,12 @@ pub fn tools() -> Vec<Tool> {
             ("limit", z::coerce_number().int().min(1.0).max(100.0).optional()),
         ]),
         output: z::object([
+            ("conversations", z::array(conversation())),
             (
                 "hits",
                 z::array(z::object([
                     ("messageId", id()),
-                    ("conversationId", id()),
+                    ("conversationId", id().nullable()),
                     ("contactId", id()),
                     ("channel", entry_channel()),
                     ("snippet", z::string()),
@@ -1152,6 +1342,8 @@ pub fn tools() -> Vec<Tool> {
     vec![
         list_tool,
         get_tool,
+        hearers_tool,
+        hearer_names_tool,
         update_tool,
         snooze_tool,
         mark_read_tool,

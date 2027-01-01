@@ -6,11 +6,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, NeedsPerson, ToolError};
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, js_number};
+use madops_base::kit::list_query::Page;
 use madops_base::record::schemas::ID;
 use madops_base::record::state::AfterProvider;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool};
@@ -21,8 +23,9 @@ use serde_json::{Map, Value, json};
 
 use crate::ad_bidding::{bid_micros, bidding, bidding_of, cpc_bid_of, network_bidding};
 use crate::ad_keywords::{keyword, keyword_criteria, set_keyword, stored_keyword};
-use crate::marketing::ads::common::{AD, AD_ACCOUNT, AdNets, ad_account_here, ad_content_of, ad_networks_in, ad_networks_of, campaign_keywords, closed_to_caller, connection, hold_ad_agents, read_whole_next, refused_by};
-use crate::marketing::common::{CAMPAIGN, instant, js_round};
+use crate::marketing::ads::asked_change::{Ask, ask_clients, changed, may_undo, not_lost};
+use crate::marketing::ads::common::{AD, AD_ACCOUNT, AdNets, ad_account_here, ad_content_of, ad_networks_in, ad_networks_of, campaign_keywords, closed_to_caller, connection, hold_ad_agents, read_whole_next, refused_by, status_of_delivery};
+use crate::marketing::common::{CAMPAIGN, MARKETING, instant, js_round};
 use crate::objects::{
     ObjectKind, Remove, Row, Sends, UndoHooks, ask_before_sending, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, load_row, log_change, number, obj, principal_of, rows_of, same_stored,
     text,
@@ -30,8 +33,123 @@ use crate::objects::{
 use crate::outside::{again, outside};
 use crate::providers::Net;
 
-const AT_NETWORK: [&str; 3] = ["in-review", "active", "paused"];
-const DELIVERIES: [&str; 6] = ["draft", "in-review", "active", "paused", "rejected", "ended"];
+const AT_NETWORK: [&str; 4] = ["in-review", "active", "held", "paused"];
+const DELIVERIES: [&str; 7] = ["draft", "in-review", "active", "held", "paused", "rejected", "ended"];
+
+const STANDING: &str = "
+WITH sets AS (
+  SELECT s.id, s.ad_campaign_id, s.delivery IN ('active', 'in-review', 'held') AND c.delivery IN ('held', 'paused', 'rejected', 'ended') AS above,
+         s.delivery, s.delivery_reason AS reason, CASE c.delivery WHEN 'rejected' THEN 'paused' ELSE c.delivery END AS over, c.delivery_reason AS over_reason
+    FROM ad_sets s JOIN ad_campaigns c ON c.sub_account_id = s.sub_account_id AND c.account_id = s.account_id AND c.id = s.ad_campaign_id
+   WHERE s.sub_account_id = $1 AND s.account_id = $2
+), live_sets AS (
+  SELECT id, ad_campaign_id, above, CASE WHEN above THEN over ELSE delivery END AS delivery,
+         CASE WHEN NOT above THEN reason WHEN over = 'paused' THEN 'Its Ad campaign is paused.' WHEN over = 'ended' THEN 'Its Ad campaign has ended.' ELSE over_reason END AS reason
+    FROM sets
+), live_ads AS (
+  SELECT a.id, a.ad_set_id, s.ad_campaign_id, m.name, a.external_ref IS NOT NULL AND m.deleted_at IS NULL AND n.sync_campaigns IS DISTINCT FROM false AS counts,
+         CASE WHEN x.above THEN s.delivery ELSE a.delivery END AS delivery,
+         CASE WHEN NOT x.above THEN a.delivery_reason WHEN s.above OR s.delivery = 'held' THEN s.reason WHEN s.delivery = 'paused' THEN 'Its Ad set is paused.' ELSE 'Its Ad set has ended.' END AS reason
+    FROM ads a
+    JOIN campaigns m ON m.sub_account_id = a.sub_account_id AND m.account_id = a.account_id AND m.id = a.id
+    JOIN ad_accounts n ON n.sub_account_id = a.sub_account_id AND n.account_id = a.account_id AND n.id = a.ad_account_id
+    LEFT JOIN live_sets s ON s.id = a.ad_set_id
+    CROSS JOIN LATERAL (SELECT a.delivery IN ('active', 'in-review', 'held') AND coalesce(s.delivery IN ('held', 'paused', 'ended'), false) AS above) x
+   WHERE a.sub_account_id = $1 AND a.account_id = $2
+), inside AS (
+  SELECT coalesce(ad_set_id, ad_campaign_id) AS id,
+         CASE WHEN bool_or(delivery = 'in-review') THEN 'in-review' WHEN bool_or(delivery = 'held') THEN 'held' WHEN bool_or(delivery = 'rejected') THEN 'rejected' WHEN bool_or(delivery = 'paused') THEN 'paused' ELSE 'ended' END AS delivery,
+         CASE WHEN bool_or(delivery = 'in-review') THEN 'The network is still reviewing what is in it.'
+              WHEN bool_or(delivery = 'held') THEN min(reason) FILTER (WHERE delivery = 'held')
+              WHEN bool_or(delivery = 'rejected') THEN 'The network rejected ' || min(name) FILTER (WHERE delivery = 'rejected') || '.'
+              WHEN bool_or(delivery = 'paused') THEN 'Everything in it is paused.' ELSE 'Its ads have ended.' END AS reason
+    FROM live_ads WHERE counts AND ad_set_id IS NOT NULL
+   GROUP BY GROUPING SETS ((ad_set_id), (ad_campaign_id)) HAVING NOT bool_or(delivery = 'active')
+), levels AS (
+  SELECT 'ad-set' AS level, id, delivery, reason FROM live_sets
+  UNION ALL SELECT 'campaign', id, delivery, delivery_reason FROM ad_campaigns WHERE sub_account_id = $1 AND account_id = $2
+)
+SELECT 'ad' AS level, id, delivery, reason FROM live_ads
+UNION ALL
+SELECT l.level, l.id, coalesce(i.delivery, l.delivery), CASE WHEN i.id IS NULL THEN l.reason ELSE i.reason END
+  FROM levels l LEFT JOIN inside i ON i.id = l.id AND l.delivery IN ('active', 'in-review')";
+
+pub fn standing_is(level: Level, id: &str, param: &str) -> String {
+    format!("({param}::text IS NULL OR {id} IN (SELECT st.id FROM ({STANDING}) st WHERE st.level = '{}' AND st.delivery = {param}))", level.name())
+}
+
+pub async fn stand(db: &Db, place: &Place, level: Level, rows: &mut [Row]) -> Result<(), Error> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = rows.iter().map(id_of).collect();
+    let sql = format!("SELECT st.id, st.delivery, st.reason FROM ({STANDING}) st WHERE st.level = $3 AND st.id = ANY ($4::uuid[])");
+    let params = [Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(level.name()), Param::array(&ids)];
+    let found: HashMap<String, Row> = rows_of(&db.query(&sql, &params).await?).into_iter().map(|r| (id_of(&r), r)).collect();
+    for row in rows {
+        let Some(st) = found.get(&id_of(row)) else { continue };
+        let own = field(row, "delivery").clone();
+        row.insert("own_delivery".into(), own);
+        row.insert("delivery".into(), field(st, "delivery").clone());
+        row.insert("delivery_reason".into(), field(st, "reason").clone());
+    }
+    Ok(())
+}
+
+pub async fn live_ad_statuses(db: &Db, place: &Place, found: &[Row]) -> Result<HashMap<String, String>, Error> {
+    let mut ads: Vec<Row> = found.iter().filter(|r| field(r, "type").as_str() == Some("ad") && field(r, "status").as_str() == Some("published")).cloned().collect();
+    stand(db, place, Level::Ad, &mut ads).await?;
+    Ok(ads.iter().filter(|a| field(a, "delivery").is_string()).map(|a| (id_of(a), status_of_delivery(&delivery_of(Some(a))).to_owned())).collect())
+}
+
+pub async fn held_reason(db: &Db, place: &Place, account: &Row) -> Result<Option<String>, Error> {
+    let found = db
+        .query(
+            "SELECT delivery_reason AS reason FROM (
+               SELECT 1 AS n, delivery, delivery_reason, ad_account_id, deleted_at FROM ad_campaigns WHERE sub_account_id = $1 AND account_id = $2
+               UNION ALL SELECT 2, delivery, delivery_reason, ad_account_id, deleted_at FROM ad_sets WHERE sub_account_id = $1 AND account_id = $2
+               UNION ALL SELECT 3, a.delivery, a.delivery_reason, a.ad_account_id, c.deleted_at FROM ads a JOIN campaigns c ON c.sub_account_id = a.sub_account_id AND c.account_id = a.account_id AND c.id = a.id WHERE a.sub_account_id = $1 AND a.account_id = $2
+             ) x WHERE delivery = 'held' AND ad_account_id = $3 AND deleted_at IS NULL ORDER BY n, delivery_reason LIMIT 1",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id_of(account))],
+        )
+        .await?;
+    Ok(rows_of(&found).first().map(|r| value_string(field(r, "reason"))))
+}
+
+pub fn held_key(id: &str) -> String {
+    format!("ad-held:ad-account:{id}")
+}
+
+pub async fn tell_held(ctx: &Ctx, db: &Db, place: &Place, account: &Row, before: Option<String>) -> Result<(), Error> {
+    let now = held_reason(db, place, account).await?;
+    if now == before {
+        return Ok(());
+    }
+    let (id, name) = (id_of(account), value_string(field(account, "name")));
+    let key = held_key(&id);
+    let mut data = obj(vec![("adAccountId", json!(id)), ("reason", json!(now))]);
+    match now {
+        None => data.insert("attentionResolved".into(), json!(key)),
+        Some(reason) => data.insert(
+            "attention".into(),
+            json!({
+                "key": key,
+                "kind": "ad-held",
+                "title": format!("Ads in {name} are not showing"),
+                "detail": format!("{reason} They run again by themselves once it is settled."),
+                "about": { "kind": AD_ACCOUNT.kind, "id": id },
+                "fix": { "label": "Open the Ad Manager", "tool": null, "input": null, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), "marketing/ads") },
+                "right": { "module": MARKETING, "action": "edit" },
+            }),
+        ),
+    };
+    ctx.activity.event(BusinessEventInput::new("marketing.ad-account.delivery-changed", data));
+    Ok(())
+}
+
+pub fn switched_off(row: Option<&Row>) -> bool {
+    row.is_some_and(|r| r.get("own_delivery").unwrap_or(field(r, "delivery")).as_str() == Some("paused"))
+}
 
 pub fn at_network_row(row: &Row) -> bool {
     field(row, "deleted_at").is_null() && field(row, "external_ref").is_string() && AT_NETWORK.contains(&value_string(field(row, "delivery")).as_str())
@@ -79,7 +197,7 @@ pub static AD_SET: ObjectKind = ObjectKind {
         "ad-set",
         "ad_sets",
         &[
-            "ad_campaign_id", "ad_account_id", "name", "audience_id", "page_ref", "starts_at", "ends_at", "targeting", "budget", "cpc_bid_micros", "instagram_ref", "conversion_location", "placements", "external_ref", "delivery",
+            "ad_campaign_id", "ad_account_id", "name", "audience_id", "audience_left_out", "page_ref", "starts_at", "ends_at", "targeting", "budget", "cpc_bid_micros", "instagram_ref", "conversion_location", "placements", "external_ref", "delivery",
             "delivery_reason", "outside", "deleted_at",
         ],
         Remove::Trash,
@@ -311,6 +429,7 @@ pub fn ad_campaign_out(row: &Row, account: Option<&Row>, counts: (i64, i64), fig
     out.insert("negativeKeywords".into(), campaign_keywords(row));
     out.insert("specialAdCategories".into(), if field(row, "special_ad_categories").is_array() { field(row, "special_ad_categories").clone() } else { json!([]) });
     out.insert("delivery".into(), json!(delivery_of(Some(row))));
+    out.insert("paused".into(), json!(switched_off(Some(row))));
     out.insert("deliveryReason".into(), str_or_null(field(row, "delivery_reason")));
     out.insert("outside".into(), json!(field(row, "outside").as_bool() == Some(true)));
     out.insert("adSets".into(), json!(counts.0));
@@ -337,6 +456,7 @@ pub fn ad_set_out(row: &Row, account: Option<&Row>, ads: i64, figures: Value) ->
     out.insert("currency".into(), json!(account.map(|a| text(field(a, "currency"))).unwrap_or_default()));
     out.insert("name".into(), json!(text(field(row, "name"))));
     out.insert("audienceId".into(), str_or_null(field(row, "audience_id")));
+    out.insert("audienceLeftOut".into(), str_or_null(field(row, "audience_left_out")));
     out.insert("pageRef".into(), str_or_null(field(row, "page_ref")));
     out.insert("startsAt".into(), json!(iso_or_null(field(row, "starts_at"))));
     out.insert("endsAt".into(), json!(iso_or_null(field(row, "ends_at"))));
@@ -346,6 +466,7 @@ pub fn ad_set_out(row: &Row, account: Option<&Row>, ads: i64, figures: Value) ->
     out.insert("conversionLocation".into(), str_or_null(field(row, "conversion_location")));
     out.insert("placements".into(), if field(row, "placements").is_array() { field(row, "placements").clone() } else { Value::Null });
     out.insert("delivery".into(), json!(delivery_of(Some(row))));
+    out.insert("paused".into(), json!(switched_off(Some(row))));
     out.insert("deliveryReason".into(), str_or_null(field(row, "delivery_reason")));
     out.insert("outside".into(), json!(field(row, "outside").as_bool() == Some(true)));
     out.insert("ads".into(), json!(ads));
@@ -780,6 +901,26 @@ pub fn ask_person_to_spend(ctx: &Ctx, words: String) -> Result<(), Error> {
     Ok(())
 }
 
+pub async fn settled(db: &Db, place: &Place, row: &Row, values: &Row, now_ms: i64) -> Result<(), Error> {
+    let over = iso_or_null(field(row, "ends_at")).and_then(|e| madops_base::js::date_parse(&e)).is_some_and(|e| e <= now_ms);
+    if values.iter().all(|(c, v)| matches!(c.as_str(), "name" | "notes" | "delivery" | "delivery_reason") || (over && c == "ends_at") || same_stored(field(row, c), v)) {
+        return Ok(());
+    }
+    let made = if row.contains_key("ad_campaign_id") { "adSetRef" } else { "campaignRef" };
+    not_lost(db, place, &id_of(row), if at_network_row(row) { None } else { Some(made) }).await
+}
+
+pub fn refuse_fixed(p: &LevelPlan) -> Result<(), Error> {
+    for (fixed, value) in p.local.iter().filter(|_| at_network_row(&p.row)) {
+        if let Some(path) = fixed_there(fixed)
+            && !same_stored(value, field(&p.row, fixed))
+        {
+            return Err(invalid(path, "This is fixed once it is at the network; duplicate it and change the copy.").into());
+        }
+    }
+    Ok(())
+}
+
 pub async fn change_levels(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Row, plans: &mut [LevelPlan]) -> Result<Vec<Row>, Error> {
     let there: Vec<usize> = plans
         .iter()
@@ -789,15 +930,23 @@ pub async fn change_levels(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Ro
         .collect();
     for &i in &there {
         let p = &plans[i];
-        for (fixed, value) in &p.local {
-            if let Some(path) = fixed_there(fixed)
-                && !same_stored(value, field(&p.row, fixed))
-            {
-                return Err(invalid(path, "This is fixed once it is at the network; duplicate it and change the copy.").into());
-            }
-        }
+        refuse_fixed(p)?;
         ask_before_sending(ctx, p.kind, &p.row, &p.values)?;
     }
+    let network = value_string(field(account, "network"));
+    for p in plans.iter() {
+        settled(db_of(ctx)?, place, &p.row, &p.values, ctx.now()).await?;
+    }
+    let asks: Vec<Ask> = plans.iter().flat_map(|p| Ask::of_level(p.level, &p.row, p.ask.clone(), &network)).collect();
+    let Some(seen_before) = ask_clients(ctx, db_of(ctx)?, place, &asks).await? else {
+        if plans.iter().any(|p| !at_network_row(&p.row) && p.values.keys().any(|c| c != "ends_at" && c != "notes")) {
+            return Err(invalid("endsAt", "Its Ad campaign runs, and the new end waits for a client: change the end and the rest one at a time.").into());
+        }
+        for p in plans.iter().filter(|p| p.values.contains_key("notes")) {
+            change_row(ctx, db_of(ctx)?, place, p.kind, &p.row, &obj(vec![("notes", p.values["notes"].clone())]), false).await?;
+        }
+        return Ok(Vec::new());
+    };
     let at = iso_ms(ctx.now());
     if !there.is_empty() {
         let link = connection(Some(ctx), db_of(ctx)?, nets, account, true).await?;
@@ -843,7 +992,25 @@ pub async fn change_levels(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Ro
     for p in plans.iter() {
         out.push(record_level(ctx, db, place, p, &at).await?);
     }
+    changed(ctx, db, place, seen_before).await?;
     Ok(out)
+}
+
+pub async fn runs_while_paused(db: &Db, place: &Place, row: &Row, want: &str) -> Result<bool, Error> {
+    let seen = &field(row, "synced")["whilePaused"];
+    if want != "paused" || seen["was"] != *field(row, "delivery") || !matches!(seen["status"].as_str(), Some("active" | "in-review" | "held")) {
+        return Ok(false);
+    }
+    let pause = db.query("SELECT extract(epoch FROM paused_at)::text AS since FROM sub_accounts WHERE id = $1 AND account_id = $2 AND paused_at IS NOT NULL", &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]).await?;
+    Ok(pause.first().is_some_and(|r| seen["since"].as_str() == Some(r.string("since").as_str())))
+}
+
+pub async fn stopped_while_paused(db: &Db, place: &Place, kind: &ObjectKind, row: &Row, want: &str) -> Result<(), Error> {
+    if runs_while_paused(db, place, row, want).await? {
+        let sql = format!("UPDATE {} SET synced = jsonb_set(synced, '{{whilePaused,status}}', '\"paused\"') WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", kind.table);
+        db.query(&sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id_of(row))]).await?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -862,6 +1029,7 @@ pub async fn set_level_status(ctx: &Ctx, place: &Place, nets: &AdNets, kind: &'s
     read_whole_next(db, place, &id_of(account)).await?;
     let now = load_row(db, place, kind, &id_of(row), true).await?.unwrap_or_else(|| row.clone());
     if field(&now, "delivery").as_str() == Some(want) {
+        stopped_while_paused(db, place, kind, &now, want).await?;
         return Ok(now);
     }
     let (after, _) = change_row(ctx, db, place, kind, &now, &obj(vec![("delivery", json!(want)), ("delivery_reason", Value::Null)]), false).await?;
@@ -897,9 +1065,10 @@ impl UndoHooks for LevelUndo {
         Ok(())
     }
 
-    async fn provider(&self, db: &Db, place: &Place, id: &str, state: &Value, _ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
+    async fn provider(&self, db: &Db, place: &Place, id: &str, state: &Value, ctx: Option<&Ctx>) -> Result<Option<AfterProvider>, Error> {
         let now = load_row(db, place, self.kind, id, false).await?;
         let (Some(now), Some(was)) = (now, state.as_object()) else { return Ok(None) };
+        settled(db, place, &now, was, ctx.map_or(i64::MIN, |c| c.now())).await?;
         if !at_network_row(&now) {
             return Ok(None);
         }
@@ -926,8 +1095,8 @@ impl UndoHooks for LevelUndo {
         if self.level == Level::AdSet && was.contains_key("ends_at") && !same_stored(&was["ends_at"], field(&now, "ends_at")) {
             change.insert("endsAt".into(), json!(iso_or_null(&was["ends_at"])));
         }
-        let back = was.get("delivery").and_then(Value::as_str).map(str::to_owned);
-        let status = back.filter(|b| (b == "active" || b == "paused") && Some(b.as_str()) != field(&now, "delivery").as_str());
+        may_undo(db, place, &Ask::of_undo(self.level, &now, was, &value_string(field(&account, "network")))).await?;
+        let status = switch_back(was, &now);
         if change.is_empty() && status.is_none() {
             return Ok(None);
         }
@@ -941,6 +1110,11 @@ impl UndoHooks for LevelUndo {
     fn has_provider(&self) -> bool {
         true
     }
+}
+
+pub fn switch_back(was: &Row, now: &Row) -> Option<String> {
+    let switch = |row: &Row| field(row, "delivery").as_str().map(|d| if d == "held" { "active" } else { d }.to_owned());
+    switch(was).filter(|b| matches!(b.as_str(), "active" | "paused") && Some(b) != switch(now).as_ref())
 }
 
 async fn send_level_back(network: &Net, token: &str, ref_: &str, external_ref: &str, level: Level, change: Map<String, Value>, status: Option<String>) -> Result<(), Error> {
@@ -1117,6 +1291,7 @@ async fn copy_set(ctx: &Ctx, db: &Db, place: &Place, from: &Row, into: &Row, nam
             extra: obj(vec![
                 ("budget", if field(into, "budget_at").as_str() == Some("ad-set") { or_null(from, "budget") } else { Value::Null }),
                 ("cpc_bid_micros", or_null(from, "cpc_bid_micros")),
+                ("audience_left_out", or_null(from, "audience_left_out")),
                 ("instagram_ref", or_null(from, "instagram_ref")),
                 ("conversion_location", or_null(from, "conversion_location")),
                 ("placements", if field(from, "placements").is_array() { field(from, "placements").clone() } else { Value::Null }),
@@ -1194,16 +1369,20 @@ fn check_set_settings(network: Option<&Net>, campaign: &Row, input: &Value, crea
 
 async fn campaign_out(db: &Db, place: &Place, row: &Row, account: Option<&Row>, period: &Period) -> Result<Value, Error> {
     let id = id_of(row);
+    let mut row = row.clone();
+    stand(db, place, Level::Campaign, std::slice::from_mut(&mut row)).await?;
     let held = counts(db, place, Level::Campaign, std::slice::from_ref(&id)).await?.get(&id).copied().unwrap_or((0, 0));
     let figures = figures_by(db, place, Level::Campaign, std::slice::from_ref(&id), period).await?.remove(&id).unwrap_or_else(|| figures_of(None));
-    Ok(ad_campaign_out(row, account, held, figures))
+    Ok(ad_campaign_out(&row, account, held, figures))
 }
 
 async fn set_out(db: &Db, place: &Place, row: &Row, account: Option<&Row>, period: &Period) -> Result<Value, Error> {
     let id = id_of(row);
+    let mut row = row.clone();
+    stand(db, place, Level::AdSet, std::slice::from_mut(&mut row)).await?;
     let held = counts(db, place, Level::AdSet, std::slice::from_ref(&id)).await?.get(&id).map_or(0, |c| c.1);
     let figures = figures_by(db, place, Level::AdSet, std::slice::from_ref(&id), period).await?.remove(&id).unwrap_or_else(|| figures_of(None));
-    Ok(ad_set_out(row, account, held, figures))
+    Ok(ad_set_out(&row, account, held, figures))
 }
 
 fn check_campaign(network: Option<&Net>, objective: Option<&str>, budget_at: Option<&str>, budget: Option<&Value>, categories: Option<&Value>) -> Result<(), Error> {
@@ -1372,7 +1551,7 @@ async fn ad_campaigns_pause(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let nets = ad_networks_of(&ctx).await?;
     let (row, account) = ad_campaign_here(&ctx, db_of(&ctx)?, &place, &nets, &text(&input["id"]), true).await?;
     let want = if input.get("paused").and_then(Value::as_bool) == Some(false) { "active" } else { "paused" };
-    if field(&row, "delivery").as_str() == Some(want) {
+    if field(&row, "delivery").as_str() == Some(want) && !runs_while_paused(db_of(&ctx)?, &place, &row, want).await? {
         return Ok(kept(&ctx, campaign_out(db_of(&ctx)?, &place, &row, Some(&account), &Period::default()).await?));
     }
     if !at_network_row(&row) {
@@ -1429,27 +1608,31 @@ async fn ad_campaigns_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(id) = input.get("adAccountId").and_then(Value::as_str) {
         ad_account_here(&ctx, db, &place, &nets, id, false).await?;
     }
-    let found = rows_of(
+    let page = Page::of(&input, 50);
+    let mut found = rows_of(
         &db.query(
-            "SELECT c.* FROM ad_campaigns c JOIN ad_accounts a ON a.id = c.ad_account_id AND a.sub_account_id = c.sub_account_id AND a.account_id = c.account_id
-          WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.deleted_at IS NULL AND ($3::uuid IS NULL OR c.ad_account_id = $3) AND ($4::text IS NULL OR c.delivery = $4)
+            &format!("SELECT c.* FROM ad_campaigns c JOIN ad_accounts a ON a.id = c.ad_account_id AND a.sub_account_id = c.sub_account_id AND a.account_id = c.account_id
+          WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.deleted_at IS NULL AND ($3::uuid IS NULL OR c.ad_account_id = $3) AND {}
             AND ($6::text[] IS NULL OR a.network = ANY($6)) AND ($7::boolean IS NULL OR c.outside = $7) AND ($8::text IS NULL OR strpos(lower(c.name), lower($8)) > 0)
-          ORDER BY c.created_at DESC, c.id DESC LIMIT $5",
+          ORDER BY c.created_at DESC, c.id DESC LIMIT $5 OFFSET $9", standing_is(Level::Campaign, "c.id", "$4")),
             &[
                 Param::from(place.sub_account_id.as_str()),
                 Param::from(place.account_id.as_str()),
                 Param::from_value(input.get("adAccountId").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("delivery").unwrap_or(&Value::Null)),
-                Param::from_value(input.get("limit").unwrap_or(&json!(50))),
+                Param::from(page.limit + 1),
                 Param::from_value(input.get("networks").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("outside").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("q").unwrap_or(&Value::Null)),
+                Param::from(page.offset),
             ],
         )
         .await?,
     );
+    let cursor = page.cursor_after(&mut found);
     let accounts = all_accounts(db, &place).await?;
-    let (shown, closed) = shown_of(&ctx, &nets, found, &accounts);
+    let (mut shown, closed) = shown_of(&ctx, &nets, found, &accounts);
+    stand(db, &place, Level::Campaign, &mut shown).await?;
     let ids: Vec<String> = shown.iter().map(id_of).collect();
     let period = Period::of(&input);
     let mut figures = figures_by(db, &place, Level::Campaign, &ids, &period).await?;
@@ -1461,7 +1644,7 @@ async fn ad_campaigns_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             ad_campaign_out(r, accounts.get(&value_string(field(r, "ad_account_id"))), held.get(&id).copied().unwrap_or((0, 0)), figures.remove(&id).unwrap_or_else(|| figures_of(None)))
         })
         .collect();
-    Ok(json!({ "adCampaigns": out, "closedNetworks": closed }))
+    Ok(json!({ "adCampaigns": out, "closedNetworks": closed, "cursor": cursor }))
 }
 
 async fn ad_campaigns_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1588,6 +1771,7 @@ async fn ad_sets_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     if let Some(v) = input.get("audienceId") {
         local.insert("audience_id".into(), v.clone());
+        local.insert("audience_left_out".into(), Value::Null);
     }
     if let Some(v) = input.get("pageRef") {
         local.insert("page_ref".into(), v.clone());
@@ -1638,7 +1822,7 @@ async fn ad_sets_pause(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let nets = ad_networks_of(&ctx).await?;
     let (row, _campaign, account) = ad_set_here(&ctx, db_of(&ctx)?, &place, &nets, &text(&input["id"]), true).await?;
     let want = if input.get("paused").and_then(Value::as_bool) == Some(false) { "active" } else { "paused" };
-    if field(&row, "delivery").as_str() == Some(want) {
+    if field(&row, "delivery").as_str() == Some(want) && !runs_while_paused(db_of(&ctx)?, &place, &row, want).await? {
         return Ok(kept(&ctx, set_out(db_of(&ctx)?, &place, &row, Some(&account), &Period::default()).await?));
     }
     if !at_network_row(&row) {
@@ -1666,22 +1850,27 @@ async fn ad_sets_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(id) = input.get("adAccountId").and_then(Value::as_str) {
         ad_account_here(&ctx, db, &place, &nets, id, false).await?;
     }
-    let found = rows_of(
+    let page = Page::of(&input, 50);
+    let mut found = rows_of(
         &db.query(
-            "SELECT * FROM ad_sets WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND ($3::uuid IS NULL OR ad_campaign_id = $3) AND ($4::uuid IS NULL OR ad_account_id = $4) AND ($5::text IS NULL OR delivery = $5) ORDER BY created_at DESC, id DESC LIMIT $6",
+            &format!("SELECT * FROM ad_sets WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND ($3::uuid IS NULL OR ad_campaign_id = $3) AND ($4::uuid IS NULL OR ad_account_id = $4) AND {} AND ($8::text IS NULL OR strpos(lower(name), lower($8)) > 0) ORDER BY created_at DESC, id DESC LIMIT $6 OFFSET $7", standing_is(Level::AdSet, "id", "$5")),
             &[
                 Param::from(place.sub_account_id.as_str()),
                 Param::from(place.account_id.as_str()),
                 Param::from_value(input.get("adCampaignId").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("adAccountId").unwrap_or(&Value::Null)),
                 Param::from_value(input.get("delivery").unwrap_or(&Value::Null)),
-                Param::from_value(input.get("limit").unwrap_or(&json!(50))),
+                Param::from(page.limit + 1),
+                Param::from(page.offset),
+                Param::from_value(input.get("query").unwrap_or(&Value::Null)),
             ],
         )
         .await?,
     );
+    let cursor = page.cursor_after(&mut found);
     let accounts = all_accounts(db, &place).await?;
-    let (shown, closed) = shown_of(&ctx, &nets, found, &accounts);
+    let (mut shown, closed) = shown_of(&ctx, &nets, found, &accounts);
+    stand(db, &place, Level::AdSet, &mut shown).await?;
     let ids: Vec<String> = shown.iter().map(id_of).collect();
     let mut figures = figures_by(db, &place, Level::AdSet, &ids, &Period::of(&input)).await?;
     let held = counts(db, &place, Level::AdSet, &ids).await?;
@@ -1692,7 +1881,7 @@ async fn ad_sets_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             ad_set_out(r, accounts.get(&value_string(field(r, "ad_account_id"))), held.get(&id).map_or(0, |c| c.1), figures.remove(&id).unwrap_or_else(|| figures_of(None)))
         })
         .collect();
-    Ok(json!({ "adSets": out, "closedNetworks": closed }))
+    Ok(json!({ "adSets": out, "closedNetworks": closed, "cursor": cursor }))
 }
 
 async fn ad_sets_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1743,13 +1932,12 @@ async fn ad_targeting_search(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn level_tools() -> Vec<Tool> {
     vec![
-        // ad-campaigns.create
         record_tool(Tool {
             name: "ad-campaigns.create",
             title: "Draft an Ad campaign",
             description: "Drafts an Ad campaign on an ad account: its goal (the network's objective, such as traffic, leads or sales), its special ad categories (housing, employment, credit... where they apply), and its budget (daily or lifetime, in micros of the account's currency), held by the Ad campaign or (budgetAt ad-set, where the network allows it) by each Ad set, which may share up to a fifth between them (shareBudget). Add Ad sets with ad-sets.create and ads with ads.create; nothing reaches the network until an ad in it is published (ads.publish).",
             input: z::object([("adAccountId", ID.clone()), ("name", z::string().trim().min(1).max(200)), ("objective", z::string().min(1).max(60)), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).optional().describe("The Ad campaign's budget; leave it out when each Ad set holds one (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"]).optional().describe("Where the budget sits: campaign (the default; the network spreads it) or ad-set.")), ("shareBudget", z::boolean().optional().describe("With budgetAt ad-set: the Ad sets share up to a fifth of their budgets.")), ("bidding", bidding().optional().describe("Google Ads bidding in account currency micros. Defaults to Maximize clicks.")), ("negativeKeywords", z::array(keyword()).max(200).optional().describe("Google search keywords excluded across all Ad sets in this Ad campaign.")), ("specialAdCategories", z::array(z::string().min(1).max(60)).max(10).optional().describe("Categories the network handles apart (ad-accounts.networks' rules.specialAdCategories), such as housing or employment.")), ("notes", z::string().max(10000).optional().describe("Internal, never published."))]),
-            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_campaigns"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -1758,13 +1946,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_create),
             ..Tool::default()
         }),
-        // ad-campaigns.update
         record_tool(Tool {
             name: "ad-campaigns.update",
             title: "Change an Ad campaign",
-            description: "Changes an Ad campaign: before it is at its network, anything; once there, its name, Google bidding and budget, which go to the network at once (its goal is fixed there: duplicate it to change that). A setting the network changed since the last read keeps the network's value, and both show in conflict. An internal agent's budget change to one at its network waits for a person. Undo sends the earlier settings back.",
+            description: "Changes an Ad campaign: before it is at its network, anything; once there, its name, Google bidding and budget, which go to the network at once (its goal is fixed there: duplicate it to change that). A setting the network changed since the last read keeps the network's value, and both show in conflict. An internal agent's budget change to one at its network waits for a person. A change of its budget or bidding asks the clients who approved ads in it again, and at the network it waits for them (ads.update). Undo sends the earlier settings back.",
             input: z::object([("id", ID.clone()), ("name", z::string().trim().min(1).max(200).optional()), ("objective", z::string().min(1).max(60).optional()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).optional().describe("The Ad campaign's budget, while it holds one (budgetAt campaign).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"]).optional()), ("shareBudget", z::boolean().optional()), ("bidding", bidding().optional().describe("Google Ads bidding in account currency micros. Defaults to Maximize clicks.")), ("negativeKeywords", z::array(keyword()).max(200).optional().describe("Google search keywords excluded across all Ad sets in this Ad campaign.")), ("specialAdCategories", z::array(z::string().min(1).max(60)).max(10).optional()), ("notes", z::string().max(10000).optional())]),
-            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_campaigns"],
             action_class: ActionClass::Reversible,
             sensitive: Some(Sensitivity { agents_only: true, agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::MoneyAboveCap) }),
@@ -1774,13 +1961,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_update),
             ..Tool::default()
         }),
-        // ad-campaigns.pause
         record_tool(Tool {
             name: "ad-campaigns.pause",
             title: "Pause or resume an Ad campaign",
             description: "Pauses an Ad campaign at its network (paused true, the default), which stops every Ad set and ad in it, or resumes it (paused false); logged, and undo sends the earlier state back. An internal agent's resume waits for a person.",
             input: z::object([("id", ID.clone()), ("paused", z::boolean().optional())]),
-            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_campaigns"],
             action_class: ActionClass::Reversible,
             sensitive: Some(Sensitivity { agents_only: true, agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::MoneyAboveCap) }),
@@ -1790,13 +1976,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_pause),
             ..Tool::default()
         }),
-        // ad-campaigns.list
         record_tool(Tool {
             name: "ad-campaigns.list",
             title: "List Ad campaigns",
             description: "The Sub-account's Ad campaigns, made here or in the network's own ad manager, newest first, each with its goal, budget, state at the network, how many Ad sets and ads it holds, and its figures over the period (spend, impressions, clicks, CTR, CPC, leads, cost per lead, conversions). By ad account, network, delivery, where it was made (outside true: in the network's own ad manager) or words in its name. For an outside agent, those of networks closed to it are left out and named in closedNetworks.",
-            input: madops_base::kit::list_query::with_query(z::object([("adAccountId", ID.clone().optional()), ("networks", z::array(z::string().min(1).max(63)).max(10).optional()), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).optional()), ("outside", z::boolean().optional()), ("q", z::string().trim().min(1).max(200).optional().describe("Words in its name.")), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent.")), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]), "q"),
-            output: z::object([("adCampaigns", z::array(z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]))), ("closedNetworks", z::array(z::string()))]),
+            input: madops_base::kit::list_query::with_query(z::object([("adAccountId", ID.clone().optional()), ("networks", z::array(z::string().min(1).max(63)).max(10).optional()), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).optional()), ("outside", z::boolean().optional()), ("q", z::string().trim().min(1).max(200).optional().describe("Words in its name.")), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent.")), ("cursor", z::string().max(100).optional()), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]), "q"),
+            output: z::object([("adCampaigns", z::array(z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]))), ("closedNetworks", z::array(z::string())), ("cursor", z::string().nullable())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -1805,13 +1990,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: madops_base::kit::list_query::query_as("q", handler(ad_campaigns_list)),
             ..Tool::default()
         }),
-        // ad-campaigns.get
         record_tool(Tool {
             name: "ad-campaigns.get",
             title: "Read an Ad campaign",
             description: "One Ad campaign: its goal, budget, state at the network, any setting changed on both sides since the last read, and its figures over the period, in all and day by day. Its Ad sets are in ad-sets.list with adCampaignId.",
             input: z::object([("id", ID.clone()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent."))]),
-            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant()), ("days", z::array(z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions.")), ("day", z::bounded_local_date())])))]),
+            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant()), ("days", z::array(z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions.")), ("day", z::bounded_local_date())])))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -1820,13 +2004,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_get),
             ..Tool::default()
         }),
-        // ad-campaigns.duplicate
         record_tool(Tool {
             name: "ad-campaigns.duplicate",
             title: "Duplicate an Ad campaign",
             description: "Copies an Ad campaign with its Ad sets and their ads, as drafts on the same ad account (named \"<name> (copy)\" unless name is given). Nothing reaches the network until an ad in the copy is published.",
             input: z::object([("id", ID.clone()), ("name", z::string().trim().min(1).max(200).optional())]),
-            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).describe("Its state at the network: draft (not sent), in-review, active, paused, rejected or ended.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("objective", z::string().describe("The goal the network optimises for, such as traffic, leads or sales.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Null when the budget sits on its Ad sets (budgetAt ad-set).")), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean().describe("Its Ad sets share up to a fifth of their budgets.")), ("specialAdCategories", z::array(z::string())), ("bidding", network_bidding().optional()), ("negativeKeywords", z::array(keyword())), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).describe("What it does at the network, with its Ad campaign, Ad set and what is in it counted: draft (not sent), in-review, active (running), held (on, but the network shows nothing until what deliveryReason says is settled), paused, rejected or ended.")), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean().describe("Made in the network's own ad manager and read here.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("notes", z::string()), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_campaigns", "ad_sets", "campaigns", "ads"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -1835,13 +2018,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_duplicate),
             ..Tool::default()
         }),
-        // ad-sets.create
         record_tool(Tool {
             name: "ad-sets.create",
             title: "Draft an Ad set",
             description: "Drafts an Ad set in an Ad campaign: who it reaches (a custom audience from ad-audiences.create, and targeting by the parts its network takes: countries, places to reach or leave out, ages, genders, languages, interests or keywords, found with ad-targeting.search), the page and Instagram account it runs as, where its results happen (conversionLocation), its placements (automatic unless picked), its budget when its Ad campaign keeps the budget on its Ad sets, and its schedule (start and end). Add ads to it with ads.create and adSetId.",
             input: z::object([("adCampaignId", ID.clone()), ("name", z::string().trim().min(1).max(200)), ("startsAt", instant()), ("endsAt", instant().nullable().optional()), ("audienceId", ID.clone().nullable().optional().describe("A custom audience (ad-audiences.create); broad targeting when absent.")), ("pageRef", z::string().min(1).max(500).nullable().optional().describe("The page it runs as; the ad account's default when absent.")), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).max(200).optional().describe("Google search keywords. A string is a positive broad match.")), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())]).describe("Who it reaches beyond a custom audience, by the parts its network takes (ad-accounts.networks' rules.targeting).").optional()), ("cpcBidMicros", bid_micros().nullable().optional().describe("The Ad set default bid for manual CPC, in micros of the Google Ads account currency.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).nullable().optional().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets (budgetAt ad-set).")), ("instagramRef", z::string().min(1).max(200).nullable().optional().describe("The Instagram account it runs as beside its page, where the network has one.")), ("conversionLocation", z::string().min(1).max(60).nullable().optional().describe("Where its results happen, by the network's names (rules.conversionLocations): website, instant-form...")), ("placements", z::array(z::string().min(1).max(60)).max(30).nullable().optional().describe("Placements picked by hand (rules.placementChoices); null for the network's automatic ones (recommended)."))]),
-            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"])), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("audienceLeftOut", z::string().nullable().describe("The custom audience a template's Ad set had in the ad account it was made in. While this is set its ads don't publish: give ad-sets.update an audienceId of this ad account, or null for none.")), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"])), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_sets"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -1850,13 +2032,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_sets_create),
             ..Tool::default()
         }),
-        // ad-sets.update
         record_tool(Tool {
             name: "ad-sets.update",
             title: "Change an Ad set",
-            description: "Changes an Ad set: before it is at its network, anything; once there, its name, end and (when it holds one) budget, which go to the network at once (its audience, page, Instagram account, start, targeting, conversion location and placements are fixed there: duplicate it to change them). An internal agent's budget rise waits for a person. A setting the network changed since the last read keeps the network's value, and both show in conflict. An internal agent's change to one at its network waits for a person. Its ads' calendar days follow its schedule. Undo sends the earlier settings back.",
+            description: "Changes an Ad set: before it is at its network, anything; once there, its name, end and (when it holds one) budget, which go to the network at once (its audience, page, Instagram account, start, targeting, conversion location and placements are fixed there: duplicate it to change them). An internal agent's budget rise waits for a person. A setting the network changed since the last read keeps the network's value, and both show in conflict. An internal agent's change to one at its network waits for a person. Its ads' calendar days follow its schedule. A change of its budget, bid, dates or audience asks the clients who approved ads in it again, and at the network it waits for them (ads.update). Undo sends the earlier settings back.",
             input: z::object([("id", ID.clone()), ("name", z::string().trim().min(1).max(200).optional()), ("startsAt", instant().optional()), ("endsAt", instant().nullable().optional()), ("audienceId", ID.clone().nullable().optional()), ("pageRef", z::string().min(1).max(500).nullable().optional()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).max(200).optional().describe("Google search keywords. A string is a positive broad match.")), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())]).describe("Who it reaches beyond a custom audience, by the parts its network takes (ad-accounts.networks' rules.targeting).").optional()), ("cpcBidMicros", bid_micros().nullable().optional().describe("The Ad set default bid for manual CPC, in micros of the Google Ads account currency.")), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).nullable().optional().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets (budgetAt ad-set).")), ("instagramRef", z::string().min(1).max(200).nullable().optional().describe("The Instagram account it runs as beside its page, where the network has one.")), ("conversionLocation", z::string().min(1).max(60).nullable().optional().describe("Where its results happen, by the network's names (rules.conversionLocations): website, instant-form...")), ("placements", z::array(z::string().min(1).max(60)).max(30).nullable().optional().describe("Placements picked by hand (rules.placementChoices); null for the network's automatic ones (recommended)."))]),
-            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"])), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("audienceLeftOut", z::string().nullable().describe("The custom audience a template's Ad set had in the ad account it was made in. While this is set its ads don't publish: give ad-sets.update an audienceId of this ad account, or null for none.")), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"])), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_sets", "campaigns"],
             action_class: ActionClass::Reversible,
             sensitive: Some(Sensitivity { agents_only: true, agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::MoneyAboveCap) }),
@@ -1866,13 +2047,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_sets_update),
             ..Tool::default()
         }),
-        // ad-sets.pause
         record_tool(Tool {
             name: "ad-sets.pause",
             title: "Pause or resume an Ad set",
             description: "Pauses an Ad set at its network (paused true, the default), which stops its ads, or resumes it (paused false); logged, and undo sends the earlier state back. An internal agent's resume waits for a person.",
             input: z::object([("id", ID.clone()), ("paused", z::boolean().optional())]),
-            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"])), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("audienceLeftOut", z::string().nullable().describe("The custom audience a template's Ad set had in the ad account it was made in. While this is set its ads don't publish: give ad-sets.update an audienceId of this ad account, or null for none.")), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"])), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_sets"],
             action_class: ActionClass::Reversible,
             sensitive: Some(Sensitivity { agents_only: true, agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::MoneyAboveCap) }),
@@ -1882,13 +2062,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_sets_pause),
             ..Tool::default()
         }),
-        // ad-sets.list
         record_tool(Tool {
             name: "ad-sets.list",
             title: "List Ad sets",
             description: "The Sub-account's Ad sets, of one Ad campaign or ad account or all, newest first, each with its audience, schedule, state at the network, how many ads it holds and its figures over the period (spend, impressions, clicks, CTR, CPC, leads, cost per lead, conversions). For an outside agent, those of networks closed to it are left out and named in closedNetworks.",
-            input: z::object([("adCampaignId", ID.clone().optional()), ("adAccountId", ID.clone().optional()), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"]).optional()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent.")), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]),
-            output: z::object([("adSets", z::array(z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"])), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]))), ("closedNetworks", z::array(z::string()))]),
+            input: z::object([("adCampaignId", ID.clone().optional()), ("adAccountId", ID.clone().optional()), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"]).optional()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent.")), ("cursor", z::string().max(100).optional()), ("query", z::string().trim().max(200).optional().describe("Words in the name.")), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]),
+            output: z::object([("adSets", z::array(z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("audienceLeftOut", z::string().nullable().describe("The custom audience a template's Ad set had in the ad account it was made in. While this is set its ads don't publish: give ad-sets.update an audienceId of this ad account, or null for none.")), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"])), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]))), ("closedNetworks", z::array(z::string())), ("cursor", z::string().nullable())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -1897,13 +2076,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_sets_list),
             ..Tool::default()
         }),
-        // ad-sets.get
         record_tool(Tool {
             name: "ad-sets.get",
             title: "Read an Ad set",
             description: "One Ad set: its audience, targeting, page and schedule, its state at the network, any setting changed on both sides since the last read, and its figures over the period, in all and day by day. Its ads are in ads.list with adSetId.",
             input: z::object([("id", ID.clone()), ("from", z::bounded_local_date().optional().describe("The first day counted, in the ad account's time zone; from the first day when absent.")), ("to", z::bounded_local_date().optional().describe("The last day counted, in the ad account's time zone; to today when absent."))]),
-            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"])), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant()), ("days", z::array(z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions.")), ("day", z::bounded_local_date())])))]),
+            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("audienceLeftOut", z::string().nullable().describe("The custom audience a template's Ad set had in the ad account it was made in. While this is set its ads don't publish: give ad-sets.update an audienceId of this ad account, or null for none.")), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"])), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant()), ("days", z::array(z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions.")), ("day", z::bounded_local_date())])))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "marketing", action: RoleAction::View },
@@ -1912,13 +2090,12 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_sets_get),
             ..Tool::default()
         }),
-        // ad-sets.duplicate
         record_tool(Tool {
             name: "ad-sets.duplicate",
             title: "Duplicate an Ad set",
             description: "Copies an Ad set with its ads, as drafts, into the same Ad campaign or another of the same ad account (adCampaignId), named \"<name> (copy)\" unless name is given.",
             input: z::object([("id", ID.clone()), ("adCampaignId", ID.clone().optional()), ("name", z::string().trim().min(1).max(200).optional())]),
-            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "paused", "rejected", "ended"])), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
+            output: z::object([("cpcBidMicros", bid_micros().nullable().optional()), ("id", ID.clone()), ("adCampaignId", ID.clone()), ("adAccountId", ID.clone()), ("network", z::string()), ("currency", z::string()), ("name", z::string()), ("audienceId", ID.clone().nullable()), ("audienceLeftOut", z::string().nullable().describe("The custom audience a template's Ad set had in the ad account it was made in. While this is set its ads don't publish: give ad-sets.update an audienceId of this ad account, or null for none.")), ("pageRef", z::string().nullable()), ("startsAt", instant().nullable()), ("endsAt", instant().nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).optional()), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())])), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number())]).nullable().describe("Its own budget, when its Ad campaign keeps the budget on its Ad sets.")), ("instagramRef", z::string().nullable()), ("conversionLocation", z::string().nullable()), ("placements", z::array(z::string()).nullable().describe("Placements picked by hand; null for the network's automatic ones.")), ("delivery", z::enumeration(&["draft", "in-review", "active", "held", "paused", "rejected", "ended"])), ("paused", z::boolean().describe("Its own switch: paused here or at the network, whatever its Ad campaign, Ad set and ad account do.")), ("deliveryReason", z::string().nullable()), ("outside", z::boolean()), ("ads", z::number().int()), ("figures", z::object([("spendMicros", z::number()), ("impressions", z::number()), ("clicks", z::number()), ("results", z::number()), ("leads", z::number()), ("conversions", z::number()), ("ctr", z::number().nullable().describe("Clicks per 100 impressions; null with no impressions.")), ("cpcMicros", z::number().nullable().describe("Spend per click; null with no clicks.")), ("costPerLeadMicros", z::number().nullable().describe("Spend per lead; null with no leads.")), ("costPerConversionMicros", z::number().nullable().describe("Spend per conversion; null with no conversions.")), ("cpmMicros", z::number().nullable().describe("Spend per 1,000 impressions; null with no impressions."))])), ("conflict", z::array(z::object([("field", z::string()), ("network", z::unknown()), ("here", z::unknown()), ("at", instant())])).describe("Settings changed both at the network and here since the last read: the network's value was kept, and each side's change shows.")), ("syncedAt", instant().nullable()), ("createdAt", instant()), ("updatedAt", instant())]),
             tables: vec!["ad_sets", "campaigns", "ads"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "marketing", action: RoleAction::Create },
@@ -1927,7 +2104,6 @@ pub fn level_tools() -> Vec<Tool> {
             handler: handler(ad_sets_duplicate),
             ..Tool::default()
         }),
-        // ad-targeting.search
         record_tool(Tool {
             name: "ad-targeting.search",
             title: "Find places, languages or interests to target",

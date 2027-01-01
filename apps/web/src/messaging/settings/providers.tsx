@@ -3,11 +3,13 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Checkbox, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
-import { KeyRound, Plus, RefreshCw, Unplug } from 'lucide-react';
+import { KeyRound, ListChecks, Plus, RefreshCw, Unplug } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
+import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
+import type { MessageKey, Translate } from '../../i18n/translator.ts';
+import { ConfirmDialog } from '../../money/payments/list-parts.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsSection } from '../../settings/section.tsx';
 import { displayPhone } from '@mados/shared/phone';
@@ -27,17 +29,18 @@ const KEYS: Record<Provider, { kind: 'email' | 'phone'; fields: string[] }> = {
   sendgrid: { kind: 'email', fields: ['apiKey'] },
 };
 const PROVIDERS = Object.keys(KEYS) as Provider[];
-const WORDING_VERSION = '2026-11';
-const READS = ['own-providers.list', 'phone-numbers.list', 'channel-accounts.list'] as const;
+const READS = ['own-providers.list', 'own-providers.numbers.list', 'phone-numbers.list', 'channel-accounts.list'] as const;
 
 function ConnectDialog({
   open,
   onOpenChange,
+  onChoose,
   providers,
   carriers,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onChoose: (id: string) => void;
   providers: readonly { provider: string; domainIds: string[]; status: string }[];
   carriers: { own: Gate; sip: Gate };
 }) {
@@ -45,7 +48,6 @@ function ConnectDialog({
   const { change } = useSettingsChange();
   const [provider, setProvider] = useState<Provider>('twilio');
   const [keys, setKeys] = useState<Record<string, string>>({});
-  const [accepted, setAccepted] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[] | null>(null);
   const [region, setRegion] = useState('');
@@ -57,7 +59,7 @@ function ConnectDialog({
   const carrier = provider === 'sip' ? carriers.sip : carriers.own;
   const lacksCarrier = spec.kind === 'phone' && !carrier.allowed && current === undefined;
   const fields = provider === 'sip' && SIP_CARRIERS.find((c) => c.id === keys['carrier'])?.auth === 'password' ? [...spec.fields, 'username', 'password'] : spec.fields;
-  const ready = accepted && !lacksCarrier && fields.every((f) => keys[f]?.trim());
+  const ready = !lacksCarrier && fields.every((f) => keys[f]?.trim());
   const connect = async () => {
     setProblem(null);
     const done = await change({
@@ -66,7 +68,6 @@ function ConnectDialog({
         kind: spec.kind, provider,
         keys: { ...Object.fromEntries(fields.map((f) => [f, keys[f]?.trim() ?? ''])), ...(provider === 'telnyx' && keys['voiceApplicationId']?.trim() ? { voiceApplicationId: keys['voiceApplicationId'].trim() } : {}), ...(spec.kind === 'email' && region.trim() ? { region: region.trim() } : {}) },
         ...(spec.kind === 'email' ? { domainIds } : {}),
-        accepted: { wordingVersion: WORDING_VERSION },
       },
       done: () => t('messaging.providers.connected', { provider: t(`messaging.providers.name.${provider}` as MessageKey) }),
       refresh: READS,
@@ -79,8 +80,8 @@ function ConnectDialog({
       setKeys({});
       setSelected(null);
       setRegion('');
-      setAccepted(false);
       onOpenChange(false);
+      if (provider === 'twilio') onChoose(done.value.id);
     }
   };
   return (
@@ -154,10 +155,6 @@ function ConnectDialog({
               </fieldset>
             </>
           ) : null}
-          <label className="flex items-start gap-2 text-small text-text-secondary">
-            <Checkbox checked={accepted} onCheckedChange={(v) => setAccepted(v === true)} />
-            {t('messaging.providers.accept')}
-          </label>
           {problem ? <Notice tone="danger" title={t('messaging.providers.refused')} description={problem} /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
@@ -173,14 +170,92 @@ function ConnectDialog({
   );
 }
 
+type HeldNumber = ToolOutput<'own-providers.numbers.list'>['numbers'][number];
+
+function goesTo(n: HeldNumber, t: Translate): string {
+  const [calls, texts] = [n.calls, n.texts].map((where) => (where?.goes === 'elsewhere' ? where.to : null));
+  const words = calls && calls === texts ? [t('messaging.providers.numbers.both', { place: calls })] : [calls ? t('messaging.providers.numbers.calls', { place: calls }) : '', texts ? t('messaging.providers.numbers.texts', { place: texts }) : ''];
+  return [...words, n.moves.length ? t('messaging.providers.numbers.moves', { numbers: n.moves.map((m) => displayPhone(m)).join(', ') }) : ''].filter(Boolean).join(' · ');
+}
+
+const isElsewhere = (n: HeldNumber) => n.calls?.goes === 'elsewhere' || n.texts?.goes === 'elsewhere';
+const isHere = (n: HeldNumber) => n.used && [n.calls, n.texts].every((where) => where === null || where.goes === 'here');
+
+function ChooseNumbersDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  const { t } = useApp();
+  const { change } = useSettingsChange();
+  const list = useToolQuery('own-providers.numbers.list', { id });
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const numbers = list.data?.numbers ?? [];
+  const isTicked = (n: HeldNumber) => isHere(n) || (ticked[n.number] ?? !isElsewhere(n));
+  const chosen = numbers.filter((n) => isTicked(n) && !isHere(n)).map((n) => n.number);
+  const choose = async () => {
+    setProblem(null);
+    setBusy(true);
+    const done = await change({
+      tool: 'own-providers.numbers.choose',
+      input: { id, numbers: chosen },
+      done: () => t('messaging.providers.numbers.used', { count: chosen.length }),
+      refresh: READS,
+      onError: (error) => {
+        setProblem(error.message);
+        void list.refresh();
+        return true;
+      },
+    });
+    setBusy(false);
+    if (done.ok) onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent title={t('messaging.providers.numbers.title')} closeLabel={t('shell.close')} data-testid="choose-numbers">
+        <div className="flex flex-col gap-3">
+          {list.error ? <ReadError error={list.error} onRetry={() => void list.refresh()} /> : null}
+          {list.loading ? <Skeleton className="h-24 w-full" /> : null}
+          {list.data && numbers.length === 0 ? <EmptyState icon={KeyRound} title={t('messaging.providers.numbers.none')} /> : null}
+          {numbers.length ? (
+            <ul className="flex max-h-96 flex-col overflow-y-auto rounded-md border border-border">
+              {numbers.map((n) => (
+                <li key={n.number} className="border-b border-border last:border-b-0" data-testid="held-number">
+                  <label className="flex items-start gap-3 px-3 py-2">
+                    <Checkbox className="mt-0.5" checked={isTicked(n)} disabled={isHere(n)} onCheckedChange={(checked) => setTicked({ ...ticked, [n.number]: checked === true })} />
+                    <span className="flex min-w-0 flex-col">
+                      <Mono>{displayPhone(n.number)}</Mono>
+                      {goesTo(n, t) ? <span className="text-small text-text-muted">{goesTo(n, t)}</span> : null}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {problem ? <Notice tone="danger" title={t('messaging.providers.numbers.refused')} description={problem} /> : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={onClose}>
+              {t('records.cancel')}
+            </Button>
+            <Button variant="primary" disabled={busy || chosen.length === 0} onClick={() => void choose()} data-testid="choose-numbers-go">
+              {t('messaging.providers.numbers.use')}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function ProvidersSection() {
   const { t } = useApp();
   const { refused } = useSettingsAccess();
   const { change } = useSettingsChange();
   const list = useToolQuery('own-providers.list', {});
   const [open, setOpen] = useState(false);
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState<ToolOutput<'own-providers.list'>['providers'][number] | null>(null);
   const readOnly = refused !== null;
   const providers = list.data?.providers ?? [];
+  const disconnect = (id: string) => change({ tool: 'own-providers.disconnect', input: { id }, done: () => t('messaging.providers.disconnected'), refresh: READS });
   return (
     <SettingsSection width="form" data-testid="settings-providers">
       <SectionHeader
@@ -206,12 +281,18 @@ export function ProvidersSection() {
             key={p.id}
             title={t(`messaging.providers.name.${p.provider}` as MessageKey)}
             aside={
-              <span className="flex gap-2">
+              <span className="flex flex-wrap justify-end gap-2">
+                {p.provider === 'twilio' ? (
+                  <Button size="sm" disabled={readOnly} onClick={() => setChoosing(p.id)} data-testid="choose-numbers-open">
+                    <Icon icon={ListChecks} size="sm" />
+                    {t('messaging.providers.numbers.choose')}
+                  </Button>
+                ) : null}
                 <Button size="sm" disabled={readOnly} onClick={() => void change({ tool: 'own-providers.check', input: { id: p.id }, done: (r) => t(r.status === 'healthy' ? 'messaging.providers.healthy' : 'messaging.providers.failing'), refresh: READS })}>
                   <Icon icon={RefreshCw} size="sm" />
                   {t('messaging.providers.check')}
                 </Button>
-                <Button size="sm" variant="danger" disabled={readOnly} onClick={() => void change({ tool: 'own-providers.disconnect', input: { id: p.id }, done: () => t('messaging.providers.disconnected'), refresh: READS })}>
+                <Button size="sm" variant="danger" disabled={readOnly} onClick={() => (p.provider === 'twilio' && p.numbers.length ? setLeaving(p) : void disconnect(p.id))} data-testid={`provider-disconnect-${p.provider}`}>
                   <Icon icon={Unplug} size="sm" />
                   {t('messaging.channels.disconnect')}
                 </Button>
@@ -228,7 +309,23 @@ export function ProvidersSection() {
           </SettingsCard>
         ))
       )}
-      {open ? <ConnectDialog open={open} onOpenChange={setOpen} providers={providers} carriers={{ own: list.data?.ownCarrier ?? OPEN, sip: list.data?.sipCarrier ?? OPEN }} /> : null}
+      {leaving ? (
+        <ConfirmDialog
+          open
+          title={t('messaging.providers.disconnectTitle')}
+          description={t('messaging.providers.numbers.stillHere', { numbers: leaving.numbers.map((n) => displayPhone(n)).join(', ') })}
+          confirm={t('messaging.channels.disconnect')}
+          keep={t('records.cancel')}
+          onConfirm={() => {
+            void disconnect(leaving.id);
+            setLeaving(null);
+          }}
+          onClose={() => setLeaving(null)}
+          testId="provider-disconnect"
+        />
+      ) : null}
+      {choosing ? <ChooseNumbersDialog id={choosing} onClose={() => setChoosing(null)} /> : null}
+      {open ? <ConnectDialog open={open} onOpenChange={setOpen} onChoose={setChoosing} providers={providers} carriers={{ own: list.data?.ownCarrier ?? OPEN, sip: list.data?.sipCarrier ?? OPEN }} /> : null}
     </SettingsSection>
   );
 }

@@ -295,6 +295,48 @@
       "when": 1796579244000,
       "tag": "0042_legacy_blocked_texts",
       "breakpoints": false
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796579245000,
+      "tag": "0043_model_choice",
+      "breakpoints": false
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798056000000,
+      "tag": "0044_waiting_for_a_person",
+      "breakpoints": false
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798070400000,
+      "tag": "0045_account_assistant_jobs",
+      "breakpoints": false
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798070400100,
+      "tag": "0046_browser_tasks_end",
+      "breakpoints": false
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1799700300000,
+      "tag": "0047_erased_codes",
+      "breakpoints": false
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1799700800000,
+      "tag": "0048_erased_callers",
+      "breakpoints": false
     }
   ]
 }

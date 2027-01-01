@@ -6,1576 +6,321 @@
       "id": "phone.number.buy",
       "title": "Buy a phone number",
       "behaviour": "Admins search numbers by country, a place picked from a list (a US or Canadian area code, a town elsewhere),digits and abilities (SMS, MMS, voice) and buy local, mobile or toll-free numbers, at home or abroad, where the carrier offers them. A bought number becomes a Channel account at once, and its monthly price is charged to the Wallet. Countries with registration rules need an approved regulatory bundle first. New Accounts have a cap on how many numbers they buy until they are established. Each number records where its service is used, for telecom fees and taxes.",
-      "tools": ["phone-numbers.places", "phone-numbers.search", "phone-numbers.buy"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme",
-          "when": "they search area code 202 for numbers with SMS and voice, and buy +12025550123",
-          "then": "the number shows as a Channel account in Acme with SMS and voice, the Wallet is charged its first month, and one Activity log entry names the Admin",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme",
-          "when": "they buy a number",
-          "then": "refused with the permission error; nothing is bought",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme's Wallet cannot cover a number's first month",
-          "when": "they buy a number",
-          "then": "nothing is bought, and the error says the Wallet is short, with a way to fund it",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "needs": ["phone.number.regulatory"],
-          "given": "Acme has no approved UK regulatory bundle",
-          "when": "they buy a UK local number",
-          "then": "refused, saying a UK bundle must be approved first, with a way to start one; nothing is bought",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Harbor is a new Account at its cap on numbers",
-          "when": "they buy one more number for Acme",
-          "then": "refused, naming the cap and how it rises; nothing is bought",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in the phone system and a spending cap below a number's monthly price",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme",
-          "when": "it buys a number",
-          "then": "the purchase waits for a person's approval in the Approvals list, because it is above the Grant's cap; nothing is bought until someone approves",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme main number belongs to Acme",
-          "when": "they fetch Acme main number by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "in-app assistant acting for an Admin",
-          "principal": "in-app-assistant", "approval": true,
-          "needs": ["ai.assistant.preview-card"],
-          "given": "Acme",
-          "when": "the Admin asks it for a local number in area code 312",
-          "then": "it shows a preview card with the number and its monthly cost; nothing is bought until the Admin confirms",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.buy.ac8"
-        }
+      "tools": [
+        "phone-numbers.places",
+        "phone-numbers.search",
+        "phone-numbers.buy"
       ]
     },
     {
       "id": "phone.number.release",
       "title": "Release a number and restore it",
       "behaviour": "Releasing a number stops its calls and texts at once and moves it to the trash for 30 days, with its registrations kept, so it can be restored. Its rent stops at the end of the month already paid. After 30 days the number goes back to the carrier for good. The release answer names what still used the number, such as an IVR, a number pool or a workflow.",
-      "tools": ["phone-numbers.release", "phone-numbers.restore", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "nothing uses Acme sales number",
-          "when": "they release it",
-          "then": "a call to it hears that the number is not in service, a text to it never reaches the inbox, it shows in the trash with its release date, and the Activity log names the Admin",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.release.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme sales number",
-          "when": "they release it",
-          "then": "refused with the permission error; it keeps working",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.release.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme sales number was released 31 days ago",
-          "when": "they restore it",
-          "then": "the error says the number has gone back to the carrier; nothing changes",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.release.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "Admin role",
-          "given": "they released Acme sales number a minute ago",
-          "when": "they restore it",
-          "then": "it takes calls and texts again with its routing and registrations unchanged",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.release.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["phone.ivr"],
-          "given": "Acme main number has an IVR",
-          "when": "they start to release it",
-          "then": "it is released, and the answer names the IVR that used it",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.release.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in the phone system in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "nothing uses Acme sales number",
-          "when": "it releases the number",
-          "then": "it is released to the trash without approval, because it can be restored for 30 days",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.release.ac6"
-        }
+      "tools": [
+        "phone-numbers.release",
+        "phone-numbers.restore",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.number.port",
       "title": "Port numbers in and out",
       "behaviour": "Admins port numbers in with the current carrier's account details and a signed letter of authorisation, and follow each request's status and any rejection reason in plain words. The number keeps working at the old carrier until the port completes, then becomes a Channel account. For a port out, Admins get the number's port-out PIN; a completed port out closes the Channel account and keeps its conversations.",
-      "tools": ["phone-ports.create", "phone-ports.get", "phone-numbers.port-out-pin", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme holds +12025550177 at another carrier",
-          "when": "they submit a port-in request with the account details and a signed authorisation",
-          "then": "the request shows as submitted, then completed when the fake carrier reports it, and the number becomes a Channel account in Acme",
-          "test": "acceptance/phone/porting.spec.ts#phone.number.port.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "the fake carrier rejected the port because the account number was wrong",
-          "when": "they open the request",
-          "then": "it shows as rejected with that reason in plain words, and they can correct and resubmit it",
-          "test": "acceptance/phone/porting.spec.ts#phone.number.port.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme holds +12025550177 at another carrier",
-          "when": "they submit a port-in request without the signed authorisation",
-          "then": "the error names the missing document; nothing is submitted",
-          "test": "acceptance/phone/porting.spec.ts#phone.number.port.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme holds +12025550177 at another carrier",
-          "when": "they submit a port-in request",
-          "then": "refused with the permission error; nothing is submitted",
-          "test": "acceptance/phone/porting.spec.ts#phone.number.port.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "a workflow still sends from Acme sales number",
-          "when": "a port out of Acme sales number completes",
-          "then": "the Channel account closes, its conversations stay readable, and Needs attention lists the workflow that still sends from it",
-          "test": "acceptance/phone/porting.spec.ts#phone.number.port.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in the phone system in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme main number",
-          "when": "it asks for the number's port-out PIN",
-          "then": "the request waits for a person's approval, because the PIN lets the number leave; nothing is shown until someone approves",
-          "test": "acceptance/phone/porting.spec.ts#phone.number.port.ac6"
-        }
+      "tools": [
+        "phone-ports.create",
+        "phone-ports.get",
+        "phone-numbers.port-out-pin",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.number.move",
       "title": "Move a number to another Sub-account",
       "behaviour": "An Admin who reaches both Sub-accounts moves a number between Sub-accounts of the same Account. It keeps its routing, and its past conversations stay with the old Sub-account. Its A2P link is removed, because the new Sub-account texts for its own Sending business, so it must join that business's campaign before texting US numbers. A move undone brings it back in no campaign, as the carrier keeps no campaign link across Sub-accounts, to be added to one again. A move to a Sub-account registered with a different carrier group is refused, because the carrier cannot move numbers between groups.",
-      "tools": ["phone-numbers.move", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Account-level Admin who reaches Acme and Birch",
-          "given": "Acme sales number, and Birch in the same carrier group",
-          "when": "they move it to Birch",
-          "then": "it shows in Birch with its routing unchanged, its old conversations stay in Acme, and both Activity logs name the Admin",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.move.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Account-level User with manage settings in the phone system who reaches only Acme",
-          "given": "Acme sales number",
-          "when": "they move it to Birch",
-          "then": "refused, because Birch is outside their reach; nothing changes",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.move.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Account-level Admin who reaches Acme and Birch",
-          "given": "Birch is registered with the other carrier group",
-          "when": "they move Acme sales number to Birch",
-          "then": "refused, saying the carrier cannot move numbers between groups; nothing changes",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.move.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Account-level Admin who reaches Acme and Birch",
-          "needs": ["phone.a2p.campaign"],
-          "given": "Acme sales number is in Acme's approved A2P campaign, and Birch has none",
-          "when": "they move it to Birch and a User in Birch texts a US number from it",
-          "then": "the text is stopped before the carrier, and Needs attention in Birch asks to add the number to a campaign",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.move.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Account-level Admin who reaches Acme and Birch",
-          "given": "they moved Acme sales number to Birch a minute ago",
-          "when": "they undo",
-          "then": "the number is back in Acme in no A2P campaign, as the carrier keeps no campaign link across Sub-accounts, and Needs attention offers to add it to Acme's campaign again",
-          "test": "acceptance/phone/numbers.spec.ts#phone.number.move.ac5"
-        }
+      "tools": [
+        "phone-numbers.move",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.number.regulatory",
       "title": "Submit regulatory bundles for numbers abroad",
       "behaviour": "Where a country requires it, the Sending business submits a regulatory bundle before buying numbers there: business details, an address in the required place and the documents the country asks for. Each bundle shows its status and any rejection reason in plain words. One approved bundle serves every number of that type in that country for that Sending business.",
-      "tools": ["regulatory-bundles.create", "regulatory-bundles.update", "regulatory-bundles.get", "regulatory-bundles.list", "regulatory-bundles.requirements", "phone-numbers.countries", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no UK bundle",
-          "when": "they submit one with a UK address and the required documents",
-          "then": "it shows as in review, then approved when the fake carrier approves it, and UK local numbers can be bought",
-          "test": "acceptance/phone/regulatory.spec.ts#phone.number.regulatory.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no UK bundle",
-          "when": "they submit a UK bundle without an address",
-          "then": "the error names the missing address; nothing is submitted",
-          "test": "acceptance/phone/regulatory.spec.ts#phone.number.regulatory.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the fake carrier rejected Acme's UK bundle because a document is unreadable",
-          "when": "they open it",
-          "then": "it shows as rejected with that reason, and they can replace the document and resubmit",
-          "test": "acceptance/phone/regulatory.spec.ts#phone.number.regulatory.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme has no UK bundle",
-          "when": "they submit one",
-          "then": "refused with the permission error; nothing is submitted",
-          "test": "acceptance/phone/regulatory.spec.ts#phone.number.regulatory.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme's UK bundle is approved, and Birch has its own Sending business",
-          "when": "they buy a UK local number using Acme's bundle",
-          "then": "not found; Birch needs its own bundle",
-          "test": "acceptance/phone/regulatory.spec.ts#phone.number.regulatory.ac5"
-        }
+      "tools": [
+        "regulatory-bundles.create",
+        "regulatory-bundles.update",
+        "regulatory-bundles.get",
+        "regulatory-bundles.list",
+        "regulatory-bundles.requirements",
+        "phone-numbers.countries",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.emergency.address",
       "title": "Save an emergency address for each number",
       "behaviour": "Each voice number holds an emergency address saved with the carrier, which emergency services receive on a 911 call. Buying a voice number asks for one, starting from the Sub-account's business address, and a number can place calls before it has one. Admins change it at any time, and choose who gets an email for each 911 call.",
-      "tools": ["phone-numbers.emergency-address.set", "emergency-contacts.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme bought +12025550123 for voice",
-          "when": "they save the business address as its emergency address",
-          "then": "the fake carrier accepts it as the number's emergency address, and the number can place calls",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.address.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Acme bought +12025550123 for voice",
-          "when": "they save an address the fake carrier cannot validate",
-          "then": "the error gives the carrier's reason, and the number keeps no emergency address",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.address.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme main number has an emergency address",
-          "when": "they change it",
-          "then": "refused with the permission error; the address is unchanged",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.address.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Admin role",
-          "given": "Harbor has no 911 email contacts",
-          "when": "they choose Sam and the Owner as 911 email contacts",
-          "then": "both are saved, and the Activity log names the Admin",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.address.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Sam, User role",
-          "given": "+12025550123 has no emergency address",
-          "when": "Sam calls Ada from it",
-          "then": "the call is placed, and the number still has no emergency address",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.address.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme main number has an emergency address",
-          "when": "they read it by the number's id",
-          "then": "not found",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.address.ac6"
-        }
+      "tools": [
+        "phone-numbers.emergency-address.set",
+        "emergency-contacts.set"
       ]
     },
     {
       "id": "phone.emergency.call",
       "title": "Let 911 calls through",
-      "behaviour": "A call to 911 goes straight through the carrier from the number's saved emergency address, with no prefix, Role, consent or Wallet check, even when the Wallet is empty. Each 911 call emails the contacts the Account chose with the number, the User, the time and the address. Agents and AI calls never place 911. In the mobile app, 911 is handed to the phone's own dialer.",
-      "tools": ["calls.start"],
-      "surfaces": ["web", "mcp", "mobile"],
-      "dependsOn": ["phone.call.outbound"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Acme main number's emergency address is saved, and Sam and the Owner are the 911 email contacts",
-          "when": "Sam dials 911 from the web softphone",
-          "then": "the fake carrier receives a 911 call from Acme main number with that address, and Sam and the Owner each get an email naming the number, Sam, the time and the address",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.call.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Sam, User role",
-          "given": "Acme's Wallet is empty",
-          "when": "Sam dials 911 from the web softphone",
-          "then": "the call goes through, with no Wallet check",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.call.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "they can open the web softphone",
-          "when": "they dial 911",
-          "then": "the call goes through, because no Role setting blocks 911",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.call.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme main number",
-          "when": "it starts a call to 911 through MCP",
-          "then": "refused; 911 is never placed by an agent",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.call.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "the fake email provider is set to fail",
-          "when": "Sam dials 911 from the web softphone",
-          "then": "the call goes through unaffected, and Needs attention says the 911 email could not be sent",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.call.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Sam, User role, in the mobile app",
-          "via": "mobile",
-          "needs": ["platform.mobile.sign-in"],
-          "given": "Sam is signed in to Acme",
-          "when": "he dials 911",
-          "then": "the app hands the call to the phone's own dialer, and no call goes through our carrier",
-          "test": "acceptance/phone/emergency.spec.ts#phone.emergency.call.ac6"
-        }
+      "behaviour": "A call to 911 goes straight through the carrier from the number's saved emergency address, with no prefix, Role, consent or Wallet check, even when the Wallet is empty. Each 911 call emails the contacts the Account chose with the number, the User, the time and the address. Agents and AI calls never place 911.",
+      "tools": [
+        "calls.start"
       ]
     },
     {
       "id": "phone.sms",
       "title": "Text from a number",
-      "behaviour": "Numbers send and receive SMS through the carrier. The message box shows the segment count and cost before sending, and characters such as emoji shorten each segment. The first text to a Contact from a number ends with \"Reply STOP to opt out.\" after an empty line, unless the Sub-account turned that line off or the text already says how to opt out. Carrier errors show in plain words. A carrier's own block after STOP is recorded and stays until the Contact texts START. New Accounts' daily texting volume rises over time, and texts above it wait for the next day.",
-      "tools": ["conversations.send", "phone.sms.estimate"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme main number has never texted Ada",
-          "when": "they write Ada a 200-character text and send it",
-          "then": "the box showed 2 segments and their cost before sending, and the fake SMS provider receives one text that ends with how to opt out",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Ada's conversation",
-          "when": "they type a 100-character text with one emoji",
-          "then": "the box shows 2 segments, because the emoji shortens each segment",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "the fake SMS provider reports that Ada's number blocked Acme main number after STOP",
-          "when": "they text Ada, after Ada also gave consent again on a web form",
-          "then": "the send is blocked before the carrier, and the message says Ada must text START",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada's number is blocked after STOP",
-          "when": "Ada texts START and they text her again",
-          "then": "the block is lifted, and the text goes",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada's conversation",
-          "when": "they text Ada",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "the fake SMS provider is set to fail with a carrier filtering error",
-          "when": "they text Bob",
-          "then": "the message shows as failed, saying the carrier filtered it as likely spam, with guidance; it is not retried",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "Acme belongs to a new Account and has reached today's texting volume",
-          "when": "they send 50 more texts",
-          "then": "the 50 wait for the next day, and the message box says when they will go",
-          "test": "acceptance/phone/sms.spec.ts#phone.sms.ac7"
-        }
+      "behaviour": "Numbers send and receive SMS through the carrier. The message box shows the segment count and cost before sending, and characters such as emoji shorten each segment. The first text to a Contact from a number ends with \"Reply STOP to opt out.\", in its language, after an empty line, unless the Sub-account turned that line off or the text already says how to opt out. Carrier errors show in plain words. A carrier's own block after STOP is recorded and stays until the Contact texts START.",
+      "tools": [
+        "conversations.send",
+        "phone.sms.estimate"
       ]
     },
     {
       "id": "phone.mms",
       "title": "Send pictures and files by MMS",
       "behaviour": "Numbers that support MMS send and receive images, short videos, audio and PDFs within the carrier's size limit. Where the recipient's country or carrier cannot take MMS, the file goes as a short-lived link in an SMS, and the conversation says so. MMS is charged at its own price.",
-      "tools": ["conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.sms", "conversations.attachments"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has a US mobile",
-          "when": "they send Ada a 400 KB JPG from Acme main number",
-          "then": "the fake SMS provider receives one MMS with the image, charged as MMS",
-          "test": "acceptance/phone/mms.spec.ts#phone.mms.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "a Contact with a mobile abroad, +4915112345678",
-          "when": "they send it a JPG from Acme main number",
-          "then": "the fake SMS provider receives an SMS with a short-lived link to the image, and the conversation says it went as a link",
-          "test": "acceptance/phone/mms.spec.ts#phone.mms.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada has a US mobile",
-          "when": "they send Ada an 8 MB video",
-          "then": "the error names the 5 MB limit; nothing is sent",
-          "test": "acceptance/phone/mms.spec.ts#phone.mms.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada has a US mobile",
-          "when": "they send Ada a JPG",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/phone/mms.spec.ts#phone.mms.ac4"
-        }
+      "tools": [
+        "conversations.send"
       ]
     },
     {
       "id": "phone.sending-number",
       "title": "Choose which number texts and calls go from",
       "behaviour": "When a User texts or calls, the number used is, in order: the one they pick, the number the Contact last used with the Sub-account, the User's own assigned number, then the Sub-account's default. The message box and softphone show it and let the User change it. Admins assign numbers to Users. A number that cannot do the job, or that the Sub-account no longer has, is never picked.",
-      "tools": ["phone-numbers.assign", "conversations.send", "calls.start"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.sms"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada last texted Acme sales number",
-          "when": "Sam replies to Ada without picking a number",
-          "then": "the reply goes from Acme sales number",
-          "test": "acceptance/phone/sending-number.spec.ts#phone.sending-number.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Bob never texted Acme, and Sam is assigned Acme main number",
-          "when": "Sam texts Bob",
-          "then": "it goes from Acme main number",
-          "test": "acceptance/phone/sending-number.spec.ts#phone.sending-number.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada last texted Acme sales number",
-          "when": "Sam picks Acme main number and sends",
-          "then": "it goes from Acme main number, and Ada's reply to it joins the same conversation",
-          "test": "acceptance/phone/sending-number.spec.ts#phone.sending-number.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme main number is unassigned",
-          "when": "they assign it to Kim",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/phone/sending-number.spec.ts#phone.sending-number.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "Acme has the voice-only number +12025550124",
-          "when": "Sam picks it to text Ada",
-          "then": "the error says that number cannot send SMS; nothing is sent",
-          "test": "acceptance/phone/sending-number.spec.ts#phone.sending-number.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Sam, User role",
-          "given": "Ada last texted Acme sales number, which has since been released",
-          "when": "Sam replies to Ada",
-          "then": "the reply goes from the default number, and the message box says why the number changed",
-          "test": "acceptance/phone/sending-number.spec.ts#phone.sending-number.ac6"
-        }
+      "tools": [
+        "phone-numbers.assign",
+        "conversations.send",
+        "calls.start"
       ]
     },
     {
       "id": "phone.delivery-status",
       "title": "See each message's delivery and fix failures",
       "behaviour": "Each SMS and MMS shows queued, sent, delivered, failed or undelivered, with the carrier's reason in plain words. Reports that arrive out of order or twice end in the right final state. An outcome the carrier never reports stays unconfirmed, never delivered. Failures the customer can fix, such as a missing registration, a suspended number or an empty Wallet, go to Needs attention with the fix, and retries never show.",
-      "tools": ["conversations.messages.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.sms"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "they texted Ada",
-          "when": "the fake SMS provider reports sent and then delivered",
-          "then": "the message shows delivered, and its detail lists both times",
-          "test": "acceptance/phone/delivery.spec.ts#phone.delivery-status.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "they texted Ada",
-          "when": "the provider reports delivered before sent, and reports delivered twice",
-          "then": "the message ends as delivered, with one delivered time",
-          "test": "acceptance/phone/delivery.spec.ts#phone.delivery-status.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the fake SMS provider is set to report undelivered because the handset is unreachable",
-          "when": "they text Bob",
-          "then": "the message shows undelivered with that reason in plain words",
-          "test": "acceptance/phone/delivery.spec.ts#phone.delivery-status.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["phone.a2p.campaign", "workflows.action.send"],
-          "given": "Acme main number is in no approved A2P campaign",
-          "when": "a workflow texts 10 US Contacts from it",
-          "then": "none reach the carrier, each shows blocked with that reason, and Needs attention has one item with the fix",
-          "test": "acceptance/phone/delivery.spec.ts#phone.delivery-status.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, was texted",
-          "when": "they open that message's detail by id",
-          "then": "not found",
-          "test": "acceptance/phone/delivery.spec.ts#phone.delivery-status.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme texted Ada",
-          "when": "they open that message's detail by id",
-          "then": "not found",
-          "test": "acceptance/phone/delivery.spec.ts#phone.delivery-status.ac6"
-        }
+      "tools": [
+        "conversations.messages.get"
       ]
     },
     {
       "id": "phone.number.lookup",
       "title": "Check what kind of number a phone is",
       "behaviour": "Before the first text to a phone, and on request, the number is looked up through the carrier for its line type (mobile, landline or internet), carrier and validity, and the result is kept on the Contact's phone for 30 days. Texts to a landline or an invalid number are refused before sending with that reason. An unknown line type is treated by the consent check as a mobile. Each lookup is charged to the Wallet, and Admins can turn automatic lookups off.",
-      "tools": ["phone-lookups.run", "contacts.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.sms"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Bob's phone has never been looked up",
-          "when": "they text Bob",
-          "then": "the lookup runs first and is charged, Bob's phone shows mobile with its carrier, and the text goes",
-          "test": "acceptance/phone/lookup.spec.ts#phone.number.lookup.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "the fake carrier reports that Cy's new phone +12025550170 is a landline",
-          "when": "they text Cy",
-          "then": "refused before sending, saying the number is a landline; no text is charged",
-          "test": "acceptance/phone/lookup.spec.ts#phone.number.lookup.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Bob's phone was looked up 10 days ago",
-          "when": "they text Bob again",
-          "then": "no new lookup runs or is charged",
-          "test": "acceptance/phone/lookup.spec.ts#phone.number.lookup.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Bob's phone has never been looked up",
-          "when": "they run a lookup on Bob's phone",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/phone/lookup.spec.ts#phone.number.lookup.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "automatic lookups are off for Acme",
-          "when": "a User texts a phone never looked up",
-          "then": "no lookup runs, the text goes, and the phone shows as not checked",
-          "test": "acceptance/phone/lookup.spec.ts#phone.number.lookup.ac5"
-        }
+      "tools": [
+        "phone-lookups.run",
+        "contacts.get"
       ]
     },
     {
       "id": "phone.a2p.brand",
       "title": "Register the business for US texting",
-      "behaviour": "Before texting US numbers from local numbers, a Sending business registers its A2P brand: legal name, tax id or sole-proprietor details, address, website and contact. Sole proprietors confirm by a one-time code. The registration shows its status and any failure reason in plain words with the fix, and fees go through the Wallet. The carrier group is picked by brand type at registration and never changes. Sub-accounts share a brand only when they share a Sending business.",
-      "tools": ["a2p-brands.create", "a2p-brands.update", "a2p-brands.get", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme's Sending business has a tax id",
-          "when": "they submit its brand",
-          "then": "it shows as pending, then approved when the fake carrier approves it, and the fee is charged to the Wallet",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.brand.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "the fake carrier failed Acme's brand because the tax id does not match the legal name",
-          "when": "they open the brand",
-          "then": "it shows failed with that reason in plain words and a way to correct and resubmit",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.brand.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no brand",
-          "when": "they submit a brand without an address",
-          "then": "the error names the missing address; nothing is submitted or charged",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.brand.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme has no brand",
-          "when": "they submit a brand",
-          "then": "refused with the permission error; nothing is submitted",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.brand.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme registered as a sole proprietor and confirmed the one-time code",
-          "when": "they look at its carrier group",
-          "then": "it is the group for lightly verified brands, and no way to change it is offered",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.brand.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Birch is a different legal entity from Acme",
-          "when": "they link Acme's brand to Birch",
-          "then": "refused; Birch must register its own Sending business",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.brand.ac6"
-        }
+      "behaviour": "Before texting US numbers from local numbers, a Sending business registers its A2P brand: legal name, tax id or sole-proprietor details, address, website and contact. It is one form with what the business texts about, filled from the business profile and kept as a draft at any time. Sole proprietors confirm by a one-time code. The registration shows its status and any failure reason in plain words with the fix, and fees go through the Wallet. The carrier group is picked by brand type at registration and never changes. Sub-accounts share a brand only when they share a Sending business.",
+      "tools": [
+        "a2p-brands.create",
+        "a2p-brands.update",
+        "a2p-brands.get",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.a2p.campaign",
       "title": "Register what the business texts about",
-      "behaviour": "A Sending business with an approved brand registers A2P campaigns: a use case its brand may register, a description, samples, how people opt in, replies and policy links. Ready-made wording fills these in. Each campaign shows its status, fees, the carriers' limits and any rejection with each problem to fix; a failed one is corrected and filed again, and a deleted one stops its monthly fee. Numbers join an approved campaign, as many as it takes; texts to US numbers outside one stop before the carrier. Toll-free numbers go through the carrier's toll-free verification the same way.",
-      "tools": ["a2p-campaigns.use-cases", "a2p-campaigns.create", "a2p-campaigns.get", "a2p-campaigns.update", "a2p-campaigns.delete", "phone-numbers.link-campaign", "toll-free.verify", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.a2p.brand", "phone.number.buy"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme's brand is approved",
-          "when": "they start from the ready-made appointment reminders campaign, review it and submit it",
-          "then": "it shows pending, then approved when the fake carrier approves it, and Acme main number joins it",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.campaign.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "the fake carrier rejected Acme's campaign because the opt-in is not described",
-          "when": "they open the campaign",
-          "then": "it shows rejected with that reason, pointing to the opt-in field",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.campaign.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme's brand is still pending",
-          "when": "they submit a campaign",
-          "then": "refused, saying the brand must be approved first; nothing is submitted",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.campaign.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Acme sales number is in no approved campaign",
-          "when": "they text Ada from it",
-          "then": "the text stops before the carrier, and Needs attention offers to add the number to Acme's campaign",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.campaign.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme's brand is approved",
-          "when": "they submit a campaign",
-          "then": "refused with the permission error; nothing is submitted",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.campaign.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "given": "Acme bought a toll-free number",
-          "when": "they submit its toll-free verification",
-          "then": "it shows pending, then verified when the fake carrier verifies it, and texts from it go",
-          "test": "acceptance/phone/a2p.spec.ts#phone.a2p.campaign.ac6"
-        }
+      "behaviour": "A Sending business registers A2P campaigns: a use case its brand may register, a description, samples, how people opt in, replies and policy links. Ready-made wording fills in all but how people opt in. A campaign waits for its brand, then files itself. Each shows its status, fees, the carriers' limits and each problem to fix; a failed one is corrected and filed again; a deleted one stops its monthly fee. Numbers join an approved campaign by themselves when asked, or by hand; texts to US numbers outside one stop before the carrier. Toll-free numbers go through toll-free verification.",
+      "tools": [
+        "a2p-campaigns.use-cases",
+        "a2p-campaigns.create",
+        "a2p-campaigns.get",
+        "a2p-campaigns.update",
+        "a2p-campaigns.delete",
+        "phone-numbers.link-campaign",
+        "toll-free.verify",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.call.outbound",
       "title": "Call from the web softphone",
       "behaviour": "Users call a Contact or any number from the web softphone, from a chosen number, with mute, hold, keypad and a call script. Each call reserves Wallet time in blocks that extend while it runs, and shows in the conversation with its direction, duration and outcome. The consent check runs before dialling. A voice number needs a saved emergency address before it can call, and high-risk destinations stay off until an Admin turns them on.",
-      "tools": ["calls.start", "calls.update", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy", "phone.emergency.address"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Acme main number",
-          "when": "Sam calls Ada from the web softphone and the fake carrier keeps them connected for 3 minutes",
-          "then": "Ada's conversation shows an outbound call of 3 minutes by Sam, and the Wallet is charged for 3 minutes",
-          "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Acme main number",
-          "when": "they call Ada",
-          "then": "refused with the permission error; nothing is dialled",
-          "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Sam, User role",
-          "given": "Acme's Wallet cannot cover the first block",
-          "when": "Sam calls Ada",
-          "then": "the call does not start; Needs attention says the Wallet is empty, with a way to fund it, to the Owner who can top up, and shows Sam nothing about the Wallet",
-          "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Sam, User role",
-          "given": "the Wallet covers 2 blocks",
-          "when": "Sam's call with Ada runs past them",
-          "then": "a warning tone plays, and the call ends when the next block cannot be reserved",
-          "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "calls to a high-risk destination are off for Acme",
-          "when": "Sam calls a number there",
-          "then": "refused, saying the destination is off and that an Admin can turn it on",
-          "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Lee, User role in Birch",
-          "given": "Acme main number belongs to Acme",
-          "when": "he calls +12025550143 from Acme main number",
-          "then": "not found; nothing is dialled",
-          "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac6"
-        }
+      "tools": [
+        "calls.start",
+        "calls.update",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.call.route",
       "title": "Route inbound calls",
-      "behaviour": "Each number routes inbound calls to chosen Users all at once or in round robin, by working hours, through an IVR, or to an outside number, with voicemail when nobody answers. The softphone rings with the Contact's name, and a missed call shows in the conversation and sends Notifications. Forwarding that would loop back to one of our numbers is refused. With an empty Wallet, an inbound call skips AI and goes to voicemail or forwarding, as the number is set.",
-      "tools": ["phone-numbers.update", "calls.answer", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kim, User role",
-          "given": "Acme main number rings Sam and Kim at once",
-          "when": "Ada calls and Kim answers",
-          "then": "Sam's softphone stops ringing, Kim is connected, and Ada's conversation shows an inbound call answered by Kim",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Acme main number uses round robin over Sam and Kim",
-          "when": "three calls arrive one after another",
-          "then": "they ring Sam, then Kim, then Sam",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "working hours are 9am to 5pm, and calls outside them go to voicemail",
-          "when": "Ada calls at 7pm",
-          "then": "she reaches voicemail, and no softphone rings",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme sales number forwards to Acme main number",
-          "when": "they set Acme main number to forward to Acme sales number",
-          "then": "the error says the forwarding would loop; nothing is saved",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme main number rings Sam and Kim",
-          "when": "they change its routing",
-          "then": "refused with the permission error; the routing is unchanged",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["ai.live-agent.voice"],
-          "given": "Acme's Wallet is empty, and a Live AI agent answers Acme main number with voicemail as the fallback",
-          "when": "Ada calls",
-          "then": "no AI answers, and the call goes to voicemail",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they changed Acme main number's routing a minute ago",
-          "when": "they undo",
-          "then": "the previous routing is back, and the next call follows it",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "given": "Sam and Kim are both on other calls",
-          "when": "Ada calls Acme main number",
-          "then": "the call goes to voicemail after the ring time, and Sam and Kim each get a missed-call Notification",
-          "test": "acceptance/phone/routing.spec.ts#phone.call.route.ac8"
-        }
+      "behaviour": "Each number says who answers it, and nothing else decides: chosen Users all at once or in round robin, the User who owns the calling Contact and then the others, a phone menu, a Live AI agent or an outside number; who takes it if nobody answers (voicemail, another number or a Live AI agent); and where calls go outside working hours. The softphone rings with the Contact's name, and a missed call shows in the conversation and sends Notifications. Forwarding that would loop back to one of our numbers is refused. With the Wallet too low for AI, a call skips AI and goes on to whoever is next.",
+      "tools": [
+        "phone-numbers.update",
+        "calls.answer",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.forward",
       "title": "Forward calls and texts to a mobile",
-      "behaviour": "A number or a User can forward unanswered or all inbound calls to an outside phone; forwarded calls show in the conversation with their outcome. A User can also have inbound texts forwarded to their mobile; their reply from that mobile reaches the Contact from the business number, passes the same consent check, and shows in the conversation under the User.",
-      "tools": ["phone-numbers.update", "users.phone-settings.update", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme main number forwards unanswered calls to +12025550188 after 20 seconds",
-          "when": "Ada calls and nobody answers in the softphone",
-          "then": "the fake carrier forwards the call to +12025550188, and Ada's conversation shows it as forwarded with its outcome",
-          "test": "acceptance/phone/forwarding.spec.ts#phone.forward.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam forwards texts to his mobile +12025550188",
-          "when": "Ada texts Acme main number and Sam replies from that mobile",
-          "then": "Sam's mobile got Ada's text, and Ada receives Sam's reply from Acme main number, shown in her conversation under Sam",
-          "test": "acceptance/phone/forwarding.spec.ts#phone.forward.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme main number",
-          "when": "they set it to forward to 12345",
-          "then": "the error says the number is not valid; nothing is saved",
-          "test": "acceptance/phone/forwarding.spec.ts#phone.forward.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme main number",
-          "when": "they change its forwarding",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/phone/forwarding.spec.ts#phone.forward.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Sam, User role",
-          "needs": ["consent.opt-out"],
-          "given": "Sam forwards texts to his mobile, and Ada replied STOP",
-          "when": "Sam replies to Ada from his mobile",
-          "then": "the reply is blocked, and Sam's mobile gets a text saying why",
-          "test": "acceptance/phone/forwarding.spec.ts#phone.forward.ac5"
-        }
+      "behaviour": "A number can send its calls, or those nobody answers, to an outside phone, and a User can forward unanswered or all of their own; forwarded calls show in the conversation with their outcome. A User can also have inbound texts forwarded to their mobile; their reply from that mobile reaches the Contact from the business number, passes the same consent check, and shows in the conversation under the User.",
+      "tools": [
+        "phone-numbers.update",
+        "users.phone-settings.update",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.ivr",
       "title": "Build a phone menu",
       "behaviour": "Admins build an IVR for a number: a greeting from text-to-speech or an uploaded recording; key presses that lead to Users, round-robin groups, voicemail, an outside number or another menu; hold music while calls wait; and what happens on no input or a wrong key. Working hours can pick a different menu. Each publish is a version, and an earlier version can be restored. This is the only phone menu engine: workflows add CRM steps to a menu's choices, but never build menus of their own.",
-      "tools": ["ivr.create", "ivr.update", "ivr.publish", "ivr.versions.restore", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme main number's menu sends 1 to Sam and 2 to Kim",
-          "when": "Ada calls and presses 2",
-          "then": "Ada hears hold music while Kim's softphone rings, and the conversation shows the call answered by Kim through option 2",
-          "test": "acceptance/phone/ivr.spec.ts#phone.ivr.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "the same menu",
-          "when": "Ada presses 7 twice and then nothing",
-          "then": "she hears the retry prompt, then reaches voicemail, as set for no input",
-          "test": "acceptance/phone/ivr.spec.ts#phone.ivr.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "a draft menu whose option 3 points to a User who has left",
-          "when": "they publish it",
-          "then": "the error names option 3, and the previous version stays live",
-          "test": "acceptance/phone/ivr.spec.ts#phone.ivr.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme main number's menu",
-          "when": "they publish a change to it",
-          "then": "refused with the permission error; the live menu is unchanged",
-          "test": "acceptance/phone/ivr.spec.ts#phone.ivr.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they published a new menu a minute ago",
-          "when": "they restore the previous version",
-          "then": "calls follow the previous menu at once",
-          "test": "acceptance/phone/ivr.spec.ts#phone.ivr.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with manage settings in the phone system in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme main number has no menu",
-          "when": "it drafts a menu from a description and publishes it",
-          "then": "the menu is live, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/phone/ivr.spec.ts#phone.ivr.ac6"
-        }
+      "tools": [
+        "ivr.create",
+        "ivr.update",
+        "ivr.publish",
+        "ivr.unpublish",
+        "ivr.delete",
+        "ivr.versions.restore",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.voicemail",
       "title": "Leave and play voicemail",
       "behaviour": "Each number, and each User, has a voicemail greeting from text-to-speech or a recording. Voicemails arrive in the Contact's conversation with the recording and, where transcription is on, a transcript, and Notifications go to the Users set for that number. A voicemail is never counted as an answered call.",
-      "tools": ["voicemail.greeting.set", "conversations.messages.get", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme main number sends unanswered calls to voicemail, and rings Sam and Kim",
-          "when": "Ada leaves a 30-second message",
-          "then": "Ada's conversation shows a voicemail with the recording, and Sam and Kim get a Notification",
-          "test": "acceptance/phone/voicemail.spec.ts#phone.voicemail.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "Ada left a voicemail",
-          "when": "they look at the call",
-          "then": "it shows as missed with voicemail, never as answered, in the conversation and in the call Metrics",
-          "test": "acceptance/phone/voicemail.spec.ts#phone.voicemail.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme main number has a greeting",
-          "when": "they upload a greeting in an unsupported file type",
-          "then": "the error names the accepted types, and the old greeting stays",
-          "test": "acceptance/phone/voicemail.spec.ts#phone.voicemail.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, left a voicemail",
-          "when": "they play it by id",
-          "then": "not found",
-          "test": "acceptance/phone/voicemail.spec.ts#phone.voicemail.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "Acme main number has a greeting",
-          "when": "they change the number's greeting",
-          "then": "refused with the permission error; the greeting is unchanged",
-          "test": "acceptance/phone/voicemail.spec.ts#phone.voicemail.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam has no greeting of his own",
-          "when": "he records one",
-          "then": "Contacts who reach Sam's voicemail hear it",
-          "test": "acceptance/phone/voicemail.spec.ts#phone.voicemail.ac6"
-        }
+      "tools": [
+        "voicemail.greeting.set",
+        "conversations.messages.get",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.voicemail.drop",
-      "title": "Leave a voicemail without ringing",
-      "behaviour": "Users and workflows leave a recorded message in a Contact's voicemail without ringing the phone, where the carrier supports it. The consent check runs first, and the recording must name the Sending business. The drop shows in the conversation with its result and is charged to the Wallet when delivered. A drop that cannot be delivered fails; it never turns into a ringing call.",
-      "tools": ["voicemail-drops.send", "voicemail-drops.recordings.create", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["consent.record"],
-          "given": "Ada gave written consent to prerecorded marketing calls from Acme, and Acme has the recording 'Spring offer'",
-          "when": "they drop it into Ada's voicemail from Acme main number",
-          "then": "the fake carrier delivers it without ringing, Ada's conversation shows a delivered voicemail drop, and the Wallet is charged",
-          "test": "acceptance/phone/voicemail-drop.spec.ts#phone.voicemail.drop.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Acme has the recording 'Spring offer'",
-          "when": "they drop it into Ada's voicemail",
-          "then": "refused with the permission error; nothing reaches the carrier",
-          "test": "acceptance/phone/voicemail-drop.spec.ts#phone.voicemail.drop.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the fake carrier cannot drop into Ada's voicemail",
-          "when": "they drop 'Spring offer' to Ada",
-          "then": "the drop shows as failed with the reason, Ada's phone never rings, and nothing is charged",
-          "test": "acceptance/phone/voicemail-drop.spec.ts#phone.voicemail.drop.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no drop recordings",
-          "when": "they save a recording that does not name Acme's Sending business",
-          "then": "the error says a drop must name the Sending business; nothing is saved",
-          "test": "acceptance/phone/voicemail-drop.spec.ts#phone.voicemail.drop.ac4"
-        }
+      "title": "Leave a recorded voicemail",
+      "behaviour": "Users and workflows call a Contact and leave a recording if voicemail picks up. The phone rings as with any call; if a person answers, they hear nothing and the call hangs up. The consent check runs first. A drop goes only between 8 am and 9 pm where the Contact is and is refused outside those hours. It shows in the conversation with its result, and an answered call is charged to the Wallet.",
+      "tools": [
+        "voicemail-drops.send",
+        "voicemail-drops.recordings.create",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.call.transfer",
       "title": "Transfer calls and add a third person",
       "behaviour": "During a call, Users transfer it to another User or an outside number, at once or after speaking to them first, or add a third person to make a three-way call. Each leg shows in the conversation, and the Wallet is charged for every leg we connect. A transfer nobody answers comes back to the User.",
-      "tools": ["calls.transfer", "calls.add-participant", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.outbound", "phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam is on a call with Ada",
-          "when": "he transfers it to Kim after speaking to her first",
-          "then": "Ada is connected to Kim, Sam leaves, and the conversation shows the transfer from Sam to Kim",
-          "test": "acceptance/phone/transfer.spec.ts#phone.call.transfer.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam is on a call with Ada",
-          "when": "he adds Bob's number as a third person",
-          "then": "all three hear each other, and the Wallet is charged for the added leg",
-          "test": "acceptance/phone/transfer.spec.ts#phone.call.transfer.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Sam, User role",
-          "given": "Sam transfers Ada to Kim",
-          "when": "Kim does not answer within 20 seconds",
-          "then": "Ada is back with Sam",
-          "test": "acceptance/phone/transfer.spec.ts#phone.call.transfer.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Sam, User role",
-          "given": "Sam is on a call with Ada, and Lee does not reach Acme",
-          "when": "he transfers the call to Lee",
-          "then": "refused, saying Lee cannot take Acme's calls; Ada stays with Sam",
-          "test": "acceptance/phone/transfer.spec.ts#phone.call.transfer.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam is on a call with Ada, and calls to a high-risk destination are off",
-          "when": "he transfers the call to a number there",
-          "then": "refused, saying the destination is off; Ada stays with Sam",
-          "test": "acceptance/phone/transfer.spec.ts#phone.call.transfer.ac5"
-        }
+      "tools": [
+        "calls.transfer",
+        "calls.add-participant",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.call.recording",
       "title": "Record calls with a notice",
-      "behaviour": "Admins turn recording on for a number or for all calls. Whenever recording or transcription is on, a fixed notice plays at the start and whenever someone joins, before anything is kept. Anyone can ask to stop, and one tap stops recording and transcription for the rest of the call. Recordings show in the conversation, follow the Contact's visibility, and are kept for the Sub-account's chosen period.",
-      "tools": ["phone-numbers.update", "calls.recording.stop", "calls.recording.get", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.outbound", "phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "recording is on for Acme main number",
-          "when": "Sam calls Ada and they talk for 2 minutes",
-          "then": "Ada heard the notice before anything was kept, the recording starts with the notice, and it shows in Ada's conversation",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Sam, User role",
-          "given": "a recorded call between Sam and Ada",
-          "when": "Sam adds Kim to the call",
-          "then": "the notice plays again when Kim joins",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Sam, User role",
-          "given": "a recorded call between Sam and Ada",
-          "when": "Ada asks to stop and Sam taps stop",
-          "then": "recording and transcription stop for the rest of the call, and the saved recording ends there",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "recording is on for Acme main number",
-          "when": "they try to turn the recording notice off",
-          "then": "refused, saying the notice is required whenever recording or transcription is on; nothing changes",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, has a recorded call",
-          "when": "they play it by id",
-          "then": "not found",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without manage settings in the phone system",
-          "given": "recording is off for Acme main number",
-          "when": "they turn it on",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "given": "Acme keeps recordings for 30 days",
-          "when": "a recording turns 31 days old",
-          "then": "it is deleted, and the call entry says the recording expired",
-          "test": "acceptance/phone/recording.spec.ts#phone.call.recording.ac7"
-        }
+      "behaviour": "Admins turn recording on for a number or for all calls. A number can have a notice of the business's own, in its words and language, off by default: it plays as a recorded or transcribed call starts and whenever someone joins, before anything is kept. Anyone can ask to stop, and one tap stops recording and transcription for the rest of the call. Recordings show in the conversation, follow the Contact's visibility, and are kept for the Sub-account's chosen period.",
+      "tools": [
+        "phone-numbers.update",
+        "calls.recording.stop",
+        "calls.recording.get",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.call.transcript",
       "title": "Get call transcripts and summaries",
       "behaviour": "When transcription is on, each recorded call and voicemail gets a transcript with speakers and a short summary, on the conversation and the Contact's timeline. Both are searchable, charged to the Wallet as AI usage, follow the Contact's visibility, and stop where recording was stopped during the call.",
-      "tools": ["calls.transcript.get", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.recording"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "transcription is on for Acme main number",
-          "when": "Sam and Ada finish a 3-minute recorded call",
-          "then": "within 2 minutes Ada's conversation and timeline show a transcript with both speakers and a summary, and the Wallet is charged for it",
-          "test": "acceptance/phone/transcripts.spec.ts#phone.call.transcript.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Sam, User role",
-          "given": "Ada asked to stop recording halfway through a transcribed call",
-          "when": "the transcript is ready",
-          "then": "it covers only the first half",
-          "test": "acceptance/phone/transcripts.spec.ts#phone.call.transcript.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme's Wallet cannot cover transcription",
-          "when": "a recorded call ends",
-          "then": "the recording is kept, no transcript is made, and the call entry says why",
-          "test": "acceptance/phone/transcripts.spec.ts#phone.call.transcript.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, has a transcribed call",
-          "when": "they open the transcript by id",
-          "then": "not found",
-          "test": "acceptance/phone/transcripts.spec.ts#phone.call.transcript.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["conversations.search"],
-          "given": "Ada said 'the code is 4471' on a transcribed call",
-          "when": "they search Conversations for 4471",
-          "then": "the call is a hit",
-          "test": "acceptance/phone/transcripts.spec.ts#phone.call.transcript.ac5"
-        }
+      "tools": [
+        "calls.transcript.get",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.local-presence",
       "title": "Call from a local number",
       "behaviour": "With local presence on, an outbound call goes from the Sub-account's number whose area code matches the recipient's, then one in the same state or country, then the default. Only numbers the Sub-account holds for its Sending business are used, so the shown number can always be called back.",
-      "tools": ["phone-settings.update", "calls.start", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.outbound"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "local presence is on for Acme",
-          "when": "Sam calls Ada at +12025550143",
-          "then": "the call goes from Acme main number, which shares area code 202",
-          "test": "acceptance/phone/local-presence.spec.ts#phone.local-presence.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "local presence is on for Acme",
-          "when": "Sam calls +13125550177",
-          "then": "the call goes from Acme sales number, which shares area code 312",
-          "test": "acceptance/phone/local-presence.spec.ts#phone.local-presence.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Sam, User role",
-          "given": "local presence is on, and Acme main number is the default",
-          "when": "Sam calls +14155550177",
-          "then": "the call goes from Acme main number",
-          "test": "acceptance/phone/local-presence.spec.ts#phone.local-presence.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin of Birch",
-          "given": "Birch has only Birch main number",
-          "when": "they turn local presence on",
-          "then": "the error says it needs at least two voice numbers; nothing changes",
-          "test": "acceptance/phone/local-presence.spec.ts#phone.local-presence.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "local presence is off for Acme",
-          "when": "they turn it on",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/phone/local-presence.spec.ts#phone.local-presence.ac5"
-        }
+      "tools": [
+        "phone-settings.update",
+        "calls.start",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.call.disposition",
       "title": "Set an outcome after each call",
       "behaviour": "Admins keep a list of call outcomes for the Sub-account. After a call, the User picks one; it shows on the call entry, travels with the call event for workflows, and counts in call reports. Outcomes can be required for outbound calls. Renaming an outcome keeps past calls linked to it, and a deleted outcome stays on past calls.",
-      "tools": ["call-outcomes.create", "call-outcomes.update", "call-outcomes.delete", "calls.update", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.outbound"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Acme's outcomes include 'Booked' and 'Left voicemail'",
-          "when": "Sam ends a call with Ada and picks 'Booked'",
-          "then": "the call entry shows 'Booked', and the call event carries it",
-          "test": "acceptance/phone/outcomes.spec.ts#phone.call.disposition.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Sam, User role",
-          "given": "outcomes are required for outbound calls",
-          "when": "Sam ends a call without picking one",
-          "then": "the softphone asks for an outcome before he can dial again",
-          "test": "acceptance/phone/outcomes.spec.ts#phone.call.disposition.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme has the outcome 'Booked'",
-          "when": "they add another outcome named 'Booked'",
-          "then": "the error says the name is taken; nothing is saved",
-          "test": "acceptance/phone/outcomes.spec.ts#phone.call.disposition.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme's outcomes",
-          "when": "they add an outcome",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/phone/outcomes.spec.ts#phone.call.disposition.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they deleted 'Left voicemail' a minute ago",
-          "when": "they undo",
-          "then": "the outcome is back, and past calls still show it",
-          "test": "acceptance/phone/outcomes.spec.ts#phone.call.disposition.ac5"
-        }
+      "tools": [
+        "call-outcomes.create",
+        "call-outcomes.update",
+        "call-outcomes.delete",
+        "calls.update",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.block-list",
       "title": "Block spam calls and texts",
-      "behaviour": "Inbound calls the carrier marks as likely spam show that label, and Admins choose to send them to voicemail or reject them. Users block a number: its calls are rejected and its texts kept out of the inbox, with no Notification, inbound event or Live AI agent reply, and no charge for AI. Blocking is not a consent withdrawal, and a block can be lifted.",
-      "tools": ["phone-blocks.create", "phone-blocks.delete", "phone-settings.update", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "+12025550166 keeps calling Acme main number",
-          "when": "they block it",
-          "then": "its next call is rejected, and its next text never reaches the inbox, with no Notification",
-          "test": "acceptance/phone/blocking.spec.ts#phone.block-list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "Acme sends likely-spam calls to voicemail",
-          "when": "the fake carrier marks an inbound call as likely spam",
-          "then": "the call goes to voicemail, and its entry shows the spam label",
-          "test": "acceptance/phone/blocking.spec.ts#phone.block-list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Conversations",
-          "given": "+12025550166 keeps calling Acme main number",
-          "when": "they block it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/phone/blocking.spec.ts#phone.block-list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme main number belongs to Acme",
-          "when": "they block +12025550100",
-          "then": "the error says a Sub-account cannot block its own number; nothing changes",
-          "test": "acceptance/phone/blocking.spec.ts#phone.block-list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they blocked +12025550166 a minute ago",
-          "when": "they undo",
-          "then": "its calls ring again",
-          "test": "acceptance/phone/blocking.spec.ts#phone.block-list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["ai.live-agent.voice"],
-          "given": "a Live AI agent answers Acme main number, and +12025550166 is blocked",
-          "when": "+12025550166 calls",
-          "then": "the call is rejected, and no AI usage is charged",
-          "test": "acceptance/phone/blocking.spec.ts#phone.block-list.ac6"
-        }
+      "behaviour": "On a business's own Telnyx number with Inbound Call Screening set to Flag Calls, inbound calls Telnyx marks as likely spam show that label, and Admins choose to send them to voicemail or reject them. No other carrier marks calls. Users block a number: its calls are rejected and its texts kept out of the inbox, with no Notification, inbound event or Live AI agent reply, and no charge for AI. Blocking is not a consent withdrawal, and a block can be lifted.",
+      "tools": [
+        "phone-blocks.create",
+        "phone-blocks.delete",
+        "phone-settings.update",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.outbound-identity",
       "title": "Show the business name and a verified number on calls",
       "behaviour": "Admins register the Sending business's name to show on outbound calls where carriers support it, and see whether calls are signed with full attestation. A User can verify a number the business already has elsewhere, such as an office line: the app shows a code, the carrier calls the number, and whoever answers types the code on the keypad; the carrier's report marks the number verified, and it can then be shown on outbound calls, never on texts. Only numbers that belong to the Sending business are ever shown.",
-      "tools": ["phone-numbers.display-name.set", "verified-numbers.create", "verified-numbers.verify", "phone.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.outbound"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme main number shows no business name",
-          "when": "they register the name 'Acme Plumbing' for it",
-          "then": "it shows as pending, then active when the fake carrier confirms, and outbound calls carry the name",
-          "test": "acceptance/phone/identity.spec.ts#phone.outbound-identity.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Acme's office line +12025550155 is with another carrier",
-          "when": "Sam starts verifying it, the fake carrier calls the line and whoever answers types the code the app shows on the keypad, then Sam calls Ada from it",
-          "then": "the carrier's report marks the line verified, and Ada's phone shows +12025550155",
-          "test": "acceptance/phone/identity.spec.ts#phone.outbound-identity.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam started verifying +12025550155",
-          "when": "whoever answers the fake carrier's call types a wrong code on the keypad",
-          "then": "the carrier's report marks the number failed, saying why; it is not verified, and starting again gives a new code",
-          "test": "acceptance/phone/identity.spec.ts#phone.outbound-identity.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Sam, User role",
-          "given": "+12025550155 is verified for calls",
-          "when": "Sam texts Ada from it",
-          "then": "refused, saying a verified number is shown on calls only; nothing is sent",
-          "test": "acceptance/phone/identity.spec.ts#phone.outbound-identity.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme main number shows no business name",
-          "when": "they register a name for it",
-          "then": "refused with the permission error; nothing is submitted",
-          "test": "acceptance/phone/identity.spec.ts#phone.outbound-identity.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "given": "Acme main number shows no business name",
-          "when": "they register a name longer than 15 characters",
-          "then": "the error names the 15-character limit; nothing is submitted",
-          "test": "acceptance/phone/identity.spec.ts#phone.outbound-identity.ac6"
-        }
+      "tools": [
+        "phone-numbers.display-name.set",
+        "verified-numbers.create",
+        "verified-numbers.verify",
+        "phone.events.receive"
       ]
     },
     {
       "id": "phone.number-pool",
       "title": "Track which source brings each call",
-      "behaviour": "Admins create a pool of numbers for call tracking. A small script on the Sub-account's pages shows each visitor a pool number by their source, such as an ad, a search or a link's tags. A call to that number is tied to the visitor's source and page and recorded on the Contact. When every number is in use, the least recently used one is shown again and the source is marked uncertain.",
-      "tools": ["number-pools.create", "number-pools.update", "number-pools.get", "number-pools.show"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.number.buy", "phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has a pool of 4 numbers that ring Sam",
-          "when": "a visitor arrives with utm_source=ads, sees a pool number and calls it",
-          "then": "Sam's softphone rings, and the new Contact's call shows the source ads and the page",
-          "test": "acceptance/phone/pools.spec.ts#phone.number-pool.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "all 4 pool numbers are shown to visitors right now",
-          "when": "a fifth visitor arrives and calls",
-          "then": "they got the least recently used number, and the call's source is marked uncertain",
-          "test": "acceptance/phone/pools.spec.ts#phone.number-pool.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme's Wallet cannot cover 10 numbers",
-          "when": "they create a pool of 10",
-          "then": "nothing is bought, and the error says the Wallet is short",
-          "test": "acceptance/phone/pools.spec.ts#phone.number-pool.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme has no pool",
-          "when": "they create a pool",
-          "then": "refused with the permission error; nothing is bought",
-          "test": "acceptance/phone/pools.spec.ts#phone.number-pool.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has a pool",
-          "when": "they read it by id",
-          "then": "not found",
-          "test": "acceptance/phone/pools.spec.ts#phone.number-pool.ac5"
-        }
+      "behaviour": "Admins create a pool of numbers for call tracking and choose where its calls go. A small script on the Sub-account's pages shows each visitor a pool number by their source, such as an ad, a search or a link's tags. A call to that number is tied to the visitor's source and page and recorded on the Contact. When every number is in use, the least recently used one is shown again and the source is marked uncertain.",
+      "tools": [
+        "number-pools.create",
+        "number-pools.update",
+        "number-pools.delete",
+        "number-pools.get",
+        "number-pools.show"
       ]
     },
     {
       "id": "phone.call.log",
       "title": "Log a call made elsewhere",
       "behaviour": "Users, Apps and workflows log calls that happened outside our phone system, such as on a personal phone, with the direction, number, time, duration, outcome and a note. Logged calls show in the conversation and timeline marked as logged, count in call reports as logged calls, and charge nothing.",
-      "tools": ["calls.log"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam called Ada from his own phone for 5 minutes",
-          "when": "he logs it with the outcome 'Booked'",
-          "then": "Ada's conversation shows an outbound call of 5 minutes marked as logged, and nothing is charged",
-          "test": "acceptance/phone/call-log.spec.ts#phone.call.log.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "App with a scoped key for Acme, through REST",
-          "principal": "app", "via": "rest",
-          "given": "Bob exists in Acme",
-          "when": "it logs an inbound call from Bob",
-          "then": "Bob's conversation shows the logged call, and the Activity log names the App",
-          "test": "acceptance/phone/call-log.spec.ts#phone.call.log.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Sam, User role",
-          "given": "Ada exists in Acme",
-          "when": "he logs a call with a negative duration",
-          "then": "the error names the duration; nothing is written",
-          "test": "acceptance/phone/call-log.spec.ts#phone.call.log.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Conversations",
-          "given": "Ada exists in Acme",
-          "when": "they log a call with Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/phone/call-log.spec.ts#phone.call.log.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Sam, User role",
-          "given": "Sam logged a call with Ada a minute ago",
-          "when": "he undoes",
-          "then": "the call entry is gone",
-          "test": "acceptance/phone/call-log.spec.ts#phone.call.log.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "App with a scoped key for Acme, through REST",
-          "principal": "app", "via": "rest",
-          "given": "Zygmunt exists in Birch",
-          "when": "it logs a call for Zygmunt's id",
-          "then": "not found; nothing is written",
-          "test": "acceptance/phone/call-log.spec.ts#phone.call.log.ac6"
-        }
+      "tools": [
+        "calls.log"
       ]
     },
     {
       "id": "phone.own-carrier",
       "title": "Use the Account's own Twilio or Telnyx account",
-      "behaviour": "In Settings, Advanced, an Admin connects the Account's own Twilio or Telnyx account by key. A screen says plainly what changes and offers to keep ours; accepting records the person, time and wording version. The account's numbers become Channel accounts, their usage stays on its own bill, and consent, Grants and spending caps still run in our tool layer. Keys are never shown again, health is checked, and problems go to Needs attention.",
-      "tools": ["own-providers.connect", "own-providers.disconnect", "own-providers.check"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme's own Twilio account holds two numbers",
-          "when": "they connect it with valid test keys and accept the screen",
-          "then": "both numbers show as Channel accounts marked as Acme's own account, and the acceptance is stored with the Admin, the time and the wording version",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Acme's own Twilio account",
-          "when": "they connect it with a wrong key",
-          "then": "the error says the provider rejected the key; nothing is connected or stored",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "Acme's own Twilio account",
-          "when": "they connect it",
-          "then": "refused with the permission error; nothing is stored",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in the phone system in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme's own Telnyx account",
-          "when": "it connects the Telnyx keys",
-          "then": "the connection waits for a person's approval, because it changes keys; nothing is stored until someone approves",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme's own Twilio account was suspended by Twilio",
-          "when": "the health check runs",
-          "then": "Needs attention says the account is suspended, with reconnect and switch-back fixes, and texts from its numbers stop with that reason",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada replied STOP to a number on Acme's own Twilio account",
-          "when": "they text Ada from that number",
-          "then": "our consent check blocks it before Twilio receives anything",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "given": "Acme's own Twilio keys were saved",
-          "when": "they open the connection",
-          "then": "the keys are not shown; only when and by whom they were saved",
-          "test": "acceptance/phone/own-carrier.spec.ts#phone.own-carrier.ac7"
-        }
+      "behaviour": "In Settings, Advanced, an Admin connects the Account's own Twilio or Telnyx account by key. Who connected it, and when, is recorded. Connecting a Twilio account changes nothing there: the Admin then chooses the numbers to use here, sees which another tool answers, and can add more later. The numbers in use become Channel accounts, their usage stays on its own bill, and consent, Grants and spending caps still run in our tool layer. Keys are never shown again, health is checked, and problems go to Needs attention.",
+      "tools": [
+        "own-providers.connect",
+        "own-providers.numbers.list",
+        "own-providers.numbers.choose",
+        "own-providers.disconnect",
+        "own-providers.check"
       ]
     },
     {
       "id": "phone.sip-carrier",
       "title": "Bring numbers from any SIP carrier",
-      "behaviour": "An Admin connects a SIP carrier we take calls from (Zadarma, DIDWW, FlyNumber, Twilio; others on request) with the numbers held there and, for one that signs its calls, the SIP username and password it sends. The answer names the host the carrier sends each number's calls to. The numbers become Channel accounts on the Account's own carrier, and an AI agent put on one answers its calls: the call, its transcript and its workflow triggers are as on any own-carrier number, and the Wallet pays AI usage and our fee per minute the agent is on. Calls only come in; one no AI agent takes is turned away.",
-      "tools": ["own-providers.connect", "own-providers.disconnect", "own-providers.check"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme holds a number at Zadarma, which sends calls from its own addresses with no password",
-          "when": "they connect Zadarma with the number and accept the screen",
-          "then": "the number shows as a Channel account on Acme's own carrier, and the answer names the host the carrier sends its calls to",
-          "test": "acceptance/phone/sip-carrier.spec.ts#phone.sip-carrier.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Live AI agent 'Front desk' answering a call from Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.voice"],
-          "given": "'Front desk' is on Acme's number from its SIP carrier",
-          "when": "Ada calls it and the carrier sends the call to us by SIP",
-          "then": "the agent answers in the room the call came into, and once Ada hangs up the call shows as answered with its length, the carrier's minutes are on Acme's own account, and AI usage and our SIP fee for each minute are charged to the Wallet",
-          "test": "acceptance/phone/sip-carrier.spec.ts#phone.sip-carrier.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in the phone system",
-          "given": "a number at a SIP carrier",
-          "when": "they connect the carrier",
-          "then": "refused with the permission error; nothing is connected",
-          "test": "acceptance/phone/sip-carrier.spec.ts#phone.sip-carrier.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "a number at a local telco we take no calls from yet",
-          "when": "they connect that carrier with the number",
-          "then": "refused, naming the carriers to choose from and that we add others on request; nothing is connected",
-          "test": "acceptance/phone/sip-carrier.spec.ts#phone.sip-carrier.ac4"
-        }
+      "behaviour": "An Admin connects a SIP carrier we take calls from (Zadarma, DIDWW, FlyNumber, Twilio; others on request) with the numbers held there and, for one that signs its calls, the SIP username and password it sends. The answer names the host the carrier sends each number's calls to. The numbers become Channel accounts on the Account's own carrier, and an AI agent a number sends calls to answers them: call, transcript and workflow triggers are as on any own-carrier number, and the Wallet pays AI usage and our fee per minute the agent is on. Calls only come in; one no AI agent takes is turned away.",
+      "tools": [
+        "own-providers.connect",
+        "own-providers.disconnect",
+        "own-providers.check"
       ]
     }
   ]

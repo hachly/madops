@@ -3,11 +3,13 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::record::schemas::{ID, PRINCIPAL_REF, PURPOSE};
+use madops_base::record::typed_phone;
 use madops_base::shared::email::{is_email, normalise_email};
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::wall_clock::known_time_zone;
 use madops_base::z::{self, Schema, Value};
 
 use crate::channels::channel_kind;
+use crate::ledger::UNDONE;
 
 pub fn id() -> Schema {
     ID.clone()
@@ -21,16 +23,8 @@ pub fn instant() -> Schema {
     z::bounded_instant()
 }
 
-pub fn time_zone() -> Schema {
-    z::string().refine(|v| v.as_str().is_some_and(is_named_time_zone), "a named IANA time zone, such as Europe/London")
-}
-
 pub fn zoned_instant() -> Schema {
-    z::object([("at", instant()), ("timeZone", time_zone())])
-}
-
-pub fn phone_number() -> Schema {
-    z::string().regex(r"^\+[1-9]\d{6,14}$", Some("a phone number in E.164, such as +14155550100"))
+    z::object([("at", instant()), ("timeZone", known_time_zone())])
 }
 
 pub fn email_address() -> Schema {
@@ -45,7 +39,7 @@ pub fn handle() -> Schema {
 }
 
 pub fn destination() -> Schema {
-    z::union(vec![z::object([("phone", phone_number())]), z::object([("email", email_address())]), z::object([("handle", handle())])])
+    z::union(vec![z::object([("phone", typed_phone())]), z::object([("email", email_address())]), z::object([("handle", handle())])])
 }
 
 pub fn country_code() -> Schema {
@@ -106,13 +100,14 @@ fn evidence() -> Schema {
         ("reply", z::string().nullable()),
         ("recordingFileId", id().nullable()),
         ("confirmation", confirmation().nullable()),
+        ("startedTicked", z::boolean().optional()),
     ])
 }
 
 pub fn ledger_entry() -> Schema {
     z::object([
         ("id", id()),
-        ("kind", z::enumeration(&["consent", "withdrawal", "carrier-block", "carrier-unblock", "dnd"])),
+        ("kind", z::enumeration(&["consent", "withdrawal", "carrier-block", "carrier-unblock", "dnd", UNDONE[0], UNDONE[1]])),
         ("sendingBusinessId", id()),
         ("contactId", id().nullable()),
         ("destination", destination().nullable()),
@@ -142,6 +137,7 @@ pub fn evidence_input() -> Schema {
         ("userAgent", z::string().optional()),
         ("reply", z::string().optional()),
         ("recordingFileId", id().optional()),
+        ("startedTicked", z::boolean().optional()),
     ])
 }
 
@@ -153,6 +149,7 @@ pub fn decision() -> Schema {
         ("sendingBusinessId", id()),
         ("rule", z::string().regex("^[a-z0-9-]+$", None).nullable()),
         ("fix", z::string().nullable()),
+        ("since", instant().nullable().describe("When the person opted out, for a send an opt-out stops.")),
         ("at", instant()),
     ])
 }
@@ -175,6 +172,6 @@ pub fn consent_settings() -> Schema {
         ("aiDisclosure", setting(z::string())),
         ("confirmationRequest", setting(z::string())),
         ("evidenceRetentionYears", setting(z::number().int())),
-        ("floor", z::object([("evidenceRetentionYears", z::number().int()), ("recordingNoticeCore", z::string()), ("aiDisclosureCore", z::string())])),
+        ("floor", z::object([("evidenceRetentionYears", z::number().int()), ("aiDisclosureCore", z::string())])),
     ])
 }

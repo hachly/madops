@@ -26,7 +26,7 @@ const analytics = createRoute({
   getParentRoute: parent,
   path: 'conversations/analytics',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect({ href: `/s/${params.subAccountId}/reporting?view=conversations`, replace: true });
   },
 });
@@ -34,7 +34,7 @@ const triggerLinks = createRoute({
   getParentRoute: parent,
   path: 'conversations/trigger-links',
   beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect({ href: `/s/${params.subAccountId}/marketing?type=trigger-links`, replace: true });
   },
 });

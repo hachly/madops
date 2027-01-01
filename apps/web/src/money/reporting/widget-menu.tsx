@@ -15,7 +15,7 @@ import { REPORT_READS, type Dashboard, type Period, type Widget } from './types.
 import { isUnsaved, useEdit, widgetOn } from './unsaved.ts';
 
 const NONE = 'none';
-const counts = (widget: Widget) => widget.metric !== null && !['heading', 'text', 'image', 'embed', 'upcoming-bookings', 'unread-conversations', 'my-tasks'].includes(widget.type);
+const counts = (widget: Widget) => widget.metric !== null && !['heading', 'text', 'image', 'embed', 'upcoming-bookings', 'unread-conversations', 'my-tasks', 'low-stock'].includes(widget.type);
 
 export interface ArrangeItem {
   label: string;
@@ -90,7 +90,7 @@ function RecordsDialog({ dashboard, widget, period, title, onClose }: { dashboar
   const { t, format } = useApp();
   const { subAccountId } = useParams({ strict: false });
   const query = useToolQuery('metrics.records', {
-    ...(isUnsaved(dashboard) ? (widget.metric ? { metric: widget.metric } : {}) : { dashboardId: dashboard.id, widgetId: widget.id }),
+    ...(isUnsaved(dashboard) ? (widget.metric ? { metric: widget.metric, ...(widget.dateBy && widget.metric.startsWith('calendars.') ? { dateBy: widget.dateBy } : {}) } : {}) : { dashboardId: dashboard.id, widgetId: widget.id }),
     period: widget.period ?? period,
     limit: 100,
   });
@@ -136,6 +136,8 @@ function EditWidgetDialog({ dashboard, widget, title, onClose }: { dashboard: Da
   const [name, setName] = useState(widget.title ?? '');
   const [compare, setCompare] = useState(widget.compare);
   const [riseIsGood, setRiseIsGood] = useState(widget.riseIsGood);
+  const [dateBy, setDateBy] = useState(widget.dateBy ?? 'appointment');
+  const byDay = spec?.dateBy.includes('appointment');
   const [breakdown, setBreakdown] = useState(widget.breakdowns[0] ?? NONE);
   const [error, setError] = useState<ToolCallError | null>(null);
   const edit = useEdit(dashboard);
@@ -148,7 +150,7 @@ function EditWidgetDialog({ dashboard, widget, title, onClose }: { dashboard: Da
         widgetId: widgetOn(saved, dashboard, widget).id,
         version: saved.version,
         title: name.trim(),
-        ...(counts(widget) ? { compare, riseIsGood, breakdowns: breakdown === NONE ? [] : [breakdown] } : {}),
+        ...(counts(widget) ? { compare, riseIsGood, ...(byDay ? { dateBy } : {}), breakdowns: breakdown === NONE ? [] : [breakdown] } : {}),
       },
       manage: false,
       refresh: REPORT_READS,
@@ -189,6 +191,19 @@ function EditWidgetDialog({ dashboard, widget, title, onClose }: { dashboard: Da
                           {spec.breakdownNames[b] ?? b}
                         </SelectItem>
                       ))}
+                    </SelectContent>
+                  </Select>
+                </FieldRow>
+              ) : null}
+              {byDay ? (
+                <FieldRow label={t('money.appointments.dateBy')} htmlFor="edit-widget-date-by">
+                  <Select value={dateBy} onValueChange={(v) => setDateBy(v === 'booked' ? 'booked' : 'appointment')}>
+                    <SelectTrigger id="edit-widget-date-by" data-testid="edit-widget-date-by">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="appointment">{t('money.appointments.dateBy.appointment')}</SelectItem>
+                      <SelectItem value="booked">{t('money.appointments.dateBy.booked')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </FieldRow>

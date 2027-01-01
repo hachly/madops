@@ -10,28 +10,31 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::js::date_parse;
 use madops_base::json::{canonical_json, iso_ms, js_number, stringify};
-use madops_base::kit::right_in_words;
+use madops_base::kit::{module_in_words, right_in_words, sees_nothing};
+use madops_base::context::Ctx;
 use madops_base::record::{
-    AggregateGroup, AggregateOptions, FieldDef, FilterEnv, FilterEnvOptions, KINDS, KindSpec, LoadFields, Place, QueryOptions, Reader as Sight, Where,
-    aggregate_across, aggregate_records, check_fields, check_operators, figure_key_where, filter_env, filter_fields, forbidden, hidden_keys, hooks_of,
-    invalid, is_figure, is_linked_field, live_count, live_counts, load_fields, not_found, own, place_currency, query_records, record_names, record_values,
-    resolve_kind, rows, saved_filter_env, text, trashed_among,
+    AggregateGroup, AggregateOptions, DatedBy, FieldDef, FilterEnv, FilterEnvOptions, KINDS, KindSpec, LoadFields, Place, QueryOptions, Reader as Sight, Where,
+    account_zone, aggregate_across, aggregate_records, check_fields, check_operators, field_is_gone, figure_key_where, filter_env, filter_fields, forbidden, hidden_keys, hooks_of,
+    invalid, is_figure, is_linked_field, live_count, live_counts, load_fields, names_shown, not_found, own, place_currency, place_zone, query_records, record_names, record_values,
+    resolve_kind, rows, saved_filter_env, sight_of, text, trashed_among, unseen_objects,
 };
-use madops_base::seams::declared::reporting::{FactRecord, FactSource, FormulaOp, Measure, MetricSource, MetricUnit, OrderedMetricDefinition, RecordSource};
+use madops_base::seams::declared::reporting::{FactRecord, FactSource, FormulaOp, FormulaSource, Measure, MetricSource, MetricUnit, OrderedMetricDefinition, RecordSource};
 use madops_base::shared::money::{as_number, micros_of, totals_by_currency};
-use madops_base::shared::wall_clock::{date_of, dates_within, weekday_of};
+use madops_base::shared::money_text::written_micros;
+use madops_base::shared::wall_clock::{DatesWithin, date_of, dates_within, weekday_of};
 use madops_base::visibility::RecordVisibility;
 use madops_base::z::number_value;
 use serde_json::{Map, Value, json};
 
-use crate::ads::{AD_BY, Opportunities, attribute_sales};
+use crate::ads::{Opportunities, Sales, WON_ON, attribute_sales, own_source};
 use crate::common::{Memo, Paths, Reader};
+use crate::names::name_rows;
 use crate::period::{Interval, Span, bucket_of, buckets, iso_span, previous_of, resolve_period};
-use crate::registry::{Registry, def as define};
+use crate::registry::{BOOKING_FACTS, Registry, TAKES_PLACE, def as define};
 use crate::rollups::{Counted, ROLLUP_MIN, RollupWant, TOTAL_DIM, dim_of, read_rollups, rollup_state};
 use crate::touches::{ContactSql, LATEST_SOURCES_SQL, PLACE_TOUCH_SOURCES_SQL, latest_touch_source_sql};
+use crate::words::say;
 
-pub const DEFAULT_ZONE: &str = "UTC";
 pub const DEFAULT_CURRENCY: &str = "USD";
 const MICROS: f64 = 1_000_000.0;
 pub const CLIENT_BREAKDOWN: &str = "clientId";
@@ -43,9 +46,10 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub fn broken_message(fields: &[String]) -> String {
+    pub fn broken_message(language: &str, fields: &[String]) -> String {
         let named: Vec<String> = fields.iter().map(|f| format!("\"{f}\"")).collect();
-        format!("The filter uses {}, which {} deleted.", named.join(", "), if fields.len() == 1 { "was" } else { "were" })
+        let words = if fields.len() == 1 { "It uses {fields}, which was deleted." } else { "It uses {fields}, which were deleted." };
+        say(language, words, &[("fields", &named.join(", "))])
     }
 }
 
@@ -71,7 +75,7 @@ impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Error(error) => error,
-            Failure::Broken(fields) => Error::other(Failure::broken_message(&fields)),
+            Failure::Broken(fields) => invalid("metric", Failure::broken_message("en", &fields)).into(),
         }
     }
 }
@@ -273,6 +277,8 @@ pub fn custom_id(key: &str) -> Option<&str> {
     key.strip_prefix(CUSTOM_PREFIX)
 }
 
+pub const ADDED: &str = "createdAt";
+
 static UUID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("uuid pattern"));
 
 pub async fn load_custom(db: &Db, place: &Place, id: &str) -> Result<Option<CustomRow>, Error> {
@@ -314,7 +320,31 @@ async fn custom_rows(db: &Db, place: &Place, id: Option<&str>) -> Result<Vec<Cus
 pub fn custom_fields_used(row: &CustomRow) -> Vec<String> {
     let mut out: Vec<String> = row.field.iter().cloned().collect();
     out.extend(filter_fields(row.filter.as_ref()));
+    out.extend(row.date_by.iter().filter(|day| *day != ADDED).cloned());
     out
+}
+
+fn name_date(def: &mut OrderedMetricDefinition, row: &CustomRow, defs: &[FieldDef]) {
+    if let (MetricSource::Records(src), Some(day)) = (&mut def.source, &row.date_by) {
+        src.dated = defs.iter().find(|d| &d.key == day).map(|d| d.name.clone());
+    }
+}
+
+pub fn note_of(def: &OrderedMetricDefinition) -> Option<(&'static str, &str)> {
+    match &def.source {
+        MetricSource::Records(RecordSource { dated: Some(date), .. }) => Some(("Counted by {date}, leaving out Records without it", date)),
+        MetricSource::Records(_) if custom_id(&def.key).is_some() && counts_on(def, ADDED) => Some(("Counted by the day each was added", "")),
+        source => source.note().or_else(|| counted_on(def)).map(|note| (note, "")),
+    }
+}
+
+fn counted_on(def: &OrderedMetricDefinition) -> Option<&'static str> {
+    match def.date_by.first()?.as_str() {
+        "cancelled" => Some("Counted on the day they were cancelled"),
+        "rescheduled" => Some("Counted on the day they were moved"),
+        "closedOn" => Some("Counted on the day they closed"),
+        _ => None,
+    }
 }
 
 pub async fn hides_custom(db: &Db, place: &Place, row: &CustomRow, visibility: &RecordVisibility) -> Result<bool, Error> {
@@ -330,11 +360,11 @@ pub async fn hides_custom(db: &Db, place: &Place, row: &CustomRow, visibility: &
 
 pub fn custom_definition(row: &CustomRow) -> OrderedMetricDefinition {
     let key = format!("{CUSTOM_PREFIX}{}", row.id);
-    let date_by = row.date_by.clone().unwrap_or_else(|| "createdAt".into());
+    let date_by = row.date_by.clone().unwrap_or_else(|| ADDED.into());
     if row.kind == "formula" {
         if let Some(formula) = &row.formula {
             let metrics: Vec<String> = formula.get("metrics").and_then(Value::as_array).map(|m| m.iter().map(text_of).collect()).unwrap_or_default();
-            let source = MetricSource::Formula(madops_base::seams::declared::reporting::FormulaSource {
+            let source = MetricSource::Formula(FormulaSource {
                 op: op_of(formula.get("op").and_then(Value::as_str).unwrap_or("")),
                 metrics: [metrics.first().cloned().unwrap_or_default(), metrics.get(1).cloned().unwrap_or_default()],
                 scale: None,
@@ -351,12 +381,14 @@ pub fn custom_definition(row: &CustomRow) -> OrderedMetricDefinition {
         empty: None,
         touch_fields: None,
         custom_fields: true,
+        without_imported: false,
+        dated: None,
     };
     define(&key, &row.name, "reporting", MetricUnit::Count, true, &["ownerId", "tags"], &["ownerId", "tags"], &[&date_by], MetricSource::Records(source))
 }
 
 pub async fn custom_catalog(reader: &Reader, place: &Place) -> Result<Vec<(OrderedMetricDefinition, CustomRow)>, Error> {
-    let mut fields: HashMap<String, (BTreeSet<String>, HashSet<String>)> = HashMap::new();
+    let mut fields: HashMap<String, (BTreeSet<String>, HashSet<String>, Vec<FieldDef>)> = HashMap::new();
     let mut visible = Vec::new();
     for row in custom_rows(&reader.db, place, None).await? {
         let mut def = custom_definition(&row);
@@ -365,28 +397,65 @@ pub async fn custom_catalog(reader: &Reader, place: &Place) -> Result<Vec<(Order
             if !used.is_empty() {
                 if !fields.contains_key(over) {
                     let defs = load_fields(&reader.db, place, Some(over), LoadFields::default()).await?;
-                    let money: HashSet<String> = defs.iter().filter(|d| d.type_ == "money").map(|d| d.key.clone()).collect();
-                    fields.insert(over.clone(), (hidden_keys(&defs, &reader.visibility), money));
+                    let standard = resolve_kind(&reader.db, place, over).await?;
+                    let money: HashSet<String> = defs.iter().filter(|d| d.type_ == "money").map(|d| d.key.clone()).chain(standard.money_columns.iter().cloned()).collect();
+                    fields.insert(over.clone(), (hidden_keys(&defs, &reader.visibility), money, defs));
                 }
-                let (hidden, money) = &fields[over];
+                let (hidden, money, defs) = &fields[over];
                 if used.iter().any(|f| hidden.contains(f)) {
                     continue;
                 }
                 if row.kind == "sum" && row.field.as_ref().is_some_and(|f| money.contains(f)) {
                     def.unit = MetricUnit::Money;
                 }
+                name_date(&mut def, &row, defs);
             }
+        }
+        if let MetricSource::Formula(formula) = &def.source {
+            def.unit = formula_unit(reader, place, formula, 1).await?;
         }
         visible.push((def, row));
     }
     Ok(visible)
 }
 
+fn unit_of(op: FormulaOp, a: MetricUnit, b: MetricUnit) -> MetricUnit {
+    let either = |unit| a == unit || b == unit;
+    match op {
+        FormulaOp::Sum | FormulaOp::Difference if a == b => a,
+        FormulaOp::Ratio if a == b || a == MetricUnit::Ratio => MetricUnit::Ratio,
+        FormulaOp::Ratio => a,
+        FormulaOp::Product if either(MetricUnit::Money) => MetricUnit::Money,
+        FormulaOp::Product if either(MetricUnit::Seconds) => MetricUnit::Seconds,
+        FormulaOp::Product if a == b => a,
+        _ => MetricUnit::Count,
+    }
+}
+
+fn formula_unit<'a>(reader: &'a Reader, place: &'a Place, formula: &'a FormulaSource, depth: usize) -> futures::future::BoxFuture<'a, Result<MetricUnit, Error>> {
+    Box::pin(async move {
+        let mut units = Vec::new();
+        for key in &formula.metrics {
+            let unit = match resolve_at(reader, place, key, "metric", depth).await {
+                Ok((def, _)) => def.unit,
+                Err(Error::Tool(_)) => return Ok(MetricUnit::Ratio),
+                Err(e) => return Err(e),
+            };
+            units.push(unit);
+        }
+        Ok(unit_of(formula.op, units[0], units[1]))
+    })
+}
+
 pub async fn resolve_metric(reader: &Reader, place: &Place, key: &str, path: &str) -> Result<(OrderedMetricDefinition, Option<CustomRow>), Error> {
+    resolve_at(reader, place, key, path, 0).await
+}
+
+async fn resolve_at(reader: &Reader, place: &Place, key: &str, path: &str, depth: usize) -> Result<(OrderedMetricDefinition, Option<CustomRow>), Error> {
     let Some(id) = custom_id(key) else {
         return match reader.registry.get(key) {
             Some(def) => Ok((def.clone(), None)),
-            None => Err(invalid(path, format!("There is no Metric \"{key}\". metrics.list lists those you may read.")).into()),
+            None => Err(invalid(path, format!("There is no Metric \"{key}\". List the Metrics to see those you may read.")).into()),
         };
     };
     let row = load_custom(&reader.db, place, id).await?;
@@ -395,12 +464,17 @@ pub async fn resolve_metric(reader: &Reader, place: &Place, key: &str, path: &st
         return Err(not_found().into());
     }
     let mut def = custom_definition(&row);
-    if let (true, Some(field), Some(over)) = (row.kind == "sum", &row.field, &row.over) {
+    if let (true, Some(over)) = (row.kind == "sum" || !counts_on(&def, ADDED), &row.over) {
         let defs = load_fields(&reader.db, place, Some(over), LoadFields::default()).await?;
-        if defs.iter().find(|d| &d.key == field).is_some_and(|d| d.type_ == "money") {
-            def.unit = MetricUnit::Money;
-            return Ok((def, Some(row)));
+        name_date(&mut def, &row, &defs);
+        if let Some(field) = &row.field {
+            if defs.iter().find(|d| &d.key == field).is_some_and(|d| d.type_ == "money") || resolve_kind(&reader.db, place, over).await?.money_columns.contains(field) {
+                def.unit = MetricUnit::Money;
+            }
         }
+    }
+    if let (MetricSource::Formula(formula), true) = (&def.source, depth <= 4) {
+        def.unit = formula_unit(reader, place, formula, depth + 1).await?;
     }
     Ok((def, Some(row)))
 }
@@ -467,6 +541,7 @@ pub struct Item {
     contacts: Option<Vec<Option<String>>>,
     hits: f64,
     day: Option<String>,
+    won_on: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -599,14 +674,26 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    fn dated_by(&self, zone: &str) -> Option<DatedBy> {
+        (self.date_by != ADDED).then(|| DatedBy { field: self.date_by.clone(), zone: zone.to_owned() })
+    }
+
     fn read<'b>(&'b self, b: &'b str) -> &'b str {
         self.reads.get(b).map_or(b, String::as_str)
     }
 }
 
+pub fn counts_on(def: &OrderedMetricDefinition, day: &str) -> bool {
+    matches!(def.source, MetricSource::Formula(_)) || def.date_by.iter().any(|d| d == day)
+}
+
+fn day_of(def: &OrderedMetricDefinition, ask: &Ask) -> String {
+    ask.date_by.clone().or_else(|| def.date_by.first().cloned()).unwrap_or_else(|| ADDED.into())
+}
+
 fn plan<'a>(def: &'a OrderedMetricDefinition, ask: &Ask) -> Result<Plan<'a>, ToolError> {
-    let date_by = ask.date_by.clone().or_else(|| def.date_by.first().cloned()).unwrap_or_else(|| "createdAt".into());
-    if !def.date_by.contains(&date_by) {
+    let date_by = day_of(def, ask);
+    if !counts_on(def, &date_by) {
         return Err(invalid("dateBy", format!("{} counts by {}, not \"{date_by}\".", def.name, def.date_by.join(" or "))));
     }
     let mut reads = IndexMap::new();
@@ -815,6 +902,9 @@ async fn record_plan(
         if env.hidden.contains(sum) {
             return Err(forbidden(&format!("Your Role hides the {sum} field of {}, which {} adds up.", env.spec.words, p.def.name), None).into());
         }
+        if field_is_gone(&env, sum) {
+            return Err(Failure::Broken(vec![sum.clone()]));
+        }
     }
     let mut allowed: Vec<String> = p.def.breakdowns.clone();
     if src.custom_fields {
@@ -858,15 +948,27 @@ async fn record_plan(
         None => None,
     };
     let touched = touch_where(touches.clone());
-    let where_: Option<Where> = match (figured, touched) {
-        (Some(figured), Some(touched)) => Some(Arc::new(move |param: &mut dyn FnMut(Value) -> String| {
-            let a = touched(param);
-            let b = figured(param);
+    let where_ = both(both(touched, figured), not_imported(src));
+    Ok(Planned { env, visibility, filter, where_, touches })
+}
+
+fn both(a: Option<Where>, b: Option<Where>) -> Option<Where> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Arc::new(move |param: &mut dyn FnMut(Value) -> String| {
+            let a = a(param);
+            let b = b(param);
             format!("{a} AND {b}")
         })),
-        (figured, touched) => figured.or(touched),
-    };
-    Ok(Planned { env, visibility, filter, where_, touches })
+        (a, b) => a.or(b),
+    }
+}
+
+fn not_imported(src: &RecordSource) -> Option<Where> {
+    src.without_imported.then(|| -> Where {
+        Arc::new(|_: &mut dyn FnMut(Value) -> String| {
+            "NOT EXISTS (SELECT 1 FROM contacts i WHERE i.sub_account_id = r.sub_account_id AND i.account_id = r.account_id AND i.id = r.id AND i.attribution ->> 'via' = 'import')".to_owned()
+        })
+    })
 }
 
 fn parts_of(src: &RecordSource, p: &Plan<'_>, keys_prefilter: Option<&Value>) -> Vec<Option<Part>> {
@@ -1024,7 +1126,7 @@ async fn record_figures(reader: &Reader, places: &[Place], src: &RecordSource, p
                     total.push(item_of(group, Map::new(), None));
                 }
             }
-            if !p.breakdowns.is_empty() {
+            if let (false, Some(grouped)) = (p.breakdowns.is_empty(), grouped) {
                 out_rows.push(item_of(grouped, keys_of(place, &[], None), None));
             }
             continue;
@@ -1041,7 +1143,7 @@ async fn record_figures(reader: &Reader, places: &[Place], src: &RecordSource, p
             let touch_dims: Vec<Option<TouchDim>> = p.breakdowns.iter().map(|b| touch_dim_of(src, p, b, part)).collect();
             let by_touch = touch_dims.iter().any(Option::is_some);
             let mut ranges: Vec<Span> = vec![span];
-            let dims = if where_.is_none() && !by_touch { rollup_dims(reader, place, src, &env, &visibility, filter.as_ref(), &read).await? } else { None };
+            let dims = if where_.is_none() && !by_touch && p.date_by == ADDED { rollup_dims(reader, place, src, &env, &visibility, filter.as_ref(), &read).await? } else { None };
             if let Some(dims) = dims {
                 let key = format!("rollups|{}|{}|{zone}", place.sub_account_id, src.kind);
                 let state = match reader.memo(&key).as_deref() {
@@ -1075,6 +1177,7 @@ async fn record_figures(reader: &Reader, places: &[Place], src: &RecordSource, p
             for range in ranges {
                 let mut ask = AggregateOptions {
                     filter: filter.as_ref(),
+                    dated_by: p.dated_by(zone),
                     created_from: Some(iso_ms(range.from)),
                     created_to: Some(iso_ms(range.to)),
                     path: Some(filter_path.clone()),
@@ -1130,7 +1233,7 @@ async fn record_figures(reader: &Reader, places: &[Place], src: &RecordSource, p
                             latest: latest_dims.contains(dim),
                         });
                     }
-                    let grouped_ask = AggregateOptions { where_: touch_where(these), group_by: read.clone(), group_path: Some(breakdowns_path.clone()), ..ask.clone() };
+                    let grouped_ask = AggregateOptions { where_: both(touch_where(these), not_imported(src)), group_by: read.clone(), group_path: Some(breakdowns_path.clone()), ..ask.clone() };
                     let (grouped, _) = aggregate_records(&reader.db, &env, &visibility, &grouped_ask).await?;
                     for group in &grouped {
                         if !latest_dims.is_empty() && group.count == 0 {
@@ -1151,12 +1254,12 @@ async fn record_figures(reader: &Reader, places: &[Place], src: &RecordSource, p
     Ok(Items { total, rows: out_rows })
 }
 
-type Together = IndexMap<String, (Vec<AggregateGroup>, AggregateGroup)>;
+type Together = IndexMap<String, (Vec<AggregateGroup>, Option<AggregateGroup>)>;
 
 async fn counted_together(reader: &Reader, places: &[Place], src: &RecordSource, p: &Plan<'_>, span: Span, zone: &str, interval: Option<Interval>) -> Out<Option<Together>> {
     let Some(first) = places.first() else { return Ok(None) };
     let Some(spec) = kind_spec(&src.kind) else { return Ok(None) };
-    if places.len() < 2 || src.filter.is_some() || p.filter.is_some() || src.sum.is_some() || p.breakdowns.iter().any(|b| b != CLIENT_BREAKDOWN) {
+    if places.len() < 2 || p.date_by != ADDED || src.filter.is_some() || p.filter.is_some() || src.sum.is_some() || p.breakdowns.iter().any(|b| b != CLIENT_BREAKDOWN) {
         return Ok(None);
     }
     if hooks_of(&src.kind).is_some_and(|h| h.query.is_some()) {
@@ -1172,15 +1275,16 @@ async fn counted_together(reader: &Reader, places: &[Place], src: &RecordSource,
         let live = live_counts(&reader.db, &first.account_id, &ids, &src.kind).await?;
         eligible.retain(|place| live.get(&place.sub_account_id).copied().unwrap_or(0) < ROLLUP_MIN);
     }
+    let mut out: Together = places.iter().filter(|place| seen.get(&place.sub_account_id).is_some_and(sees_nothing)).map(|place| (place.sub_account_id.clone(), (Vec::new(), None))).collect();
     if eligible.len() < 2 {
-        return Ok(None);
+        return Ok(Some(out));
     }
     let head = eligible[0];
     let head_sight = seen.get(&head.sub_account_id).cloned().unwrap_or_else(|| reader.visibility.clone());
     let mut env = env_of(reader, head, &src.kind, &head_sight, false).await?;
     if let Some(sight) = &env.sight {
         if sight.where_.is_some() || sight.owned.is_some() || sight.none {
-            return Ok(None);
+            return Ok(Some(out));
         }
     }
     env.sight = None;
@@ -1190,13 +1294,16 @@ async fn counted_together(reader: &Reader, places: &[Place], src: &RecordSource,
             counted.insert(place.sub_account_id.clone(), v.clone());
         }
     }
-    let ask = AggregateOptions { created_from: Some(iso_ms(span.from)), created_to: Some(iso_ms(span.to)), ..AggregateOptions::default() };
+    let ask = AggregateOptions { created_from: Some(iso_ms(span.from)), created_to: Some(iso_ms(span.to)), where_: not_imported(src), ..AggregateOptions::default() };
     let whole_ask = AggregateOptions { day_in: interval.map(|_| zone.to_owned()), ..ask.clone() };
     let whole = aggregate_across(&reader.db, &env, &counted, &whole_ask).await?;
-    let grouped = if p.breakdowns.is_empty() { Vec::new() } else { aggregate_across(&reader.db, &env, &counted, &ask).await? };
-    let mut out: Together = IndexMap::new();
+    let grouped = match interval {
+        _ if p.breakdowns.is_empty() => Vec::new(),
+        None => whole.clone(),
+        Some(_) => aggregate_across(&reader.db, &env, &counted, &ask).await?,
+    };
     for id in counted.keys() {
-        out.insert(id.clone(), (Vec::new(), AggregateGroup { keys: vec![], day: None, count: 0, sum: None, sub_account_id: None }));
+        out.insert(id.clone(), (Vec::new(), Some(AggregateGroup { keys: vec![], day: None, count: 0, sum: None, sub_account_id: None })));
     }
     for group in whole {
         if let Some(at) = out.get_mut(group.sub_account_id.as_deref().unwrap_or("")) {
@@ -1205,7 +1312,7 @@ async fn counted_together(reader: &Reader, places: &[Place], src: &RecordSource,
     }
     for group in grouped {
         if let Some(at) = out.get_mut(group.sub_account_id.as_deref().unwrap_or("")) {
-            at.1 = group;
+            at.1 = Some(group);
         }
     }
     Ok(Some(out))
@@ -1267,6 +1374,7 @@ async fn record_items(
     src: &RecordSource,
     p: &Plan<'_>,
     span: Span,
+    zone: &str,
     paths: &Paths,
     keys_prefilter: Option<&Value>,
     figure_key: Option<&Map<String, Value>>,
@@ -1282,6 +1390,7 @@ async fn record_items(
             &planned.visibility,
             &QueryOptions {
                 filter: planned.filter.as_ref(),
+                dated_by: p.dated_by(zone),
                 created_from: Some(iso_ms(span.from)),
                 created_to: Some(iso_ms(span.to)),
                 path: Some(paths.filter.clone().unwrap_or_else(|| "filter".into())),
@@ -1486,38 +1595,28 @@ async fn fill_from_contacts(reader: &Reader, places: &[Place], found: &mut [Fact
     Ok(())
 }
 
-async fn fill_from_ads(reader: &Reader, places: &[Place], found: &mut [FactRow], src: &FactSource, source_dim: &str) -> Result<(), Error> {
+async fn fill_from_ads(reader: &Reader, places: &[Place], found: &mut Vec<FactRow>, src: &FactSource, dates: &DatesWithin) -> Result<(), Error> {
     for place in places {
         let here: Vec<usize> = (0..found.len()).filter(|&i| found[i].sub_account_id == place.sub_account_id).collect();
         if here.is_empty() {
             continue;
         }
-        let visibility = reader.visibility_in(place).await?;
-        let ids: Vec<String> = here.iter().filter_map(|&i| found[i].contact_id.as_ref()).collect::<IndexSet<_>>().into_iter().cloned().collect();
-        let created = if ids.is_empty() {
-            IndexMap::new()
-        } else {
-            let env = env_of(reader, place, "contact", &visibility, false).await?;
-            record_values(&reader.db, &env, &ids, "createdAt", "field").await?
-        };
-        let mut mine: IndexMap<String, Value> = IndexMap::new();
-        if let Some(record) = &src.record {
-            let kind = env_of(reader, place, &record.kind, &visibility, false).await?;
-            if !kind.hidden.contains("source") {
-                let fact_ids: Vec<String> = here.iter().map(|&i| found[i].id.clone()).collect();
-                mine = record_values(&reader.db, &kind, &fact_ids, "source", "field").await?;
-            }
-        }
-        let source_of = |f: &FactRow| -> Option<Value> {
-            match mine.get(&f.id) {
-                Some(Value::String(s)) if !madops_base::shared::js::trim(s).is_empty() => Some(Value::String(s.clone())),
-                _ => f.dims.get(source_dim).cloned(),
-            }
-        };
-        let opportunities = if src.fact == "payment" && reader.access.looks_up() { Opportunities::Payments(reader, place) } else { Opportunities::None };
-        attribute_sales(&reader.db, place, found, &here, source_of, &created, opportunities).await?;
+        let payments = (src.fact != "won").then(|| if reader.access.looks_up() { Opportunities::Payments(reader, place) } else { Opportunities::None });
+        let sales = Sales { reader, payments, people: matches!(src.measure, Measure::Distinct(_)), days: (dates.first.to_string(), dates.after_last.to_string()) };
+        attribute_sales(&reader.db, place, found, here, sales).await?;
     }
     Ok(())
+}
+
+pub async fn seen_opportunities(reader: &Reader, place: &Place, ids: Vec<String>) -> Result<HashSet<String>, Error> {
+    let visibility = reader.visibility_in(place).await?;
+    let env = env_of(reader, place, "opportunity", &visibility, false).await?;
+    let narrows = visibility.only_assigned || visibility.record_ids.as_ref().is_some_and(|r| !r.is_empty()) || env.sight.as_ref().is_some_and(|s| s.where_.is_some() || s.none);
+    if ids.is_empty() || !narrows {
+        let trashed = trashed_among(&reader.db, place, &ids).await?;
+        return Ok(ids.into_iter().filter(|id| !trashed.contains(id)).collect());
+    }
+    Ok(query_records(&reader.db, &env, &visibility, &QueryOptions { ids: Some(ids), ..QueryOptions::default() }).await?.ids.into_iter().collect())
 }
 
 enum SeenRecords {
@@ -1589,7 +1688,7 @@ fn can_group_facts(src: &FactSource, p: &Plan<'_>) -> bool {
         return false;
     }
     match &src.measure {
-        Measure::Sum(sum) => sum == "value" && p.def.unit == MetricUnit::Money,
+        Measure::Sum(sum) => (sum == "value") == (p.def.unit == MetricUnit::Money),
         Measure::Distinct(d) => d == "contact",
         _ => true,
     }
@@ -1606,7 +1705,7 @@ async fn grouped_facts(db: &Db, src: &FactSource, p: &Plan<'_>, range: &FactRang
         params.push(value);
         format!("${}", params.len())
     };
-    let money = matches!(src.measure, Measure::Sum(_));
+    let money = p.def.unit == MetricUnit::Money && matches!(src.measure, Measure::Sum(_));
     let fields: Vec<String> = dimensions
         .iter()
         .map(|field| {
@@ -1629,11 +1728,20 @@ async fn grouped_facts(db: &Db, src: &FactSource, p: &Plan<'_>, range: &FactRang
         }
         _ => "0".to_owned(),
     };
-    let amount = if money { "sum(CASE WHEN value IN ('NaN', 'Infinity', '-Infinity') THEN 0 ELSE trunc(value) END)" } else { "count(*)" };
+    let amount = match &src.measure {
+        Measure::Sum(field) if !money => {
+            let f = param(text(field));
+            format!("sum(CASE jsonb_typeof(dims -> {f}::text) WHEN 'number' THEN (dims ->> {f}::text)::numeric ELSE 0 END)")
+        }
+        Measure::Sum(_) => "sum(CASE WHEN value IN ('NaN', 'Infinity', '-Infinity') THEN 0 ELSE trunc(value) END)".to_owned(),
+        _ => "count(*)".to_owned(),
+    };
     let condition = match &src.filter_where {
         Some(w) => {
-            let obj: Map<String, Value> = w.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            format!(" AND dims @> {}::jsonb", param(text(stringify(&Value::Object(obj)))))
+            let (absent, held): (Vec<_>, Vec<_>) = w.iter().partition(|(_, v)| v.is_null());
+            let obj: Map<String, Value> = held.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let gone: String = absent.into_iter().map(|(k, _)| format!(" AND dims -> {}::text IS NULL", param(text(k)))).collect();
+            format!(" AND dims @> {}::jsonb{gone}", param(text(stringify(&Value::Object(obj)))))
         }
         None => String::new(),
     };
@@ -1695,6 +1803,7 @@ async fn grouped_facts(db: &Db, src: &FactSource, p: &Plan<'_>, range: &FactRang
             day: local_day,
             at: 0,
             distinct: None,
+            won_on: vec![],
         });
     }
     Ok(items)
@@ -1712,6 +1821,21 @@ struct FactItems {
     records: Vec<(String, String)>,
 }
 
+fn booked_by(r: &FactRow, me: Option<&str>) -> bool {
+    me.is_some() && (r.dims.get("userId").and_then(Value::as_str) == me || r.dims.get("userIds").and_then(Value::as_array).is_some_and(|all| all.iter().any(|u| u.as_str() == me)))
+}
+
+async fn booking_limits(reader: &Reader, places: &[Place], seen: &IndexMap<String, RecordVisibility>) -> Result<Vec<(Place, Ctx)>, Error> {
+    let mut limited = Vec::new();
+    for place in places {
+        let Some(ctx) = seen.get(&place.sub_account_id).and_then(|v| reader.access.seen_with(v, place)) else { continue };
+        if sight_of(&ctx, place, "booking").await?.where_.is_some() {
+            limited.push((place.clone(), ctx));
+        }
+    }
+    Ok(limited)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Plan<'_>, span: Span, zone: &str, paths: &Paths, purpose: Purpose, keys_prefilter: Option<&Value>) -> Out<FactItems> {
     let db = &reader.db;
@@ -1726,9 +1850,18 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
     }
     check_fact_filter(p.def, p.filter.as_ref(), filter_path)?;
     check_refs(reader, p.def, p.filter.as_ref(), filter_path).await?;
-    let other = p.def.date_by.iter().position(|d| d == &p.date_by) == Some(1);
+    if src.ads && src.record.is_none() {
+        for place in places {
+            let env = env_of(reader, place, "opportunity", &reader.visibility_in(place).await?, false).await?;
+            if env.hidden.contains("value") {
+                return Err(forbidden(&format!("Your Role hides the value field of {}, which {} takes into account.", env.spec.words, p.def.name), None).into());
+            }
+        }
+    }
+    let other = p.date_by == TAKES_PLACE;
     let column = if other { "at_other" } else { "at" };
-    let dates = dates_within(span.from, span.to, zone);
+    let from = if src.running { 0 } else { span.from };
+    let dates = dates_within(from, span.to, zone);
     let mut dimensions: Vec<String> = p.breakdowns.iter().map(|b| p.read(b).to_owned()).collect();
     dimensions.extend(filter_fields(p.filter.as_ref()));
     dimensions.extend(filter_fields(keys_prefilter));
@@ -1745,7 +1878,7 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
             places.first().map_or(Param::Null, |pl| text(&pl.account_id)),
             Param::array(&sub_ids),
             text(&src.fact),
-            text(iso_ms(span.from)),
+            text(iso_ms(from)),
             text(iso_ms(span.to)),
             text(dates.first.to_string()),
             text(dates.after_last.to_string()),
@@ -1756,11 +1889,13 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
     };
     let seen = visibilities(reader, places).await?;
     let fields: Vec<String> = dimensions.iter().cloned().collect::<IndexSet<_>>().into_iter().collect();
+    let limited = if BOOKING_FACTS.contains(&src.fact.as_str()) { booking_limits(reader, places, &seen).await? } else { Vec::new() };
     if purpose == Purpose::Figure
         && reader.only_contact.is_none()
         && keys_prefilter.is_none()
         && fields.len() <= 100
         && can_group_facts(src, p)
+        && limited.is_empty()
         && places.iter().all(|place| seen.get(&place.sub_account_id).is_some_and(|v| !v.only_assigned))
     {
         let items = grouped_facts(db, src, p, &range, &fields, by_weekday).await?;
@@ -1797,12 +1932,17 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
             }
         }
     }
+    if src.fact == "sale" && !src.ads {
+        for place in places {
+            let names = reader.access.may_view("marketing", place).await?;
+            own_source(&reader.db, place, &mut found, names).await?;
+        }
+    }
     if src.contact_fields.is_some() || src.latest.is_some() {
         fill_from_contacts(reader, places, &mut found, &pairs(src.contact_fields.as_ref()), &pairs(src.latest.as_ref())).await?;
     }
     if src.ads {
-        let source_dim = src.contact_fields.as_ref().and_then(|m| m.keys().next().cloned()).unwrap_or_else(|| "source".into());
-        fill_from_ads(reader, places, &mut found, src, &source_dim).await?;
+        fill_from_ads(reader, places, &mut found, src, &dates).await?;
     }
     if by_weekday {
         for r in &mut found {
@@ -1817,12 +1957,12 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
             src.filter_where.iter().flatten().all(|(k, v)| match (r.dims.get(k), v) {
                 (_, Value::Object(_) | Value::Array(_)) => false,
                 (Some(have), want) => have == want,
-                (None, _) => false,
+                (None, want) => want.is_null(),
             })
         })
         .collect();
     if src.ads {
-        kept.retain(|r| r.dims.contains_key(AD_BY));
+        kept.retain(|r| r.dims.contains_key("adCampaignId"));
     }
     let with_contact = |r: &FactRow| -> Map<String, Value> {
         let mut dims = r.dims.clone();
@@ -1841,6 +1981,7 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
     }
     let mut sees_all: HashSet<String> = HashSet::new();
     let mut visible: HashSet<String> = HashSet::new();
+    let mut own: HashSet<String> = HashSet::new();
     for place in places {
         let visibility = match seen.get(&place.sub_account_id) {
             Some(v) => v.clone(),
@@ -1879,10 +2020,28 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
         }
         let env = filter_env(db, place, "contact", Sight::Visibility(&visibility), FilterEnvOptions::default()).await?;
         visible.extend(query_records(db, &env, &visibility, &QueryOptions { ids: Some(ids), ..QueryOptions::default() }).await?.ids);
+        if BOOKING_FACTS.contains(&src.fact.as_str()) {
+            own.extend(kept.iter().filter(|r| r.sub_account_id == place.sub_account_id && booked_by(r, visibility.viewer_id.as_deref())).map(|r| r.id.clone()));
+        }
+    }
+    for (place, ctx) in &limited {
+        let calendar = |r: &FactRow| ("calendar".to_owned(), r.dims.get("calendarId").and_then(Value::as_str).unwrap_or("").to_owned());
+        let asked: Vec<_> = kept.iter().filter(|r| r.sub_account_id == place.sub_account_id).map(calendar).filter(|(_, id)| !id.is_empty()).collect();
+        let hidden = unseen_objects(ctx, Some(place), &asked).await?;
+        let me = ctx.visibility.viewer_id.as_deref();
+        kept.retain(|r| r.sub_account_id != place.sub_account_id || !hidden.contains(&calendar(r).1) || booked_by(r, me));
     }
     let by_record = src.record.is_some() && only.is_none();
-    kept.retain(|r| sees_all.contains(&r.sub_account_id) || if by_record { visible.contains(&r.id) } else { r.contact_id.as_ref().is_some_and(|c| visible.contains(c)) });
+    kept.retain(|r| sees_all.contains(&r.sub_account_id) || own.contains(&r.id) || if by_record { visible.contains(&r.id) } else { r.contact_id.as_ref().is_some_and(|c| visible.contains(c)) });
     if purpose == Purpose::Records {
+        kept.retain(|r| !r.dims.contains_key(WON_ON));
+        if let (true, Measure::Sum(sum)) = (src.running, &src.measure) {
+            let mut here: HashMap<Option<String>, f64> = HashMap::new();
+            for r in &kept {
+                *here.entry(r.contact_id.clone()).or_default() += js_to_number(r.dims.get(sum));
+            }
+            kept.retain(|r| here[&r.contact_id] > 0.0);
+        }
         let mut records: IndexMap<String, (String, String)> = IndexMap::new();
         let mut contact_ids = IndexSet::new();
         for r in &kept {
@@ -1921,7 +2080,7 @@ async fn fact_items(reader: &Reader, places: &[Place], src: &FactSource, p: &Pla
                 Measure::Ratio { field, is } if r.dims.get(field).and_then(Value::as_str) == Some(is.as_str()) => 1.0,
                 _ => 0.0,
             };
-            Item { value, micros, currency: r.currency.clone(), keys, at: 0, day: r.local_day.clone(), distinct, hits, contacts: None }
+            Item { value, micros, currency: r.currency.clone(), keys, at: 0, day: r.local_day.clone(), distinct, hits, contacts: None, won_on: crate::widgets::strings(r.dims.get(WON_ON)) }
         })
         .collect();
     Ok(FactItems { items, contact_ids: vec![], records: vec![] })
@@ -1938,6 +2097,19 @@ fn mode_of(def: &OrderedMetricDefinition) -> Mode {
     Mode::Sum
 }
 
+async fn sales_waiting(reader: &Reader, places: &[Place], span: Span) -> Result<bool, Error> {
+    let Some(first) = places.first() else { return Ok(false) };
+    let subs: Vec<String> = places.iter().map(|place| place.sub_account_id.clone()).collect();
+    let rows = reader
+        .db
+        .query(
+            "SELECT payments.sales_waiting($1, $2::uuid[], $3::timestamptz, $4::timestamptz) AS waiting",
+            &[Param::from(first.account_id.as_str()), Param::array(&subs), Param::from(iso_ms(span.from)), Param::from(iso_ms(span.to))],
+        )
+        .await?;
+    Ok(rows.first().and_then(|row| row.bool("waiting")).unwrap_or(false))
+}
+
 async fn items_of(reader: &Reader, def: &OrderedMetricDefinition, ask: &Ask, span: Span, zone: &str, paths: &Paths) -> Out<Items> {
     let p = plan(def, ask)?;
     if reader.only_contact.is_some() && !matches!(def.source, MetricSource::Facts(_)) {
@@ -1946,6 +2118,9 @@ async fn items_of(reader: &Reader, def: &OrderedMetricDefinition, ask: &Ask, spa
     match &def.source {
         MetricSource::Records(src) => record_figures(reader, &ask.places, src, &p, span, zone, ask.interval, paths).await,
         MetricSource::Facts(src) => {
+            if ["sale", "item-sold"].contains(&src.fact.as_str()) && sales_waiting(reader, &ask.places, span).await? {
+                return Err(invalid("metric", format!("{} is still counting the payments of these days. Look again in a few minutes.", def.name)).into());
+            }
             let found = fact_items(reader, &ask.places, src, &p, span, zone, paths, Purpose::Figure, None).await?;
             Ok(Items { total: found.items.clone(), rows: found.items })
         }
@@ -2018,6 +2193,9 @@ fn combine_figures(op: FormulaOp, a: Option<Part2<'_>>, b: Option<Part2<'_>>, ex
         }
         return result.amount_micros.as_f64();
     }
+    if op == FormulaOp::Ratio && b_money && !a_money {
+        return combine(op, x * MICROS, y).map(round);
+    }
     combine(op, x, y).map(round)
 }
 
@@ -2029,7 +2207,7 @@ fn formula_currency(a: Option<Part2<'_>>, b: Option<Part2<'_>>) -> String {
             }
         }
     }
-    a.and_then(|a| a.total.currency.clone()).unwrap_or_else(|| DEFAULT_CURRENCY.into())
+    a.and_then(|a| a.total.currency.clone()).or_else(|| b.and_then(|b| b.total.currency.clone())).unwrap_or_else(|| DEFAULT_CURRENCY.into())
 }
 
 #[derive(Clone, Debug)]
@@ -2037,6 +2215,7 @@ pub struct Answer {
     pub metric: String,
     pub period: Span,
     pub time_zone: String,
+    pub date_by: Option<String>,
     pub unit: MetricUnit,
     pub gaps: Vec<Value>,
     pub exact: bool,
@@ -2051,6 +2230,7 @@ impl Answer {
         out.insert("metric".into(), json!(self.metric));
         out.insert("period".into(), iso_span(self.period));
         out.insert("timeZone".into(), json!(self.time_zone));
+        out.insert("dateBy".into(), json!(self.date_by));
         out.insert("unit".into(), json!(unit_name(self.unit)));
         out.insert("gaps".into(), Value::Array(self.gaps.clone()));
         out.insert("exact".into(), json!(self.exact));
@@ -2127,6 +2307,7 @@ fn answer<'a>(reader: &'a Reader, def: &'a OrderedMetricDefinition, ask: &'a Ask
             metric: def.key.clone(),
             period: span,
             time_zone: zone.to_owned(),
+            date_by: Some(day_of(def, ask)),
             unit: def.unit,
             gaps: vec![],
             exact: def.exact,
@@ -2160,7 +2341,7 @@ fn answer<'a>(reader: &'a Reader, def: &'a OrderedMetricDefinition, ask: &'a Ask
             let mut parts: Vec<Answer> = Vec::new();
             for key in &formula.metrics {
                 let (inner, _) = resolve_metric(reader, place, key, metric_path).await?;
-                let inner_ask = Ask { metric: key.clone(), breakdowns: Some(names.clone()), date_by: None, model: None, ..ask.clone() };
+                let inner_ask = Ask { metric: key.clone(), breakdowns: Some(names.clone()), date_by: ask.date_by.clone().filter(|day| counts_on(&inner, day)), model: None, ..ask.clone() };
                 parts.push(answer(reader, &inner, &inner_ask, span, zone, paths, depth + 1).await?);
             }
             let a = parts.first();
@@ -2189,17 +2370,20 @@ fn answer<'a>(reader: &'a Reader, def: &'a OrderedMetricDefinition, ask: &'a Ask
                 }
             }
             let rows = if names.is_empty() { vec![] } else { formula_rows(op, &names, def.unit, a, b, &scaled, &mut exact) };
+            let days: IndexSet<_> = parts.iter().map(|part| &part.date_by).collect();
+            base.date_by = days.iter().find(|day| ***day == ask.date_by || days.len() == 1).copied().cloned().flatten();
             base.exact = exact;
             base.total = Figure { value, currency, by_currency: vec![] };
             base.rows = rows;
             base.series = series;
             return Ok(base);
         }
-        let items = items_of(reader, def, ask, span, zone, paths).await?;
+        let mut items = items_of(reader, def, ask, span, zone, paths).await?;
+        items.rows.retain(|item| item.won_on.is_empty());
         let mode = mode_of(def);
         let money = def.unit == MetricUnit::Money;
         let here = if money { currency_here(reader, &ask.places).await? } else { DEFAULT_CURRENCY.to_owned() };
-        let all: Vec<&Item> = items.total.iter().collect();
+        let all: Vec<&Item> = items.total.iter().filter(|item| item.won_on.is_empty()).collect();
         let total = figure_of(&all, mode, money, &here, &mut exact);
         let mut result_rows: Vec<(Map<String, Value>, Figure)> = Vec::new();
         let names = ask.breakdowns.clone().unwrap_or_default();
@@ -2214,11 +2398,18 @@ fn answer<'a>(reader: &'a Reader, def: &'a OrderedMetricDefinition, ask: &'a Ask
             let mut by_bucket: HashMap<String, Vec<&Item>> = HashMap::new();
             for item in &items.total {
                 let day = item.day.clone().unwrap_or_else(|| date_of(item.at, zone).to_string());
-                by_bucket.entry(bucket_of(&day, interval).to_string()).or_default().push(item);
+                let bucket = bucket_of(&day, interval).to_string();
+                if !item.won_on.iter().any(|won| bucket_of(won, interval).to_string() == bucket) {
+                    by_bucket.entry(bucket).or_default().push(item);
+                }
             }
             for date in buckets(span, zone, interval) {
                 let date = date.to_string();
-                let group = by_bucket.get(&date).cloned().unwrap_or_default();
+                let group = if matches!(&def.source, MetricSource::Facts(src) if src.running) {
+                    by_bucket.iter().filter(|(day, _)| **day <= date).flat_map(|(_, items)| items).copied().collect()
+                } else {
+                    by_bucket.get(&date).cloned().unwrap_or_default()
+                };
                 series.push((date, figure_of(&group, mode, money, &here, &mut exact)));
             }
         }
@@ -2237,7 +2428,7 @@ async fn gaps_of(reader: &Reader, def: &OrderedMetricDefinition, ask: &Ask, span
     };
     let listed = reader.access.lookup(&source.tool, Value::Object(source.input.clone()), None).await?;
     let Some(data) = listed.data() else { return Ok(vec![]) };
-    let mut stopped = (source.stopped)(data);
+    let mut stopped = (source.stopped)(data, reader.language(&ask.places).await?);
     if stopped.is_empty() {
         return Ok(vec![]);
     }
@@ -2277,8 +2468,19 @@ async fn gaps_of(reader: &Reader, def: &OrderedMetricDefinition, ask: &Ask, span
     Ok(out)
 }
 
-pub fn zone_of(time_zone: Option<&str>) -> String {
-    time_zone.unwrap_or(DEFAULT_ZONE).to_owned()
+pub async fn zone_of(reader: &Reader, places: &[Place], given: Option<&str>) -> Result<String, Error> {
+    if let Some(zone) = given {
+        return Ok(zone.to_owned());
+    }
+    let Some(first) = places.first() else { return Err(not_found().into()) };
+    let one = places.len() == 1;
+    let key = format!("zone|{}", if one { &first.sub_account_id } else { &first.account_id });
+    if let Some(Memo::Zone(zone)) = reader.memo(&key).as_deref() {
+        return Ok(zone.clone());
+    }
+    let zone = if one { place_zone(&reader.db, first).await? } else { account_zone(&reader.db, &first.account_id).await? };
+    reader.keep(&key, Memo::Zone(zone.clone()));
+    Ok(zone)
 }
 
 pub async fn run_query(reader: &Reader, ask: &Ask) -> Out<Value> {
@@ -2292,7 +2494,10 @@ pub async fn run_query(reader: &Reader, ask: &Ask) -> Out<Value> {
         }
     }
     let (def, _) = resolve_metric(reader, place, &ask.metric, reader.paths.metric.as_deref().unwrap_or("metric")).await?;
-    let found = run_definition(reader, &def, ask).await?;
+    let mut found = run_definition(reader, &def, ask).await?;
+    if reader.names {
+        name_rows(reader, &ask.places, &def, &mut found).await?;
+    }
     if let Some(key) = &key {
         reader.keep(key, Memo::Figure(found.clone()));
     }
@@ -2329,10 +2534,19 @@ fn modules_of<'a>(reader: &'a Reader, def: &'a OrderedMetricDefinition, place: O
     })
 }
 
+async fn unviewable(reader: &Reader, def: &OrderedMetricDefinition, module: &str, place: &Place) -> Result<Error, Error> {
+    let off = reader.visibility_in(place).await?.modules_off.is_some_and(|off| off.iter().any(|m| m == module));
+    let reason = if off {
+        format!("{} is switched off in this Sub-account, so {} has no figures.", module_in_words(module), def.name)
+    } else {
+        format!("Your Role does not allow you to {}, whose figures {} reads.", right_in_words(module, "view"), def.name)
+    };
+    Ok(forbidden(&reason, None).into())
+}
+
 async fn require_views(reader: &Reader, def: &OrderedMetricDefinition, places: &[Place], catalog: Option<&Registry>) -> Result<(), Error> {
     let mut seen = HashSet::new();
     for module in modules_of(reader, def, places.first(), catalog, &mut seen).await? {
-        let refused = || -> Error { forbidden(&format!("Your Role does not allow you to {}, whose figures {} reads.", right_in_words(&module, "view"), def.name), None).into() };
         let key = format!("views|{module}|{}", canonical_json(&Value::Array(places.iter().map(|p| json!([p.account_id, p.sub_account_id])).collect())));
         let allowed = match reader.memo(&key).as_deref() {
             Some(Memo::Views(set)) => Some(set.clone()),
@@ -2346,14 +2560,14 @@ async fn require_views(reader: &Reader, def: &OrderedMetricDefinition, places: &
             },
         };
         if let Some(allowed) = allowed {
-            if places.iter().any(|place| !allowed.contains(&place.sub_account_id)) {
-                return Err(refused());
+            if let Some(place) = places.iter().find(|place| !allowed.contains(&place.sub_account_id)) {
+                return Err(unviewable(reader, def, &module, place).await?);
             }
             continue;
         }
         for place in places {
             if !reader.access.may_view(&module, place).await? {
-                return Err(refused());
+                return Err(unviewable(reader, def, &module, place).await?);
             }
         }
     }
@@ -2382,6 +2596,9 @@ pub fn figure_reads<'a>(reader: &'a Reader, place: &'a Place, def: &'a OrderedMe
                 if let Some(sum) = &src.sum {
                     add(into, &src.kind, sum);
                 }
+                if let Some(day) = def.date_by.iter().find(|day| *day != ADDED) {
+                    add(into, &src.kind, day);
+                }
                 let mut fields = filter_fields(src.filter.as_ref());
                 fields.extend(filter_fields(filter));
                 for field in fields {
@@ -2400,6 +2617,11 @@ pub fn figure_reads<'a>(reader: &'a Reader, place: &'a Place, def: &'a OrderedMe
                             add(into, &record.kind, &field);
                         }
                     }
+                } else if src.ads {
+                    add(into, "opportunity", "value");
+                }
+                if src.fact == "sale" && !src.ads && filter_fields(filter).iter().any(|f| f == "utmCampaign") && reader.access.may_view("marketing", place).await? {
+                    into.views.insert("marketing".to_owned());
                 }
                 let reads: Vec<String> = filter_fields(filter)
                     .into_iter()
@@ -2464,13 +2686,19 @@ fn sees_every(visibility: &RecordVisibility, module: &str) -> bool {
 pub async fn run_definition(reader: &Reader, def: &OrderedMetricDefinition, ask: &Ask) -> Out<Value> {
     require_views(reader, def, &ask.places, None).await?;
     let paths = reader.paths.clone();
-    let zone = zone_of(ask.time_zone.as_deref());
+    let zone = zone_of(reader, &ask.places, ask.time_zone.as_deref()).await?;
     let span = resolve_period(&ask.period, &zone, reader.now, paths.period.as_deref().unwrap_or("period"))?;
     if !matches!(def.source, MetricSource::Formula(_)) {
         check_values(def, ask.filter.as_ref(), paths.filter.as_deref().unwrap_or("filter"))?;
     }
     let current = answer(reader, def, ask, span, &zone, &paths, 0).await?;
     let mut out = current.fields();
+    if let Some((note, date)) = note_of(def) {
+        out.insert("note".into(), json!(say(reader.language(&ask.places).await?, note, &[("date", date)])));
+    }
+    if let MetricSource::Records(RecordSource { dated: Some(date), .. }) = &def.source {
+        out.insert("dateName".into(), json!(date));
+    }
     let Some(compare) = &ask.compare else {
         out.insert("previous".into(), Value::Null);
         return Ok(Value::Object(out));
@@ -2505,7 +2733,7 @@ pub struct Page {
 pub async fn records_behind(reader: &Reader, def: &OrderedMetricDefinition, ask: &Ask, key: Option<&Map<String, Value>>, page: Page) -> Out<Value> {
     require_views(reader, def, &ask.places, None).await?;
     let paths = reader.paths.clone();
-    let zone = zone_of(ask.time_zone.as_deref());
+    let zone = zone_of(reader, &ask.places, ask.time_zone.as_deref()).await?;
     let span = resolve_period(&ask.period, &zone, reader.now, paths.period.as_deref().unwrap_or("period"))?;
     let key_names: Vec<String> = key.map(|k| k.keys().cloned().collect()).unwrap_or_default();
     let plan_ask = Ask { breakdowns: Some(key_names), ..ask.clone() };
@@ -2537,7 +2765,7 @@ pub async fn records_behind(reader: &Reader, def: &OrderedMetricDefinition, ask:
     match &def.source {
         MetricSource::Records(src) => {
             for place in &ask.places {
-                let (_, ids) = record_items(reader, place, src, &bare, span, &paths, key_filter.as_ref(), (!figure_key.is_empty()).then_some(&figure_key)).await?;
+                let (_, ids) = record_items(reader, place, src, &bare, span, &zone, &paths, key_filter.as_ref(), (!figure_key.is_empty()).then_some(&figure_key)).await?;
                 for id in ids {
                     found.push((src.kind.clone(), id, place.sub_account_id.clone()));
                 }
@@ -2585,7 +2813,10 @@ pub async fn records_behind(reader: &Reader, def: &OrderedMetricDefinition, ask:
             continue;
         }
         let visibility = reader.visibility_in(place).await?;
-        names.extend(record_names(&reader.db, &place.sub_account_id, &mine, Some(&visibility)).await?);
+        names.extend(match reader.access.seen_with(&visibility, place) {
+            Some(ctx) => names_shown(&ctx, place, &mine).await?,
+            None => record_names(&reader.db, &place.sub_account_id, &mine, Some(&visibility)).await?,
+        });
     }
     let records: Vec<Value> = slice.iter().map(|f| json!({ "kind": f.0, "id": f.1, "name": names.get(&f.1).cloned().unwrap_or_default() })).collect();
     Ok(json!({ "records": records, "count": found.len() }))
@@ -2600,7 +2831,16 @@ pub async fn column_values(reader: &Reader, place: &Place, kind: &str, ids: &[St
     let shown: Vec<String> = columns.iter().filter(|c| !env.hidden.contains(*c)).cloned().collect();
     let mut values = Vec::new();
     for c in &shown {
-        values.push(record_values(&reader.db, &env, ids, c, "columns").await.unwrap_or_default());
+        let mut found = record_values(&reader.db, &env, ids, c, "columns").await.unwrap_or_default();
+        if let (true, Some(table)) = (env.spec.money_columns.contains(c), &env.table) {
+            let sql = format!("SELECT id, currency FROM {table} WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])");
+            for row in rows(&reader.db, &sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::array(ids)]).await? {
+                if let Some(amount) = found.get_mut(&row.string("id")).filter(|v| !v.is_null()) {
+                    *amount = json!(written_micros(micros_of(&*amount) as i64, &row.string("currency")));
+                }
+            }
+        }
+        values.push(found);
     }
     Ok((shown, values))
 }

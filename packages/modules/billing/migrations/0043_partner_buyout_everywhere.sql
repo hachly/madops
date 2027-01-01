@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none. Signed partner terms keep their multiple; only plans and new offers change.
 UPDATE partners.plans SET terms = jsonb_set(terms, '{buyoutMultiple}', '10')
   WHERE coalesce((terms->>'buyoutMultiple')::int, 0) < 1;
 

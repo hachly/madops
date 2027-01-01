@@ -6,799 +6,136 @@
       "id": "tasks.create",
       "title": "Create a Task",
       "behaviour": "Users create a Task with a title, a formatted description, one or more assignees, a due date and time, a priority, a status, and optionally a Project and linked Records. Each assignee gets a Notification and sees the Task in their Tasks; an assignee must be able to work in the Sub-account. The Task is logged, can be undone, and its creation is an event workflows can start from. A Task is a Record, so it has tags, notes, files, followers and custom fields.",
-      "tools": ["tasks.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they create 'Call back' due tomorrow at 10:00, assigned to Sam and Kim and linked to Ada",
-          "then": "Sam and Kim each see it in their Tasks, Kim gets a Notification and Sam, who made it, none, it shows on Ada's timeline, and one Activity log entry names the User",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Tasks",
-          "given": "Acme",
-          "when": "they create 'Call back'",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they create a Task with no title",
-          "then": "the error names the missing title; nothing is written",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Lee cannot reach Acme",
-          "when": "they create a Task assigned to Lee",
-          "then": "the error names Lee; nothing is written",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'Call back' exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with create in Tasks",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it creates 'Call back' with an operation id, loses the response, and retries with the same operation id",
-          "then": "one Task exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant", "needs": ["ai.assistant.chat"],
-          "given": "the User has Ada's page open",
-          "when": "the User asks it to remind Kim to call Ada on Friday",
-          "then": "a Task for Kim due Friday is linked to Ada, and the Activity log names the in-app assistant and the User",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they just created 'Call back'",
-          "when": "they undo",
-          "then": "it moves to the trash, and the undo is its own Activity log entry",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac8"
-        }
+      "tools": [
+        "tasks.create"
       ]
     },
     {
       "id": "tasks.update",
       "title": "Edit and reassign a Task",
       "behaviour": "Users change a Task's title, description, assignees, due date, priority and links. New assignees get a Notification. Users limited to assigned Records see the Tasks they are assigned to or follow, so removing one from a Task hides it from them at once. A save based on an older version is refused with a conflict. Changes are logged with before and after values and can be undone.",
-      "tools": ["tasks.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Call back' is assigned to Sam",
-          "when": "they add Kim as an assignee and move it to Friday",
-          "then": "Kim gets a Notification and sees it in her Tasks, and the Activity log has before and after values",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "given": "Kim is assigned 'Call back' and has it open",
-          "when": "an Admin removes Kim from it",
-          "then": "Kim's next read of 'Call back' returns not found, without Kim signing out",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Tasks",
-          "given": "'Call back' exists",
-          "when": "they change its due date",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Kim saved a change to 'Call back' after they opened it",
-          "when": "they save their own change",
-          "then": "refused with a conflict that shows Kim's change; nothing is overwritten",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "'Call back' exists",
-          "when": "they set its due date to 'next-ish'",
-          "then": "the error names the due date field; nothing changes",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they reassigned 'Call back' from Sam to Kim",
-          "when": "they undo",
-          "then": "Sam is the only assignee again",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.update.ac6"
-        }
+      "tools": [
+        "tasks.update"
       ]
     },
     {
       "id": "tasks.complete",
       "title": "Complete and reopen a Task",
-      "behaviour": "An assignee, or a User who may edit the Task, marks it done or reopens it. Completing records when and by whom, and is an event workflows can start from, such as moving an Opportunity to the next stage. Completing a Task leaves its open subtasks as they are, unless the person asks to complete them too. Completing is logged and can be undone.",
-      "tools": ["tasks.complete", "tasks.reopen"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim is assigned 'Call back'",
-          "when": "Kim marks it done",
-          "then": "it shows as done with Kim and the time, leaves her open Tasks, and the Activity log names Kim",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.complete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.record-event", "opportunities.stage.move"],
-          "given": "a workflow moves 'Ada website' to Proposal when the Task 'Send quote' is done",
-          "when": "they complete 'Send quote'",
-          "then": "'Ada website' moves to Proposal",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.complete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest", "needs": ["tasks.subtask"],
-          "given": "'Onboard client' has 2 open subtasks",
-          "when": "they complete it through REST without completing the subtasks",
-          "then": "it is done and its 2 subtasks stay open",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.complete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Tasks, who is not an assignee",
-          "given": "'Call back' is open",
-          "when": "they mark it done",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.complete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they marked 'Call back' done",
-          "when": "they undo",
-          "then": "it is open again and back in its assignees' open Tasks",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.complete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with edit in Tasks in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Call back' is open",
-          "when": "it marks 'Call back' done",
-          "then": "it is done, and the Activity log names the assistant and its User",
-          "test": "acceptance/tasks/tasks.spec.ts#tasks.complete.ac6"
-        }
+      "behaviour": "An assignee, or anyone who may edit the Task, an App included, marks it done or reopens it. Completing records when and by whom, and is an event workflows can start from, such as moving an Opportunity to the next stage. Completing a Task leaves its open subtasks as they are, unless the person asks to complete them too. Completing is logged and can be undone.",
+      "tools": [
+        "tasks.complete",
+        "tasks.reopen"
       ]
     },
     {
       "id": "tasks.subtask",
       "title": "Break a Task into subtasks",
       "behaviour": "Users add subtasks to a Task, each with its own assignees, due date and status, one level deep. The parent shows how many of its subtasks are done. Moving or deleting a parent takes its subtasks with it, and restoring it brings them back. Subtasks are logged and can be undone like any Task.",
-      "tools": ["tasks.create", "tasks.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Onboard client' exists",
-          "when": "they add the subtasks 'Send contract' for Sam and 'Book kickoff' for Kim",
-          "then": "the parent shows 0 of 2 done, and Sam and Kim each see their subtask",
-          "test": "acceptance/tasks/subtasks.spec.ts#tasks.subtask.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Tasks",
-          "given": "'Onboard client' exists",
-          "when": "they add a subtask",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/tasks/subtasks.spec.ts#tasks.subtask.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Send contract' is a subtask of 'Onboard client'",
-          "when": "they add a subtask to 'Send contract'",
-          "then": "refused, saying subtasks go one level deep",
-          "test": "acceptance/tasks/subtasks.spec.ts#tasks.subtask.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["tasks.delete"],
-          "given": "'Onboard client' has 2 subtasks",
-          "when": "they delete it and later restore it",
-          "then": "both subtasks went to the trash with it and are back with it",
-          "test": "acceptance/tasks/subtasks.spec.ts#tasks.subtask.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they just added the subtask 'Book kickoff'",
-          "when": "they undo",
-          "then": "it is gone, and the parent shows 0 of 1 done",
-          "test": "acceptance/tasks/subtasks.spec.ts#tasks.subtask.ac5"
-        }
+      "tools": [
+        "tasks.create",
+        "tasks.update"
       ]
     },
     {
       "id": "tasks.status",
       "title": "Set custom Task statuses",
       "behaviour": "Each Project has its own list of statuses, such as to do, in progress, in review and done, and Tasks outside Projects use the Sub-account's default list. Every status counts as open or done, and each list keeps at least one of each. Renaming a status keeps every Task in it. Removing a status that holds Tasks needs a status to move them to, in one logged change. Changes can be undone.",
-      "tools": ["tasks.statuses.update", "tasks.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["tasks.project.create"],
-          "given": "the Project 'Website rebuild' has the default statuses",
-          "when": "they add 'In review' as an open status before done",
-          "then": "its Tasks can move to 'In review', and its board shows that column",
-          "test": "acceptance/tasks/statuses.spec.ts#tasks.status.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in Tasks",
-          "given": "the default statuses exist",
-          "when": "they add a status",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/statuses.spec.ts#tasks.status.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the default list has one done status",
-          "when": "they remove it",
-          "then": "refused, saying a list needs a done status",
-          "test": "acceptance/tasks/statuses.spec.ts#tasks.status.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "'In review' holds 6 Tasks",
-          "when": "they remove it and choose 'In progress' for its Tasks",
-          "then": "the 6 Tasks are 'In progress', and one Activity log entry lists them",
-          "test": "acceptance/tasks/statuses.spec.ts#tasks.status.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they renamed 'In review' to 'QA'",
-          "when": "they undo",
-          "then": "it is 'In review' again with the same Tasks",
-          "test": "acceptance/tasks/statuses.spec.ts#tasks.status.ac5"
-        }
+      "tools": [
+        "tasks.statuses.update",
+        "tasks.update"
       ]
     },
     {
       "id": "tasks.dependency",
       "title": "Make a Task wait for another",
       "behaviour": "Users mark a Task as waiting on others. A waiting Task can still be marked done; the wait stays recorded. Circular waits are refused. When the last Task it waits on is done, its assignees get a Notification. The link shows on both Tasks, and adding or removing it is logged and can be undone.",
-      "tools": ["tasks.dependencies.add", "tasks.dependencies.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Launch site' and 'Approve design' exist",
-          "when": "they make 'Launch site' wait on 'Approve design'",
-          "then": "both Tasks show the link",
-          "test": "acceptance/tasks/dependencies.spec.ts#tasks.dependency.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "'Launch site' waits on 'Approve design', which is open",
-          "when": "they mark 'Launch site' done",
-          "then": "it is done and still shows that it waits on 'Approve design'",
-          "test": "acceptance/tasks/dependencies.spec.ts#tasks.dependency.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Launch site' waits on 'Approve design'",
-          "when": "they make 'Approve design' wait on 'Launch site'",
-          "then": "refused as circular; nothing changes",
-          "test": "acceptance/tasks/dependencies.spec.ts#tasks.dependency.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "'Launch site', assigned to Kim, waits only on 'Approve design'",
-          "when": "'Approve design' is marked done",
-          "then": "Kim gets a Notification that 'Launch site' can start",
-          "test": "acceptance/tasks/dependencies.spec.ts#tasks.dependency.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not edit in Tasks",
-          "given": "'Launch site' and 'Approve design' exist",
-          "when": "they make 'Launch site' wait on 'Approve design'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/dependencies.spec.ts#tasks.dependency.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they removed the wait between 'Launch site' and 'Approve design'",
-          "when": "they undo",
-          "then": "'Launch site' waits on 'Approve design' again",
-          "test": "acceptance/tasks/dependencies.spec.ts#tasks.dependency.ac6"
-        }
+      "tools": [
+        "tasks.dependencies.add",
+        "tasks.dependencies.remove"
       ]
     },
     {
       "id": "tasks.reminder",
       "title": "Get reminded before a Task is due",
-      "behaviour": "Users set one or more reminders on a Task, such as an hour or a day before it is due. At each reminder time every assignee gets a Notification through the channels they chose. Reminders move with the due date, and a done Task sends none. Overdue Tasks show as overdue in every view.",
-      "tools": ["tasks.reminders.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Call back' is due at 10:00 for Kim with a reminder an hour before",
-          "when": "09:00 comes",
-          "then": "Kim gets a Notification about 'Call back'",
-          "test": "acceptance/tasks/reminders.spec.ts#tasks.reminder.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "'Call back' is due at 10:00 with a reminder an hour before",
-          "when": "they move the due time to 15:00 before 09:00",
-          "then": "the reminder comes at 14:00 instead",
-          "test": "acceptance/tasks/reminders.spec.ts#tasks.reminder.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Kim, User role",
-          "given": "Kim marked 'Call back' done at 08:30, and its reminder is at 09:00",
-          "when": "09:00 comes",
-          "then": "no reminder is sent",
-          "test": "acceptance/tasks/reminders.spec.ts#tasks.reminder.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Tasks",
-          "given": "'Call back' exists",
-          "when": "they add a reminder",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/reminders.spec.ts#tasks.reminder.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "'Call back' has no due date",
-          "when": "they add a reminder an hour before it is due",
-          "then": "the error says a due date is needed",
-          "test": "acceptance/tasks/reminders.spec.ts#tasks.reminder.ac5"
-        }
+      "behaviour": "Users set one or more reminders on a Task, such as an hour or a day before it is due. At each reminder time, and when the Task is due, every assignee gets a Notification through the channels they chose. Reminders move with the due date, and a done Task sends none. Overdue Tasks show as overdue in every view.",
+      "tools": [
+        "tasks.reminders.set"
       ]
     },
     {
       "id": "tasks.recurring",
       "title": "Repeat a Task on a schedule",
       "behaviour": "Users make a Task repeat daily, on chosen weekdays, monthly or yearly, with an optional end. Each occurrence is created at its time as its own Task, with the same title, assignees, description and links. Changing the series changes future occurrences only. Stopping or deleting the series keeps past occurrences. Occurrences that fall while the Sub-account is paused are not created later.",
-      "tools": ["tasks.recurrences.create", "tasks.recurrences.update", "tasks.recurrences.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they make 'Weekly report' repeat every Monday for Sam",
-          "then": "each Monday a new 'Weekly report' Task for Sam is created, linked to the series",
-          "test": "acceptance/tasks/recurring.spec.ts#tasks.recurring.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "'Weekly report' repeats on Mondays for Sam",
-          "when": "they change the series' assignee to Kim on a Wednesday",
-          "then": "next Monday's Task is Kim's, and the earlier ones stay Sam's",
-          "test": "acceptance/tasks/recurring.spec.ts#tasks.recurring.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they set a monthly repeat with an end date before its start",
-          "then": "the error names the end date; nothing is saved",
-          "test": "acceptance/tasks/recurring.spec.ts#tasks.recurring.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without create in Tasks",
-          "given": "Acme",
-          "when": "they make 'Weekly report' repeat every Monday",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/tasks/recurring.spec.ts#tasks.recurring.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they stopped the 'Weekly report' series on a Tuesday",
-          "when": "they undo on Thursday",
-          "then": "the series runs again from the next Monday, and no missed Task is created",
-          "test": "acceptance/tasks/recurring.spec.ts#tasks.recurring.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "'Weekly report' has repeated for 3 Mondays",
-          "when": "they delete the series",
-          "then": "no more are created, and the 3 past Tasks stay",
-          "test": "acceptance/tasks/recurring.spec.ts#tasks.recurring.ac6"
-        }
+      "tools": [
+        "tasks.recurrences.create",
+        "tasks.recurrences.update",
+        "tasks.recurrences.delete"
       ]
     },
     {
       "id": "tasks.list",
       "title": "See Tasks in lists, a calendar and My tasks",
       "behaviour": "Users see Tasks in a list with filters on assignee, status, priority, due date, Project and linked Record, with grouping and sorting; in a calendar by due date; and in My tasks, which holds everything assigned to them across Projects and Records. Saved views are smart lists. Rows and counts include only Tasks the User may see.",
-      "tools": ["tasks.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim is assigned 3 open Tasks, one of them overdue",
-          "when": "Kim opens 'My tasks'",
-          "then": "the 3 show sorted by due date, with the overdue one marked",
-          "test": "acceptance/tasks/views.spec.ts#tasks.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["tasks.project.create"],
-          "given": "Acme has Tasks in two Projects",
-          "when": "they filter by priority high and group by Project",
-          "then": "only high-priority Tasks show, grouped under their Projects",
-          "test": "acceptance/tasks/views.spec.ts#tasks.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "Acme has Tasks due this week",
-          "when": "they open the calendar for this week",
-          "then": "each Task due this week shows on its day",
-          "test": "acceptance/tasks/views.spec.ts#tasks.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "given": "Acme has 20 Tasks, of which Kim is assigned 2 and follows 1",
-          "when": "Kim opens the Tasks list",
-          "then": "exactly those 3 show, and the count says 3",
-          "test": "acceptance/tasks/views.spec.ts#tasks.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Acme",
-          "when": "they filter through REST by a status that does not exist",
-          "then": "the error names the status; no server error",
-          "test": "acceptance/tasks/views.spec.ts#tasks.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Account-level User who reaches Acme and Birch",
-          "given": "both Sub-accounts have Tasks",
-          "when": "they open Acme's Tasks list",
-          "then": "only Acme's Tasks show",
-          "test": "acceptance/tasks/views.spec.ts#tasks.list.ac6"
-        }
+      "tools": [
+        "tasks.list"
       ]
     },
     {
       "id": "tasks.board",
       "title": "Work Tasks on a board",
       "behaviour": "The board shows a Project's Tasks, or any filtered set of Tasks, in one column per status. Users move a Task by dragging its card or by choosing a status from the keyboard. Moves are logged, can be undone, and update other Users' boards live. Users see only Tasks they may see.",
-      "tools": ["tasks.list", "tasks.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.status"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "via": "web", "needs": ["tasks.project.create"],
-          "given": "'Website rebuild' has Tasks in 'To do' and 'In progress'",
-          "when": "they drag 'Design home page' to 'In progress' on the web",
-          "then": "it shows in 'In progress' for everyone viewing the board, and the Activity log names the User",
-          "test": "acceptance/tasks/views.spec.ts#tasks.board.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role, using only the keyboard",
-          "given": "'Design home page' is in 'To do'",
-          "when": "they choose 'In progress' from its card's move menu",
-          "then": "it moves, and a screen reader announces the move",
-          "test": "acceptance/tasks/views.spec.ts#tasks.board.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Tasks",
-          "given": "'Design home page' is in 'To do'",
-          "when": "they drag it to 'In progress'",
-          "then": "refused with the permission error, and the card returns to 'To do'",
-          "test": "acceptance/tasks/views.spec.ts#tasks.board.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "given": "the board holds 10 Tasks, 2 of them Kim's",
-          "when": "Kim opens the board",
-          "then": "only Kim's 2 Tasks show",
-          "test": "acceptance/tasks/views.spec.ts#tasks.board.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["tasks.project.create"],
-          "given": "'Website rebuild' and 'Brand refresh' have different statuses",
-          "when": "they move a 'Website rebuild' Task to a status of 'Brand refresh'",
-          "then": "the error names the status; nothing changes",
-          "test": "acceptance/tasks/views.spec.ts#tasks.board.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they moved 'Design home page' to 'In progress'",
-          "when": "they undo",
-          "then": "it is back in 'To do'",
-          "test": "acceptance/tasks/views.spec.ts#tasks.board.ac6"
-        }
+      "tools": [
+        "tasks.list",
+        "tasks.update"
       ]
     },
     {
       "id": "tasks.delete",
       "title": "Delete and restore Tasks and Projects",
-      "behaviour": "Deleting a Task moves it, with its subtasks, to the trash for 30 days, where it can be restored. Deleting a Project moves it and all its Tasks to the trash together, and restoring brings them back together. For assistants, deleting a Project with more than 20 Tasks, or many Tasks, needs a person's approval.",
-      "tools": ["tasks.delete", "tasks.restore", "projects.delete", "projects.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Call back' exists",
-          "when": "they delete it",
-          "then": "it leaves every view, shows in the trash, and the Activity log names the User",
-          "test": "acceptance/tasks/delete.spec.ts#tasks.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["tasks.project.create"],
-          "given": "'Website rebuild' has 30 Tasks",
-          "when": "they delete the Project",
-          "then": "the Project and its 30 Tasks show in the trash",
-          "test": "acceptance/tasks/delete.spec.ts#tasks.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "User role",
-          "needs": ["tasks.project.create"],
-          "given": "they deleted 'Website rebuild' with its 30 Tasks",
-          "when": "they restore it",
-          "then": "the Project is back with its 30 Tasks in their statuses",
-          "test": "acceptance/tasks/delete.spec.ts#tasks.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without delete in Tasks",
-          "given": "'Call back' exists",
-          "when": "they delete it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/delete.spec.ts#tasks.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "'Call back' is already in the trash",
-          "when": "they delete it again through REST",
-          "then": "it succeeds and changes nothing: it stays in the trash",
-          "test": "acceptance/tasks/delete.spec.ts#tasks.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with delete in Projects in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true, "needs": ["tasks.project.create"],
-          "given": "'Website rebuild' has 30 Tasks",
-          "when": "it deletes 'Website rebuild'",
-          "then": "the delete waits for a person's approval in the Approvals list, and the Project stays until someone approves",
-          "test": "acceptance/tasks/delete.spec.ts#tasks.delete.ac6"
-        }
+      "behaviour": "Deleting a Task moves it, with its subtasks, to the trash for 90 days, where it can be restored. Deleting a Project moves it and all its Tasks to the trash together, and restoring brings them back together. For assistants, deleting a Project with more than 20 Tasks, or many Tasks, needs a person's approval.",
+      "tools": [
+        "tasks.delete",
+        "tasks.restore",
+        "projects.delete",
+        "projects.restore"
       ]
     },
     {
       "id": "tasks.project.create",
       "title": "Create a Project for client work",
       "behaviour": "Users create a Project with a name, description, owner, members, start and due dates, and optionally the Contact, Company or Opportunity it is for. Tasks are added to it or moved into it. The Project page shows its Tasks by status, its progress and its own timeline. A Project is a Record, so it has tags, notes, files, followers and custom fields.",
-      "tools": ["projects.create", "projects.update", "tasks.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Northwind and the Task 'Call back' exist",
-          "when": "they create the Project 'Website rebuild' for Northwind with Sam as owner and Kim as a member, and move 'Call back' into it",
-          "then": "the Project shows on Northwind's page with 1 Task, and the Activity log names the User",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Projects",
-          "given": "Acme",
-          "when": "they create 'Website rebuild'",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they create a Project whose due date is before its start date",
-          "then": "the error names the dates; nothing is written",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Lee cannot reach Acme",
-          "when": "they add Lee to 'Website rebuild' as a member",
-          "then": "the error names Lee; nothing changes",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'Website rebuild' exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with create in Projects and Tasks",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it creates 'Website rebuild' with 5 Tasks",
-          "then": "the Project exists with its 5 Tasks, and the Activity log names the assistant and its User",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they just created 'Website rebuild'",
-          "when": "they undo",
-          "then": "it moves to the trash",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.create.ac7"
-        }
+      "tools": [
+        "projects.create",
+        "projects.update",
+        "tasks.update"
       ]
     },
     {
       "id": "tasks.project.folders",
       "title": "Organise Projects in folders",
       "behaviour": "Users group Projects in folders, and folders in other folders, to mirror teams, clients or kinds of work. Moving a Project or a folder keeps its Tasks. Deleting a folder moves what it holds up one level and never deletes a Project. A folder shows only to Users who can see something inside it. Changes are logged and can be undone.",
-      "tools": ["projects.folders.create", "projects.folders.update", "projects.folders.delete", "projects.move"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.project.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Website rebuild' exists",
-          "when": "they create the folder 'Clients' with the folder 'Retainers' inside, and move 'Website rebuild' into 'Retainers'",
-          "then": "'Website rebuild' shows under 'Clients' then 'Retainers', with its Tasks",
-          "test": "acceptance/tasks/folders.spec.ts#tasks.project.folders.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "'Retainers' inside 'Clients' holds 'Website rebuild'",
-          "when": "they delete 'Retainers'",
-          "then": "'Website rebuild' moves up into 'Clients', and no Project is deleted",
-          "test": "acceptance/tasks/folders.spec.ts#tasks.project.folders.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Projects",
-          "given": "'Clients' exists",
-          "when": "they create a folder inside it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/tasks/folders.spec.ts#tasks.project.folders.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Retainers' is inside 'Clients'",
-          "when": "they move 'Clients' into 'Retainers'",
-          "then": "refused; a folder cannot go inside itself",
-          "test": "acceptance/tasks/folders.spec.ts#tasks.project.folders.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "given": "'Retainers' holds only Projects Kim cannot see",
-          "when": "Kim opens the Projects list",
-          "then": "'Retainers' is not shown",
-          "test": "acceptance/tasks/folders.spec.ts#tasks.project.folders.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they deleted 'Retainers', which held 'Website rebuild'",
-          "when": "they undo",
-          "then": "'Retainers' is back with 'Website rebuild' in it",
-          "test": "acceptance/tasks/folders.spec.ts#tasks.project.folders.ac6"
-        }
+      "tools": [
+        "projects.folders.create",
+        "projects.folders.update",
+        "projects.folders.delete",
+        "projects.move"
       ]
     },
     {
       "id": "tasks.project.private",
       "title": "Make a Project private",
       "behaviour": "A Project's owner or an Admin can make it private, so only its members and Admins see it and its Tasks, on every read path. Assigning a Task in a private Project to someone makes them a member. Making a Project private or public again is logged and can be undone.",
-      "tools": ["projects.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.project.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam owns 'Website rebuild', whose members are Sam and Kim",
-          "when": "Sam makes it private",
-          "then": "Sam, Kim and Admins see it and its Tasks, while Acme's other Users find neither in lists, search, Records' pages, REST or MCP",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.private.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role",
-          "via": "rest",
-          "given": "'Website rebuild' is private, and they are not a member",
-          "when": "they open one of its Tasks by id through REST",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.private.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "'Website rebuild' is private, and Kim is a member but not the owner",
-          "when": "Kim makes it public",
-          "then": "refused with the permission error; it stays private",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.private.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Sam, User role",
-          "given": "'Website rebuild' is private",
-          "when": "Sam assigns one of its Tasks to Acme's User role",
-          "then": "that User becomes a member and sees the Project",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.private.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "'Call back' is a Task outside any Project",
-          "when": "Sam makes 'Call back' private",
-          "then": "the error says only Projects can be private; nothing changes",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.private.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Sam, User role",
-          "given": "Sam made 'Website rebuild' private",
-          "when": "Sam undoes it",
-          "then": "every User who could see it before sees it again",
-          "test": "acceptance/tasks/projects.spec.ts#tasks.project.private.ac6"
-        }
+      "tools": [
+        "projects.update"
       ]
     },
     {
       "id": "tasks.project.template",
       "title": "Start a Project from a template",
       "behaviour": "Users save a Project as a template, with its Tasks, subtasks, waits, statuses and due dates relative to the start. Creating a Project from a template takes a start date (today when left out) and an assignee for each role in it (none when left out), then creates every Task with real dates. Accounts share templates to Sub-accounts as Shared items, which follow updates until overridden; a Project already created never changes.",
-      "tools": ["projects.templates.create", "projects.create-from-template"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["tasks.project.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the template 'Client onboarding' has 8 Tasks due 1 to 14 days after the start",
-          "when": "they create a Project from it starting Monday, with Sam as the account manager",
-          "then": "8 Tasks exist with due dates from Tuesday to two weeks on, and Sam is assigned where the template says",
-          "test": "acceptance/tasks/templates.spec.ts#tasks.project.template.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Projects",
-          "given": "the template 'Client onboarding' exists",
-          "when": "they create a Project from it",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/tasks/templates.spec.ts#tasks.project.template.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the template 'Client onboarding' exists",
-          "when": "they create a Project from it without a start date",
-          "then": "the Project is made, starting today",
-          "test": "acceptance/tasks/templates.spec.ts#tasks.project.template.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["shared-items.push"],
-          "given": "Harbor links 'Client onboarding' to Acme as a Shared item, and Acme created a Project from it",
-          "when": "Harbor publishes a version with a ninth Task",
-          "then": "Acme's template has 9 Tasks, and the existing Project still has 8",
-          "test": "acceptance/tasks/templates.spec.ts#tasks.project.template.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "in-app assistant acting for Acme's Admin",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card", "companies.create"],
-          "given": "the template 'Client onboarding' and Northwind exist",
-          "when": "the Admin asks it to set up onboarding for Northwind from 'Client onboarding'",
-          "then": "a preview card lists the Project and its 8 Tasks with dates, and nothing is created until the Admin confirms the card",
-          "test": "acceptance/tasks/templates.spec.ts#tasks.project.template.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they created a Project from 'Client onboarding'",
-          "when": "they undo",
-          "then": "the Project and its 8 Tasks move to the trash in one step",
-          "test": "acceptance/tasks/templates.spec.ts#tasks.project.template.ac6"
-        }
+      "tools": [
+        "projects.templates.create",
+        "projects.create-from-template"
       ]
     }
   ]

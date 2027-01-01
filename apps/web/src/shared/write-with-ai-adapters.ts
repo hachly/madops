@@ -4,11 +4,13 @@
 
 import type { Editor, JSONContent, TextSerializer } from '@tiptap/react';
 import type { ToolInput } from '../api/tools.generated.ts';
+import { takenBack, textTakenBack, type BlockWords, type Replaced } from './replace-undo.ts';
 
 export interface WriteAdapter {
   read: () => string;
   insert: (text: string) => void;
-  replace: (text: string) => void;
+  replace: (text: string) => Replaced | null;
+  undo: (replaced: Replaced) => void;
 }
 
 export type WritePlace = NonNullable<ToolInput<'ai.text.draft'>['place']>;
@@ -58,19 +60,33 @@ export function textareaAdapter(field: () => HTMLTextAreaElement | HTMLInputElem
       place(start + added.length);
     },
     replace: (text) => {
+      const before = value();
       setValue(text);
+      place(text.length);
+      return { before, after: text };
+    },
+    undo: ({ before, after }) => {
+      if (typeof before !== 'string' || typeof after !== 'string') return;
+      const text = textTakenBack(before, after, value());
+      setValue(line ? text.replace(/\s*\n\s*/g, ' ') : text);
       place(text.length);
     },
   };
 }
 
-const escapeText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-export const paragraphsOf = (text: string): string => text.split('\n').map((line) => `<p>${escapeText(line)}</p>`).join('');
 type PmNode = Editor['state']['doc'];
 
 const schemaSerializers = (schema: Editor['schema']): Record<string, TextSerializer> =>
   Object.fromEntries(Object.entries(schema.nodes).flatMap(([name, node]) => { const toText = node.spec['toText'] as TextSerializer | undefined; return toText ? [[name, toText]] : []; }));
 const linesOf = (text: string): JSONContent[] => text.split('\n').map((words) => (words === '' ? { type: 'paragraph' } : { type: 'paragraph', content: [{ type: 'text', text: words }] }));
+
+const inline = (node: PmNode) => node.textBetween(0, node.content.size, undefined, '\ufffc');
+const PM_BLOCKS: BlockWords<PmNode> = {
+  same: (a, b) => a.eq(b),
+  words: (node) => (node.isTextblock && inline(node).length === node.content.size ? inline(node) : null),
+  cut: (node, from, to) => node.cut(from, to),
+};
+const childrenOf = (doc: PmNode): PmNode[] => Array.from({ length: doc.childCount }, (_, i) => doc.child(i));
 
 export function editorAdapter(editor: () => Editor | null, serializers: Readonly<Record<string, TextSerializer>> = {}): WriteAdapter {
   const reading = (e: Editor) => ({ ...schemaSerializers(e.schema), ...serializers });
@@ -87,7 +103,7 @@ export function editorAdapter(editor: () => Editor | null, serializers: Readonly
     },
     replace: (text) => {
       const e = editor();
-      if (!e) return;
+      if (!e) return null;
       const read = reading(e);
       const leftOut = (node: PmNode, parent: PmNode, index: number): boolean => {
         const serializer = read[node.type.name];
@@ -119,6 +135,14 @@ export function editorAdapter(editor: () => Editor | null, serializers: Readonly
       if (at < 0) at = out.length;
       out.splice(at, 0, ...linesOf(text));
       e.chain().focus().setContent({ type: 'doc', content: out }, { emitUpdate: true }).run();
+      return { before: doc.toJSON() as unknown, after: e.state.doc.toJSON() as unknown };
+    },
+    undo: ({ before, after }) => {
+      const e = editor();
+      if (!e) return;
+      const [was, then] = [e.schema.nodeFromJSON(before), e.schema.nodeFromJSON(after)];
+      const content = takenBack(childrenOf(was), childrenOf(then), childrenOf(e.state.doc), PM_BLOCKS);
+      e.chain().focus().setContent({ type: 'doc', content: content.map((node) => node.toJSON() as JSONContent) }, { emitUpdate: true }).run();
     },
   };
 }

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::record::schemas::{ID, PRINCIPAL_REF, RECORD_KIND};
+use madops_base::record::schemas::{ID, RECORD_KIND};
 use madops_base::shared::EMAIL_VERDICTS;
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::wall_clock::known_time_zone;
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -54,6 +54,12 @@ pub fn entry_channel() -> Schema {
     z::union(vec![channel_kind(), z::literal(json!("feedback"))])
 }
 
+pub fn draft_addresses() -> Schema {
+    let line = || z::string().max(20_000.0).nullable();
+    z::object([("channel", entry_channel()), ("to", line()), ("cc", line()), ("bcc", line()), ("from", line()), ("subject", line())])
+        .describe("Where a draft goes, as its writer left it; null for what nobody chose. cc and bcc hold several addresses with commas between.")
+}
+
 pub fn purpose() -> Schema {
     z::union(vec![
         z::literal(json!("marketing")),
@@ -78,13 +84,6 @@ pub fn page_input() -> Schema {
     ])
 }
 
-fn time_zone() -> Schema {
-    z::string().refine(
-        |v| v.as_str().is_some_and(is_named_time_zone),
-        "a named IANA time zone, such as Europe/London",
-    )
-}
-
 fn local_time() -> Schema {
     z::string().regex("^([01]\\d|2[0-3]):[0-5]\\d$", None)
 }
@@ -103,9 +102,9 @@ fn open_window() -> Schema {
     ])
 }
 
-pub fn business_hours() -> Schema {
+pub fn business_hours(time_zone: Schema) -> Schema {
     z::object([
-        ("timeZone", time_zone()),
+        ("timeZone", time_zone),
         (
             "weekly",
             z::array(z::object([
@@ -162,6 +161,7 @@ pub fn whatsapp_standing() -> Schema {
             .nullable(),
         ),
         ("checkedAt", instant().nullable()),
+        ("pinSet", z::boolean().describe("The number was registered with a two-step PIN of ours: channel-accounts.pin.get reads it.")),
     ])
 }
 
@@ -228,7 +228,7 @@ pub fn widget_settings() -> Schema {
         ("allowedHosts", z::array(z::string())),
         ("preChat", z::array(pre_chat_field())),
         ("greeting", z::string().nullable()),
-        ("officeHours", business_hours().nullable()),
+        ("officeHours", business_hours(known_time_zone()).nullable()),
         ("awayMessage", z::string()),
         ("agentMode", agent_mode()),
         ("aiNotice", z::string().nullable()),
@@ -271,6 +271,7 @@ pub fn channel_info() -> Schema {
         ("channel", channel_kind()),
         ("name", z::string()),
         ("tier", z::enumeration(&["built-in", "app"])),
+        ("available", z::boolean().describe("False while no provider for it is set up here: no account of it can be connected.")),
         ("abilities", z::array(channel_ability())),
         ("replyWindowHours", z::number().positive().nullable()),
         ("personWritesFirst", z::boolean()),
@@ -327,9 +328,11 @@ pub fn call_entry() -> Schema {
             z::number().int().nonnegative().nullable(),
         ),
         ("answeredBy", id().nullable()),
+        ("answeredAt", instant().optional()),
         ("recording", z::boolean()),
         ("transcript", z::string().nullable()),
         ("outcome", z::string().nullable()),
+        ("notes", z::string().nullable().optional()),
         ("spam", z::boolean()),
         ("logged", z::boolean()),
         (
@@ -347,7 +350,12 @@ pub fn call_entry() -> Schema {
         ("noVoicemail", z::literal(json!(true)).optional()),
         ("transcriptNote", z::string().nullable()),
         ("byAiAgent", z::boolean().nullable().default(Value::Null)),
+        ("aiAgentName", z::string().optional()),
     ])
+}
+
+fn author() -> Schema {
+    z::object([("kind", z::string()), ("id", z::string()), ("name", z::string().nullable().default(Value::Null))]).nullable()
 }
 
 fn verdict() -> Schema {
@@ -370,7 +378,7 @@ pub fn not_sent_to() -> Schema {
     ])
 }
 
-pub const SHARED_KINDS: [&str; 7] = [
+pub const SHARED_KINDS: [&str; 11] = [
     "post",
     "reel",
     "story",
@@ -378,6 +386,10 @@ pub const SHARED_KINDS: [&str; 7] = [
     "story-mention",
     "link",
     "location",
+    "ad",
+    "page",
+    "product",
+    "referral",
 ];
 
 pub fn message_shared() -> Schema {
@@ -385,6 +397,7 @@ pub fn message_shared() -> Schema {
         ("kind", z::enumeration(&SHARED_KINDS)),
         ("title", z::string().nullable()),
         ("url", z::string().nullable()),
+        ("adRef", z::string().optional().describe("The id at its network of the ad the conversation was started from.")),
     ])
 }
 
@@ -404,6 +417,12 @@ pub fn message() -> Schema {
         ("channel", entry_channel()),
         ("channelAccountId", id().nullable()),
         ("from", z::string().nullable()),
+        (
+            "otherAddress",
+            z::string()
+                .optional()
+                .describe("Whose email it is when the address is not one of the Contact's own: someone else may have written it, or got it, which proves nothing about who they are."),
+        ),
         ("to", z::array(z::string())),
         ("cc", z::array(z::string())),
         ("bcc", z::array(z::string())),
@@ -421,10 +440,12 @@ pub fn message() -> Schema {
         ("replyTo", z::string().nullable()),
         ("mailboxId", id().nullable()),
         ("purpose", purpose().nullable()),
+        ("bulkJobId", id().nullable().describe("The bulk send it was part of.")),
         ("at", instant()),
         ("scheduledFor", instant().nullable()),
-        ("author", PRINCIPAL_REF.clone().nullable()),
+        ("author", author()),
         ("writtenByAi", z::boolean()),
+        ("aiAgentName", z::string().nullable()),
         (
             "comment",
             z::object([
@@ -439,7 +460,22 @@ pub fn message() -> Schema {
             z::object([
                 ("kind", z::string()),
                 ("externalId", z::string()),
-                ("quote", z::string().optional()),
+                ("quote", z::string().optional().describe("The words of the message it answers; empty when that has none.")),
+                ("gone", z::literal(json!(true)).optional().describe("The message it answers was deleted or unsent.")),
+                (
+                    "message",
+                    z::object([
+                        ("id", id()),
+                        ("direction", z::enumeration(&["inbound", "outbound", "internal"])),
+                        ("author", author()),
+                        ("writtenByAi", z::boolean()),
+                        ("aiAgentName", z::string().nullable()),
+                        ("shared", message_shared().nullable()),
+                        ("attachments", z::array(attachment())),
+                    ])
+                    .optional()
+                    .describe("The message it answers, when it is in this Conversation."),
+                ),
             ])
             .nullable(),
         ),
@@ -451,6 +487,7 @@ pub fn message() -> Schema {
                 ("emoji", z::string()),
             ])),
         ),
+        ("reactionRefused", z::string().optional().describe("The business's last reaction, which the network refused after it had taken it; empty when that was taking one back.")),
         (
             "edits",
             z::array(z::object([("body", z::string()), ("at", instant())])),
@@ -508,6 +545,7 @@ pub fn conversation() -> Schema {
         ("contactId", id()),
         ("channel", entry_channel()),
         ("channelAccountId", id().nullable()),
+        ("replyChannel", z::enumeration(&["sms", "email"]).nullable().describe("The Channel a live chat visitor asked to be answered on; a reply goes there unless it names another.")),
         ("status", conversation_status()),
         ("snoozedUntil", instant().nullable()),
         ("starred", z::boolean()),
@@ -519,7 +557,7 @@ pub fn conversation() -> Schema {
                 ("id", id()),
                 ("kind", z::string()),
                 ("direction", z::string()),
-                ("body", z::string()),
+                ("body", z::string().describe("Its text; an email with no text of its own reads as its subject.")),
                 ("at", instant()),
                 ("status", message_status().optional()),
                 (
@@ -534,6 +572,9 @@ pub fn conversation() -> Schema {
                     ])
                     .nullable(),
                 ),
+                ("byAi", z::boolean()),
+                ("aiAgentName", z::string().nullable()),
+                ("author", author()),
                 ("files", z::number().int().nonnegative()),
                 ("shared", z::enumeration(&SHARED_KINDS).nullable()),
             ])
@@ -551,9 +592,11 @@ pub fn conversation() -> Schema {
         (
             "draft",
             z::object([
+                ("id", id().optional()),
                 ("body", z::string()),
                 ("savedAt", instant()),
                 ("suggested", z::boolean()),
+                ("lastMessageId", id().nullable().optional().describe("The newest message there when your draft was begun, or the one the suggested reply answers, to send it with.")),
             ])
             .nullable(),
         ),
@@ -700,7 +743,7 @@ pub fn sla_policy() -> Schema {
         ("countAutomation", z::boolean()),
         ("countAi", z::boolean()),
         ("tickets", z::array(sla_target())),
-        ("hours", business_hours()),
+        ("hours", business_hours(known_time_zone())),
         ("warnMinutes", z::number().int().positive()),
     ])
 }
@@ -753,6 +796,7 @@ pub fn template() -> Schema {
         ),
         ("purpose", purpose()),
         ("language", z::string()),
+        ("nameFallback", z::string().nullable().describe("What a blank holding the first name says for a Contact without one, unless you write another word: \"there\" in English. Null where there is no word for the template's language.")),
         (
             "status",
             z::enumeration(&["draft", "pending", "approved", "rejected", "paused"]),

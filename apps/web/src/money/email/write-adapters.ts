@@ -20,7 +20,7 @@ export function oneLine(answer: string): string {
   return inside !== undefined && !/["“”]/.test(inside) ? inside.trim() : line;
 }
 
-const asWords = (base: WriteAdapter, words: (answer: string) => string): WriteAdapter => ({ read: base.read, insert: (text) => base.insert(words(text)), replace: (text) => base.replace(words(text)) });
+const asWords = (base: WriteAdapter, words: (answer: string) => string): WriteAdapter => ({ read: base.read, insert: (text) => base.insert(words(text)), replace: (text) => base.replace(words(text)), undo: base.undo });
 
 export function blockTextAdapter(field: () => HTMLTextAreaElement | null, value: () => string, setValue: (text: string) => void): WriteAdapter {
   return asWords(textareaAdapter(field, value, setValue), plainText);

@@ -5,18 +5,21 @@
 import { Button, Card, Checkbox, Icon, Input, Notice, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat, cn } from '@mados/ui';
 import { ArrowRight, BarChart3, Check, ChevronDown, ChevronUp, Circle, CircleCheck, LayoutList, MessageSquareReply, PanelsTopLeft, QrCode, Send, Star, Store, Users, Video } from 'lucide-react';
 import { useState, type CSSProperties, type ReactNode } from 'react';
+import { today as todayIn } from '../i18n/format.ts';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useAct } from '../money/common.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { addDays, localDay, useZone } from '../marketing/common.tsx';
+import { addDays, useZone } from '../marketing/common.tsx';
 import { SeriesColumns, changeOf, periodInput, useFigureText, useMetrics, type MetricResult } from '../marketing/figures.tsx';
 import { AskDialog } from './ask-dialog.tsx';
 import { CompetitorList, useListings } from './listings.tsx';
 import { SectionCard, SubHeader, TabButton, TabPage, Teaching } from './parts.tsx';
 import type { ReputationSearch, ReputationTab } from './search.ts';
+import { useWholeList } from '../shared/pages.tsx';
 
 type Section = ToolOutput<'reputation.layout.get'>['sections'][number];
 const SECTIONS: readonly Section[] = ['reviews', 'responses', 'requests', 'video-testimonials', 'review-widgets', 'qr-scans', 'listings'];
@@ -28,6 +31,8 @@ export function OverviewTab() {
   const { t } = useApp();
   const [view, setView] = useState<View>('stats');
   const [asking, setAsking] = useState(false);
+  const compared = useToolQuery('reputation.competitors.list', {}).data;
+  const comparing = compared !== undefined && (compared.available || compared.competitors.length > 0);
   return (
     <div className="flex flex-col" data-testid="reputation-overview-tab">
       <SubHeader
@@ -35,9 +40,9 @@ export function OverviewTab() {
         label={t('reputation.tab.overview')}
         tabs={[
           { id: 'stats', label: t('reputation.overview.myStats') },
-          { id: 'competitors', label: t('reputation.overview.competitors') },
+          ...(comparing ? [{ id: 'competitors' as const, label: t('reputation.overview.competitors') }] : []),
         ]}
-        current={view}
+        current={comparing ? view : 'stats'}
         onTab={setView}
         action={
           <Button size="sm" variant="primary" onClick={() => setAsking(true)} data-testid="overview-ask">
@@ -45,7 +50,7 @@ export function OverviewTab() {
           </Button>
         }
       />
-      {view === 'stats' ? <MyStats onAsk={() => setAsking(true)} /> : <CompetitorAnalysis />}
+      {view === 'stats' || !comparing ? <MyStats onAsk={() => setAsking(true)} /> : <CompetitorAnalysis />}
       <AskDialog open={asking} onClose={() => setAsking(false)} />
     </div>
   );
@@ -59,7 +64,7 @@ interface Filters {
 
 function MyStats({ onAsk }: { onAsk: () => void }) {
   const zone = useZone();
-  const today = localDay(new Date().toISOString(), zone);
+  const today = todayIn(zone);
   const [filters, setFilters] = useState<Filters>({ sourceId: null, from: addDays(today, -29), to: today });
   const layout = useLayout();
   const period = periodInput({ from: filters.from, to: filters.to }, zone);
@@ -92,6 +97,7 @@ function useLayout(): { ready: boolean; order: Section[]; hidden: Section[]; ski
 }
 
 function FilterRow({ filters, setFilters, layout }: { filters: Filters; setFilters: (f: Filters) => void; layout: ReturnType<typeof useLayout> }) {
+  const zone = useZone();
   const { t } = useApp();
   const sources = useToolQuery('review-sources.list', {});
   return (
@@ -117,6 +123,7 @@ function FilterRow({ filters, setFilters, layout }: { filters: Filters; setFilte
           <Input className="w-44 rounded-e-none" type="date" aria-label={t('marketing.figures.from')} value={filters.from} max={filters.to} onChange={(e) => e.target.value && setFilters({ ...filters, from: e.target.value })} data-testid="overview-from" />
           <Input className="-ms-px w-44 rounded-s-none" type="date" aria-label={t('marketing.figures.to')} value={filters.to} min={filters.from} onChange={(e) => e.target.value && setFilters({ ...filters, to: e.target.value })} data-testid="overview-to" />
         </div>
+        <ZoneNote zone={zone} />
       </div>
     </div>
   );
@@ -453,7 +460,7 @@ function Counts({ items }: { items: { label: string; value: number }[] }) {
 
 function VideoBody({ overview }: { overview: Overview | undefined }) {
   const { t } = useApp();
-  const list = useToolQuery('testimonials.list', { limit: 200 });
+  const list = useWholeList('testimonials.list', 'testimonials', {});
   if (!list.data || !overview) return <Skeleton className="h-20 w-full" />;
   const of = (status: string) => list.data?.testimonials.filter((v) => v.status === status).length ?? 0;
   if (list.data.testimonials.length === 0 && overview.counts.videoCollectors === 0)

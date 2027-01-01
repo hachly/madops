@@ -12,9 +12,10 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { base64ToBlob, errorOf, ReadState, saveBlob, useAct } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
+import { useSharing } from '../../records/page/files-card.tsx';
 import { BackToPart, ProgressBar } from '../common.tsx';
 import { MEMBER_READS, OFFER_READS, type Entitlement } from '../types.ts';
-import { MEMBER_TONE, RemoveDialog } from './members-part.tsx';
+import { MEMBER_TONE, RemoveDialog, RevokeDialog } from './members-part.tsx';
 
 export function MemberScreen() {
   const { subAccountId, contactId } = useParams({ strict: false });
@@ -88,9 +89,10 @@ const ENDED: readonly Entitlement['status'][] = ['expired', 'revoked', 'refunded
 function HeldCard({ contactId }: { contactId: string }) {
   const { t, format } = useApp();
   const act = useAct();
-  const held = useToolQuery('memberships.entitlements.list', { contactId, includeEnded: true });
+  const held = useToolQuery('memberships.entitlements.list', { contactId, includeEnded: true, includePayments: true });
   const offers = useToolQuery('memberships.offers.list', { status: 'published' });
   const [granting, setGranting] = useState(false);
+  const [revoking, setRevoking] = useState<{ offerId: string; offerName: string } | null>(null);
   const [offerId, setOfferId] = useState('');
   const [error, setError] = useState<ToolCallError | null>(null);
   const grant = async () => {
@@ -130,18 +132,25 @@ function HeldCard({ contactId }: { contactId: string }) {
       <ul className="flex flex-col">
         {(held.data?.entitlements ?? []).map((e) => (
           <li key={e.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="entitlement-row">
-            <span className="min-w-0 flex-1 truncate text-body-medium text-text">{e.offerName ?? t('portal.item.gone')}</span>
-            <span className="text-small text-text-muted">
-              {t(`portal.source.${e.source}` as MessageKey)} · {format.date(new Date(e.startsAt))}
-              {e.endsAt ? ` – ${format.date(new Date(e.endsAt))}` : ''}
+            <span className="flex min-w-32 flex-1 flex-col">
+              <span className="text-body-medium text-text">{e.offerName ?? t('portal.item.gone')}</span>
+              <span className="text-small text-text-muted">
+                {t(`portal.source.${e.source}` as MessageKey)} · {format.date(new Date(e.startsAt))}
+                {e.endsAt && e.status !== 'active' ? ` – ${format.date(new Date(e.endsAt))}` : ''}
+              </span>
             </span>
+            {e.endsAt && e.status === 'active' ? (
+              <Badge tone="warning" data-testid="entitlement-ends">
+                {t('portal.m.endsOn', { date: format.date(new Date(e.endsAt)) })}
+              </Badge>
+            ) : null}
             <Badge tone={e.status === 'active' ? 'success' : ENDED.includes(e.status) ? 'neutral' : 'accent'}>{t(`portal.entitlement.${e.status}` as MessageKey)}</Badge>
-            {(e.status === 'active' || e.status === 'scheduled') && e.offerId ? (
+            {!ENDED.includes(e.status) && e.offerId ? (
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => {
-                  if (e.offerId) void act({ tool: 'memberships.entitlements.revoke', input: { offerId: e.offerId, contactIds: [contactId] }, done: () => t('portal.offer.revoked'), refresh: [...OFFER_READS, ...MEMBER_READS] });
+                  if (e.offerId) setRevoking({ offerId: e.offerId, offerName: e.offerName ?? '' });
                 }}
                 data-testid="entitlement-revoke"
               >
@@ -151,6 +160,7 @@ function HeldCard({ contactId }: { contactId: string }) {
           </li>
         ))}
       </ul>
+      <RevokeDialog asked={revoking ? { contactId, offerId: revoking.offerId } : null} offerName={revoking?.offerName ?? ''} onClose={() => setRevoking(null)} />
       <Dialog open={granting} onOpenChange={setGranting}>
         <DialogContent title={t('portal.offer.grant')} closeLabel={t('shell.close')} data-testid="member-grant-dialog">
           {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
@@ -248,8 +258,10 @@ function FilesCard({ contactId }: { contactId: string }) {
   const { t, format } = useApp();
   const act = useAct();
   const files = useToolQuery('memberships.portal.files.list', { contactId });
+  const { seen, probe } = useSharing(contactId);
   return (
     <Card title={t('portal.member.files')} data-testid="member-files">
+      {probe}
       <ul className="flex flex-col">
         {(files.data?.shares ?? []).map((s) => (
           <li key={s.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
@@ -272,7 +284,7 @@ function FilesCard({ contactId }: { contactId: string }) {
           </li>
         ))}
       </ul>
-      <p className="px-3 pb-3 text-small text-text-muted">{t('portal.member.filesHint')}</p>
+      {seen ? <p className="p-3 text-small text-text-muted">{t('portal.member.filesHint')}</p> : null}
     </Card>
   );
 }

@@ -32,12 +32,16 @@ pub fn money() -> Schema {
     z::object([("amountMicros", z::big_whole_number_in(Some(0.0), None)), ("currency", currency())])
 }
 
-pub fn time_zone() -> Schema {
+pub fn browser_time_zone() -> Schema {
     z::string().max(64).refine(|v: &Value| v.as_str().is_some_and(madops_base::shared::wall_clock::is_time_zone), "a named IANA time zone, such as Europe/Paris")
 }
 
 pub fn recurring() -> Schema {
-    z::object([("interval", z::enumeration(&["day", "week", "month", "year"])), ("every", z::whole_number_in(Some(1.0), Some(36.0)).default(1))])
+    z::object([
+        ("interval", z::enumeration(&["day", "week", "month", "year"])),
+        ("every", z::whole_number_in(Some(1.0), Some(36.0)).default(1)),
+        ("payments", z::whole_number_in(Some(2.0), Some(120.0)).optional().describe("For a payment plan: how many payments it takes in all, the first one included. It ends by itself after the last, and what it opened stays open as the Offer says. Left out, it renews until cancelled.")),
+    ])
 }
 
 pub const MEMBER: [PrincipalKind; 1] = [PrincipalKind::Member];
@@ -60,10 +64,6 @@ pub fn instant_of(value: Option<&str>, path: &str) -> Result<Option<i64>, Error>
         Some(at) => Ok(Some(at)),
         None => Err(invalid(path, format!("{value} is not a date and time.")).into()),
     }
-}
-
-pub fn instant_of_value(value: Option<&Value>, path: &str) -> Result<Option<i64>, Error> {
-    instant_of(value.and_then(Value::as_str), path)
 }
 
 pub fn name_of(value: &str, path: &str) -> Result<String, Error> {

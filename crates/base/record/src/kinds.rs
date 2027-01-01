@@ -10,9 +10,11 @@ use madops_base_core::db::{Db, Param};
 use madops_base_core::error::Error;
 use madops_base_core::tool::BoxFuture;
 use madops_base_core::visibility::RecordVisibility;
+use madops_base_shared::phone::display_phones;
 use serde_json::{Map, Value};
 
 use crate::fields::{LoadFields, hidden_keys, load_fields};
+use crate::filter::typed_column;
 use crate::util::{Place, rows, text};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +40,18 @@ pub struct BesideField {
     pub lines: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fact {
+    pub module: String,
+    pub from: String,
+    pub only: String,
+    pub value: Option<String>,
+    pub at: Option<String>,
+    pub first: bool,
+    pub among: Option<String>,
+    pub of: Option<String>,
+}
+
 pub type Pairs<T> = Vec<(String, T)>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +69,7 @@ pub struct KindSpec {
     pub folded: Pairs<String>,
     pub value_tables: Pairs<ValueTable>,
     pub searched: Vec<String>,
+    pub open: Option<String>,
     pub number_columns: Vec<String>,
     pub money_columns: Vec<String>,
     pub boolean_columns: Vec<String>,
@@ -71,6 +86,7 @@ pub struct KindSpec {
     pub logged: Pairs<Vec<String>>,
     pub sort_snapshot_keys: Pairs<String>,
     pub beside: Pairs<BesideField>,
+    pub facts: Pairs<Fact>,
 }
 
 pub fn own<'a, T>(pairs: &'a [(String, T)], key: &str) -> Option<&'a T> {
@@ -82,18 +98,35 @@ impl KindSpec {
         own(&self.columns, field)
     }
 
+    pub fn contact_column(&self) -> Option<&String> {
+        self.column("contactId").or_else(|| own(&self.readable, "contactId"))
+    }
+
     pub fn from_json(value: &Value) -> Self {
         let s = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
         let list = |key: &str| value.get(key).and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
         let pairs = |key: &str| -> Vec<(String, Value)> { value.get(key).and_then(Value::as_object).map_or_else(Vec::new, |m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()) };
         let strings = |key: &str| pairs(key).into_iter().filter_map(|(k, v)| v.as_str().map(|t| (k, t.to_owned()))).collect::<Vec<_>>();
         let field = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+        let given = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+        let facts: Pairs<Fact> = pairs("facts")
+            .into_iter()
+            .map(|(k, v)| {
+                let first = v.get("first") == Some(&Value::Bool(true));
+                (k, Fact { module: field(&v, "module"), from: field(&v, "from"), only: field(&v, "where"), value: given(&v, "value"), at: given(&v, "at"), first, among: given(&v, "among"), of: given(&v, "of") })
+            })
+            .collect();
+        let moments = || facts.iter().filter_map(|(k, f)| f.at.as_ref().map(|at| (k.clone(), f, at)));
+        let moment_columns = moments().map(|(k, f, at)| {
+            let found = if f.first { "min" } else { "max" };
+            (k, format!("(SELECT {found}({at}) FROM {} WHERE f.sub_account_id = tt.sub_account_id AND f.account_id = tt.account_id AND f.contact_id = tt.id AND {})", f.from, f.only))
+        });
         Self {
             module: s("module").unwrap_or_default(),
             word: s("word").unwrap_or_default(),
             words: s("words").unwrap_or_default(),
             table: s("table"),
-            columns: strings("columns"),
+            columns: strings("columns").into_iter().chain(moment_columns).collect(),
             readable: strings("readable"),
             name: s("name"),
             name_parts: value.get("nameParts").and_then(Value::as_array).map(|parts| {
@@ -107,10 +140,11 @@ impl KindSpec {
                 .map(|(k, v)| (k, ValueTable { table: field(&v, "table"), record: field(&v, "record"), value: field(&v, "value"), kind: v.get("kind").and_then(Value::as_str).map(str::to_owned) }))
                 .collect(),
             searched: list("searched"),
+            open: s("open"),
             number_columns: list("numberColumns"),
             money_columns: list("moneyColumns"),
             boolean_columns: list("booleanColumns"),
-            time_columns: list("timeColumns"),
+            time_columns: list("timeColumns").into_iter().chain(moments().map(|(k, _, _)| k)).collect(),
             lowercase_columns: list("lowercaseColumns"),
             uuid_columns: list("uuidColumns"),
             array_columns: list("arrayColumns"),
@@ -140,6 +174,7 @@ impl KindSpec {
                     )
                 })
                 .collect(),
+            facts,
         }
     }
 }
@@ -158,6 +193,22 @@ pub fn built_in(kind: &str) -> Option<Arc<KindSpec>> {
 
 pub fn kind_spec(kind: &str) -> Arc<KindSpec> {
     built_in(kind).unwrap_or_else(|| CUSTOM.clone())
+}
+
+pub fn record_page(kind: &str, id: &str) -> Option<(String, &'static str)> {
+    Some(match kind {
+        "contact" => (format!("contacts/{id}"), "Open the Contact"),
+        "opportunity" => (format!("opportunities/{id}"), "Open the Opportunity"),
+        "task" => (format!("tasks/{id}"), "Open the Task"),
+        "project" => (format!("tasks/projects/{id}"), "Open the Project"),
+        "company" => (format!("companies/{id}"), "Open the company"),
+        "ticket" => (format!("conversations/tickets/{id}"), "Open the Ticket"),
+        "prospect" => (format!("marketing/prospects/{id}"), "Open the prospect"),
+        "booking" => (format!("calendars/appointments/{id}"), "Open the Appointment"),
+        "product" => (format!("payments/products/{id}"), "Open the product"),
+        other if other.starts_with("custom:") => (format!("objects/{id}"), "Open it"),
+        _ => return None,
+    })
 }
 
 pub type KindResolver = Arc<dyn Fn(Db, Place, String) -> BoxFuture<Result<Option<Arc<KindSpec>>, Error>> + Send + Sync>;
@@ -246,7 +297,9 @@ pub fn logged_seen(kind: Option<&str>, snapshot: &Value, hidden: &BTreeSet<Strin
 pub const SHARED_FIELDS: [&str; 4] = ["ownerId", "followerIds", "tags", "createdAt"];
 
 pub fn standard_fields(kind: &str) -> Vec<String> {
-    SHARED_FIELDS.iter().map(|f| (*f).to_owned()).chain(kind_spec(kind).columns.iter().map(|(k, _)| k.clone())).collect()
+    let spec = kind_spec(kind);
+    let named = spec.columns.iter().map(|(k, _)| k).chain(spec.facts.iter().filter(|(_, f)| f.at.is_none()).map(|(k, _)| k));
+    SHARED_FIELDS.iter().map(|f| (*f).to_owned()).chain(named.cloned()).collect()
 }
 
 static TABLES: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
@@ -334,27 +387,23 @@ pub async fn record_names(db: &Db, sub_account_id: &str, ids: &[String], seen_by
             }
         }
         let table = typed_table(db, &kind).await?;
-        if let (Some(table), Some(name)) = (&table, &spec.name) {
-            let parts = spec.name_parts.as_ref();
-            if let Some(parts) = parts.filter(|parts| parts.iter().any(|part| part.iter().any(|f| hides(Some(f))))) {
-                for (id, name) in visible_names(db, table, &spec, sub_account_id, &kind_ids, parts, &|f| hides(Some(f))).await? {
-                    names.insert(id, name);
-                }
-            } else {
-                let named = rows(
-                    db,
-                    &format!("SELECT t.id, {name} AS name FROM {table} t WHERE t.sub_account_id = $1 AND t.id = ANY ($2::uuid[])"),
-                    &[text(sub_account_id), Param::array(&kind_ids)],
-                )
-                .await?;
-                for row in named {
-                    if let Some(name) = row.str("name").filter(|n| !n.is_empty()) {
-                        names.insert(row.string("id"), name);
-                    }
+        if let (Some(table), Some(name)) = (&table, name_sql(&spec, &hides)) {
+            let named = rows(
+                db,
+                &format!("SELECT tt.id, {name} AS name FROM {table} tt WHERE tt.sub_account_id = $1 AND tt.id = ANY ($2::uuid[])"),
+                &[text(sub_account_id), Param::array(&kind_ids)],
+            )
+            .await?;
+            for row in named {
+                if let Some(name) = row.str("name").filter(|n| !n.is_empty()) {
+                    names.insert(row.string("id"), name);
                 }
             }
         }
         for id in kind_ids {
+            if kind == "contact" && let Some(name) = names.get_mut(&id) {
+                *name = display_phones(name);
+            }
             if !names.contains_key(&id) {
                 names.insert(id, format!("this {}", spec.word));
             }
@@ -363,49 +412,15 @@ pub async fn record_names(db: &Db, sub_account_id: &str, ids: &[String], seen_by
     Ok(names)
 }
 
-fn is_plain_column(column: &str) -> bool {
-    let mut chars = column.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
-async fn visible_names(
-    db: &Db,
-    table: &str,
-    spec: &KindSpec,
-    sub_account_id: &str,
-    ids: &[String],
-    parts: &[Vec<String>],
-    hides: &(dyn Fn(&str) -> bool + Sync),
-) -> Result<Vec<(String, String)>, Error> {
-    let mut out: IndexMap<String, String> = IndexMap::new();
-    let mut fields: Vec<String> = Vec::new();
-    for field in parts.iter().flatten() {
-        if !fields.contains(field) && !hides(field) && is_plain_column(spec.column(field).map_or("", String::as_str)) {
-            fields.push(field.clone());
-        }
-    }
-    if fields.is_empty() {
-        return Ok(Vec::new());
-    }
-    let select: String = fields.iter().enumerate().map(|(i, f)| format!(", t.{} AS f{i}", spec.column(f).map_or("", String::as_str))).collect();
-    let found = rows(db, &format!("SELECT t.id{select} FROM {table} t WHERE t.sub_account_id = $1 AND t.id = ANY ($2::uuid[])"), &[text(sub_account_id), Param::array(ids)]).await?;
-    for row in found {
-        let value = |field: &str| -> String {
-            match fields.iter().position(|f| f == field) {
-                Some(at) => row.value(&format!("f{at}")).as_str().unwrap_or("").to_owned(),
-                None => String::new(),
-            }
-        };
-        for part in parts {
-            let name = part.iter().map(|f| value(f)).collect::<Vec<_>>().join(" ");
-            let name = madops_base_shared::js::trim(&name).to_owned();
-            if !name.is_empty() {
-                out.insert(row.string("id"), name);
-                break;
-            }
-        }
-    }
-    Ok(out.into_iter().collect())
+fn name_sql(spec: &KindSpec, hides: &dyn Fn(Option<&str>) -> bool) -> Option<String> {
+    let Some(parts) = &spec.name_parts else { return spec.name.clone() };
+    let shown: Vec<String> = parts
+        .iter()
+        .map(|part| part.iter().filter(|f| !hides(Some(f))).filter_map(|f| spec.column(f)).map(|c| typed_column(c)).collect::<Vec<_>>())
+        .filter(|columns| !columns.is_empty())
+        .map(|columns| format!("nullif(btrim(concat_ws(' ', {})), '')", columns.join(", ")))
+        .collect();
+    (!shown.is_empty()).then(|| format!("coalesce({})", shown.join(", ")))
 }
 
 pub async fn standard_values(db: &Db, place: &Place, kind: &str, ids: &[String], fields: &[String], trash: bool) -> Result<IndexMap<String, Map<String, Value>>, Error> {
@@ -444,6 +459,20 @@ pub async fn standard_values(db: &Db, place: &Place, kind: &str, ids: &[String],
     for row in found {
         let values: Map<String, Value> = wanted.iter().enumerate().map(|(i, f)| ((*f).clone(), row.value(&format!("f{i}")))).collect();
         out.insert(row.string("id"), values);
+    }
+    Ok(out)
+}
+
+pub async fn with_theirs(db: &Db, place: &Place, contact_id: &str) -> Result<Vec<String>, Error> {
+    let mut asked = Vec::new();
+    for (kind, spec) in KINDS.iter() {
+        if let (Some(column), Some(table)) = (spec.contact_column(), typed_table(db, kind).await?) {
+            asked.push(format!("SELECT tt.id FROM {table} tt WHERE tt.sub_account_id = $1 AND tt.account_id = $2 AND tt.{column} = $3"));
+        }
+    }
+    let mut out = vec![contact_id.to_owned()];
+    if !asked.is_empty() {
+        out.extend(rows(db, &asked.join(" UNION ALL "), &[text(&place.sub_account_id), text(&place.account_id), text(contact_id)]).await?.iter().map(|r| r.string("id")));
     }
     Ok(out)
 }

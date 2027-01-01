@@ -43,7 +43,9 @@ fn tools(deps: &Arc<deps::Deps>) -> Vec<madops_base::tool::Tool> {
     all.extend(tools::list::list_tools());
     all.extend(tools::settings::settings_tools());
     all.extend(tools::merge::merge_tools());
+    all.extend(tools::same::same_tools());
     all.extend(tools::io::io_tools(deps));
+    all.extend(tools::opt_outs::opt_out_tools());
     all.extend(tools::privacy::privacy_tools());
     all.extend(tools::verify::verify_tools());
     all.extend(tools::score::score_tools());

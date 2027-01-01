@@ -4,29 +4,34 @@
 
 use std::sync::{Arc, LazyLock};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::FutureExt as _;
+use madops_base::attention::fix_page;
 use madops_base::context::{Ctx, NestedCallOptions, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::event_jobs::event_job_input;
-use madops_base::record::kinds::standard_values;
+use madops_base::identity::zitadel::SignInProof;
+use madops_base::kit::new_bearer;
+use madops_base::record::country::place_language;
 use madops_base::record::state::{Taken, take_again};
-use madops_base::record::{EXAMPLE_ID, Place, db_of, hold_records, one, place_of, record_tool, text};
+use madops_base::record::{EXAMPLE_ID, Place, confirmed_addresses, contact_news, db_of, hold_records, one, place_of, record_tool, text, unconfirmed_addresses};
 use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::shared::js;
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, Permission, PublicToken, RoleAction, TakesAway, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::typed_secrets::{not_a_guess, proof_secret};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use super::common::{ID, require_contacts};
 use super::portal::business_name;
+use crate::access::{EntitlementFilter, entitlements_of};
 use crate::deps::{MemberPasswords, PortalSignIn, deps};
-use crate::members::{HolderOptions, MemberRow, MemberWrite, email_holder, is_member, keep_invited_email, live_member, log_member, member_row, put_member};
-use crate::portal::{PORTAL_TOKEN, PORTAL_URL_CALLS, Portal, portal_by_slug, portal_of_place, portal_url};
+use crate::members::{
+    HolderOptions, MemberRow, MemberWrite, contact_name, email_holder, is_member, keep_invited_email, live_member, log_member, member_row, nobody_confirmed, own_email, put_member,
+};
+use crate::portal::{PORTAL_TOKEN, PORTAL_URL_CALLS, Portal, default_emails, portal_by_slug, portal_of_place, portal_url};
 use crate::store::{MEMBERSHIPS, member_data};
 use crate::util::{at, event, js_replace_all, sha256_hex};
 
@@ -36,6 +41,7 @@ pub async fn portal_sign_in(db: &Db, place: &Place, portal_id: &str) -> Result<P
 }
 
 pub const LINK_REQUESTED: &str = "memberships.link.requested";
+const CONTACT_UPDATED: &str = "contacts.updated";
 pub const LINK_KIND: &str = "membership-link";
 pub const PAUSED: &str = "memberships.sign-in.paused";
 pub const PAUSE_NOTICE_TOOL: &str = "memberships.links.notice";
@@ -73,6 +79,7 @@ fn sign_in_address() -> AttemptLimit {
     }
 }
 
+const RESEND: &str = "memberships.links.resend";
 const LINKS_QUIET: &str = "Nothing is sent past this limit, and the answer is the same.";
 
 pub fn link_address() -> AttemptLimit {
@@ -121,19 +128,23 @@ pub async fn request_link(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, p
 }
 
 async fn member_by_email(db: &Db, place: &Place, email: &str) -> Result<Option<MemberRow>, Error> {
-    email_holder(db, place, email, HolderOptions::default()).await
+    email_holder(db, place, email, HolderOptions { on_file: true, ..HolderOptions::default() }).await
 }
 
 async fn live_portal(db: &Db, place: &Place, slug: &str) -> Result<Portal, Error> {
-    match portal_by_slug(db, place, slug).await.ok() {
-        Some(portal) if portal.enabled() && portal.published => Ok(portal),
-        _ => Err(wrong()),
+    match portal_by_slug(db, place, slug).await? {
+        Some(portal) if portal.open() => Ok(portal),
+        Some(_) => Err(unauthenticated("This portal is not open yet. Try again once the business opens it.")),
+        None => Err(wrong()),
     }
 }
 
 fn strong_enough(password: &str) -> Result<(), Error> {
     if password.encode_utf16().count() < 8 {
         return Err(invalid_with("Choose a password of at least 8 characters.", "newPassword", "At least 8 characters."));
+    }
+    if let Some(problem) = madops_base::identity::password_too_long(password) {
+        return Err(invalid_with(problem, "newPassword", problem));
     }
     Ok(())
 }
@@ -194,11 +205,14 @@ async fn deliver_link(ctx: &Ctx, link_id: &str, paused: bool) -> Result<Value, E
         Some(l) if l.sent_at.is_none() && l.used_at.is_none() && l.expires_at > ctx.now() => l,
         _ => return Ok(nothing(ctx, link_id, "The link is gone, used, expired or sent already.")),
     };
-    if !is_member(member_row(db, &place, &link.contact_id, false).await?.as_ref()) {
+    let Some(member) = member_row(db, &place, &link.contact_id, false).await?.filter(|m| is_member(Some(m))) else {
         return Ok(nothing(ctx, link_id, "They are no longer a Member."));
+    };
+    if link.purpose == "invite" {
+        keep_invited_email(db, &place, &link.contact_id).await?;
     }
     let portal = portal_of_place(db, &place, false).await?;
-    let secret = URL_SAFE_NO_PAD.encode(madops_base::identity::crypto::random_bytes(32));
+    let secret = new_bearer();
     let base = portal_url(ctx, &portal).await?.unwrap_or_default();
     let path = match link.purpose.as_str() {
         "invite" => "join",
@@ -207,63 +221,71 @@ async fn deliver_link(ctx: &Ctx, link_id: &str, paused: bool) -> Result<Value, E
         _ => "sign-in",
     };
     let url = format!("{}/{path}?link={secret}", base.strip_suffix('/').unwrap_or(&base));
-    let template = if link.purpose == "invite" { portal.setting("emails")["invite"].clone() } else { portal.setting("emails")["signIn"].clone() };
-    let reach = standard_values(db, &place, "contact", std::slice::from_ref(&link.contact_id), &["email".to_owned(), "firstName".to_owned()], false).await?.get(&link.contact_id).cloned().unwrap_or_default();
-    let name = if paused { business_name(ctx, &portal).await? } else { portal.name().unwrap_or_else(|| "your portal".to_owned()) };
+    let language = place_language(db, &place).await?;
+    let kind = if link.purpose == "invite" { "invite" } else { "signIn" };
+    let template = portal.setting("emails")[kind].clone();
+    let untouched = template == default_emails()[kind];
+    let name = business_name(ctx, &portal).await?;
     let fill = |text: &str| js_replace_all(&js_replace_all(text, &LINK_SLOT, &url), &NAME_SLOT, &name);
+    let say = |key: &str| words::words(language, key, &[("name", &name), ("link", &url), ("code", &secret)]);
     let subject = if paused {
-        format!("Sign-in to {name} is paused for 15 minutes")
+        say("server.portal.pausedSubject")
     } else if link.purpose == "reset" {
-        format!("Reset your password for {name}")
+        say("server.portal.resetSubject")
     } else if link.purpose == "delete" {
-        format!("Your code to delete your {name} account")
+        say("server.portal.deleteCodeSubject")
+    } else if untouched {
+        say(&format!("server.portal.{kind}Subject"))
     } else {
         fill(template["subject"].as_str().unwrap_or(""))
     };
     let body = if paused {
-        format!(
-            "After many wrong passwords, signing in to {name} with a password is paused. Sign in with this link instead; it works once and for 15 minutes.\n\n{url}"
-        )
+        say("server.portal.paused")
     } else if link.purpose == "reset" {
-        format!("Choose a new password within an hour:\n\n{url}\n\nIf you did not ask for this, ignore this email.")
+        say("server.portal.reset")
     } else if link.purpose == "delete" {
-        format!("Enter this code to delete your {name} account. It works once and for 15 minutes. If you did not ask for it, ignore this email.\n\n{secret}")
+        say("server.portal.deleteCode")
+    } else if untouched {
+        say(&format!("server.portal.{kind}"))
     } else {
         fill(template["body"].as_str().unwrap_or(""))
     };
-    let email = matches!(reach.get("email"), Some(Value::String(e)) if !e.is_empty());
     let label = if paused {
-        "Sign in with this link"
+        "server.portal.pausedAction"
     } else {
         match link.purpose.as_str() {
-            "invite" => "Join the portal",
-            "reset" => "Choose a new password",
-            _ => "Sign in",
+            "invite" => "server.portal.inviteAction",
+            "reset" => "server.account.newPasswordAction",
+            _ => "server.portal.signInAction",
         }
     };
-    let system = if link.purpose == "delete" { json!({}) } else { json!({ "action": { "label": label, "url": url } }) };
-    let mut send = serde_json::Map::new();
-    send.insert("contactId".to_owned(), json!(link.contact_id));
-    send.insert("channel".to_owned(), json!(if email { "email" } else { "sms" }));
-    if email {
-        send.insert("subject".to_owned(), json!(subject));
-        send.insert("system".to_owned(), system);
-    }
-    send.insert("body".to_owned(), json!(body));
-    send.insert("purpose".to_owned(), json!("informational:portal-access"));
-    let result = ctx.tools().call_with("conversations.send", Value::Object(send), NestedCallOptions { key: Some(format!("link-{}", link.id)), ..NestedCallOptions::default() }).await?;
-    let message = match result.into_result() {
-        Ok(data) => data,
-        Err(error) => {
-            if matches!(error.code, ErrorCode::OperationInProgress | ErrorCode::Internal) {
-                return Err(error.into());
+    let system = if link.purpose == "delete" { json!({ "lang": language }) } else { json!({ "lang": language, "action": { "label": say(label), "url": url } }) };
+    let (emails, phones): (Vec<String>, Vec<String>) = confirmed_addresses(db, &place, &link.contact_id).await?.into_iter().partition(|a| a.contains('@'));
+    let waiting = unconfirmed_addresses(db, &place, &link.contact_id).await?.into_iter().next();
+    let mut why = waiting.as_deref().map_or_else(|| "They have no email or phone.".to_owned(), nobody_confirmed);
+    let mut went = false;
+    for (i, to) in emails.iter().chain(&phones).enumerate() {
+        let mut send = json!({ "contactId": link.contact_id, "channel": "sms", "to": to, "body": body, "purpose": "informational:portal-access" });
+        if to.contains('@') {
+            (send["channel"], send["subject"], send["system"]) = (json!("email"), json!(subject), system.clone());
+        }
+        let sent = ctx.tools().call_with("conversations.send", send, NestedCallOptions { key: Some(format!("link-{}-{i}", link.id)), ..NestedCallOptions::default() }).await?;
+        match sent.into_result() {
+            Ok(message) if message["status"] == "blocked" => {
+                why = [&message["statusDetail"], &message["statusReason"]].into_iter().find_map(Value::as_str).unwrap_or("The message was blocked and not sent.").to_owned();
             }
-            return Ok(nothing(ctx, link_id, &error.message));
+            Ok(_) => {
+                went = true;
+                break;
+            }
+            Err(error) if matches!(error.code, ErrorCode::OperationInProgress | ErrorCode::Internal) => return Err(error.into()),
+            Err(error) => why = error.message,
         }
-    };
-    if message.get("status").and_then(Value::as_str) == Some("blocked") {
-        let skipped = [message.get("statusDetail"), message.get("statusReason")].into_iter().flatten().find(|v| !v.is_null()).cloned().unwrap_or_else(|| json!("The message was blocked and not sent."));
-        return Ok(json!({ "linkId": link.id, "sent": false, "skipped": skipped }));
+    }
+    let stuck = !went || (emails.is_empty() && member.subject.is_none() && waiting.is_some());
+    tell_staff(ctx, &place, &link.contact_id, stuck.then_some((waiting, &why))).await?;
+    if !went {
+        return Ok(json!({ "linkId": link.id, "sent": false, "skipped": why }));
     }
     db.query(
         "UPDATE membership_links SET link_sha256 = $4, sent_at = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
@@ -273,8 +295,41 @@ async fn deliver_link(ctx: &Ctx, link_id: &str, paused: bool) -> Result<Value, E
     Ok(json!({ "linkId": link.id, "sent": true, "skipped": null }))
 }
 
+async fn tell_staff(ctx: &Ctx, place: &Place, contact_id: &str, stuck: Option<(Option<String>, &String)>) -> Result<(), Error> {
+    let key = format!("memberships.portal-link:{contact_id}");
+    let Some((waiting, why)) = stuck else {
+        event(ctx, "memberships.link.sent", Some(("contact", contact_id)), json!({ "contactId": contact_id, "attentionResolved": key }));
+        return Ok(());
+    };
+    let name = contact_name(ctx, place, contact_id).await?.unwrap_or_else(|| "A Contact".to_owned());
+    let page = fix_page(Some(&place.sub_account_id), &format!("contacts/{contact_id}"));
+    let (detail, fix) = match &waiting {
+        Some(address) => (format!("Not confirmed as theirs: {address}"), json!({ "label": "Confirm and send", "tool": RESEND, "input": { "contactId": contact_id, "address": address }, "url": page })),
+        None => (why.clone(), json!({ "label": "Open the Contact", "tool": null, "input": null, "url": page })),
+    };
+    event(
+        ctx,
+        "memberships.link.unsent",
+        Some(("contact", contact_id)),
+        json!({ "contactId": contact_id, "attention": {
+            "key": key, "kind": "memberships-portal-link", "title": format!("{name} can't get into the portal"), "detail": detail,
+            "about": { "kind": "contact", "id": contact_id }, "fix": fix, "deadline": null, "right": { "module": MEMBERSHIPS, "action": "create" },
+        } }),
+    );
+    Ok(())
+}
+
 fn passwords_or_fail(ctx: &Ctx) -> Result<Arc<dyn MemberPasswords>, Error> {
     deps(ctx)?.passwords().ok_or_else(|| unauthenticated("Sign-in is not available here."))
+}
+
+async fn signed_in(db: &Db, place: &Place, before: &MemberRow, with: &str) -> Result<Value, Error> {
+    let mut data = json!({ "contactId": before.contact_id, "with": with });
+    let theirs = EntitlementFilter { contact_ids: Some(vec![before.contact_id.clone()]), ..EntitlementFilter::default() };
+    if before.joined_at.is_none() && !entitlements_of(db, place, &theirs).await?.iter().any(|e| e.source == "purchase") {
+        data["attention"] = contact_news(MEMBERSHIPS, &before.contact_id, "{about} joined as a Member".to_owned(), String::new(), None);
+    }
+    Ok(data)
 }
 
 fn active_write(before: &MemberRow, at_ms: i64) -> MemberWrite {
@@ -288,9 +343,9 @@ fn active_write(before: &MemberRow, at_ms: i64) -> MemberWrite {
     }
 }
 
-async fn finish(service: &Arc<dyn MemberPasswords>, input: &Value, sign_in: &PortalSignIn, email: &str, proof_link: bool) -> Result<Value, Error> {
+async fn finish(service: &Arc<dyn MemberPasswords>, input: &Value, sign_in: &PortalSignIn, proof: SignInProof<'_>) -> Result<Value, Error> {
     let Some(auth_request) = input.get("authRequest").and_then(Value::as_str) else { return Ok(Value::Null) };
-    let done = if service.finishes_sign_in() { service.finish_sign_in(sign_in, auth_request, email, proof_link).await? } else { None };
+    let done = if service.finishes_sign_in() { service.finish_sign_in(sign_in, auth_request, proof).await? } else { None };
     match done {
         Some(callback) => Ok(json!(callback)),
         None => Err(wrong()),
@@ -313,10 +368,10 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .await?;
         let link = match link {
             Some(l) if l.ms("used_at").is_none() && l.string("purpose") != "delete" => l,
-            _ => return Err(unauthenticated("This link does not work any more. Ask for a new one.")),
+            _ => return Err(unauthenticated("This link does not work any more. Sign in, or send yourself a new one.")),
         };
         if link.ms("expires_at").unwrap_or(0) <= at_ms {
-            return Err(unauthenticated("This link has expired. Send yourself a new one."));
+            return Err(unauthenticated("This link has expired. Sign in, or send yourself a new one."));
         }
         let link_id = link.string("id");
         let contact_id = link.string("contact_id");
@@ -324,15 +379,13 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let before = member_row(db, &place, &contact_id, true).await?;
         let before = match before {
             Some(b) if is_member(Some(&b)) => b,
-            _ => return Err(unauthenticated("This link does not work any more. Ask for a new one.")),
+            _ => return Err(unauthenticated("This link does not work any more. Sign in, or send yourself a new one.")),
         };
-        let stored = standard_values(db, &place, "contact", std::slice::from_ref(&contact_id), &["email".to_owned()], false).await?.get(&contact_id).and_then(|v| v.get("email")).cloned();
-        let email = match stored {
-            Some(Value::String(s)) => js::to_lower(&js::trim(&s)),
-            _ => String::new(),
-        };
+        let email = own_email(db, &place, &contact_id).await?.unwrap_or_default();
         let mut subject = before.subject.clone();
-        let choosing = purpose == "invite" || purpose == "reset";
+        let mut proof = SignInProof::Link(&email);
+        let checked;
+        let choosing = purpose == "invite" || purpose == "reset" || subject.is_none();
         if choosing {
             let Some(new_password) = input.get("newPassword").and_then(Value::as_str) else {
                 return Err(invalid_with("Choose a password to finish.", "newPassword", "Required with this link."));
@@ -340,7 +393,7 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
             strong_enough(new_password)?;
             if email.is_empty() {
                 return Err(invalid_with(
-                    "A password signs in with an email, and your details hold none. Ask the business to add your email, then open a new link.",
+                    "A password signs in with an email, and your details hold none that is known to be yours. Ask the business to add or confirm your email, then open a new link.",
                     "link",
                     "No email to sign in with.",
                 ));
@@ -349,7 +402,7 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 return Err(unauthenticated("Your email is not the one this invite was for. Ask the business to send you a new invite."));
             }
             madops_base::identity::sign_in_lock::lock_sign_in(db, &place.account_id, &email, &format!("members:{}", place.sub_account_id)).await?;
-            if email_holder(db, &place, &email, HolderOptions { except: Some(contact_id.clone()), claimed_only: true }).await?.is_some() {
+            if email_holder(db, &place, &email, HolderOptions { except: Some(contact_id.clone()), claimed_only: true, ..HolderOptions::default() }).await?.is_some() {
                 return Err(unauthenticated("This email already signs in to this portal. Sign in with its password, or send yourself a sign-in link."));
             }
             let set = service.set_password(&sign_in, &email, new_password).await?;
@@ -368,14 +421,13 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
             {
                 return Err(unauthenticated("This email already signs in to this portal. Sign in with its password, or send yourself a sign-in link."));
             }
-            if purpose == "reset" {
-                if let Some(old) = &subject {
-                    service.end_sessions(&place.account_id, old).await?;
-                }
+            if let Some(old) = &subject {
+                service.end_sessions(&place.account_id, old).await?;
             }
             subject = Some(set);
             if input.get("authRequest").is_some() {
-                service.check_password(&sign_in, &email, new_password).await?;
+                checked = service.check_password(&sign_in, &email, new_password).await?.ok_or_else(wrong)?;
+                proof = SignInProof::Checked(&checked);
             }
         }
         let Some(subject) = subject else { return Err(unauthenticated("Open your invite first to choose a password.")) };
@@ -386,13 +438,13 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .await?;
         db.query(
             "UPDATE membership_members SET subject = $4, permission_version = permission_version + (CASE WHEN $5 THEN 1 ELSE 0 END),\n             sessions_ended_at = CASE WHEN $5 THEN $6::timestamptz ELSE sessions_ended_at END,\n             sign_in_email = CASE WHEN $7 THEN $8 ELSE sign_in_email END\n           WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3",
-            &[text(&place.sub_account_id), text(&place.account_id), text(&contact_id), text(&subject), Param::from(purpose == "reset"), at(at_ms), Param::from(choosing), text(&email)],
+            &[text(&place.sub_account_id), text(&place.account_id), text(&contact_id), text(&subject), Param::from(choosing && before.subject.is_some()), at(at_ms), Param::from(choosing), text(&email)],
         )
         .await?;
         let after = put_member(db, &place, &contact_id, at_ms, active_write(&before, at_ms)).await?;
         log_member(&ctx, Some(&before), &after);
-        event(&ctx, "memberships.signed-in", Some(("contact", &contact_id)), json!({ "contactId": contact_id, "with": purpose }));
-        let callback = finish(&service, &input, &sign_in, &email, purpose == "sign-in").await?;
+        event(&ctx, "memberships.signed-in", Some(("contact", &contact_id)), signed_in(db, &place, &before, &purpose).await?);
+        let callback = finish(&service, &input, &sign_in, proof).await?;
         return Ok(json!({ "contactId": contact_id, "subject": subject, "signedIn": true, "callbackUrl": callback }));
     }
     let (Some(raw_email), Some(password)) = (input.get("email").and_then(Value::as_str), input.get("password").and_then(Value::as_str)) else {
@@ -405,9 +457,13 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
         ctx.services.count_attempt(sign_in_address().name, address).await?;
     }
     let counted = ctx.services.count_attempt(sign_in_email().name, &key).await?;
-    let (member, subject) = futures::future::try_join(member_by_email(db, &place, raw_email), service.check_password(&sign_in, &email, password)).await?;
-    let matched = match (&member, &subject) {
-        (Some(m), Some(s)) => m.subject.as_deref() == Some(s.as_str()),
+    let session = {
+        let (service, sign_in, email, password) = (service.clone(), sign_in.clone(), email.clone(), password.to_owned());
+        ctx.read_outside(async move { service.check_password(&sign_in, &email, &password).await }).await?
+    };
+    let member = member_by_email(db, &place, raw_email).await?;
+    let matched = match (&member, &session) {
+        (Some(m), Some(s)) => m.subject.as_deref() == Some(s.user_id.as_str()),
         _ => false,
     };
     if !matched {
@@ -440,7 +496,7 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         return Err(wrong());
     }
-    let (Some(member), Some(subject)) = (member, subject) else { return Err(wrong()) };
+    let (Some(member), Some(session)) = (member, session) else { return Err(wrong()) };
     ctx.services.passed_attempt(sign_in_email().name, &key).await?;
     if let Some(address) = &address {
         ctx.services.passed_attempt(sign_in_address().name, address).await?;
@@ -450,9 +506,9 @@ async fn sign_in(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let after = put_member(db, &place, &member.contact_id, at_ms, active_write(&before, at_ms)).await?;
         log_member(&ctx, Some(&before), &after);
     }
-    event(&ctx, "memberships.signed-in", Some(("contact", &member.contact_id)), json!({ "contactId": member.contact_id, "with": "password" }));
-    let callback = finish(&service, &input, &sign_in, &email, false).await?;
-    Ok(json!({ "contactId": member.contact_id, "subject": subject, "signedIn": true, "callbackUrl": callback }))
+    event(&ctx, "memberships.signed-in", Some(("contact", &member.contact_id)), signed_in(db, &place, &before, "password").await?);
+    let callback = finish(&service, &input, &sign_in, SignInProof::Checked(&session)).await?;
+    Ok(json!({ "contactId": member.contact_id, "subject": session.user_id, "signedIn": true, "callbackUrl": callback }))
 }
 
 async fn link_for(input: Value, ctx: Ctx, purpose: &'static str) -> Result<Value, Error> {
@@ -468,8 +524,8 @@ async fn link_for(input: Value, ctx: Ctx, purpose: &'static str) -> Result<Value
     if ctx.services.count_attempt(link_email().name, &js::to_lower(&js::trim(raw_email))).await?.get("held").is_some() {
         return Ok(kept(&ctx, done()));
     }
-    match portal_by_slug(db, &place, input["portal"].as_str().unwrap_or("")).await.ok() {
-        Some(p) if p.enabled() && p.published => {}
+    match portal_by_slug(db, &place, input["portal"].as_str().unwrap_or("")).await? {
+        Some(p) if p.open() => {}
         _ => return Ok(kept(&ctx, done())),
     }
     let Some(contact_id) = member_by_email(db, &place, raw_email).await?.map(|m| m.contact_id) else { return Ok(kept(&ctx, done())) };
@@ -494,10 +550,32 @@ async fn reset(input: Value, ctx: Ctx) -> Result<Value, Error> {
     link_for(input, ctx, "reset").await
 }
 
+async fn invite_again(ctx: &Ctx, contact_id: &str) -> Result<Value, Error> {
+    let db = db_of(ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let waiting = member_row(db, &place, contact_id, true).await?.is_some_and(|m| is_member(Some(&m)) && m.subject.is_none());
+    let moved = if waiting { keep_invited_email(db, &place, contact_id).await? } else { None };
+    if let Some(email) = moved {
+        let invited = one(
+            db,
+            "SELECT id FROM membership_links WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND purpose = 'invite' LIMIT 1",
+            &[text(&place.sub_account_id), text(&place.account_id), text(contact_id)],
+        )
+        .await?;
+        let other = email_holder(db, &place, &email, HolderOptions { except: Some(contact_id.to_owned()), ..HolderOptions::default() }).await?;
+        if invited.is_some() && other.is_none() {
+            let link = request_link(ctx, db, &place, contact_id, "invite").await?;
+            return Ok(json!({ "linkId": link, "sent": false, "skipped": null }));
+        }
+    }
+    Ok(kept(ctx, json!({ "linkId": null, "sent": false, "skipped": "No invitation waits for another email." })))
+}
+
 async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let record_id = input.get("recordId").and_then(Value::as_str);
     match record_id {
         Some(id) if input.get("recordKind").and_then(Value::as_str) == Some(LINK_KIND) => deliver_link(&ctx, id, false).await,
+        Some(id) if input["type"] == CONTACT_UPDATED => invite_again(&ctx, id).await,
         _ => Ok(kept(&ctx, json!({ "linkId": null, "sent": false, "skipped": "The event names no link." }))),
     }
 }
@@ -519,6 +597,13 @@ async fn resend(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let contact_id = input["contactId"].as_str().unwrap_or("").to_owned();
     require_contacts(&ctx, db, &place, std::slice::from_ref(&contact_id)).await?;
     let member = live_member(db, &place, &contact_id, false).await?;
+    let confirmed = match input.get("address").and_then(Value::as_str) {
+        Some(address) => ctx.tools().call("contacts.addresses.confirm", json!({ "id": contact_id, "address": address })).await?.into_result()?["confirmed"] == true,
+        None => false,
+    };
+    if let (true, Some(waiting)) = (confirmed_addresses(db, &place, &contact_id).await?.is_empty(), unconfirmed_addresses(db, &place, &contact_id).await?.first()) {
+        return Err(invalid_with(&format!("{} Give it as address to say it is.", nobody_confirmed(waiting)), "contactId", "No confirmed email or phone."));
+    }
     let purpose = if member.subject.is_none() { "invite" } else { "sign-in" };
     let recent = one(
         db,
@@ -526,7 +611,7 @@ async fn resend(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &[text(&place.sub_account_id), text(&place.account_id), text(&contact_id), text(purpose), at(ctx.now() - 60_000)],
     )
     .await?;
-    if recent.is_some() {
+    if !confirmed && recent.is_some() {
         return Ok(kept(&ctx, json!({ "contactId": contact_id, "purpose": purpose })));
     }
     if purpose == "invite" {
@@ -583,7 +668,7 @@ pub fn tools() -> Vec<Tool> {
     let sign_in_tool = record_tool(Tool {
         name: "memberships.auth.sign-in",
         title: "Sign in to the Client Portal",
-        description: "A Member signs in to their portal: with their email and password, or with a link they got (an invite or a reset sets their password with newPassword; a sign-in link signs them in). Links work once and expire. A wrong password, an unknown address and a staff User get the same reply; repeated wrong passwords for an address slow down and then pause attempts, and the Member is told.",
+        description: "A Member signs in to their portal: with their email and password, or with a link they got (an invite or a reset sets their password with newPassword; a sign-in link signs them in, and takes newPassword too when they never set one). Links work once and expire. A wrong password, an unknown address and a staff User get the same reply; repeated wrong passwords for an address slow down and then pause attempts, and the Member is told.",
         input: z::object([
             ("portal", z::string().min(1).max(100)),
             ("email", z::string().max(320).optional()),
@@ -621,16 +706,17 @@ pub fn tools() -> Vec<Tool> {
     let send_tool = record_tool(Tool {
         name: "memberships.links.send",
         title: "Send a portal link",
-        description: "The platform's own job: once an invite, a sign-in link or a reset is asked for, gives the link its secret (keeping only its SHA-256) and sends it to the Member's own stored email (or phone) through conversations.send, as an informational portal message, once per link.",
+        description: "The platform's own job: once an invite, a sign-in link or a reset is asked for, gives the link its secret (keeping only its SHA-256) and sends it to the Member's own stored email (or phone) through conversations.send, as an informational portal message, once per link. When the email of somebody invited changes before they ever signed in, asks for a new invite to go there.",
         input: event_job_input(),
         output: link_output(),
-        tables: vec!["membership_links", "messages"],
+        tables: vec!["membership_links", "membership_members", "messages"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A message sent cannot be taken back."),
         principals: vec![PrincipalKind::System],
         permission: view(),
         copy: member_data(),
-        on_events: vec![LINK_REQUESTED],
+        on_events: vec![LINK_REQUESTED, CONTACT_UPDATED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: [&["conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": LINK_REQUESTED, "recordKind": LINK_KIND, "recordId": EXAMPLE_ID })],
         handler: handler(send),
@@ -654,14 +740,19 @@ pub fn tools() -> Vec<Tool> {
         ..Tool::default()
     });
     let resend_tool = record_tool(Tool {
-        name: "memberships.links.resend",
+        name: RESEND,
         title: "Resend a Member's sign-in link",
         description: "Sends a Member a new link: their invite again (7 days) while they have not chosen a password, else a one-time sign-in link (15 minutes). One a minute at most; more are kept without a second message.",
-        input: z::object([("contactId", ID.clone())]),
+        input: z::object([
+            ("contactId", ID.clone()),
+            ("address", z::string().trim().min(1).max(320).optional().describe("Their email or phone on file that nobody has confirmed: says it is theirs, so the link can go there.")),
+        ]),
         output: z::object([("contactId", ID.clone()), ("purpose", z::enumeration(&["invite", "sign-in"]))]),
         tables: vec!["membership_links", "membership_members"],
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("A link sent cannot be called back; it expires by itself."),
+        takes_away: TakesAway::when(|input| input.get("address").is_some()),
+        includes: vec!["contacts.addresses.confirm"],
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::Create },
         copy: member_data(),
         examples: vec![json!({ "contactId": EXAMPLE_ID })],

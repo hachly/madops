@@ -12,7 +12,7 @@ use madops_base::indexmap::IndexSet;
 use madops_base::json::JsonObject;
 use madops_base::kit::{COPIES_LIST, COPIES_LIST_MOST, COPY_DRIFT, PLACING_TOOLS};
 use madops_base::record::{db_of, forbidden, invalid, json_object, json_param, kept, list_param, not_found, place_of, require_right};
-use madops_base::seams::copying::{SetupError, SetupKind, TouchedChange, caller_in, is_missing_object, not_copyable, objects_touched, setup_kind};
+use madops_base::seams::copying::{Exported, SetupCaller, SetupError, SetupKind, TouchedChange, caller_in, is_missing_object, not_copyable, objects_touched, part_prints, refusal_of, setup_kind};
 use madops_base::shared::js::trim;
 use madops_base::tenant::{PrincipalKind, acting_user_of};
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, ToolScope, handler};
@@ -22,11 +22,12 @@ use serde_json::{Value, json};
 use super::{bool_of, str_of, strings_of, unique};
 use crate::define::{EXAMPLE_ID, MODULE, PRINCIPALS, defaults, shared_tool};
 use crate::item::{
-    Chosen, Failure, ask_for_permission_kinds, clash_in, copy_differences, copy_out, failure_of, item_out, live_item, log_preview, make_copy, place_version, require_reach, require_saved_in_reach,
+    Chosen, Failure, ask_for_permission_kinds, clash_in, copy_differences, copy_out, failure_of, item_out, live_item, log_preview, make_copy, place_version, reaches_saved, require_reach, require_saved_in_reach, saving,
+    version_to_copy, wanted_in,
 };
 use crate::schemas::{ITEM_KINDS, change, copy, id, item_kind, link_result, saved, shared_item};
 use crate::store::{
-    CopyRow, ItemRow, account_name, copies_of_kinds, copies_of_objects, definition_of, definitions_at, for_adapter, load_copy, load_item, load_items, log_copy,
+    BindingValue, CopyRow, ItemRow, account_name, copies_of_kinds, copies_of_objects, definitions_at, latest_held_back, load_copy, load_item, load_items, log_copy,
     log_item, save_copy, save_item, save_version, saved_names,
 };
 
@@ -83,7 +84,7 @@ fn sharable(kind: &str) -> Result<Arc<dyn SetupKind>, ToolError> {
     setup_kind(kind).ok_or_else(|| invalid("kind", format!("No module here shares {kind}s yet.")))
 }
 
-fn read_refusal(error: SetupError) -> Result<ToolError, Error> {
+pub fn read_refusal(error: SetupError) -> Result<ToolError, Error> {
     let failure = failure_of(error)?;
     let code = if matches!(failure.code, ErrorCode::Forbidden | ErrorCode::NotFound) { failure.code } else { ErrorCode::InvalidInput };
     Ok(ToolError::new(code, failure.message))
@@ -123,8 +124,9 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let object_id = str_of(from, "objectId").unwrap_or_default().to_owned();
         require_reach(&ctx, std::slice::from_ref(&sub_account_id)).await?;
         let found = sharable(&kind)?;
-        match found.export(&caller_in(&ctx, &sub_account_id, false), &object_id).await {
-            Ok(exported) => given = Some(Value::Object(exported.definition)),
+        let source = caller_in(&ctx, &sub_account_id, false);
+        match read_taken(found.as_ref(), &source, &object_id).await {
+            Ok(taken) => given = Some(Value::Object(taken.definition)),
             Err(error) => return Err(read_refusal(error)?.into()),
         }
         saved = saved_from(&ctx, &sub_account_id).await?;
@@ -222,9 +224,8 @@ fn chosen_for(input: &Value, sub_account_id: &str) -> Chosen {
     input.get("bindings").and_then(|b| b.get(sub_account_id)).and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
-fn rebinds(input: &Value, preview: bool, copy: &CopyRow, sub_account_id: &str) -> bool {
-    let chosen = chosen_for(input, sub_account_id);
-    !preview && copy.bindings.iter().any(|b| chosen.get(&b.name).and_then(Value::as_str).is_some_and(|v| Some(v) != b.value.as_deref()))
+fn rechosen(chosen: &Chosen, asked: &[BindingValue]) -> bool {
+    chosen.iter().any(|(name, value)| asked.iter().find(|b| b.name == *name).is_none_or(|b| value.as_str() != b.value.as_deref()))
 }
 
 async fn link(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -238,17 +239,16 @@ async fn link(input: Value, ctx: Ctx) -> Result<Value, Error> {
         existing.insert(sub_account_id.clone(), load_copy(db, sub_account_id, &before.id, true).await?);
     }
     let live_in = |sub_account_id: &str| existing.get(sub_account_id).and_then(Option::as_ref).filter(|c| c.state != "unlinked");
-    let places = sub_account_ids.iter().any(|sub_account_id| match live_in(sub_account_id) {
-        None => true,
-        Some(live) => live.state == "overridden" && rebinds(&input, preview, live, sub_account_id),
-    });
-    if places {
+    let in_reach = reaches_saved(&ctx, &before).await?;
+    if sub_account_ids.iter().any(|sub_account_id| live_in(sub_account_id).is_none()) {
         require_saved_in_reach(&ctx, &before, "link it").await?;
     }
     if !preview {
         ask_for_permission_kinds(&ctx, &before.kind, "Linking a Role")?;
     }
-    let definition = definition_of(db, &before, None).await?;
+    let definition = version_to_copy(&ctx, &before, None).await?;
+    let latest = Some(&definition).filter(|_| in_reach);
+    let held_back = latest_held_back(db, &before).await?;
     let mut results: Vec<Value> = Vec::new();
     let mut failures: Vec<Failure> = Vec::new();
     let mut linked: BTreeSet<String> = before.linked.iter().cloned().collect();
@@ -273,8 +273,15 @@ async fn link(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let clash = clash_in(&ctx, &before, sub_account_id, live.or(reuse).map(|c| c.object_id.as_str())).await?;
         let chosen = chosen_for(&input, sub_account_id);
-        if let Some(live) = live.filter(|live| rebinds(&input, preview, live, sub_account_id)) {
-            match place_version(&ctx, &before, live, live.version, Some(&live.state), &chosen, true).await? {
+        if let Some(live) = live.filter(|c| c.state == "overridden" && !preview && !chosen.is_empty()) {
+            let failure = Failure::invalid("This copy is overridden, so it keeps its own choices. Return it to following with them (shared-items.follow), or change them in the copy itself.");
+            results.push(json!({ "subAccountId": sub_account_id, "ok": false, "copy": copy_out(&before, live), "clash": clash, "error": failure.to_json() }));
+            failures.push(failure);
+            continue;
+        }
+        let (version, asked) = live.map(|live| saving(&before, live, latest, held_back)).unwrap_or_default();
+        if let Some(live) = live.filter(|_| !preview && rechosen(&chosen, &asked)) {
+            match place_version(&ctx, &before, live, version, None, &chosen, true).await? {
                 Err(failure) => {
                     results.push(json!({ "subAccountId": sub_account_id, "ok": false, "copy": copy_out(&before, live), "clash": clash, "error": failure.to_json() }));
                     failures.push(failure);
@@ -334,7 +341,7 @@ fn link_tool() -> Tool {
         calls: Some(Calls::Any),
         nested_authority: Some(true),
         title: "Link a Shared item to Sub-accounts",
-        description: "Links a Shared item to chosen Sub-accounts in your reach: each gets its own copy, made by the item's module, that follows the item's updates. A site's copy is a template card in the Sub-account's library instead: nothing is made there until someone starts a project from it. Bindings such as a User to book are chosen per Sub-account by name; a copy stays off until they are. Anyone who reaches a Sub-account may choose its following copy's bindings; a new copy needs the Sub-account the item was saved from in your reach (every Sub-account, for an item with no known source). With preview, names each Sub-account's own item of the same name and changes nothing. Linking a Role needs a person's approval when an agent does it.",
+        description: "Links a Shared item to chosen Sub-accounts in your reach: each gets its own copy, made by the item's module, that follows the item's updates. A site's copy is a template card in the Sub-account's library instead: nothing is made there until someone starts a project from it. Bindings such as a User to book are chosen per Sub-account by name; a copy stays off until they are. Anyone who reaches a Sub-account may choose its following copy's bindings: one that was missing also brings the latest version there, and an overridden copy refuses them (shared-items.follow takes them); a new copy needs the Sub-account the item was saved from in your reach (every Sub-account, for an item with no known source). With preview, names each Sub-account's own item of the same name and changes nothing. Linking a Role needs a person's approval when an agent does it.",
         input: z::object([
             ("id", id()),
             ("subAccountIds", z::array(id()).min(1)),
@@ -485,16 +492,21 @@ async fn follow(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(copy) if copy.state != "unlinked" => copy,
         _ => return Err(not_found().into()),
     };
+    let chosen = input.get("bindings").and_then(Value::as_object).cloned().unwrap_or_default();
     if copy.state == "following" {
+        if !chosen.is_empty() {
+            return Err(invalid("bindings", "This copy follows already: choose for it with shared-items.link.").into());
+        }
         return Ok(kept(&ctx, json!({ "copy": copy_out(&item, &copy), "lost": [] })));
     }
     require_saved_in_reach(&ctx, &item, "return a copy to following it").await?;
     let Some(kind) = setup_kind(&item.kind) else { return Err(invalid("id", format!("No module here changes {}s yet.", item.kind)).into()) };
-    let wanted = for_adapter(&item, &definition_of(db, &item, None).await?);
+    let version = if latest_held_back(db, &item).await? { copy.version } else { item.version };
+    let wanted = wanted_in(&ctx, &item, kind.as_ref(), &copy.sub_account_id, version).await?;
     let mut lost: Vec<Value> = Vec::new();
     if !kind.card_only() {
         match kind.export(&caller_in(&ctx, &copy.sub_account_id, false), &copy.object_id).await {
-            Ok(current) => lost = copy_differences(kind.as_ref(), &copy, &current.definition, &wanted, item.version)
+            Ok(current) => lost = copy_differences(kind.as_ref(), &copy, &current.definition, &wanted, version)
                 .iter()
                 .map(|c| json!({ "path": c.path, "description": c.description }))
                 .collect(),
@@ -509,7 +521,7 @@ async fn follow(input: Value, ctx: Ctx) -> Result<Value, Error> {
         log_preview(&ctx, "shared-items.follow.previewed", &item, json!({ "subAccountId": copy.sub_account_id }));
         return Ok(json!({ "copy": copy_out(&item, &copy), "lost": lost }));
     }
-    match place_version(&ctx, &item, &copy, item.version, Some("following"), &Chosen::new(), false).await? {
+    match place_version(&ctx, &item, &copy, version, Some("following"), &chosen, false).await? {
         Err(failure) => Err(nothing_done("The copy could not follow again", &[failure]).into()),
         Ok(placed) => Ok(json!({ "copy": copy_out(&item, &placed), "lost": lost })),
     }
@@ -521,8 +533,8 @@ fn follow_tool() -> Tool {
         calls: Some(Calls::Any),
         nested_authority: Some(true),
         title: "Return a copy to following",
-        description: "Returns a Sub-account's overridden copy to following the Shared item: it takes the latest version, and its local changes are lost. With preview, lists the local changes it would lose and changes nothing.",
-        input: z::object([("id", id()), ("subAccountId", id()), ("preview", z::boolean().optional())]),
+        description: "Returns a Sub-account's overridden copy to following the Shared item: it takes the latest version, and its local changes are lost. Bindings it has no answer for yet are given by name (bindings). With preview, lists the local changes it would lose and changes nothing.",
+        input: z::object([("id", id()), ("subAccountId", id()), ("bindings", z::record(z::string(), z::string()).optional()), ("preview", z::boolean().optional())]),
         output: z::object([("copy", copy()), ("lost", z::array(change()))]),
         tables: vec!["shared_item_copies"],
         action_class: ActionClass::Reversible,
@@ -608,7 +620,12 @@ async fn copies_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => copies_of_objects(db, &sub_account_id, &object_ids.unwrap_or_default(), false, false).await?,
     };
     let cards: Vec<&CopyRow> = found.iter().filter(|f| setup_kind(&f.item_kind).is_some_and(|k| k.card_only())).map(|f| &f.copy).collect();
-    let shown = definitions_at(db, &cards).await?;
+    let mut shown = definitions_at(db, &cards).await?;
+    if definitions && let Some(site) = setup_kind("site") {
+        for definition in shown.values_mut() {
+            *definition = Value::Object(site.fitted(&caller_in(&ctx, &sub_account_id, false), &json_object(definition)).await.map_err(|error| refusal_of(&error))?.0);
+        }
+    }
     let copies: Vec<Value> = found
         .iter()
         .map(|f| {
@@ -683,22 +700,21 @@ fn copies_list_tool() -> Tool {
 
 async fn pipeline_unchanged(ctx: &Ctx, item: &ItemRow, kind: &dyn SetupKind, copy: &CopyRow, preview: bool) -> Result<bool, SetupError> {
     if !preview {
-        // Lock the pipeline without changing it while checking for local edits.
         caller_in(ctx, &copy.sub_account_id, kind.own_right())
             .call_value("pipelines.update", json!({ "id": copy.object_id }), Some(&format!("relink:{}", copy.object_id)))
             .await?;
     }
-    Ok(drifted(ctx, item, kind, copy).await?.is_empty())
+    Ok(drifted(ctx, item, kind, copy).await?.0.is_empty())
 }
 
-async fn drifted(ctx: &Ctx, item: &ItemRow, kind: &dyn SetupKind, copy: &CopyRow) -> Result<Vec<String>, SetupError> {
+async fn drifted(ctx: &Ctx, item: &ItemRow, kind: &dyn SetupKind, copy: &CopyRow) -> Result<(Vec<String>, String), SetupError> {
     let current = kind.export(&caller_in(ctx, &copy.sub_account_id, false), &copy.object_id).await?;
-    let followed = for_adapter(item, &definition_of(db_of(ctx)?, item, Some(copy.version)).await?);
+    let followed = wanted_in(ctx, item, kind, &copy.sub_account_id, copy.version).await?;
     let mut changes: Vec<String> = copy_differences(kind, copy, &current.definition, &followed, copy.version).into_iter().map(|c| c.description).collect();
     if item.setting_key.is_none() && current.name != item.name {
         changes.push(format!("It is called \"{}\" here, where the item is called \"{}\".", current.name, item.name));
     }
-    Ok(changes)
+    Ok((changes, json!(part_prints(&kind.untold(&current.definition, &followed))).to_string()))
 }
 
 async fn drift(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -718,9 +734,12 @@ async fn drift(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if kind.part_overrides() || kind.card_only() {
             continue;
         }
-        if let Ok(changes) = drifted(&ctx, &item, kind.as_ref(), &found.copy).await {
-            copies.push(json!({ "objectId": found.copy.object_id, "itemId": item.id, "changes": changes }));
-        }
+        let (changes, content) = match drifted(&ctx, &item, kind.as_ref(), &found.copy).await {
+            Ok(found) => found,
+            Err(_) if input.get("changes").is_some() => (vec!["It could not be compared with the item.".to_owned()], String::new()),
+            Err(_) => continue,
+        };
+        copies.push(json!({ "objectId": found.copy.object_id, "itemId": item.id, "changes": changes, "content": content }));
     }
     Ok(json!({ "copies": copies }))
 }
@@ -729,11 +748,11 @@ fn drift_tool() -> Tool {
     shared_tool(Tool {
         name: COPY_DRIFT,
         title: "Read how copies differ from their version",
-        description: "For the objects named that are this Sub-account's copies still following an unlocked Shared item, how each differs from the version it follows, in words (its kind's own comparison, as shared-items.follow's preview lists them). A kind whose copy keeps its own changes part by part (a Live AI agent) is left out. The tool layer asks it around a person's edit of such an object, to tell whether that edit made the copy its own.",
+        description: "For the objects named that are this Sub-account's copies still following an unlocked Shared item, how each differs from the version it follows, in words (its kind's own comparison, as shared-items.follow's preview lists them) and a print of what else the next push would overwrite. A kind whose copy keeps its own changes part by part (a Live AI agent) is left out. The tool layer asks it around a person's edit of such an object, to tell whether that edit made the copy its own.",
         scope: ToolScope::SubAccount,
         principals: with_workflow(),
         input: z::object([("objectIds", list_param(id())), ("changes", changes_param().optional())]),
-        output: z::object([("copies", z::array(z::object([("objectId", id()), ("itemId", id()), ("changes", z::array(z::string()))])))]),
+        output: z::object([("copies", z::array(z::object([("objectId", id()), ("itemId", id()), ("changes", z::array(z::string())), ("content", z::string())])))]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: Permission { module: MODULE, action: RoleAction::View },
@@ -794,13 +813,18 @@ fn sources_tool() -> Tool {
     })
 }
 
+async fn read_taken(kind: &dyn SetupKind, from: &SetupCaller, object_id: &str) -> Result<Exported, SetupError> {
+    kind.taken(from, kind.export(from, object_id).await?).await
+}
+
 async fn source(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let sub_account_id = str_of(&input, "subAccountId").unwrap_or_default().to_owned();
     require_reach(&ctx, std::slice::from_ref(&sub_account_id)).await?;
     let kind_name = str_of(&input, "kind").unwrap_or_default().to_owned();
     let kind = sharable(&kind_name)?;
-    match kind.export(&caller_in(&ctx, &sub_account_id, false), str_of(&input, "objectId").unwrap_or_default()).await {
-        Ok(exported) => Ok(json!({ "kind": kind_name, "name": exported.name, "definition": exported.definition })),
+    let from = caller_in(&ctx, &sub_account_id, false);
+    match read_taken(kind.as_ref(), &from, str_of(&input, "objectId").unwrap_or_default()).await {
+        Ok(taken) => Ok(json!({ "kind": kind_name, "name": taken.name, "definition": taken.definition })),
         Err(error) => Err(read_refusal(error)?.into()),
     }
 }

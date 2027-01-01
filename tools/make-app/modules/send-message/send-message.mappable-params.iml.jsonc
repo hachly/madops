@@ -1,0 +1,86 @@
+[
+  {
+    "name": "contactId",
+    "type": "text",
+    "label": "Contact ID",
+    "required": true,
+    "help": "The ID of the Contact, from another madOps module."
+  },
+  {
+    "name": "channel",
+    "type": "select",
+    "label": "Send as",
+    "required": true,
+    "options": [
+      {
+        "label": "Text message (SMS)",
+        "value": "sms",
+        "nested": [
+          {
+            "name": "body",
+            "type": "text",
+            "label": "Message",
+            "required": true,
+            "multiline": true
+          }
+        ]
+      },
+      {
+        "label": "Email",
+        "value": "email",
+        "nested": [
+          {
+            "name": "subject",
+            "type": "text",
+            "label": "Subject",
+            "required": true
+          },
+          {
+            "name": "body",
+            "type": "text",
+            "label": "Message",
+            "required": true,
+            "multiline": true,
+            "help": "The email as plain text."
+          },
+          {
+            "name": "html",
+            "type": "text",
+            "label": "Message as HTML",
+            "multiline": true,
+            "advanced": true,
+            "help": "Sent in place of the plain text by mail apps that show HTML."
+          },
+          {
+            "name": "fromName",
+            "type": "text",
+            "label": "From name",
+            "advanced": true
+          },
+          {
+            "name": "replyTo",
+            "type": "text",
+            "label": "Reply to",
+            "advanced": true,
+            "help": "The email address replies go to."
+          }
+        ]
+      }
+    ],
+    "help": "If the Contact has not agreed to be written to, madOps keeps the message and does not send it. The **Status** in the result is then `blocked`."
+  },
+  {
+    "name": "approvalId",
+    "type": "text",
+    "label": "Approval ID",
+    "advanced": true,
+    "help": "Only when madOps said someone must approve the message: the Approval ID from that error."
+  },
+  {
+    "name": "operationId",
+    "type": "text",
+    "label": "Operation ID",
+    "advanced": false,
+    "help": "Stops a scenario that runs again from making this change twice. Map something that stays the same when it runs again and is different for every change, such as the **Event ID** of a madOps trigger. madOps remembers it for 24 hours. If two modules in the scenario do the same thing, add a word to tell them apart. When empty, every run counts as a new change."
+  }
+]

@@ -3,24 +3,26 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from '@mados/ui';
-import { ChevronDown, Sparkles } from 'lucide-react';
+import { ChevronDown, Sparkles, Undo2 } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { useApi } from '../api/api-context.tsx';
+import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { AiBox } from './ai-box.tsx';
+import type { Replaced } from './replace-undo.ts';
 import type { WriteAdapter, WriteContext, WritePlace } from './write-with-ai-adapters.ts';
-import { DraftGaps, DraftSources, type DraftGap, type DraftSkipped, type DraftSource } from './write-with-ai-sources.tsx';
+import { DraftGaps, DraftSources, type DraftGap, type DraftSource } from './write-with-ai-sources.tsx';
 
-export { editorAdapter, paragraphsOf, textareaAdapter, type WriteAdapter, type WriteContext, type WritePlace } from './write-with-ai-adapters.ts';
+export { editorAdapter, textareaAdapter, type WriteAdapter, type WritePlace } from './write-with-ai-adapters.ts';
 
 const TONES = ['friendly', 'professional', 'formal', 'casual', 'warm', 'confident', 'empathetic'] as const;
 const LENGTHS = ['short', 'medium', 'long'] as const;
 type Length = (typeof LENGTHS)[number];
 const LANGUAGES = ['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'pl', 'tr', 'ar', 'hi', 'zh', 'ja', 'ko'] as const;
 const OWN = 'own';
+const HTML_WAIT_MS = 300_000;
 const PANES = 'aside, [role="dialog"]';
 const ANY = 'any';
 
@@ -48,8 +50,10 @@ export function WriteWithAi({
 }) {
   const { t, prefs, format } = useApp();
   const api = useApi();
+  const settings = useToolQuery('ai.settings.get', {});
   const [open, setOpen] = useState(false);
   const placed = useRef(false);
+  const [replaced, setReplaced] = useState<readonly Replaced[]>([]);
   const [brief, setBrief] = useState('');
   const [tone, setTone] = useState<string>(ANY);
   const [ownTone, setOwnTone] = useState('');
@@ -59,7 +63,6 @@ export function WriteWithAi({
   const [limit, setLimit] = useState<number | null>(null);
   const [sources, setSources] = useState<readonly DraftSource[]>([]);
   const [gaps, setGaps] = useState<readonly DraftGap[]>([]);
-  const [skipped, setSkipped] = useState<readonly DraftSkipped[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [existing, setExisting] = useState('');
   const asked = useRef(0);
@@ -91,23 +94,24 @@ export function WriteWithAi({
       setLimit(answer.data.maxCharacters);
       setSources(answer.data.sources);
       setGaps(answer.data.gaps);
-      setSkipped(answer.data.skipped);
       if (answer.data.suggestion.trim() === '') setProblem(t('shared.writeAi.empty'));
       else setResult(answer.data.suggestion);
     } catch (error) {
       if (mine !== asked.current) return;
-      setProblem(error instanceof ToolCallError ? error.message : String(error));
+      setProblem(errorOf(error).message);
     } finally {
       if (mine === asked.current) setBusy(false);
     }
   };
-  const where = place ? { place } : {};
+  const where = { ...(place ? { place } : {}), ...(place?.kind === 'email-html' ? { timeoutMs: HTML_WAIT_MS } : {}) };
+  const html = place?.kind === 'email-html';
   const replyless = Boolean(context.conversationId) && nothingSaid;
   const write = () => {
     if (brief.trim() === '' && replyless) return;
     void ask({
       action: 'draft',
       brief: brief.trim(),
+      ...(html && adapter.read().trim() !== '' ? { text: adapter.read() } : {}),
       ...where,
       ...(toneWords ? { tone: toneWords } : {}),
       ...(length === ANY ? {} : { length }),
@@ -133,9 +137,20 @@ export function WriteWithAi({
     setResult(null);
     setOpen(false);
   };
+  const replace = (text: string) => {
+    const kept = adapter.replace(text);
+    if (kept) setReplaced((all) => [...all, kept]);
+  };
+  const undo = () => {
+    const last = replaced.at(-1);
+    if (!last) return;
+    adapter.undo(last);
+    setReplaced(replaced.slice(0, -1));
+  };
   const label = t('shared.writeAi.open');
+  if (settings.data?.features.find((f) => f.feature === 'drafting')?.on === false) return null;
 
-  return (
+  const writer = (
     <Popover
       open={open}
       onOpenChange={(next) => {
@@ -271,17 +286,23 @@ export function WriteWithAi({
               </span>
             ) : null}
             {limit !== null && result.length > limit ? <Notice tone="warning" title={t('shared.writeAi.overLimit', { count: format.number(result.length), max: format.number(limit) })} data-testid={`${testId}-over`} /> : null}
-            <p className="max-h-60 overflow-y-auto rounded-md border border-border bg-surface-subtle px-3 py-2 text-body whitespace-pre-wrap text-text" data-testid={`${testId}-suggestion`}>
-              {result}
-            </p>
-            <DraftSources sources={sources} skipped={skipped} testId={testId} />
+            {html ? (
+              <iframe title={t('shared.writeAi.preview')} sandbox="" srcDoc={result} className="h-60 w-full rounded-md border border-border bg-surface" data-testid={`${testId}-suggestion`} />
+            ) : (
+              <p className="max-h-60 overflow-y-auto rounded-md border border-border bg-surface-subtle px-3 py-2 text-body whitespace-pre-wrap text-text" data-testid={`${testId}-suggestion`}>
+                {result}
+              </p>
+            )}
+            <DraftSources sources={sources} testId={testId} />
             <DraftGaps key={result} gaps={gaps} onWriteAgain={write} testId={testId} />
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="primary" onClick={() => done(adapter.insert)} data-testid={`${testId}-insert`}>
-                {t('shared.writeAi.insert')}
-              </Button>
+              {html && existing.trim() !== '' ? null : (
+                <Button size="sm" variant="primary" onClick={() => done(adapter.insert)} data-testid={`${testId}-insert`}>
+                  {t('shared.writeAi.insert')}
+                </Button>
+              )}
               {existing.trim() !== '' ? (
-                <Button size="sm" variant="secondary" onClick={() => done(adapter.replace)} data-testid={`${testId}-replace`}>
+                <Button size="sm" variant="secondary" onClick={() => done(replace)} data-testid={`${testId}-replace`}>
                   {t('shared.writeAi.replace')}
                 </Button>
               ) : null}
@@ -294,5 +315,16 @@ export function WriteWithAi({
         ) : null}
       </PopoverContent>
     </Popover>
+  );
+  return (
+    <>
+      {writer}
+      {replaced.length > 0 && (!html || adapter.read() === replaced.at(-1)?.after) ? (
+        <Button size="sm" variant="ghost" className="pointer-coarse:min-h-control" disabled={disabled} onClick={undo} data-testid={`${testId}-undo`}>
+          <Icon icon={Undo2} size="sm" />
+          {t('records.undo')}
+        </Button>
+      ) : null}
+    </>
   );
 }

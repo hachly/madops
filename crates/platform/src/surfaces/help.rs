@@ -15,6 +15,8 @@ use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::util::{defaults, platform_of, platform_tool};
+use madops_base::json::strings;
+use crate::util::text_of as text;
 
 const FEATURE_LISTS: &str = include_str!(concat!(env!("OUT_DIR"), "/feature-lists.json"));
 const TERMS: &str = include_str!("../../../../tools/feature-lists/terms.json");
@@ -27,14 +29,6 @@ struct Feature {
     behaviour: String,
     tools: Vec<String>,
     named: String,
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|all| all.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
-}
-
-fn text(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 static FEATURES: LazyLock<Vec<Feature>> = LazyLock::new(|| {

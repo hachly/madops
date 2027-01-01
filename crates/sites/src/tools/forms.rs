@@ -8,18 +8,21 @@ use std::sync::{Arc, LazyLock};
 use madops_base::Module;
 use madops_base::context::{CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, ToolError};
+use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::{same_value, stringify};
 use madops_base::kit::{NewPublicToken, add_public_token};
-use madops_base::record::access::users_by_email;
+use madops_base::record::contact_answers::{CONTACT_FIELDS, Mappable};
+use madops_base::record::access::{own_people, users_by_email};
+use madops_base::record::country::place_language;
 use madops_base::record::schemas::ID;
-use madops_base::record::util::{acting_user, row_snapshot};
+use madops_base::record::util::row_snapshot;
 use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, not_found, one, place_of, record_tool};
 use madops_base::shared::css::scoped_css_problem;
 use madops_base::shared::form_fields::form_field;
 use madops_base::shared::hidden_addresses::with_other_forms;
 use madops_base::shared::js;
+use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolNeed, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
@@ -28,22 +31,27 @@ use crate::deps::{Deps, deps, now_iso};
 use crate::executables::{CodeChange, hold_new_code, may_hold_code};
 use crate::form_host::{block_html_of, form_preview_url};
 use crate::format::{Problem, TOKEN_NAME, token_value_problem};
-use crate::forms::definition::{CONTACT_FIELDS, DefinitionCheck, consent_problem, definition_problems, empty_definition, fields_of, form_checks, form_design, kept_mapping, map_to, scoring, slide, warnings, with_fresh_consent};
+use crate::forms::definition::{DefinitionCheck, after, consent_problem, definition_problems, delivery_part, empty_definition, fields_of, form_checks, form_design, kept_mapping, map_to, saved_under, scoring, slide, warnings, with_fresh_consent};
 use crate::forms::designs::design_starters;
 use crate::forms::html::{allow_host, embed_schema, html_embed, mode_schema};
-use crate::forms::store::{FORM_KIND, FormRow, THEME_KIND, change_form, form_state_of, forms_using_theme, insert_form, list_forms, load_form, require_form, target_fields};
+use crate::forms::store::{ANSWERS_CLOSED, FORM_KIND, FormRow, THEME_KIND, change_form, form_state_of, forms_using_theme, insert_form, list_forms, load_form, reads_answers, require_form, target_fields};
 use crate::new_project::{NewProject, brand_styles, insert_new_project};
 use crate::save::{refuse, refuse_one};
 use crate::schemas::instant;
-use crate::starters::start_files;
+use crate::starters::{person_fields, start_files};
 use crate::store::MODULE;
 use crate::tools::publish::publishing_grant;
+use crate::tools::store::PRODUCT_GET;
+use crate::visitors::consent::FRAME_LOADER;
+use madops_base::json::object_of as json_map;
+use madops_base::json::strings;
+use madops_base::json::text_of as text;
 
 const NUMBERS: &str = "phone-numbers.list";
 
 pub const FORM_TOKEN: &str = "sites.form";
 
-const INPUT_KEYS: [&str; 14] = ["fields", "notify", "emailTo", "contactless", "paymentAccountId", "themeId", "css", "opensAt", "closesAt", "closedMessage", "submitText", "slides", "scoring", "design"];
+const INPUT_KEYS: [&str; 15] = ["fields", "notify", "emailTo", "contactless", "paymentAccountId", "themeId", "css", "opensAt", "closesAt", "closedMessage", "submitText", "after", "slides", "scoring", "design"];
 
 fn id() -> Schema {
     ID.clone()
@@ -57,7 +65,7 @@ pub fn form_out_schema() -> Schema {
         ("name", z::string()),
         ("status", z::enumeration(&["draft", "published", "closed"])),
         ("fields", z::array(form_field())),
-        ("notify", z::array(id())),
+        ("notify", z::array(id()).nullable()),
         ("emailTo", z::array(z::string())),
         ("contactless", z::boolean()),
         ("paymentAccountId", id().nullable()),
@@ -68,6 +76,7 @@ pub fn form_out_schema() -> Schema {
         ("closesAt", instant().nullable()),
         ("closedMessage", z::string().nullable()),
         ("submitText", z::string().nullable()),
+        ("after", after().nullable()),
         ("slides", z::array(slide())),
         ("scoring", scoring().nullable()),
         ("design", form_design().nullable()),
@@ -82,7 +91,7 @@ fn form_input() -> Vec<(&'static str, Schema)> {
     vec![
         ("name", z::string().trim().min(1).max(255)),
         ("fields", z::array(form_field()).max(200)),
-        ("notify", z::array(id()).max(50).optional()),
+        ("notify", z::array(id()).max(50).nullable().optional().describe("The Users told of each submission. Null, as a new form has it: the Contact's owner, else the business's Owner and Admins.")),
         ("emailTo", z::array(z::email()).max(20).optional()),
         ("contactless", z::boolean().optional()),
         ("paymentAccountId", id().nullable().optional()),
@@ -92,6 +101,7 @@ fn form_input() -> Vec<(&'static str, Schema)> {
         ("closesAt", instant().nullable().optional()),
         ("closedMessage", z::string().max(1000).optional()),
         ("submitText", z::string().trim().min(1).max(60).nullable().optional()),
+        ("after", after().nullable().optional()),
         ("slides", z::array(slide()).max(100).optional()),
         ("scoring", scoring().nullable().optional()),
         ("design", form_design().nullable().optional()),
@@ -107,6 +117,7 @@ pub fn copied_draft_schema() -> Schema {
         ("closesAt", instant().nullable()),
         ("closedMessage", z::string().max(1000).nullable()),
         ("submitText", z::string().max(60).nullable().optional()),
+        ("after", after().nullable().optional()),
         ("slides", z::array(slide()).max(100)),
         ("scoring", scoring().nullable()),
         ("design", form_design().nullable().optional()),
@@ -123,6 +134,7 @@ pub fn copied_draft(draft: &Value) -> Value {
         "closesAt": or_null("closesAt"),
         "closedMessage": or_null("closedMessage"),
         "submitText": or_null("submitText"),
+        "after": or_null("after"),
         "slides": or_null("slides"),
         "scoring": or_null("scoring"),
         "design": or_null("design")
@@ -136,15 +148,34 @@ fn with_input(base: &Value, input: &Value) -> Value {
             out[key] = value.clone();
         }
     }
+    if let Some(notify) = input.get("notify") {
+        out["notifyChosen"] = json!(!notify.is_null());
+        if notify.is_null() {
+            out["notify"] = json!([]);
+        }
+    }
     out
 }
 
-pub async fn mappable(ctx: &Ctx) -> Result<HashSet<String>, Error> {
-    let mut out: HashSet<String> = CONTACT_FIELDS.iter().map(|k| format!("contact.{k}")).collect();
+pub async fn names_to_tell(db: &Db, place: &Place, definition: &Value) -> Result<Value, Error> {
+    let named = definition["notify"].clone();
+    if definition["notifyChosen"] == false {
+        return Ok(Value::Null);
+    }
+    if named.as_array().is_none_or(Vec::is_empty) || definition["notifyChosen"] == true {
+        return Ok(named);
+    }
+    let own = own_people(db, place).await?;
+    let kept: Vec<String> = strings(Some(&named)).into_iter().filter(|id| own.contains(id)).collect();
+    Ok(if own.is_empty() { named } else if kept.is_empty() { Value::Null } else { json!(kept) })
+}
+
+pub async fn mappable(ctx: &Ctx) -> Result<Mappable, Error> {
+    let mut out = Mappable { text: CONTACT_FIELDS.iter().map(|k| format!("contact.{k}")).collect(), ..Mappable::default() };
     if let CallResult::Ok { data, .. } = ctx.tools().call("custom-fields.list", json!({ "kind": "contact" })).await? {
         for field in data.get("fields").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
             if let Some(key) = field.get("key").and_then(Value::as_str) {
-                out.insert(format!("contact.{key}"));
+                out.add(format!("contact.{key}"), text(field, "type"));
             }
         }
     }
@@ -164,9 +195,14 @@ async fn check_definition(ctx: &Ctx, definition: Value, touched: &Value, before:
     let mappable = if touched.get("fields").is_some() || touched.get("scoring").is_some() {
         mappable(ctx).await?
     } else {
-        let mut out: HashSet<String> = fields.iter().filter_map(|f| map_to(f).map(str::to_owned)).collect();
+        let mut out = Mappable::default();
+        for field in &fields {
+            if let Some(target) = map_to(field) {
+                out.add(target.to_owned(), &field.kind);
+            }
+        }
         if let Some(save_to) = definition.get("scoring").and_then(|s| s.get("saveTo")).and_then(Value::as_str) {
-            out.insert(save_to.to_owned());
+            out.text.insert(save_to.to_owned());
         }
         out
     };
@@ -175,7 +211,7 @@ async fn check_definition(ctx: &Ctx, definition: Value, touched: &Value, before:
         let save_to = before.get("scoring").and_then(|s| s.get("saveTo")).and_then(Value::as_str).map(str::to_owned);
         (mappings, save_to)
     });
-    let mut problems = definition_problems(&definition, &DefinitionCheck { mappable, kept, business_name: named.clone() });
+    let mut problems = definition_problems(&definition, &DefinitionCheck { mappable, kept });
     if let Some(tokens) = touched.get("design").and_then(|d| d.get("tokens")).and_then(Value::as_object) {
         for (name, value) in tokens {
             let problem = if TOKEN_NAME.is_match(name) { token_value_problem(name, value.as_str().unwrap_or("")) } else { Some(format!("\"{name}\" is not a token name, such as colour.primary.")) };
@@ -193,7 +229,7 @@ async fn check_definition(ctx: &Ctx, definition: Value, touched: &Value, before:
         return Err(refuse(&problems));
     }
     match named {
-        Some(named) if definition.get("consentBusiness").and_then(Value::as_str) != Some(named.as_str()) => {
+        Some(named) if saved_under(&definition) != Some(named.as_str()) && !fields.iter().any(|f| consent_problem(f, Some(&named), saved_under(&definition)).is_some()) => {
             let mut next = definition;
             next["consentBusiness"] = json!(named);
             Ok(next)
@@ -214,10 +250,6 @@ fn outside_warning(address: &str) -> String {
     format!("{address} is not a User of this Sub-account: it receives every answer, whatever a Role hides, unless it is a User of the Account who cannot work here, who receives none.")
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
-}
-
 pub async fn outside_addresses(ctx: &Ctx, place: &Place, emails: &[String]) -> Result<Vec<String>, Error> {
     if emails.is_empty() {
         return Ok(Vec::new());
@@ -236,7 +268,7 @@ struct Hidden {
 fn collects_hidden(definition: &Value, hidden: &BTreeSet<String>) -> Vec<Hidden> {
     let mut out = Vec::new();
     for (index, f) in fields_of(definition).iter().enumerate() {
-        if let Some(target) = map_to(f).and_then(|m| m.strip_prefix("contact.")) {
+        if let Some(target) = map_to(f).and_then(|m| m.strip_prefix("contact.").or_else(|| delivery_part(m))) {
             for field in target_fields(target).into_iter().filter(|t| hidden.contains(t)) {
                 out.push(Hidden { index, key: f.key.clone(), label: f.label.clone(), field });
             }
@@ -247,11 +279,9 @@ fn collects_hidden(definition: &Value, hidden: &BTreeSet<String>) -> Vec<Hidden>
 
 async fn require_outside_allowed(ctx: &Ctx, place: &Place, next: &Value, before: Option<&Value>) -> Result<(), Error> {
     let hidden: BTreeSet<String> = with_other_forms(ctx.visibility.hidden_fields.iter().cloned()).into_iter().collect();
-    if hidden.is_empty() {
-        return Ok(());
-    }
+    let reads = reads_answers(ctx, place).await?;
     let hides = collects_hidden(next, &hidden);
-    if hides.is_empty() {
+    if reads && hides.is_empty() {
         return Ok(());
     }
     let email_to = strings(next.get("emailTo"));
@@ -275,7 +305,11 @@ async fn require_outside_allowed(ctx: &Ctx, place: &Place, next: &Value, before:
         .map(|(i, e)| {
             Problem::new(
                 format!("emailTo.{i}"),
-                format!("{e} is not a User of this Sub-account, so it would receive every answer, and this form collects {fields}, which your Role hides: send its answers to a User instead."),
+                if reads {
+                    format!("{e} is not a User of this Sub-account, so it would receive every answer, and this form collects {fields}, which your Role hides: send its answers to a User instead.")
+                } else {
+                    format!("{e} is not a User of this Sub-account, so it would receive every answer. {ANSWERS_CLOSED} Send them to a User instead.")
+                },
             )
         })
         .collect();
@@ -292,7 +326,7 @@ async fn require_outside_allowed(ctx: &Ctx, place: &Place, next: &Value, before:
     if problems.is_empty() { Ok(()) } else { Err(refuse(&problems)) }
 }
 
-pub fn form_out(deps: &Deps, row: &FormRow, outside: &[String]) -> Result<Value, Error> {
+pub fn form_out(deps: &Deps, row: &FormRow, outside: &[String], notify: Value) -> Result<Value, Error> {
     let d = &row.draft;
     let get = |key: &str| d.get(key).cloned().unwrap_or(Value::Null);
     let status = if !row.open {
@@ -312,7 +346,7 @@ pub fn form_out(deps: &Deps, row: &FormRow, outside: &[String]) -> Result<Value,
         "name": row.name,
         "status": status,
         "fields": get("fields"),
-        "notify": get("notify"),
+        "notify": notify,
         "emailTo": get("emailTo"),
         "contactless": get("contactless"),
         "paymentAccountId": get("paymentAccountId"),
@@ -323,6 +357,7 @@ pub fn form_out(deps: &Deps, row: &FormRow, outside: &[String]) -> Result<Value,
         "closesAt": get("closesAt"),
         "closedMessage": get("closedMessage"),
         "submitText": get("submitText"),
+        "after": get("after"),
         "slides": get("slides"),
         "scoring": get("scoring"),
         "design": get("design"),
@@ -335,8 +370,9 @@ pub fn form_out(deps: &Deps, row: &FormRow, outside: &[String]) -> Result<Value,
 
 async fn out(ctx: &Ctx, row: &FormRow) -> Result<Value, Error> {
     let deps = deps(ctx)?;
-    let outside = outside_addresses(ctx, &place_of(&ctx.tenant)?, &strings(row.draft.get("emailTo"))).await?;
-    form_out(&deps, row, &outside)
+    let place = place_of(&ctx.tenant)?;
+    let outside = outside_addresses(ctx, &place, &strings(row.draft.get("emailTo"))).await?;
+    form_out(&deps, row, &outside, names_to_tell(db_of(ctx)?, &place, &row.draft).await?)
 }
 
 async fn published(ctx: &Ctx, id: &str, kind: &str, draft: &Value, previous: Option<&Value>) -> Result<Value, Error> {
@@ -345,13 +381,13 @@ async fn published(ctx: &Ctx, id: &str, kind: &str, draft: &Value, previous: Opt
     let errors: Vec<Problem> = form_checks(draft, kind, id, None)
         .iter()
         .filter(|c| c.get("level").and_then(Value::as_str) == Some("error"))
-        .map(|e| Problem::new("publish", format!("{} Fix it here: {}", text(e, "message"), text(e, "fix"))))
+        .map(|e| Problem::new("publish", text(e, "message")))
         .collect();
     if !errors.is_empty() {
         return Err(refuse(&errors));
     }
     if previous.is_none() {
-        add_public_token(db, &NewPublicToken { kind: FORM_TOKEN.to_owned(), value: Some(id.to_owned()), expires_at: None, uuid: false }).await?;
+        add_public_token(db, &NewPublicToken { kind: FORM_TOKEN.to_owned(), value: Some(id.to_owned()), expires_at: None, plain: true }).await?;
     }
     if may_hold_code(ctx) {
         let blocks = |d: Option<&Value>| d.map(|d| json_map(json!({ "blocks.html": { "contentType": "text/html", "body": block_html_of(d) } })));
@@ -369,18 +405,13 @@ async fn published(ctx: &Ctx, id: &str, kind: &str, draft: &Value, previous: Opt
     })
 }
 
-fn told_by_default(ctx: &Ctx, input: &Value) -> Value {
-    let mut base = empty_definition();
-    if input.get("notify").is_none()
-        && let Some(user) = acting_user(&ctx.tenant)
-    {
-        base["notify"] = json!([user]);
-    }
-    with_input(&base, input)
-}
-
 pub async fn make_form(ctx: &Ctx, db: &Db, place: &Place, kind: &str, input: &Value) -> Result<FormRow, Error> {
-    let definition = check_definition(ctx, told_by_default(ctx, input), input, None).await?;
+    let mut input = input.clone();
+    if kind == "form" && input.get("fields").is_none() {
+        input["fields"] = Value::Array(person_fields(place_language(db, place).await?));
+    }
+    let input = &input;
+    let definition = check_definition(ctx, with_input(&empty_definition(), input), input, None).await?;
     require_outside_allowed(ctx, place, &definition, None).await?;
     let now = now_iso(ctx);
     let project_id = new_id();
@@ -401,9 +432,9 @@ pub async fn make_form_project(ctx: &Ctx, db: &Db, place: &Place, kind: &str, na
 
 pub async fn copy_form(ctx: &Ctx, db: &Db, place: &Place, kind: &str, name: &str, draft: &Value) -> Result<FormRow, Error> {
     let here = mappable(ctx).await?;
-    let keeps = |to: Option<&Value>| match to {
+    let keeps = |to: Option<&Value>, kind: &str| match to {
         None | Some(Value::Null) => true,
-        Some(Value::String(t)) => here.contains(t),
+        Some(Value::String(t)) => delivery_part(t).is_some() || here.of(kind).contains(t),
         Some(_) => false,
     };
     let fields: Vec<Value> = draft
@@ -412,7 +443,7 @@ pub async fn copy_form(ctx: &Ctx, db: &Db, place: &Place, kind: &str, name: &str
         .map_or(&[][..], Vec::as_slice)
         .iter()
         .map(|f| {
-            if keeps(f.get("mapTo")) {
+            if keeps(f.get("mapTo"), text(f, "type")) {
                 f.clone()
             } else {
                 let mut next = f.clone();
@@ -433,10 +464,12 @@ pub async fn copy_form(ctx: &Ctx, db: &Db, place: &Place, kind: &str, name: &str
     if let Some(text) = draft.get("submitText").filter(|m| !m.is_null()) {
         input.insert("submitText".into(), text.clone());
     }
+    let elsewhere = draft["after"]["url"].as_str().is_some_and(|url| !url.starts_with('/'));
+    input.insert("after".into(), if elsewhere { Value::Null } else { draft["after"].clone() });
     input.insert("slides".into(), draft.get("slides").cloned().unwrap_or(Value::Null));
     let scoring = match draft.get("scoring") {
         None | Some(Value::Null) => Value::Null,
-        Some(s) if keeps(s.get("saveTo")) => s.clone(),
+        Some(s) if keeps(s.get("saveTo"), "text") => s.clone(),
         Some(s) => {
             let mut next = s.clone();
             next["saveTo"] = Value::Null;
@@ -456,10 +489,6 @@ pub async fn copy_shared_form(ctx: &Ctx, db: &Db, place: &Place, form_id: &str, 
         return Err(refuse_one("type", format!("That template is a {}, not a {type_}: pass type {}.", form.kind, form.kind)));
     }
     Ok(Some(copy_form(ctx, db, place, &form.kind, name, &copied_draft(&form.draft)).await?.project_id))
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 async fn create_kind(kind: &'static str, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -486,8 +515,17 @@ async fn create_quiz(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let row = require_form(db_of(&ctx)?, &place_of(&ctx.tenant)?, text(&input, "id"), false).await?;
-    out(&ctx, &row).await
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let row = require_form(db, &place, text(&input, "id"), false).await?;
+    let mut form = out(&ctx, &row).await?;
+    if let Some(id) = form["themeId"].as_str() {
+        let sql = "SELECT id, name, tokens FROM sites_form_themes WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND deleted_at IS NULL";
+        if let Some(theme) = one(db, sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id)]).await? {
+            form["theme"] = json!({"id": id, "name": theme.string("name"), "tokens": theme.value("tokens")});
+        }
+    }
+    Ok(form)
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -522,13 +560,6 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let saved = change_form(&ctx, db, &place, &row, &next, &now).await?;
     out(&ctx, &saved).await
-}
-
-fn json_map(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 async fn sending_number(ctx: &Ctx) -> Result<Option<bool>, Error> {
@@ -588,7 +619,7 @@ fn embed_for(ctx: &Ctx, row: &FormRow, mode: &str) -> Result<Value, Error> {
     let frame = format!("<iframe src=\"{url}\" title=\"{title}\" style=\"width:100%;min-height:480px;border:0\" loading=\"lazy\" sandbox=\"allow-scripts allow-forms allow-popups allow-same-origin\"></iframe>");
     if mode == "html" { return html_embed(ctx, row, &url, &origin, &frame); }
     let code = if mode == "inline" {
-        frame
+        format!("{frame}<script>{FRAME_LOADER}</script>")
     } else {
         format!(
             "<script>(function(){{var mode={};var f=document.createElement('div');f.innerHTML={};var box=document.createElement('div');box.setAttribute('role','dialog');box.style.cssText=mode==='sticky-bar'?'position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#fff':'position:fixed;inset:10%;z-index:99999;background:#fff;box-shadow:0 0 24px rgba(0,0,0,.3)';function show(){{if(!box.parentNode){{box.appendChild(f.firstChild);document.body.appendChild(box);}}}}if(mode==='popup-timer')setTimeout(show,5000);else if(mode==='popup-exit')document.addEventListener('mouseleave',show,{{once:true}});else if(mode==='sticky-bar')show();else document.addEventListener('click',function(e){{var t=e.target&&e.target.closest&&e.target.closest('[data-form-open]');if(t){{e.preventDefault();show();}}}});}})();</script>",
@@ -659,14 +690,12 @@ async fn theme_save(input: Value, ctx: Ctx) -> Result<Value, Error> {
 fn consent_items(rows: &[FormRow], name: Option<&str>) -> Vec<Value> {
     rows.iter()
         .filter_map(|row| {
-            let mut fields = fields_of(&row.draft);
-            if let Some(live) = row.live() {
-                fields.extend(fields_of(live));
-            }
             let mut problems: Vec<String> = Vec::new();
-            for problem in fields.iter().filter_map(|f| consent_problem(f, name)) {
-                if !problems.contains(&problem) {
-                    problems.push(problem);
+            for definition in std::iter::once(&row.draft).chain(row.live()) {
+                for problem in fields_of(definition).iter().filter_map(|f| consent_problem(f, name, saved_under(definition))) {
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
                 }
             }
             (!problems.is_empty()).then(|| json!({ "id": row.id, "kind": row.kind, "name": row.name, "problem": problems.join(" "), "fix": format!("/sites/forms/{}#consent", row.id) }))
@@ -704,7 +733,7 @@ async fn designs(_input: Value, _ctx: Ctx) -> Result<Value, Error> {
 
 static CREATE_DESCRIPTIONS: LazyLock<[String; 3]> = LazyLock::new(|| {
     let what = [
-        "Builds a form. Set publish to true for an immediate embed (mode html for your own design, inline by default), then call sites.connect.",
+        "Builds a form, asking for a name and an email unless given fields. Set publish to true for an immediate embed (mode html for your own design, inline by default), then call sites.connect.",
         "Builds a survey, which asks one question or slide at a time (each field names its slide) with a progress bar, back and next, saving answers as the visitor goes.",
         "Builds a quiz, scored on our server by points, right answers or categories (scoring), each score range or leading category leading to its result.",
     ];
@@ -716,26 +745,52 @@ fn creator(name: &'static str, title: &'static str, description: &'static str, r
         name,
         title,
         description,
-        input: if name == "sites.forms.create" { z::object(form_input()).extend([("publish", z::boolean().optional()), ("mode", mode_schema())]) } else { z::object(form_input()) },
+        input: if name == "sites.forms.create" { z::object(form_input()).extend([("fields", z::array(form_field()).max(200).optional()), ("publish", goes_live()), ("mode", mode_schema())]) } else { z::object(form_input()) },
         output: if name == "sites.forms.create" { form_out_schema().extend([("embed", embed_schema().optional())]) } else { form_out_schema() },
         needs: if name == "sites.forms.create" { vec![ToolNeed { action: RoleAction::Publish, module: None, for_: "putting the form live", when: Some(Arc::new(|input: &Value| input["publish"] == true)) }] } else { vec![] },
         tables: vec!["sites_projects", "sites_versions", "sites_forms"],
         action_class: ActionClass::Reversible,
         permission: Permission { module: MODULE, action: RoleAction::Create },
-        includes: vec!["brands.theme.get", "custom-fields.list", "sending-businesses.list"],
+        includes: vec!["brands.theme.get", "custom-fields.list", "sending-businesses.list", "send-limits.check"],
         examples: vec![json!({ "name": "Quote request", "fields": [{ "key": "email", "label": "Email", "type": "email", "mapTo": "contact.email", "required": true }] })],
         handler: handler(run),
         ..Tool::default()
     })
 }
 
+fn goes_live() -> Schema {
+    z::boolean().optional().describe("true puts it in front of visitors at once; without it, it is saved as a draft.")
+}
+
 fn update_input() -> Schema {
     let mut fields: Vec<(&'static str, Schema)> = vec![("id", id())];
     fields.extend(form_input().into_iter().map(|(k, v)| (k, v.optional())));
-    fields.push(("publish", z::boolean().optional()));
+    fields.push(("publish", goes_live()));
     fields.push(("open", z::boolean().optional()));
     fields.push(("allowHost", z::object([("host", z::string().max(253)), ("thankYouUrl", z::string().max(2000).optional())]).optional()));
     z::object(fields)
+}
+
+pub const FORM_PRICES: &str = "sites.forms.prices";
+
+async fn form_prices(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let ids: Vec<String> = input["priceIds"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+    Ok(json!({ "prices": sold_prices(&ctx, &ids).await? }))
+}
+
+pub async fn sold_prices(ctx: &Ctx, ids: &[String]) -> Result<Vec<Value>, Error> {
+    let mut prices = Vec::new();
+    for id in ids {
+        let product = match ctx.tools().call(PRODUCT_GET, json!({ "priceId": id })).await? {
+            CallResult::Err(error) if error.code == ErrorCode::NotFound => continue,
+            CallResult::Err(error) => return Err(error.into()),
+            CallResult::Ok { data, .. } => data,
+        };
+        let named = |id: &Value| product["prices"].as_array().into_iter().flatten().find(|p| p["id"] == *id);
+        let price = named(&json!(id)).and_then(|p| if p["active"] == true { Some(p) } else { named(&p["replacedBy"]) });
+        prices.extend(price.map(|p| json!({ "id": id, "name": product["name"], "amount": p["amount"], "recurring": p["recurring"] })));
+    }
+    Ok(prices)
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -745,11 +800,25 @@ pub fn tools() -> Vec<Tool> {
         creator("sites.surveys.create", "Build a survey", CREATE_DESCRIPTIONS[1].as_str(), |i, c| Box::pin(create_survey(i, c))),
         creator("sites.quizzes.create", "Build a quiz", CREATE_DESCRIPTIONS[2].as_str(), |i, c| Box::pin(create_quiz(i, c))),
         record_tool(Tool {
+            name: FORM_PRICES,
+            title: "What a form's payment questions sell",
+            description: "The platform's own read for a form's hosted page: the product and price behind each price its payment questions sell, as the catalogue has them at the moment of the view. One no longer sold is left out.",
+            input: z::object([("priceIds", z::array(id()).max(100))]),
+            output: z::object([("prices", z::array(z::object([("id", id()), ("name", z::string()), ("amount", z::object([("amountMicros", z::number().int()), ("currency", z::string())])), ("recurring", z::record(z::string(), z::unknown()).nullable())])))]),
+            action_class: ActionClass::Read,
+            permission: view.clone(),
+            principals: vec![PrincipalKind::System],
+            platform_calls: vec![PRODUCT_GET],
+            examples: vec![json!({ "priceIds": [EXAMPLE_ID] })],
+            handler: handler(form_prices),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
             name: "sites.forms.get",
             title: "Read a form",
             description: "A form, survey or quiz as its draft is now: its fields and their mappings, conditions, slides, scoring and settings, its status (draft, published or closed), hosted link, and warnings such as a field that can never show.",
             input: z::object([("id", id())]),
-            output: form_out_schema(),
+            output: form_out_schema().extend([("theme", z::object([("id", id()), ("name", z::string()), ("tokens", z::record(z::string(), z::string()))]).optional())]),
             action_class: ActionClass::Read,
             permission: view,
             examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -768,7 +837,7 @@ pub fn tools() -> Vec<Tool> {
             needs: vec![ToolNeed { action: RoleAction::Publish, module: None, for_: "putting the form live", when: Some(Arc::new(|input: &Value| input.get("publish") == Some(&Value::Bool(true)))) }],
             copy: CopyRule { snapshots: "copy", shared_items: "link", reason: None },
             sensitive: Some(Sensitivity { applies_to: Some(Arc::new(|input: &Value| input.get("paymentAccountId").is_some())), ..Sensitivity::always(SensitiveKind::KeysPermissionsPayments) }),
-            includes: vec!["custom-fields.list", "sending-businesses.list", "shared-items.override"],
+            includes: vec!["custom-fields.list", "sending-businesses.list", "shared-items.override", "send-limits.check"],
             examples: vec![
                 json!({ "id": EXAMPLE_ID, "name": "Quote request" }),
                 json!({ "id": EXAMPLE_ID, "design": { "layout": "one-at-a-time", "title": "Find your smile plan", "tokens": { "colour.primary": "#0f766e", "font.heading": "Georgia, serif" } } }),
@@ -780,7 +849,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.forms.check",
             title: "A form's checks",
-            description: "The checks of a form, survey or quiz before it is published, each with a link to its fix: errors (a quiz with no scoring, a payment field with no Payment account, two fields mapped to one Contact field) block publishing; recommendations (a phone field with no SMS consent field, a phone checked by SMS in a Sub-account with no number to text from, no field saving to the Contact's email or phone, answers that make no Contact and tell nobody) can be dismissed for this form with dismiss, which needs the right to edit.",
+            description: "The checks of a form, survey or quiz before it is published, each with a link to its fix: errors (a quiz with no scoring, a payment field with no Payment account or no price, two fields mapped to one Contact field) block publishing; recommendations (a phone field with no SMS consent field, a phone checked by SMS in a Sub-account with no number to text from, no field saving to the Contact's email or phone, answers that make no Contact and tell nobody) can be dismissed for this form with dismiss, which needs the right to edit.",
             input: z::object([("id", id()), ("dismiss", z::string().optional())]),
             output: z::object([(
                 "checks",
@@ -828,7 +897,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.consent.check",
             title: "Check consent wording",
-            description: "Every form, survey and quiz whose consent wording is missing or out of date: it no longer names the Sending business by its current name. Each item says what is wrong and links its fix; fix (a form's id, with the right to edit) updates that form's wording, in its draft and its live copy, putting the current name in place of the old one.",
+            description: "Every form, survey and quiz whose consent wording is missing or out of date: it still says the name the Sending business had before. Each item says what is wrong and links its fix; fix (a form's id, with the right to edit) updates that form's wording, in its draft and its live copy, putting the current name in place of the old one.",
             input: z::object([("fix", id().optional())]),
             output: z::object([(
                 "items",

@@ -19,36 +19,39 @@ use madops_base::record::Place;
 use madops_base::record::asked::unseen_ids;
 use madops_base::record::csv::to_csv;
 use madops_base::record::hooks::{seen_ids, sees_record};
-use madops_base::record::kinds::record_names;
-use madops_base::record::schemas::list_param;
+use madops_base::record::names_shown;
+use madops_base::record::live_reach;
+use madops_base::record::schemas::{json_param, list_param};
 use madops_base::record::state::{RecordInfo, find_records, take_records};
 use madops_base::record::util::{ACCOUNT_PLAN_LIMIT, AGENT_PRINCIPALS, EXAMPLE_ID, derived_id};
 use madops_base::seams::engine::retry_enrollments;
-use madops_base::tenant::{PrincipalKind, is_internal_agent};
+use madops_base::shared::hidden_addresses::hidden_addresses;
+use madops_base::shared::wallet_refusal::{on_agency, topping_up_fixes};
+use madops_base::tenant::{CHAT_WORK, PrincipalKind, is_internal_agent};
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::SENDING_KINDS;
-use crate::definition::{steps_of, triggers_of};
-use crate::enrollments::{ENROLLMENT_COLUMNS, EnrollmentRow, end_enrollments, find_enrollments, log_as_seen, log_enrollment, log_entry, next_run_of, to_enrollment, with_engine_state};
+use crate::definition::{start_of, steps_of, triggers_of};
+use crate::enrollments::{ALREADY_ACTIVE, ENROLLMENT_COLUMNS, ENROLLMENT_FROM, EnrollmentRow, end_enrollments, find_enrollments, log_as_seen, log_enrollment, log_entry, next_run_of, reasons_as_seen, said_as_seen, to_enrollment, with_engine_state};
 use crate::js::{Obj, num_value};
+use crate::listen::{Firing, options_hold};
 use crate::pause_history::{is_pause_line, pause_lines, with_pause_lines};
+use crate::renew::NEW_VERSION;
 use crate::running::{ChosenRecord, LOOP_REASON, ManualStart, RecordOf, start_by_hand};
-use crate::schemas::{enrollment, enrollment_detail, enrollment_listed, enrollment_status, id, instant, item_result, key, log_entry as log_entry_schema, log_filter, log_row, message_stats, page_input, version_summary as version_summary_schema, workflow, workflow_problem};
-use crate::store::{Scope, db_of, find_workflow, invalid, not_found, parse_definition_value, scope_of, version_of, version_summary, versions_of, workflow_or_404};
+use crate::schemas::{enrollment, enrollment_detail, enrollment_listed, enrollment_status, id, instant, item_result, key, listed_also, log_entry as log_entry_schema, log_filter, log_row, message_stats, page_input, version_summary as version_summary_schema, workflow, workflow_problem};
+use crate::store::{Scope, db_of, find_workflow, invalid, not_found, parse_definition_value, readable, scope_of, version_of, version_summary, versions_of, workflow_or_404};
 use crate::tools::ab_tests::{end_test, test_results};
 use crate::tools::common::{MODULE, place_of, workflow_tool};
+use crate::tools::plans::CHAT_MESSAGE;
 use crate::tools::workflows::{PUBLISHES, show};
+use madops_base::json::str_of;
 
 pub const WALLET_FUNDED: &str = "workflows.wallet-waits.retry";
 
-pub fn wallet_problem(reason: &str) -> bool {
-    reason.to_lowercase().contains("wallet")
-}
-
-fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
+fn wallet_problem(row: &EnrollmentRow) -> bool {
+    str_of(&row.waiting_on, "code").is_some_and(topping_up_fixes)
 }
 
 fn strings_of(value: Option<&Value>) -> Vec<String> {
@@ -80,7 +83,7 @@ async fn retry_waiting(ctx: &Ctx, waiting: &[EnrollmentRow], why: &str) -> Resul
     Ok(results)
 }
 
-fn started_by(ctx: &Ctx) -> Value {
+pub fn started_by(ctx: &Ctx) -> Value {
     let kind = ctx.tenant.principal.kind;
     let id = ctx.tenant.principal.id.clone();
     let principal = json!({ "kind": kind.as_str(), "id": id });
@@ -105,7 +108,7 @@ fn started_by(ctx: &Ctx) -> Value {
     Value::Object(base)
 }
 
-pub const IN_REACH: &str = "e.sub_account_id = ANY ((SELECT tenancy.sub_account_ids())::uuid[]) AND tenancy.sub_account_live(e.account_id, e.sub_account_id)";
+pub const IN_REACH: &str = concat!("e.sub_account_id = ANY (", live_reach!(), ")");
 
 async fn enrollment_or_404(ctx: &Ctx, id: &str, lock: bool) -> Result<EnrollmentRow, Error> {
     let db = db_of(ctx)?;
@@ -157,6 +160,7 @@ struct LogLine {
     enrollment_id: String,
     record: Value,
     version: i64,
+    trigger_id: Value,
     sub_account_id: String,
     n: f64,
 }
@@ -250,7 +254,7 @@ fn holds_of(step_id: Option<&str>, outcome: Option<&str>) -> Option<String> {
     Some(stringify(&json!([hold])))
 }
 
-async fn log_rows(ctx: &Ctx, input: &Value) -> Result<Vec<LogLine>, Error> {
+async fn log_rows(ctx: &Ctx, input: &Value) -> Result<(Vec<LogLine>, HashMap<String, EnrollmentRow>), Error> {
     let db = db_of(ctx)?;
     let scope = scope_of(ctx);
     date_order(str_of(input, "from"), str_of(input, "to"))?;
@@ -284,13 +288,13 @@ async fn log_rows(ctx: &Ctx, input: &Value) -> Result<Vec<LogLine>, Error> {
     let from = str_of(input, "from").map(|f| date_parse(f));
     let to = str_of(input, "to").map(|t| date_parse(t));
     let mut lines: Vec<LogLine> = Vec::new();
+    let mut of_line: HashMap<String, EnrollmentRow> = HashMap::new();
     for row in seen_rows(ctx, rows).await? {
         let record = match (&row.record_kind, &row.record_id) {
             (Some(kind), Some(id)) => json!({ "kind": kind, "id": id }),
             _ => Value::Null,
         };
-        let seen = log_as_seen(ctx, &row).await?;
-        for placed in with_pause_lines(&seen, &pauses, row.status == "active") {
+        for placed in with_pause_lines(&row.log, &pauses, row.status == "active") {
             let entry = placed.entry;
             if let Some(step_id) = step_id
                 && str_of(&entry, "stepId") != Some(step_id)
@@ -315,8 +319,11 @@ async fn log_rows(ctx: &Ctx, input: &Value) -> Result<Vec<LogLine>, Error> {
                     continue;
                 }
             }
-            lines.push(LogLine { entry, enrollment_id: row.id.clone(), record: record.clone(), version: row.version, sub_account_id: row.sub_account_id.clone(), n: placed.n });
+            let later_trigger = placed.n > 0.0 && str_of(&entry, "stepId").is_none();
+            let trigger_id = row.started_by.get("triggerId").filter(|_| !later_trigger).cloned().unwrap_or(Value::Null);
+            lines.push(LogLine { entry, enrollment_id: row.id.clone(), record: record.clone(), version: row.version, trigger_id, sub_account_id: row.sub_account_id.clone(), n: placed.n });
         }
+        of_line.insert(row.id.clone(), row);
     }
     lines.sort_by(|a, b| {
         if a.at() != b.at() {
@@ -327,24 +334,43 @@ async fn log_rows(ctx: &Ctx, input: &Value) -> Result<Vec<LogLine>, Error> {
         }
         b.n.partial_cmp(&a.n).unwrap_or(std::cmp::Ordering::Equal)
     });
+    Ok((lines, of_line))
+}
+
+async fn entries_seen(ctx: &Ctx, rows: &HashMap<String, EnrollmentRow>, mut lines: Vec<LogLine>) -> Result<Vec<LogLine>, Error> {
+    let mut logs: HashMap<String, Vec<Value>> = HashMap::new();
+    for line in lines.iter_mut().filter(|line| line.n.fract() == 0.0) {
+        if !logs.contains_key(&line.enrollment_id)
+            && let Some(row) = rows.get(&line.enrollment_id)
+        {
+            logs.insert(line.enrollment_id.clone(), log_as_seen(ctx, row).await?);
+        }
+        line.entry = logs.get(&line.enrollment_id).and_then(|log| log.get(line.n as usize)).cloned().unwrap_or(Value::Null);
+    }
     Ok(lines)
 }
 
-async fn with_names(ctx: &Ctx, lines: &[LogLine]) -> Result<Vec<Value>, Error> {
-    let db = db_of(ctx)?;
-    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+pub async fn names_of<'a>(ctx: &Ctx, records: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Result<HashMap<String, String>, Error> {
     let mut by_sub: IndexMap<&str, IndexSet<&str>> = IndexMap::new();
-    for line in lines {
-        if let Some(id) = str_of(&line.record, "id") {
-            by_sub.entry(&line.sub_account_id).or_default().insert(id);
+    for (sub_account_id, id) in records {
+        if let Some(id) = id {
+            by_sub.entry(sub_account_id).or_default().insert(id);
         }
     }
+    let mut names = HashMap::new();
     for (sub_account_id, ids) in by_sub {
         let unique: Vec<String> = ids.into_iter().map(str::to_owned).collect();
-        for (id, name) in record_names(db, sub_account_id, &unique, Some(&ctx.visibility)).await? {
-            names.insert(id, name);
-        }
+        names.extend(names_shown(ctx, &Place::new(sub_account_id.to_owned(), ctx.tenant.account_id.clone()), &unique).await?);
     }
+    Ok(names)
+}
+
+fn record_at(row: &EnrollmentRow) -> (&str, Option<&str>) {
+    (&row.sub_account_id, row.record_id.as_deref())
+}
+
+async fn with_names(ctx: &Ctx, lines: &[LogLine]) -> Result<Vec<Value>, Error> {
+    let names = names_of(ctx, lines.iter().map(|line| (line.sub_account_id.as_str(), str_of(&line.record, "id")))).await?;
     Ok(lines
         .iter()
         .map(|line| {
@@ -353,6 +379,8 @@ async fn with_names(ctx: &Ctx, lines: &[LogLine]) -> Result<Vec<Value>, Error> {
             out.insert("record".into(), line.record.clone());
             let name = str_of(&line.record, "id").and_then(|id| names.get(id).cloned());
             out.insert("recordName".into(), json!(name));
+            out.entry("version").or_insert_with(|| json!(line.version));
+            out.insert("triggerId".into(), line.trigger_id.clone());
             Value::Object(out)
         })
         .collect())
@@ -378,7 +406,7 @@ fn live_sends<'a>(db: &'a Db, scope: &'a Scope, definition: &'a Value, seen: &'a
                     _ => None,
                 };
                 if let Some(live) = live {
-                    let inner = parse_definition_value(&empty_or(Some(&live.definition)))?;
+                    let Some(inner) = readable(parse_definition_value(&empty_or(Some(&live.definition))))? else { continue };
                     if live_sends(db, scope, &inner, seen).await? {
                         return Ok(true);
                     }
@@ -396,7 +424,7 @@ fn empty_or(value: Option<&Value>) -> Value {
     }
 }
 
-async fn live_definition(db: &Db, row: &crate::store::WorkflowRow) -> Result<Value, Error> {
+pub async fn live_definition(db: &Db, row: &crate::store::WorkflowRow) -> Result<Value, Error> {
     let live = version_of(db, &row.account_id, &row.id, row.live_version.unwrap_or(0)).await?;
     parse_definition_value(&empty_or(live.as_ref().map(|l| &l.definition)))
 }
@@ -418,6 +446,7 @@ async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("workflowId", "This workflow is not published; publish it before enrolling Records.").into());
     };
     let definition = live_definition(db, &row).await?;
+    let start = start_of(&definition).ok_or_else(|| invalid("workflowId", LEADS_NOWHERE))?;
     let sends = live_sends(db, &scope, &definition, &mut HashSet::new()).await?;
     if sends && ids.len() > 1 && ctx.not_by_a_person() && !ctx.approved {
         return Err(Error::NeedsPerson(NeedsPerson { kind: SensitiveKind::BulkSend, message: format!("Enrolling {} Records in a workflow that sends is a bulk send.", ids.len()), count: None, cost: None, later: false }));
@@ -443,22 +472,25 @@ async fn enrol(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let reentry = definition.get("settings").and_then(|s| s.get("reentry")).and_then(Value::as_bool).unwrap_or(false);
     let mut reasons = HashMap::new();
     let mut chosen: Vec<ChosenRecord> = Vec::new();
-    let start = triggers_of(&definition).first().and_then(|t| str_of(t, "start").map(str::to_owned)).or_else(|| steps_of(&definition).first().and_then(|s| str_of(s, "id").map(str::to_owned)));
     for id in &ids {
         if active.contains(id) {
-            reasons.insert(id, "already active");
+            reasons.insert(id, ALREADY_ACTIVE);
         } else if previously.contains(id) && !reentry {
             reasons.insert(id, "already went through, and the workflow does not allow re-entry");
         } else {
             let mut extra = Obj::new();
-            extra.insert("input".into(), json!({ "recordId": id }));
+            let mut given = json!({ "recordId": id });
+            if let Some(work) = ctx.tenant.work.as_ref().filter(|work| work.kind == CHAT_WORK) {
+                given[CHAT_MESSAGE] = json!(work.id);
+            }
+            extra.insert("input".into(), given);
             chosen.push(ChosenRecord {
                 record: RecordOf { id: id.clone(), kind: records.get(id).map(|r| r.kind.clone()).unwrap_or_else(|| "contact".to_owned()) },
                 started: log_entry(ctx.now(), None, "started", Some("Added by hand."), extra),
             });
         }
     }
-    let made = start_by_hand(&ctx, &ManualStart { workflow_id: row.id.clone(), version: live_version, definition: definition.clone(), started_by: started_by(&ctx), start }, &chosen).await?;
+    let made = start_by_hand(&ctx, &ManualStart { workflow_id: row.id.clone(), version: live_version, started_by: started_by(&ctx), start }, &chosen).await?;
     let enrolled: Vec<String> = made.iter().filter_map(|e| e.record_id.clone()).collect();
     let accepted: HashSet<_> = enrolled.iter().collect();
     let skipped: Vec<Value> = ids
@@ -496,14 +528,18 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let statuses: Option<Vec<String>> = input.get("status").filter(|s| !s.is_null()).map(|s| strings_of(Some(s)));
     let version = input.get("version").and_then(Value::as_f64).map(|v| (v as i64).to_string());
+    let of_workflow = if input["workflowId"].is_string() { "e.workflow_id = $2" } else { "$2::uuid IS NULL" };
+    let of_record = if input["recordId"].is_string() { "e.record_id = $3" } else { "$3::uuid IS NULL" };
+    let behind = if input["behind"] == true { "e.version < w.live_version" } else { "true" };
+    let here = if scope.sub_account_id.is_some() { "e.sub_account_id = $7" } else { "w.sub_account_id IS NOT DISTINCT FROM $7::uuid" };
     let mut seen: Vec<EnrollmentRow> = Vec::new();
     loop {
         let rows = find_enrollments(
             db,
             &format!(
-                "e.account_id = $1 AND {IN_REACH} AND ($2::uuid IS NULL OR e.workflow_id = $2) AND ($3::uuid IS NULL OR e.record_id = $3)
-             AND ($4::int IS NULL OR e.version = $4) AND ($5::timestamptz IS NULL OR e.started_at >= $5) AND ($6::timestamptz IS NULL OR e.started_at <= $6)
-             AND (w.sub_account_id IS NOT DISTINCT FROM $7 OR $7::uuid IS NOT NULL) AND ($8::text[] IS NULL OR e.status = ANY ($8::text[])) AND ($9::jsonb IS NULL OR e.log @> $9::jsonb)
+                "e.account_id = $1 AND {IN_REACH} AND {of_workflow} AND {of_record} AND {here}
+             AND ($4::int IS NULL OR e.version = $4) AND {behind} AND ($5::timestamptz IS NULL OR e.started_at >= $5) AND ($6::timestamptz IS NULL OR e.started_at <= $6)
+             AND ($8::text[] IS NULL OR e.status = ANY ($8::text[])) AND ($9::jsonb IS NULL OR e.log @> $9::jsonb OR e.current_step_id = $12)
              AND ($10::uuid IS NULL OR (e.started_at, e.id) < (SELECT c.started_at, c.id FROM workflow_enrollments c WHERE c.account_id = $1 AND c.id = $10))
            ORDER BY e.started_at DESC, e.id DESC LIMIT $11"
             ),
@@ -522,6 +558,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 Param::from(holds.clone()),
                 Param::from(after.clone()),
                 Param::from((size + 1).to_string()),
+                Param::from(step_id.filter(|_| outcome.is_none())),
             ],
             false,
         )
@@ -537,9 +574,11 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let page: Vec<EnrollmentRow> = seen.iter().take(size).cloned().collect();
     let cursor = if seen.len() > size { page.last().map(|r| r.id.clone()) } else { None };
     let mut enrollments = Vec::new();
+    let names = names_of(&ctx, page.iter().map(record_at)).await?;
     for row in with_engine_state(db, page).await? {
-        let mut out = to_enrollment(&row).as_object().cloned().unwrap_or_default();
+        let mut out = reasons_as_seen(to_enrollment(&row), &hidden_addresses(&ctx.visibility.hidden_fields)).as_object().cloned().unwrap_or_default();
         out.insert("nextRunAt".into(), json!(next_run_of(&row)));
+        out.insert("recordName".into(), json!(row.record_id.as_ref().and_then(|id| names.get(id))));
         if let Some(step_id) = step_id {
             let last = row.log.iter().rposition(|l| str_of(l, "stepId") == Some(step_id) && (outcome.is_none() || str_of(l, "outcome") == outcome));
             let step = match last {
@@ -556,8 +595,10 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let row = enrollment_or_404(&ctx, str_of(&input, "id").unwrap_or(""), false).await?;
     let lines = pause_lines(&ctx, db_of(&ctx)?, &row.account_id, &row.workflow_id).await?;
-    let mut out = to_enrollment(&row).as_object().cloned().unwrap_or_default();
+    let mut out = reasons_as_seen(to_enrollment(&row), &hidden_addresses(&ctx.visibility.hidden_fields)).as_object().cloned().unwrap_or_default();
     out.insert("nextRunAt".into(), json!(next_run_of(&row)));
+    let names = names_of(&ctx, std::iter::once(record_at(&row))).await?;
+    out.insert("recordName".into(), json!(row.record_id.as_ref().and_then(|id| names.get(id))));
     let seen = log_as_seen(&ctx, &row).await?;
     out.insert("log".into(), Value::Array(with_pause_lines(&seen, &lines, row.status == "active").into_iter().map(|p| p.entry).collect()));
     Ok(Value::Object(out))
@@ -593,6 +634,8 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     Ok(json!({ "results": results }))
 }
+
+pub const WAITS_ON_PROBLEM: &str = "NOT e.test AND (e.waiting_on->>'kind' = 'problem' OR EXISTS (SELECT 1 FROM engine.pending p WHERE p.sub_account_id = e.sub_account_id AND p.account_id = e.account_id AND p.enrollment_id = e.id AND p.state = 2 AND p.last_error->>'code' IS DISTINCT FROM 'approval_required'))";
 
 fn waits_on_problem(row: &EnrollmentRow) -> bool {
     row.status == "active" && str_of(&row.waiting_on, "kind") == Some("problem")
@@ -633,7 +676,7 @@ async fn wallet_funded(_input: Value, ctx: Ctx) -> Result<Value, Error> {
         true,
     )
     .await?;
-    let waiting: Vec<EnrollmentRow> = rows.into_iter().filter(|r| !r.waiting_on.is_null() && wallet_problem(&crate::js::string(r.waiting_on.get("reason")))).collect();
+    let waiting: Vec<EnrollmentRow> = rows.into_iter().filter(wallet_problem).collect();
     if waiting.is_empty() {
         return Ok(kept(&ctx, json!({ "results": [] })));
     }
@@ -641,7 +684,7 @@ async fn wallet_funded(_input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn logs(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let entries = log_rows(&ctx, &input).await?;
+    let (entries, rows) = log_rows(&ctx, &input).await?;
     let size = page_size(input.get("limit").and_then(Value::as_f64));
     let key = match str_of(&input, "cursor") {
         Some(cursor) => Some(log_key_of(cursor)?),
@@ -657,13 +700,14 @@ async fn logs(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let page: Vec<LogLine> = rest.iter().take(size).cloned().collect();
     let cursor = if rest.len() > size { page.last().map(log_cursor) } else { None };
+    let page = entries_seen(&ctx, &rows, page).await?;
     Ok(json!({ "entries": with_names(&ctx, &page).await?, "cursor": cursor }))
 }
 
 async fn logs_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
-    let all = log_rows(&ctx, &input).await?;
-    let limited: Vec<LogLine> = all.iter().take(LOG_EXPORT_LIMIT).cloned().collect();
+    let (all, seen) = log_rows(&ctx, &input).await?;
+    let limited = entries_seen(&ctx, &seen, all.iter().take(LOG_EXPORT_LIMIT).cloned().collect()).await?;
     let rows = with_names(&ctx, &limited).await?;
     let workflow_id = str_of(&input, "workflowId").unwrap_or("");
     let row = workflow_or_404(db, &scope_of(&ctx), workflow_id, false, false).await?;
@@ -678,10 +722,6 @@ async fn logs_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
             step_names.insert(format!("{}|{}", version.number, str_of(&step, "id").unwrap_or("")), name);
         }
     }
-    let mut version_of_enrollment: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    for line in &all {
-        version_of_enrollment.insert(line.enrollment_id.clone(), line.version);
-    }
     let text = |v: Option<&Value>| -> String {
         match v {
             Some(Value::String(s)) => s.clone(),
@@ -694,7 +734,7 @@ async fn logs_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let enrollment_id = str_of(r, "enrollmentId").unwrap_or("");
         let step = match r.get("stepId") {
             Some(Value::Null) => {
-                if is_pause_line(r) {
+                if is_pause_line(r) || r["outcome"] == NEW_VERSION {
                     "Workflow".to_owned()
                 } else {
                     "Trigger".to_owned()
@@ -702,8 +742,7 @@ async fn logs_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
             other => {
                 let step_id = crate::js::string(other);
-                let version = version_of_enrollment.get(enrollment_id).map(|v| v.to_string()).unwrap_or_default();
-                step_names.get(&format!("{version}|{step_id}")).cloned().unwrap_or(step_id)
+                step_names.get(&format!("{}|{step_id}", r["version"])).cloned().unwrap_or(step_id)
             }
         };
         table.push(vec![
@@ -738,7 +777,7 @@ async fn problems(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let rows = find_enrollments(
         db,
-        &format!("e.account_id = $1 AND {IN_REACH} AND ($2::uuid IS NULL OR e.workflow_id = $2) AND e.status = 'active' AND e.waiting_on->>'kind' = 'problem'"),
+        &format!("e.account_id = $1 AND {IN_REACH} AND ($2::uuid IS NULL OR e.workflow_id = $2) AND e.status = 'active' AND {WAITS_ON_PROBLEM}"),
         &[Param::from(&scope_of(&ctx).account_id), Param::from(str_of(&input, "workflowId"))],
         true,
     )
@@ -746,8 +785,11 @@ async fn problems(input: Value, ctx: Ctx) -> Result<Value, Error> {
     struct Group {
         key: String,
         workflow_id: String,
+        workflow_name: Option<String>,
+        stopped: bool,
         step_id: Option<String>,
         message: String,
+        code: String,
         waiting: i64,
         last_at: Option<String>,
     }
@@ -768,34 +810,39 @@ async fn problems(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     found.last_at = Some(at);
                 }
             }
-            None => grouped.push(Group { key, workflow_id: row.workflow_id.clone(), step_id: row.current_step_id.clone(), message, waiting: 1, last_at: at }),
+            None => grouped.push(Group { key, workflow_id: row.workflow_id.clone(), workflow_name: row.workflow_name.clone(), stopped: str_of(&row.waiting_on, "until").is_none(), step_id: row.current_step_id.clone(), message, code: str_of(&row.waiting_on, "code").unwrap_or("").to_owned(), waiting: 1, last_at: at }),
         }
     }
+    let hidden = hidden_addresses(&ctx.visibility.hidden_fields);
     let problems: Vec<Value> = grouped
         .iter()
         .map(|p| {
-            let publish = p.message.to_lowercase().contains("publish");
-            let fix = if publish {
-                "An Admin must publish the workflow again."
-            } else if wallet_problem(&p.message) {
-                "Top up the Wallet."
-            } else {
-                "Fix what the message names, then retry the waiting Enrollments."
+            let wallet = topping_up_fixes(&p.code);
+            let fix = match p.code.as_str() {
+                "forbidden" => "An Admin must publish the workflow again.",
+                "daily_cap" | "monthly_cap" | "spending-cap" => "Raise the spending cap, or wait until it resets.",
+                _ if on_agency(&p.message) => "It carries on once they are running again.",
+                _ if wallet => "Top up the Wallet.",
+                _ => "Fix what the message names, then retry the waiting Enrollments.",
             };
             json!({
                 "id": derived_id(&[&p.key]),
                 "workflowId": p.workflow_id,
+                "workflowName": p.workflow_name,
                 "stepId": p.step_id,
-                "message": p.message,
+                "message": said_as_seen(&json!(p.message), &hidden),
+                "stopped": p.stopped,
                 "waiting": p.waiting,
                 "lastAt": p.last_at,
                 "fix": fix,
-                "wallet": !publish && wallet_problem(&p.message),
+                "wallet": wallet,
             })
         })
         .collect();
     Ok(json!({ "problems": problems }))
 }
+
+const RESULTS_OF_LOG: &str = "(SELECT coalesce(jsonb_agg(jsonb_build_object('stepId', l.v->'stepId', 'outcome', l.v->'outcome', 'branch', l.v->'branch', 'reason', l.v->'reason') ORDER BY l.n), '[]'::jsonb) FROM jsonb_array_elements(e.log) WITH ORDINALITY l(v, n)) AS log";
 
 async fn stats(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
@@ -809,13 +856,14 @@ async fn stats(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let found = version_of(db, &row.account_id, &row.id, live).await?;
         definition = parse_definition_value(found.as_ref().map(|f| &f.definition).unwrap_or(&row.draft))?;
     }
-    let rows = find_enrollments(
-        db,
-        &format!("e.account_id = $1 AND {IN_REACH} AND e.workflow_id = $2 AND NOT e.test AND ($3::int IS NULL OR e.version = $3) AND ($4::timestamptz IS NULL OR e.started_at >= $4) AND ($5::timestamptz IS NULL OR e.started_at <= $5)"),
-        &[Param::from(&row.account_id), Param::from(&row.id), Param::from(version.map(|v| v.to_string())), Param::from(str_of(&input, "from")), Param::from(str_of(&input, "to"))],
-        true,
-    )
-    .await?;
+    let columns = ENROLLMENT_COLUMNS.replace("e.log", RESULTS_OF_LOG);
+    let found = db
+        .query(
+            &format!("SELECT {columns} FROM {ENROLLMENT_FROM} WHERE e.deleted_at IS NULL AND e.account_id = $1 AND {IN_REACH} AND e.workflow_id = $2 AND NOT e.test AND ($3::int IS NULL OR e.version = $3) AND ($4::timestamptz IS NULL OR e.started_at >= $4) AND ($5::timestamptz IS NULL OR e.started_at <= $5)"),
+            &[Param::from(&row.account_id), Param::from(&row.id), Param::from(version.map(|v| v.to_string())), Param::from(str_of(&input, "from")), Param::from(str_of(&input, "to"))],
+        )
+        .await?;
+    let rows = with_engine_state(db, found.iter().map(EnrollmentRow::from_row).collect()).await?;
     let steps: Vec<Value> = steps_of(&definition)
         .iter()
         .map(|step| {
@@ -936,6 +984,8 @@ async fn ab_end(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "workflow": show(&ctx, &saved).await?, "version": version_summary(&version) }))
 }
 
+const LEADS_NOWHERE: &str = "This workflow's first trigger leads to no step, so nobody can be added to it. Choose the step it starts at, then publish again.";
+
 async fn check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let row = workflow_or_404(db, &scope_of(&ctx), str_of(&input, "workflowId").unwrap_or(""), false, false).await?;
@@ -947,11 +997,57 @@ async fn check(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(json!({ "name": name, "enrols": false, "reason": "This workflow is not published; publish it before enrolling Records.", "sends": false }));
     }
     let definition = live_definition(db, &row).await?;
+    if start_of(&definition).is_none() {
+        return Ok(json!({ "name": name, "enrols": false, "reason": LEADS_NOWHERE, "sends": false }));
+    }
     let sends = live_sends(db, &scope_of(&ctx), &definition, &mut HashSet::new()).await?;
     Ok(json!({ "name": name, "enrols": true, "reason": null, "sends": sends }))
 }
 
+async fn starts(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let firing = |kind: &str, facts: Value| Firing { kind: kind.to_owned(), record_kind: Some("contact".to_owned()), facts: facts.as_object().cloned().unwrap_or_default(), ..Firing::default() };
+    let added = input["added"].as_i64().unwrap_or(0);
+    let mut firings = vec![(firing("contact.created", json!({})), added), (firing("record.created", json!({ "kind": "contact" })), added)];
+    for tag in input["tags"].as_array().into_iter().flatten() {
+        firings.push((firing("tag.added", json!({ "tag": tag["tag"], "kind": "contact" })), tag["people"].as_i64().unwrap_or(0)));
+    }
+    let rows = db
+        .query(
+            "SELECT w.id, w.name, v.definition FROM workflows w JOIN workflow_versions v ON v.account_id = w.account_id AND v.workflow_id = w.id AND v.number = w.live_version
+              WHERE w.account_id = $1 AND w.sub_account_id = $2 AND w.status = 'published' AND w.deleted_at IS NULL ORDER BY w.created_at, w.id",
+            &[Param::from(&ctx.tenant.account_id), Param::from(ctx.tenant.sub_account_id.clone())],
+        )
+        .await?;
+    let mut workflows: Vec<Value> = Vec::new();
+    for row in rows {
+        let Some(definition) = readable(parse_definition_value(&empty_or(Some(&row.value("definition")))))? else { continue };
+        let starts = |firing: &Firing| {
+            triggers_of(&definition).iter().any(|t| str_of(t, "kind") == Some(&firing.kind) && str_of(t, "start").is_some() && options_hold(&t.get("options").and_then(Value::as_object).cloned().unwrap_or_default(), firing))
+        };
+        let people = firings.iter().filter(|(firing, _)| starts(firing)).map(|(_, people)| *people).max().unwrap_or(0);
+        if people > 0 && live_sends(db, &scope_of(&ctx), &definition, &mut HashSet::new()).await? {
+            workflows.push(json!({ "id": row.string("id"), "name": row.string("name"), "people": people }));
+        }
+    }
+    Ok(json!({ "workflows": workflows }))
+}
+
 pub fn tools() -> Vec<Tool> {
+    let starts_tool = workflow_tool(Tool {
+        name: "workflows.starts.check",
+        title: "Check what an import starts",
+        description: "For contacts.import.check only: the published workflows that send messages and that these new Contacts, or these tags, would start, each with the most people it can reach.",
+        input: z::object([("added", z::number().int()), ("tags", list_param(json_param(z::object([("tag", z::string()), ("people", z::number().int())]))))]),
+        output: z::object([("workflows", z::array(z::object([("id", id()), ("name", z::string()), ("people", z::number().int())])))]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: Permission { module: MODULE, action: RoleAction::View },
+        nested_in: Some(vec!["contacts.import.check"]),
+        examples: vec![json!({ "added": 28, "tags": [{ "tag": "open-house", "people": 28 }] })],
+        handler: handler(starts),
+        ..Tool::default()
+    });
     let enrol_tool = workflow_tool(Tool {
         name: "workflows.enrol",
         title: "Enrol Records in a workflow",
@@ -960,6 +1056,7 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("enrolled", z::array(id())), ("skipped", z::array(z::object([("recordId", id()), ("reason", z::string())]))), ("enrollments", z::array(enrollment()))]),
         tables: vec!["workflow_enrollments"],
         action_class: ActionClass::Reversible,
+        includes: vec!["settings.get"],
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         principals: AGENT_PRINCIPALS.to_vec(),
         examples: vec![json!({ "workflowId": EXAMPLE_ID, "recordIds": [EXAMPLE_ID] })],
@@ -969,12 +1066,13 @@ pub fn tools() -> Vec<Tool> {
     let list_tool = workflow_tool(Tool {
         name: "workflows.enrollments.list",
         title: "List Enrollments",
-        description: "Enrollments (enrollment history), newest first, a page at a time (cursor): a workflow's, or every workflow one Record entered, filtered by status, version, a step the log reached (with an outcome) and when they started (from and to). An active one waiting on a time says when its next step runs (nextRunAt).",
+        description: "Enrollments (enrollment history), newest first, a page at a time (cursor): a workflow's, or every workflow one Record entered, filtered by status, version, a step it reached (with an outcome) and when they started (from and to). An active one waiting on a time says when its next step runs (nextRunAt).",
         input: page_input().extend([
             ("workflowId", id().optional()),
             ("recordId", id().optional()),
             ("status", list_param(enrollment_status()).optional()),
             ("version", z::coerce_number().int().optional()),
+            ("behind", z::coerce_boolean().optional().describe("Only those on an older version than the live one.")),
             ("stepId", key().optional()),
             ("outcome", z::string().optional()),
             ("from", instant().optional()),
@@ -994,7 +1092,7 @@ pub fn tools() -> Vec<Tool> {
         title: "Read an Enrollment",
         description: "One Enrollment: where it is, what it waits on and when its next step runs (nextRunAt), how it started and ended, and its step log, with a line (outcome paused or resumed) where its workflow was paused or resumed while it ran.",
         input: z::object([("id", id())]),
-        output: enrollment_detail().extend([("nextRunAt", instant().nullable())]),
+        output: enrollment_detail().extend(listed_also()),
         scope: ToolScope::Either,
         tables: vec![],
         action_class: ActionClass::Read,
@@ -1135,11 +1233,12 @@ pub fn tools() -> Vec<Tool> {
         input: z::object([("workflowId", id()), ("stepId", key()), ("winner", key())]),
         output: z::object([("workflow", workflow()), ("version", version_summary_schema())]),
         scope: ToolScope::Either,
-        tables: vec!["workflows", "workflow_versions"],
+        tables: vec!["workflows", "workflow_versions", "workflow_enrollments"],
         action_class: ActionClass::Reversible,
+        undo: UndoRule::none("Roll back to an earlier version instead."),
         permission: Permission { module: MODULE, action: RoleAction::Publish },
         sensitive: Some(PUBLISHES),
-        includes: vec![ACCOUNT_PLAN_LIMIT],
+        includes: vec![ACCOUNT_PLAN_LIMIT, "settings.get"],
         examples: vec![json!({ "workflowId": EXAMPLE_ID, "stepId": "test1", "winner": "a" })],
         handler: handler(ab_end),
         ..Tool::default()
@@ -1158,5 +1257,5 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(check),
         ..Tool::default()
     });
-    vec![enrol_tool, list_tool, get_tool, remove_tool, retry_tool, wallet_tool, logs_tool, export_tool, problems_tool, stats_tool, messages_tool, ab_end_tool, check_tool]
+    vec![enrol_tool, list_tool, get_tool, remove_tool, retry_tool, wallet_tool, logs_tool, export_tool, problems_tool, stats_tool, messages_tool, ab_end_tool, check_tool, starts_tool]
 }

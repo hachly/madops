@@ -46,6 +46,11 @@ pub fn decode_jwt(token: &str) -> Option<JsonObject> {
     parse_object(&b64url_decode(parts[1])?)
 }
 
+pub fn token_session(claims: &JsonObject) -> Option<&str> {
+    let (session, _) = claims.get("jti")?.as_str()?.split_once("-at_")?;
+    Some(session).filter(|session| !session.is_empty())
+}
+
 #[derive(Clone)]
 pub struct VerifyKey {
     key: Arc<DecodingKey>,
@@ -111,7 +116,6 @@ fn is_jwk_set(value: &Value) -> bool {
 #[derive(Clone, Debug)]
 pub struct JwkSet {
     keys: Vec<JsonObject>,
-    raw: Value,
 }
 
 fn usable(jwk: &JsonObject, entry: Entry, alg: &str, kid: Option<&Value>) -> bool {
@@ -171,11 +175,7 @@ impl JwkSet {
             return Err(Error::other("JSON Web Key Set malformed"));
         }
         let keys = value.get("keys").and_then(Value::as_array).map(|k| k.iter().filter_map(|j| j.as_object().cloned()).collect()).unwrap_or_default();
-        Ok(Self { keys, raw: value.clone() })
-    }
-
-    pub fn raw(&self) -> &Value {
-        &self.raw
+        Ok(Self { keys })
     }
 
     pub fn select(&self, header: &JsonObject) -> Result<VerifyKey, KeyError> {

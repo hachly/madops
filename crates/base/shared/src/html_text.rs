@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::html_entities_data::HTML_DECODE_TREE;
 use crate::js;
 
@@ -18,6 +23,7 @@ pub struct HtmlElement {
     pub kind: ElementKind,
     pub attribs: Vec<(String, String)>,
     pub children: Vec<HtmlNode>,
+    pub ended: bool,
 }
 
 impl HtmlElement {
@@ -94,21 +100,81 @@ pub fn text_content(nodes: &[HtmlNode]) -> String {
 }
 
 pub fn html_to_text(html: &str, options: &HtmlTextOptions<'_>) -> Result<String, HtmlTextError> {
-    convert(html, options, false)
+    convert(html, options, false, false)
 }
 
 pub fn email_text(html: &str) -> Result<String, HtmlTextError> {
-    let text = convert(html, &HtmlTextOptions::default(), true)?;
+    let text = convert(html, &HtmlTextOptions::default(), true, false)?;
     Ok(js::trim(&text).to_owned())
 }
 
-fn convert(html: &str, options: &HtmlTextOptions<'_>, email: bool) -> Result<String, HtmlTextError> {
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<!--(?:-?>|.*?(?:--!?>|$))|<style[ \t\n\f\r/>].*?(?:</style(?:[ \t\n\f\r/][^>]*)?>|$)|<title[ \t\n\f\r/>].*?(?:</title(?:[ \t\n\f\r/][^>]*)?>|$)|<(/?)([a-z][^ \t\n\f\r/>]*)(?:=[ \t\n\f\r]*"[^"]*"|=[ \t\n\f\r]*'[^']*'|[^>])*>"#).unwrap());
+static OPENING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([a-zA-Z][^ \t\n\f\r/>]*)").unwrap());
+
+pub fn body_end(html: &str) -> Option<usize> {
+    let ends = |name: &str| TAG.captures_iter(html).filter(|tag| tag.get(2).is_some_and(|found| &tag[1] == "/" && found.as_str().eq_ignore_ascii_case(name))).last().and_then(|tag| Some(tag.get(0)?.start()));
+    ends("body").or_else(|| ends("html"))
+}
+
+pub fn end_tags(html: &str) -> String {
+    let counts = |name: &str| !is_void(name) && !matches!(name, "html" | "head" | "body");
+    let mut open: Vec<String> = Vec::new();
+    let in_order = TAG.captures_iter(html).all(|tag| {
+        let Some(name) = tag.get(2).map(|name| name.as_str().to_ascii_lowercase()).filter(|name| counts(name)) else { return true };
+        if &tag[1] == "/" {
+            return open.pop() == Some(name);
+        }
+        open.push(name);
+        true
+    });
+    if in_order && open.is_empty() {
+        return String::new();
+    }
+    let mut every: BTreeMap<(u8, String), String> = BTreeMap::new();
+    for name in OPENING.captures_iter(html).map(|tag| tag[1].to_ascii_lowercase()).filter(|name| counts(name) && name != "p") {
+        let turn = match name.as_str() {
+            "table" => 0,
+            "marquee" => 1,
+            "ul" | "ol" | "dl" => 2,
+            _ => 3,
+        };
+        let end = format!("</{name}>");
+        every.entry((turn, name)).or_default().push_str(&end);
+    }
+    let ends: String = every.into_values().collect();
+    format!("{ends}<div></div>{ends}")
+}
+
+pub fn decoded(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_owned();
+    }
+    match parse_html(&format!("<a title=\"{}\">", value.replace('"', "&quot;"))).first() {
+        Some(HtmlNode::Element(a)) => a.attr("title").unwrap_or_default().to_owned(),
+        _ => String::new(),
+    }
+}
+
+pub fn shown_words(html: &str) -> Result<String, HtmlTextError> {
+    convert(html, &HtmlTextOptions { skip: &["img"], ignore_href: true }, true, false)
+}
+
+pub fn whole_text(html: &str) -> Result<String, HtmlTextError> {
+    let text = convert(html, &HtmlTextOptions::default(), true, true)?;
+    Ok(js::trim(&text).to_owned())
+}
+
+fn convert(html: &str, options: &HtmlTextOptions<'_>, email: bool, whole: bool) -> Result<String, HtmlTextError> {
     let mut units: Vec<u16> = html.encode_utf16().collect();
     units.truncate(MAX_INPUT_UNITS);
     let dom = parse_units(&units, false);
     let mut builder = Builder::new(options, email);
+    builder.shown = email && !whole;
     let mut bases = Vec::new();
-    find_bases(&dom, &mut bases)?;
+    if !whole {
+        find_bases(&dom, &mut bases)?;
+    }
     if bases.is_empty() {
         let nodes: Vec<(&HtmlNode, Option<&str>)> = dom.iter().map(|node| (node, None)).collect();
         builder.walk(&nodes)?;
@@ -1216,8 +1282,11 @@ impl Parse<'_> {
         }
         if self.xml || !is_void(&name) {
             if let Some(from_top) = self.stack.iter().rev().position(|open| *open == name) {
-                for _ in 0..=from_top {
+                for left in (0..=from_top).rev() {
                     self.stack.pop();
+                    if left == 0 && let Some(element) = self.open.last_mut() {
+                        element.ended = true;
+                    }
                     self.dom_close();
                 }
             } else if !self.xml && name == "p" {
@@ -1302,7 +1371,7 @@ impl Parse<'_> {
             _ => ElementKind::Tag,
         };
         self.last_text = false;
-        self.open.push(HtmlElement { name, kind, attribs, children: Vec::new() });
+        self.open.push(HtmlElement { name, kind, attribs, children: Vec::new(), ended: false });
     }
 
     fn dom_close(&mut self) {
@@ -1417,6 +1486,7 @@ enum Task<'d> {
 struct Builder<'o> {
     options: &'o HtmlTextOptions<'o>,
     email: bool,
+    shown: bool,
     items: Vec<Item>,
     transforms: Vec<Transform>,
     collected: Vec<String>,
@@ -1426,7 +1496,7 @@ struct Builder<'o> {
 impl<'o> Builder<'o> {
     fn new(options: &'o HtmlTextOptions<'o>, email: bool) -> Self {
         let root = Item { kind: ItemKind::Block, leading: 1, inline: Inline::default(), raw: String::new(), stashed: 0, pre: false };
-        Self { options, email, items: vec![root], transforms: Vec::new(), collected: Vec::new(), depth: 0 }
+        Self { options, email, shown: false, items: vec![root], transforms: Vec::new(), collected: Vec::new(), depth: 0 }
     }
 
     fn top(&mut self) -> &mut Item {
@@ -1560,7 +1630,8 @@ impl<'o> Builder<'o> {
         self.depth += 1;
         tasks.push(Task::Leave);
         let name = element.name.as_str();
-        if self.options.skip.contains(&name) {
+        let hidden = || element.attr("style").is_some_and(|css| css.split_whitespace().collect::<String>().to_ascii_lowercase().contains("display:none"));
+        if self.options.skip.contains(&name) || (self.shown && hidden()) {
             return Ok(());
         }
         let children = |tasks: &mut Vec<Task<'d>>| tasks.extend(element.children.iter().rev().map(|child| Task::Node(child, Some(name))));

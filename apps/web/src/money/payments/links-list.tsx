@@ -13,10 +13,12 @@ import { useToast } from '../../shell/toasts.tsx';
 import { useAct, useMoney } from '../common.tsx';
 import { useAllProducts } from './commerce-data.ts';
 import { usePriceLabel, usePrices } from './lines-editor.tsx';
-import { DateRange, ListBody, ListCard, Pager, SearchBox, Segments, sumByCurrency, useListState } from './list-parts.tsx';
+import { DateRange, ListBody, ListCard, SearchBox, Segments, sumByCurrency, useListState } from './list-parts.tsx';
+import { Pager } from '../../shared/pages.tsx';
 import { wholeOf } from './promotions.tsx';
 import { PAYMENT_READS, type PaymentLink } from './types.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
+import { IfMay } from '../../shared/may.tsx';
 
 export function useCopyLink(): (text: string, copied?: string) => void {
   const { t } = useApp();
@@ -70,7 +72,7 @@ export function PaymentLinksList({ creating, onNew, onClosed }: { creating: bool
           empty={(d) => d.links.length === 0}
           icon={Link2}
           emptyTitle={view !== 'all' || state.narrowed ? t('money.payments.noMatch') : t('money.link.empty')}
-          emptyAction={view !== 'all' || state.narrowed ? undefined : <Button variant="primary" onClick={onNew}>{t('money.link.new')}</Button>}
+          emptyAction={view !== 'all' || state.narrowed ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.link.new')}</Button></IfMay>}
           testId="payment-links"
         >
           {(d) => (

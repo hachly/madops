@@ -9,6 +9,7 @@ use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::js::{date_parse, truthy};
 use madops_base::json::iso_ms;
+use madops_base::record::running_ads::PLAN_END_SETTING;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, place_of, record_tool};
 use madops_base::seams::engine::{DueEvent, due_event, take_due};
@@ -20,18 +21,27 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::ad_keywords::stored_keyword;
-use crate::marketing::ads::common::{AD, AD_ACCOUNT, AdNets, ad_account_here, ad_account_revoked, ad_content_of, ad_networks_of, ad_row, connected_ad_accounts, connection, keep_ad_sync, status_of_delivery};
-use crate::marketing::ads::leads::{LeadsAsk, known_form_refs, read_lead_forms, take_leads};
-use crate::marketing::ads::levels::{AD_CAMPAIGN, AD_SET, schedule_onto_ads};
-use crate::marketing::ads::new_contacts::{clicks_to_ask, names_clicks, new_contacts_by_day, read_first_touches, save_first_touches, take_clicks};
+use crate::marketing::ads::ads::tell_delivery;
+use crate::marketing::ads::audiences::{Stands, stands_of};
+use crate::marketing::ads::common::{AD, AD_ACCOUNT, AD_SYNC_EVERY_MS, AdNets, ad_account_here, ad_account_revoked, ad_content_of, ad_networks_of, ad_row, connected_ad_accounts, connection, keep_ad_sync, lead_connection, leads_back, leads_stopped, makes_ads_of, read_whole_next, schedule_ad_sync_with, takes_leads, tell_sign_in_ends, settle_dataset, status_of_delivery};
+use crate::marketing::ads::conversions::{first_dataset, sends_to_first};
+use crate::marketing::ads::leads::{LeadsAsk, known_form_refs, leads_ask, read_lead_forms, take_leads};
+use crate::marketing::ads::levels::{AD_CAMPAIGN, AD_SET, Level, held_key, held_reason, schedule_onto_ads, tell_held};
+use crate::marketing::ads::new_contacts::{clicks_to_ask, new_contacts_by_day, take_clicks};
+use crate::marketing::ads::publish_intent::{intent_of, unsure_key, unsure_of};
+use crate::marketing::ads::rules::kind_of;
+use crate::marketing::ads::running::running_there;
 use crate::marketing::common::CAMPAIGN;
+use crate::networks::meta_ads::page_lost;
 use crate::objects::{ObjectKind, Row, change_row, field, id_of, insert_row, iso_or_null, load_row, log_change, number, obj, row_of, rows_of, same_stored, text};
 use crate::outside::{Answer, again, outside};
 use crate::providers::{Net, Thrown};
 
 pub const SPEND_EVENT: &str = "ads.spend.synced";
 const WHOLE_EVERY_MS: i64 = 4 * 3_600_000;
-const REVIEW_WATCHED_MS: i64 = 2 * 86_400_000;
+const REVIEW_WATCHED_MS: i64 = 2 * DAY_MS;
+const DAY_MS: i64 = 86_400_000;
+const PLAN_END_TRIES_MS: i64 = 3 * DAY_MS;
 
 fn place_params(place: &Place) -> Vec<Param> {
     vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
@@ -176,7 +186,6 @@ pub struct AdAsk {
     pub ref_: String,
     pub click_ids: Vec<String>,
     pub forms_synced_at: Option<String>,
-    pub subscribe_pages: bool,
     pub since: Option<String>,
 }
 
@@ -194,9 +203,6 @@ pub fn threw(read: &Value) -> Option<Thrown> {
 pub async fn read_ad_account(a: &AdAsk) -> Result<Value, Error> {
     let ads = answer_json(Answer::of(a.network.call_some("ads", vec![Some(json!(a.token)), Some(json!(a.ref_)), a.since.as_ref().map(|s| json!(s)), a.forms_synced_at.as_ref().map(|s| json!(s))]).await));
     let ok = ads["ok"].as_bool() == Some(true);
-    if ok && a.subscribe_pages && a.network.has("subscribeLeadPages") {
-        a.network.call("subscribeLeadPages", vec![json!(a.token)]).await.map_err(Error::from)?;
-    }
     if !ok || a.click_ids.is_empty() {
         return Ok(json!({ "ads": ads, "clicks": {} }));
     }
@@ -223,10 +229,10 @@ struct HourlyRead {
     clicks: bool,
 }
 
-async fn ask_for(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, account: &Row, hourly: &HourlyRead, touches: &[Value]) -> Result<AdAsk, Error> {
+async fn ask_for(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, account: &Row, hourly: &HourlyRead) -> Result<AdAsk, Error> {
     let link = connection(Some(ctx), db, nets, account, false).await?;
-    let click_ids = if hourly.clicks { clicks_to_ask(db, place, &link.network, ctx.now(), touches).await? } else { Vec::new() };
-    Ok(AdAsk { account_id: id_of(account), network: link.network, token: link.token, ref_: link.ref_, click_ids, forms_synced_at: None, subscribe_pages: true, since: hourly.since.clone() })
+    let click_ids = if hourly.clicks { clicks_to_ask(db, place, &link.network, ctx.now()).await? } else { Vec::new() };
+    Ok(AdAsk { account_id: id_of(account), network: link.network, token: link.token, ref_: link.ref_, click_ids, forms_synced_at: None, since: hourly.since.clone() })
 }
 
 fn new_span(account: &Row, previous: Option<&str>, now: i64) -> bool {
@@ -270,7 +276,7 @@ async fn keep_synced(db: &Db, place: &Place, table: &str, id: &str, synced: &Val
         if conflicts.is_empty() { Param::Null } else { Param::from(madops_base::json::stringify(&Value::Array(conflicts.to_vec()))) },
         Param::from(now_iso),
     ]);
-    db.query(&format!("UPDATE {table} SET synced = $4::jsonb, changed_here = '{{}}'::jsonb, conflict = coalesce($5::jsonb, conflict), synced_at = $6 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3"), &params).await?;
+    db.query(&format!("UPDATE {table} SET synced = $4::jsonb || jsonb_strip_nulls(jsonb_build_object('stopped', synced -> 'stopped', 'stopping', synced -> 'stopping')), changed_here = '{{}}'::jsonb, conflict = coalesce($5::jsonb, conflict), synced_at = $6 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3"), &params).await?;
     Ok(())
 }
 
@@ -341,8 +347,13 @@ pub async fn sync_ad_account(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, a
             AND (synced_at IS DISTINCT FROM $4 OR (NOT $5 AND (levels_read_at IS DISTINCT FROM $4 OR has_local_services IS DISTINCT FROM coalesce($6, has_local_services))))",
         &params,
     ).await?;
+    let held_before = held_reason(db, place, account).await?;
     if updated > 0 {
-        ctx.activity.event(BusinessEventInput::new("marketing.ad-account.synced", obj(vec![("adAccountId", account_id.clone()), ("syncedAt", json!(now_iso))])));
+        let mut data = obj(vec![("adAccountId", account_id.clone()), ("syncedAt", json!(now_iso))]);
+        if held_before.is_none() {
+            data.insert("attentionResolved".into(), json!(held_key(&id_of(account))));
+        }
+        ctx.activity.event(BusinessEventInput::new("marketing.ad-account.synced", data));
     }
     if unchanged {
         return Ok(result(account_id, 0, 0, 0, "synced", Value::Null));
@@ -495,10 +506,21 @@ pub async fn sync_ad_account(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, a
     for net in read["ads"].as_array().cloned().unwrap_or_default() {
         let mut params = place_params(place);
         params.extend([Param::from(id_of(account)), Param::from_value(&net["ref"])]);
-        let ad = db.query("SELECT * FROM ads WHERE sub_account_id = $1 AND account_id = $2 AND ad_account_id = $3 AND external_ref = $4 FOR UPDATE", &params).await?.first().map(row_of);
+        let mut ad = db.query("SELECT * FROM ads WHERE sub_account_id = $1 AND account_id = $2 AND ad_account_id = $3 AND external_ref = $4 FOR UPDATE", &params).await?.first().map(row_of);
         let budget = json!({ "kind": net["budget"]["kind"], "amountMicros": net["budget"]["amountMicros"] });
-        if ad.is_none() && is_id(&net["key"]) && ad_row(db, place, &value_string(&net["key"]), false).await?.is_some() {
-            continue;
+        if ad.is_none()
+            && is_id(&net["key"])
+            && let Some(ours) = ad_row(db, place, &value_string(&net["key"]), true).await?
+        {
+            if !field(&ours, "external_ref").is_string() {
+                continue;
+            }
+            if field(&ours, "ad_account_id") == &json!(id_of(account)) && field(&ours, "delivery").as_str() == Some("rejected") && unsure_of(intent_of(field(&ours, "publish_intent")).as_ref()).is_some() {
+                let mut params = place_params(place);
+                params.extend([Param::from(id_of(&ours)), Param::from_value(&net["ref"])]);
+                ad = db.query("UPDATE ads SET external_ref = $4, publish_intent = NULL, changed_here = '{}' WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING *", &params).await?.first().map(row_of);
+                ctx.activity.event(BusinessEventInput::new("marketing.ad.answer-settled", obj(vec![("campaignId", json!(id_of(&ours))), ("attentionResolved", json!(unsure_key(&id_of(&ours))))])));
+            }
         }
         let set_id = set_ids.get(&value_string(&net["adSetRef"])).cloned();
         let Some(ad) = ad else {
@@ -601,12 +623,10 @@ pub async fn sync_ad_account(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, a
             changed_ads += 1;
         }
         if a_changed && &net["status"] != field(&ad, "delivery") {
-            ctx.activity.event(BusinessEventInput::new(
-                "marketing.ad.delivery-changed",
-                obj(vec![("campaignId", json!(id_of(&ad))), ("delivery", net["status"].clone()), ("reason", net.get("reason").cloned().unwrap_or(Value::Null))]),
-            ));
+            tell_delivery(ctx, "marketing.ad.delivery-changed", &network.label(), &campaign, account, &net["status"], net.get("reason").unwrap_or(&Value::Null));
         }
     }
+    tell_held(ctx, db, place, account, held_before).await?;
     take_clicks(ctx, db, place, account, clicks).await?;
     for (id, net, levels) in &day_work {
         days += keep_days(ctx, db, place, id, account, net, levels.as_ref()).await?;
@@ -626,18 +646,13 @@ async fn ads_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => connected_ad_accounts(&ctx, first, &place, &nets, false).await?,
         Some(id) => vec![ad_account_here(&ctx, first, &place, &nets, id, false).await?],
     };
-    let touches = if accounts.iter().any(|a| field(a, "status").as_str() == Some("connected") && names_clicks(nets.get(&value_string(field(a, "network"))))) {
-        read_first_touches(&ctx, first, &place).await?
-    } else {
-        Vec::new()
-    };
     let mut asks = Vec::new();
     let mut results: HashMap<String, Value> = HashMap::new();
     for account in &accounts {
         if field(account, "status").as_str() != Some("connected") {
             continue;
         }
-        match ask_for(&ctx, first, &place, &nets, account, &HourlyRead { since: None, clicks: true }, &touches).await {
+        match ask_for(&ctx, first, &place, &nets, account, &HourlyRead { since: None, clicks: true }).await {
             Ok(ask) => asks.push(ask),
             Err(error) => {
                 if named.is_some() {
@@ -649,7 +664,6 @@ async fn ads_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let reads = if asks.is_empty() { json!({}) } else { outside(&ctx, again(OutsideAgain::Reads), move || async move { read_ad_accounts(&asks).await }).await? };
     let db = db_of(&ctx)?;
-    save_first_touches(&ctx, db, &place, &touches).await?;
     for account in &accounts {
         let id = id_of(account);
         if results.contains_key(&id) {
@@ -671,6 +685,211 @@ async fn ads_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(if ctx.activity.recorded() { out } else { kept(&ctx, out) })
 }
 
+async fn standing_of(network: &Net, token: &str) -> Value {
+    if !network.has("check") {
+        return Value::Null;
+    }
+    answer_json(Answer::of(network.call("check", vec![json!(token)]).await))
+}
+
+fn still_read(leads: Vec<Value>) -> Vec<Value> {
+    leads.into_iter().filter(|l| l["answer"]["revoked"].as_bool() != Some(true) && l["answer"]["pageLost"].is_null()).collect()
+}
+
+fn lost_pages(account: &Row, standing: &Value, leads: &[Value]) -> Option<Option<String>> {
+    if standing.is_null() || standing["ok"].as_bool() == Some(false) || standing["unsure"].as_bool() == Some(true) || (leads.is_empty() && standing["own"].as_bool() != Some(true)) {
+        return None;
+    }
+    if let Some(reason) = standing["lost"].as_str() {
+        return Some(Some(reason.to_owned()));
+    }
+    let mut said: Vec<String> = Vec::new();
+    for answer in leads.iter().map(|l| &l["answer"]).filter(|a| a["ok"].as_bool() != Some(true)) {
+        let page = answer["pageLost"].as_str()?;
+        let name = field(account, "pages").as_array().and_then(|pages| pages.iter().find(|p| p["ref"].as_str() == Some(page))?["name"].as_str());
+        let reason = page_lost(name.unwrap_or(page));
+        if !said.contains(&reason) {
+            said.push(reason);
+        }
+    }
+    Some((!said.is_empty()).then(|| said.join(" ")))
+}
+
+async fn leads_only(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Row) -> Result<Value, Error> {
+    let db = db_of(ctx)?;
+    let link = lead_connection(ctx, db, nets, account).await?;
+    let ask = leads_ask(ctx, db, place, nets, account).await?;
+    let read = outside(ctx, again(OutsideAgain::Reads), move || async move {
+        let standing = standing_of(&link.network, &link.token).await;
+        let leads = match &ask {
+            Some(ask) => read_lead_forms(ask).await,
+            None => Vec::new(),
+        };
+        Ok(json!({ "standing": standing, "leads": leads }))
+    })
+    .await?;
+    let after = db_of(ctx)?;
+    let id = id_of(account);
+    let Some(now) = load_row(after, place, &AD_ACCOUNT, &id, true).await? else { return Ok(kept(ctx, result(json!(id), 0, 0, 0, "synced", Value::Null))) };
+    let same = field(&now, "token_secret_id") == field(account, "token_secret_id");
+    let leads = still_read(read["leads"].as_array().cloned().unwrap_or_default());
+    if same && !leads.is_empty() {
+        take_leads(ctx, after, place, nets, &now, Some(&leads), account).await?;
+    }
+    if same && let Some(reason) = read["standing"]["lost"].as_str() {
+        leads_stopped(ctx, after, place, nets, &now, reason).await?;
+    }
+    let out = result(json!(id), 0, 0, 0, "needs-reconnect", field(&now, "status_reason").clone());
+    Ok(if ctx.activity.recorded() { out } else { kept(ctx, out) })
+}
+
+const PLAN_END_PAUSE: &str = "
+SELECT extract(epoch FROM b.paused_at)::text AS since FROM client_settings c
+  JOIN sub_accounts b ON b.account_id = c.account_id AND b.id = c.sub_account_id AND b.paused_at IS NOT NULL
+  JOIN plan_subscriptions q ON q.account_id = c.account_id AND q.sub_account_id = c.sub_account_id AND q.id = c.plan_pause_subscription_id AND q.status = 'ended'
+ WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.deleted_at IS NULL AND c.paused_at > $4::timestamptz
+   AND EXISTS (SELECT 1 FROM platform_objects o WHERE o.account_id = c.account_id AND o.sub_account_id IS NULL AND o.kind = 'setting' AND o.deleted_at IS NULL AND o.data ->> 'key' = $3 AND o.data ->> 'value' = 'pause')
+   AND EXISTS (SELECT 1 FROM activity_log_lines p JOIN activity_log_lines e ON e.account_id = p.account_id AND e.entry_id = p.entry_id AND e.record_kind = 'plan-subscription' AND e.record_id = q.id AND e.after ->> 'status' = 'ended'
+                WHERE p.account_id = c.account_id AND p.record_kind = 'client' AND p.record_id = c.sub_account_id AND p.before ->> 'pausedAt' IS NULL AND (p.after ->> 'pausedAt')::timestamptz = c.paused_at)";
+
+async fn plan_end_pause(db: &Db, place: &Place, now: i64) -> Result<Option<String>, Error> {
+    let mut params = place_params(place);
+    params.extend([Param::from(PLAN_END_SETTING), Param::from(iso_ms(now - PLAN_END_TRIES_MS))]);
+    Ok(db.query(PLAN_END_PAUSE, &params).await?.first().map(|r| r.string("since")))
+}
+
+async fn keep_while_paused(db: &Db, place: &Place, ad_account_id: &str, read: &Value) -> Result<(), Error> {
+    let seen = "jsonb_build_object('whilePaused', jsonb_build_object('since', extract(epoch FROM p.paused_at)::text, 'was', x.delivery, 'status', $5::text, 'endsAt', $6::text))";
+    for (table, list) in [("ad_campaigns", "campaigns"), ("ad_sets", "adSets"), ("ads", "ads")] {
+        for net in read[list].as_array().into_iter().flatten().filter(|n| n["ref"].is_string() && n["status"].is_string()) {
+            let mut params = place_params(place);
+            params.extend([Param::from(ad_account_id), Param::from_value(&net["ref"]), Param::from_value(&net["status"]), Param::from_value(net.get("endsAt").unwrap_or(&Value::Null))]);
+            db.query(
+                &format!(
+                    "UPDATE {table} x SET synced = coalesce(x.synced, '{{}}'::jsonb) || {seen} || CASE WHEN $5::text = 'paused' AND x.synced ->> 'stopping' = extract(epoch FROM p.paused_at)::text THEN jsonb_build_object('stopped', x.synced -> 'stopping') ELSE '{{}}'::jsonb END FROM sub_accounts p
+                      WHERE p.id = $1 AND p.account_id = $2 AND p.paused_at IS NOT NULL AND x.sub_account_id = $1 AND x.account_id = $2 AND x.ad_account_id = $3 AND x.external_ref = $4
+                        AND (coalesce(x.synced, '{{}}'::jsonb) @> {seen}) IS NOT TRUE"
+                ),
+                &params,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn keep_stopped(ctx: &Ctx, db: &Db, place: &Place, level: Level, id: &str, since: &str) -> Result<(), Error> {
+    let kind = kind_of(level);
+    let Some(row) = load_row(db, place, kind, id, true).await? else { return Ok(()) };
+    if matches!(field(&row, "delivery").as_str(), Some("active" | "in-review" | "held")) {
+        change_row(ctx, db, place, kind, &row, &obj(vec![("delivery", json!("paused")), ("delivery_reason", json!("Paused because the client's plan ended."))]), true).await?;
+        if level == Level::Ad
+            && let Some(calendar) = load_row(db, place, &CAMPAIGN, id, true).await?
+        {
+            change_row(ctx, db, place, &CAMPAIGN, &calendar, &obj(vec![("status", json!(status_of_delivery("paused")))]), true).await?;
+        }
+    }
+    let mut params = place_params(place);
+    params.extend([Param::from(id), Param::from(since)]);
+    let sql = format!(
+        "UPDATE {} SET synced = coalesce(synced, '{{}}'::jsonb) || jsonb_build_object('stopped', $4::text, 'whilePaused', jsonb_build_object('since', $4::text, 'was', delivery, 'status', 'paused', 'endsAt', synced #> '{{whilePaused,endsAt}}')) WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        kind.table
+    );
+    db.query(&sql, &params).await?;
+    Ok(())
+}
+
+fn throttled(answer: &Value) -> bool {
+    answer["throttled"] == true || answer["threw"]["kind"] == "throttled"
+}
+
+async fn paused_client(ctx: &Ctx, place: &Place, nets: &AdNets, account: &Row, data: &Value) -> Result<Value, Error> {
+    let mut db = db_of(ctx)?;
+    let id = id_of(account);
+    let now = ctx.now();
+    let out = |changed: i64, reason: Value| result(json!(id), 0, changed, 0, if reason.is_null() { "synced" } else { "failed" }, reason);
+    let mut tried = data["tried"].as_array().cloned();
+    let began = db.query("SELECT floor(extract(epoch FROM paused_at) * 1000)::bigint AS at FROM client_settings WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL", &place_params(place)).await?.first().and_then(|r| r.i64("at"));
+    let mut read_at = data["readAt"].as_i64().filter(|at| began.is_some_and(|began| *at >= began));
+    let mut failure = Value::Null;
+    if tried.is_none() {
+        let runs = !running_there(db, place, &id).await?.is_empty();
+        if runs || read_at.is_none_or(|at| now - at >= DAY_MS) {
+            let read = match ask_for(ctx, db, place, nets, account, &HourlyRead { since: None, clicks: false }).await {
+                Ok(ask) => outside(ctx, again(OutsideAgain::Reads), move || async move { read_ad_account(&ask).await }).await?,
+                Err(error) => json!({ "ads": { "ok": false, "reason": error.to_string() } }),
+            };
+            db = db_of(ctx)?;
+            if read["ads"]["ok"].as_bool() == Some(true) {
+                keep_while_paused(db, place, &id, &read["ads"]).await?;
+                read_at = Some(now);
+            } else {
+                failure = or_text(&read["ads"]["reason"], "The network gave no answer.".into());
+            }
+            if !throttled(&read["ads"]) {
+                tried = Some(Vec::new());
+            }
+        }
+    }
+    let mut next = None;
+    if let Some(tried) = &tried
+        && makes_ads_of(account) != "no"
+        && let Some(since) = plan_end_pause(db, place, now).await?
+    {
+        for ad in running_there(db, place, &id).await? {
+            if field(&ad, "unanswered").as_bool() == Some(true) || tried.contains(field(&ad, "id")) {
+                continue;
+            }
+            let level = match text(field(&ad, "what")).as_str() {
+                "ad-campaign" => Level::Campaign,
+                "ad-set" => Level::AdSet,
+                _ => Level::Ad,
+            };
+            if let Some(row) = load_row(db, place, kind_of(level), &text(field(&ad, "id")), false).await?.filter(|r| field(r, "synced")["stopped"].as_str() != Some(&since)) {
+                next = Some((level, row, since));
+                break;
+            }
+        }
+    }
+    let (Some((level, row, since)), Some(mut tried)) = (next, tried) else {
+        schedule_ad_sync_with(db, &id, now, now + AD_SYNC_EVERY_MS, obj(vec![("readAt", json!(read_at))])).await?;
+        return Ok(kept(ctx, out(0, failure)));
+    };
+    if data["tried"].is_null() {
+        schedule_ad_sync_with(db, &id, now, now, obj(vec![("readAt", json!(read_at)), ("tried", json!(tried))])).await?;
+        return Ok(kept(ctx, out(0, failure)));
+    }
+    let external_ref = value_string(field(&row, "external_ref"));
+    let answer = match connection(Some(ctx), db, nets, account, false).await {
+        Ok(link) => {
+            outside(ctx, again(OutsideAgain::ChecksFirst), move || async move {
+                Ok(answer_json(Answer::of(link.network.call("setStatus", vec![json!(link.token), json!(link.ref_), json!(external_ref), json!("paused"), json!(level.name())]).await)))
+            })
+            .await?
+        }
+        Err(error) => json!({ "ok": false, "reason": error.to_string() }),
+    };
+    let db = db_of(ctx)?;
+    tried.push(json!(id_of(&row)));
+    let done = answer["ok"].as_bool() == Some(true);
+    if done {
+        read_whole_next(db, place, &id).await?;
+        keep_stopped(ctx, db, place, level, &id_of(&row), &since).await?;
+    }
+    if throttled(&answer) {
+        schedule_ad_sync_with(db, &id, now, now + AD_SYNC_EVERY_MS, obj(vec![("readAt", json!(read_at))])).await?;
+    } else {
+        if !done {
+            let mut params = place_params(place);
+            params.extend([Param::from(id_of(&row)), Param::from(since.as_str())]);
+            db.query(&format!("UPDATE {} SET synced = coalesce(synced, '{{}}'::jsonb) || jsonb_build_object('stopping', $4::text) WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", kind_of(level).table), &params).await?;
+        }
+        schedule_ad_sync_with(db, &id, now, now, obj(vec![("readAt", json!(read_at)), ("tried", json!(tried))])).await?;
+    }
+    let done = out(i64::from(done), if done { Value::Null } else { or_text(&answer["reason"], "The network gave no answer.".into()) });
+    Ok(if ctx.activity.recorded() { done } else { kept(ctx, done) })
+}
+
 async fn ad_accounts_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -680,26 +899,36 @@ async fn ad_accounts_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !take_due(db, &event.event_id).await? {
         return Ok(kept(&ctx, none(Value::Null)));
     }
+    if let Some(pending) = input["data"]["pending"].as_str().map(str::to_owned) {
+        if let Some(network) = nets.get("meta-ads").filter(|n| n.has("endPick")).cloned() {
+            outside(&ctx, again(OutsideAgain::ChecksFirst), move || async move { network.call("endPick", vec![json!(pending)]).await.map_err(Error::from) }).await?;
+        }
+        return Ok(kept(&ctx, none(Value::Null)));
+    }
     let given = input["data"]["adAccountId"].clone();
     if !is_id(&given) {
         return Ok(kept(&ctx, none(Value::Null)));
     }
     let id = value_string(&given);
-    let Some(account) = load_row(db, &place, &AD_ACCOUNT, &id, false).await?.filter(|a| field(a, "status").as_str() == Some("connected")) else {
+    let Some(account) = load_row(db, &place, &AD_ACCOUNT, &id, false).await? else { return Ok(kept(&ctx, none(json!(id)))) };
+    if !takes_leads(db, &place, &account).await? {
         return Ok(kept(&ctx, none(json!(id))));
-    };
+    }
     keep_ad_sync(db, &ctx, &id, None).await?;
-    let touches = if names_clicks(nets.get(&value_string(field(&account, "network")))) {
-        read_first_touches(&ctx, db, &place).await?
-    } else {
-        Vec::new()
-    };
+    match stands_of(db, &place).await? {
+        Stands::Live => {}
+        Stands::Paused if field(&account, "status").as_str() == Some("connected") => return paused_client(&ctx, &place, &nets, &account, &input["data"]).await,
+        _ => return Ok(kept(&ctx, none(json!(id)))),
+    }
+    if field(&account, "status").as_str() != Some("connected") {
+        return leads_only(&ctx, &place, &nets, &account).await;
+    }
     let now_ms = ctx.now();
     let hourly = hourly_read(db, &place, &account, now_ms).await?;
     let forms_synced_at = if field(&account, "has_local_services").is_null() { None } else { iso_or_null(field(&account, "levels_read_at")) };
     let forms_read_at = iso_or_null(field(&account, "forms_read_at"));
     let timed_forms = hourly.clicks && new_span(&account, forms_read_at.as_deref(), now_ms);
-    let ask = ask_for(&ctx, db, &place, &nets, &account, &hourly, &touches).await;
+    let ask = ask_for(&ctx, db, &place, &nets, &account, &hourly).await;
     let known_forms = match &ask {
         Err(_) => Vec::new(),
         Ok(a) if a.network.has("accountFormLeads") && !timed_forms => Vec::new(),
@@ -713,14 +942,20 @@ async fn ad_accounts_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
             let sync_campaigns = field(&account, "sync_campaigns").as_bool() != Some(false);
             let has_local = field(&account, "has_local_services").as_bool() == Some(true);
+            let settles = ask.network.has("datasets") && sends_to_first(db, &place, &account).await?;
             let since = forms_read_at.clone();
             outside(&ctx, again(OutsideAgain::Reads), move || async move {
+                let standing = standing_of(&ask.network, &ask.token).await;
                 let mut ads = read_ad_account(&ask).await?;
+                ads["standing"] = standing;
                 let google = ask.network.has("accountFormLeads");
                 let ok = ads["ads"]["ok"].as_bool() == Some(true);
                 if !ok && (google || ads["ads"]["revoked"].as_bool() == Some(true)) {
                     ads["leads"] = json!([]);
                     return Ok(ads);
+                }
+                if settles {
+                    ads["first"] = first_dataset(&ask.network, &ask.token, &ask.ref_).await;
                 }
                 let mut forms: Vec<String> = Vec::new();
                 for f in known_forms {
@@ -747,10 +982,19 @@ async fn ad_accounts_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let after = db_of(&ctx)?;
     let Some(now) = load_row(after, &place, &AD_ACCOUNT, &id, true).await? else { return Ok(kept(&ctx, none(json!(id)))) };
-    save_first_touches(&ctx, after, &place, &touches).await?;
+    let now = if read["first"]["ok"].as_bool() == Some(true) && sends_to_first(after, &place, &now).await? {
+        settle_dataset(after, &place, &id).await?;
+        change_row(&ctx, after, &place, &AD_ACCOUNT, &now, &obj(vec![("dataset_ref", read["first"]["datasetRef"].clone())]), false).await?.0
+    } else {
+        now
+    };
     let clicks = read["clicks"].as_object().cloned().unwrap_or_default();
     let mut out = sync_ad_account(&ctx, after, &place, &nets, &now, &read["ads"], &clicks, &account).await?;
-    let leads = read["leads"].as_array().cloned().unwrap_or_default();
+    let mut leads = read["leads"].as_array().cloned().unwrap_or_default();
+    let lost = lost_pages(&now, &read["standing"], &leads);
+    if read["standing"]["lost"].is_string() || matches!(lost, Some(Some(_))) {
+        leads = still_read(leads);
+    }
     if out["status"].as_str() != Some("needs-reconnect") && field(&now, "token_secret_id") == field(&account, "token_secret_id") && !leads.is_empty() {
         take_leads(&ctx, after, &place, &nets, &now, Some(&leads), &account).await?;
         if let Some(failure) = leads.iter().map(|l| &l["answer"]).find(|a| a["ok"].as_bool() != Some(true)) {
@@ -758,7 +1002,19 @@ async fn ad_accounts_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
             out["reason"] = failure.get("reason").cloned().unwrap_or(Value::Null);
         }
     }
+    if out["status"].as_str() == Some("synced") {
+        tell_sign_in_ends(&ctx, &account, read["standing"]["endsAt"].as_i64());
+    }
     if out["status"].as_str() != Some("needs-reconnect") {
+        if let Some(lost) = lost
+            && field(&now, "token_secret_id") == field(&account, "token_secret_id")
+            && let Some(row) = load_row(after, &place, &AD_ACCOUNT, &id, true).await?
+        {
+            match lost {
+                Some(reason) => leads_stopped(&ctx, after, &place, &nets, &row, &reason).await?,
+                None => leads_back(&ctx, after, &place, &row).await?,
+            }
+        }
         keep_ad_sync(after, &ctx, &id, None).await?;
     }
     Ok(if ctx.activity.recorded() { out } else { kept(&ctx, out) })
@@ -766,7 +1022,6 @@ async fn ad_accounts_sync(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn ad_sync_tools() -> Vec<Tool> {
     vec![
-        // ads.sync
         record_tool(Tool {
             name: "ads.sync",
             title: "Sync ads with their network now",
@@ -779,15 +1034,13 @@ pub fn ad_sync_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::View },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("An ad account's own ads at its network.") },
             examples: vec![json!({  }), json!({ "adAccountId": EXAMPLE_ID })],
-            includes: vec!["attribution.get"],
             handler: handler(ads_sync),
             ..Tool::default()
         }),
-        // ad-accounts.sync
         record_tool(Tool {
             name: "ad-accounts.sync",
             title: "Read an ad account's ads again",
-            description: "For the platform's timers only: every hour a connected ad account's ads and figures are read from the network (as ads.sync does).",
+            description: "For the platform's timers only: every hour a connected ad account's ads and figures are read from the network (as ads.sync does). While its Sub-account is paused, only whether its ads run is read, once a day when none does; where the end of its Client plan paused it and the Account chose that (general.plan-end-ads), those that run are paused, one after the other, and what could not be is tried again every hour for three days.",
             input: due_event(),
             output: z::object([("adAccountId", ID.clone().nullable()), ("added", z::number().int()), ("changed", z::number().int()), ("days", z::number().int()), ("status", z::enumeration(&["synced", "needs-reconnect", "failed"])), ("reason", z::string().nullable())]),
             tables: vec!["campaigns", "ads", "ad_days", "ad_accounts", "ad_click_contacts", "ad_lead_forms", "ad_leads"],
@@ -797,7 +1050,8 @@ pub fn ad_sync_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::View },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("An ad account's own ads at its network.") },
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "ad-accounts.sync-due", "recordKind": null, "recordId": null, "data": { "adAccountId": EXAMPLE_ID }, "activityId": null, "occurredAt": "2027-01-18T10:00:00.000Z" })],
-            platform_calls: vec!["attribution.get", "contacts.upsert", "consent.record"],
+            platform_calls: vec!["contacts.upsert", "consent.record", "consent-settings.get"],
+            settles: true,
             handler: handler(ad_accounts_sync),
             ..Tool::default()
         }),

@@ -17,6 +17,7 @@ use crate::marketing::common::{MARKETING, networks_of};
 use crate::metrics::FIGURES_EVENT;
 use crate::objects::{Row, field, id_of, iso_or_null, number, obj, rows_of, text};
 use crate::providers::Net;
+use madops_base::record::place_params;
 
 pub const FORGET_TOOL: &str = "social-accounts.forget";
 const DAY_MS: f64 = 86_400_000.0;
@@ -63,10 +64,6 @@ fn figures_forgotten(ctx: &Ctx, account: &Row, target: &Row) {
             ("forgotten", json!(true)),
         ]),
     ));
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 async fn forget_captured(db: &Db, place: &Place, account_id: &str, stale_days: Option<f64>) -> Result<Captured, Error> {

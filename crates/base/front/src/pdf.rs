@@ -229,6 +229,10 @@ fn read(bytes: &[u8]) -> Option<String> {
     Some(result)
 }
 
+pub fn pdf_pages(bytes: &[u8]) -> Option<usize> {
+    Some(Document::load_mem_with_options(bytes, LoadOptions::with_max_decompressed_size(LIMIT)).ok()?.page_iter().count())
+}
+
 pub fn pdf_text(bytes: &[u8]) -> Result<String, Error> {
     read(bytes).ok_or_else(|| Error::other("Invalid PDF structure."))
 }

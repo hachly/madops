@@ -22,6 +22,7 @@ pub(crate) struct PrintJob {
     pub data: Value,
     pub tokens: Tokens,
     pub title: String,
+    pub language: &'static str,
     pub saved_at: String,
     pub max_pages: u32,
 }
@@ -195,8 +196,8 @@ fn render(mut job: PrintJob, limits: SandboxLimits, mut warnings: Vec<Warning>) 
         return Err(SandboxRefusal::new(format!("The document runs to at least {at} pages, past the limit of {} pages.", job.max_pages)).into());
     }
     let draw = |job: &PrintJob| {
-        let definition = print::definition(&job.body, &job.title, &job.tokens, &job.data, 1, 1, limits.memory_mb)?;
-        pdf::draw(definition, &job.saved_at, limits, |current, count| print::repeat(&job.body, &job.title, &job.tokens, &job.data, current, count, limits.memory_mb))
+        let definition = print::definition(job, 1, 1, limits.memory_mb)?;
+        pdf::draw(definition, &job.saved_at, limits, |current, count| print::repeat(job, current, count, limits.memory_mb))
     };
     let (bytes, pages, left_out) = match draw(&job) {
         Ok((bytes, pages)) => (bytes, pages, false),
@@ -240,6 +241,7 @@ pub(crate) async fn render_pdf(document: &Document, mut options: PrintOptions, s
         body,
         data,
         title: options.title,
+        language: options.language,
         tokens: options.tokens,
         saved_at: options.saved_at.unwrap_or_else(|| "2026-01-01T00:00:00.000Z".into()),
         max_pages: options.max_pages.unwrap_or(PDF_MAX_PAGES),

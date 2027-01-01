@@ -3,71 +3,42 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Checkbox, Combobox, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
+import { useParams } from '@tanstack/react-router';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey, Translate } from '../../../i18n/translator.ts';
 import { plainKey } from '../../../records/field-label.ts';
-import { companyKind, contactKind, opportunityKind } from '../../../records/kinds.ts';
-import { allFields } from '../../../records/values.tsx';
+import { ListedPicker } from '../../../shared/listed-picker.tsx';
 import { PersonPicker } from '../../../shared/people.tsx';
 import { PipelinePicker, StagePicker } from '../../../shared/pipeline-picker.tsx';
 import { TagPicker } from '../../../shared/tag-picker.tsx';
+import { listedFor, useOptionItems, type NamedItem } from '../names.ts';
+import { valueWords } from '../summaries.ts';
 import type { Trigger, TriggerKind } from '../types.ts';
-import { Field, obj, str } from './fields.tsx';
+import { ToolInputsField } from './agent-tool.tsx';
+import { Field, obj, str, SwitchRow } from './fields.tsx';
+import { AGENT_TOOL } from '../steps.ts';
 import { useNewPipeline } from './create-in-place.tsx';
 
 type Option = TriggerKind['options'][number];
 
-const VALUES: Readonly<Record<string, readonly string[]>> = {
-  'ticket-status': ['open', 'waiting', 'solved', 'closed'],
-  'ticket-priority': ['low', 'normal', 'high', 'urgent'],
-  'sla-target': ['response', 'resolution'],
-  'booking-item': ['appointment', 'service', 'rental'],
-  'call-type': ['human', 'ai'],
-  'handoff-outcome': ['person', 'waiting', 'agent', 'ticket'],
-  direction: ['inbound', 'outbound'],
-  'call-outcome': ['answered', 'missed', 'voicemail', 'busy', 'failed', 'blocked'],
-  'opportunity-status': ['open', 'won', 'lost', 'abandoned'],
-  'record-kind': ['contact', 'company', 'opportunity'],
-  side: ['from', 'to'],
-  'subscription-change': ['created', 'ended', 'unpaid', 'recovered', 'moved'],
-  'email-event': ['delivered', 'bounced', 'complained'],
-  'invoice-change': ['sent', 'partly-paid', 'overdue', 'voided', 'viewed'],
-  'estimate-change': ['sent', 'viewed', 'accepted', 'declined'],
-  'score-crossing': ['above', 'below'],
-  'prospect-source': ['manual', 'provider'],
-};
-const CHANNELS = ['sms', 'mms', 'email', 'call', 'whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok', 'live-chat', 'social-comment'] as const;
 const SCHEDULES = ['once', 'daily', 'weekly', 'monthly'] as const;
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 const MATCHES = ['contains', 'exact', 'starts-with', 'not-contains'] as const;
 const ANY = '\u0000any';
-const OPPORTUNITY_LOGGED: Readonly<Record<string, string>> = {
-  name: 'name',
-  pipelineId: 'pipelineId',
-  stageId: 'stageId',
-  status: 'status',
-  value: 'amountMicros',
-  expectedCloseDate: 'expectedCloseDate',
-  closedOn: 'closedOn',
-  lostReason: 'lostReason',
-  source: 'source',
-  probability: 'probability',
-};
-
-function NamedSelect({ id, label, value, items, onChange, readOnly, required }: { id: string; label: string; value: string; items: readonly { id: string; name: string }[]; onChange: (v: string | undefined) => void; readOnly: boolean; required: boolean }) {
+export function NamedSelect({ id, label, value, items, onChange, readOnly, required, any }: { any?: string; id: string; label: string; value: string; items: readonly NamedItem[] | undefined; onChange: (v: string | undefined) => void; readOnly: boolean; required: boolean }) {
   const { t } = useApp();
-  const known = items.some((i) => i.id === value);
+  const gone = value !== '' && items !== undefined && !items.some((i) => i.id === value);
   return (
     <Select value={value || (required ? '' : ANY)} disabled={readOnly} onValueChange={(v) => onChange(v === ANY ? undefined : v)}>
       <SelectTrigger id={id} aria-label={label}>
         <SelectValue placeholder={t('automation.trigger.pick')} />
       </SelectTrigger>
       <SelectContent>
-        {required ? null : <SelectItem value={ANY}>{t('automation.trigger.any')}</SelectItem>}
-        {value && !known ? <SelectItem value={value}>{t('automation.trigger.gone')}</SelectItem> : null}
-        {items.map((i) => (
+        {required ? null : <SelectItem value={ANY}>{any ?? t('automation.trigger.any')}</SelectItem>}
+        {gone ? <SelectItem value={value}>{t('automation.trigger.gone')}</SelectItem> : null}
+        {items?.map((i) => (
           <SelectItem key={i.id} value={i.id}>
             {i.name}
           </SelectItem>
@@ -77,85 +48,22 @@ function NamedSelect({ id, label, value, items, onChange, readOnly, required }: 
   );
 }
 
-function useNamed(name: string, kind: string, options: Record<string, unknown>): { id: string; name: string }[] | null {
-  const site = name === 'formId' && kind !== 'lead-form.submitted' ? 'form' : name === 'surveyId' ? 'survey' : name === 'quizId' ? 'quiz' : null;
-  const projects = useToolQuery('sites.projects.list', site ? { type: site, limit: 200 } : null).data?.projects;
-  const calendars = useToolQuery('calendars.list', name === 'calendarId' ? {} : null).data?.calendars;
-  const emails = useToolQuery('email-templates.list', name === 'templateId' && kind.startsWith('email.') ? { limit: 200 } : null).data?.templates;
-  const products = useToolQuery('payments.products.list', name === 'productId' ? { limit: 200 } : null).data?.products;
-  const lists = useToolQuery('records.smart-lists.list', name === 'smartListId' ? { kind: 'contact' } : null).data?.smartLists;
-  const channel = str(options['channel']);
-  const accounts = useToolQuery('channel-accounts.list', name === 'channelAccountId' && kind !== 'lead-form.submitted' ? (channel ? { channel } : {}) : null).data?.channelAccounts;
-  const links = useToolQuery('links.list', name === 'linkId' ? { kind: 'trigger', limit: 200 } : null).data?.links;
-  const offers = useToolQuery('memberships.offers.list', name === 'offerId' ? {} : null).data?.offers;
-  const courses = useToolQuery('memberships.courses.list', name === 'courseId' || name === 'moduleId' || name === 'lessonId' ? {} : null).data?.courses;
-  const labels = useToolQuery('records.link-labels.list', name === 'labelId' ? {} : null).data?.labels;
-  const agents = useToolQuery('live-ai-agents.list', name === 'agentId' ? { limit: 200 } : null).data?.agents;
-  const apps = useToolQuery('apps.list', name === 'appId' ? {} : null).data;
-  const groups = useToolQuery('memberships.communities.list', name === 'groupId' || name === 'channelId' ? {} : null).data?.communities;
-  const programs = useToolQuery('affiliate-programs.list', name === 'programId' && kind.startsWith('affiliate.') ? {} : null).data?.programs;
-  const certificates = useToolQuery('memberships.certificates.templates.list', name === 'templateId' && kind === 'certificate.issued' ? {} : null).data?.templates;
-  const badges = useToolQuery('memberships.badges.list', name === 'badgeId' ? {} : null).data?.badges;
-  const sources = useToolQuery('review-sources.list', name === 'sourceId' && kind === 'review.received' ? {} : null).data?.sources;
-  const adAccounts = useToolQuery('ad-accounts.list', name === 'channelAccountId' && kind === 'lead-form.submitted' ? {} : null).data?.adAccounts;
-  const documents = useToolQuery('payments.documents.templates.list', name === 'templateId' && kind.startsWith('document.') ? {} : null).data?.templates;
-  const menus = useToolQuery('ivr.list', name === 'ivrId' ? { limit: 100 } : null).data?.menus;
-  if (site) return (projects ?? []).flatMap((p) => (p.formId === null ? [] : [{ id: p.formId, name: p.name }]));
-  if (name === 'calendarId') return calendars ?? [];
-  if (name === 'templateId' && kind.startsWith('email.')) return emails ?? [];
-  if (name === 'productId') return products ?? [];
-  if (name === 'smartListId') return lists ?? [];
-  if (name === 'channelAccountId' && kind === 'lead-form.submitted') return (adAccounts ?? []).map((a) => ({ id: a.id, name: `${a.name} (${a.networkLabel})` }));
-  if (name === 'templateId' && kind.startsWith('document.')) return (documents ?? []).map((d) => ({ id: d.id, name: d.title }));
-  if (name === 'ivrId') return menus ?? [];
-  if (name === 'channelAccountId') return (accounts ?? []).map((a) => ({ id: a.id, name: a.address ? `${a.displayName ?? a.name} (${a.address})` : (a.displayName ?? a.name) }));
-  if (name === 'linkId') return links ?? [];
-  if (name === 'offerId') return offers ?? [];
-  if (name === 'courseId') return courses ?? [];
-  if (name === 'moduleId' || name === 'lessonId') return courseParts(courses ?? [], name === 'moduleId' ? 'module' : 'lesson', str(options['courseId']));
-  if (name === 'labelId') return labels ?? [];
-  if (name === 'agentId') return agents ?? [];
-  if (name === 'appId') return appsOf(apps);
-  if (name === 'channelId') {
-    const groupId = str(options['groupId']);
-    return (groups ?? []).filter((g) => !groupId || g.id === groupId).flatMap((g) => g.channels.filter((c) => c.kind === 'private').map((c) => ({ id: c.id, name: `${g.name}: ${c.name}` })));
-  }
-  if (name === 'groupId') return groups ?? [];
-  if (name === 'templateId' && kind === 'certificate.issued') return certificates ?? [];
-  if (name === 'badgeId') return badges ?? [];
-  if (name === 'programId' && kind.startsWith('affiliate.')) return programs ?? [];
-  if (name === 'sourceId' && kind === 'review.received') return (sources ?? []).map((src) => ({ id: src.id, name: src.name ? `${src.siteLabel}: ${src.name}` : src.siteLabel }));
-  return null;
-}
-
-function courseParts(courses: readonly { id: string; name: string; modules: readonly { id: string; name: string; lessons: readonly { id: string; name: string }[] }[] }[], part: 'module' | 'lesson', courseId: string): { id: string; name: string }[] {
-  return courses
-    .filter((c) => !courseId || c.id === courseId)
-    .flatMap((c) => c.modules.flatMap((m) => (part === 'module' ? [{ id: m.id, name: `${c.name}: ${m.name}` }] : m.lessons.map((l) => ({ id: l.id, name: `${c.name}: ${l.name}` })))));
-}
-
-function appsOf(data: unknown): { id: string; name: string }[] {
-  const list = obj(data)['apps'];
-  if (!Array.isArray(list)) return [];
-  return list.flatMap((a) => {
-    const app = obj(a);
-    return typeof app['id'] === 'string' ? [{ id: app['id'], name: str(app['name']) || app['id'] }] : [];
-  });
-}
-
-function useDateFields(on: boolean) {
-  const { t } = useApp();
-  const custom = useToolQuery('custom-fields.list', on ? { kind: 'contact' } : null).data?.fields ?? [];
-  return [{ id: 'dateOfBirth', name: t('automation.panel.wait.birthday') }, ...custom.filter((f) => f.type === 'date').map((f) => ({ id: f.key, name: f.name }))];
-}
-
 export const optionWords = (name: string, t: Translate, kind = ''): string =>
   (kind ? t(`automation.trigger.option.${kind}.${name}` as MessageKey) : '') || t(`automation.trigger.option.${name}` as MessageKey) || plainKey(name);
+
+const MARKED: ReadonlySet<string> = new Set(['showed', 'no-show']);
+
+export function useArrived(trigger: Trigger): readonly string[] {
+  const { workflowId } = useParams({ strict: false });
+  const workflow = useToolQuery('workflows.get', trigger.kind === 'inbound-webhook' && workflowId ? { id: workflowId } : null).data;
+  return workflow?.inboundWebhooks.find((hook) => hook.triggerId === trigger.id)?.fields ?? [];
+}
 
 const MAPPING_WORDS = {
   email: { label: 'automation.trigger.mapping.email', example: 'automation.trigger.mapping.emailExample' },
   phone: { label: 'automation.trigger.mapping.phone', example: 'automation.trigger.mapping.phoneExample' },
-} as const satisfies Record<'email' | 'phone', Record<'label' | 'example', MessageKey>>;
+  name: { label: 'automation.trigger.mapping.name', example: 'automation.trigger.mapping.nameExample' },
+} as const satisfies Record<'email' | 'phone' | 'name', Record<'label' | 'example', MessageKey>>;
 
 export function OptionField({ option, trigger, value, onChange, readOnly }: { option: Option; trigger: Trigger; value: unknown; onChange: (v: unknown, soon?: boolean) => void; readOnly: boolean }) {
   const { t } = useApp();
@@ -166,15 +74,14 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
   const seenNames = useToolQuery('sites.tracking.events.list', website && option.name === 'event' ? { limit: 100 } : null).data?.events;
   const required = option.required || (trigger.kind === 'schedule' && option.name === 'date');
   const label = `${words}${required ? ' *' : ''}`;
-  const text = str(value);
+  const anyRecord = option.type === 'record-kind' && !option.required && trigger.kind !== 'record.date';
+  const text = str(value) || (option.type === 'record-kind' && trigger.kind === 'record.date' ? 'contact' : '');
   const set = (v: unknown) => onChange(v, false);
-  const named = useNamed(option.type === 'id' ? option.name : '', trigger.kind, trigger.options);
-  const dates = useDateFields(option.type === 'date-field');
-  const fieldKind = str(trigger.options['kind']) === 'opportunity' ? 'opportunity' : str(trigger.options['kind']) === 'company' ? 'company' : 'contact';
-  const custom = useToolQuery('custom-fields.list', option.type === 'field' ? { kind: fieldKind } : null).data?.fields;
-  const statuses = useToolQuery('calendars.statuses.list', option.type === 'appointment-status' ? {} : null).data?.statuses;
+  const source = option.type === 'id' ? listedFor(option.name, trigger.kind) : null;
+  const items = useOptionItems(source ? undefined : option, trigger);
+  const arrived = useArrived(trigger);
 
-  if (trigger.kind === 'website.event' && option.name === 'includeUnverified') {
+  if (option.name === 'includeUnverified') {
     return (
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
@@ -187,6 +94,15 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
       </div>
     );
   }
+  if (trigger.kind === 'inbound-webhook' && option.name === 'onceBy') {
+    return (
+      <Field label={words} hint={t('automation.trigger.onceByHint')}>
+        {(id) => <Input id={id} value={text} placeholder={t('automation.trigger.onceByExample')} readOnly={readOnly} data-testid="trigger-option-onceBy" onChange={(e) => onChange(e.target.value.trim(), true)} />}
+      </Field>
+    );
+  }
+  if (option.type === 'agent-inputs') return <ToolInputsField trigger={trigger} readOnly={readOnly} onChange={onChange} />;
+  if (option.type === 'boolean' && trigger.kind === AGENT_TOOL) return <SwitchRow label={words} hint={t('automation.trigger.agentTool.looksUpHint')} checked={value === true} disabled={readOnly} onChange={set} />;
   if (option.type === 'boolean') {
     return (
       <div className="flex items-center justify-between gap-2">
@@ -217,34 +133,34 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
     );
   }
   if (option.name === 'assigneeId') return row((id) => <PersonPicker id={id} label={words} value={text || null} clearable disabled={readOnly} onChange={(v) => set(v ?? undefined)} />);
-  if (option.type === 'id' && named !== null) {
+  if (source) {
+    return row((id) => <ListedPicker of={source} id={id} label={words} value={text || null} placeholder={t('automation.trigger.pick')} {...(option.required ? {} : { none: t('automation.trigger.any') })} disabled={readOnly} onChange={(v) => set(v ?? undefined)} />);
+  }
+  if (items !== null) {
     return row((id) =>
-      named.length > 12 ? (
+      option.type === 'field' || (items?.length ?? 0) > 12 ? (
         <Combobox
           id={id}
-          options={named.map((n) => ({ id: n.id, label: n.name }))}
+          options={(items ?? []).map((i) => ({ id: i.id, label: i.name }))}
           value={text || null}
-          {...(text && !named.some((n) => n.id === text) ? { valueLabel: t('automation.trigger.gone') } : {})}
+          {...(items ? { valueLabel: t('automation.trigger.gone') } : {})}
           disabled={readOnly}
           onValueChange={(v) => set(v ?? undefined)}
           text={{ label: words, placeholder: t('automation.trigger.pick'), search: t('automation.trigger.pickSearch'), empty: t('automation.trigger.pickNone', { thing: words }), ...(option.required ? {} : { clear: t('automation.trigger.clear') }) }}
         />
       ) : (
-        <NamedSelect id={id} label={words} value={text} items={named} readOnly={readOnly} required={option.required} onChange={set} />
-      ),
-    );
+        <NamedSelect id={id} label={words} value={text} items={items} readOnly={readOnly} required={option.required || (option.type === 'record-kind' && !anyRecord)} onChange={set} {...(anyRecord ? { any: t('automation.trigger.anyRecord') } : trigger.kind === 'schedule' && option.name === 'smartListId' ? { any: t('automation.trigger.noList') } : {})} />
+      ), option.type === 'appointment-status' && MARKED.has(text) ? t('automation.trigger.marked', { status: valueWords(text, t) }) : undefined);
   }
-  const fixed = option.type === 'appointment-status' ? (statuses ?? []).map((s) => s.name).filter((n) => n !== 'held') : VALUES[option.type];
-  if (fixed) {
-    return row((id) => (
-      <NamedSelect id={id} label={words} value={text} required={option.required} readOnly={readOnly} onChange={set} items={fixed.map((v) => ({ id: v, name: t(`automation.trigger.value.${v}` as MessageKey) || plainKey(v) }))} />
-    ));
-  }
-  if (option.type === 'channel') return row((id) => <NamedSelect id={id} label={words} value={text} required={option.required} readOnly={readOnly} onChange={set} items={CHANNELS.map((c) => ({ id: c, name: t(`conversations.channel.${c}` as MessageKey) }))} />);
   if (option.type === 'schedule') return row((id) => <NamedSelect id={id} label={words} value={text} required readOnly={readOnly} onChange={set} items={SCHEDULES.map((s) => ({ id: s, name: t(`automation.trigger.every.${s}` as MessageKey) }))} />);
   if (option.type === 'date') {
     if (trigger.kind === 'schedule' && trigger.options['every'] !== 'once') return null;
     return row((id) => <Input id={id} type="date" value={text} required={required} readOnly={readOnly} data-testid={`trigger-option-${option.name}`} onChange={(e) => set(e.target.value === '' ? undefined : e.target.value)} />);
+  }
+  if (option.type === 'day-of-month') {
+    if (trigger.options['every'] !== 'monthly') return null;
+    const days = Array.from({ length: 31 }, (_, i) => ({ id: String(i + 1), name: i === 30 ? t('shared.repeat.lastDay') : String(i + 1) }));
+    return row((id) => <NamedSelect id={id} label={words} value={typeof value === 'number' ? String(value) : '1'} required readOnly={readOnly} onChange={(day) => set(Number(day))} items={days} />);
   }
   if (option.type === 'weekdays') {
     if (trigger.options['every'] !== 'weekly') return null;
@@ -266,29 +182,9 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
   if (option.name === 'offsetMinutes' || option.name === 'offsetDays') {
     return row((id) => <OffsetControl id={id} label={words} value={typeof value === 'number' ? value : null} days={option.name === 'offsetDays'} readOnly={readOnly} onChange={(v) => onChange(v, true)} />);
   }
-  if (option.type === 'date-field') return row((id) => <NamedSelect id={id} label={words} value={text} required={option.required} readOnly={readOnly} onChange={set} items={dates} />);
-  if (option.type === 'field') {
-    const fields = allFields(fieldKind === 'opportunity' ? opportunityKind([]) : fieldKind === 'company' ? companyKind : contactKind, custom ?? []).flatMap((ref) => {
-      const label = ref.source === 'standard' ? t(ref.field.label) : ref.field.name;
-      if (fieldKind !== 'opportunity' || ref.source === 'custom') return [{ id: ref.field.key, label }];
-      const logged = OPPORTUNITY_LOGGED[ref.field.key];
-      return logged === undefined ? [] : [{ id: logged, label }];
-    });
-    return row((id) => (
-      <Combobox
-        id={id}
-        options={fields}
-        value={text || null}
-        valueLabel={text}
-        disabled={readOnly}
-        onValueChange={(v) => set(v ?? undefined)}
-        text={{ label: words, placeholder: t('automation.panel.cond.pickField'), search: t('automation.panel.cond.searchFields'), empty: t('automation.panel.cond.noFields') }}
-      />
-    ));
-  }
   if (option.type === 'mapping') {
     const mapping = obj(value);
-    const write = (field: 'email' | 'phone', path: string) => {
+    const write = (field: keyof typeof MAPPING_WORDS, path: string) => {
       const next: Record<string, unknown> = { ...mapping, [field]: path.trim() };
       if (path.trim() === '') delete next[field];
       onChange(next, true);
@@ -297,17 +193,51 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
       <fieldset className="flex flex-col gap-2" data-testid="webhook-mapping">
         <legend className="text-small-medium text-text">{label}</legend>
         <div className="flex flex-col gap-2">
-          {(['email', 'phone'] as const).map((field) => (
-            <Field key={field} label={t(MAPPING_WORDS[field].label)}>
-              {(id) => <Input id={id} value={str(mapping[field])} placeholder={t(MAPPING_WORDS[field].example)} readOnly={readOnly} onChange={(e) => write(field, e.target.value)} />}
-            </Field>
-          ))}
+          {(['email', 'phone', 'name'] as const).map((field) => {
+            const label = t(MAPPING_WORDS[field].label);
+            const path = str(mapping[field]);
+            return (
+              <Field key={field} label={label} {...(arrived.length > 0 && path !== '' && !arrived.includes(path) ? { hint: t('automation.trigger.mapping.notSent', { field: path }) } : {})}>
+                {(id) =>
+                  arrived.length === 0 ? (
+                    <Input id={id} value={path} placeholder={t(MAPPING_WORDS[field].example)} readOnly={readOnly} onChange={(e) => write(field, e.target.value)} />
+                  ) : (
+                    <Combobox
+                      id={id}
+                      options={arrived.map((name) => ({ id: name, label: name }))}
+                      value={path || null}
+                      valueLabel={path}
+                      disabled={readOnly}
+                      onValueChange={(name) => write(field, name ?? '')}
+                      text={{ label, placeholder: t('automation.trigger.pick'), search: t('automation.panel.cond.searchFields'), empty: t('automation.panel.cond.noFields'), clear: t('automation.trigger.clear') }}
+                    />
+                  )
+                }
+              </Field>
+            );
+          })}
         </div>
       </fieldset>
     );
   }
   if (option.type === 'list') {
     const list = Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+    if (arrived.length > 0) {
+      const names = [...new Set([...arrived, ...list])];
+      return (
+        <fieldset className="flex flex-col gap-2" data-testid="webhook-keep">
+          <legend className="text-small-medium text-text">{label}</legend>
+          <div className="flex max-h-56 flex-col gap-2 overflow-y-auto">
+            {names.map((name) => (
+              <label key={name} className="flex items-center gap-2 break-all text-body text-text">
+                <Checkbox checked={list.includes(name)} disabled={readOnly} onCheckedChange={(on) => set(names.filter((n) => (n === name ? on === true : list.includes(n))))} />
+                {name}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      );
+    }
     return row(
       (id) => (
         <Input
@@ -356,7 +286,7 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
   if (trigger.kind === 'lead-form.submitted' && option.name === 'formId') {
     return (
       <Field label={t('automation.trigger.onlyLeadForm')}>
-        {(id) => <Input id={id} value={text} placeholder={t('automation.trigger.anyLeadFormShort')} readOnly={readOnly} data-testid="trigger-option-formId" onChange={(e) => onChange(e.target.value.trim() === '' ? undefined : e.target.value.trim())} />}
+        {(id) => <LeadFormPicker id={id} label={t('automation.trigger.onlyLeadForm')} adAccountId={str(trigger.options['channelAccountId'])} value={text} readOnly={readOnly} onChange={set} />}
       </Field>
     );
   }
@@ -371,6 +301,32 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
         onChange={(e) => onChange(numeric ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)}
       />
     ),
+  );
+}
+
+function LeadFormPicker({ id, label, adAccountId, value, readOnly, onChange }: { id: string; label: string; adAccountId: string; value: string; readOnly: boolean; onChange: (v: string | undefined) => void }) {
+  const { t } = useApp();
+  const forms = useToolQuery('ad-leads.forms.list', adAccountId ? { adAccountId, allPages: true } : null);
+  const list = forms.data?.forms ?? [];
+  const problem = forms.error?.message ?? forms.data?.problem;
+  const any = { id: ANY, label: t('automation.trigger.anyLeadFormShort') };
+  const chosen = list.some((f) => f.ref === value || f.id === value);
+  return (
+    <>
+      <Combobox
+        id={id}
+        className="w-full"
+        options={[any, ...list.map((f) => ({ id: f.id === value ? f.id : f.ref, label: f.name, ...(f.status && f.status !== 'active' ? { hint: f.status } : {}) }))]}
+        value={value || ANY}
+        {...(value && !chosen ? { valueLabel: forms.loading ? t('shared.loading') : problem || !adAccountId ? value : t('automation.trigger.gone') } : {})}
+        onValueChange={(v) => onChange(v === null || v === ANY ? undefined : v)}
+        disabled={readOnly || !adAccountId}
+        loading={forms.loading}
+        testId="trigger-option-formId"
+        text={{ label, placeholder: any.label, search: t('ads.editor.searchForms'), empty: t('shared.record.empty'), loading: t('shared.loading') }}
+      />
+      {problem ? <p className="text-caption text-danger">{problem}</p> : null}
+    </>
   );
 }
 

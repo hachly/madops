@@ -8,8 +8,8 @@ use madops_base::db::{Param, Row as SqlRow};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::json::iso_ms;
 use madops_base::seams::payment_providers::{
-    ChargeAnswer, ChargeRequest, FindChargeRequest, FindRefundRequest, FoundCharge, FoundRefund, PaymentMatch,
-    IDEMPOTENCY_WINDOW_MS, PROVIDER_BUSY, ProviderError, ProviderOutcome, ProviderRefusal,
+    Asked, Case, ChargeAnswer, ChargeRequest, FindChargeRequest, FindRefundRequest, FoundCharge, FoundRefund, PaymentMatch,
+    IDEMPOTENCY_WINDOW_MS, ProviderError, ProviderOutcome, ProviderRefusal,
     RefundRequest, RefundStatus, ask_provider,
 };
 use serde_json::Value;
@@ -218,6 +218,7 @@ async fn look_up(
             expected: pending.expected.clone(),
             idempotency_key: pending.charge_key.clone(),
             payment_id: None,
+            any_amount: false,
         })
         .await
     {
@@ -273,7 +274,7 @@ async fn settle_stale_move(
         .map(|_| ())
     };
     match &found {
-        Some(FoundCharge::Succeeded { id: found_id }) => {
+        Some(FoundCharge::Succeeded { id: found_id, .. }) => {
             if stale.refund_tries >= REFUND_TRIES {
                 return Ok(false);
             }
@@ -293,11 +294,17 @@ async fn settle_stale_move(
                 let request = &request;
                 let asked =
                     ask_provider(
+                        Asked::Before,
+                        Case {
+                            what: "plan refund",
+                            provider: deps.provider.id(),
+                            reference: &request.idempotency_key,
+                        },
                         move || async move { deps.provider.refund(request.clone()).await },
                     )
                     .await;
                 let asked_id = match &asked {
-                    ProviderOutcome::Unknown(_) => return Ok(false),
+                    ProviderOutcome::Unknown => return Ok(false),
                     ProviderOutcome::Done(answer) => Some(answer.id.clone()),
                     ProviderOutcome::Declined(_) => None,
                 };
@@ -322,7 +329,7 @@ async fn settle_stale_move(
                             Some(Ok(found)) => Some(found),
                         }
                     }
-                    ProviderOutcome::Unknown(_) => None,
+                    ProviderOutcome::Unknown => None,
                 };
                 if !matches!(refund, Some(Some(_))) {
                     keep(asked_id, stale.refund_tries).await?;
@@ -431,7 +438,7 @@ async fn wait_for_orphaned_moves(
             deps.sql("DELETE FROM billing.open_charge_attempts WHERE account_id = $1 AND charge_key = $2", &[Param::from(account_id), Param::from(orphan.charge_key.as_str())]).await?;
             continue;
         }
-        if let Some(Some(FoundCharge::Succeeded { id })) = &found {
+        if let Some(Some(FoundCharge::Succeeded { id, .. })) = &found {
             deps.on_error(
                 "billing: an earlier change of Plan charge has no invoice",
                 &format!(
@@ -496,6 +503,14 @@ enum Answer {
     ActionRequired,
 }
 
+fn plan_charge<'a>(deps: &'a Deps, request: &'a ChargeRequest) -> Case<'a> {
+    Case {
+        what: "plan charge",
+        provider: deps.provider.id(),
+        reference: &request.idempotency_key,
+    }
+}
+
 async fn find_invoice_charge(
     deps: &Deps,
     request: &ChargeRequest,
@@ -511,6 +526,7 @@ async fn find_invoice_charge(
             provider_account_id: request.provider_account_id.clone(),
             idempotency_key: request.idempotency_key.clone(),
             payment_id: None,
+            any_amount: false,
         })
         .await;
     match asked {
@@ -519,14 +535,14 @@ async fn find_invoice_charge(
             FoundCharge::Failed { reason, .. } => {
                 ProviderOutcome::Declined(ProviderRefusal::new("card_declined", reason))
             }
-            FoundCharge::Succeeded { id } => ProviderOutcome::Done(Answer::Succeeded(id)),
+            FoundCharge::Succeeded { id, .. } => ProviderOutcome::Done(Answer::Succeeded(id)),
             FoundCharge::Processing { .. } => ProviderOutcome::Done(Answer::Processing),
             FoundCharge::ActionRequired { .. } => ProviderOutcome::Done(Answer::ActionRequired),
         }),
-        Some(Err(ProviderError::Refusal(refusal))) => {
-            Some(ProviderOutcome::Unknown(Error::other(refusal.message)))
+        Some(Err(error)) => {
+            plan_charge(deps, request).unanswered(&error);
+            Some(ProviderOutcome::Unknown)
         }
-        Some(Err(ProviderError::Failed(error))) => Some(ProviderOutcome::Unknown(error)),
     }
 }
 
@@ -580,7 +596,7 @@ pub enum Charged {
     Done(String),
     ActionRequired,
     Declined(ProviderRefusal),
-    Unknown(Error),
+    Unknown,
 }
 
 pub async fn ask_invoice_charge(
@@ -589,6 +605,7 @@ pub async fn ask_invoice_charge(
     attempt: &Attempt,
     request: &ChargeRequest,
 ) -> Result<Charged, Error> {
+    madops_base::outside::my_turn().await;
     let table = attempt.kind.table();
     let conflict = attempt.kind.conflict();
     let open = attempt.kind == AttemptKind::Open;
@@ -602,9 +619,7 @@ pub async fn ask_invoice_charge(
         if let Some(pending) = &attempt.pending
             && deps.now() - pending.asked_at >= IDEMPOTENCY_WINDOW_MS
         {
-            return Ok(Charged::Unknown(Error::other(
-                "the original charge could not yet be found at the provider",
-            )));
+            return Ok(Charged::Unknown);
         }
         let saved = &saved;
         let insert = format!(
@@ -620,7 +635,7 @@ pub async fn ask_invoice_charge(
             "UPDATE billing.{table} SET sent_at = $3 WHERE account_id = $1 AND charge_key = $2"
         );
         let (insert, resend) = (&insert, &resend);
-        let asked = ask_provider(move || async move {
+        let asked = ask_provider(Asked::Before, plan_charge(deps, request), move || async move {
             let sent_at = iso_ms(deps.now());
             if !saved.load(Ordering::SeqCst) {
                 let count = deps
@@ -673,11 +688,11 @@ pub async fn ask_invoice_charge(
                 ProviderOutcome::Done(Answer::ActionRequired)
             }
             ProviderOutcome::Declined(refusal) => ProviderOutcome::Declined(refusal),
-            ProviderOutcome::Unknown(error) => ProviderOutcome::Unknown(error),
+            ProviderOutcome::Unknown => ProviderOutcome::Unknown,
         });
     }
     let Some(answer) = answer else {
-        return Ok(Charged::Unknown(Error::other("undefined")));
+        return Ok(Charged::Unknown);
     };
     let forget = || async {
         deps.sql(
@@ -691,12 +706,7 @@ pub async fn ask_invoice_charge(
         .map(|_| ())
     };
     Ok(match answer {
-        ProviderOutcome::Done(Answer::Processing) => {
-            Charged::Unknown(Error::other("the original charge is still processing"))
-        }
-        ProviderOutcome::Declined(refusal) if refusal.code == PROVIDER_BUSY => {
-            Charged::Unknown(Error::other(refusal.message))
-        }
+        ProviderOutcome::Done(Answer::Processing) => Charged::Unknown,
         ProviderOutcome::Declined(refusal) => {
             forget().await?;
             Charged::Declined(refusal)
@@ -706,6 +716,6 @@ pub async fn ask_invoice_charge(
             Charged::ActionRequired
         }
         ProviderOutcome::Done(Answer::Succeeded(id)) => Charged::Done(id),
-        ProviderOutcome::Unknown(error) => Charged::Unknown(error),
+        ProviderOutcome::Unknown => Charged::Unknown,
     })
 }

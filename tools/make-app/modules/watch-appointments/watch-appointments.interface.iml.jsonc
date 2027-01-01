@@ -1,0 +1,134 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Appointment ID"
+      },
+      {
+        "name": "title",
+        "type": "text",
+        "label": "Title"
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "label": "Status"
+      },
+      {
+        "name": "start",
+        "type": "date",
+        "label": "Starts at"
+      },
+      {
+        "name": "end",
+        "type": "date",
+        "label": "Ends at"
+      },
+      {
+        "name": "timeZone",
+        "type": "text",
+        "label": "Time zone"
+      },
+      {
+        "name": "contactId",
+        "type": "text",
+        "label": "Contact ID"
+      },
+      {
+        "name": "calendarId",
+        "type": "text",
+        "label": "Calendar ID"
+      },
+      {
+        "name": "userIds",
+        "type": "array",
+        "label": "IDs of the Users it is with",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "seats",
+        "type": "number",
+        "label": "Seats"
+      },
+      {
+        "name": "guests",
+        "type": "array",
+        "label": "Guests",
+        "spec": [
+          {
+            "name": "name",
+            "type": "text",
+            "label": "Name"
+          },
+          {
+            "name": "email",
+            "type": "email",
+            "label": "Email"
+          }
+        ]
+      },
+      {
+        "name": "createdAt",
+        "type": "date",
+        "label": "Booked at"
+      },
+      {
+        "name": "cancelledAt",
+        "type": "date",
+        "label": "Cancelled at"
+      },
+      {
+        "name": "bookingId",
+        "type": "text",
+        "label": "Appointment ID (repeating appointment)"
+      },
+      {
+        "name": "occurrenceDate",
+        "type": "text",
+        "label": "Which day of a repeating appointment"
+      },
+      {
+        "name": "previousStart",
+        "type": "date",
+        "label": "Started before at (rescheduled)"
+      }
+    ]
+  }
+]

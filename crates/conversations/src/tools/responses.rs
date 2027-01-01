@@ -8,7 +8,8 @@ use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
-use madops_base::record::{db_of, place_of, record_tool};
+use madops_base::record::{db_of, place_of, place_zone, record_tool};
+use madops_base::shared::wall_clock::date_of;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -18,7 +19,7 @@ use crate::filter::filter_sql;
 use crate::schemas::instant;
 use crate::store::MODULE;
 use crate::util::{get, ms, num, p, rows_of, text};
-use crate::waiting::{REPLY_SQL, sla_channel};
+use crate::waiting::{ASK_SQL, REPLY_SQL, sla_channel};
 
 const MAX_WAITS: usize = 20_000;
 
@@ -90,26 +91,32 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     params.push(p(from.as_str()));
     params.push(p(to.as_str()));
     let (from_p, to_p) = (format!("${}", params.len() - 1), format!("${}", params.len()));
-    let reply_sql: &str = &REPLY_SQL;
+    let (ask_sql, reply_sql): (&str, &str) = (&ASK_SQL, &REPLY_SQL);
     let found = rows_of(
         db,
         &format!(
             "WITH e AS (
-           SELECT o.conversation_id, o.at, o.id, o.direction, o.author_kind, o.author_id, o.channel,
-                  lag(o.direction) OVER (PARTITION BY o.conversation_id ORDER BY o.at, o.id) AS prev
+           SELECT x.*, lag(x.asks) OVER (PARTITION BY x.conversation_id ORDER BY x.at, x.id) AS prev,
+                  count(*) FILTER (WHERE x.replies)
+                    OVER (PARTITION BY x.conversation_id ORDER BY x.at, NOT x.replies, x.id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS turn FROM (
+           SELECT o.conversation_id, o.at, o.id, o.channel, coalesce({ask_sql}, false) AS asks, coalesce(({reply_sql}), false) AS replies,
+                  coalesce(o.author_kind, CASE WHEN o.call ->> 'answeredBy' IS NOT NULL THEN 'user' END) AS author_kind, coalesce(o.author_id, o.call ->> 'answeredBy') AS author_id
              FROM messages o JOIN conversations c ON c.sub_account_id = o.sub_account_id AND c.account_id = o.account_id AND c.id = o.conversation_id
             WHERE {where_} AND o.at < {to_p}::timestamptz AND o.at >= {from_p}::timestamptz - interval '90 days'
-              AND ((o.direction = 'inbound' AND o.kind IN ('message', 'voicemail') AND o.deleted_at IS NULL AND NOT (o.mailbox_id IS NOT NULL AND o.author_kind IS NULL)) OR ({reply_sql}))
+           ) x WHERE x.asks OR x.replies
          ), starts AS (
-           SELECT * FROM e WHERE direction = 'inbound' AND (prev IS NULL OR prev = 'outbound') AND at >= {from_p}::timestamptz ORDER BY at LIMIT {}
+           SELECT e.*, max(at) FILTER (WHERE replies) OVER turns AS answered_at,
+                  max(author_kind) FILTER (WHERE replies) OVER turns AS answered_kind,
+                  max(author_id::text) FILTER (WHERE replies) OVER turns AS answered_id
+             FROM e WINDOW turns AS (PARTITION BY conversation_id, turn)
          )
-         SELECT s.at AS asked_at, s.channel, r.at AS answered_at, r.author_kind, r.author_id,
+         SELECT s.at AS asked_at, s.channel, s.answered_at, s.answered_kind AS author_kind, s.answered_id AS author_id,
                 (SELECT coalesce((pol.conversation_channel_minutes ->> {})::int, pol.conversation_response_minutes)
                    FROM sla_policies pol WHERE pol.sub_account_id = $1 AND pol.account_id = $2 AND pol.deleted_at IS NULL) AS target
            FROM starts s
-           LEFT JOIN LATERAL (SELECT e2.at, e2.author_kind, e2.author_id FROM e e2 WHERE e2.conversation_id = s.conversation_id AND e2.direction = 'outbound' AND e2.at > s.at ORDER BY e2.at, e2.id LIMIT 1) r ON true",
-            MAX_WAITS + 1,
+          WHERE s.asks AND s.prev IS NOT TRUE AND s.at >= {from_p}::timestamptz ORDER BY s.at LIMIT {}",
             sla_channel("s.channel"),
+            MAX_WAITS + 1,
         ),
         &params,
     )
@@ -153,7 +160,8 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .collect();
     by_responder.sort_by(|a, b| b.2.len().cmp(&a.2.len()));
     let by_channel: Vec<Value> = group(&waits, |w| w.channel.clone()).iter().map(|(channel, list)| figures("channel", channel, list)).collect();
-    let mut days = group(&waits, |w| iso_ms(w.asked_at).chars().take(10).collect());
+    let zone = place_zone(db, &place).await?;
+    let mut days = group(&waits, |w| date_of(w.asked_at, &zone).into_string());
     days.sort_by(|a, b| locale_compare(&a.0, &b.0));
     let by_day: Vec<Value> = days.iter().map(|(day, list)| figures("day", day, list)).collect();
     Ok(json!({
@@ -181,7 +189,7 @@ pub fn tools() -> Vec<Tool> {
     vec![record_tool(Tool {
         name: "conversations.response-report",
         title: "Response times",
-        description: "Use this to see how fast the team answers: each time a Contact wrote and waited in the period (from and to, the last 7 days by default), whether and how fast it was answered, against the SLA first-response target, with the median and average first response, by who answered, by Channel and by day (UTC).",
+        description: "Use this to see how fast the team answers: each time a Contact wrote and waited in the period (from and to, the last 7 days by default), whether and how fast it was answered, against the SLA first-response target, with the median and average first response, by who answered, by Channel and by day in the business's time zone.",
         input: z::object([("from", instant().optional()), ("to", instant().optional())]),
         output: z::object([
             ("from", instant()),

@@ -13,7 +13,7 @@ use madops_base::error::Error;
 use madops_base::front::Incoming;
 use madops_base::js::encode_uri_component;
 use madops_base::json::{iso_ms, js_number};
-use madops_base::kit::{read_claims, sign_claims};
+use madops_base::kit::{read_claims, sign_claims, sign_public};
 use madops_base::record::Place;
 use madops_base::seams::declared::records::{FileLinks, FilePlace, FileReads, IssuedLink, MediaResponse};
 use madops_base::shared::js;
@@ -202,20 +202,16 @@ impl FileLinks for SignedFileLinks {
     }
 
     fn public_url(&self, place: &FilePlace, file_id: &str) -> String {
-        format!("{}{FILE_PATH}p2.{}", self.origin, sign_claims(&self.secret, &Value::String(public_digest(place, file_id))))
+        format!("{}{FILE_PATH}p2.{}", self.origin, sign_public(&self.secret, &Value::String(public_digest(place, file_id))))
     }
 
     fn previous_public_url(&self, place: &FilePlace, file_id: &str) -> Option<String> {
-        Some(format!("{}{FILE_PATH}{}", self.origin, sign_claims(&self.secret, &json!({ "a": place.account_id, "s": place.sub_account_id, "f": file_id, "p": 1 }))))
+        Some(format!("{}{FILE_PATH}{}", self.origin, sign_public(&self.secret, &json!({ "a": place.account_id, "s": place.sub_account_id, "f": file_id, "p": 1 }))))
     }
 }
 
 pub fn issue_link(links: &dyn FileLinks, place: &Place, file_id: &str) -> IssuedLink {
     links.issue(&file_place(place), file_id)
-}
-
-pub fn public_url(links: &dyn FileLinks, place: &Place, file_id: &str) -> String {
-    links.public_url(&file_place(place), file_id)
 }
 
 fn origin_host(origin: &str) -> String {
@@ -337,7 +333,7 @@ impl FileServer {
                     .query(
                         "SELECT f.account_id, f.sub_account_id, f.name, f.content_type, f.storage_key FROM record_files f
            JOIN records r ON r.sub_account_id = f.sub_account_id AND r.account_id = f.account_id AND r.id = f.record_id AND r.deleted_at IS NULL
-           WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id = $3 AND f.deleted_at IS NULL AND NOT $4::boolean AND tenancy.sub_account_live(f.account_id, f.sub_account_id)
+           WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id = $3 AND f.deleted_at IS NULL AND f.erased_at IS NULL AND NOT $4::boolean AND tenancy.sub_account_live(f.account_id, f.sub_account_id)
            UNION ALL
            SELECT o.account_id, o.sub_account_id, o.name, o.content_type, o.storage_key FROM owned_files o
            WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.id = $3 AND o.deleted_at IS NULL AND tenancy.sub_account_live(o.account_id, o.sub_account_id)",

@@ -11,10 +11,11 @@ use serde_json::Value;
 
 use crate::db::Db;
 use crate::error::{AccountStanding, Error};
+use crate::memo::Memo;
 use crate::seams::Seams;
 use crate::tenant::{PrincipalKind, TenantContext};
 use crate::tool::{ActionClass, CostEstimate, Permission, RoleAction, SensitiveKind, Surface};
-use crate::visibility::RecordVisibility;
+use crate::visibility::{PublishedLimits, RecordVisibility};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "harness", derive(Serialize), serde(rename_all = "camelCase"))]
@@ -29,6 +30,7 @@ pub struct CheckedTool {
     pub settles: bool,
     pub app_own: bool,
     pub caller_own: bool,
+    pub signs_in: bool,
     pub any_role: bool,
     pub lists_places: bool,
     pub reports_on_places: bool,
@@ -51,6 +53,14 @@ impl CheckedTool {
 
     pub fn class(&self) -> ActionClass {
         self.action_class.unwrap_or(ActionClass::Read)
+    }
+}
+
+pub fn also_allowed_by(tool: &str) -> Option<&'static str> {
+    match tool {
+        "payments.orders.list" | "payments.orders.fulfil" | "payments.orders.update" => Some("orders"),
+        "settings.business-hours.get" => Some("calendars"),
+        _ => None,
     }
 }
 
@@ -93,15 +103,21 @@ pub struct PermissionRequest {
     pub within_hold: Option<String>,
     pub approval_id: Option<String>,
     pub operation_id: Option<String>,
+    pub started_with: Option<String>,
     #[cfg_attr(feature = "harness", serde(skip))]
     pub db: Option<Db>,
+    #[cfg_attr(feature = "harness", serde(skip))]
+    pub rows: Option<Arc<Memo>>,
     pub via: Option<Vec<String>>,
     pub visitor_may_call: bool,
     pub queued: bool,
     pub for_another: bool,
+    pub sight: bool,
     pub under_grant: Option<String>,
     pub through_code: Option<String>,
     pub in_created_account: bool,
+    pub auto: bool,
+    pub asks_person: bool,
 }
 
 impl PermissionRequest {
@@ -124,14 +140,19 @@ impl PermissionRequest {
             within_hold: None,
             approval_id: None,
             operation_id: None,
+            started_with: None,
             db: None,
+            rows: None,
             via: None,
             visitor_may_call: false,
             queued: false,
             for_another: false,
+            sight: false,
             under_grant: None,
             through_code: None,
             in_created_account: false,
+            auto: false,
+            asks_person: false,
         }
     }
 
@@ -186,6 +207,8 @@ pub enum PermissionDecision {
         approval_id: String,
         url: Option<String>,
         reason: String,
+        #[cfg_attr(feature = "harness", serde(default))]
+        kind: Option<SensitiveKind>,
     },
 }
 
@@ -291,6 +314,7 @@ pub struct AgentGrant {
     pub expires_at: Option<i64>,
     pub revoked: bool,
     pub spending_left_micros: Option<i64>,
+    pub acts_at_once: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -322,6 +346,8 @@ pub struct WorkflowIdentity {
     pub sub_account_id: Option<String>,
     pub publisher_user_id: Option<String>,
     pub grant: Option<PublisherGrant>,
+    #[cfg_attr(feature = "harness", serde(default))]
+    pub limits: Option<PublishedLimits>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -332,6 +358,7 @@ pub struct StepGrant {
     pub expires_at: Option<i64>,
     pub revoked: bool,
     pub spending_left_micros: Option<i64>,
+    pub acts_at_once: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -415,6 +442,9 @@ pub trait ApprovalSource: Send + Sync {
     async fn decision(&self, _approval_id: &str, _request: &PermissionRequest) -> Result<Option<(Option<String>, Option<String>)>, Error> {
         Ok(None)
     }
+    async fn standing(&self, _approval_id: &str, _request: &PermissionRequest) -> Result<Option<ApprovalStatus>, Error> {
+        Ok(None)
+    }
 }
 
 #[async_trait]
@@ -428,6 +458,16 @@ pub trait ModuleSwitches: Send + Sync {
 #[async_trait]
 pub trait SendLimitSource: Send + Sync {
     async fn on(&self, tenant: &TenantContext, grant_id: Option<&str>) -> Result<bool, Error>;
+}
+
+#[async_trait]
+pub trait CarriedKinds: Send + Sync {
+    async fn of_app(&self, developer_app_id: &str) -> Result<Option<Vec<String>>, Error>;
+    fn spends(&self, tools: &[String]) -> bool;
+    async fn of_workflow(&self, tenant: &TenantContext, workflow_id: &str) -> Result<Vec<String>, Error>;
+    async fn stops_asking(&self, tenant: &TenantContext, workflow_id: &str, version: Option<i64>) -> Result<bool, Error>;
+    fn beyond(&self, held: &[String], named: Option<Vec<String>>) -> bool;
+    async fn connected(&self, tenant: &TenantContext, client_id: &str) -> Result<bool, Error>;
 }
 
 #[async_trait]
@@ -447,6 +487,7 @@ pub struct PrincipalSources {
     pub switches: Option<Arc<dyn ModuleSwitches>>,
     pub write_holds: Option<Arc<dyn WriteHolds>>,
     pub send_limits: Option<Arc<dyn SendLimitSource>>,
+    pub carried: Option<Arc<dyn CarriedKinds>>,
     pub grants: Option<Arc<dyn Source<AgentGrant>>>,
     pub grant_spends: Option<Arc<dyn GrantSpends>>,
     pub apps: Option<Arc<dyn Source<AppInstall>>>,

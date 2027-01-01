@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the checks hold only the two columns added here, which no earlier release writes (its rows leave both null, which they allow)
-
 ALTER TABLE sites_visits
   ADD COLUMN click_id text CHECK (click_id IS NULL OR length(click_id) BETWEEN 1 AND 500),
   ADD COLUMN click_kind text CHECK (click_kind IS NULL OR click_kind IN ('gclid', 'fbclid', 'msclkid', 'ttclid')),

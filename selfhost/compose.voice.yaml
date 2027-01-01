@@ -42,10 +42,11 @@ services:
       DEEPGRAM_API_KEY:
       ELEVEN_API_KEY:
       FISH_API_KEY:
+      OPENAI_API_KEY:
+      META_MODEL_API_KEY:
       VOICE_MODEL:
       VOICE_MODEL_LOCATION:
       VOICE_PLANNER_MODEL:
-      VOICE_HANDOVER:
     depends_on:
       livekit: { condition: service_started }
       app: { condition: service_healthy }

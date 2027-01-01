@@ -5,18 +5,18 @@
 use std::sync::Arc;
 
 use madops_base::Platform;
-use madops_base::context::Ctx;
+use madops_base::context::{BusinessEventInput, Ctx};
 use madops_base::db::Db;
 use madops_base::error::{Error, ToolError};
 use madops_base::identity::crypto::{random_b64url, sha256_hex};
-use madops_base::kit::right_in_words;
+use madops_base::json::JsonObject;
 use madops_base::permission::RoleRef;
 use madops_base::record::{acting_user, db_of, forbidden, one};
 use madops_base::roles::{BuiltInRole, Role, allows, built_in_role, find_role, role_of_user};
-use madops_base::tenant::{PrincipalKind, TenantContext};
-use madops_base::tool::{ActionClass, CopyRule, RoleAction, Tool, ToolScope, UndoRule};
+use madops_base::tenant::{PrincipalKind, TenantContext, plan_signup};
+use madops_base::tool::{ActionClass, CopyRule, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule};
 use madops_base::z;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub const STAFF: [PrincipalKind; 6] =
     [PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine, PrincipalKind::Workflow, PrincipalKind::App];
@@ -26,6 +26,7 @@ pub const UNDO_TOOL: &str = "activity-log.undo";
 pub const EXAMPLE_ID: &str = "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b";
 pub const PASSWORD_RESET: &str = "password-reset";
 pub const INVITATION_LINK: &str = "invitation";
+pub const COPIED_LINK: &str = "invitation-copied";
 
 const UNSET_UNDO: &str = "\u{0}unset";
 
@@ -49,7 +50,6 @@ pub fn instant() -> z::Schema {
     z::bounded_offset_instant()
 }
 
-/// The platform tool defaults; build with `platform_tool(Tool { .., ..defaults() })`.
 pub fn defaults() -> Tool {
     Tool { scope: ToolScope::Either, principals: STAFF.to_vec(), copy: not_copied(), undo: UndoRule::none(UNSET_UNDO), ..Tool::default() }
 }
@@ -77,7 +77,7 @@ pub fn platform_of(ctx: &Ctx) -> Result<Platform, Error> {
 }
 
 pub async fn migrator(platform: &Platform) -> Result<Db, Error> {
-    Ok(madops_base::db::Database::borrow(&platform.database.migrator).await?)
+    Ok(Db::each_query(&platform.database.migrator))
 }
 
 pub fn uuid_shaped(text: &str) -> bool {
@@ -105,6 +105,7 @@ pub async fn role_here(ctx: &Ctx) -> Result<Option<Role>, Error> {
 pub async fn role_of(ctx: &Ctx, user_id: Option<&str>) -> Result<Option<Role>, Error> {
     let db = db_of(ctx)?;
     match user_id {
+        None if ctx.tenant.sub_account_id.is_some() && plan_signup(&ctx.tenant.principal).is_some() => Ok(Some(built_in_role(BuiltInRole::Owner))),
         None => {
             let Some(held) = one(db, "SELECT built_in, role_id::text AS role_id FROM tenancy.caller_role()", &[]).await? else { return Ok(None) };
             if let Some(built_in) = held.str("built_in") {
@@ -123,14 +124,6 @@ pub async fn may(ctx: &Ctx, module: &str, action: RoleAction) -> Result<bool, Er
     Ok(role_here(ctx).await?.is_some_and(|role| allows(&role, module, action)))
 }
 
-pub async fn require_right(ctx: &Ctx, module: &str, action: RoleAction, message: Option<&str>) -> Result<(), Error> {
-    if !may(ctx, module, action).await? {
-        let message = message.map_or_else(|| format!("Your Role does not allow you to {}.", right_in_words(module, action.as_str())), str::to_owned);
-        return Err(forbidden(message, None).into());
-    }
-    Ok(())
-}
-
 pub async fn require_owner(ctx: &Ctx) -> Result<Role, Error> {
     match role_here(ctx).await? {
         Some(role) if role.built_in == Some(BuiltInRole::Owner) => Ok(role),
@@ -140,10 +133,6 @@ pub async fn require_owner(ctx: &Ctx) -> Result<Role, Error> {
 
 pub fn secret(prefix: &str) -> String {
     format!("{prefix}_{}", random_b64url(32))
-}
-
-pub fn secret_of(prefix: &str, bytes: usize) -> String {
-    format!("{prefix}_{}", random_b64url(bytes))
 }
 
 pub async fn db_now(ctx: &Ctx) -> Result<i64, Error> {
@@ -184,4 +173,40 @@ pub fn capitalised(message: &str) -> String {
 
 pub fn js_trim(text: &str) -> &str {
     madops_base::front::log::js_trim(text)
+}
+
+pub(crate) fn bridged(platform: &Platform) -> bool {
+    #[cfg(feature = "harness")]
+    if madops_base::harness::bridge(&platform.seams).is_some() {
+        return true;
+    }
+    let _ = platform;
+    false
+}
+
+pub(crate) fn with(data: &Value, entries: Vec<(&str, Value)>) -> Value {
+    let mut map = match data {
+        Value::Object(map) => map.clone(),
+        _ => Map::new(),
+    };
+    for (key, value) in entries {
+        map.insert(key.to_owned(), value);
+    }
+    Value::Object(map)
+}
+
+pub(crate) fn event(ctx: &Ctx, kind: &str, data: Value) {
+    let data = match data {
+        Value::Object(map) => map,
+        _ => JsonObject::new(),
+    };
+    ctx.activity.event(BusinessEventInput::new(kind, data));
+}
+
+pub(crate) fn permissions() -> Option<Sensitivity> {
+    Some(Sensitivity::always(SensitiveKind::KeysPermissionsPayments))
+}
+
+pub(crate) fn text_of(input: &Value, key: &str) -> String {
+    input.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }

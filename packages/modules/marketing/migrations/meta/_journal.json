@@ -420,6 +420,76 @@
       "when": 1797902200000,
       "tag": "0065_cloud_setup",
       "breakpoints": false
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1799206300000,
+      "tag": "0066_erased_leads",
+      "breakpoints": false
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1799206300100,
+      "tag": "0067_cloud_marketing_detail",
+      "breakpoints": false
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1799206400100,
+      "tag": "0068_ad_dataset_settled",
+      "breakpoints": false
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1799206500101,
+      "tag": "0069_campaign_sent_to",
+      "breakpoints": false
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1799206600101,
+      "tag": "0070_review_reply_refused",
+      "breakpoints": false
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1799206700101,
+      "tag": "0071_replies_and_one_sale",
+      "breakpoints": false
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1799206800101,
+      "tag": "0072_ads_held",
+      "breakpoints": false
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1799206800201,
+      "tag": "0073_ad_asked_change",
+      "breakpoints": false
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1799206800301,
+      "tag": "0074_audience_ads_consent",
+      "breakpoints": false
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1799700970000,
+      "tag": "0075_erased_review_words",
+      "breakpoints": false
     }
   ]
 }

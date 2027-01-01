@@ -161,7 +161,7 @@ pub async fn events(platform: Platform, request: Incoming) -> Answer {
     let event_id = text(data.get("id"));
     let provider_id = text(payload.get("id"));
     let ids = [&organization, &profile, &event_id, &provider_id];
-    if !ids.iter().all(|id| !id.is_empty() && id.encode_utf16().count() <= 200) || !E164.is_match(&to) || !E164.is_match(&from) {
+    if !ids.iter().all(|id| !id.is_empty() && id.encode_utf16().count() <= 200) || !E164.is_match(&to) || from.is_empty() || (!inbound && !E164.is_match(&from)) {
         return status(403);
     }
     let checked = async {

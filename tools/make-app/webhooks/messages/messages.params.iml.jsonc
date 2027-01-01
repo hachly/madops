@@ -1,0 +1,23 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Message received",
+        "value": "message.received"
+      },
+      {
+        "label": "Message sent (tells only which Contact)",
+        "value": "message.sent"
+      }
+    ],
+    "default": [
+      "message.received"
+    ],
+    "help": "What starts the scenario. Leave out **Message sent** in a scenario that sends messages, or it starts itself again and again. The API key needs the right to view **Conversations**."
+  }
+]

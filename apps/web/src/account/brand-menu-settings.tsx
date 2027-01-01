@@ -26,6 +26,8 @@ import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { moduleIcons } from '../menu.ts';
+import { menuView, worded } from '../shell/menu-view.ts';
+import { useParkedPage } from '../shell/parked.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { FormDialog, Loaded } from './parts.tsx';
 import { MenuLayoutsSection } from './menu-layouts-settings.tsx';
@@ -78,26 +80,30 @@ function move<T>(list: readonly T[], from: number, to: number): T[] {
   return next;
 }
 
-function MenuPreview({ items }: { items: readonly Item[] }) {
+function MenuPreview({ items, words }: { items: readonly Item[]; words: Readonly<Record<string, string>> | undefined }) {
   const { t } = useApp();
-  const shown = items.filter((i) => !i.hidden);
+  const parked = useParkedPage();
+  const { rows, links } = menuView({ items: worded(items.filter((i) => !i.hidden), words), layout: null, t, opens: (page) => !parked(page.key) });
+  const line = (key: string, icon: LucideIcon, label: string, className?: string) => (
+    <NavItem key={key} asChild icon={icon} label={label} className={cn(className)}>
+      <span data-testid={`brand-menu-preview-${key}`}>
+        <NavItemBody icon={icon} label={label} />
+      </span>
+    </NavItem>
+  );
+  const link = (item: Item) => line(item.key, iconOf(item), item.label);
   return (
     <Card title={t('brands.menu.preview')} data-testid="brand-menu-preview">
       <div className="flex flex-col gap-3 p-3">
         <div data-menu className="dark group/menu flex w-full flex-col rounded-md bg-sidebar py-2 text-text">
-          {shown.length === 0 ? (
-            <p className="px-4 py-2 text-small text-text-muted">{t('brands.menu.previewEmpty')}</p>
-          ) : (
-            <NavGroup>
-              {shown.map((item) => (
-                <NavItem key={item.key} asChild icon={iconOf(item)} label={item.label}>
-                  <span data-testid={`brand-menu-preview-${item.key}`}>
-                    <NavItemBody icon={iconOf(item)} label={item.label} />
-                  </span>
-                </NavItem>
-              ))}
-            </NavGroup>
-          )}
+          <NavGroup>
+            {rows.map((row) => {
+              if (row.kind === 'link') return link(row.item);
+              if (row.kind === 'page') return line(row.entry.page.key, row.entry.page.icon, row.entry.label);
+              return [line(row.id, row.icon, row.label), ...(row.home ? [] : row.pages.map((p) => line(p.page.key, p.page.icon, p.label, 'menu:ps-8')))];
+            })}
+          </NavGroup>
+          {links.length ? <NavGroup>{links.map(link)}</NavGroup> : null}
         </div>
       </div>
     </Card>
@@ -233,7 +239,7 @@ function ItemRow({
   );
 }
 
-function MenuEditor({ menu, brandName, before, brandAllowIds }: { menu: Menu; brandName: string; before: readonly Item[]; brandAllowIds: boolean }) {
+function MenuEditor({ menu, brandName, words, before, brandAllowIds }: { menu: Menu; brandName: string; words: Readonly<Record<string, string>> | undefined; before: readonly Item[]; brandAllowIds: boolean }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [items, setItems] = useState<Item[]>(menu.items);
@@ -322,7 +328,7 @@ function MenuEditor({ menu, brandName, before, brandAllowIds }: { menu: Menu; br
           </div>
         </div>
       </Card>
-      <MenuPreview items={[...before, ...items]} />
+      <MenuPreview items={[...before, ...items]} words={words} />
       {editing ? (
         <LinkDialog
           key={editing.item?.key ?? 'new'}
@@ -408,6 +414,7 @@ export function BrandMenuSection() {
                       key={JSON.stringify(data)}
                       menu={data}
                       brandName={brand.name}
+                      words={brand.words[brand.defaultLocale]}
                       before={plan ? (brandMenu.data?.items ?? []) : []}
                       brandAllowIds={plan ? (brandMenu.data?.allowIds ?? false) : data.allowIds}
                     />

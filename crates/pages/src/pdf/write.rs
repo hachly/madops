@@ -202,7 +202,7 @@ fn page(file: &mut File, fonts: &mut BTreeMap<String, FontUse>, page: Row) -> io
             Mark::Picture { index, width, height } => {
                 let _ = writeln!(commands, "q {width:.4} 0 0 {height:.4} {x:.4} {:.4} cm /I{index} Do Q", y - height);
             }
-            Mark::Path { path, fill, stroke, weight } => {
+            Mark::Path { path, fill, stroke, weight, .. } => {
                 let _ = write!(commands, "q 1 0 0 -1 {x:.4} {y:.4} cm {weight:.4} w ");
                 if let Some(c) = &fill {
                     let _ = write!(commands, "{} rg ", colour(c));

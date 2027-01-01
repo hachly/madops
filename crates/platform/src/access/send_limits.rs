@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use madops_base::context::{CallResult, Ctx};
 use madops_base::db::Param;
 use madops_base::error::{Error, ErrorCode};
-use madops_base::record::{acting_user, db_of, forbidden, invalid, one, rows};
+use madops_base::record::{acting_user, contact_sight, db_of, forbidden, invalid, one, place_of, rows};
+use madops_base::shared::hidden_addresses::{UNSEEN_EMAIL, UNSEEN_PHONE, hidden_addresses};
 use madops_base::tenant::{PrincipalKind, StartedOn, send_limit_may_hold};
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, handler};
 use madops_base::z;
@@ -20,7 +21,7 @@ use crate::store::{FindOptions, find, save};
 use crate::util::{defaults, derived_id, id, platform_tool, uuid_shaped};
 
 const NOTE: &str = "When the Send limit is on, an agent run started on one Record reads only that Record and sends only to its stored addresses and the Sub-account\u{2019}s Users; anything else waits for a person. Turn it on when agents run unattended.";
-const LIVE_NOTE: &str = "A Live AI agent sends only to the Contact it is talking to, at what is stored for them, whatever the Send limit.";
+const LIVE_NOTE: &str = "A Live AI agent sends only to the Contact it is talking to, at what is stored for them, whatever the Send limit. Only its reply to an email that proves its sender goes to whoever wrote it.";
 
 struct Limits {
     account: &'static str,
@@ -160,26 +161,35 @@ async fn grant_limit(ctx: &Ctx) -> Result<Option<String>, Error> {
     }
 }
 
-fn judged(input: &Value, allowed: &HashSet<String>, contact: Option<&str>, note: &str) -> Value {
+async fn judged(ctx: &Ctx, input: &Value, allowed: &HashSet<String>, contact: Option<&str>, note: &str) -> Result<Value, Error> {
     let to: Vec<String> = input.get("to").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
     let mut outside = unique(to.into_iter().filter(|to| !allowed.contains(&address_key(to))));
+    if !outside.is_empty() {
+        let hidden = hidden_addresses(&contact_sight(ctx, &place_of(&ctx.tenant)?).await?.hidden_fields);
+        outside = unique(outside.into_iter().map(|to| match to {
+            to if hidden.email && to.contains('@') => UNSEEN_EMAIL.to_owned(),
+            to if hidden.phone && to.starts_with('+') => UNSEEN_PHONE.to_owned(),
+            to => to,
+        }));
+    }
     if let Some(handle_of) = input.get("handleOf").and_then(Value::as_str) {
         if Some(handle_of) != contact {
             outside.push(format!("the Channel handle of Contact {handle_of}"));
         }
     }
-    json!({ "holds": !outside.is_empty(), "outside": outside, "note": note })
+    Ok(json!({ "holds": !outside.is_empty(), "outside": outside, "note": note }))
 }
 
 async fn limit_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let tenant = &ctx.tenant;
     if tenant.principal.kind == PrincipalKind::LiveAiAgent {
         let talking_to = tenant.talking_to.as_deref();
-        let allowed: HashSet<String> = match talking_to {
+        let mut allowed: HashSet<String> = match talking_to {
             None => HashSet::new(),
             Some(contact) => addresses_now(&ctx, contact).await?.into_iter().collect(),
         };
-        return Ok(judged(&input, &allowed, talking_to, LIVE_NOTE));
+        allowed.extend(tenant.answering.as_deref().map(address_key));
+        return judged(&ctx, &input, &allowed, talking_to, LIVE_NOTE).await;
     }
     let none = json!({ "holds": false, "outside": [], "note": NOTE });
     if !send_limit_may_hold(tenant, ctx.grant_id.as_deref()) {
@@ -194,7 +204,7 @@ async fn limit_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(started_on) = &tenant.started_on {
         allowed.extend(addresses_at_start(&ctx, started_on).await?);
     }
-    Ok(judged(&input, &allowed, tenant.started_on.as_ref().map(|s| s.record_id.as_str()), NOTE))
+    judged(&ctx, &input, &allowed, tenant.started_on.as_ref().map(|s| s.record_id.as_str()), NOTE).await
 }
 
 async fn users_held(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -238,7 +248,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "send-limits.check",
             title: "Check a send against the Send limit",
-            description: "Whether the Send limit holds a send for a person, naming the destinations outside it. It holds only an agent's sends (and a workflow an agent published), while the Account's, the Sub-account's or its Grant's limit is on: then a send goes without a person only to the Sub-account's Users and, for a run started on a Record, to that Record's stored addresses as they were when the run started. An AI agent, whatever the limit, sends only to the Contact it is talking to, at what is stored for them.",
+            description: "Whether the Send limit holds a send for a person, naming the destinations outside it. It holds only an agent's sends (and a workflow an agent published), while the Account's, the Sub-account's or its Grant's limit is on: then a send goes without a person only to the Sub-account's Users and, for a run started on a Record, to that Record's stored addresses as they were when the run started. An AI agent, whatever the limit, sends only to the Contact it is talking to, at what is stored for them; only its reply to an email that proves its sender goes to whoever wrote it.",
             input: z::object([("to", z::array(z::string().trim().min(1)).max(1000).default(json!([]))), ("handleOf", id().optional())]),
             output: z::object([("holds", z::boolean()), ("outside", z::array(z::string())), ("note", z::string())]),
             tables: vec![],
@@ -253,14 +263,14 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "users.addresses.held",
             title: "Tell whether an address is a User's",
-            description: "Whether an email or phone is one of this Sub-account's own Users' (their sign-in email or the phone in their profile). Conversations and the phone module ask it before they make a Contact from a message or call that came in, so a User writing or calling from their own address never becomes a Contact. It runs only inside those tools and answers nothing else.",
+            description: "Whether an email or phone is one of this Sub-account's own Users' (their sign-in email or the phone in their profile). Conversations, email and the phone module ask it when a message or call comes in, and before a workflow's message to a typed address: a text or call from a User's own phone makes no Contact, an email from a User arrives as their own, never as a customer's, and a workflow's message to a User makes none either. It runs only inside those tools and answers nothing else.",
             input: z::object([("address", z::string().trim().min(1).max(320))]),
             output: z::object([("held", z::boolean())]),
             tables: vec![],
             action_class: ActionClass::Read,
             scope: ToolScope::SubAccount,
-            principals: vec![PrincipalKind::App, PrincipalKind::Provider],
-            nested_in: Some(vec!["conversations.events.receive", "conversations.inbound.add", "calls.status.report"]),
+            principals: vec![PrincipalKind::App, PrincipalKind::Provider, PrincipalKind::Workflow, PrincipalKind::WorkflowAiStep],
+            nested_in: Some(vec!["conversations.events.receive", "conversations.inbound.add", "conversations.send", "email.events.receive", "calls.status.report"]),
             permission: Permission { module: "contacts", action: RoleAction::View },
             examples: vec![json!({ "address": "sam@example.com" }), json!({ "address": "+12025550143" })],
             handler: handler(users_held),

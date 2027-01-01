@@ -1,15 +1,32 @@
 {
-  "name": "@mados/cli",
+  "name": "madops",
   "version": "0.0.0",
   "private": true,
-  "type": "module",
+  "description": "madOps from the command line: Contacts, conversations, Tasks, calendars and every other madOps action, for people, scripts and AI agents.",
+  "keywords": [
+    "madops",
+    "crm",
+    "cli",
+    "ai-agents",
+    "agency",
+    "contacts",
+    "automation"
+  ],
+  "homepage": "https://madops.ai/developers",
+  "bugs": "https://github.com/hachly/madops/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hachly/madops.git",
+    "directory": "tools/cli"
+  },
   "license": "MIT",
+  "author": "Hachly Limited",
+  "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=22.4"
   },
   "bin": {
-    "madops": "./src/main.ts",
-    "mados": "./src/main.ts"
+    "madops": "./src/main.ts"
   },
   "exports": {
     ".": "./src/run.ts"
@@ -20,8 +37,7 @@
   "publishConfig": {
     "access": "public",
     "bin": {
-      "madops": "./dist/main.js",
-      "mados": "./dist/main.js"
+      "madops": "./dist/main.js"
     },
     "exports": {
       ".": {
@@ -31,9 +47,9 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../agent/eslint-formatter.cjs ."
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs ."
   },
   "devDependencies": {
     "@types/node": "catalog:",

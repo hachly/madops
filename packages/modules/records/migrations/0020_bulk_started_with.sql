@@ -2,5 +2,4 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new nullable column that the release still running during a deploy neither reads nor writes
 ALTER TABLE bulk_jobs ADD COLUMN started_with text CHECK (started_with IS NULL OR btrim(started_with) <> '');

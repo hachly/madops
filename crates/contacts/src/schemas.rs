@@ -4,6 +4,7 @@
 
 use madops_base::record::imports::{IMPORT_OUTCOME, IMPORT_STATUS, import_counts};
 use madops_base::record::{ID, TAG};
+use madops_base::visit_source::{CLICK_KINDS, WAYS};
 use madops_base::z::{self, Schema};
 
 use crate::verifier::EMAIL_STATUSES;
@@ -15,6 +16,18 @@ pub fn attribution() -> Schema {
         ("campaign", z::string().nullable()),
         ("term", z::string().nullable()),
         ("content", z::string().nullable()),
+        ("via", z::enumeration(&WAYS).nullable().optional().describe("How the Contact arrived; empty when it isn't known.")),
+        ("throughId", ID.clone().nullable().optional()),
+    ])
+}
+
+pub fn arrival() -> Schema {
+    attribution().extend([
+        ("page", z::string().max(2000).nullable().optional()),
+        ("referrer", z::string().max(2000).nullable().optional()),
+        ("clickId", z::string().max(500).nullable().optional()),
+        ("clickKind", z::enumeration(&CLICK_KINDS).nullable().optional()),
+        ("adId", z::string().max(200).nullable().optional()),
     ])
 }
 
@@ -63,7 +76,7 @@ pub fn postal_address() -> Schema {
     z::object([
         ("lines", z::array(z::string()).min(1).max(5)),
         ("city", z::string().max(200)),
-        ("region", z::string().max(200).nullable()),
+        ("region", z::string().max(200).nullable().describe("The state, province or county, such as OH. Give it whenever it is known: sales tax goes by it.")),
         ("postalCode", z::string().max(40).nullable()),
         ("country", z::string().describe("Two-letter country code, such as FR.")),
     ])
@@ -75,6 +88,7 @@ pub fn handle() -> Schema {
     z::object([
         ("channel", z::string().trim().min(1).max(63).regex("^[a-z][a-z0-9-]*$", Some("A Channel is lower-case letters, digits and dashes, such as telegram."))),
         ("value", z::string().trim().min(1).max(320)),
+        ("username", z::string().trim().min(1).max(320).optional().describe("The public name shown while the Contact has no name, email or phone.")),
     ])
 }
 
@@ -88,6 +102,7 @@ pub fn contact() -> Schema {
         ("phone", z::string().nullable().optional()),
         ("emails", z::array(contact_value()).optional()),
         ("phones", z::array(phone_value()).optional()),
+        ("unconfirmed", z::array(z::string()).optional().describe("Emails and phones that reached the Contact from a form, a message or an ad after they were on file, or from a website chat, which nobody has confirmed are theirs.")),
         ("handles", z::array(handle()).optional()),
         ("type", contact_type().optional()),
         ("city", z::string().nullable().optional()),
@@ -159,8 +174,10 @@ pub fn addresses() -> Schema {
 
 pub fn holders() -> Schema {
     z::object([
+        ("address", z::string()),
         ("holders", z::array(z::object([("id", ID.clone()), ("dnd", z::array(z::enumeration(&DND_CHANNELS))), ("seen", z::boolean())]))),
         ("contactId", ID.clone().nullable()),
+        ("owner", ID.clone().nullable()),
     ])
 }
 
@@ -193,6 +210,7 @@ pub fn import_job() -> Schema {
         ("warned", z::number().int()),
         ("rejectedFileId", ID.clone().nullable()),
         ("undone", z::boolean()),
+        ("optOuts", z::number().int().optional().describe("How many opt-outs this import wrote in Consent: undoing it takes back these and no other.")),
         ("verification", import_verification().nullable().optional()),
         (
             "results",
@@ -200,6 +218,7 @@ pub fn import_job() -> Schema {
                 ("row", z::number().int()),
                 ("outcome", IMPORT_OUTCOME.clone()),
                 ("contactId", ID.clone().nullable()),
+                ("name", z::string().nullable().optional().describe("Whom the row is about, for one that was updated, rejected or warned about.")),
                 ("reason", z::string().nullable()),
                 ("warnings", z::array(z::string()).optional()),
             ]))

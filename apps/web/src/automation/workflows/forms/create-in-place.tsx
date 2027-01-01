@@ -6,7 +6,7 @@ import { Button, Icon } from '@mados/ui';
 import { Plus } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useApi } from '../../../api/api-context.tsx';
-import { ToolCallError } from '../../../api/tools.ts';
+import { errorOf } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
 import { mayShow, useMay } from '../../../shared/may.tsx';
 import { NewCalendarDialog } from '../../calendars/new-calendar.tsx';
@@ -51,7 +51,7 @@ export function useNewPipeline(onMade: (id: string) => void): { footer: ReactNod
             onMade(data.id);
             return null;
           } catch (caught) {
-            return caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
+            return errorOf(caught);
           }
         }}
       />

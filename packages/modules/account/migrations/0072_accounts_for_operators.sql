@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, which no deployed code calls; nothing existing changes.
 CREATE FUNCTION accounts_for_operator()
   RETURNS TABLE (id uuid, name text, kind text, created_at timestamptz, closed_at timestamptz, host text)
   LANGUAGE plpgsql

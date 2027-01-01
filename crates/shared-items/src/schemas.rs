@@ -39,7 +39,7 @@ pub fn item_kind() -> Schema {
 pub fn binding() -> Schema {
     z::object([
         ("name", z::string()),
-        ("kind", z::enumeration(&["user", "phone-number", "payment-account", "channel-account", "calendar-connection", "sending-domain"])),
+        ("kind", z::enumeration(&["user", "phone-number", "payment-account", "channel-account", "calendar-connection", "sending-domain", "custom-value"])),
         ("value", z::string().nullable()),
     ])
 }
@@ -52,6 +52,8 @@ pub fn copy() -> Schema {
         ("state", z::enumeration(&["following", "overridden"])),
         ("readOnly", z::boolean()),
         ("enabled", z::boolean()),
+        ("switchedOff", z::boolean()),
+        ("whyOff", z::string().nullable()),
         ("bindings", z::array(binding())),
     ])
 }

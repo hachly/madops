@@ -8,27 +8,28 @@ use std::sync::{Arc, LazyLock};
 use async_trait::async_trait;
 use madops_base_core::clock::SharedClock;
 use madops_base_core::db::{Database, Db, TxOptions};
-use madops_base_core::error::{AccountStanding, Error};
+use madops_base_core::error::{AccountStanding, Error, NO_SUCH_SUB_ACCOUNT};
+use madops_base_core::memo::Memo;
 use madops_base_core::permission::{
-    AgentGrant, AgentGrantRef, CheckedTool, Covered, DenyAs, GrantHolds, GrantSpend, PermissionCheck, PermissionDecision, PermissionRequest,
+    AgentGrant, AgentGrantRef, AppInstall, ApprovalStatus, CheckedTool, Covered, DenyAs, GrantHolds, GrantSpend, PermissionCheck, PermissionDecision, PermissionRequest,
     PrincipalSources, PublisherGrant, RoleRef,
 };
 use madops_base_core::staff_mcp;
-use madops_base_core::tenant::{Principal, PrincipalKind, TenantContext, acting_user_of, acts_for_a_user, operator_on_duty};
-use madops_base_core::tool::{ActionClass, OPERATOR_OWN_MODULES, RoleAction, Surface};
-use madops_base_core::visibility::{RecordVisibility, sees_everything, sees_nothing};
+use madops_base_core::tenant::{Principal, PrincipalKind, RIGHTS_NOW, TenantContext, acting_user_of, acts_for_a_user, operator_on_duty, plan_signup};
+use madops_base_core::tool::{ActionClass, OPERATOR_OWN_MODULES, RoleAction, SensitiveKind, Surface, may_wait, runs_at_once};
+use madops_base_core::visibility::{PublishedLimits, RecordVisibility, sees_everything, sees_nothing};
 use madops_base_core::words::right_in_words;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::memo::{Memo, read_once};
-use crate::rights::{BuiltInRole, Role, allows};
+use crate::memo::read_once;
+use crate::rights::{BuiltInRole, Role, allows, allows_tool};
 use crate::store::{
     AccountKind, Reach, Standing, Suspension, UserAccess, account_kind_in, find_role, find_role_in, linked_custom_records_in, place_standing_in,
     reachable_names_in, records_touched_in, user_access_across_in, user_access_in, user_reaches_in,
 };
 
-pub const STALE_PERMISSIONS: &str = "Your permissions changed since this session started. Get a fresh session and call again.";
+pub const STALE_PERMISSIONS: &str = "Your access has just changed. Try again.";
 
 pub const LIVE_AGENT_NEVER: [RoleAction; 5] = [RoleAction::Export, RoleAction::Delete, RoleAction::Refund, RoleAction::Publish, RoleAction::ManageSettings];
 pub const MEMBER_ACTIONS: [RoleAction; 4] = [RoleAction::View, RoleAction::Create, RoleAction::Edit, RoleAction::Delete];
@@ -61,10 +62,16 @@ const SUSPENDED_STOP: [PrincipalKind; 9] = [
     PrincipalKind::LiveAiAgent,
     PrincipalKind::Import,
 ];
-const CLOSED_OWNER_TOOLS: [&str; 6] = ["accounts.state.get", "accounts.reopen", "accounts.close", "activity-log.undo", "data-exports.start", "data-exports.get"];
+const CLOSED_OWNER_TOOLS: [&str; 8] = ["accounts.state.get", "accounts.reopen", "accounts.close", "activity-log.undo", "data-exports.start", "data-exports.step", "data-exports.get", "data-exports.list"];
 const CLOSED_OWNER_READS: [&str; 2] = ["billing.", "wallet."];
+const CLOSED_STILL: &str = "ad-audiences.refresh";
+const OWN_STOP: &str = "email.unsubscribe";
 const BILLING_TOOLS: &str = "billing.";
-const SUSPENDED_STILL: [&str; 7] = ["partners.access", "partners.dashboard", "partners.update", "wallet.topups.create", "wallet.client-topups.create", "phone-numbers.release", "a2p-campaigns.delete"];
+const SUSPENDED_STILL: [&str; 11] = ["ad-campaigns.running", "partners.access", "partners.dashboard", "partners.update", "wallet.topups.create", "wallet.client-topups.create", "phone-numbers.release", "a2p-campaigns.delete", "client-plans.subscriptions.list", CLIENT_PLAN_CANCEL, HOOK_ENROL];
+const CLIENT_PLAN_CANCEL: &str = "client-plans.cancel";
+const HOOK_ENROL: &str = "workflows.inbound-webhooks.enrol";
+const WORKFLOW_STEP: &str = "workflows.steps.run";
+const AGAIN: &str = "A person must publish the workflow again.";
 const SINGLE_BUSINESS_REFUSAL: &str = "This is for agencies, and this Account is a single business's own. To serve clients as an agency, its Owner switches the Account to an agency in Settings › Account and billing (accounts.agency.switch).";
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -98,11 +105,21 @@ fn client_plan_recovery(request: &PermissionRequest) -> bool {
     let invoked = request.tool.invoked_name.as_deref().unwrap_or(&request.tool.name);
     via.len() == 1
         && via[0] == "client-plans.restart"
-        && (invoked == "brands.theme.get" || invoked == "payments.subscription-checkouts.start" || invoked == "payments.subscription-checkouts.expired")
+        && matches!(invoked, "brands.theme.get" | "payments.subscription-checkouts.start" | "payments.subscription-checkouts.expired" | "payments.subscription-checkouts.resume")
+}
+
+fn may_use(role: &Role, request: &PermissionRequest) -> bool {
+    let tool = &request.tool;
+    allows(role, tool.module(), tool.action()) || (!request.asked && allows_tool(role, &tool.name, tool.module(), tool.action()))
 }
 
 fn sees(role: &Role, viewer_id: Option<&str>) -> RecordVisibility {
     RecordVisibility { viewer_id: viewer_id.map(str::to_owned), only_assigned: role.only_assigned, hidden_fields: role.hidden_fields.clone(), ..sees_everything() }
+}
+
+fn sees_through(tool: &CheckedTool, role: &Role, viewer_id: Option<&str>) -> RecordVisibility {
+    let off = (tool.any_role && !allows(role, tool.module(), RoleAction::View)).then(|| vec![tool.module().to_owned()]);
+    RecordVisibility { modules_off: off, ..sees(role, viewer_id) }
 }
 
 fn allow() -> PermissionDecision {
@@ -127,8 +144,14 @@ fn with_visibility(decision: PermissionDecision, visibility: RecordVisibility) -
     }
 }
 
+fn with_limits(decision: PermissionDecision, limits: &Option<PublishedLimits>) -> PermissionDecision {
+    let seen = decision.visibility().cloned().unwrap_or_else(sees_nothing);
+    with_visibility(decision, RecordVisibility { published: limits.clone(), ..seen })
+}
+
 fn with_modules_off(decision: PermissionDecision, off: Vec<String>) -> PermissionDecision {
-    let visibility = RecordVisibility { modules_off: Some(off), ..decision.visibility().cloned().unwrap_or_else(sees_nothing) };
+    let seen = decision.visibility().cloned().unwrap_or_else(sees_nothing);
+    let visibility = RecordVisibility { modules_off: Some(union(&off, seen.modules_off.as_deref().unwrap_or_default())), ..seen };
     with_visibility(decision, visibility)
 }
 
@@ -149,14 +172,20 @@ fn refuse_standing(reason: impl Into<String>, standing: AccountStanding) -> Perm
     PermissionDecision::Deny { reason: reason.into(), as_: Some(DenyAs::Forbidden), standing: Some(standing) }
 }
 
+const PAGE_AWAY: &str = "This page is not available right now.";
+
 fn out_of_reach(reason: &str) -> PermissionDecision {
     PermissionDecision::Deny { reason: reason.to_owned(), as_: Some(DenyAs::NotFound), standing: None }
+}
+
+fn listed_name(request: &PermissionRequest) -> &String {
+    request.started_with.as_ref().unwrap_or(&request.tool.name)
 }
 
 fn list_covers(tools: Option<&[String]>, request: &PermissionRequest) -> bool {
     let Some(tools) = tools else { return true };
     let tool = &request.tool;
-    if tools.contains(&tool.name) {
+    if tools.contains(listed_name(request)) {
         return true;
     }
     tool.class() == ActionClass::Read && tool.part_of.as_deref().unwrap_or_default().iter().any(|name| tools.contains(name))
@@ -167,6 +196,10 @@ fn covered(list: &Covered) -> Option<&[String]> {
         Covered::All => None,
         Covered::Only(ids) => Some(ids),
     }
+}
+
+fn acting(request: &PermissionRequest) -> bool {
+    request.via_len() > 0 || request.asked || request.queued
 }
 
 fn own_action(request: &PermissionRequest) -> bool {
@@ -206,7 +239,7 @@ pub fn ids_in(input: &Value) -> Vec<String> {
 }
 
 fn stale(request: &PermissionRequest, version: Option<i64>) -> bool {
-    if request.queued {
+    if request.queued || request.tenant.permission_version == RIGHTS_NOW {
         return version.is_none();
     }
     version != Some(request.tenant.permission_version)
@@ -214,6 +247,10 @@ fn stale(request: &PermissionRequest, version: Option<i64>) -> bool {
 
 fn right(request: &PermissionRequest) -> String {
     right_in_words(request.tool.module(), request.tool.action().as_str())
+}
+
+fn whole_module(module: &str) -> &str {
+    if module.starts_with("object-") { "custom-objects" } else { module }
 }
 
 fn switched_off(module: &str) -> String {
@@ -236,6 +273,13 @@ fn approved_by_person(request: &PermissionRequest, decision: &PermissionDecision
     request.approval_id.is_some() && matches!(decision, PermissionDecision::Allow { replay_only: false, .. })
 }
 
+fn waits_for_person(request: &PermissionRequest, acts_at_once: bool, cap: &GrantCap<'_>) -> bool {
+    let in_app = request.tenant.principal.kind == PrincipalKind::InAppAssistant;
+    let at_once = if in_app { request.auto && request.cost_estimate.is_none() } else { acts_at_once };
+    let past_cap = request.covers.is_some() || (request.sensitive_kind == Some(SensitiveKind::MoneyAboveCap) && request.cost_estimate.is_none() && cap.left.is_some());
+    request.sensitive && (!at_once || request.asks_person || past_cap || !runs_at_once(&request.tool.name, request.sensitive_kind, &request.input, in_app))
+}
+
 fn cost_on_cap(request: &PermissionRequest, grant_id: &str) -> Option<i64> {
     let cost = request.cost_estimate.as_ref()?;
     if request.within_hold.as_deref() == Some(grant_id) {
@@ -248,12 +292,14 @@ type Read<T> = Result<T, PermissionDecision>;
 
 type Approved = Option<Option<i64>>;
 
-struct GrantCap {
+struct GrantCap<'a> {
     id: String,
     left: Option<i64>,
+    tools: &'a Covered,
+    ends: bool,
 }
 
-fn spending(decision: PermissionDecision, request: &PermissionRequest, grant: &GrantCap, approved: Approved) -> PermissionDecision {
+fn spending(decision: PermissionDecision, request: &PermissionRequest, grant: &GrantCap<'_>, approved: Approved) -> PermissionDecision {
     match decision {
         PermissionDecision::Allow { visibility, replay_only: false, grant_id, agent_grant, .. } if request.tool.class() != ActionClass::Read => {
             let for_approval = request.for_approval.clone().or_else(|| if approved.is_some() { request.approval_id.clone() } else { None });
@@ -320,28 +366,44 @@ impl Checker {
     async fn user_access(&self, request: &PermissionRequest, user_id: &str) -> Result<Read<UserAccess>, Error> {
         let sub = request.tenant.sub_account_id.as_deref();
         match &request.db {
-            Some(db) => Ok(Ok(self.read(format!("user_access({sub:?},{user_id:?})"), user_access_in(db, sub, user_id)).await?)),
+            Some(db) => {
+                let (key, row) = (format!("user_access({sub:?},{user_id:?})"), user_access_in(db, sub, user_id));
+                Ok(Ok(match &request.rows {
+                    Some(rows) => rows.once(key, row).await?,
+                    None => self.read(key, row).await?,
+                }))
+            }
             None => self.in_tenant(&request.tenant, |db| async move { user_access_in(&db, sub, user_id).await }).await,
         }
     }
 
     fn standing_refusal(&self, request: &PermissionRequest, standing: Option<&Standing>) -> Option<PermissionDecision> {
         let standing = standing?;
+        if own_stop(request) {
+            return None;
+        }
         let kind = request.tenant.principal.kind;
         let sub = if request.tenant.sub_account_id.is_none() { None } else { standing.sub_account.as_ref() };
         let event = kind == PrincipalKind::Provider;
         let settling = kind == PrincipalKind::System && request.tool.settles;
-        if sub.is_some_and(|s| s.deleted) && !event && !settling {
+        let deleted = sub.is_some_and(|s| s.deleted) && !event && !settling;
+        let signing_in = request.tool.signs_in && matches!(kind, PrincipalKind::User | PrincipalKind::Visitor) && !standing.closed_for_good;
+        let closed = standing.closed && !signing_in;
+        if matches!(kind, PrincipalKind::Visitor | PrincipalKind::Member) && (deleted || closed || sub.is_some_and(|s| s.paused)) {
+            return Some(if deleted { out_of_reach(PAGE_AWAY) } else { refuse(PAGE_AWAY) });
+        }
+        if deleted {
             return Some(out_of_reach("Not found."));
         }
         let closed_account_job = kind == PrincipalKind::System && request.tenant.sub_account_id.is_none();
-        if standing.closed && !standing.account_owner && !closed_account_job {
+        let empties_audiences = settling && request.tool.name == CLOSED_STILL;
+        if closed && !standing.account_owner && !closed_account_job && !empties_audiences {
             return Some(refuse_standing(
-                format!("{} is closed, so its staff are signed out. Its Owner can reopen it.", standing.account_name),
+                format!("{} is closed. Its Owner can reopen it.", standing.account_name),
                 AccountStanding::AccountClosed,
             ));
         }
-        if standing.closed && standing.account_owner && !closed_owner_may(request) {
+        if closed && standing.account_owner && !closed_owner_may(request) {
             return Some(refuse_standing(
                 format!(
                     "{} is closed: until it is reopened, its Owner can only reopen it, export its data and read its billing and Wallet.",
@@ -353,10 +415,13 @@ impl Checker {
         let paused_purge = kind == PrincipalKind::System && request.tool.purges;
         if let Some(sub) = sub {
             if sub.paused && !standing.account_staff && !paused_purge && !event && !settling && !client_plan_recovery(request) {
-                return Some(refuse(format!("{} is paused, so its staff are signed out until its Account resumes it.", sub.name)));
+                return Some(refuse_standing(
+                    format!("{} is paused, so its staff are signed out until its Account resumes it.", sub.name),
+                    AccountStanding::SubAccountPaused,
+                ));
             }
         }
-        suspended_refusal(request, standing)
+        if signing_in { None } else { suspended_refusal(request, standing) }
     }
 
     async fn place_refusal(&self, request: &PermissionRequest) -> Result<Option<PermissionDecision>, Error> {
@@ -405,38 +470,64 @@ impl Checker {
         }
     }
 
+    async fn unapproved(&self, request: &PermissionRequest, approval_id: &str, status: ApprovalStatus) -> Result<Option<PermissionDecision>, Error> {
+        Ok(match status {
+            ApprovalStatus::Pending => Some(PermissionDecision::ApprovalRequired {
+                approval_id: approval_id.to_owned(),
+                url: None,
+                reason: "A person has not decided yet.".to_owned(),
+                kind: request.sensitive_kind,
+            }),
+            ApprovalStatus::Declined => {
+                let decided = match &self.sources.approvals {
+                    Some(approvals) => approvals.decision(approval_id, request).await?,
+                    None => None,
+                };
+                let (by, why) = decided.unwrap_or((None, None));
+                let by = by.unwrap_or_else(|| "A person".to_owned());
+                let why = why.filter(|w| !w.is_empty()).map(|w| format!(": {w}")).unwrap_or_default();
+                Some(refuse(format!("{by} declined approval {approval_id}{why}.")))
+            }
+            ApprovalStatus::Expired => Some(refuse(format!("Approval {approval_id} expired before anyone decided it."))),
+            _ => None,
+        })
+    }
+
+    async fn as_answered(&self, request: &PermissionRequest, decision: PermissionDecision) -> Result<PermissionDecision, Error> {
+        let (Some(approval_id), Some(approvals)) = (&request.approval_id, &self.sources.approvals) else { return Ok(decision) };
+        if !decision.is_allow() {
+            return Ok(decision);
+        }
+        Ok(match approvals.standing(approval_id, request).await? {
+            Some(ApprovalStatus::Approved) => {
+                approvals.status(approval_id, request).await?;
+                decision
+            }
+            Some(status) => self.unapproved(request, approval_id, status).await?.unwrap_or(decision),
+            None => decision,
+        })
+    }
+
     async fn needs_person(&self, request: &PermissionRequest, reason: &str) -> Result<PermissionDecision, Error> {
         let Some(approvals) = &self.sources.approvals else {
             return Ok(refuse(format!("{reason} Approvals are not available, so it is refused.")));
         };
         if let Some(approval_id) = &request.approval_id {
-            use madops_base_core::permission::ApprovalStatus as S;
-            match approvals.status(approval_id, request).await? {
-                S::Approved => return Ok(allow()),
-                S::UsedByThisOperation => {
+            let status = approvals.status(approval_id, request).await?;
+            if let Some(stands) = self.unapproved(request, approval_id, status).await? {
+                return Ok(stands);
+            }
+            match status {
+                ApprovalStatus::Approved => return Ok(allow()),
+                ApprovalStatus::UsedByThisOperation => {
                     return Ok(PermissionDecision::Allow { visibility: None, replay_only: true, grant_id: None, agent_grant: None, spends: None });
                 }
-                S::Pending => {
-                    return Ok(PermissionDecision::ApprovalRequired {
-                        approval_id: approval_id.clone(),
-                        url: None,
-                        reason: "A person has not decided yet.".to_owned(),
-                    });
-                }
-                S::Declined => {
-                    let decided = approvals.decision(approval_id, request).await?;
-                    let (by, why) = decided.unwrap_or((None, None));
-                    let by = by.unwrap_or_else(|| "A person".to_owned());
-                    let why = why.filter(|w| !w.is_empty()).map(|w| format!(": {w}")).unwrap_or_default();
-                    return Ok(refuse(format!("{by} declined approval {approval_id}{why}.")));
-                }
-                S::Expired => return Ok(refuse(format!("Approval {approval_id} expired before anyone decided it."))),
-                S::Outgrown => {}
-                S::Unknown => return Ok(refuse(format!("Approval {approval_id} is not for this action."))),
+                ApprovalStatus::Unknown => return Ok(refuse(format!("Approval {approval_id} is not for this action."))),
+                _ => {}
             }
         }
         let (approval_id, url) = approvals.request(request, reason).await?;
-        Ok(PermissionDecision::ApprovalRequired { approval_id, url, reason: reason.to_owned() })
+        Ok(PermissionDecision::ApprovalRequired { approval_id, url, reason: reason.to_owned(), kind: request.sensitive_kind })
     }
 
     async fn approval_of(&self, request: &PermissionRequest, decision: &PermissionDecision) -> Result<Approved, Error> {
@@ -451,7 +542,7 @@ impl Checker {
         }))
     }
 
-    async fn left_of(&self, tenant: &TenantContext, grant: &GrantCap, for_approval: Option<&str>) -> Result<Option<i64>, Error> {
+    async fn left_of(&self, tenant: &TenantContext, grant: &GrantCap<'_>, for_approval: Option<&str>) -> Result<Option<i64>, Error> {
         let Some(left) = grant.left else { return Ok(None) };
         let spent = match &self.sources.grant_spends {
             Some(spends) => spends.spent(tenant, &grant.id, for_approval).await?,
@@ -460,10 +551,81 @@ impl Checker {
         Ok(Some(left - spent))
     }
 
-    async fn over_cap(&self, request: &PermissionRequest, grant: &GrantCap) -> Result<bool, Error> {
+    async fn over_cap(&self, request: &PermissionRequest, grant: &GrantCap<'_>) -> Result<bool, Error> {
         let Some(cost) = cost_on_cap(request, &grant.id) else { return Ok(false) };
         let left = self.left_of(&request.tenant, grant, request.for_approval.as_deref()).await?;
-        Ok(left.is_some_and(|left| cost > left))
+        Ok(left.is_some_and(|left| cost > left.max(0)))
+    }
+
+    async fn waits_for_person(&self, request: &PermissionRequest, acts_at_once: bool, cap: &GrantCap<'_>) -> Result<bool, Error> {
+        Ok(waits_for_person(request, acts_at_once, cap) || (request.sensitive && self.hands_on(request, cap).await?))
+    }
+
+    async fn hands_on(&self, request: &PermissionRequest, cap: &GrantCap<'_>) -> Result<bool, Error> {
+        let (tenant, input) = (&request.tenant, &request.input);
+        let in_app = tenant.principal.kind == PrincipalKind::InAppAssistant;
+        let texts = |value: &Value| value.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+        let limited = async |grant: Option<&str>| match &self.sources.send_limits {
+            Some(limits) => limits.on(tenant, grant).await,
+            None => Ok(false),
+        };
+        let name = request.tool.name.as_str();
+        let grant = if name == "grants.create" { input } else { &input["grant"] };
+        let beyond = |named: Option<Vec<String>>| match (covered(cap.tools), &self.sources.carried) {
+            (Some(held), Some(carried)) => carried.beyond(held, named),
+            _ => false,
+        };
+        let carried = match name {
+            "grants.create" if self.connected(tenant, input["clientId"].as_str().unwrap_or_default()).await? => None,
+            "send-limits.set" => return Ok(input["limit"] == "off" && limited(Some(input["grantId"].as_str().unwrap_or(&cap.id))).await?),
+            "routines.update" if grant["approvals"] == "at-once" => None,
+            "routines.update" if in_app && !grant.is_object() => return Ok(false),
+            "workflows.publish" | "workflows.rollback" | "workflows.ab-tests.end" if !in_app => {
+                let id = input["workflowId"].as_str().or_else(|| input["id"].as_str()).unwrap_or_default();
+                let past = match &self.sources.carried {
+                    Some(carried) => {
+                        let tools = carried.of_workflow(tenant, id).await?;
+                        (!tools.is_empty() && (cap.left.is_some() || beyond(Some(tools)))) || carried.stops_asking(tenant, id, input["number"].as_i64()).await?
+                    }
+                    None => false,
+                };
+                return Ok(past || (limited(Some(&cap.id)).await? && !limited(None).await?));
+            }
+            "routines.create" | "routines.update" if in_app && grant["approvals"] != "ask" => match &self.sources.carried {
+                Some(carried) if !carried.spends(&texts(&grant["tools"]).unwrap_or_default()) => Some(Vec::new()),
+                _ => None,
+            },
+            "grants.create" | "routines.create" | "routines.update" => Some(Vec::new()),
+            "keys.create" => Some(texts(&input["sensitive"]).unwrap_or_default()),
+            "apps.install" if input["preview"] == true => return Ok(false),
+            "apps.install" | "apps.scopes.approve" if input["scopes"].is_array() => {
+                Some(texts(&input["scopes"]).unwrap_or_default().iter().filter_map(|scope| scope.strip_prefix("sensitive.")).map(str::to_owned).collect())
+            }
+            "apps.install" => match (&self.sources.carried, input["developerAppId"].as_str()) {
+                (Some(carried), Some(id)) => carried.of_app(id).await?,
+                _ => None,
+            },
+            "apps.scopes.approve" | "keys.confirm" | "keys.rotate" => match (&self.sources.apps, input["id"].as_str()) {
+                (Some(apps), Some(id)) => {
+                    let app = Principal { kind: PrincipalKind::App, id: id.to_owned(), on_behalf_of: None };
+                    apps.find(&TenantContext { principal: app, ..tenant.clone() }).await?.and_then(|app| app.sensitive_kinds)
+                }
+                _ => None,
+            },
+            _ => return Ok(false),
+        };
+        if carried.is_none_or(|kinds| kinds.iter().any(|kind| may_wait(kind))) || cap.left.is_some() || cap.ends || beyond(texts(&grant["tools"])) {
+            return Ok(true);
+        }
+        let own_only = name.starts_with("grants.") || name.starts_with("routines.");
+        Ok(limited(Some(&cap.id)).await? && !(own_only && limited(None).await?))
+    }
+
+    async fn connected(&self, tenant: &TenantContext, client_id: &str) -> Result<bool, Error> {
+        match &self.sources.carried {
+            Some(carried) => carried.connected(tenant, client_id).await,
+            None => Ok(false),
+        }
     }
 
     async fn past_cap(&self, request: &PermissionRequest, grant_id: &str, reason: &str) -> Result<(PermissionDecision, Approved), Error> {
@@ -507,16 +669,16 @@ impl Checker {
             return Ok(limited_to(allow(), sees_nothing()));
         }
         let Some(role) = &access.role else { return self.no_role(request).await };
-        if !tool.any_role && !allows(role, tool.module(), tool.action()) {
+        if !tool.any_role && !may_use(role, request) {
             return Ok(refuse(format!("Your Role does not allow you to {}.", right(request))));
         }
         let viewer = Some(request.tenant.principal.id.as_str());
         if request.sensitive && request.through_code.is_some() {
             let reason =
                 request.reason.as_deref().unwrap_or("This is a sensitive action, so a person must approve it before code acting for you takes it.");
-            return Ok(limited_to(self.needs_person(request, reason).await?, sees(role, viewer)));
+            return Ok(limited_to(self.needs_person(request, reason).await?, sees_through(tool, role, viewer)));
         }
-        Ok(limited_to(allow(), sees(role, viewer)))
+        Ok(limited_to(allow(), sees_through(tool, role, viewer)))
     }
 
     async fn for_internal_agent(&self, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
@@ -538,7 +700,7 @@ impl Checker {
             return Ok(refuse(format!("Grant {} belongs to another User.", grant.id)));
         }
         if tenant.staff_mcp && (grant.id != tenant.principal.id || grant.expires_at.is_none() || grant.sub_accounts != Covered::All
-            || !matches!(&grant.tools, Covered::Only(names) if names.as_slice() == staff_mcp::READS)) {
+            || !matches!(&grant.tools, Covered::Only(names) if staff_mcp::granted(names))) {
             return Ok(refuse("This Grant does not cover the Cloud overview."));
         }
         let own_read = tool.lists_places || tool.caller_own;
@@ -553,7 +715,7 @@ impl Checker {
             return Ok(out_of_reach("Not found."));
         }
         if !list_covers(covered(&grant.tools), request) {
-            return Ok(refuse(format!("Grant {} does not include {}.", grant.id, tool.name)));
+            return Ok(refuse(format!("Grant {} does not include {}.", grant.id, listed_name(request))));
         }
         let access = match self.user_access(request, sponsor_id).await? {
             Ok(access) => access,
@@ -567,17 +729,17 @@ impl Checker {
         }
         let role = access.role.as_ref();
         let named_report = places.is_some() && tool.reports_on_places;
-        if !own_read && !named_report && role.is_none_or(|role| !tool.any_role && !allows(role, tool.module(), tool.action())) {
+        if !own_read && !named_report && role.is_none_or(|role| !tool.any_role && !may_use(role, request)) {
             return Ok(refuse(format!("The User this agent acts for may not {}.", right(request))));
         }
         let mut visibility = match role {
-            Some(role) if !tool.caller_own => sees(role, Some(sponsor_id)),
+            Some(role) if !tool.caller_own => sees_through(tool, role, Some(sponsor_id)),
             _ => sees_nothing(),
         };
         if let Some(places) = places {
             visibility.sub_accounts = Some(places);
         }
-        let cap = GrantCap { id: grant.id.clone(), left: grant.spending_left_micros };
+        let cap = GrantCap { id: grant.id.clone(), left: grant.spending_left_micros, tools: &grant.tools, ends: grant.expires_at.is_some() };
         let claim = AgentGrantRef { id: grant.id.clone(), tools: covered(&grant.tools).map(<[String]>::to_vec) };
         let claimed = |decision: PermissionDecision, approved: Approved| {
             let decision = match decision {
@@ -593,7 +755,7 @@ impl Checker {
                 self.past_cap(request, &grant.id, "This costs more than this agent has left under its spending cap, so a person must approve it.").await?;
             return Ok(claimed(limited_to(decision, visibility), approved));
         }
-        if request.sensitive {
+        if self.waits_for_person(request, grant.acts_at_once, &cap).await? {
             let decision = self.needs_person(request, request.reason.as_deref().unwrap_or("This is a sensitive action, so a person must approve it.")).await?;
             let approved = self.approval_of(request, &decision).await?;
             return Ok(claimed(limited_to(decision, visibility), approved));
@@ -611,31 +773,35 @@ impl Checker {
             return refuse(STALE_PERMISSIONS);
         }
         if let Some(narrowed) = narrowed {
-            if !request.tool.any_role && !allows(&found, request.tool.module(), request.tool.action()) {
+            if !request.tool.any_role && !may_use(&found, request) {
                 return refuse(narrowed);
             }
         }
-        limited_to(allow(), sees(&found, viewer_id))
+        limited_to(allow(), sees_through(&request.tool, &found, viewer_id))
     }
 
-    async fn for_app(&self, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
-        const GONE: &str = "The Role that capped this App was deleted. An Admin must approve the App again.";
+    async fn installed(&self, request: &PermissionRequest) -> Result<Result<AppInstall, PermissionDecision>, Error> {
         let tenant = &request.tenant;
-        let tool = &request.tool;
         let app = match &self.sources.apps {
             Some(apps) => apps.find(tenant).await?,
             None => None,
         };
-        let Some(app) = app else { return Ok(refuse("This App is not installed here.")) };
-        if app.revoked {
-            return Ok(refuse("This App was revoked."));
-        }
-        if self.expired(app.expires_at) {
-            return Ok(refuse("This App's key expired."));
-        }
-        if !app.sub_accounts.covers(tenant.sub_account_id.as_deref()) {
-            return Ok(out_of_reach("Not found."));
-        }
+        Ok(match app {
+            None => Err(refuse(if tenant.sub_account_id.is_some() { NO_SUCH_SUB_ACCOUNT } else { "This App is not installed here." })),
+            Some(app) if app.revoked => Err(refuse("This App was revoked.")),
+            Some(app) if self.expired(app.expires_at) => Err(refuse("This App's key expired.")),
+            Some(app) if !app.sub_accounts.covers(tenant.sub_account_id.as_deref()) => Err(out_of_reach("Not found.")),
+            Some(app) => Ok(app),
+        })
+    }
+
+    async fn for_app(&self, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
+        const GONE: &str = "The Role that capped this App was deleted. An Admin must approve the App again.";
+        let tool = &request.tool;
+        let app = match self.installed(request).await? {
+            Ok(app) => app,
+            Err(ended) => return Ok(ended),
+        };
         if tool.caller_own {
             let capped = self.role_capped(request, self.role_access(request, &app.installer_role).await?, GONE, None, None);
             return Ok(limited_to(capped, sees_nothing()));
@@ -644,7 +810,8 @@ impl Checker {
         if own && request.sensitive {
             return Ok(refuse(format!("{} is a sensitive action, which an App never takes on its own settings.", tool.name)));
         }
-        if !own && !app.scopes.get(tool.module()).is_some_and(|actions| actions.contains(&tool.action())) {
+        let scoped = |module: &str| app.scopes.get(module).is_some_and(|actions| actions.contains(&tool.action()));
+        if !own && !scoped(tool.module()) && !scoped(whole_module(tool.module())) {
             return Ok(refuse(format!("The App's scopes do not include {}.{} ({}).", tool.module(), tool.action().as_str(), right(request))));
         }
         let kind = request.sensitive_kind;
@@ -671,13 +838,14 @@ impl Checker {
         let Some(role) = role.filter(|r| !r.deleted) else {
             return Ok(refuse("The Role its approver holds here was deleted, so this App does nothing here."));
         };
-        if !own && !tool.any_role && !allows(&role, tool.module(), tool.action()) {
+        if !own && !tool.any_role && !may_use(&role, request) {
             return Ok(refuse(format!("The Role its approver holds here does not allow them to {}, so neither may this App.", right(request))));
         }
         let seen = capped.visibility().cloned().unwrap_or_else(sees_nothing);
         let merged = RecordVisibility {
             only_assigned: seen.only_assigned || role.only_assigned,
             hidden_fields: union(&seen.hidden_fields, &role.hidden_fields),
+            modules_off: seen.modules_off.clone().or(sees_through(tool, &role, None).modules_off),
             ..seen
         };
         Ok(limited_to(capped, merged))
@@ -700,6 +868,7 @@ impl Checker {
             Some(format!("The publisher's Role no longer allows the workflow to {}. An Admin must publish the workflow again.", right(request))),
             workflow.publisher_user_id.as_deref(),
         );
+        let capped = with_limits(capped, &workflow.limits);
         let copy = match &tenant.workflow_contact_copy {
             Some(copy) if capped.is_allow() => copy,
             _ => {
@@ -744,24 +913,22 @@ impl Checker {
     }
 
     async fn under_publisher_grant(&self, request: &PermissionRequest, publisher: &PublisherGrant, capped: PermissionDecision) -> Result<PermissionDecision, Error> {
-        const AGAIN: &str = "A person must publish the workflow again.";
+        if publisher.kind == PrincipalKind::App {
+            return self.under_publisher_app(request, publisher, capped).await;
+        }
         let tenant = &request.tenant;
-        let tool = &request.tool;
         let grant = self.publisher_grant(tenant, publisher).await?;
-        let acting = request.via_len() > 0 || request.asked || request.queued;
-        if !acting {
+        if !acting(request) {
             return Ok(match &grant {
                 Some(grant) if capped.is_allow() => with_grant_id(capped, &grant.id),
                 _ => capped,
             });
         }
-        let Some(grant) = grant else { return Ok(refuse(format!("The Grant this workflow was published on is gone. {AGAIN}"))) };
-        if grant.revoked {
-            return Ok(refuse(format!("Grant {}, which this workflow was published on, was revoked. {AGAIN}", grant.id)));
-        }
-        if self.expired(grant.expires_at) {
-            return Ok(refuse(format!("Grant {}, which this workflow was published on, expired. {AGAIN}", grant.id)));
-        }
+        let grant = match self.in_force(grant) {
+            Ok(grant) => grant,
+            Err(_) if request.sight => return Ok(capped),
+            Err(ended) => return Ok(ended),
+        };
         if Some(grant.sponsor_id.as_str()) != publisher.sponsor_id.as_deref() {
             return Ok(refuse(format!("Grant {} belongs to another User. {AGAIN}", grant.id)));
         }
@@ -769,18 +936,18 @@ impl Checker {
             return Ok(out_of_reach("Not found."));
         }
         if !request.asked && !list_covers(covered(&grant.tools), request) {
-            return Ok(refuse(format!("Grant {}, which this workflow was published on, does not include {}.", grant.id, tool.name)));
+            return Ok(refuse(format!("Grant {}, which this workflow was published on, does not include {}.", grant.id, listed_name(request))));
         }
-        let cap = GrantCap { id: grant.id.clone(), left: grant.spending_left_micros };
+        let cap = GrantCap { id: grant.id.clone(), left: grant.spending_left_micros, tools: &grant.tools, ends: grant.expires_at.is_some() };
         let named = |decision: PermissionDecision, approved: Approved| spending(with_grant_id(decision, &grant.id), request, &cap, approved);
         let start = if capped.is_allow() { capped.visibility().cloned().unwrap_or_else(sees_nothing) } else { sees_nothing() };
-        if request.sensitive {
+        if self.waits_for_person(request, grant.acts_at_once, &cap).await? {
             let reason = request.reason.as_deref().unwrap_or("This is a sensitive action in a workflow an agent published, so a person must approve it.");
             let decision = self.needs_person(request, reason).await?;
             let approved = self.approval_of(request, &decision).await?;
             return Ok(named(limited_to(decision, start), approved));
         }
-        let (waits, visibility) = self.held_to_run(request, start, Some(Some(grant.id.clone())), "a workflow an agent published").await?;
+        let (waits, visibility) = self.held_to_run(request, start, Some(grant.id.clone()), "a workflow an agent published changes").await?;
         if let Some(waits) = waits {
             return Ok(named(waits, None));
         }
@@ -797,9 +964,46 @@ impl Checker {
         Ok(named(limited_to(capped, visibility), None))
     }
 
+    fn in_force(&self, grant: Option<AgentGrant>) -> Result<AgentGrant, PermissionDecision> {
+        let Some(grant) = grant else { return Err(refuse(format!("The Grant this workflow was published on is gone. {AGAIN}"))) };
+        if grant.revoked {
+            return Err(refuse(format!("Grant {}, which this workflow was published on, was revoked. {AGAIN}", grant.id)));
+        }
+        if self.expired(grant.expires_at) {
+            return Err(refuse(format!("Grant {}, which this workflow was published on, expired. {AGAIN}", grant.id)));
+        }
+        Ok(grant)
+    }
+
+    async fn under_publisher_app(&self, request: &PermissionRequest, app: &PublisherGrant, capped: PermissionDecision) -> Result<PermissionDecision, Error> {
+        let own = request.tool.module() == "workflows";
+        let asks = request.via_len() > 0 || (request.asked && !request.queued);
+        if !capped.is_allow() || (own && (!asks || request.sight)) {
+            return Ok(capped);
+        }
+        let mut as_app = request.clone();
+        as_app.tenant.principal = Principal { kind: PrincipalKind::App, id: app.id.clone(), on_behalf_of: None };
+        let theirs = match own {
+            true => self.installed(&as_app).await?.map_or_else(|ended| ended, |_| capped.clone()),
+            false => self.for_app(&as_app).await?,
+        };
+        Ok(match theirs {
+            PermissionDecision::Allow { visibility, .. } => {
+                let (published, theirs) = (capped.visibility().cloned().unwrap_or_else(sees_nothing), visibility.unwrap_or_else(sees_nothing));
+                let visibility = RecordVisibility {
+                    only_assigned: published.only_assigned || theirs.only_assigned,
+                    hidden_fields: union(&published.hidden_fields, &theirs.hidden_fields),
+                    ..published
+                };
+                with_visibility(capped, visibility)
+            }
+            PermissionDecision::Deny { reason, as_: Some(DenyAs::Forbidden), .. } => refuse(format!("{reason} {AGAIN}")),
+            other => other,
+        })
+    }
+
     async fn for_workflow_ai_step(&self, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
         let tenant = &request.tenant;
-        let tool = &request.tool;
         let step = match &self.sources.workflow_ai_steps {
             Some(steps) => steps.find(tenant).await?,
             None => None,
@@ -819,7 +1023,7 @@ impl Checker {
             return Ok(out_of_reach("Not found."));
         }
         if !list_covers(covered(&grant.tools), request) {
-            return Ok(refuse(format!("Grant {} does not include {}.", grant.id, tool.name)));
+            return Ok(refuse(format!("Grant {} does not include {}.", grant.id, listed_name(request))));
         }
         let capped = self.role_capped(
             request,
@@ -828,22 +1032,39 @@ impl Checker {
             Some(format!("The publisher's Role no longer allows the workflow to {}. An Admin must publish the workflow again.", right(request))),
             workflow.publisher_user_id.as_deref(),
         );
+        let capped = with_limits(capped, &workflow.limits);
+        let (app, publisher) = match &workflow.grant {
+            Some(publisher) if publisher.kind == PrincipalKind::App => (Some(publisher), None),
+            publisher => (None, publisher.as_ref()),
+        };
+        let capped = match app {
+            Some(app) => self.under_publisher_app(request, app, capped).await?,
+            None => capped,
+        };
         if !capped.is_allow() {
             return Ok(capped);
         }
-        let cap = GrantCap { id: grant.id.clone(), left: grant.spending_left_micros };
+        let mut acts_at_once = grant.acts_at_once;
+        let published = match publisher {
+            Some(publisher) => match self.in_force(self.publisher_grant(tenant, publisher).await?) {
+                Ok(grant) => {
+                    acts_at_once = acts_at_once && grant.acts_at_once;
+                    Some(grant.id)
+                }
+                Err(ended) if acting(request) && !request.sight => return Ok(ended),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        let cap = GrantCap { id: grant.id.clone(), left: grant.spending_left_micros, tools: &grant.tools, ends: grant.expires_at.is_some() };
         let start = capped.visibility().cloned().unwrap_or_else(sees_nothing);
-        if request.sensitive {
+        if self.waits_for_person(request, acts_at_once, &cap).await? {
             let decision = self.needs_person(request, request.reason.as_deref().unwrap_or("This is a sensitive action, so a person must approve it.")).await?;
             let limited = limited_to(decision.clone(), start);
             let approved = self.approval_of(request, &decision).await?;
             return Ok(spending(limited, request, &cap, approved));
         }
-        let published = match &workflow.grant {
-            Some(publisher) => Some(self.publisher_grant(tenant, publisher).await?.map(|g| g.id)),
-            None => None,
-        };
-        let (waits, visibility) = self.held_to_run(request, start, published, "this workflow AI step").await?;
+        let (waits, visibility) = self.held_to_run(request, start, published, "this workflow AI step reads and changes").await?;
         if let Some(waits) = waits {
             return Ok(waits);
         }
@@ -881,6 +1102,7 @@ impl Checker {
                     expires_at: step.grant.expires_at,
                     revoked: step.grant.revoked,
                     spending_left_micros: step.grant.spending_left_micros,
+                    acts_at_once: step.grant.acts_at_once,
                 })
             }));
         }
@@ -894,23 +1116,23 @@ impl Checker {
         &self,
         request: &PermissionRequest,
         visibility: RecordVisibility,
-        published: Option<Option<String>>,
+        published: Option<String>,
         who: &str,
     ) -> Result<(Option<PermissionDecision>, RecordVisibility), Error> {
         let (Some(run), Some(limits)) = (&request.tenant.started_on, &self.sources.send_limits) else { return Ok((None, visibility)) };
         if !own_action(request) || request.asked {
             return Ok((None, visibility));
         }
-        let grant_gone = matches!(published, Some(None));
-        if !grant_gone && !limits.on(&request.tenant, published.as_ref().and_then(|p| p.as_deref())).await? {
+        if !limits.on(&request.tenant, published.as_deref()).await? {
             return Ok((None, visibility));
         }
         let tool = &request.tool;
+        if tool.class() == ActionClass::Read && request.tenant.principal.kind == PrincipalKind::Workflow {
+            return Ok((None, visibility));
+        }
+        let (own, ids): (Vec<String>, Vec<String>) = ids_in(&request.input).into_iter().partition(|id| *id == run.record_id);
         let touched = match &request.db {
-            Some(db) => {
-                let ids = ids_in(&request.input);
-                self.read(format!("records_touched({ids:?})"), records_touched_in(db, &ids)).await?
-            }
+            Some(db) => self.read(format!("records_touched({ids:?})"), records_touched_in(db, &ids)).await?,
             None => Vec::new(),
         };
         let others: Vec<String> = touched.iter().filter(|id| **id != run.record_id).cloned().collect();
@@ -921,11 +1143,14 @@ impl Checker {
             }
             _ => Vec::new(),
         };
-        if others.iter().any(|id| !linked.contains(id)) || (RECORD_TOOL.is_match(&tool.name) && touched.is_empty()) {
+        if others.iter().any(|id| !linked.contains(id)) || (RECORD_TOOL.is_match(&tool.name) && own.is_empty() && touched.is_empty()) {
             let reason = format!(
-                "The Send limit is on, so {who} reads and changes only the Record its run started on; this action on any other Record waits for a person to approve it."
+                "The Send limit is on, so {who} only the Record its run started on; this action on any other Record waits for a person to approve it."
             );
-            let waits = limited_to(self.needs_person(request, &reason).await?, visibility.clone());
+            let mut waits = limited_to(self.needs_person(request, &reason).await?, visibility.clone());
+            if let PermissionDecision::ApprovalRequired { kind, .. } = &mut waits {
+                *kind = Some(SensitiveKind::SendOutsideLimit);
+            }
             return Ok((Some(waits), visibility));
         }
         if tool.class() == ActionClass::Read {
@@ -957,7 +1182,7 @@ impl Checker {
             return Ok(refuse(STALE_PERMISSIONS));
         }
         if !list_covers(Some(&agent.tools), request) {
-            return Ok(refuse(format!("{} is not on this agent's tool list.", tool.name)));
+            return Ok(refuse(format!("{} is not on this agent's tool list.", listed_name(request))));
         }
         let visibility = match &tenant.talking_to {
             None => sees_nothing(),
@@ -1099,7 +1324,7 @@ impl Checker {
 
     async fn for_system(&self, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
         let Some(grant_id) = &request.under_grant else {
-            if request.sensitive {
+            if request.sensitive && plan_signup(&request.tenant.principal).is_none() {
                 return Ok(refuse("A platform job never takes a sensitive action."));
             }
             if operator_on_duty(&request.tenant.principal).is_some() {
@@ -1107,7 +1332,15 @@ impl Checker {
             }
             return Ok(limited_to(allow(), sees_everything()));
         };
-        if request.sensitive {
+        let grant = match &self.sources.grants {
+            Some(grants) if request.sensitive => {
+                let principal = Principal { kind: PrincipalKind::ConnectedAssistant, id: grant_id.clone(), on_behalf_of: None };
+                grants.find(&TenantContext { principal, ..request.tenant.clone() }).await?
+            }
+            _ => None,
+        };
+        let cap = GrantCap { id: grant_id.clone(), left: grant.as_ref().and_then(|grant| grant.spending_left_micros), tools: &Covered::All, ends: false };
+        if waits_for_person(request, grant.is_some_and(|grant| grant.acts_at_once), &cap) {
             let reason = request.reason.as_deref().unwrap_or("This is a sensitive action in work an agent set up, so a person must approve it.");
             return Ok(with_grant_id(limited_to(self.needs_person(request, reason).await?, sees_everything()), grant_id));
         }
@@ -1143,7 +1376,7 @@ impl Checker {
         let tenant = &request.tenant;
         let tool = &request.tool;
         let version = tenant.permission_version;
-        if !(1..=MAX_SAFE_INTEGER).contains(&version) {
+        if version != RIGHTS_NOW && !(1..=MAX_SAFE_INTEGER).contains(&version) {
             return Ok(refuse("The permission version must be a whole number from 1."));
         }
         if tenant.principal.kind == PrincipalKind::ConnectedAssistant && (tenant.staff_mcp || staff_mcp::enabled()) {
@@ -1195,7 +1428,7 @@ impl Checker {
             (None, None) => None,
         };
         let switches = match (&place, &self.sources.switches) {
-            (Some((at, _)), Some(switches)) if !matches!(kind, PrincipalKind::System | PrincipalKind::Provider) && !tool.caller_own => Some((switches, at)),
+            (Some((at, _)), Some(switches)) if !matches!(kind, PrincipalKind::System | PrincipalKind::Provider) && !tool.caller_own && !own_stop(request) => Some((switches, at)),
             _ => None,
         };
         let together = switches.is_some()
@@ -1216,8 +1449,8 @@ impl Checker {
             Some((switches, at)) => switches.off(at).await?,
             None => Vec::new(),
         };
-        if let Some((_, module)) = &place {
-            if off.contains(module) {
+        if let Some(module) = place.as_ref().map(|(_, module)| whole_module(module)) {
+            if off.iter().any(|m| m == module) {
                 return Ok(refuse(switched_off(module)));
             }
         }
@@ -1256,12 +1489,19 @@ impl Checker {
     }
 }
 
+fn own_stop(request: &PermissionRequest) -> bool {
+    request.tenant.principal.kind == PrincipalKind::Visitor && request.via.as_deref().and_then(<[String]>::first).unwrap_or(&request.tool.name) == OWN_STOP
+}
+
 fn suspended_refusal(request: &PermissionRequest, standing: &Standing) -> Option<PermissionDecision> {
     let suspended = standing.suspended?;
     if !SUSPENDED_STOP.contains(&request.tenant.principal.kind) {
         return None;
     }
-    if request.tool.name.starts_with(BILLING_TOOLS) || SUSPENDED_STILL.contains(&request.tool.name.as_str()) {
+    if request.tool.name.starts_with(BILLING_TOOLS) || SUSPENDED_STILL.contains(&request.tool.name.as_str()) || request.via.as_ref().and_then(|v| v.first()).is_some_and(|outer| outer == CLIENT_PLAN_CANCEL || outer == HOOK_ENROL) {
+        return None;
+    }
+    if request.sight && request.tool.name == WORKFLOW_STEP {
         return None;
     }
     if !standing.account_staff {
@@ -1285,7 +1525,7 @@ fn suspended_refusal(request: &PermissionRequest, standing: &Standing) -> Option
 #[async_trait]
 impl PermissionCheck for Checker {
     async fn check(&self, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
-        let decision = self.check_all(request).await?;
+        let decision = self.as_answered(request, self.check_all(request).await?).await?;
         if !request.tool.owner || matches!(decision, PermissionDecision::Deny { .. }) || (request.in_created_account && request.via_len() > 0) {
             return Ok(decision);
         }
@@ -1327,7 +1567,7 @@ impl PermissionCheck for Checker {
         };
         let user_id = tenant.principal.id.as_str();
         let accesses = self.read(format!("user_access_across({ids:?},{user_id:?})"), user_access_across_in(db, &ids, user_id)).await?;
-        let module = request.tool.module();
+        let module = whole_module(request.tool.module());
         let mut out = BTreeMap::new();
         for id in &ids {
             let access = accesses.iter().find(|(place, _)| place == id).map(|(_, access)| access);

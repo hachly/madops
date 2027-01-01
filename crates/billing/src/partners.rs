@@ -124,7 +124,6 @@ fn endpoint(
         } else {
             PrincipalKind::User
         }],
-        // partners.permissions() also requires agency ownership or a specific grant.
         for_agencies: !staff,
         permission: Permission {
             module: if staff { "operations" } else { "clients" },

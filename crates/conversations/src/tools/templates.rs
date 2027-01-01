@@ -18,8 +18,9 @@ use madops_base::seams::declared::conversations::{TemplateAsk, TemplateForReview
 use madops_base::shared::js::trim;
 use madops_base::shared::templates::{TemplateCard, card_matches, template_card, template_list_input_with, text_preview};
 use madops_base::shared::whatsapp::is_whatsapp_language;
+use madops_base::shared::words::name_fallback;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -30,6 +31,7 @@ use crate::schemas::{button, card, header, id, template, variable};
 use crate::store::MODULE;
 use crate::tools::channels::{account_key, channel_account_row, json_map, reports_for};
 use crate::util::{Row, get, id_of, jp, one_of, p, rows_of, s, str_of, text};
+use madops_base::json::string_of as given;
 
 const SUBMITTED: &str = "whatsapp-templates.submitted";
 
@@ -51,6 +53,7 @@ fn template_out(row: &Row) -> Value {
         "category": category,
         "purpose": purpose,
         "language": s(row, "language"),
+        "nameFallback": name_fallback(&s(row, "language")),
         "status": get(row, "status"),
         "rejectionReason": get(row, "rejection_reason"),
         "categoryChanged": madops_base::js::truthy(get(row, "category_changed")),
@@ -132,10 +135,6 @@ fn submitted(ctx: &Ctx, row: &Row) {
         record_id: Some(id_of(row)),
         ..BusinessEventInput::new(SUBMITTED, json_map(json!({ "templateId": id_of(row), "channelAccountId": s(row, "channel_account_id"), "name": s(row, "name") })))
     });
-}
-
-fn given(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn list_of(input: &Value, key: &str) -> Option<Vec<Value>> {
@@ -471,6 +470,7 @@ pub fn tools() -> Vec<Tool> {
             output: template(),
             tables: vec!["whatsapp_templates"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: settings(),
             copy: configuration(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -525,6 +525,7 @@ pub fn tools() -> Vec<Tool> {
             permission: settings(),
             principals: vec![PrincipalKind::System],
             on_events: vec![SUBMITTED],
+            when_paused: Some(WhenPaused::Hold),
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": SUBMITTED, "recordKind": TEMPLATE.kind, "recordId": EXAMPLE_ID })],
             handler: handler(submit),
             ..Tool::default()

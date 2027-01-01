@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+mod email;
 mod fragment;
 mod style;
 
+pub(crate) use email::clean_email_html;
 use madops_base::shared::LINK_SCHEMES;
 use madops_base::shared::html_text::{HtmlElement, HtmlNode, parse_html};
 

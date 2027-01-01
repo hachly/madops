@@ -2,21 +2,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { firstDateOf } from '@mados/shared/local-time';
 import { Badge, Button, cn, EmptyState, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { Building2, ChartColumn, Copy, Layers, MoreHorizontal, Package, Pencil, Plus, Puzzle, Tag as TagIcon, Undo2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { today } from '../i18n/format.ts';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ListBody, ListCard, SearchBox, Segments } from '../money/payments/list-parts.tsx';
-import { SettingsCard, SettingsCardBody, SettingsField } from '../settings/section.tsx';
 import { ReadError, useSettingsChange } from '../settings/access.tsx';
-import { mayShow, useMay } from '../shared/may.tsx';
-import { Amount, AppLink, Loaded, moneyText, SkeletonRows, sumByCurrency } from './parts.tsx';
-import { Figure, ListFoot, PriceStepper, SellingFrame, useUnitPrice } from './selling-parts.tsx';
+import { SettingsCard, SettingsCardBody, SettingsToggle } from '../settings/section.tsx';
+import { IfMay, mayShow, useMay } from '../shared/may.tsx';
+import { plainOf } from '../shared/provider-text.tsx';
+import { useToast } from '../shell/toasts.tsx';
+import { Amount, AppLink, errorOf, Loaded, moneyText, SkeletonRows, sumByCurrency } from './parts.tsx';
+import { Figure, ListFoot, PriceStepper, RebillAsk, SellingFrame, useRebillChange, useUnitPrice } from './selling-parts.tsx';
+import { ProductHolders } from './resale-holders.tsx';
 import { CouponDialog, featureCount, featuresOf, PLAN_FEATURES, PlanDialog, saleLinkOf, useCopy, type ClientPlan, type PlanBrand } from './selling-plan-editor.tsx';
+import { KindPrices } from './usage-items.tsx';
 
 type PlanView = 'all' | ClientPlan['interval'];
 type AttentionItem = ToolOutput<'needs-attention.list'>['items'][number];
@@ -51,7 +57,7 @@ function StuckSignups() {
         setResults((now) => ({ ...now, [signupId]: data.queued ? { tone: 'success', text: t('agency.plans.signupRetryQueued') } : { tone: 'warning', text: t('agency.plans.signupRetryNotQueued') } }));
       }
     } catch (caught) {
-      const error = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
+      const error = errorOf(caught);
       setResults((now) => ({ ...now, [signupId]: { tone: 'danger', text: error.message } }));
     } finally {
       api.cache.invalidate('needs-attention.list');
@@ -133,6 +139,30 @@ function PaymentsFirst({ state }: { state: 'connect' | 'choose' }) {
   );
 }
 
+function PlanEndAds() {
+  const { t } = useApp();
+  const { change } = useSettingsChange();
+  const setting = useToolQuery('settings.get', { key: 'general.plan-end-ads' });
+  const [saving, setSaving] = useState(false);
+  if (!setting.data) return null;
+  const update = async (enabled: boolean) => {
+    setSaving(true);
+    await change({ tool: 'settings.general.set', input: { key: 'general.plan-end-ads', value: enabled ? 'pause' : 'keep' }, refresh: ['settings.get'], manage: false, done: () => t(enabled ? 'agency.plans.endAdsOn' : 'agency.plans.endAdsOff') });
+    setSaving(false);
+  };
+  return (
+    <SettingsCard title={t('agency.plans.endTitle')}>
+      <SettingsCardBody>
+        <SettingsToggle
+          htmlFor="plan-end-ads"
+          label={t('agency.plans.endAds')}
+          control={<Switch id="plan-end-ads" checked={setting.data.value === 'pause'} disabled={!setting.data.editable || saving} onCheckedChange={(enabled) => void update(enabled)} />}
+        />
+      </SettingsCardBody>
+    </SettingsCard>
+  );
+}
+
 export function ClientPlansPage() {
   const { t, format } = useApp();
   const copy = useCopy();
@@ -167,10 +197,12 @@ export function ClientPlansPage() {
     return parts.length === 0 ? t('agency.plans.noLimits') : parts.join(' · ');
   };
   const create = (
-    <Button variant="primary" onClick={() => setEditing('new')} disabled={!brands.data || blocked} data-testid="plan-create-open">
-      <Icon icon={Plus} size="sm" />
-      {t('agency.plans.create')}
-    </Button>
+    <IfMay tool="client-plans.create">
+      <Button variant="primary" onClick={() => setEditing('new')} disabled={!brands.data || blocked} data-testid="plan-create-open">
+        <Icon icon={Plus} size="sm" />
+        {t('agency.plans.create')}
+      </Button>
+    </IfMay>
   );
   return (
     <SellingFrame testId="agency-plans" title={t('agency.nav.plans')} actions={create}>
@@ -207,9 +239,11 @@ export function ClientPlansPage() {
           emptyTitle={filtered ? t('agency.plans.noMatch') : t('agency.plans.empty')}
           emptyAction={
             filtered || blocked ? undefined : (
-              <Button variant="primary" onClick={() => setEditing('new')} disabled={!brands.data} data-testid="plan-create-empty">
-                {t('agency.plans.create')}
-              </Button>
+              <IfMay tool="client-plans.create">
+                <Button variant="primary" onClick={() => setEditing('new')} disabled={!brands.data} data-testid="plan-create-empty">
+                  {t('agency.plans.create')}
+                </Button>
+              </IfMay>
             )
           }
           testId="plans"
@@ -314,6 +348,7 @@ export function ClientPlansPage() {
           )}
         </ListBody>
       </ListCard>
+      <PlanEndAds />
       {editing !== null && brands.data ? (
         <PlanDialog
           key={editing === 'new' ? 'new' : editing.id}
@@ -348,8 +383,9 @@ function ResaleCard({ product, brands }: { product: ResaleProduct; brands: reado
     const value = Object.hasOwn(typed, brand.id) ? (typed[brand.id] ?? null) : was;
     const currency = read?.price.currency ?? product.ourPrice?.currency ?? 'USD';
     const interval = read?.interval ?? 'month';
-    const kept = value !== null && product.ourPrice && product.ourPrice.currency === currency ? value - product.ourPrice.amountMicros : null;
-    return { brand, read, value, currency, interval, kept, changed: value !== null && value !== was };
+    const ourPrice = read?.ourPrice ?? product.ourPrice;
+    const kept = value !== null && ourPrice && ourPrice.currency === currency ? value - ourPrice.amountMicros : null;
+    return { brand, read, value, currency, interval, ourPrice, kept, changed: value !== null && value !== was };
   });
   const changed = rows.filter((r) => r.changed);
   const save = async () => {
@@ -386,9 +422,9 @@ function ResaleCard({ product, brands }: { product: ResaleProduct; brands: reado
               {brands.length > 1 ? <span className="text-body-medium text-text">{r.brand.name}</span> : null}
               <div className="grid items-end gap-4 md:grid-cols-3">
                 <Figure label={t('agency.reselling.youPay')}>
-                  {product.ourPrice ? (
+                  {r.ourPrice ? (
                     <>
-                      {format.micros(product.ourPrice.amountMicros, product.ourPrice.currency)} <span className="text-text-muted">/ {per}</span>
+                      {format.micros(r.ourPrice.amountMicros, r.ourPrice.currency)} <span className="text-text-muted">/ {per}</span>
                     </>
                   ) : (
                     t('agency.reselling.nothingToUs')
@@ -433,6 +469,7 @@ function ResaleCard({ product, brands }: { product: ResaleProduct; brands: reado
           );
         })}
       </div>
+      <ProductHolders product={product} />
       <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-6 py-4">
         {app ? (
           <p className="me-auto text-small text-text-muted">{t('agency.reselling.appNote')}</p>
@@ -501,66 +538,76 @@ type RebillRowData = ToolOutput<'rebilling.list'>['rows'][number];
 type RebillItem = RebillRowData['item'];
 type MarginRow = ToolOutput<'rebilling.report'>['rows'][number];
 
-const REBILL_ITEMS: readonly RebillItem[] = ['texts', 'calls', 'email', 'ai', 'numbers'];
+const REBILL_ITEMS: readonly RebillItem[] = ['texts', 'calls', 'email', 'ai', 'numbers', 'registrations'];
 
 const markupBpsOf = (text: string): number | null => {
   const bps = Math.round(Number(text.trim().replace(',', '.')) * 10_000);
-  return text.trim() !== '' && Number.isFinite(bps) && bps >= 10_000 ? bps : null;
+  return text.trim() !== '' && Number.isFinite(bps) && bps >= 0 ? bps : null;
 };
 
 const markupText = (bps: number): string => String(bps / 10_000);
 
 const PAGE = 25;
 
-const REBILL_READS = ['rebilling.list', 'rebilling.get', 'rebilling.report', 'wallet.get'] as const;
+const REBILL_READS = ['rebilling.defaults.get', 'rebilling.list', 'rebilling.get', 'rebilling.report', 'wallet.get'] as const;
 
 function RebillDefaults() {
-  const { t, format } = useApp();
-  const { change } = useSettingsChange();
+  const { t } = useApp();
+  const api = useApi();
+  const toast = useToast();
+  const unit = useUnitPrice();
   const brands = useToolQuery('brands.list', {});
   const [brandId, setBrandId] = useState('');
-  const [item, setItem] = useState<RebillItem>('texts');
   const brand = brands.data?.brands.find((b) => b.id === brandId) ?? brands.data?.brands.find((b) => b.isDefault) ?? brands.data?.brands[0] ?? null;
   const defaults = useToolQuery('rebilling.defaults.get', brand ? { target: { brandId: brand.id } } : null);
-  const held = defaults.data?.lines.find((l) => l.item === item);
-  const heldBps = held?.rebill === true ? held.markupBps : null;
-  const at = `${brand?.id ?? ''}:${item}`;
-  const [typed, setTyped] = useState<{ at: string; text: string } | null>(null);
-  const markup = typed?.at === at ? typed.text : heldBps === null ? '' : markupText(heldBps);
-  const bps = markupBpsOf(markup);
-  const itemName = t(`agency.rebilling.items.${item}`);
-  const send = (rebill: boolean) => {
-    if (!brand || (rebill && bps === null)) return;
-    const target = { brandId: brand.id };
-    void change({
-      tool: 'rebilling.set',
-      input: rebill && bps !== null ? { target, item, rebill, markupBps: bps } : { target, item, rebill: false },
-      done: () => (rebill && bps !== null ? t('agency.rebilling.defaultOn', { item: itemName, brand: brand.name, markup: format.number(bps / 10_000) }) : t('agency.rebilling.defaultOff', { item: itemName, brand: brand.name })),
-      refresh: ['rebilling.defaults.get', ...REBILL_READS],
-      manage: false,
-    }).then((result) => {
-      if (result.ok) setTyped(null);
-    });
+  const [typed, setTyped] = useState<Partial<Record<RebillItem, string>>>({});
+  const [stops, setStops] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const lines = (defaults.data?.lines ?? []).map((line) => {
+    const held = line.rebill === true ? line.markupBps : null;
+    const text = typed[line.item] ?? (held === null ? '' : markupText(held));
+    const bps = markupBpsOf(text);
+    return { ...line, text, bps, invalid: text.trim() !== '' && bps === null, changed: bps !== held };
+  });
+  const atCost = lines.some((l) => l.item === 'numbers' && l.bps !== null);
+  const paidAt = (l: (typeof lines)[number]) => l.bps ?? (l.item === 'registrations' && l.rebill === null && atCost ? 10_000 : null);
+  const changed = lines.filter((l) => l.changed);
+  const save = async (agreed: boolean) => {
+    if (!brand) return;
+    const inputs = changed.map(({ item, bps }) => ({ target: { brandId: brand.id }, item, ...(bps === null ? { rebill: false } : { rebill: true, markupBps: bps }) }));
+    setBusy(true);
+    setStops(null);
+    try {
+      const said = agreed ? [] : await Promise.all(inputs.filter((i) => i.rebill).map(async (i) => (await api.call('rebilling.set.preview', i)).stops));
+      const stopping = said.filter((s) => s !== null);
+      if (stopping.length > 0) {
+        setStops(stopping.join('\n'));
+        return;
+      }
+      for (const input of inputs) await api.change('rebilling.set', input);
+      setTyped({});
+      toast({ message: t('agency.rebilling.defaultsSaved', { brand: brand.name }) });
+    } catch (caught) {
+      toast({ message: plainOf(errorOf(caught).message), tone: 'danger' });
+    } finally {
+      setBusy(false);
+      api.cache.invalidate(...REBILL_READS);
+    }
   };
   return (
     <SettingsCard
       title={t('agency.rebilling.defaults')}
       data-testid="rebilling-defaults"
-      footer={
-        <>
-          <Button onClick={() => send(false)} disabled={!brand || held === undefined || held.rebill === false} data-testid="rebill-default-off">
-            {t('agency.rebilling.stopDefault')}
-          </Button>
-          <Button variant="primary" onClick={() => send(true)} disabled={!brand || held === undefined || bps === null || bps === heldBps} data-testid="rebill-default-set">
-            {t('agency.rebilling.setDefault')}
-          </Button>
-        </>
-      }
-    >
-      <SettingsCardBody className="sm:grid-cols-3">
-        <SettingsField label={t('agency.clients.brand')} htmlFor="rebill-brand" className="sm:col-span-1">
-          <Select value={brand?.id ?? ''} onValueChange={setBrandId}>
-            <SelectTrigger id="rebill-brand">
+      aside={
+        (brands.data?.brands.length ?? 0) > 1 ? (
+          <Select
+            value={brand?.id ?? ''}
+            onValueChange={(id) => {
+              setBrandId(id);
+              setTyped({});
+            }}
+          >
+            <SelectTrigger aria-label={t('agency.clients.brand')} className="w-56">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -571,38 +618,62 @@ function RebillDefaults() {
               ))}
             </SelectContent>
           </Select>
-        </SettingsField>
-        <SettingsField label={t('agency.rebilling.item')} htmlFor="rebill-item" className="sm:col-span-1">
-          <Select value={item} onValueChange={(v) => setItem(REBILL_ITEMS.find((i) => i === v) ?? 'texts')}>
-            <SelectTrigger id="rebill-item">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {REBILL_ITEMS.map((i) => (
-                <SelectItem key={i} value={i}>
-                  {t(`agency.rebilling.items.${i}`)}
-                </SelectItem>
+        ) : null
+      }
+      footer={
+        <Button variant="primary" onClick={() => void save(false)} disabled={busy || changed.length === 0 || lines.some((l) => l.invalid)} data-testid="rebill-defaults-save">
+          {t('wallet.save')}
+        </Button>
+      }
+    >
+      <Loaded query={defaults} rows={5}>
+        {() => (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('agency.rebilling.item')}</TableHead>
+                <TableHead className="max-md:hidden">{t('agency.rebilling.youPay')}</TableHead>
+                <TableHead>{t('agency.rebilling.markup')}</TableHead>
+                <TableHead>{t('agency.rebilling.clientPays')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {lines.map((l) => (
+                <TableRow key={l.item} data-testid={`rebill-default-${l.item}`}>
+                  <TableCell className="whitespace-normal text-body-medium text-text md:whitespace-nowrap">
+                    {t(`agency.rebilling.items.${l.item}`)} <KindPrices item={l.item} markupBps={paidAt(l)} />
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap max-md:hidden">
+                    <Mono>{t(`agency.rebilling.per.${l.item}`, { price: unit(l.ourPrice) })}</Mono>
+                  </TableCell>
+                  <TableCell>
+                    <Input
+                      className="w-20 font-mono text-mono"
+                      inputMode="decimal"
+                      aria-label={t('agency.rebilling.markupFor', { item: t(`agency.rebilling.items.${l.item}`) })}
+                      aria-invalid={l.invalid || undefined}
+                      value={l.text}
+                      onChange={(e) => setTyped((all) => ({ ...all, [l.item]: e.target.value }))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    {l.invalid ? (
+                      <span role="alert" className="text-small text-danger">
+                        {t('agency.rebilling.markupMin')}
+                      </span>
+                    ) : paidAt(l) === null ? (
+                      <span className="text-text-muted">{t('agency.rebilling.nothing')}</span>
+                    ) : (
+                      <Mono className="text-text">{t(`agency.rebilling.per.${l.item}`, { price: unit({ ...l.ourPrice, amountMicros: Math.ceil((l.ourPrice.amountMicros * (paidAt(l) ?? 0)) / 10_000) }) })}</Mono>
+                    )}
+                  </TableCell>
+                </TableRow>
               ))}
-            </SelectContent>
-          </Select>
-        </SettingsField>
-        <SettingsField
-          label={t('agency.rebilling.markup')}
-          htmlFor="rebill-markup"
-          className="sm:col-span-1"
-          error={markup.trim() !== '' && bps === null ? t('agency.rebilling.markupMin') : null}
-        >
-          <Input
-            id="rebill-markup"
-            inputMode="decimal"
-            className="font-mono text-mono"
-            value={markup}
-            disabled={held === undefined}
-            onChange={(e) => setTyped({ at, text: e.target.value })}
-            aria-invalid={(markup.trim() !== '' && bps === null) || undefined}
-          />
-        </SettingsField>
-      </SettingsCardBody>
+            </TableBody>
+          </Table>
+        )}
+      </Loaded>
+      <RebillAsk stops={stops} onYes={() => void save(true)} onClose={() => setStops(null)} />
     </SettingsCard>
   );
 }
@@ -615,11 +686,11 @@ function SettingSource({ row, brand, plan }: { row: RebillRowData; brand: string
   return <span className="text-text-secondary">{row.rebilled ? follows : t('agency.rebilling.source.notRebilled', { follows })}</span>;
 }
 
-function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand: string; plan: string | null; showBrand: boolean }) {
+function RebillRow({ row, brand, plan }: { row: RebillRowData; brand: string; plan: string | null }) {
   const { t, format } = useApp();
   const api = useApi();
   const unit = useUnitPrice();
-  const { change } = useSettingsChange();
+  const { change, asking } = useRebillChange();
   const { item, name } = row;
   const own = row.from === 'sub-account';
   const ownBps = own && row.rebilled ? row.markupBps : null;
@@ -684,10 +755,6 @@ function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand:
       <TableCell>
         <span className="text-body-medium text-text">{name}</span>
       </TableCell>
-      {showBrand ? <TableCell className="text-text-secondary">{brand}</TableCell> : null}
-      <TableCell>
-        <Mono>{unit(row.ourPrice)}</Mono>
-      </TableCell>
       <TableCell>
         <form
           className="flex items-center gap-1.5"
@@ -721,12 +788,13 @@ function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand:
           ) : null}
         </form>
       </TableCell>
-      <TableCell>{row.price ? <Mono className="text-text">{unit(row.price)}</Mono> : <Mono className="text-text-muted">—</Mono>}</TableCell>
+      <TableCell>{row.price ? <Mono className="text-text">{t(`agency.rebilling.per.${item}`, { price: unit(row.price) })}</Mono> : <Mono className="text-text-muted">—</Mono>}</TableCell>
       <TableCell data-testid={`rebill-source-${name}`}>
         <SettingSource row={row} brand={brand} plan={plan} />
       </TableCell>
       <TableCell>
         <Switch checked={row.rebilled} aria-label={t('agency.rebilling.rebillForClient', { item: itemName, name })} onCheckedChange={(on) => void turn(on)} data-testid={`rebill-switch-${name}`} />
+        {asking}
       </TableCell>
       <TableCell>
         {own ? (
@@ -751,20 +819,20 @@ function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand:
 
 type RebillListInput = ToolInput<'rebilling.list'>;
 
-function RebillRows({ input, columns, brandOf, planOf, showBrand }: { input: RebillListInput; columns: number; brandOf: (id: string) => string; planOf: (id: string | null) => string | null; showBrand: boolean }) {
+function RebillRows({ input, brandOf, planOf }: { input: RebillListInput; brandOf: (id: string) => string; planOf: (id: string | null) => string | null }) {
   const page = useToolQuery('rebilling.list', input);
   if (page.data) {
     return (
       <>
         {page.data.rows.map((r) => (
-          <RebillRow key={r.subAccountId} row={r} brand={brandOf(r.brandId)} plan={planOf(r.clientPlanId)} showBrand={showBrand} />
+          <RebillRow key={r.subAccountId} row={r} brand={brandOf(r.brandId)} plan={planOf(r.clientPlanId)} />
         ))}
       </>
     );
   }
   return (
     <TableRow>
-      <TableCell colSpan={columns}>{page.error ? <ReadError error={page.error} onRetry={() => void page.refresh()} /> : <SkeletonRows rows={2} />}</TableCell>
+      <TableCell colSpan={6}>{page.error ? <ReadError error={page.error} onRetry={() => void page.refresh()} /> : <SkeletonRows rows={2} />}</TableCell>
     </TableRow>
   );
 }
@@ -784,8 +852,6 @@ function ClientsRebilling() {
   const last = useToolQuery('rebilling.list', lastCursor === undefined ? first : { ...first, cursor: lastCursor });
   const next = last.data?.cursor ?? null;
   const brandList = brands.data?.brands ?? [];
-  const many = brandList.length > 1;
-  const columns = many ? 8 : 7;
   const brandOf = (id: string) => brandList.find((b) => b.id === id)?.name ?? '';
   const planOf = (id: string | null) => (id === null ? null : (plans.data?.plans.find((p) => p.id === id)?.name ?? null));
   const segments = REBILL_ITEMS.map((i) => ({ id: i, label: t(`agency.rebilling.items.${i}`) }));
@@ -813,8 +879,6 @@ function ClientsRebilling() {
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('agency.rebilling.subAccount')}</TableHead>
-                  {many ? <TableHead>{t('agency.clients.brand')}</TableHead> : null}
-                  <TableHead>{t('agency.rebilling.youPay')}</TableHead>
                   <TableHead>{t('agency.rebilling.markup')}</TableHead>
                   <TableHead>{t('agency.rebilling.clientPays')}</TableHead>
                   <TableHead>{t('agency.rebilling.setting')}</TableHead>
@@ -826,7 +890,7 @@ function ClientsRebilling() {
               </TableHeader>
               <TableBody>
                 {[undefined, ...cursors].map((cursor) => (
-                  <RebillRows key={`${at}:${cursor ?? ''}`} input={cursor === undefined ? first : { ...first, cursor }} columns={columns} brandOf={brandOf} planOf={planOf} showBrand={many} />
+                  <RebillRows key={`${at}:${cursor ?? ''}`} input={cursor === undefined ? first : { ...first, cursor }} brandOf={brandOf} planOf={planOf} />
                 ))}
               </TableBody>
             </Table>
@@ -844,20 +908,21 @@ function ClientsRebilling() {
   );
 }
 
-function monthStart(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
-}
-
 function MarginReport() {
   const { t, format } = useApp();
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(new Date().toISOString().slice(0, 10));
+  const [from, setFrom] = useState<string>(() => firstDateOf(today('UTC'), 'month'));
+  const [to, setTo] = useState<string>(() => today('UTC'));
   const report = useToolQuery('rebilling.report', { from, to, by: 'month' });
   const totals = useMemo(() => {
     const rows = report.data?.rows ?? [];
-    const sum = (pick: (r: MarginRow) => MarginRow['cost'] | null) => sumByCurrency(rows.map(pick).filter((m): m is MarginRow['cost'] => m !== null));
-    return { cost: sum((r) => r.cost), charged: sum((r) => r.charged), margin: sum((r) => r.margin) };
+    const rebilled = rows.filter((r) => r.charged !== null);
+    const sum = (of: readonly MarginRow[], pick: (r: MarginRow) => MarginRow['cost'] | null) => sumByCurrency(of.map(pick).filter((m): m is MarginRow['cost'] => m !== null));
+    return {
+      cost: sum(rebilled, (r) => r.cost),
+      charged: sum(rebilled, (r) => r.charged),
+      margin: rebilled.some((r) => r.margin === null) ? null : sum(rebilled, (r) => r.margin),
+      notRebilled: sum(rows.filter((r) => r.charged === null), (r) => r.cost).filter((m) => m.amountMicros !== 0),
+    };
   }, [report.data]);
   return (
     <ListCard
@@ -874,6 +939,7 @@ function MarginReport() {
             {t('agency.rebilling.to')}
             <Input id="margin-to" type="date" className="w-40" value={to} onChange={(e) => setTo(e.target.value)} />
           </label>
+          <ZoneNote zone="UTC" />
           <span className="flex flex-wrap gap-x-4 gap-y-1 text-body text-text-secondary sm:ms-auto" data-testid="margin-totals">
             <span>
               {t('agency.rebilling.cost')} <Mono className="text-text">{moneyText(format, totals.cost)}</Mono>
@@ -882,8 +948,13 @@ function MarginReport() {
               {t('agency.rebilling.charged')} <Mono className="text-text">{moneyText(format, totals.charged)}</Mono>
             </span>
             <span>
-              {t('agency.rebilling.marginTotal')} <Mono className="text-text">{moneyText(format, totals.margin)}</Mono>
+              {t('agency.rebilling.marginTotal')} <Mono className="text-text">{totals.margin ? moneyText(format, totals.margin) : '—'}</Mono>
             </span>
+            {totals.notRebilled.length > 0 ? (
+              <span>
+                {t('agency.rebilling.notRebilled')} <Mono className="text-text">{moneyText(format, totals.notRebilled)}</Mono>
+              </span>
+            ) : null}
           </span>
         </>
       }
@@ -904,7 +975,7 @@ function MarginReport() {
             </TableHeader>
             <TableBody>
               {data.rows.map((r) => (
-                <TableRow key={`${r.subAccountId}-${r.period}-${r.kind}`}>
+                <TableRow key={`${r.subAccountId}-${r.period}-${r.kind}-${r.charged === null}`}>
                   <TableCell>{r.name}</TableCell>
                   <TableCell>
                     <Mono>{r.period}</Mono>

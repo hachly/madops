@@ -101,6 +101,17 @@ impl OutboxEvent {
     }
 }
 
+pub const ACCOUNT_NOW: &str = "coalesce((SELECT s.account_id FROM sub_accounts s WHERE s.id = e.sub_account_id), e.account_id)";
+
+pub async fn under_account_now(db: &Db, events: &[OutboxEvent]) -> Result<Vec<OutboxEvent>, Error> {
+    let ids: Vec<String> = events.iter().map(|e| e.event_id.clone()).collect();
+    let moved = db
+        .query(&format!("SELECT e.event_id, {ACCOUNT_NOW} AS account_id FROM outbox_events e WHERE e.event_id = ANY ($1::uuid[]) AND e.account_id <> {ACCOUNT_NOW}"), &[Param::array(&ids)])
+        .await?;
+    let now_in = |e: &OutboxEvent| moved.iter().find(|row| row.string("event_id") == e.event_id).map_or_else(|| e.account_id.clone(), |row| row.string("account_id"));
+    Ok(events.iter().map(|e| OutboxEvent { account_id: now_in(e), ..e.clone() }).collect())
+}
+
 pub async fn read_events(db: &Db, ids: &[String]) -> Result<Vec<OutboxEvent>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());

@@ -6,6 +6,7 @@ import { Badge, Button, Card, Icon, Mono, Notice, Select, SelectContent, SelectI
 import { Download, MessageSquare, Phone } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
+import { useAllowed } from '../../api/boot.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -15,9 +16,13 @@ import { PersonName } from '../../shared/people.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { Field, toolWords } from '../common.tsx';
 import type { KnowledgeGap, LiveAgent, ToolCallShown } from '../types.ts';
+import { useBuilder } from './drafts.ts';
 import { AGENT_READS, SectionCard } from './section.tsx';
 import { ReplyText } from './markdown.tsx';
+import { lookupOf, notesOf, ownToolWords } from './test-live.tsx';
+import { VersionChanges } from './version-changes.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 type LogEntry = ToolOutput<'live-ai-agents.log.list'>['entries'][number];
 type TimelineLine = LogEntry['timeline'][number];
@@ -25,6 +30,7 @@ type TimelineLine = LogEntry['timeline'][number];
 export function VersionsSection({ agent }: { agent: LiveAgent }) {
   const { t, format } = useApp();
   const act = useAct();
+  const { readOnly } = useBuilder();
   const versions = useToolQuery('live-ai-agents.versions.list', { id: agent.id });
   const [comparing, setComparing] = useState<number | null>(null);
   const list = versions.data?.versions ?? [];
@@ -53,7 +59,7 @@ export function VersionsSection({ agent }: { agent: LiveAgent }) {
                     {t('ai.agent.versions.changes')}
                   </Button>
                 ) : null}
-                {agent.liveVersion !== v.version ? (
+                {agent.liveVersion !== v.version && !readOnly ? (
                   <Button
                     size="sm"
                     onClick={() =>
@@ -66,35 +72,12 @@ export function VersionsSection({ agent }: { agent: LiveAgent }) {
                 ) : null}
               </span>
             </div>
-            {comparing === v.version ? <Changes agentId={agent.id} from={v.version - 1} to={v.version} /> : null}
+            {comparing === v.version ? <VersionChanges agent={agent} from={v.version - 1} to={v.version} /> : null}
           </li>
         ))}
       </ul>
     </SectionCard>
   );
-}
-
-function Changes({ agentId, from, to }: { agentId: string; from: number; to: number }) {
-  const { t } = useApp();
-  const compared = useToolQuery('live-ai-agents.versions.list', { id: agentId, compare: { from, to } });
-  if (!compared.data) return <Skeleton className="h-row w-full" />;
-  if (compared.data.changes.length === 0) return <p className="text-small text-text-muted">{t('ai.agent.versions.noChanges')}</p>;
-  return (
-    <ul className="flex flex-col gap-1 rounded-md bg-surface-subtle p-2">
-      {compared.data.changes.map((c) => (
-        <li key={c.path} className="flex flex-col gap-0.5 text-small">
-          <Mono className="text-mono-small text-text-secondary">{c.path}</Mono>
-          <span className="break-all text-text-muted">{shortJson(c.before)}</span>
-          <span className="break-all text-text">{shortJson(c.after)}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function shortJson(value: unknown): string {
-  const text = typeof value === 'string' ? value : JSON.stringify(value);
-  return text === undefined ? '—' : text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
 export function LogSection({ agent }: { agent: LiveAgent }) {
@@ -103,19 +86,21 @@ export function LogSection({ agent }: { agent: LiveAgent }) {
   const toast = useToast();
   const [which, setWhich] = useState<'all' | 'live' | 'test'>('all');
   const [open, setOpen] = useState<LogEntry | null>(null);
-  const log = useToolQuery('live-ai-agents.log.list', { id: agent.id, limit: 50, ...(which === 'all' ? {} : { test: which === 'test' }) });
+  const log = usePagedList('live-ai-agents.log.list', { id: agent.id, limit: 50, ...(which === 'all' ? {} : { test: which === 'test' }) });
   const exportLog = async () => {
     try {
       const { data } = await api.change('live-ai-agents.log.export', { id: agent.id });
       if (data.fileId) {
-        const file = await api.call('media.files.get', { id: data.fileId });
-        window.open(file.link.url, '_blank', 'noopener');
+        const link = await api.call('records.files.link', { fileId: data.fileId });
+        window.location.assign(link.url);
       } else toast({ message: t('ai.agent.log.exportRunning') });
     } catch (caught) {
       toast({ message: errorOf(caught).message, tone: 'danger' });
     }
   };
   const entries = log.data?.entries ?? [];
+  const { allowed } = useAllowed(['conversations.list']);
+  const hidden = which !== 'test' && allowed?.has('conversations.list') === false;
   return (
     <SectionCard
       id="log"
@@ -141,8 +126,9 @@ export function LogSection({ agent }: { agent: LiveAgent }) {
       </div>
       {log.error && !log.data ? <ReadNotice title={t('ai.readError')} error={log.error} /> : null}
       {log.loading ? <Skeleton className="h-row w-full" /> : null}
-      {log.data && entries.length === 0 ? <p className="text-body text-text-muted">{t('ai.agent.log.empty')}</p> : null}
+      {log.data && (hidden || entries.length === 0) ? <p className="text-body text-text-muted">{t(hidden ? 'approvals.hidden' : 'ai.agent.log.empty')}</p> : null}
       <LogRows entries={entries} onOpen={setOpen} />
+      {log.pager}
       {log.data && log.data.knowledgeGaps.length > 0 ? <Gaps gaps={log.data.knowledgeGaps} /> : null}
       {log.data && log.data.reviews.length > 0 ? (
         <Field label={t('ai.agent.log.reviews')}>
@@ -225,7 +211,7 @@ function EntryBody({ entry }: { entry: LogEntry }) {
         <Transcript lines={entry.transcript} />
       )}
       <ToolCalls calls={entry.toolCalls} />
-      <Timeline lines={entry.timeline} />
+      <Timeline lines={entry.timeline} calls={entry.toolCalls} />
       {entry.knowledge.length ? (
         <Field label={t('ai.agent.log.knowledge')}>
           <ul className="flex flex-col gap-1">
@@ -279,9 +265,15 @@ export function Transcript({ lines }: { lines: { from: 'contact' | 'agent' | 'us
   );
 }
 
-function Timeline({ lines }: { lines: TimelineLine[] }) {
+export function Timeline({ lines, calls }: { lines: TimelineLine[]; calls: ToolCallShown[] }) {
   const { t, format } = useApp();
   if (lines.length === 0) return null;
+  const notes = notesOf({ timeline: lines, toolCalls: calls }, t, format);
+  const toolLine = (line: TimelineLine) => {
+    const note = notes.get(line);
+    const ms = String(line.ms ?? 0);
+    return note ? (line.ms && lookupOf(line.tool ?? '') ? t('ai.agent.log.timeline.did', { did: note.text, ms }) : note.text) : t('ai.agent.log.timeline.tool', { tool: toolWords(line.tool ?? '', t), ms, outcome: line.outcome ?? '' });
+  };
   return (
     <Field label={t('ai.agent.log.timeline')}>
       <ol className="flex flex-col gap-1 text-small" data-testid="call-timeline">
@@ -291,7 +283,7 @@ function Timeline({ lines }: { lines: TimelineLine[] }) {
             {line.kind === 'turn' ? <span className="text-text">{t('ai.agent.log.timeline.turn', { ms: String(line.latencyMs ?? 0) })}</span> : null}
             {line.kind === 'tool' ? (
               <span className="text-text">
-                {t('ai.agent.log.timeline.tool', { tool: toolWords(line.tool ?? ''), ms: String(line.ms ?? 0), outcome: line.outcome ?? '' })}
+                {toolLine(line)}
                 {line.error ? <span className="text-danger"> · {line.error}</span> : null}
                 {line.link ? (
                   <>
@@ -323,7 +315,7 @@ export function ToolCalls({ calls }: { calls: ToolCallShown[] }) {
         {calls.map((call, i) => (
           <li key={i} className="flex flex-col gap-0.5 rounded-md border border-border px-2 py-1.5" data-testid="tool-call">
             <span className="flex flex-wrap items-center gap-2">
-              <span className="text-body text-text">{toolWords(call.tool)}</span>
+              <span className="text-body text-text">{ownToolWords(call, t) ?? toolWords(call.tool, t)}</span>
               <Badge tone={OUTCOME_TONE[call.outcome]}>{t(`ai.agent.outcome.${call.outcome}` as MessageKey)}</Badge>
             </span>
             {call.error ? <span className="text-small text-danger">{call.error.message}</span> : null}

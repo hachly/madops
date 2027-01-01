@@ -10,30 +10,36 @@ use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::js::{date_parse, node_base64};
-use madops_base::json::{JsonObject, iso_ms};
+use madops_base::front::start::host_of;
+use madops_base::json::{JsonObject, iso_ms, stringify};
 use madops_base::kit::{NewPublicToken, add_public_token};
 use madops_base::record::access::user_in_sub_account;
 use madops_base::record::attachments::{CreatedBy, OwnedFile, add_owned_file};
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place};
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, phone_country};
 use madops_base::seams::declared::{Done, OrRefused};
 use madops_base::seams::declared::phone::{Ability, BuyOptions, NumberQuery, NumberType, OfferedNumber, OpenedAccount};
 use madops_base::seams::declared::records::FilePlace;
 use madops_base::shared::js::to_lower;
+use madops_base::shared::phone::display_phone;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, Permission, PublicToken, ReserveRequest, RoleAction, Spends, Tool, ToolScope, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, Permission, PublicToken, ReserveRequest, RoleAction, Spends, TakesAway, Tool, ToolScope, UndoRule, VisitorEntry, handler};
+use madops_base::visit_source::source_of;
 use madops_base::z;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::calls::SOURCE;
-use crate::common::{Deps, GREETING_AUDIO_TYPES, Here, SETTINGS, ask_of, charge, configuration, event, guide_with, guided_at, here, invalid, js_number_value, kept_price, month_of, not_found, now_iso, phone_tool, priced_by, release_held};
-use crate::numbers::{CONNECT_NUMBER, DISCONNECT_NUMBER, NUMBER, add_number, check_target, default_recording, default_routing, number_of, numbers_of, release_at_carrier, release_number};
+use crate::common::{Deps, Here, SETTINGS, ask_of, charge, configuration, event, guide_with, guided_at, here, invalid, js_number_value, kept_price, month_of, not_found, now_iso, phone_tool, playable_type, priced_by, release_held};
+use crate::numbers::{AGENT_GET, CONNECT_NUMBER, DISCONNECT_NUMBER, NUMBER, add_number, check_answering, check_target, default_recording, default_routing, kind_of, number_of, numbers_of, release_at_carrier, release_number, steps_of, with_first};
 use crate::places::search_problem;
 use crate::prices::month_item;
 use crate::schemas;
-use crate::store::{InsertOptions, LoadOptions, Matching, Obj, SaveOptions, Where, by_key, insert, list, list_where, load, newest_page, outside_carrier, same, save, within_number_cap};
-use crate::tools::numbers::{carrier_account_of, keep_carrier_account};
+use crate::store::{InsertOptions, LoadOptions, Matching, Obj, SaveOptions, Where, by_key, insert, keep_answering, list, list_where, load, newest_page, outside_carrier, same, save};
+use crate::tools::numbers::{carrier_account_of, keep_apart, keep_carrier_account};
+use madops_base::json::str_in as s;
+use madops_base::json::string_of as text;
+use crate::common::kept_ok as kept;
 
 const REPORTING_SETTINGS: Permission = Permission { module: "reporting", action: RoleAction::ManageSettings };
 const PHONE_VIEW: Permission = Permission { module: "phone", action: RoleAction::View };
@@ -42,36 +48,17 @@ const REPORTING_VIEW: Permission = Permission { module: "reporting", action: Rol
 pub const POOL_TOKEN: &str = "phone.pool";
 pub const POOL_HOLD_MS: i64 = 30 * 60_000;
 
-fn s<'a>(data: &'a JsonObject, key: &str) -> Option<&'a str> {
-    data.get(key).and_then(Value::as_str)
-}
-
-fn text(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn kept(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
-}
-
-fn audio_type_ok(content_type: &str) -> bool {
-    GREETING_AUDIO_TYPES.contains(&to_lower(content_type).as_str())
-}
-
 pub async fn menu_recording(deps: &Deps, ctx: &Ctx, ivr_id: &str, audio: Option<&Value>) -> Result<Option<String>, Error> {
     let (Some(audio), Some(files), Some(links)) = (audio.filter(|a| !a.is_null()), deps.file_put(), deps.links()) else { return Ok(None) };
-    let content_type = audio.get("contentType").and_then(Value::as_str).unwrap_or("");
-    if !audio_type_ok(content_type) {
-        return Ok(None);
-    }
     let Here { db, place, .. } = here(ctx)?;
     let bytes = node_base64(audio.get("contentBase64").and_then(Value::as_str).unwrap_or(""));
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    let lowered = to_lower(content_type);
-    let mp3 = lowered == "audio/mpeg" || lowered == "audio/mp3";
+    let stated = || match to_lower(audio.get("contentType").and_then(Value::as_str).unwrap_or("")).as_str() {
+        "audio/mpeg" | "audio/mp3" => Some("audio/mpeg"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("audio/wav"),
+        _ => None,
+    };
+    let Some(content_type) = playable_type(&bytes).or_else(stated).filter(|_| !bytes.is_empty()) else { return Ok(None) };
+    let mp3 = content_type == "audio/mpeg";
     let digest = Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     let name = format!("greeting-{hex}.{}", if mp3 { "mp3" } else { "wav" });
@@ -100,7 +87,7 @@ pub async fn menu_recording(deps: &Deps, ctx: &Ctx, ivr_id: &str, audio: Option<
                         owner_kind: "phone-menu-greeting",
                         owner_id: ivr_id,
                         name: &name,
-                        content_type: if mp3 { "audio/mpeg" } else { "audio/wav" },
+                        content_type,
                         content: &bytes,
                         created_by: CreatedBy { kind: principal.kind.as_str().to_owned(), id: principal.id.clone() },
                     },
@@ -119,26 +106,109 @@ fn default_menu() -> JsonObject {
     menu
 }
 
-fn ivr_out(ivr: &Obj) -> Value {
+fn is_live(ivr: &Obj) -> bool {
+    ivr.get("live").is_some()
+}
+
+async fn answering_menu(db: &Db, where_: &Where, number: Option<&Obj>) -> Result<Option<Obj>, Error> {
+    for step in number.and_then(|n| n.data.get("routing")).and_then(|r| r.get("ring")).map(steps_of).unwrap_or_default() {
+        if let Some(id) = step.get("ivrId").and_then(Value::as_str)
+            && let Some(ivr) = load(db, where_, "ivr", id, LoadOptions::default()).await?.filter(is_live)
+        {
+            return Ok(Some(ivr));
+        }
+    }
+    Ok(None)
+}
+
+fn leads_to(menus: &[Obj], from: &Obj, to: &str) -> bool {
+    let mut opened = vec![from];
+    let mut at = 0;
+    while let Some(menu) = opened.get(at).copied() {
+        let targets = ["draft", "live"].map(|key| stringify(menu.data.get(key).unwrap_or(&Value::Null))).concat();
+        if targets.contains(to) {
+            return true;
+        }
+        let next: Vec<&Obj> = menus.iter().filter(|m| targets.contains(&m.id) && !opened.iter().any(|o| o.id == m.id)).collect();
+        opened.extend(next);
+        at += 1;
+    }
+    false
+}
+
+async fn go_live(ctx: &Ctx, db: &Db, where_: &Where, ivr: &Obj, data: JsonObject) -> Result<Value, Error> {
+    let changed = !same(&Value::Object(data.clone()), &Value::Object(ivr.data.clone()));
+    if changed {
+        keep_answering(db, s(&data, "numberId").unwrap_or("")).await?;
+    }
+    let number = load(db, where_, NUMBER, s(&data, "numberId").unwrap_or(""), LoadOptions { lock: true, trash: false }).await?;
+    let routing = number.as_ref().and_then(|n| n.get("routing"));
+    let routed = ["unanswered", "outsideHours"].iter().any(|key| routing.and_then(|r| r.get(*key)).is_some_and(|target| stringify(target).contains(&ivr.id)));
+    let now = answering_menu(db, where_, number.as_ref()).await?;
+    let answers = match &now {
+        None => !routed,
+        Some(now) if now.id == ivr.id => true,
+        Some(now) => {
+            let menus = list(db, where_, "ivr", false).await?;
+            let next = Obj { data: data.clone(), ..ivr.clone() };
+            !(routed || leads_to(&menus, now, &ivr.id)) || (leads_to(&menus, &next, &now.id) && ivr.created_at < now.created_at)
+        }
+    };
+    let saved = if changed { save(ctx, db, ivr, &data, SaveOptions::default()).await? } else { ivr.clone() };
+    let mut moved = false;
+    if answers
+        && let Some(number) = &number
+        && answering_menu(db, where_, Some(number)).await?.is_none_or(|now| now.id != ivr.id)
+    {
+        let ring = number.data.get("routing").and_then(|r| r.get("ring")).cloned().unwrap_or(Value::Null);
+        let mut first = steps_of(&ring);
+        first.pop();
+        first.retain(|step| kind_of(step) != "menu");
+        first.insert(first.iter().take_while(|step| kind_of(step) == "agent").count(), json!({ "kind": "menu", "ivrId": ivr.id }));
+        moved = save_ring(ctx, db, number, &with_first(&ring, first)).await?;
+    }
+    if !changed && !moved {
+        return kept(ctx, ivr_out(db, where_, ivr).await?);
+    }
+    ivr_out(db, where_, &saved).await
+}
+
+async fn save_ring(ctx: &Ctx, db: &Db, number: &Obj, ring: &Value) -> Result<bool, Error> {
+    let mut routing = object(number.data.get("routing"));
+    if routing.get("ring") == Some(ring) {
+        return Ok(false);
+    }
+    routing.insert("ring".into(), ring.clone());
+    let mut data = number.data.clone();
+    data.insert("routing".into(), Value::Object(routing));
+    save(ctx, db, number, &data, SaveOptions::default()).await?;
+    Ok(true)
+}
+
+async fn ivr_out(db: &Db, where_: &Where, ivr: &Obj) -> Result<Value, Error> {
+    let answers = is_live(ivr) && {
+        let number = load(db, where_, NUMBER, s(&ivr.data, "numberId").unwrap_or(""), LoadOptions::default()).await?;
+        answering_menu(db, where_, number.as_ref()).await?.is_some_and(|now| now.id == ivr.id)
+    };
     let versions: Vec<Value> = ivr
         .data
         .get("versions")
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|v| json!({ "version": v.get("version").cloned().unwrap_or(Value::Null), "publishedAt": v.get("publishedAt").cloned().unwrap_or(Value::Null) })).collect())
         .unwrap_or_default();
-    json!({
+    Ok(json!({
         "id": ivr.id,
         "numberId": ivr.data.get("numberId").cloned().unwrap_or(Value::Null),
         "name": ivr.data.get("name").cloned().unwrap_or(Value::Null),
+        "answers": answers,
         "draft": ivr.data.get("draft").cloned().unwrap_or(Value::Null),
         "live": ivr.data.get("live").cloned().unwrap_or(Value::Null),
         "liveVersion": ivr.data.get("liveVersion").cloned().unwrap_or(Value::Null),
         "versions": versions,
-    })
+    }))
 }
 
 pub struct PoolSource {
-    pub pool: Obj,
     pub pool_id: String,
     pub source: Option<String>,
     pub page: Option<String>,
@@ -154,9 +224,8 @@ pub async fn pool_source_of(db: &Db, where_: &Where, number_id: &str) -> Result<
     let shown = pool.data.get("shown").and_then(|s| s.get(number_id)).filter(|v| !v.is_null()).cloned();
     let pool_id = pool.id.clone();
     Ok(Some(match shown {
-        None => PoolSource { pool, pool_id, source: None, page: None, uncertain: true },
+        None => PoolSource { pool_id, source: None, page: None, uncertain: true },
         Some(shown) => PoolSource {
-            pool,
             pool_id,
             source: shown.get("source").and_then(Value::as_str).map(str::to_owned),
             page: shown.get("page").and_then(Value::as_str).map(str::to_owned),
@@ -167,7 +236,7 @@ pub async fn pool_source_of(db: &Db, where_: &Where, number_id: &str) -> Result<
 
 async fn check_menu(db: &Db, place: &Place, where_: &Where, menu: &JsonObject) -> Result<JsonObject, Error> {
     if let Some(audio) = menu.get("greeting").and_then(|g| g.get("audio")).filter(|a| !a.is_null())
-        && (!audio_type_ok(audio.get("contentType").and_then(Value::as_str).unwrap_or("")) || node_base64(audio.get("contentBase64").and_then(Value::as_str).unwrap_or("")).is_empty())
+        && playable_type(&node_base64(audio.get("contentBase64").and_then(Value::as_str).unwrap_or(""))).is_none()
     {
         return Err(invalid("menu.greeting.audio", "Give the menu a nonempty MP3 or WAV recording.").into());
     }
@@ -252,7 +321,7 @@ async fn ivr_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("liveVersion".into(), Value::Null);
     data.insert("versions".into(), json!([]));
     let made = insert(&ctx, db, &where_, "ivr", &data, InsertOptions::default()).await?;
-    Ok(ivr_out(&made))
+    ivr_out(db, &where_, &made).await
 }
 
 async fn ivr_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -261,11 +330,11 @@ async fn ivr_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let current = object(ivr.data.get("draft"));
     let draft = merged(&current, input.get("menu"));
     if same(&Value::Object(draft.clone()), &Value::Object(current)) {
-        return kept(&ctx, ivr_out(&ivr));
+        return kept(&ctx, ivr_out(db, &where_, &ivr).await?);
     }
     let mut data = ivr.data.clone();
     data.insert("draft".into(), Value::Object(draft));
-    Ok(ivr_out(&save(&ctx, db, &ivr, &data, SaveOptions::default()).await?))
+    ivr_out(db, &where_, &save(&ctx, db, &ivr, &data, SaveOptions::default()).await?).await
 }
 
 async fn ivr_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -273,22 +342,40 @@ async fn ivr_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Here { db, place, where_ } = here(&ctx)?;
     let ivr = ivr_of(db, &where_, &text(&input, "id").unwrap_or_default()).await?;
     let menu = check_menu(db, &place, &where_, &object(ivr.data.get("draft"))).await?;
-    if let Some(live) = ivr.data.get("live").filter(|l| !l.is_null())
-        && same(&Value::Object(menu.clone()), live)
-    {
-        return kept(&ctx, ivr_out(&ivr));
-    }
-    menu_recording(&deps, &ctx, &ivr.id, menu.get("greeting").and_then(|g| g.get("audio"))).await?;
-    let mut versions = ivr.data.get("versions").and_then(Value::as_array).cloned().unwrap_or_default();
-    let version = versions.last().and_then(|v| v.get("version")).and_then(Value::as_i64).unwrap_or(0) + 1;
-    versions.push(json!({ "version": version, "publishedAt": now_iso(&deps), "menu": menu }));
     let mut data = ivr.data.clone();
-    data.insert("live".into(), Value::Object(menu));
-    data.insert("liveVersion".into(), json!(version));
-    data.insert("versions".into(), Value::Array(versions));
-    let saved = save(&ctx, db, &ivr, &data, SaveOptions::default()).await?;
-    event(&ctx, "phone.ivr.published", json!({ "ivrId": ivr.id, "numberId": ivr.data.get("numberId").cloned().unwrap_or(Value::Null), "version": version }), Some(&ivr.id));
-    Ok(ivr_out(&saved))
+    data.insert("draft".into(), Value::Object(menu.clone()));
+    if ivr.get("live").is_none_or(|live| !same(&Value::Object(menu.clone()), live)) {
+        menu_recording(&deps, &ctx, &ivr.id, menu.get("greeting").and_then(|g| g.get("audio"))).await?;
+        let mut versions = ivr.data.get("versions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let version = versions.last().and_then(|v| v.get("version")).and_then(Value::as_i64).unwrap_or(0) + 1;
+        versions.push(json!({ "version": version, "publishedAt": now_iso(&deps), "menu": menu }));
+        data.insert("live".into(), Value::Object(menu));
+        data.insert("liveVersion".into(), json!(version));
+        data.insert("versions".into(), Value::Array(versions));
+        event(&ctx, "phone.ivr.published", json!({ "ivrId": ivr.id, "numberId": ivr.data.get("numberId").cloned().unwrap_or(Value::Null), "version": version }), Some(&ivr.id));
+    }
+    go_live(&ctx, db, &where_, &ivr, data).await
+}
+
+async fn ivr_unpublish(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let Here { db, where_, .. } = here(&ctx)?;
+    let ivr = ivr_of(db, &where_, &text(&input, "id").unwrap_or_default()).await?;
+    if !is_live(&ivr) {
+        return kept(&ctx, ivr_out(db, &where_, &ivr).await?);
+    }
+    let mut data = ivr.data.clone();
+    data.insert("live".into(), Value::Null);
+    data.insert("liveVersion".into(), Value::Null);
+    ivr_out(db, &where_, &save(&ctx, db, &ivr, &data, SaveOptions::default()).await?).await
+}
+
+async fn ivr_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = Deps::of(&ctx).await?;
+    let Here { db, where_, .. } = here(&ctx)?;
+    let ivr = ivr_of(db, &where_, &text(&input, "id").unwrap_or_default()).await?;
+    let out = json!({ "id": ivr.id, "name": ivr.data.get("name") });
+    save(&ctx, db, &ivr, &ivr.data, SaveOptions { deleted_at: Some(Some(now_iso(&deps))), ..SaveOptions::default() }).await?;
+    Ok(out)
 }
 
 async fn ivr_restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -301,23 +388,24 @@ async fn ivr_restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("version", format!("This menu has no version {}.", madops_base::json::js_number(wanted.as_f64().unwrap_or(f64::NAN)))).into());
     };
     let found_menu = found.get("menu").cloned().unwrap_or(Value::Null);
-    if ivr.data.get("liveVersion").and_then(Value::as_f64) == wanted.as_f64() && same(ivr.data.get("draft").unwrap_or(&Value::Null), &found_menu) {
-        return kept(&ctx, ivr_out(&ivr));
-    }
     let menu = check_menu(db, &place, &where_, &object(Some(&found_menu))).await?;
     menu_recording(&deps, &ctx, &ivr.id, menu.get("greeting").and_then(|g| g.get("audio"))).await?;
     let mut data = ivr.data.clone();
     data.insert("live".into(), Value::Object(menu.clone()));
     data.insert("liveVersion".into(), found.get("version").cloned().unwrap_or(Value::Null));
     data.insert("draft".into(), Value::Object(menu));
-    Ok(ivr_out(&save(&ctx, db, &ivr, &data, SaveOptions::default()).await?))
+    go_live(&ctx, db, &where_, &ivr, data).await
 }
 
 async fn ivr_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Here { db, where_, .. } = here(&ctx)?;
     let matching = text(&input, "numberId").map(|value| Matching { field: "numberId".into(), value });
     let page = newest_page(db, &where_, "ivr", &input, matching.as_ref()).await?;
-    Ok(json!({ "menus": page.items.iter().map(ivr_out).collect::<Vec<_>>(), "cursor": page.cursor }))
+    let mut menus = Vec::new();
+    for ivr in &page.items {
+        menus.push(ivr_out(db, &where_, ivr).await?);
+    }
+    Ok(json!({ "menus": menus, "cursor": page.cursor }))
 }
 
 fn pool_out(deps: &Deps, pool: &Obj) -> Value {
@@ -327,6 +415,7 @@ fn pool_out(deps: &Deps, pool: &Obj) -> Value {
         "name": pool.data.get("name").cloned().unwrap_or(Value::Null),
         "numberIds": pool.data.get("numberIds").cloned().unwrap_or(Value::Null),
         "ring": pool.data.get("ring").cloned().unwrap_or(Value::Null),
+        "allowedHosts": pool.get("allowedHosts").cloned().unwrap_or_else(|| json!([])),
         "script": format!("<script async src=\"{origin}/phone/pools/{}.js\" data-pool=\"{}\"></script>", pool.id, pool.id),
     })
 }
@@ -351,10 +440,9 @@ fn in_area(area_code: &Option<String>) -> String {
     }
 }
 
-async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count: i64, area_code: Option<String>) -> Result<Vec<String>, Error> {
+async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count: i64, area_code: Option<String>, ring: &Value) -> Result<Vec<String>, Error> {
     let Here { db, .. } = here(ctx)?;
     let Some(sub_account_id) = where_.sub_account_id.clone() else { return Err(Error::other("a pool buys numbers for a Sub-account")) };
-    within_number_cap(db, count).await?;
     let known = carrier_account_of(db, where_, deps).await?;
     let mut held: Vec<String> = Vec::new();
     for n in numbers_of(db, where_, None).await? {
@@ -365,6 +453,7 @@ async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count:
     }
     let carrier = deps.carrier.clone();
     let ask = ask_of(ctx);
+    let apart = (ctx.clone(), deps.clone());
     let asked: PoolBuy = outside_carrier(ctx, move || async move {
         let found = carrier
             .search(&NumberQuery { country: "US".into(), area_code: area_code.clone(), locality: None, contains: None, number_type: None, abilities: Some(vec![Ability::Voice]), limit: (count + held.len() as i64 + 10) as f64 })
@@ -383,7 +472,10 @@ async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count:
             None => Some(carrier.open_account(&sub_account_id, None).await?),
             Some(_) => None,
         };
-        let account = known.clone().or_else(|| opened.as_ref().map(|o| o.account.clone())).unwrap_or_default();
+        let account = match &opened {
+            Some(opened) => keep_apart(&apart.0, &apart.1, &sub_account_id, opened).await?,
+            None => known.unwrap_or_default(),
+        };
         let mut sold: Vec<Sold> = Vec::new();
         let mut refused: Option<String> = None;
         for offer in offered {
@@ -396,9 +488,6 @@ async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count:
             }
         }
         if (sold.len() as i64) < count {
-            for one in &sold {
-                carrier.release(&one.reference).await?;
-            }
             let why = match &refused {
                 None => String::new(),
                 Some(refused) => format!(": {refused}"),
@@ -414,7 +503,6 @@ async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count:
     if let Some(refused) = asked.refused {
         return Err(invalid("size", refused).into());
     }
-    within_number_cap(db, count).await?;
     let mut ids: Vec<String> = Vec::new();
     let mut months: Vec<(String, i64)> = Vec::new();
     let priced = priced_by(deps);
@@ -432,8 +520,9 @@ async fn buy_for(ctx: &Ctx, deps: &Deps, where_: &Where, pool_name: &str, count:
         data.insert("releasedAt".into(), Value::Null);
         data.insert("monthlyPriceMicros".into(), js_number_value(kept_price(deps, &ctx.tenant.account_id, offer_type, &offer.country, offer.monthly_price_micros).await));
         data.insert("emergencyAddress".into(), Value::Null);
-        data.insert("routing".into(), default_routing(None));
-        data.insert("forwarding".into(), Value::Null);
+        let mut routing = object(Some(&default_routing(None)));
+        routing.insert("ring".into(), ring.clone());
+        data.insert("routing".into(), Value::Object(routing));
         data.insert("recording".into(), default_recording());
         data.insert("campaignId".into(), Value::Null);
         data.insert("displayName".into(), Value::Null);
@@ -488,6 +577,30 @@ fn pool_reserve(input: &Value) -> Option<ReserveRequest> {
     Some(ReserveRequest { item: month_item(NumberType::Local, None, None), units: size, sub_account_id: None, hold_days: None })
 }
 
+fn hosts_of(listed: &Value) -> Result<Value, Error> {
+    let mut hosts: Vec<String> = Vec::new();
+    for (i, text) in listed.as_array().into_iter().flatten().enumerate() {
+        let text = text.as_str().unwrap_or("");
+        let Some(host) = host_of(text).filter(|h| h.contains('.')) else { return Err(invalid(&format!("allowedHosts.{i}"), format!("{text} is not a host name, such as www.example.com.")).into()) };
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(json!(hosts))
+}
+
+async fn in_service(db: &Db, where_: &Where, ids: &[String], lock: bool) -> Result<Vec<Obj>, Error> {
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(number) = load(db, where_, NUMBER, id, LoadOptions { lock, trash: false }).await?
+            && number.str("status") == Some("active")
+        {
+            found.push(number);
+        }
+    }
+    Ok(found)
+}
+
 async fn pool_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
     let area_code = text(&input, "areaCode");
@@ -497,18 +610,20 @@ async fn pool_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid(&problem.field, problem.message).into());
     }
     let Here { db, place, where_ } = here(&ctx)?;
-    let ring = check_target(db, &place, &where_, input.get("ring").unwrap_or(&Value::Null), "ring").await?;
+    let ring = check_answering(&ctx, db, &place, &where_, input.get("ring").unwrap_or(&Value::Null), "ring").await?;
+    let hosts = hosts_of(input.get("allowedHosts").unwrap_or(&Value::Null))?;
     let name = text(&input, "name").unwrap_or_default();
     let size = input.get("size").and_then(Value::as_i64).unwrap_or(0);
-    let number_ids = buy_for(&ctx, &deps, &where_, &name, size, area_code.clone()).await?;
+    let number_ids = buy_for(&ctx, &deps, &where_, &name, size, area_code.clone(), &ring).await?;
     let mut data = JsonObject::new();
     data.insert("name".into(), json!(name));
     data.insert("numberIds".into(), json!(number_ids));
     data.insert("ring".into(), ring);
+    data.insert("allowedHosts".into(), hosts);
     data.insert("areaCode".into(), json!(area_code));
     data.insert("shown".into(), json!({}));
     let made = insert(&ctx, db, &where_, "pool", &data, InsertOptions::default()).await?;
-    add_public_token(db, &NewPublicToken { kind: POOL_TOKEN.into(), value: Some(made.id.clone()), expires_at: None, uuid: false }).await?;
+    add_public_token(db, &NewPublicToken { kind: POOL_TOKEN.into(), value: Some(made.id.clone()), expires_at: None, plain: true }).await?;
     Ok(pool_out(&deps, &made))
 }
 
@@ -519,8 +634,9 @@ async fn pool_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(first) = load(db, &where_, "pool", &id, LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
     let ring = match input.get("ring") {
         None => None,
-        Some(ring) => Some(check_target(db, &place, &where_, ring, "ring").await?),
+        Some(ring) => Some(check_answering(&ctx, db, &place, &where_, ring, "ring").await?),
     };
+    let hosts = input.get("allowedHosts").map(hosts_of).transpose()?;
     let first_ids = number_ids(&first);
     let size = input.get("size").and_then(Value::as_i64);
     let name_given = text(&input, "name");
@@ -532,20 +648,13 @@ async fn pool_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let trimmed = name_given.as_deref().map(|n| madops_base::shared::js::trim(n).to_owned()).filter(|n| !n.is_empty());
         let pool_name = trimmed.unwrap_or_else(|| s(&first.data, "name").unwrap_or("").to_owned());
         let area_code = s(&first.data, "areaCode").map(str::to_owned);
-        added = buy_for(&ctx, &deps, &where_, &pool_name, size - first_ids.len() as i64, area_code).await?;
+        let ring = ring.as_ref().or(first.data.get("ring")).cloned().unwrap_or(Value::Null);
+        added = buy_for(&ctx, &deps, &where_, &pool_name, size - first_ids.len() as i64, area_code, &ring).await?;
     } else if let Some(size) = size
         && size < first_ids.len() as i64
     {
         dropped = first_ids[size.max(0) as usize..].to_vec();
-        let mut releasing = Vec::new();
-        for number_id in &dropped {
-            if let Some(number) = load(db, &where_, NUMBER, number_id, LoadOptions::default()).await?
-                && number.str("status") == Some("active")
-            {
-                releasing.push(number);
-            }
-        }
-        release_at_carrier(&ctx, &deps, &releasing).await?;
+        release_at_carrier(&ctx, &deps, &in_service(db, &where_, &dropped, false).await?).await?;
     }
     let Some(pool) = load(db, &where_, "pool", &id, LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
     let mut next = pool.data.clone();
@@ -556,7 +665,23 @@ async fn pool_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     if let Some(ring) = ring {
+        let was = pool.data.get("ring").cloned().unwrap_or(Value::Null);
+        if ring != was {
+            for number in in_service(db, &where_, &number_ids(&pool), true).await? {
+                let mine = number.data.get("routing").and_then(|r| r.get("ring")).cloned().unwrap_or(Value::Null);
+                if mine == was {
+                    save_ring(&ctx, db, &number, &ring).await?;
+                } else if with_first(&mine, Vec::new()) == with_first(&was, Vec::new()) {
+                    let mut first = steps_of(&mine);
+                    first.pop();
+                    save_ring(&ctx, db, &number, &with_first(&ring, first)).await?;
+                }
+            }
+        }
         next.insert("ring".into(), ring);
+    }
+    if let Some(hosts) = hosts {
+        next.insert("allowedHosts".into(), hosts);
     }
     let pool_ids = number_ids(&pool);
     if !added.is_empty() {
@@ -564,12 +689,8 @@ async fn pool_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     if !dropped.is_empty() {
         next.insert("numberIds".into(), json!(pool_ids.iter().filter(|id| !dropped.contains(id)).collect::<Vec<_>>()));
-        for number_id in &dropped {
-            if let Some(number) = load(db, &where_, NUMBER, number_id, LoadOptions { lock: true, trash: false }).await?
-                && number.str("status") == Some("active")
-            {
-                release_number(&ctx, db, &number, &deps, false).await?;
-            }
+        for number in in_service(db, &where_, &dropped, true).await? {
+            release_number(&ctx, db, &number, &deps, false).await?;
         }
     }
     if same(&Value::Object(next.clone()), &Value::Object(pool.data.clone())) {
@@ -577,6 +698,20 @@ async fn pool_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     release_held(&ctx, &format!("pool-months:{}:unbought", ctx.operation_id.as_deref().map_or_else(new_id, |id| operation_token(&ctx.tenant, id))))?;
     Ok(pool_out(&deps, &save(&ctx, db, &pool, &next, SaveOptions::default()).await?))
+}
+
+async fn pool_delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = Deps::of(&ctx).await?;
+    let Here { db, where_, .. } = here(&ctx)?;
+    let id = text(&input, "id").unwrap_or_default();
+    let Some(pool) = load(db, &where_, "pool", &id, LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
+    release_at_carrier(&ctx, &deps, &in_service(db, &where_, &number_ids(&pool), false).await?).await?;
+    let Some(pool) = load(db, &where_, "pool", &id, LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
+    for number in in_service(db, &where_, &number_ids(&pool), true).await? {
+        release_number(&ctx, db, &number, &deps, false).await?;
+    }
+    save(&ctx, db, &pool, &pool.data, SaveOptions { deleted_at: Some(Some(now_iso(&deps))), ..SaveOptions::default() }).await?;
+    Ok(json!({ "id": pool.id, "name": pool.data.get("name") }))
 }
 
 async fn pool_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -587,16 +722,9 @@ async fn pool_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn pool_show(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, place, where_ } = here(&ctx)?;
     let Some(pool) = load(db, &where_, "pool", &text(&input, "poolId").unwrap_or_default(), LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
-    let mut live: Vec<Obj> = Vec::new();
-    for number_id in number_ids(&pool) {
-        if let Some(number) = load(db, &where_, NUMBER, &number_id, LoadOptions::default()).await?
-            && number.str("status") == Some("active")
-        {
-            live.push(number);
-        }
-    }
+    let live = in_service(db, &where_, &number_ids(&pool), false).await?;
     if live.is_empty() {
         return Err(invalid("poolId", "This pool has no numbers in service.").into());
     }
@@ -624,13 +752,16 @@ async fn pool_show(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("poolId", "This pool has no numbers in service.").into());
     };
     let uncertain = if theirs.is_some() { shown.get(&picked.id).and_then(|e| e.get("uncertain")).and_then(Value::as_bool) == Some(true) } else { free.is_none() };
-    let entry = json!({ "at": iso_ms(now), "source": input.get("source").cloned().unwrap_or(Value::Null), "page": input.get("page").cloned().unwrap_or(Value::Null), "visitor": visitor, "uncertain": uncertain });
+    let page = input.get("page").and_then(Value::as_str);
+    let source = text(&input, "source").or_else(|| page.map(|page| source_of(page, input.get("referrer").and_then(Value::as_str)).source).filter(|s| s != "direct"));
+    let entry = json!({ "at": iso_ms(now), "source": source, "page": input.get("page").cloned().unwrap_or(Value::Null), "visitor": visitor, "uncertain": uncertain });
     let mut next_shown = shown.clone();
     next_shown.insert(picked.id.clone(), entry);
     let mut data = pool.data.clone();
     data.insert("shown".into(), Value::Object(next_shown));
     save(&ctx, db, &pool, &data, SaveOptions::default()).await?;
-    Ok(json!({ "numberId": picked.id, "number": picked.data.get("number").cloned().unwrap_or(Value::Null), "uncertain": uncertain }))
+    let number = picked.str("number").unwrap_or("");
+    Ok(json!({ "numberId": picked.id, "number": number, "shown": display_phone(number, Some(&phone_country(db, &place).await?)), "uncertain": uncertain }))
 }
 
 fn source_out(source: &Obj) -> Value {
@@ -743,6 +874,10 @@ fn list_page_with(extra: Vec<(&'static str, z::Schema)>) -> z::Schema {
     z::object(shape)
 }
 
+fn allowed_hosts() -> z::Schema {
+    z::array(z::string().max(300)).max(50)
+}
+
 pub fn tools() -> Vec<Tool> {
     let mut visitor_principals = PRINCIPALS.to_vec();
     visitor_principals.push(PrincipalKind::Visitor);
@@ -751,7 +886,7 @@ pub fn tools() -> Vec<Tool> {
             name: "ivr.create",
             title: "Draft a phone menu",
             description: "Drafts a phone menu for a number: a greeting (text read aloud or a recording), key presses that lead to Users, round-robin groups, voicemail, an outside number or another menu, hold music, retries and what happens on no input, and working hours. It answers the number's calls once published.",
-            input: z::object([("numberId", schemas::id()), ("name", z::string().trim().min(1)), ("menu", schemas::menu().partial().optional())]),
+            input: z::object([("numberId", schemas::id()), ("name", z::string().trim().min(1)), ("menu", schemas::menu(madops_base::shared::wall_clock::time_zone()).partial().optional())]),
             output: schemas::ivr(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
@@ -766,7 +901,7 @@ pub fn tools() -> Vec<Tool> {
             name: "ivr.update",
             title: "Change a phone menu draft",
             description: "Changes the draft of a phone menu. Calls keep following the live version until the draft is published.",
-            input: z::object([("id", schemas::id()), ("menu", schemas::menu().partial())]),
+            input: z::object([("id", schemas::id()), ("menu", schemas::menu(madops_base::shared::wall_clock::time_zone()).partial())]),
             output: schemas::ivr(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
@@ -780,7 +915,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "ivr.publish",
             title: "Publish a phone menu",
-            description: "Makes the draft the live menu as a new version; the number's calls follow it at once. An option whose target no longer exists, such as a User who has left, is refused by name, and the live version stays. A draft that is already live is kept as it is.",
+            description: "Makes the draft the live menu as a new version; the number's \"Calls go to\" (routing.ring on phone-numbers.update) names it at once, in place of the menu or people there, who take the calls again once it is unpublished. A menu that the one answering leads to, or that the number opens when nobody answers or outside working hours, is only made live. An option whose target no longer exists, such as a User who has left, is refused by name, and the live version stays. A draft that is already live is kept as it is.",
             input: z::object([("id", schemas::id())]),
             output: schemas::ivr(),
             scope: ToolScope::SubAccount,
@@ -790,6 +925,37 @@ pub fn tools() -> Vec<Tool> {
             copy: configuration(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(ivr_publish),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
+            name: "ivr.unpublish",
+            title: "Unpublish a phone menu",
+            description: "Takes a phone menu out of use: the number's calls go where its routing sends them, and options that open this menu go to voicemail. Its draft and versions stay, to publish again.",
+            input: z::object([("id", schemas::id())]),
+            output: schemas::ivr(),
+            scope: ToolScope::SubAccount,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Reversible,
+            permission: SETTINGS,
+            copy: configuration(),
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(ivr_unpublish),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
+            name: "ivr.delete",
+            title: "Delete a phone menu",
+            description: "Deletes a phone menu, live or not: the number's calls go where its routing sends them, and options that open this menu go to voicemail.",
+            input: z::object([("id", schemas::id())]),
+            output: z::object([("id", schemas::id()), ("name", z::string())]),
+            scope: ToolScope::SubAccount,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
+            permission: SETTINGS,
+            copy: configuration(),
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(ivr_delete),
             ..Tool::default()
         }),
         phone_tool(Tool {
@@ -810,7 +976,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "ivr.list",
             title: "List phone menus",
-            description: "The Sub-account's phone menus, newest first, or one number's (numberId): each with its draft, the live menu calls follow and its published versions. At most 100 a page.",
+            description: "The Sub-account's phone menus, newest first, or one number's (numberId): each with its draft, the live menu calls follow and its published versions. At most 200 a page.",
             input: list_page_with(vec![("numberId", schemas::id().optional())]),
             output: z::object([("menus", z::array(schemas::ivr())), ("cursor", z::string().nullable())]),
             scope: ToolScope::SubAccount,
@@ -838,14 +1004,14 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "number-pools.create",
             title: "Create a number pool",
-            description: "Buys a pool of numbers for call tracking. A small script on the Sub-account's pages shows each visitor a pool number by their source; a call to it is tied to that source and page. Each number's first month is charged to the Wallet.",
-            input: z::object([("name", z::string().trim().min(1)), ("size", z::number().int().min(1).max(50)), ("areaCode", z::string().trim().optional()), ("ring", schemas::target())]),
+            description: "Buys a pool of numbers for call tracking. A small script on the Sub-account's pages shows each visitor a pool number by their source, on the websites it lists (allowedHosts) and nowhere else; a call to it is tied to that source and page. Each number's first month is charged to the Wallet.",
+            input: z::object([("name", z::string().trim().min(1)), ("size", z::number().int().min(1).max(50)), ("areaCode", z::string().trim().optional()), ("ring", schemas::answering()), ("allowedHosts", allowed_hosts().optional())]),
             output: schemas::pool(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
             permission: SETTINGS,
-            includes: vec![CONNECT_NUMBER],
+            includes: vec![CONNECT_NUMBER, AGENT_GET],
             spends: Some(Spends { estimate: Arc::new(pool_create_estimate), reserve: Some(Arc::new(pool_reserve)), when_refused: None, named: None }),
             examples: vec![json!({ "name": "Ads pool", "size": 2, "ring": { "kind": "voicemail" } })],
             handler: handler(pool_create),
@@ -854,23 +1020,39 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "number-pools.update",
             title: "Change a number pool",
-            description: "Renames a pool, changes who its calls ring, or grows or shrinks it: added numbers are bought, removed ones are released to the trash.",
-            input: z::object([("id", schemas::id()), ("name", z::string().optional()), ("size", z::number().int().min(1).max(50).optional()), ("ring", schemas::target().optional())]),
+            description: "Renames a pool, changes who its calls go to (written to each of its numbers, except one sent elsewhere on its own) or the websites its script works on (allowedHosts, the whole list each time), or grows or shrinks it: added numbers are bought, removed ones are released to the trash.",
+            input: z::object([("id", schemas::id()), ("name", z::string().optional()), ("size", z::number().int().min(1).max(50).optional()), ("ring", schemas::answering().optional()), ("allowedHosts", allowed_hosts().optional())]),
             output: schemas::pool(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
             permission: SETTINGS,
-            includes: vec![CONNECT_NUMBER, DISCONNECT_NUMBER],
+            includes: vec![CONNECT_NUMBER, DISCONNECT_NUMBER, AGENT_GET],
             spends: Some(Spends { estimate: Arc::new(pool_update_estimate), reserve: Some(Arc::new(pool_reserve)), when_refused: None, named: None }),
             examples: vec![json!({ "id": EXAMPLE_ID, "name": "Search pool" }), json!({ "id": EXAMPLE_ID, "ring": { "kind": "voicemail" } })],
             handler: handler(pool_update),
             ..Tool::default()
         }),
         phone_tool(Tool {
+            name: "number-pools.delete",
+            title: "Delete a number pool",
+            description: "Deletes a pool and releases its numbers to the trash: they stop taking calls, and its script shows no number any more.",
+            input: z::object([("id", schemas::id())]),
+            output: z::object([("id", schemas::id()), ("name", z::string())]),
+            scope: ToolScope::SubAccount,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
+            permission: SETTINGS,
+            includes: vec![DISCONNECT_NUMBER],
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(pool_delete),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
             name: "number-pools.get",
             title: "Read a number pool",
-            description: "A pool, its numbers, who its calls ring, and the script for the Sub-account's pages.",
+            description: "A pool, its numbers, who its calls ring, the websites it works on, and the script for the Sub-account's pages.",
             input: z::object([("id", schemas::id())]),
             output: schemas::pool(),
             scope: ToolScope::SubAccount,
@@ -884,7 +1066,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "number-pools.list",
             title: "List number pools",
-            description: "The Sub-account's number pools, newest first, each with its numbers, who its calls ring and the script for its pages. At most 100 a page.",
+            description: "The Sub-account's number pools, newest first, each with its numbers, who its calls ring and the script for its pages. At most 200 a page.",
             input: z::object(schemas::list_page()),
             output: z::object([("pools", z::array(schemas::pool())), ("cursor", z::string().nullable())]),
             scope: ToolScope::SubAccount,
@@ -898,14 +1080,15 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "number-pools.show",
             title: "Show a visitor a pool number",
-            description: "What the pool's script on the Sub-account's pages calls for each visitor: picks the number to show them and records the source (an ad, a search, a link's utm_source) and the page it was shown for, so a call to it is tied to them. A visitor keeps their number for 30 minutes; another visitor meanwhile gets a number nobody holds. When every number is held, the least recently shown one is shown again and a call to it is marked uncertain.",
+            description: "What the pool's script on the Sub-account's pages calls for each visitor: picks the number to show them (shown: as people read it) and records the source (an ad, a search, a link's utm_source) and the page it was shown for, so a call to it is tied to them. A visitor keeps their number for 30 minutes; another visitor meanwhile gets a number nobody holds. When every number is held, the least recently shown one is shown again and a call to it is marked uncertain.",
             input: z::object([
                 ("poolId", schemas::id()),
                 ("source", z::string().trim().max(500).optional()),
                 ("page", z::string().trim().max(2_000).optional()),
+                ("referrer", z::string().trim().max(2_000).optional().describe("The page the visitor came from. With page, it gives the source when source is left out.")),
                 ("visitor", z::string().min(8).max(200).optional()),
             ]),
-            output: z::object([("numberId", schemas::id()), ("number", z::string()), ("uncertain", z::boolean())]),
+            output: z::object([("numberId", schemas::id()), ("number", z::string()), ("shown", z::string()), ("uncertain", z::boolean())]),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
             action_class: ActionClass::Irreversible,
@@ -921,7 +1104,14 @@ pub fn tools() -> Vec<Tool> {
                 may_call: Vec::new(),
                 own_object: false,
                 proves: None,
-                allowed_hosts: None,
+                allowed_hosts: Some(Arc::new(|input: Value, ctx: Ctx| {
+                    Box::pin(async move {
+                        let Here { db, where_, .. } = here(&ctx)?;
+                        let pool = load(db, &where_, "pool", &text(&input, "poolId").unwrap_or_default(), LoadOptions::default()).await?;
+                        let listed = pool.as_ref().and_then(|p| p.get("allowedHosts")).and_then(Value::as_array).cloned().unwrap_or_default();
+                        Ok(listed.iter().filter_map(Value::as_str).map(|h| h.strip_prefix("www.").unwrap_or(h)).flat_map(|h| [h.to_owned(), format!("www.{h}")]).collect())
+                    })
+                })),
             }),
             examples: vec![json!({ "poolId": EXAMPLE_ID, "source": "ads", "page": "https://example.com/pricing" })],
             handler: handler(pool_show),
@@ -960,7 +1150,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "call-tracking.sources.list",
             title: "List tracking sources",
-            description: "The Sub-account's call tracking sources, newest first, each with the number that serves it (none once taken off). At most 100 a page.",
+            description: "The Sub-account's call tracking sources, newest first, each with the number that serves it (none once taken off). At most 200 a page.",
             input: z::object(schemas::list_page()),
             output: z::object([("sources", z::array(schemas::tracking_source())), ("cursor", z::string().nullable())]),
             scope: ToolScope::SubAccount,

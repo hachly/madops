@@ -36,7 +36,7 @@ pub(crate) struct Overlay {
 
 impl Overlay {
     async fn allowed(&self, reader: &Reader, module: &str, action: RoleAction) -> Result<bool, Error> {
-        let decided = self.inner.check_for(CheckFor { tool: Some(reader.tool.clone()), permission: Some((module.to_owned(), action)), principal: Some(reader.principal.clone()), ..CheckFor::default() }).await?;
+        let decided = self.inner.check_for(CheckFor { tool: Some(reader.tool.clone()), permission: Some((module.to_owned(), action)), principal: Some(reader.principal.clone()), sight: true, ..CheckFor::default() }).await?;
         Ok(matches!(decided, CheckedFor::Allow(_)))
     }
 }
@@ -92,6 +92,12 @@ impl Services for Overlay {
         match &self.reader {
             Some(reader) => self.allowed(reader, module, action).await,
             None => self.inner.may_do(module, action).await,
+        }
+    }
+    async fn may_do_to_record(&self, module: &str, action: RoleAction) -> Result<bool, Error> {
+        match &self.reader {
+            Some(reader) => self.allowed(reader, module, action).await,
+            None => self.inner.may_do_to_record(module, action).await,
         }
     }
     async fn may_take(&self, module: &str, action: RoleAction) -> Result<bool, Error> {

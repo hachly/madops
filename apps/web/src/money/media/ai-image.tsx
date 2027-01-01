@@ -13,6 +13,7 @@ import { addMicros } from '../../i18n/format.ts';
 import { errorOf } from '../common.tsx';
 import { MEDIA_READS, type MediaFolder } from './types.ts';
 import { AiBox } from '../../shared/ai-box.tsx';
+import { useAiPrice } from '../../shared/ai-price.ts';
 
 const EXAMPLES = ['money.media.ai.example1', 'money.media.ai.example2', 'money.media.ai.example3', 'money.media.ai.example4'] as const;
 const MOST = 4;
@@ -54,9 +55,10 @@ export function AiImageDialog({ open, folder, onClose }: { open: boolean; folder
   };
 
   const busy = making !== null;
+  const price = useAiPrice(open ? 'picture' : null)(count);
   return (
     <Dialog open={open} onOpenChange={(next) => (next || busy ? null : onClose())}>
-      <DialogContent title={t('money.media.ai.title')} description={t('money.media.ai.paid')} closeLabel={t('shell.close')} data-testid="media-ai-dialog">
+      <DialogContent title={t('money.media.ai.title')} description={price === null ? t('money.media.ai.paid') : t('money.media.ai.price', { count, price })} closeLabel={t('shell.close')} data-testid="media-ai-dialog">
         <form
           className="flex flex-col gap-6"
           onSubmit={(e) => {

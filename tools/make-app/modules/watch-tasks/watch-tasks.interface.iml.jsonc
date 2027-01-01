@@ -1,0 +1,118 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Task ID"
+      },
+      {
+        "name": "title",
+        "type": "text",
+        "label": "Title"
+      },
+      {
+        "name": "description",
+        "type": "text",
+        "label": "Description"
+      },
+      {
+        "name": "dueAt",
+        "type": "date",
+        "label": "Due at"
+      },
+      {
+        "name": "priority",
+        "type": "text",
+        "label": "Priority"
+      },
+      {
+        "name": "done",
+        "type": "boolean",
+        "label": "Done"
+      },
+      {
+        "name": "completedAt",
+        "type": "date",
+        "label": "Completed at"
+      },
+      {
+        "name": "assigneeIds",
+        "type": "array",
+        "label": "Assignee IDs",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "recordIds",
+        "type": "array",
+        "label": "IDs of the Records it is about",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "projectId",
+        "type": "text",
+        "label": "Project ID"
+      },
+      {
+        "name": "parentId",
+        "type": "text",
+        "label": "Parent Task ID"
+      },
+      {
+        "name": "fields",
+        "type": "collection",
+        "label": "Custom fields"
+      },
+      {
+        "name": "statusId",
+        "type": "text",
+        "label": "Status ID"
+      },
+      {
+        "name": "tagIds",
+        "type": "array",
+        "label": "Tag IDs",
+        "spec": {
+          "type": "text"
+        }
+      }
+    ]
+  }
+]

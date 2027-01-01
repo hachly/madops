@@ -114,8 +114,44 @@ pub fn replace_merge_fields(text: &str, mut fill: impl FnMut(&MergeFieldUse) -> 
     let mut at = 0;
     for u in merge_field_uses(text, grammar) {
         out.push_str(&text[at..u.index]);
-        out.push_str(&fill(&u));
         at = u.index + u.whole.len();
+        let value = fill(&u);
+        if value.is_empty() && out.ends_with(' ') && text[at..].starts_with([',', '.', '!', '?']) {
+            out.truncate(out.trim_end_matches(' ').trim_end_matches(',').len());
+        }
+        out.push_str(&value);
     }
     if at == 0 { text.to_owned() } else { out + &text[at..] }
+}
+
+const CLOSES: [char; 9] = [' ', '\n', ',', '.', '!', '?', ';', ':', ')'];
+
+pub fn without_merge_fields(text: &str, gone: impl Fn(&MergeFieldUse) -> bool, grammar: MergeGrammar) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for u in merge_field_uses(text, grammar) {
+        if !gone(&u) {
+            continue;
+        }
+        out.push_str(&text[at..u.index]);
+        at = u.index + u.whole.len();
+        while let Some(mark) = ['*', '_'].into_iter().find(|m| out.ends_with(*m) && text[at..].starts_with(*m)) {
+            out.pop();
+            at += mark.len_utf8();
+        }
+        let rest = &text[at..];
+        if out.ends_with(' ') && (rest.is_empty() || rest.starts_with(CLOSES)) {
+            out.pop();
+        } else if out.is_empty() || out.ends_with(['\n', '>']) {
+            let after = rest.trim_start_matches([',', ' ']);
+            if after.len() < rest.len() {
+                at = text.len() - after.len();
+                if let Some(first) = after.chars().next().filter(|c| rest.starts_with(',') && *c != '{') {
+                    out.extend(first.to_uppercase());
+                    at += first.len_utf8();
+                }
+            }
+        }
+    }
+    out + &text[at..]
 }

@@ -4,8 +4,9 @@
 
 import { Badge, Card, cn, EmptyState, Icon, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
-import { ArrowUpRight, CalendarDays, CircleCheck, MessagesSquare } from 'lucide-react';
+import { ArrowUpRight, Boxes, CalendarDays, CircleCheck, MessagesSquare } from 'lucide-react';
 import { useEffect, type ComponentProps, type ReactNode } from 'react';
+import { InBusinessZone } from '../../shared/in-business-zone.tsx';
 import { AppLink, Loaded } from '../../account/parts.tsx';
 import { ReadCache, useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { useAllowed } from '../../api/boot.ts';
@@ -14,20 +15,20 @@ import { useApp } from '../../app-context.tsx';
 import { contactKind } from '../../records/kinds.ts';
 import { RecordAvatar } from '../../shared/contact-avatar.tsx';
 import { useContactPage, type ListedContact } from '../../shared/contact-page.ts';
+import { useVisitTime } from '../../shared/visit-time.ts';
 import type { WidgetInput } from './library.ts';
-import type { Widget, WidgetType } from './types.ts';
+import type { LiveListType, Widget, WidgetType } from './types.ts';
 
-export type LiveType = 'upcoming-bookings' | 'unread-conversations' | 'my-tasks';
-
-export const LIVE_READS: Readonly<Record<LiveType, ToolName>> = {
+export const LIVE_READS: Readonly<Record<LiveListType, ToolName>> = {
   'upcoming-bookings': 'calendars.bookings.list',
   'unread-conversations': 'conversations.list',
   'my-tasks': 'tasks.list',
+  'low-stock': 'payments.inventory.low',
 };
 
 export const LIVE_READ_LIST: readonly ToolName[] = Object.values(LIVE_READS);
 
-export const isLive = (type: WidgetType): type is LiveType => type in LIVE_READS;
+export const isLive = (type: WidgetType): type is LiveListType => type in LIVE_READS;
 
 const listLimit = (height: number) => Math.min(25, Math.max(3, height - 1));
 const bookingInput = (limit: number): ToolInput<'calendars.bookings.list'> => ({ filter: 'upcoming', limit });
@@ -66,7 +67,8 @@ export function usePrepareLists(widgets: readonly WidgetInput[] | null) {
         read('calendars.bookings.list', bookingInput(limit), (data) => contacts(data.bookings.map((b) => b.contactId)));
       } else if (widget.type === 'unread-conversations') {
         read('conversations.list', unreadInput(limit), (data) => contacts(data.conversations.filter((c) => c.unreadCount > 0).map((c) => c.contactId)));
-      } else read('tasks.list', taskInput(api.session.userId, limit));
+      } else if (widget.type === 'low-stock') read('payments.inventory.low', { limit });
+      else read('tasks.list', taskInput(api.session.userId, limit));
     }
     return () => { active = false; };
   }, [api, allowed, widgets]);
@@ -76,17 +78,17 @@ function Tile({ title, count, to, linkLabel, children, testId, className, menu }
   return (
     <Card
       data-testid={testId}
-      className={className}
+      className={cn('@container', className)}
       title={
-        <span className="inline-flex items-center gap-2">
-          {title}
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate">{title}</span>
           {count}
         </span>
       }
       actions={
         <AppLink href={to} aria-label={linkLabel} className={cn('flex items-center text-small text-text-accent hover:underline', menu && 'me-7')}>
-          <span className="max-sm:hidden">{linkLabel}</span>
-          <Icon icon={ArrowUpRight} size="sm" className="sm:hidden" />
+          <span className="hidden @sm:inline">{linkLabel}</span>
+          <Icon icon={ArrowUpRight} size="sm" className="@sm:hidden" />
         </AppLink>
       }
     >
@@ -110,7 +112,7 @@ function Row({ lead, primary, secondary, end, href }: { lead?: ReactNode; primar
   );
 }
 
-function ContactRow({ contact, loading, ...row }: Omit<ComponentProps<typeof Row>, 'lead' | 'primary'> & { contact: ListedContact | undefined; loading: boolean }) {
+function ContactRow({ contact, loading, ...row }: Omit<ComponentProps<typeof Row>, 'lead' | 'primary'> & { contact: ListedContact | Booking['contact'] | undefined; loading: boolean }) {
   const { t } = useApp();
   const name = (contact && contactKind.name(contact)) || t('shared.record.unnamed');
   return <Row {...row} lead={<RecordAvatar row={contact} name={name} size={32} />} primary={!contact && loading ? <Skeleton className="my-1 w-28" /> : name} />;
@@ -144,6 +146,7 @@ export function Bookings({ subAccountId, title, limit, className, menu = false }
   const { t, format } = useApp();
   const list = useToolQuery('calendars.bookings.list', bookingInput(limit));
   const calendars = useToolQuery('calendars.list', {});
+  const visitTime = useVisitTime();
   const contacts = useContactPage((list.data?.bookings ?? []).map(b => b.contactId));
   const calendarName = (b: Booking) => calendars.data?.calendars.find((c) => c.id === b.calendarId)?.name ?? '';
   return (
@@ -171,14 +174,17 @@ export function Bookings({ subAccountId, title, limit, className, menu = false }
                     {day.bookings.map((b) => (
                       <ContactRow
                         key={b.id}
-                        href={`/s/${subAccountId}/contacts/${b.contactId}`}
-                        contact={contacts.rows.get(b.contactId)}
+                        href={contacts.loading || contacts.rows.has(b.contactId) ? `/s/${subAccountId}/contacts/${b.contactId}` : `/s/${subAccountId}/calendars/appointments/${b.id}`}
+                        contact={contacts.rows.get(b.contactId) ?? b.contact ?? undefined}
                         loading={contacts.loading}
                         secondary={calendarName(b)}
                         end={
                           <>
                             {b.status !== 'booked' ? <Badge>{b.status}</Badge> : null}
-                            <span className="font-mono text-mono-small text-text-secondary">{format.time(new Date(b.start))}</span>
+                            <span className="flex flex-col items-end font-mono text-mono-small text-text-secondary">
+                              <span>{visitTime(b.calendarId, b.start)?.shown ?? format.time(new Date(b.start))}</span>
+                              <span>{visitTime(b.calendarId, b.start)?.there}</span>
+                            </span>
                           </>
                         }
                       />
@@ -239,7 +245,13 @@ export function Unread({ subAccountId, title, limit, className, menu = false }: 
   );
 }
 
-export function MyTasks({ subAccountId, userId, title, limit, className, menu = false }: ListProps & { userId: string }) {
+export const MyTasks = (props: ListProps & { userId: string }) => (
+  <InBusinessZone>
+    <TasksTile {...props} />
+  </InBusinessZone>
+);
+
+function TasksTile({ subAccountId, userId, title, limit, className, menu = false }: ListProps & { userId: string }) {
   const { t, format } = useApp();
   const tasks = useToolQuery('tasks.list', taskInput(userId, limit));
   const dueText = (at: Date, overdue: boolean): string => {
@@ -271,12 +283,50 @@ export function MyTasks({ subAccountId, userId, title, limit, className, menu = 
   );
 }
 
-export function LiveWidget({ widget, type, className }: { widget: Widget; type: LiveType; className?: string }) {
+function LowStock({ subAccountId, title, limit, className, menu = false }: ListProps) {
+  const { t, format } = useApp();
+  const list = useToolQuery('payments.inventory.low', { limit });
+  const count = list.data?.count ?? 0;
+  return (
+    <Tile
+      testId="low-stock"
+      menu={menu}
+      className={className}
+      title={title ?? t('home.lowStock')}
+      count={count > 0 ? <Badge tone="warning">{format.number(count)}</Badge> : null}
+      to={`/s/${subAccountId}/payments?type=inventory`}
+      linkLabel={t('home.openInventory')}
+    >
+      <Loaded query={list}>
+        {(data) =>
+          data.variants.length === 0 ? (
+            <EmptyState className="flex-1 py-8" icon={Boxes} title={t('home.noLowStock')} />
+          ) : (
+            <ul className="flex flex-col divide-y divide-border py-1">
+              {data.variants.map((v) => (
+                <Row
+                  key={v.id}
+                  href={`/s/${subAccountId}/payments/products/${v.productId}`}
+                  primary={v.productName}
+                  secondary={Object.values(v.options).join(' / ')}
+                  end={<span className={cn('text-small', v.stock === 0 ? 'text-danger' : 'text-text-secondary')}>{v.stock === 0 ? t('home.soldOut') : t('home.stockLeft', { count: format.number(v.stock) })}</span>}
+                />
+              ))}
+            </ul>
+          )
+        }
+      </Loaded>
+    </Tile>
+  );
+}
+
+export function LiveWidget({ widget, type, className }: { widget: Widget; type: LiveListType; className?: string }) {
   const { subAccountId } = useParams({ strict: false });
   const api = useOptionalApi();
   if (!subAccountId || !api) return null;
   const props = { subAccountId, title: widget.title, limit: listLimit(widget.layout.h), className, menu: true };
   if (type === 'upcoming-bookings') return <Bookings {...props} />;
   if (type === 'unread-conversations') return <Unread {...props} />;
+  if (type === 'low-stock') return <LowStock {...props} />;
   return <MyTasks {...props} userId={api.session.userId} />;
 }

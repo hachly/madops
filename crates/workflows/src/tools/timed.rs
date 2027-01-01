@@ -22,19 +22,22 @@ use madops_base::record::util::{EXAMPLE_ID, derived_id};
 use madops_base::seams::engine::{due_event, take_due};
 use madops_base::shared::wall_clock::is_time_zone;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::visibility::sees_everything;
 use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::js::Obj;
+use crate::catalogue::NAME_READS;
 use crate::listen::Firing;
+use crate::publishing::enrolled_kind;
 use crate::running::RecordOf;
 use crate::schemas::{id, key};
-use crate::store::{db_of, parse_definition_value};
-use crate::timed::{TIMED_KINDS, TIMED_TOOL, ZONE_READ, dates_of, keep_timed_event, next_after, next_scheduled, options_of, place_zone_of, replan_dates, replan_in_zone, stale_of, still_at, timed_key, timed_now, workflow_zone};
+use crate::store::{db_of, parse_definition_value, readable};
+use crate::timed::{TIMED_KINDS, TIMED_TOOL, ZONE_READ, dates_of, keep_timed_event, next_after, next_scheduled, once_by_date, options_of, place_zone_of, replan_dates, replan_in_zone, stale_of, still_at, timed_key, timed_now, workflow_zone};
+use crate::tools::appointments::date_came_again;
 use crate::tools::common::{MODULE, workflow_tool};
-use crate::tools::running::{Listener, enrol_one, workflow_sight};
+use crate::tools::running::{Listener, enrol_one, filter_holds, workflow_sight};
 
 const NOT_COPIED: &str = "It acts on Enrollments, which are never copied.";
 
@@ -115,19 +118,27 @@ impl Fire<'_> {
     }
 
     async fn enrol(&mut self, record: &RecordInfo, facts: Obj, values: Option<BTreeMap<String, Vec<String>>>) -> Result<(), Error> {
-        if !self.live || record.deleted_at.is_some() || !(self.sees)(record.owner_id.as_deref(), &record.follower_ids) {
+        if !self.live || self.trigger["start"].is_null() || record.deleted_at.is_some() || !(self.sees)(record.owner_id.as_deref(), &record.follower_ids) {
             return Ok(());
         }
         let kind = self.trigger.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
         let firing = Firing { kind: kind.clone(), record_kind: Some(record.kind.clone()), record_id: Some(record.id.clone()), facts, values, ..Firing::default() };
         let shown = self.sight.seen(&firing).await?;
+        if kind != "schedule" && !filter_holds(&self.sight, self.trigger.get("filter"), &shown).await? {
+            return Ok(());
+        }
         let trigger_id = self.trigger.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
         let at = iso_ms(self.at);
         let event_id = if kind == "schedule" { derived_id(&["workflows.schedule", &self.listener.id, &trigger_id, &at, &record.id]) } else { self.event_id.clone() };
         let mut facts = shown.facts.clone();
         facts.insert("eventId".into(), json!(event_id));
         facts.insert("at".into(), json!(at));
-        let made = enrol_one(self.ctx, &self.listener, &self.definition, &self.trigger, Some(RecordOf { id: record.id.clone(), kind: record.kind.clone() }), facts, &event_id, shown.needs.as_deref(), None).await?;
+        let again = if once_by_date(&self.trigger) { date_came_again(self.ctx, &self.listener.id, &self.definition, &self.trigger, &record.id).await? } else { None };
+        if let Some(id) = again {
+            self.enrolled.push(json!({ "workflowId": self.listener.id, "triggerId": trigger_id, "recordId": record.id, "enrollmentId": id }));
+            return Ok(());
+        }
+        let made = enrol_one(self.ctx, &self.listener, &self.definition, &self.trigger, Some(RecordOf { id: record.id.clone(), kind: record.kind.clone() }), facts, &event_id, shown.needs.as_deref(), None, None).await?;
         if let Some(made) = made {
             self.enrolled.push(json!({ "workflowId": self.listener.id, "triggerId": trigger_id, "recordId": record.id, "enrollmentId": made.id }));
         }
@@ -185,7 +196,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place_zone = place_zone_of(&ctx).await?;
     let came = at <= timed_now() + LEEWAY_MS;
     let sees = workflow_sees(db, &place.account_id, &listener.id).await?;
-    let sight = workflow_sight(&ctx, &place, &listener.id);
+    let sight = workflow_sight(&ctx, &place, &listener, &definition).await?;
     let kind = trigger.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
     let options = options_of(&trigger);
     let timed_data = |record_id: Option<&str>| -> Obj {
@@ -220,12 +231,13 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         let list_id = text_of(options.get("smartListId"));
         let list = match (&list_id, live) {
-            (Some(list_id), true) => load_smart_list(db, &place, list_id, false).await?,
+            (Some(list_id), true) => load_smart_list(db, &place, list_id, false).await?.filter(|l| l.deleted_at.is_none()).map(|l| (l.kind, l.filter)),
+            (None, true) => trigger.get("filter").filter(|f| !f.is_null()).map(|filter| ("contact".to_owned(), Some(filter.clone()))),
             _ => None,
         };
-        if live && list.as_ref().is_none_or(|l| l.deleted_at.is_some()) {
+        if live && list.is_none() {
             list_gone(&ctx, &listener.id, &name);
-        } else if let Some(list) = &list {
+        } else if let Some((list_kind, list_filter)) = &list {
             let fire_ref = &fire;
             let found_in_trash: Mutex<Vec<RecordInfo>> = Mutex::new(Vec::new());
             let in_trash_ref = &found_in_trash;
@@ -233,7 +245,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 db,
                 "The workflow's smart list kept changing as its scheduled start read it. It starts again shortly.",
                 || async move {
-                    let ids = list_ids(fire_ref.ctx, &fire_ref.place, &list.kind, list.filter.as_ref()).await?;
+                    let ids = list_ids(fire_ref.ctx, &fire_ref.place, list_kind, list_filter.as_ref()).await?;
                     let found = fire_ref.taken(&ids).await?;
                     if let Ok(mut seen) = in_trash_ref.lock() {
                         for (_, record) in found.0.iter().filter(|(_, record)| record.deleted_at.is_some()) {
@@ -245,7 +257,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     if !found.0.iter().any(|(_, record)| record.deleted_at.is_some()) {
                         return Ok(Taken::Done(found));
                     }
-                    let now = list_ids(fire_ref.ctx, &fire_ref.place, &list.kind, list.filter.as_ref()).await?;
+                    let now = list_ids(fire_ref.ctx, &fire_ref.place, list_kind, list_filter.as_ref()).await?;
                     Ok(if now.iter().any(|id| !found.has(id)) { Taken::MovedSince } else { Taken::Done(found) })
                 },
                 None,
@@ -264,7 +276,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 .map(|r| r.id)
                 .collect();
             if !in_trash.is_empty() {
-                skipped_in_trash(&ctx, &listener.id, &trigger_id, at, &list.kind, &in_trash);
+                skipped_in_trash(&ctx, &listener.id, &trigger_id, at, list_kind, &in_trash);
             }
         }
         keep_timed_event(db, &timed_key(&listener.id, &trigger_id, None), next_after(&trigger, &definition, None, at, place_zone.as_deref()), timed_data(None), None, None).await?;
@@ -273,7 +285,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
 
     let Some(record_id) = text_of(data.get("recordId")) else { return Ok(none(&ctx)) };
-    let finish = |fire: &Fire<'_>| if fire.enrolled.is_empty() { kept(&ctx, fire.out()) } else { fire.out() };
+    let finish = |fire: &Fire<'_>| if ctx.activity.recorded() { fire.out() } else { kept(&ctx, fire.out()) };
     if kind == "opportunity.stale" {
         let key = timed_key(&listener.id, &trigger_id, Some(&record_id));
         if !came {
@@ -296,7 +308,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let dated = dates_of(db, &place, &definition, &trigger, Some(std::slice::from_ref(&record_id)), place_zone.as_deref()).await?.into_iter().next();
     let key = timed_key(&listener.id, &trigger_id, Some(&record_id));
-    let record_kind = if kind == "task.due" { "task" } else { "contact" };
+    let record_kind = enrolled_kind(&trigger);
     if let Some(dated) = &dated
         && (!still_at(&trigger, dated, at) || !came)
     {
@@ -319,7 +331,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 Some(BTreeMap::from([("dueAt".to_owned(), vec!["dueAt".to_owned()]), ("title".to_owned(), vec!["title".to_owned()])]))
             } else {
                 facts.insert("field".into(), field.clone().filter(|f| !f.is_null()).unwrap_or(Value::Null));
-                facts.insert("date".into(), json!(dated.value));
+                facts.insert("date".into(), json!(madops_base::shared::js::slice(&dated.value, 0, Some(10))));
                 match &field {
                     Some(Value::String(field)) => Some(BTreeMap::from([("date".to_owned(), vec![field.clone()])])),
                     _ => None,
@@ -327,7 +339,7 @@ async fn fire(input: Value, ctx: Ctx) -> Result<Value, Error> {
             };
             fire.enrol(record, facts, values).await?;
         }
-        keep_timed_event(db, &key, next_after(&trigger, &definition, Some(dated), at, place_zone.as_deref()), timed_data(Some(&record_id)), Some(record_kind), Some(&record_id)).await?;
+        keep_timed_event(db, &key, next_after(&trigger, &definition, Some(dated), at, place_zone.as_deref()), timed_data(Some(&record_id)), Some(&record_kind), Some(&record_id)).await?;
     }
     Ok(finish(&fire))
 }
@@ -360,7 +372,8 @@ async fn zone_changed(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let Some(Value::String(zone)) = zone.filter(|z| z.as_str().is_some_and(is_time_zone)) else { return Ok(none(&ctx)) };
     for row in rows.iter().map(Listener::from_row) {
-        replan_in_zone(db, &place, &row.id, &parse_definition_value(&row.definition)?, Some(&zone)).await?;
+        let Some(definition) = readable(parse_definition_value(&row.definition))? else { continue };
+        replan_in_zone(db, &place, &row.id, &definition, Some(&zone)).await?;
     }
     Ok(kept(&ctx, json!({ "workflows": rows.len() })))
 }
@@ -377,7 +390,7 @@ pub fn tools() -> Vec<Tool> {
         undo: UndoRule::none("An Enrollment a trigger started is ended with workflows.enrollments.remove."),
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::View },
-        platform_calls: vec![ZONE_READ],
+        platform_calls: [&[ZONE_READ][..], &NAME_READS].concat(),
         copy: CopyRule::not_applicable(NOT_COPIED),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "workflows.timed.due", "recordKind": null, "recordId": null, "data": { "workflowId": EXAMPLE_ID, "triggerId": "schedule" }, "activityId": null, "occurredAt": "2026-11-06T09:00:00.000Z" })],
         handler: handler(fire),
@@ -395,6 +408,7 @@ pub fn tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         permission: Permission { module: MODULE, action: RoleAction::View },
         on_events: vec![ZONE_CHANGED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec![CLIENT_READ],
         copy: CopyRule::not_applicable(NOT_COPIED),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ZONE_CHANGED, "recordKind": "client", "recordId": EXAMPLE_ID })],

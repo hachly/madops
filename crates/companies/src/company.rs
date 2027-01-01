@@ -10,7 +10,7 @@ use madops_base::error::{Error, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::{JsonObject, same_value};
 use madops_base::record::{
-    FieldDef, LoadFields, LoadedRecord, Place, SaveOptions, SharedState, StateChange, TagRow, UndoItem, VisibleOptions, apply_values, bump_versions, can_see, check_required,
+    FieldDef, LoadFields, LoadedRecord, Place, SaveOptions, SharedState, StateChange, TagRow, UndoItem, VisibleOptions, apply_values, bump_versions, can_see, check_required, fills_in,
     db_of, default_owner, ensure_tags, find_records, hidden_keys, invalid, json_object, load_fields, one, place_of, record_lines, require_staff, save_states, state_of, tag_names,
     text,
 };
@@ -57,6 +57,7 @@ pub fn new_typed(input: &Value, path: &str, country: Option<&str>) -> Result<Typ
         email: email.map(|e| checked_email(&e, &at("email"))).transpose()?,
         city: text_of(input.get("city")),
         address,
+        tax_number: text_of(input.get("taxNumber")),
         auto_created: false,
     })
 }
@@ -143,7 +144,9 @@ pub struct Extras<'a> {
 pub async fn add_company(ctx: &Ctx, db: &Db, place: &Place, typed: &Typed, extras: Extras<'_>, path: &str) -> Result<String, Error> {
     let Fields { defs, hidden } = fields_for(ctx, db, place).await?;
     let fields = apply_values(&defs, &JsonObject::new(), &extras.fields.unwrap_or_default(), &hidden, &format!("{path}fields"))?;
-    check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    if fills_in(ctx) {
+        check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    }
     let names = tag_names(&extras.tags.unwrap_or_default(), &format!("{path}tags"))?;
     if let Some(owner) = extras.owner_id {
         require_staff(db, place, owner, &format!("{path}ownerId")).await?;

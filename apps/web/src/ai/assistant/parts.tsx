@@ -269,8 +269,8 @@ export function TextingCard() {
         {state?.status === 'linked' ? (
           <Notice
             tone="success"
-            title={t('ai.assistant.texting.linked', { phone: state.phone })}
-            description={state.assistantAddresses.map((a) => `${t(`conversations.channel.${a.channel}` as MessageKey)} ${a.address}`).join(' · ')}
+            title={t('ai.assistant.texting.linked', { phone: displayPhone(state.phone) })}
+            description={state.assistantAddresses.map((a) => `${t(`conversations.channel.${a.channel}` as MessageKey)} ${displayPhone(a.address)}`).join(' · ')}
           />
         ) : null}
         {state?.status === 'failed' ? <Notice tone="danger" title={t('ai.assistant.texting.wrongCode', { tries: state.triesLeft })} /> : null}
@@ -316,6 +316,14 @@ export function AssistantGrant() {
   const grants = useToolQuery('grants.list', {});
   const grant = (grants.data?.grants ?? []).find((g) => g.clientId === 'in-app-assistant' && g.sponsorId === session?.userId && g.status === 'active') ?? null;
   const [cap, setCap] = useState<number | null>(null);
+  const saveCap = (spendingCap: { amountMicros: number; currency: string } | null) =>
+    grant &&
+    void act({
+      tool: 'grants.update',
+      input: { id: grant.id, spendingCap },
+      done: () => t(spendingCap ? 'ai.assistant.grant.capSaved' : 'ai.assistant.grant.capCleared'),
+      refresh: ['grants.list'],
+    }).then((done) => done && setCap(null));
   return (
     <Card id="grant" title={t('ai.assistant.section.grant')} data-flat className="-mx-4 scroll-mt-4" data-testid="assistant-grant">
       <div className="flex flex-col gap-3 p-3">
@@ -362,19 +370,16 @@ export function AssistantGrant() {
                   size="sm"
                   variant="primary"
                   disabled={cap === null}
-                  onClick={() =>
-                    cap !== null &&
-                    void act({
-                      tool: 'grants.update',
-                      input: { id: grant.id, spendingCap: { amountMicros: cap, currency: grant.spendingCap?.currency ?? grant.spent.currency } },
-                      done: () => t('ai.assistant.grant.capSaved'),
-                      refresh: ['grants.list'],
-                    }).then((done) => done && setCap(null))
-                  }
+                  onClick={() => cap !== null && saveCap({ amountMicros: cap, currency: grant.spendingCap?.currency ?? grant.spent.currency })}
                   data-testid="assistant-cap-save"
                 >
                   {t('ai.save')}
                 </Button>
+                {grant.spendingCap ? (
+                  <Button size="sm" variant="ghost" onClick={() => saveCap(null)} data-testid="assistant-cap-clear">
+                    {t('ai.assistant.grant.clearCap')}
+                  </Button>
+                ) : null}
               </div>
             </Field>
           </>

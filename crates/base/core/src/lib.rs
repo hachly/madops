@@ -9,6 +9,7 @@ pub mod clock;
 pub mod collate;
 pub mod context;
 pub mod db;
+pub mod digest;
 pub mod error;
 pub mod event_jobs;
 #[cfg(feature = "harness")]
@@ -16,7 +17,9 @@ pub mod harness;
 pub mod ids;
 pub mod js;
 pub mod json;
+pub mod log;
 mod marks;
+pub mod memo;
 pub mod money;
 pub mod origins;
 pub mod outside;

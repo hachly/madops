@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
-use madops_base::context::Ctx;
+use madops_base::context::{BusinessEventInput, Ctx};
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, parse_instant_ms};
@@ -17,7 +17,7 @@ use madops_base::params;
 use madops_base::record::hooks::{MergeCheck, RecordMerge};
 use madops_base::record::state::{RecordUndoTarget, Restored};
 use madops_base::record::{Place, changed, db_of, one, rows};
-use madops_base::shared::wall_clock::{date_of, instant_at, is_time_zone};
+use madops_base::shared::wall_clock::{TIME_ZONE_WANTED, date_of, instant_at, is_full_time_zone_name};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
@@ -31,10 +31,93 @@ pub const ROOM_KIND: &str = "sites-webinar-room";
 pub const REGISTERED: &str = "sites.webinar.registered";
 pub const REGISTERED_AGAIN: &str = "sites.webinar.registered-again";
 pub const REMINDER_DUE: &str = "sites.webinar.reminder-due";
+pub const MOVED: &str = "sites.webinar.moved";
+pub const SESSION_OVER: &str = "sites.webinar.session-over";
+pub const ATTENDED: &str = "sites.webinar.attended";
+pub const MISSED: &str = "sites.webinar.missed";
 pub const JOIN_EARLY_MS: i64 = 10 * 60_000;
 pub const WATCH_GRACE_MS: i64 = 2 * 3_600_000;
 pub const REMINDERS_MS: [i64; 2] = [24 * 3_600_000, 3_600_000];
 pub const DEFAULT_MINUTES: i64 = 60;
+pub const REPLAY_DAYS: i64 = 7;
+
+pub fn duration_of(session: Option<&Value>) -> i64 {
+    session.and_then(|s| s.get("durationMinutes")).and_then(Value::as_i64).unwrap_or(DEFAULT_MINUTES)
+}
+
+pub fn end_of(session: Option<&Value>, at: i64) -> i64 {
+    at + duration_of(session) * 60_000
+}
+
+pub struct Replay {
+    pub on: bool,
+    pub days: i64,
+    pub email: bool,
+}
+
+pub fn replay_of(settings: &Value) -> Replay {
+    let kept = settings.get("webinar").and_then(|w| w.get("replay"));
+    let is = |key: &str| kept.and_then(|r| r.get(key)).and_then(Value::as_bool).unwrap_or(false);
+    Replay { on: is("on"), days: kept.and_then(|r| r.get("days")).and_then(Value::as_i64).unwrap_or(REPLAY_DAYS), email: is("email") }
+}
+
+impl Replay {
+    pub fn out(&self) -> Value {
+        json!({ "on": self.on, "days": self.days, "email": self.email })
+    }
+    pub fn until(&self, end: i64) -> i64 {
+        end + self.days * 24 * 3_600_000
+    }
+}
+
+pub fn over(session: Option<&Value>, at: i64, now: i64) -> bool {
+    now >= end_of(session, at) + WATCH_GRACE_MS
+}
+
+pub fn session_named(settings: &Value, id: &str) -> Option<Value> {
+    sessions_of(settings).into_iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+}
+
+pub fn time_now(session: Option<&Value>, registered_for: i64, now: i64) -> i64 {
+    let Some(session) = session.filter(|s| now < end_of(Some(s), registered_for)) else { return registered_for };
+    if let Some(once) = starts_at(session).and_then(madops_base::js::date_parse) {
+        return once;
+    }
+    let Some(r) = recurrence_of(session) else { return registered_for };
+    let same_day = instant_at(&date_of(registered_for, &r.time_zone), &r.starts_at, &r.time_zone);
+    if is_occurrence(session, same_day) {
+        same_day
+    } else if now >= registered_for {
+        registered_for
+    } else {
+        next_occurrence(session, registered_for).unwrap_or(registered_for)
+    }
+}
+
+pub async fn tell_moved(ctx: &Ctx, place: &Place, project_id: &str) -> Result<(), Error> {
+    let found = rows(
+        db_of(ctx)?,
+        "SELECT r.id, r.session_id, r.starts_at, p.settings FROM sites_webinar_registrants r JOIN sites_projects p ON p.id = r.project_id AND p.sub_account_id = r.sub_account_id
+          WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.project_id = $3 ORDER BY r.id",
+        params![&place.sub_account_id, &place.account_id, project_id],
+    )
+    .await?;
+    for row in found {
+        let session = session_named(&row.value("settings"), &row.string("session_id"));
+        let was = row.ms("starts_at").unwrap_or(0);
+        if time_now(session.as_ref(), was, ctx.now()) != was {
+            ctx.activity.event(registrant_event(MOVED, &row.string("id"), json!({ "webinarId": project_id, "sessionId": row.string("session_id") })));
+        }
+    }
+    Ok(())
+}
+
+pub fn registrant_event(type_: &str, record_id: &str, data: Value) -> BusinessEventInput {
+    let mut out = BusinessEventInput::new(type_, data.as_object().cloned().unwrap_or_default());
+    out.record_kind = Some(REGISTRANT_KIND.to_owned());
+    out.record_id = Some(record_id.to_owned());
+    out
+}
 
 pub fn registrant_logged_as(snapshot: Value, hidden: &BTreeSet<String>) -> Value {
     match snapshot {
@@ -151,7 +234,7 @@ pub fn local_time_problem(time: &str) -> Option<String> {
 }
 
 pub fn time_zone_problem(zone: &str) -> Option<String> {
-    if is_time_zone(zone) { None } else { Some("A named IANA time zone, such as Europe/Paris.".into()) }
+    if is_full_time_zone_name(zone) { None } else { Some(TIME_ZONE_WANTED.into()) }
 }
 
 fn floating(date: &str) -> i64 {
@@ -216,10 +299,6 @@ pub fn next_occurrence(session: &Value, from: i64) -> Option<i64> {
     None
 }
 
-pub fn today_in(zone: &str, now: i64) -> String {
-    date_of(now, zone).into_string()
-}
-
 fn hmac(key: &[u8], text: &[u8]) -> Vec<u8> {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).unwrap_or_else(|_| unreachable!("HMAC takes a key of any length"));
     mac.update(text);
@@ -232,13 +311,35 @@ pub fn watch_token(key: &[u8], project_id: &str, registrant_id: &str) -> String 
     format!("{}{mac}", project_id.replace('-', ""))
 }
 
-static WATCH_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9a-f]{32})[A-Za-z0-9_-]{43}$").unwrap_or_else(|_| unreachable!()));
+pub fn device_pass(key: &[u8], registrant_id: &str, device_hash: &str) -> String {
+    URL_SAFE_NO_PAD.encode(hmac(&hmac(key, b"sites.webinar.device"), format!("{registrant_id}\n{device_hash}").as_bytes()))
+}
+
+static WATCH_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(([0-9a-f]{32})[A-Za-z0-9_-]{43})([A-Za-z0-9_-]{43})?$").unwrap_or_else(|_| unreachable!()));
+
+pub fn watch_parts(token: &str) -> (&str, Option<&str>) {
+    let parts = WATCH_TOKEN.captures(token);
+    let part = |n: usize| parts.as_ref().and_then(|p| p.get(n)).map(|m| m.as_str());
+    (part(1).unwrap_or(token), part(3))
+}
 
 pub fn webinar_of_token(token: &str) -> Option<String> {
-    let hex = WATCH_TOKEN.captures(token)?.get(1)?.as_str();
+    let hex = WATCH_TOKEN.captures(token)?.get(2)?.as_str();
     Some(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
 
 pub fn room_name(project_id: &str, session_id: &str, starts_at: i64) -> String {
     format!("webinar-{project_id}-{session_id}-{starts_at}")
+}
+
+pub fn square_corners(html: &str) -> String {
+    let mut out = html.to_owned();
+    for (before, after) in [
+        ("border:1px solid var(--colour-accent);", ";cursor:pointer}.ps-webinar-slot:has"),
+        ("border:1px solid var(--colour-accent);", ";background:var(--colour-background);color:var(--colour-text)}\n.ps-webinar-register"),
+        ("min-height:420px;border:0;", ";background:#000}"),
+    ] {
+        out = out.replace(&format!("{before}border-radius:var(--radius-button){after}"), &format!("{before}border-radius:min(var(--radius-button),14px){after}"));
+    }
+    out
 }

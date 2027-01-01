@@ -6,7 +6,10 @@ use std::sync::LazyLock;
 
 use madops_base::context::{CallResult, Ctx, NestedCallOptions};
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::record::not_found;
+use madops_base::record::{HEARD_NAME, not_found};
+use madops_base::shared::is_email_shaped;
+use madops_base::shared::js::trim;
+use madops_base::shared::person_name::SplitName;
 use madops_base::shared::phone::is_e164;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -36,19 +39,9 @@ pub async fn call_tool(
     }
 }
 
-pub async fn must_call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, Error> {
-    Ok(call_tool(ctx, name, input, None).await?.into_result()?)
-}
-
-pub fn code_of(result: &CallResult) -> Option<ErrorCode> {
-    match result {
-        CallResult::Err(e) => Some(e.code),
-        CallResult::Ok { .. } => None,
-    }
-}
-
-pub fn data_of(result: &CallResult) -> Value {
-    result.data().cloned().unwrap_or(Value::Null)
+pub async fn call_with_heard_name(ctx: &Ctx, name: &str, input: Value, key: Option<&str>) -> Result<CallResult, Error> {
+    let options = NestedCallOptions { key: key.map(str::to_owned), visitor_field_keys: Some(vec![HEARD_NAME.to_owned()]), ..NestedCallOptions::default() };
+    ctx.tools().call_with(name, input, options).await
 }
 
 pub const WHATSAPP_CALLS: &str = "phone.whatsapp-numbers.add";
@@ -91,8 +84,7 @@ fn present(value: Option<&Value>) -> Option<Value> {
 }
 
 pub async fn sms_verdict(ctx: &Ctx, input: Value) -> Result<SmsVerdict, Error> {
-    let result = call_tool(ctx, SMS_ESTIMATE, input, None).await?;
-    let Some(data) = result.data() else {
+    let Some(data) = call_tool(ctx, SMS_ESTIMATE, input, None).await?.answered()? else {
         return Ok(SmsVerdict::default());
     };
     let footer = opt_string(data.get("footer"));
@@ -122,6 +114,7 @@ pub async fn calls_only(ctx: &Ctx, channel_account_id: &str) -> Result<(), Error
 
 pub const PHONE_LOOKUP: &str = "phone-lookups.run";
 pub const EMAIL_RETRY: &str = "email.retry";
+pub const EMAIL_SENDER: &str = "email-senders.pick";
 
 pub async fn look_up_phone(ctx: &Ctx, contact_id: &str, phone: &str) -> Result<bool, Error> {
     Ok(call_tool(
@@ -173,8 +166,9 @@ pub async fn text_screen(
         json!({ "channelAccountId": channel_account_id, "from": from }),
         None,
     )
-    .await?;
-    let Some(data) = result.data() else {
+    .await?
+    .answered()?;
+    let Some(data) = result else {
         return Ok((false, None));
     };
     Ok((
@@ -214,7 +208,11 @@ pub async fn forward_text(ctx: &Ctx, input: Value) -> Result<(), Error> {
 pub type ContactInfo = Row;
 
 pub async fn contact_of(ctx: &Ctx, id: &str) -> Result<Option<ContactInfo>, Error> {
-    match call_tool(ctx, "contacts.get", json!({ "id": id }), None).await? {
+    contact_in(ctx, id, false).await
+}
+
+pub async fn contact_in(ctx: &Ctx, id: &str, trashed: bool) -> Result<Option<ContactInfo>, Error> {
+    match call_tool(ctx, "contacts.get", json!({ "id": id, "trashed": trashed }), None).await? {
         CallResult::Ok {
             data: Value::Object(map),
             ..
@@ -230,6 +228,7 @@ pub struct ContactLooks {
     pub first_name: Option<String>,
     pub last_name: Option<String>,
     pub photo_file_id: Option<String>,
+    pub handles: Vec<Value>,
 }
 
 pub async fn contact_looks_of(ctx: &Ctx, id: &str) -> Result<Option<ContactLooks>, Error> {
@@ -243,22 +242,51 @@ pub async fn contact_looks_of(ctx: &Ctx, id: &str) -> Result<Option<ContactLooks
         first_name: opt_string(data.get("firstName")),
         last_name: opt_string(data.get("lastName")),
         photo_file_id: opt_string(data.get("photoFileId")),
+        handles: data.get("handles").and_then(Value::as_array).cloned().unwrap_or_default(),
     }))
 }
 
-pub async fn name_contact(
-    ctx: &Ctx,
-    id: &str,
-    version: &Value,
-    first_name: Option<&str>,
-    last_name: Option<&str>,
-    purpose: &str,
-) -> Result<Option<Value>, Error> {
-    let input = json!({ "id": id, "version": version, "firstName": first_name.unwrap_or(""), "lastName": last_name });
-    let result = call_tool(ctx, "contacts.update", input, Some(purpose)).await?;
-    Ok(result
-        .data()
-        .map(|d| d.get("version").cloned().unwrap_or(Value::Null)))
+pub async fn name_contact(ctx: &Ctx, id: &str, version: &Value, name: &Value) -> Result<Option<Value>, Error> {
+    let mut input = json!({ "id": id, "version": version });
+    for (key, value) in name.as_object().into_iter().flatten() {
+        input[key] = value.clone();
+    }
+    let key = if name["handle"].is_object() && name.get("firstName").is_none() { format!("network-username:{version}") } else { format!("network-name:{id}") };
+    let result = call_with_heard_name(ctx, "contacts.update", input, Some(&key)).await?;
+    Ok(result.data().map(|d| d.get("version").cloned().unwrap_or(Value::Null)))
+}
+
+pub fn nameless(first_name: Option<&str>, last_name: Option<&str>) -> bool {
+    [first_name, last_name].iter().all(|name| name.is_none_or(|name| trim(name).is_empty()))
+}
+
+pub async fn nameless_contact(ctx: &Ctx, id: &str) -> Result<Option<ContactInfo>, Error> {
+    let read = call_tool(ctx, "contacts.get", json!({ "id": id }), None).await?;
+    let blank = |contact: &&ContactInfo| {
+        let held = |key: &str| contact.get(key).and_then(Value::as_str);
+        nameless(held("firstName"), held("lastName"))
+    };
+    Ok(read.data().and_then(Value::as_object).filter(blank).cloned())
+}
+
+pub async fn name_nameless(ctx: &Ctx, id: &str, name: &SplitName, from: Option<&str>) -> Result<(), Error> {
+    let Some(contact) = nameless_contact(ctx, id).await? else { return Ok(()) };
+    if from.is_none_or(|from| is_own_address(&contact, from)) {
+        name_contact(ctx, id, contact.get("version").unwrap_or(&Value::Null), &json!(name)).await?;
+    }
+    Ok(())
+}
+
+pub async fn keep_own_phone(ctx: &Ctx, id: &str, phone: &str) -> Result<(), Error> {
+    if !contacts_with(ctx, "phone", phone).await?.is_empty() {
+        return Ok(());
+    }
+    let read = call_tool(ctx, "contacts.get", json!({ "id": id }), None).await?;
+    let Some(contact) = read.data() else { return Ok(()) };
+    let mut phones: Vec<Value> = contact["phones"].as_array().into_iter().flatten().map(|p| json!({ "value": p["value"], "primary": p["primary"] })).collect();
+    phones.push(json!({ "value": phone }));
+    call_tool(ctx, "contacts.update", json!({ "id": id, "phones": phones }), Some("own-phone")).await?;
+    Ok(())
 }
 
 pub async fn picture_contact(
@@ -299,9 +327,9 @@ pub async fn picture_contact(
 
 pub const ADDRESSES: &str = "contacts.addresses.get";
 
-pub async fn reach_of(ctx: &Ctx, contact: &ContactInfo) -> Result<ContactInfo, Error> {
+pub async fn reach_of(ctx: &Ctx, contact: &ContactInfo, trashed: bool) -> Result<ContactInfo, Error> {
     let id = contact.get("id").cloned().unwrap_or(Value::Null);
-    let all = match call_tool(ctx, ADDRESSES, json!({ "id": id }), None).await? {
+    let all = match call_tool(ctx, ADDRESSES, json!({ "id": id, "trashed": trashed }), None).await? {
         CallResult::Ok { data, .. } => data,
         CallResult::Err(e) if e.code == ErrorCode::NotFound => return Err(not_found().into()),
         CallResult::Err(e) => return Err(e.into()),
@@ -330,7 +358,7 @@ pub async fn reach_of(ctx: &Ctx, contact: &ContactInfo) -> Result<ContactInfo, E
 pub const PERSONALIZE: &str = "links.personalize";
 
 pub async fn personalized(ctx: &Ctx, text: &str, contact_id: &str) -> Result<String, Error> {
-    if !text.contains("/go/") {
+    if !text.contains("/go/") && !text.contains("/links/") {
         return Ok(text.to_owned());
     }
     let result = call_tool(
@@ -339,14 +367,16 @@ pub async fn personalized(ctx: &Ctx, text: &str, contact_id: &str) -> Result<Str
         json!({ "text": text, "contactId": contact_id }),
         None,
     )
-    .await?;
+    .await?
+    .answered()?;
     Ok(result
-        .data()
+        .as_ref()
         .and_then(|d| d.get("text"))
         .and_then(Value::as_str)
         .map_or_else(|| text.to_owned(), str::to_owned))
 }
 
+pub const VERIFY_NEEDED: &str = "live-ai-agents.verify.needed";
 pub const USER_GET: &str = "users.get";
 pub const EMAIL_TEST: &str = "email.tests.send";
 
@@ -375,8 +405,8 @@ pub async fn send_test_email(ctx: &Ctx, to: &str, subject: &str, text: &str) -> 
 pub const USERS_HELD: &str = "users.addresses.held";
 
 pub async fn users_own(ctx: &Ctx, address: &str) -> Result<bool, Error> {
-    let result = call_tool(ctx, USERS_HELD, json!({ "address": address }), None).await?;
-    Ok(result.data().and_then(|d| d.get("held")) == Some(&Value::Bool(true)))
+    let held = call_tool(ctx, USERS_HELD, json!({ "address": address }), None).await?.answered_or(&[ErrorCode::Forbidden])?;
+    Ok(held.as_ref().and_then(|d| d.get("held")) == Some(&Value::Bool(true)))
 }
 
 pub fn users_own_address() -> ToolError {
@@ -403,7 +433,7 @@ pub async fn contacts_with(ctx: &Ctx, field: &str, value: &str) -> Result<Vec<Co
     })
 }
 
-fn normal_address(address: &str) -> String {
+pub fn normal_address(address: &str) -> String {
     madops_base::shared::js::to_lower(madops_base::shared::js::trim(address))
 }
 
@@ -426,6 +456,16 @@ pub fn is_own_address(contact: &ContactInfo, address: &str) -> bool {
         .any(|own| matches!(own, Value::String(s) if !s.is_empty() && normal_address(s) == wanted))
 }
 
+pub fn reached_at(contact: &ContactInfo, to: &str) -> ContactInfo {
+    let mut out = contact.clone();
+    if !is_own_address(contact, to) && (is_e164(to) || is_email_shaped(to)) {
+        out.insert("timeZone".into(), Value::Null);
+        out.insert("address".into(), Value::Null);
+        out.insert("phone".into(), if is_e164(to) { json!(to) } else { Value::Null });
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 pub struct ConsentDecision {
     pub allowed: bool,
@@ -433,16 +473,25 @@ pub struct ConsentDecision {
     pub fix: Option<String>,
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(transparent)]
+pub struct SentTo<'a> {
+    pub id: &'a str,
+    #[serde(skip)]
+    pub trashed: bool,
+}
+
 pub async fn consent_for(
     ctx: &Ctx,
-    contact_id: Option<&str>,
+    contact: Option<SentTo<'_>>,
     destination: Option<&Value>,
     channel: &str,
     purpose: &str,
 ) -> Result<ConsentDecision, Error> {
     let mut input = Map::new();
-    if let Some(id) = contact_id {
-        input.insert("contactId".into(), json!(id));
+    if let Some(contact) = contact {
+        input.insert("contactId".into(), json!(contact.id));
+        input.insert("trashed".into(), json!(contact.trashed));
     }
     if let Some(d) = destination {
         input.insert("destination".into(), d.clone());
@@ -480,6 +529,9 @@ static EMAIL_LIKE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]+@[^\s@]+$").expect("pattern"));
 
 pub fn destination_for(channel: &str, address: &str) -> Value {
+    if channel == "live-chat" || (channel == "whatsapp" && crate::tools::messages::is_bsuid(address)) {
+        return json!({ "handle": { "channel": channel, "value": address } });
+    }
     if PHONE_REACH.contains(&channel) {
         return json!({ "phone": address });
     }
@@ -495,18 +547,34 @@ pub fn destination_for(channel: &str, address: &str) -> Value {
     json!({ "handle": { "channel": consent_channel(channel), "value": address } })
 }
 
-pub const MAY_OPT_OUT: &str = "It starts with an opt-out word but says more, so nothing was opted out. If they want no more messages, turn on Do Not Disturb.";
+pub const MAY_OPT_OUT: &str = "It may be an opt-out, but it was not recorded as one. If they want no more messages, turn on Do Not Disturb.";
 
 #[derive(Clone, Debug)]
 pub struct ConsentReading {
     pub who: Map<String, Value>,
     pub words: String,
+    pub method: &'static str,
     pub reply: Value,
+    refused: bool,
+}
+
+impl ConsentReading {
+    pub fn opts_out(&self) -> bool {
+        self.reply.get("meaning").and_then(Value::as_str) == Some("opt-out")
+    }
+
+    pub fn about_consent(&self) -> bool {
+        self.refused || self.opts_out() || self.may_opt_out() || ["resumes", "unblocksTexts", "confirms"].iter().any(|key| self.reply.get(*key) == Some(&Value::Bool(true)))
+    }
+
+    pub fn may_opt_out(&self) -> bool {
+        self.reply.get("startsWithOptOut") == Some(&Value::Bool(true)) || (self.refused && self.opts_out())
+    }
 }
 
 pub async fn consent_read(
     ctx: &Ctx,
-    contact_id: &str,
+    contact_id: Option<&str>,
     channel: &str,
     from: &str,
     body: &str,
@@ -524,10 +592,13 @@ pub async fn consent_read(
     } else {
         words.clone()
     };
-    let mut input = Map::new();
-    input.insert("contactId".into(), json!(contact_id));
-    input.insert("destination".into(), destination.clone());
-    input.insert("channel".into(), json!(channel));
+    let mut who = Map::new();
+    if let Some(contact_id) = contact_id {
+        who.insert("contactId".into(), json!(contact_id));
+    }
+    who.insert("destination".into(), destination);
+    who.insert("channel".into(), json!(channel));
+    let mut input = who.clone();
     input.insert(
         "reply".into(),
         json!(madops_base::shared::js::slice(&reply_text, 0, Some(2000))),
@@ -542,20 +613,15 @@ pub async fn consent_read(
             }),
         );
     }
-    let read = call_tool(ctx, "consent.replies.read", Value::Object(input), None).await?;
-    let CallResult::Ok { data, .. } = read else {
-        return Ok(None);
-    };
-    let mut who = Map::new();
-    who.insert("contactId".into(), json!(contact_id));
-    who.insert("destination".into(), destination);
-    who.insert("channel".into(), json!(channel));
+    let mut read = consent_call(ctx, "consent.replies.read", Value::Object(input.clone())).await?;
+    let refused = read.is_none();
+    if refused {
+        input.remove("contactId");
+        input.insert("destination".into(), json!({ "handle": { "channel": channel, "value": from } }));
+        read = consent_call(ctx, "consent.replies.read", Value::Object(input)).await?;
+    }
     who.insert("at".into(), json!(at));
-    Ok(Some(ConsentReading {
-        who,
-        words,
-        reply: data,
-    }))
+    Ok(read.map(|reply| ConsentReading { who, words, method: "keyword", reply, refused }))
 }
 
 pub const PRIVATE_REPLY_WORDS: &str = "An email reply in a private mailbox";
@@ -571,11 +637,26 @@ fn with(base: &Map<String, Value>, more: &[(&str, Value)], said: Option<&str>) -
     Value::Object(out)
 }
 
+async fn consent_call(ctx: &Ctx, name: &str, input: Value) -> Result<Option<Value>, Error> {
+    match call_tool(ctx, name, input, None).await? {
+        CallResult::Ok { data, .. } => Ok(Some(data)),
+        CallResult::Err(e) if matches!(e.code, ErrorCode::Internal | ErrorCode::OperationInProgress) => Err(e.into()),
+        CallResult::Err(e) => {
+            ctx.services.report(&format!("{name} refused an inbound message, which was kept: {}", e.message));
+            Ok(None)
+        }
+    }
+}
+
 pub async fn consent_apply(
     ctx: &Ctx,
     reading: &ConsentReading,
     private_mail: bool,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
+    if reading.refused {
+        return Ok(true);
+    }
+    let mut kept = true;
     let who = &reading.who;
     let reply = &reading.reply;
     let words = if private_mail {
@@ -583,11 +664,10 @@ pub async fn consent_apply(
     } else {
         Some(reading.words.as_str())
     };
-    let meaning = reply.get("meaning").and_then(Value::as_str).unwrap_or("");
-    if meaning == "opt-out" {
+    if reading.opts_out() {
         if let Some(Value::Array(purposes)) = reply.get("withdraws") {
             for purpose in purposes {
-                call_tool(
+                kept &= consent_call(
                     ctx,
                     "consent.withdraw",
                     with(
@@ -595,17 +675,17 @@ pub async fn consent_apply(
                         &[
                             ("kind", json!("opt-out")),
                             ("purpose", purpose.clone()),
-                            ("method", json!("keyword")),
+                            ("method", json!(reading.method)),
                         ],
                         words,
                     ),
-                    None,
                 )
-                .await?;
+                .await?
+                .is_some();
             }
         }
         if reply.get("everyPurpose") == Some(&Value::Bool(true)) {
-            call_tool(
+            kept &= consent_call(
                 ctx,
                 "consent.withdraw",
                 with(
@@ -613,33 +693,33 @@ pub async fn consent_apply(
                     &[
                         ("kind", json!("opt-out")),
                         ("everyPurpose", json!(true)),
-                        ("method", json!("keyword")),
+                        ("method", json!(reading.method)),
                     ],
                     words,
                 ),
-                None,
             )
-            .await?;
+            .await?
+            .is_some();
         }
         if reply.get("blocksTexts") == Some(&Value::Bool(true)) {
-            call_tool(
+            kept &= consent_call(
                 ctx,
                 "consent.withdraw",
                 with(
                     who,
                     &[
                         ("kind", json!("carrier-block")),
-                        ("method", json!("keyword")),
+                        ("method", json!(reading.method)),
                     ],
                     words,
                 ),
-                None,
             )
-            .await?;
+            .await?
+            .is_some();
         }
-    } else if meaning == "opt-in" {
-        if madops_base::js::truthy(reply.get("carrierBlocked").unwrap_or(&Value::Null)) {
-            call_tool(
+    } else if reply.get("meaning").and_then(Value::as_str) == Some("opt-in") {
+        if reply.get("unblocksTexts") == Some(&Value::Bool(true)) {
+            consent_call(
                 ctx,
                 "consent.record",
                 with(
@@ -650,7 +730,23 @@ pub async fn consent_apply(
                     ],
                     words,
                 ),
-                None,
+            )
+            .await?;
+        }
+        if reply.get("resumes") == Some(&Value::Bool(true)) {
+            consent_call(
+                ctx,
+                "consent.record",
+                with(
+                    who,
+                    &[
+                        ("purpose", json!("informational:conversation")),
+                        ("source", json!("keyword")),
+                        ("wording", json!("START")),
+                        ("doubleOptIn", json!(false)),
+                    ],
+                    words,
+                ),
             )
             .await?;
         }
@@ -666,16 +762,19 @@ pub async fn consent_apply(
         )
         .await?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 pub const MEDIA_FILE: &str = "media.files.get";
 pub const MEDIA_CONTENT: &str = "media.files.content";
 
+pub type FileSource = Option<(String, String)>;
+
 pub struct LibraryFile {
     pub file_name: String,
     pub content_type: String,
     pub content: Vec<u8>,
+    pub source: FileSource,
 }
 
 pub async fn library_file(
@@ -721,5 +820,6 @@ pub async fn library_file(
         file_name: str_of(data.get("name").unwrap_or(&Value::Null)),
         content_type,
         content,
+        source: None,
     })
 }

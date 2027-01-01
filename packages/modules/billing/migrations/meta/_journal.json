@@ -330,6 +330,13 @@
       "when": 1797902200000,
       "tag": "0047_cloud_overview",
       "breakpoints": false
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797902200100,
+      "tag": "0048_cloud_billing_detail",
+      "breakpoints": false
     }
   ]
 }

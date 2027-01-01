@@ -53,8 +53,7 @@ pub fn record_usage(activity: &Activity, usage: &Value, at: UsageWhere) -> Resul
         Error::from(ToolError::new(ErrorCode::Internal, format!("Usage for the Wallet does not fit its shape: {}", said.join("; "))))
     })?;
     let Value::Object(data) = parsed else { return Err(Error::other("usage parsed to no object")) };
-    // Earlier Wallet followers cannot price Neon or subtract cached input.
-    let event = if data["item"] == "ai.neon" || data.contains_key("quantityCached") {
+    let event = if data["item"].as_str().is_some_and(|item| item == "ai.neon" || item.starts_with("ai.m.")) || data.contains_key("quantityCached") {
         madops_base_core::outbox::TOKEN_USAGE_RECORDED
     } else {
         USAGE_RECORDED

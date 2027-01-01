@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures::future::BoxFuture;
-use madops_base_core::context::{Activity, ChangeLine, ClientPlace, Held, VisitorPage};
+use madops_base_core::context::{Activity, ChangeLine, ClientPlace, Held, HeldTo, NestedCallOptions, VisitorPage};
 use madops_base_core::db::{Db, Param};
 use madops_base_core::error::{Error, FieldProblem, NeedsPerson, ToolError};
 use madops_base_core::json::same_value;
-use madops_base_core::outbox::ActionInput;
+use madops_base_core::memo::Memo;
+use madops_base_core::outbox::{ActionInput, called_reason};
 use madops_base_core::params;
 use madops_base_core::permission::{GrantSpend, RequestCovers};
 use madops_base_core::tenant::TenantContext;
@@ -47,8 +48,12 @@ pub struct CallOptions {
     pub operation_id: Option<Value>,
     pub read_export_page: bool,
     pub our_prices: bool,
+    pub as_of: Option<i64>,
+    pub on_side: bool,
     pub approval_id: Option<String>,
+    pub run_approvals: Vec<String>,
     pub auto: bool,
+    pub confirmed: bool,
     pub client_address: Option<String>,
     pub client_place: Option<ClientPlace>,
     pub visitor_page: Option<VisitorPage>,
@@ -57,6 +62,7 @@ pub struct CallOptions {
     pub before_release: Option<BeforeRelease>,
     pub job: Option<Job>,
     pub part_of: Option<PartOf>,
+    pub started_with: Option<String>,
     pub sensitive: Option<(SensitiveKind, String)>,
     pub visitor_field_keys: Option<Vec<String>>,
 }
@@ -69,8 +75,12 @@ impl CallOptions {
             operation_id: None,
             read_export_page: false,
             our_prices: false,
+            as_of: None,
+            on_side: false,
             approval_id: None,
+            run_approvals: Vec::new(),
             auto: false,
+            confirmed: false,
             client_address: None,
             client_place: None,
             visitor_page: None,
@@ -79,6 +89,7 @@ impl CallOptions {
             before_release: None,
             job: None,
             part_of: None,
+            started_with: None,
             sensitive: None,
             visitor_field_keys: None,
         }
@@ -171,14 +182,20 @@ impl Claims {
     }
 }
 
-#[derive(Debug)]
+pub(crate) fn held_inside(outer: &Prepared, options: &NestedCallOptions) -> Option<HeldTo> {
+    outer.held_to.clone().or_else(|| options.held_to.clone())
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Live {
     pub tenant: TenantContext,
     pub took: Vec<(String, RoleAction)>,
+    pub refused_by: Vec<(String, RoleAction, &'static str)>,
     pub claims: Claims,
     pub created_from: Option<TenantContext>,
     pub signed_in_from: Option<TenantContext>,
     pub held_by: Option<String>,
+    pub at_once: bool,
 }
 
 #[derive(Clone)]
@@ -187,6 +204,8 @@ pub(crate) struct Prepared {
     pub live: Arc<Mutex<Live>>,
     pub visitor_field_keys: Option<Vec<String>>,
     pub our_prices: bool,
+    pub as_of: Option<i64>,
+    pub on_side: bool,
     pub retained_export: Option<Option<OperationRecord>>,
     pub detached: bool,
     pub surface: Surface,
@@ -201,6 +220,7 @@ pub(crate) struct Prepared {
     pub guide: Option<AccountGuide>,
     pub cost_later: bool,
     pub approval_id: Option<String>,
+    pub run_approvals: Vec<String>,
     pub client_address: Option<String>,
     pub client_place: Option<ClientPlace>,
     pub visitor_page: Option<VisitorPage>,
@@ -221,17 +241,23 @@ pub(crate) struct Prepared {
     pub elsewhere: bool,
     pub covered: bool,
     pub auto: bool,
+    pub in_auto_mode: bool,
+    pub asks_person: bool,
+    pub confirmed: bool,
     pub approved_with_outer: bool,
     pub job: Option<Job>,
+    pub started_with: Option<String>,
     pub wallet_refused: Option<WalletRefusal>,
     pub held_to_rights_now: bool,
     pub under_grant: Option<String>,
     pub through_code: Option<String>,
     pub answers_code: bool,
     pub code_scopes: Option<Vec<String>>,
+    pub held_to: Option<HeldTo>,
     pub hands_back: bool,
     pub in_created_account: bool,
     pub refused_to: Option<Activity>,
+    pub runs_again: bool,
     pub copy: u64,
 }
 
@@ -246,8 +272,20 @@ impl Prepared {
         lock(&self.live).tenant.clone()
     }
 
+    pub fn anew(&self) -> Prepared {
+        Prepared { live: Arc::new(Mutex::new(lock(&self.live).clone())), copy: next_copy(), ..self.clone() }
+    }
+
     pub fn same(&self, other: &Prepared) -> bool {
         Arc::ptr_eq(&self.live, &other.live) && self.copy == other.copy
+    }
+
+    pub fn at_once(&self) -> bool {
+        lock(&self.live).at_once
+    }
+
+    pub fn approved_by_person(&self) -> bool {
+        self.confirmed || (self.sensitive && self.approval_id.is_some() && !self.in_auto_mode)
     }
 
     pub fn copied(&self) -> Prepared {
@@ -256,6 +294,15 @@ impl Prepared {
 
     pub fn took(&self) -> Vec<(String, RoleAction)> {
         lock(&self.live).took.clone()
+    }
+
+    pub fn listed_as(&self) -> String {
+        self.started_with.clone().or_else(|| self.checked_as.as_ref().map(|c| c.name.clone())).unwrap_or_else(|| self.tool.name.to_owned())
+    }
+
+    pub fn part_of_inside(&self) -> Vec<String> {
+        let started_with = self.started_with.iter().filter(|_| self.via.is_empty());
+        std::iter::once(self.tool.name.to_owned()).chain(self.part_of.iter().cloned()).chain(started_with.cloned()).collect()
     }
 
     pub fn own_permission(&self) -> Permission {
@@ -283,6 +330,7 @@ pub(crate) struct Asked {
 pub(crate) struct Kept {
     pub tenant: TenantContext,
     pub tool: String,
+    pub claims: Vec<Claim>,
     pub write: madops_base_core::context::KeptWrite,
 }
 
@@ -296,11 +344,13 @@ pub(crate) struct Scope {
     pub whole: AtomicBool,
     pub counted: Mutex<BTreeMap<String, i64>>,
     pub visibilities: Mutex<HashMap<String, RecordVisibility>>,
+    pub rows: Mutex<Option<Arc<Memo>>>,
     pub serial: tokio::sync::Mutex<()>,
     pub detach: Mutex<Option<Arc<crate::outside::Detacher>>>,
     pub running: Mutex<Option<Running>>,
     pub outside: Mutex<Option<Arc<Outside>>>,
     pub past_holds: Mutex<Vec<Arc<crate::spending::PastHold>>>,
+    pub runs_again: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -353,16 +403,22 @@ impl Scope {
             whole: AtomicBool::new(false),
             counted: Mutex::new(BTreeMap::new()),
             visibilities: Mutex::new(HashMap::new()),
+            rows: Mutex::new(None),
             serial: tokio::sync::Mutex::new(()),
             detach: Mutex::new(None),
             running: Mutex::new(None),
             outside: Mutex::new(None),
             past_holds: Mutex::new(Vec::new()),
+            runs_again: AtomicBool::new(false),
         })
     }
 
     pub fn db(&self) -> Option<&Db> {
         if self.db.is_bound() { Some(&self.db) } else { None }
+    }
+
+    pub fn rows(&self) -> Option<Arc<Memo>> {
+        lock(&self.rows).clone()
     }
 
     pub fn next_savepoint(&self) -> u32 {
@@ -427,6 +483,10 @@ impl Fail {
             Fail::Error(Error::Tool(error)) | Fail::ApprovalRequired(error) | Fail::Propagated(_, error) => Some(error),
             _ => None,
         }
+    }
+
+    pub fn waits_turn(&self) -> bool {
+        matches!(self, Fail::Error(error) if error.waits_turn())
     }
 
     pub fn into_error(self) -> Error {
@@ -519,6 +579,7 @@ impl Recorder {
             own.tallies.extend(tallies);
         }
         let theirs = std::mem::take(&mut *child.held());
+        let wrote: Vec<String> = theirs.lines.iter().map(|line| line.record_kind.clone()).collect();
         let mut held = self.held();
         if let Some(standing) = theirs.standing {
             madops_base_core::context::stand(&mut held, &standing.entry_id, standing.lines, standing.events)?;
@@ -534,7 +595,7 @@ impl Recorder {
         held.calls.push(tool.name.to_owned());
         held.calls.extend(theirs.calls);
         if tool.action_class != ActionClass::Read && left_on_undo(tool).is_none() {
-            held.classes.push(tool.action_class);
+            held.classes.push((tool.action_class, wrote));
         }
         held.classes.extend(theirs.classes);
         held.needs.extend(theirs.needs);
@@ -547,11 +608,15 @@ impl Recorder {
         let changed: Vec<ChangeLine> = held
             .lines
             .iter()
-            .filter(|line| !matches!((&line.before, &line.after), (Some(before), Some(after)) if same_value(&Value::Object(before.clone()), &Value::Object(after.clone()))))
+            .filter(|line| joined_side(line) || !matches!((&line.before, &line.after), (Some(before), Some(after)) if same_value(&Value::Object(before.clone()), &Value::Object(after.clone()))))
             .cloned()
             .collect();
         let lines = if !changed.is_empty() || !held.events.is_empty() { changed } else { held.lines.clone() };
-        let action_class = held.classes.iter().fold(tool.action_class, |worst, next| if class_rank(*next) > class_rank(worst) { *next } else { worst });
+        let (UndoRule::None { leaves: left, .. } | UndoRule::Tool { leaves: left, .. }) = &tool.undo;
+        let stays = |kind: &String| left.contains(&kind.as_str());
+        let own = if !left.is_empty() && lines.iter().any(|line| !stays(&line.record_kind)) { ActionClass::Reversible } else { tool.action_class };
+        let nested = held.classes.iter().filter(|(class, wrote)| left.is_empty() || !wrote.iter().all(stays) || wrote.is_empty() && *class != ActionClass::Compensatable);
+        let action_class = nested.fold(own, |worst, (next, _)| if class_rank(*next) > class_rank(worst) { *next } else { worst });
         let mut calls: Vec<String> = Vec::new();
         for call in &held.calls {
             if !calls.contains(call) {
@@ -563,12 +628,16 @@ impl Recorder {
             action_class: Some(action_class),
             lines,
             events: held.events.clone(),
-            reason: if calls.is_empty() { None } else { Some(format!("Called {}.", calls.join(", "))) },
+            reason: called_reason(&calls),
             entry_id: Some(held.standing.as_ref().map_or_else(|| self.activity.own_entry_id().to_owned(), |s| s.entry_id.clone())),
             undo_of: held.undone.clone(),
             needs: held.needs.clone(),
         })
     }
+}
+
+fn joined_side(line: &ChangeLine) -> bool {
+    [&line.before, &line.after].iter().all(|state| state.as_ref().is_some_and(|s| s.contains_key("attached")))
 }
 
 pub(crate) fn in_sub_account(held: &mut Held, sub_account_id: &str, tool: &str) -> Result<(), Error> {

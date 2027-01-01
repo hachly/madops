@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use madops_base_core::json::js_cmp;
-use madops_base_core::permission::Right;
+use madops_base_core::permission::{Right, also_allowed_by};
 use madops_base_core::tool::{ROLE_ACTIONS, RoleAction};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -52,9 +52,9 @@ impl BuiltInRole {
 
 pub const BUILT_IN_ROLE_VERSION: i64 = 1;
 
-pub const ADMINISTRATION_MODULES: [&str; 6] = ["roles", "users", "keys", "apps", "operator-access", "billing"];
+pub const ADMINISTRATION_MODULES: [&str; 9] = ["roles", "users", "keys", "apps", "operator-access", "billing", "client-plans", "rebilling", "reselling"];
 
-pub const BUILT_IN_USER_LACKS: [&str; 2] = ["clients:create", "clients:delete"];
+pub const BUILT_IN_USER_LACKS: [&str; 3] = ["clients:create", "clients:edit", "clients:delete"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,17 +79,11 @@ impl std::fmt::Display for RangeError {
     }
 }
 
-impl std::error::Error for RangeError {}
-
 static MODULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{0,62}$").expect("module pattern"));
 static FIELD_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$").expect("field key pattern"));
 
 pub fn is_built_in_role(value: &str) -> bool {
     BuiltInRole::parse(value).is_some()
-}
-
-pub fn is_role_action(value: &str) -> bool {
-    RoleAction::parse(value).is_some()
 }
 
 pub fn built_in_role(built_in: BuiltInRole) -> Role {
@@ -116,8 +110,15 @@ pub fn allows(role: &Role, module: &str, action: RoleAction) -> bool {
             let pair = format!("{module}:{}", action.as_str());
             action != RoleAction::ManageSettings && !ADMINISTRATION_MODULES.contains(&module) && !BUILT_IN_USER_LACKS.contains(&pair.as_str())
         }
-        None => role.rights.as_ref().and_then(|r| r.get(module)).is_some_and(|actions| actions.contains(&action)),
+        None => {
+            let holds = |module: &str| role.rights.as_ref().and_then(|r| r.get(module)).is_some_and(|actions| actions.contains(&action));
+            holds(module) || (module == "orders" && holds("payments"))
+        }
     }
+}
+
+pub fn allows_tool(role: &Role, tool: &str, module: &str, action: RoleAction) -> bool {
+    allows(role, module, action) || also_allowed_by(tool).is_some_and(|also| allows(role, also, action))
 }
 
 pub fn missing_rights(role: &Role, rights: &Rights) -> Vec<Right> {

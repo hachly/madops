@@ -10,17 +10,22 @@ use madops_base_core::db::{Db, Param};
 use madops_base_core::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base_core::json::{JsonObject, iso_ms};
 use madops_base_core::tenant::{INTERNAL_AGENTS, PrincipalKind};
-use madops_base_core::tool::{ActionClass, CopyRule, Permission, ROLE_ACTIONS, RoleAction, Tool, ToolScope, UndoRule, handler};
+use madops_base_core::tool::{ActionClass, Calls, CopyRule, Permission, ROLE_ACTIONS, RoleAction, Tool, ToolScope, UndoRule, handler};
 use madops_base_core::words::right_in_words;
+use madops_base_roles::approval_reached;
 use madops_base_schema as z;
+use madops_base_shared::hidden_addresses::{UNSEEN_EMAIL, UNSEEN_PHONE, unseen_addresses};
 use serde_json::{Map, Value, json};
 
 use super::approval::{APPROVAL_DECIDED, APPROVAL_KIND, ApprovalRow, COLUMNS, STATUSES, approval_schema, as_record, find_approval, status_of, to_approval};
 use super::as_seen::{ApprovalReader, approval_as_seen, sees_records_of};
+use super::source::Shown;
 
 const EXAMPLE_ID: &str = "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b";
 const ASKED_LIST: &str = "records.asked.list";
 const PEOPLE_LIST: &str = "approvals.people.list";
+const DESCRIBE: &str = "approvals.describe";
+const NAMES_SAID: usize = 3;
 const RECORD_KEYS: [&str; 6] = ["id", "ids", "recordId", "recordIds", "contactId", "contactIds"];
 
 fn readers() -> Vec<PrincipalKind> {
@@ -41,8 +46,66 @@ fn database(ctx: &Ctx) -> Result<Db, Error> {
     ctx.db.clone().ok_or_else(|| Error::other("approvals are kept in the database; run the tool layer with one"))
 }
 
+const ABOUT_CUSTOMERS: [&str; 8] = ["calendars", "calls", "contacts", "conversations", "email", "memberships", "payments", "sites"];
+
+const SENT_TO: [&str; 3] = ["to", "cc", "bcc"];
+
 fn reader_of(ctx: &Ctx, visibility: Option<madops_base_core::visibility::RecordVisibility>) -> ApprovalReader {
     ApprovalReader { principal_kind: ctx.tenant.principal.kind.as_str().to_owned(), principal_id: ctx.tenant.principal.id.clone(), visibility }
+}
+
+fn about_customers(approval: &JsonObject) -> bool {
+    ABOUT_CUSTOMERS.contains(&approval.get("tool").and_then(Value::as_str).and_then(|tool| tool.split('.').next()).unwrap_or(""))
+}
+
+async fn hides_customers(ctx: &Ctx, approval: &JsonObject) -> Result<bool, Error> {
+    let sub_account_id = approval.get("subAccountId").and_then(Value::as_str).map(str::to_owned);
+    let view = CheckFor { permission: Some(("contacts".into(), RoleAction::View)), sub_account_id: Some(sub_account_id), ..CheckFor::default() };
+    Ok(!filed_by_reader(ctx, approval) && !matches!(ctx.services.check_for(view).await?, CheckedFor::Allow(_)))
+}
+
+async fn seen_as(ctx: &Ctx, approval: &JsonObject, reader: &ApprovalReader) -> Result<JsonObject, Error> {
+    if !hides_customers(ctx, approval).await? {
+        return Ok(approval_as_seen(approval, reader));
+    }
+    let about = about_customers(approval);
+    let mut reader = reader.clone();
+    if about && let Some(visibility) = reader.visibility.as_mut() {
+        visibility.hidden_fields.extend(["email", "emails", "phone", "phones", "address"].map(str::to_owned));
+    }
+    let mut seen = approval_as_seen(approval, &reader);
+    if let Some(Value::String(reason)) = seen.get_mut("reason") {
+        *reason = unseen_addresses(reason);
+    }
+    if let Some(input) = seen.get_mut("input") {
+        hide_addresses(input, about, false);
+    }
+    Ok(seen)
+}
+
+pub async fn approval_logged_as(ctx: Ctx, snapshot: Value) -> Result<Value, Error> {
+    match snapshot {
+        Value::Object(approval) if hides_customers(&ctx, &approval).await? => Ok(Value::Object(seen_as(&ctx, &approval, &reader_of(&ctx, Some(ctx.visibility.clone()))).await?)),
+        other => Ok(other),
+    }
+}
+
+fn hide_addresses(value: &mut Value, about: bool, sends: bool) {
+    match value {
+        Value::String(text) => {
+            let said = unseen_addresses(text);
+            let day = text.len() == 10 && text.match_indices('-').map(|(at, _)| at).eq([4, 7]);
+            let typed = !day && text.chars().filter(char::is_ascii_digit).count() > 6 && text.chars().all(|c| c.is_ascii_digit() || " +-().".contains(c));
+            if sends && typed {
+                *text = UNSEEN_PHONE.to_owned();
+            } else if sends || (about && [UNSEEN_EMAIL, UNSEEN_PHONE].contains(&said.as_str())) {
+                *text = said;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| hide_addresses(item, about, sends)),
+        Value::Object(map) => map.iter_mut().filter(|(key, _)| *key != "from").for_each(|(key, item)| hide_addresses(item, about, sends || SENT_TO.contains(&key.as_str()))),
+        _ => {}
+    }
 }
 
 async fn reader_in(ctx: &Ctx, sub_account_id: Option<String>) -> Result<ApprovalReader, Error> {
@@ -59,8 +122,8 @@ async fn reader_in(ctx: &Ctx, sub_account_id: Option<String>) -> Result<Approval
     }))
 }
 
-async fn shown(ctx: &Ctx, row: &ApprovalRow, at: i64, readers: &mut BTreeMap<Option<String>, ApprovalReader>) -> Result<JsonObject, Error> {
-    let approval = to_approval(row, at);
+async fn seen(ctx: &Ctx, row: &ApprovalRow, at: i64, shown: &Shown, readers: &mut BTreeMap<Option<String>, ApprovalReader>) -> Result<JsonObject, Error> {
+    let approval = to_approval(row, at, shown);
     let principal = &ctx.tenant.principal;
     if principal.kind.as_str() == row.principal_kind && principal.id == row.principal_id {
         return Ok(approval);
@@ -73,7 +136,7 @@ async fn shown(ctx: &Ctx, row: &ApprovalRow, at: i64, readers: &mut BTreeMap<Opt
             reader
         }
     };
-    Ok(approval_as_seen(&approval, &reader))
+    seen_as(ctx, &approval, &reader).await
 }
 
 fn record_ids_in(approval: &JsonObject) -> Vec<Value> {
@@ -197,9 +260,37 @@ async fn with_people(ctx: &Ctx, mut approvals: Vec<JsonObject>) -> Vec<JsonObjec
     approvals
 }
 
+fn asked_of(approval: &JsonObject) -> Option<Value> {
+    let selection = approval.get("selection")?;
+    let action = selection.get("action")?.as_str()?;
+    let names: Vec<&str> = selection.get("records").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.get("name")?.as_str()).collect();
+    let all = selection.get("count").and_then(Value::as_u64) == Some(names.len() as u64);
+    Some(json!({ "action": action, "names": if all && names.len() <= NAMES_SAID { names } else { Vec::new() } }))
+}
+
+async fn with_words(ctx: &Ctx, mut approvals: Vec<JsonObject>) -> Vec<JsonObject> {
+    if approvals.is_empty() || ctx.tenant.principal.kind != PrincipalKind::User {
+        return approvals;
+    }
+    let actions: Vec<Value> = approvals
+        .iter()
+        .map(|a| json!({ "key": a["id"], "tool": a["tool"], "input": a["input"], "subAccountId": a["subAccountId"], "amount": a["amount"], "asked": asked_of(a), "hidden": a["inputHidden"], "brief": a["status"] != "waiting" }))
+        .collect();
+    let found = ctx.tools().call(DESCRIBE, json!({ "actions": actions })).await.ok();
+    let described = found.as_ref().and_then(|result| result.data()).and_then(|data| data.get("described")).and_then(Value::as_array).cloned().unwrap_or_default();
+    for approval in &mut approvals {
+        let Some(words) = described.iter().find(|d| d.get("key") == approval.get("id")) else { continue };
+        approval.insert("summary".into(), words["summary"].clone());
+        approval.insert("button".into(), words["button"].clone());
+        approval.insert("note".into(), words["note"].clone());
+        approval.insert("details".into(), words["details"].clone());
+    }
+    approvals
+}
+
 async fn reaches_named(db: &Db, row: &ApprovalRow) -> Result<bool, Error> {
     let found = db
-        .query_opt("SELECT public.approval_in_reach(named_sub_accounts, filer_reach) AS ok FROM approvals WHERE account_id = $1 AND id = $2", &[Param::from(row.account_id.as_str()), Param::from(row.id.as_str())])
+        .query_opt(&format!("SELECT {} AS ok FROM approvals WHERE account_id = $1 AND id = $2", approval_reached()), &[Param::from(row.account_id.as_str()), Param::from(row.id.as_str())])
         .await?;
     Ok(found.and_then(|r| r.bool("ok")) == Some(true))
 }
@@ -250,11 +341,13 @@ fn decision_word(decision: &str) -> &'static str {
 
 pub struct ApprovalToolsOptions {
     pub clock: SharedClock,
+    pub shown: Shown,
 }
 
 pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
-    let clock = options.clock;
+    let ApprovalToolsOptions { clock, shown } = options;
     let list_clock = clock.clone();
+    let list_shown = shown.clone();
     let list = Tool {
         name: "approvals.list",
         title: "List approval requests",
@@ -277,9 +370,11 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
         consent: false,
         copy: not_copied(),
         includes: vec![ASKED_LIST, PEOPLE_LIST],
+        calls: Some(Calls::Only(vec![DESCRIBE])),
         examples: vec![json!({}), json!({ "status": "waiting", "limit": 20 })],
         handler: handler(move |input, ctx| {
             let clock = list_clock.clone();
+            let shown = list_shown.clone();
             async move {
                 let db = database(&ctx)?;
                 let at = clock.now();
@@ -303,7 +398,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
                     }
                     Some(status) => wheres.push(format!("status = {}", param(Param::from(status)))),
                 }
-                wheres.push("public.approval_in_reach(named_sub_accounts, filer_reach)".into());
+                wheres.push(approval_reached());
                 if let Some(cursor) = input.get("cursor").and_then(Value::as_str) {
                     wheres.push(format!("id < {}", param(Param::from(cursor))));
                 }
@@ -314,10 +409,11 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
                 let mut readers = BTreeMap::new();
                 let mut approvals = Vec::with_capacity(page.len());
                 for row in &page {
-                    approvals.push(shown(&ctx, row, at, &mut readers).await?);
+                    approvals.push(seen(&ctx, row, at, &shown, &mut readers).await?);
                 }
                 let cursor = if rows.len() as i64 > limit { page.last().map(|r| Value::String(r.id.clone())).unwrap_or(Value::Null) } else { Value::Null };
-                let approvals: Vec<Value> = with_people(&ctx, with_selections(&ctx, approvals).await).await.into_iter().map(Value::Object).collect();
+                let approvals = with_people(&ctx, with_selections(&ctx, approvals).await).await;
+                let approvals: Vec<Value> = with_words(&ctx, approvals).await.into_iter().map(Value::Object).collect();
                 Ok(json!({ "approvals": approvals, "cursor": cursor }))
             }
         }),
@@ -325,6 +421,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
     };
 
     let get_clock = clock.clone();
+    let get_shown = shown.clone();
     let get = Tool {
         name: "approvals.get",
         title: "Get an approval request",
@@ -343,15 +440,23 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
         consent: false,
         copy: not_copied(),
         includes: vec![ASKED_LIST, PEOPLE_LIST],
+        calls: Some(Calls::Only(vec![DESCRIBE])),
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(move |input, ctx| {
             let clock = get_clock.clone();
+            let shown = get_shown.clone();
             async move {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                let Some(row) = find_approval(&database(&ctx)?, &ctx.tenant.account_id, &id, false).await? else { return Err(not_found()) };
+                let db = database(&ctx)?;
+                let Some(row) = find_approval(&db, &ctx.tenant.account_id, &id, false).await? else { return Err(not_found()) };
+                let own = row.principal_kind == ctx.tenant.principal.kind.as_str() && row.principal_id == ctx.tenant.principal.id;
+                if !own && !reaches_named(&db, &row).await? {
+                    return Err(not_found());
+                }
                 let mut readers = BTreeMap::new();
-                let approval = shown(&ctx, &row, clock.now(), &mut readers).await?;
-                let approval = with_people(&ctx, with_selections(&ctx, vec![approval]).await).await.into_iter().next().ok_or_else(not_found)?;
+                let approval = seen(&ctx, &row, clock.now(), &shown, &mut readers).await?;
+                let approval = with_people(&ctx, with_selections(&ctx, vec![approval]).await).await;
+                let approval = with_words(&ctx, approval).await.into_iter().next().ok_or_else(not_found)?;
                 Ok(Value::Object(approval))
             }
         }),
@@ -383,6 +488,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
         examples: vec![json!({ "id": EXAMPLE_ID, "decision": "approve" }), json!({ "id": EXAMPLE_ID, "decision": "reject", "reason": "Not this week." })],
         handler: handler(move |input, ctx| {
             let clock = decide_clock.clone();
+            let shown = shown.clone();
             async move {
                 let db = database(&ctx)?;
                 let at = clock.now();
@@ -391,7 +497,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
                 let reason = input.get("reason").and_then(Value::as_str).map(str::to_owned);
                 let Some(row) = find_approval(&db, &ctx.tenant.account_id, &id, true).await? else { return Err(not_found()) };
                 let reader = reader_in(&ctx, row.sub_account_id.clone()).await?;
-                if !sees_records_of(&to_approval(&row, at), reader.visibility.as_ref()) {
+                if !sees_records_of(&to_approval(&row, at, &shown), reader.visibility.as_ref()) {
                     return Err(not_found());
                 }
                 if ctx.through_code.is_some() {
@@ -412,7 +518,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
                 let status = status_of(&row, at);
                 if status == decision_word(&decision) {
                     ctx.activity.keep();
-                    return Ok(Value::Object(approval_as_seen(&to_approval(&row, at), &decider)));
+                    return Ok(Value::Object(seen_as(&ctx, &to_approval(&row, at, &shown), &decider).await?));
                 }
                 if status != "waiting" {
                     let expired = status == "expired";
@@ -442,7 +548,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
                 let after = ApprovalRow::from_row(&updated);
                 ctx.activity.change(ChangeLine {
                     sub_account: Place::of(after.sub_account_id.clone()),
-                    ..ChangeLine::new(APPROVAL_KIND, after.id.clone(), Some(as_record(&row)), Some(as_record(&after)), Some(row.version_number()), after.version_number())
+                    ..ChangeLine::new(APPROVAL_KIND, after.id.clone(), Some(as_record(&row, &shown)), Some(as_record(&after, &shown)), Some(row.version_number()), after.version_number())
                 });
                 let mut data = Map::new();
                 data.insert("approvalId".into(), json!(after.id));
@@ -456,7 +562,7 @@ pub fn create_approval_tools(options: ApprovalToolsOptions) -> Vec<Tool> {
                     record_id: Some(after.id.clone()),
                     ..BusinessEventInput::new(APPROVAL_DECIDED, data)
                 });
-                Ok(Value::Object(approval_as_seen(&to_approval(&after, at), &decider)))
+                Ok(Value::Object(seen_as(&ctx, &to_approval(&after, at, &shown), &decider).await?))
             }
         }),
         ..Tool::default()

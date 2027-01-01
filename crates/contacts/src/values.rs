@@ -6,7 +6,8 @@ use chrono::NaiveDate;
 use madops_base::error::ToolError;
 use madops_base::record::invalid;
 use madops_base::shared::js;
-use madops_base::shared::{DEFAULT_PHONE_COUNTRY, example_phone, is_time_zone, normalise_email, normalise_phone};
+use madops_base::shared::wall_clock::{TIME_ZONE_WANTED, is_full_time_zone_name};
+use madops_base::shared::{DEFAULT_PHONE_COUNTRY, example_phone, normalise_email, normalise_phone};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,8 +143,8 @@ pub fn checked_date(raw: &str, path: &str) -> Result<String, ToolError> {
 
 pub fn checked_time_zone(raw: &str, path: &str) -> Result<String, ToolError> {
     let value = js::trim(raw);
-    if !is_time_zone(value) {
-        return Err(invalid(path, format!("\"{raw}\" is not a time zone; give its name, such as Europe/Paris.")));
+    if !is_full_time_zone_name(value) {
+        return Err(invalid(path, TIME_ZONE_WANTED));
     }
     Ok(value.to_owned())
 }

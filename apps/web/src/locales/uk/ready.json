@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Вашу зустріч «{{booking.calendar}}» скасовано: {{booking.start}}. Де: {{business.name}}.",
+  "calendars.editor.notify.rescheduledBody": "Вашу зустріч «{{booking.calendar}}» перенесено. Де: {{business.name}}. Новий час: {{booking.start}}. Щоб змінити: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Дякуємо, що завітали до нас. Сподіваємося, усе пройшло добре.",
+  "calendars.editor.notify.defaultBody": "Вашу зустріч заброньовано: {{booking.start}}. Де: {{business.name}}.\n{{booking.location}}\nЩоб змінити або скасувати: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Нагадуємо про вашу зустріч: {{booking.start}}. Де: {{business.name}}.\n{{booking.location}}\nЩоб змінити: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "Погоджуюся отримувати повідомлення про мою зустріч і пропозиції.",
+  "sites.chat.style.returningDefault": "Раді бачити вас знову, {{name}}! Чим можемо допомогти сьогодні?",
+  "sites.chat.window.noticeDefault": "Надані вами дані ми використовуємо, щоб відповісти вам. Оператор може стягувати плату за повідомлення й трафік.",
+  "sites.chat.window.liveWelcomeDefault": "Тепер ви спілкуєтеся з нашою командою.",
+  "ads.editor.form.greetingDefault": "Зв’яжіться з нами",
+  "ads.editor.form.greetingTextDefault": "Залиште свої дані, і ми з вами зв’яжемося.",
+  "ads.editor.form.thanksDefault": "Дякуємо, усе готово",
+  "ads.editor.form.thanksTextDefault": "Ми скоро з вами зв’яжемося.",
+  "ads.editor.form.buttonDefault": "Перейти на наш вебсайт",
+  "money.email.blankText": "Вітаємо, {{contact.first_name|друже}}!",
+  "money.email.source.startHeading": "Вітаємо, {{contact.first_name|друже}}!",
+  "money.email.starter.heading": "Ваш заголовок",
+  "money.email.starter.text": "Напишіть тут своє повідомлення. Його прочитає {{contact.first_name|контакт}}.",
+  "money.email.starter.button": "Докладніше",
+  "money.email.starter.question": "Коли ви працюєте?",
+  "money.email.starter.answer": "З понеділка до п’ятниці з 9:00 до 18:00 і в суботу зранку."
+}

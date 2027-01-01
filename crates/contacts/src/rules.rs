@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, NeedsPerson};
-use madops_base::indexmap::IndexMap;
+use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::record::{ContactValueKind, Place, RecordUndoTarget, Restored, can_see, derived_id, find_records, invalid, lock_contact_values, one, rows, text};
 use madops_base::tenant::{INTERNAL_AGENTS, acting_user_of};
 use madops_base::tool::{RoleAction, SensitiveKind};
@@ -128,14 +130,21 @@ pub async fn holders(db: &Db, place: &Place, values: &[(&str, String)], except: 
     if values.is_empty() {
         return Ok(out);
     }
+    if values.len() > 10 {
+        return holders_of_many(db, place, values, except, before_call).await;
+    }
     let asked: Vec<Value> = values.iter().map(|(kind, value)| json!({ "kind": kind, "value": value })).collect();
     let found = rows(
         db,
         &format!(
-            "SELECT v.kind, v.value, v.contact_id FROM contact_values v
-     JOIN records r ON r.sub_account_id = v.sub_account_id AND r.account_id = v.account_id AND r.id = v.contact_id AND r.deleted_at IS NULL
-     JOIN jsonb_to_recordset($3::jsonb) AS x(kind text, value text) ON x.kind = v.kind AND x.value = v.value
-     WHERE v.sub_account_id = $1 AND v.account_id = $2 AND NOT (v.contact_id = ANY ($4::uuid[])){}
+            "SELECT x.kind, x.value, v.contact_id FROM jsonb_to_recordset($3::jsonb) AS x(kind text, value text)
+     CROSS JOIN LATERAL (
+       SELECT v.contact_id FROM contact_values v
+       WHERE v.sub_account_id = $1 AND v.account_id = $2 AND v.kind = x.kind AND v.value = x.value AND NOT (v.contact_id = ANY ($4::uuid[])) OFFSET 0
+     ) v
+     CROSS JOIN LATERAL (
+       SELECT r.created_at FROM records r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = v.contact_id AND r.deleted_at IS NULL{} OFFSET 0
+     ) r
      ORDER BY r.created_at, v.contact_id",
             if before_call { " AND r.created_at < now()" } else { "" }
         ),
@@ -144,6 +153,41 @@ pub async fn holders(db: &Db, place: &Place, values: &[(&str, String)], except: 
     .await?;
     for row in found {
         out.entry(format!("{}:{}", row.string("kind"), row.string("value"))).or_default().push(row.string("contact_id"));
+    }
+    Ok(out)
+}
+
+async fn holders_of_many(db: &Db, place: &Place, values: &[(&str, String)], except: &[String], before_call: bool) -> Result<IndexMap<String, Vec<String>>, Error> {
+    let asked: HashSet<(&str, &str)> = values.iter().map(|(kind, value)| (*kind, value.as_str())).collect();
+    let (kinds, texts): (IndexSet<&str>, Vec<&str>) = asked.iter().copied().unzip();
+    let found = rows(
+        db,
+        "SELECT kind, value, contact_id FROM contact_values
+     WHERE sub_account_id = $1 AND account_id = $2 AND kind = ANY ($3::text[]) AND value = ANY ($4::text[]) AND NOT (contact_id = ANY ($5::uuid[]))",
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(&kinds.into_iter().collect::<Vec<_>>()), Param::array(&texts), Param::array(except)],
+    )
+    .await?;
+    let mut held: HashMap<String, Vec<String>> = HashMap::new();
+    for row in found {
+        let (kind, value) = (row.string("kind"), row.string("value"));
+        if asked.contains(&(kind.as_str(), value.as_str())) {
+            held.entry(row.string("contact_id")).or_default().push(format!("{kind}:{value}"));
+        }
+    }
+    let live = rows(
+        db,
+        &format!(
+            "SELECT id FROM records WHERE sub_account_id = $1 AND account_id = $2 AND kind = 'contact' AND id = ANY ($3::uuid[]) AND deleted_at IS NULL{} ORDER BY created_at, id",
+            if before_call { " AND created_at < now()" } else { "" }
+        ),
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(&held.keys().collect::<Vec<_>>())],
+    )
+    .await?;
+    let mut out: IndexMap<String, Vec<String>> = IndexMap::new();
+    for id in live.iter().map(|row| row.string("id")) {
+        for key in held.remove(&id).unwrap_or_default() {
+            out.entry(key).or_default().push(id.clone());
+        }
     }
     Ok(out)
 }

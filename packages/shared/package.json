@@ -8,11 +8,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./brand-look": "./src/brand-look.ts",
+    "./country-words": "./src/country-words.ts",
     "./form-fields": "./src/form-fields.ts",
     "./local-time": "./src/local-time.ts",
     "./log": "./src/log.ts",
     "./money": "./src/money.ts",
-    "./money-input": "./src/money-input.ts",
     "./money-text": "./src/money-text.ts",
     "./phone": "./src/phone.ts",
     "./sip-carriers": "./src/sip-carriers.ts",
@@ -20,16 +20,16 @@
     "./network": "./src/network.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
     "./templates": "./src/templates.ts",
+    "./text-direction": "./src/text-direction.ts",
     "./whatsapp": "./src/whatsapp.ts",
     "./zod-jitless": "./src/zod-jitless.ts"
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../tools/agent/eslint-formatter.cjs .",
+    "lint": "eslint --max-warnings 0 --format ../../tools/dev/eslint-formatter.cjs .",
     "test": "vitest run"
   },
   "dependencies": {
-    "@csstools/css-tokenizer": "catalog:",
     "ipaddr.js": "catalog:",
     "libphonenumber-js": "catalog:",
     "uuid": "catalog:",

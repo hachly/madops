@@ -148,7 +148,6 @@ impl Twilio {
         account: &str,
         d: &Value,
         asked_as: &str,
-        progress: &mut Value,
     ) -> Result<Filed, TwilioError> {
         let Some(number) = self
             .number_by_ref(text(&d["numberRef"]))
@@ -161,7 +160,6 @@ impl Twilio {
                 Some("id"),
             ));
         };
-        progress["number"] = json!(number);
         let call = self.review_sign_in(account).await?;
         let earlier = call.verification_for(&number).await?;
         if let Some(v) = &earlier
@@ -277,6 +275,7 @@ impl Twilio {
             form["TollfreePhoneNumberSid"] = Value::Null;
             form["ExternalReferenceId"] = Value::Null;
             form["EditReason"] = json!("Corrected as the carrier asked.");
+            self.handing_over(TOLL_FREE, account, asked_as, &json!({"number":number})).await?;
             call.post("messaging", &format!("{path}/{}", text(&v["sid"])), form)
                 .await?;
             return Ok(Filed::kept(json!({"verification":v["sid"]})));
@@ -299,11 +298,12 @@ impl Twilio {
         {
             return Err(e);
         }
+        self.handing_over(TOLL_FREE, account, asked_as, &json!({"number":number})).await?;
         let sid = sid_of(call.post("messaging", path, form).await?, "HH")?;
         Ok(Filed::kept(json!({"verification":sid})))
     }
 
-    pub(super) async fn file_port(&self, account: &str, d: &Value) -> Result<Filed, TwilioError> {
+    pub(super) async fn file_port(&self, account: &str, d: &Value, asked_as: &str) -> Result<Filed, TwilioError> {
         if !self.settings.porting_enabled {
             return Ok(Filed::refused(
                 "Number transfers are disabled in this environment.",
@@ -374,6 +374,7 @@ impl Twilio {
             body["target_port_in_date"] =
                 json!(slice(&iso_ms(submitted + 8 * 86_400_000), 0, Some(10)));
         }
+        self.handing_over(PORT, account, asked_as, &json!({"numbers":numbers.join(" ")})).await?;
         let made = self
             .request(
                 Call::new("POST", "/v1/Porting/PortIn")

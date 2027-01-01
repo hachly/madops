@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 use madops_base::context::{Ctx, NestedCallOptions, kept};
@@ -10,23 +10,27 @@ use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::event_jobs::event_job_input;
 use madops_base::js::truthy;
-use madops_base::record::kinds::{record_names, standard_values};
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, hold_records, invalid, not_found, one, place_of, record_tool, rows, text};
+use madops_base::record::country::place_language;
+use madops_base::record::kinds::standard_values;
+use madops_base::record::names_shown;
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, Told, db_of, find_records, hidden_files, hold_records, invalid, not_found, one, place_of, record_tool, rows, text, users_who_may, users_who_see, who_is_told};
 use madops_base::shared::js;
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
 
 use super::common::{ID, MEMBER, actor, instant, locked_contacts, require_contacts};
 use super::portal::{business_name, member_part};
-use crate::access::member_here;
-use crate::files::{NewShare, SHARE_LINE, ShareRow, contact_file, end_share, file_record, hidden_sources, insert_share, live_shares, shared_files};
+use crate::access::{member_here, opened_for, opens};
+use crate::files::{NewShare, SHARE_LINE, ShareRow, contact_file, end_share, file_record, insert_share, library_file, live_shares, offered_files, sent_files, shared_files};
 use crate::members::{is_member, live_member, member_name, member_row};
 use crate::portal::{PORTAL_URL_CALLS, portal_action, portal_of_place, portal_url};
 use crate::store::{MEMBERSHIPS, member_data};
-use crate::util::{iso, unique};
+use crate::util::{iso, ms_of, unique};
+use madops_base::json::strings;
 
 pub const FILES_SHARED: &str = "memberships.portal.files-shared";
 pub const FILE_UPLOADED: &str = "memberships.portal.file-uploaded";
@@ -95,13 +99,17 @@ fn base64_bytes(content: &str) -> i64 {
 fn shared_file_out() -> Schema {
     z::object([
         ("id", ID.clone()),
-        ("shareId", ID.clone()),
+        ("shareId", ID.clone().nullable()),
         ("sourceFileId", ID.clone()),
         ("name", z::string()),
         ("contentType", z::string()),
         ("sizeBytes", z::number().int()),
         ("folder", z::string().nullable()),
     ])
+}
+
+fn sent_file_out() -> Schema {
+    z::object([("id", ID.clone()), ("name", z::string()), ("contentType", z::string()), ("sizeBytes", z::number().int()), ("sentAt", instant())])
 }
 
 fn share_out_schema() -> Schema {
@@ -125,10 +133,6 @@ fn targets() -> Schema {
 struct Named {
     files: Vec<String>,
     folders: Vec<String>,
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
 }
 
 fn targets_of(input: &Value) -> Named {
@@ -169,7 +173,7 @@ async fn require_member(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str) -> 
     if is_member(row.as_ref()) {
         return Ok(());
     }
-    let names = record_names(db, &place.sub_account_id, &[contact_id.to_owned()], Some(&ctx.visibility)).await?;
+    let names = names_shown(ctx, place, &[contact_id.to_owned()]).await?;
     let name = names.get(contact_id).cloned().unwrap_or_else(|| "this contact".to_owned());
     let who = match name.strip_prefix("this ") {
         Some(rest) => format!("This {rest}"),
@@ -188,11 +192,12 @@ async fn share(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if asked.is_empty() {
         return Err(invalid("fileIds", "Name the files or folders to share.").into());
     }
+    let hidden = hidden_files(&ctx, &place, &named.files).await?;
     let held = live_shares(db, &place, &contact_id, true).await?;
     let mut shared = Vec::new();
     let mut batch_id: Option<String> = None;
     for (kind, id) in asked {
-        let Some((found_id, found_name)) = contact_file(db, &place, &contact_id, kind, id).await? else { return Err(not_found().into()) };
+        let Some((found_id, found_name)) = contact_file(db, &place, &contact_id, kind, id).await?.filter(|_| !hidden.contains(id)) else { return Err(not_found().into()) };
         shared.push(json!({ "kind": kind, "id": found_id, "name": found_name }));
         if held.iter().any(|s| s.kind == kind && s.target_id == *id) {
             continue;
@@ -252,17 +257,24 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         live_member(db, &place, &contact_id, false).await?;
         contact_id
     };
-    let files = shared_files(db, &place, &contact_id).await?;
+    let mut files = shared_files(db, &place, &contact_id).await?;
+    files.extend(offered_files(&ctx, db, &place, &contact_id).await?);
     let shares = live_shares(db, &place, &contact_id, false).await?;
+    let sent = sent_files(db, &place, &contact_id).await?;
     let hidden = if member {
-        BTreeSet::new()
+        HashSet::new()
     } else {
-        let ids: Vec<String> = files.iter().map(|f| f.source_file_id.clone()).chain(shares.iter().filter(|s| s.kind == "file").map(|s| s.target_id.clone())).collect();
-        hidden_sources(&ctx, db, &place, &ids).await?
+        let held = files.iter().map(|f| f.source_file_id.clone()).filter(|id| !id.is_empty()).chain(shares.iter().filter(|s| s.kind == "file").map(|s| s.target_id.clone()));
+        hidden_files(&ctx, &place, &held.chain(sent.iter().map(|f| f.string("id"))).collect::<Vec<_>>()).await?
     };
     let files: Vec<Value> = files.iter().filter(|f| !hidden.contains(&f.source_file_id)).map(|f| f.to_json()).collect();
     let shares: Vec<Value> = shares.iter().filter(|s| s.kind != "file" || !hidden.contains(&s.target_id)).map(share_out).collect();
-    Ok(json!({ "contactId": contact_id, "files": files, "shares": shares }))
+    let sent: Vec<Value> = sent
+        .iter()
+        .filter(|f| !hidden.contains(&f.string("id")))
+        .map(|f| json!({ "id": f.string("id"), "name": f.string("name"), "contentType": f.string("content_type"), "sizeBytes": f.i64("size"), "sentAt": iso(ms_of(f, "created_at")) }))
+        .collect();
+    Ok(json!({ "contactId": contact_id, "files": files, "shares": shares, "sent": sent }))
 }
 
 async fn link(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -271,7 +283,10 @@ async fn link(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let contact_id = member_here(&ctx, db, &place).await?;
     member_part(db, &place, "files").await?;
     let file_id = input["fileId"].as_str().unwrap_or("");
-    if !shared_files(db, &place, &contact_id).await?.iter().any(|f| f.id == file_id) {
+    if opens(&opened_for(db, &place, &contact_id, ctx.now()).await?, "file", file_id) {
+        return Ok(library_file(&ctx, file_id).await?.ok_or_else(not_found)?["link"].clone());
+    }
+    if !shared_files(db, &place, &contact_id).await?.iter().any(|f| f.id == file_id) && !sent_files(db, &place, &contact_id).await?.iter().any(|f| f.string("id") == file_id) {
         return Err(not_found().into());
     }
     Ok(ctx.tools().call("records.files.link", json!({ "fileId": file_id })).await?.into_result()?)
@@ -363,16 +378,21 @@ async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return nothing("The Member has no email.");
     }
     let name = business_name(&ctx, &portal).await?;
-    let what = if shares.len() == 1 { format!("\"{}\"", shares[0].string("name")) } else { format!("{} items", shares.len()) };
+    let language = place_language(db, &place).await?;
+    let (subject, what) = match shares.as_slice() {
+        [share] => ("server.portal.fileSubject", words::words(language, "server.portal.file", &[("business", &name), ("file", &share.string("name"))])),
+        _ => ("server.portal.filesSubject", words::counted(language, "server.portal.files", shares.len() as u64, &[("business", &name)])),
+    };
+    let subject = words::words(language, subject, &[("business", &name)]);
     let url = portal_url(&ctx, &portal).await?.unwrap_or_default();
     let base = url.strip_suffix('/').unwrap_or(&url);
-    let body = format!("{name} shared {what} with you.\n\nOpen your files: {base}/files");
-    let subject = format!("{name} shared {} with you", if shares.len() == 1 { "a file" } else { "files" });
+    let open = words::labelled(language, &words::words(language, "server.portal.filesAction", &[]), &format!("{base}/files"));
+    let body = format!("{what}\n\n{open}");
     let result = ctx
         .tools()
         .call_with(
             "conversations.send",
-            json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": FILES_PURPOSE, "system": portal_action(&if base.is_empty() { String::new() } else { format!("{base}/files") }, "Open your files") }),
+            json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": FILES_PURPOSE, "system": portal_action(language, &if base.is_empty() { String::new() } else { format!("{base}/files") }, "server.portal.filesAction") }),
             NestedCallOptions { key: Some(format!("files-shared-{batch_id}")), ..NestedCallOptions::default() },
         )
         .await?;
@@ -380,6 +400,17 @@ async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Ok(_) => Ok(json!({ "sent": true, "skipped": null })),
         Err(error) => Ok(json!({ "sent": false, "skipped": error.message })),
     }
+}
+
+pub async fn staff_of(db: &Db, place: &Place, contact_id: &str) -> Result<Told, Error> {
+    let found = find_records(db, place, &[contact_id.to_owned()], false).await?;
+    let Some(contact) = found.get(contact_id) else { return Ok(Told::default()) };
+    let contacts = users_who_may(db, &place.account_id, Some(&place.sub_account_id), "contacts", RoleAction::View).await?;
+    let mut staff = users_who_see(db, place, MEMBERSHIPS, contact.owner_id.as_deref(), &contact.follower_ids).await?;
+    staff.retain(|id| contacts.contains(id));
+    staff.truncate(20);
+    let own: Vec<String> = contact.owner_id.iter().chain(&contact.follower_ids).cloned().collect();
+    who_is_told(db, place, &staff, &own).await
 }
 
 async fn notify(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -395,23 +426,8 @@ async fn notify(input: Value, ctx: Ctx) -> Result<Value, Error> {
     )
     .await?;
     let Some(file) = file else { return Ok(kept(&ctx, json!({ "notified": 0, "skipped": "The file is gone." }))) };
-    let owners = rows(
-        db,
-        "SELECT owner_id AS id FROM record_state WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3 AND owner_id IS NOT NULL\n         UNION SELECT user_id FROM record_followers WHERE sub_account_id = $1 AND account_id = $2 AND record_id = $3",
-        &[text(&place.sub_account_id), text(&place.account_id), text(contact_id)],
-    )
-    .await?;
-    let staff = if owners.is_empty() {
-        rows(
-            db,
-            "SELECT u.id FROM users u WHERE u.account_id = $2 AND u.deactivated_at IS NULL\n               AND (u.reach = 'all' OR EXISTS (SELECT 1 FROM user_reach r WHERE r.account_id = u.account_id AND r.user_id = u.id AND r.sub_account_id = $1))\n             ORDER BY u.id LIMIT 20",
-            &[text(&place.sub_account_id), text(&place.account_id)],
-        )
-        .await?
-    } else {
-        owners
-    };
-    if staff.is_empty() {
+    let staff = staff_of(db, &place, contact_id).await?;
+    if staff.theirs.is_empty() {
         return Ok(kept(&ctx, json!({ "notified": 0, "skipped": "No User to tell." })));
     }
     let who = member_name(db, &place, contact_id).await?.unwrap_or_else(|| "A Member".to_owned());
@@ -421,7 +437,8 @@ async fn notify(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .call_with(
             "notifications.send",
             json!({
-                "userIds": staff.iter().map(|s| s.string("id")).collect::<Vec<_>>(),
+                "userIds": staff.theirs,
+                "others": staff.others,
                 "kind": "portal-upload",
                 "title": format!("{who} uploaded a file"),
                 "body": file.string("name"),
@@ -431,7 +448,7 @@ async fn notify(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .await?;
     match sent.into_result() {
-        Ok(_) => Ok(json!({ "notified": staff.len(), "skipped": null })),
+        Ok(_) => Ok(json!({ "notified": staff.theirs.len() + staff.others.len(), "skipped": null })),
         Err(error) => Ok(json!({ "notified": 0, "skipped": error.message })),
     }
 }
@@ -459,6 +476,7 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("unshared", z::array(share_out_schema()))]),
         tables: vec!["membership_file_shares", "owned_files"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: "contacts", action: RoleAction::Edit },
         copy: member_data(),
         examples: vec![json!({ "fileId": EXAMPLE_ID }), json!({ "contactId": EXAMPLE_ID, "fileIds": [EXAMPLE_ID] })],
@@ -468,22 +486,23 @@ pub fn tools() -> Vec<Tool> {
     let list_tool = record_tool(Tool {
         name: "memberships.portal.files.list",
         title: "List a Member's portal files",
-        description: "The files shared with a Member's portal, each with the folder it sits in, and the shares that hold them. A signed-in Member reads their own (not found while the portal's files part is off); staff name the Member's Contact.",
+        description: "The files a Member opens in their portal: those shared with them, each with the folder it sits in, and those their Offers hold (shareId null), with the shares that hold them, and what they sent through the portal (sent). A signed-in Member reads their own (not found while the portal's files part is off); staff name the Member's Contact.",
         input: z::object([("contactId", ID.clone().optional())]),
-        output: z::object([("contactId", ID.clone()), ("files", z::array(shared_file_out())), ("shares", z::array(share_out_schema()))]),
+        output: z::object([("contactId", ID.clone()), ("files", z::array(shared_file_out())), ("shares", z::array(share_out_schema())), ("sent", z::array(sent_file_out()))]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::View },
         principals: [PRINCIPALS.as_slice(), MEMBER.as_slice()].concat(),
         copy: member_data(),
+        includes: vec!["media.files.get"],
         examples: vec![json!({ "contactId": EXAMPLE_ID })],
         handler: handler(list),
         ..Tool::default()
     });
     let link_tool = record_tool(Tool {
         name: "memberships.portal.files.link",
-        title: "Open a shared file",
-        description: "A signed-in Member's short-lived link (minutes) to one file shared with them, by its id in their portal files. It works only while the file stays shared with them.",
+        title: "Open a portal file",
+        description: "A signed-in Member's short-lived link (minutes) to one file shared with them, held by an Offer of theirs or sent by them, by its id in their portal files. It works only while the file stays theirs to open.",
         input: z::object([("fileId", ID.clone())]),
         output: z::object([("url", z::string()), ("expiresAt", instant())]),
         tables: vec![],
@@ -491,7 +510,7 @@ pub fn tools() -> Vec<Tool> {
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::View },
         principals: MEMBER.to_vec(),
         copy: member_data(),
-        includes: vec!["records.files.link"],
+        includes: vec!["records.files.link", "media.files.get"],
         examples: vec![json!({ "fileId": EXAMPLE_ID })],
         handler: handler(link),
         ..Tool::default()
@@ -525,6 +544,7 @@ pub fn tools() -> Vec<Tool> {
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::View },
         copy: member_data(),
         on_events: vec![FILES_SHARED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: [&["conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": FILES_SHARED, "recordKind": SHARE_LINE, "recordId": EXAMPLE_ID })],
         handler: handler(tell),
@@ -533,7 +553,7 @@ pub fn tools() -> Vec<Tool> {
     let notify_tool = record_tool(Tool {
         name: "memberships.portal.files.notify",
         title: "Tell staff a Member uploaded a file",
-        description: "The platform's own job: once a Member uploads a file through the portal, sends a Notification to the Users who own or follow their Contact (or, when none do, the Sub-account's Users, at most 20); once per upload.",
+        description: "The platform's own job: once a Member uploads a file through the portal, sends a Notification to the Users who own or follow their Contact and may open their portal files (or, when none do, every User who may, at most 20); once per upload.",
         input: event_job_input(),
         output: z::object([("notified", z::number().int()), ("skipped", z::string().nullable())]),
         tables: vec!["platform_notifications"],
@@ -543,6 +563,7 @@ pub fn tools() -> Vec<Tool> {
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::View },
         copy: member_data(),
         on_events: vec![FILE_UPLOADED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec!["notifications.send"],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": FILE_UPLOADED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
         handler: handler(notify),

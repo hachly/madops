@@ -9,14 +9,18 @@ use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::front::start::url_pathname;
 use madops_base::json::{js_number, same_value};
+use madops_base::kit::WORK_REFERENCE;
 use madops_base::params;
 use madops_base::record::fields::{LoadFields, load_fields};
-use madops_base::record::kinds::standard_values;
+use madops_base::record::kinds::{record_names, resolve_kind, standard_values};
+use madops_base::record::search::says;
 use madops_base::record::{Place, find_records};
 use madops_base::seams::engine::RECORDS_CHANGED;
+use madops_base::tenant::{CHAT_WORK, is_the_team};
 use serde_json::{Map, Value, json};
 
-use crate::catalogue::{CAMPAIGN_APPROVED, CAMPAIGN_REJECTED, EventRef, Fact, Fires, Read, Source, TRIGGER_CATALOGUE};
+use crate::catalogue::{CAMPAIGN_APPROVED, CAMPAIGN_REJECTED, EventRef, Fact, Fires, Read, Source, TRIGGER_CATALOGUE, trigger_spec};
+use crate::definition::{steps_of, triggers_of};
 use crate::js::{Obj, is_object};
 use crate::sight::{Need, is_withheld};
 
@@ -57,29 +61,77 @@ pub static FIRES: LazyLock<HashMap<&'static str, Vec<(&'static str, Fires)>>> = 
     out
 });
 
-pub const GOAL_EVENTS: [(&str, &str); 3] = [("booking", "appointment.booked"), ("click", "email.clicked"), ("reply", "message.received")];
-pub const WAIT_EVENTS: [(&str, &str); 6] = [
+pub const GOAL_EVENTS: [(&str, &str); 6] = [
+    ("booking", "appointment.booked"),
+    ("click", "email.clicked"),
+    ("reply", "message.received"),
+    ("purchase", "order.placed"),
+    ("purchase", "invoice.paid"),
+    ("purchase", "offer.granted"),
+];
+pub const PAID_WAITS: [&str; 2] = ["deposit-paid", "invoice-paid"];
+pub const WAIT_EVENTS: [(&str, &str); 9] = [
     ("reply", "message.received"),
     ("email-open", "email.opened"),
     ("task-completed", "task.completed"),
     ("appointment-booked", "appointment.booked"),
     ("user-reply", "message.user-replied"),
     ("link-click", "trigger-link.clicked"),
+    ("visits-ended", "visits.ended"),
+    (PAID_WAITS[0], "payment.received"),
+    (PAID_WAITS[1], "invoice.paid"),
 ];
 
-pub fn goal_event(name: &str) -> Option<&'static str> {
-    GOAL_EVENTS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+const STOPS: [(&str, &[&str], &str); 4] = [
+    ("endOnReply", &["message.received"], "replied"),
+    ("endOnBooking", &["appointment.booked"], "booked an appointment"),
+    ("endOnPayment", &["payment.received"], "paid"),
+    ("endOnTeam", &["message.user-replied", "call.ended"], "heard from your team"),
+];
+
+fn stops_asked(definition: &Value) -> impl Iterator<Item = &'static (&'static str, &'static [&'static str], &'static str)> {
+    STOPS.iter().filter(move |(tick, _, _)| definition.get("settings").and_then(|s| s.get(tick)).is_some_and(madops_base::js::truthy))
+}
+
+pub fn stop_reason(definition: &Value, firing: &Firing) -> Option<&'static str> {
+    let fact = |name: &str| firing.facts.get(name).and_then(Value::as_str);
+    let by_person = firing.kind != "call.ended" || (fact("callType") == Some("human") && (fact("direction") == Some("outbound") || fact("outcome") == Some("answered")));
+    stops_asked(definition).find(|(_, kinds, _)| by_person && kinds.contains(&firing.kind.as_str())).map(|(_, _, reason)| *reason)
+}
+
+pub fn is_stop(kind: &str) -> bool {
+    STOPS.iter().any(|(_, kinds, _)| kinds.contains(&kind))
+}
+
+pub fn heard_types(definition: &Value) -> Vec<String> {
+    let mut out = listened_types(&triggers_of(definition));
+    for type_ in waited_types(&steps_of(definition)) {
+        add(&mut out, &type_);
+    }
+    for kind in stops_asked(definition).flat_map(|(_, kinds, _)| kinds.iter()) {
+        for type_ in LISTENS.get(kind).into_iter().flatten() {
+            add(&mut out, type_);
+        }
+    }
+    out.sort_by(|a, b| madops_base::json::js_cmp(a, b));
+    out
+}
+
+pub fn goal_events(name: &str) -> impl Iterator<Item = &'static str> {
+    GOAL_EVENTS.iter().filter(move |(k, _)| *k == name).map(|(_, v)| *v)
 }
 
 pub fn wait_event(name: &str) -> Option<&'static str> {
     WAIT_EVENTS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
 }
 
+pub const PRIVATE_REPLY: &str = "conversations.message.received-privately";
+
 pub const PAYMENT_SETTLED: &str = "payments.payment.settled";
 
 pub const CALL_OUTCOMES: [&str; 2] = ["phone.call.answered", "calls.ended"];
 
-pub const APPOINTMENT_CHANGES: [&str; 2] = ["calendars.booking.rescheduled", "calendars.booking.cancelled"];
+pub const APPOINTMENT_CHANGES: [&str; 3] = ["calendars.booking.rescheduled", "calendars.booking.cancelled", "calendars.booking.status-changed"];
 
 fn own_type(kind: &str) -> Option<&'static str> {
     match kind {
@@ -98,7 +150,18 @@ fn add(out: &mut Vec<String>, type_: &str) {
     }
 }
 
-pub fn waited_types(steps: &[Value]) -> Vec<String> {
+fn add_event(out: &mut Vec<String>, event: &str) {
+    match own_type(event) {
+        Some(own) => add(out, own),
+        None => {
+            for type_ in LISTENS.get(event).cloned().unwrap_or_default() {
+                add(out, type_);
+            }
+        }
+    }
+}
+
+fn waited_types(steps: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     add(&mut out, "contacts.erased");
     for step in steps {
@@ -112,14 +175,13 @@ pub fn waited_types(steps: &[Value]) -> Vec<String> {
                 if condition.and_then(|c| c.get("tag")).is_some() {
                     add(&mut out, RECORDS_CHANGED);
                 }
-                let event = condition.and_then(|c| c.get("event")).and_then(Value::as_str).and_then(goal_event);
-                if let Some(event) = event {
-                    add(&mut out, own_type(event).unwrap_or(event));
+                for event in condition.and_then(|c| c.get("event")).and_then(Value::as_str).into_iter().flat_map(goal_events) {
+                    add_event(&mut out, event);
                 }
             }
             "ab-test" => {
-                if let Some(event) = step.get("goal").and_then(|g| g.get("event")).and_then(Value::as_str).and_then(goal_event) {
-                    add(&mut out, own_type(event).unwrap_or(event));
+                for event in step.get("goal").and_then(|g| g.get("event")).and_then(Value::as_str).into_iter().flat_map(goal_events) {
+                    add_event(&mut out, event);
                 }
             }
             "approval" if step.get("about").and_then(Value::as_str) == Some("post") => {
@@ -146,14 +208,7 @@ pub fn waited_types(steps: &[Value]) -> Vec<String> {
                 }
                 let event = step.get("event").and_then(|e| e.get("kind")).and_then(Value::as_str).and_then(wait_event);
                 if let Some(event) = event {
-                    match own_type(event) {
-                        Some(own) => add(&mut out, own),
-                        None => {
-                            for type_ in LISTENS.get(event).cloned().unwrap_or_default() {
-                                add(&mut out, type_);
-                            }
-                        }
-                    }
+                    add_event(&mut out, event);
                 }
                 if step.get("conditions").is_some() {
                     add(&mut out, RECORDS_CHANGED);
@@ -165,7 +220,7 @@ pub fn waited_types(steps: &[Value]) -> Vec<String> {
     out
 }
 
-pub fn listened_types(triggers: &[Value]) -> Vec<String> {
+fn listened_types(triggers: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for trigger in triggers {
         let kind = trigger.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -173,8 +228,31 @@ pub fn listened_types(triggers: &[Value]) -> Vec<String> {
             add(&mut out, type_);
         }
     }
-    out.sort_by(|a, b| madops_base::json::js_cmp(a, b));
     out
+}
+
+pub fn about_of(kind: &str, facts: &Obj) -> Option<(String, Value)> {
+    if kind == "sentry.issue" {
+        let (id, change) = (str_of(facts.get("issueId"))?, str_of(facts.get("change"))?);
+        return Some((format!("{id}:{change}"), json!({ "issueId": id, "change": change })));
+    }
+    let fact = match kind.split('.').next()? {
+        "appointment" => "bookingId",
+        "invoice" => "invoiceId",
+        "estimate" => "estimateId",
+        "payment" => "paymentId",
+        "order" => "orderId",
+        "subscription" => "subscriptionId",
+        "document" => "documentId",
+        "affiliate" if facts.contains_key("commissionId") => "commissionId",
+        "affiliate" => "affiliateId",
+        _ => return None,
+    };
+    let id = str_of(facts.get(fact))?;
+    Some(match str_of(facts.get("occurrenceDate")) {
+        Some(day) => (format!("{id}:{day}"), json!({ fact: id, "occurrenceDate": day })),
+        None => (id.clone(), json!({ fact: id })),
+    })
 }
 
 fn str_of(value: Option<&Value>) -> Option<String> {
@@ -237,6 +315,44 @@ async fn actor_of(db: &Db, event: &ListenedEvent) -> Result<Option<Obj>, Error> 
         out.insert("onBehalfOf".into(), Value::String(on.to_owned()));
     }
     Ok(Some(out))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cause {
+    pub kind: String,
+    pub id: String,
+}
+
+impl Cause {
+    pub fn workflow_id(&self) -> &str {
+        self.id.split('/').next().unwrap_or("")
+    }
+
+    fn of(kind: Option<&str>, id: Option<&str>) -> Option<Cause> {
+        let kind = kind.filter(|k| ["workflow", "workflow-ai-step"].contains(k))?;
+        Some(Cause { kind: kind.to_owned(), id: id?.to_owned() })
+    }
+}
+
+pub async fn cause_of(db: &Db, activity_id: Option<&str>, by: Option<&Value>) -> Result<Option<Cause>, Error> {
+    let reported = || Cause::of(by.and_then(|b| b.get("kind")).and_then(Value::as_str), by.and_then(|b| b.get("id")).and_then(Value::as_str));
+    let Some(activity_id) = activity_id else { return Ok(reported()) };
+    let row = db
+        .query_opt(
+            "SELECT e.principal_kind, e.principal_id,
+                    (SELECT l.record_id::text FROM activity_log_lines l WHERE l.account_id = e.account_id AND l.entry_id = e.id AND l.record_kind = $2 AND l.after ->> 'kind' = 'workflow' LIMIT 1) AS work
+               FROM activity_log e WHERE e.account_id = tenancy.account_id() AND e.id = $1",
+            params![activity_id, WORK_REFERENCE],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(reported()) };
+    Ok(Cause::of(row.str("principal_kind").as_deref(), row.str("principal_id").as_deref()).or_else(|| Cause::of(Some("workflow"), row.str("work").as_deref())).or_else(reported))
+}
+
+pub async fn chat_behind(db: &Db, activity_id: Option<&str>) -> Result<Option<String>, Error> {
+    let Some(activity_id) = activity_id else { return Ok(None) };
+    let sql = "SELECT record_id::text AS id FROM activity_log_lines WHERE account_id = tenancy.account_id() AND entry_id = $1 AND record_kind = $2 AND after ->> 'kind' = $3 LIMIT 1";
+    Ok(db.query_opt(sql, params![activity_id, WORK_REFERENCE, CHAT_WORK]).await?.and_then(|row| row.str("id")))
 }
 
 struct Change {
@@ -315,20 +431,23 @@ async fn place_here(db: &Db) -> Result<Option<Place>, Error> {
     }
 }
 
+#[derive(Default)]
 struct Shape {
     kind: String,
     keys: HashMap<String, String>,
+    former: HashMap<String, Obj>,
 }
 
 async fn record_shape(db: &Db, line_kind: &str, record_id: &str, with_fields: bool) -> Result<Shape, Error> {
-    let Some(place) = place_here(db).await? else { return Ok(Shape { kind: line_kind.to_owned(), keys: HashMap::new() }) };
+    let Some(place) = place_here(db).await? else { return Ok(Shape { kind: line_kind.to_owned(), ..Shape::default() }) };
     let found = find_records(db, &place, &[record_id.to_owned()], false).await?;
     let kind = found.get(record_id).map(|r| r.kind.clone()).unwrap_or_else(|| line_kind.to_owned());
     if !with_fields {
-        return Ok(Shape { kind, keys: HashMap::new() });
+        return Ok(Shape { kind, ..Shape::default() });
     }
-    let keys = load_fields(db, &place, Some(&kind), LoadFields { deleted: true, ..LoadFields::default() }).await?.into_iter().map(|d| (d.id, d.key)).collect();
-    Ok(Shape { kind, keys })
+    let defs = load_fields(db, &place, Some(&kind), LoadFields { deleted: true, ..LoadFields::default() }).await?;
+    let former = defs.iter().filter(|d| !d.former_options.is_empty()).map(|d| (d.key.clone(), d.former_options.clone())).collect();
+    Ok(Shape { kind, keys: defs.into_iter().map(|d| (d.id, d.key)).collect(), former })
 }
 
 async fn contacts_among(db: &Db, ids: &[String]) -> Result<Vec<String>, Error> {
@@ -340,14 +459,24 @@ async fn contacts_among(db: &Db, ids: &[String]) -> Result<Vec<String>, Error> {
     Ok(ids.iter().enumerate().filter(|(i, id)| ids.iter().position(|x| x == *id) == Some(*i) && found.get(id.as_str()).is_some_and(|r| r.kind == "contact")).map(|(_, id)| id.clone()).collect())
 }
 
-async fn tag_names(db: &Db, ids: &[String]) -> Result<Vec<String>, Error> {
+async fn on_each(db: &Db, kind: &str, ids: &[String], facts: &Obj) -> Result<Vec<Firing>, Error> {
+    let Some(place) = place_here(db).await? else { return Ok(Vec::new()) };
+    let found = find_records(db, &place, ids, false).await?;
+    Ok(ids.iter().filter_map(|id| Some(firing(kind, Some(found.get(id.as_str())?.kind.clone()), Some(id.clone()), facts.clone()))).collect())
+}
+
+async fn tag_facts(db: &Db, ids: &[String], kind: &str) -> Result<Vec<Obj>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let rows = db
-        .query("SELECT name FROM tags WHERE account_id = tenancy.account_id() AND sub_account_id = tenancy.sub_account_id() AND id = ANY ($1::uuid[])", &[Param::array(ids)])
+        .query(
+            "SELECT t.name, ARRAY(SELECT n FROM unnest(t.former_names) n WHERE public.tag_called(t.sub_account_id, t.account_id, n) = t.id) AS former
+               FROM tags t WHERE t.account_id = tenancy.account_id() AND t.sub_account_id = tenancy.sub_account_id() AND t.id = ANY ($1::uuid[])",
+            &[Param::array(ids)],
+        )
         .await?;
-    Ok(rows.iter().map(|r| r.string("name")).collect())
+    Ok(rows.iter().map(|r| with_former(obj(json!({ "tag": r.string("name"), "kind": kind })), "tag", r.value("former"))).collect())
 }
 
 fn merged(parts: &[&Obj]) -> Obj {
@@ -461,6 +590,7 @@ pub async fn firings_of(db: &Db, event: &ListenedEvent) -> Result<Vec<Firing>, E
     let record_id_value = opt_value(event.record_id.as_ref());
     match type_ {
         t if t == RECORDS_CHANGED => change_firings(db, event, actor.as_ref()).await,
+        "contacts.created" if data.get("notice") == Some(&Value::Bool(true)) => Ok(Vec::new()),
         "contacts.created" => {
             let who = match &event.record_id {
                 None => Map::new(),
@@ -507,32 +637,21 @@ pub async fn firings_of(db: &Db, event: &ListenedEvent) -> Result<Vec<Firing>, E
                     told.insert("title".into(), Value::String(title.clone()));
                 }
             }
-            Ok(ids
-                .into_iter()
-                .map(|id| {
-                    let mut facts = base.clone();
-                    facts.insert("taskId".into(), opt_value(task_id.as_ref()));
-                    facts.extend(told.clone());
-                    firing("task.completed", Some("contact".into()), Some(id), facts)
-                })
-                .collect())
+            told.insert("taskId".into(), opt_value(task_id.as_ref()));
+            on_each(db, "task.completed", &ids, &merged(&[&base, &told])).await
         }
-        "conversations.message.sent" => {
+        "conversations.message.sent" | "conversations.call.replied" => {
             let by = match data.get("by") {
                 Some(Value::Object(by)) => Some(by.clone()),
                 _ => actor.clone(),
             };
             let Some(by) = by else { return Ok(Vec::new()) };
-            if by.get("kind").and_then(Value::as_str) != Some("user") {
+            if !by.get("kind").and_then(Value::as_str).is_some_and(is_the_team) || matches!(data.get("status").and_then(Value::as_str), Some("scheduled" | "blocked")) {
                 return Ok(Vec::new());
             }
             Ok(on_contact("message.user-replied", obj(json!({ "actor": by }))))
         }
-        "tickets.opened" => {
-            let mut out = on_record("ticket.opened", Map::new());
-            out.extend(on_record("record.created", obj(json!({ "kind": "ticket" }))));
-            Ok(out)
-        }
+        PRIVATE_REPLY => Ok(on_contact("message.received", Map::new())),
         "payments.payment.settled" => Ok(on_contact("payment.settled", Map::new())),
         "phone.call.answered" => Ok(on_contact("call.answered", Map::new())),
         "email.clicked" | "email.opened" => {
@@ -562,22 +681,13 @@ pub async fn firings_of(db: &Db, event: &ListenedEvent) -> Result<Vec<Firing>, E
                 })),
             ))
         }
-        "payments.document.completed" => {
-            let ids = strings_in(data.get("contactIds"));
-            Ok(ids
-                .into_iter()
-                .map(|id| {
-                    let mut facts = base.clone();
-                    facts.insert("contactId".into(), Value::String(id.clone()));
-                    firing("document.completed", Some("contact".into()), Some(id), facts)
-                })
-                .collect())
-        }
-        "payments.invoice.sent" | "payments.invoice.partly-paid" | "payments.invoice.overdue" | "payments.invoice.voided" | "payments.invoice.viewed" => {
+        "payments.invoice.sent" | "payments.invoice.partly-paid" | "payments.invoice.overdue" | "payments.invoice.voided" | "payments.invoice.closed" | "payments.invoice.viewed" => {
             let product_ids = strings_in(data.get("productIds"));
             let mut facts = obj(json!({
                 "invoiceId": nullish_or(data.get("invoiceId"), record_id_value.clone()),
+                "opportunityId": nullish_or(data.get("opportunityId"), Value::Null),
                 "change": &type_["payments.invoice.".len()..],
+                "number": nullish_or(data.get("number"), Value::Null),
                 "amount": nullish_or(data.get("amount"), Value::Null),
                 "amountDue": nullish_or(data.get("amountDue"), Value::Null),
                 "currency": nullish_or(data.get("currency"), Value::Null),
@@ -590,14 +700,16 @@ pub async fn firings_of(db: &Db, event: &ListenedEvent) -> Result<Vec<Firing>, E
             if type_ == "payments.invoice.overdue" {
                 facts.insert("amountOverdue".into(), nullish_or(data.get("amountOverdue"), Value::Null));
                 facts.insert("partId".into(), nullish_or(data.get("partId"), Value::Null));
+                facts.insert("partOverdue".into(), nullish_or(data.get("partOverdue"), Value::Null));
                 facts.insert("dueOn".into(), nullish_or(data.get("dueOn"), Value::Null));
             }
             Ok(on_contact_with("invoice.changed", facts))
         }
-        "payments.estimate.sent" | "payments.estimate.viewed" | "payments.estimate.accepted" | "payments.estimate.declined" => {
+        "payments.estimate.sent" | "payments.estimate.viewed" | "payments.estimate.accepted" | "payments.estimate.declined" | "payments.estimate.withdrawn" => {
             let product_ids = strings_in(data.get("productIds"));
             let facts = obj(json!({
                 "estimateId": nullish_or(data.get("estimateId"), record_id_value.clone()),
+                "opportunityId": nullish_or(data.get("opportunityId"), Value::Null),
                 "change": &type_["payments.estimate.".len()..],
                 "amount": nullish_or(data.get("amount"), Value::Null),
                 "currency": nullish_or(data.get("currency"), Value::Null),
@@ -688,8 +800,33 @@ pub async fn firings_of(db: &Db, event: &ListenedEvent) -> Result<Vec<Firing>, E
             out.extend(catalogued());
             Ok(out)
         }
-        _ => Ok(catalogued()),
+        _ => {
+            let mut out = catalogued();
+            for made in out.iter_mut().filter(|f| f.kind == "record.created") {
+                name_made(db, made).await?;
+            }
+            Ok(out)
+        }
     }
+}
+
+pub async fn name_and_fields(db: &Db, id: &str, kind: &str) -> Result<Option<(String, Vec<String>)>, Error> {
+    let Some(place) = place_here(db).await? else { return Ok(None) };
+    let Some(name) = record_names(db, &place.sub_account_id, &[id.to_owned()], None).await?.shift_remove(id) else { return Ok(None) };
+    let spec = resolve_kind(db, &place, kind).await?;
+    let own = match &spec.name_field_id {
+        Some(field_id) => load_fields(db, &place, Some(kind), LoadFields::default()).await?.into_iter().find(|d| &d.id == field_id).map(|d| vec![d.key]),
+        None => spec.name_parts.as_ref().and_then(|parts| parts.first().cloned()),
+    };
+    Ok(Some((name, own.unwrap_or_else(|| vec!["name".to_owned()]))))
+}
+
+async fn name_made(db: &Db, made: &mut Firing) -> Result<(), Error> {
+    let (Some(id), Some(kind)) = (&made.record_id, &made.record_kind) else { return Ok(()) };
+    let Some((name, fields)) = name_and_fields(db, id, kind).await? else { return Ok(()) };
+    made.facts.insert("name".into(), Value::String(name));
+    made.values = Some(BTreeMap::from([("name".to_owned(), fields)]));
+    Ok(())
 }
 
 pub fn facts_of(facts: &[Fact], event: &ListenedEvent) -> Obj {
@@ -766,14 +903,12 @@ async fn change_firings(db: &Db, event: &ListenedEvent, actor: Option<&Obj>) -> 
         let mut facts = base.clone();
         facts.insert("body".into(), Value::String(body.clone()));
         facts.insert("noteId".into(), Value::String(record_id.clone()));
-        let Some(before) = before else {
-            return Ok(ids.into_iter().map(|id| firing("note.added", Some("contact".into()), Some(id), facts.clone())).collect());
-        };
+        let Some(before) = before else { return on_each(db, "note.added", &ids, &facts).await };
         let live = |state: &Obj| state.get("deletedAt").is_none_or(Value::is_null);
         if !live(&before) || !live(&after) || str_of(before.get("body")).unwrap_or_default() == body {
             return Ok(Vec::new());
         }
-        return Ok(ids.into_iter().map(|id| firing("note.changed", Some("contact".into()), Some(id), facts.clone())).collect());
+        return on_each(db, "note.changed", &ids, &facts).await;
     }
     if record_kind == "link" {
         return link_firings(db, before.as_ref(), &after, &base).await;
@@ -793,18 +928,21 @@ async fn change_firings(db: &Db, event: &ListenedEvent, actor: Option<&Obj>) -> 
     };
     if let Some(tags_after) = &tags_after {
         let added: Vec<String> = tags_after.iter().filter(|id| !tags_before.contains(id)).cloned().collect();
-        for tag in tag_names(db, &added).await? {
-            on(&mut out, "tag.added", obj(json!({ "tag": tag, "kind": record.kind })), None);
+        for facts in tag_facts(db, &added, &record.kind).await? {
+            on(&mut out, "tag.added", facts, None);
         }
         let removed: Vec<String> = tags_before.iter().filter(|id| !tags_after.contains(id)).cloned().collect();
-        for tag in tag_names(db, &removed).await? {
-            on(&mut out, "tag.removed", obj(json!({ "tag": tag, "kind": record.kind })), None);
+        for facts in tag_facts(db, &removed, &record.kind).await? {
+            on(&mut out, "tag.removed", facts, None);
         }
     }
     if let Some(before) = &before {
         let mut within: HashMap<String, String> = HashMap::new();
         let was = flat(Some(before), &record.keys, &mut within, true);
-        let now = flat(Some(&after), &record.keys, &mut within, true);
+        let mut now = flat(Some(&after), &record.keys, &mut within, true);
+        if let (Some(Value::Object(had)), Some(Value::Object(has))) = (before.get("fields"), after.get("fields")) {
+            now.extend(had.keys().filter(|id| !has.contains_key(*id)).map(|id| (record.keys.get(id).unwrap_or(id).clone(), Value::Null)));
+        }
         for (field, to) in &now {
             let from = was.iter().find(|(k, _)| k == field).map(|(_, v)| v);
             let holds: Vec<String> = match within.get(field) {
@@ -814,7 +952,9 @@ async fn change_firings(db: &Db, event: &ListenedEvent, actor: Option<&Obj>) -> 
             let same = same_value(from.unwrap_or(&Value::Null), to);
             if !same {
                 let values = BTreeMap::from([("from".to_owned(), holds.clone()), ("to".to_owned(), holds)]);
-                on(&mut out, "record.field-changed", obj(json!({ "field": field, "from": from.cloned().unwrap_or(Value::Null), "to": to, "kind": record.kind })), Some(values));
+                let facts = obj(json!({ "field": field, "from": from.cloned().unwrap_or(Value::Null), "to": to, "kind": record.kind }));
+                let former: Vec<&String> = record.former.get(field).into_iter().flatten().filter(|(_, now)| equal(Some(to), now)).map(|(old, _)| old).collect();
+                on(&mut out, "record.field-changed", with_former(facts, "to", json!(former)), Some(values));
             }
         }
         if record.kind == "contact" {
@@ -896,7 +1036,7 @@ async fn link_firings(db: &Db, before: Option<&Obj>, after: &Obj, base: &Obj) ->
     Ok(vec![firing(kind, Some(from_kind), Some(from_id), from_facts), firing(kind, Some(to_kind), Some(to_id), to_facts)])
 }
 
-const NOT_FACTS: [&str; 13] = ["offsetMinutes", "offsetDays", "at", "yearly", "mapping", "keep", "mayAddContacts", "requireSignature", "every", "days", "smartListId", "afterMinutes", "includeUnverified"];
+const NOT_FACTS: [&str; 14] = ["offsetMinutes", "offsetDays", "at", "yearly", "mapping", "keep", "mayAddContacts", "requireSignature", "secretHeader", "onceBy", "every", "days", "smartListId", "includeUnverified"];
 
 fn lower(value: &Value) -> Value {
     match value {
@@ -924,6 +1064,19 @@ fn equal(fact: Option<&Value>, want: &Value) -> bool {
     }
 }
 
+const FORMERLY: &str = "formerly";
+
+fn with_former(mut facts: Obj, name: &str, former: Value) -> Obj {
+    if former.as_array().is_some_and(|names| !names.is_empty()) {
+        facts.insert(FORMERLY.into(), json!({ name: former }));
+    }
+    facts
+}
+
+pub fn fact_is(facts: &Obj, name: &str, want: &Value) -> bool {
+    equal(facts.get(name), want) || equal(facts.get(FORMERLY).and_then(|former| former.get(name)), want)
+}
+
 fn matches(body: Option<&Value>, want: &Value) -> bool {
     let Value::Object(match_) = want else { return true };
     let phrase = match match_.get("phrase") {
@@ -940,8 +1093,8 @@ fn matches(body: Option<&Value>, want: &Value) -> bool {
     match match_.get("type").and_then(Value::as_str) {
         Some("exact" | "is") => text == phrase,
         Some("starts" | "starts-with" | "startsWith") => text.starts_with(&phrase),
-        Some("not-contains") => !text.contains(&phrase),
-        _ => text.contains(&phrase),
+        Some("not-contains") => !says(&text, &phrase),
+        _ => says(&text, &phrase),
     }
 }
 
@@ -951,11 +1104,17 @@ fn withheld(firing: &Firing, name: &str) -> bool {
 
 pub fn options_hold(options: &Obj, firing: &Firing) -> bool {
     let facts = &firing.facts;
-    if firing.kind == "website.event" && facts.get("verified") != Some(&Value::Bool(true)) && options.get("includeUnverified") != Some(&Value::Bool(true)) {
+    let unverified = match firing.kind.as_str() {
+        "website.event" => facts.get("verified") != Some(&Value::Bool(true)),
+        "page.viewed" | "cart.added" | "product.viewed" => facts.get("verified") == Some(&Value::Bool(false)),
+        _ => false,
+    };
+    if unverified && options.get("includeUnverified") != Some(&Value::Bool(true)) {
         return false;
     }
+    let offered = |name: &str| trigger_spec(&firing.kind).is_none_or(|spec| spec.options.iter().any(|option| option.name == name));
     for (name, want) in options {
-        if want.is_null() || want == &Value::String(String::new()) || NOT_FACTS.contains(&name.as_str()) {
+        if !offered(name) || want.is_null() || want == &Value::String(String::new()) || NOT_FACTS.contains(&name.as_str()) {
             continue;
         }
         if withheld(firing, name) {
@@ -1065,8 +1224,18 @@ pub fn options_hold(options: &Obj, firing: &Firing) -> bool {
                     }
                 }
             }
+            "firstOnly" => {
+                if want == &Value::Bool(true) && facts.get("first") != Some(&Value::Bool(true)) {
+                    return false;
+                }
+            }
             "permanentOnly" => {
                 if want == &Value::Bool(true) && facts.get("permanent") != Some(&Value::Bool(true)) {
+                    return false;
+                }
+            }
+            "formId" if firing.kind == "lead-form.submitted" => {
+                if !equal(facts.get("formId"), want) && !equal(facts.get("formRef"), want) {
                     return false;
                 }
             }
@@ -1076,16 +1245,8 @@ pub fn options_hold(options: &Obj, firing: &Firing) -> bool {
                     return false;
                 }
             }
-            "humanOnly" => {
-                if want == &Value::Bool(true) && facts.get("human") == Some(&Value::Bool(false)) {
-                    return false;
-                }
-            }
             _ => {
-                if !facts.contains_key(name.as_str()) {
-                    continue;
-                }
-                if !equal(facts.get(name.as_str()), want) {
+                if !fact_is(facts, name, want) {
                     return false;
                 }
             }

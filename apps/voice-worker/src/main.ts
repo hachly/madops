@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ServerOptions, cli } from '@livekit/agents';
 import { AGENT_NAME, configOf, startJoins } from './index.ts';
@@ -11,26 +10,6 @@ const command = process.argv[2];
 if (command === 'start' || command === 'dev') {
   if (!process.env['GOOGLE_CLOUD_PROJECT']?.trim()) throw new Error('The voice worker needs GOOGLE_CLOUD_PROJECT for its voice models.');
   startJoins(configOf(process.env));
-}
-
-function callProcesses(): number[] {
-  try {
-    const children = readdirSync('/proc/self/task').flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, 'utf8').trim().split(/\s+/).filter((pid) => pid !== ''));
-    return children.map(Number).filter((pid) => Number.isInteger(pid) && readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('job_proc'));
-  } catch {
-    return [];
-  }
-}
-
-if (process.env['VOICE_HANDOVER'] === '1') {
-  process.on('SIGTERM', () => {
-    for (const pid of callProcesses()) {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {
-      }
-    }
-  });
 }
 
 cli.runApp(

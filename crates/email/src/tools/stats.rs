@@ -13,6 +13,7 @@ use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::schemas::{id, instant};
+use madops_base::json::text_of as s;
 
 const MAX_DAYS: i64 = 800;
 const DAY_MS: i64 = 86_400_000;
@@ -23,10 +24,6 @@ pub const ENGAGEMENT_TOOL: &str = "email-logs.engagement";
 const PICKED: &str = "m.sub_account_id = $1 AND m.account_id = $2 AND NOT m.test AND m.via <> 'mailbox'
    AND (m.bulk_job_id IS NOT NULL OR m.created_by_kind = ANY ($5::text[]))
    AND m.created_at < $4 AND coalesce(m.sent_at, m.created_at) >= $3 AND coalesce(m.sent_at, m.created_at) < $4";
-
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 fn yes(v: &Value, key: &str) -> bool {
     v.get(key) == Some(&Value::Bool(true))

@@ -1,0 +1,15 @@
+[
+  {
+    "name": "apiKey",
+    "type": "password",
+    "label": "API key",
+    "required": true,
+    "help": "In madOps, open **Settings**, then **API keys**, and make a key. It starts with `psk_`. The scenario can do only what the key is allowed to do."
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID",
+    "help": "Needed for a key that reaches several Sub-accounts: the one this connection works in. Leave it empty for a key that reaches only one."
+  }
+]

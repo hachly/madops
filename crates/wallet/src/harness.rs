@@ -7,7 +7,7 @@ use std::sync::Arc;
 use madops_base::error::Error;
 use madops_base::harness::HarnessBridge;
 use madops_base::seams::declared::wallet::PlatformEvents;
-use madops_base::seams::declared::wallet::bridged::{BridgedPlatformPayments, BridgedProviderBilling};
+use madops_base::seams::declared::wallet::bridged::BridgedPlatformPayments;
 use madops_base::seams::networks::bridge::call;
 use serde_json::Value;
 
@@ -34,14 +34,13 @@ pub async fn setup(bridge: Arc<dyn HarnessBridge>) -> Result<Setup, Error> {
     };
     let payments = &answer["platformPayments"];
     let methods: Vec<String> = payments["methods"].as_array().map_or_else(Vec::new, |m| m.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-    let platform_payments = BridgedPlatformPayments::new(bridge.clone(), payments["provider"].as_str().map(str::to_owned), methods);
+    let platform_payments = BridgedPlatformPayments::new(bridge, payments["provider"].as_str().map(str::to_owned), methods);
     let platform_events: Option<PlatformEvents> = serde_json::from_value(answer["platformEvents"].clone()).ok();
     Ok(Setup {
         parts: Harnessed {
             dispatch: engine["dispatch"] == true,
             platform_payments: Some(Arc::new(platform_payments)),
             platform_events,
-            provider_billing: Some(Arc::new(BridgedProviderBilling::new(bridge))),
         },
         limits,
         book,

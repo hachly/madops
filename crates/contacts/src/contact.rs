@@ -11,7 +11,7 @@ use madops_base::json::{JsonObject, same_value};
 use madops_base::kit::uuidv7;
 use madops_base::record::{
     FieldDef, LoadFields, LoadedRecord, Place, RecordInfo, RoomKind, SaveOptions, SharedState, StateChange, TagRow, VisibleOptions, apply_values, bump_versions, check_required,
-    default_owner, hidden_keys, invalid, load_fields, not_found, place_of, record_follow_ons, record_lines, require_plan_room, save_states, state_of, tag_names, text,
+    default_owner, fills_in, hidden_keys, invalid, load_fields, not_found, place_of, record_follow_ons, record_lines, require_plan_room, save_states, state_of, tag_names,
 };
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
@@ -109,18 +109,14 @@ pub fn new_typed_with_values(input: &Value, emails: Vec<ContactValue>, phones: V
         }
     }
     Ok(Typed {
+        confirmed: emails.iter().chain(&phones).map(|v| v.value.clone()).collect(),
         first_name: (!first_name.is_empty()).then_some(first_name),
         last_name: values::text(input.get("lastName")),
         email,
         phone,
         emails,
         phones,
-        handles: handle.map_or_else(Vec::new, |h| {
-            vec![ContactHandle {
-                channel: h.get("channel").and_then(Value::as_str).unwrap_or("").to_owned(),
-                value: h.get("value").and_then(Value::as_str).unwrap_or("").to_owned(),
-            }]
-        }),
+        handles: handle.map(ContactHandle::given).into_iter().collect(),
         type_: input.get("type").and_then(Value::as_str).unwrap_or("lead").to_owned(),
         city: values::text(input.get("city")),
         company_name: values::text(input.get("companyName")),
@@ -145,6 +141,7 @@ pub struct Extras {
     pub tags: Option<Vec<String>>,
     pub fields: Option<JsonObject>,
     pub attribution: Option<Value>,
+    pub from_team: bool,
 }
 
 pub async fn replayed_contact(ctx: Ctx, saved: Value) -> Result<Value, Error> {
@@ -224,6 +221,25 @@ fn sorted_unique(ids: Vec<String>) -> Vec<String> {
     out
 }
 
+pub const ARRIVED_BY_AD: &str = "contacts.arrived-by-ad";
+
+pub fn came_from(by: PrincipalKind, given: Option<&Value>) -> Value {
+    let get = |key: &str| given.and_then(|g| g.get(key)).cloned().unwrap_or(Value::Null);
+    let via = match get("via") {
+        Value::Null => match by {
+            PrincipalKind::User | PrincipalKind::InAppAssistant => json!("manual"),
+            PrincipalKind::App | PrincipalKind::ConnectedAssistant => json!("api"),
+            _ => Value::Null,
+        },
+        via => via,
+    };
+    if via.is_null() && given.is_none() {
+        return Value::Null;
+    }
+    let keys = ["source", "medium", "campaign", "term", "content", "page", "referrer", "clickId", "clickKind", "adId", "throughId"];
+    keys.iter().map(|key| ((*key).to_owned(), get(key))).chain([("via".to_owned(), via)]).collect::<Map<_, _>>().into()
+}
+
 pub async fn add_contact(ctx: &Ctx, db: &Db, place: &Place, typed: &Typed, extras: Extras, path: &str) -> Result<String, Error> {
     let kind = ctx.tenant.principal.kind;
     if kind != PrincipalKind::Visitor && kind != PrincipalKind::Provider {
@@ -231,19 +247,13 @@ pub async fn add_contact(ctx: &Ctx, db: &Db, place: &Place, typed: &Typed, extra
     }
     let (defs, hidden) = fields_for(ctx, db, place).await?;
     let fields = apply_values(&defs, &JsonObject::new(), &extras.fields.unwrap_or_default(), &hidden, &format!("{path}fields"))?;
-    check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    if fills_in(ctx) {
+        check_required(&defs, &fields, &format!("{path}fields"), None)?;
+    }
     let names = tag_names(&extras.tags.unwrap_or_default(), &format!("{path}tags"))?;
     let id = uuidv7();
-    let record = insert_contact(db, place, &id, typed).await?;
-    if let Some(a) = &extras.attribution {
-        let get = |key: &str| a.get(key).cloned().unwrap_or(Value::Null);
-        let first = json!({ "source": get("source"), "medium": get("medium"), "campaign": get("campaign"), "term": get("term"), "content": get("content") });
-        db.query(
-            "UPDATE contacts SET attribution = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-            &[text(&place.sub_account_id), text(&place.account_id), text(&id), text(serde_json::to_string(&first).unwrap_or_default())],
-        )
-        .await?;
-    }
+    let from = came_from(kind, extras.attribution.as_ref());
+    let record = insert_contact(db, place, &id, typed, &from).await?;
     let mut version = record.version;
     let mut shared = empty_state();
     shared.owner_id = extras.owner_id.or_else(|| default_owner(ctx));
@@ -258,10 +268,22 @@ pub async fn add_contact(ctx: &Ctx, db: &Db, place: &Place, typed: &Typed, extra
         record_follow_ons(ctx, &lines, std::slice::from_ref(&id), None);
     }
     log_contact(ctx, &id, None, &ContactState { typed: typed.clone(), shared, version, attached: None, score: None });
+    if extras.from_team {
+        return Ok(id);
+    }
     let mut event = BusinessEventInput::new("contacts.created", json!({ "contactId": id, "source": typed.source }).as_object().cloned().unwrap_or_default());
+    if typed.handles.iter().any(|h| h.channel == "sms") {
+        event.data.insert("notice".into(), json!(true));
+    }
     event.record_kind = Some(KIND.to_owned());
     event.record_id = Some(id.clone());
     ctx.activity.event(event);
+    if ["clickId", "adId"].iter().any(|key| !from.get(*key).is_none_or(Value::is_null)) {
+        let mut event = BusinessEventInput::new(ARRIVED_BY_AD, json!({ "contactId": id }).as_object().cloned().unwrap_or_default());
+        event.record_kind = Some(KIND.to_owned());
+        event.record_id = Some(id.clone());
+        ctx.activity.event(event);
+    }
     Ok(id)
 }
 

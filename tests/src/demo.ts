@@ -443,16 +443,16 @@ export async function seedDemo(h: Harness): Promise<DemoPart[]> {
   });
 
   await demo.part('Acme product and invoice', async () => {
-    const product = await demo.call<{ id: string; prices: { id: string }[] }>(OWNER, 'Acme', 'payments.products.create', {
+    await demo.call(OWNER, 'Acme', 'payments.products.create', {
       name: 'Monthly SEO retainer',
       description: 'Local SEO, reporting and one blog post a week.',
       prices: [{ amount: USD(499), recurring: { interval: 'month' } }],
     });
-    await demo.call(OWNER, 'Acme', 'payments.products.create', { name: 'Website audit', prices: [{ amount: USD(250) }] });
+    const product = await demo.call<{ id: string; prices: { id: string }[] }>(OWNER, 'Acme', 'payments.products.create', { name: 'Website audit', prices: [{ amount: USD(250) }] });
     const price = product.prices[0];
     await demo.call(OWNER, 'Acme', 'payments.invoices.create', {
       contactId: of('Noah Kim').id,
-      lines: price ? [{ priceId: price.id, quantity: 1 }] : [{ description: 'Monthly SEO retainer', unitAmount: USD(499), quantity: 1 }],
+      lines: price ? [{ priceId: price.id, quantity: 1 }] : [{ description: 'Website audit', unitAmount: USD(250), quantity: 1 }],
       issuedOn: dateFromNow(0),
       dueOn: dateFromNow(14),
     });

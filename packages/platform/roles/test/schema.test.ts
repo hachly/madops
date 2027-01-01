@@ -50,14 +50,14 @@ describe('the Role tables', () => {
     expect(rows).toEqual([{ delete: false }]);
   });
 
-  it('give the app only role_holders among the definer functions, and no CREATE in their schema', async () => {
+  it('give the app only role_holders and caller_reaches_all_of among the definer functions, and no CREATE in their schema', async () => {
     const { rows } = await db.query<{ name: string; callable: boolean }>(
       `SELECT p.proname AS name, has_function_privilege($1, p.oid, 'EXECUTE') AS callable
        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = 'permissions' AND p.prosecdef ORDER BY 1`,
       [APP_ROLE],
     );
-    expect(rows.filter((r) => r.callable).map((r) => r.name)).toEqual(['role_holders']);
+    expect(rows.filter((r) => r.callable).map((r) => r.name)).toEqual(['caller_reaches_all_of', 'role_holders']);
     expect(rows.length).toBeGreaterThan(1);
     const { rows: create } = await db.query(`SELECT has_schema_privilege($1, 'permissions', 'CREATE') AS create`, [APP_ROLE]);
     expect(create).toEqual([{ create: false }]);

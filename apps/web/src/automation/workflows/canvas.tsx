@@ -15,8 +15,8 @@ import {
   ReactFlow,
   ReactFlowProvider,
   applyNodeChanges,
-  getSmoothStepPath,
   useReactFlow,
+  useStoreApi,
   useViewport,
   type Edge,
   type EdgeProps,
@@ -24,7 +24,7 @@ import {
   type NodeChange,
   type NodeProps,
 } from '@xyflow/react';
-import { ChartColumn, CircleAlert, Copy, Hand, Maximize, Minus, Plus, StickyNote as StickyIcon, Trash2, Zap } from 'lucide-react';
+import { ChartColumn, CircleAlert, Copy, Hand, Maximize, Minus, MoreHorizontal, Plus, StickyNote as StickyIcon, Trash2, Zap } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
 import { CanvasMenu, ShortcutsHelp, shortcutOf, type CanvasCommands, type MenuAt, type MenuTarget } from './canvas-menu.tsx';
 import { ErrorsTool, SearchTool, type CanvasProblem } from './canvas-tools.tsx';
@@ -32,9 +32,11 @@ import { STICKY_FILL } from './notes.tsx';
 import { problemsSaid } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { endPlace, layoutDefinition, SIZE, type CanvasEdge, type Place } from './graph.ts';
+import { endPlace, layoutDefinition, linePath, SIZE, stepChoiceWords, type CanvasEdge, type Place, type Point } from './graph.ts';
 import { kindWords, stepIcon, triggerIcon, type StepChoice } from './steps.ts';
-import { branchWords, clockWords, filterSummary, scheduleWords, stepSummary, triggerTitle } from './summaries.ts';
+import { linkedOf, useRecordKinds } from './forms/target.tsx';
+import { useTriggerWords } from './names.ts';
+import { branchWords, clockWords, filterSummary, scheduleWords, stepSummary } from './summaries.ts';
 import type { Definition, Step, StickyNote, Trigger, TriggerKind, WorkflowNotes } from './types.ts';
 import type { Held } from './use-draft.ts';
 
@@ -94,15 +96,20 @@ export interface CanvasStats {
   openStep: (stepId: string) => void;
 }
 
-const Actions = createContext<CanvasActions | null>(null);
+interface NodeActions extends CanvasActions {
+  openMenu: (from: HTMLElement, pointer: Point | null) => void;
+}
 
-function useActions(): CanvasActions {
+const Actions = createContext<NodeActions | null>(null);
+
+function useActions(): NodeActions {
   const value = useContext(Actions);
   if (!value) throw new Error('canvas nodes need the canvas actions');
   return value;
 }
 
 const hidden = 'opacity-0';
+const isObjectKind = (value: unknown) => typeof value === 'string' && value.startsWith('custom:');
 
 function TriggerNode({ data }: NodeProps<Node<{ trigger: Trigger }>>) {
   const { t, prefs, format } = useApp();
@@ -110,8 +117,9 @@ function TriggerNode({ data }: NodeProps<Node<{ trigger: Trigger }>>) {
   const trigger = data.trigger;
   const held = selected === trigger.id ? undefined : unsaved.get(trigger.id);
   const problem = held ? problemsSaid(held.problems) : problems.get(trigger.id);
-  const title = triggerTitle(trigger, triggerKinds, t);
-  const when = trigger.kind === 'schedule' ? scheduleWords(trigger.options, t, clockWords(prefs.dateLocale, prefs.hourCycle, format.list)) : '';
+  const { base, value } = useTriggerWords(trigger, triggerKinds);
+  const title = value ? `${base}: ${value}` : base;
+  const when = trigger.kind === 'schedule' ? scheduleWords(trigger.options, t, clockWords(format.dateLocale, prefs.hourCycle, format.list)) : '';
   return (
     <div className="relative size-full">
       <div className={cn('flex size-full flex-col rounded-md border bg-surface', selected === trigger.id ? 'border-accent' : 'border-border-strong')}>
@@ -121,7 +129,8 @@ function TriggerNode({ data }: NodeProps<Node<{ trigger: Trigger }>>) {
           </span>
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="text-caption text-text-muted">{t('automation.canvas.trigger')}</span>
-            <span className="truncate text-body-medium text-text">{title}</span>
+            <span className="truncate text-body-medium text-text">{base}</span>
+            {value ? <span className="truncate text-caption text-text-secondary">{value}</span> : null}
             {when ? (
               <span className="truncate text-caption text-text-secondary" data-testid={`trigger-when-${trigger.id}`}>
                 {when}
@@ -204,10 +213,13 @@ function AddTriggerNode() {
   );
 }
 
-function StepNode({ data, selected: picked }: NodeProps<Node<{ step: Step }>>) {
+function StepNode({ data, selected: picked }: NodeProps<Node<{ step: Step; goesTo: string | null }>>) {
   const { t } = useApp();
-  const { openStep, selected, problems, unsaved, stats, notes } = useActions();
+  const { openStep, openMenu, selected, problems, unsaved, stats, notes } = useActions();
   const step = data.step;
+  const name = step.name || t(kindWords(step));
+  const records = useRecordKinds(isObjectKind(linkedOf(step['target'])?.kind));
+  const summary = data.goesTo === null ? stepSummary(step, t, records) : t('automation.summary.goto', { step: data.goesTo });
   const note = notes.steps.get(step.id);
   const notSaved = selected === step.id ? undefined : unsaved.get(step.id);
   const problem = notSaved ? problemsSaid(notSaved.problems) : problems.get(step.id);
@@ -222,7 +234,7 @@ function StepNode({ data, selected: picked }: NodeProps<Node<{ step: Step }>>) {
         data-selected={picked ? 'true' : undefined}
         aria-pressed={picked}
         className={cn(
-          'nodrag flex h-16 w-full items-center gap-3 rounded-md border bg-surface px-3 text-start shadow-none hover:bg-hover',
+          'nodrag flex h-16 w-full items-center gap-3 rounded-md border bg-surface ps-3 pe-11 text-start shadow-none hover:bg-hover',
           picked ? 'border-accent bg-accent-soft hover:bg-accent-soft' : selected === step.id ? 'border-accent' : 'border-border',
           step.disabled ? 'opacity-60' : '',
         )}
@@ -231,13 +243,27 @@ function StepNode({ data, selected: picked }: NodeProps<Node<{ step: Step }>>) {
           <Icon icon={stepIcon(step)} size="sm" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-body-medium text-text">{step.name || t(kindWords(step))}</span>
-          {notSaved || stepSummary(step, t) ? <span className="truncate text-caption text-text-muted">{notSaved ? t('automation.canvas.notSaved') : stepSummary(step, t)}</span> : null}
+          <span className="truncate text-body-medium text-text">{name}</span>
+          {notSaved || summary ? <span className="truncate text-caption text-text-muted">{notSaved ? t('automation.canvas.notSaved') : summary}</span> : null}
         </span>
         {note ? <Icon icon={StickyIcon} size="sm" className="shrink-0 text-text-muted" aria-label={t('automation.notes.hasNote', { note })} data-testid="step-note-mark" /> : null}
         {step.disabled ? <Badge>{t('automation.canvas.off')}</Badge> : null}
         {problem ? <Icon icon={CircleAlert} size="sm" className={cn('shrink-0', notSaved && !notSaved.fresh ? 'text-danger' : 'text-warning')} aria-label={problem} /> : null}
       </button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="nodrag absolute end-2 top-1/2 -translate-y-1/2"
+        aria-label={t('automation.canvas.stepMenu', { step: name })}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          openMenu(e.currentTarget, { x: box.left, y: box.bottom });
+        }}
+        data-testid={`open-menu-${step.id}`}
+      >
+        <Icon icon={MoreHorizontal} size="sm" />
+      </Button>
       {stats.on && stats.loaded ? <StepCount stepId={step.id} counts={stats.steps.get(step.id) ?? { entered: 0, waiting: 0, done: 0, skipped: 0, stopped: 0 }} /> : null}
       <Handle type="source" position={Position.Bottom} className={hidden} isConnectable={false} />
     </div>
@@ -277,11 +303,12 @@ function EndNode({ data }: NodeProps<Node<{ place: Place }>>) {
   );
 }
 
-function StepEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<Edge<{ edge: CanvasEdge; label: string | null }>>) {
+function StepEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Edge<{ edge: CanvasEdge; label: string | null }>>) {
   const { t } = useApp();
   const { readOnly, pick } = useActions();
-  const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 8 });
   const edge = data?.edge;
+  const [at = { x: sourceX, y: (sourceY + targetY) / 2 }, ...further] = edge?.bends ?? [];
+  const path = linePath({ x: sourceX, y: sourceY }, [at, ...further], { x: targetX, y: targetY });
   if (edge?.placeholder) return <BaseEdge id={id} path={path} className="stroke-border-strong" strokeDasharray="4 4" />;
   const share = typeof edge?.branch?.percent === 'number' ? ` · ${edge.branch.percent}%` : '';
   const branchName = edge?.branch ? `${data?.label ?? edge.branch.id}${share}` : null;
@@ -291,9 +318,9 @@ function StepEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targ
       <BaseEdge id={id} path={path} className={cn('stroke-border-strong', jump ? 'opacity-50' : '')} />
       {(edge?.place && !readOnly) || branchName ? (
         <EdgeLabelRenderer>
-          <div className="pointer-events-none absolute start-0 top-0 translate-x-[var(--x)] translate-y-[var(--y)]" style={{ '--x': `${labelX}px`, '--y': `${labelY}px` } as CSSProperties}>
+          <div className="pointer-events-none absolute start-0 top-0 translate-x-[var(--x)] translate-y-[var(--y)]" style={{ '--x': `${at.x}px`, '--y': `${at.y}px` } as CSSProperties}>
             <div className="nodrag nopan pointer-events-auto flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1">
-              {branchName ? <span className="rounded-sm border border-border bg-surface px-1.5 text-caption text-text-secondary">{branchName}</span> : null}
+              {branchName ? <span title={branchName} className="max-w-44 truncate rounded-sm border border-border bg-surface px-1.5 text-caption text-text-secondary">{branchName}</span> : null}
               {edge?.place && !readOnly ? (
                 <Button size="icon-sm" variant="secondary" className="rounded-full" aria-label={t('automation.canvas.addStepHere')} onClick={() => (edge.place ? pick(edge.place) : undefined)} data-testid="add-step-between">
                   <Icon icon={Plus} size="xs" />
@@ -320,16 +347,16 @@ function Zoom({ pan, onPan }: { pan: boolean; onPan: (on: boolean) => void }) {
   const { zoom } = useViewport();
   return (
     <Panel position="bottom-left" className="glass flex items-center gap-1 rounded-md p-1">
-      <Button size="icon-sm" variant={pan ? 'secondary' : 'ghost'} aria-label={t('automation.canvas.hand')} aria-pressed={pan} onClick={() => onPan(!pan)} data-testid="canvas-hand">
+      <Button size="icon-sm" variant={pan ? 'secondary' : 'ghost'} className="max-md:hidden" aria-label={t('automation.canvas.hand')} aria-pressed={pan} onClick={() => onPan(!pan)} data-testid="canvas-hand">
         <Icon icon={Hand} size="sm" />
       </Button>
-      <Button size="icon-sm" variant="ghost" aria-label={t('automation.canvas.zoomIn')} onClick={() => void flow.zoomIn()}>
+      <Button size="icon-sm" variant="ghost" className="max-md:hidden" aria-label={t('automation.canvas.zoomIn')} onClick={() => void flow.zoomIn()}>
         <Icon icon={Plus} size="sm" />
       </Button>
-      <Button size="sm" variant="ghost" className="min-w-12 px-1 font-mono text-mono-small tabular-nums" aria-label={t('automation.canvas.zoomReset')} onClick={() => void flow.zoomTo(1, { duration: 200 })} data-testid="canvas-zoom-level">
+      <Button size="sm" variant="ghost" className="min-w-12 px-1 font-mono text-mono-small tabular-nums max-md:hidden" aria-label={t('automation.canvas.zoomReset')} onClick={() => void flow.zoomTo(1, { duration: 200 })} data-testid="canvas-zoom-level">
         {t('automation.canvas.zoomLevel', { percent: Math.round(zoom * 100) })}
       </Button>
-      <Button size="icon-sm" variant="ghost" aria-label={t('automation.canvas.zoomOut')} onClick={() => void flow.zoomOut()}>
+      <Button size="icon-sm" variant="ghost" className="max-md:hidden" aria-label={t('automation.canvas.zoomOut')} onClick={() => void flow.zoomOut()}>
         <Icon icon={Minus} size="sm" />
       </Button>
       <Button size="icon-sm" variant="ghost" aria-label={t('automation.canvas.fit')} onClick={() => void flow.fitView(FIT)}>
@@ -397,20 +424,38 @@ function StatsBar({ onAddAction, steps }: { onAddAction: () => void; steps: read
 
 function ShortcutsBar({ help, onHelp }: { help: boolean; onHelp: (open: boolean) => void }) {
   return (
-    <Panel position="top-left" className="glass flex rounded-md p-1">
+    <Panel position="top-left" className="glass flex rounded-md p-1 max-md:hidden">
       <ShortcutsHelp open={help} onOpenChange={onHelp} />
     </Panel>
   );
 }
 
-function FitOnGrow({ count }: { count: number }) {
+const READABLE = 0.75;
+
+function FitOnGrow({ nodes }: { nodes: readonly Node[] }) {
   const flow = useReactFlow();
+  const store = useStoreApi();
+  const latest = useRef(nodes);
+  latest.current = nodes;
+  const seen = useRef<ReadonlySet<string>>(new Set());
+  const fit = useCallback(async () => {
+    const [before, known, now] = [flow.getViewport(), seen.current, latest.current];
+    seen.current = new Set(now.map((n) => n.id));
+    await flow.fitView({ ...FIT, duration: 0 });
+    if (flow.getZoom() >= READABLE) return;
+    const opening = known.size === 0;
+    const at = now.find((n) => !known.has(n.id) && (n.type === 'trigger' || n.type === 'step'));
+    if (!at) return void flow.setViewport(before);
+    const middle = at.position.x + (at.width ?? 0) / 2;
+    if (opening) return void flow.setViewport({ x: store.getState().width / 2 - middle * READABLE, y: 72 - at.position.y * READABLE, zoom: READABLE });
+    void flow.setCenter(middle, at.position.y + (at.height ?? 0) / 2, { zoom: Math.min(1, Math.max(before.zoom, READABLE)), duration: 0 });
+  }, [flow, store]);
   useEffect(() => {
     let frame = window.requestAnimationFrame(() => {
-      frame = window.requestAnimationFrame(() => void flow.fitView({ ...FIT, duration: 0 }));
+      frame = window.requestAnimationFrame(() => void fit());
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [count, flow]);
+  }, [nodes.length, fit]);
   return null;
 }
 
@@ -484,7 +529,7 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
       nodes: [
         ...laid.nodes.map((n): Node => {
           const size = sizeOf(n.type);
-          const data: Record<string, unknown> = n.type === 'trigger' ? { trigger: n.trigger } : n.type === 'step' ? { step: n.step } : n.type === 'end' ? { place: n.place } : {};
+          const data: Record<string, unknown> = n.type === 'trigger' ? { trigger: n.trigger } : n.type === 'step' ? { step: n.step, goesTo: n.step.kind === 'goto' && typeof n.step['target'] === 'string' && n.step['target'] ? stepChoiceWords(definition, definition.steps, n.step['target'], t) : null } : n.type === 'end' ? { place: n.place } : {};
           return { id: n.id, type: n.type, position: { x: n.x, y: n.y }, data, width: size.width, height: size.height, draggable: false, connectable: false, selectable: n.type === 'step' };
         }),
         ...stickyNodes(sticky, laid.nodes),
@@ -529,7 +574,7 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [help, setHelp] = useState(false);
   const [pan, setPan] = useState(true);
-  const openMenu = (from: HTMLElement, pointer: { x: number; y: number } | null) => {
+  const openMenu = (from: HTMLElement, pointer: Point | null) => {
     const node = from.closest<HTMLElement>('.react-flow__node');
     const target = targetOf(node);
     if (target.kind === 'step' && !selection.has(target.id)) select(new Set([target.id]));
@@ -537,7 +582,7 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
     const inside = pointer !== null && pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom;
     const at = inside && pointer ? pointer : node ? { x: box.left + 24, y: box.bottom - 8 } : { x: box.left + box.width / 2, y: box.top + box.height / 3 };
     const frame = section.current?.getBoundingClientRect() ?? { left: 0, top: 0 };
-    setMenu({ target, x: at.x - frame.left, y: at.y - frame.top, back: node?.querySelector<HTMLElement>('button') ?? section.current });
+    setMenu({ target, x: at.x - frame.left, y: at.y - frame.top, back: from.closest<HTMLElement>('[aria-haspopup="menu"]') ?? node?.querySelector<HTMLElement>('button') ?? section.current });
   };
   const ours = (target: EventTarget) => target instanceof Node && section.current?.contains(target) === true;
   const onContextMenu = (e: MouseEvent<HTMLElement>) => {
@@ -579,7 +624,7 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
   };
 
   return (
-    <Actions.Provider value={actions}>
+    <Actions.Provider value={{ ...actions, openMenu }}>
       <section
         ref={section}
         dir="ltr"
@@ -628,7 +673,7 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
             <Zoom pan={pan} onPan={setPan} />
             <StatsBar onAddAction={() => actions.pick(endPlace(definition))} steps={stepNames} />
             <MiniMap position="bottom-right" pannable zoomable ariaLabel={t('automation.canvas.minimap')} className="glass overflow-hidden rounded-md @max-5xl/canvas:hidden" nodeColor={mapColour} nodeBorderRadius={4} maskColor="var(--hover)" bgColor="var(--surface)" />
-            <FitOnGrow count={nodes.length} />
+            <FitOnGrow nodes={nodes} />
             <FitHandle fit={fit} />
             <FocusOn focus={actions.focus} />
           </ReactFlow>

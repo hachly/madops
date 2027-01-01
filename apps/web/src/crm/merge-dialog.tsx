@@ -5,7 +5,7 @@
 import { Button, Dialog, DialogContent, Icon, Mono, Notice } from '@mados/ui';
 import { useNavigate } from '@tanstack/react-router';
 import { ArrowLeftRight, GitMerge } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApi, useNamedToolQuery, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -25,13 +25,18 @@ interface Preview {
 
 const NO_PICKS: Record<string, 'keep' | 'merge'> = {};
 
-export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: RecordKindConfig; subAccountId: string; ids: [string, string] | null; onClose: (merged: boolean) => void }) {
+export function MergeDialog({ kind, subAccountId, ids, onClose, onMerged }: { kind: RecordKindConfig; subAccountId: string; ids: [string, string] | null; onClose: (merged: boolean) => void; onMerged?: (keptId: string) => void }) {
   const { t, format } = useApp();
   const api = useApi();
   const change = useNamedChange();
   const navigate = useNavigate();
   const tools = kind.tools.duplicates;
   const [swap, setSwap] = useState(false);
+  const sideChosen = useRef(false);
+  const turn = () => {
+    sideChosen.current = true;
+    setSwap((s) => !s);
+  };
   const [pick, setPick] = useState(NO_PICKS);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,6 +54,7 @@ export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: Record
 
   useEffect(() => {
     setSwap(false);
+    sideChosen.current = false;
     setPick(NO_PICKS);
     setResult(null);
     setProblem(null);
@@ -60,7 +66,11 @@ export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: Record
     setProblem(null);
     api
       .callNamed<Preview>(tools.preview, input)
-      .then((preview) => live && setResult({ input, preview }))
+      .then((preview) => {
+        if (!live) return;
+        if (preview.blockers.length === 0 || sideChosen.current) return setResult({ input, preview });
+        turn();
+      })
       .catch((error: Error) => live && setProblem(error.message));
     return () => {
       live = false;
@@ -93,7 +103,8 @@ export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: Record
     setBusy(false);
     if (merged) {
       onClose(true);
-      void navigate({ to: kind.route, params: { subAccountId, recordId: merged.id } });
+      if (onMerged) onMerged(merged.id);
+      else void navigate({ to: kind.route, params: { subAccountId, recordId: merged.id } });
     }
   };
 
@@ -107,17 +118,17 @@ export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: Record
           <div className="flex items-center justify-between gap-2 rounded-md border border-border p-3">
             <div className="flex min-w-0 flex-col">
               <span className="text-small text-text-muted">{t('crm.merge.keeps')}</span>
-              <span className="truncate text-body-medium text-text" data-testid="merge-keep">
+              <span className="break-words text-body-medium text-text" data-testid="merge-keep">
                 {nameOf(keep.data)}
               </span>
             </div>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setSwap((s) => !s)} aria-label={t('crm.merge.swap')}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={turn} aria-label={t('crm.merge.swap')}>
               <Icon icon={ArrowLeftRight} size="sm" />
               {t('crm.merge.swap')}
             </Button>
-            <div className="flex min-w-0 flex-col items-end">
+            <div className="flex min-w-0 flex-col items-end text-end">
               <span className="text-small text-text-muted">{t('crm.merge.removes')}</span>
-              <span className="truncate text-body-medium text-text">{nameOf(other.data)}</span>
+              <span className="break-words text-body-medium text-text">{nameOf(other.data)}</span>
             </div>
           </div>
           {differing.length ? (
@@ -125,14 +136,15 @@ export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: Record
               <legend className="pb-1 text-small-medium text-text-muted">{t('crm.merge.pick')}</legend>
               {differing.map((ref) => {
                 const key = ref.field.key;
-                const chosen = pick[key] ?? 'keep';
+                const onlyOther = isEmpty(valueOf(keep.data, ref));
+                const chosen = onlyOther ? 'merge' : (pick[key] ?? 'keep');
                 return (
-                  <div key={key} className="grid grid-cols-3 items-center gap-2 rounded-sm px-1 py-1 hover:bg-hover">
-                    <span className="text-body text-text-secondary">{ref.source === 'standard' ? t(ref.field.label) : ref.field.name}</span>
+                  <div key={key} className="grid grid-cols-2 items-center gap-x-2 gap-y-1 rounded-sm px-1 py-1 hover:bg-hover md:grid-cols-3">
+                    <span className="col-span-2 text-small text-text-secondary md:col-span-1 md:text-body">{ref.source === 'standard' ? t(ref.field.label) : ref.field.name}</span>
                     {(['keep', 'merge'] as const).map((side) => (
                       <label key={side} className="flex min-w-0 items-center gap-2 text-body text-text">
-                        <input type="radio" name={`merge-${key}`} checked={chosen === side} onChange={() => setPick((p) => ({ ...p, [key]: side }))} />
-                        <span className="min-w-0 truncate">{(side === 'keep' ? keep.data : other.data) ? <Value of={ref} row={(side === 'keep' ? keep.data : other.data) as RecordRow} /> : null}</span>
+                        <input type="radio" name={`merge-${key}`} checked={chosen === side} disabled={onlyOther && side === 'keep'} onChange={() => setPick((p) => ({ ...p, [key]: side }))} />
+                        <span className="min-w-0 break-words">{(side === 'keep' ? keep.data : other.data) ? <Value of={ref} row={(side === 'keep' ? keep.data : other.data) as RecordRow} /> : null}</span>
                       </label>
                     ))}
                   </div>
@@ -144,7 +156,7 @@ export function MergeDialog({ kind, subAccountId, ids, onClose }: { kind: Record
             <p className="text-body text-text-secondary" data-testid="merge-moves">
               {t('crm.merge.moves')}{' '}
               {moves.map(([what, n]) => (
-                <Mono key={what} className="me-2">
+                <Mono key={what} className="me-2 whitespace-nowrap">
                   {`${t(`crm.merge.move.${what}` as MessageKey)} ${format.number(n)}`}
                 </Mono>
               ))}

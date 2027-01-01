@@ -1,0 +1,15 @@
+{
+  "url": "/opportunities/move",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.moveOpportunity.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}"
+  },
+  "body": {
+    "id": "{{parameters.opportunityId}}",
+    "pipelineId": "{{parameters.pipelineId}}",
+    "stageId": "{{parameters.stageId}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

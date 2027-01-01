@@ -22,12 +22,11 @@ export interface RoomsPort {
   remove(room: string, identity: string): Promise<void>;
   recording(room: string, on: boolean): Promise<void>;
   close(room: string): Promise<void>;
-  enginesOff?(): Promise<{ engine: string; reason: string }[]>;
+  engines?(): Promise<{ off: { engine: string; reason: string }[] }>;
   elevenVoices?(): Promise<{ voices: { id: string; name: string; labels: Record<string, string> }[]; default: string | null }>;
-  voiceSample?(voice: string, language: string): Promise<Buffer>;
+  voiceSample?(voice: string, language: string, engine?: string): Promise<Buffer>;
   signal?(room: string, data: Record<string, unknown>): Promise<void>;
   agentsIn?(room: string): Promise<number>;
-  rejoin?(room: string, metadata?: Record<string, string>): Promise<void>;
 }
 
 export class RoomsUnavailable extends Error {

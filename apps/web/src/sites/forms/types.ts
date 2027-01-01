@@ -46,7 +46,7 @@ export interface Form {
   name: string;
   status: 'draft' | 'published' | 'closed';
   fields: FormField[];
-  notify: string[];
+  notify: string[] | null;
   emailTo: string[];
   contactless: boolean;
   paymentAccountId: string | null;
@@ -57,6 +57,7 @@ export interface Form {
   closesAt: string | null;
   closedMessage: string | null;
   submitText: string | null;
+  after: { message: string } | { url: string } | null;
   slides: { id: string; jumpTo: { when: Condition | null; slide: string }[] }[];
   scoring: Scoring | null;
   design: FormDesign | null;
@@ -64,14 +65,6 @@ export interface Form {
   version: number;
   changed: boolean;
   warnings: { field: string | null; message: string }[];
-}
-
-export interface FormCheck {
-  id: string;
-  level: 'error' | 'recommendation';
-  message: string;
-  fix: string;
-  dismissed: boolean;
 }
 
 export interface Submission {
@@ -83,10 +76,9 @@ export interface Submission {
   source: { referrer: string | null; utm: Record<string, string>; click: { id: string; kind: string } | null };
   status: 'finished' | 'partial' | 'spam';
   orderId: string | null;
+  unused: { key: string | null; reason: string }[];
   at: string;
 }
-
-export const CONTACT_FIELDS = ['name', 'firstName', 'lastName', 'email', 'phone', 'companyName', 'city', 'dateOfBirth'] as const;
 
 export const EMBED_MODES = ['inline', 'popup-click', 'popup-timer', 'popup-exit', 'sticky-bar'] as const;
 export type EmbedMode = (typeof EMBED_MODES)[number];

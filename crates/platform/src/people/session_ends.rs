@@ -25,14 +25,26 @@ fn of(row: &Row) -> [Param; 2] {
     [Param::from(row.string("account_id")), Param::from(row.string("user_id"))]
 }
 
+async fn standing(m: &Db, row: &Row) -> Result<(bool, bool), Error> {
+    let found = m
+        .query(
+            "SELECT u.deactivated_at IS NOT NULL AS removed, EXISTS (SELECT 1 FROM public.users o WHERE o.account_id = u.account_id AND o.email = u.email AND o.id <> u.id AND o.deactivated_at IS NULL) AS back
+               FROM public.users u WHERE u.account_id = $1 AND u.id = $2",
+            &of(row),
+        )
+        .await?;
+    let is = |name: &str| found.first().and_then(|r| r.bool(name)) == Some(true);
+    Ok((is("removed"), is("back")))
+}
+
 async fn end_one(m: &Db, passwords: &Arc<dyn PasswordService>, row: &Row) -> Result<(), Error> {
-    if let Some(host) = row.str("host") {
+    let (_, back) = standing(m, row).await?;
+    if let Some(host) = row.str("host").filter(|_| !back) {
         let email = row.string("email");
         if let Some(done) = passwords.end_sessions(&host, &email).await {
             done?;
         }
-        let removed = m.query("SELECT deactivated_at IS NOT NULL AS removed FROM public.users WHERE account_id = $1 AND id = $2", &of(row)).await?;
-        if removed.first().and_then(|r| r.bool("removed")) == Some(true) {
+        if standing(m, row).await? == (true, false) {
             if let Some(done) = passwords.set_active(&host, &email, false).await {
                 done?;
             }

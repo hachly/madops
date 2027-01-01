@@ -20,7 +20,8 @@ use madops_base::permission::{
 use madops_base::roles::{BUILT_IN_ROLE_VERSION, RoleRef, find_role, is_built_in_role};
 use madops_base::seams::engine::{AgentTools, PublishInput, PublishedVersion, WorkflowPublisher};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
-use serde_json::json;
+use madops_base::visibility::PublishedLimits;
+use serde_json::{Value, json};
 
 use crate::definition::{Program, compile, parse};
 
@@ -65,11 +66,30 @@ pub struct Version {
     pub role: RoleRef,
     pub user: Option<String>,
     pub grant: Option<PublisherGrant>,
+    pub limits: PublishedLimits,
+}
+
+fn finish_after_last_wait(mut definition: Value) -> Value {
+    const FINISH: &str = "finish__timer";
+    let Some(steps) = definition["steps"].as_array_mut() else { return definition };
+    let mut finish = Value::Null;
+    for n in 0..steps.len() {
+        if steps[n]["kind"] != "wait" || !steps[n]["next"].is_null() {
+            continue;
+        }
+        let Some(asked) = steps.iter().find(|s| s["next"] == steps[n]["id"] && s["input"]["stepId"].is_string()) else { continue };
+        finish = json!({"id":FINISH,"kind":"tool","tool":asked["tool"],"input":{"enrollmentId":asked["input"]["enrollmentId"],"stepId":null},"next":null});
+        steps[n]["next"] = json!(FINISH);
+    }
+    if !finish.is_null() {
+        steps.push(finish);
+    }
+    definition
 }
 
 impl Version {
     fn read(row: &Row) -> Result<Self, Error> {
-        let program = compile(&parse(&row.value("definition"))?)?;
+        let program = compile(&finish_after_last_wait(parse(&row.value("definition"))?))?;
         let authority = row.value("publisher_role");
         let role = if let Some(name) = authority["builtIn"]
             .as_str()
@@ -105,6 +125,11 @@ impl Version {
             }
             _ => None,
         };
+        let limits = serde_json::from_value(row.value("definition")["builder"]["limits"].clone())
+            .unwrap_or_else(|_| PublishedLimits {
+                at: row.ms("published_at").unwrap_or(0),
+                hidden: Vec::new(),
+            });
         Ok(Self {
             id: row.string("id"),
             workflow: row.string("workflow_id"),
@@ -114,6 +139,7 @@ impl Version {
             role,
             user,
             grant,
+            limits,
         })
     }
 
@@ -127,6 +153,7 @@ impl Version {
             sub_account_id: self.sub.clone().or_else(|| t.sub_account_id.clone()),
             publisher_user_id: self.user.clone(),
             grant: self.grant.clone(),
+            limits: Some(self.limits.clone()),
         }
     }
 
@@ -161,9 +188,12 @@ struct Cache {
     current: HashMap<String, (i64, Option<String>)>,
 }
 impl Cache {
+    fn known(&self, id: &str, account: &str) -> Option<Arc<Version>> {
+        self.loaded.get(id).filter(|v| v.account == account).cloned()
+    }
     fn remember(&mut self, v: Arc<Version>) -> Arc<Version> {
-        if let Some(known) = self.loaded.get(&v.id) {
-            return known.clone();
+        if let Some(known) = self.known(&v.id, &v.account) {
+            return known;
         }
         if self.loaded.len() >= 10_000 {
             self.loaded.clear()
@@ -197,7 +227,7 @@ pub fn versions(p: &Platform) -> Arc<Versions> {
     p.seams.find::<Versions>().expect("workflow versions")
 }
 
-const COLUMNS: &str = "id, workflow_id, version, account_id, sub_account_id, definition, publisher_role, publisher_user_id";
+const COLUMNS: &str = "id, workflow_id, version, account_id, sub_account_id, definition, publisher_role, publisher_user_id, published_at";
 
 impl Versions {
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -208,7 +238,7 @@ impl Versions {
     async fn read_versions(&self, rows: Vec<Row>) -> Result<Vec<Arc<Version>>, Error> {
         let known: Vec<_> = {
             let cache = self.cache();
-            rows.iter().map(|row| cache.loaded.get(&row.string("id")).cloned()).collect()
+            rows.iter().map(|row| cache.known(&row.string("id"), &row.string("account_id"))).collect()
         };
         if known.iter().all(Option::is_some) {
             return Ok(known.into_iter().flatten().collect());
@@ -223,14 +253,14 @@ impl Versions {
         .map_err(|e| Error::other(e.to_string()))?
     }
 
-    pub async fn load(&self, ids: HashSet<String>) -> Result<VersionsById, Error> {
+    pub async fn load(&self, ids: HashSet<(String, String)>) -> Result<VersionsById, Error> {
         let mut out = HashMap::new();
         let mut missing = Vec::new();
         {
             let cache = self.cache();
-            for id in ids {
-                if let Some(v) = cache.loaded.get(&id) {
-                    out.insert(id, v.clone());
+            for (id, account) in ids {
+                if let Some(v) = cache.known(&id, &account) {
+                    out.insert(id, v);
                 } else {
                     missing.push(id)
                 }
@@ -301,8 +331,8 @@ impl Versions {
                 match version {
                     None => return Ok(None),
                     Some(key) => {
-                        if let Some(v) = cache.loaded.get(key) {
-                            return Ok(Some(v.clone()));
+                        if let Some(v) = cache.known(key, account) {
+                            return Ok(Some(v));
                         }
                     }
                 }
@@ -364,6 +394,7 @@ impl Source<WorkflowAiStep> for Versions {
             expires_at: None,
             revoked: false,
             spending_left_micros: agent.spending_cap_micros.flatten(),
+            acts_at_once: agent.acts_at_once,
         };
         Ok(Some(WorkflowAiStep { workflow, grant }))
     }

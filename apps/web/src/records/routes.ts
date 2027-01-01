@@ -18,3 +18,13 @@ export function routeOfKind(kind: string): RecordRoute | null {
   if (kind.startsWith('custom:')) return customRecordRoute;
   return Object.hasOwn(recordRoutes, kind) ? recordRoutes[kind as keyof typeof recordRoutes] : null;
 }
+
+const otherPages: Readonly<Record<string, string>> = {
+  conversation: '/s/$subAccountId/conversations/$recordId',
+  ticket: '/s/$subAccountId/conversations/tickets/$recordId',
+  'team-chat': '/s/$subAccountId/conversations/internal-chat?chat=$recordId',
+  prospect: '/s/$subAccountId/marketing/prospects/$recordId',
+  product: '/s/$subAccountId/payments/products/$recordId',
+};
+
+export const pageOfKind = (kind: string): string | null => routeOfKind(kind) ?? otherPages[kind] ?? null;

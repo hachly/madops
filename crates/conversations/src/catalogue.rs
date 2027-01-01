@@ -35,7 +35,7 @@ pub fn carrier_blocked(code: &str) -> String {
     )
 }
 
-const CARRIER_ERRORS: [(&str, &str); 6] = [
+const CARRIER_ERRORS: [(&str, &str); 7] = [
     (
         "30003",
         "Their phone is off or out of coverage. Try again later.",
@@ -59,6 +59,10 @@ const CARRIER_ERRORS: [(&str, &str); 6] = [
     (
         "30008",
         "The carrier couldn't deliver it. Try again later.",
+    ),
+    (
+        "30034",
+        "The US carriers haven't registered your number for texting yet. Contact support if this goes on.",
     ),
 ];
 
@@ -109,6 +113,27 @@ pub fn post_address(channel: &str, post_id: &str) -> Option<String> {
 }
 
 pub const COMMENTS_IN_THREAD: [&str; 2] = ["facebook", "instagram"];
+
+pub struct Reacts {
+    pub only: &'static [&'static str],
+    pub take_back: bool,
+}
+
+const TELEGRAM_REACTIONS: [&str; 73] = [
+    "❤️", "👍", "🔥", "🤣", "😱", "😢", "🙏", "👎", "🥰", "👏", "😁", "🤔", "🤯", "🤬", "🎉", "🤩", "🤮", "💩", "👌", "🕊", "🤡", "🥱", "🥴", "😍", "🐳", "❤️‍🔥", "🌚", "🌭", "💯", "⚡", "🍌", "🏆", "💔", "🤨", "😐",
+    "🍓", "🍾", "💋", "🖕", "😈", "😴", "😭", "🤓", "👻", "👨‍💻", "👀", "🎃", "🙈", "😇", "😨", "🤝", "✍️", "🤗", "🫡", "🎅", "🎄", "☃️", "💅", "🤪", "🗿", "🆒", "💘", "🙉", "🦄", "😘", "💊", "🙊", "😎", "👾", "🤷‍♂️", "🤷",
+    "🤷‍♀️", "😡",
+];
+
+pub fn reacts(channel: &str) -> Option<Reacts> {
+    match channel {
+        "instagram" => Some(Reacts { only: &[], take_back: true }),
+        "facebook" => Some(Reacts { only: &[], take_back: true }),
+        "whatsapp" => Some(Reacts { only: &[], take_back: true }),
+        "telegram" => Some(Reacts { only: &TELEGRAM_REACTIONS, take_back: true }),
+        _ => None,
+    }
+}
 
 pub const ABILITIES: [&str; 7] = [
     "text",
@@ -190,7 +215,7 @@ pub static BUILT_IN: LazyLock<Vec<ChannelRules>> = LazyLock::new(|| {
             None,
             false,
             &[],
-            "Email goes from a verified sender address. Marketing email carries an unsubscribe link; bounces and complaints stop later sends to the address.",
+            "Email goes from a verified sender address. Marketing email can carry an unsubscribe link; bounces and complaints stop later sends to the address.",
             None,
             None,
         ),

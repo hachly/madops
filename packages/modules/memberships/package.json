@@ -14,7 +14,9 @@
         "@mados/roles",
         "@mados/records",
         "@mados/identity",
-        "@mados/journal"
+        "@mados/journal",
+        "@mados/account",
+        "@mados/contacts"
       ]
     }
   }

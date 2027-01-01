@@ -3,10 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
 use crate::error::Error;
+
+struct Keyed<T: ?Sized>(String, Arc<T>);
 
 #[derive(Clone, Default)]
 pub struct Seams(Arc<RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>>);
@@ -30,6 +32,14 @@ impl Seams {
 
     pub fn all<T: ?Sized + Send + Sync + 'static>(&self) -> Vec<Arc<T>> {
         self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&TypeId::of::<Vec<Arc<T>>>()).and_then(|held| held.downcast_ref::<Vec<Arc<T>>>()).cloned().unwrap_or_default()
+    }
+
+    pub fn add_keyed<T: ?Sized + Send + Sync + 'static>(&self, kind: impl Into<String>, value: Arc<T>) {
+        self.add::<Keyed<T>>(Arc::new(Keyed(kind.into(), value)));
+    }
+
+    pub fn keyed<T: ?Sized + Send + Sync + 'static>(&self) -> BTreeMap<String, Arc<T>> {
+        self.all::<Keyed<T>>().iter().map(|one| (one.0.clone(), one.1.clone())).collect()
     }
 
     pub fn get<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<T>, Error> {

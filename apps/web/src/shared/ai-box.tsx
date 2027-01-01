@@ -6,7 +6,7 @@ import { AiComposer, Button, Icon, useDictation, type AiComposerProps, type Comp
 import { Check, LoaderCircle, Mic, MicOff, X } from 'lucide-react';
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { useOptionalApi } from '../api/api-context.tsx';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 
 export function useComposerText(): ComposerText {
@@ -35,7 +35,7 @@ export function useTranscribe(): ((audio: RecordedAudio) => Promise<string>) | u
       try {
         return (await api.change('ai.speech.transcribe', { audio })).data.text;
       } catch (caught) {
-        throw new Error(caught instanceof ToolCallError ? caught.message : String(caught), { cause: caught });
+        throw new Error(errorOf(caught).message, { cause: caught });
       }
     },
     [api],

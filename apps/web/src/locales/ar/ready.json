@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "تم إلغاء موعدك ({{booking.calendar}}) لدى {{business.name}} المحدد في {{booking.start}}.",
+  "calendars.editor.notify.rescheduledBody": "تم نقل موعدك ({{booking.calendar}}) لدى {{business.name}} إلى {{booking.start}}. للتغيير: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "شكرًا لزيارتك. نأمل أن يكون كل شيء قد سار على ما يرام.",
+  "calendars.editor.notify.defaultBody": "تم تأكيد حجزك لدى {{business.name}}: {{booking.start}}.\n{{booking.location}}\nللتغيير أو الإلغاء: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "تذكير بموعدك لدى {{business.name}}: {{booking.start}}.\n{{booking.location}}\nللتغيير: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "أوافق على تلقي رسائل عن موعدي وعن العروض.",
+  "sites.chat.style.returningDefault": "أهلًا بعودتك يا {{name}}! كيف يمكننا مساعدتك اليوم؟",
+  "sites.chat.window.noticeDefault": "نستخدم البيانات التي تشاركها للرد عليك. قد تُطبَّق رسوم الرسائل والبيانات.",
+  "sites.chat.window.liveWelcomeDefault": "أنت تتحدث الآن مع فريقنا.",
+  "ads.editor.form.greetingDefault": "تواصل معنا",
+  "ads.editor.form.greetingTextDefault": "اترك بياناتك وسنتواصل معك.",
+  "ads.editor.form.thanksDefault": "شكرًا لك، اكتمل كل شيء",
+  "ads.editor.form.thanksTextDefault": "سنتواصل معك قريبًا.",
+  "ads.editor.form.buttonDefault": "زيارة موقعنا",
+  "money.email.blankText": "مرحبًا {{contact.first_name|بك}}،",
+  "money.email.source.startHeading": "مرحبًا {{contact.first_name|بك}}،",
+  "money.email.starter.heading": "عنوانك هنا",
+  "money.email.starter.text": "اكتب رسالتك هنا. سيقرؤها {{contact.first_name|عميلك}}.",
+  "money.email.starter.button": "معرفة المزيد",
+  "money.email.starter.question": "ما ساعات العمل لديكم؟",
+  "money.email.starter.answer": "من الأحد إلى الخميس من 9 صباحًا إلى 6 مساءً، وصباح السبت."
+}

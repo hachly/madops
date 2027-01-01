@@ -15,18 +15,20 @@ use madops_base::tenant::{PrincipalKind, TenantContext};
 use crate::agents::definition::agent_reach;
 use crate::agents::store::ids_of;
 
-pub const AGENT_OWN_TOOLS: [&str; 11] = [
+pub const AGENT_OWN_TOOLS: [&str; 13] = [
     "conversations.send",
     "conversations.drafts.save",
     "ai.gateway.call",
     "live-ai-agents.turns.run",
     "live-ai-agents.tasks.run",
-    "live-ai-agents.http.call",
     "live-ai-agents.text.send",
     "live-ai-agents.handoff",
     "live-chat.details.save",
     "connectors.call",
     "live-ai-agents.voice.turn",
+    "live-ai-agents.turns.check",
+    "conversations.hearers.names",
+    "workflows.tools.use",
 ];
 
 static UUID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("pattern"));

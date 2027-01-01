@@ -57,4 +57,4 @@ export { fakeImportSources, type FakeImportSources } from './sources/fake.ts';
 export { EXAMPLE_SOURCE_KEY } from './tools/import-sources.ts';
 export { webhookProvider } from './webhooks.ts';
 export type { OwnProviderService } from './tools/own-providers.ts';
-export { createRelayLink, either, readOwnPayments, takenRelayEvents, type RelayLink, type RelayLinkState } from './relay-link.ts';
+export { createRelayLink, either, readOwnPayments, type RelayLink, type RelayLinkState } from './relay-link.ts';

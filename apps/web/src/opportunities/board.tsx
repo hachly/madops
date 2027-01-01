@@ -14,6 +14,7 @@ import { addMicros } from '../i18n/format.ts';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { Filter, Sort } from '../records/types.ts';
 import { isEmpty, Value, valueOf, type FieldRef } from '../records/values.tsx';
+import { useBusinessToday } from '../shared/business-zone.ts';
 import { IfMay } from '../shared/may.tsx';
 import { countRef, isCardCount, type CardCount } from './card-fields.tsx';
 import { usePeople } from '../shared/people.tsx';
@@ -288,7 +289,7 @@ function Column({ onAdd, stage, pipeline, input, stages, subAccountId, fields, o
   const available = total?.count ?? data?.count ?? 0;
   const cards = data?.opportunities ?? [];
   const team = usePeople(cards.length && !folded ? 'all' : 'none');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = useBusinessToday();
   const chosen = page.data?.cardFields?.length ? page.data.cardFields : DEFAULT_CARD_FIELDS;
   const count = total ? format.number(total.count) : null;
   const sum = total ? (
@@ -457,7 +458,7 @@ const Card = memo(function Card({ card, team, today, pipeline, subAccountId, cho
           {close ? (
             <span className={cn('inline-flex items-center gap-1 text-caption tabular-nums', overdue ? 'text-danger' : 'text-text-muted')} data-testid="card-close-date">
               <Icon icon={CalendarDays} size="xs" />
-              {overdue ? t('opportunities.card.overdue', { date: format.date(new Date(`${close}T12:00:00Z`)) }) : format.date(new Date(`${close}T12:00:00Z`))}
+              {overdue ? t('opportunities.card.overdue', { date: format.calendarDate(new Date(`${close}T12:00:00Z`)) }) : format.calendarDate(new Date(`${close}T12:00:00Z`))}
             </span>
           ) : null}
           {tags.slice(0, 2).map((tag) => (

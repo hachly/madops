@@ -9,11 +9,12 @@ import { useContext, useState, type ComponentProps, type ReactNode } from 'react
 export function SectionHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
   const named = useContext(FramePages).includes(title);
   if (named) {
-    if (!actions) return <h2 className="sr-only">{title}</h2>;
+    if (!actions && !description) return <h2 className="sr-only">{title}</h2>;
     return (
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="sr-only">{title}</h2>
-        {actions}
+        {description ? <p className="max-w-160 text-body text-text-muted">{description}</p> : null}
+        {actions ? <div className="ms-auto flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
     );
   }
@@ -49,7 +50,7 @@ export interface SettingsCardProps extends Omit<ComponentProps<'section'>, 'titl
 
 export function SettingsCard({ title, description, aside, footer, className, children, ...props }: SettingsCardProps) {
   return (
-    <section data-slot="settings-card" className={cn('flex min-w-0 flex-col *:px-0', className)} {...props}>
+    <section data-slot="settings-card" className={cn('flex min-w-0 flex-col *:not-data-[slot=notice]:px-0', className)} {...props}>
       {title || aside ? (
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
           <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
@@ -124,10 +125,9 @@ export function SettingsToggle({ control, label, hint, htmlFor, className }: { c
 
 export interface SettingsListProps extends ComponentProps<'div'> {
   toolbar?: ReactNode;
-  footer?: ReactNode;
 }
 
-export function SettingsList({ toolbar, footer, className, children, ...props }: SettingsListProps) {
+export function SettingsList({ toolbar, className, children, ...props }: SettingsListProps) {
   return (
     <div
       data-slot="settings-list"
@@ -136,7 +136,6 @@ export function SettingsList({ toolbar, footer, className, children, ...props }:
     >
       {toolbar ? <div className="flex flex-wrap items-center gap-3 pb-3">{toolbar}</div> : null}
       {children}
-      {footer ? <div className="flex flex-wrap items-center justify-between gap-3 py-3">{footer}</div> : null}
     </div>
   );
 }

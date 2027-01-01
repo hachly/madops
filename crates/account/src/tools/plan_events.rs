@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, CallResult, ChangeLine, Ctx, NestedCallOptions, Place as LinePlace};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::identity::crypto::sha256_hex;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
-use madops_base::record::{EXAMPLE_ID, db_of, json_object, kept, one};
+use madops_base::record::access::role_of;
+use madops_base::record::{EXAMPLE_ID, Place, db_of, json_object, kept, one};
+use madops_base::roles::allows;
 use madops_base::seams::engine::{DueEvent, due_event, take_due};
-use madops_base::shared::js::{civil_from_days, make_day};
+use madops_base::shared::money::display;
+use madops_base::shared::wall_clock::date_of;
+use madops_base::shared::words::long_date;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
@@ -18,16 +23,18 @@ use madops_base::{Module, Platform};
 use serde_json::{Map, Value, json};
 
 use super::plans::{
-    CANCEL_GRACE_MS, PERIOD_END_DUE, PERIOD_END_TOOL, SEATS_PLAN_TOOL, TRIAL_GRACE_MS, complete_signup, coupon_after_paid_period, currency_of, expired_coupon_attention, held_plan,
-    keep_period_ends, locked_signup, provider_references, provider_terms, signup_approval_attention,
+    SignupRow, CANCEL_GRACE_MS, PERIOD_END_DUE, PERIOD_END_PLAN_TOOL, PERIOD_END_TOOL, SEATS_PLAN_TOOL, TRIAL_GRACE_MS, complete_signup, coupon_after_paid_period, currency_of, expired_coupon_attention,
+    keep_period_ends, locked_signup, plan_period_event, provider_references, provider_terms, signup_approval_attention,
 };
-use super::reselling::{PRODUCTS, RESALE_KIND, brand_payment_account, subscription_changed};
+use super::reselling::{PRODUCTS, RESALE_KIND, brand_payment_account, our_price, subscription_changed};
+use crate::plan_changes::{held_plan, look_up, unsent_price_key};
 use crate::plan_store::{SubscriptionRow, SubscriptionState, log_subscription, sub_state, subscribers_plan, subscriptions_by_id, write_subscription};
 use crate::seat_renewal::report_unconfirmed_seat_payment;
 use crate::shapes::{account_tool, defaults, id};
 use crate::store::{ClientRow, DAY_MS, LoadOptions, load_client, log_client, state_of, write_client};
-use crate::subscription_pages::{ChangeOptions, SUBSCRIPTION_CHANGE, change_at_provider};
-use crate::subscription_restart::restart_history;
+use crate::subscription_access::verified_purchaser;
+use crate::subscription_pages::{SUBSCRIPTION_CHANGE, SUBSCRIPTION_PREVIEW, asked_of, change_at_provider, preview_asked};
+use crate::subscription_restart::{pause_waits_for, restart_history};
 
 pub const PLAN_EVENTS_TOOL: &str = "client-plans.provider-events.apply";
 const PAYMENT_KIND: &str = "plan-payment";
@@ -100,21 +107,50 @@ impl EventInput {
         }
     }
 
+    fn cancels(&self) -> bool {
+        self.type_ == "subscription.updated" && matches!(self.str("status").as_deref(), Some("cancelled" | "canceled"))
+    }
+
     fn str(&self, key: &str) -> Option<String> {
         str_of(self.data.get(key))
     }
+
+    fn new_inquiry(&self) -> bool {
+        self.type_ == "dispute.inquiry" && self.is("opened")
+    }
+
+    fn is(&self, key: &str) -> bool {
+        self.data.get(key) == Some(&Value::Bool(true))
+    }
 }
 
-async fn paid_through(db: &Db, subscription_id: &str, payment_id: Option<&str>, input: &EventInput) -> Result<bool, Error> {
-    let Some(payment_id) = payment_id else { return Ok(false) };
+fn why_unpaid(input: &EventInput, time_zone: &str) -> String {
+    let reason = input.str("reason").unwrap_or_else(|| "The payment failed.".to_owned());
+    let next = input.str("nextTryAt").and_then(|at| date_parse(&at)).and_then(|at| date_parse(&format!("{}T00:00:00Z", &*date_of(at, time_zone))));
+    format!("{reason} {}", next.map_or_else(|| "No other try is planned.".to_owned(), |day| format!("The next try is on {}.", long_date("en", day))))
+}
+
+async fn settled(db: &Db, subscription_id: &str, input: &EventInput, kind_of: &str) -> Result<bool, Error> {
+    Ok(ledger_kind(&input.type_) == Some("failed") && (input.is("settled") || paid_through(db, subscription_id, input, kind_of).await?))
+}
+
+async fn paid_through(db: &Db, subscription_id: &str, input: &EventInput, kind_of: &str) -> Result<bool, Error> {
+    let Some(payment_id) = input.str("paymentId") else { return Ok(false) };
     let found = db
         .query(
-            "SELECT 1 FROM plan_payments WHERE account_id = tenancy.account_id() AND subscription_kind = 'plan' AND subscription_id = $1
+            "SELECT 1 FROM plan_payments WHERE account_id = tenancy.account_id() AND subscription_kind = $5 AND subscription_id = $1
       AND kind = 'paid' AND provider_payment_id = $2 AND payment_account_id::text = $3 AND provider = $4 LIMIT 1",
-            &[Param::from(subscription_id), Param::from(payment_id), Param::from(input.payment_account_id.as_str()), Param::from(input.provider.as_str())],
+            &[Param::from(subscription_id), Param::from(payment_id), Param::from(input.payment_account_id.as_str()), Param::from(input.provider.as_str()), Param::from(kind_of)],
         )
         .await?;
     Ok(!found.is_empty())
+}
+
+fn only_money(input: &EventInput) -> bool {
+    match ledger_kind(&input.type_) {
+        Some("paid") => paid_until(input).is_none() || input.is("laterOwed"),
+        kind => kind.is_some_and(|kind| kind != "failed"),
+    }
 }
 
 fn about_payment(type_: &str) -> bool {
@@ -147,21 +183,15 @@ async fn locked_subscription(db: &Db, id: &str) -> Result<Option<SubscriptionRow
     Ok(subscriptions_by_id(db, &[id.to_owned()]).await?.into_iter().next())
 }
 
-fn add_year(ms: i64) -> i64 {
-    let days = ms.div_euclid(DAY_MS);
-    let time = ms.rem_euclid(DAY_MS);
-    let (year, month, day) = civil_from_days(days);
-    make_day(year + 1, month - 1, day) * DAY_MS + time
+fn paid_until(input: &EventInput) -> Option<i64> {
+    input.str("periodEnd").and_then(|end| date_parse(&end))
 }
 
-async fn next_period_end(db: &Db, sub: &SubscriptionRow, now: i64, data: &Map<String, Value>) -> Result<String, Error> {
-    if let Some(said) = str_of(data.get("periodEnd")).and_then(|s| date_parse(&s)) {
-        return Ok(iso_ms(said));
-    }
-    let plan = one(db, "SELECT interval FROM client_plans WHERE account_id = tenancy.account_id() AND id = $1", &[Param::from(sub.client_plan_id.as_str())]).await?;
-    let from = now.max(sub.current_period_end.as_deref().map_or(0, |end| date_parse(end).unwrap_or(0)));
-    let end = if plan.and_then(|p| p.str("interval")).as_deref() == Some("year") { add_year(from) } else { from + 30 * DAY_MS };
-    Ok(iso_ms(end))
+fn paid_and_had(ctx: &Ctx, input: &EventInput, ended_at: Option<&str>, recorded_until: Option<&str>) -> bool {
+    let (Some(end), Some(recorded)) = (ended_at.and_then(date_parse), recorded_until.and_then(date_parse)) else { return false };
+    let Some(paid) = input.str("paidAt").and_then(|at| date_parse(&at)) else { return false };
+    let until = paid_until(input).or(Some(recorded).filter(|until| paid <= *until));
+    paid <= end && until.is_some_and(|until| until <= end.min(ctx.now()))
 }
 
 async fn move_to(ctx: &Ctx, db: &Db, sub: &SubscriptionRow, next: &SubscriptionState) -> Result<(), Error> {
@@ -173,13 +203,13 @@ async fn move_to(ctx: &Ctx, db: &Db, sub: &SubscriptionRow, next: &SubscriptionS
     Ok(())
 }
 
-fn account_event(type_: &str, data: Value) -> BusinessEventInput {
+pub fn account_event(type_: &str, data: Value) -> BusinessEventInput {
     let mut e = BusinessEventInput::new(type_, json_object(&data));
     e.sub_account = LinePlace::Account;
     e
 }
 
-fn sub_account_event(type_: &str, sub_account_id: &str, data: Value) -> BusinessEventInput {
+pub fn sub_account_event(type_: &str, sub_account_id: &str, data: Value) -> BusinessEventInput {
     let mut e = BusinessEventInput::new(type_, json_object(&data));
     e.sub_account = LinePlace::of(Some(sub_account_id.to_owned()));
     e
@@ -191,16 +221,19 @@ async fn special_price_at_provider(ctx: &Ctx, db: &Db, id: &str, sub: &Subscript
         let mut refs = provider_references(db, id, &sub.sub_account_id, &sub.payment_account_id).await?;
         refs.provider_subscription_id = refs.provider_subscription_id.or(provider_subscription_id);
         let terms = provider_terms(db, &plan, sub).await?;
-        change_at_provider(ctx, Some(&sub.payment_account_id), &refs, &terms.from("renewal"), ChangeOptions { held: held_plan(id, &sub.status, client_name), ..ChangeOptions::default() }).await
+        change_at_provider(ctx, Some(&sub.payment_account_id), &refs, &terms.from("renewal"), held_plan(id, &sub.status, client_name)).await
     }
     .await;
     if let Err(error) = tried {
+        if error.in_progress() || error.as_tool().is_some_and(|e| e.code == ErrorCode::QuotaExceeded) {
+            return Err(error);
+        }
         ctx.activity.event(account_event(
             "client-plans.provider-not-changed",
             json!({
                 "subscriptionId": id,
                 "attention": {
-                    "key": format!("client-plans:provider-price:{id}"),
+                    "key": unsent_price_key(id),
                     "kind": "client-plans",
                     "title": format!("{client_name}'s special price did not reach the payment provider, which still charges the plan's price"),
                     "detail": format!("{error} Set it again to send it."),
@@ -224,7 +257,11 @@ async fn end_subscription(ctx: &Ctx, db: &Db, sub: &SubscriptionRow, client: &Cl
     Ok(())
 }
 
-fn trial_unpaid_key(subscription_id: &str) -> String {
+pub fn late_key(subscription_id: &str) -> String {
+    format!("client-plans:subscription:{subscription_id}")
+}
+
+pub fn trial_unpaid_key(subscription_id: &str) -> String {
     format!("client-plans:trial-unpaid:{subscription_id}")
 }
 
@@ -275,6 +312,14 @@ async fn record_payment(ctx: &Ctx, db: &Db, id: &str, place: LinePlace, sub_curr
     Ok(true)
 }
 
+async fn about_the_kept(db: &Db, table: &str, id: &str, input: &EventInput) -> Result<bool, Error> {
+    let Some(named) = input.str("providerSubscriptionId").filter(|_| input.type_ != "payment.succeeded") else { return Ok(true) };
+    let left = if table == "plan_subscriptions" { "provider_subscription_account_id" } else { "NULL" };
+    let kept = one(db, &format!("SELECT provider_subscription_id AS id, {left} IS NOT NULL AS moved FROM {table} WHERE account_id = tenancy.account_id() AND id = $1"), &[Param::from(id)]).await?;
+    let Some(kept) = kept else { return Ok(true) };
+    Ok(kept.str("id").map_or(!input.cancels() || kept.bool("moved") != Some(true), |kept| kept == named))
+}
+
 async fn keep_provider_id(db: &Db, kind: &str, id: &str, input: &EventInput) -> Result<(), Error> {
     if let Some(provider_id) = input.str("providerSubscriptionId") {
         db.query(
@@ -286,8 +331,7 @@ async fn keep_provider_id(db: &Db, kind: &str, id: &str, input: &EventInput) -> 
     Ok(())
 }
 
-async fn signup_event(ctx: &Ctx, db: &Db, input: &EventInput, checkout_id: &str) -> Result<Value, Error> {
-    let signup = locked_signup(db, false, checkout_id).await?;
+async fn signup_event(ctx: &Ctx, db: &Db, input: &EventInput, signup: Option<SignupRow>) -> Result<Value, Error> {
     let Some(signup) = signup.filter(|s| s.payment_account_id.as_deref() == Some(input.payment_account_id.as_str()) && input.type_ == "payment.succeeded") else {
         return Ok(not_applied(ctx));
     };
@@ -319,11 +363,22 @@ async fn signup_event(ctx: &Ctx, db: &Db, input: &EventInput, checkout_id: &str)
     if matches!(outcome.as_deref(), Some("capacity-refused") | Some("return-payment")) {
         let fresh = outcome.as_deref() == Some("capacity-refused");
         if fresh {
-            ctx.activity.event(account_event("client-plans.signup.capacity-refused", json!({ "signupId": signup.id, "clientPlanId": signup.client_plan_id, "checkoutId": checkout_id })));
+            ctx.activity.event(account_event("client-plans.signup.capacity-refused", json!({ "signupId": signup.id, "clientPlanId": signup.client_plan_id, "checkoutId": signup.checkout_id })));
         }
         return Ok(give_back(ctx, "The agency could not open a business for this payment.", fresh));
     }
-    let Some(plan) = plan.filter(|_| outcome.as_deref() == Some("paid")) else { return Ok(not_applied(ctx)) };
+    let paid_again = outcome.as_deref() == Some("paid-again");
+    let Some(plan) = plan.filter(|_| paid_again || outcome.as_deref() == Some("paid")) else { return Ok(not_applied(ctx)) };
+    let paid_period_end = paid_until(input).map(iso_ms);
+    db.query(
+        "UPDATE plan_signups SET paid_period_end = greatest(paid_period_end, $2::timestamptz) WHERE account_id = tenancy.account_id() AND id = $1",
+        &[Param::from(signup.id.as_str()), Param::from(paid_period_end.clone())],
+    )
+    .await?;
+    if paid_again {
+        ctx.activity.event(account_event("client-plans.signup.paid-again", json!({ "signupId": signup.id, "clientPlanId": signup.client_plan_id })));
+        return Ok(applied());
+    }
     if plan.bool("approve_signups") == Some(true) {
         ctx.activity.event(account_event(
             "client-plans.signup.paid",
@@ -334,6 +389,7 @@ async fn signup_event(ctx: &Ctx, db: &Db, input: &EventInput, checkout_id: &str)
     let made = if plan.str("snapshot_id").is_none() {
         let mut paid_signup = signup.clone();
         paid_signup.paid_at = Some(iso_ms(ctx.now()));
+        paid_signup.paid_period_end = paid_period_end;
         Some(complete_signup(ctx, &paid_signup, false).await?)
     } else {
         None
@@ -379,7 +435,7 @@ async fn resale_event(ctx: &Ctx, db: &Db, input: &EventInput, by: &str, value: &
     let row = one(
         db,
         &format!(
-            "SELECT id, product_key, status, price, next_price, cancel_at, payment_account_id, version::text AS version FROM resale_subscriptions
+            "SELECT id, product_key, status, price, next_price, current_period_end, cancel_at, payment_account_id, version::text AS version FROM resale_subscriptions
       WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND {by} = $2 FOR UPDATE"
         ),
         &[Param::from(client.id.as_str()), Param::from(value)],
@@ -389,21 +445,27 @@ async fn resale_event(ctx: &Ctx, db: &Db, input: &EventInput, by: &str, value: &
     let row_id = row.string("id");
     let product_key = row.string("product_key");
     let status = row.string("status");
-    if input.type_ == "payment.succeeded" && status == "ended" {
+    if input.type_ == "payment.succeeded" && status == "ended" && !paid_and_had(ctx, input, row.str("cancel_at").as_deref(), row.str("current_period_end").as_deref()) {
         return Ok(Some(give_back(ctx, &format!("{product_key} had ended before this payment."), false)));
     }
     let taken_by = match row.str("payment_account_id") {
         Some(p) => Some(p),
         None => brand_payment_account(ctx, &client.brand_id).await?,
     };
-    if taken_by.as_deref() != Some(input.payment_account_id.as_str()) {
+    if taken_by.as_deref() != Some(input.payment_account_id.as_str()) || !about_the_kept(db, "resale_subscriptions", &row_id, input).await? {
         return Ok(Some(not_applied(ctx)));
+    }
+    if input.new_inquiry() {
+        return Ok(Some(kept(ctx, applied())));
     }
     keep_provider_id(db, "resale", &row_id, input).await?;
     let money = ledger_kind(&input.type_);
     let price = row.value("price");
     let next_price = row.value("next_price");
     let currency = price.get("currency").and_then(Value::as_str).unwrap_or("USD").to_owned();
+    if settled(db, &row_id, input, "resale").await? {
+        return Ok(Some(not_applied(ctx)));
+    }
     let recorded = match money {
         None => false,
         Some(kind) => record_payment(ctx, db, &row_id, LinePlace::SubAccount(client.id.clone()), &currency, input, kind, "resale").await?,
@@ -411,12 +473,22 @@ async fn resale_event(ctx: &Ctx, db: &Db, input: &EventInput, by: &str, value: &
     if money.is_some() && !recorded {
         return Ok(Some(not_applied(ctx)));
     }
-    if money.is_some() && about_payment(&input.type_) {
+    if only_money(input) {
+        if input.is("laterOwed") {
+            charge_our_price(ctx, input, &client, &product_key, &row_id, &currency).await?;
+        }
         return Ok(Some(applied()));
     }
-    let canceled = input.type_ == "subscription.updated" && input.str("status").as_deref() == Some("canceled");
+    if let Some(end) = paid_until(input).filter(|_| input.type_ == "payment.succeeded") {
+        db.query(
+            "UPDATE resale_subscriptions SET current_period_end = greatest(current_period_end, $3::timestamptz) WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND id = $2",
+            &[Param::from(client.id.as_str()), Param::from(row_id.as_str()), Param::from(iso_ms(end))],
+        )
+        .await?;
+    }
+    let canceled = input.cancels();
     let attention = format!("reselling:subscription:{row_id}");
-    let charged = if input.type_ == "payment.succeeded" && status != "ended" { charge_our_price(ctx, db, input, &client, &product_key, &row_id, &currency).await? } else { false };
+    let charged = if input.type_ == "payment.succeeded" { charge_our_price(ctx, input, &client, &product_key, &row_id, &currency).await? } else { false };
     let cancel_at = row.str("cancel_at");
     let mut next: Option<(String, Value, Value, Option<String>)> = None;
     if input.type_ == "payment.succeeded" && status != "ended" {
@@ -430,7 +502,7 @@ async fn resale_event(ctx: &Ctx, db: &Db, input: &EventInput, by: &str, value: &
         if status == "past-due" {
             ctx.activity.event(sub_account_event("reselling.payment-recovered", &client.id, json!({ "subscriptionId": row_id, "attentionResolved": attention })));
         }
-    } else if input.type_ == "payment.failed" && status == "active" {
+    } else if input.type_ == "payment.failed" && (status == "active" || status == "past-due") {
         next = Some(("past-due".to_owned(), price.clone(), next_price.clone(), cancel_at.clone()));
         ctx.activity.event(sub_account_event(
             "reselling.payment-failed",
@@ -440,8 +512,8 @@ async fn resale_event(ctx: &Ctx, db: &Db, input: &EventInput, by: &str, value: &
                 "attention": {
                     "key": attention,
                     "kind": "reselling",
-                    "title": format!("The payment for {product_key} failed; the provider retries it"),
-                    "detail": "Update the card on file before the retries run out",
+                    "title": format!("The payment for {product_key} failed"),
+                    "detail": format!("{} Update the card on file.", why_unpaid(input, &client.time_zone)),
                     "about": { "kind": RESALE_KIND, "id": row_id },
                     "right": { "module": "reselling", "action": "manage-settings" },
                 },
@@ -484,14 +556,9 @@ async fn resale_event(ctx: &Ctx, db: &Db, input: &EventInput, by: &str, value: &
     Ok(Some(applied()))
 }
 
-async fn charge_our_price(ctx: &Ctx, db: &Db, input: &EventInput, client: &ClientRow, product_key: &str, subscription_id: &str, currency: &str) -> Result<bool, Error> {
+async fn charge_our_price(ctx: &Ctx, input: &EventInput, client: &ClientRow, product_key: &str, subscription_id: &str, currency: &str) -> Result<bool, Error> {
     let Some(product) = PRODUCTS.iter().find(|p| p.key == product_key) else { return Ok(false) };
-    let priced = one(
-        db,
-        "SELECT interval FROM resale_prices WHERE account_id = tenancy.account_id() AND product_key = $1 AND brand_id = $2",
-        &[Param::from(product_key), Param::from(client.brand_id.as_str())],
-    )
-    .await?;
+    let interval = if paid_until(input).is_some_and(|end| end > ctx.now() + 180 * DAY_MS) { "year" } else { "month" };
     let payment_id = input.str("paymentId");
     let charge_reference = match payment_id.filter(|p| !p.chars().all(|c| c == ' ')) {
         None => input.event_id.clone(),
@@ -516,8 +583,8 @@ async fn charge_our_price(ctx: &Ctx, db: &Db, input: &EventInput, client: &Clien
                 "eventId": charge_reference,
                 "subAccountId": client.id,
                 "product": product.title,
-                "price": { "amountMicros": product.our_price_micros, "currency": "USD" },
-                "interval": priced.and_then(|p| p.str("interval")).unwrap_or_else(|| "month".to_owned()),
+                "price": our_price(product, interval),
+                "interval": interval,
             }),
         )
         .await?;
@@ -525,6 +592,82 @@ async fn charge_our_price(ctx: &Ctx, db: &Db, input: &EventInput, client: &Clien
         CallResult::Err(error) if error.code == ErrorCode::UnknownTool => Ok(false),
         CallResult::Err(error) => Err(error.into()),
         CallResult::Ok { data, .. } => Ok(!matches!(data.get("invoice"), Some(Value::Null))),
+    }
+}
+
+async fn ask_to_pay(ctx: &Ctx, db: &Db, sub: &SubscriptionRow, client: &ClientRow, event: &str, what: &str, why: Option<String>, mailed: Option<String>) -> Result<(), Error> {
+    let plan = subscribers_plan(db, &sub.client_plan_id, false).await?.name.clone();
+    let mut purchaser = verified_purchaser(db, &client.id, &sub.id).await?;
+    if let Some(id) = &purchaser {
+        let role = role_of(db, &Place::new(client.id.clone(), ctx.tenant.account_id.clone()), id).await?;
+        purchaser = purchaser.filter(|_| role.is_some_and(|role| allows(&role, "client-plans", RoleAction::View)));
+    }
+    let payers = db
+        .query(
+            "SELECT r.user_id::text AS id FROM sub_account_user_roles r JOIN users u ON u.account_id = r.account_id AND u.id = r.user_id
+      WHERE r.account_id = tenancy.account_id() AND r.sub_account_id = $1 AND (r.built_in = 'owner' OR r.user_id::text = $2) AND u.deactivated_at IS NULL ORDER BY r.user_id",
+            &[Param::from(client.id.as_str()), Param::from(purchaser)],
+        )
+        .await?
+        .iter()
+        .map(|r| r.string("id"))
+        .collect::<Vec<_>>();
+    let locked = client.paused_at.is_some() && pause_waits_for(db, client, "past-due").await?.is_none();
+    let sees = match (locked, payers.is_empty()) {
+        (true, _) => "It is paused, so it can pay once you resume it.",
+        (_, true) => "Nobody there can pay it yet. Send them the payment link from the client's Plan.",
+        _ => "The client can pay it in Billing. You can also send them the payment link from the client's Plan.",
+    };
+    let detail = why.into_iter().chain(["Pay it in Billing, with any card.".to_owned()]).collect::<Vec<_>>().join(" ");
+    let mut data = json!({
+        "subscriptionId": sub.id,
+        "attention": {
+            "key": late_key(&sub.id),
+            "kind": "client-plans",
+            "title": format!("{}: the payment for {plan} {what}", client.name),
+            "detail": detail,
+            "accountSees": sees,
+            "about": { "kind": "plan-subscription", "id": sub.id },
+            "fix": { "label": "Open Billing", "tool": null, "input": null, "url": fix_page(Some(&client.id), "settings/billing") },
+            "right": { "module": "client-plans", "action": "edit" },
+        },
+    });
+    if let Some(amount) = mailed.filter(|_| !locked) {
+        data["notify"] = json!({
+            "userIds": payers,
+            "kind": "client-plans.payment-failed",
+            "title": format!("Your payment for {plan} {what}"),
+            "body": format!("{amount} for {} is still open. You can pay it now, with any card.", client.name),
+        });
+    }
+    ctx.activity.event(sub_account_event(event, &client.id, data));
+    Ok(())
+}
+
+async fn tell_payment_failed(ctx: &Ctx, db: &Db, sub: &SubscriptionRow, client: &ClientRow, input: &EventInput) -> Result<(), Error> {
+    let tries = one(
+        db,
+        "SELECT count(*) AS tries FROM plan_payments WHERE account_id = tenancy.account_id() AND subscription_kind = 'plan' AND subscription_id = $1
+      AND kind = 'failed' AND provider = $2 AND provider_payment_id = $3",
+        &[Param::from(sub.id.as_str()), Param::from(input.provider.as_str()), Param::from(input.str("paymentId"))],
+    )
+    .await?
+    .and_then(|r| r.i64("tries"));
+    let amount = display(int_of(input.data.get("amountMicros")), &input.str("currency").unwrap_or_else(|| currency_of(&sub.price)));
+    ask_to_pay(ctx, db, sub, client, "client-plans.payment-failed", "did not go through", Some(why_unpaid(input, &client.time_zone)), tries.is_none_or(|tries| tries <= 1).then_some(amount)).await
+}
+
+async fn runs_at_provider(ctx: &Ctx, db: &Db, sub: &SubscriptionRow) -> Result<Option<bool>, Error> {
+    let plan = subscribers_plan(db, &sub.client_plan_id, false).await?;
+    let asked = async {
+        let terms = provider_terms(db, &plan, &sub.state).await?.from("renewal");
+        let refs = provider_references(db, &sub.id, &sub.sub_account_id, &sub.payment_account_id).await?;
+        preview_asked(ctx, asked_of(Some(&sub.payment_account_id), &refs, &terms)).await
+    };
+    match asked.await {
+        Ok(seen) => Ok(Some(seen.period_end.is_some())),
+        Err(Error::Tool(_)) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -538,12 +681,18 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let checkout_id = input.str("checkoutId");
     let named = input.str("subscriptionId");
     let provider_id = input.str("providerSubscriptionId");
-    let held = if named.is_none() { held_subscription(db, &input.data).await? } else { None };
+    let mut held = if named.is_none() { held_subscription(db, &input.data).await? } else { None };
     if let (None, None, Some(checkout)) = (&named, &held, &checkout_id) {
         if let Some(resale) = resale_event(&ctx, db, &input, "checkout_id", checkout).await? {
             return Ok(resale);
         }
-        return signup_event(&ctx, db, &input, checkout).await;
+        let signup = locked_signup(db, false, checkout).await?;
+        if signup.as_ref().is_some_and(|s| s.sub_account_id.is_some()) {
+            held = held_subscription(db, &input.data).await?;
+        }
+        if held.is_none() {
+            return signup_event(&ctx, db, &input, signup).await;
+        }
     }
     let found = match &held {
         Some(id) => Some((id.clone(), "plan".to_owned())),
@@ -583,7 +732,7 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let Some(sub) = sub else { return Ok(not_applied(&ctx)) };
     let other_account = sub.payment_account_id != input.payment_account_id;
-    let earlier = other_account && about_payment(&input.type_) && paid_through(db, &sub.id, input.str("paymentId").as_deref(), &input).await?;
+    let earlier = other_account && about_payment(&input.type_) && paid_through(db, &sub.id, &input, "plan").await?;
     if other_account && !earlier {
         return Ok(if input.type_ == "payment.succeeded" {
             give_back(&ctx, "Its Client plan subscription had moved to another Payment account before this payment.", false)
@@ -592,11 +741,17 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         });
     }
     if !earlier {
+        if !about_the_kept(db, "plan_subscriptions", &sub.id, &input).await? {
+            return Ok(not_applied(&ctx));
+        }
         keep_provider_id(db, "plan", &sub.id, &input).await?;
     }
     let kind = ledger_kind(&input.type_);
-    let canceled = input.type_ == "subscription.updated" && input.str("status").as_deref() == Some("canceled");
+    let canceled = input.cancels();
     if kind.is_none() && !canceled {
+        return Ok(if input.new_inquiry() { kept(&ctx, applied()) } else { not_applied(&ctx) });
+    }
+    if settled(db, &sub.id, &input, "plan").await? {
         return Ok(not_applied(&ctx));
     }
     if let Some(kind) = kind {
@@ -605,64 +760,67 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     if kind == Some("paid") && sub.status == "ended" {
-        return Ok(give_back(&ctx, "Its Client plan had ended before this payment.", true));
+        let had = paid_and_had(&ctx, &input, sub.cancel_at.as_deref(), sub.current_period_end.as_deref());
+        return Ok(if had { applied() } else { give_back(&ctx, "Its Client plan had ended before this payment.", true) });
     }
-    if kind == Some("paid") && sub.status == "cancelling" {
-        if let Some(cancel_at) = &sub.cancel_at {
-            let period_end = next_period_end(db, &sub, ctx.now(), &input.data).await?;
-            if let (Some(end), Some(at)) = (date_parse(&period_end), date_parse(cancel_at)) {
-                if end > at {
-                    return Ok(give_back(&ctx, "Its Client plan was cancelled to end before the period this payment is for.", true));
-                }
-            }
-        }
+    let period_end = paid_until(&input).unwrap_or(0);
+    if kind == Some("paid") && sub.status == "cancelling" && sub.cancel_at.as_deref().and_then(date_parse).is_some_and(|at| period_end > at) {
+        return Ok(give_back(&ctx, "Its Client plan was cancelled to end before the period this payment is for.", true));
     }
-    let attention = format!("client-plans:subscription:{}", sub.id);
+    if only_money(&input) {
+        return Ok(applied());
+    }
+    let attention = late_key(&sub.id);
     let client = load_client(db, &sub.sub_account_id, LoadOptions { lock: false, trash: true }).await?;
     if kind == Some("paid") {
         let history = if sub.status == "awaiting-payment" { restart_history(db, &client.id, &sub.id).await? } else { None };
-        if row_text(&history, "restart_pause_id").is_some() {
+        let late_pause = sub.status == "past-due" && pause_waits_for(db, &client, "past-due").await?.is_some();
+        let restarted = row_text(&history, "restart_pause_id").is_some();
+        let assigned = sub.status == "awaiting-payment" && !restarted && pause_waits_for(db, &client, "ended").await?.is_some();
+        let mut still_paused = None;
+        if late_pause || restarted || assigned {
             let result = one(
                 db,
-                "SELECT account_resume_paid_restart($1, $2, $3, $4) AS refusal",
+                "SELECT account_resume_paid_restart($1, $2, $3, $4) AS refusal, account_room_for_restart($1) AS room",
                 &[Param::from(client.id.as_str()), Param::from(sub.id.as_str()), Param::from(input.provider.as_str()), Param::from(input.event_id.as_str())],
             )
             .await?;
             let refusal = result.as_ref().map(|r| r.str("refusal"));
-            if refusal.as_ref().is_none_or(Option::is_some) {
+            let refused = refusal.as_ref().is_none_or(Option::is_some);
+            let no_room = result.as_ref().and_then(|r| r.bool("room")) == Some(false);
+            if refused && (restarted || (assigned && no_room)) {
                 let ended = SubscriptionState { status: "ended".to_owned(), cancel_at: Some(iso_ms(ctx.now())), ..sub_state(&sub.state) };
                 move_to(&ctx, db, &sub, &ended).await?;
                 let reason = refusal.flatten().unwrap_or_else(|| "The business could not be reopened.".to_owned());
                 return Ok(give_back(&ctx, &reason, true));
             }
-            let resumed = crate::store::ClientState { paused_at: None, ..state_of(&client.state) };
-            let version = write_client(db, &client.id, &resumed).await?;
-            log_client(&ctx, &client.id, Some((&client.state, client.version)), (Some(&resumed), version), true);
+            if refused {
+                still_paused = refusal.flatten();
+            } else {
+                let resumed = crate::store::ClientState { paused_at: None, ..state_of(&client.state) };
+                let version = write_client(db, &client.id, &resumed).await?;
+                log_client(&ctx, &client.id, Some((&client.state, client.version)), (Some(&resumed), version), true);
+            }
         }
-        let period_end = next_period_end(db, &sub, ctx.now(), &input.data).await?;
-        let renewal = sub.current_period_end.as_deref().is_some_and(|end| match (date_parse(&period_end), date_parse(end)) {
-            (Some(next), Some(now)) => next > now,
-            _ => false,
-        });
+        let plan = subscribers_plan(db, &sub.client_plan_id, false).await?;
+        let ours = sub.current_period_end.as_deref().and_then(date_parse);
+        let renewal = ours.is_some_and(|ours| ours != period_end);
         if renewal {
             let payment_id = input.str("paymentId").unwrap_or_else(|| input.event_id.clone());
             let currency = input.str("currency").unwrap_or_else(|| currency_of(&sub.price));
-            report_unconfirmed_seat_payment(&ctx, &sub, &payment_id, int_of(input.data.get("amountMicros")), &currency).await?;
+            report_unconfirmed_seat_payment(&ctx, &sub, &client.name, &payment_id, int_of(input.data.get("amountMicros")), &currency).await?;
         }
+        let trial = sub.status == "awaiting-payment" && input.is("trial");
         let mut paid_up = SubscriptionState {
-            status: if sub.status == "cancelling" { "cancelling" } else { "active" }.to_owned(),
-            current_period_end: Some(match &sub.current_period_end {
-                Some(end) if !renewal => end.clone(),
-                _ => period_end.clone(),
-            }),
+            status: if sub.status == "cancelling" || (sub.status == "trialing" && ours == Some(period_end)) { sub.status.clone() } else { (if trial { "trialing" } else { "active" }).to_owned() },
+            current_period_end: Some(iso_ms(period_end)),
             ..sub_state(&sub.state)
         };
         if renewal {
             paid_up.seats = sub.seats_at_renewal.or(sub.seats);
             paid_up.seats_at_renewal = None;
         }
-        let next = if sub.current_period_end.is_none() || renewal {
-            let plan = subscribers_plan(db, &sub.client_plan_id, false).await?;
+        let next = if !trial && (sub.current_period_end.is_none() || renewal) {
             let (price, coupon) = coupon_after_paid_period(&plan.interval, &paid_up.price, paid_up.coupon.as_ref());
             SubscriptionState { price, coupon, ..paid_up }
         } else {
@@ -674,30 +832,33 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
         move_to(&ctx, db, &sub, &next).await?;
         if next.current_period_end != sub.current_period_end {
             let place = NestedCallOptions { sub_account_id: Some(sub.sub_account_id.clone()), ..NestedCallOptions::default() };
-            ctx.tools().call_with(SEATS_PLAN_TOOL, json!({ "subscriptionId": sub.id }), place).await?.into_result()?;
+            ctx.tools().call_with(SEATS_PLAN_TOOL, json!({ "subscriptionId": sub.id }), place.clone()).await?.into_result()?;
+            if trial {
+                ctx.tools().call_with(PERIOD_END_PLAN_TOOL, json!({ "subscriptionId": sub.id }), place).await?.into_result()?;
+            }
         }
         if sub.status == "past-due" {
             ctx.activity.event(account_event("client-plans.payment-recovered", json!({ "subscriptionId": sub.id, "attentionResolved": attention })));
-            ctx.activity.event(sub_account_event("client-plans.payment-recovered", &sub.sub_account_id, json!({ "subscriptionId": sub.id, "attentionResolved": trial_unpaid_key(&sub.id) })));
+            let mut recovered = json!({ "subscriptionId": sub.id, "attentionResolved": [attention, trial_unpaid_key(&sub.id)] });
+            if let Some(reason) = still_paused {
+                recovered["attentionResolved"] = json!(trial_unpaid_key(&sub.id));
+                recovered["attention"] = json!({
+                    "key": attention,
+                    "kind": "client-plans",
+                    "title": format!("{} has paid and is still paused", client.name),
+                    "detail": reason,
+                    "about": { "kind": "plan-subscription", "id": sub.id },
+                    "right": { "module": "clients", "action": "edit" },
+                });
+            }
+            ctx.activity.event(sub_account_event("client-plans.payment-recovered", &sub.sub_account_id, recovered));
         }
         if sub.current_period_end.is_none() && sub.override_price.is_some() {
             special_price_at_provider(&ctx, db, &sub.id, &next, input.str("providerSubscriptionId"), &client.name).await?;
         }
     } else if kind == Some("failed") && ["active", "past-due", "trialing"].contains(&sub.status.as_str()) {
         move_to(&ctx, db, &sub, &SubscriptionState { status: "past-due".to_owned(), ..sub_state(&sub.state) }).await?;
-        ctx.activity.event(account_event(
-            "client-plans.payment-failed",
-            json!({
-                "subscriptionId": sub.id,
-                "attention": {
-                    "key": attention,
-                    "kind": "client-plans",
-                    "title": format!("{}'s Client plan payment failed; the provider retries it", client.name),
-                    "about": { "kind": "plan-subscription", "id": sub.id },
-                    "right": { "module": "client-plans", "action": "edit" },
-                },
-            }),
-        ));
+        tell_payment_failed(&ctx, db, &sub, &client, &input).await?;
     } else if canceled && sub.status != "ended" {
         end_subscription(&ctx, db, &sub, &client).await?;
     } else if kind.is_none() {
@@ -710,7 +871,7 @@ fn apply_tool() -> Tool {
     account_tool(Tool {
         name: PLAN_EVENTS_TOOL,
         title: "Apply a payment provider's event to a Client plan subscription",
-        description: "For the payment provider's signed events only, handed on by payments.events.receive: a Client plan subscription's payment makes it active for its next period, a failed one past due while the provider retries, a refund is recorded against the payment it returns, and a subscription the provider cancelled ends and pauses its Sub-account. A paid sign-up's checkout makes its Sub-account (or waits for approval), and a resold product's subscription goes on, past due or off the same way. Each event applies once.",
+        description: "For the payment provider's signed events only, handed on by payments.events.receive: a Client plan subscription's payment makes it active for its next period (the first, on a page with a free trial, starts the trial), a failed one past due while the provider retries, a refund is recorded against the payment it returns, and a subscription the provider cancelled ends and pauses its Sub-account. A paid sign-up's checkout makes its Sub-account (or waits for approval), and a resold product's subscription goes on, past due or off the same way. Each event applies once.",
         input: z::object([
             ("provider", z::string().min(1)),
             ("paymentAccountId", z::string().min(1)),
@@ -746,16 +907,22 @@ async fn period_end(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, none));
     }
     let (Some(record_id), Some(here)) = (event.record_id.clone(), here) else { return Ok(kept(&ctx, none)) };
-    let kind = event.data.get("kind").and_then(Value::as_str).filter(|k| *k == "trial" || *k == "cancel").map(str::to_owned);
-    let (Some(kind), Some(at)) = (kind, event.data.get("at").and_then(Value::as_str).map(str::to_owned)) else { return Ok(kept(&ctx, none)) };
+    let kind = event.data.get("kind").and_then(Value::as_str).filter(|k| ["trial", "renewal", "cancel", "change"].contains(k)).unwrap_or_default().to_owned();
+    let at = event.data.get("at").and_then(Value::as_str).unwrap_or_default().to_owned();
     let client = load_client(db, &here, LoadOptions { lock: true, trash: true }).await?;
     let sub = subscriptions_by_id(db, &[record_id]).await?.into_iter().find(|s| s.sub_account_id == here);
-    let Some(sub) = sub.filter(|s| {
-        if kind == "trial" { s.status == "trialing" && s.current_period_end.as_deref() == Some(at.as_str()) } else { s.status == "cancelling" && s.cancel_at.as_deref() == Some(at.as_str()) }
+    if let (Some(sub), "change") = (&sub, kind.as_str()) {
+        return look_up(&ctx, db, sub.clone(), event.data.get("tries").and_then(Value::as_i64).unwrap_or(0)).await;
+    }
+    let Some(sub) = sub.filter(|s| match kind.as_str() {
+        "trial" => s.status == "trialing" && s.current_period_end.as_deref() == Some(at.as_str()),
+        "renewal" => s.status == "active" && s.current_period_end.as_deref() == Some(at.as_str()),
+        "cancel" => s.status == "cancelling" && s.cancel_at.as_deref() == Some(at.as_str()),
+        _ => false,
     }) else {
         return Ok(kept(&ctx, none));
     };
-    let grace = if kind == "trial" { TRIAL_GRACE_MS } else { CANCEL_GRACE_MS };
+    let grace = if kind == "cancel" { CANCEL_GRACE_MS } else { TRIAL_GRACE_MS };
     if date_parse(&at).is_some_and(|ms| ms + grace > ctx.now()) {
         keep_period_ends(&ctx, db, &sub.id, &sub.status, sub.current_period_end.as_deref(), sub.cancel_at.as_deref()).await?;
         return Ok(kept(&ctx, none));
@@ -764,7 +931,18 @@ async fn period_end(input: Value, ctx: Ctx) -> Result<Value, Error> {
         end_subscription(&ctx, db, &sub, &client).await?;
         return Ok(json!({ "subscriptionId": sub.id, "status": "ended" }));
     }
+    let runs = runs_at_provider(&ctx, db, &sub).await?;
+    if kind == "renewal" && runs != Some(false) {
+        plan_period_event(&ctx, db, &sub.id, "renewal", json!({ "kind": "renewal", "at": at }), ctx.now() + DAY_MS).await?;
+        return Ok(kept(&ctx, none));
+    }
     move_to(&ctx, db, &sub, &SubscriptionState { status: "past-due".to_owned(), ..sub_state(&sub.state) }).await?;
+    if runs == Some(false) {
+        let plan = subscribers_plan(db, &sub.client_plan_id, false).await?;
+        let cost = provider_terms(db, &plan, &sub.state).await?.cost;
+        ask_to_pay(&ctx, db, &sub, &client, "client-plans.payment-due", "is due", None, Some(display(int_of(cost.get("amountMicros")), &currency_of(&cost)))).await?;
+        return Ok(json!({ "subscriptionId": sub.id, "status": "past-due" }));
+    }
     ctx.activity.event(sub_account_event(
         "client-plans.trial-unpaid",
         &here,
@@ -786,8 +964,8 @@ async fn period_end(input: Value, ctx: Ctx) -> Result<Value, Error> {
 fn period_end_tool() -> Tool {
     account_tool(Tool {
         name: PERIOD_END_TOOL,
-        title: "Move a Client plan on at its trial's end or its cancelAt",
-        description: "For the platform's timers only: a trial whose first charge the payment provider has not reported some hours after it ended goes past due, with a Needs attention item; a cancelled Client plan whose cancelAt has come ends and its Sub-account pauses, as the provider's own cancel does (which then changes nothing). A subscription that moved on meanwhile is left as it is.",
+        title: "Move a Client plan on at the end of its trial, paid period or cancelAt",
+        description: "For the platform's timers only: a trial whose first charge the payment provider has not reported some hours after it ended goes past due, with a Needs attention item; so does a subscription that moved to another Payment account, once its paid period is over and the provider runs none for it there, and its Owner or verified purchaser is asked to pay; a cancelled Client plan whose cancelAt has come ends and its Sub-account pauses, as the provider's own cancel does (which then changes nothing); a change of plan that the payment provider did not answer is looked up there, and saved here if it was made. A subscription that moved on meanwhile is left as it is.",
         input: due_event(),
         output: z::object([("subscriptionId", id().nullable()), ("status", z::string().nullable())]),
         scope: ToolScope::SubAccount,
@@ -796,6 +974,7 @@ fn period_end_tool() -> Tool {
         action_class: ActionClass::Irreversible,
         undo: UndoRule::none("What the provider would have reported; its next event moves the subscription again, and a plan that ended is assigned again."),
         permission: Permission { module: "client-plans", action: RoleAction::Edit },
+        platform_calls: vec![SUBSCRIPTION_PREVIEW],
         examples: vec![json!({
             "eventId": EXAMPLE_ID,
             "type": PERIOD_END_DUE,

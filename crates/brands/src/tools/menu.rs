@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
+use madops_base::permission::ModuleSwitches;
 use madops_base::record::{EXAMPLE_ID, Place, RecordUndoTarget, Restored, db_of, derived_id, forbidden, invalid, json_object, may_do_all, one};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
@@ -139,15 +140,12 @@ fn is_module(key: &str) -> bool {
     MODULES.iter().any(|(k, _)| *k == key)
 }
 
-async fn plan_and_switches(ctx: &Ctx) -> Result<(Option<String>, HashSet<String>), Error> {
-    let seats = ctx.tools().call("client-plans.seats.get", json!({})).await?;
-    let Some(data) = seats.data() else { return Ok((None, HashSet::new())) };
-    let plan = data.get("clientPlanId").and_then(Value::as_str).map(str::to_owned);
-    let off = data
-        .get("features")
-        .and_then(Value::as_array)
-        .map(|all| all.iter().filter(|f| f.get("on").and_then(Value::as_bool) != Some(true)).filter_map(|f| f.get("module").and_then(Value::as_str).map(str::to_owned)).collect())
-        .unwrap_or_default();
+async fn plan_and_switches(ctx: &Ctx, db: &Db, sub: &str) -> Result<(Option<String>, HashSet<String>), Error> {
+    let plan = one(db, "SELECT public.running_client_plan(tenancy.account_id(), $1)::text AS id", &[Param::from(sub)]).await?.and_then(|r| r.str("id"));
+    let off = match ctx.services.seams().find::<dyn ModuleSwitches>() {
+        Some(switches) => switches.off(&ctx.tenant).await?.into_iter().collect(),
+        None => HashSet::new(),
+    };
     Ok((plan, off))
 }
 
@@ -196,7 +194,7 @@ fn get() -> Tool {
             };
             let (brand_id, brand) = look_here(db, &hosts, Some(&sub), None).await?;
             let own = load_menu(db, &brand.id, None, false).await?;
-            let (client_plan_id, off) = plan_and_switches(&ctx).await?;
+            let (client_plan_id, off) = plan_and_switches(&ctx, db, &sub).await?;
             let plan_items = match &client_plan_id {
                 None => Vec::new(),
                 Some(plan) => load_menu(db, &brand.id, Some(plan), false).await?.state.items.as_array().cloned().unwrap_or_default(),
@@ -222,13 +220,16 @@ fn get() -> Tool {
                     asked.push(key);
                 }
             }
-            let rights: Vec<(String, RoleAction)> = asked.iter().map(|module| (module.clone(), RoleAction::View)).collect();
+            let rights: Vec<(String, RoleAction)> = asked.iter().map(String::as_str).chain(["orders"]).map(|module| (module.to_owned(), RoleAction::View)).collect();
             let answers = may_do_all(&ctx, &place, &rights).await?;
-            let sees: HashSet<&String> = asked.iter().zip(answers.iter()).filter(|(_, yes)| **yes).map(|(module, _)| module).collect();
+            let mut sees: HashSet<&str> = rights.iter().zip(answers.iter()).filter(|(_, yes)| **yes).map(|((module, _), _)| module.as_str()).collect();
+            if sees.contains("orders") {
+                sees.insert("payments");
+            }
             let mut items: Vec<Value> = Vec::new();
             for shown in listed {
                 let key = key_of(&shown);
-                if is_module(&key) && key != "dashboard" && !sees.contains(&key) {
+                if is_module(&key) && key != "dashboard" && !sees.contains(key.as_str()) {
                     continue;
                 }
                 let mut item = shown;

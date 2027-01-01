@@ -15,6 +15,7 @@ import { AskDialog } from '../reviews.tsx';
 import type { ReputationSearch } from '../search.ts';
 import { CardsLoading, CollectorGrid, CollectorsView, useCreateCollector } from './collectors.tsx';
 import { NO_FILTERS, ResponseCard, TestimonialList, type ResponseFilters } from './responses.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
 
 type View = 'overview' | 'collectors' | 'responses';
 const VIEWS: readonly View[] = ['overview', 'collectors', 'responses'];
@@ -145,7 +146,7 @@ function GetStarted({ onCreate, onShare, onShowAll }: { onCreate: () => void; on
   const act = useAct();
   const layout = useToolQuery('reputation.layout.get', {});
   const collectors = useToolQuery('testimonials.collectors.list', {});
-  const requests = useToolQuery('review-requests.list', { limit: 200 });
+  const requests = useWholeList('review-requests.list', 'requests', layout.data?.videoGetStartedSkipped === false ? {} : null);
   const videos = useToolQuery('testimonials.list', { limit: 1, status: 'approved' });
   const waiting = useToolQuery('testimonials.list', { limit: 1, status: 'waiting-review' });
   const widgets = useToolQuery('review-widgets.list', {});

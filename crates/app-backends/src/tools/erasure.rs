@@ -8,7 +8,7 @@ use madops_base::event_jobs::event_job_input;
 use madops_base::json::stringify;
 use madops_base::record::{EXAMPLE_ID, db_of, place_of, record_tool, rows, text};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -75,6 +75,7 @@ pub fn erase_linked_tool() -> Tool {
         permission: Permission { module: MODULE, action: RoleAction::Delete },
         copy: APP_DATA,
         on_events: vec![ERASED],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec![ERASURE_READ],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ERASED, "recordKind": "contact", "recordId": EXAMPLE_ID })],
         handler: handler(erase_linked),
@@ -147,6 +148,7 @@ pub fn purge_tool() -> Tool {
         permission: Permission { module: MODULE, action: RoleAction::Delete },
         copy: APP_DATA,
         on_events: vec![EMPTIED],
+        when_paused: Some(WhenPaused::Hold),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": EMPTIED, "recordKind": null, "recordId": null })],
         handler: handler(purge),
         ..Tool::default()

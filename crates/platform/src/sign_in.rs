@@ -4,7 +4,7 @@
 
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::identity::UNASSIGNED_STAFF_BRAND;
+use madops_base::identity::ACCOUNT_STAFF_BRAND;
 use madops_base::kit::{AttemptRule, define_attempt_limit};
 use madops_base::tool::AttemptLimit;
 use serde_json::Value;
@@ -38,7 +38,7 @@ pub async fn sign_in_user(db: &Db, account_id: &str, brand_id: &str, who: Who<'_
       WHERE u.account_id = $1 AND u.deactivated_at IS NULL
         AND {test}
       GROUP BY u.account_id, u.id, u.email, u.reach, u.permission_version
-     HAVING u.reach = 'all' OR count(s.id) > 0 OR $2::uuid IN ({UNASSIGNED_STAFF_BRAND})"
+     HAVING u.reach = 'all' OR count(s.id) > 0 OR $2::uuid IN ({ACCOUNT_STAFF_BRAND})"
     );
     let found = db.query(&sql, &[Param::from(account_id), Param::from(brand_id), Param::from(value)]).await?;
     let Some(row) = found.first() else { return Ok(None) };
@@ -95,7 +95,7 @@ pub async fn sign_in_needs(db: &Db, account_id: &str, brand_id: &str, user: &Sig
         .query(
             "SELECT
        EXISTS (SELECT 1 FROM platform_objects o WHERE o.account_id = $1 AND o.kind = 'sign-in' AND o.deleted_at IS NULL AND o.data->>'what' = 'sso'
-                 AND o.data->>'brandId' = $2::text AND o.data->>'enforced' = 'true' AND o.data->'emailDomains' ? $4) AS sso,
+                 AND o.data->>'brandId' = $2::text AND o.data->>'enforced' = 'true' AND public.platform_company_sign_in_domains(o.data) ? $4) AS sso,
        EXISTS (SELECT 1 FROM platform_objects o WHERE o.account_id = $1 AND o.kind = 'sign-in' AND o.deleted_at IS NULL AND o.user_id = $3 AND o.data->>'what' = 'factor') AS factor,
        EXISTS (SELECT 1 FROM platform_objects o WHERE o.account_id = $1 AND o.kind = 'sign-in' AND o.deleted_at IS NULL AND o.user_id IS NULL
                  AND o.data->>'what' = 'mfa-required' AND o.data->>'required' = 'true') AS required",
@@ -127,9 +127,20 @@ pub const EMAIL_UNCONFIRMED: &str = "email-unconfirmed";
 pub const EMAIL_CONFIRM_REQUESTED: &str = "auth.email-confirm.requested";
 pub const EMAIL_CONFIRM_LINK: &str = "email-confirm";
 pub const PASSWORD_UNCHOSEN: &str = "password-unchosen";
+pub const PASSWORD_JUST_CHOSEN: &str = "phi";
 
 pub async fn email_unconfirmed(db: &Db, account_id: &str, user_id: &str) -> Result<bool, Error> {
     sign_in_marked(db, account_id, user_id, EMAIL_UNCONFIRMED).await
+}
+
+pub async fn given_by_copy(db: &Db, account_id: &str, user_id: &str) -> Result<Option<Value>, Error> {
+    let found = db
+        .query(
+            "SELECT data->'given' AS given FROM platform_objects WHERE account_id = $1 AND kind = $2 AND user_id IS NULL AND deleted_at IS NULL AND data->>'what' = $4 AND data->>'userId' = $3::text AND data ? 'given'",
+            &[Param::from(account_id), Param::from(EMAIL_UNCONFIRMED_KIND), Param::from(user_id), Param::from(EMAIL_UNCONFIRMED)],
+        )
+        .await?;
+    Ok(found.first().map(|row| row.value("given")))
 }
 
 pub async fn sign_in_marked(db: &Db, account_id: &str, user_id: &str, what: &str) -> Result<bool, Error> {
@@ -152,6 +163,10 @@ pub fn email_confirm_again() -> AttemptLimit {
 
 pub fn sign_in_email() -> AttemptLimit {
     define_attempt_limit("auth.sign-in.email", "account", rule(Some(5), 10, 15 * 60_000, 24 * 3_600_000), "refuse", "reset", PAUSED)
+}
+
+pub fn sign_in_code() -> AttemptLimit {
+    define_attempt_limit("auth.sign-in.code", "account", rule(None, 5, 5 * 60_000, 5 * 60_000), "refuse", "reset", "Too many wrong codes: sign-in attempts are paused for a while. Try again later.")
 }
 
 pub fn sign_in_address() -> AttemptLimit {

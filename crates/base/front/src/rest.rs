@@ -5,13 +5,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use axum::http::Method;
+use axum::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS};
+use axum::http::{HeaderValue, Method};
 use indexmap::IndexMap;
 use madops_base_core::context::{CallResult, VisitorPage};
-use madops_base_core::error::{Error, ErrorCode, ToolError, unauthenticated};
+use madops_base_core::error::{Error, ErrorCode, KeyEnded, ToolError, unauthenticated};
 use madops_base_core::tenant::{PrincipalKind, TenantContext};
 use madops_base_core::tool::{IngressAddress, IngressRequest, Surface, Tool, ToolScope};
 use madops_base_identity::{Authenticate, Authenticated, SignedIn};
+use madops_base_record::{country::place_language, place_of};
 use madops_base_runtime::{CallOptions, Runtime};
 use madops_base_schema::{PART_OF_REFUSED, names_part_of};
 use regex::Regex;
@@ -25,6 +27,8 @@ pub const OPERATION_ID_HEADER: &str = "Operation-Id";
 pub const APPROVAL_ID_HEADER: &str = "Approval-Id";
 pub const SUB_ACCOUNT_HEADER: &str = "Sub-Account-Id";
 pub const VISITOR_SESSION_HEADER: &str = "Visitor-Session";
+const PAGE_LANGUAGE_HEADER: &str = "Content-Language";
+const PAGE_LANGUAGE_MS: i64 = 60_000;
 pub const KEY_QUOTA: (i64, i64) = (100, 10);
 pub const VISITOR_QUOTA_ADDRESS: (i64, i64) = (600, 60);
 pub const VISITOR_QUOTA_HOST: (i64, i64) = (20_000, 60);
@@ -43,6 +47,20 @@ pub fn rest_route(tool: &Tool) -> RestRoute {
 
 fn refused_for_origin(error: &ToolError) -> bool {
     error.code == ErrorCode::Forbidden && error.message.starts_with(ORIGIN_REFUSED)
+}
+
+fn for_people(tools: &madops_base_runtime::Registry, mut error: ToolError) -> ToolError {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+").expect("tool names"));
+    static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([^()]*\)").expect("brackets"));
+    let said = |text: &str| {
+        let open = BRACKETS.replace_all(text, |found: &regex::Captures<'_>| if NAMES.find_iter(&found[0]).any(|name| tools.get(name.as_str()).is_some()) { String::new() } else { found[0].to_owned() });
+        NAMES.replace_all(&open, |found: &regex::Captures<'_>| tools.get(&found[0]).map_or_else(|| found[0].to_owned(), |tool| format!("“{}”", tool.title))).into_owned()
+    };
+    error.message = said(&error.message);
+    for field in error.fields.iter_mut().flatten() {
+        field.message = said(&field.message);
+    }
+    error
 }
 
 #[derive(Clone)]
@@ -76,8 +94,10 @@ pub struct Rest {
     routes: HashMap<(Method, String), Served>,
     addresses: Vec<AddressRoute>,
     preflighted: BTreeMap<String, bool>,
+    key_paths: BTreeSet<String>,
     turnstile_paths: BTreeSet<String>,
     parsers: Mutex<HashMap<&'static str, Arc<QueryParser>>>,
+    languages: Mutex<HashMap<String, (i64, &'static str)>>,
     link_key: Option<Vec<u8>>,
 }
 
@@ -85,7 +105,7 @@ static INVALID_JSON: LazyLock<Value> = LazyLock::new(|| json!({ "\u{0}invalid js
 
 impl Rest {
     pub fn new(runtime: Runtime, authenticate: Arc<Authenticate>, host_of: HostOf) -> Self {
-        let mut rest = Self { runtime: runtime.clone(), authenticate, host_of, routes: HashMap::new(), addresses: Vec::new(), preflighted: BTreeMap::new(), turnstile_paths: BTreeSet::new(), parsers: Mutex::new(HashMap::new()), link_key: None };
+        let mut rest = Self { runtime: runtime.clone(), authenticate, host_of, routes: HashMap::new(), addresses: Vec::new(), preflighted: BTreeMap::new(), key_paths: BTreeSet::new(), turnstile_paths: BTreeSet::new(), parsers: Mutex::new(HashMap::new()), languages: Mutex::new(HashMap::new()), link_key: None };
         for tool in runtime.registry().tools() {
             let route = rest_route(tool);
             if tool.ingress.is_some() {
@@ -96,6 +116,9 @@ impl Rest {
                 continue;
             }
             rest.routes.entry((route.method.clone(), route.path.clone())).or_insert_with(|| Served::Tool(tool.clone()));
+            if tool.principals.contains(&PrincipalKind::App) {
+                rest.key_paths.insert(route.path.clone());
+            }
             if tool.visitor.as_ref().is_some_and(|v| v.turnstile) {
                 rest.turnstile_paths.insert(route.path.clone());
             }
@@ -113,6 +136,9 @@ impl Rest {
                     rest.routes.entry((Method::POST, path)).or_insert_with(|| Served::FormOn(tool.clone()));
                 }
             }
+        }
+        for tool in runtime.registry().tools().iter().filter(|tool| !tool.changes() && tool.ingress.is_none()) {
+            rest.routes.entry((Method::POST, rest_route(tool).path)).or_insert_with(|| Served::Tool(tool.clone()));
         }
         rest
     }
@@ -179,7 +205,9 @@ impl Rest {
     pub async fn answer(&self, request: &Incoming) -> Option<Answer> {
         let path = crate::paths::route_path(request.url.path());
         if request.method == Method::OPTIONS {
-            let scoped = self.preflighted.get(path.as_ref()).copied()?;
+            let Some(scoped) = self.preflighted.get(path.as_ref()).copied() else {
+                return self.key_paths.contains(path.as_ref()).then(key_preflight);
+            };
             let origin = self.cross_origin(request);
             let mut reply = Reply::default();
             if let Some(origin) = origin {
@@ -188,7 +216,7 @@ impl Rest {
                 let allowed = if scoped {
                     format!("content-type, {VISITOR_SESSION_HEADER}, authorization, {SUB_ACCOUNT_HEADER}, {OPERATION_ID_HEADER}")
                 } else {
-                    format!("content-type, {VISITOR_SESSION_HEADER}{}", if self.turnstile_paths.contains(path.as_ref()) { ", Turnstile-Response" } else { "" })
+                    format!("content-type, {VISITOR_SESSION_HEADER}, {OPERATION_ID_HEADER}{}", if self.turnstile_paths.contains(path.as_ref()) { ", Turnstile-Response" } else { "" })
                 };
                 reply.header("Access-Control-Allow-Headers", allowed);
                 reply.header("Access-Control-Max-Age", "600");
@@ -274,10 +302,15 @@ impl Rest {
     }
 
     async fn serve(&self, tool: &Arc<Tool>, request: &Incoming, input: Value) -> Answer {
-        match self.serve_inner(tool, request, input).await {
+        let mut answer = match self.serve_inner(tool, request, input).await {
             Ok(answer) => answer,
             Err(error) => crate::handler_failed(&error),
+        };
+        if madops_base_identity::carries_key(request) {
+            answer.headers_mut().insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            answer.headers_mut().insert(ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static(OPERATION_ID_HEADER));
         }
+        answer
     }
 
     async fn serve_inner(&self, tool: &Arc<Tool>, request: &Incoming, input: Value) -> Result<Answer, Error> {
@@ -304,7 +337,8 @@ impl Rest {
             return Ok(self.no_route(reply, request, kind));
         }
         if !anonymous && auth.is_none() {
-            reply.header("WWW-Authenticate", "Bearer error=\"invalid_token\"");
+            let elsewhere = signed_in == Some(SignedIn::KeyEnded(KeyEnded::SubAccount));
+            reply.header("WWW-Authenticate", if elsewhere { "Bearer error=\"insufficient_scope\"" } else { "Bearer error=\"invalid_token\"" });
             let error = match &signed_in {
                 Some(SignedIn::KeyEnded(why)) => madops_base_core::error::key_ended(*why),
                 _ => unauthenticated(),
@@ -365,6 +399,13 @@ impl Rest {
                 reply.header("Vary", "Origin");
             }
         }
+        if let Some(language) = self.page_language(&caller.tenant).await {
+            reply.header(PAGE_LANGUAGE_HEADER, language);
+        }
+        let result = match result {
+            CallResult::Err(error) if visitor.is_some() || caller.surface == Surface::Web => CallResult::Err(for_people(self.runtime.registry(), error)),
+            other => other,
+        };
         if auth.is_some() && request.method == Method::GET && tool.name.ends_with(".list") {
             return Ok(send_list_result(reply, result, visitor.is_some(), request.header("Accept-Encoding")).await);
         }
@@ -374,12 +415,11 @@ impl Rest {
     pub fn no_route(&self, reply: Reply, request: &Incoming, kind: Option<PrincipalKind>) -> Answer {
         let path = crate::paths::route_path(request.url.path());
         let name = path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join(".");
-        let suggestions: Vec<String> = self
-            .runtime
-            .registry()
-            .closest(&name, 4, kind)
+        let closest = self.runtime.registry().closest(&name, 4, kind);
+        let same = self.runtime.registry().get(&name).filter(|_| closest.contains(&name)).map(|tool| rest_route(&tool).method).filter(|method| *method != request.method);
+        let suggestions: Vec<String> = closest
             .into_iter()
-            .filter(|candidate| *candidate != name)
+            .filter(|candidate| *candidate != name || same.is_some())
             .take(3)
             .map(|candidate| match self.runtime.registry().get(&candidate) {
                 Some(tool) => {
@@ -389,7 +429,7 @@ impl Rest {
                 None => candidate,
             })
             .collect();
-        let error = ToolError::new(ErrorCode::UnknownTool, format!("There is no route {} {path}.", request.method)).with_suggestions(suggestions);
+        let error = ToolError::new(ErrorCode::UnknownTool, format!("There is no route {} {path}.{}", request.method, same.map(|method| format!(" Call it with {method}.")).unwrap_or_default())).with_suggestions(suggestions);
         reply.error(&error)
     }
 
@@ -424,6 +464,24 @@ impl Rest {
         Ok(Some(error))
     }
 
+    async fn page_language(&self, tenant: &TenantContext) -> Option<&'static str> {
+        let customer = matches!(tenant.principal.kind, PrincipalKind::Visitor | PrincipalKind::Member) && tenant.sub_account_id.is_some();
+        let database = self.runtime.database().filter(|_| customer)?;
+        let place = place_of(tenant).ok()?;
+        let (key, now) = (place.sub_account_id.clone(), self.runtime.now());
+        let known = self.languages.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied();
+        if let Some((_, language)) = known.filter(|(at, _)| now - at < PAGE_LANGUAGE_MS) {
+            return Some(language);
+        }
+        let language = database.system(move |db| async move { place_language(&db, &place).await }).await.ok()?;
+        let mut languages = self.languages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if languages.len() > 10_000 {
+            languages.clear();
+        }
+        languages.insert(key, (now, language));
+        Some(language)
+    }
+
     async fn visitor_of(&self, tool: &Tool, request: &Incoming, input: &Value) -> Result<Option<Authenticated>, Error> {
         let Some(entry) = tool.visitor.as_ref() else { return Ok(None) };
         if !tool.principals.contains(&PrincipalKind::Visitor) {
@@ -452,6 +510,15 @@ impl Rest {
         }
         Ok(Some(as_rest(visitor)))
     }
+}
+
+fn key_preflight() -> Answer {
+    let mut reply = Reply::default();
+    reply.header("Access-Control-Allow-Origin", "*");
+    reply.header("Access-Control-Allow-Methods", "GET, POST");
+    reply.header("Access-Control-Allow-Headers", format!("Authorization, Content-Type, {SUB_ACCOUNT_HEADER}, {OPERATION_ID_HEADER}, {APPROVAL_ID_HEADER}"));
+    reply.header("Access-Control-Max-Age", "600");
+    reply.empty(204)
 }
 
 fn scoped_origin(tool: &Tool, tenant: &TenantContext, origin: Option<String>) -> Option<String> {

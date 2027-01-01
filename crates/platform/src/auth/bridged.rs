@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use madops_base::error::Error;
 use madops_base::harness::HarnessBridge;
 use madops_base::identity::provider::{
-    ExternalPerson, ExternalProvider, Optional, PasskeyCheck, PasskeyStart, PasskeysToRemove, PasswordService, PendingSignIn, PersonName, SecondFactor, SignInError, SignInRefusal, SignInResult,
+    CheckedSession, ExternalPerson, ExternalProvider, ExternalSignIn, Optional, PasskeyCheck, PasskeyStart, PasskeysToRemove, PasswordService, PendingSignIn, PersonName, SecondFactor, SignInError, SignInRefusal, SignInResult,
     SocialProvider,
 };
 use madops_base::js::truthy;
@@ -44,14 +44,18 @@ fn field(method: &str, answer: &Value, key: &str) -> SignInResult<String> {
     answer.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| shape(method, answer))
 }
 
+fn checked(email: &str) -> CheckedSession {
+    CheckedSession { id: email.to_owned(), token: String::new(), user_id: String::new() }
+}
+
 fn or_null<T>(answer: &Value, read: impl FnOnce(&Value) -> SignInResult<T>) -> SignInResult<Option<T>> {
     if answer.is_null() { Ok(None) } else { read(answer).map(Some) }
 }
 
 #[async_trait]
 impl PasswordService for BridgedPasswords {
-    async fn check_password(&self, host: &str, email: &str, password: &str) -> SignInResult<bool> {
-        Ok(truthy(&self.ask("checkPassword", vec![json!(host), json!(email), json!(password)]).await?))
+    async fn check_password(&self, host: &str, email: &str, password: &str) -> SignInResult<Option<CheckedSession>> {
+        Ok(truthy(&self.ask("checkPassword", vec![json!(host), json!(email), json!(password)]).await?).then(|| checked(email)))
     }
 
     async fn add_person(&self, host: &str, email: &str, password: &str) -> SignInResult<String> {
@@ -64,6 +68,10 @@ impl PasswordService for BridgedPasswords {
             Ok(answer) => field("addPersonOf", &answer, "subject"),
             Err(error) => Err(error),
         })
+    }
+
+    async fn remove_person(&self, host: &str, email: &str) -> SignInResult<()> {
+        self.ask("removePerson", vec![json!(host), json!(email)]).await.map(|_| ())
     }
 
     async fn end_sessions(&self, host: &str, email: &str) -> Optional<()> {
@@ -90,7 +98,7 @@ impl PasswordService for BridgedPasswords {
         Ok(codes.iter().filter_map(Value::as_str).map(str::to_owned).collect())
     }
 
-    async fn check_second_factor(&self, host: &str, email: &str, code: &str) -> SignInResult<SecondFactor> {
+    async fn check_second_factor(&self, host: &str, email: &str, code: &str, _session: Option<&mut CheckedSession>) -> SignInResult<SecondFactor> {
         let answer = self.ask("checkSecondFactor", vec![json!(host), json!(email), json!(code)]).await?;
         Ok(match answer.as_str() {
             Some("passed") => SecondFactor::Passed,
@@ -121,9 +129,9 @@ impl PasswordService for BridgedPasswords {
         field("addIdentityProvider", &answer, "id")
     }
 
-    async fn sign_in_externally(&self, host: &str, provider: &str, code: &str) -> SignInResult<Option<String>> {
+    async fn sign_in_externally(&self, host: &str, provider: &str, code: &str) -> SignInResult<Option<ExternalSignIn>> {
         let answer = self.ask("signInExternally", vec![json!(host), json!(provider), json!(code)]).await?;
-        or_null(&answer, |a| field("signInExternally", a, "email"))
+        or_null(&answer, |a| field("signInExternally", a, "email").map(|email| ExternalSignIn { session: Some(checked(&email)), email }))
     }
 
     async fn link_external(&self, host: &str, email: &str, provider: SocialProvider, code: &str) -> SignInResult<bool> {
@@ -178,8 +186,8 @@ impl PasswordService for BridgedPasswords {
         Ok(truthy(&self.ask("addPasskey", vec![json!(host), json!(email), registration.clone()]).await?))
     }
 
-    async fn check_passkey(&self, host: &str, email: &str, assertion: &Value) -> SignInResult<bool> {
-        Ok(truthy(&self.ask("checkPasskey", vec![json!(host), json!(email), assertion.clone()]).await?))
+    async fn check_passkey(&self, host: &str, email: &str, assertion: &Value) -> SignInResult<Option<CheckedSession>> {
+        Ok(truthy(&self.ask("checkPasskey", vec![json!(host), json!(email), assertion.clone()]).await?).then(|| checked(email)))
     }
 
     async fn refuse(&self, host: &str) -> Optional<()> {
@@ -195,8 +203,8 @@ impl PasswordService for BridgedPasswords {
         })
     }
 
-    async fn finish_sign_in(&self, host: &str, id: &str, email: &str) -> Optional<Option<String>> {
-        Some(match self.ask("finishSignIn", vec![json!(host), json!(id), json!(email)]).await {
+    async fn finish_sign_in(&self, host: &str, id: &str, session: &CheckedSession) -> Optional<Option<String>> {
+        Some(match self.ask("finishSignIn", vec![json!(host), json!(id), json!(session.id)]).await {
             Ok(answer) => or_null(&answer, |a| field("finishSignIn", a, "callbackUrl")),
             Err(error) => Err(error),
         })

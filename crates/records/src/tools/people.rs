@@ -16,6 +16,7 @@ use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
 use crate::types::Records;
+use madops_base::json::strings;
 
 fn notify(ctx: &Ctx, type_: &str, record: &RecordInfo, user_ids: &[String]) {
     for user_id in user_ids {
@@ -32,10 +33,6 @@ pub fn owner_input() -> Schema {
 
 pub fn followers_input() -> Schema {
     z::object([("recordId", RECORD_ID.clone()), ("userIds", z::array(USER_ID.clone()).min(1))])
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 async fn set_owner(input: Value, ctx: Ctx) -> Result<Value, Error> {

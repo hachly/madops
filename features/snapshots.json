@@ -6,388 +6,60 @@
       "id": "snapshots.create",
       "title": "Make a Snapshot of a Sub-account's setup",
       "behaviour": "Account staff make a Snapshot from a Sub-account, choosing the setup it holds, such as workflows, pipelines, Calendars, forms, sites, templates, field and custom object definitions, Roles and Live AI agent definitions; items they refer to come with them. A Snapshot never holds Records, conversations, consent evidence, payments, Wallet balances, credentials, connections, phone numbers, domains, registrations or Members. Making it again adds a version. Deleting one can be undone and never changes Sub-accounts it was applied to.",
-      "tools": ["snapshots.create", "snapshots.update", "snapshots.get", "snapshots.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme has 2 pipelines, 4 workflows and 200 Contacts",
-          "when": "they make the Snapshot 'Dental starter' from Acme with its pipelines and workflows",
-          "then": "version 1 lists the 2 pipelines and 4 workflows, holds no Contacts, and the Activity log names the Owner",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme's workflow 'Welcome' moves Opportunities into the pipeline 'Sales'",
-          "when": "they make a Snapshot holding only 'Welcome'",
-          "then": "'Sales' is added too and marked as needed by 'Welcome'",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme has a phone number and a Payment account",
-          "when": "they make 'Dental starter' from Acme",
-          "then": "the Snapshot lists a phone number and a Payment account as bindings to choose when it is applied, and holds neither the number nor any credential",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role lacks create in Snapshots",
-          "given": "Acme has workflows",
-          "when": "they make a Snapshot from Acme",
-          "then": "refused with the permission error; nothing is made",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Acme has workflows",
-          "when": "Lee makes a Snapshot from Acme by its id",
-          "then": "not found; nothing is made",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme has workflows",
-          "when": "they make a Snapshot with nothing chosen",
-          "then": "the error says to choose at least one item; nothing is made",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Dental starter' version 1 exists, and Acme's 'Welcome' has changed since",
-          "when": "they make it again",
-          "then": "version 2 holds the new 'Welcome', and version 1 is still listed and can still be applied",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with create in Snapshots",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme has workflows",
-          "when": "it makes 'Dental starter' from Acme",
-          "then": "the Snapshot exists, and the Activity log names the assistant and the Owner",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they just deleted 'Dental starter'",
-          "when": "they undo",
-          "then": "'Dental starter' is back with all its versions",
-          "test": "acceptance/snapshots/create.spec.ts#snapshots.create.ac9"
-        }
+      "tools": [
+        "snapshots.create",
+        "snapshots.update",
+        "snapshots.get",
+        "snapshots.delete"
       ]
     },
     {
       "id": "snapshots.apply",
       "title": "Apply a Snapshot to a Sub-account",
-      "behaviour": "Applying a Snapshot copies its setup into one or more Sub-accounts after a preview of what will be added and what already exists there. Copied items get new ids, and references between them are rewritten. What cannot be copied, such as a phone number, a Payment account or a User, becomes a binding the Sub-account chooses, and copied workflows and agents stay off until bound. An item edited in the Sub-account is never overwritten silently: the person keeps or replaces it. Applying is one Activity log entry, undone in one step.",
-      "tools": ["snapshots.apply.preview", "snapshots.apply", "snapshots.history.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["snapshots.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Dental starter' version 1 holds 2 pipelines and 4 workflows that send texts",
-          "when": "they apply it to Cedar",
-          "then": "Cedar has the pipelines and workflows with new ids, the workflows stay off until a sending number is bound, and Cedar's Snapshot history lists it",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Cedar has its own edited pipeline 'Sales', and 'Dental starter' also holds a 'Sales'",
-          "when": "they apply 'Dental starter' to Cedar and choose to keep Cedar's 'Sales'",
-          "then": "the preview showed the clash, and Cedar's 'Sales' is unchanged",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they applied 'Dental starter' to Cedar",
-          "when": "they undo",
-          "then": "every copied item leaves Cedar in one step, and Cedar's own items are untouched",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Snapshots",
-          "given": "'Dental starter' exists",
-          "when": "they apply it to Cedar",
-          "then": "refused with the permission error; nothing is copied",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "'Dental starter' exists",
-          "when": "Lee applies it to Acme by its id",
-          "then": "not found; nothing is copied",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Owner of Harbor",
-          "given": "version 1 of 'Dental starter' was deleted",
-          "when": "they apply version 1 to Cedar",
-          "then": "the error names the missing version; nothing is copied",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with edit in Snapshots",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'Dental starter' holds a Role",
-          "when": "it applies 'Dental starter' to Cedar",
-          "then": "it waits for a person's approval in the Approvals list, because it changes permissions, and nothing is copied until then",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor",
-          "given": "applying 'Dental starter' to Cedar stopped halfway",
-          "when": "they retry it",
-          "then": "it finishes without copying any item twice, and the history shows both attempts",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Dental starter' exists",
-          "when": "they apply it to Birch and Cedar at once",
-          "then": "one job shows a result for each Sub-account",
-          "test": "acceptance/snapshots/apply.spec.ts#snapshots.apply.ac9"
-        }
+      "behaviour": "Applying a Snapshot copies its setup into one or more Sub-accounts after a preview of what will be added and what already exists there. Copied items get new ids, and references between them are rewritten. What cannot be copied, such as a phone number, a Payment account or a User, becomes a binding the Sub-account chooses, and copied workflows and agents stay off until bound. A copied site shows each Sub-account's own business details. An item edited in the Sub-account is never overwritten silently: the person keeps or replaces it. Applying is one Activity log entry, undone in one step.",
+      "tools": [
+        "snapshots.apply.preview",
+        "snapshots.apply",
+        "snapshots.history.get"
       ]
     },
     {
       "id": "snapshots.update",
       "title": "Bring Sub-accounts up to a Snapshot's new version",
       "behaviour": "When a Snapshot gets a new version, Account staff update the Sub-accounts that applied an earlier one. A preview shows, per Sub-account, what will be added or changed and which items were edited locally; those are skipped unless the person chooses to replace them. The update runs as one staged job that can be paused, and is one grouped Activity log entry undone in one step. Records already in an older workflow version finish on it.",
-      "tools": ["snapshots.update-applied.preview", "snapshots.update-applied", "snapshots.history.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["snapshots.apply"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme and Cedar applied version 1 of 'Dental starter', and version 2 changes the workflow 'Welcome'",
-          "when": "they update both to version 2",
-          "then": "the preview names both and the changed workflow; afterwards both run version 2 of 'Welcome', under one grouped Activity log entry",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme and Cedar applied version 1, version 2 changes 'Welcome', and Cedar edited its own 'Welcome'",
-          "when": "they update both to version 2",
-          "then": "Cedar's 'Welcome' is shown as edited and skipped, and Acme's is updated",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["workflows.enrol"],
-          "given": "Ada is partway through version 1 of 'Welcome' in Acme",
-          "when": "they update Acme to version 2",
-          "then": "Ada finishes on version 1, and new Enrollments use version 2",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they updated Acme and Cedar to version 2",
-          "when": "they undo",
-          "then": "both are back on version 1 of 'Welcome' in one step",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Snapshots",
-          "given": "Acme applied version 1",
-          "when": "they update Acme to version 2",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Acme and Cedar applied version 1",
-          "when": "Lee updates every Sub-account using 'Dental starter'",
-          "then": "only Cedar is offered and updated; Acme stays on version 1",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme already runs version 2",
-          "when": "they update Acme to version 2",
-          "then": "the tool says there is nothing to update; nothing changes",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Owner of Harbor",
-          "given": "an update of Acme and Cedar runs one Sub-account per stage",
-          "when": "they pause it after Acme",
-          "then": "Cedar is unchanged until they resume",
-          "test": "acceptance/snapshots/update.spec.ts#snapshots.update.ac8"
-        }
+      "tools": [
+        "snapshots.update-applied.preview",
+        "snapshots.update-applied",
+        "snapshots.history.get"
       ]
     },
     {
       "id": "snapshots.share",
       "title": "Share a Snapshot with another Account by link",
       "behaviour": "Account staff share a Snapshot version with other Accounts through a link that can expire or be revoked. Opening it while signed in to another Account imports a copy into that Account's Snapshots, recorded with where it came from. The sharer can mark it protected, so the receiver can apply it but cannot share it on or export its files. Revoking stops new imports but never removes copies already imported or applied. The link reveals nothing else of the sharing Account.",
-      "tools": ["snapshots.share-links.create", "snapshots.share-links.revoke", "snapshots.import"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["snapshots.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "'Dental starter' exists",
-          "when": "they share it by link, and Juniper's Owner opens the link and imports it",
-          "then": "Juniper's Snapshots list 'Dental starter' with Harbor as its source",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Juniper's Owner",
-          "given": "Harbor's link to 'Dental starter' expired yesterday",
-          "when": "they open it",
-          "then": "refused, saying the link expired; nothing is imported",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Juniper's Owner",
-          "given": "Juniper imported 'Dental starter', and Harbor then revoked the link",
-          "when": "they apply their copy to Juniper, then open the link again",
-          "then": "applying works, and the link is refused",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Juniper's Owner",
-          "given": "Harbor marked 'Dental starter' protected, and Juniper imported it",
-          "when": "they apply it, then try to share it on and export its files",
-          "then": "applying works; sharing and exporting are refused",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Harbor User whose custom Role lacks export in Snapshots",
-          "given": "'Dental starter' exists",
-          "when": "they create a share link for it",
-          "then": "refused with the permission error",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Juniper's Owner",
-          "given": "Juniper holds a link to 'Dental starter'",
-          "when": "they open another of Harbor's Snapshots by its id",
-          "then": "not found",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they just revoked the link to 'Dental starter'",
-          "when": "they undo",
-          "then": "the same link works again",
-          "test": "acceptance/snapshots/share.spec.ts#snapshots.share.ac7"
-        }
+      "tools": [
+        "snapshots.share-links.create",
+        "snapshots.share-links.revoke",
+        "snapshots.import"
       ]
     },
     {
       "id": "snapshots.sell",
       "title": "Sell a Snapshot to other Accounts",
       "behaviour": "Account staff put a price on a shared Snapshot. A buyer from another Account pays through the seller's Payment account in the provider's hosted checkout, and the copy is imported once the payment succeeds, never before. A payment whose outcome is unknown imports nothing until it settles, and then imports once. Each sale shows in the seller's revenue. A Snapshot cannot be priced without a working Payment account.",
-      "tools": ["snapshots.share-links.create", "snapshots.purchase"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["snapshots.share"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Juniper's Owner",
-          "needs": ["account.revenue"],
-          "given": "Harbor sells 'Dental starter' for 49 US dollars",
-          "when": "they pay with the fake provider's success card",
-          "then": "Juniper's Snapshots list 'Dental starter', and the sale shows in Harbor's revenue",
-          "test": "acceptance/snapshots/sell.spec.ts#snapshots.sell.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Juniper's Owner",
-          "given": "Harbor sells 'Dental starter' for 49 US dollars",
-          "when": "they pay with a declined card",
-          "then": "nothing is imported, and they can try again",
-          "test": "acceptance/snapshots/sell.spec.ts#snapshots.sell.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role lacks manage settings in Snapshots",
-          "given": "'Dental starter' is shared by link",
-          "when": "they set a price on it",
-          "then": "refused with the permission error",
-          "test": "acceptance/snapshots/sell.spec.ts#snapshots.sell.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Harbor's Payment account is disconnected",
-          "when": "they set a price on 'Dental starter'",
-          "then": "refused, naming the missing Payment account",
-          "test": "acceptance/snapshots/sell.spec.ts#snapshots.sell.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Juniper's Owner",
-          "given": "the fake provider reports an unknown outcome for their payment",
-          "when": "the payment later succeeds",
-          "then": "nothing was imported meanwhile, and one copy is imported once it succeeds",
-          "test": "acceptance/snapshots/sell.spec.ts#snapshots.sell.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from Juniper's Owner with a spending cap of 20 US dollars",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Harbor sells 'Dental starter' for 49 US dollars",
-          "when": "it buys the Snapshot",
-          "then": "no payment is taken; the purchase waits for a person's approval in the Approvals list, because it is above its Grant's cap",
-          "test": "acceptance/snapshots/sell.spec.ts#snapshots.sell.ac6"
-        }
+      "tools": [
+        "snapshots.share-links.create",
+        "snapshots.purchase"
       ]
     },
     {
       "id": "snapshots.starters",
       "title": "Start from a business-type Snapshot",
       "behaviour": "Every Account can apply our starter Snapshots, one per business type such as dentists or plumbers, to its Sub-accounts, or copy one into its own Snapshots to edit. They apply like any Snapshot, with bindings and copied workflows off until bound, and take on the Brand's styles. A copy already made never changes when we update a starter. Healthcare starters are not offered until health-data protections exist.",
-      "tools": ["snapshots.starters.list", "snapshots.apply", "snapshots.copy"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["snapshots.apply"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Cedar is a plumbing business",
-          "when": "they apply the plumbing starter to Cedar",
-          "then": "Cedar gets its pipeline, Calendar, forms and workflows in the Brand's styles, with the workflows off until bound",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor has no Snapshots",
-          "when": "they copy the dentist starter into Harbor's Snapshots",
-          "then": "Harbor has an editable Snapshot at version 1 that names the starter as its source",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Harbor User whose custom Role has view but not edit in Snapshots",
-          "given": "Cedar exists",
-          "when": "they apply the plumbing starter to Cedar",
-          "then": "refused with the permission error; nothing is copied",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Owner of Harbor",
-          "via": "cli",
-          "given": "Cedar exists",
-          "when": "they apply a starter id that does not exist through the CLI",
-          "then": "the error names the id; nothing is copied",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor exists",
-          "when": "they list the starters",
-          "then": "no healthcare starter is listed",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Harbor copied the plumbing starter and applied it to Cedar last month",
-          "when": "a release updates that starter",
-          "then": "Harbor's copy and Cedar's setup are unchanged",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "in-app assistant acting for Acme's Admin",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "Acme is a dental practice with no pipeline",
-          "when": "the Admin asks it to set Acme up",
-          "then": "it shows a preview card with the dentist starter's pipeline and Calendar, and nothing is created until the Admin confirms the card",
-          "test": "acceptance/snapshots/starters.spec.ts#snapshots.starters.ac7"
-        }
+      "tools": [
+        "snapshots.starters.list",
+        "snapshots.apply",
+        "snapshots.copy"
       ]
     }
   ]

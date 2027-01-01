@@ -69,7 +69,8 @@ function follow(socket: WebSocket, live: MemoryLive): void {
           try {
             stop = await live.subscribe({ connectionToken, feedToken, feed }, (notice) => {
               offset += 1;
-              send({ push: { channel: feed, pub: { data: notice, offset } } });
+              const data = notice.changes.length || notice.many.length || !notice.apart ? notice : { apart: notice.apart };
+              send({ push: { channel: feed, pub: { data, offset } } });
             });
           } catch (error) {
             if (error instanceof LiveTokenRefused) return refuse(id, 103, 'permission denied');

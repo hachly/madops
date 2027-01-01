@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::Platform;
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::front::{Answer, Incoming, Reply, routes::routes};
 use madops_base::identity::{
     ProxyTrust, crypto::same_bytes, edge_place, request::js_host, request_origin,
@@ -99,7 +99,7 @@ fn page(status: u16, title: &str, body: &str) -> Answer {
         "default-src 'none'; style-src 'unsafe-inline'",
     );
     let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{}</title><style>body{{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.5}}a{{color:inherit}}</style></head><body>{body}</body></html>"#,
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{}</title><style>body{{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.5}}a{{color:inherit}}</style></head><body><!--email_off-->{body}<!--/email_off--></body></html>"#,
         escape(title)
     );
     reply.body(status, Some("text/html; charset=utf-8"), html.into_bytes())
@@ -256,8 +256,8 @@ async fn serve(platform: Platform, request: Incoming) -> Result<Answer, Error> {
             .run("links.cards.open", input, options)
             .await;
         return Ok(result
-            .data()
-            .map_or_else(missing, |out| card_response(out, &host, code, vcf)));
+            .answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden])?
+            .map_or_else(missing, |out| card_response(&out, &host, code, vcf)));
     }
     let from = edge_place(&request, &trust);
     let contact = if via == "click" && !given.is_empty() {
@@ -273,7 +273,7 @@ async fn serve(platform: Platform, request: Incoming) -> Result<Answer, Error> {
         .runtime()
         .run("links.hits.record", input, options)
         .await;
-    let Some(data) = result.data() else {
+    let Some(data) = result.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden])? else {
         return Ok(missing());
     };
     let mut reply = headers();

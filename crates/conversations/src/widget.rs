@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::sync::LazyLock;
-
-use regex::Regex;
+use madops_base::shared::visitor_files::picture_or_pdf;
 use serde_json::{Map, Value, json};
 
 use crate::schemas::widget_settings;
-use crate::sla::{BusinessHours, is_open_at};
+use crate::sla::BusinessHours;
 use crate::util::Row;
 
 pub const DEFAULT_AWAY_MESSAGE: &str =
@@ -45,14 +43,6 @@ pub fn spam_dnd(action: &str) -> &'static [&'static str] {
     }
 }
 
-pub const VISITOR_FILE_TYPES: [&str; 6] = [
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-    "application/pdf",
-];
 pub const VOICE_NOTE_TYPES: [&str; 5] = [
     "audio/webm",
     "audio/ogg",
@@ -60,8 +50,6 @@ pub const VOICE_NOTE_TYPES: [&str; 5] = [
     "audio/mpeg",
     "audio/wav",
 ];
-pub const VISITOR_FILES_PER_MESSAGE: usize = 5;
-pub const VISITOR_FILES_BYTES: usize = 10 * 1024 * 1024;
 
 fn ascii(bytes: &[u8], from: usize, to: usize) -> String {
     let end = to.min(bytes.len());
@@ -70,28 +58,7 @@ fn ascii(bytes: &[u8], from: usize, to: usize) -> String {
 }
 
 pub fn visitor_file_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.first() == Some(&0xff) && bytes.get(1) == Some(&0xd8) && bytes.get(2) == Some(&0xff) {
-        return Some("image/jpeg");
-    }
-    if ascii(bytes, 0, 8) == "\u{89}PNG\r\n\u{1a}\n" {
-        return Some("image/png");
-    }
-    let six = ascii(bytes, 0, 6);
-    if six == "GIF87a" || six == "GIF89a" {
-        return Some("image/gif");
-    }
-    if ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 12) == "WEBP" {
-        return Some("image/webp");
-    }
-    if ascii(bytes, 4, 8) == "ftyp"
-        && ["heic", "heix", "heif", "mif1", "msf1"].contains(&ascii(bytes, 8, 12).as_str())
-    {
-        return Some("image/heic");
-    }
-    if ascii(bytes, 0, 5) == "%PDF-" {
-        return Some("application/pdf");
-    }
-    voice_note_type(bytes)
+    picture_or_pdf(bytes).or_else(|| voice_note_type(bytes))
 }
 
 pub fn voice_note_type(bytes: &[u8]) -> Option<&'static str> {
@@ -152,23 +119,7 @@ pub fn widget_of(row: &Row) -> Value {
         .unwrap_or_else(|_| unconfigured())
 }
 
-static SCHEME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9+.-]*://").expect("scheme pattern"));
-
-pub fn host_of(text: &str) -> Option<String> {
-    let trimmed = madops_base::shared::js::to_lower(madops_base::shared::js::trim(text));
-    if trimmed.is_empty() {
-        return None;
-    }
-    let address = if SCHEME.is_match(&trimmed) {
-        trimmed
-    } else {
-        format!("https://{trimmed}")
-    };
-    madops_base::front::start::whatwg_url(&address)
-        .map(|u| u.hostname)
-        .filter(|h| !h.is_empty())
-}
+pub use madops_base::front::start::host_of;
 
 pub fn allows_host(settings: &Value, host: Option<&str>) -> bool {
     let allowed = settings.get("allowedHosts").and_then(Value::as_array);
@@ -180,15 +131,7 @@ pub fn allows_host(settings: &Value, host: Option<&str>) -> bool {
 
 pub fn closed_at(settings: &Value, at: i64) -> bool {
     match settings.get("officeHours") {
-        Some(hours) if !hours.is_null() => !is_open_at(at, &BusinessHours::from_value(hours)),
-        _ => false,
-    }
-}
-
-pub fn agent_answers_at(settings: &Value, at: i64) -> bool {
-    match settings.get("agentMode").and_then(Value::as_str) {
-        Some("always") => true,
-        Some("outside-hours") => closed_at(settings, at),
+        Some(hours) if !hours.is_null() => !BusinessHours::from_value(hours).is_open(at),
         _ => false,
     }
 }

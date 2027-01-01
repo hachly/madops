@@ -7,25 +7,25 @@ import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard } from '../settings/section.tsx';
 import type { ClientDetails } from './client-parts.ts';
 import { Loaded } from './parts.tsx';
-import { useUnitPrice } from './selling-parts.tsx';
+import { useRebillChange, useUnitPrice } from './selling-parts.tsx';
+import { KindPrices } from './usage-items.tsx';
 
 type Line = ToolOutput<'rebilling.get'>['lines'][number];
 
 const timesOf = (bps: number) => String(bps / 10_000);
-const bpsOf = (typed: string) => {
+export const bpsOf = (typed: string) => {
   const times = Number(typed.trim().replace(',', '.'));
   return typed.trim() !== '' && Number.isFinite(times) ? Math.round(times * 10_000) : null;
 };
 
-const START_MARKUP_BPS = 20_000;
+const startMarkupBps = (item: Line['item']) => (item === 'registrations' ? 10_000 : 20_000);
 
 export function ClientRebilling({ client }: { client: ClientDetails }) {
   const { t, format } = useApp();
-  const { change } = useSettingsChange();
+  const { change, asking } = useRebillChange();
   const unitPrice = useUnitPrice();
   const list = useToolQuery('rebilling.get', { subAccountId: client.id });
   const [typed, setTyped] = useState<Partial<Record<Line['item'], string | undefined>>>({});
@@ -61,7 +61,7 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('agency.rebilling.item')}</TableHead>
-                    <TableHead>{t('agency.rebilling.youPay')}</TableHead>
+                    <TableHead className="max-md:hidden">{t('agency.rebilling.youPay')}</TableHead>
                     <TableHead>{t('agency.rebilling.markup')}</TableHead>
                     <TableHead>{t('agency.rebilling.clientPays')}</TableHead>
                     <TableHead>{t('agency.rebilling.rebill')}</TableHead>
@@ -69,7 +69,7 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                 </TableHeader>
                 <TableBody>
                   {data.lines.map((line) => {
-                    const saved = line.markupBps ? timesOf(line.markupBps) : '';
+                    const saved = line.markupBps === null ? '' : timesOf(line.markupBps);
                     const value = typed[line.item] ?? saved;
                     const bps = bpsOf(value);
                     const problem = refused[line.item];
@@ -78,9 +78,11 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                     };
                     return (
                       <TableRow key={line.item} data-rebill-item={line.item}>
-                        <TableCell className="text-body-medium text-text">{itemName(line.item)}</TableCell>
-                        <TableCell>
-                          <Mono>{unitPrice(line.ourPrice)}</Mono>
+                        <TableCell className="whitespace-normal text-body-medium text-text md:whitespace-nowrap">
+                          {itemName(line.item)} <KindPrices item={line.item} markupBps={line.markupBps} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap max-md:hidden">
+                          <Mono>{t(`agency.rebilling.per.${line.item}`, { price: unitPrice(line.ourPrice) })}</Mono>
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-col gap-1">
@@ -90,7 +92,7 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                               disabled={locked}
                               aria-label={t('agency.rebilling.markupFor', { item: itemName(line.item) })}
                               aria-invalid={problem !== undefined || (value.trim() !== '' && bps === null)}
-                              placeholder={line.markupBps ? undefined : t('agency.client.rebilling.markupPlaceholder')}
+                              placeholder={line.markupBps !== null ? undefined : t('agency.client.rebilling.markupPlaceholder')}
                               value={value}
                               onChange={(e) => setTyped((all) => ({ ...all, [line.item]: e.target.value }))}
                               onBlur={commit}
@@ -106,14 +108,14 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <Mono>{line.price ? unitPrice(line.price) : '—'}</Mono>
+                          <Mono>{line.price ? t(`agency.rebilling.per.${line.item}`, { price: unitPrice(line.price) }) : '—'}</Mono>
                         </TableCell>
                         <TableCell>
                           <Switch
                             checked={line.rebilled}
                             disabled={locked}
                             aria-label={t('agency.rebilling.rebillItem', { item: itemName(line.item) })}
-                            onCheckedChange={(rebill) => void send(line, data.currency, rebill ? { rebill: true, markupBps: bps ?? line.markupBps ?? START_MARKUP_BPS } : { rebill: false })}
+                            onCheckedChange={(rebill) => void send(line, data.currency, rebill ? { rebill: true, markupBps: bps ?? line.markupBps ?? startMarkupBps(line.item) } : { rebill: false })}
                           />
                         </TableCell>
                       </TableRow>
@@ -125,6 +127,7 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
           )}
         </Loaded>
       </SettingsCard>
+      {asking}
     </div>
   );
 }

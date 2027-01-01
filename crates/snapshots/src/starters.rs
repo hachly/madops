@@ -4,9 +4,9 @@
 
 use std::sync::LazyLock;
 
-use madops_base::json::JsonObject;
 use madops_base::seams::copying::{BindingKind, BindingNeed, Exported, Ref, stable_id};
 use serde_json::{Value, json};
+use madops_base::json::object_of as object;
 
 pub struct StarterDef {
     pub id: &'static str,
@@ -20,18 +20,18 @@ struct Parts {
     pipeline: (&'static str, &'static [&'static str]),
     calendar: (&'static str, i64),
     form: (&'static str, &'static [&'static str]),
-    workflows: &'static [(&'static str, &'static str)],
+    workflows: &'static [(&'static str, Plan, &'static str)],
+}
+
+#[derive(Clone, Copy)]
+enum Plan {
+    Answer,
+    DayBefore,
+    Rebook,
 }
 
 fn sid(starter: &str, item: &str) -> String {
     stable_id(&["starter", starter, item])
-}
-
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
 }
 
 fn form_fields(questions: &[&str]) -> Vec<Value> {
@@ -54,6 +54,7 @@ fn starter(id: &'static str, name: &'static str, business_type: &'static str, he
             definition: object(json!({ "stages": stages.iter().enumerate().map(|(i, s)| json!({ "key": sid(id, &format!("stage-{i}")), "name": s })).collect::<Vec<_>>() })),
             refs: Vec::new(),
             bindings: Vec::new(),
+            left: vec![],
         },
         Exported {
             kind: "calendar".into(),
@@ -62,6 +63,7 @@ fn starter(id: &'static str, name: &'static str, business_type: &'static str, he
             definition: object(json!({ "durationMinutes": parts.calendar.1, "hostUserBinding": true })),
             refs: Vec::new(),
             bindings: vec![BindingNeed { kind: BindingKind::User, name: "user-to-book".into() }],
+            left: vec![],
         },
         Exported {
             kind: "form".into(),
@@ -70,28 +72,62 @@ fn starter(id: &'static str, name: &'static str, business_type: &'static str, he
             definition: object(json!({ "fields": form_fields(parts.form.1) })),
             refs: Vec::new(),
             bindings: Vec::new(),
+            left: vec![],
         },
     ];
-    for (i, (workflow, text)) in parts.workflows.iter().enumerate() {
+    for (i, (workflow, plan, text)) in parts.workflows.iter().enumerate() {
+        let (type_, trigger, waits) = plan.parts(id);
+        let stage = match plan {
+            Plan::Answer => 0,
+            Plan::DayBefore => stages.iter().position(|s| *s == "Booked").unwrap_or(0),
+            Plan::Rebook => stages.len() - 1,
+        };
+        let next = waits.first().map_or(json!("text"), |s| s["id"].clone());
+        let mut steps = vec![json!({ "id": "stage", "kind": "opportunity", "pipelineId": pipeline_id, "stageId": sid(id, &format!("stage-{stage}")), "next": next })];
+        steps.extend(waits);
+        steps.push(json!({ "id": "text", "kind": "send", "channel": "sms", "body": text, "next": null }));
         content.push(Exported {
             kind: "workflow".into(),
             source_id: sid(id, &format!("workflow-{i}")),
             name: (*workflow).into(),
-            definition: object(json!({
-                "type": "marketing",
-                "draft": {
-                    "triggers": [],
-                    "steps": [
-                        { "id": format!("opp{i}"), "kind": "opportunity", "pipelineId": pipeline_id, "stageId": sid(id, "stage-0"), "next": format!("sms{i}") },
-                        { "id": format!("sms{i}"), "kind": "send", "channel": "sms", "body": text, "next": null },
-                    ],
-                },
-            })),
+            definition: object(json!({ "type": type_, "draft": { "triggers": [trigger], "steps": steps, "settings": { "reentry": true } } })),
             refs: vec![Ref { kind: "pipeline".into(), id: pipeline_id.clone() }],
             bindings: vec![BindingNeed { kind: BindingKind::PhoneNumber, name: "sending-number".into() }],
+            left: vec![],
         });
     }
     StarterDef { id, name, business_type, healthcare, content }
+}
+
+impl Plan {
+    fn parts(self, starter: &str) -> (&'static str, Value, Vec<Value>) {
+        let trigger = |kind: &str, options: Value| json!({ "id": "trigger", "kind": kind, "options": options, "filter": null, "start": "stage" });
+        let calendar = sid(starter, "calendar");
+        match self {
+            Self::Answer => ("informational:follow-up", trigger("form.submitted", json!({ "formId": sid(starter, "form") })), vec![]),
+            Self::DayBefore => (
+                "informational:appointments",
+                trigger("appointment.booked", json!({ "calendarId": calendar })),
+                vec![json!({ "id": "day-before", "kind": "wait", "until": { "appointment": { "offsetMinutes": -1440 } }, "next": "text" })],
+            ),
+            Self::Rebook => (
+                "marketing",
+                trigger("appointment.status-changed", json!({ "calendarId": calendar, "status": "showed" })),
+                vec![
+                    json!({ "id": "day-after", "kind": "wait", "for": { "amount": 1, "unit": "days" }, "next": "look" }),
+                    json!({ "id": "look", "name": "Look for their next appointment", "kind": "tool", "tool": "calendars.bookings.list", "input": { "contactId": "{{contact.id}}" }, "next": "again" }),
+                    json!({ "id": "again", "name": "Already booked again?", "kind": "if-else", "branches": [
+                        { "id": "yes", "name": "Yes", "condition": { "field": "steps.look.bookings", "op": "not_empty" }, "next": null },
+                        { "id": "no", "name": "No", "next": "six-weeks" },
+                    ] }),
+                    json!({ "id": "six-weeks", "kind": "wait", "event": { "kind": "appointment-booked", "within": { "amount": 41, "unit": "days" } }, "branches": [
+                        { "id": "happened", "next": null },
+                        { "id": "timed-out", "next": "text" },
+                    ] }),
+                ],
+            ),
+        }
+    }
 }
 
 pub static STARTERS: LazyLock<Vec<StarterDef>> = LazyLock::new(|| {
@@ -106,8 +142,8 @@ pub static STARTERS: LazyLock<Vec<StarterDef>> = LazyLock::new(|| {
                 calendar: ("Service call", 60),
                 form: ("Request a quote", &["What needs fixing"]),
                 workflows: &[
-                    ("New request follow-up", "Thanks for your request. We will call you shortly to book a visit."),
-                    ("Visit reminder", "A reminder: your plumber visits tomorrow."),
+                    ("New request follow-up", Plan::Answer, "Hi {{contact.first_name|there}}, thanks for your request. We will call you shortly to book a visit."),
+                    ("Visit reminder", Plan::DayBefore, "Hi {{contact.first_name|there}}, a reminder: your plumber visits {{trigger.start}}. Reply here if you need to change it."),
                 ],
             },
         ),
@@ -120,7 +156,7 @@ pub static STARTERS: LazyLock<Vec<StarterDef>> = LazyLock::new(|| {
                 pipeline: ("New patients", &["Enquiry", "Booked", "Seen"]),
                 calendar: ("Check-up", 30),
                 form: ("New patient enquiry", &["Preferred day"]),
-                workflows: &[("Appointment reminder", "A reminder of your dental appointment tomorrow.")],
+                workflows: &[("Appointment reminder", Plan::DayBefore, "Hi {{contact.first_name|there}}, a reminder of your dental appointment: {{trigger.start}}. Reply here if you need to change it.")],
             },
         ),
         starter(
@@ -132,7 +168,7 @@ pub static STARTERS: LazyLock<Vec<StarterDef>> = LazyLock::new(|| {
                 pipeline: ("Bookings", &["Enquiry", "Booked", "Regular"]),
                 calendar: ("Appointment", 45),
                 form: ("Book an appointment", &["Service"]),
-                workflows: &[("Rebook nudge", "It has been a while: book your next visit with us.")],
+                workflows: &[("Rebook nudge", Plan::Rebook, "Hi {{contact.first_name|there}}, it has been a while. Reply here to book your next visit with us.")],
             },
         ),
         starter(
@@ -144,7 +180,7 @@ pub static STARTERS: LazyLock<Vec<StarterDef>> = LazyLock::new(|| {
                 pipeline: ("Patients", &["Referral", "Booked", "Seen"]),
                 calendar: ("Consultation", 20),
                 form: ("Patient referral", &[]),
-                workflows: &[("Consultation reminder", "A reminder of your consultation tomorrow.")],
+                workflows: &[("Consultation reminder", Plan::DayBefore, "Hi {{contact.first_name|there}}, a reminder of your consultation: {{trigger.start}}. Reply here if you need to change it.")],
             },
         ),
     ]

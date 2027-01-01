@@ -3,19 +3,18 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { GMAIL_SEND_NETWORK, MAILBOX_SEND_SEAM, SENDING_SEAM, relaySending, signLink, type MailboxService } from '@mados/email';
-import { handleOf, relaySignIn } from '@mados/relay';
-import { relaySendProvider, sendSeam, sendThrough, servedSendProvider, type SendProvider } from '@mados/engine';
+import { GMAIL_SEND_NETWORK, MAILBOX_SEND_SEAM, SENDING_SEAM, signLink, type MailboxService } from '@mados/email';
+import { sendSeam, sendThrough, servedSendProvider, type SendProvider } from '@mados/engine';
 import { createMailSync } from '@mados/mail-sync';
 import { defineHarnessModule, type ExampleFill, type ObjectMakerContext } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
+import { relays } from '../relay-link.ts';
 import { bridged, bridgeMethods, type BridgeHandler } from '../rust-server.ts';
 import { signInConfirmation } from '../seed.ts';
 
 let made = Math.floor(Math.random() * 1_000_000);
 
 const PUSH = 'https://mail-sync.mados.test/push';
-
 
 const idOf = (data: Record<string, unknown>, field = 'id'): string => {
   const value = data[field];
@@ -135,7 +134,6 @@ export default defineHarnessModule({
     };
     const mailboxHookBase = new URL('https://hooks.harness.example');
     const viaRelay = options.relay?.mailboxes === true;
-    const asked = relaySignIn(fakes.relay.connector);
     if (viaRelay) {
       fakes.relay.signsInTo(GMAIL_SEND_NETWORK, {
         label: 'Gmail',
@@ -157,31 +155,28 @@ export default defineHarnessModule({
         }),
       );
     }
-    const throughRelay = relaySendProvider(fakes.relay.connector, 'mailbox', MAILBOX_SEND_SEAM.handles);
     const fakeSend = fakes.sendProviders()['mailbox'];
-    const fallbackLookup = (ref: string) => (viaRelay ? throughRelay : fakeSend)?.lookup(ref) ?? Promise.resolve(false);
-    const lookup: SendProvider['lookup'] = async (ref, options) => {
-      const found = await sync.lookup(ref, options);
-      return found === false ? fallbackLookup(ref) : found;
-    };
-    const mailboxSend: SendProvider = viaRelay
-      ? sendThrough([sync, throughRelay], {
-          send: (request, sendOptions) => {
-            const handle = handleOf(request.account);
-            return handle === null ? sync.send(request, sendOptions) : throughRelay.send({ ...request, account: handle }, sendOptions);
-          },
-          lookup,
-        })
-      : sendThrough([sync], {
-          send: (request, options) => (request.account !== undefined && ours(request.account) ? sync.send(request, options) : (fakeSend?.send(request, options) ?? Promise.resolve({ status: 'refused', reason: 'No IMAP sending here.' }))),
-          lookup,
-        });
+    const fallbackLookup = (ref: string) => (viaRelay ? undefined : fakeSend)?.lookup(ref) ?? Promise.resolve(false);
+    const mailboxSend: SendProvider = sendThrough([sync], {
+      send: (request, options) => (request.account !== undefined && ours(request.account) ? sync.send(request, options) : (fakeSend?.send(request, options) ?? Promise.resolve({ status: 'refused', reason: 'No IMAP sending here.' }))),
+      async lookup(ref, options) {
+        const found = await sync.lookup(ref, options);
+        return found === false ? fallbackLookup(ref) : found;
+      },
+    });
 
-    const sesSend = options.relay?.email && !options.ses ? fakes.sendProviders()['email'] : undefined;
+    const sesSend = relays(options.relay, 'email') && !options.ses ? fakes.sendProviders()['email'] : undefined;
     if (sesSend) {
-      fakes.relay.serve(SENDING_SEAM, fakes.ses);
-      fakes.relay.serve(sendSeam('email'), servedSendProvider(sesSend));
-      fakes.relay.events(fakes.ses.name);
+      fakes.relay.serve(SENDING_SEAM, { name: fakes.ses.name, signingSecret: (ref) => fakes.ses.signingSecret(ref), domain: () => Promise.resolve({ ready: true }) });
+      const taken: SendProvider = {
+        ...sesSend,
+        send(request, sendOptions) {
+          fakes.ses.signingSecret(`ses:${request.subAccountId ?? ''}`);
+          return sesSend.send(request, sendOptions);
+        },
+      };
+      fakes.relay.serve(sendSeam('email'), servedSendProvider(taken));
+      fakes.relay.events(fakes.ses.name, { signed: (body) => fakes.ses.signed(body) });
     }
     const aws = fakes.aws;
     const notify = async (body: string) => {
@@ -198,6 +193,15 @@ export default defineHarnessModule({
       'email.unsubscribe': ({ subAccountId }) => Promise.resolve({ token: recipientToken('unsubscribe', subAccountId) }),
       'email.preferences.update': ({ subAccountId }) => Promise.resolve({ token: recipientToken('preferences', subAccountId) }),
       'email-senders.create': async (context) => ({ address: `hello@${await verifiedDomain(context)}` }),
+      'mailboxes.add-sender': async ({ input }) => {
+        const address = `writer${++made}@example.com`;
+        await pools.migrator.query(
+          `INSERT INTO email_mailbox_mail (sub_account_id, account_id, mailbox_id, provider_id, folder, at, left_out)
+           SELECT sub_account_id, account_id, id, $2, 'inbox', now(), $3 FROM email_mailboxes WHERE id = $1`,
+          [input['id'], randomUUID(), address],
+        );
+        return { address };
+      },
       'mailboxes.connect': async ({ call, fakes: given }) => {
         const link = await call('mailboxes.sign-in-link', { provider: 'gmail' });
         const url = link['url'];
@@ -205,10 +209,9 @@ export default defineHarnessModule({
         return { provider: 'gmail', credentials: { code: given.gmail.consent(`owner${++made}@harbor.example`), state: new URL(url).searchParams.get('state') ?? '' } };
       },
     };
-    const sending = sesSend ? relaySending(fakes.relay.connector, { name: fakes.ses.name, signingSecret: (ref) => fakes.ses.signingSecret(ref), domain: false }) : fakes.ses;
+    const sending = fakes.ses;
     const add = (route: string, handler: BridgeHandler) => rust.bridge(route, handler);
     add('fakes/email/linkKey', bridged(() => linkKey));
-    bridgeMethods(add, 'fakes/email/dns', fakes.dns, ['lookup']);
     bridgeMethods(add, 'fakes/email/validation', fakes.validation, ['check']);
     bridgeMethods(add, 'fakes/email/rawStore', fakes.email.rawStore, ['put']);
     add('fakes/email/aws/config', bridged(() => (options.ses ? { settings: aws.settings, hookBase: aws.hookBase } : null)));
@@ -237,7 +240,7 @@ export default defineHarnessModule({
     const confirmation = signInConfirmation(pools.migrator);
     add('fakes/email/mailboxes/describe', bridged((key) => {
       noticeKey = String(key);
-      return { hookBase: mailboxHookBase.origin, viaRelay };
+      return { hookBase: mailboxHookBase.origin };
     }));
     add('fakes/email/mailboxes/confirmation', bridged((ask) => confirmation(ask as Parameters<typeof confirmation>[0])));
     add('fakes/email/mailboxes/bound', bridged(() => native));
@@ -247,11 +250,9 @@ export default defineHarnessModule({
       const url = sync.authorizeUrl(name, input as Parameters<typeof sync.authorizeUrl>[1]);
       return url === null ? null : { url, sendOnly: false, clientId: sync.oauthClientId(name), appName: sync.oauthAppName(name) };
     }));
-    bridgeMethods(add, 'fakes/email/mailboxRelay', asked, ['networks', 'start', 'finish', 'status', 'disconnect']);
     bridgeMethods(add, 'fakes/email/mailboxes', { connected, revoked, released, reconcileImap: () => imap.reconcile() }, ['connected', 'revoked', 'released', 'reconcileImap']);
     bridgeMethods(add, 'fakes/email/mailboxes', mailboxes, ['signIn', 'release', 'signingSecret', 'changes', 'reconcile', 'backlog']);
     add('fakes/platformMail/send', bridged((mail) => fakes.email.send(mail as Parameters<typeof fakes.email.send>[0])));
-    const emailSend = sesSend ? relaySendProvider(fakes.relay.connector, 'email') : undefined;
     rust.bridge(
       'fakes/email/restart',
       bridged(async () => {
@@ -265,7 +266,7 @@ export default defineHarnessModule({
         providers.bindReceiver(null);
       },
       webhooks: { [fakes.ses.name]: 'email.events.receive', [sync.name]: 'email.events.receive' },
-      sendProviders: { mailbox: mailboxSend, ...(emailSend ? { email: emailSend } : {}) },
+      sendProviders: { mailbox: mailboxSend },
       exampleFills,
       makers: {
         'email-suppressions:suppression': async ({ subAccountId }) => {

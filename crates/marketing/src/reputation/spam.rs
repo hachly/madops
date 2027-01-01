@@ -19,7 +19,6 @@ static LINK: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a fixed pattern")
 });
 
-// Word matching uses Unicode 17 with Unicode 16 regex classes.
 const LATIN_17: &str = r"\u{A7CE}-\u{A7CF}\u{A7D2}\u{A7D4}\u{A7F1}";
 const OTHER_LETTERS_AND_NUMBERS_17: &str = concat!(
     r"\u{088F}\u{0C5C}\u{0CDC}\u{10940}-\u{10959}\u{10EC5}-\u{10EC7}",

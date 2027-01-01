@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use madops_base_core::clock::SharedClock;
-use madops_base_core::context::{CallResult, NestedCallOptions, OperationInfo};
+use madops_base_core::context::{CallResult, HeldTo, NestedCallOptions, OperationInfo};
 use madops_base_core::db::{Database, Db, TxOptions};
 use madops_base_core::error::{Error, ErrorCode, FieldProblem, NeedsPerson, ToolError, unauthenticated};
 use madops_base_core::ids::{is_uuid, uuidv7};
+use madops_base_core::memo::Memo;
 use madops_base_core::origins::{ORIGIN_REFUSED, origin_host};
 use madops_base_core::outbox::{AppendOptions, append_action, append_read};
 use madops_base_core::params;
@@ -21,7 +22,8 @@ use madops_base_core::secrets::{PutSecret, secrets};
 use madops_base_core::staff_mcp::READS;
 use madops_base_core::tenant::{INTERNAL_AGENTS, PrincipalKind, TenantContext};
 use madops_base_core::tool::{ActionClass, Calls, CostEstimate, Exposure, OPERATOR_OWN_MODULES, RoleAction, SensitiveKind, Surface, Tool, ToolScope, may_call};
-use madops_base_core::visibility::RecordVisibility;
+use madops_base_core::typed_secrets::{given_as_shown, without_typed_secrets};
+use madops_base_core::visibility::{RecordVisibility, seen_by_both, sees_nothing};
 use serde_json::{Map, Value};
 
 use crate::call::*;
@@ -80,9 +82,11 @@ pub(crate) struct Inner {
     pub clock: SharedClock,
     pub on_unexpected_error: Option<UnexpectedError>,
     pub slots: crate::receive::Slots,
+    pub provider_places: Arc<tokio::sync::Semaphore>,
     pub undeclared_writes: Strictness,
     pub hidden_outputs: Strictness,
     pub seams: madops_base_core::seams::Seams,
+    pub failures: crate::failures::Failures,
 }
 
 #[derive(Clone)]
@@ -116,15 +120,24 @@ fn not_found() -> ToolError {
     ToolError::new(ErrorCode::NotFound, "Not found.")
 }
 
+fn needs_sub_account(tool: &str, kind: PrincipalKind) -> String {
+    let how = if kind == PrincipalKind::App { "name it in Sub-Account-Id (--sub-account in the command line)" } else { "choose one" };
+    format!("{tool} runs in a Sub-account; {how}.")
+}
+
 fn operation_conflict() -> ToolError {
     ToolError::new(ErrorCode::OperationConflict, "This operation id was already used with a different tool or input. Use a new operation id.")
 }
 
+pub(crate) fn not_finished() -> ToolError {
+    let mut error = ToolError::new(ErrorCode::OperationInProgress, "This operation is still running. Retry with the same operation id.");
+    error.retry_after_seconds = Some(1);
+    error
+}
+
 pub(crate) fn still_running(record: &OperationRecord, at: i64) -> ToolError {
     if record.lease_until.is_none_or(|until| until > at) {
-        let mut error = ToolError::new(ErrorCode::OperationInProgress, "This operation is still running. Retry with the same operation id.");
-        error.retry_after_seconds = Some(1);
-        return error;
+        return not_finished();
     }
     let why = match &record.never {
         None => "nothing can tell what that work did".to_owned(),
@@ -166,6 +179,11 @@ fn base64url(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+fn leaves_a_line(call: &Prepared) -> bool {
+    let tenant = call.tenant();
+    (tenant.principal.kind == PrincipalKind::Operator || tenant.staff_mcp) && call.via.is_empty()
 }
 
 fn access_of(call: &Prepared, allowed: &Allowed) -> String {
@@ -300,7 +318,7 @@ fn without_secrets(tool: &Tool, data: &Value) -> Value {
     without_bearer(&copy, &paths)
 }
 
-async fn seal_shown_once(tool: &Tool, data: &Value, db: Option<&Db>, outer_secret: bool) -> Result<Value, Error> {
+async fn seal_shown_once(tool: &Tool, data: &Value, db: Option<&Db>, outer_secret: bool, most: usize) -> Result<Value, Error> {
     let paths = secret_paths_of(tool);
     let Some(db) = db else { return Ok(data.clone()) };
     if (paths.is_empty() && !outer_secret) || !data.is_object() {
@@ -308,7 +326,7 @@ async fn seal_shown_once(tool: &Tool, data: &Value, db: Option<&Db>, outer_secre
     }
     let whole = madops_base_core::json::stringify(&serde_json::json!({ "whole": data }));
     let kept = if paths.is_empty() { Value::Null } else { without_secrets(tool, data) };
-    let id = secrets::put(db, PutSecret { purpose: SHOWN_ONCE_PURPOSE.into(), value: whole, sub_account_id: None }).await?;
+    let id = secrets::put_up_to(db, PutSecret { purpose: SHOWN_ONCE_PURPOSE.into(), value: whole, sub_account_id: None }, most).await?;
     let mut out = Map::new();
     out.insert(SEALED.into(), Value::String(id));
     out.insert("data".into(), kept);
@@ -391,9 +409,13 @@ fn path_text(item: &madops_base_schema::PathItem) -> String {
 }
 
 pub(crate) fn parse_input(tool: &Tool, raw: &Value) -> Result<Value, ToolError> {
-    madops_base_schema::parse_input(tool.name, &tool.input, Some(raw)).map_err(|error| {
+    let input = madops_base_schema::parse_input(tool.name, &tool.input, Some(raw)).map_err(|error| {
         ToolError::invalid(error.message).with_fields(error.fields.into_iter().map(|f| FieldProblem::new(f.path, f.message)).collect())
-    })
+    })?;
+    match given_as_shown(&tool.input, &input) {
+        Some(why) => Err(ToolError::invalid(why)),
+        None => Ok(input),
+    }
 }
 
 fn refuse_other_places(tool: &Tool, tenant: &TenantContext, input: &Value) -> Result<(), ToolError> {
@@ -418,6 +440,14 @@ fn refuse_other_places(tool: &Tool, tenant: &TenantContext, input: &Value) -> Re
     Ok(())
 }
 
+const STEPS_TOOLS: &str = "The tools this AI step was given do not let it";
+const PUBLISHERS_TOOLS: &str = "The tools of the assistant that published this workflow do not let it";
+const PUBLISHERS_ROLE: &str = "The publisher's Role does not allow the workflow to";
+
+fn provider_places(database: Option<&Database>) -> usize {
+    database.map_or(1, |database| (database.app.status().max_size * 2 / 5).max(1))
+}
+
 impl Runtime {
     pub fn new(options: RuntimeOptions) -> Self {
         let strict = if production() { Strictness::Lenient } else { Strictness::Fail };
@@ -425,6 +455,7 @@ impl Runtime {
             registry: options.registry,
             permissions: options.permissions,
             operations: options.operations,
+            provider_places: Arc::new(tokio::sync::Semaphore::new(provider_places(options.database.as_ref()))),
             database: options.database,
             journal: options.journal,
             clock: options.clock,
@@ -433,6 +464,7 @@ impl Runtime {
             undeclared_writes: options.undeclared_nested_writes.unwrap_or(strict),
             hidden_outputs: options.hidden_outputs.unwrap_or(strict),
             seams: options.seams,
+            failures: Default::default(),
         }))
     }
 
@@ -477,17 +509,20 @@ impl Runtime {
         let name = name.to_owned();
         let tenant = call.tenant.clone();
         let host = madops_base_core::db::request_host();
+        let until = madops_base_core::outside::until();
         let task = tokio::spawn({
             let name = name.clone();
-            madops_base_core::db::REQUEST_HOST.scope(host, async move { this.run_here(&name, input, call).await })
+            madops_base_core::db::REQUEST_HOST.scope(host, madops_base_core::outside::cut_at(until, async move { this.run_here(&name, input, call).await }))
         });
-        match task.await {
+        let result = match task.await {
             Ok(result) => result,
             Err(joined) => {
                 let message = joined.try_into_panic().ok().and_then(|p| p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))).unwrap_or_else(|| "the call stopped".into());
                 self.as_missing(&name, &tenant, self.failure(Fail::Error(Error::Other(message)), &name))
             }
-        }
+        };
+        self.note_failure(&name, &tenant, &result);
+        result
     }
 
     async fn run_here(&self, name: &str, input: Value, call: CallOptions) -> CallResult {
@@ -527,18 +562,13 @@ impl Runtime {
         match fail {
             Fail::ApprovalRequired(error) | Fail::Propagated(_, error) | Fail::Error(Error::Tool(error)) => CallResult::Err(error),
             Fail::Error(Error::Db(error)) if error.code() == Some("22003") => CallResult::Err(ToolError::invalid("A number in the input is too large to keep; give a smaller one.")),
-            Fail::Error(Error::Db(error)) if matches!(error.code(), Some("40P01" | "40001")) => {
-                let mut out = ToolError::new(
-                    ErrorCode::OperationInProgress,
-                    "This call met another changing the same things at once and gave way; nothing was changed. Send it again with the same operation id.",
-                );
-                out.retry_after_seconds = Some(1);
-                CallResult::Err(out)
-            }
             Fail::Error(Error::NeedsPerson(error)) => CallResult::Err(forbidden(error.message)),
             Fail::Error(error) => {
-                self.report(&error.to_string(), tool);
-                CallResult::Err(ToolError::new(ErrorCode::Internal, "Something went wrong on our side."))
+                let again = error.may_go_again();
+                if again.is_none() || error.no_connection() {
+                    self.report(&error.to_string(), tool);
+                }
+                CallResult::Err(again.unwrap_or_else(|| ToolError::new(ErrorCode::Internal, "Something went wrong on our side.")))
             }
         }
     }
@@ -559,7 +589,7 @@ impl Runtime {
             }
         }
         if outer.scope == ToolScope::SubAccount && call.tenant.sub_account_id.is_none() {
-            return Err(ToolError::invalid(format!("{} runs in a Sub-account; choose one.", outer.name)).into());
+            return Err(ToolError::invalid(needs_sub_account(outer.name, kind)).into());
         }
         if outer.scope == ToolScope::Account && call.tenant.sub_account_id.is_some() {
             let mut error = forbidden(format!("{} is an Account-level action; a Sub-account session cannot take it.", outer.name));
@@ -659,7 +689,7 @@ impl Runtime {
             return Err(forbidden(format!("{} may not call {}.", describe_principal(tenant.principal.kind), tool.name)).into());
         }
         if tool.scope == ToolScope::SubAccount && tenant.sub_account_id.is_none() {
-            return Err(ToolError::invalid(format!("{} runs in a Sub-account; choose one.", tool.name)).into());
+            return Err(ToolError::invalid(needs_sub_account(tool.name, tenant.principal.kind)).into());
         }
         if tool.scope == ToolScope::Account && tenant.sub_account_id.is_some() {
             let mut error = forbidden(format!("{} is an Account-level action; a Sub-account session cannot take it.", tool.name));
@@ -713,9 +743,11 @@ impl Runtime {
         let visitor_may_call = origin.visitor_may_call && !via.is_empty();
         let mut prepared = Prepared {
             tool: tool.clone(),
-            live: Arc::new(Mutex::new(Live { tenant: tenant.clone(), took: Vec::new(), claims: Claims::default(), created_from: None, signed_in_from: None, held_by: None })),
-            visitor_field_keys: if !via.is_empty() && name == "contacts.update" && call.visitor_field_keys.as_ref().is_some_and(|k| !k.is_empty()) { call.visitor_field_keys.clone() } else { None },
+            live: Arc::new(Mutex::new(Live { tenant: tenant.clone(), took: Vec::new(), refused_by: Vec::new(), claims: Claims::default(), created_from: None, signed_in_from: None, held_by: None, at_once: false })),
+            visitor_field_keys: if !via.is_empty() && ["contacts.update", "contacts.upsert"].contains(&name) && call.visitor_field_keys.as_ref().is_some_and(|k| !k.is_empty()) { call.visitor_field_keys.clone() } else { None },
             our_prices: call.our_prices,
+            as_of: call.as_of,
+            on_side: call.on_side,
             retained_export: if call.read_export_page { Some(None) } else { None },
             detached: origin.detached && !via.is_empty(),
             surface: call.surface,
@@ -730,6 +762,7 @@ impl Runtime {
             guide: origin.guide.clone(),
             cost_later: false,
             approval_id: call.approval_id.clone(),
+            run_approvals: call.run_approvals.clone(),
             client_address: call.client_address.clone(),
             client_place: call.client_place.clone(),
             visitor_page: if via.is_empty() { call.visitor_page.clone() } else { None },
@@ -750,14 +783,20 @@ impl Runtime {
             elsewhere: false,
             covered: false,
             auto: call.auto && via.is_empty() && tenant.principal.kind == PrincipalKind::InAppAssistant,
+            in_auto_mode: call.auto,
+            asks_person: false,
+            confirmed: call.confirmed,
             approved_with_outer: false,
             job: job.clone().filter(|_| tool.changes()),
+            started_with: if via.is_empty() { call.started_with.clone().or_else(|| job.as_ref().map(|job| job.started_by.clone())) } else { origin.started_with.clone() },
             wallet_refused: None,
-            held_to_rights_now: job.is_some() || origin.held_to_rights_now,
+            held_to_rights_now: job.is_some() || call.started_with.is_some() || origin.held_to_rights_now,
             under_grant: if !via.is_empty() { origin.under_grant.clone() } else { None },
             through_code,
             answers_code: false,
+            runs_again: false,
             code_scopes: if !via.is_empty() { origin.code_scopes.clone() } else { None },
+            held_to: if !via.is_empty() { origin.held_to.clone() } else { None },
             hands_back: false,
             in_created_account: in_created,
             refused_to: None,
@@ -823,6 +862,7 @@ impl Runtime {
             settles: tool.settles,
             app_own: tool.app_own && own,
             caller_own: tool.caller_own && own,
+            signs_in: tool.signs_in && own,
             any_role: tool.any_role && own,
             lists_places: tool.lists_places && own,
             reports_on_places: tool.reports_on_places && own,
@@ -847,6 +887,7 @@ impl Runtime {
             settles: tool.settles,
             app_own: tool.app_own,
             caller_own: tool.caller_own,
+            signs_in: tool.signs_in,
             any_role: tool.any_role,
             lists_places: tool.lists_places,
             reports_on_places: tool.reports_on_places,
@@ -913,7 +954,7 @@ impl Runtime {
         )))
     }
 
-    fn within_code_scopes(call: &Prepared, name: &str, module: &str, action: RoleAction) -> Result<(), ToolError> {
+    pub(crate) fn within_code_scopes(call: &Prepared, name: &str, module: &str, action: RoleAction) -> Result<(), ToolError> {
         if call.via.is_empty() && call.code_scopes.is_none() {
             return Ok(());
         }
@@ -948,13 +989,11 @@ impl Runtime {
             && OWN_SESSION_SURFACES.contains(&call.surface)
     }
 
-    pub(crate) async fn check(&self, call: &mut Prepared, db: Option<&Db>, parent: Option<&Recorder>) -> Result<Allowed, Fail> {
+    pub(crate) async fn check(&self, call: &mut Prepared, db: Option<&Db>, rows: Option<Arc<Memo>>, parent: Option<&Recorder>) -> Result<Allowed, Fail> {
         let tool = call.tool.clone();
         let tenant = call.tenant();
-        let auto_decided = call.auto
-            && call.cost_estimate.is_none()
-            && !matches!(call.sensitive_kind, Some(SensitiveKind::MoneyAboveCap | SensitiveKind::SendOutsideLimit | SensitiveKind::UntrustedMessage));
-        let sensitive = call.sensitive && !call.covered && !auto_decided;
+        let sensitive = call.sensitive && !call.covered;
+        lock(&call.live).at_once = false;
         let approval_id = if call.covered { None } else { call.approval_id.clone() };
         let cost_estimate = if call.covered { None } else { call.cost_estimate.clone() };
         let mut request = PermissionRequest::new(call.authority.as_ref().map_or_else(|| tenant.clone(), |a| a.tenant.clone()), call.surface, Self::checked_tool(call));
@@ -973,14 +1012,18 @@ impl Runtime {
         request.cost_estimate = cost_estimate;
         request.approval_id = approval_id.clone();
         request.operation_id = call.operation.as_ref().map(|o| o.id.clone());
+        request.started_with = call.started_with.clone();
         request.db = db.cloned();
+        request.rows = rows;
         request.via = if call.via.is_empty() { None } else { Some(call.via.clone()) };
         request.visitor_may_call = call.visitor_may_call;
         request.queued = call.held_to_rights_now;
         request.under_grant = call.under_grant.clone();
         request.through_code = call.through_code.clone();
         request.in_created_account = call.in_created_account;
-        let decision = self.0.permissions.check(&request).await?;
+        request.auto = call.auto;
+        request.asks_person = call.asks_person;
+        let decision = self.decide(call, &request).await?;
         let not_found_denial = matches!(&decision, PermissionDecision::Deny { as_: Some(madops_base_core::permission::DenyAs::NotFound), .. });
         if !decision.is_allow() && !not_found_denial {
             if let Some(bug) = self.undeclared_nested(call) {
@@ -990,15 +1033,21 @@ impl Runtime {
         let (visibility, replay_only, grant_id, agent_grant, spends) = match decision {
             PermissionDecision::Deny { reason, as_, standing } => {
                 if as_ == Some(madops_base_core::permission::DenyAs::NotFound) {
-                    return Err(not_found().into());
+                    let app = tenant.principal.kind == PrincipalKind::App;
+                    return Err(match &tenant.sub_account_id {
+                        Some(_) if app => ToolError::not_found(madops_base_core::error::NO_SUCH_SUB_ACCOUNT),
+                        None if app => ToolError::not_found("This key works in chosen Sub-accounts only; name one in Sub-Account-Id (--sub-account in the command line)."),
+                        _ => not_found(),
+                    }
+                    .into());
                 }
                 let mut error = forbidden(reason);
                 error.standing = standing;
                 return Err(error.into());
             }
-            PermissionDecision::ApprovalRequired { approval_id, url, reason } => {
+            PermissionDecision::ApprovalRequired { approval_id, url, reason, kind } => {
                 let mut error = ToolError::new(ErrorCode::ApprovalRequired, reason);
-                error.approval = Some(madops_base_core::error::ApprovalRef { id: approval_id, url, kind: call.sensitive_kind.map(|k| k.as_str().to_owned()) });
+                error.approval = Some(madops_base_core::error::ApprovalRef { id: approval_id, url, kind: kind.or(call.sensitive_kind) });
                 return Err(Fail::ApprovalRequired(error));
             }
             PermissionDecision::Allow { visibility, replay_only, grant_id, agent_grant, spends } => (visibility, replay_only, grant_id, agent_grant, spends),
@@ -1016,7 +1065,8 @@ impl Runtime {
                 return Err(forbidden(format!("{} changes {what}, which only that person may change, themself, signed in to their own session.", tool.name)).into());
             }
         }
-        if sensitive && (INTERNAL_AGENTS.contains(&tenant.principal.kind) || call.through_code.is_some()) && approval_id.is_none() {
+        lock(&call.live).at_once = sensitive && approval_id.is_none();
+        if sensitive && call.through_code.is_some() && !INTERNAL_AGENTS.contains(&tenant.principal.kind) && approval_id.is_none() {
             return Err(forbidden(format!("{} is a sensitive action and needs a person's approval.", tool.name)).into());
         }
         for (action, action_input) in &call.performs {
@@ -1039,7 +1089,7 @@ impl Runtime {
             via.push(tool.name.to_owned());
             inner.via = Some(via);
             inner.queued = call.held_to_rights_now;
-            match self.0.permissions.check(&inner).await? {
+            match self.decide(call, &inner).await? {
                 PermissionDecision::Deny { as_: Some(madops_base_core::permission::DenyAs::NotFound), .. } => return Err(not_found().into()),
                 PermissionDecision::Deny { reason, .. } => return Err(forbidden(reason).into()),
                 PermissionDecision::ApprovalRequired { .. } => {
@@ -1054,7 +1104,6 @@ impl Runtime {
         if let (Some(grant), Some(db)) = (&agent_grant, db) {
             if tenant.staff_mcp {
                 if call.via.is_empty() {
-                    // Only the server can issue a Cloud claim. It grants no ordinary tool rights.
                     let tx = db.query_opt("SELECT pg_backend_pid() AS pid, pg_current_xact_id()::text AS xid", &[]).await?.ok_or_else(|| Error::other("Missing transaction"))?;
                     let database = self.database().ok_or_else(|| Error::other("Missing database"))?;
                     Database::borrow(&database.migrator).await?.execute(
@@ -1070,9 +1119,9 @@ impl Runtime {
                 lock(&call.live).claims.grant = Some(claim);
             }
         }
-        if let (Some(checked_as), Some(db)) = (&call.checked_as, db) {
-            if call.authority.is_none() {
-                let claim = Claim::Included(checked_as.name.clone());
+        if let Some(db) = db {
+            if (call.checked_as.is_some() || call.started_with.is_some()) && call.authority.is_none() {
+                let claim = Claim::Included(call.listed_as());
                 claim.apply(db).await?;
                 lock(&call.live).claims.included = Some(claim);
             }
@@ -1089,6 +1138,15 @@ impl Runtime {
     }
 
     pub(crate) fn perform<'a>(&'a self, call: Prepared, scope: &'a Arc<Scope>, parent: Option<&'a Recorder>) -> BoxFuture<'a, Result<CallResult, Fail>> {
+        async move {
+            let live = call.live.clone();
+            let done = self.perform_as_asked(call, scope, parent).await;
+            done.map_err(|error| Self::name_the_refuser(&live, error))
+        }
+        .boxed()
+    }
+
+    fn perform_as_asked<'a>(&'a self, call: Prepared, scope: &'a Arc<Scope>, parent: Option<&'a Recorder>) -> BoxFuture<'a, Result<CallResult, Fail>> {
         async move {
             let top = call.via.is_empty();
             if top {
@@ -1124,7 +1182,7 @@ impl Runtime {
                 }
             }
             let asked = if top { lock(&scope.asked).take() } else { None };
-            if let (Some(asked), false, Fail::Error(Error::Tool(tool_error)) | Fail::ApprovalRequired(tool_error)) = (&asked, call.sensitive, &error) {
+            if let (Some(asked), false, Fail::Error(Error::Tool(tool_error)) | Fail::ApprovalRequired(tool_error)) = (&asked, call.sensitive && !call.at_once(), &error) {
                 if tool_error.code == ErrorCode::ApprovalRequired {
                     roll_back(db.clone(), savepoint.clone()).await?;
                     {
@@ -1141,6 +1199,7 @@ impl Runtime {
                         again.sensitive_kind = asked.kind;
                     }
                     again.sensitive_reason = Some(asked.reason.clone());
+                    again.asks_person = true;
                     if asked.count.is_some() {
                         again.sensitive_count = asked.count;
                     }
@@ -1150,7 +1209,7 @@ impl Runtime {
             }
             let past = crate::spending::past_of_fail(scope, &error);
             let Fail::Error(Error::NeedsPerson(needs)) = &error else { return Err(error) };
-            if call.sensitive && past.is_none() {
+            if call.sensitive && past.is_none() && (!call.at_once() || Some(needs.kind) == call.sensitive_kind) {
                 return Err(error);
             }
             let outer_tally = parent.and_then(|parent| parent.spending().tally.clone());
@@ -1187,17 +1246,26 @@ impl Runtime {
             Ok(result) => return Ok(result),
             Err(error) => error,
         };
-        let Some(past) = crate::spending::past_of_fail(scope, &error) else { return Err(error) };
+        let past = crate::spending::past_of_fail(scope, &error);
+        let needs = match (&past, &error) {
+            (Some(past), _) => past.needs.clone(),
+            (None, Fail::Error(Error::NeedsPerson(needs))) if rerun.at_once() && Some(needs.kind) != rerun.sensitive_kind => needs.clone(),
+            _ => return Err(error),
+        };
         if let Some(db) = db {
             db.batch(&format!("ROLLBACK TO SAVEPOINT {savepoint}")).await?;
         }
         let mut again = rerun.copied();
         again.sensitive = true;
-        again.sensitive_reason = Some(past.needs.message.clone());
-        if let Some(cost) = &past.needs.cost {
-            again.cost_estimate = Some(cost.clone());
+        if past.is_none() {
+            again.sensitive_kind = Some(needs.kind);
+            again.sensitive_count = needs.count.or(again.sensitive_count);
         }
-        if let Some(covers) = past.covers() {
+        again.sensitive_reason = Some(needs.message);
+        if let Some(cost) = needs.cost {
+            again.cost_estimate = Some(cost);
+        }
+        if let Some(covers) = past.and_then(|past| past.covers()) {
             again.sensitive_covers = Some(covers);
         }
         self.perform_once(again, scope, parent).await
@@ -1241,19 +1309,84 @@ impl Runtime {
         Ok(())
     }
 
+    pub(crate) async fn decide(&self, call: &Prepared, request: &PermissionRequest) -> Result<PermissionDecision, Error> {
+        let decision = self.0.permissions.check(request).await?;
+        let Some(held) = call.held_to.as_ref().and_then(|held| held.live.as_ref()).filter(|_| decision.is_allow()) else { return Ok(decision) };
+        let mut live = PermissionRequest::new(TenantContext { principal: held.principal.clone(), ..request.tenant.clone() }, request.surface, request.tool.clone());
+        live.input = request.input.clone();
+        live.db = request.db.clone();
+        live.via = request.via.clone();
+        live.queued = true;
+        live.asked = request.asked;
+        live.started_with = request.started_with.clone();
+        let (ours, theirs) = held.step_tool;
+        let step = live.tool.name == ours || (call.tool.name == ours && call.checked_as.as_ref().is_some_and(|outer| outer.name == live.tool.name));
+        let part = live.via.as_ref().and_then(|via| via.last()).is_some_and(|outer| outer == ours);
+        if let Some(target) = self.0.registry.get(theirs).filter(|target| step || (part && target.includes(&live.tool.name))) {
+            live.asked = true;
+            live.tool.name = target.name.to_owned();
+            if live.tool.permission == Some(Right::from(call.own_permission())) {
+                live.tool.permission = Some(Right::from(target.permission));
+            }
+        }
+        for name in live.tool.part_of.iter_mut().flatten().filter(|name| *name == ours) {
+            *name = theirs.to_owned();
+        }
+        Ok(match (decision, self.0.permissions.check(&live).await?) {
+            (PermissionDecision::Allow { visibility, replay_only, grant_id, agent_grant, spends }, PermissionDecision::Allow { visibility: theirs, .. }) => {
+                let visibility = Some(seen_by_both(visibility.unwrap_or_else(sees_nothing), theirs.unwrap_or_else(sees_nothing)));
+                PermissionDecision::Allow { visibility, replay_only, grant_id, agent_grant, spends }
+            }
+            (_, refused) => {
+                if let Some(right) = &request.tool.permission {
+                    lock(&call.live).refused_by.push((right.module.clone(), right.action, PUBLISHERS_ROLE));
+                }
+                refused
+            }
+        })
+    }
+
+    fn own_to_record(call: &Prepared, action: RoleAction) -> bool {
+        call.tool.any_kind && (action == RoleAction::View || (action == RoleAction::Edit && call.own_permission().action != RoleAction::View))
+    }
+
+    async fn listed(call: &Prepared, db: &Db, module: &str, action: RoleAction) -> Result<bool, Fail> {
+        let may = |row: Option<madops_base_core::db::Row>| row.and_then(|r| r.bool("may")) == Some(true);
+        if matches!(call.tenant().principal.kind, PrincipalKind::Workflow | PrincipalKind::WorkflowAiStep)
+            && !may(db.query_opt("SELECT tenancy.caller_may($1, $2) AS may", params![module, action.as_str()]).await?)
+        {
+            return Ok(false);
+        }
+        let Some(tools) = call.held_to.as_ref().and_then(|held| held.tools.as_ref()) else { return Ok(true) };
+        Ok(may(db.query_opt("SELECT tenancy.tools_take($1, $2, $3) AS may", params![tools, module, action.as_str()]).await?))
+    }
+
+    fn name_the_refuser(live: &Mutex<Live>, error: Fail) -> Fail {
+        let Fail::Error(Error::Tool(mut refused)) = error else { return error };
+        for (module, action, by) in lock(live).refused_by.iter().filter(|_| refused.code == ErrorCode::Forbidden) {
+            let words = madops_base_core::words::right_in_words(module, action.as_str());
+            let role = format!("Your Role does not allow you to {words}");
+            if refused.message.contains(&role) {
+                refused.message = refused.message.replace(&role, &format!("{by} {words}"));
+                refused.setup = Some(true);
+            }
+        }
+        Fail::Error(Error::Tool(refused))
+    }
+
     async fn take_needs(&self, call: &Prepared, scope: &Arc<Scope>) -> Result<(), Fail> {
         if call.needs.is_empty() {
             return Ok(());
         }
         let rights: Vec<(String, RoleAction)> = call.needs.iter().map(|(m, a, _)| (m.clone(), *a)).collect();
-        let held = self.may_do_all(call, scope, true, &rights).await?;
+        let held = self.may_do_all(call, scope, true, false, &rights).await?;
         if let Some((module, action, for_)) = call.needs.iter().enumerate().find(|(at, _)| held.get(*at) != Some(&true)).map(|(_, need)| need) {
             return Err(forbidden(madops_base_core::words::lacks_right(module, action.as_str(), for_)).into());
         }
         Ok(())
     }
 
-    pub(crate) async fn may_do_all(&self, call: &Prepared, scope: &Arc<Scope>, taking: bool, rights: &[(String, RoleAction)]) -> Result<Vec<bool>, Fail> {
+    pub(crate) async fn may_do_all(&self, call: &Prepared, scope: &Arc<Scope>, taking: bool, to_record: bool, rights: &[(String, RoleAction)]) -> Result<Vec<bool>, Fail> {
         if rights.is_empty() {
             return Ok(Vec::new());
         }
@@ -1269,23 +1402,29 @@ impl Runtime {
         }
         let outcome = async {
             let requests: Vec<PermissionRequest> = rights.iter().map(|(module, action)| self.may_request(call, scope, module, *action, taking)).collect();
-            let decisions = if requests.len() > 1 && requests.iter().all(|r| r.visitor_may_call == requests[0].visitor_may_call) {
+            let held = call.held_to.as_ref().is_some_and(|held| held.live.is_some());
+            let decisions = if !held && requests.len() > 1 && requests.iter().all(|r| r.visitor_may_call == requests[0].visitor_may_call) {
                 let tools: Vec<CheckedTool> = requests.iter().map(|r| r.tool.clone()).collect();
                 self.0.permissions.check_many(&requests[0], &tools).await?
             } else {
                 let mut out = Vec::new();
                 for request in &requests {
-                    out.push(self.0.permissions.check(request).await?);
+                    out.push(self.decide(call, request).await?);
                 }
                 out
             };
             let mut out = Vec::new();
             for (at, (module, action)) in rights.iter().enumerate() {
                 let mut allowed = decisions.get(at).is_some_and(PermissionDecision::is_allow);
-                if allowed && matches!(call.tenant().principal.kind, PrincipalKind::Workflow | PrincipalKind::WorkflowAiStep) {
-                    if let Some(db) = &db {
-                        let row = db.query_opt("SELECT tenancy.caller_may($1, $2) AS may", params![module.as_str(), action.as_str()]).await?;
-                        allowed = row.and_then(|r| r.bool("may")) == Some(true);
+                let by_workflow = matches!(call.tenant().principal.kind, PrincipalKind::Workflow | PrincipalKind::WorkflowAiStep);
+                if !allowed && by_workflow {
+                    lock(&call.live).refused_by.push((module.clone(), *action, PUBLISHERS_ROLE));
+                }
+                if let (true, false, Some(db)) = (allowed, to_record && Self::own_to_record(call, *action), &db) {
+                    allowed = Self::listed(call, db, module, *action).await?;
+                    if !allowed {
+                        let step = call.held_to.as_ref().map_or(call.tenant().principal.kind == PrincipalKind::WorkflowAiStep, |held| held.live.as_ref().is_none_or(|live| live.principal.kind == PrincipalKind::WorkflowAiStep));
+                        lock(&call.live).refused_by.push((module.clone(), *action, if step { STEPS_TOOLS } else { PUBLISHERS_TOOLS }));
                     }
                 }
                 if allowed {
@@ -1324,10 +1463,12 @@ impl Runtime {
         let mut request = PermissionRequest::new(call.tenant(), call.surface, checked);
         request.input = call.input.clone();
         request.db = scope.db().cloned();
+        request.rows = scope.rows();
         request.asked = true;
         request.via = if call.via.is_empty() { None } else { Some(call.via.clone()) };
         request.visitor_may_call = taking && call.visitor_may_call && module == tool.permission.module;
         request.queued = call.held_to_rights_now;
+        request.started_with = call.started_with.clone();
         request
     }
 
@@ -1338,9 +1479,13 @@ impl Runtime {
             if again.is_none() {
                 self.refuse_conflict(&mut call, db.as_ref()).await?;
             }
+            if call.via.is_empty() {
+                let only_reads = db.is_some() && call.operation.is_none() && !leaves_a_line(&call);
+                *lock(&scope.rows) = only_reads.then(Arc::default);
+            }
             let checked = match &again {
                 Some(again) => Ok(again.allowed.clone()),
-                None => self.check(&mut call, db.as_ref(), parent).await,
+                None => self.check(&mut call, db.as_ref(), scope.rows(), parent).await,
             };
             let allowed = match checked {
                 Ok(allowed) => allowed,
@@ -1416,7 +1561,7 @@ impl Runtime {
         }
         if call.through_code.is_none() {
             let took = lock(&call.live).took.len();
-            let may = self.may_do_all(call, scope, false, &[(call.tool.permission.module.to_owned(), *right)]).await?;
+            let may = self.may_do_all(call, scope, false, false, &[(call.tool.permission.module.to_owned(), *right)]).await?;
             lock(&call.live).took.truncate(took);
             if may.first() == Some(&true) {
                 return Ok(data);
@@ -1467,17 +1612,21 @@ impl Runtime {
             visibility: allowed.visibility.clone(),
             grant_id: allowed.grant_id.clone(),
             approved: call.sensitive || call.approved_with_outer,
+            approved_by_person: call.approved_by_person(),
             approval_id: call.approval_id.clone(),
+            run_approvals: call.run_approvals.clone(),
             through_code: call.through_code.clone(),
             our_prices: call.our_prices,
             reservation: recorder.filter(|_| !reads).and_then(|recorder| recorder.spending().held.clone()),
             via: call.via.clone(),
+            listed_as: call.listed_as(),
             chosen: call.chosen,
             client_address: call.client_address.clone(),
             client_place: call.client_place.clone(),
             visitor_page: call.visitor_page.clone(),
             client_agent: call.client_agent.clone(),
             visitor_field_keys: call.visitor_field_keys.clone(),
+            runs_again: scope.runs_again.load(std::sync::atomic::Ordering::SeqCst),
             services,
         }
     }
@@ -1487,7 +1636,7 @@ impl Runtime {
             return Err(forbidden("This approval was already used.").into());
         }
         let tenant = call.tenant();
-        let answers = (tenant.principal.kind == PrincipalKind::Operator || tenant.staff_mcp) && call.via.is_empty();
+        let answers = leaves_a_line(&call);
         if let Some(db) = scope.db() {
             if call.via.is_empty() && !answers {
                 db.batch("SET TRANSACTION READ ONLY").await?;
@@ -1501,7 +1650,7 @@ impl Runtime {
         let data = self.bearer_kept(&call, scope, seen).await?;
         if answers {
             if let Some(db) = scope.db() {
-                append_read(db, &tenant, call.tool.name, call.tool.permission.module, &answered_ids(&data), &call.input).await?;
+                append_read(db, &tenant, call.tool.name, call.tool.permission.module, &answered_ids(&data), &without_typed_secrets(&call.tool.input, &call.input)).await?;
             }
         }
         Ok(CallResult::Ok { data, operation: None })
@@ -1659,6 +1808,7 @@ impl Runtime {
                             lock(&scope.kept).push(Kept {
                                 tenant: at.clone(),
                                 tool: tool.name.to_owned(),
+                                claims: lock(&call.live).claims.all(),
                                 write: Box::new(move |db: Db| {
                                     async move { this.append_standing(&db, &at, &tool_for, &standing.entry_id, standing.lines, standing.events).await.map(|_| ()) }.boxed()
                                 }),
@@ -1692,7 +1842,14 @@ impl Runtime {
             let entry_id = if db.is_none() || kept { None } else { Some(recorder.entry_id()) };
             let outer_secret = call.via.iter().any(|name| self.0.registry.get(name).is_some_and(|outer| !secret_paths_of(&outer).is_empty()));
             let created_here = lock(&call.live).created_from.is_some() && data.is_object() && !secret_paths_of(&tool).is_empty();
-            let sealed = if created_here { without_secrets(&tool, &data) } else { seal_shown_once(&tool, &data, db.as_ref(), outer_secret).await? };
+            let sealed = if created_here {
+                without_secrets(&tool, &data)
+            } else {
+                match seal_shown_once(&tool, &data, db.as_ref(), outer_secret, crate::too_long::most_kept(&call.input)).await {
+                    Ok(sealed) => sealed,
+                    Err(error) => return Err(crate::too_long::plainly(crate::too_long::refusal(self.0.database.as_ref(), &call.input, error).await).into()),
+                }
+            };
             let stored = match &access {
                 None => sealed,
                 Some(access) => serde_json::json!({ ACCESS: access, "exportCall": { "derived": operation.derived, "approvalId": call.approval_id }, "kept": sealed }),
@@ -1740,7 +1897,10 @@ impl Runtime {
             *lock(&scope.running) = Some(Running { call: call.clone(), allowed: allowed.clone(), took_over, recorder: recorder.clone(), put_back: put_back.cloned() });
         }
         let ctx = self.context_of(call, allowed, scope, Some(recorder), false);
-        let answer = madops_base_core::money::guarded((tool.handler)(call.input.clone(), ctx)).await?;
+        let answer = match madops_base_core::money::guarded((tool.handler)(call.input.clone(), ctx)).await {
+            Ok(answer) => answer,
+            Err(error) => return Err(crate::too_long::refusal(self.0.database.as_ref(), &call.input, error).await.into()),
+        };
         boxed(|| async {
             let handed = recorder.spending().hand_back.as_mut().map(|hand_back| hand_back.drain(..).collect::<Vec<_>>());
             if let Some(handed) = handed {
@@ -1913,13 +2073,11 @@ impl Runtime {
 
     pub(crate) async fn run_kept(&self, kept: Vec<Kept>) {
         let Some(database) = &self.0.database else { return };
-        for Kept { tenant, tool, write } in kept {
-            let own = self.0.registry.get(&tool);
-            let name = tool.clone();
+        for Kept { tenant, tool, claims, write } in kept {
             let result = database
                 .with_tenant(&tenant, &TxOptions::on_request(), |db| async move {
-                    if own.as_ref().is_some_and(|own| own.changes()) {
-                        Claim::Call(name).apply(&db).await?;
+                    for claim in claims {
+                        claim.apply(&db).await?;
                     }
                     write(db).await
                 })
@@ -1931,10 +2089,32 @@ impl Runtime {
     }
 
     pub(crate) fn transaction_of(call: &Prepared, request_host: Option<String>) -> TxOptions {
-        TxOptions { snapshot: call.operation.is_none() && call.tool.snapshot && call.approval_id.is_none(), request_host }
+        TxOptions { snapshot: call.operation.is_none() && call.tool.snapshot && call.approval_id.is_none(), on_side: call.on_side, request_host }
     }
 
     pub(crate) async fn in_transaction_or(&self, call: Prepared, after: Option<BeforeRelease>, refused: Option<&(dyn Fn() -> CallResult + Send + Sync)>) -> Result<CallResult, Fail> {
+        let mut call = call;
+        let mut reruns = 0;
+        madops_base_core::outside::in_turns(&self.0.provider_places, async {
+            loop {
+                match boxed(|| self.in_one_transaction(call.anew(), after.clone(), refused)).await {
+                    Err(fail) if fail.waits_turn() => {
+                        if !madops_base_core::outside::wait_turn().await {
+                            return Err(fail);
+                        }
+                    }
+                    Err(Fail::Error(error)) if error.conflict() && reruns < crate::outside::RERUNS => {
+                        reruns += 1;
+                        call.runs_again = true;
+                    }
+                    done => return done,
+                }
+            }
+        })
+        .await
+    }
+
+    async fn in_one_transaction(&self, call: Prepared, after: Option<BeforeRelease>, refused: Option<&(dyn Fn() -> CallResult + Send + Sync)>) -> Result<CallResult, Fail> {
         let Some(database) = self.0.database.clone() else {
             let scope = Scope::new(None, Arc::new(Mutex::new(Vec::new())));
             return self.perform(call, &scope, None).await;
@@ -1966,7 +2146,9 @@ impl Runtime {
             other => other,
         };
         let taken: Vec<Kept> = std::mem::take(&mut *lock(&kept));
-        self.run_kept(taken).await;
+        if !matches!(&result, Err(fail) if fail.waits_turn()) {
+            self.run_kept(taken).await;
+        }
         result
     }
 
@@ -1984,6 +2166,7 @@ impl Runtime {
             Err(error) => return boxed(|| self.not_entered(call, error, refused)).await,
         };
         let scope = Scope::new(Some(&db), kept);
+        scope.runs_again.store(call.runs_again, std::sync::atomic::Ordering::SeqCst);
         let writes = call.operation.is_some();
         let outcome = async {
             let result = self.perform(call.clone(), &scope, None).await?;
@@ -2007,11 +2190,14 @@ impl Runtime {
     }
 
     pub(crate) async fn refusal_for(&self, call: Prepared, refused: Fail) -> Fail {
+        if matches!(&refused, Fail::Error(error) if error.no_connection()) {
+            return refused;
+        }
         let mut plain = call;
         plain.sensitive = false;
         plain.cost_estimate = None;
         plain.approval_id = None;
-        match self.check(&mut plain, None, None).await {
+        match self.check(&mut plain, None, None, None).await {
             Err(error) => error,
             Ok(_) => refused,
         }
@@ -2019,7 +2205,7 @@ impl Runtime {
 
     pub(crate) async fn refile(&self, call: &mut Prepared, body: ToolError, scope: &Arc<Scope>) -> Result<ToolError, Fail> {
         let Some(db) = scope.db().cloned() else { return Ok(body) };
-        match self.check(call, Some(&db), None).await {
+        match self.check(call, Some(&db), None, None).await {
             Err(Fail::ApprovalRequired(error)) => {
                 if let Some(approval) = &error.approval {
                     lock(&scope.filed).insert(approval.id.clone(), call.clone());
@@ -2065,11 +2251,13 @@ impl Runtime {
         let mut out = CallOptions::new(tenant, outer.surface);
         out.operation_id = operation_id.map(Value::String);
         out.approval_id = options.approval_id.clone().or_else(|| outer.approval_id.clone());
+        out.auto = outer.in_auto_mode;
         out.client_address = outer.client_address.clone();
         out.client_place = outer.client_place.clone();
         out.client_agent = outer.client_agent.clone();
         out.sensitive = options.sensitive.clone();
         out.our_prices = options.our_prices;
+        out.as_of = options.as_of;
         out.visitor_field_keys = options.visitor_field_keys.clone().filter(|k| !k.is_empty());
         out
     }
@@ -2098,7 +2286,7 @@ impl Runtime {
         let platform_step = outer_tenant.principal.kind == PrincipalKind::System && outer.tool.platform_calls.contains(&name);
         let step_done = |result: CallResult| -> Result<CallResult, Error> {
             if let CallResult::Err(error) = &result {
-                if platform_step && error.code == ErrorCode::Internal {
+                if platform_step && (error.code == ErrorCode::Internal || error.code == ErrorCode::OperationInProgress && error.stopped_outside.is_none()) {
                     return Err(Error::Tool(error.clone()));
                 }
             }
@@ -2137,10 +2325,11 @@ impl Runtime {
                 guide,
                 visitor_may_call: outer_tenant.principal.kind == PrincipalKind::Visitor && outer.tool.visitor.as_ref().is_some_and(|v| v.may_call.contains(&name)),
                 platform: outer.platform || platform_step,
-                held_to_rights_now: outer.held_to_rights_now,
+                held_to_rights_now: outer.held_to_rights_now || options.rights_now,
                 under_grant,
                 through_code: outer.through_code.clone(),
                 code_scopes,
+                held_to: held_inside(outer, &options),
                 in_created_account: lock(&outer.live).created_from.is_some() || outer.in_created_account,
                 ..Origin::default()
             };
@@ -2148,11 +2337,10 @@ impl Runtime {
             if !included && (as_own || outer.tool.calls_as_own(name)) {
                 origin.chosen = !matches!(&outer.tool.calls, Some(Calls::Only(names)) if names.contains(&name));
             } else {
-                let mut part_of = vec![outer.tool.name.to_owned()];
-                part_of.extend(outer.part_of.iter().cloned());
-                origin.part_of = part_of;
+                origin.part_of = outer.part_of_inside();
                 if included {
                     origin.checked_as = Some(outer.checked_as.clone().unwrap_or_else(|| CheckedAs::of(&outer.tool)));
+                    origin.started_with = outer.started_with.clone();
                 }
             }
             if !options.own_right {
@@ -2185,6 +2373,7 @@ impl Runtime {
         {
             call.covered = true;
         }
+        call.confirmed = (part_of_its_outer || call.covered) && outer.approved_by_person();
         if outer.tool.for_code.is_some() && outer.through_code.is_some() {
             call.answers_code = true;
         }
@@ -2201,11 +2390,11 @@ impl Runtime {
             }
             if !claimed {
                 roll_back().await?;
-                let message = match (kind, id) {
-                    (Some(kind), Some(_)) => format!("Sent already: {} sends this once for each {kind}.", outer.tool.name),
-                    _ => "The event names nothing for this job to send about.".to_owned(),
+                let refusal = match (kind, id) {
+                    (Some(kind), Some(_)) => forbidden(format!("Sent already: {} sends this once for each {kind}.", outer.tool.name)).sent_already(),
+                    _ => forbidden("The event names nothing for this job to send about."),
                 };
-                return Ok(self.failure(Fail::Error(Error::Tool(forbidden(message))), name));
+                return Ok(self.failure(Fail::Error(Error::Tool(refusal)), name));
             }
         }
         let started = lock(&scope.started).clone();
@@ -2217,6 +2406,7 @@ impl Runtime {
                 }
                 if scope.whole() {
                     call.covered = true;
+                    call.confirmed = outer.approved_by_person();
                 }
             }
         }
@@ -2250,6 +2440,7 @@ impl Runtime {
                     }
                     result
                 }
+                Err(fail) if fail.waits_turn() => return Err(madops_base_core::money::refuse(fail.into_error()).await),
                 Err(fail) => {
                     if let Some(db) = &db {
                         db.batch(&format!("ROLLBACK TO SAVEPOINT {savepoint}")).await?;
@@ -2272,10 +2463,13 @@ impl Runtime {
                         other => match Self::workflow_refused(&call, &other) {
                             Some(refused) => self.failure(Fail::Error(Error::Tool(refused)), name),
                             None => {
-                                if needs_person && (past_outer.is_some() || (part_of_its_outer && !outer.sensitive && !outer.approved_with_outer)) {
+                                if needs_person && (past_outer.is_some() || (part_of_its_outer && ((!outer.sensitive && !outer.approved_with_outer) || !outer.approved_by_person()))) {
                                     if let Some(db) = &db {
                                         db.batch(&format!("RELEASE SAVEPOINT {savepoint}")).await?;
                                     }
+                                    return Err(other.into_error());
+                                }
+                                if matches!(&other, Fail::Error(error) if error.may_go_again().is_some()) {
                                     return Err(other.into_error());
                                 }
                                 self.failure(other, name)
@@ -2452,7 +2646,9 @@ pub(crate) struct Origin {
     pub under_grant: Option<String>,
     pub through_code: Option<String>,
     pub code_scopes: Option<Vec<String>>,
+    pub held_to: Option<HeldTo>,
     pub in_created_account: bool,
+    pub started_with: Option<String>,
     pub guide: Option<AccountGuide>,
 }
 

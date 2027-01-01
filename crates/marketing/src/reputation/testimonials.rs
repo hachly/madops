@@ -11,24 +11,28 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::kit::db::{NewPublicToken, add_public_token, remove_public_token};
+use madops_base::kit::list_query::Page;
 use madops_base::record::attachments::{CreatedBy, FileOwner, FilePut, OwnedFile, add_owned_file};
-use madops_base::record::merge::{MergeSpot, fill_merge_fields};
+use madops_base::record::country::place_language;
 use madops_base::record::schemas::ID;
 use madops_base::record::state::{VisibleOptions, hold_records, visible_record};
 use madops_base::record::{EXAMPLE_ID, Place, db_of, forbidden, invalid, not_found, place_of, record_tool};
 use madops_base::seams::declared::records::{FileLinks, FilePlace};
+use madops_base::shared::words;
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::objects::{ObjectKind, Remove, Row, UndoHooks, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, js_trim, load_row, log_change, number, obj, principal_of, rows_of, text};
 use crate::marketing::common::instant;
 use crate::reputation::common::REPUTATION;
-use crate::reputation::requests::contact_values;
+use crate::reputation::requests::{after_window, asked_with, contact_values, in_language, sender_of, subject_of};
+use crate::reputation::settings::settings_of;
+pub use madops_base::digest::sha256_hex as sha256;
+use madops_base::record::place_params;
 
 pub static TESTIMONIAL: ObjectKind = ObjectKind {
     stamped: true,
@@ -42,9 +46,9 @@ pub const MAX_BYTES: usize = 45 * 1024 * 1024;
 const RECORD_DAYS: i64 = 30;
 const DAY: i64 = 86_400_000;
 const ERASURE_READ: &str = "contacts.erasures.get";
-pub const DEFAULT_TESTIMONIAL_MESSAGE: &str = "Hi {{contact.first_name|there}}, would you record a short video about your experience with us? It takes a minute in your browser: {{link}}";
-const DEFAULT_SUBJECT: &str = "Would you share your experience on video?";
-static LINK_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\{\s*link\s*\}\}").expect("a fixed pattern"));
+const PURGED: &str = "records.trash.purged";
+pub const DEFAULT_TESTIMONIAL_MESSAGE: &str = "Hi {{contact.first_name|there}}, would you record a short video about your experience with {{business.name}}? It takes a minute in your browser: {{link}}";
+pub const DEFAULT_TESTIMONIAL_SUBJECT: &str = "Would you share your experience on video?";
 static BASE64: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9+/]*={0,2}$").expect("a fixed pattern"));
 
 pub fn statement_for(business: &str) -> String {
@@ -68,14 +72,6 @@ pub fn files_of(ctx: &Ctx) -> TestimonialFiles {
 
 fn file_place(place: &Place) -> FilePlace {
     FilePlace { account_id: place.account_id.clone(), sub_account_id: place.sub_account_id.clone() }
-}
-
-pub fn sha256(value: &str) -> String {
-    Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 fn epoch() -> String {
@@ -160,10 +156,8 @@ async fn by_token(db: &Db, place: &Place, token: &str, lock: bool) -> Result<Row
 }
 
 async fn page_url(ctx: &Ctx, token: &str) -> Result<String, Error> {
-    let host = match ctx.tools().call("brands.theme.get", json!({})).await? {
-        CallResult::Ok { data, .. } => data.get("appHost").and_then(Value::as_str).filter(|h| !h.is_empty()).map(str::to_owned),
-        CallResult::Err(_) => None,
-    };
+    let theme = ctx.tools().call("brands.theme.get", json!({})).await?.answered()?;
+    let host = theme.and_then(|data| data["appHost"].as_str().filter(|h| !h.is_empty()).map(str::to_owned));
     app_link(host.as_deref().unwrap_or("testimonials.invalid"), &format!("/testimonial/{token}"))
 }
 
@@ -366,21 +360,27 @@ async fn testimonials_request(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let now = ctx.now();
     let channel = input.get("channel").and_then(Value::as_str).unwrap_or("sms").to_owned();
-    let token = add_public_token(db, &NewPublicToken { kind: TESTIMONIAL_TOKEN.into(), value: None, expires_at: None, uuid: false }).await?;
+    let token = add_public_token(db, &NewPublicToken { kind: TESTIMONIAL_TOKEN.into(), value: None, expires_at: None, plain: false }).await?;
     let url = page_url(&ctx, &token).await?;
-    let words = input.get("message").and_then(Value::as_str).unwrap_or(DEFAULT_TESTIMONIAL_MESSAGE).to_owned();
+    let language = place_language(db, &place).await?;
+    let words = in_language(&ctx, language, &contact_id, input.get("message").and_then(Value::as_str).unwrap_or(DEFAULT_TESTIMONIAL_MESSAGE).to_owned()).await?;
     let fields = contact_values(&ctx, &contact_id, &words).await?;
-    let text_with_link = if LINK_FIELD.is_match(&words) { words.clone() } else { format!("{words} {{{{link}}}}") };
-    let body = fill_merge_fields(&text_with_link, &|f: &str, spot: &MergeSpot| if f == "link" { Some(url.clone()) } else { fields(f, Some(spot)) }, MergeSpot::default());
+    let body = asked_with(&words, &url, &fields)?.body;
     let mut ask = obj(vec![
         ("contactId", json!(contact_id)),
         ("channel", json!(channel)),
-        ("body", json!(body)),
+        ("body", json!(body.as_str())),
         ("purpose", input.get("purpose").cloned().unwrap_or_else(|| json!("marketing"))),
     ]);
     if channel == "email" {
-        ask.insert("subject".into(), input.get("subject").cloned().unwrap_or_else(|| json!(DEFAULT_SUBJECT)));
-        ask.insert("system".into(), json!({ "action": { "label": "Record your video", "url": url } }));
+        let subject = input.get("subject").and_then(Value::as_str).unwrap_or(DEFAULT_TESTIMONIAL_SUBJECT).to_owned();
+        ask.insert("subject".into(), json!(subject_of(&ctx, language, &contact_id, subject, &body).await?));
+        ask.insert("system".into(), json!({ "lang": language, "action": { "label": words::words(language, "server.review.askVideoAction", &[]), "url": url } }));
+    }
+    if channel == "whatsapp" {
+        let settings = settings_of(db, &place).await?.channel("whatsapp");
+        ask.extend(sender_of(&channel, &settings));
+        ask.extend(after_window(&ctx, &contact_id, &settings["testimonialTemplateId"], &settings["testimonialVariables"], &url).await?);
     }
     let message = match ctx.tools().call("conversations.send", Value::Object(ask)).await? {
         CallResult::Ok { data, .. } => data,
@@ -453,26 +453,30 @@ async fn testimonials_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     };
     let or_null = |key: &str| Param::from_value(input.get(key).unwrap_or(&Value::Null));
+    let page = Page::of(&input, 50);
     let mut params = place_params(&place);
     params.extend([
         or_null("status"),
         or_null("contactId"),
-        Param::from_value(input.get("limit").unwrap_or(&json!(50))),
+        Param::from(page.limit + 1),
         or_null("collectorId"),
         or_null("marketingConsent"),
         Param::from_value(&words),
+        Param::from(page.offset),
+        or_null("channel"),
     ]);
-    let found = rows_of(
+    let mut found = rows_of(
         &db.query(
             "SELECT * FROM video_testimonials WHERE sub_account_id = $1 AND account_id = $2 AND status <> 'erased' AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR contact_id = $4)
-            AND ($6::uuid IS NULL OR collector_id = $6) AND ($7::boolean IS NULL OR marketing_consent = $7) AND ($8::text IS NULL OR author ILIKE $8 OR title ILIKE $8)
-          ORDER BY coalesce(received_at, created_at) DESC, id DESC LIMIT $5",
+            AND ($6::uuid IS NULL OR collector_id = $6) AND ($7::boolean IS NULL OR marketing_consent = $7) AND ($8::text IS NULL OR author ILIKE $8 OR title ILIKE $8) AND ($10::text IS NULL OR channel = $10)
+          ORDER BY coalesce(received_at, created_at) DESC, id DESC LIMIT $5 OFFSET $9",
             &params,
         )
         .await?,
     );
+    let cursor = page.cursor_after(&mut found);
     let seen = seen_of(&ctx, &place, &found).await?;
-    Ok(json!({ "testimonials": found.iter().map(|r| testimonial_out(r, &deps, &place, &seen)).collect::<Vec<_>>() }))
+    Ok(json!({ "testimonials": found.iter().map(|r| testimonial_out(r, &deps, &place, &seen)).collect::<Vec<_>>(), "cursor": cursor }))
 }
 
 async fn testimonials_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -653,24 +657,35 @@ async fn testimonials_withdraw(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn testimonials_erase_linked(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let Some(contact_id) = input.get("recordId").and_then(Value::as_str).map(str::to_owned) else {
-        return Ok(kept(&ctx, json!({ "testimonials": 0 })));
-    };
-    if let CallResult::Err(error) = ctx.tools().call(ERASURE_READ, json!({ "id": contact_id })).await? {
-        if error.code != ErrorCode::NotFound {
-            return Err(error.into());
-        }
-        eprintln!(
-            "{}",
-            madops_base::json::stringify(&json!({ "message": "testimonials.erase-linked: contacts.erased names no erased Contact; nothing erased", "eventId": input.get("eventId"), "contactId": contact_id }))
-        );
-        return Ok(kept(&ctx, json!({ "testimonials": 0 })));
-    }
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let mut params = place_params(&place);
-    params.push(Param::from(contact_id.as_str()));
-    let found = rows_of(&db.query("SELECT * FROM video_testimonials WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND status <> 'erased' FOR UPDATE", &params).await?);
+    let whose = if input.get("type").and_then(Value::as_str) == Some(PURGED) {
+        db.execute(
+            "UPDATE ad_leads l SET answers = '{}' WHERE l.sub_account_id = $1 AND l.account_id = $2 AND l.contact_id IS NOT NULL AND l.answers <> '{}'
+               AND NOT EXISTS (SELECT 1 FROM records r WHERE r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = l.contact_id)",
+            &params,
+        )
+        .await?;
+        "NOT EXISTS (SELECT 1 FROM records r WHERE r.sub_account_id = t.sub_account_id AND r.account_id = t.account_id AND r.id = t.contact_id)"
+    } else {
+        let Some(contact_id) = input.get("recordId").and_then(Value::as_str) else {
+            return Ok(kept(&ctx, json!({ "testimonials": 0 })));
+        };
+        if let CallResult::Err(error) = ctx.tools().call(ERASURE_READ, json!({ "id": contact_id })).await? {
+            if error.code != ErrorCode::NotFound {
+                return Err(error.into());
+            }
+            eprintln!(
+                "{}",
+                madops_base::json::stringify(&json!({ "message": "testimonials.erase-linked: contacts.erased names no erased Contact; nothing erased", "eventId": input.get("eventId"), "contactId": contact_id }))
+            );
+            return Ok(kept(&ctx, json!({ "testimonials": 0 })));
+        }
+        params.push(Param::from(contact_id));
+        "t.contact_id = $3"
+    };
+    let found = rows_of(&db.query(&format!("SELECT t.* FROM video_testimonials t WHERE t.sub_account_id = $1 AND t.account_id = $2 AND {whose} AND t.status <> 'erased' FOR UPDATE"), &params).await?);
     for row in &found {
         if let Some(secret_id) = field(row, "link_secret_id").as_str()
             && let Some(token) = secrets::get(db, secret_id, TESTIMONIAL_SECRET).await?
@@ -749,7 +764,7 @@ pub fn testimonial_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "testimonials.request",
             title: "Ask a Contact for a video testimonial",
-            description: "Sends a Contact a link to record a video testimonial in the browser (at most 3 minutes), by SMS, email or WhatsApp, through conversations.send: consent is checked as for any marketing message, and a send it stops is recorded blocked with why. Before recording, the Contact accepts a statement allowing the business to publish it, kept as evidence. The video arrives for review (testimonials.list); approve it with testimonials.update. The link records for 30 days; the Contact may withdraw the permission through it at any time.",
+            description: "Sends a Contact a link to record a video testimonial in the browser (at most 3 minutes), by SMS, email or WhatsApp, through conversations.send: consent is checked as for any marketing message, and a send it stops is recorded blocked with why. Once 24 hours have passed since they last wrote, WhatsApp delivers only the approved template of review-requests.settings.update (testimonialTemplateId). Before recording, the Contact accepts a statement allowing the business to publish it, kept as evidence. The video arrives for review (testimonials.list); approve it with testimonials.update. The link records for 30 days; the Contact may withdraw the permission through it at any time.",
             input: z::object([("contactId", ID.clone()), ("channel", z::enumeration(&["sms", "email", "whatsapp"]).optional().describe("SMS unless given.")), ("message", z::string().trim().min(1).max(1600).optional().describe("The words; {{link}} is the recording link, added at the end when left out.")), ("subject", z::string().trim().min(1).max(200).optional().describe("An email's subject.")), ("purpose", z::union(vec![z::literal(json!("marketing")), z::string().regex("^informational:[a-z0-9-]+$", None)]).optional())]),
             output: z::object([("status", z::enumeration(&["sent", "blocked"])), ("statusDetail", z::string().nullable()), ("testimonial", z::object([("id", ID.clone()), ("contactId", ID.clone().nullable().describe("Null to a caller who may not see that Contact.")), ("author", z::string().describe("The name it shows under: the first name and last initial.")), ("channel", z::enumeration(&["sms", "email", "whatsapp"]).nullable().describe("How the link was sent; null for a response through a Video collector.")), ("sendStatus", z::enumeration(&["sent", "blocked"]).nullable().describe("Null for a response through a Video collector, which was sent nothing.")), ("sendDetail", z::string().nullable()), ("collectorId", ID.clone().nullable().describe("The Video collector it came through; null for one asked of a Contact by a link.")), ("marketingConsent", z::boolean().describe("Whether the visitor ticked the Video collector's box allowing the business to email them news and offers (recorded in consent).")), ("status", z::enumeration(&["requested", "waiting-review", "approved", "rejected", "withdrawn"])), ("statement", z::string().describe("The statement the Contact accepts (or accepted) before recording.")), ("acceptedAt", instant().nullable()), ("title", z::string()), ("notes", z::string().describe("Internal, never shown publicly.")), ("video", z::object([("contentType", z::string()), ("sizeBytes", z::number().int()), ("durationSeconds", z::number()), ("receivedAt", instant()), ("link", z::object([("url", z::string()), ("expiresAt", instant())]).nullable().describe("A short-lived link to watch it; null once taken down."))]).nullable()), ("decidedAt", instant().nullable()), ("withdrawnAt", instant().nullable()), ("withdrawnBy", z::enumeration(&["contact", "user"]).nullable()), ("expiresAt", instant().describe("Until when the link records a video.")), ("requestedAt", instant())])), ("url", z::string())]),
             tables: vec!["video_testimonials"],
@@ -759,7 +774,7 @@ pub fn testimonial_tools() -> Vec<Tool> {
             permission: Permission { module: "reputation", action: RoleAction::Send },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Contact's own video and permission.") },
             examples: vec![json!({ "contactId": EXAMPLE_ID }), json!({ "contactId": EXAMPLE_ID, "channel": "email" })],
-            includes: vec!["conversations.send", "contacts.get", "brands.theme.get", "settings.get"],
+            includes: vec!["conversations.send", "contacts.get", "brands.theme.get", "settings.get", "custom-values.list", "phone-numbers.list"],
             handler: handler(testimonials_request),
             ..Tool::default()
         }),
@@ -767,8 +782,8 @@ pub fn testimonial_tools() -> Vec<Tool> {
             name: "testimonials.list",
             title: "List video testimonials",
             description: "Video testimonials asked for and received, newest first: each one's status (requested, waiting-review, approved, rejected, withdrawn), its Contact, the statement accepted and when, the Video collector it came through and whether its visitor ticked the marketing consent box, and its video with a short-lived link to watch it. By status, Contact, Video collector, marketing consent, or words in its name or title (q).",
-            input: madops_base::kit::list_query::with_query(z::object([("status", z::enumeration(&["requested", "waiting-review", "approved", "rejected", "withdrawn"]).optional()), ("contactId", ID.clone().optional()), ("collectorId", ID.clone().optional().describe("Only the responses through this Video collector.")), ("marketingConsent", z::query_boolean().optional().describe("Only the responses whose visitor ticked (true) or did not tick (false) the marketing consent box.")), ("q", z::string().trim().max(200).optional().describe("Words in the name it shows under or its title.")), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]), "q"),
-            output: z::object([("testimonials", z::array(z::object([("id", ID.clone()), ("contactId", ID.clone().nullable().describe("Null to a caller who may not see that Contact.")), ("author", z::string().describe("The name it shows under: the first name and last initial.")), ("channel", z::enumeration(&["sms", "email", "whatsapp"]).nullable().describe("How the link was sent; null for a response through a Video collector.")), ("sendStatus", z::enumeration(&["sent", "blocked"]).nullable().describe("Null for a response through a Video collector, which was sent nothing.")), ("sendDetail", z::string().nullable()), ("collectorId", ID.clone().nullable().describe("The Video collector it came through; null for one asked of a Contact by a link.")), ("marketingConsent", z::boolean().describe("Whether the visitor ticked the Video collector's box allowing the business to email them news and offers (recorded in consent).")), ("status", z::enumeration(&["requested", "waiting-review", "approved", "rejected", "withdrawn"])), ("statement", z::string().describe("The statement the Contact accepts (or accepted) before recording.")), ("acceptedAt", instant().nullable()), ("title", z::string()), ("notes", z::string().describe("Internal, never shown publicly.")), ("video", z::object([("contentType", z::string()), ("sizeBytes", z::number().int()), ("durationSeconds", z::number()), ("receivedAt", instant()), ("link", z::object([("url", z::string()), ("expiresAt", instant())]).nullable().describe("A short-lived link to watch it; null once taken down."))]).nullable()), ("decidedAt", instant().nullable()), ("withdrawnAt", instant().nullable()), ("withdrawnBy", z::enumeration(&["contact", "user"]).nullable()), ("expiresAt", instant().describe("Until when the link records a video.")), ("requestedAt", instant())])))]),
+            input: madops_base::kit::list_query::with_query(z::object([("status", z::enumeration(&["requested", "waiting-review", "approved", "rejected", "withdrawn"]).optional()), ("contactId", ID.clone().optional()), ("collectorId", ID.clone().optional().describe("Only the responses through this Video collector.")), ("channel", z::enumeration(&["sms", "email", "whatsapp"]).optional().describe("Sent via this Channel.")), ("marketingConsent", z::query_boolean().optional().describe("Only the responses whose visitor ticked (true) or did not tick (false) the marketing consent box.")), ("q", z::string().trim().max(200).optional().describe("Words in the name it shows under or its title.")), ("cursor", z::string().max(100).optional()), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]), "q"),
+            output: z::object([("testimonials", z::array(z::object([("id", ID.clone()), ("contactId", ID.clone().nullable().describe("Null to a caller who may not see that Contact.")), ("author", z::string().describe("The name it shows under: the first name and last initial.")), ("channel", z::enumeration(&["sms", "email", "whatsapp"]).nullable().describe("How the link was sent; null for a response through a Video collector.")), ("sendStatus", z::enumeration(&["sent", "blocked"]).nullable().describe("Null for a response through a Video collector, which was sent nothing.")), ("sendDetail", z::string().nullable()), ("collectorId", ID.clone().nullable().describe("The Video collector it came through; null for one asked of a Contact by a link.")), ("marketingConsent", z::boolean().describe("Whether the visitor ticked the Video collector's box allowing the business to email them news and offers (recorded in consent).")), ("status", z::enumeration(&["requested", "waiting-review", "approved", "rejected", "withdrawn"])), ("statement", z::string().describe("The statement the Contact accepts (or accepted) before recording.")), ("acceptedAt", instant().nullable()), ("title", z::string()), ("notes", z::string().describe("Internal, never shown publicly.")), ("video", z::object([("contentType", z::string()), ("sizeBytes", z::number().int()), ("durationSeconds", z::number()), ("receivedAt", instant()), ("link", z::object([("url", z::string()), ("expiresAt", instant())]).nullable().describe("A short-lived link to watch it; null once taken down."))]).nullable()), ("decidedAt", instant().nullable()), ("withdrawnAt", instant().nullable()), ("withdrawnBy", z::enumeration(&["contact", "user"]).nullable()), ("expiresAt", instant().describe("Until when the link records a video.")), ("requestedAt", instant())]))), ("cursor", z::string().nullable())]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "reputation", action: RoleAction::View },
@@ -805,7 +820,6 @@ pub fn testimonial_tools() -> Vec<Tool> {
             handler: handler(testimonials_update),
             ..Tool::default()
         }),
-        // testimonials.open
         record_tool(Tool {
             name: "testimonials.open",
             title: "Open a video testimonial link",
@@ -822,7 +836,6 @@ pub fn testimonial_tools() -> Vec<Tool> {
             handler: handler(testimonials_open),
             ..Tool::default()
         }),
-        // testimonials.accept
         record_tool(Tool {
             name: "testimonials.accept",
             title: "Accept the statement before recording",
@@ -840,7 +853,6 @@ pub fn testimonial_tools() -> Vec<Tool> {
             handler: handler(testimonials_accept),
             ..Tool::default()
         }),
-        // testimonials.upload
         record_tool(Tool {
             name: "testimonials.upload",
             title: "Send a recorded video testimonial",
@@ -858,7 +870,6 @@ pub fn testimonial_tools() -> Vec<Tool> {
             handler: handler(testimonials_upload),
             ..Tool::default()
         }),
-        // testimonials.withdraw
         record_tool(Tool {
             name: "testimonials.withdraw",
             title: "Withdraw the permission to publish a video testimonial",
@@ -876,14 +887,13 @@ pub fn testimonial_tools() -> Vec<Tool> {
             handler: handler(testimonials_withdraw),
             ..Tool::default()
         }),
-        // testimonials.erase-linked
         record_tool(Tool {
             name: "testimonials.erase-linked",
-            title: "Erase an erased Contact's video testimonials",
-            description: "The platform's own job: once a Contact is erased, erases every video testimonial they recorded or were asked for: the video's bytes, its name and the statement's evidence go, and the link stops working.",
+            title: "Erase a gone Contact's video testimonials",
+            description: "The platform's own job: once a Contact is erased, or purged from the trash, erases every video testimonial they recorded or were asked for: the video's bytes, its name and the statement's evidence go, and the link stops working. A purge also empties what they answered in ad forms.",
             input: z::object([("eventId", z::uuid()), ("type", z::string().min(1)), ("recordKind", z::string().min(1).nullable()), ("recordId", z::uuid().nullable()), ("missed", z::boolean().optional())]),
             output: z::object([("testimonials", z::number().int())]),
-            tables: vec!["video_testimonials", "owned_files"],
+            tables: vec!["video_testimonials", "owned_files", "ad_leads"],
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("Erasure is permanent."),
             principals: vec![PrincipalKind::System],
@@ -891,7 +901,8 @@ pub fn testimonial_tools() -> Vec<Tool> {
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Contact's own video and permission.") },
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "contacts.erased", "recordKind": "contact", "recordId": EXAMPLE_ID })],
             platform_calls: vec!["contacts.erasures.get"],
-            on_events: vec!["contacts.erased"],
+            on_events: vec!["contacts.erased", PURGED],
+            when_paused: Some(WhenPaused::Hold),
             handler: handler(testimonials_erase_linked),
             ..Tool::default()
         }),

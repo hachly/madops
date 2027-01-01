@@ -131,12 +131,16 @@ export function FileDetails({ id, editing: startEditing = false, onClose, onRena
               </dl>
               <section className="flex flex-col gap-2">
                 <h3 className="text-body-strong text-text">{t('money.media.usedIn')}</h3>
-                {file.usedIn.length === 0 ? (
+                {file.usedIn === null ? (
+                  <p className="text-body text-text-muted">{t('money.media.usesUnknown')}</p>
+                ) : file.usedIn.length === 0 ? (
                   <p className="text-body text-text-muted">{t('money.media.unused')}</p>
                 ) : (
                   <ul className="flex flex-col gap-1 text-body">
                     {file.usedIn.map((u) => (
-                      <li key={`${u.kind}-${u.id}`}>{t('money.media.usedBy', { kind: u.kind, name: u.name })}</li>
+                      <li key={`${u.kind}-${u.id}-${u.name}`} className="first-letter:uppercase">
+                        {t('money.media.usedBy', { kind: u.kind.replaceAll('-', ' '), name: u.name })}
+                      </li>
                     ))}
                   </ul>
                 )}

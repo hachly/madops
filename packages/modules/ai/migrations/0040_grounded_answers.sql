@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none older releases do not read this table.
 CREATE TABLE ai_grounded_answers (
   account_id uuid NOT NULL,
   sub_account_id uuid NOT NULL,

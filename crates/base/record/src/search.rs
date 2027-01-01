@@ -6,17 +6,19 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use indexmap::{IndexMap, IndexSet};
+use madops_base_core::context::Ctx;
 use madops_base_core::db::{Db, Param};
 use madops_base_core::error::Error;
 use madops_base_core::visibility::RecordVisibility;
+use madops_base_seams::search::{IndexQuery, SearchFilter, SourceIndex, search_index_of};
 use madops_base_shared::js;
-use madops_base_shared::native::match_records as native_match_records;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::changes::field_label;
 use crate::fields::{FieldDef, hidden_keys, index_type_of};
-use crate::filter::{FilterEnv, FilterEnvOptions, QueryOptions, Reader, filter_env, query_records};
+use crate::filter::{FilterEnv, FilterEnvOptions, QueryOptions, Reader, filter_env, live_kinds, query_records, typed_column, search_envs};
 use crate::kinds::own;
 use crate::util::{Place, rows, text};
 
@@ -39,13 +41,13 @@ fn searched(env: &FilterEnv) -> Vec<Searched> {
     let mut out = Vec::new();
     if env.table.is_some() {
         for (field, column) in &spec.columns {
-            if not_text.contains(field) || env.hidden.contains(field) || field == "type" || field.ends_with("Id") || column.starts_with('(') {
+            if not_text.contains(field) || env.hidden.contains(field) || field == "type" || field.ends_with("Id") {
                 continue;
             }
             out.push(Searched {
                 field: field.clone(),
                 attribute: format!("f_{field}"),
-                column: Some(format!("tt.{column}")),
+                column: Some(typed_column(column)),
                 list: own(&spec.list_columns, field).map(|l| format!("tt.{l}")),
                 custom_id: None,
                 phone: field == "phone",
@@ -70,8 +72,137 @@ fn searched(env: &FilterEnv) -> Vec<Searched> {
     out
 }
 
+fn attributes_of(fields: Vec<Searched>) -> Vec<String> {
+    fields.into_iter().flat_map(|s| if s.starts { vec![s.attribute, format!("p_{}", s.field)] } else { vec![s.attribute] }).collect()
+}
+
 pub fn search_attributes(env: &FilterEnv) -> Vec<String> {
-    searched(env).into_iter().flat_map(|s| if s.starts { vec![s.attribute, format!("p_{}", s.field)] } else { vec![s.attribute] }).collect()
+    attributes_of(searched(env))
+}
+
+const SEARCHED: usize = 10_000;
+const ABOUT: usize = 1_000;
+
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub typed: Value,
+    pub ids: Vec<String>,
+    pub about: Vec<String>,
+}
+
+fn name_fields(env: &FilterEnv) -> Vec<Vec<String>> {
+    let spec = &env.spec;
+    let named = env.defs.iter().filter(|d| Some(&d.id) == spec.name_field_id.as_ref()).map(|d| vec![d.key.clone()]);
+    spec.name_parts.iter().flatten().cloned().chain(named).map(|part| part.into_iter().filter(|f| !env.hidden.contains(f)).collect()).collect()
+}
+
+async fn indexed_ids(db: &Db, ctx: &Ctx, env: &FilterEnv, q: &str, hidden: &BTreeSet<String>, fields: Vec<Searched>, limit: usize) -> Result<Vec<String>, Error> {
+    let attributes = attributes_of(fields);
+    if attributes.is_empty() || env.sight.as_ref().is_some_and(|s| s.none) {
+        return Ok(Vec::new());
+    }
+    let mut out: IndexSet<String> = IndexSet::new();
+    if let Some(index) = search_index_of(&ctx.services.seams()) {
+        let unnarrowed = env.sight.as_ref().is_none_or(|s| s.owned.is_none() && s.where_.is_none());
+        let viewer = env.visibility.viewer_id.clone().filter(|_| env.visibility.only_assigned && unnarrowed);
+        let (free, assigned) = if viewer.is_some() { (Vec::new(), vec![env.kind.clone()]) } else { (vec![env.kind.clone()], Vec::new()) };
+        let query = IndexQuery {
+            q: phone_query(q).unwrap_or_else(|| q.to_owned()),
+            filter: SearchFilter { subs: vec![env.place.sub_account_id.clone()], free, assigned, viewer, ..SearchFilter::default() },
+            attributes_to_search_on: attributes,
+        };
+        let hits = index.search(SourceIndex::Records, &[query], limit, &["id"]).await?;
+        out.extend(hits.iter().filter_map(|hit| hit.get("id").and_then(Value::as_str)).map(str::to_owned));
+    }
+    if !hidden.is_empty() {
+        out.extend(hidden_field_matches(db, env, q, hidden, limit as i64).await?);
+    }
+    Ok(out.into_iter().collect())
+}
+
+async fn about_ids(db: &Db, ctx: &Ctx, env: &FilterEnv, q: &str, hidden: &BTreeSet<String>) -> Result<Vec<String>, Error> {
+    let kinds: Vec<String> = live_kinds(db, &env.place).await?.into_keys().filter(|kind| *kind != env.kind).collect();
+    let mut out = Vec::new();
+    for other in search_envs(db, &env.place, &kinds, ctx, None).await? {
+        let names: BTreeSet<String> = name_fields(&other).into_iter().flatten().collect();
+        let fields = searched(&other).into_iter().filter(|s| names.contains(&s.field)).collect();
+        let found = indexed_ids(db, ctx, &other, q, &hidden.intersection(&names).cloned().collect(), fields, ABOUT).await?;
+        if !found.is_empty() {
+            out.extend(still_seen(db, &other, &ctx.visibility, &found).await?);
+        }
+    }
+    Ok(out)
+}
+
+pub async fn search_records(db: &Db, ctx: &Ctx, env: &FilterEnv, texts: &IndexSet<String>) -> Result<HashMap<String, Found>, Error> {
+    let hidden: BTreeSet<String> = hidden_anywhere(db, &env.place).await?.into_iter().collect();
+    let fields: Vec<String> = if env.spec.searched.is_empty() { name_fields(env).concat() } else { env.spec.searched.iter().filter(|f| !env.hidden.contains(*f)).cloned().collect() };
+    let mut out = HashMap::new();
+    for q in texts {
+        let words: IndexSet<&str> = q.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        let typed = json!({ "all": words.iter().map(|word| json!({ "any": fields.iter().map(|field| json!({ "field": field, "op": "contains", "value": word })).collect::<Vec<_>>() })).collect::<Vec<_>>() });
+        let ids = indexed_ids(db, ctx, env, q, &hidden, searched(env), SEARCHED).await?;
+        let about = if env.spec.column("recordIds").is_some() { about_ids(db, ctx, env, q, &hidden).await? } else { Vec::new() };
+        out.insert(q.clone(), Found { typed, ids, about });
+    }
+    Ok(out)
+}
+
+fn closeness(term: &str, word: &str) -> usize {
+    if word.contains(term) { term.chars().count() } else { term.chars().zip(word.chars()).take_while(|(a, b)| a == b).count() }
+}
+
+fn passage(value: &str, terms: &[String]) -> String {
+    if value.chars().count() <= 80 {
+        return value.to_owned();
+    }
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let near = |word: &str| terms.iter().map(|t| words_of(word).iter().map(|w| closeness(t, w)).max().unwrap_or(0)).max().unwrap_or(0);
+    let best = (0..words.len()).rev().max_by_key(|&i| near(words[i])).unwrap_or(0);
+    let start = best.saturating_sub(3);
+    let text: String = words[start..].join(" ").chars().take(80).collect();
+    format!("{}{text}…", if start > 0 { "…" } else { "" })
+}
+
+pub async fn match_reasons(db: &Db, env: &FilterEnv, q: &str, ids: &[String]) -> Result<HashMap<String, (String, String)>, Error> {
+    let fields = searched(env);
+    let terms: Vec<String> = words_of(q).into_iter().collect::<IndexSet<_>>().into_iter().collect();
+    let phone = phone_query(q);
+    let scores = |s: &Searched, value: &str| -> Vec<usize> {
+        if s.phone && phone.as_ref().is_some_and(|p| digits_of(value).contains(p.as_str())) {
+            return terms.iter().map(|t| t.chars().count()).collect();
+        }
+        let words = words_of(value);
+        terms.iter().map(|t| words.iter().map(|w| closeness(t, w)).max().unwrap_or(0)).collect()
+    };
+    let mut out = HashMap::new();
+    for (id, values) in values_of(db, env, ids, &fields).await? {
+        let of = |field: &String| fields.iter().find(|s| s.field == *field).and_then(|s| values.get(&s.attribute).map(|v| (s, v)));
+        let shown: Vec<(&Searched, &Vec<String>)> = name_fields(env).iter().map(|part| part.iter().filter_map(of).collect::<Vec<_>>()).find(|part| !part.is_empty()).unwrap_or_default();
+        let mut named = vec![0; terms.len()];
+        for score in shown.iter().flat_map(|(s, v)| v.first().map(|value| scores(s, value))) {
+            named.iter_mut().zip(score).for_each(|(best, score)| *best = (*best).max(score));
+        }
+        let missing: Vec<usize> = (0..terms.len()).filter(|&i| named[i] < terms[i].chars().count()).collect();
+        let total = |score: &[usize]| missing.iter().map(|&i| score[i]).sum::<usize>();
+        let mut best: Option<(usize, &Searched, &String)> = None;
+        for s in fields.iter().filter(|s| !shown.iter().any(|(n, _)| n.field == s.field)) {
+            for value in values.get(&s.attribute).into_iter().flatten() {
+                let score = total(&scores(s, value));
+                if score > best.map_or(total(&named), |(most, _, _)| most) {
+                    best = Some((score, s, value));
+                }
+            }
+        }
+        let asked: usize = missing.iter().map(|&i| terms[i].chars().count()).sum();
+        if let Some((_, s, value)) = best.filter(|(score, _, _)| score * 2 >= asked) {
+            out.insert(id, (s.field.clone(), format!("{}: {}", field_label(&env.defs, &s.field), passage(value, &terms))));
+        }
+    }
+    Ok(out)
 }
 
 type Values = IndexMap<String, IndexMap<String, Vec<String>>>;
@@ -147,6 +278,21 @@ fn words_of(text: &str) -> Vec<String> {
     NOT_WORD.split(&fold(text)).filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
 
+static RUN_ON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]").unwrap_or_else(|_| unreachable!()));
+
+pub fn says(text: &str, phrase: &str) -> bool {
+    let wanted = words_of(phrase);
+    if wanted.is_empty() || RUN_ON.is_match(phrase) {
+        return fold(text).contains(&fold(js::trim(phrase)));
+    }
+    words_of(text).windows(wanted.len()).any(|words| words == wanted)
+}
+
+pub fn says_only(text: &str, phrase: &str) -> bool {
+    let wanted = words_of(phrase);
+    !wanted.is_empty() && words_of(text) == wanted
+}
+
 fn digits_of(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).collect()
 }
@@ -206,7 +352,7 @@ pub async fn record_documents(db: &Db, place: &Place, kind: &str, ids: &[String]
     if live.is_empty() {
         return Ok(Vec::new());
     }
-    let visibility = RecordVisibility { viewer_id: None, only_assigned: false, hidden_fields: hidden.to_vec(), modules_off: None, record_ids: None, sub_accounts: None };
+    let visibility = RecordVisibility { viewer_id: None, only_assigned: false, hidden_fields: hidden.to_vec(), modules_off: None, record_ids: None, sub_accounts: None, published: None };
     let env = filter_env(db, place, kind, Reader::Visibility(&visibility), FilterEnvOptions { linked: Some(false), list: None }).await?;
     let fields = searched(&env);
     let mut values = values_of(db, &env, &live, &fields).await?;
@@ -256,87 +402,9 @@ pub fn phone_query(q: &str) -> Option<String> {
     if digits.len() >= 3 { Some(digits.to_owned()) } else { None }
 }
 
-fn typos_for(word: &[u16]) -> usize {
-    if word.len() >= 9 {
-        2
-    } else if word.len() >= 5 {
-        1
-    } else {
-        0
-    }
-}
-
-fn within(a: &[u16], b: &[u16], max: usize) -> bool {
-    if a.len().abs_diff(b.len()) > max {
-        return false;
-    }
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut current = vec![i];
-        let mut best = i;
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let value = (previous[j] + 1).min(current[j - 1] + 1).min(previous[j - 1] + cost);
-            current.push(value);
-            best = best.min(value);
-        }
-        if best > max {
-            return false;
-        }
-        previous = current;
-    }
-    previous.get(b.len()).copied().unwrap_or(max + 1) <= max
-}
-
-fn word_matches(query: &str, word: &str) -> bool {
-    if word.starts_with(query) {
-        return true;
-    }
-    let q = js::units(query);
-    let w = js::units(word);
-    let typos = typos_for(&q);
-    typos > 0 && (within(&q, &w, typos) || (w.len() > q.len() && within(&q, &w[..q.len()], typos)))
-}
-
-fn terms_match(terms: &[String], phone: Option<&str>, values: &[String]) -> bool {
-    if let Some(phone) = phone {
-        if values.iter().any(|v| digits_of(v).contains(phone)) {
-            return true;
-        }
-    }
-    let words: Vec<String> = values.iter().flat_map(|v| words_of(v)).collect();
-    terms.iter().all(|query| words.iter().any(|word| word_matches(query, word)))
-}
-
-pub fn values_match(q: &str, values: &[String]) -> bool {
-    terms_match(&words_of(q), phone_query(q).as_deref(), values)
-}
-
-pub fn match_records(q: &str, records: &[Vec<String>]) -> Vec<bool> {
-    if records.is_empty() {
-        return Vec::new();
-    }
-    let terms = words_of(q);
-    let phone = phone_query(q);
-    if phone.is_some() || (records.len() < 6 && !terms.iter().any(|t| typos_for(&js::units(t)) == 2)) {
-        return records.iter().map(|values| terms_match(&terms, phone.as_deref(), values)).collect();
-    }
-    let prepare = |value: &String| if value.is_ascii() { value.clone() } else { words_of(value).join(" ") };
-    native_match_records(terms, records.iter().map(|values| values.iter().map(prepare).collect::<Vec<_>>().join("\n")).collect())
-}
-
-pub async fn recheck_records(db: &Db, env: &FilterEnv, visibility: &RecordVisibility, q: &str, ids: &[String]) -> Result<Vec<String>, Error> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
+pub async fn still_seen(db: &Db, env: &FilterEnv, visibility: &RecordVisibility, ids: &[String]) -> Result<Vec<String>, Error> {
     let options = QueryOptions { ids: Some(ids.to_vec()), limit: Some(ids.len() as i64), uncounted: true, ..QueryOptions::default() };
-    let seen: BTreeSet<String> = query_records(db, env, visibility, &options).await?.ids.into_iter().collect();
-    let open: Vec<String> = ids.iter().filter(|id| seen.contains(*id)).cloned().collect();
-    let fields = searched(env);
-    let values = values_of(db, env, &open, &fields).await?;
-    let records: Vec<Vec<String>> = open.iter().map(|id| values.get(id).map_or_else(Vec::new, |b| b.values().flatten().cloned().collect())).collect();
-    let matches = match_records(q, &records);
-    Ok(open.into_iter().zip(matches).filter(|(_, m)| *m).map(|(id, _)| id).collect())
+    Ok(query_records(db, env, visibility, &options).await?.ids)
 }
 
 pub async fn hidden_field_matches(db: &Db, env: &FilterEnv, q: &str, hidden: &BTreeSet<String>, limit: i64) -> Result<Vec<String>, Error> {

@@ -10,36 +10,40 @@ use madops_base::context::{BusinessEventInput, CallResult, ChangeLine, Ctx, Nest
 use madops_base::db::{Db, Param, database_now};
 use madops_base::error::{Error, ErrorCode, NeedsPerson, ToolError};
 use madops_base::ids::new_id;
-use madops_base::indexmap::IndexSet;
-use madops_base::js::truthy;
+use madops_base::indexmap::{IndexMap, IndexSet};
+use madops_base::js::{date_parse, truthy};
 use madops_base::json::{iso_ms, js_number, same_value, stringify};
 use madops_base::kit::not_by_a_person;
 use madops_base::record::attachments::{CreatedBy, FileOwner, OwnedFile, add_owned_file};
 use madops_base::record::csv::{csv_cell, csv_file};
-use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner, holds_json, read_holds};
+use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner, holds_json, needs_export_approval, read_holds};
+use madops_base::record::country::place_language;
 use madops_base::record::{EXAMPLE_ID, ID, Place, acting_user, configuration, db_of, forbidden, invalid, json_object, json_param, list_param, may_do, not_found, one, record_tool, rows, text, user_in_sub_account};
 use madops_base::seams::copying::{CopyAsk, copy_target};
 use madops_base::seams::declared::reporting::MetricSource;
 use madops_base::shared::js::cmp16;
-use madops_base::shared::money::{format as format_money, micros_of};
 use madops_base::shared::recurrence::{RecurrenceBeside, RecurrenceStart, next_recurrence, parse_recurrence};
+use madops_base::shared::wall_clock::{add_days, dates_within};
+use madops_base::shared::words::labelled;
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::across::{SCHEDULE_STATUSES, schedules_across};
-use crate::common::{MODULE, Reader, ZONE_READ, here_of, is_reporting_admin, me, places_of, reader_of, require_sub_account, schedule_subject, zone_here};
+use crate::across::{SCHEDULE_STATUSES, schedules_across, section_title};
+use crate::common::{MODULE, Reader, here_of, is_reporting_admin, language_at, me, places_of, reader_of, require_sub_account, schedule_subject};
 use crate::deps::{Deps, using};
-use crate::engine::{Ask, FigureReads, Page, column_values, figure_reads, records_behind, resolve_metric};
-use crate::files::{csv_of, pdf_of};
+use crate::engine::{Ask, FigureReads, Page, column_values, figure_reads, records_behind, resolve_metric, zone_of};
+use crate::files::{Kind, Part, csv_of, day_words, figure_words, is_nothing, pdf_of, theme_of};
+use crate::names::{column_words, row_names};
 use crate::period::{iso_span, resolve_period};
 use crate::runs::keep_run;
+use madops_base::shared::wall_clock::{known_time_zone, time_zone};
 use crate::schemas::{
-    LIBRARY, client_recipients, compare, figure, period, recipients, recurrence, report, rollup_clients, schedule, section_input, section_result as section_result_schema, share, time_zone,
-};
+    LIBRARY, client_recipients, compare, figure, period, quick_filters, recipients, recurrence, report, rollup_clients, schedule, section_input, section_result as section_result_schema, share, };
 use crate::store::{REPORT, SCHEDULE, State, Stored, TEMPLATE, insert, load, log_line, save, update};
-use crate::tools::dashboards::{Access, access_of, accessible_dashboard, check_shares};
-use crate::widgets::{LIVE_LISTS, ViewOptions, WORDS, check_widget, default_period, figure_for, filter_for, rise_of, str_of, strings, to_widget, widget_out};
+use crate::tools::dashboards::{Access, access_of, accessible_dashboard, check_shares, view_options, view_zone};
+use crate::widgets::{LIVE_LISTS, QUICK, ViewOptions, WORDS, check_widget, counted_by, default_period, figure_for, filter_for, rise_of, str_of, strings, titled, to_widget, widget_out};
+use crate::words::{said, say};
 
 pub const EXPORT_OWNER: &str = "report-export";
 const PLACE_TOOL: &str = "reports.schedules.place";
@@ -68,13 +72,13 @@ fn ads_report(title: &str, network: &str) -> Vec<Value> {
         figure("New Contacts", "ads.new-contacts"),
         figure("Revenue", "ads.revenue"),
         figure("ROI", "ads.roi"),
-        figure("Sales", "ads.sales"),
-        figure("Cost per sale", "ads.cost-per-sale"),
+        figure("Buyers", "ads.sales"),
+        figure("Cost per buyer", "ads.cost-per-sale"),
         table("Spend by Ad campaign", "ads.spend", "adCampaignId"),
         table("Revenue by Ad campaign", "ads.revenue", "adCampaignId"),
         table("ROI by Ad campaign", "ads.roi", "adCampaignId"),
-        table("Sales by Ad campaign", "ads.sales", "adCampaignId"),
-        table("Cost per sale by Ad campaign", "ads.cost-per-sale", "adCampaignId"),
+        table("Buyers by Ad campaign", "ads.sales", "adCampaignId"),
+        table("Cost per buyer by Ad campaign", "ads.cost-per-sale", "adCampaignId"),
         table("Clicks by Ad campaign", "ads.clicks", "adCampaignId"),
         table("Leads by Ad campaign", "ads.leads", "adCampaignId"),
         table("Spend by Ad set", "ads.spend", "adSetId"),
@@ -87,9 +91,13 @@ pub static LIBRARY_SECTIONS: LazyLock<HashMap<&'static str, Vec<Value>>> = LazyL
     out.insert(
         "monthly-summary",
         vec![
-            json!({ "kind": "heading", "title": "Monthly summary" }),
             figure_section("New Contacts", json!({ "type": "number", "metric": "contacts.new" })),
+            figure_section("Appointments", json!({ "type": "number", "metric": "calendars.bookings" })),
             figure_section("Calls", json!({ "type": "number", "metric": "calls.count" })),
+            figure_section("Messages received", json!({ "type": "number", "metric": "conversations.messages-received" })),
+            figure_section("Won revenue", json!({ "type": "number", "metric": "opportunities.won-revenue" })),
+            figure_section("Net sales", json!({ "type": "number", "metric": "payments.net" })),
+            figure_section("New reviews", json!({ "type": "number", "metric": "reputation.reviews" })),
         ],
     );
     out.insert(
@@ -103,13 +111,14 @@ pub static LIBRARY_SECTIONS: LazyLock<HashMap<&'static str, Vec<Value>>> = LazyL
         "appointments",
         vec![
             figure_section("Appointments by status", json!({ "type": "bar", "metric": "calendars.bookings", "breakdowns": ["status"] })),
-            figure_section("Contacts who booked", json!({ "type": "number", "metric": "calendars.unique-bookers" })),
+            figure_section("Contacts who booked", json!({ "type": "number", "metric": "calendars.unique-bookers", "dateBy": "booked" })),
         ],
     );
     out.insert(
         "attribution",
         vec![
             figure_section("New Contacts by source", json!({ "type": "bar", "metric": "contacts.new", "breakdowns": ["source"] })),
+            figure_section("Net sales by source", json!({ "type": "bar", "metric": "payments.net", "breakdowns": ["source"] })),
             figure_section("Won revenue by source", json!({ "type": "bar", "metric": "opportunities.won-revenue", "breakdowns": ["source"] })),
         ],
     );
@@ -146,25 +155,33 @@ fn sections_of(stored: &Stored) -> Vec<Value> {
     stored.state.get("sections").and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
-fn section_out(s: &Value) -> Value {
-    let widget = s.get("widget").filter(|w| w.is_object()).map_or(Value::Null, widget_out);
-    json!({ "id": get(s, "id"), "kind": get(s, "kind"), "title": get(s, "title"), "widget": widget, "text": get(s, "text") })
+fn title_said(language: &str, title: &Value) -> Value {
+    title.as_str().map_or(Value::Null, |title| json!(said(language, title)))
 }
 
-pub fn report_out(stored: &Stored) -> Value {
+fn section_out(language: &str, s: &Value) -> Value {
+    let widget = s.get("widget").filter(|w| w.is_object()).map_or(Value::Null, widget_out);
+    json!({ "id": get(s, "id"), "kind": get(s, "kind"), "title": title_said(language, &s["title"]), "widget": widget, "text": get(s, "text") })
+}
+
+fn report_out(language: &str, stored: &Stored) -> Value {
     let s = &stored.state;
     json!({
         "id": stored.id,
-        "name": js_string(s.get("name")),
+        "name": said(language, &js_string(s.get("name"))),
         "version": stored.version,
         "ownerId": s.get("ownerId").cloned().unwrap_or(Value::Null),
-        "sections": sections_of(stored).iter().map(section_out).collect::<Vec<_>>(),
+        "sections": sections_of(stored).iter().map(|s| section_out(language, s)).collect::<Vec<_>>(),
         "period": s.get("period").cloned().unwrap_or(Value::Null),
         "compare": s.get("compare").is_some_and(truthy),
         "shares": s.get("shares").cloned().unwrap_or(Value::Null),
         "createdAt": stored.created_at.clone().unwrap_or_else(|| iso_ms(0)),
         "deletedAt": s.get("deletedAt").cloned().unwrap_or(Value::Null),
     })
+}
+
+async fn shown(ctx: &Ctx, stored: &Stored) -> Result<Value, Error> {
+    Ok(report_out(language_at(db_of(ctx)?, &ctx.tenant.account_id, here_of(ctx).as_ref()).await?, stored))
 }
 
 async fn account_admin(ctx: &Ctx) -> Result<bool, Error> {
@@ -266,7 +283,7 @@ pub async fn to_sections(ctx: &Ctx, deps: &Deps, inputs: &[Value], before: &[Val
 pub async fn section_result(reader: &Reader, places: &[Place], section: &Value, period: &Value, compare: bool, time_zone: Option<&str>, compare_to: Option<&str>) -> Result<Value, Error> {
     let mut out = Map::new();
     out.insert("sectionId".into(), get(section, "id"));
-    out.insert("title".into(), get(section, "title"));
+    out.insert("title".into(), title_said(reader.language(places).await?, &section["title"]));
     let widget = section.get("widget").filter(|w| w.is_object());
     let (Some(place), Some(widget), Some("figure")) = (places.first(), widget, str_of(section, "kind")) else {
         out.insert("state".into(), json!("static"));
@@ -397,8 +414,9 @@ pub fn export_file_owner() -> Arc<dyn FileOwner> {
 async fn widget_reads(reader: &Reader, place: &Place, widget: &Value, into: &mut FigureReads) -> Result<(), Error> {
     let Some(metric) = str_of(widget, "metric").filter(|m| !m.is_empty()) else { return Ok(()) };
     let (def, _) = resolve_metric(reader, place, metric, "metric").await?;
-    let filter = filter_for(reader, place, widget, None).await?;
-    figure_reads(reader, place, &def, filter.as_ref(), into, &mut HashSet::new()).await
+    let shown = strings(widget.get("breakdowns")).into_iter().map(|field| json!({ "field": field }));
+    let read = json!({ "all": filter_for(reader, place, widget, None).await?.into_iter().chain(shown).collect::<Vec<_>>() });
+    figure_reads(reader, place, &def, Some(&read), into, &mut HashSet::new()).await
 }
 
 fn holds_of(reads: &FigureReads) -> ExportHolds {
@@ -409,95 +427,137 @@ fn holds_of(reads: &FigureReads) -> ExportHolds {
 }
 
 pub struct ReportFigures {
+    pub language: &'static str,
     pub title: String,
-    pub lines: Vec<String>,
+    pub about: String,
+    pub parts: Vec<Part>,
     pub figures: Vec<Value>,
-    pub csv: Vec<Vec<Value>>,
 }
 
-fn total_of(result: &Value) -> Option<&Value> {
-    result.get("result").filter(|r| !r.is_null()).and_then(|r| r.get("total"))
+fn total_of(figure: &Value) -> Option<&Value> {
+    figure.get("result").filter(|r| !r.is_null()).and_then(|r| r.get("total"))
 }
 
-fn title_or(s: &Value, fallbacks: &[&str]) -> String {
-    for k in fallbacks {
-        if let Some(v) = s.get(*k).and_then(Value::as_str) {
-            return v.to_owned();
-        }
+fn first_letter<I: Iterator<Item = char>>(words: &str, cased: impl Fn(char) -> I) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|first| cased(first).chain(letters).collect()).unwrap_or_default()
+}
+
+fn compared_words(language: &str, result: &Value, unit: &str) -> Option<String> {
+    let before = result.get("previous").filter(|p| p.is_object())?;
+    let year = str_of(before, "compare") == Some("previous-year");
+    if !year && is_nothing(&result["total"]) && is_nothing(&before["total"]) {
+        return None;
     }
-    String::new()
+    let versus = say(language, if year { "vs {value} a year ago" } else { "vs {value} the period before" }, &[("value", &figure_words(language, &before["total"], unit))]);
+    let change = match (str_of(before, "trend"), before["change"].as_f64()) {
+        (Some("flat") | None, _) => first_letter(&said(language, "No change"), char::to_lowercase),
+        (_, None) => return Some(versus),
+        (_, Some(change)) => format!("{}{}", if change > 0.0 { "+" } else { "" }, figure_words(language, &json!({ "value": change }), "ratio")),
+    };
+    Some(format!("{change}{} {versus}", if language == "ar" { '،' } else { ',' }))
 }
 
-pub async fn report_figures(reader: &Reader, place: &Place, stored: &Stored, period: Option<&Value>, time_zone: Option<&str>) -> Result<ReportFigures, Error> {
-    let mut out = ReportFigures { title: js_string(stored.state.get("name")), lines: Vec::new(), figures: Vec::new(), csv: Vec::new() };
+fn static_parts(language: &str, title: Option<&str>, text: Option<&str>, heading: bool) -> Vec<Part> {
+    let given = |words: Option<&str>| words.filter(|w| !w.trim().is_empty()).map(|words| said(language, words));
+    let (title, text) = (given(title), given(text));
+    if heading {
+        return title.or(text).map(|words| Part::words(Kind::Heading, words)).into_iter().collect();
+    }
+    title.map(|words| Part::words(Kind::Heading, words)).into_iter().chain(text.map(|words| Part::words(Kind::Text, words))).collect()
+}
+
+async fn figure_part(reader: &Reader, place: &Place, widget: &Value, title: Option<&str>, figure: &Value) -> Result<Part, Error> {
+    let metric = str_of(widget, "metric").unwrap_or("");
+    let def = match resolve_metric(reader, place, metric, "metric").await {
+        Ok((def, _)) => Some(def),
+        Err(Error::Tool(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let language = reader.language(std::slice::from_ref(place)).await?;
+    let named = title.or_else(|| str_of(widget, "title")).filter(|t| !t.trim().is_empty());
+    let named = named.or_else(|| def.as_ref().map(|d| d.name.as_str())).or_else(|| str_of(widget, "metricName")).unwrap_or("Figure");
+    let result = &figure["result"];
+    let mut part = Part::words(Kind::Figure, titled(language, named, result));
+    let (Some(def), true) = (def, result.is_object()) else {
+        part.note = if str_of(figure, "state") == Some("missing-metric") { said(language, "This figure isn't available in this report") } else { str_of(figure, "problem").unwrap_or("").to_owned() };
+        return Ok(part);
+    };
+    let kind = str_of(widget, "type").unwrap_or("");
+    part.unit = str_of(result, "unit").unwrap_or("").to_owned();
+    part.total = Some(result["total"].clone());
+    part.compared = compared_words(language, result, &part.unit);
+    let list = |key: &str| result[key].as_array().filter(|all| !all.iter().all(is_nothing)).cloned().unwrap_or_default();
+    let rows = if kind == "line" { Vec::new() } else { list("rows") };
+    if let Some(key) = rows.first().and_then(|row| row["key"].as_object()) {
+        for field in key.keys() {
+            part.columns.push(column_words(reader, place, &def, field).await?);
+        }
+        part.rows = rows.into_iter().map(|row| (row_names(&row), row)).collect();
+    } else if kind != "number" && (kind == "line" || strings(widget.get("breakdowns")).is_empty()) {
+        part.dated = true;
+        part.columns.push(said(language, "Date"));
+        part.rows = list("series").into_iter().map(|point| (vec![day_words(language, str_of(&point, "date").unwrap_or(""))], point)).collect();
+    }
+    let ignored: Vec<String> = QUICK.iter().filter(|(field, _)| strings(figure.get("ignored")).iter().any(|f| f == field)).map(|(_, words)| said(language, words)).collect();
+    let ignored = (!ignored.is_empty()).then(|| say(language, "Not filtered by {filters}", &[("filters", &ignored.join(", "))]));
+    let gap = result["gaps"][0]["reason"].as_str().filter(|_| kind != "number").map(|reason| say(language, "Some days have no figures: {reason}", &[("reason", reason)]));
+    let rough = (result["exact"] == json!(false) && kind != "number").then(|| said(language, "This figure is approximate"));
+    part.note = ignored.into_iter().chain(gap).chain(rough).collect::<Vec<_>>().join(". ");
+    Ok(part)
+}
+
+fn days_of(language: &str, result: &Value) -> Option<String> {
+    let at = |key: &str| str_of(&result["period"], key).and_then(date_parse);
+    let within = dates_within(at("from")?, at("to")?, str_of(result, "timeZone").unwrap_or("UTC"));
+    let (first, last) = (within.first.to_string(), add_days(&within.after_last, -1).to_string());
+    let (from, to) = (day_words(language, &first), day_words(language, &last));
+    Some(if first >= last { from } else { first_letter(&say(language, "{from} to {to}", &[("from", &from), ("to", &to)]), char::to_uppercase) })
+}
+
+async fn section_parts(reader: &Reader, places: &[Place], stored: &Stored, period: Option<&Value>, time_zone: Option<&str>, compare_to: Option<&str>) -> Result<ReportFigures, Error> {
+    let language = reader.language(places).await?;
+    let mut out = ReportFigures { language, title: said(language, &js_string(stored.state.get("name"))), about: String::new(), parts: Vec::new(), figures: Vec::new() };
+    let Some(place) = places.first() else { return Ok(out) };
     let report_period = period.cloned().unwrap_or_else(|| stored.state.get("period").cloned().unwrap_or(Value::Null));
     let compare = stored.state.get("compare").is_some_and(truthy);
     for s in sections_of(stored) {
-        let result = section_result(reader, std::slice::from_ref(place), &s, &report_period, compare, time_zone, None).await?;
+        let result = section_result(reader, places, &s, &report_period, compare, time_zone, compare_to).await?;
+        let title = str_of(&s, "title");
         if str_of(&result, "state") == Some("static") {
-            out.lines.push(title_or(&s, &["title", "text"]));
+            out.parts.extend(static_parts(language, title, str_of(&s, "text"), str_of(&s, "kind") == Some("heading")));
             continue;
         }
-        let total = total_of(&result);
-        if let Some(total) = total {
+        if let Some(total) = total_of(&result) {
             out.figures.push(json!({ "widgetId": null, "sectionId": get(&s, "id"), "total": total }));
         }
-        let title = title_or(&s, &["title"]);
-        out.lines.push(figure_line(&title, total, str_of(&result, "problem")));
-        out.csv.push(vec![json!(title), total.map_or(Value::Null, |t| get(t, "value")), total.map_or(Value::Null, |t| get(t, "currency"))]);
+        if out.about.is_empty() {
+            out.about = days_of(language, &result["result"]).unwrap_or_default();
+        }
+        out.parts.push(figure_part(reader, place, &s["widget"], title, &result).await?);
     }
     Ok(out)
 }
 
-pub async fn rollup_figures(reader: &Reader, places: &[(Place, String)], stored: &Stored) -> Result<(String, Vec<String>), Error> {
-    let period = stored.state.get("period").cloned().unwrap_or(Value::Null);
-    let compare = stored.state.get("compare").is_some_and(truthy);
-    let sections = sections_of(stored);
-    let block = |over: Vec<Place>| {
-        let sections = &sections;
-        let period = &period;
-        async move {
-            let mut out = Vec::new();
-            for s in sections {
-                let result = section_result(reader, &over, s, period, compare, None, None).await?;
-                out.push(if str_of(&result, "state") == Some("static") { title_or(s, &["title", "text"]) } else { figure_line(&title_or(s, &["title"]), total_of(&result), str_of(&result, "problem")) });
-            }
-            Ok::<_, Error>(out)
-        }
-    };
+pub async fn report_figures(reader: &Reader, place: &Place, stored: &Stored, period: Option<&Value>, time_zone: Option<&str>, compare_to: Option<&str>) -> Result<ReportFigures, Error> {
+    section_parts(reader, std::slice::from_ref(place), stored, period, time_zone, compare_to).await
+}
+
+pub async fn rollup_figures(reader: &Reader, places: &[(Place, String)], stored: &Stored) -> Result<ReportFigures, Error> {
+    let all: Vec<Place> = places.iter().map(|(p, _)| p.clone()).collect();
+    let zone = zone_of(reader, &all, None).await?;
+    let mut out = section_parts(reader, &all, stored, None, Some(&zone), None).await?;
+    if !out.about.is_empty() {
+        out.about = say(out.language, "{period}, {zone} time", &[("period", &out.about), ("zone", &zone)]);
+    }
     let names: Vec<&str> = places.iter().map(|(_, name)| name.as_str()).collect();
-    let head = if places.len() == 1 { "The chosen Sub-account".to_owned() } else { format!("All {} chosen Sub-accounts", places.len()) };
-    let mut lines = vec![format!("{head}: {}", names.join(", "))];
-    lines.extend(block(places.iter().map(|(p, _)| p.clone()).collect()).await?);
+    let head = say(out.language, if places.len() == 1 { "The chosen Sub-account" } else { "All {count} chosen Sub-accounts" }, &[("count", &places.len().to_string())]);
+    out.parts.insert(0, Part::words(Kind::Text, labelled(out.language, &head, &names.join(", "))));
     for (place, name) in places {
-        lines.push(String::new());
-        lines.push(name.clone());
-        lines.extend(block(vec![place.clone()]).await?);
+        out.parts.push(Part::words(Kind::Place, name.clone()));
+        out.parts.extend(report_figures(reader, place, stored, None, Some(&zone), None).await?.parts);
     }
-    Ok((js_string(stored.state.get("name")), lines))
-}
-
-fn money_text(amount: &Value, currency: &str) -> String {
-    format_money(micros_of(amount), currency)
-}
-
-pub fn figure_line(title: &str, figure: Option<&Value>, problem: Option<&str>) -> String {
-    let Some(figure) = figure else { return format!("{title}: {}", problem.unwrap_or("-")) };
-    let value = figure.get("value").unwrap_or(&Value::Null);
-    if value.is_null() {
-        let by: Vec<String> = figure
-            .get("byCurrency")
-            .and_then(Value::as_array)
-            .map(|all| all.iter().map(|m| money_text(m.get("amountMicros").unwrap_or(&Value::Null), str_of(m, "currency").unwrap_or(""))).collect())
-            .unwrap_or_default();
-        let joined = by.join(", ");
-        return format!("{title}: {}", if joined.is_empty() { "-" } else { joined.as_str() });
-    }
-    let n = value.as_f64().unwrap_or(f64::NAN);
-    match str_of(figure, "currency").filter(|c| !c.is_empty()) {
-        Some(currency) if n.is_finite() && n.fract() == 0.0 => format!("{title}: {}", money_text(value, currency)),
-        _ => format!("{title}: {}", js_string(Some(value))),
-    }
+    Ok(out)
 }
 
 fn sections_from_widgets(widgets: &[Value], fresh_ids: bool, name_fallback: bool) -> Vec<Value> {
@@ -571,7 +631,7 @@ async fn create(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error>
     ]);
     let stored = insert(db, &REPORT, &ctx.tenant.account_id, ctx.tenant.sub_account_id.as_deref(), &id, &state).await?;
     log_line(&ctx, &REPORT, &id, None, (&stored.state, 1), None);
-    Ok(report_out(&stored))
+    shown(&ctx, &stored).await
 }
 
 fn merged(stored: &Stored, next: &State) -> State {
@@ -614,7 +674,7 @@ async fn update_tool(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, E
         next.insert("shares".into(), Value::Array(check_shares(db_of(&ctx)?, here, shares).await?));
     }
     if same_value(&Value::Object(merged(&stored, &next)), &Value::Object(stored.state.clone())) {
-        return Ok(kept(&ctx, report_out(&stored)));
+        return Ok(kept(&ctx, shown(&ctx, &stored).await?));
     }
     if stale {
         let titles: Vec<String> = sections_of(&stored).iter().map(|s| format!("\"{}\"", str_of(s, "title").or_else(|| str_of(s, "kind")).unwrap_or(""))).collect();
@@ -631,8 +691,8 @@ async fn update_tool(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, E
         .into());
     }
     let version = update(&ctx, db_of(&ctx)?, &REPORT, &stored, &next).await?;
-    let Some(version) = version else { return Ok(kept(&ctx, report_out(&stored))) };
-    Ok(report_out(&Stored { version, state: merged(&stored, &next), ..stored }))
+    let Some(version) = version else { return Ok(kept(&ctx, shown(&ctx, &stored).await?)) };
+    shown(&ctx, &Stored { version, state: merged(&stored, &next), ..stored }).await
 }
 
 async fn remove(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -648,7 +708,7 @@ async fn remove(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error
     let deleted_at = iso_ms(database_now(db).await?);
     let next = state_of(vec![("deletedAt", json!(deleted_at))]);
     let version = update(&ctx, db, &REPORT, &stored, &next).await?;
-    let Some(version) = version else { return Ok(kept(&ctx, report_out(&stored))) };
+    let Some(version) = version else { return Ok(kept(&ctx, shown(&ctx, &stored).await?)) };
     let schedules = rows(
         db,
         "SELECT id FROM report_schedules WHERE account_id = $1 AND sub_account_id IS NOT DISTINCT FROM $2 AND report_id = $3 AND deleted_at IS NULL ORDER BY created_at, id FOR UPDATE",
@@ -660,29 +720,29 @@ async fn remove(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error
             stop_schedule(&ctx, &schedule).await?;
         }
     }
-    Ok(report_out(&Stored { version, state: merged(&stored, &next), ..stored }))
+    shown(&ctx, &Stored { version, state: merged(&stored, &next), ..stored }).await
 }
 
 async fn run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let (stored, _) = accessible_report(&ctx, &str_in(&input, "id").unwrap_or_default(), false).await?;
     let reader = reader_of(&ctx, deps.registry(), Some(deps.rollups.clone()), None)?;
-    let zone = zone_here(&ctx, input.get("timeZone").and_then(Value::as_str)).await?;
     let period = present(&input, "period").cloned().unwrap_or_else(|| stored.state.get("period").cloned().unwrap_or(Value::Null));
     let compare = stored.state.get("compare").is_some_and(truthy);
     let compare_to = input.get("compareTo").and_then(Value::as_str);
     let sections = sections_of(&stored);
     let client_ids = input.get("clientIds").and_then(Value::as_array).map(|_| strings(input.get("clientIds")));
     let places = places_of(&ctx, client_ids.as_deref()).await?;
+    let zone = zone_of(&reader, &places, input.get("timeZone").and_then(Value::as_str)).await?;
     let mut top = Vec::new();
     for s in &sections {
-        top.push(section_result(&reader, &places, s, &period, compare, zone.as_deref(), compare_to).await?);
+        top.push(section_result(&reader, &places, s, &period, compare, Some(&zone), compare_to).await?);
     }
     let mut clients = Vec::new();
     if client_ids.as_ref().is_some_and(|c| !c.is_empty()) {
         for place in &places {
             let mut own = Vec::new();
             for s in &sections {
-                own.push(section_result(&reader, std::slice::from_ref(place), s, &period, compare, zone.as_deref(), compare_to).await?);
+                own.push(section_result(&reader, std::slice::from_ref(place), s, &period, compare, Some(&zone), compare_to).await?);
             }
             clients.push(json!({ "clientId": place.sub_account_id, "sections": own }));
         }
@@ -690,15 +750,15 @@ async fn run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let shown = top.iter().find_map(|s| s.get("result").filter(|r| !r.is_null()).and_then(|r| r.get("period")).cloned());
     let shown = match shown {
         Some(p) => p,
-        None => iso_span(resolve_period(&period, zone.as_deref().unwrap_or("UTC"), ctx.now(), "period")?),
+        None => iso_span(resolve_period(&period, &zone, ctx.now(), "period")?),
     };
-    Ok(json!({ "reportId": stored.id, "name": js_string(stored.state.get("name")), "period": shown, "sections": top, "clients": clients }))
+    Ok(json!({ "reportId": stored.id, "name": js_string(stored.state.get("name")), "period": shown, "timeZone": zone, "sections": top, "clients": clients }))
 }
 
-fn file_name(title: &str, format: &str) -> String {
-    let kept: String = title.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).collect();
-    let kept = kept.trim_matches(|c: char| c == ' ');
-    format!("{}.{format}", if kept.is_empty() { "export" } else { kept })
+pub fn file_name(title: &str, format: &str) -> String {
+    let kept: String = title.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-')).collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}.{format}", if kept.is_empty() { "report" } else { &kept })
 }
 
 async fn export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -707,15 +767,16 @@ async fn export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error>
     let reader = reader_of(&ctx, deps.registry(), Some(deps.rollups.clone()), None)?;
     let format = str_in(&input, "format").unwrap_or_default();
     let mut figures: Vec<Value> = Vec::new();
-    let mut lines: Vec<String> = Vec::new();
+    let mut parts: Vec<Part> = Vec::new();
+    let mut about = String::new();
+    let language = reader.language(std::slice::from_ref(&place)).await?;
     let title: String;
     let mut kind = "figures";
     let mut row_count: Option<usize> = None;
-    let content: Vec<u8>;
-    let mut csv_rows: Vec<Vec<Value>> = vec![vec![json!("item"), json!("value"), json!("currency")]];
+    let mut listed: Option<Vec<u8>> = None;
     let mut reads = FigureReads::default();
     let period = input.get("period").cloned();
-    let zone = zone_here(&ctx, None).await?;
+    let zone = view_zone(&ctx, &place, &input).await?;
     let widget_id = str_in(&input, "widgetId");
     if let Some(dashboard_id) = str_in(&input, "dashboardId") {
         let (stored, _) = accessible_dashboard(&ctx, &place, &dashboard_id, false).await?;
@@ -737,7 +798,9 @@ async fn export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error>
                 let ask = Ask {
                     metric: metric.clone(),
                     period: period.clone().or_else(|| present(&table, "period").cloned()).unwrap_or_else(default_period),
+                    time_zone: Some(zone.clone()),
                     filter: filter.clone(),
+                    date_by: counted_by(&def, &table),
                     places: vec![place.clone()],
                     ..Ask::default()
                 };
@@ -747,14 +810,20 @@ async fn export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error>
                     MetricSource::Facts(f) => f.record.as_ref().map_or_else(|| "contact".to_owned(), |r| r.kind.clone()),
                     _ => "contact".to_owned(),
                 };
-                let ids: Vec<String> = found.get("records").and_then(Value::as_array).map(|r| r.iter().filter_map(|x| str_of(x, "id").map(str::to_owned)).collect()).unwrap_or_default();
+                let named: IndexMap<String, Value> =
+                    found.get("records").and_then(Value::as_array).into_iter().flatten().filter_map(|x| Some((str_of(x, "id")?.to_owned(), x["name"].clone()))).collect();
+                let ids: Vec<String> = named.keys().cloned().collect();
                 if not_by_a_person(&ctx) && !ctx.approved {
-                    return Err(NeedsPerson { kind: SensitiveKind::BulkExport, message: format!("This exports {} Records, so a person must approve it.", ids.len()), count: Some(ids.len() as u64), cost: None, later: false }.into());
+                    return Err(needs_export_approval(ids.len(), "Record", "Records"));
                 }
                 let given = strings(table.get("columns"));
-                let columns = if given.is_empty() { vec!["firstName".to_owned(), "email".to_owned()] } else { given };
-                let (shown, values) = column_values(&reader, &place, &record_kind, &ids, &columns).await?;
-                content = csv_file(&shown, &ids, |id| values.iter().map(|v| csv_cell(v.get(id).unwrap_or(&Value::Null))).collect());
+                let (shown, values) = if given.is_empty() && record_kind != "contact" {
+                    (vec!["name".to_owned()], vec![named])
+                } else {
+                    let columns = if given.is_empty() { vec!["firstName".to_owned(), "email".to_owned()] } else { given };
+                    column_values(&reader, &place, &record_kind, &ids, &columns).await?
+                };
+                listed = Some(csv_file(&shown, &ids, |id| values.iter().map(|v| csv_cell(v.get(id).unwrap_or(&Value::Null))).collect()));
                 figure_reads(&reader, &place, &def, filter.as_ref(), &mut reads, &mut HashSet::new()).await?;
                 let entry = reads.fields.entry(record_kind.clone()).or_default();
                 for c in &shown {
@@ -764,21 +833,25 @@ async fn export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error>
                 row_count = Some(ids.len());
             }
             None => {
-                let options = ViewOptions { period: period.clone(), time_zone: zone.clone(), ..ViewOptions::default() };
+                let options = view_options(&input, zone.clone(), None, Vec::new());
                 for w in &widgets {
                     let figure = figure_for(&reader, &place, w, &options).await?;
                     if str_of(&figure, "state") == Some("static") {
+                        let kind = str_of(w, "type").unwrap_or("");
+                        if ["heading", "text"].contains(&kind) {
+                            parts.extend(static_parts(language, str_of(w, "text").filter(|_| kind == "heading").or_else(|| str_of(w, "title")), str_of(w, "text"), kind == "heading"));
+                        }
                         continue;
                     }
-                    let total = total_of(&figure);
-                    if let Some(total) = total {
+                    if let Some(total) = total_of(&figure) {
                         figures.push(json!({ "widgetId": get(w, "id"), "sectionId": null, "total": total }));
                         widget_reads(&reader, &place, w, &mut reads).await?;
                     }
-                    lines.push(figure_line(&title_or(w, &["title", "metricName", "metric", "type"]), total, str_of(&figure, "problem")));
-                    csv_rows.push(vec![json!(title_or(w, &["title", "metric", "type"])), total.map_or(Value::Null, |t| get(t, "value")), total.map_or(Value::Null, |t| get(t, "currency"))]);
+                    if about.is_empty() {
+                        about = days_of(language, &figure["result"]).unwrap_or_default();
+                    }
+                    parts.push(figure_part(&reader, &place, w, None, &figure).await?);
                 }
-                content = if format == "pdf" { pdf_of(&title, &lines) } else { csv_of(&csv_rows) };
             }
         }
     } else if let Some(report_id) = str_in(&input, "reportId") {
@@ -786,22 +859,26 @@ async fn export(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error>
             return Err(invalid("widgetId", "A widget belongs to a dashboard; give dashboardId.").into());
         }
         let (stored, _) = accessible_report(&ctx, &report_id, false).await?;
-        let read = report_figures(&reader, &place, &stored, period.as_ref(), zone.as_deref()).await?;
+        let read = report_figures(&reader, &place, &stored, period.as_ref(), Some(&zone), input.get("compareTo").and_then(Value::as_str)).await?;
         title = read.title;
-        lines.extend(read.lines);
+        about = read.about;
+        parts = read.parts;
         let shown: HashSet<String> = read.figures.iter().filter_map(|f| str_of(f, "sectionId").map(str::to_owned)).collect();
         figures.extend(read.figures);
-        csv_rows.extend(read.csv);
         for section in sections_of(&stored) {
             let widget = section.get("widget").filter(|w| w.is_object());
             if let (Some(widget), true) = (widget, str_of(&section, "id").is_some_and(|id| shown.contains(id))) {
                 widget_reads(&reader, &place, widget, &mut reads).await?;
             }
         }
-        content = if format == "pdf" { pdf_of(&title, &lines) } else { csv_of(&csv_rows) };
     } else {
         return Err(invalid("reportId", "Give the report or the dashboard to export.").into());
     }
+    let content = match listed {
+        Some(content) => content,
+        None if format == "pdf" => pdf_of(&ctx.services.seams(), language, theme_of(&ctx).await?.as_ref(), Some(place.sub_account_id.clone()), ctx.now(), &title, &about, &parts).await?,
+        None => csv_of(language, &parts),
+    };
     let id = new_id();
     let files = deps.files()?;
     let name = file_name(&title, &format);
@@ -1169,11 +1246,21 @@ async fn schedule_delete(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Val
     })
 }
 
+fn ownerless_no_more(ctx: &Ctx, stored: &Stored) {
+    if stored.state.get("status").and_then(Value::as_str) != Some("needs-owner") {
+        return;
+    }
+    let data = json_object(&json!({ "scheduleId": stored.id, "attentionResolved": format!("report-schedule-owner:{}", stored.id) }));
+    let sub_account = stored.sub_account_id.clone().map_or(LinePlace::Account, LinePlace::SubAccount);
+    ctx.activity.event(BusinessEventInput { sub_account, ..BusinessEventInput::new("reports.schedule.deleted", data) });
+}
+
 async fn stop_schedule(ctx: &Ctx, stored: &Stored) -> Result<Option<Stored>, Error> {
     let db = db_of(ctx)?;
     let next = state_of(vec![("deletedAt", json!(iso_ms(database_now(db).await?))), ("nextRunAt", Value::Null)]);
     let version = update(ctx, db, &SCHEDULE, stored, &next).await?;
     let Some(version) = version else { return Ok(None) };
+    ownerless_no_more(ctx, stored);
     delete_copies(ctx, stored, &next, None).await?;
     Ok(Some(Stored { version, state: merged(stored, &next), ..stored.clone() }))
 }
@@ -1217,6 +1304,7 @@ async fn delete_copies(ctx: &Ctx, parent: &Stored, next: &State, only: Option<&H
         }
         if let Some(copy) = load(db, &SCHEDULE, &parent.account_id, &row.string("id"), true).await? {
             update(ctx, db, &SCHEDULE, &copy, next).await?;
+            ownerless_no_more(ctx, &copy);
         }
     }
     let Some(here) = ctx.tenant.sub_account_id.clone() else { return Ok(()) };
@@ -1239,7 +1327,7 @@ fn with_access(out: Value, access: Access) -> Value {
 
 async fn get_tool(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let (stored, access) = accessible_report(&ctx, &str_in(&input, "id").unwrap_or_default(), false).await?;
-    Ok(with_access(report_out(&stored), access))
+    Ok(with_access(shown(&ctx, &stored).await?, access))
 }
 
 async fn visible_rows(ctx: &Ctx, schedules: bool, report_filter: Option<&str>) -> Result<Vec<(Stored, Access)>, Error> {
@@ -1287,10 +1375,11 @@ async fn visible_rows(ctx: &Ctx, schedules: bool, report_filter: Option<&str>) -
 
 async fn list(_deps: Arc<Deps>, _input: Value, ctx: Ctx) -> Result<Value, Error> {
     let found = visible_rows(&ctx, false, None).await?;
-    Ok(json!({ "reports": found.iter().map(|(stored, access)| with_access(report_out(stored), *access)).collect::<Vec<_>>() }))
+    let language = language_at(db_of(&ctx)?, &ctx.tenant.account_id, here_of(&ctx).as_ref()).await?;
+    Ok(json!({ "reports": found.iter().map(|(stored, access)| with_access(report_out(language, stored), *access)).collect::<Vec<_>>() }))
 }
 
-async fn schedule_list(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn schedule_list(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let status = str_in(&input, "status");
     if input.get("wholeAccount").and_then(Value::as_bool) == Some(true) {
         if input.get("reportId").is_some() {
@@ -1299,23 +1388,21 @@ async fn schedule_list(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value
         let found = schedules_across(&ctx, status.as_deref(), input.get("search").and_then(Value::as_str)).await?;
         let from = input.get("cursor").and_then(Value::as_str).and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
         let limit = input.get("limit").and_then(Value::as_f64).map_or(50, |l| l as usize);
-        let page: Vec<Value> = found
-            .iter()
-            .skip(from)
-            .take(limit)
-            .map(|row| {
-                let mut out = with_access(schedule_out(&row.stored), row.access).as_object().cloned().unwrap_or_default();
-                out.insert("clientId".into(), json!(row.place.sub_account_id));
-                out.insert("clientName".into(), json!(row.client_name));
-                out.insert("clientPaused".into(), json!(row.client_paused));
-                out.insert("reportName".into(), json!(row.report_name));
-                out.insert("sections".into(), json!(row.sections));
-                out.insert("subject".into(), json!(schedule_subject(&row.report_name)));
-                out.insert("recipientEmails".into(), json!(row.recipient_emails));
-                out.insert("auto".into(), json!(row.stored.state.get("auto") == Some(&json!(true))));
-                Value::Object(out)
-            })
-            .collect();
+        let registry = deps.registry();
+        let mut page: Vec<Value> = Vec::new();
+        for row in found.iter().skip(from).take(limit) {
+            let language = place_language(db_of(&ctx)?, &row.place).await?;
+            let mut out = with_access(schedule_out(&row.stored), row.access).as_object().cloned().unwrap_or_default();
+            out.insert("clientId".into(), json!(row.place.sub_account_id));
+            out.insert("clientName".into(), json!(row.client_name));
+            out.insert("clientPaused".into(), json!(row.client_paused));
+            out.insert("reportName".into(), json!(said(language, &row.report_name)));
+            out.insert("sections".into(), json!(row.sections.iter().map(|s| said(language, &section_title(s, &registry))).collect::<Vec<_>>()));
+            out.insert("subject".into(), json!(schedule_subject(language, &row.report_name)));
+            out.insert("recipientEmails".into(), json!(row.recipient_emails));
+            out.insert("auto".into(), json!(row.stored.state.get("auto") == Some(&json!(true))));
+            page.push(Value::Object(out));
+        }
         let cursor = if from + limit < found.len() { json!((from + limit).to_string()) } else { Value::Null };
         return Ok(json!({ "schedules": page, "cursor": cursor }));
     }
@@ -1443,13 +1530,14 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 ("id", ID.clone()),
                 ("period", json_param(period()).optional()),
                 ("compareTo", compare().optional().describe("What each figure that compares is compared with: the period before it (the default) or the same period a year earlier.")),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
                 ("clientIds", list_param(ID.clone()).optional()),
             ]),
             output: z::object([
                 ("reportId", ID.clone()),
                 ("name", z::string()),
                 ("period", z::object([("from", z::string()), ("to", z::string())])),
+                ("timeZone", known_time_zone()),
                 ("sections", z::array(section_result_schema())),
                 ("clients", z::array(z::object([("clientId", ID.clone()), ("sections", z::array(section_result_schema()))]))),
             ]),
@@ -1457,7 +1545,6 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             tables: vec![],
             action_class: ActionClass::Read,
             permission: perm(RoleAction::View),
-            includes: vec![ZONE_READ],
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: using(deps, run),
             ..Tool::default()
@@ -1465,13 +1552,16 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "reports.export",
             title: "Export a report's figures",
-            description: "Exports a report, a dashboard or one dashboard widget: a PDF of its figures, or a CSV. A table widget's CSV lists the Records behind it, as you may see them and without hidden fields, and is a bulk export that an agent needs a person to approve. The file opens through records.files.link; the Activity log records the export.",
+            description: "Exports a report, a dashboard or one dashboard widget as a PDF or a CSV: every figure with its rows, as the screen shows them to you. A table widget's CSV lists the Records behind it, as you may see them and without hidden fields, and is a bulk export that an agent needs a person to approve. The file opens through records.files.link; the Activity log records the export.",
             input: z::object([
                 ("format", z::enumeration(&["pdf", "csv"])),
                 ("reportId", ID.clone().optional()),
                 ("dashboardId", ID.clone().optional()),
                 ("widgetId", ID.clone().optional()),
                 ("period", period().optional()),
+                ("compareTo", compare().optional().describe("What each figure that compares is compared with: the period before it (the default) or the same period a year earlier.")),
+                ("timeZone", known_time_zone().optional()),
+                ("quick", quick_filters().optional()),
             ]),
             output: z::object([
                 ("id", ID.clone()),
@@ -1490,7 +1580,6 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 agents_at_run_time: true,
             }),
             permission: perm(RoleAction::Export),
-            includes: vec![ZONE_READ],
             copy: CopyRule::not_applicable("An export is a file made once, not configuration."),
             examples: vec![json!({ "format": "pdf", "dashboardId": EXAMPLE_ID }), json!({ "format": "pdf", "reportId": EXAMPLE_ID })],
             handler: using(deps, export),
@@ -1503,7 +1592,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             input: z::object([
                 ("reportId", ID.clone().optional()),
                 ("dashboardId", ID.clone().optional()),
-                ("rule", recurrence()),
+                ("rule", recurrence(time_zone())),
                 ("recipients", recipients().optional()),
                 ("clients", client_recipients().optional()),
                 ("clientIds", rollup_clients().optional()),
@@ -1536,7 +1625,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             description: "Part of reports.schedules.create and update only: in the Sub-account it names, a copy of the scheduled report and its schedule to that Sub-account's own recipients, run there with the requester's rights at each run; a copy already there takes the schedule's repeat, recipients, pause or resume and take-over.",
             input: z::object([
                 ("report", z::object([("name", z::unknown()), ("sections", z::unknown()), ("period", z::unknown()), ("compare", z::unknown())])),
-                ("rule", recurrence()),
+                ("rule", recurrence(time_zone())),
                 ("recipients", recipients()),
                 ("parentId", ID.clone()),
                 ("paused", z::boolean().optional()),
@@ -1559,7 +1648,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             description: "Changes a schedule's repeat, recipients or an Account rollup's Sub-accounts, pauses or resumes it, or (Admins) takes it over, after which it runs with the Admin's rights.",
             input: z::object([
                 ("id", ID.clone()),
-                ("rule", recurrence().optional()),
+                ("rule", recurrence(time_zone()).optional()),
                 ("recipients", recipients().optional()),
                 ("clients", client_recipients().optional()),
                 ("clientIds", rollup_clients().optional()),

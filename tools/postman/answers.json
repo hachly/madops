@@ -1,0 +1,2173 @@
+{
+  "Start here / 1. Check your key": {
+    "status": 200,
+    "body": {
+      "data": {
+        "principal": {
+          "kind": "app",
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000001"
+        },
+        "user": null,
+        "account": {
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000002",
+          "name": "Harbor",
+          "kind": "agency",
+          "createdAt": "2027-01-14T20:59:29.032Z"
+        },
+        "brand": {
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000003",
+          "name": "Harbor Digital"
+        },
+        "subAccountId": "0190a4b2-7c3d-7e4f-8a5b-000000000004",
+        "country": null,
+        "currency": "USD",
+        "timeZone": "UTC",
+        "subAccounts": [],
+        "grant": null,
+        "may": []
+      },
+      "operation": null
+    }
+  },
+  "Start here / 2. List your Contacts": {
+    "status": 200,
+    "body": {
+      "data": {
+        "contacts": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000005",
+            "version": 1,
+            "firstName": "Ben",
+            "lastName": "Sample",
+            "email": "ben.sample@example.com",
+            "phone": null,
+            "emails": [
+              {
+                "value": "ben.sample@example.com",
+                "label": null,
+                "primary": true
+              }
+            ],
+            "phones": [],
+            "handles": [],
+            "type": "lead",
+            "city": null,
+            "companyName": null,
+            "dateOfBirth": null,
+            "photoFileId": null,
+            "address": null,
+            "timeZone": null,
+            "source": null,
+            "dnd": [],
+            "engagementScore": 0,
+            "ownerId": null,
+            "followerIds": [],
+            "tags": [],
+            "fields": {},
+            "createdAt": "2027-01-14T20:59:42.200Z",
+            "deletedAt": null,
+            "lastActivityAt": null,
+            "attribution": {
+              "source": null,
+              "medium": null,
+              "campaign": null,
+              "term": null,
+              "content": null,
+              "via": "manual",
+              "throughId": null
+            },
+            "emailStatus": null,
+            "emailCheckedAt": null
+          }
+        ],
+        "count": 1,
+        "cursor": null,
+        "broken": []
+      },
+      "operation": null
+    }
+  },
+  "Start here / 3. Add a Contact": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "version": 2,
+        "firstName": "Ada",
+        "lastName": "Example",
+        "email": "ada.example@example.com",
+        "phone": null,
+        "emails": [
+          {
+            "value": "ada.example@example.com",
+            "label": null,
+            "primary": true
+          }
+        ],
+        "phones": [],
+        "handles": [],
+        "type": "lead",
+        "city": null,
+        "companyName": "Example Bakery",
+        "dateOfBirth": null,
+        "photoFileId": null,
+        "address": null,
+        "timeZone": null,
+        "source": null,
+        "dnd": [],
+        "engagementScore": 0,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+            "name": "postman",
+            "color": null,
+            "category": null
+          }
+        ],
+        "fields": {},
+        "createdAt": "2027-01-14T20:59:48.094Z",
+        "deletedAt": null,
+        "lastActivityAt": null,
+        "attribution": {
+          "source": null,
+          "medium": null,
+          "campaign": null,
+          "term": null,
+          "content": null,
+          "via": "api",
+          "throughId": null
+        },
+        "emailStatus": null,
+        "emailCheckedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000008",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000009"
+      }
+    }
+  },
+  "Start here / 4. Send it again": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "version": 2,
+        "firstName": "Ada",
+        "lastName": "Example",
+        "email": "ada.example@example.com",
+        "phone": null,
+        "emails": [
+          {
+            "value": "ada.example@example.com",
+            "label": null,
+            "primary": true
+          }
+        ],
+        "phones": [],
+        "handles": [],
+        "type": "lead",
+        "city": null,
+        "companyName": "Example Bakery",
+        "dateOfBirth": null,
+        "photoFileId": null,
+        "address": null,
+        "timeZone": null,
+        "source": null,
+        "dnd": [],
+        "engagementScore": 0,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+            "name": "postman",
+            "color": null,
+            "category": null
+          }
+        ],
+        "fields": {},
+        "createdAt": "2027-01-14T20:59:48.094Z",
+        "deletedAt": null,
+        "lastActivityAt": null,
+        "attribution": {
+          "source": null,
+          "medium": null,
+          "campaign": null,
+          "term": null,
+          "content": null,
+          "via": "api",
+          "throughId": null
+        },
+        "emailStatus": null,
+        "emailCheckedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000008",
+        "replayed": true,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000009"
+      }
+    }
+  },
+  "Contacts / Add or update a Contact": {
+    "status": 200,
+    "body": {
+      "data": {
+        "result": "updated",
+        "contact": {
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+          "version": 3,
+          "firstName": "Ada",
+          "lastName": "Example",
+          "email": "ada.example@example.com",
+          "phone": null,
+          "emails": [
+            {
+              "value": "ada.example@example.com",
+              "label": null,
+              "primary": true
+            }
+          ],
+          "phones": [],
+          "handles": [],
+          "type": "lead",
+          "city": "Leeds",
+          "companyName": "Example Bakery",
+          "dateOfBirth": null,
+          "photoFileId": null,
+          "address": null,
+          "timeZone": null,
+          "source": "website",
+          "dnd": [],
+          "engagementScore": 0,
+          "ownerId": null,
+          "followerIds": [],
+          "tags": [
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+              "name": "postman",
+              "color": null,
+              "category": null
+            },
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000010",
+              "name": "newsletter",
+              "color": null,
+              "category": null
+            }
+          ],
+          "fields": {},
+          "createdAt": "2027-01-14T20:59:48.094Z",
+          "deletedAt": null,
+          "lastActivityAt": null,
+          "attribution": {
+            "source": null,
+            "medium": null,
+            "campaign": null,
+            "term": null,
+            "content": null,
+            "via": "api",
+            "throughId": null
+          },
+          "emailStatus": null,
+          "emailCheckedAt": null
+        },
+        "skipped": []
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000011",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000012"
+      }
+    }
+  },
+  "Contacts / Find a Contact by email": {
+    "status": 200,
+    "body": {
+      "data": {
+        "contacts": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+            "version": 3,
+            "firstName": "Ada",
+            "lastName": "Example",
+            "email": "ada.example@example.com",
+            "phone": null,
+            "emails": [
+              {
+                "value": "ada.example@example.com",
+                "label": null,
+                "primary": true
+              }
+            ],
+            "phones": [],
+            "handles": [],
+            "type": "lead",
+            "city": "Leeds",
+            "companyName": "Example Bakery",
+            "dateOfBirth": null,
+            "photoFileId": null,
+            "address": null,
+            "timeZone": null,
+            "source": "website",
+            "dnd": [],
+            "engagementScore": 0,
+            "ownerId": null,
+            "followerIds": [],
+            "tags": [
+              {
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+                "name": "postman",
+                "color": null,
+                "category": null
+              },
+              {
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000010",
+                "name": "newsletter",
+                "color": null,
+                "category": null
+              }
+            ],
+            "fields": {},
+            "createdAt": "2027-01-14T20:59:48.094Z",
+            "deletedAt": null,
+            "lastActivityAt": null,
+            "attribution": {
+              "source": null,
+              "medium": null,
+              "campaign": null,
+              "term": null,
+              "content": null,
+              "via": "api",
+              "throughId": null
+            },
+            "emailStatus": null,
+            "emailCheckedAt": null
+          }
+        ],
+        "count": 1,
+        "cursor": null,
+        "broken": []
+      },
+      "operation": null
+    }
+  },
+  "Contacts / Read a Contact": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "version": 3,
+        "firstName": "Ada",
+        "lastName": "Example",
+        "email": "ada.example@example.com",
+        "phone": null,
+        "emails": [
+          {
+            "value": "ada.example@example.com",
+            "label": null,
+            "primary": true
+          }
+        ],
+        "phones": [],
+        "handles": [],
+        "type": "lead",
+        "city": "Leeds",
+        "companyName": "Example Bakery",
+        "dateOfBirth": null,
+        "photoFileId": null,
+        "address": null,
+        "timeZone": null,
+        "source": "website",
+        "dnd": [],
+        "engagementScore": 0,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+            "name": "postman",
+            "color": null,
+            "category": null
+          },
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000010",
+            "name": "newsletter",
+            "color": null,
+            "category": null
+          }
+        ],
+        "fields": {},
+        "createdAt": "2027-01-14T20:59:48.094Z",
+        "deletedAt": null,
+        "lastActivityAt": null,
+        "attribution": {
+          "source": null,
+          "medium": null,
+          "campaign": null,
+          "term": null,
+          "content": null,
+          "via": "api",
+          "throughId": null
+        },
+        "emailStatus": null,
+        "emailCheckedAt": null
+      },
+      "operation": null
+    }
+  },
+  "Contacts / Edit a Contact": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "version": 4,
+        "firstName": "Ada",
+        "lastName": "Example",
+        "email": "ada.example@example.com",
+        "phone": null,
+        "emails": [
+          {
+            "value": "ada.example@example.com",
+            "label": null,
+            "primary": true
+          }
+        ],
+        "phones": [],
+        "handles": [],
+        "type": "customer",
+        "city": "York",
+        "companyName": "Example Bakery",
+        "dateOfBirth": null,
+        "photoFileId": null,
+        "address": null,
+        "timeZone": null,
+        "source": "website",
+        "dnd": [],
+        "engagementScore": 0,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+            "name": "postman",
+            "color": null,
+            "category": null
+          },
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000010",
+            "name": "newsletter",
+            "color": null,
+            "category": null
+          }
+        ],
+        "fields": {},
+        "createdAt": "2027-01-14T20:59:48.094Z",
+        "deletedAt": null,
+        "lastActivityAt": null,
+        "attribution": {
+          "source": null,
+          "medium": null,
+          "campaign": null,
+          "term": null,
+          "content": null,
+          "via": "api",
+          "throughId": null
+        },
+        "emailStatus": null,
+        "emailCheckedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000013",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000014"
+      }
+    }
+  },
+  "Contacts / Add a note": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000015",
+        "recordIds": [
+          "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+        ],
+        "body": "Asked for a price list. Call back on Friday.",
+        "attachments": [],
+        "mentionIds": [],
+        "unnotified": [],
+        "version": 1,
+        "createdBy": {
+          "kind": "app",
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000001"
+        },
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000016",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000017"
+      }
+    }
+  },
+  "Companies / Add a Company": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000018",
+        "version": 1,
+        "name": "Example Bakery",
+        "domain": "bakery-example.example.com",
+        "phone": null,
+        "email": null,
+        "city": "Leeds",
+        "address": null,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [],
+        "fields": {},
+        "autoCreated": false,
+        "contactCount": 0,
+        "createdAt": "2027-01-14T20:59:59.330Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000019",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000020"
+      }
+    }
+  },
+  "Companies / List Companies": {
+    "status": 200,
+    "body": {
+      "data": {
+        "companies": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000018",
+            "version": 1,
+            "name": "Example Bakery",
+            "domain": "bakery-example.example.com",
+            "phone": null,
+            "email": null,
+            "city": "Leeds",
+            "address": null,
+            "ownerId": null,
+            "followerIds": [],
+            "tags": [],
+            "fields": {},
+            "autoCreated": false,
+            "contactCount": 0,
+            "createdAt": "2027-01-14T20:59:59.330Z",
+            "deletedAt": null
+          }
+        ],
+        "count": 1,
+        "cursor": null
+      },
+      "operation": null
+    }
+  },
+  "Companies / Read a Company": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000018",
+        "version": 1,
+        "name": "Example Bakery",
+        "domain": "bakery-example.example.com",
+        "phone": null,
+        "email": null,
+        "city": "Leeds",
+        "address": null,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [],
+        "fields": {},
+        "autoCreated": false,
+        "contactCount": 0,
+        "createdAt": "2027-01-14T20:59:59.330Z",
+        "deletedAt": null
+      },
+      "operation": null
+    }
+  },
+  "Companies / Edit a Company": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000018",
+        "version": 2,
+        "name": "Example Bakery",
+        "domain": "bakery-example.example.com",
+        "phone": "+442079460123",
+        "email": null,
+        "city": "York",
+        "address": null,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [],
+        "fields": {},
+        "autoCreated": false,
+        "contactCount": 0,
+        "createdAt": "2027-01-14T20:59:59.330Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000021",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000022"
+      }
+    }
+  },
+  "Opportunities / List pipelines": {
+    "status": 200,
+    "body": {
+      "data": {
+        "pipelines": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000023",
+            "version": 1,
+            "name": "Sales",
+            "position": 0,
+            "stages": [
+              {
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+                "name": "New",
+                "color": null,
+                "probability": null,
+                "inReports": true,
+                "position": 0
+              },
+              {
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000025",
+                "name": "Proposal",
+                "color": null,
+                "probability": 50,
+                "inReports": true,
+                "position": 1
+              },
+              {
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000026",
+                "name": "Negotiation",
+                "color": null,
+                "probability": null,
+                "inReports": true,
+                "position": 2
+              }
+            ],
+            "visibleTo": null,
+            "ownProbability": false,
+            "deletedAt": null
+          }
+        ]
+      },
+      "operation": null
+    }
+  },
+  "Opportunities / Add an Opportunity": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000027",
+        "version": 1,
+        "name": "New website",
+        "pipelineId": "0190a4b2-7c3d-7e4f-8a5b-000000000023",
+        "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+        "stageEnteredAt": "2027-01-14T21:00:07.074Z",
+        "stageHistory": [
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+            "enteredAt": "2027-01-14T21:00:07.074Z"
+          }
+        ],
+        "status": "open",
+        "statusChangedAt": "2027-01-14T21:00:07.074Z",
+        "lostReason": null,
+        "value": {
+          "amountMicros": 750500000,
+          "currency": "USD"
+        },
+        "ownerId": null,
+        "followerIds": [],
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "companyId": null,
+        "expectedCloseDate": null,
+        "closedOn": null,
+        "source": null,
+        "probability": null,
+        "forecastProbability": 0,
+        "closeDateSlips": 0,
+        "closeDateSlipDays": 0,
+        "daysSinceStageChange": 0,
+        "daysSinceStatusChange": 0,
+        "daysSinceUpdate": 0,
+        "tags": [],
+        "fields": {},
+        "createdAt": "2027-01-14T21:00:07.049Z",
+        "updatedAt": "2027-01-14T21:00:07.049Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000028",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000029"
+      }
+    }
+  },
+  "Opportunities / List Opportunities": {
+    "status": 200,
+    "body": {
+      "data": {
+        "opportunities": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000027",
+            "version": 1,
+            "name": "New website",
+            "pipelineId": "0190a4b2-7c3d-7e4f-8a5b-000000000023",
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+            "stageEnteredAt": "2027-01-14T21:00:07.074Z",
+            "stageHistory": [
+              {
+                "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+                "enteredAt": "2027-01-14T21:00:07.074Z"
+              }
+            ],
+            "status": "open",
+            "statusChangedAt": "2027-01-14T21:00:07.074Z",
+            "lostReason": null,
+            "value": {
+              "amountMicros": 750500000,
+              "currency": "USD"
+            },
+            "ownerId": null,
+            "followerIds": [],
+            "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+            "companyId": null,
+            "expectedCloseDate": null,
+            "closedOn": null,
+            "source": null,
+            "probability": null,
+            "forecastProbability": 0,
+            "closeDateSlips": 0,
+            "closeDateSlipDays": 0,
+            "daysSinceStageChange": 0,
+            "daysSinceStatusChange": 0,
+            "daysSinceUpdate": 0,
+            "tags": [],
+            "fields": {},
+            "createdAt": "2027-01-14T21:00:07.049Z",
+            "updatedAt": "2027-01-14T21:00:07.049Z",
+            "deletedAt": null
+          }
+        ],
+        "count": 1,
+        "cursor": null,
+        "stages": [
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+            "count": 1,
+            "total": {
+              "amountMicros": 750500000,
+              "currency": "USD"
+            }
+          },
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000025",
+            "count": 0,
+            "total": {
+              "amountMicros": 0,
+              "currency": "USD"
+            }
+          },
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000026",
+            "count": 0,
+            "total": {
+              "amountMicros": 0,
+              "currency": "USD"
+            }
+          }
+        ],
+        "cardFields": []
+      },
+      "operation": null
+    }
+  },
+  "Opportunities / Move an Opportunity": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000027",
+        "version": 2,
+        "name": "New website",
+        "pipelineId": "0190a4b2-7c3d-7e4f-8a5b-000000000023",
+        "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000025",
+        "stageEnteredAt": "2027-01-14T21:00:10.193Z",
+        "stageHistory": [
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+            "enteredAt": "2027-01-14T21:00:07.074Z"
+          },
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000025",
+            "enteredAt": "2027-01-14T21:00:10.193Z"
+          }
+        ],
+        "status": "open",
+        "statusChangedAt": "2027-01-14T21:00:07.074Z",
+        "lostReason": null,
+        "value": {
+          "amountMicros": 750500000,
+          "currency": "USD"
+        },
+        "ownerId": null,
+        "followerIds": [],
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "companyId": null,
+        "expectedCloseDate": null,
+        "closedOn": null,
+        "source": null,
+        "probability": null,
+        "forecastProbability": 50,
+        "closeDateSlips": 0,
+        "closeDateSlipDays": 0,
+        "daysSinceStageChange": 0,
+        "daysSinceStatusChange": 0,
+        "daysSinceUpdate": 0,
+        "tags": [],
+        "fields": {},
+        "createdAt": "2027-01-14T21:00:07.049Z",
+        "updatedAt": "2027-01-14T21:00:10.171Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000030",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000031"
+      }
+    }
+  },
+  "Opportunities / Mark an Opportunity won": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000027",
+        "version": 3,
+        "name": "New website",
+        "pipelineId": "0190a4b2-7c3d-7e4f-8a5b-000000000023",
+        "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000025",
+        "stageEnteredAt": "2027-01-14T21:00:10.193Z",
+        "stageHistory": [
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000024",
+            "enteredAt": "2027-01-14T21:00:07.074Z"
+          },
+          {
+            "stageId": "0190a4b2-7c3d-7e4f-8a5b-000000000025",
+            "enteredAt": "2027-01-14T21:00:10.193Z"
+          }
+        ],
+        "status": "won",
+        "statusChangedAt": "2027-01-14T21:00:11.745Z",
+        "lostReason": null,
+        "value": {
+          "amountMicros": 750500000,
+          "currency": "USD"
+        },
+        "ownerId": null,
+        "followerIds": [],
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "companyId": null,
+        "expectedCloseDate": null,
+        "closedOn": "2027-01-14",
+        "source": null,
+        "probability": null,
+        "forecastProbability": 50,
+        "closeDateSlips": 0,
+        "closeDateSlipDays": 0,
+        "daysSinceStageChange": 0,
+        "daysSinceStatusChange": 0,
+        "daysSinceUpdate": 0,
+        "tags": [],
+        "fields": {},
+        "createdAt": "2027-01-14T21:00:07.049Z",
+        "updatedAt": "2027-01-14T21:00:11.735Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000032",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000033"
+      }
+    }
+  },
+  "Tasks / Add a Task": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000034",
+        "version": 1,
+        "title": "Call Ada back",
+        "description": "She prefers mornings.",
+        "assigneeIds": [],
+        "dueAt": "2027-01-17T21:00:13.273Z",
+        "priority": "high",
+        "statusId": "0190a4b2-7c3d-7e4f-8a5b-000000000035",
+        "done": false,
+        "completedAt": null,
+        "completedBy": null,
+        "overdue": false,
+        "projectId": null,
+        "parentId": null,
+        "subtasks": {
+          "total": 0,
+          "done": 0
+        },
+        "waitsOn": [],
+        "blocks": [],
+        "recordIds": [
+          "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+        ],
+        "reminders": [],
+        "seriesId": null,
+        "followerIds": [],
+        "tags": [],
+        "fields": {},
+        "createdAt": "2027-01-14T21:00:13.292Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000036",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000037"
+      }
+    }
+  },
+  "Tasks / List Tasks": {
+    "status": 200,
+    "body": {
+      "data": {
+        "tasks": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000034",
+            "version": 1,
+            "title": "Call Ada back",
+            "description": "She prefers mornings.",
+            "assigneeIds": [],
+            "dueAt": "2027-01-17T21:00:13.273Z",
+            "priority": "high",
+            "statusId": "0190a4b2-7c3d-7e4f-8a5b-000000000035",
+            "done": false,
+            "completedAt": null,
+            "completedBy": null,
+            "overdue": false,
+            "projectId": null,
+            "parentId": null,
+            "subtasks": {
+              "total": 0,
+              "done": 0
+            },
+            "waitsOn": [],
+            "blocks": [],
+            "recordIds": [
+              "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+            ],
+            "reminders": [],
+            "seriesId": null,
+            "followerIds": [],
+            "tags": [],
+            "fields": {},
+            "createdAt": "2027-01-14T21:00:13.292Z",
+            "deletedAt": null
+          }
+        ],
+        "count": 1,
+        "cursor": null
+      },
+      "operation": null
+    }
+  },
+  "Tasks / Edit a Task": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000034",
+        "version": 2,
+        "title": "Call Ada back",
+        "description": "She prefers mornings.",
+        "assigneeIds": [],
+        "dueAt": "2027-01-17T21:00:13.273Z",
+        "priority": "normal",
+        "statusId": "0190a4b2-7c3d-7e4f-8a5b-000000000035",
+        "done": false,
+        "completedAt": null,
+        "completedBy": null,
+        "overdue": false,
+        "projectId": null,
+        "parentId": null,
+        "subtasks": {
+          "total": 0,
+          "done": 0
+        },
+        "waitsOn": [],
+        "blocks": [],
+        "recordIds": [
+          "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+        ],
+        "reminders": [],
+        "seriesId": null,
+        "followerIds": [],
+        "tags": [],
+        "fields": {},
+        "createdAt": "2027-01-14T21:00:13.292Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000038",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000039"
+      }
+    }
+  },
+  "Tasks / Complete a Task": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000034",
+        "version": 3,
+        "title": "Call Ada back",
+        "description": "She prefers mornings.",
+        "assigneeIds": [],
+        "dueAt": "2027-01-17T21:00:13.273Z",
+        "priority": "normal",
+        "statusId": "0190a4b2-7c3d-7e4f-8a5b-000000000040",
+        "done": true,
+        "completedAt": "2027-01-14T21:00:18.016Z",
+        "completedBy": null,
+        "overdue": false,
+        "projectId": null,
+        "parentId": null,
+        "subtasks": {
+          "total": 0,
+          "done": 0
+        },
+        "waitsOn": [],
+        "blocks": [],
+        "recordIds": [
+          "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+        ],
+        "reminders": [],
+        "seriesId": null,
+        "followerIds": [],
+        "tags": [],
+        "fields": {},
+        "createdAt": "2027-01-14T21:00:13.292Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000041",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000042"
+      }
+    }
+  },
+  "Conversations / Send an email": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000043",
+        "conversationId": "0190a4b2-7c3d-7e4f-8a5b-000000000044",
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "kind": "message",
+        "direction": "outbound",
+        "channel": "email",
+        "channelAccountId": null,
+        "from": "no-reply@send.mail.example.net",
+        "to": [
+          "ada.example@example.com"
+        ],
+        "cc": [],
+        "bcc": [],
+        "notSentTo": [],
+        "subject": "Your price list",
+        "body": "Hi Ada, here is the price list you asked for.",
+        "attachments": [],
+        "status": "queued",
+        "statusDetail": null,
+        "statusReason": null,
+        "statusHistory": [
+          {
+            "status": "queued",
+            "at": "2027-01-14T21:00:19.780Z"
+          }
+        ],
+        "replyTo": "r-example@reply.mail.example.net",
+        "mailboxId": null,
+        "purpose": "informational:conversation",
+        "at": "2027-01-14T21:00:19.780Z",
+        "scheduledFor": null,
+        "author": {
+          "kind": "app",
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000001"
+        },
+        "writtenByAi": false,
+        "aiAgentName": null,
+        "comment": null,
+        "inReplyTo": null,
+        "shared": null,
+        "reactions": [],
+        "edits": [],
+        "unsentAt": null,
+        "commentReply": null,
+        "providerTag": null,
+        "authentication": null,
+        "call": null,
+        "rating": null,
+        "ticketId": null,
+        "editedAt": null,
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000045",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000046"
+      }
+    }
+  },
+  "Conversations / Open the inbox": {
+    "status": 200,
+    "body": {
+      "data": {
+        "conversations": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000044",
+            "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+            "channel": "email",
+            "channelAccountId": null,
+            "replyChannel": null,
+            "status": "open",
+            "snoozedUntil": null,
+            "starred": false,
+            "unreadCount": 0,
+            "assigneeId": null,
+            "lastMessage": {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000043",
+              "kind": "message",
+              "direction": "outbound",
+              "body": "Hi Ada, here is the price list you asked for.",
+              "at": "2027-01-14T21:00:19.780Z",
+              "status": "sent",
+              "call": null,
+              "byAi": false,
+              "aiAgentName": null,
+              "files": 0,
+              "shared": null
+            },
+            "lastActivityAt": "2027-01-14T21:00:19.780Z",
+            "openTicketId": null,
+            "waitingSince": null,
+            "sla": "none",
+            "contactVerified": true,
+            "alsoMatchedContactIds": [],
+            "draft": null,
+            "createdAt": "2027-01-14T21:00:19.586Z",
+            "deletedAt": null
+          }
+        ],
+        "count": 1,
+        "unreadTotal": 0,
+        "views": [],
+        "cursor": null
+      },
+      "operation": null
+    }
+  },
+  "Conversations / Read a conversation": {
+    "status": 200,
+    "body": {
+      "data": {
+        "messages": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000043",
+            "conversationId": "0190a4b2-7c3d-7e4f-8a5b-000000000044",
+            "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+            "kind": "message",
+            "direction": "outbound",
+            "channel": "email",
+            "channelAccountId": null,
+            "from": "no-reply@send.mail.example.net",
+            "to": [
+              "ada.example@example.com"
+            ],
+            "cc": [],
+            "bcc": [],
+            "notSentTo": [],
+            "subject": "Your price list",
+            "body": "Hi Ada, here is the price list you asked for.",
+            "attachments": [],
+            "status": "sent",
+            "statusDetail": "Sent; delivery is not yet confirmed by the provider.",
+            "statusReason": null,
+            "statusHistory": [
+              {
+                "status": "queued",
+                "at": "2027-01-14T21:00:19.780Z"
+              },
+              {
+                "status": "sent",
+                "at": "2027-01-14T21:00:19.873Z"
+              }
+            ],
+            "replyTo": "r-example@reply.mail.example.net",
+            "mailboxId": null,
+            "purpose": "informational:conversation",
+            "at": "2027-01-14T21:00:19.780Z",
+            "scheduledFor": null,
+            "author": {
+              "kind": "app",
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000001"
+            },
+            "writtenByAi": false,
+            "aiAgentName": null,
+            "comment": null,
+            "inReplyTo": null,
+            "shared": null,
+            "reactions": [],
+            "edits": [],
+            "unsentAt": null,
+            "commentReply": null,
+            "providerTag": null,
+            "authentication": null,
+            "call": null,
+            "rating": null,
+            "ticketId": null,
+            "editedAt": null,
+            "deletedAt": null
+          }
+        ],
+        "cursor": null
+      },
+      "operation": null
+    }
+  },
+  "Conversations / Close a conversation": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000044",
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "channel": "email",
+        "channelAccountId": null,
+        "replyChannel": null,
+        "status": "closed",
+        "snoozedUntil": null,
+        "starred": false,
+        "unreadCount": 0,
+        "assigneeId": null,
+        "lastMessage": {
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000043",
+          "kind": "message",
+          "direction": "outbound",
+          "body": "Hi Ada, here is the price list you asked for.",
+          "at": "2027-01-14T21:00:19.780Z",
+          "status": "sent",
+          "call": null,
+          "byAi": false,
+          "aiAgentName": null,
+          "files": 0,
+          "shared": null
+        },
+        "lastActivityAt": "2027-01-14T21:00:19.780Z",
+        "openTicketId": null,
+        "waitingSince": null,
+        "sla": "none",
+        "contactVerified": true,
+        "alsoMatchedContactIds": [],
+        "draft": null,
+        "createdAt": "2027-01-14T21:00:19.586Z",
+        "deletedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000047",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000048"
+      }
+    }
+  },
+  "Calendars / List Calendars": {
+    "status": 200,
+    "body": {
+      "data": {
+        "calendars": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000049",
+            "name": "Intro call",
+            "link": "/book/c-example",
+            "timeZone": "Europe/London",
+            "followsBusiness": false,
+            "preset": null,
+            "durationMinutes": 30,
+            "durations": [
+              30
+            ],
+            "slotIntervalMinutes": 30,
+            "seats": 1,
+            "assignment": {
+              "mode": "one",
+              "userIds": [],
+              "bookerPicks": false
+            },
+            "goneUserIds": [],
+            "resources": null,
+            "hours": {
+              "timeZone": "Europe/London",
+              "weekly": [
+                {
+                  "day": "mon",
+                  "windows": [
+                    {
+                      "opens": "09:00",
+                      "closes": "17:00"
+                    }
+                  ]
+                },
+                {
+                  "day": "tue",
+                  "windows": [
+                    {
+                      "opens": "09:00",
+                      "closes": "17:00"
+                    }
+                  ]
+                },
+                {
+                  "day": "wed",
+                  "windows": [
+                    {
+                      "opens": "09:00",
+                      "closes": "17:00"
+                    }
+                  ]
+                }
+              ],
+              "exceptions": []
+            },
+            "bufferBeforeMinutes": 0,
+            "bufferAfterMinutes": 0,
+            "noticeMinutes": 0,
+            "windowDays": 60,
+            "payment": null,
+            "rental": null,
+            "locations": [],
+            "selfServiceUntilHours": null,
+            "fixedTimeZone": false,
+            "form": {
+              "fields": [],
+              "consent": null
+            },
+            "active": true,
+            "bindings": [],
+            "confirmations": [
+              {
+                "channel": "email",
+                "channelAccountId": null,
+                "body": "You are booked for {{booking.calendar}} on {{booking.start}}.\n{{booking.location}}\nChange or cancel: {{booking.manageLink}}",
+                "templateId": null,
+                "variables": {},
+                "from": null,
+                "subject": "Booked: {{booking.calendar}}"
+              }
+            ],
+            "notifyStaff": true,
+            "reminders": [],
+            "reminderWindow": null,
+            "cancellationMessages": null,
+            "rescheduleMessages": null,
+            "followUp": null,
+            "outsideTitle": "calendar",
+            "maxPerDay": null,
+            "allowGuests": true,
+            "redirectUrl": null,
+            "description": null,
+            "color": null,
+            "published": true,
+            "notifyEmails": [],
+            "product": null,
+            "customSlug": "intro-call",
+            "deletedAt": null
+          }
+        ]
+      },
+      "operation": null
+    }
+  },
+  "Calendars / Find free times": {
+    "status": 200,
+    "body": {
+      "data": {
+        "timeZone": "Europe/London",
+        "slots": [
+          {
+            "start": "2027-01-15T09:00:00.000Z",
+            "end": "2027-01-15T09:30:00.000Z",
+            "local": {
+              "date": "2027-01-15",
+              "time": "09:00",
+              "offset": "+00:00"
+            },
+            "label": "09:00 GMT",
+            "seatsLeft": null,
+            "userIds": [],
+            "resourceIds": []
+          },
+          {
+            "start": "2027-01-15T09:30:00.000Z",
+            "end": "2027-01-15T10:00:00.000Z",
+            "local": {
+              "date": "2027-01-15",
+              "time": "09:30",
+              "offset": "+00:00"
+            },
+            "label": "09:30 GMT",
+            "seatsLeft": null,
+            "userIds": [],
+            "resourceIds": []
+          },
+          {
+            "start": "2027-01-15T10:00:00.000Z",
+            "end": "2027-01-15T10:30:00.000Z",
+            "local": {
+              "date": "2027-01-15",
+              "time": "10:00",
+              "offset": "+00:00"
+            },
+            "label": "10:00 GMT",
+            "seatsLeft": null,
+            "userIds": [],
+            "resourceIds": []
+          }
+        ],
+        "narrowedBy": null
+      },
+      "operation": null
+    }
+  },
+  "Calendars / Book an appointment": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000050",
+        "calendarId": "0190a4b2-7c3d-7e4f-8a5b-000000000049",
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "title": null,
+        "bookedAs": null,
+        "status": "booked",
+        "start": "2027-01-15T09:00:00.000Z",
+        "end": "2027-01-15T09:30:00.000Z",
+        "timeZone": "Europe/London",
+        "seats": 1,
+        "guests": [],
+        "userIds": [],
+        "resourceIds": [],
+        "series": null,
+        "holdExpiresAt": null,
+        "payment": {
+          "status": "none",
+          "paymentAccountId": null,
+          "paymentIds": [],
+          "paid": null,
+          "due": null,
+          "refunded": null
+        },
+        "location": {
+          "kind": "none",
+          "videoUrl": null,
+          "phone": null,
+          "address": null
+        },
+        "lines": [],
+        "total": null,
+        "reminders": [],
+        "noteIds": [],
+        "answers": {},
+        "imported": false,
+        "outsideEventId": null,
+        "source": "app",
+        "reschedules": 0,
+        "opportunityId": null,
+        "selfService": {
+          "token": "example",
+          "link": "https://app.harbor-digital.example/book/manage/0190a4b2-7c3d-7e4f-8a5b-000000000050/example"
+        },
+        "createdAt": "2027-01-14T21:00:29.083Z",
+        "cancelledAt": null,
+        "occurrences": [],
+        "checkout": null,
+        "visit": []
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000051",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000052"
+      }
+    }
+  },
+  "Calendars / List appointments": {
+    "status": 200,
+    "body": {
+      "data": {
+        "bookings": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000050",
+            "calendarId": "0190a4b2-7c3d-7e4f-8a5b-000000000049",
+            "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+            "title": null,
+            "bookedAs": null,
+            "status": "booked",
+            "start": "2027-01-15T09:00:00.000Z",
+            "end": "2027-01-15T09:30:00.000Z",
+            "timeZone": "Europe/London",
+            "seats": 1,
+            "guests": [],
+            "userIds": [],
+            "resourceIds": [],
+            "series": null,
+            "holdExpiresAt": null,
+            "payment": {
+              "status": "none",
+              "paymentAccountId": null,
+              "paymentIds": [],
+              "paid": null,
+              "due": null,
+              "refunded": null
+            },
+            "location": {
+              "kind": "none",
+              "videoUrl": null,
+              "phone": null,
+              "address": null
+            },
+            "lines": [],
+            "total": null,
+            "reminders": [],
+            "noteIds": [],
+            "answers": {},
+            "imported": false,
+            "outsideEventId": null,
+            "source": "app",
+            "reschedules": 0,
+            "opportunityId": null,
+            "selfService": {
+              "token": "example",
+              "link": "https://app.harbor-digital.example/book/manage/0190a4b2-7c3d-7e4f-8a5b-000000000050/example"
+            },
+            "createdAt": "2027-01-14T21:00:29.083Z",
+            "cancelledAt": null,
+            "display": {
+              "timeZone": "UTC",
+              "start": {
+                "date": "2027-01-15",
+                "time": "09:00",
+                "offset": "+00:00"
+              }
+            }
+          }
+        ],
+        "cursor": null,
+        "busy": []
+      },
+      "operation": null
+    }
+  },
+  "Calendars / Cancel an appointment": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000050",
+        "calendarId": "0190a4b2-7c3d-7e4f-8a5b-000000000049",
+        "contactId": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "title": null,
+        "bookedAs": null,
+        "status": "cancelled",
+        "start": "2027-01-15T09:00:00.000Z",
+        "end": "2027-01-15T09:30:00.000Z",
+        "timeZone": "Europe/London",
+        "seats": 1,
+        "guests": [],
+        "userIds": [],
+        "resourceIds": [],
+        "series": null,
+        "holdExpiresAt": null,
+        "payment": {
+          "status": "none",
+          "paymentAccountId": null,
+          "paymentIds": [],
+          "paid": null,
+          "due": null,
+          "refunded": null
+        },
+        "location": {
+          "kind": "none",
+          "videoUrl": null,
+          "phone": null,
+          "address": null
+        },
+        "lines": [],
+        "total": null,
+        "reminders": [],
+        "noteIds": [],
+        "answers": {},
+        "imported": false,
+        "outsideEventId": null,
+        "source": "app",
+        "reschedules": 0,
+        "opportunityId": null,
+        "selfService": {
+          "token": "example",
+          "link": "https://app.harbor-digital.example/book/manage/0190a4b2-7c3d-7e4f-8a5b-000000000050/example"
+        },
+        "createdAt": "2027-01-14T21:00:29.083Z",
+        "cancelledAt": "2027-01-14T21:00:32.223Z",
+        "occurrences": []
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000053",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000054"
+      }
+    }
+  },
+  "Workflows / List published workflows": {
+    "status": 200,
+    "body": {
+      "data": {
+        "workflows": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000055",
+            "name": "Welcome series",
+            "type": "marketing",
+            "status": "published",
+            "folderId": null,
+            "folderPath": [],
+            "liveVersion": 1,
+            "lastPublished": {
+              "number": 1,
+              "publishedAt": "2027-01-14T20:59:42.017Z",
+              "publishedBy": {
+                "kind": "user",
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000056"
+              },
+              "onBehalfOf": null,
+              "kind": "publish",
+              "copiedFrom": null
+            },
+            "counts": {
+              "active": 0,
+              "finished": 0
+            },
+            "createdAt": "2027-01-14T20:59:41.962Z",
+            "deletedAt": null,
+            "triggers": [],
+            "updatedAt": "2027-01-14T20:59:42.159Z",
+            "updatedBy": {
+              "kind": "user",
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000056"
+            },
+            "deletedBy": null
+          }
+        ],
+        "cursor": null,
+        "count": 1,
+        "folders": []
+      },
+      "operation": null
+    }
+  },
+  "Workflows / Add a Contact to a workflow": {
+    "status": 200,
+    "body": {
+      "data": {
+        "enrolled": [
+          "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+        ],
+        "skipped": [],
+        "enrollments": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000057",
+            "workflowId": "0190a4b2-7c3d-7e4f-8a5b-000000000055",
+            "workflowName": "Welcome series",
+            "version": 1,
+            "record": {
+              "kind": "contact",
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+            },
+            "status": "active",
+            "currentStepId": "wait1",
+            "waitingOn": null,
+            "startedBy": {
+              "kind": "app",
+              "principal": {
+                "kind": "app",
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000001"
+              },
+              "triggerId": null,
+              "eventId": null,
+              "workflowId": null
+            },
+            "startedAt": "2027-01-14T21:00:35.413Z",
+            "endedAt": null,
+            "endReason": null,
+            "endedBy": null,
+            "failed": false,
+            "test": false
+          }
+        ]
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000058",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000059"
+      }
+    }
+  },
+  "Workflows / See who is in a workflow": {
+    "status": 200,
+    "body": {
+      "data": {
+        "enrollments": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000057",
+            "workflowId": "0190a4b2-7c3d-7e4f-8a5b-000000000055",
+            "workflowName": "Welcome series",
+            "version": 1,
+            "record": {
+              "kind": "contact",
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006"
+            },
+            "status": "active",
+            "currentStepId": "wait1",
+            "waitingOn": {
+              "kind": "wait",
+              "until": "2027-01-16T21:00:35.000Z",
+              "reason": "Waits 2 days, until Saturday 16 January 2027 at 21:00 (UTC time).",
+              "requestId": null
+            },
+            "startedBy": {
+              "kind": "app",
+              "principal": {
+                "kind": "app",
+                "id": "0190a4b2-7c3d-7e4f-8a5b-000000000001"
+              },
+              "triggerId": null,
+              "eventId": null,
+              "workflowId": null
+            },
+            "startedAt": "2027-01-14T21:00:35.413Z",
+            "endedAt": null,
+            "endReason": null,
+            "endedBy": null,
+            "failed": false,
+            "test": false,
+            "nextRunAt": "2027-01-16T21:00:35.000Z"
+          }
+        ],
+        "cursor": null
+      },
+      "operation": null
+    }
+  },
+  "Webhooks / Subscribe to events": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000060",
+        "subscription": {
+          "id": "0190a4b2-7c3d-7e4f-8a5b-000000000060",
+          "appId": "0190a4b2-7c3d-7e4f-8a5b-000000000001",
+          "events": [
+            "contact.updated",
+            "opportunity.stage.changed"
+          ],
+          "url": "https://hooks.example/madops",
+          "version": "2026-11-01",
+          "status": "active"
+        },
+        "signingSecret": "whsec_shown-once-keep-it-safe"
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000061",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000062"
+      }
+    }
+  },
+  "Webhooks / Make something happen": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+        "version": 5,
+        "firstName": "Ada",
+        "lastName": "Example",
+        "email": "ada.example@example.com",
+        "phone": null,
+        "emails": [
+          {
+            "value": "ada.example@example.com",
+            "label": null,
+            "primary": true
+          }
+        ],
+        "phones": [],
+        "handles": [],
+        "type": "customer",
+        "city": "Hull",
+        "companyName": "Example Bakery",
+        "dateOfBirth": null,
+        "photoFileId": null,
+        "address": null,
+        "timeZone": null,
+        "source": "website",
+        "dnd": [],
+        "engagementScore": 0,
+        "ownerId": null,
+        "followerIds": [],
+        "tags": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+            "name": "postman",
+            "color": null,
+            "category": null
+          },
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000010",
+            "name": "newsletter",
+            "color": null,
+            "category": null
+          }
+        ],
+        "fields": {},
+        "createdAt": "2027-01-14T20:59:48.094Z",
+        "deletedAt": null,
+        "lastActivityAt": "2027-01-14T21:00:32.444Z",
+        "attribution": {
+          "source": null,
+          "medium": null,
+          "campaign": null,
+          "term": null,
+          "content": null,
+          "via": "api",
+          "throughId": null
+        },
+        "emailStatus": null,
+        "emailCheckedAt": null
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000063",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000064"
+      }
+    }
+  },
+  "Webhooks / See the deliveries": {
+    "status": 200,
+    "body": {
+      "data": {
+        "deliveries": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000065",
+            "subscriptionId": "0190a4b2-7c3d-7e4f-8a5b-000000000060",
+            "eventId": "0190a4b2-7c3d-7e4f-8a5b-000000000066",
+            "event": "contact.updated",
+            "attempt": 1,
+            "at": "2027-01-14T21:00:40.372Z",
+            "result": "delivered",
+            "status": 200
+          }
+        ],
+        "cursor": null
+      },
+      "operation": null
+    }
+  },
+  "Webhooks / List your webhooks": {
+    "status": 200,
+    "body": {
+      "data": {
+        "subscriptions": [
+          {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000060",
+            "appId": "0190a4b2-7c3d-7e4f-8a5b-000000000001",
+            "events": [
+              "contact.updated",
+              "opportunity.stage.changed"
+            ],
+            "url": "https://hooks.example/madops",
+            "version": "2026-11-01",
+            "status": "active"
+          }
+        ]
+      },
+      "operation": null
+    }
+  },
+  "Webhooks / Remove a webhook": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000060",
+        "appId": "0190a4b2-7c3d-7e4f-8a5b-000000000001",
+        "events": [
+          "contact.updated",
+          "opportunity.stage.changed"
+        ],
+        "url": "https://hooks.example/madops",
+        "version": "2026-11-01",
+        "status": "active"
+      },
+      "operation": {
+        "id": "0190a4b2-7c3d-7e4f-8a5b-000000000067",
+        "replayed": false,
+        "derived": false,
+        "entryId": "0190a4b2-7c3d-7e4f-8a5b-000000000068"
+      }
+    }
+  },
+  "MCP server / 1. Register Postman": {
+    "status": 201,
+    "body": {
+      "client_id": "mfc_example-client",
+      "client_id_issued_at": 1799625600,
+      "client_name": "Postman",
+      "redirect_uris": [
+        "https://oauth.pstmn.io/v1/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "token_endpoint_auth_method": "none"
+    }
+  },
+  "MCP server / 2. Say hello": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {
+          "tools": {
+            "listChanged": false
+          }
+        },
+        "serverInfo": {
+          "name": "madops",
+          "version": "0.1.0"
+        },
+        "instructions": "This server works in a CRM: contacts, conversations, opportunities, calendars, tasks and invoices, kept per Sub-account (one business). Each call acts in one Sub-account. If this connection covers several, pass sub_account (an id or exact name) on each call that works in one, or \"all\" for a read across every one; call session_get when unsure what it covers. Search or list before you get or change something, and never guess ids: use the ids results give. Lists answer 25 at a time; pass cursor for the next page. For a question about how the app works or who may do something, call help_search. The listed tools cover common work. For anything else, call actions_search, then actions_run_read for a read or actions_run_write for a change. Send an operation_id with each change, and the same one when you retry it. Writes that send messages or charge money may ask a person first: tell the user, and call again with the approval_id once they decide."
+      }
+    }
+  },
+  "MCP server / 3. List the tools": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "tools": [
+          {
+            "name": "contacts_get",
+            "title": "Read a Contact",
+            "description": "Use this to read one Contact by its id (from contacts_list or records_search): its name, emails, phones, owner, followers, tags and custom fields.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "sub_account": {
+                  "type": "string",
+                  "description": "The Sub-account, by id or exact name, or \"all\" for a read across every one; needed when this connection covers several."
+                }
+              },
+              "required": [
+                "id"
+              ]
+            },
+            "annotations": {
+              "title": "Read a Contact",
+              "readOnlyHint": true,
+              "destructiveHint": false,
+              "idempotentHint": true,
+              "openWorldHint": false
+            }
+          }
+        ]
+      }
+    }
+  },
+  "MCP server / 4. See what you may reach": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"principal\":{\"kind\":\"connected-assistant\",\"id\":\"grant-0190a4b2-7c3d-7e4f-8a5b-000000000069\"},\"user\":{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000056\",\"name\":\"Owner of Harbor\",\"email\":\"owner-of-harbor@harbor.example\",\"language\":\"en\"},\"account\":{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000002\",\"name\":\"Harbor\",\"kind\":\"agency\",\"createdAt\":\"2027-01-14T20:59:29.032Z\"},\"brand\":{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000003\",\"name\":\"Harbor Digital\"},\"timeZone\":\"UTC\",\"subAccounts\":[{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000004\",\"name\":\"Acme\",\"roleName\":\"Owner\",\"otherBrand\":false},{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000070\",\"name\":\"Birch\",\"roleName\":\"Owner\",\"otherBrand\":false},{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000071\",\"name\":\"Cedar\",\"roleName\":\"Owner\",\"otherBrand\":false}],\"may\":[]}"
+          }
+        ],
+        "structuredContent": {
+          "principal": {
+            "kind": "connected-assistant",
+            "id": "grant-0190a4b2-7c3d-7e4f-8a5b-000000000069"
+          },
+          "user": {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000056",
+            "name": "Owner of Harbor",
+            "email": "owner-of-harbor@harbor.example",
+            "language": "en"
+          },
+          "account": {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000002",
+            "name": "Harbor",
+            "kind": "agency",
+            "createdAt": "2027-01-14T20:59:29.032Z"
+          },
+          "brand": {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000003",
+            "name": "Harbor Digital"
+          },
+          "timeZone": "UTC",
+          "subAccounts": [
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000004",
+              "name": "Acme",
+              "roleName": "Owner",
+              "otherBrand": false
+            },
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000070",
+              "name": "Birch",
+              "roleName": "Owner",
+              "otherBrand": false
+            },
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000071",
+              "name": "Cedar",
+              "roleName": "Owner",
+              "otherBrand": false
+            }
+          ],
+          "may": []
+        },
+        "isError": false
+      }
+    }
+  },
+  "MCP server / 5. List Contacts": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "In Acme. 2 contacts.\n{\"sub_account\":{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000004\",\"name\":\"Acme\"},\"contacts\":[{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000006\",\"version\":5,\"firstName\":\"Ada\",\"lastName\":\"Example\",\"emails\":[{\"value\":\"ada.example@example.com\",\"primary\":true}],\"type\":\"customer\",\"city\":\"Hull\",\"companyName\":\"Example Bakery\",\"source\":\"website\",\"engagementScore\":0,\"tags\":[{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000007\",\"name\":\"postman\"},{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000010\",\"name\":\"newsletter\"}],\"createdAt\":\"2027-01-14T20:59:48.094Z\",\"lastActivityAt\":\"2027-01-14T21:00:32.444Z\",\"attribution\":{\"via\":\"api\"}},{\"id\":\"0190a4b2-7c3d-7e4f-8a5b-000000000005\",\"version\":1,\"firstName\":\"Ben\",\"lastName\":\"Sample\",\"emails\":[{\"value\":\"ben.sample@example.com\",\"primary\":true}],\"type\":\"lead\",\"engagementScore\":0,\"createdAt\":\"2027-01-14T20:59:42.200Z\",\"attribution\":{\"via\":\"manual\"}}],\"count\":2,\"broken\":[]}"
+          }
+        ],
+        "structuredContent": {
+          "sub_account": {
+            "id": "0190a4b2-7c3d-7e4f-8a5b-000000000004",
+            "name": "Acme"
+          },
+          "contacts": [
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000006",
+              "version": 5,
+              "firstName": "Ada",
+              "lastName": "Example",
+              "emails": [
+                {
+                  "value": "ada.example@example.com",
+                  "primary": true
+                }
+              ],
+              "type": "customer",
+              "city": "Hull",
+              "companyName": "Example Bakery",
+              "source": "website",
+              "engagementScore": 0,
+              "tags": [
+                {
+                  "id": "0190a4b2-7c3d-7e4f-8a5b-000000000007",
+                  "name": "postman"
+                },
+                {
+                  "id": "0190a4b2-7c3d-7e4f-8a5b-000000000010",
+                  "name": "newsletter"
+                }
+              ],
+              "createdAt": "2027-01-14T20:59:48.094Z",
+              "lastActivityAt": "2027-01-14T21:00:32.444Z",
+              "attribution": {
+                "via": "api"
+              }
+            },
+            {
+              "id": "0190a4b2-7c3d-7e4f-8a5b-000000000005",
+              "version": 1,
+              "firstName": "Ben",
+              "lastName": "Sample",
+              "emails": [
+                {
+                  "value": "ben.sample@example.com",
+                  "primary": true
+                }
+              ],
+              "type": "lead",
+              "engagementScore": 0,
+              "createdAt": "2027-01-14T20:59:42.200Z",
+              "attribution": {
+                "via": "manual"
+              }
+            }
+          ],
+          "count": 2,
+          "broken": []
+        },
+        "isError": false
+      }
+    }
+  }
+}

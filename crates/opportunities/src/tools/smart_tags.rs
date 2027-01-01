@@ -10,18 +10,19 @@ use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::{iso_ms, same_value};
 use madops_base::record::{
-    EXAMPLE_ID, FILTER, FilterEnv, FilterEnvOptions, ID, Place, QueryOptions, Reader, check_fields, check_operators, db_of, filter_env, filter_fields, invalid, lock_key, not_found,
+    EXAMPLE_ID, FILTER, FilterEnv, FilterEnvOptions, ID, Place, QueryOptions, Reader, check_fields, check_operators, db_of, fields_read, filter_env, filter_fields, filter_read, invalid, lock_key, not_found,
     place_of, query_records, record_tool, saved_filter_env,
 };
 use madops_base::shared::js;
 use madops_base::shared::money::micros_of_amount;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
 use crate::schemas::smart_tag;
 use crate::smart_tags::{SMART_TAG_COLOURS, SMART_TAG_FIELD, SmartTagRow, SmartTagState, insert_smart_tag, load_smart_tag, load_smart_tags, log_smart_tag, write_smart_tag};
 use crate::store::{KIND, MODULE, PipelineRow, admin_here, load_pipeline, load_pipelines, sees_pipeline, settings_of, visible_pipeline};
+use madops_base::json::str_of;
 
 const SETTINGS: Permission = Permission { module: MODULE, action: RoleAction::ManageSettings };
 const NOT_COPIED: &str = "Snapshots and Shared items do not carry smart tags yet.";
@@ -80,8 +81,10 @@ fn smart_tag_out(id: &str, version: i64, state: &SmartTagState) -> Value {
     })
 }
 
-fn row_out(tag: &SmartTagRow) -> Value {
-    smart_tag_out(&tag.id, tag.version, &tag.state)
+async fn shown_out(ctx: &Ctx, place: &Place, id: &str, version: i64, state: &SmartTagState) -> Result<Value, Error> {
+    let mut out = smart_tag_out(id, version, state);
+    out["filter"] = filter_read(fields_read(ctx, place, KIND).await?.as_ref(), &state.filter);
+    Ok(out)
 }
 
 fn micros(value: &Value, path: &str) -> Result<Value, Error> {
@@ -147,7 +150,7 @@ async fn checked_rule(ctx: &Ctx, db: &Db, place: &Place, filter: &Value, ours: b
     let env = if ours { saved_filter_env(&reader) } else { reader };
     let broken = check_fields(&env, Some(filter), &[], &[], "filter")?;
     if !broken.is_empty() {
-        return Err(invalid("filter", format!("These fields were deleted: {}. Use fields that exist (custom-fields.list lists the custom ones).", broken.join(", "))).into());
+        return Err(invalid("filter", format!("These fields were deleted: {}. Choose others.", broken.join(", "))).with_next("custom-fields.list lists the custom fields.").into());
     }
     check_operators(&env, Some(filter), "filter")?;
     let rule = as_kept(&env, filter, "filter")?;
@@ -159,29 +162,25 @@ async fn checked_pipeline(ctx: &Ctx, db: &Db, place: &Place, pipeline_id: Option
     let Some(pipeline_id) = pipeline_id else { return Ok(None) };
     let p = load_pipeline(db, place, pipeline_id, false).await?;
     let seen = match &p {
-        Some(p) if p.state.deleted_at.is_none() => sees_pipeline(p, ctx.visibility.viewer_id.as_deref(), admin_here(ctx, place).await?),
+        Some(p) if p.state.deleted_at.is_none() => sees_pipeline(p, &ctx.visibility, admin_here(ctx, place).await?),
         _ => false,
     };
     match p {
         Some(p) if seen => Ok(Some(p.id)),
-        _ => Err(invalid("pipelineId", format!("There is no pipeline {pipeline_id}. List the pipelines with pipelines.list, or give null for every pipeline.")).into()),
+        _ => Err(invalid("pipelineId", "That pipeline is no longer there. Choose another one, or every pipeline.").with_next("List the pipelines with pipelines.list, or give null for every pipeline.").into()),
     }
 }
 
 fn name_free(live: &[SmartTagRow], name: &str, except: Option<&str>) -> Result<(), Error> {
     let lower = js::to_lower(name);
     if let Some(taken) = live.iter().find(|tag| Some(tag.id.as_str()) != except && js::to_lower(&tag.state.name) == lower) {
-        return Err(invalid("name", format!("There is already a smart tag named \"{}\". Choose another name, or change that one with opportunities.smart-tags.update.", taken.state.name)).into());
+        return Err(invalid("name", format!("There is already a smart tag named \"{}\". Choose another name.", taken.state.name)).with_next("Or change that one with opportunities.smart-tags.update.").into());
     }
     Ok(())
 }
 
 async fn lock_smart_tags(db: &Db, place: &Place) -> Result<(), Error> {
     lock_key(db, &["opportunity-smart-tags", &place.sub_account_id]).await
-}
-
-fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -193,9 +192,9 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let admin = admin_here(&ctx, &place).await?;
     let pipelines: HashMap<String, PipelineRow> = load_pipelines(db, &place, None, false).await?.into_iter().map(|p| (p.id.clone(), p)).collect();
-    let viewer = ctx.visibility.viewer_id.as_deref();
-    let shown: Vec<Value> = load_smart_tags(db, &place)
-        .await?
+    let tags = load_smart_tags(db, &place).await?;
+    let read = if tags.is_empty() { None } else { fields_read(&ctx, &place, KIND).await? };
+    let shown: Vec<Value> = tags
         .iter()
         .filter(|tag| match tag.state.pipeline_id.as_deref() {
             None => true,
@@ -203,10 +202,14 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 if wanted.is_some_and(|w| w != id) {
                     return false;
                 }
-                pipelines.get(id).is_some_and(|p| p.state.deleted_at.is_none() && sees_pipeline(p, viewer, admin))
+                pipelines.get(id).is_some_and(|p| p.state.deleted_at.is_none() && sees_pipeline(p, &ctx.visibility, admin))
             }
         })
-        .map(row_out)
+        .map(|tag| {
+            let mut out = smart_tag_out(&tag.id, tag.version, &tag.state);
+            out["filter"] = filter_read(read.as_ref(), &tag.state.filter);
+            out
+        })
         .collect();
     Ok(json!({ "smartTags": shown }))
 }
@@ -245,13 +248,13 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         deleted_at: None,
     };
     if let Some(held) = live.iter().find(|tag| same_value(&tag.state.to_json(), &state.to_json())) {
-        return Ok(kept(&ctx, row_out(held)));
+        return Ok(kept(&ctx, shown_out(&ctx, &place, &held.id, held.version, &held.state).await?));
     }
     name_free(&live, &name, None)?;
     let id = new_id();
     let version = insert_smart_tag(db, &place, &id, &state).await?;
     log_smart_tag(&ctx, &id, None, (&state, version));
-    Ok(smart_tag_out(&id, version, &state))
+    shown_out(&ctx, &place, &id, version, &state).await
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -264,7 +267,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if version != tag.version {
             return Err(invalid(
                 "version",
-                format!("\"{}\" was changed since version {version}: it is now version {}. Read it again with opportunities.smart-tags.list.", tag.state.name, tag.version),
+                format!("\"{}\" was changed since version {version}: it is now version {}. Open it again and save your change on top.", tag.state.name, tag.version),
             )
             .into());
         }
@@ -280,7 +283,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         next.color = color.to_owned();
     }
     if let Some(filter) = input.get("filter") {
-        if !same_value(filter, &tag.state.filter) {
+        if !same_value(filter, &filter_read(fields_read(&ctx, &place, KIND).await?.as_ref(), &tag.state.filter)) {
             next.filter = checked_rule(&ctx, db, &place, filter, false).await?;
         }
     }
@@ -291,14 +294,14 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     if same_value(&next.to_json(), &tag.state.to_json()) {
-        return Ok(kept(&ctx, row_out(&tag)));
+        return Ok(kept(&ctx, shown_out(&ctx, &place, &tag.id, tag.version, &tag.state).await?));
     }
     if next.name != tag.state.name {
         name_free(&load_smart_tags(db, &place).await?, &next.name, Some(&tag.id))?;
     }
     let version = write_smart_tag(db, &place, &tag.id, &next).await?;
     log_smart_tag(&ctx, &tag.id, Some((&tag.state, tag.version)), (&next, version));
-    Ok(smart_tag_out(&tag.id, version, &next))
+    shown_out(&ctx, &place, &tag.id, version, &next).await
 }
 
 async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -309,7 +312,7 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let next = SmartTagState { deleted_at: Some(iso_ms(ctx.now())), ..tag.state.clone() };
     let version = write_smart_tag(db, &place, &tag.id, &next).await?;
     log_smart_tag(&ctx, &tag.id, Some((&tag.state, tag.version)), (&next, version));
-    Ok(smart_tag_out(&tag.id, version, &next))
+    shown_out(&ctx, &place, &tag.id, version, &next).await
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -406,6 +409,7 @@ pub fn tools() -> Vec<Tool> {
             output: smart_tag(),
             tables: vec!["opportunity_smart_tags"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: SETTINGS,
             copy: CopyRule::not_applicable(NOT_COPIED),
             examples: vec![json!({ "id": EXAMPLE_ID })],

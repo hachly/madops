@@ -8,8 +8,10 @@ pub mod chatgpt;
 pub mod compose;
 pub mod compression;
 pub mod config;
+pub mod crashes;
 pub mod first_operator;
 pub mod first_run;
+pub mod erasing;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod hosts;
@@ -20,8 +22,8 @@ pub mod install;
 pub mod migrate;
 pub mod mime;
 pub mod sign_in;
-pub mod log;
 pub mod mcp;
+pub mod mcp_page;
 pub mod mcp_shape;
 pub mod code_mode;
 pub mod outside;
@@ -31,6 +33,7 @@ pub mod raw_inbound;
 pub mod reply;
 pub mod rest;
 pub mod routes;
+pub mod shared_address;
 pub mod signals;
 pub mod signing;
 pub mod smtp;
@@ -42,7 +45,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts, ws::WebSocketUpgrade};
 use axum::http::{HeaderMap, Method, Request as HttpRequest};
 use madops_base_core::clock::SharedClock;
@@ -56,9 +59,10 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+pub use madops_base_core::log::{self, blocking};
 pub use madops_base_identity::Request as Incoming;
 pub use reply::{Answer, Reply};
-pub use rest::{APPROVAL_ID_HEADER, OPERATION_ID_HEADER, RestRoute, SUB_ACCOUNT_HEADER, VISITOR_SESSION_HEADER, rest_route};
+pub use rest::{APPROVAL_ID_HEADER, OPERATION_ID_HEADER, RestRoute, SUB_ACCOUNT_HEADER, rest_route};
 
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MCP_PATH: &str = "/mcp";
@@ -122,16 +126,11 @@ pub fn origin_host(origin: &str) -> Option<String> {
     Some(madops_base_identity::request::js_host(&url).to_lowercase())
 }
 
-pub fn blocking<T>(work: impl FnOnce() -> T) -> T {
-    if tokio::runtime::Handle::try_current().is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread) {
-        tokio::task::block_in_place(work)
-    } else {
-        work()
-    }
-}
-
 pub(crate) fn handler_failed(error: &Error) -> Answer {
     blocking(|| eprintln!("{error}"));
+    if let Some(again) = error.may_go_again() {
+        return Reply::default().error(&again);
+    }
     Reply::default().body(500, Some("text/plain; charset=UTF-8"), b"Internal Server Error".to_vec())
 }
 
@@ -184,6 +183,7 @@ pub struct FrontParts {
     pub table: Arc<routes::RouteTable>,
     pub recipient: Option<RecipientLinks>,
     pub first: Vec<Arc<dyn hosts::FrontFirst>>,
+    pub shared_address: Option<shared_address::SharedAddress>,
     pub link_key: Option<Vec<u8>>,
     pub sign_in: sign_in::SignIn,
 }
@@ -199,6 +199,7 @@ impl Default for FrontParts {
             table: Arc::new(routes::RouteTable::default()),
             recipient: None,
             first: Vec::new(),
+            shared_address: None,
             link_key: None,
             sign_in: sign_in::SignIn::default(),
         }
@@ -236,8 +237,22 @@ pub struct Front {
     mcp_moved_from: Vec<String>,
     app_move: Option<AppMove>,
     parts: FrontParts,
+    crashes: crashes::Crashes,
     #[cfg(feature = "harness")]
     pub harness: harness::HarnessState,
+}
+
+fn come_back(page: &str) -> Answer {
+    let mut reply = Reply::default();
+    reply.header("content-type", "text/html; charset=utf-8");
+    reply.header("cache-control", "no-store");
+    reply.header("retry-after", "2");
+    reply.body(503, None, page.as_bytes().to_vec())
+}
+
+fn host_unread(error: &Error) -> Answer {
+    log::report_error("front.hosts", &error.to_string());
+    come_back(web::AWAY_PAGE)
 }
 
 fn host_of(trust: &ProxyTrust, request: &Incoming) -> String {
@@ -287,6 +302,7 @@ impl Front {
             mcp_moved_from: options.mcp_moved_from,
             app_move: options.app_move,
             parts: options.parts,
+            crashes: crashes::Crashes::default(),
             #[cfg(feature = "harness")]
             harness: harness::HarnessState::default(),
         })
@@ -306,6 +322,10 @@ impl Front {
     }
 
     async fn api_here(&self, request: Incoming) -> Answer {
+        if request.method == Method::POST && request.url.path() == crashes::PATH {
+            let address = request_origin(&request, &self.trust).and_then(|o| o.client_address).unwrap_or_default();
+            return self.crashes.answer(&request, self.clock.now(), &address);
+        }
         if let Some(answer) = self.rest.answer(&request).await {
             return answer;
         }
@@ -340,8 +360,28 @@ impl Front {
         answered
     }
 
-    pub async fn answer(&self, request: Incoming) -> Answer {
-        let host = self.host_of(&request);
+    pub async fn answer(&self, mut request: Incoming) -> Answer {
+        let mut host = self.host_of(&request);
+        if let Some(shared) = self.parts.shared_address.as_ref().filter(|shared| shared.host == host) {
+            match shared.home(&request).await {
+                Ok(Some(shared_address::Home::Host(home))) => {
+                    if request.url.set_host(Some(&home)).is_err() {
+                        return handler_failed(&Error::other("an app host is no host name"));
+                    }
+                    request.headers.remove("x-forwarded-host");
+                    host = home;
+                }
+                Ok(Some(shared_address::Home::Page(location))) => {
+                    let mut reply = Reply::default();
+                    reply.header("location", location);
+                    reply.header("cache-control", "no-store");
+                    reply.header("referrer-policy", "no-referrer");
+                    return reply.empty(302);
+                }
+                Ok(None) => {}
+                Err(error) => return handler_failed(&error),
+            }
+        }
         for first in &self.parts.first {
             if let Some(answer) = first.answer(&request, &host).await {
                 return answer;
@@ -386,11 +426,29 @@ impl Front {
         self.parts.table.probe(&request.method, request.url.path(), &|| self.host_of(request)).await
     }
 
-    async fn web_here(&self, host: &str) -> bool {
+    async fn web_here(&self, host: &str) -> Result<bool, Error> {
         match &self.parts.hosts {
-            None => true,
-            Some(hosts) => hosts.web_host(host).await.unwrap_or(false),
+            None => Ok(true),
+            Some(hosts) => hosts.web_host(host).await,
         }
+    }
+
+    async fn web_header_here(&self, host: &str) -> bool {
+        self.web_here(host).await.unwrap_or_else(|error| {
+            log::report_error("front.hosts", &error.to_string());
+            false
+        })
+    }
+
+    async fn product(&self, host: &str) -> String {
+        let named = match &self.parts.hosts {
+            Some(hosts) => hosts.product(host).await.unwrap_or_else(|error| {
+                log::report_error("front.product", &error.to_string());
+                None
+            }),
+            None => None,
+        };
+        madops_base_shared::product_name(named.as_deref())
     }
 
     async fn health(&self) -> Answer {
@@ -471,9 +529,9 @@ impl Front {
         let on_mcp_host = self.mcp_host.as_deref().is_some_and(|mcp| url.host_str().is_some_and(|h| h.to_lowercase() == mcp) && url.port().is_none_or(|p| p == 443));
         let browsing = !on_mcp_host && (method == Method::GET || head) && !url.path().starts_with("/api/") && !sign_in_path(url.path());
         let accept = madops_base_identity::request::header(&headers, "accept").map(|a| log::js_trim(&a).to_owned()).unwrap_or_default();
-        let signup_document = web::signup_document(url.path());
-        let html = accept.contains("text/html") || (signup_document && (accept.is_empty() || accept == "*/*"));
-        let vary = browsing && signup_document;
+        let linked_document = web::linked_document(url.path());
+        let html = accept.contains("text/html") || (linked_document && (accept.is_empty() || accept == "*/*"));
+        let vary = browsing && linked_document;
         let finish = |answer: Answer| {
             let mut answer = if head { answer.map(|_| Body::empty()) } else { answer };
             if vary && !answer.headers().contains_key("vary") {
@@ -483,19 +541,28 @@ impl Front {
         };
         let host = madops_base_identity::request::js_host(&url);
         if browsing && (self.parts.web.root.is_some() || html) && !self.routed(&Incoming { method: method.clone(), url: url.clone(), headers: headers.clone(), peer: None, body: None }).await {
-            if self.web_here(&host).await {
+            let ours = match self.web_here(&host).await {
+                Ok(ours) => ours,
+                Err(error) => return finish(host_unread(&error)),
+            };
+            if ours {
                 let accept_encoding = madops_base_identity::request::header(&headers, "accept-encoding").unwrap_or_default();
-                if let Some(answer) = self.parts.web.serve(&url, &accept_encoding, html).await {
+                let product = if html && self.parts.web.signup_page(&url) { Some(self.product(&host).await) } else { None };
+                if let Some(answer) = self.parts.web.serve(&url, &accept_encoding, html, product.as_deref()).await {
                     return finish(answer);
                 }
-            } else if self.parts.web.root.is_some() && html && self.pending_host(&host).await {
-                let mut reply = Reply::default();
-                reply.header("content-type", "text/html; charset=utf-8");
-                reply.header("cache-control", "no-store");
-                reply.header("retry-after", "2");
-                return finish(reply.body(503, None, web::WAITING_PAGE.as_bytes().to_vec()));
             } else if html {
-                if let Some(to) = self.page_host(url.host_str().unwrap_or_default()).await {
+                let pending = if self.parts.web.root.is_some() { self.pending_host(&host).await } else { Ok(false) };
+                match pending {
+                    Ok(true) => return finish(come_back(web::WAITING_PAGE)),
+                    Ok(false) => {}
+                    Err(error) => return finish(host_unread(&error)),
+                }
+                let to = match self.page_host(url.host_str().unwrap_or_default()).await {
+                    Ok(to) => to,
+                    Err(error) => return finish(host_unread(&error)),
+                };
+                if let Some(to) = to {
                     let mut reply = Reply::default();
                     reply.header("location", format!("https://{to}{}{}", url.path(), url.query().map(|q| format!("?{q}")).unwrap_or_default()));
                     reply.header("cache-control", "no-store");
@@ -513,7 +580,8 @@ impl Front {
         let body = if method == Method::GET || head {
             None
         } else {
-            match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+            let most = if url.path() == crashes::PATH { crashes::MAX_BYTES } else { MAX_BODY_BYTES };
+            match axum::body::to_bytes(body, most).await {
                 Ok(bytes) => Some(bytes),
                 Err(_) => return finish(reply::text(413, "request body too large")),
             }
@@ -529,7 +597,7 @@ impl Front {
             let status = answered.status().as_u16();
             let (parts, body) = answered.into_parts();
             let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
-            kept.answered(raw_inbound::Outcome::Answered(status, &bytes));
+            kept.answered(status, &bytes);
             answered = axum::http::Response::from_parts(parts, Body::from(bytes));
         }
         let here = madops_base_identity::request::js_host(&web_host);
@@ -546,30 +614,30 @@ impl Front {
                 ] {
                     reply.header(name, value);
                 }
-                if self.web_here(&here).await {
+                if self.web_header_here(&here).await {
                     reply.header("strict-transport-security", web::HSTS);
                 }
                 reply.header("content-length", NOT_FOUND_PAGE.len().to_string());
                 return finish(reply.body(404, None, NOT_FOUND_PAGE.as_bytes().to_vec()));
             }
         }
-        if !answered.headers().contains_key("strict-transport-security") && self.web_here(&here).await {
+        if !answered.headers().contains_key("strict-transport-security") && self.web_header_here(&here).await {
             answered.headers_mut().insert("strict-transport-security", axum::http::HeaderValue::from_static(web::HSTS));
         }
         finish(answered)
     }
 
-    async fn pending_host(&self, host: &str) -> bool {
+    async fn pending_host(&self, host: &str) -> Result<bool, Error> {
         match &self.parts.hosts {
-            None => false,
-            Some(hosts) => hosts.pending_host(host).await.unwrap_or(false),
+            None => Ok(false),
+            Some(hosts) => hosts.pending_host(host).await,
         }
     }
 
-    async fn page_host(&self, hostname: &str) -> Option<String> {
+    async fn page_host(&self, hostname: &str) -> Result<Option<String>, Error> {
         match &self.parts.hosts {
-            None => None,
-            Some(hosts) => hosts.page_host(hostname).await.ok().flatten(),
+            None => Ok(None),
+            Some(hosts) => hosts.page_host(hostname).await,
         }
     }
 
@@ -600,12 +668,4 @@ fn http_request_of(request: &Incoming, with_body: bool) -> HttpRequest<Body> {
     let mut built = built.body(body).unwrap_or_default();
     built.extensions_mut().insert(request.clone());
     built
-}
-
-pub fn incoming_of(request: &HttpRequest<Body>) -> Option<Incoming> {
-    request.extensions().get::<Incoming>().cloned()
-}
-
-pub async fn body_of(request: HttpRequest<Body>) -> Bytes {
-    axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await.unwrap_or_default()
 }

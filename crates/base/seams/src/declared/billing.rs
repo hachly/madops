@@ -29,10 +29,30 @@ pub fn plan_margins(seams: &Seams) -> Option<Arc<dyn PlanMarginsRead>> {
     seams.find::<dyn PlanMarginsRead>()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanStanding {
+    pub paid: bool,
+    pub ended_at: Option<i64>,
+}
+
+#[async_trait]
+pub trait PlanStandingRead: Send + Sync {
+    async fn standing(&self, account_id: &str, db: &Db) -> Result<PlanStanding, Error>;
+}
+
+pub fn put_plan_standing(seams: &Seams, read: Arc<dyn PlanStandingRead>) {
+    seams.put::<dyn PlanStandingRead>(read);
+}
+
+pub fn plan_standing(seams: &Seams) -> Option<Arc<dyn PlanStandingRead>> {
+    seams.find::<dyn PlanStandingRead>()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrialTerms {
-    pub ends: String,
-    pub price: String,
+    pub ends_at: i64,
+    pub price_micros: i64,
+    pub currency: String,
     pub every: String,
 }
 

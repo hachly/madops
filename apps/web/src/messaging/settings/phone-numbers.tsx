@@ -25,29 +25,37 @@ import {
   TableCell,
   TableHead,
   TableHeader,
+  Textarea,
   cn,
 } from '@mados/ui';
-import { Link } from '@tanstack/react-router';
+import { Link, useSearch, useNavigate, useRouterState } from '@tanstack/react-router';
 import { Phone, Plus, RotateCcw, Search, Settings2, Star } from 'lucide-react';
 import { useState } from 'react';
 import { track } from '../../api/analytics.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useAllowed } from '../../api/boot.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { type ToolCallError, errorOf } from '../../api/tools.ts';
+import { AppLink } from '../../account/parts.tsx';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
+import { languageName, type MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsList, SettingsSection } from '../../settings/section.tsx';
+import { useOfficeHours } from '../../automation/calendars/office-hours.tsx';
 import { CountryPicker, useCountryName } from '../../shared/country-picker.tsx';
-import { ownName, type Address, type EmergencyAddressStatus, type OfferedNumber, type PhoneNumber } from '../phone/types.ts';
-import { BundleNotice, useBundleGate, useHomeCountry, useNumberCountries, type NumberType } from './regulatory-bundle.tsx';
+import { AnswerPicker, UNANSWERED_KINDS, answeringComplete } from '../phone/target-picker.tsx';
+import { ownName, type Address, type EmergencyAddressStatus, type NoticeWords, type OfferedNumber, type PhoneNumber } from '../phone/types.ts';
+import { BundleNotice, useBundleGate, useBusinessAddress, useHomeCountry, useNumberCountries, type NumberType } from './regulatory-bundle.tsx';
 import { PlaceField, placeInput, type PlaceChoice } from './number-place.tsx';
+import { PortDialog, Ports } from './phone-ports.tsx';
+import { HoursEditor } from './phone-menus.tsx';
 import { displayPhone, phoneCountry } from '@mados/shared/phone';
+import { toppingUpFixes } from '@mados/shared';
 import { ProviderText } from '../../shared/provider-text.tsx';
 import { TopUpLink, useHere } from '../../conversations/not-sent.tsx';
 import { useCaseText } from './a2p-campaigns.tsx';
-import { walletReasonIn } from '@mados/shared';
+import { useWholeList } from '../../shared/pages.tsx';
 
+const NOTICE_LANGUAGES = ['en', 'ar', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ru'] as const;
 const READS = ['phone-numbers.list', 'channel-accounts.list', 'channels.list'] as const;
 
 function abilityWords(abilities: readonly string[], t: ReturnType<typeof useApp>['t']): string {
@@ -80,7 +88,7 @@ function AddressFields({ value, onChange }: { value: Address; onChange: (address
   );
 }
 
-const takesEmergencyAddress = (n: { abilities: readonly string[] }) => n.abilities.includes('voice');
+const takesEmergencyAddress = (n: { abilities: readonly string[]; channel?: string }) => n.abilities.includes('voice') && n.channel !== 'whatsapp';
 
 const ADDRESS_WORDS: Readonly<Record<EmergencyAddressStatus, MessageKey>> = {
   draft: 'messaging.numbers.address.draft',
@@ -96,15 +104,16 @@ function noneWords(
   asked: { country: string; type: 'any' | NumberType; narrowed: boolean } | null,
   offered: readonly { country: string; types: readonly { type: NumberType; bundle: boolean }[] }[],
   countryName: (code: string) => string,
+  papersApproved: boolean,
   t: ReturnType<typeof useApp>['t'],
 ): string {
   if (asked === null || asked.narrowed) return t('messaging.numbers.noneOffered');
   const types = offered.find((c) => c.country === asked.country)?.types ?? [];
-  const bundle = types.some((o) => (asked.type === 'any' || o.type === asked.type) && o.bundle);
+  const bundle = !papersApproved && types.some((o) => (asked.type === 'any' || o.type === asked.type) && o.bundle);
   return t(bundle ? 'messaging.numbers.noneInCountryBundle' : 'messaging.numbers.noneInCountry', { country: countryName(asked.country) });
 }
 
-function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function BuyDialog({ papers, open, onOpenChange }: { papers: { country: string; numberType: NumberType } | null; open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t, format } = useApp();
   const api = useApi();
   const { change } = useSettingsChange();
@@ -112,8 +121,8 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const sold = offered.map((c) => c.country);
   const home = useHomeCountry();
   const [chosen, setCountry] = useState<string | null>(null);
-  const country = chosen ?? (home !== null && sold.includes(home) ? home : 'US');
-  const [chosenType, setType] = useState<'any' | NumberType>('any');
+  const country = chosen ?? papers?.country ?? (home !== null && sold.includes(home) ? home : 'US');
+  const [chosenType, setType] = useState<'any' | NumberType>(papers?.numberType ?? 'any');
   const [wantsTexts, setWantsTexts] = useState(true);
   const types = offered.find((c) => c.country === country)?.types.map((o) => o.type) ?? [];
   const type = chosenType !== 'any' && types.includes(chosenType) ? chosenType : 'any';
@@ -125,20 +134,20 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const countryName = useCountryName();
   const [picked, setPicked] = useState<OfferedNumber | null>(null);
   const [name, setName] = useState('');
-  const [problem, setProblem] = useState<string | null>(null);
-  const [walletStop, setWalletStop] = useState<{ message: string; reason: NonNullable<ReturnType<typeof walletReasonIn>> } | null>(null);
+  const [problem, setProblem] = useState<ToolCallError | null>(null);
   const gate = useBundleGate(picked?.country ?? null, picked?.type ?? null);
   const countryTypes = offered.find((c) => c.country === country)?.types ?? [];
   const aimed: NumberType | null = type !== 'any' ? type : wantsTexts && countryTypes.some((o) => o.type === 'mobile') ? 'mobile' : null;
   const upfront = useBundleGate(picked === null && aimed !== null ? country : null, aimed);
   const here = useHere();
   const texting = picked !== null && picked.number.startsWith('+1') && picked.type !== 'toll-free' && picked.abilities.includes('sms');
-  const campaigns = useToolQuery('a2p-campaigns.list', texting ? { limit: 100 } : null);
+  const campaigns = useWholeList('a2p-campaigns.list', 'campaigns', texting ? {} : null);
   const registered = (campaigns.data?.campaigns ?? []).some((c) => c.status === 'approved');
   const [emergency, setEmergency] = useState<Address | null>(null);
   const needsEmergency = picked !== null && takesEmergencyAddress(picked) && offered.find((c) => c.country === picked.country)?.emergencyAddress === true;
   const approvedAddress = gate.bundle?.status === 'approved' ? gate.bundle.address : null;
-  const emergencyAddress = emergency ?? approvedAddress ?? { ...EMPTY_ADDRESS, country: picked?.country ?? home ?? '' };
+  const businessAddress = useBusinessAddress(needsEmergency ? picked.country : null);
+  const emergencyAddress = emergency ?? approvedAddress ?? businessAddress ?? { ...EMPTY_ADDRESS, country: picked?.country ?? home ?? '' };
   const search = async () => {
     setProblem(null);
     setPicked(null);
@@ -148,7 +157,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
       setFound(answer.numbers);
       track('numbers.searched', { country, type, found: answer.numbers.length });
     } catch (error) {
-      setProblem(error instanceof ToolCallError ? error.message : String(error));
+      setProblem(errorOf(error));
     }
   };
   const buy = async () => {
@@ -159,9 +168,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
       done: (n) => t('messaging.numbers.bought', { number: displayPhone(n.number) }),
       refresh: READS,
       onError: (error) => {
-        setProblem(error.message);
-        const reason = error.code === 'quota_exceeded' ? walletReasonIn(error.message) : null;
-        setWalletStop(reason === null ? null : { message: error.message, reason });
+        setProblem(error);
         return true;
       },
     });
@@ -174,7 +181,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={t('messaging.numbers.buy')} description={t('messaging.numbers.buyDescription')} closeLabel={t('shell.close')} className="max-w-2xl">
         <div className="flex flex-col gap-3">
-          <div className="flex flex-col">
+          <div className="flex flex-col gap-3">
             <FieldRow label={t('messaging.numbers.country')} htmlFor="buy-country">
               <CountryPicker id="buy-country" value={country} onChange={setCountry} countries={sold} />
             </FieldRow>
@@ -209,11 +216,11 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
               <Input id="buy-contains" value={digits} placeholder={t('messaging.numbers.containsHint')} onChange={(e) => setDigits(e.target.value)} data-testid="buy-contains" />
             </FieldRow>
             {aimed !== null && picked === null && upfront.needs && !upfront.loading ? (
-              <div className="pt-2" data-testid="buy-upfront">
+              <div data-testid="buy-upfront">
                 <BundleNotice country={country} numberType={aimed} bundle={upfront.bundle} readOnly={false} />
               </div>
             ) : null}
-            <div className="flex justify-end pt-1">
+            <div className="flex justify-end">
               <Button onClick={() => void search()} data-testid="buy-search">
                 <Icon icon={Search} size="sm" />
                 {t('messaging.numbers.search')}
@@ -222,7 +229,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
           </div>
           {found === null ? null : found.length === 0 ? (
             <p className="text-small text-text-muted" data-testid="buy-none">
-              {noneWords(asked, offered, countryName, t)}
+              {noneWords(asked, offered, countryName, upfront.bundle?.status === 'approved', t)}
             </p>
           ) : (
             <ul className="flex max-h-60 flex-col overflow-y-auto rounded-md border border-border" role="listbox" aria-label={t('messaging.numbers.offered')}>
@@ -237,9 +244,9 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
                     }}
                     data-testid="offered-number"
                   >
-                    <Mono>{displayPhone(n.number)}</Mono>
+                    <Mono className="whitespace-nowrap">{displayPhone(n.number)}</Mono>
                     <span className="text-small text-text-muted">{[n.locality, n.region, abilityWords(n.abilities, t)].filter(Boolean).join(' · ')}</span>
-                    {n.monthlyPrice ? <Mono className="text-mono-meta">{t('messaging.numbers.perMonth', { price: format.micros(n.monthlyPrice.amountMicros, n.monthlyPrice.currency) })}</Mono> : null}
+                    {n.monthlyPrice ? <Mono className="text-mono-meta whitespace-nowrap">{t('messaging.numbers.perMonth', { price: format.micros(n.monthlyPrice.amountMicros, n.monthlyPrice.currency) })}</Mono> : null}
                   </button>
                 </li>
               ))}
@@ -267,7 +274,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
               description={t('messaging.numbers.registerFirstHint')}
               action={
                 <Button asChild size="sm" variant="secondary">
-                  <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId: api.subAccountId, section: 'phone-registration' }} data-testid="buy-register">
+                  <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId: api.subAccountId, section: 'phone-registration' }} hash="us" data-testid="buy-register">
                     {t('messaging.numbers.registerStart')}
                   </Link>
                 </Button>
@@ -279,8 +286,8 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
             <Notice
               tone="danger"
               title={t('messaging.numbers.refused')}
-              description={<ProviderText message={problem} />}
-              action={walletStop !== null && walletStop.message === problem ? <TopUpLink reason="wallet-empty" detail={problem} back={here} testId="buy-top-up" /> : undefined}
+              description={<ProviderText message={problem.message} />}
+              action={toppingUpFixes(problem.body.reason) ? <TopUpLink reason={problem.body.reason} back={here} testId="buy-top-up" /> : undefined}
             />
           ) : null}
           <div className="flex justify-end gap-2">
@@ -338,16 +345,37 @@ function BusinessName({ number }: { number: PhoneNumber }) {
 }
 
 function EditDialog({ number, onClose }: { number: PhoneNumber | null; onClose: () => void }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
   const { change } = useSettingsChange();
   const [name, setName] = useState(number ? (ownName(number.name, number.number) ?? '') : '');
   const [record, setRecord] = useState(number?.recording.record ?? false);
   const [transcribe, setTranscribe] = useState(number?.recording.transcribe ?? false);
-  const [forward, setForward] = useState(number?.forwarding?.to ?? '');
-  const [when, setWhen] = useState<'unanswered' | 'always'>(number?.forwarding?.when ?? 'unanswered');
-  const [address, setAddress] = useState<Address>(number?.emergencyAddress?.address ?? { ...EMPTY_ADDRESS, country: (number ? phoneCountry(number.number) : null) ?? '' });
+  const suggested = (recording: boolean) => t(recording ? 'messaging.numbers.recordedNotice' : 'messaging.numbers.transcribedNotice');
+  const ownNotice: NoticeWords = { text: suggested(record), language: NOTICE_LANGUAGES.find((l) => l === prefs.locale) ?? 'en' };
+  const [notice, setNotice] = useState<NoticeWords | null>(number?.recording.noticeWords ?? null);
+  const switchRecord = (on: boolean) => {
+    setRecord(on);
+    if (notice?.text === suggested(!on)) setNotice({ ...notice, text: suggested(on) });
+  };
+  const [routing, setRouting] = useState(number?.routing ?? null);
+  const [greetingText, setGreeting] = useState<string | null>(null);
+  const office = useOfficeHours();
+  const voice = number?.abilities.includes('voice') === true;
+  const menus = useWholeList('ivr.list', 'menus', voice ? {} : null).data?.menus ?? [];
+  const onWhatsApp = number?.channel === 'whatsapp';
+  const greeting = useToolQuery('phone-settings.get', voice && !onWhatsApp ? { numberId: number.id } : null).data?.greeting ?? null;
+  const country = number ? phoneCountry(number.number) : null;
+  const asksAddress = useNumberCountries().data?.countries.some((c) => c.country === country && c.emergencyAddress) === true;
+  const businessAddress = useBusinessAddress(asksAddress && !number?.emergencyAddress ? country : null);
+  const [typedAddress, setAddress] = useState<Address | null>(null);
+  const address = typedAddress ?? number?.emergencyAddress?.address ?? businessAddress ?? { ...EMPTY_ADDRESS, country: country ?? '' };
   const [problem, setProblem] = useState<string | null>(null);
-  if (!number) return null;
+  if (!number || !routing) return null;
+  const savedGreeting = greeting?.text ?? '';
+  const outside = routing.outsideHours ?? { kind: 'voicemail' as const };
+  const ready = [routing.ring, routing.unanswered, outside].every(answeringComplete);
+  const rerouted = Object.fromEntries(Object.entries(routing).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(number.routing[key as keyof typeof routing])));
+  const words = notice?.text.trim() ? { ...notice, text: notice.text.trim() } : null;
   const onError = (error: ToolCallError) => {
     setProblem(error.message);
     return true;
@@ -356,14 +384,18 @@ function EditDialog({ number, onClose }: { number: PhoneNumber | null; onClose: 
     setProblem(null);
     const updated = await change({
       tool: 'phone-numbers.update',
-      input: { id: number.id, name: name.trim() || number.name, recording: { record, transcribe }, forwarding: forward.trim() ? { to: forward.trim(), when } : null },
+      input: { id: number.id, name: name.trim() || number.name, recording: { record, transcribe, ...(JSON.stringify(words) !== JSON.stringify(number.recording.noticeWords ?? null) ? { noticeWords: words } : {}) }, ...(Object.keys(rerouted).length ? { routing: rerouted } : {}) },
       done: () => t('messaging.numbers.saved', { number: displayPhone(number.number) }),
       refresh: READS,
       onError,
     });
     if (!updated.ok) return;
+    if (greetingText !== null && (greeting?.kind === 'recording' || greetingText.trim() !== savedGreeting)) {
+      const kept = await change({ tool: 'voicemail.greeting.set', input: { numberId: number.id, text: greetingText.trim() || null }, done: () => t(greetingText.trim() ? 'messaging.phone.greetingSaved' : 'messaging.phone.greetingRemoved'), refresh: ['phone-settings.get'], onError });
+      if (!kept.ok) return;
+    }
     const before = number.emergencyAddress?.address;
-    const unfiled = number.emergencyAddress?.status === 'draft';
+    const unfiled = number.emergencyAddress?.status === 'draft' || number.emergencyAddress?.status === 'rejected';
     if (takesEmergencyAddress(number) && filled(address) && (unfiled || JSON.stringify(clean(address)) !== JSON.stringify(before ? clean(before) : null))) {
       const saved = await change({ tool: 'phone-numbers.emergency-address.set', input: { id: number.id, address: clean(address) }, done: () => t('messaging.numbers.addressSaved'), refresh: READS, onError });
       if (!saved.ok) return;
@@ -372,42 +404,90 @@ function EditDialog({ number, onClose }: { number: PhoneNumber | null; onClose: 
   };
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={t('messaging.numbers.editTitle', { number: number.number })} closeLabel={t('shell.close')} className="max-w-xl">
+      <DialogContent title={t('messaging.numbers.editTitle', { number: displayPhone(number.number) })} closeLabel={t('shell.close')} className="max-w-xl">
         <div className="flex flex-col gap-3">
-          <FieldRow label={t('messaging.numbers.name')} htmlFor="number-name">
-            <Input id="number-name" value={name} onChange={(e) => setName(e.target.value)} data-testid="number-name" />
-          </FieldRow>
-          {number.abilities.includes('voice') ? (
+          {onWhatsApp ? null : (
+            <FieldRow label={t('messaging.numbers.name')} htmlFor="number-name">
+              <Input id="number-name" value={name} onChange={(e) => setName(e.target.value)} data-testid="number-name" />
+            </FieldRow>
+          )}
+          {voice ? (
             <>
+              <h3 className="text-body-medium text-text">{t('messaging.numbers.answering')}</h3>
+              <FieldRow label={t('messaging.numbers.ring')}>
+                <AnswerPicker id="number-ring" label={t('messaging.numbers.ring')} value={routing.ring} menus={menus} onChange={(ring) => setRouting({ ...routing, ring })} />
+              </FieldRow>
+              <FieldRow label={t('messaging.numbers.unanswered')}>
+                <AnswerPicker id="number-unanswered" label={t('messaging.numbers.unanswered')} kinds={UNANSWERED_KINDS} value={routing.unanswered} menus={menus} onChange={(unanswered) => setRouting({ ...routing, unanswered })} />
+              </FieldRow>
               <label className="flex items-center gap-2 text-small text-text-secondary">
-                <Switch checked={record} onCheckedChange={setRecord} data-testid="number-record" />
+                <Switch
+                  checked={routing.hours !== null}
+                  onCheckedChange={(on) => (on ? office.take((hours) => setRouting({ ...routing, hours, outsideHours: outside })) : setRouting({ ...routing, hours: null, outsideHours: null }))}
+                  data-testid="number-hours"
+                />
+                {t('messaging.numbers.useHours')}
+              </label>
+              {office.question}
+              {routing.hours ? (
+                <>
+                  <HoursEditor hours={routing.hours} disabled={false} onChange={(hours) => setRouting({ ...routing, hours })} />
+                  <FieldRow label={t('messaging.ivr.outsideHours')}>
+                    <AnswerPicker id="number-outside" label={t('messaging.ivr.outsideHours')} value={outside} menus={menus} onChange={(outsideHours) => setRouting({ ...routing, outsideHours })} />
+                  </FieldRow>
+                </>
+              ) : null}
+              {onWhatsApp ? null : (
+                <FieldRow label={t('messaging.numbers.greeting')} htmlFor="number-greeting">
+                  <Textarea id="number-greeting" className="min-h-16" value={greetingText ?? savedGreeting} placeholder={t('messaging.numbers.greetingPlaceholder')} onChange={(e) => setGreeting(e.target.value)} data-testid="number-greeting" />
+                  {greeting?.kind === 'recording' && greetingText === null ? (
+                    <p className="flex items-center justify-between gap-2 pt-1 text-caption text-text-muted">
+                      {t('messaging.phone.greetingRecorded')}
+                      <Button size="sm" variant="ghost" onClick={() => setGreeting('')} data-testid="number-greeting-remove">
+                        {t('messaging.phone.greetingRemove')}
+                      </Button>
+                    </p>
+                  ) : null}
+                </FieldRow>
+              )}
+              <label className="flex items-center gap-2 text-small text-text-secondary">
+                <Switch checked={record} onCheckedChange={switchRecord} data-testid="number-record" />
                 {t('messaging.numbers.record')}
               </label>
               <label className="flex items-center gap-2 text-small text-text-secondary">
                 <Switch checked={transcribe} onCheckedChange={setTranscribe} />
                 {t('messaging.numbers.transcribe')}
               </label>
-              {record || transcribe ? <p className="text-caption text-text-muted">{t('messaging.numbers.noticeHint')}</p> : null}
+              {record || transcribe ? (
+                <>
+                  <label className="flex items-center gap-2 text-small text-text-secondary">
+                    <Switch checked={notice !== null} onCheckedChange={(on) => setNotice(on ? (number.recording.noticeWords ?? ownNotice) : null)} data-testid="number-notice-switch" />
+                    {t('ai.builder.recordingNoticeOn')}
+                  </label>
+                  {notice ? (
+                    <div className="flex flex-col gap-2">
+                      <Textarea className="min-h-16" value={notice.text} maxLength={300} aria-label={t('ai.builder.recordingNoticeOn')} onChange={(e) => setNotice({ ...notice, text: e.target.value })} data-testid="number-notice" />
+                      <Select value={notice.language} onValueChange={(language) => setNotice({ ...notice, language: language as NoticeWords['language'] })}>
+                        <SelectTrigger aria-label={t('messaging.templates.language')} data-testid="number-notice-language">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {NOTICE_LANGUAGES.map((l) => (
+                            <SelectItem key={l} value={l}>
+                              {languageName(l)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
               {number.voiceMode === 'telnyx-call-control' ? <p className="text-small text-text-secondary">{t('messaging.numbers.callControl')}</p> : null}
-              <div className="grid grid-cols-2 gap-2">
-                <FieldRow label={t('messaging.numbers.forwardTo')} htmlFor="number-forward">
-                  <Input id="number-forward" type="tel" value={forward} onChange={(e) => setForward(e.target.value)} />
-                </FieldRow>
-                <FieldRow label={t('messaging.numbers.forwardWhen')}>
-                  <Select value={when} onValueChange={(v) => setWhen(v as 'unanswered' | 'always')}>
-                    <SelectTrigger aria-label={t('messaging.numbers.forwardWhen')}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="unanswered">{t('messaging.numbers.forward.unanswered')}</SelectItem>
-                      <SelectItem value="always">{t('messaging.numbers.forward.always')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </FieldRow>
-              </div>
               {takesEmergencyAddress(number) ? (
                 <>
                   <h3 className="text-body-medium text-text">{t('messaging.numbers.emergency')}</h3>
+                  {number.emergencyAddress?.status === 'rejected' ? <Notice tone="danger" title={t(ADDRESS_WORDS.rejected)} description={<ProviderText message={number.emergencyAddress.rejectionReason ?? ''} />} /> : null}
                   <AddressFields value={address} onChange={setAddress} />
                 </>
               ) : null}
@@ -419,7 +499,7 @@ function EditDialog({ number, onClose }: { number: PhoneNumber | null; onClose: 
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
-            <Button variant="primary" onClick={() => void save()} data-testid="number-save">
+            <Button variant="primary" disabled={voice && !ready} onClick={() => void save()} data-testid="number-save">
               {t('records.save')}
             </Button>
           </div>
@@ -432,11 +512,13 @@ function EditDialog({ number, onClose }: { number: PhoneNumber | null; onClose: 
 function ReleaseDialog({ number, onClose }: { number: PhoneNumber; onClose: () => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const { allowed, failed } = useAllowed(['call-tracking.sources.list', 'workflows.map.get', 'a2p-campaigns.list']);
+  const { allowed, failed } = useAllowed(['call-tracking.sources.list', 'workflows.map.get', 'a2p-campaigns.list', 'own-providers.list']);
   const may = (tool: string) => allowed?.has(tool) === true;
-  const sources = useToolQuery('call-tracking.sources.list', may('call-tracking.sources.list') ? { limit: 100 } : null);
+  const sources = useWholeList('call-tracking.sources.list', 'sources', may('call-tracking.sources.list') ? {} : null);
   const map = useToolQuery('workflows.map.get', may('workflows.map.get') ? {} : null);
-  const campaigns = useToolQuery('a2p-campaigns.list', number.campaignId !== null && may('a2p-campaigns.list') ? { limit: 100 } : null);
+  const campaigns = useWholeList('a2p-campaigns.list', 'campaigns', number.campaignId !== null && may('a2p-campaigns.list') ? {} : null);
+  const own = useToolQuery('own-providers.list', may('own-providers.list') ? {} : null);
+  const atOwnTwilio = own.data?.providers.some((p) => p.provider === 'twilio' && p.status !== 'disconnected' && p.numbers.includes(number.number));
   const campaign = number.campaignId === null ? null : (campaigns.data?.campaigns.find((c) => c.id === number.campaignId) ?? null);
   const workflows = [...new Map((map.data?.uses ?? []).filter((u) => u.kind === 'channel-account' && u.ref === number.id).map((u) => [u.workflowId, u.workflowName])).entries()];
   const uses = [
@@ -476,6 +558,7 @@ function ReleaseDialog({ number, onClose }: { number: PhoneNumber; onClose: () =
               {t('messaging.numbers.releaseUnchecked', { what: unchecked.join(', ') })}
             </p>
           )}
+          {atOwnTwilio ? <p className="text-small text-text-secondary">{t('messaging.providers.numbers.stillHere', { numbers: displayPhone(number.number) })}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
@@ -490,27 +573,64 @@ function ReleaseDialog({ number, onClose }: { number: PhoneNumber; onClose: () =
   );
 }
 
+function CannotText({ stop, readOnly }: { stop: NonNullable<PhoneNumber['cannotText']>; readOnly: boolean }) {
+  const { t } = useApp();
+  const { change } = useSettingsChange();
+  const { fix } = stop;
+  const { id, campaignId } = fix.input ?? {};
+  return (
+    <span className="flex flex-col items-start gap-0.5" data-testid="number-cannot-text">
+      <Badge tone="warning">{t('messaging.numbers.cannotText')}</Badge>
+      {fix.url ? (
+        <AppLink href={fix.url} className="text-caption text-text-accent hover:underline">
+          {fix.label}
+        </AppLink>
+      ) : fix.tool === 'phone-numbers.link-campaign' && typeof id === 'string' && typeof campaignId === 'string' ? (
+        <button
+          type="button"
+          disabled={readOnly}
+          className="text-start text-caption text-text-accent hover:underline"
+          onClick={() => void change({ tool: 'phone-numbers.link-campaign', input: { id, campaignId }, done: (n) => t('messaging.phone.linked', { number: displayPhone(n.number) }), refresh: ['a2p-campaigns.list', ...READS] })}
+        >
+          {fix.label}
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
 export function PhoneNumbersSection() {
   const { t, format } = useApp();
   const { refused } = useSettingsAccess();
   const { change } = useSettingsChange();
   const [showReleased, setShowReleased] = useState(false);
-  const list = useToolQuery('phone-numbers.list', showReleased ? { includeReleased: true } : {});
+  const list = useToolQuery('phone-numbers.list', { includeWhatsApp: true, ...(showReleased ? { includeReleased: true } : {}) });
   const [buying, setBuying] = useState(false);
-  const [editing, setEditing] = useState<PhoneNumber | null>(null);
+  const search: { number?: string } = useSearch({ strict: false });
+  const [editingId, setEditingId] = useState<string | null>(search.number ?? null);
+  const [bringing, setBringing] = useState(false);
+  const navigate = useNavigate();
+  const wanted = useRouterState({ select: (s) => /^buy-(.+)$/.exec(s.location.hash)?.[1] ?? null });
+  const papers = useToolQuery('regulatory-bundles.get', wanted === null ? null : { id: wanted });
   const [releasing, setReleasing] = useState<PhoneNumber | null>(null);
   const readOnly = refused !== null;
   const numbers = list.data?.numbers ?? [];
+  const editing = numbers.find((n) => n.id === editingId && n.status === 'active') ?? null;
 
   return (
     <SettingsSection data-testid="settings-phone-numbers">
       <SectionHeader
         title={t('settings.section.phone-numbers')}
         actions={
-          <Button variant="primary" disabled={readOnly} onClick={() => setBuying(true)} data-testid="buy-number">
-            <Icon icon={Plus} size="sm" />
-            {t('messaging.numbers.buy')}
-          </Button>
+          <>
+            <Button disabled={readOnly} onClick={() => setBringing(true)} data-testid="port-add">
+              {t('messaging.phone.addPort')}
+            </Button>
+            <Button variant="primary" disabled={readOnly} onClick={() => setBuying(true)} data-testid="buy-number">
+              <Icon icon={Plus} size="sm" />
+              {t('messaging.numbers.buy')}
+            </Button>
+          </>
         }
       />
       <ReadOnlyNotice />
@@ -556,15 +676,19 @@ export function PhoneNumbersSection() {
                       </span>
                     ) : null}
                   </TableCell>
-                  <TableCell className="text-small text-text-secondary">{abilityWords(n.abilities, t)}</TableCell>
+                  <TableCell className="text-small text-text-secondary">{n.channel === 'whatsapp' ? t('messaging.numbers.whatsapp') : abilityWords(n.abilities, t)}</TableCell>
                   <TableCell>
-                    <Badge tone={n.status === 'active' ? 'success' : 'neutral'}>{t(`messaging.numbers.state.${n.status}` as MessageKey)}</Badge>
+                    {n.cannotText ? (
+                      <CannotText stop={n.cannotText} readOnly={readOnly} />
+                    ) : (
+                      <Badge tone={n.status === 'active' ? 'success' : 'neutral'}>{t(`messaging.numbers.state.${n.status}` as MessageKey)}</Badge>
+                    )}
                     {n.campaignId ? <span className="block text-caption text-text-muted">{t('messaging.numbers.inCampaign')}</span> : null}
                     {n.recording.record ? <span className="block text-caption text-text-muted">{t('messaging.numbers.recorded')}</span> : null}
                   </TableCell>
                   <TableCell>
                     {takesEmergencyAddress(n) && n.emergencyAddress ? (
-                      <Badge tone={n.emergencyAddress.status === 'approved' ? 'success' : 'warning'}>
+                      <Badge tone={n.emergencyAddress.status === 'approved' ? 'success' : n.emergencyAddress.status === 'rejected' ? 'danger' : 'warning'}>
                         {t(ADDRESS_WORDS[n.emergencyAddress.status])}
                       </Badge>
                     ) : null}
@@ -576,7 +700,7 @@ export function PhoneNumbersSection() {
                     <span className="flex justify-end gap-1">
                       {n.status === 'active' ? (
                         <>
-                          {n.default ? null : (
+                          {n.default || n.channel === 'whatsapp' ? null : (
                             <Button
                               size="icon-sm"
                               variant="ghost"
@@ -587,18 +711,14 @@ export function PhoneNumbersSection() {
                               <Icon icon={Star} size="sm" />
                             </Button>
                           )}
-                          <Button size="icon-sm" variant="ghost" aria-label={t('messaging.numbers.edit')} disabled={readOnly} onClick={() => setEditing(n)} data-testid="number-edit">
+                          <Button size="icon-sm" variant="ghost" aria-label={t('messaging.numbers.edit')} disabled={readOnly} onClick={() => setEditingId(n.id)} data-testid="number-edit">
                             <Icon icon={Settings2} size="sm" />
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            disabled={readOnly}
-                            onClick={() => setReleasing(n)}
-                            data-testid="number-release"
-                          >
-                            {t('messaging.numbers.release')}
-                          </Button>
+                          {n.channel === 'whatsapp' ? null : (
+                            <Button size="sm" variant="danger" disabled={readOnly} onClick={() => setReleasing(n)} data-testid="number-release">
+                              {t('messaging.numbers.release')}
+                            </Button>
+                          )}
                         </>
                       ) : n.status === 'released' ? (
                         <Button
@@ -618,8 +738,18 @@ export function PhoneNumbersSection() {
           </Table>
       )}
       </SettingsList>
-      <BuyDialog open={buying} onOpenChange={setBuying} />
-      {editing ? <EditDialog key={editing.id} number={numbers.find((n) => n.id === editing.id) ?? editing} onClose={() => setEditing(null)} /> : null}
+      <Ports />
+      <BuyDialog
+        key={papers.data?.id ?? 'any'}
+        papers={papers.data ?? null}
+        open={buying || (!readOnly && papers.data !== undefined)}
+        onOpenChange={(open) => {
+          setBuying(open);
+          if (!open && wanted !== null) void navigate({ to: '.', hash: '', replace: true });
+        }}
+      />
+      <PortDialog key={String(bringing)} open={bringing} onClose={() => setBringing(false)} />
+      {editing && !readOnly ? <EditDialog key={editing.id} number={editing} onClose={() => setEditingId(null)} /> : null}
       {releasing ? <ReleaseDialog key={releasing.id} number={numbers.find((n) => n.id === releasing.id) ?? releasing} onClose={() => setReleasing(null)} /> : null}
     </SettingsSection>
   );

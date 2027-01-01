@@ -31,12 +31,14 @@ export function filterCount(f: ViewFilters): number {
 export interface ManageViewProps {
   filters: ViewFilters;
   onChange: (next: ViewFilters) => void;
+  tasks: boolean;
+  onTasks: ((on: boolean) => void) | null;
   people: readonly { id: string; name: string }[];
   calendars: readonly CalendarRow[];
   onClose: () => void;
 }
 
-export function ManageView({ filters, onChange, people, calendars, onClose }: ManageViewProps) {
+export function ManageView({ filters, onChange, tasks, onTasks, people, calendars, onClose }: ManageViewProps) {
   const { t } = useApp();
   const words = useCalendarWords();
   const [query, setQuery] = useState('');
@@ -73,6 +75,14 @@ export function ManageView({ filters, onChange, people, calendars, onClose }: Ma
               {t('calendars.manage.cancelled')}
             </Label>
           </div>
+          {onTasks ? (
+            <div className="flex items-center gap-2">
+              <Checkbox id="show-tasks" checked={tasks} onCheckedChange={(on) => onTasks(on === true)} />
+              <Label htmlFor="show-tasks" className="text-body text-text">
+                {t('calendars.manage.tasks')}
+              </Label>
+            </div>
+          ) : null}
         </div>
         <div className="flex flex-col gap-2" role="group" aria-label={t('calendars.manage.legend')} data-testid="status-legend">
           <p className="text-body-medium text-text">{t('calendars.manage.legend')}</p>

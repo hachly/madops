@@ -6,12 +6,20 @@ import { Badge, Button, Card, EmptyState, Mono, Notice, PageHeader, Skeleton } f
 import { CheckCheck } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useSession, useToolQuery } from '../api/api-context.tsx';
-import { ToolCallError } from '../api/tools.ts';
+import { isSingleBusiness } from '../api/session.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { actionWords } from '../shared/actions.ts';
-import { SelectionView, type ApprovalSelection } from '../shared/approval-selection.tsx';
+import { actionWords, saysAmount } from '../shared/actions.ts';
+import { ActionDetails, type ActionDetail } from '../shared/action-details.tsx';
+import { namesSaid, SelectionView, type ApprovalSelection } from '../shared/approval-selection.tsx';
+import { AccountScope, useStaff } from '../shell/scope.tsx';
 import { ReadNotice } from '../settings/access.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
+import { AppLink } from '../account/parts.tsx';
+import { pageOfKind } from '../records/routes.ts';
+import { mayShow, useMay } from '../shared/may.tsx';
+import { Pager, useCursorPages } from '../shared/pages.tsx';
+import { ApprovalButtons, type WorkflowApproval } from '../shared/workflow-approval.tsx';
 
 interface Approval {
   id: string;
@@ -25,6 +33,9 @@ interface Approval {
   subAccountId?: string | null;
   amount: { amountMicros: number; currency: string; description: string } | null;
   selection?: ApprovalSelection | null;
+  button?: string | undefined;
+  note?: string | null | undefined;
+  details?: readonly ActionDetail[] | undefined;
   createdAt: string;
   expiresAt: string;
   requestedBy: { kind: string; id: string };
@@ -32,6 +43,34 @@ interface Approval {
   decider?: string | null;
   decidedAt: string | null;
   decisionReason: string | null;
+  step?: WorkflowApproval;
+}
+
+const ofStep = (step: WorkflowApproval): Approval => ({
+  ...step,
+  step,
+  summary: step.subject,
+  button: '',
+  requester: { assistant: step.workflowName, person: null },
+  requestedBy: { kind: 'workflow', id: step.workflowId },
+  expiresAt: step.expiresAt ?? step.createdAt,
+  decisionReason: step.comment,
+  tool: '',
+  count: null,
+  input: null,
+  inputHidden: false,
+  reason: '',
+  amount: null,
+});
+
+function AboutRecord({ step }: { step: WorkflowApproval }) {
+  const page = step.record ? pageOfKind(step.record.kind) : null;
+  if (!step.record || !page) return step.recordName;
+  return (
+    <AppLink className="text-text-accent hover:underline" href={page.replace('$subAccountId', step.subAccountId).replace('$recordId', step.record.id)}>
+      {step.recordName}
+    </AppLink>
+  );
 }
 
 const REQUESTER_WORDS: Readonly<Record<string, MessageKey>> = {
@@ -45,51 +84,17 @@ const REQUESTER_WORDS: Readonly<Record<string, MessageKey>> = {
   app: 'activity.principal.app',
 };
 
-function addressesIn(input: unknown): string[] {
-  if (typeof input !== 'object' || input === null) return [];
-  const value = input as Record<string, unknown>;
-  const out: string[] = [];
-  for (const key of ['to', 'cc', 'bcc']) {
-    const given = value[key];
-    for (const one of Array.isArray(given) ? given : [given]) if (typeof one === 'string' && one.trim() !== '' && !out.includes(one)) out.push(one);
-  }
-  return out;
-}
-
-function recordIdsOf(input: unknown): string[] {
-  if (typeof input !== 'object' || input === null) return [];
-  const value = input as Record<string, unknown>;
-  const ids = value['ids'] ?? value['recordIds'] ?? value['contactIds'];
-  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : typeof value['id'] === 'string' ? [value['id']] : [];
-}
-
-function conversationIn(input: unknown): string | null {
-  if (typeof input !== 'object' || input === null) return null;
-  const id = (input as Record<string, unknown>)['conversationId'];
-  return typeof id === 'string' ? id : null;
-}
-
-function ConversationContact({ id }: { id: string }) {
-  const conversation = useToolQuery('conversations.get', { id });
-  const contactId = conversation.data?.contactId ?? null;
-  const contact = useToolQuery('contacts.get', contactId === null ? null : { id: contactId });
-  const name = contact.data ? [contact.data.firstName, contact.data.lastName].filter(Boolean).join(' ') || contact.data.email || contact.data.phone || '' : '';
-  return name ? <span data-testid="approval-conversation-contact">{name}</span> : null;
-}
-
 export function ApprovalRequest({ approval }: { approval: Approval }) {
   const { t, format } = useApp();
   const api = useApi();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const ids = recordIdsOf(approval.input);
   const { session } = useSession();
   const place = approval.subAccountId ? (session?.subAccounts.find((c) => c.id === approval.subAccountId)?.name ?? null) : null;
   const waiting = approval.status === 'waiting';
   const who = approval.requester?.assistant ?? t(REQUESTER_WORDS[approval.requestedBy.kind] ?? 'activity.principal.agent');
   const asker = approval.requester?.person ? t('approvals.askedByFor', { who, person: approval.requester.person }) : t('approvals.askedBy', { who });
-  const recipients = addressesIn(approval.input);
-  const conversation = approval.inputHidden ? null : conversationIn(approval.input);
+  const summary = approval.button !== undefined ? approval.summary : approval.count === null ? actionWords(approval.tool, t) : t('approvals.heading', { action: actionWords(approval.tool, t), count: approval.count });
   const decidedWhen = approval.decidedAt ? format.dateTime(new Date(approval.decidedAt)) : null;
   const decided = (() => {
     if (approval.status === 'expired') return t('approvals.expiredOn', { when: format.dateTime(new Date(approval.expiresAt)) });
@@ -106,7 +111,7 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
       await api.change('approvals.decide', { id: approval.id, decision });
       api.cache.invalidate('approvals.list', 'approvals.get', 'needs-attention.list');
     } catch (caught) {
-      setProblem(caught instanceof ToolCallError ? caught.message : String(caught));
+      setProblem(errorOf(caught).message);
     } finally {
       setBusy(false);
     }
@@ -116,8 +121,8 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
       <div className="flex flex-col gap-3 p-4">
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-body-medium text-text" data-testid="approval-summary">
-              {approval.count === null ? actionWords(approval.tool) : t('approvals.heading', { action: actionWords(approval.tool), count: approval.count })}
+            <p className="text-body-medium text-text wrap-anywhere" data-testid="approval-summary">
+              {summary}
             </p>
             {approval.status === 'used' ? <Badge tone="success">{t('approvals.status.used')}</Badge> : null}
           </div>
@@ -125,39 +130,38 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
           <p className="text-small text-text-secondary" data-testid="approval-asker">
             {asker}
           </p>
-          {waiting ? <p className="text-small text-text-muted">{approval.reason}</p> : null}
+          {waiting && approval.reason ? <p className="text-small text-text-muted">{approval.reason}</p> : null}
+          {waiting && approval.note ? (
+            <p className="text-small text-warning" data-testid="approval-note">
+              {approval.note}
+            </p>
+          ) : null}
         </div>
         <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-small sm:grid-cols-4">
-          {approval.selection ? (
+          {approval.step?.recordName ? (
             <>
-              <dt className="text-text-muted">{t('approvals.action')}</dt>
-              <dd className="text-text sm:col-span-3" data-testid="approval-action">
-                <SelectionView selection={approval.selection} fallbackAction={actionWords(approval.tool)} />
+              <dt className="text-text-muted">{t('approvals.about')}</dt>
+              <dd className="text-text wrap-anywhere sm:col-span-3" data-testid="approval-about">
+                <AboutRecord step={approval.step} />
               </dd>
             </>
           ) : null}
-          {ids.length && !approval.selection ? (
+          {waiting && approval.step && approval.step.approvers.length > 1 ? (
             <>
-              <dt className="text-text-muted">{t('approvals.records', { count: ids.length })}</dt>
-              <dd className="flex max-h-40 flex-wrap gap-1 overflow-y-auto sm:col-span-3" data-testid="approval-records">
-                {ids.map((id) => (
-                  <Mono key={id} className="rounded-sm bg-chip px-1 text-mono-small">
-                    {id.slice(0, 8)}
-                  </Mono>
-                ))}
+              <dt className="text-text-muted">{t('approvals.asked')}</dt>
+              <dd className="text-text sm:col-span-3">{format.list(approval.step.approvers)}</dd>
+            </>
+          ) : null}
+          {approval.selection && !namesSaid(approval.selection, summary) ? (
+            <>
+              <dt className="text-text-muted">{t('approvals.records', { count: approval.selection.count })}</dt>
+              <dd className="text-text sm:col-span-3" data-testid="approval-records">
+                <SelectionView selection={approval.selection} said={summary} />
               </dd>
             </>
           ) : null}
-          {recipients.length || conversation !== null ? (
-            <>
-              <dt className="text-text-muted">{t('approvals.to')}</dt>
-              <dd className="flex flex-wrap gap-x-2 break-words text-text sm:col-span-3" data-testid="approval-recipients">
-                {conversation !== null ? <ConversationContact id={conversation} /> : null}
-                {recipients.length ? <span>{format.list(recipients)}</span> : null}
-              </dd>
-            </>
-          ) : null}
-          {approval.amount ? (
+          {approval.details ? <ActionDetails details={approval.details} /> : null}
+          {approval.amount && !saysAmount(summary, format.micros(approval.amount.amountMicros, approval.amount.currency)) ? (
             <>
               <dt className="text-text-muted">{t('approvals.cost')}</dt>
               <dd className="text-text sm:col-span-3">
@@ -184,19 +188,21 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
           {decided && approval.decisionReason ? (
             <>
               <dt className="text-text-muted">{t('approvals.why')}</dt>
-              <dd className="text-text sm:col-span-3">{approval.decisionReason}</dd>
+              <dd className="text-text wrap-anywhere sm:col-span-3">{approval.decisionReason}</dd>
             </>
           ) : null}
         </dl>
-        {approval.inputHidden ? <p className="text-small text-text-muted">{t('approvals.hidden')}</p> : null}
+        {approval.inputHidden && approval.details === undefined ? <p className="text-small text-text-muted">{t('approvals.hidden')}</p> : null}
         {problem ? <Notice tone="danger" title={t('approvals.refused')} description={problem} /> : null}
-        {approval.status === 'waiting' ? (
+        {waiting && approval.step ? (
+          <ApprovalButtons id={approval.id} seen={approval.step.seen} subAccountId={approval.step.subAccountId} withComment />
+        ) : waiting ? (
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" disabled={busy} onClick={() => void decide('reject')} data-testid="approval-reject">
               {t('approvals.reject')}
             </Button>
             <Button variant="primary" disabled={busy} onClick={() => void decide('approve')} data-testid="approval-approve">
-              {t('approvals.approve')}
+              {approval.button ?? t('approvals.approve')}
             </Button>
           </div>
         ) : null}
@@ -206,11 +212,45 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
 }
 
 export function ApprovalsPage() {
+  const single = isSingleBusiness(useSession().session);
+  const { staff, probe } = useStaff();
+  if (!single) return <Approvals />;
+  return (
+    <>
+      {probe}
+      {staff === true ? (
+        <AccountScope>
+          <Approvals />
+        </AccountScope>
+      ) : staff === false ? (
+        <Approvals />
+      ) : null}
+    </>
+  );
+}
+
+const LISTS = ['approvals.list', 'workflows.approvals.list'] as const;
+type Cursors = [string | null, string | null];
+
+function Approvals() {
   const { t } = useApp();
+  const { may, probe } = useMay(LISTS);
   const [waiting, setWaiting] = useState(true);
-  const list = useToolQuery('approvals.list', waiting ? { status: 'waiting', limit: 100 } : { limit: 100 });
+  const pages = useCursorPages(String(waiting));
+  const [askedFrom, stepsFrom] = pages.cursor === undefined ? [undefined, undefined] : (JSON.parse(pages.cursor) as Cursors);
+  const input = (tool: string, from: string | null | undefined) =>
+    may === undefined || !mayShow(may, tool) || from === null ? null : { ...(waiting ? { status: 'waiting' as const } : {}), limit: 100, ...(from ? { cursor: from } : {}) };
+  const askedInput = input(LISTS[0], askedFrom);
+  const stepsInput = input(LISTS[1], stepsFrom);
+  const asked = useToolQuery('approvals.list', askedInput);
+  const steps = useToolQuery('workflows.approvals.list', stepsInput);
+  const loaded = may !== undefined && (askedInput === null || asked.data !== undefined) && (stepsInput === null || steps.data !== undefined);
+  const error = asked.error ?? steps.error;
+  const next: Cursors = [askedInput ? (asked.data?.cursor ?? null) : null, stepsInput ? (steps.data?.cursor ?? null) : null];
+  const rows: Approval[] = [...((askedInput && asked.data?.approvals) || []), ...((stepsInput && steps.data?.requests) || []).map(ofStep)].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   return (
     <div className="flex flex-col" data-testid="approvals-page" data-protected="">
+      {probe}
       <PageHeader
         title={t('approvals.title')}
         actions={
@@ -220,10 +260,13 @@ export function ApprovalsPage() {
         }
       />
       <div className="flex max-w-180 flex-col gap-3 px-4 py-4 md:px-6">
-        {list.error ? <ReadNotice title={t('approvals.readError')} error={list.error} /> : null}
-        {!list.data && !list.error ? <Skeleton className="h-24 w-full" /> : null}
-        {list.data && list.data.approvals.length === 0 ? <EmptyState icon={CheckCheck} title={t('approvals.empty')} /> : null}
-        {list.data?.approvals.map((a) => <ApprovalRequest key={a.id} approval={a} />)}
+        {error ? <ReadNotice title={t('approvals.readError')} error={error} /> : null}
+        {!loaded && !error ? <Skeleton className="h-24 w-full" /> : null}
+        {loaded && rows.length === 0 ? <EmptyState icon={CheckCheck} title={t('approvals.empty')} /> : null}
+        {rows.map((a) => (
+          <ApprovalRequest key={a.id} approval={a} />
+        ))}
+        <Pager page={pages.page} nextCursor={next.some((cursor) => cursor !== null) ? JSON.stringify(next) : null} onNext={pages.next} onPrevious={pages.previous} testId="list-pages" />
       </div>
     </div>
   );

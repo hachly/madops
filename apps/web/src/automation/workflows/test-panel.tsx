@@ -6,7 +6,7 @@ import { Button, Icon, Label, Notice, Switch } from '@mados/ui';
 import { FlaskConical, Play, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useApi } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { contactKind } from '../../records/kinds.ts';
@@ -14,10 +14,7 @@ import { RecordPicker } from '../../shared/record-picker.tsx';
 import { ContactName, OutcomeBadge } from './history.tsx';
 import { kindWords } from './steps.ts';
 import type { Definition, TestRun, Workflow } from './types.ts';
-import { TOOL_TITLES } from '../../api/tools.generated.ts';
-import { plainKey } from '../../shared/plain-key.ts';
-
-const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+import { StepEffects } from './value-lines.tsx';
 
 const MOST = 10;
 
@@ -77,7 +74,7 @@ export function TestPanel({ workflow, definition, onClose }: { workflow: Workflo
           <Icon icon={X} size="sm" />
         </Button>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 [&>*]:shrink-0">
         <RecordPicker
           kind={contactKind}
           value={null}
@@ -129,16 +126,7 @@ export function TestPanel({ workflow, definition, onClose }: { workflow: Workflo
                     <OutcomeBadge outcome={s.outcome} />
                   </div>
                   {s.reason ? <p className="text-caption text-text-secondary">{s.reason}</p> : null}
-                  {s.sends.map((send, j) => (
-                    <p key={j} className="text-caption text-text-secondary">
-                      {t('automation.test.send', { channel: send.channel, to: send.to, body: send.body })}
-                    </p>
-                  ))}
-                  {s.changes.map((change, j) => (
-                    <p key={j} className="text-caption text-text-secondary">
-                      {t('automation.test.change', { tool: TOOL_TITLES[change.tool] ?? plainKey(change.tool.split('.').at(-1) ?? change.tool) })}
-                    </p>
-                  ))}
+                  <StepEffects sends={s.sends} changes={s.changes} />
                 </li>
               ))}
             </ol>

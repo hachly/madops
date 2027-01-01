@@ -5,10 +5,13 @@
 use crate::{
     Twilio,
     client::{Call, TwilioError, carrier_words},
+    numbers::NOT_HELD,
     paths::REVIEWS_PATH,
+    store::NumberRow,
 };
 use madops_base::{
     error::Error,
+    front::log::report_error,
     identity::crypto::sha256_hex,
     js::{date_parse, truthy},
     json::{iso_ms, js_number, stringify},
@@ -35,6 +38,7 @@ const CAMPAIGN: &str = "a2p-campaign";
 const BUNDLE: &str = "regulatory-bundle";
 const TOLL_FREE: &str = "toll-free";
 const PORT: &str = "port";
+const EMERGENCY: &str = "emergency-address";
 const UNKNOWN: &str = "unknown:";
 const UNREACHABLE: &str = "The carrier could not be reached; try again.";
 
@@ -251,6 +255,7 @@ impl Twilio {
         account: &str,
         name: &str,
         a: &Value,
+        emergency: bool,
     ) -> Result<String, TwilioError> {
         let mut region = trim(text(&a["region"]));
         if region.is_empty() && !matches!(text(&a["country"]), "US" | "CA") {
@@ -259,8 +264,13 @@ impl Twilio {
         let (street, other) = street(a);
         sid_of(self.request(Call::new("POST",format!("/2010-04-01/Accounts/{account}/Addresses.json")).form(json!({
             "CustomerName":name,"Street":street,"StreetSecondary":(!other.is_empty()).then_some(other),
-            "City":a["city"],"Region":region,"PostalCode":text(&a["postalCode"]),"IsoCountry":a["country"]
+            "City":a["city"],"Region":region,"PostalCode":text(&a["postalCode"]),"IsoCountry":a["country"],
+            "EmergencyEnabled":emergency.then_some(true),"AutoCorrectAddress":emergency.then_some(false)
         }))).await?,"AD")
+    }
+
+    async fn handing_over(&self, kind: &str, account: &str, asked_as: &str, resources: &Value) -> Result<(), Error> {
+        self.keep_review(&format!("{UNKNOWN}{asked_as}"), account, kind, asked_as, resources).await.map(drop)
     }
 
     pub(crate) async fn submit(
@@ -360,30 +370,25 @@ impl Twilio {
                 }
             }
         }
-        let mut progress = json!({});
         let filed = match kind {
-            BRAND => Box::pin(self.file_brand(account, &d, &mut progress)).await,
-            BUNDLE => Box::pin(self.file_regulatory(account, &d, &mut progress)).await,
-            TOLL_FREE => Box::pin(self.file_toll_free(account, &d, asked_as, &mut progress)).await,
-            _ => Box::pin(self.file_port(account, &d)).await,
+            BRAND => Box::pin(self.file_brand(account, &d, asked_as)).await,
+            BUNDLE => Box::pin(self.file_regulatory(account, &d, asked_as)).await,
+            TOLL_FREE => Box::pin(self.file_toll_free(account, &d, asked_as)).await,
+            _ => Box::pin(self.file_port(account, &d, asked_as)).await,
         };
+        let handed = format!("{UNKNOWN}{asked_as}");
         let (resources, standing) = match filed {
-            Err(e) if refusal(&e) => return Ok(refused(asked_as, carrier_words(&e, None), None)),
+            Err(e) if !e.unanswered() => {
+                self.drop_review(&handed).await?;
+                return Ok(refused(asked_as, carrier_words(&e, None), None));
+            }
             Err(e) => {
+                let reason = carrier_words(&e, None);
                 fail(e.message);
-                if kind == BRAND && self.settings.mock_brands {
-                    progress["mock"] = json!("1");
-                }
-                let kept = self
-                    .keep_review(
-                        &format!("{UNKNOWN}{asked_as}"),
-                        account,
-                        kind,
-                        asked_as,
-                        &progress,
-                    )
-                    .await?;
-                return Ok(kept.answer_of(kept.resources["mock"] == "1"));
+                return Ok(match self.review(&handed).await? {
+                    Some(kept) => kept.answer_of(kept.resources["mock"] == "1"),
+                    None => refused(asked_as, reason, None),
+                });
             }
             Ok(Filed::Refused { reason, field }) => return Ok(refused(asked_as, reason, field)),
             Ok(Filed::Kept {
@@ -433,12 +438,34 @@ impl Twilio {
             return Ok(kept.answer());
         }
         let kept = if known.is_some() {
+            self.drop_review(&handed).await?;
             self.refile_review(reference, asked_as, &resources).await?
         } else {
             self.keep_review(reference, account, kind, asked_as, &resources)
                 .await?
         };
         Ok(kept.answer_of(resources["mock"] == "1"))
+    }
+
+    pub(crate) async fn emergency_address(&self, reference: &str, address: &Value) -> Result<Done<Nothing>, Error> {
+        let Some(NumberRow { account_sid, number_sid: Some(sid), .. }) = self.number_by_ref(reference).await? else {
+            return Ok(Done::refused(NOT_HELD));
+        };
+        let name = nonempty(&address["name"]).unwrap_or("Business location");
+        let address_sid = match self.address_in(&account_sid, name, address, true).await {
+            Ok(saved) => saved,
+            Err(e) => return Ok(Done::refused(carrier_words(&e, None))),
+        };
+        self.drop_review(reference).await?;
+        let mut review = self.keep_review(reference, &account_sid, EMERGENCY, &address_sid, &json!({"number":sid,"address":address_sid})).await?;
+        if let Err(e) = self.emergency_decision(&mut review).await {
+            report_error("twilio", &e.to_string());
+        }
+        if review.status == "rejected" {
+            self.drop_review(reference).await?;
+            return Ok(Done::refused(review.reason.unwrap_or_default()));
+        }
+        Ok(Done::Ok(Nothing {}))
     }
 
     pub(crate) async fn verification_call(

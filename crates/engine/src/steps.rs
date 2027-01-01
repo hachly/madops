@@ -4,13 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{
     Engine,
     definition::{Step, Template},
     lock, log,
-    queue::{column, field, frozen, tags},
+    queue::{column, field, frozen_steps, tags},
     state, system,
     versions::{Version, versions},
 };
@@ -21,19 +21,19 @@ use madops_base::indexmap::IndexMap;
 use madops_base::js::date_parse;
 use madops_base::json::stringify;
 use madops_base::runtime::{BatchCall, BeforeRelease, CallOptions};
-use madops_base::seams::engine::{STEP_CONTROL, WORKFLOW_CONTACT_COPY, step_control};
+use madops_base::seams::engine::{STEP_CONTROL, STEP_TRIES, WORKFLOW_CONTACT_COPY, backoff, step_control};
 use madops_base::tenant::{
     Principal, PrincipalKind, StartedOn, TenantContext, WorkflowContactCopy,
 };
 use madops_base::tool::Surface;
 use madops_base::{Platform, params, z};
 use serde_json::{Value, json};
+use madops_base::json::text_of as text;
 
 #[derive(Default)]
 pub struct Active {
     sending: HashMap<String, usize>,
     last: Option<Instant>,
-    alone: HashMap<String, usize>,
 }
 
 struct Batch {
@@ -69,6 +69,7 @@ struct Item {
     index: usize,
     tenant: TenantContext,
     vt: Option<f64>,
+    until: Option<Instant>,
 }
 
 impl Item {
@@ -141,6 +142,11 @@ impl Item {
             };
             (at - now).max(0) as f64 / 1000.0
         };
+        let kept = self
+            .until
+            .filter(|_| !timer && next.is_some())
+            .and_then(|until| until.checked_duration_since(Instant::now()));
+        let delay = kept.map_or(delay, |left| left.as_secs_f64() + 1.0);
         let mut output = data.cloned().unwrap_or_default();
         if let Some(o) = output.as_object_mut() {
             o.shift_remove(STEP_CONTROL);
@@ -161,7 +167,7 @@ impl Item {
             Value::Null
         };
         Ok(
-            json!({"advance":true,"kind":if wait{3}else{1},"outcome":if skipped.is_some(){7}else{1},"detail":detail,"next":next,"state":if timer{0}else{1},"delay":delay,"vt":self.vt,"db":self.row["db_now"],"save":save}),
+            json!({"advance":true,"kind":if wait{3}else{1},"outcome":if skipped.is_some(){7}else{1},"detail":detail,"next":next,"state":if timer||kept.is_some(){0}else{1},"delay":delay,"vt":self.vt,"db":self.row["db_now"],"save":save}),
         )
     }
 
@@ -193,7 +199,7 @@ impl Item {
         if let Some(a) = &error.approval {
             detail["approvalId"] = json!(a.id)
         }
-        let delay = crate::backoff(attempts, error.retry_after_seconds.map(|n| n as f64));
+        let delay = backoff(attempts, error.retry_after_seconds.map(|n| n as f64));
         if error.waits_for.is_some()
             || error.code == ErrorCode::ApprovalRequired && error.approval.is_some()
         {
@@ -223,7 +229,7 @@ impl Item {
                 return next;
             }
             return stop(detail);
-        } else if attempts >= 20
+        } else if attempts >= STEP_TRIES
             || matches!(
                 error.code,
                 ErrorCode::ApprovalRequired
@@ -383,12 +389,9 @@ async fn call(p: &Platform, group: Vec<Arc<Item>>) -> Result<Vec<Settlement>, Er
     }
     Ok(done)
 }
-fn text<'a>(r: &'a Value, k: &str) -> &'a str {
-    r[k].as_str().unwrap_or_default()
-}
 
 async fn items(p: &Platform, mut rows: Vec<Value>, batch: &mut Batch) -> Result<Vec<Item>, Error> {
-    let held = frozen(&system(p).await?, &rows).await?;
+    let held = frozen_steps(&system(p).await?, &rows).await?;
     if !held.is_empty() {
         let parked: Vec<_> = rows
             .iter()
@@ -411,7 +414,7 @@ async fn items(p: &Platform, mut rows: Vec<Value>, batch: &mut Batch) -> Result<
     let loaded = versions
         .load(
             rows.iter()
-                .map(|r| text(r, "workflow_version_id").to_string())
+                .map(|r| (text(r, "workflow_version_id").to_string(), text(r, "account_id").to_string()))
                 .collect(),
         )
         .await?;
@@ -532,6 +535,7 @@ async fn items(p: &Platform, mut rows: Vec<Value>, batch: &mut Batch) -> Result<
             index,
             tenant,
             vt: None,
+            until: None,
         });
     }
     let continues = |i: &Item| {
@@ -610,8 +614,22 @@ async fn groups(p: &Platform, mut calls: Vec<Arc<Item>>) -> Result<Vec<Vec<Arc<I
     Ok(groups)
 }
 
-async fn alone(p: Platform, item: Arc<Item>) {
-    let engine = state(&p);
+fn at_once(_p: &Platform, item: &Item) -> Option<Value> {
+    let def = &item.step().definition;
+    #[cfg(feature = "harness")]
+    if let Some(problem) = crate::hooks::contract(_p, &def["contract"]) {
+        return Some(stop(problem));
+    }
+    match def["kind"].as_str() {
+        Some("wait") => Some(item.advance(_p.now(), None).unwrap_or_else(stop)),
+        Some("send") => Some(stop(
+            json!({"code":"no_provider","message":"No provider is set up for this channel."}),
+        )),
+        _ => None,
+    }
+}
+
+async fn alone(p: Platform, item: Arc<Item>, _held: impl Send) {
     let result = match call(&p, vec![item.clone()]).await {
         Ok(rows) => rows,
         Err(e) => {
@@ -636,22 +654,79 @@ async fn alone(p: Platform, item: Arc<Item>) {
             json!({"enrollment":item.str("enrollment_id"),"msg":e.to_string()}),
         );
     }
-    release(&mut lock(&engine.active).alone, item.sub());
-    engine.finished.notify_waiters();
 }
 
-#[cfg(feature = "harness")]
-pub async fn drain(p: &Platform) -> usize {
-    let engine = state(p);
-    let mut total = 0;
+const CLAIMED: &str = "p.sub_account_id, p.account_id, p.enrollment_id, p.workflow_version_id, p.event_id, p.record_id,
+                 p.step, p.seq, p.outputs, p.vt, p.fence::text AS fence, p.attempts, p.send_state, p.send_started_at, p.send_quarantine_s,
+                 p.last_error ->> 'approvalId' AS approval_id, now() AS db_now, p.lease_until, p.enrolled_at, p.caused_at";
+
+pub async fn run_now(
+    p: &Platform,
+    (sub, account, enrollment): (&str, &str, &str),
+    until: Instant,
+    held: Arc<dyn Send + Sync>,
+) -> Result<bool, Error> {
+    let (mut kept, mut caused) = (None::<i64>, None::<String>);
+    let cut = until - Duration::from_secs(1);
     loop {
-        let notified = engine.finished.notified();
-        let n: usize = lock(&engine.active).alone.values().sum();
-        if n == 0 {
-            return total;
+        let on_time = Instant::now() < cut;
+        let row = if on_time {
+            system(p).await?.query_opt(&format!(r#"UPDATE engine.pending p
+          SET state = 1, vt = coalesce(p.vt, 0), caused_at = coalesce(p.caused_at, $6::timestamptz, p.run_at), fence = p.fence + 1,
+              lease_until = now() + make_interval(secs => $3), lease_owner = $4, attempts = least(p.attempts + 1, 32000), claim_quarantine_s = $5
+        WHERE p.sub_account_id = $1 AND p.account_id = $8 AND p.enrollment_id = $2 AND p.last_error IS NULL
+          AND ((p.state = 0 AND (p.run_at <= now() OR p.fence = $7::bigint)) OR (p.state = 1 AND p.lease_until < now()))
+       RETURNING {CLAIMED}"#),params![sub,enrollment,30,crate::worker_id(p,"engine"),56,caused.as_deref(),kept,account]).await?
+        } else {
+            None
+        };
+        let Some(row) = row else {
+            let left = system(p).await?.query_opt("SELECT last_error IS NULL AND state <> 3 AS going, least(greatest(extract(epoch FROM run_at - now()), 0), 60)::float8 AS due_in FROM engine.pending WHERE sub_account_id = $1 AND account_id = $2 AND enrollment_id = $3",params![sub,account,enrollment]).await?;
+            match left {
+                None => return Ok(true),
+                Some(left) if on_time && left.bool("going") == Some(true) => {
+                    let due = kept.map_or(Duration::ZERO, |_| Duration::from_secs_f64(left.f64("due_in").unwrap_or_default()));
+                    if Instant::now() + due >= cut {
+                        return Ok(false);
+                    }
+                    tokio::time::sleep(due.max(Duration::from_millis(100))).await;
+                    continue;
+                }
+                Some(_) => return Ok(false),
+            }
+        };
+        let row = row.to_json();
+        caused = row["caused_at"].as_str().map(String::from);
+        let fence = text(&row, "fence").parse::<i64>().ok();
+        let mut batch = Batch {
+            engine: state(p),
+            places: HashSet::new(),
+        };
+        let Some(mut item) = items(p, vec![row], &mut batch).await?.pop() else {
+            continue;
+        };
+        if item.alone() && Instant::now() + Duration::from_secs(2) > cut {
+            settle(p, vec![(Arc::new(item), json!({"advance":false,"delay":0,"unmark":false,"stop":false,"error":null}))]).await?;
+            return Ok(false);
         }
-        total += n;
-        notified.await;
+        item.until = Some(until);
+        kept = fence
+            .filter(|_| item.step().definition["kind"] != "wait")
+            .map(|n| n + 1);
+        let item = Arc::new(item);
+        let (p, held) = (p.clone(), held.clone());
+        let step = tokio::spawn(madops_base::outside::cut_at(Some(cut), async move {
+            match at_once(&p, &item) {
+                Some(done) => settle(&p, vec![(item, done)]).await,
+                None => {
+                    alone(p, item, (batch, held)).await;
+                    Ok(())
+                }
+            }
+        }));
+        if let Ok(done) = tokio::time::timeout_at(until.into(), step).await {
+            done.map_err(|e| Error::other(e.to_string()))??;
+        }
     }
 }
 
@@ -666,18 +741,12 @@ pub async fn run(p: &Platform) -> Result<usize, Error> {
         let excluded = active
             .sending
             .keys()
-            .chain(
-                active
-                    .alone
-                    .iter()
-                    .filter(|(_, n)| **n >= 16)
-                    .map(|(k, _)| k),
-            )
             .cloned()
+            .chain(engine.alone.full())
             .collect::<Vec<_>>();
         (if small { 12 } else { 100 }, excluded)
     };
-    let rows=system(p).await?.query(r#"WITH c AS (
+    let rows=system(p).await?.query(&format!(r#"WITH c AS (
          SELECT sub_account_id, account_id, enrollment_id FROM engine.pending
           WHERE state = 1 AND lease_until < now() AND sub_account_id <> ALL($5::uuid[])
           ORDER BY vt LIMIT $1 FOR UPDATE SKIP LOCKED)
@@ -686,9 +755,7 @@ pub async fn run(p: &Platform) -> Result<usize, Error> {
               attempts = least(p.attempts + 1, 32000), claim_quarantine_s = $4
          FROM c
         WHERE p.sub_account_id = c.sub_account_id AND p.account_id = c.account_id AND p.enrollment_id = c.enrollment_id
-       RETURNING p.sub_account_id, p.account_id, p.enrollment_id, p.workflow_version_id, p.event_id, p.record_id,
-                 p.step, p.seq, p.outputs, p.vt, p.fence::text AS fence, p.attempts, p.send_state, p.send_started_at, p.send_quarantine_s,
-                 p.last_error ->> 'approvalId' AS approval_id, now() AS db_now, p.lease_until, p.enrolled_at, p.caused_at"#,params![size,30,crate::worker_id(p,"engine"),56,excluded]).await?;
+       RETURNING {CLAIMED}"#),params![size,30,crate::worker_id(p,"engine"),56,excluded]).await?;
     let count = rows.len();
     if count == 0 {
         return Ok(0);
@@ -702,23 +769,10 @@ pub async fn run(p: &Platform) -> Result<usize, Error> {
     let mut calls = Vec::new();
     for item in items(p, rows, &mut batch).await? {
         let item = Arc::new(item);
-        let def = &item.step().definition;
-        #[cfg(feature = "harness")]
-        if let Some(problem) = crate::hooks::contract(p, &def["contract"]) {
-            results.push((item, stop(problem)));
-            continue;
+        match at_once(p, &item) {
+            Some(done) => results.push((item, done)),
+            None => calls.push(item),
         }
-        let done = match def["kind"].as_str() {
-            Some("wait") => item.advance(p.now(), None).unwrap_or_else(stop),
-            Some("send") => stop(
-                json!({"code":"no_provider","message":"No provider is set up for this channel."}),
-            ),
-            _ => {
-                calls.push(item);
-                continue;
-            }
-        };
-        results.push((item, done));
     }
     let mut tasks = Vec::new();
     let mut back = Vec::new();
@@ -728,14 +782,13 @@ pub async fn run(p: &Platform) -> Result<usize, Error> {
             continue;
         }
         let item = group[0].clone();
-        let mut active = lock(&engine.active);
-        let there = *active.alone.get(item.sub()).unwrap_or(&0);
-        if there >= 16 || active.alone.values().sum::<usize>() >= 64 {
-            back.push((item, if there >= 16 { 0 } else { 1 }));
-            continue;
+        match engine.alone.enter(item.sub()) {
+            Some(lane) => drop(tokio::spawn(alone(p.clone(), item, lane))),
+            None => {
+                let full = engine.alone.full().iter().any(|sub| sub == item.sub());
+                back.push((item, if full { 0 } else { 1 }))
+            }
         }
-        active.alone.insert(item.sub().into(), there + 1);
-        tokio::spawn(alone(p.clone(), item));
     }
     if !back.is_empty() {
         let col = |k: &str| column(&back, |(i, _)| i.row[k].clone());

@@ -4,6 +4,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { CARD_FIELDS_CHECKED, CARD_FIELDS_ERROR, CARD_FIELDS_TOKEN, CARD_FIELDS_TOKENIZE, own } from '@mados/shared';
+import { monthsAfter } from '@mados/shared/local-time';
 import { share } from '@mados/shared/money';
 
 export type PaymentMethodKind = 'card' | 'apple-pay' | 'google-pay' | 'bank-debit' | 'bank-transfer' | 'pay-later';
@@ -18,6 +19,8 @@ export class ProviderRefusal extends Error {
 }
 
 export const PROVIDER_BUSY = 'rate_limited';
+export const CARD_DECLINED = 'card_declined';
+export const PAYER_MUST_APPROVE = 'payer_must_approve';
 
 export interface ChargeRequest {
   providerAccountId: string;
@@ -94,10 +97,9 @@ export interface PaymentProvider {
   signingSecret(providerAccountId: string | null): string;
   currencies(providerAccountId: string): Promise<readonly string[]>;
   profile?(providerAccountId: string): Promise<{ name: string | null; country: string | null }>;
-  tax?(o: { amountMicros: number; currency: string; address: TaxAddress | null; providerAccountId?: string | null }): Promise<{ amountMicros: number; rateBps: number }>;
+  tax?(o: { amountMicros: number; delivery?: boolean; currency: string; address: TaxAddress | null; providerAccountId?: string | null }): Promise<{ amountMicros: number; rateBps: number; delivery?: boolean }>;
   recordTax?(o: { amountMicros: number; currency: string; address: TaxAddress; reference: string; paymentId: string | null }): Promise<void>;
   reverseTax?(o: { paymentId: string; refundId: string; amountMicros: number; currency: string }): Promise<void>;
-  checkTaxId?(o: { country: string; taxId: string }): Promise<string | null>;
   payout?(o: PayoutRequest): Promise<{ id: string; status: 'paid' | 'pending' }>;
   findCharge?(o: PaymentMatch & { providerAccountId: string; idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null>;
   cancelCharge?(o: { providerAccountId: string; paymentId: string }): Promise<FoundCharge>;
@@ -105,7 +107,14 @@ export interface PaymentProvider {
   findRefund?(o: PaymentMatch & { providerAccountId: string; paymentId: string; idempotencyKey: string }): Promise<FoundRefund | null>;
   subscriptions?: SubscriptionCheckouts;
   listProducts?(o: { providerAccountId: string; cursor?: string; limit?: number }): Promise<{ products: ProviderProduct[]; cursor: string | null }>;
+  disputes?(providerAccountId: string): Promise<ProviderDispute[] | null>;
   chargeKeepsCard?: boolean;
+}
+
+export interface ProviderDispute {
+  id: string;
+  type: string;
+  data: { disputeId: string; paymentId: string } & Record<string, unknown>;
 }
 
 export interface ProviderPrice {
@@ -154,15 +163,25 @@ export interface SubscriptionChangeRequest {
   quantity: number;
   interval: 'month' | 'year';
   from: SubscriptionChangeFrom;
+  endsCoupon?: boolean;
+  prorationDate?: string | null;
   idempotencyKey: string;
+}
+
+export interface SubscriptionChangePreview {
+  dueMicros: number;
+  prorationMicros: number;
+  periodEnd: string | null;
+  applied?: boolean;
 }
 
 export interface SubscriptionCheckouts {
   pageExpired?(o: { providerAccountId: string; reference: SubscriptionReference; pageId: string }): Promise<boolean>;
   start(o: SubscriptionCheckoutRequest): Promise<{ id: string; url: string }>;
-  end(o: { providerAccountId: string; reference: SubscriptionReference; atPeriodEnd: boolean; providerSubscriptionId?: string | null }): Promise<void>;
-  change?(o: SubscriptionChangeRequest): Promise<{ changed: boolean }>;
-  resume?(o: { providerAccountId: string; reference: SubscriptionReference; providerSubscriptionId?: string | null }): Promise<{ resumed: boolean }>;
+  end(o: { providerAccountId: string; reference: SubscriptionReference; atPeriodEnd: boolean; providerSubscriptionId?: string | null }): Promise<string | null | undefined>;
+  change?(o: SubscriptionChangeRequest): Promise<{ changed: boolean; periodEnd?: string | null }>;
+  preview?(o: SubscriptionChangeRequest): Promise<SubscriptionChangePreview | null>;
+  resume?(o: { providerAccountId: string; reference: SubscriptionReference; providerSubscriptionId?: string | null; latePayment?: boolean }): Promise<{ resumed: boolean; payUrl?: string | null }>;
 }
 
 export interface FakeSubscription {
@@ -180,6 +199,14 @@ export interface FakeSubscription {
   discount: SubscriptionCheckoutRequest['discount'];
   changed: SubscriptionChangeFrom | null;
   ended: 'now' | 'period-end' | null;
+  paidFrom?: string;
+  paidUntil?: string;
+  paidMonths?: number;
+  billed?: { priceMicros: number; quantity: number };
+  waiting?: number;
+  taken?: number[];
+  declines?: boolean | 'bank-asks';
+  owes?: string | null;
 }
 
 export interface PayoutRequest {
@@ -204,6 +231,7 @@ export interface FakePaymentsLike {
   takenById?(chargeId: string): { idempotencyKey: string; status: 'succeeded' | 'processing' | 'failed'; reason?: string } | undefined;
   refundTaken?(idempotencyKey: string): { id: string } | undefined;
   payout?(payout: { amountMicros: number; currency: string; destination: string; description: string; idempotencyKey?: string }): Promise<{ id: string; status: 'paid' | 'pending' }>;
+  readonly disputes?: Map<string, ProviderDispute[]>;
   readonly taxRecords?: Map<string, { amountMicros: number; currency: string; paymentId: string | null; reversals: { refundId: string; amountMicros: number }[] }>;
   readonly subscriptions?: Map<string, FakeSubscription>;
   readonly catalogue?: ProviderProduct[];
@@ -289,18 +317,6 @@ export interface FakeCardSaved extends SavedCardDetails {
   setupId: string;
 }
 
-const EU_VAT = new Set(['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
-
-function fakeTaxIdProblem(country: string, taxId: string): string | null {
-  const id = taxId.trim().toUpperCase();
-  const ok =
-    country === 'US' ? /^\d{2}-?\d{7}$/.test(id)
-    : country === 'GB' ? /^GB(\d{9}|\d{12})$/.test(id)
-    : EU_VAT.has(country) ? new RegExp(`^${country === 'GR' ? 'EL' : country}[0-9A-Z]{2,12}$`).test(id)
-    : /^[0-9A-Z][0-9A-Z.\- ]{3,19}$/.test(id);
-  return ok ? null : `"${taxId}" is not a valid tax id in ${country}.`;
-}
-
 function refusalOf(error: unknown): Error {
   if (error instanceof ProviderRefusal) return error;
   const e = error as { code?: unknown; message?: unknown } | null;
@@ -321,6 +337,34 @@ export interface FakeCharged {
   idempotencyKey: string;
 }
 
+export const nextPeriodEnd = (from: number, interval: 'month' | 'year'): string => new Date(monthsAfter(from, interval === 'year' ? 12 : 1)).toISOString();
+
+function periodAt(running: FakeSubscription, interval: 'month' | 'year', at: number): [number, number] {
+  let [from, until] = [Date.parse(running.paidFrom ?? ''), Date.parse(running.paidUntil ?? '')];
+  if (interval !== running.interval) for (until = Date.parse(nextPeriodEnd(from, interval)); until <= at; until = Date.parse(nextPeriodEnd(from, interval))) from = until;
+  return [from, until];
+}
+
+function prorated(running: FakeSubscription, o: SubscriptionChangeRequest): SubscriptionChangePreview {
+  const { price, quantity, interval, discount } = running;
+  const trialEnd = Date.parse(running.paidUntil ?? '');
+  if (!running.billed && trialEnd <= Date.parse(o.prorationDate ?? '')) {
+    Object.assign(running, { billed: { priceMicros: price.amountMicros, quantity }, paidFrom: running.paidUntil, paidUntil: nextPeriodEnd(trialEnd, interval) });
+  }
+  const { billed, paidFrom, paidUntil } = running;
+  const applied = price.amountMicros === o.price.amountMicros && price.currency === o.price.currency && quantity === o.quantity && interval === o.interval && running.name === o.name && !(o.endsCoupon && discount);
+  if (applied || o.from === 'renewal' || !billed || !paidFrom || !paidUntil) return { dueMicros: 0, prorationMicros: 0, periodEnd: paidUntil ?? running.firstChargeAt, applied };
+  const [from, end] = [Date.parse(paidFrom), Date.parse(paidUntil)];
+  const at = Math.min(end, Math.max(from, Math.floor(Date.parse(o.prorationDate ?? paidFrom) / 1000) * 1000));
+  const [start, until] = periodAt(running, o.interval, at);
+  const cents = (micros: number, left: number) => Math.round((micros * left) / 10_000) * 10_000;
+  const cost = (micros: number, ends = false) => (ends ? micros : discount?.percentOff ? micros * (1 - discount.percentOff / 100) : Math.max(0, micros - (discount?.amountOffMicros ?? 0)));
+  const prorationMicros = cents(cost(o.price.amountMicros * o.quantity, o.endsCoupon), (until - at) / (until - start)) - cents(cost(billed.priceMicros * billed.quantity), (end - at) / (end - from));
+  const total = prorationMicros + (running.waiting ?? 0);
+  const dueMicros = o.from === 'next-charge' ? 0 : total < 0 ? Math.max(total, Math.min(prorationMicros, 0)) : total;
+  return { dueMicros, prorationMicros, periodEnd: new Date(until).toISOString(), applied };
+}
+
 export function fakeProvider(
   payments: FakePaymentsLike,
   options: {
@@ -338,6 +382,7 @@ export function fakeProvider(
   const secret = options.secret ?? FAKE_SECRET;
   const taxBps = options.taxBps ?? FAKE_TAX_BPS;
   const checking = new Set<string>();
+  const answers = new Map<string, { asked: string; answer: Promise<{ changed: boolean; periodEnd?: string | null }> }>();
   const saveCard = (o: { card: string }): Promise<SaveCardAnswer> => {
     const known = o.card.startsWith('saved_') ? undefined : fakeCard(o.card);
     if (!known) return Promise.reject(new ProviderRefusal('invalid_card', 'The card was not recognised.'));
@@ -351,6 +396,7 @@ export function fakeProvider(
   interface Held {
     request: ChargeRequest;
     state: 'waiting' | 'cancelled' | { chargeId: string };
+    shown?: boolean;
   }
   const keptWith = (r: ChargeRequest): void => {
     const known = r.card === undefined ? undefined : fakeCard(r.card);
@@ -375,6 +421,7 @@ export function fakeProvider(
     }
     return { id: paymentId, status: 'succeeded' };
   };
+  const checkedSetups = new Set<string>();
   const chargeIdOf = (paymentId: string): string => {
     const h = held.get(paymentId);
     return h && typeof h.state === 'object' ? h.state.chargeId : paymentId;
@@ -462,21 +509,22 @@ export function fakeProvider(
     async confirmCardSetup(o) {
       if (!o.setupId.startsWith(`seti_${id}_`)) throw new ProviderRefusal('setup_unknown', 'The provider does not know this card setup.');
       const known = fakeCard(o.card);
+      const asked = `${o.setupId}:${o.card}`;
+      if (checkedSetups.has(asked)) return { check: null };
       const saved = await saveCard({ card: o.card });
       const card = saved.status === 'saved' ? saved : await saveCard({ card: o.card });
       if (card.status !== 'saved') throw new Error('the fake saved no card after its check');
       options.onCardSaved?.({ token: card.token, brand: card.brand, last4: card.last4, expMonth: card.expMonth, expYear: card.expYear, providerAccountId: o.providerAccountId, setupId: o.setupId });
+      if (known?.check) checkedSetups.add(asked);
       return { check: known?.check ? fakeCheck() : null };
     },
     signingSecret: () => secret,
     currencies: () => Promise.resolve(FAKE_CURRENCIES),
+    disputes: (providerAccountId) => Promise.resolve(payments.disputes?.get(providerAccountId) ?? null),
     profile: (providerAccountId) => Promise.resolve(profiles.get(providerAccountId) ?? { name: null, country: null }),
     tax(o) {
       if (o.address === null) return Promise.resolve({ amountMicros: 0, rateBps: 0 });
-      return Promise.resolve({ amountMicros: o.amountMicros <= 0 ? 0 : share(o.amountMicros, taxBps, 10_000, o.currency), rateBps: taxBps });
-    },
-    checkTaxId(o) {
-      return Promise.resolve(fakeTaxIdProblem(o.country, o.taxId));
+      return Promise.resolve({ amountMicros: o.amountMicros <= 0 ? 0 : share(o.amountMicros, taxBps, 10_000, o.currency), rateBps: taxBps, ...(o.delivery ? { delivery: true } : {}) });
     },
     ...(payments.taxRecords
       ? {
@@ -495,7 +543,11 @@ export function fakeProvider(
     async findCharge(o) {
       if (o.paymentId !== undefined) {
         const h = held.get(o.paymentId);
-        if (h !== undefined && h.request.providerAccountId === o.providerAccountId && h.request.idempotencyKey === o.idempotencyKey) return pass(o.paymentId, h);
+        if (h !== undefined && h.request.providerAccountId === o.providerAccountId && h.request.idempotencyKey === o.idempotencyKey) {
+          if (h.state !== 'waiting' || h.shown) return pass(o.paymentId, h);
+          h.shown = true;
+          return { id: o.paymentId, status: 'action_required', check: fakeCheck() };
+        }
         const byId = h === undefined ? payments.takenById?.(o.paymentId) : undefined;
         if (byId !== undefined) {
           if (byId.idempotencyKey !== `${id}:${o.idempotencyKey}`) return null;
@@ -547,22 +599,43 @@ export function fakeProvider(
       end(o) {
         const running = payments.subscriptions?.get(`${id}:${o.providerAccountId}:${o.reference.kind}:${o.reference.id}`);
         if (running && running.ended !== 'now') running.ended = o.atPeriodEnd ? 'period-end' : 'now';
-        return Promise.resolve();
+        return Promise.resolve(o.atPeriodEnd ? running?.paidUntil : undefined);
       },
       change(o) {
         if (o.quantity < 1 || !Number.isSafeInteger(o.quantity)) return Promise.reject(new ProviderRefusal('invalid_request', 'A subscription charges at least one of its price.'));
         const running = payments.subscriptions?.get(`${id}:${o.providerAccountId}:${o.reference.kind}:${o.reference.id}`);
         if (running === undefined || running.ended === 'now') return Promise.resolve({ changed: false });
-        if (running.price.amountMicros !== o.price.amountMicros || running.price.currency !== o.price.currency || running.quantity !== o.quantity || running.interval !== o.interval || running.name !== o.name) {
+        const { dueMicros, prorationMicros, periodEnd, applied } = prorated(running, o);
+        if (applied) return Promise.resolve({ changed: true, periodEnd });
+        const { idempotencyKey, ...terms } = o;
+        const [asked, said] = [JSON.stringify(terms), answers.get(idempotencyKey)];
+        if (said) return said.asked === asked ? said.answer : Promise.reject(new Error('idempotency_error'));
+        const answer = (): Promise<{ changed: boolean; periodEnd?: string | null }> => {
+          if (running.declines && dueMicros > 0) return Promise.reject(running.declines === 'bank-asks' ? new ProviderRefusal(PAYER_MUST_APPROVE, 'This payment needs the payer.') : new ProviderRefusal(CARD_DECLINED, 'Your card was declined.'));
+          const waiting = (running.waiting ?? 0) + prorationMicros;
+          running.waiting = o.from === 'now' ? Math.min(0, waiting) : waiting;
+          if (o.from === 'now') (running.taken ??= []).push(dueMicros);
+          if (o.from !== 'renewal' && running.billed) {
+            const [from, until] = periodAt(running, o.interval, Date.parse(o.prorationDate ?? running.paidFrom ?? ''));
+            Object.assign(running, { billed: { priceMicros: o.price.amountMicros, quantity: o.quantity }, paidFrom: new Date(from).toISOString(), paidUntil: new Date(until).toISOString() });
+          }
           Object.assign(running, { name: o.name, price: o.price, quantity: o.quantity, interval: o.interval, changed: o.from });
-        }
-        return Promise.resolve({ changed: true });
+          if (o.endsCoupon) running.discount = null;
+          return Promise.resolve({ changed: true, periodEnd });
+        };
+        const answered = answer();
+        answers.set(idempotencyKey, { asked, answer: answered });
+        return answered;
+      },
+      preview(o) {
+        const running = payments.subscriptions?.get(`${id}:${o.providerAccountId}:${o.reference.kind}:${o.reference.id}`);
+        return Promise.resolve(running === undefined || running.ended === 'now' ? null : prorated(running, o));
       },
       resume(o) {
         const running = payments.subscriptions?.get(`${id}:${o.providerAccountId}:${o.reference.kind}:${o.reference.id}`);
         if (running === undefined || running.ended === 'now') return Promise.resolve({ resumed: false });
-        running.ended = null;
-        return Promise.resolve({ resumed: true });
+        if (!o.latePayment) running.ended = null;
+        return Promise.resolve({ resumed: true, payUrl: running.owes ? `https://pay.${id}.example/invoice/${running.owes}` : null });
       },
     },
     listProducts(o) {

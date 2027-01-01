@@ -17,7 +17,7 @@ use madops_base::ids::is_uuid;
 use madops_base::json::stringify;
 use madops_base::seams::declared::conversations::{TELNYX_STOP, telnyx_stop};
 use madops_base::seams::declared::email::{AwsCall, AwsOutcome, AwsTransport};
-use madops_base::seams::declared::platform::{OwnCarrierLine, OwnProviderCheck, OwnProviderChecked, OwnProviderEvents, OwnProviderKind, OwnProviderVerdict};
+use madops_base::seams::declared::platform::{OwnCarrierLine, OwnProviderCheck, OwnProviderChecked, OwnProviderEvents, OwnProviderKind, OwnProviderVerdict, own_provider_silent, says_nothing_of_keys};
 use madops_base::seams::declared::twilio::require_carrier_media;
 use madops_base::seams::declared::{Done, Refused};
 use madops_base::seams::engine::{SendOptions, SendRequest, SendResult};
@@ -30,7 +30,7 @@ const HOST: &str = "api.telnyx.com";
 const PAGE_SIZE: usize = 100;
 pub static E164: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+[1-9][0-9]{6,14}$").unwrap_or_else(|e| panic!("{e}")));
 static VOICE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]{1,24}$").unwrap_or_else(|e| panic!("{e}")));
-static KNOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(Telnyx (could not|refused|returned)|This connection supports)").unwrap_or_else(|e| panic!("{e}")));
+static KNOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(Telnyx (refused|returned)|This connection supports)").unwrap_or_else(|e| panic!("{e}")));
 
 pub fn object(value: Option<&Value>) -> Map<String, Value> {
     value.and_then(Value::as_object).cloned().unwrap_or_default()
@@ -139,12 +139,18 @@ impl Telnyx {
         })
     }
 
+    async fn read(&self, path: &str, api_key: &str) -> Result<(u16, String), Error> {
+        match self.call(path, api_key, None, None).await? {
+            Answered::Answer { status, body, .. } if !says_nothing_of_keys(status) => Ok((status, body)),
+            _ => Err(own_provider_silent("Telnyx")),
+        }
+    }
+
     async fn inventory(&self, path: &str, api_key: &str, optional: bool) -> Result<Vec<Map<String, Value>>, Error> {
         let mut rows = Vec::new();
         let mut page = 1usize;
         loop {
-            let answer = self.call(&format!("{path}?page[number]={page}&page[size]={PAGE_SIZE}"), api_key, None, None).await?;
-            let Answered::Answer { status, body, .. } = answer else { return Err(Error::other("Telnyx could not be reached. Check the connection again shortly.")) };
+            let (status, body) = self.read(&format!("{path}?page[number]={page}&page[size]={PAGE_SIZE}"), api_key).await?;
             if optional && page == 1 && status == 403 {
                 return Ok(Vec::new());
             }
@@ -201,8 +207,7 @@ impl Telnyx {
                 if !VOICE_ID.is_match(voice_id) {
                     return refuse("Enter the numeric ID of the existing Telnyx Call Control application.");
                 }
-                let response = self.call(&format!("/call_control_applications/{voice_id}"), api_key, None, None).await?;
-                let Answered::Answer { status: 200, body, .. } = response else {
+                let (200, body) = self.read(&format!("/call_control_applications/{voice_id}"), api_key).await? else {
                     return refuse("The Telnyx Call Control application could not be read. Check its ID and API key access.");
                 };
                 let parsed: Value = serde_json::from_str(&body).map_err(|e| Error::other(e.to_string()))?;
@@ -258,11 +263,12 @@ impl Telnyx {
                 Some(org) => Some(OwnProviderEvents { provider: "telnyx".to_owned(), account: org.clone(), secret: URL_SAFE_NO_PAD.encode(hmac_bytes(&self.event_key()?, org)) }),
                 None => None,
             };
-            Ok(Done::Ok(OwnProviderChecked { numbers: lines.iter().map(|l| l.number.clone()).collect(), lines: Some(lines), events, host: None }))
+            Ok(Done::Ok(OwnProviderChecked { numbers: lines.iter().map(|l| l.number.clone()).collect(), lines: Some(lines), events, ..Default::default() }))
         }
         .await;
         match checked {
             Ok(verdict) => Ok(verdict),
+            Err(error) if error.as_tool().is_some() => Err(error),
             Err(error) => {
                 let reason = error.to_string();
                 if KNOWN.is_match(&reason) { refuse(&reason) } else { refuse("The Telnyx number inventory could not be read.") }

@@ -6,7 +6,7 @@ import { Notice, Skeleton } from '@mados/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { LiveRoom, type LiveRoomNames } from '../shared/live-room.tsx';
 
@@ -35,7 +35,7 @@ export function LiveSessionRoom({ sessionId, onLeave, onJoined }: { sessionId: s
         setJoined(answer);
         joinedRef.current?.(answer);
       },
-      (caught: unknown) => live && setProblem(caught instanceof ToolCallError ? caught.message : String(caught)),
+      (caught: unknown) => live && setProblem(errorOf(caught).message),
     );
     return () => {
       live = false;

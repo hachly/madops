@@ -9,11 +9,12 @@ use madops_base::db::{Db, database_now};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
+use madops_base::record::references::{INSERTS, inserts_pattern};
 use madops_base::record::util::{EXAMPLE_ID, acting_user, iso_of};
-use madops_base::record::{Place, configuration, db_of, invalid, not_found, place_of, record_tool};
+use madops_base::record::{Place, configuration, contact_sight, db_of, invalid, not_found, place_of, record_tool};
 use madops_base::seams::declared::conversations::{ChannelPost, ChannelProvider, HideComment, PostAsk, channel_provider_for};
 use madops_base::shared::templates::{TemplateCard, card_matches, template_card, template_list_input_with, text_preview};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
@@ -27,6 +28,7 @@ use crate::schemas::{comment_post, id, message, snippet};
 use crate::store::{MODULE, message_out, visible_message};
 use crate::tools::channels::{account_key, json_map};
 use crate::util::{Row, get, id_of, one_of, p, rows_of, s, str_of, text};
+use madops_base::json::string_of as given;
 
 fn snippet_out(row: &Row) -> Result<Value, Error> {
     let body = s(row, "body");
@@ -79,10 +81,6 @@ async fn live(db: &Db, place: &Place, id: &str) -> Result<Row, Error> {
         Some(row) if get(&row, "deleted_at").is_null() => Ok(row),
         _ => Err(not_found().into()),
     }
-}
-
-fn given(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -169,8 +167,9 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let found = rows_of(
         db,
         "SELECT * FROM conversation_snippets WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR folder = $3)
+           AND ($4::text IS NULL OR concat(subject, ' ', body) ~* $4)
          ORDER BY folder NULLS FIRST, lower(name), id",
-        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(given(&input, "folder"))],
+        &[p(place.sub_account_id.as_str()), p(place.account_id.as_str()), p(given(&input, "folder")), p(given(&input, "inserts").map(|field| inserts_pattern(&field)))],
     )
     .await?;
     let query = given(&input, "query");
@@ -244,6 +243,7 @@ pub fn tools() -> Vec<Tool> {
             output: snippet(),
             tables: vec!["conversation_snippets"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: settings(),
             copy: configuration(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -254,7 +254,7 @@ pub fn tools() -> Vec<Tool> {
             name: "conversations.snippets.list",
             title: "List snippets",
             description: "The Sub-account's snippets by folder and name, optionally of one folder, also as template cards (cards: category is the folder).",
-            input: template_list_input_with([("folder", z::string().optional())]),
+            input: template_list_input_with([("folder", z::string().optional()), ("inserts", INSERTS.clone())]),
             output: z::object([("snippets", z::array(snippet())), ("cards", z::array(template_card())), ("nextCursor", z::string().nullable())]),
             tables: vec![],
             action_class: ActionClass::Read,
@@ -402,7 +402,7 @@ async fn hiding(input: Value, ctx: Ctx, hidden: bool) -> Result<Value, Error> {
         return Err(invalid("messageId", "This message is not a comment on a post.").into());
     };
     if social.get("hidden") == Some(&Value::Bool(hidden)) {
-        return Ok(kept(&ctx, message_out(db, &place, &row, &ctx.visibility).await?));
+        return Ok(kept(&ctx, message_out(db, &place, &row, &contact_sight(&ctx, &place).await?).await?));
     }
     let post_id = social.get("postId").cloned().unwrap_or(Value::Null);
     social.insert("hidden".into(), json!(hidden));
@@ -414,7 +414,7 @@ async fn hiding(input: Value, ctx: Ctx, hidden: bool) -> Result<Value, Error> {
         json_map(json!({ "messageId": id_of(&row), "postId": post_id })),
     ));
     hide_on_network(&deps, db, &place, &row, hidden).await?;
-    message_out(db, &place, &after, &ctx.visibility).await
+    message_out(db, &place, &after, &contact_sight(&ctx, &place).await?).await
 }
 
 async fn hide(input: Value, ctx: Ctx) -> Result<Value, Error> {

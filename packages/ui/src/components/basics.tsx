@@ -82,8 +82,12 @@ export function Badge({ className, tone, onPointerEnter, ...props }: ComponentPr
   );
 }
 
-export function Mono({ className, ...props }: ComponentProps<'span'>) {
-  return <span data-slot="mono" className={cn('font-mono text-mono', className)} {...props} />;
+export function Mono({ className, children, ...props }: ComponentProps<'span'>) {
+  return (
+    <span data-slot="mono" className={cn('font-mono text-mono', className)} {...props}>
+      <bdi>{children}</bdi>
+    </span>
+  );
 }
 
 const ICON_SIZES = { xs: 'size-icon-xs', sm: 'size-icon-sm', md: 'size-icon-md' } as const;

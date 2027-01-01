@@ -1,0 +1,11 @@
+{
+  "node": "n8n-nodes-madops.madopsTrigger",
+  "nodeVersion": "1.0",
+  "codexVersion": "1.0",
+  "categories": ["Sales", "Marketing & Content", "Communication"],
+  "resources": {
+    "credentialDocumentation": [{ "url": "https://github.com/hachly/madops/tree/main/tools/n8n-node#credentials-madops-api" }],
+    "primaryDocumentation": [{ "url": "https://github.com/hachly/madops/tree/main/tools/n8n-node#readme" }]
+  },
+  "alias": ["CRM", "SMS", "Booking", "Pipeline", "Agency"]
+}

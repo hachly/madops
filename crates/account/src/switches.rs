@@ -49,7 +49,7 @@ async fn off_in(platform: &Platform, account_id: &str, sub_account_ids: &[String
                     "SELECT ids.id::text AS id,
             (SELECT c.features FROM client_settings c WHERE c.account_id = $1 AND c.sub_account_id = ids.id) AS features,
             (SELECT p.modules FROM plan_subscriptions s JOIN client_plans p ON p.account_id = s.account_id AND p.id = s.client_plan_id
-              WHERE s.account_id = $1 AND s.sub_account_id = ids.id AND s.status <> 'ended' ORDER BY s.created_at DESC LIMIT 1) AS modules
+              WHERE s.account_id = $1 AND s.sub_account_id = ids.id AND s.id = public.running_client_subscription($1, ids.id)) AS modules
      FROM unnest($2::uuid[]) AS ids(id)",
                     &[Param::from(account_id.as_str()), Param::array(&ids)],
                 )

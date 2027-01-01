@@ -27,6 +27,7 @@ export interface FieldProblem {
 
 export interface ToolErrorBody {
   code: ErrorCode;
+  reason?: string;
   message: string;
   fields?: FieldProblem[];
   suggestions?: string[];

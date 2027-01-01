@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use madops_base::context::{CallResult, Ctx, kept};
-use madops_base::db::database_now;
+use madops_base::db::{Db, Param, database_now};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::indexmap::{IndexMap, IndexSet};
@@ -20,21 +20,25 @@ use madops_base::record::{
 };
 use madops_base::seams::declared::reporting::{MetricSource, OrderedMetricDefinition};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool};
 use madops_base::visibility::RecordVisibility;
+use madops_base::visit_source::CLICK_KINDS;
 use madops_base::z::{self, Schema};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::common::{Access, ContextAccess, MODULE, ZONE_READ, places_of, reader_of, require_sub_account, zone_here};
+use crate::common::{Access, ContextAccess, MODULE, QUERY_MANY, places_of, reader_of, require_sub_account};
 use crate::deps::{Deps, using};
-use crate::engine::{Ask, CUSTOM_PREFIX, CustomRow, Page, custom_catalog, hides_custom, load_custom, records_behind, resolve_metric, run_query, unit_name, views_metric};
+use crate::engine::{ADDED, Ask, CLIENT_BREAKDOWN, CUSTOM_PREFIX, CustomRow, Page, custom_catalog, hides_custom, load_custom, note_of, records_behind, resolve_metric, run_query, unit_name, views_metric};
+use crate::names::field_words;
 use crate::period::Interval;
-use crate::registry::CLICK_KINDS;
-use crate::schemas::{MODELS, compare, custom_metric, formula, metric_info, metric_key, metric_result, period, time_zone, touch};
+use madops_base::shared::wall_clock::known_time_zone;
+use crate::schemas::{MODELS, compare, custom_metric, formula, metric_info, metric_key, metric_result, period, touch};
 use crate::store::{METRIC, State, insert, load, log_line, update};
 use crate::tools::dashboards::accessible_dashboard;
 use crate::touches::CONTACT_TOUCHES_SQL;
-use crate::widgets::{default_period, figure_for, filter_for, str_of};
+use crate::widgets::{counted_by, default_period, figure_for, filter_for, str_of};
+use crate::words::{said, say};
+use madops_base::json::string_of as str_in;
 
 pub fn custom_out(row: &CustomRow) -> Value {
     json!({
@@ -92,7 +96,8 @@ async fn check_over(ctx: &Ctx, place: &Place, row: &CustomRow) -> Result<(), Err
     if row.kind == "sum" {
         let Some(field) = row.field.as_ref().filter(|f| !f.is_empty()) else { return Err(invalid("field", "A sum needs the number or money field it adds up.").into()) };
         let def = env.defs.iter().find(|d| &d.key == field && d.deleted_at.is_none());
-        if def.is_none_or(|d| env.hidden.contains(&d.key) || !["number", "money", "calculated"].contains(&d.type_.as_str())) {
+        let standard = env.spec.money_columns.contains(field) && !env.hidden.contains(field);
+        if !standard && def.is_none_or(|d| env.hidden.contains(&d.key) || !["number", "money", "calculated"].contains(&d.type_.as_str())) {
             return Err(invalid("field", format!("\"{field}\" is not a number or money field of {over}.")).into());
         }
     }
@@ -103,9 +108,11 @@ async fn check_over(ctx: &Ctx, place: &Place, row: &CustomRow) -> Result<(), Err
         }
         check_operators(&env, Some(filter), "filter")?;
     }
-    let date_by = row.date_by.clone().unwrap_or_else(|| "createdAt".into());
-    if date_by != "createdAt" {
-        return Err(invalid("dateBy", format!("A custom Metric over {over} counts by createdAt, not \"{}\".", row.date_by.clone().unwrap_or_default())).into());
+    if let Some(day) = row.date_by.as_ref().filter(|day| *day != ADDED) {
+        let days: Vec<String> = env.defs.iter().filter(|d| d.deleted_at.is_none() && !env.hidden.contains(&d.key) && ["date", "datetime"].contains(&d.type_.as_str())).map(|d| d.key.clone()).collect();
+        if !days.contains(day) {
+            return Err(invalid("dateBy", format!("A custom Metric over {over} counts by {}, not \"{day}\".", [vec![ADDED.to_owned()], days].concat().join(" or "))).into());
+        }
     }
     Ok(())
 }
@@ -145,11 +152,11 @@ fn query_fields() -> Vec<(&'static str, Schema)> {
         ("metric", metric_key()),
         ("period", json_param(period())),
         ("compare", compare().optional()),
-        ("timeZone", time_zone().optional()),
+        ("timeZone", known_time_zone().optional()),
         ("breakdowns", list_param(z::string().min(1)).optional()),
         ("filter", json_param(FILTER.clone()).optional()),
         ("interval", z::enumeration(&["day", "week", "month"]).optional()),
-        ("dateBy", z::string().optional()),
+        ("dateBy", z::string().optional().describe("The day to count by, for a Metric that allows more than one. Appointments count by the day they take place (appointment, as when absent) or the day they were booked (booked); Cancelled and Rescheduled appointments always by the day they were cancelled or moved. For how many of a period's appointments were cancelled or moved, filter Appointments by status or rescheduled.")),
         ("model", z::enumeration(&MODELS).optional()),
         ("clientIds", list_param(ID.clone()).optional()),
     ]
@@ -157,10 +164,6 @@ fn query_fields() -> Vec<(&'static str, Schema)> {
 
 fn strings_of(v: Option<&Value>) -> Option<Vec<String>> {
     v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
-}
-
-fn str_in(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 async fn query(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -173,7 +176,7 @@ async fn query(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
     let ask = Ask {
         metric: str_in(&input, "metric").unwrap_or_default(),
         period: input.get("period").cloned().unwrap_or(Value::Null),
-        time_zone: zone_here(&ctx, input.get("timeZone").and_then(Value::as_str)).await?,
+        time_zone: str_in(&input, "timeZone"),
         compare: str_in(&input, "compare"),
         breakdowns: strings_of(input.get("breakdowns")),
         filter: input.get("filter").filter(|f| !f.is_null()).cloned(),
@@ -183,7 +186,34 @@ async fn query(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> 
         saved: false,
         places,
     };
-    Ok(run_query(&reader, &ask).await?)
+    let mut found = run_query(&reader, &ask).await?;
+    if client_ids.is_some() && ask.breakdowns.as_deref().is_some_and(|b| b == [CLIENT_BREAKDOWN]) && found["unit"] == "money" {
+        let (def, _) = resolve_metric(&reader, &ask.places[0], &ask.metric, "metric").await?;
+        if !matches!(def.source, MetricSource::Formula(_)) {
+            add_quiet_clients(&reader.db, &ask.places, &mut found).await?;
+        }
+    }
+    Ok(found)
+}
+
+async fn add_quiet_clients(db: &Db, places: &[Place], found: &mut Value) -> Result<(), Error> {
+    let Some(listed) = found["rows"].as_array_mut() else { return Ok(()) };
+    let quiet: Vec<String> = places.iter().map(|p| p.sub_account_id.clone()).filter(|id| !listed.iter().any(|r| r["key"][CLIENT_BREAKDOWN] == *id)).collect();
+    if quiet.is_empty() {
+        return Ok(());
+    }
+    let own = rows(
+        db,
+        "SELECT s.id, s.name, coalesce(c.currency, 'USD') AS currency FROM sub_accounts s LEFT JOIN client_settings c ON c.sub_account_id = s.id AND c.account_id = s.account_id
+      WHERE s.account_id = $1 AND s.id = ANY ($2::uuid[]) ORDER BY s.name, s.id",
+        &[text(&places[0].account_id), Param::array(&quiet)],
+    )
+    .await?;
+    listed.extend(own.iter().map(|r| {
+        let currency = r.string("currency");
+        json!({ "key": { CLIENT_BREAKDOWN: r.string("id") }, "names": { CLIENT_BREAKDOWN: r.string("name") }, "value": 0, "currency": currency, "byCurrency": [{ "amountMicros": 0, "currency": currency }] })
+    }));
+    Ok(())
 }
 
 async fn query_many(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -196,7 +226,7 @@ async fn query_many(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, E
         let result = ctx.tools().call("metrics.query", Value::Object(asked)).await?;
         match result {
             CallResult::Ok { data, .. } => {
-                if ctx.tenant.sub_account_id.is_some() && rest.get("timeZone").is_none_or(Value::is_null) {
+                if rest.get("timeZone").is_none_or(Value::is_null) {
                     if let Some(zone) = data.get("timeZone") {
                         rest.insert("timeZone".into(), zone.clone());
                     }
@@ -249,11 +279,10 @@ impl Access for ListAccess {
     }
 }
 
-fn info_of(def: &OrderedMetricDefinition, custom: Value) -> Value {
-    let names = |m: &Option<IndexMap<String, String>>| -> Value { Value::Object(m.iter().flatten().map(|(k, v)| (k.clone(), json!(v))).collect()) };
-    json!({
+fn info_of(language: &str, def: &OrderedMetricDefinition, custom: Value) -> Value {
+    let mut info = json!({
         "key": def.key,
-        "name": def.name,
+        "name": if custom.is_null() { said(language, &def.name) } else { def.name.clone() },
         "module": def.module,
         "unit": unit_name(def.unit),
         "exact": def.exact,
@@ -261,10 +290,14 @@ fn info_of(def: &OrderedMetricDefinition, custom: Value) -> Value {
         "filters": def.filters,
         "dateBy": def.date_by,
         "riseIsGood": def.rise_is_good,
-        "breakdownNames": names(&def.breakdown_names),
-        "noneNames": names(&def.none_names),
+        "breakdownNames": def.breakdowns.iter().map(|b| (b.clone(), json!(said(language, &field_words(def, b))))).collect::<Map<_, _>>(),
+        "noneNames": def.none_names.iter().flatten().map(|(k, v)| (k.clone(), json!(said(language, v)))).collect::<Map<_, _>>(),
         "custom": custom,
-    })
+    });
+    if let Some((note, date)) = note_of(def) {
+        info["note"] = json!(say(language, note, &[("date", date)]));
+    }
+    info
 }
 
 async fn list(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -287,11 +320,12 @@ async fn list(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     reader.access = Arc::new(ListAccess { inner: ContextAccess { ctx: ctx.clone() }, ctx: ctx.clone(), rights: Mutex::new(rights) });
+    let language = reader.language(&places).await?;
     for def in built_ins {
         if places.is_empty() || !views_metric(&reader, def, &places, None).await? {
             continue;
         }
-        out.push(info_of(def, Value::Null));
+        out.push(info_of(language, def, Value::Null));
     }
     if let (Some(sub), false) = (&ctx.tenant.sub_account_id, member) {
         if module.is_none_or(|m| m == MODULE) {
@@ -302,7 +336,7 @@ async fn list(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
                 if !views_metric(&reader, def, std::slice::from_ref(&place), Some(&catalog)).await? {
                     continue;
                 }
-                out.push(info_of(def, custom_out(row)));
+                out.push(info_of(language, def, custom_out(row)));
             }
         }
     }
@@ -314,6 +348,7 @@ async fn records(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error
     let reader = reader_of(&ctx, deps.registry(), Some(deps.rollups.clone()), None)?;
     let mut period = input.get("period").cloned();
     let mut filter = input.get("filter").filter(|f| !f.is_null()).cloned();
+    let mut day = str_in(&input, "dateBy");
     let metric: String;
     let dashboard_id = str_in(&input, "dashboardId");
     let widget_id = str_in(&input, "widgetId");
@@ -333,6 +368,8 @@ async fn records(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error
         metric = widget_metric.to_owned();
         period = period.or_else(|| widget.get("period").filter(|p| !p.is_null()).cloned()).or_else(|| Some(default_period()));
         filter = filter_for(&reader, &place, widget, None).await?;
+        let (def, _) = resolve_metric(&reader, &place, &metric, "metric").await?;
+        day = counted_by(&def, widget);
     } else {
         let Some(m) = str_in(&input, "metric").filter(|m| !m.is_empty()) else { return Err(invalid("metric", "Give a dashboard widget, or a Metric and its period.").into()) };
         metric = m;
@@ -344,8 +381,9 @@ async fn records(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error
     let ask = Ask {
         metric: metric.clone(),
         period: period.unwrap_or_else(default_period),
-        time_zone: zone_here(&ctx, input.get("timeZone").and_then(Value::as_str)).await?,
+        time_zone: str_in(&input, "timeZone"),
         filter,
+        date_by: day,
         places: vec![place.clone()],
         ..Ask::default()
     };
@@ -369,7 +407,7 @@ fn values_of(input: &Value) -> CustomRow {
         over: if formula { None } else { Some(str_in(input, "over").unwrap_or_else(|| "contact".into())) },
         field: if kind == "sum" { str_in(input, "field") } else { None },
         filter: if formula { None } else { input.get("filter").filter(|f| !f.is_null()).cloned() },
-        date_by: if formula { None } else { Some(str_in(input, "dateBy").unwrap_or_else(|| "createdAt".into())) },
+        date_by: if formula { None } else { Some(str_in(input, "dateBy").unwrap_or_else(|| ADDED.into())) },
         formula: if formula { input.get("formula").filter(|f| !f.is_null()).cloned() } else { None },
         kind,
         version: 1,
@@ -475,24 +513,23 @@ async fn attribution(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, 
         CallResult::Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => return Err(not_found().into()),
         CallResult::Err(e) => return Err(Error::Tool(e)),
     };
-    const WAYS: [&str; 8] = ["visit", "form", "calendar", "call", "chat", "manual", "api", "import"];
-    let source = contact.get("source").and_then(Value::as_str).unwrap_or("manual").to_owned();
-    let via = if WAYS.contains(&source.as_str()) { source.clone() } else { "manual".into() };
+    let arrival = ctx.tools().call("contacts.arrival.get", json!({ "id": contact_id })).await?.into_result()?;
+    let from = arrival["attribution"].clone();
+    let source = contact.get("source").and_then(Value::as_str).or(from["via"].as_str()).unwrap_or("unknown").to_owned();
     let at = contact.get("createdAt").and_then(Value::as_str).map_or_else(|| iso_ms(ctx.now()), str::to_owned);
-    let base = json!({
-        "at": at,
-        "source": source,
-        "via": via,
-        "page": null,
-        "referrer": null,
-        "utm": { "source": null, "medium": null, "campaign": null, "term": null, "content": null },
-        "clickId": null,
-        "clickKind": null,
-        "throughId": null,
-    });
-    let facts = rows(db_of(&ctx)?, &CONTACT_TOUCHES_SQL, &[text(&place.sub_account_id), text(&place.account_id), text(&contact_id), text(&at)]).await?;
+    let blank = json!({ "page": null, "referrer": null, "utm": utm_of(&Value::Null), "clickId": null, "clickKind": null, "throughId": null });
+    let mut base = blank.clone();
+    base["at"] = json!(at);
+    base["source"] = json!(source);
+    for key in ["via", "page", "referrer", "clickId", "clickKind", "throughId"] {
+        base[key] = text_or_null(from.get(key));
+    }
+    for key in ["source", "medium", "campaign", "term", "content"] {
+        base["utm"][key] = text_or_null(from.get(key));
+    }
+    let facts = rows(db_of(&ctx)?, &CONTACT_TOUCHES_SQL, &[text(&place.sub_account_id), text(&place.account_id), text(&contact_id)]).await?;
     let touch_of = |f: &madops_base::db::Row| -> Value {
-        let mut t = base.as_object().cloned().unwrap_or_default();
+        let mut t = blank.as_object().cloned().unwrap_or_default();
         let dims = f.value("dims");
         t.insert("at".into(), json!(f.string("at")));
         t.insert("source".into(), json!(f.str("source")));
@@ -553,9 +590,13 @@ fn custom_values() -> Vec<(&'static str, Schema)> {
         ("over", z::string().optional()),
         ("field", z::string().optional()),
         ("filter", FILTER.clone().optional()),
-        ("dateBy", z::string().optional()),
+        ("dateBy", date_by()),
         ("formula", formula().optional()),
     ]
+}
+
+fn date_by() -> Schema {
+    z::string().optional().describe("Which date of a Record decides the day, week or month it counts in: createdAt, the day it was added, when absent; or the key of a date field of those Records. Records may be typed in days later, so give their own date where they have one (the day something was thrown away, bought or done), and tell the User which date the Metric counts by.")
 }
 
 pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
@@ -585,7 +626,6 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             action_class: ActionClass::Read,
             permission: view,
             principals: principals_and_member(),
-            includes: vec![ZONE_READ],
             snapshot: true,
             examples: vec![
                 json!({ "metric": "contacts.new", "period": { "preset": "last-week" } }),
@@ -597,7 +637,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             ..Tool::default()
         }),
         record_tool(Tool {
-            name: "metrics.query-many",
+            name: QUERY_MANY,
             title: "Read several Metrics for one period",
             description: "Reads up to twelve Metrics using the same period, filters and comparison. Each figure or refusal is returned in the order requested.",
             input: z::object(many_fields),
@@ -655,10 +695,11 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 ("dashboardId", ID.clone().optional()),
                 ("widgetId", ID.clone().optional()),
                 ("metric", metric_key().optional()),
+                ("dateBy", z::string().optional()),
                 ("period", json_param(period()).optional()),
                 ("filter", json_param(FILTER.clone()).optional()),
                 ("key", json_param(z::record(z::string(), z::string().nullable())).optional()),
-                ("timeZone", time_zone().optional()),
+                ("timeZone", known_time_zone().optional()),
                 ("cursor", z::string().optional()),
                 ("limit", z::coerce_number().int().min(1).max(500).optional()),
             ]),
@@ -670,7 +711,6 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             tables: vec![],
             action_class: ActionClass::Read,
             permission: view,
-            includes: vec![ZONE_READ],
             examples: vec![json!({ "metric": "contacts.new", "period": { "preset": "last-week" } })],
             handler: using(deps, records),
             ..Tool::default()
@@ -678,7 +718,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "metrics.custom.create",
             title: "Define a custom Metric",
-            description: "A Metric of your own: a count or a sum of a number or money field over a kind of Record, with a filter, by the date it was added; or a formula over two Metrics (ratio, sum, difference, product). Its key is custom:<id>, and its figures are rebuilt for every past day whenever it changes.",
+            description: "A Metric of your own: a count or a sum of a number or money field over a kind of Record, with a filter, by the day each was added or by a date field of theirs (dateBy); or a formula over two Metrics (ratio, sum, difference, product). Its key is custom:<id>, and its figures are rebuilt for every past day whenever it changes.",
             input: z::object(custom_values()),
             output: custom_metric(),
             tables: vec![METRIC.table],
@@ -702,7 +742,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
                 ("name", z::string().trim().min(1).max(200).optional()),
                 ("field", z::string().optional()),
                 ("filter", FILTER.clone().nullable().optional()),
-                ("dateBy", z::string().optional()),
+                ("dateBy", date_by()),
                 ("formula", formula().optional()),
             ]),
             output: custom_metric(),
@@ -722,6 +762,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             output: custom_metric(),
             tables: vec![METRIC.table],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: manage,
             copy: configuration(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -731,7 +772,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
         record_tool(Tool {
             name: "attribution.get",
             title: "Read a Contact's sources",
-            description: "Where a Contact came from: the first and latest touch, and every touch in order, each with its source in words, the way it came (a visit, a form, an appointment, a call, a chat, by hand, the API or an import), the page, referrer, UTM values and the ad click id with its kind (gclid, fbclid, msclkid or ttclid). A Contact's source field is its first touch; each form it submitted (with its page, the ad click its visitor landed with and the campaign its address named: the UTM values as given and utm_source as its source), each visit it made from an address naming a campaign, and each call it made to a number serving a call tracking source is a touch after it, and the submission that made it is its first. Campaigns count only where the visitor may be tracked.",
+            description: "Where a Contact came from: the first and latest touch, and every touch in order, each with its source in words, the way it came (a visit, a form, an appointment, a call, a chat, a message, a payment, by hand, the API or an import; null when it isn't known), the page, referrer, UTM values and the ad click id with its kind (gclid, fbclid, msclkid or ttclid). A Contact's source field is its first touch; each form it submitted (with its page, the ad click its visitor landed with and the campaign its address named: the UTM values as given and utm_source as its source), each visit it made from an address naming a campaign, and each call it made to a number serving a call tracking source is a touch after it, and the submission that made it is its first. Campaigns count only where the visitor may be tracked.",
             input: z::object([("contactId", ID.clone())]),
             output: z::object([("contactId", ID.clone()), ("first", touch().nullable()), ("latest", touch().nullable()), ("touches", z::array(touch()))]),
             tables: vec![],

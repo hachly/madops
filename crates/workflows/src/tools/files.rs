@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::definition::{ParseOptions, bindings_for, parse_definition, public_binding, steps_of};
 use crate::js::string;
+use crate::publishing::open_bindings;
 use crate::schemas::{FORMAT, FORMATS_READ, STICKY_COLOURS, id, workflow};
 use crate::store::{NewWorkflow, db_of, insert_workflow, invalid, scope_of, workflow_or_404};
 use crate::tools::common::{MODULE, check_type, workflow_tool};
@@ -39,7 +40,8 @@ pub fn read_file(text: &str, prefix: &str, options: &ParseOptions) -> Result<Rea
         let read: Vec<String> = FORMATS_READ.iter().map(ToString::to_string).collect();
         return Err(invalid(format!("{prefix}.format"), format!("This file uses format {}, and this server reads format {} of the Workflow definition.", string(format), read.join(", "))));
     }
-    let definition = parse_definition(&raw, prefix, options)?;
+    let workflow: Map<String, Value> = fields.iter().filter(|(part, _)| !["name", "type", "notes", "bindings"].contains(&part.as_str())).map(|(part, given)| (part.clone(), given.clone())).collect();
+    let definition = parse_definition(&Value::Object(workflow), prefix, options)?;
     let empty = Map::new();
     let notes_in = fields.get("notes").and_then(Value::as_object).unwrap_or(&empty);
     let steps: BTreeSet<String> = steps_of(&definition).iter().filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
@@ -203,7 +205,7 @@ async fn import(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(folder_id) = &folder_id {
         folder_or_404(db, &scope, folder_id).await?;
     }
-    let bindings = bindings_for(&read.definition);
+    let bindings = open_bindings(&ctx, &read.definition, &bindings_for(&read.definition)).await?;
     let row = insert_workflow(&ctx, &scope, NewWorkflow { name, type_, folder_id, draft: read.definition, bindings, notes: Some(read.notes) }).await?;
     show(&ctx, &row).await
 }
@@ -226,14 +228,14 @@ pub fn tools() -> Vec<Tool> {
     let import_tool = workflow_tool(Tool {
         name: "workflows.import",
         title: "Import a workflow",
-        description: "Adds a draft from a Workflow definition file. References to objects of a Sub-account (senders, Calendars, credentials, workflows, Users) become bindings to choose before publishing.",
+        description: "Adds a draft from a Workflow definition file. What it names that is not in this Sub-account (senders, Calendars, workflows, Users) and every credential become bindings, which workflows.update chooses before publishing.",
         input: z::object([("file", z::string().min(1)), ("name", z::string().optional()), ("folderId", id().optional())]),
         output: workflow(),
         scope: ToolScope::Either,
         tables: vec!["workflows"],
         action_class: ActionClass::Reversible,
         permission: Permission { module: MODULE, action: RoleAction::Create },
-        examples: vec![json!({ "file": stringify(&json!({ "format": 1, "name": "Welcome series", "type": "marketing", "triggers": [], "steps": [], "settings": {} })) })],
+        examples: vec![json!({ "file": stringify(&json!({ "format": FORMAT, "name": "Welcome series", "type": "marketing", "triggers": [], "steps": [], "settings": {} })) })],
         handler: handler(import),
         ..Tool::default()
     });

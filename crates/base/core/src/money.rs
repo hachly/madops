@@ -72,7 +72,6 @@ tokio::task_local! {
     static REFUSAL: Cell<Option<Error>>;
 }
 
-// A refusal must leave the handler before it can record an uncertain payment.
 pub async fn guarded<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
     let mut work = std::pin::pin!(work);
     REFUSAL

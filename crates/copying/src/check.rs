@@ -102,7 +102,7 @@ fn message(kind: Kind) -> &'static str {
         }
         AdTemplate => r#"An ad template is { "network", "objective", "category"?, "tags"?, "tree": { "campaign", "adSets" } }."#,
         KnowledgeBase => {
-            r#"A knowledge base is { "sources": [{ "kind": "qa" | "text", ... }], "tables": [{ "name", "csv" }] }, as knowledge-bases.export answers it."#
+            r#"A knowledge base is { "sources": [{ "kind": "qa" | "text" | "products" | "records", ... }], "tables": [{ "name", "csv" }] }, as knowledge-bases.export answers it."#
         }
         HelpArticle => r#"A help article is { "body", "category"?, "status"? }, its title as its name."#,
         ReviewWidget => r#"A review widget is { "handReviews", "videos", "minRating", "maxReviews", "layout", "aiSummary", "design" }."#,

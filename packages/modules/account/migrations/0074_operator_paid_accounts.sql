@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, which the release before never calls.
 CREATE FUNCTION accounts_create_by_operator(p_name text, p_kind text, p_owner_email text, p_trial_days int, OUT made_account uuid, OUT made_brand uuid, OUT first_answer jsonb)
   LANGUAGE plpgsql
   SECURITY DEFINER

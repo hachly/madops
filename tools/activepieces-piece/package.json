@@ -1,0 +1,39 @@
+{
+  "name": "piece-madops",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Activepieces piece for madOps: act on Contacts, Opportunities, messages, notes and Tasks, call any madOps action, and start flows from madOps events.",
+  "license": "MIT",
+  "keywords": [
+    "activepieces",
+    "madops",
+    "crm"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p . --pretty false",
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs ."
+  },
+  "dependencies": {
+    "@activepieces/pieces-framework": "catalog:",
+    "@activepieces/shared": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "typescript": "catalog:"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hachly/madops.git",
+    "directory": "tools/activepieces-piece"
+  },
+  "homepage": "https://madops.ai/developers",
+  "bugs": "https://github.com/hachly/madops/issues",
+  "author": "Hachly Limited"
+}

@@ -1,0 +1,65 @@
+[
+  {
+    "name": "findBy",
+    "type": "select",
+    "label": "Find by",
+    "required": true,
+    "default": "email",
+    "options": [
+      {
+        "label": "Email",
+        "value": "email",
+        "nested": [
+          {
+            "name": "email",
+            "type": "text",
+            "label": "Email",
+            "required": true
+          }
+        ]
+      },
+      {
+        "label": "Phone",
+        "value": "phone",
+        "nested": [
+          {
+            "name": "phone",
+            "type": "text",
+            "label": "Phone",
+            "required": true,
+            "help": "With the country code, such as `+12025550143`."
+          }
+        ]
+      },
+      {
+        "label": "Filter written as JSON",
+        "value": "filter",
+        "nested": [
+          {
+            "name": "filter",
+            "type": "text",
+            "label": "Filter",
+            "required": true,
+            "multiline": true,
+            "help": "For example `{\"field\": \"city\", \"op\": \"is\", \"value\": \"Paris\"}`. The madOps API reference lists the conditions."
+          }
+        ]
+      },
+      {
+        "label": "Nothing: list every Contact",
+        "value": "all"
+      }
+    ]
+  },
+  {
+    "name": "limit",
+    "type": "uinteger",
+    "label": "Limit",
+    "required": true,
+    "default": 10,
+    "validate": {
+      "min": 1
+    },
+    "help": "The most results to return in one run."
+  }
+]

@@ -12,23 +12,28 @@ use madops_base::js::date_parse;
 use madops_base::json::same_value;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool, rows, text};
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
+use madops_base::tool::{ActionClass, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Map, Value, json};
 
-use super::billing::{RUNNING, all_of};
+use super::billing::RUNNING;
 use super::checkout::{sync_catalogue, withdraw_from_catalogue};
 use super::common::{ID, instant, instant_of, money, name_of, recurring};
-use crate::access::{EntitlementFilter, entitlements_of, item, keep_paid_until, log_entitlement, opens_at};
+use super::entitlements::{PAYMENT_READ, subscription_now};
+use super::visits::{PLAN_VISITS, check_plan_visits, check_visits_pay, plan_visits, with_visits};
+use super::portal::open_to_sell;
+use crate::access::{EntitlementFilter, entitlements_of, held_at, item, keep_paid_until, log_entitlement};
 use crate::members::{is_member, member_row};
-use crate::store::{Find, ListOptions, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, list_objects, log_object, patch_holds, update_object};
+use crate::store::{Find, ListOptions, NewObject, ObjectPatch, ObjectRow, config_copy, find_object, get_object, insert_object, list_objects, log_object, patch_holds, update_object};
 use crate::util::{iso, spread, texts, unique};
+use crate::store::permission;
+use crate::util::given_or as or_was_defined;
+use crate::util::present_or as or_was;
 
 pub const CATALOGUE_SYNC: [&str; 2] = ["payments.products.create", "payments.products.update"];
-const SUBSCRIPTIONS_LIST: &str = "payments.subscriptions.list";
 const RENEWALS_STOP: &str = "payments.subscriptions.cancel";
-const OFFER_TRASH_CALLS: [&str; 3] = ["payments.products.delete", SUBSCRIPTIONS_LIST, RENEWALS_STOP];
+const OFFER_TRASH_CALLS: [&str; 3] = ["payments.products.delete", PAYMENT_READ, RENEWALS_STOP];
 
 pub fn default_offer() -> Value {
     json!({
@@ -38,6 +43,7 @@ pub fn default_offer() -> Value {
         "closesAt": null,
         "accessDays": null,
         "hidden": false,
+        "oncePerPerson": false,
         "paymentAccountId": null,
         "upsellOfferId": null,
         "physical": false,
@@ -61,7 +67,9 @@ pub fn plan_out_schema() -> Schema {
         ("amount", money()),
         ("recurring", recurring().nullable()),
         ("trialDays", z::number().int()),
+        ("visits", plan_visits().nullable()),
         ("status", z::enumeration(&["on-sale", "withdrawn"])),
+        ("priceId", ID.clone().nullable()),
     ])
 }
 
@@ -78,6 +86,7 @@ pub fn offer_out_schema() -> Schema {
         ("closesAt", instant().nullable()),
         ("accessDays", z::number().int().nullable()),
         ("hidden", z::boolean()),
+        ("oncePerPerson", z::boolean()),
         ("paymentAccountId", ID.clone().nullable()),
         ("upsellOfferId", ID.clone().nullable()),
         ("physical", z::boolean()),
@@ -88,6 +97,22 @@ pub fn offer_out_schema() -> Schema {
     ])
 }
 
+pub fn trial_days(plan: &ObjectRow) -> i64 {
+    plan.data.get("trialDays").and_then(Value::as_i64).filter(|_| plan.data.get("recurring").is_some_and(madops_base::js::truthy)).unwrap_or(0)
+}
+
+pub fn closes_at(offer: &ObjectRow) -> Option<i64> {
+    offer_data(offer)["closesAt"].as_str().and_then(madops_base::js::date_parse)
+}
+
+pub fn opens_later(offer: &ObjectRow, now: i64) -> Option<i64> {
+    offer_data(offer)["opensAt"].as_str().and_then(madops_base::js::date_parse).filter(|at| *at > now)
+}
+
+pub fn closed(offer: &ObjectRow, now: i64) -> bool {
+    closes_at(offer).is_some_and(|at| at <= now)
+}
+
 pub fn plan_out(row: &ObjectRow) -> Value {
     json!({
         "id": row.id,
@@ -95,8 +120,10 @@ pub fn plan_out(row: &ObjectRow) -> Value {
         "name": row.name,
         "amount": match row.data.get("amount") { None | Some(Value::Null) => json!({ "amountMicros": 0, "currency": "USD" }), Some(a) => a.clone() },
         "recurring": match row.data.get("recurring") { None => Value::Null, Some(r) => r.clone() },
-        "trialDays": match row.data.get("trialDays") { None | Some(Value::Null) => json!(0), Some(t) => t.clone() },
-        "status": if row.status == "withdrawn" { "withdrawn" } else { "on-sale" }
+        "trialDays": trial_days(row),
+        "visits": row.data.get("visits").cloned().unwrap_or(Value::Null),
+        "status": if row.status == "withdrawn" { "withdrawn" } else { "on-sale" },
+        "priceId": row.data.get("priceId").and_then(Value::as_str).filter(|id| !id.is_empty()),
     })
 }
 
@@ -137,6 +164,7 @@ pub async fn offer_out(db: &Db, place: &Place, row: &ObjectRow, plans: Option<&[
         "closesAt": d["closesAt"],
         "accessDays": d["accessDays"],
         "hidden": d["hidden"],
+        "oncePerPerson": d["oncePerPerson"],
         "paymentAccountId": d["paymentAccountId"],
         "upsellOfferId": d["upsellOfferId"],
         "physical": d["physical"],
@@ -151,7 +179,7 @@ async fn offer_holders(db: &Db, place: &Place, offer_id: &str, at_ms: i64) -> Re
     let open: Vec<_> = entitlements_of(db, place, &EntitlementFilter { offer_id: Some(offer_id.to_owned()), unended_only: true, ..EntitlementFilter::default() })
         .await?
         .into_iter()
-        .filter(|e| opens_at(e, at_ms))
+        .filter(|e| held_at(e, at_ms))
         .collect();
     let mut holders = 0;
     for contact_id in unique(&open.iter().map(|e| e.contact_id.clone()).collect::<Vec<_>>()) {
@@ -165,34 +193,25 @@ async fn offer_holders(db: &Db, place: &Place, offer_id: &str, at_ms: i64) -> Re
 async fn end_paid_periods(ctx: &Ctx, db: &Db, place: &Place, offer_id: &str, at_ms: i64) -> Result<(BTreeSet<String>, i64), Error> {
     let mut kept_ids = BTreeSet::new();
     let mut cancelled = 0;
-    let paying: Vec<_> = entitlements_of(db, place, &EntitlementFilter { offer_id: Some(offer_id.to_owned()), unended_only: true, ..EntitlementFilter::default() })
+    let open: Vec<_> = entitlements_of(db, place, &EntitlementFilter { offer_id: Some(offer_id.to_owned()), unended_only: true, ..EntitlementFilter::default() })
         .await?
         .into_iter()
-        .filter(|e| opens_at(e, at_ms) && e.source == "purchase" && e.surfaces.get("subscriptionId").is_some_and(Value::is_string))
+        .filter(|e| held_at(e, at_ms))
         .collect();
-    for e in &paying {
-        let subscription_id = e.surfaces["subscriptionId"].as_str().unwrap_or("").to_owned();
-        let subscriptions = all_of(ctx, SUBSCRIPTIONS_LIST, "subscriptions", &e.contact_id).await?;
-        let Some(subscription) = subscriptions.iter().find(|x| x["id"].as_str() == Some(subscription_id.as_str())) else { continue };
-        let status = subscription["status"].as_str().unwrap_or("");
-        if !RUNNING.contains(&status) {
-            continue;
+    for e in &open {
+        let Some(id) = e.subscription_id() else { continue };
+        let Some(subscription) = subscription_now(ctx, None, id).await?.filter(|s| s["status"].as_str().is_some_and(|status| RUNNING.contains(&status))) else { continue };
+        let mut ending = subscription.clone();
+        if subscription["cancelAtPeriodEnd"] != Value::Bool(true) {
+            ending = ctx.tools().call(RENEWALS_STOP, json!({ "id": subscription["id"], "at": "period-end" })).await?.into_result()?;
+            cancelled += 1;
         }
-        let period_end = subscription["currentPeriodEnd"].as_str().and_then(date_parse);
-        if let Some(period_end) = period_end.filter(|end| status != "past-due" && *end > at_ms) {
-            let until = match e.ends_at {
-                Some(end) if end < period_end => end,
-                _ => period_end,
-            };
-            let after = keep_paid_until(db, place, &e.id, until).await?;
+        let period_end = ending["currentPeriodEnd"].as_str().and_then(date_parse);
+        if let Some(period_end) = period_end.filter(|end| subscription["status"] != "past-due" && *end > at_ms) {
+            let after = keep_paid_until(db, place, &e.id, e.ends_at.map_or(period_end, |end| end.min(period_end))).await?;
             log_entitlement(ctx, Some(e), &after);
             kept_ids.insert(e.contact_id.clone());
         }
-        if subscription["cancelAtPeriodEnd"] == Value::Bool(true) {
-            continue;
-        }
-        ctx.tools().call(RENEWALS_STOP, json!({ "id": subscription["id"], "at": "period-end" })).await?.into_result()?;
-        cancelled += 1;
     }
     Ok((kept_ids, cancelled))
 }
@@ -250,6 +269,7 @@ fn plan_input_schema() -> Schema {
         ("amount", money()),
         ("recurring", recurring().nullable().optional()),
         ("trialDays", z::number().int().min(0).max(365).optional()),
+        ("visits", plan_visits().nullable().optional().describe(PLAN_VISITS)),
     ])
 }
 
@@ -261,8 +281,18 @@ pub fn plan_name(input: &Value) -> String {
     }
     let recurring = match input.get("recurring") {
         Some(r @ Value::Object(_)) => r,
-        _ => return "One payment".to_owned(),
+        _ => {
+            return match (input["visits"].is_object(), input["visits"]["count"].as_i64()) {
+                (true, Some(1)) => "1 visit".to_owned(),
+                (true, Some(count)) => format!("{count} visits"),
+                (true, None) => "Unlimited".to_owned(),
+                _ => "One payment".to_owned(),
+            };
+        }
     };
+    if let Some(payments) = recurring["payments"].as_f64() {
+        return format!("{} payments", madops_base::json::js_number(payments));
+    }
     let interval = recurring["interval"].as_str().unwrap_or("");
     let every = recurring["every"].as_f64().unwrap_or(1.0);
     if every == 1.0 {
@@ -277,30 +307,25 @@ pub fn plan_name(input: &Value) -> String {
     format!("Every {} {interval}s", madops_base::json::js_number(every))
 }
 
-fn plan_data(input: &Value) -> Value {
-    json!({
+fn trial_fits(recurring: Option<&Value>, trial_days: Option<&Value>) -> Result<(), Error> {
+    if trial_days.and_then(Value::as_i64).unwrap_or(0) > 0 && !recurring.is_some_and(madops_base::js::truthy) {
+        return Err(invalid("trialDays", "Only a plan that renews can start with a free trial.").into());
+    }
+    Ok(())
+}
+
+fn plan_data(input: &Value) -> Result<Value, Error> {
+    trial_fits(input.get("recurring"), input.get("trialDays"))?;
+    Ok(json!({
         "amount": input["amount"],
         "recurring": input.get("recurring").cloned().unwrap_or(Value::Null),
         "trialDays": input.get("trialDays").cloned().unwrap_or(json!(0)),
-    })
+        "visits": input.get("visits").cloned().unwrap_or(Value::Null),
+    }))
 }
 
 fn items_of(input: &Value, key: &str) -> Option<Vec<Value>> {
     input.get(key).and_then(Value::as_array).cloned()
-}
-
-fn or_was(input: &Value, key: &str, was: &Value) -> Value {
-    match input.get(key) {
-        None => was[key].clone(),
-        Some(v) => v.clone(),
-    }
-}
-
-fn or_was_defined(input: &Value, key: &str, was: &Value) -> Value {
-    match input.get(key) {
-        None | Some(Value::Null) => was[key].clone(),
-        Some(v) => v.clone(),
-    }
 }
 
 fn delete_warning(name: &str, holders: i64, kept_until_paid: i64, cancelled: i64) -> Option<String> {
@@ -363,16 +388,19 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data["closesAt"] = input.get("closesAt").cloned().unwrap_or(Value::Null);
     data["accessDays"] = input.get("accessDays").cloned().unwrap_or(Value::Null);
     data["hidden"] = input.get("hidden").cloned().unwrap_or(json!(false));
+    data["oncePerPerson"] = input.get("oncePerPerson").cloned().unwrap_or(json!(false));
     data["physical"] = input.get("physical").cloned().unwrap_or(json!(false));
     let offer = insert_object(db, &place, at_ms, NewObject { status: Some("draft".to_owned()), name: Some(name), ..NewObject::new("offer", data) }).await?;
     log_object(&ctx, None, &offer);
     let mut plans = Vec::new();
     for (i, p) in input.get("plans").and_then(Value::as_array).cloned().unwrap_or_default().iter().enumerate() {
+        check_plan_visits(&ctx, &Value::Null, &plan_data(p)?).await?;
+        check_visits_pay(&ctx, &p["visits"]).await?;
         let plan = insert_object(
             db,
             &place,
             at_ms,
-            NewObject { parent_id: Some(offer.id.clone()), position: Some(i as i64), status: Some("on-sale".to_owned()), name: Some(plan_name(p)), ..NewObject::new("plan", plan_data(p)) },
+            NewObject { parent_id: Some(offer.id.clone()), position: Some(i as i64), status: Some("on-sale".to_owned()), name: Some(plan_name(p)), ..NewObject::new("plan", plan_data(p)?) },
         )
         .await?;
         log_object(&ctx, None, &plan);
@@ -410,6 +438,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     next["closesAt"] = or_was(&input, "closesAt", &was);
     next["accessDays"] = or_was(&input, "accessDays", &was);
     next["hidden"] = or_was_defined(&input, "hidden", &was);
+    next["oncePerPerson"] = or_was_defined(&input, "oncePerPerson", &was);
     next["physical"] = or_was_defined(&input, "physical", &was);
     next["mature"] = or_was_defined(&input, "mature", &was);
     next["paymentAccountId"] = or_was(&input, "paymentAccountId", &was);
@@ -444,7 +473,16 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let after = update_object(db, &place, &before, ctx.now(), patch).await?;
     log_object(&ctx, Some(&before), &after);
-    offer_out(db, &place, &after, None).await
+    let mut out = offer_out(db, &place, &after, None).await?;
+    if closes_at(&after).is_some() && closes_at(&after) != closes_at(&before) {
+        let held = entitlements_of(db, &place, &EntitlementFilter { offer_id: Some(after.id.clone()), unended_only: true, ..EntitlementFilter::default() }).await?;
+        let paying = held.iter().filter(|e| held_at(e, ctx.now())).filter_map(|e| e.subscription_id()).collect::<BTreeSet<_>>().len();
+        if paying > 0 {
+            let who = if paying == 1 { "1 Member pays".to_owned() } else { format!("{paying} Members pay") };
+            out["warning"] = json!(format!("{who} for \"{}\" by subscription. They keep what they have paid for; once it closes, their next payment is not taken and the subscription ends.", after.name));
+        }
+    }
+    Ok(out)
 }
 
 async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -456,15 +494,21 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, offer_out(db, &place, &before, None).await?));
     }
     if status == "published" && offer_data(&before)["items"].as_array().is_none_or(Vec::is_empty) {
-        return Err(invalid(
-            "id",
-            format!("\"{}\" opens nothing yet: an Offer needs at least one item (a course, community, channel, member page, event or file) before it is published.", before.name),
-        )
-        .into());
+        let plans = plans_of(db, &place, std::slice::from_ref(&before.id)).await?;
+        if !is_paid(&plans) && !plans.iter().any(|p| p.status != "withdrawn" && p.data["visits"].is_object()) {
+            return Err(invalid(
+                "id",
+                format!("\"{}\" opens nothing and sells nothing yet: an Offer needs at least one item (a course, community, channel, member page, event or file), a paid plan or visits before it is published.", before.name),
+            )
+            .into());
+        }
     }
     let after = update_object(db, &place, &before, ctx.now(), ObjectPatch { status: Some(status.to_owned()), ..ObjectPatch::default() }).await?;
     log_object(&ctx, Some(&before), &after);
     if status == "published" {
+        if is_paid(&plans_of(db, &place, std::slice::from_ref(&after.id)).await?) {
+            open_to_sell(&ctx, db, &place).await?;
+        }
         sync_catalogue(&ctx, db, &place, &after.id).await?;
     } else {
         withdraw_from_catalogue(&ctx, &after, "draft").await?;
@@ -522,11 +566,13 @@ async fn plan_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let offer = get_object(db, &place, "offer", input["offerId"].as_str().unwrap_or(""), Find { lock: true, trash: false }).await?;
     let siblings = plans_of(db, &place, std::slice::from_ref(&offer.id)).await?;
+    check_plan_visits(&ctx, &Value::Null, &plan_data(&input)?).await?;
+    check_visits_pay(&ctx, &input["visits"]).await?;
     let plan = insert_object(
         db,
         &place,
         ctx.now(),
-        NewObject { parent_id: Some(offer.id.clone()), position: Some(siblings.len() as i64), status: Some("on-sale".to_owned()), name: Some(plan_name(&input)), ..NewObject::new("plan", plan_data(&input)) },
+        NewObject { parent_id: Some(offer.id.clone()), position: Some(siblings.len() as i64), status: Some("on-sale".to_owned()), name: Some(plan_name(&input)), ..NewObject::new("plan", plan_data(&input)?) },
     )
     .await?;
     log_object(&ctx, None, &plan);
@@ -547,9 +593,18 @@ async fn plan_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         data.insert("amount".to_owned(), amount.clone());
     }
     if let Some(days) = input.get("trialDays") {
+        trial_fits(before.data.get("recurring"), Some(days))?;
         data.insert("trialDays".to_owned(), days.clone());
     }
-    let mut patch = ObjectPatch { data: Some(Value::Object(data)), ..ObjectPatch::default() };
+    let mut data = Value::Object(data);
+    if let Some(visits) = input.get("visits") {
+        check_visits_pay(&ctx, visits).await?;
+        data = with_visits(&data, visits, ctx.now());
+    }
+    if input.get("visits").is_some() || input.get("trialDays").is_some() {
+        check_plan_visits(&ctx, &before.data, &data).await?;
+    }
+    let mut patch = ObjectPatch { data: Some(data), ..ObjectPatch::default() };
     if let Some(name) = input.get("name").and_then(Value::as_str) {
         patch.name = Some(name_of(name, "name")?);
     }
@@ -627,16 +682,13 @@ async fn money_held(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "held": held.first().and_then(|r| r.bool("held")) == Some(true) }))
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
-}
-
 fn offer_input_fields() -> Vec<(&'static str, Schema)> {
     vec![
         ("opensAt", instant().nullable().optional()),
         ("closesAt", instant().nullable().optional()),
         ("accessDays", z::number().int().min(1).max(36500).nullable().optional()),
         ("hidden", z::boolean().optional()),
+        ("oncePerPerson", z::boolean().optional().describe("Nobody buys it twice, such as an intro offer.")),
         ("physical", z::boolean().optional()),
     ]
 }
@@ -673,7 +725,7 @@ pub fn tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "memberships.offers.update",
         title: "Change an Offer",
-        description: "Changes an Offer: its name, description and items (the whole list, or items to add and remove), when it opens and closes, whether the catalogue hides it, the Payment account its checkout uses, its upsell, and its store products. A published Offer's new items open at once for everyone who holds it. Changing the Payment account is a payment setting, so an internal agent needs a person's approval.",
+        description: "Changes an Offer: its name, description and items (the whole list, or items to add and remove), when it opens and closes, whether the catalogue hides it, the Payment account its checkout uses, its upsell, and its store products. A published Offer's new items open at once for everyone who holds it. Once an Offer has closed, a subscription paying for it is not charged again: it ends when its next payment comes due, and what was paid for stays open until then; setting a closing day says how many Members that is, as a warning. Changing the Payment account is a payment setting, so an internal agent needs a person's approval.",
         input: z::object(
             [
                 vec![
@@ -694,9 +746,10 @@ pub fn tools() -> Vec<Tool> {
             ]
             .concat(),
         ),
-        output: offer_out_schema(),
+        output: offer_out_schema().extend([("warning", z::string().optional())]),
         tables: vec!["membership_objects"],
         action_class: ActionClass::Reversible,
+        undo: UndoRule::none("Change the Offer back instead."),
         permission: permission(RoleAction::Edit),
         sensitive: Some(Sensitivity { applies_to: Some(Arc::new(|input: &Value| input.get("paymentAccountId").is_some())), ..Sensitivity::always(SensitiveKind::KeysPermissionsPayments) }),
         copy: config_copy(),
@@ -707,11 +760,12 @@ pub fn tools() -> Vec<Tool> {
     let publish_tool = record_tool(Tool {
         name: "memberships.offers.publish",
         title: "Publish an Offer",
-        description: "Publishes a draft Offer, so it can be bought and granted (it needs at least one item, and a paid one a plan on sale), or takes it back to draft (published: false): nobody new can buy or be granted it, its prices in Payments' catalogue stop selling until it is published again, and those who hold it keep it.",
+        description: "Publishes a draft Offer, so it can be bought and granted (a free one needs at least one item or a plan that grants visits, a paid one a plan on sale; a paid Offer with no items publishes too, and its buyers find nothing to open in the portal; a paid one publishes the Client Portal too when it is off, since buyers open it there), or takes it back to draft (published: false): nobody new can buy or be granted it, its prices in Payments' catalogue stop selling until it is published again, and those who hold it keep it.",
         input: z::object([("id", ID.clone()), ("published", z::boolean().optional())]),
         output: offer_out_schema(),
-        tables: vec!["membership_objects"],
+        tables: vec!["membership_objects", "membership_portals"],
         action_class: ActionClass::Reversible,
+        undo: UndoRule::none("Publish the Offer again, or take it back to draft, instead."),
         permission: permission(RoleAction::Edit),
         includes: CATALOGUE_SYNC.to_vec(),
         copy: config_copy(),
@@ -772,38 +826,44 @@ pub fn tools() -> Vec<Tool> {
     let plan_create_tool = record_tool(Tool {
         name: "memberships.offers.plans.create",
         title: "Add a pricing plan to an Offer",
-        description: "Adds a pricing plan to an Offer (a price, monthly, yearly or one payment, and an optional free trial). Every plan opens the same items through the same entitlement.",
+        description: "Adds a pricing plan to an Offer (a price, monthly, yearly or one payment, on one that renews an optional free trial (the buyer pays nothing until it ends), and the visits it grants, so booking a class takes a visit instead of money). Every plan opens the same items through the same entitlement.",
         input: z::object([
             ("offerId", ID.clone()),
             ("name", z::string().max(120).optional()),
             ("amount", money()),
             ("recurring", recurring().nullable().optional()),
             ("trialDays", z::number().int().min(0).max(365).optional()),
+            ("visits", plan_visits().nullable().optional().describe(PLAN_VISITS)),
         ]),
         output: plan_out_schema(),
-        tables: vec!["membership_objects"],
+        tables: vec!["membership_objects", "membership_portals"],
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::Edit),
         includes: CATALOGUE_SYNC.to_vec(),
         copy: config_copy(),
-        examples: vec![json!({ "offerId": EXAMPLE_ID, "amount": { "amountMicros": 490_000_000, "currency": "USD" }, "recurring": { "interval": "year", "every": 1 } })],
+        examples: vec![
+            json!({ "offerId": EXAMPLE_ID, "amount": { "amountMicros": 490_000_000, "currency": "USD" }, "recurring": { "interval": "year", "every": 1 } }),
+            json!({ "offerId": EXAMPLE_ID, "amount": { "amountMicros": 120_000_000, "currency": "USD" }, "visits": { "count": 10, "validFor": { "interval": "month", "every": 3 }, "calendarIds": [EXAMPLE_ID] } }),
+        ],
         handler: handler(plan_create),
         ..Tool::default()
     });
     let plan_update_tool = record_tool(Tool {
         name: "memberships.offers.plans.update",
         title: "Change a pricing plan",
-        description: "Changes a plan's name, price or free trial, or puts a withdrawn plan back on sale. A new price applies to new purchases only: Members already paying keep their price.",
+        description: "Changes a plan's name, price, free trial or the visits it grants, or puts a withdrawn plan back on sale. A new price or other visits apply to new purchases only: Members already paying keep what they bought.",
         input: z::object([
             ("id", ID.clone()),
             ("name", z::string().max(120).optional()),
             ("amount", money().optional()),
             ("trialDays", z::number().int().min(0).max(365).optional()),
+            ("visits", plan_visits().nullable().optional().describe(PLAN_VISITS)),
             ("onSale", z::boolean().optional()),
         ]),
         output: plan_out_schema(),
-        tables: vec!["membership_objects"],
+        tables: vec!["membership_objects", "membership_portals"],
         action_class: ActionClass::Reversible,
+        undo: UndoRule::none("Change the plan back instead."),
         permission: permission(RoleAction::Edit),
         includes: CATALOGUE_SYNC.to_vec(),
         copy: config_copy(),
@@ -819,6 +879,7 @@ pub fn tools() -> Vec<Tool> {
         output: plan_out_schema(),
         tables: vec!["membership_objects"],
         action_class: ActionClass::Reversible,
+        undo: UndoRule::none("Put the plan back on sale instead, or add it again if it was deleted."),
         permission: permission(RoleAction::Edit),
         includes: CATALOGUE_SYNC.to_vec(),
         copy: config_copy(),

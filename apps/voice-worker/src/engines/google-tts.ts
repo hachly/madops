@@ -4,32 +4,36 @@
 
 import { TextToSpeechClient } from '@google-cloud/text-to-speech';
 import { AudioByteStream, shortuuid, tts, type APIConnectOptions } from '@livekit/agents';
+import { listed } from './listed.ts';
 
 const SAMPLE_RATE = 24_000;
-
-export function chirpVoice(voice: string, language: string): string {
-  const locale = language.includes('-') ? language : language === 'en' ? 'en-US' : `${language}-${language.toUpperCase()}`;
-  return `${locale}-Chirp3-HD-${voice}`;
-}
 
 let shared: TextToSpeechClient | null = null;
 const client = () => (shared ??= new TextToSpeechClient());
 
-const samples = new Map<string, Buffer>();
+export type ChirpVoices = Record<string, string[]>;
 
-export async function voiceSample(voice: string, language: string): Promise<Buffer> {
-  const name = chirpVoice(voice, language);
-  const kept = samples.get(name);
-  if (kept) return kept;
-  const [answer] = await client().synthesizeSpeech({
-    input: { text: "Hi, it's the assistant from the practice. I've got Tuesday at four or Thursday at ten, which suits you better?" },
-    voice: { languageCode: name.split('-').slice(0, 2).join('-'), name },
-    audioConfig: { audioEncoding: 'LINEAR16', sampleRateHertz: SAMPLE_RATE },
-  });
-  const audio = answer.audioContent;
-  const wav = typeof audio === 'string' ? Buffer.from(audio, 'base64') : Buffer.from(audio ?? new Uint8Array());
-  samples.set(name, wav);
-  return wav;
+export async function readChirpVoices(timeout = 8_000): Promise<ChirpVoices> {
+  const [{ voices }] = await client().listVoices({}, { timeout });
+  const found: ChirpVoices = {};
+  for (const { name } of voices ?? []) {
+    const [, locale, voice] = /^(.+)-Chirp3-HD-(\w+)$/.exec(name ?? '') ?? [];
+    if (locale && voice) (found[locale] ??= []).push(voice);
+  }
+  if (Object.keys(found).length === 0) throw new Error('it names no Chirp voice');
+  return found;
+}
+
+export const chirpVoices = listed("Google's Chirp voices", () => readChirpVoices());
+
+const localeOf = (code: string): Intl.Locale => new Intl.Locale(code.replace(/^no\b/, 'nb')).maximize();
+
+export function chirpVoice(voice: string, language: string, voices: ChirpVoices | null): string {
+  const asked = localeOf(language);
+  const locales = Object.keys(voices ?? {}).filter((l) => localeOf(l).language === asked.language);
+  const locale = locales.find((l) => l === language) ?? locales.find((l) => localeOf(l).region === asked.region) ?? locales[0] ?? (language.includes('-') ? language : `${language}-${asked.region}`);
+  const there = voices?.[locale] ?? [voice];
+  return `${locale}-Chirp3-HD-${[voice, 'Aoede'].find((name) => there.includes(name)) ?? there[0]}`;
 }
 
 export class GoogleTTS extends tts.TTS {
@@ -37,9 +41,9 @@ export class GoogleTTS extends tts.TTS {
   readonly voiceName: string;
   readonly languageCode: string;
 
-  constructor(voice: string, language: string) {
+  constructor(voiceName: string) {
     super(SAMPLE_RATE, 1, { streaming: true });
-    this.voiceName = chirpVoice(voice, language);
+    this.voiceName = voiceName;
     this.languageCode = this.voiceName.split('-').slice(0, 2).join('-');
   }
 
@@ -52,7 +56,7 @@ export class GoogleTTS extends tts.TTS {
   }
 }
 
-export function pcmOf(wav: Buffer): Buffer {
+function pcmOf(wav: Buffer): Buffer {
   if (wav.subarray(0, 4).toString('latin1') !== 'RIFF') return wav;
   const data = wav.indexOf('data', 12, 'latin1');
   return data < 0 ? wav.subarray(44) : wav.subarray(data + 8);

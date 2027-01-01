@@ -10,7 +10,7 @@ use madops_base::kit::uuidv7;
 use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, invalid, not_found, place_of, record_tool, rows, text};
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Map, Value, json};
@@ -21,8 +21,9 @@ use crate::access::{member_here, opened_for};
 use crate::community::{group_member, in_group, members_in};
 use crate::members::{Shown, contact_name, live_member, shown_key, shown_names};
 use crate::points::{AwardOptions, AwardRow, award, awards_of, badge_rule, balance_of, held_award, insert_award, level, level_of, log_award, rules, rules_of};
-use crate::store::{Find, ListOptions, MEMBERSHIPS, NewObject, ObjectPatch, ObjectRow, config_copy, get_object, insert_object, list_objects, log_object, member_data, update_object};
+use crate::store::{Find, ListOptions, NewObject, ObjectPatch, ObjectRow, config_copy, get_object, insert_object, list_objects, log_object, member_data, update_object};
 use crate::util::{at, iso, iso_value, parsed, unique};
+use crate::store::permission;
 
 fn rules_out() -> Schema {
     z::object([
@@ -342,10 +343,6 @@ async fn badge_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "badges": badges, "awards": awards }))
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
-}
-
 pub fn tools() -> Vec<Tool> {
     let points_input = || z::number().int().min(0).max(1000).optional();
     let rules_update_tool = record_tool(Tool {
@@ -462,6 +459,7 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("badgeId", ID.clone()), ("contactId", ID.clone()), ("held", z::literal(json!(false)))]),
         tables: vec!["membership_badge_awards"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission(RoleAction::Edit),
         copy: member_data(),
         examples: vec![json!({ "badgeId": EXAMPLE_ID, "contactId": EXAMPLE_ID })],

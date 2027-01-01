@@ -15,7 +15,7 @@ import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
 import type { FakeProviders } from '../fakes.ts';
-import { harnessRelayLink } from '../relay-link.ts';
+import { harnessRelayLink, serverRelays } from '../relay-link.ts';
 import { type RelayStanding } from '@mados/relay';
 import { NEUTRAL_DOMAIN } from './brands.ts';
 import { bridged, bridgeMethods, type BridgeHandler } from '../rust-server.ts';
@@ -38,6 +38,8 @@ export default defineHarnessModule({
   after: ['records'],
   compose({ pools, fakes, now, onError, catalog, harness, options, rust }) {
     let imported = 0;
+    let ownNumbers = 0;
+    let ownTwilio: Record<string, string> | undefined;
     const appSecrets = new Map<string, string>();
     let factorTurn: Promise<unknown> = Promise.resolve();
     const oneFactorAtATime = <T>(work: () => Promise<T>): Promise<T> => {
@@ -53,6 +55,7 @@ export default defineHarnessModule({
     fakes.importSources.addBusiness('hubspot', { id: 'example-account', name: 'Example account' }, { token: EXAMPLE_SOURCE_KEY });
     fakeIdp({ fakes, clock: { now } }, 'accounts.google.com', { 'code-from-google': { clientId: SOCIAL.google.clientId, claims: { sub: 'example-google-person', email: 'sam@example.com', email_verified: true } } });
     const relayLink = harnessRelayLink({ pools, fakes, options, onError, now });
+    const ownAccount = (provider: string, keys: Readonly<Record<string, string>>) => fakes.carrier.ownAccounts.find((a) => a.provider === provider && Object.entries(a.keys).every(([k, v]) => keys[k] === v));
     const ownProviders: NonNullable<PlatformOptions['ownProviders']> = options.providers?.own ?? {
       verify(kind, provider, keys) {
         if (kind === 'email') {
@@ -63,9 +66,11 @@ export default defineHarnessModule({
         }
         const sip = provider === 'sip' ? sipKeys(keys) : null;
         if (sip !== null && !sip.ok) return Promise.resolve(sip);
-        const own = fakes.carrier.ownAccounts.find((a) => a.provider === provider && Object.entries(a.keys).every(([k, v]) => keys[k] === v));
+        const own = ownAccount(provider, keys);
         if (!own) return Promise.resolve({ ok: false as const, reason: 'the keys are not valid.' });
         if (own.suspended) return Promise.resolve({ ok: false as const, reason: 'the account is suspended.' });
+        const goes = (number: string) => (own.here.includes(number) ? 'here' : 'nowhere');
+        if (provider === 'twilio') return Promise.resolve({ ok: true as const, numbers: [], events: { ...own.events }, ...{ held: own.numbers.map((number) => ({ number, calls: goes(number), texts: goes(number) })) } });
         const lines = sip === null ? {} : { lines: own.numbers.map((number) => ({ number, abilities: ['voice' as const] })), host: 'sip.rooms.fake' };
         return Promise.resolve({ ok: true as const, numbers: [...own.numbers], events: { ...own.events }, ...lines });
       },
@@ -99,6 +104,7 @@ export default defineHarnessModule({
         signIn(harness()).setPasswordFor(accountId, email, password);
         return { subject: `person-${randomUUID()}` };
       },
+      removePerson: (host, email) => signIn(harness()).removePerson(host, email),
       async endSessions() {
         return Promise.resolve();
       },
@@ -117,6 +123,10 @@ export default defineHarnessModule({
     bridgeMethods(add, 'fakes/passwords', passwords, Object.keys(passwords));
     bridgeMethods(add, 'fakes/appClients', appClients, ['put', 'remove']);
     bridgeMethods(add, 'fakes/ownProviders', ownProviders, ['verify']);
+    add('fakes/ownProviders/pointHere', bridged((provider, keys, numbers) => {
+      ownAccount(String(provider), keys as Record<string, string>)?.here.push(...(numbers as string[]));
+      return null;
+    }));
     if (ownProviders.forget) bridgeMethods(add, 'fakes/ownProviders', ownProviders, ['forget']);
     else add('fakes/ownProviders/forget', bridged(() => null));
     add('fakes/platform/sendEmail', bridged((email) => fakes.email.send(email as Parameters<typeof fakes.email.send>[0])));
@@ -131,7 +141,7 @@ export default defineHarnessModule({
     relayLink.uses = (provider) => shared !== null && shared[0].providers[provider] !== false;
     relayLink.standingNow = () => shared?.[1] ?? null;
     relayLink.serves = (provider, seam) => relayLink.uses(provider) && relayLink.standingNow()?.seams.includes(seam) === true;
-    add('fakes/relayLink/options', () => Promise.resolve({ fixed: relayLink.options.fixed ?? null, defaultUrl: relayLink.options.defaultUrl ?? null, own: relayLink.options.own ?? {}, hookBase: relayLink.options.hookBase ?? null }));
+    add('fakes/relayLink/options', () => Promise.resolve({ fixed: relayLink.options.fixed ?? null, defaultUrl: relayLink.options.defaultUrl ?? null, own: relayLink.options.own ?? {}, hookBase: relayLink.options.hookBase ?? null, providers: serverRelays(options.relay) ?? {} }));
     add('fakes/relayLink/firstAccount', async () => ({ id: await relayLink.options.firstAccount() }));
     add(
       'fakes/relayLink/fetch',
@@ -155,6 +165,34 @@ export default defineHarnessModule({
         return { status: response.status, statusText: response.statusText, headers, body: await response.text() };
       }),
     );
+    const exportsDone = async (): Promise<void> => {
+      for (let i = 0; i < 300; i++) {
+        const { rows } = await pools.migrator.query(
+          "SELECT 1 FROM platform_objects x WHERE x.kind = 'data-export' AND (x.data->>'status' = 'running' OR EXISTS (SELECT 1 FROM activity_log_open o WHERE o.account_id = x.account_id AND o.entry_id = x.id)) LIMIT 1",
+        );
+        if (rows.length === 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error('a data export did not finish');
+    };
+    const emailedLink = async (email: string, asked: () => Promise<unknown>): Promise<{ token: string }> => {
+      const mark = fakes.email.sent.length;
+      await asked();
+      for (const end = Date.now() + 15_000; Date.now() < end; await new Promise((done) => setTimeout(done, 100))) {
+        const mail = fakes.email.sent.slice(mark).find((m) => m.to.includes(email));
+        const url = /https?:\/\/[^\s"'<>]+/.exec(`${mail?.text ?? ''} ${mail?.html ?? ''}`)?.[0];
+        const token = url ? new URL(url.replace(/&amp;/g, '&')).searchParams.get('token') : null;
+        if (token) return { token };
+      }
+      throw new Error(`no email with a link reached ${email}`);
+    };
+    const workToGive = async (): Promise<Record<string, unknown>> => {
+      const { world } = harness();
+      const [from, to] = [world.user('Sam').id, world.user('Owner of Harbor').id];
+      const made = await harness().as('Owner of Harbor', { subAccount: 'Acme' }).driver('rest').call('contacts.create', { firstName: 'Handed on', ownerId: from });
+      if (!made.ok) throw new Error(`Sam was given nothing to hand over: ${JSON.stringify(made.error)}`);
+      return { userId: from, toUserIds: [to] };
+    };
     const grants = createGrantSeams({ migrator: pools.migrator, catalog });
     const apps = createAppSeams({ migrator: pools.migrator, catalog, now });
     return {
@@ -172,18 +210,23 @@ export default defineHarnessModule({
       },
       sendProviders: { [WEBHOOK_CHANNEL]: webhookProvider((url, init) => fakes.hooks.fetch(url, init)) },
       exampleFills: {
-        'auth.password-reset.complete': async ({ call, fakes: given }) => {
+        'users.hand-over': workToGive,
+        'users.hand-over-here': workToGive,
+        'auth.password-reset.complete': async ({ call }) => {
           const email = harness().world.user('Acme Admin').email;
           await harness().clock.advance(61 * 60_000);
-          const mark = given.email.sent.length;
-          await call('auth.password-reset.request', { email });
-          for (const end = Date.now() + 15_000; Date.now() < end; await new Promise((done) => setTimeout(done, 100))) {
-            const mail = given.email.sent.slice(mark).find((m) => m.to.includes(email));
-            const url = /https?:\/\/[^\s"'<>]+/.exec(`${mail?.text ?? ''} ${mail?.html ?? ''}`)?.[0];
-            const token = url ? new URL(url.replace(/&amp;/g, '&')).searchParams.get('token') : null;
-            if (token) return { token };
-          }
-          throw new Error(`no reset email reached ${email}`);
+          return emailedLink(email, () => call('auth.password-reset.request', { email }));
+        },
+        'auth.invitations.join': async () => {
+          const { world } = harness();
+          const [owner, birch] = [world.user('Owner of Harbor'), world.subAccount('Birch')];
+          const email = `joins-${randomUUID()}@example.com`;
+          const link = await emailedLink(email, () => harness().as('Birch Admin', { subAccount: 'Birch' }).driver('rest').call('users.invite', { email, role: { builtIn: 'user' } }));
+          await pools.migrator.query('INSERT INTO user_reach (sub_account_id, account_id, user_id) SELECT id, account_id, $2 FROM sub_accounts WHERE account_id = $1 ON CONFLICT DO NOTHING', [owner.accountId, owner.id]);
+          await pools.migrator.query('DELETE FROM user_reach WHERE user_id = $1 AND sub_account_id = $2', [owner.id, birch.id]);
+          await pools.migrator.query("UPDATE users SET reach = 'chosen' WHERE id = $1", [owner.id]);
+          await pools.migrator.query("UPDATE platform_objects SET data = data || jsonb_build_object('email', $2::text) WHERE kind = 'invitation' AND data->>'email' = $1", [email, owner.email]);
+          return link;
         },
         'auth.email-confirmation.complete': async () => {
           const h = harness();
@@ -205,6 +248,21 @@ export default defineHarnessModule({
           return { password: OWNER_PASSWORD };
         },
         'relay-connection.finish': ({ call }) => relayCode(fakes, call),
+        'own-providers.numbers.choose': async ({ call, fakes: given }) => {
+          const number = `+1312555${1000 + ++ownNumbers}`;
+          ownTwilio ??= given.carrier.ownAccount('twilio', []);
+          given.carrier.ownAccounts.find((own) => own.keys === ownTwilio)?.numbers.push(number);
+          const { id } = await call('own-providers.connect', { kind: 'phone', provider: 'twilio', keys: ownTwilio, accepted: { wordingVersion: '2026-11' } });
+          return { id, numbers: [number] };
+        },
+        'needs-attention.dismiss': async ({ subAccountId }) => {
+          const id = randomUUID();
+          await pools.migrator.query('INSERT INTO platform_attention (account_id, id, sub_account_id, data) VALUES ($1, $2, $3, $4)', [
+            harness().world.account('Harbor').id, id, subAccountId,
+            { key: `harness:${id}`, kind: 'harness-item', title: 'Something to see to', detail: 'See to it, then put it away.', about: null, deadline: null, fix: { label: 'See to it', tool: null, input: null, url: null }, right: { module: 'tasks', action: 'view' } },
+          ]);
+          return { id: `attention:${id}` };
+        },
         'auth.mfa.remove': () => Promise.resolve({ password: signIn(harness()).setPassword('Owner of Harbor', OWNER_PASSWORD) }),
         'auth.sessions.create': async () => {
           const h = harness();
@@ -238,6 +296,15 @@ export default defineHarnessModule({
           }
           return id;
         },
+        'data-exports:dataExport': async ({ call }) => {
+          const id = String((await call('data-exports.start', {}))['id']);
+          await exportsDone();
+          return id;
+        },
+        'data-exports:setup': async () => {
+          await exportsDone();
+          return '';
+        },
         'relay-connection:setup': async ({ call }) => {
           await call('relay-connection.finish', await relayCode(fakes, call));
           return '';
@@ -268,7 +335,9 @@ export default defineHarnessModule({
               if (before.length > 0) {
                 await pools.migrator.query(`UPDATE platform_objects SET deleted_at = now() WHERE kind = 'sign-in' AND data->>'what' = 'factor' AND deleted_at IS NULL AND user_id = $1`, [owner.id]);
               }
-              secret = String((await call('auth.mfa.enrol', { method: 'authenticator' }))['secret']);
+              const started = await call('auth.mfa.enrol', { method: 'authenticator' });
+              secret = String(started['secret']);
+              await call('auth.mfa.enrol', { method: 'authenticator', setUp: started['setUp'], code: signIn(h).codeFor(secret) });
               appSecrets.set(owner.id, secret);
               before = await listed();
             }

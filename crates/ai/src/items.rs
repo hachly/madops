@@ -18,6 +18,8 @@ use madops_base::tenant::TenantContext;
 use madops_base::tool::RoleAction;
 use serde_json::{Map, Value, json};
 
+use crate::state::hide_card;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiPlace {
     pub account_id: String,
@@ -38,8 +40,10 @@ pub fn in_place(n: usize) -> String {
     format!("(sub_account_id = ${n} OR (${n}::uuid IS NULL AND sub_account_id IS NULL))")
 }
 
-pub const ITEM_KINDS: [&str; 12] =
-    ["chat", "chat-message", "preview", "assistant-settings", "project", "skill", "memory", "memory-settings", "dispatch-link", "dispatch-text", "connector", "agent-review"];
+pub const LOG_EXPORT: &str = "agent-log-export";
+
+pub const ITEM_KINDS: [&str; 13] =
+    ["chat", "chat-message", "preview", "assistant-settings", "project", "skill", "memory", "memory-settings", "dispatch-link", "dispatch-text", "connector", "agent-review", LOG_EXPORT];
 
 pub fn line_kind(kind: &str) -> String {
     format!("ai.{kind}")
@@ -60,10 +64,6 @@ pub struct Item {
 }
 
 impl Item {
-    pub fn field(&self, key: &str) -> Option<&Value> {
-        self.data.get(key)
-    }
-
     pub fn text(&self, key: &str) -> Option<&str> {
         self.data.get(key).and_then(Value::as_str)
     }
@@ -98,7 +98,6 @@ pub async fn find_item(db: &Db, place: &AiPlace, kind: &str, id: &str, lock: boo
     Ok(if item.deleted_at.is_some() && !deleted { None } else { Some(item) })
 }
 
-/// listItems: `where_sql` numbers its parameters from $4.
 pub async fn list_items(db: &Db, place: &AiPlace, kind: &str, where_sql: &str, values: &[Param]) -> Result<Vec<Item>, Error> {
     let mut all = vec![Param::from(place.sub_account_id.clone()), Param::from(place.account_id.as_str()), Param::from(kind)];
     all.extend_from_slice(values);
@@ -109,7 +108,14 @@ pub async fn list_items(db: &Db, place: &AiPlace, kind: &str, where_sql: &str, v
 
 fn snapshot(item: &Item) -> Map<String, Value> {
     let mut out = Map::new();
-    out.insert("data".into(), item.data.clone());
+    let mut data = item.data.clone();
+    if let Some(map) = data.as_object_mut() {
+        map.shift_remove("job");
+    }
+    if item.kind == "preview" {
+        hide_card(&mut data);
+    }
+    out.insert("data".into(), data);
     out.insert("userId".into(), item.user_id.clone().map_or(Value::Null, Value::String));
     out.insert("parentId".into(), item.parent_id.clone().map_or(Value::Null, Value::String));
     out.insert("name".into(), item.name.clone().map_or(Value::Null, Value::String));
@@ -155,9 +161,13 @@ pub async fn create_item(ctx: &Ctx, input: NewItem, quiet: bool) -> Result<Item,
     .ok_or_else(|| Error::other("ai_items insert returned no row"))?;
     let made = to_item(&row);
     if !quiet {
-        ctx.activity.change(ChangeLine::new(line_kind(input.kind), made.id.clone(), None, Some(snapshot(&made)), None, made.version));
+        record_made(ctx, &made);
     }
     Ok(made)
+}
+
+pub fn record_made(ctx: &Ctx, made: &Item) {
+    ctx.activity.change(ChangeLine::new(line_kind(&made.kind), made.id.clone(), None, Some(snapshot(made)), None, made.version));
 }
 
 #[derive(Clone, Debug, Default)]
@@ -215,7 +225,6 @@ pub async fn secret_of(db: &Db, place: &AiPlace, id: &str) -> Result<Option<Stri
     Ok(row.and_then(|r| r.str("secret_hash")))
 }
 
-/// JSON.stringify with keys sorted and undefined dropped, for comparing.
 pub fn sorted(value: &Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
@@ -230,6 +239,21 @@ pub fn sorted(value: &Value) -> Value {
 
 pub fn same_value(a: &Value, b: &Value) -> bool {
     stringify(&sorted(a)) == stringify(&sorted(b))
+}
+
+pub fn card_input(card_id: &str) -> String {
+    format!("ai.card-input.{card_id}")
+}
+
+pub async fn delete_card_inputs(db: &Db, account_id: &str, card_id: &str) -> Result<(), Error> {
+    delete_sealed(db, account_id, &card_input(card_id)).await
+}
+
+pub async fn delete_sealed(db: &Db, account_id: &str, purpose: &str) -> Result<(), Error> {
+    for row in db.query("SELECT id::text FROM secrets.secrets WHERE account_id = $1 AND purpose = $2", params![account_id, purpose]).await? {
+        secrets::delete(db, &row.string("id")).await?;
+    }
+    Ok(())
 }
 
 pub struct ItemUndo {
@@ -255,8 +279,12 @@ impl RecordUndoTarget for ItemUndo {
     async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         if state.is_null() {
             let gone = one(db, &format!("DELETE FROM ai_items WHERE {} AND account_id = $2 AND id = $3 RETURNING data", in_place(1)), params![sub_param(place), &place.account_id, record_id]).await?;
-            if let Some(key_id) = gone.as_ref().and_then(|r| r.value("data").get("keySecretId").and_then(Value::as_str).map(str::to_owned)) {
-                secrets::delete(db, &key_id).await?;
+            let held = gone.map(|r| r.value("data")).unwrap_or_default();
+            for sealed in ["keySecretId", "accessId"].into_iter().filter_map(|key| held[key].as_str()) {
+                secrets::delete(db, sealed).await?;
+            }
+            if self.kind == "preview" {
+                delete_card_inputs(db, &place.account_id, record_id).await?;
             }
             return Ok(Restored { version: 0, ..Restored::default() });
         }

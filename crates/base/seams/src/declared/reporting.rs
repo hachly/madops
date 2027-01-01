@@ -48,6 +48,7 @@ pub type ProjectFn = Arc<dyn Fn(&Map<String, Value>, &str) -> Option<FactOf> + S
 pub struct Projection {
     pub event: String,
     pub fact: String,
+    pub each: Option<String>,
     pub project: ProjectFn,
 }
 
@@ -69,6 +70,8 @@ pub struct RecordSource {
     pub empty: Option<Vec<String>>,
     pub touch_fields: Option<BTreeMap<String, String>>,
     pub custom_fields: bool,
+    pub without_imported: bool,
+    pub dated: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +85,7 @@ pub struct FactRecord {
 pub struct FactSource {
     pub fact: String,
     pub measure: Measure,
+    pub running: bool,
     pub site_totals: bool,
     pub filter_where: Option<BTreeMap<String, Value>>,
     pub contact_fields: Option<BTreeMap<String, String>>,
@@ -130,7 +134,7 @@ pub struct Stopped {
     pub reason: String,
 }
 
-pub type StoppedFn = Arc<dyn Fn(&Value) -> Vec<Stopped> + Send + Sync>;
+pub type StoppedFn = Arc<dyn Fn(&Value, &str) -> Vec<Stopped> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct GapSource {
@@ -195,6 +199,12 @@ macro_rules! metric_definition {
             }
         }
     };
+}
+
+impl MetricSource {
+    pub fn note(&self) -> Option<&'static str> {
+        matches!(self, Self::Records(source) if source.without_imported).then_some("Imported Contacts aren't counted")
+    }
 }
 
 metric_definition!(MetricDefinition, BTreeMap, OrderedMetricDefinition);

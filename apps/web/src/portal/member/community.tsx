@@ -12,10 +12,12 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useToast } from '../../shell/toasts.tsx';
 import { useAct } from '../../money/common.tsx';
+import { Cover } from '../common.tsx';
 import { LiveSessionRoom } from '../live-session.tsx';
 import { rememberName } from './messages.tsx';
 import { QuestionsForm, answersToSend, checkAnswers, startingAnswers, type Answers, type Problem } from '../../shared/questions/questions-form.tsx';
-import { MemberRead, MemberTitle, PersonLine, PortalLink, useHome, useMe, useShownName, usePortalHref, type MemberHome, type Shown } from './parts.tsx';
+import { MemberRead, MemberTitle, PausedOffers, PersonLine, PortalLink, useHome, useMe, useShownName, usePortalHref, type MemberHome, type Shown } from './parts.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 export interface MemberPost {
   id: string;
@@ -38,6 +40,7 @@ export interface MemberPost {
 
 interface OpenGroup {
   id: string;
+  coverUrl: string | null;
   name: string;
   description: string;
   terms: string;
@@ -65,23 +68,26 @@ export function MemberCommunitiesScreen() {
           </PortalLink>
         }
       />
+      <PausedOffers />
       <MemberRead query={home} empty={() => false} icon={UsersRound} emptyTitle="">
         {(h) => (
           <>
-            <Card title={t('portal.m.g.yours')}>
-              {h.communities.length === 0 ? <p className="p-4 text-body text-text-muted">{t('portal.m.noGroups')}</p> : null}
-              <ul className="flex flex-col">
-                {h.communities.map((c) => (
-                  <li key={c.id} className="border-b border-border last:border-b-0">
-                    <PortalLink to={`communities/${c.id}`} className="flex items-center gap-3 p-4 hover:bg-hover" testId="member-group">
-                      <Icon icon={UsersRound} className="shrink-0 text-text-muted" />
-                      <span className="min-w-0 flex-1 truncate text-body-medium text-text">{c.name}</span>
-                      <Icon icon={ChevronRight} size="sm" className="text-text-muted rtl:-scale-x-100" />
-                    </PortalLink>
-                  </li>
-                ))}
-              </ul>
-            </Card>
+            {h.communities.length === 0 && h.paused.length ? null : (
+              <Card title={t('portal.m.g.yours')}>
+                {h.communities.length === 0 ? <p className="p-4 text-body text-text-muted">{t('portal.m.noGroups')}</p> : null}
+                <ul className="flex flex-col">
+                  {h.communities.map((c) => (
+                    <li key={c.id} className="border-b border-border last:border-b-0">
+                      <PortalLink to={`communities/${c.id}`} className="flex items-center gap-3 p-4 hover:bg-hover" testId="member-group">
+                        <Cover url={c.coverUrl} icon={UsersRound} className="w-20" />
+                        <span className="min-w-0 flex-1 truncate text-body-medium text-text">{c.name}</span>
+                        <Icon icon={ChevronRight} size="sm" className="text-text-muted rtl:-scale-x-100" />
+                      </PortalLink>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
             {h.groupsToJoin.length ? (
               <Card title={t('portal.m.g.toJoin')}>
                 <ul className="flex flex-col">
@@ -142,7 +148,8 @@ function JoinRow({ group }: { group: MemberHome['groupsToJoin'][number] }) {
     setAsking(true);
   };
   return (
-    <li className="flex flex-col gap-2 border-b border-border p-4 last:border-b-0 sm:flex-row sm:items-center" data-testid="member-group-to-join">
+    <li className="flex flex-col gap-3 border-b border-border p-4 last:border-b-0 sm:flex-row sm:items-center" data-testid="member-group-to-join">
+      <Cover url={group.coverUrl} icon={UsersRound} className="w-20" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-body-medium text-text">{group.name}</span>
         {group.description ? <span className="text-small text-text-muted">{group.description}</span> : null}
@@ -202,6 +209,7 @@ export function MemberGroupScreen() {
           const channel = g.channels.find((c) => c.id === picked) ?? g.channels.find((c) => !c.locked) ?? g.channels[0] ?? null;
           return (
             <>
+              {g.coverUrl ? <Cover url={g.coverUrl} icon={UsersRound} className="max-h-64 w-full" /> : null}
               <MemberTitle title={g.name} description={g.description} actions={<GroupMenu group={g} />} />
               {g.liveSession ? (
                 <Notice
@@ -276,12 +284,15 @@ export function MemberGroupScreen() {
 }
 
 function GroupMenu({ group }: { group: OpenGroup }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const act = useAct();
   const navigate = useNavigate();
   const href = usePortalHref();
   const [leaving, setLeaving] = useState(false);
   const [reading, setReading] = useState(false);
+  const billing = useHome().data?.parts.includes('invoices') ?? false;
+  const left = useToolQuery('memberships.communities.leave.preview', leaving ? { id: group.id } : null);
+  const paying = left.data?.paying ?? [];
   return (
     <>
       <PortalLink to={`communities/${group.id}/leaderboard`} className="inline-flex h-control items-center gap-2 rounded-md border border-border px-3 text-body text-text hover:bg-hover" testId="member-leaderboard-link">
@@ -308,9 +319,18 @@ function GroupMenu({ group }: { group: OpenGroup }) {
       </Dialog>
       <Dialog open={leaving} onOpenChange={setLeaving}>
         <DialogContent title={t('portal.m.g.leaveTitle', { name: group.name })} description={t('portal.m.g.leaveHint')} closeLabel={t('shell.close')}>
+          {paying.length ? (
+            <Notice
+              tone="warning"
+              title={t('portal.m.g.leavePaying', { names: format.list(paying.map((p) => p.offerName)) })}
+              {...(billing ? { action: <PortalLink to="billing" className="text-body-medium text-text-accent underline">{t('portal.m.billing')}</PortalLink> } : {})}
+              data-testid="member-group-leave-paying"
+            />
+          ) : null}
           <Button
             variant="danger"
             className="self-end"
+            disabled={left.loading}
             data-testid="member-group-leave-confirm"
             onClick={() =>
               void act({ tool: 'memberships.communities.leave', input: { id: group.id }, done: () => t('portal.m.g.left'), refresh: ['memberships.portal.home'], undoable: false }).then((done) => {
@@ -375,7 +395,7 @@ function TermsDialog({ group, open, onAnswer }: { group: OpenGroup; open: boolea
 
 function Channel({ group, channel }: { group: OpenGroup; channel: OpenGroup['channels'][number] }) {
   const { t } = useApp();
-  const posts = useToolQuery('memberships.posts.list', channel.locked ? null : { channelId: channel.id, limit: 50 });
+  const posts = usePagedList('memberships.posts.list', channel.locked ? null : { channelId: channel.id, limit: 50 });
   if (channel.locked)
     return (
       <Notice tone="info" title={t('portal.m.g.lockedTitle', { name: channel.name })} description={channel.description || null} data-testid="member-channel-locked" />
@@ -393,6 +413,7 @@ function Channel({ group, channel }: { group: OpenGroup; channel: OpenGroup['cha
           </ul>
         )}
       </MemberRead>
+      {posts.pager}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { useRouterState } from '@tanstack/react-router';
 import { useApp } from '../app-context.tsx';
 import { scopedBrandCss } from '../brand.ts';
 
-const PROTECTED_SECTIONS = new Set(['api-keys', 'roles', 'staff', 'agency-staff', 'security', 'payment-accounts', 'own-providers', 'brands', 'handovers', 'close-account']);
+const PROTECTED_SECTIONS = new Set(['api-keys', 'roles', 'staff', 'agency-staff', 'security', 'payment-accounts', 'own-providers', 'brands', 'handover', 'handovers', 'close-account']);
 const PROTECTED_SCREENS = new Set(['wallet', 'approvals']);
 
 export function isProtectedPath(pathname: string): boolean {

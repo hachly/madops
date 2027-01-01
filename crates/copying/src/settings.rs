@@ -3,14 +3,15 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::json::JsonObject;
-use madops_base::seams::copying::{Exported, Listed, Made, SetupCaller, SetupError, TouchedChange, setting_id};
-use serde_json::json;
+use madops_base::seams::copying::{Exported, InPlace, Listed, Made, SetupCaller, SetupError, TouchedChange, setting_id};
+use serde_json::{Value, json};
 
 use crate::shape::{Fields, error, made, object};
 
 pub const OWN_NAME: &str = "general.business-name";
 const CONTACT: [(&str, &str, &str); 2] =
     [("contacts.duplicates", "duplicates", "Duplicate rules"), ("contacts.match-first", "matchFirst", "Match Contacts first by")];
+const CONTACT_DEFAULTS: [&str; 2] = ["allowed", "email"];
 
 const PLATFORM: [(&str, &str, &str); 11] = [
     ("general.time-zone", "time zone", "settings.general.set"),
@@ -46,17 +47,45 @@ pub fn list(sub: &str) -> Vec<Listed> {
     settings().map(|(key, name)| Listed { id: setting_id(sub, key), name: name.into() }).collect()
 }
 
-pub async fn export(c: &SetupCaller, id: &str) -> Result<Exported, SetupError> {
+struct Read {
+    key: &'static str,
+    name: &'static str,
+    value: Value,
+    chosen: bool,
+}
+
+async fn read(c: &SetupCaller, id: &str) -> Result<Read, SetupError> {
     let (key, name) = settings().find(|(key, _)| setting_id(&c.sub_account_id, key) == id).ok_or_else(|| error(format!("no setting {id}")))?;
-    let value = if let Some((_, field, _)) = CONTACT.into_iter().find(|s| s.0 == key) {
-        c.call_value("contacts.settings.get", json!({}), Some("get")).await?[field].clone()
-    } else if let Some(kind) = key.strip_prefix("retention.") {
+    if let Some((_, field, _)) = CONTACT.into_iter().find(|s| s.0 == key) {
+        let value = c.call_value("contacts.settings.get", json!({}), Some("get")).await?[field].clone();
+        let chosen = !CONTACT_DEFAULTS.iter().any(|usual| value == *usual);
+        return Ok(Read { key, name, value, chosen });
+    }
+    let (got, field) = if let Some(kind) = key.strip_prefix("retention.") {
         let now = c.call_value("retention.get", json!({}), Some("get")).await?;
-        let row = now.items("settings").iter().find(|s| s["kind"] == kind).ok_or_else(|| error(format!("no setting {id}")))?;
-        row["keep"].clone()
+        (now.items("settings").iter().find(|s| s["kind"] == kind).cloned().ok_or_else(|| error(format!("no setting {id}")))?, "keep")
     } else {
-        c.call_value("settings.get", json!({"key": key}), Some(&format!("get:{key}"))).await?["value"].clone()
+        (c.call_value("settings.get", json!({"key": key}), Some(&format!("get:{key}"))).await?, "value")
     };
+    Ok(Read { key, name, value: got[field].clone(), chosen: got["source"] == "sub-account" || got["locked"] == true })
+}
+
+pub async fn in_place(c: &SetupCaller, id: &str, wanted: &JsonObject) -> Result<InPlace, SetupError> {
+    let now = read(c, id).await?;
+    let old_default = matches!(now.key, "retention.recordings" | "retention.transcripts") && wanted.get("value") == Some(&json!(365));
+    Ok(if Some(&now.value) == wanted.get("value") {
+        InPlace::Same
+    } else if now.chosen {
+        InPlace::Chosen
+    } else if old_default {
+        InPlace::Same
+    } else {
+        InPlace::Unset
+    })
+}
+
+pub async fn export(c: &SetupCaller, id: &str) -> Result<Exported, SetupError> {
+    let Read { key, name, value, .. } = read(c, id).await?;
     Ok(Exported {
         kind: "setting".into(),
         source_id: id.into(),
@@ -64,6 +93,7 @@ pub async fn export(c: &SetupCaller, id: &str) -> Result<Exported, SetupError> {
         definition: object(json!({"key": key, "value": value})),
         refs: vec![],
         bindings: vec![],
+        left: vec![],
     })
 }
 

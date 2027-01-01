@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { useWorkspaceAddress } from '../account/workspace-address.tsx';
-import { BrandMark, Button, Card, Checkbox, ChoiceCards, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Textarea } from '@mados/ui';
+import { Badge, BrandMark, Button, Card, Checkbox, ChoiceCards, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Textarea } from '@mados/ui';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { CreditCard, Gift } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -11,6 +11,7 @@ import { ApiProvider, useApi, useSession, useToolQuery } from '../api/api-contex
 import { useApp } from '../app-context.tsx';
 import { pageTitle } from '../index.ts';
 import { ProblemNotice, problemOf, type Problem } from '../account/sign-in/frame.tsx';
+import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
 import { useIntent } from '../shared/act.tsx';
 import { parseMicros } from '../i18n/format.ts';
@@ -74,9 +75,11 @@ function OperatorHome({ name, onSignOut }: { name: string; onSignOut: () => void
           <p className="text-body text-text-secondary">{t('operator.signedInAs', { name })}</p>
         </div>
         <Button asChild className="self-start"><Link to="/operator/partners" data-testid="operator-partners">{t('agency.nav.partners')}</Link></Button>
+        <AppReview />
         <SiteReview />
         <CreateAccount />
         <GiveCredit />
+        <OurAccounts />
         <WelcomeEmail />
         <InviteOperator onInvited={() => void list.refresh()} />
         <Card title={t('operator.team')} data-testid="operator-team">
@@ -310,6 +313,70 @@ function GiveCredit() {
   );
 }
 
+function OurAccounts() {
+  const { t } = useApp();
+  const api = useApi();
+  const accounts = useToolQuery('accounts.list', {});
+  const [accountId, setAccountId] = useState('');
+  const chosen = useToolQuery('cloud.accounts.get', accountId === '' ? null : { accountId, limit: 1 });
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const mark = async (internal: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.change('cloud.accounts.internal.set', { accountId, internal });
+      await chosen.refresh();
+    } catch (error) {
+      setProblem(problemOf(error, t('operator.failed')));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const failed = accounts.error ?? chosen.error;
+  const account = chosen.data?.account;
+  return (
+    <Card title={t('operator.oursTitle')} data-testid="operator-ours">
+      <div className="flex flex-col gap-3 p-3">
+        <p className="text-body text-text-secondary">{t('operator.oursHelp')}</p>
+        {failed ? <Notice tone="danger" title={t('operator.failed')} description={failed.message} /> : null}
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="operator-ours-account">{t('operator.creditAccount')}</Label>
+          <Select value={accountId} onValueChange={setAccountId}>
+            <SelectTrigger id="operator-ours-account" data-testid="operator-ours-account">
+              <SelectValue placeholder={t('operator.creditChoose')} />
+            </SelectTrigger>
+            <SelectContent>
+              {(accounts.data?.accounts ?? []).map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {a.host ? `${a.name} · ${a.host}` : a.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="operator-ours"
+            checked={chosen.data?.account.internal === true}
+            disabled={busy || chosen.data === undefined || chosen.data === null}
+            onCheckedChange={(checked) => void mark(checked === true)}
+          />
+          <Label htmlFor="operator-ours">{t('operator.ours')}</Label>
+        </div>
+        {account?.source ? <p className="text-body text-text">{t('operator.source')}: {account.source}</p> : null}
+        {account?.foundUs ? (
+          <p className="text-body wrap-anywhere text-text" data-testid="operator-found-us">
+            {t('operator.foundUs')}: {t(`foundUs.${account.foundUs}`)}
+            {account.foundUsDetail ? ` · ${account.foundUsDetail}` : null}
+          </p>
+        ) : null}
+        <ProblemNotice problem={problem} seconds={0} />
+      </div>
+    </Card>
+  );
+}
+
 function InviteOperator({ onInvited }: { onInvited: () => void }) {
   const { t } = useApp();
   const api = useApi();
@@ -469,4 +536,86 @@ function SiteReview() {
       <ProblemNotice problem={problem} seconds={0} />
     </div>
   </Card>;
+}
+
+type WaitingApp = ToolOutput<'marketplace.listings.queue'>['listings'][number];
+
+function AppReview() {
+  const { t } = useApp();
+  const api = useApi();
+  const [limit, setLimit] = useState(20);
+  const queue = useToolQuery('marketplace.listings.queue', { limit });
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const decide = async (app: WaitingApp, decision: 'approve' | 'reject', note: string) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.change('marketplace.listings.review', { developerAppId: app.developerAppId, n: app.version.n, decision, ...(decision === 'reject' ? { note } : {}) });
+    } catch (error) {
+      setProblem(problemOf(error, t('operator.failed')));
+    } finally {
+      await queue.refresh();
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title={t('operator.apps.title')} data-testid="operator-apps">
+      <div className="flex flex-col gap-3 p-3">
+        {queue.loading ? <Skeleton className="w-1/2" /> : null}
+        {queue.error ? <Notice tone="danger" title={t('operator.failed')} description={queue.error.message} /> : null}
+        <ProblemNotice problem={problem} seconds={0} />
+        {queue.data?.listings.length === 0 ? <p className="text-body text-text-secondary">{t('operator.apps.empty')}</p> : null}
+        <ul className="flex flex-col divide-y divide-border">
+          {(queue.data?.listings ?? []).map((app) => (
+            <WaitingAppRow key={`${app.developerAppId}:${app.version.n}`} app={app} busy={busy} onDecide={(decision, note) => void decide(app, decision, note)} />
+          ))}
+        </ul>
+        {queue.data?.cursor && limit < 200 ? (
+          <Button type="button" variant="ghost" className="self-start" disabled={queue.loading} onClick={() => setLimit(200)} data-testid="operator-apps-more">
+            {t('agency.rebilling.showMore')}
+          </Button>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
+function WaitingAppRow({ app, busy, onDecide }: { app: WaitingApp; busy: boolean; onDecide: (decision: 'approve' | 'reject', note: string) => void }) {
+  const { t } = useApp();
+  const [note, setNote] = useState('');
+  const { version } = app;
+  const noteId = `operator-app-note-${app.developerAppId}`;
+  const links = [...new Set([...(version.supportContact.url ? [version.supportContact.url] : []), ...version.screenshots])];
+  return (
+    <li className="flex min-w-0 flex-col gap-2 py-3 first:pt-0 last:pb-0" data-testid="operator-app">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="min-w-0 wrap-anywhere text-body-medium text-text">{version.name}</h3>
+        {app.live ? <Badge tone={app.takenDown ? 'neutral' : 'success'}>{t(app.takenDown ? 'devApps.listing.unlisted' : 'devApps.listing.listed')}</Badge> : null}
+      </div>
+      <p className="wrap-anywhere text-small text-text-secondary">{app.accountName}</p>
+      {version.tagline ? <p className="wrap-anywhere text-body text-text">{version.tagline}</p> : null}
+      <p className="max-h-60 overflow-y-auto whitespace-pre-wrap wrap-anywhere text-body text-text" tabIndex={0}>{version.description}</p>
+      {version.supportContact.email ? <p className="wrap-anywhere text-small text-text-secondary">{version.supportContact.email}</p> : null}
+      {links.map((url) => (
+        <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="wrap-anywhere text-small underline">{url}</a>
+      ))}
+      {app.scopesAdded.length > 0 ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-small-medium text-text-secondary">{t('operator.apps.scopes')}</span>
+          <ul className="flex flex-wrap gap-1">
+            {app.scopesAdded.map((scope) => (
+              <li key={scope}><Badge>{scope}</Badge></li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <Label htmlFor={noteId}>{t('operator.apps.note')}</Label>
+      <Input id={noteId} value={note} maxLength={2000} disabled={busy} onChange={(event) => setNote(event.target.value)} />
+      <div className="flex gap-2">
+        <Button type="button" variant="primary" disabled={busy} onClick={() => onDecide('approve', '')}>{t('partner.approve')}</Button>
+        <Button type="button" disabled={busy || !note.trim()} onClick={() => onDecide('reject', note.trim())}>{t('partner.reject')}</Button>
+      </div>
+    </li>
+  );
 }

@@ -1,0 +1,21 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000012",
+  "event": "message.received",
+  "occurredAt": "2027-01-14T09:30:00.000Z",
+  "subAccountId": "01890a5d-ac96-774b-bcce-b30200000011",
+  "version": "2026-11-01",
+  "data": {
+    "kind": "message",
+    "id": "01890a5d-ac96-774b-bcce-b30200000008",
+    "messageId": "01890a5d-ac96-774b-bcce-b30200000008",
+    "contactId": "01890a5d-ac96-774b-bcce-b30200000001",
+    "conversationId": "01890a5d-ac96-774b-bcce-b30200000009",
+    "channel": "sms",
+    "direction": "inbound",
+    "subject": null,
+    "body": "Are you open on Sunday?",
+    "attachments": 0,
+    "channelAccountId": null,
+    "receivedAt": "2027-01-14T09:30:00.000Z"
+  }
+}

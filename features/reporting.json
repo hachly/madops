@@ -5,1269 +5,182 @@
     {
       "id": "reporting.metric.query",
       "title": "Read a Metric",
-      "behaviour": "Every screen, report, agent and outside tool reads the same Metrics through one query tool: a Metric, a period, and the breakdowns and filters it allows, in the Sub-account's time zone and currency. Each answer says whether it is exact. Figures follow the reader's Role: a User limited to assigned Records gets totals over the Records they can see, and a hidden field cannot be a breakdown or filter. A changed date moves a Record's figure from its old day to its new one.",
-      "tools": ["metrics.query", "metrics.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "12 of Acme's Contacts were added last week, 5 of them with the source 'ads'",
-          "when": "they ask for new Contacts last week by source",
-          "then": "the total is 12, with 5 for 'ads', and the answer is marked exact",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme's Contacts",
-          "when": "they ask for new Contacts last week",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own 3 of the 12 Contacts added last week",
-          "when": "they ask for new Contacts last week",
-          "then": "the total is 3",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Acme has a Budget field",
-          "when": "they ask for new Contacts last week broken down by Budget",
-          "then": "refused as an unknown field",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "the new Contacts Metric allows breakdowns by source, owner and tag",
-          "when": "they ask for it broken down by a field it does not allow",
-          "then": "the error lists the allowed breakdowns",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["opportunities.status.set", "opportunities.update"],
-          "given": "an Opportunity won on 31 March for 1,000",
-          "when": "its close date is changed to 2 April",
-          "then": "within a minute March's won revenue drops by 1,000 and April's rises by 1,000",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["calendars.book"],
-          "given": "Ada booked on Monday and again on Tuesday",
-          "when": "they ask for this week's unique Contacts who booked",
-          "then": "Ada counts once",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User with the seeded assigned-to-me-only Role",
-          "needs": ["records.owner.assign"],
-          "given": "a Contact they own is reassigned to Kim while the read replica is behind",
-          "when": "they ask for new Contacts again at once",
-          "then": "the total no longer includes that Contact",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role",
-          "given": "a daily total in the rollup store was altered by hand",
-          "when": "the nightly reconciliation runs",
-          "then": "the difference is found and that day is rebuilt from source",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has new Contacts last week",
-          "when": "they ask for new Contacts with Acme's id",
-          "then": "not found",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Connected assistant through MCP, with view in reporting in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "12 of Acme's Contacts were added last week",
-          "when": "it asks for new Contacts last week",
-          "then": "it gets 12, the same as the web",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac11"
-        },
-        {
-          "id": "ac12", "kind": "permission", "as": "App installed for an outside reporting tool, with the metrics read scope",
-          "principal": "app", "via": "rest",
-          "given": "12 of Acme's Contacts were added last week",
-          "when": "it asks for new Contacts last week through REST",
-          "then": "it gets 12, the same as the web",
-          "test": "acceptance/reporting/metrics.spec.ts#reporting.metric.query.ac12"
-        }
+      "behaviour": "Every screen, report, agent and outside tool reads the same Metrics through one query tool, in the Sub-account's time zone and currency; each answer says whether it is exact and the day it counts by. Figures follow the reader's Role: only Records they see, no hidden field as breakdown or filter. A changed date moves a Record's figure. Net sales is what customers paid, delivery included, before tax, tips and card fees, less refunds and chargebacks, each on its day; gift cards count when sold. A member holds an Offer's access or a group, counted once until the last ends.",
+      "tools": [
+        "metrics.query",
+        "metrics.list"
       ]
     },
     {
       "id": "reporting.metric.custom",
       "title": "Define a custom Metric",
       "behaviour": "Admins define custom Metrics: a count, or a sum of a number or money field, over a kind of Record or event, with filters and the date to count by, or a formula over other Metrics, such as a ratio. Definitions are versioned, and changing one rebuilds its figures for every past day. A Metric used by a dashboard or report can be deleted; they show it as missing, and undo brings it back. A Metric over a field a Role hides is hidden from that Role. Changes are logged and can be undone.",
-      "tools": ["metrics.custom.create", "metrics.custom.update", "metrics.custom.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "3 Contacts tagged 'vip' have Budget values of 100, 200 and 300",
-          "when": "they define a Metric summing Budget over Contacts tagged 'vip' and read it",
-          "then": "it shows 600",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in reporting",
-          "given": "Acme",
-          "when": "they define a Metric",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "a custom Metric 'close rate'",
-          "when": "they change its formula to divide by itself",
-          "then": "refused, saying a Metric cannot refer to itself",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "the 'vip' budget Metric has 90 days of figures",
-          "when": "they change its filter to the tag 'gold'",
-          "then": "all 90 days are rebuilt for 'gold', and the old version stays in the Activity log",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "needs": ["reporting.dashboard.create"],
-          "given": "the dashboard 'sales' uses the 'vip' budget Metric",
-          "when": "they delete the Metric",
-          "then": "it is deleted; the widget shows the Metric missing until undo brings it back",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "the 'vip' budget Metric",
-          "when": "they list Metrics and then read it by id",
-          "then": "it is not listed, and reading it is refused as unknown",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they changed the Metric's filter a minute ago",
-          "when": "they undo",
-          "then": "the previous filter is back and the figures are rebuilt to match it",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a custom Metric",
-          "when": "they read it by id",
-          "then": "not found",
-          "test": "acceptance/reporting/custom-metrics.spec.ts#reporting.metric.custom.ac8"
-        }
+      "tools": [
+        "metrics.custom.create",
+        "metrics.custom.update",
+        "metrics.custom.delete"
       ]
     },
     {
       "id": "reporting.dashboard.create",
       "title": "Build a dashboard",
       "behaviour": "Users build dashboards as definitions: widgets on a grid, each reading Metrics, plus headings, text and images. The editor and agents change the same definition, and an agent can build one from a sentence. Every save is a version that can be undone, and a save based on an older version is refused with a conflict. Deleted dashboards go to the trash. Widgets move and resize by keyboard as well as by drag.",
-      "tools": ["dashboards.create", "dashboards.update", "dashboards.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme",
-          "when": "they create the dashboard 'sales' with 3 widgets and open it",
-          "then": "the dashboard shows the 3 widgets with their figures, and the Activity log records it",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in reporting",
-          "given": "Acme",
-          "when": "they create a dashboard",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the dashboard 'sales'",
-          "when": "they add a widget naming a Metric that does not exist",
-          "then": "refused, naming the Metric; the dashboard is unchanged",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Sam and Kim opened the dashboard 'sales', and Sam saved a change",
-          "when": "Kim saves her change based on the older version",
-          "then": "refused with a conflict that shows Sam's change; nothing is overwritten",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant",
-          "needs": ["ai.assistant.chat"],
-          "given": "Acme's Wallet is funded",
-          "when": "the User asks for a dashboard of new Contacts by source this month",
-          "then": "a dashboard with that widget is saved, and the AI cost is charged to the Wallet and shown in the Activity log",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "the dashboard 'sales' with 3 widgets",
-          "when": "they move the first widget to the end and widen it with the keyboard, without dragging",
-          "then": "the saved layout has it last and wider",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they removed a widget a minute ago",
-          "when": "they undo",
-          "then": "the widget is back where it was",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has the dashboard 'sales'",
-          "when": "they open it by id",
-          "then": "not found",
-          "test": "acceptance/reporting/dashboards.spec.ts#reporting.dashboard.create.ac8"
-        }
+      "tools": [
+        "dashboards.create",
+        "dashboards.update",
+        "dashboards.delete"
       ]
     },
     {
       "id": "reporting.dashboard.widget",
       "title": "Configure dashboard widgets",
-      "behaviour": "A widget shows a Metric as a number with its change from the previous period, as a line, bar, pie or funnel chart, or as a table, with its own period, breakdowns and filters, including source, UTM values and custom fields. Each number can say whether a rise is good. Clicking a figure lists the Records behind it, only those the viewer may see. A widget whose filter names a deleted field shows the broken filter instead of a figure.",
-      "tools": ["dashboards.widgets.add", "dashboards.widgets.update", "metrics.records"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "12 Contacts were added this week and 10 last week",
-          "when": "they add a number widget for new Contacts this week",
-          "then": "it shows 12 with a rise of 20%, marked as good",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "a widget for cost per new Contact, set so that a fall is good",
-          "when": "the cost rises from last week",
-          "then": "the change is marked as bad",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "a number widget showing 12 new Contacts",
-          "when": "they click the figure",
-          "then": "a list of exactly those 12 Contacts opens",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "a shared widget over all new Contacts, 3 of which they own",
-          "when": "they click the figure",
-          "then": "the figure shows 3 and the list holds only those 3",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not edit in reporting",
-          "given": "a dashboard shared with them",
-          "when": "they add a widget",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "a widget filtered on the Preferred day field, which was then deleted",
-          "when": "they open the dashboard",
-          "then": "the widget shows the broken filter and no figure, never a figure without the filter",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["reporting.attribution"],
-          "given": "5 new Contacts came with the UTM campaign 'spring'",
-          "when": "they filter a widget on that UTM campaign",
-          "then": "it shows 5",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "a widget on Acme's dashboard",
-          "when": "they ask for the Records behind it by id",
-          "then": "not found",
-          "test": "acceptance/reporting/widgets.spec.ts#reporting.dashboard.widget.ac8"
-        }
+      "behaviour": "A widget shows a Metric as a number with its change from the previous period, as a line, bar, pie or funnel chart, or as a table, with its own period, breakdowns and filters, such as source, UTM values and custom fields. Each number can say whether a rise is good. Appointments count by the day they take place, or by the day they were booked if the widget says so. Clicking a figure lists the Records behind it the viewer may see. A widget whose filter names a deleted field shows the broken filter instead of a figure. Best sellers list each Product's units and sales, after refunds and before tax.",
+      "tools": [
+        "dashboards.widgets.add",
+        "dashboards.widgets.update",
+        "metrics.records"
       ]
     },
     {
       "id": "reporting.dashboard.share",
       "title": "Share a dashboard",
       "behaviour": "Dashboards are private to their creator until shared with chosen Users or Roles, to view or to edit. Each viewer sees figures for the Records their own Role shows, so sharing never widens what anyone sees. Only the creator and Admins change sharing. An Admin can make a dashboard the Sub-account's default. Sharing changes are logged and can be undone.",
-      "tools": ["dashboards.share", "dashboards.default.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Sam's private dashboard 'sales'",
-          "when": "Sam shares it with Kim to view",
-          "then": "Kim can open it, and it shows in her list of dashboards",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role",
-          "given": "Kim can view Sam's dashboard 'sales'",
-          "when": "Kim changes a widget on it",
-          "then": "refused, saying she may only view it",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Sam shared 'sales' with them, and they own 3 of the 12 new Contacts",
-          "when": "they open it",
-          "then": "the new Contacts widget shows 3",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Lee does not reach Acme",
-          "when": "Sam shares 'sales' with Lee",
-          "then": "refused as an unknown User; nothing changes",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role",
-          "given": "Sam shared 'sales' with Kim to edit",
-          "when": "Kim shares it with the whole Sub-account",
-          "then": "refused: only the creator and Admins change sharing",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "given": "a dashboard shared with the whole Sub-account",
-          "when": "they make it Acme's default",
-          "then": "Users who chose no default of their own open it first",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "Sam shared 'sales' with Kim a minute ago",
-          "when": "Sam undoes it",
-          "then": "Kim can no longer open it",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's dashboard is shared with the whole of Acme",
-          "when": "they list Birch's dashboards",
-          "then": "Acme's dashboard is not listed",
-          "test": "acceptance/reporting/sharing.spec.ts#reporting.dashboard.share.ac8"
-        }
+      "tools": [
+        "dashboards.share",
+        "dashboards.default.set"
       ]
     },
     {
       "id": "reporting.dashboard.template",
       "title": "Reuse dashboards across Sub-accounts",
       "behaviour": "A dashboard can be saved as a template, copied into another Sub-account the User reaches, linked to chosen Sub-accounts as a Shared item, and carried in Snapshots. Copies keep widgets and layout, never figures, and read the receiving Sub-account's Metrics; a custom Metric missing there is named on its widget. Dashboards take their colours and fonts from the Brand's theme, which an Admin can adjust for one dashboard.",
-      "tools": ["dashboard-templates.create", "dashboards.copy", "dashboards.theme.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Lee, a Harbor User who reaches Birch and Cedar",
-          "given": "Birch has the dashboard 'sales'",
-          "when": "Lee copies it into Cedar and opens the copy",
-          "then": "the copy has the same widgets and layout and shows Cedar's figures",
-          "test": "acceptance/reporting/dashboard-templates.spec.ts#reporting.dashboard.template.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Lee, a Harbor User who reaches Birch and Cedar",
-          "given": "Birch has the dashboard 'sales'",
-          "when": "Lee copies it into Acme",
-          "then": "refused, because Acme is outside Lee's reach",
-          "test": "acceptance/reporting/dashboard-templates.spec.ts#reporting.dashboard.template.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Lee, a Harbor User who reaches Birch and Cedar",
-          "given": "a widget in Birch's 'sales' uses a custom Metric that Cedar lacks",
-          "when": "Lee copies the dashboard into Cedar",
-          "then": "the copy is made, and that widget names the missing Metric instead of showing a figure",
-          "test": "acceptance/reporting/dashboard-templates.spec.ts#reporting.dashboard.template.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Account-level Admin of Harbor",
-          "given": "a dashboard template linked to Acme, Birch and Cedar as a Shared item",
-          "when": "they add a widget to the template",
-          "then": "the three linked dashboards gain the widget, each with its own figures",
-          "test": "acceptance/reporting/dashboard-templates.spec.ts#reporting.dashboard.template.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme's Brand theme sets the dashboard colours",
-          "when": "they change one dashboard's accent colour",
-          "then": "only that dashboard changes, and the others keep the Brand's colours",
-          "test": "acceptance/reporting/dashboard-templates.spec.ts#reporting.dashboard.template.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Lee, a Harbor User who reaches Birch and Cedar",
-          "given": "Birch's 'sales' dashboard",
-          "when": "Lee copies it into Cedar",
-          "then": "the copy holds no figure, Record or filter value from Birch",
-          "test": "acceptance/reporting/dashboard-templates.spec.ts#reporting.dashboard.template.ac6"
-        }
+      "tools": [
+        "dashboard-templates.create",
+        "dashboards.copy",
+        "dashboards.theme.update"
       ]
     },
     {
       "id": "reporting.dashboard.view",
       "title": "Open and filter a dashboard",
       "behaviour": "Opening a dashboard shows every widget within the speed budget, answering from rollups where it can. Quick filters for period, owner, source and Calendar apply to every widget at once. Figures update live as Records change. Users pin favourites and choose their own default. Periods follow the Sub-account's time zone, and a viewer can switch to their own.",
-      "tools": ["dashboards.get", "metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the dashboard 'sales' with 3 widgets",
-          "when": "they set the owner quick filter to Sam",
-          "then": "all 3 widgets show only Sam's figures",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "the dashboard 'sales' is shared with the whole of Acme",
-          "when": "they open it",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the dashboard 'sales'",
-          "when": "they set a custom period that ends before it starts",
-          "then": "the error says the period is not valid, and the widgets keep their last figures",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the dashboard 'sales' is open with a new Contacts widget",
-          "when": "Kim adds a Contact",
-          "then": "the widget rises by one within 5 seconds, without a reload",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "a Sub-account with 5 million Contacts and a dashboard of 8 widgets",
-          "when": "they open the dashboard",
-          "then": "every widget shows within the speed budget",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Acme's time zone is 5 hours behind UTC, Sam's own is 1 hour ahead, and a Contact was added at 23:30 on Monday in Acme's time",
-          "when": "Sam views Monday and Tuesday, first in Acme's time zone and then in his own",
-          "then": "the Contact counts on Monday in Acme's time zone and on Tuesday in Sam's",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "given": "Acme has 4 dashboards",
-          "when": "they pin 'sales' and set it as their own default",
-          "then": "'sales' opens first for them and sits at the top of their list, and other Users' views are unchanged",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's dashboard 'sales'",
-          "when": "they open Birch's dashboard with the same widgets",
-          "then": "every figure is Birch's own",
-          "test": "acceptance/reporting/dashboard-view.spec.ts#reporting.dashboard.view.ac8"
-        }
+      "tools": [
+        "dashboards.get",
+        "metrics.query"
       ]
     },
     {
       "id": "reporting.dashboard.default-view",
       "title": "See Business overview before any dashboard is made",
       "behaviour": "A User with no dashboard who opens the dashboard page (where dashboards live) sees 'Business overview' drawn at once with their own figures (else the first template their Role can read), saved nowhere: opening it, changing the period or setting a filter writes nothing. Its first edit (adding, removing, moving, resizing or editing a widget, or renaming it) saves it once as their own private dashboard and makes the edit on it. A Role that may not create dashboards sees it with no edit controls; one that may not view them sees none.",
-      "tools": ["dashboards.preview", "dashboards.create", "dashboards.update"],
-      "surfaces": ["web"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "web",
-          "given": "no dashboard in Acme they may open, and three Contacts added just now",
-          "when": "they open the dashboard page on the web",
-          "then": "'Business overview' is drawn at once with its widgets, 'New contacts' showing the same figure the metrics answer for them with the three included; dashboards.preview with the same widgets answers one figure per widget, and they still have no dashboard and Acme no dashboard saved",
-          "test": "acceptance/reporting/dashboard-default-view.spec.ts#reporting.dashboard.default-view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Kim, a User of Acme", "via": "web",
-          "given": "no dashboard of hers in Acme, so 'Business overview' is drawn for her",
-          "when": "she opens the dashboard page on the web, picks the period 'Last 7 days' and filters by the source 'ads'",
-          "then": "the widgets are drawn again for that period and that source, the page sends only reads, no dashboard is saved, and the Activity log holds no entry by her",
-          "test": "acceptance/reporting/dashboard-default-view.spec.ts#reporting.dashboard.default-view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role", "via": "web",
-          "given": "no dashboard in Acme they may open, so 'Business overview' is drawn for them with its edit controls",
-          "when": "they move its first widget one place later on the web, pressing 'Alt+ArrowRight' twice quickly",
-          "then": "'Business overview' is saved once, by one dashboards.create, as their own dashboard, the move is made on that dashboard so its first widget comes later, and 'Export' shows; Kim still has no dashboard and still sees the template drawn, unsaved",
-          "test": "acceptance/reporting/dashboard-default-view.spec.ts#reporting.dashboard.default-view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not create in reporting", "via": "web",
-          "given": "no dashboard of theirs in Acme",
-          "when": "they open the dashboard page on the web, press 'Alt+ArrowRight' on a widget and change the period",
-          "then": "'Business overview' is drawn with its figures but with no 'Add widget', no 'New dashboard', no dashboard menu and no widget to move; the page sends only reads, dashboards.create is refused with the permission error, and no dashboard is saved",
-          "test": "acceptance/reporting/dashboard-default-view.spec.ts#reporting.dashboard.default-view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "custom Role without view in reporting", "via": "web",
-          "given": "no dashboard in Acme",
-          "when": "they open the dashboard page on the web",
-          "then": "no dashboard or widget is drawn and no error shows, dashboards.list is refused with the permission error, and nothing is saved",
-          "test": "acceptance/reporting/dashboard-default-view.spec.ts#reporting.dashboard.default-view.ac5"
-        }
+      "tools": [
+        "dashboards.preview",
+        "dashboards.create",
+        "dashboards.update"
       ]
     },
     {
       "id": "reporting.dashboard.embed",
       "title": "Embed outside content on a dashboard",
       "behaviour": "An embed widget shows an outside https page in a sandboxed frame on another origin, so it cannot read the app, the User's session or other widgets. The page receives the viewer's and Sub-account's ids and names only when an Admin turns that on.",
-      "tools": ["dashboards.widgets.add", "dashboards.embeds.settings.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the dashboard 'sales'",
-          "when": "they add an embed widget for an https page",
-          "then": "the page shows inside the widget's frame",
-          "test": "acceptance/reporting/embeds.spec.ts#reporting.dashboard.embed.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in reporting",
-          "given": "a dashboard shared with them",
-          "when": "they add an embed widget",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/embeds.spec.ts#reporting.dashboard.embed.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the dashboard 'sales'",
-          "when": "they add an embed widget for an http page",
-          "then": "refused: only https pages can be embedded",
-          "test": "acceptance/reporting/embeds.spec.ts#reporting.dashboard.embed.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "an embedded page that tries to read the app's cookies, storage and other widgets",
-          "when": "the dashboard opens",
-          "then": "it reads nothing of the app's",
-          "test": "acceptance/reporting/embeds.spec.ts#reporting.dashboard.embed.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "an embed widget",
-          "when": "they turn on passing ids and names, then Sam opens the dashboard",
-          "then": "the page receives Sam's and Acme's ids and names, and received none before the setting was on",
-          "test": "acceptance/reporting/embeds.spec.ts#reporting.dashboard.embed.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without manage settings in reporting",
-          "given": "an embed widget",
-          "when": "they turn on passing ids and names",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/embeds.spec.ts#reporting.dashboard.embed.ac6"
-        }
+      "tools": [
+        "dashboards.widgets.add",
+        "dashboards.embeds.settings.update"
       ]
     },
     {
       "id": "reporting.report.create",
       "title": "Build a report",
-      "behaviour": "Users build reports from Metrics and widgets, blank or from the template library, with sections, text and a period compared with an earlier one. A report is a definition like a dashboard: versioned, undoable, and editable by agents. Running a report always uses the reader's own visibility, and a template that names a Metric the Sub-account lacks says so on that section.",
-      "tools": ["reports.create", "reports.update", "reports.run"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the template 'monthly summary' with sections for new Contacts and calls",
-          "when": "they build a report from it for last month and run it",
-          "then": "each section shows Acme's figures for last month beside the month before",
-          "test": "acceptance/reporting/reports.spec.ts#reporting.report.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in reporting",
-          "given": "the template 'monthly summary'",
-          "when": "they build a report from it",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/reports.spec.ts#reporting.report.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a template whose section uses a custom Metric Acme lacks",
-          "when": "they build a report from it",
-          "then": "the report is saved, and that section names the missing Metric instead of showing a figure",
-          "test": "acceptance/reporting/reports.spec.ts#reporting.report.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Sam's report on new Contacts is shared with them, and they own 3 of last month's 12",
-          "when": "they run it",
-          "then": "it shows 3",
-          "test": "acceptance/reporting/reports.spec.ts#reporting.report.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they removed a section a minute ago",
-          "when": "they undo",
-          "then": "the section is back",
-          "test": "acceptance/reporting/reports.spec.ts#reporting.report.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a report",
-          "when": "they run it by id",
-          "then": "not found",
-          "test": "acceptance/reporting/reports.spec.ts#reporting.report.create.ac6"
-        }
+      "behaviour": "Users build reports from Metrics and widgets, blank or from the template library, with sections, text and a period compared with an earlier one. A report is a definition like a dashboard: versioned, undoable, and editable by agents. Running a report always uses the reader's own visibility, and a template that names a Metric the Sub-account lacks says so on that section. A report speaks the business's language on its page, in its PDF and in its email; words a person wrote stay as they are.",
+      "tools": [
+        "reports.create",
+        "reports.update",
+        "reports.run"
       ]
     },
     {
       "id": "reporting.report.schedule",
       "title": "Schedule reports by email",
-      "behaviour": "Users email a report on a schedule as a PDF with a link. Each run uses the requester's current rights, so a narrowed Role narrows the next report, and a removed requester's schedules pause until an Admin takes them over. Recipients are Users or chosen addresses, and each can unsubscribe. An internal agent's schedule to several outside addresses needs a person's approval. Schedules can be paused, changed and deleted.",
-      "tools": ["reports.schedules.create", "reports.schedules.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.report.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a report built from the dashboard 'sales'",
-          "when": "they schedule it every Monday at 08:00 to Sam and Kim",
-          "then": "on Monday each gets one email with a PDF whose figures match the dashboard",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in reporting",
-          "given": "the dashboard 'sales'",
-          "when": "they schedule a report",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Kim scheduled a weekly report, and Kim was then removed from Acme",
-          "when": "Monday's run is due",
-          "then": "nothing is sent, and Needs attention asks an Admin to take the schedule over",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Sam's weekly report covers all Contacts, and Sam's Role then changes to assigned-to-me-only",
-          "when": "the next run goes",
-          "then": "it covers only the Contacts Sam owns or follows",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a weekly report to owner@acme.example and Sam",
-          "when": "the outside recipient unsubscribes",
-          "then": "later runs go only to Sam",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with create in reporting in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a report built from the dashboard 'sales'",
-          "when": "it schedules the report to three outside addresses",
-          "then": "nothing is sent until a person approves the schedule with those three addresses",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a scheduled report",
-          "when": "they change its recipients by id",
-          "then": "refused as not found",
-          "test": "acceptance/reporting/scheduled-reports.spec.ts#reporting.report.schedule.ac7"
-        }
+      "behaviour": "Users email a report on a schedule as a PDF with a link. A figure of appointments counted by the day they were booked says so. Each run uses the requester's current rights, so a narrowed Role narrows the next report, and a removed requester's schedules pause until an Admin takes them over. Recipients are Users or chosen addresses, and each can unsubscribe. An internal agent's schedule to several outside addresses needs a person's approval. Schedules can be paused, changed and deleted.",
+      "tools": [
+        "reports.schedules.create",
+        "reports.schedules.update"
       ]
     },
     {
       "id": "reporting.report.export",
       "title": "Export reports",
       "behaviour": "Reports and widgets export as PDF or CSV through short-lived links. An export of figures only is logged. An export that lists Records is a bulk export: it follows the User's visibility, is logged with the count, and for an internal agent needs a person's approval.",
-      "tools": ["reports.export", "records.files.link"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.dashboard.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the dashboard 'sales'",
-          "when": "they export it as a PDF",
-          "then": "the PDF's figures match the dashboard, and the Activity log records the export",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "a table widget listing 12 Contacts",
-          "when": "they export it as a CSV",
-          "then": "the file holds those 12 rows, and the Activity log records a bulk export of 12",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without export in reporting",
-          "given": "the dashboard 'sales'",
-          "when": "they export it",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "a shared table widget over 12 Contacts, 3 of which they own",
-          "when": "they export it as a CSV",
-          "then": "the file holds only those 3, with no column for the hidden field",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with export in reporting in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a table widget listing 12 Contacts",
-          "when": "it exports the widget as a CSV",
-          "then": "no file exists until a person approves the export of those 12",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with export in reporting in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a number widget showing 12 new Contacts",
-          "when": "it exports the widget as a PDF",
-          "then": "the file is made without approval, because it holds figures only",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "User role",
-          "given": "the link to their export has expired",
-          "when": "they open it",
-          "then": "refused; a fresh link needs a new permission check",
-          "test": "acceptance/reporting/exports.spec.ts#reporting.report.export.ac7"
-        }
+      "tools": [
+        "reports.export",
+        "records.files.link"
       ]
     },
     {
       "id": "reporting.attribution",
       "title": "Attribute Contacts and revenue to sources",
-      "behaviour": "Each new Contact records its first and latest source: the page, referrer, UTM values and ad click id it came with, and the form, Calendar, call or chat it came through. Later conversions record their source too. Attribution reports show new Contacts, Opportunities, bookings and won revenue by first or latest source. Where the visitor's country requires consent for tracking, visit data is used only with it.",
-      "tools": ["attribution.get", "metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["sites.form.submit"],
-          "given": "a visitor arrives on Acme's site with the UTM source 'ads'",
-          "when": "they submit a form as a new Contact",
-          "then": "the Contact's first and latest source are both 'ads', with the page and the form",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["calendars.book", "sites.form.submit"],
-          "given": "Ada first came from 'ads'",
-          "when": "she later books through a link in an email",
-          "then": "her latest source is 'email', and her first source stays 'ads'",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.status.set"],
-          "given": "Opportunities won last month for 3,000 from Contacts first from 'ads' and 1,000 from 'email'",
-          "when": "they open won revenue by first source for last month",
-          "then": "it shows 3,000 for 'ads' and 1,000 for 'email'",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme has attributed Contacts",
-          "when": "they open the attribution report",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme has attributed Contacts",
-          "when": "they ask for an attribution model other than first or latest source",
-          "then": "the error lists the two models offered",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.record", "sites.form.submit"],
-          "given": "a visitor from Paris arrives with the UTM source 'ads' and declines tracking",
-          "when": "they submit a form",
-          "then": "the Contact's source is the form, with no UTM values and no cookie set",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has attributed Contacts",
-          "when": "they open Birch's attribution report",
-          "then": "none of Acme's Contacts or revenue count",
-          "test": "acceptance/reporting/attribution.spec.ts#reporting.attribution.ac7"
-        }
+      "behaviour": "Each new Contact records its first and latest source: the page, referrer, UTM values and ad click id it came with, and the form, Calendar, call or chat it came through. Later conversions record their source too. Attribution reports show new Contacts, Opportunities, bookings and won revenue by the Contact's first or latest source, and net sales by the source and campaign each sale's checkout was opened from, else the Contact's. Where the visitor's country requires consent for tracking, visit data is used only with it.",
+      "tools": [
+        "attribution.get",
+        "metrics.query"
       ]
     },
     {
       "id": "reporting.calls.report",
       "title": "Report on calls",
       "behaviour": "Call reports show calls by direction, status, source, tracking number, User and day, with true talk time, from Metrics. Voicemails and missed calls never count as answered or completed. People calling for the first time are shown apart. Recordings in a report play only for Users who may see the Contact.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.metric.query", "phone.call.route"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["phone.voicemail"],
-          "given": "10 inbound calls yesterday: 6 answered, 3 sent to voicemail and 1 missed",
-          "when": "they open yesterday's call report",
-          "then": "it shows 6 answered, 3 voicemails and 1 missed, an answer rate of 60%, and no voicemail counted as completed",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "a call that rang for 20 seconds and was then answered for 4 minutes 5 seconds",
-          "when": "they open the report",
-          "then": "its talk time is 4 minutes 5 seconds",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Ada called twice yesterday and had never called before",
-          "when": "they open yesterday's report",
-          "then": "Ada counts once among people calling for the first time",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme has calls",
-          "when": "they open the call report",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "10 recorded calls, 2 with Contacts they own",
-          "when": "they open the call report",
-          "then": "it counts those 2, and only their recordings play",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Acme has calls",
-          "when": "they filter by a number Acme does not hold",
-          "then": "the error says the number is not found",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme and Birch both had calls yesterday",
-          "when": "they open Birch's call report",
-          "then": "only Birch's calls count",
-          "test": "acceptance/reporting/calls.spec.ts#reporting.calls.report.ac7"
-        }
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "reporting.call-tracking.source",
       "title": "Give a source its own tracking number",
       "behaviour": "Users assign one of the Sub-account's numbers to a named source, such as a printed flyer, a billboard or one ad. Every call to it records that source on the call and as the Contact's latest source, feeds the call and attribution reports, and rings as the number's routing says. A number serves one source or one number pool, never both. Renaming a source keeps its past calls under it. Assignments are logged and can be undone.",
-      "tools": ["call-tracking.sources.assign", "call-tracking.sources.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["phone.call.route", "reporting.attribution"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "a number of Acme's assigned to the source 'flyer'",
-          "when": "Bob calls it",
-          "then": "the call rings as the number's routing says, the call shows the source 'flyer', and so does Bob's latest source",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["reporting.calls.report"],
-          "given": "last week 6 calls came to the 'flyer' number and 4 to the main number",
-          "when": "they open last week's calls by source",
-          "then": "'flyer' shows 6",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in reporting",
-          "given": "a number of Acme's",
-          "when": "they assign it to a source",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "needs": ["phone.number-pool"],
-          "given": "a number already in the site's number pool",
-          "when": "they assign it to the source 'flyer'",
-          "then": "refused, saying the number is in a pool",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "the source 'flyer' has 6 past calls",
-          "when": "they rename it 'spring flyer'",
-          "then": "the 6 calls show under 'spring flyer'",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "given": "Ada first came from 'ads'",
-          "when": "she calls the 'flyer' number",
-          "then": "her latest source is 'flyer', and her first source stays 'ads'",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they assigned a number to 'flyer' a minute ago",
-          "when": "they undo",
-          "then": "the number has no source again, and calls after the undo record none",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a number",
-          "when": "they assign it to a Birch source by id",
-          "then": "refused as not found",
-          "test": "acceptance/reporting/call-tracking.spec.ts#reporting.call-tracking.source.ac8"
-        }
+      "tools": [
+        "call-tracking.sources.assign",
+        "call-tracking.sources.update"
       ]
     },
     {
       "id": "reporting.appointments.report",
       "title": "Report on appointments",
-      "behaviour": "Appointment reports show bookings by Calendar, User, status (booked, confirmed, showed, no-show, cancelled) and source, counted by the day booked or by the day of the appointment. A rescheduled appointment counts once, in its new slot.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.metric.query", "calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "last week Acme had 10 appointments: 7 showed, 2 no-shows and 1 cancelled",
-          "when": "they open last week's appointment report by status",
-          "then": "it shows 7 showed, 2 no-shows and 1 cancelled",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["calendars.booking.reschedule"],
-          "given": "Ada's appointment on Monday was rescheduled to Wednesday",
-          "when": "they open the week by day of appointment",
-          "then": "it counts once, on Wednesday",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Bob booked on Friday for an appointment next Tuesday",
-          "when": "they count by day booked, then by day of appointment",
-          "then": "it falls on Friday the first time and on Tuesday the second",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme has appointments",
-          "when": "they open the appointment report",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "10 appointments, 2 with Contacts they own",
-          "when": "they open the report",
-          "then": "it counts those 2",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Acme has appointments",
-          "when": "they filter by a status that does not exist",
-          "then": "the error lists the statuses",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a Calendar with appointments",
-          "when": "they filter Birch's report by Acme's Calendar id",
-          "then": "refused as not found",
-          "test": "acceptance/reporting/appointments.spec.ts#reporting.appointments.report.ac7"
-        }
+      "behaviour": "Appointment reports show bookings by Calendar, User, status (booked, confirmed, showed, no-show, cancelled) and source, counted by the day booked or by the day of the appointment. A rescheduled appointment counts once, in its new slot. The Metrics 'Cancelled appointments' and 'Rescheduled appointments' count on the day that happened.",
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "reporting.site-analytics",
       "title": "See site and funnel analytics",
       "behaviour": "Sites and funnels show page views, unique visitors, opt-ins, sales and the conversion rate per step and per page version, from Metrics. Unique visitors are counted exactly for the chosen period, never added up across days. Known bots are left out. Where the visitor's country requires consent for tracking and it is not given, a visit counts only in totals, with no cookie and no link to a Contact.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["sites.form.submit", "sites.page.publish"],
-          "given": "a funnel's first step had 100 visitors yesterday, and 20 of them opted in",
-          "when": "they open yesterday's funnel analytics",
-          "then": "the step shows 100 visitors, 20 opt-ins and a 20% conversion rate",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["sites.page.publish"],
-          "given": "one visitor came on Monday and again on Tuesday",
-          "when": "they open the week's unique visitors",
-          "then": "the visitor counts once",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "needs": ["sites.page.publish"],
-          "given": "50 page views from a known crawler",
-          "when": "they open the page's views",
-          "then": "the crawler's views are left out",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["consent.record", "sites.page.publish"],
-          "given": "a visitor from Paris declines tracking",
-          "when": "they view 3 pages",
-          "then": "the 3 views count in the totals, no cookie is set, and nothing ties them to a Contact",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme has a published site",
-          "when": "they open its analytics",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "needs": ["sites.page.publish"],
-          "given": "Acme has a published funnel",
-          "when": "they ask for a page version the funnel does not have",
-          "then": "the error says the version is not found",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "needs": ["sites.page.publish"],
-          "given": "Acme has a published site",
-          "when": "they ask for its analytics by id",
-          "then": "not found",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Kim, on a custom Role that sees only the Contacts assigned to her, with view in the reporting module",
-          "needs": ["sites.page.publish"],
-          "given": "2 visitors viewed a page of a published site",
-          "when": "Kim opens the page's analytics",
-          "then": "she reads its 2 page views and 2 unique visitors whole, as a User who sees every Contact does, since a page's figures name no person",
-          "test": "acceptance/reporting/site-analytics.spec.ts#reporting.site-analytics.ac8"
-        }
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "reporting.ads.report",
       "title": "Report on ad spend and results",
       "behaviour": "Ad reports join each ad network's daily spend, impressions and clicks with results in the CRM (new Contacts, bookings and won revenue) to show cost per new Contact and return on ad spend, per ad Campaign and ad. Spend shows in the ad account's currency and is never added to another currency. Figures a network revises later are corrected when they arrive.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.attribution"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["marketing.ads.sync"],
-          "given": "an ad spent 100 last week, and 5 new Contacts came from it",
-          "when": "they open last week's ad report",
-          "then": "the ad shows 100 spent, 5 new Contacts and 20 per new Contact",
-          "test": "acceptance/reporting/ad-reports.spec.ts#reporting.ads.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "needs": ["marketing.ads.sync"],
-          "given": "the network reported 100 spent yesterday",
-          "when": "it revises yesterday to 110",
-          "then": "after the next sync the report shows 110 for yesterday",
-          "test": "acceptance/reporting/ad-reports.spec.ts#reporting.ads.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "needs": ["marketing.ads.sync"],
-          "given": "two ad accounts, one spending in dollars and one in euros",
-          "when": "they open the total spend",
-          "then": "it shows one total per currency and never adds them together",
-          "test": "acceptance/reporting/ad-reports.spec.ts#reporting.ads.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "needs": ["marketing.ads.sync"],
-          "given": "the ad account was disconnected on Wednesday",
-          "when": "they open this week's ad report",
-          "then": "it shows figures up to Wednesday, says why later days are missing, and Needs attention lists the ad account",
-          "test": "acceptance/reporting/ad-reports.spec.ts#reporting.ads.report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme has ad figures",
-          "when": "they open the ad report",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/ad-reports.spec.ts#reporting.ads.report.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "needs": ["marketing.ads.sync"],
-          "given": "Acme has ad figures",
-          "when": "they open Birch's ad report",
-          "then": "none of Acme's spend or results count",
-          "test": "acceptance/reporting/ad-reports.spec.ts#reporting.ads.report.ac6"
-        }
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "reporting.report.per-client",
       "title": "Send each client its own scheduled report",
       "behaviour": "An Account-level User schedules one report to go to each chosen Sub-account, each copy holding only that Sub-account's figures, to that Sub-account's chosen recipients, under the Account's Brand. A Sub-account that leaves the User's reach stops getting it. For an internal agent this is a send to many and needs a person's approval.",
-      "tools": ["reports.schedules.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.report.schedule", "account.client.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor, who reaches every Sub-account",
-          "given": "a weekly report template, with each Sub-account's Owner as its recipient",
-          "when": "they schedule it for Acme, Birch and Cedar, and Monday comes",
-          "then": "three emails go, each with only its own Sub-account's figures, under Harbor's Brand",
-          "test": "acceptance/reporting/rollup-schedules.spec.ts#reporting.report.per-client.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Lee, a Harbor User who reaches Birch and Cedar",
-          "given": "a weekly report template",
-          "when": "Lee schedules it for Acme",
-          "then": "refused, because Acme is outside Lee's reach",
-          "test": "acceptance/reporting/rollup-schedules.spec.ts#reporting.report.per-client.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Owner of Harbor, who reaches every Sub-account",
-          "given": "Cedar has no recipient chosen",
-          "when": "Monday's run goes",
-          "then": "Acme and Birch get theirs, and the run's result names Cedar as skipped for having no recipient",
-          "test": "acceptance/reporting/rollup-schedules.spec.ts#reporting.report.per-client.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Lee, a Harbor User who reaches Birch and Cedar",
-          "given": "Lee scheduled the report for Birch and Cedar",
-          "when": "Lee loses reach to Cedar",
-          "then": "the next run goes to Birch only",
-          "test": "acceptance/reporting/rollup-schedules.spec.ts#reporting.report.per-client.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant for Harbor with create in reporting",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a weekly report template",
-          "when": "it schedules the report for Acme, Birch and Cedar",
-          "then": "nothing is sent until a person approves the schedule with its recipients",
-          "test": "acceptance/reporting/rollup-schedules.spec.ts#reporting.report.per-client.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Owner of Harbor, who reaches every Sub-account",
-          "given": "the report is scheduled for Acme and Birch",
-          "when": "Monday's run goes",
-          "then": "Acme's email holds no figure, name or Record from Birch, and Birch's none from Acme",
-          "test": "acceptance/reporting/rollup-schedules.spec.ts#reporting.report.per-client.ac6"
-        }
+      "tools": [
+        "reports.schedules.create"
       ]
     },
     {
       "id": "reporting.ads.network-report",
       "title": "Read a network's ads report",
       "behaviour": "Each ad network has its own report from the library: its headline figures (spend, impressions, clicks, click rate, cost per click, leads, cost per lead, conversions), impressions, clicks and conversions by day, and tables by Ad campaign, Ad set and ad. It counts only that network's ad accounts and shows only figures the network gave, never made-up ones. The same figures are Metrics, broken down by Ad campaign, Ad set and network, with results, cost per result and CPM (spend per 1,000 impressions) beside them.",
-      "tools": ["reports.create", "metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["reporting.ads.report"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "needs": ["marketing.ads.figures"],
-          "given": "an ad on the fake ad network spent 40 with 2,000 impressions, 50 clicks and 2 leads last week",
-          "when": "they make the 'meta-ads' report for last week and read the same Metrics for the fake ad network",
-          "then": "the report holds spend, impressions, clicks, click rate, cost per click, leads, cost per lead and conversions, impressions, clicks and conversions by day, and tables by Ad campaign, Ad set and ad, each for its own network only; the Metrics show 40 spent, 2,000 impressions, 50 clicks, 2.5% click rate, 0.80 a click, 2 leads and 20 a lead",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role", "needs": ["marketing.ads.figures"],
-          "given": "an ad on the fake ad network with figures",
-          "when": "they make the 'meta-ads' and 'google-ads' reports",
-          "then": "neither counts the fake network's ad",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role", "needs": ["marketing.ads.figures"],
-          "given": "two Ad sets with figures",
-          "when": "they query leads broken down by Ad set, and cost per lead for each Ad set",
-          "then": "each Ad set shows its own leads and cost per lead",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "an ad account with no figures",
-          "when": "they read the ads Metrics for that ad account's network",
-          "then": "spend and counts are zero and every cost and rate is empty, none made up",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they make a report from a library entry that does not exist",
-          "then": "refused, naming the library entry",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without view in reporting",
-          "given": "Acme has ad figures",
-          "when": "they open the network's ads report",
-          "then": "refused with the permission error",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account", "needs": ["marketing.ads.figures"],
-          "given": "Acme has ad figures",
-          "when": "they make Birch's network ads report",
-          "then": "none of Acme's figures count",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role", "needs": ["marketing.ads.figures"],
-          "given": "an ad on the fake ad network spent 40 with 2,000 impressions and 4 results last week",
-          "when": "they read the results and cost per result Metrics for the fake ad network",
-          "then": "results show 4 and cost per result 10",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role", "needs": ["marketing.ads.figures"],
-          "given": "an ad on the fake ad network spent 30 with 1,000 impressions on one day and 10 with 3,000 impressions the next, both in the last 30 days",
-          "when": "they read cost per 1,000 impressions (CPM) for the fake ad network over the last 30 days, by day",
-          "then": "CPM shows 10, the spend over the impressions times 1,000, and the two days show 30 and 3.33",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role", "needs": ["marketing.ads.figures"],
-          "given": "an ad on the fake ad network spent 15 with 3,000 impressions and no results last week",
-          "when": "they read results, cost per result and CPM for the fake ad network",
-          "then": "results show 0, cost per result is empty, none made up, and CPM shows 5",
-          "test": "acceptance/reporting/ad-network-reports.spec.ts#reporting.ads.network-report.ac10"
-        }
+      "tools": [
+        "reports.create",
+        "metrics.query"
       ]
     }
   ]

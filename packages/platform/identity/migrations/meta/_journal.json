@@ -134,6 +134,27 @@
       "when": 1797870001000,
       "tag": "0019_mcp_front_door_declared",
       "breakpoints": false
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797870002000,
+      "tag": "0020_sign_in_codes",
+      "breakpoints": false
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797870003000,
+      "tag": "0021_host_client_keeps_its_plan",
+      "breakpoints": false
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797870004000,
+      "tag": "0022_an_assistants_token_has_its_grant",
+      "breakpoints": false
     }
   ]
 }

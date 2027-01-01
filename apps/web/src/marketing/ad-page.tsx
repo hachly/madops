@@ -11,21 +11,6 @@ import { useApp } from '../app-context.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
 import { refusalDetail } from './ads/common.tsx';
 
-export interface AdAccount {
-  id: string;
-  network: string;
-  networkLabel: string;
-  name: string;
-  currency: string;
-  timeZone: string;
-  pages: { ref: string; name: string }[];
-  defaultPageRef: string | null;
-  status: 'connected' | 'needs-reconnect' | 'disconnected';
-  statusReason: string | null;
-  connectedAt: string;
-  syncedAt: string | null;
-}
-
 export function AdScreen() {
   const { subAccountId, adId } = useParams({ strict: false });
   const api = useOptionalApi();

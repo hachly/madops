@@ -11,7 +11,9 @@ use serde_json::{Map, Value};
 use crate::email::is_email_shaped;
 use crate::js;
 use crate::js_regex::js_regex;
+use crate::postal_address::address_answer;
 use crate::wall_clock::is_local_date;
+use crate::words::words;
 
 pub const FIELD_TYPES: [&str; 14] = ["text", "email", "phone", "date", "number", "choice", "checkbox", "file", "hidden", "consent", "payment", "address", "calculated", "content"];
 
@@ -23,11 +25,6 @@ pub const FIELD_FORMULA_MAX: usize = 500;
 pub const FIELD_TEXT_MAX: usize = 5000;
 pub const FIELD_HTML_MAX: usize = 100_000;
 pub const FIELD_DESCRIPTION_MAX: usize = 1000;
-
-pub fn is_field_key(key: &str) -> bool {
-    let b = key.as_bytes();
-    (1..=64).contains(&b.len()) && b[0].is_ascii_alphabetic() && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Condition {
@@ -58,17 +55,38 @@ pub struct FieldDonation {
     pub minimum: FieldMoney,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldExtra {
+    pub price_id: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldPayment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<FieldExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<FieldMoney>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub donation: Option<FieldDonation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tax: Option<bool>,
+}
+
+impl FieldPayment {
+    pub fn picks_one(&self) -> bool {
+        self.pick.as_deref() == Some("one") && self.price_ids.as_ref().is_some_and(|ids| ids.len() > 1)
+    }
+
+    pub fn charges(&self) -> bool {
+        self.donation.is_some() || self.price_ids.as_ref().is_some_and(|ids| !ids.is_empty()) || self.amount.as_ref().is_some_and(|a| a.amount_micros > 0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -153,7 +171,16 @@ pub fn same_answer(a: &Value, b: &Value) -> bool {
 
 pub fn holds(condition: Option<&Condition>, answers: &Map<String, Value>) -> bool {
     let Some(condition) = condition else { return true };
-    same_answer(answers.get(&condition.field).unwrap_or(&Value::Null), &condition.equals)
+    match answers.get(&condition.field).unwrap_or(&Value::Null) {
+        Value::Array(picked) if condition.equals == Value::Bool(true) => !picked.is_empty(),
+        answer => any_answer(answer, &condition.equals),
+    }
+}
+
+pub fn any_answer(given: &Value, wanted: &Value) -> bool {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]);
+    let given = list(given);
+    list(wanted).iter().any(|w| given.iter().any(|g| same_answer(g, w)))
 }
 
 pub fn shows(field: &FormField, fields: &[FormField], answers: &Map<String, Value>) -> bool {
@@ -313,21 +340,23 @@ pub fn pattern_matches(field: &FormField, value: &Value) -> bool {
     whole_answer_matches(pattern, text)
 }
 
-pub fn pattern_message(field: &FormField, value: Option<&Value>) -> String {
+pub fn pattern_message(field: &FormField, value: Option<&Value>, language: &str) -> String {
     if let Some(Value::String(text)) = value
         && js::len16(js::trim(text)) > PATTERN_ANSWER_MAX
     {
         return format!("{} is at most 1,000 characters.", field.label);
     }
     let help = field.description.as_deref().map_or("", js::trim);
-    if help.is_empty() { format!("{} doesn't match the format.", field.label) } else { format!("{}: {help}", field.label) }
+    if help.is_empty() { words(language, "server.answer.pattern", &[("label", &field.label)]) } else { format!("{}: {help}", field.label) }
 }
 
-fn unanswered(value: Option<&Value>) -> bool {
+pub fn unanswered(field: &FormField, value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => true,
+        Some(Value::Bool(ticked)) => !ticked && field.kind != "consent",
         Some(Value::String(s)) => js::trim(s).is_empty(),
         Some(Value::Array(a)) => a.is_empty(),
+        Some(given @ Value::Object(_)) => field.kind == "address" && address_answer(given).is_none(),
         _ => false,
     }
 }
@@ -384,14 +413,14 @@ pub fn answer_problems(fields: &[FormField], answers: &Map<String, Value>, requi
             continue;
         }
         let value = answers.get(&field.key);
-        let Some(value) = value.filter(|_| !unanswered(value)) else {
+        let Some(value) = value.filter(|_| !unanswered(field, value)) else {
             let needed = field.kind != "hidden" && (field.required == Some(true) || field.required_when.as_ref().is_some_and(|w| holds(Some(w), answers)));
             if required && needed {
                 out.push(AnswerProblem { key: field.key.clone(), message: format!("Fill in {}.", field.label) });
             }
             continue;
         };
-        let problem = answer_type_problem(field, value).or_else(|| (!pattern_matches(field, value)).then(|| pattern_message(field, Some(value))));
+        let problem = answer_type_problem(field, value).or_else(|| (!pattern_matches(field, value)).then(|| pattern_message(field, Some(value), "en")));
         if let Some(message) = problem {
             out.push(AnswerProblem { key: field.key.clone(), message });
         }
@@ -400,7 +429,7 @@ pub fn answer_problems(fields: &[FormField], answers: &Map<String, Value>, requi
 }
 
 pub fn condition() -> Schema {
-    z::object([("field", z::string()), ("equals", z::unknown())])
+    z::object([("field", z::string()), ("equals", z::unknown().describe("the answer, or a list of answers any one of which will do"))])
 }
 
 fn field_money() -> Schema {
@@ -411,8 +440,8 @@ pub fn form_field() -> Schema {
     z::object([
         ("key", z::string().regex(FIELD_KEY_SOURCE, Some(FIELD_KEY_MESSAGE))),
         ("label", z::string().trim().min(1).max(FIELD_LABEL_MAX)),
-        ("type", z::enumeration(&FIELD_TYPES)),
-        ("mapTo", z::string().nullable().optional()),
+        ("type", z::enumeration(&FIELD_TYPES).describe("file takes up to 5 pictures or PDFs from the visitor, 10 MB each; it maps to a file custom field, or to none.")),
+        ("mapTo", z::string().nullable().optional().describe("Where the answer is saved: contact. and a field of the person who sends the form (name, firstName, lastName, email, phone, companyName, city, dateOfBirth, address for an address question, or a custom field's key), or, on a form that sells what is delivered, delivery.name, delivery.phone, delivery.address, delivery.day (a date) or delivery.note (the words for the card). Those go on the order and never on a Contact; the pay page then asks how to deliver it.")),
         ("required", z::boolean().optional()),
         ("multiline", z::boolean().optional()),
         ("options", z::array(z::string()).max(FIELD_OPTIONS_MAX).optional()),
@@ -434,6 +463,8 @@ pub fn form_field() -> Schema {
             "payment",
             z::object([
                 ("priceIds", z::array(z::string()).optional()),
+                ("pick", z::enumeration(&["one"]).optional().describe("one: the buyer chooses one of priceIds, such as a bouquet or its size. Left out, one tick buys them all together.")),
+                ("extra", z::object([("priceId", z::string()), ("label", z::string().trim().min(1).max(200))]).optional()),
                 ("amount", field_money().optional()),
                 ("donation", z::object([("minimum", field_money())]).optional()),
                 ("tax", z::boolean().optional()),

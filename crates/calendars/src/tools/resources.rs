@@ -5,15 +5,15 @@
 use madops_base::context::{Ctx, kept};
 use madops_base::error::Error;
 use madops_base::ids::new_id;
-use madops_base::record::{db_of, invalid, place_of};
+use madops_base::record::{db_of, place_of};
 use madops_base::tool::{Tool, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
 use crate::defs;
-use crate::schemas::{business_hours, id, resource, time_zone};
+use madops_base::shared::wall_clock::time_zone;
+use crate::schemas::{business_hours, id, resource};
 use crate::store::{Find, LOCK, Obj, get_object, insert_object, kinds, list_objects, log_object, same_value, save_object, save_object_at};
-use crate::time::{Hours, hours_problem};
 use crate::tools::common::str_of;
 
 pub fn resource_out(obj: &Obj) -> Value {
@@ -26,18 +26,10 @@ pub fn resource_out(obj: &Obj) -> Value {
     })
 }
 
-fn check_hours(hours: &Value) -> Result<(), Error> {
-    if let Some((path, message)) = Hours::from_value(hours).and_then(|h| hours_problem(&h, "hours")) {
-        return Err(invalid(path, message).into());
-    }
-    Ok(())
-}
-
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let hours = input.get("hours").cloned().unwrap_or(Value::Null);
-    check_hours(&hours)?;
     let data = json!({ "name": input.get("name"), "timeZone": input.get("timeZone"), "hours": hours });
     let made = insert_object(db, &place, kinds::RESOURCE, &new_id(), &data, None).await?;
     log_object(&ctx, None, &made);
@@ -50,7 +42,6 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let current = get_object(db, &place, kinds::RESOURCE, str_of(&input, "id").unwrap_or(""), LOCK).await?;
     let pick = |key: &str| input.get(key).cloned().or_else(|| current.data.get(key).cloned()).unwrap_or(Value::Null);
     let next = json!({ "name": pick("name"), "timeZone": pick("timeZone"), "hours": pick("hours") });
-    check_hours(next.get("hours").unwrap_or(&Value::Null))?;
     if same_value(&next, &current.data) {
         return Ok(kept(&ctx, resource_out(&current)));
     }
@@ -82,7 +73,7 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
 pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
-            input: z::object([("name", z::string().trim().min(1).message("Give the Resource a name.").max(200)), ("timeZone", time_zone()), ("hours", business_hours())]),
+            input: z::object([("name", z::string().trim().min(1).message("Give the Resource a name.").max(200)), ("timeZone", time_zone()), ("hours", business_hours(time_zone()))]),
             output: resource(),
             handler: handler(create),
             ..defs::calendars_resources_create()
@@ -92,7 +83,7 @@ pub fn tools() -> Vec<Tool> {
                 ("id", id()),
                 ("name", z::string().trim().min(1).max(200).optional()),
                 ("timeZone", time_zone().optional()),
-                ("hours", business_hours().optional()),
+                ("hours", business_hours(time_zone()).optional()),
             ]),
             output: resource(),
             handler: handler(update),

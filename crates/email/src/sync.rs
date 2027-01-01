@@ -8,17 +8,22 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::json::iso_ms;
+use madops_base::kit::sign_claims;
 use madops_base::params;
 use madops_base::record::hooks::Where;
-use madops_base::record::{Place, json_object, one};
+use madops_base::record::{Place, json_object, one, signature_scan, stage_files, user_in_sub_account};
+use madops_base::seams::mail_sync::MailFile;
 use madops_base::shared::email::{SenderAuthentication, sender_proven};
+use madops_base::shared::person_name::heard_name;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::attention::mailbox_needs_reconnect;
-use crate::common::{BusinessAddresses, address_key, call_tool, pass_up};
+use crate::common::{BusinessAddresses, address_key, call_tool, pass_up, sent_by_us};
 use crate::objects::{MAILBOX, load_row, log_change};
 use crate::providers::email;
+use madops_base::json::strings_of as list;
+use madops_base::json::text_of as s;
 
 const WITHDRAWN: &str = "The provider withdrew access to this mailbox; sign in again to reconnect it.";
 static UUID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("a fixed pattern"));
@@ -96,19 +101,35 @@ pub struct MailboxSynced {
     pub message_id: Option<String>,
 }
 
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or_default()
+async fn any_contact(ctx: &Ctx, addresses: &[String]) -> Result<bool, Error> {
+    let any: Vec<Value> = addresses.iter().take(50).map(|value| json!({ "field": "email", "op": "is", "value": value.to_lowercase() })).collect();
+    match call_tool(ctx, "contacts.list", json!({ "filter": { "any": any }, "limit": 1, "count": false }), None).await? {
+        CallResult::Ok { data, .. } => Ok(data["contacts"].as_array().is_some_and(|list| !list.is_empty())),
+        CallResult::Err(error) if error.code == ErrorCode::InvalidInput => Ok(false),
+        CallResult::Err(error) => Err(pass_up(error)),
+    }
 }
 
-fn list(v: &Value, key: &str) -> Vec<String> {
-    v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
+fn staged(place: &Place, event: &str, files: Vec<MailFile>) -> Result<(String, Arc<Vec<Vec<u8>>>), Error> {
+    let mut about = Vec::new();
+    let mut contents = Vec::new();
+    for file in files {
+        let name = Some(no_nul(&file.name).trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "attachment".into());
+        let left = file.content.is_none();
+        let content = file.content.unwrap_or_default();
+        about.push(json!({ "fileName": name, "contentType": no_nul(&file.content_type), "sizeBytes": file.size, "blocked": signature_scan(&content, &name) == "infected", "left": left }));
+        contents.push(content);
+    }
+    let reference = sign_claims(&email().platform()?.key("inbound-files")?, &json!({ "sub": place.sub_account_id, "event": event, "files": about }));
+    let contents = stage_files(&reference, &Arc::new(contents));
+    Ok((reference, contents))
 }
 
 pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &str) -> Result<MailboxSynced, Error> {
     let service = email().mailboxes();
     let found = one(
         db,
-        "SELECT id, owner_id, address, provider, sync_cursor, sync_deferred_at, coalesce(first_connected_at, connected_at) AS first_connected_at FROM email_mailboxes WHERE sub_account_id = $1 AND account_id = $2 AND credential_ref = $3 AND status = 'connected' FOR UPDATE",
+        "SELECT id, owner_id, address, provider, visibility, sync_cursor, sync_deferred_at, coalesce(first_connected_at, connected_at) AS first_connected_at FROM email_mailboxes WHERE sub_account_id = $1 AND account_id = $2 AND credential_ref = $3 AND status = 'connected' FOR UPDATE",
         params![place.sub_account_id.as_str(), place.account_id.as_str(), credential_ref],
     )
     .await?
@@ -118,6 +139,10 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
         ctx.activity.keep();
         return Ok(nothing);
     };
+    if s(&mailbox, "visibility") == "private" && !user_in_sub_account(db, place, s(&mailbox, "owner_id")).await?.ok {
+        ctx.activity.keep();
+        return Ok(nothing);
+    }
     let Some(pulled) = service.changes(credential_ref, mailbox.get("sync_cursor").and_then(Value::as_str)).await else {
         ctx.activity.keep();
         return Ok(nothing);
@@ -160,13 +185,13 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
     for raw in ordered {
         let mail = without_nul(&raw);
         let mail_id = s(&mail, "id").to_owned();
-        let taken = |conversation_message_id: Option<String>, ours: bool, refused: Option<String>| {
+        let taken = |conversation_message_id: Option<String>, ours: bool, refused: Option<String>, left_out: Option<String>| {
             let mail = mail.clone();
             let box_id = box_id.clone();
             async move {
                 db.query(
-                    "INSERT INTO email_mailbox_mail (sub_account_id, account_id, mailbox_id, provider_id, folder, thread_id, rfc_message_id, references_ids, conversation_message_id, ours, at, created_at, refused)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12, $13) ON CONFLICT DO NOTHING",
+                    "INSERT INTO email_mailbox_mail (sub_account_id, account_id, mailbox_id, provider_id, folder, thread_id, rfc_message_id, references_ids, conversation_message_id, ours, at, created_at, refused, left_out)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12, $13, $14) ON CONFLICT DO NOTHING",
                     &[
                         Param::from(place.sub_account_id.as_str()),
                         Param::from(place.account_id.as_str()),
@@ -181,6 +206,7 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
                         Param::from(iso_ms(at(s(&mail, "at")))),
                         Param::from(iso_ms(now)),
                         Param::from(refused.map(|r| madops_base::shared::js::slice(&r, 0, Some(500)))),
+                        Param::from(left_out),
                     ],
                 )
                 .await
@@ -188,11 +214,18 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
         };
         let known = one(
             db,
-            "SELECT provider_id FROM email_mailbox_mail WHERE sub_account_id = $1 AND account_id = $2 AND mailbox_id = $3 AND provider_id = $4",
+            "SELECT left_out FROM email_mailbox_mail WHERE sub_account_id = $1 AND account_id = $2 AND mailbox_id = $3 AND provider_id = $4",
             params![place.sub_account_id.as_str(), place.account_id.as_str(), box_id.as_str(), mail_id.as_str()],
         )
         .await?;
-        if known.is_some() {
+        let asked_for = known.as_ref().is_some_and(|k| k.str("left_out").as_deref() == Some(""));
+        if asked_for {
+            db.execute(
+                "DELETE FROM email_mailbox_mail WHERE sub_account_id = $1 AND account_id = $2 AND mailbox_id = $3 AND provider_id = $4",
+                params![place.sub_account_id.as_str(), place.account_id.as_str(), box_id.as_str(), mail_id.as_str()],
+            )
+            .await?;
+        } else if known.is_some() {
             continue;
         }
         if let Some(bounce) = mail.get("bounce").filter(|b| b.is_object()) {
@@ -225,7 +258,7 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
                     }
                 }
                 skipped += 1;
-                taken(None, false, None).await?;
+                taken(None, false, None, None).await?;
                 continue;
             }
         }
@@ -241,7 +274,7 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
                 None
             };
             if let Some(found) = found {
-                taken(found.str("message_id"), true, None).await?;
+                taken(found.str("message_id"), true, None, None).await?;
                 linked += 1;
                 continue;
             }
@@ -252,7 +285,7 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
         let authentication: Option<SenderAuthentication> = mail.get("authentication").and_then(|a| serde_json::from_value(a.clone()).ok());
         if from_self && !sender_proven(authentication.as_ref()) {
             skipped += 1;
-            taken(None, false, None).await?;
+            taken(None, false, None, None).await?;
             continue;
         }
         let own = sent || from_self;
@@ -270,7 +303,7 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
                     )
                     .await?;
                     if let Some(twin) = twin {
-                        taken(twin.str("conversation_message_id"), false, None).await?;
+                        taken(twin.str("conversation_message_id"), false, None, None).await?;
                         linked += 1;
                         continue;
                     }
@@ -285,13 +318,16 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
         } else {
             vec![s(&mail, "from").to_owned()]
         };
-        parties.retain(|a| !business.holds(a));
-        if parties.is_empty() {
+        parties.retain(|a| if own { !business.holds(a) } else { !business.shares(a) });
+        let from_team = !own && business.holds(s(&mail, "from"));
+        let automated = mail.get("automated") == Some(&Value::Bool(true));
+        if parties.is_empty() || (from_team && automated) || (!own && sent_by_us(db, place, rfc).await?) {
             skipped += 1;
-            taken(None, false, None).await?;
+            taken(None, false, None, None).await?;
             continue;
         }
-        let history = at(s(&mail, "at")) < first_connected;
+        let writer = (!own).then(|| address_key(s(&mail, "from"))).filter(|a| a.len() <= 320);
+        let history = asked_for || at(s(&mail, "at")) < first_connected;
         let mut input = Map::new();
         input.insert("channel".into(), json!("email"));
         input.insert("mailboxId".into(), json!(box_id));
@@ -310,13 +346,33 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
             input.insert("html".into(), json!(html));
         }
         input.insert("body".into(), mail.get("text").cloned().unwrap_or(Value::Null));
-        input.insert("externalId".into(), json!(format!("mailbox:{}:{}:{}", s(&mailbox, "owner_id"), reference.address, mail_id)));
+        let external_id = format!("mailbox:{}:{}:{}", s(&mailbox, "owner_id"), reference.address, mail_id);
+        input.insert("externalId".into(), json!(external_id));
         input.insert("at".into(), mail.get("at").cloned().unwrap_or(Value::Null));
         if history {
             input.insert("history".into(), json!(true));
         }
-        if mail.get("automated") == Some(&Value::Bool(true)) {
+        if automated {
             input.insert("automated".into(), json!(true));
+        }
+        if !own && !history && s(&mailbox, "visibility") == "shared" && mail.get("personal") == Some(&Value::Bool(true)) {
+            input.insert("newSenders".into(), json!(true));
+        }
+        if let Some(name) = mail.get("fromName").and_then(Value::as_str).filter(|_| !own).and_then(heard_name) {
+            input.insert("name".into(), json!(name));
+        }
+        if from_team {
+            input.insert("fromTeam".into(), json!(true));
+        }
+        let files = match mail.get("files").and_then(Value::as_str) {
+            Some(at) if !history && any_contact(ctx, &parties).await? => {
+                service.files(credential_ref, at).await?.unwrap_or_else(|| vec![MailFile { name: String::new(), content_type: String::new(), size: 0, content: None }])
+            }
+            _ => Vec::new(),
+        };
+        let stored = if files.is_empty() { None } else { Some(staged(place, &external_id, files)?) };
+        if let Some((reference, _)) = &stored {
+            input.insert("storedAttachments".into(), json!(reference));
         }
         match call_tool(ctx, "conversations.inbound.add", Value::Object(input), Some(mail_id.clone())).await? {
             CallResult::Ok { data, .. } => {
@@ -325,15 +381,15 @@ pub async fn sync_mailbox(ctx: &Ctx, db: &Db, place: &Place, credential_ref: &st
                 if id.is_some() {
                     message_id = id.clone();
                 }
-                taken(id, false, None).await?;
+                taken(id, false, None, None).await?;
             }
             CallResult::Err(error) if error.code == ErrorCode::NotFound || error.code == ErrorCode::UnknownTool => {
                 skipped += 1;
-                taken(None, false, None).await?;
+                taken(None, false, None, writer).await?;
             }
             CallResult::Err(error) if error.code == ErrorCode::InvalidInput => {
                 refused += 1;
-                taken(None, false, Some(error.message.clone())).await?;
+                taken(None, false, Some(error.message.clone()), writer).await?;
             }
             CallResult::Err(error) => return Err(pass_up(error)),
         }
@@ -372,7 +428,7 @@ pub fn mailbox_sight(viewer: Option<String>) -> Where {
         };
         format!(
             "(m.mailbox_id IS NULL OR m.author_kind IS NOT NULL OR m.mailbox_id IN (SELECT mb.id FROM email_mailboxes mb WHERE mb.sub_account_id = m.sub_account_id AND mb.account_id = m.account_id
-       AND (mb.visibility = 'shared' OR mb.status = 'disconnected'{own})))"
+       AND (mb.visibility = 'shared' OR (mb.status = 'disconnected' AND NOT mb.owner_left){own})))"
         )
     })
 }

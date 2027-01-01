@@ -20,7 +20,11 @@ use madops_base::seams::declared::sites::{
 };
 use madops_base::seams::networks::{Answer, Call, Method, caller_for, cut, str};
 use madops_base::shared::js::is_space;
-use madops_base::{Platform, error::Error, indexmap::IndexMap};
+use madops_base::{
+    Platform,
+    error::{Error, ErrorCode, ToolError},
+    indexmap::IndexMap,
+};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -97,6 +101,14 @@ fn fail(answer: &Answer, what: &str) -> Error {
     Error::other(format!("GitHub refused {what} ({}{why}).", answer.status))
 }
 
+fn limited(answer: &Answer) -> bool {
+    answer.status == 429
+        || answer.status == 403
+            && (answer.headers.contains_key("retry-after")
+                || answer.headers.get("x-ratelimit-remaining").is_some_and(|left| left == "0")
+                || str(&answer.json()["message"]).is_some_and(|said| said.to_lowercase().contains("rate limit")))
+}
+
 struct KeyError(String);
 
 pub async fn check_settings(p: Platform) -> Result<(), Error> {
@@ -163,7 +175,11 @@ impl Github {
         ];
         call.json = body;
         call.max_bytes = max;
-        self.call(call).await
+        let answer = self.call(call).await?;
+        if limited(&answer) {
+            return Err(ToolError::new(ErrorCode::Internal, "GitHub takes no more requests from us just now. Try again in a few minutes.").into());
+        }
+        Ok(answer)
     }
     async fn get(&self, path: &str, auth: &str) -> Result<Answer, Error> {
         self.api(Method::Get, path, auth, None, None).await

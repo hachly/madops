@@ -7,6 +7,7 @@ import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { Plus, Search, Settings2, SlidersHorizontal, Target, X } from 'lucide-react';
 import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useListSearch } from '../shared/list-search.ts';
+import { IfMay } from '../shared/may.tsx';
 import { useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { areaCommands } from '../areas/index.ts';
@@ -19,7 +20,7 @@ import { ALL_PIPELINES, SORTS, SortMenu, StatusViews, TopBar, type Opportunities
 import { OPPORTUNITY_STATUSES, opportunityKind } from '../records/kinds.ts';
 import { EMPTY_FILTER, FilterBuilder, type FilterDraft } from '../records/list/filter-builder.tsx';
 import { buildFilter, RecordList, type QuickFilter } from '../records/list/record-list.tsx';
-import { linkedFields } from '../records/list/linked-fields.ts';
+import { linkedFields, useReadsContacts } from '../records/list/linked-fields.ts';
 import { draftOf, SaveSmartListDialog, SmartListTabs, type SmartList } from '../records/list/smart-lists.tsx';
 import { allFields, type FieldRef } from '../records/values.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
@@ -52,6 +53,15 @@ const OPPORTUNITY_IMPORT = [
   'firstName',
   'lastName',
 ] as const;
+const OPPORTUNITY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  name: ['Opportunity Name', 'Deal Name', 'Deal'],
+  pipeline: ['Pipeline Name'],
+  stage: ['Deal Stage', 'Pipeline Stage', 'Stage Name'],
+  value: ['Lead Value', 'Opportunity Value', 'Deal Value', 'Amount'],
+  source: ['Lead Source', 'Opportunity Source'],
+  email: ['Contact Email', 'Email Address'],
+  phone: ['Contact Phone', 'Phone Number'],
+};
 
 const LIST_COLUMNS = ['linked.contact.name', 'stageId', 'value', 'status', 'ownerId', 'expectedCloseDate', 'tags', 'smartTags', 'createdAt'];
 
@@ -112,10 +122,12 @@ function Opportunities({ subAccountId }: { subAccountId: string }) {
           icon={Target}
           title={t('opportunities.noPipelines')}
           action={
-            <Button variant="primary" onClick={() => setMakingPipeline(true)} data-testid="add-pipeline">
-              <Icon icon={Plus} size="sm" />
-              {t('opportunities.addPipeline')}
-            </Button>
+            <IfMay tool="pipelines.create">
+              <Button variant="primary" onClick={() => setMakingPipeline(true)} data-testid="add-pipeline">
+                <Icon icon={Plus} size="sm" />
+                {t('opportunities.addPipeline')}
+              </Button>
+            </IfMay>
           }
         />
         <Suspense fallback={null}>
@@ -171,7 +183,10 @@ function Opportunities({ subAccountId }: { subAccountId: string }) {
             kind: 'opportunity',
             tools: { start: 'opportunities.import.start', get: 'opportunities.import.get', cancel: 'opportunities.import.cancel' },
             rowResults: true,
-            standard: OPPORTUNITY_IMPORT.map((key) => ({ key, label: t(`crm.import.opportunity.${key}`) })),
+            standard: [
+              ...OPPORTUNITY_IMPORT.map((key) => ({ key, label: t(`crm.import.opportunity.${key}`), aliases: OPPORTUNITY_ALIASES[key] ?? [] })),
+              { key: 'fullName', label: t('crm.import.fullName'), aliases: ['Contact Name', 'Full Name', 'Customer Name', 'Client Name'], unless: ['firstName', 'lastName'] },
+            ],
             scope: { pipelineId: importing.pipeline.id },
             options: 'none',
             refresh: ['opportunities.list', 'opportunities.get', 'contacts.list'],
@@ -221,11 +236,11 @@ function BoardScreen({
   const closeRef = useRef<HTMLButtonElement>(null);
   const fieldsQuery = useToolQuery('custom-fields.list', { kind: kind.kind });
   const linkLabels = useToolQuery('records.link-labels.list', {});
-  const fields = useMemo(() => allFields(kind, [...(fieldsQuery.data?.fields ?? []), ...linkedFields(t, kind.kind, linkLabels.data?.labels ?? [])]), [kind, fieldsQuery.data, linkLabels.data, t]);
+  const readsContacts = useReadsContacts();
+  const fields = useMemo(() => allFields(kind, [...(fieldsQuery.data?.fields ?? []), ...linkedFields(t, kind.kind, linkLabels.data?.labels ?? [], readsContacts)]), [kind, fieldsQuery.data, linkLabels.data, t, readsContacts]);
   const labelOf = (ref: FieldRef) => (ref.source === 'standard' ? t(ref.field.label) : ref.field.name);
 
-
-  const filter = buildFilter(kind, draft, words, statusFilters.find((s) => s.id === status)?.filter);
+  const filter = buildFilter(draft, words, statusFilters.find((s) => s.id === status)?.filter);
   const sort = useMemo(() => (sortId ? [SORTS[sortId]] : []), [sortId]);
   const pages = useBoardColumns(pipeline, filter, sort, listById);
   const count = pages.count === undefined ? undefined : t('opportunities.count', { count: format.number(pages.count) });
@@ -253,7 +268,7 @@ function BoardScreen({
         kind={kind}
         current={openList}
         asNew
-        query={{ filter: buildFilter(kind, draft, '') ?? null, columns: [], sort: [], inDraft: true }}
+        query={{ filter: buildFilter(draft, '') ?? null, columns: [], sort: [], inDraft: true }}
         onClose={(saved) => {
           setSavingList(false);
           if (saved) setSmartListId(saved.id);

@@ -36,9 +36,13 @@ import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { errorOf, useAct, useMoney } from '../money/common.tsx';
+import { leadsTo } from '../messaging/phone/target-picker.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
-import { AgentStatusBadge, agentType, NameDialog } from './common.tsx';
+import { IfMay, mayShow, useMay } from '../shared/may.tsx';
+import { AgentStatusBadge, agentType, FeatureOffNotice, NameDialog } from './common.tsx';
+import { useDeleteAgent } from './delete-agent.tsx';
 import { AGENT_TYPES, type AgentsSearch, type AgentType } from './search.ts';
+import { useWholeList } from '../shared/pages.tsx';
 
 export function AgentsScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -58,6 +62,8 @@ interface Item {
   actions: ReactNode;
 }
 
+const AGENT_TOOLS = ['live-ai-agents.create', 'live-ai-agents.update'] as const;
+
 function AgentsList({ subAccountId }: { subAccountId: string }) {
   const { t, format } = useApp();
   const api = useApi();
@@ -67,12 +73,15 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
   const search: AgentsSearch = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
   const [creating, setCreating] = useState<'agent' | 'knowledge' | null>(null);
+  const deleting = useDeleteAgent();
   const trash = search.trash === true;
-  const agents = useToolQuery('live-ai-agents.list', { limit: 200, ...(trash ? { trash: true } : {}) });
-  const bases = useToolQuery('knowledge-bases.list', trash ? null : { limit: 200 });
+  const agents = useWholeList('live-ai-agents.list', 'agents', trash ? { trash: true } : {});
+  const numbers = useToolQuery('phone-numbers.list', { includeWhatsApp: true });
+  const trashed = useToolQuery('routines.list', trash ? { trash: true } : null);
+  const bases = useWholeList('knowledge-bases.list', 'knowledgeBases', trash ? { trash: true } : {});
   const routines = useToolQuery('routines.list', trash ? null : {});
-  const settings = useToolQuery('ai.settings.get', {});
-  const off = (feature: string) => settings.data?.features.find((f) => f.feature === feature)?.on === false;
+  const { may, probe } = useMay(AGENT_TOOLS);
+  const makesAgents = may !== undefined && AGENT_TOOLS.every((tool) => mayShow(may, tool));
 
   const go = (next: AgentsSearch) => void navigate({ to: '/s/$subAccountId/ai-agents', params: { subAccountId }, search: next });
   const agentPage = (id: string) => ({ to: '/s/$subAccountId/ai-agents/agents/$agentId' as const, params: { subAccountId, agentId: id } });
@@ -80,6 +89,10 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
   const routinePage = (id: string) => ({ to: '/s/$subAccountId/ai-agents/routines/$routineId' as const, params: { subAccountId, routineId: id } });
   const NAME = 'text-body-medium text-text hover:underline';
 
+  const answersOn = (agent: { id: string; channelAccountIds: readonly string[] }) => {
+    const calls = (numbers.data?.numbers ?? []).filter((n) => leadsTo(n.routing.ring, agent.id) || leadsTo(n.routing.unanswered, agent.id) || (n.routing.hours && leadsTo(n.routing.outsideHours, agent.id))).length;
+    return [agent.channelAccountIds.length ? t('ai.list.channels', { count: format.number(agent.channelAccountIds.length) }) : null, calls ? t('ai.list.calls', { count: format.number(calls) }) : null].filter(Boolean).join(' · ');
+  };
   const items: Item[] = [];
   for (const agent of agents.data?.agents ?? []) {
     items.push({
@@ -99,36 +112,44 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
           {agent.draftChanged && agent.status === 'live' ? <Badge tone="warning">{t('ai.agent.draftChanged')}</Badge> : null}
         </span>
       ),
-      detail: agent.channelAccountIds.length ? t('ai.list.channels', { count: format.number(agent.channelAccountIds.length) }) : <span className="text-text-muted">{t('ai.list.noChannels')}</span>,
+      detail: answersOn(agent) || <span className="text-text-muted">{t('ai.list.noChannels')}</span>,
       spend: null,
       actions: trash ? (
         <MenuItem onSelect={() => void act({ tool: 'live-ai-agents.restore', input: { id: agent.id }, done: () => t('ai.list.restored', { name: agent.name }), refresh: ['live-ai-agents.list'] })}>{t('ai.list.restore')}</MenuItem>
       ) : (
         <>
           <MenuItem onSelect={() => void navigate(agentPage(agent.id))}>{t('ai.list.open')}</MenuItem>
-          <MenuItem
-            onSelect={() =>
-              void act({ tool: 'live-ai-agents.copy', input: { id: agent.id }, done: (copy) => t('ai.list.copied', { name: copy.name }), refresh: ['live-ai-agents.list'] })
-            }
-          >
-            {t('ai.list.copy')}
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem className="text-danger" onSelect={() => void act({ tool: 'live-ai-agents.delete', input: { id: agent.id }, done: () => t('ai.list.deleted', { name: agent.name }), refresh: ['live-ai-agents.list'] })}>
-            {t('ai.list.delete')}
-          </MenuItem>
+          {makesAgents ? (
+            <MenuItem
+              onSelect={() =>
+                void act({ tool: 'live-ai-agents.copy', input: { id: agent.id }, done: (copy) => t('ai.list.copied', { name: copy.name }), refresh: ['live-ai-agents.list'] })
+              }
+            >
+              {t('ai.list.copy')}
+            </MenuItem>
+          ) : null}
+          {makesAgents || agent.status !== 'live' ? (
+            <>
+              <MenuSeparator />
+              <MenuItem className="text-danger" onSelect={() => deleting.remove(agent)}>
+                {t('ai.list.delete')}
+              </MenuItem>
+            </>
+          ) : null}
         </>
       ),
     });
   }
-  for (const base of trash ? [] : (bases.data?.knowledgeBases ?? [])) {
+  for (const base of bases.data?.knowledgeBases ?? []) {
     const busy = base.sources.filter((s) => s.status === 'processing').length;
     const failed = base.sources.filter((s) => s.status === 'failed').length;
     items.push({
       key: `kb-${base.id}`,
       type: 'knowledge',
       name: base.name,
-      title: (
+      title: trash ? (
+        <span className="text-body-medium text-text">{base.name}</span>
+      ) : (
         <Link {...kbPage(base.id)} className={NAME}>
           {base.name}
         </Link>
@@ -142,7 +163,9 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
       ),
       detail: base.usedBy.length ? t('ai.list.usedBy', { names: base.usedBy.map((a) => a.name).join(', ') }) : <span className="text-text-muted">{t('ai.list.unused')}</span>,
       spend: null,
-      actions: (
+      actions: trash ? (
+        <MenuItem onSelect={() => void act({ tool: 'knowledge-bases.restore', input: { id: base.id }, done: () => t('ai.kb.restored', { name: base.name }), refresh: ['knowledge-bases.list', 'knowledge-bases.get'] })}>{t('ai.list.restore')}</MenuItem>
+      ) : (
         <>
           <MenuItem onSelect={() => void navigate(kbPage(base.id))}>{t('ai.list.open')}</MenuItem>
           <MenuSeparator />
@@ -153,26 +176,30 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
       ),
     });
   }
-  for (const routine of trash ? [] : (routines.data?.routines ?? [])) {
+  for (const routine of (trash ? trashed : routines).data?.routines ?? []) {
     const page = routinePage(routine.id);
     items.push({
       key: `routine-${routine.id}`,
       type: 'routine',
       name: routine.name,
-      title: (
+      title: trash ? (
+        <span className="text-body-medium text-text">{routine.name}</span>
+      ) : (
         <Link {...page} className={NAME}>
           {routine.name}
         </Link>
       ),
-      status: (
+      status: trash ? null : (
         <span className="flex flex-wrap items-center gap-1">
           <Badge tone={routine.status === 'active' ? 'success' : 'warning'}>{t(`ai.routine.status.${routine.status}` as MessageKey)}</Badge>
           {routine.grant.status !== 'active' ? <Badge tone="danger">{t(`ai.grant.status.${routine.grant.status}` as MessageKey)}</Badge> : null}
         </span>
       ),
-      detail: routine.nextRunAt ? t('ai.list.nextRun', { at: format.dateTime(new Date(routine.nextRunAt)) }) : <span className="text-text-muted">{t('ai.list.noNextRun')}</span>,
+      detail: trash ? null : routine.nextRunAt ? t('ai.list.nextRun', { at: format.dateTime(new Date(routine.nextRunAt)) }) : <span className="text-text-muted">{t('ai.list.noNextRun')}</span>,
       spend: routine.grant.spendingCap ? t('ai.spentOfCap', { spent: money(routine.grant.spent), cap: money(routine.grant.spendingCap) }) : t('ai.spentNoCap', { spent: money(routine.grant.spent) }),
-      actions: (
+      actions: trash ? (
+        <MenuItem onSelect={() => void act({ tool: 'routines.restore', input: { id: routine.id }, done: () => t('ai.routine.restored', { name: routine.name }), refresh: ['routines.list', 'routines.get'] })}>{t('ai.list.restore')}</MenuItem>
+      ) : (
         <>
           <MenuItem onSelect={() => void navigate(page)}>{t('ai.list.open')}</MenuItem>
           <MenuItem onSelect={() => void act({ tool: 'routines.run', input: { id: routine.id }, done: () => t('ai.routine.ran', { name: routine.name }), refresh: ['routines.list', 'routines.get'], undoable: false })}>{t('ai.routine.runNow')}</MenuItem>
@@ -192,8 +219,8 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
 
   const needle = (search.q ?? '').toLocaleLowerCase();
   const shown = items.filter((i) => (!search.type || i.type === search.type) && (!needle || i.name.toLocaleLowerCase().includes(needle)));
-  const loading = agents.loading || (!trash && (bases.loading || routines.loading));
-  const failed = [agents, bases, routines].find((query) => query.error && query.data === undefined);
+  const loading = agents.loading || bases.loading || (trash ? trashed.loading : routines.loading);
+  const failed = [agents, trashed, bases, routines].find((query) => query.error && query.data === undefined);
 
   const create = async (name: string) => {
     try {
@@ -212,36 +239,51 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
     }
   };
 
+  const newKnowledge = (
+    <IfMay tool="knowledge-bases.create">
+      <Button variant="primary" onClick={() => setCreating('knowledge')} data-testid="create-knowledge">
+        <Icon icon={Plus} size="sm" />
+        {t('ai.list.createKnowledge')}
+      </Button>
+    </IfMay>
+  );
   const typeLabel = (type: AgentType) => t(`ai.type.${type}` as MessageKey);
   const typeIcon = { conversation: Bot, voice: Bot, knowledge: BookOpen, routine: CalendarClock } as const;
 
   return (
     <div className="flex min-h-full flex-col" data-testid="ai-agents-list">
+      {probe}
       <PageHeader
         title={t('module.ai-agents')}
         actions={
-          <>
-            <Menu>
-              <MenuTrigger asChild>
-                <Button variant="primary" data-testid="create-menu" disabled={trash}>
-                  <Icon icon={Plus} size="sm" />
-                  {t('ai.list.create')}
-                  <Icon icon={ChevronDown} size="sm" />
-                </Button>
-              </MenuTrigger>
-              <MenuContent>
-                <MenuItem onSelect={() => setCreating('agent')} data-testid="create-agent">
-                  {t('ai.list.createAgent')}
-                </MenuItem>
-                <MenuItem onSelect={() => setCreating('knowledge')} data-testid="create-knowledge">
-                  {t('ai.list.createKnowledge')}
-                </MenuItem>
-                <MenuItem onSelect={() => void navigate(routinePage('new'))} data-testid="create-routine">
-                  {t('ai.list.createRoutine')}
-                </MenuItem>
-              </MenuContent>
-            </Menu>
-          </>
+          search.type === 'knowledge' && !trash ? (
+            newKnowledge
+          ) : (
+            <IfMay tool="knowledge-bases.create">
+              <Menu>
+                <MenuTrigger asChild>
+                  <Button variant="primary" data-testid="create-menu" disabled={trash || may === undefined}>
+                    <Icon icon={Plus} size="sm" />
+                    {t(makesAgents ? 'ai.list.create' : 'ai.create')}
+                    <Icon icon={ChevronDown} size="sm" />
+                  </Button>
+                </MenuTrigger>
+                <MenuContent>
+                  {makesAgents ? (
+                    <MenuItem onSelect={() => setCreating('agent')} data-testid="create-agent">
+                      {t('ai.list.createAgent')}
+                    </MenuItem>
+                  ) : null}
+                  <MenuItem onSelect={() => setCreating('knowledge')} data-testid="create-knowledge">
+                    {t('ai.list.createKnowledge')}
+                  </MenuItem>
+                  <MenuItem onSelect={() => void navigate(routinePage('new'))} data-testid="create-routine">
+                    {t('ai.list.createRoutine')}
+                  </MenuItem>
+                </MenuContent>
+              </Menu>
+            </IfMay>
+          )
         }
       />
       <div className="flex flex-wrap items-center gap-2 px-4 py-3 md:px-6" role="toolbar" aria-label={t('ai.list.toolbar')}>
@@ -275,8 +317,8 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
         </Button>
       </div>
       <div className="flex flex-col gap-3 px-4 pb-6 md:px-6">
-        {off('live-agents') ? <Notice tone="warning" title={t('ai.list.liveOff')} description={<SettingsLink subAccountId={subAccountId} />} /> : null}
-        {off('routines') ? <Notice tone="warning" title={t('ai.list.routinesOff')} description={<SettingsLink subAccountId={subAccountId} />} /> : null}
+        <FeatureOffNotice feature="live-agents" subAccountId={subAccountId} />
+        <FeatureOffNotice feature="routines" subAccountId={subAccountId} />
         {failed?.error ? (
           <Notice
             tone="danger"
@@ -296,8 +338,10 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
             <Skeleton className="h-row w-full" />
           </div>
         ) : null}
-        {!loading && shown.length === 0 ? (
-          trash || search.q || search.type ? (
+        {!loading && shown.length === 0 && !failed ? (
+          search.type === 'knowledge' && !trash && !search.q ? (
+            <EmptyState icon={BookOpen} title={t('ai.list.emptyKnowledge')} action={newKnowledge} />
+          ) : trash || search.q || search.type ? (
             <EmptyState icon={Bot} title={t(trash ? 'ai.list.trashEmpty' : 'ai.list.noMatch')} />
           ) : (
             <EmptyState icon={Bot} title={t('ai.list.empty')} />
@@ -372,6 +416,7 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
         onDone={create}
         testId="create-dialog"
       />
+      {deleting.dialog}
     </div>
   );
 }
@@ -387,14 +432,5 @@ function ItemMenu({ item }: { item: Item }) {
       </MenuTrigger>
       <MenuContent>{item.actions}</MenuContent>
     </Menu>
-  );
-}
-
-function SettingsLink({ subAccountId }: { subAccountId: string }) {
-  const { t } = useApp();
-  return (
-    <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'ai' }} className="text-text-accent hover:underline">
-      {t('ai.list.switchOn')}
-    </Link>
   );
 }

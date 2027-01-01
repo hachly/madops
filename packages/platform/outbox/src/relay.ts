@@ -91,10 +91,6 @@ interface PollRow {
 
 const running = new Set<SnapshotRelay>();
 
-export async function settleRelays(): Promise<void> {
-  for (const relay of [...running]) await relay.settle();
-}
-
 export class SnapshotRelay {
   readonly name: string;
   readonly #options: RelayOptions;
@@ -204,7 +200,6 @@ export class SnapshotRelay {
     if (!this.#running()) return;
     const signal = this.#quit.signal;
     await this.#hook(this.#options.beforeSettle);
-    // stop() may already have released all waiters while the hook was running.
     if (signal.aborted) return;
     const after = this.#passes;
     await new Promise<void>((resolve) => {
@@ -367,18 +362,6 @@ export class SnapshotRelay {
   #log(message: string): void {
     this.#options.log?.(message);
   }
-}
-
-export async function readEvents(db: Pool, ids: readonly string[]): Promise<OutboxEvent[]> {
-  if (ids.length === 0) return [];
-  const { rows } = await db.query<PollRow>(
-    `SELECT NULL AS target, o.txid::text AS txid, o.seq::text AS seq, o.event_id, o.account_id, o.sub_account_id, o.kind,
-            o.record_kind, o.record_id, o.record_version::text AS record_version, o.tombstone, o.event_type,
-            o.schema_version, o.data, o.activity_id, o.created_at
-       FROM outbox_events o WHERE o.event_id = ANY ($1::uuid[]) ORDER BY o.txid, o.seq`,
-    [ids],
-  );
-  return rows.map(toEvent);
 }
 
 function toEvent(row: PollRow): OutboxEvent {

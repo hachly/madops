@@ -5,7 +5,7 @@
 export const AD_TABS = ['campaigns', 'statistics', 'rules', 'settings'] as const;
 export type AdTab = (typeof AD_TABS)[number];
 
-export const AD_STATUSES = ['draft', 'in-review', 'active', 'paused', 'rejected', 'ended'] as const;
+export const AD_STATUSES = ['draft', 'in-review', 'active', 'held', 'paused', 'rejected', 'ended'] as const;
 export type AdStatus = (typeof AD_STATUSES)[number];
 
 export const AD_SHOWS = ['here', 'outside'] as const;

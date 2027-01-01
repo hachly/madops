@@ -16,6 +16,7 @@ use madops_base::shared::js_regex::js_regex;
 use serde_json::{Value, json};
 
 use crate::objects::{js_collapse, js_slice, js_trim};
+use madops_base::json::str_of as text_of;
 
 #[async_trait]
 pub trait FeedReader: Send + Sync {
@@ -37,10 +38,6 @@ fn plain(html: &str) -> Result<String, Error> {
 
 fn refusal(kind: &str, reason: impl Into<String>) -> Value {
     json!({ "ok": false, "kind": kind, "reason": reason.into() })
-}
-
-fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 fn image_of(media: &Value) -> bool {

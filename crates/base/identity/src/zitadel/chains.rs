@@ -41,6 +41,13 @@ pub struct ChainStart<'a> {
     pub client_id: &'a str,
     pub subject: &'a str,
     pub refresh_token: &'a str,
+    pub signed_in_at: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Begun {
+    pub at: String,
+    pub ended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +65,7 @@ pub enum Replayed {
 
 #[async_trait]
 pub trait RefreshChains: Send + Sync {
+    async fn begun(&self, host: &str, subject: &str, code: Option<&str>) -> Result<Begun, Error>;
     async fn start(&self, start: ChainStart<'_>) -> Result<Option<String>, Error>;
     async fn find(&self, handle: &str) -> Result<Option<RefreshChain>, Error>;
     async fn renew(&self, chain: &RefreshChain, refresh_token: &str, answer: &Map<String, Value>) -> Result<Renewed, Error>;
@@ -137,17 +145,33 @@ impl ZitadelRefreshChains {
 
 #[async_trait]
 impl RefreshChains for ZitadelRefreshChains {
+    async fn begun(&self, host: &str, subject: &str, code: Option<&str>) -> Result<Begun, Error> {
+        let rows = self
+            .query(
+                "SELECT coalesce(c.signed_in_at, 'epoch') AS at, u.deactivated_at IS NOT NULL OR coalesce(u.sessions_ended_at > coalesce(c.signed_in_at, 'epoch'), false) AS ended
+                   FROM identity.hosts h
+                   JOIN identity.subjects s ON s.account_id = h.account_id AND s.subject = $2
+                   JOIN public.users u ON u.account_id = s.account_id AND u.id = s.user_id
+                   LEFT JOIN identity.sign_in_codes c ON c.account_id = u.account_id AND c.user_id = u.id AND c.code_sha256 = $3
+                  WHERE h.host = $1 AND h.kind = 'app' AND h.removed_at IS NULL",
+                params![host, subject, code.map(sha256_hex)],
+            )
+            .await?;
+        let row = rows.first();
+        let at = row.and_then(|r| r.ms("at")).unwrap_or_else(|| self.clock.now());
+        Ok(Begun { at: ms_text(at), ended: row.is_some_and(|r| r.bool("ended") == Some(true)) })
+    }
+
     async fn start(&self, start: ChainStart<'_>) -> Result<Option<String>, Error> {
         let rows = self.query("SELECT account_id FROM identity.hosts WHERE host = $1 AND removed_at IS NULL", params![start.host]).await?;
         let Some(account_id) = rows.first().and_then(|r| r.str("account_id")) else { return Ok(None) };
         let handle = new_handle();
         let id = uuid::Uuid::new_v4().to_string();
-        let started_at = ms_text(self.clock.now());
         let sealed = self.seal(start.refresh_token)?;
         self.execute(
             "INSERT INTO identity.refresh_chains (account_id, id, host, client_id, subject, started_at, handle_sha256, sealed)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-            params![account_id.as_str(), id.as_str(), start.host, start.client_id, start.subject, started_at.as_str(), sha256_hex(&handle).as_str(), sealed.as_str()],
+            params![account_id.as_str(), id.as_str(), start.host, start.client_id, start.subject, start.signed_in_at, sha256_hex(&handle).as_str(), sealed.as_str()],
         )
         .await?;
         Ok(Some(handle))

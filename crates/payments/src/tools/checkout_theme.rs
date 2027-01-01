@@ -10,14 +10,16 @@ use madops_base::tool::{ActionClass, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
-use crate::checkout_theme::{button_text, checkout_theme, checkout_theme_schema, logo_url, theme_colour, theme_in, theme_stored, unreadable_accent};
+use crate::checkout_theme::{button_text, checkout_theme, checkout_theme_schema, logo_url, site_accent, theme_colour, theme_in, theme_stored, unreadable_accent};
 use crate::common::{catalogue_copy, db_of, invalid, log_place, pay_tool, place_of, settings_of, snap_place};
 use crate::util::s;
 
 const PARTS: [&str; 4] = ["accent", "background", "logoUrl", "buttonText"];
 
 async fn get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
-    checkout_theme(db_of(&ctx)?, &place_of(&ctx)?).await
+    let mut theme = checkout_theme(db_of(&ctx)?, &place_of(&ctx)?).await?;
+    theme["siteAccent"] = site_accent(&ctx).await?;
+    Ok(theme)
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -66,10 +68,11 @@ pub fn tools() -> Vec<Tool> {
             RoleAction::View,
             Tool {
                 name: "payments.checkout-theme.get",
+                includes: vec![crate::checkout_theme::SITE_LOOK],
                 title: "Read the checkout theme",
-                description: "How this Sub-account's hosted pages look beside its Brand's own look: a checkout's or payment link's pay page, an invoice's, an estimate's, a card link's and a document to sign. Each part is null where the Brand's stands: the accent colour (the Brand's primary colour), the page background (the Brand's background), the logo (the Brand's logo) and the pay button's words (\"Pay {amount}\").",
+                description: "How this Sub-account's hosted pages look beside its Brand's own look: a checkout's or payment link's pay page, an invoice's, an estimate's, a card link's and a document to sign. Each part is null where the Brand's stands: the accent colour (that of the Site published last, siteAccent, else the Brand's primary colour), the page background (the Brand's background), the logo (the Brand's logo) and the pay button's words (\"Pay {amount}\").",
                 input: z::object([]),
-                output: checkout_theme_schema(),
+                output: checkout_theme_schema().extend([("siteAccent", z::string().nullable())]),
                 tables: vec![],
                 action_class: ActionClass::Read,
                 copy: catalogue_copy(),

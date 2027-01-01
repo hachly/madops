@@ -45,10 +45,6 @@ pub fn parse(text: &str) -> Option<WebUrl> {
     Url::parse(text).ok().map(parts)
 }
 
-pub fn can_parse(text: &str) -> bool {
-    parse(text).is_some()
-}
-
 pub fn form_encode(pairs: &[(String, String)]) -> String {
     let encode = |text: &str| {
         let mut out = String::new();

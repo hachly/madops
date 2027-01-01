@@ -99,6 +99,13 @@
       "when": 1798100300000,
       "tag": "0014_install_named_madops",
       "breakpoints": false
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798100400000,
+      "tag": "0015_host_brand_keeps_its_plan",
+      "breakpoints": false
     }
   ]
 }

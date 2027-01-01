@@ -5,18 +5,13 @@
 import { Button, Dialog, DialogContent, FieldRow, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { CONVERSATION_READS } from '../../conversations/types.ts';
 import { numberLabel } from './types.ts';
 import { useToast } from '../../shell/toasts.tsx';
 import { displayPhone } from '@mados/shared/phone';
-
-export interface DropRecording {
-  id: string;
-  name: string;
-  script: string;
-}
+import { useWholeList } from '../../shared/pages.tsx';
 
 const DEFAULT_NUMBER = 'default';
 
@@ -24,7 +19,7 @@ export function DropDialog({ contactId, open, onClose }: { contactId: string; op
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
-  const recordings = useToolQuery('voicemail-drops.recordings.list', { limit: 100 });
+  const recordings = useWholeList('voicemail-drops.recordings.list', 'recordings', {});
   const numbers = useToolQuery('phone-numbers.list', {});
   const [picked, setPicked] = useState<string | null>(null);
   const [from, setFrom] = useState<string>(DEFAULT_NUMBER);
@@ -48,10 +43,10 @@ export function DropDialog({ contactId, open, onClose }: { contactId: string; op
         setProblem(data.statusDetail ?? t('messaging.drop.notLeft'));
         return;
       }
-      toast({ message: t('messaging.drop.sent', { name: chosen?.name ?? '' }) });
+      toast({ message: t('messaging.drop.calling', { name: chosen?.name ?? '' }) });
       onClose();
     } catch (error) {
-      setProblem(error instanceof ToolCallError ? error.message : String(error));
+      setProblem(errorOf(error).message);
     } finally {
       setSending(false);
     }
@@ -95,7 +90,7 @@ export function DropDialog({ contactId, open, onClose }: { contactId: string; op
                   </SelectContent>
                 </Select>
               </FieldRow>
-              <p className="text-caption text-text-muted">{t('messaging.drop.hint')}</p>
+              <p className="text-caption text-text-muted">{t('messaging.drop.rings')}</p>
             </>
           ) : null}
           {problem ? <Notice tone="danger" title={t('messaging.drop.notLeft')} description={problem} /> : null}

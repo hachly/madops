@@ -1,0 +1,23 @@
+{
+  "url": "/opportunities/create",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.createOpportunity.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}"
+  },
+  "body": {
+    "name": "{{parameters.name}}",
+    "contactId": "{{parameters.contactId}}",
+    "pipelineId": "{{parameters.pipelineId}}",
+    "stageId": "{{parameters.stageId}}",
+    "value": {
+      "amount": "{{ifempty(parameters.value, 0)}}"
+    },
+    "ownerId": "{{ifempty(parameters.ownerId, undefined)}}",
+    "expectedCloseDate": "{{ifempty(parameters.expectedCloseDate, undefined)}}",
+    "source": "{{ifempty(parameters.source, undefined)}}",
+    "tags": "{{parameters.tags}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

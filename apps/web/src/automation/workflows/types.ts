@@ -34,8 +34,10 @@ export interface Trigger {
 export interface WorkflowSettings {
   reentry?: boolean;
   endOnReply?: boolean;
+  endOnBooking?: boolean;
+  endOnPayment?: boolean;
+  endOnTeam?: boolean;
   timeZone?: string;
-  continueOnCancel?: boolean;
   [key: string]: unknown;
 }
 
@@ -68,6 +70,7 @@ export interface Workflow {
   status: WorkflowStatus;
   liveVersion: number | null;
   hasDraftChanges: boolean;
+  publishedType?: string | null;
   revision: number;
   draft: Definition;
   lastPublished: VersionSummary | null;
@@ -94,44 +97,16 @@ export interface WorkflowNotes {
   sticky: StickyNote[];
 }
 
-export interface WorkflowSummary {
-  id: string;
-  name: string;
-  type: string;
-  status: WorkflowStatus;
-  folderId: string | null;
-  folderPath: string[];
-  liveVersion: number | null;
-  lastPublished: VersionSummary | null;
-  counts: { active: number; finished: number };
-  deletedAt: string | null;
-  triggers: { id: string; kind: string }[];
-}
-
-export interface Folder {
-  id: string;
-  name: string;
-  parentId: string | null;
-  path: string[];
-}
-
-export interface Problem {
-  stepId: string | null;
-  triggerId: string | null;
-  path: string;
-  message: string;
-}
-
 export interface TriggerKind {
   kind: string;
   module: string;
   description: string;
-  facts: { name: string; type: string }[];
+  facts: { name: string; type: string; note?: string; of?: string }[];
   options: { name: string; type: string; required: boolean }[];
   noRecord: boolean;
 }
 
-export type Outcome = 'started' | 'done' | 'skipped' | 'waiting' | 'branched' | 'stopped' | 'failed' | 'switched-off' | 'ended' | 'paused' | 'resumed';
+export type Outcome = 'started' | 'done' | 'skipped' | 'waiting' | 'branched' | 'stopped' | 'failed' | 'switched-off' | 'ended' | 'paused' | 'resumed' | 'appointment' | 'date' | 'new-version';
 
 export interface LogEntry {
   stepId: string | null;
@@ -143,31 +118,18 @@ export interface LogEntry {
   output: unknown;
   messageId: string | null;
   printed?: string[];
+  version?: number;
 }
 
-export interface Enrollment {
-  id: string;
-  workflowId: string;
-  workflowName: string;
-  version: number;
-  record: { kind: string; id: string };
-  status: 'active' | 'finished' | 'ended';
-  currentStepId: string | null;
-  waitingOn: { kind: string; until: string | null; reason: string; requestId: string | null } | null;
-  startedBy: { kind: string };
-  startedAt: string;
-  endedAt: string | null;
-  endReason: string | null;
-  test: boolean;
-}
-
-export interface EnrollmentDetail extends Enrollment {
-  log: LogEntry[];
+export interface Inside {
+  moved: number;
+  stepGone: number;
+  midStep: number;
 }
 
 export interface TestStepResult {
   stepId: string;
-  outcome: Outcome;
+  outcome: Outcome | 'not-run';
   branch: string | null;
   reason: string | null;
   reads: unknown;
@@ -183,10 +145,4 @@ export interface TestRun {
   real: boolean;
   status: 'running' | 'finished' | 'waiting';
   steps: TestStepResult[];
-}
-
-export interface ItemResult {
-  id: string;
-  ok: boolean;
-  error: { code: string; message: string } | null;
 }

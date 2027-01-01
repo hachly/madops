@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the accept answers the same row shape; the job and the lookup are new.
-
 CREATE OR REPLACE FUNCTION public.account_handover_accept(p_id uuid) RETURNS TABLE (handover_version bigint, app_ids uuid[])
   LANGUAGE plpgsql
   SECURITY DEFINER

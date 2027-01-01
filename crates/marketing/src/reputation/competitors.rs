@@ -23,6 +23,7 @@ use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_r
 use crate::outside::{again, answer_of, outside};
 use crate::providers::{Net, Thrown, networks};
 use crate::reputation::common::not_spam_sql;
+use madops_base::record::place_params;
 
 pub static COMPETITORS: ObjectKind = ObjectKind {
     stamped: true,
@@ -58,10 +59,6 @@ fn competitor_out(row: &Row) -> Value {
     })
 }
 
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
-
 async fn live_competitors(db: &Db, place: &Place, lock: bool) -> Result<Vec<Row>, Error> {
     let sql = format!(
         "SELECT * FROM reputation_competitors WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL ORDER BY created_at, id {}",
@@ -70,7 +67,7 @@ async fn live_competitors(db: &Db, place: &Place, lock: bool) -> Result<Vec<Row>
     Ok(rows_of(&db.query(&sql, &place_params(place)).await?))
 }
 
-async fn comparison(db: &Db, place: &Place) -> Result<Value, Error> {
+async fn comparison(ctx: &Ctx, db: &Db, place: &Place) -> Result<Value, Error> {
     let own = db
         .query(
             &format!(
@@ -89,6 +86,7 @@ async fn comparison(db: &Db, place: &Place) -> Result<Value, Error> {
             "reviewCount": js_number_value(own.as_ref().map_or(0.0, |o| number(o.get("n").filter(|n| !n.is_null()).unwrap_or(&json!(0))))),
         },
         "competitors": competitors,
+        "available": listings_of(ctx).await?.is_some(),
     }))
 }
 
@@ -286,7 +284,7 @@ async fn competitors_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         keep_reading(&ctx, db, &place, &id_of(&row), listing, now_ms).await?;
     }
     if found.is_empty() && !changed {
-        return Ok(kept(&ctx, comparison(db, &place).await?));
+        return Ok(kept(&ctx, comparison(&ctx, db, &place).await?));
     }
     let held = match &ctx.reservation {
         Some(HeldReservation::Reserved { id, .. }) => Some(id.clone()),
@@ -302,11 +300,11 @@ async fn competitors_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !had_any || staying.is_empty() {
         plan_refresh(db, &place, now_ms, None).await?;
     }
-    comparison(db, &place).await
+    comparison(&ctx, db, &place).await
 }
 
 async fn competitors_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
-    comparison(db_of(&ctx)?, &place_of(&ctx.tenant)?).await
+    comparison(&ctx, db_of(&ctx)?, &place_of(&ctx.tenant)?).await
 }
 
 async fn competitors_refresh(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -318,10 +316,10 @@ async fn competitors_refresh(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(kept(&ctx, none));
     }
     let now_ms = ctx.now();
+    plan_refresh(db, &place, now_ms, None).await?;
     let live = live_competitors(db, &place, true).await?;
     let listings = listings_of(&ctx).await?;
     let Some(listings) = listings.filter(|_| !live.is_empty()) else {
-        plan_refresh(db, &place, now_ms, None).await?;
         return Ok(kept(&ctx, none));
     };
     let ours: Vec<Row> = live.into_iter().filter(|c| z::value_string(field(c, "provider")) == listings.name()).collect();
@@ -367,19 +365,17 @@ async fn competitors_refresh(input: Value, ctx: Ctx) -> Result<Value, Error> {
         usage["reservationId"] = json!(id);
     }
     record_usage(&ctx.activity, &usage, UsageWhere::default())?;
-    plan_refresh(tx, &place, now_ms, None).await?;
     Ok(json!({ "read": read, "missed": missed, "blocked": null }))
 }
 
 pub fn competitor_tools() -> Vec<Tool> {
     vec![
-        // reputation.competitors.update
         record_tool(Tool {
             name: "reputation.competitors.update",
             title: "Choose competitors to compare with",
             description: "Adds competitors by name and city, or removes them by id, up to 5 at a time. A data provider finds each new one and reads its public rating and review count, shown beside the Sub-account's own (and over time through metrics.query: reputation.competitor-rating and reputation.competitor-review-count, filtered by competitorId). Each lookup is charged to the Wallet; a business the provider cannot find is refused as not found and costs nothing. Figures are read again every week, charged the same way. With nothing to add or remove it answers the comparison as it stands.",
             input: z::object([("add", z::array(z::object([("name", z::string().trim().min(1).max(200)), ("city", z::string().trim().min(1).max(200))])).max(5).message("At most 5 competitors are compared.").optional()), ("remove", z::array(ID.clone()).max(5).optional().describe("Competitors to stop comparing with, by id."))]),
-            output: z::object([("own", z::object([("rating", z::number().nullable()), ("reviewCount", z::number().int())]).describe("The Sub-account's own rating and count over its live reviews.")), ("competitors", z::array(z::object([("id", ID.clone()), ("name", z::string().describe("The name asked for.")), ("city", z::string()), ("foundName", z::string().describe("The business as the data provider lists it.")), ("address", z::string()), ("rating", z::number().nullable().describe("Its public rating, 0 to 5; null when it has none yet.")), ("reviewCount", z::number().int()), ("readAt", instant().nullable().describe("When its figures were last read.")), ("note", z::string().nullable().describe("Why its last weekly reading did not happen; null once read."))])))]),
+            output: z::object([("own", z::object([("rating", z::number().nullable()), ("reviewCount", z::number().int())]).describe("The Sub-account's own rating and count over its live reviews.")), ("competitors", z::array(z::object([("id", ID.clone()), ("name", z::string().describe("The name asked for.")), ("city", z::string()), ("foundName", z::string().describe("The business as the data provider lists it.")), ("address", z::string()), ("rating", z::number().nullable().describe("Its public rating, 0 to 5; null when it has none yet.")), ("reviewCount", z::number().int()), ("readAt", instant().nullable().describe("When its figures were last read.")), ("note", z::string().nullable().describe("Why its last weekly reading did not happen; null once read."))]))), ("available", z::boolean().describe("False while no data provider is set up here: no competitor can be added."))]),
             tables: vec!["reputation_competitors"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "reputation", action: RoleAction::Edit },
@@ -389,13 +385,12 @@ pub fn competitor_tools() -> Vec<Tool> {
             handler: handler(competitors_update),
             ..Tool::default()
         }),
-        // reputation.competitors.list
         record_tool(Tool {
             name: "reputation.competitors.list",
             title: "Compare ratings with competitors",
             description: "The competitors compared with, each with its public rating and review count as last read (weekly), beside the Sub-account's own rating and count over its live reviews. Over time: metrics.query with reputation.competitor-rating or reputation.competitor-review-count filtered by competitorId, beside reputation.average-rating.",
             input: z::object([]),
-            output: z::object([("own", z::object([("rating", z::number().nullable()), ("reviewCount", z::number().int())]).describe("The Sub-account's own rating and count over its live reviews.")), ("competitors", z::array(z::object([("id", ID.clone()), ("name", z::string().describe("The name asked for.")), ("city", z::string()), ("foundName", z::string().describe("The business as the data provider lists it.")), ("address", z::string()), ("rating", z::number().nullable().describe("Its public rating, 0 to 5; null when it has none yet.")), ("reviewCount", z::number().int()), ("readAt", instant().nullable().describe("When its figures were last read.")), ("note", z::string().nullable().describe("Why its last weekly reading did not happen; null once read."))])))]),
+            output: z::object([("own", z::object([("rating", z::number().nullable()), ("reviewCount", z::number().int())]).describe("The Sub-account's own rating and count over its live reviews.")), ("competitors", z::array(z::object([("id", ID.clone()), ("name", z::string().describe("The name asked for.")), ("city", z::string()), ("foundName", z::string().describe("The business as the data provider lists it.")), ("address", z::string()), ("rating", z::number().nullable().describe("Its public rating, 0 to 5; null when it has none yet.")), ("reviewCount", z::number().int()), ("readAt", instant().nullable().describe("When its figures were last read.")), ("note", z::string().nullable().describe("Why its last weekly reading did not happen; null once read."))]))), ("available", z::boolean().describe("False while no data provider is set up here: no competitor can be added."))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "reputation", action: RoleAction::View },
@@ -404,7 +399,6 @@ pub fn competitor_tools() -> Vec<Tool> {
             handler: handler(competitors_list),
             ..Tool::default()
         }),
-        // reputation.competitors.refresh
         record_tool(Tool {
             name: "reputation.competitors.refresh",
             title: "Read competitors' figures again",

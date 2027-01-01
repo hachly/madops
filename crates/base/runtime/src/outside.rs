@@ -12,20 +12,20 @@ use madops_base_core::context::{Activity, CallResult, NestedCallOptions, Outside
 use madops_base_core::db::{Database, Db, TxOptions, enter, finish};
 use madops_base_core::error::{Error, ErrorCode, ToolError};
 use madops_base_core::tenant::{PrincipalKind, TenantContext};
-use madops_base_core::tool::Calls;
+use madops_base_core::tool::{ActionClass, Calls, CostEstimate};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
 
-use crate::call::{BeforeRelease, CheckedAs, Fail, Kept, Operation, Outside, Prepared, Scope, lock};
+use crate::call::{BeforeRelease, CallOptions, CheckedAs, Fail, Kept, Operation, Outside, Prepared, Scope, held_inside, lock};
 use crate::operations::{LeaseAgain, OperationRecord, OperationState};
 use crate::places::may_enter;
-use crate::runtime::{boxed, MAX_NESTED_DEPTH, Origin, Runtime, still_running};
+use crate::runtime::{boxed, MAX_NESTED_DEPTH, Origin, Runtime, not_finished, still_running};
 use crate::spending::{Tally, held_by};
 
 const OUTSIDE_LIMIT_SECONDS: u64 = 120;
 const OPERATION_LEASE_MARGIN_MS: i64 = 30_000;
 const HEARTBEAT_MAX_MS: i64 = 30_000;
-const OUTSIDE_RERUNS: u32 = 3;
+pub(crate) const RERUNS: u32 = 3;
 pub(crate) const TAKEN_OVER: &str = "A retry with the same operation id took this operation over once this call's lease ran out, so this call changed nothing; the retry's answer is the operation's. Send it again with the same operation id to read it.";
 
 pub(crate) type Work = Box<dyn FnOnce() -> BoxFuture<'static, Result<Value, Error>> + Send>;
@@ -52,7 +52,7 @@ pub(crate) struct Detacher {
 pub(crate) fn gives_way(error: &Fail) -> bool {
     match error {
         Fail::Error(Error::Tool(error)) => error.code == ErrorCode::OperationInProgress && error.stopped_outside.is_none() && error.message != TAKEN_OVER,
-        Fail::Error(error) => matches!(error.pg_code(), Some("40P01" | "40001")),
+        Fail::Error(error) => error.may_go_again().is_some(),
         _ => false,
     }
 }
@@ -133,7 +133,7 @@ impl Detacher {
 }
 
 pub(crate) async fn open_transaction(database: &Database, tenant: &TenantContext, options: &TxOptions) -> Result<Db, Error> {
-    let db = Database::borrow(&database.app).await.map_err(Error::from)?;
+    let db = Database::borrow(if options.on_side { &database.side } else { &database.app }).await.map_err(Error::from)?;
     let begin = db.begin(if options.snapshot { "BEGIN ISOLATION LEVEL REPEATABLE READ" } else { "BEGIN" }).await;
     let entered = match begin {
         Ok(()) => enter(&db, tenant, options.request_host.as_deref()).await,
@@ -151,6 +151,16 @@ pub(crate) async fn open_transaction(database: &Database, tenant: &TenantContext
         return Err(Error::Db(error));
     }
     Ok(db)
+}
+
+async fn open_again(database: &Database, tenant: &TenantContext, options: &TxOptions) -> Result<Db, Error> {
+    for _ in 0..RERUNS {
+        match open_transaction(database, tenant, options).await {
+            Err(error) if error.no_connection() => {}
+            opened => return opened,
+        }
+    }
+    open_transaction(database, tenant, options).await
 }
 
 pub(crate) async fn close<T>(db: Db, out: Result<T, Fail>) -> Result<T, Fail> {
@@ -182,6 +192,40 @@ struct Ended {
 }
 
 impl Runtime {
+    pub async fn rehearse(&self, name: &str, input: Value, call: CallOptions) -> Result<Option<CostEstimate>, ToolError> {
+        let Some(database) = self.0.database.clone() else { return Ok(None) };
+        let work = {
+            let (this, name) = (self.clone(), name.to_owned());
+            async move {
+                let mut call = this.prepare(&name, &input, &call, Origin::default())?;
+                if call.tool.action_class != ActionClass::Reversible {
+                    return Ok(None);
+                }
+                call.covered = true;
+                let db = open_transaction(&database, &call.tenant(), &Self::transaction_of(&call, madops_base_core::db::request_host())).await?;
+                let scope = Scope::new(Some(&db), Arc::default());
+                let out = madops_base_core::outside::rehearsed(this.perform(call, &scope, None)).await;
+                scope.db.unbind();
+                close::<()>(db, Err(Fail::Error(Error::other("rolled back")))).await.ok();
+                match out {
+                    Some(Err(fail)) => Err(fail),
+                    Some(Ok(CallResult::Err(error))) => Err(error.into()),
+                    _ => Ok(lock(&scope.started).as_ref().and_then(|call| call.cost_estimate.clone())),
+                }
+            }
+        };
+        let done = tokio::spawn(madops_base_core::db::REQUEST_HOST.scope(madops_base_core::db::request_host(), work)).await;
+        let error = match done {
+            Ok(Ok(cost)) => return Ok(cost),
+            Ok(Err(Fail::Error(error @ (Error::Tool(_) | Error::Db(_))))) => error,
+            _ => return Ok(None),
+        };
+        match self.failure(Fail::Error(error), name) {
+            CallResult::Err(error) if !matches!(error.code, ErrorCode::Internal | ErrorCode::OperationInProgress | ErrorCode::ApprovalRequired) => Err(error),
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) async fn detachable(
         &self,
         database: &Database,
@@ -198,6 +242,7 @@ impl Runtime {
         };
         let tool = call.tool.name;
         let scope = Scope::new(Some(&db), kept);
+        scope.runs_again.store(call.runs_again, Ordering::SeqCst);
         let (asks, mut asked) = mpsc::unbounded_channel::<Asked>();
         *lock(&scope.detach) = Some(Arc::new(Detacher { tool, mode: Mutex::new(Mode::First(Some(asks))) }));
         let operation = call.operation.clone();
@@ -248,13 +293,14 @@ impl Runtime {
             Ok(false) => Err(Fail::Error(Error::other(format!("{tool} lost its operation's claim inside its own transaction")))),
             Err(error) => Err(Fail::Error(error)),
         };
+        *lock(&scope.rows) = None;
         scope.db.unbind();
         close(db, renewed).await?;
         let beat = match (&operation, lease) {
             (Some(operation), true) => Some(self.heartbeat(tool, claimed_as.clone(), operation.clone(), lease_ms, lease_again.clone())),
             _ => None,
         };
-        let outcome = madops_base_core::money::guarded(work()).await;
+        let outcome = madops_base_core::outside::without_turn(madops_base_core::money::guarded(madops_base_core::outside::in_time(tool, work()))).await;
         if let Some(beat) = beat {
             beat.stop();
         }
@@ -264,11 +310,11 @@ impl Runtime {
             let from_work = out.recorder.held().refused.get(out.refused_at..).map(<[_]>::to_vec).unwrap_or_default();
             *lock(&out.from_work) = from_work;
             let counted = reruns.clone();
-            *lock(&out.rerun) = Some(Arc::new(move |error: &Fail| gives_way(error) && counted.load(Ordering::SeqCst) < OUTSIDE_RERUNS));
+            *lock(&out.rerun) = Some(Arc::new(move |error: &Fail| gives_way(error) && counted.load(Ordering::SeqCst) < RERUNS));
         }
         let kept_outcome = outcome.clone();
         let rest = async {
-            let db = open_transaction(database, &call.tenant(), &options).await.map_err(Fail::Error)?;
+            let db = open_again(database, &call.tenant(), &options).await.map_err(Fail::Error)?;
             scope.db.bind(&db);
             let went_on = async {
                 self.go_on(&db, &call, operation.as_ref()).await?;
@@ -302,8 +348,9 @@ impl Runtime {
             Err(first) => {
                 let mut failed = first;
                 loop {
-                    let rerun = out.clone().filter(|out| out.kept.load(Ordering::SeqCst) && reruns.load(Ordering::SeqCst) < OUTSIDE_RERUNS);
-                    let Some(from) = rerun else {
+                    let rerun = out.clone().filter(|out| out.kept.load(Ordering::SeqCst) && reruns.load(Ordering::SeqCst) < RERUNS);
+                    let turn = rerun.is_none() || !failed.waits_turn() || madops_base_core::outside::wait_turn().await;
+                    let Some(from) = rerun.filter(|_| turn) else {
                         return Err(boxed(|| self.stop(database, &call, operation.as_ref(), lease, &again, out.as_deref(), &claimed_as, failed)).await);
                     };
                     reruns.fetch_add(1, Ordering::SeqCst);
@@ -388,7 +435,7 @@ impl Runtime {
         operation: Option<&Operation>,
         after: &Option<BeforeRelease>,
     ) -> Result<Ended, Fail> {
-        let db = open_transaction(database, &call.tenant(), options).await.map_err(Fail::Error)?;
+        let db = open_again(database, &call.tenant(), options).await.map_err(Fail::Error)?;
         scope.db.bind(&db);
         let ran = async {
             self.go_on(&db, &from.call, operation).await?;
@@ -472,7 +519,7 @@ impl Runtime {
             Ok(None) => error,
             Err(cause) => {
                 self.report(&cause.to_string(), tool);
-                error
+                if operation.is_some() && lease && gives_way(&error) && !matches!(again, Some(Ok(_))) { Fail::Error(Error::Tool(not_finished())) } else { error }
             }
         }
     }
@@ -501,9 +548,12 @@ pub(crate) fn part_of_call(outer: &Prepared, name: &str, as_own: bool) -> Origin
         let listed = matches!(&tool.calls, Some(Calls::Only(names)) if names.contains(&name));
         return Origin { chosen: !listed, ..Origin::default() };
     }
-    let mut part_of = vec![tool.name.to_owned()];
-    part_of.extend(outer.part_of.iter().cloned());
-    Origin { part_of, checked_as: if included { Some(outer.checked_as.clone().unwrap_or_else(|| CheckedAs::of(tool))) } else { None }, ..Origin::default() }
+    Origin {
+        part_of: outer.part_of_inside(),
+        checked_as: if included { Some(outer.checked_as.clone().unwrap_or_else(|| CheckedAs::of(tool))) } else { None },
+        started_with: if included { outer.started_with.clone() } else { None },
+        ..Origin::default()
+    }
 }
 
 struct DetachedCaller {
@@ -555,10 +605,11 @@ impl DetachedCaller {
                 via: stack.clone(),
                 detached: true,
                 guide,
-                held_to_rights_now: outer.held_to_rights_now,
+                held_to_rights_now: outer.held_to_rights_now || options.rights_now,
                 under_grant,
                 through_code: outer.through_code.clone(),
                 code_scopes,
+                held_to: held_inside(outer, &options),
                 ..part_of_call(outer, name, options.as_own_action)
             };
             let call_options = Runtime::call_options_for_nested(outer, tenant.clone(), operation_id.clone(), &options);

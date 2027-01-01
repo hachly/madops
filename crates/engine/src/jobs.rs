@@ -149,7 +149,7 @@ async fn scoped(
         .execute(
             r#"INSERT INTO activity_log_open (account_id, entry_id)
      SELECT a.account_id, a.id FROM activity_log a
-      WHERE a.account_id = $1 AND a.id = $2 AND a.sub_account_id = $3 AND a.principal_kind = $4
+      WHERE a.account_id = $1 AND a.id = $2 AND a.sub_account_id IS NOT DISTINCT FROM $3 AND a.principal_kind = $4
         AND a.principal_id = $5 AND a.on_behalf_of IS NOT DISTINCT FROM $6 ON CONFLICT DO NOTHING"#,
             identity,
         )
@@ -206,7 +206,7 @@ async fn scoped(
     if state == BatchProgress::Finished {
         system(p).await?.execute(r#"DELETE FROM activity_log_open o USING activity_log a
        WHERE o.account_id = a.account_id AND o.entry_id = a.id AND a.account_id = $1 AND a.id = $2
-         AND a.sub_account_id = $3 AND a.principal_kind = $4 AND a.principal_id = $5 AND a.on_behalf_of IS NOT DISTINCT FROM $6"#,identity).await?;
+         AND a.sub_account_id IS NOT DISTINCT FROM $3 AND a.principal_kind = $4 AND a.principal_id = $5 AND a.on_behalf_of IS NOT DISTINCT FROM $6"#,identity).await?;
         job.release().await?;
     }
     Ok(())

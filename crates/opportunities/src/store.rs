@@ -19,14 +19,11 @@ use madops_base::record::{
 use madops_base::tool::{BoxFuture, RoleAction};
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Map, Value, json};
+use madops_base::json::string_of as s;
 
 pub const KIND: &str = "opportunity";
 pub const PIPELINE_KIND: &str = "pipeline";
 pub const MODULE: &str = "opportunities";
-
-fn s(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
 
 fn strings(value: Option<&Value>) -> Option<Vec<String>> {
     value.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
@@ -51,11 +48,20 @@ pub struct StageRow {
     pub color: Value,
     pub probability: Value,
     pub in_reports: bool,
+    pub won: bool,
 }
 
 impl StageRow {
     pub fn to_json(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "color": self.color, "probability": self.probability, "inReports": self.in_reports })
+        let mut out = json!({ "id": self.id, "name": self.name, "color": self.color, "probability": self.probability, "inReports": self.in_reports });
+        if self.won {
+            out["won"] = json!(true);
+        }
+        out
+    }
+
+    pub fn status(&self) -> &'static str {
+        if self.won { "won" } else { "open" }
     }
 }
 
@@ -70,6 +76,7 @@ pub fn stage_row(s: &Value) -> StageRow {
         color: or_null(s.get("color")),
         probability: or_null(s.get("probability")),
         in_reports: s.get("inReports") != Some(&Value::Bool(false)),
+        won: s.get("won") == Some(&Value::Bool(true)),
     }
 }
 
@@ -102,16 +109,18 @@ impl PipelineState {
 pub struct PipelineRow {
     pub id: String,
     pub version: i64,
+    pub created_at: i64,
     pub state: PipelineState,
 }
 
-const PIPELINE_COLUMNS: &str = "id, name, position, stages, visible_to, add_panel, own_probability, deleted_at, version";
+const PIPELINE_COLUMNS: &str = "id, name, position, stages, visible_to, add_panel, own_probability, deleted_at, version, created_at";
 
 fn to_pipeline(row: &Row) -> PipelineRow {
     let stages = row.value("stages");
     PipelineRow {
         id: row.string("id"),
         version: row.i64("version").unwrap_or(0),
+        created_at: row.ms("created_at").unwrap_or(0),
         state: PipelineState {
             name: row.string("name"),
             position: row.i64("position").unwrap_or(0),
@@ -216,7 +225,7 @@ pub fn pipeline_out(p: &PipelineRow) -> Value {
         "name": p.state.name,
         "position": p.state.position,
         "stages": p.state.stages.iter().enumerate().map(|(i, s)| json!({
-            "id": s.id, "name": s.name, "color": s.color, "probability": s.probability, "inReports": s.in_reports, "position": i,
+            "id": s.id, "name": s.name, "color": s.color, "probability": s.probability, "inReports": s.in_reports, "won": s.won, "position": i,
         })).collect::<Vec<_>>(),
         "visibleTo": p.state.visible_to,
         "ownProbability": p.state.own_probability,
@@ -224,11 +233,11 @@ pub fn pipeline_out(p: &PipelineRow) -> Value {
     })
 }
 
-pub fn sees_pipeline(p: &PipelineRow, viewer_id: Option<&str>, admin: bool) -> bool {
+pub fn sees_pipeline(p: &PipelineRow, seen: &RecordVisibility, admin: bool) -> bool {
     match &p.state.visible_to {
         _ if admin => true,
         None => true,
-        Some(list) => viewer_id.is_some_and(|v| list.iter().any(|x| x == v)),
+        Some(list) => seen.viewer_id.as_ref().is_some_and(|v| list.contains(v)) || !seen.is_limited(&p.id, p.created_at),
     }
 }
 
@@ -240,7 +249,7 @@ pub async fn visible_pipeline(ctx: &Ctx, place: &Place, id: &str, lock: bool, tr
     let db = madops_base::record::db_of(ctx)?;
     let p = load_pipeline(db, place, id, lock).await?;
     let Some(p) = p else { return Err(not_found().into()) };
-    if p.state.deleted_at.is_some() != trash || !sees_pipeline(&p, ctx.visibility.viewer_id.as_deref(), admin_here(ctx, place).await?) {
+    if p.state.deleted_at.is_some() != trash || !sees_pipeline(&p, &ctx.visibility, admin_here(ctx, place).await?) {
         return Err(not_found().into());
     }
     Ok(p)
@@ -254,7 +263,7 @@ pub async fn pipelines_seen(ctx: &Ctx, place: &Place, ids: &[String]) -> Result<
         return Ok(ids.iter().cloned().collect());
     }
     let found = load_pipelines(madops_base::record::db_of(ctx)?, place, Some(ids), false).await?;
-    Ok(found.into_iter().filter(|p| sees_pipeline(p, ctx.visibility.viewer_id.as_deref(), false)).map(|p| p.id).collect())
+    Ok(found.into_iter().filter(|p| sees_pipeline(p, &ctx.visibility, false)).map(|p| p.id).collect())
 }
 
 pub async fn stage_anywhere(db: &Db, place: &Place, stage_id: &str) -> Result<Option<StageRow>, Error> {
@@ -817,7 +826,7 @@ pub async fn visible_opportunity(ctx: &Ctx, place: &Place, id: &str, lock: bool,
     if record.owner_id.is_none() || record.owner_id.as_deref() != viewer {
         let p = load_pipeline(db, place, &row.typed.pipeline_id, false).await?;
         let seen = match &p {
-            Some(p) => sees_pipeline(p, viewer, admin_here(ctx, place).await?),
+            Some(p) => sees_pipeline(p, &ctx.visibility, admin_here(ctx, place).await?),
             None => false,
         };
         if !seen {
@@ -827,16 +836,20 @@ pub async fn visible_opportunity(ctx: &Ctx, place: &Place, id: &str, lock: bool,
     Ok((record, row))
 }
 
-pub fn pipeline_limit(viewer_id: Option<String>, place: &Place) -> Where {
-    let place = place.clone();
+pub fn pipeline_limit(seen: &RecordVisibility, place: &Place) -> Where {
+    let (place, viewer_id, then) = (place.clone(), seen.viewer_id.clone(), seen.published.clone());
     Arc::new(move |param: &mut dyn FnMut(Value) -> String| {
         let viewer = param(viewer_id.clone().map_or(Value::Null, Value::String));
         let sub = param(Value::String(place.sub_account_id.clone()));
         let account = param(Value::String(place.account_id.clone()));
+        let since = then.as_ref().map_or(String::new(), |then| {
+            let (at, hidden) = (param(json!(then.at.to_string())), param(json!(then.hidden)));
+            format!(" AND (p.created_at >= to_timestamp({at}::text::bigint / 1000.0) OR p.id = ANY ({hidden}::uuid[]))")
+        });
         format!(
             "(r.id NOT IN (SELECT o.id FROM opportunities o JOIN pipelines p ON p.sub_account_id = o.sub_account_id AND p.account_id = o.account_id AND p.id = o.pipeline_id
                 WHERE o.sub_account_id = {sub}::uuid AND o.account_id = {account}::uuid
-                  AND p.visible_to IS NOT NULL AND NOT coalesce({viewer}::uuid = ANY (p.visible_to), false))
+                  AND p.visible_to IS NOT NULL AND NOT coalesce({viewer}::uuid = ANY (p.visible_to), false){since})
             OR EXISTS (SELECT 1 FROM record_state s WHERE s.sub_account_id = r.sub_account_id AND s.account_id = r.account_id AND s.record_id = r.id
                   AND s.owner_id = {viewer}::uuid))"
         )
@@ -895,6 +908,16 @@ pub async fn open_in_turn(db: &Db, place: &Place, contact_id: &str, pipeline_id:
     open_for(db, place, &contacts, pipeline_id, None).await
 }
 
+pub async fn open_in_all(db: &Db, place: &Place, contact_id: &str) -> Result<Vec<String>, Error> {
+    let sql = "SELECT o.id FROM opportunities o JOIN records r ON r.sub_account_id = o.sub_account_id AND r.account_id = o.account_id AND r.id = o.id
+     WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.contact_id = $3 AND o.status = 'open' AND r.deleted_at IS NULL ORDER BY o.id LIMIT 2";
+    let args = [text(&place.sub_account_id), text(&place.account_id), text(contact_id)];
+    let likely: Vec<String> = rows(db, sql, &args).await?.iter().map(|r| r.string("id")).collect();
+    lock_records(db, place, &likely).await?;
+    lock_contacts_open(db, place, &[Some(contact_id.to_owned())]).await?;
+    Ok(rows(db, sql, &args).await?.iter().map(|r| r.string("id")).collect())
+}
+
 pub async fn sees(ctx: Ctx, place: Place, records: Vec<RecordInfo>) -> Result<HashSet<String>, Error> {
     let shown: Vec<&RecordInfo> = records.iter().filter(|r| can_see(&ctx, Some(&r.id), r.owner_id.as_deref(), &r.follower_ids)).collect();
     let viewer = ctx.visibility.viewer_id.clone();
@@ -918,7 +941,7 @@ pub async fn sees(ctx: Ctx, place: Place, records: Vec<RecordInfo>) -> Result<Ha
     let admin = admin_here(&ctx, &place).await?;
     for r in unowned {
         let p = typed.get(&r.id).and_then(|t| pipelines.get(&t.typed.pipeline_id));
-        if !p.is_some_and(|p| sees_pipeline(p, viewer.as_deref(), admin)) {
+        if !p.is_some_and(|p| sees_pipeline(p, &ctx.visibility, admin)) {
             out.remove(&r.id);
         }
     }
@@ -949,9 +972,8 @@ pub async fn trash_followers(db: Db, place: Place, moved: Vec<TrashMove>) -> Res
         let taken = rows(
             &db,
             "UPDATE opportunities o SET trashed_with = CASE WHEN o.contact_id = ANY ($3::uuid[]) THEN o.contact_id ELSE o.company_id END
-         FROM records r
          WHERE o.sub_account_id = $1 AND o.account_id = $2 AND (o.contact_id = ANY ($3::uuid[]) OR o.company_id = ANY ($3::uuid[]))
-           AND r.sub_account_id = o.sub_account_id AND r.account_id = o.account_id AND r.id = o.id AND r.deleted_at IS NULL
+           AND (SELECT r.deleted_at IS NULL FROM records r WHERE r.sub_account_id = o.sub_account_id AND r.account_id = o.account_id AND r.id = o.id)
          RETURNING o.id, o.trashed_with",
             &[text(&place.sub_account_id), text(&place.account_id), Param::array(&keys)],
         )
@@ -1067,7 +1089,7 @@ pub async fn owner_follow_ons(db: Db, place: Place, changes: Vec<OwnerChange>) -
         let found = rows(
             &db,
             "SELECT o.id, o.contact_id FROM opportunities o
-       JOIN records c ON c.sub_account_id = o.sub_account_id AND c.account_id = o.account_id AND c.id = o.contact_id AND c.deleted_at IS NULL
+       CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = o.sub_account_id AND r.account_id = o.account_id AND r.id = o.contact_id AND r.deleted_at IS NULL OFFSET 0) c
        WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.id = ANY ($3::uuid[])",
             &[text(&place.sub_account_id), text(&place.account_id), Param::array(&opportunities.iter().map(|c| c.id.clone()).collect::<Vec<_>>())],
         )

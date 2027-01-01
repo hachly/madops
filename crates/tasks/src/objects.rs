@@ -16,7 +16,6 @@ pub struct ObjectField {
     pub column: &'static str,
     pub json: bool,
     pub date: bool,
-    pub time: bool,
 }
 
 const fn field(key: &'static str, column: &'static str) -> ObjectField {
@@ -25,7 +24,6 @@ const fn field(key: &'static str, column: &'static str) -> ObjectField {
         column,
         json: false,
         date: false,
-        time: false,
     }
 }
 
@@ -426,9 +424,6 @@ pub static SERIES: ObjectSpec = ObjectSpec {
             ..field("endsOn", "ends_on")
         },
         field("active", "active"),
-        ObjectField {
-            time: true,
-            ..field("nextAt", "next_at")
-        },
+        field("nextAt", "next_at"),
     ],
 };

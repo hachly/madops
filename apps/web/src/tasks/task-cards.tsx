@@ -2,19 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, FieldRow, Icon, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { Badge, Button, Card, FieldRow, Icon, Input, Mono, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { dateOf } from '@mados/shared/local-time';
 import { Link } from '@tanstack/react-router';
-import { Bell, Plus, X } from 'lucide-react';
+import { Bell, Plus, UserRoundPlus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { ReadCache, useApi, useToolQuery } from '../api/api-context.tsx';
+import { today } from '../i18n/format.ts';
+import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useAllowed } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import { taskKind } from '../records/kinds.ts';
 import { UserIdsValue } from '../records/values.tsx';
+import { PeoplePicker } from '../shared/people.tsx';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { useBusinessZone } from '../shared/business-zone.ts';
-import { seenWaits, TASK_READS, type Task } from './shared.tsx';
+import { seenWaits, TASK_READS, useTaskDone, type Task } from './shared.tsx';
 
 export function StatusCard({ task, onSaved }: { task: Task; onSaved: (task: Task | null) => void }) {
   const { t, format } = useApp();
@@ -64,42 +67,41 @@ export function StatusCard({ task, onSaved }: { task: Task; onSaved: (task: Task
   );
 }
 
-export function AssigneesCard({ task, onSaved }: { task: Task; onSaved: (task: Task | null) => void }) {
+export function TaskAssignees({ task }: { task: Task }) {
   const { t } = useApp();
   const api = useApi();
   const change = useChange();
-  const { allowed } = useAllowed(['tasks.update']);
-  const me = api.session.userId;
-  const current = task.assigneeIds;
-  if (current === undefined) return null;
-  const mine = current.includes(me);
-  const assigneeIds = mine ? current.filter((id) => id !== me) : [...current, me];
+  const { canEdit } = useTaskDone();
+  const [saved, setSaved] = useState<Task | null>(null);
+  const [busy, setBusy] = useState(false);
+  const now = saved && saved.version > task.version ? saved : task;
+  const ids = now.assigneeIds;
+  if (ids === undefined) return null;
+  if (!canEdit) return ids.length ? <UserIdsValue ids={ids} /> : null;
+  const assign = async (assigneeIds: string[]) => {
+    setBusy(true);
+    await change({
+      tool: 'tasks.update',
+      input: { id: task.id, version: now.version, assigneeIds },
+      done: t('records.page.saved', { field: t('records.task.field.assignees') }),
+      after: (result) => {
+        setSaved(result);
+        api.cache.invalidate(...TASK_READS);
+      },
+    });
+    setBusy(false);
+  };
   return (
-    <Card title={t('records.task.field.assignees')} data-testid="assignees-card">
-      <div className="flex items-center justify-between gap-2 p-3 text-body text-text">
-        <span data-testid="assignees">
-          <UserIdsValue ids={current} />
-        </span>
-        {allowed?.has('tasks.update') ? (
-          <Button
-            size="sm"
-            onClick={() =>
-              void change({
-                tool: 'tasks.update',
-                input: { id: task.id, version: task.version, assigneeIds },
-                done: mine ? t('tasks.unassigned') : t('tasks.assigned'),
-                after: (result) => {
-                  api.cache.invalidate(...TASK_READS);
-                  onSaved(result);
-                },
-              })
-            }
-          >
-            {mine ? t('tasks.unassignMe') : t('records.owner.assignMe')}
-          </Button>
-        ) : null}
-      </div>
-    </Card>
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="sm" className="min-w-0 text-text-secondary" aria-label={t('tasks.assign', { title: task.title ?? '' })} data-testid="task-assign">
+          {ids.length ? <UserIdsValue ids={ids} /> : <Icon icon={UserRoundPlus} size="sm" />}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 max-w-full">
+        <PeoplePicker label={t('records.task.field.assignees')} value={ids} onChange={(next) => void assign(next)} disabled={busy} />
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -306,15 +308,6 @@ export function RemindersCard({ task, onSaved }: { task: Task; onSaved: (result:
   );
 }
 
-interface Series {
-  id: string;
-  recurrence: { rule: string; timeZone: string; startsOn: string };
-  endsOn: string | null;
-  active: boolean;
-  nextAt: string | null;
-  deletedAt: string | null;
-}
-
 const FREQUENCIES = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'] as const;
 type Frequency = (typeof FREQUENCIES)[number];
 
@@ -324,15 +317,12 @@ export function RepeatCard({ task }: { task: Task }) {
   const api = useApi();
   const change = useChange();
   const { allowed } = useAllowed(['tasks.recurrences.create', 'tasks.recurrences.update', 'tasks.recurrences.delete']);
-  const key = ReadCache.key('tasks.series.made', { taskId: task.id });
-  const [, rerender] = useState(0);
-  useEffect(() => api.cache.subscribe(key, () => rerender((n) => n + 1)), [api.cache, key]);
-  const series = api.cache.get<Series | null>(key)?.data ?? null;
+  const series = task.series ?? null;
   const [frequency, setFrequency] = useState<Frequency>('WEEKLY');
-  const [startsOn, setStartsOn] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startsOn, setStartsOn] = useState<string>(() => task.dueAt ? dateOf(Date.parse(task.dueAt), zone) : today(zone));
 
   if (!series && !allowed?.has('tasks.recurrences.create')) return null;
-  const keep = (result: Series | null) => api.cache.set(key, result && result.deletedAt === null ? result : null);
+  const after = () => api.cache.invalidate(...TASK_READS);
   const frequencyOf = (rule: string) => FREQUENCIES.find((f) => rule.startsWith(`FREQ=${f}`)) ?? 'WEEKLY';
 
   return (
@@ -357,7 +347,7 @@ export function RepeatCard({ task }: { task: Task }) {
                       tool: 'tasks.recurrences.update',
                       input: { id: series.id, active: !series.active },
                       done: series.active ? t('tasks.repeat.pausedDone') : t('tasks.repeat.resumedDone'),
-                      after: (result) => keep(result ?? { ...series }),
+                      after,
                     })
                   }
                 >
@@ -373,7 +363,7 @@ export function RepeatCard({ task }: { task: Task }) {
                       tool: 'tasks.recurrences.delete',
                       input: { id: series.id },
                       done: t('tasks.repeat.stopped'),
-                      after: (result) => keep(result ? null : series),
+                      after,
                     })
                   }
                 >
@@ -391,11 +381,10 @@ export function RepeatCard({ task }: { task: Task }) {
                 tool: 'tasks.recurrences.create',
                 input: { taskId: task.id, recurrence: { rule: `FREQ=${frequency}`, timeZone: zone, startsOn } },
                 done: t('tasks.repeat.made'),
-                after: keep,
+                after,
               });
             }}
           >
-            {task.seriesId ? <p className="text-small text-text-muted">{t('tasks.repeat.partOf')}</p> : null}
             <Select value={frequency} onValueChange={(f) => setFrequency(f as Frequency)}>
               <SelectTrigger aria-label={t('tasks.repeat.frequency')} data-testid="repeat-frequency">
                 <SelectValue />

@@ -2,22 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHmac } from 'node:crypto';
 import { ProviderRefusal, type PaymentProvider, type SubscriptionCheckouts } from '@mados/payment-providers';
-import type { Pool } from 'pg';
-import { eventPaymentAccount } from './tools/events.ts';
 import { defineSeam, type RelayConnector, type RelayFailure, type RelayRefusal, type Seam } from '@mados/relay';
 
 type Account = Pick<PaymentProvider, 'connect' | 'charge' | 'refund' | 'saveCard' | 'startCardSetup' | 'confirmCardSetup'>;
-type Optional = Required<Pick<PaymentProvider, 'checkTaxId' | 'payout' | 'findCharge' | 'cancelCharge' | 'findRefund'>>;
+type Optional = Required<Pick<PaymentProvider, 'payout' | 'findCharge' | 'cancelCharge' | 'findRefund'>>;
 
 export interface RelayedPayments extends Account, Optional {
   currencies(o: { providerAccountId: string }): Promise<readonly string[]>;
   countries(o: Record<string, never>): Promise<readonly string[] | null>;
-  tax(o: Parameters<NonNullable<PaymentProvider['tax']>>[0] & { providerAccountId: string }): Promise<{ amountMicros: number; rateBps: number }>;
+  tax(o: Parameters<NonNullable<PaymentProvider['tax']>>[0] & { providerAccountId: string }): Promise<{ amountMicros: number; rateBps: number; delivery?: boolean }>;
   subscriptionStart: SubscriptionCheckouts['start'];
   subscriptionEnd: SubscriptionCheckouts['end'];
   subscriptionChange: NonNullable<SubscriptionCheckouts['change']>;
+  subscriptionPreview: NonNullable<SubscriptionCheckouts['preview']>;
   subscriptionResume: NonNullable<SubscriptionCheckouts['resume']>;
 }
 
@@ -31,7 +29,6 @@ const METHODS = [
   'currencies',
   'countries',
   'tax',
-  'checkTaxId',
   'payout',
   'findCharge',
   'cancelCharge',
@@ -39,15 +36,9 @@ const METHODS = [
   'subscriptionStart',
   'subscriptionEnd',
   'subscriptionChange',
+  'subscriptionPreview',
   'subscriptionResume',
 ] as const;
-
-export const PAYMENT_EVENT = 'payments.events.receive';
-export interface RelayedPaymentEvent {
-  provider: string;
-  providerAccountId: string;
-  payload: string;
-}
 
 const NOT_FINAL = new Set(['action_required', 'processing', 'pending']);
 
@@ -105,13 +96,12 @@ export function relayPaymentProvider(connector: RelayConnector, options: RelayPa
     signingSecret: options.signingSecret,
     currencies: (providerAccountId) => asked.currencies({ providerAccountId }),
     tax: (o) => (typeof o.providerAccountId === 'string' ? asked.tax({ ...o, providerAccountId: o.providerAccountId }) : Promise.resolve({ amountMicros: 0, rateBps: 0 })),
-    checkTaxId: (o) => asked.checkTaxId(o),
     payout: (o) => asked.payout(o),
     findCharge: (o) => asked.findCharge(o),
     cancelCharge: (o) => asked.cancelCharge(o),
     findRefund: (o) => asked.findRefund(o),
     ...(shape.subscriptions
-      ? { subscriptions: { start: (o) => asked.subscriptionStart(o), end: (o) => asked.subscriptionEnd(o), change: (o) => asked.subscriptionChange(o), resume: (o) => asked.subscriptionResume(o) } }
+      ? { subscriptions: { start: (o) => asked.subscriptionStart(o), end: (o) => asked.subscriptionEnd(o), change: (o) => asked.subscriptionChange(o), preview: (o) => asked.subscriptionPreview(o), resume: (o) => asked.subscriptionResume(o) } }
       : {}),
   };
 }
@@ -131,47 +121,15 @@ export function servedPayments(adapter: PaymentProvider): RelayedPayments {
     currencies: (o) => adapter.currencies(o.providerAccountId),
     countries: () => adapter.countries?.() ?? Promise.resolve(null),
     tax: (o) => adapter.tax?.(o) ?? Promise.resolve({ amountMicros: 0, rateBps: 0 }),
-    checkTaxId: (o) => adapter.checkTaxId?.(o) ?? Promise.resolve(null),
     payout: (o) => adapter.payout?.(o) ?? Promise.reject(new ProviderRefusal('not_offered', `${adapter.title} pays nothing out here.`)),
     findCharge: (o) => adapter.findCharge?.(o) ?? Promise.resolve(null),
     cancelCharge: (o) => adapter.cancelCharge?.(o) ?? Promise.reject(new ProviderRefusal('not_offered', `${adapter.title} calls no charge off here.`)),
     findRefund: (o) => adapter.findRefund?.(o) ?? Promise.resolve(null),
     subscriptionStart: (o) => (subscriptions ? subscriptions.start(o) : Promise.resolve().then(lacks('run subscriptions'))),
-    subscriptionEnd: (o) => (subscriptions ? subscriptions.end(o) : Promise.resolve()),
+    subscriptionEnd: (o) => (subscriptions ? subscriptions.end(o) : Promise.resolve(null)),
     subscriptionChange: (o) => subscriptions?.change?.(o) ?? Promise.resolve({ changed: false }),
+    subscriptionPreview: (o) => subscriptions?.preview?.(o) ?? Promise.resolve().then(lacks('preview a change')),
     subscriptionResume: (o) => subscriptions?.resume?.(o) ?? Promise.resolve({ resumed: false }),
-  };
-}
-
-export interface RelayPaymentEventsOptions {
-  system: Pool;
-  provider: string;
-  providerId: string;
-  secret: (providerAccountId: string) => string;
-  deliver: (body: string) => Promise<Response>;
-  ownAccount?: () => Promise<string | null> | string | null;
-  platformSecret?: string;
-}
-
-export function relayPaymentEvents(options: RelayPaymentEventsOptions): (body: string) => Promise<Response> {
-  return async (body) => {
-    let event: Partial<RelayedPaymentEvent>;
-    try {
-      event = JSON.parse(body) as Partial<RelayedPaymentEvent>;
-    } catch {
-      return Response.json({ error: 'The event is not JSON.' }, { status: 400 });
-    }
-    if (event.provider !== options.provider || typeof event.providerAccountId !== 'string' || event.providerAccountId === '' || typeof event.payload !== 'string') {
-      return Response.json({ error: 'The event names no connected account.' }, { status: 400 });
-    }
-    if (options.ownAccount !== undefined && (await options.ownAccount()) === event.providerAccountId) {
-      const signature = createHmac('sha256', options.platformSecret ?? options.secret(PLATFORM_PAYMENT_ACCOUNT)).update(event.payload, 'utf8').digest('hex');
-      return options.deliver(JSON.stringify({ provider: options.providerId, paymentAccountId: PLATFORM_PAYMENT_ACCOUNT, payload: event.payload, signature }));
-    }
-    const paymentAccountId = await eventPaymentAccount(options.system, options.providerId, event.providerAccountId);
-    if (paymentAccountId === null) return Response.json({ data: { applied: false } });
-    const signature = createHmac('sha256', options.secret(event.providerAccountId)).update(event.payload, 'utf8').digest('hex');
-    return options.deliver(JSON.stringify({ provider: options.providerId, paymentAccountId, payload: event.payload, signature }));
   };
 }
 

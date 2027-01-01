@@ -10,16 +10,16 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::json::iso_ms;
-use madops_base::kit::usage::{UsageWhere, record_usage};
+use madops_base::kit::{UsageWhere, hide_secrets, record_usage};
 use madops_base::params;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, json_object, one, place_of, record_tool};
-use madops_base::seams::engine::{dispatch_prepared, dispatch_ref, dispatch_settlement};
+use madops_base::seams::engine::{SENDER_REFUSED, dispatch_prepared, dispatch_ref, dispatch_settlement};
 use madops_base::shared::email::normalise_email;
 use madops_base::shared::hidden_addresses::{CopyRole, copy_stopped};
 use madops_base::shared::js;
 use madops_base::shared::still_due::{STILL_DUE_TOOLS, StillDue, still_due_stop};
 use madops_base::shared::wall_clock::{OpenHours, is_time_zone, shut_until};
-use madops_base::shared::wallet_refusal::{is_wallet_refusal, wallet_not_sent};
+use madops_base::shared::wallet_refusal::{is_wallet_refusal, is_wallet_stop, wallet_not_sent, wallet_stop};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
 use madops_base::z;
@@ -27,19 +27,22 @@ use serde_json::{Map, Value, json};
 
 use crate::common::{call_tool, pass_up, take_email_message};
 use crate::objects::{EMAIL, load_row, log_change_json};
+use crate::schemas::BLOCK_REASONS;
 use crate::sync::{MailboxRef, mailbox_waits};
-use crate::tools::domains::{can_send, domain_by_name, warm_up_wait};
+use crate::tools::domains::{can_send, domain_by_name};
 use crate::tools::sending::{CANCELLED_DETAIL, EMAIL_ITEM, consent_why, dispatch_channel, email_charge, email_consent, recipients_of, send_gate, GateInput};
 
 const BULK_SENDING: &str = "records.bulk.sending";
+const MESSAGE_GET: &str = "conversations.messages.get";
+const SEND_WINDOW_CHECK: &str = "conversations.send-window.check";
+const OUTSIDE_HOURS: &str = "Held: outside the hours its send goes in; it goes at their next opening.";
 const TAKEN_BACK: &str = "This mailbox's sign-in was taken back, so nothing can be sent from it; sign in again to reconnect it.";
-const BLOCK_REASONS: [&str; 7] = ["consent", "unsubscribed", "suppressed", "wallet-empty", "invalid-address", "health-paused", "warm-up"];
 
 fn gate_reason(code: Option<&str>) -> &'static str {
     match code {
-        None => "",
+        None | Some(SENDER_REFUSED) => "",
         Some("withdrawn") => "unsubscribed",
-        Some(c) if c == "wallet-empty" || is_wallet_refusal(Some(c)) => "wallet-empty",
+        Some(c) if is_wallet_refusal(Some(c)) => wallet_stop(c),
         Some(_) => "consent",
     }
 }
@@ -55,7 +58,7 @@ fn list(v: &Value, key: &str) -> Vec<String> {
 fn copy_consent_stop(email: &Value, input: &Value) -> Option<String> {
     let named = input.get("destination").and_then(|d| d.get("email")).and_then(Value::as_str)?;
     let code = input.get("code").and_then(Value::as_str)?;
-    if code == "consent-unchecked" || is_wallet_refusal(Some(code)) || code == "wallet-empty" {
+    if code == "consent-unchecked" || is_wallet_refusal(Some(code)) {
         return None;
     }
     let address = normalise_email(named).unwrap_or_else(|| named.to_owned());
@@ -133,18 +136,28 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(stopped("cancelled", reason));
     }
     if let (Some(job_id), Some(contact_id)) = (email.get("bulk_job_id").and_then(Value::as_str), email.get("contact_id").and_then(Value::as_str)) {
-        let read = call_tool(&ctx, BULK_SENDING, json!({ "jobId": job_id, "recordId": contact_id }), None).await?;
-        if let CallResult::Ok { data: job, .. } = read {
+        if let Some(job) = call_tool(&ctx, BULK_SENDING, json!({ "jobId": job_id, "recordId": contact_id }), None).await?.answered_or(&[ErrorCode::NotFound])? {
             if job.get("status").and_then(Value::as_str) == Some("cancelled") {
-                return Ok(stopped("cancelled", CANCELLED_DETAIL.into()));
+                let message = call_tool(&ctx, MESSAGE_GET, json!({ "id": email.get("message_id") }), None).await?.answered_or(&[ErrorCode::NotFound])?;
+                let sent_again = message.is_some_and(|m| m["statusHistory"].as_array().is_some_and(|h| h.iter().any(|x| x["status"] == "blocked")));
+                if !sent_again {
+                    return Ok(stopped("cancelled", CANCELLED_DETAIL.into()));
+                }
             }
             if let (Some(hours), Some(zone)) = (job.get("hours").filter(|h| h.is_object()), job.get("zone").and_then(Value::as_str)) {
                 if is_time_zone(zone) {
                     let days: HashSet<i64> = hours.get("days").and_then(Value::as_array).map(|d| d.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
                     let window = OpenHours { opens: s(hours, "opens"), closes: s(hours, "closes") };
                     if let Some(opens) = shut_until(Some(window), &HashSet::new(), zone, ctx.now(), Some(&days)) {
-                        return Ok(later(iso_ms(opens), "Held: outside the hours its send goes in; it goes at their next opening."));
+                        return Ok(later(iso_ms(opens), OUTSIDE_HOURS));
                     }
+                }
+            } else if status == "held" && s(&email, "purpose") == "marketing" {
+                let ask = json!({ "purpose": "marketing", "contactId": contact_id, "at": iso_ms(ctx.now()), "uncapped": true });
+                if let Some(data) = call_tool(&ctx, SEND_WINDOW_CHECK, ask, None).await?.answered()?
+                    && let Some(opens) = data["until"].as_str()
+                {
+                    return Ok(later(opens.to_owned(), OUTSIDE_HOURS));
                 }
             }
         }
@@ -173,7 +186,7 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
             &ctx,
             db,
             &place,
-            GateInput { to: &to_all, cc: &cc, bcc: &bcc, contact_id: email.get("contact_id").and_then(Value::as_str), purpose: &purpose, topic: email.get("topic").and_then(Value::as_str), leaving: true },
+            GateInput { to: &to_all, cc: &cc, bcc: &bcc, contact_id: email.get("contact_id").and_then(Value::as_str), purpose: &purpose, topic: email.get("topic").and_then(Value::as_str), leaving: true, trashed: false },
         )
         .await?;
         if let Some(stop) = gate.stop {
@@ -183,11 +196,6 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
             if via == "ours" && purpose == "marketing" && !d.value("marketing_paused_at").is_null() {
                 let detail = format!("Held: marketing email from {} is paused for sending health. {}", d.string("domain"), d.str("paused_reason").unwrap_or_default());
                 return Ok(stopped("held:health-paused", js::trim(&detail).to_owned()));
-            }
-            if via == "ours" && purpose == "marketing" && status == "held" {
-                if let Some(wait) = warm_up_wait(db, &place, d, s(&email, "id"), s(&email, "created_at"), ctx.now()).await? {
-                    return Ok(later(wait, &format!("Held: {} is warming up and has sent today's emails; it goes on a later day.", d.string("domain"))));
-                }
             }
         }
     }
@@ -364,9 +372,10 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if sets.is_empty() {
         set(&mut sets, "status_detail", email.get("status_detail").cloned().unwrap_or(Value::Null));
     }
-    if sets.iter().find(|(c, _, _)| *c == "block_reason").map(|(_, _, v)| v.as_str()) != Some(Some("wallet-empty")) {
+    if !is_wallet_stop(sets.iter().find(|(c, _, _)| *c == "block_reason").and_then(|(_, _, v)| v.as_str())) {
         set(&mut sets, "send_html", Value::Null);
         set(&mut sets, "send_text", Value::Null);
+        set(&mut sets, "subject", json!(hide_secrets(s(&email, "subject"))));
     }
     let assignments: Vec<String> = sets.iter().enumerate().map(|(i, (c, _, _))| format!("{c} = ${}", i + 4)).collect();
     let mut params: Vec<Param> = vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(s(&email, "id"))];
@@ -407,7 +416,7 @@ async fn settle(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn dispatch_tools() -> Vec<Tool> {
     let mut platform_calls: Vec<&'static str> = STILL_DUE_TOOLS.to_vec();
-    platform_calls.push(BULK_SENDING);
+    platform_calls.extend([BULK_SENDING, MESSAGE_GET, SEND_WINDOW_CHECK]);
     let prepare_tool = record_tool(Tool {
         name: "email.dispatch.prepare",
         title: "Prepare a queued email to go",

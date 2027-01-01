@@ -11,7 +11,7 @@ use madops_base::js::js_keys;
 use madops_base::json::JsonObject;
 use madops_base::params;
 use madops_base::record::{
-    ColumnTargets, FieldDef, FilePut, IMPORT_UNDONE_SQL, ImportTable, MappedColumn, NewLink, Place, RejectedFile, RejectedRow, RowResult, SharedState,
+    CellReader, ColumnTargets, FieldDef, FilePut, IMPORT_UNDONE_SQL, ImportTable, MappedColumn, NewLink, Place, RejectedFile, RejectedRow, RowResult, SharedState,
     StoredFields, acting_user, add_links, add_rejected_file, apply_values, changed, check_required, column_index, db_of, default_owner, find_records,
     hidden_keys, invalid, json_object, link_snapshot, load_fields, load_link_label, mapped_column, not_found, nothing_imported, one, place_of,
     read_import_file, record_lines, reindex, require_kind_right, require_right, resolve_kind, row_cells, row_reason, rows, state_of,
@@ -284,6 +284,21 @@ async fn plan(
                 }
             }
         }
+        if clash.is_none() && update_existing && !unique.iter().any(|d| fields.get(&d.id).is_some_and(|v| !v.is_null())) {
+            let named = defs.iter().find(|d| d.id == object.name_field_id).and_then(|d| Some((d, fields.get(&d.id)?)));
+            if let Some((def, value)) = named
+                && let Some(holder) = value_holder(db, p, object, def, value, &[]).await?
+                && find_records(db, p, std::slice::from_ref(&holder), false).await?.get(&holder).is_some_and(|r| seen(ctx, r))
+            {
+                if let Some(earlier) = updating.get(&holder) {
+                    clash = Some(format!("Row {earlier} already updates this Record."));
+                } else if value_holder(db, p, object, def, value, std::slice::from_ref(&holder)).await?.is_some() {
+                    clash = Some(format!("Several {} are called \"{}\", so this row does not say which to update.", object.plural, shown(value)));
+                } else {
+                    matched = Some(holder);
+                }
+            }
+        }
         if let Some(reason) = clash {
             import.reject(row, reason);
             continue;
@@ -418,9 +433,10 @@ pub async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let defs = load_fields(db, &p, Some(&kind), Default::default()).await?;
     let hidden = hidden_keys(&defs, &ctx.visibility);
     let (columns, links) = mapping(db, &p, &object, &table.header, &json_object(&input["mapping"]), &defs, &hidden).await?;
+    let reader = CellReader::load(db, &p, input.get("dateOrder")).await?;
     let mut parsed = Vec::new();
     for cells in &table.lines {
-        let given = row_cells(cells, &columns).custom.into_iter().map(|(k, s)| (k, Value::String(s))).collect();
+        let given = reader.values(&defs, &row_cells(cells, &columns).custom);
         let fields = apply_values(&defs, &JsonObject::new(), &given, &hidden, "fields")
             .and_then(|fields| check_required(&defs, &fields, "fields", None).map(|_| fields));
         parsed.push(match fields {

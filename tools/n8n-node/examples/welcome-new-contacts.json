@@ -1,0 +1,135 @@
+{
+  "name": "Welcome new madOps Contacts",
+  "nodes": [
+    {
+      "id": "6f0b5c1e-3a52-4d0e-9a51-0d1c5b7e2f01",
+      "name": "madOps Trigger",
+      "type": "n8n-nodes-madops.madopsTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "events": [
+          "contact.created"
+        ]
+      },
+      "webhookId": "6f0b5c1e-3a52-4d0e-9a51-0d1c5b7e2f11"
+    },
+    {
+      "id": "6f0b5c1e-3a52-4d0e-9a51-0d1c5b7e2f02",
+      "name": "Get the Contact",
+      "type": "n8n-nodes-madops.madops",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "resource": "contact",
+        "operation": "get",
+        "subAccountId": "={{ $json.subAccountId }}",
+        "contactId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.data.id }}"
+        }
+      }
+    },
+    {
+      "id": "6f0b5c1e-3a52-4d0e-9a51-0d1c5b7e2f03",
+      "name": "Tag as new",
+      "type": "n8n-nodes-madops.madops",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "contact",
+        "operation": "addTag",
+        "subAccountId": "={{ $('madOps Trigger').item.json.subAccountId }}",
+        "contactId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.id }}"
+        },
+        "tags": "new-lead"
+      }
+    },
+    {
+      "id": "6f0b5c1e-3a52-4d0e-9a51-0d1c5b7e2f04",
+      "name": "Create a follow-up Task",
+      "type": "n8n-nodes-madops.madops",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "subAccountId": "={{ $('madOps Trigger').item.json.subAccountId }}",
+        "title": "=Call {{ $('Get the Contact').item.json.firstName || 'the new Contact' }}",
+        "additionalFields": {
+          "recordIds": "={{ $('Get the Contact').item.json.id }}",
+          "dueAt": "={{ $now.plus({ days: 1 }) }}"
+        }
+      }
+    },
+    {
+      "id": "6f0b5c1e-3a52-4d0e-9a51-0d1c5b7e2f05",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -240
+      ],
+      "parameters": {
+        "width": 840,
+        "height": 190,
+        "content": "## Welcome new madOps Contacts\nWhen a Contact is created, this tags them and makes a Task to call them tomorrow.\n\n1. Choose your **madOps API** credential in each madOps node.\n2. Set `WEBHOOK_URL` to an https address if you host n8n yourself.\n3. Publish the workflow (older n8n: activate it), then create a Contact in madOps."
+      }
+    }
+  ],
+  "connections": {
+    "madOps Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get the Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get the Contact": {
+      "main": [
+        [
+          {
+            "node": "Tag as new",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag as new": {
+      "main": [
+        [
+          {
+            "node": "Create a follow-up Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

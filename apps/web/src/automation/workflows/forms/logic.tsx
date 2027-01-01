@@ -9,11 +9,12 @@ import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { contactKind } from '../../../records/kinds.ts';
 import { allFields } from '../../../records/values.tsx';
+import { FactPicker } from '../../../shared/fact-picker.tsx';
 import { MergeFieldPicker } from '../../../shared/merge-fields.tsx';
 import { stepChoiceWords } from '../graph.ts';
 import { Choice, Field, lines, str, TextField, type FormProps } from './fields.tsx';
 
-const GOALS = ['tag', 'booking', 'click', 'reply'] as const;
+const GOALS = ['tag', 'booking', 'purchase', 'click', 'reply'] as const;
 
 export function GoalForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
@@ -21,10 +22,25 @@ export function GoalForm({ step, set, readOnly }: FormProps) {
   const goal = condition.event && (GOALS as readonly string[]).includes(condition.event) ? (condition.event as (typeof GOALS)[number]) : 'tag';
   return (
     <>
-      <Choice label={t('automation.panel.goal.type')} value={goal} options={GOALS} disabled={readOnly} words={(g) => t(`automation.panel.goal.is.${g}` as MessageKey)} onChange={(g) => set({ condition: g === 'tag' ? { tag: condition.tag ?? '' } : { event: g } }, false)} />
+      <Choice label={t('automation.panel.goal.type')} value={goal} options={GOALS} disabled={readOnly} words={(g) => t(`automation.panel.goal.is.${g}` as MessageKey)} onChange={(g) => set({ condition: g === 'tag' ? { tag: condition.tag ?? '' } : { event: g }, productId: undefined, offerId: undefined }, false)} />
       {goal === 'tag' ? (
         <Field label={t('automation.panel.goalTag')}>
           {(id) => <TagPicker id={id} value={condition.tag || null} creatable disabled={readOnly} text={{ label: t('automation.panel.goalTag') }} onChange={(tag) => set({ condition: { tag: tag ?? '' } }, false)} />}
+        </Field>
+      ) : null}
+      {goal === 'purchase' ? (
+        <Field label={t('automation.panel.goalBought')}>
+          {(id) => (
+            <FactPicker
+              id={id}
+              of="bought"
+              label={t('automation.panel.goalBought')}
+              placeholder={t('automation.panel.goalAnything')}
+              value={str(step['productId']) || str(step['offerId']) || null}
+              disabled={readOnly}
+              onChange={(item, kind) => set({ productId: kind === 'product' ? (item ?? undefined) : undefined, offerId: kind === 'offer' ? (item ?? undefined) : undefined }, false)}
+            />
+          )}
         </Field>
       ) : null}
       <Choice
@@ -117,7 +133,7 @@ export function FormatterForm({ step, set, readOnly }: FormProps) {
             id={id}
             options={fields}
             value={writeTo || null}
-            valueLabel={fields.find((f) => f.id === writeTo)?.label ?? writeTo}
+            {...(custom ? { valueLabel: t('automation.trigger.gone') } : {})}
             disabled={readOnly}
             onValueChange={(key) => set({ writeTo: key ?? undefined }, false)}
             text={{ label: t('automation.panel.formatterWriteTo'), placeholder: t('automation.panel.formatterWriteToNone'), search: t('automation.panel.cond.searchFields'), empty: t('automation.panel.cond.noFields'), clear: t('automation.panel.formatterWriteToClear') }}

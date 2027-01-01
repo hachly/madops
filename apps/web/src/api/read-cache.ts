@@ -43,7 +43,6 @@ function indexRows(prev: readonly unknown[], next: readonly unknown[]): Map<stri
 function keepEqual(prev: unknown, next: unknown): unknown {
   if (prev === next) return prev;
   if (Array.isArray(prev) && Array.isArray(next)) {
-    // A shifted page may contain the same records at new positions.
     let rows: Map<string, unknown> | null | undefined;
     const out = next.map((item: unknown, i) => {
       const at: unknown = prev[i];
@@ -77,12 +76,16 @@ const HELD_BY: Readonly<Record<string, readonly string[]>> = {
   'brands.menu.get': ['session.boot'],
 };
 
+const ASKS_OUTSIDE = new Set<string>(['sentry.projects.list', 'linear.connections.places', 'notion.connections.places', 'notion.databases.list', 'notion.databases.get'] satisfies ToolName[]);
+
 const INDEPENDENT_OF_INBOX = new Set<string>([
   'session.boot', 'session.get', 'menu.layout.get', 'menu.pins.get', 'users.preferences.get',
-  'users.list', 'auth.email-confirmation.get', 'scripts.list', 'conversations.team-chats.list',
+  'users.list', 'auth.email-confirmation.get', 'handovers.offered', 'scripts.list', 'conversations.team-chats.list',
   'contacts.layout.get', 'custom-fields.list', 'merge-fields.list', 'own-providers.list', 'channels.list',
   'records.link-labels.list', 'links.list', 'payments.links.list',
 ] satisfies ToolName[]);
+
+export const BAR_READS = ['notifications.list', 'needs-attention.list'] as const satisfies readonly ToolName[];
 
 export type LiveChangeScope = 'all' | 'workflow' | 'email-and-message' | 'inbox';
 
@@ -264,8 +267,9 @@ export class ReadCache {
     return refreshed;
   }
 
-  changedLive(scope: LiveChangeScope = 'all', refreshed?: ReadonlySet<string>): void {
+  changedLive(scope: LiveChangeScope = 'all', refreshed?: ReadonlySet<string>, later: readonly ToolName[] = []): void {
     const unaffected = (key: string): boolean => {
+      if (ASKS_OUTSIDE.has(toolOf(key)) || later.some((name) => key.startsWith(`${name} `))) return true;
       if (refreshed?.has(key) && (this.#loads.has(key) || this.#entries.get(key)?.at)) return true;
       if ((scope === 'inbox' || scope === 'email-and-message') && INDEPENDENT_OF_INBOX.has(toolOf(key))) return true;
       if (scope === 'workflow' && key.startsWith('calendars.list ')) return true;

@@ -5,16 +5,17 @@
 import { Badge, Button, Icon, Mono, Notice, PageHeader, Skeleton } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, Blocks, ChartColumn, ChartNoAxesCombined, Code, Cookie, GitBranch, Languages, CornerDownRight, Database, ExternalLink, FileText, Globe, History, Newspaper, Package, Palette, Plus, SearchCheck, Video, type LucideIcon } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { Unparked, useParked } from '../../shell/parked.tsx';
-import { BackToList, StatusBadge } from '../common.tsx';
+import { BackToList, StatusBadge, PartButton } from '../common.tsx';
 import { FormProject } from '../forms/form-page.tsx';
 import { FORM_TYPES, type Project } from '../types.ts';
 import { ProjectTitle } from '../projects/rename.tsx';
+import { UnheardForms } from '../projects/unheard-forms.tsx';
 import { UploadSite } from '../projects/upload.tsx';
 import { ProjectActions } from './actions.tsx';
 import { BlocksPart } from './blocks.tsx';
@@ -131,6 +132,11 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
           <Notice tone="warning" title={t('sites.project.notes')} description={project.notes.join(' ')} data-testid="project-notes" />
         </div>
       ) : null}
+      {project.unheardForms.length > 0 ? (
+        <div className="px-4 pt-3 md:px-6">
+          <UnheardForms project={project} />
+        </div>
+      ) : null}
       {project.live?.sendLimit ? (
         <div className="px-4 pt-3 md:px-6">
           <Notice tone="info" title={t('sites.project.agentPublished')} description={t('sites.project.agentPublishedDescription')} />
@@ -205,16 +211,3 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
   );
 }
 
-function PartButton({ current, onClick, testId, children }: { current: boolean; onClick: () => void; testId: string; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-current={current ? 'page' : undefined}
-      onClick={onClick}
-      data-testid={testId}
-      className={current ? 'flex w-full items-center gap-2 rounded-md bg-selected px-2 py-1.5 text-text' : 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-text-secondary hover:bg-hover hover:text-text'}
-    >
-      {children}
-    </button>
-  );
-}

@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::json::parse_instant_ms;
 use madops_base::reservations::{HeldItem, HoldRef, Money, ReservationRoutes, Reservations, ReserveAsk, Reserved};
-use madops_base::seams::declared::wallet::{Amount, BigInt, ClientUnitsAsk, RebillAsk, UnitsAsk, UsageAsk, UsageCost, UsagePricing};
-use madops_base::shared::wallet_refusal::wallet_refused;
+use madops_base::seams::declared::wallet::{Amount, BigInt, ClientUnitsAsk, ClientWallet, KindPrice, RebillAsk, UnitsAsk, UsageAsk, UsageCost, UsagePricing};
+use madops_base::shared::wallet_refusal::{AGENCY_WALLET_EMPTY, wallet_refused};
 use madops_base::tenant::TenantContext;
 use madops_base::tool::GuidePrice;
 
@@ -19,7 +20,9 @@ use crate::follower::{ensure_wallet, shown_prices};
 use crate::money::M;
 use crate::prices::token_items;
 use crate::slice::{ReserveRequest, ReserveResult, UsageReport};
+use crate::tools::common::{m_of, migrator, text_of};
 use crate::tools::settings::cap_passed;
+use crate::tools::views::ledger_currency;
 use crate::wallet::{Wallet, default_config, refusal_message};
 
 const USD: &str = "USD";
@@ -75,7 +78,7 @@ impl WalletReservations {
         let priced: R<()> = (|| {
             let version = book.version_at(deps.now())?;
             let items = match token_items(ask.item) {
-                Some((a, b)) => vec![a.to_owned(), b.to_owned()],
+                Some((a, b)) => vec![a, b],
                 None => vec![ask.item.to_owned()],
             };
             for item in items {
@@ -92,7 +95,7 @@ impl WalletReservations {
         let units = big(ask.units)?;
         let capped = named.is_some() && !inbound(ask.item);
         if capped {
-            let adding = w.estimate(&sub, ask.item, units).await?;
+            let adding = w.estimate(account_id, ask.item, units).await?;
             if let Some(over) = cap_passed(deps, account_id, &sub, adding).await? {
                 return Ok(refused(over));
             }
@@ -126,6 +129,7 @@ impl WalletReservations {
             again += 1;
         }
         let id = match r {
+            ReserveResult::Refused { reason: "wallet_empty" | "account_paused", .. } if named.is_some() && w.is_agency(account_id).await? => return Ok(refused(AGENCY_WALLET_EMPTY)),
             ReserveResult::Refused { reason, .. } => return Ok(refused(reason)),
             ReserveResult::Held { reservation_id, .. } => reservation_id,
         };
@@ -183,8 +187,8 @@ impl Reservations for WalletReservations {
         w.reload_prices().await?;
         let at = w.now();
         let book = w.prices.now();
-        let priced = token_items(hold.item).map_or(hold.item, |(a, _)| a);
-        let provider = book.provider(priced, book.version_at(at)?)?;
+        let priced = token_items(hold.item).map_or_else(|| hold.item.to_owned(), |(a, _)| a);
+        let provider = book.provider(&priced, book.version_at(at)?)?;
         w.settle(UsageReport {
             sub_account_id: sub,
             op_id: format!("{}:released", hold.key),
@@ -228,13 +232,14 @@ impl Reservations for WalletReservations {
         })
     }
 
-    async fn estimate(&self, tenant: &TenantContext, sub_account_id: Option<&str>, item: &str, units: f64) -> Option<Result<Option<Money>, Error>> {
+    async fn estimate(&self, tenant: &TenantContext, _sub_account_id: Option<&str>, item: &str, units: f64) -> Option<Result<Option<Money>, Error>> {
         let found = async {
-            let (w, sub) = self.prepared(tenant, sub_account_id).await?;
+            let w = self.deps.service()?;
+            w.reload_prices().await?;
             if !w.holdable(item, w.now()) {
                 return Ok(None);
             }
-            Ok::<_, crate::db::Fail>(Some(usd(w.estimate(&sub, item, big(units)?).await?)))
+            Ok::<_, crate::db::Fail>(Some(usd(w.estimate(&tenant.account_id, item, big(units)?).await?)))
         }
         .await;
         Some(found.map_err(Error::from))
@@ -321,6 +326,8 @@ fn numbers(prices: Vec<Option<M>>) -> Vec<Option<f64>> {
     prices.into_iter().map(|p| p.map(|p| p as f64)).collect()
 }
 
+const EVERYDAY: M = 1_000_000;
+
 #[async_trait]
 impl UsagePricing for WalletPricing {
     async fn convert_micros(&self, micros: i64, from: &str, to: &str) -> Result<Option<i64>, Error> {
@@ -348,10 +355,30 @@ impl UsagePricing for WalletPricing {
         })
     }
 
+    async fn covers(&self, account_id: &str, sub_account_id: &str, item: &str, units: f64) -> Result<bool, Error> {
+        let w = self.deps.service()?;
+        ensure_wallet(&w, account_id, sub_account_id).await?;
+        w.reload_prices().await?;
+        if !w.covers(account_id, sub_account_id, item, big(units)?).await? {
+            return Ok(false);
+        }
+        let adding = w.estimate(account_id, item, big(units)?).await?;
+        Ok(cap_passed(&self.deps, account_id, sub_account_id, adding).await?.is_none())
+    }
+
+    async fn short(&self, account_id: &str, asks: &[(String, UnitsAsk)]) -> Result<Vec<(Option<bool>, Option<bool>)>, Error> {
+        let w = self.loaded().await?;
+        let asks = asks.iter().map(|(sub, ask)| Ok((sub.clone(), ask.item.clone(), big(ask.units)?))).collect::<Result<Vec<_>, Error>>()?;
+        Ok(w.short(account_id, &asks, EVERYDAY).await?)
+    }
+
     async fn rebilled(&self, account_id: &str, asks: &[RebillAsk]) -> Result<Vec<Option<f64>>, Error> {
         let w = self.loaded().await?;
-        let asks: Vec<(String, f64, String)> = asks.iter().map(|a| (a.item.clone(), a.markup_bps, a.currency.clone())).collect();
-        Ok(numbers(w.markup_prices(account_id, &asks).await?))
+        let mut priced = Vec::new();
+        for a in asks {
+            priced.push((a.item.clone(), big(a.units)?, a.markup_bps as i64, a.currency.clone()));
+        }
+        Ok(numbers(w.markup_prices(account_id, &priced).await?))
     }
 
     async fn ours(&self, account_id: &str, asks: &[UnitsAsk]) -> Result<Vec<Option<f64>>, Error> {
@@ -363,10 +390,40 @@ impl UsagePricing for WalletPricing {
         Ok(numbers(w.our_prices(account_id, &priced).await?))
     }
 
+    async fn kind_prices(&self, account_id: &str, kind: &str, markup: Option<(i64, String)>) -> Result<Vec<KindPrice>, Error> {
+        let w = self.loaded().await?;
+        let found = w.kind_prices(account_id, kind, markup).await?;
+        Ok(found.into_iter().map(|(item, per, ours, theirs)| KindPrice { item, per: per as i64, ours: ours as f64, theirs: theirs.map(|t| t as f64) }).collect())
+    }
+
+    async fn imported(&self, prefix: &str) -> Result<Vec<String>, Error> {
+        let w = self.loaded().await?;
+        Ok(w.prices.now().imported_under(prefix, w.now()))
+    }
+
     async fn client(&self, account_id: &str, sub_account_id: &str, asks: &[ClientUnitsAsk]) -> Result<Option<Vec<Option<Amount>>>, Error> {
         let w = self.deps.service()?;
         let asks: Vec<(String, f64, Option<f64>)> = asks.iter().map(|a| (a.item.clone(), a.units, a.units_out)).collect();
         let shown = shown_prices(&w, account_id, sub_account_id, &asks).await?;
         Ok(shown.map(|prices| prices.into_iter().map(|p| p.map(|(amount, currency)| Amount { amount_micros: amount as i64, currency })).collect()))
+    }
+
+    async fn client_wallets(&self, account_id: &str, sub_account_ids: &[String]) -> Result<Vec<ClientWallet>, Error> {
+        let found = migrator(&self.deps)?
+            .query(
+                "select b.sub_account_id, b.available::text, b.ledger,
+                    exists (select 1 from wallet.auto_recharge a where a.account_id = b.account_id and a.sub_account_id = b.sub_account_id and a.is_on and a.stopped_reason is null) as refills
+               from wallet.balance_row b where b.kind = 'sub_wallet' and b.account_id = $1 and b.sub_account_id = any($2::uuid[])",
+                &[Param::from(account_id), Param::array(sub_account_ids)],
+            )
+            .await?;
+        Ok(found
+            .iter()
+            .map(|r| ClientWallet {
+                sub_account_id: text_of(r, "sub_account_id"),
+                available: Amount { amount_micros: m_of(r, "available") as i64, currency: ledger_currency(&text_of(r, "ledger"), account_id) },
+                refills: r.bool("refills") == Some(true),
+            })
+            .collect())
     }
 }

@@ -35,7 +35,7 @@ export interface MediaFolder {
 
 export interface MediaFileDetail extends MediaFile {
   link: Link;
-  usedIn: { kind: string; id: string; name: string }[];
+  usedIn: { kind: string; id: string; name: string }[] | null;
   versions: { version: number; size: number; width: number | null; height: number | null; createdAt: string; current: boolean }[];
 }
 

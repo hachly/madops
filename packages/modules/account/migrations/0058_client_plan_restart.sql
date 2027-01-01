@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none all four new nullable columns default to NULL; every insert and update from the running release satisfies the all-null case.
 ALTER TABLE plan_subscriptions
   ADD COLUMN restart_from_id uuid,
   ADD COLUMN restart_origin_id uuid,

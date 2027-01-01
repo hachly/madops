@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone, isE164 } from '@mados/shared/phone';
 import { EmptyState, Sheet, SheetContent } from '@mados/ui';
 import { SearchX } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useState, type ComponentProps } from 'react';
@@ -9,9 +10,11 @@ import { useApi, type Query } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { preloadable, savingData } from '../routes/intent.ts';
 import { contactPanel, DESKTOP_CONTACT } from '../routes/screens.ts';
+import { AlsoInChat } from './also-in-chat.tsx';
 import { Composer } from './composer.tsx';
+import { MaybeSameHere } from './maybe-same.tsx';
 import { Thread, ThreadHeader } from './thread.tsx';
-import { GONE, type Conversation, type Message } from './types.ts';
+import { GONE, type Conversation, type Message, type OpenedConversation } from './types.ts';
 
 const ContactDetails = preloadable(contactPanel).View;
 
@@ -39,7 +42,7 @@ function DesktopContact({ conversation, subAccountId }: { conversation: Conversa
   return shown ? <ContactPanel conversation={conversation} subAccountId={subAccountId} className="hidden w-77 shrink-0 border-s border-border xl:flex 2xl:w-88" /> : null;
 }
 
-export function Open({ conversationId, subAccountId, newCount, opened }: { conversationId: string; subAccountId: string; newCount: number; opened: Query<Conversation> }) {
+export function Open({ conversationId, subAccountId, newCount, opened }: { conversationId: string; subAccountId: string; newCount: number; opened: Query<OpenedConversation> }) {
   const { t } = useApp();
   const api = useApi();
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -77,6 +80,13 @@ export function Open({ conversationId, subAccountId, newCount, opened }: { conve
     <>
       <section aria-label={t('conversations.thread.label')} className="@container/thread flex min-w-0 flex-1 flex-col bg-surface" data-testid="conversation">
         <ThreadHeader conversation={conversation} onContact={() => setContactOpen(true)} />
+        <MaybeSameHere key={`same-${conversation.id}`} conversation={conversation} />
+        <AlsoInChat conversation={conversation} />
+        {conversation.typed?.length ? (
+          <p className="shrink-0 border-b border-border px-3 py-2 text-small wrap-anywhere text-text-secondary md:px-4" data-testid="chat-typed">
+            {t('conversations.contact.typedInChat', { typed: conversation.typed.map((v) => (isE164(v) ? displayPhone(v) : v)).join(', ') })}
+          </p>
+        ) : null}
         <Thread conversation={conversation} onReply={setReplyTo} repliesWanted={repliesWanted} newCount={newCount} />
         <Composer key={conversation.id} conversation={conversation} replyTo={replyTo} onReplyDone={done} onRepliesWanted={setRepliesWanted} />
       </section>

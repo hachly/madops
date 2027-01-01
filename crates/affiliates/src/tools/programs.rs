@@ -10,7 +10,7 @@ use madops_base::record::{EXAMPLE_ID, changed, db_of, not_found, one, place_of, 
 use madops_base::shared::js::trim;
 use madops_base::shared::url::{WEB_SCHEMES, safe_url};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -191,6 +191,16 @@ fn state_from(input: &Value, before: Option<&ProgramState>) -> Result<ProgramSta
     })
 }
 
+pub(super) fn commission_terms(row: &ProgramRow) -> Value {
+    let c = &row.commission;
+    let field = |k: &str| c.get(k).cloned().unwrap_or(Value::Null);
+    if row.commission_type() == "percent" {
+        json!({ "type": "percent", "percent": percent_of(&field("bps")), "amount": null, "per": field("per") })
+    } else {
+        json!({ "type": "fixed", "percent": null, "amount": { "amountMicros": field("amountMicros"), "currency": field("currency") }, "per": field("per") })
+    }
+}
+
 pub async fn program_out(ctx: &Ctx, row: &ProgramRow) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let count = one(
@@ -199,20 +209,14 @@ pub async fn program_out(ctx: &Ctx, row: &ProgramRow) -> Result<Value, Error> {
         &with_place(&place, vec![text(&row.id)]),
     )
     .await?;
-    let c = &row.commission;
     let field = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
-    let commission = if row.commission_type() == "percent" {
-        json!({ "type": "percent", "percent": percent_of(&field(c, "bps")), "amount": null, "per": field(c, "per") })
-    } else {
-        json!({ "type": "fixed", "percent": null, "amount": { "amountMicros": field(c, "amountMicros"), "currency": field(c, "currency") }, "per": field(c, "per") })
-    };
     let kind = row.duration_kind();
     Ok(json!({
         "id": row.id,
         "name": row.name,
         "productIds": row.product_ids,
         "offerIds": row.offer_ids,
-        "commission": commission,
+        "commission": commission_terms(row),
         "duration": { "kind": kind, "months": if kind == "months" { field(&row.duration, "months") } else { Value::Null } },
         "referralWindowDays": row.referral_window_days,
         "landingUrl": row.landing_url,
@@ -346,6 +350,7 @@ pub fn tools() -> Vec<Tool> {
         output: affiliate_program(),
         tables: vec!["affiliate_programs"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: MODULE, action: RoleAction::ManageSettings },
         copy: PROGRAM_COPY,
         examples: vec![json!({ "id": EXAMPLE_ID })],

@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, LazyLock};
 
+use madops_base::error::ErrorCode;
 use madops_base::Platform;
-use madops_base::context::CallResult;
 use madops_base::front::{Answer, Incoming, Reply};
 use madops_base::identity::request::js_host;
 use madops_base::identity::{ProxyTrust, request_origin};
@@ -14,7 +14,7 @@ use madops_base::runtime::CallOptions;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::Surface;
 use madops_base::url::Url;
-use madops_base::user_agent::is_bot;
+use madops_base::user_agent::is_mail_scanner;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -98,8 +98,12 @@ pub async fn fetch(platform: Platform, deps: Arc<Deps>, request: Incoming) -> An
     let tenant = TenantContext::new(place.account_id.clone(), Some(place.sub_account_id.clone()), Principal::new(PrincipalKind::System, "affiliates.service"), 1);
     let mut call = CallOptions::new(tenant, Surface::Rest);
     call.client_address = origin.and_then(|o| o.client_address);
-    let result = platform.runtime().run(CLICK_TOOL, json!({ "affiliateId": affiliate.string("id"), "via": via, "scanner": is_bot(&agent) }), call).await;
-    let CallResult::Ok { data, .. } = result else { return page(404, NOWHERE) };
+    let result = platform.runtime().run(CLICK_TOOL, json!({ "affiliateId": affiliate.string("id"), "via": via, "scanner": is_mail_scanner(&agent) }), call).await;
+    let data = match result.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden]) {
+        Ok(Some(data)) => data,
+        Ok(None) => return page(404, NOWHERE),
+        Err(error) => return failed(&error.to_string()),
+    };
     let live = data.get("live").and_then(Value::as_bool).unwrap_or(false);
     let Some(landing) = data.get("landingUrl").and_then(Value::as_str) else {
         return if live { page(404, "This link does not lead anywhere yet.") } else { page(410, "This link is no longer available.") };

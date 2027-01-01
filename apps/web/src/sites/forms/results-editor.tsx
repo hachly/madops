@@ -7,9 +7,11 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import { useAct } from '../../money/common.tsx';
 import { FORM_READS } from './common.ts';
 import type { Form, ScoreRange, Scoring } from './types.ts';
+import { LinkField } from '../../shared/link-field.tsx';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -41,6 +43,7 @@ export function ResultsEditor({ form }: { form: Form }) {
   const [busy, setBusy] = useState(false);
   const max = maxPoints(form);
   const dirty = JSON.stringify(tiers) !== JSON.stringify(start.ranges);
+  const guard = useLeaveGuard(() => dirty, { place: (search) => search['view'] ?? 'fields' });
   const change = (i: number, patch: Partial<ScoreRange>) => setTiers((now) => now.map((tier, j) => (j === i ? clean({ ...tier, ...patch }) : tier)));
 
   const save = async () => {
@@ -62,6 +65,7 @@ export function ResultsEditor({ form }: { form: Form }) {
 
   return (
     <section className="flex flex-col gap-4" data-testid="form-results" aria-labelledby="form-results-title">
+      {guard.question}
       <div className="flex flex-col gap-0.5">
         <h2 id="form-results-title" className="text-title-sm text-text">
           {t('sites.results.title')}
@@ -132,7 +136,7 @@ export function ResultsEditor({ form }: { form: Form }) {
             <FieldRow label={t('sites.results.button')} htmlFor={`tier-${i}-button`} error={fieldError(i, 'button')}>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input id={`tier-${i}-button`} placeholder={t('sites.results.buttonText')} value={tier.button?.text ?? ''} onChange={(e) => change(i, { button: { text: e.target.value, url: tier.button?.url ?? '' } })} />
-                <Input type="url" placeholder={t('sites.results.buttonUrl')} value={tier.button?.url ?? ''} onChange={(e) => change(i, { button: { text: tier.button?.text ?? '', url: e.target.value } })} />
+                <LinkField label={t('sites.results.buttonUrl')} value={tier.button?.url ?? ''} onChange={(url) => change(i, { button: { text: tier.button?.text ?? '', url } })} />
               </div>
             </FieldRow>
           </div>

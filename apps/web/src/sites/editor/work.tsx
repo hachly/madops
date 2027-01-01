@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { currencyDisplay } from '@mados/shared/money';
 import { Button } from '@mados/ui';
 import { AlertCircle, ArrowUp, Check, ChevronDown, ChevronUp, Circle, Sparkles, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { MarkdownText } from '../../shared/markdown.tsx';
 import type { Canvas } from './canvas-frame.ts';
 
 interface Scope { projectId: string; pageId: string }
@@ -20,10 +20,7 @@ interface Work extends Scope {
   updated: number;
   status: string;
   cost: Amount;
-  budget: Amount;
-  continuation?: Amount;
   browserUnavailable?: boolean;
-  limit: number;
   target: string;
   issues: string[];
   auto: boolean;
@@ -120,7 +117,7 @@ export function RunMeter({created, updated, running, cost}: {
   running: boolean;
   cost: Amount | undefined;
 }) {
-  const { prefs, t } = useApp();
+  const { format, t } = useApp();
   const [clock, now] = useState(() => Math.max(updated, Date.now()));
   useEffect(() => {
     if (!running) return;
@@ -131,10 +128,7 @@ export function RunMeter({created, updated, running, cost}: {
   }, [running, updated]);
   const seconds = Math.max(0, Math.floor(((running ? Math.max(updated, clock) : updated) - created) / 1000));
   const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-  const amount = cost && new Intl.NumberFormat(prefs.locale, {
-    style: 'currency', currency: cost.currency, currencyDisplay: currencyDisplay(prefs.locale, cost.currency), maximumFractionDigits: 6,
-  }).format(cost.amountMicros / 1_000_000);
-  return <small data-testid="run-meter" title={t('sites.canvas.meter')}>{time}{amount && ' · ' + amount}</small>;
+  return <small data-testid="run-meter" title={t('sites.canvas.meter')}>{time}{cost && ' · ' + format.micros(cost.amountMicros, cost.currency)}</small>;
 }
 
 export function WorkStrip({state, compact, busy, onAction, onSwap}: {
@@ -144,7 +138,7 @@ export function WorkStrip({state, compact, busy, onAction, onSwap}: {
   onAction: (action: Action, message?: string) => void;
   onSwap: () => void;
 }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const [input, type] = useState('');
   const [expanded, expand] = useState(true);
   const {work, steps, draft, preview, offline} = state;
@@ -152,9 +146,9 @@ export function WorkStrip({state, compact, busy, onAction, onSwap}: {
   if (!work) return null;
   const ready = work.status === 'ready';
   const failed = work.status === 'blocked';
-  const paused = work.status === 'paused_budget';
-  const cost = (v: Amount) => format.micros(v.amountMicros, v.currency);
-  const title = offline ? t('sites.canvas.offline') : ready ? t('sites.canvas.readyReview') : failed ? t('sites.canvas.problem') : paused ? t('sites.canvas.budget') : work.status === 'stopped' ? t('sites.canvas.stopped') : work.question ? t('sites.canvas.input') : work.auto ? t('sites.canvas.working') : t('sites.canvas.private');
+  const paused = work.status === 'paused';
+  const answered = work.status === 'answered';
+  const title = offline ? t('sites.canvas.offline') : ready ? t('sites.canvas.readyReview') : failed ? t('sites.canvas.problem') : paused ? t('sites.canvas.paused') : answered ? t('sites.canvas.answered') : work.status === 'stopped' ? t('sites.canvas.stopped') : work.question ? t('sites.canvas.input') : work.auto ? t('sites.canvas.working') : t('sites.canvas.private');
   const list = steps.filter((s, i) => s.type !== 'response' || i === steps.length - 1).filter((s,i,a) => s.type !== 'waiting' || i === a.length - 1);
   const details = expanded && !compact;
   const submit = (text: string) => { onAction(running ? 'steer' : failed ? 'fix' : 'continue', text || undefined); type(''); };
@@ -175,9 +169,8 @@ export function WorkStrip({state, compact, busy, onAction, onSwap}: {
           <span>{step.label}</span>
         </div>)}
       </div>
-      {(ready || failed || paused) && work.message && <p>{work.message}</p>}
+      {(ready || failed || paused || answered) && work.message && <MarkdownText text={work.message} className="site-said"/>}
       {work.issues.slice(0,2).map(issue => <p key={issue}>{issue}</p>)}
-      {paused && <p>{t('sites.canvas.moreRounds',{cost: cost(work.continuation ?? work.budget)})}</p>}
       {work.question && <div><p>{work.question.question}</p>{work.question.options?.map(option => <button key={option} disabled={busy} onClick={() => submit(option)}>{option}</button>)}</div>}
       {ready && preview?.screens && <details><summary>{t('sites.canvas.checks')}</summary>
         <div className="site-views">{preview.screens.map(view => <img key={view.width} src={'data:image/jpeg;base64,' + view.jpeg} alt={t(view.width === 390 ? 'sites.canvas.phone' : 'sites.canvas.desktop')}/>)}</div>
@@ -187,10 +180,10 @@ export function WorkStrip({state, compact, busy, onAction, onSwap}: {
         <button type="submit" disabled={busy || !input.trim()} aria-label={t('sites.canvas.send')}><ArrowUp size={16}/></button>
       </form>}
       <div className="site-row">
-        <button onClick={onSwap}>{t(draft ? 'sites.canvas.changes' : 'sites.canvas.editDraft')}</button>
-        {!running && <button disabled={busy} onClick={() => onAction('discard')}>{t('sites.canvas.discard')}</button>}
+        {!answered && <button onClick={onSwap}>{t(draft ? 'sites.canvas.changes' : 'sites.canvas.editDraft')}</button>}
+        {!running && <button disabled={busy} onClick={() => onAction('discard')}>{t(answered ? 'sites.canvas.close' : 'sites.canvas.discard')}</button>}
         {ready ? <Button variant="primary" disabled={busy || !work.revision || work.revision !== preview?.work.revision} onClick={() => onAction('accept')}>{t('sites.canvas.accept')}</Button> :
-          !running && !work.question && work.auto && <Button variant="primary" disabled={busy} onClick={() => submit(work.browserUnavailable ? '' : input)}>{t(work.browserUnavailable ? 'sites.canvas.retryChecks' : failed ? (work.issues.length ? 'sites.canvas.fix' : 'sites.canvas.tryAgain') : 'sites.canvas.continue')}</Button>}
+          !running && !work.question && !answered && work.auto && <Button variant="primary" disabled={busy} onClick={() => submit(work.browserUnavailable ? '' : input)}>{t(work.browserUnavailable ? 'sites.canvas.retryChecks' : failed ? (work.issues.length ? 'sites.canvas.fix' : 'sites.canvas.tryAgain') : 'sites.canvas.continue')}</Button>}
       </div>
     </>}
   </section>;

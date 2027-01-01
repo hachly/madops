@@ -3,30 +3,57 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { CountryPicker } from '../shared/country-picker.tsx';
-import { approvalOf, openSignInWindow, signInFromAddress, type SignInWindow } from '../shared/sign-in-window.ts';
+import { approvalOf, signInFromAddress } from '../shared/sign-in-window.ts';
+import { BusyIcon, SignInWaiting, useSignInWait } from '../shared/sign-in-wait.tsx';
 import { googleFeatureOf, useGoogleDisclosure } from '../shared/google-disclosure.tsx';
 import { Button, Card, Checkbox, Dialog, DialogContent, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { ExternalLink, Megaphone, Plus, RefreshCw, Users } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ExternalLink, Megaphone, Plus, Users } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
-import type { ToolInput } from '../api/tools.generated.ts';
+import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ContactName, ReadState, useAct } from '../money/common.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
-import type { AdAccount } from './ad-page.tsx';
-import { MakesAdsNote } from './ads/common.tsx';
+import { useAsksAds } from '../account/running-ads.tsx';
+import { AgreedBox, asksAgreed, SendAgain } from './ads/audience-send.tsx';
+import { AdIf, AdMayProvider, MakesAdsNote } from './ads/common.tsx';
+import { AccessLine, AccessLink, META, PickOwn, type Access, type OwnChoices, type Picked } from './ads/own-access.tsx';
+import { LeadSources } from './ads/settings-accounts.tsx';
 import { StatusBadge } from './common.tsx';
 
 const READS = ['ad-accounts.list', 'ad-accounts.get', 'ad-conversions.list'];
 const EVENTS = ['form-lead', 'booking', 'opportunity-won', 'payment'] as const;
+
+function Actions({ account: a, onReconnect }: { account: ToolOutput<'ad-accounts.list'>['adAccounts'][number]; onReconnect: () => void }) {
+  const { t } = useApp();
+  const { start, busy, dialog } = useAsksAds({ adAccountId: a.id, network: a.networkLabel, signedIn: a.status === 'connected' && a.makesAds !== 'no' }, t('marketing.accounts.disconnectTitle', { name: a.name }), t('marketing.accounts.disconnect'));
+  return (
+    <>
+      {a.status !== 'connected' ? (
+        <Button size="sm" disabled={busy} onClick={onReconnect}>
+          {t('marketing.accounts.reconnect')}
+        </Button>
+      ) : null}
+      {a.status !== 'disconnected' ? (
+        <Button size="sm" variant="ghost" disabled={busy} aria-busy={busy || undefined} onClick={() => start({ tool: 'ad-accounts.disconnect', input: { id: a.id }, manage: true, done: () => t('marketing.accounts.disconnected', { name: a.name }), refresh: READS })}>
+          <BusyIcon busy={busy} />
+          {t('marketing.accounts.disconnect')}
+        </Button>
+      ) : null}
+      {dialog}
+    </>
+  );
+}
 
 export function AdAccountsSection() {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const list = useToolQuery('ad-accounts.list', {});
   const [connecting, setConnecting] = useState<string | null>(null);
+  const [leadAccount, setLeadAccount] = useState<ToolOutput<'ad-accounts.list'>['adAccounts'][number] | null>(null);
   return (
+    <AdMayProvider>
     <div className="flex flex-col gap-4" data-testid="ad-accounts">
       <SectionHeader title={t('settings.section.ad-accounts')} />
       <div className="flex flex-wrap gap-2">
@@ -65,16 +92,10 @@ export function AdAccountsSection() {
                   </div>
                   <Conversions account={a} />
                   <div className="flex flex-wrap gap-2">
-                    {a.status !== 'connected' ? (
-                      <Button size="sm" onClick={() => setConnecting(a.network)}>
-                        {t('marketing.accounts.reconnect')}
-                      </Button>
-                    ) : null}
-                    {a.status !== 'disconnected' ? (
-                      <Button size="sm" variant="ghost" onClick={() => void change({ tool: 'ad-accounts.disconnect', input: { id: a.id }, manage: true, done: () => t('marketing.accounts.disconnected', { name: a.name }), refresh: READS })}>
-                        {t('marketing.accounts.disconnect')}
-                      </Button>
-                    ) : null}
+                    <AdIf tool="ad-leads.sources.list">
+                      <Button size="sm" onClick={() => setLeadAccount(a)} data-testid={`ad-account-lead-sources-${a.name}`}>{t('ads.settings.leadSources')}</Button>
+                    </AdIf>
+                    <Actions key={a.status} account={a} onReconnect={() => setConnecting(a.network)} />
                   </div>
                 </div>
               </Card>
@@ -82,23 +103,26 @@ export function AdAccountsSection() {
           </div>
         )}
       </ReadState>
+      {leadAccount ? <LeadSources account={leadAccount} onClose={() => setLeadAccount(null)} /> : null}
       <ConnectAdDialog network={connecting} onClose={() => setConnecting(null)} />
     </div>
+    </AdMayProvider>
   );
 }
 
-function Conversions({ account }: { account: AdAccount }) {
+function Conversions({ account }: { account: ToolOutput<'ad-accounts.list'>['adAccounts'][number] }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
   const sent = useToolQuery('ad-conversions.list', { adAccountId: account.id, limit: 10 });
-  const [events, setEvents] = useState<ToolInput<'ad-conversions.configure'>['events']>([]);
+  const [chosen, setEvents] = useState<typeof account.conversionEvents | null>(null);
+  const events = chosen ?? account.conversionEvents;
   return (
     <fieldset className="flex flex-col gap-2 border-t border-border pt-3">
       <legend className="pb-1 text-small-medium text-text-muted">{t('marketing.adAccounts.conversions')}</legend>
       <div className="flex flex-wrap gap-3">
         {EVENTS.map((e) => (
           <label key={e} className="flex items-center gap-2 text-body">
-            <Checkbox checked={events.includes(e)} onCheckedChange={(c) => setEvents((now) => (c === true ? [...now, e] : now.filter((x) => x !== e)))} />
+            <Checkbox checked={events.includes(e)} onCheckedChange={(c) => setEvents(c === true ? [...events, e] : events.filter((x) => x !== e))} />
             {t(`marketing.adAccounts.event.${e}` as MessageKey)}
           </label>
         ))}
@@ -140,7 +164,7 @@ function Conversions({ account }: { account: AdAccount }) {
 }
 
 function ConnectAdDialog({ network: start, onClose }: { network: string | null; onClose: () => void }) {
-  const { t, brand } = useApp();
+  const { t } = useApp();
   const api = useApi();
   const { change } = useSettingsChange();
   const networks = useToolQuery('ad-accounts.networks', {});
@@ -148,26 +172,64 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
   const [link, setLink] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [access, setAccess] = useState<Access>('own');
+  const [choices, setChoices] = useState<OwnChoices | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [blocked, setBlocked] = useState(false);
-  const open = useRef<SignInWindow | null>(null);
+  const wait = useSignInWait();
   const disclosure = useGoogleDisclosure();
   const chosen = networks.data?.networks.find((n) => n.name === network);
+  const ways = (chosen?.access?.length ?? 0) > 0;
+  const own = ways && access === 'own';
   useEffect(() => {
+    wait.stop();
     if (start !== null) {
-      open.current?.cancel();
-      open.current = null;
       setNetwork(start);
       setLink(null);
       setCode('');
       setAccountId('');
+      setAccess('own');
+      setChoices(null);
       setError(null);
-      setBlocked(false);
     }
   }, [start]);
-  useEffect(() => () => open.current?.cancel(), []);
+
+  const finishOwn = async (asked: string, returned: { code: string; state?: string }) => {
+    const live = wait.connect();
+    try {
+      const { choices: offered } = await api.call('ad-accounts.connect', { network: asked, ...returned });
+      if (!live()) return;
+      setChoices(offered);
+    } catch (caught) {
+      if (!live()) return;
+      setError((caught as Error).message);
+    }
+    setLink(null);
+    wait.rest();
+  };
+
+  const pick = async (picked: Picked) => {
+    const live = wait.connect();
+    setError(null);
+    const result = await change({
+      tool: 'ad-accounts.connect',
+      input: { network, ...picked },
+      manage: true,
+      done: () => t('marketing.adAccounts.connected'),
+      refresh: READS,
+      onError: (e) => {
+        if (live()) setError(e.message);
+        return live();
+      },
+    });
+    if (!live()) return result.ok;
+    wait.rest();
+    if (result.ok) onClose();
+    return result.ok;
+  };
 
   const connect = async (asked: string, returned: { code: string; state?: string }, only: string) => {
+    const live = wait.connect();
+    setError(null);
     const result = await change({
       tool: 'ad-accounts.connect',
       input: { network: asked, ...returned, ...(asked === 'meta-ads' && only ? { metaAdAccountId: only } : {}) },
@@ -175,53 +237,53 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
       done: () => t('marketing.adAccounts.connected'),
       refresh: READS,
       onError: (e) => {
-        setError(e.message);
-        return true;
+        if (live()) setError(e.message);
+        return live();
       },
     });
+    if (!live()) return;
     if (result.ok) onClose();
+    else wait.rest();
   };
 
   const signIn = async () => {
     setError(null);
     setCode('');
     setLink(null);
-    setBlocked(false);
-    open.current?.cancel();
-    open.current = null;
     const asked = network;
     const only = accountId.trim();
-    const linkOf = async () => (await api.call('ad-accounts.connect', { network: asked })).signInUrl;
+    const linkOf = async () => (await api.call('ad-accounts.connect', { network: asked, ...(own ? { access: 'own' as const } : {}) })).signInUrl;
     if (!chosen?.signIn) {
+      const live = wait.open();
       try {
         const url = await linkOf();
+        if (!live()) return;
         if (url) setLink(url);
       } catch (caught) {
+        if (!live()) return;
         setError((caught as Error).message);
       }
+      wait.rest();
       return;
     }
-    const signInWindow = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-ad-sign-in',
       type: 'social-sign-in',
       ask: async () => {
         const url = await linkOf();
         const approval = url ? approvalOf(url) : null;
         if (!url || !approval) throw new Error(t('marketing.accounts.signInFailed', { reason: '' }));
-        setLink(url);
         return approval;
       },
+      onAsked: (approval) => setLink(approval.url),
       accept: (data) => data['network'] === asked,
-      onBlocked: () => setBlocked(true),
     });
-    open.current = signInWindow;
-    const outcome = await signInWindow.result;
-    if (open.current !== signInWindow) return;
-    open.current = null;
+    if (outcome === null) return;
     if (outcome.kind === 'closed') return;
     if (outcome.kind === 'failed') return setError(outcome.error instanceof Error ? outcome.error.message : String(outcome.error));
     if (outcome.kind === 'refused') return setError(t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }));
-    await connect(asked, { code: outcome.code, state: outcome.state }, only);
+    const returned = { code: outcome.code, state: outcome.state };
+    await (own ? finishOwn(asked, returned) : connect(asked, returned, only));
   };
 
   const finishFromAddress = () => {
@@ -230,16 +292,16 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
       setError(t('marketing.accounts.returnMismatch'));
       return;
     }
-    open.current?.cancel();
-    open.current = null;
+    wait.stop();
     setCode('');
-    void connect(network, returned, accountId.trim());
+    void (own ? finishOwn(network, returned) : connect(network, returned, accountId.trim()));
   };
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
       <DialogContent title={t('marketing.adAccounts.connect')} closeLabel={t('shell.close')} data-testid="connect-ad-dialog">
         <div className="flex flex-col gap-3">
-          <Select value={network} onValueChange={(v) => { setNetwork(v); setLink(null); setCode(''); setAccountId(''); setError(null); }}>
+          {choices ? <PickOwn choices={choices} onPick={pick} onAgain={() => { setChoices(null); setError(null); }} /> : <>
+          <Select value={network} disabled={wait.busy} onValueChange={(v) => { wait.stop(); setNetwork(v); setLink(null); setCode(''); setAccountId(''); setError(null); }}>
             <SelectTrigger aria-label={t('marketing.accounts.network')} data-testid="connect-ad-network">
               <SelectValue placeholder={t('marketing.accounts.pickNetwork')} />
             </SelectTrigger>
@@ -251,17 +313,19 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
               ))}
             </SelectContent>
           </Select>
-          {network === 'meta-ads' ? (
+          {ways ? <AccessLine value={access} /> : null}
+          {network === 'meta-ads' && !own ? (
             <label className="flex flex-col gap-1 text-small">
               {t('marketing.adAccounts.onlyId')}
               <Input inputMode="numeric" value={accountId} onChange={(e) => setAccountId(e.target.value)} maxLength={32} />
               <span className="text-text-muted">{t('marketing.adAccounts.onlyIdHint')}</span>
             </label>
           ) : null}
-          <Button variant="primary" disabled={!network} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="connect-ad-sign-in">
-            <Icon icon={ExternalLink} size="sm" />
-            {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('marketing.accounts.pickNetwork')}
+          <Button variant="primary" disabled={!network || wait.busy} aria-busy={wait.phase === 'opening' || undefined} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="connect-ad-sign-in">
+            <BusyIcon busy={wait.phase === 'opening'} icon={ExternalLink} />
+            {chosen ? t('marketing.accounts.signIn', { network: ways ? META : chosen.label }) : t('marketing.accounts.pickNetwork')}
           </Button>
+          {ways ? <AccessLink value={access} disabled={wait.busy} onChange={(a) => { wait.stop(); setAccess(a); setLink(null); setCode(''); setError(null); }} /> : null}
           {link && !chosen?.signIn ? (
             <form
               className="flex flex-col gap-2 border-t border-border pt-3"
@@ -278,34 +342,17 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
               </p>
               <div className="flex gap-2">
                 <Input aria-label={t('marketing.accounts.code')} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" data-testid="connect-ad-code" />
-                <Button type="submit" disabled={!code.trim()} data-testid="connect-ad-finish">
+                <Button type="submit" disabled={!code.trim() || wait.busy} aria-busy={wait.busy || undefined} data-testid="connect-ad-finish">
+                  <BusyIcon busy={wait.busy} />
                   {t('marketing.accounts.finish')}
                 </Button>
               </div>
             </form>
           ) : null}
           {link && chosen?.signIn ? (
-            <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="connect-ad-waiting">
-              {blocked ? (
-                <p className="text-body text-text-muted">
-                  {t('marketing.accounts.signInBlocked')}{' '}
-                  <a href={link} target="_blank" rel="noreferrer" className="text-text-accent">
-                    {t('marketing.accounts.openSignIn')}
-                  </a>
-                </p>
-              ) : (
-                <p className="text-body text-text-muted">{t('marketing.accounts.waitingSignIn')}</p>
-              )}
-              <details open={blocked}>
-                <summary>{t('marketing.accounts.returnHelp')}</summary>
-                <form className="mt-2 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); finishFromAddress(); }}>
-                  <Label htmlFor="ad-return-address">{t('marketing.accounts.returnAddress', { product: brand.name })}</Label>
-                  <Input id="ad-return-address" type="url" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} data-testid="connect-ad-return-address" />
-                  <Button type="submit" disabled={!code.trim()} data-testid="connect-ad-return-finish">{t('marketing.accounts.finish')}</Button>
-                </form>
-              </details>
-            </div>
+            <SignInWaiting wait={wait} link={link} code={code} onCode={setCode} onFinish={finishFromAddress} finish={t('marketing.accounts.finish')} testId="connect-ad" />
           ) : null}
+          </>}
           {error ? <Notice tone="danger" title={error} /> : null}
           {disclosure.dialog}
         </div>
@@ -321,12 +368,13 @@ export function AdAudiences() {
   const list = useToolQuery('ad-audiences.list', {});
   const lists = useToolQuery('records.smart-lists.list', { kind: 'contact' });
   const [making, setMaking] = useState(false);
-  const [form, setForm] = useState({ adAccountId: '', name: '', smartListId: '', lookalike: false, country: 'US', percent: 1 });
+  const networkOf = (id: string) => accounts.data?.adAccounts.find((a) => a.id === id)?.network;
+  const [form, setForm] = useState({ adAccountId: '', name: '', smartListId: '', lookalike: false, agreed: false, country: 'US', percent: 1 });
   const [error, setError] = useState<string | null>(null);
   const make = async () => {
     const out = await act({
       tool: 'ad-audiences.create',
-      input: { adAccountId: form.adAccountId, name: form.name.trim(), smartListId: form.smartListId, ...(form.lookalike ? { lookalike: { country: form.country, percent: form.percent } } : {}) },
+      input: { adAccountId: form.adAccountId, name: form.name.trim(), smartListId: form.smartListId, ...(form.lookalike ? { lookalike: { country: form.country, percent: form.percent } } : {}), ...(asksAgreed(networkOf(form.adAccountId)) ? { adsConsent: form.agreed } : {}) },
       done: () => t('marketing.audiences.made'),
       refresh: ['ad-audiences.list'],
       onError: (e) => {
@@ -340,7 +388,15 @@ export function AdAudiences() {
   return (
     <div className="flex flex-col gap-3" data-testid="ad-audiences">
       <div className="flex justify-end">
-        <Button variant="primary" onClick={() => setMaking(true)} disabled={!accounts.data?.adAccounts.length} data-testid="audience-new">
+        <Button
+          variant="primary"
+          onClick={() => {
+            setForm({ ...form, agreed: false });
+            setMaking(true);
+          }}
+          disabled={!accounts.data?.adAccounts.length}
+          data-testid="audience-new"
+        >
           <Icon icon={Plus} size="sm" />
           {t('marketing.audiences.new')}
         </Button>
@@ -374,9 +430,7 @@ export function AdAudiences() {
                   </TableCell>
                   <TableCell>{x.syncedAt ? format.dateTime(new Date(x.syncedAt)) : '—'}</TableCell>
                   <TableCell className="text-end">
-                    <Button size="icon-sm" variant="ghost" aria-label={t('marketing.audiences.sync')} onClick={() => void act({ tool: 'ad-audiences.sync', input: { id: x.id }, done: () => t('marketing.audiences.synced'), refresh: ['ad-audiences.list'], undoable: false })}>
-                      <Icon icon={RefreshCw} size="sm" />
-                    </Button>
+                    <SendAgain audience={x} network={networkOf(x.adAccountId)} refresh={['ad-audiences.list']} testId={`audience-sync-${x.name}`} />
                   </TableCell>
                 </TableRow>
               ))}
@@ -406,7 +460,7 @@ export function AdAudiences() {
               </SelectContent>
             </Select>
             <Input aria-label={t('marketing.links.name')} placeholder={t('marketing.links.name')} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <Select value={form.smartListId} onValueChange={(v) => setForm({ ...form, smartListId: v })}>
+            <Select value={form.smartListId} onValueChange={(v) => setForm({ ...form, smartListId: v, agreed: false })}>
               <SelectTrigger aria-label={t('marketing.email.smartLists')}>
                 <SelectValue placeholder={t('marketing.audiences.pickList')} />
               </SelectTrigger>
@@ -428,6 +482,7 @@ export function AdAudiences() {
                 <Input className="w-24" type="number" min={1} max={10} aria-label={t('marketing.audiences.percent')} value={form.percent} onChange={(e) => setForm({ ...form, percent: Number(e.target.value) || 1 })} />
               </div>
             ) : null}
+            {asksAgreed(networkOf(form.adAccountId)) ? <AgreedBox agreed={form.agreed} onChange={(agreed) => setForm({ ...form, agreed })} /> : null}
             <p className="text-small text-text-muted">{t('marketing.audiences.privacy')}</p>
             {error ? <Notice tone="danger" title={error} /> : null}
             <div className="flex justify-end">

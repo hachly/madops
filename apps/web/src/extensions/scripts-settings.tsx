@@ -28,9 +28,10 @@ interface Script {
   switches: { on: boolean };
   runsHere: boolean;
   blockedHosts: string[];
+  asks?: { version: number; key: string; hosts: string[]; scopes: string[] }[];
 }
 
-const REFRESH = ['scripts.list', 'scripts.source.get'] as const;
+const REFRESH = ['scripts.list', 'scripts.source.get', 'needs-attention.list'] as const;
 const SLOT_KINDS = ['menu-link', 'button', 'banner', 'widget'] as const;
 const STATUS_TONE: Record<Version['status'], 'success' | 'warning' | 'neutral' | 'accent'> = {
   running: 'success',
@@ -86,7 +87,12 @@ function ScriptDialog({ script, onClose }: { script: Script | 'new' | null; onCl
       tool: current ? 'scripts.publish' : 'scripts.create',
       input: current ? { id: current.id, ...body, ...(draft ? { draft: true } : {}) } : { name: name.trim(), ...body },
       manage: true,
-      done: () => (current ? (draft ? t('scripts.settings.drafted', { name: current.name }) : t('scripts.settings.published', { name: current.name })) : t('scripts.settings.added', { name: name.trim() })),
+      done: (saved) =>
+        saved.versions.at(-1)?.status === 'waiting-approval'
+          ? t('scripts.settings.waits', { name: saved.name })
+          : current
+            ? t(draft ? 'scripts.settings.drafted' : 'scripts.settings.published', { name: current.name })
+            : t('scripts.settings.added', { name: name.trim() }),
       refresh: REFRESH,
       onError: (caught) => {
         setError(caught);
@@ -163,9 +169,11 @@ function ScriptDialog({ script, onClose }: { script: Script | 'new' | null; onCl
 
 export function AccountScriptsSection() {
   const { t, format } = useApp();
+  const api = useApi();
   const query = useToolQuery('scripts.list', {});
   const { change } = useSettingsChange();
   const [editing, setEditing] = useState<Script | 'new' | null>(null);
+  const [approving, setApproving] = useState(false);
   const [previews, setPreviews] = useState(previewedDrafts);
   useEffect(() => {
     const changed = () => setPreviews(previewedDrafts());
@@ -182,14 +190,24 @@ export function AccountScriptsSection() {
       done: () => (script ? (on ? t('scripts.settings.turnedOn', { name: script.name }) : t('scripts.settings.turnedOff', { name: script.name })) : on ? t('scripts.settings.allOn') : t('scripts.settings.allOff')),
       refresh: REFRESH,
     });
-  const rollback = (script: Script, version: number) =>
-    void change({
+  const run = async (script: Script, version: number, ask?: string) => {
+    setApproving(ask !== undefined);
+    await change({
       tool: 'scripts.rollback',
-      input: { id: script.id, version },
+      input: { id: script.id, version, ...(ask === undefined ? {} : { ask }) },
       manage: true,
-      done: () => t('scripts.settings.rolledBack', { name: script.name, version: format.number(version) }),
+      done: (now) =>
+        now.running === version
+          ? t(ask === undefined ? 'scripts.settings.rolledBack' : 'scripts.settings.approved', { name: script.name, version: format.number(version) })
+          : t('scripts.settings.waits', { name: script.name }),
       refresh: REFRESH,
+      onError: () => {
+        api.cache.invalidate(...REFRESH);
+        return false;
+      },
     });
+    setApproving(false);
+  };
 
   return (
     <div className="flex flex-col gap-4" data-testid="settings-account-scripts">
@@ -234,10 +252,13 @@ export function AccountScriptsSection() {
             <ul className="flex flex-col">
               {[...script.versions].reverse().map((v) => {
                 const previewing = previews[script.id] === v.version;
+                const ask = script.asks?.find((a) => a.version === v.version);
+                const asked = ask ? [...ask.hosts, ...ask.scopes] : [];
+                const stopped = v.status === 'running' && !(query.data?.allOn && script.switches.on);
                 return (
                   <li key={v.version} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="script-version" data-version={v.version}>
                     <Mono className="text-mono-meta text-text">{t('scripts.settings.version', { version: format.number(v.version) })}</Mono>
-                    <Badge tone={STATUS_TONE[v.status]}>{t(`scripts.status.${v.status}` as MessageKey)}</Badge>
+                    <Badge tone={stopped ? 'neutral' : STATUS_TONE[v.status]}>{t(stopped ? 'scripts.status.stopped' : (`scripts.status.${v.status}` as MessageKey))}</Badge>
                     <span className="min-w-0 flex-1 truncate text-small text-text-muted">
                       {[v.hosts.length ? t('scripts.settings.hostsList', { hosts: v.hosts.join(', ') }) : null, v.scopes.length ? t('scripts.settings.scopesList', { scopes: v.scopes.join(', ') }) : null]
                         .filter(Boolean)
@@ -250,10 +271,18 @@ export function AccountScriptsSection() {
                       </Button>
                     ) : null}
                     {v.status === 'replaced' || v.status === 'rolled-back' ? (
-                      <Button size="sm" variant="ghost" onClick={() => rollback(script, v.version)} data-testid="script-rollback">
+                      <Button size="sm" variant="ghost" onClick={() => void run(script, v.version)} data-testid="script-rollback">
                         <Icon icon={RotateCcw} size="sm" />
                         {t('scripts.settings.rollback')}
                       </Button>
+                    ) : null}
+                    {ask ? (
+                      <div className="flex w-full flex-wrap items-center justify-between gap-2" data-testid="script-asks">
+                        <span className="min-w-0 break-words text-small text-text">{asked.length ? t('scripts.settings.asks', { list: asked.join(', ') }) : null}</span>
+                        <Button size="sm" variant="primary" disabled={approving} onClick={() => void run(script, v.version, ask.key)} data-testid="script-approve">
+                          {t('scripts.settings.approve')}
+                        </Button>
+                      </div>
                     ) : null}
                   </li>
                 );

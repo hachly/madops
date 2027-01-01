@@ -1,0 +1,23 @@
+{
+  "calendars.editor.notify.cancelledBody": "Il tuo appuntamento per {{booking.calendar}} da {{business.name}} del {{booking.start}} è annullato.",
+  "calendars.editor.notify.rescheduledBody": "Il tuo appuntamento per {{booking.calendar}} da {{business.name}} è stato spostato a {{booking.start}}. Per modificarlo: {{booking.manageLink}}",
+  "calendars.editor.notify.followUpBody": "Grazie per la tua visita. Speriamo che sia andato tutto bene.",
+  "calendars.editor.notify.defaultBody": "La tua prenotazione è confermata: {{business.name}}, {{booking.start}}.\n{{booking.location}}\nPer modificare o annullare: {{booking.manageLink}}",
+  "calendars.extras.defaultBody": "Ti ricordiamo il tuo appuntamento da {{business.name}}: {{booking.start}}.\n{{booking.location}}\nPer modificarlo: {{booking.manageLink}}",
+  "calendars.editor.form.consentDefault": "Accetto di ricevere messaggi sul mio appuntamento e sulle offerte.",
+  "sites.chat.style.returningDefault": "Ciao di nuovo, {{name}}! Come possiamo aiutarti oggi?",
+  "sites.chat.window.noticeDefault": "Usiamo i dati che condividi per risponderti. Potrebbero applicarsi tariffe per messaggi e dati.",
+  "sites.chat.window.liveWelcomeDefault": "Ora stai chattando con il nostro team.",
+  "ads.editor.form.greetingDefault": "Contattaci",
+  "ads.editor.form.greetingTextDefault": "Lascia i tuoi recapiti e ti ricontatteremo.",
+  "ads.editor.form.thanksDefault": "Grazie, è tutto a posto",
+  "ads.editor.form.thanksTextDefault": "Ti contatteremo presto.",
+  "ads.editor.form.buttonDefault": "Visita il nostro sito web",
+  "money.email.blankText": "Ciao {{contact.first_name|a te}},",
+  "money.email.source.startHeading": "Ciao {{contact.first_name|a te}},",
+  "money.email.starter.heading": "Il tuo titolo",
+  "money.email.starter.text": "Scrivi qui il tuo messaggio. Lo leggerà {{contact.first_name|chi lo riceve}}.",
+  "money.email.starter.button": "Scopri di più",
+  "money.email.starter.question": "Quando siete aperti?",
+  "money.email.starter.answer": "Dal lunedì al venerdì dalle 9 alle 18, e il sabato mattina."
+}

@@ -384,7 +384,7 @@ impl Network for Gated {
     }
 
     async fn send(&self, address: &str, request: NetworkRequest) -> Result<NetworkResponse, ReachError> {
-        madops_base_core::outside::before_host(address).await;
+        madops_base_core::outside::leave().await;
         self.0.send(address, request).await
     }
 
@@ -393,7 +393,7 @@ impl Network for Gated {
     }
 
     async fn send_detailed(&self, address: &str, request: NetworkRequest) -> Result<NetworkResponse, ReachFailure> {
-        madops_base_core::outside::before_host(address).await;
+        madops_base_core::outside::leave().await;
         self.0.send_detailed(address, request).await
     }
 }
@@ -408,17 +408,17 @@ pub struct AddressFetch {
 
 pub async fn tenant_address_fetch(seams: &Seams, url: &str, init: AddressFetch) -> Result<FetchAnswer, ReachError> {
     let timeout_ms = if init.stopped.is_some() { None } else { Some(10_000) };
-    address_fetch(seams, url, init, timeout_ms).await
+    address_fetch(seams, url, init, timeout_ms, 1024 * 1024).await
 }
 
-pub async fn tenant_address_fetch_within(seams: &Seams, url: &str, init: AddressFetch, timeout_ms: u64) -> Result<FetchAnswer, ReachError> {
-    address_fetch(seams, url, init, Some(timeout_ms)).await
+pub async fn tenant_address_fetch_within(seams: &Seams, url: &str, init: AddressFetch, timeout_ms: u64, max_response_bytes: usize) -> Result<FetchAnswer, ReachError> {
+    address_fetch(seams, url, init, Some(timeout_ms), max_response_bytes).await
 }
 
-async fn address_fetch(seams: &Seams, url: &str, init: AddressFetch, timeout_ms: Option<u64>) -> Result<FetchAnswer, ReachError> {
+async fn address_fetch(seams: &Seams, url: &str, init: AddressFetch, timeout_ms: Option<u64>, max_response_bytes: usize) -> Result<FetchAnswer, ReachError> {
     let network = internet_network(seams).map_err(ReachError::Failed)?;
     let allow_hosts = Url::parse(url).ok().map(|parsed| parsed.host_str().unwrap_or("").to_owned()).into_iter().collect();
-    let reach = Reach { network, allow_hosts, blocked: Vec::new(), max_response_bytes: 1024 * 1024, timeout_ms, stopped: init.stopped };
+    let reach = Reach { network, allow_hosts, blocked: Vec::new(), max_response_bytes, timeout_ms, stopped: init.stopped };
     let request = FetchRequest { url: url.to_owned(), method: init.method.unwrap_or_else(|| "GET".to_owned()), headers: init.headers, body: init.body };
     let answer = reach_out(&reach, request).await?;
     let status = if (200..=599).contains(&answer.status) { answer.status } else { 502 };
@@ -547,7 +547,7 @@ pub async fn reach_out_detailed(reach: &Reach, request: FetchRequest) -> Result<
         return Err(ReachFailure::refused(format!("Refused {host}: the name does not resolve.")));
     };
     if blocked {
-        return Err(ReachFailure::refused(format!("Refused {host}: it points at a private, loopback or link-local address, which code steps never reach.")));
+        return Err(ReachFailure::refused(format!("Refused {host}: it points at a private address, which a step never reaches.")));
     }
     let headers = fetch_headers(&request.headers.into_iter().filter(|(name, _)| !CONNECTION_HEADERS.contains(&name.to_lowercase().as_str())).collect::<Vec<_>>());
     let body = request.body.filter(|_| request.method != "GET" && request.method != "HEAD");
@@ -615,7 +615,7 @@ fn js_slice(text: &str, units: usize) -> String {
 
 async fn hold_outside_send_limit(ctx: &Ctx, to: &[String]) -> Result<(), Error> {
     let live = ctx.tenant.principal.kind == PrincipalKind::LiveAiAgent;
-    if to.is_empty() || (!live && (ctx.approved || !send_limit_may_hold(&ctx.tenant, ctx.grant_id.as_deref()))) {
+    if to.is_empty() || (!live && (ctx.yes_of_a_person() || !send_limit_may_hold(&ctx.tenant, ctx.grant_id.as_deref()))) {
         return Ok(());
     }
     let mut unique: Vec<&String> = Vec::new();

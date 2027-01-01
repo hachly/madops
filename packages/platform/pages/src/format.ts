@@ -380,14 +380,3 @@ export function checkDocument(document: Document, base: string, expected?: Kind)
   return problems;
 }
 
-export function checkStyles(tokens: Readonly<Record<string, string>>, base: string): Problem[] {
-  const problems: Problem[] = [];
-  for (const [name, value] of Object.entries(tokens)) {
-    const at = `${base}.${name}`;
-    if (!(TOKENS as readonly string[]).includes(name)) problems.push({ path: at, message: `There is no design token "${name}". The tokens are: ${TOKENS.join(', ')}.` });
-    else if (name.startsWith('colour.') && !HEX.test(value.trim())) problems.push({ path: at, message: `${name} must be a colour such as #0a7f3f.` });
-    else if (name.startsWith('font.') && !FONT_FAMILY.test(value.trim())) problems.push({ path: at, message: `${name} must be a list of font names, such as "Georgia, serif".` });
-    else if (name === 'logo' && urlProblem(value, ['https', 'http']) !== null) problems.push({ path: at, message: 'logo must be the address of an image, starting with https://.' });
-  }
-  return problems;
-}

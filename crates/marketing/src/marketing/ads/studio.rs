@@ -11,6 +11,7 @@ use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool};
+use madops_base::shared::wall_clock;
 use madops_base::shared::templates::{TemplateCard, TemplatePreview, card_matches};
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, ToolNeed, handler};
 use madops_base::z::{self, value_string};
@@ -18,8 +19,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ad_bidding::{bid_micros, bidding, bidding_of, cpc_bid_of};
 use crate::ad_keywords::{keyword, set_keyword};
-use crate::marketing::ads::common::{AD, ad_account_here, ad_content_of, ad_networks_of, campaign_keywords};
-use crate::marketing::ads::levels::{NewCampaign, NewSet, ad_campaign_here, budget_of, insert_ad_campaign, insert_ad_set, targeting_of};
+use crate::marketing::ads::common::{AD, ad_account_here, ad_content_of, ad_networks_of, campaign_keywords, has_keywords};
+use crate::marketing::ads::levels::{NewCampaign, NewSet, ad_campaign_here, at_network_row, budget_of, insert_ad_campaign, insert_ad_set, targeting_of};
 use crate::marketing::common::{CAMPAIGN, instant, js_round};
 use crate::objects::{ObjectKind, ObjectUndo, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_trim, load_row, log_change, number, obj, principal_of, rows_of, text, to_fixed, undo_target};
 
@@ -98,10 +99,20 @@ fn days_between(starts: &str, ends: &str) -> f64 {
     }
 }
 
-async fn tree_of(db: &Db, place: &Place, campaign: &Row) -> Result<Value, Error> {
+fn zone_of(account: &Row) -> String {
+    Some(text(field(account, "time_zone"))).filter(|zone| wall_clock::is_time_zone(zone)).unwrap_or_else(|| "UTC".to_owned())
+}
+
+fn whole_days(starts: &str, ends: &str, zone: &str) -> f64 {
+    let day = |at: &str| date_parse(at).map(|at| wall_clock::date_of(at, zone).into_string()).unwrap_or_default();
+    days_between(&day(starts), &day(ends)) + 1.0
+}
+
+async fn tree_of(db: &Db, place: &Place, campaign: &Row, account: &Row) -> Result<Value, Error> {
+    let google = field(account, "network") == "google-ads";
     let mut params = place_params(place);
     params.push(Param::from(id_of(campaign)));
-    let sets = rows_of(&db.query("SELECT * FROM ad_sets WHERE sub_account_id = $1 AND account_id = $2 AND ad_campaign_id = $3 AND deleted_at IS NULL ORDER BY created_at, id", &params).await?);
+    let sets = rows_of(&db.query("SELECT s.*, (SELECT u.name FROM ad_audiences u WHERE u.sub_account_id = s.sub_account_id AND u.account_id = s.account_id AND u.id = s.audience_id) AS audience FROM ad_sets s WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.ad_campaign_id = $3 AND s.deleted_at IS NULL ORDER BY s.created_at, s.id", &params).await?);
     let mut out = Vec::new();
     for set in &sets {
         let mut params = place_params(place);
@@ -115,6 +126,7 @@ async fn tree_of(db: &Db, place: &Place, campaign: &Row) -> Result<Value, Error>
             .await?,
         );
         let days = match (iso_or_null(field(set, "starts_at")), iso_or_null(field(set, "ends_at"))) {
+            (Some(s), Some(e)) if google => js_number_value(whole_days(&s, &e, &zone_of(account)).max(1.0)),
             (Some(s), Some(e)) => js_number_value(js_round(days_between(&s, &e)).max(1.0)),
             _ => Value::Null,
         };
@@ -124,6 +136,10 @@ async fn tree_of(db: &Db, place: &Place, campaign: &Row) -> Result<Value, Error>
         }
         one.insert("name".into(), json!(text(field(set, "name"))));
         one.insert("days".into(), days);
+        let audience = Some(field(set, "audience")).filter(|a| a.is_string()).unwrap_or(field(set, "audience_left_out"));
+        if audience.is_string() {
+            one.insert("audience".into(), audience.clone());
+        }
         one.insert("budget".into(), if field(set, "budget").is_null() { Value::Null } else { budget_of(Some(set)) });
         one.insert("targeting".into(), targeting_of(Some(set)));
         one.insert("conversionLocation".into(), field(set, "conversion_location").as_str().map_or(Value::Null, |c| json!(c)));
@@ -186,8 +202,15 @@ fn audience_part(campaign: &Row, sets: &[Row], rules: Option<&Value>) -> Value {
     let mut total = 0.0;
     let mut weakest: Option<&Row> = None;
     let mut weakest_score = 101.0;
+    let search = rules.is_some_and(|r| r["search"].as_bool() == Some(true));
     for set in sets {
         let t = targeting_of(Some(set));
+        if search && field(set, "outside").as_bool() != Some(true) && !has_keywords(&t) {
+            let there = at_network_row(set);
+            let how = if there { "add what people search for at its network, or duplicate it and add it to the copy" } else { "add what people search for" };
+            let fix = if there { Value::Null } else { json!({ "label": "Add keywords", "tool": "ad-sets.update", "input": { "id": id_of(set) } }) };
+            return part("audience", 0.0, format!("\"{}\" has no keywords, so its ads are never shown: {how}.", text(field(set, "name"))), fix);
+        }
         let mut s = 25.0;
         if count(&t["countries"]) > 0 || count(&t["places"]) > 0 {
             s += 25.0;
@@ -268,10 +291,12 @@ fn creative_part(sets: &[Row], ads: &[Row], rules: Option<&Value>) -> Value {
         let input = sets.first().map_or_else(|| json!({}), |s| json!({ "adSetId": id_of(s) }));
         return part("creative", 0.0, "It has no ad yet.".into(), json!({ "label": "Add an ad", "tool": "ads.create", "input": input }));
     }
+    let words_only = rules.is_some_and(|r| r["search"].as_bool() == Some(true));
     let least_headlines = rules.and_then(|r| r["headlines"]["min"].as_f64()).unwrap_or(1.0);
     let mut total = 0.0;
     let mut weakest: Option<&Row> = None;
     let mut weakest_score = 101.0;
+    let (mut pictures, mut links) = (true, true);
     for ad in ads {
         let content = ad_content_of(ad);
         let creatives: Vec<Value> = content["creatives"].as_object().map(|c| c.values().cloned().collect()).unwrap_or_default();
@@ -279,13 +304,16 @@ fn creative_part(sets: &[Row], ads: &[Row], rules: Option<&Value>) -> Value {
         for c in &creatives {
             let filled = |k: &str| !js_trim(c[k].as_str().unwrap_or("")).is_empty();
             let mut one = if filled("headline") && filled("text") { 40.0 } else { 0.0 };
-            if !c["mediaUrl"].is_null() || count(&c["cards"]) > 0 {
+            let picture = !c["mediaUrl"].is_null() || count(&c["cards"]) > 0;
+            pictures &= picture;
+            links &= !c["link"].is_null();
+            if picture || words_only {
                 one += 20.0;
             }
             if !c["link"].is_null() {
                 one += 10.0;
             }
-            if !c["callToAction"].is_null() {
+            if !c["callToAction"].is_null() || words_only {
                 one += 10.0;
             }
             let more = count(&c["moreHeadlines"]) as f64;
@@ -306,9 +334,16 @@ fn creative_part(sets: &[Row], ads: &[Row], rules: Option<&Value>) -> Value {
     }
     let score = clamp(total / ads.len() as f64);
     let reason = if score >= 70.0 {
-        "Its ads carry a picture, a link and words to mix.".to_owned()
+        match (pictures, links) {
+            (true, true) => "Its ads carry a picture, a link and words to mix.",
+            (true, false) => "Its ads carry a picture and words to mix.",
+            (false, true) => "Its ads carry a link and words to mix.",
+            (false, false) => "Its ads carry words to mix.",
+        }
+        .to_owned()
     } else {
-        format!("\"{}\" is thin: give it a picture, a link, a call to action and a second headline or text for the network to try.", weakest.map(|w| text(field(w, "name"))).unwrap_or_default())
+        let wants = if words_only { "a link and more headlines and texts" } else { "a picture, a link, a call to action and a second headline or text" };
+        format!("\"{}\" is thin: give it {wants} for the network to try.", weakest.map(|w| text(field(w, "name"))).unwrap_or_default())
     };
     let fix = match weakest {
         Some(w) if score < 70.0 => json!({ "label": "Improve the creative", "tool": "ads.update", "input": { "id": id_of(w) } }),
@@ -357,7 +392,7 @@ async fn ad_templates_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let nets = ad_networks_of(&ctx).await?;
     let (campaign, account) = ad_campaign_here(&ctx, db, &place, &nets, &value_string(&input["adCampaignId"]), false).await?;
-    let definition = tree_of(db, &place, &campaign).await?;
+    let definition = tree_of(db, &place, &campaign, &account).await?;
     let row = insert_row(
         db,
         &place,
@@ -546,8 +581,9 @@ async fn ad_templates_use(input: Value, ctx: Ctx) -> Result<Value, Error> {
         },
     )
     .await?;
-    let next_day = ctx.now() + 86_400_000;
-    let tomorrow = next_day - next_day.rem_euclid(86_400_000) + 9 * 3_600_000;
+    let zone = zone_of(&account);
+    let first_day = wall_clock::add_days(wall_clock::date_of(ctx.now(), &zone).as_str(), 1);
+    let tomorrow = wall_clock::instant_at(first_day.as_str(), "09:00", &zone);
     let mut ad_set_ids: Vec<String> = Vec::new();
     let mut ad_ids: Vec<String> = Vec::new();
     for s in &sets {
@@ -559,6 +595,7 @@ async fn ad_templates_use(input: Value, ctx: Ctx) -> Result<Value, Error> {
         };
         let ends_at = match &s["days"] {
             Value::Null if s.get("days").is_some() => Value::Null,
+            Value::Number(days) if google => json!(iso_ms(wall_clock::start_of_day(wall_clock::add_days(first_day.as_str(), days.as_f64().unwrap_or(1.0) as i64).as_str(), &zone) - 1)),
             Value::Number(days) => json!(iso_ms(tomorrow + (days.as_f64().unwrap_or(0.0) * 86_400_000.0) as i64)),
             _ => return Err(Error::other("Invalid time value")),
         };
@@ -575,6 +612,7 @@ async fn ad_templates_use(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 ends_at,
                 targeting,
                 extra: obj(vec![
+                    ("audience_left_out", json!(s["audience"].as_str())),
                     ("cpc_bid_micros", if google { or_null(&s["cpcBidMicros"]).unwrap_or(Value::Null) } else { Value::Null }),
                     ("budget", if budget_at == "ad-set" { or_null(&s["budget"]).unwrap_or_else(|| d["campaign"]["budget"].clone()) } else { Value::Null }),
                     ("conversion_location", if same_network { s["conversionLocation"].clone() } else { Value::Null }),
@@ -623,7 +661,6 @@ pub fn ad_template_undo() -> ObjectUndo {
 
 pub fn studio_tools() -> Vec<Tool> {
     vec![
-        // ad-campaigns.score
         record_tool(Tool {
             name: "ad-campaigns.score",
             title: "Score an Ad campaign's chances",
@@ -638,7 +675,6 @@ pub fn studio_tools() -> Vec<Tool> {
             handler: handler(ad_campaigns_score),
             ..Tool::default()
         }),
-        // ad-templates.create
         record_tool(Tool {
             name: "ad-templates.create",
             title: "Keep an Ad campaign as a template",
@@ -653,7 +689,6 @@ pub fn studio_tools() -> Vec<Tool> {
             handler: handler(ad_templates_create),
             ..Tool::default()
         }),
-        // ad-templates.update
         record_tool(Tool {
             name: "ad-templates.update",
             title: "Change an ad template",
@@ -668,7 +703,6 @@ pub fn studio_tools() -> Vec<Tool> {
             handler: handler(ad_templates_update),
             ..Tool::default()
         }),
-        // ad-templates.list
         record_tool(Tool {
             name: "ad-templates.list",
             title: "List ad templates",
@@ -683,7 +717,6 @@ pub fn studio_tools() -> Vec<Tool> {
             handler: handler(ad_templates_list),
             ..Tool::default()
         }),
-        // ad-templates.get
         record_tool(Tool {
             name: "ad-templates.get",
             title: "Get an ad template",
@@ -698,12 +731,11 @@ pub fn studio_tools() -> Vec<Tool> {
             handler: handler(ad_templates_get),
             ..Tool::default()
         }),
-        // ad-templates.copy
         record_tool(Tool {
             name: "ad-templates.copy",
             title: "Make an ad template from a definition",
             description: "Makes an ad template from a definition as ad-templates.get answers one (its network, goal, category, tags and tree), as a Snapshot places one in a Sub-account; with into, changes that ad template to match it instead, keeping its id, its favourite mark and the Ad campaigns started from it. With into it needs edit in Marketing, as ad-templates.update does. Nothing in a tree names an ad account, so it needs nothing chosen here; it is used on one of this Sub-account's ad accounts (ad-templates.use).",
-            input: z::object([("name", z::string().trim().min(1).max(200)), ("network", z::string().trim().min(1).max(63)), ("objective", z::string().trim().min(1).max(60)), ("category", z::string().trim().min(1).max(60).nullable().optional()), ("tags", z::array(z::string().trim().min(1).max(50)).max(20).optional()), ("definition", z::object([("campaign", z::object([("bidding", bidding().optional()), ("negativeKeywords", z::array(keyword()).optional()), ("objective", z::string().min(1).max(60)), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).nullable()), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean()), ("specialAdCategories", z::array(z::string().max(60)).max(10))])), ("adSets", z::array(z::object([("name", z::string().trim().min(1).max(200)), ("cpcBidMicros", bid_micros().nullable().optional()), ("days", z::number().int().gte(1).lte(3650).nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).max(200).optional().describe("Google search keywords. A string is a positive broad match.")), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())]).describe("Who it reaches beyond a custom audience, by the parts its network takes (ad-accounts.networks' rules.targeting).")), ("conversionLocation", z::string().max(60).nullable()), ("placements", z::array(z::string().max(60)).max(50).nullable()), ("ads", z::array(z::object([("name", z::string().trim().min(1).max(200)), ("content", z::object([("creatives", z::record(z::string().max(60), z::object([("headline", z::string().max(500)), ("text", z::string().max(5000)), ("mediaUrl", z::url().max(2000).nullable().optional()), ("link", z::url().max(2000).nullable().optional()), ("callToAction", z::string().max(60).nullable().optional()), ("moreHeadlines", z::array(z::string().max(500)).max(20).optional().describe("More headlines the network mixes with the first, where its rules take them (Google's search ads need 3 in all).")), ("moreTexts", z::array(z::string().max(5000)).max(10).optional().describe("More texts the network mixes with the first, where its rules take them (Google: 2 to 4 in all).")), ("descriptions", z::array(z::string().max(1000)).max(10).optional().describe("Descriptions beside the headlines (Meta's link description), where its rules take them.")), ("cards", z::array(z::object([("mediaUrl", z::url().max(2000).nullable().optional()), ("headline", z::string().max(500)), ("description", z::string().max(1000).nullable().optional()), ("link", z::url().max(2000).nullable().optional())])).max(10).optional().describe("A carousel: its cards in order, each a picture with its own headline, description and link, where the network's rules take one; a single picture when absent."))]))), ("leadForm", z::object([("name", z::string().trim().min(1).max(200)), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("questions", z::array(z::string().trim().min(1).max(200)).min(1).max(20).describe("Such as full_name, email, phone_number, or a question of your own.")), ("consentWording", z::string().max(2000).nullable().optional().describe("Marketing consent wording the form shows; an answer that accepts it is recorded in the consent ledger.")), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional().describe("higher-intent adds a step where the person reviews their answers before sending.")), ("greeting", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000))]).nullable().optional()), ("privacyPolicy", z::object([("url", z::url().max(2000)), ("linkText", z::string().trim().max(70).nullable().optional())]).nullable().optional().describe("The business's privacy policy; the ad's link when absent.")), ("thankYou", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000)), ("callToAction", z::enumeration(&["view-website", "call-business", "download"])), ("buttonText", z::string().trim().min(1).max(60)), ("link", z::string().max(2000).nullable().optional().describe("The website or download address, or the phone number to call."))]).nullable().optional())]).nullable())]))])).max(50))])).max(50))])), ("into", ID.clone().optional().describe("An ad template of this Sub-account to change to match the definition, instead of making one."))]),
+            input: z::object([("name", z::string().trim().min(1).max(200)), ("network", z::string().trim().min(1).max(63)), ("objective", z::string().trim().min(1).max(60)), ("category", z::string().trim().min(1).max(60).nullable().optional()), ("tags", z::array(z::string().trim().min(1).max(50)).max(20).optional()), ("definition", z::object([("campaign", z::object([("bidding", bidding().optional()), ("negativeKeywords", z::array(keyword()).optional()), ("objective", z::string().min(1).max(60)), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).nullable()), ("budgetAt", z::enumeration(&["campaign", "ad-set"])), ("shareBudget", z::boolean()), ("specialAdCategories", z::array(z::string().max(60)).max(10))])), ("adSets", z::array(z::object([("name", z::string().trim().min(1).max(200)), ("cpcBidMicros", bid_micros().nullable().optional()), ("audience", z::string().max(200).optional().describe("The name of the custom audience it had, which stays with its ad account: one made from the template asks for its own.")), ("days", z::number().int().gte(1).lte(3650).nullable()), ("budget", z::object([("kind", z::enumeration(&["daily", "lifetime"])), ("amountMicros", z::number().int().gt(0).lte(1000000000000000.0).describe("In micros of the ad account's currency: 20,000,000 is 20."))]).nullable()), ("targeting", z::object([("countries", z::array(z::string().regex("^[A-Z]{2}$", None)).max(250).optional().describe("ISO country codes, such as US or GB.")), ("ageMin", z::number().int().gte(13).lte(65).optional()), ("ageMax", z::number().int().gte(13).lte(65).optional()), ("keywords", z::array(set_keyword()).max(200).optional().describe("Google search keywords. A string is a positive broad match.")), ("places", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300)), ("kind", z::string().max(60).optional()), ("exclude", z::boolean().optional())])).max(200).optional().describe("Regions, cities or postcodes by the network's ids (ad-targeting.search), each reached or left out (exclude).")), ("genders", z::array(z::enumeration(&["male", "female"])).max(2).optional().describe("Both, or neither, for everyone.")), ("languages", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(50).optional()), ("interests", z::array(z::object([("ref", z::string().min(1).max(200)), ("name", z::string().max(300))])).max(200).optional())]).describe("Who it reaches beyond a custom audience, by the parts its network takes (ad-accounts.networks' rules.targeting).")), ("conversionLocation", z::string().max(60).nullable()), ("placements", z::array(z::string().max(60)).max(50).nullable()), ("ads", z::array(z::object([("name", z::string().trim().min(1).max(200)), ("content", z::object([("creatives", z::record(z::string().max(60), z::object([("headline", z::string().max(500)), ("text", z::string().max(5000)), ("mediaUrl", z::url().max(2000).nullable().optional()), ("link", z::url().max(2000).nullable().optional()), ("callToAction", z::string().max(60).nullable().optional()), ("moreHeadlines", z::array(z::string().max(500)).max(20).optional().describe("More headlines the network mixes with the first, where its rules take them (Google's search ads need 3 in all).")), ("moreTexts", z::array(z::string().max(5000)).max(10).optional().describe("More texts the network mixes with the first, where its rules take them (Google: 2 to 4 in all).")), ("descriptions", z::array(z::string().max(1000)).max(10).optional().describe("Descriptions beside the headlines (Meta's link description), where its rules take them.")), ("cards", z::array(z::object([("mediaUrl", z::url().max(2000).nullable().optional()), ("headline", z::string().max(500)), ("description", z::string().max(1000).nullable().optional()), ("link", z::url().max(2000).nullable().optional())])).max(10).optional().describe("A carousel: its cards in order, each a picture with its own headline, description and link, where the network's rules take one; a single picture when absent."))]))), ("leadForm", z::object([("name", z::string().trim().min(1).max(200)), ("businessName", z::string().trim().min(1).max(25).optional()), ("callToAction", z::object([("type", z::string().trim().min(1).max(50)), ("description", z::string().trim().min(1).max(30))]).optional()), ("questions", z::array(z::string().trim().min(1).max(200)).min(1).max(20).describe("Such as full_name, email, phone_number, or a question of your own.")), ("consentWording", z::string().max(2000).nullable().optional().describe("Marketing consent wording the form shows; an answer that accepts it is recorded in the consent ledger.")), ("formType", z::enumeration(&["more-volume", "higher-intent"]).optional().describe("higher-intent adds a step where the person reviews their answers before sending.")), ("greeting", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000))]).nullable().optional()), ("privacyPolicy", z::object([("url", z::url().max(2000)), ("linkText", z::string().trim().max(70).nullable().optional())]).nullable().optional().describe("The business's privacy policy; the ad's link when absent.")), ("thankYou", z::object([("headline", z::string().trim().min(1).max(60)), ("description", z::string().max(2000)), ("callToAction", z::enumeration(&["view-website", "call-business", "download"])), ("buttonText", z::string().trim().min(1).max(60)), ("link", z::string().max(2000).nullable().optional().describe("The website or download address, or the phone number to call."))]).nullable().optional())]).nullable())]))])).max(50))])).max(50))])), ("into", ID.clone().optional().describe("An ad template of this Sub-account to change to match the definition, instead of making one."))]),
             output: z::object([("id", ID.clone()), ("name", z::string()), ("network", z::string().describe("The network it was made on; its targeting by ids holds there only.")), ("objective", z::string()), ("category", z::string().nullable()), ("tags", z::array(z::string())), ("favorite", z::boolean()), ("uses", z::number().int().describe("How many Ad campaigns were started from it.")), ("adSets", z::number().int()), ("ads", z::number().int()), ("definition", z::unknown().describe("The Ad campaign's settings, each Ad set's (its length in days, not dates), and each ad's words, pictures and lead form.")), ("createdAt", instant())]),
             tables: vec!["ad_templates"],
             action_class: ActionClass::Reversible,
@@ -714,7 +746,6 @@ pub fn studio_tools() -> Vec<Tool> {
             handler: handler(ad_templates_copy),
             ..Tool::default()
         }),
-        // ad-templates.use
         record_tool(Tool {
             name: "ad-templates.use",
             title: "Start an Ad campaign from a template",

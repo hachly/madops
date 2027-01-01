@@ -6,10 +6,11 @@ use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::identity::crypto::random_b64url;
+use madops_base::identity::password_too_long;
 use madops_base::identity::provider::SignInError;
 use madops_base::js::encode_uri_component;
 use madops_base::json::iso_ms;
-use madops_base::kit::not_a_guess;
+use madops_base::kit::{bearer_text, not_a_guess};
 use madops_base::record::{invalid, not_found};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Tool, UndoRule, handler};
@@ -20,7 +21,7 @@ use super::common::{At, brand_of, claim_is, claim_number, claim_text, claims_of,
 use super::reset_entries::{ResetTenant, SESSIONS_ENDED, reset_entry_id, reset_event, reset_line};
 use super::sessions::{contacts_view, tool, visitor_or_user};
 use crate::sign_in::{
-    EMAIL_CONFIRM_LINK, EMAIL_CONFIRM_REQUESTED, EMAIL_UNCONFIRMED, EMAIL_UNCONFIRMED_KIND, PASSWORD_UNCHOSEN, SignInUser, Who, email_attempt_key, email_confirm_again, email_unconfirmed,
+    EMAIL_CONFIRM_LINK, EMAIL_CONFIRM_REQUESTED, EMAIL_UNCONFIRMED, EMAIL_UNCONFIRMED_KIND, PASSWORD_UNCHOSEN, SignInUser, Who, email_attempt_key, email_confirm_again, email_unconfirmed, given_by_copy,
     reset_address, reset_email, sign_in_email, sign_in_marked, sign_in_user, staff_realm,
 };
 use crate::store::delete_on_migrator;
@@ -65,6 +66,7 @@ pub fn reset_request_tool() -> Tool {
         attempt_limits: vec![reset_email(), reset_address()],
         examples: vec![json!({ "email": "sam@example.com" })],
         handler: handler(reset_request),
+        signs_in: true,
         ..tool("auth.password-reset.request")
     })
 }
@@ -104,7 +106,7 @@ async fn reset_open(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn reset_open_tool() -> Tool {
     platform_tool(Tool {
-        input: z::object([("token", z::string().min(1).max(2000))]),
+        input: z::object([("token", bearer_text(z::string().min(1).max(2000)))]),
         output: z::object([("expiresAt", instant())]),
         tables: vec![],
         action_class: ActionClass::Read,
@@ -113,11 +115,12 @@ pub fn reset_open_tool() -> Tool {
         visitor: Some(host_visitor(false)),
         examples: vec![json!({ "token": "token-from-the-email" })],
         handler: handler(reset_open),
+        signs_in: true,
         ..tool("auth.password-reset.open")
     })
 }
 
-fn refused_password(error: SignInError) -> Error {
+pub(crate) fn refused_password(error: SignInError) -> Error {
     match error {
         SignInError::Refused(refusal) => invalid("password", refusal.0).into(),
         SignInError::Failed(error) => error,
@@ -129,15 +132,19 @@ async fn reset_complete(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let p = platform_of(&ctx)?;
     let link = reset_link(&ctx, &migrator(&p).await?, text_of(&input, "token").unwrap_or_default()).await?;
     let (Some(link), Some(service)) = (link, passwords(&ctx)) else { return Err(gone()) };
-    let ended_at = ctx.now();
     let account_id = ctx.tenant.account_id.clone();
     let password = text_of(&input, "password").unwrap_or_default().to_owned();
+    if let Some(problem) = password_too_long(&password) {
+        return Err(invalid("password", problem).into());
+    }
     let kept_tenant = ResetTenant { sub_account_id: ctx.tenant.sub_account_id.clone(), principal: ctx.tenant.principal.clone(), brand_id: ctx.tenant.brand_id.clone() };
     let tenant = serde_json::to_value(&kept_tenant).map_err(|error| Error::other(error.to_string()))?;
     let (user_id, email, version) = (link.user.id.clone(), link.user.email.clone(), link.user.permission_version);
     let (host, brand_id) = (link.host.clone(), link.brand_id.clone());
     let held_service = service.clone();
-    let entry_id = p
+    let by_copy = given_by_copy(&migrator(&p).await?, &account_id, &user_id).await?.is_some();
+    let clock = p.clone();
+    let (entry_id, ended_at) = p
         .database
         .system(|db| async move {
             let held = db
@@ -149,7 +156,11 @@ async fn reset_complete(input: Value, ctx: Ctx) -> Result<Value, Error> {
             if held.len() != 1 {
                 return Err(gone());
             }
+            if by_copy {
+                held_service.remove_person(&host, &email).await?;
+            }
             held_service.add_person(&host, &email, &password).await.map_err(refused_password)?;
+            let ended_at = (clock.now() / 1000 + 1) * 1000;
             let moved = db
                 .query(
                     "UPDATE users SET permission_version = permission_version + 1, sessions_ended_at = $3 WHERE account_id = $1 AND id = $2 RETURNING permission_version::text AS version",
@@ -171,23 +182,39 @@ async fn reset_complete(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 ],
             )
             .await?;
-            Ok(entry_id)
+            Ok((entry_id, ended_at))
         })
         .await?;
     let m = migrator(&p).await?;
     delete_on_migrator(&ctx, &m, EMAIL_UNCONFIRMED_KIND, "o.user_id IS NULL AND o.data->>'what' = $3 AND o.data->>'userId' = $4", &[Param::from(PASSWORD_UNCHOSEN), Param::from(link.user.id.as_str())])
         .await?;
+    if by_copy {
+        let theirs = [Param::from(link.user.id.as_str())];
+        m.execute(
+            "UPDATE platform_objects SET data = data || '{\"status\":\"ended\"}', version = version + 1, updated_at = now() WHERE account_id = $1 AND kind = 'grant' AND deleted_at IS NULL AND data->>'status' = 'active' AND data->>'sponsorId' = $2",
+            &[Param::from(ctx.tenant.account_id.as_str()), Param::from(link.user.id.as_str())],
+        )
+        .await?;
+        delete_on_migrator(&ctx, &m, EMAIL_UNCONFIRMED_KIND, "o.user_id::text = $3 AND o.data->>'what' IN ('factor', 'social')", &theirs).await?;
+        delete_on_migrator(&ctx, &m, EMAIL_UNCONFIRMED_KIND, "o.user_id IS NULL AND o.data->>'what' = 'email-unconfirmed' AND o.data->>'userId' = $3", &theirs).await?;
+    }
     if let Some(done) = service.end_sessions(&link.host, &link.user.email).await {
         done?;
     }
     ctx.services.passed_attempt(sign_in_email().name, &email_attempt_key(&link.host, &link.user.email)).await?;
-    ctx.activity.standing(reset_line(&link.user.id, ended_at), &entry_id, vec![reset_event(&link.user.id, Some(&link.brand_id), &link.host)])?;
+    let mut events = vec![reset_event(&link.user.id, Some(&link.brand_id), &link.host)];
+    if by_copy {
+        let data = json!({ "userId": link.user.id, "brandId": link.brand_id, "host": link.host });
+        events.push(BusinessEventInput::new(crate::notifications::welcome::EMAIL_CONFIRMED, data.as_object().cloned().unwrap_or_default()));
+    }
+    ctx.activity.standing(reset_line(&link.user.id, ended_at), &entry_id, events)?;
+    tokio::time::sleep(std::time::Duration::from_millis((ended_at - ctx.now()).max(0) as u64)).await;
     Ok(json!({ "reset": true }))
 }
 
 pub fn reset_complete_tool() -> Tool {
     platform_tool(Tool {
-        input: z::object([("token", z::string().min(1).max(2000)), ("password", not_a_guess(z::string().min(1).max(1000)))]),
+        input: z::object([("token", bearer_text(z::string().min(1).max(2000))), ("password", not_a_guess(z::string().min(1).max(1000)))]),
         output: z::object([("reset", z::literal(json!(true)))]),
         tables: vec!["users", "platform_reset_entries", "platform_objects"],
         stands: Some((SESSIONS_ENDED, vec!["users", "platform_reset_entries"])),
@@ -198,6 +225,7 @@ pub fn reset_complete_tool() -> Tool {
         attempt_limits: vec![sign_in_email()],
         examples: vec![json!({ "token": "token-from-the-email", "password": "correct horse battery staple" })],
         handler: handler(reset_complete),
+        signs_in: true,
         ..tool("auth.password-reset.complete")
     })
 }
@@ -210,13 +238,14 @@ async fn confirmation_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let m = migrator(&p).await?;
     let user = m.query("SELECT email FROM users WHERE account_id = $1 AND id = $2", &[Param::from(ctx.tenant.account_id.as_str()), Param::from(me.as_str())]).await?;
     let unconfirmed = email_unconfirmed(&m, &ctx.tenant.account_id, &me).await?;
-    Ok(json!({ "unconfirmed": unconfirmed, "email": user.first().map(|row| row.string("email")).unwrap_or_default() }))
+    let by_password = given_by_copy(&m, &ctx.tenant.account_id, &me).await?.is_some();
+    Ok(json!({ "unconfirmed": unconfirmed, "byPassword": by_password, "email": user.first().map(|row| row.string("email")).unwrap_or_default() }))
 }
 
 pub fn confirmation_get_tool() -> Tool {
     platform_tool(Tool {
         input: z::object([]),
-        output: z::object([("unconfirmed", z::boolean()), ("email", z::string())]),
+        output: z::object([("unconfirmed", z::boolean()), ("byPassword", z::boolean().describe("Whether the link we emailed confirms it by choosing a new password.")), ("email", z::string())]),
         tables: vec![],
         action_class: ActionClass::Read,
         principals: PEOPLE.to_vec(),
@@ -261,6 +290,7 @@ pub fn confirmation_send_tool() -> Tool {
         permission: contacts_view(),
         attempt_limits: vec![email_confirm_again()],
         examples: vec![json!({})],
+        any_role: true,
         handler: handler(confirmation_send),
         ..tool("auth.email-confirmation.send")
     })
@@ -285,6 +315,9 @@ async fn confirmation_complete(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(brand_id) => sign_in_user(&m, &ctx.tenant.account_id, brand_id, Who::UserId(user_id)).await?,
     };
     let (Some(user), Some(brand_id)) = (user, brand_id) else { return Err(gone()) };
+    if given_by_copy(&m, &ctx.tenant.account_id, &user.id).await?.is_some() {
+        return Err(gone());
+    }
     if me.as_ref().is_some_and(|me| *me != user.id) {
         return Err(ToolError::new(ErrorCode::Forbidden, "This link confirms another person's email. Sign out, then sign in as them to confirm it.").into());
     }
@@ -320,7 +353,7 @@ async fn confirmation_complete(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn confirmation_complete_tool() -> Tool {
     platform_tool(Tool {
-        input: z::object([("token", z::string().min(1).max(2000))]),
+        input: z::object([("token", bearer_text(z::string().min(1).max(2000)))]),
         output: z::object([("confirmed", z::literal(json!(true))), ("email", z::string()), ("next", z::string().optional())]),
         shown_once: vec!["next"],
         tables: vec!["platform_objects"],
@@ -367,7 +400,7 @@ async fn first_password_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let password = text_of(&input, "password").unwrap_or_default();
     if !sign_in_marked(&m, &ctx.tenant.account_id, &me, PASSWORD_UNCHOSEN).await? {
         if let (Some(at), Some(service)) = (&at, &service) {
-            if service.check_password(&at.host, &at.email, password).await? {
+            if service.check_password(&at.host, &at.email, password).await?.is_some() {
                 return Ok(kept(&ctx, json!({ "chosen": true })));
             }
         }

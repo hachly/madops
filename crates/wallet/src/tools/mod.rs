@@ -16,3 +16,4 @@ pub mod rebilling;
 pub mod settings;
 pub mod shapes;
 pub mod views;
+pub mod words;

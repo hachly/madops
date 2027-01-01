@@ -22,9 +22,11 @@ default-members = ["packages/shared/native"]
 resolver = "3"
 
 [workspace.dependencies]
+lol_html = "=3.0.3"
 mimalloc = "=0.1.52"
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "serde"] }
 form_urlencoded = "=1.2.3"
+unicode-bidi = "=0.3.18"
 unicode-normalization = "=0.1.25"
 indexmap = "=2.15.0"
 icu_collator = "=2.4.1"
@@ -36,13 +38,11 @@ rsa = { version = "=0.9.10", features = ["sha1", "sha2"] }
 x509-parser = "=0.18.1"
 ed25519-dalek = "=2.2.0"
 url = "=2.5.9"
-unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 axum = { version = "=0.8.9", features = ["ws"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 uuid = { version = "=1.29.3", features = ["v4", "v7", "serde"] }
 deadpool-postgres = "=0.14.2"
 tokio-postgres = { version = "=0.7.19", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
-time = { version = "=0.3.55", features = ["formatting", "parsing", "macros"] }
 jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["rust_crypto"] }
 aes-gcm = "=0.10.3"
 base64 = "=0.23.1"
@@ -55,7 +55,6 @@ flate2 = "=1.1.11"
 napi = { version = "=3.17.0", default-features = false, features = ["napi9", "dyn-symbols"] }
 napi-derive = { version = "=3.8.0", default-features = false }
 napi-build = "=2.7.0"
-http-body-util = "=0.1.5"
 hyper = { version = "=1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
 tokio = { version = "=1.54.2", features = ["fs", "macros", "net", "rt", "rt-multi-thread", "sync", "time", "process", "signal"] }
@@ -73,9 +72,7 @@ webpki-roots = "=1.0.12"
 oxc_allocator = "=0.163.0"
 oxc_ast = "=0.163.0"
 oxc_parser = "=0.163.0"
-oxc_semantic = "=0.163.0"
 oxc_span = "=0.163.0"
-phonenumber = "=0.3.10"
 bytes = "=1.12.2"
 fallible-iterator = "=0.2.0"
 postgres-protocol = "=0.6.13"

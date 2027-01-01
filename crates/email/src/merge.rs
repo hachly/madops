@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::record::hooks::RecordMerge;
+use madops_base::record::hooks::{EntriesMoved, RecordMerge};
 use madops_base::record::state::{RecordUndoTarget, Restored};
 use madops_base::record::{Place, db_of, rows};
 use madops_base::seams::engine::move_send_contacts;
@@ -46,6 +46,19 @@ pub async fn follow_email_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -
     }
     let moved_ids: Vec<String> = moved.iter().map(|row| row.string("id")).collect();
     move_send_contacts(db, "email", &moved_ids, &merge.kept_id).await?;
+    Ok(())
+}
+
+pub async fn follow_moved_emails(ctx: &Ctx, place: &Place, moved: &EntriesMoved) -> Result<(), Error> {
+    let db = db_of(ctx)?;
+    let ids = rows(
+        db,
+        "UPDATE email_messages SET contact_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND message_id = ANY ($3::uuid[]) AND contact_id = $5 RETURNING id",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::array(&moved.message_ids), Param::from(moved.to_id.as_str()), Param::from(moved.from_id.as_str())],
+    )
+    .await?;
+    let ids: Vec<String> = ids.iter().map(|row| row.string("id")).collect();
+    move_send_contacts(db, "email", &ids, &moved.to_id).await?;
     Ok(())
 }
 

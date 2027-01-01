@@ -7,12 +7,16 @@ import { Copy, Plus } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useOwnCurrency } from '../api/boot.ts';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { MoneyInput } from '../shared/money-input.tsx';
 import { useToast } from '../shell/toasts.tsx';
+import { featureLabel } from '../shell/features.ts';
+import { CurrencyPicker } from './currency-picker.tsx';
 import { errorOf, FormDialog } from './parts.tsx';
+import { RunningAds, useRunningAds } from './running-ads.tsx';
 import { sourceWord } from './snapshot-items.tsx';
 
 export type ClientPlan = ToolOutput<'client-plans.list'>['plans'][number];
@@ -28,7 +32,7 @@ export const FEATURE_GROUPS: readonly { id: 'today' | 'customers' | 'grow' | 'ru
 ];
 export const PLAN_FEATURES: readonly string[] = FEATURE_GROUPS.flatMap((g) => g.modules);
 
-export const featuresOf = (plan: Pick<ClientPlan, 'modules'>): string[] => (plan.modules.length === 0 ? [...PLAN_FEATURES] : plan.modules);
+export const featuresOf = (plan: Pick<ClientPlan, 'modules'>): string[] => (plan.modules.length === 0 ? [...PLAN_FEATURES] : plan.modules.filter((m) => PLAN_FEATURES.includes(m)));
 
 export const featureCount = (modules: readonly string[]): number => modules.filter((m) => PLAN_FEATURES.includes(m)).length;
 
@@ -89,8 +93,19 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
   const [modules, setModules] = useState<string[]>(plan ? featuresOf(plan) : [...PLAN_FEATURES]);
   const [snapshotId, setSnapshotId] = useState(plan?.snapshotId ?? 'none');
   const [approve, setApprove] = useState(plan?.approveSignups ?? false);
-  const currency = plan?.price.currency ?? 'USD';
+  const [picked, setPicked] = useState<string | null>(null);
+  const [asked, setAsked] = useState<{ unsaid: boolean; beyond: boolean } | null>(null);
+  const ads = useRunningAds(asked !== null, plan ? { clientPlanId: plan.id } : {}, asked?.beyond);
   const brand = brands.find((b) => b.id === brandId) ?? null;
+  const ownCurrency = useOwnCurrency();
+  const accounts = useToolQuery('payments.accounts.list', plan ? null : {});
+  const takes = accounts.data?.accounts.find((a) => a.id === brand?.paymentAccountId)?.currencies;
+  const own = ownCurrency ?? 'USD';
+  const currency = plan?.price.currency ?? picked ?? (takes?.includes(own) === false ? (takes[0] ?? own) : own);
+  const typed = (set: (amount: number | null) => void) => (amount: number | null) => {
+    set(amount);
+    setPicked(currency);
+  };
 
   const trialDays = trial.trim() === '' ? 0 : whole(trial);
   const seatCount = seats.trim() === '' ? null : (whole(seats) ?? Number.NaN);
@@ -112,6 +127,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
     : {};
   const dirty = plan === null || Object.keys(changes).length > 0;
   const on = featureCount(modules);
+  const takesAds = asked !== null && !modules.includes('marketing') && changes.modules !== undefined;
   const setGroup = (group: readonly string[], next: boolean) => setModules((all) => (next ? [...new Set([...all, ...group])] : all.filter((m) => !group.includes(m))));
 
   return (
@@ -122,13 +138,13 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
       wide
       title={plan ? t('agency.plans.edit', { name: plan.name }) : t('agency.plans.create')}
       submit={plan ? t('wallet.save') : t('agency.plans.createSubmit')}
-      disabled={!name.trim() || price === null || !brandId || invalid || !dirty}
-      fields={['name', 'price', 'trialDays', 'seats', 'limits', 'setupFee', 'modules', 'snapshotId']}
+      disabled={!name.trim() || price === null || !brandId || invalid || on === 0 || !dirty || ads.loading}
+      fields={['name', 'price', 'trialDays', 'seats', 'limits', 'setupFee', 'modules', 'snapshotId', ...(takesAds && (ads.list.length > 0 || ads.beyond) ? ['runningAds'] : [])]}
       onSubmit={async () => {
         if (price === null) return null;
         try {
           if (plan) {
-            await api.change('client-plans.update', { id: plan.id, ...changes });
+            await api.change('client-plans.update', { id: plan.id, ...changes, ...(takesAds ? ads.answer : {}) });
             toast({ message: t('agency.plans.saved', { name: changes.name ?? plan.name }) });
           } else {
             await api.change('client-plans.create', {
@@ -150,7 +166,10 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
           api.cache.invalidate('client-plans.list', 'clients.list');
           return null;
         } catch (caught) {
-          return errorOf(caught);
+          const refused = errorOf(caught);
+          if (refused.fieldMessage('runningAds') !== null) setAsked({ unsaid: !ads.answer.runningAds, beyond: refused.code === 'forbidden' });
+          ads.refresh();
+          return refused;
         }
       }}
     >
@@ -179,8 +198,11 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
           </Part>
           <Part title={t('agency.plans.part.price')}>
             <div className="grid gap-3 sm:grid-cols-3">
-              <FieldRow label={t('agency.plans.price')} htmlFor="plan-price" error={error?.fieldMessage('price') ?? null}>
-                <MoneyInput id="plan-price" value={price} onChange={setPrice} currency={currency} />
+              <FieldRow label={t('agency.plans.price')} htmlFor="plan-price" error={error?.fieldMessage('price.currency') ? null : (error?.fieldMessage('price') ?? null)}>
+                <MoneyInput id="plan-price" value={price} onChange={typed(setPrice)} currency={currency} />
+              </FieldRow>
+              <FieldRow label={t('profile.currency')} htmlFor="plan-currency" error={error?.fieldMessage('price.currency') ?? null}>
+                <CurrencyPicker id="plan-currency" value={currency} onChange={setPicked} codes={takes} disabled={plan !== null} testId="plan-currency" />
               </FieldRow>
               <FieldRow label={t('agency.plans.interval')} htmlFor="plan-interval">
                 <Select value={interval} onValueChange={(v) => setInterval(v === 'year' ? 'year' : 'month')} disabled={plan !== null}>
@@ -193,13 +215,13 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
                   </SelectContent>
                 </Select>
               </FieldRow>
+              <FieldRow label={t('agency.plans.setupFee')} htmlFor="plan-setup-fee" error={error?.fieldMessage('setupFee') ?? null}>
+                <MoneyInput id="plan-setup-fee" value={setupFee} onChange={typed(setSetupFee)} currency={currency} disabled={plan !== null} />
+              </FieldRow>
               <FieldRow label={t('agency.plans.trial')} htmlFor="plan-trial" error={error?.fieldMessage('trialDays') ?? (trialDays === undefined ? t('agency.plans.wholeNumber') : null)}>
                 <Input id="plan-trial" inputMode="numeric" placeholder="0" value={trial} onChange={(e) => setTrial(e.target.value)} />
               </FieldRow>
-              <FieldRow label={t('agency.plans.setupFee')} htmlFor="plan-setup-fee" error={error?.fieldMessage('setupFee') ?? null}>
-                <MoneyInput id="plan-setup-fee" value={setupFee} onChange={setSetupFee} currency={currency} disabled={plan !== null} />
-              </FieldRow>
-              <label className="flex items-center gap-2 self-end pb-1.5 text-body text-text sm:col-span-2">
+              <label className="flex items-center gap-2 self-end pb-1.5 text-body text-text">
                 <Switch checked={perSeat} onCheckedChange={setPerSeat} disabled={plan !== null} aria-label={t('agency.plans.perSeat')} data-testid="plan-per-seat" />
                 {t('agency.plans.perSeat')}
               </label>
@@ -238,13 +260,18 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
                     {g.modules.map((m) => (
                       <label key={m} className="flex items-center gap-2 ps-6 text-body text-text">
                         <Checkbox checked={modules.includes(m)} onCheckedChange={(next) => setModules((all) => (next === true ? [...all, m] : all.filter((x) => x !== m)))} />
-                        {t(`agency.feature.${m}` as MessageKey)}
+                        {t(featureLabel(m))}
                       </label>
                     ))}
                   </fieldset>
                 );
               })}
             </div>
+            {on === 0 || error?.fieldMessage('modules') ? (
+              <p role="alert" className="text-small text-danger">
+                {on === 0 ? t('agency.plans.nothingOn') : error?.fieldMessage('modules')}
+              </p>
+            ) : null}
           </Part>
           <Part>
             <FieldRow label={t('agency.plans.snapshotField')} htmlFor="plan-snapshot" error={error?.fieldMessage('snapshotId') ?? null}>
@@ -313,6 +340,8 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
               )}
             </Part>
           ) : null}
+          {takesAds ? <RunningAds ads={ads} named /> : null}
+          {takesAds && !asked.unsaid && error?.fieldMessage('runningAds') ? <p className="text-small text-danger">{error.message}</p> : null}
         </div>
       )}
     </FormDialog>

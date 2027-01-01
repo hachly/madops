@@ -2,26 +2,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays } from '@mados/shared/local-time';
 import { Button, Dialog, DialogContent, FieldRow, Icon, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
 import { Sparkles, Wallet } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { saneDate, ZoneNote } from '../../shared/date-input.tsx';
+import { dayEnd, today } from '../../i18n/format.ts';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
-import { AD_READS, useAdMoney, useAdNetworks, useObjectiveLabel, type AdAccountRow } from './common.tsx';
+import { AD_READS, adDaysIn, adStart, useAdMoney, useAdNetworks, useObjectiveLabel, type AdAccountRow } from './common.tsx';
 import { AiBox } from '../../shared/ai-box.tsx';
-
-const dayFromToday = (days: number): string => {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-const instant = (day: string, time: string): string => new Date(`${day}T${time}`).toISOString();
+import { useAiPrice } from '../../shared/ai-price.ts';
 
 export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccountRow; onBack: () => void; onDrafted: (adCampaignId: string | null) => void }) {
-  const { t } = useApp();
+  const { t, prefs } = useApp();
+  const zone = adDaysIn(account) ?? prefs.timeZone;
   const act = useAct();
   const money = useAdMoney();
   const objectiveLabel = useObjectiveLabel();
@@ -35,7 +33,7 @@ export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccount
   const [link, setLink] = useState('');
   const [kind, setKind] = useState<'daily' | 'lifetime'>('daily');
   const [amount, setAmount] = useState<number | null>(null);
-  const [starts, setStarts] = useState(dayFromToday(1));
+  const [starts, setStarts] = useState<string>(() => addDays(today(zone), 1));
   const [ends, setEnds] = useState('');
   const [audienceId, setAudienceId] = useState('none');
   const [tone, setTone] = useState('');
@@ -56,11 +54,14 @@ export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccount
       return false;
     }
   })();
-  const endsOk = ends === '' || ends > starts;
-  const ready = objective !== '' && offer.trim() !== '' && linkOk && amount !== null && amount > 0 && starts !== '' && endsOk && !busy;
+  const endsOk = ends === '' || (saneDate(ends) !== null && ends > starts);
+  const ready = objective !== '' && offer.trim() !== '' && linkOk && amount !== null && amount > 0 && saneDate(starts) !== null && endsOk && !busy;
+
+  const price = useAiPrice(picture ? 'picture' : null)(1);
 
   const draft = async () => {
-    if (amount === null) return;
+    const endsAt = dayEnd(ends, zone);
+    if (amount === null || starts === '') return;
     setError(null);
     setBusy(true);
     setSentPicture(picture);
@@ -70,8 +71,8 @@ export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccount
         adAccountId: account.id,
         objective,
         budget: { kind, amountMicros: amount },
-        startsAt: instant(starts, '09:00'),
-        ...(ends === '' ? {} : { endsAt: instant(ends, '23:59') }),
+        startsAt: adStart(account, zone, starts),
+        ...(endsAt === null ? {} : { endsAt }),
         ...(audienceId === 'none' ? {} : { audienceId }),
         offer: offer.trim(),
         link: link.trim(),
@@ -158,7 +159,8 @@ export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccount
             </FieldRow>
             <div className="grid grid-cols-2 gap-2">
               <FieldRow label={t('ads.draft.starts')} htmlFor="ads-draft-starts">
-                <Input id="ads-draft-starts" type="date" min={dayFromToday(0)} value={starts} onChange={(e) => setStarts(e.target.value)} data-testid="ads-draft-starts" />
+                <Input id="ads-draft-starts" type="date" min={today(zone)} value={starts} onChange={(e) => setStarts(e.target.value)} data-testid="ads-draft-starts" />
+                <ZoneNote zone={zone} className="block pt-1" />
               </FieldRow>
               <FieldRow label={t('ads.draft.ends')} htmlFor="ads-draft-ends" error={endsOk ? undefined : t('ads.draft.endsBefore')}>
                 <Input id="ads-draft-ends" type="date" min={starts} value={ends} onChange={(e) => setEnds(e.target.value)} data-testid="ads-draft-ends" />
@@ -177,7 +179,7 @@ export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccount
           </label>
           <p className="flex items-start gap-2 rounded-md bg-surface-subtle px-3 py-2 text-small text-text-secondary" data-testid="ads-draft-charge">
             <Icon icon={Wallet} size="sm" className="mt-0.5 shrink-0 text-text-muted" />
-            {picture ? t('ads.draft.charge') : t('ads.draft.chargeWords')}
+            {!picture ? t('ads.draft.chargeWords') : price === null ? t('ads.draft.charge') : t('ads.draft.chargePicture', { price })}
           </p>
           {error ? (
             <div ref={refusal}>

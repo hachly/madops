@@ -17,6 +17,7 @@ export interface Part {
 export interface Canvas {
   sourceHash: string;
   html: string;
+  forms?: Record<string, string>;
   revision: number;
   elements: Part[];
 }
@@ -26,12 +27,7 @@ export interface Selection {
   element: HTMLElement;
 }
 
-export function inertPage(html: string, embedNote = '') {
-  // Use an inert template so unreviewed markup never runs with app credentials.
-  const root = getComputedStyle(document.documentElement);
-  const accent = root.getPropertyValue('--accent');
-  const muted = root.getPropertyValue('--text-secondary');
-  const quiet = root.getPropertyValue('--bg');
+function inert(html: string) {
   const template = document.createElement('template');
   template.innerHTML = html;
   for (const node of template.content.querySelectorAll('script,link,base,meta,object,embed,template,portal,frame,frameset')) node.remove();
@@ -39,12 +35,35 @@ export function inertPage(html: string, embedNote = '') {
     for (const attr of node.getAttributeNames()) {
       if (/^on|^(srcdoc|autofocus|contenteditable|formaction|action|ping|name|target|download|popover|data-canvas-.*)$/i.test(attr)) node.removeAttribute(attr);
     }
-    if (node.localName === 'iframe') {
-      node.removeAttribute('src');
-      if (embedNote) node.setAttribute('srcdoc', `<style>body{margin:0;height:100vh;display:grid;place-items:center;font:14px/1.5 system-ui,sans-serif;color:${muted};background:${quiet};text-align:center;padding:0 24px;box-sizing:border-box}</style><p>${new Option(embedNote).innerHTML}</p>`);
+  }
+  return template;
+}
+
+export function fitForms(doc: Document) {
+  for (const frame of doc.querySelectorAll<HTMLIFrameElement>('iframe[data-form]')) {
+    const body = frame.contentDocument?.body;
+    if (body?.childElementCount) {
+      frame.style.minHeight = '0';
+      frame.style.height = `${Math.ceil(body.getBoundingClientRect().height)}px`;
     }
   }
-  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src https: data:; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${template.innerHTML}
+}
+
+export function inertPage({ html, forms }: Pick<Canvas, 'html' | 'forms'>, embedNote = '') {
+  const root = getComputedStyle(document.documentElement);
+  const accent = root.getPropertyValue('--accent');
+  const muted = root.getPropertyValue('--text-secondary');
+  const quiet = root.getPropertyValue('--bg');
+  const template = inert(html);
+  for (const time of template.content.querySelectorAll<HTMLTimeElement>('.ps-webinar-slot time')) time.textContent = new Date(time.dateTime).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+  for (const node of template.content.querySelectorAll('iframe')) {
+    node.removeAttribute('src');
+    node.removeAttribute('loading');
+    const form = forms?.[node.dataset['form'] ?? ''];
+    if (form) node.setAttribute('srcdoc', `<html class="${/<html[^>]* class="([\w -]*)"/.exec(form)?.[1] ?? ''}"><body>${inert(form).innerHTML}</body></html>`);
+    else if (embedNote) node.setAttribute('srcdoc', `<style>body{margin:0;height:100vh;display:grid;place-items:center;font:14px/1.5 system-ui,sans-serif;color:${muted};background:${quiet};text-align:center;padding:0 24px;box-sizing:border-box}</style><p>${new Option(embedNote).innerHTML}</p>`);
+  }
+  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; media-src https:; style-src 'unsafe-inline'; font-src https: data:; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${template.innerHTML}
     <style>html{scroll-padding:80px 0 200px}body{padding-bottom:124px!important}iframe{pointer-events:none}
     [data-ps-path], [data-ps-field]{cursor:pointer}
     [data-canvas-hover]{outline:1px solid ${accent}!important;outline-offset:3px}
@@ -54,6 +73,8 @@ export function inertPage(html: string, embedNote = '') {
     [contenteditable]{cursor:text;white-space:pre-wrap}
     @media(max-width:600px){body{padding-bottom:230px!important}}</style></body></html>`;
 }
+
+export const isPicture = (part: Part) => /(^|\/)(image|src|avatar|logo)$/.test(part.field);
 
 export function indexPage(doc: Document, canvas: Canvas): Selection[] {
   const bindings = new Map(canvas.elements.map((part) => [part.path + ':' + part.field, part]));
@@ -78,18 +99,23 @@ export function indexPage(doc: Document, canvas: Canvas): Selection[] {
   return all;
 }
 
-export function atPoint(parts: Selection[], element: EventTarget | null) {
-  const target = element as HTMLElement | null;
+export function atPoint(parts: Selection[], event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
   if (!target?.closest) return;
-  return parts.findLast((s) => s.element.contains(target));
+  const embed = [...target.querySelectorAll('iframe')].find((frame) => {
+    const box = frame.getBoundingClientRect();
+    return event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  });
+  return parts.findLast((s) => s.element.contains(embed ?? target));
 }
 
-export function beginTyping(selection: Selection, save: (value: string) => void) {
+export function beginTyping(selection: Selection, typed: (value: string) => void, done: (value: string) => void) {
   const { element, part } = selection;
-  if (part.value === undefined || element.isContentEditable || element.localName === 'img') return;
+  if (part.value === undefined || element.isContentEditable || isPicture(part)) return false;
+  const before = part.value;
   const initial = element.innerHTML;
   element.contentEditable = 'plaintext-only';
-  element.innerText = part.value;
+  element.innerText = before;
   element.focus();
   const range = element.ownerDocument.createRange();
   range.selectNodeContents(element);
@@ -97,6 +123,10 @@ export function beginTyping(selection: Selection, save: (value: string) => void)
   active?.removeAllRanges();
   active?.addRange(range);
   let cancel = false;
+  const read = () => element.innerText.trim();
+  function input() {
+    typed(read());
+  }
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
       e.preventDefault();
@@ -106,14 +136,15 @@ export function beginTyping(selection: Selection, save: (value: string) => void)
     }
   }
   element.addEventListener('keydown', key);
+  element.addEventListener('input', input);
   element.addEventListener('blur', () => {
-    const value = element.innerText.trim();
+    const value = cancel ? before : read();
     element.removeEventListener('keydown', key);
+    element.removeEventListener('input', input);
     element.removeAttribute('contenteditable');
     element.innerHTML = initial;
-    if (!cancel && value !== part.value) {
-      element.innerText = value;
-      save(value);
-    }
+    if (value !== before) element.innerText = value;
+    done(value);
   }, { once: true });
+  return true;
 }

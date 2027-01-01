@@ -111,6 +111,7 @@ impl PlatformPayments for CardOnFile {
                 idempotency_key: o.idempotency_key.clone(),
                 keep_card: None,
                 wallet_top_up: false,
+                invoice_id: None,
             })
             .await?;
         match charged {
@@ -151,6 +152,7 @@ impl PlatformPayments for CardOnFile {
             provider_account_id: PLATFORM_ACCOUNT.to_owned(),
             idempotency_key: lookup.idempotency_key.clone(),
             payment_id: lookup.payment_id.clone(),
+            any_amount: false,
         };
         let found = deps.provider.find_charge(asked).await?;
         Some(found.map(|found| match found {

@@ -2,19 +2,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 
-use madops_base::error::{ErrorCode, FieldProblem, ToolError};
+use madops_base::context::{CallResult, Ctx};
+use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
+use madops_base::javascript::{as_run, no_main, script_problem};
 use madops_base::json::stringify;
-use madops_base::record::merge::{MergeSpot, merge_spot_at};
+use madops_base::record::filter::{wrong_operator, wrong_value};
+use madops_base::record::merge::{MergeSpot, fill_merge_fields_as, merge_spot_at, no_value_words, said_once, whole_sentences};
+use madops_base::record::merge_text;
+use madops_base::record::merge_fields::{canonical_merge_field, contact_merge_field, contact_name_field, of_a_run};
+use madops_base::shared::html_text::shown_words;
 use madops_base::shared::wall_clock::is_local_date;
-use madops_base::shared::{MergeGrammar, is_email, merge_field_uses, only_merge_field, replace_merge_fields};
-use madops_base::z::{Issue, PathItem, js_trim};
+use madops_base::shared::{MergeFieldUse, MergeGrammar, escape_html, first_said, is_email, merge_field_uses, only_merge_field, replace_merge_fields};
+use madops_base::z::{Issue, PathItem, Schema, js_trim, unknown_fields};
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::catalogue::{OPTION_VALUES, SENDING_KINDS, choice_limit, step_branch_ids, trigger_refs, trigger_spec};
-use crate::js::{Obj, is_object, number, string, text, type_of};
-use crate::schemas::{DEFINITION, FORMAT, FORMATS_READ, SETTINGS, STEP_KINDS, STEP_SCHEMA, trigger};
+use crate::catalogue::{OPTION_VALUES, SENDING_KINDS, choice_limit, fact_path_of, in_money, money_facts, reaches_contact, step_branch_ids, trigger_refs, trigger_spec};
+use crate::inbound::header_name_problem;
+use crate::js::{is_object, number, string, text, type_of};
+use crate::schemas::{CODE_FORM, DEFINITION, FORMAT, FORMATS_READ, SETTINGS, STEP_KINDS, STEP_SCHEMA, trigger};
+use crate::publishing::enrolled_kind;
+use crate::tools::ai_step::decides;
+use crate::tools::group_actions::GROUP_TOOL;
+use crate::tools::plans::find_tool;
 
 pub fn invalid_fields(fields: Vec<FieldProblem>, message: Option<String>) -> ToolError {
     let message = message.unwrap_or_else(|| {
@@ -48,9 +62,217 @@ pub fn issues_at(prefix: &str, issues: &[Issue]) -> Vec<FieldProblem> {
 pub struct ParseOptions<'a> {
     pub closed_tool: Option<&'a (dyn Fn(&str) -> Option<String> + Send + Sync)>,
     pub date_fields: Option<&'a (dyn Fn(&str) -> Option<BTreeSet<String>> + Send + Sync)>,
+    pub kept: Option<&'a (dyn Fn(&str, &str) -> bool + Send + Sync)>,
+}
+
+pub fn unknown_settings(item: &Value) -> Vec<(String, String)> {
+    let kind = kind_of(item);
+    let (given, known, what): (&Value, Vec<&str>, String) = if let Some(spec) = trigger_spec(kind) {
+        (item.get("options").unwrap_or(&Value::Null), spec.options.iter().map(|o| o.name).collect(), format!("The {kind} trigger"))
+    } else if let Some(shape) = STEP_SCHEMA.get(kind).and_then(Schema::shape) {
+        (item, shape.iter().map(|(name, _)| name.as_str()).collect(), format!("The {kind} step"))
+    } else {
+        return Vec::new();
+    };
+    let own: Vec<&str> = known.iter().copied().filter(|k| !["id", "name", "kind", "disabled", "next"].contains(k)).collect();
+    let has = if own.is_empty() { "it has none".to_owned() } else { format!("it has {}", own.join(", ")) };
+    let unknown = given.as_object().into_iter().flatten().map(|(name, _)| name).filter(|name| !known.contains(&name.as_str()));
+    let mut out: Vec<(String, String)> = unknown.map(|name| (name.clone(), format!("{what} has no setting \"{name}\"; {has}."))).collect();
+    let agent = STEP_SCHEMA.get(kind).and_then(|step| step.field("agent")).and_then(Schema::unwrap).and_then(Schema::shape);
+    if let (Some(shape), Some(given)) = (agent, item.get("agent").and_then(Value::as_object)) {
+        let known: Vec<&str> = shape.iter().map(|(name, _)| name.as_str()).collect();
+        let unknown = given.keys().filter(|name| !known.contains(&name.as_str()));
+        out.extend(unknown.map(|name| (format!("agent.{name}"), format!("{what}'s agent has no setting \"{name}\"; it has {}.", known.join(", ")))));
+    }
+    out
+}
+
+fn unknown_inside(item: &Value) -> Vec<(String, String)> {
+    let kind = kind_of(item);
+    let is_trigger = trigger_spec(kind).is_some();
+    let mut out: Vec<FieldProblem> = Vec::new();
+    let mut look = |at: String, schema: &Schema, given: &Value| out.extend(unknown_fields(schema, given).into_iter().map(|p| FieldProblem::new(format!("{at}{}", p.path), p.message)));
+    if is_trigger {
+        look(String::new(), &trigger(), item);
+    } else if let Some(schema) = STEP_SCHEMA.get(kind) {
+        look(String::new(), &schema.clone().omit(&["branches"]), item);
+        let mut branch = schema.field("branches");
+        while let Some(inner) = branch.and_then(Schema::unwrap) {
+            branch = Some(inner);
+        }
+        for (n, given) in item.get("branches").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            branch.into_iter().for_each(|branch| look(format!("branches.{n}."), &branch.clone().strip(), given));
+        }
+        if let Some(tool) = ss(item, "tool").filter(|_| kind == "tool").and_then(find_tool) {
+            look("input.".to_owned(), &tool.input, item.get("input").unwrap_or(&Value::Null));
+        }
+    }
+    let what = if is_trigger { "trigger" } else { "step" };
+    out.into_iter().map(|p| (p.path.clone(), format!("The {kind} {what} has no setting \"{}\". {}", p.path, p.message))).collect()
+}
+
+pub fn refused_on_save(item: &Value) -> Vec<(String, String)> {
+    let options = if trigger_spec(kind_of(item)).is_some() { "options." } else { "" };
+    let recurring = kind_of(item) == "invoice" && ss(item, "document") == Some("recurring-invoice");
+    let unknown = unknown_settings(item).into_iter().map(|(name, message)| (format!("{options}{name}"), message));
+    let unsent = recurring.then(|| ("document".to_owned(), "A workflow does not send a recurring invoice yet; choose an invoice or an estimate.".to_owned()));
+    unknown.chain(unknown_inside(item)).chain(unsent).chain(clashing(item)).collect()
+}
+
+pub fn clashing(step: &Value) -> Vec<(String, String)> {
+    let given = |of: &Value, names: &[&'static str]| -> Vec<&'static str> { names.iter().copied().filter(|name| of.get(name).is_some_and(|v| !v.is_null())).collect() };
+    let mut out: Vec<(String, String)> = Vec::new();
+    match kind_of(step) {
+        "wait" => {
+            let until = step.get("until").unwrap_or(&Value::Null);
+            let ways = given(step, &["for", "until", "event", "conditions"]);
+            if ways.len() > 1 {
+                out.push((ways[1].to_owned(), format!("A wait goes by one of for, until, event and conditions; this one has {}. Keep one, and put the other in a wait of its own.", ways.join(" and "))));
+            }
+            let ends = given(until, &["at", "field", "appointment", "recurring", "weekday"]);
+            if ends.len() > 1 {
+                out.push((format!("until.{}", ends[1]), format!("A wait ends by one of at, field, appointment, recurring and weekday; this one has {}. Keep one.", ends.join(" and "))));
+            }
+            let timed = !given(until, &["time"]).is_empty();
+            if timed && !given(until, &["at", "recurring"]).is_empty() {
+                out.push(("until.time".to_owned(), "\"time\" goes with a weekday, a field or an appointment, or stands alone; \"at\" and \"recurring\" have their own time.".to_owned()));
+            }
+            if timed && until.get("appointment").and_then(|a| a.get("offsetMinutes")).and_then(Value::as_f64).is_some_and(|minutes| minutes % 1440.0 != 0.0) {
+                out.push(("until.appointment.offsetMinutes".to_owned(), "With a \"time\", the wait ends at that hour, whole days from the appointment's day: give offsetMinutes in whole days, such as -1440 for the day before or 0 for the day itself.".to_owned()));
+            }
+            if !given(step, &["advanceWindow"]).is_empty() && !(given(step, &["event", "conditions"]).is_empty() && given(until, &["recurring"]).is_empty()) {
+                out.push(("advanceWindow".to_owned(), "\"advanceWindow\" goes with a wait for a time or a date only.".to_owned()));
+            }
+        }
+        "loop" if given(step, &["over", "times"]).len() > 1 => out.push(("times".to_owned(), "A loop goes over a list or runs a number of times; give over or times, not both.".to_owned())),
+        "goal" => {
+            let bought = given(step, &["productId", "offerId"]);
+            if bought.len() > 1 {
+                out.push(("offerId".to_owned(), "A goal waits for one Product or one Offer to be bought; give productId or offerId, not both.".to_owned()));
+            } else if let Some(name) = bought.first().filter(|_| step.get("condition").and_then(|c| ss(c, "event")) != Some("purchase")) {
+                out.push(((*name).to_owned(), format!("{name} goes with the event \"purchase\" only.")));
+            }
+        }
+        "book-appointment" if ss(step, "when") != Some("given") && !given(step, &["start"]).is_empty() => {
+            out.push(("start".to_owned(), "\"start\" is used with \"when\": \"given\" only; otherwise the step books the next open time.".to_owned()));
+        }
+        _ => {}
+    }
+    out
+}
+
+fn format_1_paths(step: &Value) -> Vec<(String, Vec<String>, usize)> {
+    let of = |paths: &[(&str, &[&str])]| paths.iter().enumerate().map(|(at, (id, words))| ((*id).to_owned(), words.iter().map(|w| (*w).to_owned()).collect(), at)).collect();
+    let met = met_path(step);
+    match kind_of(step) {
+        "wait" if step.get("event").is_some() => of(&[(met, &[met, "happened", "replied", "yes", "opened", "completed", "booked", "clicked", "paid"]), ("timed-out", &["timed-out", "no-reply", "no", "timeout", "not-opened", "not-clicked", "not-paid", "unpaid"])]),
+        "wait" => of(&[(met, &[met, "met", "yes"]), ("timed-out", &["timed-out", "timeout", "not-met", "no"])]),
+        "approval" => of(&[("approved", &["approved", "approve", "yes"]), ("rejected", &["rejected", "reject", "no"]), ("no-answer", &["no-answer", "expired", "timeout"])]),
+        "webhook" => of(&[("success", &["success", "ok"]), ("failure", &["failure", "failed", "error"])]),
+        "channel-window" => of(&[("open", &["open"]), ("closed", &["closed"])]),
+        "charge" => of(&[("paid", &[]), ("failed", &[]), ("unknown", &[])]),
+        "find-opportunity" => of(&[("found", &[]), ("none", &[])]),
+        "ai" if decides(step) => vec![("unsure".to_owned(), vec!["unsure".to_owned()], usize::MAX)],
+        "code" | "ai" => of(&[("success", &[]), ("failure", &[])]),
+        "interactive" => {
+            let choices = crate::js::strings(step.get("choices"));
+            let silent = ["no-answer", "no answer", "timeout", "none"].map(str::to_owned).to_vec();
+            let last = ("no-answer".to_owned(), silent, choices.len());
+            choices.iter().enumerate().map(|(at, choice)| (choice_path(at), vec![choice.to_lowercase()], at)).chain([last]).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn met_path(step: &Value) -> &str {
+    let given = step.get("branches").and_then(Value::as_array).into_iter().flatten().filter_map(|b| ss(b, "id"));
+    given.into_iter().find(|id| ["happened", "replied", "opened", "completed", "booked"].contains(id)).unwrap_or("happened")
+}
+
+pub fn choice_path(at: usize) -> String {
+    format!("choice-{}", at + 1)
+}
+
+static BARE_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(trigger|steps|record|contact|custom_values)(\.[\w-]+)+$").expect("bare field"));
+
+fn bare_list(step: &Value) -> Option<String> {
+    let over = js_trim(ss(step, "over").filter(|_| kind_of(step) == "loop")?);
+    BARE_FIELD.is_match(over).then(|| format!("{{{{{over}}}}}"))
+}
+
+fn renewed(item: &Value) -> Option<Value> {
+    let mut out = item.clone();
+    match kind_of(item) {
+        "loop" => out["over"] = json!(bare_list(item)?),
+        "assign" => drop(out.as_object_mut()?.remove("turns")?),
+        "checkout.abandoned" => {
+            let options = out.get_mut("options")?.as_object_mut()?;
+            options.get("afterMinutes").filter(|minutes| minutes.as_f64() == Some(60.0))?;
+            options.remove("afterMinutes");
+        }
+        "ai" => {
+            let agent = out.get_mut("agent")?.as_object_mut()?;
+            (agent.get("webSearch") == Some(&json!(false))).then_some(())?;
+            agent.remove("webSearch");
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+pub fn upgraded(raw: &Value) -> Cow<'_, Value> {
+    let items = |list: &str| raw.get(list).and_then(Value::as_array).into_iter().flatten();
+    if items("steps").chain(items("triggers")).any(|item| renewed(item).is_some()) {
+        let mut out = raw.clone();
+        for list in ["steps", "triggers"] {
+            for item in out.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(new) = renewed(item) {
+                    *item = new;
+                }
+            }
+        }
+        return Cow::Owned(upgraded(&out).into_owned());
+    }
+    if raw.get("format").and_then(Value::as_f64) != Some(1.0) {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = raw.clone();
+    out["format"] = json!(FORMAT);
+    for step in out.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
+        let (paths, taken_ids) = (format_1_paths(step), path_ids(step));
+        if paths.is_empty() {
+            continue;
+        }
+        let Some(old) = step.get_mut("branches").and_then(Value::as_array_mut) else { continue };
+        let is = |branch: &Value, key: &str, word: &str| ss(branch, key).unwrap_or("").to_lowercase() == word;
+        let mut taken: Vec<(usize, Value)> = Vec::new();
+        for (id, words, at) in &paths {
+            let found = old
+                .iter()
+                .position(|b| if words.is_empty() { is(b, "id", id) } else { words.iter().any(|w| !w.is_empty() && (is(b, "id", w) || is(b, "name", w))) })
+                .or_else(|| (*at < old.len()).then_some(*at));
+            if let Some(found) = found {
+                let mut path = old[found].clone();
+                if path.is_object() {
+                    path["id"] = json!(id);
+                }
+                taken.push((found, path));
+            }
+        }
+        for (n, branch) in old.iter().enumerate() {
+            let known = taken_ids.as_ref().is_none_or(|ids| ids.iter().any(|id| ss(branch, "id") == Some(id)));
+            if known && !taken.iter().any(|(at, path)| *at == n || path.get("id") == branch.get("id")) {
+                taken.push((n, branch.clone()));
+            }
+        }
+        taken.sort_by_key(|(at, _)| *at);
+        *old = taken.into_iter().map(|(_, path)| path).collect();
+    }
+    if out.get("steps") == raw.get("steps") { Cow::Borrowed(raw) } else { Cow::Owned(out) }
 }
 
 pub fn parse_definition(raw: &Value, prefix: &str, options: &ParseOptions) -> Result<Value, ToolError> {
+    let raw = upgraded(raw);
     let Some(raw) = raw.as_object() else {
         return Err(invalid_fields(vec![FieldProblem::new(prefix, "A Workflow definition is an object with triggers, steps and settings.")], None));
     };
@@ -83,6 +305,7 @@ pub fn parse_definition(raw: &Value, prefix: &str, options: &ParseOptions) -> Re
     let trigger_schema = trigger();
     for (n, item) in triggers_in.as_array().cloned().unwrap_or_default().iter().enumerate() {
         let at = format!("{prefix}.triggers.{n}");
+        problems.extend(refused_settings(item, &at, options));
         let own = check_trigger(item, &at, options);
         if !own.is_empty() {
             problems.extend(own);
@@ -113,14 +336,18 @@ pub fn parse_definition(raw: &Value, prefix: &str, options: &ParseOptions) -> Re
             problems.push(FieldProblem::new(format!("{at}.kind"), message));
             continue;
         };
-        let own = check_step(obj, kind, &at, options);
+        problems.extend(refused_settings(item, &at, options));
+        let own = check_step(item, kind, &at, options);
         if !own.is_empty() {
             problems.extend(own);
             continue;
         }
         match STEP_SCHEMA.get(kind).map(|s| s.parse(item)) {
             Some(Err(issues)) => problems.extend(issues_at(&at, &issues)),
-            Some(Ok(step)) => {
+            Some(Ok(mut step)) => {
+                if ss(&step, "html").is_some_and(|html| js_trim(html).is_empty()) {
+                    step.as_object_mut().map(|step| step.shift_remove("html"));
+                }
                 let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 if ids.contains(&id) {
                     problems.push(FieldProblem::new(format!("{at}.id"), format!("The id {id} is used twice; each step and trigger needs its own.")));
@@ -131,6 +358,9 @@ pub fn parse_definition(raw: &Value, prefix: &str, options: &ParseOptions) -> Re
             None => {}
         }
     }
+    let own: Map<String, Value> = raw.iter().filter(|(part, _)| !["triggers", "steps"].contains(&part.as_str())).map(|(part, given)| (part.clone(), given.clone())).collect();
+    let unknown = unknown_fields(&DEFINITION, &Value::Object(own)).into_iter().filter(|p| !options.kept.is_some_and(|kept| kept("", &p.path)));
+    problems.extend(unknown.map(|p| FieldProblem::new(format!("{prefix}.{}", p.path), format!("A Workflow has no setting \"{}\". {}", p.path, p.message))));
     let settings_in = raw.get("settings").filter(|v| !v.is_null()).cloned().unwrap_or(json!({}));
     let settings = SETTINGS.parse(&settings_in);
     if let Err(issues) = &settings {
@@ -159,8 +389,10 @@ fn opt_words(name: &str) -> String {
 }
 
 fn trigger_option_number_name(name: &str) -> bool {
-    ["Minutes", "Seconds", "Days", "days", "minScore", "afterMinutes"].iter().any(|s| name.ends_with(s))
+    ["Minutes", "Seconds", "Days", "days", "minScore"].iter().any(|s| name.ends_with(s))
 }
+
+const MATCH_TYPES: [&str; 7] = ["contains", "exact", "is", "starts", "starts-with", "startsWith", "not-contains"];
 
 fn check_trigger(item: &Value, at: &str, options: &ParseOptions) -> Vec<FieldProblem> {
     let Some(obj) = item.as_object() else { return vec![FieldProblem::new(at, "A trigger is an object with an id and a kind.")] };
@@ -174,7 +406,7 @@ fn check_trigger(item: &Value, at: &str, options: &ParseOptions) -> Vec<FieldPro
     let opt = |out: &mut Vec<FieldProblem>, name: &str, message: String| out.push(FieldProblem::new(format!("{at}.options.{name}"), message));
     for option in &spec.options {
         if option.required && !opts.contains_key(option.name) && !(spec.kind == "schedule" && option.name == "days") {
-            if ["mapping", "keep", "mayAddContacts", "requireSignature"].contains(&option.name) {
+            if ["mapping", "keep", "mayAddContacts", "requireSignature", "channelAccountId"].contains(&option.name) {
                 continue;
             }
             opt(&mut out, option.name, format!("Set {} for this trigger.", opt_words(option.name)));
@@ -207,15 +439,38 @@ fn check_trigger(item: &Value, at: &str, options: &ParseOptions) -> Vec<FieldPro
         if every.and_then(Value::as_str) == Some("weekly") && !opts.get("days").and_then(Value::as_array).is_some_and(|d| !d.is_empty()) {
             opt(&mut out, "days", "A weekly schedule needs at least one day.".to_owned());
         }
+        if opts.get("smartListId").and_then(Value::as_str).unwrap_or("").is_empty() {
+            let asked = conditions(obj.get("filter").unwrap_or(&Value::Null));
+            if asked.is_empty() || asked.iter().any(|c| c.field.starts_with("trigger.")) {
+                opt(&mut out, "smartListId", "Say who enters: choose a smart list, or add conditions about the Contact.".to_owned());
+            }
+        }
         if let Some(date) = opts.get("date").filter(|v| !v.is_null()) {
             if !date.as_str().is_some_and(is_local_date) {
                 opt(&mut out, "date", "The day it runs is a date, written 2026-12-01.".to_owned());
             }
         }
+        if let Some(day) = opts.get("dayOfMonth").filter(|v| !v.is_null()) {
+            if !day.as_f64().is_some_and(|n| n.fract() == 0.0 && (1.0..=31.0).contains(&n)) {
+                opt(&mut out, "dayOfMonth", "The day of the month is a number from 1 to 31; 31 is the last day of every month.".to_owned());
+            }
+        }
+    }
+    if spec.kind == "inbound-webhook" {
+        if let Some(header) = opts.get("secretHeader").filter(|v| !v.is_null()) {
+            if let Some(why) = header_name_problem(header.as_str().unwrap_or("")) {
+                opt(&mut out, "secretHeader", why);
+            } else if opts.get("requireSignature") == Some(&Value::Bool(true)) {
+                opt(&mut out, "secretHeader", "A request is signed or carries a secret header, not both: choose one.".to_owned());
+            }
+        }
+        if opts.get("onceBy").is_some_and(|v| !v.is_null() && !v.as_str().is_some_and(|p| !p.is_empty() && js_trim(p) == p && p.len() <= 200)) {
+            opt(&mut out, "onceBy", "Name the field that identifies a request, such as order.id.".to_owned());
+        }
     }
     if spec.kind == "record.date" {
         if let (Some(field), Some(date_fields)) = (opts.get("field").and_then(Value::as_str), options.date_fields) {
-            if let Some(dates) = date_fields("contact") {
+            if let Some(dates) = date_fields(&enrolled_kind(item)) {
                 if !dates.contains(field) {
                     opt(&mut out, "field", format!("{field} is not a date field; a date trigger needs a date field."));
                 }
@@ -270,25 +525,40 @@ fn check_trigger(item: &Value, at: &str, options: &ParseOptions) -> Vec<FieldPro
     }
     if let Some(filter) = obj.get("filter").filter(|v| !v.is_null()) {
         let facts: HashMap<&str, &str> = spec.facts.iter().map(|f| (f.name, f.type_)).collect();
+        let money = money_facts(&[spec.kind.to_owned()]);
         for condition in conditions(filter) {
             let field = condition.field.strip_prefix("trigger.").unwrap_or(&condition.field);
-            let type_ = facts.get(field).copied();
+            let type_ = facts.get(in_money(field, &money).unwrap_or(field)).copied();
             if matches!(type_, Some("number") | Some("money"))
                 && ["more_than", "less_than", "is", "is_not"].contains(&condition.op.as_str())
                 && condition.value.is_some()
                 && !number(condition.value.as_ref()).is_finite()
             {
                 out.push(FieldProblem::new(format!("{at}.filter"), format!("{} is a number, so \"{}\" cannot be compared with it.", condition.field, text(condition.value.as_ref()))));
+            } else if type_.is_some()
+                && let Some(why) = wrong_operator(type_, &condition.field, &condition.op)
+            {
+                out.push(FieldProblem::new(format!("{at}.filter"), why));
             }
         }
     }
     out
 }
 
-pub fn branch_id_problem(kind: &str, branches: Option<&Value>) -> Option<String> {
-    let ids = step_branch_ids(kind)?;
-    let branches = branches?.as_array()?;
-    let unknown: Vec<String> = branches.iter().filter_map(|b| b.get("id").and_then(Value::as_str).filter(|id| !ids.contains(id)).map(str::to_owned)).collect();
+pub fn path_ids(step: &Value) -> Option<Vec<String>> {
+    match kind_of(step) {
+        "interactive" => Some((0..arr_len(step, "choices")).map(choice_path).chain(["no-answer".to_owned()]).collect()),
+        "ai" if decides(step) => None,
+        "wait" => Some([met_path(step), "timed-out"].map(str::to_owned).to_vec()),
+        kind => Some(step_branch_ids(kind)?.iter().map(|id| (*id).to_owned()).collect()),
+    }
+}
+
+fn branch_id_problem(step: &Value) -> Option<String> {
+    let ids = path_ids(step)?;
+    let kind = kind_of(step);
+    let branches = step.get("branches")?.as_array()?;
+    let unknown: Vec<String> = branches.iter().filter_map(|b| ss(b, "id").filter(|id| !ids.iter().any(|i| i == id)).map(str::to_owned)).collect();
     if unknown.is_empty() {
         return None;
     }
@@ -371,10 +641,35 @@ fn copy_problems(step: &Value, at: &str) -> Vec<Value> {
     out
 }
 
-fn check_step(item: &Obj, kind: &str, at: &str, options: &ParseOptions) -> Vec<FieldProblem> {
+pub fn without_ignored(draft: &Value, old: &Value) -> Value {
+    let mut out = draft.clone();
+    for list in ["steps", "triggers"] {
+        let before = old.get(list).and_then(Value::as_array).cloned().unwrap_or_default();
+        for item in out.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten().filter(|item| !before.contains(item)) {
+            let unknown = unknown_settings(item);
+            let holder = if list == "triggers" { item.get_mut("options") } else { Some(item) };
+            if let Some(holder) = holder.and_then(Value::as_object_mut) {
+                for (name, _) in &unknown {
+                    match name.strip_prefix("agent.") {
+                        Some(name) => holder.get_mut("agent").and_then(Value::as_object_mut).and_then(|agent| agent.remove(name)),
+                        None => holder.remove(name),
+                    };
+                }
+            }
+        }
+    }
+    out
+}
+
+fn refused_settings(item: &Value, at: &str, options: &ParseOptions) -> Vec<FieldProblem> {
+    let id = ss(item, "id").unwrap_or("");
+    refused_on_save(item).into_iter().filter(|(path, _)| !options.kept.is_some_and(|kept| kept(id, path))).map(|(path, message)| FieldProblem::new(format!("{at}.{path}"), message)).collect()
+}
+
+fn check_step(item: &Value, kind: &str, at: &str, options: &ParseOptions) -> Vec<FieldProblem> {
     let mut out: Vec<FieldProblem> = Vec::new();
     let say = |out: &mut Vec<FieldProblem>, path: &str, message: String| out.push(FieldProblem::new(if path.is_empty() { at.to_owned() } else { format!("{at}.{path}") }, message));
-    if let Some(branches) = branch_id_problem(kind, item.get("branches")) {
+    if let Some(branches) = branch_id_problem(item) {
         say(&mut out, "branches", branches);
     }
     if kind == "tags" {
@@ -437,7 +732,7 @@ fn check_step(item: &Obj, kind: &str, at: &str, options: &ParseOptions) -> Vec<F
             let channel = string(item.get("channel"));
             let limit = choice_limit(&channel).unwrap_or(10);
             if choices.len() > limit {
-                say(&mut out, "choices", format!("{channel} shows at most {limit} buttons; this step has {}.", choices.len()));
+                say(&mut out, "choices", format!("This Channel takes at most {limit} choices; this step has {}.", choices.len()));
             }
         }
     }
@@ -450,7 +745,7 @@ fn check_step(item: &Obj, kind: &str, at: &str, options: &ParseOptions) -> Vec<F
     }
     if kind == "code" {
         if let Some(source) = item.get("source").and_then(Value::as_str) {
-            if let Some(why) = import_problem(source) {
+            if let Some(why) = import_problem(source).or_else(|| no_main(source, "step", CODE_FORM)) {
                 say(&mut out, "source", why);
             }
         }
@@ -469,6 +764,11 @@ fn check_step(item: &Obj, kind: &str, at: &str, options: &ParseOptions) -> Vec<F
 
 pub fn import_problem(source: &str) -> Option<String> {
     first_import(source).map(|from| format!("The code imports {from}. A code step is one script: it cannot load files, packages or code from addresses; use fetch to a listed host, or tools.call."))
+}
+
+pub fn unreadable_code(step: &Value) -> Option<String> {
+    let source = ss(step, "source").filter(|_| kind_of(step) == "code")?;
+    no_main(source, "step", CODE_FORM).or_else(|| script_problem(&as_run(source)).map(|why| format!("The code cannot be read, so it would fail every time: {why}.")))
 }
 
 struct Scan<'a> {
@@ -772,6 +1072,38 @@ pub struct FlatCondition {
     pub value: Option<Value>,
 }
 
+impl FlatCondition {
+    pub fn field_on(&self, kind: &str, own: bool) -> Option<&str> {
+        let field = match self.field.split_once('.') {
+            Some(("record", rest)) => own.then_some(rest)?,
+            Some((of, rest)) if of == kind => rest,
+            Some(("contact" | "company" | "opportunity" | "ticket" | "task", _)) => return None,
+            _ => &self.field,
+        };
+        Some(field.strip_prefix("fields.").unwrap_or(field))
+    }
+
+    fn unjudgeable(&self, kinds: &[&str]) -> Option<String> {
+        let name = self.field.strip_prefix("trigger.").unwrap_or(&self.field);
+        let money = money_facts(&kinds.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>());
+        let name = in_money(name, &money).unwrap_or(name);
+        let mut types: Vec<&str> = kinds.iter().filter_map(|k| trigger_spec(k)).flat_map(|spec| spec.facts.iter().filter(|f| f.name == name).map(|f| f.type_)).collect();
+        types.sort_unstable();
+        types.dedup();
+        let type_ = if types.len() == 1 { types.pop() } else { None };
+        let filled_later = !merge_fields(self.value.as_ref().unwrap_or(&Value::Null)).is_empty();
+        wrong_operator(type_, &self.field, &self.op).or_else(|| if filled_later { None } else { wrong_value(&self.field, &self.op, self.value.as_ref()) })
+    }
+}
+
+pub fn tested_by(step: &Value) -> Vec<(&'static str, FlatCondition)> {
+    match kind_of(step) {
+        "if-else" => step.get("branches").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b.get("condition")).flat_map(conditions).map(|c| ("branches", c)).collect(),
+        "wait" => step.get("conditions").and_then(|w| w.get("filter")).into_iter().flat_map(conditions).map(|c| ("conditions", c)).collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn conditions(filter: &Value) -> Vec<FlatCondition> {
     let Some(obj) = filter.as_object() else { return Vec::new() };
     if let Some(all) = obj.get("all").and_then(Value::as_array) {
@@ -815,9 +1147,48 @@ pub fn exits(step: &Value) -> Vec<Option<String>> {
     out
 }
 
+pub enum Makes {
+    Named,
+    Unnamed,
+}
+
+pub fn makes_awaited(step: &Value, event: &str) -> Option<Makes> {
+    if disabled(step) {
+        return None;
+    }
+    let tool = kind_of(step) == "tool";
+    let does = if tool { ss(step, "tool")? } else { kind_of(step) };
+    let given = if tool { step.get("input")? } else { step };
+    let emails = ss(given, "channel") == Some("email") || given.get("channels").and_then(Value::as_array).is_some_and(|l| l.contains(&json!("email")));
+    match (event, does) {
+        ("task-completed", "task" | "tasks.create") | ("email-open", "email.send") => Some(Makes::Named),
+        ("email-open", "send" | "interactive" | "review-request" | "conversations.send") if emails => Some(Makes::Named),
+        ("email-open", "invoice" | "payments.documents.send" | "payments.invoices.send" | "payments.estimates.send") if emails => Some(Makes::Unnamed),
+        _ => None,
+    }
+}
+
+pub fn unmade_wait_warnings(definition: &Value) -> Vec<Value> {
+    let steps = steps_of(definition);
+    let mut out = Vec::new();
+    for step in steps.iter().filter(|s| kind_of(s) == "wait" && !disabled(s)) {
+        let id = step_id(step);
+        let event = step.get("event").and_then(|e| ss(e, "kind")).unwrap_or("");
+        let says = match event {
+            "email-open" => "No step before this one sends an email, so any email the Contact opens ends this wait. Put the email step before it to wait for that email.",
+            "task-completed" => "No step before this one adds a Task, so any Task completed for the Contact ends this wait. Put the Task step before it to wait for that Task.",
+            _ => continue,
+        };
+        if !steps.iter().any(|s| makes_awaited(s, event).is_some() && reaches(definition, step_id(s), &|to| step_id(to) == id, None, None)) {
+            out.push(problem(Some(id), None, format!("definition.steps.{id}.event"), says));
+        }
+    }
+    out
+}
+
 const TEXT_FIELDS: [&str; 9] = ["firstName", "lastName", "email", "phone", "city", "companyName", "source", "timeZone", "type"];
 
-fn reaches(definition: &Value, from: &str, until: &dyn Fn(&Value) -> bool, stop: Option<&str>, blocked: Option<&dyn Fn(&Value) -> bool>) -> bool {
+pub fn reaches(definition: &Value, from: &str, until: &dyn Fn(&Value) -> bool, stop: Option<&str>, blocked: Option<&dyn Fn(&Value) -> bool>) -> bool {
     let steps = steps_of(definition);
     let mut by_id: HashMap<String, &Value> = HashMap::new();
     for step in &steps {
@@ -862,14 +1233,32 @@ pub fn pauses(step: &Value) -> bool {
     }
 }
 
-fn starts(definition: &Value) -> Vec<String> {
-    let mut out: Vec<String> = triggers_of(definition).iter().filter_map(|t| t.get("start").and_then(Value::as_str).map(str::to_owned)).collect();
-    if let Some(first) = steps_of(definition).first() {
-        out.push(step_id(first).to_owned());
+pub fn start_of(definition: &Value) -> Option<String> {
+    match triggers_of(definition).first() {
+        Some(trigger) => ss(trigger, "start").map(str::to_owned),
+        None => steps_of(definition).first().map(|s| step_id(s).to_owned()),
     }
-    let mut seen = HashSet::new();
-    out.retain(|s| seen.insert(s.clone()));
-    out
+}
+
+fn starts(definition: &Value) -> Vec<String> {
+    let triggers = triggers_of(definition);
+    if triggers.is_empty() {
+        return start_of(definition).into_iter().collect();
+    }
+    triggers.iter().filter_map(|t| ss(t, "start").map(str::to_owned)).collect()
+}
+
+pub fn loose_steps(definition: &Value) -> Vec<Value> {
+    let steps = steps_of(definition);
+    let led = std::cell::RefCell::new(HashSet::new());
+    for start in starts(definition) {
+        reaches(definition, &start, &|s| {
+            led.borrow_mut().insert(step_id(s).to_owned());
+            false
+        }, None, None);
+    }
+    let pointed = |id: &str| steps.iter().any(|s| step_id(s) != id && exits(s).into_iter().flatten().any(|next| next == id));
+    steps.iter().filter(|s| !disabled(s) && !led.borrow().contains(step_id(s)) && (kind_of(s) == "goal" || !pointed(step_id(s)))).cloned().collect()
 }
 
 pub struct Add {
@@ -914,15 +1303,33 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
             ));
         }
     }
+    if context.rollback != Some(true) && steps_of(definition).is_empty() {
+        out.push(problem(None, None, "definition.steps", "The workflow has no step that does anything; add a step."));
+    }
     let triggers = triggers_of(definition);
     for trigger in &triggers {
         let tid = ss(trigger, "id").unwrap_or("");
+        if trigger_spec(ss(trigger, "kind").unwrap_or("")).is_none() && context.rollback != Some(true) {
+            out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.kind"), "This trigger no longer exists, so it starts nothing; change it or delete it."));
+        }
         if let Some(start) = trigger.get("start").and_then(Value::as_str) {
             if !ids.contains(start) {
                 out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.start"), format!("The trigger starts at step {start}, which is not in the workflow.")));
             }
         }
+        if let Some(field) = conditions(trigger.get("filter").unwrap_or(&Value::Null)).iter().find_map(|c| merge_fields(c.value.as_ref()?).into_iter().next()).filter(|_| context.rollback != Some(true)) {
+            out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.filter"), format!("A trigger's filter compares with fixed words, so {{{{{field}}}}} is not filled in; compare with it in an If/Else step instead.")));
+        }
         let options = trigger.get("options");
+        let account = trigger_spec(ss(trigger, "kind").unwrap_or("")).filter(|spec| spec.options.iter().any(|o| o.required && o.name == "channelAccountId"));
+        if let Some(spec) = account.filter(|_| context.rollback != Some(true) && options.and_then(|o| ss(o, "channelAccountId")).is_none_or(str::is_empty)) {
+            let label = trigger_refs(spec.kind).into_iter().find(|r| r.option == "channelAccountId").map_or("Channel account", |r| r.label);
+            out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.options.channelAccountId"), format!("Choose {} for this trigger before publishing.", article(label))));
+        }
+        let match_ = options.and_then(|o| o.get("match")).filter(|m| !m.is_null() && context.rollback != Some(true));
+        if match_.is_some_and(|m| !m["type"].as_str().is_some_and(|t| MATCH_TYPES.contains(&t)) || m["phrase"].as_str().is_none_or(|p| js_trim(p).is_empty())) {
+            out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.options.match"), "Say how the words must match: {\"type\": \"exact\", \"phrase\": \"YES\"}, or type contains, starts-with or not-contains."));
+        }
         let day = options.and_then(|o| o.get("date"));
         if ss(trigger, "kind") == Some("schedule")
             && options.and_then(|o| o.get("every")).and_then(Value::as_str) == Some("once")
@@ -931,6 +1338,19 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
         {
             out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.options.date"), "Choose the day this schedule runs once."));
         }
+        let kind = ss(trigger, "kind").unwrap_or("");
+        for c in trigger.get("filter").map(conditions).unwrap_or_default().iter().filter(|c| fact_path_of(kind, &c.field).is_some()) {
+            if let Some(why) = c.unjudgeable(&[kind]) {
+                out.push(problem(None, Some(tid), format!("definition.triggers.{tid}.filter"), why));
+            }
+        }
+    }
+    let steps = steps_of(definition);
+    let below_first = |goal: &Value| steps.first().is_some_and(|first| reaches(definition, step_id(first), &|s| step_id(s) == step_id(goal), None, None));
+    for goal in loose_steps(definition).iter().filter(|s| kind_of(s) == "goal" && context.rollback != Some(true) && !below_first(s)) {
+        let id = step_id(goal);
+        let name = ss(goal, "name").filter(|name| !js_trim(name).is_empty()).unwrap_or(id);
+        out.push(problem(Some(id), None, format!("definition.steps.{id}"), format!("No step leads to the goal \"{name}\", so it never stops anyone. Move it after the steps it is to stop, or after the goal that already stands there.")));
     }
     let kinds: Vec<&str> = triggers.iter().map(|t| ss(t, "kind").unwrap_or("")).collect();
     let no_record_only = !kinds.is_empty() && kinds.iter().all(|k| trigger_spec(k).is_some_and(|s| s.no_record));
@@ -956,9 +1376,24 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
             let channel = ss(&step, "channel").unwrap_or("");
             let body_blank = js_trim(ss(&step, "body").unwrap_or("")).is_empty();
             let has = |k: &str| ss(&step, k).is_some_and(|v| !v.is_empty());
+            if has("html") && (channel != "email" || has("emailTemplateId")) {
+                let message = if channel == "email" { "An email goes as its template or as its own HTML, not both; remove one." } else { "Only an email can be HTML; write the text in body." };
+                out.push(problem(Some(&id), None, format!("{at}.html"), message));
+            }
+            let instead = match channel {
+                "social-comment" => Some("a Send step cannot comment on a post; use the step Reply in comments (comment-reply)"),
+                "call" => Some("a Send step cannot call; use a Call step (call)"),
+                _ => None,
+            };
+            if let Some(instead) = instead.filter(|_| context.rollback != Some(true)) {
+                out.push(problem(Some(&id), None, format!("{at}.channel"), format!("No account can send this: {instead}.")));
+            }
             if channel == "email" {
-                if !has("emailTemplateId") && body_blank {
+                if !has("emailTemplateId") && body_blank && !has("html") {
                     out.push(problem(Some(&id), None, format!("{at}.body"), "An email step needs a template or a message; choose a template or write the email."));
+                }
+                if context.rollback != Some(true) && !has("emailTemplateId") && js_trim(ss(&step, "subject").unwrap_or("")).is_empty() {
+                    out.push(problem(Some(&id), None, format!("{at}.subject"), "The email step has no subject; write the subject."));
                 }
             } else if channel == "whatsapp" {
                 if !has("templateId") && body_blank && media == 0 {
@@ -969,6 +1404,17 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
                 out.push(problem(Some(&id), None, format!("{at}.body"), format!("The {name} step has no message; write the text to send.")));
             }
             out.extend(copy_problems(&step, &at));
+        }
+        if kind == "assign" && arr_len(&step, "userIds") == 0 {
+            let name = match ss(&step, "action") {
+                Some("clear-owner") => None,
+                Some("add-followers") => Some("Add followers"),
+                Some("remove-followers") => Some("Remove followers"),
+                _ => Some("Assign to user"),
+            };
+            if let Some(name) = name {
+                out.push(problem(Some(&id), None, format!("{at}.userIds"), format!("The {name} step names no one; choose a User.")));
+            }
         }
         if kind == "opportunity" && ss(&step, "action") != Some("remove") {
             for (field, words) in [("opportunityName", "An Opportunity's name"), ("source", "An Opportunity's source")] {
@@ -989,14 +1435,41 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
                 "This step acts on the enrolled Record as an Opportunity, but no trigger of this workflow enrols an Opportunity and no Find opportunity step comes before it; start it from an Opportunity trigger, or add a Find opportunity step before it and use its id ({{steps.<its id>.id}}).",
             ));
         }
+        let unfinished = match (kind.as_str(), ss(&step, "action")) {
+            ("affiliate", Some("record-sale")) if step.get("amount").is_none_or(Value::is_null) => Some((".amount", "names no sale amount; give the amount to record.")),
+            ("affiliate", Some("refer")) if js_trim(ss(&step, "affiliateId").unwrap_or("")).is_empty() => Some((".affiliateId", "names no affiliate; choose who referred the Contact.")),
+            ("affiliate", Some("update")) if step.get("status").is_none_or(Value::is_null) && ["coupon", "payoutEmail"].iter().all(|key| js_trim(ss(&step, key).unwrap_or("")).is_empty()) => {
+                Some(("", "names nothing to change about the affiliate; give a status, a coupon or a payout email."))
+            }
+            ("comment-reply", _) if ["publicReply", "privateMessage"].iter().all(|key| js_trim(ss(&step, key).unwrap_or("")).is_empty()) => {
+                Some(("", "has no reply; write the public reply or the private message."))
+            }
+            ("invoice", _) if ss(&step, "document") == Some("recurring-invoice") => Some((".document", "is a recurring invoice, which a workflow does not send yet; choose an invoice or an estimate.")),
+            _ => None,
+        };
+        if let Some((field, words)) = unfinished.filter(|_| context.rollback != Some(true)) {
+            out.push(problem(Some(&id), None, format!("{at}{field}"), format!("Step {id} {words}")));
+        }
         if kind == "comment-reply" && !has_comment {
             out.push(problem(Some(&id), None, at.clone(), "A comment reply needs a comment trigger (social-comment.received) to reply to."));
         }
         if kind == "approval" && ss(&step, "about") == Some("post") && !has_post {
             out.push(problem(Some(&id), None, format!("{at}.about"), "An approval of a post needs a social post trigger (such as social-post.drafted) to hand it the post."));
         }
+        let fixed = match kind.as_str() {
+            "goal" => step.get("condition").and_then(|c| c.get("tag")).map(|tag| ("condition.tag", tag, "A goal waits for one tag")),
+            "phone-menu" => step.get("transferTo").and_then(|to| to.get("option")).map(|option| ("transferTo.option", option, "A phone menu option is one of the menu's own")),
+            _ => None,
+        };
+        if let Some((path, field, words)) = fixed.and_then(|(path, value, words)| Some((path, merge_fields(value).into_iter().next()?, words))).filter(|_| context.rollback != Some(true)) {
+            out.push(problem(Some(&id), None, format!("{at}.{path}"), format!("{words}, so {{{{{field}}}}} is not filled in here; choose it by name.")));
+        }
         if kind == "loop" {
             if let Some(over) = ss(&step, "over") {
+                if only_merge_field(js_trim(over), WORKFLOW_FIELDS).is_none() && context.rollback != Some(true) {
+                    let why = if js_trim(over).is_empty() { "names no list".to_owned() } else { format!("goes over the words \"{over}\", not over a list") };
+                    out.push(problem(Some(&id), None, format!("{at}.over"), format!("The loop {why}; choose one field that holds a list, such as a step's list output or tags.")));
+                }
                 if let Some(field) = record_field_of(js_trim(over)) {
                     if field != "tags" && field != "followerIds" {
                         let name = if field == "city" { "City".to_owned() } else { field.clone() };
@@ -1024,7 +1497,23 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
                 out.push(problem(Some(&id), None, at.clone(), "This step leads back to itself with no wait in between, so it would run without pause; put a wait in that loop."));
             }
         }
-        if let Some(untaken) = branch_id_problem(&kind, step.get("branches")) {
+        for (part, c) in tested_by(&step) {
+            if !c.field.starts_with("trigger.") && !c.field.starts_with("steps.") {
+                continue;
+            }
+            if let Some(why) = c.unjudgeable(&kinds) {
+                out.push(problem(Some(&id), None, format!("{at}.{part}"), why));
+            }
+        }
+        for outer in field_uses(if kind == "code" { &step["inputs"] } else { &step }).iter().filter(|u| u.whole[2..].contains("{{")) {
+            out.push(problem(
+                Some(&id),
+                None,
+                at.clone(),
+                format!("{}}}}} has a field inside a field, so its text would come out broken. Put plain words after the |, or use one field.", outer.whole),
+            ));
+        }
+        if let Some(untaken) = branch_id_problem(&step) {
             out.push(problem(Some(&id), None, format!("{at}.branches"), untaken));
         }
         if kind == "if-else" {
@@ -1044,6 +1533,7 @@ pub fn draft_problems(definition: &Value, context: &ProblemContext) -> Vec<Value
             }
         }
     }
+    out.extend(crate::agent_tool::problems(definition));
     for add in adds_without_pause(definition) {
         if add.workflow_id == context.workflow_id {
             out.push(problem(Some(&add.step_id), None, format!("definition.steps.{}", add.step_id), "This step adds Records to this same workflow; put a wait before it so it cannot loop without pause."));
@@ -1117,16 +1607,19 @@ fn step_refs(kind: &str) -> Vec<StepRef> {
             sr("channelAccountId", "channel-account", "a sender"),
             sr("emailTemplateId", "template", "an email template"),
             sr("templateId", "template", "a template"),
+            sr("fallbackTemplateId", "template", "a template"),
             srm("mediaFileIds", "other", "a media file"),
         ],
-        "channel-window" | "interactive" => vec![sr("channelAccountId", "channel-account", "a Channel account")],
+        "channel-window" => vec![sr("channelAccountId", "channel-account", "a Channel account")],
+        "interactive" => vec![sr("channelAccountId", "channel-account", "a Channel account"), sr("fallbackTemplateId", "template", "a template")],
         "call" => vec![sr("channelAccountId", "channel-account", "a phone number")],
         "ai-call" => vec![sr("agentId", "other", "an AI agent"), sr("channelAccountId", "channel-account", "a phone number")],
         "voicemail-drop" => vec![sr("channelAccountId", "channel-account", "a phone number"), sr("recordingId", "other", "a voicemail recording")],
-        "review-request" => vec![sr("channelAccountId", "channel-account", "a sender"), sr("sourceId", "other", "a review site"), sr("collectorId", "other", "a video collector")],
+        "review-request" => vec![sr("sourceId", "other", "a review site"), sr("collectorId", "other", "a video collector")],
         "opportunity" | "find-opportunity" => vec![sr("pipelineId", "pipeline", "a pipeline"), sr("stageId", "other", "a pipeline stage")],
         "book-appointment" | "appointment-status" => vec![sr("calendarId", "calendar", "a Calendar")],
         "offer-access" => vec![sr("offerId", "other", "an Offer")],
+        "goal" => vec![sr("productId", "other", "a Product"), sr("offerId", "other", "an Offer")],
         "badge" => vec![sr("badgeId", "other", "a badge")],
         "channel-access" => vec![sr("channelId", "other", "a private channel")],
         "affiliate" => vec![sr("campaignId", "other", "an affiliate campaign"), sr("affiliateId", "other", "an affiliate")],
@@ -1176,6 +1669,9 @@ pub fn references(definition: &Value) -> Vec<Reference> {
                 out.push(reference(format!("{id}.{}", r.field), r.kind, Some(id), None, r.label, vec![json!(r.field)], value));
             }
         }
+        if let Some(offer) = step.get("event").and_then(|e| e.get("offerId")).and_then(Value::as_str) {
+            out.push(reference(format!("{id}.event.offerId"), "other", Some(id), None, "an Offer", vec![json!("event"), json!("offerId")], offer));
+        }
         if kind == "notify" {
             for (i, to) in step.get("to").and_then(Value::as_array).cloned().unwrap_or_default().iter().enumerate() {
                 if to.is_object() {
@@ -1187,6 +1683,9 @@ pub fn references(definition: &Value) -> Vec<Reference> {
         if kind == "task" || kind == "manual-action" {
             if let Some(user) = step.get("assignee").and_then(Value::as_object).and_then(|a| a.get("userId")) {
                 out.push(reference(format!("{id}.assignee"), "user", Some(id), None, "an assignee", vec![json!("assignee"), json!("userId")], user.as_str().unwrap_or("")));
+            }
+            for (i, user) in step.get("assignee").and_then(|a| a.get("turns")).and_then(Value::as_array).into_iter().flatten().enumerate() {
+                out.push(reference(format!("{id}.assignee.turns.{i}"), "user", Some(id), None, "an assignee", vec![json!("assignee"), json!("turns"), json!(i)], user.as_str().unwrap_or("")));
             }
         }
         if kind == "code" {
@@ -1348,6 +1847,10 @@ pub fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     canonical(a) == canonical(b)
 }
 
+pub fn same_work(a: &Value, b: &Value) -> bool {
+    ["triggers", "steps", "settings"].iter().all(|part| same(a.get(*part), b.get(*part)))
+}
+
 pub fn canonical(value: Option<&Value>) -> String {
     fn sort(v: &Value) -> Value {
         match v {
@@ -1444,22 +1947,208 @@ fn blank(value: Option<&Value>) -> bool {
 
 pub type StepValues<'a> = &'a dyn Fn(&str, Option<&MergeSpot>) -> Option<Value>;
 
+fn filled(source: &str, u: &MergeFieldUse, values: StepValues, as_data: bool) -> String {
+    let mut spot = merge_spot_at(source, u.index);
+    if as_data {
+        spot.as_data = true;
+    }
+    let value = values(&u.field, Some(&spot));
+    if blank(value.as_ref()) {
+        return u.fallback.as_deref().map(|f| js_trim(f).to_owned()).unwrap_or_default();
+    }
+    said_once(source, u, &spot, text(value.as_ref()), &|field| values(field, Some(&spot)).map(|v| text(Some(&v))))
+}
+
 pub fn render(source: &str, values: StepValues, as_data: bool) -> String {
-    replace_merge_fields(
-        source,
-        |u| {
-            let mut spot = merge_spot_at(source, u.index);
-            if as_data {
-                spot.as_data = true;
+    fill_merge_fields_as(source, &said_by(values), MergeSpot { as_data, ..MergeSpot::default() }, WORKFLOW_FIELDS)
+}
+
+pub fn render_html(source: &str, values: StepValues) -> String {
+    let said = said_by(values);
+    let written = |field: &str, spot: &MergeSpot| {
+        let words = escape_html(&said(field, spot)?);
+        Some(if spot.is_raw() { words } else { words.replace("\r\n", "\n").replace('\n', "<br>") })
+    };
+    fill_merge_fields_as(source, &written, MergeSpot::default(), WORKFLOW_FIELDS)
+}
+
+fn said_by(values: StepValues<'_>) -> impl Fn(&str, &MergeSpot) -> Option<String> {
+    move |field, spot| values(field, Some(spot)).map(|value| text(Some(&value)))
+}
+
+const WORDS: [&str; 11] = ["body", "subject", "previewText", "text", "html", "message", "variables", "publicReply", "privateMessage", "title", "description"];
+pub const TEMPLATE_FIELDS: &str = "templateFields";
+const TO_CUSTOMERS: [&str; 6] = ["conversations.send", "email.send", "send", "interactive", "comment-reply", "review-request"];
+const TO_STAFF: [&str; 6] = ["notify", "task", "manual-action", "note", "approval", "post-approval"];
+pub const REVIEW_LINK: &str = "link";
+
+fn map_words(value: &mut Value, change: &mut dyn FnMut(&mut String)) {
+    match value {
+        Value::String(words) => change(words),
+        Value::Array(items) => items.iter_mut().for_each(|item| map_words(item, change)),
+        Value::Object(map) => map.values_mut().for_each(|item| map_words(item, change)),
+        _ => {}
+    }
+}
+
+pub struct Said {
+    pub step: Value,
+    pub without: Vec<String>,
+}
+
+pub fn words_of(step: &Value) -> Vec<Value> {
+    let input = if kind_of(step) == "tool" { step.get("input").unwrap_or(&Value::Null) } else { step };
+    let read = |key: &str, words: &Value| match words.as_str().filter(|_| key == "html") {
+        Some(html) => json!(shown_words(html).unwrap_or_default()),
+        None => words.clone(),
+    };
+    WORDS.iter().chain(&["choices"]).filter_map(|key| input.get(*key).map(|words| read(key, words))).collect()
+}
+
+fn says_to_customers(step: &Value) -> bool {
+    let kind = kind_of(step);
+    let called = if kind == "tool" { ss(step, "tool").unwrap_or("") } else { kind };
+    let input = if kind == "tool" { step.get("input").unwrap_or(&Value::Null) } else { step };
+    let to = ["address", "to"].iter().find_map(|key| input.get(*key)).and_then(Value::as_str).filter(|to| !js_trim(to).is_empty());
+    TO_CUSTOMERS.contains(&called) && to.is_none_or(|to| !merge_field_uses(to, WORKFLOW_FIELDS).is_empty())
+}
+
+pub fn tells_customer(step: &Value) -> bool {
+    let tool = kind_of(step) == "tool";
+    let input = if tool { step.get("input").unwrap_or(&Value::Null) } else { step };
+    let to = input.get("address").or_else(|| input.get("to").filter(|_| tool)).filter(|to| to.is_array() || to.as_str().is_some_and(|to| !js_trim(to).is_empty()));
+    let theirs = |field: &String| ["contact.", "record.", "trigger."].iter().any(|of| field.starts_with(of));
+    (says_to_customers(step) || reaches_contact(step)) && to.is_none_or(|to| merge_fields(to).iter().any(theirs))
+}
+
+pub fn step_to_say(step: &Value, values: StepValues) -> Result<Said, Vec<String>> {
+    let kind = kind_of(step);
+    let called = if kind == "tool" { ss(step, "tool").unwrap_or("") } else { kind };
+    let to_customer = says_to_customers(step);
+    let mut out = step.clone();
+    let Some(input) = (if kind == "tool" { out.get_mut("input").and_then(Value::as_object_mut) } else { out.as_object_mut() }) else { return Ok(Said { step: out, without: Vec::new() }) };
+    if !TO_CUSTOMERS.contains(&called) && !TO_STAFF.contains(&called) {
+        return Ok(Said { step: out, without: Vec::new() });
+    }
+    let said = said_by(values);
+    let known = |field: &str, spot: &MergeSpot| if called == "review-request" && field == REVIEW_LINK { Some(field.to_owned()) } else { said(field, spot) };
+    let templated = input.contains_key("emailTemplateId");
+    let approved = input.contains_key("templateId");
+    let mut without: Vec<String> = Vec::new();
+    let mut held = false;
+    let mut no_subject = false;
+    for (key, words) in input.iter_mut() {
+        if !WORDS.contains(&key.as_str()) {
+            continue;
+        }
+        map_words(words, &mut |words| {
+            if to_customer {
+                let whole = whole_sentences(words, &known, WORKFLOW_FIELDS, key == "html");
+                if whole.without.is_empty() {
+                    return;
+                }
+                no_subject |= key == "subject" && js_trim(&whole.text).is_empty();
+                held |= (key == "variables" && approved) || (whole.held && !["subject", "previewText"].contains(&key.as_str()));
+                without.extend(whole.without);
+                *words = whole.text;
+                return;
             }
-            let value = values(&u.field, Some(&spot));
-            if blank(value.as_ref()) {
-                return u.fallback.as_deref().map(|f| js_trim(f).to_owned()).unwrap_or_default();
+            *words = replace_merge_fields(
+                words,
+                |u| if u.fallback.is_none() && contact_merge_field(&u.field).is_none_or(|f| f.key != "lastName") && said(&u.field, &MergeSpot::default()).is_none_or(|v| js_trim(&v).is_empty()) { no_value_words(&u.field) } else { u.whole.clone() },
+                WORKFLOW_FIELDS,
+            );
+        });
+    }
+    without.sort();
+    without.dedup();
+    if held {
+        return Err(without);
+    }
+    if no_subject {
+        let body = ["body", "text"].iter().find_map(|key| input.get(*key)).and_then(Value::as_str).unwrap_or("");
+        match first_said(body, WORKFLOW_FIELDS).filter(|_| !templated) {
+            Some(first) => input.insert("subject".into(), json!(first)),
+            None => input.shift_remove("subject"),
+        };
+    }
+    Ok(Said { step: out, without })
+}
+
+pub fn fields_without_fallback(step: &Value) -> Vec<String> {
+    let input = if kind_of(step) == "tool" { step.get("input").unwrap_or(&Value::Null) } else { step };
+    let reached_by = if ss(input, "channel") == Some("email") || kind_of(step) == "tool" && ss(step, "tool") == Some("email.send") { "email" } else { "phone" };
+    let own = |field: &String| field.strip_prefix("contact.").is_some_and(|key| ![reached_by, "id", "type"].contains(&key)) && !contact_name_field(field);
+    said_without_fallback(step).into_iter().filter(own).collect()
+}
+
+pub fn said_without_fallback(step: &Value) -> Vec<String> {
+    if !says_to_customers(step) {
+        return Vec::new();
+    }
+    let input = if kind_of(step) == "tool" { step.get("input").unwrap_or(&Value::Null) } else { step };
+    let mut words: Map<String, Value> = input.as_object().cloned().unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for (_, words) in words.iter_mut().filter(|(key, _)| WORDS.contains(&key.as_str()) || *key == TEMPLATE_FIELDS) {
+        map_words(words, &mut |words| {
+            for found in merge_field_uses(words, WORKFLOW_FIELDS).into_iter().filter(|u| u.fallback.is_none()) {
+                if !out.contains(&found.field) {
+                    out.push(found.field);
+                }
             }
-            text(value.as_ref())
-        },
-        WORKFLOW_FIELDS,
-    )
+        });
+    }
+    out
+}
+
+const GROUP_TEXTS: [&str; 4] = ["body", "message", "subject", "previewText"];
+
+fn of_the_run(u: &MergeFieldUse) -> bool {
+    let name = js_trim(&u.field).to_lowercase();
+    ["record.", "trigger.", "steps.", "enrollment."].iter().any(|own| name.starts_with(own))
+}
+
+pub fn render_input(tool: &str, input: &Value, values: StepValues) -> Value {
+    if tool == GROUP_TOOL || tool.starts_with("email-campaigns.") {
+        return render_for_group(input, values);
+    }
+    let mut out = render_deep(input, values);
+    for key in ["fields", "value"] {
+        if let Some(given) = input.get(key).filter(|_| key == "fields" || tool.starts_with("opportunities.")) {
+            out[key] = render_fields(given, values);
+        }
+    }
+    if let (SLACK_POST, Some(text)) = (tool, input.get("text")) {
+        out["text"] = render_deep(text, &|field, spot| values(field, spot).map(|value| if slack_would_act_on(field) { shown_in_slack(value) } else { value }));
+    }
+    out
+}
+
+pub const SLACK_POST: &str = "slack.messages.post";
+
+fn slack_would_act_on(field: &str) -> bool {
+    let name = js_trim(field).to_lowercase();
+    name != "trigger.text" && ["contact.", "record.", "trigger."].iter().any(|own| name.starts_with(own))
+}
+
+fn shown_in_slack(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")),
+        Value::Array(items) => Value::Array(items.into_iter().map(shown_in_slack).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, shown_in_slack(value))).collect()),
+        other => other,
+    }
+}
+
+fn render_for_group(input: &Value, values: StepValues) -> Value {
+    let Value::Object(map) = input else { return render_deep(input, values) };
+    let part = |key: &str, value: &Value| match value {
+        Value::String(source) if GROUP_TEXTS.contains(&key) && only_merge_field(source, WORKFLOW_FIELDS).is_none_or(|whole| !of_the_run(&whole)) => {
+            Value::String(replace_merge_fields(source, |u| if of_the_run(u) { filled(source, u, values, false) } else { u.whole.clone() }, WORKFLOW_FIELDS))
+        }
+        _ => render_for_group(value, values),
+    };
+    Value::Object(map.iter().map(|(key, value)| (key.clone(), part(key, value))).collect())
 }
 
 pub fn render_quoting(source: &str, values: StepValues, quote: &dyn Fn(&str) -> bool, quoted: &mut Vec<String>) -> String {
@@ -1472,7 +2161,7 @@ pub fn render_quoting(source: &str, values: StepValues, quote: &dyn Fn(&str) -> 
                 return u.fallback.as_deref().map(|f| js_trim(f).to_owned()).unwrap_or_default();
             }
             if !quote(&u.field) {
-                return text(value.as_ref());
+                return said_once(source, u, &spot, text(value.as_ref()), &|field| values(field, Some(&spot)).map(|v| text(Some(&v))));
             }
             let r = format!("[website data {}]", quoted.len() + 1);
             quoted.push(format!("{r} {}: {}", u.field, stringify(&Value::String(text(value.as_ref())))));
@@ -1483,49 +2172,109 @@ pub fn render_quoting(source: &str, values: StepValues, quote: &dyn Fn(&str) -> 
 }
 
 pub fn render_deep(value: &Value, values: StepValues) -> Value {
+    rendered(value, values, false)
+}
+
+pub fn render_fields(value: &Value, values: StepValues) -> Value {
+    rendered(value, values, true)
+}
+
+fn rendered(value: &Value, values: StepValues, for_fields: bool) -> Value {
     match value {
         Value::String(s) => {
-            if let Some(whole) = only_merge_field(s, WORKFLOW_FIELDS) {
-                if whole.fallback.is_none() && !whole.field.is_empty() {
-                    let spot = MergeSpot { as_data: true, ..MergeSpot::default() };
-                    if let Some(v) = values(&whole.field, Some(&spot)) {
-                        return v;
+            let whole = only_merge_field(s, WORKFLOW_FIELDS);
+            if let Some(whole) = &whole {
+                if !whole.field.is_empty() && (for_fields || whole.fallback.is_none()) {
+                    let spot = MergeSpot { as_data: true, as_money: for_fields, ..MergeSpot::default() };
+                    match (values(&whole.field, Some(&spot)), &whole.fallback) {
+                        (Some(v), None) => return v,
+                        (Some(v), _) if v.get("amountMicros").is_some() => return v,
+                        (Some(v @ (Value::Array(_) | Value::Object(_))), Some(fallback)) => {
+                            return match merge_text(&v, None).filter(|words| !words.is_empty()) {
+                                Some(words) => Value::String(words),
+                                None if v == json!([]) || v == json!({}) => Value::String(js_trim(fallback).to_owned()),
+                                None => v,
+                            };
+                        }
+                        _ => {}
                     }
                 }
             }
-            Value::String(render(s, values, false))
+            Value::String(render(s, values, whole.is_some()))
         }
-        Value::Array(items) => Value::Array(items.iter().map(|v| render_deep(v, values)).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), render_deep(v, values))).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(|v| rendered(v, values, for_fields)).collect()),
+        Value::Object(map) => {
+            let micros = |name: &str, spot: Option<&MergeSpot>| values(name, Some(&MergeSpot { as_money: true, ..spot.copied().unwrap_or_default() })).map(|v| v.get("amountMicros").cloned().unwrap_or(v));
+            Value::Object(map.iter().map(|(k, v)| (k.clone(), if k == "amountMicros" { rendered(v, &micros, for_fields) } else { rendered(v, values, for_fields) })).collect())
+        }
         other => other.clone(),
     }
 }
 
-pub fn merge_fields(value: &Value) -> Vec<String> {
+static OF_KIND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\{\{\s*)([a-z]+)\.").expect("field of a kind"));
+
+pub fn own_fields(value: Value, kind: Option<&str>) -> Value {
+    let Some(kind) = kind.filter(|kind| *kind != "contact") else { return value };
     match value {
-        Value::String(s) => merge_field_uses(s, WORKFLOW_FIELDS).into_iter().map(|u| u.field).collect(),
-        Value::Array(items) => items.iter().flat_map(merge_fields).collect(),
-        Value::Object(map) => map.values().flat_map(merge_fields).collect(),
+        Value::String(text) if text.contains("{{") => {
+            Value::String(OF_KIND.replace_all(&text, |found: &regex::Captures| if &found[2] == kind { format!("{}record.", &found[1]) } else { found[0].to_owned() }).into_owned())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(|item| own_fields(item, Some(kind))).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, item)| (key, own_fields(item, Some(kind)))).collect()),
+        other => other,
+    }
+}
+
+pub async fn with_template_fields(ctx: &Ctx, step: &Value, version: Option<&Value>, kind: Option<&str>) -> Result<Value, Error> {
+    let mut step = step.clone();
+    let template = ss(&step, "emailTemplateId").filter(|id| !id.is_empty() && kind_of(&step) == "send" && ss(&step, "channel") == Some("email") && step["disabled"] != true);
+    let Some(id) = template else { return Ok(step) };
+    let mut ask = json!({ "id": id });
+    if let Some(version) = version.filter(|v| v.is_number()) {
+        ask["version"] = version.clone();
+    }
+    let CallResult::Ok { data, .. } = ctx.tools().call("email-templates.get", ask).await? else { return Ok(step) };
+    let set: Vec<String> = step["variables"].as_object().into_iter().flatten().map(|(name, _)| canonical_merge_field(name)).collect();
+    let mut fields = Map::new();
+    for written in data["mergeFields"].as_array().into_iter().flatten() {
+        let read = own_fields(written.clone(), kind);
+        let (Some(named), Some(field)) = (merge_fields(written).pop(), merge_fields(&read).pop()) else { continue };
+        if set.contains(&canonical_merge_field(&named)) {
+            continue;
+        }
+        if of_a_run(&field) || field.starts_with("record.") {
+            let bare = fields.get(&named).and_then(Value::as_str).is_some_and(|kept| field_uses(&json!(kept)).iter().any(|u| u.fallback.is_none()));
+            if !bare {
+                fields.insert(named, read);
+            }
+        }
+    }
+    if !fields.is_empty() {
+        step[TEMPLATE_FIELDS] = Value::Object(fields);
+    }
+    Ok(step)
+}
+
+pub fn template_values(step: &Value, values: StepValues, untrusted: impl Fn(&str) -> bool, of_contact: impl Fn(&str) -> bool) -> Option<Value> {
+    let fields = step.get(TEMPLATE_FIELDS)?.as_object()?;
+    let filled: Map<String, Value> = fields.iter().filter_map(|(named, read)| {
+        let field = merge_fields(read).pop().filter(|_| !(named.starts_with("record.") && of_contact(named)))?;
+        let say = |spot: MergeSpot| values(&field, Some(&spot)).map(|value| text(Some(&value))).unwrap_or_default();
+        let linked = MergeSpot { in_link: true, ..MergeSpot::default() };
+        Some((named.clone(), json!({ "said": say(MergeSpot::default()), "linked": say(linked), "queried": say(MergeSpot { in_query: true, ..linked }), "address": if untrusted(&field) { String::new() } else { say(MergeSpot::default()) } })))
+    }).collect();
+    Some(Value::Object(filled))
+}
+
+fn field_uses(value: &Value) -> Vec<MergeFieldUse> {
+    match value {
+        Value::String(s) => merge_field_uses(s, WORKFLOW_FIELDS),
+        Value::Array(items) => items.iter().flat_map(field_uses).collect(),
+        Value::Object(map) => map.values().flat_map(field_uses).collect(),
         _ => Vec::new(),
     }
 }
 
-pub fn engine_steps(definition: &Value) -> Option<Vec<Value>> {
-    let mut out = Vec::new();
-    for step in steps_of(definition) {
-        if disabled(&step) {
-            continue;
-        }
-        match kind_of(&step) {
-            "tool" => out.push(json!({ "kind": "tool", "tool": ss(&step, "tool"), "input": step.get("input").cloned().unwrap_or(json!({})) })),
-            "tags" => out.push(json!({
-                "kind": "tool",
-                "tool": if ss(&step, "action") == Some("add") { "records.tags.add" } else { "records.tags.remove" },
-                "input": { "recordId": "{{record.id}}", "tags": step.get("tags").cloned().unwrap_or(json!([])) },
-            })),
-            "note" => out.push(json!({ "kind": "tool", "tool": "records.notes.create", "input": { "recordIds": ["{{record.id}}"], "body": step.get("body").cloned().unwrap_or(Value::Null) } })),
-            _ => return None,
-        }
-    }
-    Some(out)
+pub fn merge_fields(value: &Value) -> Vec<String> {
+    field_uses(value).into_iter().map(|u| u.field).collect()
 }

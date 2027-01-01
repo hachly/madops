@@ -10,7 +10,9 @@ use madops_base::record::state::Restored;
 use madops_base::record::{Place, RecordUndoTarget, derived_id, json_object, lock_key, not_found, one, text};
 use serde_json::{Value, json};
 
-use crate::util::{at, at_opt, big, event, iso_value};
+use crate::courses::{outline_of, progress_of};
+use crate::store::{Find, find_object};
+use crate::util::{at, at_opt, big, event, iso, iso_value};
 
 pub const PROGRESS_LINE: &str = "membership-progress";
 
@@ -201,6 +203,47 @@ pub fn log_progress(ctx: &Ctx, before: Option<&ProgressRow>, after: &ProgressRow
     ));
 }
 
+pub async fn record_completion(db: &Db, place: &Place, contact_id: &str, course_id: &str, completed_at: Param) -> Result<bool, Error> {
+    let made = one(
+        db,
+        "INSERT INTO membership_completions (sub_account_id, account_id, contact_id, course_id, completed_at) VALUES ($1, $2, $3, $4, $5)\n       ON CONFLICT DO NOTHING RETURNING course_id",
+        &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(course_id), completed_at],
+    )
+    .await?;
+    Ok(made.is_some())
+}
+
+async fn undo_course_completion(db: &Db, place: &Place, contact_id: &str, course_id: &str, was: Option<&str>, now: Option<&str>) -> Result<(), Error> {
+    match (was, now) {
+        (Some(was), None) => {
+            db.query(
+                "DELETE FROM membership_completions WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND course_id = $4 AND completed_at >= $5",
+                &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), text(course_id), text(was)],
+            )
+            .await?;
+        }
+        (None, Some(now)) => {
+            let Some(course) = find_object(db, place, "course", course_id, Find::default()).await? else { return Ok(()) };
+            let outline = outline_of(db, place, course).await?;
+            let progress = progress_of(db, place, contact_id, &[course_id.to_owned()]).await?;
+            if outline.lessons.iter().all(|l| progress.completed.contains_key(&l.id)) {
+                record_completion(db, place, contact_id, course_id, text(now)).await?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub async fn take_back_completion(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, lesson_id: &str, since: i64) -> Result<(), Error> {
+    let Some(before) = lock_progress(db, place, contact_id, lesson_id).await? else { return Ok(()) };
+    let Some(completed_at) = before.completed_at.filter(|at| *at >= since) else { return Ok(()) };
+    let next = ProgressWrite { started_at: before.started_at, completed_at: None, position_seconds: before.position_seconds, unlocked_early_at: before.unlocked_early_at };
+    let after = put_progress(db, place, contact_id, lesson_id, &before.course_id, ctx.now(), next).await?;
+    log_progress(ctx, Some(&before), &after);
+    undo_course_completion(db, place, contact_id, &before.course_id, Some(&iso(completed_at)), None).await
+}
+
 pub struct Started {
     pub started: bool,
     pub row: Option<ProgressRow>,
@@ -255,7 +298,7 @@ impl RecordUndoTarget for ProgressUndo {
         Ok(row.map(|r| big(&r, "version")))
     }
 
-    async fn restore(&self, db: &Db, place: &Place, id: &str, s: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, id: &str, s: &Value, was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let (contact_id, lesson_id) = split(db, place, id).await?;
         lock_progress(db, place, &contact_id, &lesson_id).await?.ok_or_else(not_found)?;
         let position = match s.get("positionSeconds") {
@@ -264,11 +307,13 @@ impl RecordUndoTarget for ProgressUndo {
         };
         let row = one(
             db,
-            "UPDATE membership_progress SET completed_at = $5, position_seconds = $6, unlocked_early_at = $7, updated_at = now(), version = version + 1\n        WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND lesson_id = $4 RETURNING version",
+            "UPDATE membership_progress SET completed_at = $5, position_seconds = $6, unlocked_early_at = $7, updated_at = now(), version = version + 1\n        WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND lesson_id = $4 RETURNING version, course_id",
             &[text(&place.sub_account_id), text(&place.account_id), text(&contact_id), text(&lesson_id), date_text(s.get("completedAt")), Param::from(position), date_text(s.get("unlockedEarlyAt"))],
         )
         .await?
         .ok_or_else(not_found)?;
+        let done = |state: &Value| state.get("completedAt").and_then(Value::as_str).map(str::to_owned);
+        undo_course_completion(db, place, &contact_id, &row.string("course_id"), was.and_then(done).as_deref(), done(s).as_deref()).await?;
         Ok(Restored { version: big(&row, "version"), ..Restored::default() })
     }
 }

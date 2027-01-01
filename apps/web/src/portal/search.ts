@@ -8,9 +8,13 @@ export type SectionId = (typeof SECTIONS)[number];
 
 export interface CommunitySearch {
   section?: SectionId;
+  channel?: string;
 }
 
 export function validateCommunitySearch(search: Record<string, unknown>): CommunitySearch {
-  const section = search['section'];
-  return typeof section === 'string' && (SECTIONS as readonly string[]).includes(section) ? { section: section as SectionId } : {};
+  const { section, channel } = search;
+  return {
+    ...(typeof section === 'string' && (SECTIONS as readonly string[]).includes(section) ? { section: section as SectionId } : {}),
+    ...(typeof channel === 'string' ? { channel } : {}),
+  };
 }

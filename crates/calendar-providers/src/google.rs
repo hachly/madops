@@ -3,18 +3,16 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use async_trait::async_trait;
-use madops_base::db::Row;
 use madops_base::identity::OidcProvider;
 use madops_base::identity::crypto::sha256_hex;
 use madops_base::identity::jwt::{JoseError, JwkSet, KeyError, VerifyKey, VerifyOptions, decode_jwt, jwt_verify};
 use madops_base::identity::provider::JsonObject;
 use madops_base::js::{date_parse, encode_uri_component};
 use madops_base::json::iso_ms;
-use madops_base::params;
 use madops_base::seams::calendar_providers::{
     CopyChange, GOOGLE_CALENDAR_SCOPES, GOOGLE_MEET_SCOPES, Meeting, OurEvent, OutsideCalendar, OutsideError, OutsideEvent, Pushed,
 };
-use madops_base::seams::networks::{Call, Method::*, TroubleKind, num, str};
+use madops_base::seams::networks::{Call, Method::*, num, str};
 use madops_base::shared::wall_clock::{is_time_zone, local_date, start_of_day};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -27,6 +25,7 @@ const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const CERTS: &str = "https://www.googleapis.com/oauth2/v3/certs";
 const CALENDAR: &str = "https://www.googleapis.com/calendar/v3";
 const MEET: &str = "https://meet.googleapis.com/v2";
+const GOOGLES_OWN: &str = "@group.v.calendar.google.com";
 const BAD_TOKEN: &str = "Google sign-in: the ID token did not check out (signature, issuer, audience or expiry)";
 
 struct Keys(Arc<JwkSet>);
@@ -38,13 +37,12 @@ impl OidcProvider for Keys {
     }
 }
 
-fn instant(value: &Value, zone: &str) -> Option<String> {
+fn instant(value: &Value, zone: Option<&str>) -> Option<String> {
     if let Some(at) = str(&value["dateTime"]) {
         return date_parse(at).map(iso_ms);
     }
     let date = local_date(str(&value["date"])?).ok()?;
-    let tz = str(&value["timeZone"]).unwrap_or(zone);
-    Some(iso_ms(start_of_day(date.as_str(), if is_time_zone(tz) { tz } else { "UTC" })))
+    Some(zone.map_or_else(|| date.to_string(), |zone| iso_ms(start_of_day(&date, zone))))
 }
 
 fn events(id: &str) -> String {
@@ -160,14 +158,15 @@ impl Driver {
     pub async fn google_calendars(&self, header: &str) -> Result<Vec<OutsideCalendar>> {
         let found =
             self.json(auth(Get, format!("{CALENDAR}/users/me/calendarList?minAccessRole=reader&maxResults=250"), header), "Google calendar list").await?;
-        let mut items: Vec<_> = list(&found["items"]).iter().filter(|v| v["deleted"] != true && str(&v["id"]).is_some()).collect();
+        let mut items: Vec<_> =
+            list(&found["items"]).iter().filter(|v| v["deleted"] != true && str(&v["id"]).is_some_and(|id| !id.ends_with(GOOGLES_OWN))).collect();
         items.sort_by_key(|v| v["primary"] != true);
         Ok(items
             .into_iter()
             .take(100)
             .map(|v| {
                 let id = str(&v["id"]).unwrap_or_default();
-                OutsideCalendar { id: id.into(), name: str(&v["summaryOverride"]).or_else(|| str(&v["summary"])).unwrap_or(id).into() }
+                OutsideCalendar { id: id.into(), name: str(&v["summaryOverride"]).or_else(|| str(&v["summary"])).unwrap_or(id).into(), own: v["accessRole"] == "owner" }
             })
             .collect())
     }
@@ -189,7 +188,7 @@ impl Driver {
                     return Err(trouble(&answer, "Google events", None));
                 }
                 let body = answer.json();
-                let zone = str(&body["timeZone"]).unwrap_or("UTC");
+                let zone = str(&body["timeZone"]).filter(|zone| body["accessRole"] == "owner" && is_time_zone(zone));
                 for e in list(&body["items"]) {
                     let Some(id) = str(&e["id"]) else { continue };
                     let start = instant(&e["start"], zone);
@@ -280,45 +279,7 @@ impl Driver {
         Ok(())
     }
 
-    pub async fn meet_for_booking(&self, row: &Row, booking_id: &str) -> Result<Meeting> {
-        let tag = sha256_hex(booking_id);
-        let account = row.string("ref");
-        let claimed = self
-            .first(
-                "UPDATE calendar_providers.sign_ins SET tags = tags || jsonb_build_object($2::text, 'pending')
-                 WHERE ref = $1 AND status = 'live' AND (tags ->> $2::text = 'retry' OR NOT (tags ? $2::text)) RETURNING ref",
-                params![&account, &tag],
-            )
-            .await?;
-        if claimed.is_none() {
-            return Err(refused("Google Meet may already have created a space for this booking."));
-        }
-        let result = self
-            .with_access(row, |auth| async move {
-                match self.google_meeting(&auth).await {
-                    Err(e) if e.is_unauthorized() => Err(e),
-                    answer => Ok(answer),
-                }
-            })
-            .await;
-        let safe = match &result {
-            Err(_) => true,
-            Ok(Err(OutsideError::Unreached(e))) => e.before,
-            Ok(Err(e)) => e.kind() == Some(TroubleKind::Throttled),
-            Ok(Ok(_)) => false,
-        };
-        if safe {
-            self.query("UPDATE calendar_providers.sign_ins SET tags = tags || jsonb_build_object($2::text, 'retry') WHERE ref = $1", params![&account, &tag])
-                .await?;
-        } else if matches!(result, Ok(Ok(_)))
-            && let Err(error) = self.query("UPDATE calendar_providers.sign_ins SET tags = tags || jsonb_build_object($2::text, 'done') WHERE ref = $1", params![&account, &tag]).await
-        {
-            self.on_error(error);
-        }
-        result?
-    }
-
-    async fn google_meeting(&self, header: &str) -> Result<Meeting> {
+    pub async fn google_meeting(&self, header: &str) -> Result<Meeting> {
         let create = |body| self.send(Call { json: Some(body), ..auth(Post, format!("{MEET}/spaces"), header) });
         let mut answer = create(json!({"config":{"accessType":"OPEN"}})).await?;
         if matches!(answer.status, 400 | 403) {

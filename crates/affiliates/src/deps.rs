@@ -87,11 +87,13 @@ pub async fn totals_of(db: &Db, place: &Place, affiliate_ids: &[String]) -> Resu
     let found = rows(
         db,
         "SELECT affiliate_id,
-                count(*) FILTER (WHERE level = 1 AND status <> 'reversed')::int AS sales,
+                count(*) FILTER (WHERE level = 1 AND status <> 'reversed' AND sale_key NOT LIKE '%:back:%')::int AS sales,
                 coalesce(sum(commission_micros - reversed_micros) FILTER (WHERE status = 'earned'), 0)::text AS owed,
-                coalesce(sum(commission_micros) FILTER (WHERE status = 'paid'), 0)::text AS paid,
+                coalesce(sum(commission_micros - deducted_micros - coalesce((SELECT sum(k.amount_micros) FROM affiliate_clawbacks k
+                    JOIN affiliate_payouts p ON p.sub_account_id = k.sub_account_id AND p.account_id = k.account_id AND p.id = k.payout_id
+                   WHERE k.sub_account_id = c.sub_account_id AND k.account_id = c.account_id AND k.commission_id = c.id AND p.status = 'paid'), 0)) FILTER (WHERE status = 'paid'), 0)::text AS paid,
                 min(currency) AS currency
-           FROM affiliate_commissions WHERE sub_account_id = $1 AND account_id = $2 AND affiliate_id = ANY ($3::uuid[]) GROUP BY affiliate_id",
+           FROM affiliate_commissions c WHERE sub_account_id = $1 AND account_id = $2 AND affiliate_id = ANY ($3::uuid[]) GROUP BY affiliate_id",
         &with_place(place, vec![Param::array(affiliate_ids)]),
     )
     .await?;

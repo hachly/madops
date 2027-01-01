@@ -3,19 +3,27 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::error::ToolError;
-use madops_base::seams::copying::{BindingKind, CallFailed, Exported, SetupCaller, SetupError, SetupKind, refs_of};
+use madops_base::seams::copying::{BindingKind, CallFailed, Exported, SetupCaller, SetupError, SetupKind};
 use serde_json::{Value, json};
 
 use crate::{
     Kind::{self, *},
-    agent, catalogue, list, review_id, settings,
-    shape::{Fields, binding, error, fields, missing, non_null, object, reference, select},
+    agent, catalogue, fit, list, review_id, settings,
+    shape::{Fields, binding, error, fields, holds, missing, non_null, object, reference, select},
     sites, stages, templates, workflow,
 };
 
 async fn read(kind: Kind, c: &SetupCaller, id: &str) -> Result<Value, SetupError> {
     match kind {
-        CustomField | Tag | Role | Snippet | CalendarGroup => {
+        CustomField => {
+            for record in list::FIELD_RECORDS {
+                if let Some(found) = list::fields_of(c, record).await?.into_iter().find(|field| field["id"] == id) {
+                    return Ok(found);
+                }
+            }
+            Err(error(format!("no {} {id}", kind.label())))
+        }
+        Tag | Role | Snippet | CalendarGroup => {
             list::single(kind, c).await?.into_iter().find(|entry| entry["id"] == id).ok_or_else(|| match kind {
                 Snippet | CalendarGroup => missing(&kind.tool("list"), kind.label()),
                 _ => error(format!("no {} {id}", kind.label())),
@@ -36,6 +44,39 @@ async fn read(kind: Kind, c: &SetupCaller, id: &str) -> Result<Value, SetupError
             c.call_value(&kind.tool(action), json!({"id": id}), Some(&format!("{key}:{id}"))).await
         }
     }
+}
+
+fn left(kind: Kind, got: &Value) -> Vec<String> {
+    let set = |key: &str| holds(&got[key]);
+    let away = got["after"].text("url").is_some_and(|url| !url.starts_with('/'));
+    let hands_over = &got["handoff"];
+    let said = match kind {
+        Calendar => vec![
+            (set("tellUserIds") || set("notifyEmails"), "Choose who else is told of its bookings.".to_owned()),
+            (set("redirectUrl"), "After booking, people went on to a page of the business it came from: set this one's own.".to_owned()),
+            (set("visibleTo"), "Only some people saw it. Here everyone does, until you choose who.".to_owned()),
+        ],
+        Pipeline => vec![(set("visibleTo"), "Only some people saw it. Here everyone does, until you choose who.".to_owned())],
+        Form => vec![
+            (set("notify") || set("emailTo"), "Choose who is told of its answers.".to_owned()),
+            (got.items("fields").iter().any(|field| field["type"] == "payment"), "Choose the Payment account it takes money on.".to_owned()),
+            (away, "After sending it, people went on to a page of the business it came from: set this one's own.".to_owned()),
+        ],
+        LiveAgent => vec![
+            (set("channelAccountIds"), "Choose where it answers: its numbers, chats and other Channels.".to_owned()),
+            (holds(&hands_over["userId"]) || holds(&hands_over["agentIds"]) || hands_over["ticket"].is_object(), "Choose who it hands over to.".to_owned()),
+            (got["transfer"].is_object(), "Choose who it transfers calls to.".to_owned()),
+            (set("ownKeyId"), "It ran on the business's own AI key. Here it runs on the Wallet.".to_owned()),
+        ],
+        DocumentTemplate => {
+            vec![(got.items("items").iter().any(|line| line["priceId"].is_string()), "Its lines from Products stayed behind: add this business's own.".to_owned())]
+        }
+        AiSkill => vec![(set("fileIds"), "Its files stayed behind: add them again.".to_owned())],
+        Offer => vec![(set("notCopied"), "It opened more than courses: add this business's own groups, channels, pages, events or files.".to_owned())],
+        ReviewSettings => got.items("bindings").iter().filter_map(|b| b.text("detail")).map(|detail| (true, detail.to_owned())).collect(),
+        _ => vec![],
+    };
+    said.into_iter().filter(|(is, _)| *is).map(|(_, said)| said).collect()
 }
 
 pub async fn export(kind: Kind, c: &SetupCaller, id: &str) -> Result<Exported, SetupError> {
@@ -65,10 +106,15 @@ pub async fn export(kind: Kind, c: &SetupCaller, id: &str) -> Result<Exported, S
             d
         }
         Tag => non_null(row, &["color", "category"]),
-        Pipeline => object(json!({"stages": stages::export(&got)})),
+        Pipeline => {
+            let mut d = object(json!({"stages": stages::export(&got)}));
+            if got[stages::OWN_PROBABILITY] == true {
+                d.insert(stages::OWN_PROBABILITY.into(), json!(true));
+            }
+            d
+        }
         Workflow => {
             let draft = fields(&got["draft"]);
-            refs = refs_of(&[], draft);
             bindings = workflow::bindings(draft);
             select(row, &["type", "draft"])
         }
@@ -76,9 +122,15 @@ pub async fn export(kind: Kind, c: &SetupCaller, id: &str) -> Result<Exported, S
             if !got["assignment"].items("userIds").is_empty() {
                 bindings.push(binding(BindingKind::User, "user-to-book"));
             }
+            if let Some(product) = got["product"].text("id") {
+                refs.push(reference("product", product));
+            }
             let mut d = row.clone();
-            for key in ["id", "link", "name", "customSlug", "customLink"] {
+            for key in ["id", "link", "name", "customSlug", "customLink", "goneUserIds", "tellUserIds", "visibleTo"] {
                 d.shift_remove(key);
+            }
+            if d.shift_remove("followsBusiness") == Some(json!(true)) {
+                fit::without_zone(&mut d);
             }
             d
         }
@@ -87,7 +139,7 @@ pub async fn export(kind: Kind, c: &SetupCaller, id: &str) -> Result<Exported, S
         AiSkill => select(row, &["instructions"]),
         LiveAgent => {
             refs.extend(got.strings("calendarIds").map(|id| reference("calendar", id)));
-            refs.extend(got.strings("workflowIds").map(|id| reference("workflow", id)));
+            refs.extend(got.strings("workflowIds").chain(got["afterCall"]["workflowId"].as_str()).map(|id| reference("workflow", id)));
             agent::export(c, &got).await?
         }
         ProjectTemplate => select(row, &["roles", "tasks"]),
@@ -95,7 +147,7 @@ pub async fn export(kind: Kind, c: &SetupCaller, id: &str) -> Result<Exported, S
         CampaignTemplate => templates::campaign(&got["definition"]),
         Site => {
             let backend = sites::backend(c, id).await?;
-            object(json!({"site": select(row, &["type", "files", "forms"]), "backend": backend}))
+            object(json!({"site": select(row, &["type", "files", "forms", "banner"]), "backend": backend}))
         }
         Form => {
             let mut d = object(json!({"formKind": got["kind"]}));
@@ -159,5 +211,5 @@ pub async fn export(kind: Kind, c: &SetupCaller, id: &str) -> Result<Exported, S
             fields(&got["definition"]).clone()
         }
     };
-    Ok(Exported { kind: kind.kind().into(), source_id: source_id.into(), name: name.unwrap_or_default().into(), definition, refs, bindings })
+    Ok(Exported { kind: kind.kind().into(), source_id: source_id.into(), name: name.unwrap_or_default().into(), definition, refs, bindings, left: left(kind, &got) })
 }

@@ -9,6 +9,7 @@ use madops_base::record::{KindHooks, RecordUndoTarget, register_kind_hooks};
 pub mod bulk;
 pub mod deps;
 pub mod due;
+pub mod leaving;
 pub mod objects;
 pub mod schemas;
 pub mod statuses;
@@ -31,6 +32,7 @@ fn register_hooks() {
             merge_check: Some(Arc::new(|ctx, place, merge| {
                 Box::pin(store::check_task_merge(ctx, place, merge))
             })),
+            leaving: Some(leaving::leaving()),
             ..store::task_hooks()
         },
         "",

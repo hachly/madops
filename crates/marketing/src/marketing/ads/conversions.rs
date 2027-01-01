@@ -12,19 +12,23 @@ use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
 use madops_base::kit::{NamedBy, names_id};
 use madops_base::record::asked::unseen_ids;
+use madops_base::record::country::place_country;
 use madops_base::record::schemas::{ID, RECORD_ID};
-use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, place_of, record_tool};
+use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, place_of, place_zone, record_tool};
+use madops_base::shared::money::micros_of;
+use madops_base::shared::phone::{phone_country, phone_possible_countries};
 use madops_base::seams::engine::{DueEvent, ScheduledEventInput, due_event, schedule_event, take_due};
+use madops_base::shared::wall_clock::{date_of, instant_at};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z::{self, value_string};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::marketing::ads::common::{AD_ACCOUNT, AdNets, ad_account_here, ad_account_revoked, ad_networks_of, claim_on_account, connection};
+use crate::marketing::ads::common::{AD_ACCOUNT, AdNets, ad_account_here, ad_account_revoked, ad_networks_of, claim_on_account, connection, email_hash, phone_hash};
 use crate::marketing::ads::sync::{answer_json, threw};
 use crate::marketing::common::{MARKETING, instant};
-use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, js_trim, log_change, number, obj, row_of, rows_of, sha256_hex};
+use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, log_change, number, obj, row_of, rows_of, str_list};
 use crate::outside::{Answer, again, outside};
 use crate::providers::Net;
 
@@ -39,14 +43,23 @@ const CONTACT_READ: &str = "contacts.get";
 const ADDRESSES: &str = "contacts.addresses.get";
 const ATTRIBUTION: &str = "attribution.get";
 const CONSENT_LIST: &str = "consent.list";
+const CONSENT_CHECK: &str = "consent.check";
 const OPPORTUNITY_READ: &str = "opportunities.get";
 const BOOKING_READ: &str = "calendars.bookings.get";
+const BOOKED: &str = "calendars.booking.created";
+const BOOKING_PAID: &str = "calendars.booking.payment-paid";
+const BOOKING_CONFIRMED: &str = "calendars.booking.confirm-again";
+const WON: &str = "opportunity-won";
+const PAID: &str = "payment";
 const PAYMENT_READ: &str = "payments.payments.get";
 pub const TRACKING_PURPOSE: &str = "informational:ad-tracking";
-const GONE: &str = "The Contact's details could not be read (they may have been deleted or erased), so their consent could not be checked.";
+pub const NO_DATASET: &str = "Nothing was sent: no dataset is chosen for this ad account. Choose where its conversions go in the Ad Manager's Settings.";
+const GONE: &str = "The Contact's details could not be read (they may have been deleted or erased), so nothing was sent.";
+const SAID_NO: &str = "The Contact said no to sharing what they do with ad networks, so nothing was sent.";
+const ONE_SALE: &str = "Already sent: a won Opportunity and what its Contact pays are one sale.";
+const NO_VALUE: &str = "The won Opportunity has no value; what its Contact pays is sent instead.";
 const STATUSES: [&str; 5] = ["sent", "rejected", "retrying", "failed", "skipped"];
 
-static NOT_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^0-9]").expect("a fixed pattern"));
 static NOT_SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+").expect("a fixed pattern"));
 static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("a fixed pattern"));
 
@@ -77,53 +90,72 @@ struct Who {
     phone: Option<String>,
     country: Option<String>,
     click_id: Option<String>,
+    agreed: Option<bool>,
 }
 
-fn kinds_of(nets: &AdNets, account: &Row) -> Option<Vec<String>> {
-    let net = nets.get(&value_string(field(account, "network")))?;
-    net.fact("clickKinds").as_array().map(|k| k.iter().map(value_string).collect())
+pub async fn sends_to_first(db: &Db, place: &Place, account: &Row) -> Result<bool, Error> {
+    if !field(account, "dataset_ref").is_null() || field(account, "dataset_settled").as_bool() == Some(true) {
+        return Ok(false);
+    }
+    let params = [Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id_of(account))];
+    Ok(!db.query("SELECT 1 FROM ad_conversions WHERE sub_account_id = $1 AND account_id = $2 AND ad_account_id = $3 AND status = 'sent' LIMIT 1", &params).await?.is_empty())
 }
 
-async fn who_is(ctx: &Ctx, contact_id: &str, kinds: Option<&[String]>) -> Result<Option<Who>, Error> {
+pub async fn first_dataset(network: &Net, token: &str, ref_: &str) -> Value {
+    let mut answer = answer_json(Answer::of(network.call("datasets", vec![json!(token), json!(ref_)]).await));
+    if answer["ok"].as_bool() == Some(true) {
+        answer["datasetRef"] = answer["datasets"].as_array().into_iter().flatten().find(|d| d["kind"] != "webpage").map_or(Value::Null, |d| d["ref"].clone());
+    }
+    answer
+}
+
+async fn country_of(db: &Db, place: &Place, contact: &Value) -> Result<Option<String>, Error> {
+    if let Some(country) = contact["address"]["country"].as_str() {
+        return Ok(Some(country.to_uppercase()));
+    }
+    if let Some(country) = contact["phone"].as_str().and_then(|p| phone_country(p).or_else(|| phone_possible_countries(p).into_iter().next())) {
+        return Ok(Some(country));
+    }
+    if contact["timeZone"].as_str().is_some_and(|z| z.starts_with("Europe/")) {
+        return Ok(Some("EU".to_owned()));
+    }
+    place_country(db, place).await
+}
+
+async fn who_is(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, network: Option<&Net>, at: &str) -> Result<Option<Who>, Error> {
     let CallResult::Ok { data: c, .. } = ctx.tools().call(ADDRESSES, json!({ "id": contact_id })).await? else { return Ok(None) };
-    let country = match c["address"]["country"].as_str() {
-        Some(country) => Some(country.to_owned()),
-        None => c["timeZone"].as_str().filter(|z| z.starts_with("Europe/")).map(|_| "EU".to_owned()),
-    };
+    let country = country_of(db, place, &c).await?;
+    let kinds = network.and_then(|n| n.fact("clickKinds").as_array()).map(|k| k.iter().map(value_string).collect::<Vec<_>>());
     let mut click_id = None;
     if let CallResult::Ok { data: all, .. } = ctx.tools().call(ATTRIBUTION, json!({ "contactId": contact_id })).await? {
-        let mut list: Vec<Value> = all["touches"].as_array().cloned().unwrap_or_default();
-        for key in ["latest", "first"] {
-            if madops_base::js::truthy(&all[key]) {
-                list.push(all[key].clone());
-            }
-        }
-        click_id = list
-            .iter()
-            .find(|t| t["clickId"].as_str().is_some_and(|c| !c.is_empty()) && kinds.is_none_or(|k| t["clickKind"].as_str().is_some_and(|kind| k.iter().any(|x| x == kind))))
+        let by = date_parse(at).map(|at| at + 86_400_000);
+        let before = |t: &Value| t["at"].as_str().and_then(date_parse).zip(by).is_none_or(|(clicked, by)| clicked <= by);
+        click_id = all["touches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rfind(|t| before(t) && t["clickId"].as_str().is_some_and(|c| !c.is_empty()) && kinds.as_ref().is_none_or(|k| t["clickKind"].as_str().is_some_and(|kind| k.iter().any(|x| x == kind))))
             .and_then(|t| t["clickId"].as_str().map(str::to_owned));
     }
-    let email = c["email"].as_str().map(js_trim).filter(|e| !e.is_empty()).map(|e| sha256_hex(&e.to_lowercase()));
-    let phone = c["phone"].as_str().map(|p| NOT_DIGIT.replace_all(p, "").into_owned()).filter(|d| !d.is_empty()).map(|d| sha256_hex(&d));
-    Ok(Some(Who { email, phone, country: country.map(|c| js_slice(&c.to_uppercase(), 0, Some(2))), click_id }))
+    Ok(Some(Who { email: email_hash(&c["email"], network), phone: phone_hash(&c["phone"], network), country, click_id, agreed: tracking_said(ctx, contact_id).await? }))
 }
 
-fn no_consent(country: Option<&str>) -> String {
-    let place = match country {
-        Some("EU") => "Europe".to_owned(),
-        other => format!("a country ({})", other.unwrap_or("")),
-    };
-    format!("The Contact is in {place}, where sharing their actions with an ad network needs their consent ({TRACKING_PURPOSE}), and they have not given it.")
-}
-
-async fn tracking_allowed(ctx: &Ctx, contact_id: &str, country: Option<&str>) -> Result<bool, Error> {
-    match country {
-        None => return Ok(true),
-        Some(c) if c != "EU" && !CONSENT_COUNTRIES.contains(&c) => return Ok(true),
-        _ => {}
+async fn tracking_said(ctx: &Ctx, contact_id: &str) -> Result<Option<bool>, Error> {
+    for channel in ["email", "sms", "whatsapp", "call"] {
+        let asked = json!({ "contactId": contact_id, "channel": channel, "purpose": TRACKING_PURPOSE, "ai": false, "noMessage": true });
+        if ctx.tools().call(CONSENT_CHECK, asked).await?.into_result()?["rule"] == "opt-out" {
+            return Ok(Some(false));
+        }
     }
-    let CallResult::Ok { data, .. } = ctx.tools().call(CONSENT_LIST, json!({ "contactId": contact_id })).await? else { return Ok(false) };
-    Ok(data["states"].as_array().is_some_and(|s| s.iter().any(|state| state["purpose"].as_str() == Some(TRACKING_PURPOSE) && state["status"].as_str() == Some("granted"))))
+    let data = ctx.tools().call(CONSENT_LIST, json!({ "contactId": contact_id })).await?.into_result()?;
+    let said: Vec<&Value> = data["states"].as_array().into_iter().flatten().filter(|state| state["purpose"].as_str() == Some(TRACKING_PURPOSE)).collect();
+    let since = |state: &Value| state["since"].as_str().and_then(date_parse);
+    let yes = |state: &&&Value| state["status"].as_str() == Some("granted");
+    let lifted = |no: &Value| said.iter().filter(yes).any(|state| state["channel"] == no["channel"] && since(state) > since(no));
+    if said.iter().any(|state| !yes(&state) && !lifted(state)) {
+        return Ok(Some(false));
+    }
+    Ok(said.iter().filter(yes).any(|state| state["source"].as_str() != Some("cookie-banner")).then_some(true))
 }
 
 struct Ask {
@@ -135,6 +167,34 @@ struct Ask {
     value_micros: Value,
     currency: Value,
     click_id: Option<String>,
+    sale: Option<Sale>,
+}
+
+struct Sale {
+    kind: &'static str,
+    payments_too: bool,
+}
+
+async fn unheard(db: &Db, place: &Place, account_id: &str, ask: &Ask) -> Result<i128, Error> {
+    let found = db
+        .query(
+            "SELECT (event_id LIKE 'opportunity-won:%')::text AS won, sum(value_micros + covered_micros)::text AS whole, coalesce(sum(value_micros) FILTER (WHERE status IN ('sent', 'retrying')), 0)::text AS heard
+            FROM ad_conversions WHERE sub_account_id = $1 AND account_id = $2 AND ad_account_id = $3 AND contact_id = $4 AND currency = $5 AND name = 'Purchase' AND value_micros IS NOT NULL
+              AND event_id ~ '^(opportunity-won|payment):[0-9a-f-]{36}$' GROUP BY 1",
+            &[
+                Param::from(place.sub_account_id.as_str()),
+                Param::from(place.account_id.as_str()),
+                Param::from(account_id),
+                Param::from(ask.contact_id.clone()),
+                Param::from(ask.currency.as_str().map(str::to_owned)),
+            ],
+        )
+        .await?;
+    let value = micros_of(&value_string(&ask.value_micros));
+    let is_win = ask.sale.as_ref().is_some_and(|sale| sale.kind == WON);
+    let whole = |wins: bool| found.iter().filter(|r| (r.string("won") == "true") == wins).map(|r| micros_of(&r.string("whole"))).sum::<i128>() + if wins == is_win { value } else { 0 };
+    let heard: i128 = found.iter().map(|r| micros_of(&r.string("heard"))).sum();
+    Ok((whole(true).max(whole(false)) - heard).clamp(0, value))
 }
 
 #[derive(Clone)]
@@ -174,6 +234,12 @@ fn event_of_row(row: &Row, who: Option<&Who>, now: i64) -> Map<String, Value> {
     event.insert("currency".into(), field(row, "currency").as_str().map_or(Value::Null, |s| json!(s)));
     event.insert("person".into(), json!({ "emailSha256": who.and_then(|w| w.email.clone()), "phoneSha256": who.and_then(|w| w.phone.clone()) }));
     event.insert("clickId".into(), field(row, "click_id").as_str().map_or(Value::Null, |s| json!(s)));
+    let asked_for = who.and_then(|w| w.country.as_deref()).map(|c| c == "EU" || CONSENT_COUNTRIES.contains(&c));
+    match (who.and_then(|w| w.agreed), asked_for) {
+        (Some(true), _) | (None, Some(false)) => event.insert("consent".into(), json!("granted")),
+        (_, Some(true)) => event.insert("consent".into(), json!("missing")),
+        _ => None,
+    };
     event
 }
 
@@ -183,6 +249,10 @@ enum Reached {
 }
 
 async fn reach(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, account: &Row, row: &Row, who: Option<&Who>) -> Result<Reached, Error> {
+    let unchosen = field(account, "dataset_ref").is_null() && nets.get(&value_string(field(account, "network"))).is_some_and(|n| n.has("datasets"));
+    if unchosen && !sends_to_first(db, place, account).await? {
+        return Ok(Reached::Got { out: None, trouble: Some(json!({ "ok": false, "skipped": true, "reason": NO_DATASET })) });
+    }
     let link = match connection(Some(ctx), db, nets, account, false).await {
         Ok(link) => link,
         Err(error) => return Ok(Reached::Got { out: None, trouble: Some(answer_json(Answer::Threw(error.into()))) }),
@@ -251,13 +321,13 @@ async fn prepare(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, ask: Ask) -> 
     if let Some(existing) = kept_as(db, place, &account_id, &ask.event_id).await? {
         return Ok(Prepared::Existing(existing));
     }
-    let kinds = kinds_of(nets, &ask.account);
+    let network = nets.get(&value_string(field(&ask.account, "network")));
     let who = match &ask.contact_id {
-        Some(contact_id) => who_is(ctx, contact_id, kinds.as_deref()).await?,
+        Some(contact_id) => who_is(ctx, db, place, contact_id, network, &ask.at).await?,
         None => None,
     };
     let click_id = ask.click_id.clone().or_else(|| who.as_ref().and_then(|w| w.click_id.clone()));
-    let base = obj(vec![
+    let mut base = obj(vec![
         ("id", json!(madops_base::ids::new_id())),
         ("ad_account_id", json!(account_id)),
         ("event_id", json!(ask.event_id)),
@@ -269,15 +339,31 @@ async fn prepare(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, ask: Ask) -> 
         ("click_id", json!(click_id)),
     ]);
     let unread = ask.contact_id.is_some() && who.is_none();
-    let refused = match (&ask.contact_id, &who) {
-        (Some(contact_id), Some(w)) => !tracking_allowed(ctx, contact_id, w.country.as_deref()).await?,
-        _ => false,
-    };
-    if unread || refused {
+    if unread || who.as_ref().is_some_and(|w| w.agreed == Some(false)) {
         let mut values = base;
         values.insert("status".into(), json!("skipped"));
-        values.insert("reason".into(), json!(if unread { GONE.to_owned() } else { no_consent(who.as_ref().and_then(|w| w.country.as_deref())) }));
+        values.insert("reason".into(), json!(if unread { GONE } else { SAID_NO }));
         return Ok(Prepared::Skip { account: ask.account, values });
+    }
+    if let (Some(sale), Some(contact_id)) = (&ask.sale, &ask.contact_id) {
+        if !claim_on_account(ctx, db, place, &account_id, &format!("sale:{contact_id}")).await? {
+            return Ok(Prepared::Busy);
+        }
+        let skip = |mut values: Row, reason: &str| {
+            values.extend([("status".to_owned(), json!("skipped")), ("reason".to_owned(), json!(reason))]);
+            values
+        };
+        let value = if ask.value_micros.is_null() { 0 } else { micros_of(&value_string(&ask.value_micros)) };
+        if value > 0 {
+            let left = unheard(db, place, &account_id, &ask).await?;
+            if left == 0 {
+                return Ok(Prepared::Skip { account: ask.account, values: skip(base, ONE_SALE) });
+            }
+            base.insert("value_micros".into(), json!(left as i64));
+            base.insert("covered_micros".into(), json!((value - left) as i64));
+        } else if sale.kind == WON && sale.payments_too {
+            return Ok(Prepared::Skip { account: ask.account, values: skip(base, NO_VALUE) });
+        }
     }
     match reach(ctx, db, place, nets, &ask.account, &base, who.as_ref()).await? {
         Reached::Busy => Ok(Prepared::Busy),
@@ -294,7 +380,15 @@ async fn prepare(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, ask: Ask) -> 
 
 async fn send_conversions(outgoing: Vec<Outgoing>) -> Result<Value, Error> {
     let mut out = Vec::new();
-    for o in &outgoing {
+    for mut o in outgoing {
+        if o.event.get("datasetRef").is_none() && o.network.has("datasets") {
+            let first = first_dataset(&o.network, &o.token, &o.ref_).await;
+            if first["ok"].as_bool() != Some(true) {
+                out.push(first);
+                continue;
+            }
+            o.event["datasetRef"] = first["datasetRef"].clone();
+        }
         out.push(answer_json(Answer::of(o.network.call("sendConversion", vec![json!(o.token), json!(o.ref_), o.event.clone()]).await)));
     }
     Ok(Value::Array(out))
@@ -323,6 +417,9 @@ fn after_try(ctx: &Ctx, answer: &Value, attempts: i64) -> Row {
             ("messages", or_null("messages")),
             ("trace", or_null("trace")),
         ]);
+    }
+    if answer["skipped"].as_bool() == Some(true) {
+        return obj(vec![("status", json!("skipped")), ("reason", reason)]);
     }
     let again = threw(answer).is_some() || answer["retry"].as_bool() == Some(true) || answer["revoked"].as_bool() == Some(true);
     if again && attempts < MAX_ATTEMPTS {
@@ -355,6 +452,10 @@ async fn record_first(ctx: &Ctx, db: &Db, place: &Place, nets: &AdNets, prepared
     Ok((row, true))
 }
 
+pub fn failing_key(ad_account_id: &str) -> String {
+    format!("ad-conversions-failing:ad-account:{ad_account_id}")
+}
+
 async fn follow_up(ctx: &Ctx, db: &Db, account: &Row, after: &Row) -> Result<(), Error> {
     let attempts = match field(after, "attempts") {
         Value::Null => 0.0,
@@ -373,7 +474,7 @@ async fn follow_up(ctx: &Ctx, db: &Db, account: &Row, after: &Row) -> Result<(),
                 (
                     "attention",
                     json!({
-                        "key": format!("ad-conversions-failing:ad-account:{}", id_of(account)),
+                        "key": failing_key(&id_of(account)),
                         "kind": "ad-conversions-failing",
                         "title": format!("Conversions are not reaching {}", value_string(field(account, "name"))),
                         "detail": reason,
@@ -471,6 +572,7 @@ async fn ad_conversions_send(input: Value, ctx: Ctx) -> Result<Value, Error> {
             value_micros: input.get("valueMicros").cloned().unwrap_or(Value::Null),
             currency: input.get("currency").cloned().unwrap_or(Value::Null),
             click_id: input.get("clickId").and_then(Value::as_str).map(str::to_owned),
+            sale: None,
         },
     )
     .await?;
@@ -540,21 +642,17 @@ async fn ad_conversions_retry(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .map(row_of);
     let Some(account) = account else { return Ok(kept(&ctx, json!({ "conversionId": id, "status": "retrying" }))) };
     let contact_id = field(&row, "contact_id").as_str().map(str::to_owned);
-    let kinds = kinds_of(&nets, &account);
+    let network = nets.get(&value_string(field(&account, "network")));
     let who = match &contact_id {
-        Some(c) => who_is(&ctx, c, kinds.as_deref()).await?,
+        Some(c) => who_is(&ctx, db, &place, c, network, &value_string(field(&row, "happened_at"))).await?,
         None => None,
     };
-    if let Some(contact_id) = &contact_id {
-        let allowed = match &who {
-            None => false,
-            Some(w) => tracking_allowed(&ctx, contact_id, w.country.as_deref()).await?,
+    if contact_id.is_some() {
+        let stopped = match &who {
+            None => Some(GONE),
+            Some(w) => (w.agreed == Some(false)).then_some(SAID_NO),
         };
-        if !allowed {
-            let reason = match &who {
-                None => GONE.to_owned(),
-                Some(w) => no_consent(w.country.as_deref()),
-            };
+        if let Some(reason) = stopped {
             let (after, _) = change_row(&ctx, db, &place, &CONVERSION, &row, &obj(vec![("status", json!("skipped")), ("reason", json!(reason))]), false).await?;
             return Ok(json!({ "conversionId": id, "status": value_string(field(&after, "status")) }));
         }
@@ -620,14 +718,18 @@ async fn event_of(ctx: &Ctx, input: &Value) -> Result<Option<Captured>, Error> {
                 return Ok(None);
             }
             let micros = micros_of(&o["value"]["amountMicros"]);
-            let closed = match o["closedOn"].as_str().filter(|d| DATE.is_match(d)) {
-                Some(day) => format!("{day}T12:00:00.000Z"),
+            let zone = place_zone(db_of(ctx)?, &place_of(&ctx.tenant)?).await?;
+            let closed = match o["closedOn"].as_str().filter(|d| DATE.is_match(d) && **d < *date_of(ctx.now(), &zone)) {
+                Some(day) => iso_ms(instant_at(day, "12:00", &zone)),
                 None => at,
             };
-            Some(Captured { kind: "opportunity-won", event_id: format!("opportunity-won:{id}"), name: "Purchase", contact_id: contact_of(&o["contactId"]), at: closed, currency: currency_of(&micros, &o["value"]["currency"]), value_micros: micros })
+            Some(Captured { kind: WON, event_id: format!("opportunity-won:{id}"), name: "Purchase", contact_id: contact_of(&o["contactId"]), at: closed, currency: currency_of(&micros, &o["value"]["currency"]), value_micros: micros })
         }
-        Some("calendars.booking.created") => {
+        Some(BOOKED | BOOKING_PAID | BOOKING_CONFIRMED) => {
             let Some(b) = read(BOOKING_READ).await? else { return Ok(None) };
+            if matches!(b["status"].as_str(), Some("held" | "cancelled")) {
+                return Ok(None);
+            }
             let contact_id = contact_of(&b["contactId"]).or_else(|| contact_of(&b["booking"]["contactId"]));
             Some(Captured { kind: "booking", event_id: format!("booking:{id}"), name: "Schedule", contact_id, at, value_micros: Value::Null, currency: Value::Null })
         }
@@ -639,9 +741,12 @@ async fn event_of(ctx: &Ctx, input: &Value) -> Result<Option<Captured>, Error> {
             if p["status"].as_str() != Some("succeeded") {
                 return Ok(None);
             }
-            let micros = micros_of(&p["amount"]["amountMicros"]);
+            let micros = micros_of(&p["newMoney"]["amountMicros"]);
+            if micros.as_f64() == Some(0.0) {
+                return Ok(None);
+            }
             let paid = p["paidAt"].as_str().and_then(date_parse).map_or(at, iso_ms);
-            Some(Captured { kind: "payment", event_id: format!("payment:{id}"), name: "Purchase", contact_id: contact_of(&p["contactId"]), at: paid, currency: currency_of(&micros, &p["amount"]["currency"]), value_micros: micros })
+            Some(Captured { kind: PAID, event_id: format!("payment:{id}"), name: "Purchase", contact_id: contact_of(&p["contactId"]), at: paid, currency: currency_of(&micros, &p["newMoney"]["currency"]), value_micros: micros })
         }
         Some("sites.form.submitted") => {
             if input["recordKind"].as_str() != Some("contact") {
@@ -690,6 +795,7 @@ async fn ad_conversions_capture(input: Value, ctx: Ctx) -> Result<Value, Error> 
                 value_micros: ev.value_micros.clone(),
                 currency: ev.currency.clone(),
                 click_id: None,
+                sale: [WON, PAID].contains(&ev.kind).then(|| Sale { kind: ev.kind, payments_too: str_list(field(s, "events")).iter().any(|e| e == PAID) }),
             },
         )
         .await?;
@@ -726,7 +832,6 @@ async fn ad_conversions_capture(input: Value, ctx: Ctx) -> Result<Value, Error> 
 
 pub fn conversion_tools() -> Vec<Tool> {
     vec![
-        // ad-conversions.configure
         record_tool(Tool {
             name: "ad-conversions.configure",
             title: "Choose which events go to an ad network",
@@ -741,11 +846,10 @@ pub fn conversion_tools() -> Vec<Tool> {
             handler: handler(ad_conversions_configure),
             ..Tool::default()
         }),
-        // ad-conversions.send
         record_tool(Tool {
             name: "ad-conversions.send",
             title: "Send a conversion to an ad network",
-            description: "Sends one conversion for a Contact to an ad account (a workflow step can): its name, value and currency, with hashed email and phone and the ad click id when known, under an event id (one is made from the name and Contact when absent) so it goes once. Where the Contact's country needs consent for tracking, it goes only with it, else it is kept as skipped with why. A rejection is kept with the network's reason and never retried; a timeout is retried with the same event id.",
+            description: "Sends one conversion for a Contact to an ad account (a workflow step can): its name, value and currency, with hashed email and phone and the ad click id when known, under an event id (one is made from the name and Contact when absent) so it goes once. It is kept as skipped, with why, when the Contact said no to ad tracking (a withdrawal of informational:ad-tracking, or of every Purpose) or no dataset is chosen for the ad account (ad-accounts.update). Google is told that the Contact agreed when a consent for that is on file, and outside Europe also when nothing is; otherwise it is told nothing, and the answer's messages say that Google won't count it, or may not where the country is not known. A rejection is kept with the network's reason and never retried; a timeout is retried with the same event id.",
             input: z::object([
                 ("adAccountId", names_id(NamedBy::Read("ad-accounts.get".into()))),
                 ("contactId", RECORD_ID.clone()),
@@ -762,15 +866,14 @@ pub fn conversion_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Send },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("One Sub-account's own ad account and Contacts.") },
             examples: vec![json!({ "adAccountId": EXAMPLE_ID, "contactId": EXAMPLE_ID, "name": "Purchase", "valueMicros": 1000000000, "currency": "USD" })],
-            includes: vec!["contacts.get", "contacts.addresses.get", "attribution.get", "consent.list"],
+            includes: vec!["contacts.get", "contacts.addresses.get", "attribution.get", "consent.list", "consent.check"],
             handler: handler(ad_conversions_send),
             ..Tool::default()
         }),
-        // ad-conversions.list
         record_tool(Tool {
             name: "ad-conversions.list",
             title: "List conversions sent to ad networks",
-            description: "Conversions sent (or skipped, rejected, retrying) to an ad account, newest first, with why. A sent one carries the network's answer: the events it says it received (null when it does not say) and its messages; one it received none of, or answered with messages, may not count there. Those of Contacts your Role does not show are left out.",
+            description: "Conversions sent (or skipped, rejected, retrying) to an ad account, newest first, with why. A sent one carries the network's answer: the events it says it received (null when it does not say) and its messages; one it received none of, or that has messages, may not count there. Those of Contacts your Role does not show are left out.",
             input: z::object([("adAccountId", ID.clone().optional()), ("contactId", ID.clone().optional()), ("limit", z::coerce_number().int().gte(1).lte(200).optional())]),
             output: z::object([("conversions", z::array(z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("eventId", z::string()), ("name", z::string()), ("contactId", ID.clone().nullable()), ("happenedAt", instant()), ("valueMicros", z::number().nullable()), ("currency", z::string().nullable()), ("clickId", z::string().nullable()), ("status", z::enumeration(&["sent", "rejected", "retrying", "failed", "skipped"])), ("reason", z::string().nullable()), ("attempts", z::number().int()), ("received", z::number().int().nullable()), ("messages", z::array(z::string())), ("trace", z::string().nullable())])))]),
             tables: vec![],
@@ -781,7 +884,6 @@ pub fn conversion_tools() -> Vec<Tool> {
             handler: handler(ad_conversions_list),
             ..Tool::default()
         }),
-        // ad-conversions.retry
         record_tool(Tool {
             name: "ad-conversions.retry",
             title: "Send a conversion again",
@@ -795,15 +897,14 @@ pub fn conversion_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Send },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("One Sub-account's own ad account and Contacts.") },
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "ad-conversions.retry-due", "recordKind": null, "recordId": null, "data": { "conversionId": EXAMPLE_ID }, "activityId": null, "occurredAt": "2027-01-18T10:00:00.000Z" })],
-            platform_calls: vec!["contacts.addresses.get", "attribution.get", "consent.list"],
+            platform_calls: vec!["contacts.addresses.get", "attribution.get", "consent.list", "consent.check"],
             handler: handler(ad_conversions_retry),
             ..Tool::default()
         }),
-        // ad-conversions.capture
         record_tool(Tool {
             name: "ad-conversions.capture",
             title: "Send the chosen events as conversions",
-            description: "The platform's own job: a form's new lead, an appointment, an Opportunity won or a payment that succeeded goes as a conversion to each ad account that chose that event, once per event, read from its own module.",
+            description: "The platform's own job: a form's new lead, an appointment, an Opportunity won or a payment that succeeded goes as a conversion to each ad account that chose that event, once per event, read from its own module. A won Opportunity and what its Contact pays are one sale: only what the network has not heard of it is sent.",
             input: z::object([("eventId", z::uuid()), ("type", z::string().min(1)), ("recordKind", z::string().min(1).nullable()), ("recordId", z::uuid().nullable()), ("missed", z::boolean().optional())]),
             output: z::object([("sent", z::number().int())]),
             tables: vec!["ad_conversions", "ad_accounts"],
@@ -813,8 +914,9 @@ pub fn conversion_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Send },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("One Sub-account's own ad account and Contacts.") },
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "opportunities.status-changed", "recordKind": "opportunity", "recordId": EXAMPLE_ID })],
-            platform_calls: vec!["contacts.addresses.get", "attribution.get", "consent.list", "opportunities.get", "calendars.bookings.get", "payments.payments.get"],
-            on_events: vec!["opportunities.status-changed", "calendars.booking.created", "sites.form.submitted", "payments.payment.succeeded"],
+            platform_calls: vec!["contacts.addresses.get", "attribution.get", "consent.list", "consent.check", "opportunities.get", "calendars.bookings.get", "payments.payments.get"],
+            on_events: vec!["opportunities.status-changed", BOOKED, BOOKING_PAID, BOOKING_CONFIRMED, "sites.form.submitted", "payments.payment.succeeded"],
+            when_paused: Some(WhenPaused::Drop),
             handler: handler(ad_conversions_capture),
             ..Tool::default()
         }),

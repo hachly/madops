@@ -1,0 +1,4 @@
+{
+  "condition": "{{if(body.event, true, false)}}",
+  "output": "{{body}}"
+}

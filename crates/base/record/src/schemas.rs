@@ -34,6 +34,10 @@ pub fn json_param(schema: Schema) -> Schema {
     )
 }
 
+pub fn failed_for() -> Schema {
+    z::array(z::object([("reason", z::string()), ("count", z::number().int())])).describe("The commonest reasons they failed for, and how many failed for each.")
+}
+
 pub fn list_param(item: Schema) -> Schema {
     z::preprocess(
         |value, _| match value {
@@ -65,7 +69,7 @@ pub static PRINCIPAL_REF: LazyLock<Schema> = LazyLock::new(|| z::object([("kind"
 pub static PURPOSE: LazyLock<Schema> = LazyLock::new(|| z::union(vec![z::literal("marketing"), z::string().regex("^informational:[a-z0-9-]+$", None)]));
 
 pub static CONDITION: LazyLock<Schema> = LazyLock::new(|| {
-    z::object([("field", z::string().min(1)), ("op", z::enumeration(&OPERATORS)), ("value", model_note(z::unknown(), MONEY_FILTER_VALUE).optional())])
+    z::object([("field", model_note(z::string().min(1), "\"*\" with contains looks in every field.")), ("op", z::enumeration(&OPERATORS)), ("value", model_note(z::unknown(), MONEY_FILTER_VALUE).optional())])
 });
 pub static FILTER: LazyLock<Schema> =
     LazyLock::new(|| z::lazy(|| z::union(vec![CONDITION.clone(), z::object([("all", z::array(FILTER.clone()))]), z::object([("any", z::array(FILTER.clone()))])])));
@@ -110,6 +114,7 @@ pub static CUSTOM_FIELD: LazyLock<Schema> = LazyLock::new(|| {
         ("optionImages", z::record(z::string(), z::object([("fileId", ID.clone()), ("url", z::string())]))),
         ("formula", FORMULA.clone().nullable()),
         ("condition", FIELD_CONDITION.clone().nullable()),
+        ("formerOptions", z::record(z::string(), z::string()).optional()),
     ])
 });
 

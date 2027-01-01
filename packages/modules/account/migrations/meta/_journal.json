@@ -526,6 +526,167 @@
       "when": 1797902200000,
       "tag": "0075_cloud_overview",
       "breakpoints": false
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1798000000000,
+      "tag": "0076_signup_source",
+      "breakpoints": false
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1798010000000,
+      "tag": "0077_running_client_plan",
+      "breakpoints": false
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1798020000000,
+      "tag": "0078_business_name_follows",
+      "breakpoints": false
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1798040000000,
+      "tag": "0079_paid_periods_as_the_provider_says",
+      "breakpoints": false
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1798060000000,
+      "tag": "0080_changes_the_provider_did_not_answer",
+      "breakpoints": false
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1798060000100,
+      "tag": "0081_signup_origin",
+      "breakpoints": false
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1798060000200,
+      "tag": "0082_cloud_people_and_signups",
+      "breakpoints": false
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1798060000300,
+      "tag": "0083_a_move_settles_an_open_change",
+      "breakpoints": false
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1798060000400,
+      "tag": "0089_final_once_due",
+      "breakpoints": false
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1798060000500,
+      "tag": "0094_purge_ends_resold_products",
+      "breakpoints": false
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1798060000600,
+      "tag": "0096_found_us",
+      "breakpoints": false
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798060000700,
+      "tag": "0097_a_signup_keeps_its_snapshot",
+      "breakpoints": false
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1799290700000,
+      "tag": "0098_registration_fees_on_their_own",
+      "breakpoints": false
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1799290800000,
+      "tag": "0099_handover_by_email",
+      "breakpoints": false
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1799290900000,
+      "tag": "0100_free_client_plans_run",
+      "breakpoints": false
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1799290910000,
+      "tag": "0101_one_running_subscription",
+      "breakpoints": false
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1799290920000,
+      "tag": "0102_late_payment_reopens",
+      "breakpoints": false
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1799290921000,
+      "tag": "0103_agency_staff_take_no_seat",
+      "breakpoints": false
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1799290922000,
+      "tag": "0104_a_signup_keeps_its_time_zone",
+      "breakpoints": false
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1799290923000,
+      "tag": "0105_a_client_leaves_its_agencys_workflows",
+      "breakpoints": false
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1799290924000,
+      "tag": "0106_rebilling_below_our_price",
+      "breakpoints": false
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1799290925000,
+      "tag": "0107_rebilling_below_our_price_checked",
+      "breakpoints": false
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1799290926000,
+      "tag": "0108_an_assigned_plan_reopens",
+      "breakpoints": false
     }
   ]
 }

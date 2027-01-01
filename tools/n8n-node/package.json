@@ -1,11 +1,26 @@
 {
   "name": "n8n-nodes-madops",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "n8n nodes for madOps: act on Contacts, Opportunities, messages, notes, Tasks and appointments, run any madOps action, and start workflows from madOps events.",
   "license": "MIT",
+  "homepage": "https://madops.ai",
+  "author": {
+    "name": "Hachly Limited",
+    "email": "hello@madops.ai",
+    "url": "https://madops.ai"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hachly/madops.git",
+    "directory": "tools/n8n-node"
+  },
+  "bugs": {
+    "url": "https://github.com/hachly/madops/issues"
+  },
   "keywords": [
     "n8n-community-node-package",
+    "n8n",
     "madops",
     "crm"
   ],
@@ -17,6 +32,7 @@
   ],
   "n8n": {
     "n8nNodesApiVersion": 1,
+    "strict": true,
     "credentials": [
       "dist/credentials/MadopsApi.credentials.js"
     ],
@@ -26,15 +42,19 @@
     ]
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('nodes/Madops/madops.svg','dist/nodes/Madops/madops.svg')\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"const fs = require('node:fs'); for (const f of fs.globSync('nodes/**/*.{svg,json}')) fs.cpSync(f, 'dist/' + f)\"",
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../agent/eslint-formatter.cjs ."
+    "lint": "eslint --max-warnings 0 --format ../dev/eslint-formatter.cjs . && pnpm scan",
+    "scan": "scan-community-package ."
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
   },
   "devDependencies": {
+    "@n8n/scan-community-package": "catalog:",
     "@types/node": "catalog:",
     "eslint": "catalog:",
+    "n8n-workflow": "catalog:",
     "typescript": "catalog:"
-  },
-  "homepage": "https://madops.ai",
-  "author": "Hachly Limited"
+  }
 }

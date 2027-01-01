@@ -56,7 +56,6 @@ pub fn text_segments(body: &str, from: Option<&str>) -> TextSegments {
 }
 
 pub const TEXT_ITEM: &str = "sms.out";
-pub const MMS_ITEM: &str = "mms.out";
 
 pub fn text_country_of(phone: &str) -> Option<String> {
     let parsed = parse(js::trim(phone), None)?;

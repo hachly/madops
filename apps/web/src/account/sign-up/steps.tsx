@@ -245,7 +245,7 @@ export function PlanStep(props: { plans: SignupPlan[]; planId: string | null; cy
           const free = isFree(plan);
           const cycle = free || plan.annualMonths === null ? 'monthly' : props.cycle;
           const shown = periodPrice(plan, cycle);
-          const list = cycle === 'yearly' && plan.annualMonths !== null ? plan.price.amountMicros * 12 : plan.price.amountMicros;
+          const list = plan.price.amountMicros * (cycle === 'yearly' ? (plan.annualMonths ?? 12) : 1);
           const local = free || !plan.localPrice ? null : roughly(prefs.locale, plan.localPrice.amountMicros * (cycle === 'yearly' ? (plan.annualMonths ?? 12) : 1), plan.localPrice.currency);
           return (
             <button

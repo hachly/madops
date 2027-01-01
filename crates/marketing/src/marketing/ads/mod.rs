@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod ads;
+pub mod asked_change;
 pub mod audiences;
 pub mod common;
 pub mod conversions;
@@ -15,5 +16,6 @@ pub mod new_contacts;
 pub mod publish_intent;
 pub mod remove;
 pub mod rules;
+pub mod running;
 pub mod studio;
 pub mod sync;

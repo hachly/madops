@@ -28,6 +28,7 @@ pub static COMPANY: LazyLock<Schema> = LazyLock::new(|| {
         ("email", z::string().nullable().optional()),
         ("city", z::string().nullable().optional()),
         ("address", company_address().nullable().optional()),
+        ("taxNumber", z::string().nullable().optional()),
         ("ownerId", ID.clone().nullable()),
         ("followerIds", z::array(ID.clone())),
         ("tags", z::array(TAG.clone())),
@@ -49,12 +50,13 @@ pub fn values() -> Vec<(&'static str, Schema)> {
             "address",
             z::object([
                 ("lines", z::array(z::string().max(300)).max(5).optional()),
-                ("region", z::string().max(200).nullable().optional()),
+                ("region", z::string().max(200).nullable().optional().describe("The state, province or county, such as OH. Give it whenever it is known: sales tax goes by it.")),
                 ("postalCode", z::string().max(40).nullable().optional()),
                 ("country", z::string().nullable().optional().describe("Two-letter country code, such as FR.")),
             ])
             .optional(),
         ),
+        ("taxNumber", z::string().max(60).optional().describe("Its VAT number, NIF, EIN or ABN, printed on its invoices as typed.")),
         ("fields", z::record(z::string(), z::unknown()).optional().describe("Custom field values by key.")),
     ]
 }
@@ -75,7 +77,14 @@ pub static IMPORT_JOB: LazyLock<Schema> = LazyLock::new(|| {
     fields.push(("undone", z::boolean()));
     fields.push((
         "results",
-        z::array(z::object([("row", z::number().int()), ("outcome", IMPORT_OUTCOME.clone()), ("companyId", ID.clone().nullable()), ("reason", z::string().nullable())])).optional(),
+        z::array(z::object([
+            ("row", z::number().int()),
+            ("outcome", IMPORT_OUTCOME.clone()),
+            ("companyId", ID.clone().nullable()),
+            ("reason", z::string().nullable()),
+            ("warnings", z::array(z::string()).optional()),
+        ]))
+        .optional(),
     ));
     z::object(fields)
 });

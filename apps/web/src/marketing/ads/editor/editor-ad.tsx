@@ -12,6 +12,7 @@ import { useApp } from '../../../app-context.tsx';
 import { MediaPicker } from '../../../money/media-picker.tsx';
 import { lineAdapter } from '../../../money/email/write-adapters.ts';
 import { WriteWithAi, textareaAdapter, type WritePlace } from '../../../shared/write-with-ai.tsx';
+import { AdShown } from '../ad-shown.tsx';
 import { ApprovalCard, ApprovalRequired } from '../../common.tsx';
 import type { AdAccountRow, AdRules } from '../common.tsx';
 import { atNetwork, BLANK_CARD, creativeFor, creativesOfAd, differsByPlacement, merged, modelOf, withModel, type Ad, type AdPatch, type AdSet, type Campaign, type Creatives, type LeadFormInput, type TextModel } from './editor-model.ts';
@@ -19,6 +20,7 @@ import { GoogleLeadForm } from './google-lead-form.tsx';
 import { Counter, LeadFormField, LeadMapping } from './editor-lead-form.tsx';
 import { Field, FigureStrip, LevelNotices, RefusalNotice, Section, Segmented, useWord } from './editor-parts.tsx';
 import { AdPreview } from './editor-preview.tsx';
+import { LinkField } from '../../../shared/link-field.tsx';
 
 type CustomValue = ToolOutput<'custom-values.list'>['customValues'][number];
 
@@ -102,6 +104,7 @@ function TagField({ value, onChange, multiline, label, maxLength, customValues, 
 
 function TextList({ label, values, min, max, maxLength, multiline, addLabel, onChange, customValues, place, testId }: { label: string; values: string[]; min: number; max: number; maxLength: number; multiline: boolean; addLabel: string; onChange: (values: string[]) => void; customValues: readonly CustomValue[]; place: WritePlace; testId: string }) {
   const { t } = useApp();
+  const [removed, setRemoved] = useState(0);
   const least = Math.max(1, min);
   const shown = values.length >= least ? values : [...values, ...Array.from({ length: least - values.length }, () => '')];
   return (
@@ -109,7 +112,7 @@ function TextList({ label, values, min, max, maxLength, multiline, addLabel, onC
       <div className="flex flex-col gap-2">
         {shown.map((v, i) => (
           <TagField
-            key={i}
+            key={`${removed}-${i}`}
             value={v}
             multiline={multiline}
             label={shown.length > 1 ? t('ads.editor.numbered', { name: label, n: i + 1 }) : label}
@@ -117,7 +120,10 @@ function TextList({ label, values, min, max, maxLength, multiline, addLabel, onC
             customValues={customValues}
             canRemove={shown.length > least}
             onChange={(next) => onChange(shown.map((x, j) => (j === i ? next : x)))}
-            onRemove={() => onChange(shown.filter((_, j) => j !== i))}
+            onRemove={() => {
+              setRemoved((n) => n + 1);
+              onChange(shown.filter((_, j) => j !== i));
+            }}
             place={place}
             testId={`${testId}-${i}`}
           />
@@ -192,6 +198,12 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
   const problem = (path: string) => error?.fieldMessage(path) ?? null;
   const open = !saved.outside && ['draft', 'waiting-approval', 'failed'].includes(saved.status);
 
+  const asked = detail.data?.approvalRequest?.status === 'waiting';
+  const approval = !saved.outside && detail.data ? (
+    <ApprovalCard campaignId={saved.id} request={detail.data.approvalRequest} contentVersion={detail.data.contentVersion} open={open} beforeAsk={saveFirst}>
+      {detail.data.toApprove ? <AdShown ad={asked ? detail.data.toApprove : { ...detail.data.toApprove, creatives: {} }} /> : null}
+    </ApprovalCard>
+  ) : null;
   return (
     <div className="@container" data-testid="ads-editor-ad">
       <div className="flex flex-col gap-6 @3xl:flex-row">
@@ -199,6 +211,7 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
           <LevelNotices delivery={saved.delivery} reason={saved.deliveryReason} conflict={saved.conflict} />
           <ApprovalRequired error={error} />
           <RefusalNotice error={error} shown={['name', 'leadForm', 'leadFormRef', 'creatives']} />
+          {asked ? approval : null}
           {fixed ? <FigureStrip kind="ad" id={saved.id} currency={saved.currency} timeZone={account.timeZone} /> : null}
           <Section>
             <Field id="ads-editor-ad-name" label={t('ads.editor.adName')} required error={problem('name')}>
@@ -288,7 +301,7 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
             ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field id="ads-editor-link" label={t('ads.editor.link')} required={rules.needsLink}>
-                <Input id="ads-editor-link" type="url" placeholder={t('ads.editor.linkPlaceholder')} value={model.link} onChange={(e) => setModel({ link: e.target.value })} data-testid="ads-editor-link" />
+                <LinkField id="ads-editor-link" label={t('ads.editor.link')} placeholder={t('ads.editor.linkPlaceholder')} value={model.link} onChange={(link) => setModel({ link })} testId="ads-editor-link" />
               </Field>
               {rules.callsToAction ? (
                 <Field id="ads-editor-cta" label={t('ads.editor.cta')}>
@@ -367,7 +380,7 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
               <Textarea id="ads-editor-ad-notes" rows={3} value={view.notes} onChange={(e) => change({ notes: e.target.value })} data-testid="ads-editor-ad-notes" />
             </Field>
           </Section>
-          {!saved.outside && detail.data ? <ApprovalCard campaignId={saved.id} request={detail.data.approvalRequest} contentVersion={detail.data.contentVersion} open={open} beforeAsk={saveFirst} /> : null}
+          {asked ? null : approval}
           {fixed && (saved.leadForm !== null || saved.leadFormRef !== null) ? <LeadMapping source={{ adId: saved.id }} questions={saved.leadForm?.questions ?? []} /> : null}
         </div>
         <aside className="w-full shrink-0 @3xl:sticky @3xl:top-0 @3xl:w-80 @3xl:self-start @5xl:w-92">

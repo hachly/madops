@@ -11,9 +11,9 @@ use madops_base_core::db::{Database, Db, Param, pool};
 use madops_base_core::error::Error;
 use regex::Regex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::config::Config;
+use madops_base_core::digest::sha256_hex;
 
 pub const APP_ROLE: &str = "mados_app";
 pub const MIGRATOR_ROLE: &str = "mados_migrator";
@@ -170,12 +170,6 @@ struct Migration {
     checksum: String,
 }
 
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// A migration's SQL without whole-line comments, blank lines or trailing spaces, so a comment
-/// edited in an applied migration is not a change, while any statement edited is.
 pub fn checksum(query: &str) -> String {
     let kept: Vec<&str> = query
         .split('\n')
@@ -191,6 +185,13 @@ fn read_migration_files(folder: &Path) -> Result<Vec<Migration>, Error> {
         return Err(fail("Can't find meta/_journal.json file"));
     }
     let journal: Value = serde_json::from_str(&String::from_utf8_lossy(&std::fs::read(&journal_path).map_err(|e| fail(e.to_string()))?)).map_err(|e| fail(e.to_string()))?;
+    let listed: Vec<&str> = journal["entries"].as_array().into_iter().flatten().filter_map(|e| e["tag"].as_str()).collect();
+    for file in std::fs::read_dir(folder).map_err(|e| fail(e.to_string()))? {
+        let name = file.map_err(|e| fail(e.to_string()))?.file_name().to_string_lossy().into_owned();
+        if name.strip_suffix(".sql").is_some_and(|tag| !listed.contains(&tag)) {
+            return Err(fail(format!("{name} is not in meta/_journal.json, so it would never run")));
+        }
+    }
     let mut out = Vec::new();
     for entry in journal.get("entries").and_then(Value::as_array).cloned().unwrap_or_default() {
         let tag = match entry.get("tag") {
@@ -447,9 +448,6 @@ async fn prepare_migrated(migrator: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Records the fingerprint of what the migrate job just did (MADOS_MIGRATED: the migrations,
-/// the migrator and the job's settings deploy.sh found), which /health reads back, so a deploy
-/// skips the job only when this database already holds the fingerprint it would record.
 pub async fn record_migrated(migrator: &str, fingerprint: &str, version: &str) -> Result<(), Error> {
     let (_pool, db) = connect(migrator, "mados-migrate").await?;
     db.query(

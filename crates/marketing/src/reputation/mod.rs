@@ -7,6 +7,7 @@ pub mod collectors;
 pub mod common;
 pub mod competitors;
 pub mod forget;
+pub mod notices;
 pub mod overview;
 pub mod page;
 pub mod preferences;

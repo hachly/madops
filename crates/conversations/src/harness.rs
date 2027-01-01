@@ -14,17 +14,13 @@ use madops_base::seams::networks::bridge::call;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::volume::TextRamp;
-
 pub const SETUP_PATH: &str = "conversations/harness";
-pub const SENDER_PATH: &str = "conversations/defaultSender";
 pub const SECRET_PATH: &str = "conversations/numberSecret";
 pub const URLS_PATH: &str = "conversations/numberUrls";
 
 struct Setup {
     channels: BTreeMap<String, Arc<dyn ChannelProvider>>,
     methods: BTreeMap<String, Vec<String>>,
-    text_ramp: TextRamp,
 }
 
 pub struct HarnessParts {
@@ -80,26 +76,9 @@ impl HarnessParts {
                         );
                     }
                 }
-                let ramp = answer.get("textRamp").cloned().unwrap_or(Value::Null);
-                let text_ramp = TextRamp {
-                    new_for_days: ramp
-                        .get("newForDays")
-                        .and_then(Value::as_f64)
-                        .map_or(30, |n| n as i64),
-                    per_day: ramp.get("perDay").and_then(Value::as_array).map_or_else(
-                        Vec::new,
-                        |d| {
-                            d.iter()
-                                .filter_map(Value::as_f64)
-                                .map(|n| n as i64)
-                                .collect()
-                        },
-                    ),
-                };
                 Ok::<_, Error>(Setup {
                     channels,
                     methods: kept_methods,
-                    text_ramp,
                 })
             })
             .await
@@ -116,24 +95,6 @@ impl HarnessParts {
             .methods
             .get(channel)
             .is_some_and(|methods| methods.iter().any(|m| m == method)))
-    }
-
-    pub async fn text_ramp(&self) -> Result<TextRamp, Error> {
-        Ok(self.setup().await?.text_ramp.clone())
-    }
-
-    pub async fn default_sender(
-        &self,
-        sub_account_id: &str,
-        account_id: &str,
-    ) -> Result<Option<String>, Error> {
-        let answer = ask(
-            self.bridge.as_ref(),
-            SENDER_PATH,
-            vec![json!({ "subAccountId": sub_account_id, "accountId": account_id })],
-        )
-        .await?;
-        Ok(answer.as_str().map(str::to_owned))
     }
 
     pub async fn number_secret(&self, number: &str) -> Result<Option<String>, Error> {

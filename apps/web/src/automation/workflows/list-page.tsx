@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { dayRange } from '../../i18n/format.ts';
 import {
   Badge,
   Button,
@@ -67,7 +68,7 @@ import {
 import { type ReactNode, useState } from 'react';
 import { track } from '../../api/analytics.ts';
 import { useApi, useOptionalApi, useSession, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -76,12 +77,16 @@ import { ModulePage } from '../../pages/module-page.tsx';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { PersonName, PersonPicker } from '../../shared/people.tsx';
 import { useOpenAssistant } from '../../shell/assistant-panel.tsx';
+import { useUndo } from '../../shared/act.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { type WorkflowsSearch } from '../search.ts';
-import { STATUS_TONE } from './types.ts';
+import { activeIn, insideWords, unpublishQuestion, useConfirm } from './confirm.tsx';
+import { STATUS_TONE, type Definition, type Inside } from './types.ts';
+import { withStepNames } from './forms/preset-problems.ts';
 import { kindWords } from './steps.ts';
 import { CopyToDialog, ImportDialog, MoveDialog, NameDialog, type Recipe, TemplateLibrary } from './list-dialogs.tsx';
-import { CursorPager, DateRange, dayEnd, dayStart, ListTabs, ReviewTable, StatsStrip, useCursorPages } from './list-parts.tsx';
+import { usePagedList, useWholeList } from '../../shared/pages.tsx';
+import { DateRange, ListTabs, ReviewTable, StatsStrip } from './list-parts.tsx';
 
 type WorkflowRow = ToolOutput<'workflows.list'>['workflows'][number];
 type FolderRow = ToolOutput<'workflows.list'>['folders'][number];
@@ -111,8 +116,6 @@ const LIST_TOOLS = [
 ] as const;
 const LIST_PAGE = 50;
 
-const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
-
 const CURRENT_MARK = 'relative before:absolute before:inset-y-0 before:start-0 before:w-0.75 before:bg-accent';
 
 export function WorkflowsScreen() {
@@ -123,9 +126,11 @@ export function WorkflowsScreen() {
 }
 
 function WorkflowsList({ subAccountId }: { subAccountId: string }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
   const api = useApi();
   const toast = useToast();
+  const confirm = useConfirm();
+  const undo = useUndo();
   const navigate = useNavigate();
   const openAssistant = useOpenAssistant();
   const { session } = useSession();
@@ -162,6 +167,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
   const filtered = filterCount > 0;
   const searching = Boolean(search.q);
   const flatList = trash || searching || filtered || flat;
+  const created = dayRange({ from: createdFrom, to: createdTo }, prefs.timeZone);
   const listInput = {
     limit: LIST_PAGE,
     ...(search.q ? { q: search.q } : {}),
@@ -170,24 +176,28 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
     ...(triggerKind !== ALL && !trash ? { triggerKind } : {}),
     ...(stepKind !== ALL && !trash ? { stepKind: [stepKind] } : {}),
     ...(updatedBy && !trash ? { updatedBy } : {}),
-    ...(createdFrom && !trash ? { createdFrom: dayStart(createdFrom) } : {}),
-    ...(createdTo && !trash ? { createdTo: dayEnd(createdTo) } : {}),
+    ...(created.from && !trash ? { createdFrom: created.from } : {}),
+    ...(created.to && !trash ? { createdTo: created.to } : {}),
     ...(folderId && !flatList ? { folderId } : {}),
     ...(!folderId && !flatList ? { topLevel: true } : {}),
   };
-  const pages = useCursorPages(listInput);
-  const list = useToolQuery('workflows.list', review ? null : { ...listInput, ...pages.cursorInput });
-  const everything = useToolQuery('workflows.list', { limit: 200 });
+  const list = usePagedList('workflows.list', review ? null : listInput, 'workflow-pager');
+  const everything = useWholeList('workflows.list', 'workflows', {});
   const problems = useToolQuery('workflows.problems.list', {});
   const kinds = useToolQuery('workflows.triggers.list', {});
 
   const folders = list.data?.folders ?? everything.data?.folders ?? [];
   const current = folders.find((f) => f.id === folderId) ?? null;
-  const childFolders = flatList || pages.page > 1 ? [] : folders.filter((f) => f.parentId === folderId);
+  const childFolders = flatList || list.page > 1 ? [] : folders.filter((f) => f.parentId === folderId);
   const rows = (list.data?.workflows ?? []).filter((w) => flatList || w.folderId === folderId);
-  const allWorkflows = everything.data?.workflows ?? [];
-  const complete = everything.data !== undefined && everything.data.count <= allWorkflows.length;
-  const inFolder = (folder: FolderRow) => allWorkflows.filter((w) => folder.path.every((name, i) => w.folderPath[i] === name)).length;
+  const allWorkflows = everything.rows;
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const trailOf = (id: string | null) => {
+    const trail: FolderRow[] = [];
+    for (let at = byId.get(id ?? ''); at && !trail.includes(at); at = byId.get(at.parentId ?? '')) trail.unshift(at);
+    return trail;
+  };
+  const inFolder = (folder: FolderRow) => allWorkflows.filter((w) => trailOf(w.folderId).includes(folder)).length;
   const reviewWorkflows = new Set((problems.data?.problems ?? []).map((p) => p.workflowId)).size;
   const triggerChoices = [...new Set(allWorkflows.flatMap((w) => w.triggers.map((tr) => tr.kind)).filter(Boolean))];
   const kindName = (kind: string) => kinds.data?.triggers.find((k) => k.kind === kind)?.description ?? kind;
@@ -195,7 +205,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
   const stepKinds = (stepList.data?.steps ?? []).map((st) => st.kind);
   const stepKindName = (kind: string) => t(kindWords({ id: kind, kind }));
 
-  const shownKey = JSON.stringify([folderId, trash, search.q, status, triggerKind, stepKind, updatedBy, createdFrom, createdTo, flat, pages.page]);
+  const shownKey = JSON.stringify([folderId, trash, search.q, status, triggerKind, stepKind, updatedBy, createdFrom, createdTo, flat, list.page]);
   const [selection, setSelection] = useState<{ key: string; ids: ReadonlySet<string> }>({ key: shownKey, ids: NO_SELECTION });
   const selected = selection.key === shownKey ? new Set([...selection.ids].filter((id) => rows.some((w) => w.id === id))) : NO_SELECTION;
   const select = (ids: Iterable<string>) => setSelection({ key: shownKey, ids: new Set(ids) });
@@ -213,13 +223,23 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
     entryId
       ? {
           actionLabel: t('records.undo'),
-          onAction: () => void api.call('activity-log.undo', { entryId }).then(refresh, (caught: unknown) => toast({ message: errorOf(caught).message, tone: 'danger' })),
+          onAction: () => void undo([entryId], ['workflows.list', 'workflows.problems.list']),
         }
       : {};
 
+  const onlyDiscordPlace = async () => {
+    const read = await api.call('discord.connections.list', {}).catch(() => null);
+    const live = (read?.connections ?? []).filter((c) => c.status === 'connected');
+    const channel = live[0]?.channels[0];
+    return live.length === 1 && live[0] && channel ? { connectionId: live[0].id, channel } : null;
+  };
+
   const create = async (name: string, recipe: Recipe | null) => {
     try {
-      const from = recipe ? { ...recipe.definition, steps: recipe.definition.steps.map((s) => (s.kind === 'task' && s.assignee === 'owner' && !s.otherwise ? { ...s, otherwise: api.session.userId } : s)) } : null;
+      const place = recipe?.definition.steps.some((s) => s.kind === 'tool' && s.tool === 'discord.messages.post') ? await onlyDiscordPlace() : null;
+      const ready = (s: Recipe['definition']['steps'][number]) =>
+        s.kind === 'task' && s.assignee === 'owner' && !s.otherwise ? { ...s, otherwise: api.session.userId } : place && s.kind === 'tool' && s.tool === 'discord.messages.post' ? { ...s, input: { ...s.input, ...place } } : s;
+      const from = recipe ? { ...recipe.definition, steps: recipe.definition.steps.map(ready) } : null;
       const { data } = await api.change('workflows.create', { name, type: recipe?.type ?? 'marketing', ...(from ? { from } : {}), ...(folderId && !trash ? { folderId } : {}) });
       refresh();
       void navigate(editorLink(data.id));
@@ -286,28 +306,49 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
     }
   };
 
-  const act = async (tool: string, input: object, done: string): Promise<unknown> => {
+  const act = async (tool: string, input: object, done: string | ((data: unknown) => string)): Promise<unknown> => {
     try {
       const { data, entryId } = await api.changeNamed<unknown>(tool, input);
       refresh();
       if (tool === 'workflows.publish') track('workflow.published', { from: 'list' });
-      toast({ message: done, ...undoable(entryId) });
+      toast({ message: typeof done === 'string' ? done : done(data), ...undoable(entryId) });
       return data;
     } catch (caught) {
       const error = errorOf(caught);
-      if (tool === 'workflows.delete' && error.fieldMessage('confirm')) {
-        if (window.confirm(error.message)) return act(tool, { ...input, confirm: true }, done);
-        return null;
-      }
       toast({ message: error.message, tone: 'danger' });
       return null;
     }
   };
 
+  const publish = async (w: { id: string; name: string }) => {
+    const checked = await api.call('workflows.validate', { id: w.id }).catch(() => null);
+    const asks = checked?.problems.length === 0 ? checked.warnings.filter((warning) => warning.note !== true) : [];
+    if (asks.length > 0) {
+      const { draft } = await api.call('workflows.get', { id: w.id });
+      const description = asks.map((warning) => withStepNames(draft as unknown as Definition, warning.message, t)).join(' ');
+      if (!(await confirm.ask({ title: t('automation.editor.warnings'), description, confirm: t('shared.mergeFields.publishAnyway'), cancel: t('records.cancel') }))) return;
+    }
+    await act('workflows.publish', { id: w.id }, (data) => insideWords(t('automation.list.published', { name: w.name }), (data as { inside?: Inside }).inside, t));
+  };
+
+  const unpublish = async (w: WorkflowRow) => {
+    const sure = await confirm.ask(unpublishQuestion(t('automation.confirm.unpublish.title', { name: w.name }), w.status === 'paused', w.counts.active, { t, format }));
+    if (sure) await act('workflows.unpublish', { id: w.id, stop: sure === true }, t('automation.list.unpublished', { name: w.name }));
+  };
+
+  const remove = async (w: WorkflowRow) => {
+    const active = w.counts.active;
+    if (active > 0 && !(await confirm.ask({ title: t('automation.confirm.delete.title', { name: w.name }), description: activeIn(active, { t, format }), confirm: t('automation.list.deleteWorkflow') }))) return;
+    await act('workflows.delete', { id: w.id, confirm: active > 0 }, t('automation.list.deleted', { name: w.name }));
+  };
+
   const bulk = async (action: BulkAction) => {
     const ids = [...selected];
+    const active = action === 'draft' ? rows.reduce((sum, w) => sum + (selected.has(w.id) && w.status === 'published' ? w.counts.active : 0), 0) : 0;
+    const sure = active > 0 ? await confirm.ask(unpublishQuestion(t('automation.confirm.unpublish.many', { count: ids.length }), false, active, { t, format })) : 'other';
+    if (!sure) return;
     try {
-      const { data, entryId } = await api.change('workflows.bulk', { ids, action });
+      const { data, entryId } = await api.change('workflows.bulk', { ids, action, ...(sure === true ? { stop: true } : {}) });
       refresh();
       const refused = data.results.filter((r) => !r.ok);
       if (action === 'delete' && (await deleteConfirmed(refused.filter((r) => r.error?.code === 'invalid_input').map((r) => r.id), data.results.length - refused.length))) return;
@@ -323,7 +364,9 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
   };
 
   const deleteConfirmed = async (refusedIds: string[], already: number): Promise<boolean> => {
-    if (refusedIds.length === 0 || !window.confirm(t('automation.list.bulk.confirmDelete', { count: format.number(refusedIds.length) }))) return false;
+    if (refusedIds.length === 0) return false;
+    const count = refusedIds.length;
+    if (!(await confirm.ask({ title: t('automation.confirm.deleteMany.title', { count }), description: t('automation.list.bulk.confirmDelete', { count }), confirm: t('automation.list.delete') }))) return false;
     let deleted = already;
     const reasons: string[] = [];
     for (const id of refusedIds) {
@@ -366,7 +409,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
     if (moved) setMovingFolder(null);
   };
 
-  const crumbs = current ? current.path.map((name, i) => ({ name, id: folders.find((f) => f.path.length === i + 1 && f.path.every((p, j) => p === current.path[j]))?.id ?? null })) : [];
+  const crumbs = trailOf(current?.id ?? null);
   const parentOf = current?.parentId ?? null;
   const clearFilters = () => {
     setStatus(ALL);
@@ -392,11 +435,11 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
         {can('workflows.update') ? <MenuItem onSelect={() => setRenaming(w)}>{t('automation.list.renameWorkflow')}</MenuItem> : null}
         <MenuItem onSelect={() => window.open(`/s/${subAccountId}/automation/workflows/${w.id}`, '_blank', 'noopener')}>{t('automation.list.openNewTab')}</MenuItem>
         <MenuSeparator />
-        {(w.status === 'draft' || w.status === 'unpublished') && can('workflows.publish') ? <MenuItem onSelect={() => void act('workflows.publish', { id: w.id }, t('automation.list.published', { name: w.name }))}>{t('automation.list.publishWorkflow')}</MenuItem> : null}
+        {(w.status === 'draft' || w.status === 'unpublished') && can('workflows.publish') ? <MenuItem onSelect={() => void publish(w)}>{t('automation.list.publishWorkflow')}</MenuItem> : null}
         {w.status === 'published' && can('workflows.pause') ? <MenuItem onSelect={() => void act('workflows.pause', { id: w.id }, t('automation.list.paused', { name: w.name }))}>{t('automation.list.pauseWorkflow')}</MenuItem> : null}
         {w.status === 'paused' && can('workflows.resume') ? <MenuItem onSelect={() => void act('workflows.resume', { id: w.id }, t('automation.list.resumed', { name: w.name }))}>{t('automation.list.resumeWorkflow')}</MenuItem> : null}
         {(w.status === 'published' || w.status === 'paused') && can('workflows.unpublish') ? (
-          <MenuItem onSelect={() => void act('workflows.unpublish', { id: w.id }, t('automation.list.unpublished', { name: w.name }))}>{t('automation.list.unpublishWorkflow')}</MenuItem>
+          <MenuItem onSelect={() => void unpublish(w)}>{t('automation.list.unpublishWorkflow')}</MenuItem>
         ) : null}
         {can('workflows.move') ? <MenuItem onSelect={() => setMoving([w])}>{t('automation.list.moveTo')}</MenuItem> : null}
         {can('workflows.copy') ? <MenuItem onSelect={() => void act('workflows.copy', { id: w.id }, t('automation.list.copied', { name: w.name }))}>{t('automation.list.copy')}</MenuItem> : null}
@@ -413,7 +456,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
         {can('workflows.delete') ? (
           <>
             <MenuSeparator />
-            <MenuItem className="text-danger" onSelect={() => void act('workflows.delete', { id: w.id }, t('automation.list.deleted', { name: w.name }))}>
+            <MenuItem className="text-danger" onSelect={() => void remove(w)}>
               {t('automation.list.deleteWorkflow')}
             </MenuItem>
           </>
@@ -473,9 +516,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
     </BulkBar>
   ) : (
     <div className="flex min-h-card-header flex-wrap items-center gap-2" role="toolbar" aria-label={t('automation.list.toolbar')}>
-      {trash ? (
-        <p className="text-body text-text-muted">{t('automation.list.trashNote')}</p>
-      ) : (
+      {trash ? null : (
         <>
           <Popover>
             <PopoverTrigger asChild>
@@ -577,14 +618,14 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
                 setCreatedTo('');
               }}
             >
-              {t('automation.list.createdBetween', { from: createdFrom ? format.date(new Date(`${createdFrom}T12:00:00`)) : '…', to: createdTo ? format.date(new Date(`${createdTo}T12:00:00`)) : '…' })}
+              {t('automation.list.createdBetween', { from: createdFrom ? format.calendarDate(new Date(`${createdFrom}T12:00:00Z`)) : '…', to: createdTo ? format.calendarDate(new Date(`${createdTo}T12:00:00Z`)) : '…' })}
             </Tag>
           ) : null}
         </>
       )}
-      <div className="flex w-full flex-wrap items-center gap-2 sm:ms-auto sm:w-auto">
+      <div className="flex flex-1 basis-40 items-center gap-2 sm:ms-auto sm:flex-none sm:basis-auto">
         {trash ? null : (
-          <div role="group" aria-label={t('automation.list.view')} className="flex items-center gap-0.5 rounded-sm border border-border-strong p-0.5 shadow-xs">
+          <div role="group" aria-label={t('automation.list.view')} className="flex items-center gap-0.5 rounded-sm border border-border-strong p-0.5 shadow-xs max-sm:hidden">
             {(
               [
                 { id: 'folders', on: !flat, icon: FolderTree, label: t('automation.list.viewFolders') },
@@ -648,8 +689,8 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
                 {t('automation.list.createFolder')}
               </Button>
             ) : null}
-            {openAssistant ? (
-              <Button onClick={() => openAssistant()} data-testid="build-with-assistant">
+            {openAssistant && can('workflows.create') ? (
+              <Button className="max-md:hidden" onClick={() => openAssistant()} data-testid="build-with-assistant">
                 <Icon icon={Sparkles} size="sm" />
                 {t('automation.list.buildWithAssistant')}
               </Button>
@@ -861,7 +902,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
                           <button type="button" className="flex min-w-0 items-center gap-2 text-body-medium text-text hover:underline" onClick={() => go({ folder: folder.id })}>
                             <Icon icon={FolderIcon} size="sm" className="shrink-0 text-text-muted" />
                             <span className="truncate">{folder.name}</span>
-                            {complete ? <Mono className="shrink-0 text-mono-small text-text-muted">{t('automation.list.folderCount', { count: format.number(inFolder(folder)) })}</Mono> : null}
+                            {everything.complete ? <Mono className="shrink-0 text-mono-small text-text-muted">{t('automation.list.folderCount', { count: format.number(inFolder(folder)) })}</Mono> : null}
                           </button>
                         </TableCell>
                         <TableCell />
@@ -959,9 +1000,11 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
                       icon={WorkflowIcon}
                       title={t('automation.list.empty')}
                       action={
-                        <Button variant="primary" onClick={() => setCreating('template')}>
-                          {t('automation.list.fromTemplate')}
-                        </Button>
+                        can('workflows.create') ? (
+                          <Button variant="primary" onClick={() => setCreating('template')}>
+                            {t('automation.list.fromTemplate')}
+                          </Button>
+                        ) : undefined
                       }
                     />
                   )
@@ -976,7 +1019,7 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
                     : format.list([...(childFolders.length ? [t('automation.list.folderTotal', { count: format.number(childFolders.length) })] : []), t('automation.list.count', { count: format.number(shownWorkflows) })])
                   : null}
               </p>
-              <CursorPager pages={pages} cursor={list.data?.cursor} testId="workflow-pager" />
+              {list.pager}
             </div>
           </>
         )}
@@ -1029,8 +1072,15 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
       <CopyToDialog
         workflow={copyingTo}
         onClose={() => setCopyingTo(null)}
-        onCopied={(name, to) => toast({ message: to === subAccountId ? t('automation.list.copied', { name: copyingTo?.name ?? name }) : t('automation.list.copiedTo', { name, place: session?.subAccounts.find((p) => p.id === to)?.name ?? '' }) })}
+        onCopied={(copy, to) =>
+          toast({
+            message: to === subAccountId ? t('automation.list.copied', { name: copyingTo?.name ?? copy.name }) : t('automation.list.copiedTo', { name: copy.name, place: session?.subAccounts.find((p) => p.id === to)?.name ?? '' }),
+            actionLabel: t('automation.list.review.open'),
+            onAction: () => void navigate({ to: '/s/$subAccountId/automation/workflows/$workflowId', params: { subAccountId: to, workflowId: copy.id } }),
+          })
+        }
       />
+      {confirm.dialog}
     </div>
   );
 }
@@ -1096,7 +1146,7 @@ function WorkflowRows({
           <Mono>{format.number(w.counts.active)}</Mono>
         </TableCell>
         <TableCell>
-          <span className="flex flex-col">
+          <span className="flex flex-col py-1.5">
             <Mono className="text-mono-meta text-text-secondary">{format.dateTime(new Date(w.updatedAt))}</Mono>
             {w.updatedBy ? <span className="truncate text-caption text-text-muted"><ByWhom principal={w.updatedBy} /></span> : null}
           </span>

@@ -49,6 +49,7 @@ fn register_hooks() {
         MAILBOX.kind,
         KindHooks {
             sees_objects: Some(Arc::new(|ctx, place, ids| Box::pin(async move { tools::mailboxes::known_mailboxes(&ctx, &place, &ids).await }))),
+            own: Some(tools::mailboxes::own_mailboxes()),
             ..KindHooks::default()
         },
         "",
@@ -58,7 +59,8 @@ fn register_hooks() {
         KindHooks {
             sees_objects: Some(Arc::new(|ctx, place, ids| Box::pin(async move { tools::log::seen_emails(&ctx, &place, &ids).await }))),
             merged: Some(Arc::new(|ctx, place, merge| Box::pin(async move { merge::follow_email_merge(&ctx, &place, &merge).await }))),
-            logged_as: Some(Arc::new(|ctx, _place, snapshot, hidden| Box::pin(async move { Ok(tools::log::email_logged_as(&ctx, snapshot, &hidden)) }))),
+            entries_moved: Some(Arc::new(|ctx, place, moved| Box::pin(async move { merge::follow_moved_emails(&ctx, &place, &moved).await }))),
+            logged_as: Some(Arc::new(|_ctx, _place, snapshot, hidden| Box::pin(async move { Ok(tools::log::email_logged_as(snapshot, &hidden)) }))),
             ..KindHooks::default()
         },
         "",
@@ -82,15 +84,15 @@ fn provide(platform: &Platform) {
     let deps = email();
     register_hooks();
     deps.set_platform(platform);
+    madops_base::seams::declared::email::put_brand_mail(&platform.seams, Arc::new(dns::OwnBrandMail));
     for link in recipient_links::email_recipient_links(madops_base::front::routes::via_api(&platform.seams), platform.clone()) {
         platform.seams.add(Arc::new(link));
     }
     madops_base::seams::declared::relay::add_relay_event_receiver(&platform.seams, Arc::new(live::EmailNotices::new(platform.clone())));
     #[cfg(feature = "harness")]
     if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
-        use harness::{Bridged, BridgedDns, BridgedRawStore, BridgedValidation};
+        use harness::{Bridged, BridgedRawStore, BridgedValidation};
         let bridged = Bridged { bridge };
-        deps.set_dns(Arc::new(BridgedDns(bridged.clone())));
         deps.set_validation(Some(Arc::new(BridgedValidation(bridged.clone()))));
         deps.set_raw_store(Some(Arc::new(BridgedRawStore(bridged.clone()))));
         deps.set_own_zones(None);
@@ -103,7 +105,6 @@ fn provide(platform: &Platform) {
     }
     madops_base::seams::declared::email::put_aws_transport(&platform.seams, madops_base::aws::https_transport(None));
     own_providers::register(platform);
-    deps.set_dns(Arc::new(live::PublicDns::new(platform.clone())));
     deps.set_sending(Some(Arc::new(live::LiveSending::new(platform.clone()))));
     deps.set_mailboxes(Some(Arc::new(live::LiveMailboxes::new(platform.clone()))));
     deps.set_raw_store(None);
@@ -155,9 +156,11 @@ pub fn module() -> madops_base::Module {
             }
             if let (Some(settings), Some(zones)) = (settings, providers::zones_from_env(&platform)) {
                 let transport = madops_base::seams::declared::email::require_aws_transport(&platform.seams)?;
+                let prices = ses::AmazonPrices { platform: platform.clone(), region: settings.region.clone() };
                 let ses = Arc::new(ses::Ses::new(platform.clone(), settings, zones, platform.settings()?.hook_base.clone(), transport)?);
                 if platform.env("MADOS_EMAIL_VERIFICATION").map(madops_base::shared::js::trim) == Some("ses") {
                     email().set_validation(Some(ses.clone()));
+                    madops_base::seams::declared::wallet::put_own_supplier_rates(&platform.seams, Arc::new(prices));
                 }
                 add_relay_own(&platform.seams, RelayProvider::Email);
                 add_send_provider(&platform.seams, "email", ses.clone());

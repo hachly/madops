@@ -20,7 +20,8 @@ use madops_base::js::encode_uri_component;
 use madops_base::seams::declared::payments::put_stripe;
 use madops_base::seams::declared::wallet::{PlatformEvents, put_own_platform_events};
 use madops_base::seams::payment_providers::*;
-use madops_base::{Module, Platform};
+use madops_base::{Module, Platform, money};
+use serde_json::{Map, Value};
 
 const STRIPE_API_VERSION: &str = "2026-10-28.endive";
 const STRIPE_JS: &str = "https://js.stripe.com/endive/stripe.js";
@@ -49,9 +50,13 @@ struct Stripe {
 impl Stripe {
     fn configured(platform: &Platform) -> Result<Option<Self>, Error> {
         #[cfg(feature = "harness")]
-        if madops_base::harness::bridge(&platform.seams).is_some() {
+        if madops_base::harness::bridge(&platform.seams).is_some() && platform.env("MADOS_STRIPE_STAND_IN").is_none() {
             return Ok(None);
         }
+        #[cfg(feature = "harness")]
+        let api = platform.env("MADOS_STRIPE_STAND_IN");
+        #[cfg(not(feature = "harness"))]
+        let api: Option<&str> = None;
 
         let (Some(secret), Some(public)) = (platform.env("MADOS_STRIPE_SECRET_KEY"), platform.env("MADOS_STRIPE_PUBLISHABLE_KEY")) else {
             return Ok(None);
@@ -67,7 +72,7 @@ impl Stripe {
             return Err(Error::other("MADOS_STRIPE_SECRET_KEY and MADOS_STRIPE_PUBLISHABLE_KEY are of different modes (live and test)"));
         }
         let options = Options {
-            api: "https://api.stripe.com".to_owned(),
+            api: api.unwrap_or("https://api.stripe.com").to_owned(),
             version: platform.env("MADOS_STRIPE_API_VERSION").unwrap_or(STRIPE_API_VERSION).to_owned(),
             hooks: format!("{}/hooks/stripe", platform.settings()?.hook_base.trim_end_matches('/')),
             secret_key: secret.to_owned(),
@@ -113,12 +118,6 @@ pub fn module() -> Module {
         })
 }
 
-async fn checked_attempt<T, F: Future<Output = Result<T, ProviderError>>>(ask: impl Fn() -> F) -> Result<T, ProviderError> {
-    // Keep the attempt's result intact so only the caller retries an uncertain response.
-    let ProviderOutcome::Done(answer) = ask_provider_checked(|| async { Ok(ask().await) }).await? else { unreachable!() };
-    answer
-}
-
 #[async_trait]
 impl PaymentProvider for Stripe {
     fn id(&self) -> &str {
@@ -139,7 +138,7 @@ impl PaymentProvider for Stripe {
 
     fn offers(&self, method: OptionalMethod) -> bool {
         match method {
-            OptionalMethod::Offered | OptionalMethod::CheckTaxId | OptionalMethod::Payout => false,
+            OptionalMethod::Offered | OptionalMethod::Payout => false,
             OptionalMethod::Tax | OptionalMethod::RecordTax | OptionalMethod::ReverseTax => self.options.tax,
             OptionalMethod::Countries
             | OptionalMethod::OnboardingLink
@@ -150,7 +149,8 @@ impl PaymentProvider for Stripe {
             | OptionalMethod::DetachCard
             | OptionalMethod::FindRefund
             | OptionalMethod::Subscriptions
-            | OptionalMethod::ListProducts => true,
+            | OptionalMethod::ListProducts
+            | OptionalMethod::Disputes => true,
         }
     }
 
@@ -167,11 +167,13 @@ impl PaymentProvider for Stripe {
     }
 
     async fn charge(&self, o: ChargeRequest) -> Result<ChargeAnswer, ProviderError> {
-        checked_attempt(|| self.charge_once(&o)).await
+        money::check().await?;
+        self.charge_once(&o).await
     }
 
     async fn refund(&self, o: RefundRequest) -> Result<RefundAnswer, ProviderError> {
-        checked_attempt(|| self.refund_once(&o)).await
+        money::check().await?;
+        self.refund_once(&o).await
     }
 
     async fn save_card(&self, o: CardRequest) -> Result<SaveCardAnswer, ProviderError> {
@@ -204,6 +206,10 @@ impl PaymentProvider for Stripe {
 
     async fn profile(&self, account: &str) -> Option<Result<ProviderProfile, ProviderError>> {
         Some(Ok(self.profile(account).await))
+    }
+
+    async fn standing(&self, account: &str) -> Option<Result<Map<String, Value>, ProviderError>> {
+        Some(self.standing(account).await)
     }
 
     async fn tax(&self, o: TaxRequest) -> Option<Result<TaxAnswer, ProviderError>> {
@@ -249,5 +255,9 @@ impl PaymentProvider for Stripe {
 
     async fn list_products(&self, o: ListProductsRequest) -> Option<Result<ProductPage, ProviderError>> {
         Some(self.list_products(o).await)
+    }
+
+    async fn disputes(&self, account: &str) -> Option<Result<Vec<ProviderEvent>, ProviderError>> {
+        Some(self.disputes(account).await)
     }
 }

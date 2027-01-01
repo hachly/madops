@@ -8,8 +8,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { ApiProvider, useApi, useSession } from '../../api/api-context.tsx';
 import { visitorClient } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
-import { asToolError } from '../../settings/access.tsx';
 import { SignInFrame } from './frame.tsx';
+import { errorOf } from '../../api/tools.ts';
 
 type State = { kind: 'checking' } | { kind: 'done' } | { kind: 'gone'; why: string | null };
 
@@ -38,7 +38,7 @@ function SignedOut({ token }: { token: string }) {
       },
       (error: unknown) => {
         if (!live) return;
-        if (asToolError(error).code === 'unauthenticated') void navigate({ to: '/sign-in', search: { next: `/auth/email/confirm?token=${encodeURIComponent(token)}` }, replace: true });
+        if (errorOf(error).code === 'unauthenticated') void navigate({ to: '/sign-in', search: { next: `/auth/email/confirm?token=${encodeURIComponent(token)}` }, replace: true });
         else setState({ kind: 'gone', why: null });
       },
     );
@@ -58,7 +58,7 @@ function SignedIn({ token }: { token: string }) {
     api.change('auth.email-confirmation.complete', { token }).then(
       () => live && setState({ kind: 'done' }),
       (error: unknown) => {
-        const refused = asToolError(error);
+        const refused = errorOf(error);
         if (live) setState({ kind: 'gone', why: refused.code === 'forbidden' ? refused.message : null });
       },
     );

@@ -13,7 +13,9 @@ interface AnyNode {
 const CLASS_FUNCTIONS = new Set(['cn', 'clsx', 'cx', 'cva', 'twMerge', 'twJoin']);
 const KEYS_ARE_CLASSES = new Set(['cn', 'clsx', 'cx', 'twJoin']);
 const TEXT_ATTRIBUTES = new Set(['aria-label', 'aria-description', 'aria-placeholder', 'title', 'placeholder', 'alt', 'label']);
+const TEXT_PROPERTIES = new Set(['title', 'label', 'placeholder', 'description', 'hint', 'heading', 'help', 'caption', 'text', 'keywords']);
 const WORD = /\p{L}{2,}/u;
+const PROSE = /^\p{Lu}\p{Ll}+[^\p{Lu}]*$|\p{L},? \p{L}/u;
 
 function isNode(value: unknown): value is AnyNode {
   return typeof value === 'object' && value !== null && typeof (value as { type?: unknown }).type === 'string';
@@ -70,6 +72,33 @@ function eachClassString(node: unknown, keysAreClasses: boolean, visit: (text: s
       for (const arg of node['arguments'] as unknown[]) eachClassString(arg, KEYS_ARE_CLASSES.has(callee), visit);
       return;
     }
+    default:
+      return;
+  }
+}
+
+function eachShownString(node: unknown, visit: (at: AnyNode, text: string) => void): void {
+  if (!isNode(node)) return;
+  switch (node.type) {
+    case 'Literal':
+      if (typeof node['value'] === 'string' && PROSE.test(node['value'])) visit(node, node['value']);
+      return;
+    case 'TemplateLiteral': {
+      const text = (node['quasis'] as AnyNode[]).map((q) => (q['value'] as { raw: string }).raw).join('…');
+      if (PROSE.test(text)) visit(node, text);
+      return;
+    }
+    case 'ArrayExpression':
+      for (const element of node['elements'] as unknown[]) eachShownString(element, visit);
+      return;
+    case 'ConditionalExpression':
+      eachShownString(node['consequent'], visit);
+      eachShownString(node['alternate'], visit);
+      return;
+    case 'LogicalExpression':
+      eachShownString(node['left'], visit);
+      eachShownString(node['right'], visit);
+      return;
     default:
       return;
   }
@@ -154,15 +183,23 @@ const noLiteralText: Rule.RuleModule = {
         const text = typeof node['value'] === 'string' ? node['value'] : '';
         if (WORD.test(text)) report(node, text);
       },
+      JSXExpressionContainer(raw: unknown) {
+        const node = raw as AnyNode;
+        if (isNode(node['parent']) && node['parent'].type !== 'JSXAttribute') eachShownString(node['expression'], report);
+      },
       JSXAttribute(raw: unknown) {
         const node = raw as AnyNode;
         const name = nameOf(node['name']);
         const value = node['value'];
         if (!name || !TEXT_ATTRIBUTES.has(name) || !isNode(value)) return;
         const literal = value.type === 'JSXExpressionContainer' ? value['expression'] : value;
-        if (isNode(literal) && literal.type === 'Literal' && typeof literal['value'] === 'string' && WORD.test(literal['value'])) {
-          report(literal, literal['value']);
-        }
+        if (isNode(literal) && literal.type === 'Literal') {
+          if (typeof literal['value'] === 'string' && WORD.test(literal['value'])) report(literal, literal['value']);
+        } else eachShownString(literal, report);
+      },
+      Property(raw: unknown) {
+        const node = raw as AnyNode;
+        if (TEXT_PROPERTIES.has(nameOf(node['key']) ?? '')) eachShownString(node['value'], report);
       },
     };
   },

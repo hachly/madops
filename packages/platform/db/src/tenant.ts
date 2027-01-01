@@ -182,7 +182,6 @@ export function createTenantDatabase(pool: pg.Pool, options: TenantDatabaseOptio
 function ignoreDroppedIdleClient(): void {
 }
 
-
 function borrow(pool: pg.Pool, onError: () => void): Promise<pg.PoolClient> {
   return new Promise((resolve, reject) => {
     pool.connect((err, client) => {

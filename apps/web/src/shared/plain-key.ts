@@ -9,6 +9,7 @@ export function plainKey(key: string): string {
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .trim();
+  if (words === 'url') return 'URL';
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
 }
 

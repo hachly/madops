@@ -14,11 +14,10 @@ import { useMoneyProblem } from '../shared/money-input.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
 import { companyKind, contactKind, type OpportunityStatus } from '../records/kinds.ts';
 import { searchFilter } from '../shared/list-search.ts';
-import { Editable } from '../records/page/editable.tsx';
+import { askedFields, givenFields, lacks, NewField, useNewFiles } from '../records/new-fields.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
-import type { RecordRow } from '../records/types.ts';
 import { PeoplePicker, PersonPicker } from '../shared/people.tsx';
-import { StagePicker } from '../shared/pipeline-picker.tsx';
+import { PipelinePicker, StagePicker, usePipelines } from '../shared/pipeline-picker.tsx';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { TagsPicker } from '../shared/tag-picker.tsx';
 import { AddPanelDialog, useFieldName, usePanel } from './add-panel.tsx';
@@ -41,20 +40,25 @@ function personFrom(text: string): NewPerson {
 
 const STATUSES = ['open', 'won', 'lost', 'abandoned'] as const satisfies readonly OpportunityStatus[];
 const NO_REASON = 'none';
+const PERSON = ['firstName', 'lastName', 'email', 'phone'] as const;
 
 export function AddOpportunityDialog({
-  pipeline,
+  pipeline: startPipeline,
+  choosePipeline = false,
   subAccountId,
   open,
   onClose,
   contact: forContact,
+  companyId: forCompany,
   stageId: startStage,
 }: {
   pipeline: Pipeline;
+  choosePipeline?: boolean;
   subAccountId: string;
   open: boolean;
   onClose: () => void;
   contact?: { id: string; name: string };
+  companyId?: string;
   stageId?: string | undefined;
 }) {
   const { t } = useApp();
@@ -62,13 +66,18 @@ export function AddOpportunityDialog({
   const currency = useBusiness(subAccountId).currency ?? undefined;
   const api = useApi();
   const change = useChange();
+  const uploadFiles = useNewFiles();
+  const { pipelines, find: findPipeline } = usePipelines([], open && choosePipeline);
+  const [pipelineId, setPipelineId] = useState(startPipeline.id);
+  const pipeline = choosePipeline ? (findPipeline(pipelineId) ?? startPipeline) : startPipeline;
   const [name, setName] = useState('');
-  const [stageId, setStageId] = useState(pipeline.stages[0]?.id ?? '');
+  const [stageId, setStageId] = useState(startPipeline.stages[0]?.id ?? '');
   const [value, setValue] = useState('');
   const [find, setFind] = useState('');
   const [contact, setContact] = useState<{ id: string; name: string } | null>(null);
   const [fresh, setFresh] = useState<NewPerson | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [refused, setRefused] = useState<string | null>(null);
   const [oneOpen, setOneOpen] = useState<OneOpen | null>(null);
   const [busy, setBusy] = useState(false);
   const [ownerId, setOwnerId] = useState<string | null>(null);
@@ -85,30 +94,34 @@ export function AddOpportunityDialog({
   const nameOf = useFieldName(panel.custom);
 
   useEffect(() => {
-    if (!open) return;
+    setPipelineId(startPipeline.id);
     setName('');
     setValue('');
     setFind('');
     setContact(forContact ?? null);
     setFresh(null);
     setErrors({});
+    setRefused(null);
     setOneOpen(null);
-    setStageId(startStage && pipeline.stages.some((s) => s.id === startStage) ? startStage : (pipeline.stages[0]?.id ?? ''));
+    setStageId(startStage && startPipeline.stages.some((s) => s.id === startStage) ? startStage : (startPipeline.stages[0]?.id ?? ''));
     setOwnerId(null);
     setFollowerIds([]);
     setSource('');
-    setCompanyId(null);
+    setCompanyId(forCompany ?? null);
     setCloseDate('');
     setTags([]);
     setStatus('open');
     setLostReason(NO_REASON);
     setFields({});
-  }, [open, pipeline.id, forContact?.id, startStage]);
+  }, [open, startPipeline.id, forContact?.id, forCompany, startStage]);
 
-  const asksStatus = panel.fields.some((f) => f.key === 'status');
+  const asked = askedFields(panel.custom.filter((f) => panel.fields.some((p) => p.key === f.key)), fields, true);
+  const rows = panel.fields.filter((f) => !panel.custom.some((c) => c.key === f.key) || asked.some((a) => a.key === f.key));
+  if (forCompany && !rows.some((f) => f.key === 'companyId')) rows.unshift({ key: 'companyId', required: false });
+  const asksStatus = rows.some((f) => f.key === 'status');
   const reasons = useToolQuery('opportunities.lost-reasons.list', open && asksStatus && status === 'lost' ? {} : null).data?.reasons ?? [];
 
-  const searched = searchFilter(contactKind, find);
+  const searched = searchFilter(find);
   const contacts = useToolQuery('contacts.list', open && searched && !contact && !fresh ? { filter: searched, limit: 6 } : null);
   const newContact: Partial<NewPerson> | null = fresh
     ? Object.fromEntries((Object.entries(fresh) as [keyof NewPerson, string][]).map(([k, v]): [keyof NewPerson, string] => [k, v.trim()]).filter(([, v]) => v !== ''))
@@ -122,8 +135,9 @@ export function AddOpportunityDialog({
     }
     setBusy(true);
     setErrors({});
+    setRefused(null);
     setOneOpen(null);
-    const filled = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== null && v !== undefined && v !== ''));
+    const { fields: filled, files } = givenFields(asked, fields);
     const input = {
       name: name.trim(),
       pipelineId: pipeline.id,
@@ -152,19 +166,30 @@ export function AddOpportunityDialog({
           setOneOpen(refusal);
           return true;
         }
-        const fields = error.fieldMessages();
-        if (Object.keys(fields).length === 0) return false;
-        setErrors(fields);
+        const said = error.under([
+          'name',
+          'contactId',
+          'stageId',
+          ...rows.map((f) => (asked.some((a) => a.key === f.key) ? `fields.${f.key}` : f.key)),
+          ...(status === 'lost' ? ['lostReason'] : []),
+          ...(fresh && !contact ? PERSON.flatMap((key) => [`newContact.${key}`, key]) : []),
+        ]);
+        setErrors(said.errors);
+        setRefused(said.rest);
         return true;
       },
     });
+    if (created && files.length) {
+      await uploadFiles(created.id, files);
+      api.cache.invalidate(...OPPORTUNITY_READS);
+    }
     setBusy(false);
     if (created) onClose();
   };
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('opportunities.add.title', { pipeline: pipeline.name })} closeLabel={t('shell.close')} data-testid="add-opportunity-dialog">
+      <DialogContent title={choosePipeline ? t('opportunities.add.button') : t('opportunities.add.title', { pipeline: pipeline.name })} closeLabel={t('shell.close')} data-testid="add-opportunity-dialog">
         <form
           className="flex flex-col gap-4"
           data-testid="add-opportunity"
@@ -174,6 +199,7 @@ export function AddOpportunityDialog({
           }}
         >
           {oneOpen ? <OneOpenNotice refusal={oneOpen} subAccountId={subAccountId} /> : null}
+          {refused ? <Notice tone="danger" title={t('crm.add.refused')} description={refused} /> : null}
           <FieldRow label={t('records.field.name')} htmlFor="opportunity-name" error={errors['name']}>
             <Input id="opportunity-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
           </FieldRow>
@@ -196,7 +222,7 @@ export function AddOpportunityDialog({
                   <Input type="tel" aria-label={t('opportunities.add.phone')} placeholder={t('opportunities.add.phone')} value={fresh.phone} onChange={(e) => setFresh({ ...fresh, phone: e.target.value })} data-testid="new-contact-phone" />
                 </div>
                 {Object.entries(errors)
-                  .filter(([key]) => key.startsWith('newContact') || ['firstName', 'lastName', 'email', 'phone'].includes(key))
+                  .filter(([key]) => PERSON.some((k) => key === k || key === `newContact.${k}`))
                   .map(([key, message]) => (
                     <p key={key} className="text-small text-danger">
                       {message}
@@ -213,10 +239,12 @@ export function AddOpportunityDialog({
                   <ul className="flex flex-col rounded-md border border-border p-1" data-testid="contact-results">
                     {contacts.data.contacts.map((row) => {
                       const label = contactKind.name(row) || (typeof row['email'] === 'string' ? row['email'] : '') || t('records.unnamed');
+                      const about = contactKind.about?.(row);
                       return (
                         <li key={row.id}>
-                          <button type="button" className="flex h-row w-full items-center rounded-sm px-2 text-start text-body text-text hover:bg-hover" onClick={() => setContact({ id: row.id, name: label })}>
-                            {label}
+                          <button type="button" className="flex min-h-row w-full min-w-0 flex-col justify-center rounded-sm px-2 py-1 text-start text-body text-text hover:bg-hover" onClick={() => setContact({ id: row.id, name: label })}>
+                            <span className="truncate">{label}</span>
+                            {about ? <span className="truncate text-small text-text-muted">{about}</span> : null}
                           </button>
                         </li>
                       );
@@ -232,10 +260,24 @@ export function AddOpportunityDialog({
               </div>
             )}
           </FieldRow>
+          {pipelines.length > 1 ? (
+            <FieldRow label={t('records.opportunity.field.pipeline')} htmlFor="opportunity-pipeline">
+              <PipelinePicker
+                id="opportunity-pipeline"
+                label={t('records.opportunity.field.pipeline')}
+                value={pipeline.id}
+                onChange={(id) => {
+                  if (id === null || id === pipeline.id) return;
+                  setPipelineId(id);
+                  setStageId(findPipeline(id)?.stages[0]?.id ?? '');
+                }}
+              />
+            </FieldRow>
+          ) : null}
           <FieldRow label={t('records.opportunity.field.stage')} htmlFor="opportunity-stage" error={errors['stageId']}>
             <StagePicker id="opportunity-stage" pipelineId={pipeline.id} value={stageId === '' ? null : stageId} onChange={(id) => setStageId(id ?? '')} label={t('records.opportunity.field.stage')} />
           </FieldRow>
-          {panel.fields.map(({ key, required }) => {
+          {rows.map(({ key, required }) => {
             const label = required ? t('opportunities.panel.requiredLabel', { field: nameOf(key) }) : nameOf(key);
             const id = `opportunity-${key}`;
             if (key === 'value')
@@ -288,7 +330,7 @@ export function AddOpportunityDialog({
               );
             if (key === 'followerIds')
               return (
-                <FieldRow key={key} label={label} htmlFor={id} error={errors[key] ?? Object.entries(errors).find(([path]) => path.startsWith('followerIds.'))?.[1]} data-testid="panel-input" data-key={key}>
+                <FieldRow key={key} label={label} htmlFor={id} error={errors[key]} data-testid="panel-input" data-key={key}>
                   <PeoplePicker id={id} label={nameOf(key)} value={followerIds} onChange={setFollowerIds} />
                 </FieldRow>
               );
@@ -316,21 +358,13 @@ export function AddOpportunityDialog({
                   <TagsPicker id={id} value={tags} onChange={setTags} creatable text={{ label }} />
                 </FieldRow>
               );
-            const field = panel.custom.find((f) => f.key === key);
-            if (!field) return null;
-            const draft: RecordRow = { id: 'new', version: 0, ownerId: null, followerIds: [], tags: [], fields, createdAt: '', deletedAt: null };
-            const problem = errors[`fields.${key}`] ?? errors[key];
-            return (
-              <FieldRow key={key} label={label} htmlFor={id} error={problem} data-testid="panel-input" data-key={key}>
-                <Editable form of={{ source: 'custom', field }} row={draft} id={id} label={field.name} invalid={problem !== undefined} onSave={(v) => setFields((now) => ({ ...now, [key]: v }))} />
-              </FieldRow>
-            );
+            const field = asked.find((f) => f.key === key);
+            return field ? <NewField key={key} field={field} typed={fields} id={id} label={label} error={errors[`fields.${key}`]} onChange={(v) => setFields((now) => ({ ...now, [key]: v }))} /> : null;
           })}
-          {errors['pipelineId'] ? <Notice tone="danger" title={errors['pipelineId']} /> : null}
           <CreateFooter
             onCancel={onClose}
             action={t('opportunities.add.save')}
-            disabled={!name.trim()}
+            disabled={!name.trim() || asked.some((f) => lacks(f, fields))}
             busy={busy}
             testId="add-opportunity-save"
             start={

@@ -6,6 +6,8 @@ use madops_base::db::{Param, Row};
 use madops_base::json::iso_ms;
 use madops_base::record::row_version;
 use serde_json::{Map, Value};
+pub use madops_base::json::str_of;
+pub use madops_base::json::strings_of;
 
 pub fn iso(ms: i64) -> String {
     iso_ms(ms)
@@ -55,20 +57,8 @@ pub fn with(base: &Value, pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(out)
 }
 
-pub fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 pub fn string_of(value: &Value, key: &str) -> String {
     str_of(value, key).unwrap_or("").to_owned()
-}
-
-pub fn bool_of(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-pub fn strings_of(value: &Value, key: &str) -> Vec<String> {
-    value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
 }
 
 pub fn unique<T: Clone + PartialEq>(values: &[T]) -> Vec<T> {
@@ -92,10 +82,6 @@ pub fn event(ctx: &madops_base::context::Ctx, kind: &str, record: Option<(&str, 
         input.record_id = Some(record_id.to_owned());
     }
     ctx.activity.event(input);
-}
-
-pub fn tool_error(error: madops_base::error::ToolError) -> madops_base::error::Error {
-    madops_base::error::Error::Tool(error)
 }
 
 pub fn parsed(schema: &madops_base::z::Schema, value: &Value) -> Result<Value, madops_base::error::Error> {
@@ -142,4 +128,18 @@ pub fn js_replace_all(text: &str, pattern: &regex::Regex, replacement: &str) -> 
 pub fn sha256_hex(text: &str) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn given_or(input: &Value, key: &str, base: &Value) -> Value {
+    match input.get(key) {
+        None | Some(Value::Null) => base[key].clone(),
+        Some(v) => v.clone(),
+    }
+}
+
+pub(crate) fn present_or(input: &Value, key: &str, base: &Value) -> Value {
+    match input.get(key) {
+        None => base[key].clone(),
+        Some(v) => v.clone(),
+    }
 }

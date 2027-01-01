@@ -15,11 +15,12 @@ use madops_base::record::csv::parse_csv;
 use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
 use madops_base::record::schemas::ID;
 use madops_base::record::state::{RecordUndoTarget, Restored};
-use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, not_found, one, place_of, record_tool, rows};
+use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, not_found, one, place_of, place_zone, record_tool, rows};
 use madops_base::seams::code_runtime::code_runtime;
 use madops_base::seams::declared::sites::{BuildJob, DrawError, SiteDrawing};
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, Permission, RoleAction, Spends, Tool, handler};
+use madops_base::shared::wall_clock::date_of;
+use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, Permission, RoleAction, Spends, TakesAway, Tool, handler};
 use madops_base::z::{self, Schema};
 use madops_base::{Module, params};
 use regex::Regex;
@@ -30,9 +31,11 @@ use crate::deps::{Deps, deps, now_iso, site_url};
 use crate::executables::{CodeChange, build_outside, hold_new_code};
 use crate::format::{Files, Problem, https_problem, site_of};
 use crate::import::import_page;
+use crate::placeholders::{as_it_is, hold, places_in};
 use crate::save::{checked, refuse};
 use crate::schemas::{document, instant};
 use crate::store::{LoadOptions, MODULE, ProjectRow, require_project, set_settings};
+use madops_base::json::str_of as text;
 
 pub const POST_KIND: &str = "sites-post";
 
@@ -193,11 +196,14 @@ static PARAGRAPHS: LazyLock<Regex> = LazyLock::new(|| Regex::new("\n{2,}").expec
 static CATEGORY_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[;|]").expect("category split"));
 
 pub fn slug_of(text: &str) -> String {
-    let decomposed = js::nfkd(&js::to_lower(text));
+    Some(dashed(text)).filter(|s| !s.is_empty()).unwrap_or_else(|| "post".to_owned())
+}
+
+pub fn dashed(text: &str) -> String {
+    let decomposed: String = js::nfkd(&js::to_lower(text)).chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect();
     let dashed = NOT_SLUG.replace_all(&decomposed, "-");
     let trimmed = EDGE_DASHES.replace_all(&dashed, "");
-    let slug = js::slice(&trimmed, 0, Some(100));
-    if slug.is_empty() { "post".to_owned() } else { slug }
+    js::slice(&trimmed, 0, Some(100))
 }
 
 fn effective(row: &PostRow, now: i64) -> (String, Option<String>) {
@@ -232,6 +238,10 @@ fn blog_url(all: &Deps, project: &ProjectRow) -> String {
     }
 }
 
+fn feed_url(all: &Deps, project: &ProjectRow, on: bool) -> Option<String> {
+    (on && !project.live.is_null()).then(|| format!("{}feed", blog_url(all, project)))
+}
+
 fn draft_field(row: &PostRow, key: &str) -> Value {
     row.draft.get(key).cloned().unwrap_or(Value::Null)
 }
@@ -245,7 +255,7 @@ fn live_differs(row: &PostRow) -> bool {
 
 fn out(ctx: &Ctx, all: &Deps, row: &PostRow, project: &ProjectRow) -> Value {
     let (status, published_at) = effective(row, ctx.now());
-    let url = if row.live.is_null() { Value::Null } else { json!(format!("{}blog/{}", blog_url(all, project), row.live.get("slug").and_then(Value::as_str).unwrap_or(""))) };
+    let url = if row.live.is_null() || project.live.is_null() || status != "published" { Value::Null } else { json!(format!("{}blog/{}", blog_url(all, project), row.live.get("slug").and_then(Value::as_str).unwrap_or(""))) };
     let mut o = Map::new();
     o.insert("id".into(), json!(row.id));
     o.insert("projectId".into(), json!(row.project_id));
@@ -410,11 +420,12 @@ struct RenderJob {
     project: ProjectRow,
     row: PostRow,
     published_at: String,
+    day: String,
     menu: Vec<(String, String)>,
 }
 
 async fn render(job: RenderJob) -> Result<String, Error> {
-    let RenderJob { all, tenant, project, row, published_at, menu } = job;
+    let RenderJob { all, tenant, project, row, published_at, day, menu } = job;
     let result = checked(&all.renderer, &project.files, None).await?;
     let draft = &row.draft;
     let given = |key: &str| draft.get(key).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned);
@@ -435,8 +446,7 @@ async fn render(job: RenderJob) -> Result<String, Error> {
         article.insert("image".into(), json!(image));
     }
     let head = format!("<script type=\"application/ld+json\">{}</script>", stringify(&Value::Object(article)).replace('<', "\\u003c"));
-    let day = iso_ms(date_parse(&published_at).unwrap_or(0));
-    let byline: Vec<String> = [given("author").map(|a| format!("By {a}")).unwrap_or_default(), day[..10].to_owned()].into_iter().filter(|p| !p.is_empty()).collect();
+    let byline: Vec<String> = [given("author").map(|a| format!("By {a}")).unwrap_or_default(), day].into_iter().filter(|p| !p.is_empty()).collect();
     let mut intro = vec![json!({ "type": "heading", "props": { "text": row.title, "level": 1 } }), json!({ "type": "text", "props": { "text": byline.join(" · ") } })];
     if menu.len() > 1 {
         intro.push(json!({ "type": "menu", "props": { "links": menu.iter().map(|(label, slug)| json!({ "label": label, "href": format!("#{slug}") })).collect::<Vec<_>>() } }));
@@ -483,10 +493,6 @@ async fn render(job: RenderJob) -> Result<String, Error> {
 
 fn new_draft(body: Value, categories: Value, author: Value, description: Value, canonical: Value) -> Value {
     json!({ "document": { "format": 1, "kind": "web", "body": body }, "categories": categories, "author": author, "description": description, "image": null, "canonical": canonical, "noindex": false })
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 const SLUG_FORM: &str = "A slug is lower-case letters, digits and hyphens, such as spring-care.";
@@ -656,7 +662,8 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let slug = slug_of(&label);
         menu.push((label, slug));
     }
-    let job = RenderJob { all: all.clone(), tenant: place.sub_account_id.clone(), project: project.clone(), row: first.clone(), published_at: published_at.clone(), menu };
+    let day = date_of(date_parse(&published_at).unwrap_or(0), &place_zone(db, &place).await?).into_string();
+    let job = RenderJob { all: all.clone(), tenant: place.sub_account_id.clone(), project: project.clone(), row: first.clone(), published_at: published_at.clone(), day, menu };
     let html = build_outside(&ctx, move || Box::pin(async move { render(job).await.map(Value::String) })).await?;
     let html = html.as_str().unwrap_or("").to_owned();
     let page = |body: &str| {
@@ -664,6 +671,7 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
         files.insert("post/index.html".into(), json!({ "contentType": "text/html; charset=utf-8", "body": body }));
         files
     };
+    hold(&input, &places_in([(first.title.as_str(), html.as_str())]))?;
     let live_page = if first.live.is_null() { None } else { Some(page(first.live.get("html").and_then(Value::as_str).unwrap_or(""))) };
     hold_new_code(&ctx, &all.renderer, &all.form_base, &[CodeChange { next: page(&html), live: live_page }]).await?;
     let tx = db_of(&ctx)?;
@@ -790,7 +798,7 @@ async fn feed_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let all = deps(&ctx)?;
     let project = blog_of(&ctx, db_of(&ctx)?, &place_of(&ctx.tenant)?, text(&input, "projectId").unwrap_or("")).await?;
     let on = feed_on(&project);
-    Ok(json!({ "on": on, "url": if on { json!(format!("{}feed", blog_url(&all, &project))) } else { Value::Null } }))
+    Ok(json!({ "on": on, "url": feed_url(&all, &project, on) }))
 }
 
 async fn feed_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -801,7 +809,7 @@ async fn feed_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     db.query("SELECT 1 FROM sites_projects WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE", params![&place.sub_account_id, &place.account_id, &project.id]).await?;
     let on = feed_on(&project);
     let wanted = input.get("on").and_then(Value::as_bool).unwrap_or(false);
-    let answer = json!({ "on": wanted, "url": if wanted { json!(format!("{}feed", blog_url(&all, &project))) } else { Value::Null } });
+    let answer = json!({ "on": wanted, "url": feed_url(&all, &project, wanted) });
     if on == wanted {
         return Ok(kept(&ctx, answer));
     }
@@ -829,17 +837,25 @@ async fn generate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let topic = text(&input, "topic").unwrap_or("");
     let keywords = strings(input.get("keywords").unwrap_or(&Value::Null));
     let tone = text(&input, "tone").filter(|t| !t.is_empty());
+    let system = format!("You write posts for the blog of {}, who publishes them under its own name. Write each post for the people who would search for it, in the language of the topic, and take facts about the business only from what it tells you.", project.name);
+    let mut asked = vec![format!("The topic: {topic}")];
+    if !keywords.is_empty() {
+        asked.push(format!("Words people search for, to use where they fit: {}", keywords.join(", ")));
+    }
+    if let Some(tone) = tone {
+        asked.push(format!("The tone: {tone}"));
+    }
+    let mut written: Vec<String> = Vec::new();
     for i in 0..count {
-        let angle = if count > 1 { format!("{} of {count}, each on a different angle, ", i + 1) } else { String::new() };
-        let mut lines = vec![format!("Write blog post {angle}for {} about: {topic}.", project.name)];
-        if !keywords.is_empty() {
-            lines.push(format!("Use these keywords naturally: {}.", keywords.join(", ")));
+        let mut lines = asked.clone();
+        if count > 1 {
+            lines.push(format!("This is post {} of {count} on the topic, published together.", i + 1));
         }
-        if let Some(tone) = tone {
-            lines.push(format!("Write in a {tone} tone."));
+        if !written.is_empty() {
+            lines.push(format!("The posts already written, so this one covers something they don't:\n{}", written.join("\n")));
         }
-        lines.push("Answer with JSON alone, no code fences: { \"title\": \"...\", \"sections\": [{ \"heading\": \"...\", \"text\": \"...\" }] }, three to eight sections.".to_owned());
-        let page = drafted_page(&draft_json(&ctx, &lines.join("\n"), page_schema(3, 8), None).await?)?;
+        let page = drafted_page(&draft_json(&ctx, system.clone(), lines.join("\n"), page_schema(3, 8)).await?)?;
+        written.push(format!("- {}: {}", page.title, page.sections.iter().map(|(heading, _)| heading.as_str()).filter(|h| !h.is_empty()).collect::<Vec<_>>().join("; ")));
         let draft = new_draft(Value::Array(body_of(&page, 2)), json!([]), Value::Null, Value::Null, Value::Null);
         check_body(&all, &project, &draft).await?;
         let db = db_of(&ctx)?;
@@ -944,8 +960,8 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.blog.posts.publish",
             title: "Publish a blog post",
-            description: "Publishes a post's draft now, or schedules it for a time in the future (in the blog's time zone), when it goes live with nothing else to run. It shows on the blog's home page, its categories, the feed and the sitemap. A changed slug redirects the post's old address permanently.",
-            input: z::object([("id", ID.clone()), ("at", instant().optional())]),
+            description: "Publishes a post's draft now, or schedules it for a time in the future (in the blog's time zone), when it goes live with nothing else to run. It shows on the blog's home page, its categories, the feed and the sitemap. While the blog itself is a draft the post has no address (url is null): publish the blog with sites.projects.publish. A changed slug redirects the post's old address permanently.",
+            input: z::object([("id", ID.clone()), ("at", instant().optional()), as_it_is()]),
             output: post_out(),
             tables: vec!["sites_posts"],
             action_class: ActionClass::Reversible,
@@ -963,6 +979,7 @@ pub fn tools() -> Vec<Tool> {
             output: post_out(),
             tables: vec!["sites_posts"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: edit(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(remove),

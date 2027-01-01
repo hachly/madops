@@ -125,7 +125,7 @@ export function CertificatesPart() {
       </div>
       <ReadState query={issued} empty={(d) => d.certificates.length === 0} icon={Award} emptyTitle={t('portal.certificate.noneIssued')} testId="certificates">
         {(d) => (
-          <Table data-testid="certificates-table">
+          <Table phone={[2, 5, 6]} data-testid="certificates-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('portal.certificate.number')}</TableHead>

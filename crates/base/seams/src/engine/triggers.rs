@@ -16,6 +16,10 @@ pub static TRIGGERS: LazyLock<Principal> = LazyLock::new(|| Principal::new(Princ
 pub static DUE_EVENTS: LazyLock<Principal> = LazyLock::new(|| Principal::new(PrincipalKind::System, "due-events"));
 pub static EVENTS: LazyLock<Principal> = LazyLock::new(|| Principal::new(PrincipalKind::System, "events"));
 
+pub const STEP_TRIES: i64 = 20;
+pub fn backoff(attempts: i64, hint: Option<f64>) -> f64 {
+    hint.unwrap_or_default().max(2f64.powi(attempts.clamp(1, 9) as i32).min(300.))
+}
 pub const RECORDS_CHANGED: &str = "records.changed";
 pub const HOOK_EVENT: &str = "workflows.inbound-webhook.received";
 pub const HOOK_TOOL: &str = "workflows.inbound-webhooks.enrol";

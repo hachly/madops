@@ -5,13 +5,13 @@
 import { Button, Checkbox, Combobox, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tag } from '@mados/ui';
 import { MapPin, Users, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { DateTimeInput } from '../../../shared/date-input.tsx';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import type { ToolCallError } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
-import { fromZonedInput, toZonedInput } from '../../../i18n/format.ts';
 import { useCountries, useCountryName } from '../../../shared/country-picker.tsx';
 import { MoneyInput } from '../../../shared/money-input.tsx';
-import type { AdAccountRow, AdRules } from '../common.tsx';
+import { adDaysIn, type AdAccountRow, type AdRules } from '../common.tsx';
 import { useZone } from '../../common.tsx';
 import { Keywords } from './editor-keywords.tsx';
 import { atNetwork, merged, normTargeting, type AdSet, type Campaign, type SetPatch, type Targeting } from './editor-model.ts';
@@ -67,7 +67,9 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
   const countries = useNamedCountries();
   const view = merged(saved, patch);
   const fixed = atNetwork(saved);
+  const audienceAsked = saved.audienceLeftOut !== null && patch?.audienceId === undefined;
   const set = (change: SetPatch) => onPatch({ ...patch, ...change });
+  const daysIn = adDaysIn(account);
   const targeting: Targeting = normTargeting(view.targeting);
   const setTargeting = (change: Partial<Targeting>) => set({ targeting: { ...targeting, ...change } });
   const takes = (part: AdRules['targeting'][number]) => rules.targeting.includes(part);
@@ -176,16 +178,13 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
           </div>
         </Section>
       ) : null}
-      <Section title={t('ads.editor.schedule')} help={t('ads.editor.scheduleHint', { zone })}>
+      <Section title={t('ads.editor.schedule')}>
         <div className="grid max-w-160 gap-4 sm:grid-cols-2">
           <Field id="ads-editor-starts" label={t('ads.editor.starts')} error={problem('startsAt')}>
-            <Input id="ads-editor-starts" type="datetime-local" value={view.startsAt ? toZonedInput(view.startsAt, zone) : ''} disabled={fixed} onChange={(e) => {
-              const at = fromZonedInput(e.target.value, zone);
-              if (at) set({ startsAt: at });
-            }} data-testid="ads-editor-starts" />
+            <DateTimeInput id="ads-editor-starts" zone={daysIn ?? zone} day={daysIn ? 'start' : undefined} value={view.startsAt} disabled={fixed} onChange={(startsAt) => (startsAt ? set({ startsAt }) : undefined)} data-testid="ads-editor-starts" />
           </Field>
           <Field id="ads-editor-ends" label={t('ads.editor.ends')} help={t('ads.editor.endsHint')} error={problem('endsAt')}>
-            <Input id="ads-editor-ends" type="datetime-local" value={view.endsAt ? toZonedInput(view.endsAt, zone) : ''} onChange={(e) => set({ endsAt: e.target.value ? fromZonedInput(e.target.value, zone) : null })} data-testid="ads-editor-ends" />
+            <DateTimeInput id="ads-editor-ends" zone={daysIn ?? zone} day={daysIn ? 'end' : undefined} value={view.endsAt} onChange={(endsAt) => set({ endsAt })} data-testid="ads-editor-ends" />
           </Field>
         </div>
       </Section>
@@ -332,10 +331,10 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
             </Field>
           ))}
         {takes('keywords') ? <Keywords keywords={targeting.keywords ?? []} disabled={fixed} onChange={(keywords) => setTargeting({ keywords })} /> : null}
-        <Field id="ads-editor-custom-audience" label={t('ads.editor.customAudience')} error={problem('audienceId')}>
-          <Select value={view.audienceId ?? NONE} disabled={fixed} onValueChange={(v) => set({ audienceId: v === NONE ? null : v })}>
+        <Field id="ads-editor-custom-audience" label={t('ads.editor.customAudience')} error={problem('audienceId') ?? (audienceAsked ? t('ads.editor.audienceLeftOut', { name: view.audienceLeftOut ?? '' }) : null)}>
+          <Select value={audienceAsked ? '' : (view.audienceId ?? NONE)} disabled={fixed} onValueChange={(v) => set({ audienceId: v === NONE ? null : v })}>
             <SelectTrigger id="ads-editor-custom-audience" className="max-w-100" data-testid="ads-editor-custom-audience">
-              <SelectValue />
+              <SelectValue placeholder={t('ads.editor.chooseAudience')} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE}>{t('ads.editor.noCustomAudience')}</SelectItem>

@@ -5,13 +5,15 @@
 import { Badge, Button, Card, Icon, Input, Label, Mono, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { ArrowLeft, Pause, Play, Plus, Rss, Save } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ReadState, useAct } from '../money/common.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
+import { useFormKey, withServer } from '../shared/drafts.ts';
 import { ApprovalRequired, useZone } from './common.tsx';
 import { AudienceCard, SenderSelect, TemplateSelect, audienceDraft, audienceInput, emptyAudience, type AudienceDraft, type Named } from './email-parts.tsx';
 
@@ -164,11 +166,12 @@ const draftOf = (c: RssCampaign): Draft => ({
 export function RssEmailScreen() {
   const { subAccountId, rssId } = useParams({ strict: false });
   const api = useOptionalApi();
+  const { key, becomes } = useFormKey(String(rssId));
   if (!api || !subAccountId || !rssId) return <ModulePage module="marketing" />;
-  return <RssEmailPage key={rssId} subAccountId={subAccountId} rssId={rssId} />;
+  return <RssEmailPage key={key} subAccountId={subAccountId} rssId={rssId} onMade={becomes} />;
 }
 
-function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: string }) {
+function RssEmailPage({ subAccountId, rssId, onMade }: { subAccountId: string; rssId: string; onMade: (id: string) => void }) {
   const { t, format } = useApp();
   const navigate = useNavigate();
   const act = useAct();
@@ -177,15 +180,16 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
   const found = useToolQuery('email-campaigns.rss.get', isNew ? null : { id: rssId });
   const c = found.data;
   const [draft, setDraft] = useState<Draft>(blank);
-  const [loaded, setLoaded] = useState<string | null>(null);
+  const server = useRef(blank);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (c && loaded !== c.updatedAt) {
-      setDraft(draftOf(c));
-      setLoaded(c.updatedAt);
-    }
-  }, [c, loaded]);
+    if (!c) return;
+    const was = server.current;
+    const now = draftOf(c);
+    server.current = now;
+    setDraft((d) => withServer(d, was, now));
+  }, [c]);
   const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   const fail = (e: ToolCallError) => {
     setError(e);
@@ -209,7 +213,10 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
     try {
       if (isNew) {
         const made = await act({ tool: 'email-campaigns.rss.create', input: input(), done: () => t('marketing.rss.made'), refresh: RSS_READS, onError: fail });
-        if (made) void navigate({ to: '/s/$subAccountId/marketing/emails/rss/$rssId', params: { subAccountId, rssId: made.id }, replace: true });
+        if (!made) return;
+        server.current = draft;
+        onMade(made.id);
+        void navigate({ to: '/s/$subAccountId/marketing/emails/rss/$rssId', params: { subAccountId, rssId: made.id }, replace: true });
         return;
       }
       await act({ tool: 'email-campaigns.rss.update', input: { id: rssId, ...input() }, done: () => t('marketing.rss.saved'), refresh: RSS_READS, onError: fail });
@@ -303,7 +310,7 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
               ) : null}
               <Input className="w-32" type="time" aria-label={t('marketing.slots.time')} value={draft.time} onChange={(e) => set({ time: e.target.value })} data-testid="rss-time" />
             </div>
-            <span className="text-small text-text-muted">{t('marketing.zone', { zone })}</span>
+            <ZoneNote zone={zone} />
           </div>
         </Card>
         {c ? (
@@ -369,7 +376,7 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
           </>
         }
       />
-      {isNew ? (
+      {isNew || server.current !== blank ? (
         body
       ) : (
         <ReadState query={found} empty={() => false} icon={Rss} emptyTitle="" testId="rss">

@@ -13,22 +13,27 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use madops_base::Platform;
+use madops_base::db::Database;
 use madops_base::error::Error;
 use madops_base::front::routes::via_api;
 use madops_base::front::start::whatwg_url;
 use madops_base::front::{Answer, Incoming};
 use madops_base::js::node_base64;
 use madops_base::json::stringify;
+use madops_base::kit::find_provider_connection;
+use madops_base::record::invalid;
 use madops_base::seams::code_runtime::{Network, NetworkRequest, NetworkResponse, ReachError, internet_network};
-use madops_base::seams::declared::Done;
-use madops_base::seams::declared::conversations::{ChannelMedia, ChannelProvider, ConnectOptions, ConnectResult, Connected, ConnectedAccount, MediaAsk};
+use madops_base::seams::declared::{Done, Nothing};
+use madops_base::seams::declared::conversations::{ChannelError, ChannelMedia, ChannelProvider, ConnectOptions, ConnectResult, Connected, ConnectedAccount, MediaAsk, ReactAsk};
 use madops_base::seams::declared::media::ImageSizes;
 use madops_base::seams::engine::{LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult};
-use madops_base::seams::networks::{Call, Caller, Method, caller_for, obj, str as text};
+use madops_base::seams::networks::{Call, CallError, Caller, Method, caller_for, obj, str as text};
 use madops_base::shared::js::trim;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+
+use crate::util::{Row, get, s};
 
 const HOST: &str = "api.telegram.org";
 const DOWNLOAD_LIMIT: f64 = 20.0 * 1024.0 * 1024.0;
@@ -170,6 +175,48 @@ async fn ask(call: &Caller, token: &str, method: &str, body: Value) -> Result<Va
     Ok(body.get("result").cloned().unwrap_or(Value::Null))
 }
 
+fn hook_origin(platform: &Platform) -> Result<String, Error> {
+    let base = whatwg_url(&platform.settings()?.hook_base).ok_or_else(|| Error::other("Invalid URL"))?;
+    Ok(authority_of(&base.href).ok_or_else(|| Error::other("Invalid URL"))?.to_owned())
+}
+
+fn own_hook(platform: &Platform, token: &str) -> Result<Option<String>, Error> {
+    let Some(bot) = TOKEN.captures(token).and_then(|c| c.get(1)) else { return Ok(None) };
+    Ok(Some(format!("{}{TELEGRAM_PATH}/{}", hook_origin(platform)?, bot.as_str())))
+}
+
+pub async fn read_webhook(platform: &Platform, token: &str) -> Result<Value, ChannelError> {
+    let Some(ours) = own_hook(platform, token)? else { return Ok(Value::Null) };
+    let answer = caller(platform)?(Call { json: Some(json!({})), ..Call::new(Method::Post, endpoint(token, "getWebhookInfo")) }).await;
+    let answer = answer.map_err(|_| Error::other("Telegram did not answer getWebhookInfo."))?;
+    let parsed = answer.json();
+    match (answer.status, obj(&parsed).get("result").and_then(|info| info.get("url")).and_then(Value::as_str)) {
+        (401, _) => Ok(json!({ "status": "revoked", "reason": "Telegram no longer accepts this bot's token." })),
+        (200, Some(url)) if url.split('?').next() == Some(ours.as_str()) => Ok(json!({ "status": "healthy", "reason": null })),
+        (200, Some(url)) => {
+            let reason = whatwg_url(url).map_or_else(|| "Telegram no longer sends this bot's messages here.".to_owned(), |url| format!("This bot's messages go to {} now, not here.", url.hostname));
+            Ok(json!({ "status": "healthy", "reason": reason }))
+        }
+        (status, _) => Err(Error::other(format!("Telegram refused getWebhookInfo (HTTP {status}).")).into()),
+    }
+}
+
+pub async fn tell_webhook(platform: &Platform, account: &Row, told: &Value) -> Result<(), ChannelError> {
+    if told.is_null() || (told["status"] == *get(account, "status") && told["reason"] == *get(account, "status_reason")) {
+        return Ok(());
+    }
+    let bot = s(account, "external_id");
+    let db = Database::borrow(&platform.database.app).await.map_err(Error::from)?;
+    let secret = find_provider_connection(&db, "telegram", &bot).await?.and_then(|c| c.secrets.into_iter().next());
+    let Some(secret) = secret.and_then(|secret| HeaderValue::from_str(&secret).ok()) else { return Ok(()) };
+    let payload = stringify(&json!({ "bot": bot, "at": platform.now(), "account": told }));
+    let answer = deliver(platform, RECEIVE_PATH, stringify(&json!({ "provider": "telegram", "connection": bot, "payload": payload })), vec![(SECRET_HEADER, secret)]).await;
+    if answer.status().as_u16() >= 400 {
+        return Err(Error::other(format!("The report was refused (HTTP {}).", answer.status().as_u16())).into());
+    }
+    Ok(())
+}
+
 pub struct TelegramConnector {
     platform: Platform,
 }
@@ -190,6 +237,21 @@ impl TelegramConnector {
         let id = js_string(bot.get("id"));
         if bot.get("is_bot") != Some(&Value::Bool(true)) || id != token.split(':').next().unwrap_or_default() {
             return Ok(Done::refused("Telegram could not verify the bot token with getMe."));
+        }
+        if credentials.get("replace").map(String::as_str) != Some("true") {
+            let info = match ask(&call, &token, "getWebhookInfo", json!({})).await {
+                Ok(info) => info,
+                Err(failure) => return Ok(Done::refused(failure.message())),
+            };
+            let current = obj(&info).get("url").and_then(text).unwrap_or_default();
+            if !current.is_empty() && !current.starts_with(&format!("{}{TELEGRAM_PATH}/", hook_origin(&self.platform)?)) {
+                let host = whatwg_url(current).map_or_else(|| "another tool".to_owned(), |url| url.hostname);
+                return Err(invalid(
+                    "credentials.replace",
+                    format!("This bot's messages go to {host} now. Connecting it here ends that, and disconnecting it later won't bring it back."),
+                )
+                .into());
+            }
         }
         let address = bot.get("username").and_then(text).map(|username| format!("@{username}"));
         let name = bot.get("first_name").and_then(text).map(str::to_owned).or_else(|| address.clone()).unwrap_or_else(|| id.clone());
@@ -213,14 +275,11 @@ impl TelegramConnector {
         Ok(Done::Ok(Connected { accounts: vec![account], offered: Vec::new(), signed_in: None }))
     }
 
-    async fn webhook_with(&self, token: &str, account_id: &str, secret: Option<&str>, new_account: bool) -> Result<(), Error> {
-        let Some(bot) = TOKEN.captures(token).and_then(|c| c.get(1)).map(|m| m.as_str().to_owned()) else {
+    async fn webhook_with(&self, token: &str, account_id: &str, secret: Option<&str>) -> Result<(), Error> {
+        let Some(ours) = own_hook(&self.platform, token)? else {
             return Err(Error::other("Reconnect with the bot token from BotFather."));
         };
-        let settings = self.platform.settings()?;
-        let base = whatwg_url(&settings.hook_base).ok_or_else(|| Error::other("Invalid URL"))?;
-        let origin = authority_of(&base.href).ok_or_else(|| Error::other("Invalid URL"))?.to_owned();
-        let href = format!("{origin}{TELEGRAM_PATH}/{bot}?account={}", form_encoded(account_id));
+        let href = format!("{ours}?account={}", form_encoded(account_id));
         let call = caller(&self.platform)?;
         let read = || async {
             let info = ask(&call, token, "getWebhookInfo", json!({})).await?;
@@ -235,7 +294,7 @@ impl TelegramConnector {
         let method = if secret.is_none() { "deleteWebhook" } else { "setWebhook" };
         let params = match secret {
             None => json!({}),
-            Some(secret) => json!({ "url": href, "secret_token": secret, "allowed_updates": ["message", "edited_message"], "max_connections": 1, "drop_pending_updates": new_account }),
+            Some(secret) => json!({ "url": href, "secret_token": secret, "allowed_updates": ["message", "edited_message"], "max_connections": 1 }),
         };
         match ask(&call, token, method, params).await {
             Ok(_) => Ok(()),
@@ -277,6 +336,19 @@ impl TelegramConnector {
             .unwrap_or_else(|| "application/octet-stream".to_owned());
         Ok(Some(ChannelMedia { file_name: request.source.file_name.clone().unwrap_or_else(|| "file".to_owned()), content_type, content_base64: STANDARD.encode(&answer.bytes) }))
     }
+
+    async fn react_with(&self, request: &ReactAsk) -> Result<Done<Nothing>, Error> {
+        let Some((key, (chat, message))) = request.key.as_deref().zip(request.message_id.split_once(':')) else {
+            return Ok(Done::refused("Telegram has no sign-in for this account here; reconnect it."));
+        };
+        let reaction: Vec<Value> = request.emoji.iter().map(|emoji| json!({ "type": "emoji", "emoji": emoji.replace('\u{fe0f}', "") })).collect();
+        let body = json!({ "chat_id": chat, "message_id": message.parse::<i64>().unwrap_or_default(), "reaction": reaction });
+        match ask(&caller(&self.platform)?, key, "setMessageReaction", body).await {
+            Ok(_) => Ok(Done::Ok(Nothing {})),
+            Err(failure @ Failure::Unreached(_)) => Err(failure.into()),
+            Err(Failure::Refused(_)) => Ok(Done::refused("Telegram did not take the reaction: the bot may be blocked, or the message gone.")),
+        }
+    }
 }
 
 #[async_trait]
@@ -285,8 +357,12 @@ impl ChannelProvider for TelegramConnector {
         Some(self.connect_with(credentials, options).await)
     }
 
-    async fn webhook(&self, key: &str, channel_account_id: &str, secret: Option<&str>, new_account: Option<bool>) -> Option<Result<(), Error>> {
-        Some(self.webhook_with(key, channel_account_id, secret, new_account.unwrap_or(false)).await)
+    async fn webhook(&self, key: &str, channel_account_id: &str, secret: Option<&str>) -> Option<Result<(), Error>> {
+        Some(self.webhook_with(key, channel_account_id, secret).await)
+    }
+
+    async fn react(&self, request: &ReactAsk) -> Option<Result<Done<Nothing>, Error>> {
+        Some(self.react_with(request).await)
     }
 
     async fn media(&self, request: &MediaAsk) -> Option<Result<Option<ChannelMedia>, Error>> {
@@ -511,8 +587,10 @@ impl SendProvider for TelegramSender {
             asked.headers.push(("content-type".to_owned(), content_type));
         }
         asked.bytes = made.bytes;
-        let Ok(answer) = call(asked).await else {
-            return Ok(if wrote.load(Ordering::SeqCst) { SendResult::Uncertain } else { SendResult::NotWritten });
+        let answer = match call(asked).await {
+            Ok(answer) => answer,
+            Err(CallError::Unreached(u)) if u.before => return Ok(SendResult::unconnected("Telegram")),
+            Err(_) => return Ok(if wrote.load(Ordering::SeqCst) { SendResult::Uncertain } else { SendResult::NotWritten }),
         };
         let parsed = answer.json();
         let body = obj(&parsed);

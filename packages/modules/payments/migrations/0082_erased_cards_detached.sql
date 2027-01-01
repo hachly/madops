@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the columns are new and nullable, the trigger function keeps its name and what the release before reads, and that release raises no job for a queued card (it waits for this one)
-
 ALTER TABLE payments.cards
   ADD COLUMN detach_token text,
   ADD COLUMN detach_queued_at timestamptz,

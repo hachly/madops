@@ -69,7 +69,7 @@ fn holder(platform: &Platform) -> Option<Arc<AppClients>> {
 pub fn provide(platform: &Platform) {
     platform.seams.put(Arc::new(AppClients { sync: Mutex::new(None) }));
     #[cfg(feature = "harness")]
-    if let Some(bridge) = madops_base::harness::bridge(&platform.seams) {
+    if let Some(bridge) = madops_base::harness::bridge(&platform.seams).filter(|_| platform.seams.find::<dyn AppClientService>().is_none()) {
         platform.seams.put::<dyn AppClientService>(Arc::new(bridged::BridgedAppClients(bridge)));
     }
 }

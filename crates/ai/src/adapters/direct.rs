@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use madops_base::front::{
@@ -16,9 +17,12 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::{NO_CUSTOMER_KEY, NoModel};
-use crate::ports::{ModelError, ModelPort, ModelReply, ModelRequest, PortError, PortInfo, SearchProvider};
+use crate::ports::{GroundedSearchPort, ModelError, ModelPort, ModelReply, ModelRequest, PortError, PortInfo};
 use crate::provider_http::{SendRequest, transport};
 use crate::refusals::js_slice;
+
+const MODEL_LIST_MS: u64 = 15_000;
+const MODEL_PAGES: usize = 20;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Provider {
@@ -45,7 +49,7 @@ pub(crate) struct Direct {
     pub send: SendRequest,
 }
 
-pub(crate) fn installation(platform: &Platform) -> (Arc<dyn ModelPort>, Option<SearchProvider>) {
+pub(crate) fn installation(platform: &Platform) -> (Arc<dyn ModelPort>, Option<Arc<dyn GroundedSearchPort>>) {
     let Some(config) = installed_config(&platform.seams).and_then(|c| c.vertex.clone()) else {
         return (Arc::new(NoModel), None);
     };
@@ -57,11 +61,11 @@ pub(crate) fn installation(platform: &Platform) -> (Arc<dyn ModelPort>, Option<S
         send: transport(),
     });
     let search = model.regions.first().filter(|region| !region.is_empty()).map(|region| {
-        SearchProvider::Grounded(Arc::new(super::search::Search {
+        Arc::new(super::search::Search {
             model: model.clone(),
             region: region.clone(),
             seams: platform.seams.clone(),
-        }))
+        }) as Arc<dyn GroundedSearchPort>
     });
     (model, search)
 }
@@ -112,14 +116,19 @@ fn http_error(provider: Provider, r: &Response) -> ModelError {
             .unwrap_or_default()
     });
     let code = match r.status {
-        401 | 403 if provider != Provider::Vertex => "invalid_key",
+        403 if provider != Provider::Vertex => return ModelError::ours("rejected", message),
+        401 if provider != Provider::Vertex => "invalid_key",
         413 => "too_long",
         400 | 422 if TOO_LONG.is_match(&format!("{message} {body}")) => "too_long",
         400 | 404 | 422 => "rejected",
         408 => "timeout",
         _ => "unavailable",
     };
-    ModelError::new(code, message)
+    ModelError { wait: asked_to_wait(r), ..ModelError::new(code, message) }
+}
+
+fn asked_to_wait(r: &Response) -> Option<Duration> {
+    r.header("retry-after")?.trim().parse().ok().map(Duration::from_secs)
 }
 
 pub(super) fn token_count(value: &Value) -> i64 {
@@ -138,7 +147,7 @@ pub(super) enum Payload {
 impl Direct {
     fn key_headers(&self, key: &str) -> Vec<(String, String)> {
         match self.provider {
-            Provider::Anthropic => vec![("x-api-key".into(), key.into()), ("anthropic-version".into(), "2023-06-01".into())],
+            Provider::Anthropic => vec![("x-api-key".into(), key.into()), ("anthropic-version".into(), "2026-10-21".into())],
             _ => vec![("authorization".into(), format!("Bearer {key}"))],
         }
     }
@@ -154,6 +163,7 @@ impl Direct {
             Provider::OpenAi => format!("https://api.openai.com/v1/{method}"),
             Provider::Anthropic => format!("https://api.anthropic.com/v1/{method}"),
             Provider::Vertex if speech => format!("https://{prefix}texttospeech.googleapis.com/v1/text:synthesize"),
+            Provider::Vertex if method == "interactions" => format!("https://aiplatform.googleapis.com/v1beta1/projects/{}/locations/global/interactions", self.project),
             Provider::Vertex => format!(
                 "https://{prefix}aiplatform.googleapis.com/v1beta1/projects/{}/locations/{}/publishers/google/models/{}:{method}",
                 self.project, req.region, req.model
@@ -164,18 +174,6 @@ impl Direct {
             None => req.api_key.clone().ok_or_else(|| ModelError::new("invalid_key", "No key was given."))?,
         };
         let mut headers = self.key_headers(&key);
-        if self.provider == Provider::Anthropic {
-            let mut betas = Vec::new();
-            if req.files.iter().flatten().any(|file| file.content_type == "application/pdf") {
-                betas.push("pdfs-2024-09-25");
-            }
-            if req.tools.as_ref().is_some_and(|tools| !tools.is_empty()) {
-                betas.push("structured-outputs-2025-11-13");
-            }
-            if !betas.is_empty() {
-                headers.push(("anthropic-beta".into(), betas.join(",")));
-            }
-        }
         let (mime, body) = match payload {
             Payload::Json(v) => ("application/json".to_owned(), stringify(&v).into_bytes()),
             Payload::Form(boundary, bytes) => (format!("multipart/form-data; boundary={boundary}"), bytes),
@@ -183,8 +181,6 @@ impl Direct {
         headers.push(("content-type".into(), mime));
         if speech {
             headers.push(("x-goog-user-project".into(), self.project.clone()));
-        } else {
-            headers.push(("user-agent".into(), "ai/6.0.320 ai-sdk/provider-utils/4.0.63 runtime/node.js/26".into()));
         }
         let result = (self.send)(
             url,
@@ -209,10 +205,10 @@ impl Direct {
                 408 | 504 => "timeout",
                 _ => "unavailable",
             };
-            return Err(ModelError::new(
-                code,
-                format!("Text-to-Speech answered {}: {}", r.status, js_slice(&r.text(), 300)),
-            ));
+            return Err(ModelError {
+                wait: asked_to_wait(&r),
+                ..ModelError::new(code, format!("Text-to-Speech answered {}: {}", r.status, js_slice(&r.text(), 300)))
+            });
         }
         Err(http_error(self.provider, &r))
     }
@@ -269,28 +265,46 @@ impl ModelPort for Direct {
     }
 
     async fn check_key(&self, key: &str) -> Result<Option<String>, Error> {
+        Ok(self.list_models(key).await?.err())
+    }
+
+    async fn list_models(&self, key: &str) -> Result<Result<Value, String>, Error> {
         if self.provider == Provider::Vertex {
-            return Ok(Some(NO_CUSTOMER_KEY.into()));
+            return Ok(Err(NO_CUSTOMER_KEY.into()));
         }
         let name = self.provider.name();
-        let url = format!("https://api.{name}.com/v1/models");
-        let result = (self.send)(
-            url,
-            FetchOptions {
+        let first = match self.provider {
+            Provider::Anthropic => format!("https://api.{name}.com/v1/models?limit=1000"),
+            _ => format!("https://api.{name}.com/v1/models"),
+        };
+        let mut url = first.clone();
+        let mut listed = Value::Null;
+        for _ in 0..MODEL_PAGES {
+            let options = FetchOptions {
                 headers: self.key_headers(key),
+                timeout_ms: Some(MODEL_LIST_MS),
                 ..Default::default()
-            },
-        )
-        .await;
-        Ok(match result {
-            Ok(r) if (200..300).contains(&r.status) => None,
-            Ok(r) => Some(
-                parsed(&r)
-                    .ok()
-                    .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-                    .unwrap_or_else(|| format!("{name} answered {}.", r.status)),
-            ),
-            Err(e) => Some(format!("{name} could not be reached: {e}")),
-        })
+            };
+            let r = match (self.send)(url, options).await {
+                Ok(r) => r,
+                Err(e) => return Ok(Err(format!("{name} could not be reached: {e}"))),
+            };
+            let page = parsed(&r).ok();
+            if !(200..300).contains(&r.status) {
+                let said = page.as_ref().and_then(|v| v["error"]["message"].as_str());
+                return Ok(Err(said.map_or_else(|| format!("{name} answered {}.", r.status), str::to_owned)));
+            }
+            let Some(mut page) = page else {
+                return Ok(Err(format!("{name} sent a model list we could not read.")));
+            };
+            let next = page["last_id"].as_str().filter(|_| page["has_more"] == true).map(|id| format!("{first}&after_id={id}"));
+            match (listed["data"].as_array_mut(), page["data"].as_array_mut()) {
+                (Some(held), Some(more)) => held.append(more),
+                _ => listed = page,
+            }
+            let Some(next) = next else { break };
+            url = next;
+        }
+        Ok(Ok(listed))
     }
 }

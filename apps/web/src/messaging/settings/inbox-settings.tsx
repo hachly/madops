@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Notice, Skeleton, Switch, Textarea } from '@mados/ui';
 import { BookOpen, MessageCircle, Pencil, Plus, Trash2, MailCheck } from 'lucide-react';
 import { Navigate, useParams } from '@tanstack/react-router';
@@ -15,7 +16,6 @@ import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSetting
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsList, SettingsSection, SettingsToggle } from '../../settings/section.tsx';
 import type { Snippet } from '../../conversations/types.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
-
 
 export function LiveChatSection() {
   const { subAccountId } = useParams({ strict: false });
@@ -147,7 +147,7 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | 'new' | null; 
             </div>
           </FieldRow>
           {problem ? <Notice tone="danger" title={t('messaging.snippets.refused')} description={problem} /> : null}
-          {merge.unknown ? <UnknownMergeFields fields={merge.unknown} goAhead={t('shared.mergeFields.saveAnyway')} onGoAhead={() => void save(true)} onBack={merge.clear} /> : null}
+          {merge.unknown ? <UnknownMergeFields fields={merge.unknown} held={merge.held} byHand goAhead={t('shared.mergeFields.saveAnyway')} onGoAhead={() => void save(true)} onBack={merge.clear} /> : null}
           <CreateFooter onCancel={onClose} action={t('records.save')} disabled={!name.trim() || !body.trim()} testId="snippet-save" onAction={() => void save()} />
         </div>
       </DialogContent>
@@ -199,7 +199,7 @@ export function SnippetsSection() {
                 variant="ghost"
                 aria-label={t('messaging.snippets.test')}
                 title={t('messaging.snippets.test')}
-                onClick={() => void change({ tool: 'conversations.snippets.test', input: { id: s.id }, done: (sent) => t('messaging.snippets.tested', { to: sent.to }), refresh: [], manage: false })}
+                onClick={() => void change({ tool: 'conversations.snippets.test', input: { id: s.id }, done: (sent) => t('messaging.snippets.tested', { to: displayPhone(sent.to) }), refresh: [], manage: false })}
                 data-testid="snippet-test"
               >
                 <Icon icon={MailCheck} size="sm" />

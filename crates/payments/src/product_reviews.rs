@@ -6,13 +6,15 @@ use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::kit::photo::{Photo, PhotoFailure, PhotoOptions, photo_jpeg, photo_variant_jpeg};
-use madops_base::kit::{NewPublicToken, add_public_token};
+use madops_base::kit::{NewPublicToken, add_public_token, new_bearer};
 use madops_base::params;
 use madops_base::record::Place;
+use madops_base::record::country::place_language;
+use madops_base::shared::words::words;
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
-use crate::common::{RowPlace, db_of, log_row, settings_of, sql_one, sql_rows};
+use crate::common::{RowPlace, contact_info, db_of, given_email, given_is_own, log_row, settings_of, sql_one, sql_rows};
 use crate::deps::Deps;
 use crate::util::{arr, b, get, iso, is_null, s, st};
 
@@ -296,7 +298,7 @@ pub async fn order_review_link(deps: &Deps, ctx: &Ctx, place: &Place, order: &Va
     let token = match kept.as_ref().and_then(|k| s(k, "token")) {
         Some(token) => token,
         None => {
-            let made = crate::common::token();
+            let made = new_bearer();
             let id = madops_base::ids::new_id();
             let inserted = db
                 .execute(
@@ -306,7 +308,7 @@ pub async fn order_review_link(deps: &Deps, ctx: &Ctx, place: &Place, order: &Va
                 )
                 .await?;
             if inserted == 1 {
-                add_public_token(db, &NewPublicToken { kind: ORDER_REVIEW_TOKEN.into(), value: Some(made.clone()), expires_at: None, uuid: false }).await?;
+                add_public_token(db, &NewPublicToken { kind: ORDER_REVIEW_TOKEN.into(), value: Some(made.clone()), expires_at: None, plain: false }).await?;
                 log_row(ctx, "order-review-link", &RowPlace::from(place), &id, None).await?;
             }
             read().await?.and_then(|r| s(&r, "token")).unwrap_or(made)
@@ -328,9 +330,14 @@ pub async fn receipt_review_line(deps: &Deps, ctx: &Ctx, place: &Place, order_id
     )
     .await?;
     let Some(order) = order.filter(|o| !b(o, "imported")) else { return Ok(None) };
+    let contact = contact_info(db, place, s(&order, "contact_id").as_deref()).await?;
+    let given = given_email(db, place, order_id, s(&order, "contact_id").as_deref()).await?;
+    if given_is_own(given.as_deref(), contact.as_ref()) == Some(false) {
+        return Ok(None);
+    }
     Ok(match order_review_link(deps, ctx, place, &order).await? {
         ReviewLink::Not(_) => None,
-        ReviewLink::Made { url, .. } => Some(format!("Tell us what you think of what you bought: {url}")),
+        ReviewLink::Made { url, .. } => Some(words(place_language(db, place).await?, "server.receipt.review", &[("link", &url)])),
     })
 }
 

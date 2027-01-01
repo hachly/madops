@@ -4,6 +4,7 @@
 
 import type { ToolOutput } from '../api/tools.generated.ts';
 import type { Money } from '../money/common.tsx';
+import type { PlanVisits } from '../shared/visits.tsx';
 
 export const LESSON_KINDS = ['text', 'video', 'audio', 'file', 'page', 'quiz', 'assignment'] as const;
 export type LessonKind = (typeof LESSON_KINDS)[number];
@@ -41,6 +42,7 @@ export interface Course {
   id: string;
   name: string;
   description: string;
+  coverUrl: string | null;
   status: 'draft' | 'published';
   comments: boolean;
   autoAdvance: boolean;
@@ -63,9 +65,11 @@ export interface Plan {
   offerId: string;
   name: string;
   amount: Money;
-  recurring: { interval: 'day' | 'week' | 'month' | 'year'; every: number } | null;
+  recurring: { interval: 'day' | 'week' | 'month' | 'year'; every: number; payments?: number | undefined } | null;
   trialDays: number;
+  visits: PlanVisits | null;
   status: 'on-sale' | 'withdrawn';
+  priceId: string | null;
 }
 
 export interface Offer {
@@ -80,6 +84,7 @@ export interface Offer {
   closesAt: string | null;
   accessDays: number | null;
   hidden: boolean;
+  oncePerPerson: boolean;
   paymentAccountId: string | null;
   upsellOfferId: string | null;
   physical: boolean;
@@ -98,7 +103,7 @@ export interface Member {
 }
 
 export type EntitlementSource = 'hand' | 'purchase' | 'workflow' | 'import' | 'store' | 'level' | 'app';
-export type EntitlementStatus = 'active' | 'scheduled' | 'expired' | 'revoked' | 'refunded' | 'removed' | 'deleted' | 'cancelled';
+export type EntitlementStatus = 'active' | 'paused' | 'scheduled' | 'expired' | 'revoked' | 'refunded' | 'removed' | 'deleted' | 'cancelled';
 export interface Entitlement {
   id: string;
   contactId: string;
@@ -147,6 +152,7 @@ export interface Community {
   id: string;
   name: string;
   description: string;
+  coverUrl: string | null;
   joinPolicy: 'invite' | 'request' | 'open';
   questions: string[];
   fields: JoinQuestion[];
@@ -198,6 +204,7 @@ export interface Attempt {
   passed: boolean | null;
   status: 'marked' | 'submitted' | 'approved' | 'rejected';
   comment: string | null;
+  retakesLeft: number | null;
   reviewedAt: string | null;
   createdAt: string;
   submission: { text: string | null; fileIds: string[]; answers: Record<string, number | number[]> | null };
@@ -227,5 +234,5 @@ export const PORTAL_PARTS = ['courses', 'communities', 'pages', 'events', 'invoi
 export type PortalPart = (typeof PORTAL_PARTS)[number];
 
 export const COURSE_READS = ['memberships.courses.list', 'memberships.courses.get'] as const;
-export const OFFER_READS = ['memberships.offers.list', 'memberships.offers.get', 'memberships.entitlements.list', 'memberships.members.list'] as const;
+export const OFFER_READS = ['memberships.offers.list', 'memberships.offers.get', 'memberships.entitlements.list', 'memberships.members.list', 'memberships.portal.get'] as const;
 export const MEMBER_READS = ['memberships.members.list', 'memberships.members.get', 'memberships.entitlements.list', 'memberships.progress.get'] as const;

@@ -14,6 +14,7 @@ export interface CommandItem {
   id: string;
   label: string;
   keywords?: readonly string[];
+  detail?: string;
   hint?: string;
   icon?: LucideIcon;
   section?: string;
@@ -91,7 +92,7 @@ export function CommandMenu<T extends CommandItem>({ open, onOpenChange, items, 
         <DialogPrimitive.Content
           data-slot="command-menu"
           aria-describedby={undefined}
-          className="fixed inset-x-0 top-24 z-50 mx-auto flex w-full max-w-140 flex-col overflow-hidden glass rounded-xl border border-border text-text"
+          className="fixed inset-x-0 top-24 z-50 mx-auto flex max-w-140 flex-col docked:end-90 overflow-hidden glass rounded-xl border border-border text-text"
         >
           <DialogPrimitive.Title className="sr-only">{text.title}</DialogPrimitive.Title>
           <div className="flex h-section-header items-center gap-2 border-b border-border px-3">
@@ -156,7 +157,10 @@ export function CommandMenu<T extends CommandItem>({ open, onOpenChange, items, 
                   className={cn('flex h-9 cursor-default items-center gap-2 rounded-mark px-2 text-body pointer-coarse:h-control', i >= 10 && 'content-visibility-auto', selected && 'bg-hover')}
                 >
                   {item.icon ? <Icon icon={item.icon} className="text-text-muted" /> : null}
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {item.label}
+                    {item.detail ? <span className="ms-2 text-small text-text-muted">{item.detail}</span> : null}
+                  </span>
                   {item.hint ? <span className="text-small text-text-muted">{item.hint}</span> : null}
                 </li>
                 </Fragment>

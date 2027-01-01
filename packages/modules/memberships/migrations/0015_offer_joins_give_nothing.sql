@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none it widens the status check: every status the release before writes still passes, and that release reads 'offer' as no admission of its own
 ALTER TABLE membership_group_members
   DROP CONSTRAINT membership_group_members_status_check,
   ADD CONSTRAINT membership_group_members_status_check CHECK (status IN ('requested', 'active', 'offer', 'left', 'banned', 'declined'));

@@ -7,21 +7,22 @@ use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx};
-use madops_base::db::{Db, Param};
+use madops_base::db::{Db, Param, Row};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::event_jobs::event_job_input;
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
-use madops_base::kit::db::{ConnectionGate, NewProviderConnection, add_provider_connection, revoke_provider_connection};
+use madops_base::kit::db::{ConnectionGate, NewProviderConnection, ensure_provider_connection, find_provider_connection, revoke_provider_connection};
 use madops_base::params;
 use madops_base::record::access::is_admin;
+use madops_base::record::hooks::{OwnConnection, OwnConnections};
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
 use madops_base::record::{EXAMPLE_ID, Place, UNDO_TOOL, db_of, forbidden, invalid, json_object, kept, not_found, one, place_of, record_tool, rows};
 use madops_base::seams::engine::{ReleaseLater, release_later};
 use madops_base::seams::relay::handle_of;
 use madops_base::shared::email::normalise_email;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler, WhenPaused};
 use madops_base::typed_secrets::not_a_guess;
 use madops_base::visibility::RecordVisibility;
 use madops_base::z;
@@ -29,24 +30,20 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::attention::{mailbox_needs_reconnect, mailbox_reconnected};
-use crate::common::{call_tool, pass_up, user_of};
+use crate::common::{address_key, call_tool, pass_up, user_of};
 use crate::objects::{MAILBOX, load_row, log_change_json, restore_row, undo_target};
 use crate::providers::email;
 use crate::schemas::{id, mailbox};
+use madops_base::json::str_of as opt;
+use madops_base::json::text_of as s;
 
 static CONNECTIONS: LazyLock<ConnectionGate> =
     LazyLock::new(|| ConnectionGate { add: "public.email_mailbox_connection_add".into(), change: "public.email_mailbox_connection_change".into() });
 const DISCONNECTED: &str = "mailboxes.disconnected";
+const LEFT: &str = "Disconnected: its owner no longer works here.";
+const BACK: &str = "It was disconnected when you left; sign in again to reconnect it.";
 const SIGN_IN_AGAIN: &str = "Its connection was undone, which gave its sign-in back: sign in again.";
 static CAPITAL: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Z]").expect("a fixed pattern"));
-
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn opt<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str)
-}
 
 async fn sends_only(row: &Value) -> bool {
     let Some(reference) = opt(row, "credential_ref").filter(|_| s(row, "status") != "disconnected") else { return false };
@@ -75,11 +72,10 @@ async fn watch(db: &Db, reference: &str) -> Result<(), Error> {
     let Some(service) = email().mailboxes() else { return Ok(()) };
     let Some(name) = service.name().await else { return Ok(()) };
     let Some(secret) = service.signing_secret(reference).await else { return Ok(()) };
-    if email().find_connection(&name, reference).await?.is_some() {
+    if find_provider_connection(db, &name, reference).await?.is_some() {
         return Ok(());
     }
-    add_provider_connection(db, &NewProviderConnection { id: None, provider: name, reference: reference.to_owned(), secrets: vec![secret?] }, Some(&CONNECTIONS)).await?;
-    Ok(())
+    ensure_provider_connection(db, &NewProviderConnection { id: None, provider: name, reference: reference.to_owned(), secrets: vec![secret?] }, Some(&CONNECTIONS)).await
 }
 
 pub async fn release_credentials(ctx: &Ctx, db: &Db, reference: Option<&str>) -> Result<(), Error> {
@@ -140,7 +136,7 @@ async fn revoke_notices(db: &Db, reference: Option<&str>) -> Result<(), Error> {
         None => None,
     };
     let connection = match name {
-        Some(name) => email().find_connection(&name, reference).await?,
+        Some(name) => find_provider_connection(db, &name, reference).await?,
         None => None,
     };
     if let Some(connection) = connection {
@@ -172,7 +168,13 @@ impl RecordUndoTarget for MailboxUndo {
         } else {
             state.clone()
         };
-        Ok(Restored { version: restore_row(db, place, &MAILBOX, record_id, &state).await?, ..Restored::default() })
+        let version = restore_row(db, place, &MAILBOX, record_id, &state).await?;
+        db.execute(
+            "UPDATE email_mailboxes SET owner_left = (visibility = 'private') WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND status = 'disconnected'",
+            params![place.sub_account_id.as_str(), place.account_id.as_str(), record_id],
+        )
+        .await?;
+        Ok(Restored { version, ..Restored::default() })
     }
 
     async fn describe(&self, db: &Db, place: &Place, record_id: &str, visibility: &RecordVisibility) -> Result<Option<String>, Error> {
@@ -324,8 +326,8 @@ async fn connect_signed_in(ctx: &Ctx, db: &Db, place: &Place, user_id: &str, pro
     if let Some(known) = known {
         db.query(
             "UPDATE email_mailboxes SET provider = $4, status = 'connected', status_reason = NULL, credential_ref = $5, connected_at = $6, disconnected_at = NULL,
-               sync_cursor = CASE WHEN status = 'disconnected' THEN NULL ELSE sync_cursor END, sync_backlog = CASE WHEN status = 'disconnected' THEN 0 ELSE sync_backlog END,
-               first_connected_at = CASE WHEN status = 'disconnected' THEN $6::timestamptz ELSE first_connected_at END, version = version + 1
+               sync_cursor = CASE WHEN status = 'disconnected' OR owner_left THEN NULL ELSE sync_cursor END, sync_backlog = CASE WHEN status = 'disconnected' OR owner_left THEN 0 ELSE sync_backlog END,
+               first_connected_at = CASE WHEN status = 'disconnected' OR owner_left THEN $6::timestamptz ELSE first_connected_at END, owner_left = false, version = version + 1
              WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
             params![place.sub_account_id.as_str(), place.account_id.as_str(), s(&known, "id"), provider, reference, now.as_str()],
         )
@@ -442,13 +444,68 @@ async fn sync_status(input: Value, ctx: Ctx) -> Result<Value, Error> {
         (true, Some(reference), Some(service)) => service.backlog(reference).await.unwrap_or(0.0),
         _ => 0.0,
     };
+    let left_out = if opt(&row, "owner_id").map(str::to_owned) == user_of(&ctx) && status != "disconnected" {
+        rows(
+            db,
+            "SELECT left_out AS address, count(*)::int AS count, max(at) AS last_at, (array_agg(refused ORDER BY at DESC))[1] AS refused
+               FROM email_mailbox_mail WHERE sub_account_id = $1 AND account_id = $2 AND mailbox_id = $3 AND left_out <> ''
+              GROUP BY left_out ORDER BY max(at) DESC, left_out LIMIT 100",
+            params![place.sub_account_id.as_str(), place.account_id.as_str(), s(&row, "id")],
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let left_out: Vec<Value> = left_out
+        .iter()
+        .map(|r| r.to_json())
+        .map(|r| json!({ "address": r["address"], "emails": r["count"], "lastAt": r["last_at"], "refused": r["refused"] }))
+        .collect();
     let backlog = if synced { row.get("sync_backlog").and_then(Value::as_f64).unwrap_or(0.0) + waiting } else { 0.0 };
     Ok(json!({
         "mailboxId": row.get("id"),
         "state": if state == "up-to-date" && backlog > 0.0 { "syncing" } else { state },
         "lastSyncAt": row.get("last_sync_at").cloned().unwrap_or(Value::Null),
         "backlog": madops_base::json::num(backlog),
+        "leftOut": left_out,
     }))
+}
+
+async fn add_sender(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let row = mailbox_row(db, &place, s(&input, "id"), true).await?.filter(|r| opt(r, "owner_id").map(str::to_owned) == user_of(&ctx)).ok_or_else(not_found)?;
+    if s(&row, "status") != "connected" {
+        return Err(invalid("id", "Sign in to this mailbox again first.").into());
+    }
+    let taken_out = db
+        .execute(
+            "WITH asked AS (DELETE FROM email_mailbox_mail WHERE sub_account_id = $1 AND account_id = $2 AND mailbox_id = $3 AND left_out = $4 RETURNING provider_id, folder, at, created_at)
+             INSERT INTO email_mailbox_mail (sub_account_id, account_id, mailbox_id, provider_id, folder, ours, at, created_at, left_out) SELECT $1, $2, $3, provider_id, folder, false, at, created_at, '' FROM asked",
+            params![place.sub_account_id.as_str(), place.account_id.as_str(), s(&row, "id"), address_key(s(&input, "address"))],
+        )
+        .await?;
+    if taken_out == 0 {
+        let held = call_tool(&ctx, "contacts.list", json!({ "filter": { "field": "email", "op": "is", "value": s(&input, "address") }, "limit": 1, "count": false }), None).await?.into_result()?;
+        return match held["contacts"][0]["id"].as_str() {
+            Some(contact) => Ok(kept(&ctx, json!({ "contactId": contact, "emails": 0 }))),
+            None => Err(invalid("address", "No email from this address waits in this mailbox.").into()),
+        };
+    }
+    let contact = match call_tool(&ctx, "contacts.upsert", json!({ "email": s(&input, "address"), "attribution": { "via": "message" } }), None).await? {
+        CallResult::Ok { data, .. } => data["contact"]["id"].clone(),
+        CallResult::Err(error) => return Err(pass_up(error)),
+    };
+    db.execute(
+        "UPDATE email_mailboxes SET sync_cursor = NULL WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        params![place.sub_account_id.as_str(), place.account_id.as_str(), s(&row, "id")],
+    )
+    .await?;
+    if let (Some(service), Some(reference)) = (email().mailboxes(), opt(&row, "credential_ref")) {
+        service.sync_again(reference).await.unwrap_or(Ok(()))?;
+    }
+    mailbox_event(&ctx, "mailboxes.sender.added", s(&row, "id"));
+    Ok(json!({ "contactId": contact, "emails": taken_out }))
 }
 
 async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -458,16 +515,20 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if opt(&before, "owner_id").map(str::to_owned) != user_of(&ctx) && !is_admin(&ctx, &place, Some("email")).await? {
         return Err(forbidden("Only the mailbox's owner or an Admin can disconnect it.", None).into());
     }
-    let choice = s(&input, "syncedMail").to_owned();
     if s(&before, "status") == "disconnected" {
         let mut out = mailbox_out(&before).await;
         out["kept"] = json!(0);
         out["deleted"] = json!(0);
         return Ok(kept(&ctx, out));
     }
+    let choice = match opt(&input, "syncedMail") {
+        Some(chosen) => chosen.to_owned(),
+        None if s(&before, "visibility") == "shared" => "keep".to_owned(),
+        None => return Err(invalid("syncedMail", "This mailbox is private, so choose what happens to its mail already synced: keep, and the team can read it, or delete, and it is gone here for good.").into()),
+    };
     let reason = if choice == "delete" { "Disconnected; synced mail deleted." } else { "Disconnected; synced mail with Contacts kept." };
     db.query(
-        "UPDATE email_mailboxes SET status = 'disconnected', status_reason = $4, disconnected_at = $5, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        "UPDATE email_mailboxes SET status = 'disconnected', status_reason = $4, disconnected_at = $5, owner_left = false, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
         params![place.sub_account_id.as_str(), place.account_id.as_str(), s(&before, "id"), reason, iso_ms(ctx.now()).as_str()],
     )
     .await?;
@@ -480,6 +541,56 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     out["kept"] = json!(kept_count);
     out["deleted"] = json!(deleted);
     Ok(out)
+}
+
+async fn held(db: Db, account_id: String, user_id: String) -> Result<Vec<OwnConnection>, Error> {
+    let found = rows(
+        &db,
+        "SELECT sub_account_id::text AS sub, address, visibility = 'shared' AS shared, status = 'disconnected' AS ended FROM email_mailboxes
+          WHERE account_id = $1 AND sub_account_id = ANY ((SELECT tenancy.sub_account_ids())::uuid[]) AND tenancy.sub_account_live(account_id, sub_account_id)
+            AND owner_id = $2 AND (status <> 'disconnected' OR owner_left AND status_reason = $3)
+          ORDER BY address, id",
+        params![account_id, user_id, LEFT],
+    )
+    .await?;
+    let yes = |r: &Row, key: &str| r.bool(key) == Some(true);
+    Ok(found.iter().map(|r| OwnConnection { sub_account_id: r.string("sub"), name: r.string("address"), shared: yes(r, "shared"), ended: yes(r, "ended") }).collect())
+}
+
+async fn follow_owner(ctx: Ctx, place: Place, user_id: String, works_here: bool) -> Result<(), Error> {
+    let db = db_of(&ctx)?;
+    if works_here {
+        let back = rows(
+            db,
+            "UPDATE email_mailboxes SET status = 'needs-reconnect', status_reason = $4, disconnected_at = NULL, version = version + 1
+              WHERE sub_account_id = $1 AND account_id = $2 AND owner_id = $3 AND status = 'disconnected' AND owner_left AND status_reason = $5 RETURNING id, address, provider",
+            params![place.sub_account_id, place.account_id, user_id, BACK, LEFT],
+        )
+        .await?;
+        for row in back {
+            mailbox_needs_reconnect(&ctx, &row.string("id"), &row.string("address"), &row.string("provider"), BACK);
+        }
+        return Ok(());
+    }
+    let ended = rows(
+        db,
+        "UPDATE email_mailboxes SET status = 'disconnected', status_reason = $4, disconnected_at = $5, owner_left = true, version = version + 1
+          WHERE sub_account_id = $1 AND account_id = $2 AND owner_id = $3 AND visibility = 'private' AND status <> 'disconnected' RETURNING id, credential_ref",
+        params![place.sub_account_id, place.account_id, user_id, LEFT, iso_ms(ctx.now())],
+    )
+    .await?;
+    for row in ended {
+        revoke_notices(db, row.str("credential_ref").as_deref()).await?;
+        mailbox_event(&ctx, DISCONNECTED, &row.string("id"));
+    }
+    Ok(())
+}
+
+pub fn own_mailboxes() -> OwnConnections {
+    OwnConnections {
+        held: Arc::new(|db, account_id, user_id| Box::pin(held(db, account_id, user_id))),
+        follow: Arc::new(|ctx, place, user_id, works_here| Box::pin(follow_owner(ctx, place, user_id, works_here))),
+    }
 }
 
 async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -501,7 +612,7 @@ async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 pub fn mailbox_tools() -> Vec<Tool> {
-    let credentials = z::union(vec![
+    let credentials = not_a_guess(z::union(vec![
         z::object([("code", z::string().min(1)), ("state", z::string().min(1).max(2000).optional())]),
         z::object([
             ("host", z::string()),
@@ -511,7 +622,7 @@ pub fn mailbox_tools() -> Vec<Tool> {
             ("smtpHost", z::string().optional()),
             ("smtpPort", z::number().int().optional()),
         ]),
-    ]);
+    ]));
     let send = || Permission { module: "conversations", action: RoleAction::Send };
     let view = || Permission { module: "conversations", action: RoleAction::View };
     let mut remade = BTreeMap::new();
@@ -525,7 +636,7 @@ pub fn mailbox_tools() -> Vec<Tool> {
         output: mailbox(),
         tables: vec!["email_mailboxes"],
         action_class: ActionClass::Reversible,
-        undo: UndoRule::Tool { tool: UNDO_TOOL, restores_paused: None, remade_as: Some(remade) },
+        undo: UndoRule::Tool { tool: UNDO_TOOL, restores_paused: None, remade_as: Some(remade), leaves: Vec::new() },
         permission: send(),
         examples: vec![json!({ "provider": "gmail", "credentials": { "code": "sign-in-code" } })],
         handler: handler(connect),
@@ -534,7 +645,7 @@ pub fn mailbox_tools() -> Vec<Tool> {
     let link_tool = record_tool(Tool {
         name: "mailboxes.sign-in-link",
         title: "Get a mailbox provider's sign-in link",
-        description: "The link the caller opens to sign in to their own Gmail or Outlook mailbox, where this server offers one: made for this Sub-account, this User and the page that asked, and handing the code and its state back to that page; mailboxes.connect takes them as credentials { code, state }. sendOnly says a mailbox connected through it only sends: mail arriving in it is never read here, so replies stay in the mailbox. clientId is the OAuth client ID the provider's page names, by which an organisation's admin approves the app (Google Workspace: Admin console, Security, API controls, Manage App Access, Trusted); null where the link is not the provider's own page with this server's app. googleAppName is the name Google's consent screen and Admin console show that app by (this server's setting, MADOS_GOOGLE_APP_NAME), which may differ from the Brand's; null beside a null clientId and for Outlook. available is false, with no link, where this server offers none for the provider.",
+        description: "The link the caller opens to sign in to their own Gmail or Outlook mailbox, where this server offers one: made for this Sub-account, this User and the page that asked, and handing the code and its state back to that page; mailboxes.connect takes them as credentials { code, state }. sendOnly says a mailbox connected through it only sends: mail arriving in it is never read here, so replies stay in the mailbox. clientId is the OAuth client ID the provider's page names, by which an organisation's admin approves the app (Google Workspace: Admin console, Security, API controls, Manage App Access, Trusted); null where the link is not the provider's own page with this server's app. googleAppName is the name Google's consent screen and Admin console show that app by (this server's setting), which may differ from the Brand's; null beside a null clientId and for Outlook. available is false, with no link, where this server offers none for the provider.",
         input: z::object([("provider", z::enumeration(&["gmail", "outlook"])), ("googleWorkspace", z::boolean().optional())]),
         output: z::object([("available", z::boolean()), ("url", z::string().nullable()), ("sendOnly", z::boolean()), ("clientId", z::string().nullable()), ("googleAppName", z::string().nullable())]),
         tables: vec![],
@@ -547,7 +658,7 @@ pub fn mailbox_tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "mailboxes.update",
         title: "Share or keep private a mailbox",
-        description: "Makes a mailbox shared, so the Sub-account's staff see its conversations with Contacts by their Role, or private again. Only the mailbox's owner may.",
+        description: "Makes a mailbox shared, so the Sub-account's staff see its conversations with Contacts by their Role and answer them from its address, or private again. Only the mailbox's owner may.",
         input: z::object([("id", id()), ("visibility", z::enumeration(&["private", "shared"]).optional())]),
         output: mailbox(),
         tables: vec!["email_mailboxes"],
@@ -573,13 +684,22 @@ pub fn mailbox_tools() -> Vec<Tool> {
     let status_tool = record_tool(Tool {
         name: "mailboxes.sync-status",
         title: "Read a mailbox's sync state",
-        description: "Reads whether a mailbox is syncing, up to date, behind, waiting to be reconnected or stopped, when it last synced, and how many messages wait. A mailbox that only sends (signed in through a relay) is never synced: its state is send-only, and replies stay in the mailbox.",
+        description: "Reads whether a mailbox is syncing, up to date, behind, waiting to be reconnected or stopped, when it last synced, and how many messages wait. leftOut, for its owner only, names who wrote to it and is in no conversation: not a Contact, or refused for the reason given (mailboxes.add-sender adds them). When people share the mailbox, someone new who writes to it becomes a Contact with a conversation, so only newsletters, automatic mail and mail from before it was connected are left out. A mailbox that only sends (signed in through a relay) is never synced: its state is send-only, and replies stay in the mailbox.",
         input: z::object([("id", id())]),
         output: z::object([
             ("mailboxId", id()),
             ("state", z::enumeration(&["syncing", "up-to-date", "behind", "needs-reconnect", "stopped", "send-only"])),
             ("lastSyncAt", z::bounded_instant().nullable()),
             ("backlog", z::number().int().nonnegative()),
+            (
+                "leftOut",
+                z::array(z::object([
+                    ("address", z::string()),
+                    ("emails", z::number().int().positive()),
+                    ("lastAt", z::bounded_instant()),
+                    ("refused", z::string().nullable()),
+                ])),
+            ),
         ]),
         tables: vec![],
         action_class: ActionClass::Read,
@@ -588,11 +708,26 @@ pub fn mailbox_tools() -> Vec<Tool> {
         handler: handler(sync_status),
         ..Tool::default()
     });
+    let add_sender_tool = record_tool(Tool {
+        name: "mailboxes.add-sender",
+        title: "Add someone who wrote to a mailbox as a Contact",
+        description: "Adds someone mailboxes.sync-status lists in leftOut as a Contact and brings the emails they sent to the mailbox into their conversation, within a minute. Only the mailbox's owner may.",
+        input: z::object([("id", id()), ("address", z::string().min(1).max(320))]),
+        output: z::object([("contactId", id()), ("emails", z::number().int().nonnegative())]),
+        tables: vec!["email_mailboxes", "email_mailbox_mail"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("Delete the Contact to take them and their conversation out again."),
+        permission: send(),
+        includes: vec!["contacts.upsert", "contacts.list"],
+        examples: vec![json!({ "id": EXAMPLE_ID, "address": "ana@example.com" })],
+        handler: handler(add_sender),
+        ..Tool::default()
+    });
     let disconnect_tool = record_tool(Tool {
         name: "mailboxes.disconnect",
         title: "Disconnect a mailbox",
-        description: "Disconnects a mailbox, by its owner or an Admin: the mail-sync service drops its sign-in and stops syncing, so it cannot be undone; sign in again to reconnect. Email sent from our inbox always stays. Synced mail in a thread with a Contact is kept (the default; it then shows to staff by their Role) or deleted; other synced mail is deleted. An agent choosing delete needs a person's approval.",
-        input: z::object([("id", id()), ("syncedMail", z::enumeration(&["keep", "delete"]).default(json!("keep")))]),
+        description: "Disconnects a mailbox, by its owner or an Admin: the mail-sync service drops its sign-in and stops syncing, so it cannot be undone; sign in again to reconnect. A private mailbox is disconnected by itself when its owner is removed or stops working in the Sub-account, and its mail stays private; a shared one stays connected. Email sent from our inbox always stays. Synced mail in a thread with a Contact is kept (it then shows to staff by their Role) or deleted, as syncedMail says: a private mailbox is refused without it, so ask the person which; a shared one keeps its mail by default. Other synced mail is deleted. Nothing is deleted at the mail provider. An agent choosing delete needs a person's approval.",
+        input: z::object([("id", id()), ("syncedMail", z::enumeration(&["keep", "delete"]).optional().describe("Required for a private mailbox: keep, and the team can read it, or delete. A shared one keeps its mail unless you say delete."))]),
         output: mailbox().extend([("kept", z::number().int().nonnegative()), ("deleted", z::number().int().nonnegative())]),
         tables: vec!["email_mailboxes", "email_mailbox_mail"],
         action_class: ActionClass::Irreversible,
@@ -615,9 +750,10 @@ pub fn mailbox_tools() -> Vec<Tool> {
         principals: vec![PrincipalKind::System],
         permission: send(),
         on_events: vec![DISCONNECTED],
+        when_paused: Some(WhenPaused::Hold),
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": DISCONNECTED, "recordKind": MAILBOX.kind, "recordId": EXAMPLE_ID })],
         handler: handler(release),
         ..Tool::default()
     });
-    vec![connect_tool, link_tool, update_tool, list_tool, status_tool, disconnect_tool, release_tool]
+    vec![connect_tool, link_tool, update_tool, list_tool, status_tool, add_sender_tool, disconnect_tool, release_tool]
 }

@@ -11,9 +11,6 @@ use madops_base_core::visibility::RecordVisibility;
 
 use crate::overlay::{Overlay, Reader};
 
-pub const SEES_EVERYTHING: RecordVisibility = RecordVisibility { viewer_id: None, only_assigned: false, hidden_fields: Vec::new(), modules_off: None, record_ids: None, sub_accounts: None };
-pub const SEES_NOTHING: RecordVisibility = RecordVisibility { viewer_id: None, only_assigned: true, hidden_fields: Vec::new(), modules_off: None, record_ids: None, sub_accounts: None };
-
 pub fn sees_nothing(visibility: &RecordVisibility) -> bool {
     madops_base_core::visibility::is_blind(visibility)
 }

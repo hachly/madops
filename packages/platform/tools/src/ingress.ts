@@ -4,7 +4,6 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ProviderConnection } from '@mados/db';
-import type * as z from 'zod';
 import type { IngressQuota, IngressRequest, SignedIngress, VerifiedEvent } from './define-tool.ts';
 
 export const SIGNED_TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000;
@@ -101,15 +100,3 @@ export function hmacIngress<I, O>(options: HmacIngressOptions<I, O>): SignedIngr
   return ingress;
 }
 
-export function twilioSignatureMatches<T>(params: unknown, signature: string, secrets: readonly string[], options: { urls: readonly string[]; schema: z.ZodType<T> }): T | null {
-  if (params === null || typeof params !== 'object' || Array.isArray(params)) return null;
-  const fields = Object.entries(params as Record<string, unknown>);
-  if (!fields.every((field): field is [string, string] => typeof field[1] === 'string')) return null;
-  const parsed = options.schema.safeParse(params);
-  if (!parsed.success) return null;
-  const signed = fields
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([name, value]) => `${name}${value}`)
-    .join('');
-  return options.urls.some((url) => signatureMatches(url + signed, signature, secrets, { algorithm: 'sha1', encoding: 'base64' })) ? parsed.data : null;
-}

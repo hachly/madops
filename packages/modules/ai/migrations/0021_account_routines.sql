@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none every row the release before writes names a Sub-account and a UUIDv7 id, so it passes the new keys as it passed the old one, and a run it writes names a Routine of its own place as before
-
 ALTER TABLE ai_routine_runs DROP CONSTRAINT ai_routine_runs_sub_account_id_account_id_routine_id_fkey;
 
 ALTER TABLE ai_routines DROP CONSTRAINT ai_routines_pkey;

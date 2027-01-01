@@ -29,17 +29,7 @@ interface SeedFile {
 const BUILT_IN = ['Owner', 'Admin', 'User'] as const;
 
 export function seedFile(root: string = workspaceRoot()): SeedFile {
-  return JSON.parse(readFileSync(path.join(root, 'acceptance', 'seed.json'), 'utf8')) as SeedFile;
-}
-
-export function seededSenders(root: string = workspaceRoot()): ReadonlyMap<string, string> {
-  const cast = (JSON.parse(readFileSync(path.join(root, 'acceptance', 'seed.json'), 'utf8')) as { cast?: { sendingDomains?: { subAccount: string; senders?: string[] }[] } }).cast;
-  const out = new Map<string, string>();
-  for (const domain of cast?.sendingDomains ?? []) {
-    const sender = domain.senders?.[0];
-    if (sender !== undefined && !out.has(domain.subAccount)) out.set(domain.subAccount, sender);
-  }
-  return out;
+  return JSON.parse(readFileSync(path.join(root, 'tests', 'seed.json'), 'utf8')) as SeedFile;
 }
 
 export function slug(name: string): string {

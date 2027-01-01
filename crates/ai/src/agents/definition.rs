@@ -5,44 +5,79 @@
 use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::js::js_keys;
 use madops_base::json::{js_cmp, stringify};
-use madops_base::shared::network::{is_ip_address, is_public_address};
-use madops_base::shared::wall_clock::{add_days, date_of, instant_at, weekday_of};
-use madops_base::z::{self, Schema};
+use madops_base::shared::open_hours::WeeklyHours;
+use madops_base::z::{self, PathItem, Schema};
 use serde_json::{Map, Value, json};
 
+use crate::models::TEXT_LEVELS;
 use crate::shapes::js_trim;
 
+pub const KNOWLEDGE: &str = "knowledge";
+pub const CODE_SEND: &str = "live-ai-agents.verify.send-code";
+pub const CODE_CHECK: &str = "live-ai-agents.verify.check-code";
+pub const STOP_WRITING: &str = "conversations.stop-writing";
+
+pub fn stops_writing(call: &Value) -> bool {
+    call["tool"] == STOP_WRITING && call["outcome"] != "refused" && stops_here(&call["input"])
+}
+
+pub fn stops_here(input: &Value) -> bool {
+    input["stop"].as_array().is_none_or(|stop| stop.is_empty() || stop.contains(&json!("conversation")))
+}
+
+pub const FORM_ANSWERS: &str = "sites.submissions.of-contact";
+pub const OPPORTUNITY_UPDATE: &str = "opportunities.customer.update";
+
+pub const HAND_OFF: &str = "live-ai-agents.handoff";
+
+pub fn hands_off(def: &Value) -> bool {
+    def["handoff"]["on"].as_bool().unwrap_or_else(|| set_up(def))
+}
+
+fn set_up(def: &Value) -> bool {
+    let set = &def["handoff"];
+    let flow = &def["instructions"]["flow"];
+    let steps = flow["steps"].as_array().filter(|_| flow["off"] != true);
+    set["userId"].is_string() || !strings(&set["agentIds"]).is_empty() || set["ticket"].is_object() || steps.is_some_and(|steps| steps.iter().any(|step| step["kind"] == "handoff"))
+}
+
+pub const COMES_WITH: [(&str, Option<&str>); 13] = [
+    (HAND_OFF, None),
+    (STOP_WRITING, None),
+    (FORM_ANSWERS, None),
+    ("knowledge-bases.search", Some(KNOWLEDGE)),
+    ("calendars.slots.list", Some("calendars.bookings.create")),
+    ("calendars.slots.list", Some("calendars.bookings.reschedule")),
+    ("calendars.bookings.list", Some("calendars.bookings.create")),
+    ("calendars.bookings.list", Some("calendars.bookings.reschedule")),
+    ("calendars.bookings.list", Some("calendars.bookings.cancel")),
+    ("calendars.bookings.details-link", Some("calendars.bookings.create")),
+    ("calendars.bookings.reschedule", Some("calendars.bookings.create")),
+    ("calendars.waitlist.join", Some("calendars.bookings.create")),
+    ("calendars.waitlist.leave", Some("calendars.bookings.create")),
+];
+
 pub fn agent_reach(tools: &[String], has_knowledge: bool) -> Vec<String> {
+    let brought = |with: Option<&str>| with.is_none_or(|w| if w == KNOWLEDGE { has_knowledge } else { tools.iter().any(|t| t == w) });
     let mut reach: Vec<String> = Vec::new();
-    let add = |reach: &mut Vec<String>, name: &str| {
-        if !reach.iter().any(|r| r == name) {
-            reach.push(name.to_owned());
+    for tool in tools.iter().map(String::as_str).chain(COMES_WITH.iter().filter(|(_, with)| brought(*with)).map(|(tool, _)| *tool)) {
+        if !reach.iter().any(|r| r == tool) {
+            reach.push(tool.to_owned());
         }
-    };
-    for tool in tools {
-        add(&mut reach, tool);
     }
-    let has = |reach: &Vec<String>, name: &str| reach.iter().any(|r| r == name);
-    add(&mut reach, "live-ai-agents.handoff");
-    if has_knowledge {
-        add(&mut reach, "knowledge-bases.search");
-    }
-    if has(&reach, "calendars.bookings.create") || has(&reach, "calendars.bookings.reschedule") {
-        add(&mut reach, "calendars.slots.list");
-    }
-    if tools.iter().any(|t| t == "calendars.bookings.reschedule" || t == "calendars.bookings.cancel") {
-        add(&mut reach, "calendars.bookings.list");
-    }
-    if has(&reach, "calendars.bookings.create") {
-        add(&mut reach, "calendars.bookings.details-link");
-    }
-    if has(&reach, "calendars.bookings.create") {
-        add(&mut reach, "calendars.bookings.reschedule");
+    if ["calendars.bookings.create", "calendars.bookings.reschedule", "calendars.bookings.cancel", "contacts.update"].iter().any(|t| reach.iter().any(|r| r == t)) {
+        reach.extend([CODE_SEND, CODE_CHECK].into_iter().filter(|t| !tools.iter().any(|r| r == t)).map(str::to_owned));
     }
     reach
 }
 
-pub const LIVE_AGENT_TOOLS: [&str; 15] = [
+pub fn reach_of(def: &Value, has_knowledge: bool) -> Vec<String> {
+    let mut reach = agent_reach(&strings(&def["tools"]), has_knowledge);
+    reach.retain(|tool| tool != HAND_OFF || hands_off(def));
+    reach
+}
+
+pub const LIVE_AGENT_TOOLS: [&str; 16] = [
     "conversations.send",
     "knowledge-bases.search",
     "calendars.slots.list",
@@ -58,13 +93,41 @@ pub const LIVE_AGENT_TOOLS: [&str; 15] = [
     "records.tags.add",
     "records.tags.remove",
     "workflows.enrol",
+    OPPORTUNITY_UPDATE,
 ];
 
-pub const PRIVATE_READS: [&str; 1] = ["calendars.bookings.list"];
+pub const CHANGES_ON_FILE: [&str; 3] = ["contacts.update", "records.tags.remove", OPPORTUNITY_UPDATE];
+
+const PICKED_FOR: [(&str, &str); 7] = [
+    ("contacts.update", "settableFields"),
+    (OPPORTUNITY_UPDATE, "settableFields"),
+    ("records.tags.add", "settableTags"),
+    ("records.tags.remove", "settableTags"),
+    ("workflows.enrol", "workflowIds"),
+    ("calendars.slots.list", "calendarIds"),
+    ("calendars.bookings.create", "calendarIds"),
+];
+
+pub fn nothing_picked(def: &Value, tool: &str) -> Option<&'static str> {
+    let none = |list: &str| if list == "settableFields" { settable_by(def, tool).is_empty() } else { def[list].as_array().is_none_or(Vec::is_empty) };
+    PICKED_FOR.iter().find(|(t, list)| *t == tool && none(list)).map(|(_, list)| *list)
+}
+
+pub fn settable_by(def: &Value, tool: &str) -> Vec<String> {
+    let mut all = strings(&def["settableFields"]);
+    all.retain(|key| key.starts_with(ON_OPPORTUNITY) == (tool == OPPORTUNITY_UPDATE));
+    all.into_iter().map(|key| key.strip_prefix(ON_OPPORTUNITY).map(str::to_owned).unwrap_or(key)).collect()
+}
+
+pub const PRIVATE_READS: [&str; 2] = ["calendars.bookings.list", FORM_ANSWERS];
+
+pub const ON_OPPORTUNITY: &str = "opportunity.";
+pub const SETTABLE_OPPORTUNITY_FIELDS: [&str; 2] = ["value", "expectedCloseDate"];
 
 pub const STANDARD_FIELDS: [&str; 11] = ["firstName", "lastName", "email", "phone", "city", "companyName", "dateOfBirth", "address", "timeZone", "type", "source"];
 
-pub const VOICE_ENGINES: [&str; 13] = [
+pub const VOICE_ENGINES: [&str; 14] = [
+    "gemini-live-1",
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
     "gemini-3.1-flash-live",
@@ -79,39 +142,45 @@ pub const VOICE_ENGINES: [&str; 13] = [
     "pipeline-elevenlabs-v4-turbo",
     "pipeline-elevenlabs-v4",
 ];
-pub const PIPELINE_HEARING: [&str; 3] = ["gemini-transcribe", "chirp-3", "deepgram-flux"];
-pub const PIPELINE_BRAINS: [&str; 4] = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.6-flash"];
+pub const PIPELINES: [&str; 6] = ["pipeline-elevenlabs-v4-turbo", "pipeline-elevenlabs-v4", "pipeline-fish", "pipeline-gemini-flash-tts", "pipeline-gemini-tts", "pipeline"];
+pub const PIPELINE_HEARING: [&str; 5] = ["fish-transcribe", "gemini-transcribe", "elevenlabs-scribe", "chirp-3", "deepgram-flux"];
+const KNOWN_HEARING: [&str; 3] = ["gemini-transcribe", "chirp-3", "deepgram-flux"];
+pub const PIPELINE_BRAINS: [&str; 3] = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"];
+pub const RETIRED_BRAIN: &str = "gemini-3.6-flash";
 pub const DEFAULT_VOICE_ENGINE: &str = "pipeline";
 pub const DEFAULT_PIPELINE_HEARING: &str = "chirp-3";
 pub const DEFAULT_PIPELINE_BRAIN: &str = "gemini-3.8-flash";
 pub const NEW_AGENTS_START_ON_RECOMMENDED_PARTS: bool = true;
 pub const RECOMMENDED_ENGINE: &str = "pipeline-elevenlabs-v4-turbo";
 pub const RECOMMENDED_HEARING: &str = "deepgram-flux";
-pub const RECOMMENDED_BRAIN: &str = "gemini-3.6-flash";
+pub const RECOMMENDED_BRAIN: &str = "gemini-3.5-flash-lite";
 
 pub fn definition_schema() -> Schema {
     z::object([
         ("greeting", z::string().nullable()),
         ("instructions", crate::schemas::instructions_2()),
         ("model", z::string()),
+        ("thinking", z::enumeration(&TEXT_LEVELS).nullable().optional()),
         ("ownKeyId", z::uuid().nullable()),
         ("knowledgeBaseIds", z::array(z::uuid())),
         ("tools", z::array(z::string())),
         ("calendarIds", z::array(z::uuid())),
         ("workflowIds", z::array(z::uuid())),
-        ("httpActions", crate::schemas::http_actions_2()),
         ("textActions", crate::schemas::text_actions_2()),
         ("settableFields", z::array(z::string())),
         ("settableTags", z::array(z::string())),
         ("visibleFields", z::array(z::string())),
         ("choices", z::array(z::object([("name", z::string().min(1).max(200)), ("options", z::array(z::string().min(1).max(200)).max(20))]))),
         ("handoff", crate::schemas::handoff_2()),
-        ("workingHours", crate::schemas::working_hours().nullable()),
+        ("workingHours", crate::schemas::working_hours(madops_base::shared::wall_clock::known_time_zone()).nullable()),
         ("outsideHours", z::enumeration(&["reply", "silent"])),
         ("mode", z::enumeration(&["auto", "suggest"])),
         ("followUps", crate::schemas::follow_ups_2().nullable()),
         ("voice", crate::schemas::voice().nullable()),
         ("knowledgeOnly", z::boolean().optional()),
+        ("backAfterMinutes", crate::schemas::back_after().optional()),
+        ("afterCall", crate::schemas::after_call().nullable().optional()),
+        ("transfer", crate::schemas::transfer().nullable().optional()),
     ])
 }
 
@@ -131,6 +200,9 @@ pub fn record_field(key: &str) -> Option<(String, String)> {
     Some((String::from_utf16_lossy(&units[..at]), String::from_utf16_lossy(&units[at + 1..])))
 }
 
+pub const OPPORTUNITY: &str = "opportunity";
+pub const OPPORTUNITY_FIELDS: [&str; 4] = ["name", "stageId", "value", "expectedCloseDate"];
+
 pub fn is_record_field(key: &str) -> bool {
     record_field(key).is_some()
 }
@@ -140,12 +212,12 @@ pub fn empty_definition(model: &str) -> Value {
         "greeting": null,
         "instructions": { "prompt": null, "flow": null, "goals": [] },
         "model": model,
+        "thinking": null,
         "ownKeyId": null,
         "knowledgeBaseIds": [],
         "tools": [],
         "calendarIds": [],
         "workflowIds": [],
-        "httpActions": [],
         "textActions": [],
         "settableFields": [],
         "settableTags": [],
@@ -157,7 +229,14 @@ pub fn empty_definition(model: &str) -> Value {
         "mode": "auto",
         "followUps": null,
         "voice": null,
+        "afterCall": null,
     })
+}
+
+pub const AFTER_CALL_FIELDS: [&str; 7] = ["name", "phone", "email", "address", "city", "companyName", "dateOfBirth"];
+
+pub fn usual_after_call() -> Value {
+    json!({ "fields": (AFTER_CALL_FIELDS[..3]).iter().map(|key| json!({ "key": key, "hint": null })).collect::<Vec<_>>(), "workflowId": null })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,7 +290,7 @@ pub fn apply_change(base: &Value, change: &Value, problems: &mut Vec<Problem>) -
         }
         next.insert("instructions".into(), Value::Object(instructions));
     }
-    for key in ["model", "ownKeyId"] {
+    for key in ["model", "thinking", "ownKeyId"] {
         if let Some(v) = given(key) {
             next.insert(key.into(), v.clone());
         }
@@ -221,10 +300,11 @@ pub fn apply_change(base: &Value, change: &Value, problems: &mut Vec<Problem>) -
             next.insert(key.into(), unique(v));
         }
     }
-    for key in ["httpActions", "textActions"] {
-        if let Some(v) = given(key) {
-            next.insert(key.into(), v.clone());
-        }
+    if strings(&next["tools"]).iter().any(|t| t == HAND_OFF) && !strings(&base["tools"]).iter().any(|t| t == HAND_OFF) {
+        next["handoff"]["on"] = json!(true);
+    }
+    if let Some(v) = given("textActions") {
+        next.insert("textActions".into(), v.clone());
     }
     if let Some(v) = given("settableFields") {
         next.insert("settableFields".into(), unique(v));
@@ -236,11 +316,20 @@ pub fn apply_change(base: &Value, change: &Value, problems: &mut Vec<Problem>) -
     if let Some(v) = given("visibleFields") {
         next.insert("visibleFields".into(), unique(v));
     }
+    if let Some(v) = given("afterCall") {
+        next.insert("afterCall".into(), v.clone());
+    }
+    if let Some(v) = given("transfer") {
+        next.insert("transfer".into(), v.clone());
+    }
     if let Some(v) = given("choices") {
         next.insert("choices".into(), v.clone());
     }
     if let Some(h) = given("handoff") {
         let mut handoff = object(&next["handoff"]);
+        if let Some(on) = h.get("on") {
+            handoff.insert("on".into(), on.clone());
+        }
         if let Some(user) = h.get("userId") {
             handoff.insert("userId".into(), user.clone());
         }
@@ -252,7 +341,7 @@ pub fn apply_change(base: &Value, change: &Value, problems: &mut Vec<Problem>) -
         }
         next.insert("handoff".into(), Value::Object(handoff));
     }
-    for key in ["workingHours", "outsideHours", "mode", "knowledgeOnly"] {
+    for key in ["workingHours", "outsideHours", "mode", "knowledgeOnly", "backAfterMinutes"] {
         if let Some(v) = given(key) {
             next.insert(key.into(), v.clone());
         }
@@ -271,7 +360,19 @@ pub fn apply_change(base: &Value, change: &Value, problems: &mut Vec<Problem>) -
             next.insert("followUps".into(), json!({ "after": f["after"], "max": f["max"], "purpose": purpose }));
         }
     }
-    Value::Object(next)
+    let mut next = Value::Object(next);
+    if given("handoff").is_none_or(|h| h.get("on").is_none()) {
+        match (set_up(base), set_up(&next), next["handoff"]["on"].as_bool()) {
+            (true, false, None) => next["handoff"]["on"] = json!(false),
+            (false, true, Some(false)) => {
+                if let Some(handoff) = next["handoff"].as_object_mut() {
+                    handoff.shift_remove("on");
+                }
+            }
+            _ => {}
+        }
+    }
+    next
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -292,16 +393,6 @@ pub fn own_problems(def: &Value, approved_models: &[String]) -> Vec<Problem> {
     if !approved_models.iter().any(|m| m == model) {
         problems.push(Problem::new("model", format!("{model} is not on the approved list. Choose one of: {}.", approved_models.join(", "))));
     }
-    let http: Vec<Value> = def["httpActions"].as_array().cloned().unwrap_or_default();
-    for (n, action) in http.iter().enumerate() {
-        if let Some(why) = http_address_problem(action["url"].as_str().unwrap_or_default()) {
-            problems.push(Problem::new(format!("httpActions.{n}.url"), why));
-        }
-        let first = http.iter().position(|a| a["key"] == action["key"]);
-        if http.iter().filter(|a| a["key"] == action["key"]).count() > 1 && first != Some(n) {
-            problems.push(Problem::new(format!("httpActions.{n}.key"), format!("Two HTTP actions share the key {}.", action["key"].as_str().unwrap_or_default())));
-        }
-    }
     let texts: Vec<Value> = def["textActions"].as_array().cloned().unwrap_or_default();
     for (n, action) in texts.iter().enumerate() {
         let first = texts.iter().position(|a| a["key"] == action["key"]);
@@ -320,27 +411,10 @@ pub fn own_problems(def: &Value, approved_models: &[String]) -> Vec<Problem> {
     problems
 }
 
-pub fn http_address_problem(url: &str) -> Option<String> {
-    let Some(parsed) = madops_base::front::start::whatwg_url(url) else {
-        return Some(format!("{url} is not a web address; that address is not allowed."));
-    };
-    if parsed.protocol != "https:" {
-        return Some(format!("{url} is not https; that address is not allowed. HTTP actions reach public https addresses only."));
-    }
-    let authority = parsed.href.strip_prefix("https://").unwrap_or_default();
-    let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') {
-        return Some("An address with a user name or password in it is not allowed.".to_owned());
-    }
-    let bare = parsed.hostname.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(&parsed.hostname);
-    let host = madops_base::shared::js::to_lower(bare);
-    if is_ip_address(&host) && !is_public_address(&host, &[]) {
-        return Some(format!("{host} is on a private network; that address is not allowed."));
-    }
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".internal") || host.ends_with(".local") || !host.contains('.') {
-        return Some(format!("{host} is not a public host; that address is not allowed."));
-    }
-    None
+pub fn missing_instructions(def: &Value) -> Vec<Problem> {
+    let i = &def["instructions"];
+    let written = i["prompt"].as_str().is_some_and(|p| !p.trim().is_empty()) || i["flow"]["steps"].as_array().is_some_and(|s| !s.is_empty());
+    if written { Vec::new() } else { vec![Problem::new("instructions.prompt", "Fill in the Instructions: what this agent does and how it answers.")] }
 }
 
 pub fn flow_problems(def: &Value) -> Vec<Problem> {
@@ -412,26 +486,8 @@ pub fn stable(value: &Value) -> String {
     }
 }
 
-const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-
 pub fn is_open(hours: Option<&Value>, at: i64) -> bool {
-    let Some(hours) = hours.filter(|h| !h.is_null()) else { return true };
-    let zone = hours["timeZone"].as_str().unwrap_or_default();
-    let date = date_of(at, zone).to_string();
-    let exception = hours["exceptions"].as_array().into_iter().flatten().find(|e| e["date"].as_str() == Some(date.as_str()));
-    let windows: Vec<Value> = match exception {
-        Some(e) => e["windows"].as_array().cloned().unwrap_or_default(),
-        None => {
-            let day = weekday_of(&date).and_then(|d| DAYS.get(d as usize).copied());
-            hours["weekly"].as_array().into_iter().flatten().find(|d| day.is_some_and(|day| d["day"] == day)).and_then(|d| d["windows"].as_array().cloned()).unwrap_or_default()
-        }
-    };
-    windows.iter().any(|w| {
-        let opens = instant_at(&date, w["opens"].as_str().unwrap_or_default(), zone);
-        let closes_at = w["closes"].as_str().unwrap_or_default();
-        let closes = if closes_at == "24:00" { instant_at(&add_days(&date, 1).to_string(), "00:00", zone) } else { instant_at(&date, closes_at, zone) };
-        at >= opens && at < closes
-    })
+    hours.is_none_or(|h| h.is_null() || WeeklyHours::from_value(h).is_open(at))
 }
 
 pub fn silence_ms(s: &Value) -> i64 {
@@ -444,15 +500,85 @@ pub fn silence_ms(s: &Value) -> i64 {
         }
 }
 
+const PICKED: &str = "picked";
+const STAND_INS: [(&str, &[&str], &str); 3] = [("engine", &VOICE_ENGINES, "gemini-3.8-live"), ("hearing", &KNOWN_HEARING, DEFAULT_PIPELINE_HEARING), ("brain", &PIPELINE_BRAINS, RECOMMENDED_BRAIN)];
+
+pub fn stored_definition(def: &Value) -> Value {
+    let mut out = def.clone();
+    let Some(voice) = out.get_mut("voice").and_then(Value::as_object_mut) else { return out };
+    let mut picked = Map::new();
+    for (key, known, stand_in) in STAND_INS {
+        if let Some(id) = voice.get(key).filter(|id| id.as_str().is_some_and(|id| !known.contains(&id))).cloned() {
+            voice.insert(key.to_owned(), json!(stand_in));
+            picked.insert(key.to_owned(), id);
+        }
+    }
+    if !picked.is_empty() {
+        voice.insert(PICKED.to_owned(), Value::Object(picked));
+    }
+    out
+}
+
+fn drop_at(value: &mut Value, path: &[PathItem], empty: &Value) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let parent = parents.iter().try_fold(&mut *value, |at, step| match step {
+        PathItem::Key(key) => at.get_mut(key.as_str()),
+        PathItem::Index(n) => at.get_mut(*n),
+    });
+    let gone = match (parent, last) {
+        (Some(Value::Object(map)), PathItem::Key(key)) => match empty.get(key.as_str()).filter(|_| parents.is_empty()) {
+            Some(usual) => map.insert(key.clone(), usual.clone()).is_some(),
+            None => map.shift_remove(key.as_str()).is_some(),
+        },
+        (Some(Value::Array(list)), PathItem::Index(n)) if *n < list.len() => {
+            list.remove(*n);
+            true
+        }
+        _ => false,
+    };
+    if !gone {
+        drop_at(value, parents, empty);
+    }
+}
+
 pub fn read_definition(stored: &Value, model: &str) -> Value {
-    let mut merged = object(&empty_definition(model));
+    let empty = empty_definition(model);
+    let mut merged = object(&empty);
     if let Some(stored) = stored.as_object() {
         for (k, v) in stored {
             merged.insert(k.clone(), v.clone());
         }
     }
-    if merged.get("model").and_then(Value::as_str) == Some("gemini-3.8-flash") {
-        merged.insert("model".into(), json!(model));
+    let replaced = match merged.get("model").and_then(Value::as_str).filter(|_| stored.get("thinking").is_none()) {
+        Some("gemini-3.8-flash") => Some(model),
+        Some("gpt-5-mini") => Some("gpt-6.1-terra"),
+        Some("claude-haiku-4-5") => Some("claude-haiku-5-5"),
+        _ => None,
+    };
+    if let Some(replaced) = replaced {
+        merged.insert("model".into(), json!(replaced));
     }
-    definition_schema().parse(&Value::Object(merged)).unwrap_or_else(|_| empty_definition(model))
+    if let Some(Value::Object(voice)) = merged.get_mut("voice") {
+        if let Some(Value::Object(picked)) = voice.shift_remove(PICKED) {
+            voice.extend(picked.into_iter().filter(|(key, _)| STAND_INS.iter().any(|(k, ..)| k == key)));
+        }
+        if voice.get("brain").is_some_and(|b| *b == RETIRED_BRAIN) {
+            voice.insert("brain".into(), json!(RECOMMENDED_BRAIN));
+        }
+    }
+    let schema = definition_schema();
+    let mut value = Value::Object(merged);
+    loop {
+        let issues = match schema.parse(&value) {
+            Ok(read) => return read,
+            Err(issues) => issues,
+        };
+        let before = value.clone();
+        if let Some(issue) = issues.first() {
+            drop_at(&mut value, &issue.path, &empty);
+        }
+        if value == before {
+            return empty;
+        }
+    }
 }

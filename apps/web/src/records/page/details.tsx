@@ -4,7 +4,7 @@
 
 import { Avatar, Button, Icon, Input, Notice, Popover, PopoverContent, PopoverTrigger, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, Tag, cn } from '@mados/ui';
 import { AppLink } from '../../account/parts.tsx';
-import { ContactGeneral } from './contact-general.tsx';
+import { CompanyAddress, ContactGeneral } from './contact-general.tsx';
 import { ChevronDown, EyeOff, History, Plus, Search, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useApi, useNamedToolQuery, useToolQuery, type Query } from '../../api/api-context.tsx';
@@ -16,30 +16,16 @@ import { IfMay, mayShow, useMay } from '../../shared/may.tsx';
 import { PersonName, PersonPicker, usePeople } from '../../shared/people.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { kindWord, sharedTool } from '../kinds.ts';
-import type { CustomField, RecordKindConfig, RecordRow, TagRef } from '../types.ts';
-import { undoEntry } from '../undo.ts';
-import { isEmpty, type FieldRef } from '../values.tsx';
+import { PickedFile, uploadOf } from '../field-files.tsx';
+import { conditionHolds } from '../new-fields.tsx';
+import type { RecordKindConfig, RecordRow, TagRef } from '../types.ts';
+import type { FieldRef } from '../values.tsx';
 import { Editable } from './editable.tsx';
 import { useChange } from './side-cards.tsx';
+import { useUndo } from '../../shared/act.tsx';
 
 interface Layout {
   folders: { id: string; hidden: boolean }[];
-}
-
-function conditionHolds(field: CustomField, fields: readonly CustomField[], row: RecordRow): boolean {
-  const condition = field.condition;
-  if (!condition) return true;
-  const other = fields.find((f) => f.id === condition.fieldId);
-  if (!other) return false;
-  const value = row.fields[other.key];
-  switch (condition.op) {
-    case 'not_empty':
-      return !isEmpty(value) && value !== false;
-    case 'more_than':
-      return typeof value === 'number' && typeof condition.value === 'number' && value > condition.value;
-    default:
-      return JSON.stringify(value) === JSON.stringify(condition.value);
-  }
 }
 
 function updateInput(ref: FieldRef, value: unknown): Record<string, unknown> {
@@ -71,29 +57,23 @@ export function useRecordEditing(kind: RecordKindConfig, recordId: string): Reco
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
+  const undo = useUndo();
   const getKey = `${kind.tools.get} ${JSON.stringify({ id: recordId })}`;
   const record = useNamedToolQuery<RecordRow>(kind.tools.get, { id: recordId });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [conflict, setConflict] = useState<string | null>(null);
   const row = record.data;
 
-  const saved_ = (id: string, entryId: string | null, message: string) => {
-    if (entryId === null) {
-      toast({ message });
-      return;
-    }
-    toast({
-      message,
-      actionLabel: t('records.undo'),
-      onAction: () =>
-        void undoEntry(api, entryId, kind.tools.update)
-          .then(async (undone) => {
-            api.cache.set(getKey, await api.callNamed<RecordRow>(kind.tools.get, { id }));
-            api.cache.invalidate(kind.tools.list);
-            toast({ message: undone.conflicts.length ? t('records.undoConflict', { reason: undone.conflicts.map((c) => c.reason).join(' ') }) : t('records.undone') });
-          })
-          .catch((error: Error) => toast({ message: error.message, tone: 'danger' })),
-    });
+  const reread = async () => {
+    await api.callNamed<RecordRow>(kind.tools.get, { id: recordId }).then(
+      (fresh) => api.cache.set(getKey, fresh, { supersedeRead: true }),
+      () => api.cache.invalidate(kind.tools.get),
+    );
+    api.cache.invalidate(kind.tools.list);
+  };
+
+  const saved_ = (entryId: string | null, message: string) => {
+    toast({ message, ...(entryId === null ? {} : { actionLabel: t('records.undo'), onAction: () => void undo([entryId], reread, kind.tools.update) }) });
   };
 
   const saveInput = async (input: Record<string, unknown>, field: string): Promise<boolean> => {
@@ -101,9 +81,9 @@ export function useRecordEditing(kind: RecordKindConfig, recordId: string): Reco
     setConflict(null);
     try {
       const { data: saved, entryId } = await api.changeNamed<RecordRow>(kind.tools.update, { id: row.id, version: row.version, ...input });
-      api.cache.set(getKey, saved, { supersedeRead: true });
+      api.cache.set(getKey, { ...row, ...saved }, { supersedeRead: true });
       api.cache.invalidate(kind.tools.list);
-      saved_(row.id, entryId, t('records.page.saved', { field }));
+      saved_(entryId, t('records.page.saved', { field }));
       return true;
     } catch (error) {
       if (error instanceof ToolCallError && error.fieldMessage('version')) {
@@ -127,10 +107,20 @@ export function useRecordEditing(kind: RecordKindConfig, recordId: string): Reco
     setConflict(null);
     api.cache.set(getKey, patched(row, ref, value));
     try {
-      const { data: saved, entryId } = await api.changeNamed<RecordRow>(kind.tools.update, { id: row.id, version: row.version, ...updateInput(ref, value) });
-      api.cache.set(getKey, saved, { supersedeRead: true });
+      let saved: RecordRow;
+      let entryId: string | null;
+      if (value instanceof File || value instanceof PickedFile) {
+        const fieldId = ref.source === 'custom' ? ref.field.id : '';
+        ({ entryId } =
+          value instanceof File
+            ? await api.change('records.files.upload', await uploadOf(row.id, value, { fieldId }))
+            : await api.change('records.files.attach', { fileId: value.id, recordId: row.id, fieldId }));
+        api.cache.invalidate('records.files.list');
+        saved = await api.callNamed<RecordRow>(kind.tools.get, { id: row.id });
+      } else ({ data: saved, entryId } = await api.changeNamed<RecordRow>(kind.tools.update, { id: row.id, version: row.version, ...updateInput(ref, value) }));
+      api.cache.set(getKey, { ...row, ...saved }, { supersedeRead: true });
       api.cache.invalidate(kind.tools.list);
-      saved_(row.id, entryId, t('records.page.saved', { field: ref.source === 'standard' ? t(ref.field.label) : ref.field.name }));
+      saved_(entryId, t('records.page.saved', { field: ref.source === 'standard' ? t(ref.field.label) : ref.field.name }));
     } catch (error) {
       api.cache.set(getKey, row);
       if (error instanceof ToolCallError) {
@@ -267,7 +257,7 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
   );
   const shown = folders.flatMap((folder) => {
     if (hiddenFolders.has(folder.id) && !showHidden) return [];
-    const inFolder = customFields.filter((f) => f.folderId === folder.id && (row ? conditionHolds(f, customFields, row) : true));
+    const inFolder = customFields.filter((f) => f.folderId === folder.id && (row ? conditionHolds(f, customFields, row.fields) : true));
     const refs = matching(
       folder.name,
       inFolder.map((field) => ({ source: 'custom' as const, field })),
@@ -288,10 +278,10 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
           {items(standard)}
         </Folder>
       ) : null}
-      {row && kind.kind === 'contact' && (needle === '' || t('records.contact.generalInfo').toLocaleLowerCase().includes(needle)) && (!onlyFilled || holdsValue(row['address']) || holdsValue(row['timeZone']) || holdsValue(row['emails']) || holdsValue(row['phones'])) ? (
+      {row && (kind.kind === 'contact' || kind.kind === 'company') && (needle === '' || t('records.contact.generalInfo').toLocaleLowerCase().includes(needle)) && (!onlyFilled || holdsValue(row['address']) || holdsValue(row['timeZone']) || holdsValue(row['emails']) || holdsValue(row['phones'])) ? (
         <Folder title={t('records.contact.generalInfo')} testId="folder-general-info" open={!folded.has('general')} onToggle={() => toggle('general')}>
           <div className="px-3 py-1.5">
-            <ContactGeneral readOnly={readOnly} row={row} onSave={editing.saveInput} />
+            {kind.kind === 'company' ? <CompanyAddress readOnly={readOnly} row={row} onSave={editing.saveInput} /> : <ContactGeneral readOnly={readOnly} row={row} onSave={editing.saveInput} />}
           </div>
         </Folder>
       ) : null}

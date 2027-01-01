@@ -8,7 +8,6 @@ use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::Method;
 use axum::response::Response;
-use futures::future::join_all;
 use madops_base::error::Error;
 use madops_base::front::{MAX_BODY_BYTES, Reply, log::report_error, routes::via_front, start::url_host};
 use madops_base::identity::crypto::{hex, hmac_sha256, random_bytes, same_bytes, sha256_hex};
@@ -23,6 +22,8 @@ use serde_json::{Value, json};
 
 use crate::http::{Kind, list, nonempty};
 use crate::service::{Service, SignIn};
+
+const MOST_AT_ONCE: usize = 8;
 
 impl Service {
     fn notice(&self, reference: &str) -> String {
@@ -47,11 +48,15 @@ impl Service {
 
     pub fn enqueue(&self, reference: &str) {
         let mut state = self.state.lock().unwrap();
-        state.queue.insert(reference.to_owned());
-        if state.pumping {
+        if state.in_flight.contains(reference) {
+            state.again.insert(reference.to_owned());
             return;
         }
-        state.pumping = true;
+        state.queue.insert(reference.to_owned());
+        if state.pumps == MOST_AT_ONCE {
+            return;
+        }
+        state.pumps += 1;
         state.tasks.retain(|task| !task.is_finished());
         let service = self.clone();
         state.tasks.push(tokio::spawn(async move { service.pump().await }));
@@ -60,28 +65,23 @@ impl Service {
     async fn pump(&self) {
         tokio::task::yield_now().await;
         loop {
-            let batch = {
+            let reference = {
                 let mut state = self.state.lock().unwrap();
-                if state.queue.is_empty() {
-                    state.pumping = false;
+                let Some(reference) = state.queue.shift_remove_index(0) else {
+                    state.pumps -= 1;
                     return;
-                }
-                let count = state.queue.len().min(8);
-                let batch: Vec<_> = state.queue.drain(..count).collect();
-                state.in_flight.extend(batch.iter().cloned());
-                batch
+                };
+                state.in_flight.insert(reference.clone());
+                reference
             };
-            join_all(batch.into_iter().map(|reference| async move {
-                if let Err(e) = self.notify(&reference).await {
-                    report_error("mail-sync", &e.to_string())
-                }
-                let mut state = self.state.lock().unwrap();
-                state.in_flight.remove(&reference);
-                if state.again.remove(&reference) {
-                    state.queue.insert(reference);
-                }
-            }))
-            .await;
+            if let Err(e) = self.notify(&reference).await {
+                report_error("mail-sync", &e.to_string())
+            }
+            let mut state = self.state.lock().unwrap();
+            state.in_flight.remove(&reference);
+            if state.again.remove(&reference) {
+                state.queue.insert(reference);
+            }
         }
     }
 

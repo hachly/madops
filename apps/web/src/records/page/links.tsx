@@ -9,7 +9,7 @@ import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { RecordPicker } from '../../shared/record-picker.tsx';
-import { companyKind, contactKind, customObjectKind, opportunityKind, projectKind, taskKind } from '../kinds.ts';
+import { companyKind, contactKind, customObjectKind, kindWord, opportunityKind, projectKind, taskKind } from '../kinds.ts';
 import type { RecordKindConfig } from '../types.ts';
 import { RecordLinkText, useChange } from './side-cards.tsx';
 
@@ -47,6 +47,19 @@ export function useKindConfigs(): (kind: string) => RecordKindConfig | null {
   }, [objects.data]);
 }
 
+interface Linkable {
+  id: string;
+  name: string;
+  other: RecordKindConfig;
+}
+
+function useAboutKinds(ask: boolean): Linkable[] {
+  const { t } = useApp();
+  const objects = useToolQuery('custom-objects.list', ask ? {} : null);
+  if (!ask) return [];
+  return [contactKind, companyKind, opportunityKind([]), ...(objects.data?.objects ?? []).map((o) => customObjectKind(o))].map((other) => ({ id: other.kind, name: kindWord(t, other, 'one'), other }));
+}
+
 export function otherSide(label: LinkLabel, kind: string): { kind: string; name: string } | null {
   if (label.fromKind === kind) return { kind: label.toKind, name: label.otherName };
   if (label.toKind === kind) return { kind: label.fromKind, name: label.name };
@@ -57,19 +70,26 @@ const STANDARD_COMPANY = { id: 'standard-contact-company', name: 'employee', oth
 
 export function AddLinkDialog({ open, recordId, kind, onClose, onAdded, canAdd, canLinkCompany }: { open: boolean; canAdd: boolean; canLinkCompany: boolean; recordId: string; kind: string; onClose: () => void; onAdded: () => void }) {
   const { t } = useApp();
+  const api = useApi();
   const change = useChange();
   const kindOf = useKindConfigs();
   const labels = useToolQuery('records.link-labels.list', open ? {} : null);
-  const fitting = (labels.data?.labels ?? []).filter((l) => otherSide(l, kind) !== null && kindOf(otherSide(l, kind)?.kind ?? '') !== null);
+  const abouts = useAboutKinds(open && kind === 'task' && canAdd);
   const joinsCompany = (l: { fromKind: string; toKind: string }) => [l.fromKind, l.toKind].sort().join() === 'company,contact';
-  const usable = canAdd ? [...fitting] : [];
-  if (canLinkCompany && labels.data && !usable.some(joinsCompany)) usable.push(STANDARD_COMPANY);
+  const joined: LinkLabel[] = canAdd ? [...(labels.data?.labels ?? [])] : [];
+  if (canLinkCompany && labels.data && !joined.some(joinsCompany)) joined.push(STANDARD_COMPANY);
+  const usable: Linkable[] = [
+    ...abouts,
+    ...joined.flatMap((l) => {
+      const side = otherSide(l, kind);
+      const other = side && kindOf(side.kind);
+      return side && other ? [{ id: l.id, name: side.name, other }] : [];
+    }),
+  ];
   const [labelId, setLabelId] = useState<string | null>(null);
   const [otherId, setOtherId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const label = usable.find((l) => l.id === labelId) ?? null;
-  const side = label ? otherSide(label, kind) : null;
-  const otherKind = side ? kindOf(side.kind) : null;
 
   const close = () => {
     setLabelId(null);
@@ -90,6 +110,21 @@ export function AddLinkDialog({ open, recordId, kind, onClose, onAdded, canAdd, 
         after: onAdded,
         onError: (refused) => {
           setError(refused.fieldMessage('companyId') ?? refused.message);
+          return true;
+        },
+      });
+      if (linked) close();
+      return;
+    }
+    if (abouts.includes(label)) {
+      const task = await api.call('tasks.get', { id: recordId });
+      const linked = await change({
+        tool: 'tasks.update',
+        input: { id: recordId, version: task.version, recordIds: [...(task.recordIds ?? []), otherId] },
+        done: t('records.related.added'),
+        after: () => api.cache.invalidate('tasks.get', 'tasks.list'),
+        onError: (refused) => {
+          setError(refused.fieldMessage('recordIds') ?? refused.message);
           return true;
         },
       });
@@ -129,15 +164,15 @@ export function AddLinkDialog({ open, recordId, kind, onClose, onAdded, canAdd, 
               <SelectContent>
                 {usable.map((l) => (
                   <SelectItem key={l.id} value={l.id}>
-                    {otherSide(l, kind)?.name ?? l.name}
+                    {l.name}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </FieldRow>
-          {otherKind ? (
-            <FieldRow label={side?.name ?? ''} htmlFor="link-other">
-              <RecordPicker key={otherKind.kind} id="link-other" kind={otherKind} value={otherId} onChange={(next) => setOtherId(next)} label={side?.name ?? ''} />
+          {label ? (
+            <FieldRow label={label.name} htmlFor="link-other">
+              <RecordPicker key={label.id} id="link-other" kind={label.other} value={otherId} onChange={(next) => setOtherId(next)} label={label.name} />
             </FieldRow>
           ) : null}
           <div className="flex justify-end gap-2">
@@ -164,6 +199,8 @@ export function RelatedCard({ recordId, kind, subAccountId, leaveOut = [] }: { r
   const canLinkCompany = (kind === 'contact' || kind === 'company') && mayShow(may, 'companies.contacts.link');
   const links = useToolQuery('records.links.list', { recordId });
   const list = (links.data?.links ?? []).filter((link) => !leaveOut.includes(link.other.kind));
+  const task = useToolQuery('tasks.get', kind === 'task' ? { id: recordId } : null).data;
+  const about = task?.about ?? [];
   const refresh = () => api.cache.invalidate('records.links.list');
   return (
     <Card
@@ -180,8 +217,33 @@ export function RelatedCard({ recordId, kind, subAccountId, leaveOut = [] }: { r
         <div className="p-3">
           <Skeleton className="w-1/2" />
         </div>
-      ) : list.length === 0 ? null : (
+      ) : list.length + about.length === 0 ? null : (
         <ul className="flex flex-col p-1">
+          {about.map((record) => (
+            <li key={record.id} className="flex h-row items-center gap-2 rounded-sm px-2 hover:bg-hover" data-testid="related-about">
+              <span className="flex min-w-0 flex-1">
+                <RecordLinkText kind={record.kind} id={record.id} name={record.name || t('records.unnamed')} subAccountId={subAccountId} />
+              </span>
+              {task && canAdd ? (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('records.related.remove', { name: record.name })}
+                  onClick={() =>
+                    void change({
+                      tool: 'tasks.update',
+                      input: { id: task.id, version: task.version, recordIds: (task.recordIds ?? []).filter((id) => id !== record.id) },
+                      done: t('records.related.removed', { name: record.name }),
+                      after: () => api.cache.invalidate('tasks.get', 'tasks.list'),
+                    })
+                  }
+                  data-testid="about-remove"
+                >
+                  <Icon icon={X} size="sm" />
+                </Button>
+              ) : null}
+            </li>
+          ))}
           {list.map((link) => (
             <li key={link.id} className="flex h-row items-center gap-2 rounded-sm px-2 hover:bg-hover" data-testid="related-link">
               <span className="flex min-w-0 flex-1">

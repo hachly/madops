@@ -3,7 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub mod assistant;
-pub mod computer;
 pub mod conversation;
 pub mod connectors;
 pub mod dispatch;

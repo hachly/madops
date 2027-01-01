@@ -4,16 +4,17 @@
 
 import { Badge, Button, Card, Checkbox, Dialog, DialogContent, Icon, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
 import { ExternalLink, Plus, Share2, UserPlus, Users } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ReadState } from '../money/common.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
-import { approvalOf, openSignInWindow, signInFromAddress, type SignInWindow } from '../shared/sign-in-window.ts';
+import { approvalOf, signInFromAddress } from '../shared/sign-in-window.ts';
+import { BusyIcon, SignInWaiting, useSignInWait } from '../shared/sign-in-wait.tsx';
 import { googleFeatureOf, useGoogleDisclosure, YOUTUBE_TERMS_URL } from '../shared/google-disclosure.tsx';
-import { ConnectionBadge, SOCIAL_READS, socialConnection, useSocialSignIn } from '../shared/reconnect.tsx';
+import { ConnectionBadge, SOCIAL_READS, signingInHint, socialConnection, useSocialSignIn } from '../shared/reconnect.tsx';
 import { CopyLine, StatusBadge } from './common.tsx';
 import { type AccountGroup, type SocialAccount } from './types.ts';
 
@@ -23,6 +24,7 @@ type Listed = ToolOutput<'social-accounts.list'>['accounts'][number];
 
 export function SocialAccountsSection() {
   const { t, format } = useApp();
+  const api = useApi();
   const { change } = useSettingsChange();
   const list = useToolQuery('social-accounts.list', {});
   const invites = useToolQuery('social-accounts.invites.list', {});
@@ -30,11 +32,31 @@ export function SocialAccountsSection() {
   const signIn = useSocialSignIn();
   const [connecting, setConnecting] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<SocialAccount | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const [again, setAgain] = useState<string | null>(null);
   const disclosure = useGoogleDisclosure();
   const reconnect = (a: Listed) => {
     const network = a.connectedThrough?.network ?? a.network;
-    if (networks.data?.networks.find((n) => n.name === network)?.signIn) disclosure.ask(googleFeatureOf(network), () => signIn.start(network));
-    else setConnecting(network);
+    if (!networks.data?.networks.find((n) => n.name === network)?.signIn) return setConnecting(network);
+    disclosure.ask(googleFeatureOf(network), () => {
+      setAgain(a.id);
+      signIn.start(network);
+    });
+  };
+  const disconnect = async () => {
+    const a = disconnecting;
+    if (!a) return;
+    setLeaving(true);
+    const left = await change({
+      tool: 'social-accounts.disconnect',
+      input: { id: a.id },
+      manage: true,
+      done: () => t('marketing.accounts.disconnected', { name: a.name }),
+      apply: () => api.cache.update<{ accounts: Listed[] }>('social-accounts.list', (d) => ({ ...d, accounts: d.accounts.map((x) => (x.id === a.id ? { ...x, status: 'disconnected' } : x)) })),
+      refresh: READS,
+    });
+    setLeaving(false);
+    if (left.ok) setDisconnecting(null);
   };
   const [group, setGroup] = useState<AccountGroup | 'new' | null>(null);
   const [inviting, setInviting] = useState(false);
@@ -58,7 +80,7 @@ export function SocialAccountsSection() {
         <Notice
           tone={signIn.waiting.problem ? 'danger' : 'info'}
           title={signIn.waiting.problem ?? t('messaging.channels.signingIn', { channel: networks.data?.networks.find((n) => n.name === signIn.waiting?.target)?.label ?? signIn.waiting.target })}
-          description={signIn.waiting.problem ? undefined : t('messaging.channels.signingInHint')}
+          description={signIn.waiting.problem ? undefined : signingInHint(t, signIn.phase)}
           action={
             <Button size="sm" variant="ghost" onClick={signIn.cancel}>
               {signIn.waiting.problem ? t('shell.close') : t('records.cancel')}
@@ -108,7 +130,8 @@ export function SocialAccountsSection() {
                     <TableCell>{format.date(new Date(a.connectedAt))}</TableCell>
                     <TableCell className="text-end">
                       {a.status !== 'connected' ? (
-                        <Button size="sm" variant={a.status === 'needs-reconnect' ? 'primary' : 'secondary'} onClick={() => reconnect(a)} data-testid={`reconnect-${a.name}`}>
+                        <Button size="sm" variant={a.status === 'needs-reconnect' ? 'primary' : 'secondary'} disabled={signIn.busy} aria-busy={(signIn.busy && again === a.id) || undefined} onClick={() => reconnect(a)} data-testid={`reconnect-${a.name}`}>
+                          <BusyIcon busy={signIn.busy && again === a.id} />
                           {t('connections.reconnect')}
                         </Button>
                       ) : null}
@@ -180,25 +203,24 @@ export function SocialAccountsSection() {
 
       <ConnectDialog network={connecting} onClose={() => setConnecting(null)} />
       {disclosure.dialog}
-      <Dialog open={disconnecting !== null} onOpenChange={(o) => (o ? null : setDisconnecting(null))}>
+      <Dialog open={disconnecting !== null} onOpenChange={(o) => (o || leaving ? null : setDisconnecting(null))}>
         <DialogContent
           title={disconnecting?.status === 'needs-reconnect' ? t('connections.removeTitle', { name: disconnecting.name }) : t('marketing.accounts.disconnectTitle', { name: disconnecting?.name ?? '' })}
           description={disconnecting?.status === 'needs-reconnect' ? t('connections.removeDescription') : t('marketing.accounts.disconnectDescription')}
           closeLabel={t('shell.close')}
         >
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setDisconnecting(null)}>
+            <Button variant="ghost" disabled={leaving} onClick={() => setDisconnecting(null)}>
               {t('records.cancel')}
             </Button>
             <Button
               variant="danger"
+              disabled={leaving}
+              aria-busy={leaving || undefined}
               data-testid="disconnect-confirm"
-              onClick={() => {
-                const a = disconnecting;
-                setDisconnecting(null);
-                if (a) void change({ tool: 'social-accounts.disconnect', input: { id: a.id }, manage: true, done: () => t('marketing.accounts.disconnected', { name: a.name }), refresh: READS });
-              }}
+              onClick={() => void disconnect()}
             >
+              <BusyIcon busy={leaving} />
               {disconnecting?.status === 'needs-reconnect' ? t('connections.remove') : t('marketing.accounts.disconnect')}
             </Button>
           </div>
@@ -235,7 +257,7 @@ function NetworksCard({ onConnect }: { onConnect: (network: string) => void }) {
 }
 
 function ConnectDialog({ network: start, onClose }: { network: string | null; onClose: () => void }) {
-  const { t, brand } = useApp();
+  const { t } = useApp();
   const api = useApi();
   const { change } = useSettingsChange();
   const networks = useToolQuery('social-accounts.networks', {});
@@ -244,10 +266,11 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const chosen = networks.data?.networks.find((n) => n.name === network);
-  const open = useRef<SignInWindow | null>(null);
+  const wait = useSignInWait();
   const disclosure = useGoogleDisclosure();
 
   useEffect(() => {
+    wait.stop();
     if (start !== null) {
       setNetwork(start);
       setLink(null);
@@ -255,9 +278,10 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
       setError(null);
     }
   }, [start]);
-  useEffect(() => () => open.current?.cancel(), []);
 
   const finish = async (input: { network: string; code: string; state?: string }) => {
+    const live = wait.connect();
+    setError(null);
     const result = await change({
       tool: 'social-accounts.connect',
       input,
@@ -265,45 +289,46 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
       done: (r) => t('marketing.accounts.connected', { count: r.accounts.length }),
       refresh: READS,
       onError: (e) => {
-        setError(e.message);
-        return true;
+        if (live()) setError(e.message);
+        return live();
       },
     });
+    if (!live()) return;
     if (result.ok) onClose();
+    else wait.rest();
   };
 
   const signIn = async () => {
     setError(null);
     setCode('');
     setLink(null);
-    open.current?.cancel();
-    open.current = null;
     const linkOf = async () => (await api.call('social-accounts.connect', { network })).signInUrl;
     if (!chosen?.signIn) {
+      const live = wait.open();
       try {
         const url = await linkOf();
+        if (!live()) return;
         if (url) setLink(url);
       } catch (caught) {
+        if (!live()) return;
         setError((caught as Error).message);
       }
+      wait.rest();
       return;
     }
-    const signInWindow = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-social-sign-in',
       type: 'social-sign-in',
       ask: async () => {
         const url = await linkOf();
         const approval = url ? approvalOf(url) : null;
         if (!url || !approval) throw new Error(t('marketing.accounts.signInFailed', { reason: '' }));
-        setLink(url);
         return approval;
       },
+      onAsked: (approval) => setLink(approval.url),
       accept: (data) => data['network'] === network,
     });
-    open.current = signInWindow;
-    const outcome = await signInWindow.result;
-    if (open.current !== signInWindow) return;
-    open.current = null;
+    if (outcome === null) return;
     if (outcome.kind === 'closed') return;
     if (outcome.kind === 'failed') return setError(outcome.error instanceof Error ? outcome.error.message : String(outcome.error));
     if (outcome.kind === 'refused') return setError(t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }));
@@ -316,8 +341,7 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
       setError(t('marketing.accounts.returnMismatch'));
       return;
     }
-    open.current?.cancel();
-    open.current = null;
+    wait.stop();
     setCode('');
     void finish({ network, ...returned });
   };
@@ -329,9 +353,12 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
           <Label htmlFor="connect-network">{t('marketing.accounts.network')}</Label>
           <Select
             value={network}
+            disabled={wait.busy}
             onValueChange={(v) => {
+              wait.stop();
               setNetwork(v);
               setLink(null);
+              setError(null);
             }}
           >
             <SelectTrigger id="connect-network" data-testid="connect-network">
@@ -345,8 +372,8 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
               ))}
             </SelectContent>
           </Select>
-          <Button variant="primary" disabled={!network} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="connect-sign-in">
-            <Icon icon={ExternalLink} size="sm" />
+          <Button variant="primary" disabled={!network || wait.busy} aria-busy={wait.phase === 'opening' || undefined} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="connect-sign-in">
+            <BusyIcon busy={wait.phase === 'opening'} icon={ExternalLink} />
             {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('marketing.accounts.pickNetwork')}
           </Button>
           {link && !chosen?.signIn ? (
@@ -366,24 +393,15 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
               <Label htmlFor="connect-code">{t('marketing.accounts.code')}</Label>
               <div className="flex gap-2">
                 <Input id="connect-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" data-testid="connect-code" />
-                <Button type="submit" disabled={!code.trim()} data-testid="connect-finish">
+                <Button type="submit" disabled={!code.trim() || wait.busy} aria-busy={wait.busy || undefined} data-testid="connect-finish">
+                  <BusyIcon busy={wait.busy} />
                   {t('marketing.accounts.finish')}
                 </Button>
               </div>
             </form>
           ) : null}
           {link && chosen?.signIn ? (
-            <>
-              <p className="text-body text-text-muted">{t('marketing.accounts.waitingSignIn')}</p>
-              <details>
-                <summary>{t('marketing.accounts.returnHelp')}</summary>
-                <form className="mt-2 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); finishFromAddress(); }}>
-                  <Label htmlFor="social-return-address">{t('marketing.accounts.returnAddress', { product: brand.name })}</Label>
-                  <Input id="social-return-address" type="url" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} />
-                  <Button type="submit" disabled={!code.trim()}>{t('marketing.accounts.finish')}</Button>
-                </form>
-              </details>
-            </>
+            <SignInWaiting wait={wait} link={link} code={code} onCode={setCode} onFinish={finishFromAddress} finish={t('marketing.accounts.finish')} testId="connect-social" />
           ) : null}
           {error ? <Notice tone="danger" title={error} data-testid="connect-error" /> : null}
           {disclosure.dialog}

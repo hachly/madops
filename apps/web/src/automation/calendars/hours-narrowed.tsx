@@ -2,29 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays } from '@mados/shared/local-time';
 import { Button, Notice } from '@mados/ui';
 import { useState } from 'react';
+import { today } from '../../i18n/format.ts';
+import { zoneCity } from '../../shared/zone-picker.tsx';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { usePeople } from '../../shared/people.tsx';
-import { today } from './initial-range.ts';
 import { WeeklyWindows } from './hours-editor.tsx';
-import { REFRESH, officeHours } from './parts.tsx';
+import { REFRESH } from './parts.tsx';
 import { WEEKDAYS, type BusinessHours, type Weekday } from './types.ts';
 
-const DAY_MS = 86_400_000;
-
-function addDays(date: string, days: number): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
-}
-
-function zonePlace(zone: string): string {
-  return (zone.split('/').at(-1) ?? zone).replace(/_/g, ' ');
-}
-
-function hoursInWords(hours: BusinessHours, t: ReturnType<typeof useApp>['t']): string {
+export function hoursInWords(hours: BusinessHours, t: ReturnType<typeof useApp>['t']): string {
   const timesOf = (d: Weekday) => (hours.weekly.find((w) => w.day === d)?.windows ?? []).map((w) => t('calendars.settings.narrowed.times', { opens: w.opens, closes: w.closes })).join(', ');
   const runs: { from: Weekday; to: Weekday; times: string }[] = [];
   for (const d of WEEKDAYS) {
@@ -47,12 +39,13 @@ export function HoursNarrowed({ cal }: { cal: { id: string; timeZone: string; ho
   const narrowed = slots.data?.narrowedBy ?? null;
   const schedules = useToolQuery('calendars.schedules.list', narrowed !== null && narrowed.userIds.length > 0 ? {} : null);
   if (narrowed === null) return null;
-  const hoursOf = (userId: string): BusinessHours => schedules.data?.schedules.find((s) => s.ownerKind === 'user' && s.ownerId === userId)?.hours ?? officeHours(cal.timeZone);
+  const hoursOf = (userId: string): BusinessHours | undefined => schedules.data?.schedules.find((s) => s.ownerKind === 'user' && s.ownerId === userId)?.hours;
   return (
     <div className="flex flex-col gap-2" data-testid="hours-narrowed">
-      {narrowed.userIds.map((userId) => (
-        <UserHoursNarrowing key={userId} userId={userId} name={byId(userId)?.name ?? t('shared.person.someone')} hours={hoursOf(userId)} />
-      ))}
+      {narrowed.userIds.map((userId) => {
+        const hours = hoursOf(userId);
+        return hours ? <UserHoursNarrowing key={userId} userId={userId} name={byId(userId)?.name ?? t('shared.person.someone')} hours={hours} /> : null;
+      })}
       {narrowed.resourceIds.length > 0 ? <Notice tone="warning" title={t('calendars.settings.narrowed.resources')} /> : null}
     </div>
   );
@@ -77,7 +70,7 @@ function UserHoursNarrowing({ userId, name, hours }: { userId: string; name: str
       <Notice
         tone="warning"
         title={t('calendars.settings.narrowed.title', { name })}
-        description={t('calendars.settings.narrowed.description', { name, hours: hoursInWords(hours, t), zone: zonePlace(hours.timeZone) })}
+        description={t('calendars.settings.narrowed.description', { name, hours: hoursInWords(hours, t), zone: zoneCity(hours.timeZone) })}
         action={
           editing === null ? (
             <Button variant="secondary" size="sm" onClick={() => setEditing(hours)} data-testid="change-user-hours">
@@ -88,7 +81,7 @@ function UserHoursNarrowing({ userId, name, hours }: { userId: string; name: str
       />
       {editing !== null ? (
         <div className="flex flex-col gap-2 border-y border-border py-3" data-testid="user-hours">
-          <span className="text-caption text-text-muted">{t('calendars.settings.narrowed.editing', { name, zone: zonePlace(editing.timeZone) })}</span>
+          <span className="text-caption text-text-muted">{t('calendars.settings.narrowed.editing', { name, zone: zoneCity(editing.timeZone) })}</span>
           <WeeklyWindows hours={editing} onChange={setEditing} schedule={name} idPrefix={`user-${userId}`} />
           <div className="flex gap-2">
             <Button variant="primary" size="sm" onClick={() => void save(editing)}>

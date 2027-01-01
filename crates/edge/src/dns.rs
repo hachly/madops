@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use madops_base::error::Error;
 use madops_base::seams::declared::account::RoutesToAgency;
-use madops_base::seams::edge::{Dns, DnsRecord};
+use madops_base::seams::edge::{Dns, DnsRecord, dns_unanswered};
 use madops_base::shared::js::to_lower;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -18,8 +18,11 @@ pub struct SystemDns;
 
 #[async_trait]
 impl Dns for SystemDns {
-    async fn resolve(&self, record: DnsRecord, name: &str) -> Vec<String> {
-        resolve(record, name).await.unwrap_or_default()
+    async fn resolve(&self, record: DnsRecord, name: &str) -> Result<Vec<String>, Error> {
+        match resolve(record, name).await {
+            Err(code) if code != "EBADNAME" => Err(dns_unanswered(name)),
+            answer => Ok(answer.unwrap_or_default()),
+        }
     }
 }
 

@@ -7,21 +7,19 @@ use madops_base_schema::{self as z, Schema};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::email::{EmailsInText, holds_email};
 use crate::js;
 
-pub const AI_FEATURES: [&str; 8] = ["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "computer-use", "web-search"];
+pub const AI_FEATURES: [&str; 7] = ["assistant", "live-agents", "workflow-steps", "routines", "drafting", "call-summaries", "web-search"];
 
-pub const AI_FEATURE_NAMES: [(&str, &str); 8] = [
+pub const AI_FEATURE_NAMES: [(&str, &str); 7] = [
     ("assistant", "the assistant"),
     ("live-agents", "AI agents"),
     ("workflow-steps", "workflow AI steps"),
     ("routines", "Routines"),
     ("drafting", "drafting"),
     ("call-summaries", "call summaries"),
-    ("computer-use", "computer use"),
     ("web-search", "web search"),
 ];
 
@@ -64,32 +62,6 @@ pub struct AiSwitch {
     pub feature: String,
     pub on: bool,
     pub set_by: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiFeaturesSwitched {
-    pub sub_account_id: String,
-    pub switches: Vec<AiSwitch>,
-}
-
-pub fn ai_features_switched_of(data: &Value) -> Option<AiFeaturesSwitched> {
-    let obj = data.as_object()?;
-    let sub_account_id = obj.get("subAccountId")?.as_str()?.to_owned();
-    let switches = obj.get("switches")?.as_array()?;
-    let mut out = Vec::new();
-    for item in switches {
-        let feature = item.get("feature").and_then(Value::as_str);
-        let on = item.get("on").and_then(Value::as_bool);
-        let set_by = item.get("setBy").and_then(Value::as_str);
-        match (feature, on, set_by) {
-            (Some(f), Some(on), Some(by)) if is_ai_feature(Some(f)) && (by == "account" || by == "sub-account") => {
-                out.push(AiSwitch { feature: f.to_owned(), on, set_by: by.to_owned() });
-            }
-            _ => return None,
-        }
-    }
-    Some(AiFeaturesSwitched { sub_account_id, switches: out })
 }
 
 pub const DICTATION_NAME_MAX: usize = 255;

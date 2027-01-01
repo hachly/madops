@@ -5,22 +5,22 @@
 import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
-import boundaries from './tools/agent/eslint-boundaries.mjs';
-import nullishMatch from './tools/agent/eslint-nullish.mjs';
-import moneyThroughAsk from './tools/agent/eslint-money-through-ask.mjs';
-import ownerDeclared from './tools/agent/eslint-owner-declared.mjs';
-import signInDeclared from './tools/agent/eslint-sign-in-declared.mjs';
-import sameValue from './tools/agent/eslint-same-value.mjs';
-import internalAgents from './tools/agent/eslint-internal-agents.mjs';
-import dialThroughGate from './tools/agent/eslint-dial-through-gate.mjs';
-import carrierOutside from './tools/agent/eslint-carrier-outside.mjs';
-import consentInputs from './tools/agent/eslint-consent-inputs.mjs';
-import recordVisibility from './tools/agent/eslint-record-visibility.mjs';
-import reachOnce from './tools/agent/eslint-reach-once.mjs';
-import outsideAgain from './tools/agent/eslint-outside-again.mjs';
-import dbAfterOutside from './tools/agent/eslint-db-after-outside.mjs';
-import rowSnapshot from './tools/agent/eslint-row-snapshot.mjs';
-import boundedDate from './tools/agent/eslint-bounded-date.mjs';
+import boundaries from './tools/dev/eslint-boundaries.mjs';
+import nullishMatch from './tools/dev/eslint-nullish.mjs';
+import moneyThroughAsk from './tools/dev/eslint-money-through-ask.mjs';
+import ownerDeclared from './tools/dev/eslint-owner-declared.mjs';
+import signInDeclared from './tools/dev/eslint-sign-in-declared.mjs';
+import sameValue from './tools/dev/eslint-same-value.mjs';
+import internalAgents from './tools/dev/eslint-internal-agents.mjs';
+import dialThroughGate from './tools/dev/eslint-dial-through-gate.mjs';
+import carrierOutside from './tools/dev/eslint-carrier-outside.mjs';
+import consentInputs from './tools/dev/eslint-consent-inputs.mjs';
+import recordVisibility from './tools/dev/eslint-record-visibility.mjs';
+import reachOnce from './tools/dev/eslint-reach-once.mjs';
+import outsideAgain from './tools/dev/eslint-outside-again.mjs';
+import dbAfterOutside from './tools/dev/eslint-db-after-outside.mjs';
+import rowSnapshot from './tools/dev/eslint-row-snapshot.mjs';
+import boundedDate from './tools/dev/eslint-bounded-date.mjs';
 import design from './packages/ui/src/lint/plugin.ts';
 
 const mados = { ...boundaries, rules: { ...boundaries.rules, 'nullish-match': nullishMatch, 'owner-declared': ownerDeclared, 'sign-in-declared': signInDeclared, 'money-through-ask': moneyThroughAsk, 'same-value': sameValue, 'internal-agents': internalAgents, 'dial-through-gate': dialThroughGate, 'carrier-outside': carrierOutside, 'one-transaction': carrierOutside, 'consent-inputs': consentInputs, 'record-visibility': recordVisibility, 'reach-once': reachOnce, 'outside-again': outsideAgain, 'db-after-outside': dbAfterOutside, 'row-snapshot': rowSnapshot, 'bounded-date': boundedDate } };
@@ -46,10 +46,8 @@ const FETCH_MESSAGE =
   "Not the global fetch in product code: a tenant's, an App's or a visitor's address goes through reachOut (@mados/code-runtime, the guarded reach). An endpoint we configure ourselves takes an injectable fetch, and its file is listed in eslint.config.mjs's FETCH_ALLOWED with why.";
 const FETCH_ALLOWED = {
   'packages/platform/tools/src/turnstile.ts': "Cloudflare Turnstile's fixed Siteverify endpoint, with an injectable transport",
-  'packages/platform/twilio/src/fx.ts': "the European Central Bank's fixed daily exchange-rate feed (www.ecb.europa.eu), with an injectable fetch",
   'apps/voice-worker/src/events.ts': 'our own API, at the address the worker is configured with',
-  'apps/voice-worker/src/engines/planner.ts': "Vertex's generateContent for our own project, and Cloud Run's metadata server for its token",
-  'apps/voice-worker/src/engines/llm-capture.ts': "the brain's own requests to Vertex or the Gemini API, which the Google plugin sends through it: a route with no response headers within its deadline is given up, and with PIPELINE_LLM_CAPTURE on one that hangs is logged",
+  'apps/voice-worker/src/engines/pipeline.ts': "Google's own Gemini endpoints, called by Google's library, only to limit the wait for the first word",
   'apps/voice-worker/src/engines/fish-live.ts': "Fish Audio's agent API (api.fish.audio), with our own key, to open each call's session",
   'apps/voice-worker/src/engines/status.ts': "Fish Audio's credit (api.fish.audio), with our own key, so the Test call tab greys out the Fish engines when it has none",
   'apps/voice-worker/src/engines/elevenlabs-voices.ts': "ElevenLabs' voices API (api.elevenlabs.io), with our own key, and the worker's own main process on localhost, for the voices an agent can pick and a call's check of its voice",
@@ -84,7 +82,6 @@ const OWN_SIGHT_RULES = {
 };
 
 const SAME_VALUE_OPEN = {
-  'packages/modules/ai/src/voice/tools.ts': "its module's owner",
   'packages/modules/brands/src/store.ts': "its module's owner",
   'packages/modules/platform/src/worker.ts': "its module's owner",
 };
@@ -248,11 +245,11 @@ export default defineConfig(
     },
   },
   {
-    files: ['packages/ui/src/gallery/**'],
+    files: ['packages/ui/src/gallery/**', 'apps/web/src/**/*-gallery.tsx', 'apps/web/src/partners/standard-agreement.ts', 'apps/web/src/menu.ts'],
     rules: { 'design/no-literal-text': 'off' },
   },
   {
-    files: ['tools/agent/**/*.{mjs,cjs}'],
+    files: ['tools/dev/**/*.{mjs,cjs}'],
     rules: {
       '@typescript-eslint/no-unsafe-assignment': 'off',
       '@typescript-eslint/no-unsafe-member-access': 'off',
@@ -262,7 +259,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['tools/agent/**/*.cjs'],
+    files: ['tools/dev/**/*.cjs'],
     languageOptions: { sourceType: 'commonjs' },
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },

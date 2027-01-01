@@ -2,43 +2,56 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { recordInPath, UUID } from '../shared/record-path.ts';
-import { AiComposer, Button, cn, Icon, ModelPicker, Notice } from '@mados/ui';
-import { Link, useRouterState } from '@tanstack/react-router';
-import { Check, ChevronRight, Copy, FileText, Paperclip, History, LoaderCircle, Mic, Plus, RotateCcw, Sparkles, Undo2, X } from 'lucide-react';
+import { isWalletRefusal, walletStop } from '@mados/shared';
+import { readableZone } from '@mados/shared/local-time';
+import { displayPhone } from '@mados/shared/phone';
+import { recordInPath } from '../shared/record-path.ts';
+import { AiComposer, Badge, Button, cn, Icon, ModelPicker, Notice } from '@mados/ui';
+import { Link, useParams, useRouterState } from '@tanstack/react-router';
+import { Check, ChevronRight, CircleAlert, Copy, FileText, Paperclip, History, LoaderCircle, Mic, Plus, RotateCcw, Sparkles, Undo2, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useOptionalApi, useToolQuery } from '../api/api-context.tsx';
-import { ToolCallError } from '../api/tools.ts';
+import { useOptionalApi, useToolQuery, type Api } from '../api/api-context.tsx';
+import { newOperationId, errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { UNDOABLE_TOOLS } from '../api/reads.generated.ts';
-import { undoEntry } from '../records/undo.ts';
-import { actionWords } from '../shared/actions.ts';
+import { modelName } from '../ai/models.ts';
+import { READ_TOOLS, UNDOABLE_TOOLS } from '../api/reads.generated.ts';
+import { TopUpLink } from '../conversations/not-sent.tsx';
+import { mayUndo } from '../records/undo.ts';
+import { actionWords, doneWords } from '../shared/actions.ts';
 import { useComposerText, useTranscribe } from '../shared/ai-box.tsx';
+import { IfMay } from '../shared/may.tsx';
+import { recordPage } from '../shared/record-path.ts';
+import { usePhone } from '../shared/use-phone.ts';
 import { PreviewCardView } from './preview-card.tsx';
 import type { AboutChip } from '../shell/assistant-panel.tsx';
+import { AppErrorBoundary } from '../shell/stale-build.tsx';
+import { AccountScope } from '../shell/scope.tsx';
 import { GoogleGroundedAnswer } from './google-answer.tsx';
-import type { AudioFile, PreviewCard, Step, ToolCallMade, Turn } from './types.ts';
+import { ask, changeTalk, openTalk, refresh, stop, unanswered, useOpenTalk } from './talks.ts';
+import type { AudioFile, PreviewCard, Step } from './types.ts';
+import { undoneWords } from '../shared/act.tsx';
+import { useUndoEntry } from '../shared/undo-ahead.tsx';
 
 const POLL_MS = 2_000;
-const stepOf = (call: ToolCallMade): Step => ({ tool: call.tool, ok: call.ok, error: call.error?.message ?? null, entryId: call.entryId, objectId: call.ok ? idOf(call.result) : null });
-const idOf = (result: unknown): string | null => {
-  const id = result !== null && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>)['id'] : undefined;
-  return typeof id === 'string' && UUID.test(id) ? id : null;
-};
 
-const RECORD_PAGES: Record<string, string> = { contacts: 'contacts', companies: 'companies', opportunities: 'opportunities', tasks: 'tasks' };
-function recordPage(pathname: string, step: Step): string | null {
-  const area = RECORD_PAGES[step.tool.split('.')[0] ?? ''];
-  const subAccount = pathname.split('/')[2];
-  return area && step.objectId && subAccount ? `/s/${subAccount}/${area}/${step.objectId}` : null;
+export interface PanelPrompt {
+  text: string;
+  at: number;
+  about?: readonly AboutChip[];
+  chatId?: string;
 }
 
-
-export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { screen: string; onClose: () => void; firstRun?: boolean; prompt?: { text: string; at: number; about?: readonly AboutChip[] } }) {
+export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { screen: string; onClose: () => void; firstRun?: boolean; prompt?: PanelPrompt }) {
   const { t } = useApp();
   const api = useOptionalApi();
   const ref = useRef<HTMLElement>(null);
+  const coversPage = usePhone();
 
+  useLayoutEffect(() => {
+    const page = document.documentElement;
+    page.toggleAttribute('data-docked', true);
+    return () => void page.toggleAttribute('data-docked', false);
+  }, []);
   useLayoutEffect(() => {
     const panel = ref.current;
     if (!panel || typeof panel.showPopover !== 'function') return;
@@ -57,12 +70,15 @@ export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { 
 
   return (
     <>
-      <div className="hidden w-90 shrink-0 lg:block" aria-hidden="true" />
+      <div className="hidden w-90 shrink-0 min-[64rem]:block" aria-hidden="true" />
       <aside
         ref={ref}
         popover="manual"
         aria-label={t('shell.assistant.title')}
         data-testid="assistant-panel"
+        onClick={(e) => {
+          if (coversPage && e.target instanceof Element && e.target.closest('a[href^="/"]')) onClose();
+        }}
         className="fixed inset-y-0 start-auto end-0 m-0 flex h-dvh max-h-none w-full flex-col border-0 border-s border-border bg-surface p-0 text-text sm:w-90"
       >
         <div className="flex h-top-bar shrink-0 items-center gap-2 border-b border-border px-4">
@@ -74,7 +90,7 @@ export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { 
         </div>
         <p className="border-b border-border px-4 py-2 text-small text-text-muted">{t('shell.assistant.context', { screen })}</p>
         {api ? (
-          <Conversation screen={screen} firstRun={firstRun} {...(prompt ? { prompt } : {})} />
+          <AppErrorBoundary part><Conversation api={api} firstRun={firstRun} {...(prompt ? { prompt } : {})} /></AppErrorBoundary>
         ) : (
           <>
             <div className="min-h-0 flex-1" />
@@ -96,7 +112,7 @@ const savedMode = (): 'auto' | 'ask' => {
     return 'auto';
   }
 };
-const ATTACHABLE = '.pdf,.txt,.md,.csv,.json,.xml,.html,image/png,image/jpeg,image/webp,image/gif';
+const ATTACHABLE = '.pdf,.txt,.md,.csv,.json,.xml,.html,.rtf,.doc,.docx,.odt,.xls,.xlsx,.ods,.ppt,.pptx,.odp,image/*,audio/*,video/*';
 const MOST_FILES = 10;
 const FILE_BYTES = 25 * 1024 * 1024;
 
@@ -116,10 +132,9 @@ function PanelComposer(props: Omit<Parameters<typeof AiComposer>[0], 'text' | 't
   return <AiComposer {...props} text={useComposerText()} testId="assistant" />;
 }
 
-function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: boolean; prompt?: { text: string; at: number; about?: readonly AboutChip[] } }) {
-  const { t, prefs } = useApp();
+function Conversation({ api, firstRun, prompt }: { api: Api; firstRun: boolean; prompt?: PanelPrompt }) {
+  const { t, prefs, format } = useApp();
   const [mode, setMode] = useState<'auto' | 'ask'>(savedMode);
-  const shownMode = firstRun ? 'ask' : mode;
   const switchMode = () => {
     const next = mode === 'auto' ? 'ask' : 'auto';
     setMode(next);
@@ -128,26 +143,24 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
     } catch {
     }
   };
-  const api = useOptionalApi();
+  const { cache } = api;
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const [chatId, setChatId] = useState<string | null>(null);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [thinking, setThinking] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const talk = useOpenTalk(cache);
+  const talkKey = talk?.key ?? null;
+  const chatId = talk?.chatId ?? null;
+  const turns = talk?.turns ?? [];
+  const loading = talk === null || talk.turns === null;
+  const thinking = Boolean(talk?.asking);
+  const problem = talk?.problem ?? null;
+  const retry = talk?.retry ?? null;
+  const setProblem = (next: string | null) => talkKey && changeTalk(cache, talkKey, () => ({ problem: next === null ? null : { message: next } }));
   const [showChats, setShowChats] = useState(false);
   const [model, setModel] = useState<ModelKey>(savedModel);
   const priced = useToolQuery('assistant.models.list', {});
   const choice = (key: ModelKey) => priced.data?.models.find((m) => m.key === key);
-  const larger = choice('larger')?.prices ?? null;
-  const everyday = choice('everyday')?.prices ?? null;
-  const modelHint = (key: ModelKey, hint: string) => {
-    const id = choice(key)?.model;
-    return id ? t('assistant.model.details', { model: id, hint }) : hint;
-  };
-  const largerOffered = larger !== null;
+  const nameOf = (key: ModelKey) => modelName(choice(key)?.model ?? '') || undefined;
+  const largerOffered = Boolean(choice('larger')?.model);
   const useLarger = model === 'larger' && (largerOffered || priced.data === undefined);
-  const typical = (p: NonNullable<typeof larger>) => (p.input?.amountMicros ?? 0) * 100 + (p.output?.amountMicros ?? 0);
-  const times = larger && everyday && typical(everyday) > 0 ? Math.round(typical(larger) / typical(everyday)) : null;
   const pickModel = (key: string) => {
     const next: ModelKey = key === 'larger' ? 'larger' : 'everyday';
     setModel(next);
@@ -187,13 +200,13 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
       unsent = { text: value, path: aboutNow.current.length ? pathname : null, about: aboutNow.current };
       return value;
     });
-  const [lastAsk, setLastAsk] = useState<{ text: string } | null>(null);
   const [aboutPath, setAboutPath] = useState<string | null>(prompt?.about?.length ? pathname : null);
   useEffect(() => {
     if (!prompt) return;
     if (prompt.text) setQuestion(prompt.text);
     setAbout(prompt.about ?? []);
     setAboutPath(prompt.about?.length ? pathname : null);
+    if (prompt.chatId) openTalk(cache, prompt.chatId);
   }, [prompt]);
   useEffect(() => {
     if (aboutPath === null || pathname === aboutPath) return;
@@ -201,110 +214,76 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
     setAboutPath(null);
     setQuestion((q) => (q === prompt?.text ? '' : q));
   }, [pathname, aboutPath, prompt?.text]);
-  const chats = useToolQuery('assistant.chats.list', showChats ? {} : null);
-  const opened = useToolQuery('assistant.chats.get', chatId && turns.length === 0 ? { id: chatId } : null);
+  const startsNew = useRef(firstRun || (prompt !== undefined && !prompt.chatId));
+  const chats = useToolQuery('assistant.chats.list', showChats || (talk === null && !startsNew.current) ? {} : null);
+  const lastChat = chats.data?.chats.find((chat) => chat.via === 'panel')?.id ?? null;
+  useEffect(() => {
+    if (startsNew.current) {
+      startsNew.current = false;
+      openTalk(cache, null);
+    } else if (talk === null && !prompt?.chatId && (chats.data || chats.error)) openTalk(cache, lastChat);
+  }, [cache, talk === null, chats.data, chats.error, lastChat]);
   const end = useRef<HTMLDivElement>(null);
-  const player = useRef<HTMLAudioElement | null>(null);
+  const answer = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    if (opened.data && turns.length === 0) setTurns(opened.data.messages);
-  }, [opened.data, turns.length]);
+    if (talkKey) void refresh(api, talkKey).catch(() => undefined);
+  }, [api, talkKey]);
   const working = turns.find((turn) => turn.status === 'working');
-  const workingId = working?.id;
+  const steps = turns.reduce((all, turn) => all + turn.steps.length, 0);
+  const settling = talk?.settling ?? 0;
+  const watched = talkKey !== null && (working !== undefined || settling > Date.now());
   useEffect(() => {
-    if (!api || !chatId || !workingId) return;
-    let steps = turns.find((turn) => turn.id === workingId)?.steps.length ?? 0;
+    if (!watched || talkKey === null) return;
+    let had = steps;
     const timer = window.setInterval(() => {
-      api
-        .call('assistant.chats.get', { id: chatId })
-        .then((chat) => {
-          setTurns(chat.messages);
-          const now = chat.messages.find((m) => m.id === workingId);
-          if (now && (now.steps.length > steps || now.status !== 'working')) api.cache.changedLive();
-          steps = now?.steps.length ?? steps;
+      if (!working && Date.now() > settling) return window.clearInterval(timer);
+      refresh(api, talkKey)
+        .then((messages) => {
+          const now = messages.reduce((all, turn) => all + turn.steps.length, 0);
+          if (now > had || (working && messages.find((m) => m.id === working.id)?.status !== 'working')) cache.changedLive();
+          had = now;
         })
         .catch(() => undefined);
     }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [api, chatId, workingId]);
-  const stop = async () => {
-    if (!api || !workingId) return;
-    try {
-      await api.change('assistant.messages.stop', { id: workingId });
-      setTurns((all) => all.map((turn) => (turn.id === workingId ? { ...turn, status: 'stopped', text: turn.text || t('assistant.stopped') } : turn)));
-    } catch (caught) {
-      setProblem(caught instanceof ToolCallError ? caught.message : String(caught));
-    }
-  };
+  }, [api, cache, talkKey, watched, working?.id, settling]);
   useEffect(() => {
-    void end.current?.scrollIntoView({ block: 'end' });
-  }, [turns.length, thinking, working?.steps.length]);
-  useEffect(() => () => player.current?.pause(), []);
+    if (answer.current && !thinking && !working) answer.current.scrollIntoView({ block: 'start' });
+    else end.current?.scrollIntoView({ block: 'end' });
+  }, [talkKey, turns.length, thinking, working?.id, working?.steps.length]);
 
-  const send = async (ask: { text?: string; audio?: AudioFile; askFirst?: boolean; attachments?: AudioFile[] }) => {
-    if (!api || thinking || working) return;
-    setProblem(null);
-    setThinking(true);
-    if (ask.text) setLastAsk({ text: ask.text });
+  const send = (asked: { text: string; attachments?: AudioFile[] }) => {
+    if (talkKey === null || loading || thinking || working) return;
     const recordId = recordInPath(pathname);
-    if (ask.text) setTurns((all) => [...all, { id: `asking-${all.length}`, role: 'user', status: 'done', text: ask.text ?? '', spoken: false, previews: [], steps: [] }]);
-    try {
-      const { data } = await api.change('assistant.messages.send', {
-        ...(chatId ? { chatId } : {}),
-        ...(ask.text ? { text: ask.text } : {}),
-        ...(ask.audio ? { audio: ask.audio } : {}),
-        ...(ask.attachments?.length ? { attachments: ask.attachments } : {}),
-        context: {
-          screen,
-          ...(recordId ? { recordId } : {}),
-          timeZone: prefs.timeZone,
-          ...(about.length ? { about: about.map((a) => ({ kind: a.kind, id: a.id, ...(a.part ? { part: a.part } : {}) })) } : {}),
-        },
-        mode: ask.askFirst || firstRun ? 'ask' : mode,
-        ...(useLarger ? { largerModel: true } : {}),
-      });
-      setChatId(data.chat.id);
-      setTurns((all) => [
-        ...all.filter((turn) => !turn.id.startsWith('asking-')),
-        { id: data.asked.id, role: 'user', status: 'done', text: data.asked.text, spoken: data.asked.spoken, previews: [], steps: [] },
-        { id: data.message.id, role: 'assistant', status: data.message.status, text: data.message.text, spoken: false, previews: data.message.previews, steps: data.message.toolCalls.map(stepOf) },
-      ]);
-      if (data.message.toolCalls.some((call) => call.tool === 'ai.web.search' && call.ok && call.result && typeof call.result === 'object' && 'groundedAnswerId' in call.result)) {
-        const id = data.message.id;
-        void api.call('assistant.chats.get', { id: data.chat.id }).then(
-          (chat) => {
-            const answer = chat.messages.find((message) => message.id === id)?.groundedAnswer ?? null;
-            setTurns((all) => all.map((turn) => turn.id === id ? { ...turn, groundedAnswer: answer } : turn));
-          },
-          () => setTurns((all) => all.map((turn) => turn.id === id ? { ...turn, groundedAnswer: null } : turn)),
-        );
-      }
-      if (data.message.toolCalls.some((call) => call.ok && call.entryId)) api.cache.changedLive();
-      if (ask.audio && data.message.speech) {
-        const answer = data.message.speech;
-        player.current = new Audio(`data:${answer.contentType};base64,${answer.contentBase64}`);
-        void player.current.play().catch(() => undefined);
-      }
-    } catch (caught) {
-      setTurns((all) => all.map((turn) => (turn.id.startsWith('asking-') ? { ...turn, id: `refused-${turn.id}` } : turn)));
-      setProblem(caught instanceof ToolCallError ? caught.message : String(caught));
-    } finally {
-      setThinking(false);
-    }
+    const lost = chatId ? [] : unanswered(turns);
+    const input = {
+      ...(chatId ? { chatId } : lost.length ? { after: lost } : {}),
+      text: asked.text,
+      ...(asked.attachments?.length ? { attachments: asked.attachments } : {}),
+      context: {
+        screen: pathname.split('/')[3] ?? '',
+        ...(recordId ? { recordId } : {}),
+        timeZone: prefs.timeZone,
+        ...(about.length ? { about: about.map((a) => ({ kind: a.kind, id: a.id, ...(a.part ? { part: a.part } : {}) })) } : {}),
+      },
+      mode,
+      ...(useLarger ? { largerModel: true } : {}),
+    };
+    void ask(api, talkKey, { operationId: newOperationId(), input }, t('assistant.cutOff'));
   };
 
   const changeCard = (card: PreviewCard) => {
-    setTurns((all) => all.map((turn) => ({ ...turn, previews: turn.previews.map((p) => (p.id === card.id ? card : p)) })));
-    if (card.status === 'confirmed') api?.cache.changedLive();
+    if (talkKey) changeTalk(cache, talkKey, (now) => ({ turns: (now.turns ?? []).map((turn) => ({ ...turn, previews: turn.previews.map((p) => (p.id === card.id ? card : p)) })) }));
+    if (talkKey && card.status !== 'open') void refresh(api, talkKey).catch(() => undefined);
+    if (card.status === 'confirmed') cache.changedLive();
+    else if (card.status === 'dismissed') cache.invalidate('assistant.chats.list', 'needs-attention.list');
   };
 
   const startNew = () => {
-    setChatId(null);
-    setTurns([]);
+    openTalk(cache, null);
     setShowChats(false);
-    setProblem(null);
     setAbout([]);
-    setLastAsk(null);
   };
 
   return (
@@ -318,8 +297,8 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
           <Icon icon={History} size="sm" />
           {t('assistant.chats')}
         </Button>
-        <Button variant="ghost" size="sm" className="ms-auto" aria-pressed={shownMode === 'auto'} title={t(shownMode === 'auto' ? 'assistant.mode.autoHint' : 'assistant.mode.askHint')} onClick={switchMode} disabled={firstRun} data-testid="assistant-mode">
-          {t(shownMode === 'auto' ? 'assistant.mode.auto' : 'assistant.mode.ask')}
+        <Button variant="ghost" size="sm" className="ms-auto" aria-pressed={mode === 'auto'} title={t(mode === 'auto' ? 'assistant.mode.autoHint' : 'assistant.mode.askHint')} onClick={switchMode} data-testid="assistant-mode">
+          {t(mode === 'auto' ? 'assistant.mode.auto' : 'assistant.mode.ask')}
         </Button>
       </div>
       {showChats ? (
@@ -330,13 +309,13 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
                 type="button"
                 className={cn('flex h-row w-full items-center rounded-md px-2 text-start text-body hover:bg-hover', chat.id === chatId && 'bg-selected')}
                 onClick={() => {
-                  setTurns([]);
-                  setChatId(chat.id);
+                  openTalk(cache, chat.id);
                   setShowChats(false);
                 }}
               >
                 <span className="min-w-0 flex-1 truncate">{chat.title || t('assistant.untitled')}</span>
-                <span className="shrink-0 ps-2 text-caption text-text-muted">{new Intl.DateTimeFormat(prefs.dateLocale, { month: 'short', day: 'numeric' }).format(new Date(chat.updatedAt))}</span>
+                {chat.waiting.length ? <Badge tone="warning" className="ms-2 shrink-0" data-testid="assistant-chat-waiting">{t('assistant.card.label')}</Badge> : null}
+                <span className="shrink-0 ps-2 text-caption text-text-muted">{new Intl.DateTimeFormat(format.dateLocale, { timeZone: readableZone(prefs.timeZone), month: 'short', day: 'numeric' }).format(new Date(chat.updatedAt))}</span>
               </button>
             </li>
           ))}
@@ -344,26 +323,37 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
         </ul>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" data-testid="assistant-messages" aria-live="polite">
-        {turns.length === 0 && !thinking ? (
+        {turns.length === 0 && !thinking && !loading ? (
           firstRun ? (
-            <SetUpStart onPick={(kind) => void send({ text: t('assistant.setUp.ask', { kind }), askFirst: true })} />
+            <SetUpStart onPick={(kind) => send({ text: t('assistant.setUp.ask', { kind }) })} />
           ) : (
             <div className="flex flex-1 flex-col justify-center">
               <Suggestions area={pathname.split('/')[3] ?? ''} onPick={(text) => setQuestion(text)} />
             </div>
           )
         ) : null}
-        {turns.map((turn) => (
+        {turns.map((turn, i) => (
           <div key={turn.id} className={cn('flex flex-col gap-2', turn.role === 'user' ? 'items-end' : 'items-start')} data-testid={`assistant-turn-${turn.role}`}>
+            {turn.steps.length ? <Steps steps={turn.steps} /> : null}
+            {turn.groundedAnswers?.map((found, n) => <GoogleGroundedAnswer key={n} answer={found} unavailable={t('ai.assistant.groundedUnavailable')} />)}
             {turn.text ? (
-              <p className={cn('max-w-full whitespace-pre-wrap break-words text-message', turn.role === 'user' ? 'rounded-lg bg-bubble-out px-3 py-2 text-bubble-out-text' : 'text-text')}>
+              <p ref={i === turns.length - 1 && turn.role === 'assistant' ? answer : undefined} className={cn('max-w-full whitespace-pre-wrap break-words text-message', turn.role === 'user' ? 'rounded-lg bg-bubble-out px-3 py-2 text-bubble-out-text' : 'text-text')}>
                 {turn.spoken ? <Icon icon={Mic} size="xs" className="me-1 inline" /> : null}
                 {turn.role === 'assistant' ? <AnswerText text={turn.text} /> : turn.text}
               </p>
             ) : null}
-            {turn.groundedAnswer !== undefined ? <GoogleGroundedAnswer answer={turn.groundedAnswer} unavailable={t('ai.assistant.groundedUnavailable')} /> : null}
-            {turn.steps.length ? <Steps steps={turn.steps} /> : null}
+            {turn.role === 'assistant' && i === turns.length - 1 && turn.status === 'stopped' && !thinking ? (
+              <span className="flex flex-wrap items-center gap-2">
+                {turn.refusal ? <WalletFix reason={turn.refusal} /> : null}
+                <Button size="sm" variant="secondary" onClick={() => send({ text: t('assistant.carryOnSays') })} data-testid="assistant-carry-on">
+                  {t('assistant.carryOn')}
+                </Button>
+              </span>
+            ) : null}
             {turn.role === 'assistant' && turn.text && turn.status !== 'working' ? <CopyAnswer text={turn.text} /> : null}
+            {[...new Set(turn.steps.flatMap((step) => step.signInPage ?? []))].map((page) => (
+              <SignInButton key={page} page={page} />
+            ))}
             {turn.previews.map((card) => (
               <div key={card.id} className="w-full">
                 <PreviewCardView card={card} onChange={changeCard} />
@@ -374,7 +364,7 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
         {thinking ? (
           <p className="flex items-center gap-2 text-small text-text-muted" data-testid="assistant-thinking">
             <Icon icon={LoaderCircle} size="sm" className="animate-spin" />
-            {t('assistant.thinking')}
+            {t(talk?.stopping ? 'assistant.stopping' : 'assistant.thinking')}
           </p>
         ) : null}
         {working && !thinking ? (
@@ -387,14 +377,22 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
           <Notice
             tone="danger"
             title={t('assistant.problem')}
-            description={problem}
+            description={problem.message}
             action={
-              lastAsk ? (
-                <Button size="sm" variant="secondary" onClick={() => void send(lastAsk)} data-testid="assistant-retry">
-                  <Icon icon={RotateCcw} size="sm" />
-                  {t('assistant.retry')}
-                </Button>
-              ) : undefined
+              <span className="flex flex-wrap items-center gap-2">
+                {problem.reason ? <WalletFix reason={problem.reason} /> : null}
+                {retry && talkKey ? (
+                  <Button size="sm" variant="secondary" onClick={() => void ask(api, talkKey, retry, t('assistant.cutOff'))} data-testid="assistant-retry">
+                    <Icon icon={RotateCcw} size="sm" />
+                    {t('assistant.retry')}
+                  </Button>
+                ) : talk?.turns === null && talkKey ? (
+                  <Button size="sm" variant="secondary" onClick={() => void refresh(api, talkKey).catch(() => undefined)} data-testid="assistant-reload">
+                    <Icon icon={RotateCcw} size="sm" />
+                    {t('assistant.retry')}
+                  </Button>
+                ) : null}
+              </span>
             }
           />
         ) : null}
@@ -410,11 +408,11 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
             setQuestion('');
             const sending = files;
             setFiles([]);
-            void send({ text, ...(sending.length ? { attachments: sending } : {}) });
+            send({ text, ...(sending.length ? { attachments: sending } : {}) });
           }}
-          disabled={thinking || working !== undefined}
+          disabled={loading || thinking || working !== undefined}
           busy={thinking || working !== undefined}
-          {...(working && !thinking ? { onStop: () => void stop() } : {})}
+          {...((thinking || working) && talkKey && !talk?.stopping ? { onStop: () => void stop(api, talkKey, t('assistant.stopped')) } : {})}
           chips={[...about.map((a) => ({ key: `${a.kind}:${a.id}:${a.part ?? ''}`, label: a.label, icon: FileText })), ...files.map((f, i) => ({ key: `file:${i}`, label: f.name, icon: Paperclip }))]}
           onRemoveChip={(key) =>
             key.startsWith('file:') ? setFiles((all) => all.filter((_, i) => `file:${i}` !== key)) : setAbout((all) => all.filter((a) => `${a.kind}:${a.id}:${a.part ?? ''}` !== key))
@@ -435,9 +433,9 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
               disabled={thinking || working !== undefined}
               testId="assistant-model"
               options={[
-                { key: 'everyday', name: t('assistant.model.everyday'), description: choice('everyday')?.model ?? undefined },
+                { key: 'everyday', name: t('assistant.model.everyday'), description: nameOf('everyday') },
                 ...(largerOffered
-                  ? [{ key: 'larger', name: t('assistant.model.larger'), description: modelHint('larger', times && times > 1 ? t('assistant.model.largerHint', { times }) : t('assistant.model.largerHintPlain')) }]
+                  ? [{ key: 'larger', name: t('assistant.model.larger'), description: [nameOf('larger'), t('ai.level.thinking', { level: t('ai.level.high') })].filter(Boolean).join(' · ') }]
                   : []),
               ]}
             />
@@ -468,50 +466,93 @@ function SetUpStart({ onPick }: { onPick: (kind: string) => void }) {
   );
 }
 
+const FOLDED_FROM = 3;
+
 function Steps({ steps }: { steps: readonly Step[] }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const api = useOptionalApi();
-  const [undone, setUndone] = useState<Record<string, string>>({});
+  const [undone, setUndone] = useState<Record<string, { state: 'undoing' | 'undone' | 'refused'; said?: string }>>({});
   const changes = steps.filter((s) => s.ok && s.entryId && UNDOABLE_TOOLS.has(s.tool));
-  const others = steps.filter((s) => !changes.includes(s));
-  const undo = (entryId: string) => {
+  const objects = useToolQuery('custom-objects.list', changes.some((s) => s.kind?.startsWith('custom:')) ? {} : null).data?.objects;
+  const told = steps.filter((s) => !changes.includes(s) && (s.ok ? s.sent : !s.repaired && !READ_TOOLS.has(s.tool)));
+  const others = steps.filter((s) => !changes.includes(s) && !told.includes(s));
+  const undoEntry = useUndoEntry();
+  const undo = (entryId: string, tool: string) => {
     if (!api) return;
-    setUndone((u) => ({ ...u, [entryId]: 'undoing' }));
-    undoEntry(api, entryId)
-      .then(() => {
-        setUndone((u) => ({ ...u, [entryId]: 'undone' }));
+    setUndone((u) => ({ ...u, [entryId]: { state: 'undoing' } }));
+    undoEntry(api, entryId, tool)
+      .then((result) => {
+        if (!result) return setUndone((u) => Object.fromEntries(Object.entries(u).filter(([id]) => id !== entryId)));
+        const { conflicts } = result;
+        setUndone((u) => ({ ...u, [entryId]: { state: 'undone', ...(conflicts.length ? { said: undoneWords(t, conflicts.map((c) => c.reason)) } : {}) } }));
         api.cache.changedLive();
       })
-      .catch((caught: unknown) => setUndone((u) => ({ ...u, [entryId]: caught instanceof ToolCallError ? caught.message : String(caught) })));
+      .catch((caught: unknown) => setUndone((u) => ({ ...u, [entryId]: { state: 'refused', said: errorOf(caught).message } })));
   };
+  const did = (step: Step, count = 1) => doneWords(step.tool, t, count, step.tool.startsWith('custom-objects.records.') ? objects?.find((o) => o.kind === step.kind) : undefined);
+  const change = (step: Step, words: string, key: string) => {
+    const { state, said } = (step.entryId ? undone[step.entryId] : undefined) ?? {};
+    const page = state === 'undone' ? null : recordPage(pathname, step);
+    return (
+      <div key={key} className="flex items-center gap-2 px-2 py-1" data-testid="assistant-change">
+        <Icon icon={Check} size="sm" className="shrink-0 text-success" />
+        {page ? (
+          <Link to={page} className="min-w-0 flex-1 truncate text-text-accent hover:underline" data-testid="assistant-change-link">
+            {words}
+          </Link>
+        ) : (
+          <span className={cn('min-w-0 flex-1 truncate text-text', state === 'undone' && 'text-text-muted line-through')}>{words}</span>
+        )}
+        {state === 'undone' ? (
+          <span className="text-caption text-text-muted" role="status">{said ?? t('assistant.undone')}</span>
+        ) : api && mayUndo(api.cache, step.tool) ? (
+          <Button variant="ghost" size="sm" className="h-6 px-1.5 pointer-coarse:h-control-sm" disabled={state === 'undoing'} onClick={() => step.entryId && undo(step.entryId, step.tool)} data-testid="assistant-change-undo">
+            <Icon icon={Undo2} size="xs" />
+            {t('assistant.undo')}
+          </Button>
+        ) : null}
+        {state === 'refused' ? <span className="text-caption text-danger" role="alert">{said}</span> : null}
+      </div>
+    );
+  };
+  const groups = [...Map.groupBy(changes, (step) => `${step.tool} ${step.kind ?? ''}`)];
+  const problems = [...Map.groupBy(told, (step) => (step.ok && !step.sent?.problem ? `sent ${step.sent?.to.join()}` : `${step.tool} ${step.error ?? step.sent?.problem}`))];
   return (
     <div className="flex w-full flex-col gap-1 text-small" data-testid="assistant-steps">
-      {changes.map((step, i) => {
-        const state = step.entryId ? undone[step.entryId] : undefined;
+      {groups.map(([key, group]) => {
+        const [first] = group;
+        if (!first) return null;
+        if (group.length < FOLDED_FROM)
+          return group.map((step, i) => (
+            <div key={`${key}${i}`} className="rounded-md border border-border">
+              {change(step, step.name ? t('assistant.didTo', { did: did(step), name: step.name }) : did(step), key)}
+            </div>
+          ));
+        const names = group.flatMap((step) => (step.name ? [step.name] : []));
         return (
-          <div key={`c${i}`} className="flex items-center gap-2 rounded-md border border-border px-2 py-1" data-testid="assistant-change">
-            <Icon icon={Check} size="sm" className="shrink-0 text-success" />
-            {(() => {
-              const page = state === 'undone' ? null : recordPage(pathname, step);
-              const words = actionWords(step.tool);
-              return page ? (
-                <Link to={page} className="min-w-0 flex-1 truncate text-text-accent hover:underline" data-testid="assistant-change-link">
-                  {words}
-                </Link>
-              ) : (
-                <span className={cn('min-w-0 flex-1 truncate text-text', state === 'undone' && 'text-text-muted line-through')}>{words}</span>
-              );
-            })()}
-            {state === 'undone' ? (
-              <span className="text-caption text-text-muted">{t('assistant.undone')}</span>
-            ) : (
-              <Button variant="ghost" size="sm" className="h-6 px-1.5 pointer-coarse:h-control-sm" disabled={state === 'undoing'} onClick={() => step.entryId && undo(step.entryId)} data-testid="assistant-change-undo">
-                <Icon icon={Undo2} size="xs" />
-                {t('assistant.undo')}
-              </Button>
-            )}
-            {state && state !== 'undone' && state !== 'undoing' ? <span className="text-caption text-danger" role="alert">{state}</span> : null}
+          <details key={key} className="group rounded-md border border-border" data-testid="assistant-changes">
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1 hover:bg-hover">
+              <Icon icon={Check} size="sm" className="shrink-0 text-success" />
+              <span className="shrink-0 text-text">{did(first, group.length)}</span>
+              <span className="min-w-0 flex-1 truncate text-text-muted">{format.list(names)}</span>
+              <Icon icon={ChevronRight} size="xs" className="shrink-0 text-text-muted transition-transform group-open:rotate-90 rtl:-scale-x-100" />
+            </summary>
+            <div className="max-h-64 overflow-y-auto border-t border-border py-1">{group.map((step, i) => change(step, step.name ?? did(step), `${key}${i}`))}</div>
+          </details>
+        );
+      })}
+      {problems.map(([key, group]) => {
+        const [step] = group;
+        if (!step) return null;
+        const problem = step.ok ? step.sent?.problem : (step.error ?? '');
+        const to = step.sent?.to.map((address) => displayPhone(address)).join(', ');
+        const failed = typeof problem === 'string';
+        const tool = `${actionWords(step.tool, t)}${group.length > 1 ? ` × ${group.length}` : ''}`;
+        return (
+          <div key={key} className="flex items-start gap-2 rounded-md border border-border px-2 py-1" data-testid={failed ? 'assistant-failed' : 'assistant-sent'}>
+            <Icon icon={failed ? CircleAlert : Check} size="sm" className={cn('mt-0.5 shrink-0', failed ? 'text-danger' : 'text-success')} />
+            <span className="min-w-0 flex-1 break-words text-text">{failed ? t('assistant.refused', { tool, reason: problem }) : to ? t('assistant.sentTo', { to }) : tool}</span>
           </div>
         );
       })}
@@ -523,14 +564,43 @@ function Steps({ steps }: { steps: readonly Step[] }) {
           </summary>
           <ul className="mt-1 flex flex-col gap-0.5 ps-4">
             {others.map((call, i) => (
-              <li key={i} className={cn(!call.ok && 'text-danger')}>
-                {call.ok ? t('assistant.used', { tool: actionWords(call.tool) }) : t('assistant.refused', { tool: actionWords(call.tool), reason: call.error ?? '' })}
-              </li>
+              <li key={i}>{call.ok ? t('assistant.used', { tool: actionWords(call.tool, t) }) : t(call.repaired ? 'assistant.repaired' : 'assistant.refused', { tool: actionWords(call.tool, t), reason: call.error ?? '' })}</li>
             ))}
           </ul>
         </details>
       ) : null}
     </div>
+  );
+}
+
+function SignInButton({ page }: { page: string }) {
+  const { t } = useApp();
+  const section = /\/settings\/([a-z-]+)$/.exec(page)?.[1];
+  const name = t(section ? (`settings.section.${section}` as Parameters<typeof t>[0]) : 'sites.git.title');
+  return (
+    <Button asChild size="sm" variant="secondary">
+      <Link to={page} data-testid="assistant-sign-in">
+        {t('records.files.open', { name })}
+      </Link>
+    </Button>
+  );
+}
+
+function WalletFix({ reason }: { reason: string }) {
+  const { t } = useApp();
+  const { subAccountId } = useParams({ from: '/s/$subAccountId' });
+  if (!isWalletRefusal(reason)) return null;
+  if (walletStop(reason) !== 'spending-cap') return <TopUpLink reason={reason} testId="assistant-top-up" />;
+  return (
+    <AccountScope>
+      <IfMay tool="wallet.caps.update">
+        <Button asChild size="sm" variant="secondary">
+          <Link to="/s/$subAccountId/wallet" params={{ subAccountId }} search={{ caps: true }} data-testid="assistant-change-cap">
+            {t('assistant.changeCap')}
+          </Link>
+        </Button>
+      </IfMay>
+    </AccountScope>
   );
 }
 

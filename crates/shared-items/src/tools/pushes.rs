@@ -12,12 +12,12 @@ use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, handle
 use madops_base::z;
 use serde_json::{Value, json};
 
-use super::items::check_definition;
+use super::items::{check_definition, read_refusal};
 use super::{bool_of, str_of, strings_of};
 use crate::define::{EXAMPLE_ID, MODULE, defaults, shared_tool};
 use crate::item::{
-    Chosen, PUSH_STEP, ask_for_bulk_push, ask_for_permission_kinds, item_out, live_item, log_preview, place_version, preview_out, preview_push, push_out, require_saved_in_reach,
-    run_push,
+    Chosen, PUSH_STEP, ask_for_bulk_push, ask_for_permission_kinds, follow_from, item_out, live_item, log_preview, place_version, preview_out, preview_push, push_out, require_reach,
+    require_saved_in_reach, run_push, up_to_date, version_from, why_off,
 };
 use crate::schemas::{id, push, push_preview, push_result, shared_item};
 use crate::store::{ItemRow, PushResult, PushRow, load_copy, load_item, load_push, log_item, log_push, reach, save_item, save_push, save_version, with_job};
@@ -33,8 +33,28 @@ fn int_of(input: &Value, key: &str) -> Option<i64> {
 async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let before = live_item(&ctx, str_of(&input, "id").unwrap_or_default(), true).await?;
-    let definition = check_definition(&before.kind, before.setting_key.as_deref(), input.get("definition"))?;
-    let preview = preview_push(&ctx, &before, None).await?;
+    let from = str_of(&input, "fromSubAccountId");
+    if from.is_some() == input.get("definition").is_some() {
+        return Err(invalid("definition", "Give the definition, or fromSubAccountId (the Sub-account whose copy becomes the next version), one of them.").into());
+    }
+    let mut given = input.get("definition").cloned();
+    let mut source = None;
+    if let Some(from) = from {
+        require_reach(&ctx, &[from.to_owned()]).await?;
+        let copy = load_copy(db, from, &before.id, true).await?.filter(|copy| copy.state != "unlinked").ok_or_else(not_found)?;
+        given = Some(Value::Object(match version_from(&ctx, &before, &copy).await {
+            Ok(definition) => definition,
+            Err(error) => return Err(read_refusal(error)?.into()),
+        }));
+        source = Some(copy);
+    }
+    let definition = check_definition(&before.kind, before.setting_key.as_deref(), given.as_ref())?;
+    let mut preview = preview_push(&ctx, &before, None).await?;
+    if let Some(from) = from {
+        preview.update.retain(|id| id != from);
+        preview.skipped.retain(|(id, _)| id != from);
+        preview.targets.retain(|copy| copy.sub_account_id != from);
+    }
     if bool_of(&input, "preview") {
         log_preview(&ctx, "shared-items.publish.previewed", &before, json!({ "version": before.version + 1 }));
         return Ok(json!({ "item": item_out(&ctx, &before).await?, "preview": preview_out(&preview), "push": null }));
@@ -46,6 +66,9 @@ async fn publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     save_version(db, &before.id, version, &definition).await?;
     let item = save_item(db, &ItemRow { version, ..before.clone() }).await?;
     log_item(&ctx, Some(&before), &item);
+    if let Some(copy) = &source {
+        follow_from(&ctx, &item, copy).await?;
+    }
     let done = run_push(&ctx, &item, version, &preview, int_of(&input, "stageSize"), "shared-items.publish", true).await?;
     Ok(json!({ "item": item_out(&ctx, &item).await?, "preview": preview_out(&preview), "push": push_out(&ctx, done).await? }))
 }
@@ -56,8 +79,8 @@ fn publish_tool() -> Tool {
         calls: Some(Calls::Any),
         nested_authority: Some(true),
         title: "Publish a Shared item's next version",
-        description: "Publishes the next version of a Shared item and pushes it to every copy that follows it, in the Sub-accounts you reach. The preview lists the Sub-accounts to update and those skipped (an overridden copy, in the trash, outside your reach). A copy keeps its ids, so Records that use it stay attached. With preview, changes nothing. Publishing a Role, or to more than 20 Sub-accounts, needs a person's approval when an agent does it.",
-        input: z::object([("id", id()), ("definition", z::unknown()), ("stageSize", z::number().int().min(1).optional()), ("preview", z::boolean().optional())]),
+        description: "Publishes the next version of a Shared item and pushes it to every copy that follows it, in the Sub-accounts you reach. Give its definition, or fromSubAccountId: that Sub-account's own copy becomes the next version, unchanged there, and follows the item from it on (also when it was overridden). The preview lists the Sub-accounts to update and those skipped (an overridden copy, in the trash, outside your reach). A copy keeps its ids, so Records that use it stay attached. With preview, changes nothing. Publishing a Role, or to more than 20 Sub-accounts, needs a person's approval when an agent does it.",
+        input: z::object([("id", id()), ("definition", z::unknown().optional()), ("fromSubAccountId", id().optional()), ("stageSize", z::number().int().min(1).optional()), ("preview", z::boolean().optional())]),
         output: z::object([("item", shared_item()), ("preview", push_preview()), ("push", push().nullable())]),
         tables: vec!["shared_items", "shared_item_versions", "shared_item_copies", "shared_item_pushes"],
         action_class: ActionClass::Reversible,
@@ -182,9 +205,9 @@ async fn step(input: Value, ctx: Ctx) -> Result<Value, Error> {
         (None, _) => (JobItemStatus::Failed, Some("The Shared item was deleted.".to_owned())),
         (_, None) => (JobItemStatus::Skipped, Some("its copy no longer follows updates".to_owned())),
         (_, Some(copy)) if copy.state != "following" => (JobItemStatus::Skipped, Some("its copy no longer follows updates".to_owned())),
-        (_, Some(copy)) if copy.version == push.version => (JobItemStatus::Skipped, Some(format!("already on version {}", push.version))),
+        (_, Some(copy)) if up_to_date(copy, push.version) => (JobItemStatus::Skipped, Some(format!("already on version {}", push.version))),
         (Some(item), Some(copy)) => match place_version(&ctx, item, copy, push.version, None, &Chosen::new(), true).await? {
-            Ok(_) => (JobItemStatus::Done, None),
+            Ok(next) => (JobItemStatus::Done, why_off(&next)),
             Err(failure) => (JobItemStatus::Failed, Some(failure.message)),
         },
     };
@@ -242,7 +265,7 @@ async fn rollback(input: Value, ctx: Ctx) -> Result<Value, Error> {
             continue;
         };
         results.push(match place_version(&ctx, &item, &copy, from_version, None, &Chosen::new(), true).await? {
-            Ok(_) => PushResult { status: "rolled-back".to_owned(), reason: None, ..r.clone() },
+            Ok(next) => PushResult { status: "rolled-back".to_owned(), reason: why_off(&next), ..r.clone() },
             Err(failure) => PushResult { reason: Some(failure.message), ..r.clone() },
         });
     }

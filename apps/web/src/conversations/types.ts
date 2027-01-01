@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import type { ToolOutput } from '../api/tools.generated.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 
 export type ConversationStatus = 'open' | 'snoozed' | 'closed' | 'spam';
@@ -11,8 +12,10 @@ export type MessageStatus = 'scheduled' | 'queued' | 'sent' | 'delivered' | 'rea
 export interface Conversation {
   id: string;
   contactId: string;
+  contactVerified: boolean;
   channel: string;
   channelAccountId: string | null;
+  replyChannel: 'sms' | 'email' | null;
   status: ConversationStatus;
   snoozedUntil: string | null;
   starred: boolean;
@@ -28,14 +31,25 @@ export interface Conversation {
     call: { direction: 'inbound' | 'outbound'; result: string; durationSeconds: number | null } | null;
     files?: number;
     shared?: SharedKind | null;
+    byAi?: boolean;
+    aiAgentName?: string | null;
+    author?: Author | null;
   } | null;
   lastActivityAt: string;
   openTicketId: string | null;
   waitingSince: string | null;
   sla: 'none' | 'within' | 'due-soon' | 'overdue';
-  draft: { body: string; savedAt: string; suggested: boolean } | null;
+  draft: { id?: string; body: string; savedAt: string; suggested: boolean; lastMessageId?: string | null } | null;
   deletedAt: string | null;
 }
+
+export interface Author {
+  kind: string;
+  id: string;
+  name?: string | null;
+}
+
+export type OpenedConversation = Conversation & Pick<ToolOutput<'conversations.get'>, 'answerChannel' | 'replies' | 'senders'> & Partial<Pick<ToolOutput<'conversations.get'>, 'typed' | 'draftAddresses' | 'imported'>>;
 
 export interface ConversationFilter {
   unread?: boolean;
@@ -59,6 +73,7 @@ export interface CallEntry {
   recording: boolean;
   transcript: string | null;
   outcome: string | null;
+  notes?: string | null;
   spam: boolean;
   logged: boolean;
   recordingUnavailable?: true;
@@ -66,6 +81,7 @@ export interface CallEntry {
   recordingState: 'none' | 'kept' | 'stopped' | 'expired' | 'not-consented' | 'failed';
   transcriptNote: string | null;
   byAiAgent: boolean | null;
+  aiAgentName?: string;
 }
 
 export interface Snippet {
@@ -89,14 +105,6 @@ export interface WhatsAppTemplate {
   variables: { name: string; sample?: string }[];
 }
 
-export interface ConsentDecision {
-  allowed: boolean;
-  refusal: 'dnd' | 'withdrawn' | 'no-destination' | null;
-  message: string;
-  rule: string | null;
-  fix: string | null;
-}
-
 export interface InboxView {
   id: string;
   name: string;
@@ -106,23 +114,7 @@ export interface InboxView {
   unreadCount: number;
 }
 
-export interface InboxPage {
-  conversations: Conversation[];
-  count: number;
-  unreadTotal: number;
-  views: InboxView[];
-  cursor: string | null;
-}
-
-export interface AiInfo {
-  messageId: string;
-  agent: { id: string; name: string; version: number };
-  sources: { kind: string; id: string; title: string }[];
-  tools: string[];
-  cost: { amountMicros: number; currency: string };
-}
-
-export type SharedKind = 'post' | 'reel' | 'story' | 'story-reply' | 'story-mention' | 'link' | 'location';
+export type SharedKind = 'post' | 'reel' | 'story' | 'story-reply' | 'story-mention' | 'link' | 'location' | 'ad' | 'page' | 'product' | 'referral';
 
 export interface Attachment {
   id: string;
@@ -133,15 +125,19 @@ export interface Attachment {
   blocked: boolean;
 }
 
+export type Answered = Pick<Message, 'id' | 'direction' | 'author' | 'writtenByAi' | 'attachments'> & { aiAgentName: string | null; shared: NonNullable<Message['shared']> | null };
+
 export interface Message {
   id: string;
-  conversationId: string;
+  conversationId: string | null;
+  imported?: true;
   contactId: string;
   kind: 'message' | 'comment' | 'call' | 'voicemail' | 'feedback';
   direction: 'inbound' | 'outbound' | 'internal';
   channel: string;
   channelAccountId: string | null;
   from: string | null;
+  otherAddress?: string;
   to: string[];
   notSentTo?: { role: 'cc' | 'bcc'; address: string; why: string }[];
   subject: string | null;
@@ -153,15 +149,17 @@ export interface Message {
   at: string;
   scheduledFor: string | null;
   mailboxId: string | null;
-  author: { kind: string; id: string } | null;
+  author: Author | null;
   writtenByAi: boolean;
+  aiAgentName?: string | null;
   comment: { postId: string; hidden: boolean; privateReplyId: string | null } | null;
-  inReplyTo?: { kind: string; externalId: string; quote?: string } | null;
+  inReplyTo?: { kind: string; externalId: string; quote?: string; gone?: true; message?: Answered } | null;
   commentReply?: 'public' | 'private' | null;
   call: CallEntry | null;
   rating: number | null;
   shared?: { kind: SharedKind; title: string | null; url: string | null } | null;
   reactions?: { by: 'contact' | 'business'; emoji: string }[];
+  reactionRefused?: string;
   edits?: { body: string; at: string }[];
   unsentAt?: string | null;
   editedAt: string | null;
@@ -176,15 +174,6 @@ export interface ChannelAccount {
   status: 'healthy' | 'failing' | 'revoked' | 'disconnected';
   statusReason: string | null;
   abilities: string[];
-}
-
-export interface SearchHit {
-  messageId: string;
-  conversationId: string;
-  contactId: string;
-  channel: string;
-  snippet: string;
-  at: string;
 }
 
 export type TicketStatus = 'open' | 'waiting' | 'solved' | 'closed';
@@ -220,14 +209,20 @@ export function channelText(channel: string): MessageKey {
   return `conversations.channel.${channel}` as MessageKey;
 }
 
+export const EMOJI = ['😀', '😊', '🙂', '😉', '😍', '🥰', '😂', '🤣', '😅', '😢', '😮', '🤔', '👍', '👎', '👏', '🙏', '💪', '👋', '🎉', '✅', '❌', '⭐', '❤️', '🔥', '📅', '📞', '📍', '💬', '✨', '🚗', '🏠', '☕'];
+
 export const CONVERSATION_READS = ['conversations.list', 'conversations.get', 'conversations.messages.list', 'conversations.search', 'tickets.list'] as const;
+
+export const META_COMMENT_CHANNELS: ReadonlySet<string> = new Set(['facebook', 'instagram']);
+
+export const threadInput = (conversationId: string) => ({ conversationId, sort: 'newest' as const, limit: 200 });
 
 export const GONE: ReadonlySet<string> = new Set(['not_found', 'forbidden']);
 
 export const NOT_SENT: Readonly<Record<string, MessageKey>> = {
-  'wallet-empty': 'conversations.notSent.walletEmpty',
+  'wallet-empty': 'conversations.notSent.agencyPaused',
+  'client-wallet-empty': 'conversations.notSent.walletEmpty',
   'spending-cap': 'conversations.notSent.spendingCap',
   'sending-paused': 'conversations.notSent.sendingPaused',
+  'sender-refused': 'conversations.notSent.senderGone',
 };
-
-export const TOP_UP_FIXES: ReadonlySet<string> = new Set(['wallet-empty', 'sending-paused']);

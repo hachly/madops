@@ -144,14 +144,12 @@ export function Grid({
   title,
   columns,
   rows,
-  empty,
   download,
   extra,
 }: {
   title: string;
   columns: string[];
   rows: Row[];
-  empty?: string;
   download?: string;
   extra?: ReactNode;
 }) {
@@ -167,7 +165,7 @@ export function Grid({
   const header = status ? [...columns, t('partner.status')] : columns;
   const downloadCsv = () => {
     const csv = asCsv([header, ...matches.map((r) => (status ? [...r.cells, r.status ?? ''] : r.cells))]);
-    saveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), download + '.csv');
+    saveBlob(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }), download + '.csv');
   };
   return (
     <Card
@@ -235,7 +233,7 @@ export function Grid({
           </Table>
         </div>
       ) : (
-        <p className="px-4 pb-4 pt-2 text-body text-text-secondary">{query ? t('partner.nothing') : (empty ?? t('partner.empty'))}</p>
+        <p className="px-4 pb-4 pt-2 text-body text-text-secondary">{query ? t('partner.nothing') : t('partner.empty')}</p>
       )}
       {pages > 1 && (
         <div className="flex items-center justify-end gap-2 p-3">

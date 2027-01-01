@@ -80,6 +80,7 @@ pub fn project() -> Schema {
         ("domain", z::string().nullable()),
         ("live", z::object([("version", z::number().int().positive()), ("url", z::url()), ("publishedAt", instant()), ("publishedBy", principal_ref()), ("sendLimit", z::boolean())]).nullable()),
         ("notes", z::array(z::string())),
+        ("unheardForms", z::array(z::object([("page", z::string()), ("form", z::string().nullable())])).describe("Forms of an uploaded Site that reach nobody: they are sent to the Site itself, which takes none in. Tell the User. To connect one, make a Form with its questions, take its HTML from sites.connect, put that in the page with sites.files.write, then publish.")),
         ("formId", id().nullable()),
         ("deletedAt", instant().nullable()),
         ("purgeAt", instant().nullable()),
@@ -108,7 +109,7 @@ pub fn file_in() -> Schema {
 }
 
 pub fn file_out() -> Schema {
-    z::object([("path", z::string()), ("kind", z::enumeration(&["style", "component", "page", "content", "asset"])), ("content", z::string())])
+    z::object([("path", z::string()), ("kind", z::enumeration(&["style", "component", "page", "content", "asset", "text"])), ("content", z::string())])
 }
 
 pub fn file_listed() -> Schema {

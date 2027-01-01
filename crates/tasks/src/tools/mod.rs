@@ -6,20 +6,19 @@ use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
 use madops_base::tool::Tool;
 use serde_json::Value;
+pub(crate) use madops_base::json::str_of;
 
+pub mod notices;
 pub mod projects;
 pub mod settings;
 pub mod tasks;
 
 pub fn all() -> Vec<Tool> {
     let mut out = tasks::tools();
+    out.extend(notices::tools());
     out.extend(settings::tools());
     out.extend(projects::tools());
     out
-}
-
-pub(crate) fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 pub(crate) fn owned(input: &Value, key: &str) -> Option<String> {

@@ -6,6 +6,7 @@ use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::{iso_ms, js_number, parse_instant_ms};
 use serde_json::{Map, Value};
+pub use madops_base::ids::unique;
 
 pub type Row = Map<String, Value>;
 
@@ -104,10 +105,6 @@ pub fn strings(value: &Value) -> Vec<String> {
     }
 }
 
-pub fn list(row: &Row, column: &str) -> Vec<String> {
-    strings(get(row, column))
-}
-
 pub fn p(value: impl Into<Param>) -> Param {
     value.into()
 }
@@ -155,20 +152,6 @@ pub fn obj(value: &Value) -> Row {
         Value::Object(map) => map.clone(),
         _ => Map::new(),
     }
-}
-
-pub fn nullable(value: Option<String>) -> Value {
-    value.map_or(Value::Null, Value::String)
-}
-
-pub fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
 }
 
 pub fn placeholder(params: &mut Vec<Param>, value: Param) -> String {

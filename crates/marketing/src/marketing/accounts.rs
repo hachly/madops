@@ -6,23 +6,27 @@ use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
+use madops_base::kit::not_a_guess;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, acting_user, db_of, invalid, place_of, record_tool};
 use madops_base::secrets::{PutSecret, secrets};
-use madops_base::seams::engine::{EnqueueSend, ReleaseLater, ScheduledEventInput, cancel_events, enqueue_send, release_later, schedule_event};
+use madops_base::seams::engine::{ReleaseLater, ScheduledEventInput, cancel_events, release_later, schedule_event};
 use madops_base::seams::relay::handle_of;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 use crate::marketing::common::{
-    ACCOUNT, GROUP, MARKETING, SOCIAL_CHANNEL, SOCIAL_MODULE, SOCIAL_TOKEN, SocialNets, account_kind, account_out, accounts_here, kept_sender, networks_of, social_account,
+    ACCOUNT, GROUP, MARKETING, SOCIAL_TOKEN, SocialNets, account_kind, account_out, accounts_here, networks_of, social_account,
 };
+use crate::marketing::dispatch::follow_post;
 use crate::marketing::forget::plan_forget;
 use crate::objects::{Row, change_row, field, id_of, insert_row, log_change, must_load, obj, principal_of, reconnect_row, row_of, rows_of, str_list, text};
 use crate::outside::{again, outside};
 use crate::providers::Net;
+use madops_base::ids::unique_of as unique;
+use madops_base::record::place_params;
 
 const COPY: CopyRule = CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A connection holds a key of one Sub-account.") };
 pub const SYNC_TOOL: &str = "social-accounts.sync";
@@ -133,44 +137,19 @@ pub async fn sign_in_context(network: &Net, place: &Value, state: Option<&str>) 
     Ok(json!({ "place": place, "state": state }))
 }
 
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
-
 async fn send_waiting(db: &Db, place: &Place, account_id: &str, now: i64) -> Result<(), Error> {
     let mut params = place_params(place);
     params.push(Param::from(account_id));
-    let waiting = rows_of(
-        &db.query(
-            "SELECT t.id, c.scheduled_at, c.scheduled_by FROM campaign_targets t JOIN campaigns c ON c.sub_account_id = t.sub_account_id AND c.account_id = t.account_id AND c.id = t.campaign_id
-      WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.social_account_id = $3 AND t.status = 'waiting-reconnect' AND c.deleted_at IS NULL FOR UPDATE OF t",
+    let waiting = db
+        .query(
+            "SELECT * FROM campaigns c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.deleted_at IS NULL AND EXISTS (
+        SELECT 1 FROM campaign_targets t WHERE t.sub_account_id = c.sub_account_id AND t.account_id = c.account_id AND t.campaign_id = c.id AND t.social_account_id = $3 AND t.status = 'waiting-reconnect')
+      ORDER BY c.id FOR UPDATE",
             &params,
         )
-        .await?,
-    );
-    for w in waiting {
-        let id = id_of(&w);
-        let mut params = place_params(place);
-        params.push(Param::from(id.as_str()));
-        db.execute("UPDATE campaign_targets SET status = 'queued', reason = NULL, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &params).await?;
-        let after = match field(&w, "scheduled_at").as_str().and_then(madops_base::js::date_parse) {
-            None => 0.0,
-            Some(at) => ((at - now) as f64 / 1000.0).max(0.0),
-        };
-        enqueue_send(
-            db,
-            &EnqueueSend {
-                id,
-                module: SOCIAL_MODULE.into(),
-                channel: SOCIAL_CHANNEL.into(),
-                purpose: "marketing".into(),
-                after_seconds: Some(after),
-                reservation_id: None,
-                sender: kept_sender(field(&w, "scheduled_by")),
-                contact_id: None,
-            },
-        )
         .await?;
+    for post in rows_of(&waiting) {
+        follow_post(db, place, None, &post, now).await?;
     }
     Ok(())
 }
@@ -293,16 +272,6 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 fn group_out(g: &Row) -> Value {
     json!({ "id": id_of(g), "name": text(field(g, "name")), "accountIds": str_list(field(g, "account_ids")), "deleted": !field(g, "deleted_at").is_null() })
-}
-
-fn unique(ids: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in ids {
-        if !out.contains(id) {
-            out.push(id.clone());
-        }
-    }
-    out
 }
 
 async fn named(db: &Db, place: &Place, name: &str, except: Option<&str>) -> Result<Option<Row>, Error> {
@@ -675,7 +644,7 @@ pub fn account_tools() -> Vec<Tool> {
         description: "Connects social pages, profiles, business profiles or short-video accounts for posting, through the network's own sign-in. Without code it answers the sign-in link for a person to finish, and connects nothing; with the code the sign-in handed back (and its state, where the link carried one) it connects the accounts the person chose, which must grant posting. An account already here signs in afresh, and posts that waited for it go out. Tokens are never shown. An agent's connect needs a person's approval, since it stores a key.",
         input: z::object([
             ("network", z::string().min(1).max(63)),
-            ("code", z::string().min(1).max(4000).optional()),
+            ("code", not_a_guess(z::string().min(1).max(4000)).optional()),
             ("state", z::string().min(1).max(2000).optional().describe("The state the network's sign-in handed back with the code, for a network whose link carries one.")),
             ("ownCredentials", z::boolean().optional().describe("The business signed in with its own developer credentials for this network, which opens it to outside agents.")),
         ]),
@@ -827,6 +796,7 @@ pub fn account_tools() -> Vec<Tool> {
         copy: COPY,
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "channel-accounts.signed-in", "recordKind": "sign-in", "recordId": EXAMPLE_ID })],
         on_events: vec!["channel-accounts.signed-in"],
+        when_paused: Some(WhenPaused::Hold),
         handler: handler(signed_in_elsewhere),
         ..Tool::default()
     });

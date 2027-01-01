@@ -371,6 +371,10 @@ fn forms(ch: char) -> Option<(u32, bool)> {
     })
 }
 
+pub fn direction_mark(ch: char) -> bool {
+    matches!(ch, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 impl Face {
     pub fn visual(&self, text: &str) -> Option<Vec<(char, u16)>> {
         if text.is_ascii() || !text.chars().find(|ch| ch.is_alphabetic()).is_some_and(|ch| matches!(ch as u32, 0x590..=0x8ff)) {
@@ -381,7 +385,7 @@ impl Face {
         let mut glyphs = Vec::new();
         for (i, group) in groups.iter().enumerate().rev() {
             let mut letters = group.chars();
-            let Some(ch) = letters.next() else { continue };
+            let Some(ch) = letters.next().filter(|ch| !direction_mark(*ch)) else { continue };
             let code = forms(ch)
                 .and_then(|(start, can_join)| {
                     let last = i > 0 && first(&groups[i - 1]).is_some_and(|(_, joins)| joins);
@@ -391,7 +395,7 @@ impl Face {
                 })
                 .unwrap_or_else(|| self.code(ch));
             glyphs.push((ch, code));
-            glyphs.extend(letters.map(|c| (c, self.code(c))));
+            glyphs.extend(letters.filter(|c| !direction_mark(*c)).map(|c| (c, self.code(c))));
         }
         Some(glyphs)
     }
@@ -412,7 +416,7 @@ impl Face {
             previous = n;
             w
         };
-        if let Some(glyphs) = self.visual(s) { glyphs.into_iter().map(|(_, n)| n).map(width).sum() } else { s.chars().map(|ch| self.code(ch)).map(width).sum() }
+        if let Some(glyphs) = self.visual(s) { glyphs.into_iter().map(|(_, n)| n).map(width).sum() } else { s.chars().filter(|ch| !direction_mark(*ch)).map(|ch| self.code(ch)).map(width).sum() }
     }
 }
 

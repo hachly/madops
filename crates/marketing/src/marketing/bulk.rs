@@ -20,12 +20,14 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::marketing::common::{
-    CAMPAIGN, NOTE_CHARACTERS, SCHEDULE_TOOL, SocialNets, TAG_CHARACTERS, check_post, comment_takers, first_characters, instant, media_item, networks_of, posts_actions, stored_media, zone_here,
+    NOTE_CHARACTERS, SCHEDULE_TOOL, SocialNets, TAG_CHARACTERS, check_post, comment_takers, first_characters, instant, media_item, networks_of, posts_actions, stored_media, zone_here,
 };
 use crate::marketing::post_values::{PostValues, checked_as_sent, filled_post, post_values, with_value_names};
-use crate::marketing::posts::{outside_agent_rule, queue_post, resolve_media};
+use crate::marketing::dispatch::add_post;
+use crate::marketing::posts::{outside_agent_rule, resolve_media};
 use crate::objects::{ObjectKind, Remove, Row, Sends, change_row, field, id_of, insert_row, iso_or_null, js_space, load_row, log_change, number, obj, principal_of, row_of, rows_of, same_stored, str_list, text};
 use crate::providers::Net;
+use madops_base::record::place_params;
 
 fn queue_going(row: &Row) -> bool {
     field(row, "deleted_at").is_null() && field(row, "active").as_bool() == Some(true)
@@ -52,10 +54,6 @@ const MAX_ROWS: usize = 1_000;
 
 fn queue_key(id: &str) -> String {
     format!("{QUEUE_TOOL}:{id}")
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 fn js_trim(s: &str) -> String {
@@ -554,10 +552,8 @@ async fn posts_import(input: Value, ctx: Ctx) -> Result<Value, Error> {
             values.insert("scheduled_by".into(), serde_json::to_value(scheduled_by(&ctx.tenant, "social.posts.import")).unwrap_or(Value::Null));
         }
         values.insert("created_by".into(), json!(principal_of(&ctx)));
-        let post = insert_row(db, &place, &CAMPAIGN, &values).await?;
-        log_change(&ctx, &CAMPAIGN, None, &post);
+        let post = add_post(&ctx, db, &place, &values).await?;
         if draft_only.is_none() {
-            queue_post(db, &place, &post, now_ms, None).await?;
             scheduled += 1;
         } else {
             drafted += 1;
@@ -918,10 +914,10 @@ async fn queues_run(input: Value, ctx: Ctx) -> Result<Value, Error> {
         for (k, v) in filled_post(&ctx, &made, &account_ids, None, None).await?.value_names {
             names.insert(k, v);
         }
-        let post = insert_row(
+        let post = add_post(
+            &ctx,
             db,
             &place,
-            &CAMPAIGN,
             &obj(vec![
                 ("id", json!(madops_base::ids::new_id())),
                 ("type", json!("social")),
@@ -936,8 +932,6 @@ async fn queues_run(input: Value, ctx: Ctx) -> Result<Value, Error> {
             ]),
         )
         .await?;
-        log_change(&ctx, &CAMPAIGN, None, &post);
-        queue_post(db, &place, &post, now_ms, None).await?;
         post_id = Some(id_of(&post));
     }
     let last = index + 1.0 >= posts.len() as f64;
@@ -966,7 +960,6 @@ async fn queues_run(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn bulk_tools() -> Vec<Tool> {
     vec![
-        // social.posts.import
         record_tool(Tool {
             name: "social.posts.import",
             title: "Schedule many social posts from a CSV file",
@@ -984,7 +977,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(posts_import),
             ..Tool::default()
         }),
-        // social.posts.import.template
         record_tool(Tool {
             name: "social.posts.import.template",
             title: "Download the social posts CSV template",
@@ -1000,7 +992,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(import_template),
             ..Tool::default()
         }),
-        // social.queues.create
         record_tool(Tool {
             name: "social.queues.create",
             title: "Make a category queue of social posts",
@@ -1018,7 +1009,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(queues_create),
             ..Tool::default()
         }),
-        // social.queues.update
         record_tool(Tool {
             name: "social.queues.update",
             title: "Change a category queue",
@@ -1036,7 +1026,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(queues_update),
             ..Tool::default()
         }),
-        // social.queues.delete
         record_tool(Tool {
             name: "social.queues.delete",
             title: "Delete a category queue",
@@ -1051,7 +1040,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(queues_delete),
             ..Tool::default()
         }),
-        // social.queues.get
         record_tool(Tool {
             name: "social.queues.get",
             title: "Read a category queue",
@@ -1066,7 +1054,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(queues_get),
             ..Tool::default()
         }),
-        // social.queues.list
         record_tool(Tool {
             name: "social.queues.list",
             title: "List category queues",
@@ -1081,7 +1068,6 @@ pub fn bulk_tools() -> Vec<Tool> {
             handler: handler(queues_list),
             ..Tool::default()
         }),
-        // social.queues.run
         record_tool(Tool {
             name: "social.queues.run",
             title: "Publish a queue's next post at its slot",

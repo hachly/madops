@@ -37,6 +37,7 @@ export interface AreaCommand {
   searchOnly?: true;
   covers?: readonly string[];
   tool?: ToolName;
+  reads?: readonly ToolName[];
   atAccount?: ToolName;
 }
 

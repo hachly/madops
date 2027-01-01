@@ -31,6 +31,8 @@ impl NumberType {
     }
 }
 
+pub const PRICE_CALL_BLOCK_MINUTES: i64 = 5;
+
 pub fn month_price(number_type: NumberType) -> i64 {
     match number_type {
         NumberType::Local | NumberType::Mobile => 1_150_000,
@@ -159,9 +161,21 @@ pub enum CallLegKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingApart {
+    pub until: i64,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallLegRequest {
     pub to: String,
     pub kind: CallLegKind,
+    #[serde(default, rename = "callId", skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<RingApart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +192,8 @@ pub enum CallControl {
     },
     Mute {
         on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
     },
     Hold {
         on: bool,
@@ -194,6 +210,8 @@ pub enum CallControl {
         instructions: String,
         #[serde(default, rename = "eventId", skip_serializing_if = "Option::is_none")]
         event_id: Option<String>,
+        #[serde(default, rename = "callId", skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
     },
     Tone {
         tone: String,
@@ -457,6 +475,8 @@ pub struct DropRequest {
     pub to: String,
     pub script: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
 }
 
@@ -644,10 +664,6 @@ pub fn put_own_carrier(seams: &Seams, carrier: Arc<dyn Carrier>) {
 
 pub fn own_carrier(seams: &Seams) -> Option<Arc<dyn Carrier>> {
     seams.find::<OwnCarrier>().map(|own| own.0.clone())
-}
-
-pub fn put_carrier(seams: &Seams, carrier: Arc<dyn Carrier>) {
-    seams.put::<dyn Carrier>(carrier);
 }
 
 pub fn carrier(seams: &Seams) -> Option<Arc<dyn Carrier>> {

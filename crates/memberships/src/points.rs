@@ -14,7 +14,7 @@ use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
 
-use crate::access::{NewEntitlement, OfferItem, Target, insert_entitlement, item, log_entitlement, unended_entitlement};
+use crate::access::{NewEntitlement, OfferItem, insert_entitlement, item, log_entitlement, unended_item};
 use crate::community::groups_of;
 use crate::store::{ListOptions, ObjectRow, list_objects};
 use crate::tools::common::actor;
@@ -192,7 +192,7 @@ pub fn level_up<'a>(ctx: &'a Ctx, db: &'a Db, place: &'a Place, contact_id: &'a 
             let level_number = num(level, "level");
             for unlock in level.get("unlocks").and_then(Value::as_array).cloned().unwrap_or_default() {
                 let Some(item) = OfferItem::of(&unlock) else { continue };
-                if unended_entitlement(db, place, contact_id, Target::Item(&item.id), false).await?.is_some() {
+                if unended_item(db, place, contact_id, &item.id).await?.is_some() {
                     continue;
                 }
                 let made = insert_entitlement(

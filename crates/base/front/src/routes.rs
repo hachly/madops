@@ -60,8 +60,6 @@ impl RouteTable {
         routes.iter().filter(|route| route.method == method && route.pattern.matches_decoded(&path).is_some()).cloned().collect()
     }
 
-    // The web fallback and the request handler must agree on host ownership.
-    // matching() releases the table lock before we await any dynamic host lookup.
     async fn resolve(&self, method: &Method, path: &str, host: &(dyn Fn() -> String + Sync)) -> Option<Arc<Route>> {
         let mut known: Option<String> = None;
         for route in self.matching(method, path) {

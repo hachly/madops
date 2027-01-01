@@ -175,7 +175,7 @@ impl Socket {
 async fn next(following: &mut Option<Subscription>) -> Option<Value> {
     let Some(sub) = following else { return std::future::pending().await };
     let (offset, data) = sub.receiver.recv().await.ok()?;
-    Some(json!({ "push": { "channel": sub.feed, "pub": { "data": *data, "offset": offset } } }))
+    Some(json!({ "push": { "channel": sub.feed, "pub": { "data": data.sent(), "offset": offset } } }))
 }
 
 async fn refuse(socket: &mut WebSocket, id: Option<&Value>, (code, message): Refusal) -> Result<(), ()> {

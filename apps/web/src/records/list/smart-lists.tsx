@@ -145,7 +145,7 @@ export function SmartListTabs({ allLabel, allMenuLabel, lists, openId, onOpen, o
     </button>
   );
   return (
-    <div className={cn('flex min-w-0 flex-1 basis-full items-center gap-1 md:basis-0', compactViews && 'basis-0')} role="group" aria-label={t('records.smartLists.title')} data-testid="smart-list-tabs">
+    <div className={cn('@container/lists flex min-w-0 flex-1 basis-full items-center gap-1 md:basis-0', compactViews && 'basis-0')} role="group" aria-label={t('records.smartLists.title')} data-testid="smart-list-tabs">
       <div className={cn('flex min-w-0 flex-1 items-center gap-1 overflow-x-auto', compactViews && 'hidden')}>
         {views ? views.items.map((v) => tab(`view:${v.id}`, v.label, openId === null && v.id === views.current, () => selectView(v.id))) : tab('all', allLabel, openId === null, () => onOpen(null))}
         {tabs.map((list) => tab(list.id, list.name, list.id === openId, () => onOpen(list)))}
@@ -154,7 +154,7 @@ export function SmartListTabs({ allLabel, allMenuLabel, lists, openId, onOpen, o
             <span aria-hidden className="mx-2 h-5 w-px shrink-0 bg-border" />
             <Button variant="ghost" size="sm" className="shrink-0" onClick={onAdd} data-testid="smart-list-save">
               <Icon icon={Save} size="sm" />
-              {t('records.smartLists.save')}
+              <span className="@max-xs/lists:sr-only">{t('records.smartLists.save')}</span>
             </Button>
           </>
         ) : null}

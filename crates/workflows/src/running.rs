@@ -11,11 +11,12 @@ use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::ids::{is_uuid_v7, new_id};
 use madops_base::json::iso_ms;
-use madops_base::seams::engine::{EnrolEventInput, HandEnrolment, enrol_by_hand, enrol_event};
+use madops_base::record::kinds::{kind_spec, standard_values};
+use madops_base::record::place_of;
+use madops_base::seams::engine::{EnrolEventInput, HandEnrolment, enrol_by_hand, enrol_event, follow_enrollment};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::definition::steps_of;
 use crate::enrollments::{ENROLLMENT_COLUMNS, EnrollmentRow, log_enrollment};
 use crate::js::Obj;
 use crate::pause_history::PauseCause;
@@ -33,12 +34,12 @@ pub type Skipped = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct StartInput {
     pub workflow_id: String,
     pub version: i64,
-    pub definition: Value,
     pub record: Option<RecordOf>,
+    pub about: Option<String>,
     pub started_by: Value,
     pub started: Value,
     pub event_id: Option<String>,
-    pub start: Option<String>,
+    pub start: String,
     pub skipped: Option<Skipped>,
 }
 
@@ -133,7 +134,6 @@ pub async fn start_enrollment(ctx: &Ctx, input: &StartInput) -> Result<Option<En
         return Ok(None);
     }
     let id = new_id();
-    let start = input.start.clone().or_else(|| steps_of(&input.definition).first().and_then(|s| s.get("id")).and_then(Value::as_str).map(str::to_owned));
     let record_id = input.record.as_ref().map(|r| r.id.clone());
     let engine = enrol_event(
         db,
@@ -142,7 +142,7 @@ pub async fn start_enrollment(ctx: &Ctx, input: &StartInput) -> Result<Option<En
             record_id: record_id.clone(),
             enrollment_id: id.clone(),
             event_id: input.event_id.as_ref().map(|e| replay_key(e, record_id.as_deref())),
-            start_step_id: start.clone(),
+            start_step_id: Some(input.start.clone()),
             outputs: None,
             caused_at: ctx.tenant.caused_at.clone(),
         },
@@ -154,8 +154,8 @@ pub async fn start_enrollment(ctx: &Ctx, input: &StartInput) -> Result<Option<En
         }
         return Ok(None);
     }
-    let starts = vec![Start { id, record: input.record.clone(), started: input.started.clone() }];
-    let rows = record_starts(ctx, &input.workflow_id, input.version, &input.started_by, start.as_deref(), &starts).await?;
+    let starts = vec![Start { id, record: input.record.clone(), about: input.about.clone(), log: vec![input.started.clone()] }];
+    let rows = record_starts(ctx, &input.workflow_id, input.version, &input.started_by, &input.start, &starts, None).await?;
     Ok(rows.into_iter().next())
 }
 
@@ -163,9 +163,8 @@ pub async fn start_enrollment(ctx: &Ctx, input: &StartInput) -> Result<Option<En
 pub struct ManualStart {
     pub workflow_id: String,
     pub version: i64,
-    pub definition: Value,
     pub started_by: Value,
-    pub start: Option<String>,
+    pub start: String,
 }
 
 #[derive(Clone)]
@@ -184,8 +183,8 @@ pub async fn start_by_hand(ctx: &Ctx, input: &ManualStart, chosen: &[ChosenRecor
             let start = StartInput {
                 workflow_id: input.workflow_id.clone(),
                 version: input.version,
-                definition: input.definition.clone(),
                 record: Some(item.record.clone()),
+                about: None,
                 started_by: input.started_by.clone(),
                 started: item.started.clone(),
                 event_id: None,
@@ -198,30 +197,44 @@ pub async fn start_by_hand(ctx: &Ctx, input: &ManualStart, chosen: &[ChosenRecor
         }
         return Ok(rows);
     }
-    let starts: Vec<Start> = chosen.iter().map(|item| Start { id: new_id(), record: Some(item.record.clone()), started: item.started.clone() }).collect();
+    let starts: Vec<Start> = chosen.iter().map(|item| Start { id: new_id(), record: Some(item.record.clone()), about: None, log: vec![item.started.clone()] }).collect();
     let hand: Vec<HandEnrolment> = starts.iter().map(|s| HandEnrolment { record_id: s.record.as_ref().map(|r| r.id.clone()).unwrap_or_default(), enrollment_id: s.id.clone() }).collect();
-    enrol_by_hand(db_of(ctx)?, &input.workflow_id, input.start.as_deref(), &hand).await?;
-    record_starts(ctx, &input.workflow_id, input.version, &input.started_by, input.start.as_deref(), &starts).await
+    enrol_by_hand(db_of(ctx)?, &input.workflow_id, Some(&input.start), &hand).await?;
+    record_starts(ctx, &input.workflow_id, input.version, &input.started_by, &input.start, &starts, None).await
 }
 
 struct Start {
     id: String,
     record: Option<RecordOf>,
-    started: Value,
+    about: Option<String>,
+    log: Vec<Value>,
 }
 
-async fn record_starts(ctx: &Ctx, workflow_id: &str, version: i64, started_by: &Value, start: Option<&str>, starts: &[Start]) -> Result<Vec<EnrollmentRow>, Error> {
+async fn record_starts(ctx: &Ctx, workflow_id: &str, version: i64, started_by: &Value, start: &str, starts: &[Start], beside: Option<&str>) -> Result<Vec<EnrollmentRow>, Error> {
+    let mut contacts: HashMap<String, Value> = HashMap::new();
+    if beside.is_none() {
+        let place = place_of(&ctx.tenant)?;
+        let mut by_kind: HashMap<&str, Vec<String>> = HashMap::new();
+        for record in starts.iter().filter_map(|s| s.record.as_ref()).filter(|r| kind_spec(&r.kind).contact_column().is_some()) {
+            by_kind.entry(&record.kind).or_default().push(record.id.clone());
+        }
+        for (kind, ids) in by_kind {
+            for (id, mut values) in standard_values(db_of(ctx)?, &place, kind, &ids, &["contactId".to_owned()], true).await? {
+                contacts.insert(id, values.shift_remove("contactId").unwrap_or(Value::Null));
+            }
+        }
+    }
     let items: Vec<Value> = starts
         .iter()
-        .map(|s| json!({ "id": s.id, "kind": s.record.as_ref().map(|r| r.kind.clone()), "record": s.record.as_ref().map(|r| r.id.clone()), "log": [s.started] }))
+        .map(|s| json!({ "id": s.id, "kind": s.record.as_ref().map(|r| r.kind.clone()), "record": s.record.as_ref().map(|r| r.id.clone()), "contact": s.record.as_ref().and_then(|r| contacts.get(&r.id)), "about": s.about, "log": s.log }))
         .collect();
     let rows = db_of(ctx)?
         .query(
             &format!(
                 "WITH inserted AS (
-       INSERT INTO workflow_enrollments (sub_account_id, account_id, id, workflow_id, version, record_kind, record_id, status, current_step_id, started_by, log, started_at)
-       SELECT $1, $2, r.id, $3, $4, r.kind, r.record, $5, $6, $7, r.log, $8
-         FROM jsonb_to_recordset($9) AS r(id uuid, kind text, record uuid, log jsonb)
+       INSERT INTO workflow_enrollments (sub_account_id, account_id, id, workflow_id, version, record_kind, record_id, contact_id, about, status, current_step_id, started_by, log, started_at)
+       SELECT $1, $2, r.id, $3, $4, r.kind, r.record, coalesce(r.contact, (SELECT f.contact_id FROM workflow_enrollments f WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id = $10)), r.about, $5, $6, $7, r.log, $8
+         FROM jsonb_to_recordset($9) AS r(id uuid, kind text, record uuid, contact uuid, about text, log jsonb)
        RETURNING *
      ) SELECT {ENROLLMENT_COLUMNS} FROM inserted e LEFT JOIN workflows w ON w.account_id = e.account_id AND w.id = e.workflow_id"
             ),
@@ -230,11 +243,12 @@ async fn record_starts(ctx: &Ctx, workflow_id: &str, version: i64, started_by: &
                 Param::from(&ctx.tenant.account_id),
                 Param::from(workflow_id),
                 Param::from(version),
-                Param::from(if start.is_none() { "finished" } else { "active" }),
-                Param::from(start.map(str::to_owned)),
+                Param::from("active"),
+                Param::from(start),
                 Param::json(started_by),
                 Param::from(iso_ms(ctx.now())),
                 Param::json(&Value::Array(items)),
+                Param::from(beside.map(str::to_owned)),
             ],
         )
         .await?;
@@ -248,9 +262,39 @@ async fn record_starts(ctx: &Ctx, workflow_id: &str, version: i64, started_by: &
     Ok(out)
 }
 
-pub fn facts_of(log: &[Value]) -> Obj {
-    match log.iter().find(|entry| entry.get("stepId").is_some_and(Value::is_null)).and_then(|entry| entry.get("input")) {
-        Some(Value::Object(input)) => input.clone(),
-        _ => Obj::new(),
+const BRANCH: &str = ":from:";
+
+pub fn about_branch(about: Option<&str>, start: &str) -> String {
+    format!("{}{BRANCH}{start}", about.unwrap_or_default())
+}
+
+pub fn branch_of(about: Option<&str>) -> &str {
+    about.and_then(|about| about.find(BRANCH).map(|at| &about[at..])).unwrap_or_default()
+}
+
+pub async fn start_beside(ctx: &Ctx, from: &EnrollmentRow, step_id: &str, runs: Vec<(String, Vec<Value>)>) -> Result<(), Error> {
+    if runs.is_empty() {
+        return Ok(());
     }
+    let record = from.record_id.clone().zip(from.record_kind.clone()).map(|(id, kind)| RecordOf { id, kind });
+    let mut started_by = from.started_by.clone();
+    started_by["principal"] = Value::Null;
+    let starts: Vec<Start> = runs.into_iter().map(|(about, log)| Start { id: new_id(), record: record.clone(), about: Some(about), log }).collect();
+    let ids: Vec<String> = starts.iter().map(|s| s.id.clone()).collect();
+    if !follow_enrollment(db_of(ctx)?, &from.id, &ids, step_id, ctx.tenant.caused_at.as_deref()).await?.is_empty() {
+        record_starts(ctx, &from.workflow_id, from.version, &started_by, step_id, &starts, Some(&from.id)).await?;
+    }
+    Ok(())
+}
+
+pub fn facts_of(log: &[Value]) -> Obj {
+    let mut facts = Obj::new();
+    for entry in log {
+        if entry.get("stepId").is_some_and(Value::is_null) {
+            facts.extend(entry.get("input").and_then(Value::as_object).cloned().unwrap_or_default());
+        } else if let Some(start) = entry.pointer("/output/appointment/start").filter(|start| start.is_string()) {
+            facts.insert("start".into(), start.clone());
+        }
+    }
+    facts
 }

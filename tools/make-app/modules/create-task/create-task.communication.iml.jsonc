@@ -1,0 +1,18 @@
+{
+  "url": "/tasks/create",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.createTask.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}"
+  },
+  "body": {
+    "title": "{{parameters.title}}",
+    "description": "{{ifempty(parameters.description, undefined)}}",
+    "dueAt": "{{ifempty(parameters.dueAt, undefined)}}",
+    "priority": "{{ifempty(parameters.priority, undefined)}}",
+    "assigneeIds": "{{parameters.assigneeIds}}",
+    "recordIds": "{{parameters.recordIds}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

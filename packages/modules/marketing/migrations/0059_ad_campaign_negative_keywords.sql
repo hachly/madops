@@ -2,5 +2,4 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the release before omits this column and receives the empty default
 ALTER TABLE ad_campaigns ADD COLUMN negative_keywords jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(negative_keywords) = 'array');

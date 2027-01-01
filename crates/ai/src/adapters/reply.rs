@@ -6,8 +6,8 @@ use madops_base::json::{normalize_numbers, stringify};
 use madops_base::shared::js::trim;
 use serde_json::{Value, json};
 
-use super::direct::{Direct, Provider, array, token_count, unavailable};
-use super::prompt::{Names, prompt};
+use super::direct::{Direct, Provider, array, rejected, token_count, unavailable};
+use super::prompt::{Names, prompt, thinking_bound};
 use crate::ports::{ModelError, ModelRequest, TokenUsage};
 
 #[derive(Default)]
@@ -16,7 +16,11 @@ pub(super) struct Answer {
     pub usage: TokenUsage,
     pub grounding: Value,
     calls: Vec<Value>,
+    cut_short: bool,
+    ended: String,
 }
+
+const BLOCKED: [&str; 7] = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "MODEL_ARMOR", "JAILBREAK"];
 
 fn call_id() -> String {
     const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -26,6 +30,8 @@ fn call_id() -> String {
 impl Answer {
     fn vertex(&mut self, body: &Value, names: &Names) {
         let candidate = &body["candidates"][0];
+        self.ended = body["promptFeedback"]["blockReason"].as_str().or(candidate["finishReason"].as_str()).unwrap_or("no reason given").to_owned();
+        self.cut_short = self.ended == "MAX_TOKENS";
         self.grounding = candidate["groundingMetadata"].clone();
         let mut prefix = Vec::new();
         for part in array(&candidate["content"]["parts"]) {
@@ -66,6 +72,8 @@ impl Answer {
         if let Some(msg) = body["error"]["message"].as_str() {
             return Err(unavailable(msg));
         }
+        self.ended = body["incomplete_details"]["reason"].as_str().or(body["status"].as_str()).unwrap_or("no reason given").to_owned();
+        self.cut_short = self.ended == "max_output_tokens";
         let list = body["output"].as_array().ok_or_else(|| unavailable("Invalid JSON response"))?;
         for item in list {
             match item["type"].as_str() {
@@ -85,10 +93,13 @@ impl Answer {
                         serde_json::from_str(args).map(normalize_numbers).unwrap_or_else(|_| json!(args))
                     };
                     self.calls
-                        .push(json!({"id":item["call_id"],"tool":names.from(name),"input":input,"meta":{"openai":{"itemId":item["id"]}}}));
+                        .push(json!({"id":item["call_id"],"tool":names.from(name),"input":input}));
                 }
                 _ => {}
             }
+        }
+        if let Some(call) = self.calls.first_mut() {
+            call["meta"] = json!({"openai":{"output":list}});
         }
         let u = &body["usage"];
         self.usage = TokenUsage {
@@ -99,7 +110,9 @@ impl Answer {
         Ok(())
     }
 
-    fn anthropic(&mut self, body: &Value, names: &Names) -> Result<(), ModelError> {
+    fn anthropic(&mut self, body: &Value, names: &Names, bound: String) -> Result<(), ModelError> {
+        self.ended = body["stop_reason"].as_str().unwrap_or("no reason given").to_owned();
+        self.cut_short = matches!(self.ended.as_str(), "max_tokens" | "model_context_window_exceeded");
         let content = body["content"].as_array().ok_or_else(|| unavailable("Invalid JSON response"))?;
         for item in content {
             match item["type"].as_str() {
@@ -110,6 +123,12 @@ impl Answer {
                 }
                 _ => {}
             }
+        }
+        if let Some(call) = self.calls.first_mut() {
+            call["meta"] = json!({"anthropic":{"content":content,"bound":bound}});
+        }
+        if body["stop_reason"] == "refusal" && self.calls.is_empty() && trim(&self.text).is_empty() {
+            return Err(rejected("Claude declined to answer this."));
         }
         let u = &body["usage"];
         let iterations = array(&u["iterations"]);
@@ -144,8 +163,14 @@ impl Answer {
             if !trim(&self.text).is_empty() {
                 reply["text"] = json!(self.text);
             }
+            if self.cut_short {
+                reply["cutShort"] = json!(true);
+            }
             reply["usage"] = usage;
             return Ok(reply);
+        }
+        if self.cut_short && (structured || trim(&self.text).is_empty()) {
+            return Err(ModelError::ours("rejected", "The answer was longer than the AI model writes at once. Ask for less in one go."));
         }
         let text = if structured {
             let data = serde_json::from_str(&self.text)
@@ -155,7 +180,13 @@ impl Answer {
         } else {
             self.text
         };
-        Ok(json!({"kind":"text","text":text,"usage":usage}))
+        let mut reply = json!({"kind":"text","text":text});
+        if self.cut_short {
+            reply["cutShort"] = json!(true);
+        }
+        reply["ended"] = json!(self.ended);
+        reply["usage"] = usage;
+        Ok(reply)
     }
 }
 
@@ -171,6 +202,9 @@ impl Direct {
             {
                 payload["continuationToken"] = json!(token);
             } else {
+                if BLOCKED.contains(&answer.ended.as_str()) && answer.calls.is_empty() && trim(&answer.text).is_empty() {
+                    return Err(rejected(format!("Google blocked the answer: {}", answer.ended)));
+                }
                 return Ok(answer);
             }
         }
@@ -183,7 +217,7 @@ impl Direct {
         match self.provider {
             Provider::Vertex => answer = self.gemini(req, payload, &names).await?,
             Provider::OpenAi => answer.openai(&self.post(req, "responses", payload).await?, &names)?,
-            Provider::Anthropic => answer.anthropic(&self.post(req, "messages", payload).await?, &names)?,
+            Provider::Anthropic => answer.anthropic(&self.post(req, "messages", payload).await?, &names, thinking_bound(req))?,
         }
         answer.finish(req.response_schema.is_some())
     }

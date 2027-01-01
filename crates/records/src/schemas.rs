@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::record::{FILTER, ID, PRINCIPAL_REF, PURPOSE, RECORD_KIND};
+use madops_base::record::schemas::failed_for;
+use madops_base::record::{FILTER, ID, PRINCIPAL_REF, PURPOSE, RECORD_KIND, ahead_choice, ahead_shown};
 use madops_base::z::{self, Schema};
 use serde_json::Value;
 
@@ -16,6 +17,7 @@ pub fn record_file() -> Schema {
         ("folderId", ID.clone().nullable()),
         ("fieldId", ID.clone().nullable()),
         ("deletedAt", z::bounded_instant().nullable()),
+        ("erased", z::boolean().optional().describe("The person this file belonged to was erased, and the file with them.")),
     ])
 }
 
@@ -82,7 +84,7 @@ pub fn bulk_action() -> Schema {
             z::object([("type", z::literal("tags.add")), ("tags", z::array(z::string()).min(1))]),
             z::object([("type", z::literal("tags.remove")), ("tags", z::array(z::string()).min(1))]),
             z::object([("type", z::literal("update")), ("field", z::string()), ("value", z::unknown())]),
-            z::object([("type", z::literal("delete"))]),
+            z::object([("type", z::literal("delete")), ("appointments", ahead_choice()), ("appointmentsShown", ahead_shown())]),
             z::object([("type", z::literal("enrol")), ("workflowId", ID.clone())]),
             z::object([
                 ("type", z::literal("send")),
@@ -139,8 +141,10 @@ pub fn bulk_job() -> Schema {
         ("batch", z::object([("size", z::number().int()), ("everyMinutes", z::number().int())]).nullable().optional()),
         ("createdAt", z::bounded_instant().optional()),
         ("finishedAt", z::bounded_instant().nullable().optional()),
-        ("waitingFor", z::object([("kind", z::enumeration(&["schedule", "batch", "wallet", "cap", "approval", "paused"])), ("detail", z::string())]).nullable().optional()),
+        ("waitingFor", z::object([("kind", z::enumeration(&["schedule", "batch", "wallet", "cap", "approval", "paused", "ended"]).describe("ended: it stopped before the end, and detail says why.")), ("detail", z::string())]).nullable().optional()),
+        ("reasons", failed_for().optional()),
         ("replied", z::number().int().optional()),
+        ("underWay", z::number().int().optional().describe("How many of a send's done messages are still to go out.")),
         ("source", z::object([("module", z::string()), ("id", ID.clone())]).nullable().optional()),
     ])
 }
@@ -151,14 +155,14 @@ pub fn bulk_result() -> Schema {
 
 pub fn activity_entry() -> Schema {
     z::object([
-        ("id", ID.clone()),
+        ("id", z::guid()),
         ("at", z::bounded_instant()),
         ("action", z::string()),
         ("actionClass", z::enumeration(&["reversible", "compensatable", "irreversible"])),
         ("principal", PRINCIPAL_REF.clone()),
         ("onBehalfOf", z::string().nullable()),
-        ("undoOf", ID.clone().nullable()),
-        ("subAccountId", ID.clone().nullable().optional()),
-        ("lines", z::array(z::object([("recordKind", z::string()), ("recordId", ID.clone()), ("before", z::unknown()), ("after", z::unknown())]))),
+        ("undoOf", z::guid().nullable()),
+        ("subAccountId", z::guid().nullable().optional()),
+        ("lines", z::array(z::object([("recordKind", z::string()), ("recordId", z::guid()), ("recordName", z::string().optional()), ("before", z::unknown()), ("after", z::unknown())]))),
     ])
 }

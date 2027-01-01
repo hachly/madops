@@ -10,5 +10,7 @@ pub mod copy;
 pub mod privacy;
 pub mod score;
 pub mod merge;
+pub mod same;
 pub mod import_cells;
+pub mod opt_outs;
 pub mod io;

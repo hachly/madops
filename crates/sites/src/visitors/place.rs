@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::sync::LazyLock;
-
 use madops_base::context::Ctx;
 use madops_base::shared::js;
 use madops_base::shared::network::{IpAddress, is_ip_address, parse_cidr};
 use madops_base::user_agent::{is_bot, parse_agent};
-use regex::Regex;
+pub use madops_base::visit_source::{CLICK_KINDS, source_of};
 use serde_json::{Value, json};
 
 use crate::url::{WebUrl, form_encode, parse};
@@ -78,12 +76,6 @@ pub fn in_networks(address: Option<&str>, networks: &[String]) -> bool {
     false
 }
 
-static SEARCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|\.)(google|bing|duckduckgo|yahoo|baidu|yandex|ecosia|qwant|startpage|brave)\.").expect("search"));
-static SOCIAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|\.)(facebook|fb|instagram|t\.co|twitter|x\.com|linkedin|lnkd|tiktok|youtube|pinterest|reddit|threads)(?-u:\b)").expect("social"));
-static PAID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(cpc|ppc|paid|paidsearch|paid-search|paid_social|paid-social|display|cpm|ads?|banner|retargeting)$").expect("paid"));
-static MAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new("mail|newsletter").expect("mail"));
-
-pub const CLICK_KINDS: [&str; 4] = ["gclid", "fbclid", "msclkid", "ttclid"];
 pub const CLICK_KEPT_MS: i64 = 90 * 86_400_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,45 +107,6 @@ pub fn click_of(url: Option<&str>) -> Option<Click> {
     }
 }
 
-pub struct Source {
-    pub source: String,
-    pub campaign: Option<String>,
-    pub referrer_host: Option<String>,
-}
-
-pub fn source_of(page_url: &WebUrl, referrer: Option<&str>) -> Source {
-    let tag = |name: &str| clip(page_url.param(name), 200).map(|t| t.to_lowercase());
-    let given = clip(page_url.param("utm_source"), 200);
-    let utm_source = given.as_ref().map(|g| g.to_lowercase());
-    let medium = tag("utm_medium");
-    let campaign = clip(page_url.param("utm_campaign"), 200);
-    let mut referrer_host = match referrer.filter(|r| !r.is_empty()) {
-        Some(text) => parse(text).map(|u| u.hostname.to_lowercase()),
-        None => None,
-    };
-    if referrer_host.as_deref() == Some(page_url.hostname.to_lowercase().as_str()) {
-        referrer_host = None;
-    }
-    let source = if medium.as_deref() == Some("email") || utm_source.as_deref().is_some_and(|s| MAIL.is_match(s)) {
-        "email".to_owned()
-    } else if medium.as_deref() == Some("social") || utm_source.as_deref().is_some_and(|s| SOCIAL.is_match(&format!("{s}."))) {
-        "social".to_owned()
-    } else if let Some(given) = &given {
-        given.clone()
-    } else if medium.as_deref().is_some_and(|m| PAID.is_match(m)) || CLICK_KINDS.iter().any(|kind| page_url.param(kind).is_some()) {
-        "paid ads".to_owned()
-    } else if referrer_host.as_deref().is_some_and(|h| SEARCH.is_match(h)) {
-        "search".to_owned()
-    } else if referrer_host.as_deref().is_some_and(|h| SOCIAL.is_match(h)) {
-        "social".to_owned()
-    } else if referrer_host.is_some() {
-        "referral".to_owned()
-    } else {
-        "direct".to_owned()
-    };
-    Source { source: js::slice(&source, 0, Some(100)), campaign, referrer_host }
-}
-
 pub fn campaign_of(page_url: Option<&str>, referrer: Option<&str>) -> Option<Value> {
     let url = parse(page_url?)?;
     let value = |name: &str| clip(url.param(name), 200);
@@ -167,7 +120,7 @@ pub fn campaign_of(page_url: Option<&str>, referrer: Option<&str>) -> Option<Val
     if utm.as_object().is_some_and(|o| o.values().all(Value::is_null)) && click_in(&url).is_none() {
         return None;
     }
-    Some(json!({ "source": source_of(&url, referrer).source, "utm": utm }))
+    Some(json!({ "source": source_of(&url.href, referrer).source, "utm": utm, "adId": value("utm_id") }))
 }
 
 pub fn page_only(page_url: Option<&str>) -> Option<String> {
@@ -176,7 +129,7 @@ pub fn page_only(page_url: Option<&str>) -> Option<String> {
     (url.protocol == "https:" || url.protocol == "http:").then(|| format!("{}{}", url.origin, url.pathname))
 }
 
-const CAMPAIGN_PARAMS: [&str; 10] = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid", "msclkid", "ttclid", "ps-split"];
+const CAMPAIGN_PARAMS: [&str; 11] = ["utm_id", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid", "msclkid", "ttclid", "ps-split"];
 
 pub fn campaign_page(page_url: Option<&str>) -> Option<String> {
     let page = page_only(page_url)?;

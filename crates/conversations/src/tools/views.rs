@@ -10,7 +10,7 @@ use madops_base::json::{iso_ms, same_value};
 use madops_base::record::access::{is_admin, require_staff};
 use madops_base::record::util::{EXAMPLE_ID, acting_user, forbidden};
 use madops_base::record::{Place, db_of, invalid, not_found, place_of, record_tool};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -211,6 +211,7 @@ pub fn tools() -> Vec<Tool> {
             output: view(),
             tables: vec!["conversation_views"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: views(),
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(remove),

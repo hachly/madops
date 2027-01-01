@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, Checkbox, Icon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
+import { Button, Card, Checkbox, Icon } from '@mados/ui';
 import { PencilLine, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { ContactName } from '../money/common.tsx';
@@ -13,6 +13,7 @@ import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { SenderSelect as SharedSenderSelect } from '../shared/sender-select.tsx';
 import { CreateDialog } from '../money/email/templates-page.tsx';
+import { EMAIL_TEMPLATES, ListedPicker, useListed } from '../shared/listed-picker.tsx';
 
 export interface Named {
   id: string;
@@ -46,12 +47,6 @@ export const audienceDraft = (a: { smartLists: Named[]; tags: string[]; contactI
   excludeContactIds: a.exclude.contactIds,
 });
 
-const NONE = 'none';
-
-export function useTemplates() {
-  return useToolQuery('email-templates.list', { limit: 200 });
-}
-
 export function TemplateSelect({
   value,
   subject,
@@ -72,31 +67,27 @@ export function TemplateSelect({
   testId: string;
 }) {
   const { t } = useApp();
-  const templates = useTemplates();
+  const templates = useToolQuery('email-templates.list', { limit: 200 });
+  const current = useListed(EMAIL_TEMPLATES, value ? [value] : []);
   const [writing, setWriting] = useState(false);
-  const subjectOf = (templateId: string) => templates.data?.templates.find((x) => x.id === templateId)?.subject ?? '';
   const picked = (templateId: string, given: string) => {
-    const own = subject.trim() !== '' && subject !== subjectOf(value);
+    const own = subject.trim() !== '' && subject !== (current.row(value)?.subject ?? '');
     return { templateId, subject: given !== '' && !own ? given : subject };
   };
-  const choose = (templateId: string, given: string) => onChange(picked(templateId, given));
   const none = templates.data?.templates.length === 0;
   return (
     <>
       {none ? null : (
-        <Select value={value || NONE} disabled={disabled} onValueChange={(v) => choose(v === NONE ? '' : v, subjectOf(v === NONE ? '' : v))}>
-          <SelectTrigger id={id} data-testid={testId}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>{t('marketing.email.pickTemplate')}</SelectItem>
-            {(templates.data?.templates ?? []).map((x) => (
-              <SelectItem key={x.id} value={x.id}>
-                {x.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <ListedPicker
+          of={EMAIL_TEMPLATES}
+          value={value || null}
+          onChange={(templateId, template) => onChange(picked(templateId ?? '', template?.subject ?? ''))}
+          label={t('marketing.email.pickTemplate')}
+          none={t('marketing.email.pickTemplate')}
+          disabled={disabled}
+          id={id}
+          testId={testId}
+        />
       )}
       {none ? <p className="text-small text-text-muted">{t('marketing.email.noTemplates')}</p> : null}
       {disabled ? null : (
@@ -166,7 +157,6 @@ function ContactsField({ ids, onChange, open, label, testId }: { ids: string[]; 
           value={null}
           label={label}
           placeholder={t('marketing.email.findContact')}
-          hint={(row) => (typeof row['email'] === 'string' ? row['email'] : undefined)}
           onChange={(id) => {
             if (id && !ids.includes(id)) onChange([...ids, id]);
           }}

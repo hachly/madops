@@ -96,7 +96,7 @@ export interface ClientPlace {
 }
 
 export type UndoRule =
-  | { tool: string; restoresPaused?: Readonly<Record<string, string | null>>; remadeAs?: Readonly<Record<string, string | null>> }
+  | { tool: string; restoresPaused?: Readonly<Record<string, string | null>>; remadeAs?: Readonly<Record<string, string | null>>; leaves?: readonly string[] }
   | { none: string; leaves?: readonly string[] };
 
 export interface RunsAs {

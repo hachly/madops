@@ -12,6 +12,7 @@ import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSetting
 import { SettingsList, SettingsSection } from '../../settings/section.tsx';
 import { numberLabel, type PhoneNumber } from '../phone/types.ts';
 import { displayPhone } from '@mados/shared/phone';
+import { useWholeList } from '../../shared/pages.tsx';
 
 interface Source {
   id: string;
@@ -116,9 +117,9 @@ export function CallTrackingSection() {
   const { refused } = useSettingsAccess();
   const { change } = useSettingsChange();
   const readOnly = refused !== null;
-  const list = useToolQuery('call-tracking.sources.list', { limit: 100 });
+  const list = useWholeList('call-tracking.sources.list', 'sources', {});
   const numbersRead = useToolQuery('phone-numbers.list', {});
-  const pools = useToolQuery('number-pools.list', { limit: 100 });
+  const pools = useWholeList('number-pools.list', 'pools', {});
   const [editing, setEditing] = useState<Source | 'new' | null>(null);
   const sources = list.data?.sources ?? [];
   const numbers = (numbersRead.data?.numbers ?? []).filter((n) => n.status === 'active' && n.abilities.includes('voice'));

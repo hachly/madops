@@ -5,19 +5,14 @@
 import { Badge, Icon, Tooltip, cn } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { Inbox, MessagesSquare, type LucideIcon } from 'lucide-react';
-import { useEffect } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useToolQuery, useEvery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 
 const POLL_MS = 15_000;
 
 export function useTeamChatUnread(): number {
-  const api = useApi();
   const read = useToolQuery('conversations.team-chats.list', {});
-  useEffect(() => {
-    const timer = window.setInterval(() => api.cache.invalidate('conversations.team-chats.list'), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [api]);
+  useEvery(true, read.refresh, POLL_MS);
   return read.data?.unreadTotal ?? 0;
 }
 

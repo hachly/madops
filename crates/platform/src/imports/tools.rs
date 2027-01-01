@@ -9,9 +9,10 @@ use madops_base::db::Param;
 use madops_base::error::{Error, ToolError};
 use madops_base::js::{date_parse, node_base64};
 use madops_base::json::{iso_ms, js_number};
-use madops_base::record::{acting_user, db_of, invalid, not_found, rows};
+use madops_base::record::{acting_user, db_of, invalid, not_found, place_of, place_zone, rows};
 use madops_base::seams::engine::{IMPORT_EVENTS, IMPORT_TOOL};
 use madops_base::shared::js::is_space;
+use madops_base::shared::wall_clock::date_of;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
@@ -24,6 +25,7 @@ use super::out::{import_out, import_schema};
 use crate::sources::sources_of;
 use crate::store::{NewObject, PlatformObject, create, find_here, list, list_all, save};
 use crate::util::{EXAMPLE_ID, defaults, id, platform_of, platform_tool};
+use madops_base::json::str_of as text;
 
 const BATCH: i64 = 50;
 const REMOVE_CHUNK: usize = 500;
@@ -77,12 +79,17 @@ impl From<Error> for RowError {
 
 type RowResult<T> = Result<T, RowError>;
 
+pub fn why_refused(error: &ToolError) -> String {
+    let field = error.fields.iter().flatten().next().filter(|_| error.message.starts_with("The input for "));
+    field.map_or_else(|| error.message.clone(), |f| format!("{}: {}", f.path, f.message))
+}
+
 async fn called(ctx: &Ctx, name: &str, input: Value, key: String) -> RowResult<Map<String, Value>> {
     let result = ctx.tools().call_with(name, input, NestedCallOptions { key: Some(key), ..NestedCallOptions::default() }).await?;
     match result.into_result() {
         Ok(Value::Object(data)) => Ok(data),
         Ok(_) => Ok(Map::new()),
-        Err(error) => Err(RowError::Skip(error.message)),
+        Err(error) => Err(RowError::Skip(why_refused(&error))),
     }
 }
 
@@ -103,6 +110,7 @@ struct RunMemo {
     contacts: HashMap<String, FoundContact>,
     accounts: HashMap<String, Option<String>>,
     calendars: Option<Vec<(String, String)>>,
+    left_out: Option<String>,
 }
 
 fn found(value: Option<&Value>) -> Option<FoundContact> {
@@ -114,10 +122,6 @@ fn found(value: Option<&Value>) -> Option<FoundContact> {
 
 fn first_of(listed: &Map<String, Value>, key: &str) -> Option<Value> {
     listed.get(key).and_then(Value::as_array).and_then(|list| list.first().cloned())
-}
-
-fn text<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
-    data.get(key).and_then(Value::as_str)
 }
 
 fn filled<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
@@ -156,8 +160,24 @@ async fn contact_of(ctx: &Ctx, memo: &mut RunMemo, contact: &Value, key: &str) -
         if words.len() > 1 {
             input.insert("lastName".into(), json!(words[1..].join(" ")));
         }
-        let made = called(ctx, "contacts.upsert", Value::Object(input), format!("contact-{key}")).await?;
-        who = found(made.get("contact"));
+        input.insert("attribution".into(), json!({ "via": "import" }));
+        let mut made = called(ctx, "contacts.upsert", json!(input), format!("contact-{key}")).await;
+        if let Err(RowError::Skip(why)) = &made
+            && input.contains_key("email")
+            && input.contains_key("phone")
+        {
+            let why = why.clone();
+            for (bad, name) in [("phone", "phone"), ("email", "email")] {
+                let mut rest = input.clone();
+                rest.remove(bad);
+                if let Ok(kept) = called(ctx, "contacts.upsert", json!(rest), format!("contact-{key}-without-{bad}")).await {
+                    memo.left_out = Some(format!("Imported without the Contact's {name}: {why}"));
+                    made = Ok(kept);
+                    break;
+                }
+            }
+        }
+        who = found(made?.get("contact"));
     }
     let Some(who) = who else { return Err(RowError::Skip("The Contact could not be found or added.".into())) };
     memo.contacts.insert(memo_key, who.clone());
@@ -355,41 +375,42 @@ async fn write_row(ctx: &Ctx, memo: &mut RunMemo, imp: &PlatformObject, position
         }
         _ => {
             let channel = text(data, "channel");
-            let by_email = channel == Some("email") || (data.get("channel").is_none() && contact.get("phone").is_none());
-            let address = text(&contact, if by_email { "email" } else { "phone" });
-            let Some(address) = address else {
-                return Err(RowError::Skip(if by_email { "An email opt-out needs the email.".into() } else { "This opt-out needs the phone it was for.".into() }));
-            };
-            let destination = if by_email { json!({ "email": address }) } else { json!({ "phone": address }) };
-            let value = if by_email { address.to_lowercase() } else { address.to_owned() };
-            let holder = called(
-                ctx,
-                "contacts.list",
-                json!({ "filter": { "field": if by_email { "email" } else { "phone" }, "op": "is", "value": value }, "limit": 1, "count": false }),
-                format!("holder-{key}"),
-            )
-            .await?;
-            let contact_id = found(first_of(&holder, "contacts").as_ref()).map(|c| c.id).filter(|id| !id.is_empty());
-            let mut input = Map::new();
-            input.insert("destination".into(), destination);
-            if let Some(contact_id) = contact_id {
-                input.insert("contactId".into(), json!(contact_id));
+            let (mut kept, mut why) = (None, None);
+            for way in [Some("phone").filter(|_| channel != Some("email")), Some("email").filter(|_| channel.is_none_or(|c| c == "email"))].into_iter().flatten() {
+                let Some(address) = text(&contact, way) else { continue };
+                match opt_out(ctx, data, &from, channel, way, address, &key).await {
+                    Ok(out) => kept = Some(out),
+                    Err(RowError::Skip(reason)) => why = Some(reason),
+                    Err(other) => return Err(other),
+                }
             }
-            if let Some(channel) = channel.filter(|c| !c.is_empty()) {
-                input.insert("channel".into(), json!(channel));
-            }
-            input.insert("method".into(), json!("import"));
-            input.insert("note".into(), json!(match filled(data, "note") {
-                Some(note) => format!("{from}: {note}"),
-                None => from.clone(),
-            }));
-            if let Some(at) = filled(data, "at") {
-                input.insert("at".into(), json!(at));
-            }
-            let written = called(ctx, "consent.withdraw", Value::Object(input), format!("opt-out-{key}")).await?;
-            Ok(json!({ "entryId": written.get("entry").and_then(|e| e.get("id")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null) }))
+            let missing = if channel == Some("email") { "An email opt-out needs the email." } else { "This opt-out needs the phone it was for." };
+            let Some(kept) = kept else { return Err(RowError::Skip(why.unwrap_or_else(|| missing.into()))) };
+            memo.left_out = why.map(|why| format!("One of its two addresses could not be kept: {why}"));
+            Ok(kept)
         }
     }
+}
+
+async fn opt_out(ctx: &Ctx, data: &Value, from: &str, channel: Option<&str>, way: &str, address: &str, key: &str) -> RowResult<Value> {
+    let value = if way == "email" { address.to_lowercase() } else { address.to_owned() };
+    let holder = called(ctx, "contacts.list", json!({ "filter": { "field": way, "op": "is", "value": value }, "limit": 1, "count": false }), format!("holder-{key}-{way}")).await?;
+    let contact_id = found(first_of(&holder, "contacts").as_ref()).map(|c| c.id).filter(|id| !id.is_empty());
+    let mut input = Map::new();
+    input.insert("destination".into(), json!({ way: address }));
+    if let Some(contact_id) = contact_id {
+        input.insert("contactId".into(), json!(contact_id));
+    }
+    if let Some(channel) = channel.filter(|c| !c.is_empty()) {
+        input.insert("channel".into(), json!(channel));
+    }
+    input.insert("method".into(), json!("import"));
+    input.insert("note".into(), json!(filled(data, "note").map_or_else(|| from.to_owned(), |note| format!("{from}: {note}"))));
+    if let Some(at) = filled(data, "at") {
+        input.insert("at".into(), json!(at));
+    }
+    let written = called(ctx, "consent.withdraw", Value::Object(input), format!("opt-out-{key}-{way}")).await?;
+    Ok(json!({ "entryId": written.get("entry").and_then(|e| e.get("id")).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null) }))
 }
 
 fn event(kind: &'static str, imp_id: &str, data: Map<String, Value>) -> BusinessEventInput {
@@ -415,9 +436,9 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("file.contentBase64", "The file is not base64.").into());
     }
     let content = node_base64(&base64);
-    let read = read_history_file(name, &content)?;
-    let file_sha256: String = Sha256::digest(&content).iter().map(|b| format!("{b:02x}")).collect();
     let db = db_of(&ctx)?;
+    let read = read_history_file(name, &content, &place_zone(db, &place_of(&ctx.tenant)?).await?)?;
+    let file_sha256: String = Sha256::digest(&content).iter().map(|b| format!("{b:02x}")).collect();
     let again = list(db, IMPORT_KIND, "o.sub_account_id = $2 AND o.data->>'fileSha256' = $3 AND o.data->>'status' <> 'removed'", &[Param::from(ctx.tenant.sub_account_id.clone()), Param::from(file_sha256.as_str())]).await?;
     if let Some(first) = again.first() {
         return Ok(kept(&ctx, import_out(&ctx, first).await?));
@@ -512,7 +533,9 @@ async fn run(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut by_kind = imp.data.get("byKind").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut written = 0_i64;
     let mut skipped = 0_i64;
+    let changes = || ctx.activity.held().lines.len();
     for row in batch {
+        let before = changes();
         let position = row.i64("position").unwrap_or(0);
         let kind = row.string("kind");
         let data = row.value("data");
@@ -520,11 +543,13 @@ async fn run(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Err("This row could not be read.".to_owned())
         } else {
             match write_row(&ctx, &mut memo, &imp, position, &kind, &data).await {
+                Ok(_) if changes() == before => Err("It is here already.".to_owned()),
                 Ok(out) => Ok(out),
                 Err(RowError::Skip(reason)) => Err(utf16_slice(&reason, 1000)),
                 Err(RowError::Other(error)) => return Err(error),
             }
         };
+        let left_out = memo.left_out.take();
         match &outcome {
             Ok(_) => {
                 written += 1;
@@ -534,7 +559,7 @@ async fn run(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Err(_) => skipped += 1,
         }
         let (word, reason, out) = match &outcome {
-            Ok(out) => ("written", None, Some(madops_base::json::stringify(out))),
+            Ok(out) => ("written", left_out, Some(madops_base::json::stringify(out))),
             Err(reason) => ("skipped", Some(reason.clone()), None),
         };
         db.query(
@@ -603,7 +628,8 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let api = imp.data.get("api").is_some();
     let now = ctx.now();
     let past = |at: &str| date_parse(at).is_some_and(|at| now > at + REMOVABLE_MS);
-    let day = |at: &str| at.chars().take(10).collect::<String>();
+    let zone = place_zone(db_of(&ctx)?, &place_of(&ctx.tenant)?).await?;
+    let day = |at: &str| date_parse(at).map(|at| date_of(at, &zone).into_string()).unwrap_or_default();
     if api && status == "stopped" {
         let started = imp.data.get("startedAt").and_then(Value::as_str).unwrap_or("");
         if past(started) {
@@ -755,7 +781,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "imports.remove",
             title: "Remove an imported batch",
-            description: "Takes back a finished import as one batch, within 30 days of its finish: the messages, calls, appointments, payments and orders it wrote go to their modules' trash, and nothing is sent. Opt-outs it recorded stay, as a withdrawal is only ever lifted by the person; Contacts a history file added stay too. An import from another CRM (imports.sources.start) takes back everything it added: its Contacts, Companies, Opportunities, notes, tasks and appointments go to the trash, and the pipelines, calendars, custom fields and custom values it made are deleted; what it only updated keeps the update, which the Activity log can undo.",
+            description: "Takes back a finished import as one batch, within 30 days of its finish: the messages, calls, appointments, payments and orders it wrote go to their modules' trash, and nothing is sent. Opt-outs it recorded stay, as a withdrawal is only ever lifted by the person; Contacts a history file added stay too. An import from another CRM (imports.sources.start) takes back everything it added: its Contacts, Companies, Opportunities, notes, tasks and appointments go to the trash, and the past messages and calls it brought, with their recordings, and the pipelines, calendars, custom fields and custom values it made are deleted; what it only updated keeps the update, which the Activity log can undo.",
             input: z::object([("id", id())]),
             output: import_schema(),
             scope: ToolScope::SubAccount,

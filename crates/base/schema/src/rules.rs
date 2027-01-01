@@ -220,7 +220,6 @@ impl EditDistance {
             }
             return row[self.len];
         }
-        // earliest[s] is the shortest query prefix saving s edits over deleting and inserting everything.
         let size = 2 * self.len.min(len) + 1;
         let earliest = &mut self.earliest;
         earliest.clear();
@@ -313,7 +312,8 @@ fn unknown_at(schema: &Schema, raw: Option<&Value>, path: &[PathItem]) -> Vec<Fi
         },
         Def::Union(options) | Def::DiscriminatedUnion { options, .. } => {
             let mut results: Vec<Vec<FieldProblem>> = Vec::new();
-            for option in options {
+            let word = |option: &Schema| matches!(option.0.def, Def::Literal(_) | Def::Enum(_) | Def::String { .. } | Def::Number { .. } | Def::Boolean { .. } | Def::Null);
+            for option in options.iter().filter(|option| !(word(option) && matches!(raw, Some(Value::Object(_))))) {
                 let problems = unknown_at(option, raw, path);
                 if problems.is_empty() {
                     return Vec::new();

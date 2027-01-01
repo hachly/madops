@@ -9,6 +9,7 @@ import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
+import { useBusinessToday } from '../shared/business-zone.ts';
 import { PersonPicker, usePeople } from '../shared/people.tsx';
 import { SaveAsTemplateButton } from '../shared/templates/save-as-template.tsx';
 import { TemplatePickerButton } from '../shared/templates/template-picker.tsx';
@@ -52,15 +53,16 @@ export function FromTemplateButton({ subAccountId }: { subAccountId: string }) {
   const templates = useToolQuery('projects.templates.list', {});
   const [chosen, setChosen] = useState<ProjectTemplate | null>(null);
   const [name, setName] = useState('');
+  const today = useBusinessToday();
   const [startOn, setStartOn] = useState('');
   const [assignees, setAssignees] = useState<Record<string, string | null>>({});
 
   useEffect(() => {
     if (!chosen) return;
     setName(chosen.name);
-    setStartOn(new Date().toISOString().slice(0, 10));
+    setStartOn(today);
     setAssignees({});
-  }, [chosen]);
+  }, [chosen, today]);
 
   const start = async () => {
     if (!chosen) return;

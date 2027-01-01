@@ -6,7 +6,7 @@ import { Badge, BulkBar, Button, Checkbox, Dialog, DialogContent, FieldRow, Icon
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { Building2, Plus, Search, Star, Upload, UserPlus, X } from 'lucide-react';
 import { useState } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { errorOf, ReadState, useAct } from '../money/common.tsx';
@@ -14,6 +14,7 @@ import { CreateFooter } from '../shared/create-dialog.tsx';
 import { ImportDialog } from '../crm/import-dialog.tsx';
 import { IfMay } from '../shared/may.tsx';
 import { AddToCrmDialog } from './add-to-crm.tsx';
+import { usePagedList } from '../shared/pages.tsx';
 
 export interface Prospect {
   id: string;
@@ -67,7 +68,7 @@ export function Prospecting({ category, city, set }: ProspectingProps) {
   const [typed, setTyped] = useState({ category: category ?? '', city: city ?? '' });
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [toCrm, setToCrm] = useState(false);
-  const list = useToolQuery('prospects.list', { ...(category ? { category } : {}), ...(city ? { city } : {}), limit: 500 });
+  const list = usePagedList('prospects.list', { ...(category ? { category } : {}), ...(city ? { city } : {}), limit: 100 });
   const shown = list.data?.prospects ?? [];
   const selected = shown.filter((p) => picked.has(p.id));
   const allPicked = shown.length > 0 && selected.length === shown.length;
@@ -191,6 +192,7 @@ export function Prospecting({ category, city, set }: ProspectingProps) {
           </Table>
         )}
       </ReadState>
+      {list.pager}
       <ImportDialog
         open={importing}
         onClose={() => setImporting(false)}

@@ -4,7 +4,7 @@
 
 import { Check, ChevronDown, Minus } from 'lucide-react';
 import { Checkbox as CheckboxPrimitive, Select as SelectPrimitive, Switch as SwitchPrimitive } from 'radix-ui';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, MouseEvent } from 'react';
 import { cn } from '../cn.ts';
 import { Icon } from './basics.tsx';
 
@@ -69,6 +69,29 @@ export function SelectItem({ className, children, ...props }: ComponentProps<typ
   );
 }
 
+function tapNearest(event: MouseEvent<HTMLButtonElement>) {
+  if (event.detail === 0) return;
+  const { clientX: x, clientY: y } = event;
+  const away = (el: Element) => {
+    const box = el.getBoundingClientRect();
+    return Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
+  };
+  let nearest: HTMLElement = event.currentTarget;
+  let least = away(nearest);
+  for (const el of document.elementsFromPoint(x, y)) {
+    const area = el.closest<HTMLElement>('.tap-area');
+    const control = area ?? el.closest('label')?.control;
+    if (!control) break;
+    const far = area ? away(area) : 0;
+    if (far < least) [nearest, least] = [control, far];
+  }
+  if (nearest === event.currentTarget) return;
+  event.preventDefault();
+  event.stopPropagation();
+  nearest.focus();
+  nearest.click();
+}
+
 export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrimitive.Root>) {
   return (
     <SwitchPrimitive.Root
@@ -77,6 +100,7 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
         'peer tap-area inline-flex h-5 w-9 shrink-0 items-center rounded-full pointer-coarse:relative border border-border-control bg-surface transition-colors disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-accent data-[state=checked]:bg-accent',
         className,
       )}
+      onClickCapture={tapNearest}
       {...props}
     >
       <SwitchPrimitive.Thumb
@@ -108,6 +132,7 @@ export function RowCheckbox({ checked, onCheckedChange, ...props }: {
       data-slot="checkbox"
       className={checkboxStyle}
       onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }}
+      onClickCapture={tapNearest}
       onClick={() => onCheckedChange(!checked)}
       {...props}
     >
@@ -121,6 +146,7 @@ export function Checkbox({ className, ...props }: ComponentProps<typeof Checkbox
     <CheckboxPrimitive.Root
       data-slot="checkbox"
       className={cn(checkboxStyle, className)}
+      onClickCapture={tapNearest}
       {...props}
     >
       <CheckboxPrimitive.Indicator>

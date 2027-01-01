@@ -59,6 +59,9 @@ impl TwilioError {
             ..Self::transport(message)
         }
     }
+    pub fn unanswered(&self) -> bool {
+        (self.status == 0 && !self.not_written) || self.status >= 500
+    }
     fn not_account_file(message: &str) -> Self {
         Self {
             not_account_file: true,
@@ -102,11 +105,11 @@ pub fn carrier_words(error: &TwilioError, lead: Option<&str>) -> String {
         Some("21452") => "The carrier has no numbers in that area code right now. Try another area code, or search without one.",
         Some("21615") => "Numbers here need an address in the same country first. Give a local address, then try again.",
         Some("21631") => "The carrier needs the business's address before it sells numbers here. Add the address, then try again.",
-        Some("21649") => "Numbers here need an approved regulatory bundle first. Start one in Texting registration, then buy the number.",
+        Some("21649") => "Numbers here need your business's papers approved first. Start them from Buy a number, then buy the number.",
         Some("21628") => {
             "The carrier could not find this address. Check the street, city and postal code (and, in the US, the state as its two-letter code), then save it again."
         }
-        Some("21714") => "This campaign holds as many numbers as the carrier allows. Register another campaign for this number.",
+        Some("21714") => "This texting registration holds as many numbers as the carrier allows. Register once more for this number.",
         Some("20003") => "The carrier did not accept the sign-in for this account. Contact support.",
         Some("20429") => "The carrier is busy right now. Wait a minute, then try again.",
         _ if error.status >= 500 => "The carrier could not do it just now; try again in a few minutes.",
@@ -241,7 +244,7 @@ impl Call {
 }
 
 impl Twilio {
-    async fn auth_for(&self, account: Option<&str>) -> Result<String, Error> {
+    async fn auth_for(&self, account: Option<&str>) -> Result<String, TwilioError> {
         let sign_in = |p: &Parent| basic(&p.username, &p.password);
         let main = &self.settings.main;
         if let Some(account) = account
@@ -253,14 +256,19 @@ impl Twilio {
             {
                 return Ok(sign_in(light));
             }
-            if parent == account
-                && let Some(connection) = self.find_connection(account).await?
-                && let Some(token) = connection.secrets.first()
-            {
-                return Ok(basic(account, token));
+            if parent == account {
+                let connection = self.find_connection(account).await?;
+                return match connection.as_ref().and_then(|c| c.secrets.first()) {
+                    Some(token) => Ok(basic(account, token)),
+                    None => Err(TwilioError::new(401, "This Twilio account is not connected any more.", Some("20003".into()))),
+                };
             }
         }
         Ok(sign_in(main))
+    }
+
+    fn address(&self, host: &str) -> String {
+        self.settings.api.replace("{host}", host)
     }
 
     pub async fn request(&self, mut call: Call) -> Result<Value, TwilioError> {
@@ -290,7 +298,7 @@ impl Twilio {
         }
         let answer = socket_transport(HttpRequest {
             method: call.method.into(),
-            url: format!("https://{host}.twilio.com{}", call.path),
+            url: format!("{}{}", self.address(host), call.path),
             headers,
             body,
             timeout_ms: call.timeout,
@@ -316,6 +324,16 @@ impl Twilio {
         Err(error)
     }
 
+    pub async fn request_twice(&self, ask: impl Fn() -> Call) -> Result<Value, TwilioError> {
+        match self.request(ask()).await {
+            Err(error) if error.status >= 500 || error.status == 429 => {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                self.request(ask()).await
+            }
+            done => done,
+        }
+    }
+
     pub async fn fetch_file(&self, link: &str, max_bytes: usize, account: &str, token: &str) -> Result<StagedFile, TwilioError> {
         let mut target = Url::parse(link).map_err(|_| TwilioError::not_account_file("The file address is not a URL."))?;
         if target.origin().ascii_serialization() != "https://api.twilio.com"
@@ -329,6 +347,7 @@ impl Twilio {
                 "The file address is not one of the posting account's own media or recordings.",
             ));
         }
+        target = Url::parse(&format!("{}{}", self.address("api"), target.path())).map_err(|_| TwilioError::not_written("Invalid URL"))?;
         for hop in 0..2 {
             let headers = if hop == 0 {
                 BTreeMap::from([("authorization".into(), basic(account, token))])
@@ -361,6 +380,10 @@ impl Twilio {
                     format!("The carrier's file answered {}.", response.status),
                     None,
                 ));
+            }
+            let chunked = response.headers.get("transfer-encoding").is_some_and(|v| v.trim_end().to_ascii_lowercase().ends_with("chunked"));
+            if !chunked && !response.headers.contains_key("content-length") {
+                return Err(TwilioError::new(502, "The carrier's file did not say where it ends.", None));
             }
             let content_type = trim(
                 response

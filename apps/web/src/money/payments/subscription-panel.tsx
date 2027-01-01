@@ -3,24 +3,30 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { dateOf } from '@mados/shared/local-time';
 import { ArrowRightLeft, CreditCard, Pause, Play, Plus, RefreshCw, Repeat, Send, Trash2, XCircle } from 'lucide-react';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { today as todayIn } from '../../i18n/format.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { contactKind } from '../../records/kinds.ts';
+import { useShownContact } from '../../shared/contact-page.ts';
+import { useBusinessToday, useBusinessZone } from '../../shared/business-zone.ts';
 import { RecordPicker } from '../../shared/record-picker.tsx';
-import { ContactName, errorOf, todayIn, useAct, useLocalDate, useMoney, type Money } from '../common.tsx';
+import { ContactName, contactName, errorOf, useAct, useLocalDate, useMoney, type Money } from '../common.tsx';
 import { CardLinkDialog } from './card-link-dialog.tsx';
 import { useAllProducts } from './commerce-data.ts';
 import { usePriceLabel } from './lines-editor.tsx';
 import { useCopyLink } from './links-list.tsx';
 import { ConfirmDialog, DetailList, DetailRow, sumByCurrency } from './list-parts.tsx';
 import { shownStatus, useAccountName } from './transaction-panel.tsx';
-import { PAYMENT_READS, TONE } from './types.ts';
+import { PAYMENT_READS, subscriptionStatus, TONE } from './types.ts';
+import { IfMay } from '../../shared/may.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 import { paymentAccountNames } from '../../shared/payment-account-name.ts';
 
 export type SubscriptionRow = ToolOutput<'payments.subscriptions.list'>['subscriptions'][number];
@@ -31,6 +37,126 @@ const times = (m: Money, quantity: number): Money => ({ amountMicros: Number(Big
 export function usePaidWords(): (payment: PaymentOut | null, paid: string) => string {
   const { t } = useApp();
   return (payment, paid) => (payment === null ? t('money.subscriptionPanel.nothingOwed') : payment.check ? t('money.subscriptionPanel.bankCheck') : payment.status === 'processing' ? t('money.subscriptionPanel.processing') : paid);
+}
+
+export function useKeepSubscription(): (id: string) => Promise<unknown> {
+  const { t } = useApp();
+  const act = useAct();
+  return (id) => act({ tool: 'payments.subscriptions.keep', input: { id }, done: () => t('money.subscriptionPanel.kept'), refresh: PAYMENT_READS });
+}
+
+const DAY_MS = 86_400_000;
+
+const chargesOnResume = (s: SubscriptionRow) => s.status === 'paused' && (s.paidDaysLeft ?? (Date.parse(s.currentPeriodEnd) > Date.now() ? 1 : 0)) === 0;
+
+function useResume(): (id: string) => Promise<unknown> {
+  const { t, format } = useApp();
+  const act = useAct();
+  return (id) =>
+    act({
+      tool: 'payments.subscriptions.pause',
+      input: { id, action: 'resume' },
+      done: (r) => (Date.parse(r.currentPeriodEnd) > Date.now() ? t('money.subscription.resumedUntil', { date: format.date(new Date(r.currentPeriodEnd)) }) : t('money.subscription.resumed')),
+      refresh: PAYMENT_READS,
+    });
+}
+
+export function usePauseOrResume(): { ask: (s: SubscriptionRow) => void; dialogs: ReactNode } {
+  const [asked, setAsked] = useState<SubscriptionRow | null>(null);
+  const resume = useResume();
+  const close = () => setAsked(null);
+  return {
+    ask: (s) => (s.status === 'paused' && !chargesOnResume(s) ? void resume(s.id) : setAsked(s)),
+    dialogs: asked === null ? null : asked.status === 'paused' ? <ResumeDialog subscription={asked} onClose={close} /> : <PauseDialog subscription={asked} onClose={close} />,
+  };
+}
+
+function ResumeDialog({ subscription, onClose }: { subscription: SubscriptionRow; onClose: () => void }) {
+  const { t } = useApp();
+  const money = useMoney();
+  const resume = useResume();
+  const [busy, setBusy] = useState(false);
+  const detail = useToolQuery('payments.subscriptions.get', { id: subscription.id }).data;
+  const amount = detail?.resumeCharge ? money(detail.resumeCharge.total) : null;
+  return (
+    <ConfirmDialog
+      open
+      tone="primary"
+      title={t('money.subscription.resumeTitle')}
+      description={amount ? t('money.subscription.resumeCharges', { amount }) : t('money.subscription.resumeNewPeriod')}
+      confirm={amount ? t('money.subscription.resumeAndCharge', { amount }) : t('money.subscription.resume')}
+      keep={t('records.cancel')}
+      busy={busy || detail === undefined}
+      onConfirm={() => {
+        setBusy(true);
+        void resume(subscription.id).then(onClose);
+      }}
+      onClose={onClose}
+      testId="subscription-resume-dialog"
+    />
+  );
+}
+
+function PauseDialog({ subscription: s, onClose }: { subscription: SubscriptionRow; onClose: () => void }) {
+  const { t } = useApp();
+  const act = useAct();
+  const localDate = useLocalDate();
+  const today = useBusinessToday();
+  const detail = useToolQuery('payments.subscriptions.get', { id: s.id }).data;
+  const contact = useShownContact(s.contactId);
+  const [until, setUntil] = useState('');
+  const [busy, setBusy] = useState(false);
+  const past = until !== '' && until <= today;
+  const pause = async () => {
+    setBusy(true);
+    const done = await act({
+      tool: 'payments.subscriptions.pause',
+      input: { id: s.id, action: 'pause', ...(until ? { resumesOn: until } : {}) },
+      done: () => (until ? t('money.subscription.pausedUntil', { date: localDate(until) }) : t('money.subscription.paused')),
+      refresh: PAYMENT_READS,
+    });
+    setBusy(false);
+    if (done) onClose();
+  };
+  const paid = Date.parse(s.currentPeriodEnd) - Date.now();
+  const left = paid > 0 ? Math.max(1, Math.floor(paid / DAY_MS)) : 0;
+  const kept = () => {
+    const unpaid = detail?.startsAt != null && Date.parse(detail.startsAt) > Date.now();
+    if (unpaid && !detail.orderId) return t('money.subscription.pauseUnstarted');
+    if (left === 0) return t('money.subscription.pauseNoDays');
+    return t(unpaid ? 'money.subscription.pauseKeepsFree' : 'money.subscription.pauseKeeps', { count: left });
+  };
+  const lastDay = until ? new Date(`${until}T00:00:00`).getTime() : Infinity;
+  const booked = (detail?.bookedClasses ?? []).filter((start) => Date.parse(start) < lastDay).length;
+  const name = contact.data ? contact.data.firstName || contactName(contact.data) : '';
+  const known = detail !== undefined && (contact.data !== undefined || contact.error !== null);
+  return (
+    <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
+      <DialogContent title={t('money.subscription.pauseTitle')} closeLabel={t('shell.close')} data-testid="subscription-pause-dialog">
+        {known ? (
+          <p className="text-body text-text" data-testid="pause-says">
+            {detail.opensAccess ? `${t('money.subscription.pauseAccess', { name: name || t('shared.record.unnamed') })} ` : ''}
+            {kept()}
+            {booked ? ` ${t('money.subscription.pauseBooked', { count: booked })}` : ''}
+          </p>
+        ) : (
+          <Skeleton className="h-4 w-full" />
+        )}
+        <FieldRow label={t('money.subscription.pauseUntil')} htmlFor="pause-until" error={past ? t('money.subscription.pausePast') : null}>
+          <Input id="pause-until" type="date" min={today} value={until} onChange={(e) => setUntil(e.target.value)} className="w-48" data-testid="pause-until" />
+          <p className="text-small text-text-muted">{t('money.subscription.pauseHint')}</p>
+        </FieldRow>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="ghost" onClick={onClose}>
+            {t('records.cancel')}
+          </Button>
+          <Button variant="primary" disabled={busy || past || !known} onClick={() => void pause()} data-testid="pause-submit">
+            {t('money.subscription.pause')}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export function useCardLabel(): (card: { brand: string; last4: string; expMonth: number; expYear: number }) => string {
@@ -52,51 +178,75 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
   const s = subscription;
   const detail = useToolQuery('payments.subscriptions.get', s ? { id: s.id } : null).data ?? null;
   const cards = useToolQuery('payments.cards.list', s ? { contactId: s.contactId } : null);
-  const charges = useToolQuery('payments.transactions.list', s ? { contactId: s.contactId, limit: 200 } : null);
+  const charges = usePagedList('payments.transactions.list', s ? { contactId: s.contactId, subscriptionId: s.id, limit: 25 } : null, 'subscription-charges-pages');
   const accounts = useToolQuery('payments.accounts.list', {});
   const [changing, setChanging] = useState(false);
   const [moving, setMoving] = useState(false);
   const [confirm, setConfirm] = useState<'cancel-now' | 'retry' | null>(null);
   const [busy, setBusy] = useState(false);
   const priced = s ? prices.get(s.priceId) : undefined;
+  const changesAt = detail?.scheduledChange?.at ?? s?.scheduledChange?.at;
   const scheduled = s?.scheduledChange ? prices.get(s.scheduledChange.priceId) : undefined;
   const card = detail?.card ?? (s?.paymentMethodId ? cards.data?.cards.find((c) => c.id === s.paymentMethodId) : undefined);
-  const mine = (charges.data?.transactions ?? []).filter((x) => s !== null && x.subscriptionId === s.id);
   const otherAccounts = (accounts.data?.accounts ?? []).filter((a) => s !== null && a.id !== s.paymentAccountId && a.status === 'ready');
   const live = s !== null && s.status !== 'cancelled';
+  const renewing = live && !s.cancelAtPeriodEnd;
+  const keep = useKeepSubscription();
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     await fn();
     setBusy(false);
     setConfirm(null);
   };
-  const pause = (action: 'pause' | 'resume') => s && void act({ tool: 'payments.subscriptions.pause', input: { id: s.id, action }, done: () => t(action === 'pause' ? 'money.subscription.paused' : 'money.subscription.resumed'), refresh: PAYMENT_READS });
+  const callOff = (of: SubscriptionRow) => act({ tool: 'payments.subscriptions.update', input: { id: of.id, at: 'period-end' }, done: () => t('money.subscriptionPanel.changed'), refresh: PAYMENT_READS });
+  const pausing = usePauseOrResume();
   const cancelAtEnd = () => s && void act({ tool: 'payments.subscriptions.cancel', input: { id: s.id, at: 'period-end' }, done: () => t('money.subscription.cancelling'), refresh: PAYMENT_READS });
   const cancelNow = () => s && void run(() => act({ tool: 'payments.subscriptions.cancel', input: { id: s.id, at: 'now' }, done: () => t('money.subscription.cancelled'), refresh: PAYMENT_READS, undoable: false }));
   const [updatingCard, setUpdatingCard] = useState(false);
-  const startsLater = detail?.startsAt ? detail.startsAt.slice(0, 10) > todayIn('UTC') : false;
+  const { zone } = useBusinessZone();
+  const startDay = detail?.startsAt ? dateOf(Date.parse(detail.startsAt), zone) : null;
+  const startsLater = startDay !== null && startDay > todayIn(zone);
   const retry = () =>
-    s && void run(() => act({ tool: 'payments.subscriptions.retry', input: { id: s.id }, done: (r) => paidWords(r.payment, t('money.subscriptionPanel.retried')), refresh: PAYMENT_READS, undoable: false }));
+    s && void run(() => act({ tool: 'payments.subscriptions.retry', input: { id: s.id }, done: (r) => (r.subscription.status === 'cancelled' ? t('money.subscriptionPanel.endedInstead') : paidWords(r.payment, t('money.subscriptionPanel.retried'))), refresh: PAYMENT_READS, undoable: false }));
   return (
     <Sheet open={s !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <SheetContent title={detail?.productName ?? (priced ? priced.product.name : t('money.transaction.subscription'))} {...(s ? { description: <ContactName id={s.contactId} /> } : {})} closeLabel={t('shell.close')} className="w-140" data-testid="subscription-panel">
         {s ? (
           <div className="flex flex-col gap-6">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={TONE[s.status] ?? 'neutral'}>{t(`money.status.${s.status}` as MessageKey)}</Badge>
-              {startsLater && detail?.startsAt ? <Badge tone="accent">{t('money.subscriptionPanel.startsBadge', { date: localDate(detail.startsAt.slice(0, 10)) })}</Badge> : null}
+              <Badge tone={TONE[subscriptionStatus(s)] ?? 'neutral'}>{t(`money.status.${subscriptionStatus(s)}` as MessageKey)}</Badge>
+              {startsLater ? <Badge tone="accent">{t(detail?.orderId ? 'money.subscriptionPanel.trialBadge' : 'money.subscriptionPanel.startsBadge', { date: localDate(startDay) })}</Badge> : null}
               {s.cancelAtPeriodEnd && s.status === 'paused' ? <Badge tone="warning">{t('money.subscription.endsAtPeriodEnd')}</Badge> : null}
             </div>
             {s.scheduledChange ? (
               <Notice
                 tone="info"
-                title={t('money.subscriptionPanel.scheduledTitle', { date: format.date(new Date(s.scheduledChange.at)) })}
+                title={changesAt ? t('money.subscriptionPanel.scheduledTitle', { date: format.date(new Date(changesAt)) }) : t('money.subscriptionPanel.scheduledRenewal')}
                 description={t('money.subscriptionPanel.scheduled', { price: scheduled ? `${scheduled.product.name}, ${priceLabel(scheduled.price)}` : '—', quantity: format.number(s.scheduledChange.quantity) })}
+                {...(renewing
+                  ? {
+                      action: (
+                        <IfMay tool="payments.subscriptions.update">
+                          <Button size="sm" onClick={() => void run(() => callOff(s))} disabled={busy} data-testid="subscription-keep-plan">
+                            {t('money.subscriptionPanel.keepPlan')}
+                          </Button>
+                        </IfMay>
+                      ),
+                    }
+                  : {})}
                 data-testid="subscription-scheduled"
               />
             ) : null}
             <div className="flex flex-wrap gap-2">
-              {live ? (
+              {live && !renewing && s.movedToId === null ? (
+                <IfMay tool="activity-log.undo">
+                  <Button size="sm" variant="primary" onClick={() => void run(() => keep(s.id))} disabled={busy} data-testid="subscription-keep">
+                    <Icon icon={Repeat} size="sm" />
+                    {t('money.subscription.keep')}
+                  </Button>
+                </IfMay>
+              ) : null}
+              {renewing ? (
                 <Button size="sm" onClick={() => setChanging(true)} data-testid="subscription-change">
                   <Icon icon={Repeat} size="sm" />
                   {t('money.subscriptionPanel.change')}
@@ -108,26 +258,26 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                   {t('money.subscriptionPanel.retry')}
                 </Button>
               ) : null}
-              {live && s.status !== 'moving' ? (
+              {renewing && s.status !== 'moving' ? (
                 s.status === 'paused' ? (
-                  <Button size="sm" onClick={() => pause('resume')} data-testid="subscription-resume">
+                  <Button size="sm" onClick={() => pausing.ask(s)} data-testid="subscription-resume">
                     <Icon icon={Play} size="sm" />
                     {t('money.subscription.resume')}
                   </Button>
                 ) : (
-                  <Button size="sm" onClick={() => pause('pause')} data-testid="subscription-pause">
+                  <Button size="sm" onClick={() => pausing.ask(s)} data-testid="subscription-pause">
                     <Icon icon={Pause} size="sm" />
                     {t('money.subscription.pause')}
                   </Button>
                 )
               ) : null}
-              {live && otherAccounts.length > 0 && s.status !== 'moving' ? (
+              {renewing && otherAccounts.length > 0 && s.status !== 'moving' ? (
                 <Button size="sm" onClick={() => setMoving(true)} data-testid="subscription-move">
                   <Icon icon={ArrowRightLeft} size="sm" />
                   {t('money.subscriptionPanel.move')}
                 </Button>
               ) : null}
-              {live && !s.cancelAtPeriodEnd ? (
+              {renewing ? (
                 <Button size="sm" onClick={cancelAtEnd} data-testid="subscription-cancel-end">
                   {t('money.subscription.cancelAtEnd')}
                 </Button>
@@ -149,9 +299,14 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
               <DetailRow label={t('money.subscriptionPanel.each')} testId="subscription-amount">
                 <Mono>{detail?.unitAmount ? money(times(detail.unitAmount, s.quantity)) : priced ? money(times(priced.price.amount, s.quantity)) : '—'}</Mono>
               </DetailRow>
-              {detail?.startsAt ? (
+              {s.paymentsMade !== null && s.recurring?.payments ? (
+                <DetailRow label={t('money.subscriptionPanel.payments')} testId="subscription-payments">
+                  {t('money.subscription.paymentsMade', { made: s.paymentsMade, count: s.recurring.payments })}
+                </DetailRow>
+              ) : null}
+              {startDay ? (
                 <DetailRow label={t('money.subscriptionPanel.billsFrom')} testId="subscription-starts">
-                  {localDate(detail.startsAt.slice(0, 10))}
+                  {localDate(startDay)}
                 </DetailRow>
               ) : null}
               {s.couponCode ? (
@@ -159,9 +314,14 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                   <Mono>{s.couponCode}</Mono>
                 </DetailRow>
               ) : null}
-              <DetailRow label={s.status === 'paused' ? t('money.subscriptionPanel.resumes') : s.cancelAtPeriodEnd ? t('money.subscriptionPanel.ends') : t('money.subscription.renews')}>
-                {s.status === 'cancelled' ? '—' : s.status === 'paused' ? (s.resumesOn ? format.date(new Date(`${s.resumesOn}T12:00:00`)) : t('money.subscriptionPanel.byHand')) : format.date(new Date(s.currentPeriodEnd))}
+              <DetailRow label={s.status === 'paused' ? t('money.subscriptionPanel.resumes') : s.cancelAtPeriodEnd || detail?.accessOver ? t('money.subscriptionPanel.ends') : t('money.subscription.renews')}>
+                {s.status === 'cancelled' ? '—' : s.status === 'paused' ? (s.resumesOn ? format.calendarDate(new Date(`${s.resumesOn}T12:00:00Z`)) : t('money.subscriptionPanel.byHand')) : format.date(new Date(s.currentPeriodEnd))}
               </DetailRow>
+              {s.paidDaysLeft !== null ? (
+                <DetailRow label={t('money.subscriptionPanel.daysKept')} testId="subscription-days-kept">
+                  <Mono>{format.number(s.paidDaysLeft)}</Mono>
+                </DetailRow>
+              ) : null}
               {detail?.nextCharge ? (
                 <DetailRow label={t('money.subscriptionPanel.nextCharge')} testId="subscription-next-charge">
                   <span className="flex flex-col items-end">
@@ -170,7 +330,8 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                       {(() => {
                         const date = format.date(new Date(detail.nextCharge.at));
                         const taxed = detail.nextCharge.tax.amountMicros > 0;
-                        if (detail.couponCode) return taxed ? t('money.subscriptionPanel.nextChargeCouponTax', { date, code: detail.couponCode, tax: money(detail.nextCharge.tax) }) : t('money.subscriptionPanel.nextChargeCoupon', { date, code: detail.couponCode });
+                        const code = detail.nextCharge.couponCode;
+                        if (code) return taxed ? t('money.subscriptionPanel.nextChargeCouponTax', { date, code, tax: money(detail.nextCharge.tax) }) : t('money.subscriptionPanel.nextChargeCoupon', { date, code });
                         return taxed ? t('money.subscriptionPanel.nextChargeWithTax', { date, tax: money(detail.nextCharge.tax) }) : t('money.subscriptionPanel.nextChargeOn', { date });
                       })()}
                     </span>
@@ -191,7 +352,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                   <Skeleton className="h-4 w-24" />
                 )}
               </DetailRow>
-              {live ? (
+              {renewing ? (
                 <div className="flex justify-end">
                   <Button size="sm" onClick={() => setUpdatingCard(true)} data-testid="subscription-update-card">
                     <Icon icon={CreditCard} size="sm" />
@@ -201,7 +362,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
               ) : null}
               <DetailRow label={t('money.transactionPanel.provider')}>{accountName(s.paymentAccountId) ?? '—'}</DetailRow>
             </DetailList>
-            {charges.data && mine.length === 0 ? null : (
+            {charges.data && charges.page === 1 && charges.data.transactions.length === 0 ? null : (
               <section className="flex flex-col gap-2">
                 <h3 className="text-heading text-text">{t('money.subscriptionPanel.charges')}</h3>
                 {!charges.data ? (
@@ -217,7 +378,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {mine.map((x) => (
+                      {charges.data.transactions.map((x) => (
                         <TableRow key={x.id}>
                           <TableCell>{format.date(new Date(x.at))}</TableCell>
                           <TableCell>{t(`money.transaction.${x.kind}` as MessageKey)}</TableCell>
@@ -232,6 +393,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                     </TableBody>
                   </Table>
                 )}
+                {charges.pager}
               </section>
             )}
             {detail && detail.invoices.length > 0 ? (
@@ -255,6 +417,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
           </div>
         ) : null}
         {s ? <CardLinkDialog open={updatingCard} contactId={s.contactId} subscriptionId={s.id} onClose={() => setUpdatingCard(false)} /> : null}
+        {pausing.dialogs}
         <ChangePlanDialog open={changing} subscription={s} onClose={() => setChanging(false)} />
         <MoveDialog open={moving} subscription={s} accounts={otherAccounts} onClose={() => setMoving(false)} />
         <ConfirmDialog
@@ -510,9 +673,8 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
   const [contactId, setContactId] = useState<string | null>(fixedContact ?? null);
   const [rows, setRows] = useState<PlanRow[]>(() => [newPlanRow()]);
   const [coupon, setCoupon] = useState('');
-  const { prefs } = useApp();
-  const today = todayIn(prefs.timeZone);
-  const [startsOn, setStartsOn] = useState(today);
+  const today = useBusinessToday();
+  const [startsOn, setStartsOn] = useState<string>(today);
   const later = startsOn > today;
   const [cardId, setCardId] = useState('');
   const [results, setResults] = useState<RowResult[] | null>(null);
@@ -524,11 +686,19 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
   const chosenCard = cardId || saved[0]?.id || '';
   const priceOf = (id: string) => recurring.find((r) => r.price.id === id);
   const ready = rows.filter((r) => priceOf(r.priceId) !== undefined && quantityOf(r.quantity) !== null);
-  const totals = sumByCurrency(ready.flatMap((r) => {
-    const p = priceOf(r.priceId);
-    const q = quantityOf(r.quantity);
-    return p && q !== null ? [times(p.price.amount, q)] : [];
-  }));
+  const [askedCoupon, setAskedCoupon] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setAskedCoupon(coupon.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [coupon]);
+  const terms = { ...(coupon.trim() ? { couponCode: coupon.trim() } : {}), ...(later ? { startsOn } : {}) };
+  const preview = useToolQuery(
+    'payments.subscriptions.preview',
+    open && results === null && who && chosenCard && ready.length > 0 && askedCoupon === coupon.trim() ? { contactId: who, items: ready.map((r) => ({ priceId: r.priceId, quantity: quantityOf(r.quantity) ?? 1 })), paymentMethodId: chosenCard, ...terms } : null,
+  );
+  const charges = preview.error ? [] : (preview.data?.charges ?? []);
+  const totals = sumByCurrency(charges.map((c) => c.total)).map(money).join(' · ');
+  const taxes = sumByCurrency(charges.map((c) => c.tax)).filter((m) => m.amountMicros > 0).map(money).join(' · ');
   const close = () => {
     setContactId(fixedContact ?? null);
     setRows([newPlanRow()]);
@@ -546,15 +716,15 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
     if (done) setSent(true);
   };
   const create = async () => {
-    if (!who || !chosenCard || ready.length === 0) return;
+    if (!who || !chosenCard || charges.length !== ready.length) return;
     setBusy(true);
     const out: RowResult[] = [];
-    for (const r of ready) {
-      const p = priceOf(r.priceId);
+    for (const [i, r] of ready.entries()) {
       const q = quantityOf(r.quantity);
-      if (!p || q === null) continue;
+      const total = charges[i]?.total;
+      if (q === null || !total) continue;
       try {
-        const { data } = await api.change('payments.subscriptions.create', { contactId: who, priceId: p.price.id, quantity: q, paymentMethodId: chosenCard, ...(coupon.trim() ? { couponCode: coupon.trim().toUpperCase() } : {}), ...(later ? { startsOn } : {}) });
+        const { data } = await api.change('payments.subscriptions.create', { contactId: who, priceId: r.priceId, quantity: q, paymentMethodId: chosenCard, ...terms, ...(later ? {} : { confirmTotal: total }) });
         out.push({ key: r.key, ok: true, words: paidWords(data.payment, t('money.subscriptionPanel.created')) });
       } catch (caught) {
         out.push({ key: r.key, ok: false, words: errorOf(caught).message });
@@ -654,7 +824,7 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
           )}
           {results ? null : (
             <>
-              <FieldRow label={t('money.subscriptionPanel.coupon')} htmlFor="subscription-coupon">
+              <FieldRow label={t('money.subscriptionPanel.coupon')} htmlFor="subscription-coupon" error={preview.error?.fieldMessage('couponCode') ?? null}>
                 <Input id="subscription-coupon" value={coupon} onChange={(e) => setCoupon(e.target.value.toUpperCase())} placeholder={t('money.subscriptionPanel.couponOptional')} />
               </FieldRow>
               <FieldRow label={t('money.subscriptionPanel.startsOn')} htmlFor="subscription-starts">
@@ -688,12 +858,14 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
                   </Select>
                 )}
               </FieldRow>
-              {totals.length > 0 ? (
-                <div className="flex items-center justify-between rounded-md border border-border p-3" data-testid="subscription-summary">
-                  <span className="text-body text-text-secondary">
-                    {later ? t('money.subscriptionPanel.firstChargeOn', { date: format.date(new Date(`${startsOn}T12:00:00`)) }) : t('money.subscriptionPanel.firstChargeRows', { count: format.number(ready.length) })}
+              {preview.error?.beyond('couponCode') ? <Notice tone="danger" title={t('money.subscriptionPanel.refused')} description={preview.error.beyond('couponCode')} /> : null}
+              {totals ? (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-border p-3" data-testid="subscription-summary">
+                  <span className="flex flex-col text-body text-text-secondary">
+                    {later ? t('money.subscriptionPanel.firstChargeOn', { date: format.calendarDate(new Date(`${startsOn}T12:00:00Z`)) }) : t('money.subscriptionPanel.firstCharge')}
+                    {taxes ? <span className="text-small text-text-muted">{t('money.subscriptionPanel.withTax', { tax: taxes })}</span> : null}
                   </span>
-                  <Mono className="text-text">{totals.map(money).join(' · ')}</Mono>
+                  <Mono className="text-text">{totals}</Mono>
                 </div>
               ) : null}
             </>
@@ -708,8 +880,8 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
                 <Button variant="ghost" onClick={close}>
                   {t('records.cancel')}
                 </Button>
-                <Button variant="primary" type="submit" disabled={busy || !who || ready.length === 0 || !chosenCard} data-testid="subscription-submit">
-                  {totals.length > 0 && !later ? t('money.subscriptionPanel.createAndCharge', { amount: totals.map(money).join(' · ') }) : t('money.subscriptionPanel.create')}
+                <Button variant="primary" type="submit" disabled={busy || !totals} data-testid="subscription-submit">
+                  {totals && !later ? t('money.subscriptionPanel.createAndCharge', { amount: totals }) : t('money.subscriptionPanel.create')}
                 </Button>
               </>
             )}

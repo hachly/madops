@@ -8,12 +8,13 @@ use madops_base::context::{BusinessEventInput, CallResult, CheckFor, CheckedFor,
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::front::start::{url_host, whatwg_url};
-use madops_base::identity::provider::{PasswordService, SecondFactor, sign_in_endpoints};
+use madops_base::identity::provider::{CheckedSession, PasswordService, SecondFactor, sign_in_endpoints};
 use madops_base::identity::crypto::random_b64url;
 use madops_base::identity::in_email_domains;
 use madops_base::identity::zitadel::instances::CALLBACK_PATH;
 use madops_base::identity::zitadel::passthrough::Form;
-use madops_base::kit::{not_a_guess, proof_secret};
+use madops_base::json::iso_ms;
+use madops_base::kit::{bearer_text, not_a_guess, proof_secret, sign_claims};
 use madops_base::outbox::{ActionInput, AppendOptions, append_action};
 use madops_base::record::{invalid, not_found};
 use madops_base::staff_mcp;
@@ -24,10 +25,13 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::common::{
-    SIGN_IN, host_visitor, install_host, mcp_host, passwords, quota, sign_back_providers, signed_in, signup_hosts, text_of, trimmed_lower, unauthenticated,
+    At, SIGN_IN, SIGNED_BACK, claim_is, claim_number, claim_text, claims_of, host_visitor, install_host, link_key, mcp_host, passwords, quota, sign_back_providers, signed_in, signup_hosts, text_of,
+    trimmed_lower, unauthenticated,
 };
+use super::company::{connection_for_sign_in, on_the_sign_in_page};
+use super::mfa::{SigningIn, check_code};
 use super::texts::{description, title};
-use crate::sign_in::{SignInNeeds, Who, email_attempt_key, email_unconfirmed, offers_whole_account, passkey_challenge_address, sign_in_address, sign_in_email, sign_in_needs, sign_in_user, staff_realm};
+use crate::sign_in::{PASSWORD_JUST_CHOSEN, SignInNeeds, Who, email_attempt_key, email_unconfirmed, offers_whole_account, passkey_challenge_address, sign_in_address, sign_in_code, sign_in_email, sign_in_needs, sign_in_user, staff_realm};
 use crate::store::{NewObject, create};
 use crate::util::{defaults, hash, id, migrator, platform_of, platform_tool, request_host, secret};
 
@@ -198,6 +202,7 @@ pub fn requests_get_tool() -> Tool {
         visitor: Some(host_visitor(false)),
         examples: vec![json!({ "authRequest": "V2_0123456789" })],
         handler: handler(requests_get),
+        signs_in: true,
         ..tool("auth.requests.get")
     })
 }
@@ -213,6 +218,8 @@ pub(super) async fn connect_ticket(m: &Db, account_id: &str, brand_id: &str, hos
 }
 
 const SIGN_IN_PAUSED: &str = "auth.sign-in.paused";
+const FIRST_FACTOR: &str = "first-factor";
+const FIRST_FACTOR_MS: i64 = 15 * 60_000;
 
 struct Attempt {
     host: String,
@@ -270,11 +277,20 @@ async fn sign_in_failed(ctx: &Ctx, attempt: &Attempt, brand_id: &str) -> Result<
     Ok(())
 }
 
-async fn refuse(service: &Arc<dyn PasswordService>, host: &str, error: ToolError) -> Result<Value, Error> {
-    if let Some(done) = service.refuse(host).await {
-        done?;
-    }
+async fn refuse(ctx: &Ctx, service: &Arc<dyn PasswordService>, host: &str, error: ToolError) -> Result<Value, Error> {
+    let (service, host) = (service.clone(), host.to_owned());
+    ctx.read_outside(async move {
+        if let Some(done) = service.refuse(&host).await {
+            done?;
+        }
+        Ok(())
+    })
+    .await?;
     Err(error.into())
+}
+
+fn takes_a_code(needs: &str) -> bool {
+    needs == SignInNeeds::SecondFactor.as_str() || needs == SignInNeeds::SetUpSecondFactor.as_str()
 }
 
 async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
@@ -290,7 +306,7 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
         Some(asked) => auth_request_for(&ctx, &m, &host, &account_id, asked).await?,
     };
     if auth_request.is_some() && request_for.is_none() {
-        return refuse(&service, &host, wrong()).await;
+        return refuse(&ctx, &service, &host, wrong()).await;
     }
     let staff = staff_realm(&m, &account_id).await?;
     if staff {
@@ -304,7 +320,11 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
     let user;
     let mut needs: &'static str;
     let mut set_up: Option<(String, Vec<String>)> = None;
-    let mut handed_over = false;
+    let mut vouched = false;
+    let mut session: Option<CheckedSession> = None;
+    let mut first_step = false;
+    let mut proving: Option<String> = None;
+    let mut came_through: Option<String> = None;
     if let Some(handover) = text_of(&input, "handover") {
         let gone = || unauthenticated("This sign-in link was used or has expired. Sign in with your password.");
         if request_for.is_none() {
@@ -315,7 +335,6 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
                 "UPDATE identity.handover_tickets c SET used_at = now()
             WHERE c.account_id = $1 AND c.ticket_sha256 = $2 AND c.host = $3 AND c.brand_id = $4 AND c.used_at IS NULL AND c.expires_at > now()
               AND EXISTS (SELECT 1 FROM identity.hosts h WHERE h.account_id = c.account_id AND h.brand_id = c.brand_id AND h.host = c.host AND h.removed_at IS NULL)
-              -- Never once the Owner's sessions were ended after it was given (a password reset).
               AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.account_id = c.account_id AND u.id = c.user_id AND u.sessions_ended_at >= c.created_at)
             RETURNING c.user_id",
                 &[Param::from(account_id.as_str()), Param::from(hash(handover)), Param::from(host.as_str()), Param::from(brand_id.as_str())],
@@ -326,15 +345,38 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
             None => None,
         };
         let Some(found) = found else { return Err(gone().into()) };
-        if email_unconfirmed(&m, &account_id, &found.id).await? {
+        if !handover.starts_with(PASSWORD_JUST_CHOSEN) && email_unconfirmed(&m, &account_id, &found.id).await? {
             return Err(gone().into());
         }
         needs = sign_in_needs(&m, &account_id, &brand_id, &found).await?.as_str();
-        if needs != SignInNeeds::Nothing.as_str() {
+        first_step = handover.starts_with(SIGNED_BACK);
+        if needs != SignInNeeds::Nothing.as_str() && !(first_step && takes_a_code(needs)) {
             return Err(unauthenticated("Sign in with your password to finish: this account asks for more than this sign-in link can give.").into());
         }
         user = found;
-        handed_over = true;
+        vouched = true;
+    } else if let Some(first) = text_of(&input, "firstFactor") {
+        let gone = || unauthenticated("This sign-in took too long. Start it again.");
+        let claims = claims_of(link_key(&p).as_ref(), first);
+        let ours = claim_is(&claims, "k", Some(FIRST_FACTOR))
+            && claim_is(&claims, "a", Some(&account_id))
+            && claim_is(&claims, "b", Some(&brand_id))
+            && claim_is(&claims, "h", Some(&host))
+            && claim_is(&claims, "r", auth_request.as_deref());
+        let at = claim_number(&claims, "at").filter(|at| ours && at + FIRST_FACTOR_MS as f64 > ctx.now() as f64);
+        let (Some(at), Some(user_id)) = (at, claim_text(&claims, "u")) else { return Err(gone().into()) };
+        let ended = m
+            .query(
+                "SELECT 1 FROM users WHERE account_id = $1 AND id = $2 AND sessions_ended_at >= $3",
+                &[Param::from(account_id.as_str()), Param::from(user_id), Param::from(iso_ms(at as i64))],
+            )
+            .await?;
+        let found = if ended.is_empty() { sign_in_user(&m, &account_id, &brand_id, Who::UserId(user_id)).await? } else { None };
+        let Some(found) = found else { return Err(gone().into()) };
+        needs = sign_in_needs(&m, &account_id, &brand_id, &found).await?.as_str();
+        proving = Some(trimmed_lower(&found.email));
+        user = found;
+        vouched = true;
     } else if let Some(external) = input.get("external") {
         let named = text_of(external, "provider").unwrap_or_default();
         let code = text_of(external, "code").unwrap_or_default();
@@ -343,27 +385,21 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
         let mut company = false;
         let mut domains: Vec<String> = Vec::new();
         if social.is_none() {
-            let sso = m
-                .query(
-                    "SELECT data->>'idpId' AS idp, data->'emailDomains' AS domains FROM platform_objects WHERE account_id = $1 AND kind = 'sign-in' AND deleted_at IS NULL AND data->>'what' = 'sso' AND data->>'brandId' = $2::text AND id::text = $3",
-                    &[Param::from(account_id.as_str()), Param::from(brand_id.as_str()), Param::from(named)],
-                )
-                .await?;
-            let sso = sso.first();
-            provider = sso.and_then(|row| row.str("idp"));
-            if let Some(Value::Array(listed)) = sso.map(|row| row.value("domains")) {
-                domains = listed.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            if let Some(found) = connection_for_sign_in(&m, &account_id, &brand_id, named).await? {
+                provider = Some(found.idp);
+                domains = found.domains;
             }
             company = true;
+            came_through = Some(named.to_owned());
         }
         let signed_in_as = match &provider {
             None => None,
             Some(provider) => service.sign_in_externally(&host, provider, code).await?,
         };
-        let Some(email) = signed_in_as.filter(|email| !company || in_email_domains(email, &domains)) else {
+        let Some(external) = signed_in_as.filter(|e| !company || in_email_domains(&e.email, &domains)) else {
             return Err(unauthenticated("The sign-in did not go through; try again.").into());
         };
-        let Some(found) = sign_in_user(&m, &account_id, &brand_id, Who::Email(&email)).await? else {
+        let Some(found) = sign_in_user(&m, &account_id, &brand_id, Who::Email(&external.email)).await? else {
             return Err(unauthenticated("You have no User here yet. Ask whoever runs this account to invite you, then sign in again.").into());
         };
         needs = sign_in_needs(&m, &account_id, &brand_id, &found).await?.as_str();
@@ -371,64 +407,73 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
             needs = SignInNeeds::Nothing.as_str();
         }
         user = found;
+        session = external.session;
+        first_step = true;
     } else if has(&input, "passkey") && !has(&input, "password") {
         let Some(email) = text_of(&input, "email") else { return Err(wrong().into()) };
         let no_passkey = || unauthenticated("The passkey did not work here.");
         let email = trimmed_lower(email);
         let attempt = count_sign_in(&ctx, &host, &email).await?;
         let found = sign_in_user(&m, &account_id, &brand_id, Who::Email(&email)).await?;
-        let passed = match &found {
-            None => false,
+        let checked = match &found {
+            None => None,
             Some(_) => service.check_passkey(&host, &email, input.get("passkey").unwrap_or(&Value::Null)).await?,
         };
         let found = match found {
-            Some(found) if passed => found,
+            Some(found) if checked.is_some() => found,
             other => {
                 sign_in_failed(&ctx, &attempt, &brand_id).await?;
                 if other.is_none() {
-                    return refuse(&service, &host, no_passkey()).await;
+                    return refuse(&ctx, &service, &host, no_passkey()).await;
                 }
                 return Err(no_passkey().into());
             }
         };
         sign_in_passed(&ctx, &attempt).await?;
         needs = sign_in_needs(&m, &account_id, &brand_id, &found).await?.as_str();
-        if needs == SignInNeeds::SecondFactor.as_str() || needs == SignInNeeds::SetUpSecondFactor.as_str() {
+        if takes_a_code(needs) {
             needs = SignInNeeds::Nothing.as_str();
         }
         user = found;
+        session = checked;
     } else {
         let (Some(email), Some(password)) = (text_of(&input, "email"), text_of(&input, "password")) else { return Err(wrong().into()) };
         let email = trimmed_lower(email);
         let attempt = count_sign_in(&ctx, &host, &email).await?;
         let Some(found) = sign_in_user(&m, &account_id, &brand_id, Who::Email(&email)).await? else {
             sign_in_failed(&ctx, &attempt, &brand_id).await?;
-            return refuse(&service, &host, wrong()).await;
+            return refuse(&ctx, &service, &host, wrong()).await;
         };
-        if !service.check_password(&host, &email, password).await? {
+        session = {
+            let (service, host, email, password) = (service.clone(), host.clone(), email.clone(), password.to_owned());
+            ctx.read_outside(async move { Ok(service.check_password(&host, &email, &password).await?) }).await?
+        };
+        if session.is_none() {
             sign_in_failed(&ctx, &attempt, &brand_id).await?;
             return Err(wrong().into());
         }
         sign_in_passed(&ctx, &attempt).await?;
         needs = sign_in_needs(&m, &account_id, &brand_id, &found).await?.as_str();
-        let second = needs == SignInNeeds::SecondFactor.as_str() || needs == SignInNeeds::SetUpSecondFactor.as_str();
-        if let Some(code) = text_of(&input, "code").filter(|_| second) {
-            match service.check_second_factor(&host, &email, code).await? {
+        proving = Some(email);
+        user = found;
+    }
+    if let Some(email) = proving {
+        if let Some(code) = text_of(&input, "code").filter(|_| takes_a_code(needs)) {
+            match check_code(&ctx, &m, &service, &At { host: host.clone(), email: email.clone() }, &user.id, code, Some(SigningIn { limit: &sign_in_code(), session: session.as_mut() })).await? {
                 SecondFactor::Paused => return Err(quota("Too many wrong codes: sign-in attempts are paused for a while. Try again later.").into()),
                 SecondFactor::Wrong => return Err(unauthenticated("The code is wrong.").into()),
                 SecondFactor::Passed => {}
             }
             if needs == SignInNeeds::SetUpSecondFactor.as_str() {
-                let ticket = connect_ticket(&m, &account_id, &brand_id, &host, &found.id, auth_request.as_deref().unwrap_or("direct-sign-in")).await?;
+                let ticket = connect_ticket(&m, &account_id, &brand_id, &host, &user.id, auth_request.as_deref().unwrap_or("direct-sign-in")).await?;
                 ctx.enter_signed_in_user(&hash(&ticket)).await?;
-                create(&ctx, NewObject::new(SIGN_IN, json!({ "what": "factor", "method": "authenticator" })).account().of_user(found.id.clone())).await?;
+                create(&ctx, NewObject::new(SIGN_IN, json!({ "what": "factor", "method": "authenticator" })).account().of_user(user.id.clone())).await?;
             }
             needs = SignInNeeds::Nothing.as_str();
         } else if needs == SignInNeeds::SetUpSecondFactor.as_str() && text_of(&input, "setUp") == Some("authenticator") {
             let made = service.add_authenticator(&host, &email).await?;
             set_up = Some((made, service.add_recovery_codes(&host, &email).await?));
         }
-        user = found;
     }
     let mut callback_url: Option<String> = None;
     let mut ticket: Option<String> = None;
@@ -456,16 +501,23 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
             }
         }
         (Some(asked), true) => {
-            let finished = if handed_over { service.finish_sign_in_vouched(&host, asked, &user.email).await } else { service.finish_sign_in(&host, asked, &user.email).await };
-            let finished = match finished {
-                Some(found) => found?,
+            let finished = match &session {
+                _ if vouched => service.finish_sign_in_vouched(&host, asked, &user.email).await,
+                Some(session) => service.finish_sign_in(&host, asked, session).await,
                 None => None,
             };
+            let finished = finished.transpose()?.flatten();
             let Some(finished) = finished else { return Err(unauthenticated("This sign-in page has expired; open it again from the app.").into()) };
+            signed_in(&m, &account_id, &user.id, &finished, ctx.now()).await?;
             callback_url = Some(finished);
-            signed_in(&m, &account_id, &user.id, ctx.now()).await?;
         }
         _ => {}
+    }
+    if let Some(id) = came_through {
+        let still = connection_for_sign_in(&m, &account_id, &brand_id, &id).await?;
+        if !still.is_some_and(|c| in_email_domains(&user.email, &c.domains)) {
+            return Err(unauthenticated("The sign-in did not go through; try again.").into());
+        }
     }
     let mut data = Map::new();
     data.insert("userId".into(), json!(user.id));
@@ -482,6 +534,10 @@ async fn sessions_create(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
     }
     if let Some(ticket) = ticket {
         out.insert("connectTicket".into(), json!(ticket));
+    }
+    if first_step && takes_a_code(needs) {
+        let claims = json!({ "k": FIRST_FACTOR, "a": account_id, "b": brand_id, "h": host, "r": auth_request, "u": user.id, "at": ctx.now() });
+        out.insert("firstFactor".into(), json!(sign_claims(&p.key("tool-links")?, &claims)));
     }
     if let Some((made, codes)) = set_up {
         out.insert("secret".into(), json!(made));
@@ -510,6 +566,7 @@ pub fn sessions_create_tool() -> Tool {
             ("authRequest", z::string().min(1).max(200).optional()),
             ("handover", proof_secret(z::string().min(1).max(200), None).optional()),
             ("setUp", z::literal(json!("authenticator")).optional()),
+            ("firstFactor", not_a_guess(z::string().min(1).max(4000)).optional()),
         ]),
         output: z::object([
             ("userId", id()),
@@ -517,21 +574,23 @@ pub fn sessions_create_tool() -> Tool {
             ("needs", z::enumeration(&["nothing", "second-factor", "set-up-second-factor", "identity-provider", "consent"])),
             ("callbackUrl", z::string().optional()),
             ("connectTicket", z::string().optional()),
+            ("firstFactor", z::string().optional()),
             ("secret", z::string().optional()),
             ("recoveryCodes", z::array(z::string()).optional()),
             ("subAccounts", z::array(z::object([("id", id()), ("name", z::string())])).optional()),
             ("accountScope", z::boolean().optional()),
             ("accountKind", z::enumeration(&["agency", "single-business", "install"]).optional()),
         ]),
-        shown_once: vec!["callbackUrl", "connectTicket", "secret", "recoveryCodes"],
+        shown_once: vec!["callbackUrl", "connectTicket", "firstFactor", "secret", "recoveryCodes"],
         tables: vec!["platform_objects"],
         action_class: ActionClass::Irreversible,
         principals: visitor_or_user(),
         permission: contacts_view(),
         visitor: Some(host_visitor(false)),
-        attempt_limits: vec![sign_in_email(), sign_in_address()],
+        attempt_limits: vec![sign_in_email(), sign_in_address(), sign_in_code()],
         examples: vec![json!({ "email": "sam@example.com", "password": "correct horse battery staple" })],
         handler: handler(sessions_create),
+        signs_in: true,
         ..tool("auth.sessions.create")
     })
 }
@@ -549,7 +608,7 @@ async fn connect_approve(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
     let gone = || ToolError::new(ErrorCode::NotFound, "This sign-in has ended. Connect the assistant again from where you started.");
     let Some(waiting) = waiting.filter(|w| w.kind == RequestKind::Mcp) else { return Err(gone().into()) };
     let staff = staff_realm(ctx.db()?, &account_id).await?;
-    if staff && (!staff_mcp::enabled() || waiting.shown.is_none() || ["accountScope", "subAccountIds", "access", "spendingCap"].iter().any(|key| has(&input, key))) {
+    if staff && (!staff_mcp::enabled() || waiting.shown.is_none() || ["accountScope", "subAccountIds", "access", "spendingCap", "approvals"].iter().any(|key| has(&input, key))) {
         return Err(gone().into());
     }
     let account_scope = input.get("accountScope").and_then(Value::as_bool);
@@ -569,7 +628,7 @@ async fn connect_approve(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
     }
     let mut asked = Map::new();
     asked.insert("clientId".into(), json!(waiting.client_id));
-    for key in ["subAccountIds", "accountScope", "access", "spendingCap"] {
+    for key in ["subAccountIds", "accountScope", "access", "spendingCap", "approvals"] {
         if let Some(value) = input.get(key) {
             asked.insert(key.into(), value.clone());
         }
@@ -577,7 +636,7 @@ async fn connect_approve(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
     if staff {
         asked.insert("accountScope".into(), json!(true));
         asked.insert("tools".into(), json!(staff_mcp::READS));
-        asked.insert("expiresAt".into(), json!(madops_base::json::iso_ms(ctx.now() + 365 * 86_400_000)));
+        asked.insert("expiresAt".into(), json!(iso_ms(ctx.now() + 365 * 86_400_000)));
     }
     let made = ctx.tools().call_with("grants.create", Value::Object(asked), NestedCallOptions { sub_account_id: only, ..NestedCallOptions::default() }).await?;
     let grant_id = match made {
@@ -595,6 +654,8 @@ async fn connect_approve(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
         if moved == 0 {
             return Err(gone().into());
         }
+    } else {
+        m.execute("UPDATE identity.mcp_sign_ins SET grant_id = $3 WHERE auth_request = $1 AND host = $2", &[Param::from(auth_request.as_str()), Param::from(host.as_str()), Param::from(&grant_id)]).await?;
     }
     let user = m.query("SELECT email::text AS email FROM users WHERE account_id = $1 AND id = $2", &[Param::from(account_id.as_str()), Param::from(user_id.as_str())]).await?;
     let finished = match user.first() {
@@ -605,18 +666,29 @@ async fn connect_approve(input: Value, mut ctx: Ctx) -> Result<Value, Error> {
         },
     };
     let Some(callback_url) = finished else { return Err(gone().into()) };
-    signed_in(&m, &account_id, &user_id, ctx.now()).await?;
+    let ended = m
+        .query(
+            "SELECT 1 FROM identity.connect_tickets c JOIN public.users u ON u.account_id = c.account_id AND u.id = c.user_id
+              WHERE c.account_id = $1 AND c.ticket_sha256 = $2 AND u.sessions_ended_at >= c.created_at FOR SHARE OF u",
+            &[Param::from(account_id.as_str()), Param::from(hash(ticket))],
+        )
+        .await?;
+    if !ended.is_empty() {
+        return Err(gone().into());
+    }
+    signed_in(&m, &account_id, &user_id, &callback_url, ctx.now()).await?;
     Ok(json!({ "grantId": grant_id, "callbackUrl": callback_url }))
 }
 
 pub fn connect_approve_tool() -> Tool {
     platform_tool(Tool {
         input: z::object([
-            ("ticket", z::string().min(1).max(200)),
+            ("ticket", bearer_text(z::string().min(1).max(200))),
             ("subAccountIds", z::array(id()).optional()),
             ("accountScope", z::boolean().optional()),
             ("access", z::enumeration(&["read-draft", "full"]).optional()),
             ("spendingCap", z::object([("amountMicros", z::number().int().min(0)), ("currency", z::string().length(3))]).optional()),
+            ("approvals", z::enumeration(&["at-once", "ask"]).optional()),
         ]),
         output: z::object([("grantId", id()), ("callbackUrl", z::string())]),
         shown_once: vec!["callbackUrl"],
@@ -632,17 +704,6 @@ pub fn connect_approve_tool() -> Tool {
     })
 }
 
-async fn company_connections(m: &Db, account_id: &str, brand_id: Option<&str>) -> Result<Vec<Value>, Error> {
-    let Some(brand_id) = brand_id else { return Ok(Vec::new()) };
-    let rows = m
-        .query(
-            "SELECT id::text AS id, data->>'issuer' AS issuer FROM platform_objects WHERE account_id = $1 AND kind = 'sign-in' AND deleted_at IS NULL AND data->>'what' = 'sso' AND data->>'brandId' = $2::text ORDER BY created_at, id",
-            &[Param::from(account_id), Param::from(brand_id)],
-        )
-        .await?;
-    Ok(rows.iter().map(|row| json!({ "id": row.string("id"), "issuerHost": row.str("issuer").and_then(|issuer| url_host(&issuer)).unwrap_or_default() })).collect())
-}
-
 async fn sign_in_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(host) = request_host(&ctx).await? else { return Err(not_found().into()) };
     let p = platform_of(&ctx)?;
@@ -651,7 +712,8 @@ async fn sign_in_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let rows = m
         .query(
             "SELECT c.surface, c.client_id, h.kind FROM identity.clients c JOIN identity.hosts h ON h.account_id = c.account_id AND h.brand_id = c.brand_id AND h.host = c.host
-          WHERE c.host = $1 AND c.account_id = $2 AND c.surface IN ('web', 'cli', 'portal') AND h.removed_at IS NULL",
+          WHERE c.host = $1 AND c.account_id = $2 AND c.surface IN ('web', 'cli', 'portal') AND h.removed_at IS NULL
+            AND (c.surface <> 'portal' OR NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = c.account_id AND a.closed_at IS NOT NULL))",
             &[Param::from(host.as_str()), Param::from(account_id)],
         )
         .await?;
@@ -672,7 +734,7 @@ async fn sign_in_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
             },
             None => Vec::new(),
         };
-        json!({ "social": social, "companies": company_connections(&m, account_id, ctx.tenant.brand_id.as_deref()).await? })
+        json!({ "social": social, "companies": on_the_sign_in_page(&m, account_id, ctx.tenant.brand_id.as_deref()).await? })
     };
     let web = client("web");
     let public_signup = staff && !web.is_null() && signup_hosts(&p).contains(&host);
@@ -722,6 +784,7 @@ pub fn sign_in_get_tool() -> Tool {
         visitor: Some(host_visitor(true)),
         examples: vec![json!({})],
         handler: handler(sign_in_get),
+        signs_in: true,
         ..tool("auth.sign-in.get")
     })
 }
@@ -735,13 +798,7 @@ async fn outside_provider(m: &Db, account_id: &str, brand_id: &str, provider: &s
     if !SSO_ID.is_match(provider) {
         return Ok(None);
     }
-    let sso = m
-        .query(
-            "SELECT data->>'idpId' AS idp FROM platform_objects WHERE account_id = $1 AND kind = 'sign-in' AND deleted_at IS NULL AND data->>'what' = 'sso' AND data->>'brandId' = $2::text AND id::text = $3",
-            &[Param::from(account_id), Param::from(brand_id), Param::from(provider)],
-        )
-        .await?;
-    Ok(sso.first().and_then(|row| row.str("idp")))
+    Ok(connection_for_sign_in(m, account_id, brand_id, provider).await?.map(|c| c.idp))
 }
 
 async fn external_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -785,6 +842,7 @@ pub fn external_start_tool() -> Tool {
         visitor: Some(host_visitor(false)),
         examples: vec![json!({ "provider": "google", "authRequest": "V2_0123456789" })],
         handler: handler(external_start),
+        signs_in: true,
         ..tool("auth.external.start")
     })
 }
@@ -837,6 +895,7 @@ pub fn passkey_challenge_tool() -> Tool {
         attempt_limits: vec![passkey_challenge_address()],
         examples: vec![json!({ "email": "sam@example.com" })],
         handler: handler(passkey_challenge),
+        signs_in: true,
         ..tool("auth.passkey.challenge")
     })
 }

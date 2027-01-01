@@ -6,223 +6,32 @@
       "id": "shared-items.link",
       "title": "Link a Shared item to chosen Sub-accounts",
       "behaviour": "Account staff build a workflow, template, pipeline, Role, Calendar or setting once at the Account level and link it to chosen Sub-accounts in their reach. Each linked copy records the owning Account, the version it follows and its state: following, overridden or locked. A copy's bindings, such as a User to book, are chosen per Sub-account, and a copy stays off until bound. Unlinking turns a copy into the Sub-account's own item. Items that cannot be linked say why.",
-      "tools": ["shared-items.create", "shared-items.link", "shared-items.unlink"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Harbor's pipeline 'Sales' has the stages 'New', Proposal and 'Won back'",
-          "when": "they link it to Acme and Birch",
-          "then": "each has a following copy of 'Sales' at version 1 with those stages, and one Activity log entry names both",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["calendars.calendar.create"],
-          "given": "Harbor's Calendar 'Intro call' books a Harbor User",
-          "when": "they link it to Birch",
-          "then": "Birch's copy stays off until a Birch User is chosen to be booked",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac2"
-        },
-        {
-          "id": "ac3", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme",
-          "given": "Harbor has the Shared item 'Sales'",
-          "when": "Lee links it to Acme by its id",
-          "then": "not found; only Birch and Cedar are offered",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Harbor User whose custom Role lacks create in Shared items",
-          "given": "Harbor has the pipeline 'Sales'",
-          "when": "they link it to Acme",
-          "then": "refused with the permission error; nothing is linked",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Acme has a phone number",
-          "when": "they try to link the phone number as a Shared item",
-          "then": "the error says phone numbers cannot be linked and why; nothing is linked",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Birch has its own pipeline named 'Sales'",
-          "when": "they link Harbor's 'Sales' to Birch",
-          "then": "the preview names the clash, and the linked copy sits beside Birch's own, marked as linked",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they unlinked Birch's copy of 'Sales', which became Birch's own",
-          "when": "they undo",
-          "then": "Birch's copy follows Harbor's item again",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with create in Shared items",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Harbor has the Role 'Front desk'",
-          "when": "it links 'Front desk' to Acme and Birch",
-          "then": "the link waits for a person's approval in the Approvals list, because it changes permissions; nothing is linked until then",
-          "test": "acceptance/shared-items/link.spec.ts#shared-items.link.ac8"
-        }
+      "tools": [
+        "shared-items.create",
+        "shared-items.link",
+        "shared-items.unlink"
       ]
     },
     {
       "id": "shared-items.override",
       "title": "Override or lock a linked copy",
       "behaviour": "A Sub-account Admin may override its copy of a Shared item, which then stops following updates and keeps its own changes. The Account can lock an item, so copies cannot be edited or overridden; locking never discards an existing override, which stays as it is but read-only. Account staff can return an overridden copy to following after a preview of the local changes it will lose. Each change of state is logged and can be undone.",
-      "tools": ["shared-items.override", "shared-items.lock", "shared-items.follow", "settings.business-hours.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["shared-items.link"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme follows Harbor's pipeline 'Sales'",
-          "when": "they add the stage 'Site visit' to Acme's copy",
-          "then": "the copy is overridden and keeps the stage, and Harbor's view shows Acme's copy as overridden",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Admin role",
-          "given": "Harbor locked 'Sales'",
-          "when": "they add a stage to Acme's copy",
-          "then": "refused, saying Harbor locked it",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Opportunities",
-          "given": "Acme follows 'Sales'",
-          "when": "they add a stage to Acme's copy",
-          "then": "refused with the permission error",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme's copy of 'Sales' is overridden with the stage 'Site visit'",
-          "when": "they return it to following",
-          "then": "the preview names 'Site visit' as a change that will be lost; afterwards Acme follows the latest version",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner of Harbor",
-          "given": "Birch's copy of 'Sales' already follows",
-          "when": "they return Birch's copy to following",
-          "then": "it succeeds and changes nothing: it already follows",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Owner of Harbor",
-          "given": "Acme's copy of 'Sales' is overridden",
-          "when": "they lock 'Sales'",
-          "then": "the lock's preview names Acme, and Acme keeps its overridden copy, which can no longer be edited",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they returned Acme's overridden copy of 'Sales' to following",
-          "when": "they undo",
-          "then": "Acme's overridden copy is back with 'Site visit'",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "given": "Birch's business hours come from Harbor's Shared item, linked unlocked",
-          "when": "Birch's Admin overrides Birch's copy, then reads the hours",
-          "then": "the hours read as Birch's own, set by the Sub-account, in the setting and in the business hours alike",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Admin role",
-          "given": "Birch's business hours come from Harbor's Shared item, linked and locked",
-          "when": "Birch's Admin saves hours of their own",
-          "then": "refused with the permission error, and Birch keeps the locked hours",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Admin role",
-          "given": "Birch's business hours come from Harbor's Shared item, linked unlocked",
-          "when": "Birch's Admin saves hours of their own, Harbor then publishes new hours and pushes them to Birch, and Birch's Admin undoes the save",
-          "then": "the save makes Birch's copy its own in the setting and the hours alike, its Activity log entry noting the copy stopped following, the push leaves Birch's hours as saved, and the undo brings back following Harbor's copy",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "User role with edit but without manage settings in Settings",
-          "given": "Birch's business hours come from Harbor's Shared item, linked unlocked",
-          "when": "they save hours of their own",
-          "then": "refused with the permission error, nothing is saved, and the copy still follows Harbor's",
-          "test": "acceptance/shared-items/override.spec.ts#shared-items.override.ac11"
-        }
+      "tools": [
+        "shared-items.override",
+        "shared-items.lock",
+        "shared-items.follow",
+        "settings.business-hours.set"
       ]
     },
     {
       "id": "shared-items.push",
       "title": "Push an update to linked Sub-accounts",
       "behaviour": "Publishing a new version of a Shared item pushes it to following copies as one staged background job in Account scope. A preview names the Sub-accounts to be updated and those skipped because they override. The push rolls out in stages, can be paused or rolled back, and is one grouped Activity log entry with a line per Sub-account, undone in one step. Ids are kept, so Records that use a copied item stay attached to it. A push reaches only Sub-accounts in the publisher's reach.",
-      "tools": ["shared-items.publish", "shared-items.pushes.get", "shared-items.pushes.pause", "shared-items.pushes.rollback"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["shared-items.link"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Owner of Harbor",
-          "given": "Acme follows Harbor's pipeline 'Sales' and Birch overrides it",
-          "when": "they publish version 2, which adds the stage 'Negotiation'",
-          "then": "the preview lists Acme to update and Birch skipped; afterwards Acme's 'Sales' has 'Negotiation', under one grouped Activity log entry",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Owner of Harbor",
-          "needs": ["opportunities.create"],
-          "given": "Acme follows 'Sales', and 12 of Acme's Opportunities are in 'New'",
-          "when": "they publish version 2, which renames 'New' to 'Lead'",
-          "then": "the 12 Opportunities are in 'Lead', and none moved or was copied",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "Owner of Harbor",
-          "given": "they pushed version 2 of 'Sales' to Acme and Cedar",
-          "when": "they roll the push back",
-          "then": "both return to version 1 in one step, and the rollback is logged",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Owner of Harbor",
-          "given": "a push to Acme and Cedar runs one Sub-account per stage",
-          "when": "they pause it after Acme",
-          "then": "Cedar stays on version 1 until they resume",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Lee, who reaches Birch and Cedar but not Acme, on a custom Role with edit in Shared items and manage settings in Opportunities",
-          "given": "Acme and Cedar follow 'Sales'",
-          "when": "Lee publishes version 2",
-          "then": "the preview says Acme is outside Lee's reach; only Cedar is updated",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Harbor User whose custom Role lacks edit in Shared items",
-          "given": "Acme follows 'Sales'",
-          "when": "they publish version 2",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Owner of Harbor",
-          "needs": ["calendars.calendar.create"],
-          "given": "version 2 of the Calendar 'Intro call' needs a User binding that Cedar has not chosen",
-          "when": "they push it to Acme and Cedar",
-          "then": "Cedar is listed as failed with that reason and stays on version 1, while Acme is updated",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with edit in Shared items",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme and Birch follow the Role 'Front desk'",
-          "when": "it publishes a version that adds delete in Contacts",
-          "then": "the push waits for a person's approval in the Approvals list, because it changes permissions; no copy changes until then",
-          "test": "acceptance/shared-items/push.spec.ts#shared-items.push.ac8"
-        }
+      "tools": [
+        "shared-items.publish",
+        "shared-items.pushes.get",
+        "shared-items.pushes.pause",
+        "shared-items.pushes.rollback"
       ]
     }
   ]

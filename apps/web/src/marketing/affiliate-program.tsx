@@ -5,19 +5,22 @@
 import { Button, Card, Checkbox, Icon, Input, Label, Mono, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Stat, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { ArrowLeft, Plus, Save, Trash2, UserPlus, Users } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useOptionalApi, useToolQuery } from '../api/api-context.tsx';
+import { useOwnCurrency } from '../api/boot.ts';
 import type { ToolInput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ContactName, ReadState, useAct } from '../money/common.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
+import { useFormKey, withServer } from '../shared/drafts.ts';
 import { Unparked } from '../shell/parked.tsx';
 import { MoneyInput } from '../shared/money-input.tsx';
 import { AFFILIATE_READS, AddAffiliateDialog, AffiliateSheet, AffiliateTable, CurrencySelect, type Program } from './affiliates.tsx';
 import { PeriodPicker, periodInput, useFigureText, useMetrics, type PeriodChoice } from './figures.tsx';
 import { useZone } from './common.tsx';
+import { ListedPickers, PRODUCTS } from '../shared/listed-picker.tsx';
 
 interface Draft {
   name: string;
@@ -37,7 +40,7 @@ interface Draft {
   offerIds: string[];
 }
 
-const blank: Draft = { name: '', type: 'percent', percent: '20', amount: null, currency: 'USD', per: 'sale', duration: 'lifetime', months: '12', window: '30', landingUrl: '', waitingDays: '30', levels: [], steps: [], productIds: [], offerIds: [] };
+const blank: Draft = { name: '', type: 'percent', percent: '20', amount: null, currency: '', per: 'sale', duration: 'lifetime', months: '12', window: '30', landingUrl: '', waitingDays: '30', levels: [], steps: [], productIds: [], offerIds: [] };
 
 function draftOf(p: Program): Draft {
   return {
@@ -45,7 +48,7 @@ function draftOf(p: Program): Draft {
     type: p.commission.type,
     percent: p.commission.percent === null ? '' : String(p.commission.percent),
     amount: p.commission.amount?.amountMicros ?? null,
-    currency: p.commission.amount?.currency ?? 'USD',
+    currency: p.commission.amount?.currency ?? '',
     per: p.commission.per,
     duration: p.duration.kind,
     months: String(p.duration.months ?? 12),
@@ -64,34 +67,37 @@ const num = (text: string) => Number(text.replace(',', '.'));
 export function AffiliateProgramScreen() {
   const { subAccountId, programId } = useParams({ strict: false });
   const api = useOptionalApi();
+  const { key, becomes } = useFormKey(String(programId));
   if (!api || !subAccountId || !programId) return <ModulePage module="marketing" />;
   return (
     <Unparked module="affiliates">
-      <ProgramPage key={programId} subAccountId={subAccountId} programId={programId} />
+      <ProgramPage key={key} subAccountId={subAccountId} programId={programId} onMade={becomes} />
     </Unparked>
   );
 }
 
-function ProgramPage({ subAccountId, programId }: { subAccountId: string; programId: string }) {
+function ProgramPage({ subAccountId, programId, onMade }: { subAccountId: string; programId: string; onMade: (id: string) => void }) {
   const { t } = useApp();
   const navigate = useNavigate();
   const act = useAct();
   const isNew = programId === 'new';
   const program = useToolQuery('affiliate-programs.get', isNew ? null : { id: programId });
-  const products = useToolQuery('payments.products.list', { limit: 200 });
   const offers = useToolQuery('memberships.offers.list', {});
   const [draft, setDraft] = useState<Draft>(blank);
-  const [loaded, setLoaded] = useState<string | null>(null);
+  const server = useRef(blank);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const p = program.data;
+  const own = useOwnCurrency() ?? '';
+  const currency = draft.currency || own;
   useEffect(() => {
-    if (p && loaded !== p.id) {
-      setDraft(draftOf(p));
-      setLoaded(p.id);
-    }
-  }, [p, loaded]);
+    if (!p) return;
+    const was = server.current;
+    const now = draftOf(p);
+    server.current = now;
+    setDraft((d) => withServer(d, was, now));
+  }, [p]);
   const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   const back = () => void navigate({ to: '/s/$subAccountId/marketing', params: { subAccountId }, search: { type: 'affiliates' } });
   const fail = (e: ToolCallError) => {
@@ -103,7 +109,7 @@ function ProgramPage({ subAccountId, programId }: { subAccountId: string; progra
     name: draft.name.trim(),
     productIds: draft.productIds,
     offerIds: draft.offerIds,
-    commission: draft.type === 'percent' ? { type: 'percent', percent: num(draft.percent) } : { type: 'fixed', amount: { amountMicros: draft.amount ?? 0, currency: draft.currency }, per: draft.per },
+    commission: draft.type === 'percent' ? { type: 'percent', percent: num(draft.percent) } : { type: 'fixed', amount: { amountMicros: draft.amount ?? 0, currency }, per: draft.per },
     duration: draft.duration === 'months' ? { kind: 'months', months: num(draft.months) } : { kind: draft.duration },
     referralWindowDays: num(draft.window),
     waitingDays: num(draft.waitingDays),
@@ -121,7 +127,10 @@ function ProgramPage({ subAccountId, programId }: { subAccountId: string; progra
         refresh: AFFILIATE_READS,
         onError: fail,
       });
-      if (made) void navigate({ to: '/s/$subAccountId/marketing/affiliates/programs/$programId', params: { subAccountId, programId: made.id }, replace: true });
+      if (!made) return;
+      server.current = draft;
+      onMade(made.id);
+      void navigate({ to: '/s/$subAccountId/marketing/affiliates/programs/$programId', params: { subAccountId, programId: made.id }, replace: true });
       return;
     }
     await act({ tool: 'affiliate-programs.update', input: { id: programId, ...input(), landingUrl: draft.landingUrl.trim() || null }, done: () => t('marketing.aff.programSaved'), refresh: AFFILIATE_READS, onError: fail });
@@ -130,18 +139,6 @@ function ProgramPage({ subAccountId, programId }: { subAccountId: string; progra
     const done = await act({ tool: 'affiliate-programs.delete', input: { id: programId }, done: () => t('marketing.aff.programDeleted'), refresh: AFFILIATE_READS, onError: fail });
     if (done) back();
   };
-
-  const ticks = (all: { id: string; name: string }[], chosen: string[], key: 'productIds' | 'offerIds', testId: string) => (
-    <div className="flex max-h-40 flex-col gap-1 overflow-y-auto" data-testid={testId}>
-      {all.map((x) => (
-        <label key={x.id} className="flex min-h-control items-center gap-2 text-body">
-          <Checkbox checked={chosen.includes(x.id)} onCheckedChange={(on) => set({ [key]: on === true ? [...chosen, x.id] : chosen.filter((y) => y !== x.id) })} />
-          {x.name}
-        </label>
-      ))}
-      {all.length === 0 ? <p className="text-body text-text-muted">{t('marketing.aff.noneYet')}</p> : null}
-    </div>
-  );
 
   const terms = (
     <Card title={t('marketing.aff.terms')}>
@@ -172,8 +169,8 @@ function ProgramPage({ subAccountId, programId }: { subAccountId: string; progra
             <div className="flex flex-col gap-1">
               <Label htmlFor="program-amount">{t('marketing.aff.amount')}</Label>
               <div className="flex gap-2">
-                <MoneyInput id="program-amount" className="flex-1" value={draft.amount} onChange={(amount) => set({ amount })} currency={draft.currency} />
-                <CurrencySelect value={draft.currency} onChange={(currency) => set({ currency })} />
+                <MoneyInput id="program-amount" className="flex-1" value={draft.amount} onChange={(amount) => set({ amount })} currency={currency} />
+                <CurrencySelect value={currency} onChange={(currency) => set({ currency })} />
               </div>
             </div>
             <div className="flex flex-col gap-1">
@@ -220,11 +217,19 @@ function ProgramPage({ subAccountId, programId }: { subAccountId: string; progra
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-small-medium text-text-muted">{t('marketing.aff.products')}</span>
-          {ticks(products.data?.products ?? [], draft.productIds, 'productIds', 'program-products')}
+          <ListedPickers of={PRODUCTS} label={t('marketing.aff.products')} value={draft.productIds} onChange={(productIds) => set({ productIds })} testId="program-products" />
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-small-medium text-text-muted">{t('marketing.aff.offers')}</span>
-          {ticks(offers.data?.offers ?? [], draft.offerIds, 'offerIds', 'program-offers')}
+          <div className="flex max-h-40 flex-col gap-1 overflow-y-auto" data-testid="program-offers">
+            {(offers.data?.offers ?? []).map((offer) => (
+              <label key={offer.id} className="flex min-h-control items-center gap-2 text-body">
+                <Checkbox checked={draft.offerIds.includes(offer.id)} onCheckedChange={(on) => set({ offerIds: on === true ? [...draft.offerIds, offer.id] : draft.offerIds.filter((id) => id !== offer.id) })} />
+                {offer.name}
+              </label>
+            ))}
+            {offers.data?.offers.length === 0 ? <p className="text-body text-text-muted">{t('marketing.aff.noneYet')}</p> : null}
+          </div>
         </div>
         <p className="text-small text-text-muted sm:col-span-2">{t('marketing.aff.paysOnHint')}</p>
       </div>
@@ -331,7 +336,7 @@ function ProgramPage({ subAccountId, programId }: { subAccountId: string; progra
           </>
         }
       />
-      {isNew ? (
+      {isNew || server.current !== blank ? (
         body
       ) : (
         <ReadState query={program} empty={() => false} icon={Users} emptyTitle="" testId="program">

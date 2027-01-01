@@ -59,10 +59,30 @@ function Datasets({ account, label }: { account: AdAccountRow; label: string }) 
       />
     );
   if (read.data === undefined) return <p className="text-body text-text-muted">{t('ads.settings.datasets.asking', { network: label })}</p>;
-  const datasets = read.data.datasets;
-  if (datasets.length === 0) return <EmptyState icon={Database} title={t('ads.settings.datasets.empty')} className="py-12" data-testid="ads-settings-datasets-empty" />;
-  const current = account.datasetRef ?? datasets[0]?.ref ?? null;
+  const { datasets, newName } = read.data;
+  const choose = (datasetRef: string, dataset: string) =>
+    void change({ tool: 'ad-accounts.update', input: { id: account.id, datasetRef }, manage: true, done: () => t('ads.settings.datasets.chosen', { dataset }), refresh: [...SETTINGS_READS] });
+  const make = newName ? (
+    <AdIf tool="ad-accounts.update">
+      <Button size="sm" onClick={() => choose('new', newName)} data-testid="ads-settings-dataset-make">
+        {t('ads.settings.datasets.make', { name: newName })}
+      </Button>
+    </AdIf>
+  ) : null;
+  if (datasets.length === 0)
+    return (
+      <EmptyState
+        icon={Database}
+        title={t('ads.settings.datasets.empty')}
+        description={t(newName ? 'ads.settings.datasets.emptyMake' : 'ads.settings.datasets.emptyElsewhere', { network: label })}
+        action={make}
+        className="py-12"
+        data-testid="ads-settings-datasets-empty"
+      />
+    );
   return (
+    <>
+    {account.datasetRef === null ? <Notice tone="warning" title={t('ads.settings.datasets.noneChosen')} action={make} data-testid="ads-settings-datasets-none" /> : null}
     <TableBox>
       <Table aria-label={t('ads.settings.datasets.title')}>
         <TableHeader>
@@ -82,18 +102,13 @@ function Datasets({ account, label }: { account: AdAccountRow; label: string }) 
                 <Mono>{d.ref}</Mono>
               </TableCell>
               <TableCell>
-                {d.ref === current ? (
+                {d.ref === account.datasetRef ? (
                   <Tag colour="green" data-testid="ads-settings-dataset-current">
                     {t('ads.settings.datasets.current')}
                   </Tag>
                 ) : (
                   <AdIf tool="ad-accounts.update">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void change({ tool: 'ad-accounts.update', input: { id: account.id, datasetRef: d.ref }, manage: true, done: () => t('ads.settings.datasets.chosen', { dataset: d.name }), refresh: [...SETTINGS_READS] })}
-                    data-testid={`ads-settings-dataset-choose-${d.name}`}
-                  >
+                  <Button size="sm" variant="ghost" onClick={() => choose(d.ref, d.name)} data-testid={`ads-settings-dataset-choose-${d.name}`}>
                     {t('ads.settings.datasets.choose')}
                   </Button>
                   </AdIf>
@@ -104,6 +119,7 @@ function Datasets({ account, label }: { account: AdAccountRow; label: string }) 
         </TableBody>
       </Table>
     </TableBox>
+    </>
   );
 }
 

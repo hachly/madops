@@ -47,6 +47,8 @@ pub struct TranscodeLimits {
     pub output_bytes: u64,
 }
 
+const EMPTY_SOUND_BYTES: usize = 1_500;
+
 pub const DEFAULT_LIMITS: TranscodeLimits = TranscodeLimits { timeout_ms: 30 * 60_000, memory_bytes: 2 * 1024 * 1024 * 1024, output_bytes: 20 * 1024 * 1024 * 1024 };
 
 #[derive(Debug)]
@@ -72,6 +74,7 @@ fn io(error: std::io::Error) -> TranscodeError {
 #[async_trait]
 pub trait Transcoder: Send + Sync {
     async fn transcode(&self, source: &[u8], limits: TranscodeLimits, uploads: &dyn TranscodeUploads) -> Result<TranscodeResult, TranscodeError>;
+    async fn cut(&self, sound: &[u8], from: f64, seconds: f64) -> Result<Vec<u8>, Error>;
 }
 
 struct Rung {
@@ -353,6 +356,23 @@ impl Transcoder for FfmpegTranscoder {
         let _ = tokio::fs::remove_dir_all(&dir).await;
         result
     }
+
+    async fn cut(&self, sound: &[u8], from: f64, seconds: f64) -> Result<Vec<u8>, Error> {
+        let failed = |error: std::io::Error| Error::other(error.to_string());
+        let dir = std::env::temp_dir().join(format!("madops-sound-{}", madops_base::ids::new_id()));
+        tokio::fs::create_dir_all(&dir).await.map_err(failed)?;
+        let work = async {
+            tokio::fs::write(dir.join("sound.m4a"), sound).await.map_err(failed)?;
+            let args = ["-v", "error", "-protocol_whitelist", "file", "-ss", &js_number(from), "-i", "file:sound.m4a", "-t", &js_number(seconds), "-c", "copy", "part.m4a"].map(str::to_owned);
+            if run(&self.ffmpeg, &args, &dir, TranscodeLimits { timeout_ms: 60_000, ..DEFAULT_LIMITS }).await.code != Some(0) {
+                return Err(Error::other("ffmpeg could not cut a video's sound"));
+            }
+            tokio::fs::read(dir.join("part.m4a")).await.map_err(failed)
+        };
+        let part = work.await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        part.map(|part| if part.len() < EMPTY_SOUND_BYTES { Vec::new() } else { part })
+    }
 }
 
 pub fn video_container(bytes: &[u8]) -> Option<&'static str> {
@@ -397,5 +417,9 @@ impl Transcoder for StubTranscoder {
         audio.extend_from_slice(&[0u8; 16]);
         uploads.audio(&audio, "audio/mp4").await?;
         Ok(TranscodeResult { duration_seconds: duration as f64, renditions: rungs, master: "master.m3u8".to_owned(), thumbnail: Some("thumb.jpg".to_owned()) })
+    }
+
+    async fn cut(&self, sound: &[u8], _from: f64, _seconds: f64) -> Result<Vec<u8>, Error> {
+        Ok(sound.to_vec())
     }
 }

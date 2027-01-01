@@ -8,10 +8,10 @@ use std::sync::{Arc, LazyLock};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::connector::{RelayConnector, SeamCalls, SeamOptions, relay_seam};
 use super::protocol::{RelayError, Seam, SeamRules, define_seam};
+use madops_base_core::digest::sha256_hex;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignedInAccount {
@@ -132,10 +132,6 @@ where
 }
 
 pub static SIGN_IN_SEAM: LazyLock<Seam> = LazyLock::new(|| define_seam("relay.sign-in", &["networks", "start", "finish", "status", "disconnect"], SeamRules::default()));
-
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
 
 struct SeamSignIn {
     calls: SeamCalls,

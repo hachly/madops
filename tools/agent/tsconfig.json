@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "allowJs": true,
-    "checkJs": true,
-    "types": ["node"]
-  },
-  "include": ["*.mjs", "*.cjs", "test", "verify", "remote", "vitest.config.ts"]
-}

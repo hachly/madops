@@ -16,7 +16,6 @@ use crate::visitors::place::campaign_of;
 use crate::visitors::site::{Where, where_is};
 
 pub const OPTED_IN: &str = "sites.opt-in";
-pub const SOLD: &str = "sites.funnel.sale";
 
 pub struct SubmissionVisitor {
     pub hash: Option<String>,
@@ -27,6 +26,7 @@ pub struct SubmissionVisit {
     pub where_: Option<Where>,
     pub tracked: bool,
     pub hash: Option<String>,
+    pub ads: Option<bool>,
 }
 
 pub async fn submission_visit(db: &Db, place: &Place, sites_domain: &str, at: &str, page_url: Option<&str>, visitor: SubmissionVisitor, site_key: Option<&str>) -> Result<SubmissionVisit, Error> {
@@ -48,10 +48,24 @@ pub async fn submission_visit(db: &Db, place: &Place, sites_domain: &str, at: &s
         None => default_banner(),
     };
     let mode = match &visitor.country {
-        None => "ask".to_owned(),
+        None => if banner.regions.iter().any(|(_, mode)| mode == "ask") { "ask" } else { "off" }.to_owned(),
         Some(country) => banner.mode(region_of(country.as_deref())).to_owned(),
     };
-    Ok(SubmissionVisit { where_, tracked: may_track(&mode, choice.as_ref()), hash: visitor.hash })
+    let ads = match &where_ {
+        Some(Where::Site { .. }) if mode != "off" => choice.as_ref().map(|c| c["marketing"] == true),
+        _ => None,
+    };
+    Ok(SubmissionVisit { where_, ads, tracked: may_track(&mode, choice.as_ref()), hash: visitor.hash })
+}
+
+pub async fn page_place_of(db: &Db, place: &Place, sites_domain: &str, at: &str, page_url: &str) -> Result<Option<Map<String, Value>>, Error> {
+    let nobody = SubmissionVisitor { hash: None, country: None };
+    let visit = submission_visit(db, place, sites_domain, at, Some(page_url), nobody, None).await?;
+    if let Some(step) = funnel_step_of(db, place, &visit).await? {
+        return Ok(Some(step));
+    }
+    let Some(Where::Site { page: Some(page), .. }) = &visit.where_ else { return Ok(None) };
+    Ok(Some(Map::from_iter([("pageId".to_owned(), json!(page.id))])))
 }
 
 pub fn next_step_of(visit: &SubmissionVisit) -> Option<String> {
@@ -94,25 +108,4 @@ pub async fn opt_in_of(db: &Db, place: &Place, at: &str, id: &str, contact_id: O
     out.insert("contactId".into(), json!(contact_id));
     out.extend(step);
     Ok(Some(Value::Object(out)))
-}
-
-pub struct StepSale {
-    pub step: Map<String, Value>,
-    pub order_id: Option<String>,
-    pub total: Value,
-    pub quantity: i64,
-}
-
-pub fn step_sale_of(at: &str, id: &str, contact_id: Option<&str>, sale: Option<&StepSale>) -> Option<Value> {
-    let sale = sale?;
-    let mut out = Map::new();
-    out.insert("saleId".into(), json!(id));
-    out.insert("at".into(), json!(at));
-    out.insert("orderId".into(), json!(sale.order_id));
-    out.insert("contactId".into(), json!(contact_id));
-    out.insert("amountMicros".into(), sale.total.get("amountMicros").cloned().unwrap_or(Value::Null));
-    out.insert("currency".into(), sale.total.get("currency").cloned().unwrap_or(Value::Null));
-    out.insert("quantity".into(), json!(sale.quantity));
-    out.extend(sale.step.clone());
-    Some(Value::Object(out))
 }

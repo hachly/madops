@@ -10,14 +10,14 @@ import { useApp } from '../app-context.tsx';
 
 const asWritten = (name: string) => `{{${name}}}`;
 
-export function CustomValuePicker({ onPick, disabled = false }: { onPick: (text: string) => void; disabled?: boolean }) {
+export function CustomValuePicker({ onPick }: { onPick: (text: string) => void }) {
   const { t } = useApp();
   const offered = useToolQuery('social.posts.preview', {});
   const fields = offered.data?.fields ?? [];
   return (
     <Menu>
       <MenuTrigger asChild>
-        <Button size="sm" variant="ghost" disabled={disabled} data-testid="post-values-open">
+        <Button size="sm" variant="ghost" data-testid="post-values-open">
           <Icon icon={Braces} size="sm" />
           {t('marketing.post.values.insert')}
         </Button>

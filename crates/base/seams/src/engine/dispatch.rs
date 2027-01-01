@@ -22,13 +22,6 @@ pub fn dispatch_wait() -> z::Schema {
     z::object([("id", z::uuid()), ("retryAfterSeconds", z::number().nonnegative())])
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DispatchWait {
-    pub id: String,
-    pub retry_after_seconds: f64,
-}
-
 pub fn dispatch_message() -> z::Schema {
     z::object([
         ("channel", z::string().min(1)),
@@ -62,14 +55,6 @@ pub enum ReplyVisibility {
     Private,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageMedia {
-    pub file_name: String,
-    pub content_type: String,
-    pub content_base64: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageTemplate {
     pub name: String,
@@ -96,47 +81,9 @@ pub struct MessageTracking {
     pub clicks: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DispatchMessage {
-    pub channel: String,
-    pub to: String,
-    pub body: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub headers: Option<Map<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<Vec<MessageMedia>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<MessageTemplate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply: Option<ReplyVisibility>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<MessageAnswers>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tracking: Option<MessageTracking>,
-}
-
 pub fn dispatch_sender() -> z::Schema {
     let kinds: Vec<&str> = PRINCIPAL_KINDS.iter().map(|kind| kind.as_str()).collect();
-    z::object([("kind", z::enumeration(&kinds)), ("id", z::string().min(1)), ("onBehalfOf", z::string().min(1).optional()), ("tool", z::string().min(1))])
+    z::object([("kind", z::enumeration(&kinds)), ("id", z::string().min(1)), ("onBehalfOf", z::string().min(1).optional()), ("tool", z::string().min(1)), ("startedWith", z::string().min(1).optional())])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +94,8 @@ pub struct DispatchSender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<String>,
     pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_with: Option<String>,
 }
 
 pub fn dispatch_destination() -> z::Schema {
@@ -157,44 +106,17 @@ pub fn dispatch_destination() -> z::Schema {
     ])
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DestinationHandle {
-    pub channel: String,
-    pub value: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DispatchDestination {
-    Phone { phone: String },
-    Email { email: String },
-    Handle { handle: DestinationHandle },
-}
-
 pub fn dispatch_consent() -> z::Schema {
     z::union(vec![
         z::object([
             ("channel", z::string().min(1)),
             ("purpose", z::string().min(1)),
+            ("ai", z::boolean().optional()),
+            ("trashed", z::boolean().optional()),
             ("checks", z::array(z::object([("destination", dispatch_destination()), ("contactId", z::uuid().optional())])).min(1).max(100)),
         ]),
         z::object([("none", z::string().min(1))]),
     ])
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConsentCheck {
-    pub destination: DispatchDestination,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DispatchConsent {
-    Checks { channel: String, purpose: String, checks: Vec<ConsentCheck> },
-    None { none: String },
 }
 
 fn dispatch_charge_item() -> z::Schema {
@@ -203,19 +125,6 @@ fn dispatch_charge_item() -> z::Schema {
 
 pub fn dispatch_charge() -> z::Schema {
     z::union(vec![dispatch_charge_item(), z::object([("none", z::string().min(1))])])
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchChargeItem {
-    pub item: String,
-    pub units: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DispatchCharge {
-    Item(DispatchChargeItem),
-    None { none: String },
 }
 
 pub fn dispatch_prepared() -> z::Schema {
@@ -230,64 +139,9 @@ pub fn dispatch_prepared() -> z::Schema {
     )])
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchStop {
-    pub status: String,
-    pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchLater {
-    pub at: String,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchGone {
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DispatchAction {
-    Send {
-        send: Box<DispatchMessage>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sender: Option<DispatchSender>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        consent: Option<DispatchConsent>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        charge: Option<DispatchCharge>,
-    },
-    Stop {
-        stop: DispatchStop,
-    },
-    Later {
-        later: DispatchLater,
-    },
-    Gone {
-        gone: DispatchGone,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DispatchPrepared {
-    pub dispatch: DispatchAction,
-}
-
 pub const DISPATCH_OUTCOMES: [&str; 5] = ["sent", "refused", "failed", "unknown", "stopped"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DispatchOutcome {
-    Sent,
-    Refused,
-    Failed,
-    Unknown,
-    Stopped,
-}
+pub const SENDER_REFUSED: &str = "sender-refused";
 
 pub fn dispatch_settlement() -> z::Schema {
     z::object([
@@ -304,36 +158,8 @@ pub fn dispatch_settlement() -> z::Schema {
     ])
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DispatchSettlement {
-    pub id: String,
-    pub outcome: DispatchOutcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipient: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reservation_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub charge: Option<DispatchChargeItem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub destination: Option<DispatchDestination>,
-}
-
 pub fn dispatch_ref() -> z::Schema {
     z::object([("id", z::uuid())])
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchRef {
-    pub id: String,
 }
 
 pub fn scheduled_by(tenant: &TenantContext, tool: &str) -> Option<DispatchSender> {
@@ -341,7 +167,7 @@ pub fn scheduled_by(tenant: &TenantContext, tool: &str) -> Option<DispatchSender
     if matches!(principal.kind, PrincipalKind::System | PrincipalKind::Provider) {
         return None;
     }
-    Some(DispatchSender { kind: principal.kind, id: principal.id.clone(), on_behalf_of: principal.on_behalf_of.clone(), tool: tool.to_owned() })
+    Some(DispatchSender { kind: principal.kind, id: principal.id.clone(), on_behalf_of: principal.on_behalf_of.clone(), tool: tool.to_owned(), started_with: None })
 }
 
 pub(crate) fn issues_error(issues: &[z::Issue]) -> Error {
@@ -407,7 +233,7 @@ fn needs_person(message: String) -> Error {
 
 pub async fn hold_outside_send_limit(ctx: &Ctx, to: &[String], handle_of: Option<&str>) -> Result<(), Error> {
     let live = ctx.tenant.principal.kind == PrincipalKind::LiveAiAgent;
-    if (to.is_empty() && handle_of.is_none()) || (!live && (ctx.approved || !send_limit_may_hold(&ctx.tenant, ctx.grant_id.as_deref()))) {
+    if (to.is_empty() && handle_of.is_none()) || (!live && (ctx.yes_of_a_person() || !send_limit_may_hold(&ctx.tenant, ctx.grant_id.as_deref()))) {
         return Ok(());
     }
     let mut unique: Vec<&String> = Vec::new();

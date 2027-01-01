@@ -4,6 +4,7 @@
 
 use std::sync::LazyLock;
 
+use madops_base_core::bearer::{is_bearer, new_bearer};
 use madops_base_core::db::{Db, DbError, Param, Row};
 use madops_base_core::error::Error;
 use madops_base_core::ids::is_uuid;
@@ -11,20 +12,6 @@ use madops_base_core::json::iso_ms;
 use madops_base_core::secrets::{PutSecret, SealedSecret, open_sealed_secret, secrets};
 use regex::Regex;
 use serde_json::Value;
-
-pub const APP_ROLE: &str = "mados_app";
-pub const MIGRATOR_ROLE: &str = "mados_migrator";
-
-pub fn url_for_role(url: &str, role: &str) -> Result<String, Error> {
-    let mut parsed = url::Url::parse(url).map_err(|e| Error::other(format!("Invalid URL: {e}")))?;
-    parsed.set_username(role).map_err(|()| Error::other("Invalid URL: it has no user part"))?;
-    parsed.set_password(None).map_err(|()| Error::other("Invalid URL: it has no user part"))?;
-    Ok(parsed.to_string())
-}
-
-pub fn apart<T>(work: impl FnOnce() -> T) -> T {
-    work()
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostgresError {
@@ -88,24 +75,6 @@ pub async fn revoke_app_reach(db: &Db, app_id: &str) -> Result<Result<(), AppRea
     put_reach(db, &[Param::from(app_id), Param::from(false), Param::array::<&str>(&[]), Param::from(true)]).await
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperatorAccessDecision {
-    pub id: String,
-    pub operator_id: String,
-    pub sub_account_ids: Vec<String>,
-    pub expires_at: i64,
-    pub revoked: bool,
-}
-
-pub async fn put_operator_access(db: &Db, access: &OperatorAccessDecision) -> Result<(), Error> {
-    db.query(
-        "SELECT tenancy.operator_access_put($1::uuid, $2, $3::uuid[], $4::timestamptz, $5)",
-        &[Param::from(access.id.as_str()), Param::from(access.operator_id.as_str()), Param::array(&access.sub_account_ids), Param::Text(iso_ms(access.expires_at)), Param::from(access.revoked)],
-    )
-    .await?;
-    Ok(())
-}
-
 pub static PUBLIC_TOKEN_KIND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$").expect("a fixed pattern"));
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -113,18 +82,19 @@ pub struct NewPublicToken {
     pub kind: String,
     pub value: Option<String>,
     pub expires_at: Option<i64>,
-    pub uuid: bool,
+    pub plain: bool,
 }
 
 pub async fn add_public_token(db: &Db, token: &NewPublicToken) -> Result<String, Error> {
     if !PUBLIC_TOKEN_KIND.is_match(&token.kind) {
         return Err(Error::other(format!("a public token's kind is \"<module>.<what>\", got {}", serde_json::to_string(&token.kind).unwrap_or_default())));
     }
+    let value = token.value.clone().or_else(|| (!token.plain).then(new_bearer));
+    if !token.plain && !value.as_deref().is_some_and(is_bearer) {
+        return Err(Error::other(format!("a {} token is not made by new_bearer or sign_claims: it would be readable wherever its link is kept", token.kind)));
+    }
     let row = db
-        .query_opt(
-            "SELECT tenancy.public_token_add($1, $2, $3, $4) AS token",
-            &[Param::from(token.kind.as_str()), Param::from(token.value.clone()), Param::from(token.expires_at.map(iso_ms)), Param::from(token.uuid)],
-        )
+        .query_opt("SELECT tenancy.public_token_add($1, $2, $3) AS token", &[Param::from(token.kind.as_str()), Param::from(value), Param::from(token.expires_at.map(iso_ms))])
         .await?;
     row.and_then(|r| r.str("token")).ok_or_else(|| Error::other("the database gave out no public token"))
 }
@@ -132,20 +102,6 @@ pub async fn add_public_token(db: &Db, token: &NewPublicToken) -> Result<String,
 pub async fn remove_public_token(db: &Db, kind: &str, value: &str) -> Result<bool, Error> {
     let row = db.query_opt("SELECT tenancy.public_token_remove($1, $2) AS found", &[Param::from(kind), Param::from(value)]).await?;
     Ok(row.and_then(|r| r.bool("found")) == Some(true))
-}
-
-pub async fn find_visitor_scope(db: &Db, account_id: &str, brand_id: &str, kind: &str, value: &str) -> Result<Option<String>, Error> {
-    if !is_uuid(account_id) || !is_uuid(brand_id) {
-        return Ok(None);
-    }
-    let units = value.encode_utf16().count();
-    if !PUBLIC_TOKEN_KIND.is_match(kind) || units == 0 || units > 512 {
-        return Ok(None);
-    }
-    let row = db
-        .query_opt("SELECT tenancy.visitor_scope($1::uuid, $2::uuid, $3, $4)::text AS sub_account_id", &[Param::from(account_id), Param::from(brand_id), Param::from(kind), Param::from(value)])
-        .await?;
-    Ok(row.and_then(|r| r.str("sub_account_id")).filter(|found| is_uuid(found)))
 }
 
 pub async fn purge_trash(db: &Db, before: i64, limit: i64) -> Result<Vec<String>, Error> {
@@ -158,49 +114,48 @@ pub async fn purge_closed_account(db: &Db, limit: i64) -> Result<i64, Error> {
     Ok(row.and_then(|r| r.i64("n")).unwrap_or(0))
 }
 
-pub async fn purge_deleted_sub_accounts(db: &Db, limit: i64) -> Result<i64, Error> {
-    let row = db.query_opt("SELECT tenancy.purge_deleted_sub_accounts($1::integer) AS n", &[Param::from(limit)]).await?;
+pub async fn purge_deleted_sub_accounts(db: &Db, limit: i64, except: &[String]) -> Result<i64, Error> {
+    let row = db.query_opt("SELECT tenancy.purge_deleted_sub_accounts($1::integer, $2::uuid[]) AS n", &[Param::from(limit), Param::array(except)]).await?;
     Ok(row.and_then(|r| r.i64("n")).unwrap_or(0))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubAccountMoveError(pub String);
+pub struct SubAccountMoveError(pub String, pub &'static str);
 
 const REFUSALS: [&str; 3] = ["42501", "22023", "23503"];
 
 fn refusing<T>(done: Result<T, DbError>) -> Result<Result<T, SubAccountMoveError>, Error> {
     match done {
         Ok(value) => Ok(Ok(value)),
-        Err(error) if error.code().is_some_and(|code| REFUSALS.contains(&code)) => Ok(Err(SubAccountMoveError(error.message().to_owned()))),
-        Err(error) => Err(error.into()),
+        Err(error) => match REFUSALS.into_iter().find(|code| error.code() == Some(code)) {
+            Some(code) => Ok(Err(SubAccountMoveError(error.message().to_owned(), code))),
+            None => Err(error.into()),
+        },
     }
 }
 
 pub async fn offer_sub_account_move(db: &Db, sub_account_id: &str, to_account_id: &str) -> Result<Result<(), SubAccountMoveError>, Error> {
     if !is_uuid(sub_account_id) || !is_uuid(to_account_id) {
-        return Ok(Err(SubAccountMoveError("A move names a Sub-account and an Account by id.".into())));
+        return Ok(Err(SubAccountMoveError("A move names a Sub-account and an Account by id.".into(), REFUSALS[1])));
     }
     Ok(refusing(db.query("SELECT tenancy.move_offer($1::uuid, $2::uuid)", &[Param::from(sub_account_id), Param::from(to_account_id)]).await)?.map(|_| ()))
 }
 
-pub async fn withdraw_sub_account_move(db: &Db, sub_account_id: &str) -> Result<Result<bool, SubAccountMoveError>, Error> {
-    if !is_uuid(sub_account_id) {
-        return Ok(Ok(false));
-    }
-    Ok(refusing(db.query_opt("SELECT tenancy.move_withdraw($1::uuid) AS found", &[Param::from(sub_account_id)]).await)?.map(|row| row.and_then(|r| r.bool("found")) == Some(true)))
-}
-
 pub async fn move_sub_account(db: &Db, sub_account_id: &str, brand_id: Option<&str>, action: &str, entry_id: &str) -> Result<Result<String, SubAccountMoveError>, Error> {
     if !is_uuid(sub_account_id) || !is_uuid(entry_id) || brand_id.is_some_and(|b| !is_uuid(b)) {
-        return Ok(Err(SubAccountMoveError("A move names its Sub-account, Brand and entry by id.".into())));
+        return Ok(Err(SubAccountMoveError("A move names its Sub-account, Brand and entry by id.".into(), REFUSALS[1])));
     }
-    let done = refusing(
-        db.query_opt(
+    db.batch("SET LOCAL lock_timeout = '5s'").await?;
+    let moved = db
+        .query_opt(
             "SELECT tenancy.move_accept($1::uuid, $2::uuid, $3, $4::uuid)::text AS \"from\"",
             &[Param::from(sub_account_id), Param::from(brand_id), Param::from(action), Param::from(entry_id)],
         )
-        .await,
-    )?;
+        .await;
+    let done = refusing(moved.map_err(|error| if error.code() == Some("55P03") { DbError::conflict(error.message()) } else { error }))?;
+    if done.is_ok() {
+        db.batch("SET LOCAL lock_timeout TO DEFAULT").await?;
+    }
     match done {
         Err(refused) => Ok(Err(refused)),
         Ok(row) => match row.and_then(|r| r.str("from")).filter(|from| !from.is_empty()) {

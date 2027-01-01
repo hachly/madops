@@ -5,14 +5,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use madops_base::attention::app_link;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, kept};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, ToolError};
+use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::kit::attempts::{AttemptRule, define_attempt_limit};
-use madops_base::kit::db::{NewPublicToken, add_public_token};
+use madops_base::kit::{NewPublicToken, add_public_token, new_bearer};
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, not_found, place_of, record_tool};
 use madops_base::tenant::PrincipalKind;
@@ -24,6 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::marketing::common::instant;
 use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, js_trim, load_row, log_change, number, obj, principal_of, row_of, rows_of, text};
 use crate::reputation::testimonials::{MAX_BYTES, MAX_SECONDS, TESTIMONIAL, checked_video, files_of, sha256, store_video, withdraw_by_contact};
+use madops_base::record::place_params;
 
 pub static COLLECTOR: ObjectKind = ObjectKind { stamped: true, ..ObjectKind::new("video-collector", "video_collectors", &["name", "status", "config", "business_name", "deleted_at"], Remove::Trash) };
 pub const COLLECTOR_TOKEN: &str = "marketing.video-collector";
@@ -162,7 +161,7 @@ async fn host_of(ctx: &Ctx, strict: bool) -> Result<String, Error> {
     let theme = ctx.tools().call(THEME, json!({})).await?;
     let host = match &theme {
         CallResult::Ok { data, .. } => data.get("appHost").cloned(),
-        CallResult::Err(error) if strict => return Err(error.clone().into()),
+        CallResult::Err(error) if strict || error.code == ErrorCode::Internal => return Err(error.clone().into()),
         CallResult::Err(_) => None,
     };
     match host {
@@ -181,10 +180,6 @@ async fn business_name(ctx: &Ctx) -> Result<String, Error> {
         CallResult::Ok { data, .. } => data.get("value").and_then(Value::as_str).map(|v| js_slice(&js_trim(v), 0, Some(200))).unwrap_or_default(),
         CallResult::Err(_) => String::new(),
     })
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 fn epoch() -> String {
@@ -344,7 +339,7 @@ async fn collectors_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let business = business_name(&ctx).await?;
     let config = config_from(&defaults(&business), &parts_of(&input))?;
-    let slug = add_public_token(db, &NewPublicToken { kind: COLLECTOR_TOKEN.into(), value: None, expires_at: None, uuid: false }).await?;
+    let slug = add_public_token(db, &NewPublicToken { kind: COLLECTOR_TOKEN.into(), value: None, expires_at: None, plain: true }).await?;
     let row = insert_row(
         db,
         &place,
@@ -426,7 +421,7 @@ async fn collectors_clone(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let from = live_collector(db, &place, &text(&input["id"]), false).await?;
     let business = business_name(&ctx).await?;
-    let slug = add_public_token(db, &NewPublicToken { kind: COLLECTOR_TOKEN.into(), value: None, expires_at: None, uuid: false }).await?;
+    let slug = add_public_token(db, &NewPublicToken { kind: COLLECTOR_TOKEN.into(), value: None, expires_at: None, plain: true }).await?;
     let name = input.get("name").and_then(Value::as_str).map_or_else(|| format!("{} (copy)", js_slice(&text(field(&from, "name")), 0, Some(192))), str::to_owned);
     let row = insert_row(
         db,
@@ -521,6 +516,7 @@ async fn collectors_submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(last) = &typed.last_name {
         ask.insert("lastName".into(), json!(last));
     }
+    ask.insert("attribution".into(), json!({ "via": "form" }));
     ask.insert("fillBlankName".into(), json!(true));
     let contact_id = match ctx.tools().call(UPSERT, Value::Object(ask)).await? {
         CallResult::Ok { data, .. } => text(&data["contact"]["id"]),
@@ -549,7 +545,7 @@ async fn collectors_submit(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let id = madops_base::ids::new_id();
-    let secret = URL_SAFE_NO_PAD.encode(madops_base::identity::crypto::random_bytes(24));
+    let secret = new_bearer();
     let now = madops_base::json::iso_ms(ctx.now());
     let file_id = store_video(&ctx, &place, &deps, &id, &video).await?;
     let initial = if last.is_empty() { String::new() } else { format!("{}.", js_slice(&last, 0, Some(1))) };
@@ -605,7 +601,6 @@ async fn collectors_withdraw(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn collector_tools() -> Vec<Tool> {
     vec![
-        // testimonials.collectors.create
         record_tool(Tool {
             name: "testimonials.collectors.create",
             title: "Create a Video collector",
@@ -621,7 +616,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_create),
             ..Tool::default()
         }),
-        // testimonials.collectors.list
         record_tool(Tool {
             name: "testimonials.collectors.list",
             title: "List Video collectors",
@@ -637,7 +631,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: madops_base::kit::list_query::query_as("q", handler(collectors_list)),
             ..Tool::default()
         }),
-        // testimonials.collectors.get
         record_tool(Tool {
             name: "testimonials.collectors.get",
             title: "Read a Video collector",
@@ -653,7 +646,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_get),
             ..Tool::default()
         }),
-        // testimonials.collectors.update
         record_tool(Tool {
             name: "testimonials.collectors.update",
             title: "Change a Video collector",
@@ -669,7 +661,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_update),
             ..Tool::default()
         }),
-        // testimonials.collectors.clone
         record_tool(Tool {
             name: "testimonials.collectors.clone",
             title: "Clone a Video collector",
@@ -685,7 +676,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_clone),
             ..Tool::default()
         }),
-        // testimonials.collectors.delete
         record_tool(Tool {
             name: "testimonials.collectors.delete",
             title: "Delete a Video collector",
@@ -701,7 +691,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_delete),
             ..Tool::default()
         }),
-        // testimonials.collectors.open
         record_tool(Tool {
             name: "testimonials.collectors.open",
             title: "Open a Video collector",
@@ -718,7 +707,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_open),
             ..Tool::default()
         }),
-        // testimonials.collectors.submit
         record_tool(Tool {
             name: "testimonials.collectors.submit",
             title: "Send a video through a Video collector",
@@ -738,7 +726,6 @@ pub fn collector_tools() -> Vec<Tool> {
             handler: handler(collectors_submit),
             ..Tool::default()
         }),
-        // testimonials.collectors.withdraw
         record_tool(Tool {
             name: "testimonials.collectors.withdraw",
             title: "Withdraw the permission given on a Video collector",

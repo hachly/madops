@@ -6,8 +6,8 @@ import { Button, Icon } from '@mados/ui';
 import { useRouterState } from '@tanstack/react-router';
 import { ExternalLink } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
-import { ToolCallError } from '../api/tools.ts';
+import { useApi, useToolQuery, useEvery } from '../api/api-context.tsx';
+import { errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { recordInPath } from '../shared/record-path.ts';
 import { isProtectedPath } from '../shell/brand-css.tsx';
@@ -95,12 +95,8 @@ export function ScriptsProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<SlotItem[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const clicks = useRef(new Map<string, (itemId: string) => void>());
-  const refresh = scripts.refresh;
 
-  useEffect(() => {
-    const timer = setInterval(() => void refresh(), 60_000);
-    return () => clearInterval(timer);
-  }, [refresh]);
+  useEvery(true, scripts.refresh, 60_000);
   useEffect(() => {
     const changed = () => setPreviews(previewedDrafts());
     window.addEventListener('mados-scripts-preview', changed);
@@ -240,7 +236,7 @@ function ScriptFrame({
         const result = await api.call('scripts.tools.call', { scriptId: script.id, name, input });
         answer(true, { result: result.result });
       } catch (caught) {
-        const error = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
+        const error = errorOf(caught);
         if (error.code !== 'approval_required') {
           answer(false, { error: { code: error.code, message: error.message } });
           return;
@@ -257,7 +253,7 @@ function ScriptFrame({
           const result = await api.call('scripts.tools.call', { scriptId: script.id, name, input }, { approvalId });
           answer(true, { result: result.result });
         } catch (again) {
-          const e = again instanceof ToolCallError ? again : new ToolCallError({ code: 'internal', message: String(again) });
+          const e = errorOf(again);
           answer(false, { error: { code: e.code, message: e.message } });
         }
       }

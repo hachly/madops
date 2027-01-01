@@ -12,7 +12,8 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ContactName, ReadState, useAct } from '../../money/common.tsx';
 import { ContactsPicker } from '../contacts-picker.tsx';
-import { MEMBER_READS, type Member, type MemberStatus, type Offer } from '../types.ts';
+import { usePlanPrice } from '../common.tsx';
+import { MEMBER_READS, OFFER_READS, type Member, type MemberStatus, type Offer } from '../types.ts';
 
 const ALL = 'all';
 const STATUSES: readonly MemberStatus[] = ['invited', 'active', 'removed'];
@@ -83,7 +84,7 @@ export function MembersPart({ subAccountId }: { subAccountId: string }) {
         testId="members"
       >
         {(d) => (
-          <Table data-testid="members-table">
+          <Table phone={[1, 2, 5]} data-testid="members-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('portal.member.name')}</TableHead>
@@ -205,52 +206,55 @@ function InviteDialog({ open, offers, onClose }: { open: boolean; offers: readon
   );
 }
 
-export function RemoveDialog({ member, onClose, onRemoved }: { member: Member | null; onClose: () => void; onRemoved?: () => void }) {
+interface EndAccessProps {
+  asked: { contactId: string; offerId?: string } | null;
+  kind: 'remove' | 'revoke';
+  title: string;
+  hint: string;
+  confirm: string;
+  end: (cancel: { cancelSubscriptionIds?: string[] }, onError: (e: ToolCallError) => boolean) => Promise<boolean>;
+  onClose: () => void;
+}
+
+function EndAccessDialog({ asked, kind, title, hint, confirm, end, onClose }: EndAccessProps) {
   const { t } = useApp();
-  const act = useAct();
-  const held = useToolQuery('memberships.entitlements.list', member ? { contactId: member.contactId } : null);
-  const paying = (held.data?.entitlements ?? []).filter((e) => e.subscriptionId !== null && (e.status === 'active' || e.status === 'scheduled'));
+  const price = usePlanPrice();
+  const held = useToolQuery('memberships.entitlements.list', asked ? { ...asked, includePayments: true } : null);
+  const paying = held.data?.subscriptions ?? [];
   const [unticked, setUnticked] = useState<string[]>([]);
   const [error, setError] = useState<ToolCallError | null>(null);
+  const [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState<string | null>(null);
-  if ((member?.contactId ?? null) !== seen) {
-    setSeen(member?.contactId ?? null);
+  if ((asked?.contactId ?? null) !== seen) {
+    setSeen(asked?.contactId ?? null);
     setUnticked([]);
     setError(null);
   }
+  const problem = error ?? held.error;
   const save = async () => {
-    if (!member) return;
-    const cancel = paying.map((e) => e.subscriptionId).filter((id): id is string => id !== null && !unticked.includes(id));
-    const done = await act({
-      tool: 'memberships.members.remove',
-      input: { contactIds: [member.contactId], ...(cancel.length ? { cancelSubscriptionIds: cancel } : {}) },
-      done: () => t('portal.member.removed', { name: member.name ?? '' }),
-      refresh: MEMBER_READS,
-      onError: (e) => {
-        setError(e);
-        return true;
-      },
+    const cancel = paying.map((s) => s.id).filter((id) => !unticked.includes(id));
+    setBusy(true);
+    const done = await end(cancel.length ? { cancelSubscriptionIds: cancel } : {}, (e) => {
+      setError(e);
+      return true;
     });
-    if (done) {
-      onClose();
-      onRemoved?.();
-    }
+    setBusy(false);
+    if (done) onClose();
   };
   return (
-    <Dialog open={member !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.member.removeTitle', { name: member?.name ?? '' })} description={t('portal.member.removeHint')} closeLabel={t('shell.close')} data-testid="remove-dialog">
-        {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
+    <Dialog open={asked !== null} onOpenChange={(next) => (next ? null : onClose())}>
+      <DialogContent title={title} description={hint} closeLabel={t('shell.close')} data-testid={`${kind}-dialog`}>
+        {problem ? <Notice tone="danger" title={t('portal.refused')} description={problem.message} /> : null}
         {paying.length ? (
-          <fieldset className="flex flex-col gap-1" data-testid="remove-payments">
+          <fieldset className="flex flex-col gap-1" data-testid={`${kind}-payments`}>
             <legend className="pb-1 text-small text-text-muted">{t('portal.member.paymentsEnd')}</legend>
-            {paying.map((e) => (
-              <div key={e.id} className="flex items-center gap-2">
-                <Checkbox
-                  id={`remove-sub-${e.id}`}
-                  checked={!unticked.includes(e.subscriptionId ?? '')}
-                  onCheckedChange={(on) => setUnticked(on === true ? unticked.filter((x) => x !== e.subscriptionId) : [...unticked, e.subscriptionId ?? ''])}
-                />
-                <Label htmlFor={`remove-sub-${e.id}`}>{e.offerName ?? t('portal.item.gone')}</Label>
+            {paying.map((s) => (
+              <div key={s.id} className="flex items-center gap-2">
+                <Checkbox id={`${kind}-sub-${s.id}`} checked={!unticked.includes(s.id)} onCheckedChange={(on) => setUnticked(on === true ? unticked.filter((x) => x !== s.id) : [...unticked, s.id])} />
+                <Label htmlFor={`${kind}-sub-${s.id}`}>
+                  {s.offerName ?? t('portal.item.gone')}
+                  {s.amount ? `, ${price({ amount: s.amount, recurring: s.recurring ?? null })}` : ''}
+                </Label>
               </div>
             ))}
           </fieldset>
@@ -259,12 +263,53 @@ export function RemoveDialog({ member, onClose, onRemoved }: { member: Member | 
           <Button variant="ghost" onClick={onClose}>
             {t('records.cancel')}
           </Button>
-          <Button variant="danger" onClick={() => void save()} data-testid="remove-confirm">
-            {t('portal.member.remove')}
+          <Button variant="danger" disabled={busy || !held.data} onClick={() => void save()} data-testid={`${kind}-confirm`}>
+            {confirm}
           </Button>
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function RevokeDialog({ asked, offerName, onClose }: { asked: { contactId: string; offerId: string } | null; offerName: string; onClose: () => void }) {
+  const { t } = useApp();
+  const act = useAct();
+  const name = useToolQuery('memberships.members.get', asked ? { contactId: asked.contactId } : null).data?.name ?? t('portal.member');
+  return (
+    <EndAccessDialog
+      asked={asked}
+      kind="revoke"
+      title={t('portal.offer.revokeTitle', { name, offer: offerName })}
+      hint={t('portal.offer.revokeHint')}
+      confirm={t('portal.offer.revoke')}
+      onClose={onClose}
+      end={async (cancel, onError) =>
+        asked !== null &&
+        (await act({ tool: 'memberships.entitlements.revoke', input: { offerId: asked.offerId, contactIds: [asked.contactId], ...cancel }, done: () => t('portal.offer.revoked'), refresh: [...OFFER_READS, ...MEMBER_READS], onError, undoable: !cancel.cancelSubscriptionIds })) !== null
+      }
+    />
+  );
+}
+
+export function RemoveDialog({ member, onClose, onRemoved }: { member: Member | null; onClose: () => void; onRemoved?: () => void }) {
+  const { t } = useApp();
+  const act = useAct();
+  return (
+    <EndAccessDialog
+      asked={member ? { contactId: member.contactId } : null}
+      kind="remove"
+      title={t('portal.member.removeTitle', { name: member?.name ?? '' })}
+      hint={t('portal.member.removeHint')}
+      confirm={t('portal.member.remove')}
+      onClose={onClose}
+      end={async (cancel, onError) => {
+        if (!member) return false;
+        const done = await act({ tool: 'memberships.members.remove', input: { contactIds: [member.contactId], ...cancel }, done: () => t('portal.member.removed', { name: member.name ?? '' }), refresh: MEMBER_READS, onError, undoable: !cancel.cancelSubscriptionIds });
+        if (done) onRemoved?.();
+        return done !== null;
+      }}
+    />
   );
 }
 
@@ -326,6 +371,11 @@ function DeletionRequests() {
           closeLabel={t('shell.close')}
           data-testid="erasure-dialog"
         >
+          {deciding ? (
+            <p className="text-body-medium text-text">
+              <ContactName id={deciding.request.contactId} />
+            </p>
+          ) : null}
           {deciding?.action === 'decline' ? <Textarea aria-label={t('portal.erasure.reason')} value={reason} onChange={(e) => setReason(e.target.value)} /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setDeciding(null)}>

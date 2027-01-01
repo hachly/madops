@@ -88,6 +88,7 @@ pub async fn signed_pdf(seams: &Seams, agreement: &SignedAgreement) -> Result<Ve
         &document,
         PrintOptions {
             title,
+            language: "en",
             saved_at: None,
             tokens: default_tokens(),
             fill: Arc::new(Texts(texts)),

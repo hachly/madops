@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use async_trait::async_trait;
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 use madops_base::context::{CallResult, kept};
 use madops_base::db::{Db, Param};
@@ -16,17 +18,23 @@ use madops_base::js::{date_parse, js_keys};
 use madops_base::json::{iso_ms, normalize_numbers, stringify};
 use madops_base::kit::not_by_a_person;
 use madops_base::record::asked::unseen_ids;
+use madops_base::record::attachments::{CreatedBy, FilePut, OwnedFile, add_owned_file};
 use madops_base::record::csv::to_csv;
-use madops_base::record::{Place, db_of, invalid, not_found, one, place_of, rows};
+use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, holds_json, read_holds};
+use madops_base::record::{Place, acting_user, contact_sight, db_of, invalid, may_do, not_found, one, place_of, reads_contacts, rows};
+use madops_base::shared::hidden_addresses::{hidden_addresses, hides_any, unseen_addresses};
 use madops_base::shared::js::{number, to_lower};
+use madops_base::shared::money_text::written_micros;
 use serde_json::Map;
 use crate::agents::definition::read_definition;
+use crate::agents::runtime::call_summary_id;
 use crate::agents::store::{ids_of, load_agent};
-use crate::items::{Item, NewItem, SaveOptions, ai_place_of, create_item, list_items, save_item};
+use crate::items::{AiPlace, Item, LOG_EXPORT, NewItem, SaveOptions, ai_place_of, create_item, find_item, list_items, save_item};
+use crate::state::shown_input;
 use crate::refusals::js_slice;
 use crate::shapes::js_trim;
+use crate::voice::parts::{minute_prices, money};
 
-pub const CALL_OUTCOME: &str = "live-ai-agents.calls.outcome";
 pub const CALL_TRANSCRIPT: &str = "calls.transcript.get";
 
 pub type LogRow = Map<String, Value>;
@@ -95,7 +103,7 @@ pub fn log_out(row: &LogRow) -> Value {
         .map(|c| {
             let mut out = Map::new();
             out.insert("tool".into(), c.get("tool").cloned().unwrap_or(Value::Null));
-            out.insert("input".into(), c.get("input").cloned().unwrap_or(Value::Null));
+            out.insert("input".into(), c.get("input").map_or(Value::Null, |input| shown_input(c["tool"].as_str().unwrap_or_default(), input)));
             out.insert("outcome".into(), c.get("outcome").cloned().unwrap_or(Value::Null));
             out.insert("result".into(), c.get("result").cloned().unwrap_or(Value::Null));
             if let Some(e) = c.get("error") {
@@ -169,7 +177,13 @@ pub struct Append {
     pub ended: bool,
 }
 
-pub async fn append_entry(db: &Db, place: &Place, id: &str, add: Append) -> Result<bool, Error> {
+pub async fn append_entry(db: &Db, place: &Place, id: &str, mut add: Append) -> Result<bool, Error> {
+    for call in &mut add.tool_calls {
+        let shown = call["tool"].as_str().map(|tool| shown_input(tool, &call["input"]));
+        if let Some(shown) = shown {
+            call["input"] = shown;
+        }
+    }
     let micros = add.cost.as_ref().and_then(|c| c.get("amountMicros")).map_or_else(|| "0".to_owned(), |m| madops_base::json::stringify(m));
     let currency = add.cost.as_ref().and_then(|c| c.get("currency")).and_then(Value::as_str).map(str::to_owned);
     let updated = db.execute(
@@ -249,16 +263,22 @@ async fn with_call_transcripts(ctx: &Ctx, found: Vec<LogRow>) -> Result<Vec<LogR
             continue;
         }
         let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let going = one(
+        let spoken = one(
             db_of(ctx)?,
-            "SELECT said FROM ai_voice_calls WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND state <> 'ended'",
+            "SELECT said, state <> 'ended' AS going, joined_at IS NULL AS away FROM ai_voice_calls WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
             madops_base::params![&place.sub_account_id, &place.account_id, &id],
         )
         .await?;
         let started = row.get("started_at").cloned().unwrap_or(Value::Null);
-        if let Some(going) = going {
+        let is = |name: &str| spoken.as_ref().and_then(|row| row.bool(name)) == Some(true);
+        if let Some(going) = spoken.as_ref().filter(|_| is("going")) {
             let lines: Vec<Value> = going.value("said").as_array().into_iter().flatten().map(|s| json!({ "at": started, "from": s["from"], "text": s["text"] })).collect();
             row.insert("transcript".into(), Value::Array(lines));
+            out.push(row);
+            continue;
+        }
+        if is("away") {
+            row.insert("transcript".into(), json!([]));
             out.push(row);
             continue;
         }
@@ -286,10 +306,13 @@ async fn in_sight(ctx: &Ctx, found: Vec<LogRow>) -> Result<Vec<LogRow>, Error> {
     let place = place_of(&ctx.tenant)?;
     let ids: Vec<String> = found.iter().filter_map(|r| r.get("contact_id").and_then(Value::as_str).map(str::to_owned)).collect();
     let unseen = unseen_ids(ctx, &place, &ids).await?;
-    let hidden = !ctx.visibility.hidden_fields.is_empty();
+    let chats = may_do(ctx, &place, "conversations", RoleAction::View).await?;
+    let hidden_fields = contact_sight(ctx, &place).await?.hidden_fields;
+    let (hidden, hides) = (!hidden_fields.is_empty(), hides_any(&hidden_addresses(&hidden_fields)));
     let links = !not_by_a_person(ctx) && ctx.services.may_do("calendars", RoleAction::Edit).await?;
     Ok(found
         .into_iter()
+        .filter(|row| chats || row.get("test").and_then(Value::as_bool) == Some(true))
         .filter(|row| row.get("contact_id").and_then(Value::as_str).is_none_or(|c| !unseen.contains(c)))
         .map(|mut row| {
             let calls: Vec<Value> = row
@@ -302,6 +325,7 @@ async fn in_sight(ctx: &Ctx, found: Vec<LogRow>) -> Result<Vec<LogRow>, Error> {
                     if hidden {
                         call["input"] = Value::Null;
                         call["result"] = Value::Null;
+                        call["error"] = Value::Null;
                     } else if !links && call["tool"] == "calendars.bookings.details-link" {
                         call["result"] = Value::Null;
                     }
@@ -309,6 +333,30 @@ async fn in_sight(ctx: &Ctx, found: Vec<LogRow>) -> Result<Vec<LogRow>, Error> {
                 })
                 .collect();
             row.insert("tool_calls".into(), Value::Array(calls));
+            if hides {
+                if let Some(Value::String(summary)) = row.get_mut("summary") {
+                    *summary = unseen_addresses(summary);
+                }
+                for handoff in row.get_mut("handoffs").and_then(Value::as_array_mut).into_iter().flatten() {
+                    if let Some(Value::String(why)) = handoff.get_mut("why") {
+                        *why = unseen_addresses(why);
+                    }
+                }
+            }
+            for line in row.get_mut("timeline").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+                match line.get("kind").and_then(Value::as_str) {
+                    Some("tool") if hidden => {
+                        line.remove("error");
+                    }
+                    Some(kind @ ("error" | "warning")) if hides => {
+                        let kind = kind.to_owned();
+                        if let Some(Value::String(why)) = line.get_mut(&kind) {
+                            *why = js_slice(&unseen_addresses(why), 500);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if !links {
                 if let Some(Value::Array(lines)) = row.get("timeline") {
                     let kept: Vec<Value> = lines.iter().filter(|l| l.get("link").is_none()).cloned().collect();
@@ -364,12 +412,15 @@ async fn live_ai_agents_log_list(input: Value, ctx: Ctx) -> Result<Value, Error>
     .iter()
     .map(row_map)
     .collect();
+    let all_chats = !ctx.visibility.only_assigned && may_do(&ctx, &place, "conversations", RoleAction::View).await?;
     let gaps = rows(
         db,
-        "SELECT question, asked_at, count FROM ai_agent_gaps WHERE sub_account_id = $1 AND account_id = $2 AND agent_id = $3 ORDER BY count DESC, asked_at DESC LIMIT 100",
-        madops_base::params![&place.sub_account_id, &place.account_id, &agent.id],
+        "SELECT question, asked_at, count FROM ai_agent_gaps WHERE $4::boolean AND sub_account_id = $1 AND account_id = $2 AND agent_id = $3 ORDER BY count DESC, asked_at DESC LIMIT 100",
+        madops_base::params![&place.sub_account_id, &place.account_id, &agent.id, all_chats.to_string()],
     )
     .await?;
+    let hides = ctx.tenant.principal.kind != PrincipalKind::Workflow && hides_any(&hidden_addresses(&contact_sight(&ctx, &place).await?.hidden_fields));
+    let asked = |question: String| if hides { unseen_addresses(&question) } else { question };
     let model = agent.draft["model"].as_str().unwrap_or_default().to_owned();
     let live = match agent.live_version {
         None => agent.draft.clone(),
@@ -394,7 +445,7 @@ async fn live_ai_agents_log_list(input: Value, ctx: Ctx) -> Result<Value, Error>
     Ok(json!({
         "entries": shown.iter().map(log_out).collect::<Vec<_>>(),
         "cursor": if more { json!((offset + limit).to_string()) } else { Value::Null },
-        "knowledgeGaps": gaps.iter().map(|g| json!({ "question": g.string("question"), "askedAt": g.value("asked_at"), "count": g.value("count"), "addTo": add_to })).collect::<Vec<_>>(),
+        "knowledgeGaps": gaps.iter().map(|g| json!({ "question": asked(g.string("question")), "askedAt": g.value("asked_at"), "count": g.value("count"), "addTo": add_to })).collect::<Vec<_>>(),
         "reviews": reviews.iter().take(200).map(review_out).collect::<Vec<_>>(),
     }))
 }
@@ -416,7 +467,33 @@ async fn live_ai_agents_log_get(input: Value, ctx: Ctx) -> Result<Value, Error> 
     };
     let Some(seen) = seen else { return Err(not_found().into()) };
     let shown = with_call_transcripts(&ctx, vec![seen.clone()]).await?.into_iter().next().unwrap_or(seen);
-    Ok(log_out(&shown))
+    let mut out = log_out(&shown);
+    let call = one(db, "SELECT voice, item FROM ai_voice_calls WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND voice IS NOT NULL", madops_base::params![&place.sub_account_id, &place.account_id, out["id"].as_str().unwrap_or_default()]).await?;
+    if let Some(call) = call {
+        let (voice, item) = (call.value("voice"), call.string("item"));
+        let mut ran: Map<String, Value> = voice.as_object().into_iter().flatten().filter(|(key, part)| !part.is_null() && !["liveModel", "legs"].contains(&key.as_str())).map(|(key, part)| (key.clone(), part.clone())).collect();
+        ran.insert("pricePerMinute".into(), money(minute_prices(&ctx, std::slice::from_ref(&item)).await?.get(&item)));
+        out["ran"] = Value::Object(ran);
+    }
+    Ok(out)
+}
+
+async fn contact_names(ctx: &Ctx, entries: &[LogRow]) -> Result<HashMap<String, String>, Error> {
+    let ids: BTreeSet<&str> = entries.iter().filter_map(|r| r.get("contact_id").and_then(Value::as_str)).collect();
+    let ids: Vec<&str> = ids.into_iter().collect();
+    let reads = reads_contacts(ctx, &place_of(&ctx.tenant)?).await?;
+    let mut names = HashMap::new();
+    for some in ids.chunks(200) {
+        let CallResult::Ok { data, .. } = ctx.tools().call("contacts.list", json!({ "ids": some, "limit": 200, "count": false })).await? else { continue };
+        for c in data["contacts"].as_array().into_iter().flatten() {
+            let name = [&c["firstName"], &c["lastName"]].iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(" ");
+            let said = [Some(js_trim(&name)), c["email"].as_str().filter(|_| reads), c["phone"].as_str().filter(|_| reads)].into_iter().flatten().find(|s| !s.is_empty());
+            if let (Some(id), Some(said)) = (c["id"].as_str(), said) {
+                names.insert(id.to_owned(), said.to_owned());
+            }
+        }
+    }
+    Ok(names)
 }
 
 async fn live_ai_agents_log_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -425,31 +502,59 @@ async fn live_ai_agents_log_export(input: Value, ctx: Ctx) -> Result<Value, Erro
     let agent = load_agent(db, &place, input["id"].as_str().unwrap_or_default(), crate::gateway::DEFAULT_TEXT_MODEL, false, true).await?;
     let all: Vec<LogRow> = rows(db, "SELECT * FROM ai_agent_log WHERE sub_account_id = $1 AND account_id = $2 AND agent_id = $3 ORDER BY started_at", madops_base::params![&place.sub_account_id, &place.account_id, &agent.id]).await?.iter().map(row_map).collect();
     let found = with_call_transcripts(&ctx, in_sight(&ctx, all).await?).await?;
+    let names = contact_names(&ctx, &found).await?;
+    let registry = crate::state::ai_of(&ctx)?.platform.runtime().registry().clone();
+    let words = |tool: &str| registry.get(tool).map_or_else(|| tool.to_owned(), |t| t.title.to_owned());
     let mut table: Vec<Vec<Value>> = vec![["Started", "Kind", "Test", "Contact", "Version", "Transcript", "Summary", "Tool calls", "Cost"].iter().map(|h| json!(h)).collect()];
     for r in &found {
         let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
         let transcript: Vec<String> = r.get("transcript").and_then(Value::as_array).into_iter().flatten().map(|t| format!("{}: {}", t["from"].as_str().unwrap_or_default(), t["text"].as_str().unwrap_or_default())).collect();
-        let calls: Vec<String> = r.get("tool_calls").and_then(Value::as_array).into_iter().flatten().map(|c| format!("{} ({})", c["tool"].as_str().unwrap_or_default(), c["outcome"].as_str().unwrap_or_default())).collect();
+        let calls: Vec<String> = r.get("tool_calls").and_then(Value::as_array).into_iter().flatten().map(|c| format!("{} ({})", words(c["tool"].as_str().unwrap_or_default()), c["outcome"].as_str().unwrap_or_default())).collect();
         let version = r.get("version").filter(|v| !v.is_null()).map_or_else(String::new, madops_base::json::stringify);
         let micros = number(&s("cost_micros"));
         table.push(vec![
             json!(s("started_at")),
             json!(s("kind")),
             json!(if r.get("test").and_then(Value::as_bool) == Some(true) { "yes" } else { "no" }),
-            json!(s("contact_id")),
+            json!(names.get(&s("contact_id")).cloned().unwrap_or_else(|| s("contact_id"))),
             json!(version),
             json!(transcript.join("\n")),
             json!(s("summary")),
             json!(calls.join(", ")),
-            json!(format!("{:.4} {}", micros / 1_000_000.0, s("currency"))),
+            json!(format!("{} {}", written_micros(micros as i64, &s("currency")), s("currency"))),
         ]);
     }
     let csv = to_csv(&table);
-    let made = match ctx.tools().call("media.files.create", json!({ "name": format!("{} log.csv", agent.name), "format": "csv", "content": csv })).await? {
-        CallResult::Ok { data, .. } => data,
-        CallResult::Err(error) => return Err(error.into()),
-    };
-    Ok(json!({ "exportId": new_id(), "status": "ready", "fileId": made["id"] }))
+    let by = CreatedBy { kind: ctx.tenant.principal.kind.as_str().to_owned(), id: ctx.tenant.principal.id.clone() };
+    let mut held = ExportHolds::default();
+    if ctx.visibility.hidden_fields.is_empty() {
+        held.fields.insert("contact".to_owned(), HeldKeys::Every);
+    }
+    let mut views = Vec::new();
+    if may_do(&ctx, &place, "conversations", RoleAction::View).await? {
+        views.push("conversations".to_owned());
+    }
+    if reads_contacts(&ctx, &place).await? {
+        views.push("contacts".to_owned());
+    }
+    held.views = Some(views);
+    let data = json!({ "by": { "kind": by.kind, "id": by.id, "user": acting_user(&ctx.tenant) }, "holds": holds_json(&held) });
+    let made = create_item(&ctx, NewItem { kind: LOG_EXPORT, data, parent_id: Some(agent.id.clone()), ..NewItem::default() }, false).await?;
+    let store = ctx.services.seams().get::<dyn FilePut>()?;
+    let name = format!("{} log.csv", agent.name);
+    let file = add_owned_file(db, &place, store.as_ref(), OwnedFile { owner_kind: LOG_EXPORT, owner_id: &made.id, name: &name, content_type: "text/csv", content: csv.as_bytes(), created_by: by }).await?;
+    Ok(json!({ "exportId": made.id, "status": "ready", "fileId": file.id }))
+}
+
+pub struct FindLogExport;
+
+#[async_trait]
+impl FindExport for FindLogExport {
+    async fn find(&self, ctx: &Ctx, place: &Place, owner_id: &str) -> Result<Option<ExportFound>, Error> {
+        let Some(made) = find_item(db_of(ctx)?, &AiPlace::from(place), LOG_EXPORT, owner_id, false, false).await? else { return Ok(None) };
+        let by = |key: &str| made.data["by"][key].as_str().map(str::to_owned);
+        Ok(Some(ExportFound { made_by: Some(MadeBy { kind: by("kind"), id: by("id"), for_user: by("user") }), holds: read_holds(&made.data["holds"]) }))
+    }
 }
 
 async fn live_ai_agents_reviews_flag(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -498,22 +603,37 @@ async fn live_ai_agents_calls_outcome(input: Value, ctx: Ctx) -> Result<Value, E
     )
     .await?;
     let Some(row) = row else { return Err(not_found().into()) };
+    let workflow = ctx.tenant.principal.kind == PrincipalKind::Workflow;
+    if !workflow && in_sight(&ctx, vec![row_map(&row)]).await?.is_empty() {
+        return Err(not_found().into());
+    }
+    let hides = !workflow && hides_any(&hidden_addresses(&contact_sight(&ctx, &place).await?.hidden_fields));
     let calls = row.value("tool_calls").as_array().cloned().unwrap_or_default();
     let (booking_id, fields) = call_did(&calls);
     let summary = row.value("summary");
     let summary = if summary.is_null() && row.bool("erased") != Some(true) {
         let live = one(db, "SELECT said, direction FROM ai_voice_calls WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", madops_base::params![&place.sub_account_id, &place.account_id, row.string("id")]).await?;
         match live {
-            Some(l) => call_summary(l.value("said").as_array().map_or(&[][..], Vec::as_slice), booking_id.as_deref(), &fields, l.str("direction").as_deref().unwrap_or("outbound")).map_or(Value::Null, Value::String),
+            Some(l) => call_summary(l.value("said").as_array().map_or(&[][..], Vec::as_slice), booking_id.as_deref(), false, &fields, l.str("direction").as_deref().unwrap_or("outbound")).map_or(Value::Null, Value::String),
             None => Value::Null,
         }
     } else {
         summary
     };
+    let summary = if workflow && summary.is_string() {
+        let sql = "SELECT data ->> 'before' AS before FROM ai_agent_work WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND data ? 'before'";
+        one(db, sql, madops_base::params![&place.sub_account_id, &place.account_id, call_summary_id(&row.string("id"))]).await?.map_or(summary, |kept| kept.str("before").map_or(Value::Null, Value::String))
+    } else {
+        summary
+    };
+    let summary = match summary.as_str().filter(|_| hides) {
+        Some(said) => json!(unseen_addresses(said)),
+        None => summary,
+    };
     Ok(json!({ "agentId": row.string("agent_id"), "logEntryId": row.string("id"), "endedAt": row.value("ended_at"), "bookingId": booking_id, "fieldsUpdated": fields, "summary": summary }))
 }
 
-pub fn call_summary(said: &[Value], booking_id: Option<&str>, fields_updated: &[String], direction: &str) -> Option<String> {
+pub fn call_summary(said: &[Value], booking_id: Option<&str>, tested: bool, fields_updated: &[String], direction: &str) -> Option<String> {
     let lines: Vec<&Value> = said.iter().filter(|l| !js_trim(l["text"].as_str().unwrap_or_default()).is_empty()).collect();
     if lines.is_empty() {
         return None;
@@ -521,9 +641,13 @@ pub fn call_summary(said: &[Value], booking_id: Option<&str>, fields_updated: &[
     let turns = lines.iter().enumerate().filter(|(i, l)| l["from"] == "contact" && (*i == 0 || lines[i - 1]["from"] != "contact")).count();
     let who = if direction == "inbound" { "The customer called" } else { "The agent called the customer" };
     let talked = if turns == 0 { format!("{who}; the customer said nothing.") } else { format!("{who}; the customer spoke {}.", if turns == 1 { "once".to_owned() } else { format!("{turns} times") }) };
-    let booked = if booking_id.is_none() { "Nothing was booked." } else { "An appointment was booked." };
+    let booked = match (booking_id, tested) {
+        (Some(_), _) => " An appointment was booked.",
+        (None, true) => " It booked an appointment, which a test doesn't keep.",
+        (None, false) => "",
+    };
     let fields = if fields_updated.is_empty() { String::new() } else { format!(" Updated {}.", fields_updated.join(", ")) };
-    Some(format!("{talked} {booked}{fields}"))
+    Some(format!("{talked}{booked}{fields}"))
 }
 
 fn transcript_item() -> Schema {
@@ -547,7 +671,7 @@ fn goals() -> Schema {
 }
 
 fn handoffs_item() -> Schema {
-    z::object([("to", z::string()), ("at", z::bounded_instant())])
+    z::object([("to", z::string()), ("at", z::bounded_instant()), ("why", z::string().optional())])
 }
 
 fn handoffs() -> Schema {
@@ -658,14 +782,15 @@ fn live_ai_agents_log_get_input() -> Schema {
 }
 
 fn live_ai_agents_log_get_output() -> Schema {
-    entries_item()
+    let ran = crate::voice::tools::voice_tried().extend([("pricePerMinute", z::object([("amountMicros", z::number()), ("currency", z::string())]).nullable())]);
+    entries_item().extend([("ran", ran.optional())])
 }
 
 fn live_ai_agents_log_get_tool() -> Tool {
     Tool {
         name: "live-ai-agents.log.get",
         title: "Read one entry of an AI agent's log",
-        description: "One conversation, call or test an AI agent answered: the version, transcript, recording when kept, summary, tool calls, knowledge used, goals, hand-offs and cost.",
+        description: "One conversation, call or test an AI agent answered: the version, transcript, recording when kept, summary, tool calls, knowledge used, goals, hand-offs and cost; for a call also what it ran on (ran), as live-ai-agents.voice.set takes it, and what a minute of that costs.",
         input: live_ai_agents_log_get_input(),
         output: live_ai_agents_log_get_output(),
         scope: ToolScope::SubAccount,
@@ -694,11 +819,11 @@ fn live_ai_agents_log_export_tool() -> Tool {
     Tool {
         name: "live-ai-agents.log.export",
         title: "Export an AI agent's log",
-        description: "Writes an AI agent's whole log as a CSV file in the media library: each conversation, call or test with its version, transcript, summary, tool calls and cost. For an agent this is a bulk export, which a person approves.",
+        description: "Writes an AI agent's whole log as a CSV file, which only the person it was made for opens, through records.files.link: each conversation, call or test with its version, transcript, summary, tool calls and cost. For an agent this is a bulk export, which a person approves.",
         input: live_ai_agents_log_export_input(),
         output: live_ai_agents_log_export_output(),
         scope: ToolScope::SubAccount,
-        tables: vec!["media_files"],
+        tables: vec!["ai_items", "owned_files"],
         action_class: ActionClass::Reversible,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "ai", action: RoleAction::Export },
@@ -706,7 +831,7 @@ fn live_ai_agents_log_export_tool() -> Tool {
         sensitive: Some(Sensitivity { kind: SensitiveKind::BulkExport, applies_to: None, agents_only: true, agents_at_run_time: false }),
         copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("AI usage and keys are the Sub-account's own, not setup a Snapshot copies.") },
         examples: vec![json!({ "id": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
-        includes: vec!["media.files.create", "calls.transcript.get"],
+        includes: vec!["calls.transcript.get", "contacts.list"],
         handler: handler(live_ai_agents_log_export),
         ..Tool::default()
     }

@@ -3,14 +3,15 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::record::access::require_own_brand;
+use madops_base::error::ToolError;
+use madops_base::record::invalid;
 use madops_base::record::record_data;
-use madops_base::shared::wall_clock::is_named_time_zone;
+use madops_base::shared::phone::{dialable_phone, example_phone, normalise_phone};
+use madops_base::shared::text_marks::mark_link;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Exposure, Handler, Tool, ToolScope, UndoRule};
 use madops_base::z::{self, Schema};
-use serde_json::{Map, Value, json};
-
-pub use madops_base::record::configuration;
+use serde_json::{Value, json};
 
 pub fn id() -> Schema {
     z::uuid()
@@ -26,10 +27,6 @@ pub fn local_date() -> Schema {
 
 pub fn currency() -> Schema {
     z::string().regex("^[A-Z]{3}$", None)
-}
-
-pub fn time_zone() -> Schema {
-    z::string().refine(|v| v.as_str().is_some_and(is_named_time_zone), "Use a named time zone, such as Europe/London.")
 }
 
 pub fn country_code() -> Schema {
@@ -80,11 +77,29 @@ pub fn plain_address(a: &Value) -> Value {
 }
 
 pub fn contact_phone() -> Schema {
-    z::string().regex(r"^\+[1-9]\d{6,14}$", Some("Give the phone number in international form, such as +14155550123."))
+    z::string().trim().max(40)
+}
+
+pub fn with_whole_phone(mut input: Value, kept: Option<&str>) -> Result<Value, ToolError> {
+    let Some(phone) = input.get("phone").and_then(Value::as_str) else { return Ok(input) };
+    let country = input.get("country").and_then(Value::as_str).or_else(|| input.pointer("/address/country").and_then(Value::as_str)).or(kept);
+    let whole = if phone.starts_with('+') || phone.starts_with("00") { normalise_phone(phone, None) } else { country.and_then(|c| dialable_phone(phone, Some(c))) };
+    let Some(whole) = whole else {
+        let first = if country.is_some() { "Give" } else { "Choose the country, or give" };
+        return Err(invalid("phone", format!("{first} the phone number in international form, such as {}.", example_phone(country))));
+    };
+    input["phone"] = Value::String(whole);
+    Ok(input)
 }
 
 pub fn contact_website() -> Schema {
-    z::url_with(Some("^https?$"), None).message("Give the website as a web address, such as https://example.com.").max(2_000)
+    z::preprocess(
+        |value, _| match value {
+            Some(Value::String(address)) => Some(Value::String(mark_link(&address))),
+            other => other,
+        },
+        z::url_with(Some("^https?$"), None).message("Give the website as a web address, such as https://example.com.").max(2_000),
+    )
 }
 
 pub fn contact_email() -> Schema {
@@ -136,7 +151,7 @@ pub fn client() -> Schema {
     ])
 }
 
-pub const REBILL_ITEMS: [&str; 5] = ["texts", "calls", "email", "ai", "numbers"];
+pub const REBILL_ITEMS: [&str; 6] = ["texts", "calls", "email", "ai", "numbers", "registrations"];
 
 pub fn rebill_item() -> Schema {
     z::enumeration(&REBILL_ITEMS)
@@ -146,7 +161,7 @@ pub fn rebill_target() -> Schema {
     z::union(vec![z::object([("subAccountId", id())]), z::object([("clientPlanId", id())]), z::object([("brandId", id())])])
 }
 
-pub const OUR_PRICES: [(&str, i64); 5] = [("texts", 8_300), ("calls", 14_000), ("email", 100), ("ai", 20_000), ("numbers", 1_150_000)];
+pub const OUR_PRICES: [(&str, i64); 6] = [("texts", 8_300), ("calls", 14_000), ("email", 100), ("ai", 20_000), ("numbers", 1_150_000), ("registrations", 4_500_000)];
 
 pub fn our_price(item: &str) -> i64 {
     OUR_PRICES.iter().find(|(k, _)| *k == item).map_or(0, |(_, v)| *v)
@@ -208,8 +223,9 @@ pub fn bulk_item() -> Schema {
     ])
 }
 
-pub fn bulk_job() -> Schema {
-    z::object([("id", id()), ("status", z::enumeration(&["queued", "running", "finished"])), ("change", bulk_change()), ("items", z::array(bulk_item()))])
+pub fn bulk_job(stops: Option<Schema>) -> Schema {
+    let job = [("id", id()), ("status", z::enumeration(&["queued", "running", "finished"])), ("change", bulk_change()), ("items", z::array(bulk_item()))];
+    z::object(job.into_iter().chain(stops.map(|stops| ("stops", stops))))
 }
 
 pub fn interval() -> Schema {
@@ -263,16 +279,22 @@ pub fn subscription() -> Schema {
     ])
 }
 
+pub fn handover_preview() -> Schema {
+    z::object([("moves", z::array(z::string())), ("stays", z::array(z::string()))])
+}
+
 pub fn handover() -> Schema {
     z::object([
         ("id", id()),
         ("subAccountId", id()),
         ("fromAccountId", id()),
-        ("toAccountId", id()),
+        ("toAccountId", id().nullable()),
+        ("toEmail", z::string().nullable()),
         ("kind", z::enumeration(&["offer", "request"])),
         ("status", z::enumeration(&["open", "moving", "accepted", "cancelled"])),
-        ("preview", z::object([("moves", z::array(z::string())), ("stays", z::array(z::string()))])),
+        ("preview", handover_preview()),
         ("createdAt", instant()),
+        ("expiresAt", instant().nullable()),
     ])
 }
 
@@ -321,12 +343,4 @@ pub fn account_tool(mut tool: Tool) -> Tool {
         tool.handler = brand_checked(tool.handler.clone());
     }
     tool
-}
-
-pub fn obj(pairs: Vec<(&str, Value)>) -> Value {
-    let mut out = Map::new();
-    for (k, v) in pairs {
-        out.insert(k.to_owned(), v);
-    }
-    Value::Object(out)
 }

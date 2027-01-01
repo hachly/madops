@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use madops_base::context::Ctx;
 use madops_base::error::Error;
-use madops_base::indexmap::IndexSet;
+use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::record::{
-    FILTER, ID, LIST_COUNT, ListFields, PRINCIPALS, QueryOptions, SORT, Sort, check_fields, check_operators, db_of, invalid, json_param, linked_columns, list_counting, list_filter_env, list_key,
+    FILTER, ID, LIST_COUNT, ListFields, PRINCIPALS, QueryOptions, SORT, Sort, check_fields, check_operators, db_of, invalid, joined_away, joined_schema, json_param, linked_columns, list_counting, list_filter_env, list_key,
     list_param, list_viewer, not_found, place_of, query_records, read_position, record_tool, resolve_smart_list, rows, text, write_list_position,
 };
 use madops_base::tenant::PrincipalKind;
@@ -114,6 +114,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(json!({ "contacts": [], "count": 0, "cursor": null, "broken": broken }));
     }
     let extra = linked_columns(db, &env, &result.ids, &columns).await?;
+    let joined = if trash { joined_away(&ctx, db, &place, &result.ids).await? } else { IndexMap::new() };
     let contacts: Vec<Value> = read_contacts(db, &place, &result.ids, &ctx.visibility, &columns, Some(&env.defs))
         .await?
         .into_iter()
@@ -126,6 +127,9 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 }
                 c["fields"] = Value::Object(fields);
             }
+            if let Some(kept) = joined.get(&id) {
+                c["mergedInto"] = kept.clone();
+            }
             c
         })
         .collect();
@@ -137,6 +141,7 @@ pub fn list_tools() -> Vec<Tool> {
     let list = record_tool(Tool {
         name: "contacts.list",
         title: "List Contacts",
+        asked_as: vec!["find contacts", "find customers", "find leads", "look up people", "new leads"],
         description: "Use this to find Contacts with a filter of field conditions, or by a smart list, sorted and a page at a time, or to read many Contacts at once by their ids. Returns each Contact's id, name, emails and phones, and the count of every match.",
         input: z::object([
             ("filter", json_param(FILTER.clone()).optional().describe("A condition such as {\"field\": \"email\", \"op\": \"contains\", \"value\": \"@acme.com\"}, or {\"all\": [...]} or {\"any\": [...]} groups of them.")),
@@ -150,7 +155,7 @@ pub fn list_tools() -> Vec<Tool> {
             ("count", LIST_COUNT.clone()),
         ]),
         output: z::object([
-            ("contacts", z::array(contact())),
+            ("contacts", z::array(contact().extend([("mergedInto", joined_schema())]))),
             ("count", z::number().int()),
             ("cursor", z::string().nullable()),
             ("broken", z::array(z::object([("field", z::string()), ("reason", z::string())]))),

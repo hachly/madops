@@ -1,0 +1,23 @@
+[
+  {
+    "name": "events",
+    "type": "select",
+    "label": "Events",
+    "required": true,
+    "multiple": true,
+    "options": [
+      {
+        "label": "Task created",
+        "value": "task.created"
+      },
+      {
+        "label": "Task completed",
+        "value": "task.completed"
+      }
+    ],
+    "default": [
+      "task.created"
+    ],
+    "help": "What starts the scenario. The API key needs the right to view **Tasks**."
+  }
+]

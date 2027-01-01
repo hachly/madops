@@ -2,24 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
+use madops_base::identity::crypto::sha256_hex;
 use madops_base::ids::new_id;
-use madops_base::json::{iso_ms, parse_instant_ms, same_value};
+use madops_base::json::{canonical_json, iso_ms, parse_instant_ms, same_value};
 use madops_base::params;
-use madops_base::record::access::may_do;
-use madops_base::record::merge::MergeSpot;
-use madops_base::record::merge_fields::{MergeLookup, canonical_merge_field, contact_merge_text, contact_phone_country, custom_value_field, custom_values_for, unknown_merge_fields};
+use madops_base::record::access::{may_do, outside_a_test};
+use madops_base::record::merge::{MergeSpot, empty_merge_fields, whole_sentences};
+use madops_base::record::merge_fields::{MergeLookup, canonical_merge_field, MergeWords, contact_merge_text, custom_values_for, of_a_run, unknown_merge_fields};
+use madops_base::record::references::{INSERTS, inserts_pattern};
 use madops_base::record::schemas::json_param;
 use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, configuration, db_of, forbidden, invalid, kept, not_found, one, place_of, record_tool, rows};
 use madops_base::seams::engine::SEND_LIMIT_CHECK;
-use madops_base::seams::pages::{BrandTheme, Document, EmailDevice, EmailMode, EmailOptions, Fill, FillSpot, Tokens, clean_html, html_text, render_email, resolve_tokens};
-use madops_base::shared::email::normalise_email;
-use madops_base::shared::js;
+use madops_base::seams::pages::{BrandTheme, Document, EmailDevice, EmailMode, EmailOptions, Fill, FillSpot, Tokens, clean_email_html, clean_html, html_text, render_email, resolve_tokens};
+use madops_base::shared::email::{MAX_EMAIL_HTML, normalise_email};
+use madops_base::shared::{MergeGrammar, escape_html, first_said, js, merge_field_uses, replace_merge_fields};
 use madops_base::shared::templates::{Keyset, TemplateCard, TemplatePreview, keyset_cursor, keyset_of, query_words, query_words_sql, template_cards_page, template_list_input_with, text_preview};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, CopyRule, CostEstimate, Permission, PublicToken, RoleAction, Spends, Tool, VisitorEntry, handler};
@@ -30,24 +32,20 @@ use serde_json::{Value, json};
 use crate::common::{address_at, address_key, contact_of, sender_name, user_of};
 use crate::dns::failing_kinds;
 use crate::document::{
-    Blocks, block_ids_in, content_warnings, detach, document_content, document_fields, fill, html_content, is_plain, merge_fields_in, page_document, placements, render_checks, unsafe_component,
+    Blocks, DEAD_BUTTON, LeftOut, block_ids_in, content_warnings, detach, document_content, document_fields, document_texts, fill, flatten, html_content, is_plain, leave_out, mark_code, merge_fields_in, page_document, placements, render_checks, unsafe_component,
 };
 use crate::objects::{BLOCK, TEMPLATE, TEMPLATE_DRAFT, load_row, log_change_json};
 use crate::providers::email;
 use crate::schemas::{RSS_HTML, block, component, email_record, header_text, page, page_input, spam_warning, template};
-use crate::tools::domains::{can_send, default_sender, domain_by_name, live_domain, sender_by_address, verified_reply_to};
-use crate::tools::sending::{NewEmail, email_out, insert_email};
+use crate::tools::domains::{can_send, domain_by_name, live_domain, ready_sender, sender_by_address, verified_reply_to};
+use crate::tools::sending::{NewEmail, PUBLIC_IMAGE, PUBLIC_PROFILE, business_logo, email_out, insert_email};
+use madops_base::json::list_of;
+use madops_base::json::str_of as input_str;
+use madops_base::json::strings as strs;
+use madops_base::json::text_of as s;
 
 fn template_copy() -> CopyRule {
     configuration()
-}
-
-fn s<'a>(row: &'a Value, key: &str) -> &'a str {
-    row.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn list_of(row: &Value, key: &str) -> Vec<Value> {
-    row.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
 fn version_of(row: &Value) -> i64 {
@@ -153,15 +151,20 @@ async fn unknown_field_warning(ctx: &Ctx, document: &[Value], subject: &str) -> 
     let mut fields = document_fields(document);
     fields.extend(merge_fields_in(subject));
     let unknown = unknown_merge_fields(ctx, &fields, Some(true), Some(&is_rss_field)).await?;
+    if let Some(field) = unknown.iter().find(|field| of_a_run(field)).filter(|_| unknown.iter().all(|field| of_a_run(field))) {
+        let message = format!("{{{{{field}}}}} is filled only when a Workflow sends this template. Without a fallback, any other email goes without the sentence it is in, or not at all.");
+        return Ok(Some(json!({ "code": "unknown-merge-field", "message": message, "fix": "Send it from a Workflow whose trigger gives this value, or take the field out.", "blocking": false })));
+    }
+    let unknown: Vec<String> = unknown.into_iter().filter(|field| !of_a_run(field)).collect();
     if unknown.is_empty() {
         return Ok(None);
     }
     let named: Vec<String> = unknown.iter().map(|f| format!("{{{{{f}}}}}")).collect();
     let message = if named.len() == 1 {
-        format!("{} is not a merge field we know, so it will be empty (or its fallback) when the email goes.", named[0])
+        format!("{} is not a merge field we know. Without a fallback, the email goes without the sentence it is in.", named[0])
     } else {
         format!(
-            "{} and {} are not merge fields we know, so they will be empty (or their fallbacks) when the email goes.",
+            "{} and {} are not merge fields we know. Without fallbacks, the email goes without the sentences they are in.",
             named[..named.len() - 1].join(", "),
             named.last().cloned().unwrap_or_default()
         )
@@ -217,13 +220,67 @@ async fn block_out(db: &Db, place: &Place, row: &Value) -> Result<Value, Error> 
     Ok(json!({ "id": row.get("id"), "name": row.get("name"), "document": row.get("document"), "usedBy": users_of(db, place, s(row, "id")).await?, "version": number_of(row.get("version")) }))
 }
 
+const ADDRESS: &str = "address:";
+static ADDRESS_NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\]\(|\b(href|src|background)\s*=\s*["']?)\s*(([a-z][a-z0-9+.-]*:)?//[^/?#\s"'<>)]*)?$"#).expect("a fixed pattern"));
+static HOST_NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*(([a-z][a-z0-9+.-]*:)?//[^/?#]*)?$").expect("a fixed pattern"));
+
+fn mark_addresses(value: &mut Value, key: &str, run: &Value) {
+    match value {
+        Value::Object(map) => map.iter_mut().for_each(|(key, item)| mark_addresses(item, key, run)),
+        Value::Array(items) => items.iter_mut().for_each(|item| mark_addresses(item, key, run)),
+        Value::String(text) if text.contains("{{") => {
+            let starts = |before: &str| (["href", "url", "src"].contains(&key) && HOST_NEXT.is_match(before)) || ADDRESS_NEXT.is_match(before);
+            let marked = replace_merge_fields(text, |u| if run.get(&u.field).is_some() && starts(&text[..u.index]) { u.whole.replacen(&u.field, &format!("{ADDRESS}{}", u.field), 1) } else { u.whole.clone() }, MergeGrammar::default());
+            *text = marked;
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct AsWritten(Vec<(String, bool)>);
+
+static STANDS_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https://kept-([0-9]+)-field\.invalid|kept-([0-9]+)-field").expect("a fixed pattern"));
+
+impl AsWritten {
+    fn take(&mut self, value: &mut Value, key: &str) {
+        match value {
+            Value::Object(map) => map.iter_mut().for_each(|(key, item)| self.take(item, key)),
+            Value::Array(items) => items.iter_mut().for_each(|item| self.take(item, key)),
+            Value::String(text) if text.contains("{{") => {
+                *text = replace_merge_fields(
+                    text,
+                    |u| {
+                        self.0.push((u.whole.clone(), key == "html"));
+                        format!("{{{{kept.{}}}}}", self.0.len() - 1)
+                    },
+                    MergeGrammar::default(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn put(&self, drawn: &str, html: bool) -> String {
+        STANDS_IN
+            .replace_all(drawn, |c: &regex::Captures| match c.get(1).or_else(|| c.get(2)).and_then(|n| n.as_str().parse::<usize>().ok()).and_then(|n| self.0.get(n)) {
+                Some((whole, is_html)) if html && !is_html => escape_html(whole),
+                Some((whole, _)) => whole.clone(),
+                None => c[0].to_owned(),
+            })
+            .into_owned()
+    }
+}
+
 struct TemplateFill {
     visitor: bool,
+    as_written: bool,
     values: BTreeMap<String, String>,
     html: BTreeMap<String, String>,
+    run: Value,
     custom: MergeLookup,
     contact: Option<Value>,
-    country: Option<String>,
+    words: Option<MergeWords>,
 }
 
 impl TemplateFill {
@@ -231,19 +288,31 @@ impl TemplateFill {
         if self.visitor {
             return None;
         }
+        if let Some(n) = field.strip_prefix("kept.").filter(|_| self.as_written) {
+            return Some(if spot.in_link { format!("kept-{n}-field") } else { format!("https://kept-{n}-field.invalid") });
+        }
+        let bare = field.strip_prefix(ADDRESS).unwrap_or(field);
+        if bare.starts_with("record.") && let Some(said) = self.of_contact(bare, spot) {
+            return Some(said);
+        }
+        if let Some(own) = self.run.get(bare) {
+            let part = if bare != field { "address" } else if spot.in_query { "queried" } else if spot.in_link { "linked" } else { "said" };
+            return own.get(part).and_then(Value::as_str).filter(|said| !js::trim(said).is_empty()).map(str::to_owned);
+        }
+        self.of_contact(field, spot)
+    }
+
+    fn of_contact(&self, field: &str, spot: &MergeSpot) -> Option<String> {
         if let Some(direct) = self.values.get(&canonical_merge_field(field)) {
             return Some(direct.clone());
         }
-        if custom_value_field(field) {
-            return (self.custom)(field, Some(spot));
-        }
-        self.contact.as_ref().and_then(|contact| contact_merge_text(Some(contact), field, Some(spot), self.country.as_deref()).flatten())
+        (self.custom)(field, Some(spot)).or_else(|| contact_merge_text(self.contact.as_ref(), field, Some(spot), self.words.as_ref()).flatten())
     }
 }
 
 impl Fill for TemplateFill {
     fn value(&self, field: &str, spot: &FillSpot) -> Option<String> {
-        self.merge_value(field, &MergeSpot { in_link: spot.in_link, as_data: spot.as_data, in_query: spot.in_query })
+        self.merge_value(field, &MergeSpot { in_link: spot.in_link, as_data: spot.as_data, in_query: spot.in_query, ..MergeSpot::default() })
     }
 
     fn known(&self, _field: &str) -> bool {
@@ -260,14 +329,11 @@ impl Fill for TemplateFill {
 
 async fn values_for(ctx: &Ctx, contact_id: Option<&str>, given: &[(String, String)], used: &[String]) -> Result<TemplateFill, Error> {
     let custom = custom_values_for(ctx, used).await?;
-    let contact = match contact_id {
+    let mut contact = match contact_id {
         None => None,
         Some(id) => Some(contact_of(ctx, id).await?.ok_or_else(not_found)?),
     };
-    let country = match &contact {
-        None => None,
-        Some(_) => contact_phone_country(db_of(ctx)?, &place_of(&ctx.tenant)?, used).await?,
-    };
+    let words = MergeWords::for_contact(db_of(ctx)?, &place_of(&ctx.tenant)?, used, contact.as_mut()).await?;
     let seams = &email().platform()?.seams;
     let mut values = BTreeMap::new();
     let mut html = BTreeMap::new();
@@ -281,27 +347,35 @@ async fn values_for(ctx: &Ctx, contact_id: Option<&str>, given: &[(String, Strin
         values.insert(name.clone(), html_text(seams, &cleaned)?);
         html.insert(name, cleaned);
     }
-    Ok(TemplateFill { visitor: false, values, html, custom, contact, country })
+    Ok(TemplateFill { visitor: false, as_written: false, values, html, run: Value::Null, custom, contact, words })
 }
 
-async fn tokens_of(ctx: &Ctx, row: &Value) -> Result<Tokens, Error> {
-    if row.get("uses_brand_styles") != Some(&Value::Bool(true)) {
-        return Ok(resolve_tokens(None, None));
+async fn tokens_of(ctx: &Ctx, row: &Value, shows_logo: bool) -> Result<Tokens, Error> {
+    let theme: Option<BrandTheme> = match row.get("uses_brand_styles") {
+        Some(Value::Bool(true)) => ctx.tools().call("brands.theme.get", json!({})).await?.into_result().ok().and_then(|data| serde_json::from_value(data).ok()),
+        _ => None,
+    };
+    let mut tokens = resolve_tokens(theme.as_ref(), None);
+    if shows_logo && let Some(logo) = business_logo(ctx).await? {
+        tokens.logo = Some(logo);
     }
-    let theme = ctx.tools().call("brands.theme.get", json!({})).await?;
-    let theme: Option<BrandTheme> = theme.into_result().ok().and_then(|data| serde_json::from_value(data).ok());
-    Ok(resolve_tokens(theme.as_ref(), None))
+    Ok(tokens)
 }
 
 pub struct RenderOptions<'a> {
     pub contact_id: Option<&'a str>,
     pub values: Vec<(String, String)>,
+    pub run_values: Option<&'a Value>,
     pub preview_text: Option<&'a str>,
     pub device: &'a str,
     pub mode: &'a str,
+    pub whole: bool,
+    pub as_written: bool,
 }
 
 pub struct Rendered {
+    pub empty: Vec<String>,
+    pub held: bool,
     pub subject: String,
     pub html: String,
     pub text: String,
@@ -321,19 +395,47 @@ static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("{}+", js:
 pub async fn render_template(ctx: &Ctx, db: &Db, place: &Place, row: &Value, options: RenderOptions<'_>) -> Result<Rendered, Error> {
     let document = list_of(row, "document");
     let filler = if ctx.tenant.principal.kind == PrincipalKind::Visitor {
-        TemplateFill { visitor: true, values: BTreeMap::new(), html: BTreeMap::new(), custom: Box::new(|_, _| None), contact: None, country: None }
+        TemplateFill { visitor: true, as_written: false, values: BTreeMap::new(), html: BTreeMap::new(), run: Value::Null, custom: Box::new(|_, _| None), contact: None, words: None }
     } else {
         let mut used = document_fields(&document);
         used.extend(merge_fields_in(s(row, "subject")));
         used.extend(merge_fields_in(options.preview_text.unwrap_or("")));
-        values_for(ctx, options.contact_id, &options.values, &used).await?
+        TemplateFill { as_written: options.as_written, run: options.run_values.cloned().unwrap_or_default(), ..values_for(ctx, options.contact_id, &options.values, &used).await? }
     };
     let blocks = blocks_of(db, place).await?;
     let value = |field: &str, spot: &MergeSpot| filler.merge_value(field, spot);
-    let subject = CONTROLS.replace_all(&fill(s(row, "subject"), &value), " ").into_owned();
-    let preview = js::trim(&SPACES.replace_all(&fill(options.preview_text.unwrap_or(""), &value), " ")).to_owned();
-    let tokens = tokens_of(ctx, row).await?;
-    let page: Document = serde_json::from_value(page_document(&document, &blocks)).map_err(|e| Error::other(format!("an email page did not fit its shape: {e}")))?;
+    let settled = |field: &str, spot: &MergeSpot| if is_rss_field(field) { Some("RSS".to_owned()) } else { value(field, spot) };
+    let mut page = page_document(&document, &blocks);
+    mark_addresses(&mut page, "", &filler.run);
+    let mut kept = AsWritten::default();
+    let mut lines = json!([s(row, "subject"), options.preview_text.unwrap_or("")]);
+    if options.as_written {
+        kept.take(&mut page, "");
+        kept.take(&mut lines, "");
+    }
+    let mut left = LeftOut::default();
+    let written = [0, 1].map(|n| lines[n].as_str().unwrap_or(""));
+    let [subject, preview] = if options.whole {
+        left = leave_out(&mut page, &settled);
+        left.without.iter_mut().for_each(|field| *field = field.trim_start_matches(ADDRESS).to_owned());
+        written.map(|words| {
+            let whole = whole_sentences(words, &settled, MergeGrammar::default(), false);
+            left.without.extend(whole.without);
+            fill(&whole.text, &value)
+        })
+    } else {
+        if !filler.visitor {
+            left.without = document_texts(&document).iter().map(String::as_str).chain(written).flat_map(|text| empty_merge_fields(text, &settled, MergeGrammar::default())).collect();
+        }
+        written.map(|words| fill(words, &value))
+    };
+    left.without.sort();
+    left.without.dedup();
+    let mut subject = CONTROLS.replace_all(&subject, " ").into_owned();
+    let preview = js::trim(&SPACES.replace_all(&preview, " ")).to_owned();
+    let shows_logo = flatten(&document, &blocks, 0).iter().any(|c| c.get("type").and_then(Value::as_str) == Some("logo"));
+    let tokens = tokens_of(ctx, row, shows_logo).await?;
+    let page: Document = serde_json::from_value(page).map_err(|e| Error::other(format!("an email page did not fit its shape: {e}")))?;
     let seams = &email().platform()?.seams;
     let out = render_email(
         seams,
@@ -350,7 +452,11 @@ pub async fn render_template(ctx: &Ctx, db: &Db, place: &Place, row: &Value, opt
         },
     )
     .await?;
-    Ok(Rendered { subject, html: out.html, text: out.text, device: options.device.to_owned(), mode: options.mode.to_owned() })
+    if options.whole && js::trim(&subject).is_empty() && !js::trim(s(row, "subject")).is_empty() {
+        subject = first_said(&out.text, MergeGrammar::default()).unwrap_or_default();
+    }
+    let [subject, html, text] = [(subject, false), (out.html, true), (out.text, false)].map(|(drawn, html)| if options.as_written { kept.put(&drawn, html) } else { drawn });
+    Ok(Rendered { empty: left.without, held: left.held, subject, html, text, device: options.device.to_owned(), mode: options.mode.to_owned() })
 }
 
 fn version_entry(name: &str, subject: &str, document: &[Value], uses_brand_styles: bool, n: i64, at: i64) -> Value {
@@ -421,23 +527,16 @@ async fn save_template(ctx: &Ctx, db: &Db, place: &Place, before: &Value, next: 
     Ok(template_out(&after, true))
 }
 
-fn strs(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
-}
-
 fn docs(value: Option<&Value>) -> Option<Vec<Value>> {
     value.and_then(Value::as_array).cloned()
-}
-
-fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let document = docs(input.get("document")).unwrap_or_default();
+    let mut document = docs(input.get("document")).unwrap_or_default();
     check_content(Some(&document))?;
+    mark_code(&mut document, true);
     let blocks = blocks_of(db, &place).await?;
     check_placements(Some(&document), &blocks, &[])?;
     let now = ctx.now();
@@ -601,6 +700,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let sql = format!(
         "SELECT *, updated_at::text AS at_key FROM email_templates WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL
            AND {}
+           AND ($7::text IS NULL OR concat(subject, ' ', document::text) ~* $7)
            AND ($5::timestamptz IS NULL OR updated_at < $5::timestamptz OR (updated_at = $5::timestamptz AND id > $6::uuid))
          ORDER BY updated_at DESC, id LIMIT $3",
         query_words_sql("name || ' ' || coalesce(subject, '')", 4)
@@ -615,6 +715,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Param::array(&query_words(input_str(&input, "query"))),
             Param::from(at),
             Param::from(after_id),
+            Param::from(input_str(&input, "inserts").map(inserts_pattern)),
         ],
     )
     .await?;
@@ -634,8 +735,15 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
-    let row = live_template(db_of(&ctx)?, &place, input_str(&input, "id").unwrap_or_default(), false).await?.ok_or_else(not_found)?;
-    Ok(template_out(&row, sees_drafts(&ctx, &place).await?))
+    let db = db_of(&ctx)?;
+    let row = live_template(db, &place, input_str(&input, "id").unwrap_or_default(), false).await?.ok_or_else(not_found)?;
+    let mut out = template_out(&row, sees_drafts(&ctx, &place).await?);
+    let sent = at_version(&row, input.get("version").and_then(Value::as_i64));
+    let mut texts = document_texts(&flatten(&list_of(&sent, "document"), &blocks_of(db, &place).await?, 0));
+    texts.push(s(&sent, "subject").to_owned());
+    let written: BTreeSet<String> = texts.iter().flat_map(|text| merge_field_uses(text, MergeGrammar::default())).map(|found| found.whole).collect();
+    out["mergeFields"] = json!(written);
+    Ok(out)
 }
 
 async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -651,6 +759,7 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         depth += 1;
     }
+    mark_code(&mut document, false);
     Ok(json!({ "id": row.get("id"), "name": row.get("name"), "subject": row.get("subject"), "usesBrandStyles": row.get("uses_brand_styles"), "document": document }))
 }
 
@@ -660,8 +769,9 @@ fn values_input(value: Option<&Value>) -> Vec<(String, String)> {
 
 async fn render(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let draft = input.get("draft") == Some(&Value::Bool(true));
+    let as_written = input_str(&input, "mergeFields") == Some("as-written");
     if ctx.tenant.principal.kind == PrincipalKind::Visitor
-        && (ctx.via.last().map(String::as_str) != Some("campaigns.review-links.open") || input.get("contactId").is_some() || input.get("values").is_some() || draft)
+        && (!matches!(ctx.via.last().map(String::as_str), Some("campaigns.review-links.open" | "campaigns.approval.decide")) || input.get("contactId").is_some() || input.get("values").is_some() || draft)
     {
         return Err(not_found().into());
     }
@@ -680,6 +790,7 @@ async fn render(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(subject) = input.get("subject") {
         shown["subject"] = subject.clone();
     }
+    let content = json!([shown["subject"], input_str(&input, "previewText"), page_document(&list_of(&shown, "document"), &blocks_of(db, &place).await?), shown["uses_brand_styles"]]);
     let rendered = render_template(
         &ctx,
         db,
@@ -688,16 +799,21 @@ async fn render(input: Value, ctx: Ctx) -> Result<Value, Error> {
         RenderOptions {
             contact_id: input_str(&input, "contactId"),
             values: values_input(input.get("values")),
+            run_values: None,
             preview_text: input_str(&input, "previewText"),
             device: input_str(&input, "device").unwrap_or("desktop"),
             mode: input_str(&input, "mode").unwrap_or("light"),
+            whole: false,
+            as_written,
         },
     )
     .await?;
-    Ok(rendered.out())
+    let mut out = rendered.out();
+    out["contentHash"] = json!(sha256_hex(&canonical_json(&content)));
+    Ok(out)
 }
 
-fn test_addresses(input: &Value) -> Result<Vec<String>, Error> {
+async fn test_addresses(ctx: &Ctx, place: &Place, input: &Value) -> Result<Vec<String>, Error> {
     let mut to: Vec<String> = Vec::new();
     for (i, raw) in input.get("to").and_then(Value::as_array).cloned().unwrap_or_default().iter().enumerate() {
         let raw = raw.as_str().unwrap_or_default();
@@ -706,7 +822,10 @@ fn test_addresses(input: &Value) -> Result<Vec<String>, Error> {
             to.push(address);
         }
     }
-    Ok(to)
+    match outside_a_test(ctx, place, &to).await? {
+        Some(why) => Err(invalid("to", why).into()),
+        None => Ok(to),
+    }
 }
 
 const TEST_DETAIL: &str = "A test, queued for sending. It counts in no statistics and raises no workflow event.";
@@ -719,22 +838,6 @@ async fn named_test_sender(db: &Db, place: &Place, raw: &str) -> Result<Value, E
         return Err(invalid("from", format!("{} is not a verified sender address yet; finish its domain's DNS records first.", sender.string("address"))).into());
     }
     Ok(sender.to_json())
-}
-
-async fn test_sender(db: &Db, place: &Place, user_id: Option<&str>) -> Result<Option<Value>, Error> {
-    if let Some(preferred) = default_sender(db, place, user_id).await? {
-        if live_domain(db, place, &preferred.string("domain_id"), false).await?.is_some_and(|d| d.string("status") == "verified") {
-            return Ok(Some(preferred.to_json()));
-        }
-    }
-    Ok(one(
-        db,
-        "SELECT s.* FROM email_senders s JOIN email_domains d ON d.sub_account_id = s.sub_account_id AND d.account_id = s.account_id AND d.id = s.domain_id
-     WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL AND d.deleted_at IS NULL AND d.status = 'verified' ORDER BY s.created_at, s.id LIMIT 1",
-        params![place.sub_account_id.as_str(), place.account_id.as_str()],
-    )
-    .await?
-    .map(|r| r.to_json()))
 }
 
 fn test_email(address: &str, from: &Option<Value>, from_address: String, from_name: String, subject: String, html: Option<String>, text: String, template_id: Option<String>, reply_to: Option<String>) -> NewEmail {
@@ -761,7 +864,7 @@ async fn send_test(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let row = live_template(db, &place, input_str(&input, "id").unwrap_or_default(), false).await?.ok_or_else(not_found)?;
-    let to = test_addresses(&input)?;
+    let to = test_addresses(&ctx, &place, &input).await?;
     let mut shown = row.clone();
     if let Some(subject) = input.get("subject") {
         shown["subject"] = subject.clone();
@@ -771,11 +874,11 @@ async fn send_test(input: Value, ctx: Ctx) -> Result<Value, Error> {
         db,
         &place,
         &shown,
-        RenderOptions { contact_id: input_str(&input, "contactId"), values: Vec::new(), preview_text: input_str(&input, "previewText"), device: "desktop", mode: "light" },
+        RenderOptions { contact_id: input_str(&input, "contactId"), values: Vec::new(), run_values: None, preview_text: input_str(&input, "previewText"), device: "desktop", mode: "light", whole: false, as_written: false },
     )
     .await?;
     let from = match input_str(&input, "from") {
-        None => test_sender(db, &place, user_of(&ctx).as_deref()).await?,
+        None => ready_sender(db, &place, user_of(&ctx).as_deref()).await?.map(|r| r.to_json()),
         Some(raw) => Some(named_test_sender(db, &place, raw).await?),
     };
     let reply_to = match input_str(&input, "replyTo") {
@@ -813,11 +916,11 @@ async fn send_test(input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn send_words_test(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let to = test_addresses(&input)?;
-    let from = test_sender(db, &place, user_of(&ctx).as_deref()).await?;
+    let to = test_addresses(&ctx, &place, &input).await?;
+    let from = ready_sender(db, &place, user_of(&ctx).as_deref()).await?.map(|r| r.to_json());
     let html = match input_str(&input, "html") {
         None => None,
-        Some(html) => Some(clean_html(&email().platform()?.seams, html)?),
+        Some(html) => Some(clean_email_html(&email().platform()?.seams, html)?),
     };
     let from_address = match from.as_ref().and_then(|f| f.get("address")).and_then(Value::as_str) {
         Some(address) => address.to_owned(),
@@ -884,7 +987,7 @@ pub fn template_tools() -> Vec<Tool> {
     let create_tool = record_tool(Tool {
         name: "email-templates.create",
         title: "Create an email template",
-        description: "Use this to create an email template from email-safe components (builder.components.list with kind email lists them and their props: section, columns, column, heading, text, image, button, divider, spacer, social, footer, html, and block for a reusable block of this Sub-account by props.blockId). Any block takes props.show (\"desktop\" or \"phone\": shown on that kind of screen only; classic Outlook shows what desktops show) and, but a spacer, props.padding (its space above and below in pixels); a text or footer with props.marks true reads **bold**, *italic*, [words](https://link) and lines starting \"- \" or \"1. \" as lists; a column takes props.width (per cent of its row). Merge fields such as {{contact.first_name|there}} take a fallback. Version 1 comes back with its render checks per mail app, device and mode.",
+        description: "Use this to create an email template from email-safe components (builder.components.list with kind email lists them and their props: section, columns, column, heading, text, image, button, divider, spacer, social, footer, html, and block for a reusable block of this Sub-account by props.blockId). Any block takes props.show (\"desktop\" or \"phone\": shown on that kind of screen only; classic Outlook shows what desktops show) and, but a spacer, props.padding (its space above and below in pixels); a text or footer with props.marks true reads **bold**, *italic*, [words](https://link) and lines starting \"- \" or \"1. \" as lists; a column takes props.width (per cent of its row). An html block alone is an email given as code: create sets its props.code true, and it goes out as given, style blocks included, without scripts, forms and frames; a later save must give props.code true again. An html block without it keeps only simple inline styles. Merge fields such as {{contact.first_name|there}} take a fallback; in a template a Workflow sends, its trigger's and earlier steps' values ({{trigger.start}}, {{trigger.manageLink}}) fill too. Version 1 comes back with its render checks per mail app, device and mode.",
         input: z::object([
             ("name", z::string().trim().min(1)),
             ("subject", header_text().default(json!(""))),
@@ -903,7 +1006,7 @@ pub fn template_tools() -> Vec<Tool> {
     let update_tool = record_tool(Tool {
         name: "email-templates.update",
         title: "Change an email template",
-        description: "Use this to change and publish an email template: each save is a new version, with its render checks, which every send then uses, and the draft (email-templates.drafts.save) is cleared. Components take what email-templates.create takes (props.show, props.padding, props.marks on a text or footer, a column's props.width). Components outside the email-safe set refuse the save; a merge field we do not know renders empty. detachBlockIds gives the template its own copy of those reusable blocks, so they change alone.",
+        description: "Use this to change and publish an email template: each save is a new version, with its render checks, which every send then uses, and the draft (email-templates.drafts.save) is cleared. Components take what email-templates.create takes (props.show, props.padding, props.marks on a text or footer, a column's props.width, and props.code true on an html block that is the whole email). Components outside the email-safe set refuse the save; a merge field we do not know renders empty. detachBlockIds gives the template its own copy of those reusable blocks, so they change alone.",
         input: z::object([
             ("id", crate::schemas::id()),
             ("name", z::string().trim().min(1).optional()),
@@ -994,7 +1097,7 @@ pub fn template_tools() -> Vec<Tool> {
         name: "email-templates.list",
         title: "List email templates",
         description: "Lists the email templates of the Sub-account, newest change first, also as template cards (cards). query matches words in the name or subject.",
-        input: template_list_input_with(page_input()),
+        input: template_list_input_with(page_input().into_iter().chain([("inserts", INSERTS.clone())])),
         output: list_output,
         tables: vec![],
         action_class: ActionClass::Read,
@@ -1007,8 +1110,8 @@ pub fn template_tools() -> Vec<Tool> {
         name: "email-templates.get",
         title: "Get an email template",
         description: "One email template of the Sub-account, with its current version, and its draft (changes not yet published) when the caller may change templates (null otherwise).",
-        input: z::object([("id", crate::schemas::id())]),
-        output: template(),
+        input: z::object([("id", crate::schemas::id()), ("version", z::number().int().positive().optional().describe("The version mergeFields is read from; the current one without it."))]),
+        output: template().extend([("mergeFields", z::array(z::string()).describe("The merge fields its subject, text and reusable blocks use, as written."))]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: view(),
@@ -1049,6 +1152,7 @@ pub fn template_tools() -> Vec<Tool> {
             ("values", json_param(z::record(z::string(), z::string())).optional()),
             ("previewText", z::string().max(500).optional()),
             ("draft", json_param(z::boolean()).optional()),
+            ("mergeFields", z::enumeration(&["filled", "as-written"]).optional().describe("as-written leaves {{contact.first_name|there}} and the like in place, for HTML to edit further, such as the html of a Workflow's send step.")),
             ("device", z::enumeration(&["desktop", "mobile"]).default(json!("desktop"))),
             ("mode", z::enumeration(&["light", "dark"]).default(json!("light"))),
         ]),
@@ -1058,18 +1162,20 @@ pub fn template_tools() -> Vec<Tool> {
             ("text", z::string()),
             ("device", z::enumeration(&["desktop", "mobile"])),
             ("mode", z::enumeration(&["light", "dark"])),
+            ("contentHash", z::string().describe("Changes when the template or a block in it reads otherwise, whoever asks.")),
         ]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: view(),
         principals,
+        includes: vec![PUBLIC_PROFILE, PUBLIC_IMAGE, "custom-values.list", "phone-numbers.list"],
         visitor: Some(VisitorEntry {
             turnstile: false,
             token: Arc::new(|_: &Value| -> Option<PublicToken> { None }),
             host: false,
             portal_host: false,
             form_on: None,
-            may_call: vec!["brands.theme.get"],
+            may_call: vec!["brands.theme.get", PUBLIC_PROFILE, PUBLIC_IMAGE],
             own_object: false,
             proves: None,
             allowed_hosts: None,
@@ -1081,7 +1187,7 @@ pub fn template_tools() -> Vec<Tool> {
     let send_test_tool = record_tool(Tool {
         name: "email-templates.send-test",
         title: "Send a test email",
-        description: "Sends a template as a test to up to 5 addresses, from the caller's default sender (or a sender address named in from, such as an email Campaign's), with the template's subject or one given (merge fields filled for contactId). Tests are marked as tests: no workflow event and no statistics count them.",
+        description: "Sends a template as a test to up to 5 addresses, from the caller's default sender (or a sender address named in from, such as an email Campaign's), with the template's subject or one given (merge fields filled for contactId). Unless a person sends it by hand, each address must be a User's. Tests are marked as tests: no workflow event and no statistics count them.",
         input: z::object([
             ("id", crate::schemas::id()),
             ("to", z::array(z::string()).min(1).max(5)),
@@ -1096,7 +1202,7 @@ pub fn template_tools() -> Vec<Tool> {
         tables: vec!["email_messages"],
         action_class: ActionClass::Irreversible,
         permission: Permission { module: "conversations", action: RoleAction::Send },
-        includes: vec![SEND_LIMIT_CHECK],
+        includes: vec![SEND_LIMIT_CHECK, PUBLIC_PROFILE, PUBLIC_IMAGE, "custom-values.list", "phone-numbers.list"],
         spends: test_spends(),
         examples: vec![json!({ "id": EXAMPLE_ID, "to": ["owner-of-harbor@harbor.example"] })],
         handler: handler(send_test),
@@ -1105,12 +1211,12 @@ pub fn template_tools() -> Vec<Tool> {
     let send_words_tool = record_tool(Tool {
         name: "email.tests.send",
         title: "Send a test of an email",
-        description: "Sends an email's subject and words as a test to up to 5 addresses, from the caller's default sender, such as a snippet tried on oneself. Tests are marked as tests: no workflow event and no statistics count them.",
+        description: "Sends an email's subject and words as a test to up to 5 addresses, from the caller's default sender, such as a snippet tried on oneself. Unless a person sends it by hand, each address must be a User's. Tests are marked as tests: no workflow event and no statistics count them.",
         input: z::object([
             ("to", z::array(z::string()).min(1).max(5)),
             ("subject", header_text()),
             ("text", z::string().min(1).max(100_000)),
-            ("html", z::string().max(500_000).optional()),
+            ("html", z::string().max(MAX_EMAIL_HTML).optional()),
         ]),
         output: z::object([("emails", z::array(email_record()))]),
         tables: vec!["email_messages"],
@@ -1357,7 +1463,7 @@ fn score_of(code: &str) -> f64 {
         "broken-link" => 3.0,
         "image-text-balance" => 2.5,
         "subject" => 2.0,
-        "unknown-merge-field" | "placeholder-link" => 0.0,
+        "unknown-merge-field" | "placeholder-link" | DEAD_BUTTON => 0.0,
         _ => 1.0,
     }
 }
@@ -1442,7 +1548,7 @@ pub fn spam_check_tool() -> Tool {
     record_tool(Tool {
         name: "email.spam-check",
         title: "Check an email for spam problems",
-        description: "Checks a template, or HTML, for what spam filters dislike: broken links, mostly images, the subject, a sender whose domain fails its DNS check (naming the record), and merge fields we do not know, which render empty (a warning only). Gives a score from 0 (clean) to 10 and each warning with its fix.",
+        description: "Checks a template for buttons with no words, no link or still the example address (button-link: an email Campaign does not go while it has one), and a template or HTML for what spam filters dislike: broken links, mostly images, the subject, a sender whose domain fails its DNS check (naming the record), and merge fields we do not know, which render empty (a warning only). Gives a score from 0 (clean) to 10 and each warning with its fix.",
         input: z::object([
             ("templateId", crate::schemas::id().optional()),
             ("from", z::string().optional()),

@@ -21,7 +21,6 @@ const STREAM_TYPES: &[&str] = &[
     "com.twilio.messaging.compliance.brand-registration.brand-secondary-vetting-failure",
     "com.twilio.messaging.compliance.campaign-registration.campaign-approved",
     "com.twilio.messaging.compliance.campaign-registration.campaign-failure",
-    "com.twilio.messaging.compliance.campaign-registration.campaign-suspended",
 ];
 const REGISTRATION_TYPES: &[(&str, &str)] = &[
     (
@@ -53,7 +52,7 @@ const DEREGISTRATION_TYPES: &[(&str, &str)] = &[
 ];
 
 impl Signed<'_> {
-    pub(super) async fn streams_for(&self) -> Result<String, TwilioError> {
+    async fn sink(&self) -> Result<String, TwilioError> {
         let name = format!("mados reviews {}", self.account);
         let sinks = self.get("events", "/v1/Sinks").await?;
         if let Some(sid) = array(&sinks["sinks"])
@@ -66,7 +65,7 @@ impl Signed<'_> {
         let config = stringify(
             &json!({"destination":self.client.review_callback(),"method":"POST","batch_events":false}),
         );
-        let sink = sid_of(
+        sid_of(
             self.post(
                 "events",
                 "/v1/Sinks",
@@ -74,22 +73,15 @@ impl Signed<'_> {
             )
             .await?,
             "DG",
-        )?;
-        let types = STREAM_TYPES
-            .iter()
-            .map(|t| stringify(&json!({"type":t})))
-            .collect::<Vec<_>>();
-        self.post(
-            "events",
-            "/v1/Subscriptions",
-            json!({"Description":name,"SinkSid":sink,"Types":types}),
         )
-        .await?;
-        Ok(sink)
     }
-    async fn registration_streams(&self) -> Result<(), TwilioError> {
-        let sink = self.streams_for().await?;
-        let name = format!("mados registrations {}", self.account);
+    async fn subscribed(
+        &self,
+        what: &str,
+        types: impl Iterator<Item = &str>,
+    ) -> Result<(), TwilioError> {
+        let sink = self.sink().await?;
+        let name = format!("mados {what} {}", self.account);
         let listed = self
             .list("events", "/v1/Subscriptions", json!({"SinkSid":sink}))
             .await?;
@@ -99,10 +91,8 @@ impl Signed<'_> {
         {
             return Ok(());
         }
-        let types = REGISTRATION_TYPES
-            .iter()
-            .chain(DEREGISTRATION_TYPES)
-            .map(|(t, _)| stringify(&json!({"type":t})))
+        let types = types
+            .map(|t| stringify(&json!({"type":t})))
             .collect::<Vec<_>>();
         self.post(
             "events",
@@ -111,6 +101,16 @@ impl Signed<'_> {
         )
         .await?;
         Ok(())
+    }
+    pub(super) async fn review_streams(&self) -> Result<(), TwilioError> {
+        self.subscribed("reviews", STREAM_TYPES.iter().copied())
+            .await
+    }
+    async fn registration_streams(&self) -> Result<(), TwilioError> {
+        self.review_streams().await?;
+        let types = REGISTRATION_TYPES.iter().chain(DEREGISTRATION_TYPES);
+        self.subscribed("registrations", types.map(|(t, _)| *t))
+            .await
     }
     async fn join(&self, service: &str, number: &str) -> Result<(), TwilioError> {
         self.post(
@@ -180,7 +180,7 @@ fn registration<'a>(event: &'a Value, account: &str) -> Option<Registration<'a>>
         .filter(|n| n.is_finite() && *n > 0.0);
     let at = stamp.or_else(|| date_parse(text(&event["time"])).map(|s| s as f64))?;
     let reason = if status == Some("failed") || deregistration == Some("failed") {
-        let code = CODE.captures(text(&data["failureReason"]));
+        let code = ["failurereason", "failureReason"].iter().find_map(|k| CODE.captures(text(&data[*k])));
         let what = if deregistration.is_none() {
             "register the number"
         } else {
@@ -490,10 +490,6 @@ impl Twilio {
             vec![text(&params["AccountSid"])]
         };
         let mut seen = HashSet::new();
-        let schema = z::record(
-            z::string().regex("^[A-Za-z][A-Za-z0-9_]{0,63}$", None),
-            z::string().max(4000),
-        );
         let mut verified = false;
         for account in accounts {
             if !seen.insert(account) || !sid(account, "AC") {
@@ -506,15 +502,7 @@ impl Twilio {
             else {
                 continue;
             };
-            if twilio_signature_matches(
-                &params,
-                &signature,
-                &[token],
-                std::slice::from_ref(&url),
-                &schema,
-            )
-            .is_none()
-            {
+            if !twilio_signature_matches(&params, &signature, &[token], std::slice::from_ref(&url)) {
                 continue;
             }
             verified = true;

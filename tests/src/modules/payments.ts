@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac } from 'node:crypto';
 import { newId } from '@mados/shared';
 import type pg from 'pg';
-import { FAKE_SECRET, PAYMENT_EVENT, ProviderRefusal, fakeProvider, ownBusinessPayments, paymentsSeam, relayPaymentEvents, relayPaymentProvider, servedPayments, type FakeCardSaved, type FakeCharged, type FakePayoutAsked, type PaymentProvider } from '@mados/payments';
+import { FAKE_SECRET, ProviderRefusal, fakeProvider, ownBusinessPayments, paymentsSeam, relayPaymentProvider, servedPayments, type FakeCardSaved, type FakeCharged, type FakePayoutAsked, type PaymentProvider } from '@mados/payments';
 import { readOwnPayments } from '@mados/platform-module';
 import { defineHarnessModule, type ExampleFill, type ObjectMakerContext, type RustSeam } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
@@ -98,10 +98,10 @@ export function ownBusinessOf(fakes: FakeProviders, migrator: pg.Pool): PaymentP
   });
 }
 
-const PROVIDER_METHODS = ['connect', 'countries', 'onboardingLink', 'charge', 'refund', 'saveCard', 'startCardSetup', 'confirmCardSetup', 'currencies', 'profile', 'tax', 'recordTax', 'reverseTax', 'checkTaxId', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'listProducts'] as const;
-const OPTIONAL_METHODS = ['offered', 'countries', 'onboardingLink', 'wallets', 'profile', 'tax', 'recordTax', 'reverseTax', 'checkTaxId', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'subscriptions', 'listProducts'] as const;
-const CHECKOUT_METHODS = ['pageExpired', 'start', 'end', 'change', 'resume'] as const;
-const OPTIONAL_CHECKOUT_METHODS = ['pageExpired', 'change', 'resume'] as const;
+const PROVIDER_METHODS = ['connect', 'countries', 'onboardingLink', 'charge', 'refund', 'saveCard', 'startCardSetup', 'confirmCardSetup', 'currencies', 'profile', 'tax', 'recordTax', 'reverseTax', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'listProducts', 'disputes'] as const;
+const OPTIONAL_METHODS = ['offered', 'countries', 'onboardingLink', 'wallets', 'profile', 'tax', 'recordTax', 'reverseTax', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'subscriptions', 'listProducts', 'disputes'] as const;
+const CHECKOUT_METHODS = ['pageExpired', 'start', 'end', 'change', 'preview', 'resume'] as const;
+const OPTIONAL_CHECKOUT_METHODS = ['pageExpired', 'change', 'preview', 'resume'] as const;
 
 function bridgeProviders(rust: RustSeam, providers: readonly PaymentProvider[], own: PaymentProvider | null, settle: () => Promise<void>): void {
   const add = (route: string, handler: Parameters<RustSeam['bridge']>[1]) => rust.bridge(route, handler);
@@ -127,7 +127,6 @@ function bridgeProviders(rust: RustSeam, providers: readonly PaymentProvider[], 
     if (!bound) {
       const server = rust.server();
       const each = server.each.bind(server);
-      // Card delivery needs its AsyncLocalStorage context to skip only its own nested settle.
       server.each = async (name, input) => {
         const result = await each(name, input);
         if (name === 'settle') await settle();
@@ -340,15 +339,15 @@ export default defineHarnessModule({
       if (answer.status >= 400) throw new Error(`the second fake provider's account.updated was refused: ${answer.status} ${answer.body ?? ''}`);
       return account.id;
     };
-    const openCheckout = async (context: ObjectMakerContext): Promise<string> => {
+    const openCheckout = async (context: Pick<ObjectMakerContext, 'call' | 'subAccountId'>): Promise<string> => {
       const tag = newId().slice(-8);
       const priceId = await cataloguePrice(context, `Kit ${tag}`, 20_000_000);
       const checkout = await context.call('payments.checkouts.create', { items: [{ priceId, quantity: 1 }], customer: { email: `pay-${tag}@example.com` } });
       return String(checkout['id']);
     };
-    const paidOrder = async (context: ObjectMakerContext): Promise<string> => {
+    const paidOrder = async (context: Pick<ObjectMakerContext, 'call' | 'subAccountId'>, extra: Record<string, unknown> = {}): Promise<string> => {
       const checkoutId = await openCheckout(context);
-      const paid = await context.call('payments.checkouts.complete', { id: checkoutId, card: 'tok_fake_visa' });
+      const paid = await context.call('payments.checkouts.complete', { id: checkoutId, card: 'tok_fake_visa', ...extra });
       await drainCards();
       const orderId = typeof paid['orderId'] === 'string' ? paid['orderId'] : (await pools.migrator.query<{ order_id: string | null }>('SELECT order_id::text FROM payments.checkouts WHERE id = $1', [checkoutId])).rows[0]?.order_id;
       if (typeof orderId !== 'string') throw new Error(`checkout ${checkoutId} made no order: ${JSON.stringify(paid)}`);
@@ -379,8 +378,14 @@ export default defineHarnessModule({
         const tag = newId().slice(-8);
         return { items: [{ priceId: await cataloguePrice(context, `Kit ${tag}`, 20_000_000), quantity: 1 }], customer: { email: `pay-${tag}@example.com` } };
       },
+      'payments.checkouts.update': async ({ call }) => {
+        const code = `SPRING${newId().slice(-8).toUpperCase()}`;
+        await call('payments.coupons.create', { code, percentOffBps: 1_000 });
+        return { code };
+      },
       'payments.accounts.set-default': async (context) => ({ id: await secondAccount(context) }),
       'payments.gift-cards.redeem': async ({ call }) => ({ code: String((await call('payments.gift-cards.issue', { amount: { amountMicros: 50_000_000, currency: 'USD' } }))['code']) }),
+      'payments.gift-cards.send': async ({ call }) => ({ id: String((await call('payments.gift-cards.issue', { amount: { amountMicros: 50_000_000, currency: 'USD' }, email: `gift-${newId().slice(-8)}@example.com` }))['id']) }),
       'payments.invoices.pay': async (context) => {
         const contactId = await payer(context);
         const made = await context.call('payments.invoices.create', { contactId, lines: [{ description: 'Setup', unitAmount: { amountMicros: 100_000_000, currency: 'USD' }, quantity: 1 }] });
@@ -406,6 +411,12 @@ export default defineHarnessModule({
         if (lineId === undefined) throw new Error(`order ${String(input['id'])} has no line to fulfil`);
         return { lines: [{ lineId, quantity: 1 }] };
       },
+      'payments.orders.update': async (context) => {
+        const rate = await context.call('payments.shipping.create', { label: 'Courier', countries: ['US'], kind: 'flat', amount: { amountMicros: 5_000_000, currency: 'USD' } });
+        const id = await paidOrder(context, { customer: { address: { lines: ['77 Sample Ct'], city: 'Dublin', region: 'OH', postalCode: '43017', country: 'US' } }, shippingRateId: rate['id'] });
+        await context.call('payments.shipping.update', { id: rate['id'], active: false });
+        return { id };
+      },
       'payments.card-links.confirm': async (context) => {
         const contactId = await payer(context);
         const link = await context.call('payments.card-links.create', { contactId });
@@ -416,24 +427,6 @@ export default defineHarnessModule({
       tools: moduleTools('payments'),
       exampleFills,
       webhooks: { fake: 'payments.events.receive', 'fake-b': 'payments.events.receive' },
-      ...(options.relay?.payments
-        ? {
-            relayReceivers: {
-              [PAYMENT_EVENT]: relayPaymentEvents({
-                system: pools.migrator,
-                provider: 'stripe',
-                providerId: RELAY_STRIPE,
-                secret: relayPaymentSecret,
-                platformSecret: relayPaymentSecret(null),
-                ownAccount: () => readOwnPayments(pools.migrator),
-                deliver: (body) => {
-                  const h = harness();
-                  return Promise.resolve(h.api.fetch(new Request(`https://${h.world.brands[0]?.host ?? 'localhost'}/payments/events/receive`, { method: 'POST', body, headers: { 'content-type': 'application/json' } })));
-                },
-              }),
-            },
-          }
-        : {}),
       close: () => {
         closed = true;
         if (cardTimer !== null) clearTimeout(cardTimer);

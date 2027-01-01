@@ -7,5 +7,5 @@
     "rootDir": ".",
     "rewriteRelativeImportExtensions": true
   },
-  "include": ["n8n.ts", "credentials", "nodes"]
+  "include": ["credentials", "nodes"]
 }

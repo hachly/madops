@@ -4,7 +4,7 @@
 
 export interface SlackApi {
   exchange(code: string): Promise<{ workspace: string; name?: string; channels: string[]; ids?: Readonly<Record<string, string>>; token: string } | null>;
-  post(token: string, channel: string, text: string): Promise<{ link: string } | { revoked: true }>;
+  post(token: string, channel: string, text: string, button?: { label: string; url: string }): Promise<{ link: string } | { revoked: true }>;
   revoke?(token: string): Promise<void>;
   join?(token: string, channels: Readonly<Record<string, string>>): Promise<void>;
   approvalUrl?(state: string): string;

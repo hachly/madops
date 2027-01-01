@@ -37,7 +37,7 @@ export interface CalendarPickerProps {
 }
 
 export function CalendarPicker({ value, onChange, label, clearable = false, emptyOption, disabled, id, exclude, activeOnly = false, className, placeholder, footer }: CalendarPickerProps) {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const [opened, setOpened] = useState(false);
   const { calendars, loading, byId } = useCalendars(value !== null || opened);
   const options = useMemo<ComboboxOption[]>(() => {
@@ -46,10 +46,10 @@ export function CalendarPicker({ value, onChange, label, clearable = false, empt
       .map((c) => ({
         id: c.id,
         label: c.name,
-        hint: c.active ? t('shared.calendar.minutes', { count: c.durationMinutes }) : t('shared.calendar.off'),
+        hint: c.active ? format.length(c.durationMinutes) : t('shared.calendar.off'),
       }));
     return emptyOption ? [{ id: NO_CALENDAR, label: emptyOption }, ...items] : items;
-  }, [calendars, exclude, activeOnly, emptyOption, t]);
+  }, [calendars, exclude, activeOnly, emptyOption, t, format]);
   const chosen = value ? byId(value) : undefined;
   return (
     <Combobox

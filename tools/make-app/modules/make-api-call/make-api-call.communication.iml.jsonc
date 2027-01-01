@@ -1,0 +1,19 @@
+{
+  "url": "https://api.chtly.com/api/{{replace(parameters.url, '/^[/]+/', '')}}",
+  "method": "{{parameters.method}}",
+  "type": "text",
+  "headers": {
+    "{{...}}": "{{toCollection(parameters.headers, 'key', 'value')}}"
+  },
+  "qs": {
+    "{{...}}": "{{toCollection(parameters.qs, 'key', 'value')}}"
+  },
+  "body": "{{parameters.body}}",
+  "response": {
+    "output": {
+      "body": "{{body}}",
+      "headers": "{{headers}}",
+      "statusCode": "{{statusCode}}"
+    }
+  }
+}

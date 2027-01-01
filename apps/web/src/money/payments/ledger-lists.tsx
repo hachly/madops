@@ -9,13 +9,17 @@ import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
+import { usePaidByWord } from '../../shared/paid-by.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { ContactName, useAct, useLocalDate, useMoney } from '../common.tsx';
+import { ContactLabel, useAct, useLocalDate, useMoney } from '../common.tsx';
+import { useContactPage } from '../../shared/contact-page.ts';
+import { IfMay, useMay } from '../../shared/may.tsx';
 import { usePriceLabel } from './lines-editor.tsx';
-import { ConfirmDialog, DateRange, ExportButton, FilterPopover, ListBody, ListCard, openRowDetails, Pager, rangeInput, SearchBox, Segments, useListState } from './list-parts.tsx';
-import { AddSubscriptionDialog, SubscriptionPanel, type SubscriptionRow } from './subscription-panel.tsx';
+import { ConfirmDialog, DateRange, ExportButton, FilterPopover, ListBody, ListCard, openRowDetails, SearchBox, Segments, useListState } from './list-parts.tsx';
+import { Pager } from '../../shared/pages.tsx';
+import { AddSubscriptionDialog, SubscriptionPanel, useKeepSubscription, usePauseOrResume, type SubscriptionRow } from './subscription-panel.tsx';
 import { RefundDialog, shownStatus, TransactionPanel } from './transaction-panel.tsx';
-import { PAYMENT_READS, TONE } from './types.ts';
+import { PAYMENT_READS, subscriptionStatus, TONE } from './types.ts';
 
 const SUBSCRIPTION_VIEWS = ['all', 'active', 'paused', 'past-due', 'cancelled'] as const;
 type SubscriptionView = (typeof SUBSCRIPTION_VIEWS)[number];
@@ -42,8 +46,10 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
     ...(source ? { source } : {}),
     ...(filters['provider'] ? { provider: filters['provider'] } : {}),
   });
-  const pause = (id: string, action: 'pause' | 'resume', done: string) => void act({ tool: 'payments.subscriptions.pause', input: { id, action }, done: () => done, refresh: PAYMENT_READS });
+  const buyers = useContactPage((list.data?.subscriptions ?? []).map((s) => s.contactId));
+  const pausing = usePauseOrResume();
   const cancelAtEnd = (id: string) => void act({ tool: 'payments.subscriptions.cancel', input: { id, at: 'period-end' }, done: () => t('money.subscription.cancelling'), refresh: PAYMENT_READS });
+  const keep = useKeepSubscription();
   const cancelNow = async () => {
     if (!cancelling) return;
     setBusy(true);
@@ -86,11 +92,11 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
           empty={(d) => d.subscriptions.length === 0}
           icon={Repeat}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.subscription.empty')}
-          emptyAction={filtered ? undefined : <Button variant="primary" onClick={onNew}>{t('money.subscription.new')}</Button>}
+          emptyAction={filtered ? undefined : <IfMay tool="payments.invoices.create"><Button variant="primary" onClick={onNew}>{t('money.subscription.new')}</Button></IfMay>}
           testId="subscriptions"
         >
           {(d) => (
-            <Table data-testid="subscriptions-table">
+            <Table phone={[1, 3, 8, 9]} data-testid="subscriptions-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('money.invoice.contact')}</TableHead>
@@ -121,7 +127,7 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
                     data-testid={`subscription-row-${s.id}`}
                   >
                     <TableCell>
-                      <ContactName id={s.contactId} />
+                      <ContactLabel id={s.contactId} row={buyers.rows.get(s.contactId)} loading={buyers.loading} />
                     </TableCell>
                     <TableCell>{s.productName ? <span className="text-text">{s.productName}</span> : <span className="text-text-muted">{t('money.subscription.productGone')}</span>}</TableCell>
                     <TableCell className="text-end">
@@ -140,8 +146,9 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
                     <TableCell>{s.status === 'cancelled' ? '—' : s.status === 'paused' && s.resumesOn ? t('money.subscription.resumesOn', { date: localDate(s.resumesOn) }) : format.date(new Date(s.currentPeriodEnd))}</TableCell>
                     <TableCell>
                       <span className="flex flex-wrap items-center gap-1.5">
-                        <Badge tone={TONE[s.status] ?? 'neutral'}>{t(`money.status.${s.status}` as MessageKey)}</Badge>
-                        {s.cancelAtPeriodEnd ? <span className="text-small text-text-muted">{t('money.subscription.endsAtPeriodEnd')}</span> : null}
+                        <Badge tone={TONE[subscriptionStatus(s)] ?? 'neutral'}>{t(`money.status.${subscriptionStatus(s)}` as MessageKey)}</Badge>
+                        {s.cancelAtPeriodEnd ? <span className="text-small whitespace-normal text-text-muted">{t('money.subscription.endsAtPeriodEnd')}</span> : null}
+                        {s.status === 'paused' && s.resumesOn ? <span className="text-small whitespace-normal text-text-muted md:hidden">{t('money.subscription.resumesOn', { date: localDate(s.resumesOn) })}</span> : null}
                       </span>
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
@@ -154,12 +161,8 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
                           </MenuTrigger>
                           <MenuContent>
                             <MenuItem onSelect={() => open(s.id)}>{t('money.subscriptionPanel.open')}</MenuItem>
-                            {s.status === 'paused' ? (
-                              <MenuItem onSelect={() => pause(s.id, 'resume', t('money.subscription.resumed'))}>{t('money.subscription.resume')}</MenuItem>
-                            ) : (
-                              <MenuItem onSelect={() => pause(s.id, 'pause', t('money.subscription.paused'))}>{t('money.subscription.pause')}</MenuItem>
-                            )}
-                            {!s.cancelAtPeriodEnd ? <MenuItem onSelect={() => cancelAtEnd(s.id)}>{t('money.subscription.cancelAtEnd')}</MenuItem> : null}
+                            {s.cancelAtPeriodEnd ? null : <MenuItem onSelect={() => pausing.ask(s)}>{t(s.status === 'paused' ? 'money.subscription.resume' : 'money.subscription.pause')}</MenuItem>}
+                            {!s.cancelAtPeriodEnd ? <MenuItem onSelect={() => cancelAtEnd(s.id)}>{t('money.subscription.cancelAtEnd')}</MenuItem> : s.movedToId === null ? <IfMay tool="activity-log.undo"><MenuItem onSelect={() => void keep(s.id)} data-testid="subscription-menu-keep">{t('money.subscription.keep')}</MenuItem></IfMay> : null}
                             <MenuItem onSelect={() => setCancelling(s)} data-testid="subscription-menu-cancel-now">
                               {t('money.subscription.cancelNow')}
                             </MenuItem>
@@ -175,6 +178,7 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
         </ListBody>
         <Pager page={state.pages.page} nextCursor={list.data?.cursor} onNext={state.pages.next} onPrevious={state.pages.previous} testId="subscriptions-pager" />
       </ListCard>
+      {pausing.dialogs}
       <SubscriptionPanel subscription={opened} onClose={() => setOpenId(null)} />
       <AddSubscriptionDialog open={creating} onClose={onClosed} />
       <ConfirmDialog
@@ -195,8 +199,9 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
 const TRANSACTION_KINDS = ['all', 'payment', 'refund', 'payout'] as const;
 type TransactionKind = (typeof TRANSACTION_KINDS)[number];
 type Listed = ToolOutput<'payments.transactions.list'>['transactions'][number];
-const TRANSACTION_STATUSES = ['succeeded', 'processing', 'pending', 'failed'] as const;
-const TRANSACTION_METHODS = ['card', 'apple-pay', 'google-pay', 'bank-debit', 'bank-transfer', 'cash', 'check', 'gift-card', 'other'] as const;
+const TRANSACTION_STATUSES = ['succeeded', 'processing', 'pending', 'failed', 'taken-back'] as const;
+const TRANSACTION_METHODS = ['card', 'apple-pay', 'google-pay', 'bank-debit', 'bank-transfer', 'cash', 'card-in-person', 'check', 'gift-card', 'other'] as const;
+const REFUND_TOOLS = ['payments.refunds.create'];
 const TRANSACTION_SOURCES = ['invoice', 'payment-link', 'checkout', 'subscription', 'direct', 'import', 'payout'] as const;
 type TransactionSource = (typeof TRANSACTION_SOURCES)[number] | 'account-sale';
 
@@ -210,21 +215,27 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
   const money = useMoney();
   const providerOptions = useProviderOptions();
   const providerName = (id: string | null) => (id ? (providerOptions.find((p) => p.value === id)?.label ?? id) : '—');
-  const [refunding, setRefunding] = useState<{ id: string; method: string } | null>(null);
+  const [refunding, setRefunding] = useState<string | null>(null);
+  const { may, probe } = useMay(REFUND_TOOLS, { failedIsNone: true });
+  const mayRefund = may?.has('payments.refunds.create') === true;
   const [opened, setOpened] = useState<Listed | null>(null);
   const [kind, setKind] = useState<TransactionKind>('all');
   const state = useListState(kind);
   const { filters } = state;
   const status = TRANSACTION_STATUSES.find((s) => s === filters['status']);
   const source = TRANSACTION_SOURCES.find((s) => s === filters['source']);
-  const list = useToolQuery('payments.transactions.list', {
-    ...state.input,
+  const paidByWord = usePaidByWord();
+  const ownNames = useToolQuery('payments.manual-methods.get', {}).data?.ownNames ?? [];
+  const shown = {
+    ...state.shown,
     ...(kind !== 'all' ? { kind } : {}),
     ...(status ? { status } : {}),
     ...(filters['method'] ? { method: filters['method'] } : {}),
     ...(source ? { source } : {}),
     ...(filters['provider'] ? { provider: filters['provider'] } : {}),
-  });
+  };
+  const list = useToolQuery('payments.transactions.list', { ...state.input, ...shown });
+  const buyers = useContactPage((list.data?.transactions ?? []).flatMap((x) => (x.contactId ? [x.contactId] : [])));
   const segments = TRANSACTION_KINDS.map((k) => ({ id: k, label: k === 'all' ? t('money.payments.all') : t(`money.transaction.kinds.${k}` as MessageKey) }));
   const filtered = kind !== 'all' || state.narrowed;
   const sourceWord = (s: TransactionSource) => t(`money.transaction.sourceKind.${s}` as MessageKey);
@@ -239,7 +250,7 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
             <FilterPopover
               filters={[
                 { id: 'status', label: t('money.payments.status'), options: TRANSACTION_STATUSES.map((s) => ({ value: s, label: t(`money.status.${s}` as MessageKey) })) },
-                { id: 'method', label: t('money.transaction.paymentMode'), options: TRANSACTION_METHODS.map((m) => ({ value: m, label: t(`money.method.${m}` as MessageKey) })) },
+                { id: 'method', label: t('money.transaction.paymentMode'), options: [...TRANSACTION_METHODS.map((m) => ({ value: m, label: t(`money.method.${m}` as MessageKey) })), ...ownNames.map((name) => ({ value: name, label: name }))] },
                 { id: 'source', label: t('money.transaction.sourceType'), options: TRANSACTION_SOURCES.map((s) => ({ value: s, label: sourceWord(s) })) },
                 ...(providerOptions.length > 1 ? [{ id: 'provider', label: t('money.transactionPanel.provider'), options: providerOptions }] : []),
               ]}
@@ -248,7 +259,7 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
               testId="transactions-filters"
             />
             <SearchBox label={t('money.transaction.search')} onSearch={state.setQuery} testId="transactions-search" />
-            <ExportButton tool="payments.transactions.export" input={rangeInput(state.range)} testId="transactions-export" />
+            <ExportButton tool="payments.transactions.export" input={shown} testId="transactions-export" />
           </>
         }
       >
@@ -260,7 +271,7 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
           testId="transactions"
         >
           {(d) => (
-            <Table data-testid="transactions-table">
+            <Table phone={[1, 7, 8]} data-testid="transactions-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('money.invoice.contact')}</TableHead>
@@ -287,11 +298,11 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
                     data-testid={`transaction-row-${x.id}`}
                   >
                     <TableCell>
-                      <ContactName id={x.contactId} />
+                      <ContactLabel id={x.contactId} row={x.contactId ? buyers.rows.get(x.contactId) : undefined} loading={buyers.loading} />
                     </TableCell>
                     <TableCell>{t(`money.transaction.${x.kind}` as MessageKey)}</TableCell>
                     <TableCell>{providerName(x.provider)}</TableCell>
-                    <TableCell>{t(`money.method.${x.method}` as MessageKey) || x.method}</TableCell>
+                    <TableCell>{paidByWord(x)}</TableCell>
                     <TableCell>
                       {x.invoiceId ? (
                         <Link className="text-text-accent hover:underline" onClick={(e) => e.stopPropagation()} to="/s/$subAccountId/payments/invoices/$invoiceId" params={{ subAccountId, invoiceId: x.invoiceId }}>
@@ -321,12 +332,12 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
                     <TableCell>
                       <span className="flex flex-wrap items-center gap-1.5">
                         <Badge tone={TONE[shownStatus(x)] ?? 'neutral'}>{t(`money.status.${shownStatus(x)}` as MessageKey)}</Badge>
-                        {x.dispute ? <Badge tone={x.dispute.status === 'won' ? 'success' : 'danger'}>{t(`money.transactionPanel.dispute.${x.dispute.status}` as MessageKey)}</Badge> : null}
+                        {x.dispute ? <Badge tone={x.dispute.status === 'won' ? 'success' : x.dispute.status === 'closed' ? 'neutral' : x.dispute.status === 'inquiry' ? 'warning' : 'danger'}>{t(`money.transactionPanel.dispute.${x.dispute.status}` as MessageKey)}</Badge> : null}
                       </span>
                     </TableCell>
                     <TableCell className="text-end" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                      {x.kind === 'payment' && x.status === 'succeeded' && x.refundable !== null && x.refundable.amountMicros > 0 ? (
-                        <Button size="sm" onClick={() => setRefunding({ id: x.id, method: x.method })} data-testid={`refund-${x.id}`}>
+                      {mayRefund && x.kind === 'payment' && x.status === 'succeeded' && x.refundable !== null && x.refundable.amountMicros > 0 ? (
+                        <Button size="sm" onClick={() => setRefunding(x.id)} data-testid={`refund-${x.id}`}>
                           <Icon icon={Undo2} size="sm" />
                           {t('money.refund.action')}
                         </Button>
@@ -340,8 +351,9 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
         </ListBody>
         <Pager page={state.pages.page} nextCursor={list.data?.cursor} onNext={state.pages.next} onPrevious={state.pages.previous} testId="transactions-pager" />
       </ListCard>
-      <TransactionPanel transaction={opened} onClose={() => setOpened(null)} onRefund={(id) => setRefunding({ id, method: opened?.method ?? 'card' })} />
-      <RefundDialog paymentId={refunding?.id ?? null} method={refunding?.method} onClose={() => setRefunding(null)} />
+      <TransactionPanel transaction={opened} onClose={() => setOpened(null)} onRefund={setRefunding} />
+      {probe}
+      <RefundDialog paymentId={refunding} onClose={() => setRefunding(null)} />
     </>
   );
 }

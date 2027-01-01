@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new nullable column and a definer that also fills it; the release before
-
 ALTER TABLE platform_grant_spends ADD COLUMN for_approval uuid;
 ALTER TABLE platform_grant_spends ADD CONSTRAINT platform_grant_spends_raise_approval
   CHECK (kind <> 'raise' OR for_approval IS NULL OR key = 'approval:' || for_approval::text);

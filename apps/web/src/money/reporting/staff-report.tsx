@@ -4,16 +4,17 @@
 
 import { Button, Card, Notice, PageHeader, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import type { ReactNode } from 'react';
-import type { Query } from '../../api/api-context.tsx';
+import { useToolQuery, type Query } from '../../api/api-context.tsx';
 import { useMetric } from '../../api/metric-reads.ts';
-import type { ToolInput } from '../../api/tools.generated.ts';
+import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { AdPeriodPicker, useAdPeriod } from '../../marketing/ads/campaigns-parts.tsx';
 import { periodInput } from '../../marketing/figures.tsx';
+import { usePeople } from '../../shared/people.tsx';
 import type { ReportingSearch, ReportingSearchChange } from '../search.ts';
 import { BreakdownChart, EmptyFigure, useFigureText, useRowLabel } from './charts.tsx';
-import type { MetricResult } from './types.ts';
+import { hiddenByRole, type MetricResult } from './types.ts';
 
 type Filter = NonNullable<ToolInput<'metrics.query'>['filter']>;
 
@@ -28,6 +29,15 @@ const COLUMNS = [
   { id: 'won', metric: 'opportunities.won', by: 'ownerId', status: null },
   { id: 'won-revenue', metric: 'opportunities.won-revenue', by: 'ownerId', status: null },
 ] as const;
+
+const SHOWN = [...COLUMNS, { id: 'reply-time' }] as const;
+
+type Column = Pick<MetricResult, 'rows' | 'unit'>;
+
+function repliesOf(report: ToolOutput<'conversations.response-report'>, nameOf: (userId: string) => string | undefined): Column {
+  const people = report.byResponder.filter((r) => r.authorKind === 'user' && r.medianSeconds !== null);
+  return { unit: 'seconds', rows: people.map((r) => ({ key: { userId: r.authorId }, names: { userId: nameOf(r.authorId) ?? '' }, value: r.medianSeconds, currency: null, byCurrency: [] })) };
+}
 
 const CHARTS = [
   { id: 'won-revenue', column: 8 },
@@ -46,17 +56,26 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
   const period = useAdPeriod(search);
   const span = periodInput({ from: period.from, to: period.to }, period.zone);
   const base = span ? { period: span, timeZone: period.zone } : null;
-  const reads = COLUMNS.map((column) => {
+  const replies = useToolQuery('conversations.response-report', span && 'from' in span ? { from: span.from, to: span.to } : null);
+  const { byId } = usePeople();
+  const metrics = COLUMNS.map((column) => {
     const filter = filterOf(column.status);
     return useMetric(base ? { ...base, metric: column.metric, breakdowns: [column.by], ...(filter ? { filter } : {}) } : null);
   });
-  const results = reads.map((q) => q.data as MetricResult | undefined);
-  const refused = COLUMNS.filter((_, i) => reads[i]?.error && reads[i]?.data === undefined);
-  const shown = COLUMNS.map((column, i) => ({ column, i })).filter(({ i }) => !(reads[i]?.error && reads[i]?.data === undefined));
+  const reads: readonly Query<unknown>[] = [...metrics, replies];
+  const results: (Column | undefined)[] = [...metrics.map((q) => q.data as MetricResult | undefined), replies.data && repliesOf(replies.data, (id) => byId(id)?.name)];
+  const failed = reads.find((q) => q.error && q.data === undefined && !hiddenByRole(q))?.error;
+  const refused = SHOWN.filter((_, i) => hiddenByRole(reads[i]));
+  const shown = SHOWN.map((column, i) => ({ column, i })).filter(({ i }) => !(reads[i]?.error && reads[i]?.data === undefined));
   const loading = shown.some(({ i }) => results[i] === undefined);
   const people: (string | null)[] = [];
   for (const { i } of shown) for (const row of results[i]?.rows ?? []) if (hasValue(row) && !people.includes(personOf(row.key))) people.push(personOf(row.key));
   const label = useRowLabel(null);
+  const nameOf = (person: string | null) => {
+    const row = results.flatMap((result) => result?.rows ?? []).find((r) => personOf(r.key) === person);
+    const names = Object.values(row?.names ?? {});
+    return label({ key: { userId: person }, ...(names[0] ? { names: { userId: names[0] } } : {}) });
+  };
   const cell = (i: number, person: string | null) => {
     const result = results[i];
     if (result === undefined) return '';
@@ -68,11 +87,11 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
     <div className="flex min-h-full flex-col" data-testid="staff-report">
       <PageHeader title={t('money.command.staffReport')} actions={<AdPeriodPicker search={search} set={(change) => go({ period: change.period, from: change.from, to: change.to })} testId="staff-report-period" />} />
       <div className="flex flex-col gap-4 px-4 pb-6 md:px-6">
-        {refused.length === COLUMNS.length ? (
+        {failed ? (
           <Notice
             tone="danger"
             title={t('money.staff.readError')}
-            description={reads[0]?.error?.message}
+            description={failed.message}
             action={
               <Button size="sm" onClick={() => reads.forEach((q) => void q.refresh())}>
                 {t('records.retry')}
@@ -80,7 +99,8 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
             }
             data-testid="staff-report-error"
           />
-        ) : refused.length ? (
+        ) : null}
+        {refused.length ? (
           <p className="text-small text-text-muted" data-testid="staff-report-left-out">
             {t('money.staff.leftOut', { columns: refused.map((c) => t(`money.staff.col.${c.id}` as MessageKey)).join(', ') })}
           </p>
@@ -88,7 +108,7 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
         <Card title={t('money.staff.table')} data-testid="staff-report-table">
           {loading && people.length === 0 ? (
             <Skeleton className="m-4 h-24" />
-          ) : people.length === 0 ? (
+          ) : shown.length === 0 ? null : people.length === 0 ? (
             <div className="p-4" data-testid="staff-report-empty">
               <EmptyFigure />
             </div>
@@ -99,7 +119,7 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
                   <TableRow>
                     <TableHead>{t('money.staff.col.person')}</TableHead>
                     {shown.map(({ column }) => (
-                      <TableHead key={column.id} className="text-end">
+                      <TableHead key={column.id} className="h-auto whitespace-normal py-2 text-end">
                         {t(`money.staff.col.${column.id}` as MessageKey)}
                       </TableHead>
                     ))}
@@ -108,7 +128,7 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
                 <TableBody>
                   {people.map((person) => (
                     <TableRow key={String(person)} data-testid="staff-report-row">
-                      <TableCell className="max-w-56 truncate">{label({ userId: person })}</TableCell>
+                      <TableCell className="max-w-56 truncate">{nameOf(person)}</TableCell>
                       {shown.map(({ column, i }) => (
                         <TableCell key={column.id} className="whitespace-nowrap text-end tabular-nums">
                           {cell(i, person)}

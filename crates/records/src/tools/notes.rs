@@ -8,17 +8,23 @@ use std::sync::Arc;
 use madops_base::collate::locale_compare;
 use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::{Db, Param, Row, database_now};
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::indexmap::IndexSet;
-use madops_base::js::js_keys;
-use madops_base::json::{iso_ms, same_value};
+use madops_base::js::date_parse;
+use madops_base::json::iso_ms;
+use madops_base::kit::staff_mail::{MailReader, mail_input, mail_output, told, unseen, user_name, written};
+use madops_base::kit::{fix_page, hide_secrets, reader_as};
+use madops_base::record::kinds::record_page;
 use madops_base::record::{
-    ConversationRef, EXAMPLE_ID, FilterEnvOptions, ID, LoadFields, Place, QueryOptions, Reader, RecordInfo, TimelineSubject, VisibleOptions, changed, db_of, filter_env, hidden_keys,
-    invalid, iso, list_param, load_fields, logged_seen, may_do, not_found, one, place_of, query_records, record_tool, record_values, require_kind_right, rows, tags_by_ids, take_records, text,
+    ARRIVAL, ConversationRef, EXAMPLE_ID, FilterEnvOptions, ID, LoadFields, Place, QueryOptions, Reader, RecordInfo, TimelineSubject, VisibleOptions, changed, changed_keys, db_of, field_label, filter_env, hidden_files, hidden_keys,
+    invalid, iso, left_out_words, list_param, load_fields, logged_seen, may_do, names_shown, not_found, one, place_of, query_records, record_tool, record_values, require_kind_right, rows, tags_by_ids, take_records, text,
     timeline_of, user_in_sub_account, user_sees_record, visible_record,
 };
+use madops_base::shared::email_layout::EmailBlock;
 use madops_base::shared::js;
+use madops_base::shared::words::words;
+use madops_base::tenant::{Principal, PrincipalKind};
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -26,6 +32,8 @@ use serde_json::{Map, Value, json};
 use crate::schemas::{TIMELINE_TYPES, attachment, note};
 use crate::tools::files::{NewFile, check_size, files_of_notes, save_file};
 use crate::types::Records;
+use madops_base::ids::unique_of as unique;
+use madops_base::json::text_of as str_of;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteRow {
@@ -123,14 +131,6 @@ async fn visible_note(ctx: &Ctx, place: &Place, id: &str, lock: bool) -> Result<
     Ok((note, records))
 }
 
-fn str_of<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-fn unique(items: &[String]) -> Vec<String> {
-    items.iter().cloned().collect::<IndexSet<_>>().into_iter().collect()
-}
-
 async fn create(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -173,8 +173,8 @@ async fn create(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, 
     }
     let id = new_id();
     db.query(
-        "INSERT INTO record_notes (sub_account_id, account_id, id, body, mention_ids, created_by_kind, created_by_id)
-         VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7)",
+        "INSERT INTO record_notes (sub_account_id, account_id, id, body, mention_ids, created_by_kind, created_by_id, created_at)
+         VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, coalesce($8::timestamptz, now()))",
         &[
             text(&place.sub_account_id),
             text(&place.account_id),
@@ -183,6 +183,7 @@ async fn create(records: Arc<Records>, input: Value, ctx: Ctx) -> Result<Value, 
             Param::array(&mention_ids),
             text(ctx.tenant.principal.kind.as_str()),
             text(&ctx.tenant.principal.id),
+            Param::from(input.get("at").and_then(Value::as_str).filter(|_| ctx.tenant.principal.kind == PrincipalKind::Import)),
         ],
     )
     .await?;
@@ -220,6 +221,44 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let (note, _) = visible_note(&ctx, &place, str_of(&input, "id"), false).await?;
     note_out(db_of(&ctx)?, &place, &note, Vec::new()).await
+}
+
+async fn describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let place = place_of(&ctx.tenant)?;
+    let db = db_of(&ctx)?;
+    let user = Principal { kind: PrincipalKind::User, id: str_of(&input, "userId").to_owned(), on_behalf_of: None };
+    let Some(reader) = reader_as(&ctx, user, "records.notes.get").await? else { return Ok(unseen(&input)) };
+    if !may_do(&reader, &place, "notes", RoleAction::View).await? {
+        return Ok(unseen(&input));
+    }
+    let (note, records) = match visible_note(&reader, &place, str_of(&input, "noteId"), false).await {
+        Ok(seen) => seen,
+        Err(Error::Tool(error)) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Forbidden) => return Ok(unseen(&input)),
+        Err(error) => return Err(error),
+    };
+    let Some(record) = records.iter().find(|r| r.id == str_of(&input, "id")) else { return Ok(unseen(&input)) };
+    let mail = MailReader::of(&input, ctx.now());
+    let by = match note.created_by_kind.as_str() {
+        "user" => user_name(db, &place.account_id, &note.created_by_id).await?,
+        kind if kind.starts_with("workflow") => Some(mail.notice("workflow", &[])),
+        _ => match input["by"].as_str() {
+            Some(id) => user_name(db, &place.account_id, id).await?,
+            None => None,
+        },
+    }
+    .unwrap_or_else(|| words(&mail.language, "server.message.someone", &[]));
+    let named = names_shown(&reader, &place, std::slice::from_ref(&record.id)).await?.get(&record.id).cloned().unwrap_or_default();
+    let source = if named.is_empty() { mail.notice("note", &[]) } else { mail.notice("noteOn", &[("name", &named)]) };
+    let body = written(&note.body);
+    let mut blocks = vec![mail.teammate(&by, source, date_parse(&note.created_at).unwrap_or_else(|| ctx.now()))];
+    if !body.is_empty() {
+        blocks.push(EmailBlock::Message { text: body.clone(), label: None, quote: None, title: None });
+    }
+    let files = files_of_notes(db, &place, std::slice::from_ref(&note.id)).await?;
+    let kept_from = hidden_files(&reader, &place, &files.iter().map(|f| f.id.clone()).collect::<Vec<_>>()).await?;
+    blocks.extend(files.iter().filter(|f| !f.erased && !kept_from.contains(&f.id)).map(|f| mail.file(&f.content_type, &hide_secrets(&f.name), f.size as f64)));
+    let page = record_page(&record.kind, &record.id).map(|(page, _)| fix_page(Some(place.sub_account_id.as_str()), &page));
+    told(&mail.subject(&mail.notice("mentioned", &[("name", &by)]), &body), &body, &blocks, page, &mail.open(&record.kind))
 }
 
 fn version_of(input: &Value) -> Option<f64> {
@@ -286,10 +325,6 @@ fn id_list(value: Option<&Value>) -> IndexSet<&str> {
     value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
-fn ends_or_skipped(key: &str) -> bool {
-    key.ends_with("At") || matches!(key, "id" | "version" | "fields" | "sharedState")
-}
-
 fn slice_index(at: f64, len: usize) -> usize {
     let at = if at.is_nan() { 0.0 } else { at.trunc() };
     let len_f = len as f64;
@@ -340,7 +375,8 @@ async fn timeline(input: Value, ctx: Ctx) -> Result<Value, Error> {
             &[text(&place.sub_account_id), text(&place.account_id), text(&record.id)],
         )
         .await?;
-        for f in &files {
+        let hidden = hidden_files(&ctx, &place, &files.iter().map(|f| f.string("id")).collect::<Vec<_>>()).await?;
+        for f in files.iter().filter(|f| !hidden.contains(&f.string("id"))) {
             let id = f.string("id");
             entries.push(Entry { id: format!("file:{id}"), type_: "document", at: f.string("created_at"), ref_id: Some(id), field: None, summary: f.string("name") });
         }
@@ -378,11 +414,10 @@ async fn timeline(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let live: Vec<_> = defs.iter().filter(|d| d.deleted_at.is_none()).cloned().collect();
         let mut hidden: BTreeSet<String> = ctx.visibility.hidden_fields.iter().cloned().collect();
         hidden.extend(hidden_keys(&live, &ctx.visibility));
-        let key_of: HashMap<&str, &str> = defs.iter().map(|d| (d.id.as_str(), d.key.as_str())).collect();
         let lines = rows(
             db,
-            "SELECT l.entry_id, l.line, e.at, l.before, l.after FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
-           WHERE l.account_id = $2 AND l.sub_account_id = $1 AND l.record_id = $3 AND l.before IS NOT NULL AND l.after IS NOT NULL AND e.undo_of IS NULL AND NOT EXISTS (SELECT 1 FROM activity_log u WHERE u.account_id = e.account_id AND u.undo_of = e.id)",
+            "SELECT l.entry_id, l.line, e.at, l.record_kind, l.before, l.after FROM activity_log_lines l JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+           WHERE l.account_id = $2 AND l.sub_account_id = $1 AND l.record_id = $3 AND (l.before IS NOT NULL OR l.record_kind = 'arrival') AND l.after IS NOT NULL AND e.undo_of IS NULL AND NOT EXISTS (SELECT 1 FROM activity_log u WHERE u.account_id = e.account_id AND u.undo_of = e.id)",
             &[text(&place.sub_account_id), text(&place.account_id), text(&record.id)],
         )
         .await?;
@@ -397,7 +432,6 @@ async fn timeline(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 continue;
             }
             let shared = after.get("sharedState") == Some(&Value::Bool(true));
-            let mut changed_keys: Vec<String> = Vec::new();
             if shared && has("tag") {
                 let was = id_list(before.get("tagIds"));
                 let now = id_list(after.get("tagIds"));
@@ -415,33 +449,25 @@ async fn timeline(input: Value, ctx: Ctx) -> Result<Value, Error> {
             if !has("field-change") {
                 continue;
             }
-            if shared {
-                let was = object_of(before.get("fields"));
-                let now = object_of(after.get("fields"));
-                let ids: IndexSet<_> = js_keys(&was).into_iter().chain(js_keys(&now)).collect();
-                for id in ids {
-                    if !same_value(was.get(id).unwrap_or(&Value::Null), now.get(id).unwrap_or(&Value::Null)) {
-                        changed_keys.push(key_of.get(id.as_str()).map_or_else(|| id.clone(), |k| (*k).to_owned()));
+            if l.string("record_kind") == ARRIVAL {
+                if let Some(note) = after.get("note").and_then(Value::as_str) {
+                    entries.push(Entry { id: format!("arrival:{entry_id}:{line}"), type_: "field-change", at: at.clone(), ref_id: None, field: None, summary: note.to_owned() });
+                }
+                for (key, left_out) in object_of(after.get("fields")) {
+                    if !hidden.contains(&key) {
+                        entries.push(Entry { id: format!("arrival:{entry_id}:{line}:{key}"), type_: "field-change", at: at.clone(), ref_id: None, field: None, summary: js::slice(&left_out_words(&field_label(&defs, &key), &left_out), 0, Some(300)) });
                     }
                 }
-            } else {
-                for key in js_keys(&after) {
-                    let value = &after[key.as_str()];
-                    if ends_or_skipped(key) || value.is_object() || value.is_array() {
-                        continue;
-                    }
-                    if !same_value(before.get(key).unwrap_or(&Value::Null), value) {
-                        changed_keys.push(key.clone());
-                    }
-                }
+                continue;
             }
+            let changed_keys = changed_keys(&l.value("before"), &l.value("after"), &defs);
             let snapshot: Map<String, Value> = changed_keys.iter().map(|key| (key.clone(), Value::Bool(true))).collect();
             let shown = logged_seen(Some(&record.kind), &Value::Object(snapshot), &hidden, &BTreeSet::new());
             for key in &changed_keys {
                 if hidden.contains(key) || shown.get(key).is_none() {
                     continue;
                 }
-                entries.push(Entry { id: format!("change:{entry_id}:{line}:{key}"), type_: "field-change", at: at.clone(), ref_id: None, field: Some(key.clone()), summary: format!("{key} changed") });
+                entries.push(Entry { id: format!("change:{entry_id}:{line}:{key}"), type_: "field-change", at: at.clone(), ref_id: None, field: Some(key.clone()), summary: format!("{} changed", field_label(&defs, key)) });
             }
         }
         if !tag_changes.is_empty() {
@@ -517,6 +543,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
             ("body", z::string().default("")),
             ("attachments", z::array(attachment()).default(json!([]))),
             ("mentionIds", z::array(ID.clone()).default(json!([]))),
+            ("at", z::bounded_instant().optional().describe("When it was written. Taken only from an import; any other note is written now.")),
         ]),
         output: note(),
         tables: vec!["record_notes", "record_note_records", "record_files", "record_file_blobs"],
@@ -542,6 +569,21 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         ..Tool::default()
     });
 
+    let describe_tool = record_tool(Tool {
+        name: "records.notes.notification.describe",
+        title: "Describe a note for a Notification's email",
+        description: "For the Notifications mailer only: a note that mentions a User, as they may read it now: who wrote it, on which Record, its text and its files. A note that was deleted, or that they may not read, is answered as not seen.",
+        input: mail_input(vec![("noteId", ID.clone())]),
+        output: mail_output(),
+        tables: Vec::new(),
+        action_class: ActionClass::Read,
+        permission: Permission { module: "notes", action: RoleAction::View },
+        principals: vec![PrincipalKind::System],
+        examples: vec![json!({ "userId": EXAMPLE_ID, "id": EXAMPLE_ID, "noteId": EXAMPLE_ID, "title": "You were mentioned", "timeZone": "America/New_York", "clock": "12h", "language": "en" })],
+        handler: handler(describe),
+        ..Tool::default()
+    });
+
     let update_tool = record_tool(Tool {
         name: "records.notes.update",
         title: "Edit a note",
@@ -559,7 +601,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
     let remove_tool = record_tool(Tool {
         name: "records.notes.delete",
         title: "Delete a note",
-        description: "Moves a note to the trash, where it can be restored for 30 days with its attachments.",
+        description: "Moves a note to the trash, where it can be restored for 90 days with its attachments.",
         input: z::object([("id", ID.clone())]),
         output: note(),
         tables: vec!["record_notes"],
@@ -602,7 +644,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         ..Tool::default()
     });
 
-    vec![create_tool, get_tool, update_tool, remove_tool, timeline_tool]
+    vec![create_tool, get_tool, describe_tool, update_tool, remove_tool, timeline_tool]
 }
 
 const TIMELINE_DESCRIPTION: &str = "What happened on a Record, newest first: message, call, note, task, appointment, payment, document, field-change, review, review-request, link-click, page-view, opportunity, tag, form. Filter by types.";

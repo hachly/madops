@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub(crate) mod direct;
-mod google;
+pub(crate) mod google;
 mod media;
 mod prompt;
 mod reply;
@@ -18,12 +18,14 @@ use madops_base::error::Error;
 use madops_base::js::js_keys;
 use madops_base::json::stringify;
 use madops_base::seams::declared::platform::{RelayProvider, relay_link};
-use madops_base::seams::relay::{RelayError, Seam, SeamOptions, SeamRules, define_seam, relay_connector_of, relay_seam};
+use madops_base::seams::relay::{LONG_ANSWER_LIMIT, RelayError, Seam, SeamOptions, SeamRules, define_seam, relay_connector_of, relay_seam};
 use serde_json::{Map, Value, json};
+
+pub(crate) use prompt::{is_audio, reads};
 
 use crate::ports::{MODEL_FAILURES, ModelError, ModelPort, ModelReply, ModelRequest, PortError, PortInfo};
 
-pub static MODEL_SEAM: LazyLock<Seam> = LazyLock::new(|| define_seam("ai.model", &["generate"], SeamRules::default()));
+pub static MODEL_SEAM: LazyLock<Seam> = LazyLock::new(|| define_seam("ai.model", &["generate"], SeamRules::default()).answers_within(LONG_ANSWER_LIMIT));
 
 const NO_MODEL: &str = "No AI model is set up on this server (MADOS_RELAY_URL or VERTEX_PROJECT).";
 const NO_CUSTOMER_KEY: &str = "Our own provider takes no customer key.";
@@ -59,7 +61,7 @@ impl ModelPort for RelayModel {
                 let code = failure.code.as_deref().filter(|c| MODEL_FAILURES.contains(c)).unwrap_or("rejected");
                 PortError::Model(ModelError::new(code, failure.message))
             }
-            RelayError::Uncertain { message } => PortError::Model(ModelError::new("timeout", message)),
+            RelayError::Uncertain { message, .. } => PortError::Model(ModelError::new("timeout", message)),
             RelayError::Refusal { reason, .. } => PortError::Model(ModelError::ours("rejected", reason)),
             RelayError::Other(message) => PortError::Other(Error::other(message)),
         })
@@ -101,7 +103,6 @@ impl ModelPort for EitherModel {
     }
 }
 
-/// The model when this server has neither a relay nor a Vertex project: every use fails.
 pub struct NoModel;
 
 #[async_trait]

@@ -5,7 +5,6 @@
 import {
   Badge,
   Button,
-  EmptyState,
   Icon,
   Label,
   Menu,
@@ -20,41 +19,42 @@ import {
   TabsList,
   TabsTrigger,
 } from '@mados/ui';
-import { Link, useBlocker, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowLeft, ChevronDown, FlaskConical, History, Redo2, Undo2, Workflow as WorkflowIcon } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { ArrowLeft, ChevronDown, FlaskConical, History, Redo2, Undo2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { track } from '../../api/analytics.ts';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { useAllowed } from '../../api/boot.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { useAttentionFix } from '../../shell/attention.tsx';
-import { useToast } from '../../shell/toasts.tsx';
+import { useToast, type ToastMessage } from '../../shell/toasts.tsx';
 import type { WorkflowSearch } from '../search.ts';
 import { WorkflowCanvas, type CanvasActions, type StatsPeriod } from './canvas.tsx';
 import { useCanvasCommands } from './canvas-menu.tsx';
-import { branchOf, insertBefore, insertSteps, placeKey, removeBranch, removeStep, removeTrigger, replaceStep, replaceTrigger, takenKeys, type Place } from './graph.ts';
-import { deleteQuestion, stepNames, stepsGoneWith, useConfirm, type Question } from './confirm.tsx';
+import { insertBefore, insertSteps, placeKey, removeBranch, removeTrigger, replaceStep, replaceTrigger, type Place } from './graph.ts';
+import { deleteQuestion, insideWords, stepNames, stepsGoneWith, unpublishQuestion, useConfirm, type Question } from './confirm.tsx';
 import { problemWords, withStepNames } from './forms/preset-problems.ts';
 import { EnrollmentsTab, LogsTab, VersionsSheet } from './history.tsx';
 import { NotesPanel, type NotesChange } from './notes.tsx';
 import { ActionPicker, TriggerPicker, type TriggerPick } from './picker-panel.tsx';
+import { typeName } from './send-windows.tsx';
 import { SettingsTab } from './settings-tab.tsx';
 import { TestPanel } from './test-panel.tsx';
 import { StepPanel, TriggerPanel } from './step-panel.tsx';
 import { stepNeeds, triggerNeeds } from './needs.ts';
-import { STEP_CHOICES, STEP_KINDS, kindWords, nameOf, newKey, stepsOf, type StepChoice } from './steps.ts';
+import { STEP_CHOICES, STEP_KINDS, kindWords, nameOf, newId, stepsOf, type StepChoice } from './steps.ts';
 import { ASKED_MOST, askedKinds, useTriggerKinds } from './trigger-kinds.ts';
+import { SETTINGS } from './rebase.ts';
 import { diff, useDraft, type Check, type Draft } from './use-draft.ts';
-import { STATUS_TONE, type Trigger, type Workflow, type WorkflowNotes } from './types.ts';
+import { STATUS_TONE, type Inside, type Trigger, type Workflow, type WorkflowNotes } from './types.ts';
 
-const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
-
-const TAB = 'outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
+const TAB = 'whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
 
 export function WorkflowScreen() {
   const { workflowId } = useParams({ strict: false });
@@ -97,28 +97,30 @@ function WorkflowLoader({ id }: { id: string }) {
   return <Editor initial={first} access={access} />;
 }
 
-function stepOfFix(url: string | null, workflowId: string): string | null {
+function placeOfFix(url: string | null, workflowId: string, param: 'step' | 'tab'): string | null {
   if (!url) return null;
   const at = new URL(url, window.location.origin);
-  return at.pathname.endsWith(`/workflows/${workflowId}`) ? at.searchParams.get('step') : null;
+  return at.pathname.endsWith(`/workflows/${workflowId}`) ? at.searchParams.get(param) : null;
 }
 
-const CLEARED_BY_PUBLISH = new Set(['workflow-task-no-owner', 'workflow-step-stopped', 'workflow-right-lost']);
+const CLEARED_BY_PUBLISH = new Set(['workflow-step-failed', 'workflow-let-in-once', 'workflow-message-without']);
 
 type AttentionItem = ToolOutput<'needs-attention.list'>['items'][number];
 const shownAs = (item: AttentionItem) => `${item.id}@${item.createdAt}`;
 
 function WorkflowAttention({ items, onStep, onPublish }: { items: readonly AttentionItem[]; onStep: (stepId: string) => void; onPublish: () => void }) {
-  const { busy, fix } = useAttentionFix();
+  const { busy, fix, question } = useAttentionFix();
   if (items.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 border-b border-border px-4 py-2" data-testid="workflow-attention">
+      {question}
       {items.map((item) => {
-        const stepId = item.about ? stepOfFix(item.fix.url, item.about.id) : null;
-        const run = stepId ? () => onStep(stepId) : item.fix.tool === 'workflows.publish' ? onPublish : item.fix.tool ? () => void fix(item) : null;
+        const stepId = item.about ? placeOfFix(item.fix.url, item.about.id, 'step') : null;
+        const tab = item.about ? placeOfFix(item.fix.url, item.about.id, 'tab') : null;
+        const run = stepId && !tab ? () => onStep(stepId) : item.fix.tool === 'workflows.publish' ? onPublish : tab || item.fix.tool ? () => void fix(item) : null;
         const action = run ? (
-          <Button size="sm" variant="secondary" disabled={busy === item.id} onClick={run}>
-            {item.fix.label}
+          <Button size="sm" variant="secondary" className="max-w-full" disabled={busy === item.id} onClick={run}>
+            <span className="truncate">{item.fix.label}</span>
           </Button>
         ) : undefined;
         return <Notice key={item.id} tone="warning" title={item.title} description={item.detail} action={action} data-kind={item.kind} />;
@@ -131,6 +133,7 @@ const SAVE_WORDS: Readonly<Record<Draft['state'], MessageKey>> = {
   saved: 'automation.save.saved',
   saving: 'automation.save.saving',
   held: 'automation.save.held',
+  clash: 'automation.save.clash',
   refused: 'automation.panel.notSaved',
   offline: 'automation.save.offline',
 };
@@ -145,6 +148,8 @@ function SaveStatus({ draft }: { draft: Draft }) {
   );
 }
 
+const SAVE_WAIT_MS = 2_000;
+
 function Editor({ initial, access }: { initial: Workflow; access: CanvasActions['editAccess'] }) {
   const { t, format } = useApp();
   const api = useApi();
@@ -152,11 +157,20 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
   const draft = useDraft(initial);
   const { workflow, definition } = draft;
   const { subAccountId, accountScope } = api;
-  const leaving = () => {
-    draft.flush();
-    return draft.unsaved();
-  };
-  const blocker = useBlocker({ shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && leaving(), enableBeforeUnload: leaving, withResolver: true });
+  const guard = useLeaveGuard(
+    async () => {
+      await Promise.race([draft.finish(), new Promise((resolve) => window.setTimeout(resolve, SAVE_WAIT_MS))]);
+      return draft.unsaved();
+    },
+    {
+      closing: () => {
+        draft.flush();
+        return draft.unsaved();
+      },
+      settled: draft.state === 'saved',
+      description: draft.held.size > 0 ? t('automation.editor.leaveHeld', { count: draft.held.size }) : undefined,
+    },
+  );
   const kinds = useTriggerKinds(definition.triggers.map((tr) => tr.kind));
   const stepFields = useToolQuery('workflows.steps.list', { kinds: STEP_KINDS });
   const asked = askedKinds(definition.triggers.map((tr) => tr.kind)).join(' ');
@@ -169,7 +183,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
       const kind = String(item['kind']);
       if (part === 'step') return stepsRead ? stepNeeds(fields.get(kind), item, required) : null;
       const spec = kinds.find((k) => k.kind === kind);
-      if (spec && spec.module !== '') return triggerNeeds(spec, item['options'] as Readonly<Record<string, unknown>> | undefined, required);
+      if (spec && spec.module !== '') return triggerNeeds(spec, item, required);
       return spec && (full.has(kind) || full.size < ASKED_MOST) ? null : [];
     };
   }, [stepFields.data, stepFields.error, kinds, asked, required]);
@@ -185,14 +199,15 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
   const tab = search.tab ?? 'builder';
   const setTab = (next: string) => {
     const to = (['builder', 'settings', 'history', 'logs'] as const).find((x) => x === next);
-    if (!to || to === tab) return;
-    const search = { tab: to };
-    if (accountScope) void navigate({ to: '/agency/workflows/$workflowId', params: { workflowId: workflow.id }, search });
-    else void navigate({ to: '/s/$subAccountId/automation/workflows/$workflowId', params: { subAccountId, workflowId: workflow.id }, search });
+    if (to && to !== tab) show({ tab: to });
+  };
+  const show = (search: WorkflowSearch, replace = false) => {
+    if (accountScope) void navigate({ to: '/agency/workflows/$workflowId', params: { workflowId: workflow.id }, search, replace });
+    else void navigate({ to: '/s/$subAccountId/automation/workflows/$workflowId', params: { subAccountId, workflowId: workflow.id }, search, replace });
   };
   const [statsOn, setStatsOn] = useState(false);
   const [statsPeriod, setStatsPeriod] = useState<StatsPeriod>('30');
-  const [historyStep, setHistoryStep] = useState<string | null>(null);
+  const [historyStep, setHistoryStep] = useState<string | null>(search.tab === 'history' ? (search.step ?? null) : null);
   const [today] = useState(() => Date.now());
   const stats = useToolQuery(
     'workflows.stats.get',
@@ -228,11 +243,20 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     }
     return map;
   }, [validation.data, definition, t]);
+  const warnings = useMemo(() => {
+    const map = new Map<string, { message: string; note?: true }>();
+    for (const w of validation.data?.warnings ?? []) {
+      const id = w.stepId ?? w.triggerId;
+      if (id && (!map.has(id) || map.get(id)?.note)) map.set(id, { ...w, message: withStepNames(definition, w.message, t) });
+    }
+    return map;
+  }, [validation.data, definition, t]);
+  const marks = useMemo(() => new Map([...[...warnings].flatMap(([id, w]) => (w.note ? [] : [[id, w.message] as const])), ...problems]), [warnings, problems]);
   const unsaved = draft.held;
 
   const add = useCallback(
     (place: Place, choice: StepChoice) => {
-      const made = stepsOf(choice, takenKeys(draft.definition), api.session.userId);
+      const made = stepsOf(choice, api.session.userId);
       const id = made[0]?.id;
       if (id === undefined) return;
       draft.edit((def) => insertSteps(def, place, made));
@@ -282,8 +306,8 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     setPicker({ kind: 'trigger' });
   };
   const chooseTrigger = (chosen: TriggerPick) => {
-    const id = newKey('trigger', takenKeys(draft.definition));
-    const start = draft.definition.triggers[0]?.start ?? draft.definition.steps[0]?.id ?? null;
+    const id = newId('trigger');
+    const { start } = draft.definition.triggers[0] ?? { start: draft.definition.steps[0]?.id ?? null };
     const made: Trigger = { id, kind: chosen.kind, options: chosen.options, filter: null, start };
     draft.edit((def) => ({ ...def, triggers: [...def.triggers, made] }));
     open(id);
@@ -307,7 +331,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     add,
     pick,
     focus,
-    errors: (validation.data?.problems ?? []).map((p) => {
+    errors: (validation.data?.problems ?? []).filter((p) => p.path !== 'definition.steps').map((p) => {
       const id = p.stepId ?? p.triggerId ?? null;
       const at = definition.steps.find((s) => s.id === id);
       const where = at ? at.name || t(kindWords(at)) : id && definition.triggers.some((tr) => tr.id === id) ? t('automation.editor.trigger') : t('automation.editor.settings');
@@ -317,7 +341,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     copyTrigger: (id) => {
       const from = draft.definition.triggers.find((tr) => tr.id === id);
       if (!from || readOnly) return;
-      const copy: Trigger = { ...structuredClone(from), id: newKey('trigger', takenKeys(draft.definition)) };
+      const copy: Trigger = { ...structuredClone(from), id: newId('trigger') };
       draft.edit((def) => ({ ...def, triggers: [...def.triggers.flatMap((tr) => (tr.id === id ? [tr, copy] : [tr]))] }));
       open(copy.id);
     },
@@ -333,7 +357,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     openStep: open,
     openTrigger: open,
     selected,
-    problems,
+    problems: marks,
     unsaved,
     triggerKinds: kinds,
     readOnly,
@@ -364,12 +388,18 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     },
   };
 
+  const published = (said: string, inside: Inside | undefined): ToastMessage => ({
+    message: insideWords(said, inside, t),
+    ...(inside && inside.stepGone + inside.midStep > 0 ? { actionLabel: t('automation.editor.publishedWho'), onAction: () => show({ tab: 'history', behind: true }) } : {}),
+  });
+
   const lifecycle = async (tool: string, done: MessageKey) => {
     setPublishProblems([]);
-    if (tool === 'workflows.unpublish' && !(await confirm.ask(unpublishQuestion()))) return;
+    const sure = tool === 'workflows.unpublish' ? await confirm.ask(unpublishQuestion(t('automation.confirm.unpublish.title', { name: workflow.name }), workflow.status === 'paused', workflow.counts.active, { t, format })) : null;
+    if (sure === false) return;
     if (tool === 'workflows.drafts.discard' && !(await confirm.ask(await discardQuestion()))) return;
     try {
-      const { data, entryId } = await api.changeNamed<Workflow | { workflow: Workflow }>(tool, { id: workflow.id });
+      const { data, entryId } = await api.changeNamed<Workflow | { workflow: Workflow; inside?: Inside }>(tool, { id: workflow.id, ...(sure === true ? { stop: true } : {}) });
       draft.replace('workflow' in data ? data.workflow : data, tool === 'workflows.drafts.discard');
       if (tool === 'workflows.drafts.discard' && entryId) draft.remember(entryId);
       api.cache.invalidate('workflows.versions.list', 'workflows.list', 'needs-attention.list');
@@ -377,7 +407,8 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
         setCleared(new Set(workflowAttention.filter((item) => CLEARED_BY_PUBLISH.has(item.kind)).map(shownAs)));
         track('workflow.published', { from: 'editor' });
       }
-      toast({ message: t(done) });
+      const inside = 'workflow' in data ? data.inside : undefined;
+      toast(published(inside ? '' : t(done), inside));
     } catch (caught) {
       const error = errorOf(caught);
       if (tool === 'workflows.publish' && error.code === 'invalid_input' && error.body.fields?.length) setPublishProblems(error.body.fields.map((f) => problemWords(definition, f, t)));
@@ -385,51 +416,63 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
     }
   };
 
-  const active = workflow.counts.active;
   const reload = async () => {
     if (draft.unsaved() && !(await confirm.ask({ title: t('automation.confirm.reload.title'), description: t('automation.confirm.reload.description'), confirm: t('automation.editor.reload') }))) return;
     await draft.reload();
   };
   const andUnsaved = (said: string) => (draft.unsaved() ? `${said} ${t('automation.confirm.unsavedGo')}` : said);
-  const unpublishQuestion = (): Question => ({
-    title: t('automation.confirm.unpublish.title', { name: workflow.name }),
-    ...(active > 0 ? { description: t('automation.confirm.unpublish.active', { count: active, number: format.number(active) }) } : {}),
-    confirm: t('automation.editor.unpublish'),
-  });
   const discardQuestion = async (): Promise<Question> => {
     const live = workflow.liveVersion === null ? null : await api.call('workflows.versions.get', { workflowId: workflow.id, number: workflow.liveVersion }).catch(() => null);
     const changed = live ? diff(live.definition, definition) : null;
     const ids = changed ? [...(changed.steps ?? []).map((s) => s.id), ...(changed.triggers ?? []).map((tr) => tr.id)] : [];
     const removed = (changed?.removeSteps?.length ?? 0) + (changed?.removeTriggers?.length ?? 0);
     const count = ids.length + removed;
+    const goes =
+      count === 0
+        ? t('automation.confirm.discard.some', { number: workflow.liveVersion ?? 0 })
+        : t('automation.confirm.discard.description', { count, number: workflow.liveVersion ?? 0, steps: ids.length > 0 ? stepNames(definition, ids, t, format.list) : t('automation.confirm.discard.deleted', { count: removed }) });
+    const type = workflow.publishedType;
     return {
       title: t('automation.confirm.discard.title'),
-      description: andUnsaved(
-        count === 0
-          ? t('automation.confirm.discard.some', { number: workflow.liveVersion ?? 0 })
-          : t('automation.confirm.discard.description', { count, number: workflow.liveVersion ?? 0, steps: ids.length > 0 ? stepNames(definition, ids, t, format.list) : t('automation.confirm.discard.deleted', { count: removed }) }),
-      ),
+      description: andUnsaved(type && type !== workflow.type ? `${goes} ${t('automation.confirm.discard.type', { type: typeName(type, t) })}` : goes),
       confirm: t('automation.editor.discard'),
     };
   };
 
+  const clash = draft.clash;
+  const settleClash = (keep: 'mine' | 'theirs') => {
+    setPublishProblems([]);
+    draft.settle(keep);
+  };
+
   const [mergeWarnings, setMergeWarnings] = useState<string[]>([]);
+  const [missing, setMissing] = useState<{ stepId: string | null; message: string }[]>([]);
   const publish = async (anyway = false) => {
-    draft.flush();
     setMergeWarnings([]);
-    if (draft.held.size > 0) {
-      setPublishProblems([...draft.held.keys()].map((id) => t('automation.editor.unfinished', { name: nameOf(definition, id, t) ?? t('automation.editor.trigger') })));
+    setMissing([]);
+    const { clash, held, unsent } = await draft.finish();
+    if (clash) {
+      setPublishProblems([t('automation.editor.clash.first')]);
       return;
     }
-    if (!anyway) {
-      const checked = await api.call('workflows.validate', { id: workflow.id }).catch(() => null);
-      const warnings = checked?.warnings ?? [];
-      if (warnings.length > 0 && checked?.problems.length === 0) {
-        setMergeWarnings(warnings.map((w) => withStepNames(definition, w.message, t)));
-        return;
-      }
+    if (held.length > 0) {
+      setPublishProblems(held.map((id) => t('automation.editor.unfinished', { name: nameOf(definition, id, t) ?? t('automation.editor.trigger') })));
+      return;
+    }
+    if (unsent) return;
+    const checked = await api.call('workflows.validate', { id: workflow.id }).catch(errorOf);
+    if (checked instanceof Error) {
+      setPublishProblems([checked.message]);
+      return;
+    }
+    const found = checked.problems.length === 0 ? checked.warnings.map((w) => ({ ...w, message: withStepNames(definition, w.message, t) })) : [];
+    const asks = found.filter((w) => w.note !== true);
+    if (!anyway && asks.length > 0) {
+      setMergeWarnings(asks.map((w) => w.message));
+      return;
     }
     await lifecycle('workflows.publish', 'automation.editor.published');
+    setMissing(found.filter((w) => w.note === true));
   };
 
   const step = definition.steps.find((s) => s.id === selected);
@@ -442,7 +485,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="workflow-editor" data-read-only={readOnly ? 'true' : undefined}>
       <header className="flex min-h-pane-header shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2 md:flex-nowrap md:py-0">
-        <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 md:flex-1 md:basis-auto md:flex-nowrap">
+        <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 md:basis-auto md:flex-nowrap">
           <Button asChild size="icon-sm" variant="ghost" aria-label={t('automation.editor.back')}>
             <Link {...(accountScope ? { to: '/agency/workflows' as const } : { to: '/s/$subAccountId/automation' as const, params: { subAccountId } })}>
               <Icon icon={ArrowLeft} size="sm" className="rtl:-scale-x-100" />
@@ -456,8 +499,8 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
           </Badge>
           {workflow.liveVersion !== null ? <Badge>{t('automation.editor.liveVersion', { number: workflow.liveVersion })}</Badge> : null}
           {workflow.hasDraftChanges && workflow.liveVersion !== null ? <Badge tone="warning">{t('automation.editor.draftChanges')}</Badge> : null}
-          <SaveStatus draft={draft} />
         </div>
+        <SaveStatus draft={draft} />
         <div className="ms-auto flex flex-wrap items-center gap-2 md:flex-nowrap">
           <Button size="sm" variant="ghost" onClick={() => setVersions(true)} data-testid="open-versions">
             <Icon icon={History} size="sm" />
@@ -495,20 +538,25 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
           </Menu>
         </div>
       </header>
-      {blocker.status === 'blocked' ? (
+      {guard.question}
+      {clash ? (
         <div className="border-b border-border px-4 py-2">
           <Notice
             tone="warning"
-            title={t('automation.editor.leaveTitle')}
-            description={draft.held.size > 0 ? t('automation.editor.leaveHeld', { count: draft.held.size }) : t('automation.editor.leaveSaving')}
-            data-testid="leave-question"
+            title={
+              clash.length === 0
+                ? t('automation.editor.clash.all')
+                : t('automation.editor.clash.title', { count: clash.length, names: format.list(clash.map((id) => (id === SETTINGS ? t('automation.tab.settings') : (nameOf(definition, id, t) ?? t('automation.editor.trigger'))))) })
+            }
+            description={t(clash.length === 0 ? 'automation.editor.clash.allHint' : 'automation.editor.clash.hint')}
+            data-testid="clash"
             action={
               <div className="flex gap-2">
-                <Button size="sm" variant="ghost" onClick={() => blocker.reset?.()} data-testid="leave-stay">
-                  {t('automation.editor.stay')}
+                <Button size="sm" variant="ghost" onClick={() => settleClash('theirs')} data-testid="clash-theirs">
+                  {t('automation.editor.clash.theirs')}
                 </Button>
-                <Button size="sm" variant="danger" onClick={() => blocker.proceed?.()} data-testid="leave-go">
-                  {t('automation.editor.leave')}
+                <Button size="sm" variant="secondary" onClick={() => settleClash('mine')} data-testid="clash-mine">
+                  {t('automation.editor.clash.mine')}
                 </Button>
               </div>
             }
@@ -525,7 +573,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
         <div className="border-b border-border px-4 py-2">
           <Notice
             tone="warning"
-            title={t('automation.editor.mergeWarnings')}
+            title={t('automation.editor.warnings')}
             description={mergeWarnings.join(' ')}
             data-testid="publish-warnings"
             action={
@@ -541,6 +589,25 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
           />
         </div>
       ) : null}
+      {missing[0] ? (
+        <div className="border-b border-border px-4 py-2">
+          <Notice
+            title={t('automation.editor.noFallback')}
+            description={missing.map((note) => note.message).join(' ')}
+            data-testid="publish-notes"
+            action={
+              <div className="flex gap-2">
+                <Button size="sm" variant="ghost" onClick={() => setMissing([])}>
+                  {t('shared.mergeFields.dismiss')}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => missing[0]?.stepId && find(missing[0].stepId)}>
+                  {t('automation.editor.addFallback')}
+                </Button>
+              </div>
+            }
+          />
+        </div>
+      ) : null}
       {draft.error && !draft.error.fieldMessage('name') ? (
         <div className="border-b border-border px-4 py-2">
           <Notice
@@ -549,7 +616,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
             description={draft.error.message}
             data-testid="save-error"
             action={
-              draft.error.code === 'invalid_input' ? undefined : draft.error.code === 'network' || draft.error.code === 'internal' ? (
+              draft.error.code === 'invalid_input' ? undefined : ['network', 'internal', 'operation_in_progress'].includes(draft.error.code) ? (
                 <Button size="sm" onClick={draft.retry} data-testid="save-retry">
                   {t('records.retry')}
                 </Button>
@@ -564,7 +631,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
       ) : null}
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-end gap-x-3 gap-y-1 border-b border-border px-4">
-          <TabsList aria-label={t('automation.editor.tabs')} className="border-b-0">
+          <TabsList aria-label={t('automation.editor.tabs')} className="max-w-full overflow-x-auto border-b-0">
             <TabsTrigger value="builder" className={TAB}>{t('automation.tab.builder')}</TabsTrigger>
             <TabsTrigger value="settings" className={TAB}>{t('automation.tab.settings')}</TabsTrigger>
             <TabsTrigger value="history" className={TAB}>{t('automation.tab.history')}</TabsTrigger>
@@ -605,31 +672,24 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
           {testing ? <TestPanel workflow={workflow} definition={definition} onClose={() => setTesting(false)} /> : null}
           {step ? (
             <StepPanel
-              key={step.id}
+              key={`${step.id}:${draft.adopted.get(step.id) ?? 0}`}
               step={step}
               definition={definition}
               workflowId={workflow.id}
               readOnly={readOnly || (draft.state === 'saving' && !workflow.draft.steps.some((s) => s.id === step.id) && !unsaved.has(step.id))}
               refusal={unsaved.get(step.id) ?? null}
               problem={problems.get(step.id) ?? null}
+              warning={warnings.get(step.id) ?? null}
               onChange={(next, soon) => draft.edit((def) => replaceStep(def, next), soon ? { soon } : {})}
               onInsertBefore={(choiceId) => {
                 const choice = STEP_CHOICES.find((c) => c.id === choiceId);
-                const made = choice ? stepsOf(choice, takenKeys(draft.definition), api.session.userId)[0] : undefined;
+                const made = choice ? stepsOf(choice, api.session.userId)[0] : undefined;
                 if (!made || readOnly) return null;
                 draft.edit((def) => insertBefore(def, step.id, made));
                 return made.id;
               }}
               onLeave={draft.flush}
-              onDelete={() => {
-                const gone = branchOf(definition, step.id);
-                const go = () => {
-                  draft.edit((def) => removeStep(def, step.id));
-                  setSelected(null);
-                };
-                if (gone.size <= 1) go();
-                else void confirm.ask(deleteQuestion(definition, gone, t, format.list)).then((yes) => (yes ? go() : undefined));
-              }}
+              onDelete={() => commands.remove([step.id])}
               onRemoveBranch={(branchId, change, asked) => {
                 const go = () =>
                   draft.edit((def) => {
@@ -639,7 +699,7 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
                   });
                 const gone = asked ? [] : stepsGoneWith(definition, step.id, [branchId]);
                 if (gone.length === 0) go();
-                else void confirm.ask(deleteQuestion(definition, new Set(gone), t, format.list)).then((yes) => (yes ? go() : undefined));
+                else void confirm.ask(deleteQuestion(definition, gone, t, format.list)).then((yes) => (yes ? go() : undefined));
               }}
               onClose={() => setSelected(null)}
               note={{ text: notes.steps[step.id] ?? null, onSave: (text) => saveNotes({ steps: { [step.id]: text } }) }}
@@ -660,12 +720,13 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
           {notesOpen ? <NotesPanel notes={notes} definition={definition} readOnly={readOnly} onSave={saveNotes} onClose={() => setNotesOpen(false)} /> : null}
           {trigger ? (
             <TriggerPanel
-              key={trigger.id}
+              key={`${trigger.id}:${draft.adopted.get(trigger.id) ?? 0}`}
               trigger={trigger}
               kinds={kinds}
               readOnly={readOnly}
               refusal={unsaved.get(trigger.id) ?? null}
               problem={problems.get(trigger.id) ?? null}
+              warning={warnings.get(trigger.id)?.message ?? null}
               definition={definition}
               publishedAt={(workflow.status === 'published' || workflow.status === 'paused') && !workflow.hasDraftChanges ? (workflow.lastPublished?.publishedAt ?? null) : null}
               onChange={(next, soon) => draft.edit((def) => replaceTrigger(def, next), soon ? { soon } : {})}
@@ -682,29 +743,18 @@ function Editor({ initial, access }: { initial: Workflow; access: CanvasActions[
           <SettingsTab draft={draft} notes={notes} onSaveNotes={saveNotes} readOnly={readOnly} />
         </TabsContent>
         <TabsContent value="history" className="min-h-0 flex-1 overflow-y-auto">
-          {tab === 'history' ? <EnrollmentsTab workflow={workflow} definition={definition} step={historyStep} onClearStep={() => setHistoryStep(null)} /> : null}
+          {tab === 'history' ? <EnrollmentsTab key={search.behind ? 'behind' : 'all'} workflow={workflow} definition={definition} step={historyStep} behind={search.behind === true} onClearStep={() => setHistoryStep(null)} /> : null}
         </TabsContent>
         <TabsContent value="logs" className="min-h-0 flex-1 overflow-y-auto">
-          {tab === 'logs' ? <LogsTab workflow={workflow} definition={definition} initial={{ stepId: search.step, outcome: search.outcome }} /> : null}
+          {tab === 'logs' ? <LogsTab key={`${search.step ?? ''} ${search.outcome ?? ''}`} workflow={workflow} definition={definition} initial={{ stepId: search.step, outcome: search.outcome, run: search.run }} onRunClosed={() => show({ ...search, run: undefined }, true)} /> : null}
         </TabsContent>
       </Tabs>
-      <VersionsSheet open={versions} workflow={workflow} unsaved={draft.unsaved} onClose={() => setVersions(false)} onReplace={(w) => draft.replace(w, true)} />
+      <VersionsSheet open={versions} workflow={workflow} unsaved={draft.unsaved} published={published} onClose={() => setVersions(false)} onReplace={(w, entryId) => {
+        draft.replace(w, true);
+        if (entryId) draft.remember(entryId);
+        else draft.forget();
+      }} />
       {confirm.dialog}
     </div>
-  );
-}
-
-export function NoWorkflows({ onCreate }: { onCreate: () => void }) {
-  const { t } = useApp();
-  return (
-    <EmptyState
-      icon={WorkflowIcon}
-      title={t('automation.list.empty')}
-      action={
-        <Button variant="primary" onClick={onCreate}>
-          {t('automation.list.create')}
-        </Button>
-      }
-    />
   );
 }

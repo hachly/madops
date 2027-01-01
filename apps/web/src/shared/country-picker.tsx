@@ -82,12 +82,10 @@ export interface CountriesPickerProps {
   value: readonly string[];
   onChange: (codes: string[]) => void;
   empty: string;
-  label?: string;
   testId?: string;
-  disabled?: boolean;
 }
 
-export function CountriesPicker({ id, value, onChange, empty, label, testId, disabled }: CountriesPickerProps) {
+export function CountriesPicker({ id, value, onChange, empty, testId }: CountriesPickerProps) {
   const { t } = useApp();
   const name = useCountryName();
   const every = useCountries();
@@ -101,13 +99,12 @@ export function CountriesPicker({ id, value, onChange, empty, label, testId, dis
         options={options}
         value={null}
         onValueChange={(code) => (code ? onChange([...value, code]) : undefined)}
-        {...(disabled === undefined ? {} : { disabled })}
-        text={{ label: label ?? t('shared.country.label'), placeholder: t('shared.country.add'), search: t('shared.country.search'), empty: t('shared.country.none') }}
+        text={{ label: t('shared.country.label'), placeholder: t('shared.country.add'), search: t('shared.country.search'), empty: t('shared.country.none') }}
       />
       <div className="flex flex-wrap gap-1.5" data-testid={testId ? `${testId}-chosen` : undefined}>
         {value.length === 0 ? <span className="text-small text-text-muted">{empty}</span> : null}
         {value.map((code) => (
-          <Tag key={code} {...(disabled ? {} : { removeLabel: t('shared.country.remove', { name: name(code) }), onRemove: () => onChange(value.filter((c) => c !== code)) })}>
+          <Tag key={code} removeLabel={t('shared.country.remove', { name: name(code) })} onRemove={() => onChange(value.filter((c) => c !== code))}>
             {name(code)}
           </Tag>
         ))}

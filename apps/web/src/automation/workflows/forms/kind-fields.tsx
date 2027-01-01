@@ -6,6 +6,7 @@ import type { ComponentType } from 'react';
 import { choiceIdOf } from '../steps.ts';
 import { AppointmentNoteForm, BookingLinkForm, ConversationForm, DndForm, FindOpportunityForm, LogCallForm, VerifyEmailForm } from './actions.tsx';
 import { AiForm } from './ai.tsx';
+import { AnswerAgentForm } from './agent-tool.tsx';
 import { CopyContactForm, AssignForm, DeleteForm, ManualActionForm, NoteForm, NotifyForm, TagsForm, TaskForm, UpdateForm, WorkflowForm } from './contact.tsx';
 import { CodeForm, ToolForm, WebhookForm } from './developer.tsx';
 import type { FormProps } from './fields.tsx';
@@ -13,7 +14,10 @@ import { DripForm } from './drip.tsx';
 import { IfElseForm } from './if-else.tsx';
 import { FormatterForm, GoalForm, GotoForm, RouterForm } from './logic.tsx';
 import { AbTestForm, AffiliateForm, AiCallForm, AppActionForm, ApprovalForm, BadgeForm, CallForm, ChannelAccessForm, ChannelWindowForm, ChargeForm, CommentReplyForm, FindCreateForm, InteractiveForm, InvoiceForm, LoopForm, OfferForm, PhoneMenuForm, ReviewRequestForm, VoicemailDropForm } from './more.tsx';
-import { AdConversionForm, AiRepliesForm, CertificateForm, DocumentForm, DocumentSendForm, CommentForm, CustomValueForm, EngagementScoreForm, LinkRecordsForm, MergeContactsForm, OpportunityFollowersForm, OpportunityMoveForm, OpportunityOwnerForm, OpportunityRemoveForm, OpportunityStatusForm, OpportunityUpdateForm, PointsForm, SlackPostForm } from './presets.tsx';
+import { AsanaProjectForm, AsanaTaskForm } from './asana.tsx';
+import { BasecampProjectForm, BasecampTodoForm } from './basecamp.tsx';
+import { NotionPageForm } from './notion-page.tsx';
+import { AdConversionForm, AiRepliesForm, CertificateForm, DocumentForm, DocumentSendForm, CommentForm, CustomValueForm, DiscordPostForm, EngagementScoreForm, LinearIssueForm, LinkRecordsForm, MergeContactsForm, OpportunityFollowersForm, OpportunityMoveForm, OpportunityOwnerForm, OpportunityRemoveForm, OpportunityStatusForm, OpportunityUpdateForm, PointsForm, SlackPostForm } from './presets.tsx';
 import { AppointmentForm, OpportunityForm } from './sales.tsx';
 import { SendForm } from './send.tsx';
 import { WaitForm } from './wait.tsx';
@@ -37,6 +41,7 @@ const FORMS: Readonly<Record<string, ComponentType<FormProps>>> = {
   webhook: WebhookForm,
   code: CodeForm,
   ai: AiForm,
+  'answer-agent': AnswerAgentForm,
   tool: ToolForm,
   delete: DeleteForm,
   opportunity: OpportunityForm,
@@ -92,6 +97,13 @@ const PRESET_FORMS: Readonly<Record<string, ComponentType<FormProps>>> = {
   'ai-replies': AiRepliesForm,
   'internal-comment': CommentForm,
   'slack-post': SlackPostForm,
+  'asana-project': AsanaProjectForm,
+  'asana-task': AsanaTaskForm,
+  'basecamp-project': BasecampProjectForm,
+  'basecamp-todo': BasecampTodoForm,
+  'linear-issue': LinearIssueForm,
+  'notion-page': NotionPageForm,
+  'discord-post': DiscordPostForm,
   'send-document': DocumentForm,
   'send-document-send': DocumentSendForm,
 };

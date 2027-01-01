@@ -115,7 +115,7 @@ export function CoursesPart({ subAccountId }: { subAccountId: string }) {
         testId="courses"
       >
         {(d) => (
-          <Table data-testid="courses-table">
+          <Table phone={[1, 2, 5]} data-testid="courses-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('portal.course.name')}</TableHead>

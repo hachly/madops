@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import type {
-  ICredentialTestFunctions,
-  ICredentialsDecrypted,
-  IDataObject,
-  IExecuteFunctions,
-  IHookFunctions,
-  ILoadOptionsFunctions,
-  IN8nHttpFullResponse,
-  INodeCredentialTestResult,
-  INodePropertyOptions,
-} from '../../n8n.ts';
+import {
+  NodeApiError,
+  NodeOperationError,
+  sleep,
+  type IDataObject,
+  type IExecuteFunctions,
+  type IHookFunctions,
+  type ILoadOptionsFunctions,
+  type IN8nHttpFullResponse,
+  type INode,
+  type INodePropertyOptions,
+} from 'n8n-workflow';
+import { apiOf, baseUrlOf } from './address.ts';
 
 export const CREDENTIAL = 'madopsApi';
 
@@ -33,39 +35,30 @@ export interface ToolErrorBody {
   approval?: { id: string; url?: string };
 }
 
-export class MadopsError extends Error {
+export class MadopsError extends NodeApiError {
   readonly code: string;
-  readonly body: ToolErrorBody;
-  constructor(body: ToolErrorBody, status: number) {
-    const fields = (body.fields ?? []).filter((f) => f.message !== body.message).map((f) => `${f.path === '' ? 'the input' : f.path}: ${f.message}`);
-    const parts = [body.message ?? `madOps answered ${status}.`];
-    if (fields.length > 0) parts.push(`Fields at fault: ${fields.join('; ')}.`);
-    if (body.next) parts.push(body.next);
-    if (body.approval) parts.push(`A person must approve this in madOps; once they do, run it again with Approval ID ${body.approval.id}.`);
-    super(parts.join(' '));
-    this.name = 'MadopsError';
+  constructor(node: INode, body: ToolErrorBody, status: number) {
+    const fields = (body.fields ?? []).filter((f) => f.message !== body.message).map((f) => `${f.path === '' ? 'the input' : f.path}: ${f.message.replace(/\.$/, '')}`);
+    const message = [body.message ?? `madOps answered ${status}.`, ...(fields.length > 0 ? [`Fields at fault: ${fields.join('; ')}.`] : [])].join(' ');
+    const next = [
+      ...(body.next ? [body.next] : []),
+      ...(body.approval ? [`A person must approve this in madOps; once they do, run it again with Approval ID ${body.approval.id}.`] : []),
+    ].join(' ');
+    super(node, { ...body }, { message, httpCode: String(status), ...(next ? { description: next } : {}) });
+    if (!next) this.description = null;
     this.code = body.code ?? 'internal';
-    this.body = body;
   }
+}
+
+export function nodeErrorOf(node: INode, error: unknown, itemIndex?: number): NodeApiError | NodeOperationError {
+  const known = error instanceof NodeApiError || error instanceof NodeOperationError ? error : new NodeOperationError(node, error instanceof Error ? error : String(error));
+  if (itemIndex !== undefined) known.context['itemIndex'] = itemIndex;
+  return known;
 }
 
 const RETRY_STATUSES = new Set([502, 503, 504]);
 const RETRIES = 3;
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-export function baseUrlOf(raw: unknown): string {
-  const given = typeof raw === 'string' ? raw.trim() : '';
-  let url: URL;
-  try {
-    url = new URL(given);
-  } catch {
-    throw new Error(`"${given}" is not a web address. Give the app's address, such as https://app.youragency.com, in the madOps API credential.`);
-  }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))) {
-    throw new Error(`${url.href} must start with https:// (http:// only for localhost), so the API key never crosses the network in clear.`);
-  }
-  return url.href.replace(/\/+$/, '');
-}
+const CHECK_ADDRESS = 'Check the App Address in the madOps API credential.';
 
 export function queryString(input: IDataObject): string {
   const params = new URLSearchParams();
@@ -82,8 +75,6 @@ export function queryString(input: IDataObject): string {
   return text ? `?${text}` : '';
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 function parsed(body: unknown): { data?: unknown; error?: ToolErrorBody } | undefined {
   let value = body;
   if (Buffer.isBuffer(value)) value = value.toString('utf8');
@@ -98,14 +89,15 @@ function parsed(body: unknown): { data?: unknown; error?: ToolErrorBody } | unde
 }
 
 export async function callTool(ctx: Caller, tool: string, changes: boolean, input: IDataObject, options: CallOptions = {}): Promise<unknown> {
+  const node = ctx.getNode();
   const credentials = await ctx.getCredentials(CREDENTIAL);
   const base = baseUrlOf(credentials['baseUrl']);
-  const headers: { [name: string]: string } = { accept: 'application/json', authorization: `Bearer ${typeof credentials['apiKey'] === 'string' ? credentials['apiKey'].trim() : ''}` };
+  const headers: { [name: string]: string } = { accept: 'application/json' };
   const fallback = credentials['subAccountId'];
   const subAccountId = options.subAccountId ?? (typeof fallback === 'string' && fallback.trim() ? fallback.trim() : undefined);
   if (subAccountId && !options.accountScope) headers['Sub-Account-Id'] = subAccountId;
   if (options.approvalId) headers['Approval-Id'] = options.approvalId;
-  let url = `${base}/${tool.split('.').join('/')}`;
+  let url = `${apiOf(base)}/${tool.split('.').join('/')}`;
   let body: string | undefined;
   if (changes) {
     headers['Operation-Id'] = options.operationId ?? `n8n.${randomUUID()}`;
@@ -118,7 +110,7 @@ export async function callTool(ctx: Caller, tool: string, changes: boolean, inpu
     if (attempt > 0) await sleep(250 * 2 ** (attempt - 1));
     let response: IN8nHttpFullResponse;
     try {
-      response = await ctx.helpers.httpRequest({
+      response = (await ctx.helpers.httpRequestWithAuthentication.call(ctx, CREDENTIAL, {
         url,
         method: changes ? 'POST' : 'GET',
         headers,
@@ -127,18 +119,16 @@ export async function callTool(ctx: Caller, tool: string, changes: boolean, inpu
         encoding: 'text',
         returnFullResponse: true,
         ignoreHttpStatusErrors: true,
-      });
+      })) as IN8nHttpFullResponse;
     } catch (error) {
       if (attempt < RETRIES) continue;
-      throw new Error(`Could not reach ${base}: ${(error as Error).message}. Check the app's address in the madOps API credential.`, { cause: error });
+      throw new NodeOperationError(node, `Could not reach ${base}: ${(error as Error).message}`, { description: CHECK_ADDRESS });
     }
     const payload = parsed(response.body);
     const busy = response.statusCode === 409 && payload?.error?.code === 'operation_in_progress';
     if ((RETRY_STATUSES.has(response.statusCode) || busy) && attempt < RETRIES) continue;
-    if (payload === undefined) {
-      throw new Error(`${base} answered ${response.statusCode} with something other than madOps's API. Check the app's address in the madOps API credential.`);
-    }
-    if (response.statusCode >= 400 || payload.error) throw new MadopsError(payload.error ?? { message: `madOps answered ${response.statusCode}.` }, response.statusCode);
+    if (payload === undefined) throw new NodeOperationError(node, `${base} answered ${response.statusCode} with something other than madOps's API`, { description: CHECK_ADDRESS });
+    if (response.statusCode >= 400 || payload.error) throw new MadopsError(node, payload.error ?? {}, response.statusCode);
     return payload.data;
   }
 }
@@ -146,7 +136,7 @@ export async function callTool(ctx: Caller, tool: string, changes: boolean, inpu
 const FIRST_EXECUTION = 'madopsFirstExecution';
 
 function firstExecution(ctx: IExecuteFunctions): string {
-  const custom = ctx.getWorkflowDataProxy(0).$execution?.customData;
+  const custom = (ctx.getWorkflowDataProxy(0)['$execution'] as { customData?: { get(key: string): string | undefined; set(key: string, value: string): void } } | undefined)?.customData;
   const kept = custom?.get(FIRST_EXECUTION);
   if (kept) return kept;
   const id = ctx.getExecutionId();
@@ -160,39 +150,6 @@ export function operationIdFor(ctx: IExecuteFunctions, itemIndex: number, given:
     ? ['given', node, given.trim()]
     : ['run', ctx.getWorkflow().id ?? '', firstExecution(ctx), node, String(ctx.getWorkflowDataProxy(itemIndex).$thisRunIndex), String(itemIndex)];
   return `n8n.${createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 48)}`;
-}
-
-export async function testCredential(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
-  const data = credential.data ?? {};
-  let base: string;
-  try {
-    base = baseUrlOf(data['baseUrl']);
-  } catch (error) {
-    return { status: 'Error', message: (error as Error).message };
-  }
-  const key = typeof data['apiKey'] === 'string' ? data['apiKey'].trim() : '';
-  const sub = typeof data['subAccountId'] === 'string' ? data['subAccountId'].trim() : '';
-  let response: { statusCode: number; body: unknown };
-  try {
-    response = (await this.helpers.request({
-      method: 'GET',
-      uri: `${base}/session/get`,
-      headers: { accept: 'application/json', authorization: `Bearer ${key}`, ...(sub ? { 'Sub-Account-Id': sub } : {}) },
-      json: true,
-      simple: false,
-      resolveWithFullResponse: true,
-    })) as { statusCode: number; body: unknown };
-  } catch (error) {
-    return { status: 'Error', message: `Could not reach ${base}: ${(error as Error).message}` };
-  }
-  const answer = parsed(response.body);
-  const principal = (answer?.data as { principal?: unknown } | undefined)?.principal;
-  if (response.statusCode < 400 && principal !== null && typeof principal === 'object') return { status: 'OK', message: 'Connection successful' };
-  if (response.statusCode < 400) return { status: 'Error', message: `${base} did not answer as madOps's API. Check the app address: the one you open madOps at.` };
-  if (response.statusCode === 404 && !sub) return { status: 'Error', message: 'The key works only in a Sub-account: give the Sub-account ID it acts in, or check the app address.' };
-  const refusal = answer?.error;
-  if (response.statusCode === 401) return { status: 'Error', message: `madOps refused the API key${refusal?.message ? `: ${refusal.message}` : '.'}` };
-  return { status: 'Error', message: refusal?.message ?? `madOps answered ${response.statusCode}. Check the app address.` };
 }
 
 const MAX_PAGES = 50;
@@ -209,13 +166,19 @@ export async function everyPage<T>(ctx: Caller, tool: string, key: string, optio
   return all;
 }
 
-export async function choices(load: () => Promise<INodePropertyOptions[]>): Promise<INodePropertyOptions[]> {
+export async function choices(ctx: ILoadOptionsFunctions, load: () => Promise<INodePropertyOptions[]>): Promise<INodePropertyOptions[]> {
   try {
     return await load();
   } catch (error) {
     if (error instanceof MadopsError && (error.code === 'forbidden' || error.code === 'not_found')) return [];
-    throw error;
+    throw nodeErrorOf(ctx.getNode(), error);
   }
+}
+
+export async function subAccountChoices(ctx: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+  const own: INodePropertyOptions = { name: 'Default', value: '', description: "The credential's Sub-account, or the key's own" };
+  const listed = await choices(ctx, async () => (await everyPage<{ id: string; name: string }>(ctx, 'clients.list', 'clients', { accountScope: true })).map((c) => ({ name: c.name, value: c.id })));
+  return [own, ...listed];
 }
 
 export function subAccountOf(value: unknown): CallOptions {

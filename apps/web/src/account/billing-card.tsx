@@ -6,7 +6,7 @@ import { Notice, Skeleton } from '@mados/ui';
 import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useBootSession } from '../api/boot.ts';
-import { newOperationId, ToolCallError } from '../api/tools.ts';
+import { newOperationId, ToolCallError, errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { BankCheckFrame, bankCheckOver } from '../money/payments/bank-check.tsx';
 import { tokenizeCard, useFieldsHeight } from '../shared/card-fields.ts';
@@ -65,7 +65,7 @@ export function useCardStep(open: boolean, from: 'billing' | { fieldsUrl: string
     try {
       token = await tokenizeCard(frame.current, t('account.billing.card.silent'));
     } catch (caught) {
-      throw new ToolCallError({ code: 'invalid_input', message: caught instanceof Error ? caught.message : String(caught) });
+      throw new ToolCallError({ code: 'invalid_input', message: errorOf(caught).message });
     }
     const first = await call(token, newOperationId());
     if (!first.check) return first;

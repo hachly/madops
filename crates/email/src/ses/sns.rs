@@ -24,7 +24,7 @@ use madops_base::kit::sign_claims;
 use madops_base::record::{signature_scan, stage_files};
 use madops_base::seams::declared::email::{AwsCall, AwsOutcome};
 use madops_base::shared::{
-    email::{Header, sent_by_machine},
+    email::{Header, SenderAuthentication, sender_authentication, sent_by_machine},
     js::number,
 };
 use madops_base::url::Url;
@@ -166,13 +166,29 @@ fn kept_text(text: String) -> String {
     format!("{}…", &text[..end])
 }
 
-fn received(id: &str, event: &Value, parsed: mime::MimeMessage) -> (Value, Vec<String>, Vec<mime::Attachment>) {
+fn sender_checks(event: &Value, mail: &mime::MimeMessage) -> SenderAuthentication {
+    let own = mail.headers.iter().position(|(name, _)| name == "x-ses-receipt").unwrap_or(0);
+    let line = |name: &str| mail.headers[..own].iter().find(|(key, _)| key == name).map(|(_, value)| value.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let verdict = |field: &str| event["receipt"][field]["status"].as_str().unwrap_or("none");
+    let checked = match line("authentication-results").strip_prefix(&format!("amazonses.com; spf={}", line("received-spf"))) {
+        Some(signed) => {
+            let envelope = event["mail"]["source"].as_str().and_then(|source| source.rsplit_once('@')).map_or("", |(_, domain)| domain);
+            format!("spf={} smtp.mailfrom={};{signed}", verdict("spfVerdict"), envelope.replace([';', '(', ' '], "?"))
+        }
+        None => format!("dmarc={}", verdict("dmarcVerdict")),
+    };
+    sender_authentication(&checked, &mail.from.as_deref().unwrap_or_default().to_lowercase()).unwrap_or_default()
+}
+
+fn received(id: &str, event: &Value, mut parsed: mime::MimeMessage) -> (Value, Vec<String>, Vec<mime::Attachment>) {
+    let checked = sender_checks(event, &parsed);
+    let files = parsed.sent_files();
     let receipt = &event["receipt"];
     let recipients: Vec<_> = receipt["recipients"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_lowercase).collect();
     let to: IndexSet<_> = recipients.iter().cloned().chain(parsed.to.iter().filter(|s| s.contains('@')).map(|s| s.to_lowercase())).collect();
     let cc: Vec<_> = parsed.cc.into_iter().filter(|s| s.contains('@')).collect();
-    let mut verdicts = json!({});
-    for field in ["spfVerdict", "dkimVerdict", "dmarcVerdict", "spamVerdict", "virusVerdict"] {
+    let mut verdicts = json!({"spfVerdict":{"status":checked.spf},"dkimVerdict":{"status":checked.dkim},"dmarcVerdict":{"status":checked.dmarc}});
+    for field in ["spamVerdict", "virusVerdict"] {
         if let Some(status) = text(&receipt[field]["status"]) {
             verdicts[field] = json!({"status":status});
         }
@@ -183,11 +199,23 @@ fn received(id: &str, event: &Value, parsed: mime::MimeMessage) -> (Value, Vec<S
     if let Some(html) = parsed.html.filter(|s| !s.is_empty()) {
         mail["html"] = json!(kept_text(html));
     }
+    if let Some(name) = parsed.headers.iter().find(|(key, _)| key == "from").and_then(|(_, from)| mime::sender_name(from)) {
+        mail["fromName"] = json!(name);
+    }
+    let asked: Vec<_> = parsed.headers.iter().filter(|(key, _)| key == "reply-to").map(|(_, value)| value).collect();
+    if let ([asked], None, None) = (&asked[..], &parsed.in_reply_to, &parsed.references) {
+        if let [address] = &mime::addresses(asked)[..] {
+            mail["replyTo"] = json!({ "address": address, "name": mime::sender_name(asked) });
+        }
+    }
+    if let Some(id) = parsed.message_id {
+        mail["messageId"] = json!(id);
+    }
     let headers: Vec<_> = parsed.headers.into_iter().map(|(name, value)| Header { name, value }).collect();
     if sent_by_machine(&headers) {
         mail["automated"] = json!(true);
     }
-    (json!({"id":id,"type":"received","receipt":verdicts,"mail":mail}), recipients, parsed.attachments)
+    (json!({"id":id,"type":"received","receipt":verdicts,"mail":mail}), recipients, files)
 }
 
 impl Ses {
@@ -310,8 +338,9 @@ impl Ses {
                 }
                 let rows = db
                     .query(
-                        "SELECT min(sub_account_id::text) AS sub_account_id FROM email_domains WHERE reply_domain = ANY($1::text[]) AND status = 'verified' AND deleted_at IS NULL
-                GROUP BY reply_domain HAVING count(DISTINCT sub_account_id) = 1",
+                        "SELECT coalesce(min(sub_account_id::text) FILTER (WHERE status = 'verified'), min(sub_account_id::text)) AS sub_account_id FROM email_domains
+                WHERE reply_domain = ANY($1::text[]) AND deleted_at IS NULL
+                GROUP BY reply_domain HAVING count(DISTINCT sub_account_id) FILTER (WHERE status = 'verified') = 1 OR (count(DISTINCT sub_account_id) = 1 AND bool_and(status = 'failing'))",
                         &[Param::array(&domains.into_iter().collect::<Vec<_>>())],
                     )
                     .await?;

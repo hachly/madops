@@ -34,66 +34,7 @@ export interface EncodedAsset {
   data: Buffer<ArrayBuffer>;
 }
 
-type Span = { start: number; end: number };
-type Members = { userIds: string[]; resourceIds: string[] };
-
-export interface Schedule {
-  calendarId: string;
-  busy: (Span & Members & {
-    bookingId: string | null;
-    blockId: string | null;
-    calendarId: string | null;
-    seats: number;
-    bufferBefore: number;
-    bufferAfter: number;
-  })[];
-  teams: (Members & { id: number; hours: number[] })[];
-  hours: Span[][];
-  calendarHours: boolean;
-  byHand: boolean;
-  days: Span[];
-  maxPerDay: number | null;
-  earliest: number;
-  latest: number;
-  before: number;
-  after: number;
-  capacity: number;
-  requested: number;
-  step: number;
-  duration: number;
-  starts: readonly number[] | null;
-}
-
-type HttpHandler = (method: string, url: string, peer: string, headers: string, body: Buffer<ArrayBuffer> | null) => Promise<HttpResponse>;
-
-export interface HttpResponse {
-  status: number;
-  headers: string[];
-  data?: Buffer;
-  file?: string;
-  asset?: string;
-  read?: (cancel: boolean) => Promise<Buffer | null>;
-}
-
-interface HttpListener {
-  readonly port: number;
-  close(done: () => void): void;
-  closeAllConnections(): void;
-}
-
 interface Native {
-  LanguageModel: new (bytes: Buffer, length: number, averages: number[]) => { detect(text: string): number | null };
-  listenHttp(host: string, port: number, maxBytes: number, handler: HttpHandler, assets: Assets | null): HttpListener;
-  csvBatches(data: Buffer, size: number, header?: boolean): Promise<number[] | null> | null;
-  csvRecords(data: Buffer, plainFrom?: number, column?: number): string[] | null;
-  readCsvRecords(data: Buffer, plainFrom?: number, column?: number): Promise<string[] | null>;
-  encodeCsv(text: string, width: number): Promise<Buffer>;
-  parseCsv(data: Buffer): string[][] | null;
-  embeddingScores(query: number[], norm: number, embeddings: string[]): Promise<number[] | null>;
-  matchMessages(terms: string[], messages: string[]): Promise<boolean[]>;
-  matchRecords(terms: string[], records: string[]): Promise<boolean[]>;
-  calendarSlots(schedule: Schedule): Promise<{ start: number; team: number; seatsLeft?: number }[]>;
-  encodeJson(body: string, accept: string): Promise<EncodedAsset | null> | null;
   packAssets(directory: string): void;
   Assets: new (directory: string) => Assets;
   Catalogue: new (documents: CatalogueDocument[]) => Catalogue;

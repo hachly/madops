@@ -17,7 +17,6 @@ export type CreativeInput = NonNullable<AdPatch['creatives']>[string];
 export type Creatives = Record<string, CreativeInput>;
 export type LeadFormInput = NonNullable<AdPatch['leadForm']>;
 export type Targeting = NonNullable<SetPatch['targeting']>;
-export type Place = NonNullable<Targeting['places']>[number];
 export type ThankYouAction = NonNullable<LeadFormInput['thankYou']>['callToAction'];
 
 export interface Drafts {
@@ -161,14 +160,13 @@ export function changedFields<P extends object>(patch: P | undefined, saved: obj
   const was = saved as Record<string, unknown>;
   for (const [field, value] of Object.entries(patch ?? {})) {
     if (value === undefined) continue;
-    if (JSON.stringify(norm(field, value)) !== JSON.stringify(norm(field, was[field]))) out[field] = sent(field, value);
+    const asked = field === 'audienceId' && typeof was['audienceLeftOut'] === 'string';
+    if (asked || JSON.stringify(norm(field, value)) !== JSON.stringify(norm(field, was[field]))) out[field] = sent(field, value);
   }
   return out as Partial<P>;
 }
 
 export const isDirty = (patch: object | undefined, saved: object): boolean => Object.keys(changedFields(patch, saved)).length > 0;
-
-export const changedNames = (patch: object | undefined, saved: object): string[] => Object.keys(changedFields(patch, saved));
 
 export function merged<T extends object, P extends object>(saved: T, patch: P | undefined): T {
   const out: Record<string, unknown> = Object.fromEntries(Object.entries(saved));
@@ -257,6 +255,20 @@ export function creativesOfAd(ad: Ad): Creatives {
     };
   }
   return out;
+}
+
+export function published(campaign: Campaign, sets: readonly AdSet[], ads: readonly Ad[], going: readonly Ad[]): { campaign: Campaign; sets: AdSet[]; ads: Ad[] } {
+  const changes = (ours: readonly Ad[]) => ours.flatMap((a) => a.askedChange ?? []);
+  const budget = (at: Campaign['budgetAt'], ours: readonly Ad[], now: Campaign['budget']) => (campaign.budgetAt === at && changes(ours).find((c) => c.budget)?.budget) || now;
+  const bidding = changes(going).find((c) => c.bidding)?.bidding;
+  return {
+    campaign: { ...campaign, budget: budget('campaign', going, campaign.budget), ...(bidding ? { bidding } : {}) },
+    sets: sets.map((s) => {
+      const ours = going.filter((a) => a.adSetId === s.id);
+      return changes(ours).reduce<AdSet>((now, { endsAt, cpcBidMicros }) => ({ ...now, ...(endsAt === undefined ? {} : { endsAt }), ...(cpcBidMicros === undefined ? {} : { cpcBidMicros }) }), { ...s, budget: budget('ad-set', ours, s.budget) });
+    }),
+    ads: ads.map((a) => (going.includes(a) && a.askedChange?.creatives ? { ...a, creatives: a.askedChange.creatives } : a)),
+  };
 }
 
 export function spendOf(campaign: Campaign, sets: readonly AdSet[]): { daily: number; lifetime: number } {

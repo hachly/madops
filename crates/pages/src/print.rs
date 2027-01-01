@@ -14,10 +14,12 @@ use madops_base::js::date_parse;
 use madops_base::json::js_number;
 use madops_base::seams::declared::sites::Filled;
 use madops_base::seams::pages::{PropType, RenderError, SandboxRefusal, Tokens, style_safe};
-use madops_base::shared::js::{Parts, parts, trim};
+use madops_base::shared::js::trim;
+use madops_base::shared::words::{long_date, words as said};
 use serde_json::{Value, json};
 
 use crate::fonts::standard_text as words;
+use crate::render::PrintJob;
 
 const PAGE_WIDTH: f64 = 595.28;
 const PROSE_SIDE: u32 = 56;
@@ -56,24 +58,6 @@ fn font(family: &str) -> &'static str {
     }
 }
 
-fn date(at: &str) -> Option<Parts> {
-    date_parse(at).map(parts)
-}
-
-fn day(at: &Parts, short: bool) -> String {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let month = MONTHS[at.month as usize - 1];
-    let name = if !short {
-        month
-    } else if at.month == 9 {
-        "Sept"
-    } else {
-        &month[..3]
-    };
-    let year = if at.year > 0 { at.year } else { 1 - at.year };
-    format!("{} {name} {year}", at.day)
-}
-
 fn rule(width: f64, weight: f64, colour: &str) -> Value {
     json!({"canvas":[{"type":"line","x1":0,"y1":0,"x2":width,"y2":0,"lineWidth":weight,"lineColor":colour}]})
 }
@@ -109,6 +93,7 @@ fn has_prose(body: &[Filled]) -> bool {
 }
 
 struct Job<'a> {
+    language: &'static str,
     tokens: &'a Tokens,
     data: &'a Value,
     memory_mb: u64,
@@ -116,8 +101,20 @@ struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    fn new(tokens: &'a Tokens, data: &'a Value, memory_mb: u64) -> Self {
-        Self { tokens, data, memory_mb, available: Cell::new(memory_mb.saturating_mul(1024 * 1024)) }
+    fn new(job: &'a PrintJob, memory_mb: u64) -> Self {
+        Self { language: job.language, tokens: &job.tokens, data: &job.data, memory_mb, available: Cell::new(memory_mb.saturating_mul(1024 * 1024)) }
+    }
+
+    fn say(&self, key: &str, values: &[(&str, &str)]) -> String {
+        said(self.language, &format!("server.pdf.{key}"), values)
+    }
+
+    fn day(&self, at: &Value) -> Option<String> {
+        date_parse(at.as_str()?).map(|at| long_date(self.language, at))
+    }
+
+    fn page_number(&self, current: u32, count: u32) -> Value {
+        words(&self.say("page", &[("page", &current.to_string()), ("pages", &count.to_string())]))
     }
 
     fn reserve(&self, bytes: usize) -> Result<(), RenderError> {
@@ -207,7 +204,7 @@ impl<'a> Job<'a> {
             "page-break" => json!({"text":"","pageBreak":"after"}),
             "page-number" => {
                 let Some((current, count)) = page else { return Ok(None) };
-                json!({"text":format!("Page {current} of {count}"),"fontSize":9,"color":GREY,"alignment":align})
+                json!({"text":self.page_number(current,count),"fontSize":9,"color":GREY,"alignment":align})
             }
             "line-items" => self.line_items()?,
             "totals" => return self.totals(),
@@ -259,14 +256,14 @@ impl<'a> Page<'a> {
         } else if self.prose {
             let mut line = rule(self.width, 0.5, LINE);
             line["margin"] = json!([0, 4, 0, 0]);
-            json!({"stack":[{"text":self.title,"fontSize":8,"color":GREY},line],"margin":[side,30,side,0]})
+            json!({"stack":[{"text":words(self.title),"fontSize":8,"color":GREY},line],"margin":[side,30,side,0]})
         } else {
             Value::Null
         };
         let footer = if let Some(c) = self.footer {
             part(c, 12)?
         } else if self.prose {
-            json!({"text":format!("Page {current} of {count}"),"fontSize":8,"color":GREY,"alignment":"right","margin":[side,22,side,0]})
+            json!({"text":job.page_number(current,count),"fontSize":8,"color":GREY,"alignment":"right","margin":[side,22,side,0]})
         } else {
             Value::Null
         };
@@ -274,13 +271,14 @@ impl<'a> Page<'a> {
     }
 }
 
-pub(crate) fn repeat(body: &[Filled], title: &str, tokens: &Tokens, data: &Value, current: u32, count: u32, memory_mb: u64) -> Result<(Value, Value), RenderError> {
-    Page::new(body, title).repeat(&Job::new(tokens, data, memory_mb), current, count)
+pub(crate) fn repeat(job: &PrintJob, current: u32, count: u32, memory_mb: u64) -> Result<(Value, Value), RenderError> {
+    Page::new(&job.body, &job.title).repeat(&Job::new(job, memory_mb), current, count)
 }
 
-pub(crate) fn definition(body: &[Filled], title: &str, tokens: &Tokens, data: &Value, current: u32, count: u32, memory_mb: u64) -> Result<Value, RenderError> {
+pub(crate) fn definition(print: &PrintJob, current: u32, count: u32, memory_mb: u64) -> Result<Value, RenderError> {
+    let PrintJob { body, title, data, .. } = print;
     let page = Page::new(body, title);
-    let job = Job::new(tokens, data, memory_mb);
+    let job = Job::new(print, memory_mb);
     let (header, footer) = page.repeat(&job, current, count)?;
     let mut parts: Vec<_> = body.iter().filter(|c| !matches!(c.type_.as_str(), "page-header" | "page-footer")).collect();
     while parts.last().is_some_and(|c| c.type_ == "page-break") {
@@ -288,7 +286,7 @@ pub(crate) fn definition(body: &[Filled], title: &str, tokens: &Tokens, data: &V
     }
     let mut content = job.blocks(parts, None)?;
     if !data["certificate"].is_null() {
-        content.extend(certificate::page(&data["certificate"], page.width));
+        content.extend(certificate::page(&job, &data["certificate"], page.width));
     }
     let top = if page.header.is_some() {
         96
@@ -306,6 +304,7 @@ pub(crate) fn definition(body: &[Filled], title: &str, tokens: &Tokens, data: &V
     };
     let mut result = json!({
         "info":{"title":title,"producer":"pdfmake","creator":"pdfmake"},
+        "language":job.language,
         "pageSize":"A4",
         "pageMargins":[page.side,top,page.side,bottom],
         "defaultStyle":{"font":job.body_font(),"fontSize":10,"color":job.text_colour()},

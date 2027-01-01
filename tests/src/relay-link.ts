@@ -4,8 +4,22 @@
 
 import { randomBytes } from 'node:crypto';
 import { firstRunAccount } from '@mados/account';
-import { createRelayLink, type RelayLink } from '@mados/platform-module';
+import { createRelayLink, type RelayLink, type RelayLinkState } from '@mados/platform-module';
+import type { BootOptions } from './boot.ts';
 import type { HarnessModuleDeps } from './modules/define.ts';
+
+export const RELAY_HOOK_BASE = 'https://hooks.harness.example';
+
+export function serverRelays(relay: BootOptions['relay']): RelayLinkState['providers'] | null {
+  if (relay?.settings) return {};
+  const phone = relay?.phone === true || relay?.texts === true;
+  const email = relay?.email === true;
+  const networks = [relay?.mailboxes, relay?.channels, relay?.calendars, relay?.social].includes(true);
+  const others = [relay?.rooms, relay?.payments].includes(true);
+  return phone || email || networks || others ? { ai: false, phone, email, networks } : null;
+}
+
+export const relays = (relay: BootOptions['relay'], provider: keyof RelayLinkState['providers']): boolean => (serverRelays(relay) ?? { [provider]: false })[provider] !== false;
 
 const links = new WeakMap<object, RelayLink>();
 
@@ -17,7 +31,7 @@ export function harnessRelayLink({ pools, fakes, options, onError, now }: Pick<H
     get defaultUrl() {
       return fakes.relay.url;
     },
-    fixed: options.relay?.settings ? { url: fakes.relay.url, key: fakes.relay.key } : null,
+    fixed: serverRelays(options.relay) ? { url: fakes.relay.url, key: fakes.relay.key } : null,
     fetch: (request) => (request.url.startsWith(`${fakes.relay.url.replace(/\/+$/, '')}/`) ? fakes.relay.fetch(request) : Promise.reject(new TypeError(`fetch failed: no relay answers at ${new URL(request.url).origin}`))),
     key: randomBytes(32),
     async firstAccount() {
@@ -27,7 +41,7 @@ export function harnessRelayLink({ pools, fakes, options, onError, now }: Pick<H
       return rows[0]?.id ?? null;
     },
     own: { ai: true },
-    hookBase: 'https://hooks.harness.example',
+    hookBase: RELAY_HOOK_BASE,
     now,
     onError: (error) => onError('relay connection', error),
   });

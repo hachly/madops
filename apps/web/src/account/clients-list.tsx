@@ -42,11 +42,11 @@ import {
 } from '@mados/ui';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ArrowLeftRight, Building2, CalendarClock, Camera, Check, ChevronLeft, ChevronRight, Columns3, Copy, Download, ExternalLink, MoreVertical, Pause, Play, Plus, Search, SearchX, Settings2, Store, Tags, Trash2, Undo2, X } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
-import { createToolClient, type ToolCallError } from '../api/tools.ts';
+import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { displayPhone, examplePhone } from '@mados/shared/phone';
 import { deviceRegion, deviceTimeZone } from '../i18n/format.ts';
@@ -60,14 +60,16 @@ import { useSettingsChange } from '../settings/access.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { usePhone } from '../shared/use-phone.ts';
 import { useToast } from '../shell/toasts.tsx';
-import { useOpenClient } from './agency-pages.tsx';
+import { NeedsAttention, useOpenClient } from './agency-pages.tsx';
 import { CHOOSE_PLAN_HREF, PlanRoomHint } from './billing-settings.tsx';
 import { ownBusinessOnly } from './billing-types.ts';
+import { usePauseClient } from './pause-client.tsx';
 import { CurrencyPicker } from './currency-picker.tsx';
 import { countryCurrency } from './device-place.ts';
 import { BulkChangeDialog } from './clients-bulk.tsx';
 import { ZonePicker } from '../shared/zone-picker.tsx';
-import { AppLink, errorOf, FormDialog, Loaded } from './parts.tsx';
+import { AppLink, errorOf, FormDialog, Loaded, PlanStart } from './parts.tsx';
+import { useHolds } from './snapshot-items.tsx';
 import { CLIENT_BILLING_STATES, CLIENT_PAGE_SIZES, CLIENT_SORTS, type ClientsSearch } from './search.ts';
 
 type Row = ToolOutput<'clients.list'>['clients'][number];
@@ -88,8 +90,9 @@ const COLUMN_LABEL: Record<Column, MessageKey> = {
   created: 'agency.clients.createdColumn',
   signin: 'agency.clients.signInColumn',
 };
-const COLUMN_SORT: Partial<Record<Column, SortKey>> = { billing: 'billingState', created: 'createdAt', signin: 'lastStaffSignInAt' };
+const COLUMN_SORT: Partial<Record<Column, SortKey>> = { attention: 'needsAttention', billing: 'billingState', created: 'createdAt', signin: 'lastStaffSignInAt' };
 const SORT_LABEL: Record<SortKey, MessageKey> = {
+  needsAttention: 'shell.needsAttention.label',
   name: 'agency.clients.name',
   createdAt: 'agency.clients.createdColumn',
   lastStaffSignInAt: 'agency.clients.signInColumn',
@@ -98,8 +101,9 @@ const SORT_LABEL: Record<SortKey, MessageKey> = {
 };
 const BILLING_STATES: readonly BillingState[] = CLIENT_BILLING_STATES;
 const COLUMNS_KEY = 'madops.agency.clients.columns';
-const LIST_ACTIONS = ['clients.create', 'clients.export', 'reports.schedules.list', 'snapshots.list', 'client-plans.list', 'clients.tags.add', 'clients.tags.remove', 'clients.bulk.start', 'rebilling.set'] as const;
+const LIST_ACTIONS = ['clients.create', 'clients.export', 'reports.schedules.list', 'snapshots.list', 'client-plans.list', 'clients.tags.add', 'clients.tags.remove', 'clients.bulk.start', 'rebilling.set', 'clients.pause', 'clients.restore'] as const;
 type TagAction = 'add' | 'remove';
+type MayRun = { pause: boolean; restore: boolean };
 
 const BILLING_TONE = { 'past-due': 'danger', 'awaiting-payment': 'warning', paused: 'warning', cancelling: 'warning', trialing: 'neutral', active: 'success', none: 'neutral' } as const;
 
@@ -135,7 +139,7 @@ export function ClientsListPage() {
   useEffect(() => setQ(search.q ?? ''), [search.q]);
   const plans = useToolQuery('client-plans.list', {});
   const billing: BillingState | null = search.billing ?? null;
-  const sort: Sort[] = useMemo(() => (search.sort ? [{ field: search.sort, direction: search.dir ?? 'asc' }] : []), [search.sort, search.dir]);
+  const sort: Sort[] = useMemo(() => [search.sort ? { field: search.sort, direction: search.dir ?? 'asc' } : { field: 'needsAttention', direction: 'desc' }], [search.sort, search.dir]);
   const [columns, setColumns] = useState<Column[]>(savedColumns);
   const pageSize = search.size ?? PAGE_SIZES[0];
   const turned = search.pages ?? [];
@@ -143,6 +147,7 @@ export function ClientsListPage() {
   const [tagging, setTagging] = useState<{ action: TagAction; clients: readonly Row[] } | null>(null);
   const { may, probe } = useMay(LIST_ACTIONS);
   const mayCreate = may?.has('clients.create') === true;
+  const mayRun = { pause: may !== undefined && mayShow(may, 'clients.pause'), restore: may !== undefined && mayShow(may, 'clients.restore') };
   const mayTag: Record<TagAction, boolean> = { add: may !== undefined && mayShow(may, 'clients.tags.add'), remove: may !== undefined && mayShow(may, 'clients.tags.remove') };
   const mayBulk = may !== undefined && mayShow(may, 'clients.bulk.start');
   const mayRebill = may !== undefined && mayShow(may, 'rebilling.set');
@@ -197,7 +202,7 @@ export function ClientsListPage() {
   const sortOf = (key: SortKey) => (sort[0]?.field === key ? sort[0].direction : 'none');
   const toggleSort = (key: SortKey) => {
     const now = sortOf(key);
-    setSort(now === 'none' ? [{ field: key, direction: 'asc' }] : now === 'asc' ? [{ field: key, direction: 'desc' }] : []);
+    setSort(now === 'none' || !search.sort ? [{ field: key, direction: 'asc' }] : now === 'asc' ? [{ field: key, direction: 'desc' }] : []);
   };
   const clearFilters = () => go({});
   const api = useApi();
@@ -362,7 +367,7 @@ export function ClientsListPage() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <SortButton options={(Object.keys(SORT_LABEL) as SortKey[]).map((key) => ({ key, label: t(SORT_LABEL[key]) }))} sort={sort} onChange={setSort} />
+                  <SortButton options={(Object.keys(SORT_LABEL) as SortKey[]).map((key) => ({ key, label: t(SORT_LABEL[key]) }))} sort={search.sort ? sort : []} onChange={setSort} />
                   {search.tag ? (
                     <Tag removeLabel={t('agency.clients.clearTag')} onRemove={() => go(without(search, 'tag'))}>
                       {search.tag}
@@ -456,6 +461,7 @@ export function ClientsListPage() {
                             onTag={(tag) => go({ ...search, tag })}
                             onSwitch={openClient}
                             mayTag={mayTag}
+                            mayRun={mayRun}
                             onTags={(action) => setTagging({ action, clients: [c] })}
                           />
                         ))
@@ -519,10 +525,9 @@ export function ClientsListPage() {
         open={mayCreate && Boolean(search.create)}
         plans={plans.data?.plans ?? []}
         onClose={() => go(without(search, 'create'), true)}
-        onCreated={(client, invited) =>
+        onCreated={(client, email) =>
           toast({
-            message: invited === null ? t('agency.clients.created', { name: client.name }) : invited.ok ? t('agency.clients.createdInvited', { name: client.name, email: invited.email }) : t('agency.clients.createdNotInvited', { name: client.name, why: invited.why }),
-            ...(invited !== null && !invited.ok ? { tone: 'danger' as const } : {}),
+            message: client.invited ? t('agency.clients.createdInvited', { name: client.name, email }) : t('agency.clients.created', { name: client.name }),
             actionLabel: t('agency.clients.openIt'),
             onAction: () => openClient(client.id),
           })
@@ -541,6 +546,7 @@ function ClientTableRow({
   onTag,
   onSwitch,
   mayTag,
+  mayRun,
   onTags,
 }: {
   client: Row;
@@ -551,6 +557,7 @@ function ClientTableRow({
   onTag: (tag: string) => void;
   onSwitch: (id: string) => void;
   mayTag: Record<TagAction, boolean>;
+  mayRun: MayRun;
   onTags: (action: TagAction) => void;
 }) {
   const { t, format } = useApp();
@@ -570,7 +577,7 @@ function ClientTableRow({
     plan: () => planName(c.clientPlanId) || none,
     phone: () => (c.phone ? <Mono dir="ltr">{displayPhone(c.phone)}</Mono> : none),
     email: () => c.email ?? none,
-    attention: () => (c.needsAttention ? <Badge tone="warning">{format.number(c.needsAttention)}</Badge> : <span className="text-text-muted">{format.number(0)}</span>),
+    attention: () => <NeedsAttention client={c} />,
     tags: () =>
       c.tags.length ? (
         <div className="flex flex-wrap gap-1">
@@ -613,69 +620,73 @@ function ClientTableRow({
               <Icon icon={ArrowLeftRight} size="sm" />
             </Button>
           )}
-          <RowMenu client={c} onSwitch={onSwitch} mayTag={mayTag} onTags={onTags} />
+          <RowMenu client={c} onSwitch={onSwitch} mayTag={mayTag} mayRun={mayRun} onTags={onTags} />
         </span>
       </TableCell>
     </TableRow>
   );
 }
 
-function RowMenu({ client: c, onSwitch, mayTag, onTags }: { client: Row; onSwitch: (id: string) => void; mayTag: Record<TagAction, boolean>; onTags: (action: TagAction) => void }) {
+function RowMenu({ client: c, onSwitch, mayTag, mayRun, onTags }: { client: Row; onSwitch: (id: string) => void; mayTag: Record<TagAction, boolean>; mayRun: MayRun; onTags: (action: TagAction) => void }) {
   const { t } = useApp();
   const navigate = useNavigate();
   const { change } = useSettingsChange();
+  const { pause, dialog } = usePauseClient();
   const refresh = ['clients.list', 'account.home.get', 'session.get'] as const;
   return (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={t('agency.clients.rowMenu', { name: c.name })} data-testid={`client-menu-${c.name}`}>
-          <Icon icon={MoreVertical} size="sm" />
-        </Button>
-      </MenuTrigger>
-      <MenuContent align="end">
-        <MenuLabel>{c.name}</MenuLabel>
-        <MenuItem onSelect={() => void navigate({ href: `/agency/sub-accounts/${c.id}` })} data-testid={`client-manage-${c.name}`}>
-          <Icon icon={Settings2} size="sm" />
-          {t('agency.clients.manage')}
-        </MenuItem>
-        {c.deletedAt ? (
-          <MenuItem onSelect={() => void change({ tool: 'clients.restore', input: { id: c.id }, done: () => t('agency.client.restored'), refresh, manage: false })}>
-            <Icon icon={Undo2} size="sm" />
-            {t('agency.client.restore')}
+    <>
+      {dialog}
+      <Menu>
+        <MenuTrigger asChild>
+          <Button variant="ghost" size="icon-sm" aria-label={t('agency.clients.rowMenu', { name: c.name })} data-testid={`client-menu-${c.name}`}>
+            <Icon icon={MoreVertical} size="sm" />
+          </Button>
+        </MenuTrigger>
+        <MenuContent align="end">
+          <MenuLabel>{c.name}</MenuLabel>
+          <MenuItem onSelect={() => void navigate({ href: `/agency/sub-accounts/${c.id}` })} data-testid={`client-manage-${c.name}`}>
+            <Icon icon={Settings2} size="sm" />
+            {t('agency.clients.manage')}
           </MenuItem>
-        ) : (
-          <>
-            <MenuItem onSelect={() => onSwitch(c.id)}>
-              <Icon icon={ArrowLeftRight} size="sm" />
-              {t('agency.clients.switchTo')}
+          {c.deletedAt ? !mayRun.restore ? null : (
+            <MenuItem onSelect={() => void change({ tool: 'clients.restore', input: { id: c.id }, done: () => t('agency.client.restored'), refresh, manage: false })}>
+              <Icon icon={Undo2} size="sm" />
+              {t('agency.client.restore')}
             </MenuItem>
-            {mayTag.add ? (
-              <MenuItem onSelect={() => onTags('add')} data-testid={`client-tag-${c.name}`}>
-                <Icon icon={Tags} size="sm" />
-                {t('agency.clients.addTags')}
+          ) : (
+            <>
+              <MenuItem onSelect={() => onSwitch(c.id)}>
+                <Icon icon={ArrowLeftRight} size="sm" />
+                {t('agency.clients.switchTo')}
               </MenuItem>
-            ) : null}
-            {mayTag.remove && c.tags.length > 0 ? (
-              <MenuItem onSelect={() => onTags('remove')} data-testid={`client-untag-${c.name}`}>
-                <Icon icon={Tags} size="sm" />
-                {t('agency.clients.removeTags')}
-              </MenuItem>
-            ) : null}
-            {c.operatingBusiness ? null : c.pausedAt ? (
-              <MenuItem onSelect={() => void change({ tool: 'clients.resume', input: { id: c.id }, done: () => t('agency.client.resumed'), refresh, manage: false })}>
-                <Icon icon={Play} size="sm" />
-                {t('agency.client.resume')}
-              </MenuItem>
-            ) : (
-              <MenuItem onSelect={() => void change({ tool: 'clients.pause', input: { id: c.id }, done: () => t('agency.client.pausedDone'), refresh, manage: false })}>
-                <Icon icon={Pause} size="sm" />
-                {t('agency.client.pause')}
-              </MenuItem>
-            )}
-          </>
-        )}
-      </MenuContent>
-    </Menu>
+              {mayTag.add ? (
+                <MenuItem onSelect={() => onTags('add')} data-testid={`client-tag-${c.name}`}>
+                  <Icon icon={Tags} size="sm" />
+                  {t('agency.clients.addTags')}
+                </MenuItem>
+              ) : null}
+              {mayTag.remove && c.tags.length > 0 ? (
+                <MenuItem onSelect={() => onTags('remove')} data-testid={`client-untag-${c.name}`}>
+                  <Icon icon={Tags} size="sm" />
+                  {t('agency.clients.removeTags')}
+                </MenuItem>
+              ) : null}
+              {c.operatingBusiness || !mayRun.pause ? null : c.pausedAt ? (
+                <MenuItem onSelect={() => void change({ tool: 'clients.resume', input: { id: c.id }, done: () => t('agency.client.resumed'), refresh, manage: false })}>
+                  <Icon icon={Play} size="sm" />
+                  {t('agency.client.resume')}
+                </MenuItem>
+              ) : (
+                <MenuItem onSelect={() => pause(c)}>
+                  <Icon icon={Pause} size="sm" />
+                  {t('agency.client.pause')}
+                </MenuItem>
+              )}
+            </>
+          )}
+        </MenuContent>
+      </Menu>
+    </>
   );
 }
 
@@ -719,15 +730,13 @@ interface Start {
   about: string;
 }
 
-type SnapshotRow = ToolOutput<'snapshots.list'>['snapshots'][number];
-
 function CreateClientDialog({ open, plans, onClose, onCreated }: {
   open: boolean;
   plans: ToolOutput<'client-plans.list'>['plans'];
   onClose: () => void;
-  onCreated: (client: ToolOutput<'clients.create'>, invited: { ok: true; email: string } | { ok: false; why: string } | null) => void;
+  onCreated: (client: ToolOutput<'clients.create'>, email: string) => void;
 }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const api = useApi();
   const accountCurrency = useBoot().data?.session.currency ?? null;
   const billing = useToolQuery('billing.get', open ? {} : null);
@@ -759,12 +768,25 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
   const zoneSet = accountZone.data?.source === 'account' && typeof accountZone.data.value === 'string' && accountZone.data.value !== '' ? accountZone.data.value : null;
   const zoneKnown = accountZone.data !== undefined || accountZone.error !== null;
   const [picked, setPicked] = useState<string | null>(null);
-  const timeZone = picked ?? zoneSet ?? deviceTimeZone();
+  const [state, setState] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setState(region.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [region]);
+  const placed = useToolQuery('clients.time-zone.get', country ? { country, ...(state ? { region: state } : {}) } : null);
+  const [placeZone, setPlaceZone] = useState<string | null>(null);
+  useEffect(() => {
+    if (placed.data) setPlaceZone(placed.data.timeZone);
+  }, [placed.data]);
+  const usualZone = zoneSet ?? deviceTimeZone();
+  const zoneShown = picked ?? (country ? (placeZone ?? usualZone) : usualZone);
   const [brandId, setBrandId] = useState('default');
   const [planId, setPlanId] = useState('none');
   const [snapshotId, setSnapshotId] = useState('none');
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
+  const details = useRef<HTMLFormElement>(null);
+  useEffect(() => details.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'center' }), [error, missing]);
   const [seen, setSeen] = useState(open);
   if (open !== seen) {
     setSeen(open);
@@ -779,13 +801,7 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
       setPicked(null);
     }
   }
-  const contents = (s: SnapshotRow) => {
-    const latest = s.versions.find((v) => v.version === s.latestVersion) ?? s.versions[s.versions.length - 1];
-    return Object.entries(latest?.counts ?? {})
-      .filter(([, n]) => n > 0)
-      .map(([kind, n]) => t('agency.clients.startHolds', { what: t(`snapshots.kind.${kind}` as MessageKey), count: format.number(n) }))
-      .join(', ');
-  };
+  const contents = useHolds();
   const plansHere = plans.filter((p) => (brandId === 'default' ? brands.data?.brands.find((b) => b.isDefault)?.id === p.brandId : p.brandId === brandId));
   const starts: Start[] = [
     { value: 'none', name: t('agency.clients.blank'), kind: 'blank', shelf: null, about: '' },
@@ -825,12 +841,12 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
       try {
         const { data } = await api.change('clients.create', {
           name: name.trim(),
-          timeZone,
+          ...(picked || !country ? { timeZone: zoneShown } : {}),
           ...(currencyShown ? { currency: currencyShown } : {}),
           ...(brandId !== 'default' ? { brandId } : {}),
           ...(country ? { country } : {}),
           ...(filled(contactName) ? { contactName: contactName.trim() } : {}),
-          ...(filled(email) ? { email: email.trim() } : {}),
+          ...(filled(email) ? { email: email.trim(), inviteAdmin: inviteOwner } : {}),
           ...(filled(phone) ? { phone: phone.trim() } : {}),
           ...(filled(website) ? { website: website.trim() } : {}),
           ...(hasAddress
@@ -841,21 +857,11 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
           ...(snapshotId.startsWith('starter:') ? { starterId: snapshotId.slice('starter:'.length) } : {}),
         });
         api.cache.invalidate('clients.list', 'account.home.get', 'session.get');
-        let invited: { ok: true; email: string } | { ok: false; why: string } | null = null;
-        if (inviteOwner && filled(email)) {
-          const inside = createToolClient({ baseUrl: `${window.location.origin}/api`, session: () => api.session, subAccountId: data.id, renew: () => Promise.resolve(null) });
-          try {
-            const { data: sent } = await inside.change('users.invite', { email: email.trim(), role: { builtIn: 'admin' }, expectedSeatPrice: null });
-            invited = { ok: true, email: sent.email };
-          } catch (caught) {
-            invited = { ok: false, why: errorOf(caught).message };
-          }
-        }
+        onCreated(data, email.trim());
         for (const clear of [setName, setContactName, setEmail, setPhone, setWebsite, setLine1, setLine2, setCity, setPostal, setRegion, setCountry]) clear('');
         setInviteOwner(false);
         setSnapshotId('none');
         setError(null);
-        onCreated(data, invited);
         if (data.paymentRequestUrl) setMade(data.paymentRequestUrl);
         else onClose();
       } catch (caught) {
@@ -972,7 +978,7 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
                 </div>
               </div>
             ) : (
-              <form className="flex flex-col gap-3" onSubmit={submit}>
+              <form ref={details} className="flex flex-col gap-3" onSubmit={submit}>
                 {error && !shownByField ? <Notice tone="danger" title={t('account.refused')} description={error.message} /> : null}
                 <div className={cn('flex items-center gap-3 rounded-md border px-3 py-2', startError ? 'border-danger' : 'border-border')} data-testid="client-start-chosen">
                   <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-chip text-text-muted">
@@ -981,7 +987,7 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="text-small text-text-muted">{t('agency.clients.startFrom')}</span>
                     <span className="truncate text-body-medium text-text">{chosen?.name}</span>
-                    {startError ? <span className="text-small text-danger">{startError}</span> : null}
+                    {startError ? <span role="alert" className="text-small text-danger">{startError}</span> : null}
                   </span>
                   <Button size="sm" variant="ghost" onClick={() => setStep('start')} data-testid="client-start-change">
                     {t('agency.clients.changeStart')}
@@ -1050,7 +1056,7 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
                   </Select>
                 </FieldRow>
                 <FieldRow label={t('agency.clients.timeZone')} htmlFor="client-zone" error={error?.fieldMessage('timeZone') ?? null}>
-                  <ZonePicker id="client-zone" value={timeZone} onChange={setPicked} label={t('agency.clients.timeZone')} testId="client-zone" />
+                  <ZonePicker id="client-zone" value={zoneShown} onChange={setPicked} label={t('agency.clients.timeZone')} testId="client-zone" />
                 </FieldRow>
                 <FieldRow label={t('profile.currency')} htmlFor="client-currency" error={error?.fieldMessage('currency') ?? null}>
                   <CurrencyPicker id="client-currency" value={currencyShown ?? ''} onChange={setCurrency} placeholder={accountCurrency ? t('profile.currencyAccountNamed', { currency: accountCurrency }) : t('profile.currencyAccount')} testId="client-currency" />
@@ -1069,6 +1075,7 @@ function CreateClientDialog({ open, plans, onClose, onCreated }: {
                       ))}
                     </SelectContent>
                   </Select>
+                  <PlanStart plan={plansHere.find((p) => p.id === planId)} />
                 </FieldRow>
                 <div className="flex justify-between gap-2 pt-1">
                   <Button variant="ghost" onClick={() => setStep('start')} data-testid="create-client-back">
@@ -1207,8 +1214,8 @@ function ClientCards({ clients, planName, onTag, onSwitch }: { clients: readonly
                 {c.name}
               </AppLink>
               {c.operatingBusiness && <Badge>{t('agency.clients.ownBusiness')}</Badge>}
-              {c.needsAttention ? <Badge tone="warning">{c.needsAttention}</Badge> : null}
             </span>
+            <NeedsAttention client={c} />
             <span className="truncate text-small text-text-secondary">{[planName(c.clientPlanId), format.date(new Date(c.createdAt))].filter(Boolean).join(' · ')}</span>
             {c.tags.length > 0 ? (
               <div className="relative z-10 flex flex-wrap gap-1">

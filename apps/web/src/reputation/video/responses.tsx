@@ -15,6 +15,7 @@ import { contactKind } from '../../records/kinds.ts';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import type { Channel } from '../types.ts';
 import { TESTIMONIAL_READS, type Testimonial } from './types.ts';
+import { usePagedList } from '../../shared/pages.tsx';
 
 const STATUSES = ['waiting-review', 'approved', 'rejected', 'withdrawn', 'requested'] as const;
 type Status = (typeof STATUSES)[number];
@@ -29,9 +30,9 @@ export interface ResponseFilters {
 
 export const NO_FILTERS: ResponseFilters = { collectorId: null, status: null, consent: null, q: '' };
 
-function inputOf(filters: ResponseFilters, limit: number): ToolInput<'testimonials.list'> {
+function inputOf(filters: ResponseFilters): ToolInput<'testimonials.list'> {
   return {
-    limit,
+    limit: 60,
     ...(filters.collectorId ? { collectorId: filters.collectorId } : {}),
     ...(filters.status ? { status: filters.status } : {}),
     ...(filters.consent ? { marketingConsent: filters.consent === 'yes' } : {}),
@@ -50,7 +51,7 @@ export function TestimonialList({ filters, setFilters, onCreate }: { filters: Re
     }, 300);
     return () => window.clearTimeout(timer);
   }, [typed, filters, setFilters]);
-  const list = useToolQuery('testimonials.list', inputOf(filters, 200));
+  const list = usePagedList('testimonials.list', inputOf(filters));
   const names = new Map((collectors.data?.collectors ?? []).map((c) => [c.id, c.name]));
   const filtered = filters.collectorId !== null || filters.status !== null || filters.consent !== null || filters.q.trim() !== '';
   return (
@@ -127,6 +128,7 @@ export function TestimonialList({ filters, setFilters, onCreate }: { filters: Re
           </div>
         )}
       </ReadState>
+      {list.pager}
       <AskVideoDialog open={asking} onClose={() => setAsking(false)} />
     </div>
   );

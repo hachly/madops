@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use madops_base::context::{CallResult, Ctx, NestedCallOptions};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::json::iso_ms;
+use madops_base::ids::is_uuid;
 use madops_base::params;
 use madops_base::record::access::require_right;
 use madops_base::record::hooks::can_see;
@@ -48,9 +48,30 @@ impl BusinessAddresses {
     }
 
     pub fn holds(&self, raw: &str) -> bool {
-        let key = address_key(raw);
-        self.own.contains(&key) || key.rsplit_once('@').is_some_and(|(_, domain)| domain == self.shared_domain)
+        self.own.contains(&address_key(raw)) || self.shares(raw)
     }
+
+    pub fn shares(&self, raw: &str) -> bool {
+        address_key(raw).rsplit_once('@').is_some_and(|(_, domain)| domain == self.shared_domain)
+    }
+}
+
+pub async fn sent_by_us(db: &Db, place: &Place, message_id: Option<&str>) -> Result<bool, Error> {
+    let Some(id) = message_id.map(|id| js::trim(id).trim_matches(['<', '>'])).filter(|id| !id.is_empty()) else { return Ok(false) };
+    let local = id.rsplit_once('@').map_or(id, |(local, _)| local);
+    let found = one(
+        db,
+        "SELECT 1 FROM email_messages WHERE sub_account_id = $1 AND account_id = $2 AND (provider_id IN ($3, $4) OR id = $5)",
+        &[
+            Param::from(place.sub_account_id.as_str()),
+            Param::from(place.account_id.as_str()),
+            Param::from(format!("<{id}>")),
+            Param::from(local),
+            Param::from(is_uuid(local).then(|| local.to_owned())),
+        ],
+    )
+    .await?;
+    Ok(found.is_some())
 }
 
 pub async fn require_settings(ctx: &Ctx, place: &Place, what: &str) -> Result<(), Error> {
@@ -108,14 +129,6 @@ pub async fn sender_name(db: &Db, place: &Place, display_name: Option<&str>) -> 
         Some(name) => Ok(name.to_owned()),
         None => Ok(js::trim(&CONTROLS.replace_all(&sub_account_name(db, place).await?, " ")).to_owned()),
     }
-}
-
-pub fn iso_of(value: &Value) -> Option<String> {
-    madops_base::record::iso(value)
-}
-
-pub fn iso_now(ctx: &Ctx) -> String {
-    iso_ms(ctx.now())
 }
 
 pub fn offset_of(cursor: Option<&str>) -> i64 {

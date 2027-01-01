@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 fn contract(t: &Tool, signed: bool) -> Value {
     let undo = match &t.undo {
-        UndoRule::Tool { tool, restores_paused, remade_as } => json!({"tool":tool, "restoresPaused":restores_paused, "remadeAs":remade_as}),
+        UndoRule::Tool { tool, restores_paused, remade_as, leaves } => json!({"tool":tool, "restoresPaused":restores_paused, "remadeAs":remade_as, "leaves":leaves}),
         UndoRule::None { none, leaves } => json!({"none":none, "leaves":leaves}),
     };
     let exposure = match &t.exposure {
@@ -52,7 +52,7 @@ fn contract(t: &Tool, signed: bool) -> Value {
     for (key, on) in [
         ("operatorOwn", t.operator_own), ("anyRole", t.any_role), ("callerOwn", t.caller_own), ("appOwn", t.app_own),
         ("listsPlaces", t.lists_places), ("reportsOnPlaces", t.reports_on_places), ("forAgencies", t.for_agencies),
-        ("owner", t.owner), ("consent", t.consent), ("purges", t.purges), ("settles", t.settles),
+        ("owner", t.owner), ("consent", t.consent), ("purges", t.purges), ("settles", t.settles), ("takesAway", madops_base_kit::may_take_away(t)),
     ] {
         if on { entry[key] = json!(true); }
     }
@@ -62,12 +62,14 @@ fn contract(t: &Tool, signed: bool) -> Value {
 pub(crate) fn contracts(mut modules: Vec<Module>) -> Result<(), Error> {
     modules.push(Module::new("approvals").tools(madops_base_kit::create_approval_tools(madops_base_kit::ApprovalToolsOptions {
         clock: std::sync::Arc::new(madops_base_core::clock::SystemClock),
+        shown: std::sync::Arc::new(|_, input| input.clone()),
     })));
     if let Some(name) = std::env::args().nth(2) {
         let tool = modules.iter().flat_map(|m| &m.tools).find(|t| t.name == name).ok_or_else(|| Error::other(name))?;
         let input: Value = serde_json::from_reader(std::io::stdin())?;
         let result = match std::env::args().nth(3).as_deref() {
             Some("token") => json!(tool.visitor.as_ref().and_then(|v| (v.token)(&input))),
+            Some("tokens") => json!(input.as_array().ok_or_else(|| Error::other("tokens takes a list of inputs"))?.iter().map(|one| tool.visitor.as_ref().and_then(|v| (v.token)(one))).collect::<Vec<_>>()),
             Some("sensitive") => json!(tool.sensitive.as_ref().is_some_and(|s| s.applies_to.as_ref().is_none_or(|test| test(&input)))),
             Some("performs") => json!(tool.performs.iter().flat_map(|f| f(&input)).map(|a| json!({"tool":a.tool,"input":a.input})).collect::<Vec<_>>()),
             _ => return Err(Error::other("unknown tool contract")),

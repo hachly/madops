@@ -5,7 +5,7 @@
 import { Button, Card, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Textarea, cn } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { ChevronLeft, MessageSquare, MoreHorizontal } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
@@ -29,6 +29,41 @@ export function rememberName(contactId: string, name: string | null): void {
 
 function otherOf(dm: Dm, me: string): Shown {
   return dm.from.kind === 'member' && dm.from.id === me ? { kind: 'member', id: dm.to, name: dm.toName } : dm.from;
+}
+
+export function Bubble({ mine, body, sub, testId, children }: { mine: boolean; body: string; sub: string; testId: string; children?: ReactNode }) {
+  return (
+    <li className={cn('flex max-w-80 flex-col gap-0.5 sm:max-w-120', mine ? 'self-end items-end' : 'self-start items-start')} data-testid={testId}>
+      <div className={cn('flex max-w-full items-start gap-1 rounded-lg px-3 py-2', mine ? 'bg-accent-soft text-text' : 'border border-border bg-surface text-text')}>
+        <p className="min-w-0 whitespace-pre-wrap break-words text-body">{body}</p>
+        {children}
+      </div>
+      <span className="text-caption text-text-muted">{sub}</span>
+    </li>
+  );
+}
+
+export function WriteBar({ onSend, testId }: { onSend: (body: string) => Promise<unknown>; testId: string }) {
+  const { t } = useApp();
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="sticky bottom-16 flex items-end gap-2 rounded-md border border-border bg-surface p-2 md:bottom-0"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setBusy(true);
+        void onSend(body.trim())
+          .then((done) => (done ? setBody('') : undefined))
+          .finally(() => setBusy(false));
+      }}
+    >
+      <Textarea className="min-h-0 flex-1" rows={2} aria-label={t('portal.m.dm.write')} placeholder={t('portal.m.dm.write')} value={body} onChange={(e) => setBody(e.target.value)} data-testid={`${testId}-body`} />
+      <Button type="submit" variant="primary" disabled={!body.trim() || busy} data-testid={`${testId}-send`}>
+        {t('portal.m.dm.send')}
+      </Button>
+    </form>
+  );
 }
 
 export function MemberMessagesScreen() {
@@ -74,7 +109,6 @@ export function MemberThreadScreen() {
   const shown = useShownName();
   const { contactId = '' } = useParams({ strict: false });
   const list = useToolQuery('memberships.dms.list', { withContactId: contactId });
-  const [body, setBody] = useState('');
   const [reporting, setReporting] = useState<string | null>(null);
   const [reason, setReason] = useState<ReportReason>('harassment');
   const [note, setNote] = useState('');
@@ -86,10 +120,7 @@ export function MemberThreadScreen() {
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
   }, [messages.length]);
-  const send = () =>
-    void act({ tool: 'memberships.dms.send', input: { toContactId: contactId, body: body.trim() }, done: () => t('portal.m.dm.sent'), refresh: ['memberships.dms.list'], undoable: false }).then((done) => {
-      if (done) setBody('');
-    });
+  const send = (body: string) => act({ tool: 'memberships.dms.send', input: { toContactId: contactId, body }, done: () => t('portal.m.dm.sent'), refresh: ['memberships.dms.list'], undoable: false });
   return (
     <div className="flex flex-col gap-4" data-testid="member-thread-page">
       <PortalLink to="messages" className="-ms-1 inline-flex items-center gap-1 self-start rounded-sm px-1 text-body text-text-muted hover:text-text">
@@ -103,26 +134,22 @@ export function MemberThreadScreen() {
             {messages.map((m) => {
               const mine = m.from.kind === 'member' && m.from.id === me;
               return (
-                <li key={m.id} className={cn('flex max-w-80 flex-col gap-0.5 sm:max-w-120', mine ? 'self-end items-end' : 'self-start items-start')} data-testid="member-dm">
-                  <div className={cn('flex items-start gap-1 rounded-lg px-3 py-2', mine ? 'bg-accent-soft text-text' : 'border border-border bg-surface text-text')}>
-                    <p className="whitespace-pre-wrap break-words text-body">{m.body}</p>
-                    {mine ? null : (
-                      <Menu>
-                        <MenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="-me-2 -mt-1" aria-label={t('portal.m.g.postMenu')}>
-                            <Icon icon={MoreHorizontal} size="sm" />
-                          </Button>
-                        </MenuTrigger>
-                        <MenuContent>
-                          <MenuItem onSelect={() => setReporting(m.id)} data-testid="member-dm-report">
-                            {t('portal.m.g.report')}
-                          </MenuItem>
-                        </MenuContent>
-                      </Menu>
-                    )}
-                  </div>
-                  <span className="text-caption text-text-muted">{format.dateTime(new Date(m.at))}</span>
-                </li>
+                <Bubble key={m.id} mine={mine} body={m.body} sub={format.dateTime(new Date(m.at))} testId="member-dm">
+                  {mine ? null : (
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button variant="ghost" size="icon" className="-me-2 -mt-1" aria-label={t('portal.m.g.postMenu')}>
+                          <Icon icon={MoreHorizontal} size="sm" />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent>
+                        <MenuItem onSelect={() => setReporting(m.id)} data-testid="member-dm-report">
+                          {t('portal.m.g.report')}
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
+                  )}
+                </Bubble>
               );
             })}
             <div ref={end} />
@@ -130,18 +157,7 @@ export function MemberThreadScreen() {
         )}
       </MemberRead>
       {answerable ? (
-        <form
-          className="sticky bottom-16 flex items-end gap-2 rounded-md border border-border bg-surface p-2 md:bottom-0"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send();
-          }}
-        >
-          <Textarea className="min-h-0 flex-1" rows={2} aria-label={t('portal.m.dm.write')} placeholder={t('portal.m.dm.write')} value={body} onChange={(e) => setBody(e.target.value)} data-testid="member-dm-body" />
-          <Button type="submit" variant="primary" disabled={!body.trim()} data-testid="member-dm-send">
-            {t('portal.m.dm.send')}
-          </Button>
-        </form>
+        <WriteBar onSend={send} testId="member-dm" />
       ) : (
         <p className="text-small text-text-muted">{t('portal.m.dm.fromHost')}</p>
       )}

@@ -7,9 +7,9 @@ use madops_base::context::{CallResult, Ctx, kept};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::json::same_value;
 use madops_base::record::schemas::ID;
-use madops_base::record::{EXAMPLE_ID, db_of, place_of, record_tool};
+use madops_base::record::{EXAMPLE_ID, db_of, place_of, record_tool, slug};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, VisitorEntry, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
@@ -17,11 +17,17 @@ use crate::deps::now_iso;
 use crate::format::Problem;
 use crate::save::refuse;
 use crate::store::{LoadOptions, MODULE, ProjectRow, require_project, set_settings};
+use crate::store_serve::{IN_STOCK, priced};
+use crate::tools::consent_banner::visitor_entry;
+use crate::tools::submit::call_ok;
 
-const PRODUCT_GET: &str = "payments.products.get";
-const REVIEW_SUMMARIES: &str = "payments.product-reviews.summaries";
+pub const PRODUCT_GET: &str = "payments.products.get";
+pub const REVIEW_SUMMARIES: &str = "payments.product-reviews.summaries";
 const REVIEWS_PUBLISHED: &str = "payments.product-reviews.published";
 const REVIEW_PHOTO: &str = "payments.product-reviews.photo";
+const CART_UPDATE: &str = "payments.carts.update";
+const CHECKOUT_CREATE: &str = "payments.checkouts.create";
+const CHECKOUT_PAGE: &str = "payments.checkout-pages.get";
 
 pub const REVIEW_ORDER: [&str; 4] = ["newest", "oldest", "highest", "lowest"];
 
@@ -59,6 +65,23 @@ pub fn store_product() -> Schema {
             ])),
         ),
         ("inStock", z::boolean()),
+        ("address", z::string()),
+        ("imageUrl", z::string().nullable()),
+        ("moreImageUrls", z::array(z::string())),
+        ("seo", z::object([("title", z::string().nullable()), ("description", z::string().nullable()), ("handle", z::string().nullable())])),
+        ("collections", z::array(z::string())),
+        ("options", z::array(z::object([("option", z::string()), ("values", z::array(z::string()))]))),
+        (
+            "variants",
+            z::array(z::object([
+                ("id", ID.clone()),
+                ("options", z::record(z::string(), z::string())),
+                ("price", z::object([("amountMicros", z::number().int()), ("currency", z::string())]).nullable()),
+                ("inStock", z::boolean()),
+                ("stock", z::object([("key", z::string()), ("left", z::number().optional())]).nullable()),
+                ("imageUrl", z::string().nullable()),
+            ])),
+        ),
         ("reviews", z::object([("count", z::number().int()), ("average", z::number().nullable())]).nullable().optional()),
     ])
 }
@@ -145,24 +168,36 @@ async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "projectId": project.id, "productIds": store.product_ids, "collections": store.collections }))
 }
 
-fn in_stock(found: &Value) -> bool {
-    let variants = found.get("variants").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    found.get("allowBackorders") == Some(&Value::Bool(true))
-        || variants.is_empty()
-        || variants.iter().any(|v| v.get("stock") == Some(&Value::Null) || v.get("stock").and_then(Value::as_f64).is_some_and(|s| s > 0.0))
+fn stock_of(found: &Value, variant: &Value) -> Value {
+    match variant.get("stock").and_then(Value::as_f64) {
+        None => Value::Null,
+        Some(left) if left > 5.0 => json!({ "key": IN_STOCK }),
+        Some(left) if left > 0.0 => json!({ "key": "server.store.onlyLeft", "left": left }),
+        Some(_) if variant_in_stock(found, variant) => json!({ "key": "server.store.sentLater" }),
+        Some(_) => json!({ "key": "server.store.soldOut" }),
+    }
 }
 
-async fn catalogue(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let project = store_project(&ctx, input["projectId"].as_str().unwrap_or(""), false).await?;
+fn in_stock(found: &Value) -> bool {
+    let variants = found.get("variants").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    variants.is_empty() || variants.iter().any(|v| variant_in_stock(found, v))
+}
+
+fn variant_in_stock(found: &Value, variant: &Value) -> bool {
+    found.get("allowBackorders") == Some(&Value::Bool(true)) || variant.get("stock") == Some(&Value::Null) || variant.get("stock").and_then(Value::as_f64).is_some_and(|s| s > 0.0)
+}
+
+pub async fn shown_products(ctx: &Ctx, settings: &Value) -> Result<Vec<Value>, Error> {
     let mut products: Vec<Map<String, Value>> = Vec::new();
-    for id in store_of(&project.settings).product_ids {
-        let Some(found) = catalogue_product(&ctx, id.as_str().unwrap_or("")).await? else { continue };
+    let store = store_of(settings);
+    for id in &store.product_ids {
+        let Some(found) = catalogue_product(ctx, id.as_str().unwrap_or("")).await? else { continue };
         let prices: Vec<Value> = found
             .get("prices")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice)
             .iter()
-            .filter(|p| madops_base::js::truthy(p.get("active").unwrap_or(&Value::Null)))
+            .filter(|p| p["active"] == true && p["inStore"] != false)
             .map(|p| json!({ "id": p.get("id"), "amount": p.get("amount"), "recurring": p.get("recurring") }))
             .collect();
         if prices.is_empty() {
@@ -174,7 +209,32 @@ async fn catalogue(input: Value, ctx: Ctx) -> Result<Value, Error> {
         product.insert("description".into(), found.get("description").cloned().unwrap_or(Value::Null));
         product.insert("prices".into(), Value::Array(prices));
         product.insert("inStock".into(), Value::Bool(in_stock(&found)));
+        for key in ["imageUrl", "moreImageUrls", "seo", "options"] {
+            product.insert(key.into(), found.get(key).cloned().unwrap_or(Value::Null));
+        }
+        let named = store.collections.iter().filter(|c| c.get("productIds").and_then(Value::as_array).is_some_and(|ids| ids.contains(id))).filter_map(|c| c.get("name"));
+        let mut collections: Vec<&Value> = Vec::new();
+        for name in named.chain(found.get("collection")).filter(|name| name.is_string()) {
+            if !collections.contains(&name) {
+                collections.push(name);
+            }
+        }
+        product.insert("collections".into(), json!(collections));
+        let variants = found.get("variants").and_then(Value::as_array).map_or(&[][..], Vec::as_slice).iter();
+        product.insert("variants".into(), variants.map(|v| json!({ "id": v["id"], "options": v["options"], "price": v["price"], "inStock": variant_in_stock(&found, v), "stock": stock_of(&found, v), "imageUrl": v["imageUrl"] })).collect());
         products.push(product);
+    }
+    let mut taken: Vec<String> = products.iter().filter_map(|p| p["seo"]["handle"].as_str().map(str::to_owned)).collect();
+    for p in &mut products {
+        let address = match p["seo"]["handle"].as_str() {
+            Some(handle) => handle.to_owned(),
+            None => {
+                let named: String = slug(p["name"].as_str().unwrap_or("")).chars().take(100).collect();
+                if named.is_empty() || taken.contains(&named) { p["id"].as_str().unwrap_or("").to_owned() } else { named }
+            }
+        };
+        taken.push(address.clone());
+        p.insert("address".into(), Value::String(address));
     }
     if !products.is_empty() {
         let ids: Vec<Value> = products.iter().map(|p| p["id"].clone()).collect();
@@ -195,7 +255,12 @@ async fn catalogue(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
         }
     }
-    Ok(json!({ "products": products }))
+    Ok(products.into_iter().map(Value::Object).collect())
+}
+
+async fn catalogue(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let project = store_project(&ctx, input["projectId"].as_str().unwrap_or(""), false).await?;
+    Ok(json!({ "products": shown_products(&ctx, &project.settings).await? }))
 }
 
 async fn sold_here(ctx: &Ctx, project_id: &str, product_id: &str) -> Result<(), Error> {
@@ -236,13 +301,56 @@ async fn review_photo(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
 }
 
+async fn checkout_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let cart = call_ok(&ctx, CART_UPDATE, json!({ "items": input["items"] })).await?;
+    let mut ask = json!({ "cartId": cart["id"] });
+    if let Some(from) = input.get("cameFrom") {
+        ask["cameFrom"] = from.clone();
+    }
+    let made = call_ok(&ctx, CHECKOUT_CREATE, ask).await?;
+    Ok(json!({ "checkoutId": made["id"], "payUrl": made["payUrl"] }))
+}
+
+async fn checkout_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let page = call_ok(&ctx, CHECKOUT_PAGE, json!({ "checkoutId": input["checkoutId"] })).await?;
+    let checkout = &page["checkout"];
+    let open = matches!(checkout["status"].as_str(), Some("open" | "abandoned" | "failed"));
+    let sold = page["sold"].as_array().map_or(&[][..], Vec::as_slice);
+    let language = input["language"].as_str().unwrap_or("en");
+    let items: Vec<Value> = checkout["lines"]
+        .as_array()
+        .filter(|_| open)
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let image = sold.iter().find(|s| s["lineId"] == l["id"]).map_or(&Value::Null, |s| &s["imageUrl"]);
+            let price = priced(language, &json!({ "amount": l["unitAmount"], "recurring": l["recurring"] }));
+            json!({ "priceId": l["priceId"], "variantId": l["variantId"], "quantity": l["quantity"], "name": l["description"], "image": image, "price": price })
+        })
+        .collect();
+    let lines = checkout["lines"].as_array().map_or(&[][..], Vec::as_slice);
+    let changes = checkout["changes"].as_array().map_or(&[][..], Vec::as_slice);
+    let sold_out: Vec<String> = page["choices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| open && !lines.iter().any(|l| l["id"] == c["lineId"]) && changes.iter().any(|x| x["kind"] == "sold-out" && x["lineId"] == c["lineId"]))
+        .map(|c| {
+            let name = c["name"].as_str().unwrap_or("");
+            let variant = c["variants"].as_array().into_iter().flatten().find(|v| v["id"] == c["variantId"]);
+            variant.and_then(|v| v["name"].as_str()).map_or_else(|| name.to_owned(), |v| format!("{name} ({v})"))
+        })
+        .collect();
+    Ok(json!({ "open": open, "items": items, "soldOut": sold_out }))
+}
+
 pub fn tools() -> Vec<Tool> {
     let view = || Permission { module: MODULE, action: RoleAction::View };
     vec![
         record_tool(Tool {
             name: "sites.store.update",
             title: "Choose what a store sells",
-            description: "Which catalogue products and collections a store shows, at once. Prices, stock and tax are read from the catalogue each time a page is viewed, never copied into the pages. A published store lists its products on its home page (the products component) and serves each at /products/<product id>; a product gone from the catalogue answers not found there.",
+            description: "Which catalogue products and collections a store shows, at once. Prices, stock and tax are read from the catalogue each time a page is viewed, never copied into the pages. A published store lists its products on its home page (the products component) and serves each at /products/<its handle, or its id>, with its options and a cart that goes to the hosted checkout; a product gone from the catalogue answers not found there.",
             input: z::object([
                 ("projectId", ID.clone()),
                 ("productIds", z::array(ID.clone()).max(500).optional()),
@@ -272,7 +380,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.store.catalogue",
             title: "A store's products as the catalogue has them now",
-            description: "The platform's own read for a published store's pages: each product the store shows that the catalogue still sells, with its active prices and whether it is in stock, read at the moment of the view.",
+            description: "The platform's own read for a published store's pages: each product the store shows that the catalogue still sells, with its picture, collections, active prices, options and what is in stock, read at the moment of the view.",
             input: z::object([("projectId", ID.clone())]),
             output: z::object([("products", z::array(store_product()))]),
             action_class: ActionClass::Read,
@@ -309,6 +417,55 @@ pub fn tools() -> Vec<Tool> {
             platform_calls: vec![PRODUCT_GET, REVIEW_PHOTO],
             examples: vec![json!({ "projectId": EXAMPLE_ID, "productId": EXAMPLE_ID, "reviewId": EXAMPLE_ID })],
             handler: handler(review_photo),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.store.checkouts.create",
+            title: "Check out a store's cart",
+            description: "For a published store's page: takes the visitor's cart to the hosted checkout. The items become a cart at the catalogue's prices now, and payUrl is the page where the visitor pays, changes quantities and gives a code. When items are no longer sold, or their price was replaced, the answer is not found and names each of them.",
+            input: z::object([
+                ("siteKey", z::string().min(1).max(100)),
+                ("items", z::array(z::object([("priceId", ID.clone()), ("variantId", ID.clone().optional()), ("quantity", z::whole_number_in(Some(1.0), None))])).min(1).max(200)),
+                ("cameFrom", z::object([("page", z::string().max(2000)), ("referrer", z::string().max(2000).optional())]).optional()),
+            ]),
+            output: z::object([("checkoutId", ID.clone()), ("payUrl", z::string())]),
+            tables: vec!["payments.carts", "payments.checkouts"],
+            action_class: ActionClass::Reversible,
+            permission: Permission { module: MODULE, action: RoleAction::Create },
+            principals: vec![PrincipalKind::Visitor],
+            visitor: Some(VisitorEntry { may_call: vec![CART_UPDATE, CHECKOUT_CREATE], ..visitor_entry(false, false) }),
+            includes: vec![CART_UPDATE, CHECKOUT_CREATE],
+            examples: vec![json!({ "siteKey": "0123456789abcdef", "items": [{ "priceId": EXAMPLE_ID, "quantity": 1 }] })],
+            handler: handler(checkout_create),
+            ..Tool::default()
+        }),
+        record_tool(Tool {
+            name: "sites.store.checkouts.get",
+            title: "Read what is left in a store's checkout",
+            description: "For a published store's page: whether the checkout its cart went to is still unpaid (open), and what is in it now, so the cart follows what the visitor changed there and empties once it is paid. soldOut names what sold out meanwhile.",
+            input: z::object([("siteKey", z::string().min(1).max(100)), ("checkoutId", ID.clone()), ("language", z::string().max(35).optional())]),
+            output: z::object([
+                ("open", z::boolean()),
+                (
+                    "items",
+                    z::array(z::object([
+                        ("priceId", ID.clone()),
+                        ("variantId", ID.clone().nullable()),
+                        ("quantity", z::number().int()),
+                        ("name", z::string()),
+                        ("image", z::string().nullable()),
+                        ("price", z::object([("text", z::string()), ("micros", z::number().int()), ("currency", z::string()), ("repeats", z::boolean())])),
+                    ])),
+                ),
+                ("soldOut", z::array(z::string())),
+            ]),
+            action_class: ActionClass::Read,
+            permission: view(),
+            principals: vec![PrincipalKind::Visitor],
+            visitor: Some(VisitorEntry { may_call: vec![CHECKOUT_PAGE], ..visitor_entry(false, false) }),
+            includes: vec![CHECKOUT_PAGE],
+            examples: vec![json!({ "siteKey": "0123456789abcdef", "checkoutId": EXAMPLE_ID })],
+            handler: handler(checkout_get),
             ..Tool::default()
         }),
     ]

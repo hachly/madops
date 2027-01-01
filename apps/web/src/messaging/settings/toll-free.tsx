@@ -17,6 +17,7 @@ import { useDraft } from '../../shared/drafts.ts';
 import { registrationOf } from './known-business.ts';
 import { StatusBadge } from './phone-status.tsx';
 import { displayPhone } from '@mados/shared/phone';
+import { useWholeList } from '../../shared/pages.tsx';
 
 type PhoneNumber = ToolOutput<'phone-numbers.list'>['numbers'][number];
 
@@ -50,7 +51,7 @@ function TollFreeDialog({ number, onClose }: { number: PhoneNumber; onClose: () 
   useEffect(() => {
     draft.keep({ useCase, samples, optIn, privacy, terms, registrationNumber, proof });
   }, [useCase, samples, optIn, privacy, terms, registrationNumber, proof]);
-  const businesses = useToolQuery('sending-businesses.list', was === undefined ? { limit: 100 } : null).data;
+  const businesses = useWholeList('sending-businesses.list', 'sendingBusinesses', was === undefined ? {} : null).data;
   useEffect(() => {
     const business = businesses?.sendingBusinesses.find((b) => subAccountId !== undefined && b.subAccountIds.includes(subAccountId));
     const known = registrationOf(business?.country ?? number.country, business?.companyNumber ?? null, business?.taxId ?? null)?.number ?? null;
@@ -160,7 +161,7 @@ export function TollFreeVerification({ readOnly }: { readOnly: boolean }) {
           const state = n.tollFree?.status ?? null;
           return (
             <li key={n.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-6 py-3" data-testid="toll-free-number" data-status={state ?? 'none'}>
-              <span className="text-body-medium text-text">{displayPhone(n.number)}</span>
+              <span className="text-body-medium text-text"><bdi>{displayPhone(n.number)}</bdi></span>
               {state === null ? <span className="text-small text-text-muted">{t('messaging.tollFree.notSent')}</span> : <StatusBadge status={state} />}
               {state === 'rejected' && n.tollFree?.rejectionReason ? (
                 <span className="basis-full text-small text-danger">

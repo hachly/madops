@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, Icon, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
+import { Button, Card, Checkbox, Icon, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@mados/ui';
 import { ArrowDown, ArrowUp, Circle, CircleCheck, ListChecks, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
@@ -34,20 +34,25 @@ interface Checklist {
   visible: boolean;
 }
 
-const KINDS = ['logo', 'calendar', 'phone-number', 'contacts'] as const;
 const SET_UP_AT: Readonly<Record<string, { at: string; tool: ToolName }>> = {
+  address: { at: 'settings/business-profile', tool: 'clients.update' },
   logo: { at: 'settings/business-profile', tool: 'clients.update' },
   calendar: { at: 'calendars', tool: 'calendars.create' },
+  forms: { at: 'sites?type=form&status=draft', tool: 'sites.projects.publish' },
+  workflows: { at: 'automation', tool: 'workflows.publish' },
   'phone-number': { at: 'settings/phone-numbers', tool: 'phone-numbers.buy' },
+  registration: { at: 'settings/phone-registration', tool: 'a2p-brands.create' },
+  payments: { at: 'payments/settings/payment-accounts', tool: 'payments.accounts.connect' },
   contacts: { at: 'contacts', tool: 'contacts.import.start' },
 };
-const SET_UP_TOOLS: readonly ToolName[] = Object.values(SET_UP_AT).map((s) => s.tool);
+const KINDS = Object.keys(SET_UP_AT);
+const SET_UP_TOOLS: readonly ToolName[] = [...new Set(Object.values(SET_UP_AT).map((s) => s.tool))];
 
 const READS = ['onboarding-checklists.get'] as const;
 
 const DONE_SEEN = new Map<string, Set<string>>();
 
-export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
+export function HomeChecklist({ subAccountId, withAssistant = true }: { subAccountId: string; withAssistant?: boolean }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
@@ -64,10 +69,18 @@ export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
       toast({ message: errorOf(caught).message, tone: 'danger' });
     }
   };
+  const tick = async (stepId: string, done: boolean) => {
+    try {
+      await api.change('onboarding-checklists.update', { tick: { stepId, done } });
+      api.cache.invalidate(...READS);
+    } catch (caught) {
+      toast({ message: errorOf(caught).message, tone: 'danger' });
+    }
+  };
   const list = checklist.data;
   const steps = (list?.steps ?? []).filter((s) => {
     const step = s.kind ? SET_UP_AT[s.kind] : undefined;
-    return step === undefined || mayShow(may, step.tool);
+    return step === undefined || (mayShow(may, step.tool) && (!s.done || `setup-step-${s.id}` === returningTo));
   });
   const setupStep = (id: string) => ({ id: `setup-step-${id}`, completionRead: 'onboarding-checklists.get' as const });
   useSetupReturn(steps.map((s) => setupStep(s.id)));
@@ -92,7 +105,7 @@ export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
       }
       actions={
         <span className="flex items-center gap-1">
-          {openAssistant ? (
+          {withAssistant && openAssistant ? (
             <Button size="sm" variant="secondary" onClick={() => openAssistant({ firstRun: true })} data-testid="home-checklist-assistant">
               <Icon icon={Sparkles} size="sm" className="text-text-accent" />
               {t('onboarding.home.withAssistant')}
@@ -115,7 +128,11 @@ export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
           const at = s.kind ? SET_UP_AT[s.kind]?.at : undefined;
           return (
             <li key={s.id} id={`setup-step-${s.id}`} tabIndex={-1} className="flex items-center gap-2 border-t border-border py-2 first:border-t-0" data-step={s.title} data-done={s.done}>
-              <Icon icon={s.done ? CircleCheck : Circle} size="sm" className={s.done ? 'text-success' : 'text-text-muted'} />
+              {s.kind === null && mayShow(may, 'clients.update') ? (
+                <Checkbox checked={s.done} onCheckedChange={(done) => void tick(s.id, done === true)} aria-label={s.title} data-testid="home-checklist-tick" />
+              ) : (
+                <Icon icon={s.done ? CircleCheck : Circle} size="sm" className={s.done ? 'text-success' : 'text-text-muted'} />
+              )}
               <span className={s.done ? 'min-w-0 flex-1 text-body text-text-muted line-through' : 'min-w-0 flex-1 text-body text-text'}>{s.title}</span>
               {!s.done && at ? (
                 <AppLink

@@ -8,6 +8,7 @@ use crate::{Check, CheckKind, Def, Schema};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
+use crate::parse::number_range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Io {
@@ -53,7 +54,6 @@ struct Agg {
     maximum: Option<f64>,
     exclusive_minimum: Option<f64>,
     exclusive_maximum: Option<f64>,
-    multiple_of: Vec<f64>,
     format: Option<String>,
     is_int: bool,
     patterns: Vec<Arc<JsRegex>>,
@@ -70,16 +70,6 @@ fn narrow_min(slot: &mut Option<f64>, value: f64) {
 fn narrow_max(slot: &mut Option<f64>, value: f64) {
     if slot.is_none_or(|current| value < current) {
         *slot = Some(value);
-    }
-}
-
-fn number_range(format: &str) -> (f64, f64) {
-    match format {
-        "safeint" => (crate::MIN_SAFE_INTEGER, crate::MAX_SAFE_INTEGER),
-        "int32" => (-2_147_483_648.0, 2_147_483_647.0),
-        "uint32" => (0.0, 4_294_967_295.0),
-        "float32" => (-3.4028234663852886e38, 3.4028234663852886e38),
-        _ => (-f64::MAX, f64::MAX),
     }
 }
 
@@ -105,11 +95,6 @@ fn aggregate(checks: &[Arc<Check>]) -> Agg {
                     narrow_max(&mut agg.maximum, *value)
                 } else {
                     narrow_max(&mut agg.exclusive_maximum, *value)
-                }
-            }
-            CheckKind::MultipleOf(v) => {
-                if !agg.multiple_of.contains(v) {
-                    agg.multiple_of.push(*v);
                 }
             }
             CheckKind::NumberFormat(format) => {
@@ -299,18 +284,6 @@ impl Gen {
                         json.insert("maximum".into(), number_value(m));
                     }
                     _ => {}
-                }
-                let divisors: Vec<f64> = agg.multiple_of.iter().filter(|d| d.is_finite() && **d != 0.0).map(|d| d.abs()).fold(Vec::new(), |mut acc, d| {
-                    if !acc.contains(&d) {
-                        acc.push(d);
-                    }
-                    acc
-                });
-                if let Some((first, rest)) = divisors.split_first() {
-                    json.insert("multipleOf".into(), number_value(*first));
-                    if !rest.is_empty() {
-                        json.insert("allOf".into(), Value::Array(rest.iter().map(|m| json!({ "multipleOf": number_value(*m) })).collect()));
-                    }
                 }
             }
             Def::Boolean { .. } => {

@@ -5,7 +5,6 @@
 ALTER TABLE plan_payments
   ADD COLUMN subscription_kind text NOT NULL DEFAULT 'plan' CHECK (subscription_kind IN ('plan', 'resale')),
   ADD COLUMN provider_refund_id text;
--- contract: none the new kinds check allows every kind the running release writes (paid, failed, refunded), and the new columns have defaults it need not name.
 ALTER TABLE plan_payments DROP CONSTRAINT plan_payments_kind_check;
 ALTER TABLE plan_payments ADD CONSTRAINT plan_payments_kind_check CHECK (kind IN ('paid', 'failed', 'refunded', 'dispute-opened', 'dispute-won', 'dispute-lost'));
 CREATE UNIQUE INDEX plan_payments_one_refund ON plan_payments (account_id, provider, provider_refund_id) WHERE kind = 'refunded' AND provider_refund_id IS NOT NULL;

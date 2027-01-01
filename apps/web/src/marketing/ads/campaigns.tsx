@@ -16,10 +16,10 @@ import { NetworkPicker, PillSelect } from './campaigns-filters.tsx';
 import { AdPeriodPicker, NO_PERIOD, useAdPeriod } from './campaigns-parts.tsx';
 import { CampaignRow } from './campaigns-row.tsx';
 import { AD_SHOWS, type AdStatus, type AdsSearch } from './search.ts';
+import { usePagedList } from '../../shared/pages.tsx';
 
 const ALL = 'all';
-const STATUS_ORDER: readonly AdStatus[] = ['active', 'draft', 'in-review', 'paused', 'rejected', 'ended'];
-const LIMIT = 200;
+const STATUS_ORDER: readonly AdStatus[] = ['active', 'draft', 'in-review', 'held', 'paused', 'rejected', 'ended'];
 
 export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
   const { t, format } = useApp();
@@ -34,9 +34,9 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
     ...(search.q ? { q: search.q } : {}),
     from: period.from,
     to: period.to,
-    limit: LIMIT,
+    limit: 50,
   };
-  const list = useToolQuery('ad-campaigns.list', input);
+  const list = usePagedList('ad-campaigns.list', input);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [syncing, setSyncing] = useState(false);
   const filtered = Boolean(search.networks || search.status || search.show || search.q || period.chosen);
@@ -183,7 +183,7 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
                 </TableBody>
               </Table>
             </div>
-            {rows.length >= LIMIT ? <p className="text-small text-text-muted">{t('ads.campaigns.capped', { count: format.number(LIMIT) })}</p> : null}
+            {list.pager}
           </div>
         )}
       </div>

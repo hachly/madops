@@ -8,9 +8,10 @@ use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::json::{JsonObject, same_value};
 use madops_base::record::{
-    EXAMPLE_ID, ID, LoadFields, Place, RecordUndoTarget, Restored, acting_user, configuration, db_of, derived_id, hidden_keys, invalid, load_fields, not_found, one, owner_of, place_of,
+    EXAMPLE_ID, ID, LoadFields, PRINCIPALS, Place, RecordUndoTarget, Restored, acting_user, configuration, db_of, derived_id, hidden_keys, invalid, load_fields, not_found, one, owner_of, place_of,
     record_tool, rows, text,
 };
+use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
@@ -234,6 +235,10 @@ async fn layout_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(applied(&next, &live))
 }
 
+fn layout_owners() -> Vec<PrincipalKind> {
+    PRINCIPALS.into_iter().filter(|kind| *kind != PrincipalKind::App).collect()
+}
+
 async fn layout_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -286,6 +291,7 @@ pub fn settings_tools() -> Vec<Tool> {
         action_class: ActionClass::Reversible,
         permission: Permission { module: "contacts", action: RoleAction::View },
         examples: vec![json!({ "folders": [] }), json!({ "folders": [{ "id": EXAMPLE_ID, "hidden": true }] })],
+        principals: layout_owners(),
         handler: handler(layout_set),
         ..Tool::default()
     });
@@ -300,6 +306,7 @@ pub fn settings_tools() -> Vec<Tool> {
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
         examples: vec![json!({})],
+        principals: layout_owners(),
         handler: handler(layout_get),
         ..Tool::default()
     });

@@ -99,6 +99,7 @@ async fn media_get(network: Arc<dyn Network>, label: &str, first: Url, token: Op
         });
         let mut call = Call::new(Method::Get, at.as_str());
         call.headers.push(("accept".into(), "*/*".into()));
+        call.headers.push(("user-agent".into(), "madOps".into()));
         if hops == 0
             && let Some(token) = token
         {
@@ -209,17 +210,15 @@ impl Channel {
             return Err(unread(label, &host, hops, &format!("it answered {}.", answer.status), None));
         }
         let received = answer.headers.get("content-type");
-        if let Some(named) = specific(kind.as_deref()).or_else(|| specific(r.source.content_type.as_deref()))
-            && named != "text/html"
-            && received.is_some_and(|v| HTML.is_match(v))
-        {
-            return Err(unread(
-                label,
-                &host,
-                hops,
-                &format!("it answered a web page, not the {named} file named."),
-                None,
-            ));
+        if received.is_some_and(|v| HTML.is_match(v)) {
+            let why = match specific(kind.as_deref()).or_else(|| specific(r.source.content_type.as_deref())) {
+                Some(named) if named != "text/html" => Some(format!("it answered a web page, not the {named} file named.")),
+                None if matches_domain(&host, "facebook.com") => Some("it answered a web page, not a file.".to_owned()),
+                _ => None,
+            };
+            if let Some(why) = why {
+                return Err(unread(label, &host, hops, &why, None));
+            }
         }
         let content_type = kind.or_else(|| received.cloned()).unwrap_or_else(|| "application/octet-stream".into());
         let file_name = r.source.file_name.clone().unwrap_or_else(|| {

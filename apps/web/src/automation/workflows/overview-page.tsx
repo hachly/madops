@@ -5,11 +5,13 @@
 import { Button, Card, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
+import { today as todayIn } from '../../i18n/format.ts';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { ToolCallError } from '../../api/tools.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import { addDays, localDay, useBusinessZone, useZone } from '../../marketing/common.tsx';
+import type { MessageKey } from '../../i18n/translator.ts';
+import { addDays, useBusinessZone, useZone } from '../../marketing/common.tsx';
 import { PeriodPicker, periodInput, SeriesColumns, useFigureText, useMetrics, type MetricResult, type PeriodChoice } from '../../marketing/figures.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
@@ -55,7 +57,7 @@ function Overview({ subAccountId }: { subAccountId: string }) {
   const { t } = useApp();
   const { zone, loading: zoneLoading } = useBusinessZone();
   const text = useFigureText();
-  const today = localDay(new Date().toISOString(), zone);
+  const today = todayIn(zone);
 
   const ever = zoneLoading ? null : periodInput({ from: EVER, to: today }, zone);
   const totals = useOverviewFigures(TOTALS, ever ? { period: ever } : null);
@@ -231,7 +233,7 @@ function TriggerAnalysis() {
             <ul className="flex flex-col divide-y divide-border">
               {why.map((row) => (
                 <li key={row.key['reason'] ?? 'none'} className="flex items-center justify-between gap-2 py-1.5 text-body">
-                  <span className="min-w-0 text-text">{row.key['reason'] ?? t('automation.overview.noReason')}</span>
+                  <span className="min-w-0 text-text">{t(`automation.overview.reason.${row.key['reason'] ?? ''}` as MessageKey) || t('automation.overview.noReason')}</span>
                   <span className="shrink-0 font-mono text-mono text-text-secondary">{text(row, 'count')}</span>
                 </li>
               ))}

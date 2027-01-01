@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use madops_base::Platform;
@@ -34,6 +35,8 @@ pub struct Deps {
     pub platform: Platform,
     pub pay_origin: String,
     pub held_ms: Mutex<f64>,
+    pub looked: Mutex<HashMap<String, i64>>,
+    pub readings: Mutex<HashMap<String, crate::standing::Turn>>,
     #[cfg(feature = "harness")]
     shapes: tokio::sync::OnceCell<Vec<Arc<dyn PaymentProvider>>>,
 }
@@ -44,6 +47,8 @@ impl Deps {
             platform: platform.clone(),
             pay_origin: platform.env("MADOS_PAY_ORIGIN").unwrap_or("https://pay.mados.example").to_owned(),
             held_ms: Mutex::new(0.0),
+            looked: Mutex::default(),
+            readings: Mutex::default(),
             #[cfg(feature = "harness")]
             shapes: tokio::sync::OnceCell::new(),
         }
@@ -61,7 +66,8 @@ impl Deps {
                     Ok::<_, Error>(
                         shapes
                             .into_iter()
-                            .map(|shape| crate::harness::provider(bridge.clone(), shape))
+                            .map(|shape| crate::harness::provider(&self.platform, bridge.clone(), shape))
+                            .chain(payment_providers_for_payments(&self.platform.seams).into_iter().filter(|p| p.id() == "stripe"))
                             .collect(),
                     )
                 })
@@ -145,6 +151,36 @@ impl Deps {
                     "INSERT INTO payments.account_sale_charges (account_id, payment_account_id, provider_payment_id, buyer_account_id, reference, amount, currency)
          VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
                     params![c.seller_account_id, c.payment_account_id, c.provider_payment_id, c.buyer_account_id, c.reference, c.amount_micros.to_string(), c.currency],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn sale_taken(&self, seller_account_id: &str, key: &str, provider_payment_id: &str) -> Result<(), Error> {
+        let (a, b, c) = (seller_account_id.to_owned(), key.to_owned(), provider_payment_id.to_owned());
+        self.platform
+            .database
+            .system(|db| async move {
+                db.query(
+                    "UPDATE payments.account_sales SET status = 'paid', provider_payment_id = $3, version = version + 1 WHERE account_id = $1 AND direction = 'sold' AND provider_payment_id = $2 AND status = 'pending'",
+                    params![a, b, c],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn sale_never_taken(&self, seller_account_id: &str, provider_payment_id: &str) -> Result<(), Error> {
+        let (a, b) = (seller_account_id.to_owned(), provider_payment_id.to_owned());
+        self.platform
+            .database
+            .system(|db| async move {
+                db.query(
+                    "UPDATE payments.account_sales SET status = 'failed', version = version + 1 WHERE account_id = $1 AND direction = 'sold' AND provider_payment_id = $2 AND status = 'pending'",
+                    params![a, b],
                 )
                 .await?;
                 Ok(())

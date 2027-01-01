@@ -9,7 +9,7 @@ import { Loaded } from '../../account/parts.tsx';
 import { useApi } from '../../api/api-context.tsx';
 import { useBoot } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
-import { Pager, useCursorPages } from '../../money/payments/list-parts.tsx';
+import { Pager, useCursorPages } from '../../shared/pages.tsx';
 import { useMay } from '../../shared/may.tsx';
 import { SaveAsTemplateDialog } from '../../shared/templates/save-as-template.tsx';
 import { AccountScope } from '../../shell/scope.tsx';

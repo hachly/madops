@@ -7,20 +7,21 @@ use std::collections::{HashMap, HashSet};
 use madops_base::context::Ctx;
 use madops_base::db::{Db, Param};
 use madops_base::error::Error;
-use madops_base::record::{Place as RecordPlace, db_of, one, place_country, rows};
+use madops_base::record::{Place as RecordPlace, one, place_country};
 use madops_base::roles::allows;
 use madops_base::shared::wall_clock::{Clock, clock_of};
+use madops_base::shared::words::direction;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::RoleAction;
 use serde_json::{Map, Value, json};
 
+use super::common::owners_of;
 use crate::store::{FindOptions, find, list};
 use crate::util::{derived_id, role_here};
 
 pub const PREFERENCES: &str = "preferences";
 pub const PROFILE: &str = "user-profile";
-pub const LANGUAGES: [&str; 20] = ["en", "es", "fr", "de", "pt", "it", "nl", "pl", "sv", "da", "fi", "nb", "tr", "ja", "ko", "zh", "ar", "he", "fa", "ur"];
-const RTL: [&str; 4] = ["ar", "he", "fa", "ur"];
+pub const LANGUAGES: [&str; 22] = ["en", "es", "fr", "de", "pt", "it", "nl", "pl", "sv", "da", "fi", "nb", "tr", "ja", "ko", "zh", "ar", "he", "fa", "ur", "uk", "ru"];
 pub const PREFERENCE_KEYS: [&str; 5] = ["language", "timeZone", "dateFormat", "numberFormat", "clock"];
 pub const VIDEO_SEEN: &str = "onboardingVideoSeen";
 
@@ -72,7 +73,7 @@ pub fn preferences_answer(user_id: &str, stored: &Map<String, Value>, business: 
     for (key, value) in shown {
         out.insert(key, value);
     }
-    out.insert("direction".into(), json!(if RTL.contains(&base_language(&language)) { "rtl" } else { "ltr" }));
+    out.insert("direction".into(), json!(direction(&language)));
     out.insert("saved".into(), Value::Object(saved));
     Value::Object(out)
 }
@@ -99,23 +100,8 @@ pub async fn manages_staff(ctx: &Ctx) -> Result<bool, Error> {
 pub async fn sees_phone_objects(ctx: Ctx, ids: Vec<String>) -> Result<HashSet<String>, Error> {
     let me = (ctx.tenant.principal.kind == PrincipalKind::User).then(|| ctx.tenant.principal.id.clone());
     let all = manages_staff(&ctx).await?;
-    let found = rows(
-        db_of(&ctx)?,
-        "SELECT x.id, coalesce(o.user_id::text, (
-         SELECT coalesce(l.after ->> 'userId', l.before ->> 'userId') FROM activity_log_lines l
-          WHERE l.account_id = tenancy.account_id() AND l.record_id = x.id AND coalesce(l.after ->> 'userId', l.before ->> 'userId') IS NOT NULL LIMIT 1)) AS user_id
-       FROM unnest($1::uuid[]) AS x(id) LEFT JOIN platform_objects o ON o.account_id = tenancy.account_id() AND o.id = x.id",
-        &[Param::array(&ids)],
-    )
-    .await?;
-    Ok(found
-        .iter()
-        .filter(|row| {
-            let user_id = row.str("user_id");
-            all || (user_id.is_some() && user_id == me)
-        })
-        .map(|row| row.string("id"))
-        .collect())
+    let found = owners_of(&ctx, &ids).await?;
+    Ok(found.into_iter().filter(|(_, user_id)| all || (user_id.is_some() && *user_id == me)).map(|(id, _)| id).collect())
 }
 
 pub async fn stored_preferences(db: &Db, account_id: &str, user_id: &str) -> Result<Map<String, Value>, Error> {

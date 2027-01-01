@@ -9,8 +9,6 @@ pub mod history;
 pub mod out;
 pub mod tools;
 
-pub use history::IMPORT_KIND;
-
 pub fn wire(module: Module) -> Module {
     module.tools(tools::tools()).tools(from_source::tools()).provide(history::provide_import_source)
 }

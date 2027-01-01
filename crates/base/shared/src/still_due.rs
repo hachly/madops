@@ -7,7 +7,7 @@ use std::future::Future;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub const STILL_DUE_TOOLS: [&str; 4] = ["calendars.reminders.due", "calendars.notices.due", "conversations.scheduled.due", "payments.product-reviews.due"];
+pub const STILL_DUE_TOOLS: [&str; 5] = ["calendars.reminders.due", "calendars.notices.due", "calendars.waitlist.due", "conversations.scheduled.due", "payments.product-reviews.due"];
 
 pub const STILL_DUE_UNLISTED: &str = "The sending path asks it as a waiting message leaves; no one calls it for that by hand.";
 
@@ -15,6 +15,10 @@ pub const STILL_DUE_UNLISTED: &str = "The sending path asks it as a waiting mess
 pub struct StillDue {
     pub tool: String,
     pub input: Map<String, Value>,
+}
+
+pub fn told_in_trash(still: Option<&Value>) -> bool {
+    still.is_some_and(|still| still["tool"] == "calendars.notices.due" && still["input"]["kind"] == "cancelled")
 }
 
 pub async fn still_due_stop<F, Fut>(still: Option<&StillDue>, ask: F) -> Option<String>

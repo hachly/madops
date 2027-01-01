@@ -11,7 +11,7 @@ use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::js::truthy;
 use madops_base::json::iso_ms;
-use madops_base::record::{CallReach, derived_id, one, rows};
+use madops_base::record::{CallReach, account_zone, derived_id, one, rows};
 use madops_base::seams::declared::platform::{MailAttachment, OutgoingEmail};
 use madops_base::seams::payment_providers::{
     ChargeRequest, PaymentMethodKind, ProviderError, RecordTaxRequest, ReverseTaxRequest,
@@ -20,6 +20,7 @@ use madops_base::seams::payment_providers::{
 use madops_base::shared::EmailBrand;
 use madops_base::shared::js::trim;
 use madops_base::shared::money::format;
+use madops_base::shared::wall_clock::offset_at;
 use madops_base::seams::declared::billing::TrialTerms;
 use madops_base::tool::CostEstimate;
 use regex::Regex;
@@ -38,7 +39,7 @@ use crate::start_charge::{
 
 pub const DAY: i64 = 86_400_000;
 pub const RETRY_DAYS: [i64; 3] = [1, 3, 5];
-pub const SUSPEND_DAYS: i64 = 7;
+pub const SUSPEND_DAYS: i64 = 14;
 pub const PLATFORM_ACCOUNT: &str = "platform";
 pub const SUBSCRIPTION_KIND: &str = "billing-subscription";
 pub const DETAILS_KIND: &str = "billing-details";
@@ -106,7 +107,11 @@ const ROW_SQL: &str = "
   SELECT a.id AS account_id, a.name AS account_name, a.kind::text AS account_kind, a.operator_trial_days, (a.closed_at IS NOT NULL) AS closed, a.suspended_at, a.suspended_for,
          b.subscription_id, b.status, b.plan_id, b.started_at, b.trial_started_at, b.trial_ends_at, b.trial_used, b.anchor,
          b.period_start, b.period_end, b.billing_interval, b.next_interval, b.interval_steps, b.period_billed_micros::text AS period_billed_micros, b.allowance, b.cancel_at, b.card, b.card_ref, b.card_changed_at, b.details, b.credit_micros::text AS credit_micros,
-         b.currency, b.past_due_since, b.suspends_at, b.next_number, b.invoice_prefix, b.version::text AS version, b.details_version::text AS details_version,
+         b.currency, b.suspends_at,
+         CASE WHEN b.status = 'past_due' AND b.past_due_since IS NOT NULL AND a.suspended_for IS NULL
+              THEN greatest(b.past_due_since, (SELECT min(coalesce(i.first_failed_at, i.issued_at)) FROM billing.invoices i WHERE i.account_id = a.id AND i.status = 'open'))
+              ELSE b.past_due_since END AS past_due_since,
+         b.next_number, b.invoice_prefix, b.version::text AS version, b.details_version::text AS details_version,
          (SELECT jsonb_build_object('place', f.place, 'priceMicros', f.price_micros) FROM billing.founding_places f
            WHERE f.account_id = a.id AND f.plan_id = b.plan_id AND f.left_at IS NULL) AS founding,
          (SELECT i.id FROM billing.invoices i WHERE i.account_id = a.id AND i.status = 'open' ORDER BY i.issued_at, i.id LIMIT 1) AS open_invoice_id
@@ -197,7 +202,10 @@ fn to_row(r: &SqlRow) -> Row {
             .unwrap_or(0),
         currency: r.str("currency").unwrap_or_else(|| "USD".to_owned()),
         past_due_since: r.ms("past_due_since"),
-        suspends_at: r.ms("suspends_at"),
+        suspends_at: r.ms("suspends_at").map(|at| {
+            let since = r.ms("past_due_since").filter(|_| r.str("suspended_for").is_none());
+            since.map_or(at, |since| at.max(since + SUSPEND_DAYS * DAY))
+        }),
         next_number: r.i64("next_number").unwrap_or(1),
         invoice_prefix: r.str("invoice_prefix"),
         founding,
@@ -819,6 +827,7 @@ pub async fn tax_on(
         .provider
         .tax(TaxRequest {
             amount_micros: subtotal_micros,
+            delivery: false,
             currency: currency.to_owned(),
             address: tax_address(&row.details),
             provider_account_id: None,
@@ -1075,7 +1084,7 @@ pub async fn charge_invoice(
                 db,
                 row,
                 invoice,
-                ask.attempt_at,
+                deps.now(),
                 "There is no card on file to charge. Add one in billing.",
                 ask.scheduled,
             )
@@ -1113,6 +1122,7 @@ pub async fn charge_invoice(
                 .map_or(ask.idempotency_key.clone(), |p| p.charge_key.clone()),
             keep_card: None,
             wallet_top_up: false,
+            invoice_id: None,
         };
         let id = match ask_invoice_charge(deps, row, &attempt, &request).await? {
             Charged::Declined(refusal) => {
@@ -1120,19 +1130,19 @@ pub async fn charge_invoice(
                     db,
                     row,
                     invoice,
-                    ask.attempt_at,
+                    deps.now(),
                     &refusal.message,
                     ask.scheduled,
                 )
                 .await;
             }
-            Charged::Unknown(error) => return Err(charge_unknown(Some(&error)).into()),
+            Charged::Unknown => return Err(charge_unknown().into()),
             Charged::ActionRequired => {
                 return declined(
                     db,
                     row,
                     invoice,
-                    ask.attempt_at,
+                    deps.now(),
                     CHECK_NEEDED_WORDS,
                     ask.scheduled,
                 )
@@ -1216,14 +1226,8 @@ pub fn awaiting_answer(message: String, retry_after_seconds: Option<u64>) -> Too
     error
 }
 
-pub fn charge_unknown(cause: Option<&Error>) -> ToolError {
-    let said = cause.map(|c| format!(" ({c})")).unwrap_or_default();
-    awaiting_answer(
-        format!(
-            "The payment provider has not answered yet{said}. Trying again asks about the same payment, never a second one."
-        ),
-        Some(60),
-    )
+pub fn charge_unknown() -> ToolError {
+    awaiting_answer("The payment provider has not answered yet. Trying again asks about the same payment, never a second one.".into(), Some(60))
 }
 
 async fn declined(
@@ -1243,7 +1247,49 @@ async fn declined(
         scheduled,
     )
     .await?;
+    if invoice.first_failed_at.is_none() && updated.first_failed_at.is_some() {
+        first_refused(db, row, &updated, reason).await?;
+    }
     Ok(ChargeOutcome::Declined(updated, reason.to_owned()))
+}
+
+async fn first_refused(db: &Db, row: &Row, invoice: &InvoiceRow, reason: &str) -> Result<(), Error> {
+    let others: Vec<InvoiceRow> = rows(
+        db,
+        "SELECT * FROM billing.invoices WHERE account_id = $1 AND status = 'open' AND id <> $2 ORDER BY issued_at, id",
+        &[Param::from(row.account_id.as_str()), Param::from(invoice.id.as_str())],
+    )
+    .await?
+    .iter()
+    .map(InvoiceRow::of)
+    .collect();
+    if row.past_due_since.is_none() && invoice.kind != "last" && others.iter().all(|i| i.first_failed_at.is_none()) {
+        return Ok(());
+    }
+    let numbers: Vec<&str> = others.iter().map(|i| i.number.as_str()).collect();
+    let (also, unpaid, paid) = match numbers.as_slice() {
+        [] => (String::new(), "it is", "it is"),
+        [one] => (format!("Invoice {one} is also unpaid. "), "they are", "both are"),
+        [rest @ .., last] => (format!("Invoices {} and {last} are also unpaid. ", rest.join(", ")), "they are", "all are"),
+    };
+    let name = &row.account_name;
+    let then = if row.suspended_for.as_deref() == Some("unpaid") {
+        format!("{name} is suspended until {paid} paid.")
+    } else if on_plan(row) {
+        let oldest = others.iter().chain([invoice]).map(|i| i.first_failed_at.unwrap_or(i.issued_at)).min().unwrap_or(invoice.issued_at);
+        let suspends_at = (oldest + SUSPEND_DAYS * DAY).max(row.suspends_at.unwrap_or(0));
+        format!("If {unpaid} not paid by {}, {name} is suspended until {paid} paid.", day(suspends_at, &account_zone(db, &row.account_id).await?))
+    } else {
+        String::new()
+    };
+    mail_refused(db, row, invoice, reason, &format!("{also}{then}")).await
+}
+
+async fn mail_refused(db: &Db, row: &Row, invoice: &InvoiceRow, reason: &str, then: &str) -> Result<(), Error> {
+    let staff = owners_and_admins(db, &row.account_id).await?;
+    let body = format!("We could not take the payment of {} for invoice {}: {reason}\n\n{then}", format(invoice.total_micros, &invoice.currency), invoice.number);
+    let subject = format!("Payment failed for {}: update your card", row.account_name);
+    mail_once(db, &row.account_id, &["payment-failed", &invoice.id], &staff, &subject, trim(&body)).await
 }
 
 pub async fn record_decline(
@@ -1404,9 +1450,11 @@ pub async fn settle_up(db: &Db, account_id: &str) -> Result<(), Error> {
 }
 
 async fn mail_active_again(db: &Db, account_id: &str, suspended_at: Option<i64>) -> Result<(), Error> {
-    let found = one(db, "SELECT name FROM public.accounts WHERE id = $1", &[Param::from(account_id)]).await?;
+    let found = one(db, "SELECT name, kind::text AS kind FROM public.accounts WHERE id = $1", &[Param::from(account_id)]).await?;
+    let agency = found.as_ref().is_some_and(|f| f.string("kind") == "agency");
     let name = found.map(|f| f.string("name")).unwrap_or_default();
-    let body = "Sending and workflows run again.".to_owned();
+    let clients = if agency { " your clients can sign in again," } else { "" };
+    let body = format!("Your team can work again,{clients} and workflows and AI agents run again.");
     let staff = owners_and_admins(db, account_id).await?;
     let at = suspended_at.map(iso_ms).unwrap_or_default();
     mail_once(db, account_id, &["active-again", &at], &staff, &format!("{name} is active again"), &body).await
@@ -1463,22 +1511,9 @@ pub async fn past_due(
         row.past_due_since = Some(first_failed);
         let suspends_at = first_failed + SUSPEND_DAYS * DAY;
         row.suspends_at = Some(suspends_at);
-        let staff = owners_and_admins(db, &row.account_id).await?;
-        let body = format!(
-            "We could not take the payment of {} for invoice {}: {reason}\n\nIf it is still unpaid on {}, {} is suspended until it is paid.",
-            format(invoice.total_micros, &invoice.currency),
-            invoice.number,
-            day(suspends_at),
-            row.account_name,
-        );
-        mail_to(
-            db,
-            row,
-            &staff,
-            &format!("Payment failed for {}: update your card", row.account_name),
-            &body,
-        )
-        .await?;
+        let on = day(suspends_at, &account_zone(db, &row.account_id).await?);
+        let then = format!("If it is still unpaid on {on}, {} is suspended until it is paid.", row.account_name);
+        mail_refused(db, row, invoice, reason, &then).await?;
     }
     Ok(())
 }
@@ -1520,8 +1555,9 @@ pub async fn mail_suspended(db: &Db, row: &Row) -> Result<(), Error> {
         None => String::new(),
     };
     let name = &row.account_name;
+    let clients = if row.account_kind == AccountKind::Agency { " your clients can't sign in," } else { "" };
     let body = format!(
-        "{declined}Only billing works until {which} paid: nothing is sent and no workflow runs. Public pages, forms and booking pages stay up, inbound messages still arrive and nothing is deleted."
+        "{declined}Until {which} paid, your team can only open billing,{clients} and workflows and AI agents stop. Appointment reminders and invoices to your customers still go out, and nothing is deleted."
     );
     let unpaid = if numbers.len() == 1 {
         format!("invoice {} is unpaid", first.number)
@@ -1531,6 +1567,142 @@ pub async fn mail_suspended(db: &Db, row: &Row) -> Result<(), Error> {
     let staff = owners_and_admins(db, &row.account_id).await?;
     let at = iso_ms(row.suspended_at.unwrap_or(since));
     mail_once(db, &row.account_id, &["suspended", &at], &staff, &format!("{name} is suspended: {unpaid}"), &body).await
+}
+
+pub async fn start_quote(deps: &Deps, db: &Db, account_id: &str, plan: &PlanConfig, interval: Interval, back_at: Option<i64>) -> Result<InvoiceRow, Error> {
+    db.batch("SAVEPOINT start_quote").await?;
+    let made = async {
+        db.batch("SET LOCAL lock_timeout = '2s'").await?;
+        let row = lock_row(db, account_id, deps.now()).await?;
+        if row.status == "past_due" && row.plan_id.as_deref() != Some(plan.id.as_str()) {
+            db.query("SELECT billing.void_unpaid($1)", &[Param::from(account_id)]).await?;
+        } else {
+            db.query("UPDATE billing.accounts SET status = 'ended' WHERE account_id = $1", &[Param::from(account_id)]).await?;
+            db.query("SELECT billing.settle_founding_places($1)", &[Param::from(account_id)]).await?;
+        }
+        if back_at.is_some() {
+            db.query("UPDATE billing.accounts SET credit_micros = 0 WHERE account_id = $1", &[Param::from(account_id)]).await?;
+        }
+        db.query("SELECT billing.set_interval($1, $2, $3)", &[Param::from(account_id), Param::from(plan.id.as_str()), Param::from(interval.as_str())]).await?;
+        let then = if let Some(at) = back_at {
+            db.query("SELECT billing.take_founding_place($1, $2)", &[Param::from(account_id), Param::from(plan.id.as_str())]).await?;
+            one(
+                db,
+                "SELECT q.price, billing.share(q.price, billing.tax_bps($1, a.details), 10000, p.currency) AS tax,
+                        $4::timestamptz + make_interval(months => billing.interval_months($3)) AS period_end
+                   FROM billing.accounts a, billing.plans p, billing.discounted_price($1, $2, $3, $4::timestamptz) AS q(price) WHERE a.account_id = $1 AND p.id = $2",
+                &[Param::from(account_id), Param::from(plan.id.as_str()), Param::from(interval.as_str()), Param::from(iso_ms(at))],
+            )
+            .await?
+        } else {
+            None
+        };
+        let Some(mut quote) = one(db, "SELECT * FROM billing.issue_start($1, $2)", &[Param::from(account_id), Param::from(plan.id.as_str())]).await?.as_ref().map(InvoiceRow::of) else {
+            return Err(Error::other("billing: the start invoice was not quoted"));
+        };
+        if back_at.is_some() {
+            quote.period_start = back_at.unwrap_or(quote.period_start);
+            quote.period_end = then.as_ref().and_then(|r| r.ms("period_end")).unwrap_or(quote.period_end);
+            let micros = |column: &str| then.as_ref().and_then(|r| r.i64(column)).ok_or_else(|| Error::other("billing: the return price was not quoted"));
+            quote.subtotal_micros = micros("price")?;
+            quote.tax_micros = micros("tax")?;
+            quote.total_micros = quote.subtotal_micros + quote.tax_micros;
+        }
+        Ok(quote)
+    }
+    .await;
+    db.batch("ROLLBACK TO SAVEPOINT start_quote").await?;
+    made
+}
+
+pub async fn return_quote(deps: &Deps, db: &Db, row: &Row) -> Option<InvoiceRow> {
+    let plan = deps.plan_of(row.plan_id.as_deref())?;
+    start_quote(deps, db, &row.account_id, plan, next_interval_of(row), Some(plan_ends_at(row).unwrap_or_else(|| deps.now()))).await.ok()
+}
+
+pub fn plan_ends_at(row: &Row) -> Option<i64> {
+    row.cancel_at.or(if row.status == "trialing" { row.trial_ends_at } else { row.period_end })
+}
+
+pub const END_NOTICE_DAYS: i64 = 7;
+pub const END_MAIL_ID: &str = "md5(concat_ws(':', 'billing-plan-ending', b.account_id, (extract(epoch FROM b.cancel_at) * 1000)::bigint))::uuid";
+
+pub enum PlanEnd {
+    Cancelled,
+    Soon,
+    Ended,
+}
+
+pub async fn mail_plan_end(deps: &Deps, db: &Db, row: &Row, end: i64, quote: Option<InvoiceRow>, told: PlanEnd) -> Result<(), Error> {
+    let staff = owners_and_admins(db, &row.account_id).await?;
+    if staff.is_empty() {
+        return Ok(());
+    }
+    let name = &row.account_name;
+    let on = day(end, &account_zone(db, &row.account_id).await?);
+    let ended = matches!(told, PlanEnd::Ended);
+    let mut parts = vec![if ended {
+        "Your team can only open billing now, until a Plan is started again. Nothing was deleted.".to_owned()
+    } else {
+        "After that your team can only open billing, until a Plan is started again. Nothing is deleted.".to_owned()
+    }];
+    let clients: Vec<(String, bool)> = if row.account_kind == AccountKind::Agency {
+        rows(
+            db,
+            "SELECT s.name, (s.paused_at IS NOT NULL) AS paused FROM public.sub_accounts s JOIN public.accounts a ON a.id = s.account_id
+              WHERE s.account_id = $1 AND s.deleted_at IS NULL AND s.id IS DISTINCT FROM a.operating_business_id ORDER BY s.name, s.id",
+            &[Param::from(row.account_id.as_str())],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.string("name"), r.bool("paused") == Some(true)))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let open: Vec<&str> = clients.iter().filter(|(_, paused)| !paused).map(|(name, _)| name.as_str()).collect();
+    if !open.is_empty() {
+        let are = if ended { "are" } else { "will be" };
+        parts.push(format!("Your clients {are} locked out too. We don't tell them, so let them know:\n{}", open.join("\n")));
+    }
+    if !clients.is_empty() {
+        parts.push(if ended {
+            "Client plans they pay you for are still charged. Stop those at your payment provider.".to_owned()
+        } else {
+            "Client plans they pay you for are still charged after that. Cancel those before then.".to_owned()
+        });
+    }
+    if let Some(quote) = quote {
+        let m = |micros: i64| format(micros, &quote.currency);
+        let tax = if quote.tax_micros > 0 { format!(", including {} tax", m(quote.tax_micros)) } else { String::new() };
+        let founding = if row.founding.is_some() && row.status != "trialing" { " Your founding price ends with the Plan." } else { "" };
+        parts.push(format!("Starting again costs {} a {}{tax}.{founding}", m(quote.total_micros), next_interval_of(row).as_str()));
+    }
+    if !ended {
+        parts.push("To stay, an Owner keeps the Plan in billing before then.".to_owned());
+    }
+    let body = parts.join("\n\n");
+    let subject = match told {
+        PlanEnd::Cancelled => format!("{name}'s Plan ends on {on}"),
+        PlanEnd::Soon => format!("Reminder: {name}'s Plan ends on {on}"),
+        PlanEnd::Ended => format!("{name}'s Plan has ended"),
+    };
+    if !ended && end - deps.now() <= END_NOTICE_DAYS * DAY {
+        let sent = db
+            .execute(
+                &format!(
+                    "INSERT INTO billing.mail (account_id, id, recipients, subject, body, created_at)
+                     SELECT b.account_id, {END_MAIL_ID}, $3, $4, $5, now() FROM (SELECT $1::uuid AS account_id, $2::timestamptz AS cancel_at) b
+                     ON CONFLICT (account_id, id) DO NOTHING"
+                ),
+                &[Param::from(row.account_id.as_str()), Param::from(iso_ms(end)), Param::array(&staff), Param::from(subject.as_str()), Param::from(body.as_str())],
+            )
+            .await?;
+        if sent > 0 || matches!(told, PlanEnd::Soon) {
+            return Ok(());
+        }
+    }
+    mail_to(db, row, &staff, &subject, &body).await
 }
 
 pub const TRIAL_NOTICE_DAYS: i64 = 7;
@@ -1543,7 +1715,7 @@ pub async fn trial_terms_of(deps: &Deps, db: &Db, row: &Row, now: i64) -> Result
     }
     let Some(plan) = deps.plan_of(row.plan_id.as_deref()).filter(|p| !is_free(p)) else { return Ok(None) };
     let price = period_price_of(db, plan, row, row.interval).await?;
-    Ok(Some(TrialTerms { ends: day(ends), price: format(price, row.currency.as_str()), every: row.interval.as_str().to_owned() }))
+    Ok(Some(TrialTerms { ends_at: ends, price_micros: price, currency: row.currency.as_str().to_owned(), every: row.interval.as_str().to_owned() }))
 }
 
 pub async fn mail_trial_ending(deps: &Deps, db: &Db, row: &Row, now: i64) -> Result<(), Error> {
@@ -1586,9 +1758,10 @@ pub async fn mail_trial_ending(deps: &Deps, db: &Db, row: &Row, now: i64) -> Res
         None => "  Tax: worked out when we charge".to_owned(),
     });
     let name = &row.account_name;
+    let ends_on = day(ends, &account_zone(db, &row.account_id).await?);
     let body = format!(
         "From {} we charge {charge} to the {card} each {every} until the Plan is cancelled.\n\n{}\n\nTo stop before anything is charged, the Owner cancels the Plan in billing before the trial ends.",
-        day(ends),
+        ends_on,
         rows.join("\n")
     );
     let recipients = billing_recipients(db, row).await?;
@@ -1604,7 +1777,7 @@ pub async fn mail_trial_ending(deps: &Deps, db: &Db, row: &Row, now: i64) -> Res
         &[
             Param::from(row.account_id.as_str()),
             Param::array(&recipients),
-            Param::from(format!("{name}'s free trial of the {} Plan ends on {}", plan.name, day(ends))),
+            Param::from(format!("{name}'s free trial of the {} Plan ends on {}", plan.name, ends_on)),
             Param::from(body),
         ],
     )
@@ -1761,8 +1934,8 @@ fn addressed(invoice: &InvoiceRow) -> String {
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-fn day(t: i64) -> String {
-    let Some(at) = chrono::DateTime::from_timestamp_millis(t) else { return iso_ms(t)[..10].to_owned() };
+fn day(t: i64, zone: &str) -> String {
+    let Some(at) = chrono::DateTime::from_timestamp_millis(t + offset_at(t, zone)) else { return iso_ms(t)[..10].to_owned() };
     let date = at.date_naive();
     format!("{} {} {}", chrono::Datelike::day(&date), MONTHS[chrono::Datelike::month0(&date) as usize], chrono::Datelike::year(&date))
 }
@@ -1770,9 +1943,9 @@ fn day(t: i64) -> String {
 fn invoice_text(invoice: &InvoiceRow) -> String {
     format!(
         "Issued {}, for {} to {}.\n{}\n\n{}",
-        day(invoice.issued_at),
-        day(invoice.period_start),
-        day(invoice.period_end),
+        day(invoice.issued_at, "UTC"),
+        day(invoice.period_start, "UTC"),
+        day(invoice.period_end, "UTC"),
         addressed(invoice),
         lines_text(invoice)
     )
@@ -1810,7 +1983,7 @@ fn receipt_text(invoice: &InvoiceRow) -> String {
     format!(
         "{} paid{card} on {}.\n\n{}",
         format(invoice.total_micros, &invoice.currency),
-        invoice.paid_at.map(day).unwrap_or_default(),
+        invoice.paid_at.map(|at| day(at, "UTC")).unwrap_or_default(),
         lines_text(invoice)
     )
 }

@@ -20,6 +20,7 @@
     "lastActivityAt": "last_activity_at",
     "emailStatus": "email_status",
     "emailCheckedAt": "email_checked_at",
+    "channelUsername": "(SELECT h ->> 'username' FROM jsonb_array_elements(tt.handles) h WHERE h ->> 'username' IS NOT NULL LIMIT 1)",
     "engagementScore": "(coalesce((SELECT cs.score FROM contact_scores cs WHERE cs.sub_account_id = tt.sub_account_id AND cs.account_id = tt.account_id AND cs.contact_id = tt.id), 0))"
    },
    "readable": {
@@ -27,7 +28,6 @@
     "emails": "emails",
     "phones": "phones"
    },
-   "name": "coalesce(nullif(btrim(coalesce(t.first_name, '') || ' ' || coalesce(t.last_name, '')), ''), t.email, t.phone)",
    "nameParts": [
     [
      "firstName",
@@ -38,6 +38,9 @@
     ],
     [
      "phone"
+    ],
+    [
+     "channelUsername"
     ]
    ],
    "dateColumns": [
@@ -57,6 +60,55 @@
      "value": "score",
      "missing": 0,
      "lines": "contact-score"
+    }
+   },
+   "facts": {
+    "lastVisitAt": {
+     "module": "calendars",
+     "of": "booking",
+     "from": "metric_facts f",
+     "where": "f.metric = 'booking' AND NOT f.deleted AND f.dims ->> 'status' NOT IN ('cancelled', 'no-show') AND f.at_other <= now()",
+     "at": "f.at_other"
+    },
+    "nextVisitAt": {
+     "module": "calendars",
+     "of": "booking",
+     "from": "metric_facts f",
+     "where": "f.metric = 'booking' AND NOT f.deleted AND f.dims ->> 'status' NOT IN ('cancelled', 'no-show') AND f.at_other > now()",
+     "at": "f.at_other",
+     "first": true
+    },
+    "boughtItems": {
+     "module": "payments",
+     "from": "(SELECT o.sub_account_id, o.account_id, o.contact_id, nullif(l ->> 'productId', '')::uuid AS item FROM payments.orders o, jsonb_array_elements(o.lines) l WHERE o.deleted_at IS NULL UNION ALL SELECT i.sub_account_id, i.account_id, i.contact_id, nullif(l ->> 'productId', '')::uuid FROM payments.invoices i, jsonb_array_elements(i.lines) l WHERE i.deleted_at IS NULL AND i.paid_micros > 0 UNION ALL SELECT e.sub_account_id, e.account_id, e.contact_id, e.offer_id FROM membership_entitlements e WHERE e.source = 'purchase' AND e.offer_id IS NOT NULL) f",
+     "where": "true",
+     "value": "f.item"
+    },
+    "filledForms": {
+     "module": "sites",
+     "from": "sites_submissions f",
+     "where": "f.status = 'finished' AND f.deleted_at IS NULL",
+     "value": "f.form_id"
+    },
+    "sentCampaigns": {
+     "module": "marketing",
+     "from": "campaigns c JOIN email_messages f ON f.sub_account_id = c.sub_account_id AND f.account_id = c.account_id AND f.bulk_job_id = ANY (c.bulk_job_ids)",
+     "where": "f.status IN ('sent', 'delivered', 'bounced', 'complained') AND c.deleted_at IS NULL",
+     "value": "c.id"
+    },
+    "openedCampaigns": {
+     "module": "marketing",
+     "from": "campaigns c JOIN email_messages f ON f.sub_account_id = c.sub_account_id AND f.account_id = c.account_id AND f.bulk_job_id = ANY (c.bulk_job_ids)",
+     "where": "f.status IN ('sent', 'delivered', 'bounced', 'complained') AND c.deleted_at IS NULL AND f.opened_at IS NOT NULL",
+     "value": "c.id",
+     "among": "sentCampaigns"
+    },
+    "clickedCampaigns": {
+     "module": "marketing",
+     "from": "campaigns c JOIN email_messages f ON f.sub_account_id = c.sub_account_id AND f.account_id = c.account_id AND f.bulk_job_id = ANY (c.bulk_job_ids)",
+     "where": "f.status IN ('sent', 'delivered', 'bounced', 'complained') AND c.deleted_at IS NULL AND f.clicked_at IS NOT NULL",
+     "value": "c.id",
+     "among": "sentCampaigns"
     }
    },
    "listColumns": {
@@ -105,7 +157,11 @@
     "domain": "domain",
     "phone": "phone",
     "email": "email",
-    "city": "city"
+    "city": "city",
+    "taxNumber": "tax_number"
+   },
+   "readable": {
+    "address": "address"
    },
    "folded": {
     "name": "name_folded",
@@ -121,7 +177,6 @@
     "email",
     "phone"
    ],
-   "name": "t.name",
    "nameParts": [
     [
      "name"
@@ -134,6 +189,7 @@
   {
    "module": "opportunities",
    "word": "opportunity",
+   "open": "tt.status = 'open'",
    "words": "opportunities",
    "table": "opportunities",
    "logged": {
@@ -166,9 +222,9 @@
     "closeDateSlips": "close_date_slips",
     "closeDateSlipDays": "close_date_slip_days",
     "forecastProbability": "((SELECT coalesce(CASE WHEN p.own_probability THEN tt.probability END,\n  (SELECT (s.st ->> 'probability')::numeric FROM jsonb_array_elements(p.stages) s(st) WHERE s.st ->> 'id' = tt.stage_id::text LIMIT 1), 0)\n  FROM pipelines p WHERE p.sub_account_id = tt.sub_account_id AND p.account_id = tt.account_id AND p.id = tt.pipeline_id)::float8)",
-    "daysSinceStageChange": "(greatest(0, (now() AT TIME ZONE 'UTC')::date - (tt.stage_entered_at AT TIME ZONE 'UTC')::date))",
-    "daysSinceStatusChange": "(greatest(0, (now() AT TIME ZONE 'UTC')::date - (tt.status_changed_at AT TIME ZONE 'UTC')::date))",
-    "daysSinceUpdate": "(greatest(0, (now() AT TIME ZONE 'UTC')::date - (tt.updated_at AT TIME ZONE 'UTC')::date))"
+    "daysSinceStageChange": "(SELECT greatest(0, (now() AT TIME ZONE z.name)::date - (tt.stage_entered_at AT TIME ZONE z.name)::date) FROM (SELECT coalesce((SELECT cs.time_zone FROM client_settings cs WHERE cs.sub_account_id = tt.sub_account_id AND cs.account_id = tt.account_id), 'UTC') AS name) z)",
+    "daysSinceStatusChange": "(SELECT greatest(0, (now() AT TIME ZONE z.name)::date - (tt.status_changed_at AT TIME ZONE z.name)::date) FROM (SELECT coalesce((SELECT cs.time_zone FROM client_settings cs WHERE cs.sub_account_id = tt.sub_account_id AND cs.account_id = tt.account_id), 'UTC') AS name) z)",
+    "daysSinceUpdate": "(SELECT greatest(0, (now() AT TIME ZONE z.name)::date - (tt.updated_at AT TIME ZONE z.name)::date) FROM (SELECT coalesce((SELECT cs.time_zone FROM client_settings cs WHERE cs.sub_account_id = tt.sub_account_id AND cs.account_id = tt.account_id), 'UTC') AS name) z)"
    },
    "figures": {
     "weightedValue": {
@@ -176,13 +232,12 @@
      "money": true
     },
     "daysToWin": {
-     "column": "(CASE WHEN tt.status = 'won' AND tt.closed_on IS NOT NULL THEN greatest(0, tt.closed_on - (SELECT (r2.created_at AT TIME ZONE 'UTC')::date\n  FROM records r2 WHERE r2.sub_account_id = tt.sub_account_id AND r2.account_id = tt.account_id AND r2.id = tt.id)) END)"
+     "column": "(CASE WHEN tt.status = 'won' AND tt.closed_on IS NOT NULL THEN greatest(0, tt.closed_on - (SELECT (r2.created_at AT TIME ZONE z.name)::date\n  FROM records r2, (SELECT coalesce((SELECT cs.time_zone FROM client_settings cs WHERE cs.sub_account_id = tt.sub_account_id AND cs.account_id = tt.account_id), 'UTC') AS name) z WHERE r2.sub_account_id = tt.sub_account_id AND r2.account_id = tt.account_id AND r2.id = tt.id)) END)"
     },
     "stagesEntered": {
      "column": "(SELECT string_agg(DISTINCT h.e ->> 'stageId', ',' ORDER BY h.e ->> 'stageId') FROM jsonb_array_elements(tt.stage_history) h(e))"
     }
    },
-   "name": "t.name",
    "nameParts": [
     [
      "name"
@@ -232,6 +287,7 @@
   {
    "module": "tasks",
    "word": "task",
+   "open": "NOT tt.done",
    "words": "tasks",
    "table": "tasks",
    "columns": {
@@ -246,7 +302,6 @@
     "assigneeIds": "assignee_ids",
     "recordIds": "record_ids"
    },
-   "name": "t.title",
    "nameParts": [
     [
      "title"
@@ -286,7 +341,6 @@
     "dueOn": "due_on",
     "memberIds": "member_ids"
    },
-   "name": "t.name",
    "nameParts": [
     [
      "name"
@@ -322,7 +376,11 @@
    "columns": {
     "subject": "subject"
    },
-   "name": "t.subject",
+   "readable": {
+    "contactId": "contact_id",
+    "status": "status",
+    "priority": "priority"
+   },
    "nameParts": [
     [
      "subject"
@@ -355,7 +413,6 @@
     "description": "description",
     "price": "(SELECT min(pp.amount_micros) FROM payments.prices pp WHERE pp.sub_account_id = tt.sub_account_id AND pp.account_id = tt.account_id AND pp.product_id = tt.id AND pp.active AND pp.deleted_at IS NULL)"
    },
-   "name": "t.name",
    "nameParts": [
     [
      "name"
@@ -390,7 +447,6 @@
     "city": "city_folded",
     "category": "category_folded"
    },
-   "name": "t.name",
    "nameParts": [
     [
      "name"
@@ -411,7 +467,7 @@
     "status": "status",
     "coupon": "coupon"
    },
-   "name": "(SELECT p.name FROM affiliate_programs p WHERE p.sub_account_id = t.sub_account_id AND p.account_id = t.account_id AND p.id = t.program_id)"
+   "name": "(SELECT p.name FROM affiliate_programs p WHERE p.sub_account_id = tt.sub_account_id AND p.account_id = tt.account_id AND p.id = tt.program_id)"
   }
  ]
 ]

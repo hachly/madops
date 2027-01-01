@@ -10,10 +10,10 @@ use futures::future::BoxFuture;
 use madops_base::Platform;
 use madops_base::error::Error;
 use madops_base::seams::declared::conversations::{
-    ChannelDirection, ChannelMedia, ChannelPost, ChannelProfile, ChannelProvider, ChannelSignIn, ConnectOptions, ConnectResult, Connected, ConnectedAccount, HideComment,
+    ChannelDirection, ChannelMedia, ChannelPost, ChannelProfile, ChannelProvider, ChannelSignIn, ConnectOptions, ConnectResult, Connected, ConnectedAccount, HideComment, ReactAsk,
     MediaAsk, OfferedAccount, PostAsk, ProfileAsk, TemplateAsk, TemplateReviewed, channel_network, own_channels,
 };
-use madops_base::seams::declared::{Done, Refused};
+use madops_base::seams::declared::{Done, Nothing, Refused};
 use madops_base::seams::engine::{LaterProvider, LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult, ThroughOptions, ThroughPart, send_handles, send_through};
 use madops_base::seams::relay::{
     MethodRule, NetworkOf, PutRule, RelayConnector, RelayError, Seam, SeamHandles, SeamOptions, SeamRules, SignedIn, define_seam, handle_of, refusal_stands, relay_seam,
@@ -370,6 +370,10 @@ impl ChannelProvider for ChannelEither {
             None => None,
         };
         Some(answered.unwrap_or_else(|| Err(Error::other("No provider hides comments for this Channel here."))))
+    }
+
+    async fn react(&self, request: &ReactAsk) -> Option<Result<Done<Nothing, Refused>, Error>> {
+        self.of(request.key.as_deref())?.react(request).await
     }
 
     async fn media(&self, request: &MediaAsk) -> Option<Result<Option<ChannelMedia>, Error>> {

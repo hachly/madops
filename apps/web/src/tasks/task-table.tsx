@@ -9,8 +9,10 @@ import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { Filter } from '../records/types.ts';
-import { DueValue, UserIdsValue } from '../records/values.tsx';
+import { DueValue } from '../records/values.tsx';
+import { TaskAssignees } from './task-cards.tsx';
 import { TASK_READS, TaskToggle, useTaskDone } from './shared.tsx';
+import { usePagedList } from '../shared/pages.tsx';
 
 export interface TaskTableProps {
   title: string;
@@ -26,10 +28,11 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
   const api = useApi();
   const change = useChange();
   const [text, setText] = useState('');
-  const page = useToolQuery('tasks.list', { filter, sort: [{ field: 'dueAt', direction: 'asc' }], limit: 100 });
+  const page = usePagedList('tasks.list', { filter, sort: [{ field: 'dueAt', direction: 'asc' }], limit: 100 });
   const { toggle, canAdd, canEdit, canToggle } = useTaskDone();
   const tasks = page.data?.tasks ?? [];
-  const done = tasks.filter((task) => task.done).length;
+  const finished = useToolQuery('tasks.list', page.data && page.data.count > tasks.length ? { filter: { all: [filter, { field: 'done', op: 'is', value: true }] }, limit: 1 } : null);
+  const done = finished.data?.count ?? tasks.filter((task) => task.done).length;
 
   const add = (taskTitle: string) =>
     void change({
@@ -40,7 +43,7 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
     });
 
   return (
-    <Card title={title} actions={page.data ? <Badge data-testid={`${testId}-progress`}>{t('tasks.progress', { done: format.number(done), total: format.number(page.data.count) })}</Badge> : null} data-testid={testId}>
+    <Card title={title} actions={page.data ? <Badge data-testid={`${testId}-progress`}>{t('tasks.progress', { done: format.number(done), total: format.number(page.data.count) })}</Badge> : null} className="@container" data-testid={testId}>
       {page.loading ? (
         <div className="p-3">
           <Skeleton className="w-1/2" />
@@ -50,7 +53,7 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
           <TableBody>
             {tasks.map((task) => (
               <TableRow key={task.id} data-testid="task-row" data-title={task.title}>
-                <TableCell className="w-full max-md:max-w-0">
+                <TableCell className="w-full max-w-0">
                   <span className="flex min-w-0 items-center gap-2">
                     {canToggle(task) ? <TaskToggle task={task} onToggle={(one) => void toggle(one)} /> : null}
                     <span className="flex min-w-0 flex-col">
@@ -62,16 +65,16 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
                         {task.title}
                       </Link>
                       {task.dueAt ? (
-                        <span className="truncate text-small text-text-secondary md:hidden">
+                        <span className="truncate text-small text-text-secondary @lg:hidden">
                           <DueValue at={task.dueAt} overdue={task.overdue === true} />
                         </span>
                       ) : null}
                     </span>
                   </span>
                 </TableCell>
-                <TableCell className="text-text-secondary max-md:hidden">{task.dueAt ? <DueValue at={task.dueAt} overdue={task.overdue === true} /> : null}</TableCell>
-                <TableCell className="text-text-secondary max-md:hidden">
-                  {task.assigneeIds === undefined ? null : <UserIdsValue ids={task.assigneeIds} />}
+                <TableCell className="text-text-secondary @max-lg:hidden">{task.dueAt ? <DueValue at={task.dueAt} overdue={task.overdue === true} /> : null}</TableCell>
+                <TableCell className="text-text-secondary">
+                  <TaskAssignees task={task} />
                 </TableCell>
               </TableRow>
             ))}
@@ -80,6 +83,7 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
       ) : (
         <p className="px-3 pt-3 text-small text-text-muted">{t('tasks.none')}</p>
       )}
+      {page.pager}
       {canAdd && (!('parentId' in adds) || canEdit) ? (
         <form
           className="p-3"

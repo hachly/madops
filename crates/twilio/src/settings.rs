@@ -6,6 +6,7 @@ use std::ops::Deref;
 
 use madops_base::Platform;
 use madops_base::error::Error;
+use madops_base::outside::provider_address;
 use madops_base::shared::{is_email_shaped, js::trim};
 
 pub struct Parent {
@@ -16,6 +17,7 @@ pub struct Parent {
 }
 
 pub struct Settings {
+    pub api: String,
     pub main: Parent,
     pub light: Option<Parent>,
     pub notices_email: Option<String>,
@@ -96,6 +98,7 @@ pub fn read(platform: &Platform) -> Result<Option<Settings>, Error> {
         return Err(Error::other("TWILIO_NOTICES_EMAIL is not an email address"));
     }
     Ok(Some(Settings {
+        api: provider_address("TWILIO_API_URL", platform.env("TWILIO_API_URL"), "https://{host}.twilio.com")?,
         main,
         light,
         notices_email: (!notices.is_empty()).then(|| notices.to_owned()),

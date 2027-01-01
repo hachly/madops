@@ -8,17 +8,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use madops_base::error::Error;
 use madops_base::harness::HarnessBridge;
-use madops_base::record::Place;
 use madops_base::seams::networks::bridge::call;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use madops_base::Platform;
+use madops_base::seams::declared::platform::{RelayProvider, starts_relayed};
 use madops_base::seams::declared::email::{AwsAnswer, AwsCall, AwsOutcome, AwsTransport, put_aws_transport};
 use madops_base::seams::engine::{SendDeclared, SendProvider, bridged_send_provider};
 
-use crate::providers::{DnsResolver, RawStore, SendingProvider, ValidationProvider};
+use crate::providers::{RawStore, SendingProvider, ValidationProvider};
 
 pub(crate) use crate::harness_mail::Mailboxes;
 
@@ -30,16 +30,6 @@ pub struct Bridged {
 impl Bridged {
     pub async fn ask(&self, path: &str, args: Vec<Value>) -> Result<Value, Error> {
         call(self.bridge.as_ref(), &format!("fakes/email/{path}"), args).await.map_err(|thrown| Error::other(thrown.message))
-    }
-}
-
-pub struct BridgedDns(pub Bridged);
-
-#[async_trait]
-impl DnsResolver for BridgedDns {
-    async fn lookup(&self, type_: &str, host: &str) -> Vec<String> {
-        let answer = self.0.ask("dns/lookup", vec![json!(type_), json!(host)]).await.unwrap_or(Value::Null);
-        answer.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
     }
 }
 
@@ -100,8 +90,8 @@ impl SendingProvider for BridgedSending {
         Ok(self.shape().await?.get("domain").and_then(Value::as_bool) == Some(true))
     }
 
-    async fn domain(&self, domain: &str, place: &Place) -> Result<Value, Error> {
-        self.bridged.ask("sending/domain", vec![json!(domain), json!({ "accountId": place.account_id, "subAccountId": place.sub_account_id })]).await
+    async fn domain(&self, domain: &str, account_id: &str, sub_account_id: Option<&str>) -> Result<Value, Error> {
+        self.bridged.ask("sending/domain", vec![json!(domain), json!({ "accountId": account_id, "subAccountId": sub_account_id })]).await
     }
 }
 
@@ -144,7 +134,15 @@ pub async fn add_send_providers(platform: &Platform, bridged: &Bridged) -> Resul
     };
     crate::email().set_link_key(serde_json::from_value(bridged.ask("linkKey", vec![]).await?)?);
     let config = bridged.ask("aws/config", vec![]).await?;
-    let email: Arc<dyn SendProvider> = if config.is_null() {
+    let email: Arc<dyn SendProvider> = if let Some(smtp) = crate::smtp::Smtp::from_env(platform)? {
+        let smtp = Arc::new(smtp);
+        platform.seams.put(smtp.clone());
+        crate::email().set_sending(Some(Arc::new(crate::live::LiveSending::new(platform.clone()))));
+        smtp
+    } else if starts_relayed(&platform.seams, RelayProvider::Email).await? {
+        crate::email().set_sending(Some(Arc::new(crate::live::LiveSending::new(platform.clone()))));
+        Arc::new(crate::live::LiveEmailSend::new(platform.clone()))
+    } else if config.is_null() {
         crate::email().set_sending(Some(Arc::new(BridgedSending::new(bridged.clone()))));
         sender("email")
     } else {

@@ -8,8 +8,8 @@ use std::sync::{Arc, LazyLock};
 use madops_base_core::bearer::{covered_by, credential_of, has_path, text_leaves};
 use madops_base_core::event_jobs::takes_event_ids;
 use madops_base_core::tenant::PrincipalKind;
-use madops_base_core::tool::{ActionClass, AttemptLimit, RoleAction, Tool, ToolScope, UndoRule};
-use madops_base_core::typed_secrets::typed_secret_problems;
+use madops_base_core::tool::{ActionClass, AttemptLimit, RoleAction, TakesAway, Tool, ToolScope, UndoRule};
+use madops_base_core::typed_secrets::{SECRET_LIKE, typed_secret_problems};
 use madops_base_schema::{Schema, internal_fields_of, js_trim};
 use regex::Regex;
 
@@ -20,10 +20,9 @@ static ENDS_ACCESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(keys|grants|apps|developer-apps|operator-access|users|brands\.domains|sites\.domains|sites\.backend\.users|memberships\.members|routines\.webhook|workflows\.inbound-webhooks|snapshots\.share-links|social-accounts\.invites)(\.[a-z-]+)*\.(revoke|rotate|uninstall|remove|suspend|sign-out|delete-self)$")
         .expect("ends access pattern")
 });
-static SECRET_LIKE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)(^|[a-z_])(secret|token|password|passcode|pin|apikey|privatekey|recoverycodes)$").expect("secret-like pattern"));
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z_][a-z0-9_]*$").expect("identifier pattern"));
 
+const TAKES_AWAY: [&str; 5] = [".cancel", ".delete", ".erase", ".refund", ".void"];
 const MCP_NAME_MAX: usize = 64;
 const MCP_META_NAMES: [&str; 5] = ["actions_search", "actions_run_read", "actions_run_write", "search", "execute"];
 const RESERVED_INPUT: [&str; 2] = ["operation_id", "approval_id"];
@@ -39,7 +38,6 @@ fn in_shape(schema: &Schema, key: &str) -> bool {
 pub(crate) struct Found {
     name: &'static str,
     pub(crate) lines: Vec<String>,
-    pub(crate) dangling: Vec<String>,
     pub(crate) refuses: bool,
 }
 
@@ -52,14 +50,10 @@ impl Found {
     fn unregistered(&mut self, problem: String) {
         self.say(problem);
     }
-
-    fn unknown_include(&mut self, name: &str) {
-        self.dangling.push(format!("{}: names \"{name}\", which is not registered", self.name));
-    }
 }
 
 pub(crate) fn check_tool(tool: &Tool, by_name: &BTreeMap<&'static str, Arc<Tool>>, named: &BTreeMap<String, &Tool>) -> Found {
-    let mut out = Found { name: tool.name, lines: Vec::new(), dangling: Vec::new(), refuses: false };
+    let mut out = Found { name: tool.name, lines: Vec::new(), refuses: false };
     let sensitive = tool.sensitive.is_some();
     let read = tool.action_class == ActionClass::Read;
     if !NAME.is_match(tool.name) {
@@ -152,6 +146,9 @@ pub(crate) fn check_tool(tool: &Tool, by_name: &BTreeMap<&'static str, Arc<Tool>
         if !tool.on_events.is_empty() && tool.scope != ToolScope::SubAccount {
             out.say("a tool on business events names at least one type and runs in a Sub-account".into());
         }
+        if !tool.on_events.is_empty() && tool.when_paused.is_none() {
+            out.say("a tool on business events says whether an event from a paused Sub-account is held for it or dropped (whenPaused)".into());
+        }
         if !tool.on_events.is_empty() && !takes_event_ids(&tool.input) {
             out.say("a tool on business events takes the event's ids alone (EventJobInput) and reads what they name from the database, never the event's data".into());
         }
@@ -176,14 +173,13 @@ pub(crate) fn check_tool(tool: &Tool, by_name: &BTreeMap<&'static str, Arc<Tool>
         out.say("a tool that changes something must declare the tables it writes".into());
     }
     match (&tool.undo, tool.action_class) {
-        (UndoRule::None { .. }, ActionClass::Reversible) => out.say("a reversible tool must name its undo tool".into()),
+        (UndoRule::None { none, leaves }, ActionClass::Reversible) if *none == "Reads change nothing." || !leaves.is_empty() => out.say("a reversible tool must name its undo tool, or how people change it back".into()),
         (UndoRule::Tool { tool: undo, .. }, ActionClass::Reversible) if !by_name.contains_key(undo) => out.unregistered(format!("undo tool \"{undo}\" is not registered")),
         (UndoRule::Tool { .. }, class) if class != ActionClass::Reversible => out.say(format!("only reversible tools offer undo; this one is {}", class.as_str())),
         _ => {}
     }
-    if let UndoRule::None { leaves, .. } = &tool.undo
-        && !leaves.is_empty()
-    {
+    let (UndoRule::None { leaves, .. } | UndoRule::Tool { leaves, .. }) = &tool.undo;
+    if !leaves.is_empty() {
         if read {
             out.say("a read logs no lines for an undo to leave".into());
         }
@@ -211,8 +207,11 @@ pub(crate) fn check_tool(tool: &Tool, by_name: &BTreeMap<&'static str, Arc<Tool>
     if tool.caller_own && !read && (tool.action_class != ActionClass::Reversible || tool.principals.iter().any(|kind| *kind != PrincipalKind::User)) {
         out.say("a change of the caller's own (callerOwn) is reversible and only a User calls it, for themself".into());
     }
-    if tool.any_role && (sensitive || tool.owner || !tool.includes.is_empty()) {
-        out.say("a tool any Role takes (anyRole) is never sensitive or an Owner's alone, and includes no tool: what it reads by reference is its caller's own call".into());
+    if tool.signs_in && (sensitive || !tool.principals.contains(&PrincipalKind::User)) {
+        out.say("a tool that is part of signing in (signsIn) is never sensitive, and a User may call it".into());
+    }
+    if tool.any_role && (tool.sensitive.as_ref().is_some_and(|s| !s.agents_only) || tool.owner || !tool.includes.is_empty()) {
+        out.say("a tool any Role takes (anyRole) is never sensitive for a person or an Owner's alone, and includes no tool: what it reads by reference is its caller's own call".into());
     }
     if tool.reports_on_places && (!read || tool.scope != ToolScope::Either) {
         out.say("a report over named Sub-accounts (reportsOnPlaces) reads at either scope".into());
@@ -232,11 +231,11 @@ pub(crate) fn check_tool(tool: &Tool, by_name: &BTreeMap<&'static str, Arc<Tool>
     if tool.ends_access.is_none() && ENDS_ACCESS.is_match(tool.name) {
         out.say("ends access by its name: it declares endsAccess, the business event the recovery journal keeps for it ({ journaled }) or why a restore cannot bring it back ({ none })".into());
     }
+    if !read && matches!(tool.takes_away, TakesAway::No) && !matches!(tool.permission.action, RoleAction::Delete | RoleAction::Refund) && TAKES_AWAY.iter().any(|ending| tool.name.ends_with(ending)) {
+        out.say("takes something away by its name: it declares takesAway, so an AI that has read a stranger's words asks a person before it".into());
+    }
     for name in &tool.includes {
         let included = by_name.get(name);
-        if included.is_none() {
-            out.unknown_include(name);
-        }
         if included.is_some_and(|t| t.owner) && !tool.owner {
             out.say(format!("includes \"{name}\", which only an Owner takes, so it declares owner: true too"));
         }

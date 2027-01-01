@@ -20,6 +20,7 @@ use super::stages::StageChange;
 use super::threads::extension;
 use crate::objects::{js_number_value, js_trim};
 use crate::providers::{Provider, Thrown};
+use crate::networks::data;
 
 const NAME: &str = "facebook";
 const LABEL: &str = "Facebook";
@@ -50,7 +51,10 @@ fn failure(answer: &Answer, what: &str) -> Trouble {
     let coded = code.map_or_else(|| answer.status.to_string(), js_number);
     let later = retry_after(answer);
     let made = |kind: TroubleKind, message: String, retry: Option<i64>| Trouble::new(kind, message).with_code(Some(coded.clone())).with_retry_after(retry);
-    if code == Some(190.0) || code == Some(102.0) || sub.is_some_and(|s| [458.0, 459.0, 460.0, 463.0, 464.0, 467.0, 492.0].contains(&s)) {
+    if sub == Some(492.0) {
+        return made(TroubleKind::Revoked, format!("The person who connected this Page no longer has a role on it ({said}). Somebody who has one has to connect it."), later);
+    }
+    if code == Some(190.0) || code == Some(102.0) || sub.is_some_and(|s| [458.0, 459.0, 460.0, 463.0, 464.0, 467.0].contains(&s)) {
         return made(TroubleKind::Revoked, format!("{LABEL} no longer accepts this Page's sign-in ({said}). Connect it again."), later);
     }
     if code.is_some_and(|c| [4.0, 17.0, 32.0, 613.0, 80001.0].contains(&c)) {
@@ -170,10 +174,6 @@ fn url_of(page: &str, id: &str) -> String {
         (page.to_owned(), id.to_owned())
     };
     format!("https://www.facebook.com/{owner}/posts/{item}")
-}
-
-fn data(body: &Map<String, Value>) -> Vec<Map<String, Value>> {
-    body.get("data").and_then(Value::as_array).map(|d| d.iter().map(|x| obj(x).clone()).collect()).unwrap_or_default()
 }
 
 fn video_of(p: &Map<String, Value>) -> Option<String> {

@@ -425,6 +425,9 @@ pub fn prop_problem(spec: &PropSpec, value: &Value, kind: Kind, rules: &PropRule
                 let on_site = if rules.site_links && !MERGE.test(link) { site_link_problem(link) } else { None };
                 match on_site {
                     Some(found) => found,
+                    None if rules.site_links && !MERGE.test(link) && Url::parse(js_trim(link)).is_err() => {
+                        Some(format!("\"{link}\" is not a link: write a full address starting with https://, or an address on the site such as /pricing."))
+                    }
                     None => url_problem(link, &["http", "https", "mailto", "tel"]),
                 }
             }

@@ -90,15 +90,11 @@ pub struct State {
 impl State {
     pub fn new(row: ListingRow, decisions: Vec<Decision>) -> Self {
         let mut pending_decision = None;
-        let mut approved_at = None;
         let mut take_down = None;
         for d in &decisions {
             if d.decision == "take-down" {
                 take_down = Some(d);
             } else {
-                if d.decision == "approve" {
-                    approved_at = Some(d.at.max(approved_at.unwrap_or(0)));
-                }
                 if row.pending.as_ref().is_some_and(|v| v.n == d.n) {
                     pending_decision = Some(d);
                 }
@@ -106,6 +102,8 @@ impl State {
         }
         let pending_approved = pending_decision.is_some_and(|d| d.decision == "approve");
         let has_live = pending_approved || row.live.is_some();
+        let live = if pending_approved { row.pending.as_ref() } else { row.live.as_ref() };
+        let approved_at = decisions.iter().filter(|d| d.decision == "approve" && live.is_some_and(|v| v.n == d.n)).map(|d| d.at).max();
         let taken_down = take_down.is_some_and(|d| approved_at.is_none_or(|at| d.at >= at));
         let listed = has_live && !row.withdrawn && !taken_down;
         let pending_state = if pending_approved || row.pending.is_none() {
@@ -140,6 +138,10 @@ impl State {
         if self.pending_approved { None } else { self.row.pending.as_ref() }
     }
 
+    pub fn waits(&self) -> bool {
+        self.pending_state == Some("in-review") && !self.row.withdrawn
+    }
+
     pub fn out(&self) -> Value {
         json!({
             "developerAppId": self.row.id, "status": self.status,
@@ -166,10 +168,10 @@ impl Catalog {
         Ok(db.query(sql, params).await?)
     }
 
-    async fn decisions_by_listing(&self, ids: IndexSet<&str>) -> Result<HashMap<(String, String), Vec<Decision>>, Error> {
+    async fn decisions_by_listing(&self, ids: IndexSet<&str>) -> Result<HashMap<String, Vec<Decision>>, Error> {
         let found = self
             .query(
-                "SELECT listing_account_id, listing_id, n, decision, note, decided_at FROM marketplace_decisions
+                "SELECT listing_id, n, decision, note, decided_at FROM marketplace_decisions
              WHERE account_id = tenancy.install_account_id() AND listing_id = ANY ($1::uuid[])
              ORDER BY decided_at, id",
                 &[id_array(ids)],
@@ -177,8 +179,7 @@ impl Catalog {
             .await?;
         let mut by_listing: HashMap<_, Vec<Decision>> = HashMap::new();
         for d in found {
-            let key = (d.string("listing_account_id"), d.string("listing_id"));
-            by_listing.entry(key).or_default().push(Decision {
+            by_listing.entry(d.string("listing_id")).or_default().push(Decision {
                 n: d.i64("n").unwrap_or(0),
                 decision: d.string("decision"),
                 note: d.str("note"),
@@ -188,9 +189,9 @@ impl Catalog {
         Ok(by_listing)
     }
 
-    pub async fn decisions(&self, account_id: &str, id: &str) -> Result<Vec<Decision>, Error> {
+    pub async fn decisions(&self, id: &str) -> Result<Vec<Decision>, Error> {
         let mut decisions = self.decisions_by_listing(IndexSet::from([id])).await?;
-        Ok(decisions.remove(&(account_id.to_owned(), id.to_owned())).unwrap_or_default())
+        Ok(decisions.remove(id).unwrap_or_default())
     }
 
     async fn states(&self, rows: Vec<ListingRow>) -> Result<Vec<State>, Error> {
@@ -201,7 +202,7 @@ impl Catalog {
         Ok(rows
             .into_iter()
             .map(|row| {
-                let decisions = by_listing.remove(&(row.account_id.clone(), row.id.clone())).unwrap_or_default();
+                let decisions = by_listing.remove(&row.id).unwrap_or_default();
                 State::new(row, decisions)
             })
             .collect())
@@ -235,7 +236,7 @@ impl Catalog {
         }
         let mut waiting: Vec<_> = found
             .into_iter()
-            .filter(|s| s.pending_state == Some("in-review"))
+            .filter(State::waits)
             .map(|s| {
                 let name = names.get(&s.row.account_id).cloned().unwrap_or_default();
                 (s, name)

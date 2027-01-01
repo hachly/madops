@@ -8,7 +8,7 @@ use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::indexmap::IndexSet;
 use madops_base::record::{
-    FILTER, ID, LIST_COUNT, ListFields, QueryOptions, SORT, Sort, check_fields, check_operators, db_of, json_param, linked_columns, list_counting, list_filter_env, list_key,
+    FILTER, ID, LIST_COUNT, ListFields, QueryOptions, SORT, Sort, check_fields, check_operators, db_of, joined_away, joined_schema, json_param, linked_columns, list_counting, list_filter_env, list_key,
     list_param, list_viewer, not_found, place_of, query_records, read_position, record_tool, resolve_smart_list, write_list_position,
 };
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolNeed, handler};
@@ -17,12 +17,9 @@ use serde_json::{Value, json};
 
 use crate::schemas::COMPANY;
 use crate::store::{KIND, ReadOptions, Source, read_companies};
+use madops_base::json::strings;
 
 const DEFAULT_LIMIT: i64 = 50;
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-}
 
 fn unique(list: Vec<String>) -> Vec<String> {
     list.into_iter().collect::<IndexSet<_>>().into_iter().collect()
@@ -46,6 +43,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let viewer = list_viewer(&ctx.tenant, Some(ctx.visibility.viewer_id.clone()));
         let resolved = resolve_smart_list(db, &place, list_id, &viewer, &ctx.visibility).await?;
         let Some(resolved) = resolved.filter(|r| r.list.kind == KIND) else { return Err(not_found().into()) };
+        let resolved = resolved.readable(&env)?;
         broken.extend(resolved.broken.iter().cloned());
         if let Some(saved) = resolved.list.filter.clone().filter(|f| !f.is_null()) {
             filter = Some(match filter {
@@ -79,7 +77,15 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(json!({ "companies": [], "count": 0, "cursor": null }));
     }
     let extra = linked_columns(db, &env, &result.ids, &columns).await?;
-    let companies = read_companies(db, &place, Source::Ids(&result.ids), &ctx.visibility, ReadOptions { fields: Some(&env.defs), columns: &columns, extra: Some(&extra) }).await?;
+    let mut companies = read_companies(db, &place, Source::Ids(&result.ids), &ctx.visibility, ReadOptions { fields: Some(&env.defs), columns: &columns, extra: Some(&extra) }).await?;
+    if trash {
+        let joined = joined_away(&ctx, db, &place, &result.ids).await?;
+        for company in &mut companies {
+            if let Some(kept) = company["id"].as_str().and_then(|id| joined.get(id)) {
+                company["mergedInto"] = kept.clone();
+            }
+        }
+    }
     let cursor = result.next.as_ref().map(|next| write_list_position(next, &key));
     Ok(json!({ "companies": companies, "count": result.count, "cursor": cursor }))
 }
@@ -99,7 +105,7 @@ pub fn list_tools() -> Vec<Tool> {
             ("limit", z::coerce_number().int().min(1).max(500).optional()),
             ("count", LIST_COUNT.clone()),
         ]),
-        output: z::object([("companies", z::array(COMPANY.clone())), ("count", z::number().int()), ("cursor", z::string().nullable())]),
+        output: z::object([("companies", z::array(COMPANY.clone().extend([("mergedInto", joined_schema())]))), ("count", z::number().int()), ("cursor", z::string().nullable())]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: Permission { module: "companies", action: RoleAction::View },

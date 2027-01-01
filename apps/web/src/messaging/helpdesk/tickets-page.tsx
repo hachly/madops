@@ -39,6 +39,8 @@ import { ContactLabel } from '../../conversations/contact-name.tsx';
 import { useContactPage } from '../../shared/contact-page.ts';
 import { Thread } from '../../conversations/thread.tsx';
 import { CONVERSATION_READS, GONE, PRIORITIES, TICKET_STATUSES, type Message, type Priority, type SlaState, type Ticket, type TicketStatus } from '../../conversations/types.ts';
+import { usePagedList } from '../../shared/pages.tsx';
+import { TicketLinear } from './ticket-linear.tsx';
 
 type StatusView = 'active' | TicketStatus | 'all';
 type AssigneeView = 'all' | 'me' | 'nobody';
@@ -76,7 +78,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
     ...(priority === 'any' ? {} : { priority: [priority] }),
     ...(assignee === 'all' ? {} : { assignee }),
   };
-  const list = useToolQuery('tickets.list', { filter, sort, limit: 100 });
+  const list = usePagedList('tickets.list', { filter, sort, limit: 100 });
   const tickets = list.data?.tickets ?? [];
   const contacts = useContactPage(tickets.map(ticket => ticket.contactId));
   const open = (ticket: Ticket) => void navigate({ to: '/s/$subAccountId/conversations/tickets/$ticketId', params: { subAccountId, ticketId: ticket.id } });
@@ -155,7 +157,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
         ) : tickets.length === 0 ? (
           <EmptyState icon={LifeBuoy} title={t('helpdesk.tickets.empty')} />
         ) : (
-          <Table aria-label={t('helpdesk.tickets.title')}>
+          <Table phone={[1, 3]} aria-label={t('helpdesk.tickets.title')}>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('helpdesk.tickets.subject')}</TableHead>
@@ -218,6 +220,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
             </TableBody>
           </Table>
         )}
+        {list.pager}
       </div>
     </div>
   );
@@ -295,6 +298,7 @@ function TicketHeader({ ticket, onChanged }: { ticket: Ticket; onChanged: () => 
           {t('helpdesk.tickets.assignee')}
           <PersonPicker label={t('helpdesk.tickets.assignee')} value={ticket.assigneeId} clearable onChange={(assigneeId) => update({ assigneeId }, 'helpdesk.ticket.assigned')} />
         </div>
+        <TicketLinear ticket={ticket} />
         {ticket.sla.response.state === 'none' && ticket.sla.resolution.state === 'none' ? null : (
           <div className="flex flex-col gap-1">
             <SlaLine word="conversations.sla.response" target={ticket.sla.response} />

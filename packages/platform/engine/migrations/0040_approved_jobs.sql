@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new column and function, which the release before neither writes nor reads
-
 ALTER TABLE engine.jobs ADD COLUMN approval_id uuid;
 
 CREATE FUNCTION engine.job_approved(p_job uuid, p_approval uuid) RETURNS boolean

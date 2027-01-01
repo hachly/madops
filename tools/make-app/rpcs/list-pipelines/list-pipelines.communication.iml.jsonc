@@ -1,0 +1,11 @@
+{
+  "url": "/pipelines/list",
+  "method": "GET",
+  "response": {
+    "iterate": "{{body.data.pipelines}}",
+    "output": {
+      "label": "{{item.name}}",
+      "value": "{{item.id}}"
+    }
+  }
+}

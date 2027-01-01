@@ -10,33 +10,34 @@ use madops_base::db::{Db, Param};
 use madops_base::error::Error;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, js_cmp, same_value};
+use madops_base::record::access::seen_about;
 use madops_base::record::{
     AggregateOptions, EXAMPLE_ID, FILTER, FieldDef, FilterEnv, FilterEnvOptions, ID, LIST_COUNT, ListFields, LoadFields, Place, QueryOptions, Reader, SHARED_FIELDS, SORT, Sort,
     acting_user, aggregate_records, check_fields, check_operators, configuration, db_of, derived_id, filter_env, forbidden, hidden_keys, invalid, json_object, json_param,
-    linked_columns, list_counting, list_filter_env, list_key, list_param, list_viewer, load_fields, not_found, one, place_of, query_records, read_position, record_tool,
+    linked_columns, list_counting, list_filter_env, list_key, list_param, list_viewer, load_fields, not_found, one, place_of, place_zone, query_records, read_position, record_tool,
     record_values, resolve_smart_list, rows, standard_fields, text, write_position,
 };
 use madops_base::shared::js;
+use madops_base::shared::wall_clock::date_of;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z::{self, number_value};
 use serde_json::{Map, Value, json};
 
 use crate::nested::call_tool;
-use crate::opportunity::today;
-use crate::schemas::{add_panel, at_risk, forecast_month, money_total, opportunity, risk_tier, stage_total, status_total};
+use crate::schemas::{add_panel, at_risk, fix_group, forecast_month, money_total, opportunity, risk_tier, stage_total, status_total};
 use crate::smart_tags::{SMART_TAG_COLUMN, smart_tags_of};
 use crate::store::{
-    CARDS_KIND, KIND, MODULE, PIPELINE_KIND, PipelineRow, PipelineState, RiskThresholds, Source, admin_here, load_pipelines, load_rows, log_pipeline, read_opportunities, sees_pipeline, settings_of,
+    CARDS_KIND, KIND, MODULE, OpportunityRow, PIPELINE_KIND, PipelineRow, PipelineState, RiskThresholds, Source, Typed, admin_here, load_pipelines, load_rows, log_pipeline, read_opportunities, sees_pipeline, settings_of,
     visible_pipeline, write_pipeline,
 };
+use madops_base::ids::unique;
 
 const DEFAULT_LIMIT: i64 = 50;
 const RISK_SHOWN: usize = 5;
 const DAY: i64 = 86_400_000;
 const METRICS_QUERY: &str = "metrics.query";
-const METRICS_RECORDS: &str = "metrics.records";
-const EVER_FROM: &str = "1970-01-01T00:00:00.000Z";
-const EVER_TO: &str = "2999-12-31T00:00:00.000Z";
+const EVER_FROM: &str = "1970-01-01";
+const EVER_TO: &str = "2999-12-30";
 
 const CONTACT_CARD_FIELDS: [&str; 4] = ["linked.contact.name", "linked.contact.email", "linked.contact.phone", "linked.contact.tags"];
 const COUNT_FIELDS: [&str; 2] = ["taskCount", "noteCount"];
@@ -46,8 +47,8 @@ fn ever() -> Value {
     json!({ "from": EVER_FROM, "to": EVER_TO })
 }
 
-async fn metric(ctx: &Ctx, key: &str, period: &Value, filter: &Value, breakdowns: &[&str]) -> Result<Value, Error> {
-    let mut input = json!({ "metric": key, "period": period, "timeZone": "UTC", "filter": filter });
+async fn metric(ctx: &Ctx, zone: &str, key: &str, period: &Value, filter: &Value, breakdowns: &[&str]) -> Result<Value, Error> {
+    let mut input = json!({ "metric": key, "period": period, "timeZone": zone, "filter": filter });
     if !breakdowns.is_empty() {
         input["breakdowns"] = json!(breakdowns);
     }
@@ -101,26 +102,6 @@ fn big(n: i128) -> Value {
     number_value(n as f64)
 }
 
-async fn records_behind(ctx: &Ctx, key: &str, filter: &Value) -> Result<Vec<String>, Error> {
-    let mut ids = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let mut input = json!({ "metric": key, "period": ever(), "timeZone": "UTC", "filter": filter, "limit": 500 });
-        if let Some(c) = &cursor {
-            input["cursor"] = json!(c);
-        }
-        let page = call_tool(ctx, METRICS_RECORDS, input, None).await?;
-        for r in page.get("records").and_then(Value::as_array).into_iter().flatten() {
-            ids.push(r.get("id").and_then(Value::as_str).unwrap_or("").to_owned());
-        }
-        cursor = page.get("cursor").and_then(Value::as_str).map(str::to_owned);
-        if cursor.is_none() {
-            break;
-        }
-    }
-    Ok(ids)
-}
-
 fn days_since(at: Option<&str>, now: i64) -> f64 {
     let Some(at) = at else { return 0.0 };
     let mut iso = at.replacen(' ', "T", 1);
@@ -160,13 +141,9 @@ pub async fn matching_ids(ctx: &Ctx, place: &Place, filter: Option<&Value>) -> R
     Ok(query_records(db, &env, &ctx.visibility, &QueryOptions { filter, ..QueryOptions::default() }).await?.ids)
 }
 
-async fn worst_at_risk(ctx: &Ctx, place: &Place, open: &Value, thresholds: &RiskThresholds, date_hidden: bool) -> Result<HashMap<&'static str, Vec<RiskRow>>, Error> {
-    let ids = matching_ids(ctx, place, Some(open)).await?;
-    let found = load_rows(db_of(ctx)?, place, &ids, false).await?;
-    let now = ctx.now();
-    let day = today(now);
+fn worst_at_risk(found: &[OpportunityRow], now: i64, day: &str, thresholds: &RiskThresholds, date_hidden: bool) -> HashMap<&'static str, Vec<RiskRow>> {
     let mut tiers: HashMap<&'static str, Vec<RiskRow>> = HashMap::from([("high", Vec::new()), ("medium", Vec::new()), ("low", Vec::new())]);
-    for o in found.values() {
+    for o in found {
         let t = &o.typed;
         let entered = date_parse(&t.stage_entered_at).map_or(f64::NAN, |ms| ms as f64);
         let row = RiskRow {
@@ -175,7 +152,7 @@ async fn worst_at_risk(ctx: &Ctx, place: &Place, open: &Value, thresholds: &Risk
             amount: t.amount_micros as i128,
             slips: if date_hidden { 0.0 } else { t.close_date_slips as f64 },
             days_in_stage: (((now as f64) - entered) / DAY as f64).floor().max(0.0),
-            overdue: !date_hidden && t.expected_close_date.as_deref().is_some_and(|d| js_cmp(d, &day).is_lt()),
+            overdue: !date_hidden && t.expected_close_date.as_deref().is_some_and(|d| js_cmp(d, day).is_lt()),
         };
         if let Some(tier) = risk_tier_of(row.slips, row.days_in_stage, row.overdue, thresholds) {
             tiers.get_mut(tier).expect("a tier").push(row);
@@ -192,7 +169,12 @@ async fn worst_at_risk(ctx: &Ctx, place: &Place, open: &Value, thresholds: &Risk
         });
         list.truncate(RISK_SHOWN);
     }
-    Ok(tiers)
+    tiers
+}
+
+fn to_fix(found: &[OpportunityRow], wrong: impl Fn(&Typed) -> bool) -> Value {
+    let rows: Vec<&OpportunityRow> = found.iter().filter(|o| wrong(&o.typed)).collect();
+    json!({ "count": rows.len(), "opportunities": rows.iter().take(RISK_SHOWN).map(|o| json!({ "id": o.id, "name": o.typed.name })).collect::<Vec<_>>() })
 }
 
 fn is_count(column: &str) -> bool {
@@ -307,16 +289,6 @@ fn strings_of(input: &Value, key: &str) -> Option<Vec<String>> {
     input.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
-fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
-}
-
 fn condition(field: &str, op: &str, value: Value) -> Value {
     json!({ "field": field, "op": op, "value": value })
 }
@@ -325,7 +297,15 @@ fn empty_page() -> Value {
     json!({ "opportunities": [], "count": 0, "cursor": null })
 }
 
-async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn list(mut input: Value, mut ctx: Ctx) -> Result<Value, Error> {
+    if let Some(contact_id) = ctx.tenant.talking_to.clone() {
+        let theirs = condition("linked.contact", "is", json!(contact_id));
+        input["filter"] = match input["filter"].take() {
+            Value::Null => theirs,
+            asked => json!({ "all": [theirs, asked] }),
+        };
+        ctx.visibility = seen_about(&ctx, &contact_id);
+    }
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let trash = input.get("trash") == Some(&Value::Bool(true));
@@ -365,6 +345,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let viewer = list_viewer(&ctx.tenant, Some(ctx.visibility.viewer_id.clone()));
         let resolved = resolve_smart_list(db, &place, list_id, &viewer, &ctx.visibility).await?;
         let Some(resolved) = resolved.filter(|r| r.list.kind == KIND) else { return Err(not_found().into()) };
+        let resolved = resolved.readable(&env)?;
         if !resolved.broken.is_empty() {
             return Ok(empty_page());
         }
@@ -572,7 +553,7 @@ async fn panel_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let version = write_pipeline(db, &place, &p.id, &next).await?;
     log_pipeline(&ctx, &p.id, Some((&before, p.version)), (&next, version));
     ctx.activity.event(BusinessEventInput::new("pipelines.add-panel-changed", json_object(&json!({ "pipelineId": p.id, "recordKind": PIPELINE_KIND }))));
-    let after = PipelineRow { id: p.id.clone(), version, state: next };
+    let after = PipelineRow { version, state: next, ..p };
     Ok(panel_of(&after, &defs, &hidden_keys(&defs, &ctx.visibility)))
 }
 
@@ -594,7 +575,7 @@ async fn forecast(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let seen: Vec<PipelineRow> = load_pipelines(db, &place, None, false)
                 .await?
                 .into_iter()
-                .filter(|p| p.state.deleted_at.is_none() && sees_pipeline(p, ctx.visibility.viewer_id.as_deref(), admin))
+                .filter(|p| p.state.deleted_at.is_none() && sees_pipeline(p, &ctx.visibility, admin))
                 .collect();
             if seen.is_empty() {
                 json!({ "field": "pipelineId", "op": "empty" })
@@ -616,23 +597,28 @@ async fn forecast(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let currency = settings.currency.clone();
     let thresholds = settings.at_risk.clone();
     let ever = ever();
+    let zone = place_zone(db, &place).await?;
 
-    let status_value = metric(&ctx, "opportunities.value", &ever, &scope, &["status"]).await?;
-    let status_count = metric(&ctx, "opportunities.new", &ever, &scope, &["status"]).await?;
+    let status_value = metric(&ctx, &zone, "opportunities.value", &ever, &scope, &["status"]).await?;
+    let status_count = metric(&ctx, &zone, "opportunities.new", &ever, &scope, &["status"]).await?;
     let status = |st: &str| json!({ "count": number_value(count_of(&status_count, &[("status", Some(st))])), "total": money(amount_of(&status_value, &[("status", Some(st))]), &currency) });
     let statuses = json!({ "open": status("open"), "won": status("won"), "lost": status("lost"), "abandoned": status("abandoned") });
-    let weighted_answer = metric(&ctx, "opportunities.weighted-value", &ever, &open, &[]).await?;
+    let weighted_answer = metric(&ctx, &zone, "opportunities.weighted-value", &ever, &open, &[]).await?;
     let weighted = amount_of_row(weighted_answer.get("total").unwrap_or(&Value::Null));
+
+    let ids = matching_ids(&ctx, &place, Some(&open)).await?;
+    let mut found: Vec<OpportunityRow> = load_rows(db, &place, &ids, false).await?.into_values().collect();
+    found.sort_by(|a, b| js_cmp(&a.id, &b.id));
 
     let mut months: Option<Vec<(String, [i128; 3])>> = None;
     let mut undated: Option<(i128, i128, Vec<String>)> = None;
     if !date_hidden {
-        let open_by_date = metric(&ctx, "opportunities.value", &ever, &open, &["expectedCloseDate"]).await?;
-        let weighted_by_date = metric(&ctx, "opportunities.weighted-value", &ever, &open, &["expectedCloseDate"]).await?;
+        let open_by_date = metric(&ctx, &zone, "opportunities.value", &ever, &open, &["expectedCloseDate"]).await?;
+        let weighted_by_date = metric(&ctx, &zone, "opportunities.weighted-value", &ever, &open, &["expectedCloseDate"]).await?;
         let won_by_date = if is_hidden("closedOn") {
             None
         } else {
-            Some(metric(&ctx, "opportunities.value", &ever, &and(vec![condition("status", "is", json!("won")), json!({ "field": "closedOn", "op": "not_empty" })]), &["closedOn"]).await?)
+            Some(metric(&ctx, &zone, "opportunities.value", &ever, &and(vec![condition("status", "is", json!("won")), json!({ "field": "closedOn", "op": "not_empty" })]), &["closedOn"]).await?)
         };
         let mut by_month: Vec<(String, [i128; 3])> = Vec::new();
         let mut month = |date: &str, slot: usize, amount: i128| {
@@ -666,8 +652,7 @@ async fn forecast(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         by_month.sort_by(|(a, _), (b, _)| locale_compare(a, b));
         months = Some(by_month);
-        let mut ids = records_behind(&ctx, "opportunities.new", &and(vec![condition("status", "is", json!("open")), json!({ "field": "expectedCloseDate", "op": "empty" })])).await?;
-        ids.sort_by(|a, b| js_cmp(a, b));
+        let ids = found.iter().filter(|o| o.typed.expected_close_date.is_none()).map(|o| o.id.clone()).collect();
         undated = Some((parts_open, parts_weighted, ids));
     }
 
@@ -675,10 +660,10 @@ async fn forecast(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !date_hidden {
         keys.extend(["closeDateSlips", "expectedCloseDate"]);
     }
-    let risk_count = metric(&ctx, "opportunities.new", &ever, &open, &keys).await?;
-    let risk_value = metric(&ctx, "opportunities.value", &ever, &open, &keys).await?;
+    let risk_count = metric(&ctx, &zone, "opportunities.new", &ever, &open, &keys).await?;
+    let risk_value = metric(&ctx, &zone, "opportunities.value", &ever, &open, &keys).await?;
     let now = ctx.now();
-    let day = today(now);
+    let day = date_of(now, &zone);
     let tier_of_key = |row: &Value| {
         let date = key_of(row, "expectedCloseDate");
         let slips = key_of(row, "closeDateSlips").map_or(0.0, js::number);
@@ -696,7 +681,7 @@ async fn forecast(input: Value, ctx: Ctx) -> Result<Value, Error> {
             totals.get_mut(tier).expect("a tier").1 += amount_of_row(row);
         }
     }
-    let named = worst_at_risk(&ctx, &place, &open, &thresholds, date_hidden).await?;
+    let named = worst_at_risk(&found, now, &day, &thresholds, date_hidden);
     let tier_out = |tier: &'static str| {
         let (count, value) = totals[tier];
         let listed: Vec<Value> = named[tier]
@@ -724,6 +709,13 @@ async fn forecast(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some((open, weighted, ids)) = undated {
         out.insert("undated".into(), json!({ "open": money(open, &currency), "weighted": money(weighted, &currency), "opportunityIds": ids }));
     }
+    let mut fix = Map::new();
+    if !date_hidden {
+        fix.insert("noDate".into(), to_fix(&found, |t| t.expected_close_date.is_none()));
+        fix.insert("overdue".into(), to_fix(&found, |t| t.expected_close_date.as_deref().is_some_and(|d| js_cmp(d, &day).is_lt())));
+    }
+    fix.insert("noValue".into(), to_fix(&found, |t| t.amount_micros == 0));
+    out.insert("toFix".into(), Value::Object(fix));
     out.insert("weighted".into(), money(weighted, &currency));
     out.insert("statuses".into(), statuses);
     out.insert("atRisk".into(), json!({ "thresholds": thresholds.to_json(), "high": tier_out("high"), "medium": tier_out("medium"), "low": tier_out("low") }));
@@ -734,29 +726,17 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let p = visible_pipeline(&ctx, &place, input.get("pipelineId").and_then(Value::as_str).unwrap_or(""), false, false).await?;
-    let from = match input.get("from").and_then(Value::as_str) {
-        None => EVER_FROM.to_owned(),
-        Some(from) => format!("{from}T00:00:00.000Z"),
-    };
-    let to = match input.get("to").and_then(Value::as_str) {
-        None => EVER_TO.to_owned(),
-        Some(to) => {
-            let start = date_parse(&format!("{to}T00:00:00Z")).unwrap_or(0);
-            let end = date_parse(EVER_TO).unwrap_or(0);
-            iso_ms((start + DAY).min(end))
-        }
-    };
-    let period = json!({ "from": from, "to": to });
+    let day = |key: &str, open: &str| input.get(key).and_then(Value::as_str).unwrap_or(open).to_owned();
+    let period = json!({ "from": day("from", EVER_FROM), "to": day("to", EVER_TO) });
+    let zone = place_zone(db, &place).await?;
     let scope = condition("pipelineId", "is", json!(p.id));
-    let and = |more: Value| json!({ "all": [scope.clone(), more] });
     let hidden = &ctx.visibility.hidden_fields;
     let is_hidden = |f: &str| hidden.iter().any(|h| h == f);
     let currency = settings_of(db, &place).await?.currency;
-    let values = metric(&ctx, "opportunities.value", &period, &scope, &["status"]).await?;
-    let counts = metric(&ctx, "opportunities.new", &period, &scope, &["status"]).await?;
+    let counts = metric(&ctx, &zone, "opportunities.new", &period, &scope, &["status"]).await?;
     let count = |st: &str| count_of(&counts, &[("status", Some(st))]);
     let (open, won, lost, abandoned) = (count("open"), count("won"), count("lost"), count("abandoned"));
-    let entered = metric(&ctx, "opportunities.new", &period, &scope, &["stagesEntered", "status"]).await?;
+    let entered = metric(&ctx, &zone, "opportunities.new", &period, &scope, &["stagesEntered", "status"]).await?;
     let stages = &p.state.stages;
     let mut reached: Vec<f64> = vec![0.0; stages.len()];
     for row in rows_of(&entered) {
@@ -773,11 +753,29 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
             *slot += n;
         }
     }
-    let lost_filter = and(condition("status", "is", json!("lost")));
+    let ever = json!({ "from": EVER_FROM, "to": EVER_TO });
+    let all_time = input.get("from").is_none() && input.get("to").is_none();
+    let days_seen = all_time || !is_hidden("closedOn");
+    let closed_in = |statuses: &[&str]| {
+        let mut all = vec![scope.clone(), json!({ "any": statuses.iter().map(|status| condition("status", "is", json!(status))).collect::<Vec<_>>() })];
+        if !all_time {
+            all.push(condition("closedOn", "between", json!([period["from"], period["to"]])));
+        }
+        json!({ "all": all })
+    };
+    let (closed_counts, closed_values) = if days_seen {
+        let closed = closed_in(&["won", "lost"]);
+        (metric(&ctx, &zone, "opportunities.new", &ever, &closed, &["status"]).await?, metric(&ctx, &zone, "opportunities.value", &ever, &closed, &["status"]).await?)
+    } else {
+        (Value::Null, Value::Null)
+    };
+    let closed_won = count_of(&closed_counts, &[("status", Some("won"))]);
+    let closed_lost = count_of(&closed_counts, &[("status", Some("lost"))]);
     let mut lost_reasons: Vec<(Option<String>, f64, i128)> = Vec::new();
-    if !is_hidden("lostReason") {
-        let by_count = metric(&ctx, "opportunities.new", &period, &lost_filter, &["lostReason"]).await?;
-        let by_value = metric(&ctx, "opportunities.value", &period, &lost_filter, &["lostReason"]).await?;
+    if days_seen && !is_hidden("lostReason") {
+        let lost = closed_in(&["lost"]);
+        let by_count = metric(&ctx, &zone, "opportunities.new", &ever, &lost, &["lostReason"]).await?;
+        let by_value = metric(&ctx, &zone, "opportunities.value", &ever, &lost, &["lostReason"]).await?;
         for r in rows_of(&by_count) {
             let n = figure_value(r).unwrap_or(0.0);
             if n > 0.0 {
@@ -787,14 +785,14 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         lost_reasons.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     }
-    let won_value = amount_of(&values, &[("status", Some("won"))]);
-    let won_days = if won == 0.0 || is_hidden("closedOn") {
+    let won_value = amount_of(&closed_values, &[("status", Some("won"))]);
+    let won_days = if closed_won == 0.0 || is_hidden("closedOn") {
         None
     } else {
-        let answer = metric(&ctx, "opportunities.days-to-win", &period, &and(condition("status", "is", json!("won"))), &[]).await?;
+        let answer = metric(&ctx, &zone, "opportunities.days-to-win", &ever, &closed_in(&["won"]), &[]).await?;
         Some(amount_of_row(answer.get("total").unwrap_or(&Value::Null)))
     };
-    let closed = won + lost;
+    let closed = closed_won + closed_lost;
     let stage_rows: Vec<Value> = stages
         .iter()
         .enumerate()
@@ -808,14 +806,15 @@ async fn report(input: Value, ctx: Ctx) -> Result<Value, Error> {
             json!({ "stageId": s.id, "reached": number_value(reached.get(i).copied().unwrap_or(0.0)), "movedOn": number_value(moved_on) })
         })
         .collect();
-    let average_won = if won == 0.0 { Value::Null } else { money(won_value / (won as i128), &currency) };
-    let average_days = won_days.map_or(Value::Null, |d| number_value(js_round((d as f64 / won) * 10.0) / 10.0));
+    let average_won = if closed_won == 0.0 { Value::Null } else { money(won_value / (closed_won as i128), &currency) };
+    let average_days = won_days.map_or(Value::Null, |d| number_value(js_round((d as f64 / closed_won) * 10.0) / 10.0));
     Ok(json!({
         "pipelineId": p.id,
         "total": number_value(open + won + lost + abandoned),
         "stages": stage_rows,
         "statuses": { "open": number_value(open), "won": number_value(won), "lost": number_value(lost), "abandoned": number_value(abandoned) },
-        "winRate": if closed == 0.0 { Value::Null } else { number_value(won / closed) },
+        "closed": if days_seen { json!({ "won": number_value(closed_won), "lost": number_value(closed_lost) }) } else { Value::Null },
+        "winRate": if closed == 0.0 { Value::Null } else { number_value(closed_won / closed) },
         "lostReasons": lost_reasons.into_iter().map(|(reason, n, value)| json!({ "reason": reason, "count": number_value(n), "value": money(value, &currency) })).collect::<Vec<_>>(),
         "averageWon": average_won,
         "averageDaysToWin": average_days,
@@ -827,7 +826,8 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "opportunities.list",
             title: "List Opportunities",
-            description: "Use this to find Opportunities with a filter, or to see a pipeline's board with pipelineId (from pipelines.list), a page at a time. Returns each one's id, name, stage, status and value, and on a board each stage's count and total. The column smartTags adds the smart tags each one carries; the filter field smartTag with \"is\" and a smart tag's id (from opportunities.smart-tags.list) finds those carrying it.",
+            asked_as: vec!["find deals", "open deals"],
+            description: "Use this to find Opportunities with a filter, or to see a pipeline's board with pipelineId (from pipelines.list), a page at a time. Returns each one's id, name, stage, status and value, and on a board each stage's count and total. The column smartTags adds the smart tags each one carries; the filter field smartTag with \"is\" and a smart tag's id (from opportunities.smart-tags.list) finds those carrying it. To find every Opportunity a Contact is on, for them or with them added, filter { field: linked.contact, op: is, value: the Contact's id }; contactId alone finds only their own.",
             input: z::object([
                 ("pipelineId", ID.clone().optional()),
                 ("stageId", ID.clone().optional()),
@@ -899,12 +899,13 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "opportunities.forecast",
             title: "Forecast pipelines",
-            description: "Use this to forecast a pipeline (pipelineId) or every pipeline the caller sees (no pipelineId): by expected close month, the open value of open Opportunities, that value weighted by win probability (each stage's, or each Opportunity's own where its pipeline uses them and it has one), and the won value by close month, with open Opportunities that have no expected close date apart; the weighted value of every open Opportunity in all, dated or not (weighted); each status's count and total; and the open Opportunities at risk in three tiers, by the Sub-account's thresholds (opportunities.settings.get): high once the expected close date moved later 2 or more times or it sat 14 or more days in its stage, medium at 1 time or 7 days, low when only its expected close date passed. Only Opportunities the caller may see count; a Role that hides the expected close date gets no months and nothing undated, but still the weighted total.",
+            description: "Use this to forecast a pipeline (pipelineId) or every pipeline the caller sees (no pipelineId): by expected close month, the open value of open Opportunities, that value weighted by win probability (each stage's, or each Opportunity's own where its pipeline uses them and it has one), and the won value by close month, with open Opportunities that have no expected close date apart; how many open ones to fix (toFix: no close date, no value, close date passed), the first 5 named; the weighted value of every open Opportunity in all, dated or not (weighted); each status's count and total; and the open Opportunities at risk in three tiers, by the Sub-account's thresholds (opportunities.settings.get): high once the expected close date moved later 2 or more times or it sat 14 or more days in its stage, medium at 1 time or 7 days, low when only its expected close date passed. Only Opportunities the caller may see count; a Role that hides the expected close date gets no months and nothing undated, but still the weighted total.",
             input: z::object([("pipelineId", ID.clone().optional().describe("The pipeline to forecast; left out, every pipeline the caller sees."))]),
             output: z::object([
                 ("pipelineId", ID.clone().nullable()),
                 ("months", z::array(forecast_month()).optional()),
                 ("undated", z::object([("open", money_total()), ("weighted", money_total()), ("opportunityIds", z::array(ID.clone()))]).optional()),
+                ("toFix", z::object([("noDate", fix_group().optional()), ("noValue", fix_group()), ("overdue", fix_group().optional())])),
                 ("weighted", money_total()),
                 ("statuses", z::object([("open", status_total()), ("won", status_total()), ("lost", status_total()), ("abandoned", status_total())])),
                 ("atRisk", z::object([("thresholds", at_risk()), ("high", risk_tier()), ("medium", risk_tier()), ("low", risk_tier())])),
@@ -912,7 +913,7 @@ pub fn tools() -> Vec<Tool> {
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: MODULE, action: RoleAction::View },
-            includes: vec![METRICS_QUERY, METRICS_RECORDS],
+            includes: vec![METRICS_QUERY],
             snapshot: true,
             examples: vec![json!({ "pipelineId": EXAMPLE_ID }), json!({})],
             handler: handler(forecast),
@@ -921,18 +922,19 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "opportunities.report",
             title: "Report on a pipeline",
-            description: "Use this to see how a pipeline sells: of its Opportunities added in a period (all time when from and to are left out), how many reached each stage and moved on to the next, how many are open, won, lost and abandoned, the win rate (won out of won and lost), lost Opportunities by reason, the average won value and the average days from added to won. Only Opportunities the caller may see count.",
+            description: "Use this to see how a pipeline sells in a period (all time when from and to are left out). Of the Opportunities added in it: how many (total), how many reached each stage and moved on to the next, and how many of them are now open, won, lost and abandoned (statuses). Of those that closed in it, whenever they were added: how many were won and lost (closed), the win rate (won out of won and lost), lost ones by reason, the average won value and the average days from added to won. Only Opportunities the caller may see count.",
             input: z::object([
                 ("pipelineId", ID.clone()),
-                ("from", z::bounded_local_date().optional().describe("The first day Opportunities were added on (YYYY-MM-DD).")),
-                ("to", z::bounded_local_date().optional().describe("The last day Opportunities were added on (YYYY-MM-DD).")),
+                ("from", z::bounded_local_date().optional().describe("The first day (YYYY-MM-DD).")),
+                ("to", z::bounded_local_date().optional().describe("The last day (YYYY-MM-DD).")),
             ]),
             output: z::object([
                 ("pipelineId", ID.clone()),
                 ("total", z::number().int()),
                 ("stages", z::array(z::object([("stageId", ID.clone()), ("reached", z::number().int()), ("movedOn", z::number().int())]))),
-                ("statuses", z::object([("open", z::number().int()), ("won", z::number().int()), ("lost", z::number().int()), ("abandoned", z::number().int())])),
-                ("winRate", z::number().nullable().describe("Won out of won and lost, 0 to 1; null when none closed.")),
+                ("statuses", z::object([("open", z::number().int()), ("won", z::number().int()), ("lost", z::number().int()), ("abandoned", z::number().int())]).describe("What became of the Opportunities added in the period.")),
+                ("closed", z::object([("won", z::number().int()), ("lost", z::number().int())]).nullable().describe("Those that closed in the period; null when a Role hides the close date.")),
+                ("winRate", z::number().nullable().describe("Won out of won and lost that closed in the period, 0 to 1; null when none did.")),
                 ("lostReasons", z::array(z::object([("reason", z::string().nullable()), ("count", z::number().int()), ("value", money_total())]))),
                 ("averageWon", money_total().nullable()),
                 ("averageDaysToWin", z::number().nullable()),

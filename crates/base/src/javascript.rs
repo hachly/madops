@@ -2,60 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use indexmap::IndexMap;
 use oxc_allocator::Allocator;
 pub use oxc_ast::ast;
 pub use oxc_span::{GetSpan, Span};
-use oxc_ast::ast::{Statement, WithClauseKeyword};
+use oxc_ast::ast::Statement;
 use oxc_parser::{ParseOptions, Parser};
-use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
-
-fn parse(source: &str) -> Option<Vec<String>> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs())
-        .with_options(ParseOptions { parse_regular_expression: true, ..Default::default() })
-        .parse();
-    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
-        return None;
-    }
-    let program = parsed.program;
-    let mut imports = Vec::new();
-    for statement in &program.body {
-        let clause = match statement {
-            Statement::ImportDeclaration(import) => {
-                if import.phase.is_some() {
-                    return None;
-                }
-                imports.push(import.source.value.display().to_string());
-                &import.with_clause
-            }
-            Statement::ExportAllDeclaration(export) => &export.with_clause,
-            Statement::ExportFromDeclaration(export) => &export.with_clause,
-            _ => continue,
-        };
-        if clause.as_ref().is_some_and(|attrs| attrs.keyword == WithClauseKeyword::Assert) {
-            return None;
-        }
-    }
-    SemanticBuilder::new_compiler().build(&program).diagnostics.is_empty().then_some(imports)
-}
+use regex::Regex;
 
 fn on_parser_stack<T: Send>(source: &str, run: impl FnOnce() -> T + Send) -> Option<T> {
     let stack = source.len().checked_mul(32 * 1024)?.max(2 * 1024 * 1024);
     std::thread::scope(|scope| std::thread::Builder::new().stack_size(stack).spawn_scoped(scope, run).ok()?.join().ok())
-}
-
-pub fn module_imports(source: &str) -> Option<Vec<String>> {
-    on_parser_stack(source, || parse(source))?
-}
-
-pub fn import_problem(source: &str) -> Option<String> {
-    if !source.contains("import") {
-        return None;
-    }
-    let name = module_imports(source)?.into_iter().next()?;
-    Some(format!("The code imports {name}. A code step is one script: it cannot load files, packages or code from addresses; use fetch to a listed host, or tools.call."))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +74,46 @@ pub fn parse_jsx<T: Send>(
         }
         Ok(read(&parsed.program))
     }).ok_or_else(failed)?
+}
+
+pub fn script_problem(source: &str) -> Option<String> {
+    on_parser_stack(source, || {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source, SourceType::script()).parse();
+        let error = parsed.diagnostics.first()?;
+        let line = error.labels.first().map_or(1, |label| location(source, label.offset() as u32).line);
+        Some(format!("{} (line {line})", error.message))
+    })?
+}
+
+pub fn defines(source: &str, name: &str) -> Option<bool> {
+    let options = ParseOptions { allow_return_outside_function: true, ..Default::default() };
+    on_parser_stack(source, || {
+        let allocator = Allocator::default();
+        let parsed = [SourceType::script(), SourceType::mjs()].into_iter().map(|kind| Parser::new(&allocator, source, kind).with_options(options).parse()).find(|parsed| parsed.diagnostics.is_empty())?;
+        Some(parsed.program.body.iter().any(|statement| match statement {
+            Statement::FunctionDeclaration(function) => function.id.as_ref().is_some_and(|id| id.name == name),
+            Statement::VariableDeclaration(vars) => vars.declarations.iter().any(|var| var.id.get_binding_identifiers().iter().any(|id| id.name == name)),
+            Statement::ExpressionStatement(set) => match &set.expression {
+                ast::Expression::AssignmentExpression(set) => match &set.left {
+                    ast::AssignmentTarget::AssignmentTargetIdentifier(id) => id.name == name,
+                    ast::AssignmentTarget::StaticMemberExpression(member) => member.property.name == name,
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        }))
+    })?
+}
+
+pub fn as_run(source: &str) -> Cow<'_, str> {
+    static EXPORTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(\s*)export\s+(?:default\s+)?((?:async\s+)?function\b|class\b|const\b|let\b|var\b)").expect("a regex"));
+    EXPORTS.replace_all(source, "${1}${2}")
+}
+
+pub fn no_main(source: &str, of: &str, form: &str) -> Option<String> {
+    (defines(&as_run(source), "main") == Some(false)).then(|| format!("The code has no function main, so the {of} has nothing to run. It must be one script that defines {form}."))
 }
 
 pub fn module_source(statement: &Statement<'_>) -> Option<String> {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use madops_base::error::Error;
 use madops_base::seams::pages::{RenderError, SandboxLimits, SandboxRefusal};
+use madops_base::shared::words::right_to_left;
 use serde_json::Value;
 
 use crate::image::{self, Image};
@@ -22,7 +23,7 @@ const HEIGHT: f64 = 841.89;
 #[derive(Clone)]
 enum Mark {
     Text { text: String, face: Arc<Face>, size: f64, colour: String, link: Option<String>, width: f64 },
-    Path { path: String, fill: Option<String>, stroke: Option<String>, weight: f64 },
+    Path { path: String, fill: Option<String>, stroke: Option<String>, weight: f64, width: f64 },
     Picture { index: usize, width: f64, height: f64 },
 }
 
@@ -33,12 +34,19 @@ struct Item {
     mark: Mark,
 }
 
+impl Item {
+    fn mirror(&mut self) {
+        let (Mark::Text { width, .. } | Mark::Path { width, .. } | Mark::Picture { width, .. }) = &self.mark;
+        self.x = WIDTH - self.x - width;
+    }
+}
+
 fn line(x: f64, y: f64, w: f64, h: f64, weight: f64, colour: &str) -> Item {
-    Item { x, y, mark: Mark::Path { path: format!("0 0 m {w:.4} {h:.4} l"), stroke: Some(colour.into()), fill: None, weight } }
+    Item { x, y, mark: Mark::Path { path: format!("0 0 m {w:.4} {h:.4} l"), stroke: Some(colour.into()), fill: None, weight, width: w } }
 }
 
 fn fill(x: f64, y: f64, w: f64, h: f64, colour: &str) -> Item {
-    Item { x, y, mark: Mark::Path { path: format!("0 0 {w:.4} {h:.4} re"), fill: Some(colour.into()), stroke: None, weight: 0. } }
+    Item { x, y, mark: Mark::Path { path: format!("0 0 {w:.4} {h:.4} re"), fill: Some(colour.into()), stroke: None, weight: 0., width: w } }
 }
 
 #[derive(Default, Clone)]
@@ -200,7 +208,8 @@ pub(crate) fn draw(
     repeat: impl Fn(u32, u32) -> Result<(Value, Value), RenderError>,
 ) -> Result<(Vec<u8>, u32), RenderError> {
     let mut layout = Layout { images: Vec::new(), sources: HashMap::new(), memory: 0, limits, started: std::time::Instant::now() };
-    let style = layout::Style::default().apply(&definition["defaultStyle"]);
+    let rtl = right_to_left(definition["language"].as_str().unwrap_or(""));
+    let style = layout::Style::of(rtl).apply(&definition["defaultStyle"]);
     let [left, top, right, bottom] = layout::margins(&definition["pageMargins"]);
     let mut sheet = Sheet { pages: vec![Row::default()], left, top, end: HEIGHT - bottom };
     let mut cursor = Cursor { page: 0, y: top };
@@ -219,6 +228,9 @@ pub(crate) fn draw(
             if row.height <= room {
                 page.append(row, 0., y);
             }
+        }
+        if rtl {
+            page.items.iter_mut().for_each(Item::mirror);
         }
     }
     let title = definition["info"]["title"].as_str().unwrap_or_default();

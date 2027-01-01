@@ -4,6 +4,7 @@
 
 import { CARD_FIELDS_CHECKED } from '@mados/shared';
 import type { RefObject } from 'react';
+import { useApp } from '../../app-context.tsx';
 
 export interface CheckOver {
   ok: boolean;
@@ -25,5 +26,12 @@ export function bankCheckOver(frame: RefObject<HTMLIFrameElement | null>): Promi
 }
 
 export function BankCheckFrame({ url, title, frame }: { url: string; title: string; frame: RefObject<HTMLIFrameElement | null> }) {
-  return <iframe ref={frame} title={title} src={url} className="h-96 w-full rounded-sm border border-border" data-testid="bank-check" />;
+  return <iframe ref={frame} title={title} src={url} className="h-160 max-h-dvh w-full rounded-sm border border-border" data-testid="bank-check" />;
+}
+
+export function CardFieldsFrame({ url, title, frame, hidden }: { url: string; title: string; frame: RefObject<HTMLIFrameElement | null>; hidden?: boolean }) {
+  const { prefs } = useApp();
+  const src = /^https?:\/\//i.test(url) ? new URL(url) : null;
+  src?.searchParams.set('locale', prefs.locale);
+  return <iframe ref={frame} allow="payment" title={title} src={src?.href ?? url} hidden={hidden} className="h-40 w-full rounded-sm border border-border" />;
 }

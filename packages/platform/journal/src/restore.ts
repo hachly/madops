@@ -14,10 +14,11 @@ export interface JournalProof {
   beat: { position: number; at: string; region: string } | null;
 }
 
-export async function proveJournal(options: { store: JournalStore; fallback?: JournalStore; cell: string; lostAt: Date; replay: ReplayResult }): Promise<JournalProof> {
-  const beats = await Promise.all([options.store, ...(options.fallback ? [options.fallback] : [])].map((store) => latestHeartbeat(store, options.cell).catch(() => null)));
+export async function proveJournal(options: { store: JournalStore; fallback?: JournalStore; cell: string; lostAt: Date; unproven?: string | null; replay: ReplayResult }): Promise<JournalProof> {
+  const beats = await Promise.all([options.store, ...(options.fallback ? [options.fallback] : [])].map((store) => latestHeartbeat(store, options.cell, options.replay.position).catch(() => null)));
   const beat = beats.reduce<JournalProof['beat']>((newest, b) => (b !== null && (newest === null || Date.parse(b.at) > Date.parse(newest.at)) ? b : newest), null);
   const unapplied = Object.entries(options.replay.unapplied);
+  if (options.unproven) return { proven: false, why: options.unproven, beat };
   if (beat === null) return { proven: false, why: 'no heartbeat of the journal writer is in either bucket', beat };
   const gap = options.lostAt.getTime() - Date.parse(beat.at);
   if (gap > BEAT_SLACK_MS) return { proven: false, why: `the writer's last heartbeat came ${Math.round(gap / 1000)} s before the loss`, beat };

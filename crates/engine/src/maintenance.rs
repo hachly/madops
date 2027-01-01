@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use madops_base::db::{Database, database_now};
-use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::error::Error;
 use madops_base::json::iso_ms;
 use madops_base::permission::WriteHolds;
 use madops_base::{Platform, params};
@@ -39,24 +39,6 @@ impl WriteHolds for Holds {
         *cache = Some((Instant::now(), held));
         Ok(held)
     }
-}
-
-pub async fn charge_hold_gate(database: &Database) -> Result<(), Error> {
-    let db = Database::borrow(&database.migrator).await?;
-    if db
-        .query_opt("SELECT engine.charging_held() AS held", &[])
-        .await?
-        .and_then(|r| r.bool("held"))
-        == Some(true)
-    {
-        let mut e = ToolError::new(
-            ErrorCode::OperationInProgress,
-            "Payments are paused. Nothing was charged, refunded or paid out. Try again later with the same operation_id.",
-        );
-        e.retry_after_seconds = Some(60);
-        return Err(e.into());
-    }
-    Ok(())
 }
 
 pub async fn maintain(p: &Platform, given: Option<i64>) -> Result<Value, Error> {

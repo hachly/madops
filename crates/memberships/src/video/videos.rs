@@ -155,7 +155,7 @@ pub struct VideoUndo;
 #[async_trait]
 impl RecordUndoTarget for VideoUndo {
     async fn lock_version(&self, db: &Db, place: &Place, id: &str) -> Result<Option<i64>, Error> {
-        let row = one(db, "SELECT version FROM membership_videos WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 FOR UPDATE", &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?;
+        let row = one(db, "SELECT version FROM membership_videos WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND purged_at IS NULL FOR UPDATE", &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?;
         Ok(row.map(|r| big(&r, "version")))
     }
 

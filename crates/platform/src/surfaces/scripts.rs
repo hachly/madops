@@ -26,6 +26,8 @@ use super::script_keys::{brand_key_set, sign_for_brand};
 use super::{blocked_hosts, brand_of, host_of, place_brand, script_key};
 use crate::store::{FindOptions, NewObject, PlatformObject, create, find, find_here, list_all, save, save_as};
 use crate::util::{EXAMPLE_ID, PEOPLE, defaults, derived_id, hash, id, instant, migrator, omit, platform_of, platform_tool, require_user, role_here, scope_schema};
+use madops_base::json::strings as strings_of;
+use madops_base::json::text_of as text;
 
 pub const SCRIPT: &str = "script";
 pub const SCRIPT_SOURCE: &str = "script-source";
@@ -122,10 +124,6 @@ fn version_numbered<'a>(versions: &'a [Value], number: Option<&Value>) -> Option
 fn running_version(data: &Data) -> Option<Value> {
     let versions = versions_of(data);
     version_numbered(&versions, data.get("running")).cloned()
-}
-
-fn strings_of(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
 }
 
 fn values_of(value: Option<&Value>) -> Vec<Value> {
@@ -245,6 +243,27 @@ fn approved_reach(data: Option<&Data>) -> (Vec<Value>, Vec<Value>) {
     }
 }
 
+fn is_waiting(version: &Value) -> bool {
+    version.get("status").and_then(Value::as_str) == Some("waiting-approval")
+}
+
+fn overtaken(version: &Value, by: Option<&Value>) -> bool {
+    is_waiting(version) && version.get("version").and_then(Value::as_f64) < by.and_then(Value::as_f64)
+}
+
+fn asks_of(data: &Data) -> Vec<Value> {
+    let (hosts, scopes) = approved_reach(Some(data));
+    let beyond = |version: &Value, key: &str, approved: &[Value]| values_of(version.get(key)).into_iter().filter(|x| !approved.contains(x)).collect::<Vec<Value>>();
+    versions_of(data)
+        .iter()
+        .filter(|v| is_waiting(v))
+        .map(|v| {
+            let (hosts, scopes) = (beyond(v, "hosts", &hosts), beyond(v, "scopes", &scopes));
+            json!({ "version": v.get("version"), "key": hash(&json!([v, hosts, scopes]).to_string()), "hosts": hosts, "scopes": scopes })
+        })
+        .collect()
+}
+
 fn may_run(data: Option<&Data>, version: &Value, approver: Option<&str>, approves: bool, at: i64) -> Option<Value> {
     if version.get("approvedAt").is_some() {
         return Some(version.clone());
@@ -260,6 +279,20 @@ fn may_run(data: Option<&Data>, version: &Value, approver: Option<&str>, approve
         }
     }
     within.then(|| version.clone())
+}
+
+pub(crate) async fn may_put_back(ctx: &Ctx, id: &str, state: &Value) -> Result<(), Error> {
+    let held = find(db_of(ctx)?, SCRIPT, id, FindOptions { lock: true, ..FindOptions::default() }).await?.map(|s| data_of(&s));
+    let (was, next) = (held.as_ref(), state.as_object().filter(|s| !s.get("deletedAt").is_some_and(Value::is_string)));
+    let bare = |version: &Value| omit(version, &["status"]);
+    let approved = |data: &Data| versions_of(data).iter().filter(|v| v.get("approvedAt").is_some()).map(bare).collect::<Vec<Value>>();
+    let approves = next.map(approved).unwrap_or_default() != was.map(approved).unwrap_or_default();
+    let ran = was.and_then(running_version).as_ref().map(bare);
+    let runs = next.and_then(running_version).is_some_and(|v| ran != Some(bare(&v)) && may_run(was, &v, None, false, ctx.now()).is_none());
+    if (approves || runs) && approver_of(ctx).await?.is_none() {
+        return Err(forbidden("Undoing this would change what an Owner or Admin approved for a script, or run a version that needs their approval. An Owner or Admin can undo it, signed in themselves.", None).into());
+    }
+    Ok(())
 }
 
 fn with_status(version: &Value, status: &str) -> Value {
@@ -290,10 +323,6 @@ async fn keep_source(ctx: &Ctx, script_id: &str, version: f64, source: &str) -> 
 async fn own_script(ctx: &Ctx, id: &str) -> Result<PlatformObject, Error> {
     account_only(ctx)?;
     find_here(ctx, SCRIPT, id, true, false).await?.ok_or_else(|| not_found().into())
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 async fn script_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -336,7 +365,11 @@ async fn script_publish(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let mut next: Vec<Value> = versions
         .iter()
-        .map(|v| if status == "running" && v.get("status").and_then(Value::as_str) == Some("running") { with_status(v, "replaced") } else { v.clone() })
+        .map(|v| match v.get("status").and_then(Value::as_str) {
+            Some("running") if status == "running" => with_status(v, "replaced"),
+            _ if status == "running" && overtaken(v, Some(&number_value)) => with_status(v, "draft"),
+            _ => v.clone(),
+        })
         .collect();
     next.push(match may {
         Some(Some(version)) => version,
@@ -361,9 +394,12 @@ async fn script_rollback(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if same_number(data.get("running"), asked) {
         return Ok(kept(&ctx, script_out(&s)));
     }
+    if input.get("ask").is_some_and(|seen| !asks_of(&data).iter().any(|ask| same_number(ask.get("version"), asked) && ask.get("key") == Some(seen))) {
+        return Err(invalid("version", format!("What version {} asks for has changed, or it no longer waits. Look at it again.", number_text(asked))).into());
+    }
     let approver = approver_of(&ctx).await?;
-    let Some(may) = may_run(Some(&data), &target, approver.as_deref(), true, ctx.now()) else {
-        if target.get("status").and_then(Value::as_str) == Some("waiting-approval") {
+    let Some(may) = may_run(Some(&data), &target, approver.as_deref(), input.get("ask").is_some(), ctx.now()) else {
+        if is_waiting(&target) {
             return Ok(kept(&ctx, script_out(&s)));
         }
         let next: Vec<Value> = versions.iter().map(|v| if same_number(v.get("version"), asked) { with_status(v, "waiting-approval") } else { v.clone() }).collect();
@@ -378,6 +414,8 @@ async fn script_rollback(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 with_status(&may, "running")
             } else if same_number(v.get("version"), data.get("running")) {
                 with_status(v, "rolled-back")
+            } else if overtaken(v, asked) {
+                with_status(v, "draft")
             } else {
                 v.clone()
             }
@@ -462,6 +500,7 @@ async fn script_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let blocked = blocked_hosts(&migrator(&platform).await?, &hosts).await?;
     let brand_id = place_brand(&ctx).await?;
     let here = ctx.tenant.sub_account_id.as_deref();
+    let approves = here.is_none() && approver_of(&ctx).await?.is_some();
     let scripts: Vec<Value> = found
         .iter()
         .map(|s| {
@@ -470,6 +509,7 @@ async fn script_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
             out.insert("runsHere".into(), Value::Bool(runs_in(&data, here, brand_id.as_deref(), &all_on, &blocked)));
             out.insert("blockedHosts".into(), json!(blocked_in(&data, &blocked)));
             out.insert("setBy".into(), json!("account"));
+            out.insert("asks".into(), if approves { asks_of(&data).into() } else { json!([]) });
             Value::Object(out)
         })
         .collect();
@@ -540,7 +580,8 @@ async fn script_source(input: Value, ctx: Ctx) -> Result<Value, Error> {
             _ => return Err(not_found().into()),
         }
     };
-    let Some(kept_source) = find(db, SCRIPT_SOURCE, &source_id_of(&found.s.id, &number_text(found.version.get("version"))), FindOptions::default()).await? else {
+    let kept_source = find(db, SCRIPT_SOURCE, &source_id_of(&found.s.id, &number_text(found.version.get("version"))), FindOptions::default()).await?;
+    let Some(kept_source) = kept_source.filter(|kept| kept.text("source").map(hash).as_deref() == found.version.get("sourceHash").and_then(Value::as_str)) else {
         return Err(not_found().into());
     };
     let version = &found.version;
@@ -706,6 +747,7 @@ pub fn tools() -> Vec<Tool> {
     publish_input.push(("draft", z::boolean().optional()));
     let mut listed = script_fields();
     listed.extend([("runsHere", z::boolean()), ("blockedHosts", z::array(z::string())), ("setBy", z::literal("account"))]);
+    listed.push(("asks", z::array(z::object([("version", z::number().int()), ("key", z::string()), ("hosts", z::array(z::string())), ("scopes", z::array(scope_schema()))])).describe("For an Owner or Admin at Account scope: the versions that wait for their approval, with the hosts and scopes each adds. scripts.rollback approves one.")));
     vec![
         platform_tool(Tool {
             name: "scripts.create",
@@ -717,7 +759,7 @@ pub fn tools() -> Vec<Tool> {
             action_class: ActionClass::Reversible,
             scope: ToolScope::Account,
             permission: MANAGE,
-            examples: vec![json!({ "name": "help", "source": "madops.slots.add('menu-link', { label: 'Help' })", "slots": [{ "slot": "menu-link", "label": "Help" }] })],
+            examples: vec![json!({ "name": "help", "source": "document.body.textContent = 'Help'", "slots": [{ "slot": "menu-link", "label": "Help" }] })],
             handler: handler(script_create),
             ..defaults()
         }),
@@ -729,20 +771,22 @@ pub fn tools() -> Vec<Tool> {
             output: script(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            undo: UndoRule::none("Roll back to an earlier version instead."),
             scope: ToolScope::Account,
             permission: MANAGE,
-            examples: vec![json!({ "id": EXAMPLE_ID, "source": "madops.slots.add('menu-link', { label: 'Help' })" })],
+            examples: vec![json!({ "id": EXAMPLE_ID, "source": "document.body.textContent = 'Help'" })],
             handler: handler(script_publish),
             ..defaults()
         }),
         platform_tool(Tool {
             name: "scripts.rollback",
             title: "Roll back an Account script",
-            description: "Runs another version of a script: an earlier one again, or a draft or one waiting for approval. One going beyond the hosts and scopes an Owner or Admin approved last runs only when an Owner or Admin rolls back to it, which approves it; for anyone else it waits for that approval.",
-            input: z::object([("id", id()), ("version", z::number().int().min(1))]),
+            description: "Runs another version of a script: an earlier one again, or a draft or one waiting for approval. One going beyond the hosts and scopes an Owner or Admin approved last waits, whoever asks, until an Owner or Admin approves it by calling this with its ask from scripts.list.",
+            input: z::object([("id", id()), ("version", z::number().int().min(1)), ("ask", z::string().optional().describe("Approves what the version asks for: the key in its `asks` in scripts.list. Refused when that has changed since or it no longer waits."))]),
             output: script(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            undo: UndoRule::none("Roll back to the version you want instead."),
             scope: ToolScope::Account,
             permission: MANAGE,
             examples: vec![json!({ "id": EXAMPLE_ID, "version": 1 })],

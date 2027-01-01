@@ -153,6 +153,7 @@ export interface FakeVoice {
   leaveVoicemail(callId: string, seconds: number, words: string): Promise<WebhookResult>;
   say(callId: string, who: 'contact' | 'user' | 'business', words: string, options?: { at?: string }): Promise<WebhookResult>;
   dropFails(to: string, reason: string, seconds?: number): void;
+  dropAnswered(to: string): void;
   dropOutcomeUnknown(to: string): void;
   whatsAppCallPermission(from: string, to: string, allowed: boolean): void;
   callPermission(from: string, to: string): boolean;
@@ -231,6 +232,7 @@ export interface FakeCarrier {
   readonly ownAccounts: {
     provider: 'twilio' | 'telnyx' | 'sip';
     numbers: string[];
+    here: string[];
     keys: Record<string, string>;
     suspended: boolean;
     events: { provider: string; account: string; secret: string };
@@ -605,6 +607,10 @@ export function createFakeCarrier(
   };
 
   function reportDrop(call: CarrierCall, failed: { reason: string; seconds: number } | null): void {
+    const picked = failed === null || failed.seconds > 0;
+    call.legs = [{ to: call.to, state: picked ? 'ended' : 'no-answer' }];
+    if (failed === null) call.heard.push('voicemail-greeting', call.script ?? '');
+    call.outcome = failed === null ? 'voicemail' : 'ended';
     void (async () => {
       for (let attempt = 0; attempt < 50; attempt++) {
         await sleep(20 + attempt * 10);
@@ -830,7 +836,7 @@ export function createFakeCarrier(
       const events = { provider, account: keys['accountSid'] ?? ref(provider === 'sip' ? 'SIP' : 'TX'), secret: randomBytes(24).toString('hex') };
       accounts.set(events.account, { secret: events.secret, subAccountId: null, provider });
       for (const number of list) ownNumbers.set(number, events.account);
-      ownAccounts.push({ provider, numbers: [...list], keys, suspended: false, events });
+      ownAccounts.push({ provider, numbers: [...list], here: [], keys, suspended: false, events });
       return keys;
     },
     suspend(provider) {
@@ -929,6 +935,9 @@ export function createFakeCarrier(
     },
     dropFails(to, reason, seconds = 0) {
       dropFailures.set(to, { reason, seconds });
+    },
+    dropAnswered(to) {
+      dropFailures.set(to, { reason: 'A person answered, so no voicemail was left.', seconds: 4 });
     },
     dropOutcomeUnknown(to) {
       dropsUnknown.add(to);
@@ -1216,7 +1225,7 @@ export function createFakeCarrier(
       if (problem) return Promise.resolve({ ok: false as const, reason: problem.message });
       const failed = dropFailures.get(input.to) ?? null;
       dropFailures.delete(input.to);
-      const call = newCall({ direction: 'outbound', from: input.from, to: input.to, drop: true, script: input.script, outcome: failed === null ? 'voicemail' : 'ended' });
+      const call = newCall({ direction: 'outbound', from: input.from, to: input.to, drop: true, script: input.script, legs: [{ to: input.to, state: 'ringing' }] });
       if (dropsUnknown.delete(input.to)) return Promise.reject(new Error('The carrier took the drop but did not answer in time.'));
       if (accountOf(input.from) !== null) reportDrop(call, failed);
       else undelivered.push({ what: `the drop ${call.id}`, error: `no carrier account holds ${input.from}` });

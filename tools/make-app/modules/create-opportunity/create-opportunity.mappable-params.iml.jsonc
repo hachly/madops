@@ -1,0 +1,86 @@
+[
+  {
+    "name": "name",
+    "type": "text",
+    "label": "Name",
+    "required": true,
+    "help": "For example `New website`."
+  },
+  {
+    "name": "contactId",
+    "type": "text",
+    "label": "Contact ID",
+    "required": true,
+    "help": "The ID of the Contact, from another madOps module."
+  },
+  {
+    "name": "pipelineId",
+    "type": "select",
+    "label": "Pipeline",
+    "required": true,
+    "mode": "choose",
+    "options": {
+      "store": "rpc://listPipelines",
+      "nested": [
+        {
+          "name": "stageId",
+          "type": "select",
+          "label": "Stage",
+          "required": true,
+          "mode": "choose",
+          "options": "rpc://listStages"
+        }
+      ]
+    }
+  },
+  {
+    "name": "value",
+    "type": "number",
+    "label": "Value",
+    "validate": {
+      "min": 0
+    },
+    "help": "In the currency of the Sub-account, such as `2500` or `750.50`."
+  },
+  {
+    "name": "ownerId",
+    "type": "select",
+    "label": "Owner",
+    "mode": "choose",
+    "options": "rpc://listUsers"
+  },
+  {
+    "name": "expectedCloseDate",
+    "type": "text",
+    "label": "Expected close date",
+    "advanced": true,
+    "validate": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "help": "As year-month-day, such as `2027-02-28`."
+  },
+  {
+    "name": "source",
+    "type": "text",
+    "label": "Source",
+    "advanced": true,
+    "help": "Where it came from, such as `webinar`."
+  },
+  {
+    "name": "tags",
+    "type": "array",
+    "label": "Tags",
+    "advanced": true,
+    "spec": {
+      "type": "text",
+      "label": "Tag"
+    }
+  },
+  {
+    "name": "operationId",
+    "type": "text",
+    "label": "Operation ID",
+    "advanced": true,
+    "help": "Stops a scenario that runs again from making this change twice. Map something that stays the same when it runs again and is different for every change, such as the **Event ID** of a madOps trigger. madOps remembers it for 24 hours. If two modules in the scenario do the same thing, add a word to tell them apart. When empty, every run counts as a new change."
+  }
+]

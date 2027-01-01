@@ -26,6 +26,7 @@ pub struct Busy {
     pub seats: i64,
     pub buffer_before: i64,
     pub buffer_after: i64,
+    pub same_visit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +55,8 @@ pub struct Schedule {
     pub after: i64,
     pub capacity: i64,
     pub requested: i64,
+    pub rental: bool,
+    pub named_units: bool,
     pub step: i64,
     pub duration: i64,
     pub starts: Option<Vec<i64>>,
@@ -66,6 +69,45 @@ pub struct Slot {
     pub team: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seats_left: Option<i64>,
+}
+
+pub struct UnitsInUse {
+    from: Vec<(i64, i64)>,
+    gap: i64,
+}
+
+impl UnitsInUse {
+    pub fn of(calendar_id: &str, busy: &[Busy], before: i64, after: i64) -> Self {
+        let gap = before.max(after);
+        let mut changes = BTreeMap::new();
+        for b in busy {
+            if b.block_id.is_some() || b.calendar_id.as_deref() != Some(calendar_id) {
+                continue;
+            }
+            let (ahead, behind) = if b.same_visit {
+                (0, 0)
+            } else {
+                (after.max(b.buffer_before * MINUTE), before.max(b.buffer_after * MINUTE))
+            };
+            let (start, end) = (b.start + gap - ahead, b.end + behind);
+            if start < end {
+                *changes.entry(start).or_insert(0) += b.seats;
+                *changes.entry(end).or_insert(0) -= b.seats;
+            }
+        }
+        let mut used = 0;
+        let from = changes.into_iter().map(|(at, change)| {
+            used += change;
+            (at, used)
+        });
+        Self { from: from.collect(), gap }
+    }
+
+    pub fn most(&self, start: i64, end: i64) -> i64 {
+        let next = self.from.partition_point(|(at, _)| *at <= start);
+        let during = self.from[next.saturating_sub(1)..].iter().take_while(|(at, _)| *at < end + self.gap);
+        during.map(|(_, used)| *used).max().unwrap_or(0)
+    }
 }
 
 fn merged(mut intervals: Vec<Span>) -> Vec<Span> {
@@ -95,6 +137,7 @@ impl Schedule {
 
     fn group_session(&self, b: &Busy) -> bool {
         self.capacity > 1
+            && !self.rental
             && self.same_calendar(b)
             && b.block_id.is_none()
             && b.end - b.start == self.duration
@@ -149,7 +192,9 @@ impl Schedule {
         let mut closed = Vec::new();
         for b in busy.clone() {
             let block = b.block_id.is_some();
-            let relevant = if (block && b.calendar_id.is_some()) || (!block && members.is_empty()) {
+            let relevant = if self.rental && !block && self.same_calendar(b) {
+                self.named_units && b.resource_ids.iter().any(|id| team.resource_ids.contains(id))
+            } else if (block && b.calendar_id.is_some()) || (!block && members.is_empty()) {
                 self.same_calendar(b)
             } else {
                 b.user_ids
@@ -160,12 +205,16 @@ impl Schedule {
             if !relevant {
                 continue;
             }
-            let before = if block {
+            let before = if b.same_visit {
+                0
+            } else if block {
                 self.before
             } else {
                 self.before.max(b.buffer_after * MINUTE)
             };
-            let after = if block {
+            let after = if b.same_visit {
+                0
+            } else if block {
                 self.after
             } else {
                 self.after.max(b.buffer_before * MINUTE)
@@ -200,7 +249,6 @@ impl Schedule {
         {
             return Err("Invalid calendar grid".to_owned());
         }
-        // Teams without hosts count bookings across the entire calendar.
         let indexed = self.teams.len() > 4
             && !self.busy.is_empty()
             && self
@@ -212,7 +260,6 @@ impl Schedule {
         let mut taken = HashMap::new();
         for b in &self.busy {
             if indexed {
-                // Keep a bounded number of references per booking, even for group meetings.
                 if (b.block_id.is_some() && b.calendar_id.is_some())
                     || b.user_ids.len() + b.resource_ids.len() > 8
                 {
@@ -227,11 +274,11 @@ impl Schedule {
                 *taken.entry(b.start).or_insert(0_i64) += b.seats;
             }
         }
+        let units = self.rental.then(|| UnitsInUse::of(&self.calendar_id, &self.busy, self.before, self.after));
         let open: Vec<_> = self.hours.iter().cloned().map(merged).collect();
         let mut found = BTreeMap::new();
         for team in &self.teams {
             let closed = if !by_member.is_empty() {
-                // A host and room can match the same booking. Both checks deduplicate.
                 let relevant = team
                     .user_ids
                     .iter()
@@ -259,7 +306,11 @@ impl Schedule {
                 if covers(&closed, start, start + 1) {
                     return;
                 }
-                let left = self.capacity.max(1) - taken.get(&start).copied().unwrap_or(0);
+                let used = match &units {
+                    Some(units) => units.most(start, start + self.duration),
+                    None => taken.get(&start).copied().unwrap_or(0),
+                };
+                let left = self.capacity.max(1) - used;
                 if left > 0 && left >= self.requested {
                     found.insert(
                         start,

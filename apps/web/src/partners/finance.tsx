@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays } from '@mados/shared/local-time';
 import { Button, Card, Notice, Stat } from '@mados/ui';
 import { useState } from 'react';
+import { today } from '../i18n/format.ts';
 import { useApp } from '../app-context.tsx';
 import { useProgram } from './context.tsx';
 import { PartnerSelect } from './agreements.tsx';
@@ -225,7 +227,7 @@ export function Payouts() {
   const { t } = useApp();
   const { admin, data, allowed, account, save, money, name, date, busy } = useProgram();
   const [through, setThrough] = useState(previousMonthEnd);
-  const due = data.ledger.filter((e) => !e.payoutId && through < new Date().toISOString().slice(0, 10) && e.occurredAt.slice(0, 10) <= through);
+  const due = data.ledger.filter((e) => !e.payoutId && through < today('UTC') && e.occurredAt.slice(0, 10) <= through);
   return (
     <>
       {admin && (
@@ -234,7 +236,7 @@ export function Payouts() {
             label={t('partner.through')}
             type="date"
             value={through}
-            max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}
+            max={addDays(today('UTC'), -1)}
             className="max-w-60"
             required
             onChange={(e) => setThrough(e.target.value)}

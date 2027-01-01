@@ -137,7 +137,7 @@ fn smtp_refusal(error: SmtpError, host: &str) -> Failure {
     Failure::refused(format!("The SMTP server refused the sign-in: {why}"))
 }
 
-fn smtp_outcome(error: SmtpError, host: &str) -> SendOutcome {
+fn smtp_outcome(error: SmtpError, host: &str, unanswered: SendOutcome) -> SendOutcome {
     match error.response_code {
         Some(code @ (534 | 535)) => {
             let reason = if google_host(host) { google_refusal(&smtp_text(&error)) } else { None };
@@ -145,8 +145,7 @@ fn smtp_outcome(error: SmtpError, host: &str) -> SendOutcome {
         }
         Some(400..=499) => SendOutcome::Throttled { retry_after_seconds: None },
         Some(code @ 500..) => SendOutcome::Refused { reason: error.message, code: Some(code.to_string()) },
-        _ if matches!(error.code, "ECONNECTION" | "ETIMEDOUT" | "EDNS") => SendOutcome::NotWritten,
-        _ => SendOutcome::Uncertain,
+        _ => unanswered,
     }
 }
 
@@ -288,17 +287,17 @@ impl Service {
             Ok(target) => target,
             Err(e) => return Ok(SendOutcome::Refused { reason: e.message, code: None }),
         };
+        let recipients: Vec<_> = std::iter::once(&mail.to).chain(mail.cc.iter().flatten()).chain(mail.bcc.iter().flatten()).cloned().collect();
+        let content = async { target.smtp(&login).await?.envelope(outgoing.from, &recipients).await }.await;
+        let content = match content {
+            Ok(content) => content,
+            Err(error) => return Ok(smtp_outcome(error, &login.smtp_host, SendOutcome::NotWritten)),
+        };
         if !hooks.may_write() {
             return Ok(SendOutcome::NotWritten);
         }
-        let recipients: Vec<_> = std::iter::once(&mail.to).chain(mail.cc.iter().flatten()).chain(mail.bcc.iter().flatten()).cloned().collect();
-        let sent = async {
-            let smtp = target.smtp(&login).await?;
-            smtp.envelope(outgoing.from, &recipients).await?.send(&raw).await
-        }
-        .await;
-        if let Err(error) = sent {
-            return Ok(smtp_outcome(error, &login.smtp_host));
+        if let Err(error) = content.send(&raw).await {
+            return Ok(smtp_outcome(error, &login.smtp_host, SendOutcome::Uncertain));
         }
         if let Some(session) = session
             && !google_host(&login.smtp_host)

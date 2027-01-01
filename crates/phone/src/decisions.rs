@@ -14,6 +14,7 @@ use crate::campaigns::campaign_status;
 use crate::store::Where;
 
 pub const DECISION_KIND: &str = "phone.registration";
+const EMERGENCY: &str = "emergency-address";
 
 fn standing(kind: &str, data: &JsonObject) -> Option<String> {
     if kind == "regulatory-bundle" || kind == "a2p-brand" {
@@ -30,6 +31,9 @@ fn standing(kind: &str, data: &JsonObject) -> Option<String> {
             Some(Value::String(s)) => Some(s.clone()),
             Some(other) => Some(other.to_string()),
         };
+    }
+    if kind == EMERGENCY {
+        return data.get("emergencyAddress").and_then(|e| e.get("status")).and_then(Value::as_str).filter(|s| *s == "rejected").map(str::to_owned);
     }
     None
 }
@@ -103,20 +107,20 @@ pub fn decision_words(kind: &str, decision: &str, data: &JsonObject) -> Result<D
         let place = place_name(text_of(data.get("country"), ""));
         let type_ = text_of(data.get("numberType"), "local");
         return Ok(DecisionWords {
-            title: format!("Your business details for {place} {}", verdict("were approved", "are no longer approved", "were not approved")),
+            title: format!("Your papers for {place} {}", verdict("were approved", "are no longer approved", "were not approved")),
             body: if approved {
                 format!("You can now buy {type_} numbers in {place}.")
             } else {
                 why("Correct them and submit them again", "Correct them and submit them again")
             },
-            record_kind: "regulatory-bundle",
+            record_kind: if approved { "regulatory-bundle-approved" } else { "regulatory-bundle" },
         });
     }
     if kind == "a2p-brand" {
         return Ok(DecisionWords {
             title: format!("Your business {} for texting US numbers", verdict("was approved", "is no longer approved", "was not approved")),
             body: if approved {
-                "Texts to US numbers go out once your texting campaign is approved too.".to_owned()
+                "Texts to US numbers go out once the carriers approve what you text about too.".to_owned()
             } else {
                 why("Correct its details and resubmit", "Correct its details and resubmit")
             },
@@ -132,6 +136,14 @@ pub fn decision_words(kind: &str, decision: &str, data: &JsonObject) -> Result<D
                 why("Correct it and resubmit", "Texts to US numbers from its numbers stop. Correct it and resubmit.")
             },
             record_kind: "a2p-campaign",
+        });
+    }
+    if kind == EMERGENCY {
+        let name = text_of(data.get("name"), text_of(data.get("number"), "Your number"));
+        return Ok(DecisionWords {
+            title: format!("The emergency address of {name} was not accepted"),
+            body: text_of(data.get("emergencyAddress").and_then(|e| e.get("rejectionReason")), "Correct it and save it again.").to_owned(),
+            record_kind: "phone-number",
         });
     }
     let name = text_of(data.get("name"), text_of(data.get("number"), "Your toll-free number"));

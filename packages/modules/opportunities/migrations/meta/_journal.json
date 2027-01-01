@@ -38,73 +38,87 @@
       "breakpoints": false
     },
     {
-      "idx": 6,
+      "idx": 5,
       "version": "7",
       "when": 1796500400000,
       "tag": "0007_change_times",
       "breakpoints": false
     },
     {
-      "idx": 7,
+      "idx": 6,
       "version": "7",
       "when": 1796500500000,
       "tag": "0008_forecast_probability_risk",
       "breakpoints": false
     },
     {
-      "idx": 8,
+      "idx": 7,
       "version": "7",
       "when": 1796500600000,
       "tag": "0009_close_date_slips",
       "breakpoints": false
     },
     {
-      "idx": 9,
+      "idx": 8,
       "version": "7",
       "when": 1796500700000,
       "tag": "0010_owner_follow_settings",
       "breakpoints": false
     },
     {
-      "idx": 10,
+      "idx": 9,
       "version": "7",
       "when": 1796500800000,
       "tag": "0011_import_jobs",
       "breakpoints": false
     },
     {
-      "idx": 11,
+      "idx": 10,
       "version": "7",
       "when": 1796500900000,
       "tag": "0012_close_date_slip_days",
       "breakpoints": false
     },
     {
-      "idx": 12,
+      "idx": 11,
       "version": "7",
       "when": 1796501000000,
       "tag": "0013_smart_tags",
       "breakpoints": false
     },
     {
-      "idx": 13,
+      "idx": 12,
       "version": "7",
       "when": 1796501100000,
       "tag": "0014_trash_follow_locks_identity_first",
       "breakpoints": false
     },
     {
-      "idx": 14,
+      "idx": 13,
       "version": "7",
       "when": 1796501200000,
       "tag": "0015_import_entry_lookup",
       "breakpoints": false
     },
     {
-      "idx": 15,
+      "idx": 14,
       "version": "7",
       "when": 1799300100000,
       "tag": "0016_import_row_ends",
+      "breakpoints": false
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1799300100001,
+      "tag": "0017_erased_contacts",
+      "breakpoints": false
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1799313000001,
+      "tag": "0018_trash_follow_reads_its_deals_once",
       "breakpoints": false
     }
   ]

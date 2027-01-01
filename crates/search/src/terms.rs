@@ -113,7 +113,6 @@ impl Term {
         }
     }
 
-    // An over-budget prefix rules out the entire range of words with that prefix.
     pub fn distance(&self, word: &str) -> Result<usize, usize> {
         let n = self.chars.len();
         let max = self.edits;

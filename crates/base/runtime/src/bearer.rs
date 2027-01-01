@@ -18,7 +18,8 @@ fn with_other_forms(keys: &[String]) -> BTreeSet<String> {
     };
     let told_of = |key: &str| -> &'static [&'static str] {
         match key {
-            "email" | "emails" => &["emailStatus", "emailCheckedAt"],
+            "email" | "emails" => &["emailStatus", "emailCheckedAt", "unconfirmed"],
+            "phone" | "phones" => &["unconfirmed"],
             "value" => &["weightedValue"],
             "expectedCloseDate" => &["closeDateSlips", "closeDateSlipDays", "closeDateLast"],
             "closedOn" => &["statusChangedAt", "daysToWin", "daysSinceStatusChange"],

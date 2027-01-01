@@ -8,9 +8,10 @@ use madops_base::context::{BusinessEventInput, Ctx, NestedCallOptions, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode};
 use madops_base::record::{ACCOUNT_PLAN_LIMIT, EXAMPLE_ID, db_of, invalid, not_found, one, require_account_plan_feature, rows};
-use madops_base::seams::edge::{Dns, DnsRecord, system_dns};
-use madops_base::seams::engine::{EventAt, ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
-use madops_base::shared::domain_name::is_domain_name;
+use madops_base::seams::declared::email::brand_mail;
+use madops_base::seams::edge::{Dns, DnsRecord, dns_unanswered, system_dns, txt_holds};
+use madops_base::seams::engine::{EventAt, ScheduledEventInput, due_event, schedule_event, take_due};
+use madops_base::shared::domain_name::{ENTER_HOST, ZONE, enter_host, is_domain_name, zone_of};
 use madops_base::shared::{js, spf};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, handler};
@@ -23,6 +24,7 @@ use crate::domain_store::{DomainRow, DomainState, drop_domain, hold_domain, live
 use crate::shapes::{brand, brand_domain, brand_tool, defaults, domain_purpose, host, host_text, id};
 use crate::store::{BRANDS_BY_ACCOUNT, BrandState, brand_out, load_brand, require_account_scope, require_link_domain, unchanged_brand, verification_name};
 use crate::tools::brands::{change_brand, text};
+use madops_base::json::text_of as said;
 
 const TEST_LINK_TOOL: &str = "links.create";
 pub const EMAIL_CHECK_TOOL: &str = "brands.email-domain.daily-check";
@@ -59,8 +61,8 @@ fn dns(ctx: &Ctx) -> Result<Arc<dyn Dns>, Error> {
     system_dns(&ctx.services.seams())
 }
 
-async fn proven(dns: &dyn Dns, host: &str, token: &str) -> bool {
-    dns.resolve(DnsRecord::Txt, &verification_name(host)).await.iter().any(|value| js::trim(value) == token)
+async fn proven(dns: &dyn Dns, host: &str, token: &str) -> Result<bool, Error> {
+    txt_holds(dns, &verification_name(host), token).await
 }
 
 fn tagged(text: &str, tag: &str) -> bool {
@@ -69,74 +71,54 @@ fn tagged(text: &str, tag: &str) -> bool {
     bytes.len() >= n && bytes[..n].eq_ignore_ascii_case(tag.as_bytes()) && !bytes.get(n).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-struct SendingCheck {
-    check: &'static str,
-    passed: bool,
-    fix: Option<String>,
-    record: Option<(&'static str, String, Option<String>)>,
-}
-
-impl SendingCheck {
-    fn to_value(&self) -> Value {
-        json!({
-            "check": self.check,
-            "passed": self.passed,
-            "fix": self.fix,
-            "record": self.record.as_ref().map(|(kind, name, value)| json!({ "type": kind, "name": name, "value": value })),
-        })
-    }
-}
-
-async fn sending_checks(dns: &dyn Dns, hosts: &BrandHosts, domain: &str) -> Vec<SendingCheck> {
+async fn sends_as_before(dns: &dyn Dns, hosts: &BrandHosts, domain: &str) -> Result<bool, Error> {
     let spf_include = format!("_spf.{}", hosts.neutral_domain);
     let return_path = format!("bounces.{}", hosts.neutral_domain);
-    let txt = dns.resolve(DnsRecord::Txt, domain).await;
-    let existing_spf = spf::existing(&txt);
-    let spf = existing_spf.as_deref().is_some_and(|record| spf::includes(record, &spf_include));
-    let dkim = dns.resolve(DnsRecord::Txt, &format!("brand._domainkey.{domain}")).await.iter().any(|t| tagged(t, "v=DKIM1"));
-    let dmarc = dns.resolve(DnsRecord::Txt, &format!("_dmarc.{domain}")).await.iter().any(|t| tagged(t, "v=DMARC1"));
-    let bounce = dns.resolve(DnsRecord::Cname, &format!("bounces.{domain}")).await.iter().any(|t| js::to_lower(t.strip_suffix('.').unwrap_or(t)) == return_path);
-    let spf_value = existing_spf.as_deref().map_or_else(|| format!("v=spf1 include:{spf_include} ~all"), |record| spf::with_include(record, &spf_include));
-    let dmarc_value = "v=DMARC1; p=none".to_owned();
-    vec![
-        SendingCheck {
-            check: "SPF",
-            passed: spf,
-            fix: (!spf).then(|| match &existing_spf {
-                Some(record) => format!("{domain} already has an SPF record ({record}). Edit that record to \"{spf_value}\": a second SPF record would stop all of the domain's email."),
-                None => format!("Add a TXT record at {domain}: \"{spf_value}\"."),
-            }),
-            record: (!spf).then(|| ("TXT", domain.to_owned(), Some(spf_value.clone()))),
-        },
-        SendingCheck {
-            check: "DKIM",
-            passed: dkim,
-            fix: (!dkim).then(|| format!("Add the TXT record brand._domainkey.{domain} with the DKIM key shown in Settings.")),
-            record: (!dkim).then(|| ("TXT", format!("brand._domainkey.{domain}"), None)),
-        },
-        SendingCheck {
-            check: "DMARC",
-            passed: dmarc,
-            fix: (!dmarc).then(|| format!("Add a TXT record at _dmarc.{domain}: \"{dmarc_value}\".")),
-            record: (!dmarc).then(|| ("TXT", format!("_dmarc.{domain}"), Some(dmarc_value.clone()))),
-        },
-        SendingCheck {
-            check: "return path",
-            passed: bounce,
-            fix: (!bounce).then(|| format!("Add a CNAME record bounces.{domain} pointing at {return_path}.")),
-            record: (!bounce).then(|| ("CNAME", format!("bounces.{domain}"), Some(return_path.clone()))),
-        },
-    ]
+    Ok(spf::existing(&dns.resolve(DnsRecord::Txt, domain).await?).is_some_and(|record| spf::includes(&record, &spf_include))
+        && dns.resolve(DnsRecord::Txt, &format!("brand._domainkey.{domain}")).await?.iter().any(|t| tagged(t, "v=DKIM1"))
+        && dns.resolve(DnsRecord::Txt, &format!("_dmarc.{domain}")).await?.iter().any(|t| tagged(t, "v=DMARC1"))
+        && dns.resolve(DnsRecord::Cname, &format!("bounces.{domain}")).await?.iter().any(|t| js::to_lower(t.strip_suffix('.').unwrap_or(t)) == return_path))
 }
 
-async fn keep_daily_check(db: &Db, brand_id: &str, domain: Option<&str>, now: i64) -> Result<(), Error> {
-    let Some(domain) = domain else {
-        cancel_events(db, &check_key(brand_id)).await?;
-        return Ok(());
-    };
+fn value_of(record: &Value) -> Value {
+    record.get("publish").unwrap_or(&record["value"]).clone()
+}
+
+enum Standing {
+    Ready,
+    Unknown(String),
+    Failing { records: Vec<String>, problems: Vec<String> },
+}
+
+async fn standing(ctx: &Ctx, hosts: &BrandHosts, domain: &DomainRow, in_use: bool) -> Result<Standing, Error> {
+    let mail = brand_mail(&ctx.services.seams())?;
+    let records = mail.records(&domain.id, &domain.host).await?;
+    let missing: Vec<&Value> = records.iter().filter(|r| matches!(said(r, "status"), "missing" | "wrong")).collect();
+    let mut asked = records.iter().all(|r| r["status"] != "pending");
+    if !missing.is_empty() {
+        let before = if in_use { sends_as_before(dns(ctx)?.as_ref(), hosts, &domain.host).await } else { Ok(false) };
+        if let Ok(false) = before {
+            let mut kinds: Vec<String> = missing.iter().map(|r| said(r, "kind").to_uppercase()).collect();
+            kinds.dedup();
+            return Ok(Standing::Failing { records: kinds, problems: missing.iter().map(|r| said(r, "problem").to_owned()).collect() });
+        }
+        asked = before.is_ok();
+    }
+    let provider = mail.confirm(&domain.host, &ctx.tenant.account_id).await?;
+    let reason = said(&provider, "reason").to_owned();
+    Ok(match (provider["ready"] == true, provider["unreachable"] == true) {
+        (true, _) if asked => Standing::Ready,
+        (true, _) => Standing::Unknown(dns_unanswered(&domain.host).to_string()),
+        (false, true) => Standing::Unknown(reason),
+        (false, false) => Standing::Failing { records: vec!["DKIM".to_owned()], problems: vec![reason] },
+    })
+}
+
+async fn keep_daily_check(db: &Db, brand_id: &str, domain: &str, fallen: bool, now: i64) -> Result<(), Error> {
     let mut data = Map::new();
     data.insert("brandId".into(), json!(brand_id));
     data.insert("domain".into(), json!(domain));
+    data.insert("fallen".into(), json!(fallen));
     let input = ScheduledEventInput {
         data: Some(data),
         now: Some(now),
@@ -144,6 +126,14 @@ async fn keep_daily_check(db: &Db, brand_id: &str, domain: Option<&str>, now: i6
         ..ScheduledEventInput::new(check_key(brand_id), "brands.email-domain-due", EventAt::Ms(now + DAY))
     };
     schedule_event(db, &input).await
+}
+
+fn email_domain_set(ctx: &Ctx, brand_id: &str, domain: &str) {
+    let mut data = Map::new();
+    data.insert("brandId".into(), json!(brand_id));
+    data.insert("domain".into(), json!(domain));
+    data.insert("attentionResolved".into(), json!(attention_key(brand_id)));
+    ctx.activity.event(BusinessEventInput::new("brands.email-domain-set", data));
 }
 
 async fn mark_verified(ctx: &Ctx, db: &Db, domain: &DomainRow, path: &str) -> Result<DomainState, Error> {
@@ -161,7 +151,7 @@ fn add() -> Tool {
         name: "brands.domains.add",
         for_agencies: true,
         title: "Add a domain to a Brand",
-        description: "Adds a domain the Brand will answer on (its app, Client Portal, help, MCP or links) or send its system email from (email), as pending, with the TXT record that proves the Account holds it. brands.domains.verify binds it once the record is in DNS. A domain belongs to one Brand anywhere. A Brand's own domains need a Plan with them (not Free): on another it is refused, naming the Plan; saved domains serve again when the Plan includes them.",
+        description: "Adds a domain the Brand will answer on (its app, Client Portal, help, MCP or links) or send its system email from (email), as pending, with the TXT record that proves the Account holds it. brands.domains.verify binds it once the record is in DNS. A domain for email needs more records: brands.domains.check gives them all, and brands.email-domain.set uses it once they are in DNS. A domain belongs to one Brand anywhere. A Brand's own domains need a Plan with them (not Free): on another it is refused, naming the Plan; saved domains serve again when the Plan includes them.",
         input: z::object([("brandId", id()), ("host", host_text()), ("purpose", domain_purpose())]),
         output: brand_domain(),
         tables: vec!["brand_domains"],
@@ -181,7 +171,11 @@ fn add() -> Tool {
                 return Err(invalid("host", format!("{given} is not a domain name, such as app.example.com.")).into());
             };
             let purpose = text(&input, "purpose").unwrap_or_default();
-            Ok(hold_domain(&ctx, db, &brand_id, &host, &purpose, "host").await?.out(hosts.edge_target.as_deref()))
+            let held = hold_domain(&ctx, db, &brand_id, &host, &purpose, "host").await?;
+            if purpose == "email" {
+                let _ = brand_mail(&ctx.services.seams())?.confirm(&host, &ctx.tenant.account_id).await;
+            }
+            Ok(held.out(hosts.edge_target.as_deref()))
         }),
         ..defaults()
     })
@@ -204,7 +198,7 @@ fn verify() -> Tool {
             let db = db_of(&ctx)?;
             let domain = find_domain(db, &text(&input, "brandId").unwrap_or_default(), &text(&input, "host").unwrap_or_default()).await?;
             let dns = dns(&ctx)?;
-            if !proven(dns.as_ref(), &domain.host, &domain.token).await {
+            if !proven(dns.as_ref(), &domain.host, &domain.token).await? {
                 return Err(invalid(
                     "host",
                     format!("The ownership record is not in DNS yet: add a TXT record named {} with the value {}, then check again.", verification_name(&domain.host), domain.token),
@@ -253,7 +247,7 @@ fn recheck() -> Tool {
             for row in &held {
                 let Some(dns) = &dns else { break };
                 let domain = DomainRow::of(row);
-                let ok = proven(dns.as_ref(), &domain.host, &domain.token).await;
+                let ok = proven(dns.as_ref(), &domain.host, &domain.token).await.unwrap_or(false);
                 if ok {
                     mark_verified(&ctx, db, &domain, "host").await?;
                 }
@@ -374,7 +368,7 @@ fn email_set() -> Tool {
         name: "brands.email-domain.set",
         for_agencies: true,
         title: "Set the domain a Brand's system email comes from",
-        description: "Sign-in, invitation and notice emails of the Brand come from this domain once every sending check passes (SPF, DKIM, DMARC and the return path) and the domain is the Brand's, proven: added with brands.domains.add (purpose email) and its ownership TXT record in DNS (verified here, or by brands.domains.verify). A failing check or a missing proof is refused, naming it, and the Brand keeps sending from the neutral domain under its own name. A Brand's own domains need a Plan with them (not Free): on another it is refused, naming the Plan.",
+        description: "Sign-in, invitation and notice emails of the Brand come from this domain once the domain is the Brand's (added with brands.domains.add, purpose email), every record brands.domains.check lists for it is in DNS (ownership, SPF, DKIM and DMARC) and our sending provider has confirmed it. Until then it is refused, naming what is missing, and the Brand keeps sending from where it does now. A Brand's own domains need a Plan with them (not Free): on another it is refused, naming the Plan.",
         input: z::object([("brandId", id()), ("domain", host()), ("fromName", z::string().trim().min(1).optional())]),
         output: brand(),
         tables: vec!["brand_settings", "brand_domains"],
@@ -393,27 +387,29 @@ fn email_set() -> Tool {
                 return Err(invalid("domain", format!("{given} is not a domain name, such as mail.example.com.")).into());
             };
             let brand = load_brand(db, &hosts, &brand_id, true).await?;
-            let dns = dns(&ctx)?;
-            let mut failed: Vec<String> =
-                sending_checks(dns.as_ref(), &hosts, &domain).await.iter().filter(|c| !c.passed).map(|c| format!("{} ({})", c.check, c.fix.clone().unwrap_or_default())).collect();
-            let held = live_domain(db, &domain).await?;
-            if held.as_ref().is_some_and(|h| h.brand_id != brand.id) {
+            let Some(held) = live_domain(db, &domain).await? else {
+                return Err(invalid("domain", format!("Add {domain} to the Brand's domains for email, then add the ownership, SPF, DKIM and DMARC records it gives.")).into());
+            };
+            if held.brand_id != brand.id {
                 return Err(invalid("domain", taken(&domain)).into());
             }
-            match &held {
-                None => failed.push(format!("ownership (Add {domain} to the Brand's domains for email, brands.domains.add with purpose email, then add the TXT record it gives.)")),
-                Some(h) => {
-                    if h.status != "verified" && !proven(dns.as_ref(), &h.host, &h.token).await {
-                        failed.push(format!("ownership (Add a TXT record named {} with the value {}.)", verification_name(&h.host), h.token));
-                    }
-                }
+            let in_use = brand.state.email_domain.as_deref() == Some(domain.as_str());
+            let owned = held.status == "verified" || proven(dns(&ctx)?.as_ref(), &held.host, &held.token).await?;
+            let (mut missing, mut problems) = match standing(&ctx, &hosts, &held, in_use).await? {
+                Standing::Failing { records, problems } => (records, problems),
+                Standing::Unknown(why) if !in_use => return Err(invalid("domain", why).into()),
+                _ => (Vec::new(), Vec::new()),
+            };
+            if !owned {
+                missing.insert(0, "ownership".to_owned());
+                problems.insert(0, format!("Add a TXT record named {} with the value {}.", verification_name(&held.host), held.token));
             }
-            if !failed.is_empty() {
-                return Err(invalid("domain", format!("{domain} fails its checks: {} The Brand keeps sending from where it does now.", failed.join(" "))).into());
+            if let Some(problem) = problems.first() {
+                return Err(invalid("domain", format!("{domain} is not ready to send ({}). {problem} System email keeps coming from where it does now.", missing.join(", "))).into());
             }
-            let verified_here = held.as_ref().is_some_and(|h| h.status != "verified");
-            if let Some(h) = held.as_ref().filter(|_| verified_here) {
-                mark_verified(&ctx, db, h, "domain").await?;
+            let verified_here = held.status != "verified";
+            if verified_here {
+                mark_verified(&ctx, db, &held, "domain").await?;
             }
             if let Some(old_domain) = brand.state.email_domain.as_deref().filter(|d| *d != domain) {
                 if let Some(old) = live_domain(db, old_domain).await? {
@@ -433,13 +429,9 @@ fn email_set() -> Tool {
             } else {
                 change_brand(&ctx, &hosts, &brand_id, next).await?
             };
-            keep_daily_check(db, &brand_id, Some(&domain), ctx.now()).await?;
-            if brand.state.email_domain.as_deref() != Some(domain.as_str()) {
-                let mut data = Map::new();
-                data.insert("brandId".into(), json!(brand_id));
-                data.insert("domain".into(), json!(domain));
-                data.insert("attentionResolved".into(), json!(attention_key(&brand_id)));
-                ctx.activity.event(BusinessEventInput::new("brands.email-domain-set", data));
+            keep_daily_check(db, &brand_id, &domain, false, ctx.now()).await?;
+            if !in_use {
+                email_domain_set(&ctx, &brand_id, &domain);
             }
             Ok(out)
         }),
@@ -451,7 +443,7 @@ fn daily_check() -> Tool {
     brand_tool(Tool {
         name: EMAIL_CHECK_TOOL,
         title: "Check a Brand's email domain daily",
-        description: "For the platform's timers only: once a day, runs the sending checks on the domain a Brand's system email comes from. All passing, it checks again a day later. One failing, the Brand's email falls back to its neutral domain under its own name, and the Account's admins are told in Needs attention which record to fix.",
+        description: "For the platform's timers only: once a day, checks the DNS records of the domain a Brand's system email comes from and asks our sending provider about it. One missing or wrong, the Brand's email falls back to its neutral domain under its own name, the Account's admins are told in Needs attention which record to fix, and the email returns to the domain by itself on the day all is well again. When DNS or the provider cannot be asked, nothing changes.",
         input: due_event(),
         output: z::object([("brandId", id().nullable()), ("domain", z::string().nullable()), ("passed", z::boolean())]),
         tables: vec!["brand_settings", "brand_domains"],
@@ -484,27 +476,44 @@ fn daily_check() -> Tool {
                 Err(Error::Tool(error)) if error.code == ErrorCode::NotFound => None,
                 Err(error) => return Err(error),
             };
-            let Some(brand) = brand.filter(|b| b.state.email_domain.as_deref() == Some(domain.as_str())) else { return Ok(none(false)) };
-            let dns = dns(&ctx)?;
-            let failed: Vec<SendingCheck> = sending_checks(dns.as_ref(), &hosts, &domain).await.into_iter().filter(|c| !c.passed).collect();
-            if failed.is_empty() {
-                keep_daily_check(db, &brand_id, Some(&domain), ctx.now()).await?;
-                return Ok(none(true));
+            let Some(brand) = brand else { return Ok(none(false)) };
+            let in_use = brand.state.email_domain.as_deref() == Some(domain.as_str());
+            let fallen = data.and_then(|d| d.get("fallen")) == Some(&Value::Bool(true)) && brand.state.email_domain.is_none();
+            let held = live_domain(db, &domain).await?.filter(|h| h.brand_id == brand.id);
+            if !in_use && (!fallen || held.is_none()) {
+                return Ok(none(false));
             }
+            let standing = match &held {
+                Some(held) => standing(&ctx, &hosts, held, in_use).await.unwrap_or_else(|error| Standing::Unknown(error.to_string())),
+                None => Standing::Failing { records: vec!["ownership".to_owned()], problems: vec![format!("{domain} is no longer one of the Brand's domains.")] },
+            };
+            let (failed, problems) = match standing {
+                Standing::Failing { records, problems } if in_use => (records, problems),
+                Standing::Ready if fallen => {
+                    change_brand(&ctx, &hosts, &brand_id, |b| BrandState { email_domain: Some(domain.clone()), ..b.state.clone() }).await?;
+                    email_domain_set(&ctx, &brand_id, &domain);
+                    keep_daily_check(db, &brand_id, &domain, false, ctx.now()).await?;
+                    return Ok(json!({ "brandId": brand_id, "domain": domain, "passed": true }));
+                }
+                _ => {
+                    keep_daily_check(db, &brand_id, &domain, fallen, ctx.now()).await?;
+                    return Ok(none(in_use));
+                }
+            };
             change_brand(&ctx, &hosts, &brand_id, |b| BrandState { email_domain: None, ..b.state.clone() }).await?;
-            let fixes: Vec<String> = failed.iter().map(|c| format!("{}: {}", c.check, c.fix.clone().unwrap_or_default())).collect();
+            keep_daily_check(db, &brand_id, &domain, true, ctx.now()).await?;
             let name = &brand.state.name;
             let mut data = Map::new();
             data.insert("brandId".into(), json!(brand_id));
             data.insert("domain".into(), json!(domain));
-            data.insert("failed".into(), json!(failed.iter().map(|c| c.check).collect::<Vec<_>>()));
+            data.insert("failed".into(), json!(failed));
             data.insert(
                 "attention".into(),
                 json!({
                     "key": attention_key(&brand_id),
                     "kind": "brand-email-domain",
                     "title": format!("{name}'s email domain {domain} fails its sending checks"),
-                    "detail": format!("{name}'s system email comes from its neutral domain until {domain} passes again. {}", fixes.join(" ")),
+                    "detail": format!("{name}'s system email comes from its neutral domain until {domain} passes again. {}", problems.join(" ")),
                     "about": { "kind": "brand", "id": brand_id },
                     "fix": { "label": "Check the domain again", "tool": "brands.email-domain.set", "input": { "brandId": brand_id, "domain": domain }, "url": null },
                     "right": { "module": "brands", "action": "manage-settings" },
@@ -521,10 +530,11 @@ fn email_check() -> Tool {
     brand_tool(Tool {
         name: "brands.email-domain.check",
         title: "Check a Brand's email domain",
-        description: "The domain the Brand's system email comes from now, and each sending check on it with the record that fixes a failing one: in words (fix) and as its type, name and value to copy (record; the DKIM key's value is null, as Settings shows it). The neutral domain always passes.",
+        description: "The domain the Brand's system email comes from now, and each sending check on it with the record that fixes a failing one: in words (fix) and as its type, name and value to copy (record). The neutral domain always passes.",
         input: z::object([("brandId", id())]),
         output: z::object([
             ("domain", z::string()),
+            ("zone", z::string().describe(ZONE)),
             ("neutral", z::boolean()),
             (
                 "checks",
@@ -532,7 +542,7 @@ fn email_check() -> Tool {
                     ("check", z::string()),
                     ("passed", z::boolean()),
                     ("fix", z::string().nullable()),
-                    ("record", z::object([("type", z::enumeration(&["TXT", "CNAME"])), ("name", z::string()), ("value", z::string().nullable())]).nullable()),
+                    ("record", z::object([("type", z::enumeration(&["TXT", "CNAME"])), ("name", z::string()), ("enterHost", z::string().describe(ENTER_HOST)), ("value", z::string())]).nullable()),
                 ])),
             ),
         ]),
@@ -546,13 +556,30 @@ fn email_check() -> Tool {
             let brand = load_brand(db, &hosts, &text(&input, "brandId").unwrap_or_default(), false).await?;
             let out = brand_out(db, &hosts, &ctx.tenant.account_id, &brand).await?;
             let domain = out["email"]["domain"].as_str().unwrap_or_default().to_owned();
+            let zone = zone_of(&domain);
             if out["email"]["neutral"] == true {
-                let checks: Vec<Value> = ["SPF", "DKIM", "DMARC", "return path"].iter().map(|check| json!({ "check": check, "passed": true, "fix": null, "record": null })).collect();
-                return Ok(json!({ "domain": domain, "neutral": true, "checks": checks }));
+                let checks: Vec<Value> = ["SPF", "DKIM", "DMARC"].iter().map(|check| json!({ "check": check, "passed": true, "fix": null, "record": null })).collect();
+                return Ok(json!({ "domain": domain, "zone": zone, "neutral": true, "checks": checks }));
             }
-            let dns = dns(&ctx)?;
-            let checks: Vec<Value> = sending_checks(dns.as_ref(), &hosts, &domain).await.iter().map(SendingCheck::to_value).collect();
-            Ok(json!({ "domain": domain, "neutral": false, "checks": checks }))
+            let held = read_domain(db, &domain).await?.ok_or_else(not_found)?;
+            let before = sends_as_before(dns(&ctx)?.as_ref(), &hosts, &domain).await?;
+            let records = brand_mail(&ctx.services.seams())?.records(&held.id, &domain).await?;
+            if !before && records.iter().any(|r| r["status"] == "pending") {
+                return Err(dns_unanswered(&domain));
+            }
+            let checks: Vec<Value> = records
+                .iter()
+                .map(|r| {
+                    let passed = before || r["status"] == "verified";
+                    json!({
+                        "check": said(r, "kind").to_uppercase(),
+                        "passed": passed,
+                        "fix": if passed { Value::Null } else { r["problem"].clone() },
+                        "record": if passed { Value::Null } else { json!({ "type": r["type"], "name": r["host"], "enterHost": enter_host(r["host"].as_str().unwrap_or_default(), &zone), "value": value_of(r) }) },
+                    })
+                })
+                .collect();
+            Ok(json!({ "domain": domain, "zone": zone, "neutral": false, "checks": checks }))
         }),
         ..defaults()
     })
@@ -562,12 +589,12 @@ fn records_check() -> Tool {
     brand_tool(Tool {
         name: "brands.domains.check",
         title: "Look up a Brand domain's DNS records",
-        description: "Looks up, without changing anything, each DNS record a Brand domain needs (its records, as the Brand lists them) and says whether DNS already holds it and what it holds instead. brands.domains.verify then binds the domain.",
+        description: "Looks up, without changing anything, each DNS record a Brand domain needs and says whether DNS already holds it (null when DNS could not be asked), what it holds instead and what to change (note). For a domain for email that is the ownership record and the SPF, DKIM and DMARC records it sends with; brands.email-domain.set then uses it. For any other, brands.domains.verify then binds it.",
         input: z::object([("brandId", id()), ("host", host())]),
         output: z::object([
             ("host", z::string()),
             ("ready", z::boolean()),
-            ("records", z::array(z::object([("type", z::enumeration(&["TXT", "CNAME"])), ("name", z::string()), ("value", z::string()), ("found", z::boolean()), ("holds", z::array(z::string()))]))),
+            ("records", z::array(z::object([("type", z::enumeration(&["TXT", "CNAME"])), ("name", z::string()), ("enterHost", z::string().describe(ENTER_HOST)), ("value", z::string()), ("found", z::boolean().nullable()), ("holds", z::array(z::string())), ("note", z::string().nullable())]))),
         ]),
         tables: vec![],
         action_class: ActionClass::Read,
@@ -587,14 +614,19 @@ fn records_check() -> Tool {
             for record in &listed {
                 let field = |key: &str| record[key].as_str().unwrap_or_default().to_owned();
                 let (kind, name, value) = (field("type"), field("name"), field("value"));
-                let held: Vec<String> = dns
-                    .resolve(if kind == "CNAME" { DnsRecord::Cname } else { DnsRecord::Txt }, &name)
-                    .await
-                    .iter()
-                    .map(|v| js::trim(v).trim_matches('"').trim_end_matches('.').to_owned())
-                    .collect();
-                let found = if kind == "TXT" { proven(dns.as_ref(), &domain.host, &domain.token).await } else { held.iter().any(|v| js::to_lower(v) == js::to_lower(&value)) };
-                records.push(json!({ "type": kind, "name": name, "value": value, "found": found, "holds": held }));
+                let held = dns.resolve(if kind == "CNAME" { DnsRecord::Cname } else { DnsRecord::Txt }, &name).await.ok();
+                let holds: Vec<String> = held.iter().flatten().map(|v| js::trim(v).trim_matches('"').trim_end_matches('.').to_owned()).collect();
+                let proof = kind == "TXT";
+                let found = held.map(|_| (proof && domain.status == "verified") || holds.iter().any(|v| if proof { *v == value } else { js::to_lower(v) == js::to_lower(&value) }));
+                records.push(json!({ "type": kind, "name": name, "enterHost": record["enterHost"], "value": value, "found": found, "holds": holds, "note": null }));
+            }
+            if domain.purpose == "email" {
+                let zone = zone_of(&domain.host);
+                for r in brand_mail(&ctx.services.seams())?.records(&domain.id, &domain.host).await? {
+                    let status = said(&r, "status");
+                    let found = (status != "pending").then_some(status == "verified");
+                    records.push(json!({ "type": r["type"], "name": r["host"], "enterHost": enter_host(r["host"].as_str().unwrap_or_default(), &zone), "value": value_of(&r), "found": found, "holds": [], "note": if status == "wrong" { r["problem"].clone() } else { Value::Null } }));
+                }
             }
             let ready = records.iter().all(|r| r["found"] == true);
             Ok(json!({ "host": domain.host, "ready": ready, "records": records }))

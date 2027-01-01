@@ -11,7 +11,7 @@ use madops_base::error::Error;
 use madops_base::event_jobs::event_job_input;
 use madops_base::js::date_parse;
 use madops_base::json::{JsonObject, iso_ms, stringify};
-use madops_base::kit::{UsageWhere, record_usage};
+use madops_base::kit::{UsageWhere, record_usage, with_code};
 use madops_base::visibility::RecordVisibility;
 use madops_base::record::access::require_staff;
 use madops_base::record::fields::{LoadFields, hidden_keys, load_fields};
@@ -24,7 +24,7 @@ use madops_base::shared::js::{is_space, len16, to_lower, trim};
 use madops_base::shared::text_segments::{TEXT_ITEM, text_charge, text_item};
 use madops_base::shared::wallet_refusal::wallet_not_sent;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, HeldReservation, Permission, ReserveRequest, RoleAction, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, HeldReservation, Permission, ReserveRequest, RoleAction, Tool, ToolScope, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -34,13 +34,13 @@ use crate::numbers::NUMBER;
 use crate::routes::{Sender, own_carrier_sender, route_to, send_stop, sender_ref};
 use crate::schemas;
 use crate::store::{InsertOptions, LoadOptions, Obj, SaveOptions, Where, by_key, insert, list, list_where, load, save};
+use crate::common::kept_ok as kept;
 
 pub const TEXT_FORWARD: &str = "text-forward";
 pub const TEXT_REPLY: &str = "text-reply";
 pub const REPLY_RECEIVED: &str = "phone.text.reply-received";
 const PURPOSE: &str = "informational:notification";
 const SEND: &str = "conversations.send";
-pub const CODE_MASK: &str = "******";
 const CODE_SECRET: &str = "phone.forwarding-code";
 
 const ASK_WITHIN_MS: i64 = 30 * 60_000;
@@ -228,11 +228,6 @@ async fn without_hidden_addresses(db: &Db, place: &Place, words: &str, visibilit
         out = PHONE_LIKE.replace_all(&out, "[hidden]").into_owned();
     }
     Ok(out)
-}
-
-fn kept(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
 }
 
 fn text(input: &Value, key: &str) -> String {
@@ -462,13 +457,9 @@ async fn prepare(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(gone("The code is gone.".into()));
     }
     let body = text_obj.str("body").unwrap_or("");
-    let body_out = match &code {
-        None => body.to_owned(),
-        Some(code) => body.replacen(CODE_MASK, code, 1),
-    };
     let to = text_obj.str("to").unwrap_or("");
     let from = text_obj.str("from").unwrap_or("");
-    let send = json!({ "channel": "sms", "to": to, "body": body_out, "from": from, "account": text_obj.str("account").unwrap_or(from) });
+    let send = json!({ "channel": "sms", "to": to, "body": with_code(body, code.as_deref()), "from": from, "account": text_obj.str("account").unwrap_or(from) });
     let charge = if text_obj.data.get("ownAccount").and_then(Value::as_bool) == Some(true) {
         json!({ "none": "sent over the Sub-account's own carrier account" })
     } else {
@@ -591,6 +582,7 @@ pub fn tools() -> Vec<Tool> {
             permission: CONVERSATIONS_VIEW,
             principals: vec![PrincipalKind::System],
             on_events: vec![REPLY_RECEIVED],
+            when_paused: Some(WhenPaused::Drop),
             platform_calls: vec![SEND],
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": REPLY_RECEIVED, "recordKind": "text", "recordId": EXAMPLE_ID })],
             handler: handler(send),

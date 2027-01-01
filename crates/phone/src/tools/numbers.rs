@@ -2,20 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use madops_base::collate::locale_compare;
 use madops_base::context::{CallResult, ChangeLine, Ctx, NestedCallOptions, Place as LinePlace};
-use madops_base::db::{Db, TxOptions};
+use madops_base::db::{Db, Param, TxOptions};
 use madops_base::error::{Error, ErrorCode, ToolError};
+use madops_base::front::erasing::{CLOSED_NUMBERS, Pass, may_erase};
 use madops_base::json::JsonObject;
 use madops_base::kit::{ConnectionGate, NewProviderConnection, add_provider_connection};
 use madops_base::record::access::require_staff;
-use madops_base::record::{EXAMPLE_ID, db_of};
+use madops_base::record::{EXAMPLE_ID, UNDO_TOOL, db_of};
 use madops_base::seams::declared::phone::{
-    Ability, BuyOptions, CampaignJoined, CarrierGroup, NumberQuery, NumberType, OfferedNumber, OpenAccountOptions, OpenedAccount, RequirementsQuery, RestoreOptions, ReviewKind,
+    Ability, BuyOptions, CampaignJoined, CarrierGroup, NumberQuery, NumberType, OfferedNumber, OnAccount, OpenAccountOptions, OpenedAccount, RequirementsQuery, RestoreOptions, ReviewKind,
     SubmitOptions, month_price,
 };
 use madops_base::seams::declared::{Done, Nothing, OrRefused};
@@ -23,32 +25,38 @@ use madops_base::seams::engine::DUE_EVENTS;
 use madops_base::secrets::PutSecret;
 use madops_base::secrets::secrets;
 use madops_base::shared::js::trim;
+use madops_base::shared::person_name::quote;
 use madops_base::shared::phone::phone_country;
-use madops_base::tenant::TenantContext;
+use madops_base::tenant::{PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, Calls, CostEstimate, GuidePrice, HeldReservation, ReserveRequest, RoleAction, SensitiveKind, Sensitivity, Spends, Tool, ToolScope, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::calls::notice_kept;
 use crate::campaigns::{campaign_status, numbers_allowed};
 use crate::carrier::{country_of, number_type_of};
 use crate::common::{
-    Deps, Here, PHONE_VIEW, SETTINGS, ask_of, charge, configuration, event, guide_with, guided_at, here, invalid, js_number_value, kept_price, missing_tool, month_of, not_found, now_iso, number_at,
-    phone_tool, priced_by, shown_price, user_of,
+    Deps, Here, PHONE_VIEW, SETTINGS, ask_of, charge, configuration, event, guide_with, guided_at, here, invalid, js_number_value, kept_price, month_of, not_found, now_iso,
+    phone_tool, platform, priced_by, shown_price, user_of,
 };
-use crate::months::{bought_key, fee_owed_key, fee_released_key, plan_transfer, transfer_of};
+use crate::months::{bought_key, fee_owed_key, fee_released_key, number_billed, plan_transfer, transfer_of};
 use crate::numbers::{
-    CONNECT_NUMBER, DISCONNECT_NUMBER, NUMBER, RECOVER_DAYS, RELEASE_DAYS, add_number, answer, check_target, connect_channel, default_recording, default_routing, gone, is_whats_app, not_held_here,
-    number_of, number_reader, numbers_of, on_own_carrier, our_carrier_only, release_at_carrier, release_number,
+    AGENT_GET, CONNECT_NUMBER, DISCONNECT_NUMBER, NUMBER, RECOVER_DAYS, RELEASE_DAYS, add_number, answer, check_answering, connect_channel, default_recording, default_routing, emergency_attention, gone, hand_over, is_whats_app,
+    lacks_emergency_address, not_held_here, number_of, number_reader, numbers_of, on_own_carrier, our_carrier_only, release_at_carrier, release_number, steps_of, texting_keys,
 };
 use crate::places::{KeptTown, Place, SearchBy, area_code_places, contains_pattern, in_town, kept_towns, locality_places, refused_field, search_by, search_problem, toll_free_places};
 use crate::prices::{month_item, month_item_word, offered, type_of_word};
 use crate::schemas::{self, phone_number_record};
 use crate::store::{
-    InsertOptions, LoadOptions, Obj, SaveOptions, Where, bundle_ref_of, by_key, carrier_again, insert, line_kind, list, load, move_number, number_service, outside, outside_carrier, reach_number, reset_carrier_state,
-    same, save, within_number_cap,
+    COLUMNS, InsertOptions, LoadOptions, Obj, SaveOptions, Where, bundle_ref_of, by_key, carrier_again, insert, line_kind, list, load, move_number, not_in_trash, number_service, outside, outside_carrier, reach_number, reset_carrier_state,
+    same, save, to_obj,
 };
+use crate::tools::campaigns::FILED;
 use crate::tools::own_carrier::OWN_CARRIER;
+use madops_base::json::str_in as s;
+use madops_base::json::string_of as text;
+use crate::common::kept_ok as kept_answer;
 
 pub fn connections() -> ConnectionGate {
     ConnectionGate { add: "public.phone_connection_add".into(), change: "public.phone_connection_change".into() }
@@ -63,7 +71,10 @@ pub async fn carrier_account_of(db: &Db, where_: &Where, deps: &Deps) -> Result<
 
 pub async fn keep_carrier_account(ctx: &Ctx, db: &Db, where_: &Where, deps: &Deps, opened: &OpenedAccount, log: Option<bool>) -> Result<String, Error> {
     let provider = deps.carrier.provider().to_owned();
-    if let Some(found) = by_key(db, where_, "carrier-account", &provider, true).await? {
+    if by_key(db, where_, "carrier-account", &provider, false).await?.is_none() {
+        db.query("SELECT pg_advisory_xact_lock(hashtextextended('phone.carrier-account:' || $1, 0))", &[Param::from(where_.sub_account_id.clone())]).await?;
+    }
+    if let Some(found) = by_key(db, where_, "carrier-account", &provider, false).await? {
         return Ok(found.str("account").unwrap_or("").to_owned());
     }
     let connection_id = add_provider_connection(db, &NewProviderConnection { id: None, provider: provider.clone(), reference: opened.account.clone(), secrets: vec![opened.secret.clone()] }, Some(&connections())).await?;
@@ -91,7 +102,7 @@ struct Got {
     answer: Value,
 }
 
-pub async fn from_carrier_account<F, Fut>(ctx: &Ctx, deps: &Deps, ask: F, group: Option<CarrierGroup>, keep_first: bool) -> Result<Value, Error>
+pub async fn from_carrier_account<F, Fut>(ctx: &Ctx, deps: &Deps, ask: F, group: Option<CarrierGroup>) -> Result<Value, Error>
 where
     F: FnOnce(String) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Value, Error>> + Send + 'static,
@@ -107,12 +118,10 @@ where
             None => Some(carrier.open_account(&sub_account_id, Some(&OpenAccountOptions { group, beside: None })).await?),
             Some(_) => None,
         };
-        if let Some(opened) = &opened
-            && keep_first
-        {
-            keep_apart(&apart.0, &apart.1, &sub_account_id, opened).await?;
-        }
-        let account = known.clone().or_else(|| opened.as_ref().map(|o| o.account.clone())).unwrap_or_default();
+        let account = match &opened {
+            Some(opened) => keep_apart(&apart.0, &apart.1, &sub_account_id, opened).await?,
+            None => known.unwrap_or_default(),
+        };
         Ok(Got { answer: ask(account).await?, opened })
     })
     .await?;
@@ -122,7 +131,7 @@ where
     Ok(got.answer)
 }
 
-async fn keep_apart(ctx: &Ctx, deps: &Deps, sub_account_id: &str, opened: &OpenedAccount) -> Result<String, Error> {
+pub async fn keep_apart(ctx: &Ctx, deps: &Deps, sub_account_id: &str, opened: &OpenedAccount) -> Result<String, Error> {
     let mut tenant = ctx.tenant.clone();
     tenant.sub_account_id = Some(sub_account_id.to_owned());
     let where_ = Where::new(tenant.account_id.clone(), Some(sub_account_id.to_owned()));
@@ -138,7 +147,6 @@ async fn keep_apart(ctx: &Ctx, deps: &Deps, sub_account_id: &str, opened: &Opene
         .await
 }
 
-
 fn plan_country(number: &str) -> Option<String> {
     phone_country(number).or_else(|| country_of(number).map(str::to_owned))
 }
@@ -150,21 +158,8 @@ fn price_of(guide: Option<&GuidePrice>, number: &str) -> i64 {
     guided_at(guide, &item, 1.0).unwrap_or_else(|| month_price(number_type))
 }
 
-fn text(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn s<'a>(data: &'a JsonObject, key: &str) -> Option<&'a str> {
-    data.get(key).and_then(Value::as_str)
-}
-
-fn has_ability(data: &JsonObject, ability: &str) -> bool {
+pub fn has_ability(data: &JsonObject, ability: &str) -> bool {
     data.get("abilities").and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(ability)))
-}
-
-fn kept_answer(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
 }
 
 fn number_record_out() -> Schema {
@@ -179,7 +174,12 @@ async fn list_numbers(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
     let Here { db, where_, .. } = here(&ctx)?;
     let include_released = input.get("includeReleased") == Some(&Value::Bool(true));
-    let numbers: Vec<Obj> = numbers_of(db, &where_, input.get("number").and_then(Value::as_str)).await?.into_iter().filter(|n| include_released || s(&n.data, "status") == Some("active")).collect();
+    let named = input.get("number").and_then(Value::as_str);
+    let mut numbers = numbers_of(db, &where_, named).await?;
+    if input.get("includeWhatsApp") == Some(&Value::Bool(true)) {
+        numbers.extend(list(db, &where_, NUMBER, false).await?.into_iter().filter(|n| is_whats_app(&n.data) && named.is_none_or(|named| s(&n.data, "number") == Some(named))));
+    }
+    let numbers: Vec<Obj> = numbers.into_iter().filter(|n| include_released || s(&n.data, "status") == Some("active")).collect();
     if numbers.is_empty() {
         return Ok(json!({ "numbers": [] }));
     }
@@ -387,12 +387,12 @@ async fn buy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let approved: Vec<Obj> = if named.is_none() { list(db, &where_, "bundle", false).await?.into_iter().filter(|b| s(&b.data, "status") == Some("approved")).collect() } else { Vec::new() };
     not_held_here(db, &where_, &number, false).await?;
-    within_number_cap(db, 1).await?;
     let Some(sub_account_id) = where_.sub_account_id.clone() else { return Err(Error::other("a number is bought for a Sub-account")) };
     let known = carrier_account_of(db, &where_, &deps).await?;
     let carrier = deps.carrier.clone();
     let ask = ask_of(&ctx);
     let wanted = number.clone();
+    let apart = (ctx.clone(), deps.clone());
     let address = input.get("emergencyAddress").cloned();
     let asked: Bought = outside_carrier(&ctx, move || async move {
         let Some(offer) = carrier.offered(&wanted).await? else {
@@ -422,7 +422,10 @@ async fn buy(input: Value, ctx: Ctx) -> Result<Value, Error> {
             None => Some(carrier.open_account(&sub_account_id, None).await?),
             Some(_) => None,
         };
-        let account = known.clone().or_else(|| opened.as_ref().map(|o| o.account.clone())).unwrap_or_default();
+        let account = match &opened {
+            Some(opened) => keep_apart(&apart.0, &apart.1, &sub_account_id, opened).await?,
+            None => known.unwrap_or_default(),
+        };
         let bundle_ref = bundle.as_ref().and_then(|b| s(&b.data, "ref").map(str::to_owned));
         let bought = carrier.buy(&wanted, &BuyOptions { account, bundle_ref, ask }).await?;
         let reference = match bought {
@@ -443,9 +446,8 @@ async fn buy(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid(&refused.field, refused.message).into());
     }
     let Some(offer) = asked.offer else { return Err(Error::other("the carrier offered nothing")) };
-    within_number_cap(db, 1).await?;
     let emergency = match (&asked.emergency, input.get("emergencyAddress")) {
-        (Some(Done::Ok(_)), Some(address)) => json!({ "address": address, "status": "approved", "rejectionReason": null }),
+        (Some(Done::Ok(_)), Some(address)) => json!({ "address": address, "status": "pending", "rejectionReason": null }),
         (Some(Done::Not(refused)), Some(address)) => json!({ "address": address, "status": "rejected", "rejectionReason": refused.reason }),
         _ => Value::Null,
     };
@@ -464,7 +466,6 @@ async fn buy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("monthlyPriceMicros".into(), js_number_value(kept_price(&deps, &ctx.tenant.account_id, offer_type, &offer.country, offer.monthly_price_micros).await));
     data.insert("emergencyAddress".into(), emergency);
     data.insert("routing".into(), default_routing(user_of(&ctx).as_deref()));
-    data.insert("forwarding".into(), Value::Null);
     data.insert("recording".into(), default_recording());
     data.insert("campaignId".into(), Value::Null);
     data.insert("displayName".into(), Value::Null);
@@ -498,18 +499,11 @@ async fn loops_back(db: &Db, where_: &Where, own: &Obj, target: &str) -> Result<
         return Ok(true);
     }
     let Some(other) = by_key(db, where_, NUMBER, target, false).await? else { return Ok(false) };
-    let number_of_target = |t: Option<&Value>| -> Option<String> {
-        let t = t?;
-        if t.get("kind").and_then(Value::as_str) == Some("number") { t.get("number").and_then(Value::as_str).map(str::to_owned) } else { None }
-    };
     let routing = other.data.get("routing");
-    let sends = [
-        other.data.get("forwarding").and_then(|f| f.get("to")).and_then(Value::as_str).map(str::to_owned),
-        number_of_target(routing.and_then(|r| r.get("ring"))),
-        number_of_target(routing.and_then(|r| r.get("unanswered"))),
-    ];
-    Ok(sends.iter().any(|send| send.as_deref() == Some(own_number)))
+    Ok(ROUTES.iter().filter_map(|key| routing.and_then(|r| r.get(*key))).flat_map(steps_of).any(|step| step.get("number").and_then(Value::as_str) == Some(own_number)))
 }
+
+const ROUTES: [&str; 3] = ["ring", "unanswered", "outsideHours"];
 
 fn spread(base: Option<&Value>, over: &Value) -> JsonObject {
     let mut out = match base {
@@ -536,53 +530,30 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     if let Some(given) = input.get("routing") {
         let mut routing = spread(obj.data.get("routing"), given);
-        let ring = check_target(db, &place, &where_, routing.get("ring").unwrap_or(&Value::Null), "routing.ring").await?;
-        routing.insert("ring".into(), ring);
-        let unanswered = check_target(db, &place, &where_, routing.get("unanswered").unwrap_or(&Value::Null), "routing.unanswered").await?;
-        routing.insert("unanswered".into(), unanswered);
-        if let Some(outside_hours) = routing.get("outsideHours").filter(|v| !v.is_null()).cloned() {
-            let checked = check_target(db, &place, &where_, &outside_hours, "routing.outsideHours").await?;
-            routing.insert("outsideHours".into(), checked);
-        }
-        for path in ["routing.ring", "routing.unanswered", "routing.outsideHours"] {
-            let target = routing.get(path.trim_start_matches("routing."));
-            if let Some(target) = target
-                && target.get("kind").and_then(Value::as_str) == Some("number")
-            {
-                let number = target.get("number").and_then(Value::as_str).unwrap_or("").to_owned();
-                if loops_back(db, &where_, &obj, &number).await? {
-                    return Err(invalid(&format!("{path}.number"), format!("Sending calls to {number} would loop back to {own_number}.")).into());
+        for key in ROUTES {
+            let Some(target) = given.get(key).filter(|t| !t.is_null()) else { continue };
+            let path = format!("routing.{key}");
+            let target = check_answering(&ctx, db, &place, &where_, target, &path).await?;
+            let steps = steps_of(&target);
+            for (i, step) in steps.iter().enumerate() {
+                if let Some(number) = step.get("number").and_then(Value::as_str)
+                    && loops_back(db, &where_, &obj, number).await?
+                {
+                    let at = if i + 1 < steps.len() { format!("{path}.first.{i}.number") } else { format!("{path}.number") };
+                    return Err(invalid(&at, format!("Sending calls to {number} would loop back to {own_number}.")).into());
                 }
             }
+            routing.insert(key.into(), target);
         }
         next.insert("routing".into(), Value::Object(routing));
-    }
-    if let Some(forwarding) = input.get("forwarding") {
-        if forwarding.is_null() {
+        if obj.data.get("forwarding").is_some_and(|f| !f.is_null()) {
             next.insert("forwarding".into(), Value::Null);
-        } else {
-            let base = match obj.data.get("forwarding") {
-                Some(Value::Object(f)) => Value::Object(f.clone()),
-                _ => json!({ "when": "unanswered", "afterSeconds": 20 }),
-            };
-            let merged = spread(Some(&base), forwarding);
-            let Some(to) = merged.get("to").and_then(Value::as_str) else { return Err(invalid("forwarding.to", "Say where calls forward to.").into()) };
-            let to = number_at(db, &place, "forwarding.to", to).await?;
-            if loops_back(db, &where_, &obj, &to).await? {
-                return Err(invalid("forwarding.to", format!("Forwarding to {to} would loop: it is one of our numbers that sends its calls back to {own_number}.")).into());
-            }
-            next.insert(
-                "forwarding".into(),
-                json!({ "to": to, "when": merged.get("when").cloned().unwrap_or(json!("unanswered")), "afterSeconds": merged.get("afterSeconds").cloned().unwrap_or(Value::Null) }),
-            );
         }
     }
     if let Some(given) = input.get("recording") {
-        let recording = spread(obj.data.get("recording"), given);
-        let on = |k: &str| recording.get(k).is_some_and(madops_base::js::truthy);
-        if (on("record") || on("transcribe")) && !on("notice") {
-            return Err(invalid("recording.notice", "The recording notice is required whenever recording or transcription is on, so it cannot be turned off.").into());
-        }
+        let before = obj.data.get("recording").cloned().unwrap_or(Value::Null);
+        let before = Value::Object(spread(Some(&json!({ "noticeWords": notice_kept(&before) })), &before));
+        let recording = spread(Some(&before), given);
         next.insert("recording".into(), Value::Object(recording));
     }
     if same(&Value::Object(next.clone()), &Value::Object(obj.data.clone())) {
@@ -611,8 +582,94 @@ async fn release(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return kept_answer(&ctx, answer(db, &now, &deps).await?);
     }
     let saved = release_number(&ctx, db, &now, &deps, false).await?;
-    event(&ctx, "phone.number.released", json!({ "numberId": obj.id, "number": obj.data.get("number"), "attentionResolved": fee_owed_key("number", &obj.id) }), Some(&obj.id));
+    let resolved = [vec![fee_owed_key("number", &obj.id)], texting_keys(&obj.id)].concat();
+    event(&ctx, "phone.number.released", json!({ "numberId": obj.id, "number": obj.data.get("number"), "attentionResolved": resolved }), Some(&obj.id));
     answer(db, &saved, &deps).await
+}
+
+const GIVING_UP: Duration = Duration::from_secs(5);
+
+async fn give_up(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = Deps::of(&ctx).await?;
+    let carrier = deps.carrier.clone();
+    let account = [Param::from(ctx.tenant.account_id.as_str())];
+    let held = platform()?
+        .database
+        .system(|db| async move {
+            db.query("SELECT 1 FROM accounts WHERE id = $1 AND closed_at <= clock_timestamp() - interval '30 days' FOR SHARE", &account).await?;
+            db.query(
+                "SELECT 1 FROM sub_accounts WHERE account_id = $1 AND deleted_at <= clock_timestamp() - tenancy.trash_time() AND purged_at IS NULL FOR SHARE",
+                &account,
+            )
+            .await?;
+            let rows = db
+                .query(
+                    &format!(
+                        "SELECT {COLUMNS} FROM phone.objects
+                          WHERE account_id = $1 AND kind IN ('number', 'campaign', 'port') AND deleted_at IS NULL AND sub_account_id IS NOT NULL
+                            AND (EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND closed_at <= clock_timestamp() - interval '30 days')
+                              OR sub_account_id IN (SELECT id FROM sub_accounts WHERE account_id = $1 AND deleted_at <= clock_timestamp() - tenancy.trash_time() AND purged_at IS NULL))
+                          ORDER BY random()"
+                    ),
+                    &account,
+                )
+                .await?;
+            let mut held: Vec<(Obj, String, Option<(ReviewKind, String)>)> = Vec::new();
+            for found in rows.iter().map(to_obj) {
+                if found.kind == NUMBER {
+                    if number_billed(Some(&found)) {
+                        let reference = found.str("carrierRef").unwrap_or("").to_owned();
+                        held.push((found, reference, None));
+                    }
+                    continue;
+                }
+                let (kind, open) = match found.kind.as_str() {
+                    "port" => (ReviewKind::Port, matches!(found.str("status"), Some("submitted" | "in-progress"))),
+                    _ => (ReviewKind::A2pCampaign, FILED.contains(&campaign_status(&found.data).as_str())),
+                };
+                if open
+                    && let Some(reference) = found.str("ref").map(str::to_owned)
+                    && deps.carrier.offers("withdraw")
+                    && let Some(account) = carrier_account_of(&db, &found.where_(), &deps).await?
+                {
+                    held.push((found, reference, Some((kind, account))));
+                }
+            }
+            Ok(held)
+        })
+        .await?;
+    let count = held.len();
+    let due: Vec<String> = held.iter().map(|(obj, reference, _)| format!("{} {reference}", obj.kind)).collect();
+    if due.is_empty() || !may_erase(Pass::Now, CLOSED_NUMBERS, json!({ "account": ctx.tenant.account_id, "atCarrier": due })) {
+        return kept_answer(&ctx, json!({ "held": count, "waiting": [], "refusal": null }));
+    }
+    let (waiting, refusal): (BTreeSet<String>, Option<String>) = outside_carrier(&ctx, move || async move {
+        let started = Instant::now();
+        let mut waiting = BTreeSet::new();
+        let mut refusal = None;
+        for (obj, reference, review) in held {
+            let place = obj.sub_account_id.unwrap_or_default();
+            if started.elapsed() > GIVING_UP {
+                waiting.insert(place);
+                continue;
+            }
+            let refused = match review {
+                None => carrier.release(&reference).await.err().map(|error| error.to_string()),
+                Some((kind, account)) => match carrier.withdraw(kind, &reference, &OnAccount { account }).await {
+                    Some(Ok(Done::Not(not))) => Some(not.reason),
+                    Some(Err(error)) => Some(error.to_string()),
+                    _ => None,
+                },
+            };
+            if let Some(reason) = refused {
+                refusal.get_or_insert(format!("{} {} of Sub-account {place}: {reason}", obj.kind, obj.id));
+                waiting.insert(place);
+            }
+        }
+        Ok((waiting, refusal))
+    })
+    .await?;
+    kept_answer(&ctx, json!({ "held": count, "waiting": waiting, "refusal": refusal }))
 }
 
 async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -638,15 +695,12 @@ async fn restore(input: Value, ctx: Ctx) -> Result<Value, Error> {
         };
         return Err(invalid("id", message).into());
     }
-    if s(&obj.data, "source") == Some("bought") {
-        within_number_cap(db, 1).await?;
-    }
     let priced = priced_by(&deps);
     let item = month_item_word(s(&obj.data, "type").unwrap_or("local"), s(&obj.data, "country"), Some(&priced));
     let own = on_own_carrier(&obj.data);
     let held = if own { None } else { ctx.services.reserve(ReserveRequest { item: item.clone(), units: 1.0, sub_account_id: None, hold_days: None }).await? };
-    if let Some(HeldReservation::Refused { message, .. }) = &held {
-        return Err(ToolError::new(ErrorCode::QuotaExceeded, format!("{name} is bought back from the carrier with a month charged at once, and {message}")).into());
+    if let Some(HeldReservation::Refused { reason, message, .. }) = &held {
+        return Err(ToolError::wallet_refused(reason, format!("{name} is bought back from the carrier with a month charged at once, and {message}")).into());
     }
     let reference = s(&obj.data, "carrierRef").unwrap_or("").to_owned();
     let bundle_ref = bundle_ref_of(db, &where_, obj.data.get("bundleId")).await?;
@@ -713,6 +767,12 @@ async fn movable(db: &Db, account_id: &str, id: &str, to: &str) -> Result<Movabl
     if reach.first().and_then(|r| r.bool("ok")) != Some(true) {
         return Err(not_found().into());
     }
+    not_in_trash(db, &from, to).await?;
+    let number = s(&obj.data, "number").unwrap_or("");
+    let there = db.query("SELECT 1 FROM phone.objects WHERE account_id = tenancy.account_id() AND sub_account_id = $1 AND kind = 'number' AND key = $2 AND deleted_at IS NULL", madops_base::params![to, obj.key.as_deref().unwrap_or("")]).await?;
+    if !there.is_empty() {
+        return Err(invalid("toSubAccountId", format!("That Sub-account already has {number}.")).into());
+    }
     let groups = db.query("SELECT phone.carrier_group($1) AS from, phone.carrier_group($2) AS to", madops_base::params![from.as_str(), to]).await?;
     let from_group = groups.first().and_then(|r| r.str("from"));
     let to_group = groups.first().and_then(|r| r.str("to"));
@@ -729,6 +789,18 @@ struct Carried {
     ok: bool,
     reason: Option<String>,
     next: Option<String>,
+}
+
+async fn move_said(input: Value, ctx: Ctx) -> Result<Option<String>, Error> {
+    let db = db_of(&ctx)?;
+    let (id, to) = (text(&input, "id").unwrap_or_default(), text(&input, "toSubAccountId").unwrap_or_default());
+    let Some(number) = reach_number(db, &ctx.tenant.account_id, &id).await?.filter(|n| n.deleted_at.is_none()) else { return Ok(None) };
+    let from = number.sub_account_id.clone().unwrap_or_default();
+    let found = db.query("SELECT id::text AS id, name FROM sub_accounts WHERE account_id = tenancy.account_id() AND id::text IN ($1, $2) AND id = ANY ((SELECT tenancy.sub_account_ids())::uuid[])", madops_base::params![from.as_str(), to.as_str()]).await?;
+    let named = |id: &str| found.iter().find(|r| r.string("id") == id).map(|r| quote(&r.string("name")));
+    let Some(target) = named(&to) else { return Ok(None) };
+    let left = named(&from).filter(|_| from != to).map_or_else(String::new, |from| format!(" from {from}"));
+    Ok(Some(format!("Move {}{left} to {target}", quote(s(&number.data, "name").or(number.key.as_deref()).unwrap_or("a number")))))
 }
 
 async fn move_number_tool(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -823,14 +895,7 @@ async fn move_number_tool(input: Value, ctx: Ctx) -> Result<Value, Error> {
     line.sub_account = LinePlace::of(Some(from.clone()));
     ctx.activity.change(line);
     let moved = Obj { sub_account_id: Some(to.clone()), data: next, version, ..obj.clone() };
-    let left = ctx.tools().call_with(DISCONNECT_NUMBER, json!({ "id": obj.id }), NestedCallOptions { sub_account_id: Some(from.clone()), ..NestedCallOptions::default() }).await?;
-    if let CallResult::Err(error) = &left
-        && !missing_tool(&left)
-        && error.code != ErrorCode::NotFound
-    {
-        return Err(error.clone().into());
-    }
-    connect_channel(&ctx, &moved, Some(to.clone())).await?;
+    hand_over(&ctx, &moved, &from).await?;
     event(&ctx, "phone.number.moved", json!({ "numberId": obj.id, "number": obj.data.get("number"), "from": from, "to": to }), Some(&obj.id));
     answer(db, &moved, &deps).await
 }
@@ -922,7 +987,6 @@ async fn display_name(input: Value, ctx: Ctx) -> Result<Value, Error> {
             serde_json::to_value(answer).map_err(|e| Error::other(e.to_string()))
         },
         None,
-        false,
     )
     .await?;
     let status = match review.get("status").and_then(Value::as_str) {
@@ -961,12 +1025,15 @@ async fn emergency(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let now = number_of(db, &where_, &id, true, false).await?;
     let mut data = now.data.clone();
-    data.insert("emergencyAddress".into(), json!({ "address": address, "status": "approved", "rejectionReason": null }));
+    data.insert("emergencyAddress".into(), json!({ "address": address, "status": "pending", "rejectionReason": null }));
     let saved = save(&ctx, db, &now, &data, SaveOptions::default()).await?;
+    if lacks_emergency_address(&now.data) {
+        emergency_attention(&ctx, db, &where_).await?;
+    }
     answer(db, &saved, &deps).await
 }
 
-async fn link_campaign(input: Value, ctx: Ctx) -> Result<Value, Error> {
+pub async fn link_campaign(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
     let Here { db, where_, .. } = here(&ctx)?;
     let id = text(&input, "id").unwrap_or_default();
@@ -1032,15 +1099,20 @@ async fn link_campaign(input: Value, ctx: Ctx) -> Result<Value, Error> {
     registration.insert("reason".into(), Value::Null);
     if let Some(at) = early.as_ref().and_then(|e| e.get("at")).filter(|v| !v.is_null()) {
         registration.insert("at".into(), at.clone());
+    } else {
+        registration.insert("since".into(), json!(ctx.now()));
     }
     let mut data = now.data.clone();
     data.insert("campaignId".into(), json!(campaign.id));
     data.insert("registration".into(), Value::Object(registration));
     let saved = save(&ctx, db, &now, &data, SaveOptions::default()).await?;
+    let mut resolved = vec![format!("number-not-in-campaign:phone-number:{}", obj.id), format!("brand-cannot-text:phone-number:{}", obj.id)];
+    let ended = list(db, &where_, "campaign", false).await?.into_iter().filter(|c| campaign_status(&c.data) == "expired");
+    resolved.extend(ended.map(|c| format!("a2p-campaign-ended:campaign:{}", c.id)));
     event(
         &ctx,
         "phone.number.campaign-linked",
-        json!({ "numberId": obj.id, "campaignId": campaign.id, "registered": registered, "attentionResolved": format!("number-not-in-campaign:phone-number:{}", obj.id) }),
+        json!({ "numberId": obj.id, "campaignId": campaign.id, "registered": registered, "attentionResolved": resolved }),
         Some(&obj.id),
     );
     if failed_here {
@@ -1092,8 +1164,8 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone-numbers.list",
             title: "List phone numbers",
-            description: "The Sub-account's numbers, oldest first, each with its routing, recording, forwarding, emergency address, A2P campaign, default Users and what still uses it. Released numbers show with includeReleased, until they go back to the carrier.",
-            input: z::object([("includeReleased", z::query_boolean().optional()), ("number", schemas::phone_number().optional().describe("Only this E.164 number."))]),
+            description: "The Sub-account's numbers, oldest first, each with who answers its calls (routing), recording, emergency address, A2P campaign, default Users and what still uses it. Released numbers show with includeReleased, until they go back to the carrier; the numbers of WhatsApp accounts, whose calls are routed the same way, with includeWhatsApp.",
+            input: z::object([("includeReleased", z::query_boolean().optional()), ("includeWhatsApp", z::query_boolean().optional()), ("number", schemas::phone_number().optional().describe("Only this E.164 number."))]),
             output: z::object([("numbers", z::array(number_record_out().extend([("voiceMode", z::literal("telnyx-call-control").optional())])))]),
             scope: ToolScope::SubAccount,
             tables: vec![],
@@ -1208,12 +1280,11 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone-numbers.update",
             title: "Change a number",
-            description: "A number's name, how its calls are routed (who rings, for how long, working hours and what happens outside them), its call forwarding and its recording; a WhatsApp account's too, for its WhatsApp calls. Forwarding that would loop back to one of our numbers is refused, and the recording notice stays on while recording or transcription is on.",
+            description: "A number's name, who answers its calls and its recording; a WhatsApp account's too, for its WhatsApp calls. `routing.ring` is \"Calls go to\", `routing.unanswered` \"If nobody answers\" and `routing.outsideHours` where calls go outside `routing.hours`. Each names a User, a group, a phone menu, another number, voicemail or a hang-up, and `first` lists who is tried before it: a Live AI agent, the caller's own person (the Contact's owner) or a phone menu. An AI agent answers the calls sent to it here and no others; its texts are set on the agent (live-ai-agents.channels.set). A number that would send its calls back here is refused. `recording.noticeWords` is what people hear as a recorded or transcribed call starts, in the business's own words; null, as it is by default, says nothing.",
             input: z::object([
                 ("id", schemas::id()),
                 ("name", z::string().trim().min(1).optional()),
-                ("routing", schemas::routing().partial().optional()),
-                ("forwarding", schemas::forwarding().partial_keys(&["afterSeconds"]).nullable().optional()),
+                ("routing", schemas::routing(madops_base::shared::wall_clock::time_zone()).partial().optional()),
                 ("recording", schemas::recording_settings().partial().optional()),
             ]),
             output: number_record_out(),
@@ -1225,8 +1296,10 @@ pub fn tools() -> Vec<Tool> {
             examples: vec![
                 json!({ "id": EXAMPLE_ID, "name": "Front desk" }),
                 json!({ "id": EXAMPLE_ID, "recording": { "record": true } }),
-                json!({ "id": EXAMPLE_ID, "forwarding": { "to": "+12025550188", "when": "unanswered", "afterSeconds": 20 } }),
+                json!({ "id": EXAMPLE_ID, "routing": { "unanswered": { "kind": "number", "number": "+12025550188" } } }),
+                json!({ "id": EXAMPLE_ID, "routing": { "ring": { "kind": "users", "userIds": [EXAMPLE_ID], "mode": "all-at-once", "first": [{ "kind": "owner" }] }, "unanswered": { "kind": "voicemail", "first": [{ "kind": "agent", "agentId": EXAMPLE_ID }] } } }),
             ],
+            includes: vec![AGENT_GET],
             handler: handler(update),
             ..Tool::default()
         }),
@@ -1243,6 +1316,22 @@ pub fn tools() -> Vec<Tool> {
             includes: vec![DISCONNECT_NUMBER],
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(release),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
+            name: "phone-numbers.give-up",
+            title: "Give up an Account's numbers for good",
+            description: "For the platform's timers only: before the data of an Account closed for 30 days (accounts.close.final), or of its Sub-accounts 90 days in the trash (clients.trash.purge), is purged, gives the numbers bought or ported in here back to the carrier, calls off numbers still moving in and ends the A2P campaigns there, so none of it costs anything any more. Nothing else is touched, whoever asks: not a number that can still come back with its Account or Sub-account, nor one on a Sub-account's own carrier account, already released or moved to another carrier. It works for a few seconds a run; waiting names the Sub-accounts the carrier has not ended everything of, which the next run goes on with, and refusal says what the carrier would not end and why.",
+            input: z::object([]),
+            output: z::object([("held", z::number().int().nonnegative()), ("waiting", z::array(schemas::id())), ("refusal", z::string().nullable())]),
+            scope: ToolScope::Account,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("A number the carrier took back can go to somebody else."),
+            principals: vec![PrincipalKind::System],
+            permission: SETTINGS,
+            examples: vec![json!({})],
+            handler: handler(give_up),
             ..Tool::default()
         }),
         phone_tool(Tool {
@@ -1271,9 +1360,11 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
             permission: SETTINGS,
+            undo: UndoRule::by_leaving(UNDO_TOOL, vec!["channel-account"]),
             includes: vec![CONNECT_NUMBER, DISCONNECT_NUMBER],
             calls: Some(Calls::Only(vec![CARRIER_OPEN])),
             examples: vec![json!({ "id": EXAMPLE_ID, "toSubAccountId": EXAMPLE_ID })],
+            sentence: Some(Arc::new(|input, ctx| Box::pin(move_said(input, ctx)))),
             handler: handler(move_number_tool),
             ..Tool::default()
         }),

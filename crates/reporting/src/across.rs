@@ -10,11 +10,12 @@ use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::kit::sees_nothing;
 use madops_base::db::Param;
 use madops_base::record::{Place, db_of, invalid, may_do_in, not_found, rows, text};
-use madops_base::shared::js::{to_lower, trim};
+use madops_base::shared::js::{slice, to_lower, trim};
 use madops_base::tool::RoleAction;
 use serde_json::{Map, Value, json};
 
 use crate::common::{MODULE, is_reporting_admin, me};
+use crate::registry::Registry;
 use crate::store::{REPORT, SCHEDULE, Stored, load, load_where};
 use crate::tools::dashboards::{Access, access_of};
 use crate::widgets::strings;
@@ -28,7 +29,7 @@ pub struct ScheduleAcross {
     pub client_name: String,
     pub client_paused: bool,
     pub report_name: String,
-    pub sections: Vec<String>,
+    pub sections: Vec<Value>,
     pub recipient_emails: Vec<String>,
 }
 
@@ -36,14 +37,14 @@ fn text_of(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str).map(str::to_owned)
 }
 
-fn section_title(s: &Value) -> String {
+pub fn section_title(s: &Value, registry: &Registry) -> String {
     let widget = s.get("widget").filter(|w| w.is_object());
     text_of(s.get("title"))
         .or_else(|| widget.and_then(|w| text_of(w.get("title"))))
         .or_else(|| widget.and_then(|w| text_of(w.get("metricName"))))
-        .or_else(|| widget.and_then(|w| text_of(w.get("metric"))))
-        .or_else(|| text_of(s.get("kind")))
-        .unwrap_or_default()
+        .or_else(|| widget.and_then(|w| text_of(w.get("metric"))).and_then(|key| registry.get(&key).map(|def| def.name.clone())))
+        .or_else(|| text_of(s.get("text")).map(|words| slice(&words, 0, Some(60))))
+        .unwrap_or_else(|| if widget.is_some() { "Figure" } else { "Note" }.to_owned())
 }
 
 fn clean_email(email: &str) -> String {
@@ -208,7 +209,7 @@ pub async fn schedules_across(ctx: &Ctx, status: Option<&str>, search: Option<&s
         if !search.is_empty() && !to_lower(&sub.name).contains(&search) && !recipient_emails.iter().any(|e| e.contains(&search)) {
             continue;
         }
-        let sections = report.state.get("sections").and_then(Value::as_array).map(|s| s.iter().map(section_title).collect()).unwrap_or_default();
+        let sections = report.state.get("sections").and_then(Value::as_array).cloned().unwrap_or_default();
         out.push(ScheduleAcross {
             access,
             place,

@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the column is new and nullable; the seven-argument enrol_event dropped here is still called by the release before, and that call resolves to the new one through its defaulted eighth argument; advance keeps its arguments
-
 ALTER TABLE engine.pending ADD COLUMN caused_at timestamptz;
 
 DROP FUNCTION engine.enrol_event(uuid, uuid, uuid, uuid, date, text, jsonb);

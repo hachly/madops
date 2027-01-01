@@ -1,0 +1,75 @@
+[
+  {
+    "name": "url",
+    "type": "text",
+    "label": "URL",
+    "required": true,
+    "help": "What to call, such as `contacts/list`. The call always goes to madOps. The madOps API reference lists what you can call."
+  },
+  {
+    "name": "method",
+    "type": "select",
+    "label": "Method",
+    "required": true,
+    "default": "GET",
+    "options": [
+      {
+        "label": "GET",
+        "value": "GET"
+      },
+      {
+        "label": "POST",
+        "value": "POST"
+      }
+    ],
+    "help": "`GET` reads, `POST` changes something."
+  },
+  {
+    "name": "headers",
+    "type": "array",
+    "label": "Headers",
+    "spec": [
+      {
+        "name": "key",
+        "type": "text",
+        "label": "Key"
+      },
+      {
+        "name": "value",
+        "type": "text",
+        "label": "Value"
+      }
+    ],
+    "default": [
+      {
+        "key": "Content-Type",
+        "value": "application/json"
+      }
+    ],
+    "help": "The API key is added for you. For a change, add `Operation-Id` with a value that stays the same when the scenario runs again, so that the change is made once."
+  },
+  {
+    "name": "qs",
+    "type": "array",
+    "label": "Query String",
+    "spec": [
+      {
+        "name": "key",
+        "type": "text",
+        "label": "Key"
+      },
+      {
+        "name": "value",
+        "type": "text",
+        "label": "Value"
+      }
+    ],
+    "help": "What to ask for in a `GET` call, such as `limit` and `10`."
+  },
+  {
+    "name": "body",
+    "type": "any",
+    "label": "Body",
+    "help": "What to send in a `POST` call, as JSON."
+  }
+]

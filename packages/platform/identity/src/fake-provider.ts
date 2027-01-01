@@ -62,7 +62,7 @@ interface Grant {
   audience: readonly string[];
 }
 
-const DEFAULT_LIFETIME_SECONDS = 300;
+const DEFAULT_LIFETIME_SECONDS = 3600;
 
 export function createFakeOidcProvider(options: FakeOidcProviderOptions = {}): FakeOidcProvider {
   const now = options.now ?? Date.now;
@@ -96,12 +96,13 @@ export function createFakeOidcProvider(options: FakeOidcProviderOptions = {}): F
     const instance = forHost(grant.host);
     const issuedAt = seconds();
     const expiresAt = issuedAt + lifetimeSeconds;
-    const accessToken = await new SignJWT({ azp: grant.clientId, client_id: grant.clientId })
+    const accessToken = await new SignJWT({ client_id: grant.clientId })
       .setProtectedHeader({ alg: 'RS256', typ: 'JWT', kid: instance.kid })
       .setIssuer(issuerForHost(grant.host))
       .setSubject(grant.subject)
       .setAudience([...grant.audience])
       .setIssuedAt(issuedAt)
+      .setNotBefore(issuedAt)
       .setExpirationTime(expiresAt)
       .setJti(randomUUID())
       .sign(instance.privateKey);

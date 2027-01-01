@@ -30,6 +30,7 @@ export interface SiteReview {
   author: string;
   leftAt: string;
   reply: { body: string; at: string } | null;
+  refused?: { body: string; why: string } | null;
 }
 
 export interface SiteLocation {
@@ -353,6 +354,7 @@ export interface ConversionEvent {
   currency: string | null;
   person: HashedPerson;
   clickId: string | null;
+  consent?: 'granted' | 'missing';
   datasetRef?: string;
   leadRef?: string;
 }
@@ -401,7 +403,7 @@ export interface AdNetwork {
   ads(token: string, accountRef: string, since?: string, formsSyncedAt?: string): Promise<{ ok: true; hasLocalServices?: boolean; ads: readonly NetworkAd[]; campaigns: readonly NetworkCampaign[]; adSets: readonly NetworkAdSet[]; unchanged?: true } | Refusal>;
   clicks?(token: string, accountRef: string, clickIds: readonly string[]): Promise<{ ok: true; ads: Readonly<Record<string, string>> } | Refusal>;
   createAudience(token: string, accountRef: string, name: string, people: readonly HashedPerson[]): Promise<{ ok: true; ref: string } | Refusal>;
-  replaceAudience(token: string, accountRef: string, ref: string, people: readonly HashedPerson[]): Promise<{ ok: true } | Refusal>;
+  replaceAudience(token: string, accountRef: string, ref: string, people: readonly HashedPerson[], leaving: readonly HashedPerson[]): Promise<{ ok: true } | Refusal>;
   lookalike?(token: string, accountRef: string, sourceRef: string, country: string, percent: number): Promise<{ ok: true; ref: string } | Refusal>;
   sendConversion(token: string, accountRef: string, event: ConversionEvent): Promise<ConversionReply | (Refusal & { retry?: true })>;
   lead?(token: string, notice: MetaLeadNotice): Promise<NetworkLead>;

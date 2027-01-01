@@ -6,7 +6,7 @@ import { Button, Notice } from '@mados/ui';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
-import { asToolError } from '../settings/access.tsx';
+import { errorOf } from '../api/tools.ts';
 
 export function ConfirmEmailBanner() {
   const { t } = useApp();
@@ -22,7 +22,7 @@ export function ConfirmEmailBanner() {
       () => setSent('sent'),
       (error: unknown) => {
         setSent('no');
-        setProblem(asToolError(error).message);
+        setProblem(errorOf(error).message);
       },
     );
   };
@@ -30,7 +30,7 @@ export function ConfirmEmailBanner() {
     <div className="px-4 pt-3 md:px-6">
       <Notice
         tone="warning"
-        title={t('emailConfirm.banner', { email: read.data.email })}
+        title={t(read.data.byPassword ? 'emailConfirm.bannerByPassword' : 'emailConfirm.banner', { email: read.data.email })}
         {...(problem === null ? {} : { description: problem })}
         data-testid="confirm-email-banner"
         action={

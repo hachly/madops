@@ -6,1727 +6,244 @@
       "id": "records.owner.assign",
       "title": "Assign a Record's owner",
       "behaviour": "Each Record can have one owner: a staff User who can work in the Sub-account. A new owner gets a Notification. Users whose Role limits them to assigned Records gain or lose sight of the Record at once. A Record's owner is separate from the owners of the Records linked to it, such as a Contact's Opportunities. Changes are logged and can be undone.",
-      "tools": ["records.owner.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has no owner",
-          "when": "they make Sam the owner",
-          "then": "Sam shows as owner, Sam gets a Notification, and the Activity log names who assigned her",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has no owner",
-          "when": "they make Sam the owner",
-          "then": "refused with the permission error; Ada is unchanged",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Lee is an Account-level User whose reach excludes Acme",
-          "when": "they make Lee Ada's owner",
-          "then": "the error says Lee cannot work in this Sub-account; the owner is unchanged",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Sam, with the seeded assigned-to-me-only Role",
-          "given": "Sam owns Ada and has her page open",
-          "when": "an Admin makes Kim Ada's owner",
-          "then": "Sam's next read of Ada returns not found, without Sam signing out",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "Ada has an Opportunity owned by Sam",
-          "when": "they make Kim Ada's owner",
-          "then": "the Opportunity's owner stays Sam",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they just changed Ada's owner from Sam to Kim",
-          "when": "they undo",
-          "then": "Sam is the owner again, and the undo is logged",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Northwind has no owner",
-          "when": "they make Sam the owner of Northwind",
-          "then": "Sam shows as Northwind's owner and gets a Notification",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "Sam owns Ada and her Opportunity 'Ada website' in 'Sales'",
-          "when": "they make Kim the owner of 'Ada website'",
-          "then": "Kim owns 'Ada website', and Ada's owner is still Sam",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "needs": ["marketing.prospect.find"],
-          "given": "a prospect Record for a bakery in Lyon has no owner",
-          "when": "they make Kim its owner",
-          "then": "Kim shows as the prospect's owner and gets a Notification",
-          "test": "acceptance/records/owners.spec.ts#records.owner.assign.ac9"
-        }
+      "tools": [
+        "records.owner.set"
       ]
     },
     {
       "id": "records.follower.manage",
       "title": "Add and remove a Record's followers",
       "behaviour": "Followers are staff Users who keep watch on a Record and get the Notifications they chose for it. Users whose Role limits them to assigned Records see the Records they own or follow. Adding and removing followers is logged and can be undone.",
-      "tools": ["records.followers.add", "records.followers.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has no followers",
-          "when": "they add Kim as a follower of Ada",
-          "then": "Kim is listed as a follower, Ada shows in Kim's 'following' filter, and the Activity log names who added her",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role, who does not own Ada",
-          "given": "Ada exists in Acme",
-          "when": "Kim opens Ada before she is a follower, while she is one, and after she is removed",
-          "then": "not found before, visible while she follows, and not found again once removed",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has no followers",
-          "when": "they add Kim as a follower",
-          "then": "refused with the permission error",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Lee cannot reach Acme",
-          "when": "they add Lee as a follower of Ada",
-          "then": "the error says Lee cannot work in this Sub-account; nothing changes",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they removed Kim as a follower of Ada",
-          "when": "they undo",
-          "then": "Kim follows Ada again",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "needs": ["opportunities.create"],
-          "given": "Kim does not own 'Ada website' and cannot see it",
-          "when": "an Admin makes Kim a follower of 'Ada website'",
-          "then": "Kim can open 'Ada website' at once",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "needs": ["tasks.project.create"],
-          "given": "Kim owns neither the Project 'Website rebuild' nor its Tasks",
-          "when": "an Admin makes Kim a follower of 'Website rebuild'",
-          "then": "Kim sees the Project and its Tasks",
-          "test": "acceptance/records/followers.spec.ts#records.follower.manage.ac7"
-        }
+      "tools": [
+        "records.followers.add",
+        "records.followers.remove"
       ]
     },
     {
       "id": "records.smart-list.save",
       "title": "Save a filtered view as a smart list",
       "behaviour": "A User saves the current filters, columns and sort of a list of Records as a named smart list, private to them until shared. Opening it always shows the Records that match now. If a condition refers to a deleted field, the list returns no Records and names that condition until someone fixes it, so nothing ever acts on a wider set than intended.",
-      "tools": ["records.smart-lists.save"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.filter.fields"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "a filter tag is 'vip' with Email and Budget columns",
-          "when": "Sam saves it as 'VIP clients', and the next day opens it",
-          "then": "'VIP clients' is among Sam's smart lists, and it includes a Contact tagged 'vip' since it was saved",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's 'VIP clients' exists",
-          "when": "Sam renames it 'Top clients' and adds the City column",
-          "then": "the change is saved and logged",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam's 'VIP clients' is private",
-          "when": "Kim opens it by id",
-          "then": "not found",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam already has a smart list named 'VIP clients'",
-          "when": "Sam saves another with the same name",
-          "then": "the error names the clash; nothing is saved",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam's 'Big budgets' filters on Budget, and an Admin has deleted the Budget field",
-          "when": "Sam opens 'Big budgets'",
-          "then": "no Contacts show, and the list names the Budget condition as broken",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, for Sam",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it saves a smart list of Contacts added this month without an owner",
-          "then": "the list exists, belongs to Sam, and the Activity log names the assistant",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "via": "rest",
-          "given": "Acme with a Budget field",
-          "when": "they save a smart list that filters on Budget through REST",
-          "then": "refused as an unknown field; nothing is saved",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Northwind's City is Paris and Fabrikam's is Lyon",
-          "when": "they save the smart list 'Paris companies' of Companies in Paris",
-          "then": "it returns Northwind only and is listed under Companies",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "'Sales' holds open Opportunities worth 500 and 5,000",
-          "when": "they save the board filter 'Big open deals' for open Opportunities over 1,000",
-          "then": "the saved filter shows only the one worth 5,000",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "User role",
-          "needs": ["payments.product.create"],
-          "given": "Acme's catalogue has 'Starter kit' at 30 and 'Pro kit' at 90",
-          "when": "they save the smart list 'Gifts under 50' of products under 50",
-          "then": "it returns 'Starter kit' only and is listed with the catalogue's smart lists",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.save.ac10"
-        }
+      "tools": [
+        "records.smart-lists.save"
       ]
     },
     {
       "id": "records.smart-list.share",
       "title": "Share a smart list",
       "behaviour": "The creator or an Admin shares a smart list with chosen Users or the whole Sub-account. Each viewer sees only the Records their own Role lets them see. Only the creator and Admins can change or unshare it; others can save a copy of their own.",
-      "tools": ["records.smart-lists.share", "records.smart-lists.save"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.smart-list.save"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's 'VIP clients' is private",
-          "when": "Sam shares it with Kim",
-          "then": "Kim sees it among her smart lists",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.share.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "given": "Sam shared 'VIP clients' with Kim",
-          "when": "Kim opens it",
-          "then": "only the matching Contacts Kim owns or follows show",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.share.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam shared 'VIP clients' with Kim",
-          "when": "Kim changes its filters, then saves a copy",
-          "then": "the change is refused; the copy is saved as Kim's own private list",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.share.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Sam, User role",
-          "given": "Lee cannot reach Acme",
-          "when": "Sam shares 'VIP clients' with Lee",
-          "then": "the error names Lee; nothing changes",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.share.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Sam, User role",
-          "given": "Sam just shared 'VIP clients' with Kim",
-          "when": "Sam undoes the share",
-          "then": "Kim no longer sees it",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.share.ac5"
-        }
+      "tools": [
+        "records.smart-lists.share",
+        "records.smart-lists.save"
       ]
     },
     {
       "id": "records.smart-list.delete",
       "title": "Delete a smart list",
       "behaviour": "Deleting a smart list removes only the saved view, never the Records in it. The creator or an Admin can delete it, and the delete can be undone.",
-      "tools": ["records.smart-lists.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.smart-list.save"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's 'VIP clients' is shared with Kim",
-          "when": "Sam deletes it",
-          "then": "the list is gone for Sam and Kim, and no Contact changes",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam shared 'VIP clients' with Kim",
-          "when": "Kim deletes it",
-          "then": "refused with the permission error",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam already deleted 'VIP clients'",
-          "when": "Sam deletes it again by id",
-          "then": "not found",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "Sam, User role",
-          "given": "Sam just deleted 'VIP clients', which was shared with Kim",
-          "when": "Sam undoes the delete",
-          "then": "the list is back, still shared with Kim",
-          "test": "acceptance/records/smart-lists.spec.ts#records.smart-list.delete.ac4"
-        }
+      "tools": [
+        "records.smart-lists.delete"
       ]
     },
     {
       "id": "records.tag.apply",
       "title": "Add and remove tags on a Record",
       "behaviour": "Users add and remove tags on a Record. Typing a tag that does not exist adds it to the Sub-account's tag library. Tags match without regard to letter case and are stored by id, so renaming a tag changes it everywhere. Each change is logged, can be undone, and is an event workflows can start from. A Live AI agent may add only the tags its author picked.",
-      "tools": ["records.tags.add", "records.tags.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the tag library has 'vip' but not 'webinar-2026'",
-          "when": "they add both to Ada",
-          "then": "Ada has both tags, 'webinar-2026' is now in the library, and the Activity log has one entry",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has no tags",
-          "when": "they add 'vip' to Ada",
-          "then": "refused with the permission error; Ada is unchanged",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they add a tag made only of spaces",
-          "then": "the error says a tag needs a name; nothing is written",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada already has 'vip'",
-          "when": "they add 'VIP'",
-          "then": "Ada keeps one 'vip' tag, and no new entry is logged",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Live AI agent talking to Ada, whose author picked the tag 'hot'",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada has no tags",
-          "when": "Ada asks for a quote in the chat",
-          "then": "Ada gets the 'hot' tag, and the Activity log names the Live AI agent",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "its author did not pick the tag 'vip'",
-          "when": "it tries to add 'vip' to Ada",
-          "then": "refused; Ada's tags are unchanged",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they just removed 'vip' from Ada",
-          "when": "they undo",
-          "then": "Ada has 'vip' again",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Ada has the tag 'partner'",
-          "when": "they add 'partner' to Northwind",
-          "then": "Northwind shows 'partner', and the tag library lists one 'partner' used by a Contact and a Company",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "needs": ["custom-objects.record.create"],
-          "given": "the 'Properties' Record '12 Rue Royale' has no tags",
-          "when": "they tag it 'sold'",
-          "then": "'12 Rue Royale' shows 'sold' in the list and on its page",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "'Ada website' has no tags",
-          "when": "they tag it 'hot'",
-          "then": "the board card for 'Ada website' shows 'hot', and Ada herself gets no tag",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "User role",
-          "needs": ["tasks.project.create"],
-          "given": "the Project 'Website rebuild' has no tags",
-          "when": "they tag it 'retainer'",
-          "then": "the Project shows 'retainer', and filtering Projects by 'retainer' finds it",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac11"
-        },
-        {
-          "id": "ac12", "kind": "happy", "as": "User role",
-          "needs": ["payments.product.create"],
-          "given": "'Starter kit' has no tags",
-          "when": "they tag it 'bestseller'",
-          "then": "'Starter kit' shows 'bestseller' in the catalogue",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac12"
-        },
-        {
-          "id": "ac13", "kind": "happy", "as": "User role",
-          "needs": ["marketing.prospect.find"],
-          "given": "a prospect Record for a bakery in Lyon has no tags",
-          "when": "they tag it 'bakery'",
-          "then": "the prospect shows 'bakery', and a smart list of prospects tagged 'bakery' finds it",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac13"
-        },
-        {
-          "id": "ac14", "kind": "permission", "as": "custom Role with view but not edit in marketing",
-          "needs": ["marketing.affiliate.enrol"],
-          "given": "Ada is an affiliate in the program 'partners'",
-          "when": "they tag Ada's affiliate Record 'top partner'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/records/tags.spec.ts#records.tag.apply.ac14"
-        }
+      "tools": [
+        "records.tags.add",
+        "records.tags.remove"
       ]
     },
     {
       "id": "records.tag.manage",
       "title": "Manage the tag library",
       "behaviour": "Admins create tags, rename them, give them colours, group them into categories, and delete them. Renaming keeps the tag on every Record. Deleting a tag removes it from every Record as one logged change that can be undone. For assistants, deleting a tag that is on more than 20 Records needs a person's approval.",
-      "tools": ["tags.create", "tags.update", "tags.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.tag.apply"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Ada has 'webinar-2026'",
-          "when": "they create the category Events, move 'webinar-2026' into it, colour it green and rename it 'webinar-nov'",
-          "then": "Ada shows 'webinar-nov' in green under Events",
-          "test": "acceptance/records/tags.spec.ts#records.tag.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "the tag 'vip' exists",
-          "when": "they rename 'vip'",
-          "then": "refused with the permission error",
-          "test": "acceptance/records/tags.spec.ts#records.tag.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the tags 'vip' and 'webinar-nov' exist",
-          "when": "they rename 'vip' to 'webinar-nov'",
-          "then": "the error names the existing tag; nothing changes",
-          "test": "acceptance/records/tags.spec.ts#records.tag.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "Admin role",
-          "given": "'old-promo' is on 300 Contacts",
-          "when": "they delete it, then undo",
-          "then": "one Activity log entry lists the 300 Contacts, and the undo puts the tag back on all 300",
-          "test": "acceptance/records/tags.spec.ts#records.tag.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "in-app assistant acting for an Admin",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "'old-promo' is on 300 Contacts",
-          "when": "the Admin asks it to delete the tag",
-          "then": "a preview card shows the tag and the 300 Contacts; nothing changes until the Admin confirms",
-          "test": "acceptance/records/tags.spec.ts#records.tag.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'old-promo' is on 300 Contacts",
-          "when": "it deletes the tag",
-          "then": "the call returns an approval id and the request waits in the Approvals list; the tag stays until a separately signed-in person approves",
-          "test": "acceptance/records/tags.spec.ts#records.tag.manage.ac6"
-        }
+      "tools": [
+        "tags.create",
+        "tags.update",
+        "tags.delete"
       ]
     },
     {
       "id": "records.custom-field.define",
       "title": "Create and change custom fields",
-      "behaviour": "Admins add custom fields to a kind of Record with a type (text, long text, number, money, date, checkbox, single or multiple choice, phone, email, link or file), a folder, and whether it is required when a Record is added. Fields are keyed by id, so renaming one never breaks lists, smart lists, merge fields or workflows that use it. A field's type cannot change once it holds values.",
-      "tools": ["custom-fields.create", "custom-fields.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "a Billing folder exists",
-          "when": "they add a money field Budget in Billing",
-          "then": "Budget shows on every Contact's page under Billing and can be used in filters",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "the smart list 'Big budgets' filters on Budget",
-          "when": "they rename Budget to Annual budget",
-          "then": "'Big budgets' still returns the same Contacts, and the field's merge key is unchanged",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "Acme",
-          "when": "they add a custom field",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they add a single-choice field with no options",
-          "then": "the error says options are needed; nothing is written",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Budget holds values on 40 Contacts",
-          "when": "they change Budget's type to text",
-          "then": "refused, saying the type cannot change while the field holds values",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "given": "they mark Budget as required",
-          "when": "a User adds a Contact without Budget on the web, through REST and through MCP",
-          "then": "each is refused with an error naming Budget",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Admin role",
-          "needs": ["companies.create"],
-          "given": "Companies have no field 'Industry'",
-          "when": "they add the text field 'Industry' to Companies",
-          "then": "Northwind's page shows 'Industry', and no Contact's page does",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Admin role",
-          "needs": ["custom-objects.record.create"],
-          "given": "the custom object 'Properties' has no field 'Bedrooms'",
-          "when": "they add the number field 'Bedrooms' to 'Properties'",
-          "then": "'12 Rue Royale' shows 'Bedrooms', and no other kind of Record does",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Admin role",
-          "needs": ["opportunities.create"],
-          "given": "Opportunities have no field 'Contract length'",
-          "when": "they add the number field 'Contract length' to Opportunities",
-          "then": "'Ada website' shows 'Contract length', and Ada's page does not",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Admin role",
-          "needs": ["tasks.create"],
-          "given": "Tasks have no field 'Hours'",
-          "when": "they add the number field 'Hours' to Tasks",
-          "then": "the Task 'Call back' shows 'Hours', and no Contact or Project does",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "Admin role",
-          "needs": ["payments.product.create"],
-          "given": "products have no field 'Material'",
-          "when": "they add the text field 'Material' to products",
-          "then": "'Starter kit' shows 'Material', and no other kind of Record does",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.define.ac11"
-        }
+      "behaviour": "Admins add custom fields to a kind of Record with a type (text, long text, number, money, date, checkbox, single or multiple choice, phone, email, link or file), a folder, and whether it is required when a Record is added. Fields are keyed by id, so renaming one never breaks lists, smart lists, merge fields or workflows that use it. A field's type cannot change once it holds values, except that a text field whose values are all dates can become a date field.",
+      "tools": [
+        "custom-fields.create",
+        "custom-fields.update"
       ]
     },
     {
       "id": "records.custom-field.folders",
       "title": "Group custom fields into folders",
       "behaviour": "Admins create, rename, reorder and delete field folders and move fields between them. Deleting a folder moves its fields to the default folder, so no value is lost. The default folder cannot be deleted.",
-      "tools": ["custom-field-folders.create", "custom-field-folders.update", "custom-field-folders.delete", "custom-fields.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.custom-field.define"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Budget is in the default folder",
-          "when": "they create a folder Billing and move Budget into it",
-          "then": "Budget shows under Billing on every Contact",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.folders.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "Acme",
-          "when": "they create a folder",
-          "then": "refused with the permission error",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.folders.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they delete the default folder",
-          "then": "refused, saying the default folder cannot be deleted",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.folders.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "Billing holds Budget, with values on 40 Contacts",
-          "when": "they delete Billing",
-          "then": "Budget moves to the default folder with all 40 values",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.folders.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they just deleted Billing",
-          "when": "they undo",
-          "then": "Billing is back, holding Budget again",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.folders.ac5"
-        }
+      "tools": [
+        "custom-field-folders.create",
+        "custom-field-folders.update",
+        "custom-field-folders.delete",
+        "custom-fields.update"
       ]
     },
     {
       "id": "records.custom-field.values",
       "title": "Fill in custom fields on a Record",
       "behaviour": "Users set custom field values on a Record. Each value is checked against its field's type and options. A file field keeps the upload with the Record's files, reached only through short-lived links. A Live AI agent may set only the fields its author picked.",
-      "tools": ["contacts.update", "records.files.upload"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.custom-field.define", "contacts.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Budget is a money field and Preferred day a single-choice field",
-          "when": "they set Ada's Budget to 12,000 and her Preferred day to Tuesday",
-          "then": "both are stored, and a filter Budget more than 10,000 includes Ada",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Budget is a money field",
-          "when": "they set Ada's Budget to 'abc'",
-          "then": "the error names Budget and its type; nothing is written",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Preferred day offers the weekdays",
-          "when": "they set Ada's Preferred day to 'Funday'",
-          "then": "the error lists the allowed options; nothing is written",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "via": "rest",
-          "given": "Ada exists in Acme",
-          "when": "they set Ada's Budget through REST",
-          "then": "refused as an unknown field",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Contract is a file field",
-          "when": "they upload an HTML file into Ada's Contract field and open it",
-          "then": "it downloads as a file and never opens in the browser, and its link stops working after its short life",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Live AI agent talking to Ada, whose author picked only the Preferred day field",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada's Budget is empty",
-          "when": "it tries to set Ada's Budget",
-          "then": "refused; Budget stays empty",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["tasks.create"],
-          "given": "Tasks have the number field 'Hours', and 'Call back' has none set",
-          "when": "they set 'Hours' to 3 on 'Call back'",
-          "then": "'Call back' shows 3 hours, and the change is in its history",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.values.ac7"
-        }
+      "tools": [
+        "contacts.update",
+        "records.files.upload"
       ]
     },
     {
       "id": "records.custom-field.calculated",
       "title": "Add a calculated field",
       "behaviour": "Admins define a read-only field computed from other fields of the same Record, such as a sum or the days between two dates. It updates in the same change as its inputs, and lists can filter and sort on it. An empty input gives an empty result. A calculated field built on a field hidden from a Role is hidden from that Role too.",
-      "tools": ["custom-fields.create", "custom-fields.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.custom-field.define"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Budget and Extras are money fields",
-          "when": "they add Total as Budget plus Extras, and then a User changes Ada's Budget",
-          "then": "Ada's Total shows the new sum as soon as the change is saved",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.calculated.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Total is Budget plus Extras",
-          "when": "they redefine Extras as a calculated field that uses Total",
-          "then": "refused, naming the loop",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.calculated.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "Total is a calculated field",
-          "when": "they set Ada's Total directly through REST",
-          "then": "refused, saying Total is read-only",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.calculated.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "Total is Budget plus Extras",
-          "when": "they open Ada and list Contacts with the Total column",
-          "then": "Total is hidden on both",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.calculated.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada's Extras is empty",
-          "when": "they open Ada",
-          "then": "Total is empty, not a number",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.calculated.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "User role",
-          "given": "Total is filled for most Contacts",
-          "when": "they filter Total more than 20,000 and sort by Total",
-          "then": "exactly the matching Contacts show, in order of Total",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.calculated.ac6"
-        }
+      "tools": [
+        "custom-fields.create",
+        "custom-fields.update"
       ]
     },
     {
       "id": "records.custom-field.delete",
       "title": "Delete custom fields, including unused ones in bulk",
       "behaviour": "Before deleting a custom field, an Admin sees how many Records hold a value and where the field is used. Fields with no values can be deleted many at once. Deletion is logged and can be undone, values included, for 30 days. A field that a calculated field uses cannot be deleted. For assistants, deleting a field that holds values on more than 20 Records needs a person's approval.",
-      "tools": ["custom-fields.usage", "custom-fields.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.custom-field.define"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Old source holds no values, and one smart list uses it",
-          "when": "they ask to delete it, then confirm",
-          "then": "the preview shows 0 values and the smart list, and after they confirm the field is gone",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "12 custom fields hold no values",
-          "when": "they select all 12 and delete them",
-          "then": "all 12 are gone, in one Activity log entry",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "Old source exists",
-          "when": "they delete it",
-          "then": "refused with the permission error",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Total is calculated from Budget",
-          "when": "they delete Budget",
-          "then": "refused, naming Total",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they deleted Budget, which held values on 40 Contacts",
-          "when": "they undo",
-          "then": "Budget is back with all 40 values",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Budget holds values on 500 Contacts",
-          "when": "it deletes Budget",
-          "then": "the delete waits for a person's approval, and Budget stays meanwhile",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.delete.ac6"
-        }
+      "tools": [
+        "custom-fields.usage",
+        "custom-fields.delete"
       ]
     },
     {
       "id": "records.custom-field.conditional",
       "title": "Show a custom field only when another has a value",
       "behaviour": "Admins can make a custom field show only when another field on the same kind of Record has a chosen value, such as a pet's name only when a box for pets is ticked. A hidden conditional field keeps its value, is skipped by the required check, and still answers through tools and exports for Users who may see it; it only leaves the page and forms. A field whose condition reads a field the Role cannot see stays hidden from that Role. A circle of conditions is refused. Changes are logged and can be undone.",
-      "tools": ["custom-fields.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.custom-field.define"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Contacts have the checkbox field 'Has pets' and the text field 'Pet name'",
-          "when": "they make 'Pet name' show only when 'Has pets' is ticked",
-          "then": "Ada's page hides 'Pet name' until 'Has pets' is ticked, then shows it, and the Activity log names the Admin",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "'Pet name' is required and shows only when 'Has pets' is ticked",
-          "when": "they add a Contact without ticking 'Has pets' and with no pet name",
-          "then": "the Contact is added; the hidden required field is not asked for",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Ada's 'Pet name' is 'Rex' and 'Has pets' is ticked",
-          "when": "they untick 'Has pets'",
-          "then": "'Pet name' leaves Ada's page but keeps 'Rex', which the tools and exports still return",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "Contacts have 'Has pets' and 'Pet name'",
-          "when": "they make 'Pet name' depend on 'Has pets'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "'Pet name' shows only when 'Has pets' is ticked",
-          "when": "they make 'Has pets' show only when 'Pet name' has a value",
-          "then": "refused, naming the circle between the two fields; nothing changes",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role, which hides Budget",
-          "given": "'Discount code' shows only when Budget is over 1,000, and Kim owns Ada, whose Budget is 5,000",
-          "when": "Kim opens Ada",
-          "then": "'Discount code' is hidden from Kim, so nothing on the page hints at Ada's Budget",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they removed the condition on 'Pet name'",
-          "when": "they undo",
-          "then": "'Pet name' again shows only when 'Has pets' is ticked",
-          "test": "acceptance/records/custom-fields.spec.ts#records.custom-field.conditional.ac7"
-        }
+      "tools": [
+        "custom-fields.update"
       ]
     },
     {
       "id": "records.note.add",
       "title": "Add a note to a Record",
-      "behaviour": "Users add notes with formatted text and attachments to a Record and can mention Users, who get a Notification. A note can be linked to several Records, such as a Contact and its Opportunity, and shows on each. Notes are internal: Live AI agents and Members never see them. A mentioned User who cannot see the Record gets no Notification, and the author is told.",
-      "tools": ["records.notes.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they add a note to Ada with a PDF attached and mention Kim",
-          "then": "the note shows on Ada's timeline with the PDF, Kim gets a Notification, and the Activity log names the User",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada exists in Acme",
-          "when": "they add a note to Ada",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they add a note with an attachment above the size limit",
-          "then": "the error names the limit; the note is not saved",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they add a note with no text and no attachment",
-          "then": "the error says the note is empty; nothing is written",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "Ada has an Opportunity",
-          "when": "they add a note linked to both Ada and the Opportunity",
-          "then": "the note shows on both",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "User role",
-          "given": "Kim has the seeded assigned-to-me-only Role and cannot see Ada",
-          "when": "they mention Kim in a note on Ada",
-          "then": "the note is saved, the author is told Kim cannot see Ada, and Kim gets no Notification",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada has an internal note",
-          "when": "Ada asks it what the business wrote about her",
-          "then": "the note's text never reaches the Live AI agent or Ada",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant", "needs": ["ai.assistant.chat"],
-          "given": "the User has Ada's page open",
-          "when": "the User asks it to note that Ada wants a call on Friday",
-          "then": "the note is added, and the Activity log names the in-app assistant and the User",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Ada works at Northwind",
-          "when": "they add a note to Northwind linked to Ada",
-          "then": "the note shows on both Northwind's and Ada's timelines",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "User role",
-          "needs": ["custom-objects.record.create"],
-          "given": "Ada is the seller of '12 Rue Royale'",
-          "when": "they add a note to '12 Rue Royale' linked to Ada",
-          "then": "the note shows on both '12 Rue Royale' and Ada's timeline",
-          "test": "acceptance/records/notes.spec.ts#records.note.add.ac10"
-        }
+      "behaviour": "Users add notes with formatted text and attachments to a Record and can mention Users, who get a Notification. A note can be linked to several Records, such as a Contact and its Opportunity, and shows on each. Notes are internal: Live AI agents and Members never see them. A mentioned User who cannot see the Record gets no Notification, and the author is told. A note of more than 50,000 characters is refused, naming the limit.",
+      "tools": [
+        "records.notes.create"
       ]
     },
     {
       "id": "records.note.edit",
       "title": "Edit and delete notes",
       "behaviour": "Users who may edit a Record can edit or delete its notes. Each edit keeps the before and after text in the Activity log, and a save based on an older version is refused with a conflict. Deleted notes go to the trash and can be restored.",
-      "tools": ["records.notes.update", "records.notes.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.note.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has a note 'Call on Friday'",
-          "when": "they change it to 'Call on Monday'",
-          "then": "the new text shows, and the Activity log holds both texts",
-          "test": "acceptance/records/notes.spec.ts#records.note.edit.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has a note",
-          "when": "they edit or delete it",
-          "then": "both are refused with the permission error",
-          "test": "acceptance/records/notes.spec.ts#records.note.edit.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "another User saved a change to the note after they opened it",
-          "when": "they save their edit",
-          "then": "refused with a conflict that shows the newer text",
-          "test": "acceptance/records/notes.spec.ts#records.note.edit.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they deleted a note with an attachment",
-          "when": "they undo",
-          "then": "the note is back on Ada's timeline with its attachment",
-          "test": "acceptance/records/notes.spec.ts#records.note.edit.ac4"
-        }
+      "tools": [
+        "records.notes.update",
+        "records.notes.delete"
       ]
     },
     {
       "id": "records.task.add",
       "title": "Add a Task for a Record",
       "behaviour": "From a Record, Users create a Task linked to it, with assignees and a due date. The Task shows on the Record's timeline and in each assignee's Tasks. Subtasks, reminders and other Task behaviour belong to the Tasks feature list.",
-      "tools": ["tasks.create", "records.links.add"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create", "tasks.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they add the Task 'Call back' for Ada, due tomorrow and assigned to Kim",
-          "then": "the Task shows on Ada's timeline and in Kim's Tasks, and Kim gets a Notification",
-          "test": "acceptance/records/tasks.spec.ts#records.task.add.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Tasks",
-          "given": "Ada exists in Acme",
-          "when": "they add a Task from Ada's page",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/records/tasks.spec.ts#records.task.add.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Lee cannot reach Acme",
-          "when": "they assign a new Task for Ada to Lee",
-          "then": "the error names Lee; nothing is written",
-          "test": "acceptance/records/tasks.spec.ts#records.task.add.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Northwind has no Tasks",
-          "when": "they add the Task 'Renewal call' to Northwind, assigned to Sam",
-          "then": "the Task shows on Northwind's timeline and in Sam's Tasks",
-          "test": "acceptance/records/tasks.spec.ts#records.task.add.ac4"
-        }
+      "tools": [
+        "tasks.create",
+        "records.links.add"
       ]
     },
     {
       "id": "records.file.upload",
       "title": "Attach files to a Record",
-      "behaviour": "Users upload files to a Record and open them through short-lived links issued after the permission check, from a domain that shares no cookies with the app. Files that could run code download instead of opening. Files follow the Record's visibility, and deleting one moves it to the trash.",
-      "tools": ["records.files.upload", "records.files.link", "records.files.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has no files",
-          "when": "they upload a PDF to Ada and open it",
-          "then": "the PDF is listed in Ada's files and opens from a link on the file domain",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role, who cannot see Ada",
-          "given": "Kim has a copy of an expired link to Ada's PDF",
-          "when": "Kim opens it, then asks for a new link to the same file",
-          "then": "the old link is refused, and the new request returns not found",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they upload a file above the size limit",
-          "then": "the error names the limit; nothing is stored",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada exists in Acme",
-          "when": "they upload an SVG and an HTML file and open each",
-          "then": "both download as files, and neither renders in the browser",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has a PDF",
-          "when": "they ask for a link to Ada's PDF by its id",
-          "then": "not found",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they deleted Ada's PDF",
-          "when": "they undo",
-          "then": "the PDF is back in Ada's files and opens",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Kim, with the seeded assigned-to-me-only Role",
-          "needs": ["companies.create"],
-          "given": "a contract PDF is on Northwind, which Kim neither owns nor follows",
-          "when": "Kim asks for a link to the PDF by its id",
-          "then": "not found; the file follows Northwind's visibility",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "needs": ["tasks.project.create"],
-          "given": "the Project 'Website rebuild' has no files",
-          "when": "they attach the brief 'brief.pdf' to it",
-          "then": "the brief is listed in the Project's files and opens from a link on the file domain",
-          "test": "acceptance/records/files.spec.ts#records.file.upload.ac8"
-        }
+      "behaviour": "Users upload files to a Record and open them through short-lived links issued after the permission check, from a domain that shares no cookies with the app. Files that could run code download instead of opening. Files follow the Record's visibility; one that came with a note, a message, an invoice, a document, a form submission or the portal shows only to those who may read that too. Deleting a file moves it to the trash. A file already on one Record, such as a photo the Contact sent, can be put on another without uploading it again.",
+      "tools": [
+        "records.files.upload",
+        "records.files.attach",
+        "records.files.link",
+        "records.files.delete"
       ]
     },
     {
       "id": "records.file.folders",
       "title": "Organise a Record's files in folders",
       "behaviour": "Users create folders in a Record's files, move files between them, and rename or delete folders. Deleting a folder that holds files moves them up one level, so no file is lost.",
-      "tools": ["records.files.folders.create", "records.files.folders.update", "records.files.folders.delete", "records.files.move"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.file.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has a PDF",
-          "when": "they create the folder Contracts and move the PDF into it",
-          "then": "the PDF shows under Contracts",
-          "test": "acceptance/records/files.spec.ts#records.file.folders.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada has a PDF",
-          "when": "they create a folder in Ada's files",
-          "then": "refused with the permission error",
-          "test": "acceptance/records/files.spec.ts#records.file.folders.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's files have a folder Contracts",
-          "when": "they create a second folder Contracts in the same place",
-          "then": "the error names the clash; nothing is written",
-          "test": "acceptance/records/files.spec.ts#records.file.folders.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Contracts holds 2 files",
-          "when": "they delete Contracts",
-          "then": "both files move up one level",
-          "test": "acceptance/records/files.spec.ts#records.file.folders.ac4"
-        }
+      "tools": [
+        "records.files.folders.create",
+        "records.files.folders.update",
+        "records.files.folders.delete",
+        "records.files.move"
       ]
     },
     {
       "id": "records.link.add",
       "title": "Link Records to each other with a label",
       "behaviour": "Users link a Record to another Record (a Contact, a Company, an Opportunity or a custom object Record) with a label such as employee or spouse. A Contact can link to several Companies. Links show on both Records. A link to a missing Record, to a Record of the wrong kind for its label, or to a Record in another Sub-account is refused.",
-      "tools": ["records.links.add", "records.links.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada and Bob exist in Acme",
-          "when": "they link Ada to Bob as spouse",
-          "then": "each page shows the other under spouse, and one Activity log entry names the User",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "the Companies Northwind and Fabrikam exist",
-          "when": "they link Ada to Northwind as employee and to Fabrikam as advisor",
-          "then": "Ada shows both Companies with their labels",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "Ada and Bob exist in Acme",
-          "when": "they link Ada to Bob",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the label employee only joins Contacts to Companies",
-          "when": "they link Ada to Bob as employee",
-          "then": "the error names the label and the kinds it joins; nothing is written",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "a Company exists in Birch",
-          "when": "they link Ada to that Company's id",
-          "then": "not found; no link is written",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they removed the spouse link between Ada and Bob",
-          "when": "they undo",
-          "then": "the link is back on both pages",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["custom-objects.record.create"],
-          "given": "the label seller joins Contacts to 'Properties'",
-          "when": "they link '12 Rue Royale' to Ada as seller",
-          "then": "'12 Rue Royale' shows Ada as seller, and Ada's page shows the property",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "User role",
-          "needs": ["custom-objects.record.create"],
-          "given": "a 'Properties' Record exists in Birch",
-          "when": "they link '12 Rue Royale' to that Record's id",
-          "then": "not found; no link is written",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.create", "companies.create"],
-          "given": "'Ada website' is for Ada",
-          "when": "they link 'Ada website' to Northwind as buyer",
-          "then": "'Ada website' shows Northwind as buyer, and Northwind's page lists the Opportunity",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role",
-          "needs": ["marketing.affiliate.enrol"],
-          "given": "Ada was added to the program 'partners'",
-          "when": "they open Ada's affiliate Record",
-          "then": "it is linked to Ada, and Ada's page shows the affiliate Record with its referral link",
-          "test": "acceptance/records/links.spec.ts#records.link.add.ac10"
-        }
+      "tools": [
+        "records.links.add",
+        "records.links.remove"
       ]
     },
     {
       "id": "records.link-label.manage",
       "title": "Create and change link labels",
       "behaviour": "Admins define the labels Records are linked with: a name for each side, such as employer and employee, the two kinds of Record the label joins, and whether each side takes one link or many. Labels are keyed by id, so renaming one keeps every link. Deleting a label in use leaves its links in place with no label, and the kinds it joins cannot change. A Record can hold any number of links. An Admin can pick the label used when Records are linked automatically, such as a Contact to its Company. Changes are logged and can be undone.",
-      "tools": ["records.link-labels.create", "records.link-labels.update", "records.link-labels.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no label for mentors",
-          "when": "they add the label 'mentor' and 'mentee' joining Contacts to Contacts, many on each side",
-          "then": "linking Ada to Bob offers 'mentor', each page shows the right side's name, and the Activity log names the Admin",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Ada and Bob are linked as spouse",
-          "when": "they rename the label spouse to 'partner'",
-          "then": "Ada and Bob are now shown as partner, and the link itself is unchanged",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Contacts",
-          "given": "Acme's labels",
-          "when": "they add a label",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "Ada and Bob are linked as spouse",
-          "when": "they delete the label spouse",
-          "then": "the label is deleted and Ada and Bob stay linked with no label; undoing it brings the label back",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "spouse takes one link on each side, and Ada is linked to Bob as spouse",
-          "when": "they link Ada to Cy as spouse",
-          "then": "refused, saying Ada already has a spouse link; nothing is written",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "needs": ["companies.create"],
-          "given": "the label employee joins Contacts to Companies",
-          "when": "they make employee the label for automatic links, and a Contact with an email at Northwind's domain is added",
-          "then": "the new Contact is linked to Northwind as employee",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they renamed spouse to 'partner'",
-          "when": "they undo",
-          "then": "the label is called spouse again on every link",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has the label 'mentor'",
-          "when": "they fetch it by its id",
-          "then": "not found",
-          "test": "acceptance/records/link-labels.spec.ts#records.link-label.manage.ac8"
-        }
+      "tools": [
+        "records.link-labels.create",
+        "records.link-labels.update",
+        "records.link-labels.delete"
       ]
     },
     {
       "id": "records.conversation.link",
       "title": "Link a conversation to another Record",
       "behaviour": "Users link a Contact's conversation, or single messages in it, to another Record, such as a Company, an Opportunity or a custom object Record, so those messages show on that Record's timeline as well as the Contact's. A linked message shows only to Users who may see both the conversation and the Record. Linking never moves the conversation, and it is logged and can be undone.",
-      "tools": ["records.conversation-links.add", "records.conversation-links.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Ada wrote about a Northwind order in an SMS conversation",
-          "when": "they link that conversation to Northwind",
-          "then": "the messages show on Northwind's timeline and still on Ada's",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["custom-objects.record.create"],
-          "given": "Ada wrote about '12 Rue Royale' in an SMS conversation",
-          "when": "they link one of her messages to '12 Rue Royale'",
-          "then": "that message shows on the property's timeline and still on Ada's",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "needs": ["companies.create"],
-          "given": "they own Northwind, whose linked conversation belongs to Bob, whom they cannot see",
-          "when": "they open Northwind",
-          "then": "the linked messages are not shown",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Companies",
-          "needs": ["companies.create"],
-          "given": "Ada wrote about a Northwind order",
-          "when": "they link Ada's conversation to Northwind",
-          "then": "refused with the permission error; nothing is linked",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Ada's conversation was deleted",
-          "when": "they link it to Northwind",
-          "then": "the error says the conversation is not found; nothing is linked",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "needs": ["companies.create"],
-          "given": "Ada's conversation is in Acme",
-          "when": "they link it by its id to a Birch Company",
-          "then": "not found; nothing is linked",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "they linked Ada's conversation to Northwind",
-          "when": "they undo",
-          "then": "the messages leave Northwind's timeline and stay on Ada's",
-          "test": "acceptance/records/conversation-links.spec.ts#records.conversation.link.ac7"
-        }
+      "tools": [
+        "records.conversation-links.add",
+        "records.conversation-links.remove"
       ]
     },
     {
       "id": "records.bulk.select",
       "title": "Select Records for a bulk action",
       "behaviour": "Users select Records one by one, a whole page, or every Record that matches the current filters. 'All matching' is resolved on the server, holds exactly the Records in the count, and includes only Records the User may see. An approved bulk action keeps the list it had when it was approved.",
-      "tools": ["records.bulk.preview"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a filter matching 1,234 Contacts",
-          "when": "they select all matching and choose to add a tag",
-          "then": "the preview says 1,234 Contacts",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.select.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "a filter matching 50 Contacts, 6 of which they own or follow",
-          "when": "they select all matching",
-          "then": "the preview says 6 Contacts",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.select.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "nothing is selected",
-          "when": "they start a bulk action",
-          "then": "the error says no Contacts are selected; nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.select.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Connected assistant through MCP, with export in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "needs": ["contacts.export.csv"],
-          "given": "it asked to export all 1,234 Contacts matching a filter, and the request waits for approval",
-          "when": "10 more Contacts start to match before a person approves",
-          "then": "the approved export holds the original 1,234 Contacts",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.select.ac4"
-        }
+      "tools": [
+        "records.bulk.preview"
       ]
     },
     {
       "id": "records.bulk.tag",
       "title": "Add or remove tags on many Records",
       "behaviour": "Users add or remove tags on a selection. The change is one Activity log entry with a line per Record, runs in the background when large, and is undone in one step. For assistants, removing a tag from more than 20 Records needs a person's approval; adding does not.",
-      "tools": ["records.bulk.start"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select", "records.tag.apply"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "5,000 Contacts are selected",
-          "when": "they add the tag 'webinar'",
-          "then": "all 5,000 get the tag through a background job, and one Activity log entry lists them",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.tag.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Contacts",
-          "given": "5,000 Contacts are selected",
-          "when": "they add the tag 'webinar'",
-          "then": "refused with the permission error; no Contact changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.tag.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "5,000 Contacts are selected, and another User deletes 2 of them while the job runs",
-          "when": "the job finishes",
-          "then": "the results show 4,998 done and 2 skipped as deleted",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.tag.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they added 'webinar' to 5,000 Contacts",
-          "when": "they undo",
-          "then": "the tag is removed from all 5,000 in one step",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.tag.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "500 Contacts tagged 'vip' are selected",
-          "when": "it adds 'webinar' to them, then removes 'vip' from them",
-          "then": "the add runs at once; the removal waits for a person's approval",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.tag.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "20 Contacts tagged 'vip' are selected",
-          "when": "it removes 'vip' from them",
-          "then": "it runs without approval",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.tag.ac6"
-        }
+      "tools": [
+        "records.bulk.start"
       ]
     },
     {
       "id": "records.bulk.update",
       "title": "Change a field on many Records",
       "behaviour": "Users set one field, such as the owner or a custom field, on a selection. The value is checked once before the job starts. The change is one Activity log entry, undone in one step. For assistants, clearing a field on more than 20 Records needs a person's approval, and each Record's permissions are checked again when the approved job runs.",
-      "tools": ["records.bulk.start"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select", "contacts.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "300 Contacts are selected",
-          "when": "they set the owner to Kim",
-          "then": "Kim owns all 300, and one Activity log entry lists them",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "via": "rest",
-          "given": "300 Contacts are selected",
-          "when": "they set Budget on the selection through REST",
-          "then": "refused as an unknown field; nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "300 Contacts are selected",
-          "when": "they set Budget to 'abc'",
-          "then": "refused before the job starts; nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "in-app assistant acting for an Admin",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "50 Contacts are selected",
-          "when": "the Admin asks it to clear their Budget",
-          "then": "a preview card shows the field and the 50 Contacts; nothing changes until the Admin confirms",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a person approved its request to clear Budget on 50 Contacts",
-          "when": "its User loses edit in Contacts before the job runs",
-          "then": "the job is refused at run time; nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they set the owner of 300 Contacts to Kim",
-          "when": "they undo",
-          "then": "every Contact returns to its old owner in one step",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "40 open Opportunities in 'Sales' are selected",
-          "when": "they set the owner to Kim in one step",
-          "then": "all 40 show Kim as owner, as one bulk job with one grouped Activity log entry",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "needs": ["tasks.create"],
-          "given": "30 Tasks are selected",
-          "when": "they set their due date to next Friday in one step",
-          "then": "all 30 are due next Friday, and their assignees' Tasks show the new date",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "needs": ["payments.product.create"],
-          "given": "30 products are selected, and products have the field 'Material'",
-          "when": "they set 'Material' to 'cotton' in one step",
-          "then": "all 30 show 'cotton', and their prices are unchanged",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.update.ac9"
-        }
+      "tools": [
+        "records.bulk.start"
       ]
     },
     {
       "id": "records.bulk.delete",
       "title": "Delete many Records",
       "behaviour": "Users delete a selection to the trash as one logged change, undone in one step. For assistants, deleting more than 20 Records in one call needs a person's approval, given by a separately signed-in person. The assistant polls the approval by its id and can never approve its own request. Live AI agents can never delete Records.",
-      "tools": ["records.bulk.start", "approvals.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select", "contacts.delete"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "500 Contacts are selected",
-          "when": "they delete them",
-          "then": "all 500 move to the trash, and one Activity log entry lists them",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Contacts",
-          "given": "500 Contacts are selected",
-          "when": "they delete them",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Connected assistant through MCP, with delete in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "21 Contacts are selected",
-          "when": "it deletes them, then polls the approval id it gets back",
-          "then": "nothing is deleted while the request waits; once an Admin approves, all 21 are deleted",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with delete in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "its request to delete 21 Contacts is waiting",
-          "when": "it tries to approve its own request",
-          "then": "refused; the request stays waiting",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Connected assistant through MCP, with delete in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "20 Contacts are selected",
-          "when": "it deletes them",
-          "then": "they are deleted without approval",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Connected assistant through MCP, with delete in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "an Admin approved its request to delete 21 Contacts",
-          "when": "its User loses delete in Contacts before the job runs",
-          "then": "the job is refused at run time; nothing is deleted",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Acme's seeded Contacts",
-          "when": "a message asks it to delete Contacts",
-          "then": "it has no delete tool, and nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they deleted 500 Contacts",
-          "when": "they undo",
-          "then": "all 500 are back in one step",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Connected assistant through MCP, with delete in Companies in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["companies.create"],
-          "given": "Acme has 30 Companies",
-          "when": "it deletes 21 of them in one call",
-          "then": "the delete waits for a person's approval in the Approvals list, and all 21 stay until someone approves",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "Connected assistant through MCP, with delete in Opportunities in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["opportunities.create"],
-          "given": "'Sales' holds 30 Opportunities",
-          "when": "it deletes 21 of them in one call",
-          "then": "the delete waits for a person's approval in the Approvals list, and all 21 stay until someone approves",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Connected assistant through MCP, with delete in 'Properties' in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["custom-objects.record.create"],
-          "given": "'Properties' holds 30 Records",
-          "when": "it deletes 21 of them in one call",
-          "then": "the delete waits for a person's approval in the Approvals list, and all 21 stay until someone approves",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.delete.ac11"
-        }
+      "tools": [
+        "records.bulk.start",
+        "approvals.get"
       ]
     },
     {
       "id": "records.bulk.enrol",
       "title": "Add many Records to a workflow",
       "behaviour": "Users add a selection to a published workflow, at once or in batches over time, such as 100 every hour. Records already enrolled are skipped with a reason. For assistants, enrolling many Records in a workflow that sends messages counts as a bulk send and needs a person's approval.",
-      "tools": ["records.bulk.start", "workflows.enrol"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select", "workflows.enrol"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "1,000 Contacts are selected, and a workflow is published",
-          "when": "they enrol them in batches of 100 every hour",
-          "then": "100 are enrolled at once and 100 more each hour until all 1,000 are in",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in Workflows",
-          "given": "1,000 Contacts are selected, and a workflow is published",
-          "when": "they enrol them",
-          "then": "refused with the permission error; nobody is enrolled",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a workflow that is still a draft",
-          "when": "they enrol the selection in it",
-          "then": "refused, saying the workflow is not published",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "30 of the selected Contacts are already enrolled",
-          "when": "they enrol the selection",
-          "then": "the 30 are skipped with a reason, and the rest are enrolled",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts and Workflows in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true, "needs": ["workflows.action.send"],
-          "given": "500 Contacts are selected, and a published workflow sends SMS",
-          "when": "it enrols them",
-          "then": "the enrolment waits for a person's approval; nobody is enrolled meanwhile",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a batched enrolment has run 3 of its 10 batches",
-          "when": "they cancel it",
-          "then": "no more Contacts are enrolled, and the results show the rest as not started",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "the Company workflow 'Account review' is published, and 10 Companies are selected",
-          "when": "they enrol them in 'Account review'",
-          "then": "each Company is enrolled once, and the bulk job reports 10 enrolled",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role",
-          "needs": ["custom-objects.record.create"],
-          "given": "the workflow 'Listing follow-up' runs on 'Properties', and 5 of its Records are selected",
-          "when": "they enrol them",
-          "then": "each property is enrolled once, and the bulk job reports 5 enrolled",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Connected assistant through MCP, with edit in marketing and Workflows in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["marketing.prospect.find"],
-          "given": "30 prospects are selected, and 'Bakery outreach' sends an email",
-          "when": "it enrols them in 'Bakery outreach'",
-          "then": "the enrolment waits for a person's approval in the Approvals list as a bulk send, and nobody is enrolled until someone approves",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.enrol.ac9"
-        }
+      "tools": [
+        "records.bulk.start",
+        "workflows.enrol"
       ]
     },
     {
       "id": "records.bulk.results",
       "title": "Follow, cancel and undo a bulk action",
       "behaviour": "Every bulk action records a result per Record: done, skipped or failed, each with a reason. Large ones run in the background with progress and can be cancelled, which leaves the Records not yet reached untouched. A finished reversible job is undone in one step; Records edited since are listed as conflicts and left as they are. Bulk jobs are listed in one place in Settings.",
-      "tools": ["records.bulk.get", "records.bulk.cancel", "activity-log.undo"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["records.bulk.select"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a job tagging 10,000 Contacts is running",
-          "when": "they watch it in the bulk jobs list",
-          "then": "progress rises to 100%, and the finished job lists 10,000 results",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.results.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "a job tagging 10,000 Contacts is part-way through",
-          "when": "they cancel it",
-          "then": "it stops; Contacts already tagged keep the tag, and the rest are listed as not started and stay untouched",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.results.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "User role",
-          "given": "a finished owner change on 300 Contacts, 3 of which another User has edited since",
-          "when": "they undo the job",
-          "then": "297 return to their old owner; the 3 are listed as conflicts and keep their newer owner",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.results.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam's bulk job is running",
-          "when": "Kim looks for it and tries to cancel it by id",
-          "then": "Kim cannot see it, and the cancel returns not found; an Admin can see and cancel it",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.results.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["contacts.bulk.send"],
-          "given": "a finished bulk SMS",
-          "when": "they try to undo the job",
-          "then": "the tool says sends cannot be undone; nothing changes",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.results.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a job tagging 300 Contacts has finished",
-          "when": "they cancel it",
-          "then": "it succeeds and changes nothing: the job is answered as finished",
-          "test": "acceptance/records/bulk.spec.ts#records.bulk.results.ac6"
-        }
+      "tools": [
+        "records.bulk.get",
+        "records.bulk.cancel",
+        "activity-log.undo"
       ]
     }
   ]

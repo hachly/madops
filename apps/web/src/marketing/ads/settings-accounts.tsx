@@ -2,17 +2,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { approvalOf, openSignInWindow, signInFromAddress, type SignInWindow } from '../../shared/sign-in-window.ts';
+import { approvalOf, signInFromAddress } from '../../shared/sign-in-window.ts';
+import { BusyIcon, SignInWaiting, useSignInWait } from '../../shared/sign-in-wait.tsx';
 import { googleFeatureOf, useGoogleDisclosure } from '../../shared/google-disclosure.tsx';
-import { Button, Dialog, DialogContent, EmptyState, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { Button, Combobox, Dialog, DialogContent, EmptyState, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { CircleUserRound, ExternalLink, Plus, RefreshCw, Unplug } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { useAsksAds } from '../../account/running-ads.tsx';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { AdIf, MakesAdsNote, useAdCan, type AdAccountRow } from './common.tsx';
 import { LeadMapping, useQuestionWords } from './editor/editor-lead-form.tsx';
+import { AccessLine, AccessLink, META, PickOwn, type Access, type OwnChoices, type Picked } from './own-access.tsx';
 import { AccountStatus, PartCard, SETTINGS_READS, TableBox } from './settings-common.tsx';
+
+function Actions({ account: a, onReconnect }: { account: AdAccountRow; onReconnect: () => void }) {
+  const { t } = useApp();
+  const { start, busy, dialog } = useAsksAds({ adAccountId: a.id, network: a.networkLabel, signedIn: a.status === 'connected' && a.makesAds !== 'no' }, t('marketing.accounts.disconnectTitle', { name: a.name }), t('marketing.accounts.disconnect'));
+  return (
+    <>
+      {a.status !== 'connected' ? (
+        <AdIf tool="ad-accounts.connect">
+          <Button size="sm" disabled={busy} onClick={onReconnect} data-testid={`ads-settings-reconnect-${a.name}`}>
+            <Icon icon={RefreshCw} size="sm" />
+            {t('ads.settings.accounts.reconnect')}
+          </Button>
+        </AdIf>
+      ) : null}
+      {a.status !== 'disconnected' ? (
+        <AdIf tool="ad-accounts.disconnect">
+          <Button size="sm" variant="ghost" disabled={busy} aria-busy={busy || undefined} onClick={() => start({ tool: 'ad-accounts.disconnect', input: { id: a.id }, manage: true, done: () => t('ads.settings.accounts.disconnected', { name: a.name }), refresh: SETTINGS_READS })} data-testid={`ads-settings-disconnect-${a.name}`}>
+            <BusyIcon busy={busy} icon={Unplug} />
+            {t('ads.settings.accounts.disconnect')}
+          </Button>
+        </AdIf>
+      ) : null}
+      {dialog}
+    </>
+  );
+}
 
 export function AccountsPart({ network, label, accounts }: { network: string; label: string; accounts: readonly AdAccountRow[] }) {
   const { t } = useApp();
@@ -91,27 +120,7 @@ export function AccountsPart({ network, label, accounts }: { network: string; la
                         <AdIf tool="ad-leads.sources.list">
                           <Button size="sm" onClick={() => setLeadAccount(a)}>{t('ads.settings.leadSources')}</Button>
                         </AdIf>
-                        {a.status !== 'connected' ? (
-                          <AdIf tool="ad-accounts.connect">
-                            <Button size="sm" onClick={() => setConnecting(a.network)} data-testid={`ads-settings-reconnect-${a.name}`}>
-                              <Icon icon={RefreshCw} size="sm" />
-                              {t('ads.settings.accounts.reconnect')}
-                            </Button>
-                          </AdIf>
-                        ) : null}
-                        {a.status !== 'disconnected' ? (
-                          <AdIf tool="ad-accounts.disconnect">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void change({ tool: 'ad-accounts.disconnect', input: { id: a.id }, manage: true, done: () => t('ads.settings.accounts.disconnected', { name: a.name }), refresh })}
-                            data-testid={`ads-settings-disconnect-${a.name}`}
-                          >
-                            <Icon icon={Unplug} size="sm" />
-                            {t('ads.settings.accounts.disconnect')}
-                          </Button>
-                          </AdIf>
-                        ) : null}
+                        <Actions key={a.status} account={a} onReconnect={() => setConnecting(a.network)} />
                       </div>
                     </TableCell>
                   </TableRow>
@@ -127,7 +136,7 @@ export function AccountsPart({ network, label, accounts }: { network: string; la
   );
 }
 
-function LeadSources({ account, onClose }: { account: AdAccountRow; onClose: () => void }) {
+export function LeadSources({ account, onClose }: { account: Pick<AdAccountRow, 'id' | 'name' | 'network' | 'status'>; onClose: () => void }) {
   const { t, format } = useApp();
   const api = useApi();
   const [webhook, setWebhook] = useState<{ url: string; key: string } | null>(null);
@@ -136,7 +145,12 @@ function LeadSources({ account, onClose }: { account: AdAccountRow; onClose: () 
   const [selected, setSelected] = useState('');
   const [showLeads, setShowLeads] = useState(false);
   const questionWords = useQuestionWords();
-  const source = sources.data?.sources.find((s) => s.id === selected) ?? sources.data?.sources[0];
+  const forms = useToolQuery('ad-leads.forms.list', { adAccountId: account.id, allPages: true });
+  const known = sources.data?.sources ?? [];
+  const list = forms.data?.forms ?? known.map((s) => ({ ref: s.ref, name: s.name, status: '', questions: [] }));
+  const form = [selected, known[0]?.ref].map((ref) => list.find((f) => f.ref === ref)).find(Boolean) ?? list[0];
+  const source = known.find((s) => s.ref === form?.ref);
+  const problem = forms.error?.message ?? forms.data?.problem;
   const recent = useToolQuery('ad-leads.received.list', source && showLeads ? { formId: source.id } : null);
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -148,13 +162,18 @@ function LeadSources({ account, onClose }: { account: AdAccountRow; onClose: () 
           <Button onClick={() => void api.call('ad-leads.webhook.prepare', { adAccountId: account.id }).then(setWebhook).catch((e: Error) => setHookError(e.message))}>{t('ads.settings.showWebhook')}</Button>
           {hookError && <p role="alert">{hookError}</p>}
         </AdIf>)}
-        {source ? <>
-          <Select value={source.id} onValueChange={setSelected}>
-            <SelectTrigger aria-label={t('ads.settings.leadSources')}><SelectValue /></SelectTrigger>
-            <SelectContent>{sources.data?.sources.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
-          </Select>
-          <p className="text-body text-text-muted">{t('ads.settings.leadTotals', { added: format.number(source.added), rejected: format.number(source.rejected) })}</p>
-          {source.added > 0 && <details open={showLeads} onToggle={(e) => setShowLeads(e.currentTarget.open)}>
+        {problem ? <Notice tone="warning" title={problem} /> : null}
+        {form ? <>
+          <Combobox
+            className="w-full"
+            options={list.map((f) => ({ id: f.ref, label: f.name, ...(f.status && f.status !== 'active' ? { hint: f.status } : {}) }))}
+            value={form.ref}
+            onValueChange={(ref) => { if (ref) setSelected(ref); }}
+            testId="ad-lead-source"
+            text={{ label: t('ads.settings.leadSources'), placeholder: t('ads.settings.leadSources'), search: t('ads.editor.searchForms'), empty: t('shared.record.empty'), loading: t('ads.editor.searching') }}
+          />
+          {source ? <p className="text-body text-text-muted">{t('ads.settings.leadTotals', { added: format.number(source.added), rejected: format.number(source.rejected) })}</p> : null}
+          {source && source.added > 0 && <details open={showLeads} onToggle={(e) => setShowLeads(e.currentTarget.open)}>
             <summary className="cursor-pointer text-body-medium">{t('ads.settings.recentLeads')}</summary>
             {recent.data?.leads.map((lead) => <div key={lead.id} className="my-2 rounded-md border border-border p-3">
               <p className="text-small text-text-muted">{format.dateTime(new Date(lead.answeredAt))}</p>
@@ -166,15 +185,20 @@ function LeadSources({ account, onClose }: { account: AdAccountRow; onClose: () 
               </dl>
             </div>)}
           </details>}
-          <LeadMapping key={source.id} source={{ formId: source.id }} questions={source.questions} />
-        </> : <p>{sources.loading ? t('ads.editor.searching') : t('ads.settings.noLeadSources')}</p>}
+          <LeadMapping
+            key={form.ref}
+            source={{ adAccountId: account.id, formRef: form.ref }}
+            questions={[...new Set([...(form.questions ?? []).map((q) => q.key), ...(source?.questions ?? [])])]}
+            labels={Object.fromEntries((form.questions ?? []).map((q) => [q.key, q.label]))}
+          />
+        </> : problem ? null : <p>{forms.loading ? t('ads.editor.searching') : t('ads.settings.noLeadSources')}</p>}
       </DialogContent>
     </Dialog>
   );
 }
 
 export function ConnectDialog({ network: start, onClose }: { network: string | null; onClose: () => void }) {
-  const { t, brand } = useApp();
+  const { t } = useApp();
   const api = useApi();
   const { change } = useSettingsChange();
   const networks = useToolQuery('ad-accounts.networks', {});
@@ -182,26 +206,64 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
   const [link, setLink] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [access, setAccess] = useState<Access>('own');
+  const [choices, setChoices] = useState<OwnChoices | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [blocked, setBlocked] = useState(false);
-  const open = useRef<SignInWindow | null>(null);
+  const wait = useSignInWait();
   const disclosure = useGoogleDisclosure();
   const chosen = networks.data?.networks.find((n) => n.name === network);
+  const ways = (chosen?.access?.length ?? 0) > 0;
+  const own = ways && access === 'own';
   useEffect(() => {
+    wait.stop();
     if (start !== null) {
-      open.current?.cancel();
-      open.current = null;
       setNetwork(start);
       setLink(null);
       setCode('');
       setAccountId('');
+      setAccess('own');
+      setChoices(null);
       setError(null);
-      setBlocked(false);
     }
   }, [start]);
-  useEffect(() => () => open.current?.cancel(), []);
+
+  const finishOwn = async (asked: string, returned: { code: string; state?: string }) => {
+    const live = wait.connect();
+    try {
+      const { choices: offered } = await api.call('ad-accounts.connect', { network: asked, ...returned });
+      if (!live()) return;
+      setChoices(offered);
+    } catch (caught) {
+      if (!live()) return;
+      setError((caught as Error).message);
+    }
+    setLink(null);
+    wait.rest();
+  };
+
+  const pick = async (picked: Picked) => {
+    const live = wait.connect();
+    setError(null);
+    const result = await change({
+      tool: 'ad-accounts.connect',
+      input: { network, ...picked },
+      manage: true,
+      done: () => t('ads.settings.connected'),
+      refresh: [...SETTINGS_READS],
+      onError: (e) => {
+        if (live()) setError(e.message);
+        return live();
+      },
+    });
+    if (!live()) return result.ok;
+    wait.rest();
+    if (result.ok) onClose();
+    return result.ok;
+  };
 
   const connect = async (asked: string, returned: { code: string; state?: string }, only: string) => {
+    const live = wait.connect();
+    setError(null);
     const result = await change({
       tool: 'ad-accounts.connect',
       input: { network: asked, ...returned, ...(asked === 'meta-ads' && only ? { metaAdAccountId: only } : {}) },
@@ -209,53 +271,53 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
       done: () => t('ads.settings.connected'),
       refresh: [...SETTINGS_READS],
       onError: (e) => {
-        setError(e.message);
-        return true;
+        if (live()) setError(e.message);
+        return live();
       },
     });
+    if (!live()) return;
     if (result.ok) onClose();
+    else wait.rest();
   };
 
   const signIn = async () => {
     setError(null);
     setCode('');
     setLink(null);
-    setBlocked(false);
-    open.current?.cancel();
-    open.current = null;
     const asked = network;
     const only = accountId.trim();
-    const linkOf = async () => (await api.call('ad-accounts.connect', { network: asked })).signInUrl;
+    const linkOf = async () => (await api.call('ad-accounts.connect', { network: asked, ...(own ? { access: 'own' as const } : {}) })).signInUrl;
     if (!chosen?.signIn) {
+      const live = wait.open();
       try {
         const url = await linkOf();
+        if (!live()) return;
         if (url) setLink(url);
       } catch (caught) {
+        if (!live()) return;
         setError((caught as Error).message);
       }
+      wait.rest();
       return;
     }
-    const signInWindow = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-ad-sign-in',
       type: 'social-sign-in',
       ask: async () => {
         const url = await linkOf();
         const approval = url ? approvalOf(url) : null;
         if (!url || !approval) throw new Error(t('marketing.accounts.signInFailed', { reason: '' }));
-        setLink(url);
         return approval;
       },
+      onAsked: (approval) => setLink(approval.url),
       accept: (data) => data['network'] === asked,
-      onBlocked: () => setBlocked(true),
     });
-    open.current = signInWindow;
-    const outcome = await signInWindow.result;
-    if (open.current !== signInWindow) return;
-    open.current = null;
+    if (outcome === null) return;
     if (outcome.kind === 'closed') return;
     if (outcome.kind === 'failed') return setError(outcome.error instanceof Error ? outcome.error.message : String(outcome.error));
     if (outcome.kind === 'refused') return setError(t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }));
-    await connect(asked, { code: outcome.code, state: outcome.state }, only);
+    const returned = { code: outcome.code, state: outcome.state };
+    await (own ? finishOwn(asked, returned) : connect(asked, returned, only));
   };
 
   const finishFromAddress = () => {
@@ -264,10 +326,9 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
       setError(t('marketing.accounts.returnMismatch'));
       return;
     }
-    open.current?.cancel();
-    open.current = null;
+    wait.stop();
     setCode('');
-    void connect(network, returned, accountId.trim());
+    void (own ? finishOwn(network, returned) : connect(network, returned, accountId.trim()));
   };
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
@@ -276,7 +337,8 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
           <EmptyState icon={CircleUserRound} title={t('ads.noNetwork.title')} description={t('ads.noNetwork.line')} className="py-8" data-testid="ads-no-network" />
         ) : (
         <div className="flex flex-col gap-3">
-          <Select value={network} onValueChange={(v) => { setNetwork(v); setLink(null); setCode(''); setAccountId(''); setError(null); }}>
+          {choices ? <PickOwn choices={choices} onPick={pick} onAgain={() => { setChoices(null); setError(null); }} /> : <>
+          <Select value={network} disabled={wait.busy} onValueChange={(v) => { wait.stop(); setNetwork(v); setLink(null); setCode(''); setAccountId(''); setError(null); }}>
             <SelectTrigger aria-label={t('ads.settings.network')} data-testid="ads-connect-network">
               <SelectValue placeholder={t('ads.settings.pickNetwork')} />
             </SelectTrigger>
@@ -288,17 +350,19 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
               ))}
             </SelectContent>
           </Select>
-          {network === 'meta-ads' ? (
+          {ways ? <AccessLine value={access} /> : null}
+          {network === 'meta-ads' && !own ? (
             <label className="flex flex-col gap-1 text-small">
               {t('marketing.adAccounts.onlyId')}
               <Input inputMode="numeric" value={accountId} onChange={(e) => setAccountId(e.target.value)} maxLength={32} />
               <span className="text-text-muted">{t('marketing.adAccounts.onlyIdHint')}</span>
             </label>
           ) : null}
-          <Button variant="primary" disabled={!network} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="ads-connect-sign-in">
-            <Icon icon={ExternalLink} size="sm" />
-            {chosen ? t('ads.settings.signIn', { network: chosen.label }) : t('ads.settings.signInPlain')}
+          <Button variant="primary" disabled={!network || wait.busy} aria-busy={wait.phase === 'opening' || undefined} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="ads-connect-sign-in">
+            <BusyIcon busy={wait.phase === 'opening'} icon={ExternalLink} />
+            {chosen ? t('ads.settings.signIn', { network: ways ? META : chosen.label }) : t('ads.settings.signInPlain')}
           </Button>
+          {ways ? <AccessLink value={access} disabled={wait.busy} onChange={(a) => { wait.stop(); setAccess(a); setLink(null); setCode(''); setError(null); }} /> : null}
           {link && !chosen?.signIn ? (
             <form
               className="flex flex-col gap-2 border-t border-border pt-3"
@@ -315,34 +379,17 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
               </p>
               <div className="flex gap-2">
                 <Input aria-label={t('ads.settings.code')} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" data-testid="ads-connect-code" />
-                <Button type="submit" disabled={!code.trim()} data-testid="ads-connect-finish">
+                <Button type="submit" disabled={!code.trim() || wait.busy} aria-busy={wait.busy || undefined} data-testid="ads-connect-finish">
+                  <BusyIcon busy={wait.busy} />
                   {t('ads.settings.finish')}
                 </Button>
               </div>
             </form>
           ) : null}
           {link && chosen?.signIn ? (
-            <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="ads-connect-waiting">
-              {blocked ? (
-                <p className="text-body text-text-muted">
-                  {t('marketing.accounts.signInBlocked')}{' '}
-                  <a href={link} target="_blank" rel="noreferrer" className="text-text-accent">
-                    {t('ads.settings.openSignIn')}
-                  </a>
-                </p>
-              ) : (
-                <p className="text-body text-text-muted">{t('marketing.accounts.waitingSignIn')}</p>
-              )}
-              <details open={blocked}>
-                <summary>{t('marketing.accounts.returnHelp')}</summary>
-                <form className="mt-2 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); finishFromAddress(); }}>
-                  <Label htmlFor="ads-return-address">{t('marketing.accounts.returnAddress', { product: brand.name })}</Label>
-                  <Input id="ads-return-address" type="url" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} data-testid="ads-connect-return-address" />
-                  <Button type="submit" disabled={!code.trim()} data-testid="ads-connect-return-finish">{t('ads.settings.finish')}</Button>
-                </form>
-              </details>
-            </div>
+            <SignInWaiting wait={wait} link={link} code={code} onCode={setCode} onFinish={finishFromAddress} finish={t('ads.settings.finish')} testId="ads-connect" />
           ) : null}
+          </>}
           {error ? <Notice tone="danger" title={error} /> : null}
           {disclosure.dialog}
         </div>

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, cn, Icon, Input, Tooltip } from '@mados/ui';
+import { Button, cn, Icon, Tooltip } from '@mados/ui';
 import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Check, Copy, GripVertical, ImagePlus, Italic, LayoutTemplate, Link2, List, ListOrdered, Monitor, Plus, ShoppingBag, Smartphone, Trash2, Video } from 'lucide-react';
 import { createContext, createElement, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
@@ -32,6 +32,7 @@ import {
   type Holder,
   type Path,
 } from './email-document.ts';
+import { LinkField } from '../../shared/link-field.tsx';
 
 export type Dragged = { kind: 'new'; type: string; blocks: Block[] } | { kind: 'move'; type: string; path: Path };
 
@@ -994,7 +995,7 @@ function WritingBar({ block, path, blocks, fallback, onChange, onDone, elementOf
               <Tool label={t('money.email.canvas.italic')} icon={Italic} testId="text-italic" onClick={() => wrap('*')} />
             </>
           ) : null}
-          <Tool label={t('money.email.canvas.link')} icon={Link2} pressed={linking !== null} testId="text-link" onClick={() => setLinking((now) => (now === null ? 'https://' : null))} />
+          <Tool label={t('money.email.canvas.link')} icon={Link2} pressed={linking !== null} testId="text-link" onClick={() => setLinking((now) => (now === null ? '' : null))} />
           {linking !== null ? (
             <form
               className="flex items-center gap-0.5"
@@ -1003,7 +1004,9 @@ function WritingBar({ block, path, blocks, fallback, onChange, onDone, elementOf
                 addLink();
               }}
             >
-              <Input type="url" autoFocus className="h-7 w-52" aria-label={t('money.email.canvas.linkAddress')} value={linking} onChange={(e) => setLinking(e.target.value)} onKeyDown={(e) => e.stopPropagation()} data-testid="text-link-address" />
+              <div className="w-64">
+                <LinkField label={t('money.email.canvas.linkAddress')} value={linking} onChange={setLinking} testId="text-link-address" />
+              </div>
               <Tool label={t('money.email.canvas.linkAdd')} icon={Check} testId="text-link-add" onClick={addLink} />
             </form>
           ) : null}

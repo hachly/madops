@@ -4,7 +4,6 @@
 
 ALTER TABLE sites_domains ADD COLUMN purpose text NOT NULL DEFAULT 'site' CHECK (purpose IN ('site', 'portal'));
 ALTER TABLE sites_domains ALTER COLUMN project_id DROP NOT NULL;
--- contract: none the checks hold project_id and root_mode only for purpose 'portal', added above, and every row the release before writes is a site's with its project (purpose defaults to 'site')
 ALTER TABLE sites_domains ADD CONSTRAINT sites_domains_project_of_a_site CHECK ((purpose = 'site') = (project_id IS NOT NULL));
 ALTER TABLE sites_domains ADD CONSTRAINT sites_domains_portal_on_its_host CHECK (purpose = 'site' OR root_mode IS DISTINCT FROM 'redirect-to-www');
 

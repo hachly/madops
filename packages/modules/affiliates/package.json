@@ -12,6 +12,7 @@
         "@mados/outbox",
         "@mados/roles",
         "@mados/records",
+        "@mados/contacts",
         "@mados/prospecting"
       ]
     }

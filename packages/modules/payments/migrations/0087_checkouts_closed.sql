@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none this widens the check by one value, which the release before never writes
 ALTER TABLE payments.checkouts
   DROP CONSTRAINT checkouts_status_check,
   ADD CONSTRAINT checkouts_status_check CHECK (status IN ('open', 'paid', 'failed', 'abandoned', 'recovered', 'closed'));

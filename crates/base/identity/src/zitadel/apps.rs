@@ -110,20 +110,34 @@ impl ZitadelAppClients {
         let Some((account_id, brand_id)) = self.brand_of(&client.host).await? else {
             return Err(Fail::other(format!("{} is no active app host", client.host)));
         };
+        let known = self.existing(&client.host, &client.client_id).await?;
+        if known.is_some() {
+            self.query(
+                "UPDATE identity.app_client_links SET secret_sha256 = $3 WHERE host = $1 AND app_client_id = $2",
+                params![client.host.as_str(), client.client_id.as_str(), client.secret_hash.as_str()],
+            )
+            .await?;
+        }
         self.instances.ensure(&account_id).await?;
         let at = instance_host(&account_id);
-        if let Some(known) = self.existing(&client.host, &client.client_id).await? {
-            self.zitadel
+        if let Some(known) = known {
+            let updated = self
+                .zitadel
                 .rpc(
                     &at,
                     "zitadel.application.v2.ApplicationService/UpdateApplication",
                     &json!({ "projectId": STAFF_PROJECT, "applicationId": known.string("service_app_id"), "oidcConfiguration": oidc_of(client) }),
                 )
-                .await?;
-            let db = Database::borrow(&self.database.migrator).await?;
-            db.execute(
-                "UPDATE identity.app_client_links SET secret_sha256 = $3, redirect_uris = $4 WHERE host = $1 AND app_client_id = $2",
-                &[client.host.as_str().into(), client.client_id.as_str().into(), client.secret_hash.as_str().into(), Param::array(&client.redirect_uris)],
+                .await;
+            match updated {
+                Err(Fail::Zitadel(error)) if error.unchanged() => {}
+                other => {
+                    other?;
+                }
+            }
+            self.query(
+                "UPDATE identity.app_client_links SET redirect_uris = $3 WHERE host = $1 AND app_client_id = $2",
+                &[client.host.as_str().into(), client.client_id.as_str().into(), Param::array(&client.redirect_uris)],
             )
             .await?;
             return Ok(known.string("service_client_id"));

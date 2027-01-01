@@ -6,10 +6,12 @@ use madops_base::context::{CallResult, Ctx};
 use madops_base::db::{Param, Row};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
-use madops_base::record::{acting_user, db_of, not_found, one};
+use madops_base::permission::ModuleSwitches;
+use madops_base::record::{ACCOUNT_CURRENCY, account_zone, acting_user, db_of, not_found, one};
 use madops_base::roles::BuiltInRole;
 use madops_base::seams::declared::brands::brands;
 use madops_base::shared::brand_look::{menu, theme};
+use madops_base::shared::person_name::one_line;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
 use madops_base::z;
@@ -17,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use super::preferences::{PREFERENCES, preferences_id};
 use crate::store::{FindOptions, find};
-use crate::util::{PEOPLE, defaults, id, instant, migrator, platform_of, platform_tool};
+use crate::util::{PEOPLE, defaults, id, instant, migrator, platform_of, platform_tool, role_here};
 
 fn named() -> z::Schema {
     z::object([("id", id()), ("name", z::string())])
@@ -32,6 +34,7 @@ pub fn session_out() -> z::Schema {
         ("subAccountId", id().nullable()),
         ("country", z::string().nullable()),
         ("currency", z::string().nullable()),
+        ("timeZone", z::string().describe("The Sub-account's time zone, or the Account's outside one.")),
         (
             "subAccounts",
             z::array(z::object([
@@ -57,7 +60,7 @@ fn role_name(s: &Row) -> String {
     s.str("sub_role").or_else(|| s.str("acc_role")).unwrap_or_default()
 }
 
-pub async fn session_of(ctx: &Ctx) -> Result<Map<String, Value>, Error> {
+async fn session_of(ctx: &Ctx, with_offer: bool) -> Result<(Map<String, Value>, Value), Error> {
     let db = db_of(ctx)?;
     let tenant = &ctx.tenant;
     let account_id = tenant.account_id.as_str();
@@ -66,15 +69,16 @@ pub async fn session_of(ctx: &Ctx) -> Result<Map<String, Value>, Error> {
     let user_id = acting_user(tenant);
     let row = one(
         db,
-        "SELECT a.id, a.name, a.kind, a.created_at,
+        &format!("SELECT a.id, a.name, a.kind, a.created_at,
               CASE WHEN u.id IS NOT NULL THEN json_build_object('id', u.id, 'name', u.name, 'email', u.email) END AS actor,
-              c.country, c.currency, p.data AS preferences
+              c.country, coalesce(c.currency, {ACCOUNT_CURRENCY}) AS currency, c.time_zone, p.data AS preferences,
+              CASE WHEN $5 THEN (SELECT json_build_object('subAccount', o.sub_account_name, 'fromAccount', o.from_account_name) FROM public.account_handover_offers() o LIMIT 1) END AS offer
        FROM accounts a
        LEFT JOIN users u ON u.account_id = a.id AND u.id = $1
        LEFT JOIN client_settings c ON c.account_id = a.id AND c.sub_account_id = $2
        LEFT JOIN platform_objects p ON p.account_id = a.id AND p.id = $3 AND p.kind = $4 AND p.deleted_at IS NULL
-       WHERE a.id = tenancy.account_id()",
-        &[Param::from(user_id.clone()), Param::from(sub_account_id.clone()), Param::from(user_id.as_deref().map(|u| preferences_id(account_id, u))), Param::from(PREFERENCES)],
+       WHERE a.id = tenancy.account_id()"),
+        &[Param::from(user_id.clone()), Param::from(sub_account_id.clone()), Param::from(user_id.as_deref().map(|u| preferences_id(account_id, u))), Param::from(PREFERENCES), Param::from(with_offer)],
     )
     .await?;
     let reached = match &user_id {
@@ -155,11 +159,12 @@ pub async fn session_of(ctx: &Ctx) -> Result<Map<String, Value>, Error> {
     out.insert("brand".into(), brand.map_or(Value::Null, |b| json!({ "id": b.value("id"), "name": b.value("name") })));
     out.insert("subAccountId".into(), sub_account_id.clone().map_or(Value::Null, Value::String));
     out.insert("country".into(), row.value("country"));
+    out.insert("currency".into(), row.value("currency"));
     out.insert(
-        "currency".into(),
+        "timeZone".into(),
         match &sub_account_id {
-            None => Value::Null,
-            Some(_) => row.str("currency").map_or_else(|| json!("USD"), Value::String),
+            None => json!(account_zone(db, account_id).await?),
+            Some(_) => row.str("time_zone").map_or_else(|| json!("UTC"), Value::String),
         },
     );
     let sub_accounts: Vec<Value> = reachable
@@ -171,7 +176,13 @@ pub async fn session_of(ctx: &Ctx) -> Result<Map<String, Value>, Error> {
         .collect();
     out.insert("subAccounts".into(), Value::Array(sub_accounts));
     out.insert("grant".into(), grant);
-    Ok(out)
+    let mut offer = row.value("offer");
+    if let Value::Object(names) = &mut offer {
+        for name in names.values_mut() {
+            *name = json!(one_line(name.as_str().unwrap_or_default()));
+        }
+    }
+    Ok((out, offer))
 }
 
 async fn may_of(ctx: &Ctx, tools: Option<&Value>) -> Result<Vec<String>, Error> {
@@ -193,7 +204,7 @@ async fn may_of(ctx: &Ctx, tools: Option<&Value>) -> Result<Vec<String>, Error> 
 
 async fn session_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let may = may_of(&ctx, input.get("tools")).await?;
-    let mut current = session_of(&ctx).await?;
+    let (mut current, _) = session_of(&ctx, false).await?;
     if let Some(open) = input.get("openSubAccountId").and_then(Value::as_str) {
         let target = current.get("subAccounts").and_then(Value::as_array).and_then(|subs| subs.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(open))).cloned();
         let Some(target) = target else { return Err(not_found().into()) };
@@ -235,6 +246,7 @@ pub fn session_tool() -> Tool {
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
         caller_own: true,
+        signs_in: true,
         examples: vec![json!({})],
         handler: handler(session_get),
         ..defaults()
@@ -269,18 +281,23 @@ fn parked(ctx: &Ctx) -> Result<Vec<String>, Error> {
 }
 
 async fn session_boot(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let session = session_of(&ctx).await?;
+    let (session, offer) = session_of(&ctx, true).await?;
     let theme = read(&ctx, "brands.theme.get").await?;
     let menu = if ctx.tenant.sub_account_id.is_none() { Value::Null } else { read(&ctx, "brands.menu.get").await? };
     let may = may_of(&ctx, input.get("tools")).await?;
-    Ok(json!({ "session": session, "theme": theme, "menu": menu, "may": may, "parked": parked(&ctx)? }))
+    let off = match platform_of(&ctx)?.seams.find::<dyn ModuleSwitches>() {
+        Some(switches) => switches.off(&ctx.tenant).await?,
+        None => Vec::new(),
+    };
+    let only_assigned = role_here(&ctx).await?.is_some_and(|role| role.only_assigned);
+    Ok(json!({ "session": session, "theme": theme, "menu": menu, "may": may, "parked": parked(&ctx)?, "off": off, "offer": offer, "onlyAssigned": only_assigned }))
 }
 
 pub fn boot_tool() -> Tool {
     platform_tool(Tool {
         name: "session.boot",
         title: "Read what the app shows everywhere here",
-        description: "What every screen of the app needs in the place the call is in, in one read: the signed-in session as session.get answers it, the Brand's look as brands.theme.get answers it, the Sub-account's own menu as brands.menu.get answers it (null at Account scope), given tool names, which of them the session may call here now (session.get's may), and the modules this install parks, which the app shows as coming soon (their tools still answer). A part that its own read refuses says so with the refusal's code.",
+        description: "What every screen of the app needs in the place the call is in, in one read: the signed-in session as session.get answers it, the Brand's look as brands.theme.get answers it, the Sub-account's own menu as brands.menu.get answers it (null at Account scope), given tool names, which of them the session may call here now (session.get's may), the modules this install parks, which the app shows as coming soon (their tools still answer), the modules switched off in this Sub-account (off), and the newest handover offered to the User, or null (offer; handovers.offered lists them all), and whether the User's Role shows only the Records they own or follow (onlyAssigned). A part that its own read refuses says so with the refusal's code.",
         input: z::object([("tools", z::array(z::string().max(200)).max(200).optional())]),
         output: z::object([
             ("session", session_out()),
@@ -288,6 +305,9 @@ pub fn boot_tool() -> Tool {
             ("menu", part(menu()).nullable()),
             ("may", z::array(z::string())),
             ("parked", z::array(z::string())),
+            ("off", z::array(z::string())),
+            ("offer", z::object([("subAccount", z::string()), ("fromAccount", z::string())]).nullable()),
+            ("onlyAssigned", z::boolean()),
         ]),
         principals: PEOPLE.to_vec(),
         tables: vec![],

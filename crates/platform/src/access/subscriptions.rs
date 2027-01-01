@@ -4,25 +4,25 @@
 
 use std::cmp::Ordering;
 
-use madops_base::context::Ctx;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::Param;
 use madops_base::error::Error;
+use madops_base::identity::crypto::random_bytes;
 use madops_base::json::js_cmp;
 use madops_base::record::{db_of, forbidden, invalid, not_found};
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
-use super::common::{APP, KEY, strings, subscription_schema, unique};
-use super::webhooks::{API_VERSION, DELIVERY, SIGNING_SECRET, SUBSCRIPTION, WEBHOOK_EVENTS, subscriber_reader, webhook_module};
-use crate::store::{FindOptions, NewObject, PlatformObject, create, find, find_here, list, save_as};
-use crate::util::{EXAMPLE_ID, defaults, derived_id, hash, id, instant, is_https, platform_tool, require_user, role_here, secret_of};
-
-fn text_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
-}
+use super::common::{APP, DEVELOPER_APP, KEY, strings, subscription_schema, unique};
+use super::webhooks::{API_VERSION, DELIVERY, RESUMED, SIGNING_SECRET, SUBSCRIPTION, WEBHOOK_EVENTS, subscriber_reader, webhook_module};
+use crate::store::{FindOptions, NewObject, PlatformObject, create, find, find_here, list, save, save_as};
+use crate::util::{EXAMPLE_ID, defaults, derived_id, hash, id, instant, is_https, platform_tool, require_user, role_here};
+use madops_base::json::str_of as text_of;
 
 fn subscription_out(s: &PlatformObject) -> Value {
     let mut out = Map::new();
@@ -83,6 +83,13 @@ async fn cap_of(ctx: &Ctx, id: &str) -> Result<Value, Error> {
     Ok(json!({ "roleId": role_id, "builtIn": built_in.map_or(Value::Null, |b| Value::String(b.as_str().to_owned())) }))
 }
 
+async fn registered_address(ctx: &Ctx, app_id: &str) -> Result<Option<String>, Error> {
+    let db = db_of(ctx)?;
+    let app = find(db, APP, app_id, FindOptions::default()).await?;
+    let Some(developer_app_id) = app.as_ref().and_then(|a| a.text("developerAppId")) else { return Ok(None) };
+    Ok(find(db, DEVELOPER_APP, developer_app_id, FindOptions::default()).await?.and_then(|d| d.text("webhookUrl").map(str::to_owned)))
+}
+
 fn calling_app(ctx: &Ctx) -> Result<String, Error> {
     let principal = &ctx.tenant.principal;
     match principal.kind {
@@ -112,11 +119,14 @@ async fn subscribe(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(invalid(format!("events.{n}"), format!("\"{event}\" is not an event. The events are: {}.", names.join(", "))).into());
         }
     }
-    let url = text_of(&input, "url").unwrap_or_default();
+    let app_id = calling_app(&ctx)?;
+    let registered = if input.get("url").is_none() { registered_address(&ctx, &app_id).await? } else { None };
+    let Some(url) = text_of(&input, "url").or(registered.as_deref()) else {
+        return Err(invalid("url", "Name the https address the events go to.").into());
+    };
     if !is_https(url) {
         return Err(invalid("url", format!("{url} is not an https address.")).into());
     }
-    let app_id = calling_app(&ctx)?;
     let principal = ctx.tenant.principal.clone();
     if principal.kind == PrincipalKind::App {
         let holds = scopes_of_caller(&ctx, &app_id).await?;
@@ -148,7 +158,7 @@ async fn subscribe(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
         }
     }
-    let signing_secret = secret_of("whsec", 24);
+    let signing_secret = format!("whsec_{}", STANDARD.encode(random_bytes(32)));
     let signing_secret_id = secrets::put(db_of(&ctx)?, PutSecret { purpose: SIGNING_SECRET.to_owned(), value: signing_secret.clone(), sub_account_id: None }).await?;
     let mut data = Map::new();
     data.insert("appId".into(), json!(app_id));
@@ -170,6 +180,26 @@ async fn unsubscribe(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let s = find_here(&ctx, SUBSCRIPTION, text_of(&input, "id").unwrap_or_default(), true, false).await?;
     let Some(s) = s.filter(|s| owns_subscription(&ctx, &s.data)) else { return Err(not_found().into()) };
     let saved = save_as(&ctx, &s, s.data.clone(), Some(true)).await?;
+    Ok(subscription_out(&saved))
+}
+
+pub async fn end_subscriptions(ctx: &Ctx, app_id: &str) -> Result<(), Error> {
+    for s in list(db_of(ctx)?, SUBSCRIPTION, "o.data->>'appId' = $2", &[Param::from(app_id)]).await? {
+        save_as(ctx, &s, s.data.clone(), Some(true)).await?;
+    }
+    Ok(())
+}
+
+async fn resume(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let s = find_here(&ctx, SUBSCRIPTION, text_of(&input, "id").unwrap_or_default(), true, false).await?;
+    let Some(s) = s.filter(|s| owns_subscription(&ctx, &s.data)) else { return Err(not_found().into()) };
+    if s.text("status") != Some("failing") {
+        return Ok(kept(&ctx, subscription_out(&s)));
+    }
+    let mut data = s.data_map();
+    data.insert("status".into(), json!("active"));
+    let saved = save(&ctx, &s, Value::Object(data)).await?;
+    ctx.activity.event(BusinessEventInput::new(RESUMED, Map::from_iter([("subscriptionId".to_owned(), json!(s.id))])));
     Ok(subscription_out(&saved))
 }
 
@@ -274,8 +304,8 @@ pub fn tools() -> Vec<Tool> {
         subscription_tool(Tool {
             name: "webhooks.subscriptions.create",
             title: "Subscribe to webhook events",
-            description: "Called by an App: subscribes an https address to versioned events here, each needing the App's view scope in the module named: contact.created, contact.updated and contact.deleted (contacts); opportunity.created and opportunity.stage.changed (opportunities); task.created and task.completed (tasks); message.received and message.sent (conversations); appointment.booked, appointment.cancelled, appointment.rescheduled and appointment.status-changed (calendars); invoice.paid and payment.received (payments); form.submitted (sites). message.received carries the message (its conversation, Contact, Channel, subject, text, how many files and when it came), invoice.paid and payment.received their amounts as { amountMicros, currency }, form.submitted the form and its answers. Deliveries are signed with the signing secret, answered once; every attempt at one event carries the same event id.",
-            input: z::object([("events", z::array(z::string()).min(1)), ("url", z::string()), ("version", z::string().optional())]),
+            description: "Called by an App: subscribes an https address to versioned events here, each needing the App's view scope in the module named: contact.created, contact.updated and contact.deleted (contacts); opportunity.created and opportunity.stage.changed (opportunities); task.created and task.completed (tasks); message.received and message.sent (conversations); appointment.booked, appointment.cancelled, appointment.rescheduled and appointment.status-changed (calendars); invoice.paid and payment.received (payments); form.submitted (sites). message.received carries the message (its conversation, Contact, Channel, subject, text, how many files and when it came), invoice.paid and payment.received their amounts as { amountMicros, currency }, form.submitted the form and its answers. An App of this Account that names no address uses the webhook address it was registered with. Deliveries are signed as the Standard Webhooks scheme says, with the signing secret, answered once; every attempt at one event carries the same event id.",
+            input: z::object([("events", z::array(z::string()).min(1)), ("url", z::string().optional()), ("version", z::string().optional())]),
             output: z::object([("id", id()), ("subscription", subscription_schema()), ("signingSecret", z::string().min(16))]),
             shown_once: vec!["signingSecret"],
             tables: vec!["platform_objects"],
@@ -294,10 +324,25 @@ pub fn tools() -> Vec<Tool> {
             output: subscription_schema(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Compensatable,
+            takes_away: TakesAway::Yes,
             principals: people_and_apps.clone(),
             permission: Permission { module: "apps", action: RoleAction::ManageSettings },
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(unsubscribe),
+            ..defaults()
+        }),
+        subscription_tool(Tool {
+            name: "webhooks.subscriptions.resume",
+            title: "Turn a webhook on again",
+            description: "Turns a failing webhook subscription on again, with the same address and signing secret, and sends what it missed in the last 24 hours, oldest first, each event once.",
+            input: z::object([("id", id())]),
+            output: subscription_schema(),
+            tables: vec!["platform_objects"],
+            action_class: ActionClass::Compensatable,
+            principals: people_and_apps.clone(),
+            permission: Permission { module: "apps", action: RoleAction::ManageSettings },
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(resume),
             ..defaults()
         }),
         subscription_tool(Tool {

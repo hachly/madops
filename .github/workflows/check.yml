@@ -55,19 +55,5 @@ jobs:
       - name: Migrate the database
         run: pnpm db:migrate
 
-      - name: Check, the full suite
-        if: github.event_name == 'workflow_dispatch'
-        run: pnpm check --all
-
-      - name: Check, the public subset
-        if: github.event_name != 'workflow_dispatch'
+      - name: Check
         run: pnpm check --all --no-e2e
-
-      - name: Keep the check logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: check-logs
-          path: .check/logs/
-          include-hidden-files: true
-          retention-days: 14

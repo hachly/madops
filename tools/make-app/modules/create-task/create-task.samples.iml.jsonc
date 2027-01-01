@@ -1,0 +1,21 @@
+{
+  "id": "01890a5d-ac96-774b-bcce-b30200000006",
+  "title": "Call Ada back",
+  "description": "She asked about opening hours.",
+  "dueAt": "2027-01-15T10:00:00.000Z",
+  "priority": "high",
+  "done": false,
+  "completedAt": null,
+  "overdue": false,
+  "assigneeIds": [
+    "01890a5d-ac96-774b-bcce-b30200000005"
+  ],
+  "recordIds": [
+    "01890a5d-ac96-774b-bcce-b30200000001"
+  ],
+  "projectId": null,
+  "parentId": null,
+  "tags": [],
+  "fields": {},
+  "createdAt": "2027-01-14T09:30:00.000Z"
+}

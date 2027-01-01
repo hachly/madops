@@ -9,13 +9,17 @@ use std::sync::LazyLock;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, kept};
 use madops_base::db::Param;
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::js::{date_parse, js_keys, truthy};
+use madops_base::js::{date_parse, date_read, js_keys, truthy};
 use madops_base::json::{iso_ms, stringify};
-use madops_base::kit::uuidv7;
-use madops_base::record::{acting_user, db_of, invalid, not_found, rows};
+use madops_base::kit::{not_a_guess, uuidv7};
+use madops_base::record::country::{phone_country, place_country};
+use madops_base::record::{LoadFields, acting_user, db_of, invalid, load_fields, not_found, place_of, place_zone, rows};
 use madops_base::seams::engine::{EventAt, ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::shared::js::{iso_string, number as js_number, slice, to_lower, trim as js_trim};
+use madops_base::shared::person_name::person_named;
+use madops_base::shared::phone::normalise_phone;
+use madops_base::shared::wall_clock::{date_of, is_full_time_zone_name, time_zone_named};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
@@ -24,10 +28,13 @@ use serde_json::{Map, Value, json};
 
 use super::history::{IMPORT_FINISHED, IMPORT_KIND};
 use super::out::{import_out, import_schema};
-use crate::sources::port::{ImportSources, SOURCE_FIELD_TYPES, SOURCE_KINDS, SOURCES, SourceError, source_keys, source_title};
+use super::tools::why_refused;
+use crate::sources::http::written;
+use crate::sources::port::{ImportSources, SOURCE_FIELD_TYPES, RECORDINGS, SOURCE_KINDS, SOURCES, SourceError, lacks, source_keys, source_title};
 use crate::sources::sources_of;
 use crate::store::{NewObject, PlatformObject, create, find_here, list, save};
 use crate::util::{EXAMPLE_ID, defaults, id, instant, platform_of, platform_tool};
+use crate::util::text_of as input_text;
 
 pub const EXAMPLE_SOURCE_KEY: &str = concat!("pat-na1-", "00000000-0000-0000-0000-000000000000");
 
@@ -41,12 +48,18 @@ const MAX_NOTES: usize = 20;
 const MAX_FAILURES: i64 = 5;
 const BULK_CHUNK: usize = 10_000;
 
-pub const RUN_CALLS: [&str; 22] = [
+pub const RUN_CALLS: [&str; 32] = [
+    "conversations.imported.add",
+    "conversations.imported.recording.add",
     "contacts.list",
+    "contacts.get",
+    "contacts.dnd.set",
     "contacts.create",
     "contacts.update",
+    "records.owner.set",
     "records.tags.add",
     "consent.withdraw",
+    "companies.get",
     "companies.create",
     "companies.update",
     "companies.list",
@@ -54,23 +67,52 @@ pub const RUN_CALLS: [&str; 22] = [
     "companies.settings.get",
     "records.link-labels.list",
     "records.links.add",
+    "records.links.remove",
+    "opportunities.get",
     "opportunities.create",
     "opportunities.update",
     "opportunities.move",
     "opportunities.status.set",
     "calendars.history.add",
+    "records.notes.get",
     "records.notes.create",
     "records.notes.update",
     "tasks.statuses.get",
+    "tasks.get",
     "tasks.create",
     "tasks.update",
 ];
-const SETUP_READS: [&str; 6] = ["users.list", "custom-fields.list", "pipelines.list", "calendars.list", "custom-values.list", "records.link-labels.list"];
-const START_CALLS: [&str; 5] = ["custom-fields.create", "pipelines.create", "calendars.create", "custom-values.create", "records.link-labels.create"];
-pub const REMOVE_CALLS: [&str; 7] = ["calendars.history.remove", "records.notes.delete", "pipelines.delete", "records.bulk.start", "calendars.delete", "custom-fields.delete", "custom-values.delete"];
+const READ_ANSWERS: &str = "contacts.import.answers";
+const SETUP_READS: [&str; 8] = [READ_ANSWERS, "opportunities.lost-reasons.list", "users.list", "custom-fields.list", "pipelines.list", "calendars.list", "custom-values.list", "records.link-labels.list"];
+const START_CALLS: [&str; 6] = ["opportunities.lost-reasons.update", "custom-fields.create", "pipelines.create", "calendars.create", "custom-values.create", "records.link-labels.create"];
+pub const REMOVE_CALLS: [&str; 8] = ["conversations.imported.remove", "calendars.history.remove", "records.notes.delete", "pipelines.delete", "records.bulk.start", "calendars.delete", "custom-fields.delete", "custom-values.delete"];
 
-const LEAVABLE: [&str; 17] =
-    ["fields", "phone", "email", "address", "dateOfBirth", "timeZone", "city", "domain", "value", "expectedCloseDate", "dueAt", "ownerId", "assigneeIds", "companyName", "source", "lastName", "tags"];
+const LEAVABLE: [(&str, &str); 23] = [
+    ("fields", "Custom fields"),
+    ("firstName", "First name"),
+    ("lastName", "Last name"),
+    ("phone", "Phone"),
+    ("email", "Email"),
+    ("address", "Address"),
+    ("city", "City"),
+    ("dateOfBirth", "Date of birth"),
+    ("timeZone", "Time zone"),
+    ("domain", "Domain"),
+    ("value", "Value"),
+    ("expectedCloseDate", "Expected close date"),
+    ("closedOn", "Close date"),
+    ("lostReason", "Lost reason"),
+    ("probability", "Win probability"),
+    ("dueAt", "Due date"),
+    ("at", "Date"),
+    ("description", "Description"),
+    ("ownerId", "Owner"),
+    ("assigneeIds", "Assignee"),
+    ("companyName", "Company name"),
+    ("source", "Source"),
+    ("tags", "Tags"),
+];
+const MAX_LEFT_OUT: usize = 200;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Plan {
@@ -78,6 +120,36 @@ struct Plan {
     fields: Map<String, Value>,
     pipelines: Map<String, Value>,
     calendars: Map<String, Value>,
+    #[serde(default)]
+    lost_reasons: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LeftOut {
+    kind: String,
+    name: String,
+    count: i64,
+    why: String,
+}
+
+fn several(count: i64, kind: &str) -> String {
+    match (count, kind.strip_suffix('y')) {
+        (1, _) => format!("1 {kind}"),
+        (_, Some(stem)) => format!("{count} {stem}ies"),
+        (_, None) => format!("{count} {kind}s"),
+    }
+}
+
+impl LeftOut {
+    pub fn said(&self) -> String {
+        let Self { kind, name, count, why } = self;
+        format!("{name} was left out of {}{} {why}", several(*count, kind), if *count == 1 { ":" } else { ", of the first because:" })
+    }
+}
+
+pub fn kept_said(kept: &Map<String, Value>) -> Option<String> {
+    let each: Vec<String> = kept.iter().filter_map(|(kind, n)| Some(several(n.as_i64()?, kind))).collect();
+    (!each.is_empty()).then(|| format!("What was changed or removed here since an import brought it stays as it is here: {}.", each.join(", ")))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,6 +165,10 @@ struct ApiImport {
     counts: Map<String, Value>,
     problems: Vec<Value>,
     notes: Vec<String>,
+    #[serde(default)]
+    left_out: Vec<LeftOut>,
+    #[serde(default)]
+    kept_here: Map<String, Value>,
     waiting: Option<Value>,
     failures: i64,
 }
@@ -116,10 +192,6 @@ fn list_of(value: Option<&Value>) -> &[Value] {
         Some(Value::Array(items)) => items,
         _ => &[],
     }
-}
-
-fn input_text(input: &Value, key: &str) -> String {
-    input.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 fn lower(value: Option<&Value>) -> String {
@@ -172,7 +244,6 @@ fn connection() -> z::Schema {
         ("source", z::enumeration(SOURCES.as_slice())),
         ("title", z::string()),
         ("business", business()),
-        ("parentId", z::string().nullable()),
         ("lastFour", z::string()),
         ("status", z::enumeration(&["connected", "refused", "disconnected"])),
         ("problem", z::string().nullable()),
@@ -192,7 +263,6 @@ fn connection_out(c: &PlatformObject) -> Value {
     out.insert("source".into(), field(d, "source"));
     out.insert("title".into(), json!(source_title(c.text("source").unwrap_or_default())));
     out.insert("business".into(), field(d, "business"));
-    out.insert("parentId".into(), field(d, "parentId"));
     out.insert("lastFour".into(), field(d, "lastFour"));
     out.insert("status".into(), field(d, "status"));
     out.insert("problem".into(), field(d, "problem"));
@@ -207,9 +277,6 @@ fn credential_of(c: &Value, token: &str) -> Value {
     if let Some(business_id) = c.get("business").and_then(|b| b.get("id")) {
         out.insert("businessId".into(), business_id.clone());
     }
-    if let Some(parent_id) = present(c, "parentId") {
-        out.insert("parentId".into(), parent_id);
-    }
     Value::Object(out)
 }
 
@@ -217,6 +284,7 @@ enum Asked {
     Ok(Value),
     Unavailable { reason: String, retry_after_ms: i64 },
     Failed { reason: String, refused: bool },
+    Lacks(String),
 }
 
 fn missing(method: &str) -> SourceError {
@@ -237,6 +305,7 @@ where
                         Ok(value) => json!({ "ok": true, "value": value }),
                         Err(SourceError::Unavailable { message, retry_after_ms }) => json!({ "ok": false, "unavailable": true, "reason": message, "retryAfterMs": retry_after_ms }),
                         Err(SourceError::Refusal(message)) => json!({ "ok": false, "unavailable": false, "reason": message, "refused": true }),
+                        Err(SourceError::Lacks(permission)) => json!({ "ok": false, "lacks": permission }),
                         Err(SourceError::Other(error)) => json!({ "ok": false, "unavailable": false, "reason": error.to_string(), "refused": false }),
                     })
                 })
@@ -247,6 +316,8 @@ where
     let reason = answer.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned();
     Ok(if answer.get("ok") == Some(&Value::Bool(true)) {
         Asked::Ok(answer.get("value").cloned().unwrap_or(Value::Null))
+    } else if let Some(permission) = answer.get("lacks").and_then(Value::as_str) {
+        Asked::Lacks(permission.to_owned())
     } else if answer.get("unavailable") == Some(&Value::Bool(true)) {
         Asked::Unavailable { reason, retry_after_ms: answer.get("retryAfterMs").and_then(Value::as_i64).unwrap_or(60_000) }
     } else {
@@ -280,7 +351,23 @@ async fn setup_of(ctx: &Ctx, conn: &PlatformObject, token: &str) -> Result<Value
     match asked {
         Asked::Ok(setup) => Ok(setup),
         Asked::Unavailable { reason, .. } | Asked::Failed { reason, .. } => Err(invalid("connectionId", format!("{} could not be read: {reason}", source_title(name))).into()),
+        Asked::Lacks(permission) => Err(invalid("connectionId", format!("{} could not be read: {}. Add it there and try again.", source_title(name), lacks(&permission))).into()),
     }
+}
+
+fn unread(kind: &str, permission: &str, title: &str) -> String {
+    let what = match kind {
+        "company" => "Companies",
+        "opportunity" => "Opportunities",
+        "appointment" => "Appointments",
+        "note" => "Notes",
+        "task" => "Tasks",
+        "message" => "Messages",
+        "call" => "Calls",
+        RECORDINGS => "Recordings",
+        _ => "Contacts",
+    };
+    format!("{what} can't be read: {}. Add it in {title}, then run the import again to bring them.", lacks(permission))
 }
 
 struct Ours {
@@ -386,6 +473,7 @@ fn proposal() -> z::Schema {
         ),
         ("calendars", z::array(z::object([("sourceId", z::string()), ("name", z::string()), ("action", action()), ("calendarId", id().nullable())]))),
         ("customValues", z::array(z::object([("sourceId", z::string()), ("name", z::string()), ("value", z::string()), ("action", action()), ("customValueId", id().nullable())]))),
+        ("notes", z::array(z::string()).describe("What the key may not read, with the permission it lacks, and the fields that seem to say who may not be contacted and stop nothing here.")),
     ])
 }
 
@@ -465,6 +553,7 @@ fn propose(conn: &PlatformObject, setup: &Value, ours: &Ours) -> Value {
         .collect();
     let fields: Vec<Value> = list_of(setup.get("fields"))
         .iter()
+        .filter(|f| present(f, "type").is_some())
         .map(|f| {
             let name = lower(f.get("name"));
             let slug = slug_of(&name);
@@ -508,18 +597,67 @@ fn propose(conn: &PlatformObject, setup: &Value, ours: &Ours) -> Value {
         "pipelines": pipelines,
         "calendars": calendars,
         "customValues": custom_values,
+        "notes": list_of(setup.get("unread")).iter().map(|u| unread(&js_text(u.get("kind")), &js_text(u.get("permission")), source_title(conn.text("source").unwrap_or_default()))).collect::<Vec<_>>(),
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Link {
     target_id: String,
+    merged: Vec<String>,
     made_by: Option<String>,
+    shared: bool,
+    parted: bool,
 }
 
-const LINKS_OF: &str = "SELECT l.kind, l.source_id, l.target_id, l.made_by::text FROM platform_import_links l
+impl Link {
+    fn brought(&self) -> &str {
+        self.merged.first().unwrap_or(&self.target_id)
+    }
+}
+
+const LINKS_OF: &str = "SELECT l.kind, l.source_id, coalesce(kept.id::text, l.target_id) AS target_id, array_to_string(kept.way, ',') AS merged, CASE WHEN kept.id IS NULL THEN l.made_by::text END AS made_by,
+         kept.id IS NOT NULL OR l.made_by IS NULL AND EXISTS (SELECT 1 FROM platform_import_links o
+          WHERE o.sub_account_id = l.sub_account_id AND o.account_id = l.account_id AND o.kind = l.kind AND o.target_id = l.target_id
+            AND (o.source, o.business_id, o.source_id) <> (l.source, l.business_id, l.source_id)) AS shared,
+         l.made_by IS NULL AND EXISTS (SELECT 1 FROM activity_log_lines stays
+           JOIN activity_log undo ON undo.account_id = stays.account_id AND undo.undo_of = stays.entry_id
+          WHERE stays.sub_account_id = l.sub_account_id AND stays.account_id = l.account_id AND stays.record_kind = 'contact' AND stays.before ? 'attached'
+            AND stays.before ->> 'deletedAt' IS NULL AND stays.after ->> 'deletedAt' IS NULL AND stays.record_id = CASE WHEN l.kind = 'contact' THEN l.target_id::uuid END) AS parted
+       FROM platform_import_links l
        JOIN unnest($4::text[], $5::text[]) AS w(kind, source_id) ON w.kind = l.kind AND w.source_id = l.source_id
+       LEFT JOIN LATERAL (WITH RECURSIVE went (id, way) AS (
+           SELECT CASE WHEN l.kind IN ('contact', 'company') THEN l.target_id::uuid END, '{}'::uuid[]
+           UNION
+           SELECT stays.record_id, went.way || went.id FROM went
+             JOIN records r ON r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.id = went.id AND r.deleted_at IS NOT NULL
+             JOIN LATERAL (SELECT x.entry_id, x.before FROM activity_log_lines x
+                WHERE x.sub_account_id = l.sub_account_id AND x.account_id = l.account_id AND x.record_kind = l.kind AND x.record_id = went.id ORDER BY x.version_after DESC LIMIT 1) gone ON gone.before ? 'attached'
+             JOIN activity_log_lines stays ON stays.account_id = l.account_id AND stays.entry_id = gone.entry_id AND stays.sub_account_id = l.sub_account_id
+              AND stays.record_kind = l.kind AND stays.record_id <> went.id AND stays.before ? 'attached' AND stays.after ->> 'deletedAt' IS NULL
+            WHERE cardinality(went.way) < 20)
+         SELECT id, way FROM went WHERE cardinality(way) > 0 ORDER BY cardinality(way) DESC LIMIT 1) kept ON true
       WHERE l.sub_account_id = $1 AND l.account_id = tenancy.account_id() AND l.source = $2 AND l.business_id = $3";
+
+fn ids_in(list: Option<String>) -> Vec<String> {
+    list.iter().flat_map(|list| list.split(',')).filter(|id| !id.is_empty()).map(str::to_owned).collect()
+}
+
+const MERGED_INTO: &str = "WITH RECURSIVE went (id, step) AS (
+         SELECT $3::uuid, 0
+         UNION
+         SELECT gone.record_id, went.step + 1 FROM went
+           JOIN activity_log_lines stays ON stays.sub_account_id = $1 AND stays.account_id = tenancy.account_id() AND stays.record_kind = $2 AND stays.record_id = went.id AND stays.before ? 'attached'
+           JOIN activity_log_lines gone ON gone.account_id = stays.account_id AND gone.entry_id = stays.entry_id AND gone.sub_account_id = $1
+            AND gone.record_kind = $2 AND gone.record_id <> went.id AND gone.before ? 'attached'
+           JOIN records r ON r.sub_account_id = $1 AND r.account_id = gone.account_id AND r.id = gone.record_id AND r.deleted_at IS NOT NULL
+          WHERE went.step < 20 AND NOT EXISTS (SELECT 1 FROM activity_log_lines later WHERE later.sub_account_id = $1 AND later.account_id = gone.account_id
+             AND later.record_kind = $2 AND later.record_id = gone.record_id AND later.version_after > gone.version_after))
+       SELECT DISTINCT id::text AS id FROM went";
+
+async fn merged_into(ctx: &Ctx, kind: &str, id: &str) -> Result<Vec<String>, Error> {
+    Ok(rows(db_of(ctx)?, MERGED_INTO, &[Param::from(ctx.tenant.sub_account_id.clone()), Param::from(kind), Param::from(id)]).await?.iter().map(|r| r.string("id")).collect())
+}
 
 async fn links_of(ctx: &Ctx, api: &ApiImport, wanted: &[(String, String)]) -> Result<HashMap<String, Link>, Error> {
     let mut out = HashMap::new();
@@ -535,16 +673,35 @@ async fn links_of(ctx: &Ctx, api: &ApiImport, wanted: &[(String, String)]) -> Re
     )
     .await?;
     for r in &found {
-        out.insert(format!("{}:{}", r.string("kind"), r.string("source_id")), Link { target_id: r.string("target_id"), made_by: r.str("made_by") });
+        out.insert(format!("{}:{}", r.string("kind"), r.string("source_id")), Link { target_id: r.string("target_id"), merged: ids_in(r.str("merged")), made_by: r.str("made_by"), shared: r.bool("shared").unwrap_or(false), parted: r.bool("parted").unwrap_or(false) });
     }
     Ok(out)
+}
+
+fn written_from(item: &Value) -> Vec<String> {
+    let theirs = field(item, if item["direction"] == "inbound" { "from" } else { "to" });
+    theirs.as_array().unwrap_or(&vec![theirs.clone()]).iter().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+const HOLDERS: &str = "SELECT v.value, v.contact_id::text AS id FROM contact_values v JOIN records r ON r.sub_account_id = v.sub_account_id AND r.account_id = v.account_id AND r.id = v.contact_id AND r.deleted_at IS NULL
+      WHERE v.sub_account_id = $1 AND v.account_id = tenancy.account_id() AND v.kind IN ('email', 'phone') AND v.value = ANY ($2::text[])";
+
+async fn holders_of(ctx: &Ctx, items: &[Value]) -> Result<Vec<(String, String)>, Error> {
+    let raw: Vec<String> = items.iter().flat_map(written_from).collect();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let country = phone_country(db_of(ctx)?, &place_of(&ctx.tenant)?).await?;
+    let kept: Vec<String> = raw.iter().map(|address| normalise_phone(address, Some(&country)).unwrap_or_else(|| to_lower(address))).collect();
+    let found = rows(db_of(ctx)?, HOLDERS, &[Param::from(ctx.tenant.sub_account_id.clone()), Param::array(&kept)]).await?;
+    Ok(raw.iter().zip(&kept).flat_map(|(address, kept)| found.iter().filter(move |r| r.string("value") == *kept).map(move |r| (address.clone(), r.string("id")))).collect())
 }
 
 const KEEP_LINK: &str = "INSERT INTO platform_import_links (sub_account_id, account_id, source, business_id, kind, source_id, target_id, made_by, last_import)
      VALUES ($1, tenancy.account_id(), $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (sub_account_id, account_id, source, business_id, kind, source_id) DO UPDATE
        SET target_id = EXCLUDED.target_id, last_import = EXCLUDED.last_import,
-           made_by = CASE WHEN EXCLUDED.made_by IS NOT NULL THEN EXCLUDED.made_by ELSE platform_import_links.made_by END";
+           made_by = coalesce(EXCLUDED.made_by, CASE WHEN platform_import_links.target_id = EXCLUDED.target_id THEN platform_import_links.made_by END)";
 
 async fn keep_link(ctx: &Ctx, api: &ApiImport, import_id: &str, kind: &str, source_id: &str, target_id: &str, made: bool) -> Result<(), Error> {
     db_of(ctx)?
@@ -580,7 +737,7 @@ impl From<Error> for Fail {
 impl Fail {
     fn message(&self) -> String {
         match self {
-            Self::Refused(error) => error.message.clone(),
+            Self::Refused(error) => why_refused(error),
             Self::Skip(message) => (*message).to_owned(),
             Self::Other(error) => error.to_string(),
         }
@@ -593,8 +750,12 @@ struct Run<'a> {
     api: ApiImport,
     title: &'static str,
     links: HashMap<String, Link>,
-    label: Option<Option<String>>,
+    holders: Vec<(String, String)>,
+    label: Option<Option<Value>>,
     done_status: Option<Option<String>>,
+    field_keys: Option<HashMap<String, String>>,
+    country: Option<Option<String>>,
+    zone: Option<String>,
 }
 
 impl Run<'_> {
@@ -602,11 +763,34 @@ impl Run<'_> {
         note_on(&mut self.api.notes, text);
     }
 
+    fn left_out(&mut self, kind: &str, name: String, why: &str) {
+        let all = &mut self.api.left_out;
+        if let Some(same) = all.iter_mut().find(|l| l.kind == kind && l.name == name) {
+            same.count += 1;
+        } else if all.len() < MAX_LEFT_OUT {
+            all.push(LeftOut { kind: kind.to_owned(), name, count: 1, why: slice(why, 0, Some(500)) });
+        }
+    }
+
+    fn keeps(&mut self, what: &str, here: &Here) {
+        if here.keeps && here.shared {
+            self.note(format!("Some of the {} here are several there: each keeps what it has, and gets from the others only what it lacks.", if what == "Company" { "Companies" } else { "Contacts" }));
+        } else if here.keeps {
+            let n = self.api.kept_here.get(what).and_then(Value::as_i64).unwrap_or(0);
+            self.api.kept_here.insert(what.into(), json!(n + 1));
+        }
+    }
+
     fn linked(&self, kind: &str, source_id: Option<&Value>) -> Option<Link> {
         if matches!(source_id, Some(Value::Null)) {
             return None;
         }
         self.links.get(&format!("{kind}:{}", js_text(source_id))).cloned()
+    }
+
+    fn field_name(&self, key: &str) -> String {
+        let named = self.api.plan.fields.values().find(|f| f.get("key").and_then(Value::as_str) == Some(key));
+        named.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or(key).to_owned()
     }
 
     fn owner(&self, source_user_id: Option<&Value>) -> Option<String> {
@@ -617,6 +801,8 @@ impl Run<'_> {
     }
 
     async fn keep(&self, kind: &str, source_id: &str, target_id: &str, made: bool) -> Result<(), Error> {
+        let brought = self.links.get(&format!("{kind}:{source_id}")).filter(|link| link.target_id == target_id).and_then(|link| link.merged.first());
+        let target_id = brought.map_or(target_id, String::as_str);
         keep_link(self.ctx, &self.api, &self.import_id, kind, source_id, target_id, made).await
     }
 }
@@ -628,26 +814,32 @@ async fn call(ctx: &Ctx, name: &str, input: Value, key: &str) -> Result<Value, F
     }
 }
 
-async fn lenient(run: &mut Run<'_>, name: &str, input: Map<String, Value>, key: &str, what: &str) -> Result<Value, Fail> {
-    match call(run.ctx, name, Value::Object(input.clone()), key).await {
-        Err(Fail::Refused(error)) if error.code == ErrorCode::InvalidInput => {
-            let fields = error.fields.clone().unwrap_or_default();
-            let mut drop: Vec<String> = Vec::new();
-            for f in &fields {
-                let first = f.path.split('.').next().unwrap_or_default().to_owned();
-                if input.contains_key(&first) && LEAVABLE.contains(&first.as_str()) && !drop.contains(&first) {
-                    drop.push(first);
-                }
+async fn lenient(run: &mut Run<'_>, name: &str, mut input: Map<String, Value>, key: &str, what: &str) -> Result<Value, Fail> {
+    let mut tries = 0;
+    loop {
+        let key = if tries == 0 { key.to_owned() } else { format!("{key}-again-{tries}") };
+        let error = match call(run.ctx, name, Value::Object(input.clone()), &key).await {
+            Err(Fail::Refused(error)) if error.code == ErrorCode::InvalidInput => error,
+            other => return other,
+        };
+        let mut dropped = false;
+        for f in error.fields.iter().flatten() {
+            let mut path = f.path.split('.');
+            let first = path.next().unwrap_or_default();
+            let Some((_, label)) = LEAVABLE.iter().find(|(leavable, _)| *leavable == first) else { continue };
+            let label = match (first, input.get_mut(first), path.next()) {
+                ("fields", Some(Value::Object(fields)), Some(field)) => fields.remove(field).map(|_| run.field_name(field)),
+                _ => input.remove(first).map(|_| (*label).to_owned()),
+            };
+            if let Some(label) = label {
+                run.left_out(what, label, &f.message);
+                dropped = true;
             }
-            if drop.is_empty() {
-                return Err(Fail::Refused(error));
-            }
-            let said = fields.first().map_or_else(|| error.message.clone(), |f| f.message.clone());
-            run.note(format!("Some {what} values {} held were left out where we could not take them ({}): {said}", run.title, drop.join(", ")));
-            let rest: Map<String, Value> = input.into_iter().filter(|(k, _)| !drop.contains(k)).collect();
-            call(run.ctx, name, Value::Object(rest), &format!("{key}-again")).await
         }
-        other => other,
+        if !dropped {
+            return Err(Fail::Refused(error));
+        }
+        tries += 1;
     }
 }
 
@@ -655,16 +847,151 @@ fn id_of(data: &Value) -> Result<String, Fail> {
     data.get("id").and_then(Value::as_str).map(str::to_owned).ok_or(Fail::Skip("The module answered no id for it."))
 }
 
-async fn updated(run: &mut Run<'_>, link: Option<&Link>, name: &str, input: Map<String, Value>, key: &str, what: &str) -> Result<bool, Fail> {
-    let Some(link) = link else { return Ok(false) };
-    let mut full = Map::new();
-    full.insert("id".into(), json!(link.target_id));
-    full.extend(input);
-    match lenient(run, name, full, key, what).await {
-        Ok(_) => Ok(true),
-        Err(Fail::Refused(error)) if error.code == ErrorCode::NotFound => Ok(false),
-        Err(other) => Err(other),
+const ERASED: &str = "It was erased here, so it was not brought again.";
+const ERASURES: &str = "SELECT 1 AS erased FROM contact_erasures WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND contact_id = $2::uuid";
+
+async fn erased(run: &Run<'_>, link: &Link) -> Result<bool, Error> {
+    Ok(!rows(db_of(run.ctx)?, ERASURES, &[Param::from(run.ctx.tenant.sub_account_id.clone()), Param::from(link.brought())]).await?.is_empty())
+}
+
+const GONE: Fail = Fail::Skip("It was deleted or merged here, so it was not made again.");
+
+const LAST_WRITERS: &str = "SELECT name, bool_and(imported) AS imported FROM (SELECT DISTINCT ON (l.record_id, v.name) v.name, e.principal_kind = 'import' AS imported
+       FROM activity_log_lines l
+       JOIN activity_log e ON e.account_id = l.account_id AND e.id = l.entry_id
+      CROSS JOIN LATERAL (SELECT coalesce(l.before, '{}') AS before, coalesce(l.after, '{}') AS after) s
+      CROSS JOIN LATERAL (
+        SELECT k AS name, s.before -> k AS was, s.after -> k AS now FROM jsonb_object_keys(s.before || s.after) k
+        UNION ALL
+        SELECT 'fields.' || k, s.before -> 'fields' -> k, s.after -> 'fields' -> k FROM jsonb_object_keys(coalesce(nullif(s.before -> 'fields', 'null'), '{}') || coalesce(nullif(s.after -> 'fields', 'null'), '{}')) k
+        UNION ALL
+        SELECT 'made', NULL, 'true' WHERE l.before IS NULL) v
+      WHERE l.sub_account_id = $1 AND l.account_id = tenancy.account_id() AND l.record_kind = $2 AND l.record_id = ANY ($3::uuid[])
+        AND v.was IS DISTINCT FROM v.now AND NOT (l.before IS NULL AND v.now IN ('null'::jsonb, '\"\"'::jsonb, '[]'::jsonb, '{}'::jsonb))
+      ORDER BY l.record_id, v.name, l.version_after DESC, e.at DESC) last GROUP BY name";
+
+const TAGS_HAD: &str = "WITH had AS (
+        SELECT DISTINCT t.id::uuid AS id FROM activity_log_lines l
+         CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(nullif(l.before -> 'tagIds', 'null'), '[]') || coalesce(nullif(l.after -> 'tagIds', 'null'), '[]')) t(id)
+         WHERE l.sub_account_id = $1 AND l.account_id = tenancy.account_id() AND l.record_id = ANY ($2::uuid[]))
+      SELECT t.name FROM had JOIN tags t ON t.sub_account_id = $1 AND t.account_id = tenancy.account_id() AND t.id = had.id
+      UNION
+      SELECT n.name FROM had
+        JOIN activity_log_lines l ON l.sub_account_id = $1 AND l.account_id = tenancy.account_id() AND l.record_kind = 'tag' AND l.record_id = had.id
+       CROSS JOIN LATERAL (VALUES (l.before ->> 'name'), (l.after ->> 'name')) n(name)
+       WHERE n.name IS NOT NULL";
+
+struct Here {
+    id: String,
+    ids: Vec<String>,
+    now: Value,
+    imported: HashMap<String, bool>,
+    keeps: bool,
+    shared: bool,
+}
+
+fn empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => js_trim(text).is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(parts) => parts.values().all(empty),
+        _ => false,
     }
+}
+
+fn same(now: &Value, given: &Value) -> bool {
+    match (now, given) {
+        (Value::Object(now), Value::Object(given)) => given.iter().all(|(key, value)| same(now.get(key).unwrap_or(&Value::Null), value)),
+        (Value::Array(now), Value::Array(given)) => now.len() == given.len() && now.iter().zip(given).all(|(now, given)| same(now, given)),
+        (Value::Number(now), Value::Number(given)) => now.as_f64() == given.as_f64(),
+        (Value::String(now), Value::String(given)) => js_trim(now) == js_trim(given),
+        _ => now == given || (empty(now) && empty(given)),
+    }
+}
+
+impl Here {
+    fn has(&self, name: &str, value: &Value) -> bool {
+        let now = match name.strip_prefix("fields.") {
+            Some(key) => self.now.get("fields").and_then(|fields| fields.get(key)),
+            None => self.now.get(name),
+        };
+        same(now.unwrap_or(&Value::Null), value)
+    }
+
+    fn takes(&mut self, name: &str, value: &Value) -> bool {
+        if self.has(name, value) {
+            return false;
+        }
+        let takes = self.imported.get(name).copied().filter(|by_import| !(*by_import && self.shared)).unwrap_or_else(|| self.has(name, &Value::Null));
+        self.keeps |= !takes;
+        takes
+    }
+}
+
+async fn here_now(run: &mut Run<'_>, id: &str, merged: &[String], key: &str, what: &str) -> Result<Option<Here>, Fail> {
+    let (kind, get) = match what {
+        "Contact" => ("contact", "contacts.get"),
+        "Company" => ("company", "companies.get"),
+        "Opportunity" => ("opportunity", "opportunities.get"),
+        "Task" => ("task", "tasks.get"),
+        _ => ("note", "records.notes.get"),
+    };
+    let now = match call(run.ctx, get, json!({ "id": id }), &format!("{key}-here")).await {
+        Err(Fail::Refused(error)) if error.code == ErrorCode::NotFound => return Ok(None),
+        now => now?,
+    };
+    let db = db_of(run.ctx)?;
+    if run.field_keys.is_none() {
+        let place = place_of(&run.ctx.tenant).map_err(Error::from)?;
+        run.field_keys = Some(load_fields(db, &place, None, LoadFields::default()).await?.into_iter().map(|def| (def.id, def.key)).collect());
+    }
+    let keys = run.field_keys.as_ref();
+    let ids: Vec<String> = merged.iter().cloned().chain([id.to_owned()]).collect();
+    let written = rows(db, LAST_WRITERS, &[Param::from(run.ctx.tenant.sub_account_id.clone()), Param::from(kind), Param::array(&ids)]).await?;
+    let imported = written.iter().map(|row| {
+        let name = match row.string("name") {
+            name if name == "amountMicros" => "value".to_owned(),
+            name => name.strip_prefix("fields.").and_then(|id| keys?.get(id)).map_or_else(|| name.clone(), |key| format!("fields.{key}")),
+        };
+        (name, row.bool("imported").unwrap_or(false))
+    });
+    Ok(Some(Here { id: id.to_owned(), ids, now, imported: imported.collect(), keeps: false, shared: false }))
+}
+
+async fn refresh(run: &mut Run<'_>, here: &mut Here, name: &str, mut input: Map<String, Value>, key: &str, what: &str) -> Result<(), Fail> {
+    if let Some(Value::Object(fields)) = input.get_mut("fields") {
+        fields.retain(|field, value| here.takes(&format!("fields.{field}"), value));
+    }
+    input.retain(|name, value| if name == "fields" { !empty(value) } else { here.takes(name, value) });
+    if input.is_empty() {
+        return Ok(());
+    }
+    input.insert("id".into(), json!(here.id));
+    here.now = lenient(run, name, input, key, what).await?;
+    Ok(())
+}
+
+async fn updated(run: &mut Run<'_>, link: Option<&Link>, name: &str, input: Map<String, Value>, key: &str, what: &str) -> Result<Option<Here>, Fail> {
+    let Some(link) = link else { return Ok(None) };
+    let Some(mut here) = here_now(run, &link.target_id, &link.merged, key, what).await? else { return Err(GONE) };
+    here.shared = link.shared;
+    refresh(run, &mut here, name, input, key, what).await?;
+    Ok(Some(here))
+}
+
+async fn give_owner(run: &mut Run<'_>, here: &mut Here, owner: Option<&Value>, key: &str, what: &str) -> Result<(), Fail> {
+    let Some(owner) = run.owner(owner).map(Value::String) else { return Ok(()) };
+    if !here.has("ownerId", &Value::Null) || !here.takes("ownerId", &owner) {
+        return Ok(());
+    }
+    let (tool, input) =
+        if what == "Opportunity" { ("opportunities.update", json!({ "id": here.id, "ownerId": owner })) } else { ("records.owner.set", json!({ "recordId": here.id, "ownerId": owner })) };
+    match call(run.ctx, tool, input, &format!("{key}-owner")).await {
+        Err(Fail::Refused(error)) => run.left_out(what, "Owner".to_owned(), &error.message),
+        given => given.map(|_| ())?,
+    }
+    Ok(())
 }
 
 fn is_date_prefix(text: &str) -> bool {
@@ -672,13 +999,14 @@ fn is_date_prefix(text: &str) -> bool {
     b.len() >= 10 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[5..7].iter().all(u8::is_ascii_digit) && b[7] == b'-' && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
-fn field_value(kind: &str, raw: &Value) -> Result<Option<Value>, Error> {
+fn field_value(kind: &str, raw: &Value) -> Option<Value> {
     let text = |v: &Value| -> String {
         match v {
-            Value::String(s) => s.clone(),
+            Value::String(s) => js_trim(s).to_owned(),
             Value::Number(_) | Value::Bool(_) => z::value_string(v),
             Value::Null => String::new(),
-            other => stringify(other),
+            Value::Object(parts) => parts.values().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            Value::Array(_) => stringify(v),
         }
     };
     let items: Vec<String> = match raw {
@@ -686,67 +1014,95 @@ fn field_value(kind: &str, raw: &Value) -> Result<Option<Value>, Error> {
         other => vec![text(other)],
     }
     .into_iter()
-    .filter(|v| !js_trim(v).is_empty())
+    .filter(|v| !v.is_empty())
     .collect();
-    let Some(first) = items.first().cloned() else { return Ok(None) };
-    Ok(match kind {
-        "number" | "money" => {
-            let n = js_number(&first.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect::<String>());
-            n.is_finite().then(|| z::number_value(n))
-        }
-        "checkbox" => Some(Value::Bool(["true", "yes", "1", "on", "checked"].contains(&to_lower(js_trim(&first)).as_str()))),
-        "date" => {
-            if is_date_prefix(&first) {
-                return Ok(Some(json!(first[..10])));
+    let first = items.first()?;
+    Some(match kind {
+        "number" | "money" => raw.as_f64().map_or_else(|| json!(first), z::number_value),
+        "checkbox" => match to_lower(first).as_str() {
+            "true" | "yes" | "1" | "on" | "checked" => json!(true),
+            "false" | "no" | "0" | "off" | "unchecked" => json!(false),
+            _ => json!(first),
+        },
+        "date" | "datetime" => {
+            if kind == "date" && is_date_prefix(first) {
+                return Some(json!(first[..10]));
             }
-            let n = js_number(&first);
-            let at = if n.is_finite() && first.len() >= 10 && first.bytes().all(|b| b.is_ascii_digit()) { Some(n) } else { date_parse(&first).map(|ms| ms as f64) };
-            match at {
-                None => None,
-                Some(at) => Some(json!(slice(&js_iso(at)?, 0, Some(10)))),
-            }
+            let at = if first.len() >= 10 && first.bytes().all(|b| b.is_ascii_digit()) { Some(js_number(first)) } else { date_parse(first).map(|ms| ms as f64) };
+            json!(at.and_then(|at| js_iso(at).ok()).map_or_else(|| first.clone(), |iso| if kind == "date" { slice(&iso, 0, Some(10)) } else if date_read(first).is_some_and(|(_, zoned)| !zoned) { iso.trim_end_matches('Z').to_owned() } else { iso }))
         }
-        "multiple-choice" => Some(json!(items.iter().flat_map(|v| v.split([',', ';'])).map(|v| js_trim(v).to_owned()).filter(|v| !v.is_empty()).collect::<Vec<_>>())),
-        "single-choice" => Some(json!(js_trim(&first))),
-        _ => Some(json!(slice(&items.join(", "), 0, Some(10_000)))),
+        "multiple-choice" if raw.is_array() => json!(items),
+        "single-choice" | "multiple-choice" => json!(first),
+        "link" if !first.contains("://") => json!(format!("https://{first}")),
+        _ => json!(written(&items.join(", ")).unwrap_or_else(|_| items.join(", "))),
     })
 }
 
-fn fields_of(api: &ApiImport, values: Option<&Value>, object: &str) -> Result<Option<Value>, Error> {
+fn fields_of(run: &mut Run<'_>, values: Option<&Value>, object: &str) -> Option<Value> {
     let mut out = Map::new();
     if let Some(Value::Object(values)) = values {
         for source_id in js_keys(values) {
-            let Some(target) = api.plan.fields.get(source_id).filter(|t| truthy(t)) else { continue };
+            let Some(target) = run.api.plan.fields.get(source_id).filter(|t| truthy(t)).cloned() else { continue };
             if target.get("object").and_then(Value::as_str) != Some(object) {
                 continue;
             }
-            if let Some(value) = field_value(target.get("type").and_then(Value::as_str).unwrap_or_default(), &values[source_id])? {
+            if present(&target, "key").is_none() {
+                let what = if object == "opportunity" { "Opportunity" } else if object == "company" { "Company" } else { "Contact" };
+                run.left_out(what, js_text(target.get("name")), &format!("A {} field of this type has no match here.", run.title));
+                continue;
+            }
+            if let Some(value) = field_value(target.get("type").and_then(Value::as_str).unwrap_or_default(), &values[source_id]) {
                 out.insert(js_text(target.get("key")), value);
             }
         }
     }
-    Ok((!out.is_empty()).then_some(Value::Object(out)))
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
-fn address_of(a: Option<&Value>) -> Option<Value> {
-    let a = a.filter(|a| !a.is_null())?;
-    if matches!(a.get("line1"), Some(Value::Null)) || matches!(a.get("country"), Some(Value::Null)) {
-        return None;
-    }
-    let mut out = Map::new();
-    out.insert("lines".into(), json!([field(a, "line1")]));
-    out.insert("city".into(), present(a, "city").unwrap_or_else(|| json!("")));
-    for key in ["region", "postalCode", "country"] {
-        if let Some(value) = a.get(key) {
-            out.insert(key.into(), value.clone());
+async fn address_of(run: &mut Run<'_>, a: Option<&Value>) -> Result<Option<Value>, Fail> {
+    let Some(a) = a.filter(|a| !a.is_null()) else { return Ok(None) };
+    let Some(line) = present(a, "line1") else {
+        if present(a, "region").or(present(a, "postalCode")).is_some() {
+            run.left_out("Contact", "Address".to_owned(), "It has no street.");
         }
+        return Ok(None);
+    };
+    if run.country.is_none() {
+        run.country = Some(place_country(db_of(run.ctx)?, &place_of(&run.ctx.tenant).map_err(Error::from)?).await?);
     }
-    Some(Value::Object(out))
+    let Some(country) = present(a, "country").or_else(|| run.country.clone().flatten().map(Value::String)) else {
+        run.left_out("Contact", "Address".to_owned(), "It names no country, and none is set in Business profile.");
+        return Ok(None);
+    };
+    Ok(Some(json!({ "lines": [line], "city": present(a, "city").unwrap_or_else(|| json!("")), "region": field(a, "region"), "postalCode": field(a, "postalCode"), "country": country })))
+}
+
+async fn closed_on(run: &mut Run<'_>, o: &Value) -> Result<Option<Value>, Fail> {
+    let at = o.get("closedAt").and_then(Value::as_str).and_then(date_parse);
+    let Some(at) = at.filter(|_| matches!(o.get("status").and_then(Value::as_str), Some("won" | "lost"))) else { return Ok(None) };
+    if run.zone.is_none() {
+        run.zone = Some(place_zone(db_of(run.ctx)?, &place_of(&run.ctx.tenant).map_err(Error::from)?).await?);
+    }
+    Ok(run.zone.as_deref().map(|zone| json!(date_of(at, zone).into_string())))
+}
+
+const STANDS_FOR: &str = "SELECT 1 AS taken FROM platform_import_links
+      WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND source = $2 AND business_id = $3 AND kind = 'company' AND target_id = ANY ($4::text[]) LIMIT 1";
+
+async fn company_with(run: &mut Run<'_>, domain: &Value, key: &str) -> Result<Option<Here>, Fail> {
+    let found = call(run.ctx, "companies.list", json!({ "filter": { "field": "domain", "op": "is", "value": domain }, "limit": 1 }), &format!("{key}-find")).await?;
+    let Some(held) = list_of(found.get("companies")).first().map(|first| js_text(first.get("id"))) else { return Ok(None) };
+    let who = [Param::from(run.ctx.tenant.sub_account_id.clone()), Param::from(run.api.source_name.as_str()), Param::from(run.api.business_id()), Param::array(&merged_into(run.ctx, "company", &held).await?)];
+    if !rows(db_of(run.ctx)?, STANDS_FOR, &who).await?.is_empty() {
+        return Ok(None);
+    }
+    Ok(here_now(run, &held, &[], key, "Company").await?.map(|here| Here { shared: true, ..here }))
 }
 
 async fn write_company(run: &mut Run<'_>, c: &Value) -> Result<&'static str, Fail> {
     let cid = js_text(c.get("id"));
     let address = c.get("address").filter(|a| truthy(a));
+    let fields = fields_of(run, c.get("fields"), "company");
     let values = defined(vec![
         ("name", c.get("name").cloned()),
         ("domain", present(c, "domain")),
@@ -764,41 +1120,38 @@ async fn write_company(run: &mut Run<'_>, c: &Value) -> Result<&'static str, Fai
                 ]))
             }),
         ),
-        ("fields", fields_of(&run.api, c.get("fields"), "company")?),
+        ("fields", fields),
     ]);
     let link = run.linked("company", c.get("id"));
-    if updated(run, link.as_ref(), "companies.update", values.clone(), &format!("company-{cid}"), "Company").await? {
-        run.keep("company", &cid, link.as_ref().map_or("", |l| l.target_id.as_str()), false).await?;
+    let mut here = updated(run, link.as_ref(), "companies.update", values.clone(), &format!("company-{cid}"), "Company").await?;
+    if here.is_none()
+        && let Some(domain) = present(c, "domain")
+    {
+        here = company_with(run, &domain, &format!("company-{cid}-matched")).await?;
+        if let Some(here) = &mut here {
+            refresh(run, here, "companies.update", values.clone(), &format!("company-{cid}-matched"), "Company").await?;
+        }
+    }
+    if let Some(mut here) = here {
+        give_owner(run, &mut here, c.get("ownerId"), &format!("company-{cid}"), "Company").await?;
+        if link.is_some() {
+            run.keeps("Company", &here);
+        }
+        run.keep("company", &cid, &here.id, false).await?;
+        run.links.insert(format!("company:{cid}"), Link { target_id: here.id, ..Link::default() });
         return Ok("updated");
     }
-    let mut input = values.clone();
+    let mut input = values;
     input.extend(defined(vec![("ownerId", run.owner(c.get("ownerId")).map(Value::String))]));
-    let attempt: Result<&'static str, Fail> = async {
-        let made = lenient(run, "companies.create", input, &format!("company-{cid}-new"), "Company").await?;
-        let id = id_of(&made)?;
-        run.keep("company", &cid, &id, true).await?;
-        let made_by = Some(run.import_id.clone());
-        run.links.insert(format!("company:{cid}"), Link { target_id: id, made_by });
-        Ok("made")
-    }
-    .await;
-    match attempt {
-        Err(Fail::Refused(error))
-            if error.code == ErrorCode::InvalidInput && error.fields.as_ref().is_some_and(|f| f.iter().any(|f| f.path == "domain")) && values.contains_key("domain") =>
-        {
-            let filter = json!({ "field": "domain", "op": "is", "value": present(c, "domain").unwrap_or_else(|| json!("")) });
-            let found = call(run.ctx, "companies.list", json!({ "filter": filter, "limit": 1 }), &format!("company-{cid}-find")).await?;
-            let Some(first) = list_of(found.get("companies")).first().filter(|f| truthy(f)) else { return Err(Fail::Refused(error)) };
-            let first_id = js_text(first.get("id"));
-            run.keep("company", &cid, &first_id, false).await?;
-            run.links.insert(format!("company:{cid}"), Link { target_id: first_id, made_by: None });
-            Ok("updated")
-        }
-        other => other,
-    }
+    let made = lenient(run, "companies.create", input, &format!("company-{cid}-new"), "Company").await?;
+    let id = id_of(&made)?;
+    run.keep("company", &cid, &id, true).await?;
+    let made_by = Some(run.import_id.clone());
+    run.links.insert(format!("company:{cid}"), Link { target_id: id, made_by, ..Link::default() });
+    Ok("made")
 }
 
-async fn contact_holding(run: &Run<'_>, c: &Value, cid: &str) -> Result<Option<String>, Fail> {
+async fn contact_holding(run: &mut Run<'_>, c: &Value, cid: &str) -> Result<Option<String>, Fail> {
     let mut any = Vec::new();
     if let Some(email) = c.get("email").filter(|e| truthy(e)) {
         any.push(json!({ "field": "email", "op": "is", "value": to_lower(email.as_str().unwrap_or_default()) }));
@@ -809,33 +1162,118 @@ async fn contact_holding(run: &Run<'_>, c: &Value, cid: &str) -> Result<Option<S
     if any.is_empty() {
         return Ok(None);
     }
-    let listed = call(run.ctx, "contacts.list", json!({ "filter": { "any": any }, "limit": 1, "count": false }), &format!("contact-{cid}-find")).await?;
-    Ok(list_of(listed.get("contacts")).first().and_then(|c| c.get("id")).and_then(Value::as_str).map(str::to_owned))
+    let listed = call(run.ctx, "contacts.list", json!({ "filter": { "any": any }, "limit": 20, "count": false }), &format!("contact-{cid}-find")).await?;
+    let holders = list_of(listed.get("contacts"));
+    let digits = |v: Option<&Value>| js_text(v).chars().filter(char::is_ascii_digit).collect::<String>();
+    let phone = digits(present(c, "phone").as_ref());
+    let phone = phone.trim_start_matches('0');
+    let email = lower(c.get("email"));
+    let theirs = holders.iter().find(|h| h.get("email").is_some_and(truthy) && lower(h.get("email")) == email);
+    let name_of = |of: &Value| ["firstName", "lastName"].iter().filter_map(|part| of.get(*part).and_then(Value::as_str)).collect::<Vec<_>>().join(" ");
+    let named: Vec<(String, String)> = holders.iter().map(|h| (js_text(h.get("id")), name_of(h))).collect();
+    if let Some(held) = theirs.map(|h| js_text(h.get("id"))).or_else(|| person_named(&name_of(c), &named).cloned()) {
+        return Ok(Some(held));
+    }
+    for id in holders.iter().filter_map(|h| h.get("id").and_then(Value::as_str)) {
+        let key = format!("contact-{cid}-of-{id}");
+        let Some(here) = here_now(run, id, &[], &key, "Contact").await? else { continue };
+        for (more, name) in [("emails", "A second email"), ("phones", "A second phone")] {
+            let held = list_of(here.now.get(more));
+            let theirs = |h: &&Value| !h.get("primary").is_some_and(truthy) && if more == "emails" { lower(h.get("value")) == email } else { !phone.is_empty() && digits(h.get("value")).ends_with(phone) };
+            let by_import = here.imported.get(more).copied().unwrap_or_else(|| run.links.values().any(|link| link.target_id == id && link.made_by.as_deref() == Some(&run.import_id)));
+            if !by_import || !held.iter().any(|h| theirs(&h)) {
+                continue;
+            }
+            let rest: Vec<Value> = held.iter().filter(|h| !theirs(h)).map(listed_address).collect();
+            call(run.ctx, "contacts.update", json!({ "id": id, more: rest }), &format!("{key}-{more}")).await?;
+            run.left_out("Contact", name.to_owned(), ANOTHERS);
+        }
+    }
+    Ok(None)
 }
 
-async fn link_company(run: &mut Run<'_>, contact_id: &str, c: &Value, cid: &str) -> Result<(), Fail> {
-    let Some(company) = run.linked("company", c.get("companyId")) else { return Ok(()) };
+const LINKED_TO: &str = "SELECT l.id, r.id AS company, coalesce((SELECT bool_and(e.principal_kind = 'import') FROM activity_log_lines x JOIN activity_log e ON e.account_id = x.account_id AND e.id = x.entry_id
+             WHERE x.sub_account_id = l.sub_account_id AND x.account_id = l.account_id AND x.record_kind = 'link' AND x.record_id = l.id), false)
+          AND EXISTS (SELECT 1 FROM platform_import_links p WHERE p.sub_account_id = l.sub_account_id AND p.account_id = l.account_id
+             AND p.source = $3 AND p.business_id = $4 AND p.kind = 'company' AND p.target_id = r.id::text)
+          AND 1 = (SELECT count(*) FROM platform_import_links p WHERE p.sub_account_id = l.sub_account_id AND p.account_id = l.account_id AND p.kind = 'contact' AND p.target_id = ANY ($5::text[]))
+          AND NOT EXISTS (SELECT 1 FROM company_settings s JOIN companies f ON f.sub_account_id = s.sub_account_id AND f.account_id = s.account_id JOIN contacts c ON c.sub_account_id = s.sub_account_id AND c.account_id = s.account_id
+             WHERE s.sub_account_id = l.sub_account_id AND s.account_id = l.account_id AND s.auto_link AND f.id = r.id AND c.id = $2::uuid AND f.domain = split_part(lower(c.email), '@', 2)) AS ours
+       FROM record_links l
+       JOIN records r ON r.sub_account_id = l.sub_account_id AND r.account_id = l.account_id AND r.kind = 'company' AND r.id IN (l.from_id, l.to_id)
+      WHERE l.sub_account_id = $1 AND l.account_id = tenancy.account_id() AND l.deleted_at IS NULL AND (l.from_id = $2::uuid OR l.to_id = $2::uuid)";
+
+const MAY_LINK: &str = "SELECT 1 AS may FROM records r WHERE r.sub_account_id = $1 AND r.account_id = tenancy.account_id() AND r.id = $3::uuid AND r.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM record_links l
+          LEFT JOIN LATERAL (SELECT e.principal_kind FROM activity_log_lines x JOIN activity_log e ON e.account_id = x.account_id AND e.id = x.entry_id
+             WHERE x.sub_account_id = l.sub_account_id AND x.account_id = l.account_id AND x.record_kind = 'link' AND x.record_id = l.id ORDER BY x.version_after DESC LIMIT 1) last ON true
+          WHERE l.sub_account_id = r.sub_account_id AND l.account_id = r.account_id AND l.deleted_at IS NOT NULL
+            AND ((l.from_id = $2::uuid AND l.to_id = r.id) OR (l.to_id = $2::uuid AND l.from_id = r.id)) AND last.principal_kind IS DISTINCT FROM 'import')";
+
+async fn link_companies(run: &mut Run<'_>, contact_id: &str, is_new: bool, c: &Value, cid: &str) -> Result<(), Fail> {
+    let there: Vec<String> = list_of(c.get("companyIds")).iter().filter_map(|id| run.linked("company", Some(id))).map(|company| company.target_id).collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    let here = || vec![Param::from(run.ctx.tenant.sub_account_id.clone()), Param::from(contact_id)];
+    let (mut linked, mut left) = (Vec::new(), Vec::new());
+    if !is_new {
+        let of_source = vec![Param::from(run.api.source_name.as_str()), Param::from(run.api.business_id()), Param::array(&merged_into(run.ctx, "contact", contact_id).await?)];
+        for link in rows(db_of(run.ctx)?, LINKED_TO, &[here(), of_source].concat()).await? {
+            if link.bool("ours") == Some(true) && !there.contains(&link.string("company")) {
+                left.push(link.string("id"));
+            }
+            linked.push(link.string("company"));
+        }
+    }
+    let mut missing = Vec::new();
+    for company in there {
+        if linked.contains(&company) || missing.contains(&company) {
+            continue;
+        }
+        if rows(db_of(run.ctx)?, MAY_LINK, &[here(), vec![Param::from(company.as_str())]].concat()).await?.is_empty() {
+            left.clear();
+        } else {
+            missing.push(company);
+        }
+    }
+    if missing.is_empty() && left.is_empty() {
+        return Ok(());
+    }
     if run.label.is_none() {
         let settings = call(run.ctx, "companies.settings.get", json!({}), "company-settings").await.unwrap_or_else(|_| json!({}));
-        let chosen = settings.get("linkLabelId").and_then(Value::as_str).map(str::to_owned);
         let listed = call(run.ctx, "records.link-labels.list", json!({}), "link-labels").await?;
         let labels: Vec<&Value> = list_of(listed.get("labels")).iter().filter(|l| company_contact(l)).collect();
-        let pick = |found: Option<&&Value>| found.and_then(|l| l.get("id")).and_then(Value::as_str).map(str::to_owned);
-        let label = chosen
-            .as_deref()
-            .and_then(|chosen| pick(labels.iter().find(|l| l.get("id").and_then(Value::as_str) == Some(chosen))))
-            .or_else(|| pick(labels.iter().find(|l| l.get("automatic").is_some_and(truthy))))
-            .or_else(|| pick(labels.first()));
-        run.label = Some(label);
+        let chosen = settings.get("linkLabelId").filter(|id| !id.is_null());
+        let label = labels.iter().find(|l| chosen.is_some() && l.get("id") == chosen).or_else(|| labels.iter().find(|l| l.get("automatic").is_some_and(truthy))).or(labels.first());
+        run.label = Some(label.map(|l| (*l).clone()));
     }
     let Some(Some(label)) = run.label.clone() else {
         run.note("Contacts were not linked to their Companies: add a link label between Contacts and Companies, then start the import again.".to_owned());
         return Ok(());
     };
-    match call(run.ctx, "records.links.add", json!({ "fromId": contact_id, "toId": company.target_id, "labelId": label }), &format!("contact-{cid}-company")).await {
-        Ok(_) | Err(Fail::Refused(_)) => Ok(()),
-        Err(other) => Err(other),
+    let many = |kind: &str| label.get(if label.get("fromKind").and_then(Value::as_str) == Some(kind) { "fromMany" } else { "toMany" }).is_some_and(truthy);
+    if !many("contact") && many("company") && !missing.is_empty() {
+        unlink(run, cid, std::mem::take(&mut left)).await?;
     }
+    for company in missing {
+        match call(run.ctx, "records.links.add", json!({ "fromId": contact_id, "toId": company, "labelId": label.get("id") }), &format!("contact-{cid}-company-{company}")).await {
+            Ok(_) => {}
+            Err(Fail::Refused(error)) => {
+                run.left_out("Contact", "Company".to_owned(), &error.fields.iter().flatten().next().map_or(error.message.clone(), |f| f.message.clone()));
+                left.clear();
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    unlink(run, cid, left).await
+}
+
+async fn unlink(run: &Run<'_>, cid: &str, links: Vec<String>) -> Result<(), Fail> {
+    for id in links {
+        call(run.ctx, "records.links.remove", json!({ "id": id }), &format!("contact-{cid}-company-left-{id}")).await?;
+    }
+    Ok(())
 }
 
 fn dnd_channels(item: &Value) -> Vec<String> {
@@ -846,45 +1284,228 @@ fn dnd_channels(item: &Value) -> Vec<String> {
     list_of(dnd.and_then(|d| d.get("channels"))).iter().map(z::value_string).collect()
 }
 
+fn dnd_groups(channel: &str) -> Vec<&str> {
+    match channel {
+        "all" => vec!["sms", "email", "calls", "whatsapp", "social"],
+        "call" => vec!["calls"],
+        "sms" | "email" | "whatsapp" => vec![channel],
+        _ => vec!["social"],
+    }
+}
+
+async fn keep_opt_outs(run: &mut Run<'_>, c: &Value, cid: &str, contact_id: Option<&str>, is_new: bool) -> Result<(), Fail> {
+    let stops: Vec<String> = dnd_channels(c).into_iter().filter(|stop| is_new || !run.links.contains_key(&format!("consent:{cid}:{stop}"))).collect();
+    if stops.is_empty() {
+        return Ok(());
+    }
+    let here = match contact_id {
+        Some(id) => call(run.ctx, "contacts.get", json!({ "id": id }), &format!("contact-{cid}-dnd")).await?,
+        None => Value::Null,
+    };
+    let held = |one: &str, more: &str, address: &Value| here.get(one) == Some(address) || list_of(here.get(more)).iter().any(|v| v.get("value") == Some(address));
+    let elsewhere = |one: &str, more: &str| -> Vec<Value> { addresses_of(c, one, more).iter().filter_map(|a| present(a, "value")).filter(|a| !held(one, more, a)).collect() };
+    let (emails, phones) = (elsewhere("email", "emails"), elsewhere("phone", "phones"));
+    for stop in stops {
+        let (channel, purpose) = stop.split_once(':').map_or((&*stop, None), |(channel, purpose)| (channel, Some(purpose)));
+        let mut kept = None;
+        let mut refused = None;
+        let mut whose: Vec<(&str, Value)> = contact_id.map(|id| ("contactId", json!(id))).into_iter().collect();
+        if matches!(channel, "all" | "email") {
+            whose.extend(emails.iter().map(|e| ("destination", json!({ "email": e }))));
+        }
+        if matches!(channel, "all" | "sms" | "call" | "whatsapp") {
+            whose.extend(phones.iter().map(|p| ("destination", json!({ "phone": p }))));
+        }
+        for (i, (whose, who)) in whose.into_iter().enumerate() {
+            let mut input = defined(vec![("channel", (channel != "all").then(|| json!(channel))), ("purpose", purpose.map(|p| json!(p)))]);
+            input.insert(whose.into(), who);
+            input.insert("method".into(), json!("import"));
+            input.insert("note".into(), json!(format!("Do Not Disturb in {}, brought by an import", run.title)));
+            match call(run.ctx, "consent.withdraw", Value::Object(input), &format!("contact-{cid}-dnd-{stop}-{i}")).await {
+                Ok(done) => kept = Some(done.get("entry").and_then(|e| e.get("id")).and_then(Value::as_str).unwrap_or_default().to_owned()),
+                Err(Fail::Refused(error)) => refused = Some(error),
+                Err(other) => return Err(other),
+            }
+        }
+        if let (None, None, Some(id)) = (&kept, purpose, contact_id) {
+            match call(run.ctx, "contacts.dnd.set", json!({ "id": id, "channels": dnd_groups(channel), "on": true }), &format!("contact-{cid}-dnd-{stop}-here")).await {
+                Ok(_) => kept = Some(id.to_owned()),
+                Err(Fail::Refused(error)) => refused = Some(error),
+                Err(other) => return Err(other),
+            }
+        }
+        if let Some(entry) = kept {
+            run.keep("consent", &format!("{cid}:{stop}"), &entry, false).await?;
+            run.links.insert(format!("consent:{cid}:{stop}"), Link { target_id: entry, ..Link::default() });
+        } else if let Some(error) = refused {
+            run.note(format!("A Do Not Disturb {} recorded could not be kept: {}", run.title, error.message));
+        }
+    }
+    Ok(())
+}
+
+fn addresses_of(c: &Value, one: &str, more: &str) -> Vec<Value> {
+    let first = present(c, one).map(|value| json!({ "value": value }));
+    let shown = |a: Value| match a.get("value") {
+        Some(Value::String(email)) if one == "email" => json!({ "value": to_lower(js_trim(email)) }),
+        _ => a,
+    };
+    first.into_iter().chain(list_of(c.get(more)).iter().cloned()).map(shown).collect()
+}
+
+const ANOTHERS: &str = "It is another Contact's.";
+
+fn listed_address(held: &Value) -> Value {
+    json!({ "value": field(held, "value"), "label": field(held, "label"), "primary": held.get("primary").is_some_and(truthy) })
+}
+
+async fn add_addresses(run: &mut Run<'_>, c: &Value, here: &mut Here, key: &str) -> Result<(), Fail> {
+    for (one, more, name) in [("email", "emails", "A second email"), ("phone", "phones", "A second phone")] {
+        let mut held: Vec<Value> = list_of(here.now.get(more)).to_vec();
+        for (i, address) in addresses_of(c, one, more).into_iter().enumerate() {
+            if held.iter().any(|h| h.get("value") == address.get("value")) {
+                continue;
+            }
+            if here.shared || here.imported.get(more) == Some(&false) {
+                here.keeps = true;
+                break;
+            }
+            let whose = json!({ "filter": { "field": one, "op": "is", "value": address.get("value") }, "limit": 2, "count": false });
+            let whose = match call(run.ctx, "contacts.list", whose, &format!("{key}-{more}-{i}-whose")).await {
+                Err(Fail::Refused(_)) => Value::Null,
+                whose => whose?,
+            };
+            if list_of(whose.get("contacts")).iter().any(|h| h.get("id").and_then(Value::as_str) != Some(&here.id)) {
+                run.left_out("Contact", name.to_owned(), ANOTHERS);
+                continue;
+            }
+            let list: Vec<Value> = held.iter().map(listed_address).chain([address]).collect();
+            match call(run.ctx, "contacts.update", json!({ "id": here.id, more: list }), &format!("{key}-{more}-{i}")).await {
+                Ok(saved) => held = list_of(saved.get(more)).to_vec(),
+                Err(Fail::Refused(error)) => {
+                    let why = error.fields.iter().flatten().next().map_or(&error.message, |f| &f.message);
+                    run.left_out("Contact", name.to_owned(), why);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn write_contact(run: &mut Run<'_>, c: &Value) -> Result<&'static str, Fail> {
     let cid = js_text(c.get("id"));
-    let fields = fields_of(&run.api, c.get("fields"), "contact")?;
+    let before = run.linked("contact", c.get("id")).map(|link| link.target_id);
+    let brought = bring_contact(run, c, &cid).await;
+    if !matches!(brought, Err(Fail::Other(_))) {
+        let id = brought.as_ref().ok().map(|(id, _)| id.as_str());
+        let is_new = id.is_some() && id != before.as_deref();
+        keep_opt_outs(run, c, &cid, id, is_new).await?;
+    }
+    brought.map(|(_, outcome)| outcome)
+}
+
+async fn new_tags(run: &Run<'_>, here: &mut Here, tags: Vec<Value>) -> Result<Vec<Value>, Fail> {
+    let names = |tags: &[Value]| tags.iter().map(|tag| lower(tag.get("name").or(Some(tag)))).collect::<HashSet<_>>();
+    let on = names(list_of(here.now.get("tags")));
+    let mut off: Vec<Value> = tags.into_iter().filter(|tag| !on.contains(&lower(Some(tag)))).collect();
+    if off.is_empty() {
+        return Ok(off);
+    }
+    let sought = off.len();
+    if here.imported.contains_key("made") {
+        let had = rows(db_of(run.ctx)?, TAGS_HAD, &[Param::from(run.ctx.tenant.sub_account_id.clone()), Param::array(&here.ids)]).await?;
+        let had: HashSet<String> = had.iter().map(|row| to_lower(&row.string("name"))).collect();
+        off.retain(|tag| !had.contains(&lower(Some(tag))));
+    } else {
+        off.clear();
+    }
+    here.keeps |= off.len() < sought;
+    Ok(off)
+}
+
+async fn is_somebody_there(run: &Run<'_>, id: &str) -> Result<bool, Error> {
+    let linked = "SELECT 1 AS linked FROM platform_import_links WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND kind = 'contact' AND target_id = ANY ($2::text[]) LIMIT 1";
+    Ok(!rows(db_of(run.ctx)?, linked, &[Param::from(run.ctx.tenant.sub_account_id.clone()), Param::array(&merged_into(run.ctx, "contact", id).await?)]).await?.is_empty())
+}
+
+async fn bring_contact(run: &mut Run<'_>, c: &Value, cid: &str) -> Result<(String, &'static str), Fail> {
+    let fields = fields_of(run, c.get("fields"), "contact");
+    let address = address_of(run, c.get("address")).await?;
+    let zone = present(c, "timeZone").map(|zone| js_text(Some(&zone)));
+    let time_zone = zone.as_deref().filter(|zone| is_full_time_zone_name(zone)).and_then(time_zone_named);
+    if let (Some(zone), None) = (&zone, time_zone) {
+        run.left_out("Contact", "Time zone".to_owned(), &format!("\"{zone}\" is not a time zone."));
+    }
     let own = defined(vec![
         ("firstName", present(c, "firstName")),
         ("lastName", present(c, "lastName")),
         ("companyName", present(c, "companyName")),
         ("city", c.get("address").and_then(|a| present(a, "city"))),
-        ("address", address_of(c.get("address"))),
+        ("address", address),
         ("dateOfBirth", present(c, "dateOfBirth")),
-        ("timeZone", present(c, "timeZone")),
+        ("timeZone", time_zone.map(|zone| json!(zone))),
+        ("type", present(c, "type").filter(|kind| kind == "customer")),
         ("fields", fields),
     ]);
     let reach = defined(vec![("email", c.get("email").and_then(Value::as_str).map(|e| json!(to_lower(e)))), ("phone", present(c, "phone"))]);
     let link = run.linked("contact", c.get("id"));
     let mut outcome = "updated";
     let mut is_new = false;
+    let mut here = match &link {
+        Some(link) => here_now(run, &link.target_id, &link.merged, &format!("contact-{cid}"), "Contact").await?,
+        None => None,
+    };
     let mut update = own.clone();
-    if link.as_ref().is_some_and(|l| l.made_by.as_deref().is_some_and(|m| !m.is_empty())) {
+    let mut shared = link.as_ref().is_some_and(|link| link.shared);
+    let mut held = None;
+    if here.is_none() {
+        if let Some(link) = &link
+            && erased(run, link).await?
+        {
+            return Err(Fail::Skip(ERASED));
+        }
+        held = contact_holding(run, c, cid).await?;
+        if let Some(id) = &held
+            && (link.is_some() || is_somebody_there(run, id).await?)
+        {
+            here = here_now(run, id, &[], &format!("contact-{cid}-merged"), "Contact").await?;
+            shared = true;
+        }
+        if link.is_some() && here.is_none() {
+            return Err(GONE);
+        }
+    } else if link.as_ref().and_then(|link| link.made_by.as_deref()).is_some_and(|m| !m.is_empty()) {
         update.extend(reach.clone());
     }
-    let mut id: Option<String> = None;
-    if updated(run, link.as_ref(), "contacts.update", update, &format!("contact-{cid}"), "Contact").await? {
-        id = link.as_ref().map(|l| l.target_id.clone());
+    if let Some(here) = &mut here {
+        here.shared = shared;
+        refresh(run, here, "contacts.update", update, &format!("contact-{cid}"), "Contact").await?;
     }
-    let tags = list_of(c.get("tags"));
-    let id = match id {
-        Some(id) => {
-            run.keep("contact", &cid, &id, false).await?;
-            id
+    let mut tags = list_of(c.get("tags")).to_vec();
+    let id = match &mut here {
+        Some(here) => {
+            if link.is_some() {
+                tags = new_tags(run, here, tags).await?;
+            }
+            give_owner(run, here, c.get("ownerId"), &format!("contact-{cid}"), "Contact").await?;
+            add_addresses(run, c, here, &format!("contact-{cid}")).await?;
+            run.keeps("Contact", here);
+            run.keep("contact", cid, &here.id, false).await?;
+            run.links.insert(format!("contact:{cid}"), Link { target_id: here.id.clone(), ..Link::default() });
+            here.id.clone()
         }
         None => {
-            let id = match contact_holding(run, c, &cid).await? {
+            let id = match held {
                 Some(held) => {
                     let mut input = Map::new();
                     input.insert("id".into(), json!(held));
                     input.extend(own.clone());
-                    lenient(run, "contacts.update", input, &format!("contact-{cid}-matched"), "Contact").await?;
-                    run.keep("contact", &cid, &held, false).await?;
+                    let now = lenient(run, "contacts.update", input, &format!("contact-{cid}-matched"), "Contact").await?;
+                    let mut here = Here { id: held.clone(), ids: Vec::new(), now, imported: HashMap::new(), keeps: false, shared: false };
+                    give_owner(run, &mut here, c.get("ownerId"), &format!("contact-{cid}"), "Contact").await?;
+                    add_addresses(run, c, &mut here, &format!("contact-{cid}")).await?;
+                    run.keep("contact", cid, &held, false).await?;
                     held
                 }
                 None => {
@@ -893,57 +1514,28 @@ async fn write_contact(run: &mut Run<'_>, c: &Value) -> Result<&'static str, Fai
                     input.extend(defined(vec![
                         ("ownerId", run.owner(c.get("ownerId")).map(Value::String)),
                         ("source", Some(present(c, "source").unwrap_or_else(|| json!(format!("{} import", run.title))))),
-                        ("tags", (!tags.is_empty()).then(|| Value::Array(tags.to_vec()))),
+                        ("tags", (!tags.is_empty()).then(|| Value::Array(tags.clone()))),
+                        ("attribution", Some(json!({ "via": "import" }))),
                     ]));
                     let made = lenient(run, "contacts.create", input, &format!("contact-{cid}-new"), "Contact").await?;
                     let id = id_of(&made)?;
+                    add_addresses(run, c, &mut Here { id: id.clone(), ids: Vec::new(), now: made, imported: HashMap::new(), keeps: false, shared: false }, &format!("contact-{cid}")).await?;
                     outcome = "made";
                     is_new = true;
-                    run.keep("contact", &cid, &id, true).await?;
+                    run.keep("contact", cid, &id, true).await?;
                     id
                 }
             };
             let made_by = if is_new { Some(run.import_id.clone()) } else { None };
-            run.links.insert(format!("contact:{cid}"), Link { target_id: id.clone(), made_by });
+            run.links.insert(format!("contact:{cid}"), Link { target_id: id.clone(), made_by, ..Link::default() });
             id
         }
     };
     if !is_new && !tags.is_empty() {
         call(run.ctx, "records.tags.add", json!({ "recordId": id, "tags": tags }), &format!("contact-{cid}-tags")).await?;
     }
-    for channel in dnd_channels(c) {
-        let key = format!("{cid}:{channel}");
-        if run.links.contains_key(&format!("consent:{key}")) {
-            continue;
-        }
-        let mut input = Map::new();
-        input.insert("contactId".into(), json!(id));
-        if channel != "all" {
-            input.insert("channel".into(), json!(channel));
-        }
-        input.insert("method".into(), json!("import"));
-        input.insert("note".into(), json!(format!("Do Not Disturb in {}, brought by an import", run.title)));
-        let attempt: Result<(), Fail> = async {
-            let done = call(run.ctx, "consent.withdraw", Value::Object(input), &format!("contact-{cid}-dnd-{channel}")).await?;
-            let entry = done.get("entry").and_then(|e| e.get("id")).and_then(Value::as_str).map(str::to_owned);
-            run.keep("consent", &key, entry.as_deref().unwrap_or(&id), false).await?;
-            run.links.insert(format!("consent:{key}"), Link { target_id: id.clone(), made_by: None });
-            Ok(())
-        }
-        .await;
-        match attempt {
-            Ok(()) => {}
-            Err(Fail::Refused(error)) => {
-                let lacks = if channel == "email" { "email" } else { "phone" };
-                run.note(format!("A Do Not Disturb {} recorded could not be kept for a Contact with no {lacks}: {}", run.title, error.message));
-            }
-            Err(other) => return Err(other),
-        }
-    }
-    if !matches!(c.get("companyId"), Some(Value::Null)) && (is_new || link.is_none()) {
-        link_company(run, &id, c, &cid).await?;
-    }
-    Ok(outcome)
+    link_companies(run, &id, is_new, c, cid).await?;
+    Ok((id, outcome))
 }
 
 async fn write_opportunity(run: &mut Run<'_>, o: &Value) -> Result<&'static str, Fail> {
@@ -961,47 +1553,56 @@ async fn write_opportunity(run: &mut Run<'_>, o: &Value) -> Result<&'static str,
         Some(Value::Null) => None,
         given => Some(json!({ "amountMicros": z::number_value(js_round(given.and_then(Value::as_f64).unwrap_or(f64::NAN) * 100.0) * 10_000.0) })),
     };
+    let fields = fields_of(run, o.get("fields"), "opportunity");
     let values = defined(vec![
         ("name", Some(json!(slice(o.get("name").and_then(Value::as_str).unwrap_or_default(), 0, Some(300))))),
         ("value", value),
-        ("ownerId", run.owner(o.get("ownerId")).map(Value::String)),
         ("expectedCloseDate", present(o, "closeDate")),
-        ("fields", fields_of(&run.api, o.get("fields"), "opportunity")?),
+        ("probability", present(o, "probability")),
+        ("fields", fields),
     ]);
     let pipeline_id = field(&pipeline, "pipelineId");
     let status = field(o, "status");
+    let lost_reason = present(o, "lostReason").filter(|_| status == "lost").map(|id| run.api.plan.lost_reasons.get(&js_text(Some(&id))).cloned().unwrap_or(id));
+    let closed = defined(vec![("status", Some(status)), ("closedOn", closed_on(run, o).await?), ("lostReason", lost_reason)]);
     let link = run.linked("opportunity", o.get("id"));
-    if let Some(link) = &link
-        && updated(run, Some(link), "opportunities.update", values.clone(), &format!("opportunity-{oid}"), "Opportunity").await?
-    {
-        let steps = [
-            ("opportunities.move", json!({ "id": link.target_id, "pipelineId": pipeline_id, "stageId": stage_id })),
-            ("opportunities.status.set", json!({ "id": link.target_id, "status": status })),
-        ];
-        for (name, input) in steps {
-            match call(run.ctx, name, input, &format!("opportunity-{oid}-{name}")).await {
+    if let Some(mut here) = updated(run, link.as_ref(), "opportunities.update", values.clone(), &format!("opportunity-{oid}"), "Opportunity").await? {
+        give_owner(run, &mut here, o.get("ownerId"), &format!("opportunity-{oid}"), "Opportunity").await?;
+        if here.has("companyId", &Value::Null) {
+            refresh(run, &mut here, "opportunities.update", defined(vec![("companyId", company_id.map(Value::String))]), &format!("opportunity-{oid}-company"), "Opportunity").await?;
+        }
+        let place = defined(vec![("pipelineId", Some(pipeline_id)), ("stageId", Some(stage_id))]);
+        let mut all = place.iter().chain(&closed);
+        let ours = all.clone().all(|(name, _)| here.imported.get(name).copied().unwrap_or_else(|| here.has(name, &Value::Null)));
+        let there = all.all(|(name, value)| here.has(name, value));
+        here.keeps |= !ours && !there;
+        for (name, mut input) in [("opportunities.move", place), ("opportunities.status.set", closed)].into_iter().filter(|_| ours && !there) {
+            input.insert("id".into(), json!(here.id));
+            match lenient(run, name, input, &format!("opportunity-{oid}-{name}"), "Opportunity").await {
                 Ok(_) => {}
                 Err(Fail::Refused(error)) => run.note(format!("Some Opportunities brought before kept their stage or status here: {}", error.message)),
                 Err(other) => return Err(other),
             }
         }
-        run.keep("opportunity", &oid, &link.target_id, false).await?;
+        run.keeps("Opportunity", &here);
+        run.keep("opportunity", &oid, &here.id, false).await?;
         return Ok("updated");
     }
     let mut input = values;
     input.insert("pipelineId".into(), pipeline_id);
     input.insert("stageId".into(), stage_id);
-    input.insert("status".into(), status);
+    input.extend(closed);
     input.extend(defined(vec![
+        ("ownerId", run.owner(o.get("ownerId")).map(Value::String)),
         ("contactId", contact_id.map(Value::String)),
         ("companyId", company_id.map(Value::String)),
-        ("source", Some(json!(format!("{} import", run.title)))),
+        ("source", Some(present(o, "source").unwrap_or_else(|| json!(format!("{} import", run.title))))),
     ]));
     let made = lenient(run, "opportunities.create", input, &format!("opportunity-{oid}-new"), "Opportunity").await?;
     let id = id_of(&made)?;
     run.keep("opportunity", &oid, &id, true).await?;
     let made_by = Some(run.import_id.clone());
-    run.links.insert(format!("opportunity:{oid}"), Link { target_id: id, made_by });
+    run.links.insert(format!("opportunity:{oid}"), Link { target_id: id, made_by, ..Link::default() });
     Ok("made")
 }
 
@@ -1011,11 +1612,11 @@ async fn write_appointment(run: &mut Run<'_>, a: &Value) -> Result<&'static str,
         return Err(Fail::Skip("Its calendar was left out of the import."));
     };
     let Some(contact_id) = run.linked("contact", a.get("contactId")).map(|l| l.target_id) else { return Err(Fail::Skip("Its Contact was not brought.")) };
-    if run.linked("appointment", a.get("id")).is_some() {
-        return Ok("updated");
-    }
+    let before = run.linked("appointment", a.get("id")).map(|link| json!(link.target_id));
+    let known = before.clone();
     let external = format!("{}:{}:{aid}", run.api.source_name, run.api.business_id());
     let input = defined(vec![
+        ("id", before),
         ("calendarId", Some(calendar_id)),
         ("contactId", Some(json!(contact_id))),
         ("startsAt", a.get("startsAt").cloned()),
@@ -1023,9 +1624,16 @@ async fn write_appointment(run: &mut Run<'_>, a: &Value) -> Result<&'static str,
         ("title", present(a, "title").map(|t| json!(slice(&z::value_string(&t), 0, Some(200))))),
         ("status", a.get("status").cloned()),
         ("externalId", Some(json!(slice(&external, 0, Some(200))))),
+        ("userIds", run.owner(a.get("ownerId")).map(|owner| json!([owner]))),
     ]);
-    let made = call(run.ctx, "calendars.history.add", Value::Object(input), &format!("appointment-{aid}")).await?;
+    let made = match call(run.ctx, "calendars.history.add", Value::Object(input), &format!("appointment-{aid}")).await {
+        Err(Fail::Refused(error)) if known.is_some() && error.code == ErrorCode::NotFound => return Err(Fail::Skip("It was deleted here.")),
+        made => made?,
+    };
     let id = id_of(&made)?;
+    if known.is_some_and(|known| known == json!(id)) {
+        return Ok("updated");
+    }
     run.keep("appointment", &aid, &id, true).await?;
     Ok("made")
 }
@@ -1049,14 +1657,16 @@ async fn write_note(run: &mut Run<'_>, n: &Value) -> Result<&'static str, Fail> 
     let link = run.linked("note", n.get("id"));
     let mut update = Map::new();
     update.insert("body".into(), body.clone());
-    if updated(run, link.as_ref(), "records.notes.update", update, &format!("note-{nid}"), "note").await? {
+    if let Some(here) = updated(run, link.as_ref(), "records.notes.update", update, &format!("note-{nid}"), "note").await? {
+        run.keeps("note", &here);
         return Ok("updated");
     }
     let record_ids = about(run, n.get("about"));
     if record_ids.is_empty() {
         return Err(Fail::Skip("The Records it is about were not brought."));
     }
-    let made = call(run.ctx, "records.notes.create", json!({ "recordIds": record_ids, "body": body }), &format!("note-{nid}-new")).await?;
+    let input = defined(vec![("recordIds", Some(json!(record_ids))), ("body", Some(body)), ("at", present(n, "at"))]);
+    let made = lenient(run, "records.notes.create", input, &format!("note-{nid}-new"), "note").await?;
     let id = id_of(&made)?;
     run.keep("note", &nid, &id, true).await?;
     Ok("made")
@@ -1066,41 +1676,127 @@ async fn write_task(run: &mut Run<'_>, t: &Value) -> Result<&'static str, Fail> 
     let tid = js_text(t.get("id"));
     let values = defined(vec![("title", t.get("title").cloned()), ("description", present(t, "body")), ("dueAt", present(t, "dueAt"))]);
     let link = run.linked("task", t.get("id"));
-    if updated(run, link.as_ref(), "tasks.update", values.clone(), &format!("task-{tid}"), "Task").await? {
-        return Ok("updated");
-    }
     let done = t.get("done").is_some_and(truthy);
     if done && run.done_status.is_none() {
         let statuses = call(run.ctx, "tasks.statuses.get", json!({}), "task-statuses").await?;
         run.done_status =
             Some(list_of(statuses.get("statuses")).iter().find(|s| s.get("done").is_some_and(truthy)).and_then(|s| s.get("id")).and_then(Value::as_str).map(str::to_owned));
     }
-    let assignee = run.owner(t.get("ownerId"));
+    let assignees = run.owner(t.get("ownerId")).map(|assignee| json!([assignee]));
+    let done_status = run.done_status.clone().flatten().filter(|_| done).map(Value::String);
+    if let Some(mut here) = updated(run, link.as_ref(), "tasks.update", values.clone(), &format!("task-{tid}"), "Task").await? {
+        let since = defined(vec![
+            ("statusId", done_status.filter(|status| here.has("done", &json!(false)) && here.takes("statusId", status))),
+            ("assigneeIds", assignees.filter(|who| here.has("assigneeIds", &Value::Null) && here.takes("assigneeIds", who))),
+        ]);
+        if !since.is_empty() {
+            refresh(run, &mut here, "tasks.update", since, &format!("task-{tid}-since"), "Task").await?;
+        }
+        run.keeps("Task", &here);
+        return Ok("updated");
+    }
     let mut input = values;
     input.insert("recordIds".into(), json!(about(run, t.get("about"))));
-    if let Some(assignee) = assignee.filter(|a| !a.is_empty()) {
-        input.insert("assigneeIds".into(), json!([assignee]));
-    }
-    if let Some(Some(status)) = run.done_status.as_ref().filter(|_| done)
-        && !status.is_empty()
-    {
-        input.insert("statusId".into(), json!(status));
-    }
+    input.extend(defined(vec![("assigneeIds", assignees), ("statusId", done_status)]));
     let made = lenient(run, "tasks.create", input, &format!("task-{tid}-new"), "Task").await?;
     let id = id_of(&made)?;
     run.keep("task", &tid, &id, true).await?;
     Ok("made")
 }
 
-async fn write_item(run: &mut Run<'_>, item: &Value) -> Result<&'static str, Fail> {
-    match item.get("kind").and_then(Value::as_str) {
-        Some("company") => write_company(run, item).await,
-        Some("contact") => write_contact(run, item).await,
-        Some("opportunity") => write_opportunity(run, item).await,
-        Some("appointment") => write_appointment(run, item).await,
-        Some("note") => write_note(run, item).await,
-        _ => write_task(run, item).await,
+fn history_of(run: &Run<'_>, item: &Value) -> Result<Map<String, Value>, Fail> {
+    match item.get("lost").and_then(Value::as_str) {
+        Some("unsent") => Err(Fail::Skip("It was not sent there yet.")),
+        Some("failed") => Err(Fail::Skip("It never reached anyone there.")),
+        Some("unfinished") => Err(Fail::Skip("The call had not ended there yet.")),
+        Some("internal") => Err(Fail::Skip("It is private there.")),
+        Some(_) => Err(Fail::Skip("It could not be read there.")),
+        None => Ok(defined(vec![("source", Some(json!(history_source(&run.api)))), ("sourceId", present(item, "id"))])),
     }
+}
+
+fn history_source(api: &ApiImport) -> String {
+    format!("{}:{}", api.source_name, api.business_id())
+}
+
+fn is_anothers(run: &Run<'_>, item: &Value, contact_id: &str) -> bool {
+    let theirs = written_from(item);
+    let mut held = run.holders.iter().filter(|(address, _)| theirs.contains(address)).peekable();
+    held.peek().is_some() && held.all(|(_, id)| id != contact_id)
+}
+
+async fn write_history(run: &mut Run<'_>, item: &Value) -> Result<&'static str, Fail> {
+    let mut input = history_of(run, item)?;
+    let contact = run.linked("contact", Some(&field(item, "contactId"))).ok_or(Fail::Skip("Its Contact was not brought."))?;
+    if erased(run, &contact).await? {
+        return Err(Fail::Skip(ERASED));
+    }
+    if contact.parted {
+        return Err(Fail::Skip("Contacts merged here were separated again, so whose messages these are is not certain."));
+    }
+    if contact.shared && contact.merged.is_empty() {
+        return Err(Fail::Skip("Several people there are one Contact here."));
+    }
+    if contact.made_by.is_none() && is_anothers(run, item, &contact.target_id) {
+        return Err(Fail::Skip("Its phone or email belongs to another Contact here."));
+    }
+    if present(item, "at").is_none() {
+        return Err(Fail::Skip("It has no date there."));
+    }
+    let is_call = item["kind"] == "call";
+    input.extend(defined(["direction", "channel", "from", "cc", "bcc", "subject", "html", "body", "at"].map(|key| (key, present(item, key))).to_vec()));
+    input.extend(defined(vec![
+        ("contactId", Some(json!(contact.brought()))),
+        ("importId", Some(json!(run.import_id))),
+        ("kind", Some(if item["voicemail"] == true { json!("voicemail") } else { field(item, "kind") })),
+        ("to", present(item, "to").map(|to| if to.is_array() { to } else { json!([to]) })),
+        ("call", is_call.then(|| json!({ "result": item["result"], "durationSeconds": field(item, "seconds"), "userId": run.owner(item.get("ownerId")) }))),
+    ]));
+    let made = call(run.ctx, "conversations.imported.add", Value::Object(input), &format!("history-{}", js_text(item.get("id")))).await.map_err(|fail| match fail {
+        Fail::Refused(error) if error.code == ErrorCode::NotFound => Fail::Skip("Its Contact was deleted or merged here."),
+        fail => fail,
+    })?;
+    Ok(if made["added"] == true { "made" } else { "unchanged" })
+}
+
+async fn write_recording(run: &mut Run<'_>, item: &Value) -> Result<&'static str, Fail> {
+    let mut input = history_of(run, item)?;
+    input.insert("importId".into(), json!(run.import_id));
+    input.extend(defined(["contentType", "contentBase64"].map(|key| (key, present(item, key))).to_vec()));
+    let made = call(run.ctx, "conversations.imported.recording.add", Value::Object(input), &format!("recording-{}", js_text(item.get("id")))).await?;
+    Ok(if made["added"] == true { "made" } else { "unchanged" })
+}
+
+async fn still_silent(ctx: &Ctx, api: &ApiImport) -> Result<Option<String>, Error> {
+    let Some(mut at) = api.cursor.as_deref().and_then(|cursor| serde_json::from_str::<Value>(cursor).ok()).filter(|at| at["ids"].is_array()) else { return Ok(api.cursor.clone()) };
+    let ids: Vec<&str> = list_of(at.get("ids")).iter().filter_map(Value::as_str).collect();
+    let silent = "SELECT source_id FROM conversation_history
+        WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND source = $2 AND source_id = ANY ($3::text[]) AND call ->> 'recordingState' = 'none'";
+    let found = rows(db_of(ctx)?, silent, &[Param::from(ctx.tenant.sub_account_id.clone()), Param::from(history_source(api)), Param::array(&ids)]).await?;
+    let found: HashSet<String> = found.iter().map(|r| r.string("source_id")).collect();
+    let ids: Vec<&str> = ids.into_iter().filter(|id| found.contains(*id)).collect();
+    at["ids"] = json!(ids);
+    Ok(Some(stringify(&at)))
+}
+
+async fn write_item(run: &mut Run<'_>, item: &Value) -> Result<&'static str, Fail> {
+    if let Some(website) = present(item, "website") {
+        run.left_out("Company", "Website".to_owned(), &format!("{} is a page on a site many firms share, not a domain of its own.", js_text(Some(&website))));
+    }
+    let (what, outcome) = match item.get("kind").and_then(Value::as_str) {
+        Some("company") => ("Company", write_company(run, item).await?),
+        Some("contact") => ("Contact", write_contact(run, item).await?),
+        Some("opportunity") => ("Opportunity", write_opportunity(run, item).await?),
+        Some("appointment") => ("booking", write_appointment(run, item).await?),
+        Some("note") => ("note", write_note(run, item).await?),
+        Some("message" | "call") => ("message", write_history(run, item).await?),
+        Some(RECORDINGS) => (RECORDINGS, write_recording(run, item).await?),
+        _ => ("Task", write_task(run, item).await?),
+    };
+    for name in list_of(item.get("left")) {
+        run.left_out(what, js_text(Some(name)), "madOps has no place for it.");
+    }
+    Ok(outcome)
 }
 
 fn wanted_for(items: &[Value]) -> Vec<(String, String)> {
@@ -1115,7 +1811,9 @@ fn wanted_for(items: &[Value]) -> Vec<(String, String)> {
         want(&kind, item.get("id"));
         match kind.as_str() {
             "contact" => {
-                want("company", item.get("companyId"));
+                for id in list_of(item.get("companyIds")) {
+                    want("company", Some(id));
+                }
                 for channel in dnd_channels(item) {
                     want("consent", Some(&json!(format!("{}:{channel}", js_text(item.get("id"))))));
                 }
@@ -1124,7 +1822,7 @@ fn wanted_for(items: &[Value]) -> Vec<(String, String)> {
                 want("contact", item.get("contactId"));
                 want("company", item.get("companyId"));
             }
-            "appointment" => want("contact", item.get("contactId")),
+            "appointment" | "message" | "call" => want("contact", item.get("contactId")),
             "note" | "task" => {
                 for r in list_of(item.get("about")) {
                     want(&js_text(r.get("kind")), r.get("id"));
@@ -1159,7 +1857,6 @@ fn name_of(item: &Value) -> Option<String> {
         }
         Some("company" | "opportunity") => text("name"),
         Some("appointment" | "task") => text("title"),
-        Some("note") => text("body").map(|b| slice(&b, 0, Some(80))),
         _ => None,
     }
 }
@@ -1171,11 +1868,12 @@ fn counted(api: &mut ApiImport, kind: &str, what: &str) {
             let mut fresh = Map::new();
             fresh.insert("made".into(), json!(0));
             fresh.insert("updated".into(), json!(0));
+            fresh.insert("unchanged".into(), json!(0));
             fresh.insert("skipped".into(), json!(0));
             fresh
         }
     };
-    let n = c.get(what).and_then(Value::as_f64).unwrap_or(f64::NAN) + 1.0;
+    let n = c.get(what).and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
     c.insert(what.into(), z::number_value(n));
     api.counts.insert(kind.into(), Value::Object(c));
 }
@@ -1282,7 +1980,8 @@ pub async fn run_from_source(ctx: &Ctx, import_id: &str, sources: &ImportSources
     if let (Some(kind), Some(conn), Some(token)) = (&kind, &conn, &token) {
         let source = sources.get(&start.source_name).cloned();
         let credential = credential_of(&conn.data, token);
-        let (kind, cursor) = (kind.clone(), start.cursor.clone());
+        let cursor = if kind == RECORDINGS { still_silent(ctx, &start).await? } else { start.cursor.clone() };
+        let kind = kind.clone();
         asked = Some(
             ask(ctx, move || async move {
                 match source {
@@ -1306,6 +2005,15 @@ pub async fn run_from_source(ctx: &Ctx, import_id: &str, sources: &ImportSources
     };
     let page = match asked {
         Asked::Ok(page) => page,
+        Asked::Lacks(permission) if kind != "contact" => {
+            api.notes.insert(0, unread(&kind, &permission, source_title(&api.source_name)));
+            json!({ "items": [], "next": null })
+        }
+        Asked::Lacks(permission) => {
+            api.waiting = None;
+            let reason = unread(&kind, &permission, source_title(&api.source_name));
+            return save_run(ctx, &imp, &api, "stopped", RunEvent::Stopped(reason)).await;
+        }
         Asked::Unavailable { reason, retry_after_ms } => {
             let until = wait_for(ctx, &imp.id, retry_after_ms).await?;
             api.waiting = Some(json!({ "reason": reason, "until": until }));
@@ -1330,21 +2038,27 @@ pub async fn run_from_source(ctx: &Ctx, import_id: &str, sources: &ImportSources
     };
     api.failures = 0;
     api.waiting = None;
+    if let Some(note) = page.get("note").and_then(Value::as_str) {
+        note_on(&mut api.notes, note.to_owned());
+    }
     let items = list_of(page.get("items"));
     let links = links_of(ctx, &api, &wanted_for(items)).await?;
+    let holders = holders_of(ctx, items).await?;
     let title = source_title(&api.source_name);
-    let mut run = Run { ctx, import_id: imp.id.clone(), api, title, links, label: None, done_status: None };
+    let mut run = Run { ctx, import_id: imp.id.clone(), api, title, links, holders, label: None, done_status: None, field_keys: None, country: None, zone: None };
+    let changes = || ctx.activity.held().lines.len();
     for item in items {
         if item.get("kind").and_then(Value::as_str) != Some(kind.as_str()) {
             continue;
         }
+        let before = changes();
         match write_item(&mut run, item).await {
-            Ok(outcome) => counted(&mut run.api, &kind, outcome),
+            Ok(outcome) => counted(&mut run.api, &kind, if changes() == before { "unchanged" } else { outcome }),
             Err(Fail::Other(error)) => return Err(error),
             Err(fail) => {
                 counted(&mut run.api, &kind, "skipped");
                 if run.api.problems.len() < MAX_PROBLEMS {
-                    let name = name_of(item).map_or(Value::Null, |n| json!(slice(&n, 0, Some(200))));
+                    let name = name_of(item).filter(|_| !matches!(fail, Fail::Skip(ERASED))).map_or(Value::Null, |n| json!(slice(&n, 0, Some(200))));
                     run.api.problems.push(json!({ "kind": kind, "sourceId": field(item, "id"), "name": name, "reason": slice(&fail.message(), 0, Some(1000)) }));
                 }
             }
@@ -1362,19 +2076,35 @@ pub async fn run_from_source(ctx: &Ctx, import_id: &str, sources: &ImportSources
     save_run(ctx, &imp, &api, if finished { "finished" } else { "running" }, if finished { RunEvent::Finished } else { RunEvent::Continued }).await
 }
 
+const REASONS_HAD: &str = "SELECT DISTINCT k AS id FROM platform_objects o CROSS JOIN LATERAL jsonb_object_keys(o.data #> '{api,plan,lost_reasons}') k
+      WHERE o.sub_account_id = $1 AND o.account_id = tenancy.account_id() AND o.kind = $2 AND o.data #>> '{api,sourceName}' = $3 AND o.data #>> '{api,business,id}' = $4";
+
 const MADE_LINKS: &str = "SELECT kind, target_id FROM platform_import_links
       WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND made_by = $2 AND kind <> 'consent' ORDER BY kind, target_id";
-const FORGET_MADE: &str = "DELETE FROM platform_import_links WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND made_by = $2 AND kind <> 'consent'";
+const HAS_HISTORY: &str = "(SELECT 1 AS n FROM conversation_history WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND import_id = $2::uuid LIMIT 1)
+     UNION ALL (SELECT 1 FROM owned_files WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND owner_kind = 'imported-call' AND created_by_id = $2::uuid::text AND deleted_at IS NULL LIMIT 1)";
+const PASS_ON: &str = "UPDATE platform_import_links l SET made_by = h.import_id
+       FROM (SELECT DISTINCT ON (contact_id) contact_id, import_id FROM conversation_history
+              WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND import_id <> $2 ORDER BY contact_id, created_at DESC) h
+      WHERE l.sub_account_id = $1 AND l.account_id = tenancy.account_id() AND l.made_by = $2 AND l.kind = 'contact' AND l.target_id = h.contact_id::text";
+const FORGET_MADE: &str = "DELETE FROM platform_import_links l WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND made_by = $2 AND kind <> 'consent'
+        AND NOT EXISTS (SELECT 1 FROM contact_erasures e WHERE e.sub_account_id = l.sub_account_id AND e.account_id = l.account_id AND l.kind = 'contact' AND e.contact_id::text = l.target_id)";
 
-async fn removing(ctx: &Ctx, name: &str, input: Value, key: &str, ignore_gone: bool) -> Result<(), Error> {
+async fn removing(ctx: &Ctx, name: &str, input: Value, key: &str, ignore_gone: bool) -> Result<Value, Error> {
     match ctx.tools().call_with(name, input, nested(key)).await? {
-        CallResult::Ok { .. } => Ok(()),
-        CallResult::Err(error) if ignore_gone && error.code == ErrorCode::NotFound => Ok(()),
+        CallResult::Ok { data, .. } => Ok(data),
+        CallResult::Err(error) if ignore_gone && error.code == ErrorCode::NotFound => Ok(Value::Null),
         CallResult::Err(error) => Err(ToolError { message: format!("Nothing was removed: {}", error.message), ..error }.into()),
     }
 }
 
 pub async fn remove_from_source(ctx: &Ctx, imp: &PlatformObject) -> Result<Value, Error> {
+    let ours = [Param::from(imp.sub_account_id.clone()), Param::from(imp.id.as_str())];
+    let mut proofs = 0;
+    if !rows(db_of(ctx)?, HAS_HISTORY, &ours).await?.is_empty() {
+        proofs = removing(ctx, "conversations.imported.remove", json!({ "importId": imp.id }), "history", false).await?["kept"].as_i64().unwrap_or(0);
+    }
+    db_of(ctx)?.query(PASS_ON, &ours).await?;
     let made: Vec<(String, String)> = rows(db_of(ctx)?, MADE_LINKS, &[Param::from(imp.sub_account_id.clone()), Param::from(imp.id.as_str())])
         .await?
         .iter()
@@ -1389,7 +2119,7 @@ pub async fn remove_from_source(ctx: &Ctx, imp: &PlatformObject) -> Result<Value
     }
     for kind in ["opportunity", "task", "contact", "company"] {
         for (i, ids) in of(kind).chunks(BULK_CHUNK).enumerate() {
-            let input = json!({ "kind": kind, "selection": { "ids": ids }, "action": { "type": "delete" } });
+            let input = json!({ "kind": kind, "selection": { "ids": ids }, "action": { "type": "delete", "appointments": "keep" } });
             removing(ctx, "records.bulk.start", input, &format!("bulk-{kind}-{}", i * BULK_CHUNK), false).await?;
         }
     }
@@ -1410,6 +2140,9 @@ pub async fn remove_from_source(ctx: &Ctx, imp: &PlatformObject) -> Result<Value
     let mut data = imp.data_map();
     data.insert("status".into(), json!("removed"));
     data.insert("removedAt".into(), json!(iso_ms(ctx.now())));
+    if let Some(notes) = data.get_mut("api").and_then(|api| api["notes"].as_array_mut()).filter(|_| proofs > 0) {
+        notes.insert(0, json!(format!("Recordings kept as proof of consent: {proofs}.")));
+    }
     let saved = save(ctx, imp, Value::Object(data)).await?;
     import_out(ctx, &saved).await
 }
@@ -1420,14 +2153,10 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let title = source_title(&name);
     let token = input_text(&input, "token");
     let business_id = input.get("businessId").and_then(Value::as_str).filter(|s| !s.is_empty());
-    let parent_id = input.get("parentId").and_then(Value::as_str).filter(|s| !s.is_empty());
     let mut credential = Map::new();
     credential.insert("token".into(), json!(token));
     if let Some(business_id) = business_id {
         credential.insert("businessId".into(), json!(business_id));
-    }
-    if let Some(parent_id) = parent_id {
-        credential.insert("parentId".into(), json!(parent_id));
     }
     let credential = Value::Object(credential);
     let asked = ask(&ctx, move || async move {
@@ -1441,13 +2170,11 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Asked::Ok(answer) => answer,
         Asked::Unavailable { reason, .. } => return Err(invalid("token", format!("{title} could not answer now ({reason}); try again shortly.")).into()),
         Asked::Failed { reason, .. } => return Err(invalid("token", format!("{title} did not take the key: {reason}")).into()),
+        Asked::Lacks(permission) => return Err(invalid("token", format!("{title} did not take the key: {}", lacks(&permission))).into()),
     };
     if !answer.get("ok").is_some_and(truthy) {
         let path = if business_id.is_some() { "businessId" } else { "token" };
         return Err(invalid(path, format!("{title} did not take the key: {}", js_text(answer.get("reason")))).into());
-    }
-    if let Some(choose) = answer.get("choose") {
-        return Ok(kept(&ctx, json!({ "connection": null, "businesses": choose })));
     }
     let db = db_of(&ctx)?;
     let business = field(&answer, "business");
@@ -1455,18 +2182,13 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let same =
         list(db, CONNECTION_KIND, filter, &[Param::from(ctx.tenant.sub_account_id.clone()), Param::from(name.as_str()), Param::from(js_text(business.get("id")))]).await?.into_iter().next();
     if let Some(same) = &same {
-        let same_parent = match (same.get("parentId"), parent_id) {
-            (Some(Value::Null), None) => true,
-            (Some(Value::String(held)), Some(given)) => held == given,
-            _ => false,
-        };
-        if same.text("status") == Some("connected") && !matches!(same.get("secretId"), Some(Value::Null)) && same_parent {
+        if same.text("status") == Some("connected") && !matches!(same.get("secretId"), Some(Value::Null)) {
             let held = match secret_id_of(same) {
                 Some(secret_id) => secrets::get(db, &secret_id, KEY_PURPOSE).await?,
                 None => None,
             };
             if held.as_deref() == Some(token.as_str()) {
-                return Ok(kept(&ctx, json!({ "connection": connection_out(same), "businesses": [] })));
+                return Ok(kept(&ctx, json!({ "connection": connection_out(same) })));
             }
         }
     }
@@ -1474,7 +2196,6 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut data = Map::new();
     data.insert("source".into(), json!(name));
     data.insert("business".into(), business);
-    data.insert("parentId".into(), parent_id.map_or(Value::Null, |p| json!(p)));
     data.insert("secretId".into(), json!(secret_id));
     data.insert("lastFour".into(), json!(slice(&token, -4, None)));
     data.insert("status".into(), json!("connected"));
@@ -1486,10 +2207,10 @@ async fn connect(input: Value, ctx: Ctx) -> Result<Value, Error> {
             secrets::delete(db, &old).await?;
         }
         let saved = save(&ctx, &same, Value::Object(data)).await?;
-        return Ok(json!({ "connection": connection_out(&saved), "businesses": [] }));
+        return Ok(json!({ "connection": connection_out(&saved) }));
     }
     let made = create(&ctx, NewObject::new(CONNECTION_KIND, Value::Object(data))).await?;
-    Ok(json!({ "connection": connection_out(&made), "businesses": [] }))
+    Ok(json!({ "connection": connection_out(&made) }))
 }
 
 async fn list_connections(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1499,7 +2220,7 @@ async fn list_connections(_input: Value, ctx: Ctx) -> Result<Value, Error> {
         .iter()
         .map(|source| {
             let keys = source_keys(source);
-            json!({ "source": source, "title": source_title(source), "businessId": keys.business_id, "parentId": keys.parent_id, "hint": keys.hint })
+            json!({ "source": source, "title": source_title(source), "businessId": keys.business_id, "hint": keys.hint })
         })
         .collect();
     Ok(json!({ "connections": connections, "available": available }))
@@ -1520,10 +2241,30 @@ async fn disconnect(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(connection_out(&save(&ctx, &conn, Value::Object(data)).await?))
 }
 
+async fn stops_nothing(ctx: &Ctx, title: &str, proposal: &Value) -> Result<Vec<String>, Error> {
+    let columns: Map<String, Value> = list_of(proposal.get("fields"))
+        .iter()
+        .filter(|f| f["object"] == "contact")
+        .map(|f| (js_text(f.get("name")), if list_of(f.get("options")).is_empty() { json!(["yes", "no"]) } else { field(f, "options") }))
+        .collect();
+    if columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let answer = read(ctx, READ_ANSWERS, json!({ "columns": columns }), "opt-out-fields").await?;
+    Ok(answer["stops"].as_object().into_iter().flatten()
+        .map(|(name, _)| format!("The {title} field \"{name}\" seems to say who may not be contacted. It comes as a plain field and stops no messages: turn on Do Not Disturb for those people after the import."))
+        .collect())
+}
+
 async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let (conn, token) = connected(&ctx, &input_text(&input, "connectionId")).await?;
     let setup = setup_of(&ctx, &conn, &token).await?;
-    Ok(propose(&conn, &setup, &read_ours(&ctx).await?))
+    let mut out = propose(&conn, &setup, &read_ours(&ctx).await?);
+    let told = stops_nothing(&ctx, source_title(conn.text("source").unwrap_or_default()), &out).await?;
+    if let Some(notes) = out["notes"].as_array_mut() {
+        notes.extend(told.into_iter().map(Value::String));
+    }
+    Ok(out)
 }
 
 fn chosen<'v>(choices: &HashMap<String, &'v Value>, source_id: &str, key: &str) -> Option<&'v Value> {
@@ -1571,9 +2312,13 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let import_id = uuidv7();
     let setup_kinds: Vec<String> = list_of(setup.get("kinds")).iter().map(z::value_string).collect();
     let wanted: Option<Vec<String>> = input.get("kinds").and_then(Value::as_array).map(|k| k.iter().map(z::value_string).collect());
+    let lacking: Vec<&str> = wanted.iter().flatten().map(String::as_str).filter(|k| !setup_kinds.iter().any(|s| s == k)).collect();
+    if !lacking.is_empty() {
+        return Err(invalid("kinds", format!("An import from {title} can't bring this yet: {}. It brings {}.", lacking.join(", "), setup_kinds.join(", "))).into());
+    }
     let kinds: Vec<String> = SOURCE_KINDS
         .iter()
-        .filter(|k| setup_kinds.iter().any(|s| s == *k) && wanted.as_ref().is_none_or(|w| w.iter().any(|x| x == *k)))
+        .filter(|k| setup_kinds.iter().any(|s| s == *k) && wanted.as_ref().map_or(**k != RECORDINGS, |w| w.iter().any(|x| x == *k)))
         .map(|k| (*k).to_owned())
         .collect();
     let mut api = ApiImport {
@@ -1587,9 +2332,16 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         counts: Map::new(),
         problems: Vec::new(),
         notes: Vec::new(),
+        left_out: Vec::new(),
+        kept_here: Map::new(),
         waiting: None,
         failures: 0,
     };
+    if api.kinds.iter().any(|kind| kind == "contact") {
+        for told in stops_nothing(&ctx, title, &proposal).await? {
+            note_on(&mut api.notes, told);
+        }
+    }
     let mut users: Map<String, Value> = Map::new();
     for u in list_of(proposal.get("users")) {
         users.insert(js_text(u.get("sourceId")), field(u, "userId"));
@@ -1605,6 +2357,9 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         api.plan.users.insert(source_id, user_id);
     }
+    for f in list_of(setup.get("fields")).iter().filter(|f| present(f, "type").is_none()) {
+        api.plan.fields.insert(js_text(f.get("id")), json!({ "key": null, "name": field(f, "name"), "object": field(f, "object") }));
+    }
     let field_choice = choices_of(&input, "fields");
     for f in list_of(proposal.get("fields")) {
         let sid = js_text(f.get("sourceId"));
@@ -1619,7 +2374,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let Some(here) = ours.fields.iter().find(|o| o.get("kind") == f.get("object") && o.get("key") == key) else {
                 return Err(invalid("fields", format!("\"{fname}\" has no custom field here to match: choose one, or make it.")).into());
             };
-            api.plan.fields.insert(sid, json!({ "key": field(here, "key"), "type": field(here, "type"), "object": object }));
+            api.plan.fields.insert(sid, json!({ "key": field(here, "key"), "name": field(here, "name"), "type": field(here, "type"), "object": object }));
             continue;
         }
         let kind = f.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -1634,7 +2389,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let what = format!("The {title} field \"{fname}\"");
         let made = setup_made(&ctx, &mut api.notes, "custom-fields.create", Value::Object(made_input), &format!("field-{sid}"), &what).await?;
         let (Some(made_id), Some(made_key)) = (made.get("id").and_then(Value::as_str), made.get("key").and_then(Value::as_str)) else { continue };
-        api.plan.fields.insert(sid.clone(), json!({ "key": made_key, "type": field(f, "type"), "object": object }));
+        api.plan.fields.insert(sid.clone(), json!({ "key": made_key, "name": fname, "type": field(f, "type"), "object": object }));
         keep_link(&ctx, &api, &import_id, "field", &sid, made_id, true).await?;
     }
     let pipeline_choice = choices_of(&input, "pipelines");
@@ -1708,6 +2463,20 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         api.plan.pipelines.insert(sid.clone(), json!({ "pipelineId": made_id, "stages": stages }));
         keep_link(&ctx, &api, &import_id, "pipeline", &sid, made_id, true).await?;
     }
+    let lost_reasons = list_of(setup.get("lostReasons"));
+    if !lost_reasons.is_empty() {
+        let mut reasons = list_of(read(&ctx, "opportunities.lost-reasons.list", json!({}), "lost-reasons").await?.get("reasons")).to_vec();
+        let had = rows(db_of(&ctx)?, REASONS_HAD, &[Param::from(ctx.tenant.sub_account_id.clone()), Param::from(IMPORT_KIND), Param::from(api.source_name.as_str()), Param::from(api.business_id())]).await?;
+        let had: HashSet<String> = had.iter().map(|row| row.string("id")).collect();
+        for reason in lost_reasons {
+            let name = json!(slice(&js_text(reason.get("name")), 0, Some(200)));
+            if !had.contains(&js_text(reason.get("id"))) && !reasons.iter().any(|here| lower(Some(here)) == lower(Some(&name))) {
+                reasons.push(name.clone());
+            }
+            api.plan.lost_reasons.insert(js_text(reason.get("id")), name);
+        }
+        setup_made(&ctx, &mut api.notes, "opportunities.lost-reasons.update", json!({ "reasons": reasons }), "lost-reasons-new", &format!("The {title} lost reasons")).await?;
+    }
     let calendar_choice = choices_of(&input, "calendars");
     for c in list_of(proposal.get("calendars")) {
         let sid = js_text(c.get("sourceId"));
@@ -1728,7 +2497,9 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let source = list_of(setup.get("calendars")).iter().find(|s| s.get("id") == c.get("sourceId"));
         let mut made_input = Map::new();
         made_input.insert("name".into(), json!(slice(&cname, 0, Some(200))));
-        made_input.insert("timeZone".into(), source.and_then(|s| present(s, "timeZone")).unwrap_or_else(|| json!("UTC")));
+        if let Some(zone) = source.and_then(|s| present(s, "timeZone")) {
+            made_input.insert("timeZone".into(), zone);
+        }
         if let Some(minutes) = source.and_then(|s| s.get("durationMinutes")).filter(|d| truthy(d)) {
             made_input.insert("durationMinutes".into(), z::number_value(js_round(minutes.as_f64().unwrap_or(f64::NAN)).clamp(1.0, 10_080.0)));
         }
@@ -1832,7 +2603,7 @@ fn choice(extra: Vec<(&'static str, z::Schema)>) -> z::Schema {
 fn connect_tool() -> Tool {
     static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
         let [funnels, hubspot] = (*SOURCES).map(source_title);
-        format!("Connects {funnels} or {hubspot} to this Sub-account with its key, so an import can bring its Records here: a {hubspot} private app's token, or a {funnels} private integration token with the id of the {funnels} sub-account it reads. A {funnels} key of the account above several sub-accounts (with that account's id as parentId) answers them in businesses to choose from, keeping nothing; call again with the one chosen as businessId. The source checks the key first; it is kept sealed and only its last four characters are shown again. Connecting the same business again replaces its key.")
+        format!("Connects {funnels} or {hubspot} to this Sub-account with its key, so an import can bring its Records here: a {hubspot} private app's token, or a {funnels} private integration token with the id of the {funnels} sub-account it reads. The source checks the key first; it is kept sealed and only its last four characters are shown again. Connecting the same business again replaces its key.")
     });
     platform_tool(Tool {
         name: "imports.sources.connect",
@@ -1840,11 +2611,10 @@ fn connect_tool() -> Tool {
         description: &DESCRIPTION,
         input: z::object([
             ("source", z::enumeration(SOURCES.as_slice())),
-            ("token", z::string().trim().min(8).max(4000)),
+            ("token", not_a_guess(z::string().trim().min(8).max(4000))),
             ("businessId", z::string().trim().min(1).max(200).optional()),
-            ("parentId", z::string().trim().min(1).max(200).optional()),
         ]),
-        output: z::object([("connection", connection().nullable()), ("businesses", z::array(business()))]),
+        output: z::object([("connection", connection())]),
         scope: ToolScope::SubAccount,
         tables: vec!["platform_objects"],
         action_class: ActionClass::Compensatable,
@@ -1871,7 +2641,6 @@ fn list_tool() -> Tool {
                     ("source", z::enumeration(SOURCES.as_slice())),
                     ("title", z::string()),
                     ("businessId", z::boolean()),
-                    ("parentId", z::boolean()),
                     ("hint", z::string()),
                 ])),
             ),
@@ -1926,10 +2695,10 @@ fn start_tool() -> Tool {
     platform_tool(Tool {
         name: "imports.sources.start",
         title: "Start an import from another CRM",
-        description: "Starts bringing a connected CRM's Records into this Sub-account: its Companies, Contacts (with custom fields, tags and Do Not Disturb as it recorded them), Opportunities in their pipelines and stages, appointments, notes and tasks, as imports.sources.preview proposes unless a choice here changes it (a user's User, a field, pipeline or calendar matched, made or left out). The custom fields, pipelines, calendars and custom values it makes are made now, as you; the Records come in the background as the Import, which sends, charges and deletes nothing and starts no workflow. A Record brought before is updated, never added twice, and a Contact here with the same email or phone is matched. imports.get shows the progress and what was skipped, with why; imports.remove takes back what it made within 30 days. Starting while it runs answers it; an import its source stopped goes on where it stopped.",
+        description: "Starts bringing a connected CRM's Records into this Sub-account: its Companies, Contacts (with custom fields, tags and Do Not Disturb as it recorded them), Opportunities in their pipelines and stages, appointments, notes and tasks, and their past messages and calls (with the calls' recordings when kinds names them), which show on the Contact and open no conversation, as imports.sources.preview proposes unless a choice here changes it (a user's User, a field, pipeline or calendar matched, made or left out). The custom fields, pipelines, calendars and custom values it makes are made now, as you; the Records come in the background as the Import, which sends, charges and deletes nothing and starts no workflow. A Record brought before is updated, never added twice; what was changed, removed or deleted here since stays as it is here. A Contact here with the same email or phone is matched. imports.get shows the progress and what was skipped, with why; imports.remove takes back what it made within 30 days. Starting while it runs answers it; an import its source stopped goes on where it stopped.",
         input: z::object([
             ("connectionId", id()),
-            ("kinds", z::array(z::enumeration(&SOURCE_KINDS)).min(1).optional().describe("The kinds of Record to bring; every kind the source has when absent.")),
+            ("kinds", z::array(z::enumeration(&SOURCE_KINDS)).min(1).optional().describe("The kinds of Record to bring; every kind the source has when absent, except recording: the calls' recordings come only when it is named, with call. One it does not have is refused.")),
             ("users", z::array(z::object([("sourceId", z::string().min(1).max(300)), ("userId", id().nullable())])).max(2000).optional()),
             ("fields", choice(vec![("key", z::string().max(200).optional())])),
             ("pipelines", choice(vec![("pipelineId", id().optional())])),

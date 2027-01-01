@@ -161,7 +161,6 @@ const READY_EMAILS: readonly Starter[] = [
   },
 ];
 
-
 export const STARTERS: readonly Starter[] = [
   {
     id: 'invoice',

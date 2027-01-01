@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+static NAMES: LazyLock<HashMap<String, HashMap<String, String>>> = LazyLock::new(|| serde_json::from_str(include_str!("../../../../packages/shared/src/country-names.json")).expect("country names list"));
+
 pub fn is_region_code(code: &str) -> bool {
     let bytes = code.as_bytes();
     (bytes.len() == 2 && bytes.iter().all(u8::is_ascii_alphabetic)) || (bytes.len() == 3 && bytes.iter().all(u8::is_ascii_digit))
@@ -13,6 +18,10 @@ pub fn region_name(code: &str) -> Option<&'static str> {
 
 pub fn region_name_or_code(code: &str) -> Option<&str> {
     is_region_code(code).then(|| region_name(code).unwrap_or(code))
+}
+
+pub fn region_name_said(language: &str, code: &str) -> String {
+    NAMES.get(language).and_then(|names| names.get(code)).map_or_else(|| region_name_or_code(code).unwrap_or(code).to_owned(), String::clone)
 }
 
 const REGION_NAMES_EN: &[(&str, &str)] = &[

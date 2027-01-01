@@ -11,16 +11,13 @@ import { AD_READS, type AdAccountRow } from './common.tsx';
 
 export const SETTINGS_READS = [...AD_READS, 'ad-accounts.datasets', 'ad-conversions.list', 'ad-leads.forms.list'] as const;
 
-export function PartCard({ icon, title, description, actions, children, testId }: { icon: LucideIcon; title: string; description?: string; actions?: ReactNode; children: ReactNode; testId: string }) {
+export function PartCard({ icon, title, actions, children, testId }: { icon: LucideIcon; title: string; actions?: ReactNode; children: ReactNode; testId: string }) {
   return (
     <section className="flex min-w-0 flex-1 flex-col gap-4 rounded-lg border border-border bg-surface p-4" data-testid={testId}>
       <header className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-4">
         <div className="flex min-w-0 items-start gap-2">
           <Icon icon={icon} className="mt-0.5 shrink-0 text-text-muted" />
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <h2 className="text-heading text-text">{title}</h2>
-            {description ? <p className="text-body text-text-muted">{description}</p> : null}
-          </div>
+          <h2 className="min-w-0 text-heading text-text">{title}</h2>
         </div>
         {actions ? <div className="flex flex-wrap items-center gap-2 md:shrink-0 md:flex-nowrap">{actions}</div> : null}
       </header>

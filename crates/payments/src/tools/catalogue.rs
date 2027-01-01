@@ -7,28 +7,32 @@ use std::sync::{Arc, LazyLock};
 
 use madops_base::context::{Ctx, kept};
 use madops_base::db::Db;
-use madops_base::error::{Error, ToolError};
+use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::{JsonObject, iso_ms, js_number, same_value, stringify};
 use madops_base::kit::{NewPublicToken, add_public_token};
 use madops_base::params;
-use madops_base::record::{Place, place_currency};
-use madops_base::tool::{ActionClass, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
+use madops_base::record::{Place, place_currency, slug};
+use madops_base::tool::{ActionClass, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::common::{business_event, catalogue_copy, db_of, invalid, log_place, methods_of, not_found, pay_tool, place_of, sales_account, settings_of, snap_place, sql_one, sql_rows};
 use crate::coupons::keep_coupon_expiry;
+use crate::deliveries::{served, served_input};
 use crate::deps::deps;
 use crate::invoice_terms::late_fee_input;
 use crate::invoicing::{invoicing_input, invoicing_out, invoicing_with, settings_out_schema};
-use crate::money::{format, is_whole_minor};
+use crate::money::{format, is_whole_minor, money_of};
 use crate::product_reviews::PRODUCT_TOKEN;
 use crate::records::{add_product_record, mirror_product_trash};
-use crate::schemas::{EXAMPLE_ID, bps, country_code, coupon, id, instant, money_input_schema, payment_method_kind, price_input, product, shipping_rate, tax_rate, usd, variant};
-use crate::store::{coupon_out, product_out, product_row, settings_out, shipping_out, tax_rate_out, tax_rates, variant_out};
-use crate::util::{arr, b, get, ms_of, n, num, s, st, strings};
+use crate::schemas::{EXAMPLE_ID, bps, country_code, coupon, id, instant, money_input_schema, payment_method_kind, price_input, product, shipping_rate, tax_bps, tax_rate, usd, variant};
+use crate::store::{coupon_out, product_out, product_row, recurring_of, settings_out, shipping_out, tax_rate_out, tax_rates, variant_out};
+use crate::tax::{Rate, taxes_delivery};
+use crate::tools::invoices::look_again;
+use crate::tools::subscriptions::look_at_past_due;
+use crate::util::{arr, b, get, is_null, ms_of, n, num, numf, s, st, strings};
 
 const HANDLE: &str = "^[a-z0-9]+(-[a-z0-9]+)*$";
 
@@ -59,12 +63,12 @@ fn price_what(amount: &Value) -> String {
     format!("The price {}", format(n(amount, "amountMicros"), &st(amount, "currency")))
 }
 
-async fn price_used(db: &Db, place: &Place, price_id: &str) -> Result<bool, Error> {
+pub async fn price_used(db: &Db, place: &Place, price_id: &str) -> Result<bool, Error> {
     let found = sql_one(
         db,
         "SELECT EXISTS (SELECT 1 FROM payments.invoices WHERE sub_account_id = $1 AND account_id = $2 AND lines @> jsonb_build_array(jsonb_build_object('priceId', $3::text)))
          OR EXISTS (SELECT 1 FROM payments.orders WHERE sub_account_id = $1 AND account_id = $2 AND lines @> jsonb_build_array(jsonb_build_object('priceId', $3::text)))
-         OR EXISTS (SELECT 1 FROM payments.subscriptions WHERE sub_account_id = $1 AND account_id = $2 AND price_id = $3::uuid)
+         OR EXISTS (SELECT 1 FROM payments.subscriptions WHERE sub_account_id = $1 AND account_id = $2 AND $3::uuid IN (price_id, scheduled_price_id))
          OR EXISTS (SELECT 1 FROM payments.links WHERE sub_account_id = $1 AND account_id = $2 AND items @> jsonb_build_array(jsonb_build_object('priceId', $3::text)))
          OR EXISTS (SELECT 1 FROM payments.estimates WHERE sub_account_id = $1 AND account_id = $2 AND lines @> jsonb_build_array(jsonb_build_object('priceId', $3::text))) AS used",
         params![place.sub_account_id.as_str(), place.account_id.as_str(), price_id],
@@ -73,14 +77,14 @@ async fn price_used(db: &Db, place: &Place, price_id: &str) -> Result<bool, Erro
     Ok(found.is_some_and(|f| b(&f, "used")))
 }
 
-async fn insert_price(ctx: &Ctx, place: &Place, product_id: &str, price: &Value, position: i64) -> Result<String, Error> {
+async fn insert_price(ctx: &Ctx, place: &Place, product_id: &str, price: &Value, position: i64, from: Option<&Value>) -> Result<String, Error> {
     let db = db_of(ctx)?;
     let id = new_id();
     let amount = get(price, "amount");
     let recurring = get(price, "recurring");
     db.query(
-        "INSERT INTO payments.prices (sub_account_id, account_id, id, product_id, amount_micros, currency, interval, every, active, position, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp())",
+        "INSERT INTO payments.prices (sub_account_id, account_id, id, product_id, amount_micros, currency, interval, every, payments, active, position, in_store, first_price_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp())",
         params![
             place.sub_account_id.as_str(),
             place.account_id.as_str(),
@@ -90,12 +94,15 @@ async fn insert_price(ctx: &Ctx, place: &Place, product_id: &str, price: &Value,
             st(amount, "currency"),
             get(recurring, "interval"),
             get(recurring, "every"),
+            get(recurring, "payments"),
             price.get("active").and_then(Value::as_bool).unwrap_or(true),
-            position
+            position,
+            price.get("inStore").and_then(Value::as_bool).unwrap_or(true),
+            from.map(|old| s(old, "first_price_id").unwrap_or_else(|| st(old, "id")))
         ],
     )
     .await?;
-    add_public_token(db, &NewPublicToken { kind: "payments.price".into(), value: Some(id.clone()), expires_at: None, uuid: false }).await?;
+    add_public_token(db, &NewPublicToken { kind: "payments.price".into(), value: Some(id.clone()), expires_at: None, plain: true }).await?;
     log_place(ctx, "price", place, &id, None).await?;
     Ok(id)
 }
@@ -123,6 +130,7 @@ fn same_options(a: &Value, b: &Value) -> bool {
 fn details_input() -> Vec<(&'static str, Schema)> {
     vec![
         ("imageUrl", z::url().max(2000).nullable().optional().describe("Its picture: a media library file's address.")),
+        ("moreImageUrls", z::array(z::url().max(2000)).max(50).optional().describe("Its other pictures, in the order a store shows them after imageUrl.")),
         ("collection", z::string().trim().min(1).max(100).nullable().optional().describe("The collection it is listed under.")),
         ("taxCode", z::string().trim().min(1).max(100).nullable().optional().describe("Its tax code as the payment provider names it. Kept and answered; tax is not worked out from it yet.")),
         (
@@ -133,6 +141,14 @@ fn details_input() -> Vec<(&'static str, Schema)> {
                 ("handle", z::string().trim().to_lower_case().regex(HANDLE, Some("A handle is lower-case letters and digits joined by hyphens.")).max(200).nullable().optional()),
             ])
             .optional(),
+        ),
+        ("ships", z::boolean().optional().describe("Whether it is sent to the buyer; false for a download, a service or anything else with nothing to deliver, which asks for no address and no shipping.")),
+        ("weightGrams", z::whole_number_in(Some(0.0), None).nullable().optional().describe("What one weighs, in grams, for shipping rates charged by weight.")),
+        (
+            "giftCard",
+            z::boolean()
+                .optional()
+                .describe("Whether it is a gift card: each one sold, once paid for, becomes a gift card worth its price, emailed to the buyer or to whoever they give it to. Its prices are one-time and above zero (its variants are its amounts); it is never taxed, shipped, discounted or paid for with a gift card, and is not sold on an invoice."),
         ),
     ]
 }
@@ -154,8 +170,35 @@ fn clear_or_set(next: &mut JsonObject, key: &str, value: Option<&Value>) {
 
 fn details_with(current: &Value, given: &Value) -> Value {
     let mut next: JsonObject = current.as_object().cloned().unwrap_or_default();
-    for key in ["imageUrl", "collection", "taxCode"] {
+    for key in ["imageUrl", "collection", "taxCode", "weightGrams"] {
         clear_or_set(&mut next, key, given.get(key));
+    }
+    match given.get("moreImageUrls").and_then(Value::as_array) {
+        Some(urls) if urls.is_empty() => {
+            next.shift_remove("moreImageUrls");
+        }
+        Some(urls) => {
+            next.insert("moreImageUrls".into(), json!(urls));
+        }
+        None => {}
+    }
+    match given.get("giftCard").and_then(Value::as_bool) {
+        Some(true) => {
+            next.insert("giftCard".into(), json!(true));
+        }
+        Some(false) => {
+            next.shift_remove("giftCard");
+        }
+        None => {}
+    }
+    match given.get("ships").and_then(Value::as_bool) {
+        Some(false) => {
+            next.insert("ships".into(), json!(false));
+        }
+        Some(true) => {
+            next.shift_remove("ships");
+        }
+        None => {}
     }
     if let Some(given_seo) = given.get("seo") {
         let mut seo: JsonObject = next.get("seo").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -215,17 +258,40 @@ pub fn product_change() -> Schema {
         (
             "variants",
             z::array(z::object([
+                ("id", id().optional().describe("Which of the product's variants this is. With it, new words in options rename the variant, which keeps its price, stock, SKU and picture. Left out, it is the variant with exactly these options, or a new one.")),
                 ("options", z::record(z::string(), z::string())),
                 ("sku", z::string().optional()),
-                ("stock", z::whole_number_in(Some(0.0), None).nullable().optional()),
-                ("price", money_input_schema().optional()),
+                ("stock", z::whole_number_in(Some(0.0), None).nullable().optional().describe("How many there are; null: not counted, so it never sells out. Left out, a known variant keeps its own, and a new one starts at 0 when the product's other variants are counted.")),
+                ("price", money_input_schema().nullable().optional()),
+                ("imageUrl", z::url().max(2000).nullable().optional().describe("Its own picture, shown in the store and at checkout once it is chosen; without one the product's is shown.")),
             ]))
-            .optional(),
+            .optional()
+            .describe("All its variants. One left out is refused, not removed, unless removeVariants names it."),
         ),
+        ("removeVariants", z::array(id()).optional().describe("The ids of the variants to remove, with their price, stock and SKU.")),
         ("allowBackorders", z::boolean().optional()),
     ];
     shape.extend(details_input());
     z::object(shape)
+}
+
+async fn check_gift_card(db: &Db, place: &Place, product_id: &str) -> Result<(), Error> {
+    let wrong = sql_one(
+        db,
+        "SELECT EXISTS (SELECT 1 FROM payments.prices WHERE sub_account_id = $1 AND account_id = $2 AND product_id = $3 AND active AND deleted_at IS NULL AND interval IS NOT NULL) AS renews,
+                EXISTS (SELECT 1 FROM payments.prices WHERE sub_account_id = $1 AND account_id = $2 AND product_id = $3 AND active AND deleted_at IS NULL AND amount_micros <= 0)
+                OR EXISTS (SELECT 1 FROM payments.variants WHERE sub_account_id = $1 AND account_id = $2 AND product_id = $3 AND deleted_at IS NULL AND price_micros <= 0) AS free",
+        params![place.sub_account_id.as_str(), place.account_id.as_str(), product_id],
+    )
+    .await?
+    .unwrap_or_default();
+    if b(&wrong, "renews") {
+        return Err(invalid("prices", "A gift card is bought once: give it one-time prices only.").into());
+    }
+    if b(&wrong, "free") {
+        return Err(invalid("prices", "A gift card is worth its price, so every price must be above zero.").into());
+    }
+    Ok(())
 }
 
 pub async fn add_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
@@ -251,11 +317,14 @@ pub async fn add_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
     )
     .await?;
     add_product_record(db, &place, &id).await?;
-    add_public_token(db, &NewPublicToken { kind: PRODUCT_TOKEN.into(), value: Some(id.clone()), expires_at: None, uuid: false }).await?;
+    add_public_token(db, &NewPublicToken { kind: PRODUCT_TOKEN.into(), value: Some(id.clone()), expires_at: None, plain: true }).await?;
     log_place(ctx, "product", &place, &id, None).await?;
     let mut price_ids = Vec::new();
     for (position, price) in arr(input, "prices").iter().enumerate() {
-        price_ids.push(insert_price(ctx, &place, &id, price, position as i64).await?);
+        price_ids.push(insert_price(ctx, &place, &id, price, position as i64, None).await?);
+    }
+    if b(&details, "giftCard") {
+        check_gift_card(db, &place, &id).await?;
     }
     Ok(json!({ "id": id, "priceIds": price_ids }))
 }
@@ -271,7 +340,29 @@ async fn deactivate_price(ctx: &Ctx, db: &Db, place: &Place, price_id: &str) -> 
     Ok(())
 }
 
+pub const PLAN_AT: &str = "memberships.offers.plans.at-price";
+
+pub async fn plan_misfit(ctx: &Ctx, price: Value) -> Result<Option<String>, Error> {
+    match ctx.tools().call(PLAN_AT, price).await?.into_result() {
+        Ok(found) => Ok(s(&found, "offer")),
+        Err(error) if error.code == ErrorCode::UnknownTool => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn fits_plan(ctx: &Ctx, path: &str, price: Value) -> Result<(), Error> {
+    plan_misfit(ctx, price).await?.map_or(Ok(()), |offer| Err(invalid(path, format!("The Offer \"{offer}\" sells at this price. Change it in the Offer.")).into()))
+}
+
+pub fn price_at(row: &Value) -> Value {
+    json!({ "id": get(row, "id"), "amount": money_of(get(row, "amount_micros"), &st(row, "currency")), "recurring": recurring_of(row), "active": b(row, "active") && is_null(row, "deleted_at") })
+}
+
 pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
+    change_product_as(ctx, input, false).await
+}
+
+pub async fn change_product_as(ctx: &Ctx, input: &Value, whole: bool) -> Result<Value, Error> {
     let place = place_of(ctx)?;
     let db = db_of(ctx)?;
     let product = product_row(db, &place, &st(input, "id"), true, false).await?.ok_or_else(not_found)?;
@@ -286,7 +377,13 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
         Value::Null => json!({}),
         other => other.clone(),
     };
-    let next_details = details_with(&product_details, input);
+    let mut next_details = details_with(&product_details, input);
+    if !same(&next_name, get(&product, "name")) && seo_handle(&next_details).is_none() {
+        let address = slug(&st(&product, "name"));
+        if !address.is_empty() && address.len() <= 200 && !handle_taken(db, &place, &address, Some(&product_id)).await? {
+            next_details = details_with(&next_details, &json!({ "seo": { "handle": address } }));
+        }
+    }
     if seo_handle(&next_details) != product.get("details").and_then(seo_handle) {
         claim_handle(db, &place, seo_handle(&next_details).and_then(Value::as_str), Some(&product_id)).await?;
     }
@@ -329,7 +426,7 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
         let mut position = existing.iter().fold(0, |max, p| max.max(n(p, "position") + 1));
         for (i, given_price) in prices.iter().enumerate() {
             let Some(given_id) = given_price.get("id").filter(|v| !v.is_null()) else {
-                price_ids.push(insert_price(ctx, &place, &product_id, given_price, position).await?);
+                price_ids.push(insert_price(ctx, &place, &product_id, given_price, position, None).await?);
                 position += 1;
                 changes += 1;
                 continue;
@@ -342,24 +439,28 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
             price_ids.push(old_id.clone());
             let old_interval = get(old, "interval");
             let old_every = if get(old, "every").is_null() { 1 } else { n(old, "every") };
-            let recurring = match given(given_price, "recurring") {
-                Some(r) => Some(r.clone()),
-                None if old_interval.is_null() => None,
-                None => Some(json!({ "interval": old_interval, "every": old_every })),
-            };
+            let mut recurring = Some(given_price.get("recurring").cloned().unwrap_or_else(|| recurring_of(old))).filter(|r| !r.is_null());
+            if let Some(Value::Object(r)) = &mut recurring {
+                r.entry("payments").or_insert_with(|| get(old, "payments").clone());
+            }
             let amount = get(given_price, "amount");
             let same_amount = num(get(old, "amount_micros")) as f64 == crate::util::numf(get(amount, "amountMicros")) && get(old, "currency") == get(amount, "currency");
             let given_interval = recurring.as_ref().map_or(&Value::Null, |r| get(r, "interval"));
             let given_every = recurring.as_ref().map_or(&Value::Null, |r| get(r, "every"));
+            let given_payments = recurring.as_ref().map_or(&Value::Null, |r| get(r, "payments"));
             let old_cycle_every = if old_interval.is_null() { Value::Null } else { json!(old_every) };
-            let same_recurring = same(given_interval, old_interval) && same(given_every, &old_cycle_every);
+            let same_recurring = same(given_interval, old_interval) && same(given_every, &old_cycle_every) && same(given_payments, get(old, "payments"));
             let active = given_price.get("active").and_then(Value::as_bool).unwrap_or(true);
+            let in_store = given_price.get("inStore").and_then(Value::as_bool).unwrap_or_else(|| b(old, "in_store"));
+            if !same_amount || !same_recurring || active != b(old, "active") {
+                fits_plan(ctx, &format!("prices.{i}.id"), json!({ "id": old_id, "amount": amount, "recurring": recurring, "active": active })).await?;
+            }
             if same_amount && same_recurring {
-                if active != b(old, "active") {
+                if active != b(old, "active") || in_store != b(old, "in_store") {
                     let before = snap_place(db, "price", &place, &old_id).await?;
                     db.query(
-                        "UPDATE payments.prices SET active = $4, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-                        params![place.sub_account_id.as_str(), place.account_id.as_str(), old_id.as_str(), active],
+                        "UPDATE payments.prices SET active = $4, in_store = $5, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+                        params![place.sub_account_id.as_str(), place.account_id.as_str(), old_id.as_str(), active, in_store],
                     )
                     .await?;
                     log_place(ctx, "price", &place, &old_id, before.as_ref()).await?;
@@ -367,38 +468,19 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
                 }
                 continue;
             }
-            if price_used(db, &place, &old_id).await? {
-                if b(old, "active") {
-                    deactivate_price(ctx, db, &place, &old_id).await?;
-                }
-                let mut fresh = Map::new();
-                fresh.insert("amount".into(), amount.clone());
-                if let Some(r) = &recurring {
-                    fresh.insert("recurring".into(), r.clone());
-                }
-                fresh.insert("active".into(), json!(active));
-                let made = insert_price(ctx, &place, &product_id, &Value::Object(fresh), position).await?;
-                position += 1;
-                if let Some(last) = price_ids.last_mut() {
-                    *last = made;
-                }
-            } else {
-                let before = snap_place(db, "price", &place, &old_id).await?;
-                db.query(
-                    "UPDATE payments.prices SET amount_micros = $4, currency = $5, interval = $6, every = $7, active = $8, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-                    params![
-                        place.sub_account_id.as_str(),
-                        place.account_id.as_str(),
-                        old_id.as_str(),
-                        get(amount, "amountMicros"),
-                        get(amount, "currency"),
-                        given_interval,
-                        given_every,
-                        active
-                    ],
-                )
-                .await?;
-                log_place(ctx, "price", &place, &old_id, before.as_ref()).await?;
+            if b(old, "active") {
+                deactivate_price(ctx, db, &place, &old_id).await?;
+            }
+            let mut fresh = Map::new();
+            fresh.insert("amount".into(), amount.clone());
+            if let Some(r) = &recurring {
+                fresh.insert("recurring".into(), r.clone());
+            }
+            fresh.insert("active".into(), json!(active));
+            fresh.insert("inStore".into(), json!(in_store));
+            let made = insert_price(ctx, &place, &product_id, &Value::Object(fresh), n(old, "position"), Some(old)).await?;
+            if let Some(last) = price_ids.last_mut() {
+                *last = made;
             }
             changes += 1;
         }
@@ -407,22 +489,32 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
             if kept_ids.contains(&old_id) || !b(old, "active") {
                 continue;
             }
+            fits_plan(ctx, "prices", json!({ "id": old_id, "active": false })).await?;
             deactivate_price(ctx, db, &place, &old_id).await?;
             changes += 1;
         }
     }
 
-    if let Some(variants) = given(input, "variants").and_then(Value::as_array) {
+    let mut variant_ids: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    let listed = given(input, "variants").and_then(Value::as_array);
+    if listed.is_some() || given(input, "options").is_some() || !arr(input, "removeVariants").is_empty() {
+        let variants = listed.map_or(&[][..], Vec::as_slice);
         let options = next_options.as_array().cloned().unwrap_or_default();
+        let unknown = |given: &Value| -> Option<String> {
+            let map = get(given, "options").as_object()?;
+            let wrong = madops_base::js::js_keys(map).into_iter().find(|option| {
+                let known = options.iter().find(|o| get(o, "option").as_str() == Some(option.as_str()));
+                !known.is_some_and(|k| arr(k, "values").iter().any(|x| same(x, &map[*option])))
+            })?;
+            Some(format!("\"{wrong}: {}\" is not one of the product's options.", crate::util::js_string(&map[wrong])))
+        };
         for (i, v) in variants.iter().enumerate() {
-            if let Some(map) = get(v, "options").as_object() {
-                for option in madops_base::js::js_keys(map) {
-                    let value = &map[option];
-                    let known = options.iter().find(|o| get(o, "option").as_str() == Some(option.as_str()));
-                    if !known.is_some_and(|k| arr(k, "values").iter().any(|x| same(x, value))) {
-                        return Err(invalid(format!("variants.{i}.options"), format!("\"{option}: {}\" is not one of the product's options.", crate::util::js_string(value))).into());
-                    }
-                }
+            if let Some(why) = unknown(v) {
+                return Err(invalid(format!("variants.{i}.options"), why).into());
+            }
+            if variants[..i].iter().any(|other| same_options(get(other, "options"), get(v, "options"))) {
+                return Err(invalid(format!("variants.{i}.options"), "Two variants have the same options.").into());
             }
             if let Some(price) = given(v, "price") {
                 check_amount(&format!("variants.{i}.price"), price, "A variant price")?;
@@ -434,19 +526,55 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
             params![place.sub_account_id.as_str(), place.account_id.as_str(), product_id.as_str()],
         )
         .await?;
+        let removing = strings(input, "removeVariants");
+        for (i, id) in removing.iter().enumerate() {
+            if !existing.iter().any(|e| st(e, "id") == *id) {
+                return Err(invalid(format!("removeVariants.{i}"), "No such variant on this product.").into());
+            }
+        }
         let mut kept_ids: HashSet<String> = HashSet::new();
-        for v in variants {
+        for (i, v) in variants.iter().enumerate() {
+            let Some(id) = given(v, "id") else { continue };
+            if !existing.iter().any(|e| get(e, "id") == id) {
+                return Err(invalid(format!("variants.{i}.id"), "No such variant on this product.").into());
+            }
+            if !kept_ids.insert(st(v, "id")) {
+                return Err(invalid(format!("variants.{i}.id"), "This variant is given twice.").into());
+            }
+        }
+        let targets: Vec<Option<&Value>> = variants
+            .iter()
+            .map(|v| match given(v, "id") {
+                Some(id) => existing.iter().find(|e| get(e, "id") == id),
+                None => existing.iter().find(|e| !kept_ids.contains(&st(e, "id")) && same_options(get(e, "options"), get(v, "options"))),
+            })
+            .collect();
+        kept_ids.extend(targets.iter().flatten().map(|e| st(e, "id")));
+        if let Some(i) = removing.iter().position(|id| kept_ids.contains(id)) {
+            return Err(invalid(format!("removeVariants.{i}"), "This variant is also among the variants to keep.").into());
+        }
+        let left: Vec<&Value> = existing.iter().filter(|e| !kept_ids.contains(&st(e, "id")) && !removing.contains(&st(e, "id"))).collect();
+        let lost: Vec<&Value> = if listed.is_some() { left } else { left.into_iter().filter(|e| unknown(e).is_some()).collect() };
+        if !whole && !lost.is_empty() {
+            let named = lost.iter().map(|e| format!("{} (id {})", variant_said(e), st(e, "id"))).collect::<Vec<_>>().join("; ");
+            return Err(invalid(
+                "variants",
+                format!("This would lose {named}. To keep a variant, also under new words, give it in variants with its id; to remove it, name its id in removeVariants."),
+            )
+            .into());
+        }
+        let going: Vec<&Value> = existing.iter().filter(|e| removing.contains(&st(e, "id")) || lost.iter().any(|l| get(l, "id") == get(e, "id"))).collect();
+        let counted = existing.iter().any(|e| !get(e, "stock").is_null());
+        for (v, old) in variants.iter().zip(targets) {
             let v_options = get(v, "options");
-            let Some(old) = existing.iter().find(|e| same_options(get(e, "options"), v_options)) else {
+            let Some(old) = old else {
                 let id = new_id();
-                let sku = match given(v, "sku") {
-                    Some(sku) => sku.clone(),
-                    None => json!(sku_for(next_name.as_str().unwrap_or_default(), v_options)),
-                };
+                let sku = sku_of(v).unwrap_or_else(|| json!(sku_for(next_name.as_str().unwrap_or_default(), v_options)));
                 let price = given(v, "price");
+                let stock = v.get("stock").cloned().unwrap_or_else(|| if counted { json!(0) } else { Value::Null });
                 db.query(
-                    "INSERT INTO payments.variants (sub_account_id, account_id, id, product_id, options, sku, stock, price_micros, currency, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())",
+                    "INSERT INTO payments.variants (sub_account_id, account_id, id, product_id, options, sku, stock, price_micros, currency, image_url, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp())",
                     params![
                         place.sub_account_id.as_str(),
                         place.account_id.as_str(),
@@ -454,42 +582,46 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
                         product_id.as_str(),
                         stringify(v_options),
                         sku,
-                        given(v, "stock"),
+                        &stock,
                         price.map(|p| get(p, "amountMicros")),
-                        price.map(|p| get(p, "currency"))
+                        price.map(|p| get(p, "currency")),
+                        given(v, "imageUrl")
                     ],
                 )
                 .await?;
                 log_place(ctx, "variant", &place, &id, None).await?;
-                kept_ids.insert(id);
+                variant_ids.push(id);
                 changes += 1;
                 continue;
             };
             let old_id = st(old, "id");
-            kept_ids.insert(old_id.clone());
-            let sku = given(v, "sku").unwrap_or(get(old, "sku")).clone();
+            variant_ids.push(old_id.clone());
+            let sku = match given(v, "sku") {
+                Some(_) => sku_of(v).unwrap_or_else(|| json!(sku_for(next_name.as_str().unwrap_or_default(), v_options))),
+                None => get(old, "sku").clone(),
+            };
             let stock = v.get("stock").unwrap_or(get(old, "stock")).clone();
             let (price, currency) = match v.get("price") {
                 None => (get(old, "price_micros").clone(), get(old, "currency").clone()),
+                Some(Value::Null) => (Value::Null, Value::Null),
                 Some(p) => (json!(crate::util::js_string(get(p, "amountMicros"))), get(p, "currency").clone()),
             };
-            if same(&sku, get(old, "sku")) && same(&stock, get(old, "stock")) && same(&price, get(old, "price_micros")) && same(&currency, get(old, "currency")) {
+            let image_url = v.get("imageUrl").unwrap_or(get(old, "image_url")).clone();
+            if same_options(v_options, get(old, "options")) && same(&image_url, get(old, "image_url")) && same(&sku, get(old, "sku")) && same(&stock, get(old, "stock")) && same(&price, get(old, "price_micros")) && same(&currency, get(old, "currency")) {
                 continue;
             }
             let before = snap_place(db, "variant", &place, &old_id).await?;
             db.query(
-                "UPDATE payments.variants SET sku = $4, stock = $5, price_micros = $6, currency = $7, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-                params![place.sub_account_id.as_str(), place.account_id.as_str(), old_id.as_str(), &sku, &stock, &price, &currency],
+                "UPDATE payments.variants SET sku = $4, stock = $5, price_micros = $6, currency = $7, image_url = $8, options = $9, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+                params![place.sub_account_id.as_str(), place.account_id.as_str(), old_id.as_str(), &sku, &stock, &price, &currency, &image_url, stringify(v_options)],
             )
             .await?;
             log_place(ctx, "variant", &place, &old_id, before.as_ref()).await?;
             changes += 1;
         }
-        for old in &existing {
+        for old in going {
             let old_id = st(old, "id");
-            if kept_ids.contains(&old_id) {
-                continue;
-            }
+            removed.push(variant_said(old));
             let before = snap_place(db, "variant", &place, &old_id).await?;
             db.query(
                 "UPDATE payments.variants SET deleted_at = clock_timestamp(), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
@@ -500,7 +632,25 @@ pub async fn change_product(ctx: &Ctx, input: &Value) -> Result<Value, Error> {
             changes += 1;
         }
     }
-    Ok(json!({ "id": product_id, "changes": changes, "priceIds": price_ids }))
+    if changes > 0 && b(&next_details, "giftCard") {
+        check_gift_card(db, &place, &product_id).await?;
+    }
+    Ok(json!({ "id": product_id, "changes": changes, "priceIds": price_ids, "variantIds": variant_ids, "removed": removed }))
+}
+
+fn variant_said(variant: &Value) -> String {
+    let words = crate::util::js_join(&crate::util::js_values(get(variant, "options")), " / ");
+    let mut said = Vec::new();
+    if !get(variant, "price_micros").is_null() {
+        said.push(format(num(get(variant, "price_micros")), &st(variant, "currency")));
+    }
+    said.push(if get(variant, "stock").is_null() { "stock not counted".to_owned() } else { format!("{} in stock", n(variant, "stock")) });
+    said.push(format!("SKU {}", st(variant, "sku")));
+    format!("{} ({})", if words.is_empty() { "the variant without options".to_owned() } else { format!("\"{words}\"") }, said.join(", "))
+}
+
+fn sku_of(variant: &Value) -> Option<Value> {
+    s(variant, "sku").map(|sku| sku.trim().to_owned()).filter(|sku| !sku.is_empty()).map(Value::from)
 }
 
 async fn own_products(ctx: &Ctx, place: &Place, ids: &[String]) -> Result<(), Error> {
@@ -542,6 +692,12 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let product = product_row(db, &place, &st(&input, "id"), true, false).await?.ok_or_else(not_found)?;
     let product_id = st(&product, "id");
+    let sold = "SELECT id FROM payments.prices WHERE sub_account_id = $1 AND account_id = $2 AND product_id = $3 AND active AND deleted_at IS NULL ORDER BY position, id";
+    for price in sql_rows(db, sold, params![place.sub_account_id.as_str(), place.account_id.as_str(), product_id.as_str()]).await? {
+        if let Some(offer) = plan_misfit(&ctx, json!({ "id": get(&price, "id"), "active": false })).await? {
+            return Err(invalid("id", format!("The Offer \"{offer}\" sells this product. Delete the Offer instead.")).into());
+        }
+    }
     let before = snap_place(db, "product", &place, &product_id).await?;
     db.query(
         "UPDATE payments.products SET trashed_at = clock_timestamp(), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
@@ -591,34 +747,38 @@ async fn adjust(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(variant_out(&row))
 }
 
-fn rate_shown(bps: i64) -> String {
-    js_number(bps as f64 / 100.0)
+fn rate_given(path: &str, given: &Value) -> Result<Rate, ToolError> {
+    let bps = numf(given);
+    let percent = js_number((bps * 10_000.0).round() / 1_000_000.0);
+    if !(0.0..=10_000.0).contains(&bps) {
+        return Err(invalid(path, format!("The rate {percent}% is not between 0% and 100%.")));
+    }
+    Rate::given(bps).ok_or_else(|| invalid(path, format!("The rate {percent}% has more than 4 decimals.")))
 }
 
 async fn tax_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx)?;
     let db = db_of(&ctx)?;
-    let rate = n(&input, "rateBps");
-    if !(0..=10_000).contains(&rate) {
-        return Err(invalid("rateBps", format!("The rate {}% is not between 0% and 100%.", rate_shown(rate))).into());
-    }
+    let rate = rate_given("rateBps", get(&input, "rateBps"))?;
     let product_ids = strings(&input, "productIds");
     own_products(&ctx, &place, &product_ids).await?;
     let id = new_id();
     let region = get(&input, "region");
     db.query(
-        "INSERT INTO payments.tax_rates (sub_account_id, account_id, id, label, rate_bps, country, city, region, product_ids, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())",
+        "INSERT INTO payments.tax_rates (sub_account_id, account_id, id, label, rate_bps, rate_ppm, country, city, region, product_ids, on_delivery, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp())",
         params![
             place.sub_account_id.as_str(),
             place.account_id.as_str(),
             id.as_str(),
             get(&input, "label"),
-            rate,
+            rate.rate_bps,
+            rate.rate_ppm,
             get(region, "country"),
-            get(region, "city"),
-            get(region, "region"),
-            product_ids
+            named(region, "city"),
+            named(region, "region"),
+            product_ids,
+            input.get("onDelivery") != Some(&Value::Bool(false))
         ],
     )
     .await?;
@@ -631,6 +791,10 @@ async fn tax_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?
     .ok_or_else(not_found)?;
     Ok(tax_rate_out(&row))
+}
+
+fn named(place: &Value, key: &str) -> Option<String> {
+    s(place, key).map(|text| madops_base::shared::js::trim(&text).to_owned()).filter(|text| !text.is_empty())
 }
 
 fn micros_or_null(value: &Value) -> Option<i64> {
@@ -661,9 +825,11 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if !rates.iter().any(|x| get(x, "id") == get(r, "id")) {
             return Err(invalid(format!("taxRates.{i}.id"), "No such tax rate in this Sub-account.").into());
         }
-        let rate = n(r, "rateBps");
-        if !(0..=10_000).contains(&rate) {
-            return Err(invalid(format!("taxRates.{i}.rateBps"), format!("The rate {}% is not between 0% and 100%.", rate_shown(rate))).into());
+        if r.get("rateBps").is_none() && r.get("onDelivery").is_none() && !b(r, "removed") {
+            return Err(invalid(format!("taxRates.{i}.rateBps"), "Give the rate, or remove it.").into());
+        }
+        if r.get("rateBps").is_some() {
+            rate_given(&format!("taxRates.{i}.rateBps"), get(r, "rateBps"))?;
         }
     }
     let account = sales_account(db, &place).await?;
@@ -677,16 +843,19 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let mut changes = 0;
-    for r in given_rates {
+    for (i, r) in given_rates.iter().enumerate() {
         let rate_id = st(r, "id");
         let Some(old) = rates.iter().find(|x| st(x, "id") == rate_id) else { continue };
-        if n(old, "rate_bps") == n(r, "rateBps") {
+        let removed = b(r, "removed");
+        let rate = if removed || r.get("rateBps").is_none() { Rate::of_row(old) } else { rate_given(&format!("taxRates.{i}.rateBps"), get(r, "rateBps"))? };
+        let on_delivery = r.get("onDelivery").and_then(Value::as_bool);
+        if !removed && Rate::of_row(old) == rate && on_delivery.is_none_or(|on| on == b(old, "on_delivery")) {
             continue;
         }
         let before = crate::common::snap(db, "tax-rate", &crate::common::RowPlace::from(&place), &rate_id, true).await?;
         db.query(
-            "UPDATE payments.tax_rates SET rate_bps = $4, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-            params![place.sub_account_id.as_str(), place.account_id.as_str(), rate_id.as_str(), n(r, "rateBps")],
+            "UPDATE payments.tax_rates SET rate_bps = $4, rate_ppm = $5, deleted_at = CASE WHEN $6 THEN clock_timestamp() END, on_delivery = coalesce($7, on_delivery), version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+            params![place.sub_account_id.as_str(), place.account_id.as_str(), rate_id.as_str(), rate.rate_bps, rate.rate_ppm, removed, on_delivery],
         )
         .await?;
         log_place(&ctx, "tax-rate", &place, &rate_id, before.as_ref()).await?;
@@ -737,6 +906,8 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut next = Map::new();
     next.insert("prices_include_tax".into(), given(&input, "pricesIncludeTax").unwrap_or(get(&current, "prices_include_tax")).clone());
     next.insert("automatic_tax".into(), given(&input, "automaticTax").unwrap_or(get(&current, "automatic_tax")).clone());
+    let on_delivery = given(&input, "automaticTaxOnDelivery").filter(|on| **on != json!(taxes_delivery(&current)));
+    next.insert("automatic_tax_on_delivery".into(), on_delivery.unwrap_or(get(&current, "automatic_tax_on_delivery")).clone());
     next.insert("reminder_days".into(), given(&input, "reminderDays").unwrap_or(get(&current, "reminder_days")).clone());
     next.insert("late_fee_micros".into(), late_fee_micros);
     next.insert("late_fee_currency".into(), late_fee_currency);
@@ -750,12 +921,13 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     for (k, v) in &next {
         merged.insert(k.clone(), v.clone());
     }
-    if same_value(&invoicing_out(&Value::Object(merged)), &invoicing_out(&current)) {
+    if same_value(&invoicing_out(&Value::Object(merged), "en"), &invoicing_out(&current, "en")) {
         next.insert("invoicing".into(), current_invoicing.clone());
     }
     let field = |key: &str| next.get(key).unwrap_or(&Value::Null);
     let unchanged = same(field("prices_include_tax"), get(&current, "prices_include_tax"))
         && same(field("automatic_tax"), get(&current, "automatic_tax"))
+        && same(field("automatic_tax_on_delivery"), get(&current, "automatic_tax_on_delivery"))
         && same_value(field("reminder_days"), get(&current, "reminder_days"))
         && micros_or_null(field("late_fee_micros")) == micros_or_null(get(&current, "late_fee_micros"))
         && same(field("late_fee_currency"), get(&current, "late_fee_currency"))
@@ -766,6 +938,7 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         && same(field("guest_checkout"), get(&current, "guest_checkout"))
         && same_value(field("invoicing"), &current_invoicing);
     if !unchanged {
+        let new_days = !same_value(field("reminder_days"), get(&current, "reminder_days"));
         let settings_id = match s(&current, "id") {
             Some(existing) => existing,
             None => {
@@ -781,7 +954,7 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let before = snap_place(db, "payment-settings", &place, &settings_id).await?;
         db.query(
             "UPDATE payments.settings SET prices_include_tax = $3, automatic_tax = $4, reminder_days = $5, late_fee_micros = $6, late_fee_currency = $7,
-             late_fee_after_days = $8, retry_days = $9, retry_then_cancel = $10, methods = $11, guest_checkout = $12, invoicing = $13, version = version + 1
+             late_fee_after_days = $8, retry_days = $9, retry_then_cancel = $10, methods = $11, guest_checkout = $12, invoicing = $13, reminders_since = coalesce($14::timestamptz, reminders_since), automatic_tax_on_delivery = $15, version = version + 1
            WHERE sub_account_id = $1 AND account_id = $2",
             params![
                 place.sub_account_id.as_str(),
@@ -796,21 +969,25 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 field("retry_then_cancel"),
                 stringify(field("methods")),
                 field("guest_checkout"),
-                stringify(field("invoicing"))
+                stringify(field("invoicing")),
+                new_days.then(|| iso_ms(ctx.now())),
+                field("automatic_tax_on_delivery")
             ],
         )
         .await?;
         log_place(&ctx, "payment-settings", &place, &settings_id, before.as_ref()).await?;
+        if new_days && !arr(&Value::Object(next.clone()), "reminder_days").is_empty() {
+            look_again(&ctx, &place).await?;
+        }
+        if !same_value(field("retry_days"), get(&current, "retry_days")) {
+            look_at_past_due(&ctx, &place, arr(&current, "retry_days").is_empty()).await?;
+        }
         changes += 1;
     }
     if changes == 0 {
         business_event(&ctx, "payments.settings.saved", None, json!({ "changed": false }));
     }
     settings_out(db, &place).await
-}
-
-fn day_part(value: &Value) -> String {
-    value.as_str().unwrap_or_default().chars().take(10).collect()
 }
 
 fn same_instant(a: &Value, b: &Value) -> bool {
@@ -854,7 +1031,7 @@ async fn coupon_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ends_at = given(&input, "endsAt");
     if let (Some(starts), Some(ends)) = (starts_at, ends_at) {
         if matches!((ms_of(ends), ms_of(starts)), (Some(e), Some(s)) if e < s) {
-            return Err(invalid("endsAt", format!("The coupon would end ({}) before it starts ({}).", day_part(ends), day_part(starts))).into());
+            return Err(invalid("endsAt", "The coupon would end before it starts.").into());
         }
     }
     let code = st(&input, "code");
@@ -1062,6 +1239,26 @@ async fn coupon_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(coupon_out(&after))
 }
 
+fn steps_stored(kind: &str, steps: &[Value], currency: &str) -> Result<Value, ToolError> {
+    if !steps.is_empty() && !matches!(kind, "weight" | "total") {
+        return Err(invalid("steps", "Only a rate charged by weight or by order total has steps."));
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let amount = get(step, "amount");
+        check_amount(&format!("steps.{i}.amount"), amount, "The shipping amount")?;
+        if st(amount, "currency") != currency {
+            return Err(invalid(format!("steps.{i}.amount"), format!("A shipping rate is in one currency: this one is in {currency}.")));
+        }
+        if out.iter().any(|o| get(o, "from") == get(step, "from")) {
+            return Err(invalid(format!("steps.{i}.from"), "Two steps start at the same place."));
+        }
+        out.push(json!({ "from": get(step, "from"), "amountMicros": get(amount, "amountMicros") }));
+    }
+    out.sort_by_key(|o| n(o, "from"));
+    Ok(Value::Array(out))
+}
+
 async fn shipping_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx)?;
     let db = db_of(&ctx)?;
@@ -1090,6 +1287,11 @@ async fn shipping_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .into());
         }
     }
+    let countries = strings(&input, "countries");
+    let (region, city) = (named(&input, "region"), named(&input, "city"));
+    if (region.is_some() || city.is_some()) && (countries.len() != 1 || kind == "pickup") {
+        return Err(invalid(if region.is_some() { "region" } else { "city" }, "A delivery rate for a state or a city is for one country.").into());
+    }
     let id = new_id();
     let amount_micros = match amount {
         Some(a) => get(a, "amountMicros").clone(),
@@ -1100,19 +1302,27 @@ async fn shipping_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(m) => st(m, "currency"),
         None => place_currency(db, &place).await?,
     };
+    let steps = steps_stored(&kind, arr(&input, "steps"), &currency)?;
+    let (codes, days, cutoff) = served(&input, &Value::Null, kind == "pickup")?;
     db.query(
-        "INSERT INTO payments.shipping_rates (sub_account_id, account_id, id, label, countries, kind, amount_micros, free_above_micros, currency, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())",
+        "INSERT INTO payments.shipping_rates (sub_account_id, account_id, id, label, countries, kind, amount_micros, free_above_micros, currency, steps, region, city, postal_codes, days, cutoff, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, clock_timestamp())",
         params![
             place.sub_account_id.as_str(),
             place.account_id.as_str(),
             id.as_str(),
             get(&input, "label"),
-            strings(&input, "countries"),
+            countries,
             kind.as_str(),
             amount_micros,
             free_above.map(|f| get(f, "amountMicros")),
-            currency
+            currency,
+            stringify(&steps),
+            region,
+            city,
+            codes,
+            days,
+            cutoff
         ],
     )
     .await?;
@@ -1166,14 +1376,21 @@ async fn shipping_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(f) => json!(crate::util::js_string(get(f, "amountMicros"))),
     };
     let active = given(&input, "active").unwrap_or(get(&row, "active")).clone();
-    if same(&next_amount, get(&row, "amount_micros")) && same(&next_free_above, get(&row, "free_above_micros")) && same(&active, get(&row, "active")) {
+    let steps = match given(&input, "steps") {
+        Some(_) => steps_stored(&st(&row, "kind"), arr(&input, "steps"), &st(&row, "currency"))?,
+        None => get(&row, "steps").clone(),
+    };
+    let (codes, days, cutoff) = served(&input, &row, st(&row, "kind") == "pickup")?;
+    let serves_alike = codes == strings(&row, "postal_codes") && days == strings(&row, "days") && cutoff == s(&row, "cutoff");
+    let removed = b(&input, "removed");
+    if !removed && serves_alike && same(&next_amount, get(&row, "amount_micros")) && same(&next_free_above, get(&row, "free_above_micros")) && same(&active, get(&row, "active")) && same_value(&steps, get(&row, "steps")) {
         return Ok(kept(&ctx, shipping_out(&row)));
     }
     let row_id = st(&row, "id");
     let before = snap_place(db, "shipping-rate", &place, &row_id).await?;
     db.query(
-        "UPDATE payments.shipping_rates SET amount_micros = $4, free_above_micros = $5, active = $6, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
-        params![place.sub_account_id.as_str(), place.account_id.as_str(), row_id.as_str(), &next_amount, &next_free_above, &active],
+        "UPDATE payments.shipping_rates SET amount_micros = $4, free_above_micros = $5, active = $6, steps = $7, deleted_at = CASE WHEN $8 THEN clock_timestamp() END, postal_codes = $9, days = $10, cutoff = $11, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        params![place.sub_account_id.as_str(), place.account_id.as_str(), row_id.as_str(), &next_amount, &next_free_above, &active, stringify(&steps), removed, codes, days, cutoff],
     )
     .await?;
     log_place(&ctx, "shipping-rate", &place, &row_id, before.as_ref()).await?;
@@ -1187,8 +1404,14 @@ async fn shipping_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(shipping_out(&after))
 }
 
+fn shipping_steps() -> Schema {
+    z::array(z::object([("from", z::whole_number_in(Some(1.0), None)), ("amount", money_input_schema())]))
+        .max(20)
+        .describe("What the rate charges once the order reaches from: grams for a rate by weight, millionths of the currency for one by order total. Below the first step it charges its amount.")
+}
+
 fn settings_sensitive(input: &Value) -> bool {
-    ["methods", "taxRates", "pricesIncludeTax", "automaticTax"].iter().any(|k| input.get(*k).is_some())
+    ["methods", "taxRates", "pricesIncludeTax", "automaticTax", "automaticTaxOnDelivery"].iter().any(|k| input.get(*k).is_some())
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -1214,12 +1437,14 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.products.update",
                 title: "Change a product",
-                description: "Changes a product's name, description, picture, collection, tax code, search-engine title, description and handle (null clears one), prices, options and variants. Prices listed replace the active set: a listed id keeps that price, a new amount on a price already sold makes a new price (the old one stops selling), and a price left out stops selling. Variants are given by their options, with stock, an optional SKU and an optional price.",
+                description: "Changes a product's name, description, picture, collection, tax code, search-engine title, description and handle (null clears one), prices, options and variants. Prices listed replace the active set: a listed id keeps that price, a new amount on a price already sold makes a new price (the old one stops selling), and a price left out stops selling. Variants are given all together, each by its id: new words in its options (and in the product's options) rename it, and it keeps its price, stock, SKU and picture. One without an id is found by its exact options, or is new. A variant left out is refused, naming what would be lost, unless removeVariants names it.",
                 input: product_change(),
                 output: product(),
                 tables: vec!["payments.products", "payments.prices", "payments.variants"],
                 action_class: ActionClass::Reversible,
+                undo: UndoRule::none("Change the product back instead."),
                 copy: catalogue_copy(),
+                includes: vec![PLAN_AT],
                 examples: vec![json!({ "id": EXAMPLE_ID, "name": "Starter kit plus" })],
                 handler: handler(update),
                 ..Tool::default()
@@ -1237,6 +1462,7 @@ pub fn tools() -> Vec<Tool> {
                 action_class: ActionClass::Reversible,
                 copy: catalogue_copy(),
                 examples: vec![json!({ "id": EXAMPLE_ID })],
+                includes: vec![PLAN_AT],
                 handler: handler(remove),
                 ..Tool::default()
             },
@@ -1246,7 +1472,7 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.inventory.adjust",
                 title: "Adjust stock",
-                description: "Adds stock to a variant by hand, or with a negative change takes it off. Stock never goes below zero.",
+                description: "Adds stock to a variant by hand, or with a negative change takes it off: for a delivery, a loss or a count. Not for a sale: an invoice paid in full, a checkout and an order take what they sold from stock themselves. Stock never goes below zero.",
                 input: z::object([("variantId", id()), ("change", z::whole_number())]),
                 output: variant(),
                 tables: vec!["payments.variants"],
@@ -1261,12 +1487,13 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.taxes.create",
                 title: "Add a tax rate",
-                description: "Adds a tax rate in basis points (2000 is 20%), for buyers in a region (or everywhere) and for some products (or all). Lines keep the rate they were made with.",
+                description: "Adds a tax rate in basis points (2000 is 20%, 887.5 is 8.875%), for buyers in a region (or everywhere) and for some products (or all). Of two rates for the same place and products, the older one is charged unless a line names the other. Lines keep the rate they were made with.",
                 input: z::object([
                     ("label", z::string().trim().min(1)),
-                    ("rateBps", bps()),
+                    ("rateBps", tax_bps()),
                     ("region", z::object([("country", country_code()), ("city", z::string().optional()), ("region", z::string().optional())]).optional()),
                     ("productIds", z::array(id()).optional()),
+                    ("onDelivery", z::boolean().optional().describe("Whether an order's delivery is taxed too. Yes unless you say no.")),
                 ]),
                 output: tax_rate(),
                 tables: vec!["payments.tax_rates"],
@@ -1282,11 +1509,13 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.settings.update",
                 title: "Change payment settings",
-                description: "Changes how prices show tax, tax rates, invoice reminders and the late fee (a flat amount so many days after the due date, or the full one: flat or basis points of what is still due, grace days, every n days or months, a cap), retries of failed renewals, the payment methods offered by default, guest checkout, and the invoice settings (invoicing), a group at a time: only the fields given change, and null clears one. Sent invoices keep the tax they were sent with, and an invoice with a late fee or tips of its own keeps them. Saving the values already set changes nothing.",
+                asked_as: vec!["remind customers to pay", "chase overdue invoices", "chase unpaid invoices", "send a reminder when an invoice is overdue", "late payment reminders"],
+                description: "Changes how prices show tax, tax rates (their rate, or removed), invoice reminders (reminderDays: so many days after the due date, or before it with a minus, whoever has not paid gets the link to pay, with no workflow needed) and the late fee (a flat amount so many days after the due date, or the full one: flat or basis points of what is still due, grace days, every n days or months, a cap), retries of failed renewals, the payment methods offered by default, guest checkout, and the invoice settings (invoicing), a group at a time: only the fields given change, and null clears one. Sent invoices keep the tax they were sent with, and an invoice with a late fee or tips of its own keeps them. New reminder days reach the invoices already sent too, each on its own day; for days already past, use payments.invoices.remind. Saving the values already set changes nothing.",
                 input: z::object([
                     ("pricesIncludeTax", z::boolean().optional()),
                     ("automaticTax", z::boolean().optional()),
-                    ("taxRates", z::array(z::object([("id", id()), ("rateBps", bps())])).optional()),
+                    ("automaticTaxOnDelivery", z::boolean().optional()),
+                    ("taxRates", z::array(z::object([("id", id()), ("rateBps", tax_bps().optional()), ("onDelivery", z::boolean().optional()), ("removed", z::literal(true).optional())])).optional()),
                     ("reminderDays", z::array(z::whole_number()).optional()),
                     ("lateFee", z::union(vec![late_fee_input(), z::object([("amount", money_input_schema()), ("afterDays", z::whole_number())])]).nullable().optional()),
                     ("invoicing", invoicing_input().optional()),
@@ -1364,6 +1593,7 @@ pub fn tools() -> Vec<Tool> {
                 output: coupon(),
                 tables: vec!["payments.coupons"],
                 action_class: ActionClass::Reversible,
+                undo: UndoRule::none("Change the coupon back instead."),
                 copy: catalogue_copy(),
                 examples: vec![json!({ "id": EXAMPLE_ID, "active": false })],
                 handler: handler(coupon_update),
@@ -1375,14 +1605,18 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.shipping.create",
                 title: "Add a shipping rate",
-                description: "Adds a shipping rate for some countries: a flat amount, by weight or by order total, optionally free above an order total, or pickup in store.",
+                description: "Adds a shipping rate for some countries, or for one country's state (region) or city: a flat amount, by weight or by order total (its amount, and the higher step the order reaches), optionally free above an order total, or pickup in store. It can deliver only to some ZIP codes and only on some days of the week, up to a last time to order for the same day. Where a rate for the buyer's ZIP code, state or city fits, the wider ones are not offered.",
                 input: z::object([
                     ("label", z::string().min(1)),
                     ("countries", z::array(country_code()).default(json!([]))),
+                    ("region", z::string().optional()),
+                    ("city", z::string().optional()),
                     ("kind", z::enumeration(&["flat", "weight", "total", "pickup"])),
                     ("amount", money_input_schema().optional()),
                     ("freeAbove", money_input_schema().optional()),
-                ]),
+                    ("steps", shipping_steps().optional()),
+                ])
+                .extend(served_input()),
                 output: shipping_rate(),
                 tables: vec!["payments.shipping_rates"],
                 action_class: ActionClass::Reversible,
@@ -1397,8 +1631,8 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.shipping.update",
                 title: "Change a shipping rate",
-                description: "Changes a shipping rate's amount or free-shipping threshold, or switches it off.",
-                input: z::object([("id", id()), ("amount", money_input_schema().optional()), ("freeAbove", money_input_schema().nullable().optional()), ("active", z::boolean().optional())]),
+                description: "Changes a shipping rate's amount, steps, free-shipping threshold, ZIP codes, days of delivery or last time to order, switches it off, or removes it (orders keep what they were charged).",
+                input: z::object([("id", id()), ("amount", money_input_schema().optional()), ("freeAbove", money_input_schema().nullable().optional()), ("steps", shipping_steps().optional()), ("active", z::boolean().optional()), ("removed", z::literal(true).optional())]).extend(served_input()),
                 output: shipping_rate(),
                 tables: vec!["payments.shipping_rates"],
                 action_class: ActionClass::Reversible,

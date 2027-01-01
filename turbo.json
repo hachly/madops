@@ -1,36 +1,61 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "ui": "stream",
-  "globalPassThroughEnv": ["TMPDIR", "TMP", "TEMP"],
+  "globalPassThroughEnv": [
+    "TMPDIR",
+    "TMP",
+    "TEMP"
+  ],
   "globalDependencies": [
     "tsconfig.base.json",
     "packages/*/*/package.json",
     "design/tokens.json",
     "eslint.config.mjs",
-    "tools/agent/boundaries.json",
-    "tools/agent/boundaries.mjs",
-    "tools/agent/eslint-boundaries.mjs",
-    "tools/agent/eslint-formatter.cjs",
-    "tools/agent/vitest-plan.mjs"
+    "tools/dev/boundaries.json",
+    "tools/dev/boundaries.mjs",
+    "tools/dev/eslint-boundaries.mjs",
+    "tools/dev/eslint-formatter.cjs",
+    "tools/dev/vitest-plan.mjs"
   ],
   "tasks": {
     "transit": {
-      "dependsOn": ["^transit"]
+      "dependsOn": [
+        "^transit"
+      ]
     },
     "typecheck": {
-      "dependsOn": ["transit"],
+      "dependsOn": [
+        "transit"
+      ],
       "outputs": []
     },
     "lint": {
-      "dependsOn": ["transit"],
-      "outputs": []
+      "dependsOn": [
+        "transit"
+      ],
+      "outputs": [],
+      "passThroughEnv": [
+        "LINT_THREADS"
+      ]
     },
     "test": {
-      "dependsOn": ["transit"],
-      "outputs": [".check/vitest.json"],
-      "env": ["CHECK_TEST_PLAN", "E2E_RELAY", "MADOS_NATIVE"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/*/*/migrations/**"],
-      "passThroughEnv": ["DATABASE_URL", "DATABASE_APP_URL", "DATABASE_MIGRATOR_URL", "MADOS_ON_TEST_MACHINE", "E2E_WORKERS", "MADOS_ACCEPTANCE_DEADLINE"]
+      "dependsOn": [
+        "transit"
+      ],
+      "outputs": [],
+      "env": [
+        "E2E_RELAY",
+        "MADOS_NATIVE"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/*/*/migrations/**"
+      ],
+      "passThroughEnv": [
+        "DATABASE_URL",
+        "DATABASE_APP_URL",
+        "DATABASE_MIGRATOR_URL"
+      ]
     }
   }
 }

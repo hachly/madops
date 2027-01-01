@@ -15,20 +15,26 @@ use madops_base::record::asked::unseen_ids;
 use madops_base::record::csv::to_csv;
 use madops_base::record::state::{Taken, hold_records, lock_owner_change, take_again};
 use madops_base::record::util::place_of;
-use madops_base::record::{acting_user, db_of, forbidden, invalid, not_found, rows};
+use madops_base::record::{acting_user, db_of, forbidden, invalid, not_found, one, rows};
 use madops_base::roles::BuiltInRole;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, UndoBy, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
+use super::export_file;
+use super::export_jobs::asked_by;
+use super::exports::{DAY, status_of, step, stop};
 use crate::store::{FindOptions, NewObject, PlatformObject, create, decide_operator_access, find, find_here, line_kind, list, list_all, save};
 use crate::util::{EXAMPLE_ID, defaults, id, instant, platform_of, platform_tool, request_host, require_owner, require_user, role_here};
+use madops_base::json::str_of as text;
+use madops_base::json::strings;
 
-const EXPORT: &str = "data-export";
+pub const EXPORT: &str = "data-export";
+pub const EXPORT_START: &str = "data-exports.start";
+pub const EXPORT_STEP: &str = "data-exports.step";
+const EXPORTS_SHOWN: usize = 10;
 const EXPORT_PARTS: [&str; 7] = ["records", "files", "conversations", "recordings", "workflows", "sites", "settings"];
-const EXPORT_REPEAT_MS: i64 = 60_000;
-const DAY: i64 = 86_400_000;
 
 fn data_export() -> z::Schema {
     z::object([
@@ -36,7 +42,9 @@ fn data_export() -> z::Schema {
         ("subAccountId", id().nullable()),
         ("requestedBy", id()),
         ("status", z::enumeration(&["running", "ready", "failed", "expired"])),
+        ("error", z::string().nullable()),
         ("fileUrl", z::string().nullable()),
+        ("downloadUrl", z::string().nullable()),
         ("expiresAt", instant().nullable()),
         ("parts", z::array(z::string())),
         ("fileName", z::string().nullable()),
@@ -49,58 +57,45 @@ struct ExportFile {
     csv: String,
 }
 
-struct Export<'a> {
-    id: &'a str,
-    sub_account_id: Option<&'a str>,
-    requested_by: Value,
-    parts: Value,
-    started_at: &'a str,
+async fn at_host(ctx: &Ctx, path: String) -> Result<String, Error> {
+    let host = request_host(ctx).await?.unwrap_or_default();
+    Ok(if host.is_empty() { path } else { format!("https://{host}{path}") })
 }
 
-fn export_out(e: &Export<'_>, file_url: Option<String>, now: i64, file: Option<ExportFile>) -> Value {
-    let expires = date_parse(e.started_at).map(|ms| ms + DAY);
-    let ready = !expires.is_some_and(|expires| now > expires);
-    let (file_name, csv) = match (ready, file) {
-        (true, Some(file)) => (json!(file.file_name), json!(file.csv)),
-        _ => (Value::Null, Value::Null),
-    };
-    json!({
+async fn page_url(ctx: &Ctx, id: &str, sub_account_id: Option<&str>, until: i64) -> Result<Option<String>, Error> {
+    let Ok(key) = platform_of(ctx)?.key("tool-links") else { return Ok(None) };
+    let input = Map::from_iter([("id".to_owned(), json!(id))]);
+    let link = ToolLink { tool: "data-exports.get".into(), input, sub_account_id: sub_account_id.map(str::to_owned), expires_at: until as f64 };
+    Ok(Some(at_host(ctx, tool_link_path(&key, &link)).await?))
+}
+
+async fn export_out(ctx: &Ctx, e: &PlatformObject) -> Result<Value, Error> {
+    let status = status_of(e, ctx.now());
+    let until = e.text("expiresAt").and_then(date_parse).filter(|_| status == "ready");
+    let mut out = json!({
         "id": e.id,
         "subAccountId": e.sub_account_id,
-        "requestedBy": e.requested_by,
-        "status": if ready { "ready" } else { "expired" },
-        "fileUrl": if ready { file_url.map_or(Value::Null, Value::String) } else { Value::Null },
-        "expiresAt": expires.map_or(Value::Null, |ms| json!(iso_ms(ms))),
-        "parts": e.parts,
-        "fileName": file_name,
-        "csv": csv,
-    })
-}
-
-async fn download_url(ctx: &Ctx, id: &str, sub_account_id: Option<&str>, started_at: &str) -> Result<Option<String>, Error> {
-    let platform = platform_of(ctx)?;
-    let Ok(key) = platform.key("tool-links") else { return Ok(None) };
-    let host = request_host(ctx).await?.unwrap_or_default();
-    let mut input = Map::new();
-    input.insert("id".into(), json!(id));
-    let expires_at = date_parse(started_at).map_or(f64::NAN, |ms| (ms + DAY) as f64);
-    let path = tool_link_path(&key, &ToolLink { tool: "data-exports.get".into(), input, sub_account_id: sub_account_id.map(str::to_owned), expires_at });
-    Ok(Some(if host.is_empty() { path } else { format!("https://{host}{path}") }))
-}
-
-async fn ready(ctx: &Ctx, e: &Export<'_>, file: Option<ExportFile>) -> Result<Value, Error> {
-    let url = download_url(ctx, e.id, e.sub_account_id, e.started_at).await?;
-    Ok(export_out(e, url, ctx.now(), file))
-}
-
-fn export_of(o: &PlatformObject) -> Export<'_> {
-    Export {
-        id: &o.id,
-        sub_account_id: o.sub_account_id.as_deref(),
-        requested_by: o.get("requestedBy").cloned().unwrap_or(Value::Null),
-        parts: o.get("parts").cloned().unwrap_or(Value::Null),
-        started_at: o.text("startedAt").unwrap_or(""),
+        "requestedBy": e.get("requestedBy"),
+        "status": status,
+        "error": e.get("error"),
+        "fileUrl": null,
+        "downloadUrl": null,
+        "expiresAt": e.get("expiresAt"),
+        "parts": e.get("parts"),
+        "fileName": null,
+        "csv": null,
+    });
+    if let Some(until) = until {
+        let of = match &e.sub_account_id {
+            Some(sub) => one(db_of(ctx)?, "SELECT name FROM sub_accounts WHERE id = $1", &[Param::from(sub.as_str())]).await?,
+            None => one(db_of(ctx)?, "SELECT name FROM accounts WHERE id = $1", &[Param::from(ctx.tenant.account_id.as_str())]).await?,
+        };
+        let name = format!("{} {}.zip", of.map(|row| row.string("name")).unwrap_or_default(), e.updated_at.chars().take(10).collect::<String>());
+        out["fileUrl"] = json!(page_url(ctx, &e.id, e.sub_account_id.as_deref(), until).await?);
+        out["downloadUrl"] = json!(at_host(ctx, export_file::path_of(&platform_of(ctx)?, &ctx.tenant.account_id, &e.id, &name, ctx.now())?).await?);
+        out["fileName"] = json!(name);
     }
+    Ok(out)
 }
 
 const LOG_EXPORT: &str = "activity-export";
@@ -287,10 +282,6 @@ fn operator_out(o: &PlatformObject, now: i64) -> Value {
     })
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
-}
-
 async fn now_of(ctx: &Ctx) -> Result<i64, Error> {
     Ok(database_now(db_of(ctx)?).await?)
 }
@@ -321,42 +312,78 @@ async fn decidable(ctx: &Ctx, id: &str) -> Result<PlatformObject, Error> {
     Ok(o)
 }
 
-fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
+async fn my_exports(ctx: &Ctx, me: &str) -> Result<Vec<PlatformObject>, Error> {
+    let place = ctx.tenant.sub_account_id.as_deref().map_or(Param::Null, Param::from);
+    list(db_of(ctx)?, EXPORT, "o.sub_account_id IS NOT DISTINCT FROM $2::uuid AND o.data->>'requestedBy' = $3", &[place, Param::from(me)]).await
 }
 
 async fn export_start(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     require_owner(&ctx).await?;
     let me = require_user(&ctx.tenant)?;
-    let db = db_of(&ctx)?;
-    let sub = ctx.tenant.sub_account_id.clone();
-    let mine = list(db, EXPORT, "o.sub_account_id IS NOT DISTINCT FROM $2::uuid AND o.data->>'requestedBy' = $3", &[sub.as_deref().map_or(Param::Null, Param::from), Param::from(me.as_str())]).await?;
-    let now = ctx.now();
-    if let Some(running) = mine.iter().find(|e| e.text("startedAt").and_then(date_parse).is_some_and(|at| now - at < EXPORT_REPEAT_MS)) {
+    db_of(&ctx)?.query("SELECT pg_advisory_xact_lock(hashtextextended('platform.data-export:' || $1, 0))", &[Param::from(me.as_str())]).await?;
+    if let Some(running) = my_exports(&ctx, &me).await?.iter().find(|e| status_of(e, ctx.now()) == "running") {
         let mut data = Map::new();
         data.insert("exportId".into(), json!(running.id));
         ctx.activity.event(BusinessEventInput::new("data-exports.asked-again", data));
-        return ready(&ctx, &export_of(running), None).await;
+        return export_out(&ctx, running).await;
     }
-    let made = create(&ctx, NewObject::new(EXPORT, json!({ "requestedBy": me, "parts": EXPORT_PARTS, "startedAt": iso_ms(now) }))).await?;
-    ready(&ctx, &export_of(&made), None).await
+    let data = json!({ "requestedBy": me, "parts": EXPORT_PARTS, "status": "running", "by": asked_by(&ctx) });
+    let made = create(&ctx, NewObject { id: Some(ctx.activity.entry_id()), ..NewObject::new(EXPORT, data) }).await?;
+    export_out(&ctx, &made).await
+}
+
+async fn export_step(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    require_owner(&ctx).await?;
+    let me = require_user(&ctx.tenant)?;
+    let found = find_here(&ctx, EXPORT, text(&input, "id").unwrap_or(""), true, false).await?;
+    let Some(export) = found.filter(|e| e.text("requestedBy") == Some(me.as_str())) else { return Err(not_found().into()) };
+    if status_of(&export, ctx.now()) != "running" {
+        return Ok(kept(&ctx, export_out(&ctx, &export).await?));
+    }
+    let after = match text(&input, "failed") {
+        Some(reason) => stop(&ctx, &export, reason).await?,
+        None => step(&ctx, &export).await?,
+    };
+    export_out(&ctx, &after).await
+}
+
+async fn export_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+    require_owner(&ctx).await?;
+    let mut exports = Vec::new();
+    for export in my_exports(&ctx, &require_user(&ctx.tenant)?).await?.iter().rev().take(EXPORTS_SHOWN) {
+        exports.push(export_out(&ctx, export).await?);
+    }
+    Ok(json!({ "exports": exports }))
 }
 
 async fn export_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let me = require_user(&ctx.tenant)?;
     let id = text(&input, "id").unwrap_or("");
     let found = match find_here(&ctx, EXPORT, id, false, false).await? {
         Some(found) => Some(found),
         None => find_here(&ctx, LOG_EXPORT, id, false, false).await?,
     };
-    let me = acting_user(&ctx.tenant);
-    let Some(found) = found.filter(|f| f.text("requestedBy").is_some() && f.text("requestedBy") == me.as_deref()) else { return Err(not_found().into()) };
+    let Some(found) = found.filter(|f| f.text("requestedBy") == Some(me.as_str())) else { return Err(not_found().into()) };
     if found.kind != LOG_EXPORT {
-        return ready(&ctx, &export_of(&found), None).await;
+        require_owner(&ctx).await?;
+        return export_out(&ctx, &found).await;
     }
-    let e = Export { id: &found.id, sub_account_id: found.sub_account_id.as_deref(), requested_by: found.get("requestedBy").cloned().unwrap_or(Value::Null), parts: json!(["activity-log"]), started_at: &found.created_at };
-    let open = date_parse(&found.created_at).is_some_and(|at| ctx.now() <= at + DAY);
+    let until = date_parse(&found.created_at).map_or(0, |at| at + DAY);
+    let open = ctx.now() <= until;
     let file = if open { Some(log_file(&ctx, &found).await?) } else { None };
-    ready(&ctx, &e, file).await
+    Ok(json!({
+        "id": found.id,
+        "subAccountId": found.sub_account_id,
+        "requestedBy": found.get("requestedBy"),
+        "status": if open { "ready" } else { "expired" },
+        "error": null,
+        "fileUrl": if open { page_url(&ctx, &found.id, found.sub_account_id.as_deref(), until).await? } else { None },
+        "downloadUrl": null,
+        "expiresAt": iso_ms(until),
+        "parts": ["activity-log"],
+        "fileName": file.as_ref().map(|file| &file.file_name),
+        "csv": file.as_ref().map(|file| &file.csv),
+    }))
 }
 
 async fn log_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -375,7 +402,8 @@ async fn log_export(input: Value, ctx: Ctx) -> Result<Value, Error> {
         "wholeAccount": input.get("wholeAccount").cloned().unwrap_or(Value::Bool(false)),
     });
     let made = create(&ctx, NewObject::new(LOG_EXPORT, data)).await?;
-    let url = download_url(&ctx, &made.id, made.sub_account_id.as_deref(), &made.created_at).await?;
+    let until = date_parse(&made.created_at).map_or(0, |at| at + DAY);
+    let url = page_url(&ctx, &made.id, made.sub_account_id.as_deref(), until).await?;
     Ok(json!({ "exportId": made.id, "status": "ready", "fileUrl": url }))
 }
 
@@ -571,9 +599,9 @@ pub fn tools() -> Vec<Tool> {
     let manage_access = Permission { module: "operator-access", action: RoleAction::ManageSettings };
     vec![
         platform_tool(Tool {
-            name: "data-exports.start",
+            name: EXPORT_START,
             title: "Export all of a Sub-account's data",
-            description: "Exports everything in this Sub-account (or, from Account scope, the whole Account) in open formats: Records, files, conversations, recordings, workflows, sites and settings. Owners only. The download works only for the person who asked, for 24 hours. Starting again within a minute answers the export just started.",
+            description: "Prepares one archive of everything in this Sub-account (or, from Account scope, of every Sub-account in it): Records with their custom fields, conversations and payments as CSV files, files and recordings as they are, and workflows, sites and settings as they were built. Owners only. data-exports.get says when it is ready, and a notification does; the download works only for the person who asked, while they are an Owner, for 24 hours. What it leaves out is listed in its file Not included. While one is being prepared, starting again answers that one.",
             input: z::object([]),
             output: data_export(),
             tables: vec!["platform_objects"],
@@ -586,9 +614,25 @@ pub fn tools() -> Vec<Tool> {
             ..defaults()
         }),
         platform_tool(Tool {
+            name: EXPORT_STEP,
+            calls: Some(Calls::Any),
+            title: "Prepare a data export's next part",
+            description: "An export's step, run as part of the data-exports.start that started it: the next part of its archive is written as whoever asked for it, with their rights as they are now. With failed (why a step could not run), the export ends and says so.",
+            input: z::object([("id", id()), ("failed", z::string().max(2000).optional())]),
+            output: data_export(),
+            tables: vec!["platform_objects", "data_export_parts"],
+            action_class: ActionClass::Irreversible,
+            permission: Permission { module: "settings", action: RoleAction::Export },
+            nested_in: Some(vec![EXPORT_START]),
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            owner: true,
+            handler: handler(export_step),
+            ..defaults()
+        }),
+        platform_tool(Tool {
             name: "data-exports.get",
             title: "Read a data export",
-            description: "Reads the progress of your own data export and, once ready, its download link. An Activity log export's answer holds its file (fileName, csv): the entries activity-log.list shows you now, in the export's period, newest first, at most 10,000.",
+            description: "Reads your own data export, as an Owner: whether it is running, ready or failed (error says why), and once it is ready its archive (downloadUrl, a link that works for ten minutes; read again for a new one). An Activity log export's answer holds its file (fileName, csv): the entries activity-log.list shows you now, in the export's period, newest first, at most 10,000.",
             input: z::object([("id", id())]),
             output: data_export(),
             tables: vec![],
@@ -596,6 +640,20 @@ pub fn tools() -> Vec<Tool> {
             permission: Permission { module: "settings", action: RoleAction::View },
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(export_get),
+            ..defaults()
+        }),
+        platform_tool(Tool {
+            name: "data-exports.list",
+            title: "List your data exports",
+            description: "Your own latest data exports here, newest first, each as data-exports.get reads it. Owners only.",
+            input: z::object([]),
+            output: z::object([("exports", z::array(data_export()))]),
+            tables: vec![],
+            action_class: ActionClass::Read,
+            permission: Permission { module: "settings", action: RoleAction::View },
+            examples: vec![json!({})],
+            owner: true,
+            handler: handler(export_list),
             ..defaults()
         }),
         platform_tool(Tool {
@@ -620,6 +678,7 @@ pub fn tools() -> Vec<Tool> {
             output: erasure_request(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            undo_by: UndoBy::Doer,
             scope: ToolScope::SubAccount,
             permission: Permission { module: "settings", action: RoleAction::ManageSettings },
             examples: vec![json!({ "contactId": EXAMPLE_ID, "source": "email" })],

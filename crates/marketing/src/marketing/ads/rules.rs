@@ -21,7 +21,7 @@ use madops_base::z::{self, Schema, value_string};
 use serde_json::{Value, json};
 
 use crate::marketing::ads::common::{AD, AD_ACCOUNT, ad_account_here, ad_account_revoked, ad_networks_of, connection, makes_ads_of, read_whole_next, status_of_delivery};
-use crate::marketing::ads::levels::{AD_CAMPAIGN, AD_SET, Level, Period, figures_by};
+use crate::marketing::ads::levels::{AD_CAMPAIGN, AD_SET, Level, Period, figures_by, stand};
 use crate::marketing::common::{CAMPAIGN, MARKETING, instant};
 use crate::objects::{ObjectKind, ObjectUndo, Remove, Row, UndoHooks, change_row, field, id_of, insert_row, iso_or_null, js_number_value, load_row, log_change, number, obj, principal_of, rows_of, same_stored, text, undo_target_with};
 use crate::outside::{again, outside};
@@ -53,7 +53,7 @@ fn level_of(name: &str) -> Level {
     }
 }
 
-fn kind_of(level: Level) -> &'static ObjectKind {
+pub fn kind_of(level: Level) -> &'static ObjectKind {
     match level {
         Level::Campaign => &AD_CAMPAIGN,
         Level::AdSet => &AD_SET,
@@ -192,6 +192,14 @@ async fn matches(db: &Db, place: &Place, rule: &Row, account: &Row, now: i64) ->
     Ok(out)
 }
 
+fn in_words(metric: &str) -> String {
+    match metric {
+        "cpc" => "cost per click".into(),
+        "ctr" => "click-through rate".into(),
+        other => other.replace('-', " "),
+    }
+}
+
 fn shown(metric: &str, value: f64, currency: &str) -> String {
     if MONEY.contains(&metric) {
         madops_base::shared::money::display(value.round() as i128, currency)
@@ -262,6 +270,10 @@ async fn ad_rules_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(rule_out(&row))
 }
 
+fn failed_key(rule_id: &str) -> String {
+    format!("ad-rule-failed:ad-rule:{rule_id}")
+}
+
 async fn ad_rules_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
@@ -296,6 +308,18 @@ async fn ad_rules_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     values.insert("set_by".into(), json!(principal_of(&ctx)));
     let (row, _) = change_row(&ctx, db, &place, &AD_RULE, &was, &values, false).await?;
+    if ["level", "target_ids", "metric", "op", "value", "days", "action", "active"].iter().any(|key| values.get(*key).is_some_and(|value| !same_stored(field(&was, key), value))) {
+        db.execute(
+            "UPDATE ad_rules SET last_run = last_run - 'told' WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id_of(&row))],
+        )
+        .await?;
+    }
+    let on = |rule: &Row| field(rule, "active").as_bool() == Some(true) && field(rule, "deleted_at").is_null();
+    if on(&before) && !on(&row) {
+        let id = id_of(&row);
+        ctx.activity.event(BusinessEventInput::new("marketing.ad-rule.stopped", obj(vec![("ruleId", json!(id)), ("attentionResolved", json!(failed_key(&id)))])));
+    }
     keep_rule_check(db, &ctx, &row).await?;
     Ok(rule_out(&row))
 }
@@ -349,8 +373,11 @@ async fn ad_rules_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let now = ctx.now();
     let found = matches(db, &place, &rule, &account, now).await?;
     let level = level_of(&value_string(field(&rule, "level")));
-    let running: Vec<&Match> = found.iter().filter(|m| field(&m.row, "external_ref").is_string() && matches!(value_string(field(&m.row, "delivery")).as_str(), "active" | "in-review")).collect();
+    let mut stood: Vec<Row> = found.iter().map(|m| m.row.clone()).collect();
+    stand(db, &place, level, &mut stood).await?;
     let action = value_string(field(&rule, "action"));
+    let on = |m: &Match, now: &Row| matches!(field(if action == "pause" { &m.row } else { now }, "delivery").as_str(), Some("active" | "in-review" | "held"));
+    let running: Vec<&Match> = found.iter().zip(&stood).filter(|(m, now)| field(&m.row, "external_ref").is_string() && on(m, now)).map(|(m, _)| m).collect();
     let read_only = action == "pause" && makes_ads_of(&account) == "no";
     let pausing: Vec<&Match> = if action == "pause" && !read_only { running.clone() } else { Vec::new() };
     let network_name = value_string(field(&account, "network"));
@@ -408,7 +435,9 @@ async fn ad_rules_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
         }
     }
+    let told_before = ids_of(&field(&rule, "last_run")["told"]);
     let last_run = json!({
+        "told": if action == "notify" { running.iter().map(|m| id_of(&m.row)).collect::<Vec<_>>() } else { Vec::new() },
         "at": iso_ms(now),
         "matched": found.iter().map(|m| json!({ "id": id_of(&m.row), "name": m.name, "value": m.value.map_or(Value::Null, js_number_value) })).collect::<Vec<_>>(),
         "paused": paused,
@@ -424,7 +453,7 @@ async fn ad_rules_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let metric = value_string(field(&rule, "metric"));
     let currency = value_string(field(&account, "currency"));
-    let told: Vec<&Match> = if action == "notify" { running.clone() } else { found.iter().filter(|m| paused.contains(&id_of(&m.row))).collect() };
+    let told: Vec<&Match> = if action == "notify" { running.iter().filter(|m| !told_before.contains(&id_of(&m.row))).copied().collect() } else { found.iter().filter(|m| paused.contains(&id_of(&m.row))).collect() };
     let set_by = value_string(field(&rule, "set_by"));
     if !told.is_empty() {
         let named = told
@@ -442,7 +471,7 @@ async fn ad_rules_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     "userIds": [user],
                     "kind": "record.changed",
                     "title": format!("{} the ad rule \"{rule_name}\"", if action == "pause" { "Paused by" } else { "Flagged by" }),
-                    "body": format!("{named}{more}: {metric} {} {} over {} days.", value_string(field(&rule, "op")), shown(&metric, number(field(&rule, "value")), &currency), value_string(field(&rule, "days"))),
+                    "body": format!("{named}{more}: {} {} {} {}.", in_words(&metric), value_string(field(&rule, "op")), shown(&metric, number(field(&rule, "value")), &currency), match value_string(field(&rule, "days")).as_str() { "1" => "today".to_owned(), days => format!("over {days} days") }),
                     "recordId": rule_id,
                     "recordKind": "ad-rule",
                 }),
@@ -472,7 +501,7 @@ async fn ad_rules_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 (
                     "attention",
                     json!({
-                        "key": format!("ad-rule-failed:ad-rule:{rule_id}"),
+                        "key": failed_key(&rule_id),
                         "kind": "ad-rule-failed",
                         "title": title,
                         "detail": detail,
@@ -486,7 +515,7 @@ async fn ad_rules_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let failed_before = field(&rule, "last_run")["failed"].as_array().is_some_and(|f| !f.is_empty());
     if failed.is_empty() && failed_before && action == "pause" {
-        ctx.activity.event(BusinessEventInput::new("marketing.ad-rule.recovered", obj(vec![("ruleId", json!(rule_id)), ("attentionResolved", json!(format!("ad-rule-failed:ad-rule:{rule_id}")))])));
+        ctx.activity.event(BusinessEventInput::new("marketing.ad-rule.recovered", obj(vec![("ruleId", json!(rule_id)), ("attentionResolved", json!(failed_key(&rule_id)))])));
     }
     let out = json!({ "ruleId": rule_id, "matched": found.len(), "paused": paused.len(), "failed": failed.len() });
     Ok(if ctx.activity.recorded() { out } else { kept(&ctx, out) })
@@ -516,11 +545,10 @@ pub fn ad_rule_undo(now: Arc<dyn Fn() -> i64 + Send + Sync>) -> ObjectUndo {
 
 pub fn rule_tools() -> Vec<Tool> {
     vec![
-        // ad-rules.create
         record_tool(Tool {
             name: "ad-rules.create",
             title: "Add an ad rule",
-            description: "Adds a rule over an ad account's Ad campaigns, Ad sets or ads, checked every hour: when a figure over the last days passes a value (cost per lead above 25 over 3 days, CTR below 1% over 7), each object that passes it is paused at its network, or (action notify) whoever set it is told. A cost with nothing to divide by (spend and no leads) counts as above any value. It never raises spend.",
+            description: "Adds a rule over an ad account's Ad campaigns, Ad sets or ads, checked every hour: when a figure over the last days passes a value (cost per lead above 25 over 3 days, CTR below 1% over 7), each object that passes it is paused at its network, or (action notify) whoever set it is told once, and again only when another passes it or the same one passes it anew. A cost with nothing to divide by (spend and no leads) counts as above any value. It never raises spend.",
             input: z::object([("adAccountId", ID.clone()), ("name", z::string().trim().min(1).max(200)), ("level", z::enumeration(&["campaign", "ad-set", "ad"]).describe("What it watches: Ad campaigns, Ad sets or Ads.")), ("targetIds", z::array(ID.clone()).max(200).optional().describe("Only these objects of its level; every one in the ad account when absent.")), ("metric", z::enumeration(&["cost-per-lead", "cost-per-conversion", "cpc", "ctr", "spend", "leads", "conversions", "clicks", "impressions"]).describe("cost-per-lead, cost-per-conversion, cpc, spend (money), ctr (percent), or a count: leads, conversions, clicks, impressions.")), ("op", z::enumeration(&["above", "below"])), ("value", z::number().gte(0).lte(1000000000000000.0).describe("Money in micros of the ad account's currency (25,000,000 is 25), CTR in percent, else a count.")), ("days", z::number().int().gte(1).lte(90).describe("Over the last this many days, today included, in the ad account's time zone.")), ("action", z::enumeration(&["pause", "notify"]).optional().describe("pause (the default) pauses each object that passes it at its network; notify only tells whoever set the rule.")), ("active", z::boolean().optional())]),
             output: z::object([("id", ID.clone()), ("adAccountId", ID.clone()), ("name", z::string()), ("level", z::enumeration(&["campaign", "ad-set", "ad"])), ("targetIds", z::array(ID.clone()).describe("The objects it watches; empty for every one of its level in the ad account.")), ("metric", z::enumeration(&["cost-per-lead", "cost-per-conversion", "cpc", "ctr", "spend", "leads", "conversions", "clicks", "impressions"])), ("op", z::enumeration(&["above", "below"])), ("value", z::number().describe("Money in micros of the ad account's currency (cost per lead, per conversion, CPC, spend), CTR in percent, else a count.")), ("days", z::number().int().describe("Over the last this many days, today included, in the ad account's time zone.")), ("action", z::enumeration(&["pause", "notify"])), ("active", z::boolean()), ("lastRun", z::object([("at", instant()), ("matched", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("value", z::number().nullable())]))), ("paused", z::array(ID.clone())), ("failed", z::array(z::object([("id", ID.clone()), ("reason", z::string())])))]).nullable().describe("What its last hourly check found and did.")), ("createdAt", instant())]),
             tables: vec!["ad_rules"],
@@ -531,7 +559,6 @@ pub fn rule_tools() -> Vec<Tool> {
             handler: handler(ad_rules_create),
             ..Tool::default()
         }),
-        // ad-rules.update
         record_tool(Tool {
             name: "ad-rules.update",
             title: "Change an ad rule",
@@ -546,7 +573,6 @@ pub fn rule_tools() -> Vec<Tool> {
             handler: handler(ad_rules_update),
             ..Tool::default()
         }),
-        // ad-rules.list
         record_tool(Tool {
             name: "ad-rules.list",
             title: "List ad rules",
@@ -561,7 +587,6 @@ pub fn rule_tools() -> Vec<Tool> {
             handler: handler(ad_rules_list),
             ..Tool::default()
         }),
-        // ad-rules.check
         record_tool(Tool {
             name: "ad-rules.check",
             title: "Check an ad rule",

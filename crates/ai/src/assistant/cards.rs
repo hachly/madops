@@ -5,21 +5,24 @@
 use std::sync::{Arc, LazyLock};
 
 use madops_base::context::CallResult;
+use madops_base::error::ToolError;
+use madops_base::ids::new_id;
 use madops_base::js::js_keys;
-use madops_base::json::{js_number, stringify};
 use madops_base::kit::input_json_schema;
+use madops_base::record::util::json_object;
 use madops_base::runtime::Runtime;
 use madops_base::tenant::TenantContext;
 use madops_base::tool::{ActionClass, RoleAction, Tool};
+use madops_base::typed_secrets::given_as_shown;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::assistant::agent::{RunAs, run_as};
-use crate::refusals::{js_len, js_slice};
+use crate::agents::run::RUN_TOOL;
+use crate::assistant::agent::{RunAs, rehearsed, run_as};
 use crate::shapes::js_trim;
 
-const USES_AI_ONLY: [&str; 2] = ["ai.web.search", "computer-use.tasks.start"];
+const USES_AI_ONLY: [&str; 1] = ["ai.web.search"];
 
 const SETUP_MODULES: [&str; 24] = [
     "calendars",
@@ -90,44 +93,52 @@ pub struct CardRules {
     pub preview_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publish_asked: Option<bool>,
 }
 
 impl CardRules {
     pub fn auto(&self) -> bool {
         self.auto == Some(true)
     }
-
-    pub fn publish_asked(&self) -> bool {
-        self.publish_asked == Some(true)
-    }
 }
 
-pub fn goes_live(tool: &Tool, input: &Value) -> bool {
+fn goes_live(tool: &Tool, input: &Value) -> bool {
     tool.action_class != ActionClass::Read && input.get("publish") == Some(&Value::Bool(true)) && tool.permission.action != RoleAction::Publish && !tool.name.ends_with(".publish")
-}
-
-static PUBLISH_WORDS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(?-u:\b)(publish[A-Za-z0-9_]*|go(es|ing)? live|(put|make|push|set) (it |them |this |that )?live)(?-u:\b)"));
-static NOT_NOW: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(?-u:\b)(don'?t|do not|not|never|without|no need to|hold off)(?-u:\b)[^.!?]{0,30}(?-u:\b)(publish[A-Za-z0-9_]*|live|launch)"));
-static YES: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\s*(yes|yep|yeah|sure|ok(ay)?|go ahead|do it|please do|sounds good)(,? please)?[\s.!]*$"));
-
-pub fn asks_to_publish(said: &str, last_answer: Option<&str>) -> bool {
-    if NOT_NOW.is_match(said) {
-        return false;
-    }
-    PUBLISH_WORDS.is_match(said) || (YES.is_match(said) && last_answer.is_some_and(|a| PUBLISH_WORDS.is_match(a)))
 }
 
 const MONEY_MODULES: [&str; 3] = ["payments", "billing", "wallet"];
 static MONEY_NAMES: LazyLock<Regex> =
     LazyLock::new(|| re(r"(^|[.-])(charge|charges|refund|refunds|pay|payouts|topups|checkout|subscribe|purchase|buy)(\.|$)|\.subscription\.start$"));
 
-pub fn moves_money(tool: &Tool) -> bool {
+pub fn moves_money(tool: &Tool, input: &Value) -> bool {
     if tool.action_class == ActionClass::Read {
         return false;
     }
-    (tool.action_class == ActionClass::Compensatable && MONEY_MODULES.contains(&tool.permission.module)) || MONEY_NAMES.is_match(tool.name)
+    let of_money = MONEY_MODULES.contains(&tool.permission.module);
+    let names_a_card = of_money && input.get("paymentMethodId").is_some_and(Value::is_string);
+    let charges_in_a_test = tool.name == WORKFLOW_TESTS[0] && input.get("confirm") == Some(&Value::Bool(true));
+    (of_money && tool.action_class == ActionClass::Compensatable) || names_a_card || charges_in_a_test || MONEY_NAMES.is_match(tool.name)
+}
+
+const HANDOVER_ANSWERS: [&str; 2] = ["handovers.accept", "handovers.cancel"];
+
+const WORKFLOW_TESTS: [&str; 2] = ["workflows.test.start", "workflows.test.step"];
+
+fn may_send_in_a_test(tool: &Tool, input: &Value) -> bool {
+    tool.name == WORKFLOW_TESTS[1] || (tool.name == WORKFLOW_TESTS[0] && input.get("real") == Some(&Value::Bool(true)))
+}
+
+pub fn run_reason(runtime: &Runtime, tool: &Tool, input: &Value, rules: &CardRules) -> Option<String> {
+    if tool.name != RUN_TOOL {
+        return None;
+    }
+    if input.get("liveAgentId").is_some_and(Value::is_string) && (rules.preview_only || !rules.auto()) {
+        return Some("It hands the task to an agent that acts on its own, so it waits for you to confirm it.".into());
+    }
+    let given = input.get("tools").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    given.filter_map(|name| runtime.registry().get(name)).find_map(|inner| {
+        let previewed = preview_of(runtime, &inner).is_some();
+        card_reason(&inner, &Value::Null, rules, previewed).map(|_| format!("It lets an agent use '{}', so it waits for you to confirm it.", inner.title))
+    })
 }
 
 const RELAY_BACKUPS_GUARDED: [&str; 2] = ["relay-backups.delete", "relay-backups.fetch"];
@@ -136,15 +147,10 @@ pub fn changes_relay(tool: &Tool) -> bool {
     (tool.action_class != ActionClass::Read && tool.name.starts_with("relay-connection.")) || RELAY_BACKUPS_GUARDED.contains(&tool.name)
 }
 
-pub fn asks_for_money(kind: Option<&str>, amount: &Value) -> bool {
-    kind == Some("money-above-cap") || !amount.is_null()
-}
-
 pub fn preview_of(runtime: &Runtime, tool: &Tool) -> Option<Arc<Tool>> {
-    runtime.registry().get(&format!("{}.preview", tool.name))
+    let of = if tool.name == "clients.bulk.start" { "clients.bulk" } else { tool.name };
+    runtime.registry().get(&format!("{of}.preview"))
 }
-
-pub const PUTS_LIVE: &str = "It puts it live for visitors, which your message did not ask for, so it waits for you to click Create.";
 
 static DELETES: LazyLock<Regex> = LazyLock::new(|| re(r"\.(delete|erase|purge|empty)$"));
 static EXPORTS: LazyLock<Regex> = LazyLock::new(|| re(r"\.export(?-u:\b)"));
@@ -152,65 +158,69 @@ static EXPORTS: LazyLock<Regex> = LazyLock::new(|| re(r"\.export(?-u:\b)"));
 pub fn card_reason(tool: &Tool, input: &Value, rules: &CardRules, previewed: bool) -> Option<String> {
     if changes_relay(tool) {
         if tool.name.starts_with("relay-backups.") {
-            return Some("It removes or hands out this install's backup at the relay, so it waits for you to click Create.".into());
+            return Some("It removes or hands out this install's backup at the relay, so it waits for you to confirm it.".into());
         }
-        return Some("It changes where this install's messages and sign-ins go, so it waits for you to click Create.".into());
+        return Some("It changes where this install's messages and sign-ins go, so it waits for you to confirm it.".into());
     }
     if tool.action_class == ActionClass::Read {
         return None;
     }
-    if rules.remote {
-        return Some("A text to the assistant changes nothing on its own: it waits for you to click Create in the app.".into());
+    if rules.remote && !rules.auto() {
+        return Some("A text to the assistant changes nothing on its own: it waits for you to confirm it in the app.".into());
     }
     let send = sends(tool, input);
-    if send && rules.preview_only {
-        return Some("Preview-only mode is on, so nothing is sent until you click Create.".into());
+    if (send || may_send_in_a_test(tool, input)) && rules.preview_only {
+        return Some("Preview-only mode is on, so nothing is sent until you confirm it.".into());
     }
-    if rules.auto() {
-        return if moves_money(tool) {
-            Some("It moves money, so it waits for you to click Create.".into())
-        } else if goes_live(tool, input) && !rules.publish_asked() {
-            Some(PUTS_LIVE.into())
-        } else {
-            None
-        };
+    if moves_money(tool, input) {
+        return Some("It moves money, so it waits for you to confirm it.".into());
+    }
+    if HANDOVER_ANSWERS.contains(&tool.name) {
+        return Some("It answers a handover for good, so it waits for you to confirm it.".into());
+    }
+    if input.get("withPlaceholders") == Some(&Value::Bool(true)) {
+        return Some("It puts text still in [square brackets] online, so it waits for you to confirm it.".into());
     }
     let module = tool.permission.module;
     let action = tool.permission.action;
-    if action == RoleAction::Delete || DELETES.is_match(tool.name) {
-        return Some("It deletes, so it waits for you to click Create.".into());
+    let deletes = action == RoleAction::Delete || DELETES.is_match(tool.name);
+    let picks_many = input.get("selection").is_some() || tool.name.contains(".bulk.");
+    if rules.auto() {
+        let waits = rules.remote && (deletes || picks_many || madops_base::kit::is_sensitive(tool, input));
+        return waits.then(|| "A text to the assistant asked for it, so it waits for you to confirm it in the app.".into());
+    }
+    if deletes {
+        return Some("It deletes, so it waits for you to confirm it.".into());
     }
     if action == RoleAction::Export || EXPORTS.is_match(tool.name) {
-        return Some("It exports Records, so it waits for you to click Create.".into());
+        return Some("It exports Records, so it waits for you to confirm it.".into());
     }
-    if input.get("selection").is_some() || tool.name.contains(".bulk.") || named_records(input).len() > 1 {
-        return Some("It changes more than one Record, so it waits for you to click Create.".into());
+    if picks_many || named_records(input).len() > 1 {
+        return Some("It changes more than one Record, so it waits for you to confirm it.".into());
     }
     let recipients = ["cc", "bcc"].iter().filter(|k| input.get(**k).and_then(Value::as_array).is_some_and(|l| !l.is_empty())).count();
     if send && (recipients > 0 || input.get("to").is_some_and(Value::is_array)) {
-        return Some("It sends to more than one recipient, so it waits for you to click Create.".into());
+        return Some("It sends to more than one recipient, so it waits for you to confirm it.".into());
     }
-    if goes_live(tool, input) && !rules.publish_asked() {
-        return Some(PUTS_LIVE.into());
+    if goes_live(tool, input) {
+        return Some("It puts it live for visitors, so it waits for you to confirm it.".into());
     }
-    if action == RoleAction::Publish || action == RoleAction::ManageSettings || (action == RoleAction::Create && SETUP_MODULES.contains(&module) && !USES_AI_ONLY.contains(&tool.name)) {
-        return Some("It sets up something new, so it waits for you to click Create.".into());
+    if action == RoleAction::Publish {
+        return Some("It goes live, so it waits for you to confirm it.".into());
+    }
+    if action == RoleAction::ManageSettings || (action == RoleAction::Create && SETUP_MODULES.contains(&module) && !USES_AI_ONLY.contains(&tool.name)) {
+        return Some("It sets up something new, so it waits for you to confirm it.".into());
     }
     if madops_base::kit::is_sensitive(tool, input) {
-        return Some("It is a Sensitive action, so it waits for you to click Create.".into());
+        return Some("It is a Sensitive action, so it waits for you to confirm it.".into());
     }
     if previewed {
-        return Some("It shows what it would do first, so it waits for you to click Create.".into());
+        return Some("It shows what it would do first, so it waits for you to confirm it.".into());
     }
     None
 }
 
-const PREVIEW_SHOWN: usize = 1_500;
 const RECIPIENTS_SHOWN: usize = 50;
-
-fn text_of(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str).map(js_trim).filter(|t| !t.is_empty()).map(str::to_owned)
-}
 
 fn falsy_or(text: Option<&Value>) -> Option<String> {
     text.and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned)
@@ -227,9 +237,11 @@ fn name_of(c: &Value) -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardDraft {
+    pub id: String,
     pub tool: String,
     pub input: Value,
     pub summary: String,
+    pub words: Value,
     pub record_ids: Vec<String>,
     pub recipients: Vec<Value>,
     pub cost: Value,
@@ -237,223 +249,46 @@ pub struct CardDraft {
     pub approval: Option<(String, String)>,
 }
 
-fn described(input: &Value) -> String {
-    let mut shown = Map::new();
-    if let Some(map) = input.as_object() {
-        for key in js_keys(map) {
-            if key != "selection" && !MANY_RECORDS.contains(&key.as_str()) {
-                shown.insert(key.clone(), map[key].clone());
-            }
-        }
-    }
-    let text = stringify(&Value::Object(shown));
-    if js_len(&text) > 400 { format!("{}…", js_slice(&text, 400)) } else { text }
+pub const DESCRIBE: &str = "approvals.describe";
+pub const CHOSEN: &str = "records.bulk.preview";
+
+pub fn words_asked<'a>(cards: impl Iterator<Item = (&'a str, &'a str, &'a Value)>) -> Value {
+    json!({ "actions": cards.map(|(key, tool, input)| json!({ "key": key, "tool": tool, "input": input })).collect::<Vec<_>>() })
 }
 
-static ID_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"^(id|[a-z][A-Za-z0-9]*Id)$"));
-static IDS_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"^(ids|[a-z][A-Za-z0-9]*Ids)$"));
-const NAMED_EACH: usize = 3;
-const RECORD_READS: [&str; 4] = ["contacts.get", "companies.get", "opportunities.get", "custom-objects.records.get"];
-
-fn kebab(word: &str) -> String {
-    let mut out = String::new();
-    for c in word.chars() {
-        if c.is_ascii_uppercase() {
-            out.push('-');
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
+pub fn words_told(answer: &CallResult, key: &str) -> Value {
+    let found = answer.data().and_then(|data| data["described"].as_array()?.iter().find(|words| words["key"] == key).cloned());
+    let Some(Value::Object(mut words)) = found else { return Value::Null };
+    words.shift_remove("key");
+    Value::Object(words)
 }
 
-fn plural_of(word: &str) -> String {
-    if word.ends_with('s') {
-        word.to_owned()
-    } else if let Some(stem) = word.strip_suffix('y') {
-        format!("{stem}ies")
-    } else {
-        format!("{word}s")
-    }
+pub fn card_summary(words: &Value, title: &str, reason: &str) -> String {
+    let said = words["summary"].as_str().unwrap_or(title).trim_end_matches('.');
+    [&format!("{said}."), reason, words["note"].as_str().unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn singular_of(word: &str) -> String {
-    if let Some(stem) = word.strip_suffix("ies") {
-        format!("{stem}y")
-    } else if let Some(stem) = word.strip_suffix('s') {
-        stem.to_owned()
-    } else {
-        word.to_owned()
-    }
+fn said_in(words: &Value) -> Vec<String> {
+    words["details"].as_array().into_iter().flatten().filter_map(|d| Some(format!("{}: {}", d["label"].as_str()?, d["value"].as_str()?))).collect()
 }
 
-fn strip_ids(key: &str) -> &str {
-    key.strip_suffix("Ids").or_else(|| key.strip_suffix("Id")).unwrap_or(key)
+pub fn card_stands(id: &str, card: &Value) -> Map<String, Value> {
+    let mut said = json_object(&match card["status"].as_str() {
+        Some("confirmed") => json!({ "ok": true, "cardId": id, "card": "The User confirmed this card, and it was done.", "result": card["result"] }),
+        Some("dismissed") if card["declined"] == true => json!({ "ok": false, "cardId": id, "card": "A person declined this card's request, so nothing was done." }),
+        Some("dismissed") => json!({ "ok": false, "cardId": id, "card": "The User dismissed this card, so nothing was done." }),
+        _ => json!({ "ok": false, "cardId": id, "waiting": "A preview card waits for the User to confirm it; nothing was done yet. You are called again once they have, so leave until then what depends on it, such as telling somebody it is done.", "card": card["summary"], "details": said_in(&card["words"]) }),
+    });
+    if card["changed"].is_object() {
+        said.insert("changedByUser".into(), card["changed"].clone());
+    }
+    said
 }
 
-fn word_of(tool: &Tool, key: &str) -> String {
-    if key == "id" || key == "ids" {
-        let parts: Vec<&str> = tool.name.split('.').collect();
-        let thing = if parts.len() >= 2 { parts[parts.len() - 2] } else { "item" };
-        return singular_of(thing).replace('-', " ");
+pub fn never_on_a_card(tool: &Tool, input: &Value) -> Option<String> {
+    if let Some(why) = given_as_shown(&tool.input, input) {
+        return Some(why);
     }
-    kebab(strip_ids(key)).replace('-', " ")
-}
-
-fn readers_for(runtime: &Runtime, tool: &Tool, key: &str) -> Vec<Arc<Tool>> {
-    let registry = runtime.registry();
-    let parts: Vec<&str> = tool.name.split('.').collect();
-    let area = parts.first().copied().unwrap_or_default();
-    let mut names: Vec<String> = Vec::new();
-    if (ONE_RECORD.contains(&key) && key != "id") || (MANY_RECORDS.contains(&key) && key != "ids") {
-        names.extend(RECORD_READS.iter().map(|s| (*s).to_owned()));
-    } else {
-        let mut stems: Vec<String> = Vec::new();
-        if key == "id" || key == "ids" {
-            stems.push(parts[..parts.len().saturating_sub(1)].join("."));
-        } else {
-            let word = kebab(strip_ids(key));
-            let last = word.split('-').next_back().unwrap_or(&word).to_owned();
-            for w in [word.clone(), last] {
-                stems.push(format!("{area}.{}", plural_of(&w)));
-                stems.push(plural_of(&w));
-            }
-        }
-        for stem in stems {
-            names.push(format!("{stem}.get"));
-            names.push(format!("{stem}.list"));
-        }
-    }
-    let mut found: Vec<Arc<Tool>> = Vec::new();
-    for name in names {
-        if let Some(read) = registry.get(&name).filter(|r| r.action_class == ActionClass::Read) {
-            found.push(read);
-        }
-    }
-    for read in registry.tools() {
-        if read.action_class == ActionClass::Read && read.name.starts_with(&format!("{area}.")) && read.name.ends_with(".list") && !found.iter().any(|f| Arc::ptr_eq(f, read)) {
-            found.push(read.clone());
-        }
-    }
-    let mut out: Vec<Arc<Tool>> = Vec::new();
-    for f in found {
-        if !out.iter().any(|o| Arc::ptr_eq(o, &f)) {
-            out.push(f);
-        }
-    }
-    out
-}
-
-fn object_in(answer: &Value, id: &str) -> Option<Value> {
-    let map = answer.as_object()?;
-    if map.get("id").and_then(Value::as_str) == Some(id) {
-        return Some(answer.clone());
-    }
-    for key in js_keys(map) {
-        let value = &map[key];
-        if value.is_object() && value.get("id").and_then(Value::as_str) == Some(id) {
-            return Some(value.clone());
-        }
-        if let Some(items) = value.as_array() {
-            for item in items {
-                if item.is_object() && item.get("id").and_then(Value::as_str) == Some(id) {
-                    return Some(item.clone());
-                }
-            }
-        }
-    }
-    None
-}
-
-async fn find_object(runtime: &Runtime, agent: &TenantContext, readers: &[Arc<Tool>], id: &str) -> Option<Value> {
-    for read in readers {
-        let takes_id = read.input.field("id").is_some();
-        let r = run_as(runtime, agent, read.name, if takes_id { json!({ "id": id }) } else { json!({}) }, RunAs::default()).await;
-        let CallResult::Ok { data, .. } = r else { continue };
-        if let Some(found) = object_in(&data, id) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn money_text(v: Option<&Value>) -> Option<String> {
-    let v = v.filter(|v| v.is_object())?;
-    let amount = v.get("amountMicros").and_then(Value::as_f64)?;
-    let currency = v.get("currency").and_then(Value::as_str)?;
-    Some(madops_base::shared::money::display(amount.round() as i128, currency))
-}
-
-fn name_in(o: &Value) -> Option<String> {
-    let person = [text_of(o.get("firstName")), text_of(o.get("lastName"))].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    text_of(o.get("name"))
-        .or_else(|| text_of(o.get("title")))
-        .or_else(|| (!person.is_empty()).then_some(person))
-        .or_else(|| text_of(o.get("email")))
-        .or_else(|| text_of(o.get("number")))
-        .or_else(|| text_of(o.get("subject")))
-}
-
-async fn label_of(runtime: &Runtime, agent: &TenantContext, tool: &Tool, o: &Value) -> String {
-    let mut bits: Vec<String> = Vec::new();
-    let name = name_in(o);
-    if let Some(name) = &name {
-        bits.push(format!("\"{name}\""));
-    }
-    if let Some(usage) = o.get("usage").and_then(Value::as_object) {
-        for kind in js_keys(usage) {
-            if let Some(n) = usage[kind].as_f64().filter(|n| *n > 0.0) {
-                bits.push(format!("on {} {kind} {}", js_number(n), if n == 1.0 { "Record" } else { "Records" }));
-            }
-        }
-    }
-    if name.is_none() {
-        for part in [money_text(o.get("amount")), text_of(o.get("method")), text_of(o.get("status"))].into_iter().flatten() {
-            bits.push(part);
-        }
-    }
-    if let Some(map) = o.as_object() {
-        for key in js_keys(map) {
-            let Some(value) = map[key].as_str().filter(|_| key.ends_with("AccountId")) else { continue };
-            let account = find_object(runtime, agent, &readers_for(runtime, tool, key), value).await;
-            let account_name = account.as_ref().and_then(name_in);
-            bits.push(format!("{} {}", word_of(tool, key), account_name.map_or(value.to_owned(), |n| format!("\"{n}\" ({value})"))));
-        }
-    }
-    bits.join(", ")
-}
-
-async fn names_in(runtime: &Runtime, agent: &TenantContext, tool: &Tool, input: &Value) -> (Vec<String>, Vec<String>) {
-    let mut out: Vec<String> = Vec::new();
-    let mut named: Vec<String> = Vec::new();
-    let Some(map) = input.as_object() else { return (out, named) };
-    for key in js_keys(map) {
-        let value = &map[key];
-        let ids: Vec<String> = if ID_KEY.is_match(key) && value.is_string() {
-            vec![value.as_str().unwrap_or_default().to_owned()]
-        } else if IDS_KEY.is_match(key) && value.as_array().is_some_and(|l| l.len() <= NAMED_EACH) {
-            value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
-        } else {
-            Vec::new()
-        };
-        if ids.is_empty() {
-            continue;
-        }
-        let readers = readers_for(runtime, tool, key);
-        for id in ids {
-            let Some(found) = find_object(runtime, agent, &readers, &id).await else { continue };
-            if !named.contains(&id) {
-                named.push(id.clone());
-            }
-            let label = label_of(runtime, agent, tool, &found).await;
-            out.push(js_trim(&format!("{} {label}", word_of(tool, key))).to_owned());
-        }
-    }
-    (out, named)
-}
-
-pub fn holds_write_only(tool: &Tool, input: &Value) -> Option<String> {
     let schema = input_json_schema(tool);
     let properties = schema.get("properties").filter(|p| p.is_object())?;
     let map = input.as_object()?;
@@ -461,49 +296,73 @@ pub fn holds_write_only(tool: &Tool, input: &Value) -> Option<String> {
     Some(format!("{}: {key} is a code to enter yourself in the app, which no card keeps, so nothing was done.", tool.title))
 }
 
-pub async fn draft_card(runtime: &Runtime, agent: &TenantContext, tool: &Tool, input: &Value, reason: &str) -> Result<CardDraft, (String, String)> {
-    if let Some(write_only) = holds_write_only(tool, input) {
-        return Err(("invalid_input".into(), write_only));
+pub async fn with_chosen(runtime: &Runtime, agent: &TenantContext, mut input: Value) -> Result<Value, ToolError> {
+    let selection = &input["selection"];
+    if !selection.is_object() || selection["ids"].is_array() {
+        return Ok(input);
     }
-    let mut fixed = input.clone();
+    let kind = input["kind"].as_str().unwrap_or("contact");
+    let preview = run_as(runtime, agent, CHOSEN, json!({ "kind": kind, "selection": selection, "withIds": true }), RunAs::default()).await;
+    match preview {
+        CallResult::Ok { data, .. } => input["selection"] = json!({ "ids": data["recordIds"] }),
+        CallResult::Err(error) => return Err(error),
+    }
+    Ok(input)
+}
+
+pub fn priced_by(input: &Value) -> Option<Value> {
+    (input["action"]["type"] == "send" && input["selection"].is_object()).then(|| json!({ "selection": input["selection"], "action": input["action"], "withIds": true }))
+}
+
+pub async fn draft_card(runtime: &Runtime, agent: &TenantContext, tool: &Tool, input: &Value, reason: &str) -> Result<CardDraft, ToolError> {
+    if let Some(why) = never_on_a_card(tool, input) {
+        return Err(ToolError::invalid(why));
+    }
+    let mut fixed = with_chosen(runtime, agent, input.clone()).await?;
     let mut record_ids = named_records(input);
-    let selection = input.get("selection").filter(|s| s.is_object());
-    if let Some(selection) = selection {
-        if !selection.get("ids").is_some_and(Value::is_array) {
-            let kind = input.get("kind").and_then(Value::as_str).unwrap_or("contact");
-            let preview = run_as(runtime, agent, "records.bulk.preview", json!({ "kind": kind, "selection": selection, "withIds": true }), RunAs::default()).await;
-            match preview {
-                CallResult::Ok { data, .. } => {
-                    record_ids = data.get("recordIds").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-                    if let Some(map) = fixed.as_object_mut() {
-                        map.insert("selection".into(), json!({ "ids": record_ids }));
-                    }
-                }
-                CallResult::Err(error) => return Err((error.code.as_str().to_owned(), error.message)),
+    if let Some(chosen) = fixed["selection"]["ids"].as_array() {
+        let mut ids: Vec<String> = Vec::new();
+        for id in chosen.iter().filter_map(Value::as_str) {
+            if !ids.iter().any(|x| x == id) {
+                ids.push(id.to_owned());
             }
-        } else {
-            let mut ids: Vec<String> = Vec::new();
-            for id in selection["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                if !ids.iter().any(|x| x == id) {
-                    ids.push(id.to_owned());
-                }
-            }
-            record_ids = ids;
         }
+        record_ids = ids;
     }
+    if tool.name == "payments.refunds.create"
+        && let CallResult::Ok { data: payment, .. } = run_as(runtime, agent, "payments.payments.get", json!({ "id": fixed["paymentId"] }), RunAs::default()).await
+    {
+        fixed["left"] = payment["refundable"].clone();
+    }
+    let said = rehearsed(runtime, agent, tool.name, fixed.clone()).await?;
 
     let mut recipients: Vec<Value> = Vec::new();
     if sends(tool, &fixed) {
         let action = fixed.get("action").filter(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
         let channel = fixed.get("channel").and_then(Value::as_str).or_else(|| action.get("channel").and_then(Value::as_str)).unwrap_or("sms").to_owned();
-        for id in record_ids.iter().take(RECIPIENTS_SHOWN) {
-            let CallResult::Ok { data: c, .. } = run_as(runtime, agent, "contacts.get", json!({ "id": id }), RunAs::default()).await else { continue };
-            let address = match fixed.get("to").and_then(Value::as_str) {
-                Some(to) => Some(to.to_owned()),
-                None => falsy_or(if channel == "email" { c.get("email") } else { c.get("phone") }),
-            };
-            if let Some(address) = address.filter(|a| !a.is_empty()) {
-                recipients.push(json!({ "name": name_of(&c), "address": address }));
+        let mut writer: Option<String> = None;
+        if let Some(id) = fixed.get("conversationId").and_then(Value::as_str)
+            && let CallResult::Ok { data: open, .. } = run_as(runtime, agent, "conversations.get", json!({ "id": id, "markRead": false }), RunAs::default()).await
+            && fixed.get("channel").unwrap_or(&open["answerChannel"]) == "email"
+        {
+            let goes = open["senders"].as_array().and_then(|all| all.iter().find(|s| s["channel"] == "email")).and_then(|s| s["to"][0].as_str());
+            writer = fixed.get("to").and_then(Value::as_str).or(goes).map(str::to_owned);
+        }
+        if let Some(address) = writer {
+            recipients.push(json!({ "name": address, "address": address }));
+            if address.contains('@') {
+                fixed["to"] = json!(address);
+            }
+        } else {
+            for id in record_ids.iter().take(RECIPIENTS_SHOWN) {
+                let CallResult::Ok { data: c, .. } = run_as(runtime, agent, "contacts.get", json!({ "id": id }), RunAs::default()).await else { continue };
+                let address = match fixed.get("to").and_then(Value::as_str) {
+                    Some(to) => Some(to.to_owned()),
+                    None => falsy_or(if channel == "email" { c.get("email") } else { c.get("phone") }),
+                };
+                if let Some(address) = address.filter(|a| !a.is_empty()) {
+                    recipients.push(json!({ "name": name_of(&c), "address": address }));
+                }
             }
         }
         for key in ["cc", "bcc"] {
@@ -513,27 +372,12 @@ pub async fn draft_card(runtime: &Runtime, agent: &TenantContext, tool: &Tool, i
         }
     }
 
-    let (names_text, names_named) = names_in(runtime, agent, tool, &fixed).await;
-    let previewed = match preview_of(runtime, tool) {
-        None => None,
-        Some(preview) => Some(run_as(runtime, agent, preview.name, fixed.clone(), RunAs::default()).await),
-    };
-    let would = match &previewed {
-        Some(CallResult::Ok { data, .. }) => stringify(data),
-        _ => String::new(),
-    };
-    let shown = if would.is_empty() { String::new() } else { format!(" It would: {}", if js_len(&would) > PREVIEW_SHOWN { format!("{}…", js_slice(&would, PREVIEW_SHOWN)) } else { would.clone() }) };
-    let n = record_ids.len();
-    let records = if n == 0 || (n == 1 && record_ids.iter().all(|id| names_named.contains(id))) { String::new() } else { format!(" on {n} {}", if n == 1 { "Record" } else { "Records" }) };
-    let named = if names_text.is_empty() { String::new() } else { format!(" ({})", names_text.join("; ")) };
-    let to = if recipients.is_empty() {
-        String::new()
-    } else {
-        let first: Vec<String> = recipients.iter().take(3).map(|r| format!("{} ({})", r["name"].as_str().unwrap_or_default(), r["address"].as_str().unwrap_or_default())).collect();
-        format!(", to {}{}", first.join(", "), if recipients.len() > 3 { format!(" and {} more", recipients.len() - 3) } else { String::new() })
-    };
-    let final_words = if tool.action_class == ActionClass::Irreversible { " It cannot be undone." } else { "" };
-    let summary = format!("{}{named}{records}{to}: {}. {reason}{final_words}{shown}", tool.title, described(&fixed));
-    let cost = runtime.quote(tool.name, &fixed, agent, true).await.ok().flatten().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null));
-    Ok(CardDraft { tool: tool.name.to_owned(), input: fixed, summary, record_ids, recipients, cost, reason: reason.to_owned(), approval: None })
+    let words = words_told(&run_as(runtime, agent, DESCRIBE, words_asked([("card", tool.name, &fixed)].into_iter()), RunAs::default()).await, "card");
+    let summary = card_summary(&words, tool.title, reason);
+    let quoted = runtime.quote(tool.name, &fixed, agent, true).await.ok().flatten();
+    let mut cost = json!(quoted.map(|quoted| if quoted.amount_micros == 0 { said.unwrap_or(quoted) } else { quoted }));
+    if let Some(ask) = priced_by(&fixed) {
+        cost = run_as(runtime, agent, CHOSEN, ask, RunAs::default()).await.data().map_or(Value::Null, |data| data["cost"].clone());
+    }
+    Ok(CardDraft { id: new_id(), tool: tool.name.to_owned(), input: fixed, summary, words, record_ids, recipients, cost, reason: reason.to_owned(), approval: None })
 }

@@ -1,0 +1,416 @@
+{
+  "about": "The names and records tests and the demo start from.",
+  "boot": {
+    "accounts": [
+      {
+        "name": "Harbor",
+        "kind": "agency",
+        "subAccounts": [
+          "Acme",
+          "Birch",
+          "Cedar"
+        ]
+      },
+      {
+        "name": "Juniper",
+        "kind": "single-business",
+        "subAccounts": [
+          "Juniper"
+        ]
+      },
+      {
+        "name": "Kestrel",
+        "kind": "agency",
+        "subAccounts": [
+          "Kestrel"
+        ]
+      }
+    ],
+    "brands": [
+      {
+        "name": "Harbor Digital",
+        "account": "Harbor",
+        "default": true,
+        "subAccounts": [
+          "Acme",
+          "Birch",
+          "Cedar"
+        ]
+      }
+    ],
+    "roles": [
+      "Owner",
+      "Admin",
+      "User",
+      "assigned to me only"
+    ],
+    "hiddenField": {
+      "role": "assigned to me only",
+      "field": "Budget"
+    },
+    "roleRights": {
+      "assigned to me only": {
+        "modules": [
+          "contacts",
+          "companies",
+          "opportunities",
+          "tasks",
+          "projects",
+          "custom-objects",
+          "notes",
+          "workflows",
+          "conversations",
+          "phone",
+          "calendars",
+          "reporting",
+          "payments",
+          "email",
+          "ai"
+        ],
+        "actions": [
+          "view",
+          "create",
+          "edit",
+          "delete",
+          "export",
+          "send",
+          "publish"
+        ]
+      }
+    },
+    "accountStaff": [
+      {
+        "name": "Owner of Harbor",
+        "account": "Harbor",
+        "role": "Owner",
+        "reach": "every Sub-account"
+      },
+      {
+        "name": "Admin of Harbor",
+        "account": "Harbor",
+        "role": "Admin",
+        "reach": "every Sub-account"
+      },
+      {
+        "name": "Owner of Juniper",
+        "account": "Juniper",
+        "role": "Owner",
+        "reach": "every Sub-account"
+      },
+      {
+        "name": "Owner of Kestrel",
+        "account": "Kestrel",
+        "role": "Owner",
+        "reach": "every Sub-account"
+      }
+    ],
+    "users": [
+      {
+        "name": "Sam",
+        "account": "Harbor",
+        "role": "User",
+        "reach": [
+          "Acme"
+        ]
+      },
+      {
+        "name": "Kim",
+        "account": "Harbor",
+        "role": "User",
+        "reach": [
+          "Acme"
+        ]
+      },
+      {
+        "name": "Lee",
+        "account": "Harbor",
+        "role": "User",
+        "reach": [
+          "Birch",
+          "Cedar"
+        ]
+      }
+    ],
+    "usersPerRole": "one User per built-in Role in each Sub-account, named by Role",
+    "contactsPerSubAccount": 200
+  },
+  "cast": {
+    "contacts": [
+      {
+        "name": "Ada Lovelace",
+        "subAccount": "Acme",
+        "email": "ada@example.com",
+        "phone": "+12025550143"
+      },
+      {
+        "name": "Ada L.",
+        "subAccount": "Acme",
+        "phone": "+12025550143"
+      },
+      {
+        "name": "Bob",
+        "subAccount": "Acme",
+        "email": "bob@example.com",
+        "phone": "+12025550199"
+      },
+      {
+        "name": "Cy",
+        "subAccount": "Acme",
+        "email": "cy@example.com"
+      },
+      {
+        "name": "Zygmunt",
+        "subAccount": "Birch"
+      }
+    ],
+    "companies": [
+      "Northwind",
+      "Fabrikam"
+    ],
+    "companyDomains": {
+      "Northwind": "northwind.example",
+      "Fabrikam": "fabrikam.example"
+    },
+    "stages": [
+      "Proposal"
+    ],
+    "pipelines": [
+      {
+        "name": "Sales",
+        "stages": [
+          "New",
+          "Proposal",
+          "Negotiation"
+        ]
+      },
+      {
+        "name": "Renewals",
+        "stages": [
+          "Renewal due",
+          "Renewed"
+        ]
+      },
+      {
+        "name": "Enterprise",
+        "stages": [
+          "New",
+          "Proposal"
+        ]
+      }
+    ],
+    "lostReasons": [
+      "Price",
+      "Timing"
+    ],
+    "customObjects": [
+      {
+        "singular": "Property",
+        "plural": "Properties",
+        "nameField": "Address",
+        "fields": {
+          "Price": "money",
+          "City": "text",
+          "Budget": "money"
+        }
+      }
+    ],
+    "taskStatuses": [
+      {
+        "name": "To do",
+        "done": false
+      },
+      {
+        "name": "In progress",
+        "done": false
+      },
+      {
+        "name": "Done",
+        "done": true
+      }
+    ],
+    "fields": [
+      "Budget",
+      "Extras",
+      "Total",
+      "Annual budget",
+      "Preferred day",
+      "Internal code",
+      "Contract",
+      "Old source",
+      "City",
+      "Email",
+      "Has pets",
+      "Pet name",
+      "Discount code",
+      "Screen condition",
+      "Other email"
+    ],
+    "fieldTypes": {
+      "Budget": "money",
+      "Extras": "money",
+      "Total": "calculated: Budget + Extras",
+      "Annual budget": "money",
+      "Preferred day": "single-choice: Monday, Tuesday, Wednesday, Thursday, Friday",
+      "Internal code": "text",
+      "Contract": "file",
+      "Old source": "text",
+      "Has pets": "checkbox",
+      "Pet name": "text",
+      "Discount code": "text",
+      "Screen condition": "text",
+      "Other email": "text"
+    },
+    "fieldFolders": [
+      "Billing",
+      "Social"
+    ],
+    "fileFolders": [
+      "Contracts"
+    ],
+    "tagCategories": [
+      "Events"
+    ],
+    "cities": [
+      "Paris",
+      "Lyon",
+      "Nice"
+    ],
+    "channelAccounts": [
+      {
+        "name": "Acme main number",
+        "subAccount": "Acme",
+        "channel": "SMS and calls",
+        "number": "+12025550100",
+        "source": "bought",
+        "emergencyAddress": true
+      },
+      {
+        "name": "Acme sales number",
+        "subAccount": "Acme",
+        "channel": "SMS and calls",
+        "number": "+13125550100",
+        "source": "bought",
+        "emergencyAddress": true
+      },
+      {
+        "name": "Acme WhatsApp",
+        "subAccount": "Acme",
+        "channel": "WhatsApp",
+        "number": "+12025550102"
+      },
+      {
+        "name": "Acme Facebook page",
+        "subAccount": "Acme",
+        "channel": "Facebook Messenger",
+        "linked": "Acme Instagram"
+      },
+      {
+        "name": "Acme Instagram",
+        "subAccount": "Acme",
+        "channel": "Instagram"
+      },
+      {
+        "name": "Acme Telegram bot",
+        "subAccount": "Acme",
+        "channel": "Telegram"
+      },
+      {
+        "name": "Acme TikTok",
+        "subAccount": "Acme",
+        "channel": "TikTok"
+      },
+      {
+        "name": "Acme chat widget",
+        "subAccount": "Acme",
+        "channel": "live chat"
+      },
+      {
+        "name": "Birch main number",
+        "subAccount": "Birch",
+        "channel": "SMS and calls",
+        "number": "+12025550200",
+        "source": "bought",
+        "emergencyAddress": true
+      },
+      {
+        "name": "Birch WhatsApp",
+        "subAccount": "Birch",
+        "channel": "WhatsApp",
+        "number": "+12025550202"
+      },
+      {
+        "name": "Birch Facebook page",
+        "subAccount": "Birch",
+        "channel": "Facebook Messenger"
+      },
+      {
+        "name": "Birch Telegram bot",
+        "subAccount": "Birch",
+        "channel": "Telegram"
+      }
+    ],
+    "sendingDomains": [
+      {
+        "domain": "acme.example",
+        "subAccount": "Acme",
+        "replyDomain": "reply.acme.example",
+        "senders": [
+          "hello@acme.example"
+        ]
+      }
+    ],
+    "mailboxes": [
+      {
+        "user": "Sam",
+        "subAccount": "Acme",
+        "provider": "Gmail",
+        "address": "sam@acme.example",
+        "visibility": "private"
+      }
+    ],
+    "mailboxProviders": [
+      "Gmail",
+      "Outlook",
+      "IMAP"
+    ],
+    "ownProviders": [
+      "Twilio",
+      "Telnyx",
+      "Zadarma",
+      "DIDWW",
+      "FlyNumber",
+      "Amazon SES",
+      "Mailgun",
+      "SendGrid"
+    ],
+    "connections": [
+      {
+        "service": "Slack",
+        "subAccount": "Acme",
+        "workspace": "acme-team",
+        "channels": [
+          "#sales",
+          "#alerts"
+        ]
+      },
+      {
+        "service": "Discord",
+        "subAccount": "Acme",
+        "workspace": "Harbor HQ",
+        "channels": [
+          "#alerts"
+        ]
+      }
+    ],
+    "brands": [
+      {
+        "name": "Bay",
+        "account": "Harbor",
+        "subAccounts": [
+          "Birch"
+        ],
+        "appHost": "app.bay.example"
+      }
+    ]
+  }
+}

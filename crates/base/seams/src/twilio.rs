@@ -42,15 +42,6 @@ pub fn fee_kind_of(item: &str) -> Option<FeeKind> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubaccountFee {
-    pub account: String,
-    pub kind: FeeKind,
-    pub day: String,
-    pub cost: i128,
-    pub count: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExchangeRates {
     pub day: String,
     pub per_euro: BTreeMap<String, String>,

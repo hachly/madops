@@ -16,7 +16,7 @@ use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
 use madops_base::record::{EXAMPLE_ID, Place, changed, db_of, invalid, not_found, one, place_of, record_tool, rows};
 use madops_base::shared::js;
 use madops_base::shared::url::{WEB_SCHEMES, safe_url};
-use madops_base::shared::wall_clock::is_time_zone;
+use madops_base::shared::wall_clock::{is_time_zone, time_zone};
 use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, ToolNeed, handler};
 use madops_base::z::{self, Schema};
 use madops_base::{Module, params};
@@ -29,6 +29,8 @@ use crate::format::Problem;
 use crate::save::refuse;
 use crate::schemas::instant;
 use crate::store::{LoadOptions, MODULE, load_project};
+use madops_base::json::str_in as str_of;
+use madops_base::json::text_of;
 
 pub const CHAT_LOADER: &str = "(function(){var d=document;d.querySelectorAll('meta[name=\"ps-chat-widget\"]').forEach(function(m){var s=d.createElement('script');s.async=true;s.src=m.getAttribute('data-src');s.setAttribute('data-widget-key',m.getAttribute('content'));d.head.appendChild(s)})})();";
 
@@ -50,6 +52,7 @@ pub async fn chat_scripts(deps: &Deps, db: &Db, place: &Place, project_id: &str)
 pub const WIDGET_KIND: &str = "sites-chat-widget";
 const CONNECT: &str = "channel-accounts.connect";
 const AGENT_GET: &str = "live-ai-agents.get";
+const AGENTS: &str = "live-ai-agents.list";
 const AGENT_CHANNELS: &str = "live-ai-agents.channels.set";
 const CONFIGURE: &str = "live-chat.widgets.configure";
 const ACCOUNTS: &str = "channel-accounts.list";
@@ -120,10 +123,6 @@ fn handoff_unset(type_: &str, channels: &Map<String, Value>) -> Option<&'static 
     (channels.get(own) == Some(&Value::Null)).then_some(own)
 }
 
-fn text_of<'a>(state: &'a Value, key: &str) -> &'a str {
-    state.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
 fn channels_of(state: &Value) -> Map<String, Value> {
     state.get("channels").and_then(Value::as_object).cloned().unwrap_or_default()
 }
@@ -140,10 +139,14 @@ fn local_time() -> Schema {
     z::string().regex(r"^([01]\d|2[0-3]):[0-5]\d$", None)
 }
 
-fn office_hours() -> Schema {
+fn stored_zone() -> Schema {
+    z::string().refine(|v| is_time_zone(v.as_str().unwrap_or("")), "a named IANA time zone, such as Europe/London")
+}
+
+fn office_hours(time_zone: Schema) -> Schema {
     let window = || z::object([("opens", local_time()), ("closes", z::union(vec![local_time(), z::literal("24:00")]))]);
     z::object([
-        ("timeZone", z::string().refine(|v| is_time_zone(v.as_str().unwrap_or("")), "a named IANA time zone, such as Europe/London")),
+        ("timeZone", time_zone),
         ("weekly", z::array(z::object([("day", z::enumeration(&["mon", "tue", "wed", "thu", "fri", "sat", "sun"])), ("windows", z::array(window()).min(1))])).max(7)),
         ("exceptions", z::array(z::object([("date", z::bounded_local_date()), ("windows", z::array(window()))])).max(366).default(json!([]))),
     ])
@@ -336,7 +339,7 @@ fn widget_schema() -> Schema {
         ("projectIds", z::array(ID.clone())),
         ("preChat", pre_chat()),
         ("greeting", z::string().nullable()),
-        ("officeHours", office_hours().nullable()),
+        ("officeHours", office_hours(stored_zone()).nullable()),
         ("awayMessage", z::string().nullable()),
         ("agentId", ID.clone().nullable()),
         ("agentMode", agent_mode()),
@@ -373,7 +376,7 @@ fn chat_definition() -> Schema {
         ("type", chat_type()),
         ("preChat", pre_chat()),
         ("greeting", greeting_schema()),
-        ("officeHours", office_hours().nullable()),
+        ("officeHours", office_hours(stored_zone()).nullable()),
         ("awayMessage", away_schema()),
         ("aiNotice", notice_schema()),
         ("color", color().nullable()),
@@ -447,7 +450,7 @@ fn definition_of(state: &Value) -> Value {
         "type": get("type"),
         "preChat": fits(&pre_chat(), &get("preChat"), json!([])),
         "greeting": fits(&greeting_schema(), &get("greeting"), Value::Null),
-        "officeHours": fits(&office_hours().nullable(), &get("officeHours"), Value::Null),
+        "officeHours": fits(&office_hours(stored_zone()).nullable(), &get("officeHours"), Value::Null),
         "awayMessage": fits(&away_schema(), &get("awayMessage"), Value::Null),
         "aiNotice": fits(&notice_schema(), &get("aiNotice"), Value::Null),
         "color": fits(&color().nullable(), &get("color"), Value::Null),
@@ -472,6 +475,41 @@ fn widget_row(row: &madops_base::db::Row) -> WidgetRow {
 async fn load_widget(db: &Db, place: &Place, id: &str, lock: bool) -> Result<Option<WidgetRow>, Error> {
     let sql = format!("{SELECT} WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 {}", if lock { "FOR UPDATE" } else { "" });
     Ok(one(db, &sql, params![&place.sub_account_id, &place.account_id, id]).await?.as_ref().map(widget_row))
+}
+
+async fn agents_here(ctx: &Ctx) -> Result<Vec<Value>, Error> {
+    let mut agents: Vec<Value> = Vec::new();
+    let mut input = json!({ "limit": 200 });
+    loop {
+        let page = call(ctx, AGENTS, input.clone()).await?.map_err(Error::from)?;
+        agents.extend(page["agents"].as_array().cloned().unwrap_or_default());
+        let Some(cursor) = page["cursor"].as_str() else { break };
+        input["cursor"] = json!(cursor);
+    }
+    agents.sort_by_key(|agent| agent["liveVersion"].is_null());
+    Ok(agents)
+}
+
+fn show_agent(row: &mut WidgetRow, agents: &[Value]) -> Vec<String> {
+    let on: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent["channelAccountIds"].as_array().is_some_and(|ids| ids.iter().any(|id| *id == row.channel_account_id)))
+        .filter_map(|agent| agent["id"].as_str().map(str::to_owned))
+        .collect();
+    let mode = match on.first() {
+        None => "off",
+        Some(_) if text_of(&row.state, "agentMode") == "outside-hours" => "outside-hours",
+        Some(_) => "always",
+    };
+    row.state["agentId"] = json!(on.first());
+    row.state["agentMode"] = json!(mode);
+    on
+}
+
+async fn load_shown(ctx: &Ctx, db: &Db, place: &Place, id: &str, lock: bool) -> Result<Option<(WidgetRow, Vec<String>)>, Error> {
+    let Some(mut row) = load_widget(db, place, id, lock).await? else { return Ok(None) };
+    let on = show_agent(&mut row, &agents_here(ctx).await?);
+    Ok(Some((row, on)))
 }
 
 fn deleted(state: &Value) -> bool {
@@ -534,7 +572,7 @@ pub struct WidgetTarget;
 #[async_trait]
 impl RecordUndoTarget for WidgetTarget {
     fn includes(&self) -> Vec<String> {
-        vec![CONFIGURE.to_owned()]
+        vec![CONFIGURE.to_owned(), AGENTS.to_owned()]
     }
 
     async fn lock_version(&self, db: &Db, place: &Place, record_id: &str) -> Result<Option<i64>, Error> {
@@ -557,7 +595,7 @@ impl RecordUndoTarget for WidgetTarget {
     async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
         let db = db_of(ctx)?;
         for item in items {
-            let Some(row) = load_widget(db, place, &item.record_id, false).await? else { continue };
+            let Some((row, _)) = load_shown(ctx, db, place, &item.record_id, false).await? else { continue };
             if let Err(error) = configure(ctx, &row.channel_account_id, &row.state).await {
                 if error.as_tool().is_some_and(|t| t.code == ErrorCode::NotFound) {
                     continue;
@@ -663,10 +701,6 @@ async fn account_for(ctx: &Ctx, channel: &str, id: Option<&str>) -> Result<Optio
         .map(|a| Account { id: a.get("id").and_then(Value::as_str).unwrap_or("").to_owned(), address: a.get("address").and_then(Value::as_str).map(str::to_owned) }))
 }
 
-fn str_of<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    map.get(key).and_then(Value::as_str)
-}
-
 async fn handoffs(ctx: &Ctx, type_: &str, was: &Map<String, Value>, change: Option<&Value>) -> Result<(Map<String, Value>, Map<String, Value>), Error> {
     let mut channels = was.clone();
     if let Some(Value::Object(change)) = change {
@@ -741,7 +775,7 @@ async fn check_projects(ctx: &Ctx, db: &Db, place: &Place, ids: &[Value]) -> Res
     Ok(unique)
 }
 
-async fn place_agent(ctx: &Ctx, channel_account_id: &str, from: Option<&str>, to: Option<&str>) -> Result<(), Error> {
+async fn place_agent(ctx: &Ctx, channel_account_id: &str, on: &[String], to: Option<&str>) -> Result<(), Error> {
     async fn shift(ctx: &Ctx, channel_account_id: &str, agent_id: &str, add: bool) -> Result<(), Error> {
         let found = match call(ctx, AGENT_GET, json!({ "id": agent_id })).await? {
             Ok(found) => found,
@@ -772,9 +806,7 @@ async fn place_agent(ctx: &Ctx, channel_account_id: &str, from: Option<&str>, to
             Err(error) => Err(error.into()),
         }
     }
-    if let Some(from) = from
-        && Some(from) != to
-    {
+    for from in on.iter().filter(|agent| Some(agent.as_str()) != to) {
         shift(ctx, channel_account_id, from, false).await?;
     }
     if let Some(to) = to {
@@ -932,7 +964,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let all = deps(&ctx)?;
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let Some(row) = load_widget(db, &place, input["id"].as_str().unwrap_or(""), true).await?.filter(|r| !deleted(&r.state)) else {
+    let Some((row, on)) = load_shown(&ctx, db, &place, input["id"].as_str().unwrap_or(""), true).await?.filter(|(r, _)| !deleted(&r.state)) else {
         return Err(not_found().into());
     };
     let was = row.state.clone();
@@ -1037,8 +1069,9 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if same_value(&next, &was) {
         return Ok(kept(&ctx, Value::Object(out(&all, &placed(&row), &was))));
     }
-    let from = if text_of(&was, "agentMode") == "off" { None } else { was.get("agentId").and_then(Value::as_str) };
-    place_agent(&ctx, &row.channel_account_id, from, next.get("agentId").and_then(Value::as_str)).await?;
+    if next["agentId"] != was["agentId"] {
+        place_agent(&ctx, &row.channel_account_id, &on, next["agentId"].as_str()).await?;
+    }
     configure(&ctx, &row.channel_account_id, &next).await?;
     let version = write_widget(db, &place, &row.id, &next).await?;
     changed(&ctx, WIDGET_KIND, &row.id, Some((&was, row.version)), (&next, version));
@@ -1066,7 +1099,12 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(trash), Param::from(query.as_str()), Param::from(limit + 1), Param::from(offset)],
     )
     .await?;
-    let widgets: Vec<Value> = found.iter().take(limit as usize).map(|r| Value::Object(listed(&all, &widget_row(r)))).collect();
+    let agents = if found.is_empty() { Vec::new() } else { agents_here(&ctx).await? };
+    let mut widgets: Vec<Value> = Vec::new();
+    for mut row in found.iter().take(limit as usize).map(widget_row) {
+        show_agent(&mut row, &agents);
+        widgets.push(Value::Object(listed(&all, &row)));
+    }
     Ok(json!({ "widgets": widgets, "cursor": if found.len() as i64 > limit { Some(write_cursor(offset + limit, &key)) } else { None } }))
 }
 
@@ -1080,7 +1118,7 @@ fn palettes() -> Value {
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let all = deps(&ctx)?;
-    let Some(row) = load_widget(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["id"].as_str().unwrap_or(""), false).await? else { return Err(not_found().into()) };
+    let Some((row, _)) = load_shown(&ctx, db_of(&ctx)?, &place_of(&ctx.tenant)?, input["id"].as_str().unwrap_or(""), false).await? else { return Err(not_found().into()) };
     let mut o = listed(&all, &row);
     o.insert("palettes".into(), palettes());
     Ok(Value::Object(o))
@@ -1090,7 +1128,7 @@ async fn set_deleted(ctx: &Ctx, input: &Value, gone: bool) -> Result<Value, Erro
     let all = deps(ctx)?;
     let db = db_of(ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let Some(row) = load_widget(db, &place, input["id"].as_str().unwrap_or(""), true).await? else { return Err(not_found().into()) };
+    let Some((row, _)) = load_shown(ctx, db, &place, input["id"].as_str().unwrap_or(""), true).await? else { return Err(not_found().into()) };
     if deleted(&row.state) == gone {
         return Ok(kept(ctx, Value::Object(listed(&all, &row))));
     }
@@ -1162,7 +1200,7 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let made = insert_widget(&ctx, db, &place, &state).await?;
         return Ok(with_warnings(out(&all, &made, &state), &warnings));
     };
-    let Some(row) = load_widget(db, &place, into, true).await?.filter(|r| !deleted(&r.state)) else { return Err(not_found().into()) };
+    let Some((row, _)) = load_shown(&ctx, db, &place, into, true).await?.filter(|(r, _)| !deleted(&r.state)) else { return Err(not_found().into()) };
     let was = row.state.clone();
     let (channels, links, warnings) = bind_handoffs(&ctx, &type_, &design, &channels_of(&was), input.get("channels")).await?;
     let mut next = was.as_object().cloned().unwrap_or_default();
@@ -1188,7 +1226,7 @@ fn widget_fields() -> Vec<(&'static str, Schema)> {
         ("projectIds", z::array(ID.clone()).max(50).optional()),
         ("preChat", pre_chat().optional()),
         ("greeting", z::string().max(500.0).optional()),
-        ("officeHours", office_hours().nullable().optional()),
+        ("officeHours", office_hours(time_zone()).nullable().optional()),
         ("awayMessage", z::string().max(1_000.0).nullable().optional()),
     ]
 }
@@ -1234,7 +1272,7 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["sites_chat_widgets"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Edit },
-            includes: vec![AGENT_GET, AGENT_CHANNELS, CONFIGURE, ACCOUNTS, ACCOUNT_GET],
+            includes: vec![AGENTS, AGENT_GET, AGENT_CHANNELS, CONFIGURE, ACCOUNTS, ACCOUNT_GET],
             examples: vec![
                 json!({ "id": EXAMPLE_ID, "greeting": "Hi! How can we help?" }),
                 json!({ "id": EXAMPLE_ID, "design": { "position": "left", "prompt": "Questions? Ask us here.", "pagesHidden": ["/checkout/*"], "trigger": "delay", "triggerSeconds": 10 } }),
@@ -1245,11 +1283,12 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.chat-widgets.list",
             title: "List chat widgets",
-            description: "The Sub-account's chat widgets, newest change first: each with its install code and key, the websites it opens on, the projects that carry it, its office hours and the AI agent that answers it; by words of its name, or the trash (deleted widgets, closed to visitors until restored).",
+            description: "The Sub-account's chat widgets, newest change first: each with its install code and key, the websites it opens on, the projects that carry it, its office hours and the AI agent that answers it (agentId, the one with this chat among its Channel accounts; it answers once published); by words of its name, or the trash (deleted widgets, closed to visitors until restored).",
             input: z::object([("query", z::string().max(200.0).optional()), ("trash", z::query_boolean().optional()), ("cursor", z::string().optional()), ("limit", z::coerce_number().int().min(1.0).max(200.0).optional())]),
             output: z::object([("widgets", z::array(listed_widget())), ("cursor", z::string().nullable())]),
             action_class: ActionClass::Read,
             permission: Permission { module: MODULE, action: RoleAction::View },
+            includes: vec![AGENTS],
             examples: vec![json!({}), json!({ "trash": true })],
             handler: handler(list),
             ..Tool::default()
@@ -1257,11 +1296,12 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.chat-widgets.get",
             title: "Read a chat widget",
-            description: "One chat widget with its install code (for any website) and key, its type, settings, hand-offs and spam protection, the projects that carry it, the AI agent that answers it, whether it answers visitors (status off: in the trash, or a hand-off type whose own account is unset), and the preset colour themes (palettes) a design may pick.",
+            description: "One chat widget with its install code (for any website) and key, its type, settings, hand-offs and spam protection, the projects that carry it, the AI agent that answers it (agentId, the one with this chat among its Channel accounts; it answers once published), whether it answers visitors (status off: in the trash, or a hand-off type whose own account is unset), and the preset colour themes (palettes) a design may pick.",
             input: z::object([("id", ID.clone())]),
             output: listed_widget().extend([("palettes", z::record(z::string(), z::string()).describe("each preset colour theme (design.palette) and the colour it puts on the widget"))]),
             action_class: ActionClass::Read,
             permission: Permission { module: MODULE, action: RoleAction::View },
+            includes: vec![AGENTS],
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(get),
             ..Tool::default()
@@ -1275,7 +1315,7 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["sites_chat_widgets"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Delete },
-            includes: vec![CONFIGURE],
+            includes: vec![AGENTS, CONFIGURE],
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(remove),
             ..Tool::default()
@@ -1289,7 +1329,7 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["sites_chat_widgets"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Delete },
-            includes: vec![CONFIGURE],
+            includes: vec![AGENTS, CONFIGURE],
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(restore),
             ..Tool::default()
@@ -1322,7 +1362,7 @@ pub fn tools() -> Vec<Tool> {
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Create },
             needs: vec![ToolNeed { action: RoleAction::Edit, module: None, for_: "changing a chat widget (into)", when: Some(Arc::new(|input: &Value| input.get("into").is_some())) }],
-            includes: vec![CONNECT, CONFIGURE, ACCOUNTS, ACCOUNT_GET],
+            includes: vec![AGENTS, CONNECT, CONFIGURE, ACCOUNTS, ACCOUNT_GET],
             copy: copied_rule(),
             examples: vec![json!({
                 "name": "Website chat",

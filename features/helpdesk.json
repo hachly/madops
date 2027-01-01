@@ -6,461 +6,79 @@
       "id": "helpdesk.ticket.queue",
       "title": "Work Tickets from one queue",
       "behaviour": "Users work Tickets from one queue beside the inbox. They filter by status, priority, assignee (themselves, a User or nobody), SLA state, the Contact, a linked Record and tags, and sort by newest, oldest or next due. Filters combine and the count always matches the list. Solved and closed Tickets are left out unless asked for, Tickets in the trash never show, and the queue never shows a Ticket whose Contact the User may not see.",
-      "tools": ["tickets.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.ticket.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's open Ticket is assigned to Sam and Bob's to Kim",
-          "when": "Sam filters the queue by open Tickets assigned to himself",
-          "then": "Ada's Ticket is listed and Bob's is not, and the count matches the list",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in Tickets",
-          "given": "Ada's Ticket is open",
-          "when": "they open the Ticket queue",
-          "then": "refused with the permission error",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme's Tickets",
-          "when": "they filter by the status 'pending'",
-          "then": "the error names the status filter and lists the statuses allowed",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada's Ticket is solved and Bob's is open",
-          "when": "they open the queue with no filter, then ask for solved Tickets",
-          "then": "first Bob's Ticket is listed and Ada's is not, then Ada's is listed and Bob's is not",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "high-priority Tickets must get a first response within 1 business hour, Kim answered Bob's high-priority Ticket, and Ada's has no answer yet",
-          "when": "they filter by a running SLA target and sort by next due",
-          "then": "Ada's Ticket is listed and Bob's is not",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Sam, whose Role is assigned to me only",
-          "given": "Sam owns Ada but not Bob, and both have open Tickets",
-          "when": "Sam opens the queue",
-          "then": "Ada's Ticket is listed and Bob's is not, and the count leaves Bob's out",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "Ada's Ticket was moved to the trash",
-          "when": "they open the queue, filtered by her",
-          "then": "nothing is listed, and the count is 0",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has an open Ticket in Acme",
-          "when": "they open Birch's Ticket queue, and filter it by Ada's id",
-          "then": "nothing of Acme's is listed",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, with view in Tickets in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada's Ticket is open and unassigned",
-          "when": "it lists open Tickets assigned to nobody",
-          "then": "Ada's Ticket is listed, as it is for the User who gave the Grant",
-          "test": "acceptance/helpdesk/queue.spec.ts#helpdesk.ticket.queue.ac9"
-        }
+      "tools": [
+        "tickets.list"
       ]
     },
     {
       "id": "helpdesk.ticket.link",
       "title": "Link Tickets to Companies and Opportunities",
       "behaviour": "A Ticket links to any Companies and Opportunities as it opens or later, through the same links every Record uses. The labels for those links come built in, so nobody sets them up first. Each linked Record's page lists its Tickets, and the queue filters by them. Unlinking leaves the Ticket and its conversation as they were. Links are in the Activity log and can be undone.",
-      "tools": ["records.links.add", "records.links.list", "tickets.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["helpdesk.ticket.queue", "records.link.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Ada texted about a broken order, and Northwind is her Company",
-          "when": "they open a Ticket from her conversation linked to Northwind",
-          "then": "the Ticket names Northwind, Northwind's page lists the Ticket, and the queue filtered by Northwind shows it as open",
-          "test": "acceptance/helpdesk/links.spec.ts#helpdesk.ticket.link.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["opportunities.create"],
-          "given": "Ada's Ticket is open, and she has the Opportunity 'Blender order'",
-          "when": "they link the Ticket to 'Blender order' with the built-in label",
-          "then": "the Ticket names the Opportunity, its page lists the Ticket, and the queue filtered by it shows only that Ticket",
-          "test": "acceptance/helpdesk/links.spec.ts#helpdesk.ticket.link.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Tickets",
-          "needs": ["companies.create"],
-          "given": "Ada's Ticket is open",
-          "when": "they link it to Northwind",
-          "then": "refused with the permission error; nothing is linked",
-          "test": "acceptance/helpdesk/links.spec.ts#helpdesk.ticket.link.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "Northwind was moved to the trash",
-          "when": "they open a Ticket from Ada's conversation linked to Northwind",
-          "then": "the error names the link; no Ticket opens",
-          "test": "acceptance/helpdesk/links.spec.ts#helpdesk.ticket.link.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "needs": ["companies.create"],
-          "given": "they linked Ada's open Ticket to Northwind a minute ago",
-          "when": "they undo",
-          "then": "Northwind no longer lists the Ticket, and the Ticket and its conversation are otherwise unchanged",
-          "test": "acceptance/helpdesk/links.spec.ts#helpdesk.ticket.link.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "needs": ["companies.create"],
-          "given": "Acme's Ticket is linked to Acme's Northwind",
-          "when": "they list Tickets linked to that Northwind by its id",
-          "then": "nothing is listed",
-          "test": "acceptance/helpdesk/links.spec.ts#helpdesk.ticket.link.ac6"
-        }
+      "tools": [
+        "records.links.add",
+        "records.links.list",
+        "tickets.list"
       ]
     },
     {
       "id": "helpdesk.ticket.record",
       "title": "Name, tag and note a Ticket like any Record",
       "behaviour": "A Ticket is a Record like any other. Its subject starts as the message it was opened from, and Users can rename it. Users add tags, internal notes with mentions, and values for custom fields made for Tickets, such as an order number, and the queue filters by tags. Notes and fields never reach the Contact or the Client portal. Each change is in the Activity log and can be undone.",
-      "tools": ["tickets.update", "records.tags.add", "records.notes.create", "tickets.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["helpdesk.ticket.queue", "records.tag.apply", "records.note.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's Ticket opened from her text 'my order arrived broken', and Tickets have the custom field 'Order number'",
-          "when": "they rename it 'Broken blender', tag it 'refund' and set 'Order number' to 'A-1001'",
-          "then": "the Ticket first had her text as its subject, now shows all three changes, and the queue filtered by the tag 'refund' lists it",
-          "test": "acceptance/helpdesk/record.spec.ts#helpdesk.ticket.record.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Tickets",
-          "given": "Ada's Ticket is open",
-          "when": "they tag it 'refund'",
-          "then": "refused with the permission error; it has no tags",
-          "test": "acceptance/helpdesk/record.spec.ts#helpdesk.ticket.record.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's Ticket is open",
-          "when": "they set its subject to only spaces",
-          "then": "the error says the subject needs text; the subject is unchanged",
-          "test": "acceptance/helpdesk/record.spec.ts#helpdesk.ticket.record.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada's Ticket is open",
-          "when": "they add a note to it mentioning Kim",
-          "then": "Kim gets a Notification about the Ticket, and Ada's conversation gets no new message",
-          "test": "acceptance/helpdesk/record.spec.ts#helpdesk.ticket.record.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they renamed Ada's Ticket 'Broken blender' a minute ago",
-          "when": "they undo",
-          "then": "the Ticket has its first subject again",
-          "test": "acceptance/helpdesk/record.spec.ts#helpdesk.ticket.record.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has an open Ticket in Acme",
-          "when": "they tag it by its id",
-          "then": "not found; it has no tags",
-          "test": "acceptance/helpdesk/record.spec.ts#helpdesk.ticket.record.ac6"
-        }
+      "tools": [
+        "tickets.update",
+        "records.tags.add",
+        "records.notes.create",
+        "tickets.list"
       ]
     },
     {
       "id": "helpdesk.ticket.automate",
       "title": "Start a workflow when a Ticket opens or changes",
       "behaviour": "Ticket triggers fire when a Ticket opens, changes status or priority, is assigned, or misses an SLA target, with filters on status, priority and assignee. The Ticket is the enrolled Record, so steps can tag or change it and message its Contact, and those messages stay in the Ticket's conversation. Each change starts each matching workflow once.",
-      "tools": ["workflows.update", "workflows.triggers.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["workflows.trigger.event", "helpdesk.ticket.record"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["workflows.action.send"],
-          "given": "'Ticket received' starts when a Ticket opens and texts its Contact 'We have your Ticket'",
-          "when": "a Ticket opens from Ada's conversation",
-          "then": "the Ticket is enrolled, and Ada gets the text in that same conversation",
-          "test": "acceptance/helpdesk/automate.spec.ts#helpdesk.ticket.automate.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Workflows",
-          "given": "the draft 'Urgent escalation'",
-          "when": "they add a Ticket trigger",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/helpdesk/automate.spec.ts#helpdesk.ticket.automate.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the draft 'Urgent escalation'",
-          "when": "they add a Ticket trigger filtering on the priority 'critical'",
-          "then": "refused, naming the trigger filter; nothing changes",
-          "test": "acceptance/helpdesk/automate.spec.ts#helpdesk.ticket.automate.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "needs": ["workflows.action.tag"],
-          "given": "'Urgent escalation' starts when a Ticket's priority becomes urgent and tags it 'escalated'",
-          "when": "Ada's Ticket is set to urgent",
-          "then": "the Ticket is enrolled and tagged 'escalated'",
-          "test": "acceptance/helpdesk/automate.spec.ts#helpdesk.ticket.automate.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "'Solved follow-up' starts when a Ticket's status becomes solved",
-          "when": "Ada's Ticket waits on the Contact and is then solved",
-          "then": "the Ticket is enrolled once, after the solve",
-          "test": "acceptance/helpdesk/automate.spec.ts#helpdesk.ticket.automate.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "'Missed response' starts when a Ticket misses its response target",
-          "when": "Ada's Ticket passes its response due time with no answer",
-          "then": "the Ticket is enrolled once",
-          "test": "acceptance/helpdesk/automate.spec.ts#helpdesk.ticket.automate.ac6"
-        }
+      "tools": [
+        "workflows.update",
+        "workflows.triggers.list"
       ]
     },
     {
       "id": "helpdesk.article.write",
       "title": "Write and publish help articles",
       "behaviour": "Users write help articles with a title, rich text, images from the media library and a category. An article is a draft until published. A published article can be edited, unpublished or deleted to the trash, and keeps its link when its title changes. Help articles are one knowledge base: the public help centre, the Client portal and Live AI agents all read the same published articles, never drafts. Each change is in the Activity log and can be undone.",
-      "tools": ["help-articles.create", "help-articles.update", "help-articles.get", "help-articles.list", "help-articles.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme's help articles",
-          "when": "they write 'How to return an item' in the category 'Orders' and publish it",
-          "then": "the article is listed as published under 'Orders' with a public link, and the Activity log names the Admin",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not create in the help centre",
-          "given": "Acme's help articles",
-          "when": "they write a new article",
-          "then": "refused with the permission error; nothing is stored",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "a draft with no title",
-          "when": "they publish it",
-          "then": "the error says the title needs text; it stays a draft",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "'How to return an item' is published",
-          "when": "they rename it 'Returns and exchanges'",
-          "then": "its link stays the same and opens it under the new title",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they deleted the published 'How to return an item' a minute ago",
-          "when": "they undo",
-          "then": "the article is back, published at the same link",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme's article 'How to return an item'",
-          "when": "they read it, change it and delete it by its id",
-          "then": "each answers not found; the article is unchanged",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with create in the help centre in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's help articles",
-          "when": "it drafts 'Shipping times'",
-          "then": "the draft is listed and not published, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/helpdesk/articles.spec.ts#helpdesk.article.write.ac7"
-        }
+      "tools": [
+        "help-articles.create",
+        "help-articles.update",
+        "help-articles.get",
+        "help-articles.list",
+        "help-articles.delete"
       ]
     },
     {
       "id": "helpdesk.centre.public",
       "title": "Publish a help centre",
       "behaviour": "A Sub-account's published help articles form its help centre on the Brand's domain: a home page grouped by category, a search, and a page for each article. Visitors need no sign-in, and never see drafts, deleted articles or another Sub-account's articles. Admins name the help centre and can make it private, so only Members in the Client portal and Live AI agents read the articles. Settings changes are in the Activity log and can be undone.",
-      "tools": ["help-centre.get", "help-centre.update", "help-centre.home", "help-centre.articles.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["helpdesk.article.write"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "visitor on Acme's help centre", "principal": "visitor",
-          "given": "'How to return an item' is published under 'Orders', and 'Refund rules' is a draft",
-          "when": "they open the help centre",
-          "then": "they see 'Orders' holding 'How to return an item', and nothing of 'Refund rules'",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "visitor on Acme's help centre", "principal": "visitor",
-          "given": "the same articles",
-          "when": "they search for 'return'",
-          "then": "'How to return an item' is found, and opens on its own page with its text",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role",
-          "given": "Acme's help centre is public",
-          "when": "they make it private",
-          "then": "refused with the permission error; it stays public",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "visitor on Acme's help centre", "principal": "visitor",
-          "given": "'How to return an item' was unpublished",
-          "when": "they open its old link",
-          "then": "not found, and nothing of the article shows",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "'How to return an item' is published",
-          "when": "they make the help centre private",
-          "then": "its home and the article answer not found to visitors, and Users still see the article listed",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "visitor on Birch's help centre", "principal": "visitor",
-          "given": "Acme published 'How to return an item'",
-          "when": "they search for 'return' and open that article's address there",
-          "then": "nothing of Acme's is found, and the address answers not found",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they renamed the help centre 'Acme help' a minute ago",
-          "when": "they undo",
-          "then": "the help centre has its old name, on its home page too",
-          "test": "acceptance/helpdesk/centre.spec.ts#helpdesk.centre.public.ac7"
-        }
+      "tools": [
+        "help-centre.get",
+        "help-centre.update",
+        "help-centre.home",
+        "help-centre.articles.get"
       ]
     },
     {
       "id": "helpdesk.answer.articles",
       "title": "Answer with help articles",
       "behaviour": "While replying in a conversation or on a Ticket, Users search the published help articles and add an article's link or text to the reply. Live AI agents answer from the same published articles and link the one they used. A draft, unpublished or deleted article is never offered or used.",
-      "tools": ["help-articles.search", "conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["helpdesk.centre.public", "conversations.ticket.open"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'How to return an item' is published, and Ada has an open Ticket",
-          "when": "they search articles for 'return' while replying, and send its link",
-          "then": "Ada gets a text with the link in the Ticket's conversation, and the link opens the article",
-          "test": "acceptance/helpdesk/answers.spec.ts#helpdesk.answer.articles.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in the help centre",
-          "given": "'How to return an item' is published",
-          "when": "they search articles while replying to Ada",
-          "then": "refused with the permission error",
-          "test": "acceptance/helpdesk/answers.spec.ts#helpdesk.answer.articles.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'How to return an item' was deleted",
-          "when": "they ask for its link by its id",
-          "then": "not found",
-          "test": "acceptance/helpdesk/answers.spec.ts#helpdesk.answer.articles.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "'Refund rules' is a draft and 'Refund times' was unpublished",
-          "when": "they search articles for 'refund' while replying",
-          "then": "neither is offered",
-          "test": "acceptance/helpdesk/answers.spec.ts#helpdesk.answer.articles.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Live AI agent talking to Ada, whose knowledge includes Acme's help articles",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.reply"],
-          "given": "'How to return an item' is published",
-          "when": "Ada asks how to return her order",
-          "then": "it answers from that article and sends its link",
-          "test": "acceptance/helpdesk/answers.spec.ts#helpdesk.answer.articles.ac5"
-        }
+      "tools": [
+        "help-articles.search",
+        "conversations.send"
       ]
     },
     {
       "id": "helpdesk.portal.tickets",
       "title": "Open Tickets in the Client portal",
       "behaviour": "Where the Client portal shows Tickets, Members open a Ticket there with a subject and a message, and are offered matching help articles as they type. The Ticket opens in a new conversation with the Member's Contact, so staff answer it from the inbox, and replies show in the portal and reach the Member by email. Members see only their own Tickets, without internal comments, notes or fields.",
-      "tools": ["portal-tickets.create", "portal-tickets.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.ticket.open"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Acme's portal shows Tickets",
-          "when": "she opens a Ticket 'Blender arrived broken' with a message",
-          "then": "her portal lists it as open, and Sam sees it in the queue with her message in a new conversation",
-          "test": "acceptance/helpdesk/portal.spec.ts#helpdesk.portal.tickets.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Acme's portal hides Tickets",
-          "when": "she opens a Ticket",
-          "then": "not found; nothing is written",
-          "test": "acceptance/helpdesk/portal.spec.ts#helpdesk.portal.tickets.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Acme's portal shows Tickets",
-          "when": "she sends a Ticket with an empty message",
-          "then": "the error says the message needs text; nothing is written",
-          "test": "acceptance/helpdesk/portal.spec.ts#helpdesk.portal.tickets.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.add", "helpdesk.article.write"],
-          "given": "'How to return an item' is published",
-          "when": "she types 'return' as her subject",
-          "then": "the article is offered before she sends, and nothing is written until she does",
-          "test": "acceptance/helpdesk/portal.spec.ts#helpdesk.portal.tickets.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["memberships.member.add"],
-          "given": "Ada opened a Ticket in the portal",
-          "when": "Sam replies from the inbox",
-          "then": "the reply shows on her portal Ticket and reaches her by email",
-          "test": "acceptance/helpdesk/portal.spec.ts#helpdesk.portal.tickets.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Ada opened a Ticket in the portal",
-          "when": "Bob lists his portal Tickets and opens Ada's by its id",
-          "then": "Ada's Ticket is not listed, and opening it answers not found",
-          "test": "acceptance/helpdesk/portal.spec.ts#helpdesk.portal.tickets.ac6"
-        }
+      "tools": [
+        "portal-tickets.create",
+        "portal-tickets.list"
       ]
     }
   ]

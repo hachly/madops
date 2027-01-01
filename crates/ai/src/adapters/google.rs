@@ -87,7 +87,7 @@ impl Credentials {
     }
 }
 
-pub(super) fn credentials(platform: &Platform) -> TokenSource {
+pub(crate) fn credentials(platform: &Platform) -> TokenSource {
     let path = platform
         .env("GOOGLE_APPLICATION_CREDENTIALS")
         .or_else(|| platform.env("google_application_credentials"))

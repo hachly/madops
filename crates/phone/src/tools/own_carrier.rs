@@ -7,7 +7,7 @@ use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::json::JsonObject;
-use madops_base::kit::{NewProviderConnection, add_provider_connection, find_provider_connection, revoke_provider_connection, rotate_provider_secrets, secrets_with};
+use madops_base::kit::{NewProviderConnection, add_provider_connection, find_provider_connection, not_a_guess, revoke_provider_connection, rotate_provider_secrets, secrets_with};
 use madops_base::record::EXAMPLE_ID;
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::tool::{ActionClass, Tool, ToolScope, UndoRule, handler};
@@ -20,6 +20,7 @@ use crate::numbers::{CONNECT_NUMBER, DISCONNECT_NUMBER, NUMBER, add_number, answ
 use crate::schemas;
 use crate::store::{InsertOptions, Obj, SaveOptions, Where, by_key, insert, list, number_service, same, save};
 use crate::tools::numbers::connections;
+use madops_base::json::str_in as s;
 
 pub const OWN_NUMBERS_ADD: &str = "phone.own-numbers.add";
 pub const OWN_NUMBERS_REMOVE: &str = "phone.own-numbers.remove";
@@ -59,13 +60,8 @@ pub async fn own_carrier_account(db: &Db, where_: &Where, number: &Obj) -> Resul
     }
 }
 
-
 fn events() -> z::Schema {
-    z::object([("provider", z::string().min(1).max(64)), ("account", z::string().min(1).max(200)), ("secret", z::string().min(8).max(500))])
-}
-
-fn s<'a>(data: &'a JsonObject, key: &str) -> Option<&'a str> {
-    data.get(key).and_then(Value::as_str)
+    z::object([("provider", z::string().min(1).max(64)), ("account", z::string().min(1).max(200)), ("secret", not_a_guess(z::string().min(8).max(500)))])
 }
 
 async fn keep_account(ctx: &Ctx, db: &Db, where_: &Where, input: &Value) -> Result<bool, Error> {
@@ -260,7 +256,6 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
         data.insert("monthlyPriceMicros".into(), json!(0));
         data.insert("emergencyAddress".into(), Value::Null);
         data.insert("routing".into(), default_routing(user_of(&ctx).as_deref()));
-        data.insert("forwarding".into(), Value::Null);
         data.insert("recording".into(), default_recording());
         data.insert("campaignId".into(), Value::Null);
         data.insert("displayName".into(), Value::Null);
@@ -318,7 +313,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: OWN_NUMBERS_ADD,
             title: "Add an own carrier account's numbers",
-            description: "Adds the numbers of the Sub-account's own carrier account (Twilio, Telnyx or a SIP carrier) to the phone system: each becomes a number like any other, with its Channel account, routing, forwarding, phone menu, Live AI agent and voicemail, marked as on that account, whose own bill carries its calls and texts. A number connected before comes back with its Channel account. Only own-providers.connect calls it, as part of connecting the account.",
+            description: "Adds the numbers of the Sub-account's own carrier account (Twilio, Telnyx or a SIP carrier) to the phone system: each becomes a number like any other, with its Channel account, routing, forwarding, phone menu, Live AI agent and voicemail, marked as on that account, whose own bill carries its calls and texts. A number connected before comes back with its Channel account. Only own-providers.connect and own-providers.numbers.choose call it, as part of connecting the account or choosing its numbers.",
             input: z::object([
                 ("ownProviderId", schemas::id()),
                 ("provider", z::enumeration(&["twilio", "telnyx", "sip"])),
@@ -341,7 +336,7 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
             permission: SETTINGS,
-            nested_in: Some(vec!["own-providers.connect"]),
+            nested_in: Some(vec!["own-providers.connect", "own-providers.numbers.choose"]),
             includes: vec![CONNECT_NUMBER, DISCONNECT_NUMBER],
             copy: call_data(),
             examples: vec![json!({ "ownProviderId": EXAMPLE_ID, "provider": "twilio", "numbers": ["+12025550190"] })],

@@ -15,21 +15,11 @@ use madops_base::tool::RoleAction;
 use serde_json::{Map, Value, json};
 
 use crate::scope::Scope;
+use madops_base::js::truthy_at as truthy;
 
 pub const SETTINGS_KIND: &str = "consent-settings";
 
 pub const FLOOR_YEARS: i64 = 6;
-
-pub const SETTING_NAMES: [&str; 8] = [
-    "doubleOptIn.sms",
-    "doubleOptIn.email",
-    "doubleOptIn.whatsapp",
-    "informationalOptOutsSpanChannels",
-    "recordingNotice",
-    "aiDisclosure",
-    "confirmationRequest",
-    "evidenceRetentionYears",
-];
 
 pub fn default_of(name: &str) -> Value {
     match name {
@@ -86,10 +76,6 @@ pub struct Effective {
     pub value: Value,
     pub set_by: &'static str,
     pub locked: bool,
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(madops_base::js::truthy)
 }
 
 fn stored_of<'a>(settings: &'a JsonObject, name: &str) -> Option<&'a Value> {
@@ -188,7 +174,7 @@ pub fn settings_out(loaded: &Loaded) -> Value {
         "aiDisclosure": words("aiDisclosure"),
         "confirmationRequest": words("confirmationRequest"),
         "evidenceRetentionYears": { "value": js_number_of(&years.value), "setBy": years.set_by, "locked": years.locked },
-        "floor": { "evidenceRetentionYears": FLOOR_YEARS, "recordingNoticeCore": "", "aiDisclosureCore": "" },
+        "floor": { "evidenceRetentionYears": FLOOR_YEARS, "aiDisclosureCore": "" },
     })
 }
 

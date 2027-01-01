@@ -3,6 +3,8 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::error::ToolError;
+use madops_base::shared::wall_clock::{add_days, add_months, start_of_day};
+use madops_base::shared::words::words;
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 
@@ -11,17 +13,11 @@ use crate::money::{allot, format, is_whole_minor, money, share};
 use crate::schemas::{fee_every, line_money_input, local_date};
 use crate::util::{get, num, opt_i64, s};
 
-const DAY_MS: i64 = 86_400_000;
-
-fn day_start(date: &str) -> i64 {
-    madops_base::js::date_parse(&format!("{date}T00:00:00Z")).unwrap_or(0)
-}
-
 fn has(value: &Value, key: &str) -> bool {
     value.get(key).is_some_and(|v| !v.is_null())
 }
 
-fn in_currency(given: &Value, currency: &str, path: &str) -> Result<i64, ToolError> {
+pub fn in_currency(given: &Value, currency: &str, path: &str) -> Result<i64, ToolError> {
     if let Some(other) = s(given, "currency") {
         if other != currency {
             return Err(invalid(path, format!("This invoice is in {currency}, so that amount cannot be in {other}.")));
@@ -280,6 +276,50 @@ pub fn part_states(parts: &[StoredPart], covered_micros: i64) -> Vec<PartState> 
         .collect()
 }
 
+pub fn parts_spread(parts: &[StoredPart], covered_micros: i64, change_micros: i64) -> Option<Vec<StoredPart>> {
+    let mut states = part_states(parts, covered_micros);
+    let mut less = (-change_micros).max(0);
+    if let Some(last) = states.last_mut() {
+        last.part.amount_micros += change_micros.max(0);
+    } else {
+        less = 0;
+    }
+    for p in states.iter_mut().rev() {
+        let off = less.min(p.owed_micros - p.covered_micros).min(p.part.amount_micros);
+        p.part.amount_micros -= off;
+        less -= off;
+    }
+    (less == 0).then(|| {
+        let left = states.into_iter().map(|p| StoredPart { bps: if change_micros == 0 { p.part.bps } else { None }, ..p.part });
+        left.filter(|p| p.amount_micros + p.fee_micros > 0).collect()
+    })
+}
+
+pub fn parts_closed(parts: &[StoredPart], covered_micros: i64) -> Vec<StoredPart> {
+    part_states(parts, covered_micros)
+        .into_iter()
+        .filter(|p| p.covered_micros > 0)
+        .map(|p| if p.covered_micros == p.owed_micros { p.part } else { StoredPart { amount_micros: p.covered_micros, fee_micros: 0, bps: None, ..p.part } })
+        .collect()
+}
+
+pub fn has_deposit(parts: &[StoredPart]) -> bool {
+    parts.len() == 2 || parts.first().is_some_and(|first| parts.iter().any(|p| (p.amount_micros - first.amount_micros).abs() * 100 > first.amount_micros))
+}
+
+pub fn part_name(language: &str, parts: &[StoredPart], at: usize) -> String {
+    if at == 0 && has_deposit(parts) { words(language, "server.pdf.deposit", &[]) } else { words(language, "server.pdf.partN", &[("n", &(at + 1).to_string())]) }
+}
+
+pub fn parts_paid(parts: &[StoredPart], before: i64, after: i64) -> Vec<String> {
+    let was = part_states(parts, before);
+    part_states(parts, after).iter().enumerate().filter(|(i, now)| now.covered_micros > was[*i].covered_micros).map(|(i, _)| part_name("en", parts, i)).collect()
+}
+
+pub fn deposit_in(parts: &[StoredPart], covered_micros: i64) -> bool {
+    covered_micros > 0 && parts.first().is_none_or(|p| covered_micros >= p.amount_micros)
+}
+
 fn part_status(p: &PartState, today: &str, open: bool) -> &'static str {
     if p.covered_micros >= p.owed_micros {
         return "paid";
@@ -296,9 +336,11 @@ fn part_status(p: &PartState, today: &str, open: bool) -> &'static str {
 pub fn parts_out(parts: &[StoredPart], covered_micros: i64, currency: &str, today: &str, open: bool) -> Vec<Value> {
     part_states(parts, covered_micros)
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             json!({
                 "id": p.part.id,
+                "deposit": i == 0 && has_deposit(parts),
                 "dueOn": p.part.due_on,
                 "amount": money(p.owed_micros, currency),
                 "fee": money(p.part.fee_micros, currency),
@@ -312,6 +354,10 @@ pub fn parts_out(parts: &[StoredPart], covered_micros: i64, currency: &str, toda
 
 pub fn next_part_due(parts: &[StoredPart], covered_micros: i64) -> Option<String> {
     part_states(parts, covered_micros).into_iter().find(|p| p.covered_micros < p.owed_micros).map(|p| p.part.due_on)
+}
+
+pub fn late_micros(parts: &[StoredPart], covered_micros: i64, today: &str) -> i64 {
+    part_states(parts, covered_micros).iter().filter(|p| p.part.due_on.as_str() < today).map(|p| p.owed_micros - p.covered_micros).sum()
 }
 
 pub fn part_amounts(parts: &[StoredPart], covered_micros: i64, today: &str) -> (i64, Vec<i64>) {
@@ -444,13 +490,13 @@ pub fn policy_of(stored: &Value) -> Option<FeePolicy> {
     })
 }
 
-pub fn fee_at(policy: &FeePolicy, due_on: &str, k: i64) -> Option<i64> {
-    let first = day_start(due_on) + policy.first_day * DAY_MS;
+pub fn fee_at(policy: &FeePolicy, due_on: &str, k: i64, zone: &str) -> Option<i64> {
+    let first = add_days(due_on, policy.first_day);
     if k == 0 {
-        return Some(first);
+        return Some(start_of_day(&first, zone));
     }
     let every = policy.every.as_ref()?;
-    Some(if every.month { madops_base::shared::wall_clock::months_after(first, every.count * k) } else { first + every.count * k * DAY_MS })
+    Some(start_of_day(&if every.month { add_months(&first, every.count * k) } else { add_days(&first, every.count * k) }, zone))
 }
 
 pub struct DueFee {
@@ -463,18 +509,18 @@ pub struct FeeDue {
     pub next: Option<i64>,
 }
 
-pub fn fee_due(policy: &FeePolicy, due_on: &str, position: i64, remaining_micros: i64, room_micros: Option<i64>, now: i64, currency: &str) -> Result<FeeDue, ToolError> {
+pub fn fee_due(policy: &FeePolicy, due_on: &str, position: i64, remaining_micros: i64, room_micros: Option<i64>, now: i64, zone: &str, currency: &str) -> Result<FeeDue, ToolError> {
     let none = || FeeDue { fee: None, next: None };
     if remaining_micros <= 0 || room_micros.is_some_and(|r| r <= 0) {
         return Ok(none());
     }
     let mut k = position;
-    let Some(first) = fee_at(policy, due_on, k) else { return Ok(none()) };
+    let Some(first) = fee_at(policy, due_on, k, zone) else { return Ok(none()) };
     if first > now {
         return Ok(FeeDue { fee: None, next: Some(first) });
     }
     for _ in 0..3660 {
-        match fee_at(policy, due_on, k + 1) {
+        match fee_at(policy, due_on, k + 1, zone) {
             Some(after) if after <= now => k += 1,
             _ => break,
         }
@@ -490,5 +536,5 @@ pub fn fee_due(policy: &FeePolicy, due_on: &str, position: i64, remaining_micros
         return Ok(none());
     }
     let spent = room_micros.is_some_and(|room| room - amount_micros <= 0);
-    Ok(FeeDue { fee: Some(DueFee { amount_micros, fee_no: k }), next: if spent { None } else { fee_at(policy, due_on, k + 1) } })
+    Ok(FeeDue { fee: Some(DueFee { amount_micros, fee_no: k }), next: if spent { None } else { fee_at(policy, due_on, k + 1, zone) } })
 }

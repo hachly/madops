@@ -2,8 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash } from 'node:crypto';
-import type { IDataObject, IHookFunctions, ILoadOptionsFunctions, INodePropertyOptions, INodeType, INodeTypeDescription, IWebhookFunctions, IWebhookResponseData } from '../../n8n.ts';
-import { CREDENTIAL, MadopsError, callTool, choices, deliveryIsSigned, everyPage, subAccountOf } from './api.ts';
+import {
+  NodeConnectionTypes,
+  NodeOperationError,
+  type IDataObject,
+  type IHookFunctions,
+  type ILoadOptionsFunctions,
+  type INodePropertyOptions,
+  type INodeType,
+  type INodeTypeDescription,
+  type IWebhookFunctions,
+  type IWebhookResponseData,
+} from 'n8n-workflow';
+import { CREDENTIAL, MadopsError, callTool, deliveryIsSigned, nodeErrorOf, subAccountChoices, subAccountOf } from './api.ts';
 
 const EVENTS: { value: string; name: string; description: string }[] = [
   { value: 'contact.created', name: 'Contact Created', description: 'Needs view in Contacts' },
@@ -45,7 +56,7 @@ const ownerOf = (ctx: IHookFunctions): string =>
 
 function addressOf(ctx: IHookFunctions): string {
   const url = ctx.getNodeWebhookUrl('default');
-  if (!url) throw new Error('n8n gave this trigger no address.');
+  if (!url) throw new NodeOperationError(ctx.getNode(), 'n8n gave this trigger no address', { description: "Set n8n's WEBHOOK_URL to the https:// address it is reached at, then activate the workflow again." });
   return `${url}${url.includes('?') ? '&' : '?'}madopsOwner=${ownerOf(ctx)}`;
 }
 
@@ -61,7 +72,7 @@ async function subAccountFor(ctx: IHookFunctions): Promise<{ subAccountId?: stri
 async function settings(ctx: IHookFunctions): Promise<{ url: string; events: string[]; sub: { subAccountId?: string } }> {
   const url = addressOf(ctx);
   const events = ctx.getNodeParameter('events', []) as string[];
-  if (events.length === 0) throw new Error('Choose at least one event.');
+  if (events.length === 0) throw new NodeOperationError(ctx.getNode(), 'No events are chosen', { description: "Choose at least one under 'Events'." });
   return { url, events, sub: await subAccountFor(ctx) };
 }
 
@@ -73,7 +84,7 @@ async function unsubscribe(ctx: IHookFunctions, id: string, sub: { subAccountId?
   try {
     await callTool(ctx, 'webhooks.subscriptions.delete', true, { id }, sub);
   } catch (error) {
-    if (!(error instanceof MadopsError && error.code === 'not_found')) throw error;
+    if (!(error instanceof MadopsError && error.code === 'not_found')) throw nodeErrorOf(ctx.getNode(), error);
   }
 }
 
@@ -87,9 +98,9 @@ async function removeKept(ctx: IHookFunctions, kept: Kept, onOtherKey: 'stop' | 
     const me = ((await callTool(ctx, 'session.get', false, {}, sub)) as { principal?: { kind?: string; id?: string } }).principal;
     if (me?.kind === 'app' && me.id !== kept.appId) {
       if (onOtherKey === 'stop') {
-        throw new Error(
-          `This trigger's subscription (${kept.subscriptionId ?? ''}) was made with another API key, which madOps shows as App ${kept.appId}. Put that key back in the credential and deactivate again, or delete the subscription in madOps under Settings, Webhooks.`,
-        );
+        throw new NodeOperationError(ctx.getNode(), `This trigger's subscription (${kept.subscriptionId ?? ''}) was made with another API key, which madOps shows as App ${kept.appId}`, {
+          description: 'Put that key back in the credential and deactivate again, or delete the subscription in madOps under Settings, Webhooks.',
+        });
       }
       forget(kept);
       return;
@@ -110,49 +121,46 @@ function forget(kept: Kept): void {
   delete kept.url;
 }
 
-const description: INodeTypeDescription = {
-  displayName: 'madOps Trigger',
-  name: 'madopsTrigger',
-  icon: 'file:madops.svg',
-  group: ['trigger'],
-  version: 1,
-  subtitle: '={{$parameter["events"].join(", ")}}',
-  description: 'Starts the workflow when something happens in madOps, such as a new Contact or a booked appointment',
-  defaults: { name: 'madOps Trigger' },
-  inputs: [],
-  outputs: ['main'],
-  credentials: [{ name: CREDENTIAL, required: true }],
-  webhooks: [{ name: 'default', httpMethod: 'POST', responseMode: 'onReceived', path: 'webhook' }],
-  properties: [
-    {
-      displayName: 'Sub-account Name or ID',
-      name: 'subAccountId',
-      type: 'options',
-      typeOptions: { loadOptionsMethod: 'getSubAccounts' },
-      default: '',
-      description: "The Sub-account whose events start the workflow: the credential's Sub-account, or the key's own, unless you choose one. A master key lists every Sub-account. Choose from the list, or specify an ID using an expression.",
-    },
-    {
-      displayName: 'Events',
-      name: 'events',
-      type: 'multiOptions',
-      required: true,
-      default: [],
-      options: EVENTS,
-      description: 'The events that start the workflow. The key needs the Apps right to manage settings, and view in the module of each event.',
-    },
-  ],
-};
-
 export class MadopsTrigger implements INodeType {
-  description = description;
+  description: INodeTypeDescription = {
+    displayName: 'madOps Trigger',
+    name: 'madopsTrigger',
+    icon: { light: 'file:madops.svg', dark: 'file:madops.dark.svg' },
+    group: ['trigger'],
+    version: 1,
+    subtitle: '={{$parameter["events"].join(", ")}}',
+    description: 'Starts the workflow when something happens in madOps, such as a new Contact or a booked appointment',
+    defaults: { name: 'madOps Trigger' },
+    inputs: [],
+    outputs: [NodeConnectionTypes.Main],
+    credentials: [{ name: CREDENTIAL, required: true }],
+    webhooks: [{ name: 'default', httpMethod: 'POST', responseMode: 'onReceived', path: 'webhook' }],
+    properties: [
+      {
+        displayName: 'Sub-Account Name or ID',
+        name: 'subAccountId',
+        type: 'options',
+        typeOptions: { loadOptionsMethod: 'getSubAccounts' },
+        default: '',
+        description:
+          'The Sub-account whose events start the workflow. Leave it on Default for the one the credential names, or the key was made for. A master key lists every Sub-account. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+      },
+      {
+        displayName: 'Events',
+        name: 'events',
+        type: 'multiOptions',
+        required: true,
+        default: [],
+        options: EVENTS,
+        description: 'The events that start the workflow. The key needs view in the module of each event.',
+      },
+    ],
+  };
 
   methods = {
     loadOptions: {
-      async getSubAccounts(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-        const own = { name: "Default (the credential's, or the key's own)", value: '' };
-        const listed = await choices(async () => (await everyPage<{ id: string; name: string }>(this, 'clients.list', 'clients', { accountScope: true })).map((c) => ({ name: c.name, value: c.id })));
-        return [own, ...listed];
+      getSubAccounts(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+        return subAccountChoices(this);
       },
     },
   };
@@ -196,10 +204,11 @@ export class MadopsTrigger implements INodeType {
 
   webhook(this: IWebhookFunctions): Promise<IWebhookResponseData> {
     const kept = this.getWorkflowStaticData('node') as Kept;
-    const request = this.getRequestObject();
+    const request = this.getRequestObject() as unknown as { headers: { [name: string]: string | string[] | undefined }; rawBody?: Buffer };
     const raw = request.rawBody;
     if (!kept.signingSecret || !raw || !deliveryIsSigned(kept.signingSecret, request.headers, raw, Math.floor(Date.now() / 1000))) {
-      this.getResponseObject().status(401).json({ error: 'The delivery is not signed by madOps for this trigger.' });
+      const response = this.getResponseObject() as unknown as { status(code: number): { json(body: unknown): void } };
+      response.status(401).json({ error: 'The delivery is not signed by madOps for this trigger.' });
       return Promise.resolve({ noWebhookResponse: true });
     }
     const body = JSON.parse(raw.toString('utf8')) as IDataObject;

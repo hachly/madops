@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use madops_base::attention::fix_page;
 use madops_base::context::{BusinessEventInput, Ctx, OutsideAgain, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, NeedsPerson};
@@ -23,10 +24,11 @@ use serde_json::{Map, Value, json};
 
 use crate::marketing::common::{MARKETING, instant, kept_sender, zone_here};
 use crate::marketing::email_campaigns::{TEMPLATE_READ, audience_of, chosen_in, kept_audience, read, recipients_of, sender_ok, shown_audience};
-use crate::marketing::email_sends::{BULK_START, needs_postal_address};
-use crate::objects::{ObjectKind, ObjectUndo, Remove, Row, Sends, UndoHooks, change_row, field, id_of, insert_row, iso_or_null, js_slice, load_row, log_change, obj, principal_of, row_of, rows_of, same_stored, text, undo_target_with};
+use crate::marketing::email_sends::{BULK_START, check_buttons};
+use crate::objects::{ObjectKind, ObjectUndo, Remove, Row, Sends, UndoHooks, change_row, field, id_of, insert_row, iso_or_null, js_slice, load_row, log_change, obj, principal_of, rows_of, same_stored, text, undo_target_with};
 use crate::outside::{again, answer_of, outside};
 use crate::providers::{Thrown, is_ok, networks, reason_of};
+use madops_base::record::place_params;
 
 fn rss_going(row: &Row) -> bool {
     field(row, "deleted_at").is_null() && field(row, "status").as_str() == Some("active")
@@ -70,10 +72,6 @@ fn check_key(id: &str) -> String {
 
 fn attention_key(id: &str) -> String {
     format!("email-rss-failing:email-rss-campaign:{id}")
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 fn audience_in(row: &Row) -> Value {
@@ -342,7 +340,7 @@ async fn rss_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         sender_ok(&ctx, from, "from").await?;
     }
     let purpose = input.get("purpose").and_then(Value::as_str).unwrap_or("marketing").to_owned();
-    needs_postal_address(&ctx, &purpose).await?;
+    check_buttons(&ctx, &template["id"], "templateId").await?;
     let audience = audience_of(&ctx, &input["audience"], None).await?;
     let feed = read_now(&ctx, &text(&input["feedUrl"])).await?;
     let db = db_of(&ctx)?;
@@ -406,6 +404,7 @@ async fn rss_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         && template_id != field(&before, "template_id")
     {
         let template = read(&ctx, TEMPLATE_READ, json!({ "id": template_id })).await?;
+        check_buttons(&ctx, &template["id"], "templateId").await?;
         values.insert("template_id".into(), template["id"].clone());
         values.insert("template_name".into(), json!(text(&template["name"])));
     }
@@ -456,8 +455,7 @@ async fn rss_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let going = if active { "active" } else { "paused" };
         if field(&before, "status").as_str() != Some(going) {
             if going == "active" {
-                let purpose = values.get("purpose").filter(|p| !p.is_null()).unwrap_or_else(|| field(&before, "purpose"));
-                needs_postal_address(&ctx, &madops_base::z::value_string(purpose)).await?;
+                check_buttons(&ctx, values.get("template_id").unwrap_or_else(|| field(&before, "template_id")), "templateId").await?;
                 values.insert("scheduled_by".into(), sender_value(scheduled_by(&ctx.tenant, SEND_TOOL)));
             }
             values.insert("status".into(), json!(going));
@@ -513,6 +511,20 @@ fn failing_attention(id: &str, title: String, detail: String) -> Value {
     })
 }
 
+fn left_out_attention(ctx: &Ctx, id: &str, name: &str, items: &[Value]) -> Value {
+    let named: Vec<String> = items.iter().take(5).map(|item| format!("\"{}\"", js_slice(&text(&item["title"]), 0, Some(100)))).collect();
+    let more = if items.len() > named.len() { format!(" and {} more", items.len() - named.len()) } else { String::new() };
+    json!({
+        "key": format!("email-rss-left-out:{id}"),
+        "kind": "email-rss-left-out",
+        "title": format!("The RSS email Campaign \"{name}\" left out {} older item{}", items.len(), if items.len() == 1 { "" } else { "s" }),
+        "detail": format!("Its feed was not read for a while, so only the newest item was sent. Not sent: {}{more}.", named.join(", ")),
+        "about": { "kind": RSS.kind, "id": id },
+        "fix": { "label": "Open the Campaign", "tool": null, "input": null, "url": fix_page(ctx.tenant.sub_account_id.as_deref(), &format!("marketing/emails/rss/{id}")) },
+        "right": { "module": MARKETING, "action": "edit" },
+    })
+}
+
 async fn rss_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let event: DueEvent = serde_json::from_value(input).map_err(|e| Error::other(e.to_string()))?;
     let place = place_of(&ctx.tenant)?;
@@ -529,6 +541,7 @@ async fn rss_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(first) = first.filter(rss_going) else { return Ok(kept(&ctx, quiet)) };
     let now_ms = ctx.now();
     let now_iso = madops_base::json::iso_ms(now_ms);
+    keep_checking(db_of(&ctx)?, &place, &first, now_ms).await?;
     let url = text(field(&first, "feed_url"));
     let feeds = networks(&ctx).feeds.clone();
     let read_url = url.clone();
@@ -537,7 +550,6 @@ async fn rss_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let row = load_row(db, &place, &RSS, &id, true).await?;
     let Some(row) = row.filter(rss_going) else { return Ok(kept(&ctx, quiet)) };
     if field(&row, "feed_url").as_str() != Some(url.as_str()) {
-        keep_checking(db, &place, &row, ctx.now()).await?;
         return Ok(kept(&ctx, quiet));
     }
     let name = text(field(&row, "name"));
@@ -558,12 +570,19 @@ async fn rss_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 ("attention", failing_attention(&id, format!("The feed of the RSS email Campaign \"{name}\" could not be read"), format!("{reason} Fix its feed address, or pause it."))),
             ]),
         ));
-        keep_checking(db, &place, &row, now_ms).await?;
         return Ok(json!({ "campaignId": id, "items": 0, "bulkJobIds": [], "failing": true }));
     }
     let was_failing = !field(&row, "failing_since").is_null();
     let seen = seen_keys(db, &place, &id).await?;
-    let mut fresh: Vec<Value> = got["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|item| !seen.contains(&js_slice(&text(&item["key"]), 0, Some(2_000)))).take(MAX_ITEMS).collect();
+    let mut fresh: Vec<Value> = got["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|item| !seen.contains(&js_slice(&text(&item["key"]), 0, Some(2_000)))).collect();
+    if event.missed == Some(true) && field(&row, "mode").as_str() == Some("each") {
+        mark_seen(db, &place, &id, &item_keys(got["items"].as_array().map_or(&[], Vec::as_slice)), None).await?;
+        fresh.clear();
+    }
+    let last_read = ["failing_since", "last_checked_at", "created_at"].iter().find_map(|key| iso_or_null(field(&row, key))).and_then(|at| madops_base::js::date_parse(&at));
+    let checks_missed = last_read.is_some_and(|at| now_ms - at > if field(&row, "every").as_str() == Some("week") { 7 * 36 } else { 36 } * 3_600_000);
+    let left_out: Vec<Value> = if checks_missed && field(&row, "mode").as_str() == Some("each") { fresh.split_off(fresh.len().min(1)) } else { Vec::new() };
+    fresh.truncate(MAX_ITEMS);
     fresh.reverse();
     let mut job_ids: Vec<String> = Vec::new();
     let mut failed: Option<String> = None;
@@ -588,7 +607,13 @@ async fn rss_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         .await;
         match tried {
-            Ok(()) => {}
+            Ok(()) if left_out.is_empty() => {}
+            Ok(()) => {
+                mark_seen(db, &place, &id, &item_keys(got["items"].as_array().map_or(&[], Vec::as_slice)), None).await?;
+                if !job_ids.is_empty() {
+                    ctx.activity.event(BusinessEventInput::new("marketing.email-rss.left-out", obj(vec![("campaignId", json!(id)), ("attention", left_out_attention(&ctx, &id, &name, &left_out))])));
+                }
+            }
             Err(Error::Tool(error)) => failed = Some(error.message),
             Err(other) => return Err(other),
         }
@@ -609,7 +634,6 @@ async fn rss_check(input: Value, ctx: Ctx) -> Result<Value, Error> {
         &params,
     )
     .await?;
-    keep_checking(db, &place, &row, now_ms).await?;
     if let Some(failed) = failed {
         ctx.activity.event(BusinessEventInput::new(
             "marketing.email-rss.failed",
@@ -649,7 +673,10 @@ async fn start_rss_send(ctx: &Ctx, row: &Row, ids: &[String], feed_title: &str, 
     }
     let purpose = text(field(row, "purpose"));
     action.insert("purpose".into(), json!(if purpose.is_empty() { "marketing".to_owned() } else { purpose }));
-    action.insert("variables".into(), variables_of(ctx, feed_title, &text(field(row, "feed_url")), items)?);
+    let mut variables = variables_of(ctx, feed_title, &text(field(row, "feed_url")), items)?;
+    variables["campaign.id"] = json!(id_of(row));
+    variables["campaign.name"] = json!(text(field(row, "name")));
+    action.insert("variables".into(), variables);
     let mut ask = obj(vec![("kind", json!("contact")), ("selection", json!({ "ids": ids })), ("action", Value::Object(action))]);
     if let Some(sender) = sender {
         ask.insert("sender".into(), serde_json::to_value(sender).unwrap_or(Value::Null));
@@ -659,15 +686,8 @@ async fn start_rss_send(ctx: &Ctx, row: &Row, ids: &[String], feed_title: &str, 
     Ok(text(&job["id"]))
 }
 
-pub async fn rss_row(db: &Db, place: &Place, id: &str) -> Result<Option<Row>, Error> {
-    let mut params = place_params(place);
-    params.push(Param::from(id));
-    Ok(db.query("SELECT * FROM email_rss_campaigns WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", &params).await?.first().map(row_of))
-}
-
 pub fn email_rss_tools() -> Vec<Tool> {
     vec![
-        // email-campaigns.rss.create
         record_tool(Tool {
             name: "email-campaigns.rss.create",
             title: "Create an RSS email Campaign",
@@ -680,12 +700,11 @@ pub fn email_rss_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Create },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Sends a Sub-account's own feed to its own Contacts.") },
             examples: vec![json!({ "name": "Weekly blog digest", "feedUrl": "https://blog.example.com/feed.xml", "templateId": EXAMPLE_ID, "audience": { "tags": ["newsletter"] }, "mode": "digest", "schedule": { "every": "week", "weekday": 1, "time": "09:00" } })],
-            includes: vec!["email-templates.get", "email-domains.list", "records.smart-lists.get", "sending-businesses.list", "settings.get"],
+            includes: vec!["email-templates.get", "email.spam-check", "email-domains.list", "records.smart-lists.get", "settings.get"],
             performs: Some(Arc::new(|_input: &Value| sends())),
             handler: handler(rss_create),
             ..Tool::default()
         }),
-        // email-campaigns.rss.update
         record_tool(Tool {
             name: "email-campaigns.rss.update",
             title: "Change an RSS email Campaign",
@@ -698,12 +717,11 @@ pub fn email_rss_tools() -> Vec<Tool> {
             permission: Permission { module: "marketing", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("Sends a Sub-account's own feed to its own Contacts.") },
             examples: vec![json!({ "id": EXAMPLE_ID, "active": false }), json!({ "id": EXAMPLE_ID, "schedule": { "every": "day", "time": "08:00" } })],
-            includes: vec!["email-templates.get", "email-domains.list", "records.smart-lists.get", "sending-businesses.list", "settings.get"],
+            includes: vec!["email-templates.get", "email.spam-check", "email-domains.list", "records.smart-lists.get", "settings.get"],
             performs: Some(Arc::new(|input: &Value| if input.get("active").and_then(Value::as_bool) == Some(true) { sends() } else { Vec::new() })),
             handler: handler(rss_update),
             ..Tool::default()
         }),
-        // email-campaigns.rss.get
         record_tool(Tool {
             name: "email-campaigns.rss.get",
             title: "Read an RSS email Campaign",
@@ -718,7 +736,6 @@ pub fn email_rss_tools() -> Vec<Tool> {
             handler: handler(rss_get),
             ..Tool::default()
         }),
-        // email-campaigns.rss.list
         record_tool(Tool {
             name: "email-campaigns.rss.list",
             title: "List RSS email Campaigns",
@@ -733,11 +750,10 @@ pub fn email_rss_tools() -> Vec<Tool> {
             handler: handler(rss_list),
             ..Tool::default()
         }),
-        // email-campaigns.rss.check
         record_tool(Tool {
             name: "email-campaigns.rss.check",
             title: "Send an RSS email Campaign's new items",
-            description: "For the platform's timers only: at each scheduled time the feed is read and its items never sent go to the audience (one digest, or one email per item), through the bulk send for whoever set the Campaign going; nothing new sends nothing. A feed that cannot be read sends nothing and goes to Needs attention with its error.",
+            description: "For the platform's timers only: at each scheduled time the feed is read and its items never sent go to the audience (one digest, or one email per item), through the bulk send for whoever set the Campaign going; nothing new sends nothing. A feed that cannot be read sends nothing and goes to Needs attention with its error. What came out while its Sub-account was in the trash or paused is not sent as an email per item. After missed or failed checks, an email per item goes out for the newest item only, and staff are told which were left out.",
             input: due_event(),
             output: z::object([("campaignId", ID.clone().nullable()), ("items", z::number().int()), ("bulkJobIds", z::array(ID.clone())), ("failing", z::boolean())]),
             tables: vec!["email_rss_campaigns", "email_rss_items"],

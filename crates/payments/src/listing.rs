@@ -9,19 +9,23 @@ use std::sync::Arc;
 use base64::Engine;
 use madops_base::context::Ctx;
 use madops_base::error::{Error, ToolError};
+use madops_base::identity::crypto::sha256_hex;
+use madops_base::json::iso_ms;
 use madops_base::record::cursor::input_key;
 use madops_base::record::schemas::{SORT, json_param, list_param};
-use madops_base::record::{LoadFields, Place, hidden_keys, load_fields, standard_values};
+use madops_base::record::{LoadFields, Place, account_zone, contact_sight, hidden_keys, load_fields, place_zone, standard_values};
+use madops_base::shared::wall_clock::{add_days, start_of_day};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::common::{db_of, invalid};
+use crate::common::{db_of, invalid, place_of};
 use crate::schemas::{id, local_date, page_input};
+use crate::tools::sales::check_range;
 
 pub fn list_input() -> Schema {
     page_input().extend([
-        ("from", local_date().optional().describe("The first day (UTC) of the range, as YYYY-MM-DD.")),
-        ("to", local_date().optional().describe("The last day (UTC) of the range, as YYYY-MM-DD.")),
+        ("from", local_date().optional().describe("The first day of the range in the business's time zone, as YYYY-MM-DD.")),
+        ("to", local_date().optional().describe("The last day of the range in the business's time zone, as YYYY-MM-DD.")),
         ("query", z::string().trim().max(100).optional().describe("Words to find, in any case.")),
         ("sort", list_param(json_param(SORT.clone())).optional().describe("One or more { field, direction }; newest first when left out.")),
     ])
@@ -185,7 +189,8 @@ pub fn page_of(all: &[Value], input: &Value, list: &str, made: impl Fn(&Value) -
     let limit = input.get("limit").and_then(Value::as_f64).map_or(50, |l| l as usize);
     let key = input_key(list, input);
     let sign = if oldest_first { 1.0 } else { -1.0 };
-    let place = |row: &Value| After { k: key.clone(), a: crate::util::st(row, "id"), m: made_at(&made(row)), v: sorted_by.map(|s| s.key(row)) };
+    let named = |id: String| if list == "payments.checkouts" { sha256_hex(&id) } else { id };
+    let place = |row: &Value| After { k: key.clone(), a: named(crate::util::st(row, "id")), m: made_at(&made(row)), v: sorted_by.map(|s| s.key(row)) };
     let order = |x: &After, y: &After| -> f64 {
         let by_sort = match (sorted_by, &x.v, &y.v) {
             (Some(s), Some(xv), Some(yv)) => s.order(xv, yv),
@@ -218,13 +223,21 @@ pub fn page_of(all: &[Value], input: &Value, list: &str, made: impl Fn(&Value) -
     Ok(Paged { rows: placed.into_iter().map(|(row, _)| row.clone()).collect(), cursor })
 }
 
-pub fn in_range(at: Option<&str>, from: Option<&str>, to: Option<&str>) -> bool {
+pub async fn moments_of(ctx: &Ctx, input: &Value) -> Result<(Option<String>, Option<String>), Error> {
+    let (from, to) = (crate::util::s(input, "from"), crate::util::s(input, "to"));
+    check_range(from.as_deref(), to.as_deref())?;
     if from.is_none() && to.is_none() {
-        return true;
+        return Ok((None, None));
     }
-    let Some(at) = at else { return false };
-    let d: String = at.encode_utf16().take(10).map(|u| char::from_u32(u32::from(u)).unwrap_or('\u{FFFD}')).collect();
-    from.is_none_or(|f| d.as_str() >= f) && to.is_none_or(|t| d.as_str() <= t)
+    let zone = match &ctx.tenant.sub_account_id {
+        Some(_) => place_zone(db_of(ctx)?, &place_of(ctx)?).await?,
+        None => account_zone(db_of(ctx)?, &ctx.tenant.account_id).await?,
+    };
+    Ok((from.map(|day| iso_ms(start_of_day(&day, &zone))), to.map(|day| iso_ms(start_of_day(&add_days(&day, 1), &zone)))))
+}
+
+pub fn in_range(at: Option<&str>, from: Option<&str>, before: Option<&str>) -> bool {
+    from.is_none_or(|f| at.is_some_and(|at| at >= f)) && before.is_none_or(|b| at.is_some_and(|at| at < b))
 }
 
 pub fn holds_words(query: Option<&str>, texts: &[Option<&str>]) -> bool {
@@ -248,7 +261,7 @@ pub async fn contact_words(ctx: &Ctx, place: &Place, ids: &[Option<String>], que
         return Ok(ContactWords { values: None });
     }
     let db = db_of(ctx)?;
-    let hidden = hidden_keys(&load_fields(db, place, Some("contact"), LoadFields::default()).await?, &ctx.visibility);
+    let hidden = hidden_keys(&load_fields(db, place, Some("contact"), LoadFields::default()).await?, &contact_sight(ctx, place).await?);
     let keys: Vec<String> = ["firstName", "lastName", "email"].iter().filter(|k| !hidden.contains(**k)).map(|k| (*k).to_owned()).collect();
     let wanted = crate::util::unique(ids.iter().flatten().cloned());
     if keys.is_empty() || wanted.is_empty() {

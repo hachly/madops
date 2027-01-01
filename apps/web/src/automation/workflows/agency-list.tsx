@@ -6,12 +6,12 @@ import { Badge, Button, EmptyState, Icon, Notice, PageHeader, Skeleton } from '@
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Plus, Workflow } from 'lucide-react';
 import { useState } from 'react';
-import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { useApi } from '../../api/api-context.tsx';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { NameDialog } from './list-dialogs.tsx';
-import { CursorPager, useCursorPages } from './list-parts.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 const LIST_INPUT = { limit: 50 };
 const CREATE = ['workflows.create'] as const;
@@ -20,8 +20,7 @@ export function AgencyWorkflows() {
   const { t } = useApp();
   const api = useApi();
   const navigate = useNavigate();
-  const pages = useCursorPages(LIST_INPUT);
-  const list = useToolQuery('workflows.list', { ...LIST_INPUT, ...pages.cursorInput });
+  const list = usePagedList('workflows.list', LIST_INPUT, 'workflow-pager');
   const { may, probe } = useMay(CREATE);
   const [creating, setCreating] = useState(false);
   const create = async (name: string) => {
@@ -31,7 +30,7 @@ export function AgencyWorkflows() {
       await navigate({ to: '/agency/workflows/$workflowId', params: { workflowId: data.id } });
       return null;
     } catch (error) {
-      return error instanceof ToolCallError ? error : new ToolCallError({ code: 'internal', message: String(error) });
+      return errorOf(error);
     }
   };
   return (
@@ -58,7 +57,7 @@ export function AgencyWorkflows() {
                 </li>
               ))}
             </ul>)}
-        <CursorPager pages={pages} cursor={list.data?.cursor} testId="workflow-pager" />
+        {list.pager}
       </div>
       <NameDialog open={creating} title={t('automation.list.createTitle')} label={t('automation.list.name')} initial=""
         submit={t('automation.list.createSubmit')} onClose={() => setCreating(false)} onDone={create} testId="new-workflow-dialog" />

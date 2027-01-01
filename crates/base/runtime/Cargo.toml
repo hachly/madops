@@ -12,11 +12,11 @@ license = "AGPL-3.0-only"
 [dependencies]
 madops-base-core = { path = "../core" }
 madops-base-schema = { path = "../schema" }
+madops-base-shared = { path = "../shared" }
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
 futures.workspace = true
-rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

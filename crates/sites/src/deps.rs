@@ -196,6 +196,7 @@ pub async fn project_out(deps: &Deps, row: &ProjectRow) -> Result<Value, Error> 
         "domain": row.domain,
         "live": live_out,
         "notes": site["notes"],
+        "unheardForms": crate::static_seo::unheard_forms(&row.files, row.domain.as_deref()),
         "formId": row.form_id,
         "deletedAt": row.deleted_at,
         "purgeAt": row.purge_at,

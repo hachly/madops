@@ -6,7 +6,7 @@ use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::event_jobs::event_job_input;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, TakesAway, Tool, ToolScope, UndoRule, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use serde_json::{Value, json};
 use madops_base::context::{ChangeLine, kept};
@@ -14,6 +14,7 @@ use madops_base::db::Param;
 use madops_base::record::{acting_user, db_of, forbidden, not_found, place_of};
 use crate::items::{AiPlace, Item, NewItem, SaveOptions, create_item, find_item, list_items, save_item};
 use crate::tools::assistant::{erased_here, memory_enabled, memory_of};
+use crate::shapes::unique;
 
 fn item_out(m: &Item) -> Value {
     json!({ "id": m.id, "text": m.data["text"], "recordIds": m.data["recordIds"], "routineId": m.data["routineId"], "createdAt": m.created_at })
@@ -25,16 +26,6 @@ fn me(ctx: &Ctx) -> Result<String, Error> {
 
 fn place_for(ctx: &Ctx) -> Result<AiPlace, Error> {
     Ok(AiPlace::from(&place_of(&ctx.tenant)?))
-}
-
-fn unique(values: Option<&Value>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for v in values.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        if !out.iter().any(|x| x == v) {
-            out.push(v.to_owned());
-        }
-    }
-    out
 }
 
 async fn own(ctx: &Ctx, id: &str, lock: bool) -> Result<Item, Error> {
@@ -100,7 +91,8 @@ async fn assistant_memory_update(input: Value, ctx: Ctx) -> Result<Value, Error>
         );
         changed_any = true;
     }
-    let out = json!({ "item": item.as_ref().map(item_out), "enabled": enabled });
+    let note = item.as_ref().map(|_| "Kept to be read in later chats. Nothing is watched, sent or done because of it.");
+    let out = json!({ "item": item.as_ref().map(item_out), "enabled": enabled, "note": note });
     Ok(if changed_any { out } else { kept(&ctx, out) })
 }
 
@@ -207,14 +199,14 @@ fn assistant_memory_update_input() -> Schema {
 }
 
 fn assistant_memory_update_output() -> Schema {
-    z::object([("item", items_item().nullable()), ("enabled", z::boolean())])
+    z::object([("item", items_item().nullable()), ("enabled", z::boolean()), ("note", z::string().nullable())])
 }
 
 fn assistant_memory_update_tool() -> Tool {
     Tool {
         name: "assistant.memory.update",
         title: "Remember something, or change what is remembered",
-        description: "Adds a fact for your assistant to remember (text without an id: what the assistant calls when you ask it to remember something, linked to the Records it names), edits one (id and text), or turns memory on or off (enabled). Memory is yours alone, in this Sub-account.",
+        description: "Adds a fact for your assistant to remember (text without an id: what the assistant calls when you ask it to remember something, linked to the Records it names), edits one (id and text), or turns memory on or off (enabled). A remembered fact is only read in later chats: nothing is watched, sent or done because of it, so what should happen by itself, such as a text when an appointment is cancelled, is a Workflow (workflows.create). Memory is yours alone, in this Sub-account.",
         input: assistant_memory_update_input(),
         output: assistant_memory_update_output(),
         scope: ToolScope::SubAccount,
@@ -248,6 +240,7 @@ fn assistant_memory_delete_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["ai_items"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         undo: UndoRule::by("activity-log.undo"),
         permission: Permission { module: "contacts", action: RoleAction::View },
         principals: vec![PrincipalKind::User, PrincipalKind::ConnectedAssistant, PrincipalKind::InAppAssistant, PrincipalKind::Routine],
@@ -283,6 +276,7 @@ fn assistant_memory_forget_tool() -> Tool {
         examples: vec![json!({ "eventId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b", "type": "contacts.erased", "recordKind": "contact", "recordId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b" })],
         platform_calls: vec!["contacts.erasures.get"],
         on_events: vec!["contacts.erased"],
+        when_paused: Some(WhenPaused::Hold),
         handler: handler(assistant_memory_forget),
         ..Tool::default()
     }

@@ -17,7 +17,7 @@ use madops_base_identity::provider::PasswordService;
 use madops_base_identity::zitadel::apps::HostPlace;
 use madops_base_identity::zitadel::passthrough::{AppAudit, AuditOutcome, AuditStep, ReuseLine};
 use madops_base_identity::zitadel::{
-    AppClientSecrets, McpFrontDoor, McpFrontDoorOptions, OutsideRead, SocialClient, SocialClients, SocialSetup, ZitadelOptions, ZitadelSignInOptions, ZitadelSignInService, mcp_front_door,
+    AppClientSecrets, McpFrontDoor, McpFrontDoorOptions, SocialClient, SocialClients, SocialSetup, ZitadelOptions, ZitadelSignInOptions, ZitadelSignInService, mcp_front_door,
     mcp_server_metadata, zitadel_sign_in,
 };
 use madops_base_identity::{ProxyTrust, request_origin};
@@ -27,7 +27,6 @@ use serde_json::{Map, Value, json};
 use crate::config::Config;
 use crate::hosts::FrontFirst;
 use crate::log::{Severity, log};
-use crate::outside::{Outside, gated_address};
 use crate::paths::PathPattern;
 use crate::reply::{Answer, Reply};
 use crate::routes::FrontHandle;
@@ -44,7 +43,7 @@ pub struct SignIn {
     pub edge: bool,
 }
 
-fn trimmed(value: Option<&str>) -> String {
+pub(crate) fn trimmed(value: Option<&str>) -> String {
     crate::log::js_trim(value.unwrap_or("")).to_owned()
 }
 
@@ -106,10 +105,9 @@ fn audit_line(line: &AppAudit) -> Value {
     Value::Object(out)
 }
 
-pub fn sign_in_service(config: &Config, database: &Database, clock: SharedClock, outside: Option<Arc<Outside>>) -> Result<Option<Arc<ZitadelSignInService>>, Error> {
+pub fn sign_in_service(config: &Config, database: &Database, clock: SharedClock) -> Result<Option<Arc<ZitadelSignInService>>, Error> {
     let Some(zitadel) = &config.zitadel else { return Ok(None) };
     let Some(system_key) = zitadel.system_key.clone().filter(|k| !k.is_empty()) else { return Ok(None) };
-    let read: Arc<dyn OutsideRead> = Arc::new(InternetRead::new(gated_address(outside)));
     let service = zitadel_sign_in(ZitadelSignInOptions {
         zitadel: ZitadelOptions {
             url: zitadel.url.clone(),
@@ -121,7 +119,7 @@ pub fn sign_in_service(config: &Config, database: &Database, clock: SharedClock,
             starting_wait_ms: None,
         },
         database: database.clone(),
-        outside: Some(read),
+        outside: Some(Arc::new(InternetRead)),
         floor_ms: None,
         seal_key: Some(config.key("passkey-sessions").to_vec()),
         app_secrets: Some(Arc::new(HostSecrets { database: database.clone() })),
@@ -166,7 +164,7 @@ pub fn front_door(config: &Config, database: &Database, clock: SharedClock, serv
         app_host: config.app_hosts.first().map(|h| crate::log::js_trim(h).to_lowercase()).filter(|h| !h.is_empty()),
         signup_host: config.signup_hosts.first().cloned(),
         neutral_domain: config.neutral_domain.clone(),
-        openai_apps_challenge: config.openai_apps_challenge.clone(),
+        well_known: config.well_known.clone(),
         mcp,
         pass_through: service.pass_through.clone(),
         seal_key: config.key("mcp-front-door").to_vec(),

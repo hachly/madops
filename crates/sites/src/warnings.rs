@@ -9,18 +9,12 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::format::{Files, content_path, keys, page_of, site_of};
+use crate::html::trimmed as text;
 
 pub const WARNING_KINDS: [&str; 11] = ["no-title", "shared-title", "long-title", "no-description", "long-description", "no-main-heading", "several-main-headings", "missing-alt", "broken-link", "untranslated", "never-shown"];
 
 const TITLE_SHOWN: usize = 60;
 const DESCRIPTION_SHOWN: usize = 160;
-
-fn text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(s)) => js::trim(s).to_owned(),
-        _ => String::new(),
-    }
-}
 
 fn items(value: Option<&Value>) -> Vec<&Map<String, Value>> {
     match value {

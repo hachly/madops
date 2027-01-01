@@ -11,31 +11,36 @@ use base64::engine::general_purpose::STANDARD;
 use madops_base::Platform;
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, NestedCallOptions, OutsideAgain, OutsideOptions, Place as LinePlace, kept};
 use madops_base::db::{Db, Param, TxOptions};
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::js::{date_parse, encode_uri_component};
 use madops_base::json::iso_ms;
-use madops_base::kit::{LinkOutcome, RecipientLink, read_claims, sign_claims};
+use madops_base::kit::{LinkOutcome, LinkView, RecipientLink, account_now, bearer_text, read_claims, sign_claims};
 use madops_base::record::{EXAMPLE_ID, ID, Place, UserAccess, db_of, invalid, json_object, not_found, one, record_tool, rows, text, user_access};
 use madops_base::runtime::CallOptions;
 use madops_base::seams::engine::{DUE_EVENTS, due_event, take_due};
+use madops_base::shared::html::escape_html;
 use madops_base::shared::js::{to_lower, trim};
 use madops_base::shared::links::{LinkPlace, link_origin};
+use madops_base::shared::words::{language_of, words};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext, account_unsubscribe};
 use madops_base::tenant::LimitedTo;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Surface, Tool, ToolScope, UndoRule};
 use madops_base::visibility::RecordVisibility;
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
+use tokio::sync::OnceCell;
 
 use crate::across::admin_emails;
-use crate::common::{Access, MODULE, MayDo, Reader, schedule_subject, seen_as, sub_account_name};
+use crate::common::{Access, MODULE, MayDo, Reader, language_at, schedule_subject, seen_as, sub_account_name};
 use crate::deps::{Deps, Links, using};
-use crate::files::pdf_of;
+use crate::files::{Part, mail_card, mail_lines, pdf_of, theme_of, used};
 use crate::runs::{ROLLUP_RUN_TOOL, RUN_EVENT, RUN_TOOL, keep_run};
 use crate::schemas::instant;
 use crate::store::{REPORT, SCHEDULE, State, Stored, load, update};
-use crate::tools::reports::{accessible_report, next_run, report_figures, rollup_figures};
+use crate::tools::reports::{accessible_report, file_name, next_run, report_figures, rollup_figures};
+use crate::words::said;
+use madops_base::json::strings_of as strings_at;
 
 pub const UNSUBSCRIBE_TOOL: &str = "reports.schedules.unsubscribe";
 pub const ROLLUP_UNSUBSCRIBE_TOOL: &str = "reports.schedules.rollup.unsubscribe";
@@ -76,10 +81,6 @@ async fn unsubscribe_link(links: Option<&Links>, claims: &Claims) -> Option<Stri
     Some(format!("{origin}{UNSUBSCRIBE_PATH}?token={}", encode_uri_component(&signed)))
 }
 
-fn strings_at(v: &Value, key: &str) -> Vec<String> {
-    v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
-}
-
 fn clean(address: &str) -> String {
     to_lower(trim(address))
 }
@@ -117,16 +118,22 @@ fn outcome(outcome: &str, sent: usize) -> Value {
     json!({ "outcome": outcome, "sent": sent })
 }
 
+fn over_its_repeat(mut report: Stored, rule: &Value) -> Stored {
+    let rule = rule.get("rule").and_then(Value::as_str).unwrap_or("");
+    let repeats = |every: &str| rule.starts_with(every) && !rule.contains("INTERVAL");
+    let preset = match report.state.get("period").and_then(|p| p.get("preset")).and_then(Value::as_str) {
+        Some("last-month") if repeats("FREQ=WEEKLY") => "last-week",
+        Some("last-week") if repeats("FREQ=MONTHLY") => "last-month",
+        _ => return report,
+    };
+    report.state.insert("period".into(), json!({ "preset": preset }));
+    report
+}
+
 fn next_state(next: &Option<String>) -> State {
     let mut out = State::new();
     out.insert("nextRunAt".into(), next.clone().map_or(Value::Null, Value::String));
     out
-}
-
-fn file_name(title: &str) -> String {
-    let kept: String = title.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).collect();
-    let kept = kept.trim_matches(' ');
-    format!("{}.pdf", if kept.is_empty() { "report" } else { kept })
 }
 
 async fn record_run(ctx: &Ctx, stored: &Stored, due_at: &str, outcome: &str, sent: usize, reason: Option<&str>) -> Result<(), Error> {
@@ -147,6 +154,23 @@ async fn record_run(ctx: &Ctx, stored: &Stored, due_at: &str, outcome: &str, sen
         )
         .await?;
     Ok(())
+}
+
+async fn missed(ctx: &Ctx, input: &Value, stored: &Stored, due: Option<String>) -> Result<Value, Error> {
+    let next = next_run(stored.state.get("rule").unwrap_or(&Value::Null), ctx.now())?;
+    let at = due.unwrap_or_else(|| input.get("occurredAt").and_then(Value::as_str).unwrap_or("").to_owned());
+    let lost = input.get("data").and_then(|d| d.get("lost")).and_then(Value::as_bool) == Some(true);
+    let why = if lost {
+        "Its timer was lost."
+    } else if stored.sub_account_id.is_none() {
+        "Its Account was closed when it was due."
+    } else {
+        "Its Sub-account was in the trash or paused when it was due."
+    };
+    record_run(ctx, stored, &at, "skipped", 0, Some(why)).await?;
+    update(ctx, db_of(ctx)?, &SCHEDULE, stored, &next_state(&next)).await?;
+    keep_run(ctx, &stored.id, next.as_deref(), None, stored.sub_account_id.is_none()).await?;
+    Ok(outcome("skipped", 0))
 }
 
 async fn needs_owner(ctx: &Ctx, stored: &Stored) -> Result<Value, Error> {
@@ -177,8 +201,22 @@ async fn needs_owner(ctx: &Ctx, stored: &Stored) -> Result<Value, Error> {
     Ok(outcome("needs-owner", 0))
 }
 
+async fn read_as(platform: &Platform, db: &Db, user: &str, place: &Place, tool: &str, input: Value) -> Result<CallResult, Error> {
+    let version = one(db, "SELECT permission_version::text AS v FROM users WHERE account_id = $1 AND id = $2 AND deactivated_at IS NULL", &[text(&place.account_id), text(user)]).await?;
+    let version = version.and_then(|r| r.string("v").parse().ok()).ok_or_else(not_found)?;
+    let tenant = TenantContext::new(place.account_id.clone(), Some(place.sub_account_id.clone()), Principal::new(PrincipalKind::User, user), version);
+    let mut call = CallOptions::new(tenant, Surface::Workflow);
+    call.on_side = true;
+    match platform.runtime().run(tool, input, call).await {
+        CallResult::Err(error) if matches!(error.code, ErrorCode::OperationInProgress | ErrorCode::Internal) => Err(error.into()),
+        read => Ok(read),
+    }
+}
+
 struct RunAccess {
     ctx: Ctx,
+    platform: Platform,
+    place: Place,
     access: Arc<UserAccess>,
     requester: String,
     db: Db,
@@ -198,8 +236,8 @@ impl Access for RunAccess {
         true
     }
 
-    async fn lookup(&self, tool: &str, input: Value, _place: Option<&Place>) -> Result<CallResult, Error> {
-        self.ctx.tools().call(tool, input).await
+    async fn lookup(&self, tool: &str, input: Value, place: Option<&Place>) -> Result<CallResult, Error> {
+        read_as(&self.platform, &self.db, &self.requester, place.unwrap_or(&self.place), tool, input).await
     }
 
     fn seen_with(&self, visibility: &RecordVisibility, place: &Place) -> Option<Ctx> {
@@ -217,6 +255,7 @@ struct Seen {
 
 struct RollupAccess {
     ctx: Ctx,
+    platform: Platform,
     places: Arc<Vec<Seen>>,
     requester: String,
     db: Db,
@@ -241,6 +280,11 @@ impl Access for RollupAccess {
 
     async fn visibility_across(&self, _places: &[Place]) -> Option<Result<IndexMap<String, RecordVisibility>, Error>> {
         None
+    }
+
+    async fn lookup(&self, tool: &str, input: Value, place: Option<&Place>) -> Result<CallResult, Error> {
+        let place = place.or(self.places.first().map(|p| &p.place)).ok_or_else(not_found)?;
+        read_as(&self.platform, &self.db, &self.requester, place, tool, input).await
     }
 
     fn seen_with(&self, visibility: &RecordVisibility, place: &Place) -> Option<Ctx> {
@@ -278,18 +322,14 @@ async fn run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let rule = stored.state.get("rule").cloned().unwrap_or(Value::Null);
     if input.get("missed").and_then(Value::as_bool) == Some(true) {
-        let next = next_run(&rule, ctx.now())?;
-        let at = due.clone().unwrap_or_else(|| input.get("occurredAt").and_then(Value::as_str).unwrap_or("").to_owned());
-        record_run(&ctx, &stored, &at, "skipped", 0, Some("Its Sub-account was in the trash or paused when it was due.")).await?;
-        update(&ctx, db, &SCHEDULE, &stored, &next_state(&next)).await?;
-        keep_run(&ctx, &stored.id, next.as_deref(), None, false).await?;
-        return Ok(outcome("skipped", 0));
+        return missed(&ctx, &input, &stored, due).await;
     }
     let Some(requester) = stored.state.get("requesterId").and_then(Value::as_str) else { return needs_owner(&ctx, &stored).await };
     let access = user_access(db, &place, requester).await?;
     let Some(access) = access.filter(|a| a.may(MODULE, RoleAction::View)) else { return needs_owner(&ctx, &stored).await };
     let report = load(db, &REPORT, &account_id, &js_string(stored.state.get("reportId")), false).await?;
     let Some(report) = report.filter(|r| r.state.get("deletedAt").is_some_and(Value::is_null)) else { return needs_owner(&ctx, &stored).await };
+    let report = over_its_repeat(report, &rule);
     let recipients = stored.state.get("recipients").cloned().unwrap_or(Value::Null);
     let unsubscribed: HashSet<String> = strings_at(&Value::Object(stored.state.clone()), "unsubscribed").into_iter().collect();
     let addresses: Vec<String> = addresses_of(&ctx, &place, &recipients).await?.into_iter().filter(|to| !unsubscribed.contains(to)).collect();
@@ -310,34 +350,42 @@ async fn run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(outcome("skipped", 0));
     }
     let access = Arc::new(access);
-    let run_access = RunAccess { ctx: ctx.clone(), access: access.clone(), requester: requester.to_owned(), db: db.clone() };
+    let run_access = RunAccess { ctx: ctx.clone(), platform: deps.platform()?.clone(), place: place.clone(), access: access.clone(), requester: requester.to_owned(), db: db.clone() };
     let reader = Reader::new(db.clone(), access.visibility.clone(), deps.registry(), ctx.now(), Arc::new(run_access));
-    let read = report_figures(&reader, &place, &report, None, None).await?;
-    let pdf = STANDARD.encode(pdf_of(&read.title, &read.lines));
+    let mut read = report_figures(&reader, &place, &report, None, None, None).await?;
+    if report.state.get("compare") == Some(&json!(true)) {
+        read.parts = used(read.parts);
+    }
+    let pdf = STANDARD.encode(pdf_of(&ctx.services.seams(), read.language, theme_of(&ctx).await?.as_ref(), Some(sub_account_id.clone()), ctx.now(), &read.title, &read.about, &read.parts).await?);
+    let lines = mail_lines(read.language, &read.about, &read.parts);
+    let card = mail_card(read.language, &read.parts);
     let links = deps.links();
     let brand = match (&links, stored.state.get("byAccount") == Some(&json!(true))) {
         (Some(links), true) => links.sender(&account_id, Some(&sub_account_id)).await?,
         _ => None,
     };
-    let text_lines = if read.lines.is_empty() { vec![read.title.clone()] } else { read.lines.clone() };
+    let text_lines = if lines.is_empty() { vec![read.title.clone()] } else { lines };
     let mut sent = 0;
     for to in &addresses {
         let claims = Claims { account_id: account_id.clone(), sub_account_id: Some(sub_account_id.clone()), schedule_id: stored.id.clone(), address: to.clone() };
         let unsubscribe = unsubscribe_link(links.as_ref(), &claims).await;
         let mut ask = Map::new();
         ask.insert("to".into(), json!(to));
-        ask.insert("subject".into(), json!(schedule_subject(&read.title)));
+        ask.insert("subject".into(), json!(schedule_subject(read.language, &read.title)));
         ask.insert("text".into(), json!(text_lines.join("\n")));
         ask.insert("purpose".into(), json!(PURPOSE));
         ask.insert("notice".into(), json!({}));
         if let Some(brand) = &brand {
             ask.insert("fromName".into(), json!(brand.name));
         }
-        ask.insert("attachments".into(), json!([{ "fileName": file_name(&read.title), "contentType": "application/pdf", "contentBase64": pdf }]));
+        ask.insert("attachments".into(), json!([{ "fileName": file_name(&read.title, "pdf"), "contentType": "application/pdf", "contentBase64": pdf }]));
         if let Some(unsubscribe) = unsubscribe {
             ask.insert("unsubscribe".into(), json!(unsubscribe));
         }
-        ask.insert("system".into(), json!({}));
+        if !read.about.is_empty() {
+            ask.insert("html".into(), json!(format!("<p>{}</p>", escape_html(&read.about))));
+        }
+        ask.insert("system".into(), json!({ "lang": read.language, "heading": read.title, "card": card }));
         let result = ctx.tools().call_with(SEND, Value::Object(ask), NestedCallOptions { key: Some(format!("{}:{to}", stored.id)), ..NestedCallOptions::default() }).await?;
         if result.ok() {
             sent += 1;
@@ -350,8 +398,10 @@ async fn run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 struct RollupRead {
+    language: &'static str,
     title: String,
-    lines: Vec<String>,
+    about: String,
+    parts: Vec<Part>,
     places: usize,
     to: Vec<(String, Value)>,
 }
@@ -362,6 +412,7 @@ async fn rollup_read(platform: Platform, ctx: Ctx, deps: Arc<Deps>, account_id: 
     principal.on_behalf_of = Some(requester.clone());
     let tenant = TenantContext::new(account_id.clone(), None, principal, 1);
     let now = ctx.now();
+    let reading_as = platform.clone();
     let found = platform
         .database
         .with_tenant(&tenant, &TxOptions::default(), move |tx| async move {
@@ -391,15 +442,16 @@ async fn rollup_read(platform: Platform, ctx: Ctx, deps: Arc<Deps>, account_id: 
             let count = places.len();
             let to_json: Vec<Value> = to.iter().map(|(address, to)| json!({ "address": address, "to": to })).collect();
             if places.is_empty() || to.is_empty() {
-                return Ok(json!({ "title": "", "lines": [], "places": count, "to": to_json }));
+                return Ok(json!({ "title": "", "about": "", "parts": [], "places": count, "to": to_json }));
             }
             let places = Arc::new(places);
             let first_visibility = places[0].access.visibility.clone();
-            let access = RollupAccess { ctx: ctx.clone(), places: places.clone(), requester: requester.clone(), db: tx.clone() };
-            let reader = Reader::new(tx.clone(), first_visibility, deps.registry(), now, Arc::new(access));
+            let access = RollupAccess { ctx: ctx.clone(), platform: reading_as, places: places.clone(), requester: requester.clone(), db: tx.clone() };
+            let mut reader = Reader::new(tx.clone(), first_visibility, deps.registry(), now, Arc::new(access));
+            reader.language = OnceCell::new_with(Some(language_at(&tx, &account_id, None).await?));
             let named: Vec<(Place, String)> = places.iter().map(|p| (p.place.clone(), p.name.clone())).collect();
-            let (title, lines) = rollup_figures(&reader, &named, &report).await?;
-            Ok(json!({ "title": title, "lines": lines, "places": count, "to": to_json }))
+            let read = rollup_figures(&reader, &named, &report).await?;
+            Ok(json!({ "language": read.language, "title": read.title, "about": read.about, "parts": read.parts, "places": count, "to": to_json }))
         })
         .await;
     match found {
@@ -412,8 +464,10 @@ async fn rollup_read(platform: Platform, ctx: Ctx, deps: Arc<Deps>, account_id: 
 fn read_back(value: &Value) -> Option<RollupRead> {
     let object = value.as_object()?;
     Some(RollupRead {
+        language: language_of(object.get("language").and_then(Value::as_str)),
         title: object.get("title").and_then(Value::as_str).unwrap_or("").to_owned(),
-        lines: strings_at(value, "lines"),
+        about: object.get("about").and_then(Value::as_str).unwrap_or("").to_owned(),
+        parts: object.get("parts").and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default(),
         places: object.get("places").and_then(Value::as_u64).unwrap_or(0) as usize,
         to: object
             .get("to")
@@ -447,12 +501,19 @@ async fn rollup_run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Er
             return Ok(kept(&ctx, outcome("waiting", 0)));
         }
     }
+    let closed = one(db, "SELECT 1 FROM accounts WHERE id = tenancy.account_id() AND closed_at IS NOT NULL", &[]).await?.is_some();
+    if closed || input.get("missed").and_then(Value::as_bool) == Some(true) {
+        return missed(&ctx, &input, &stored, due).await;
+    }
     let report = load(db, &REPORT, &account_id, &js_string(stored.state.get("reportId")), false).await?;
     let Some(report) = report.filter(|r| r.state.get("deletedAt").is_some_and(Value::is_null)) else { return needs_owner(&ctx, &stored).await };
     let Some(requester) = stored.state.get("requesterId").and_then(Value::as_str) else { return needs_owner(&ctx, &stored).await };
     let due_at = due.clone().unwrap_or_else(|| iso_ms(ctx.now()));
     let rule = stored.state.get("rule").cloned().unwrap_or(Value::Null);
+    let report = over_its_repeat(report, &rule);
     let next = next_run(&rule, ctx.now())?;
+    db.query("UPDATE report_schedules SET next_run_at = $3 WHERE account_id = $1 AND id = $2", &[text(&account_id), text(&stored.id), next.as_deref().map_or(Param::Null, text)]).await?;
+    keep_run(&ctx, &stored.id, next.as_deref(), None, true).await?;
     let recipients = stored.state.get("recipients").cloned().unwrap_or(Value::Null);
     let unsubscribed: HashSet<String> = strings_at(&Value::Object(stored.state.clone()), "unsubscribed").into_iter().collect();
     let client_ids = strings_at(&Value::Object(stored.state.clone()), "clientIds");
@@ -484,24 +545,24 @@ async fn rollup_run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Er
         };
         record_run(&ctx, &stored, &due_at, "skipped", 0, Some(reason)).await?;
         update(&ctx, db_of(&ctx)?, &SCHEDULE, &stored, &next_state(&next)).await?;
-        keep_run(&ctx, &stored.id, next.as_deref(), None, true).await?;
         return Ok(outcome("skipped", 0));
     }
-    let pdf = STANDARD.encode(pdf_of(&read.title, &read.lines));
-    let name = file_name(&read.title);
+    let pdf = STANDARD.encode(pdf_of(&ctx.services.seams(), read.language, None, None, ctx.now(), &read.title, &read.about, &read.parts).await?);
+    let lines = mail_lines(read.language, &read.about, &read.parts);
+    let name = file_name(&read.title, "pdf");
     let links = deps.links();
-    let text_lines = if read.lines.is_empty() { vec![read.title.clone()] } else { read.lines.clone() };
+    let text_lines = if lines.is_empty() { vec![read.title.clone()] } else { lines };
     let mut sent = 0;
     for (address, to) in &read.to {
         let claims = Claims { account_id: account_id.clone(), sub_account_id: None, schedule_id: stored.id.clone(), address: address.clone() };
         let unsubscribe = unsubscribe_link(links.as_ref(), &claims).await;
         let mut ask = Map::new();
         ask.insert("to".into(), to.clone());
-        ask.insert("subject".into(), json!(schedule_subject(&read.title)));
+        ask.insert("subject".into(), json!(schedule_subject(read.language, &read.title)));
         ask.insert("text".into(), json!(text_lines.join("\n")));
         ask.insert("purpose".into(), json!(PURPOSE));
         ask.insert("attachment".into(), json!({ "fileName": name, "contentType": "application/pdf", "contentBase64": pdf }));
-        ask.insert("action".into(), json!({ "label": "Open reports", "page": "/agency/reports" }));
+        ask.insert("action".into(), json!({ "label": said(read.language, "Open reports"), "page": "/agency/reports" }));
         if let Some(unsubscribe) = unsubscribe {
             ask.insert("unsubscribe".into(), json!(unsubscribe));
         }
@@ -514,7 +575,6 @@ async fn rollup_run(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Er
     }
     record_run(&ctx, &stored, &due_at, "sent", sent, None).await?;
     update(&ctx, db_of(&ctx)?, &SCHEDULE, &stored, &next_state(&next)).await?;
-    keep_run(&ctx, &stored.id, next.as_deref(), None, true).await?;
     Ok(outcome("sent", sent))
 }
 
@@ -574,11 +634,11 @@ async fn runs_list(_deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Er
 async fn unsubscribe(deps: Arc<Deps>, input: Value, ctx: Ctx) -> Result<Value, Error> {
     let token = input.get("token").and_then(Value::as_str).unwrap_or("");
     let claims = deps.links().and_then(|links| claims_of(&links.key, token));
-    let Some(claims) = claims.filter(|c| c.sub_account_id == ctx.tenant.sub_account_id && c.account_id == ctx.tenant.account_id) else {
+    let Some(claims) = claims.filter(|c| c.sub_account_id == ctx.tenant.sub_account_id && (c.sub_account_id.is_some() || c.account_id == ctx.tenant.account_id)) else {
         return Err(invalid("token", "This unsubscribe link is not valid.").into());
     };
     let db = db_of(&ctx)?;
-    let stored = load(db, &SCHEDULE, &claims.account_id, &claims.schedule_id, true).await?;
+    let stored = load(db, &SCHEDULE, &ctx.tenant.account_id, &claims.schedule_id, true).await?;
     let Some(stored) = stored.filter(|s| s.sub_account_id == claims.sub_account_id) else {
         return Err(invalid("token", "This unsubscribe link is not valid.").into());
     };
@@ -608,7 +668,7 @@ fn unsubscribe_tool(deps: &Arc<Deps>, name: &'static str, scope: ToolScope) -> T
         name,
         title: if scope == ToolScope::Account { "Unsubscribe from an Account's scheduled rollup" } else { "Unsubscribe from a scheduled report" },
         description: "For a recipient's unsubscribe link only (its signed token, served by the link host): that address gets no more of this schedule's emails. Other schedules and the business's other email are not affected.",
-        input: z::object([("token", z::string().min(1))]),
+        input: z::object([("token", bearer_text(z::string().min(1)))]),
         output: z::object([("address", z::string())]),
         scope,
         tables: vec![SCHEDULE.table],
@@ -654,7 +714,7 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
             action_class: ActionClass::Irreversible,
             undo: UndoRule::none("An email that went cannot be taken back."),
             principals: vec![PrincipalKind::System],
-            platform_calls: vec![SEND],
+            platform_calls: vec![SEND, "brands.theme.get"],
             permission: perm.clone(),
             examples: vec![run_example()],
             handler: using(deps, run),
@@ -696,9 +756,26 @@ pub fn tools(deps: &Arc<Deps>) -> Vec<Tool> {
     ]
 }
 
-async fn unsubscribe_page(links: &Links, url: &str) -> bool {
-    let token = madops_base::url::Url::parse(url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "token").map(|(_, v)| v.into_owned())).unwrap_or_default();
-    let Some(claims) = claims_of(&links.key, &token) else { return false };
+async fn claims_now(links: &Links, token: &str) -> Option<Claims> {
+    let mut claims = claims_of(&links.key, token)?;
+    if let Some(sub) = &claims.sub_account_id {
+        claims.account_id = account_now(&links.platform.database, sub).await.ok()??;
+    }
+    Some(claims)
+}
+
+async fn link_language(deps: &Deps, token: &str) -> &'static str {
+    let Some(links) = deps.links() else { return "en" };
+    let Some(claims) = claims_now(&links, token).await else { return "en" };
+    let read = links.platform.database.system(move |db| async move {
+        let here = claims.sub_account_id.map(|sub_account_id| Place { sub_account_id, account_id: claims.account_id.clone() });
+        language_at(&db, &claims.account_id, here.as_ref()).await
+    });
+    read.await.unwrap_or("en")
+}
+
+async fn unsubscribe_page(links: &Links, token: &str) -> bool {
+    let Some(claims) = claims_now(links, token).await else { return false };
     let runtime = links.platform.runtime();
     let result = match &claims.sub_account_id {
         None => {
@@ -715,23 +792,33 @@ async fn unsubscribe_page(links: &Links, url: &str) -> bool {
 }
 
 pub fn report_recipient_link(deps: Arc<Deps>) -> RecipientLink {
+    let choices = |language| vec![("unsubscribe".to_owned(), words(language, "server.email.unsubscribe", &[]))];
+    let ask = |language| words(language, "server.report.stopAsk", &[]);
+    let asking = deps.clone();
     RecipientLink {
         path: UNSUBSCRIBE_PATH.to_owned(),
-        ask: "Stop getting this report?".to_owned(),
-        choices: vec![("unsubscribe".to_owned(), "Unsubscribe".to_owned())],
+        ask: ask("en"),
+        choices: choices("en"),
         one_click: true,
-        describe: None,
-        act: Arc::new(move |request, _token, _choice| {
+        describe: Some(Arc::new(move |_request, token| {
+            let deps = asking.clone();
+            Box::pin(async move {
+                let language = link_language(&deps, &token).await;
+                Ok(LinkView { ask: ask(language), said: None, choices: choices(language), language })
+            })
+        })),
+        act: Arc::new(move |_request, token, _choice| {
             let deps = deps.clone();
             Box::pin(async move {
                 let done = match deps.links() {
-                    Some(links) => unsubscribe_page(&links, &request.url).await,
+                    Some(links) => unsubscribe_page(&links, &token).await,
                     None => false,
                 };
                 if done {
-                    LinkOutcome { ok: true, said: "You will get no more of this report".to_owned() }
+                    let language = link_language(&deps, &token).await;
+                    LinkOutcome { ok: true, said: words(language, "server.report.stopped", &[]), language }
                 } else {
-                    LinkOutcome { ok: false, said: "This link is not valid. Open it again from the email.".to_owned() }
+                    LinkOutcome { ok: false, said: "This link is not valid. Open it again from the email.".to_owned(), language: "en" }
                 }
             })
         }),

@@ -1,2 +1,0 @@
-# GoHighLevel names still in the tree (tools/provenance/names.mjs). Only shrinks: rewrite a line
-# in our own words, then run node tools/provenance/names.mjs --shrink. Never add to it.

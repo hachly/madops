@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use madops_base_core::error::Error;
 use madops_base_core::seams::Seams;
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +21,6 @@ pub trait ImageSizes: Send + Sync {
 
 pub fn put_image_sizes(seams: &Seams, sizes: Arc<dyn ImageSizes>) {
     seams.put::<dyn ImageSizes>(sizes);
-}
-
-pub fn require_image_sizes(seams: &Seams) -> Result<Arc<dyn ImageSizes>, Error> {
-    seams.find::<dyn ImageSizes>().ok_or_else(|| Error::other("No image reader is registered: the media crate provides it"))
 }
 
 pub trait MediaLinks: Send + Sync {

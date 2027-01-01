@@ -12,6 +12,7 @@ import { useApp } from '../../app-context.tsx';
 import { errorOf, fileToBase64 } from '../../money/common.tsx';
 import { PROJECT_READS } from '../common.tsx';
 import type { Project } from '../types.ts';
+import { UnheardForms } from './unheard-forms.tsx';
 
 type Picked = { file: File; path: string };
 
@@ -101,6 +102,7 @@ export function UploadSite({ subAccountId, project }: { subAccountId: string; pr
         {made ? <div className="flex flex-col gap-3">
           <span className="text-body-medium">{t('sites.upload.accepted', { count: made.accepted.length })}</span>
           <ul className="max-h-40 overflow-auto text-small text-text-muted">{made.accepted.map((path) => <li key={path}>{path}</li>)}</ul>
+          <UnheardForms project={made.project} onAsk={() => setOpen(false)} />
           {made.url && made.project.live?.version === made.project.version ?
             <a href={made.url} className="inline-flex items-center gap-1 break-all text-link underline" target="_blank" rel="noopener noreferrer">{made.url}<Icon icon={ExternalLink} size="xs" /></a>
             : <span>{t('sites.upload.saved')}</span>}

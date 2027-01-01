@@ -85,10 +85,8 @@ export function SaveAsTemplateDialog<N extends ToolName>({ open, onClose, defaul
 
 export function SaveAsTemplateButton<N extends ToolName>({
   variant = 'ghost',
-  disabled = false,
-  iconOnly = false,
   ...props
-}: SaveAsTemplateProps<N> & { variant?: 'primary' | 'secondary' | 'ghost'; disabled?: boolean; iconOnly?: boolean }) {
+}: SaveAsTemplateProps<N> & { variant?: 'primary' | 'secondary' | 'ghost' }) {
   const { t } = useApp();
   const [open, setOpen] = useState(false);
   return (
@@ -96,15 +94,11 @@ export function SaveAsTemplateButton<N extends ToolName>({
       <Button
         type="button"
         variant={variant}
-        size={iconOnly ? 'icon' : 'md'}
-        disabled={disabled}
         onClick={() => setOpen(true)}
-        aria-label={iconOnly ? t('templates.save.title') : undefined}
-        title={iconOnly ? t('templates.save.title') : undefined}
         data-testid={props.testPrefix}
       >
         <Icon icon={LayoutTemplate} size="sm" />
-        {iconOnly ? null : t('templates.save.title')}
+        {t('templates.save.title')}
       </Button>
       <SaveAsTemplateDialog {...props} open={open} onClose={() => setOpen(false)} />
     </>

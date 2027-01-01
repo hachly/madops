@@ -9,22 +9,23 @@ use madops_base::context::{Ctx, kept};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, FieldProblem, ToolError};
 use madops_base::json::{iso_ms, same_value, stringify};
+use madops_base::kit::new_bearer;
 use madops_base::params;
 use madops_base::record::Place;
 use madops_base::record::schemas::list_param;
 use madops_base::seams::engine::{ScheduledEventInput, due_event, schedule_event, take_due};
 use madops_base::tenant::PrincipalKind;
 use madops_base::shared::still_due::STILL_DUE_UNLISTED;
-use madops_base::tool::{ActionClass, AttemptLimit, CopyRule, CostEstimate, Exposure, PublicToken, RoleAction, SensitiveKind, Sensitivity, Spends, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, CopyRule, CostEstimate, Exposure, PublicToken, RoleAction, SensitiveKind, Sensitivity, Spends, Tool, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::card_link_store::business_name;
-use crate::checkout_theme::{BUSINESS_LOGO_CALLS, business_logo, business_logo_schema};
+use crate::checkout_theme::{BUSINESS_LOOK_CALLS, business_logo, business_logo_schema};
 use crate::common::{RowPlace, call_error, catalogue_copy, db_of, invalid, lock_under, log_row, not_found, pay_tool, place_of, snap, sql_one, sql_rows, take_referenced};
 use crate::deps::deps;
-use crate::listing::{Sorted, holds_words, in_range, list_input, page_of, read, sorted};
+use crate::listing::{Sorted, holds_words, in_range, list_input, moments_of, page_of, read, sorted};
 use crate::product_reviews::{
     ASK_DAYS_MAX, ORDER_REVIEW_TOKEN, PHOTO_MAX_BASE64, PRODUCT_TOKEN, ProductName, REVIEW_SUBMITTED, ReviewLink, billing_author, live_product, order_products, order_review_link, product_names, product_review,
     product_review_settings, product_review_url, public_out, public_review, read_photo, request_channel, review_origin, review_out, review_settings_of, review_status, review_summary, status_after_send, summaries_of,
@@ -102,12 +103,6 @@ fn sha(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn secret() -> String {
-    let mut bytes = [0u8; 24];
-    rand::fill(&mut bytes[..]);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
 fn name_of<'a>(names: &'a [(String, ProductName)], id: &str) -> Option<&'a ProductName> {
     names.iter().find(|(k, _)| k == id).map(|(_, v)| v)
 }
@@ -167,7 +162,7 @@ async fn order_undone(db: &Db, place: &Place, order: &Value) -> Result<Option<&'
     }
     let pays = sql_rows(
         db,
-        "SELECT p.status, EXISTS (SELECT 1 FROM payments.payment_disputes d WHERE d.sub_account_id = p.sub_account_id AND d.account_id = p.account_id AND d.payment_id = p.id AND d.stage IN ('created', 'lost')) AS disputed
+        "SELECT p.status, EXISTS (SELECT 1 FROM payments.payment_disputes d WHERE d.sub_account_id = p.sub_account_id AND d.account_id = p.account_id AND d.payment_id = p.id AND d.stage NOT IN ('inquiry', 'closed', 'won')) AS disputed
        FROM payments.payments p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.order_id = $3 AND p.deleted_at IS NULL AND NOT p.duplicate",
         params![place.sub_account_id.as_str(), place.account_id.as_str(), st(order, "id")],
     )
@@ -200,7 +195,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let min = get(&input, "minRating").as_i64();
     let max = get(&input, "maxRating").as_i64();
     let verified = get(&input, "verified").as_bool();
-    let (from, to, query) = (s(&input, "from"), s(&input, "to"), s(&input, "query"));
+    let (from, before) = moments_of(&ctx, &input).await?;
+    let query = s(&input, "query");
     let matching: Vec<Value> = all
         .into_iter()
         .filter(|r| {
@@ -210,7 +206,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 && min.is_none_or(|m| n(r, "rating") >= m)
                 && max.is_none_or(|m| n(r, "rating") <= m)
                 && verified.is_none_or(|v| b(r, "verified") == v)
-                && in_range(r["submitted_at"].as_str(), from.as_deref(), to.as_deref())
+                && in_range(r["submitted_at"].as_str(), from.as_deref(), before.as_deref())
                 && holds_words(query.as_deref(), &[r["title"].as_str(), r["body"].as_str(), r["author"].as_str(), product])
         })
         .collect();
@@ -698,7 +694,7 @@ async fn submit(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
             let Some(email) = s(&input, "email") else { return Err(invalid("email", "Give your email, so the business knows who wrote it.").into()) };
             let Some(given) = name.clone().filter(|n| !n.is_empty()) else { return Err(invalid("name", "Give the name to show with your review.").into()) };
             if bot {
-                return Ok(kept(&ctx, json!({ "status": status_after_send(&settings, None, false, wants_photo), "verified": false, "editSecret": secret() })));
+                return Ok(kept(&ctx, json!({ "status": status_after_send(&settings, None, false, wants_photo), "verified": false, "editSecret": new_bearer() })));
             }
             ctx.services.count_attempt("payments.product-review-open", &format!("product:{product_id}")).await?;
             typed = Some((email, given));
@@ -738,6 +734,7 @@ async fn submit(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
             if let Some(last_name) = split.last_name {
                 call.insert("lastName".into(), json!(last_name));
             }
+            call.insert("attribution".into(), json!({ "via": "form" }));
             call.insert("fillBlankName".into(), json!(true));
             let got = call_error(ctx.tools().call(UPSERT, Value::Object(call)).await?)?;
             contact_id = st(get(&got, "contact"), "id");
@@ -790,7 +787,7 @@ async fn submit(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
             id = madops_base::ids::new_id();
             let fresh = status_after_send(&settings, None, verified, has_photo);
             if !from_link {
-                edit_secret = Some(secret());
+                edit_secret = Some(new_bearer());
             }
             db.execute(
                 "INSERT INTO payments.product_reviews (sub_account_id, account_id, id, product_id, contact_id, order_id, verified, via, rating, title, body, author, has_photo, status, edit_secret_sha256, submitted_at, published_at)
@@ -1203,8 +1200,9 @@ pub fn tools() -> Vec<Tool> {
                 ]),
                 tables: vec![],
                 action_class: ActionClass::Read,
+                includes: crate::checkout_theme::BUSINESS_LOOK_CALLS.to_vec(),
                 principals: vec![PrincipalKind::Visitor],
-                visitor: Some(form_visitor(BUSINESS_LOGO_CALLS.to_vec())),
+                visitor: Some(form_visitor(BUSINESS_LOOK_CALLS.to_vec())),
                 copy: copy(),
                 examples: vec![json!({ "productId": EXAMPLE_ID }), json!({ "link": "r".repeat(32) })],
                 handler: handler(open),
@@ -1259,6 +1257,7 @@ pub fn tools() -> Vec<Tool> {
                 undo: UndoRule::none("The AI charge stays; a person changes, posts or clears the draft."),
                 principals: vec![PrincipalKind::System],
                 on_events: vec![REVIEW_SUBMITTED],
+                when_paused: Some(WhenPaused::Hold),
                 platform_calls: vec![DRAFT_REPLY],
                 copy: copy(),
                 examples: vec![json!({ "eventId": EXAMPLE_ID, "type": REVIEW_SUBMITTED, "recordKind": "product-review", "recordId": EXAMPLE_ID })],
@@ -1291,6 +1290,7 @@ pub fn tools() -> Vec<Tool> {
                 undo: UndoRule::none("A planned request is checked again when it is due, and goes only while the settings still ask."),
                 principals: vec![PrincipalKind::System],
                 on_events: vec!["payments.order.fulfilled"],
+                when_paused: Some(WhenPaused::Drop),
                 copy: copy(),
                 examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "payments.order.fulfilled", "recordKind": "order", "recordId": EXAMPLE_ID })],
                 handler: handler(plan_ask),

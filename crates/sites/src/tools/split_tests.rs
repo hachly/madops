@@ -18,16 +18,17 @@ use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform, params};
 use serde_json::{Map, Value, json};
 
-use crate::blocks::with_global_blocks;
+use crate::blocks::drawn_files;
 use madops_base::seams::declared::sites::SiteDrawing;
 use crate::deps::{deps, now_iso};
 use crate::executables::{CodeChange, build_outside, hold_new_code};
-use crate::format::{Files, Problem, page_of, page_path, site_of, write_json};
+use crate::format::{Problem, site_of};
+use crate::placeholders::{as_it_is, hold, places_in};
 use crate::save::{SaveOptions, checked, refuse, save_files};
 use crate::schemas::document;
-use crate::split_tests::SPLIT_KIND;
+use crate::split_tests::{SPLIT_KIND, with_second};
 use crate::store::{LoadOptions, MODULE, require_project, version_of};
-use crate::tools::publish::{BuildErr, BuildOptions, build_project};
+use crate::tools::publish::{BuildErr, BuildOptions, add_code, build_project, code_of};
 
 struct TestRow {
     id: String,
@@ -170,18 +171,14 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let live_version = project.live.get("version").and_then(Value::as_i64).unwrap_or(0);
     let Some(live) = version_of(db, &place, &project.id, live_version).await? else { return Err(not_found().into()) };
-    let Some(page) = page_of(&live.files, &entry_id) else { return Err(refuse(&[Problem::new("pageId", "This page is not on the live site yet: publish it first.")])) };
-    let mut next_page = page.as_object().cloned().unwrap_or_default();
-    next_page.insert("body".into(), body.clone());
-    let mut files: Files = live.files.clone();
-    files.insert(page_path(&entry_id), Value::String(write_json(&Value::Object(next_page))));
+    let Some(files) = with_second(&live.files, &entry_id, &body) else { return Err(refuse(&[Problem::new("pageId", "This page is not on the live site yet: publish it first.")])) };
     checked(&all.renderer, &files, Some(&variant_problem)).await?;
     let live_path = site_of(&live.files)["pages"]
         .as_array()
         .and_then(|pages| pages.iter().find(|p| p["id"].as_str() == Some(entry_id.as_str())))
         .and_then(|p| p["path"].as_str().map(str::to_owned))
         .unwrap_or_else(|| entry["path"].as_str().unwrap_or("").to_owned());
-    let with_blocks = with_global_blocks(db, &place, &files).await?;
+    let with_blocks = drawn_files(&ctx, &place, &files).await?;
     let work_deps = all.clone();
     let sub = place.sub_account_id.clone();
     let built_row = project.clone();
@@ -205,14 +202,16 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             None => Error::other("the build answered in another shape"),
         });
     }
-    let html = done["html"].as_str().unwrap_or("").to_owned();
-    if html.is_empty() {
+    if done["html"].as_str().is_none_or(str::is_empty) {
         return Err(refuse(&[Problem::new("variant", "The second version did not render a page.")]));
     }
+    hold(&input, &places_in([(entry["name"].as_str().unwrap_or("The page"), done["html"].as_str().unwrap_or(""))]))?;
+    let mut next = Map::new();
+    next.insert("page/index.html".into(), json!({ "contentType": "text/html; charset=utf-8", "body": done["html"] }));
+    add_code(&mut next, &code_of(&all, db, &place, &project, &project.settings["install"]).await?);
+    let html = next["page/index.html"]["body"].as_str().unwrap_or("").to_owned();
     let build_id = project.live.get("buildId").and_then(Value::as_str).unwrap_or("").to_owned();
     let live_build = one(db, "SELECT files FROM sites_builds WHERE sub_account_id = $1 AND account_id = $2 AND id = $3", params![&place.sub_account_id, &place.account_id, &build_id]).await?;
-    let mut next = Map::new();
-    next.insert("page/index.html".into(), json!({ "contentType": "text/html; charset=utf-8", "body": html }));
     let live_files = live_build.map(|r| r.value("files")).and_then(|f| f.as_object().cloned());
     hold_new_code(&ctx, &all.renderer, &all.form_base, &[CodeChange { next, live: live_files }]).await?;
     let id = new_id();
@@ -258,11 +257,7 @@ async fn end(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let project = require_project(db, &place, &row.project_id, &now, LoadOptions { lock: true, trash: false }).await?;
     let mut kept_build: Option<String> = None;
     if keep == "b" {
-        if let Some(page) = page_of(&project.files, &row.page_id) {
-            let mut next = page.as_object().cloned().unwrap_or_default();
-            next.insert("body".into(), row.variant.clone());
-            let mut files = project.files.clone();
-            files.insert(page_path(&row.page_id), Value::String(write_json(&Value::Object(next))));
+        if let Some(files) = with_second(&project.files, &row.page_id, &row.variant) {
             save_files(&ctx, &all.renderer, db, &place, &project, &files, &now, SaveOptions { summary: "Kept the second version of a split test".to_owned(), ..SaveOptions::default() }).await?;
         }
         kept_build = project.live.get("buildId").and_then(Value::as_str).map(str::to_owned);
@@ -307,12 +302,12 @@ pub fn tools() -> Vec<Tool> {
             name: "sites.split-tests.start",
             title: "Start a split test",
             description: "Adds a second version (variant, a page in our page format) to a published page, such as a funnel step, and sets each version's share of visitors (shares, adding up to 100). It takes effect at once, with no publish: a visitor sees the same version each time they return, their visits record which (sites.visits.record), and sites.analytics.query by version counts views and conversions to the next step apart. One test runs on a page at a time.",
-            input: z::object([("projectId", ID.clone()), ("pageId", ID.clone()), ("variant", document()), ("shares", shares())]),
+            input: z::object([("projectId", ID.clone()), ("pageId", ID.clone()), ("variant", document()), ("shares", shares()), as_it_is()]),
             output: split_test(),
             tables: vec!["sites_split_tests"],
             action_class: ActionClass::Reversible,
             permission: edit(),
-            includes: vec!["send-limits.check"],
+            includes: vec!["send-limits.check", "calendars.get"],
             examples: vec![json!({ "projectId": EXAMPLE_ID, "pageId": EXAMPLE_ID, "variant": { "format": 1, "kind": "web", "body": [{ "type": "section", "children": [{ "type": "heading", "props": { "text": "Second version" } }] }] }, "shares": [50, 50] })],
             handler: handler(start),
             ..Tool::default()

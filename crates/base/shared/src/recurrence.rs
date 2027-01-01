@@ -51,6 +51,7 @@ pub struct RecurrenceRule {
     pub by_day: Vec<RuleDay>,
     pub by_month_day: Vec<i64>,
     pub by_month: Vec<i64>,
+    pub skips_short_months: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,9 +78,13 @@ pub struct Occurrence {
 pub struct RecurrenceBeside {
     pub count: Option<f64>,
     pub until: Option<String>,
+    pub skips_short_months: bool,
 }
 
+pub const LAST_DAY_WORDS: &str = "An iCalendar rule. BYMONTHDAY=-1 is the last day of the month, and a month without the day named uses its last day.";
+
 const PARTS: [&str; 7] = ["FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY", "BYMONTH"];
+const LAST_DAY: i64 = -1;
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const MONTH_DAYS: [i64; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
@@ -175,7 +180,8 @@ pub fn parse_recurrence(text: &str, beside: &RecurrenceBeside) -> Result<Recurre
     for d in get("BYMONTHDAY").unwrap_or("").split(',').filter(|d| !d.is_empty()) {
         let day = match whole_number(d) {
             Some(n) if (1..=31).contains(&n) => n,
-            _ => return problem("BYMONTHDAY", format!("{d} is not a day of the month from 1 to 31.")),
+            None if d == "-1" => LAST_DAY,
+            _ => return problem("BYMONTHDAY", format!("{d} is not a day of the month from 1 to 31, or -1 for the last day.")),
         };
         if !by_month_day.contains(&day) {
             by_month_day.push(day);
@@ -203,12 +209,7 @@ pub fn parse_recurrence(text: &str, beside: &RecurrenceBeside) -> Result<Recurre
         let dates: Vec<String> = by_month.iter().flat_map(|m| by_month_day.iter().map(move |d| format!("{d} {}", MONTHS[(*m - 1) as usize]))).collect();
         return problem("BYMONTHDAY", format!("{} never happens, so this rule never repeats: pick a day the month has.", dates.join(", ")));
     }
-    Ok(RecurrenceRule { freq, interval, count, until, by_day, by_month_day, by_month })
-}
-
-pub fn expand_recurrence(rule: &RecurrenceRule, start: &RecurrenceStart, limit: usize) -> Result<Vec<Occurrence>, RecurrenceProblem> {
-    let dates = recurrence_dates(rule, &start.date, limit)?;
-    Ok(dates.into_iter().map(|date| Occurrence { at: recurrence_instant(&date, &start.time, &start.time_zone), date }).collect())
+    Ok(RecurrenceRule { freq, interval, count, until, by_day, by_month_day, by_month, skips_short_months: beside.skips_short_months })
 }
 
 pub fn recurrence_dates(rule: &RecurrenceRule, first: &str, limit: usize) -> Result<Vec<String>, RecurrenceProblem> {
@@ -339,7 +340,9 @@ impl<'a> Candidates<'a> {
                 for month in in_year {
                     let length = js::parts(js::date_utc(year, month, 0, 0, 0, 0)).day;
                     let days = if rule.by_month_day.is_empty() { vec![self.day] } else { rule.by_month_day.clone() };
-                    let in_month: Vec<i64> = days.into_iter().filter(|d| *d <= length).collect();
+                    let mut in_month: Vec<i64> = days.into_iter().map(|d| if d == LAST_DAY || (d > length && !rule.skips_short_months) { length } else { d }).filter(|d| *d <= length).collect();
+                    in_month.sort_unstable();
+                    in_month.dedup();
                     if in_month.is_empty() && js::cmp16(&iso(year, month, 1), &add_years(&self.first, RECURRENCE_YEARS)).is_gt() {
                         self.queue.push_back(iso(year, month, 1));
                     }

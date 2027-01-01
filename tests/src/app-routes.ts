@@ -60,7 +60,7 @@ export function appRoutes(root: string): string[] {
   const sections = (file: string, pattern: RegExp) => [...readFileSync(path.join(src, file), 'utf8').matchAll(pattern)].map((m) => m[1] ?? '');
   const subSections = readdirSync(src).flatMap((area) => {
     try {
-      return sections(`${area}/area.tsx`, /\{ id: '([a-z0-9-]+)', group: '/g);
+      return sections(`${area}/area.tsx`, /\bid: '([a-z0-9-]+)', group: '/g);
     } catch {
       return [];
     }

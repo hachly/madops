@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub(crate) mod aws;
+mod prices;
 mod send;
 mod setup;
 mod sns;
@@ -10,7 +11,6 @@ mod sns;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 use madops_base::front::log::{Severity, log, report_error};
-use madops_base::record::Place;
 use madops_base::seams::declared::email::{AwsTransport, xml_text};
 use madops_base::shared::js::{is_space, trim};
 use madops_base::{Platform, error::Error};
@@ -24,6 +24,7 @@ use tokio::time::{Duration, Instant};
 
 use crate::providers::{EmailZones, ValidationProvider, unreachable_domain};
 use aws::{Aws, Credentials, Failure};
+pub(crate) use prices::AmazonPrices;
 pub(crate) use send::{from_mailbox, is_tracked_reply, reply_name, send_body, send_result};
 pub(crate) use sns::routes;
 
@@ -52,7 +53,7 @@ pub struct Pools {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    region: String,
+    pub(crate) region: String,
     credentials: Credentials,
     prefix: String,
     dkim_private_key: String,
@@ -229,25 +230,28 @@ impl Ses {
         }
     }
 
-    pub async fn domain(&self, name: &str, place: &Place) -> Value {
+    pub async fn domain(&self, name: &str, sub_account_id: Option<&str>) -> Value {
         let domain = name.to_lowercase();
         if !domain_valid(&domain) {
             return json!({"ready":false,"reason":format!("{name} is not a domain SES can send from.")});
         }
         let checked: Result<bool, Failure> = async {
             let found = self.identity(&domain).await?;
-            self.tenant_with(&place.sub_account_id, &domain).await?;
+            let tenant = match sub_account_id {
+                Some(sub) => self.tenant_with(sub, &domain).await.map(drop),
+                None => Ok(()),
+            };
             if found["VerifiedForSendingStatus"] == true {
-                return Ok(true);
+                return tenant.map(|()| true);
+            }
+            if let Err(error) = tenant {
+                self.report(error).await;
             }
             if matches!(found["DkimAttributes"]["Status"].as_str(), Some("FAILED" | "NOT_STARTED")) {
-                self.aws
-                    .json(
-                        "PUT",
-                        &format!("/v2/email/identities/{domain}/dkim/signing"),
-                        json!({"SigningAttributesOrigin":"EXTERNAL","SigningAttributes":self.signing_attributes()}),
-                    )
-                    .await?;
+                let path = format!("/v2/email/identities/{domain}/dkim/signing");
+                if let Err(error) = self.aws.json("PUT", &path, json!({"SigningAttributesOrigin":"EXTERNAL","SigningAttributes":self.signing_attributes()})).await {
+                    self.report(error).await;
+                }
             }
             Ok(false)
         }

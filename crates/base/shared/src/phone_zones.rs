@@ -281,3 +281,82 @@ const ZONES: &[(&str, &[&str])] = &[
 pub(crate) fn zones_of(country: &str) -> &'static [&'static str] {
     ZONES.binary_search_by(|(c, _)| (*c).cmp(country)).map_or(&[], |i| ZONES[i].1)
 }
+
+const REGION_ZONES: &[(&str, &str, &[&str])] = &[
+    ("US", "America/Chicago", &["AL", "Alabama", "AR", "Arkansas", "IL", "Illinois", "IA", "Iowa", "KS", "Kansas", "LA", "Louisiana", "MN", "Minnesota", "MS", "Mississippi", "MO", "Missouri", "NE", "Nebraska", "ND", "North Dakota", "OK", "Oklahoma", "SD", "South Dakota", "TN", "Tennessee", "TX", "Texas", "WI", "Wisconsin"]),
+    ("US", "America/Denver", &["CO", "Colorado", "ID", "Idaho", "MT", "Montana", "NM", "New Mexico", "UT", "Utah", "WY", "Wyoming"]),
+    ("US", "America/Los_Angeles", &["CA", "California", "NV", "Nevada", "OR", "Oregon", "WA", "Washington"]),
+    ("US", "America/Phoenix", &["AZ", "Arizona"]),
+    ("US", "America/Anchorage", &["AK", "Alaska"]),
+    ("US", "Pacific/Honolulu", &["HI", "Hawaii"]),
+    ("CA", "America/Vancouver", &["BC", "British Columbia"]),
+    ("CA", "America/Whitehorse", &["YT", "Yukon"]),
+    ("CA", "America/Edmonton", &["AB", "Alberta", "NT", "Northwest Territories"]),
+    ("CA", "America/Regina", &["SK", "Saskatchewan"]),
+    ("CA", "America/Winnipeg", &["MB", "Manitoba"]),
+    ("CA", "America/Halifax", &["NB", "New Brunswick", "NS", "Nova Scotia", "PE", "Prince Edward Island"]),
+    ("CA", "America/St_Johns", &["NL", "Newfoundland and Labrador"]),
+    ("AU", "Australia/Brisbane", &["QLD", "Queensland"]),
+    ("AU", "Australia/Adelaide", &["SA", "South Australia"]),
+    ("AU", "Australia/Darwin", &["NT", "Northern Territory"]),
+    ("AU", "Australia/Perth", &["WA", "Western Australia"]),
+    ("US", "America/New_York", &["CT", "Connecticut", "DE", "Delaware", "DC", "District of Columbia", "FL", "Florida", "GA", "Georgia", "IN", "Indiana", "KY", "Kentucky", "ME", "Maine", "MD", "Maryland", "MA", "Massachusetts", "MI", "Michigan", "NH", "New Hampshire", "NJ", "New Jersey", "NY", "New York", "NC", "North Carolina", "OH", "Ohio", "PA", "Pennsylvania", "RI", "Rhode Island", "SC", "South Carolina", "VT", "Vermont", "VA", "Virginia", "WV", "West Virginia"]),
+    ("CA", "America/Toronto", &["ON", "Ontario", "QC", "Quebec", "NU", "Nunavut"]),
+    ("AU", "Australia/Sydney", &["NSW", "New South Wales", "VIC", "Victoria", "TAS", "Tasmania", "ACT", "Australian Capital Territory"]),
+    ("US", "America/Chicago", &["FL", "Florida", "IN", "Indiana", "KY", "Kentucky", "MI", "Michigan"]),
+    ("US", "America/New_York", &["AL", "Alabama", "TN", "Tennessee"]),
+    ("US", "America/Denver", &["AZ", "Arizona", "KS", "Kansas", "NE", "Nebraska", "NV", "Nevada", "ND", "North Dakota", "OR", "Oregon", "SD", "South Dakota", "TX", "Texas"]),
+    ("US", "America/Los_Angeles", &["ID", "Idaho"]),
+    ("CA", "America/Edmonton", &["BC", "British Columbia", "SK", "Saskatchewan"]),
+    ("CA", "America/Cambridge_Bay", &["NU", "Nunavut"]),
+    ("CA", "America/Winnipeg", &["ON", "Ontario", "NU", "Nunavut", "SK", "Saskatchewan"]),
+    ("CA", "America/Halifax", &["NL", "Newfoundland and Labrador", "QC", "Quebec"]),
+    ("US", "America/Adak", &["AK", "Alaska"]),
+    ("AU", "Australia/Adelaide", &["NSW", "New South Wales"]),
+    ("AU", "Australia/Eucla", &["WA", "Western Australia"]),
+];
+
+const MAIN_ZONES: &[(&str, &str)] = &[
+    ("AR", "America/Argentina/Buenos_Aires"),
+    ("AU", "Australia/Sydney"),
+    ("BR", "America/Sao_Paulo"),
+    ("CA", "America/Toronto"),
+    ("CL", "America/Santiago"),
+    ("CY", "Asia/Nicosia"),
+    ("ES", "Europe/Madrid"),
+    ("GL", "America/Nuuk"),
+    ("IN", "Asia/Kolkata"),
+    ("KI", "Pacific/Tarawa"),
+    ("MH", "Pacific/Majuro"),
+    ("MM", "Asia/Yangon"),
+    ("MN", "Asia/Ulaanbaatar"),
+    ("MX", "America/Mexico_City"),
+    ("NP", "Asia/Kathmandu"),
+    ("PF", "Pacific/Tahiti"),
+    ("PG", "Pacific/Port_Moresby"),
+    ("PT", "Europe/Lisbon"),
+    ("RU", "Europe/Moscow"),
+    ("UA", "Europe/Kyiv"),
+    ("US", "America/New_York"),
+    ("UZ", "Asia/Tashkent"),
+    ("VN", "Asia/Ho_Chi_Minh"),
+];
+
+pub(crate) fn region_zones(country: &str, region: &str) -> Vec<&'static str> {
+    let region = crate::js::trim(region);
+    REGION_ZONES.iter().filter(|(c, _, names)| *c == country && names.iter().any(|n| n.eq_ignore_ascii_case(region))).map(|(_, zone, _)| *zone).collect()
+}
+
+pub fn address_time_zone(country: &str, region: &str, usual: &str) -> String {
+    let region = crate::js::trim(region);
+    if let Some((_, zone, _)) = REGION_ZONES.iter().find(|(c, _, names)| *c == country && names.iter().any(|n| n.eq_ignore_ascii_case(region))) {
+        return (*zone).to_owned();
+    }
+    let told = !region.is_empty() && REGION_ZONES.iter().any(|(c, _, _)| *c == country);
+    let zones = zones_of(country);
+    if !told && zones.contains(&usual) {
+        return usual.to_owned();
+    }
+    let main = MAIN_ZONES.iter().find(|(c, _)| *c == country).map(|(_, zone)| *zone);
+    main.or_else(|| zones.first().copied()).unwrap_or(usual).to_owned()
+}

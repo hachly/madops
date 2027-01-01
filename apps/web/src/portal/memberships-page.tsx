@@ -37,11 +37,10 @@ const BODIES: Record<Part, ComponentType<{ subAccountId: string }>> = {
   points: PointsPart,
 };
 
-
 export function MembershipsScreen() {
   const { subAccountId, part } = useParams({ strict: false });
   if (part !== undefined && !isPart(part)) {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw notFound();
   }
   return <Memberships key={subAccountId} subAccountId={subAccountId ?? ''} part={part} />;

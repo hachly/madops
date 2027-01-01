@@ -16,8 +16,9 @@ use madops_base::json::{JsonObject, stringify};
 use madops_base::params;
 use madops_base::record::{
     ColumnTargets, FileOwner, IMPORT_LINE_VERSION, IMPORT_OUTCOME, IMPORT_STATUS, IMPORT_UNDONE_SQL, MappedColumn, Place, PlaceMoneyText, RecordUndoTarget, RejectedFile, RejectedRow, RowResult, acting_user,
-    add_rejected_file, import_counts, import_file_owner, import_line_target, mapped_columns, nothing_imported, place_money_text, read_import_file, row_cells,
+    add_rejected_file, import_counts, import_file_owner, import_line_target, mapped_columns, nothing_imported, place_money_text, read_import_file, row_cells, slug,
 };
+use madops_base::shared::html_text::plain_text;
 use madops_base::shared::js::trim;
 use madops_base::tool::{ActionClass, RoleAction, Tool, ToolNeed, handler};
 use madops_base::z::{self, Schema};
@@ -42,7 +43,7 @@ pub fn product_import_undo_target() -> Arc<dyn RecordUndoTarget> {
     import_line_target(TABLE)
 }
 
-const STANDARD: [&str; 16] = [
+const STANDARD: [&str; 22] = [
     "name",
     "description",
     "sku",
@@ -51,7 +52,9 @@ const STANDARD: [&str; 16] = [
     "interval",
     "every",
     "option",
+    "optionName",
     "stock",
+    "stockCounted",
     "imageUrl",
     "collection",
     "taxCode",
@@ -59,6 +62,10 @@ const STANDARD: [&str; 16] = [
     "seoDescription",
     "handle",
     "allowBackorders",
+    "forSale",
+    "ships",
+    "weightGrams",
+    "giftCard",
 ];
 
 fn import_job() -> Schema {
@@ -84,11 +91,14 @@ fn interval_of(word: &str) -> Option<Option<&'static str>> {
     })
 }
 
-const YES: [&str; 4] = ["yes", "y", "true", "1"];
-const NO: [&str; 4] = ["no", "n", "false", "0"];
+const YES: [&str; 6] = ["yes", "y", "true", "1", "continue", "active"];
+const NO: [&str; 7] = ["no", "n", "false", "0", "deny", "draft", "archived"];
+const NO_OPTIONS: &str = "Default Title";
 
 static HANDLE: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z0-9]+(-[a-z0-9]+)*$").expect("handle pattern"));
 static STOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[0-9]{1,9}$").expect("stock pattern"));
+static OVERSOLD: LazyLock<Regex> = LazyLock::new(|| Regex::new("^-[0-9]{1,9}$").expect("oversold pattern"));
+static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</?(a|b|br|div|em|h[1-6]|i|img|li|meta|ol|p|span|strong|table|ul)\b[^>]*>").expect("tag pattern"));
 static EVERY: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[0-9]{1,4}$").expect("every pattern"));
 static CURRENCY: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z]{3}$").expect("currency pattern"));
 
@@ -133,10 +143,15 @@ struct RowIn {
     seo_title: Option<String>,
     seo_description: Option<String>,
     handle: Option<String>,
+    for_sale: Option<bool>,
+    ships: Option<bool>,
+    weight_grams: Option<i64>,
+    gift_card: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
 struct PlannedVariant {
+    id: Option<String>,
     options: JsonObject,
     sku: Option<String>,
     stock: Option<i64>,
@@ -146,6 +161,9 @@ struct PlannedVariant {
 impl PlannedVariant {
     fn json(&self) -> Value {
         let mut out = Map::new();
+        if let Some(id) = &self.id {
+            out.insert("id".into(), json!(id));
+        }
         out.insert("options".into(), Value::Object(self.options.clone()));
         if let Some(sku) = &self.sku {
             out.insert("sku".into(), json!(sku));
@@ -235,13 +253,13 @@ fn plan_of(rows_in: &[RowIn]) -> Planned {
             (Some(price), Some(base)) if price.amount_micros != base.amount_micros || price.currency != base.currency => Some((price.amount_micros, price.currency.clone())),
             _ => None,
         };
-        variants.push(PlannedVariant { options: r.options.clone(), sku: r.sku.clone(), stock: r.stock, price: own });
+        variants.push(PlannedVariant { id: None, options: r.options.clone(), sku: r.sku.clone(), stock: r.stock, price: own });
     }
     if with_options.is_empty() {
         let sku = rows_in.iter().find_map(|r| r.sku.clone());
         let stock = rows_in.iter().find_map(|r| r.stock);
         if sku.is_some() || stock.is_some() {
-            variants.push(PlannedVariant { options: Map::new(), sku, stock, price: None });
+            variants.push(PlannedVariant { id: None, options: Map::new(), sku, stock, price: None });
         }
     }
     Planned {
@@ -269,27 +287,55 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+struct OptionColumn {
+    index: usize,
+    name: String,
+    named_by: Option<usize>,
+}
+
+fn option_columns(columns: &[MappedColumn], header: &[String]) -> Vec<OptionColumn> {
+    let of = |field: &str| columns.iter().filter(|c| c.field.as_deref() == Some(field)).map(|c| c.index).collect::<Vec<_>>();
+    let (names, values) = (of("optionName"), of("option"));
+    values
+        .iter()
+        .map(|&index| {
+            let named_by = names.iter().copied().filter(|n| *n < index).max().filter(|n| !values.iter().any(|v| n < v && *v < index));
+            OptionColumn { index, name: trim(header.get(index).map_or("", String::as_str)).to_owned(), named_by }
+        })
+        .collect()
+}
+
+fn cell(cells: &[String], index: usize) -> &str {
+    trim(cells.get(index).map_or("", String::as_str))
+}
+
 struct Reading<'a> {
     db: &'a Db,
     place: &'a Place,
     columns: &'a [MappedColumn],
-    option_columns: &'a [(usize, String)],
+    option_columns: &'a [OptionColumn],
+    option_names: HashMap<(String, usize), String>,
     readers: HashMap<String, PlaceMoneyText>,
 }
 
 impl Reading<'_> {
-    async fn read_row(&mut self, cells: &[String], row: i64) -> Result<Result<RowIn, String>, Error> {
+    async fn read_row(&mut self, product: &str, cells: &[String], row: i64) -> Result<Result<RowIn, String>, Error> {
         let given = row_cells(cells, self.columns).given;
         let field = |key: &str| given.get(key).cloned();
         let mut out = RowIn { row, ..RowIn::default() };
-        for (index, name) in self.option_columns {
-            let value = trim(cells.get(*index).map_or("", String::as_str));
-            if !value.is_empty() {
-                out.options.insert(name.clone(), json!(value));
+        for column in self.option_columns {
+            let given_name = column.named_by.map_or("", |index| cell(cells, index));
+            let place = (product.to_owned(), column.index);
+            if !given_name.is_empty() {
+                self.option_names.insert(place.clone(), given_name.to_owned());
+            }
+            let value = cell(cells, column.index);
+            if !value.is_empty() && !(column.named_by.is_some() && value == NO_OPTIONS) {
+                out.options.insert(self.option_names.get(&place).unwrap_or(&column.name).clone(), json!(value));
             }
         }
         out.name = field("name");
-        out.description = field("description");
+        out.description = field("description").map(|text| if TAGS.is_match(&text) { plain_text(&text).map_or(text, |plain| plain.replace("\n * ", "\n• ")) } else { text }).filter(|text| !text.is_empty());
         out.sku = field("sku");
         out.collection = field("collection");
         out.tax_code = field("taxCode");
@@ -301,11 +347,14 @@ impl Reading<'_> {
             }
         }
         if let Some(given_handle) = field("handle") {
-            let handle = given_handle.to_lowercase();
-            if !HANDLE.is_match(&handle) || utf16_len(&handle) > 200 {
+            let mut handle = given_handle.to_lowercase();
+            if !handle.contains(' ') && !HANDLE.is_match(&handle) {
+                handle = slug(&handle);
+            }
+            if !handle.is_empty() && (!HANDLE.is_match(&handle) || utf16_len(&handle) > 200) {
                 return Ok(Err(format!("handle: \"{given_handle}\" is not a handle; a handle is lower-case letters and digits joined by hyphens.")));
             }
-            out.handle = Some(handle);
+            out.handle = Some(handle).filter(|h| !h.is_empty());
         }
         if let Some(image_url) = field("imageUrl") {
             if z::url_with(Some("^https$"), None).max(2000).parse(&json!(image_url)).is_err() {
@@ -313,18 +362,36 @@ impl Reading<'_> {
             }
             out.image_url = Some(image_url);
         }
-        if let Some(stock) = field("stock") {
+        let counted = !self.columns.iter().any(|c| c.field.as_deref() == Some("stockCounted")) || field("stockCounted").is_some_and(|word| !NO.contains(&word.to_lowercase().as_str()));
+        if let Some(stock) = field("stock").filter(|_| counted) {
+            let stock = if OVERSOLD.is_match(&stock) { "0".to_owned() } else { stock };
             if !STOCK.is_match(&stock) {
                 return Ok(Err(format!("stock: \"{stock}\" is not a whole number of items.")));
             }
             out.stock = stock.parse().ok();
         }
-        if let Some(backorders) = field("allowBackorders") {
-            let word = backorders.to_lowercase();
-            if !YES.contains(&word.as_str()) && !NO.contains(&word.as_str()) {
-                return Ok(Err(format!("allowBackorders: \"{backorders}\" is not yes or no.")));
+        for column in self.columns {
+            let Some(key @ ("allowBackorders" | "forSale" | "ships" | "giftCard")) = column.field.as_deref() else { continue };
+            let given_word = cell(cells, column.index);
+            if given_word.is_empty() {
+                continue;
             }
-            out.allow_backorders = Some(YES.contains(&word.as_str()));
+            let word = given_word.to_lowercase();
+            if !YES.contains(&word.as_str()) && !NO.contains(&word.as_str()) {
+                return Ok(Err(format!("{key}: \"{given_word}\" is not yes or no.")));
+            }
+            let yes = YES.contains(&word.as_str());
+            match key {
+                "allowBackorders" => out.allow_backorders = Some(yes),
+                "ships" => out.ships = Some(yes),
+                "giftCard" => out.gift_card = Some(yes),
+                _ => out.for_sale = Some(yes && out.for_sale != Some(false)),
+            }
+        }
+        if let Some(weight) = field("weightGrams") {
+            let grams = weight.parse::<f64>().ok().filter(|g| (0.0..1e9).contains(g));
+            let Some(grams) = grams else { return Ok(Err(format!("weightGrams: \"{weight}\" is not a weight in grams."))) };
+            out.weight_grams = Some(grams.round() as i64).filter(|g| *g > 0);
         }
         let interval_given = field("interval");
         let Some(interval) = interval_of(&interval_given.as_deref().unwrap_or_default().to_lowercase()) else {
@@ -395,11 +462,10 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !columns.iter().any(|c| matches!(c.field.as_deref(), Some("name" | "handle" | "sku"))) {
         return Err(invalid("mapping", "Map a column to name (or to sku, to change products already there by their SKU).").into());
     }
-    let option_columns: Vec<(usize, String)> =
-        columns.iter().filter(|c| c.field.as_deref() == Some("option")).map(|c| (c.index, trim(header.get(c.index).map_or("", String::as_str)).to_owned())).collect();
+    let option_columns = option_columns(&columns, &header);
     db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", params![format!("payments.product-import:{}", place.sub_account_id)]).await?;
 
-    let mut reading = Reading { db, place: &place, columns: &columns, option_columns: &option_columns, readers: HashMap::new() };
+    let mut reading = Reading { db, place: &place, columns: &columns, option_columns: &option_columns, option_names: HashMap::new(), readers: HashMap::new() };
     let mut results: Vec<Outcome> = Vec::new();
     let reject = |results: &mut Vec<Outcome>, row: i64, reason: String| results.push(Outcome { row, outcome: "rejected", product_id: None, reason: Some(reason) });
 
@@ -422,7 +488,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             continue;
         };
         last_key = Some(key.clone());
-        let read = match reading.read_row(cells, row).await? {
+        let read = match reading.read_row(&key, cells, row).await? {
             Ok(read) => read,
             Err(reason) => {
                 reject(&mut results, row, reason);
@@ -459,6 +525,10 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 reject(results, r.row, reason.to_owned());
             }
         };
+        if plan.rows.iter().any(|r| r.for_sale == Some(false)) {
+            reject_all(&mut results, "It is not for sale in this file, so it was left out.");
+            continue;
+        }
         for (row, reason) in &plan.dropped {
             reject(&mut results, *row, reason.clone());
         }
@@ -539,7 +609,9 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let rows = &plan.rows;
         let description = rows.iter().find_map(|r| r.description.clone());
         let allow_backorders = rows.iter().find_map(|r| r.allow_backorders);
-        let image_url = rows.iter().find_map(|r| r.image_url.clone());
+        let mut images = crate::util::unique(rows.iter().filter_map(|r| r.image_url.clone())).into_iter();
+        let image_url = images.next();
+        let more_images: Vec<String> = images.take(50).collect();
         let collection = rows.iter().find_map(|r| r.collection.clone());
         let tax_code = rows.iter().find_map(|r| r.tax_code.clone());
         let seo_title = rows.iter().find_map(|r| r.seo_title.clone());
@@ -563,6 +635,18 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         if let Some(url) = image_url {
             details.insert("imageUrl".into(), json!(url));
+        }
+        if !more_images.is_empty() {
+            details.insert("moreImageUrls".into(), json!(more_images));
+        }
+        if let Some(ships) = rows.iter().find_map(|r| r.ships) {
+            details.insert("ships".into(), json!(ships));
+        }
+        if let Some(grams) = rows.iter().find_map(|r| r.weight_grams) {
+            details.insert("weightGrams".into(), json!(grams));
+        }
+        if let Some(gift_card) = rows.iter().find_map(|r| r.gift_card) {
+            details.insert("giftCard".into(), json!(gift_card));
         }
         if let Some(text) = collection {
             details.insert("collection".into(), json!(text));
@@ -613,7 +697,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
                         recurring: if get(p, "interval").is_null() { None } else { Some((st(p, "interval"), if get(p, "every").is_null() { 1 } else { n(p, "every") })) },
                     })
                     .collect();
-                let fresh: Vec<&PriceIn> = plan.prices.iter().filter(|p| !kept.iter().any(|k| same_price(k, p))).collect();
+                let fresh: Vec<&PriceIn> = plan.prices.iter().filter(|p| !on_sale.iter().zip(&kept).any(|(there, k)| get(there, "payments").is_null() && same_price(k, p))).collect();
                 let variants = sql_rows(
                     db,
                     "SELECT * FROM payments.variants WHERE sub_account_id = $1 AND account_id = $2 AND product_id = $3 AND deleted_at IS NULL ORDER BY id",
@@ -633,27 +717,44 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
                         }
                     }
                 }
-                let plan_variants: Vec<PlannedVariant> = plan
-                    .variants
-                    .iter()
-                    .map(|p| {
-                        let Some(sku) = p.sku.as_ref().filter(|_| p.options.is_empty()) else { return p.clone() };
-                        match variants.iter().find(|v| get(v, "sku").as_str() == Some(sku.as_str())) {
-                            Some(holder) => PlannedVariant { options: get(holder, "options").as_object().cloned().unwrap_or_default(), ..p.clone() },
-                            None => p.clone(),
+                let words_of = |v: &Value| get(v, "options").as_object().cloned().unwrap_or_default();
+                let there: HashMap<String, String> = variants.iter().map(|v| (options_key(&words_of(v)), st(v, "id"))).collect();
+                let by_words = |p: &PlannedVariant| there.get(&options_key(&p.options)).filter(|_| p.sku.is_none() || !p.options.is_empty()).cloned();
+                let mut taken: HashSet<String> = plan.variants.iter().filter_map(by_words).collect();
+                let mut plan_variants: Vec<PlannedVariant> = Vec::new();
+                for p in &plan.variants {
+                    let mut p = PlannedVariant { id: by_words(p), ..p.clone() };
+                    let holder = variants.iter().find(|v| p.id.is_none() && p.sku.is_some() && get(v, "sku").as_str() == p.sku.as_deref() && !taken.contains(&st(v, "id")));
+                    let mut options = holder.map(words_of).unwrap_or_default();
+                    let same_names = p.options.keys().all(|option| options.contains_key(option));
+                    if let Some(holder) = holder.filter(|_| same_names || p.options.len() >= options.len()) {
+                        if !same_names {
+                            options.clear();
                         }
-                    })
-                    .collect();
-                let plan_keys: Vec<String> = plan_variants.iter().map(|p| options_key(&p.options)).collect();
+                        options.extend(p.options.clone());
+                        let id = st(holder, "id");
+                        let key = options_key(&options);
+                        if there.get(&key).is_none_or(|other| *other == id) && !plan_variants.iter().any(|q| options_key(&q.options) == key) {
+                            taken.insert(id.clone());
+                            p = PlannedVariant { id: Some(id), options, ..p };
+                        }
+                    }
+                    if p.id.is_none() {
+                        p.id = there.get(&options_key(&p.options)).filter(|id| taken.insert((*id).clone())).cloned();
+                    }
+                    plan_variants.push(p);
+                }
                 let mut listed: Vec<Value> = variants
                     .iter()
-                    .filter(|v| {
-                        let key = options_key(&get(v, "options").as_object().cloned().unwrap_or_default());
-                        !plan_keys.contains(&key)
-                    })
-                    .map(|v| json!({ "options": get(v, "options") }))
+                    .filter(|v| !plan_variants.iter().any(|p| p.id.as_deref() == get(v, "id").as_str()))
+                    .map(|v| json!({ "id": get(v, "id"), "options": get(v, "options") }))
                     .collect();
                 listed.extend(plan_variants.iter().map(PlannedVariant::json));
+                let said = |list: &[Value], option: &str, value: &str| list.iter().any(|v| get(get(v, "options"), option).as_str() == Some(value));
+                for (option, values) in &mut options {
+                    values.retain(|value| said(&listed, option, value) || !said(&variants, option, value));
+                }
+                options.retain(|(_, values)| !values.is_empty());
                 let product_name = st(&product, "name");
                 let name = plan.name.as_ref().filter(|name| **name != product_name && name.to_lowercase() != product_name.to_lowercase());
                 let mut change = Map::new();
@@ -670,6 +771,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
                             let mut price = Map::new();
                             price.insert("id".into(), get(p, "id").clone());
                             price.extend(k.json());
+                            price.remove("recurring");
                             price.insert("active".into(), json!(true));
                             Value::Object(price)
                         })
@@ -787,7 +889,7 @@ pub fn tools() -> Vec<Tool> {
             Tool {
                 name: "payments.products.import.start",
                 title: "Import products from a CSV file",
-                description: "Imports products from a CSV file (not from the payment provider: that is payments.products.import). mapping names, for each CSV column, the field it fills, or null to skip it: name, description, sku, price (such as 49.00, 49,00 or $49.00), currency (a three-letter code; the Sub-account's when left out), interval (empty or one-time for a one-time price; day, week, month or year for a recurring one) and every (how many intervals, 1 when left out), option (any number of columns, each an option named by its column's header, such as Size or Colour, its cell the row's value), stock (a whole number), imageUrl (an https address of the picture, kept as given), collection, taxCode, seoTitle, seoDescription, handle and allowBackorders (yes or no). Rows with the same handle, else the same name, are one product, and a row with neither goes with the row above it. A row with option values is one variant with its SKU and stock (its price, when it differs from the product's first, is the variant's own); a row without is a price of the product. A product matches one already there by a variant's SKU, else by its name: with updateExisting it is changed (empty cells blank nothing, prices on sale stay and new ones are added, variants are added or changed by their options); without, its rows are rejected naming it. Every row gets a result and rejected rows come back as a file. The import is one Activity log entry, undone in one step.",
+                description: "Imports products from a CSV file (not from the payment provider: that is payments.products.import). mapping names, for each CSV column, the field it fills, or null to skip it: name, description, sku, price (such as 49.00, 49,00 or $49.00), currency (a three-letter code; the Sub-account's when left out), interval (empty or one-time for a one-time price; day, week, month or year for a recurring one) and every (how many intervals, 1 when left out), option (any number of columns, each an option named by its column's header, such as Size or Colour, its cell the row's value), optionName (a column whose cells name the option in the option column after it, as in Shopify's export), stock (a whole number), stockCounted (an empty cell means the stock is not counted), imageUrl (an https address of the picture, kept as given; a product's rows can each give one), collection, taxCode, seoTitle, seoDescription, handle, allowBackorders, ships and giftCard (yes or no), weightGrams and forSale (a product that is not, such as a draft, is left out). HTML in a description comes in as plain text. Rows with the same handle, else the same name, are one product, and a row with neither goes with the row above it. A row with option values is one variant with its SKU and stock (its price, when it differs from the product's first, is the variant's own); a row without is a price of the product. A product matches one already there by a variant's SKU, else by its name: with updateExisting it is changed (empty cells blank nothing, prices on sale stay and new ones are added, a row is the variant with its options, else the one with its SKU, which then takes the row's options, else a new one); without, its rows are rejected naming it. Every row gets a result and rejected rows come back as a file. The import is one Activity log entry, undone in one step.",
                 input: z::object([
                     ("fileName", z::string().min(1).max(255)),
                     ("contentBase64", z::string().max(140_000_000)),

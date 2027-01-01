@@ -29,30 +29,68 @@ const HOW: Partial<Record<string, MessageKey>> = {
   keyword: 'crm.consent.how.keyword',
   carrier: 'crm.consent.how.carrier',
   import: 'crm.consent.how.import',
+  network: 'crm.consent.how.network',
+  'cookie-banner': 'crm.consent.how.cookieBanner',
+  'box-left-empty': 'crm.consent.how.boxLeftEmpty',
 };
 
-function OptedOut({ contactId }: { contactId: string }) {
+const SERVICE = 'informational:any-other';
+
+const AD_TRACKING = 'informational:ad-tracking';
+
+function OptedOut({ contactId, mayUndo, onUndone }: { contactId: string; mayUndo: boolean; onUndone: () => void }) {
   const { t, format } = useApp();
-  const ledger = useToolQuery('consent.list', { contactId, limit: 1 });
-  const seen = new Set<string>();
-  const withdrawn = (ledger.data?.states ?? []).filter((s) => {
-    const key = `${s.channel}|${s.purpose}`;
-    if (s.status !== 'withdrawn' || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  if (!withdrawn.length) return null;
-  const purposeOf = (purpose: string) =>
-    purpose === 'marketing' ? t('crm.consent.purpose.marketing') : t('crm.consent.purpose.informational', { name: purpose.replace(/^informational:/, '').replace(/-/g, ' ') });
+  const api = useApi();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const stopping = useToolQuery('consent.blocks.list', { contactId });
+  const found = (stopping.data?.blocks ?? []).filter((b) => b.rule !== 'dnd');
+  if (!found.length) return null;
+  const same = (a: (typeof found)[number], b: (typeof found)[number]) => a === b || (Boolean(a.undo) && a.undo === b.undo && String(a.purposes) === String(b.purposes) && String(a.onlyAt) === String(b.onlyAt));
+  const optOuts = found.filter((b, i) => found.findIndex((a) => same(a, b)) === i).map((b) => ({ ...b, channels: found.filter((a) => same(b, a)).map((a) => a.channel) }));
+  const undo = async (entryId: string) => {
+    setBusy(true);
+    try {
+      const { data } = await api.change('consent.opt-outs.undo', { contactId, entryId });
+      api.cache.invalidate('consent.blocks.list');
+      if (data.undone > 0) toast({ message: t('crm.consent.undone') });
+      onUndone();
+    } catch (caught) {
+      toast({ message: messageOf(caught), tone: 'danger' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const purposeOf = (purpose: string) => {
+    if (purpose === 'marketing') return t('crm.consent.purpose.marketing');
+    if (purpose === AD_TRACKING) return t('crm.consent.purpose.adTracking');
+    return purpose === SERVICE ? t('crm.consent.purpose.service') : t('crm.consent.purpose.informational', { name: purpose.replace(/^informational:/, '').replace(/-/g, ' ') });
+  };
+  const stops = (b: (typeof optOuts)[number]) => {
+    if (b.aiOnly) return t('crm.consent.purpose.ai');
+    return b.every ? t('crm.consent.purpose.every') : format.list(b.purposes.map(purposeOf));
+  };
   return (
     <div className="flex flex-col gap-1 border-t border-border pt-2" data-testid="contact-opted-out">
       <p className="text-body-medium text-text">{t('crm.consent.optedOut')}</p>
       <ul className="flex flex-col gap-1">
-        {withdrawn.map((s) => (
-          <li key={`${s.channel}|${s.purpose}`} className="text-small text-text-secondary" data-testid="contact-opt-out" data-channel={s.channel}>
-            {t('crm.consent.line', { channel: t(channelText(s.channel)), purpose: purposeOf(s.purpose), how: t(HOW[s.source] ?? 'crm.consent.how.other'), date: format.date(new Date(s.since)) })}
-          </li>
-        ))}
+        {optOuts.map((b, i) => {
+          const words = { channel: format.list([...new Set(b.channels.map((c) => t(channelText(c))))]), purpose: stops(b), how: t(HOW[b.source ?? ''] ?? 'crm.consent.how.other'), date: b.since ? format.date(new Date(b.since)) : '' };
+          const lift = b.undo;
+          const address = b.onlyAt?.length === 0 ? t('crm.consent.someAddresses') : format.list(b.onlyAt ?? []);
+          return (
+            <li key={i} className="text-small text-text-secondary" data-testid="contact-opt-out" data-channel={b.channel}>
+              {address ? t('crm.consent.lineAt', { ...words, address }) : t('crm.consent.line', words)}
+              {b.file ? <span className="block break-words">{b.file}</span> : null}
+              {b.undoLifts ? <span className="block">{t('crm.consent.undoLifts')}</span> : null}
+              {mayUndo && lift ? (
+                <Button variant="secondary" size="sm" className="mt-1 block" disabled={busy} onClick={() => void undo(lift)} data-testid="contact-undo-opt-out">
+                  {t('crm.consent.undo')}
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -61,7 +99,7 @@ function OptedOut({ contactId }: { contactId: string }) {
 export function DndCard({ row, name, onChanged }: { row: RecordRow; name: string; onChanged: () => void }) {
   const { t, format } = useApp();
   const change = useChange();
-  const { may, probe } = useMay(['contacts.dnd.set', 'consent.list'], { failedIsNone: true });
+  const { may, probe } = useMay(['contacts.dnd.set', 'consent.blocks.list', 'consent.opt-outs.undo'], { failedIsNone: true });
   const canSet = mayShow(may, 'contacts.dnd.set');
   const [optOuts, setOptOuts] = useState<string[]>([]);
   const [answered, setAnswered] = useState<{ dnd: string[]; version: unknown } | null>(null);
@@ -107,7 +145,7 @@ export function DndCard({ row, name, onChanged }: { row: RecordRow; name: string
             ) : <span>{t(on.has(channel) ? 'records.value.yes' : 'records.value.no')}</span>}
           </div>
         ))}
-        {mayShow(may, 'consent.list') ? <OptedOut contactId={row.id} /> : null}
+        {mayShow(may, 'consent.blocks.list') ? <OptedOut contactId={row.id} mayUndo={mayShow(may, 'consent.opt-outs.undo')} onUndone={() => { setOptOuts([]); onChanged(); }} /> : null}
         {optOuts.length ? (
           <Notice tone="info" data-testid="dnd-opt-outs" title={t('crm.dnd.optOutsStay', { name, channels: format.list(optOuts.map((c) => t(channelWord(c)))) })} />
         ) : null}
@@ -116,24 +154,12 @@ export function DndCard({ row, name, onChanged }: { row: RecordRow; name: string
   );
 }
 
-export function PrivacyMenuItems({ row, canExport, onErase }: { row: RecordRow; canExport: boolean; onErase: (() => void) | null }) {
+export function PrivacyMenuItems({ onExport, onErase }: { onExport: (() => void) | null; onErase: (() => void) | null }) {
   const { t } = useApp();
-  const api = useApi();
-  const toast = useToast();
-  const exportData = async () => {
-    try {
-      const { data } = await api.change('contacts.export-data', { id: row.id });
-      const link = await api.call('records.files.link', { fileId: data.fileId });
-      window.open(link.url, '_blank', 'noopener');
-      toast({ message: t('crm.privacy.exported') });
-    } catch (caught) {
-      toast({ message: messageOf(caught), tone: 'danger' });
-    }
-  };
   return (
     <>
-      {canExport ? (
-        <MenuItem onSelect={() => void exportData()} data-testid="contact-export-data">
+      {onExport ? (
+        <MenuItem onSelect={onExport} data-testid="contact-export-data">
           <Icon icon={Download} size="sm" />
           {t('crm.privacy.export')}
         </MenuItem>
@@ -145,6 +171,52 @@ export function PrivacyMenuItems({ row, canExport, onErase }: { row: RecordRow; 
         </MenuItem>
       ) : null}
     </>
+  );
+}
+
+export function ExportDialog({ contact, onClose }: { contact: { id: string; name: string }; onClose: () => void }) {
+  const { t } = useApp();
+  const api = useApi();
+  const toast = useToast();
+  const [internalNotes, setInternalNotes] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const exportData = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { data } = await api.change('contacts.export-data', { id: contact.id, internalNotes });
+      const link = await api.call('records.files.link', { fileId: data.fileId });
+      window.open(link.url, '_blank', 'noopener');
+      toast({ message: t('crm.privacy.exported') });
+      onClose();
+    } catch (caught) {
+      setError(messageOf(caught));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
+      <DialogContent title={t('crm.privacy.exportTitle', { name: contact.name })} description={t('crm.privacy.exportDescription')} closeLabel={t('shell.close')} data-testid="export-dialog">
+        <div className="flex flex-col gap-3">
+          {error ? <Notice tone="danger" title={error} /> : null}
+          <div className="flex min-h-control items-center justify-between gap-3">
+            <Label htmlFor="export-internal-notes" className="text-body text-text">
+              {t('crm.privacy.exportInternalNotes')}
+            </Label>
+            <Switch id="export-internal-notes" checked={internalNotes} disabled={busy} onCheckedChange={setInternalNotes} data-testid="export-internal-notes" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={onClose}>
+              {t('records.cancel')}
+            </Button>
+            <Button variant="primary" disabled={busy} onClick={() => void exportData()} data-testid="export-confirm">
+              {t('crm.privacy.export')}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

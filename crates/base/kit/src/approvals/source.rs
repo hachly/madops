@@ -6,8 +6,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use madops_base_core::bearer::{hide_secrets, hide_secrets_in};
 use madops_base_core::clock::SharedClock;
-use madops_base_core::context::{ChangeLine, Place};
+use madops_base_core::context::{ChangeLine, Ctx, Place};
 use madops_base_core::db::{Database, Db, Param, TxOptions};
 use madops_base_core::error::{Error, ErrorCode, ToolError};
 use madops_base_core::ids::new_id;
@@ -20,7 +21,7 @@ use madops_base_roles::ids_in;
 use madops_base_runtime::operations::hash_input;
 use serde_json::{Map, Value, json};
 
-use super::approval::{APPROVAL_KIND, APPROVAL_TTL_MS, APPROVAL_WORK_KIND, ApprovalRow, COLUMNS, as_record, find_approval, status_of};
+use super::approval::{APPROVAL_KIND, APPROVAL_TTL_MS, APPROVAL_WORK_KIND, ApprovalRow, COLUMNS, as_record, find_approval, is_uuid_text, status_of};
 use crate::links::{ToolLink, tool_link_path};
 
 pub const WAITING_CAP: i64 = 20;
@@ -32,6 +33,7 @@ pub type ApprovalUrl = Arc<dyn Fn(&str) -> String + Send + Sync>;
 pub trait ApprovalHost: Send + Sync {
     async fn app_host(&self, account_id: &str, sub_account_id: Option<&str>) -> Option<String>;
 }
+pub type Shown = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
 pub type CountOf = Arc<dyn Fn(&PermissionRequest) -> Option<i64> + Send + Sync>;
 
 pub struct ApprovalSourceOptions {
@@ -42,6 +44,7 @@ pub struct ApprovalSourceOptions {
     pub link_key: Option<Vec<u8>>,
     pub count_of: Option<CountOf>,
     pub host: Option<Arc<dyn ApprovalHost>>,
+    pub shown: Shown,
 }
 
 pub fn count_from_input(request: &PermissionRequest) -> Option<i64> {
@@ -102,6 +105,36 @@ pub async fn waiting_request_of(db: &Db, tenant: &TenantContext, tool: &str, inp
         )
         .await?;
     Ok(row.and_then(|r| r.str("id")))
+}
+
+pub async fn standing_request_input(ctx: &Ctx, tool: &str, naming: &Value) -> Result<Option<Value>, Error> {
+    let handed: Vec<&str> = ctx.run_approvals.iter().map(String::as_str).filter(|id| is_uuid_text(id)).collect();
+    if handed.is_empty() {
+        return Ok(None);
+    }
+    let row = ctx
+        .db()?
+        .query_opt(
+            "SELECT input FROM approvals
+     WHERE account_id = $1 AND sub_account_id IS NOT DISTINCT FROM $2 AND principal_kind = $3 AND principal_id = $4
+       AND on_behalf_of IS NOT DISTINCT FROM $5 AND through IS NOT DISTINCT FROM $6 AND tool = $7 AND input @> $8
+       AND id = ANY ($9::uuid[]) AND status IN ('waiting', 'approved', 'rejected') AND expires_at > $10
+     ORDER BY created_at DESC LIMIT 1",
+            &[
+                Param::from(ctx.tenant.account_id.as_str()),
+                Param::from(ctx.tenant.sub_account_id.clone()),
+                Param::from(ctx.tenant.principal.kind.as_str()),
+                Param::from(ctx.tenant.principal.id.as_str()),
+                Param::from(ctx.tenant.principal.on_behalf_of.clone()),
+                Param::from(ctx.through_code.clone()),
+                Param::from(tool),
+                Param::json(naming),
+                Param::array(&handed),
+                at(ctx.now()),
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| r.value("input")))
 }
 
 pub async fn withdraw_request(db: &Db, approval_id: &str, reason: &str) -> Result<bool, Error> {
@@ -177,6 +210,7 @@ impl ApprovalSource for Source {
         let tenant = request.tenant.clone();
         let tool = request.tool.clone();
         let cost = request.cost_estimate.clone();
+        let reason = hide_secrets(reason);
         let input_hash = hash_input(&tool.name, &request.input);
         let at_ms = self.now();
         let ttl = self.options.ttl_ms.unwrap_or(APPROVAL_TTL_MS);
@@ -249,14 +283,7 @@ impl ApprovalSource for Source {
                     )
                     .into());
                 }
-                let shown = match &request.input {
-                    Value::Object(map) if map.contains_key("credentials") => {
-                        let mut out = map.clone();
-                        out.insert("credentials".into(), Value::String("[redacted]".into()));
-                        Value::Object(out)
-                    }
-                    other => other.clone(),
-                };
+                let shown = hide_secrets_in(&(self.options.shown)(tool.invoked_name.as_deref().unwrap_or(&tool.name), &request.input));
                 let covers = request.covers.as_ref().map(|c| serde_json::to_string(&json!({ "tool": c.tool, "costEstimate": c.cost_estimate })).unwrap_or_default());
                 let sql = format!(
                     "INSERT INTO approvals (account_id, sub_account_id, id, principal_kind, principal_id, on_behalf_of, surface, tool, module,
@@ -289,7 +316,7 @@ impl ApprovalSource for Source {
                             Param::from(cost.as_ref().map(|c| c.amount_micros)),
                             Param::from(cost.as_ref().map(|c| c.currency.clone())),
                             Param::from(cost.as_ref().map(|c| c.description.clone())),
-                            Param::from(reason),
+                            Param::from(reason.as_str()),
                             at(at_ms),
                             at(at_ms + ttl),
                             Param::Text(takes_json(request)),
@@ -303,7 +330,7 @@ impl ApprovalSource for Source {
                 let row = ApprovalRow::from_row(&made);
                 let mut lines = vec![ChangeLine {
                     sub_account: Place::of(row.sub_account_id.clone()),
-                    ..ChangeLine::new(APPROVAL_KIND, row.id.clone(), None, Some(as_record(&row)), None, row.version_number())
+                    ..ChangeLine::new(APPROVAL_KIND, row.id.clone(), None, Some(as_record(&row, &self.options.shown)), None, row.version_number())
                 }];
                 if let Some(work) = &tenant.work {
                     let mut after = Map::new();
@@ -311,7 +338,7 @@ impl ApprovalSource for Source {
                     after.insert("work".into(), Value::String(work.kind.clone()));
                     lines.push(ChangeLine { sub_account: Place::of(row.sub_account_id.clone()), ..ChangeLine::new(APPROVAL_WORK_KIND, work.id.clone(), None, Some(after), None, 1) });
                 }
-                let action = ActionInput { action: REQUEST_ACTION.into(), action_class: Some(ActionClass::Irreversible), reason: Some(reason.to_owned()), lines, ..ActionInput::default() };
+                let action = ActionInput { action: REQUEST_ACTION.into(), action_class: Some(ActionClass::Irreversible), reason: Some(reason.clone()), lines, ..ActionInput::default() };
                 append_action(&db, &tenant, &action, &AppendOptions::default()).await?;
                 offered(db.clone(), row.id.clone(), row.sub_account_id.clone(), row.expires_at).await
             })
@@ -401,6 +428,22 @@ impl ApprovalSource for Source {
         self.in_call(request, |db| async move {
             let decided = decision_of(&db, &request.tenant.account_id, &approval_id, now).await?;
             Ok(decided.map(|d| (d.decided_by, d.reason)))
+        })
+        .await
+    }
+
+    async fn standing(&self, approval_id: &str, request: &PermissionRequest) -> Result<Option<ApprovalStatus>, Error> {
+        let now = self.now();
+        let approval_id = approval_id.to_owned();
+        self.in_call(request, |db| async move {
+            let row = find_approval(&db, &request.tenant.account_id, &approval_id, false).await?;
+            Ok(row.filter(|row| same_action(row, request)).and_then(|row| match status_of(&row, now).as_str() {
+                "approved" => Some(ApprovalStatus::Approved),
+                "waiting" => Some(ApprovalStatus::Pending),
+                "rejected" => Some(ApprovalStatus::Declined),
+                "expired" => Some(ApprovalStatus::Expired),
+                _ => None,
+            }))
         })
         .await
     }

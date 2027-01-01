@@ -8,6 +8,7 @@ export interface EventProps {
   'sign-up.step': { step: 'identity' | 'code' | 'in-use' | 'plan' | 'card' | 'name'; plan: string };
   'sign-up.card-entered': { plan: string };
   'sign-up.account-created': { plan: string; cycle: 'monthly' | 'yearly'; trial: boolean };
+  'sign-up.found-us': { choice: string };
   'sign-up.failed': { plan: string; step: 'card' | 'price' | 'check' | 'form' | 'in-use' };
   'checklist-step.opened': { step: string };
   'checklist-step.completed': { step: string };
@@ -37,7 +38,7 @@ const STAFF = ['/s/:sub', '/agency', '/sign-up', '/first-run'];
 const VALUE = /^(?:[a-z0-9][a-z0-9-]{0,39}|[A-Z]{2})$/;
 const KEY = /^[a-z][a-zA-Z0-9]{0,29}$/;
 
-export function pageOf(routeId: string, params: object, known: KnownNames = {}): string | null {
+export function shapeOf(routeId: string, params: object, known: KnownNames = {}): string {
   const values = params as Readonly<Record<string, unknown>>;
   const segments = routeId
     .split('/')
@@ -51,7 +52,11 @@ export function pageOf(routeId: string, params: object, known: KnownNames = {}):
       if (name === 'subAccountId') return ':sub';
       return name === 'id' || name.endsWith('Id') ? ':id' : `:${name}`;
     });
-  const page = `/${segments.join('/')}`;
+  return `/${segments.join('/')}`;
+}
+
+export function pageOf(routeId: string, params: object, known: KnownNames = {}): string | null {
+  const page = shapeOf(routeId, params, known);
   return STAFF.some((prefix) => page === prefix || page.startsWith(`${prefix}/`)) ? page : null;
 }
 

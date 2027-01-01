@@ -16,15 +16,12 @@ export interface Voice {
   problem: VoiceProblem;
   failure: string | null;
   connected: boolean;
-  expectOwn: (from: string) => void;
-  cancelOwn: () => void;
-  accept: (numbers: readonly string[]) => void;
-  reject: (numbers: readonly string[]) => void;
+  join: (callId: string) => void;
+  reject: (callId: string) => void;
   digits: (keys: string) => boolean;
   hangUp: () => void;
 }
 
-const OWN_LEG_MS = 45_000;
 const MICROPHONE_ERRORS = new Set([31401, 31402, 31208, 31201]);
 
 function said(error: { code?: number; message?: string; description?: string; explanation?: string } | null | undefined): string | null {
@@ -33,11 +30,7 @@ function said(error: { code?: number; message?: string; description?: string; ex
   return error.code === undefined ? meaning : `${error.code}${meaning ? ` (${meaning})` : ''}`;
 }
 
-const digitsOf = (value: string | undefined) => (value ?? '').replace(/[^\d]/g, '');
-
-function fromOf(call: VoiceCall): string {
-  return digitsOf(call.parameters['From']);
-}
+const callIdOf = (call: VoiceCall) => call.customParameters.get('call') ?? null;
 
 export function useVoice(api: Api, canReceive: boolean | undefined, onRinging: () => void): Voice {
   const [state, setState] = useState<VoiceState>('off');
@@ -47,7 +40,7 @@ export function useVoice(api: Api, canReceive: boolean | undefined, onRinging: (
   const device = useRef<Device | null>(null);
   const pending = useRef<VoiceCall[]>([]);
   const active = useRef<VoiceCall | null>(null);
-  const own = useRef<{ from: string; until: number } | null>(null);
+  const joining = useRef<string | null>(null);
   const ringing = useRef(onRinging);
   ringing.current = onRinging;
 
@@ -109,9 +102,8 @@ export function useVoice(api: Api, canReceive: boolean | undefined, onRinging: (
             .catch(() => undefined);
         });
         made.on('incoming', (call: VoiceCall) => {
-          const expected = own.current;
-          if (expected && Date.now() < expected.until && fromOf(call) === expected.from) {
-            own.current = null;
+          if (joining.current !== null && callIdOf(call) === joining.current) {
+            joining.current = null;
             take(call);
             return;
           }
@@ -146,36 +138,20 @@ export function useVoice(api: Api, canReceive: boolean | undefined, onRinging: (
     };
   }, [api, canReceive, take]);
 
-  const expectOwn = useCallback(
-    (from: string) => {
-      const wanted = digitsOf(from);
-      const early = pending.current.find((c) => fromOf(c) === wanted);
-      if (early) take(early);
-      else own.current = { from: wanted, until: Date.now() + OWN_LEG_MS };
-    },
-    [take],
-  );
-
-  const match = (numbers: readonly string[]): VoiceCall | null => {
-    const wanted = new Set(numbers.map(digitsOf).filter(Boolean));
-    return pending.current.find((c) => wanted.has(fromOf(c))) ?? pending.current.at(-1) ?? null;
-  };
+  const pendingOf = (callId: string) => pending.current.find((c) => callIdOf(c) === callId);
 
   return {
     state,
     problem,
     failure,
     connected,
-    expectOwn,
-    cancelOwn: useCallback(() => {
-      own.current = null;
-    }, []),
-    accept: (numbers) => {
-      const call = match(numbers);
+    join: (callId) => {
+      const call = pendingOf(callId);
+      joining.current = call ? null : callId;
       if (call) take(call);
     },
-    reject: (numbers) => {
-      const call = match(numbers);
+    reject: (callId) => {
+      const call = pendingOf(callId);
       if (!call) return;
       pending.current = pending.current.filter((c) => c !== call);
       call.reject();
@@ -186,6 +162,7 @@ export function useVoice(api: Api, canReceive: boolean | undefined, onRinging: (
       return true;
     },
     hangUp: () => {
+      joining.current = null;
       active.current?.disconnect();
       active.current = null;
       setConnected(false);

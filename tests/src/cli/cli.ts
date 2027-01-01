@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { runCli, type CliCall, type CliManifest } from '@mados/cli';
+import { runCli, type CliCall, type CliManifest } from 'madops';
 import { worktreePort } from './serve.ts';
 
 async function main(): Promise<number> {

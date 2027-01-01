@@ -11,7 +11,8 @@ use madops_base::Platform;
 use madops_base::context::Ctx;
 use madops_base::error::Error;
 use madops_base::front::start::url_host;
-use madops_base::identity::zitadel::{PortalPlace, ZitadelMemberPasswords};
+use madops_base::identity::provider::CheckedSession;
+use madops_base::identity::zitadel::{PortalPlace, SignInProof, ZitadelMemberPasswords};
 use madops_base::kit::cloud_storage::CloudStorage;
 use madops_base::seams::rooms::LiveRooms;
 
@@ -31,10 +32,10 @@ pub struct PortalSignIn {
 #[async_trait]
 pub trait MemberPasswords: Send + Sync {
     async fn set_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<String, Error>;
-    async fn check_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<Option<String>, Error>;
+    async fn check_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<Option<CheckedSession>, Error>;
     async fn end_sessions(&self, account_id: &str, subject: &str) -> Result<(), Error>;
     fn finishes_sign_in(&self) -> bool;
-    async fn finish_sign_in(&self, portal: &PortalSignIn, auth_request: &str, email: &str, proof_link: bool) -> Result<Option<String>, Error>;
+    async fn finish_sign_in(&self, portal: &PortalSignIn, auth_request: &str, proof: SignInProof<'_>) -> Result<Option<String>, Error>;
 }
 
 struct ZitadelPasswords(Arc<ZitadelMemberPasswords>);
@@ -49,7 +50,7 @@ impl MemberPasswords for ZitadelPasswords {
         Ok(self.0.set_password(&portal_place(portal), email, password).await?)
     }
 
-    async fn check_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<Option<String>, Error> {
+    async fn check_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<Option<CheckedSession>, Error> {
         Ok(self.0.check_password(&portal_place(portal), email, password).await?)
     }
 
@@ -61,8 +62,8 @@ impl MemberPasswords for ZitadelPasswords {
         true
     }
 
-    async fn finish_sign_in(&self, portal: &PortalSignIn, auth_request: &str, email: &str, proof_link: bool) -> Result<Option<String>, Error> {
-        Ok(self.0.finish_sign_in(&portal_place(portal), auth_request, email, proof_link).await?)
+    async fn finish_sign_in(&self, portal: &PortalSignIn, auth_request: &str, proof: SignInProof<'_>) -> Result<Option<String>, Error> {
+        Ok(self.0.finish_sign_in(&portal_place(portal), auth_request, proof).await?)
     }
 }
 
@@ -73,6 +74,8 @@ mod bridged {
     use async_trait::async_trait;
     use madops_base::error::Error;
     use madops_base::harness::HarnessBridge;
+    use madops_base::identity::provider::CheckedSession;
+    use madops_base::identity::zitadel::SignInProof;
     use madops_base::seams::networks::bridge::call;
     use serde_json::{Value, json};
 
@@ -97,9 +100,9 @@ mod bridged {
             answer.get("subject").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| Error::other("setPassword: the harness answered no subject"))
         }
 
-        async fn check_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<Option<String>, Error> {
+        async fn check_password(&self, portal: &PortalSignIn, email: &str, password: &str) -> Result<Option<CheckedSession>, Error> {
             let answer = self.ask("checkPassword", vec![portal_json(portal), json!(email), json!(password)]).await?;
-            Ok(answer.as_str().map(str::to_owned))
+            Ok(answer.as_str().map(|subject| CheckedSession { id: email.to_owned(), token: String::new(), user_id: subject.to_owned() }))
         }
 
         async fn end_sessions(&self, account_id: &str, subject: &str) -> Result<(), Error> {
@@ -110,11 +113,12 @@ mod bridged {
             true
         }
 
-        async fn finish_sign_in(&self, portal: &PortalSignIn, auth_request: &str, email: &str, proof_link: bool) -> Result<Option<String>, Error> {
-            let mut args = vec![portal_json(portal), json!(auth_request), json!(email)];
-            if proof_link {
-                args.push(json!("link"));
-            }
+        async fn finish_sign_in(&self, portal: &PortalSignIn, auth_request: &str, proof: SignInProof<'_>) -> Result<Option<String>, Error> {
+            let (email, how) = match proof {
+                SignInProof::Checked(session) => (session.id.as_str(), None),
+                SignInProof::Link(email) => (email, Some("link")),
+            };
+            let args = [portal_json(portal), json!(auth_request), json!(email)].into_iter().chain(how.map(|how| json!(how))).collect();
             let answer = self.ask("finishSignIn", args).await?;
             Ok(answer.get("callbackUrl").and_then(Value::as_str).map(str::to_owned))
         }

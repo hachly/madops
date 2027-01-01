@@ -16,6 +16,7 @@ use madops_base::record::filter::{FilterEnvOptions, QueryOptions, Reader, filter
 use madops_base::record::state::find_records;
 use madops_base::seams::code_runtime::{AskPerson, CallToolError, CodeRun, CodeRunResult, CodeRuntime, ToolFailure, hold_code_reach};
 use madops_base::shared::wallet_stopped;
+use madops_base::tenant::is_internal_agent;
 use madops_base::tool::{ActionClass, HeldReservation, ReserveRequest};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ pub fn code_run_cost(metered_ms: i64) -> i64 {
     }
 }
 
-static UUIDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("uuids"));
+pub static UUIDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("uuids"));
 
 const CREDENTIAL_PURPOSE: &str = "workflows.credential";
 
@@ -122,6 +123,7 @@ pub struct CodeOptions {
     pub only_record: Option<Option<String>>,
     pub record: Option<(String, Place)>,
     pub ask: Option<AskPerson>,
+    pub for_agent: bool,
 }
 
 pub async fn run_code_step(ctx: &Ctx, scope: &Scope, step: &Value, inputs: Obj, options: CodeOptions) -> Result<CodeOutcome, Error> {
@@ -135,6 +137,8 @@ pub async fn run_code_step(ctx: &Ctx, scope: &Scope, step: &Value, inputs: Obj, 
     let db = ctx.db()?;
     let values = open_secrets(db, scope, step).await?;
     let testing = options.only_record.is_some();
+    let for_agent = options.for_agent;
+    let by_agent = is_internal_agent(ctx.tenant.principal.kind);
     let chosen = options.only_record.clone().flatten();
     let held = ctx.services.reserve(ReserveRequest { item: CODE_USAGE_ITEM.to_owned(), units: runtime.max_metered_ms(None) as f64, sub_account_id: None, hold_days: None }).await?;
     if let Some(HeldReservation::Refused { reason, sub_account_id, .. }) = &held {
@@ -171,10 +175,11 @@ pub async fn run_code_step(ctx: &Ctx, scope: &Scope, step: &Value, inputs: Obj, 
                                 return Err(CallToolError::Failure(ToolFailure::new("cancelled", "The code run ended before this tool call started.")));
                             }
                             let why = if name == "workflows.code.run" { Some("workflows.code.run is not available to code: a code step cannot run another code step.".to_owned()) } else { closed_tool_reason(&name) };
+                            let why = why.or_else(|| for_agent.then(|| "A tool an agent uses can't call our tools from code.".to_owned()));
                             if let Some(why) = why {
                                 return Err(CallToolError::Failure(ToolFailure::new("forbidden", why)));
                             }
-                            if let Some(not_here) = outside_test(testing, chosen.as_ref().as_deref(), &name, &input) {
+                            if let Some(not_here) = outside_test(testing, by_agent, chosen.as_ref().as_deref(), &name, &input) {
                                 return Err(CallToolError::Failure(ToolFailure::new("forbidden", not_here)));
                             }
                             let result = tools.call_with(&name, input, NestedCallOptions { as_own_action: true, ..NestedCallOptions::default() }).await?;
@@ -218,7 +223,7 @@ pub async fn run_code_step(ctx: &Ctx, scope: &Scope, step: &Value, inputs: Obj, 
     Ok(CodeOutcome { run, cost: if first.as_ref() == Some(&ours) { Some(ours) } else { None } })
 }
 
-fn outside_test(testing: bool, chosen: Option<&str>, name: &str, input: &Value) -> Option<String> {
+fn outside_test(testing: bool, by_agent: bool, chosen: Option<&str>, name: &str, input: &Value) -> Option<String> {
     if !testing {
         return None;
     }
@@ -226,6 +231,9 @@ fn outside_test(testing: bool, chosen: Option<&str>, name: &str, input: &Value) 
     let tool = tools.iter().find(|t| t.name == name)?;
     if tool.action_class == ActionClass::Read {
         return None;
+    }
+    if by_agent {
+        return Some(format!("In an agent's test, code only reads: {name} could reach a customer, so the test does not run it."));
     }
     let text = madops_base::json::stringify(input);
     let mut ids: Vec<String> = Vec::new();

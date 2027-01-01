@@ -5,6 +5,8 @@
 use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::js::truthy;
+use madops_base::record::{CONTACT_NEWS, MEMBER_WROTE, PAYMENT_FAILED};
+use madops_base::shared::phone::display_phones;
 use serde_json::{Map, Value, json};
 
 use crate::settings::read_setting;
@@ -12,7 +14,10 @@ use crate::store::{FindOptions, find};
 use crate::util::derived_id;
 
 pub const SITE_REVIEW: &str = "site.review";
-pub const NOTIFICATION_KINDS: [&str; 8] = ["message.new", "record.assigned", "record.changed", "booking.new", "task.due", "mention", "workflow", "grant.revoked"];
+pub const WAITING: &str = "conversation.waiting";
+pub const NOBODY_ANSWERED: &str = "Nobody has answered ";
+pub const RECORD_CHANGED: &str = "record.changed";
+pub const NOTIFICATION_KINDS: [&str; 12] = ["message.new", WAITING, "record.assigned", RECORD_CHANGED, "booking.new", CONTACT_NEWS, PAYMENT_FAILED, MEMBER_WROTE, "task.due", "mention", "workflow", "grant.revoked"];
 
 pub const CHOICES_KIND: &str = "notification-choices";
 pub const DEFAULTS_KEY: &str = "notifications.defaults";
@@ -26,7 +31,7 @@ impl Choice {
         let mut out = Map::new();
         out.insert("kind".into(), json!(kind));
         for way in WAYS {
-            out.insert(way.into(), Value::Bool(true));
+            out.insert(way.into(), Value::Bool(way == "inApp" || !matches!(kind, CONTACT_NEWS | MEMBER_WROTE)));
         }
         Self(out)
     }
@@ -41,10 +46,6 @@ impl Choice {
 
     pub fn kind(&self) -> Option<&str> {
         self.0.get("kind").and_then(Value::as_str)
-    }
-
-    pub fn to_json(&self) -> Value {
-        Value::Object(self.0.clone())
     }
 }
 
@@ -95,10 +96,6 @@ pub async fn defaults_in(db: &Db, account_id: &str, sub_account_id: Option<&str>
         .collect())
 }
 
-pub async fn choices_of(db: &Db, account_id: &str, sub_account_id: Option<&str>, user_id: &str) -> Result<Vec<(Choice, bool)>, Error> {
-    choices_for_realm(db, account_id, sub_account_id, user_id, false).await
-}
-
 pub async fn choices_for_realm(db: &Db, account_id: &str, sub_account_id: Option<&str>, user_id: &str, operator: bool) -> Result<Vec<(Choice, bool)>, Error> {
     let defaults = if operator {
         let mut choice = Choice::built_in(SITE_REVIEW);
@@ -147,10 +144,7 @@ fn with_own_choice(choice: Choice, own: bool) -> Choice {
 pub const ABOUT: &str = "{about}";
 
 pub fn titled(title: &str, name: Option<&str>) -> String {
-    if !title.contains(ABOUT) {
-        return title.to_owned();
-    }
-    title
+    let said = title
         .split(ABOUT)
         .enumerate()
         .map(|(n, part)| {
@@ -162,12 +156,14 @@ pub fn titled(title: &str, name: Option<&str>) -> String {
             }
         })
         .collect::<Vec<String>>()
-        .join("")
+        .join("");
+    display_phones(&said)
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipients {
     pub user_ids: Vec<String>,
+    pub others: Vec<String>,
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -178,6 +174,15 @@ pub struct Recipients {
 }
 
 impl Recipients {
+    pub fn as_told(&self, user_id: &str) -> (&str, bool) {
+        let theirs = self.user_ids.iter().any(|id| id == user_id);
+        match (self.kind.as_str(), theirs) {
+            (CONTACT_NEWS, true) => (RECORD_CHANGED, false),
+            (CONTACT_NEWS, false) => (CONTACT_NEWS, false),
+            (kind, theirs) => (kind, !theirs),
+        }
+    }
+
     pub fn bodies_for(&self, user_id: &str) -> (String, Option<String>) {
         match self.by_user.get(user_id) {
             Some(own) => (filled(own.get("body")).unwrap_or("").to_owned(), filled(own.get("body24h")).map(str::to_owned)),
@@ -219,12 +224,13 @@ pub fn recipients_of(type_: &str, data: &Map<String, Value>, record_id: Option<&
             Value::Object(map) => map.clone(),
             _ => Map::new(),
         };
-        let user_ids = strings_in(spec.get("userIds"));
-        if user_ids.is_empty() {
+        let (user_ids, others) = (strings_in(spec.get("userIds")), strings_in(spec.get("others")));
+        if user_ids.is_empty() && others.is_empty() && !spec.contains_key("module") {
             return None;
         }
         return Some(Recipients {
             user_ids,
+            others,
             kind: text(spec.get("kind"), "record.changed"),
             title: text(spec.get("title"), untitled(type_)),
             body: text(spec.get("body"), ""),
@@ -247,10 +253,11 @@ pub fn recipients_of(type_: &str, data: &Map<String, Value>, record_id: Option<&
             _ => record_id.map(str::to_owned),
         };
         return Some(if type_ == "tasks.assigned" {
-            Recipients { user_ids, kind: "record.assigned".into(), title: format!("You were assigned {ABOUT}"), body: String::new(), body24h: None, by_user: Map::new(), record_id: task_id, record_kind: Some("task".into()) }
+            Recipients { user_ids, others: Vec::new(), kind: "record.assigned".into(), title: format!("You were assigned {ABOUT}"), body: String::new(), body24h: None, by_user: Map::new(), record_id: task_id, record_kind: Some("task".into()) }
         } else {
             Recipients {
                 user_ids,
+                others: Vec::new(),
                 kind: "record.changed".into(),
                 title: format!("{ABOUT} can start now"),
                 body: String::new(),
@@ -264,6 +271,7 @@ pub fn recipients_of(type_: &str, data: &Map<String, Value>, record_id: Option<&
     let Some(Value::String(user_id)) = data.get("userId") else { return None };
     let one = |kind: &str, title: String| Recipients {
         user_ids: vec![user_id.clone()],
+        others: Vec::new(),
         kind: kind.into(),
         title,
         body: String::new(),

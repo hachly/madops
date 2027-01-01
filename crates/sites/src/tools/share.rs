@@ -22,16 +22,19 @@ use madops_base::{Module, Platform, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::booking_block::own_booking_blocks;
 use crate::deps::{Deps, deps, now_iso, project_out};
-use crate::format::{Files, Problem, STYLE_FILE, TOKEN_NAME, file_kind, styles_of, token_value_problem, write_json};
+use crate::format::{Files, Problem, STYLE_FILE, TOKEN_NAME, UPLOADED, file_kind, styles_of, token_value_problem, write_json};
 use crate::forms::definition::FORM_KINDS;
 use crate::new_project::{NewProject, brand_styles, insert_new_project};
 use crate::save::{SaveOptions, checked, refuse};
 use crate::schemas::project;
 use crate::starters::{TEMPLATES, start_files, template as find_template};
-use crate::store::{LoadOptions, MODULE, ProjectRow, require_project};
+use crate::store::{LoadOptions, MODULE, ProjectRow, require_project, start_settings};
 use crate::tools::editor::LimitedObject;
 use crate::tools::forms::{copied_draft, copied_draft_schema, copy_form};
+use crate::tools::publish::{copy_upload, upload_of};
+use crate::visitors::consent::{MODES, REGIONS, own_banner, with_banner};
 
 pub const SHARE_KIND: &str = "sites-share";
 const FORM_TYPES: [&str; 3] = ["form", "survey", "quiz"];
@@ -42,6 +45,7 @@ pub fn work_schema() -> Schema {
         ("type", z::enumeration(&COPYABLE)),
         ("files", z::record(z::string().max(300), z::string())),
         ("forms", z::array(z::object([("id", ID.clone()), ("kind", z::enumeration(&FORM_KINDS)), ("name", z::string().trim().min(1).max(255)), ("draft", copied_draft_schema())])).max(100)),
+        ("banner", z::object([("wording", z::string().max(2000)), ("regions", z::partial_record(z::enumeration(&REGIONS), z::enumeration(&MODES)))]).optional().describe("The cookie banner the Site was given; left out where nobody set one.")),
     ])
 }
 
@@ -182,9 +186,12 @@ pub struct WorkOf {
     pub forms: Vec<CopiedForm>,
 }
 
-pub async fn work_of(db: &Db, place: &Place, row: &ProjectRow) -> Result<Option<WorkOf>, Error> {
+pub async fn work_of(ctx: &Ctx, db: &Db, place: &Place, row: &ProjectRow) -> Result<Option<WorkOf>, Error> {
     let Some(type_) = COPYABLE.into_iter().find(|t| *t == row.type_) else { return Ok(None) };
-    let files: Files = row.files.iter().filter(|(path, _)| file_kind(path).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut files: Files = row.files.iter().filter(|(path, _)| file_kind(path).is_some()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    if let Some(raw) = row.files.get(UPLOADED).and_then(Value::as_str) {
+        files.insert(UPLOADED.into(), Value::String(stringify(&upload_of(ctx, &*deps(ctx)?, raw).await?)));
+    }
     let placed = rows(
         db,
         "SELECT f.id, f.kind, f.name, f.draft FROM sites_forms f
@@ -199,7 +206,8 @@ pub async fn work_of(db: &Db, place: &Place, row: &ProjectRow) -> Result<Option<
 }
 
 pub async fn copied_work(ctx: &Ctx, db: &Db, place: &Place, files: &Files, forms: &[CopiedForm], brand: &JsonObject) -> Result<(Files, Vec<String>), Error> {
-    let (mut files, warnings) = copied_files(files, brand);
+    let (mut files, mut warnings) = copied_files(files, brand);
+    warnings.extend(own_booking_blocks(ctx, &mut files).await?);
     for form in forms {
         let made = copy_form(ctx, db, place, &form.kind, &form.name, &form.draft).await?;
         files = files
@@ -248,8 +256,11 @@ pub async fn copied_work_of(ctx: &Ctx, db: &Db, place: &Place, site: Option<&Val
     if work_type != type_ {
         return Err(refuse(&[Problem::new("type", format!("That template is a {work_type}, not a {type_}: pass type {work_type}."))]));
     }
-    let brand = brand_styles(ctx).await?;
     let files = work["files"].as_object().cloned().unwrap_or_default();
+    if files.contains_key(UPLOADED) {
+        return Ok((work_type, files, Vec::new()));
+    }
+    let brand = brand_styles(ctx).await?;
     let (files, warnings) = copied_work(ctx, db, place, &files, &forms_of(&work["forms"]), &brand).await?;
     Ok((work_type, files, warnings))
 }
@@ -326,18 +337,21 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let brand = brand_styles(&ctx).await?;
     let id = new_id();
-    let keep = async |name: &str, type_: &str, files: &Files, origin: Value| -> Result<Value, Error> {
+    let keep = async |name: &str, type_: &str, files: &Files, origin: Value, banner: Option<&Value>| -> Result<Value, Error> {
         checked(&all.renderer, files, None).await?;
         match &target {
             None => {
                 insert_new_project(&ctx, db, &place, &id, NewProject { name, type_, origin }, files, &now).await?;
+                if let Some(settings) = with_banner(&Value::Null, banner, &now) {
+                    start_settings(db, &place, &id, &settings).await?;
+                }
                 project_out(&all, &require_project(db, &place, &id, &now, LoadOptions::default()).await?).await
             }
             Some(target) => {
                 if type_ != target.type_ {
                     return Err(refuse(&[Problem::new("into", format!("This is a {type_}; it goes only into a {type_}, and '{}' is a {}.", target.name, target.type_))]));
                 }
-                let saved = crate::save::save_files(&ctx, &all.renderer, db, &place, target, files, &now, SaveOptions { summary: "Copied in".into(), ..SaveOptions::default() }).await?;
+                let saved = crate::save::save_files(&ctx, &all.renderer, db, &place, target, files, &now, SaveOptions { summary: "Copied in".into(), settings: with_banner(&target.settings, banner, &now), ..SaveOptions::default() }).await?;
                 project_out(&all, &saved).await
             }
         }
@@ -346,13 +360,13 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let Some(from) = find_template(template_id) else { return Err(not_found().into()) };
         let name = name_given.unwrap_or(from.name);
         let project_id = target.as_ref().map_or(id.as_str(), |t| t.id.as_str());
-        let pages = crate::tools::projects::template_start(&ctx, from, name).await?;
+        let pages = crate::tools::projects::template_start(&ctx, from).await?;
         let files = start_files(from.type_, name, project_id, &brand, Some(from), &[], Some(pages));
-        return keep(name, from.type_, &files, json!({ "kind": "template", "template": from.id })).await;
+        return keep(name, from.type_, &files, json!({ "kind": "template", "template": from.id }), None).await;
     }
-    let (work_name, work_type, work_files, forms) = if let Some(definition) = definition {
+    let (work_name, work_type, work_files, forms, banner) = if let Some(definition) = definition {
         let name = name_given.map(str::to_owned).or_else(|| target.as_ref().map(|t| t.name.clone())).unwrap_or_else(|| "Copy".to_owned());
-        (name, definition["type"].as_str().unwrap_or("").to_owned(), definition["files"].as_object().cloned().unwrap_or_default(), forms_of(&definition["forms"]))
+        (name, definition["type"].as_str().unwrap_or("").to_owned(), definition["files"].as_object().cloned().unwrap_or_default(), forms_of(&definition["forms"]), definition.get("banner").cloned())
     } else {
         let opened = one(db, "SELECT public.sites_share_open($1) AS shared", params![share_token_given.unwrap_or("")]).await?;
         let shared = opened.map(|r| r.value("shared")).unwrap_or(Value::Null);
@@ -376,10 +390,13 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return project_out(&all, &require_project(db, &place, &made.project_id, &now, LoadOptions::default()).await?).await;
         }
         let name = name_given.map(str::to_owned).unwrap_or_else(|| shared_name.as_str().unwrap_or("").to_owned());
-        (name, shared_type, shared_files.as_object().cloned().unwrap_or_default(), forms)
+        (name, shared_type, shared_files.as_object().cloned().unwrap_or_default(), forms, shared.get("banner").cloned())
     };
+    if let Some(raw) = work_files.get(UPLOADED).and_then(Value::as_str) {
+        return project_out(&all, &copy_upload(&ctx, &all, raw, target.as_ref(), &work_name, banner.as_ref()).await?).await;
+    }
     let (files, warnings) = copied_work(&ctx, db, &place, &work_files, &forms, &brand).await?;
-    let made = keep(&work_name, &work_type, &files, json!({ "kind": "copy" })).await?;
+    let made = keep(&work_name, &work_type, &files, json!({ "kind": "copy" }), banner.as_ref()).await?;
     if warnings.is_empty() {
         return Ok(made);
     }
@@ -392,14 +409,18 @@ async fn export(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let row = require_project(db, &place, input["id"].as_str().unwrap_or(""), &now_iso(&ctx), LoadOptions::default()).await?;
-    let Some(work) = work_of(db, &place, &row).await? else { return Err(not_found().into()) };
+    let Some(work) = work_of(&ctx, db, &place, &row).await? else { return Err(not_found().into()) };
     let forms: Vec<Value> = work.forms.iter().map(|f| json!({ "id": f.id, "kind": f.kind, "name": f.name, "draft": f.draft })).collect();
-    Ok(json!({ "name": row.name, "type": work.type_, "files": work.files, "forms": forms }))
+    let mut out = json!({ "name": row.name, "type": work.type_, "files": work.files, "forms": forms });
+    if let Some(banner) = own_banner(&row.settings) {
+        out["banner"] = banner;
+    }
+    Ok(out)
 }
 
 static COPY_DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Makes this Sub-account's own draft from a template of the library (templateId: {}; sites.templates.list) or from a share link (shareToken, the end of the link sites.projects.share gave), in the Brand's styles. A share link copies the pages, components, styles and the forms the pages place (each a new form here, with no submissions, recipients, payment account or theme of the source's), never a domain, analytics or a secret. A definition (what sites.projects.export answers, as a Snapshot carries it) is copied the same way. With into, the copy goes into an existing website, funnel, store, webinar or blog of this place as its next draft version, which keeps its id, domain and what it publishes until it is published again. Later changes to the source never reach the copy.",
+        "Makes this Sub-account's own draft from a template of the library (templateId: {}; sites.templates.list) or from a share link (shareToken, the end of the link sites.projects.share gave), in the Brand's styles. A share link copies the pages, components, styles, cookie banner and the forms the pages place (each a new form here, with no submissions, recipients, payment account or theme of the source's), never a domain, analytics or a secret. A definition (what sites.projects.export answers, as a Snapshot carries it) is copied the same way. With into, the copy goes into an existing website, funnel, store, webinar or blog of this place as its next draft version, which keeps its id, domain and what it publishes until it is published again; a cookie banner that comes along shows at once. Later changes to the source never reach the copy.",
         TEMPLATES.iter().map(|t| t.id).collect::<Vec<_>>().join(", ")
     )
 });
@@ -413,7 +434,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.projects.share",
             title: "Share a project by link",
-            description: "Switches a project's share link on or off. Anyone who may create in Sites, in any Sub-account, copies the project's pages, components, styles and the forms it places through the link (sites.projects.copy with shareToken), never its domain, submissions, analytics or secrets. A link switched off no longer works; switching it on again gives a new one. The link (url and token) is answered only to a person whose Role may edit in Sites; anyone else, and code, gets null there.",
+            description: "Switches a project's share link on or off. Anyone who may create in Sites, in any Sub-account, copies the project's pages, components, styles, cookie banner and the forms it places through the link (sites.projects.copy with shareToken), never its domain, submissions, analytics or secrets. A link switched off no longer works; switching it on again gives a new one. The link (url and token) is answered only to a person whose Role may edit in Sites; anyone else, and code, gets null there.",
             input: z::object([("id", ID.clone()), ("on", z::boolean())]),
             output: share_link(),
             tables: vec!["sites_shares"],
@@ -443,7 +464,7 @@ pub fn tools() -> Vec<Tool> {
             description: COPY_DESCRIPTION.as_str(),
             input: z::object([
                 ("templateId", z::string().max(100).optional()),
-                ("shareToken", z::string().max(200).optional()),
+                ("shareToken", bearer_text(z::string().max(200)).optional()),
                 ("definition", work_schema().optional()),
                 ("name", z::string().trim().min(1).max(255).optional()),
                 ("into", ID.clone().optional()),
@@ -453,7 +474,7 @@ pub fn tools() -> Vec<Tool> {
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Create },
             needs: vec![ToolNeed { action: RoleAction::Edit, module: None, for_: "replacing a project's draft (into)", when: Some(Arc::new(|input: &Value| input.get("into").is_some())) }],
-            includes: vec!["brands.theme.get", "custom-fields.list", "sending-businesses.list", ACCOUNT_PLAN_LIMIT, "clients.get", "sites.forms.create"],
+            includes: vec!["brands.theme.get", "custom-fields.list", "sending-businesses.list", ACCOUNT_PLAN_LIMIT, "sites.forms.create", "calendars.list"],
             examples: vec![json!({ "templateId": "local-business", "name": "Acme home" })],
             handler: handler(copy),
             ..Tool::default()
@@ -461,7 +482,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.projects.export",
             title: "Read a project's work to copy it",
-            description: "A website's, funnel's, store's, webinar's or blog's work as a copy takes it: its files (pages, components, styles, translations, assets and its settings file, its own code as written) and the forms its pages place, as drafts with nobody to notify or email and no payment account or theme; never its domain, submissions, analytics, tracking key, secrets or share link. sites.projects.copy takes it back as a definition, here or in another place. A form, survey or quiz is not exported this way.",
+            description: "A website's, funnel's, store's, webinar's or blog's work as a copy takes it: its files (pages, components, styles, translations, assets and its settings file, its own code as written; an uploaded Site's are under static.upload, as sites.projects.upload takes them), the cookie banner it was given and the forms its pages place, as drafts with nobody to notify or email and no payment account or theme; never its domain, submissions, analytics, tracking key, secrets or share link. sites.projects.copy takes it back as a definition, here or in another place. A form, survey or quiz is not exported this way.",
             input: z::object([("id", ID.clone())]),
             output: work_schema().extend([("name", z::string())]),
             action_class: ActionClass::Read,

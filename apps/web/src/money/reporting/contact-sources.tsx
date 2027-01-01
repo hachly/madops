@@ -12,7 +12,7 @@ import { IfMay } from '../../shared/may.tsx';
 
 type Touch = ToolOutput<'attribution.get'>['touches'][number];
 
-const WAYS = new Set(['visit', 'form', 'calendar', 'call', 'chat', 'manual', 'api', 'import']);
+const WAYS = new Set(['visit', 'form', 'calendar', 'call', 'chat', 'message', 'payment', 'manual', 'api', 'import', 'unknown']);
 
 export function ContactSourcesCard({ recordId }: { recordId: string; subAccountId: string }) {
   return (
@@ -98,7 +98,7 @@ function TouchFields({ touch }: { touch: Touch }) {
           <span className="max-w-full truncate text-body text-text" data-testid="contact-sources-source">
             {sourceText(touch.source)}
           </span>
-          {touch.source !== touch.via ? <Badge data-testid="contact-sources-way">{t(`money.sources.way.${touch.via}` as MessageKey)}</Badge> : null}
+          {touch.via && touch.source !== touch.via ? <Badge data-testid="contact-sources-way">{t(`money.sources.way.${touch.via}` as MessageKey)}</Badge> : null}
         </span>
       </FieldRow>
       <FieldRow label={t('money.sources.when')}>
@@ -142,7 +142,7 @@ function TouchList({ touches }: { touches: readonly Touch[] }) {
         <li key={`${touch.at}:${String(i)}`} className="flex flex-col gap-0.5 border-b border-border py-2 last:border-b-0" data-testid="contact-sources-touch">
           <span className="flex min-w-0 items-center justify-between gap-2">
             <span className="truncate text-body text-text">{sourceText(touch.source)}</span>
-            <Badge>{t(`money.sources.way.${touch.via}` as MessageKey)}</Badge>
+            {touch.via ? <Badge>{t(`money.sources.way.${touch.via}` as MessageKey)}</Badge> : null}
           </span>
           <span className="text-small tabular-nums text-text-muted">{format.dateTime(new Date(touch.at))}</span>
           {touch.page ? (

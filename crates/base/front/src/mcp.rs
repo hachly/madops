@@ -15,17 +15,17 @@ use madops_base_core::staff_mcp::READS;
 use madops_base_core::tenant::{PrincipalKind, TenantContext};
 use madops_base_core::tool::{ActionClass, Surface, Tool, ToolScope};
 use madops_base_identity::{Authenticate, Authenticated, SignedIn};
-use madops_base_kit::{app_link, fix_page, search_tools, wallet_top_up_page};
+use madops_base_kit::{app_link, search_tools, wallet_top_up_page};
 use madops_base_runtime::hidden::{hidden_from, offered_to};
 use madops_base_runtime::{CallOptions, Runtime};
 use madops_base_schema::{PART_OF_REFUSED, names_part_of};
-use madops_base_shared::{topping_up_fixes, wallet_reason_in};
+use madops_base_shared::{on_agency, topping_up_fixes};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::Incoming;
 use crate::chatgpt::on_chatgpt;
-use crate::code_mode::{CODE_MODE_INSTRUCTIONS, Catalogue, RunGate, ScriptAnswer, ScriptHost, assistant_schema, catalogue_of, code_mode_tools, code_of, run_script, run_search, run_tenant, runs_in, script_path};
+use crate::code_mode::{CODE_MODE_INSTRUCTIONS, Catalogue, RunGate, ScriptAnswer, ScriptHost, assistant_schema, catalogue_of, code_mode_tools, code_of, core_calls, run_script, run_search, run_tenant, runs_in};
 use crate::log::{js_space, js_trim};
 use crate::mcp_shape::{
     CSV_EXPIRY, DEFAULT_LIMIT, Described, LIST_TEXT_CHARS, RESULT_CHARS, also_needs, approval_of, clip_list_texts, compact_schema, csv_page, deletes, fit_result, fit_schema, mcp_name, mcp_names_in, mcp_names_in_schema, pages_csv, param_summary, short_text,
@@ -513,16 +513,15 @@ fn input_of(input: Option<&Value>) -> Value {
     }
 }
 
-pub const MCP_INSTRUCTIONS: &str = "This server works in a CRM: contacts, conversations, opportunities, calendars, tasks and invoices, kept per Sub-account (one business). Each call acts in one Sub-account. If this connection covers several, pass sub_account (an id or exact name) on each call that works in one, or \"all\" for a read across every one; call session_get when unsure what it covers. Search or list before you get or change something, and never guess ids: use the ids results give. Lists answer 25 at a time; pass cursor for the next page. For a question about how the app works or who may do something, call help_search. The listed tools cover common work. For anything else, call actions_search, then actions_run_read for a read or actions_run_write for a change. Send an operation_id with each change, and the same one when you retry it. Writes that send messages or charge money may ask a person first: tell the user, and call again with the approval_id once they decide.";
+const INSTRUCTIONS: &str = "This server works in a CRM: contacts, conversations, opportunities, calendars, tasks and invoices, kept per Sub-account (one business). Each call acts in one Sub-account. If this connection covers several, pass sub_account (an id or exact name) on each call that works in one, or \"all\" for a read across every one; call session_get when unsure what it covers. Search or list before you get or change something, and never guess ids: use the ids results give. Lists answer 25 at a time; pass cursor for the next page. For a question about how the app works or who may do something, call help_search.";
+const LISTED_TOOLS: &str = "The listed tools cover common work. For anything else, call actions_search, then actions_run_read for a read or actions_run_write for a change.";
+const CHANGES: &str = "Send an operation_id with each change, and the same one when you retry it. Writes that send messages or charge money may ask a person first: tell the user, and call again with the approval_id once they decide.";
 
 fn instructions_for(surface: McpSurface) -> String {
     match surface {
         McpSurface::Code => CODE_MODE_INSTRUCTIONS.to_owned(),
-        McpSurface::Lean => MCP_INSTRUCTIONS.to_owned(),
-        McpSurface::Chatgpt => {
-            let pattern = Regex::new(r" The listed tools cover common work\.[^.]*\.").expect("chatgpt pattern");
-            pattern.replacen(MCP_INSTRUCTIONS, 1, "").into_owned()
-        }
+        McpSurface::Lean => [INSTRUCTIONS, LISTED_TOOLS, CHANGES].join(" "),
+        McpSurface::Chatgpt => [INSTRUCTIONS, CHANGES].join(" "),
     }
 }
 
@@ -619,7 +618,7 @@ impl Mcp {
                 let host = madops_base_identity::request::js_host(&request.url);
                 let error = match other {
                     SignedIn::KeyEnded(why) => madops_base_core::error::key_ended(why).body(),
-                    _ => json!({ "code": "unauthenticated", "message": "Sign in again." }),
+                    _ => madops_base_core::error::unauthenticated().body(),
                 };
                 let mut reply = Reply::default();
                 reply.header("WWW-Authenticate", format!("Bearer resource_metadata=\"https://{host}/.well-known/oauth-protected-resource/mcp\""));
@@ -690,16 +689,8 @@ impl Mcp {
                 let listed: Vec<String> = self.runtime.registry().tools().iter().filter(|tool| if chatgpt { on_chatgpt(tool) } else { tool.mcp_core }).map(|tool| tool.name.to_owned()).collect();
                 let may = self.may_call_here(&auth, &listed).await?;
                 let tools = if surface == McpSurface::Code {
-                    let mut calls: Vec<String> = self
-                        .runtime
-                        .registry()
-                        .tools()
-                        .iter()
-                        .filter(|tool| tool.mcp_core && offered_to(tool, kind, Surface::Mcp) && may.as_ref().is_none_or(|may| may.contains(tool.name)))
-                        .map(|tool| format!("{}()", script_path(tool.name)))
-                        .collect();
-                    calls.sort();
-                    code_mode_tools(&calls)
+                    let offered = self.runtime.registry().tools().iter().filter(|tool| offered_to(tool, kind, Surface::Mcp) && may.as_ref().is_none_or(|may| may.contains(tool.name)));
+                    code_mode_tools(&core_calls(offered))
                 } else {
                     Value::Array(self.mcp_tool_list(kind, Self::placing_of(&auth), may.as_ref(), chatgpt))
                 };
@@ -831,19 +822,17 @@ impl Mcp {
     }
 
     async fn wallet_next(&self, error: ToolError, tenant: &TenantContext, surface: McpSurface) -> Result<ToolError, Error> {
-        if error.code != ErrorCode::QuotaExceeded || error.retry_after_seconds().is_some() || error.next.is_some() || !topping_up_fixes(&error.message) {
-            return Ok(error);
-        }
+        let Some(reason) = error.reason.clone().filter(|reason| error.next.is_none() && topping_up_fixes(reason)) else { return Ok(error) };
         if surface == McpSurface::Chatgpt {
             return Ok(error.with_next("Nothing was done. Tell the user it did not happen and why."));
         }
+        if on_agency(&error.message) {
+            return Ok(error.with_next("Nothing was done or charged. Tell the user, and call again once the agency has them running."));
+        }
         let theme = self.read_as(tenant.clone(), "brands.theme.get", json!({})).await;
         let host = theme.as_ref().and_then(|theme| theme.get("appHost")).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let client = if wallet_reason_in(&error.message) == Some("client_wallet_empty") { tenant.sub_account_id.clone() } else { None };
-        let page = match &client {
-            None => wallet_top_up_page(None),
-            Some(client) => fix_page(Some(client), "wallet?topUp=1&clientWallet=true"),
-        };
+        let client = if reason == "client_wallet_empty" { tenant.sub_account_id.clone() } else { None };
+        let page = wallet_top_up_page(client.as_deref());
         let at = if host.is_empty() { " in the app".to_owned() } else { format!(" at {}", app_link(&host, &page)?) };
         Ok(error.with_next(format!("Nothing was done or charged. Tell the user to top up the Wallet{at}, or to ask whoever manages billing, then call again.")))
     }
@@ -1047,6 +1036,7 @@ impl Mcp {
         options.operation_id = args.get("operation_id").cloned();
         options.read_export_page = offset.is_some();
         options.approval_id = args.get("approval_id").and_then(Value::as_str).map(str::to_owned);
+        let by_name = ["kinds", "names"].iter().any(|key| input.get(key).is_some_and(|v| !v.is_null()));
         let done = self.run(tool.name, Self::with_limit(tool, input), options).await;
         match done {
             CallResult::Err(error) => {
@@ -1070,7 +1060,7 @@ impl Mcp {
                         Some(Place { id: place.id, name })
                     }
                 };
-                Ok(from_call_result(data, operation, place, LISTS.is_match(tool.name), pages_csv(tool), offset))
+                Ok(from_call_result(data, operation, place, LISTS.is_match(tool.name) && !by_name, pages_csv(tool), offset))
             }
         }
     }
@@ -1091,6 +1081,7 @@ impl Mcp {
         let mut options = CallOptions::new(auth.tenant.clone(), Surface::Mcp);
         options.operation_id = args.get("operation_id").cloned();
         options.approval_id = args.get("approval_id").and_then(Value::as_str).map(str::to_owned);
+        options.run_approvals = args.get("run_approvals").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         options.read_export_page = offset.is_some();
         let done = self.run(tool.name, input, options).await;
         let (data, operation) = match done {

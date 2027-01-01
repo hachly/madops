@@ -8,9 +8,12 @@ use std::sync::LazyLock;
 use madops_base::context::Ctx;
 use madops_base::db::{Db, Param, database_now};
 use madops_base::error::Error;
+use madops_base::front::erasing::{CALL_RECORDINGS, is_on};
 use madops_base::json::{iso_ms, js_cmp};
-use madops_base::kit::mask_app_links;
-use madops_base::record::hooks::{RecordMerge, seen_ids, sight_of};
+use madops_base::kit::{hide_secrets, hide_secrets_in, with_code};
+use madops_base::record::access::contact_sight;
+use madops_base::record::hooks::{MergeCheck, RecordMerge, seen_ids, sight_of};
+use madops_base::record::merge::unopened;
 use madops_base::record::state::{Taken, find_records, hold_records, lock_records, take_again};
 use madops_base::record::{Place, acting_user, db_of, iso, not_found};
 use madops_base::seams::engine::awaiting_provider;
@@ -18,20 +21,20 @@ use madops_base::shared::{
     HIDDEN_ADDRESS, HiddenAddresses, hidden_addresses, normalise_email, without_addresses,
     without_copy_addresses,
 };
+use madops_base::shared::words::in_every_language;
 use madops_base::tenant::{Principal, PrincipalKind};
 use madops_base::visibility::RecordVisibility;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::rules_of;
-use crate::fold::{fold_into, foldable, hand_over};
-use crate::objects::{CONVERSATION, MESSAGE, log_object};
+use crate::fold::{fold_into, foldable};
+use crate::moving::hand_over_all;
+use crate::objects::{CONVERSATION, MESSAGE, change_object, log_object, set_of};
 use crate::schemas::{MESSAGE_STATUSES, SHARED_KINDS};
-use crate::util::{
-    Row, arr, get, id_of, int, iso_value, js, ms, ms_of, one_of, opt_str, place_params, rows_of, s,
-    str_of, strings, truthy, unique,
-};
-use crate::waiting::{DUE_SOON_MINUTES_SQL, OVERDUE_MINUTES_SQL, WAITING_SINCE_SQL};
+use crate::util::{Row, arr, get, id_of, int, iso_value, js, ms, one_of, opt_str, place_params, rows_of, s, str_of, strings, text, truthy, unique};
+use crate::waiting::{ASK_SQL, DUE_SOON_MINUTES_SQL, OVERDUE_MINUTES_SQL, REPLY_SQL, UNANSWERED_SINCE_SQL, WAITING_SINCE_SQL, answers, lost, lost_sql};
+use crate::webhooks::clip;
 
 pub const MODULE: &str = "conversations";
 pub const TICKETS: &str = "tickets";
@@ -89,6 +92,13 @@ pub async fn seen_contacts(
     Ok(seen_ids(ctx, place, &live).await?.into_iter().collect())
 }
 
+pub fn ticket_shares(message: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM tickets st JOIN records sr ON sr.sub_account_id = st.sub_account_id AND sr.account_id = st.account_id AND sr.id = st.id AND sr.deleted_at IS NULL
+      WHERE st.sub_account_id = {message}.sub_account_id AND st.account_id = {message}.account_id AND st.conversation_id = {message}.conversation_id AND {message}.mailbox_id = ANY (st.mailbox_ids)"
+    )
+}
+
 pub async fn message_sight_sql(
     ctx: &Ctx,
     place: &Place,
@@ -99,7 +109,12 @@ pub async fn message_sight_sql(
         return Ok("TRUE".to_owned());
     };
     let mut add = |value: Value| push(params, Param::from_value(&value));
-    Ok(format!("({})", where_(&mut add)))
+    let own = where_(&mut add);
+    let Some(me) = acting_user(&ctx.tenant) else {
+        return Ok(format!("({own})"));
+    };
+    let me = add(json!(me));
+    Ok(format!("({own} OR {} AND st.assignee_id = {me}))", ticket_shares("m")))
 }
 
 pub async fn everyone_sight_sql(
@@ -200,7 +215,7 @@ pub async fn synced_seen(
     Ok(out)
 }
 
-async fn seen_message_ids(
+pub async fn seen_message_ids(
     ctx: &Ctx,
     db: &Db,
     place: &Place,
@@ -230,7 +245,7 @@ pub async fn sees_contact(
         .contains(contact_id))
 }
 
-fn id_params(place: &Place, id: &str) -> Vec<Param> {
+pub fn id_params(place: &Place, id: &str) -> Vec<Param> {
     let mut params = place_params(place);
     params.push(Param::from(id));
     params
@@ -259,6 +274,15 @@ pub async fn visible_conversation(
     Ok(row)
 }
 
+pub async fn conversations_seen(ctx: &Ctx, place: &Place, ids: &[String]) -> Result<HashSet<String>, Error> {
+    let mut params = place_params(place);
+    params.push(arr(ids));
+    let live = visible_sql("c.contact_id", &ctx.visibility, &mut params);
+    let sight = conversation_sight_sql(ctx, place, &mut params).await?;
+    let sql = format!("SELECT c.id FROM conversations c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.id = ANY ($3::uuid[]) AND {live} AND {sight}");
+    Ok(rows_of(db_of(ctx)?, &sql, &params).await?.iter().map(id_of).collect())
+}
+
 pub async fn hold_contact_to_send(
     ctx: &Ctx,
     db: &Db,
@@ -281,6 +305,11 @@ pub async fn hold_contact_to_send(
     Ok(())
 }
 
+pub async fn queue_for_contact(db: &Db, contact_id: &str) -> Result<(), Error> {
+    db.query("SELECT pg_advisory_xact_lock(hashtextextended('conversations.contact:' || $1, 0))", &[Param::from(contact_id)]).await?;
+    Ok(())
+}
+
 pub async fn conversation_under_contact(
     ctx: &Ctx,
     db: &Db,
@@ -297,12 +326,15 @@ pub async fn conversation_under_contact(
                 "contact_id",
             );
             hold_contact_to_send(ctx, db, place, &contact_id).await?;
-            if s(
-                &visible_conversation(ctx, db, place, id, false, false).await?,
-                "contact_id",
-            ) != contact_id
-            {
+            let named = visible_conversation(ctx, db, place, id, false, false).await?;
+            if s(&named, "contact_id") != contact_id {
                 return Ok(Taken::MovedSince);
+            }
+            queue_for_contact(db, &contact_id).await?;
+            if unproven_chat(&named)
+                && let Some(own) = live_conversation_of(db, place, &contact_id, false).await?
+            {
+                lock_conversations(db, place, &[id_of(&named), id_of(&own)]).await?;
             }
             let locked = visible_conversation(ctx, db, place, id, true, false).await?;
             Ok(if s(&locked, "contact_id") == contact_id {
@@ -335,16 +367,30 @@ pub async fn newest_holder(
         .or_else(|| ids.first().cloned()))
 }
 
-pub async fn live_conversation_of(
-    db: &Db,
-    place: &Place,
-    contact_id: &str,
-    lock: bool,
-) -> Result<Option<Row>, Error> {
+pub fn unproven_chat(conversation: &Row) -> bool {
+    !truthy(conversation, "contact_verified") && s(conversation, "channel") == "live-chat"
+}
+
+pub async fn live_conversation_of(db: &Db, place: &Place, contact_id: &str, lock: bool) -> Result<Option<Row>, Error> {
+    newest_conversation_of(db, place, contact_id, lock, "(c.contact_verified OR c.channel <> 'live-chat')").await
+}
+
+pub const NOT_TYPED_KNOWN: &str = "(c.contact_verified OR c.channel <> 'live-chat' OR NOT EXISTS (SELECT 1 FROM channel_handles h
+         JOIN messages m ON m.sub_account_id = h.sub_account_id AND m.account_id = h.account_id AND m.channel_account_id = h.channel_account_id AND m.from_address = h.handle AND m.direction = 'inbound'
+        WHERE h.sub_account_id = $1 AND h.account_id = $2 AND (h.typed_known OR h.contact_id <> c.contact_id) AND m.conversation_id = c.id))";
+
+pub async fn any_conversation_of(db: &Db, place: &Place, contact_id: &str, lock: bool, typed_known: bool) -> Result<Option<Row>, Error> {
+    newest_conversation_of(db, place, contact_id, lock, if typed_known { "TRUE" } else { NOT_TYPED_KNOWN }).await
+}
+
+async fn newest_conversation_of(db: &Db, place: &Place, contact_id: &str, lock: bool, only: &str) -> Result<Option<Row>, Error> {
+    if lock {
+        queue_for_contact(db, contact_id).await?;
+    }
     one_of(
         db,
         &format!(
-            "SELECT * FROM conversations WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND post_id IS NULL AND deleted_at IS NULL
+            "SELECT * FROM conversations c WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND post_id IS NULL AND deleted_at IS NULL AND {only}
        ORDER BY contact_verified DESC, last_activity_at DESC, id DESC LIMIT 1 {}",
             if lock { "FOR UPDATE" } else { "" }
         ),
@@ -451,11 +497,7 @@ pub async fn conversation_for(
     channel_account_id: Option<&str>,
     extra: &ConversationExtra,
 ) -> Result<(Row, bool), Error> {
-    db.query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('conversations.contact:' || $1, 0))",
-        &[Param::from(contact_id)],
-    )
-    .await?;
+    queue_for_contact(db, contact_id).await?;
     let post_id = extra.post_id.as_deref();
     let unproven = match (
         extra.contact_verified,
@@ -472,6 +514,8 @@ pub async fn conversation_for(
             .await?
             .into_iter()
             .next()
+    } else if extra.contact_verified == Some(false) {
+        None
     } else {
         live_conversation_of(db, place, contact_id, true).await?
     };
@@ -537,16 +581,37 @@ pub async fn follow_contact_merge(
     let mut into = locked.iter().find(|r| Some(id_of(r)) == kept && s(r, "contact_id") == merge.kept_id && foldable(r)).cloned();
     let moved: Vec<Row> = locked.into_iter().filter(|r| s(r, "contact_id") == merge.merged_id).collect();
     let now = database_now(db).await?;
-    for row in moved {
-        let after = hand_over(ctx, db, place, &row, &merge.kept_id).await?;
+    let mut moved = hand_over_all(ctx, db, place, &moved, &merge.merged_id, &merge.kept_id, &iso_ms(now)).await?;
+    moved.sort_by_key(id_of);
+    for after in moved {
         if let Some(target) = into.as_ref().filter(|_| foldable(&after)) {
             into = Some(fold_into(ctx, db, place, &after, target, now).await?);
         }
     }
-    let mut params = id_params(place, &merge.merged_id);
-    params.push(Param::from(merge.kept_id.as_str()));
-    db.execute("UPDATE channel_handles SET contact_id = $4 WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3", &params).await?;
     Ok(())
+}
+
+pub async fn check_messages_merge(ctx: &Ctx, place: &Place, merge: &RecordMerge) -> Result<MergeCheck, Error> {
+    let mut check = MergeCheck::default();
+    if merge.kind != "contact" {
+        return Ok(check);
+    }
+    let mut params = id_params(place, &merge.merged_id);
+    let sight = message_sight_sql(ctx, place, &mut params).await?;
+    let found = one_of(
+        db_of(ctx)?,
+        &format!(
+            "SELECT count(*) FILTER (WHERE m.kind NOT IN ('call', 'voicemail')) AS messages, count(*) FILTER (WHERE m.kind IN ('call', 'voicemail')) AS calls FROM messages m
+          WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.contact_id = $3 AND m.deleted_at IS NULL AND {sight}"
+        ),
+        &params,
+    )
+    .await?
+    .unwrap_or_default();
+    for what in ["messages", "calls"] {
+        check.moves.insert(what.to_owned(), int(&found, what));
+    }
+    Ok(check)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -562,6 +627,7 @@ pub struct NewMessage {
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
+    pub code: Option<String>,
     pub subject: Option<String>,
     pub body: String,
     pub html: Option<String>,
@@ -616,7 +682,7 @@ pub async fn insert_message(
     let masks = m.kind == "message";
     let mask = |text: &str| {
         if masks {
-            mask_app_links(text)
+            hide_secrets(text)
         } else {
             text.to_owned()
         }
@@ -625,6 +691,8 @@ pub async fn insert_message(
     let html = m.html.as_deref().map(mask);
     let subject = m.subject.as_deref().map(mask);
     let keeps = masks && m.direction == "outbound" && m.sent_from_here;
+    let sent = |text: &str| with_code(text, m.code.as_deref());
+    let (send_body, send_html) = (sent(&m.body), m.html.as_deref().map(sent));
     let mut params = place_params(place);
     params.extend([
         Param::from(m.id.clone().unwrap_or_else(madops_base::ids::new_id)),
@@ -669,16 +737,8 @@ pub async fn insert_message(
         json_or_null(&m.authentication),
         json_or_null(&m.still_due),
         m.rating.as_ref().map_or(Param::Null, Param::from_value),
-        if keeps && body != m.body {
-            Param::from(m.body.as_str())
-        } else {
-            Param::Null
-        },
-        if keeps && html != m.html {
-            Param::from(m.html.as_deref())
-        } else {
-            Param::Null
-        },
+        Param::from((keeps && body != send_body).then_some(send_body)),
+        Param::from(send_html.filter(|h| keeps && html.as_ref() != Some(h))),
         Param::from(m.status_reason.as_deref()),
         js(&Value::Array(m.not_sent_to.clone())),
         Param::from(m.sender_picked),
@@ -873,6 +933,31 @@ pub async fn visible_message(
     Ok(row)
 }
 
+pub async fn closed_on_a_question(db: &Db, place: &Place, ids: &[String], left: Option<&str>) -> Result<Vec<Row>, Error> {
+    let mut params = place_params(place);
+    params.extend([arr(ids), Param::from(left)]);
+    rows_of(
+        db,
+        &format!(
+            "SELECT c.* FROM conversations c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.status = 'closed' AND c.deleted_at IS NULL
+      AND c.contact_id IN (SELECT m.contact_id FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.id = ANY ($3::uuid[]))
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.id = ANY ($3::uuid[]) AND m.at >= {since}
+        AND (m.conversation_id = c.id OR EXISTS (SELECT 1 FROM messages n WHERE n.sub_account_id = $1 AND n.account_id = $2 AND n.conversation_id = c.id AND n.direction = 'internal'
+              AND n.in_reply_to = jsonb_build_object('kind', 'answer', 'externalId', m.id)))
+        AND EXISTS (SELECT 1 FROM messages o WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.id = m.id AND ({ask} OR (o.direction = 'outbound' AND {lost} AND {answer})))
+        AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.conversation_id = $4::uuid AND o.at > m.at AND {reply}))
+     ORDER BY c.id FOR NO KEY UPDATE OF c",
+            since = *UNANSWERED_SINCE_SQL,
+            ask = *ASK_SQL,
+            lost = lost_sql("o"),
+            answer = answers("o"),
+            reply = *REPLY_SQL
+        ),
+        &params,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn set_status(
     ctx: Option<&Ctx>,
@@ -913,6 +998,11 @@ pub async fn set_status(
     .ok_or_else(|| Error::other(format!("the message {} is gone", id_of(before))))?;
     if let Some(ctx) = ctx {
         log_object(ctx, &MESSAGE, Some(before), &after);
+        if lost(status) && !lost(&s(before, "status")) {
+            for closed in closed_on_a_question(db, place, &[id_of(before)], None).await? {
+                change_object(ctx, db, place, &CONVERSATION, &closed, &set_of([("status", json!("open"))])).await?;
+            }
+        }
     }
     Ok(after)
 }
@@ -1038,6 +1128,22 @@ fn mask_addresses(mut out: Row, hidden: HiddenAddresses) -> Row {
     out
 }
 
+const RECEIPTS: &str = "informational:receipts";
+
+static DELIVERY_ADDRESS: LazyLock<(Regex, Regex)> = LazyLock::new(|| {
+    let label = in_every_language("server.delivery.address").iter().map(|l| regex::escape(l)).collect::<Vec<_>>().join("|");
+    let read = |pattern: String| Regex::new(&pattern).expect("address line pattern");
+    (read(format!(r"(?m)^(?:{label})\s?:.*\n?")), read(format!(r"(?s)<tr><td[^>]*>(?:{label})</td><td[^>]*>.*?</td></tr>")))
+});
+
+pub fn words_seen(m: &Row, words: &str, hidden_fields: &[String]) -> String {
+    if s(m, "purpose") != RECEIPTS || !hidden_fields.iter().any(|f| f == "address") {
+        return words.to_owned();
+    }
+    let (line, row) = &*DELIVERY_ADDRESS;
+    row.replace_all(&line.replace_all(words, ""), "").into_owned()
+}
+
 pub async fn messages_out(
     db: &Db,
     place: &Place,
@@ -1045,11 +1151,71 @@ pub async fn messages_out(
     visibility: &RecordVisibility,
 ) -> Result<Vec<Value>, Error> {
     let hidden = hidden_addresses(&visibility.hidden_fields);
-    Ok(messages_read(db, place, list)
+    let originals = originals_of(db, place, list).await?;
+    let mut out: Vec<Value> = messages_read(db, place, &[list, &originals].concat())
         .await?
         .into_iter()
-        .map(|m| Value::Object(mask_addresses(m, hidden)))
-        .collect())
+        .map(|mut m| {
+            let body = words_seen(&m, &s(&m, "body"), &visibility.hidden_fields);
+            m.insert("body".into(), json!(body));
+            Value::Object(mask_addresses(m, hidden))
+        })
+        .collect();
+    let read = out.split_off(list.len());
+    for (m, out) in list.iter().zip(&mut out) {
+        let Some(named) = answered_message(m) else { continue };
+        let is = |a: &Row| text(a, "channel_account_id") == text(m, "channel_account_id") && ["external_id", "provider_id"].iter().any(|key| get(a, key) == named);
+        if let Some(i) = originals.iter().position(is) {
+            out["inReplyTo"] = answer_out(m, &originals[i], &read[i]);
+        }
+    }
+    Ok(out)
+}
+
+fn answered_message(m: &Row) -> Option<&Value> {
+    let about = get(m, "in_reply_to");
+    (about["kind"] == "message").then(|| &about["externalId"])
+}
+
+async fn originals_of(db: &Db, place: &Place, list: &[Row]) -> Result<Vec<Row>, Error> {
+    let (accounts, named): (Vec<String>, Vec<String>) = list.iter().filter_map(|m| Some((text(m, "channel_account_id")?, answered_message(m)?.as_str()?.to_owned()))).unzip();
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut params = place_params(place);
+    params.extend([arr(&accounts), arr(&named)]);
+    let sql = "WITH asked AS (SELECT * FROM unnest($3::uuid[], $4::text[]) AS a (account, named))
+               SELECT m.* FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.id IN (
+                 SELECT o.id FROM asked JOIN messages o ON o.sub_account_id = $1 AND o.account_id = $2 AND o.channel_account_id = asked.account AND o.external_id = asked.named
+                 UNION SELECT o.id FROM asked JOIN messages o ON o.sub_account_id = $1 AND o.account_id = $2 AND o.channel_account_id = asked.account AND o.provider_id = asked.named)
+                ORDER BY m.at, m.id";
+    rows_of(db, sql, &params).await
+}
+
+fn is_public(m: &Row) -> bool {
+    let comment = get(m, "social_comment");
+    get(m, "reply_kind") == "public" || (!comment.is_null() && comment["hidden"] != true)
+}
+
+fn answer_out(m: &Row, original: &Row, read: &Value) -> Value {
+    let about = get(m, "in_reply_to");
+    let mut out = json!({ "kind": about["kind"], "externalId": about["externalId"] });
+    let here = text(m, "conversation_id") == text(original, "conversation_id");
+    if !here && (get(m, "social_comment").is_null() || !is_public(original)) {
+        return out;
+    }
+    if !get(original, "deleted_at").is_null() || !get(original, "unsent_at").is_null() {
+        out["gone"] = json!(true);
+        return out;
+    }
+    let words = read["body"].as_str().unwrap_or_default();
+    let part = about["quote"].as_str().filter(|part| !part.is_empty() && words.contains(part)).unwrap_or(words);
+    out["quote"] = json!(clip(Some(part.to_owned())).unwrap_or_default());
+    if !here {
+        return out;
+    }
+    out["message"] = ["id", "direction", "author", "writtenByAi", "aiAgentName", "shared", "attachments"].iter().map(|key| ((*key).to_owned(), read[*key].clone())).collect::<Map<_, _>>().into();
+    out
 }
 
 static WRITTEN_EMAIL: LazyLock<Regex> = LazyLock::new(|| {
@@ -1109,11 +1275,15 @@ fn shared_out(raw: &Value) -> Value {
     else {
         return Value::Null;
     };
-    json!({
+    let mut out = json!({
         "kind": kind,
         "title": opt_str(shared.get("title").unwrap_or(&Value::Null)),
         "url": shared.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).map_or(Value::Null, |u| Value::String(u.to_owned())),
-    })
+    });
+    if kind == "ad" {
+        out["adRef"] = shared["mediaId"].clone();
+    }
+    out
 }
 
 fn reactions_out(raw: &Value) -> Value {
@@ -1141,13 +1311,61 @@ fn date_iso(text: &str) -> Result<String, Error> {
         .ok_or_else(|| Error::other("Invalid time value"))
 }
 
+fn written_by(m: &Row) -> Option<(String, String)> {
+    if truthy(m, "author_kind") {
+        return Some((s(m, "author_kind"), s(m, "author_id")));
+    }
+    get(m, "call")["answeredBy"].as_str().map(|id| ("user".to_owned(), id.to_owned()))
+}
+
+async fn author_names(db: &Db, place: &Place, list: impl Iterator<Item = &Row>) -> Result<HashMap<String, String>, Error> {
+    let ids = unique(list.filter_map(written_by).filter(|(kind, _)| kind == "user").map(|(_, id)| id));
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let found = rows_of(db, "SELECT id, name FROM users WHERE account_id = $1 AND id = ANY ($2::uuid[])", &[Param::from(place.account_id.as_str()), arr(&ids)]).await?;
+    Ok(found.iter().map(|user| (id_of(user), s(user, "name"))).collect())
+}
+
+fn author_out(m: &Row, names: &HashMap<String, String>) -> Value {
+    written_by(m).map_or(Value::Null, |(kind, id)| json!({ "kind": kind, "name": names.get(&id), "id": id }))
+}
+
+async fn audio_of(db: &Db, place: &Place, list: &[Row]) -> Result<HashMap<String, bool>, Error> {
+    let calls = unique(list.iter().filter_map(|m| get(m, "call")["callId"].as_str().map(str::to_owned)));
+    if calls.is_empty() || !is_on(CALL_RECORDINGS) {
+        return Ok(HashMap::new());
+    }
+    let mut params = place_params(place);
+    params.push(arr(&calls));
+    let sql = "SELECT owner_id, bool_or(deleted_at IS NULL) AS there FROM owned_files WHERE sub_account_id = $1 AND account_id = $2 AND owner_kind IN ('phone-call-recording', 'imported-call') AND owner_id = ANY ($3::uuid[]) GROUP BY 1";
+    Ok(rows_of(db, sql, &params).await?.iter().map(|row| (s(row, "owner_id"), truthy(row, "there"))).collect())
+}
+
+fn call_with_audio(call: &Value, audio: &HashMap<String, bool>) -> Value {
+    let mut call = call.clone();
+    let state = call["recordingState"].as_str().unwrap_or_default();
+    match call["callId"].as_str().and_then(|id| audio.get(id)) {
+        Some(true) if state == "expired" => {
+            call["recording"] = json!(true);
+            call["recordingState"] = json!("kept");
+        }
+        Some(false) if state != "not-consented" => {
+            call["recording"] = json!(false);
+            call["recordingState"] = json!("expired");
+        }
+        _ => {}
+    }
+    call
+}
+
 async fn messages_read(db: &Db, place: &Place, list: &[Row]) -> Result<Vec<Row>, Error> {
     let ids = unique(list.iter().flat_map(|m| strings(get(m, "attachment_ids"))));
     let mut files: HashMap<String, Value> = HashMap::new();
     if !ids.is_empty() {
         let mut params = place_params(place);
         params.push(arr(&ids));
-        for row in rows_of(db, "SELECT * FROM message_attachments WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])", &params).await? {
+        for row in rows_of(db, "SELECT id, file_id, file_name, content_type, size_bytes, blocked FROM message_attachments WHERE sub_account_id = $1 AND account_id = $2 AND id = ANY ($3::uuid[])", &params).await? {
             files.insert(id_of(&row), attachment_out(&row));
         }
     }
@@ -1161,15 +1379,12 @@ async fn messages_read(db: &Db, place: &Place, list: &[Row]) -> Result<Vec<Row>,
         .map(id_of)
         .collect();
     let handed = awaiting_provider(db, &queued).await?;
+    let names = author_names(db, place, list.iter()).await?;
+    let audio = audio_of(db, place, list).await?;
     let mut out = Vec::with_capacity(list.len());
     for m in list {
         let id = id_of(m);
         let social = get(m, "social_comment");
-        let author = if truthy(m, "author_kind") {
-            json!({ "kind": s(m, "author_kind"), "id": s(m, "author_id") })
-        } else {
-            Value::Null
-        };
         let history: Vec<Value> = match get(m, "status_history") {
             Value::Array(items) => {
                 let mut all = Vec::new();
@@ -1209,8 +1424,8 @@ async fn messages_read(db: &Db, place: &Place, list: &[Row]) -> Result<Vec<Row>,
         o.insert("cc".into(), list_or_empty(get(m, "cc")));
         o.insert("bcc".into(), list_or_empty(get(m, "bcc")));
         o.insert("notSentTo".into(), list_or_empty(get(m, "copies_not_sent")));
-        o.insert("subject".into(), opt_str(get(m, "subject")));
-        o.insert("body".into(), json!(s(m, "body")));
+        o.insert("subject".into(), hide_secrets_in(&json!(text(m, "subject").map(unopened))));
+        o.insert("body".into(), json!(hide_secrets(&s(m, "body"))));
         o.insert(
             "attachments".into(),
             Value::Array(
@@ -1241,13 +1456,15 @@ async fn messages_read(db: &Db, place: &Place, list: &[Row]) -> Result<Vec<Row>,
         o.insert("replyTo".into(), opt_str(get(m, "reply_to")));
         o.insert("mailboxId".into(), opt_str(get(m, "mailbox_id")));
         o.insert("purpose".into(), opt_str(get(m, "purpose")));
+        o.insert("bulkJobId".into(), opt_str(get(m, "bulk_job_id")));
         o.insert(
             "at".into(),
             json!(madops_base::record::iso_of(get(m, "at"), "at")?),
         );
         o.insert("scheduledFor".into(), iso_value(get(m, "scheduled_for")));
-        o.insert("author".into(), author);
+        o.insert("author".into(), author_out(m, &names));
         o.insert("writtenByAi".into(), json!(truthy(m, "written_by_ai")));
+        o.insert("aiAgentName".into(), agent_name(m));
         o.insert(
             "comment".into(),
             if madops_base::js::truthy(social) {
@@ -1259,12 +1476,15 @@ async fn messages_read(db: &Db, place: &Place, list: &[Row]) -> Result<Vec<Row>,
         o.insert("inReplyTo".into(), get(m, "in_reply_to").clone());
         o.insert("shared".into(), shared_out(get(m, "shared")));
         o.insert("reactions".into(), reactions_out(get(m, "reactions")));
+        if let Some(tried) = get(m, "reactions").as_array().and_then(|all| all.iter().find(|r| r["by"] == crate::tools::reactions::REFUSED)) {
+            o.insert("reactionRefused".into(), tried["emoji"].clone());
+        }
         o.insert("edits".into(), Value::Array(edits));
         o.insert("unsentAt".into(), iso_value(get(m, "unsent_at")));
         o.insert("commentReply".into(), get(m, "reply_kind").clone());
         o.insert("providerTag".into(), opt_str(get(m, "provider_tag")));
         o.insert("authentication".into(), get(m, "authentication").clone());
-        o.insert("call".into(), get(m, "call").clone());
+        o.insert("call".into(), call_with_audio(get(m, "call"), &audio));
         o.insert("rating".into(), get(m, "rating").clone());
         o.insert("ticketId".into(), opt_str(get(m, "ticket_id")));
         o.insert("editedAt".into(), iso_value(get(m, "edited_at")));
@@ -1293,6 +1513,11 @@ pub async fn message_out(
         .into_iter()
         .next()
         .ok_or_else(|| Error::other("a message read back empty"))
+}
+
+fn agent_name(m: &Row) -> Value {
+    let written = get(m, "ai_info")["agent"]["name"].as_str();
+    json!(written.or_else(|| get(m, "call")["aiAgentName"].as_str()))
 }
 
 fn call_summary(raw: &Value) -> Value {
@@ -1352,7 +1577,7 @@ pub async fn conversations_out(
         for m in rows_of(
             db,
             &format!(
-                "SELECT m.id, m.version, m.kind, m.direction, m.body, m.at, m.status, m.call, m.attachment_ids, m.shared, ({sight}) IS TRUE AS visible
+                "SELECT m.id, m.version, m.kind, m.direction, m.body, m.subject, m.purpose, m.at, m.status, m.call, m.written_by_ai, m.ai_info, m.author_kind, m.author_id, m.attachment_ids, m.shared, ({sight}) IS TRUE AS visible
        FROM messages m WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.id = ANY ($3::uuid[])"
             ),
             &params,
@@ -1402,6 +1627,8 @@ pub async fn conversations_out(
         }
     }
     let synced = synced_seen(ctx, db, place, &ids).await?;
+    let names = author_names(db, place, last.values()).await?;
+    let hidden_fields = if last.values().any(|m| s(m, "purpose") == RECEIPTS) { contact_sight(ctx, place).await?.hidden_fields } else { Vec::new() };
     let mut tickets: HashMap<String, String> = HashMap::new();
     let mut params = place_params(place);
     params.push(arr(&ids));
@@ -1424,7 +1651,7 @@ pub async fn conversations_out(
     for w in rows_of(
         db,
         &format!(
-            "SELECT c.id, {} AS since, {} AS overdue, {} AS due_soon, d.body, d.saved_at
+            "SELECT c.id, {} AS since, {} AS overdue, {} AS due_soon, d.draft_id, d.body, d.saved_at, d.begun_after
        FROM conversations c
        LEFT JOIN conversation_drafts d ON d.sub_account_id = c.sub_account_id AND d.account_id = c.account_id AND d.conversation_id = c.id
             AND d.user_id = $4 AND d.deleted_at IS NULL AND d.body <> ''
@@ -1437,7 +1664,7 @@ pub async fn conversations_out(
     {
         waits.insert(id_of(&w), Wait { since: ms(&w, "since"), overdue: number_or_null(get(&w, "overdue")), due_soon: number_or_null(get(&w, "due_soon")) });
         if let (Value::String(body), Some(saved)) = (get(&w, "body"), ms(&w, "saved_at")) {
-            drafts.insert(id_of(&w), json!({ "body": body, "savedAt": iso_ms(saved), "suggested": false }));
+            drafts.insert(id_of(&w), json!({ "id": s(&w, "draft_id"), "body": body, "savedAt": iso_ms(saved), "suggested": false, "lastMessageId": get(&w, "begun_after") }));
         }
     }
     let now = ctx.now();
@@ -1488,10 +1715,11 @@ pub async fn conversations_out(
             None => Value::Null,
             Some(m) => {
                 let mut l = Map::new();
+                let body = words_seen(m, &s(m, "body"), &hidden_fields);
                 l.insert("id".into(), json!(id_of(m)));
                 l.insert("kind".into(), json!(s(m, "kind")));
                 l.insert("direction".into(), json!(s(m, "direction")));
-                l.insert("body".into(), json!(s(m, "body")));
+                l.insert("body".into(), json!(if madops_base::shared::js::trim(&body).is_empty() { s(m, "subject") } else { body }));
                 l.insert(
                     "at".into(),
                     json!(iso(get(m, "at")).unwrap_or_else(|| now_iso.clone())),
@@ -1503,6 +1731,9 @@ pub async fn conversations_out(
                     l.insert("status".into(), json!(status));
                 }
                 l.insert("call".into(), call_summary(get(m, "call")));
+                l.insert("byAi".into(), json!(truthy(m, "written_by_ai") || get(m, "call")["byAiAgent"] == true));
+                l.insert("aiAgentName".into(), agent_name(m));
+                l.insert("author".into(), author_out(m, &names));
                 l.insert(
                     "files".into(),
                     json!(strings(get(m, "attachment_ids")).len()),
@@ -1525,7 +1756,7 @@ pub async fn conversations_out(
             Some(d) => d.clone(),
             None => match get(c, "suggested_reply") {
                 Value::String(reply) if !reply.is_empty() && me.is_some() => {
-                    json!({ "body": reply, "savedAt": iso(get(c, "suggested_at")).unwrap_or_else(|| now_iso.clone()), "suggested": true })
+                    json!({ "body": reply, "savedAt": iso(get(c, "suggested_at")).unwrap_or_else(|| now_iso.clone()), "suggested": true, "lastMessageId": get(c, "suggested_after") })
                 }
                 _ => Value::Null,
             },
@@ -1539,6 +1770,7 @@ pub async fn conversations_out(
             "channelAccountId".into(),
             opt_str(get(c, "channel_account_id")),
         );
+        o.insert("replyChannel".into(), opt_str(get(c, "reply_channel")));
         o.insert("status".into(), get(c, "status").clone());
         o.insert("snoozedUntil".into(), iso_value(get(c, "snoozed_until")));
         o.insert("starred".into(), json!(truthy(c, "starred")));
@@ -1595,12 +1827,4 @@ pub async fn conversation_out(
         .into_iter()
         .next()
         .ok_or_else(|| Error::other("a conversation read back empty"))
-}
-
-pub fn author_of(ctx: &Ctx) -> Value {
-    json!({ "kind": ctx.tenant.principal.kind.as_str(), "id": ctx.tenant.principal.id })
-}
-
-pub fn ms_value(value: &Value) -> Option<i64> {
-    ms_of(value)
 }

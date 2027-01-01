@@ -141,7 +141,8 @@ impl Filters<'_> {
         if !self.by_month_day.is_empty() {
             let last = i64::from(days_in_month(day.year(), day.month()));
             let d = i64::from(day.day());
-            if !self.by_month_day.iter().any(|m| *m == d || (*m < 0 && last + 1 + m == d)) {
+            let past_the_end = |m: i64| m > last && d == last && self.by_day.is_empty();
+            if !self.by_month_day.iter().any(|m| *m == d || (*m < 0 && last + 1 + m == d) || past_the_end(*m)) {
                 return false;
             }
         }

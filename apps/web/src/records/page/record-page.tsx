@@ -8,17 +8,16 @@ import { ArrowLeft, ChevronLeft, ChevronRight, MoreHorizontal, Trash2, UserX } f
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useApi, useSession } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { InTheWayDialog, inTheWay } from '../../shared/in-the-way.tsx';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { recordSideParts } from '../../areas/index.ts';
 import { ContactConversation } from '../../conversations/contact-conversation.tsx';
 import { ContactProfiles } from '../../conversations/social-profile.tsx';
 import { ContactGlance } from '../../crm/record-cards.tsx';
-import { useToast } from '../../shell/toasts.tsx';
 import { contactKind, kindWord } from '../kinds.ts';
 import { readListSteps } from '../list-steps.ts';
 import { touchRecentRecord } from '../recent.ts';
 import type { RecordKindConfig, RecordRow } from '../types.ts';
-import { undoEntry } from '../undo.ts';
 import { choiceText, isEmpty, Value } from '../values.tsx';
 import { contactPanels, contactTabs, useContactMay } from './contact-parts.tsx';
 import { ConversationLinksCard } from './conversation-links.tsx';
@@ -26,6 +25,7 @@ import { DetailsColumn, useRecordEditing, type DetailsColumnProps, type RecordEd
 import { RelatedCard } from './links.tsx';
 import { RecordRail } from './rail.tsx';
 import { FilesCard } from './files-card.tsx';
+import { useNamedChange } from './side-cards.tsx';
 import { Timeline } from './timeline.tsx';
 
 export interface RecordPageSlots {
@@ -172,7 +172,8 @@ function ContactColumns({ editing, subAccountId, details }: {
 export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerActions, menuItems, main, wide, side }: RecordPageProps) {
   const { t } = useApp();
   const api = useApi();
-  const toast = useToast();
+  const change = useNamedChange();
+  const [ahead, setAhead] = useState<{ lines: string[]; changed: boolean } | null>(null);
   const navigate = useNavigate();
   const editing = useRecordEditing(kind, recordId);
   const { record, row } = editing;
@@ -213,31 +214,23 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
     );
   }
 
-  const remove = async () => {
+  const remove = async (shown?: string[]) => {
     if (!row) return;
-    try {
-      const { entryId } = await api.changeNamed(kind.tools.delete, { id: row.id });
-      api.cache.invalidate(kind.tools.list);
-      void navigate(listPath);
-      const message = t('records.page.deleted', { name: kind.name(row) });
-      if (entryId === null) {
-        toast({ message });
-        return;
-      }
-      toast({
-        message,
-        actionLabel: t('records.undo'),
-        onAction: () =>
-          void undoEntry(api, entryId, kind.tools.delete)
-            .then(() => {
-              api.cache.invalidate(kind.tools.list, kind.tools.get);
-              void navigate({ to: kind.route, params: { subAccountId, recordId: row.id } });
-            })
-            .catch((error: Error) => toast({ message: error.message, tone: 'danger' })),
-      });
-    } catch (error) {
-      toast({ message: (error as Error).message, tone: 'danger' });
-    }
+    await change({
+      tool: kind.tools.delete,
+      input: { id: row.id, ...(shown ? { appointments: 'cancel', appointmentsShown: shown } : {}) },
+      onError: (error) => {
+        const lines = inTheWay(error, 'appointments');
+        setAhead(lines && { lines, changed: shown !== undefined });
+        return lines !== null;
+      },
+      done: t('records.page.deleted', { name: kind.name(row) }),
+      after: (deleted) => {
+        setAhead(null);
+        api.cache.invalidate(kind.tools.list, ...(deleted ? [] : [kind.tools.get]));
+        void navigate(deleted ? listPath : { to: kind.route, params: { subAccountId, recordId: row.id } });
+      },
+    });
   };
 
   const extras = row ? menuItems?.(row) : null;
@@ -287,16 +280,30 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
   return (
     <div className={cn('@container', contact ? 'h-full' : 'flex min-h-full flex-col')} data-testid="record-page">
       {probe}
+      <InTheWayDialog
+        lines={ahead?.lines ?? null}
+        changed={ahead?.changed}
+        title={t('records.ahead.title', { name: row ? kind.name(row) : '' })}
+        confirm={t('records.ahead.cancel')}
+        keep={t('records.ahead.keep')}
+        onConfirm={() => void remove(ahead?.lines)}
+        onClose={() => setAhead(null)}
+        testId="record-ahead"
+      />
       {contact ? (
         <ContactColumns editing={editing} subAccountId={subAccountId} details={(tabs, phone) => details(tabs, cn('@5xl:w-70 @5xl:shrink-0 @6xl:w-80', phone.phoneSummaryOnly ? 'max-sm:pointer-coarse:shrink-0' : 'max-sm:pointer-coarse:flex-1'), phone)} />
       ) : (
         <div data-flat className="flex flex-1 flex-col divide-y divide-border @4xl:flex-row @4xl:divide-x @4xl:divide-y-0 rtl:@4xl:divide-x-reverse">
           {details([], '@4xl:w-70 @4xl:shrink-0 @6xl:w-80')}
           <div className="flex min-w-0 flex-1 flex-col divide-y divide-border @6xl:flex-row @6xl:divide-x @6xl:divide-y-0 rtl:@6xl:divide-x-reverse">
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="contents min-w-0 flex-1 flex-col @6xl:flex">
               {row && wide ? wide(row) : null}
               {row ? main?.(row) : null}
-              {row ? <Timeline recordId={recordId} kind={kind} /> : null}
+              {row ? (
+                <div className="order-1 @6xl:order-none">
+                  <Timeline recordId={recordId} kind={kind} version={row.version} />
+                </div>
+              ) : null}
             </div>
             <div className="flex min-w-0 flex-col @6xl:w-80 @6xl:shrink-0">
                 {row ? side?.(row) : null}
@@ -309,7 +316,7 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
                   : null}
                 {row ? <RelatedCard recordId={recordId} kind={kind.kind} subAccountId={subAccountId} leaveOut={kind.relatedShownElsewhere ?? []} /> : null}
                 {row ? <ConversationLinksCard recordId={recordId} subAccountId={subAccountId} /> : null}
-                {row ? <FilesCard recordId={recordId} /> : null}
+                {row && kind.kind !== 'opportunity' ? <FilesCard recordId={recordId} row={row} /> : null}
             </div>
           </div>
         </div>

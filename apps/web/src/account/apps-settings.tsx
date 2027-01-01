@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, EmptyState, Icon, Input, Label, Notice, Sheet, SheetContent, Textarea } from '@mados/ui';
-import { Blocks, Search, ShieldAlert, Star, Store } from 'lucide-react';
+import { Blocks, Search, Star, Store } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
@@ -14,7 +14,9 @@ import { SettingsCard, SettingsSection } from '../settings/section.tsx';
 import { PersonName } from '../shared/people.tsx';
 import { Unparked } from '../shell/parked.tsx';
 import { useToast } from '../shell/toasts.tsx';
+import { AppApproval } from './install-app.tsx';
 import { errorOf, Loaded } from './parts.tsx';
+import { usePagedList } from '../shared/pages.tsx';
 
 const READS = ['apps.list', 'marketplace.apps.list'] as const;
 
@@ -98,7 +100,7 @@ function Marketplace() {
   const [typed, setTyped] = useState('');
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<string | null>(null);
-  const apps = useToolQuery('marketplace.apps.list', query ? { query } : {});
+  const apps = usePagedList('marketplace.apps.list', query ? { query } : {});
   return (
     <SettingsSection data-testid="settings-marketplace">
       <SectionHeader title={t('settings.section.marketplace')} />
@@ -143,6 +145,7 @@ function Marketplace() {
           )
         }
       </Loaded>
+      {apps.pager}
       <AppPage id={open} onClose={() => setOpen(null)} />
     </SettingsSection>
   );
@@ -154,7 +157,7 @@ function AppPage({ id, onClose }: { id: string | null; onClose: () => void }) {
   const toast = useToast();
   const page = useToolQuery('marketplace.apps.list', id ? { developerAppId: id } : null);
   const app = page.data?.apps[0] ?? null;
-  const [screen, setScreen] = useState<{ scope: string; title: string; sensitive: boolean }[] | null>(null);
+  const [approving, setApproving] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const [stars, setStars] = useState(5);
@@ -171,14 +174,6 @@ function AppPage({ id, onClose }: { id: string | null; onClose: () => void }) {
     }
     setBusy(false);
   };
-  const preview = () => run(async (developerAppId) => setScreen((await api.call('apps.install', { developerAppId, preview: true })).screen));
-  const install = () =>
-    run(async (developerAppId) => {
-      await api.change('apps.install', { developerAppId });
-      api.cache.invalidate(...READS);
-      setScreen(null);
-      toast({ message: t('market.installedToast', { name: app?.name ?? '' }) });
-    });
   const block = (blocked: boolean) =>
     run(async (developerAppId) => {
       await api.change('marketplace.apps.block', { developerAppId, blocked });
@@ -198,7 +193,7 @@ function AppPage({ id, onClose }: { id: string | null; onClose: () => void }) {
       open={id !== null}
       onOpenChange={(next) => {
         if (!next) {
-          setScreen(null);
+          setApproving(false);
           setError(null);
           onClose();
         }
@@ -212,35 +207,21 @@ function AppPage({ id, onClose }: { id: string | null; onClose: () => void }) {
                 {app.tagline ? <p className="text-body text-text-secondary">{app.tagline}</p> : null}
                 {app.notice ? <Notice tone="warning" title={app.notice} /> : null}
                 {error ? <Notice tone="danger" title={t('account.refused')} description={error.message} data-testid="market-refused" /> : null}
-                {screen ? (
-                  <div className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid="install-screen">
-                    <p className="text-body-medium text-text">{t('market.screenTitle', { name: app.name })}</p>
-                    <ul className="flex flex-col gap-1">
-                      {screen.map((s) => (
-                        <li key={s.scope} className="flex items-start gap-2 text-body" data-sensitive={s.sensitive}>
-                          {s.sensitive ? <Icon icon={ShieldAlert} size="sm" className="mt-0.5 text-warning" /> : <span className="mt-2 size-1.5 shrink-0 rounded-full bg-text-muted" />}
-                          <span className={s.sensitive ? 'text-text' : 'text-text-secondary'}>
-                            {s.title}
-                            {s.sensitive ? <span className="block text-small text-warning">{t('market.sensitive')}</span> : null}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="flex gap-2 pt-1">
-                      <Button variant="primary" disabled={busy} onClick={() => void install()} data-testid="install-confirm">
-                        {t('market.installNow')}
-                      </Button>
-                      <Button variant="ghost" onClick={() => setScreen(null)}>
-                        {t('records.cancel')}
-                      </Button>
-                    </div>
-                  </div>
+                {approving ? (
+                  <AppApproval
+                    developerAppId={app.developerAppId}
+                    onInstalled={() => {
+                      setApproving(false);
+                      toast({ message: t('market.installedToast', { name: app.name }) });
+                    }}
+                    onCancel={() => setApproving(false)}
+                  />
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     {app.installed ? (
                       <Badge tone="success">{t('market.installed')}</Badge>
                     ) : (
-                      <Button variant="primary" disabled={busy || app.blocked} onClick={() => void preview()} data-testid="market-install">
+                      <Button variant="primary" disabled={busy || app.blocked} onClick={() => setApproving(true)} data-testid="market-install">
                         {t('market.install')}
                       </Button>
                     )}

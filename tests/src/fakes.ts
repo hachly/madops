@@ -4,19 +4,23 @@
 
 import type { SendProvider } from '@mados/engine';
 import { createMemoryLive, type MemoryLive } from '@mados/live';
+import { nextPeriodEnd, type ProviderDispute } from '@mados/payment-providers';
 import type { FakeSubscription } from '@mados/payments';
+import type pg from 'pg';
 import { fakeImportSources, type FakeImportSources } from '@mados/platform-module';
 import { newId } from '@mados/shared';
 import { FAKE_CALENDAR, FAKE_VIDEO, createFakeCalendar, createFakeVideo, type FakeCalendar, type FakeVideo, type OutsideProviderPort } from './fakes-calendars.ts';
 import { createCalendarApis, type CalendarApis } from './fakes-calendar-apis.ts';
 import { createFakeMetaConnect, type FakeMetaConnect } from './fakes-meta-connect.ts';
 import { createFakeChannels, createFakeSmsInbound, type FakeChannels, type FakeConnector, type FakeSmsInbound, type WebhookRequest, type WebhookResult, type WebhookSender } from './fakes-channels.ts';
-import { createFakeBrowsers, createFakeMcp, createFakeModel, createFakeSearch, type FakeBrowsers, type FakeMcp, type FakeModel, type FakeSearch } from './fakes-ai.ts';
+import { createFakeMcp, createFakeModel, createFakeSearch, type FakeMcp, type FakeModel, type FakeSearch } from './fakes-ai.ts';
 import { createFakeRelay, type FakeRelay } from './fakes-relay.ts';
 import { createFakeHooks, type FakeHooks } from './fakes-hooks.ts';
 import { installMetaGraph, type FakeMetaGraph } from './fakes-meta-graph.ts';
 import { createFakeHttp, type FakeHttp } from './fakes-http.ts';
 import { createFakeSlack, type FakeSlack } from './fakes-slack.ts';
+import { createFakeAsana, type FakeAsana } from './fakes-asana.ts';
+import { createFakeBasecamp, type FakeBasecamp } from './fakes-basecamp.ts';
 import { createFakeEmailProviders, type FakeDns, type FakeMailbox, type FakeOwnEmail, type FakeSes, type FakeValidation } from './fakes-email.ts';
 import { createFakeAws, type FakeAws } from './fakes-aws.ts';
 import { createFakeMailProviders, type FakeMailProviders, type GmailFake, type MailProviderFake } from './fakes-mailbox.ts';
@@ -123,8 +127,38 @@ export interface FakePayments extends Channel<Charge> {
   readonly unknownPayouts: ReadonlySet<string>;
   settleUnknownPayouts(): string[];
   readonly subscriptions: Map<string, FakeSubscription>;
+  readonly disputes: Map<string, ProviderDispute[]>;
   readonly taxRecords: Map<string, { amountMicros: number; currency: string; paymentId: string | null; reversals: { refundId: string; amountMicros: number }[] }>;
   readonly detachedCards: { provider: string; providerAccountId: string; card: string }[];
+}
+
+const periodsPaid = new WeakMap<FakeSubscription, Map<unknown, string>>();
+
+export async function withPeriodEnd<E extends { type: string; data: Record<string, unknown> }>(migrator: pg.Pool, subscriptions: FakePayments['subscriptions'], now: number, event: E): Promise<E> {
+  const { subscriptionId, checkoutId, paymentId } = event.data;
+  const failed = event.type === 'payment.failed';
+  if ((event.type !== 'payment.succeeded' && !failed) || !(subscriptionId ?? checkoutId)) return event;
+  const { rows } = await migrator.query<{ id: string | null }>('SELECT signup_checkout_id AS id FROM plan_subscriptions WHERE id::text = $1 UNION SELECT checkout_id FROM resale_subscriptions WHERE id::text = $1', [subscriptionId ?? null]);
+  const names = [subscriptionId, checkoutId, ...rows.map((r) => r.id)];
+  const held = [...subscriptions.values()].filter((s) => names.includes(s.reference.id) && s.ended !== 'now').at(-1);
+  if (held === undefined) return event;
+  held.owes = failed ? String(paymentId) : null;
+  if (failed) return event;
+  const periods = periodsPaid.get(held) ?? new Map<unknown, string>();
+  periodsPaid.set(held, periods);
+  const said = event.data['periodEnd'] as string | undefined;
+  let periodEnd = said ?? periods.get(paymentId);
+  let trial = false;
+  if (said === undefined ? periodEnd === undefined : said > (held.paidUntil ?? '')) {
+    trial = held.paidUntil === undefined && held.trialDays > 0;
+    const from = Math.max(now, Date.parse(held.paidUntil ?? held.firstChargeAt ?? '') || 0);
+    periodEnd ??= trial ? new Date(now + held.trialDays * 86_400_000).toISOString() : nextPeriodEnd(from, held.interval);
+    periods.set(paymentId, periodEnd);
+    if (held.discount?.months && (held.paidMonths ?? 0) >= held.discount.months) held.discount = null;
+    Object.assign(held, { paidFrom: new Date(trial ? now : from).toISOString(), paidUntil: periodEnd, waiting: 0 });
+    if (!trial) Object.assign(held, { paidMonths: (held.paidMonths ?? 0) + (held.interval === 'year' ? 12 : 1), billed: { priceMicros: held.price.amountMicros, quantity: held.quantity } });
+  }
+  return { ...event, data: { ...event.data, periodEnd, ...(trial ? { trial } : {}) } };
 }
 
 export interface FakeProviders extends Omit<FakeChannels, 'connectors'> {
@@ -153,10 +187,11 @@ export interface FakeProviders extends Omit<FakeChannels, 'connectors'> {
   http: FakeHttp;
   metaAds: { http: FakeHttp; graph: FakeMetaGraph };
   slack: FakeSlack;
+  asana: FakeAsana;
+  basecamp: FakeBasecamp;
   ai: FakeModel;
   relay: FakeRelay;
   search: FakeSearch;
-  browsers: FakeBrowsers;
   mcp: FakeMcp;
   rooms: FakeRooms;
   roomsProvider: RoomsPort;
@@ -252,7 +287,7 @@ export function createFakeProviders(): FakeProviders {
   };
   let roomHooks: ReturnType<typeof createFakeRooms> | null = null;
   const phone = createFakeCarrier(() => sender, () => roomHooks);
-  roomHooks = createFakeRooms(() => sender, () => phone.rooms);
+  roomHooks = createFakeRooms(() => sender, () => phone.rooms, () => ai.provider, () => clock());
   const voiceRooms = roomHooks;
   const mail = createFakeEmailProviders(() => sender, () => clock());
   const aws = createFakeAws(() => clock());
@@ -277,12 +312,13 @@ export function createFakeProviders(): FakeProviders {
   const prospects = createFakeProspects();
   const socialApis = installSocialApis(http, () => clock());
   const slack = createFakeSlack(() => sender, () => clock());
+  const asana = createFakeAsana(http, () => clock());
+  const basecamp = createFakeBasecamp(http, () => clock());
   const ai = createFakeModel(() => clock());
   const relay = createFakeRelay();
   relay.bindClock(() => clock());
   const search = createFakeSearch(() => clock());
-  const browsers = createFakeBrowsers(() => clock());
-  const mcp = createFakeMcp(() => clock());
+  const mcp = createFakeMcp(http, () => clock());
   const importSources = fakeImportSources();
   const live = createMemoryLive(`live-token-secret-${newId()}`);
   live.bindClock(() => clock());
@@ -298,10 +334,11 @@ export function createFakeProviders(): FakeProviders {
     http,
     metaAds,
     slack,
+    asana,
+    basecamp,
     ai,
     relay,
     search,
-    browsers,
     mcp,
     rooms: voiceRooms.rooms,
     roomsProvider: voiceRooms.provider,
@@ -405,6 +442,7 @@ export function createFakeProviders(): FakeProviders {
       sent: charges.sent,
       refunds,
       subscriptions: new Map<string, FakeSubscription>(),
+      disputes: new Map(),
       taxRecords: new Map(),
       detachedCards: [],
       failNext: charges.failNext,
@@ -606,13 +644,14 @@ export function createFakeProviders(): FakeProviders {
       git.reset();
       voiceRooms.rooms.reset();
       slack.reset();
+      asana.reset();
+      basecamp.reset();
       marketing.reset();
       prospects.reset();
       socialApis.reset();
       ai.reset();
       relay.reset();
       search.reset();
-      browsers.reset();
       mcp.reset();
       live.reset();
       charged.clear();

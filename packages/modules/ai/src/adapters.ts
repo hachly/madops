@@ -203,7 +203,10 @@ function failure(error: unknown, own: boolean): ModelError {
   return new ModelError(code, message);
 }
 
-const LIGHT_THINKING = /^gemini-[\d.]+-flash(?!-lite)/;
+function thinkingOf({ model, thinking }: ModelRequest): { providerOptions?: { vertex: { thinkingConfig: { thinkingLevel: NonNullable<ModelRequest['thinking']> } } } } {
+  if (thinking === undefined || model.startsWith('gemini-2')) return {};
+  return { providerOptions: { vertex: { thinkingConfig: { thinkingLevel: thinking === 'minimal' && !model.includes('flash-lite') ? 'low' : thinking } } } };
+}
 
 async function generate(models: Models, request: ModelRequest, own: boolean): Promise<ModelReply> {
   const kind = request.kind ?? 'text';
@@ -222,7 +225,7 @@ async function generate(models: Models, request: ModelRequest, own: boolean): Pr
         ...(Object.keys(tools).length > 0 ? { tools } : {}),
         ...(request.responseSchema === undefined ? {} : { output: Output.object({ schema: jsonSchema(request.responseSchema) }) }),
         ...(request.maxOutputTokens === undefined ? {} : { maxOutputTokens: request.maxOutputTokens }),
-        ...(request.thinking === 'low' && (Object.keys(tools).length > 0 || request.responseSchema !== undefined) && LIGHT_THINKING.test(request.model) ? { providerOptions: { vertex: { thinkingConfig: { thinkingLevel: 'low' } } } } : {}),
+        ...(own ? {} : thinkingOf(request)),
         maxRetries: 0, ...limit,
       });
       const usage = tokensOf(result.usage);
@@ -360,7 +363,7 @@ export function relayModelPort(connector: RelayConnector, options: { provider?: 
 
 const KEY_CHECKS: Readonly<Record<'openai' | 'anthropic', (apiKey: string) => Request>> = {
   openai: (apiKey) => new Request('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${apiKey}` } }),
-  anthropic: (apiKey) => new Request('https://api.anthropic.com/v1/models', { headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' } }),
+  anthropic: (apiKey) => new Request('https://api.anthropic.com/v1/models', { headers: { 'x-api-key': apiKey, 'anthropic-version': '2026-10-21' } }),
 };
 
 export function ownKeyModelPort(provider: 'openai' | 'anthropic', options: { fetch?: typeof fetch } = {}): ModelPort {

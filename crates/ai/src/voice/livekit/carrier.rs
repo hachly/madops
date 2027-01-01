@@ -283,6 +283,7 @@ impl OwnProviderCheck for Carrier {
                 secret: self.secret(sub),
             }),
             host: Some(self.rooms.domain.clone()),
+            ..Default::default()
         }))
     }
     async fn forget(&self, _provider: &str, sub: &str) -> Result<(), Error> {

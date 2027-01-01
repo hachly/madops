@@ -7,7 +7,6 @@ import { cardOnFile } from '@mados/billing';
 import { brandPaymentAccount } from '@mados/brands';
 import { FAKE_SECRET, clientCards, fakeProvider, type PaymentProvider } from '@mados/payments';
 import { newId } from '@mados/shared';
-import { feeKindOf } from '@mados/twilio';
 import type { PriceLine } from '@mados/wallet';
 import type pg from 'pg';
 import { RELAY_STRIPE, ownBusinessOf, relayPaymentSecret } from './payments.ts';
@@ -47,6 +46,7 @@ export const HARNESS_PRICES: Record<string, PriceLine> = {
   'voice.tollfree.in': { price: 26_000n, cost: 22_000n, provider: 'carrier' },
   'voice.drop': { price: 19_000n, cost: 11_000n, provider: 'carrier' },
   'voice.amd': { price: 8_500n, cost: 6_000n, provider: 'carrier' },
+  'voice.recording': { price: 3_000n, cost: 2_500n, provider: 'carrier' },
   'voice.app': { price: 4_500n, cost: 3_000n, provider: 'carrier' },
   'voice.sip': { price: 1_500n, cost: 0n, provider: 'livekit' },
   'voice.conference': { price: 2_250n, cost: 1_600n, provider: 'carrier' },
@@ -60,7 +60,6 @@ export const HARNESS_PRICES: Record<string, PriceLine> = {
   'ai.image': { price: 40_000n, cost: 20_000n, provider: 'model' },
   'ai.search': { price: 10_000n, cost: 5_000n, provider: 'search' },
   'ai.video': { price: 200_000n, cost: 150_000n, provider: 'model' },
-  'ai.computer': { price: 20_000n, cost: 10_000n, provider: 'browser' },
   'ai.voice': { price: 60_000n, cost: 25_000n, provider: 'livekit' },
   'code.run': { per: 1_000, price: 1_800n, cost: 1_200n, provider: 'code-runtime' },
   'email.out': { price: 600n, cost: 250n, provider: 'ses' },
@@ -223,16 +222,16 @@ export default defineHarnessModule({
       providers: [unfinished(fakeProvider(fakes.payments)), unfinished(fakeProvider(fakes.payments, { id: 'fake-b', title: 'Second fake provider' }))],
       sellingAccount: brandPaymentAccount({ migrator: pools.migrator }),
     });
-    const providerBilling = {
+    const billed = {
       records: (provider: string, day: string) => (CARRIER_EXPORTS.has(provider) ? fakes.carrier.billing.records(provider, day) : Promise.resolve(null)),
-      fees: { provider: 'carrier', kindOf: feeKindOf, billed: async (day: string) => (await fakes.carrier.billing.fees('carrier', day)).map((f) => ({ subAccountId: f.subAccountId, kind: f.kind, cost: f.cost })) },
+      fees: async (day: string) => (await fakes.carrier.billing.fees('carrier', day)).map((f) => ({ subAccountId: f.subAccountId, kind: f.kind, cost: f.cost })),
     };
     const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))) as unknown;
     const paymentMethods = ['charge', 'savedCard', 'find', 'refund', 'findRefund', 'card'].filter((method) => typeof Reflect.get(platformPayments, method) === 'function');
     bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/wallet/platformPayments', platformPayments, paymentMethods);
     bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/wallet/clientCards', cards, ['save', 'target', 'charge', 'find']);
-    rust.bridge('fakes/providerBilling/records', bridged(async (provider, day) => plain(await providerBilling.records(String(provider), String(day)))));
-    rust.bridge('fakes/providerBilling/fees', bridged(async (_provider, day) => plain(await providerBilling.fees.billed(String(day)))));
+    rust.bridge('fakes/providerBilling/records', bridged(async (provider, day) => plain(await billed.records(String(provider), String(day)))));
+    rust.bridge('fakes/providerBilling/fees', bridged(async (_provider, day) => plain(await billed.fees(String(day)))));
     rust.bridge(
       'wallet/harness',
       bridged(() =>

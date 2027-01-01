@@ -9,6 +9,9 @@ mod help;
 mod host;
 mod later;
 mod live;
+mod openapi;
+mod openapi_areas;
+mod public_api;
 mod script_keys;
 mod scripts;
 mod search;
@@ -28,6 +31,8 @@ use madops_base::{Module, Platform};
 use regex::Regex;
 
 use crate::util::js_trim;
+
+pub(crate) use scripts::{SCRIPT, may_put_back};
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9+.-]*://").expect("scheme pattern"));
 static TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new("[/?#][^\n\r\u{2028}\u{2029}]*$").expect("tail pattern"));
@@ -119,6 +124,7 @@ pub fn wire(module: Module) -> Module {
             feeds::provide(platform);
         })
         .routes(frames::routes)
+        .routes(public_api::routes)
         .worker("surfaces.feeds", 1000, feeds::start);
     #[cfg(feature = "harness")]
     let module = module.harness("settle", feeds::settle);

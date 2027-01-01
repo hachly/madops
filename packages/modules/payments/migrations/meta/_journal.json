@@ -631,6 +631,272 @@
       "when": 1797900006900,
       "tag": "0099_document_send_address",
       "breakpoints": false
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797900007000,
+      "tag": "0100_exact_tax_rates",
+      "breakpoints": false
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797900007100,
+      "tag": "0101_shipping_steps",
+      "breakpoints": false
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797900007150,
+      "tag": "0102_subscription_paused_at",
+      "breakpoints": false
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797900007151,
+      "tag": "0103_lost_renewals",
+      "breakpoints": false
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1797900007152,
+      "tag": "0104_held_renewals",
+      "breakpoints": false
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797900007153,
+      "tag": "0105_pause_keeps_days",
+      "breakpoints": false
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797900007154,
+      "tag": "0106_dispute_answers",
+      "breakpoints": false
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797900007155,
+      "tag": "0122_days_from_sending",
+      "breakpoints": false
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797900007156,
+      "tag": "0129_charged_invoices_issued",
+      "breakpoints": false
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797900007200,
+      "tag": "0123_estimate_deposit_opportunity",
+      "breakpoints": false
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1797900007300,
+      "tag": "0124_shipping_places",
+      "breakpoints": false
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797900007500,
+      "tag": "0125_gift_cards_sold",
+      "breakpoints": false
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1797900007600,
+      "tag": "0126_payment_plans",
+      "breakpoints": false
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1797900007700,
+      "tag": "0127_net_sales",
+      "breakpoints": false
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1797900007800,
+      "tag": "0128_schedule_due_days",
+      "breakpoints": false
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1797900007900,
+      "tag": "0130_delivery_days",
+      "breakpoints": false
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797900008200,
+      "tag": "0131_document_expiries",
+      "breakpoints": false
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797900008300,
+      "tag": "0132_estimate_answered_at",
+      "breakpoints": false
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797900008400,
+      "tag": "0133_settings_plan_reminders",
+      "breakpoints": false
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797900008500,
+      "tag": "0134_changed_invoices",
+      "breakpoints": false
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797900008600,
+      "tag": "0135_invoice_company",
+      "breakpoints": false
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1797900008700,
+      "tag": "0136_payment_method_name",
+      "breakpoints": false
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1797900008800,
+      "tag": "0137_document_drafts",
+      "breakpoints": false
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797900008900,
+      "tag": "0138_account_disconnected_there",
+      "breakpoints": false
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1797900009000,
+      "tag": "0139_refused_checkouts",
+      "breakpoints": false
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1797900009100,
+      "tag": "0140_checkouts_by_person",
+      "breakpoints": false
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1797900009200,
+      "tag": "0141_prices_in_store",
+      "breakpoints": false
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1797900009300,
+      "tag": "0142_variant_pictures",
+      "breakpoints": false
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1797900009400,
+      "tag": "0143_subscription_next_try",
+      "breakpoints": false
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1797900009500,
+      "tag": "0144_late_charge_notice",
+      "breakpoints": false
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797900009600,
+      "tag": "0145_changed_estimates",
+      "breakpoints": false
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797900009700,
+      "tag": "0146_schedule_tax_rule",
+      "breakpoints": false
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797900009800,
+      "tag": "0147_card_kept_for_a_rest",
+      "breakpoints": false
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797900009900,
+      "tag": "0148_order_delivery",
+      "breakpoints": false
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1797900010000,
+      "tag": "0149_tax_on_delivery",
+      "breakpoints": false
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797986410000,
+      "tag": "0150_subscription_terms",
+      "breakpoints": false
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1798072810000,
+      "tag": "0151_prices_that_follow",
+      "breakpoints": false
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1798159210000,
+      "tag": "0152_given_away_checkouts",
+      "breakpoints": false
     }
   ]
 }

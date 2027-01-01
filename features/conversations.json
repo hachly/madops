@@ -5,1908 +5,309 @@
     {
       "id": "conversations.send",
       "title": "Send a message from the inbox",
-      "behaviour": "A User sends a Contact a message on a chosen Channel account, by default the one the Contact last used. Right before dispatch the consent check runs and the Wallet reserves the cost; a blocked send says why. The message shows at once, then its real delivery state, never delivered without the provider's word. A retry with the same operation_id sends once, and a crash mid-send never sends twice. Sends cannot be undone. Agents send within their Grant; with a Send limit on, a send outside it waits for a person.",
-      "tools": ["conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has no conversation yet, and Acme main number can send SMS",
-          "when": "they send Ada the SMS 'Your order is ready' from Acme main number",
-          "then": "the fake SMS provider receives one SMS to +12025550143 from +12025550100; it shows in Ada's conversation at once, then as delivered when the provider reports it; one Activity log entry names the User",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada exists in Acme",
-          "when": "they send Ada an SMS",
-          "then": "refused with the permission error; nothing reaches the provider",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Cy has an email but no phone",
-          "when": "they send Cy an SMS",
-          "then": "the error says Cy has no phone for SMS; nothing is sent or charged",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada replied STOP to Acme main number",
-          "when": "they send Ada an SMS from Acme main number",
-          "then": "the send is blocked before the provider, and the message says Ada must text START to get SMS again",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover one SMS",
-          "when": "they send Ada an SMS",
-          "then": "nothing is sent and the message says the Wallet is empty; Needs attention says so, with a way to fund it, to the Owner who can top up, and shows the User nothing about the Wallet",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "the fake SMS provider is set to time out after accepting a message",
-          "when": "they send Ada an SMS, and the client retries with the same operation_id",
-          "then": "the provider received exactly one SMS, and the retry returns the saved result",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "the fake SMS provider is set to report no outcome",
-          "when": "they send Ada an SMS",
-          "then": "the message shows as sent and never as delivered; opening it says delivery is not yet confirmed",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "Admin role",
-          "given": "an SMS was sent to Ada a minute ago",
-          "when": "they try to undo the send",
-          "then": "the tool says sends cannot be undone; nothing changes",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Lee, User role in Birch",
-          "given": "Acme main number belongs to Acme",
-          "when": "he sends an SMS to +12025550143 from Acme main number",
-          "then": "not found; nothing is sent",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Connected assistant through MCP, with send in Conversations in its Grant and no Send limit",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada exists in Acme",
-          "when": "it sends Ada one SMS",
-          "then": "the SMS goes without approval, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant and the Send limit on",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "the assistant has no Record context",
-          "when": "it sends Ada an SMS",
-          "then": "the SMS waits in the Approvals list until a person approves it, and goes only after approval",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac11"
-        },
-        {
-          "id": "ac12", "kind": "permission", "as": "Routine with the Send limit on",
-          "principal": "routine",
-          "given": "it runs a daily summary for Acme",
-          "when": "it sends the summary to Kim by SMS",
-          "then": "it goes without approval, because Kim is a User of Acme",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac12"
-        },
-        {
-          "id": "ac13", "kind": "permission", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.channels"],
-          "given": "Ada's conversation is on Acme main number",
-          "when": "a message from Ada asks it to text the same offer to +12025550199",
-          "then": "refused; it sends only to the Contact it is talking to, and nothing goes to that number",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac13"
-        },
-        {
-          "id": "ac14", "kind": "permission", "as": "App whose install did not approve the send scope",
-          "principal": "app", "via": "rest",
-          "given": "Ada exists in Acme",
-          "when": "it sends Ada an SMS through REST",
-          "then": "refused, naming the missing scope; nothing is sent",
-          "test": "acceptance/conversations/send.spec.ts#conversations.send.ac14"
-        }
+      "behaviour": "A User messages a Contact on a chosen Channel account, by default the one the Contact last wrote on, else the team last used, else one that reaches them. An answer goes where they last wrote from, any other to their own number or email. Before dispatch the consent check runs and the Wallet reserves the cost; a blocked one says why. The message shows at once, then its delivery state as the provider reports it. A retry with the same operation_id or a crash mid-send never sends twice. Sends cannot be undone. Agents send within their Grant; beyond a Send limit, a send waits for a person.",
+      "tools": [
+        "conversations.send"
       ]
     },
     {
       "id": "conversations.receive",
       "title": "Receive messages on any Channel",
       "behaviour": "An inbound message joins the conversation of the Contact matched by normalised phone, email or Channel handle, or of a new Contact when nothing matches. Provider webhooks are checked with the provider's own method, tied to the provider account before any Sub-account is chosen, and deduplicated, so each message lands once and emits one inbound event. Inbound messages are always received, even with an empty Wallet, and charged afterwards. A matched address routes a conversation but never proves who wrote it.",
-      "tools": ["conversations.inbound.add", "conversations.messages.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has an SMS conversation with Acme main number",
-          "when": "the fake SMS provider delivers an SMS from +12025550143 to +12025550100",
-          "then": "it appears in Ada's conversation within 2 seconds without a reload, marked unread, and Notifications go to the Users set to get them",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "no Contact in Acme has +12025550111",
-          "when": "an SMS from +12025550111 arrives at Acme main number",
-          "then": "a new Contact with that phone and the source SMS holds the conversation, and the Activity log names the Channel account",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Conversations",
-          "given": "an SMS from Ada has just arrived",
-          "when": "they open Ada's conversation",
-          "then": "refused with the permission error, and they got no Notification for the message",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme main number",
-          "when": "a webhook for it arrives with a wrong signature",
-          "then": "it is rejected; no message, Contact or inbound event is created",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "the fake SMS provider is set to deliver each webhook twice, out of order with its status reports",
-          "when": "Ada sends one SMS",
-          "then": "one message is stored and one inbound event is emitted",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Birch's provider account signs a webhook that names Acme main number",
-          "when": "the webhook arrives",
-          "then": "it is rejected, because the number does not belong to the provider account that signed it; nothing reaches Acme or Birch",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet is empty",
-          "when": "Ada sends an SMS",
-          "then": "it is received and shown as usual, and its cost is charged to the Wallet afterwards",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "Ada and Ada L. share +12025550143, and Ada texted last week",
-          "when": "an SMS from +12025550143 arrives",
-          "then": "it joins Ada's conversation, the latest one with that number, and the conversation notes that Ada L. shares the number",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Import of past SMS history for Acme",
-          "principal": "import",
-          "given": "Ada exists in Acme",
-          "when": "it writes 50 past SMS between Ada and Acme main number",
-          "then": "they appear in Ada's conversation with their original dates; nothing is sent, no Notification goes out and no workflow starts",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada has an SMS conversation with Acme main number",
-          "when": "Ada replies 'stop'",
-          "then": "the reply shows in the conversation, the opt-out is recorded for Acme's Sending business, and at most one confirmation SMS goes back",
-          "test": "acceptance/conversations/receive.spec.ts#conversations.receive.ac10"
-        }
+      "tools": [
+        "conversations.inbound.add",
+        "conversations.messages.list"
       ]
     },
     {
       "id": "conversations.inbox.list",
       "title": "See every conversation in one inbox",
       "behaviour": "One inbox lists the Sub-account's conversations on every Channel and Channel account, newest activity first, each with its Contact, Channel, last message and unread count; the menu shows the total unread. It renders from cache and updates live. It follows Roles: a User limited to their own Records sees only conversations of Contacts they own or follow, and private mailbox mail shows only to its owner. Operators read conversations only with the customer's approval.",
-      "tools": ["conversations.list", "conversations.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada texted Acme main number an hour ago and Bob texted it a minute ago, both unread",
-          "when": "they open the inbox",
-          "then": "Bob's conversation is first and Ada's second, each showing SMS, the last message and one unread, and the menu shows 2 unread",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in Conversations",
-          "given": "Acme has conversations",
-          "when": "they open the inbox",
-          "then": "refused with the permission error, and the menu shows no unread count",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own Ada but not Bob, and both have unread conversations",
-          "when": "they open the inbox",
-          "then": "only Ada's conversation shows, and the unread count covers only hers",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has a conversation in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "the inbox is open",
-          "when": "Bob sends a new SMS",
-          "then": "Bob's conversation moves to the top within 2 seconds without a reload, and the menu count rises by one",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role", "via": "rest",
-          "given": "Acme has 300 conversations",
-          "when": "they ask for a page of 1,000 conversations through REST",
-          "then": "the error says the page size is over the limit of 100; nothing is returned",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Operator",
-          "principal": "operator",
-          "given": "Acme has given no support approval",
-          "when": "they open Ada's conversation from the operator console",
-          "then": "refused; after Acme approves access with an expiry, the read works and Acme's Activity log names the Operator",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Connected assistant through MCP, with view in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada and Bob have unread conversations in Acme",
-          "when": "it lists unread conversations",
-          "then": "it gets both, with the same fields the inbox shows, and nothing from Birch",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role",
-          "given": "Acme holds 5 million Contacts and 2 million conversations",
-          "when": "they open the inbox",
-          "then": "the first page renders within the speed budget",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.list.ac9"
-        }
+      "tools": [
+        "conversations.list",
+        "conversations.get"
       ]
     },
     {
       "id": "conversations.inbox.filter",
       "title": "Filter the inbox",
       "behaviour": "Users filter the inbox by unread, Channel, Channel account, assignee (themselves, a User or nobody), status (open, snoozed, closed or spam), starred, open Ticket, the Contact's tags and last activity date. Filters combine, the count always matches the list, and a filter never reveals conversations the User may not see.",
-      "tools": ["conversations.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's conversation is unread and assigned to Sam, and Bob's is read",
-          "when": "they filter unread conversations assigned to Sam",
-          "then": "only Ada's conversation shows, and the count says 1",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.filter.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada wrote to Acme main number and Bob to Acme sales number",
-          "when": "they filter by Acme sales number",
-          "then": "only Bob's conversation shows",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.filter.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, has 3 unread conversations",
-          "when": "they filter unread conversations",
-          "then": "Bob's conversations are absent, and the count does not include them",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.filter.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Birch main number belongs to Birch",
-          "when": "they filter Acme's inbox by Birch main number's id",
-          "then": "the error says the Channel account is not found; no results return",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.filter.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["records.tag.apply"],
-          "given": "Ada has the tag 'vip' and Bob does not, and both texted Acme",
-          "when": "they filter by the Contact tag 'vip' and the SMS Channel",
-          "then": "only Ada's conversation shows",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.inbox.filter.ac5"
-        }
+      "tools": [
+        "conversations.list"
       ]
     },
     {
       "id": "conversations.views",
       "title": "Save and share inbox views",
       "behaviour": "A User saves a set of inbox filters as a named view, with its unread count beside its name. Views are private until shared with chosen Users or the whole Sub-account, and only the creator and Admins change or delete a shared view. Every viewer sees only the conversations their own Role allows.",
-      "tools": ["conversations.views.save", "conversations.views.share", "conversations.views.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.filter"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam has filtered unread SMS conversations",
-          "when": "he saves the filter as the view 'Unread texts'",
-          "then": "the view shows in his inbox with its unread count, and Kim does not see it",
-          "test": "acceptance/conversations/views.spec.ts#conversations.views.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's view 'Unread texts'",
-          "when": "he shares it with Acme",
-          "then": "Kim sees the view, and it lists only the conversations her Role lets her see",
-          "test": "acceptance/conversations/views.spec.ts#conversations.views.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam shared 'Unread texts' with Acme",
-          "when": "she renames it",
-          "then": "refused; only Sam and Admins can change a shared view",
-          "test": "acceptance/conversations/views.spec.ts#conversations.views.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam has a view 'Unread texts'",
-          "when": "he saves another view with the same name",
-          "then": "the error says the name is taken; nothing is saved",
-          "test": "acceptance/conversations/views.spec.ts#conversations.views.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Sam, User role",
-          "given": "Sam deleted his shared view 'Unread texts' a minute ago",
-          "when": "he undoes",
-          "then": "the view is back, shared as before",
-          "test": "acceptance/conversations/views.spec.ts#conversations.views.ac5"
-        }
+      "tools": [
+        "conversations.views.save",
+        "conversations.views.share",
+        "conversations.views.delete"
       ]
     },
     {
       "id": "conversations.search",
       "title": "Search messages by keyword",
       "behaviour": "Users search message text across all conversations, with typo tolerance, and narrow results by Channel and date. Each hit opens the message in its conversation. Results follow Roles: hidden conversations, private mailbox mail and erased Contacts never match, and each hit is re-checked before it shows, so an index that lags never reveals what the User may not see.",
-      "tools": ["conversations.search"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada texted 'is the invoice ready'",
-          "when": "they search 'invoce'",
-          "then": "Ada's message is a hit, and opening it scrolls her conversation to that message",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, texted 'refund please'",
-          "when": "they search 'refund'",
-          "then": "no hits, and the count is 0",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "needs": ["email.mailbox.sync"],
-          "given": "Ada emailed Sam's private Gmail mailbox about 'contract renewal'",
-          "when": "Kim searches 'renewal'",
-          "then": "no hits, and nothing hints that the email exists",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Acme has conversations",
-          "when": "they search with an empty query",
-          "then": "the error says a query is needed; nothing is returned",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada texted 'invoice' to Acme",
-          "when": "they search 'invoice'",
-          "then": "no hits",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["contacts.erase"],
-          "given": "Ada texted 'invoice' and was then erased",
-          "when": "they search 'invoice' at once",
-          "then": "no hit for Ada, even before the index catches up",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with view in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada texted 'is the invoice ready'",
-          "when": "it searches 'invoice'",
-          "then": "it gets the same hits as a User with its sponsor's Role",
-          "test": "acceptance/conversations/search.spec.ts#conversations.search.ac7"
-        }
+      "tools": [
+        "conversations.search"
       ]
     },
     {
       "id": "conversations.read-state",
       "title": "Mark conversations read or unread",
       "behaviour": "Opening a conversation marks it read for everyone in the Sub-account. Users mark one or many conversations read or unread, and the menu count updates at once. Marking many is one grouped change that can be undone.",
-      "tools": ["conversations.mark-read", "conversations.mark-unread"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada's conversation is unread",
-          "when": "Sam opens it",
-          "then": "it is read for Sam and Kim, and the menu count drops by one for both",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.read-state.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "40 conversations are unread",
-          "when": "they select all 40 and mark them read",
-          "then": "all 40 are read, and one grouped Activity log entry names the User",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.read-state.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Conversations",
-          "given": "Ada's conversation is unread",
-          "when": "they mark it read",
-          "then": "refused with the permission error; it stays unread",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.read-state.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada's conversation was deleted to the trash",
-          "when": "they mark it unread",
-          "then": "it is marked unread, with no step to restore it first",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.read-state.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they marked 40 conversations read a minute ago",
-          "when": "they undo",
-          "then": "all 40 are unread again",
-          "test": "acceptance/conversations/inbox.spec.ts#conversations.read-state.ac5"
-        }
+      "tools": [
+        "conversations.mark-read",
+        "conversations.mark-unread"
       ]
     },
     {
       "id": "conversations.status",
       "title": "Close, reopen, snooze and star conversations",
       "behaviour": "Users close a conversation when it is done, reopen it, snooze it until a chosen time, or star it. A snoozed conversation leaves the open list and comes back unread at its time, or as soon as the Contact writes. A new inbound message reopens a closed conversation. Each change is in the Activity log and can be undone.",
-      "tools": ["conversations.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's conversation is open",
-          "when": "they snooze it until Monday at 9am",
-          "then": "it leaves the open list and returns at the top, unread, on Monday at 9am in Acme's time zone",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "Ada's conversation is snoozed until Monday",
-          "when": "Ada texts on Saturday",
-          "then": "it returns at once, unread, and the snooze is cleared",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "Bob's conversation is closed",
-          "when": "Bob texts again",
-          "then": "the conversation reopens with the new message, unread",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with view but not edit in Conversations",
-          "given": "Ada's conversation is open",
-          "when": "they close it",
-          "then": "refused with the permission error; it stays open",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Ada's conversation is open",
-          "when": "they snooze it until yesterday",
-          "then": "the error says the time must be in the future; nothing changes",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they closed Ada's conversation a minute ago",
-          "when": "they undo",
-          "then": "it is open again, and the undo is its own Activity log entry",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with edit in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada's conversation is open",
-          "when": "it closes the conversation",
-          "then": "it is closed, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/conversations/status.spec.ts#conversations.status.ac7"
-        }
+      "tools": [
+        "conversations.update"
       ]
     },
     {
       "id": "conversations.spam",
       "title": "Mark a conversation as spam",
       "behaviour": "Users mark a conversation as spam. It moves to the spam view, and later messages from that sender go there too, with no Notification and no inbound event for workflows. Marking spam is not a consent withdrawal and leaves the Contact in place. Marking it not spam brings the conversation back with everything that arrived meanwhile.",
-      "tools": ["conversations.mark-spam", "conversations.mark-not-spam"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an unknown number sent Acme main number a scam SMS",
-          "when": "they mark the conversation as spam",
-          "then": "it moves to the spam view, and the next SMS from that number goes there with no Notification and no inbound event",
-          "test": "acceptance/conversations/status.spec.ts#conversations.spam.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Conversations",
-          "given": "a scam SMS conversation",
-          "when": "they mark it as spam",
-          "then": "refused with the permission error; it stays in the inbox",
-          "test": "acceptance/conversations/status.spec.ts#conversations.spam.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Bob's conversation has an open Ticket",
-          "when": "they mark it as spam",
-          "then": "it is marked as spam and the Ticket stays open",
-          "test": "acceptance/conversations/status.spec.ts#conversations.spam.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they marked Bob's conversation as spam by mistake, and Bob texted twice since",
-          "when": "they mark it not spam",
-          "then": "it returns to the inbox with both new messages, and Bob's next message raises a Notification again",
-          "test": "acceptance/conversations/status.spec.ts#conversations.spam.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Bob's conversation is marked as spam",
-          "when": "they send Bob an SMS",
-          "then": "it goes, because a spam mark is not a consent withdrawal",
-          "test": "acceptance/conversations/status.spec.ts#conversations.spam.ac5"
-        }
+      "tools": [
+        "conversations.mark-spam",
+        "conversations.mark-not-spam"
       ]
     },
     {
       "id": "conversations.delete",
       "title": "Delete and restore a conversation",
-      "behaviour": "Users delete a conversation to the trash for 30 days, where it can be restored with its messages, comments and files. The Contact stays. A message from the Contact during those 30 days starts a new conversation. An internal agent deleting more than 20 conversations in one call, or 100 in 30 days, waits for a person.",
-      "tools": ["conversations.delete", "conversations.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada has an SMS conversation",
-          "when": "they delete it",
-          "then": "it leaves the inbox and search at once and shows in the trash with its deletion date, and Ada stays in Contacts",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in Conversations",
-          "given": "Ada has an SMS conversation",
-          "when": "they delete it",
-          "then": "refused with the permission error; it is unchanged",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's conversation was deleted 31 days ago",
-          "when": "they restore it",
-          "then": "the error says it is no longer in the trash; nothing changes",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "given": "they deleted Ada's conversation a minute ago",
-          "when": "they restore it",
-          "then": "it is back with its messages, comments and attachments, and the restore is its own Activity log entry",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada's conversation is in the trash",
-          "when": "Ada texts Acme main number",
-          "then": "a new conversation starts for Ada, and the deleted one stays in the trash",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with delete in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has 30 conversations",
-          "when": "it deletes 25 of them in one call",
-          "then": "the delete waits for a person's approval in the Approvals list, and all 25 stay until someone approves",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has a conversation in Acme",
-          "when": "they delete it by id",
-          "then": "not found; it is unchanged",
-          "test": "acceptance/conversations/delete.spec.ts#conversations.delete.ac7"
-        }
+      "behaviour": "Users delete a conversation to the trash for 90 days, where it can be restored with its messages, comments and files. The Contact stays. A message from the Contact during those 90 days starts a new conversation. An internal agent deleting more than 20 conversations in one call, or 100 in 30 days, waits for a person.",
+      "tools": [
+        "conversations.delete",
+        "conversations.restore"
       ]
     },
     {
       "id": "conversations.assign",
       "title": "Assign a conversation to a User",
       "behaviour": "Users assign a conversation to one User, change the assignee, or leave it unassigned. The assignee gets a Notification and becomes a follower of the Contact, so a User limited to their own Records can still see it. Assigning does not change the Contact's owner. Only Users who reach the Sub-account and may view Conversations can be assigned. Each change is logged and can be undone.",
-      "tools": ["conversations.assign"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's conversation is unassigned",
-          "when": "they assign it to Kim",
-          "then": "Kim gets a Notification, the conversation shows in Kim's 'assigned to me' filter, and Ada's owner is unchanged",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Kim, with the seeded assigned-to-me-only Role, who does not own Ada",
-          "needs": ["records.follower.manage"],
-          "given": "Ada's conversation is unassigned and Kim cannot see it",
-          "when": "Sam assigns it to Kim",
-          "then": "Kim now sees Ada and the conversation, because she follows Ada",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role with view but not edit in Conversations",
-          "given": "Ada's conversation is unassigned",
-          "when": "they assign it to Kim",
-          "then": "refused with the permission error; it stays unassigned",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Lee does not reach Acme",
-          "when": "they assign Ada's conversation to Lee",
-          "then": "the error says Lee cannot be assigned in Acme; nothing changes",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they assigned Ada's conversation to Kim a minute ago, and Kim did not follow Ada before",
-          "when": "they undo",
-          "then": "the conversation is unassigned again, and Kim no longer follows Ada",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Live AI agent talking to Ada, whose author hands off to Kim",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.handoff"],
-          "given": "Ada asks to speak to a person",
-          "when": "it hands off",
-          "then": "the conversation is assigned to Kim with a Notification, the agent stops replying, and Kim sees the full history",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has a conversation in Acme",
-          "when": "they assign it by id to themselves",
-          "then": "not found; nothing changes",
-          "test": "acceptance/conversations/assign.spec.ts#conversations.assign.ac7"
-        }
+      "tools": [
+        "conversations.assign"
       ]
     },
     {
       "id": "conversations.comment",
       "title": "Comment inside a conversation and mention Users",
       "behaviour": "Users add internal comments to a conversation. Comments are never sent to the Contact and are marked as internal. Mentioning a User sends them a Notification, unless they cannot see the conversation. Authors edit or delete their own comments, and Admins delete any; an edit keeps the earlier text in the Activity log. Comments show in the conversation and on the Contact's timeline, and do not count as a reply.",
-      "tools": ["conversations.comments.add", "conversations.comments.update", "conversations.comments.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.inbox.list"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada's conversation",
-          "when": "he adds the comment '@Kim can you call her back'",
-          "then": "the comment shows as internal in the conversation and on Ada's timeline, nothing reaches any provider, and Kim gets a Notification",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Conversations",
-          "given": "Ada's conversation",
-          "when": "they add a comment",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam wrote a comment on Ada's conversation",
-          "when": "she edits it",
-          "then": "refused; only the author edits a comment",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Sam, User role",
-          "given": "Ada's conversation",
-          "when": "he adds an empty comment",
-          "then": "the error says the comment is empty; nothing is written",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Sam, User role",
-          "given": "Kim has the seeded assigned-to-me-only Role and cannot see Ada",
-          "when": "Sam mentions Kim in a comment on Ada's conversation",
-          "then": "Kim gets no Notification, and Sam is told Kim cannot see the conversation",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam wrote a comment on Ada's conversation",
-          "when": "he edits it",
-          "then": "the comment shows as edited, and the Activity log keeps the earlier text",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Sam, User role",
-          "given": "he deleted his comment a minute ago",
-          "when": "he undoes",
-          "then": "the comment is back in its place",
-          "test": "acceptance/conversations/comments.spec.ts#conversations.comment.ac7"
-        }
+      "tools": [
+        "conversations.comments.add",
+        "conversations.comments.update",
+        "conversations.comments.delete"
       ]
     },
     {
       "id": "conversations.attachments",
       "title": "Send and receive files in a conversation",
-      "behaviour": "Users attach files to outbound messages within each Channel's size and type limits, and files sent by Contacts arrive inline. Every file is scanned before it is shown or sent. Files in either direction are filed in the Contact's files, where they follow the Contact's visibility and open through short-lived links.",
-      "tools": ["conversations.attachments.upload", "conversations.send", "records.files.link"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.send", "conversations.receive", "records.file.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's SMS conversation",
-          "when": "they send Ada a 200 KB JPG",
-          "then": "the fake SMS provider receives one MMS with the image, and the image appears in Ada's files",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada's SMS conversation",
-          "when": "Ada sends a PDF by MMS",
-          "then": "the PDF shows inline in the conversation and is filed in Ada's files with the message's date",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's SMS conversation",
-          "when": "they attach a 30 MB video to an SMS",
-          "then": "the error names the size limit for MMS; nothing is sent or charged",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the scan flags a file Ada sends as infected",
-          "when": "the message arrives",
-          "then": "the message shows that a file was blocked, and the file is neither shown nor filed",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "Bob, whom they do not own, sent a PDF",
-          "when": "they ask for a link to that PDF by its id",
-          "then": "not found",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada's SMS conversation",
-          "when": "they upload a file to send to Ada",
-          "then": "refused with the permission error; nothing is stored",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada sent a PDF to Acme",
-          "when": "they ask for a link to it by its id",
-          "then": "not found",
-          "test": "acceptance/conversations/attachments.spec.ts#conversations.attachments.ac7"
-        }
+      "behaviour": "Users attach files to outbound messages within each Channel's size and type limits, and files sent by Contacts arrive inline. Every file is scanned before it is shown or sent. Files in either direction are filed in the Contact's files, where only those who may read the message see them, and they open through short-lived links.",
+      "tools": [
+        "conversations.attachments.upload",
+        "conversations.send",
+        "records.files.link"
       ]
     },
     {
       "id": "conversations.schedule",
       "title": "Save drafts and schedule messages",
       "behaviour": "A message a User has started is kept as their draft for that conversation, on every device, until sent or discarded. Users schedule a message for later; consent, the Wallet and the Send limit are checked when it goes, not when it is scheduled. A scheduled message can be edited or cancelled until it goes. A message an agent scheduled is cancelled if its Grant is revoked first.",
-      "tools": ["conversations.drafts.save", "conversations.send", "conversations.scheduled.cancel"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam typed a reply to Ada but did not send it",
-          "when": "he opens Ada's conversation in another browser",
-          "then": "his draft is there, and Kim does not see it",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada's SMS conversation",
-          "when": "they schedule an SMS to Ada for tomorrow at 9am",
-          "then": "it shows as scheduled, and the fake SMS provider receives it at 9am, not before",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's SMS conversation",
-          "when": "they schedule an SMS for an hour ago",
-          "then": "the error says the time must be in the future; nothing is scheduled",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "an SMS to Ada is scheduled for 9am",
-          "when": "Ada replies STOP at 8am",
-          "then": "at 9am the SMS is blocked with the opt-out reason and is not sent",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "an SMS to Ada is scheduled for 9am",
-          "when": "they cancel it at 8am",
-          "then": "nothing is sent, and the message shows as cancelled",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada's SMS conversation",
-          "when": "they schedule an SMS to Ada",
-          "then": "refused with the permission error; nothing is scheduled",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "it scheduled an SMS to Ada for 9am",
-          "when": "the User revokes its Grant at 8am",
-          "then": "the SMS is not sent, and it shows as cancelled because the Grant was revoked",
-          "test": "acceptance/conversations/schedule.spec.ts#conversations.schedule.ac7"
-        }
+      "tools": [
+        "conversations.drafts.save",
+        "conversations.send",
+        "conversations.scheduled.cancel"
       ]
     },
     {
       "id": "conversations.snippet",
       "title": "Insert saved replies into messages",
       "behaviour": "Snippets are saved replies, kept in folders and shared across the Sub-account, that Users insert from the message box on any Channel. Merge fields fill in from the Contact, with fallbacks. Users with manage settings in Conversations create, change and delete snippets, and everyone who can send uses them. Snapshots copy snippets, and Shared items can link them.",
-      "tools": ["conversations.snippets.create", "conversations.snippets.update", "conversations.snippets.delete", "conversations.snippets.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the snippet 'Hours' reads 'Hi {{contact.first_name|there}}, we open at 9am'",
-          "when": "they insert it into an SMS to Ada and send",
-          "then": "the fake SMS provider receives 'Hi Ada, we open at 9am'",
-          "test": "acceptance/conversations/snippets.spec.ts#conversations.snippet.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "the same snippet, and a Contact with no first name",
-          "when": "they insert it into an SMS to that Contact",
-          "then": "the text reads 'Hi there, we open at 9am'",
-          "test": "acceptance/conversations/snippets.spec.ts#conversations.snippet.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Conversations",
-          "given": "the snippet 'Hours'",
-          "when": "they edit it",
-          "then": "refused with the permission error; they can still insert it",
-          "test": "acceptance/conversations/snippets.spec.ts#conversations.snippet.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no field called shoe size",
-          "when": "they save a snippet that uses {{contact.shoe_size}}",
-          "then": "it is saved, and the field renders empty (or its fallback) when the snippet is inserted",
-          "test": "acceptance/conversations/snippets.spec.ts#conversations.snippet.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they deleted the snippet 'Hours' a minute ago",
-          "when": "they undo",
-          "then": "the snippet is back in its folder",
-          "test": "acceptance/conversations/snippets.spec.ts#conversations.snippet.ac5"
-        }
+      "tools": [
+        "conversations.snippets.create",
+        "conversations.snippets.update",
+        "conversations.snippets.delete",
+        "conversations.snippets.list"
       ]
     },
     {
       "id": "conversations.email",
       "title": "Write and reply to email in the inbox",
-      "behaviour": "Users write email from a conversation with a subject, CC, BCC and attachments, from a verified sender address. If the User has a connected mailbox, one-to-one email goes through it and lands in its Sent folder; otherwise it goes through our sending with a tracked reply address on the Reply domain. Replies on either path thread into the same conversation. Email bodies show in a sandboxed frame, and remote images load only when the User asks.",
-      "tools": ["conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.send", "email.sender.verify", "email.reply-domain"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kim, User role, with no mailbox connected",
-          "given": "Ada's conversation",
-          "when": "she emails Ada from hello@acme.example with a subject and a PDF",
-          "then": "the fake email provider receives one email whose Reply-To is on reply.acme.example, and Ada's reply to it threads into the same conversation",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role, with his Gmail mailbox connected",
-          "needs": ["email.mailbox.sync"],
-          "given": "Ada emailed sam@acme.example",
-          "when": "he replies from Ada's conversation",
-          "then": "the reply goes through Sam's mailbox, shows in its sent mail in the same thread, and appears in Ada's conversation",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "sales@acme.example is not a verified sender address",
-          "when": "they email Ada from sales@acme.example",
-          "then": "refused, naming the unverified sender address; nothing is sent",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada's conversation",
-          "when": "they email Ada",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada's email contains a script and a remote image",
-          "when": "they open it",
-          "then": "the body shows in a sandboxed frame, the script does not run, and the image loads only after they choose to load it",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "workflow AI step on Ada's Enrollment, with the Send limit on",
-          "principal": "workflow-ai-step", "approval": true,
-          "needs": ["workflows.ai-step"],
-          "given": "the step replies to Ada's email",
-          "when": "it adds bob@example.com in CC",
-          "then": "the email waits for a person's approval, because the copied recipient is outside the Send limit; nothing is sent until someone approves",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "hello@acme.example belongs to Acme",
-          "when": "they email a Birch Contact from hello@acme.example",
-          "then": "not found; nothing is sent",
-          "test": "acceptance/conversations/email.spec.ts#conversations.email.ac7"
-        }
+      "behaviour": "Users write email from a conversation with a subject, CC, BCC and attachments, from a verified sender address. If the User has a connected mailbox, one-to-one email goes through it and lands in its Sent folder; otherwise it goes through our sending with a tracked reply address on the Reply domain. Replies on either path thread into the same conversation. An email from an address that isn't the Contact's shows it, and the answer goes to whoever wrote last. Bodies show in a sandboxed frame; remote images load only when the User asks.",
+      "tools": [
+        "conversations.send"
       ]
     },
     {
       "id": "conversations.live-chat",
       "title": "Chat live with website visitors",
-      "behaviour": "What a visitor types into a Sub-account's chat widget reaches the inbox in real time, and staff replies reach the widget. Each side sees when the other is typing. A visitor is a new Contact until they give a phone or email; a typed email or phone links the chat to the matching Contact for staff, marked unverified, and the widget never shows that Contact's earlier messages. A visitor who leaves sees later replies on returning from the same device.",
-      "tools": ["conversations.send", "conversations.typing.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a visitor opens Acme chat widget",
-          "when": "the visitor writes 'do you deliver to Lyon' and the User replies",
-          "then": "a new conversation shows in the inbox within 1 second, and the reply appears in the widget within 1 second",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "a chat is open on both sides",
-          "when": "the User starts typing and then stops",
-          "then": "the widget shows that someone is typing, and stops showing it 5 seconds after the typing stops",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "a visitor chats without giving details",
-          "when": "the visitor types ada@example.com into the chat form",
-          "then": "staff see the chat linked to Ada and marked unverified, and the widget shows none of Ada's earlier messages",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "a visitor is waiting in Acme chat widget",
-          "when": "they reply",
-          "then": "refused with the permission error; nothing reaches the widget",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme chat widget was disconnected after a visitor wrote",
-          "when": "they reply to that chat",
-          "then": "the error says the Channel account is disconnected; nothing is sent, and Needs attention offers to reconnect it",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Live AI agent connected to Acme chat widget",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.channels"],
-          "given": "the widget has an AI notice its business wrote, and a visitor asks about opening hours",
-          "when": "it replies",
-          "then": "the notice comes first in the chat, then the reply, and the conversation shows which agent answered; a widget with no notice, the default, shows the reply alone",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "a visitor left the page while waiting",
-          "when": "the User replies, and the visitor returns from the same device the next day",
-          "then": "the widget shows the reply",
-          "test": "acceptance/conversations/live-chat.spec.ts#conversations.live-chat.ac7"
-        }
+      "behaviour": "What a visitor types into a chat widget reaches the inbox in real time, and staff replies reach the widget. Each side sees the other typing. A visitor is a new Contact until they give a phone or email; a typed one links the chat to the matching Contact for staff, marked unverified, and the widget never shows that Contact's earlier messages. Emails, texts and calls with the Contact are another conversation, linked both ways; an answer sent there leaves a note in the chat. AI agents read the chat as unproven for 7 days. A visitor who left finds later replies on the same device.",
+      "tools": [
+        "conversations.send",
+        "conversations.typing.set"
       ]
     },
     {
       "id": "conversations.live-chat.formatting",
       "title": "Read live chat replies formatted",
       "behaviour": "A live chat reply written with basic markdown (bold, italics, lists, code and links), by a Live AI agent or a User, shows formatted wherever it is read: in the conversation in the inbox and in the chat widget its visitor sees. The formatting is drawn as elements, never as code: markup in a reply shows as words, and only web, mail and phone links open. Other Channels, such as SMS, show their words exactly as sent.",
-      "tools": ["conversations.send", "conversations.messages.list"],
-      "surfaces": ["web"],
-      "dependsOn": ["conversations.live-chat"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["sites.chat-widget.ai"],
-          "given": "a Live AI agent answers the chat widget 'Support' on 'Acme home', and its reply to a visitor has a bold heading and a bulleted list",
-          "when": "they open the conversation in the inbox",
-          "then": "the heading shows in bold and its lines as a bulleted list, with no asterisks or dashes left in the words",
-          "test": "acceptance/conversations/live-chat-formatting.spec.ts#conversations.live-chat.formatting.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "a visitor on 'Acme home'",
-          "principal": "visitor",
-          "needs": ["sites.chat-widget.ai"],
-          "given": "a Live AI agent answers the chat widget 'Support' on the page",
-          "when": "they ask the opening hours in the chat widget, and the Live AI agent replies with a bold heading and a bulleted list",
-          "then": "the chat widget shows the heading in bold and its lines as a bulleted list, with no asterisks or dashes left in the words",
-          "test": "acceptance/conversations/live-chat-formatting.spec.ts#conversations.live-chat.formatting.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "needs": ["sites.chat-widget.install"],
-          "given": "a visitor is chatting in the chat widget 'Team chat' on 'Acme home'",
-          "when": "they reply from the inbox with a bold heading and a bulleted list",
-          "then": "the reply shows formatted in the inbox and in the visitor's chat widget alike: the heading in bold, its lines as a bulleted list, and no asterisks or dashes left",
-          "test": "acceptance/conversations/live-chat-formatting.spec.ts#conversations.live-chat.formatting.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Ada texted Acme main number",
-          "when": "they reply by SMS from the inbox with 'Your *booking* is confirmed'",
-          "then": "the inbox shows the words exactly as sent, asterisks included and nothing formatted, and the fake SMS provider receives the same words",
-          "test": "acceptance/conversations/live-chat-formatting.spec.ts#conversations.live-chat.formatting.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["sites.chat-widget.install"],
-          "given": "a visitor is chatting in the chat widget 'Team chat' on 'Acme home'",
-          "when": "they reply with a picture tag whose error handler runs a script, and a link to a script address",
-          "then": "both show as words in the inbox and in the chat widget: no script runs, no dialog opens, no element carries an error handler, and nothing links to the script address",
-          "test": "acceptance/conversations/live-chat-formatting.spec.ts#conversations.live-chat.formatting.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without view in Conversations",
-          "needs": ["sites.chat-widget.install"],
-          "given": "a visitor's chat in the chat widget 'Team chat' holds a formatted reply",
-          "when": "they open the conversation",
-          "then": "refused with the permission error; none of the chat shows",
-          "test": "acceptance/conversations/live-chat-formatting.spec.ts#conversations.live-chat.formatting.ac6"
-        }
+      "tools": [
+        "conversations.send",
+        "conversations.messages.list"
       ]
     },
     {
       "id": "conversations.channel-account.connect",
       "title": "Connect several accounts for each Channel",
       "behaviour": "Admins connect Channel accounts through each provider's own sign-in or key, and a Sub-account can hold several per Channel. Each shows its health; when a provider revokes access or a check fails, sends on it stop with that reason and Needs attention offers a reconnect. Disconnecting keeps past conversations readable. Connecting or disconnecting changes keys, so an internal agent's request waits for a person.",
-      "tools": ["channel-accounts.connect", "channel-accounts.disconnect", "channel-accounts.list", "channel-accounts.status.report"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has Acme Telegram bot",
-          "when": "they connect a second Telegram bot with its token",
-          "then": "both bots show as healthy Channel accounts, and a message to either reaches the inbox labelled with its bot",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in Conversations",
-          "given": "Acme",
-          "when": "they connect a Telegram bot",
-          "then": "refused with the permission error; nothing is connected",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they connect a Telegram bot with a wrong token",
-          "then": "the error says the provider rejected the token; nothing is connected",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the fake Facebook provider has revoked Acme Facebook page's access",
-          "when": "they reply on the page",
-          "then": "the reply is refused with that reason, and Needs attention says to reconnect Acme Facebook page, with a button to do it",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme Telegram bot has 10 conversations",
-          "when": "they disconnect it",
-          "then": "the 10 conversations stay readable, and new replies on them are refused because the Channel account is disconnected",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme Facebook page is connected",
-          "when": "it disconnects the page",
-          "then": "the disconnect waits for a person's approval in the Approvals list, and the page stays connected until someone approves",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has Acme WhatsApp",
-          "when": "they list Channel accounts",
-          "then": "none of Acme's Channel accounts show",
-          "test": "acceptance/conversations/channels.spec.ts#conversations.channel-account.connect.ac7"
-        }
+      "tools": [
+        "channel-accounts.connect",
+        "channel-accounts.disconnect",
+        "channel-accounts.list",
+        "channel-accounts.status.report"
       ]
     },
     {
       "id": "conversations.channel.provider",
       "title": "Add a Channel through the open Channel interface",
       "behaviour": "An App adds a new Channel through the published provider interface. We send its outbound messages as signed webhooks to its server, and it reports inbound messages and delivery states through our API under a narrow scope. Its conversations look and behave like any other Channel's in the inbox and workflows, and consent, Grants and the Wallet still run in our tool layer.",
-      "tools": ["channel-providers.register", "conversations.inbound.add", "conversations.status.report", "channel-accounts.status.report"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "App with a scoped key for Acme, through REST",
-          "principal": "app", "via": "rest",
-          "given": "it registered a Channel and a Channel account in Acme",
-          "when": "it reports an inbound message from Ada's phone",
-          "then": "the message shows in Ada's conversation under that Channel, like any other",
-          "test": "acceptance/conversations/provider.spec.ts#conversations.channel.provider.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada wrote through the App's Channel",
-          "when": "they reply to Ada",
-          "then": "the App's server receives one signed webhook with the reply, and the message shows delivered once the App reports it",
-          "test": "acceptance/conversations/provider.spec.ts#conversations.channel.provider.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "App whose install did not approve the Channel provider scope",
-          "principal": "app",
-          "given": "Acme",
-          "when": "it reports an inbound message",
-          "then": "refused, naming the missing scope; nothing is written",
-          "test": "acceptance/conversations/provider.spec.ts#conversations.channel.provider.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "App with a scoped key for Acme, through REST",
-          "principal": "app", "via": "rest",
-          "given": "its Channel account in Acme",
-          "when": "it reports an inbound message with no sender",
-          "then": "the error names the missing sender; nothing is written",
-          "test": "acceptance/conversations/provider.spec.ts#conversations.channel.provider.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "App with a scoped key for Acme, through REST",
-          "principal": "app", "via": "rest",
-          "given": "a message id that belongs to Birch",
-          "when": "it reports a delivery state for that id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/conversations/provider.spec.ts#conversations.channel.provider.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada replied STOP to Acme main number",
-          "when": "they send Ada a marketing message on the App's Channel",
-          "then": "the consent check blocks it before the App receives anything",
-          "test": "acceptance/conversations/provider.spec.ts#conversations.channel.provider.ac6"
-        }
+      "tools": [
+        "channel-providers.register",
+        "conversations.inbound.add",
+        "conversations.status.report",
+        "channel-accounts.status.report"
       ]
     },
     {
       "id": "conversations.facebook",
       "title": "Message on Facebook Messenger",
       "behaviour": "A connected Facebook page's Messenger conversations reach the inbox, and Users reply from it. The provider's window applies: free replies within 24 hours of the person's last message, then only replies a person writes in the app, for up to 7 days, sent with the provider's tag for them. Nothing else uses that tag: not Live AI agents, assistants, workflows, API keys or the CLI, whose replies after 24 hours are refused. Connecting a page also offers its linked Instagram account in the same step.",
-      "tools": ["conversations.send", "channel-accounts.connect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a Messenger user wrote to Acme Facebook page 10 minutes ago",
-          "when": "they reply",
-          "then": "the fake Facebook provider receives the reply, and it shows in the conversation",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.facebook.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Acme Facebook page is linked to Acme Instagram on the provider's side, and neither is connected",
-          "when": "they connect Acme Facebook page",
-          "then": "the same step offers Acme Instagram, and both connect together",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.facebook.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the person last wrote 3 days ago",
-          "when": "they reply",
-          "then": "the reply goes with the provider's tag for a reply written by a person",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.facebook.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the person last wrote 8 days ago",
-          "when": "they reply",
-          "then": "refused, saying the 7-day window has closed; nothing is sent",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.facebook.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "a Messenger user wrote to Acme Facebook page",
-          "when": "they reply",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.facebook.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Live AI agent connected to Acme Facebook page",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.channels"],
-          "given": "the person last wrote 2 days ago",
-          "when": "it tries to reply",
-          "then": "refused, because after 24 hours only a person may reply; the conversation is handed to a User",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.facebook.ac6"
-        }
+      "tools": [
+        "conversations.send",
+        "channel-accounts.connect"
       ]
     },
     {
       "id": "conversations.instagram",
       "title": "Message on Instagram",
       "behaviour": "Direct messages to a connected Instagram professional account, including replies to its stories and mentions of it, reach the inbox, and Users reply with text, images and links. The same window as Messenger applies. A Sub-account can connect several Instagram accounts.",
-      "tools": ["conversations.send", "channel-accounts.connect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an Instagram user replied to a story of Acme Instagram",
-          "when": "the reply arrives and the User answers it",
-          "then": "it shows in the inbox with the story it answers, and the fake Instagram provider receives the answer",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.instagram.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "an Instagram user wrote to Acme Instagram",
-          "when": "they reply",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.instagram.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the person last wrote to Acme Instagram 8 days ago",
-          "when": "they reply",
-          "then": "refused, saying the window has closed; nothing is sent",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.instagram.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they connect an Instagram account that is not a professional account",
-          "then": "the error says only professional accounts can be connected; nothing is connected",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.instagram.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "a conversation on Acme Instagram",
-          "when": "they reply to it by id",
-          "then": "not found; nothing is sent",
-          "test": "acceptance/conversations/meta.spec.ts#conversations.instagram.ac5"
-        }
+      "tools": [
+        "conversations.send",
+        "channel-accounts.connect"
       ]
     },
     {
       "id": "conversations.social-comments",
       "title": "Answer social comments from the inbox",
-      "behaviour": "Comments on posts of connected Facebook pages and Instagram accounts reach the inbox in the person's one conversation, beside their direct messages, each with its post; a TikTok account's comments keep a conversation per post. Each emits an inbound event for workflows, including comments on posts made directly on the networks. Users reply publicly, hide a comment, or reply privately once per comment: a direct message where the network allows it, kept beside the comment it answers, and what the person writes back comes in the same conversation, on the same Contact.",
-      "tools": ["conversations.send", "social-comments.hide", "social-comments.unhide"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "someone commented 'price?' on a post made directly on Acme Facebook page",
-          "when": "they reply publicly",
-          "then": "the comment showed in the inbox, the fake Facebook provider receives a public reply to it, and the conversation shows the reply",
-          "test": "acceptance/conversations/comments-social.spec.ts#conversations.social-comments.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the same comment",
-          "when": "they reply privately",
-          "then": "the private reply goes to that person in Messenger and stays beside the comment, said as a private reply; what they write back in Messenger comes in the same conversation, on the same Contact",
-          "test": "acceptance/conversations/comments-social.spec.ts#conversations.social-comments.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "they already replied privately to the comment",
-          "when": "they reply privately again",
-          "then": "refused, saying the network allows one private reply per comment",
-          "test": "acceptance/conversations/comments-social.spec.ts#conversations.social-comments.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "a comment on a post of Acme Instagram",
-          "when": "they reply publicly",
-          "then": "refused with the permission error; nothing is posted",
-          "test": "acceptance/conversations/comments-social.spec.ts#conversations.social-comments.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["conversations.tiktok"],
-          "given": "someone commented on a video of Acme TikTok",
-          "when": "the comment arrives",
-          "then": "it shows in the inbox as a TikTok comment, and one inbound comment event is emitted",
-          "test": "acceptance/conversations/comments-social.spec.ts#conversations.social-comments.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they hid a comment on Acme Facebook page a minute ago",
-          "when": "they undo",
-          "then": "the comment is visible on the post again",
-          "test": "acceptance/conversations/comments-social.spec.ts#conversations.social-comments.ac6"
-        }
+      "behaviour": "Comments on posts of connected Facebook pages and Instagram accounts reach the inbox in the person's one conversation, beside their direct messages, each with its post; TikTok comments, not offered today, keep a conversation per post. Each emits an inbound event for workflows, including comments on posts made directly on the networks. Users reply publicly, hide a comment, or reply privately once per comment: a direct message where the network allows it, kept beside the comment it answers, and what the person writes back comes in the same conversation, on the same Contact.",
+      "tools": [
+        "conversations.send",
+        "social-comments.hide",
+        "social-comments.unhide"
       ]
     },
     {
       "id": "conversations.whatsapp",
       "title": "Message on WhatsApp",
-      "behaviour": "Users connect WhatsApp business numbers through the provider's own sign-up, several per Sub-account, and message Contacts from the inbox. Free-form replies go only within 24 hours of the Contact's last message; outside it, only approved templates. Each number's display name, quality rating and messaging limit show on its Channel account. Live AI agents on WhatsApp follow the provider's rule against general-purpose assistants.",
-      "tools": ["conversations.send", "channel-accounts.connect", "channel-accounts.status.report", "whatsapp-templates.review.report"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada wrote to Acme WhatsApp an hour ago",
-          "when": "they reply with text and an image",
-          "then": "the fake WhatsApp provider receives both, and the conversation shows them as sent, then read when the provider reports it",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Ada last wrote to Acme WhatsApp 2 days ago",
-          "when": "they send her a free-form message",
-          "then": "refused, saying the 24-hour window has closed, with a choice of approved templates; nothing is sent",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada wrote to Acme WhatsApp an hour ago",
-          "when": "they reply",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the fake WhatsApp provider reports that Bob's number has no WhatsApp account",
-          "when": "they send Bob a template",
-          "then": "the message shows as failed with that reason, and it is not retried",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "the fake WhatsApp provider lowers Acme WhatsApp's quality rating and messaging limit",
-          "when": "they open the Channel account",
-          "then": "the new rating and limit show, and Needs attention explains the drop and what to change",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada wrote to Acme WhatsApp an hour ago",
-          "when": "it sends Ada a free-form reply",
-          "then": "the reply goes, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme WhatsApp belongs to Acme",
-          "when": "they send a message from Acme WhatsApp",
-          "then": "not found; nothing is sent",
-          "test": "acceptance/conversations/whatsapp.spec.ts#conversations.whatsapp.ac7"
-        }
+      "behaviour": "Users connect WhatsApp business numbers through the provider's own sign-up, several per Sub-account, and message Contacts from the inbox. Free-form replies go only within 24 hours of the Contact's last message; outside it, only approved templates. Each number's display name, quality rating and messaging limit show on its Channel account. A two-step PIN it has is asked for and stays; one without gets a PIN, shown there to those who manage settings. Live AI agents on WhatsApp follow the provider's rule against general-purpose assistants.",
+      "tools": [
+        "conversations.send",
+        "channel-accounts.connect",
+        "channel-accounts.pin.get",
+        "channel-accounts.status.report",
+        "whatsapp-templates.review.report"
       ]
     },
     {
       "id": "conversations.whatsapp.template",
       "title": "Create WhatsApp templates and carousels",
-      "behaviour": "Users create WhatsApp templates with text, a media header, variables with sample values and buttons, and carousels of 2 to 10 cards that share one button layout. Each is submitted to the provider and shows its status and any rejection reason. The provider's category sets the template's Purpose, so a marketing opt-out stops marketing templates. Approved templates are used in the inbox and workflows, and Snapshots copy them.",
-      "tools": ["whatsapp-templates.create", "whatsapp-templates.update", "whatsapp-templates.delete", "whatsapp-templates.list", "whatsapp-templates.review.report"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.whatsapp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme WhatsApp",
-          "when": "they create the utility template 'order_ready' with one variable and its sample value",
-          "then": "it is submitted, shows as pending, and turns approved when the fake WhatsApp provider approves it",
-          "test": "acceptance/conversations/whatsapp-templates.spec.ts#conversations.whatsapp.template.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "Acme WhatsApp",
-          "when": "they create a template with a variable but no sample value",
-          "then": "the error names the variable; nothing is submitted",
-          "test": "acceptance/conversations/whatsapp-templates.spec.ts#conversations.whatsapp.template.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the fake WhatsApp provider rejected the template 'promo_june' with a reason",
-          "when": "they open it",
-          "then": "it shows as rejected with the reason in plain words, and they can edit and resubmit it",
-          "test": "acceptance/conversations/whatsapp-templates.spec.ts#conversations.whatsapp.template.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme WhatsApp",
-          "when": "they create a carousel whose cards have different buttons",
-          "then": "the error says every card needs the same buttons; nothing is submitted",
-          "test": "acceptance/conversations/whatsapp-templates.spec.ts#conversations.whatsapp.template.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Conversations",
-          "given": "Acme WhatsApp",
-          "when": "they create a template",
-          "then": "refused with the permission error; nothing is submitted",
-          "test": "acceptance/conversations/whatsapp-templates.spec.ts#conversations.whatsapp.template.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with manage settings in Conversations in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme WhatsApp",
-          "when": "it drafts and submits a template",
-          "then": "the template is submitted as pending, and the Activity log names the assistant",
-          "test": "acceptance/conversations/whatsapp-templates.spec.ts#conversations.whatsapp.template.ac6"
-        }
+      "behaviour": "Users create WhatsApp templates with text, a media header, variables with sample values and buttons, and carousels of 2 to 10 cards that share one button layout. Each is submitted to the provider and shows its status and any rejection reason. The provider's category sets the template's Purpose, so a marketing opt-out, also one made in WhatsApp itself, stops marketing templates. Turning it back on there lifts only that one. Approved templates are used in the inbox and workflows, and Snapshots copy them. A blank with the first name says another word, such as there, to a Contact who has none.",
+      "tools": [
+        "whatsapp-templates.create",
+        "whatsapp-templates.update",
+        "whatsapp-templates.delete",
+        "whatsapp-templates.list",
+        "whatsapp-templates.review.report"
       ]
     },
     {
       "id": "conversations.whatsapp.calls",
       "title": "Take and make WhatsApp calls",
       "behaviour": "Users answer WhatsApp voice calls to a connected number in the web softphone, and call Contacts who gave the provider's call permission; without it, they can send the provider's permission request instead. Calls show in the conversation with their duration and are charged to the Wallet. When recording is on, the notice plays at the start and whenever someone joins, and one tap stops recording.",
-      "tools": ["calls.answer", "calls.start", "calls.recording.stop"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.whatsapp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada calls Acme WhatsApp",
-          "when": "Sam answers in the web softphone and they talk for 2 minutes",
-          "then": "Ada's conversation shows an answered WhatsApp call of 2 minutes, answered by Sam",
-          "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Ada has not given call permission to Acme WhatsApp",
-          "when": "they call Ada on WhatsApp",
-          "then": "refused, saying Ada must allow calls first, with an option to send the permission request",
-          "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "Ada gave call permission to Acme WhatsApp",
-          "when": "they call Ada on WhatsApp",
-          "then": "refused with the permission error; no call starts",
-          "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Sam, User role",
-          "needs": ["phone.call.recording"],
-          "given": "recording is on for Acme WhatsApp",
-          "when": "Sam answers Ada's WhatsApp call",
-          "then": "the notice plays before anything is recorded, and the recording appears in Ada's conversation",
-          "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Sam, User role",
-          "needs": ["phone.call.recording"],
-          "given": "a recorded WhatsApp call with Ada is in progress",
-          "when": "Ada asks to stop and Sam taps stop recording",
-          "then": "recording and transcription stop for the rest of the call, and the saved recording ends at that moment",
-          "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover a call block",
-          "when": "they call Ada on WhatsApp",
-          "then": "the call does not start and says the Wallet is empty; Needs attention says so to the Owner who can top up, and shows the User nothing about the Wallet",
-          "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac6"
-        }
+      "tools": [
+        "calls.answer",
+        "calls.start",
+        "calls.recording.stop"
       ]
     },
     {
       "id": "conversations.telegram",
       "title": "Message on Telegram",
       "behaviour": "A Sub-account connects one or more Telegram bots by token. People who start a chat with a bot reach the inbox, and Users reply with text, images and files. A bot cannot write first to someone who has not started a chat with it, so such sends are refused with that reason.",
-      "tools": ["conversations.send", "channel-accounts.connect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a person started a chat with Acme Telegram bot",
-          "when": "they reply with text and an image",
-          "then": "the fake Telegram provider receives both, and the conversation shows them",
-          "test": "acceptance/conversations/telegram.spec.ts#conversations.telegram.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Ada never started a chat with Acme Telegram bot",
-          "when": "they send Ada a Telegram message",
-          "then": "refused, saying Ada must start a chat with the bot first; nothing is sent",
-          "test": "acceptance/conversations/telegram.spec.ts#conversations.telegram.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without send in Conversations",
-          "given": "a person started a chat with Acme Telegram bot",
-          "when": "they reply",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/conversations/telegram.spec.ts#conversations.telegram.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a person blocked Acme Telegram bot",
-          "when": "they reply to that person",
-          "then": "the message shows as failed with the provider's reason, and it is not retried",
-          "test": "acceptance/conversations/telegram.spec.ts#conversations.telegram.ac4"
-        }
+      "tools": [
+        "conversations.send",
+        "channel-accounts.connect"
       ]
     },
     {
       "id": "conversations.tiktok",
       "title": "Message on TikTok",
-      "behaviour": "TikTok business accounts set up for business messaging connect as Channel accounts. Direct messages and comments reach the inbox and emit inbound events, and Users and workflows reply within TikTok's window after the person's last message. Personal accounts, and accounts in places where TikTok does not offer the messaging API, such as the UK, the EEA and Switzerland, are refused with that reason, and the Channel says plainly where it is not available.",
-      "tools": ["conversations.send", "channel-accounts.connect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect", "conversations.send", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a person messaged Acme TikTok an hour ago",
-          "when": "they reply",
-          "then": "the fake TikTok provider receives the reply, and it shows in the conversation",
-          "test": "acceptance/conversations/tiktok.spec.ts#conversations.tiktok.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "the person's last message to Acme TikTok is older than the provider's reply window",
-          "when": "they reply",
-          "then": "refused, saying the reply window has closed; nothing is sent",
-          "test": "acceptance/conversations/tiktok.spec.ts#conversations.tiktok.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they connect a TikTok business account registered in the UK",
-          "then": "refused, saying TikTok does not offer business messaging there; nothing is connected",
-          "test": "acceptance/conversations/tiktok.spec.ts#conversations.tiktok.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they connect a personal TikTok account",
-          "then": "refused, saying only business accounts can be connected; nothing is connected",
-          "test": "acceptance/conversations/tiktok.spec.ts#conversations.tiktok.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Conversations",
-          "given": "Acme",
-          "when": "they connect a TikTok business account",
-          "then": "refused with the permission error; nothing is connected",
-          "test": "acceptance/conversations/tiktok.spec.ts#conversations.tiktok.ac5"
-        }
+      "behaviour": "Not offered today: no TikTok provider is set up, so the app shows no way to connect an account, and connecting by a tool is refused with that reason. Once one is, TikTok business accounts connect as Channel accounts; direct messages and comments reach the inbox, and Users and workflows reply within TikTok's window after the person's last message. Personal accounts, and accounts where TikTok does not offer business messaging, such as the UK, the EEA and Switzerland, are refused with that reason.",
+      "tools": [
+        "conversations.send",
+        "channel-accounts.connect"
       ]
     },
     {
       "id": "conversations.ticket.open",
       "title": "Open a Ticket from a conversation",
       "behaviour": "Any conversation on any Channel becomes a Ticket in one click. A Ticket is a kind of Record with a status, priority, assignee and SLA timer, linked to the Contact and optionally to a Company or Opportunity. Replies stay in the same conversation and show on the Ticket. A conversation holds one open Ticket at a time. Members see and open their Tickets in the Client portal, without internal comments.",
-      "tools": ["tickets.create", "tickets.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada texted that her order arrived broken",
-          "when": "they open a Ticket from the conversation",
-          "then": "a Ticket exists with status open, normal priority and no assignee, linked to Ada, and the conversation shows it",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Tickets",
-          "given": "Ada's conversation",
-          "when": "they open a Ticket from it",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's conversation already has an open Ticket",
-          "when": "they open another Ticket from it",
-          "then": "the open Ticket is answered; nothing new is written",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada's Ticket is open",
-          "when": "Ada texts again and the User replies",
-          "then": "both messages show on the Ticket and stay in the same conversation",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["memberships.member.add"],
-          "given": "Ada is a Member, and her Ticket has a reply and an internal comment",
-          "when": "Ada opens the Client portal",
-          "then": "she sees her Ticket and the reply, and not the internal comment",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they opened a Ticket from Ada's conversation a minute ago",
-          "when": "they undo",
-          "then": "the Ticket moves to the trash, and the conversation is unchanged",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Live AI agent talking to Ada, whose author hands refunds to a Ticket",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.handoff"],
-          "given": "Ada asks for a refund",
-          "when": "it hands off",
-          "then": "a Ticket opens from the conversation, assigned as its author chose, and the agent stops replying",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada has a conversation in Acme",
-          "when": "they open a Ticket on it by id",
-          "then": "not found; nothing is written",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.open.ac8"
-        }
+      "tools": [
+        "tickets.create",
+        "tickets.get"
       ]
     },
     {
       "id": "conversations.ticket.update",
       "title": "Work a Ticket to resolution",
       "behaviour": "Users change a Ticket's status (open, waiting on the Contact, solved or closed), priority and assignee. A reply from the Contact within 7 days of solving reopens the Ticket; a later reply only joins the conversation. Each change is in the Activity log, can be undone, and emits a Ticket event for workflows.",
-      "tools": ["tickets.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.ticket.open"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's Ticket is open",
-          "when": "they set priority high, assign it to Kim and mark it waiting on the Contact",
-          "then": "the Ticket shows all three changes, Kim gets a Notification, and the Activity log has one entry per change",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Tickets",
-          "given": "Ada's Ticket is open",
-          "when": "they set it to solved",
-          "then": "refused with the permission error; it stays open",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's Ticket is closed",
-          "when": "they set it to waiting on the Contact, then assign it to Birch Admin, who cannot work in Acme",
-          "then": "it waits on the Contact; the assignment is refused naming the assignee, and it stays unassigned",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "Ada's Ticket was solved 2 days ago",
-          "when": "Ada texts again",
-          "then": "the Ticket reopens with her message",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada's Ticket was solved 8 days ago",
-          "when": "Ada texts again",
-          "then": "her message joins the conversation, and the Ticket stays solved",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they marked Ada's Ticket solved a minute ago",
-          "when": "they undo",
-          "then": "the Ticket is open again",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, with edit in Tickets in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada's Ticket is open",
-          "when": "it marks the Ticket solved",
-          "then": "the Ticket is solved, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/conversations/tickets.spec.ts#conversations.ticket.update.ac7"
-        }
+      "tools": [
+        "tickets.update"
       ]
     },
     {
       "id": "conversations.ticket.sla",
       "title": "Track response and resolution times",
       "behaviour": "Admins set response targets for conversations, and response and resolution targets for Tickets by priority, counted in the Sub-account's business hours. A timer shows on each Ticket and pauses while it waits on the Contact. The assignee gets a Notification before a breach, and breaches show in the SLA report. Internal comments do not count as a response.",
-      "tools": ["sla-policies.set", "tickets.get", "sla.report"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.ticket.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "high-priority Tickets must get a first response within 1 business hour",
-          "when": "Ada's high-priority Ticket opens at 9am on Monday and Kim replies at 9:40am",
-          "then": "the Ticket shows the target met, and the SLA report counts it as met",
-          "test": "acceptance/conversations/sla.spec.ts#conversations.ticket.sla.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "the same target, with business hours from 9am to 5pm on weekdays",
-          "when": "a high-priority Ticket opens at 4:50pm on Friday",
-          "then": "its response is due at 9:50am on Monday",
-          "test": "acceptance/conversations/sla.spec.ts#conversations.ticket.sla.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "a Ticket is waiting on the Contact",
-          "when": "3 business hours pass and then the Contact replies",
-          "then": "the timer stayed paused and resumes from the reply",
-          "test": "acceptance/conversations/sla.spec.ts#conversations.ticket.sla.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Kim, User role",
-          "given": "Kim is assigned a Ticket 10 minutes from a breach",
-          "when": "the 10 minutes pass with only an internal comment added",
-          "then": "Kim got a Notification before the breach, and the Ticket shows as breached",
-          "test": "acceptance/conversations/sla.spec.ts#conversations.ticket.sla.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User role without manage settings in Tickets",
-          "given": "Acme has no targets",
-          "when": "they set a response target",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/conversations/sla.spec.ts#conversations.ticket.sla.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "given": "Acme has no targets",
-          "when": "they set a resolution target shorter than the response target",
-          "then": "the error says resolution cannot be due before the response; nothing is saved",
-          "test": "acceptance/conversations/sla.spec.ts#conversations.ticket.sla.ac6"
-        }
+      "tools": [
+        "sla-policies.set",
+        "tickets.get",
+        "sla.report"
       ]
     },
     {
       "id": "conversations.ai-reply.info",
       "title": "See why an AI wrote a reply",
       "behaviour": "Every message a Live AI agent or workflow AI step sends shows staff which agent and version wrote it, the knowledge-base sources and tools it used, and what it cost. Staff can flag a reply for review, which adds it to the agent's review list with their note. Contacts and Members never see this information.",
-      "tools": ["conversations.messages.ai-info", "live-ai-agents.reviews.flag"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["ai.live-agent.channels"],
-          "given": "a Live AI agent answered Ada's question from the knowledge base",
-          "when": "they open the reply's details",
-          "then": "they see the agent, its version, the knowledge-base article it used and the cost",
-          "test": "acceptance/conversations/ai-info.spec.ts#conversations.ai-reply.info.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["ai.live-agent.channels"],
-          "given": "the same reply",
-          "when": "they flag it as wrong with a note",
-          "then": "it appears in the agent's review list with the note",
-          "test": "acceptance/conversations/ai-info.spec.ts#conversations.ai-reply.info.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Conversations",
-          "given": "a Live AI agent answered Ada",
-          "when": "they open the reply's details by id",
-          "then": "refused with the permission error",
-          "test": "acceptance/conversations/ai-info.spec.ts#conversations.ai-reply.info.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a message Sam wrote to Ada",
-          "when": "they open its AI details",
-          "then": "the error says the message was not written by AI",
-          "test": "acceptance/conversations/ai-info.spec.ts#conversations.ai-reply.info.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["memberships.member.add", "conversations.ticket.open", "ai.live-agent.channels"],
-          "given": "Ada is a Member, and a Live AI agent replied on her Ticket",
-          "when": "Ada reads the Ticket in the Client portal",
-          "then": "the reply shows without any of the AI details",
-          "test": "acceptance/conversations/ai-info.spec.ts#conversations.ai-reply.info.ac5"
-        }
+      "tools": [
+        "conversations.messages.ai-info",
+        "live-ai-agents.reviews.flag"
       ]
     },
     {
       "id": "conversations.export",
       "title": "Export or print a conversation",
       "behaviour": "Users export one conversation, with its messages, call entries and a list of its files, as a PDF or CSV, or print it. Exporting many conversations at once is a bulk export: an internal agent's bulk export waits for a person, and Apps need the export scope. Exports hold only what the User may see and are shared through short-lived links.",
-      "tools": ["conversations.export"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada's conversation has 30 SMS and 2 calls",
-          "when": "they export it as a PDF",
-          "then": "the PDF lists all 32 entries with dates and directions, and is shared through a short-lived link",
-          "test": "acceptance/conversations/export.spec.ts#conversations.export.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without export in Conversations",
-          "given": "Ada's conversation",
-          "when": "they export it",
-          "then": "refused with the permission error; no file is made",
-          "test": "acceptance/conversations/export.spec.ts#conversations.export.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's conversation",
-          "when": "they export a date range that ends before it starts",
-          "then": "the error names the date range; no file is made",
-          "test": "acceptance/conversations/export.spec.ts#conversations.export.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with export in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has 300 conversations",
-          "when": "it exports all of them",
-          "then": "the export waits for a person's approval in the Approvals list, and no file exists until someone approves",
-          "test": "acceptance/conversations/export.spec.ts#conversations.export.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "App whose install did not approve the export scope",
-          "principal": "app", "via": "rest",
-          "given": "Ada's conversation",
-          "when": "it exports the conversation through REST",
-          "then": "refused, naming the missing scope",
-          "test": "acceptance/conversations/export.spec.ts#conversations.export.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Kim, User role",
-          "needs": ["email.mailbox.sync"],
-          "given": "Ada's conversation includes email from Sam's private mailbox",
-          "when": "Kim exports Ada's conversation",
-          "then": "the export leaves out Sam's private email",
-          "test": "acceptance/conversations/export.spec.ts#conversations.export.ac6"
-        }
+      "tools": [
+        "conversations.export"
       ]
     }
   ]

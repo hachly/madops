@@ -2,38 +2,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, Dialog, DialogContent, Icon, Input, Label, Notice, Skeleton } from '@mados/ui';
+import { addDays, dateOf } from '@mados/shared/local-time';
+import { Badge, Button, Checkbox, Dialog, DialogContent, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Notice, Skeleton, Textarea } from '@mados/ui';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowLeft, FileText, LayoutTemplate, Pencil, Save, Send } from 'lucide-react';
+import { ArrowLeft, Ban, Copy, FileText, LayoutTemplate, MoreVertical, Pencil, Plus, Save, Send } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
-import { addMicros } from '../../i18n/format.ts';
+import { useShownContact } from '../../shared/contact-page.ts';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
+import { useWholeList } from '../../shared/pages.tsx';
+import { addMicros, today } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { contactKind } from '../../records/kinds.ts';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { ContactName, contactName, errorOf, todayIn, useAct, useLocalDate, useMoney } from '../common.tsx';
+import { ContactName, EstimateAnswer, contactName, errorOf, useAct, useLocalDate, useMoney } from '../common.tsx';
 import { CurrencyWait, InvoicePreview, useBusiness, useDocumentCurrency } from './invoice-preview.tsx';
-import { dayAfter } from './invoice-terms.tsx';
-import { draftOf, draftOfGiven, LinesEditor, linesInput, newLine, useLinePricing, type LineDraft } from './lines-editor.tsx';
+import { discountDraftOf, DiscountField, discountInput, ratePercent, type DiscountDraft } from './invoice-terms.tsx';
+import { OpportunityLink } from './opportunity-link.tsx';
+import { draftOf, draftOfGiven, LinesEditor, linesInput, newLine, NoStateNote, usualRates, useLinePricing, useTaxPreview, type LineDraft } from './lines-editor.tsx';
 import { SaveAsTemplateDialog } from '../../shared/templates/save-as-template.tsx';
 import { TemplatePickerButton } from '../../shared/templates/template-picker.tsx';
-import { PAYMENT_READS, TONE } from './types.ts';
+import { PAYMENT_READS, taxIncluded, TONE } from './types.ts';
 import { SendTo, type Address, type SendChannel } from './send-to.tsx';
+import { Field } from './list-parts.tsx';
 
 type Estimate = ToolOutput<'payments.estimates.get'>;
 type SendResult = ToolOutput<'payments.estimates.send'>['results'][number];
 
 export function EstimateScreen() {
   const { subAccountId, estimateId } = useParams({ strict: false });
-  const { contactId } = useSearch({ strict: false });
+  const { contactId, opportunityId } = useSearch({ strict: false });
   const api = useOptionalApi();
   if (!api || !subAccountId || !estimateId) return <ModulePage module="payments" />;
-  return <EstimateEditor key={estimateId} subAccountId={subAccountId} estimateId={estimateId === 'new' ? null : estimateId} forContact={contactId ?? null} />;
+  return <EstimateEditor key={estimateId} subAccountId={subAccountId} estimateId={estimateId === 'new' ? null : estimateId} forContact={contactId ?? null} forOpportunity={opportunityId ?? null} />;
 }
 
 const ESTIMATE_READS = [...PAYMENT_READS, 'payments.estimates.get'] as const;
@@ -42,22 +48,6 @@ function useEstimate(id: string | null): { estimate: Estimate | null; error: Too
   const read = useToolQuery('payments.estimates.get', id ? { id } : null);
   const error = read.error ?? null;
   return { estimate: read.data ?? null, error, missing: error?.code === 'not_found', refresh: () => void read.refresh() };
-}
-
-function Field({ label, htmlFor, error, children }: { label: string; htmlFor: string; error?: string | null; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <label htmlFor={htmlFor} className="text-body-medium text-text">
-        {label}
-      </label>
-      {children}
-      {error ? (
-        <p role="alert" className="text-small text-danger">
-          {error}
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 function FormSection({ title, children }: { title: string; children: ReactNode }) {
@@ -71,51 +61,79 @@ function FormSection({ title, children }: { title: string; children: ReactNode }
 
 const EDITABLE: ReadonlySet<Estimate['status']> = new Set(['draft', 'sent', 'expired']);
 
-function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId: string; estimateId: string | null; forContact: string | null }) {
+function EstimateEditor({ subAccountId, estimateId, forContact, forOpportunity }: { subAccountId: string; estimateId: string | null; forContact: string | null; forOpportunity: string | null }) {
   const { t, prefs } = useApp();
   const api = useApi();
   const act = useAct();
   const toast = useToast();
   const navigate = useNavigate();
   const money = useMoney();
+  const localDate = useLocalDate();
   const read = useEstimate(estimateId);
   const estimate = read.estimate;
+  const made = useToolQuery('payments.invoices.list', estimate?.invoiceId ? { ids: [estimate.invoiceId] } : null).data?.invoices[0];
+  const invoiceVoid = made?.id === estimate?.invoiceId && made?.status === 'void';
   const business = useBusiness(subAccountId);
   const [templateCurrency, setTemplateCurrency] = useState<string | null>(null);
   const place = useDocumentCurrency(estimate?.total.currency ?? templateCurrency);
+  const invoicing = useToolQuery('payments.settings.get', {}).data?.invoicing;
+  const defaults = estimateId === null ? invoicing?.estimates : undefined;
   const currency = place.currency ?? '';
-  const { sumOf } = useLinePricing(currency);
 
   const [contactId, setContactId] = useState<string | null>(estimateId === null ? forContact : null);
-  const [expiresOn, setExpiresOn] = useState(() => todayIn(prefs.timeZone, 30));
+  const [expiresOn, setExpiresOn] = useState<string>(() => addDays(today(prefs.timeZone), 30));
   const [convert, setConvert] = useState(true);
+  const [deposit, setDeposit] = useState<DiscountDraft | null>(null);
+  const [restDueOn, setRestDueOn] = useState('');
+  const [title, setTitle] = useState('');
+  const [terms, setTerms] = useState('');
+  const [opportunityId, setOpportunityId] = useState<string | null>(estimateId === null ? forOpportunity : null);
   const [lines, setLines] = useState<LineDraft[]>(() => [newLine()]);
   const [loaded, setLoaded] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(estimateId === null);
+  const [defaulted, setDefaulted] = useState(false);
+  const [changed, setDirty] = useState(false);
+  const dirty = estimateId === null || changed;
+  const guard = useLeaveGuard(() => changed);
+  const { sumOf, startOf } = useLinePricing(currency);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [converting, setConverting] = useState(false);
   const [savingTemplate, setSavingTemplate] = useState(false);
-  const chosen = useToolQuery('contacts.get', contactId ? { id: contactId } : null);
+  const chosen = useShownContact(contactId);
   const chosenName = chosen.data ? contactName(chosen.data) : undefined;
 
-  const stamp = estimate ? JSON.stringify([estimate.lines.map((l) => [l.id, l.quantity, l.optional]), estimate.expiresOn, estimate.convertToInvoice, estimate.status, estimate.recipients.map((r) => r.contactId)]) : null;
+  const stamp = estimate ? JSON.stringify([estimate.lines.map((l) => [l.id, l.quantity, l.optional, l.pickOne, l.chosen, l.priceId, l.variantId, l.unitAmount.amountMicros, l.taxRateId, l.noTax]), estimate.expiresOn, estimate.convertToInvoice, estimate.deposit, estimate.title, estimate.terms, estimate.opportunityId, estimate.status, estimate.recipients.map((r) => r.contactId)]) : null;
   useEffect(() => {
     if (!estimate || stamp === loaded) return;
     setLoaded(stamp);
     setContactId(estimate.recipients[0]?.contactId ?? null);
     setExpiresOn(estimate.expiresOn);
     setConvert(estimate.convertToInvoice);
-    setLines(estimate.lines.length ? estimate.lines.map(draftOf) : [newLine()]);
+    setDeposit(discountDraftOf(estimate.deposit));
+    setRestDueOn(estimate.deposit?.restDueOn ?? '');
+    setTitle(estimate.title ?? '');
+    setTerms(estimate.terms ?? '');
+    setOpportunityId(estimate.opportunityId);
+    setLines(estimate.lines.length ? estimate.lines.map((l) => ({ ...draftOf(l), ...(l.optional && estimate.status === 'accepted' ? { chosen: l.chosen } : {}) })) : [newLine()]);
     setDirty(false);
   }, [estimate, stamp, loaded]);
+
+  if (defaults && !defaulted) {
+    setDefaulted(true);
+    setExpiresOn(addDays(today(prefs.timeZone), defaults.expiryDays));
+    setTitle(defaults.title ?? '');
+    setTerms(defaults.terms ?? '');
+  }
 
   const editable = estimate === null || EDITABLE.has(estimate.status);
   const edit = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
     setDirty(true);
   };
+  const taxRates = useWholeList('payments.taxes.list', 'taxRates', {}).data?.taxRates ?? [];
+  const preview = useTaxPreview({ contactId: editable ? contactId : null, lines, currency, kept: estimateId !== null });
+  const noState = preview?.shopRegion;
   const several = (estimate?.recipients.length ?? 0) > 1;
 
   const save = async (): Promise<Estimate | null> => {
@@ -124,19 +142,25 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
       setError(errorOf(new Error(t('money.invoice.needContact'))));
       return null;
     }
+    const asked = discountInput(deposit, currency);
+    if (asked === undefined) {
+      setError(errorOf(new Error(t('money.terms.unfinished.deposit'))));
+      return null;
+    }
+    const depositAsked = asked && { ...asked, restDueOn: restDueOn || null };
     setBusy(true);
     try {
-      const input = linesInput(lines, currency);
+      const input = linesInput(lines, currency, estimateId !== null, t('money.lines.item'));
       if (estimateId === null) {
-        const { data } = await api.change('payments.estimates.create', { contactIds: [contactId], lines: input, expiresOn, convertToInvoice: convert });
+        const { data } = await api.change('payments.estimates.create', { contactIds: [contactId], lines: input, expiresOn, title, terms, convertToInvoice: convert, ...(depositAsked ? { deposit: depositAsked } : {}), ...(opportunityId ? { opportunityId } : {}) });
         api.cache.invalidate(...ESTIMATE_READS);
         toast({ message: t('money.estimate.created', { number: data.number }) });
-        void navigate({ to: '/s/$subAccountId/payments/estimates/$estimateId', params: { subAccountId, estimateId: data.id } });
+        void navigate({ to: '/s/$subAccountId/payments/estimates/$estimateId', params: { subAccountId, estimateId: data.id }, ignoreBlocker: true });
         return data;
       }
       const saved = await act({
         tool: 'payments.estimates.update',
-        input: { id: estimateId, lines: input, expiresOn, convertToInvoice: convert, ...(several ? {} : { contactIds: [contactId] }) },
+        input: { id: estimateId, lines: usualRates(input), expiresOn, title, terms, convertToInvoice: convert, deposit: depositAsked, opportunityId, ...(several ? {} : { contactIds: [contactId] }) },
         done: (data) => t('money.estimate.saved', { number: data.number }),
         refresh: ESTIMATE_READS,
         onError: (caught) => {
@@ -159,13 +183,23 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
       const tpl = await api.call('payments.invoice-templates.get', { id: templateId });
       setTemplateCurrency(tpl.currency);
       setLines(tpl.lines.length ? tpl.lines.map(draftOfGiven) : [newLine()]);
-      if (tpl.expiryDays !== null) setExpiresOn(dayAfter(todayIn(prefs.timeZone), tpl.expiryDays));
+      if (tpl.expiryDays !== null) setExpiresOn(addDays(today(prefs.timeZone), tpl.expiryDays));
       if (tpl.convertToInvoice !== null) setConvert(tpl.convertToInvoice);
+      setDeposit(discountDraftOf(tpl.deposit));
+      setRestDueOn('');
+      if (tpl.title !== null) setTitle(tpl.title);
+      if (tpl.terms !== null) setTerms(tpl.terms);
       setDirty(true);
       toast({ message: t('money.invoice.fromTemplate', { name: tpl.name }) });
     } catch (caught) {
       setError(errorOf(caught));
     }
+  };
+
+  const duplicate = async () => {
+    if (!estimate) return;
+    const copy = await act({ tool: 'payments.estimates.duplicate', input: { id: estimate.id }, done: (data) => t('money.estimate.created', { number: data.number }), refresh: ESTIMATE_READS });
+    if (copy) void navigate({ to: '/s/$subAccountId/payments/estimates/$estimateId', params: { subAccountId, estimateId: copy.id } });
   };
 
   const convertNow = async () => {
@@ -207,11 +241,19 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
   if (place.currency === null) return <CurrencyWait error={place.error} retry={place.retry} />;
 
   const subtotal = sumOf(lines);
-  const tax = estimate && !dirty ? addMicros(...estimate.lines.filter((l) => !l.optional).map((l) => l.tax.amountMicros)) : null;
+  const tax = estimate && !dirty ? addMicros(...estimate.lines.filter((l) => l.chosen).map((l) => l.tax.amountMicros)) : (preview?.tax.amountMicros ?? null);
+  const start = startOf(lines);
+  const open = editable && (estimate === null || dirty ? start.depends : estimate.startsFrom !== null);
+  const total = estimate && !dirty ? (estimate.startsFrom ?? estimate.total).amountMicros : open ? start.micros : (preview?.total.amountMicros ?? subtotal);
+  const asked = discountInput(deposit, currency);
+  const depositText = asked ? ('bps' in asked ? `${ratePercent(asked.bps, prefs.locale)}%` : money(asked.amount)) : null;
+  const restUsual = invoicing ? t('money.estimate.restDueDays', { count: Math.max(1, invoicing.invoices.dueDays) }) : null;
   const canSend = estimate !== null && (estimate.status === 'draft' || estimate.status === 'sent');
+  const canWithdraw = estimate !== null && (estimate.status === 'sent' || estimate.status === 'expired');
 
   return (
     <div className="flex min-h-full flex-col bg-surface" data-testid="estimate-editor">
+      {guard.question}
       <div className="sticky top-0 z-20 flex min-h-pane-header shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-surface px-4 py-2 md:flex-nowrap md:px-6 md:py-0">
         <Button variant="ghost" asChild>
           <Link to="/s/$subAccountId/payments" params={{ subAccountId }} search={{ type: 'estimates' }} data-testid="estimate-back">
@@ -225,20 +267,46 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-md:basis-full">
           {estimate ? (
-            <Button variant="ghost" onClick={() => setSavingTemplate(true)} data-testid="estimate-save-template">
-              <Icon icon={LayoutTemplate} size="sm" />
-              <span className="max-sm:sr-only">{t('money.invoice.saveTemplate')}</span>
-            </Button>
+            <Menu>
+              <MenuTrigger asChild>
+                <Button size="icon" variant="ghost" aria-label={t('money.invoice.more')} data-testid="estimate-more">
+                  <Icon icon={MoreVertical} size="sm" />
+                </Button>
+              </MenuTrigger>
+              <MenuContent>
+                <MenuItem onSelect={() => setSavingTemplate(true)} data-testid="estimate-save-template">
+                  <Icon icon={LayoutTemplate} size="sm" />
+                  {t('money.invoice.saveTemplate')}
+                </MenuItem>
+                <MenuItem onSelect={() => void duplicate()} data-testid="estimate-duplicate">
+                  <Icon icon={Copy} size="sm" />
+                  {t('money.invoice.duplicate')}
+                </MenuItem>
+                {canWithdraw ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem
+                      className="text-danger"
+                      onSelect={() => void act({ tool: 'payments.estimates.withdraw', input: { id: estimate.id }, done: (data) => t('money.estimate.withdrawn', { number: data.number }), refresh: ESTIMATE_READS })}
+                      data-testid="estimate-withdraw"
+                    >
+                      <Icon icon={Ban} size="sm" />
+                      {t('money.estimate.withdraw')}
+                    </MenuItem>
+                  </>
+                ) : null}
+              </MenuContent>
+            </Menu>
           ) : null}
           {estimateId === null ? <TemplatePickerButton type="estimate" sources={['saved']} onChoose={(card) => void startFrom(card.id)} testId="estimate-from-template" /> : null}
-          {estimate?.invoiceId ? (
+          {estimate?.invoiceId && !invoiceVoid ? (
             <Button asChild>
               <Link to="/s/$subAccountId/payments/invoices/$invoiceId" params={{ subAccountId, invoiceId: estimate.invoiceId }} data-testid="estimate-invoice">
                 <Icon icon={FileText} size="sm" />
                 <span className="max-sm:sr-only">{t('money.estimate.openInvoice')}</span>
               </Link>
             </Button>
-          ) : estimate && estimate.status !== 'declined' && estimate.status !== 'draft' ? (
+          ) : estimate && (canWithdraw || estimate.status === 'accepted') ? (
             <Button disabled={busy || converting || dirty} onClick={() => void convertNow()} data-testid="estimate-convert">
               <Icon icon={FileText} size="sm" />
               <span className="max-sm:sr-only">{t('money.estimate.convertNow')}</span>
@@ -274,9 +342,21 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
       </div>
       <div className="grid flex-1 xl:grid-cols-11">
         <div className="flex min-w-0 flex-col gap-8 px-4 py-6 md:px-6 xl:col-span-6">
-          {error?.beyond('expiresOn', 'lines') ? <Notice tone="danger" title={t('money.estimate.refused')} description={error.beyond('expiresOn', 'lines')} data-testid="estimate-error" /> : null}
+          {error?.beyond('expiresOn', 'lines', 'deposit', 'title', 'terms') ? <Notice tone="danger" title={t('money.estimate.refused')} description={error.beyond('expiresOn', 'lines', 'deposit', 'title', 'terms')} data-testid="estimate-error" /> : null}
+          {estimate?.status === 'accepted' ? <Notice tone="success" title={t('money.status.accepted')} description={<EstimateAnswer estimate={estimate} />} data-testid="estimate-accepted" /> : null}
           {estimate?.status === 'declined' ? (
-            <Notice tone="warning" title={t('money.estimate.declinedTitle')} description={estimate.declineReason ? t('money.estimate.declinedWhy', { reason: estimate.declineReason }) : t('money.estimate.declinedNoReason')} data-testid="estimate-declined" />
+            <Notice
+              tone="warning"
+              title={t('money.estimate.declinedTitle')}
+              description={
+                <>
+                  <EstimateAnswer estimate={estimate} />
+                  <br />
+                  {estimate.declineReason ? t('money.estimate.declinedWhy', { reason: estimate.declineReason }) : t('money.estimate.declinedNoReason')}
+                </>
+              }
+              data-testid="estimate-declined"
+            />
           ) : null}
           <FormSection title={t('money.invoice.whoTitle')}>
             <div className="grid gap-6 sm:grid-cols-2">
@@ -299,10 +379,11 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
                     ))}
                   </div>
                 ) : (
-                  <RecordPicker id="estimate-contact" kind={contactKind} value={contactId} {...(chosenName ? { valueLabel: chosenName } : {})} onChange={(id) => edit(setContactId)(id)} label={t('money.invoice.contact')} />
+                  <RecordPicker id="estimate-contact" kind={contactKind} value={contactId} {...(chosenName ? { valueLabel: chosenName } : {})} onChange={(id) => (edit(setContactId)(id), setOpportunityId(null))} label={t('money.invoice.contact')} />
                 )}
               </Field>
             </div>
+            <OpportunityLink key={loaded ?? 'new'} contactId={contactId} value={opportunityId} onChange={edit(setOpportunityId)} saved={!editable} subAccountId={subAccountId} />
           </FormSection>
           <FormSection title={t('money.estimate.detailsTitle')}>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -313,38 +394,85 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
                 <Input id="estimate-expires" type="date" value={expiresOn} disabled={!editable} onChange={(e) => edit(setExpiresOn)(e.target.value)} />
               </Field>
             </div>
+            <Field label={t('money.estimate.heading')} htmlFor="estimate-title" error={error?.fieldMessage('title') ?? null}>
+              <Input id="estimate-title" maxLength={100} value={title} disabled={!editable} placeholder={t('money.estimate.previewTitle')} onChange={(e) => edit(setTitle)(e.target.value)} />
+            </Field>
             <div className="flex items-center gap-2">
-              <Checkbox id="estimate-convert" checked={convert} disabled={!editable} onCheckedChange={(v) => edit(setConvert)(v === true)} />
+              <Checkbox id="estimate-convert" checked={convert || deposit !== null} disabled={!editable || deposit !== null} onCheckedChange={(v) => edit(setConvert)(v === true)} />
               <Label htmlFor="estimate-convert">{t('money.estimate.convert')}</Label>
             </div>
           </FormSection>
           <FormSection title={t('money.invoice.itemsTitle')}>
-            <LinesEditor lines={lines} onChange={edit(setLines)} currency={currency} disabled={!editable} subtotal={false} optionalLines />
+            <LinesEditor lines={lines} onChange={edit(setLines)} currency={currency} disabled={!editable} subtotal={false} optionalLines billed unsaved={estimateId === null} taxRates={taxRates.length ? taxRates : null} />
             {error?.fieldMessage('lines') ? <p className="text-small text-danger">{error.fieldMessage('lines')}</p> : null}
             <dl className="ms-auto grid w-full max-w-80 grid-cols-2 gap-y-2 text-body" data-testid="estimate-totals">
-              <dt className="text-text-secondary">{t('money.lines.subtotal')}</dt>
-              <dd className="text-end font-mono text-mono text-text">{money({ amountMicros: subtotal, currency })}</dd>
-              <dt className="text-text-secondary">{t('money.invoice.tax')}</dt>
-              <dd className="text-end">{tax !== null ? <span className="font-mono text-mono text-text">{money({ amountMicros: tax, currency })}</span> : <span className="text-text-muted">{t('money.invoice.previewTaxLater')}</span>}</dd>
+              {open ? null : (
+                <>
+                  <dt className="text-text-secondary">{t('money.lines.subtotal')}</dt>
+                  <dd className="text-end font-mono text-mono text-text">{money({ amountMicros: subtotal, currency })}</dd>
+                  <dt className="text-text-secondary">{t(tax !== null && taxIncluded(subtotal, 0, tax, total) ? 'money.invoice.includesTax' : 'money.invoice.tax')}</dt>
+                  <dd className="text-end">{tax !== null ? <span className="font-mono text-mono text-text">{money({ amountMicros: tax, currency })}</span> : <span className="text-text-muted">{t('money.invoice.previewTaxLater')}</span>}</dd>
+                </>
+              )}
+              {noState ? (
+                <dd className="col-span-2 text-end">
+                  <NoStateNote region={noState} tax={open ? null : tax} />
+                </dd>
+              ) : null}
               <dt className="border-t border-border pt-2 text-body-strong text-text">{t('money.estimate.value')}</dt>
               <dd className="border-t border-border pt-2 text-end font-mono text-body-strong text-text" data-testid="estimate-total">
-                {estimate && !dirty ? money(estimate.total) : money({ amountMicros: addMicros(subtotal, tax ?? 0), currency })}
+                {open ? t('money.estimate.from', { amount: money({ amountMicros: total, currency }) }) : money({ amountMicros: total, currency })}
               </dd>
+              {deposit ? (
+                <>
+                  <dt className="col-span-2 text-text-secondary">{t('money.estimate.deposit')}</dt>
+                  <dd className="col-span-2 flex justify-end">
+                    <DiscountField of="deposit" value={deposit} onChange={edit(setDeposit)} currency={currency} disabled={!editable} error={error?.fieldMessage('deposit') ?? null} />
+                  </dd>
+                  <dt className="self-center text-text-secondary">
+                    <Label htmlFor="estimate-rest-due">{t('money.estimate.restDue')}</Label>
+                  </dt>
+                  <dd className="flex justify-end">
+                    <Input id="estimate-rest-due" type="date" className="w-40" value={restDueOn} disabled={!editable} onChange={(e) => edit(setRestDueOn)(e.target.value)} {...(restDueOn ? {} : { 'aria-describedby': 'estimate-rest-usual' })} />
+                  </dd>
+                  {restDueOn || !restUsual ? null : (
+                    <dd id="estimate-rest-usual" className="col-span-2 text-end text-small text-text-muted">{restUsual}</dd>
+                  )}
+                </>
+              ) : editable ? (
+                <dd className="col-span-2 text-end">
+                  <Button size="sm" variant="ghost" onClick={() => edit(setDeposit)({ kind: 'percent', text: '50' })} data-testid="estimate-add-deposit">
+                    <Icon icon={Plus} size="sm" />
+                    {t('money.estimate.addDeposit')}
+                  </Button>
+                </dd>
+              ) : null}
             </dl>
           </FormSection>
+          {editable || terms ? (
+            <Field label={t('money.invoice.terms')} htmlFor="estimate-terms" error={error?.fieldMessage('terms') ?? null}>
+              <Textarea id="estimate-terms" rows={4} value={terms} disabled={!editable} onChange={(e) => edit(setTerms)(e.target.value)} />
+            </Field>
+          ) : null}
         </div>
         <div className="min-w-0 border-t border-border bg-surface-subtle px-4 py-6 md:px-6 xl:col-span-5 xl:border-s xl:border-t-0">
           <div className="xl:sticky xl:top-20">
             <InvoicePreview
               kind="estimate"
+              title={title.trim() || t('money.estimate.previewTitle')}
+              terms={terms.trim() || null}
               subAccountId={subAccountId}
               number={estimate?.number ?? null}
               contactId={contactId}
-              issuedOn={todayIn(prefs.timeZone)}
+              issuedOn={estimate?.sentAt ? dateOf(Date.parse(estimate.sentAt), prefs.timeZone) : today(prefs.timeZone)}
               dueOn={expiresOn}
               lines={lines}
               currency={currency}
               tax={tax !== null ? { amountMicros: tax, currency } : null}
+              total={{ amountMicros: total, currency }}
+              from={open}
+              deposit={depositText}
+              restDue={depositText ? (restDueOn ? localDate(restDueOn) : restUsual) : null}
             />
           </div>
         </div>

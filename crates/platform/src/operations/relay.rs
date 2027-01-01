@@ -17,14 +17,14 @@ use madops_base::identity::crypto::random_b64url;
 use madops_base::ids::random_uuid;
 use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, normalize_numbers, same_value};
-use madops_base::kit::{no_such_tool, secrets};
+use madops_base::kit::{no_such_tool, not_a_guess, secrets};
 use madops_base::record::{db_of, forbidden, invalid};
 use madops_base::runtime::CallOptions;
 use madops_base::seams::declared::platform::{OwnPaymentsAsk, RELAY_OWN_PAYMENTS, RELAY_PROVIDERS, RelayLink, RelayLinkSource, RelayLinkState, own_payments_open};
 use madops_base::seams::relay::{BackupEncryption, BackupId, BackupStart, ConnectAsk, EncryptionScheme, ExchangeAsk, ExchangeError, RelayError, RelayFilesPort, RelayStanding, connect_address, exchange_code, redirect_allowed};
 use madops_base::secrets::PutSecret;
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext, acting_user_of};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Surface, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Surface, TakesAway, Tool, ToolScope, UndoRule, handler};
 use madops_base::z;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -34,6 +34,7 @@ use super::relay_link::{LinkOptions, PlatformRelayLink, RELAY_BACKUP, RELAY_CONN
 use crate::sign_in::staff_realm;
 use crate::store::{NewObject, PlatformObject, create, list, save};
 use crate::util::{defaults, instant, migrator, platform_of, platform_tool, request_host};
+use madops_base::json::str_of as text;
 
 pub const RELAY_RETURN_PATH: &str = "/agency/settings/relay";
 const STATE_MS: i64 = 10 * 60_000;
@@ -55,10 +56,6 @@ enum Owner {
     Through,
     No,
     NoFirstRun,
-}
-
-fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 fn link_here(ctx: &Ctx) -> Result<Arc<PlatformRelayLink>, Error> {
@@ -152,13 +149,8 @@ async fn through(ctx: &Ctx, link: &PlatformRelayLink, options: &LinkOptions, nam
         _ => None,
     };
     ctx.activity.change(ChangeLine {
-        record_kind: format!("platform.{RELAY_CONNECTION}"),
-        record_id: install,
         sub_account: Place::Account,
-        before: object(logged_before),
-        after: object(logged_after),
-        version_before: Some(1),
-        version_after: 2,
+        ..ChangeLine::new(format!("platform.{RELAY_CONNECTION}"), install, object(logged_before), object(logged_after), Some(1), 2)
     });
     Ok(answer)
 }
@@ -845,7 +837,7 @@ pub fn tools() -> Vec<Tool> {
             name: "relay-connection.finish",
             title: "Finish connecting this install to a relay",
             description: "Only for whoever may change this install's provider settings (in the Account its setup made, or as an Operator of this install): takes the code and the state the relay sent the browser back with, checks the state is one this install's Owner began a connect with here, exchanges the code with the relay server to server for this install's relay key, and keeps the key sealed. From then on AI, numbers, calls, texts, email and what else the relay serves go through it, with no restart. Answers the connection, never the key. A code works once: after a refusal, start again.",
-            input: z::object([("code", z::string().min(1).max(2000)), ("state", z::string().min(8).max(512))]),
+            input: z::object([("code", not_a_guess(z::string().min(1).max(2000))), ("state", z::string().min(8).max(512))]),
             output: connection(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Irreversible,
@@ -931,6 +923,7 @@ pub fn tools() -> Vec<Tool> {
             output: z::object([("deleted", z::boolean())]),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Irreversible,
+            takes_away: TakesAway::Yes,
             undo: UndoRule::none("A deleted backup is gone from the relay: send it again with relay-backups.start."),
             examples: vec![json!({ "id": "b_example" })],
             handler: handler(backup_delete_handler),

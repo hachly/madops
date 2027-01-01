@@ -22,17 +22,10 @@ use crate::schemas::{SNAPSHOT_KINDS, choice, id, item_kind, snapshot, starter};
 use crate::snapshot::{capture, check_choice, describe_content, live_snap, no_starter, refusal, snap_out, versions_out};
 use crate::starters::{offered, starter_by_id, StarterDef};
 use crate::store::{SNAPSHOT_KIND, Snap, VERSION_KIND, Version, list_snaps, load_version, load_versions, log_row, protected_placed, save_snap, save_version};
+use crate::schemas::as_list;
 
 pub fn tools() -> Vec<Tool> {
     vec![create_tool(), items_tool(), update_tool(), get_tool(), list_tool(), delete_tool(), starters_tool(), copy_tool()]
-}
-
-fn as_list(value: Option<Value>) -> Option<Value> {
-    match value {
-        None => None,
-        Some(Value::Array(items)) => Some(Value::Array(items)),
-        Some(other) => Some(Value::Array(vec![other])),
-    }
 }
 
 fn choices(input: &Value, key: &str) -> Option<Vec<Value>> {

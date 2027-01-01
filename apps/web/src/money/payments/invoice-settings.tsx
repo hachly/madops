@@ -93,6 +93,7 @@ export function InvoiceSettingsCards({ settings, currency }: { settings: Setting
       <DefaultsCard key={JSON.stringify([s.invoices, s.estimates])} invoices={s.invoices} estimates={s.estimates} />
       <PaymentCard key={JSON.stringify([s.partialPayments, s.lateFee, s.tips])} invoicing={s} currency={currency} />
       <ReceiptsCard key={JSON.stringify(s.receipts)} receipts={s.receipts} />
+      {s.messages ? <MessagesCard key={JSON.stringify(s.messages)} messages={s.messages} /> : null}
     </>
   );
 }
@@ -100,10 +101,10 @@ export function InvoiceSettingsCards({ settings, currency }: { settings: Setting
 function BusinessCard({ business }: { business: Invoicing['business'] }) {
   const { t } = useApp();
   const card = useCardSave();
-  const [v, setV] = useState({ name: blank(business.name), logoUrl: blank(business.logoUrl), address: blank(business.address), phone: blank(business.phone), website: blank(business.website) });
-  const dirty = v.name !== blank(business.name) || v.logoUrl !== blank(business.logoUrl) || v.address !== blank(business.address) || v.phone !== blank(business.phone) || v.website !== blank(business.website);
+  const [v, setV] = useState({ name: blank(business.name), logoUrl: blank(business.logoUrl), address: blank(business.address), phone: blank(business.phone), website: blank(business.website), taxNumber: blank(business.taxNumber) });
+  const dirty = v.name !== blank(business.name) || v.logoUrl !== blank(business.logoUrl) || v.address !== blank(business.address) || v.phone !== blank(business.phone) || v.website !== blank(business.website) || v.taxNumber !== blank(business.taxNumber);
   const set = (key: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [key]: e.target.value });
-  const input: InvoicingInput = { business: { name: orNull(v.name), logoUrl: orNull(v.logoUrl), address: orNull(v.address), phone: orNull(v.phone), website: orNull(v.website) } };
+  const input: InvoicingInput = { business: { name: orNull(v.name), logoUrl: orNull(v.logoUrl), address: orNull(v.address), phone: orNull(v.phone), website: orNull(v.website), taxNumber: orNull(v.taxNumber) } };
   return (
     <Card title={t('money.invoiceSettings.business')} testId="invoice-settings-business" dirty={dirty} busy={card.busy} readOnly={card.readOnly} error={card.error} onSubmit={() => void card.save({ invoicing: input })}>
       <SettingsField label={t('money.invoiceSettings.businessName')} htmlFor="is-business-name" hint={t('money.invoiceSettings.businessNameHint')} error={card.field('invoicing.business.name')}>
@@ -120,6 +121,9 @@ function BusinessCard({ business }: { business: Invoicing['business'] }) {
       </SettingsField>
       <SettingsField half label={t('money.invoiceSettings.website')} htmlFor="is-website" error={card.field('invoicing.business.website')}>
         <Input id="is-website" value={v.website} disabled={card.readOnly} onChange={set('website')} />
+      </SettingsField>
+      <SettingsField half label={t('money.invoiceSettings.taxNumber')} htmlFor="is-tax-number" error={card.field('invoicing.business.taxNumber')}>
+        <Input id="is-tax-number" value={v.taxNumber} disabled={card.readOnly} onChange={set('taxNumber')} />
       </SettingsField>
     </Card>
   );
@@ -165,7 +169,7 @@ function DefaultsCard({ invoices, estimates }: { invoices: Invoicing['invoices']
     estimateTitle: blank(estimates.title),
     estimateTerms: blank(estimates.terms),
     estimatePrefix: estimates.prefix,
-    expiryDays: estimates.expiryDays === null ? '' : String(estimates.expiryDays),
+    expiryDays: String(estimates.expiryDays),
   };
   const [v, setV] = useState(first);
   const dirty = (Object.keys(first) as (keyof typeof first)[]).some((k) => v[k] !== first[k]);
@@ -306,6 +310,28 @@ function ReceiptsCard({ receipts }: { receipts: Invoicing['receipts'] }) {
       <SettingsField label={t('money.invoiceSettings.subject')} htmlFor="is-receipt-subject" error={card.field('invoicing.receipts.subject')}>
         <Input id="is-receipt-subject" value={v.subject} placeholder={t('money.invoiceSettings.subjectPlaceholder')} disabled={card.readOnly} onChange={set('subject')} />
       </SettingsField>
+    </Card>
+  );
+}
+
+const MESSAGES = ['receipt', 'failed', 'cancelled', 'ending', 'over'] as const;
+
+function MessagesCard({ messages }: { messages: Invoicing['messages'] }) {
+  const { t } = useApp();
+  const card = useCardSave();
+  const [v, setV] = useState(messages);
+  const changed = MESSAGES.filter((m) => v[m].on !== messages[m].on || blank(v[m].text) !== blank(messages[m].text));
+  const input: InvoicingInput = { messages: Object.fromEntries(changed.map((m) => [m, { on: v[m].on, text: orNull(blank(v[m].text)) }])) satisfies InvoicingInput['messages'] };
+  return (
+    <Card title={t('money.messages.title')} testId="invoice-settings-messages" dirty={changed.length > 0} busy={card.busy} readOnly={card.readOnly} error={card.error} onSubmit={() => void card.save({ invoicing: input })}>
+      {MESSAGES.map((m) => (
+        <div key={m} className="flex flex-col gap-3 sm:col-span-2">
+          <SettingsToggle htmlFor={`is-${m}`} label={t(`money.messages.${m}`)} control={<Switch id={`is-${m}`} checked={v[m].on} disabled={card.readOnly} onCheckedChange={(on) => setV({ ...v, [m]: { ...v[m], on } })} data-testid={`is-${m}`} />} />
+          {v[m].on ? (
+            <Textarea rows={2} className="field-sizing-content min-h-14" maxLength={2000} aria-label={t('money.messages.own')} value={blank(v[m].text)} placeholder={v[m].ours} disabled={card.readOnly} onChange={(e) => setV({ ...v, [m]: { ...v[m], text: e.target.value } })} data-testid={`is-${m}-text`} />
+          ) : null}
+        </div>
+      ))}
     </Card>
   );
 }

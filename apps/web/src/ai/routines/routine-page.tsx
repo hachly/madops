@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { sameValue } from '@mados/shared';
 import { Badge, Button, Card, EmptyState, Icon, Input, Mono, Notice, PageHeader, Skeleton, Switch, Textarea } from '@mados/ui';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { ArrowLeft, CalendarClock, Copy, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { today } from '../../i18n/format.ts';
 import { ReadCache, useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { useLeaveGuard } from '../../shared/leave-guard.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { errorOf, todayIn, useAct, useCurrency, useMoney } from '../../money/common.tsx';
+import { errorOf, useAct, useMoney, useWalletCurrency } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
+import { MarkdownText } from '../../shared/markdown.tsx';
 import { PersonName } from '../../shared/people.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { Chip, Field, Refusal, SaveBar, toolWords } from '../common.tsx';
@@ -43,25 +47,29 @@ function BackLink({ subAccountId }: { subAccountId: string }) {
   );
 }
 
-const draftOf = (r: Routine | null): GrantDraft => ({ tools: r?.grant.tools ?? [], cap: r?.grant.spendingCap?.amountMicros ?? null, expiresOn: '', sendLimit: r?.grant.sendLimit ?? 'inherit' });
+const draftOf = (r: Routine | null): GrantDraft => ({ tools: r?.grant.tools ?? [], cap: r?.grant.spendingCap?.amountMicros ?? null, expiresOn: '', sendLimit: r?.grant.sendLimit ?? 'inherit', approvals: r?.grant.approvals ?? 'at-once' });
 
 function NewRoutine({ subAccountId }: { subAccountId: string }) {
   const { t, prefs } = useApp();
   const { zone } = useBusinessZone();
   const api = useApi();
   const navigate = useNavigate();
-  const currency = useCurrency();
+  const currency = useWalletCurrency();
   const [name, setName] = useState('');
   const [task, setTask] = useState('');
   const [schedule, setSchedule] = useState<Schedule | null>(null);
   const [grant, setGrant] = useState<GrantDraft>(draftOf(null));
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
+  const typed = useRef({ name, task, schedule });
+  typed.current = { name, task, schedule };
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
       const { data } = await api.change('routines.create', { name, task, ...(schedule ? { schedule } : {}), grant: grantInput(grant, currency, prefs.timeZone) });
+      const now = typed.current;
+      if (!sameValue(now, { name, task, schedule })) await api.change('routines.update', { id: data.id, name: now.name.trim() || name, task: now.task.trim() || task, ...(now.schedule ? { schedule: now.schedule } : {}) }).catch(() => undefined);
       api.cache.invalidate('routines.list');
       void navigate({ to: '/s/$subAccountId/ai-agents/routines/$routineId', params: { subAccountId, routineId: data.id } });
     } catch (caught) {
@@ -93,7 +101,7 @@ function NewRoutine({ subAccountId }: { subAccountId: string }) {
         </Card>
         <Card title={t('ai.routine.section.schedule')}>
           <div className="p-3">
-            <RepeatEditor optional idPrefix="routine" value={schedule} onChange={setSchedule} fallback={newRepeat(zone, todayIn(zone))} error={problem('schedule')} />
+            <RepeatEditor optional idPrefix="routine" value={schedule} onChange={setSchedule} fallback={newRepeat(zone, today(zone))} error={problem('schedule')} />
           </div>
         </Card>
         <Card title={t('ai.routine.section.grant')}>
@@ -175,7 +183,7 @@ function RoutinePage({ subAccountId, id }: { subAccountId: string; id: string })
               aria-label={t('ai.list.delete')}
               onClick={() =>
                 void act({ tool: 'routines.delete', input: { id }, done: () => t('ai.list.deleted', { name: routine.name }), refresh: ROUTINE_READS }).then(
-                  (gone) => gone && void navigate({ to: '/s/$subAccountId/ai-agents', params: { subAccountId }, search: { type: 'routine' } }),
+                  (gone) => gone && void navigate({ to: '/s/$subAccountId/ai-agents', params: { subAccountId }, search: { type: 'routine' }, ignoreBlocker: true }),
                 )
               }
             >
@@ -191,7 +199,7 @@ function RoutinePage({ subAccountId, id }: { subAccountId: string; id: string })
         <GrantCard routine={routine} onSaved={store} />
         <StartsCard routine={routine} onSaved={store} />
         <RunsCard runs={routine.runs ?? []} />
-        <RoutineMemory routineId={routine.id} subAccountId={subAccountId} />
+        <RoutineMemory routineId={routine.id} />
       </div>
     </div>
   );
@@ -251,8 +259,10 @@ function TaskCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routine
   const [task, setTask] = useState(routine.task);
   const [schedule, setSchedule] = useState<Schedule | null>(routine.schedule);
   const dirty = name !== routine.name || task !== routine.task || JSON.stringify(schedule) !== JSON.stringify(routine.schedule);
+  const guard = useLeaveGuard(() => dirty);
   return (
     <Card title={t('ai.routine.section.task')} data-testid="routine-task-card">
+      {guard.question}
       <div className="flex flex-col gap-3 p-3">
         <Refusal error={error} />
         <Field label={t('ai.list.name')} htmlFor="routine-name" error={problem('name')}>
@@ -261,7 +271,7 @@ function TaskCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routine
         <Field label={t('ai.routine.task')} htmlFor="routine-task" hint={t('ai.routine.taskHint')} error={problem('task')}>
           <Textarea id="routine-task" rows={5} value={task} onChange={(e) => setTask(e.target.value)} />
         </Field>
-        <RepeatEditor optional idPrefix="routine" value={schedule} onChange={setSchedule} fallback={newRepeat(zone, todayIn(zone))} error={problem('schedule')} />
+        <RepeatEditor optional idPrefix="routine" value={schedule} onChange={setSchedule} fallback={newRepeat(zone, today(zone))} error={problem('schedule')} />
       </div>
       <SaveBar
         dirty={dirty}
@@ -331,6 +341,10 @@ function GrantCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routin
             <dt className="text-small text-text-muted">{t('ai.grant.sendLimit')}</dt>
             <dd className="text-body text-text">{t(`ai.grant.sendLimit.${grant.sendLimit}` as MessageKey)}</dd>
           </div>
+          <div className="flex flex-col gap-0.5">
+            <dt className="text-small text-text-muted">{t('assistants.approvals')}</dt>
+            <dd className="text-body text-text">{t(grant.approvals === 'ask' ? 'assistant.mode.ask' : 'assistant.mode.auto')}</dd>
+          </div>
           <div className="col-span-2 flex flex-col gap-0.5 sm:col-span-3">
             <dt className="text-small text-text-muted">{t('ai.grant.sponsor')}</dt>
             <dd className="text-body text-text">
@@ -345,7 +359,7 @@ function GrantCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routin
             <ul className="flex flex-wrap gap-1.5">
               {grant.tools.map((tool) => (
                 <li key={tool}>
-                  <Chip>{toolWords(tool)}</Chip>
+                  <Chip>{toolWords(tool, t)}</Chip>
                 </li>
               ))}
             </ul>
@@ -448,6 +462,29 @@ function StartsCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routi
 
 const RUN_TONE = { running: 'accent', done: 'success', refused: 'danger', stopped: 'warning', failed: 'danger', waiting: 'warning' } as const;
 
+type RunCall = RoutineRun['toolCalls'][number];
+
+function stepNow(run: RoutineRun, call: RunCall): 'done' | 'approved' | 'waiting' | 'notDone' {
+  if (call.ok) return call.approvalId ? 'approved' : 'done';
+  return run.status === 'waiting' && call.approvalId && !call.reason && run.toolCalls.at(-1) === call ? 'waiting' : 'notDone';
+}
+
+const STEP_TONE = { done: 'neutral', approved: 'neutral', waiting: 'warning', notDone: 'danger' } as const;
+
+function RunStep({ run, call }: { run: RoutineRun; call: RunCall }) {
+  const { t } = useApp();
+  const now = stepNow(run, call);
+  return (
+    <li className={call.reason ? 'flex w-full flex-wrap items-center gap-x-2 gap-y-1' : undefined} data-testid="routine-run-step" data-state={now}>
+      <Badge tone={STEP_TONE[now]}>
+        {toolWords(call.tool, t)}
+        {now === 'done' ? '' : ` · ${t(`ai.routine.step.${now}`)}`}
+      </Badge>
+      {call.reason ? <span className="text-small text-text-secondary wrap-anywhere">{call.reason}</span> : null}
+    </li>
+  );
+}
+
 function RunsCard({ runs }: { runs: RoutineRun[] }) {
   const { t, format } = useApp();
   const money = useMoney();
@@ -463,17 +500,12 @@ function RunsCard({ runs }: { runs: RoutineRun[] }) {
               <Mono className="ms-auto text-mono-meta text-text-muted">{format.dateTime(new Date(run.startedAt))}</Mono>
               {run.cost ? <Mono className="text-mono-meta text-text-secondary">{money(run.cost)}</Mono> : null}
             </div>
-            {run.summary ? <p className="text-body text-text">{run.summary}</p> : null}
-            {run.reason ? <p className="text-small text-danger">{run.reason}</p> : null}
+            {run.summary ? <MarkdownText text={run.summary} className="text-body text-text" /> : null}
+            {run.reason ? <p className={run.status === 'waiting' ? 'text-small text-text-secondary' : 'text-small text-danger'}>{run.reason}</p> : null}
             {run.toolCalls.length ? (
               <ul className="flex flex-wrap gap-1.5">
                 {run.toolCalls.map((call, i) => (
-                  <li key={i}>
-                    <Badge tone={call.approvalId ? 'warning' : call.ok ? 'neutral' : 'danger'}>
-                      {toolWords(call.tool)}
-                      {call.approvalId ? ` · ${t('ai.routine.waitsApproval')}` : ''}
-                    </Badge>
-                  </li>
+                  <RunStep key={i} run={run} call={call} />
                 ))}
               </ul>
             ) : null}
@@ -484,7 +516,7 @@ function RunsCard({ runs }: { runs: RoutineRun[] }) {
   );
 }
 
-function RoutineMemory({ routineId, subAccountId }: { routineId: string; subAccountId: string }) {
+function RoutineMemory({ routineId }: { routineId: string }) {
   const { t } = useApp();
   const act = useAct();
   const memory = useToolQuery('assistant.memory.list', { routineId });
@@ -492,13 +524,6 @@ function RoutineMemory({ routineId, subAccountId }: { routineId: string; subAcco
     <Card
       title={t('ai.routine.section.memory')}
       data-testid="routine-memory"
-      actions={
-        <Button size="sm" variant="ghost" asChild>
-          <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'ai-connectors' }}>
-            {t('ai.routine.openConnectors')}
-          </Link>
-        </Button>
-      }
     >
       <div className="flex flex-col gap-2 p-3">
         {memory.data && memory.data.items.length === 0 ? <p className="text-body text-text-muted">{t('ai.routine.memoryNone')}</p> : null}

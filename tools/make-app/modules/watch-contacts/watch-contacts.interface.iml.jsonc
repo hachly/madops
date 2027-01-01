@@ -1,0 +1,204 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Event ID"
+  },
+  {
+    "name": "event",
+    "type": "text",
+    "label": "Event"
+  },
+  {
+    "name": "occurredAt",
+    "type": "date",
+    "label": "Happened at"
+  },
+  {
+    "name": "subAccountId",
+    "type": "text",
+    "label": "Sub-account ID"
+  },
+  {
+    "name": "version",
+    "type": "text",
+    "label": "Event version"
+  },
+  {
+    "name": "data",
+    "type": "collection",
+    "label": "Details",
+    "spec": [
+      {
+        "name": "kind",
+        "type": "text",
+        "label": "Kind"
+      },
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Contact ID"
+      },
+      {
+        "name": "firstName",
+        "type": "text",
+        "label": "First name"
+      },
+      {
+        "name": "lastName",
+        "type": "text",
+        "label": "Last name"
+      },
+      {
+        "name": "email",
+        "type": "email",
+        "label": "Email"
+      },
+      {
+        "name": "phone",
+        "type": "text",
+        "label": "Phone"
+      },
+      {
+        "name": "companyName",
+        "type": "text",
+        "label": "Company name"
+      },
+      {
+        "name": "type",
+        "type": "text",
+        "label": "Type"
+      },
+      {
+        "name": "city",
+        "type": "text",
+        "label": "City"
+      },
+      {
+        "name": "address",
+        "type": "collection",
+        "label": "Address",
+        "spec": [
+          {
+            "name": "lines",
+            "type": "array",
+            "label": "Lines",
+            "spec": {
+              "type": "text"
+            }
+          },
+          {
+            "name": "city",
+            "type": "text",
+            "label": "City"
+          },
+          {
+            "name": "region",
+            "type": "text",
+            "label": "Region"
+          },
+          {
+            "name": "postalCode",
+            "type": "text",
+            "label": "Postal code"
+          },
+          {
+            "name": "country",
+            "type": "text",
+            "label": "Country"
+          }
+        ]
+      },
+      {
+        "name": "dateOfBirth",
+        "type": "text",
+        "label": "Date of birth"
+      },
+      {
+        "name": "timeZone",
+        "type": "text",
+        "label": "Time zone"
+      },
+      {
+        "name": "source",
+        "type": "text",
+        "label": "Source"
+      },
+      {
+        "name": "ownerId",
+        "type": "text",
+        "label": "Owner ID"
+      },
+      {
+        "name": "fields",
+        "type": "collection",
+        "label": "Custom fields"
+      },
+      {
+        "name": "emails",
+        "type": "array",
+        "label": "All emails",
+        "spec": [
+          {
+            "name": "value",
+            "type": "text",
+            "label": "Value"
+          },
+          {
+            "name": "label",
+            "type": "text",
+            "label": "Label"
+          },
+          {
+            "name": "primary",
+            "type": "boolean",
+            "label": "Main one"
+          }
+        ]
+      },
+      {
+        "name": "phones",
+        "type": "array",
+        "label": "All phones",
+        "spec": [
+          {
+            "name": "value",
+            "type": "text",
+            "label": "Value"
+          },
+          {
+            "name": "label",
+            "type": "text",
+            "label": "Label"
+          },
+          {
+            "name": "primary",
+            "type": "boolean",
+            "label": "Main one"
+          }
+        ]
+      },
+      {
+        "name": "dnd",
+        "type": "array",
+        "label": "Do not disturb on",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "tagIds",
+        "type": "array",
+        "label": "Tag IDs",
+        "spec": {
+          "type": "text"
+        }
+      },
+      {
+        "name": "deletedAt",
+        "type": "date",
+        "label": "Deleted at"
+      }
+    ]
+  }
+]

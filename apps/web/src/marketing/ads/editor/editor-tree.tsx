@@ -6,6 +6,7 @@ import { Button, Icon, Menu, MenuContent, MenuItem, MenuTrigger, cn } from '@mad
 import { ChevronDown, Copy, Image as ImageIcon, LayoutGrid, Megaphone, MoreHorizontal, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useApp } from '../../../app-context.tsx';
+import { switchOf } from '../common.tsx';
 import { atNetwork, type Ad, type AdSet, type Campaign } from './editor-model.ts';
 import { StateDot } from './editor-parts.tsx';
 
@@ -106,13 +107,13 @@ export function EditorTree({ campaign, sets, ads, open, dirty, onOpen, onNewSet,
                       <Icon icon={Copy} size="sm" />
                       {t('ads.editor.duplicate')}
                     </MenuItem>
-                    {live && (s.delivery === 'active' || s.delivery === 'in-review') ? (
+                    {live && switchOf(s) === 'pause' ? (
                       <MenuItem onSelect={() => onPauseSet(s, true)} disabled={busy} data-testid={`ads-editor-pause-set-${s.id}`}>
                         <Icon icon={Pause} size="sm" />
                         {t('ads.editor.pause')}
                       </MenuItem>
                     ) : null}
-                    {live && s.delivery === 'paused' ? (
+                    {live && switchOf(s) === 'resume' ? (
                       <MenuItem onSelect={() => onPauseSet(s, false)} disabled={busy} data-testid={`ads-editor-resume-set-${s.id}`}>
                         <Icon icon={Play} size="sm" />
                         {t('ads.editor.resume')}
@@ -131,7 +132,6 @@ export function EditorTree({ campaign, sets, ads, open, dirty, onOpen, onNewSet,
               {isFolded ? null : (
                 <ul className="flex flex-col gap-1">
                   {mine.map((a) => {
-                    const adLive = atNetwork(a) && !a.outside;
                     return (
                       <li key={a.id}>
                         <Row
@@ -150,13 +150,13 @@ export function EditorTree({ campaign, sets, ads, open, dirty, onOpen, onNewSet,
                                 <Icon icon={Copy} size="sm" />
                                 {t('ads.editor.duplicate')}
                               </MenuItem>
-                              {adLive && (a.delivery === 'active' || a.delivery === 'in-review') ? (
+                              {switchOf(a) === 'pause' ? (
                                 <MenuItem onSelect={() => onPauseAd(a, true)} disabled={busy} data-testid={`ads-editor-pause-ad-${a.id}`}>
                                   <Icon icon={Pause} size="sm" />
                                   {t('ads.editor.pause')}
                                 </MenuItem>
                               ) : null}
-                              {adLive && a.delivery === 'paused' ? (
+                              {switchOf(a) === 'resume' ? (
                                 <MenuItem onSelect={() => onPauseAd(a, false)} disabled={busy} data-testid={`ads-editor-resume-ad-${a.id}`}>
                                   <Icon icon={Play} size="sm" />
                                   {t('ads.editor.resume')}

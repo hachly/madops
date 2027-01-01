@@ -6,6 +6,7 @@ import { Button, Card, EmptyState, Mono, Notice, Select, SelectContent, SelectIt
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { Mail } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
@@ -95,7 +96,7 @@ export function EmailStatistics() {
           </SelectContent>
         </Select>
         <PeriodPicker value={period} onChange={setPeriod} zone={zone} presets={PRESETS} testId="email-stats-period" />
-        {data ? <span className="text-small text-text-muted max-md:hidden">{t('marketing.zone', { zone: data.timeZone })}</span> : null}
+        {data ? <ZoneNote zone={data.timeZone} className="max-md:hidden" /> : null}
       </div>
       {stats.error && !data ? (
         <Notice

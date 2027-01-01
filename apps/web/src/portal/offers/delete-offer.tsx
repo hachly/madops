@@ -3,18 +3,15 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Dialog, DialogContent, Notice } from '@mados/ui';
-import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
+import { useHeldBy } from '../common.tsx';
 import { OFFER_READS } from '../types.ts';
 
 export function DeleteOfferDialog({ offer, onClose, onDeleted }: { offer: { id: string; name: string } | null; onClose: () => void; onDeleted?: () => void }) {
   const { t } = useApp();
   const act = useAct();
-  const held = useToolQuery('memberships.entitlements.list', offer ? { offerId: offer.id } : null);
-  const active = (held.data?.entitlements ?? []).filter((e) => e.status === 'active');
-  const holders = new Set(active.map((e) => e.contactId)).size;
-  const paying = new Set(active.filter((e) => e.subscriptionId !== null).map((e) => e.subscriptionId)).size;
+  const { holders, paying } = useHeldBy(offer?.id ?? null);
   const remove = async () => {
     if (!offer) return;
     const done = await act({

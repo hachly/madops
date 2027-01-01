@@ -6,23 +6,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use madops_base::context::{BusinessEventInput, ChangeLine, Ctx};
+use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, NestedCallOptions};
 use madops_base::db::{Db, Param};
-use madops_base::error::{Error, NeedsPerson};
+use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::indexmap::IndexMap;
 use madops_base::json::{JsonObject, iso_ms, stringify};
 use madops_base::record::attachments::{CreatedBy, FileOwner, FilePut, OwnedFile, add_owned_file};
-use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner};
+use madops_base::record::exports::{ExportFound, ExportHolds, FindExport, HeldKeys, MadeBy, export_owner, needs_export_approval};
 use madops_base::record::imports::{
-    AddedRecord, ColumnTargets, IMPORT_UNDONE_SQL, RejectedFile, RejectedRow, RowResult, add_rejected_file, import_file_owner, mapped_columns, nothing_imported, read_import_file,
+    AddedRecord, ColumnTargets, IMPORT_UNDONE_SQL, RejectedFile, RejectedRow, RowResult, add_rejected_file, column_index, import_file_owner, mapped_columns, nothing_imported, read_import_file,
     row_cells, row_reason, set_added_state,
 };
 use madops_base::record::{
-    ContactCounts, EXAMPLE_ID, ExportCsv, FieldDef, FilterEnvOptions, ID, Place, QueryOptions, Reader, Selection, VisibleOptions, acting_user, apply_values, can_see,
-    check_fields, check_operators, check_required, db_of, default_owner, export_csv, filter_env, find_records, invalid, json_object, not_found, one, phone_country, place_of,
+    CellReader, ContactCounts, DATE_ORDER, EXAMPLE_ID, ExportCsv, FieldDef, ID, ListFields, Place, QueryOptions, Selection, VisibleOptions, acting_user, apply_values, can_see,
+    check_fields, check_operators, check_required, db_of, default_owner, export_csv, find_records, invalid, json_object, list_filter_env, not_found, one, phone_country, place_of,
     query_records, record_tool, state_of,
 };
+use madops_base::shared::person_name::one_line;
+use madops_base::shared::phone::phone_and_kind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolNeed, handler};
 use madops_base::visibility::RecordVisibility;
 use madops_base::z;
@@ -33,27 +35,32 @@ use crate::schemas::{EXPORT_JOB, IMPORT_JOB, SELECTION};
 use crate::store::{CompanyState, KIND, Typed, contact_counts, empty_state, insert_companies, load_rows, log_company};
 use crate::values::{checked_domain, checked_email, checked_phone, text};
 
-const STANDARD: [&str; 5] = ["name", "domain", "phone", "email", "city"];
+const STANDARD: [&str; 6] = ["name", "domain", "phone", "email", "city", "taxNumber"];
 
 pub const IMPORT_OWNER: &str = "company-import";
 pub const EXPORT_OWNER: &str = "company-export";
 
-const EXPORT_STANDARD: [&str; 11] = ["name", "domain", "phone", "email", "city", "ownerId", "followerIds", "tags", "createdAt", "contactCount", "autoCreated"];
+const EXPORT_STANDARD: [&str; 12] = ["name", "domain", "phone", "email", "city", "taxNumber", "ownerId", "followerIds", "tags", "createdAt", "contactCount", "autoCreated"];
 
 struct Outcome {
     row: i64,
     outcome: &'static str,
     company_id: Option<String>,
     reason: Option<String>,
+    warnings: Vec<String>,
 }
 
 impl Outcome {
     fn to_json(&self) -> Value {
-        json!({ "row": self.row, "outcome": self.outcome, "companyId": self.company_id, "reason": self.reason })
+        let mut out = json!({ "row": self.row, "outcome": self.outcome, "companyId": self.company_id, "reason": self.reason });
+        if !self.warnings.is_empty() {
+            out["warnings"] = json!(self.warnings);
+        }
+        out
     }
 
     fn rejected(row: i64, reason: String) -> Self {
-        Self { row, outcome: "rejected", company_id: None, reason: Some(reason) }
+        Self { row, outcome: "rejected", company_id: None, reason: Some(reason), warnings: Vec::new() }
     }
 }
 
@@ -62,6 +69,7 @@ struct Parsed {
     typed: Typed,
     fields: JsonObject,
     given: IndexMap<String, String>,
+    warnings: Vec<String>,
 }
 
 enum Line {
@@ -111,8 +119,18 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let file_name = input.get("fileName").and_then(Value::as_str).unwrap_or("").to_owned();
     let table = read_import_file(&file_name, input.get("contentBase64").and_then(Value::as_str).unwrap_or(""))?;
     let (header, lines) = (table.header, table.lines);
+    let mut mapping = input.get("mapping").and_then(Value::as_object).cloned().unwrap_or_default();
+    for (column, target) in &mut mapping {
+        let Some(field) = target.get("newField").cloned() else { continue };
+        column_index(&header, column)?;
+        let options = NestedCallOptions { key: Some(format!("import-column:{column}")), ..NestedCallOptions::default() };
+        match ctx.tools().call_with("custom-fields.create", json!({ "kind": KIND, "name": field["name"], "type": field["type"] }), options).await?.into_result() {
+            Ok(made) => *target = made["key"].clone(),
+            Err(error) if error.code == ErrorCode::Forbidden => return Err(error.into()),
+            Err(error) => return Err(invalid(format!("mapping.{column}"), format!("The new field could not be added: {}", error.message)).into()),
+        }
+    }
     let Fields { defs, hidden } = fields_for(&ctx, db, &place).await?;
-    let mapping = input.get("mapping").and_then(Value::as_object).cloned().unwrap_or_default();
     let custom = |key: &str| defs.iter().any(|d| d.key == key);
     let is_hidden = |target: &str| hidden.contains(target);
     let columns = mapped_columns(&header, &mapping, &ColumnTargets { standard: &STANDARD, custom: &custom, hidden: &is_hidden, unknown: None })?;
@@ -120,18 +138,30 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("mapping", "Map a column to name: every Company needs one.").into());
     }
     let country = phone_country(db, &place).await?;
+    let reader = CellReader::load(db, &place, input.get("dateOrder")).await?;
     let mut parsed: Vec<Line> = Vec::new();
     for (i, cells) in lines.iter().enumerate() {
         let row = i as i64 + 1;
-        let cells = row_cells(cells, &columns);
+        let mut cells = row_cells(cells, &columns);
+        let mut warnings: Vec<String> = Vec::new();
+        if let Some(raw) = cells.given.shift_remove("phone") {
+            let (number, kind) = phone_and_kind(&raw).map_or((raw.as_str(), None), |(number, kind)| (number, Some(kind)));
+            match checked_phone(number, "phone", Some(&country)) {
+                Ok(phone) => {
+                    cells.given.insert("phone".into(), phone);
+                    warnings.extend(kind.map(|kind| format!("Phone: \"{}\" after the number was left out.", one_line(kind))));
+                }
+                Err(_) => warnings.push(format!("Phone: \"{}\" is not a valid phone number (give it with its country code), so it was left out.", one_line(&raw))),
+            }
+        }
         let mut given = Map::new();
         given.insert("name".into(), Value::String(cells.given.get("name").cloned().unwrap_or_default()));
-        for key in ["domain", "phone", "email", "city"] {
+        for key in ["domain", "phone", "email", "city", "taxNumber"] {
             if let Some(value) = cells.given.get(key) {
                 given.insert(key.into(), Value::String(value.clone()));
             }
         }
-        let custom: JsonObject = cells.custom.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+        let custom = reader.values(&defs, &cells.custom);
         let attempt = (|| -> Result<(Typed, JsonObject), Error> {
             let typed = new_typed(&Value::Object(given), "", Some(&country))?;
             let fields = apply_values(&defs, &JsonObject::new(), &custom, &hidden, "fields")?;
@@ -139,7 +169,7 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Ok((typed, fields))
         })();
         match attempt {
-            Ok((typed, fields)) => parsed.push(Line::Parsed(Parsed { row, typed, fields, given: cells.given })),
+            Ok((typed, fields)) => parsed.push(Line::Parsed(Parsed { row, typed, fields, given: cells.given, warnings })),
             Err(error) => parsed.push(Line::Done(Outcome::rejected(row, row_reason(error)?))),
         }
     }
@@ -159,7 +189,7 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     let found = madops_base::record::rows(
         db,
-        "SELECT c.domain, c.id FROM companies c JOIN records r ON r.sub_account_id = c.sub_account_id AND r.account_id = c.account_id AND r.id = c.id AND r.deleted_at IS NULL
+        "SELECT c.domain, c.id FROM companies c CROSS JOIN LATERAL (SELECT 1 FROM records r WHERE r.sub_account_id = c.sub_account_id AND r.account_id = c.account_id AND r.id = c.id AND r.deleted_at IS NULL OFFSET 0) r
              WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.domain = ANY ($3::text[])",
         &[text_param(&place.sub_account_id), text_param(&place.account_id), Param::array(&domains)],
     )
@@ -196,7 +226,7 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let matched = domain.as_ref().and_then(|d| held.get(d)).cloned();
         if let Some(matched) = matched {
             if update_existing && held_records.contains_key(&matched) && sees(&matched) && !to_update.iter().any(|(_, id)| *id == matched) {
-                results.push(Outcome { row: p.row, outcome: "updated", company_id: Some(matched.clone()), reason: None });
+                results.push(Outcome { row: p.row, outcome: "updated", company_id: Some(matched.clone()), reason: None, warnings: p.warnings.clone() });
                 to_update.push((p, matched));
             } else {
                 results.push(Outcome::rejected(p.row, format!("{} already has the domain {}.", label(&matched), domain.unwrap_or_default())));
@@ -211,7 +241,7 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             in_file.insert(domain.clone(), p.row);
         }
         let id = new_id();
-        results.push(Outcome { row: p.row, outcome: "added", company_id: Some(id.clone()), reason: None });
+        results.push(Outcome { row: p.row, outcome: "added", company_id: Some(id.clone()), reason: None, warnings: p.warnings.clone() });
         to_add.push((p, id));
     }
 
@@ -242,6 +272,9 @@ async fn import_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         if let Some(city) = given("city") {
             next.city = text(Some(&city));
+        }
+        if let Some(number) = given("taxNumber") {
+            next.tax_number = text(Some(&number));
         }
         if let Some(domain) = given("domain") {
             next.domain = Some(checked_domain(&domain, "domain")?);
@@ -357,9 +390,9 @@ impl ContactCounts for Counts<'_> {
 async fn export_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let env = filter_env(db, &place, KIND, Reader::Context(&ctx), FilterEnvOptions::default()).await?;
     let selection = input.get("selection").cloned().unwrap_or(Value::Null);
     let filter = selection.get("filter");
+    let env = list_filter_env(db, &place, KIND, &ctx, ListFields { filter, ..ListFields::default() }).await?;
     let ids: Option<Vec<String>> = selection.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
     check_fields(&env, filter, &[], &[], "selection.filter")?;
     check_operators(&env, filter, "selection.filter")?;
@@ -374,9 +407,7 @@ async fn export_start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if ctx.not_by_a_person() && !ctx.approved {
         let options = QueryOptions { filter, ids: ids.clone(), path: Some("selection.filter".to_owned()), ..QueryOptions::default() };
         let found = query_records(db, &env, &ctx.visibility, &options).await?;
-        let n = found.ids.len();
-        return Err(NeedsPerson { kind: SensitiveKind::BulkExport, message: format!("This exports {n} Companies, so a person must approve it."), count: Some(n as u64), cost: None, later: false }
-            .into());
+        return Err(needs_export_approval(found.ids.len(), "Company", "Companies"));
     }
     let chosen = match (&ids, filter) {
         (Some(ids), _) => Selection::Ids(ids.clone()),
@@ -467,12 +498,13 @@ pub fn io_tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "companies.import.start",
             title: "Import Companies from a CSV file",
-            description: "Imports a CSV file, each column mapped to a standard field (name, domain, phone, email, city) or a custom field key, or null to skip it. A row whose domain matches a Company updates it when updateExisting is on, and is rejected naming the clash otherwise. Every row gets a result, and rejected rows come back as a file. The import is one Activity log entry, undone in one step.",
+            description: "Imports a CSV file, each column mapped to a standard field (name, domain, phone, email, city) or a custom field key, { newField: { name, type } } to add a custom field for it, or null to skip it. A row whose domain matches a Company updates it when updateExisting is on, and is rejected naming the clash otherwise. Every row gets a result, and rejected rows come back as a file. The import is one Activity log entry, undone in one step.",
             input: z::object([
                 ("fileName", z::string().min(1).max(255)),
                 ("contentBase64", z::string().max(140_000_000)),
-                ("mapping", z::record(z::string(), z::string().nullable())),
+                ("mapping", z::record(z::string(), z::union(vec![z::string(), z::object([("newField", z::object([("name", z::string()), ("type", z::string())]))]), z::null()]))),
                 ("updateExisting", z::boolean().default(json!(false))),
+                ("dateOrder", DATE_ORDER.clone()),
             ]),
             output: IMPORT_JOB.clone(),
             tables: vec!["company_imports", "records", "companies", "record_state", "custom_field_index", "owned_files"],

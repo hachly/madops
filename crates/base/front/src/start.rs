@@ -17,13 +17,14 @@ use madops_base_identity::jwt::{KeyError, VerifyKey};
 use madops_base_identity::provider::JsonObject;
 use madops_base_identity::{OidcProvider, ProxyTrust, TrustedProxies, zitadel_keys};
 use madops_base_runtime::{Module, Settings};
+use madops_base_shared::js;
 use serde_json::json;
 use tower::Service;
 
 use crate::compose::{ComposeOptions, FrontSetup, compose, start_workers};
 use crate::config::{Config, Role, read_config};
 use crate::log::Severity;
-use crate::outside::{Outside, check_outside, gate_global};
+use crate::outside::check_outside;
 use crate::sign_in::{SignIn, front_door, log_social_providers, sign_in_service};
 use crate::raw_inbound::RawInbound;
 use crate::web::{Analytics, WebOptions, page_connect_sources};
@@ -57,9 +58,10 @@ pub fn whatwg_url(text: &str) -> Option<madops_base_schema::ParsedUrl> {
     Some(madops_base_schema::ParsedUrl { href: href(text, url)?, protocol, hostname })
 }
 
-pub fn url_port(text: &str) -> Option<String> {
-    let url = reqwest::Url::parse(text).ok()?;
-    Some(url.port().map(|port| port.to_string()).unwrap_or_default())
+pub fn host_of(text: &str) -> Option<String> {
+    let trimmed = js::to_lower(js::trim(text));
+    let address = if trimmed.contains("://") { trimmed } else { format!("https://{trimmed}") };
+    whatwg_url(&address).map(|u| u.hostname).filter(|h| !h.is_empty())
 }
 
 pub fn with_search_params(text: &str, set: &[(&str, &str)]) -> Option<String> {
@@ -194,11 +196,11 @@ struct Assembled {
     harnessed: bool,
 }
 
-async fn assemble(modules: Vec<Module>, config: &Config, env: &Arc<BTreeMap<String, String>>, version: &str, role: Role, outside: Option<Arc<Outside>>) -> Result<Assembled, Error> {
+async fn assemble(modules: Vec<Module>, config: &Config, env: &Arc<BTreeMap<String, String>>, version: &str, role: Role) -> Result<Assembled, Error> {
     let name = role.as_str();
     let db_error = |e: madops_base_core::db::DbError| Error::other(e.to_string());
     let database = Database {
-        app: pool(&config.database.app, pool_size(env, "MADOS_DB_APP_POOL", 10), &format!("mados-{name}")).map_err(db_error)?,
+        app: pool_waiting(&config.database.app, pool_size(env, "MADOS_DB_APP_POOL", 10), &format!("mados-{name}"), std::time::Duration::from_secs(10)).map_err(db_error)?,
         migrator: pool(&config.database.migrator, pool_size(env, "MADOS_DB_MIGRATOR_POOL", 6), &format!("mados-{name}-system")).map_err(db_error)?,
         side: pool(&config.database.app, pool_size(env, "MADOS_DB_SIDE_POOL", 3), &format!("mados-{name}-side")).map_err(db_error)?,
         health: pool(&config.database.app, 1, &format!("mados-{name}-health")).map_err(db_error)?,
@@ -241,7 +243,7 @@ async fn assemble(modules: Vec<Module>, config: &Config, env: &Arc<BTreeMap<Stri
         Some(harness) if env_set(env, "MADOS_HARNESS_INBOUND") => Some(Arc::new(harness.bridge.clone()) as Arc<dyn madops_base_runtime::InboundArchive>),
         _ => inbound,
     };
-    let service = sign_in_service(config, &database, clock.clone(), outside.clone())?;
+    let service = sign_in_service(config, &database, clock.clone())?;
     if let Some(service) = &service {
         if role == Role::Api || role == Role::All {
             log_social_providers(service, config);
@@ -261,7 +263,7 @@ async fn assemble(modules: Vec<Module>, config: &Config, env: &Arc<BTreeMap<Stri
 
     let editor = config.env("MADOS_EDITOR_DOMAIN").filter(|d| !d.is_empty()).map(|d| format!("https://{d}"));
     let origins = [Some(config.file_origin.clone()), config.pay_origin.clone(), Some(config.link_origin.clone()), Some(config.hook_base.clone()), config.preview_origin.clone(), editor.clone()];
-    let fixed: BTreeSet<String> = [Some(config.file_origin.clone()), config.pay_origin.clone(), Some(config.link_origin.clone()), Some(config.hook_base.clone()), config.env("MADOS_MEDIA_ORIGIN").map(str::to_owned), config.preview_origin.clone(), editor]
+    let fixed: BTreeSet<String> = [Some(config.file_origin.clone()), config.pay_origin.clone(), Some(config.link_origin.clone()), Some(config.hook_base.clone()), config.env("MADOS_MEDIA_ORIGIN").map(str::to_owned), config.preview_origin.clone(), editor, config.neutral_domain.as_ref().map(|domain| format!("https://{}", crate::shared_address::host_under(domain)))]
         .into_iter()
         .flatten()
         .filter_map(|origin| reqwest::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_lowercase)))
@@ -340,15 +342,13 @@ async fn assemble(modules: Vec<Module>, config: &Config, env: &Arc<BTreeMap<Stri
             harness,
         },
     )?;
-    if let Some(outside) = outside {
-        composed.platform.seams.put(outside);
-    }
     madops_base_runtime::sync_tool_rights(&database, &composed.registry).await?;
     crate::compose::run_start_hooks(&composed).await?;
     Ok(Assembled { composed, database, harnessed })
 }
 
 async fn start(modules: Vec<Module>) -> Result<(), Error> {
+    madops_base_shared::words::need_texts();
     madops_base_schema::use_url_parser(whatwg_url);
     let first = std::env::args().nth(1);
     #[cfg(feature = "harness")]
@@ -357,7 +357,7 @@ async fn start(modules: Vec<Module>) -> Result<(), Error> {
     }
     if first.as_deref() == Some("catalogue") {
         let mut modules = modules;
-        let tools = crate::compose::take_tools(&mut modules, Arc::new(SystemClock));
+        let tools = crate::compose::take_tools(&mut modules, Arc::new(SystemClock), Arc::new(|_, input| input.clone()));
         let registry = madops_base_runtime::Registry::checked(tools, &madops_base_kit::guarded_tools).map_err(Error::other)?;
         for tool in registry.tools() {
             let entry = json!({
@@ -367,6 +367,7 @@ async fn start(modules: Vec<Module>) -> Result<(), Error> {
                 "core": tool.mcp_core,
                 "method": crate::rest_route(tool).method.as_str(),
                 "undoable": matches!(tool.undo, madops_base_core::tool::UndoRule::Tool { .. }),
+                "changedBack": tool.changed_back().is_some(),
                 "input": madops_base_kit::input_json_schema(tool),
                 "output": madops_base_kit::output_json_schema(tool),
             });
@@ -374,11 +375,19 @@ async fn start(modules: Vec<Module>) -> Result<(), Error> {
         }
         return Ok(());
     }
+    if first.as_deref() == Some("mcp-tools") {
+        let Some(host) = std::env::args().nth(2) else { return Err(Error::other("usage: madops-server mcp-tools <MCP host>")) };
+        let mut modules = modules;
+        let tools = crate::compose::take_tools(&mut modules, Arc::new(SystemClock), Arc::new(|_, input| input.clone()));
+        let registry = madops_base_runtime::Registry::checked(tools, &madops_base_kit::guarded_tools).map_err(Error::other)?;
+        println!("{}", crate::mcp_page::mcp_page(&registry, &host));
+        return Ok(());
+    }
     if first.as_deref() == Some("inbound-replay") {
         let env: Arc<BTreeMap<String, String>> = Arc::new(std::env::vars().collect());
         let config = read_config(env.clone(), Role::Api)?;
         let version = env.get("MADOS_VERSION").cloned().unwrap_or_else(|| "dev".into());
-        let assembled = assemble(modules, &config, &env, &version, Role::Api, None).await?;
+        let assembled = assemble(modules, &config, &env, &version, Role::Api).await?;
         let args: Vec<String> = std::env::args().skip(2).collect();
         let code = inbound_replay(&assembled.composed, &config, &args).await;
         crate::compose::run_stop_hooks(&assembled.composed).await;
@@ -399,15 +408,8 @@ async fn start(modules: Vec<Module>) -> Result<(), Error> {
     let env: Arc<BTreeMap<String, String>> = Arc::new(std::env::vars().collect());
     let config = read_config(env.clone(), role)?;
     let version = env.get("MADOS_VERSION").cloned().unwrap_or_else(|| "dev".into());
-    let outside = env.contains_key("K_SERVICE").then(|| {
-        check_outside(env.get("MADOS_OUTSIDE_CHECK_HOST").filter(|h| !h.is_empty()).cloned(), Arc::new(|message: &str, fields: serde_json::Value| info(message, fields)))
-    });
-    if let Some(outside) = &outside {
-        if role == Role::Api {
-            gate_global(outside);
-        } else {
-            outside.ready().await;
-        }
+    if env.contains_key("K_SERVICE") {
+        check_outside(env.get("MADOS_OUTSIDE_CHECK_HOST").filter(|h| !h.is_empty()).map_or("www.cloudflare.com", String::as_str)).await;
     }
     if role == Role::Migrate || (env.get("MADOS_MIGRATE_ON_START").is_some_and(|v| v == "1") && role != Role::Worker) {
         let started = std::time::Instant::now();
@@ -422,7 +424,7 @@ async fn start(modules: Vec<Module>) -> Result<(), Error> {
             let agency = env_set(&env, "MADOS_FIRST_RUN_AGENCY");
             let operator = env_set(&env, "MADOS_FIRST_OPERATOR_EMAIL");
             if agency || operator || host_missing {
-                let assembled = assemble(modules, &config, &env, &version, Role::Api, None).await?;
+                let assembled = assemble(modules, &config, &env, &version, Role::Api).await?;
                 let composed = &assembled.composed;
                 if agency {
                     info("first run", json!({ "outcome": crate::first_run::first_run(composed, &config).await? }));
@@ -450,7 +452,7 @@ async fn start(modules: Vec<Module>) -> Result<(), Error> {
 
     let started = std::time::Instant::now();
     let name = role.as_str();
-    let Assembled { composed, database, harnessed } = assemble(modules, &config, &env, &version, role, if role == Role::Api { outside.map(Arc::new) } else { None }).await?;
+    let Assembled { composed, database, harnessed } = assemble(modules, &config, &env, &version, role).await?;
     info("composed", json!({ "role": name, "tools": composed.registry.tools().len(), "ms": started.elapsed().as_millis() as u64, "version": version }));
     let runs_worker = role == Role::Worker || role == Role::All;
     let worker = if runs_worker && !harnessed { Some(start_worker(&composed, &database)) } else { None };

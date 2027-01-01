@@ -5,14 +5,16 @@
 import { Badge, Button, EmptyState, Mono, Notice, PageHeader, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { ListChecks } from 'lucide-react';
-import { useEffect } from 'react';
-import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi, useOptionalApi, useToolQuery, useEvery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
 import type { Translate } from '../i18n/translator.ts';
 import { ModulePage } from '../pages/module-page.tsx';
 import { PersonName } from '../shared/people.tsx';
+import { NotDone } from '../records/list/not-done.tsx';
+import { useToast } from '../shell/toasts.tsx';
+import { errorOf } from '../api/tools.ts';
 import { contactKind, opportunityKind } from '../records/kinds.ts';
 
 type Job = ToolOutput<'records.bulk.list'>['jobs'][number];
@@ -69,21 +71,24 @@ function tone(status: Job['status']): 'neutral' | 'accent' | 'success' | 'warnin
   return 'accent';
 }
 
+function StatusBadge({ job }: { job: Job }) {
+  const { t } = useApp();
+  if (job.status !== 'finished' || job.failed === 0) return <Badge tone={tone(job.status)}>{t(`crm.bulkHistory.status.${job.status}`)}</Badge>;
+  return job.done === 0 ? <Badge tone="danger">{t('crm.bulkHistory.status.failed')}</Badge> : <Badge tone="warning">{t('crm.bulkHistory.status.finished')}</Badge>;
+}
+
 function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
   const { t, format } = useApp();
   const api = useApi();
   const { may, probe } = useMay(['records.bulk.cancel'], { failedIsNone: true });
+  const toast = useToast();
   const list = useToolQuery('records.bulk.list', {});
   const jobs = (list.data?.jobs ?? []).filter((j) => kind === 'contact' || j.kind === kind);
   const going = jobs.some((j) => GOING.has(j.status));
 
-  useEffect(() => {
-    if (!going) return;
-    const timer = window.setInterval(() => api.cache.invalidate('records.bulk.list'), 3000);
-    return () => window.clearInterval(timer);
-  }, [going, api]);
+  useEvery(going, list.refresh);
 
-  const stop = (job: Job) => void api.call('records.bulk.cancel', { id: job.id }).then(() => api.cache.invalidate('records.bulk.list'), () => undefined);
+  const stop = (job: Job) => void api.call('records.bulk.cancel', { id: job.id }).then(() => api.cache.invalidate('records.bulk.list'), (caught) => toast({ message: errorOf(caught).message, tone: 'danger' }));
   const when = (at: string | null | undefined) => (at ? format.dateTime(new Date(at)) : '–');
 
   return (
@@ -120,9 +125,14 @@ function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
                 {jobs.map((job) => (
                   <TableRow key={job.id} data-testid="bulk-history-row">
                     <TableCell className="text-body-medium text-text">{actionText(t, job)}</TableCell>
-                    <TableCell>
-                      <Badge tone={tone(job.status)}>{t(`crm.bulkHistory.status.${job.status}`)}</Badge>
+                    <TableCell className="min-w-56 py-2 whitespace-normal">
+                      <StatusBadge job={job} />
                       {job.waitingFor ? <p className="mt-1 text-small text-text-muted">{job.waitingFor.detail}</p> : null}
+                      {job.reasons?.map((r) => (
+                        <p key={r.reason} className="mt-1 text-small text-text-muted">
+                          {format.number(r.count)} × {r.reason}
+                        </p>
+                      ))}
                     </TableCell>
                     <TableCell className="text-text-secondary">{job.createdBy.kind === 'user' ? <PersonName userId={job.createdBy.id} /> : t('crm.bulkHistory.byAgent')}</TableCell>
                     <TableCell>
@@ -135,6 +145,7 @@ function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
                       <Mono className="text-text-secondary">
                         {t('records.bulk.results', { done: format.number(job.done), skipped: format.number(job.skipped), failed: format.number(job.failed), total: format.number(job.total) })}
                       </Mono>
+                      {job.kind === 'contact' ? <NotDone jobId={job.id} count={job.skipped + job.failed} /> : null}
                     </TableCell>
                     <TableCell className="text-end">
                       {GOING.has(job.status) && mayShow(may, 'records.bulk.cancel') ? (

@@ -33,6 +33,8 @@ export function fakeGoogleAds() {
     if (path.endsWith(':search')) {
       const resource = /\bFROM (\w+)/i.exec(body.query ?? '')?.[1] ?? '';
       let results = resource === 'customer' ? [{ customer: { id: owner.ref, descriptiveName: owner.name, currencyCode: 'USD', timeZone: 'America/New_York' } }] : rows(owner.ref, resource);
+      const one = /\bcampaign\.id = (\d+)/.exec(body.query ?? '')?.[1];
+      if (one && resource.startsWith('campaign')) results = results.filter((row) => (row['campaign'] as Row)['id'] === one);
       if (resource === 'campaign_asset') {
         const campaign = /campaign_asset\.campaign = '([^']+)'/.exec(body.query ?? '')?.[1];
         const asset = /campaign_asset\.asset = '([^']+)'/.exec(body.query ?? '')?.[1];
@@ -62,6 +64,7 @@ export function fakeGoogleAds() {
       if (type === 'campaign') rows(owner.ref, 'campaign').push({ campaign: made });
       if (type === 'adGroup') rows(owner.ref, 'ad_group').push({ campaign: { id: resolve(original['campaign']).split('/').pop() }, adGroup: made });
       if (type === 'adGroupAd') rows(owner.ref, 'ad_group_ad').push({ adGroup: { id: groupId }, adGroupAd: { ...made, ad: { ...original['ad'] as Row, id } } });
+      if (type === 'campaignCriterion' && original['location']) rows(owner.ref, 'campaign_criterion').push({ campaign: { id: resolve(original['campaign']).split('/').pop() }, campaignCriterion: made });
       if (type === 'asset') rows(owner.ref, 'asset').push({ asset: made });
       if (type === 'campaignAsset') {
         const asset = rows(owner.ref, 'asset').map((r) => r['asset'] as Row).find((a) => a['resourceName'] === resolve(original['asset']));

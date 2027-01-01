@@ -9,7 +9,7 @@ import { RetryableAbort, poolOn, withTx, type Pool, type Tx } from './db.ts';
 import { uuidv7 } from './ids.ts';
 import { Accounts, PROMO, USD, agencyLedger, code, post, type Posting } from './ledger.ts';
 import { formatMinor, max, min, roundDownToMinor, type Millionths } from './money.ts';
-import { AI, PriceBook, TOKEN_ITEMS, billedItems, kindOf, planPrice, type PerUsd, type PlanMargins, type PriceLine, type Rate, type RateDetail, type RebillTerm } from './prices.ts';
+import { AI, PriceBook, TOKEN_ITEMS, billedItems, isPhoneFee, kindOf, planPrice, type PerUsd, type PlanMargins, type PriceLine, type Rate, type RateDetail, type RebillTerm } from './prices.ts';
 import type { Principal } from './shared-shapes.ts';
 import { IMPORT_VERSIONS_FROM, MOST_WITHDRAWN_BPS, WITHDRAW_GUARD_FROM, samePrice, stage, type SupplierPricing, type SupplierRead } from './supplier.ts';
 import type {
@@ -800,7 +800,7 @@ export class Wallet {
     const permits = new Map(permitRows.map((p) => [p.op_id, p]));
 
     await this.lockSub(tx, info);
-    if (usages.some((u) => kindOf(u.item) === 'numbers')) await this.clearArrears(tx, { accountId: a, subAccountId: sub });
+    if (usages.some((u) => isPhoneFee(u.item))) await this.clearArrears(tx, { accountId: a, subAccountId: sub });
 
     const sl = code.slice(a, sub);
     const hd = code.held(a, sub);
@@ -881,7 +881,7 @@ export class Wallet {
 
     const feeRows = new Set<'slice' | 'sub_wallet'>();
     const feeCharged = (item: string, ours: readonly LineSpec[], theirs: readonly LineSpec[]) => {
-      if (kindOf(item) !== 'numbers') return;
+      if (!isPhoneFee(item)) return;
       if (ours.length > 0) feeRows.add('slice');
       if (theirs.length > 0) feeRows.add('sub_wallet');
     };

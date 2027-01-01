@@ -147,6 +147,40 @@ impl SensitiveKind {
     }
 }
 
+const ERASES_A_PERSON: [&str; 3] = ["contacts.erase", "erasure-requests.complete", "sites.backend.users.erase"];
+const ACCESS_PAYOUTS_LIMITS: [&str; 14] = [
+    "auth.mfa.require",
+    "auth.sso.connect",
+    "auth.sso.disconnect",
+    "auth.sso.enforce",
+    "auth.sso.keep",
+    "users.owner.invite",
+    "brands.payment-account.set",
+    "calendars.update",
+    "payments.accounts.disconnect",
+    "payments.accounts.set-default",
+    "payments.manual-methods.update",
+    "payments.subscriptions.move",
+    "wallet.auto-recharge.update",
+    "wallet.caps.update",
+];
+
+pub fn runs_at_once(tool: &str, kind: Option<SensitiveKind>, input: &Value, in_app: bool) -> bool {
+    let of_access = ACCESS_PAYOUTS_LIMITS.contains(&tool)
+        || (tool == "activity-log.undo" && kind == Some(SensitiveKind::BulkSend))
+        || (kind == Some(SensitiveKind::KeysPermissionsPayments)
+            && (["activity-log.undo", "users.invitations.link", "users.restore"].contains(&tool) || matches!(input["role"]["builtIn"].as_str(), Some("owner" | "admin")) || input.get("paymentAccountId").is_some()));
+    match kind {
+        Some(SensitiveKind::SendOutsideLimit | SensitiveKind::UntrustedMessage) => false,
+        Some(SensitiveKind::MoneyAboveCap) if in_app => false,
+        _ => !ERASES_A_PERSON.contains(&tool) && (in_app || !of_access),
+    }
+}
+
+pub fn may_wait(kind: &str) -> bool {
+    [SensitiveKind::Permanent, SensitiveKind::KeysPermissionsPayments].iter().any(|waits| waits.as_str() == kind)
+}
+
 pub type InputTest = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 
 #[derive(Clone)]
@@ -221,13 +255,17 @@ pub enum HeldReservation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UndoRule {
-    Tool { tool: &'static str, restores_paused: Option<BTreeMap<String, Option<String>>>, remade_as: Option<BTreeMap<String, Option<String>>> },
+    Tool { tool: &'static str, restores_paused: Option<BTreeMap<String, Option<String>>>, remade_as: Option<BTreeMap<String, Option<String>>>, leaves: Vec<&'static str> },
     None { none: &'static str, leaves: Vec<&'static str> },
 }
 
 impl UndoRule {
     pub fn by(tool: &'static str) -> Self {
-        Self::Tool { tool, restores_paused: None, remade_as: None }
+        Self::by_leaving(tool, Vec::new())
+    }
+
+    pub fn by_leaving(tool: &'static str, leaves: Vec<&'static str>) -> Self {
+        Self::Tool { tool, restores_paused: None, remade_as: None, leaves }
     }
 
     pub fn none(why: &'static str) -> Self {
@@ -356,6 +394,7 @@ pub struct IngressAddress {
 #[derive(Clone)]
 pub struct SignedIngress {
     pub verify: Arc<dyn Fn(Value, IngressRequest) -> BoxFuture<Result<Option<VerifiedEvent>, Error>> + Send + Sync>,
+    pub verify_all: Option<Arc<dyn Fn(Value, IngressRequest) -> BoxFuture<Result<Option<Vec<VerifiedEvent>>, Error>> + Send + Sync>>,
     pub replayed: Option<Arc<dyn Fn(Value) -> Value + Send + Sync>>,
     pub quota: Option<Arc<dyn Fn(&Value, &IngressRequest) -> Option<IngressQuota> + Send + Sync>>,
     pub after_region_loss: Option<Arc<dyn Fn(&Value) -> &'static str + Send + Sync>>,
@@ -376,6 +415,32 @@ fn unset_handler() -> Handler {
     handler(|_, _| async { Err(ToolError::internal("This tool has no handler.").into()) })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenPaused {
+    Hold,
+    Drop,
+}
+
+#[derive(Clone)]
+pub enum TakesAway {
+    No,
+    Yes,
+    When(InputTest),
+}
+
+impl TakesAway {
+    pub fn when(test: impl Fn(&Value) -> bool + Send + Sync + 'static) -> Self {
+        Self::When(Arc::new(test))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UndoBy {
+    #[default]
+    Anyone,
+    Doer,
+}
+
 #[derive(Clone)]
 pub struct Tool {
     pub name: &'static str,
@@ -391,7 +456,9 @@ pub struct Tool {
     pub ends_access: Option<(&'static str, &'static str)>,
     pub tables: Vec<&'static str>,
     pub action_class: ActionClass,
+    pub takes_away: TakesAway,
     pub undo: UndoRule,
+    pub undo_by: UndoBy,
     pub caps: BTreeMap<&'static str, i64>,
     pub spends: Option<Spends>,
     pub permission: Permission,
@@ -416,7 +483,9 @@ pub struct Tool {
     pub bearer: Option<(Vec<&'static str>, RoleAction)>,
     pub app_own: bool,
     pub caller_own: bool,
+    pub signs_in: bool,
     pub any_role: bool,
+    pub any_kind: bool,
     pub lists_places: bool,
     pub reports_on_places: bool,
     pub for_agencies: bool,
@@ -429,6 +498,7 @@ pub struct Tool {
     pub nested_in: Option<Vec<&'static str>>,
     pub limited_object: Option<Arc<dyn Fn(Value, Ctx) -> BoxFuture<Result<Option<String>, Error>> + Send + Sync>>,
     pub answer_replay: Option<Arc<dyn Fn(Value, Ctx, Value) -> BoxFuture<Result<Value, Error>> + Send + Sync>>,
+    pub sentence: Option<Arc<dyn Fn(Value, Ctx) -> BoxFuture<Result<Option<String>, Error>> + Send + Sync>>,
     pub nested_authority: Option<bool>,
     pub includes: Vec<&'static str>,
     pub snapshot: bool,
@@ -436,6 +506,7 @@ pub struct Tool {
     pub for_code: Option<Arc<dyn Fn(&Value) -> String + Send + Sync>>,
     pub platform_calls: Vec<&'static str>,
     pub on_events: Vec<&'static str>,
+    pub when_paused: Option<WhenPaused>,
     pub checked_by: Option<&'static str>,
     pub account_ids: Vec<&'static str>,
     pub account_shared: Vec<&'static str>,
@@ -459,7 +530,9 @@ impl Default for Tool {
             ends_access: None,
             tables: Vec::new(),
             action_class: ActionClass::Read,
+            takes_away: TakesAway::No,
             undo: UndoRule::none("Reads change nothing."),
+            undo_by: UndoBy::Anyone,
             caps: BTreeMap::new(),
             spends: None,
             permission: Permission { module: "", action: RoleAction::View },
@@ -484,7 +557,9 @@ impl Default for Tool {
             bearer: None,
             app_own: false,
             caller_own: false,
+            signs_in: false,
             any_role: false,
+            any_kind: false,
             lists_places: false,
             reports_on_places: false,
             for_agencies: false,
@@ -497,6 +572,7 @@ impl Default for Tool {
             nested_in: None,
             limited_object: None,
             answer_replay: None,
+            sentence: None,
             nested_authority: None,
             includes: Vec::new(),
             snapshot: false,
@@ -504,6 +580,7 @@ impl Default for Tool {
             for_code: None,
             platform_calls: Vec::new(),
             on_events: Vec::new(),
+            when_paused: None,
             checked_by: None,
             account_ids: Vec::new(),
             account_shared: Vec::new(),
@@ -514,6 +591,13 @@ impl Default for Tool {
 }
 
 impl Tool {
+    pub fn changed_back(&self) -> Option<&'static str> {
+        match self.undo {
+            UndoRule::None { none, ref leaves } if self.action_class == ActionClass::Reversible && leaves.is_empty() => Some(none),
+            _ => None,
+        }
+    }
+
     pub fn changes(&self) -> bool {
         self.action_class != ActionClass::Read
     }

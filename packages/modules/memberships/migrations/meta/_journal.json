@@ -134,6 +134,97 @@
       "when": 1797088100000,
       "tag": "0019_invited_email",
       "breakpoints": false
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797984000000,
+      "tag": "0020_access_per_purchase",
+      "breakpoints": false
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798030800000,
+      "tag": "0021_undone_completions",
+      "breakpoints": false
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798044000000,
+      "tag": "0022_openings",
+      "breakpoints": false
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798047000000,
+      "tag": "0023_subscribers_keep_access",
+      "breakpoints": false
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798047100000,
+      "tag": "0027_removals",
+      "breakpoints": false
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798047600000,
+      "tag": "0028_visits",
+      "breakpoints": false
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798051200000,
+      "tag": "0029_member_spells",
+      "breakpoints": false
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798051200100,
+      "tag": "0030_visits_wait_in_a_pause",
+      "breakpoints": false
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798051200200,
+      "tag": "0031_a_visit_for_each_date",
+      "breakpoints": false
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798051200300,
+      "tag": "0032_a_gain_keeps_the_version",
+      "breakpoints": false
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1799700100000,
+      "tag": "0033_erased_certificates",
+      "breakpoints": false
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1799700900000,
+      "tag": "0034_erased_member_emails",
+      "breakpoints": false
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1799700960000,
+      "tag": "0035_erased_member_words",
+      "breakpoints": false
     }
   ]
 }

@@ -123,6 +123,10 @@ pub(crate) fn send_result(a: &AwsAnswer) -> SendResult {
     refuse(format!("SES refused it: {}", error_message(a)))
 }
 
+fn our_keys_refused() -> SendResult {
+    SendResult::Unavailable { retry_after_seconds: Some(300.), reason: Some(CREDENTIALS_REFUSED.into()) }
+}
+
 impl Ses {
     async fn keep(&self, reference: &str) -> Result<(), Error> {
         let db = &self.aws.platform.database;
@@ -202,7 +206,7 @@ impl SendProvider for Ses {
                     Err(e) => {
                         self.report(&e).await;
                         if matches!(e.status, 401 | 403) {
-                            return Ok(SendResult::Refused { reason: CREDENTIALS_REFUSED.into(), code: Some(e.code) });
+                            return Ok(our_keys_refused());
                         }
                         return Ok(SendResult::Unavailable { retry_after_seconds: Some(60.), reason: None });
                     }
@@ -223,8 +227,10 @@ impl SendProvider for Ses {
             AwsOutcome::Answered(a) => {
                 if matches!(a.status, 401 | 403) {
                     self.report(format!("SES refused our credentials ({}): {}", a.status, error_message(&a))).await;
+                    our_keys_refused()
+                } else {
+                    send_result(&a)
                 }
-                send_result(&a)
             }
         };
         if !matches!(result, SendResult::Uncertain) {

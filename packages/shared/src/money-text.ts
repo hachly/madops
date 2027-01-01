@@ -11,39 +11,12 @@ export interface NumberFormat {
 
 export const DEFAULT_NUMBER_FORMAT: NumberFormat = { decimal: '.', group: ',' };
 
-const formats = new Map<string, NumberFormat>();
-
-export function numberFormatOf(country: string | null | undefined): NumberFormat {
-  if (!country || !/^[A-Z]{2}$/.test(country)) return DEFAULT_NUMBER_FORMAT;
-  const known = formats.get(country);
-  if (known) return known;
-  let format = DEFAULT_NUMBER_FORMAT;
-  try {
-    const locale = new Intl.Locale('und', { region: country }).maximize();
-    const parts = new Intl.NumberFormat(`${locale.language}-${country}`, { numberingSystem: 'latn', useGrouping: 'always' }).formatToParts(1234567.5);
-    const decimal = parts.find((p) => p.type === 'decimal')?.value;
-    const group = parts.find((p) => p.type === 'group')?.value;
-    if (decimal === '.' || decimal === ',') format = { decimal, group: group ?? (decimal === '.' ? ',' : '.') };
-  } catch {
-  }
-  formats.set(country, format);
-  return format;
-}
-
 export function decimalMarkOf(digits: string, currency?: string): '.' | ',' | null {
   const body = digits.replace(/[\s'’]/g, '');
   const at = Math.max(body.lastIndexOf('.'), body.lastIndexOf(','));
   if (at < 0) return null;
   const decimal = body.length - at - 1 !== 3 || (currency !== undefined && decimalsOf(currency) === 3) || /^[-−]?0*$/.test(body.slice(0, at));
   return decimal ? (body.charAt(at) as '.' | ',') : null;
-}
-
-export function writtenMicros(amountMicros: number, currency: string): string {
-  const digits = String(Math.abs(amountMicros)).padStart(7, '0');
-  const places = decimalsOf(currency);
-  let fraction = digits.slice(-6).replace(/0+$/, '').padEnd(places, '0');
-  if (fraction.length === 3 && places !== 3) fraction += '0';
-  return `${amountMicros < 0 ? '-' : ''}${digits.slice(0, -6)}${fraction === '' ? '' : `.${fraction}`}`;
 }
 
 export class MoneyTextError extends Error {

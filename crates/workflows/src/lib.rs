@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use madops_base::Platform;
 
+pub mod agent_tool;
 pub mod approvals;
 pub mod catalogue;
 pub mod code;
@@ -16,11 +17,14 @@ pub mod inbound;
 pub mod js;
 pub mod listen;
 pub mod metrics_backfill;
+pub mod other_names;
 pub mod pause_history;
 pub mod pauses;
+pub mod points;
 pub mod program;
 pub mod publishing;
 pub mod recipes;
+pub mod renew;
 pub mod running;
 pub mod schemas;
 pub mod send_windows;
@@ -47,16 +51,20 @@ pub fn module() -> madops_base::Module {
         tools::organise::tools(),
         tools::files::tools(),
         tools::enrollments::tools(),
+        tools::at_once::tools(),
         tools::testing::tools(),
         tools::misc::tools(),
+        tools::approvals::tools(),
         tools::failures::tools(),
         tools::running::tools(),
         tools::moving::tools(),
         tools::timed::tools(),
         tools::trash::tools(),
+        tools::group_actions::tools(),
         tools::pauses::tools(),
         tools::retention::tools(),
         metrics_backfill::tools(),
+        tools::catch_up::tools(),
         tools::inbound::tools(),
     ]
     .into_iter()
@@ -69,7 +77,7 @@ pub fn module() -> madops_base::Module {
     undo.extend(tools::testing::undo_targets());
     undo.extend(tools::failures::undo_targets());
     undo.extend(tools::pauses::undo_targets());
-    let mut module = madops_base::Module::new("workflows").tools(madops_base::cloud::setup("workflows", &["workflowPublished"], &[], &["pausedWorkflows"], None, false)).tools(tools).worker("workflows.metrics-backfill", metrics_backfill::BACKFILL_EVERY_MS, metrics_backfill::backfill_once).provide(|platform| {
+    let mut module = madops_base::Module::new("workflows").tools(madops_base::cloud::setup("workflows", &["workflowPublished"], &[], &["pausedWorkflows"], None, false)).tools(tools).worker("workflows.metrics-backfill", metrics_backfill::BACKFILL_EVERY_MS, metrics_backfill::backfill_once).worker(tools::catch_up::CATCH_UP, tools::catch_up::EVERY_MS, tools::catch_up::pass).provide(|platform| {
         let _ = PLATFORM.set(platform.clone());
         register_kind_hooks(enrollments::ENROLLMENT_KIND, enrollments::enrollment_kind_hooks(), "workflows");
         register_kind_hooks(tools::failures::FAILURE_WATCH_KIND, KindHooks { private: true, ..KindHooks::default() }, "workflows");

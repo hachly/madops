@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use madops_base::shared::{js, wall_clock};
-use madops_base::shared::{RecurrenceBeside, RecurrenceProblem, parse_recurrence, recurrence_dates};
+use madops_base::shared::{js, wall_clock, words};
+use madops_base::shared::{RecurrenceBeside, RecurrenceProblem, RecurrenceRule, parse_recurrence, recurrence_dates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,6 +54,8 @@ pub struct Hours {
     pub weekly: Vec<WeekDay>,
     #[serde(default)]
     pub exceptions: Vec<DateHours>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<DateHours>,
 }
 
 impl Hours {
@@ -206,10 +208,6 @@ pub fn zone_name(at: i64, time_zone: &str) -> String {
     }
 }
 
-pub fn label(at: i64, time_zone: &str) -> String {
-    format!("{} {}", local_of(at, time_zone).time, zone_name(at, time_zone))
-}
-
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 pub fn day_words(at: i64, time_zone: &str, with_year: bool) -> String {
@@ -221,7 +219,7 @@ pub fn day_words(at: i64, time_zone: &str, with_year: bool) -> String {
 
 pub use wall_clock::Clock;
 
-pub fn spoken_clock(at: i64, time_zone: &str, with_year: bool, clock: Clock) -> String {
+fn clock_words(at: i64, time_zone: &str, with_year: bool, clock: Clock) -> String {
     let p = js::parts(wall_minute(at, time_zone));
     let (h, m) = (p.hour, p.minute);
     let time = match clock {
@@ -231,20 +229,32 @@ pub fn spoken_clock(at: i64, time_zone: &str, with_year: bool, clock: Clock) -> 
             format!("{hour}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
         }
     };
-    format!("{}, {time} {}", day_words(at, time_zone, with_year), zone_name(at, time_zone))
+    format!("{}, {time}", day_words(at, time_zone, with_year))
+}
+
+pub fn spoken_clock(at: i64, time_zone: &str, with_year: bool, clock: Clock) -> String {
+    format!("{} {}", clock_words(at, time_zone, with_year, clock), zone_name(at, time_zone))
 }
 
 pub fn spoken(at: i64, time_zone: &str, with_year: bool) -> String {
     spoken_clock(at, time_zone, with_year, Clock::H12)
 }
 
-pub fn spoken_for(at: i64, time_zone: &str, with_year: bool, locale: Option<&str>) -> String {
-    let Some(locale) = locale else { return spoken(at, time_zone, with_year) };
+fn at_home(at: i64, time_zone: &str, home: Option<&str>) -> bool {
+    home.is_some_and(|home| wall_minute(at, home) == wall_minute(at, time_zone))
+}
+
+pub fn spoken_for(at: i64, time_zone: &str, with_year: bool, locale: Option<&str>, home: Option<&str>) -> String {
     let wall = js::parts(wall_minute(at, time_zone));
-    match locale_when(locale, &wall, with_year) {
-        Some(when) => format!("{when} {}", zone_name(at, time_zone)),
-        None => spoken(at, time_zone, with_year),
+    let when = locale.and_then(|locale| locale_when(locale, &wall, with_year)).unwrap_or_else(|| clock_words(at, time_zone, with_year, Clock::H12));
+    match zone_said(at, time_zone, home) {
+        Some(name) => format!("{when} {name}"),
+        None => when,
     }
+}
+
+pub fn zone_said(at: i64, time_zone: &str, home: Option<&str>) -> Option<String> {
+    (!at_home(at, time_zone, home)).then(|| zone_name(at, time_zone))
 }
 
 fn region_of(locale: &str) -> Option<&str> {
@@ -256,7 +266,7 @@ fn locale_when(locale: &str, wall: &js::Parts, with_year: bool) -> Option<String
     let language = locale.split('-').next().filter(|l| !l.is_empty())?;
     let found = |table: &[(&str, usize)], key: &str| table.binary_search_by(|(k, _)| (*k).cmp(key)).ok().map(|i| table[i].1);
     let style = &STYLES[found(LOCALES, locale).or_else(|| found(LANGUAGES, language)).unwrap_or(FALLBACK)];
-    let h23 = wall_clock::clock_of(region_of(locale)) == Some(wall_clock::Clock::H24);
+    let h23 = region_of(locale).map_or(language != "en", |region| wall_clock::clock_of(Some(region)) == Some(Clock::H24));
     let v = usize::from(with_year) * 2 + usize::from(h23);
     let digits: Vec<char> = style.digits.chars().collect();
     let number = |n: i64, two: bool| -> String {
@@ -264,10 +274,12 @@ fn locale_when(locale: &str, wall: &js::Parts, with_year: bool) -> Option<String
         text.chars().map(|c| c.to_digit(10).and_then(|d| digits.get(d as usize).copied()).unwrap_or(c)).collect()
     };
     let hour = if h23 { wall.hour } else if wall.hour % 12 == 0 { 12 } else { wall.hour % 12 };
+    let template = if language == "es" { style.templates[v].replacen("\u{1},", "\u{1}", 1) } else { style.templates[v].to_owned() };
     let mut out = String::new();
-    for c in style.templates[v].chars() {
+    for c in template.chars() {
         match c {
             '\u{1}' => out.push_str(WEEKDAYS[style.weekdays[v]][wall.weekday as usize]),
+            '\u{2}' if language == "fr" => out.push_str(&words::day_said(language, wall.day)),
             '\u{2}' => out.push_str(&number(wall.day, style.day2[v])),
             '\u{3}' => out.push_str(MONTHS[style.months[v]][(wall.month - 1) as usize]),
             '\u{4}' => out.push_str(&number(wall.year, false)),
@@ -280,6 +292,11 @@ fn locale_when(locale: &str, wall: &js::Parts, with_year: bool) -> Option<String
     Some(out)
 }
 
+pub fn locale_in(language: &str, locale: Option<&str>) -> Option<String> {
+    let Some(locale) = locale else { return (language != "en").then(|| language.to_owned()) };
+    if locale.split('-').next() == Some(language) { Some(locale.to_owned()) } else { wall_clock::business_locale(Some(language), region_of(locale)) }
+}
+
 pub struct DateTile {
     pub weekday: String,
     pub long_weekday: String,
@@ -288,7 +305,7 @@ pub struct DateTile {
     pub hours: String,
 }
 
-pub fn date_tile(start: i64, end: i64, time_zone: &str, locale: Option<&str>) -> DateTile {
+pub fn date_tile(start: i64, end: i64, time_zone: &str, locale: Option<&str>, home: Option<&str>) -> DateTile {
     use crate::spoken_data::{FALLBACK, LANGUAGES, LOCALES, MONTHS as NAMES, STYLES, WEEKDAYS as DAYS};
     let wall = js::parts(wall_minute(start, time_zone));
     let language = locale.and_then(|l| l.split('-').next()).filter(|l| !l.is_empty()).unwrap_or("en");
@@ -315,16 +332,28 @@ pub fn date_tile(start: i64, end: i64, time_zone: &str, locale: Option<&str>) ->
         long_weekday,
         day: number(wall.day),
         month: if english { month.chars().take(3).collect() } else { month },
-        hours: format!("{} \u{2013} {} {}", time(start), time(end), zone_name(start, time_zone)),
+        hours: if at_home(start, time_zone, home) { format!("{} \u{2013} {}", time(start), time(end)) } else { format!("{} \u{2013} {} {}", time(start), time(end), zone_name(start, time_zone)) },
     }
 }
 
-pub fn windows_on<'a>(hours: &'a Hours, date: &str) -> Vec<&'a Window> {
-    if let Some(exception) = hours.exceptions.iter().find(|e| e.date == date) {
-        return exception.windows.iter().collect();
-    }
+pub fn windows_on(hours: &Hours, date: &str) -> Vec<Window> {
     let day = weekday_of(date);
-    hours.weekly.iter().filter(|w| w.day == day).flat_map(|w| w.windows.iter()).collect()
+    let own: Vec<Window> = match hours.exceptions.iter().find(|e| e.date == date) {
+        Some(exception) => exception.windows.clone(),
+        None => hours.weekly.iter().filter(|w| w.day == day).flat_map(|w| w.windows.clone()).collect(),
+    };
+    let Some(business) = hours.closed.iter().find(|e| e.date == date) else { return own };
+    let both = |a: &Window, b: &Window| {
+        let opens = a.opens.as_str().max(b.opens.as_str());
+        let (next_day, closes) = closing(a).min(closing(b));
+        (next_day || opens < closes).then(|| Window { opens: opens.to_owned(), closes: closes.to_owned() })
+    };
+    own.iter().flat_map(|a| business.windows.iter().filter_map(|b| both(a, b))).collect()
+}
+
+fn closing(w: &Window) -> (bool, &str) {
+    let closes = if w.closes == "24:00" { "00:00" } else { w.closes.as_str() };
+    (closes <= w.opens.as_str(), closes)
 }
 
 pub fn open_spans(hours: &Hours, from: i64, to: i64) -> Vec<Span> {
@@ -335,11 +364,9 @@ pub fn open_spans(hours: &Hours, from: i64, to: i64) -> Vec<Span> {
     while date <= last {
         for w in windows_on(hours, &date) {
             let start = resolve_local(&date, &w.opens, &hours.time_zone, None).at;
-            let end = if w.closes == "24:00" {
-                resolve_local(&add_days(&date, 1), "00:00", &hours.time_zone, None).at
-            } else {
-                resolve_local(&date, &w.closes, &hours.time_zone, None).at
-            };
+            let (next_day, closes) = closing(&w);
+            let until = if next_day { add_days(&date, 1) } else { date.clone() };
+            let end = resolve_local(&until, closes, &hours.time_zone, None).at;
             if end > start && end > from && start < to {
                 out.push(Span { start, end });
             }
@@ -385,34 +412,6 @@ pub fn overlaps(a: Span, b: Span) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-fn window_closes_ok(w: &Window) -> bool {
-    w.closes == "24:00" || w.closes > w.opens
-}
-
-pub fn hours_problem(hours: &Hours, path: &str) -> Option<(String, String)> {
-    for (n, day) in hours.weekly.iter().enumerate() {
-        for (m, w) in day.windows.iter().enumerate() {
-            if !window_closes_ok(w) {
-                return Some((
-                    format!("{path}.weekly.{n}.windows.{m}.closes"),
-                    format!("On {} the hours close at {}, before they open at {}.", day_name(&day.day), w.closes, w.opens),
-                ));
-            }
-        }
-    }
-    for (n, exception) in hours.exceptions.iter().enumerate() {
-        for (m, w) in exception.windows.iter().enumerate() {
-            if !window_closes_ok(w) {
-                return Some((
-                    format!("{path}.exceptions.{n}.windows.{m}.closes"),
-                    format!("On {} the hours close at {}, before they open at {}.", exception.date, w.closes, w.opens),
-                ));
-            }
-        }
-    }
-    None
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rule {
     pub rule: String,
@@ -423,9 +422,12 @@ pub struct Rule {
     pub until: Option<String>,
 }
 
+fn parsed(rule: &Rule) -> Result<RecurrenceRule, RecurrenceProblem> {
+    parse_recurrence(&rule.rule, &RecurrenceBeside { count: rule.count, until: rule.until.clone(), skips_short_months: true })
+}
+
 fn expanded(rule: &Rule) -> Result<Vec<String>, RecurrenceProblem> {
-    let parsed = parse_recurrence(&rule.rule, &RecurrenceBeside { count: rule.count, until: rule.until.clone() })?;
-    recurrence_dates(&parsed, &rule.starts_on, madops_base::shared::recurrence::RECURRENCE_LIMIT)
+    recurrence_dates(&parsed(rule)?, &rule.starts_on, madops_base::shared::recurrence::RECURRENCE_LIMIT)
 }
 
 pub fn rule_problem(rule: &Rule) -> Option<String> {
@@ -449,7 +451,7 @@ pub fn rule_dates(rule: &Rule) -> Result<std::sync::Arc<Vec<String>>, madops_bas
 }
 
 pub fn rule_endless(rule: &Rule) -> bool {
-    match parse_recurrence(&rule.rule, &RecurrenceBeside { count: rule.count, until: rule.until.clone() }) {
+    match parsed(rule) {
         Ok(parsed) => parsed.count.is_none() && parsed.until.is_none(),
         Err(_) => false,
     }

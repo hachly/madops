@@ -9,13 +9,15 @@ use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::{Error, ToolError};
 use madops_base::params;
-use madops_base::record::{Place, RecordUndoTarget, Restored, UndoItem};
+use madops_base::record::country::place_language;
+use madops_base::record::{Place, RecordUndoTarget, Restored, UndoItem, place_today};
 use madops_base::seams::engine::{ScheduledEventInput, cancel_events, schedule_event};
+use madops_base::shared::words::words;
 use serde_json::{Map, Value, json};
 
 use crate::common::{RowUndo, db_of, invalid, log_place, record_event, snap_place, sql_one};
 use crate::money::share;
-use crate::util::{arr, get, iso, is_null, ms_of, n, num, opt, s, st};
+use crate::util::{arr, get, is_null, ms_of, n, num, opt, s, st};
 
 #[derive(Clone, Debug, Default)]
 pub struct CouponCustomer {
@@ -34,12 +36,12 @@ pub fn coupon_off(coupon: &Value, base: i64, currency: &str) -> Result<i64, Tool
     Ok(base.min(num(get(coupon, "amount_off_micros"))))
 }
 
-pub fn coupon_covers(coupon: &Value, count: i64) -> bool {
-    if count == 0 {
-        return true;
+pub fn coupon_payments(coupon: &Value) -> Option<i64> {
+    match st(coupon, "duration").as_str() {
+        "forever" => None,
+        "repeating" => Some(n(coupon, "cycles").max(1)),
+        _ => Some(1),
     }
-    let duration = st(coupon, "duration");
-    duration == "forever" || (duration == "repeating" && count <= n(coupon, "cycles"))
 }
 
 pub async fn redeem_coupon(ctx: &Ctx, place: &Place, coupon: &Value, use_: &Value) -> Result<(), Error> {
@@ -114,6 +116,10 @@ struct CouponUndo(RowUndo);
 
 #[async_trait]
 impl RecordUndoTarget for CouponUndo {
+    fn only_whole(&self, before: &Value, after: &Value) -> Result<bool, Error> {
+        Ok(n(before, "redemptions") > n(after, "redemptions"))
+    }
+
     async fn lock_version(&self, db: &Db, place: &Place, record_id: &str) -> Result<Option<i64>, Error> {
         self.0.lock_version_of(db, place, record_id).await
     }
@@ -134,15 +140,7 @@ impl RecordUndoTarget for CouponUndo {
                 None => {
                     cancel_events(db_of(ctx)?, &expiry_key(&item.record_id)).await?;
                 }
-                Some(row) => {
-                    let prior = item.was.as_ref().filter(|w| w.is_object()).and_then(|w| w.get("ends_at"));
-                    let previous = match prior {
-                        Some(Value::String(text)) => Some(Some(madops_base::js::date_parse(text).unwrap_or(i64::MIN))),
-                        Some(Value::Null) => Some(None),
-                        _ => None,
-                    };
-                    keep_coupon_expiry(ctx, &row, previous).await?;
-                }
+                Some(row) => keep_coupon_expiry(ctx, &row, None).await?,
             }
         }
         Ok(())
@@ -184,7 +182,7 @@ async fn uses_by(db: &Db, place: &Place, coupon: &Value, customer: &CouponCustom
         "SELECT (
         SELECT count(*) FROM payments.checkouts c
          WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.status IN ('paid', 'recovered') AND c.deleted_at IS NULL AND upper(c.coupon_code) = upper($3)
-           AND c.created_at >= $4 AND ((c.email IS NOT NULL AND c.email = $5) OR (c.contact_id IS NOT NULL AND c.contact_id = $6::uuid))
+           AND c.created_at >= $4 AND (c.email = $5 OR $6::uuid IN (c.contact_id, (SELECT o.contact_id FROM payments.orders o WHERE o.sub_account_id = $1 AND o.account_id = $2 AND o.id = c.order_id)))
       ) + (
         SELECT count(*) FROM payments.subscriptions s
          WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL AND upper(s.coupon_code) = upper($3)
@@ -207,32 +205,31 @@ async fn uses_by(db: &Db, place: &Place, coupon: &Value, customer: &CouponCustom
 pub async fn coupon_for(db: &Db, place: &Place, code: Option<&str>, lock: bool, customer: Option<&CouponCustomer>, path: Option<&str>, now: i64) -> Result<Option<Value>, Error> {
     let Some(code) = code.filter(|c| !c.is_empty()) else { return Ok(None) };
     let path = path.unwrap_or("couponCode");
+    let language = place_language(db, place).await?;
+    let refused = |path: &str, key: &str, day: &str| Error::from(invalid(path, words(language, &format!("server.money.{key}"), &[("code", code), ("day", day)])));
     let sql = format!(
         "SELECT * FROM payments.coupons WHERE sub_account_id = $1 AND account_id = $2 AND upper(code) = upper($3) AND deleted_at IS NULL{}",
         if lock { " FOR UPDATE" } else { "" }
     );
     let coupon = sql_one(db, &sql, params![place.sub_account_id.as_str(), place.account_id.as_str(), code]).await?;
-    let Some(coupon) = coupon.filter(|c| crate::util::b(c, "active")) else { return Err(invalid(path, format!("The code {code} is not valid.")).into()) };
-    let day = |k: &str| iso(get(&coupon, k)).as_str().map(|t| t.chars().take(10).collect::<String>()).unwrap_or_else(|| "undefined".into());
-    if ms_of(get(&coupon, "starts_at")).is_some_and(|at| at > now) {
-        return Err(invalid(path, format!("The code {code} starts on {}.", day("starts_at"))).into());
+    let Some(coupon) = coupon.filter(|c| crate::util::b(c, "active")) else { return Err(refused(path, "codeInvalid", "")) };
+    if let Some(at) = ms_of(get(&coupon, "starts_at")).filter(|at| *at > now) {
+        return Err(refused(path, "codeStarts", &place_today(db, place, at).await?));
     }
-    if ms_of(get(&coupon, "ends_at")).is_some_and(|at| at < now) {
-        return Err(invalid(path, format!("The code {code} ended on {}.", day("ends_at"))).into());
+    if let Some(at) = ms_of(get(&coupon, "ends_at")).filter(|at| *at < now) {
+        return Err(refused(path, "codeEnded", &place_today(db, place, at).await?));
     }
     if !is_null(&coupon, "max_redemptions") && n(&coupon, "redemptions") >= n(&coupon, "max_redemptions") {
-        return Err(invalid(path, format!("The code {code} has reached its limit of {} uses.", n(&coupon, "max_redemptions"))).into());
+        return Err(refused(path, "codeUsedUp", ""));
     }
     if !is_null(&coupon, "per_customer") {
         let none = CouponCustomer::default();
         let customer = customer.unwrap_or(&none);
         if customer.email.is_none() && customer.contact_id.is_none() {
-            return Err(invalid(path, format!("The code {code} is limited per customer: give your email address to use it.")).into());
+            return Err(refused(if path == "code" { "email" } else { path }, "codeEmail", ""));
         }
-        let per = n(&coupon, "per_customer");
-        if uses_by(db, place, &coupon, customer).await? >= per {
-            let times = if per == 1 { "once".to_owned() } else { format!("{per} times") };
-            return Err(invalid(path, format!("The code {code} can be used {times} per customer, and you have used it already.")).into());
+        if uses_by(db, place, &coupon, customer).await? >= n(&coupon, "per_customer") {
+            return Err(refused(path, "codeUsed", ""));
         }
     }
     Ok(Some(coupon))

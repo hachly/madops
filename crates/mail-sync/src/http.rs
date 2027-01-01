@@ -6,9 +6,10 @@ use std::sync::LazyLock;
 
 use madops_base::db::DbError;
 use madops_base::error::Error;
-use madops_base::front::http_client::{FetchOptions, Response, fetch};
+use madops_base::front::http_client::{FetchError, FetchOptions, Response, fetch};
 use madops_base::js::date_parse;
 use madops_base::json::{normalize_numbers, stringify};
+use madops_base::outside::google_refused_us;
 use madops_base::seams::mail_sync::SendOutcome;
 use madops_base::shared::js::{number, slice};
 use madops_base::url::form_urlencoded;
@@ -22,6 +23,7 @@ pub enum Kind {
     Revoked,
     Gone,
     Refused,
+    Ours,
     Unavailable,
     Other,
 }
@@ -32,17 +34,22 @@ pub struct Failure {
     pub message: String,
     pub status: Option<u16>,
     pub retry_after: Option<f64>,
+    pub unconnected: bool,
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     pub fn new(kind: Kind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), status: None, retry_after: None }
+        Self { kind, message: message.into(), status: None, retry_after: None, unconnected: false }
     }
 
     pub fn refused(message: impl Into<String>) -> Self {
         Self::new(Kind::Refused, message)
+    }
+
+    pub fn ours(message: impl Into<String>) -> Self {
+        Self { retry_after: Some(300_000.), ..Self::new(Kind::Ours, message) }
     }
 
     pub fn status(mut self, status: u16) -> Self {
@@ -60,7 +67,7 @@ impl Failure {
 
     pub fn send_result(self, writing: bool) -> Result<SendOutcome> {
         match self.kind {
-            Kind::Unauthorized | Kind::Other => Err(self),
+            Kind::Unauthorized | Kind::Ours | Kind::Other => Err(self),
             Kind::RateLimited => Ok(self.throttled()),
             Kind::Unavailable if writing => Ok(SendOutcome::Uncertain),
             Kind::Unavailable => Ok(SendOutcome::NotWritten),
@@ -134,6 +141,7 @@ pub fn failure(answer: &Response, now: i64, what: &str) -> Failure {
     let limited = status == 403 && list(&error["errors"]).iter().any(|e| e["reason"].as_str().is_some_and(|r| r.to_ascii_lowercase().contains("ratelimit")));
     let kind = match status {
         _ if limited || status == 429 => Kind::RateLimited,
+        403 if google_refused_us(error) => return Failure::ours(format!("{what}: {status} {reason}")).status(status),
         401 => Kind::Unauthorized,
         404 | 410 => Kind::Gone,
         500.. => Kind::Unavailable,
@@ -200,7 +208,7 @@ impl Call<'_> {
         }
         let unavailable = |err: String| Failure::new(Kind::Unavailable, format!("{url}: {err}"));
         match client {
-            Client::Live => fetch(url, options).await.map_err(|err| unavailable(err.to_string())),
+            Client::Live => fetch(url, options).await.map_err(|err| Failure { unconnected: err == FetchError::Unconnected, ..unavailable(err.to_string()) }),
             #[cfg(feature = "harness")]
             Client::Bridged(bridge) => {
                 let method = options.method.as_deref().unwrap_or("GET");

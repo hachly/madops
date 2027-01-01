@@ -10,6 +10,7 @@ use madops_base::Platform;
 use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::front::{Answer, Reply};
+use madops_base::identity::APP_HOST_ORDER;
 use madops_base::identity::crypto::sha256_hex;
 use madops_base::seams::declared::platform::{PublicScript, ScriptHost, put_script_host};
 use madops_base::shared::js::to_lower;
@@ -53,11 +54,11 @@ impl Host {
         let db = migrator(&self.platform).await?;
         let found = db
             .query(
-                "SELECT h.host FROM tenancy.public_tokens t
+                &format!("SELECT h.host FROM tenancy.public_tokens t
            JOIN public.sub_accounts s ON s.id = t.sub_account_id AND s.account_id = t.account_id AND s.deleted_at IS NULL
            JOIN identity.hosts h ON h.account_id = s.account_id AND h.brand_id = s.brand_id AND h.kind = 'app' AND h.removed_at IS NULL
           WHERE t.kind = $1 AND t.token_sha256 = $2
-          ORDER BY h.created_at, h.host LIMIT 1",
+          ORDER BY {APP_HOST_ORDER} LIMIT 1"),
                 &[Param::from(script.token_kind()), Param::from(sha256_hex(&id))],
             )
             .await?;

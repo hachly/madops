@@ -8,6 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use madops_base_core::error::Error;
 use madops_base_core::seams::Seams;
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AwsAnswer {
@@ -48,6 +49,20 @@ pub fn put_aws_transport(seams: &Seams, transport: Arc<dyn AwsTransport>) {
 
 pub fn require_aws_transport(seams: &Seams) -> Result<Arc<dyn AwsTransport>, Error> {
     seams.find::<dyn AwsTransport>().ok_or_else(|| Error::other("No HTTPS transport is registered: the email crate provides it"))
+}
+
+#[async_trait]
+pub trait BrandMail: Send + Sync {
+    async fn records(&self, domain_id: &str, domain: &str) -> Result<Vec<Value>, Error>;
+    async fn confirm(&self, domain: &str, account_id: &str) -> Result<Value, Error>;
+}
+
+pub fn put_brand_mail(seams: &Seams, mail: Arc<dyn BrandMail>) {
+    seams.put::<dyn BrandMail>(mail);
+}
+
+pub fn brand_mail(seams: &Seams) -> Result<Arc<dyn BrandMail>, Error> {
+    seams.find::<dyn BrandMail>().ok_or_else(|| Error::other("No sending domains are registered: the email crate provides them"))
 }
 
 pub fn xml_text(xml: &str, name: &str) -> Option<String> {

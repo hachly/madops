@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new nullable column, and two functions that keep their signatures and read it.
-
 ALTER TABLE public.accounts ADD COLUMN operator_trial_days int CHECK (operator_trial_days BETWEEN 0 AND 3650);
 
 CREATE OR REPLACE FUNCTION billing.no_plan_refusal(p_account_id uuid) RETURNS text

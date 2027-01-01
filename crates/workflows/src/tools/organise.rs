@@ -19,16 +19,18 @@ use madops_base::record::schemas::list_param;
 use madops_base::record::state::{RecordUndoTarget, Restored};
 use madops_base::record::util::EXAMPLE_ID;
 use madops_base::seams::copying::{CopyAsk, copy_allowed_in, copy_target};
-use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, ToolScope, handler};
 use madops_base::z::{self, js_trim};
 use serde_json::{Map, Value, json};
 
-use crate::definition::{bindings_for, rename_steps, steps_of, triggers_of};
+use crate::definition::{bindings_for, rename_steps, start_of, steps_of, triggers_of};
 use crate::js::Obj;
-use crate::schemas::{folder, id, instant, item_result, key, notes as notes_schema, page_input, problem, sticky_colour, workflow, workflow_status, workflow_summary};
-use crate::store::{Change, FolderRow, Folders, LastChange, NewWorkflow, Scope, Shown, WorkflowRow, db_of, find_workflow, folders_of, insert_workflow, invalid, last_changes, not_found, parse_definition_value, path_of, save_workflow, scope_of, to_workflow, workflow_or_404};
+use crate::schemas::{FORMAT, folder, id, instant, item_result, key, notes as notes_schema, page_input, problem, sticky_colour, workflow, workflow_status, workflow_summary};
+use crate::agent_tool::{TRIGGER, offered};
+use crate::store::{Change, FolderRow, Folders, LastChange, NewWorkflow, Scope, VersionRow, WorkflowRow, counts_of, db_of, find_workflow, folders_of, insert_workflow, invalid, last_changes, live_versions, not_found, parse_definition_value, path_of, readable, save_workflow, scope_of, version_summary, workflow_or_404};
 use crate::tools::common::{MODULE, workflow_tool};
-use crate::tools::workflows::{folder_or_404, problems_of, show};
+use crate::publishing::with_checks_answered;
+use crate::tools::workflows::{folder_or_404, require_unlocked, show};
 
 pub const FOLDER_KIND: &str = "workflow-folder";
 const NOTE_LIMIT: usize = 5_000;
@@ -108,7 +110,7 @@ fn folder_out(folders: &Folders, row: &FolderRow) -> Value {
         Some(at) => with.0[at] = row.clone(),
         None => with.0.push(row.clone()),
     }
-    json!({ "id": row.id, "name": row.name, "parentId": row.parent_id, "path": path_of(&with, Some(&row.id)) })
+    json!({ "id": row.id, "name": row.name, "parentId": with.shown_in(row.parent_id.as_deref()), "path": path_of(&with, Some(&row.id)) })
 }
 
 pub struct FolderUndo;
@@ -154,21 +156,28 @@ impl RecordUndoTarget for FolderUndo {
     }
 }
 
-async fn summary(db: &Db, folders: &Folders, row: &WorkflowRow, change: Option<&LastChange>) -> Result<Value, Error> {
-    let shown = to_workflow(db, row, Shown { folders: Some(folders), may_edit: false, hook_base: None }).await?;
-    let pick = |k: &str| shown.get(k).cloned().unwrap_or(Value::Null);
-    let triggers: Vec<Value> = triggers_of(&pick("draft")).iter().map(|t| json!({ "id": t.get("id").cloned().unwrap_or(Value::Null), "kind": t.get("kind").cloned().unwrap_or(Value::Null) })).collect();
+fn summary(folders: &Folders, row: &WorkflowRow, live: Option<&VersionRow>, counts: (i64, i64), change: Option<&LastChange>) -> Result<Value, Error> {
+    let triggers: Vec<Value> = readable(parse_definition_value(&row.draft))?.iter().flat_map(triggers_of).map(|t| json!({ "id": t.get("id").cloned().unwrap_or(Value::Null), "kind": t.get("kind").cloned().unwrap_or(Value::Null) })).collect();
     let by = change.map(|c| json!({ "kind": c.by_kind, "id": c.by_id }));
     let updated_at = iso_of(change.map(|c| c.at.as_str()).unwrap_or(&row.created_at));
-    let mut out = Map::new();
-    for k in ["id", "name", "type", "status", "folderId", "folderPath", "liveVersion", "lastPublished", "counts", "createdAt", "deletedAt"] {
-        out.insert(k.into(), pick(k));
-    }
-    out.insert("triggers".into(), Value::Array(triggers));
-    out.insert("updatedAt".into(), json!(updated_at));
-    out.insert("updatedBy".into(), by.clone().unwrap_or(Value::Null));
-    out.insert("deletedBy".into(), if row.deleted_at.is_none() { Value::Null } else { by.unwrap_or(Value::Null) });
-    Ok(Value::Object(out))
+    Ok(json!({
+        "id": row.id,
+        "name": row.name,
+        "type": row.type_,
+        "status": row.status,
+        "folderId": folders.shown_in(row.folder_id.as_deref()),
+        "folderPath": path_of(folders, row.folder_id.as_deref()),
+        "liveVersion": row.live_version,
+        "lastPublished": live.map(version_summary),
+        "agentTool": live.and_then(|live| offered(&live.definition)),
+        "counts": { "active": counts.0, "finished": counts.1 },
+        "createdAt": row.created_at,
+        "deletedAt": row.deleted_at,
+        "triggers": triggers,
+        "updatedAt": updated_at,
+        "updatedBy": by,
+        "deletedBy": if row.deleted_at.is_none() { None } else { by.clone() },
+    }))
 }
 
 fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
@@ -212,12 +221,12 @@ async fn folder_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if name.is_empty() {
         return Err(invalid("name", "A folder needs a name.").into());
     }
-    let parent_id = match input.get("parentId") {
-        None => row.parent_id.clone(),
+    let mut parent_id = match input.get("parentId") {
+        None => folders_of(db, &scope).await?.shown_in(row.parent_id.as_deref()).map(str::to_owned),
         Some(value) => value.as_str().map(str::to_owned),
     };
-    if let Some(parent) = &parent_id {
-        lock_folder(db, &scope, parent).await?;
+    if let Some(parent) = &mut parent_id {
+        *parent = lock_folder(db, &scope, parent).await?.id;
         let folders = folders_of(db, &scope).await?;
         let mut at = Some(parent.clone());
         let mut seen: HashSet<String> = HashSet::new();
@@ -390,7 +399,7 @@ async fn notes_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let scope = scope_of(&ctx);
-    let folder_id = str_of(&input, "folderId").map(str::to_owned);
+    let folder_id = str_of(&input, "folderId").map(str::to_lowercase);
     if let Some(folder_id) = &folder_id {
         folder_or_404(db, &scope, folder_id).await?;
     }
@@ -420,20 +429,18 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let rows: Vec<Row> = db
         .query(
             "SELECT account_id, sub_account_id, id, name, type, folder_id, status, live_version, revision, draft, step_revisions, bindings, notes, inbound, shared, version, created_at, deleted_at,
-                ($9::uuid IS NULL OR (created_at, id) < (SELECT c.created_at, c.id FROM workflows c WHERE c.account_id = $1 AND c.id = $9)) AS after_cursor
+                ($7::uuid IS NULL OR (created_at, id) < (SELECT c.created_at, c.id FROM workflows c WHERE c.account_id = $1 AND c.id = $7)) AS after_cursor
            FROM workflows WHERE account_id = $1 AND sub_account_id IS NOT DISTINCT FROM $2 AND (deleted_at IS NOT NULL) = $3
-            AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0) AND ($5::uuid IS NULL OR folder_id = $5)
-            AND ($6::timestamptz IS NULL OR created_at >= $6) AND ($7::timestamptz IS NULL OR created_at <= $7) AND (NOT $8::boolean OR folder_id IS NULL)
+            AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0)
+            AND ($5::timestamptz IS NULL OR created_at >= $5) AND ($6::timestamptz IS NULL OR created_at <= $6)
           ORDER BY created_at DESC, id DESC",
             &[
                 account,
                 sub,
                 Param::from(input.get("trash") == Some(&Value::Bool(true))),
                 Param::from(str_of(&input, "q").map(str::to_owned)),
-                Param::from(folder_id.clone()),
                 Param::from(str_of(&input, "createdFrom").map(str::to_owned)),
                 Param::from(str_of(&input, "createdTo").map(str::to_owned)),
-                Param::from(top_level),
                 Param::from(after.clone()),
             ],
         )
@@ -442,16 +449,24 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let trigger_kind = str_of(&input, "triggerKind").filter(|s| !s.is_empty());
     let step_kinds: Option<Vec<String>> = input.get("stepKind").filter(|s| !s.is_null()).map(|s| crate::js::strings(Some(s)));
     let template_id = str_of(&input, "templateId").filter(|s| !s.is_empty());
+    let folders = folders_of(db, &scope).await?;
     let mut matching: Vec<(WorkflowRow, bool)> = Vec::new();
-    for r in &rows {
-        let row = WorkflowRow::from_row(r);
+    let all: Vec<WorkflowRow> = rows.iter().map(WorkflowRow::from_row).collect();
+    let running: Vec<&WorkflowRow> = all.iter().filter(|row| trigger_kind == Some(TRIGGER) && ["published", "paused"].contains(&row.status.as_str())).collect();
+    let mut tools = live_versions(db, &scope.account_id, &running).await?;
+    tools.retain(|_, live| offered(&live.definition).is_some());
+    for (r, row) in rows.iter().zip(all) {
+        if (top_level || folder_id.is_some()) && folders.shown_in(row.folder_id.as_deref()) != folder_id.as_deref() {
+            continue;
+        }
         if let Some(statuses) = &statuses
             && !statuses.contains(&row.status)
         {
             continue;
         }
-        let draft = parse_definition_value(&row.draft)?;
+        let draft = readable(parse_definition_value(&row.draft))?.unwrap_or_default();
         if let Some(kind) = trigger_kind
+            && !tools.contains_key(&row.id)
             && !triggers_of(&draft).iter().any(|t| t.get("kind").and_then(Value::as_str) == Some(kind))
         {
             continue;
@@ -464,8 +479,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
         if let Some(template) = template_id
             && !steps_of(&draft).iter().any(|s| {
-                s.get("kind").and_then(Value::as_str) == Some("send")
-                    && (s.get("emailTemplateId").and_then(Value::as_str) == Some(template) || s.get("templateId").and_then(Value::as_str) == Some(template))
+                matches!(s.get("kind").and_then(Value::as_str), Some("send" | "interactive"))
+                    && ["emailTemplateId", "templateId", "fallbackTemplateId"].iter().any(|key| s.get(*key).and_then(Value::as_str) == Some(template))
             })
         {
             continue;
@@ -488,10 +503,11 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(changes) => changes,
         None => last_changes(db, &scope, &page.iter().map(|r| r.id.clone()).collect::<Vec<_>>()).await?,
     };
-    let folders = folders_of(db, &scope).await?;
+    let versions = live_versions(db, &scope.account_id, &page).await?;
+    let counts = counts_of(db, &scope.account_id, &page.iter().map(|r| r.id.clone()).collect::<Vec<_>>()).await?;
     let mut workflows: Vec<Value> = Vec::new();
     for row in &page {
-        workflows.push(summary(db, &folders, row, changes.get(&row.id)).await?);
+        workflows.push(summary(&folders, row, versions.get(&row.id), counts.get(&row.id).copied().unwrap_or_default(), changes.get(&row.id))?);
     }
     let mut live: Vec<&FolderRow> = folders.values().filter(|f| f.deleted_at.is_none()).collect();
     live.sort_by(|a, b| locale_compare(&a.name, &b.name));
@@ -504,9 +520,20 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn bulk(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let db = db_of(&ctx)?;
-    let scope = scope_of(&ctx);
-    let action = str_of(&input, "action").unwrap_or("").to_owned();
+    if str_of(&input, "action") != Some("publish") {
+        return each(&input, &ctx).await;
+    }
+    let mut drafts = Vec::new();
+    for id in crate::js::strings(input.get("ids")) {
+        drafts.extend(find_workflow(db_of(&ctx)?, &scope_of(&ctx), &id, false, false).await?.map(|row| (row.draft, None)));
+    }
+    with_checks_answered(&ctx, &drafts, each(&input, &ctx)).await
+}
+
+async fn each(input: &Value, ctx: &Ctx) -> Result<Value, Error> {
+    let db = db_of(ctx)?;
+    let scope = scope_of(ctx);
+    let action = str_of(input, "action").unwrap_or("").to_owned();
     let folder_given = input.get("folderId");
     if action == "move" {
         let Some(folder) = folder_given else { return Err(invalid("folderId", "Moving needs a folder, or null for the top level.").into()) };
@@ -528,7 +555,7 @@ async fn bulk(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "move" => ("workflows.move", json!({ "ids": [id], "folderId": folder_given.cloned().unwrap_or(Value::Null) })),
             "pause" => ("workflows.pause", json!({ "id": id })),
             "publish" => ("workflows.publish", json!({ "id": id })),
-            "draft" => ("workflows.unpublish", json!({ "id": id })),
+            "draft" => ("workflows.unpublish", json!({ "id": id, "stop": input.get("stop") == Some(&Value::Bool(true)) })),
             _ => ("workflows.delete", json!({ "id": id, "confirm": false })),
         };
         let out = ctx.tools().call_with(tool, args, NestedCallOptions { key: Some(id.clone()), ..NestedCallOptions::default() }).await?;
@@ -543,15 +570,12 @@ async fn bulk(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if error.code == ErrorCode::ApprovalRequired {
             return Err(Error::Tool(error));
         }
-        let row = if action == "publish" && error.code == ErrorCode::InvalidInput { find_workflow(db, &scope, &id, false, false).await? } else { None };
-        let problems = match &row {
-            Some(row) => problems_of(&ctx, row, None, false).await?,
-            None => Vec::new(),
-        };
+        let checked = if action == "publish" && error.code == ErrorCode::InvalidInput { Some(ctx.tools().call("workflows.validate", json!({ "id": id })).await?) } else { None };
+        let problems = checked.as_ref().and_then(|checked| checked.data()).map_or_else(|| json!([]), |data| data["problems"].clone());
         results.push(json!({ "id": id, "ok": false, "error": { "code": error.code.as_str(), "message": error.message }, "problems": problems }));
     }
     if done == 0 && action == "draft" && results.iter().all(|r| r.get("ok") == Some(&Value::Bool(true))) {
-        return Ok(kept(&ctx, json!({ "results": results })));
+        return Ok(kept(ctx, json!({ "results": results })));
     }
     if done == 0 {
         let said: Vec<String> = results.iter().map(|r| r.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("").to_owned()).collect();
@@ -598,7 +622,9 @@ async fn copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
         NewWorkflow { name, type_: source.type_.clone(), folder_id: if moved { None } else { source.folder_id.clone() }, draft, bindings, notes: Some(source.notes.clone()) },
     )
     .await?;
-    show(&ctx, &row).await
+    let Some(there) = target.sub_account_id.filter(|sub| scope.sub_account_id.as_ref() != Some(sub)) else { return show(&ctx, &row).await };
+    let options = NestedCallOptions { sub_account_id: Some(there), ..NestedCallOptions::default() };
+    Ok(ctx.tools().call_with("workflows.get", json!({ "id": row.id }), options).await?.into_result()?)
 }
 
 fn utf16_prefix(text: &str, units: usize) -> String {
@@ -623,6 +649,7 @@ async fn steps_copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let scope = scope_of(&ctx);
     let from = workflow_or_404(db, &scope, str_of(&input, "fromId").unwrap_or(""), false, false).await?;
     let to = workflow_or_404(db, &scope, str_of(&input, "toId").unwrap_or(""), true, false).await?;
+    require_unlocked(&to)?;
     let source = parse_definition_value(&from.draft)?;
     let source_steps = steps_of(&source);
     let mut picked: Vec<Value> = Vec::new();
@@ -660,7 +687,7 @@ async fn steps_copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let after = after_at.map(|i| &draft_steps[i]);
     let rest: Option<String> = match after {
         Some(after) => after.get("next").and_then(Value::as_str).map(str::to_owned),
-        None => draft_triggers.first().and_then(|t| t.get("start")).and_then(Value::as_str).map(str::to_owned).or_else(|| draft_steps.first().and_then(|s| s.get("id")).and_then(Value::as_str).map(str::to_owned)),
+        None => start_of(&draft),
     };
     let ids: Vec<Value> = copies.iter().map(|c| c.get("id").cloned().unwrap_or(Value::Null)).collect();
     for (i, copy) in copies.iter_mut().enumerate() {
@@ -704,16 +731,11 @@ async fn steps_copy(input: Value, ctx: Ctx) -> Result<Value, Error> {
         _ => draft_triggers.clone(),
     };
     let mut whole = draft.as_object().cloned().unwrap_or_default();
+    whole.insert("format".into(), json!(FORMAT));
     whole.insert("steps".into(), Value::Array(steps));
     whole.insert("triggers".into(), Value::Array(triggers));
     let next = parse_definition_value(&Value::Object(whole))?;
-    let mut revisions = to.step_revisions.as_object().cloned().unwrap_or_default();
-    for copy in &copies {
-        if let Some(id) = copy.get("id").and_then(Value::as_str) {
-            revisions.insert(id.to_owned(), json!(to.revision + 1));
-        }
-    }
-    let saved = save_workflow(&ctx, &to, Change { draft: Some(next), step_revisions: Some(Value::Object(revisions)), revise: true, ..Change::default() }).await?;
+    let saved = save_workflow(&ctx, &to, Change { draft: Some(next), ..Change::default() }).await?;
     show(&ctx, &saved).await
 }
 
@@ -755,6 +777,7 @@ pub fn tools() -> Vec<Tool> {
         scope: ToolScope::Either,
         tables: vec!["workflow_folders", "workflows"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(folder_delete),
@@ -823,8 +846,8 @@ pub fn tools() -> Vec<Tool> {
     let bulk_tool = workflow_tool(Tool {
         name: "workflows.bulk",
         title: "Act on many workflows",
-        description: "Moves, pauses, publishes, drafts or deletes many workflows, with a result for each; a refused publish carries its problems. draft takes each published or paused one back to draft (unpublished: nothing new enrols); one already a draft is kept. Each workflow goes through the tool for its action (workflows.move, workflows.pause, workflows.publish, workflows.unpublish, workflows.delete), with that tool's right and approval: a publish needs the right to publish, and an internal assistant's publish waits for a person. An internal assistant deleting more than 20 needs a person's approval.",
-        input: z::object([("ids", z::array(id()).min(1)), ("action", z::enumeration(&["move", "pause", "publish", "draft", "delete"])), ("folderId", id().nullable().optional())]),
+        description: "Moves, pauses, publishes, drafts or deletes many workflows, with a result for each; a refused publish carries its problems. draft takes each published or paused one back to draft (unpublished: nothing new enrols, and runs going on finish, or end now with stop); one already a draft is kept. Each workflow goes through the tool for its action (workflows.move, workflows.pause, workflows.publish, workflows.unpublish, workflows.delete), with that tool's right and approval: a publish needs the right to publish, and an internal assistant's publish waits for a person. An internal assistant deleting more than 20 needs a person's approval.",
+        input: z::object([("ids", z::array(id()).min(1)), ("action", z::enumeration(&["move", "pause", "publish", "draft", "delete"])), ("folderId", id().nullable().optional()), ("stop", z::boolean().optional())]),
         output: z::object([("results", z::array(item_result().extend([("problems", z::array(problem()).default(json!([])))])))]),
         scope: ToolScope::Either,
         tables: vec!["workflows", "workflow_versions", "workflow_enrollments"],
@@ -844,7 +867,7 @@ pub fn tools() -> Vec<Tool> {
     let copy_tool = workflow_tool(Tool {
         name: "workflows.copy",
         title: "Copy a workflow",
-        description: "Copies a workflow's draft as a new draft named \"<name> (copy)\" unless named. Into another Sub-account (called at Account scope, within the caller's reach), its references to Sub-account objects become bindings to choose.",
+        description: "Copies a workflow's draft as a new draft named \"<name> (copy)\" unless named. Into another Sub-account (called at Account scope, within the caller's reach), what it names that is not there becomes bindings to choose.",
         input: z::object([("id", id()), ("toSubAccountId", id().optional()), ("name", z::string().optional())]),
         output: workflow(),
         scope: ToolScope::Either,
@@ -862,7 +885,7 @@ pub fn tools() -> Vec<Tool> {
         input: z::object([("fromId", id()), ("stepIds", z::array(key()).min(1)), ("toId", id()), ("afterStepId", key().nullable())]),
         output: workflow(),
         scope: ToolScope::Either,
-        tables: vec!["workflows"],
+        tables: vec!["workflows", "workflow_draft_points"],
         action_class: ActionClass::Reversible,
         permission: Permission { module: MODULE, action: RoleAction::Edit },
         examples: vec![json!({ "fromId": EXAMPLE_ID, "stepIds": ["tag1"], "toId": EXAMPLE_ID, "afterStepId": null })],

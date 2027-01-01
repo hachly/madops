@@ -67,6 +67,7 @@ const REASONS: ReadonlyMap<string, MessageKey> = new Map([
   ['phone', 'crm.duplicates.reason.phone'],
   ['email-domain', 'crm.duplicates.reason.email-domain'],
   ['handle', 'crm.duplicates.reason.handle'],
+  ['order-phone', 'crm.duplicates.reason.order-phone'],
 ]);
 const reasonLabel = (field: string): MessageKey => REASONS.get(field) ?? 'crm.duplicates.reason.other';
 

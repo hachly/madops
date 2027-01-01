@@ -6,6 +6,7 @@ import { Card, Icon, Mono, Notice, Select, SelectContent, SelectItem, SelectTrig
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { Clock } from 'lucide-react';
 import { useState } from 'react';
+import { ZoneNote } from '../shared/date-input.tsx';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -88,7 +89,7 @@ export function SocialStatistics() {
                     <Icon icon={Clock} size="sm" className="text-text-muted" />
                     {t('marketing.stats.bestAt', { day: t(`marketing.slots.weekday.${String(best.data.best.weekday)}` as MessageKey), time: `${String(best.data.best.hour).padStart(2, '0')}:00` })}
                   </p>
-                  <p className="text-small text-text-muted">{t('marketing.zone', { zone: best.data.timeZone })}</p>
+                  <ZoneNote zone={best.data.timeZone} />
                 </>
               ) : best.data ? (
                 <p className="text-body text-text-muted">{t('marketing.stats.noBest')}</p>

@@ -49,6 +49,7 @@ fn price(provider: &str, read_at: &str, rate: &Value) -> Result<SupplierRate, Er
     let margin = match kind.as_str() {
         Some("usage") => RateMargin::Usage,
         Some("fees") => RateMargin::Fees,
+        Some("ai") => RateMargin::Ai,
         _ => return Err(invalid()),
     };
     let field = |key: &str| rate[key].as_str().unwrap_or_default().to_owned();

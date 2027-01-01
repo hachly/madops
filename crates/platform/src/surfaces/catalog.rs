@@ -3,25 +3,23 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-use madops_base::collate::locale_compare;
-use madops_base::indexmap::IndexMap;
 use madops_base::context::{BusinessEventInput, Ctx, NestedCallOptions};
 use madops_base::db::Param;
 use madops_base::error::{Error, ErrorCode, ToolError};
-use madops_base::identity::provider::sign_in_endpoints;
 use madops_base::kit::cli::cli_manifest;
 use madops_base::kit::{hidden_from, internal_tool, search_tools, unknown_tool};
 use madops_base::record::{db_of, one};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, handler, may_call};
 use madops_base::z;
-use regex::{NoExpand, Regex};
 use serde_json::{Map, Value, json};
 
 use super::brand_of;
+use super::openapi::{Asked, Edition, document};
 use crate::auth::connect_steps::connect_steps;
+use crate::keys::API_VERSION;
 use crate::util::{defaults, platform_of, platform_tool, request_host};
 
 const VIEW: Permission = Permission { module: "contacts", action: RoleAction::View };
@@ -63,50 +61,17 @@ async fn named_tool(name: &str, ctx: &Ctx) -> Result<Arc<Tool>, Error> {
     Err(unknown_tool(name, &closest(name, &callable)).into())
 }
 
-static PRODUCT_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)madops|mados").expect("product name pattern"));
-
-fn branded(text: &str, name: &str) -> String {
-    PRODUCT_NAME.replace_all(text, NoExpand(name)).into_owned()
-}
-
 async fn docs(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let brand = brand_of(&ctx).await?;
-    let brand_name = brand.as_ref().map_or("", |b| b.name.as_str()).to_owned();
-    let documented = callable_of(&ctx).await?;
+    let brand = brand_of(&ctx).await?.map(|b| b.name).unwrap_or_default();
+    let tools = callable_of(&ctx).await?;
     let host = request_host(&ctx).await?.unwrap_or_default();
-    let mut paths = Map::new();
-    for tool in &documented {
-        let method = if tool.action_class == ActionClass::Read { "get" } else { "post" };
-        let mut operation = Map::new();
-        operation.insert(method.into(), json!({ "summary": branded(tool.title, &brand_name), "description": branded(tool.description, &brand_name) }));
-        paths.insert(format!("/v1/{}", tool.name.replace('.', "/")), Value::Object(operation));
-    }
-    let version = input.get("version").and_then(Value::as_str).unwrap_or("2026-11-01").to_owned();
-    let mut scopes = IndexMap::new();
-    for tool in &documented {
-        let module = tool.permission.module;
-        let action = tool.permission.action.as_str();
-        let key = format!("{module}.{action}");
-        scopes.entry(key).or_insert_with(|| format!("{} in {}", action.replace('-', " "), module.replace('-', " ")));
-    }
-    scopes.sort_by(|a, _, b, _| locale_compare(a, b));
-    let scopes: Map<String, Value> = scopes.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
-    let sign_in = sign_in_endpoints(&host);
-    let security_schemes = json!({
-        "oauth2": {
-            "type": "oauth2",
-            "description": "An App's sign-in: the authorization code flow (PKCE's S256 when the app sends a challenge) at this Brand's sign-in service, with the developer app's client id and secret. The access token is a JWT naming that client; it acts as the App installed here, within the scopes approved at install and its installer's Role and reach. Ask for offline_access to get a refresh token.",
-            "flows": { "authorizationCode": { "authorizationUrl": sign_in.authorization, "tokenUrl": sign_in.token, "refreshUrl": sign_in.token, "scopes": scopes } },
-        },
-        "openIdConnect": { "type": "openIdConnect", "openIdConnectUrl": sign_in.discovery, "description": "This Brand's sign-in service." },
-        "bearer": { "type": "http", "scheme": "bearer", "description": "A key's secret, an App's credential, or a JWT from this Brand's sign-in service." },
-    });
-    Ok(json!({
-        "brandName": brand_name,
-        "host": host,
-        "version": version,
-        "openapi": { "openapi": "3.1.0", "info": { "title": format!("{brand_name} API"), "version": version }, "paths": paths, "components": { "securitySchemes": security_schemes } },
-    }))
+    let version = input.get("version").and_then(Value::as_str).unwrap_or(API_VERSION).to_owned();
+    tokio::task::spawn_blocking(move || {
+        let openapi = document(&Asked { tools: &tools, brand: &brand, host: &host, version: &version, edition: Edition::V31, approvals: true });
+        json!({ "brandName": brand, "host": host, "version": version, "openapi": openapi })
+    })
+    .await
+    .map_err(|error| Error::other(error.to_string()))
 }
 
 async fn connect_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -183,7 +148,7 @@ async fn tools_call(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 async fn tools_call_replay(saved: Value, ctx: Ctx, input: Value) -> Result<Value, Error> {
     let tool = named_tool(input.get("name").and_then(Value::as_str).unwrap_or_default(), &ctx).await?;
-    if !tool.caller_own && !ctx.services.may_do(tool.permission.module, tool.permission.action).await? {
+    if !tool.caller_own && ctx.services.callable(&[tool.name.to_owned()]).await?.is_empty() {
         return Err(ToolError::new(ErrorCode::Forbidden, format!("You may no longer call {}.", tool.name)).into());
     }
     Ok(saved)
@@ -224,7 +189,7 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: "api.docs.get",
             title: "Read the REST API docs",
-            description: "The REST API's docs under your Brand: its name and host, never ours.",
+            description: "The REST API's docs under your Brand: its address, and each action you may call with its path, its method, what it takes and what it answers, never ours.",
             input: z::object([("version", z::string().optional())]),
             output: z::object([("brandName", z::string()), ("host", z::string()), ("version", z::string()), ("openapi", z::record(z::string(), z::unknown()))]),
             tables: vec![],

@@ -1,0 +1,34 @@
+{
+  "name": "emdash-plugin-madops",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An EmDash plugin that sends website form entries to a madOps workflow.",
+  "license": "MIT",
+  "author": "Hachly Limited",
+  "homepage": "https://madops.ai",
+  "type": "module",
+  "main": "dist/index.mjs",
+  "exports": {
+    ".": {
+      "import": "./dist/index.mjs",
+      "types": "./dist/index.d.mts"
+    },
+    "./sandbox": "./dist/plugin.mjs"
+  },
+  "files": [
+    "dist",
+    "emdash-plugin.jsonc"
+  ],
+  "scripts": {
+    "validate": "emdash-plugin validate",
+    "typecheck": "tsc --noEmit",
+    "build": "emdash-plugin build",
+    "bundle": "emdash-plugin bundle"
+  },
+  "devDependencies": {
+    "@emdash-cms/blocks": "1.8.0",
+    "@emdash-cms/plugin-cli": "0.13.9",
+    "emdash": "1.8.0",
+    "typescript": "5.9.3"
+  }
+}

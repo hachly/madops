@@ -3,9 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 mod agent;
+mod along;
+mod calendar;
 mod catalogue;
 mod check;
 mod export;
+mod fit;
 mod list;
 mod place;
 mod settings;
@@ -20,11 +23,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use madops_base::json::{JsonObject, same_value};
 use madops_base::seams::copying::{
-    AsksPerson, BindingKind, BindingNeed, Change, Exported, Listed, Made, Placement, SetupCaller, SetupError, SetupKind, TouchedChange, register_setup_kinds,
+    AsksPerson, BindingKind, BindingNeed, CUSTOM_VALUE_NAMES, Change, Exported, InPlace, Listed, Made, Placement, SetupCaller, SetupError, SetupKind, TouchedChange, register_setup_kinds,
     stable_id,
 };
 use madops_base::tool::SensitiveKind;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use Kind::*;
 use shape::{Fields, binding, holds};
@@ -141,16 +144,18 @@ impl SetupKind for Kind {
     }
 
     fn bindings_of(&self, d: &JsonObject) -> Vec<BindingNeed> {
-        match self {
-            Workflow => workflow::bindings(d),
-            Calendar if !d.items("bookedUserIds").is_empty() || d.field("hostUserBinding") == true || d.field("assignment").is_object() => {
+        let mut out = match self {
+            Workflow => workflow::bindings(shape::fields(d.field("draft"))),
+            Calendar if !d.items("bookedUserIds").is_empty() || d.field("hostUserBinding") == true || !d.field("assignment").items("userIds").is_empty() => {
                 vec![binding(BindingKind::User, "user-to-book")]
             }
             Product => vec![binding(BindingKind::PaymentAccount, "payment-account")],
             Offer if catalogue::paid(d) => vec![binding(BindingKind::PaymentAccount, "payment-account")],
             ChatWidget => sites::handoffs(d),
             _ => vec![],
-        }
+        };
+        out.extend(shape::fields(d.field(CUSTOM_VALUE_NAMES)).values().filter_map(Value::as_str).map(|name| binding(BindingKind::CustomValue, name)));
+        out
     }
 
     fn part_overrides(&self) -> bool {
@@ -194,7 +199,23 @@ impl SetupKind for Kind {
             Workflow if same_value(&Value::Object(current.clone()), &Value::Object(wanted.clone())) => vec![],
             Workflow => vec![Change { path: "draft".into(), description: "The workflow's own steps and triggers are replaced by the shared ones.".into() }],
             Site => sites::differences(current, wanted),
+            Calendar => {
+                let (mut current, mut wanted) = (current.clone(), wanted.clone());
+                for d in [&mut current, &mut wanted] {
+                    calendar::carried(d);
+                    d.shift_remove("hostUserBinding");
+                }
+                shape::differences(&current, &wanted)
+            }
             _ => shape::differences(current, wanted),
+        }
+    }
+
+    fn untold(&self, current: &JsonObject, wanted: &JsonObject) -> JsonObject {
+        match self {
+            Workflow => current.clone(),
+            Calendar => calendar::untold(current, wanted),
+            _ => JsonObject::new(),
         }
     }
 
@@ -212,6 +233,67 @@ impl SetupKind for Kind {
 
     async fn replace(&self, c: &SetupCaller, id: &str, name: &str, d: &JsonObject, at: &Placement) -> Result<Made, SetupError> {
         place::place(*self, c, Some(id), name, d, at).await
+    }
+
+    async fn taken(&self, from: &SetupCaller, exported: Exported) -> Result<Exported, SetupError> {
+        fit::taken(*self, from, exported).await
+    }
+
+    fn carried(&self, d: &mut JsonObject) {
+        match self {
+            Calendar => calendar::carried(d),
+            LiveAgent => agent::carried(d),
+            _ => {}
+        }
+    }
+
+    fn sends_to(&self, d: &JsonObject) -> Vec<String> {
+        match self {
+            Workflow => workflow::sends_to(d.field("draft")),
+            _ => vec![],
+        }
+    }
+
+    async fn portable(&self, from: &SetupCaller, d: JsonObject) -> Result<JsonObject, SetupError> {
+        fit::portable(*self, from, d).await
+    }
+
+    async fn fitted(&self, c: &SetupCaller, d: &JsonObject) -> Result<(JsonObject, Vec<String>), SetupError> {
+        let fitted = fit::fitted(*self, c, d, &Placement::default()).await?;
+        Ok((fitted.d, fitted.needs))
+    }
+
+    async fn in_place(&self, c: &SetupCaller, id: &str, wanted: &JsonObject) -> Result<InPlace, SetupError> {
+        if *self == Setting { settings::in_place(c, id, wanted).await } else { Ok(InPlace::Chosen) }
+    }
+
+    async fn is_on(&self, c: &SetupCaller, id: &str) -> Result<Option<bool>, SetupError> {
+        if !matches!(self, Workflow | Site | Form | LiveAgent) {
+            return Ok(None);
+        }
+        let got = c.call_value(&self.tool("get"), json!({"id": id}), None).await?;
+        Ok(Some(if *self == LiveAgent { !got["liveVersion"].is_null() } else { got["status"] == "published" }))
+    }
+
+    async fn switched_off(&self, c: &SetupCaller, id: &str, was_on: bool) -> Result<bool, SetupError> {
+        if !matches!(self, Workflow | LiveAgent | Calendar) {
+            return Ok(false);
+        }
+        let got = c.call_value(&self.tool("get"), json!({"id": id}), None).await?;
+        Ok(match self {
+            Calendar => was_on && got["active"] == false,
+            Workflow if was_on && got["status"] == "draft" => true,
+            _ => got["status"] == "unpublished",
+        })
+    }
+
+    async fn switch_on(&self, c: &SetupCaller, id: &str) -> Result<(), SetupError> {
+        let (action, input) = match self {
+            Form => ("update", json!({"id": id, "publish": true})),
+            Workflow => ("publish", json!({"id": id, "fromElsewhere": true})),
+            _ => ("publish", json!({"id": id})),
+        };
+        c.call_value(&self.tool(action), input, Some(&format!("publish:{id}"))).await.map(drop)
     }
 
     async fn lacks(&self, c: &SetupCaller, name: &str, d: &JsonObject) -> Result<Vec<String>, SetupError> {

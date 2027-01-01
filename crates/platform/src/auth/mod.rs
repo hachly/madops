@@ -5,7 +5,9 @@
 #[cfg(feature = "harness")]
 mod bridged;
 mod common;
-pub(crate) use common::install_host;
+pub(crate) mod company;
+pub(crate) use common::{SIGN_IN, install_host, signup_hosts};
+pub(crate) use reset::refused_password;
 pub mod connect_steps;
 mod mfa;
 mod reset;
@@ -34,9 +36,13 @@ pub fn wire(module: Module) -> Module {
         mfa::list_tool(),
         mfa::remove_tool(),
         mfa::require_tool(),
-        mfa::sso_connect_tool(),
-        mfa::sso_enforce_tool(),
-        mfa::sso_list_tool(),
+        company::connect_tool(),
+        company::check_tool(),
+        company::recheck_tool(),
+        company::enforce_tool(),
+        company::disconnect_tool(),
+        company::keep_tool(),
+        company::list_tool(),
         mfa::social_link_tool(),
         sessions::sessions_create_tool(),
         sessions::requests_get_tool(),

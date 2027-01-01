@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none recorded invoices keep their keys. A worker without wholesale recovery must retry a new settlement on the current worker.
 CREATE TABLE billing.resale_charge_attempts (
   account_id uuid NOT NULL REFERENCES public.accounts (id),
   invoice jsonb NOT NULL,

@@ -14,6 +14,8 @@ use madops_base::seams::declared::twilio::{CarrierMedia, StagedFile};
 
 use crate::Twilio;
 
+pub const SENDS_KEPT_DAYS: i32 = 7;
+
 pub struct Store {
     database: Database,
     writes: AtomicUsize,
@@ -37,10 +39,10 @@ impl Store {
 
     pub async fn sweep(&self) -> Result<(), Error> {
         if self.writes.fetch_add(1, Ordering::Relaxed) % 50 == 49 {
-            self.execute("DELETE FROM twilio.sends WHERE created_at < now() - make_interval(days => $1)", params![7])
+            self.execute("DELETE FROM twilio.sends WHERE created_at < now() - make_interval(days => $1)", params![SENDS_KEPT_DAYS])
                 .await?;
             self.execute("DELETE FROM twilio.media WHERE expires_at < now()", &[]).await?;
-            self.execute("DELETE FROM twilio.calls WHERE created_at < now() - interval '2 days'", &[])
+            self.execute("DELETE FROM twilio.calls WHERE created_at < now() - interval '36 days'", &[])
                 .await?;
         }
         Ok(())
@@ -89,7 +91,7 @@ pub struct NumberRow {
 pub struct UnheldRow {
     pub number: String,
     pub reference: String,
-    pub number_sid: String,
+    pub number_sid: Option<String>,
     pub account_sid: String,
     pub stale: bool,
 }
@@ -142,11 +144,35 @@ impl Twilio {
         self.execute(
             "INSERT INTO twilio.numbers (number, ref, number_sid, account_sid, bought_at) VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() END)
          ON CONFLICT (number) DO UPDATE SET ref = EXCLUDED.ref, number_sid = EXCLUDED.number_sid, account_sid = EXCLUDED.account_sid, updated_at = now(),
-           bought_at = COALESCE(twilio.numbers.bought_at, EXCLUDED.bought_at)",
+           bought_at = COALESCE(EXCLUDED.bought_at, twilio.numbers.bought_at),
+           held_at = CASE WHEN EXCLUDED.bought_at IS NULL THEN twilio.numbers.held_at END",
             params![&row.number, &row.reference, row.number_sid.as_deref(), &row.account_sid, bought],
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn maybe_bought(&self, number: &str, account_sid: &str) -> Result<(), Error> {
+        self.execute(
+            "INSERT INTO twilio.numbers (number, ref, account_sid, bought_at) VALUES ($1, 'PN' || md5(gen_random_uuid()::text), $2, now())
+         ON CONFLICT (number) DO UPDATE SET ref = CASE WHEN twilio.numbers.account_sid = EXCLUDED.account_sid THEN twilio.numbers.ref ELSE EXCLUDED.ref END,
+           number_sid = NULL, account_sid = EXCLUDED.account_sid, bought_at = now(), held_at = NULL, updated_at = now()
+           WHERE twilio.numbers.number_sid IS NULL
+              OR (twilio.numbers.account_sid = EXCLUDED.account_sid AND twilio.numbers.updated_at < now() - interval '10 minutes')",
+            params![number, account_sid],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn wanted_again(&self, number: &str) -> Result<(), Error> {
+        self.execute("UPDATE twilio.numbers SET bought_at = now() WHERE number = $1 AND bought_at IS NOT NULL AND held_at IS NULL", params![number]).await?;
+        Ok(())
+    }
+
+    pub async fn still_stale(&self, number: &str, stale_hours: i64) -> Result<bool, Error> {
+        let sql = "SELECT 1 FROM twilio.numbers WHERE number = $1 AND held_at IS NULL AND bought_at < now() - make_interval(hours => $2)";
+        Ok(!self.query(sql, params![number, stale_hours]).await?.is_empty())
     }
 
     async fn number_for(&self, column: &'static str, value: &str) -> Result<Option<NumberRow>, Error> {
@@ -175,7 +201,7 @@ impl Twilio {
         let rows = self
             .query(
                 "SELECT number, ref, number_sid, account_sid, bought_at < now() - make_interval(hours => $2) AS stale FROM twilio.numbers
-         WHERE bought_at IS NOT NULL AND held_at IS NULL AND number_sid IS NOT NULL AND bought_at < now() - make_interval(mins => $1)
+         WHERE bought_at IS NOT NULL AND held_at IS NULL AND bought_at < now() - make_interval(mins => $1)
          ORDER BY bought_at LIMIT $3",
                 params![minutes, stale_hours, limit],
             )
@@ -185,7 +211,7 @@ impl Twilio {
             .map(|row| UnheldRow {
                 number: row.string("number"),
                 reference: row.string("ref"),
-                number_sid: row.string("number_sid"),
+                number_sid: row.str("number_sid"),
                 account_sid: row.string("account_sid"),
                 stale: row.bool("stale") == Some(true),
             })
@@ -201,9 +227,31 @@ impl Twilio {
         Ok(())
     }
 
-    pub async fn forget_number(&self, number: &str) -> Result<(), Error> {
-        self.execute("DELETE FROM twilio.numbers WHERE number = $1 AND held_at IS NULL", params![number])
-            .await?;
+    pub async fn number_released(&self, number: &str, number_sid: &str) -> Result<(), Error> {
+        self.execute(
+            "UPDATE twilio.numbers SET number_sid = NULL, held_at = COALESCE(held_at, now()), updated_at = now() WHERE number = $1 AND number_sid = $2",
+            params![number, number_sid],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn number_refused(&self, number: &str, account_sid: &str, won: Option<&str>) -> Result<(), Error> {
+        self.execute(
+            "UPDATE twilio.numbers SET number_sid = $3, held_at = CASE WHEN $3::text IS NULL THEN now() END, updated_at = now()
+         WHERE number = $1 AND account_sid = $2 AND number_sid IS NULL AND held_at IS NULL",
+            params![number, account_sid, won],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn number_gone(&self, number: &str, account_sid: &str) -> Result<(), Error> {
+        self.execute(
+            "UPDATE twilio.numbers SET number_sid = NULL, held_at = now(), updated_at = now() WHERE number = $1 AND account_sid = $2 AND held_at IS NULL",
+            params![number, account_sid],
+        )
+        .await?;
         Ok(())
     }
 }

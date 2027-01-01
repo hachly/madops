@@ -15,6 +15,7 @@ use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::objects::{CHANNEL_ACCOUNT, change_object};
+use madops_base::shared::wall_clock::known_time_zone;
 use crate::schemas::{agent_mode, business_hours, consent_box, hex_color, id, instant, pre_chat_field, spam_action, widget_settings};
 use crate::store::MODULE;
 use crate::tools::channels::channel_account_row;
@@ -123,7 +124,7 @@ async fn configure(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 fn bucket(by: Option<&str>, at: &str) -> String {
     match by {
-        Some("day") => format!("to_char({at} AT TIME ZONE 'UTC', 'YYYY-MM-DD')"),
+        Some("day") => format!("to_char({at} AT TIME ZONE coalesce((SELECT c.time_zone FROM client_settings c WHERE c.sub_account_id = $1), 'UTC'), 'YYYY-MM-DD')"),
         Some("website") => "host".to_owned(),
         _ => "NULL::text".to_owned(),
     }
@@ -249,7 +250,7 @@ pub fn tools() -> Vec<Tool> {
                 ("allowedHosts", z::array(z::string().max(300.0)).max(50.0).optional()),
                 ("preChat", z::array(pre_chat_field()).max(3.0).optional()),
                 ("greeting", z::string().max(500.0).nullable().optional()),
-                ("officeHours", business_hours().nullable().optional()),
+                ("officeHours", business_hours(known_time_zone()).nullable().optional()),
                 ("awayMessage", z::string().max(1_000.0).nullable().optional()),
                 ("agentMode", agent_mode().optional()),
                 ("aiNotice", z::string().max(500.0).nullable().optional()),
@@ -273,7 +274,7 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "live-chat.widgets.stats",
             title: "Read a chat widget's figures",
-            description: "A chat widget's figures for a period (from inclusive, to exclusive): how often it opened, how many visitors wrote, how many left an email or phone, how many chats someone answered, the median time to the first answer, how many first answers a person and an AI agent gave, and how many chats visitors rated thumbs up and down; by day (UTC) or by website when asked. Opens are counted with no identifier, so a visitor who declined analytics counts the same.",
+            description: "A chat widget's figures for a period (from inclusive, to exclusive): how often it opened, how many visitors wrote, how many left an email or phone, how many chats someone answered, the median time to the first answer, how many first answers a person and an AI agent gave, and how many chats visitors rated thumbs up and down; by day in the business's time zone or by website when asked. Opens are counted with no identifier, so a visitor who declined analytics counts the same.",
             input: z::object([("channelAccountId", id()), ("from", instant()), ("to", instant()), ("by", z::enumeration(&["day", "website"]).optional())]),
             output: z::object([("totals", figures()), ("rows", z::array(z::object([("key", z::string().nullable()), ("values", figures())])))]),
             tables: vec![],

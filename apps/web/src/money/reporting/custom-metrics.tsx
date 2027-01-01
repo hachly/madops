@@ -18,7 +18,23 @@ type CustomMetric = NonNullable<Listed['custom']>;
 const READS = ['metrics.list', 'dashboards.get'] as const;
 const OVER = ['contact', 'company', 'opportunity', 'task', 'project', 'ticket', 'booking', 'product'] as const;
 const OPS = ['ratio', 'sum', 'difference', 'product'] as const;
+const ADDED = 'createdAt';
+const DATES = new Set(['date', 'datetime']);
 const SUMMABLE = new Set(['number', 'money', 'calculated']);
+const STANDARD_MONEY: Partial<Record<string, { key: string; name: MessageKey }>> = { opportunity: { key: 'value', name: 'records.opportunity.field.value' }, product: { key: 'price', name: 'money.metric.price' } };
+
+function useKinds(): { id: string; name: string }[] {
+  const { t } = useApp();
+  const objects = useToolQuery('custom-objects.list', {}).data?.objects ?? [];
+  return [...OVER.map((id) => ({ id, name: t(`money.metric.over.${id}`) })), ...objects.map((o) => ({ id: o.kind, name: o.plural }))];
+}
+
+function useFields(over: string | null): Record<'addable' | 'dates', { key: string; name: string }[]> {
+  const { t } = useApp();
+  const fields = useToolQuery('custom-fields.list', over ? { kind: over } : null).data?.fields ?? [];
+  const standard = over ? STANDARD_MONEY[over] : undefined;
+  return { addable: [...(standard ? [{ key: standard.key, name: t(standard.name) }] : []), ...fields.filter((f) => SUMMABLE.has(f.type))], dates: fields.filter((f) => DATES.has(f.type)) };
+}
 
 function pairOf(formula: CustomMetric['formula']): [string, string] {
   const [a, b] = formula?.metrics ?? [];
@@ -63,28 +79,30 @@ export function CustomMetricsSection() {
   );
 }
 
-function describe(m: CustomMetric, all: readonly Listed[], t: ReturnType<typeof useApp>['t']): string {
+function describe(m: CustomMetric, all: readonly Listed[], kindWord: string, field: string, date: string | undefined, t: ReturnType<typeof useApp>['t']): string {
   const nameOf = (key: string) => all.find((x) => x.key === key)?.name ?? key;
-  const kindWord = m.over ? t(`money.metric.over.${m.over}` as MessageKey) : '';
   const tag = tagOf(m.filter);
   const [first, second] = pairOf(m.formula);
   const base =
     m.kind === 'formula' && m.formula
       ? t(`money.metric.formula.${m.formula.op}` as MessageKey, { a: nameOf(first), b: nameOf(second) })
       : m.kind === 'sum'
-        ? t('money.metric.sumOf', { field: m.field ?? '', kind: kindWord })
+        ? t('money.metric.sumOf', { field, kind: kindWord })
         : t('money.metric.countOf', { kind: kindWord });
-  return tag ? `${base} ${t('money.metric.taggedSuffix', { tag })}` : base;
+  return [tag ? `${base} ${t('money.metric.taggedSuffix', { tag })}` : base, ...(date ? [t('money.metric.byDate', { date })] : [])].join(', ');
 }
 
 function MetricRow({ metric, all, onEdit }: { metric: CustomMetric; all: readonly Listed[]; onEdit: () => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
+  const kinds = useKinds();
+  const { addable, dates } = useFields(metric.over);
+  const nameIn = (list: { key: string; name: string }[], key: string | null) => list.find((f) => f.key === key)?.name;
   return (
     <li className="flex items-start justify-between gap-2 px-4 py-3" data-testid="custom-metric" data-key={metric.key}>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-body-medium text-text">{metric.name}</span>
-          <span className="text-small text-text-muted">{describe(metric, all, t)}</span>
+          <span className="text-small text-text-muted">{describe(metric, all, kinds.find((k) => k.id === metric.over)?.name ?? '', nameIn(addable, metric.field) ?? '', nameIn(dates, metric.dateBy), t)}</span>
         </div>
         <span className="flex shrink-0 items-center gap-2">
           {metric.rebuild.status !== 'done' ? <Badge tone="warning">{t('money.metric.rebuilding')}</Badge> : null}
@@ -118,6 +136,7 @@ function MetricDialog({ metric, all, onClose }: { metric: CustomMetric | null; a
   const [kind, setKind] = useState<CustomMetric['kind']>(metric?.kind ?? 'count');
   const [over, setOver] = useState(metric?.over ?? 'contact');
   const [field, setField] = useState(metric?.field ?? '');
+  const [dateBy, setDateBy] = useState(metric?.dateBy ?? ADDED);
   const startTag = tagOf(metric?.filter ?? null);
   const [tag, setTag] = useState(startTag ?? '');
   const [op, setOp] = useState<(typeof OPS)[number]>(metric?.formula?.op ?? 'ratio');
@@ -125,8 +144,8 @@ function MetricDialog({ metric, all, onClose }: { metric: CustomMetric | null; a
   const [a, setA] = useState(startA);
   const [b, setB] = useState(startB);
   const [error, setError] = useState<ToolCallError | null>(null);
-  const fields = useToolQuery('custom-fields.list', kind === 'sum' ? { kind: over } : null);
-  const summable = (fields.data?.fields ?? []).filter((f) => SUMMABLE.has(f.type));
+  const kinds = useKinds();
+  const { addable: summable, dates } = useFields(kind === 'formula' ? null : over);
   const keepsOtherFilter = metric !== null && metric.filter !== null && startTag === null;
   const others = all.filter((m) => m.key !== metric?.key);
   const ready = name.trim() !== '' && (kind === 'formula' ? a !== '' && b !== '' : kind === 'sum' ? field !== '' : true);
@@ -134,7 +153,7 @@ function MetricDialog({ metric, all, onClose }: { metric: CustomMetric | null; a
     setError(null);
     const filter = tag.trim() ? { filter: { field: 'tags', op: 'is', value: tag.trim() } } : keepsOtherFilter ? {} : metric ? { filter: null } : {};
     const values =
-      kind === 'formula' ? { name: name.trim(), formula: { op, metrics: [a, b] } } : { name: name.trim(), ...(kind === 'sum' ? { field } : {}), ...filter };
+      kind === 'formula' ? { name: name.trim(), formula: { op, metrics: [a, b] } } : { name: name.trim(), dateBy, ...(kind === 'sum' ? { field } : {}), ...filter };
     const done = await change({
       tool: metric ? 'metrics.custom.update' : 'metrics.custom.create',
       input: metric ? { id: metric.id, version: metric.version, ...values } : { ...values, kind, ...(kind === 'formula' ? {} : { over }) },
@@ -202,14 +221,14 @@ function MetricDialog({ metric, all, onClose }: { metric: CustomMetric | null; a
           ) : (
             <>
               <FieldRow label={t('money.metric.overLabel')} htmlFor="metric-over" error={fieldError('over')}>
-                <Select value={over} disabled={metric !== null} onValueChange={(v) => (setOver(v), setField(''))}>
+                <Select value={over} disabled={metric !== null} onValueChange={(v) => (setOver(v), setField(''), setDateBy(ADDED))}>
                   <SelectTrigger id="metric-over" data-testid="metric-over">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {[...new Set([over, ...OVER])].map((k) => (
-                      <SelectItem key={k} value={k}>
-                        {t(`money.metric.over.${k}` as MessageKey)}
+                    {kinds.map((k) => (
+                      <SelectItem key={k.id} value={k.id}>
+                        {k.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -225,6 +244,22 @@ function MetricDialog({ metric, all, onClose }: { metric: CustomMetric | null; a
                       {summable.map((f) => (
                         <SelectItem key={f.key} value={f.key}>
                           {f.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FieldRow>
+              ) : null}
+              {dates.length || dateBy !== ADDED ? (
+                <FieldRow label={t('money.metric.dateBy')} htmlFor="metric-date" error={fieldError('dateBy')}>
+                  <Select value={dateBy} onValueChange={setDateBy}>
+                    <SelectTrigger id="metric-date" data-testid="metric-date">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[{ key: ADDED, name: t('money.metric.dateBy.added') }, ...dates].map((d) => (
+                        <SelectItem key={d.key} value={d.key}>
+                          {d.name}
                         </SelectItem>
                       ))}
                     </SelectContent>

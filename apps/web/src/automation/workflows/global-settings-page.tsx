@@ -6,11 +6,11 @@ import { Badge, Button, Card, Checkbox, Icon, Input, Label, Notice, Popover, Pop
 import { useParams } from '@tanstack/react-router';
 import { ArrowRight, ChevronDown, Copy, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { DateTimeInput, ZoneNote } from '../../shared/date-input.tsx';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import { fromZonedInput, toZonedInput } from '../../i18n/format.ts';
 import { useZone } from '../../marketing/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
@@ -86,15 +86,15 @@ interface Row {
   key: string;
   id: string | null;
   name: string;
-  from: string;
-  to: string;
+  from: string | null;
+  to: string | null;
   yearly: boolean;
   timeZone: string;
   workflowIds: string[];
 }
 
 let newKeys = 0;
-const rowOf = (p: Pause): Row => ({ key: p.id, id: p.id, name: p.name, from: toZonedInput(p.from, p.timeZone), to: toZonedInput(p.to, p.timeZone), yearly: p.yearly, timeZone: p.timeZone, workflowIds: p.workflowIds });
+const rowOf = (p: Pause): Row => ({ key: p.id, id: p.id, name: p.name, from: p.from, to: p.to, yearly: p.yearly, timeZone: p.timeZone, workflowIds: p.workflowIds });
 const FIELDS = ['from', 'to', 'workflowIds', 'id', 'name'] as const;
 
 function WorkflowsChoice({ value, onChange, disabled, testId }: { value: readonly string[]; onChange: (ids: string[]) => void; disabled: boolean; testId: string }) {
@@ -149,7 +149,7 @@ function PausesCard({ readOnly }: { readOnly: boolean }) {
   const change = (key: string, patch: Partial<Row>) => setRows(shown.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   const add = (like?: Row) => {
     newKeys += 1;
-    const fresh: Row = like ? { ...like, id: null, key: `new-${newKeys}` } : { key: `new-${newKeys}`, id: null, name: '', from: '', to: '', yearly: false, timeZone: zone, workflowIds: [] };
+    const fresh: Row = like ? { ...like, id: null, key: `new-${newKeys}` } : { key: `new-${newKeys}`, id: null, name: '', from: null, to: null, yearly: false, timeZone: zone, workflowIds: [] };
     setRows([...shown, fresh]);
   };
   const save = async () => {
@@ -158,8 +158,8 @@ function PausesCard({ readOnly }: { readOnly: boolean }) {
     const pauses = shown.map((r) => ({
       ...(r.id ? { id: r.id } : {}),
       ...(r.name.trim() ? { name: r.name.trim() } : {}),
-      from: fromZonedInput(r.from, r.timeZone) ?? r.from,
-      to: fromZonedInput(r.to, r.timeZone) ?? r.to,
+      from: r.from ?? '',
+      to: r.to ?? '',
       yearly: r.yearly,
       timeZone: r.timeZone,
       workflowIds: r.workflowIds,
@@ -203,9 +203,9 @@ function PausesCard({ readOnly }: { readOnly: boolean }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <Input className="w-44" aria-label={t('automation.globalSettings.pauseName')} placeholder={t('automation.globalSettings.pauseName')} value={r.name} disabled={readOnly} onChange={(e) => change(r.key, { name: e.target.value })} />
                   <div className="flex items-center gap-1">
-                    <Input className="w-52" type="datetime-local" aria-label={t('automation.globalSettings.starts')} value={r.from} max={r.to || undefined} disabled={readOnly} onChange={(e) => change(r.key, { from: e.target.value })} data-testid="pause-from" />
+                    <DateTimeInput zone={r.timeZone} note={false} className="w-52" aria-label={t('automation.globalSettings.starts')} value={r.from} max={r.to} disabled={readOnly} onChange={(from) => change(r.key, { from })} data-testid="pause-from" />
                     <Icon icon={ArrowRight} size="sm" className="shrink-0 text-text-muted rtl:-scale-x-100" />
-                    <Input className="w-52" type="datetime-local" aria-label={t('automation.globalSettings.ends')} value={r.to} min={r.from || undefined} disabled={readOnly} onChange={(e) => change(r.key, { to: e.target.value })} data-testid="pause-to" />
+                    <DateTimeInput zone={r.timeZone} note={false} className="w-52" aria-label={t('automation.globalSettings.ends')} value={r.to} min={r.from} disabled={readOnly} onChange={(to) => change(r.key, { to })} data-testid="pause-to" />
                   </div>
                   <WorkflowsChoice value={r.workflowIds} onChange={(ids) => change(r.key, { workflowIds: ids })} disabled={readOnly} testId={`pause-workflows-${String(i)}`} />
                   <div className="flex items-center gap-2">
@@ -224,7 +224,7 @@ function PausesCard({ readOnly }: { readOnly: boolean }) {
                     </div>
                   )}
                 </div>
-                {r.timeZone !== zone ? <p className="text-caption text-text-muted">{t('automation.globalSettings.inZone', { zone: r.timeZone.replace(/_/g, ' ') })}</p> : null}
+                <ZoneNote zone={r.timeZone} at={r.from} />
                 {running?.active && running.pausedWorkflowIds.length ? (
                   <p className="text-caption text-text-secondary">{t('automation.globalSettings.pausedNow', { list: format.list(running.pausedWorkflowIds.map(nameOf)) })}</p>
                 ) : null}

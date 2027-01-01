@@ -1,0 +1,23 @@
+{
+  "US": [
+    ["state, county or region", "state"],
+    ["state or region", "state"],
+    ["street, town and postcode", "street, city and ZIP code"],
+    ["postal code", "ZIP code"],
+    ["postcode", "ZIP code"],
+    ["cheque", "check"],
+    ["post them to", "mail them to"],
+    ["colour", "color"],
+    ["centre", "center"],
+    ["favourite", "favorite"],
+    ["catalogue", "catalog"],
+    ["organisation", "organization"],
+    ["licence", "license"],
+    ["authorised", "authorized"],
+    ["authorisation", "authorization"],
+    ["customise", "customize"],
+    ["summarise", "summarize"],
+    ["fulfil", "fulfill"],
+    ["dialling", "dialing"]
+  ]
+}

@@ -16,7 +16,6 @@ export interface HarnessEngine {
   readonly triggerLog: readonly Readonly<Record<string, unknown>>[];
 }
 
-
 export interface RelayMark {
   base: string;
   target: string | null;

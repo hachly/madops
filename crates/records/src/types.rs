@@ -13,7 +13,7 @@ use madops_base::permission::PermissionCheck;
 use madops_base::record::attachments::{FileOwner, FilePut};
 use madops_base::record::{FieldDef, LoadFields, Place, RecordUndoTarget, load_fields};
 use madops_base::runtime::Runtime;
-use madops_base::seams::declared::records::{FileLinks, FileMedia, MediaResponse, put_file_links, put_file_media, put_file_reads};
+use madops_base::seams::declared::records::{FileMedia, MediaResponse, put_file_links, put_file_media, put_file_reads};
 use madops_base::tool::{BoxFuture, Tool};
 use tokio::sync::Notify;
 
@@ -80,10 +80,6 @@ impl Records {
 
     pub fn links(&self) -> Arc<SignedFileLinks> {
         self.links.get().expect("records are not ready").clone()
-    }
-
-    pub fn file_links(&self) -> Arc<dyn FileLinks> {
-        self.links()
     }
 
     pub fn file_server(&self) -> Arc<FileServer> {

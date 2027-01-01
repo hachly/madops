@@ -8,8 +8,9 @@ pub use mx::resolve_mx;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use madops_base_core::error::Error;
+use madops_base_core::error::{Error, ErrorCode, ToolError};
 use madops_base_core::seams::Seams;
+use madops_base_shared::js;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,21 +43,10 @@ impl std::fmt::Display for EdgeFailure {
     }
 }
 
-impl std::error::Error for EdgeFailure {}
-
 #[derive(Debug)]
 pub enum EdgeError {
     Failure(EdgeFailure),
     Other(Error),
-}
-
-impl EdgeError {
-    pub fn failure(&self) -> Option<&EdgeFailure> {
-        match self {
-            Self::Failure(failure) => Some(failure),
-            Self::Other(_) => None,
-        }
-    }
 }
 
 impl std::fmt::Display for EdgeError {
@@ -67,8 +57,6 @@ impl std::fmt::Display for EdgeError {
         }
     }
 }
-
-impl std::error::Error for EdgeError {}
 
 impl From<EdgeFailure> for EdgeError {
     fn from(failure: EdgeFailure) -> Self {
@@ -146,11 +134,19 @@ impl DnsRecord {
 
 #[async_trait]
 pub trait Dns: Send + Sync {
-    async fn resolve(&self, type_: DnsRecord, name: &str) -> Vec<String>;
+    async fn resolve(&self, type_: DnsRecord, name: &str) -> Result<Vec<String>, Error>;
 
-    async fn resolve_mx(&self, name: &str) -> Vec<String> {
-        resolve_mx(name).await
+    async fn resolve_mx(&self, name: &str) -> Result<Vec<String>, Error> {
+        resolve_mx(name).await.ok_or_else(|| dns_unanswered(name))
     }
+}
+
+pub async fn txt_holds(dns: &dyn Dns, name: &str, value: &str) -> Result<bool, Error> {
+    Ok(dns.resolve(DnsRecord::Txt, name).await?.iter().any(|found| js::trim(found) == value))
+}
+
+pub fn dns_unanswered(name: &str) -> Error {
+    ToolError::new(ErrorCode::InvalidInput, format!("We could not look up {name} in DNS just now. Try again in a few minutes.")).into()
 }
 
 pub fn put_system_dns(seams: &Seams, dns: Arc<dyn Dns>) {
@@ -224,19 +220,19 @@ pub mod bridged {
             Self { bridge }
         }
 
-        async fn lookup(&self, kind: &str, name: &str) -> Vec<String> {
-            let answer = call(self.bridge.as_ref(), "fakes/dns/lookup", vec![json!(kind), json!(name)]).await.unwrap_or(Value::Null);
-            answer.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
+        async fn lookup(&self, kind: &str, name: &str) -> Result<Vec<String>, Error> {
+            let answer = call(self.bridge.as_ref(), "fakes/dns/lookup", vec![json!(kind), json!(name)]).await.map_err(|_| super::dns_unanswered(name))?;
+            Ok(answer.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default())
         }
     }
 
     #[async_trait]
     impl Dns for BridgedDns {
-        async fn resolve(&self, type_: DnsRecord, name: &str) -> Vec<String> {
+        async fn resolve(&self, type_: DnsRecord, name: &str) -> Result<Vec<String>, Error> {
             self.lookup(type_.as_str(), name).await
         }
 
-        async fn resolve_mx(&self, name: &str) -> Vec<String> {
+        async fn resolve_mx(&self, name: &str) -> Result<Vec<String>, Error> {
             self.lookup("MX", name).await
         }
     }

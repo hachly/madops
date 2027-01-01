@@ -10,6 +10,7 @@ use madops_base::{
     Platform,
     db::Param,
     error::Error,
+    front::log::report_error,
     indexmap::IndexSet,
     params,
     seams::{
@@ -45,7 +46,9 @@ pub(crate) fn entries<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], Error>
 pub(crate) fn provide(platform: &Platform, twilio: Option<Arc<Twilio>>) {
     let seams = &platform.seams;
     #[cfg(feature = "harness")]
-    if let Some(bridge) = madops_base::harness::bridge(seams) {
+    if twilio.is_none()
+        && let Some(bridge) = madops_base::harness::bridge(seams)
+    {
         if wallet::provider_billing(seams).is_none() {
             wallet::put_provider_billing(
                 seams,
@@ -80,6 +83,8 @@ impl ProviderBilling for Billing {
             out.push(BilledRecord {
                 reference: record.reference,
                 parent: record.parent,
+                app_leg: record.app_leg,
+                unpriced: record.unpriced,
                 cost: legacy_cost(record.cost)?,
             });
         }
@@ -199,6 +204,12 @@ impl Twilio {
             .await?;
         let mut accounts: IndexSet<_> = self.parents().into_iter().map(str::to_owned).collect();
         accounts.extend(rows.iter().map(|row| row.string("account_sid")));
+        let joined: HashMap<String, String> = self
+            .query("SELECT call_sid, substr(joins, 6) AS parent FROM twilio.calls WHERE joins LIKE 'call-%'", &[])
+            .await?
+            .iter()
+            .map(|row| (row.string("call_sid"), row.string("parent")))
+            .collect();
         let mut records = vec![];
         let mut day_rates = None;
         for account in accounts {
@@ -216,19 +227,18 @@ impl Twilio {
                     let Some(sid) = item["sid"].as_str() else {
                         continue;
                     };
-                    let Some(price) = item["price"].as_str().filter(|price| !price.is_empty())
-                    else {
-                        if matches!(
+                    let price = item["price"].as_str().filter(|price| !price.is_empty());
+                    if price.is_none()
+                        && matches!(
                             item["status"].as_str(),
                             Some("failed" | "canceled" | "busy" | "no-answer")
-                        ) {
-                            continue;
-                        }
-                        return Err(Error::other(format!(
-                            "Twilio has not priced {what} {sid} of {day} yet"
-                        )));
-                    };
-                    let unit = item["price_unit"].as_str().unwrap_or("USD").to_uppercase();
+                        )
+                    {
+                        continue;
+                    }
+                    let unpriced = price.is_none();
+                    let price = price.unwrap_or("0");
+                    let unit = item["price_unit"].as_str().filter(|_| !unpriced).unwrap_or("USD").to_uppercase();
                     let cost = if unit == "USD" {
                         price_micros_exact(price)?
                     } else {
@@ -253,14 +263,27 @@ impl Twilio {
                     let parent = item["parent_call_sid"]
                         .as_str()
                         .filter(|sid| !sid.is_empty())
-                        .map(str::to_owned);
+                        .map(str::to_owned)
+                        .or_else(|| joined.get(sid).cloned());
                     records.push(ProviderRecord {
                         reference: sid.to_owned(),
-                        // Twilio reports Message and Call debits as negative prices.
                         cost: if cost < BigInt::ZERO { -cost } else { cost },
                         parent: Some(parent),
                         account: Some(account.clone()),
+                        app_leg: item["direction"].as_str().is_some_and(|way| way.starts_with("outbound"))
+                            && item["to"].as_str().is_some_and(|to| to.starts_with("client:") || to.starts_with("sip:")),
+                        unpriced,
                     });
+                }
+            }
+            if self.parents().contains(&account.as_str()) {
+                continue;
+            }
+            let numbers = format!("/2010-04-01/Accounts/{account}/IncomingPhoneNumbers.json?PageSize=1000");
+            for held in self.billing_pages(numbers, "incoming_phone_numbers").await? {
+                let number = held["phone_number"].as_str().unwrap_or_default();
+                if self.number(number).await?.is_none_or(|known| known.account_sid != account) {
+                    report_error("twilio", &format!("twilio: {number} in {account} is paid for every month, but madOps does not know it"));
                 }
             }
         }

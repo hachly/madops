@@ -160,6 +160,7 @@ pub fn estimate() -> Schema {
         ("subtotal", money()),
         ("tax", money()),
         ("total", money()),
+        ("unpaid", money().optional()),
         ("workings", z::array(z::string()).min(1)),
     ])
 }

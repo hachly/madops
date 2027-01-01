@@ -4,13 +4,15 @@
 
 import { Toast } from '@mados/ui';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { toppingUpFixes } from '@mados/shared';
+import { toppingUpFixes, walletStop } from '@mados/shared';
 import { useRouter } from '@tanstack/react-router';
 import { useApp } from '../app-context.tsx';
+import { MayTopUp } from './scope.tsx';
 
 export interface ToastMessage {
   message: string;
   tone?: 'neutral' | 'danger';
+  reason?: string | undefined;
   actionLabel?: string;
   onAction?: () => void;
 }
@@ -19,24 +21,28 @@ const ToastContext = createContext<((toast: ToastMessage | null) => void) | null
 
 const SHOWN_MS = 10_000;
 const CONFIRMED_MS = 4_000;
+const ON_AGENCY = /paused on the agency's side/i;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const { t } = useApp();
-  const [toast, setToast] = useState<(ToastMessage & { key: number }) | null>(null);
+  const [toast, setToast] = useState<(ToastMessage & { key: number; accountPays?: boolean }) | null>(null);
   const router = useRouter();
   const show = useCallback(
     (next: ToastMessage | null) => {
-      if (next && next.tone === 'danger' && next.onAction === undefined && toppingUpFixes(next.message)) {
+      let accountPays = false;
+      if (next?.reason && next.onAction === undefined && toppingUpFixes(next.reason)) {
         const back = `${window.location.pathname}${window.location.search}`;
+        const client = walletStop(next.reason) === 'client-wallet-empty';
+        accountPays = !client;
         const subAccountId = /^\/s\/([^/]+)\//.exec(window.location.pathname)?.[1];
         next = {
           ...next,
           actionLabel: t('conversations.notSent.topUp'),
           onAction: () =>
-            void (subAccountId ? router.navigate({ to: '/s/$subAccountId/wallet', params: { subAccountId }, search: { topUp: true, back } }) : router.navigate({ to: '/agency/wallet', search: { topUp: true, back } })),
+            void (subAccountId ? router.navigate({ to: '/s/$subAccountId/wallet', params: { subAccountId }, search: { topUp: true, back, ...(client ? { clientWallet: true } : {}) } }) : router.navigate({ to: '/agency/wallet', search: { topUp: true, back } })),
         };
       }
-      setToast(next ? { ...next, key: Date.now() } : null);
+      setToast(next ? { ...next, key: Date.now(), accountPays } : null);
     },
     [router, t],
   );
@@ -48,28 +54,29 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, [toast]);
 
   const value = useMemo(() => show, [show]);
+  const shown = ({ key, message, tone, actionLabel, onAction }: Pick<ToastMessage, 'message' | 'tone'> & { key: number; actionLabel?: string | undefined; onAction?: (() => void) | undefined }) => (
+    <Toast
+      key={key}
+      data-testid="toast"
+      message={message}
+      tone={tone ?? 'neutral'}
+      actionLabel={actionLabel}
+      onAction={
+        onAction
+          ? () => {
+              setToast(null);
+              onAction();
+            }
+          : undefined
+      }
+      closeLabel={t('shell.close')}
+      onClose={() => setToast(null)}
+    />
+  );
   return (
     <ToastContext.Provider value={value}>
       {children}
-      {toast ? (
-        <Toast
-          key={toast.key}
-          data-testid="toast"
-          message={toast.message}
-          tone={toast.tone ?? 'neutral'}
-          actionLabel={toast.actionLabel}
-          onAction={
-            toast.onAction
-              ? () => {
-                  setToast(null);
-                  toast.onAction?.();
-                }
-              : undefined
-          }
-          closeLabel={t('shell.close')}
-          onClose={() => setToast(null)}
-        />
-      ) : null}
+      {toast?.accountPays ? <MayTopUp>{(may) => (may === undefined ? null : shown(may ? { ...toast, message: ON_AGENCY.test(toast.message) ? t('conversations.notSent.walletEmpty') : toast.message } : { ...toast, onAction: undefined, actionLabel: undefined }))}</MayTopUp> : toast ? shown(toast) : null}
     </ToastContext.Provider>
   );
 }

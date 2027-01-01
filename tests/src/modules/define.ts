@@ -90,7 +90,6 @@ export interface HarnessModuleParts {
   operatorTools?: readonly string[];
   webhooks?: Readonly<Record<string, string>>;
   sendProviders?: Readonly<Record<string, SendProvider>>;
-  relayReceivers?: Readonly<Record<string, (body: string) => Promise<Response>>>;
   principals?: HarnessPrincipals;
 }
 

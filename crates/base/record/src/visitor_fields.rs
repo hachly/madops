@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashSet;
+
 use indexmap::{IndexMap, IndexSet};
 use madops_base_core::db::{Db, Param};
 use madops_base_core::error::Error;
@@ -12,6 +14,68 @@ use sha2::{Digest, Sha256};
 
 use crate::merge_fields::{contact_merge_field, merge_key};
 use crate::util::{Place, rows, text};
+
+pub const HEARD_NAME: &str = "heardName";
+const GIVEN_NAME: &str = "givenName";
+pub const LINK_NAME: &str = "linkName:";
+
+pub type NamedContact = (String, Option<String>, Option<String>);
+
+fn name_print(place: &Place, key: &str, (id, first, last): &NamedContact) -> String {
+    let part = |name: &Option<String>| js::trim(name.as_deref().unwrap_or("")).to_owned();
+    fingerprint(place, id, key, &json!([part(first), part(last)]))
+}
+
+pub async fn heard_names(db: &Db, place: &Place, named: &[NamedContact]) -> Result<HashSet<String>, Error> {
+    let ids: Vec<String> = named.iter().map(|(id, ..)| id.clone()).collect();
+    let found = rows(
+        db,
+        "SELECT fingerprint FROM contact_visitor_field_values WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = ANY($3::uuid[]) AND field_key = ANY($4::text[])",
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(&ids), Param::array(&[HEARD_NAME.to_owned(), GIVEN_NAME.to_owned()])],
+    )
+    .await?;
+    let marked: HashSet<String> = found.iter().map(|row| row.string("fingerprint")).collect();
+    let is = |key: &str, contact: &NamedContact| marked.contains(&name_print(place, key, contact));
+    Ok(named.iter().filter(|c| is(HEARD_NAME, c) && !is(GIVEN_NAME, c)).map(|(id, ..)| id.clone()).collect())
+}
+
+pub async fn remember_name(db: &Db, place: &Place, named: &NamedContact, heard: bool) -> Result<(), Error> {
+    db.query(
+        "INSERT INTO contact_visitor_field_values (sub_account_id, account_id, contact_id, field_key, fingerprint)
+     SELECT $1, $2, $3, $4, $5 WHERE $6 OR EXISTS (SELECT 1 FROM contact_visitor_field_values
+       WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND fingerprint = $7) ON CONFLICT DO NOTHING",
+        &[
+            text(&place.sub_account_id),
+            text(&place.account_id),
+            text(&named.0),
+            text(if heard { HEARD_NAME } else { GIVEN_NAME }),
+            text(name_print(place, if heard { HEARD_NAME } else { GIVEN_NAME }, named)),
+            Param::from(heard),
+            text(name_print(place, HEARD_NAME, named)),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn is_link_name(db: &Db, place: &Place, named: &NamedContact, link: &str) -> Result<bool, Error> {
+    let found = rows(
+        db,
+        "SELECT 1 FROM contact_visitor_field_values WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND field_key = $4 AND fingerprint = $5",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&named.0), text(link), text(name_print(place, link, named))],
+    )
+    .await?;
+    Ok(!found.is_empty())
+}
+
+pub async fn remember_link_name(db: &Db, place: &Place, named: &NamedContact, link: &str) -> Result<(), Error> {
+    db.query(
+        "INSERT INTO contact_visitor_field_values (sub_account_id, account_id, contact_id, field_key, fingerprint) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&named.0), text(link), text(name_print(place, link, named))],
+    )
+    .await?;
+    Ok(())
+}
 
 fn field_values(contact: &Value) -> IndexMap<String, Value> {
     let mut values: IndexMap<String, Value> = IndexMap::new();

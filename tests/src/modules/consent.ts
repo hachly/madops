@@ -26,6 +26,10 @@ export default defineHarnessModule({
       tools: moduleTools('consent'),
       makers: {
         'consent.text-opt-outs:subAccount': () => Promise.resolve(harness().world.subAccount('Acme').id),
+        'consent.opt-outs:entry': async ({ call }) => {
+          const destination = { email: `opted-out-${randomUUID().slice(0, 8)}@example.com` };
+          return ((await call('consent.withdraw', { destination, method: 'staff-request' })) as { entry: { id: string } }).entry.id;
+        },
         'sending-businesses:setup': async ({ subAccountId }) => {
           const place = subAccountId ?? harness().world.subAccount('Acme').id;
           await pools.migrator.query(

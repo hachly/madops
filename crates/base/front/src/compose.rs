@@ -10,12 +10,12 @@ use madops_base_core::clock::SharedClock;
 use madops_base_core::db::Database;
 use madops_base_core::error::Error;
 use madops_base_core::permission::{
-    AgentGrant, ApprovalSource, AppInstall, GrantSpends, ImportJob, LiveAgent, MemberAccess, ModuleSwitches, OperatorAccess, OperatorSource, PrincipalSources, SendLimitSource, Source,
+    AgentGrant, ApprovalSource, AppInstall, CarriedKinds, GrantSpends, ImportJob, LiveAgent, MemberAccess, ModuleSwitches, OperatorAccess, OperatorSource, PrincipalSources, SendLimitSource, Source,
     WorkflowAiStep, WorkflowIdentity, WriteHolds, published_workflows,
 };
 use madops_base_core::seams::Seams;
 use madops_base_core::tenant::TenantContext;
-use madops_base_identity::authenticate::{GrantByIdQuery, GrantQuery, MemberQuery, PortalMember, SessionsFrom};
+use madops_base_identity::authenticate::{GrantByIdQuery, GrantQuery, KeyHomes, MemberQuery, PortalMember, SessionsFrom};
 use madops_base_identity::{AuthenticateOptions, CredentialLookup, Grant, GrantLookup, MemberLookup, OidcProvider, ProxyTrust, ScopedCredentialLookup, create_authenticate};
 use madops_base_roles::check::{PermissionCheckOptions, create_permission_check};
 use madops_base_runtime::module::DelayedWorker;
@@ -197,6 +197,7 @@ fn sources_of(seams: &Seams, stand: &StandIns) -> PrincipalSources {
         switches: seams.find::<dyn ModuleSwitches>(),
         write_holds: seams.find::<dyn WriteHolds>(),
         send_limits: seams.find::<dyn SendLimitSource>(),
+        carried: seams.find::<dyn CarriedKinds>(),
         grants: Some(Arc::new(First(grants))),
         grant_spends: seams.find::<dyn GrantSpends>(),
         apps: Some(Arc::new(First(seams.all::<dyn Source<AppInstall>>()))),
@@ -239,8 +240,8 @@ fn computed_includes(platform: &Platform, tools: &mut [madops_base_core::tool::T
     }
 }
 
-pub(crate) fn take_tools(modules: &mut [Module], clock: SharedClock) -> Vec<madops_base_core::tool::Tool> {
-    let mut tools = madops_base_kit::create_approval_tools(madops_base_kit::ApprovalToolsOptions { clock });
+pub(crate) fn take_tools(modules: &mut [Module], clock: SharedClock, shown: madops_base_kit::Shown) -> Vec<madops_base_core::tool::Tool> {
+    let mut tools = madops_base_kit::create_approval_tools(madops_base_kit::ApprovalToolsOptions { clock, shown });
     for module in modules {
         tools.append(&mut module.tools);
     }
@@ -252,6 +253,7 @@ pub fn compose(mut modules: Vec<Module>, options: ComposeOptions) -> Result<Comp
     let platform = Platform::new(options.database.clone(), seams.clone(), options.clock.clone(), options.env.clone());
     platform.set_keys(options.keys.clone());
     platform.set_settings(options.settings.clone());
+    let neutral_domain = options.settings.neutral_domain.clone();
     seams.put(Arc::new(options.trust.clone()));
     let table = RouteTable::of(&seams);
     let handle = FrontHandle::of(&seams);
@@ -292,6 +294,10 @@ pub fn compose(mut modules: Vec<Module>, options: ComposeOptions) -> Result<Comp
             provide(&platform);
         }
     }
+    let shown: madops_base_kit::Shown = {
+        let platform = platform.clone();
+        Arc::new(move |tool, input| platform.runtime().registry().shown(tool, input))
+    };
     if seams.find::<dyn ApprovalSource>().is_none() {
         seams.put::<dyn ApprovalSource>(madops_base_kit::create_approval_source(madops_base_kit::ApprovalSourceOptions {
             database: options.database.clone(),
@@ -301,9 +307,10 @@ pub fn compose(mut modules: Vec<Module>, options: ComposeOptions) -> Result<Comp
             link_key: Some(options.link_key.clone()),
             count_of: None,
             host: seams.find::<dyn madops_base_kit::ApprovalHost>(),
+            shown: shown.clone(),
         }));
     }
-    let mut tools = take_tools(&mut modules, options.clock.clone());
+    let mut tools = take_tools(&mut modules, options.clock.clone(), shown);
     for module in modules {
         for ingress in module.ingresses {
             let tool = tools.iter_mut().find(|tool| tool.name == ingress.tool)
@@ -418,10 +425,11 @@ pub fn compose(mut modules: Vec<Module>, options: ComposeOptions) -> Result<Comp
         web: Web::new(setup.web),
         tls_ask,
         hosts: if setup.serves { Some(hosts.clone()) } else { None },
-        raw: setup.raw,
+        raw: setup.raw.map(|raw| raw.also_from(madops_base_kit::work_apps(&seams).iter().filter_map(|app| app.events.clone()).collect())),
         table,
         recipient: if links.is_empty() { None } else { Some(madops_base_kit::recipient_links(links)) },
         first,
+        shared_address: neutral_domain.zip(seams.find::<dyn KeyHomes>()).map(|(domain, homes)| crate::shared_address::SharedAddress { host: crate::shared_address::host_under(&domain), homes }),
         link_key: Some(options.link_key.clone()),
         sign_in: options.sign_in.clone(),
     };
@@ -513,7 +521,8 @@ fn spawn_worker(platform: Platform, module: &'static str, worker: Worker, first_
         let mut first_run = true;
         loop {
             every.tick().await;
-            if let Err(error) = madops_base_core::money::guarded((worker.run)(platform.clone())).await {
+            let round = tokio::spawn(madops_base_core::money::guarded((worker.run)(platform.clone())));
+            if let Err(error) = round.await.unwrap_or_else(|panicked| Err(Error::other(panicked.to_string()))) {
                 crate::log::log(crate::log::Severity::Error, "worker failed", serde_json::json!({ "module": module, "worker": worker.name, "error": error.to_string() }));
             } else if first_run {
                 first_run = false;

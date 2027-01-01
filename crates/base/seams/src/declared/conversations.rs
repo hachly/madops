@@ -7,14 +7,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
-use madops_base_core::error::{Error, ToolError};
+use madops_base_core::error::Error;
 use madops_base_core::seams::Seams;
 use madops_base_schema as z;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 
-use super::{Done, Refused};
+use super::{Done, Nothing, Refused};
 use crate::networks::{CallError, Trouble};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +46,14 @@ pub struct ChannelStanding {
     pub name_status: Option<String>,
     pub name_rejection: Option<String>,
     pub business_verification: Option<String>,
+    pub pin_set: Option<bool>,
+}
+
+pub fn whatsapp_pin(key: &[u8; 32], number: &str) -> Result<String, Error> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|e| Error::other(e.to_string()))?;
+    mac.update(number.as_bytes());
+    let hash = mac.finalize().into_bytes();
+    Ok(format!("{:06}", u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 1_000_000))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,27 +127,24 @@ pub struct HideComment {
     pub key: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactAsk {
+    pub account: String,
+    pub person: String,
+    pub message_id: String,
+    pub emoji: Option<String>,
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct ChannelError {
     pub error: Error,
     pub kind: Option<String>,
     pub code: Option<String>,
     pub retry_after_seconds: Option<i64>,
-}
-
-impl ChannelError {
-    pub fn revokes_page(&self) -> bool {
-        self.kind.as_deref() == Some("revoked") || (self.kind.as_deref() == Some("gone") && self.code.as_deref() == Some("100"))
-    }
-
-    pub fn for_comment(self, account_name: &str) -> Error {
-        let message = match self.code.as_deref() {
-            Some("190") => format!("{account_name} lost its access at the network: reconnect it, then try again."),
-            Some("100") => format!("The network no longer has this comment on {account_name}'s posts."),
-            _ => return self.error,
-        };
-        ToolError::invalid(message.clone()).with_field("messageId", message).into()
-    }
 }
 
 impl From<Error> for ChannelError {
@@ -336,7 +341,7 @@ pub trait ChannelProvider: Send + Sync {
     async fn connect(&self, _credentials: &BTreeMap<String, String>, _options: &ConnectOptions) -> Option<Result<ConnectResult, Error>> {
         None
     }
-    async fn webhook(&self, _key: &str, _channel_account_id: &str, _secret: Option<&str>, _new_account: Option<bool>) -> Option<Result<(), Error>> {
+    async fn webhook(&self, _key: &str, _channel_account_id: &str, _secret: Option<&str>) -> Option<Result<(), Error>> {
         None
     }
     async fn hide_comment(&self, _request: &HideComment) -> Option<Result<Value, Error>> {
@@ -344,6 +349,9 @@ pub trait ChannelProvider: Send + Sync {
     }
     async fn hide_comment_detailed(&self, request: &HideComment) -> Option<Result<Value, ChannelError>> {
         self.hide_comment(request).await.map(|answer| answer.map_err(Into::into))
+    }
+    async fn react(&self, _request: &ReactAsk) -> Option<Result<Done<Nothing, Refused>, Error>> {
+        None
     }
     async fn media(&self, _request: &MediaAsk) -> Option<Result<Option<ChannelMedia>, Error>> {
         None
@@ -475,7 +483,10 @@ pub trait PageFieldsPort: Send + Sync {
     async fn subscribe_detailed(&self, request: &PageSubscribe) -> Result<PageSubscribed, ChannelError> {
         self.subscribe(request).await.map_err(Into::into)
     }
+    async fn subscribed(&self, request: &PageSubscribe) -> Result<Result<Vec<String>, String>, ChannelError>;
     async fn revoked(&self, request: &PageRevoked) -> Option<Result<bool, Error>>;
+    async fn read_standing(&self, account: &str, key: &str, templates: bool) -> Result<Value, ChannelError>;
+    async fn tell_standing(&self, account: &str, said: &Value, kept: &Value) -> Result<(), ChannelError>;
 }
 
 pub fn put_page_fields(seams: &Seams, port: Arc<dyn PageFieldsPort>) {
@@ -509,7 +520,7 @@ pub fn telnyx_text_event() -> z::Schema {
         vec![
             base().extend([
                 ("kind", z::literal("message")),
-                ("from", address()),
+                ("from", z::string().min(1).max(200)),
                 ("text", z::string()),
                 ("at", z::bounded_offset_instant().nullable()),
                 ("missedMedia", z::boolean()),
@@ -623,11 +634,8 @@ pub mod bridged {
         async fn connect(&self, credentials: &BTreeMap<String, String>, options: &ConnectOptions) -> Option<Result<ConnectResult, Error>> {
             self.0.maybe("connect", vec![json!(credentials), json!(options)]).await
         }
-        async fn webhook(&self, key: &str, channel_account_id: &str, secret: Option<&str>, new_account: Option<bool>) -> Option<Result<(), Error>> {
-            let mut args = vec![json!(key), json!(channel_account_id), json!(secret)];
-            if let Some(new_account) = new_account {
-                args.push(json!(new_account));
-            }
+        async fn webhook(&self, key: &str, channel_account_id: &str, secret: Option<&str>) -> Option<Result<(), Error>> {
+            let args = vec![json!(key), json!(channel_account_id), json!(secret)];
             self.0.maybe::<Value>("webhook", args).await.map(|r| r.map(|_| ()))
         }
         async fn hide_comment(&self, request: &HideComment) -> Option<Result<Value, Error>> {
@@ -640,6 +648,9 @@ pub mod bridged {
             let mut args = vec![json!(request)];
             let path = self.0.route("hideComment", &mut args);
             Some(call(self.0.bridge.as_ref(), &path, args).await.map_err(Into::into))
+        }
+        async fn react(&self, request: &ReactAsk) -> Option<Result<Done<Nothing, Refused>, Error>> {
+            self.0.maybe("react", vec![json!(request)]).await
         }
         async fn media(&self, request: &MediaAsk) -> Option<Result<Option<ChannelMedia>, Error>> {
             self.0.maybe("media", vec![json!(request)]).await

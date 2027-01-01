@@ -8,9 +8,10 @@ use async_trait::async_trait;
 use madops_base::attention::app_link;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Db, Param, Row};
-use madops_base::error::Error;
+use madops_base::error::{Error, ToolError};
 use madops_base::record::state::Restored;
 use madops_base::record::{Place, RecordUndoTarget, json_object, not_found, one, text};
+use madops_base::shared::words;
 use madops_base::visibility::RecordVisibility;
 use madops_base::z;
 use madops_base::z::Schema;
@@ -23,8 +24,8 @@ pub const PORTAL_TOKEN: &str = "memberships.portal";
 
 pub const PARTS: [&str; 9] = ["courses", "communities", "pages", "events", "invoices", "files", "bookings", "tickets", "catalogue"];
 
-pub fn portal_action(url: &str, label: &str) -> Value {
-    if url.is_empty() { json!({}) } else { json!({ "action": { "label": label, "url": url } }) }
+pub fn portal_action(language: &str, url: &str, key: &str) -> Value {
+    if url.is_empty() { json!({ "lang": language }) } else { json!({ "lang": language, "action": { "label": words::words(language, key, &[]), "url": url } }) }
 }
 
 pub fn default_emails() -> Value {
@@ -88,6 +89,10 @@ impl Portal {
         self.setting("enabled").as_bool().unwrap_or(false)
     }
 
+    pub fn open(&self) -> bool {
+        self.enabled() && self.published
+    }
+
     pub fn name(&self) -> Option<String> {
         self.setting("name").as_str().map(str::to_owned)
     }
@@ -112,19 +117,18 @@ pub async fn portal_of_place(db: &Db, place: &Place, lock: bool) -> Result<Porta
     portal_of(&row)
 }
 
-pub async fn portal_by_slug(db: &Db, place: &Place, slug: &str) -> Result<Portal, Error> {
+pub async fn portal_by_slug(db: &Db, place: &Place, slug: &str) -> Result<Option<Portal>, Error> {
     let row = one(
         db,
         "SELECT id, slug, settings, published, published_at, version FROM membership_portals WHERE sub_account_id = $1 AND account_id = $2 AND slug = $3",
         &[text(&place.sub_account_id), text(&place.account_id), text(slug)],
     )
-    .await?
-    .ok_or_else(not_found)?;
-    portal_of(&row)
+    .await?;
+    row.as_ref().map(portal_of).transpose()
 }
 
 pub fn part_on(portal: &Portal, part: &str) -> bool {
-    portal.enabled() && portal.published && portal.setting("parts").get(part).and_then(Value::as_bool).unwrap_or(false)
+    portal.open() && portal.setting("parts").get(part).and_then(Value::as_bool).unwrap_or(false)
 }
 
 pub async fn write_portal(db: &Db, place: &Place, id: &str, settings: &Value, published: bool, published_at: Option<i64>) -> Result<Portal, Error> {
@@ -136,6 +140,25 @@ pub async fn write_portal(db: &Db, place: &Place, id: &str, settings: &Value, pu
     .await?
     .ok_or_else(not_found)?;
     portal_of(&row)
+}
+
+pub async fn check_closing(db: &Db, place: &Place, before: &Portal, opens: bool, how: &str) -> Result<(), Error> {
+    if opens || !before.open() {
+        return Ok(());
+    }
+    let paying = one(
+        db,
+        "SELECT count(DISTINCT contact_id)::int8 AS n FROM membership_entitlements WHERE sub_account_id = $1 AND account_id = $2 AND source = 'purchase' AND ended_at IS NULL AND (ends_at IS NULL OR ends_at > now())",
+        &[text(&place.sub_account_id), text(&place.account_id)],
+    )
+    .await?
+    .map_or(0, |r| big(&r, "n"));
+    if paying == 0 {
+        return Ok(());
+    }
+    let who = if paying == 1 { "1 Member who paid".to_owned() } else { format!("{paying} Members who paid") };
+    let message = format!("{who} could no longer open what they bought.");
+    Err(ToolError::invalid(format!("Nothing was changed. {message} {how}")).with_field("evenIfPaying", message).into())
 }
 
 fn portal_state(p: &Portal) -> Value {
@@ -161,11 +184,13 @@ impl RecordUndoTarget for PortalUndo {
             Some(s) => s.clone(),
         };
         let settings = parsed(&settings_schema(), &settings)?;
+        let published = state.get("published") == Some(&Value::Bool(true));
+        check_closing(db, place, &portal_of_place(db, place, false).await?, published && settings["enabled"] == Value::Bool(true), "To close it all the same, unpublish it in the portal's settings.").await?;
         let published_at = state.get("publishedAt").and_then(Value::as_str).map(str::to_owned);
         let row = one(
             db,
             "UPDATE membership_portals SET settings = $4::jsonb, published = $5, published_at = $6, version = version + 1\n      WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING id, slug, settings, published, published_at, version",
-            &[text(&place.sub_account_id), text(&place.account_id), text(id), Param::json(&settings), Param::from(state.get("published") == Some(&Value::Bool(true))), Param::from(published_at)],
+            &[text(&place.sub_account_id), text(&place.account_id), text(id), Param::json(&settings), Param::from(published), Param::from(published_at)],
         )
         .await?
         .ok_or_else(not_found)?;

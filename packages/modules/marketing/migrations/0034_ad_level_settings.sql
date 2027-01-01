@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the release before never writes these new columns, and an Ad campaign's budget only loosens (null when its Ad sets hold it), which it always sets
-
 ALTER TABLE ad_campaigns ADD COLUMN budget_at text NOT NULL DEFAULT 'campaign' CHECK (budget_at IN ('campaign', 'ad-set'));
 ALTER TABLE ad_campaigns ADD COLUMN share_budget boolean NOT NULL DEFAULT false;
 ALTER TABLE ad_campaigns ADD COLUMN special_ad_categories text[] NOT NULL DEFAULT '{}';

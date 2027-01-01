@@ -93,6 +93,10 @@ impl<T> Ordered<T> {
         self.keys.is_empty()
     }
 
+    pub fn has(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
     pub fn take(&mut self, key: &str) -> Option<T> {
         let value = self.values.remove(key)?;
         self.keys.retain(|k| k != key);
@@ -109,10 +113,6 @@ impl<T> Ordered<T> {
 
     pub fn contains(&self, key: &str) -> bool {
         self.values.contains_key(key)
-    }
-
-    pub fn len(&self) -> usize {
-        self.keys.len()
     }
 
     pub fn values(&self) -> impl Iterator<Item = &T> {
@@ -307,7 +307,7 @@ pub fn after_write(error: &CallError) -> SendResult {
     match error {
         CallError::Trouble(t) if t.kind == TroubleKind::Unavailable => SendResult::Uncertain,
         CallError::Trouble(_) => before_write(error),
-        CallError::Unreached(u) if u.before => SendResult::NotWritten,
+        CallError::Unreached(u) if u.before => before_write(error),
         _ => SendResult::Uncertain,
     }
 }

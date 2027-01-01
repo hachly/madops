@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the three-argument function dropped here is still called by the release before, and that call resolves to the new one through its defaulted fourth argument.
-
 ALTER TABLE payments.payment_disputes ADD COLUMN dispute_id text NOT NULL DEFAULT '';
 ALTER TABLE payments.payment_disputes DROP CONSTRAINT payment_disputes_pkey, ADD PRIMARY KEY (sub_account_id, account_id, payment_id, dispute_id);
 

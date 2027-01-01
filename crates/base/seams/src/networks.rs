@@ -14,6 +14,8 @@ use madops_base_core::tool::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::code_runtime::NetworkIssue;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TroubleKind {
@@ -69,8 +71,6 @@ impl std::fmt::Display for Trouble {
     }
 }
 
-impl std::error::Error for Trouble {}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unreached {
     pub message: String,
@@ -89,29 +89,11 @@ impl std::fmt::Display for Unreached {
     }
 }
 
-impl std::error::Error for Unreached {}
-
 #[derive(Debug)]
 pub enum CallError {
     Trouble(Trouble),
     Unreached(Unreached),
     Other(Error),
-}
-
-impl CallError {
-    pub fn trouble(&self) -> Option<&Trouble> {
-        match self {
-            Self::Trouble(trouble) => Some(trouble),
-            _ => None,
-        }
-    }
-
-    pub fn unreached(&self) -> Option<&Unreached> {
-        match self {
-            Self::Unreached(unreached) => Some(unreached),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for CallError {
@@ -123,8 +105,6 @@ impl std::fmt::Display for CallError {
         }
     }
 }
-
-impl std::error::Error for CallError {}
 
 impl From<Trouble> for CallError {
     fn from(trouble: Trouble) -> Self {
@@ -356,7 +336,10 @@ async fn send<N: NetworkReach + ?Sized>(network: &N, allow_hosts: &BTreeSet<Stri
             Err(Unreached::new(if after { format!("The network answered in a way we do not follow: {said}") } else { said }, !after).into())
         }
         Err(ReachFailure::TimedOut) => Err(Unreached::new("The network did not answer in time.", false).into()),
-        Err(ReachFailure::Failed(message)) => Err(Unreached::new(format!("The network could not be reached: {message}"), false).into()),
+        Err(ReachFailure::Failed(message)) => {
+            let before = NetworkIssue::new("Error", message.as_str()).never_sent();
+            Err(Unreached::new(format!("The network could not be reached: {message}"), before).into())
+        }
     }
 }
 
@@ -576,8 +559,6 @@ impl<F: std::fmt::Display> std::fmt::Display for RelayAuthorizeError<F> {
         }
     }
 }
-
-impl<F: std::fmt::Debug + std::fmt::Display> std::error::Error for RelayAuthorizeError<F> {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayAuthorizeAsk {

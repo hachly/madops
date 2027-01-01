@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { readableZone } from '@mados/shared/local-time';
 import { Button, FieldRow, Icon, Input, Notice, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { CalendarCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { ToolCallError } from '../../api/tools.ts';
+import { type ToolCallError, errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { clockOptions } from '../../i18n/format.ts';
 import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
@@ -19,6 +20,7 @@ interface DetailsView {
   end: string;
   timeZone: string;
   cancelled: boolean;
+  typed?: { firstName: string | null; lastName: string | null; email: string | null } | null;
 }
 
 export function BookingDetailsScreen() {
@@ -27,7 +29,7 @@ export function BookingDetailsScreen() {
 }
 
 function BookingDetails({ id, token }: { id: string; token: string }) {
-  const { t, prefs } = useApp();
+  const { t, prefs, format } = useApp();
   const [client, setClient] = useState<VisitorClient | null>(null);
   const [view, setView] = useState<DetailsView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +47,8 @@ function BookingDetails({ id, token }: { id: string; token: string }) {
       else {
         setClient(found.client);
         setView(found.data);
+        const typed = found.data.typed;
+        if (typed) setPerson({ firstName: typed.firstName ?? '', lastName: typed.lastName ?? '', email: typed.email ?? '' });
       }
     })();
     return () => {
@@ -57,7 +61,7 @@ function BookingDetails({ id, token }: { id: string; token: string }) {
     if (business) document.title = business;
   }, [business]);
 
-  const when = view ? new Intl.DateTimeFormat(prefs.dateLocale, { timeZone: view.timeZone, weekday: 'long', day: 'numeric', month: 'long', ...clockOptions(prefs.hourCycle), timeZoneName: 'short' }).format(new Date(view.start)) : '';
+  const when = view ? new Intl.DateTimeFormat(format.dateLocale, { timeZone: readableZone(view.timeZone), weekday: 'long', day: 'numeric', month: 'long', ...clockOptions(prefs.hourCycle), timeZoneName: 'short' }).format(new Date(view.start)) : '';
 
   const save = async () => {
     if (!client) return;
@@ -67,7 +71,7 @@ function BookingDetails({ id, token }: { id: string; token: string }) {
       await client.call('calendars.bookings.details-save', { id, token, firstName: person.firstName.trim(), lastName: person.lastName.trim(), email: person.email.trim() });
       setSaved(true);
     } catch (caught) {
-      setRefusal(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      setRefusal(errorOf(caught));
     } finally {
       setBusy(false);
     }
@@ -108,7 +112,7 @@ function BookingDetails({ id, token }: { id: string; token: string }) {
                 <FieldRow label={t('booking.lastName')} htmlFor="d-last" error={fieldError('lastName')}>
                   <Input id="d-last" required autoComplete="family-name" value={person.lastName} onChange={(e) => setPerson({ ...person, lastName: e.target.value })} />
                 </FieldRow>
-                <FieldRow label={t('booking.email')} htmlFor="d-email" error={fieldError('email')}>
+                <FieldRow label={t('booking.email')} htmlFor="d-email" error={fieldError('email')} className="[&>*]:col-span-full">
                   <Input id="d-email" required type="email" autoComplete="email" value={person.email} onChange={(e) => setPerson({ ...person, email: e.target.value })} />
                 </FieldRow>
                 <Button type="submit" variant="primary" disabled={busy || !person.firstName.trim() || !person.lastName.trim() || !person.email.trim()} className="self-start" data-testid="booking-details-submit">

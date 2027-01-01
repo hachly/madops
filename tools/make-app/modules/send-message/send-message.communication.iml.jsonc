@@ -1,0 +1,20 @@
+{
+  "url": "/conversations/send",
+  "method": "POST",
+  "headers": {
+    "operation-id": "make.sendMessage.{{sha256(ifempty(parameters.operationId, uuid), 'hex')}}",
+    "approval-id": "{{ifempty(parameters.approvalId, undefined)}}"
+  },
+  "body": {
+    "contactId": "{{parameters.contactId}}",
+    "channel": "{{parameters.channel}}",
+    "body": "{{ifempty(parameters.body, undefined)}}",
+    "subject": "{{ifempty(parameters.subject, undefined)}}",
+    "html": "{{ifempty(parameters.html, undefined)}}",
+    "fromName": "{{ifempty(parameters.fromName, undefined)}}",
+    "replyTo": "{{ifempty(parameters.replyTo, undefined)}}"
+  },
+  "response": {
+    "output": "{{body.data}}"
+  }
+}

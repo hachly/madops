@@ -26,6 +26,7 @@ use madops_base::kit::uuidv7;
 use madops_base::record::hooks::{KindHooks, register_kind_hooks};
 use madops_base::record::state::Restored;
 use madops_base::record::{Place, RecordUndoTarget, db_of, one};
+use madops_base::seams::live::NOTIFIED;
 use serde_json::{Map, Value, json};
 
 use notify::choice_for;
@@ -127,6 +128,7 @@ fn all_tools() -> Vec<madops_base::tool::Tool> {
     let mut all = tools::notification_tools();
     let at = all.len().saturating_sub(1);
     all.insert(at, attention::attention_tool());
+    all.insert(at, attention::dismiss_tool());
     all.extend(texts::text_dispatch_tools());
     all.extend(account_email::account_email_tools());
     all
@@ -136,6 +138,11 @@ pub fn wire(module: Module) -> Module {
     let module = module
         .tools(all_tools())
         .provide(|_platform| {
+            register_kind_hooks(
+                NOTIFIED,
+                KindHooks { sees_logged: Some(Arc::new(|ctx, ids| Box::pin(async move { Ok(ids.into_iter().filter(|id| *id == ctx.tenant.principal.id).collect()) }))), ..KindHooks::default() },
+                "platform",
+            );
             register_kind_hooks(
                 &crate::store::line_kind(texts::TEXT_KIND),
                 KindHooks { read_by: Some("users.get".to_owned()), sees_logged: Some(Arc::new(|ctx, ids| Box::pin(crate::people::sees_phone_objects(ctx, ids)))), ..KindHooks::default() },

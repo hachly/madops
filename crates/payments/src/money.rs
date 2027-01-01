@@ -3,11 +3,11 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use madops_base::error::ToolError;
+pub use madops_base::shared::money::{MICROS, charge_step, format, is_whole_minor};
 use serde_json::{Value, json};
 
 use crate::common::invalid;
 
-pub const MICROS: i64 = 1_000_000;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
 pub fn safe(value: i64) -> bool {
@@ -19,12 +19,6 @@ pub fn exact(amount_micros: i64, currency: &str, path: &str) -> Result<i64, Tool
         return Err(invalid(path, format!("That amount is too large: amounts stay below {} {currency}.", MAX_SAFE / MICROS)));
     }
     Ok(amount_micros)
-}
-
-pub fn exact_sum(a: i64, b: i64, currency: &str, path: &str) -> Result<i64, ToolError> {
-    exact(a, currency, path)?;
-    exact(b, currency, path)?;
-    exact(a.saturating_add(b), currency, path)
 }
 
 pub fn same_currency(a: &str, b: &str, path: &str) -> Result<(), ToolError> {
@@ -63,42 +57,12 @@ pub fn sum(currency: &str, amounts: &[(i64, &str)], path: &str) -> Result<i64, T
     Ok(total)
 }
 
-const ZERO_DECIMAL: [&str; 17] = ["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"];
-const THREE_DECIMAL: [&str; 7] = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
-
-pub fn minor_unit(currency: &str) -> i64 {
-    if ZERO_DECIMAL.contains(&currency) {
-        return MICROS;
-    }
-    if THREE_DECIMAL.contains(&currency) {
-        return 1_000;
-    }
-    10_000
-}
-
-pub fn is_whole_minor(amount_micros: i64, currency: &str) -> bool {
-    safe(amount_micros) && amount_micros % minor_unit(currency) == 0
-}
-
-pub fn round_minor(amount_micros: i64, currency: &str) -> i64 {
-    let unit = minor_unit(currency);
-    let sign = if amount_micros < 0 { -1 } else { 1 };
-    let abs = amount_micros.abs();
-    sign * ((abs as f64 + unit as f64 / 2.0) / unit as f64).floor() as i64 * unit
-}
-
-pub fn floor_minor(amount_micros: i64, currency: &str) -> i64 {
-    let unit = minor_unit(currency);
-    amount_micros.div_euclid(unit) * unit
-}
-
 pub fn share(amount_micros: i64, numerator: i64, denominator: i64, currency: &str) -> Result<i64, ToolError> {
-    let result = (i128::from(amount_micros) * i128::from(numerator) * 2 + i128::from(denominator)) / (i128::from(denominator) * 2);
-    exact(round_minor(result as i64, currency), currency, "amount")
+    madops_base::shared::money::share(amount_micros, numerator, denominator, currency).map_err(|e| invalid(e.path, e.message))
 }
 
 pub fn allot(total_micros: i64, weights: &[i64], currency: &str) -> Result<Vec<i64>, ToolError> {
-    let unit = i128::from(minor_unit(currency));
+    let unit = i128::from(charge_step(currency));
     let total = i128::from(exact(total_micros, currency, "amount")?);
     let parts: Vec<i128> = weights.iter().map(|w| if safe(*w) && *w > 0 { i128::from(*w) } else { 0 }).collect();
     let whole: i128 = parts.iter().sum();
@@ -137,12 +101,4 @@ pub fn money(amount_micros: i64, currency: &str) -> Value {
 
 pub fn money_of(amount: &Value, currency: &str) -> Value {
     money(crate::util::num(amount), currency)
-}
-
-pub fn format(amount_micros: i64, currency: &str) -> String {
-    madops_base::shared::money::display(amount_micros, currency)
-}
-
-pub fn shown(amount_micros: i64, currency: &str) -> String {
-    madops_base::shared::money::display(amount_micros, currency)
 }

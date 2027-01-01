@@ -934,11 +934,13 @@ function createAds(spec: { name: string; label: string; closed: boolean }, now: 
       must(accountRef).audiences.push({ ref, name, people: people.map((p) => ({ ...p })) });
       return Promise.resolve({ ok: true, ref });
     },
-    replaceAudience(token, accountRef, ref, people) {
+    replaceAudience(token, accountRef, ref, people, leaving) {
       if (!allowed(token, accountRef)) return Promise.resolve(revoked);
       const aud = must(accountRef).audiences.find((x) => x.ref === ref);
       if (!aud) return Promise.resolve({ ok: false, reason: 'No such audience.', gone: true });
-      aud.people = people.map((p) => ({ ...p }));
+      const same = (a: HashedPerson, b: HashedPerson) => a.emailSha256 === b.emailSha256 && a.phoneSha256 === b.phoneSha256;
+      if (people.length === 0 && leaving.length === 0) return Promise.resolve({ ok: false, reason: 'An audience cannot be replaced with nobody.' });
+      aud.people = people.length === 0 ? aud.people.filter((p) => !leaving.some((l) => same(l, p))) : people.map((p) => ({ ...p }));
       return Promise.resolve({ ok: true });
     },
     lookalike(token, accountRef, sourceRef, country, percent) {

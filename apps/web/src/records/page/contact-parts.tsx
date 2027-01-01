@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, Combobox, Icon, Mono, Notice, Skeleton, cn } from '@mados/ui';
+import { Badge, Button, Card, Icon, Mono, Notice, Skeleton, cn } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { CalendarDays, CreditCard, FileText, History, Link2, ListChecks, NotebookPen, Plus, Target, Workflow, X } from 'lucide-react';
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
+import { today } from '../../i18n/format.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
+import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { recordSideParts } from '../../areas/index.ts';
 import { DndCard } from '../../crm/contact-privacy.tsx';
-import { OpportunitiesCard, RecordTasksCard } from '../../crm/record-cards.tsx';
+import { OpportunitiesCard, RecordTasksCard, upcomingOf } from '../../crm/record-cards.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
+import { EstimateAnswer } from '../../money/common.tsx';
+import { InBusinessZone } from '../../shared/in-business-zone.tsx';
 import { useMay, mayShow } from '../../shared/may.tsx';
+import { useToast } from '../../shell/toasts.tsx';
 import { contactKind } from '../kinds.ts';
 import type { RecordRow } from '../types.ts';
 import { ConversationLinksCard } from './conversation-links.tsx';
@@ -22,8 +27,15 @@ import type { RailPanel } from './rail.tsx';
 import { FilesCard } from './files-card.tsx';
 import { useChange } from './side-cards.tsx';
 import { Timeline } from './timeline.tsx';
+import { ListedPicker, PUBLISHED_WORKFLOWS } from '../../shared/listed-picker.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
+import { useVisitTime } from '../../shared/visit-time.ts';
+import { VisitsCard } from './visits-card.tsx';
 
 const ContactPaymentActions = lazy(() => import('../../money/payments/contact-payments.tsx').then((m) => ({ default: m.ContactPaymentActions })));
+
+const BookingSheet = lazy(() => import('../../automation/calendars/appointment-drawer.tsx').then((m) => ({ default: m.BookingSheet })));
+const DocumentsCard = lazy(() => import('../../money/payments/documents-card.tsx').then((m) => ({ default: m.DocumentsCard })));
 
 const BookDialog = lazy(() => import('../../automation/calendars/book-dialog.tsx').then((m) => ({ default: m.BookDialog })));
 
@@ -41,18 +53,38 @@ function ContactAppointments({ contactId, subAccountId }: { contactId: string; s
   );
 }
 
-const CONTACT_TOOLS = ['conversations.list', 'opportunities.list', 'tasks.list', 'records.notes.get', 'records.notes.create', 'payments.invoices.create', 'payments.estimates.create', 'payments.cards.charge', 'payments.cards.list', 'payments.cards.remove', 'payments.card-links.create', 'payments.subscriptions.create', 'calendars.bookings.list', 'payments.invoices.list', 'payments.transactions.list', 'payments.subscriptions.list', 'workflows.enrollments.list', 'memberships.members.list'] as const;
+const CONTACT_TOOLS = ['conversations.list', 'opportunities.list', 'tasks.list', 'records.notes.get', 'records.notes.create', 'payments.invoices.create', 'payments.estimates.create', 'payments.cards.charge', 'payments.cards.list', 'payments.cards.remove', 'payments.card-links.create', 'payments.subscriptions.create', 'calendars.bookings.list', 'payments.invoices.list', 'payments.estimates.list', 'payments.transactions.list', 'payments.subscriptions.list', 'payments.documents.list', 'workflows.enrollments.list', 'memberships.members.list', 'memberships.visits.list'] as const;
 
 export function AppointmentsCard({ contactId, subAccountId, opportunityId, onBook }: { contactId: string; subAccountId: string; opportunityId?: string; onBook?: () => void }) {
-  const { t, format } = useApp();
+  const { t, format, prefs } = useApp();
+  const api = useApi();
+  const toast = useToast();
   const [past, setPast] = useState(false);
+  const [open, setOpen] = useState<{ id: string; occurrenceDate: string | null; at: string } | null>(null);
   const { may, probe } = useMay(['calendars.bookings.create'], { failedIsNone: true });
-  const bookings = useToolQuery('calendars.bookings.list', { contactId, filter: past ? 'all' : 'upcoming', limit: 50 });
+  const input = past ? ({ contactId, onOpportunities: true, limit: 50, filter: 'all', sort: '-start', expand: 'occurrences', to: today(prefs.timeZone), timeZone: prefs.timeZone } as const) : upcomingOf(contactId);
+  const bookings = useToolQuery('calendars.bookings.list', input);
+  const first = { key: JSON.stringify([input, bookings.data?.cursor]), items: [], cursor: bookings.data?.cursor ?? null };
+  const [more, setMore] = useState<{ key: string; items: ToolOutput<'calendars.bookings.list'>['bookings']; cursor: string | null }>(first);
+  const extra = more.key === first.key ? more : first;
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadMore = async (cursor: string) => {
+    setLoadingMore(true);
+    try {
+      const page = await api.call('calendars.bookings.list', { ...input, cursor });
+      setMore({ key: first.key, items: [...extra.items, ...page.bookings], cursor: page.cursor });
+    } catch (error) {
+      toast({ message: (error as Error).message, tone: 'danger' });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+  const cancelled = useToolQuery('calendars.bookings.list', past ? null : { contactId, onOpportunities: true, filter: 'cancelled', sort: '-start', limit: 50 });
   const calendars = useToolQuery('calendars.list', {});
+  const visitTime = useVisitTime();
   const now = Date.now();
   const ours = (b: { opportunityId?: string | null }) => opportunityId !== undefined && b.opportunityId === opportunityId;
-  const list = (bookings.data?.bookings ?? [])
-    .filter((b) => (past ? Date.parse(b.start) < now : true))
+  const list = [...[...(bookings.data?.bookings ?? []), ...extra.items].filter((b) => !past || Date.parse(b.start) < now), ...(cancelled.data?.bookings ?? []).filter((b) => Date.parse(b.start) >= now)]
     .sort((a, b) => Number(ours(b)) - Number(ours(a)) || (past ? Date.parse(b.start) - Date.parse(a.start) : Date.parse(a.start) - Date.parse(b.start)));
   const nameOf = (id: string) => calendars.data?.calendars.find((c) => c.id === id)?.name ?? '';
   return (
@@ -91,36 +123,49 @@ export function AppointmentsCard({ contactId, subAccountId, opportunityId, onBoo
           ))}
         </div>
         {bookings.error ? <Notice tone="danger" title={bookings.error.message} /> : null}
-        {bookings.loading ? (
+        {bookings.loading || (!past && cancelled.loading) ? (
           <Skeleton className="w-2/3" />
         ) : list.length === 0 ? (
           <p className="py-4 text-center text-small text-text-muted">{past ? t('records.appointments.nonePast') : t('records.appointments.none')}</p>
         ) : (
           <ul className="flex flex-col gap-2">
             {list.map((b) => (
-              <li key={b.id} className="flex flex-col gap-0.5 rounded-md border border-border px-3 py-2" data-testid="contact-appointment">
-                <span className="flex items-center justify-between gap-2">
-                  <span className="truncate text-body-medium text-text">{nameOf(b.calendarId) || t('records.rail.appointments')}</span>
-                  {b.status === 'cancelled' ? <Badge tone="danger">{t('records.appointments.cancelled')}</Badge> : ours(b) ? <Badge tone="accent">{t('records.appointments.thisDeal')}</Badge> : null}
-                </span>
-                <Mono className="text-small text-text-secondary">{format.dateTime(new Date(b.start))}</Mono>
+              <li key={`${b.id} ${b.occurrenceDate ?? ''}`} data-testid="contact-appointment">
+                <button type="button" className="flex w-full flex-col gap-0.5 rounded-md border border-border px-3 py-2 text-start hover:bg-hover" onClick={() => setOpen({ id: b.id, occurrenceDate: b.occurrenceDate ?? null, at: b.start })}>
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="truncate text-body-medium text-text">{nameOf(b.calendarId) || t('records.rail.appointments')}</span>
+                    {b.status === 'cancelled' ? <Badge tone="danger">{t('records.appointments.cancelled')}</Badge> : ours(b) ? <Badge tone="accent">{t('records.appointments.thisDeal')}</Badge> : null}
+                  </span>
+                  <Mono className="text-small text-text-secondary">{visitTime(b.calendarId, b.start)?.dated ?? format.dateTime(new Date(b.start))}</Mono>
+                  {b.contactId !== contactId && b.contact ? <span className="truncate text-small text-text-secondary">{contactKind.name(b.contact)}</span> : null}
+                </button>
               </li>
             ))}
           </ul>
         )}
+        {extra.cursor ? (
+          <Button variant="ghost" size="sm" className="self-center" disabled={loadingMore} onClick={() => void loadMore(extra.cursor ?? '')} data-testid="appointments-more">
+            {t('records.timeline.more')}
+          </Button>
+        ) : null}
       </div>
+      {open ? (
+        <Suspense fallback={null}>
+          <BookingSheet {...open} calendars={calendars.data?.calendars} onClose={() => setOpen(null)} />
+        </Suspense>
+      ) : null}
     </Card>
   );
 }
 
-const INVOICE_TONE: Partial<Record<string, 'success' | 'danger' | 'warning' | 'neutral' | 'accent'>> = { paid: 'success', overdue: 'danger', 'partly-paid': 'warning', sent: 'accent' };
+const INVOICE_TONE: Partial<Record<string, 'success' | 'danger' | 'warning' | 'neutral' | 'accent'>> = { paid: 'success', accepted: 'success', overdue: 'danger', 'partly-paid': 'warning', sent: 'accent' };
 
 const TRANSACTION_TONE: Partial<Record<string, 'success' | 'danger' | 'warning' | 'neutral'>> = { succeeded: 'success', failed: 'danger', pending: 'warning', processing: 'warning' };
 const SUBSCRIPTION_TONE: Partial<Record<string, 'success' | 'danger' | 'warning' | 'neutral'>> = { active: 'success', 'past-due': 'danger', paused: 'warning', cancelled: 'neutral' };
 
 function TransactionsCard({ contactId }: { contactId: string }) {
   const { t, format } = useApp();
-  const list = useToolQuery('payments.transactions.list', { contactId, limit: 10 });
+  const list = usePagedList('payments.transactions.list', { contactId, limit: 10 });
   const rows = (list.data?.transactions ?? []).filter((x) => x.kind !== 'payout');
   return (
     <Card title={t('records.payments.transactions')} data-testid="contact-transactions">
@@ -149,13 +194,14 @@ function TransactionsCard({ contactId }: { contactId: string }) {
           ))}
         </ul>
       )}
+      {list.pager}
     </Card>
   );
 }
 
 function SubscriptionsCard({ contactId }: { contactId: string }) {
   const { t, format } = useApp();
-  const list = useToolQuery('payments.subscriptions.list', { contactId, limit: 10 });
+  const list = usePagedList('payments.subscriptions.list', { contactId, limit: 10 });
   const rows = list.data?.subscriptions ?? [];
   return (
     <Card title={t('records.payments.subscriptions')} data-testid="contact-subscriptions">
@@ -171,7 +217,8 @@ function SubscriptionsCard({ contactId }: { contactId: string }) {
           {rows.map((x) => (
             <li key={x.id} className="flex min-h-row items-center gap-2 px-2 py-1.5">
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-body text-text">{t('records.payments.renews', { date: format.date(new Date(x.currentPeriodEnd)) })}</span>
+                <span className="truncate text-body text-text">{x.productName ?? t('money.subscription.productGone')}</span>
+                <span className="text-caption text-text-muted">{t('records.payments.renews', { date: format.date(new Date(x.currentPeriodEnd)) })}</span>
                 {x.cancelAtPeriodEnd ? <span className="text-caption text-text-muted">{t('records.payments.endsThen')}</span> : null}
               </span>
               <Badge tone={SUBSCRIPTION_TONE[x.status] ?? 'neutral'}>{t(`records.payments.subscription.${x.status}` as MessageKey)}</Badge>
@@ -179,13 +226,14 @@ function SubscriptionsCard({ contactId }: { contactId: string }) {
           ))}
         </ul>
       )}
+      {list.pager}
     </Card>
   );
 }
 
 export function PaymentsCard({ contactId, subAccountId }: { contactId: string; subAccountId: string }) {
   const { t, format } = useApp();
-  const invoices = useToolQuery('payments.invoices.list', { contactId, limit: 20 });
+  const invoices = usePagedList('payments.invoices.list', { contactId, limit: 20 });
   const list = invoices.data?.invoices ?? [];
   return (
     <Card title={t('records.payments.invoices')} data-testid="payments-card">
@@ -207,11 +255,62 @@ export function PaymentsCard({ contactId, subAccountId }: { contactId: string; s
                 data-testid="contact-invoice"
               >
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <Mono className="truncate text-body-medium text-text">{invoice.number}</Mono>
-                  <span className="text-caption text-text-muted">{format.date(new Date(invoice.issuedOn))}</span>
+                  <Mono className="break-words text-body-medium text-text">{invoice.number}</Mono>
+                  <span className="text-caption text-text-muted">
+                    {format.calendarDate(new Date(invoice.issuedOn))} · {format.micros(invoice.total.amountMicros, invoice.total.currency)}
+                  </span>
                 </span>
-                <Mono className="text-body text-text">{format.micros(invoice.total.amountMicros, invoice.total.currency)}</Mono>
                 <Badge tone={INVOICE_TONE[invoice.status] ?? 'neutral'}>{t(`records.payments.status.${invoice.status}` as MessageKey)}</Badge>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {invoices.pager}
+    </Card>
+  );
+}
+
+export function EstimatesCard({ opportunityId, contactId, subAccountId, canAdd }: { opportunityId: string; contactId: string | null; subAccountId: string; canAdd: boolean }) {
+  const { t, format } = useApp();
+  const estimates = useToolQuery('payments.estimates.list', { opportunityId, limit: 20 });
+  const list = estimates.data?.estimates ?? [];
+  const amount = (m: { amountMicros: number; currency: string }) => format.micros(m.amountMicros, m.currency);
+  return (
+    <Card
+      title={t('records.payments.estimates')}
+      data-testid="estimates-card"
+      actions={canAdd ? (
+        <Button asChild variant="ghost" size="sm">
+          <Link to="/s/$subAccountId/payments/estimates/$estimateId" params={{ subAccountId, estimateId: 'new' }} search={{ opportunityId, ...(contactId ? { contactId } : {}) }} data-testid="opportunity-new-estimate">
+            <Icon icon={Plus} size="sm" />
+            {t('records.payments.newEstimate')}
+          </Link>
+        </Button>
+      ) : null}
+    >
+      {estimates.error ? <Notice tone="danger" className="m-3" title={estimates.error.message} /> : null}
+      {estimates.loading ? (
+        <div className="p-3">
+          <Skeleton className="w-2/3" />
+        </div>
+      ) : list.length === 0 ? (
+        <p className="px-3 py-2 text-small text-text-muted">{t('records.payments.noEstimates')}</p>
+      ) : (
+        <ul className="flex flex-col p-1">
+          {list.map((e) => (
+            <li key={e.id}>
+              <Link to="/s/$subAccountId/payments/estimates/$estimateId" params={{ subAccountId, estimateId: e.id }} className="flex min-h-row items-center gap-2 rounded-sm px-2 py-1.5 hover:bg-hover" data-testid="opportunity-estimate">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <Mono className="break-words text-body-medium text-text">{e.number}</Mono>
+                  <span className="text-caption text-text-muted">{e.startsFrom ? t('money.estimate.from', { amount: amount(e.startsFrom) }) : amount(e.total)}</span>
+                  {e.answeredBy ? (
+                    <span className="text-caption text-text-muted">
+                      <EstimateAnswer estimate={e} />
+                    </span>
+                  ) : null}
+                </span>
+                <Badge tone={INVOICE_TONE[e.status] ?? 'neutral'}>{t(`money.status.${e.status}`)}</Badge>
               </Link>
             </li>
           ))}
@@ -225,14 +324,11 @@ function WorkflowsCard({ contactId }: { contactId: string }) {
   const { t } = useApp();
   const api = useApi();
   const change = useChange();
-  const [q, setQ] = useState('');
   const { may, probe } = useMay(['workflows.enrol', 'workflows.list', 'workflows.enrollments.remove'], { failedIsNone: true });
   const canAdd = mayShow(may, 'workflows.enrol') && mayShow(may, 'workflows.list');
-  const enrollments = useToolQuery('workflows.enrollments.list', { recordId: contactId, status: ['active'], limit: 50 });
-  const workflows = useToolQuery('workflows.list', canAdd ? { status: ['published'], limit: 50, ...(q ? { q } : {}) } : null);
+  const enrollments = usePagedList('workflows.enrollments.list', { recordId: contactId, status: ['active'], limit: 50 });
   const active = enrollments.data?.enrollments ?? [];
   const refresh = () => api.cache.invalidate('workflows.enrollments.list');
-  const options = useMemo(() => (workflows.data?.workflows ?? []).map((w) => ({ id: w.id, label: w.name, ...(w.folderPath.length ? { hint: w.folderPath.join(' / ') } : {}) })), [workflows.data]);
   return (
     <Card title={t('records.workflows.title')} data-testid="workflows-card">
       {probe}
@@ -262,17 +358,18 @@ function WorkflowsCard({ contactId }: { contactId: string }) {
             ))}
           </ul>
         )}
+        {enrollments.pager}
         {canAdd ? (
-          <Combobox
-            options={options}
+          <ListedPicker
+            of={PUBLISHED_WORKFLOWS}
             value={null}
-            loading={workflows.loading}
-            onQueryChange={setQ}
-            onValueChange={(workflowId) => {
-              const name = options.find((o) => o.id === workflowId)?.label ?? '';
-              if (workflowId) void change({ tool: 'workflows.enrol', input: { workflowId, recordIds: [contactId] }, done: t('records.workflows.added', { name }), after: refresh });
+            onChange={(workflowId, workflow) => {
+              if (workflowId) void change({ tool: 'workflows.enrol', input: { workflowId, recordIds: [contactId] }, done: t('records.workflows.added', { name: workflow?.name ?? '' }), after: refresh });
             }}
-            text={{ label: t('records.workflows.add'), placeholder: t('records.workflows.add'), search: t('records.workflows.search'), empty: t('records.workflows.noneToAdd') }}
+            label={t('records.workflows.add')}
+            placeholder={t('records.workflows.add')}
+            empty={t('records.workflows.noneToAdd')}
+            hint={(w) => w.folderPath.join(' / ') || undefined}
           />
         ) : null}
       </div>
@@ -323,7 +420,7 @@ export function contactPanels(t: ReturnType<typeof useApp>['t'], row: RecordRow,
   const id = row.id;
   const name = contactKind.name(row);
   const panels: (RailPanel | null)[] = [
-    { id: 'activity', label: t('records.rail.activity'), icon: History, render: () => <Timeline recordId={id} kind={contactKind} title={t('records.rail.activity')} /> },
+    { id: 'activity', label: t('records.rail.activity'), icon: History, render: () => <Timeline recordId={id} kind={contactKind} version={row.version} title={t('records.rail.activity')} /> },
     {
       id: 'associations',
       label: t('records.rail.associations'),
@@ -335,18 +432,44 @@ export function contactPanels(t: ReturnType<typeof useApp>['t'], row: RecordRow,
         </>
       ),
     },
-    mayShow(may, 'opportunities.list') ? { id: 'opportunities', label: t('records.opportunity.many'), icon: Target, render: () => <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: id }} subAccountId={subAccountId} contact={{ id, name }} /> } : null,
+    mayShow(may, 'opportunities.list') ? { id: 'opportunities', label: t('records.opportunity.many'), icon: Target, render: () => <OpportunitiesCard filter={{ field: 'linked.contact', op: 'is', value: id }} subAccountId={subAccountId} contact={{ id, name }} /> } : null,
     mayShow(may, 'tasks.list') ? { id: 'tasks', label: t('records.task.many'), icon: ListChecks, render: () => <RecordTasksCard recordId={id} subAccountId={subAccountId} /> } : null,
     mayShow(may, 'records.notes.get') || mayShow(may, 'records.notes.create') ? { id: 'notes', label: t('records.rail.notes'), icon: NotebookPen, render: () => <Timeline recordId={id} kind={contactKind} title={t('records.rail.notes')} only={['note']} /> } : null,
-    mayShow(may, 'calendars.bookings.list') ? { id: 'appointments', label: t('records.rail.appointments'), icon: CalendarDays, render: () => <ContactAppointments contactId={id} subAccountId={subAccountId} /> } : null,
-    { id: 'documents', label: t('records.rail.documents'), icon: FileText, render: () => <FilesCard recordId={id} /> },
+    mayShow(may, 'calendars.bookings.list')
+      ? {
+          id: 'appointments',
+          label: t('records.rail.appointments'),
+          icon: CalendarDays,
+          render: () => (
+            <>
+              {mayShow(may, 'memberships.visits.list') ? <VisitsCard contactId={id} subAccountId={subAccountId} /> : null}
+              <ContactAppointments contactId={id} subAccountId={subAccountId} />
+            </>
+          ),
+        }
+      : null,
+    {
+      id: 'documents',
+      label: t('records.rail.documents'),
+      icon: FileText,
+      render: () => (
+        <>
+          {mayShow(may, 'payments.documents.list') ? (
+            <Suspense fallback={null}>
+              <DocumentsCard contactId={id} />
+            </Suspense>
+          ) : null}
+          <FilesCard recordId={id} contact />
+        </>
+      ),
+    },
     mayShow(may, 'payments.invoices.list')
       ? {
           id: 'payments',
           label: t('records.rail.payments'),
           icon: CreditCard,
           render: () => (
-            <>
+            <InBusinessZone>
               {may?.has('payments.invoices.create') || may?.has('payments.cards.charge') || may?.has('payments.card-links.create') || may?.has('payments.subscriptions.create') || may?.has('payments.estimates.create') ? (
                 <Suspense fallback={<Skeleton className="h-24 w-full" />}>
                   <ContactPaymentActions may={may} contactId={id} subAccountId={subAccountId} />
@@ -355,7 +478,7 @@ export function contactPanels(t: ReturnType<typeof useApp>['t'], row: RecordRow,
               {mayShow(may, 'payments.transactions.list') ? <TransactionsCard contactId={id} /> : null}
               {mayShow(may, 'payments.subscriptions.list') ? <SubscriptionsCard contactId={id} /> : null}
               <PaymentsCard contactId={id} subAccountId={subAccountId} />
-            </>
+            </InBusinessZone>
           ),
         }
       : null,
@@ -373,7 +496,7 @@ export function contactTabs(t: ReturnType<typeof useApp>['t'], row: RecordRow, s
       content: (
         <>
           {mayShow(may, 'opportunities.list') ? (
-            <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: row.id }} subAccountId={subAccountId} contact={{ id: row.id, name: contactKind.name(row) }} />
+            <OpportunitiesCard filter={{ field: 'linked.contact', op: 'is', value: row.id }} subAccountId={subAccountId} contact={{ id: row.id, name: contactKind.name(row) }} />
           ) : null}
           {mayShow(may, 'workflows.enrollments.list') ? <WorkflowsCard contactId={row.id} /> : null}
           {mayShow(may, 'memberships.members.list') ? <ClientPortalCard contactId={row.id} /> : null}

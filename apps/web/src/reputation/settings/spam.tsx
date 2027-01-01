@@ -11,7 +11,6 @@ import { ReadOnlyNotice, useSettingsChange } from '../../settings/access.tsx';
 import { RadioCard } from '../parts.tsx';
 import { SectionTitle } from './common.tsx';
 
-
 export function SpamReviews() {
   const { t } = useApp();
   const settings = useToolQuery('reputation.settings.get', {});

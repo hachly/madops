@@ -12,6 +12,7 @@ export interface PasswordService {
   checkPassword(host: string, email: string, password: string): Promise<boolean>;
   addPerson(host: string, email: string, password: string): Promise<{ subject: string }>;
   addPersonOf?(accountId: string, email: string, password: string): Promise<{ subject: string }>;
+  removePerson?(host: string, email: string): Promise<void>;
   endSessions?(host: string, email: string): Promise<void>;
   setActive?(host: string, email: string, active: boolean): Promise<void>;
   setName?(host: string, email: string, name: { firstName: string; lastName: string; displayName: string }): Promise<void>;

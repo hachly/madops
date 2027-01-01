@@ -261,7 +261,7 @@ async fn exchange(socket: Box<dyn Socket>, request: Request<Body>, max: usize) -
 
 async fn send(tls: &TlsConnector, mut input: HttpRequest) -> Result<HttpAnswer, TransportError> {
     let url = Url::parse(&input.url).map_err(|_| TransportError::NotWritten("Invalid URL".into()))?;
-    madops_base_core::outside::before_host(url.host_str().unwrap_or_default()).await;
+    madops_base_core::outside::leave().await;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(TransportError::NotWritten(format!("{}: is not a protocol the carrier's API answers on", url.scheme())));
     }

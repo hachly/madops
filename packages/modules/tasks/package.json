@@ -11,7 +11,8 @@
         "@mados/db",
         "@mados/outbox",
         "@mados/roles",
-        "@mados/records"
+        "@mados/records",
+        "@mados/contacts"
       ]
     }
   }

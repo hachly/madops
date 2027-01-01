@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,18 +12,22 @@ use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::json::iso_ms;
 use madops_base::params;
-use madops_base::record::access::may_do;
 use madops_base::record::hooks::{MergeCheck, RecordMerge, TimelineEntry, TimelineSubject};
 use madops_base::record::state::{RecordUndoTarget, Restored};
-use madops_base::record::{Place, changed, db_of, not_found, one, rows};
+use madops_base::record::{Place, changed, db_of, may_do, not_found, one, rows};
 use madops_base::tool::RoleAction;
 use serde_json::{Map, Value, json};
 
-use crate::forms::definition::{field_values, text_of};
-use crate::store::{MODULE, number};
+use crate::forms::definition::{delivery_part, field_values, text_of};
+use crate::store::number;
 
 pub const FORM_KIND: &str = "sites-form";
 pub const SUBMISSION_KIND: &str = "sites-submission";
+pub const ANSWERS_CLOSED: &str = "You need access to Contacts to read the answers.";
+
+pub async fn reads_answers(ctx: &Ctx, place: &Place) -> Result<bool, Error> {
+    may_do(ctx, place, "contacts", RoleAction::View).await
+}
 pub const THEME_KIND: &str = "sites-form-theme";
 pub const CHECKOUT_KIND: &str = "sites-form-checkout";
 
@@ -40,6 +45,7 @@ pub struct FormRow {
     pub row_version: i64,
     pub created_at: String,
     pub updated_at: String,
+    pub gone: bool,
 }
 
 impl FormRow {
@@ -57,6 +63,7 @@ impl FormRow {
             row_version: number(row, "row_version"),
             created_at: row.string("created_at"),
             updated_at: row.string("updated_at"),
+            gone: row.bool("gone") == Some(true),
         }
     }
 
@@ -65,7 +72,7 @@ impl FormRow {
     }
 }
 
-const SELECT: &str = "SELECT f.id, f.project_id, p.site_key, f.kind, f.name, f.draft, f.live, f.open, f.draft_version, f.version::text AS row_version, f.created_at, f.updated_at
+const SELECT: &str = "SELECT f.id, f.project_id, p.site_key, f.kind, f.name, f.draft, f.live, f.open, f.draft_version, f.version::text AS row_version, f.created_at, f.updated_at, p.deleted_at IS NOT NULL OR p.purged_at IS NOT NULL AS gone
   FROM sites_forms f JOIN sites_projects p ON p.sub_account_id = f.sub_account_id AND p.account_id = f.account_id AND p.id = f.project_id";
 
 fn place_params(place: &Place) -> [Param; 2] {
@@ -78,6 +85,12 @@ pub async fn load_form(db: &Db, place: &Place, id: &str, lock: bool) -> Result<O
     }
     let row = one(db, &format!("{SELECT} WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id = $3 AND p.deleted_at IS NULL AND p.purged_at IS NULL"), params![&place.sub_account_id, &place.account_id, id]).await?;
     Ok(row.as_ref().map(FormRow::from_row))
+}
+
+pub async fn forms_of(db: &Db, place: &Place, submissions: &[SubmissionRow]) -> Result<HashMap<String, FormRow>, Error> {
+    let ids: Vec<&String> = submissions.iter().map(|row| &row.form_id).collect();
+    let found = rows(db, &format!("{SELECT} WHERE f.sub_account_id = $1 AND f.account_id = $2 AND f.id = ANY ($3::uuid[])"), params![&place.sub_account_id, &place.account_id, Param::array(&ids)]).await?;
+    Ok(found.iter().map(|row| (row.string("id"), FormRow::from_row(row))).collect())
 }
 
 pub async fn list_forms(db: &Db, place: &Place) -> Result<Vec<FormRow>, Error> {
@@ -94,11 +107,6 @@ pub async fn public_form(db: &Db, place: &Place, id: &str) -> Result<FormRow, Er
     db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('sites-live:' || $1, 0))", params![&row.site_key]).await?;
     crate::store::check_suspension(db, &row.site_key).await?;
     Ok(row)
-}
-
-pub async fn form_of_project(db: &Db, place: &Place, project_id: &str) -> Result<Option<String>, Error> {
-    let row = one(db, "SELECT id FROM sites_forms WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3", params![&place.sub_account_id, &place.account_id, project_id]).await?;
-    Ok(row.map(|r| r.string("id")))
 }
 
 pub async fn forms_using_theme(db: &Db, place: &Place, theme_id: &str) -> Result<Vec<String>, Error> {
@@ -182,6 +190,7 @@ pub struct SubmissionRow {
     pub slide: i64,
     pub result: Value,
     pub mapped: Value,
+    pub unused: Value,
     pub row_version: i64,
     pub created_at: String,
     pub deleted_at: Option<String>,
@@ -201,6 +210,7 @@ impl SubmissionRow {
             slide: row.i64("slide").unwrap_or(0),
             result: row.value("result"),
             mapped: row.value("mapped"),
+            unused: row.value("unused"),
             row_version: number(row, "row_version"),
             created_at: row.string("created_at"),
             deleted_at: row.str("deleted_at"),
@@ -208,13 +218,15 @@ impl SubmissionRow {
     }
 }
 
-pub const SUBMISSION_SELECT: &str = "SELECT id, form_id, contact_id, answers, page_url, source, status, order_id, slide, result, mapped, version::text AS row_version, created_at, deleted_at FROM sites_submissions";
+pub const SUBMISSION_SELECT: &str = "SELECT id, form_id, contact_id, answers, page_url, source, status, order_id, slide, result, mapped, unused, version::text AS row_version, created_at, deleted_at FROM sites_submissions";
+
+pub const UNPAID_SELECT: &str = "SELECT id, form_id, contact_id, answers, page_url, source, 'unpaid' AS status, order_id, 0 AS slide, result, mapped, source -> 'unused' AS unused, version::text AS row_version, created_at, NULL::timestamptz AS deleted_at FROM sites_form_checkouts WHERE paid_at IS NULL";
 
 pub fn mapping_of(definition: &Value, answers: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for field in field_values(definition) {
         let key = text_of(field, "key").unwrap_or("");
-        if let Some(target) = text_of(field, "mapTo").and_then(|m| m.strip_prefix("contact."))
+        if let Some(target) = text_of(field, "mapTo").and_then(|m| m.strip_prefix("contact.").or_else(|| delivery_part(m).map(|_| m)))
             && answers.contains_key(key)
         {
             out.insert(key.to_owned(), json!(target));
@@ -224,7 +236,11 @@ pub fn mapping_of(definition: &Value, answers: &Map<String, Value>) -> Map<Strin
 }
 
 pub fn target_fields(target: &str) -> Vec<String> {
-    if target == "name" { vec!["firstName".to_owned(), "lastName".to_owned()] } else { vec![target.to_owned()] }
+    match delivery_part(target).unwrap_or(target) {
+        "name" => vec!["firstName".to_owned(), "lastName".to_owned()],
+        "day" | "note" if target.starts_with("delivery.") => Vec::new(),
+        field => vec![field.to_owned()],
+    }
 }
 
 pub async fn load_submission(db: &Db, place: &Place, id: &str, trash: bool, lock: bool) -> Result<Option<SubmissionRow>, Error> {
@@ -405,24 +421,26 @@ pub fn form_undo_targets(platform: &Platform) -> Vec<(&'static str, Arc<dyn Reco
 const ANSWERS_ENTRY: &str = "form";
 
 pub async fn answers_timeline(ctx: &Ctx, place: &Place, subject: &TimelineSubject) -> Result<Vec<TimelineEntry>, Error> {
-    if subject.record.kind != "contact" || !subject.types.iter().any(|t| t == ANSWERS_ENTRY) || !may_do(ctx, place, MODULE, RoleAction::View).await? {
+    if subject.record.kind != "contact" || !subject.types.iter().any(|t| t == ANSWERS_ENTRY) {
         return Ok(Vec::new());
     }
     let found = rows(
         db_of(ctx)?,
-        "SELECT s.id, f.project_id, f.name, s.updated_at AS finished_at FROM sites_submissions s
+        "SELECT s.id, s.unused, f.project_id, f.name, s.updated_at AS finished_at FROM sites_submissions s
        JOIN sites_forms f ON f.sub_account_id = s.sub_account_id AND f.account_id = s.account_id AND f.id = s.form_id
-       JOIN sites_projects p ON p.sub_account_id = f.sub_account_id AND p.account_id = f.account_id AND p.id = f.project_id
       WHERE s.sub_account_id = $1 AND s.account_id = $2 AND s.contact_id = $3 AND s.status = 'finished' AND s.deleted_at IS NULL
-        AND p.deleted_at IS NULL AND p.purged_at IS NULL
       ORDER BY s.updated_at DESC, s.id DESC LIMIT 200",
         params![&place.sub_account_id, &place.account_id, &subject.record.id],
     )
     .await?;
+    let name_hidden = ctx.visibility.hidden_fields.iter().any(|f| matches!(f.as_str(), "name" | "firstName" | "lastName"));
     Ok(found
         .iter()
         .map(|s| {
-            let summary = madops_base::shared::js::slice(&format!("Submitted {}", s.string("name")), 0, Some(140));
+            let unused = s.value("unused");
+            let other = unused.as_array().into_iter().flatten().filter_map(|u| u["reason"].as_str()).find(|r| !name_hidden && r.starts_with(crate::tools::submit::OTHER_NAME));
+            let form = madops_base::shared::js::slice(&format!("Submitted {}", s.string("name")), 0, Some(140));
+            let summary = other.map_or_else(|| form.clone(), |other| format!("{form}. {other}"));
             TimelineEntry { id: format!("{ANSWERS_ENTRY}:{}:{}", s.string("project_id"), s.string("id")), type_: ANSWERS_ENTRY.to_owned(), at: s.string("finished_at"), ref_id: Some(s.string("id")), field: None, summary }
         })
         .collect())

@@ -20,9 +20,10 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::marketing::common::instant;
-use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_collapse, js_number_value, js_slice, js_trim, load_row, log_change, number, obj, principal_of, rows_of, str_list, text, utf16_len};
-use crate::reputation::common::{DRAFT, MANUAL, Sites, ai_draft_estimate, label_of, not_spam_sql, sites_of};
+use crate::objects::{ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, js_trim, load_row, log_change, number, obj, principal_of, rows_of, str_list, text, utf16_len};
+use crate::reputation::common::{DRAFT, MANUAL, Sites, ai_draft_estimate, not_spam_sql, review_label, reviews_read, sites_of};
 use crate::reputation::testimonials::{TestimonialFiles, approved_videos, files_of};
+use madops_base::record::place_params;
 
 pub static WIDGET: ObjectKind = ObjectKind {
     stamped: true,
@@ -37,7 +38,6 @@ pub const WIDGET_TOKEN: &str = "marketing.review-widget";
 const SUMMARY_REVIEWS: i64 = 100;
 const SUMMARY_CHARS: usize = 2_000;
 const THEME: &str = "brands.theme.get";
-pub const LAYOUTS: [&str; 7] = ["list", "grid", "masonry", "carousel", "slider", "badge", "classic"];
 pub const COLOR_KEYS: [&str; 13] = ["widgetPrimary", "widgetSecondary", "widgetBackground", "reviewPrimary", "reviewSecondary", "reviewBackground", "star", "border", "aiSummary", "button", "buttonText", "avatarBackground", "avatarText"];
 pub const FONTS: [&str; 6] = ["system", "page", "sans", "serif", "rounded", "mono"];
 static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#[0-9a-fA-F]{6}$").expect("a fixed pattern"));
@@ -218,11 +218,8 @@ fn origin_of(host: &str) -> String {
 }
 
 async fn host_of(ctx: &Ctx) -> Result<String, Error> {
-    let host = match ctx.tools().call(THEME, json!({})).await? {
-        CallResult::Ok { data, .. } => data.get("appHost").and_then(Value::as_str).filter(|h| !h.is_empty()).map(str::to_owned),
-        CallResult::Err(_) => None,
-    };
-    Ok(host.unwrap_or_else(|| "widgets.invalid".into()))
+    let theme = ctx.tools().call(THEME, json!({})).await?.answered()?;
+    Ok(theme.and_then(|data| data["appHost"].as_str().filter(|h| !h.is_empty()).map(str::to_owned)).unwrap_or_else(|| "widgets.invalid".into()))
 }
 
 fn attr(text: &str) -> String {
@@ -262,10 +259,6 @@ async fn widget_out(ctx: &Ctx, row: &Row) -> Result<Value, Error> {
         "createdAt": iso_or_null(field(row, "created_at")).unwrap_or_else(epoch),
         "updatedAt": iso_or_null(field(row, "updated_at")).unwrap_or_else(epoch),
     }))
-}
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
 }
 
 async fn live_widget(db: &Db, place: &Place, id: &str, lock: bool) -> Result<Row, Error> {
@@ -367,7 +360,7 @@ async fn shown_of(ctx: &Ctx, db: &Db, place: &Place, files: &TestimonialFiles, s
         params.push(Param::from_value(&s.min_rating));
         params.push(Param::from_value(&s.max_reviews));
         let empty = if s.design["excludeEmpty"] == json!(true) { "AND btrim(body) <> ''" } else { "" };
-        rows_of(&db.query(&format!("SELECT id, rating, body, author, site, left_at FROM reviews WHERE {} AND rating >= $5 {empty} ORDER BY left_at DESC, id DESC LIMIT $6", live()), &params).await?)
+        rows_of(&db.query(&format!("SELECT id, rating, body, author, site, platform, left_at FROM reviews WHERE {} AND rating >= $5 {empty} ORDER BY left_at DESC, id DESC LIMIT $6", live()), &params).await?)
     };
     let (brand_name, review_page) = brand_of(ctx, db, place).await?;
     let average = totals.as_ref().map_or(Value::Null, |t| match field(t, "average") {
@@ -378,14 +371,13 @@ async fn shown_of(ctx: &Ctx, db: &Db, place: &Place, files: &TestimonialFiles, s
     let reviews: Vec<Value> = shown
         .iter()
         .map(|r| {
-            let site = z::value_string(field(r, "site"));
             json!({
                 "id": id_of(r),
                 "rating": js_number_value(number(field(r, "rating"))),
                 "body": field(r, "body"),
                 "author": field(r, "author"),
-                "site": site,
-                "siteLabel": label_of(sites, &site),
+                "site": field(r, "site"),
+                "siteLabel": review_label(sites, r),
                 "leftAt": iso_or_null(field(r, "left_at")),
             })
         })
@@ -405,9 +397,9 @@ async fn shown_of(ctx: &Ctx, db: &Db, place: &Place, files: &TestimonialFiles, s
 
 fn summary_ask(kind: &str) -> &'static str {
     match kind {
-        "detailed" => "Write one fuller paragraph of five to seven sentences on what customers say in these reviews: what they praise most, what they complain about, and how they feel overall.",
-        "action-points" => "List three to five points the business could act on from what customers say in these reviews, one a line, each starting with '- '. Keep each point short.",
-        _ => "Sum up what customers say in these reviews in two or three short sentences.",
+        "detailed" => "one full paragraph of five to seven sentences on what they praise most, what they complain about and how they feel overall",
+        "action-points" => "three to five short points the business could act on, one a line, each starting with '- '",
+        _ => "two or three short sentences",
     }
 }
 
@@ -469,7 +461,7 @@ async fn review_widgets_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .map(crate::objects::row_of);
     let defaults = others.as_ref().map_or(0.0, |o| number(field(o, "defaults")));
     let is_default = input.get("isDefault").and_then(Value::as_bool).unwrap_or(defaults == 0.0);
-    let slug = add_public_token(db, &NewPublicToken { kind: WIDGET_TOKEN.into(), value: None, expires_at: None, uuid: false }).await?;
+    let slug = add_public_token(db, &NewPublicToken { kind: WIDGET_TOKEN.into(), value: None, expires_at: None, plain: true }).await?;
     let id = madops_base::ids::new_id();
     if is_default {
         drop_other_defaults(&ctx, db, &place, &id).await?;
@@ -656,15 +648,10 @@ async fn summary_refresh(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if reviews.is_empty() {
         return Err(invalid("id", "The widget covers no reviews with words yet, so there is nothing to sum up.").into());
     }
-    let lines: Vec<String> = reviews
-        .iter()
-        .map(|r| format!("{}/5: {}", madops_base::json::stringify(&js_number_value(number(field(r, "rating")))), js_trim(&js_collapse(&z::value_string(field(r, "body"))))))
-        .collect();
-    let words = js_slice(&lines.join("\n"), 0, Some(20_000));
     let kind = z::value_string(&design_of(field(&before, "design"))["summaryType"]);
-    let reviews_text = format!("What customers say in their reviews, one review a line with its rating out of 5:\n{words}");
-    let ask = if kind == "short" { json!({ "action": "summarise", "text": reviews_text }) } else { json!({ "action": "draft", "brief": format!("{}\n\n{reviews_text}", summary_ask(&kind)) }) };
-    let summary = match ctx.tools().call(DRAFT, ask).await? {
+    let system = format!("You sum up what customers say in a business's reviews, for its website: {}. Write in the language most of the reviews are in, as plain text.", summary_ask(&kind));
+    let brief = format!("The reviews, newest first:\n{}", reviews_read(&reviews).join("\n"));
+    let summary = match ctx.tools().call(DRAFT, json!({ "action": "draft", "system": system, "brief": brief })).await? {
         CallResult::Ok { data, .. } => js_slice(&js_trim(data["suggestion"].as_str().unwrap_or("")), 0, Some(SUMMARY_CHARS)),
         CallResult::Err(error) => return Err(error.into()),
     };
@@ -674,7 +661,6 @@ async fn summary_refresh(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn widget_tools() -> Vec<Tool> {
     vec![
-        // review-widgets.create
         record_tool(Tool {
             name: "review-widgets.create",
             title: "Build a review widget",
@@ -690,7 +676,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_create),
             ..Tool::default()
         }),
-        // review-widgets.update
         record_tool(Tool {
             name: "review-widgets.update",
             title: "Change or publish a review widget",
@@ -706,7 +691,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_update),
             ..Tool::default()
         }),
-        // review-widgets.delete
         record_tool(Tool {
             name: "review-widgets.delete",
             title: "Delete a review widget",
@@ -722,7 +706,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_delete),
             ..Tool::default()
         }),
-        // review-widgets.get
         record_tool(Tool {
             name: "review-widgets.get",
             title: "Read a review widget",
@@ -738,7 +721,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_get),
             ..Tool::default()
         }),
-        // review-widgets.list
         record_tool(Tool {
             name: "review-widgets.list",
             title: "List review widgets",
@@ -754,7 +736,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_list),
             ..Tool::default()
         }),
-        // review-widgets.templates.list
         record_tool(Tool {
             name: "review-widgets.templates.list",
             title: "List review widget templates",
@@ -770,7 +751,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(templates_list),
             ..Tool::default()
         }),
-        // review-widgets.show
         record_tool(Tool {
             name: "review-widgets.show",
             title: "Show a review widget",
@@ -788,7 +768,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_show),
             ..Tool::default()
         }),
-        // review-widgets.embed
         record_tool(Tool {
             name: "review-widgets.embed",
             title: "A published review widget's embed",
@@ -805,7 +784,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_embed),
             ..Tool::default()
         }),
-        // review-widgets.preview
         record_tool(Tool {
             name: "review-widgets.preview",
             title: "Preview a review widget",
@@ -821,7 +799,6 @@ pub fn widget_tools() -> Vec<Tool> {
             handler: handler(review_widgets_preview),
             ..Tool::default()
         }),
-        // review-widgets.summary.refresh
         record_tool(Tool {
             name: "review-widgets.summary.refresh",
             title: "Write a review widget's AI summary",

@@ -10,7 +10,7 @@ use madops_base::error::{Error, ErrorCode};
 use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::json::iso_ms;
 use madops_base::kit::reader_as;
-use madops_base::record::{Place, kinds_hidden_from, kinds_narrow, not_found, unseen_ids, unseen_objects};
+use madops_base::record::{Place, RecordInfo, SharedState, db_of, kinds_hidden_from, kinds_narrow, not_found, seen_ids, unseen_ids, unseen_objects};
 use madops_base::seams::live::{LIVE_TOKEN_SECONDS, LiveChange, LiveTokensFor, OwnFeedChanges, OwnFeeds, PlaceChanges, live_feed, live_tokens, own_feed};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
 use madops_base::tool::{ActionClass, Permission, RoleAction, Surface, Tool, ToolScope, handler};
@@ -99,6 +99,25 @@ fn change_of(value: &Value) -> (String, String) {
     (text("kind"), text("id"))
 }
 
+async fn as_before(db: &Db, place: &Place, changes: &[Value]) -> Result<Vec<RecordInfo>, Error> {
+    let found = db
+        .query(
+            "SELECT l.record_kind, l.record_id, l.before FROM jsonb_to_recordset($3::jsonb) AS x(kind text, id uuid, version bigint, since bigint)
+         JOIN activity_log_lines l ON l.account_id = $2 AND l.sub_account_id = $1 AND l.record_kind = x.kind AND l.record_id = x.id
+          AND l.version_after BETWEEN coalesce(x.since, x.version) AND x.version
+        WHERE jsonb_typeof(l.before->'followerIds') = 'array'",
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::json(&Value::Array(changes.to_vec()))],
+        )
+        .await?;
+    Ok(found
+        .iter()
+        .map(|row| {
+            let was = SharedState::from_json(&row.value("before"));
+            RecordInfo { id: row.string("record_id"), kind: row.string("record_kind"), owner_id: was.owner_id, follower_ids: was.follower_ids, ..RecordInfo::default() }
+        })
+        .collect())
+}
+
 async fn narrow(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Some(sub) = ctx.tenant.sub_account_id.clone() else { return Err(not_found().into()) };
     let place = Place { sub_account_id: sub, account_id: ctx.tenant.account_id.clone() };
@@ -107,9 +126,19 @@ async fn narrow(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ids: Vec<String> = changes.iter().map(|c| change_of(c).1).collect();
     let kinds: Vec<String> = changes.iter().map(|c| change_of(c).0).collect();
     let mut feeds: Vec<Value> = Vec::new();
+    let mut before: Option<Vec<RecordInfo>> = None;
     for user_id in users {
         let Some(reader) = reader_as(&ctx, Principal::new(PrincipalKind::User, user_id.clone()), LIVE_TOKEN).await? else { continue };
         let mut hidden = unseen_ids(&reader, &place, &ids).await?;
+        let mut lost = IndexSet::new();
+        if !hidden.is_empty() {
+            if before.is_none() {
+                before = Some(as_before(db_of(&ctx)?, &place, &changes).await?);
+            }
+            let were: Vec<RecordInfo> = before.iter().flatten().filter(|was| hidden.contains(&was.id)).cloned().collect();
+            let seen = seen_ids(&reader, &place, &were).await?;
+            lost.extend(were.into_iter().filter(|was| seen.contains(&was.id)).map(|was| (was.kind, was.id)));
+        }
         let objects: Vec<(String, String)> = changes.iter().map(change_of).filter(|(_, id)| !hidden.contains(id)).collect();
         for id in unseen_objects(&reader, Some(&place), &objects).await? {
             hidden.insert(id);
@@ -117,11 +146,17 @@ async fn narrow(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let quiet = kinds_hidden_from(&reader.visibility, &kinds);
         let told: Vec<Value> = changes
             .iter()
-            .filter(|c| {
+            .filter_map(|c| {
                 let (kind, id) = change_of(c);
-                !hidden.contains(&id) && !quiet.contains(&kind)
+                if quiet.contains(&kind) {
+                    return None;
+                }
+                if !hidden.contains(&id) {
+                    return Some(json!({ "kind": kind, "id": id, "version": c["version"], "tombstone": c["tombstone"] }));
+                }
+                let gone = json!({ "kind": kind, "id": id, "version": 0, "tombstone": true });
+                lost.contains(&(kind, id)).then_some(gone)
             })
-            .cloned()
             .collect();
         feeds.push(json!({ "userId": user_id, "changes": told }));
     }
@@ -188,8 +223,8 @@ pub fn own_feeds_of(platform: Platform, on_error: Arc<dyn Fn(&Error) + Send + Sy
     })
 }
 
-fn change() -> z::Schema {
-    z::object([("kind", z::string().min(1).max(200)), ("id", z::string().min(1).max(200)), ("version", z::number().int().min(0)), ("tombstone", z::boolean())])
+fn change() -> [(&'static str, z::Schema); 4] {
+    [("kind", z::string().min(1).max(200)), ("id", z::string().min(1).max(200)), ("version", z::number().int().min(0)), ("tombstone", z::boolean())]
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -206,6 +241,7 @@ pub fn tools() -> Vec<Tool> {
             scope: ToolScope::SubAccount,
             principals: PEOPLE.to_vec(),
             permission: Permission { module: "contacts", action: RoleAction::View },
+            any_role: true,
             examples: vec![json!({})],
             handler: handler(token),
             ..defaults()
@@ -213,9 +249,9 @@ pub fn tools() -> Vec<Tool> {
         platform_tool(Tool {
             name: LIVE_NARROW,
             title: "Narrow a live notice to each follower's own feed",
-            description: "For the live updates relay only: of a Sub-account's changes in one batch, those each named User following a feed of their own may be told of, as their read would show it now: never a Record their Role keeps from them, nor an object its kind's own rule hides. A User who may no longer follow the feed gets nothing.",
-            input: z::object([("userIds", z::array(id()).min(1).max(200)), ("changes", z::array(change()).min(1).max(1000))]),
-            output: z::object([("feeds", z::array(z::object([("userId", id()), ("changes", z::array(change()))])))]),
+            description: "For the live updates relay only: of a Sub-account's changes in one batch, those each named User following a feed of their own may be told of, as their read would show it now: never a Record their Role keeps from them, nor an object its kind's own rule hides. Someone who loses sight of a Record by one of these changes gets its kind and id as gone, and nothing about it. A User who may no longer follow the feed gets nothing.",
+            input: z::object([("userIds", z::array(id()).min(1).max(200)), ("changes", z::array(z::object(change().into_iter().chain([("since", z::number().int().min(0).optional())]))).min(1).max(1000))]),
+            output: z::object([("feeds", z::array(z::object([("userId", id()), ("changes", z::array(z::object(change())))])))]),
             tables: vec![],
             action_class: ActionClass::Read,
             scope: ToolScope::SubAccount,

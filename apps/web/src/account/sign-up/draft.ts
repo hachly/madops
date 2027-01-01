@@ -94,7 +94,11 @@ const local = () => window.localStorage;
 const session = () => window.sessionStorage;
 
 export function readDraft(): Draft | null {
-  const draft = read<Draft>(local, DRAFT_KEY);
+  const draft = read<Draft & { cameFrom?: unknown }>(local, DRAFT_KEY);
+  if (draft?.cameFrom !== undefined) {
+    delete draft.cameFrom;
+    write(local, DRAFT_KEY, draft);
+  }
   return draft !== null && typeof draft.at === 'number' && Date.now() - draft.at < DRAFT_KEPT_MS ? draft : null;
 }
 
@@ -114,7 +118,7 @@ export function forgetAll(): void {
 }
 
 const MAIL_APPS: readonly { app: string; url: (email: string) => string; domains: readonly string[] }[] = [
-  { app: 'Gmail', url: (email) => `https://mail.google.com/mail/u/${encodeURIComponent(email)}/#search/${encodeURIComponent('sign-up code')}`, domains: ['gmail.com', 'googlemail.com'] },
+  { app: 'Gmail', url: (email) => `https://mail.google.com/mail/u/${encodeURIComponent(email)}/#inbox`, domains: ['gmail.com', 'googlemail.com'] },
   { app: 'Outlook', url: () => 'https://outlook.live.com/mail/0/inbox', domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com'] },
   { app: 'Yahoo Mail', url: () => 'https://mail.yahoo.com', domains: ['yahoo.com', 'ymail.com'] },
   { app: 'iCloud Mail', url: () => 'https://www.icloud.com/mail', domains: ['icloud.com', 'me.com', 'mac.com'] },

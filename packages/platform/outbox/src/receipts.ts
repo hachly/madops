@@ -68,12 +68,3 @@ export function pruneOutbox(db: ClientBase | Pool, olderThanMs: number = OUTBOX_
   return pruneUnder(db, RETENTION_KEYS.outbox, 'outbox_events', 'created_at', olderThanMs);
 }
 
-export async function withinRetention<T extends Pick<OutboxEvent, 'createdAt'>>(db: ClientBase | Pool, events: readonly T[], retentionMs: number = OUTBOX_RETENTION_MS): Promise<T[]> {
-  if (events.length === 0) return [];
-  const { rows } = await db.query<{ n: number }>(
-    `SELECT t.n::int AS n FROM unnest($1::timestamptz[]) WITH ORDINALITY AS t(at, n) WHERE t.at >= now() - make_interval(secs => $2::float8 / 1000)`,
-    [events.map((event) => new Date(event.createdAt)), retentionMs],
-  );
-  const kept = new Set(rows.map((row) => row.n - 1));
-  return events.filter((_, n) => kept.has(n));
-}

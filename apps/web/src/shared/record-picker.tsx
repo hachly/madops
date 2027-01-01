@@ -6,7 +6,8 @@ import { Combobox, type ComboboxOption } from '@mados/ui';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useNamedToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
-import { searchFilter, useSearchQuery } from './list-search.ts';
+import { searchFilter } from './list-search.ts';
+import { MoreToFind, usePickerSearch } from './listed-picker.tsx';
 import type { RecordKindConfig, RecordRow } from '../records/types.ts';
 
 export interface RecordPickerProps {
@@ -21,30 +22,28 @@ export interface RecordPickerProps {
   id?: string;
   placeholder?: string;
   footer?: ReactNode;
+  first?: ComboboxOption | null;
 }
 
 const PAGE = 20;
 
-export function RecordPicker({ kind, value, onChange, label, valueLabel, hint, clearable = false, disabled, id, placeholder, footer }: RecordPickerProps) {
+export function RecordPicker({ kind, value, onChange, label, valueLabel, hint, clearable = false, disabled, id, placeholder, footer, first }: RecordPickerProps) {
   const { t } = useApp();
-  const [opened, setOpened] = useState(false);
+  const search = usePickerSearch();
   const [picked, setPicked] = useState<ComboboxOption>();
-  const [query, setQuery] = useState('');
-  const { query: debounced, update } = useSearchQuery();
-  const filter = searchFilter(kind, debounced);
-  const found = useNamedToolQuery<Record<string, unknown>>(kind.tools.list, opened ? { ...kind.scope, limit: PAGE, ...(filter ? { filter } : {}) } : null);
+  const filter = searchFilter(search.query);
+  const found = useNamedToolQuery<Record<string, unknown>>(kind.tools.list, search.opened ? { ...kind.scope, limit: PAGE, ...(filter ? { filter } : {}) } : null);
   const rows = useMemo(() => {
     const list = found.data?.[kind.rowsKey];
     return Array.isArray(list) ? (list as RecordRow[]) : [];
   }, [found.data, kind.rowsKey]);
-  const options = useMemo<ComboboxOption[]>(
-    () =>
-      rows.map((row) => {
-        const extra = hint?.(row);
-        return { id: row.id, label: kind.name(row) || t('shared.record.unnamed'), ...(extra ? { hint: extra } : {}) };
-      }),
-    [rows, kind, hint, t],
-  );
+  const options = useMemo<ComboboxOption[]>(() => {
+    const list = rows.map((row) => {
+      const extra = kind.about?.(row) || hint?.(row);
+      return { id: row.id, label: kind.name(row) || t('shared.record.unnamed'), ...(extra ? { hint: extra } : {}) };
+    });
+    return first && !filter ? [first, ...list.filter((o) => o.id !== first.id)] : list;
+  }, [rows, kind, hint, t, first, filter]);
   const listed = options.find((o) => o.id === value)?.label;
   const own = useNamedToolQuery<RecordRow>(kind.tools.get, value !== null && listed === undefined && valueLabel === undefined ? { id: value } : null);
   const ownName = own.data ? kind.name(own.data) || t('shared.record.unnamed') : undefined;
@@ -53,20 +52,15 @@ export function RecordPicker({ kind, value, onChange, label, valueLabel, hint, c
   return (
     <Combobox
       {...(id ? { id } : {})}
+      {...search.bind}
       options={options}
-      footer={footer}
-      onOpen={() => setOpened(true)}
-      onClose={() => setOpened(false)}
+      footer={footer ?? (found.data?.['cursor'] ? <MoreToFind /> : undefined)}
       value={value}
       onValueChange={(next) => {
         setPicked(options.find((option) => option.id === next));
         onChange(next, rows.find((r) => r.id === next) ?? null);
       }}
-      onQueryChange={(text) => {
-        setQuery(text);
-        update(text);
-      }}
-      loading={found.loading || query !== debounced}
+      loading={found.loading || search.typing}
       {...(chosen ? { valueLabel: chosen } : {})}
       {...(disabled !== undefined ? { disabled } : {})}
       text={{

@@ -42,14 +42,6 @@ export default defineHarnessModule({
       return { webinarId, sessionId };
     };
     const pages = new Map<string, string>();
-    const studioRun = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>): Promise<{ projectId: string; runId: string }> => {
-      const project = await call('sites.projects.create', { type: 'website', name: `Harbour Lane Dental ${Date.now().toString(36)}` });
-      const pageId = (project['pages'] as { id: string }[] | undefined)?.[0]?.id;
-      const asked = await call('sites.studio.ask', { projectId: project['id'], pageId, version: project['version'], request: 'Build the home page for Harbour Lane Dental, a family dentist' });
-      const run = asked['run'] as { id?: string } | null;
-      if (!run?.id) throw new Error(`the ask did not go on as a run: ${JSON.stringify(asked)}`);
-      return { projectId: String(project['id']), runId: run.id };
-    };
     const website = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>): Promise<{ projectId: string; pageId: string }> => {
       const made = await call('sites.projects.create', { type: 'website', name: `Maker site ${randomUUID().slice(0, 8)}` });
       const projectId = String(made['id']);
@@ -127,16 +119,6 @@ export default defineHarnessModule({
           given.ai.answer([markup, markup]);
           return { projectId: project['id'], pageId, type: 'FAQPage' };
         },
-        'sites.studio.ask': async ({ call, fakes: given }) => {
-          const project = await call('sites.projects.create', { type: 'website', name: `Harbor Bakery ${Date.now().toString(36)}` });
-          const pageId = (project['pages'] as { id: string }[] | undefined)?.[0]?.id;
-          if (pageId === undefined) throw new Error(`the new website has no page: ${JSON.stringify(project)}`);
-          await harness().as('Owner of Harbor', { subAccount: null }).driver('rest').call('wallet.topups.create', { amount: { amountMicros: 1_000_000_000, currency: 'USD' } });
-          const section = { type: 'section', props: {}, children: [{ type: 'heading', props: { text: 'Open on Saturdays' } }] };
-          const answer = { text: JSON.stringify({ reply: 'Added a section saying you open on Saturdays.', question: null, missing: [], edits: [{ op: 'insert', node: JSON.stringify(section) }] }) };
-          given.ai.answer([answer]);
-          return { projectId: project['id'], pageId, version: project['version'], request: 'Add a section saying we are open on Saturdays', picked: ['0'] };
-        },
         'sites.work.edit': () => Promise.resolve({
           operations: [{ op: 'append', target: 'page', value: { type: 'heading', props: { text: 'Open on Saturdays' } } }],
         }),
@@ -145,6 +127,7 @@ export default defineHarnessModule({
           expectedVersion: (await call('sites.canvas.read', { projectId: input['projectId'], pageId: input['pageId'] }))['revision'],
           operations: [{ op: 'append', target: 'page', value: { type: 'heading', props: { text: 'Open on Saturdays' } } }],
         }),
+        'sites.files.write': async ({ call, input }) => ({ expectedVersion: (await call('sites.files.read', { projectId: input['projectId'] }))['version'] }),
         'sites.comments.write': async ({ call, input }) => {
           const scope = { projectId: input['projectId'], pageId: input['pageId'] };
           const canvas = await call('sites.canvas.read', scope);
@@ -161,8 +144,6 @@ export default defineHarnessModule({
           await call('sites.work.check', { ...work, expectedRevision: 1 });
           return {};
         },
-        'sites.studio.runs.get': async ({ call }) => studioRun(call),
-        'sites.studio.runs.discard': async ({ call }) => studioRun(call),
         'sites.store.update': async ({ call }) => {
           const product = await call('payments.products.create', { name: `Maker product ${randomUUID().slice(0, 8)}`, prices: [{ amount: { amountMicros: 12_000_000, currency: 'USD' } }] });
           return { productIds: [String(product['id'])] };
@@ -174,6 +155,11 @@ export default defineHarnessModule({
         },
       },
       makers: {
+        'sites.store.checkouts:checkout': (context) => {
+          const open = harness().makers['payments.checkouts:checkout'];
+          if (!open) throw new Error('Payments declares no maker of a checkout');
+          return open(context);
+        },
         'sites.store:project': async ({ call }) => String((await call('sites.projects.create', { type: 'store', name: `Maker store ${randomUUID().slice(0, 8)}` }))['id']),
         'sites.blog:project': async ({ call }) => String((await call('sites.projects.create', { type: 'blog', name: `Maker blog ${randomUUID().slice(0, 8)}` }))['id']),
         'sites.domains:domain': async ({ call, fakes: f }) => {
@@ -257,6 +243,7 @@ export default defineHarnessModule({
         'sites.split-tests:project': async ({ call, made }) => livePages.get(String(made['pageId'])) ?? (await liveSite(call)).projectId,
         'sites.split-tests:page': async ({ call, made }) => livePages.get(String(made['projectId'])) ?? (await liveSite(call)).pageId,
         'sites.webinars.sessions:webinar': async ({ call }) => (await webinar(call)).webinarId,
+        'sites.webinars.replay:webinar': async ({ call }) => (await webinar(call)).webinarId,
         'sites.webinars.live:webinar': async ({ call, made }) => webinars.get(String(made['sessionId'])) ?? (await webinar(call)).webinarId,
         'sites.webinars.live:session': async ({ call, made }) => webinars.get(String(made['webinarId'])) ?? (await webinar(call)).sessionId,
         'sites.submissions.payment:submission': async ({ call, subAccountId, made }) => pairs.get(String(made['checkoutId'])) ?? (await waiting(call, subAccountId)).id,

@@ -2,7 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: d636cb88dbc30b73ad81cf7074f2b93d9fcc63e5
 DELETE FROM tenancy.move_rules WHERE relation IN ('public.tool_inbound_requests', 'public.tool_inbound_events');
 DROP TABLE IF EXISTS tool_inbound_events;
 DROP TABLE IF EXISTS tool_inbound_requests;

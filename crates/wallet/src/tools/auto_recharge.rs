@@ -17,7 +17,7 @@ use madops_base::tool::{ActionClass, RoleAction};
 use serde_json::{Map, json};
 
 use super::common::{USD, m_of, migrator, say, sub_name, text_of, utc_month};
-use super::topups::{ASKED_FROM, Charged, ClaimInput, Limit, NO_CARD, NO_PAYMENT_ACCOUNT, TOPUP_COLUMNS, TopUpRow, charge_client_top_up, charge_top_up, claim_in, client_top_up_limit, top_up_row};
+use super::topups::{ASKED_FROM, Charged, ClaimInput, NEVER_TAKEN, NO_CARD, NO_PAYMENT_ACCOUNT, TOPUP_COLUMNS, TopUpRow, charge_client_top_up, charge_top_up, claim_in, client_top_up_limit, own_limit, top_up_row};
 use super::views::{Stopped, auto_recharge_id, billing_card_version, stop_ended};
 use crate::close::Actor;
 use crate::db::{Pool, R, Tx, at, with_tx};
@@ -103,7 +103,6 @@ pub(crate) async fn wallet_words(tx: &Tx, t: &Target) -> R<(String, String)> {
         }
     }
 }
-
 
 async fn declined_notice(tx: &Tx, t: &Target, row: &TopUpRow, no_card: bool, reason: &str) -> R<Notice> {
     let (whose, what) = wallet_words(tx, t).await?;
@@ -335,7 +334,7 @@ impl AutoRecharger {
                     by_hand: false,
                     another: false,
                 };
-                claim_in(tx, deps, &o, &Limit { most: deps.limits().top_up_daily, what: "This Account's top-up limit".to_owned(), currency: USD.to_owned() }).await
+                claim_in(tx, deps, &o, &own_limit(deps, account_id).await?).await
             }
             Some(s) => {
                 let o = ClaimInput {
@@ -386,6 +385,9 @@ impl AutoRecharger {
         };
         self.retries().remove(&row.id);
         let Charged::Refused(refused) = out else { return Ok(()) };
+        if refused.code == NEVER_TAKEN {
+            return Ok(());
+        }
         let no_card = refused.code == NO_CARD || refused.code == NO_PAYMENT_ACCOUNT;
         let why = if no_card { "no_card" } else { "declined" };
         let said = match &t.sub_account_id {
@@ -399,10 +401,10 @@ impl AutoRecharger {
             Some(s) => {
                 let name = sub_name(&pool, s).await?;
                 if no_card {
-                    format!("Automatic top-up of {name}'s Sub-account Wallet did not run: {} Nothing was charged. It starts again as soon as a card is added (wallet.billing-card.set).", refused.reason)
+                    format!("Automatic top-up of {name}'s Sub-account Wallet did not run: {} Nothing was charged. It starts again as soon as a card is added.", refused.reason)
                 } else {
                     format!(
-                        "Automatic top-up of {name}'s Sub-account Wallet stopped: the card was declined ({}). Nothing was charged. It starts again as soon as the card is replaced (wallet.billing-card.set).",
+                        "Automatic top-up of {name}'s Sub-account Wallet stopped: the card was declined ({}). Nothing was charged. It starts again as soon as the card is replaced.",
                         refused.reason
                     )
                 }

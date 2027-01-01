@@ -83,7 +83,7 @@ pub struct Searched<'s> {
     pub fields: [&'s str; 3],
 }
 
-pub fn search_by<'a, T: ?Sized>(items: &[&'a T], query: &str, limit: f64, of: impl Fn(&'a T) -> Searched<'a>) -> Vec<&'a T> {
+fn scored_by<'a, T: ?Sized>(items: &[&'a T], query: &str, of: impl Fn(&'a T) -> Searched<'a>) -> Vec<(&'a T, &'a str, f64)> {
     let wanted = wanted_of(query);
     let asked = phrase(query);
     if wanted.is_empty() && asked.is_empty() {
@@ -98,7 +98,7 @@ pub fn search_by<'a, T: ?Sized>(items: &[&'a T], query: &str, limit: f64, of: im
             ((indexed.len() + 1) as f64 / (holding + 1) as f64).ln() + 0.1
         })
         .collect();
-    let mut scored: Vec<(&'a T, &str, f64)> = items
+    items
         .iter()
         .zip(&read)
         .zip(&indexed)
@@ -112,8 +112,10 @@ pub fn search_by<'a, T: ?Sized>(items: &[&'a T], query: &str, limit: f64, of: im
             (*item, it.name, score)
         })
         .filter(|(_, _, score)| *score > 0.0)
-        .collect();
-    scored.sort_by(|(_, a, x), (_, b, y)| y.partial_cmp(x).unwrap_or(Ordering::Equal).then_with(|| name_order(a, b)));
+        .collect()
+}
+
+fn first<'a, T: ?Sized>(scored: Vec<(&'a T, &'a str, f64)>, limit: f64) -> Vec<&'a T> {
     if limit.is_nan() {
         return Vec::new();
     }
@@ -121,6 +123,33 @@ pub fn search_by<'a, T: ?Sized>(items: &[&'a T], query: &str, limit: f64, of: im
     scored.into_iter().take(keep).map(|(item, _, _)| item).collect()
 }
 
+fn best_first(x: f64, y: f64) -> Ordering {
+    y.partial_cmp(&x).unwrap_or(Ordering::Equal)
+}
+
+pub fn search_by<'a, T: ?Sized>(items: &[&'a T], query: &str, limit: f64, of: impl Fn(&'a T) -> Searched<'a>) -> Vec<&'a T> {
+    let mut scored = scored_by(items, query, of);
+    scored.sort_by(|(_, a, x), (_, b, y)| best_first(*x, *y).then_with(|| name_order(a, b)));
+    first(scored, limit)
+}
+
+fn searched(tool: &Tool) -> Searched<'_> {
+    Searched { name: tool.name, phrases: &tool.asked_as, fields: [tool.name, tool.title, tool.description] }
+}
+
 pub fn search_tools<'a>(tools: &[&'a Tool], query: &str, limit: f64) -> Vec<&'a Tool> {
-    search_by(tools, query, limit, |tool| Searched { name: tool.name, phrases: &tool.asked_as, fields: [tool.name, tool.title, tool.description] })
+    search_by(tools, query, limit, searched)
+}
+
+const COMMON_WEIGHT: f64 = 2.0;
+
+pub fn search_common_first<'a>(tools: &[&'a Tool], query: &str, limit: f64, common: &[&str]) -> Vec<&'a Tool> {
+    let mut scored = scored_by(tools, query, searched);
+    for (_, name, score) in &mut scored {
+        if common.contains(name) {
+            *score *= COMMON_WEIGHT;
+        }
+    }
+    scored.sort_by(|(_, a, x), (_, b, y)| best_first(*x, *y).then_with(|| a.len().cmp(&b.len())).then_with(|| name_order(a, b)));
+    first(scored, limit)
 }

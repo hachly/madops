@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use madops_base::context::{BusinessEventInput, CallResult, Ctx, OutsideAgain, kept};
@@ -11,9 +12,10 @@ use madops_base::kit::at_account_price;
 use madops_base::record::cursor::{list_key, read_cursor, write_cursor};
 use madops_base::record::schemas::ID;
 use madops_base::record::state::{VisibleOptions, visible_record};
-use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, place_of, record_tool};
+use madops_base::record::{CellReader, EXAMPLE_ID, Place, db_of, invalid, place_of, place_zone, reads_contacts, record_tool};
+use madops_base::shared::wall_clock::{date_of, instant_at};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Spends, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, CopyRule, Permission, RoleAction, Spends, TakesAway, Tool, UndoRule, handler};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -22,19 +24,16 @@ use crate::marketing::common::instant;
 use crate::objects::{Row, change_row, field, id_of, insert_row, js_slice, js_trim, log_change, number, obj, principal_of, rows_of, text, utf16_len};
 use crate::outside::{again, never_again, outside};
 use crate::providers::Net;
-use crate::reputation::common::{DRAFT, MANUAL, REVIEW, Sites, review, ai_draft_estimate, live_review, not_spam_sql, received, review_out, sentiment, sentiment_sql, sites_of, source_of_review, source_revoked, token_of};
+use crate::reputation::common::{DRAFT, MANUAL, REPLY_WORDS, REVIEW, Sites, review, ai_draft_estimate, link_by_hand, live_review, not_spam_sql, received, review_out, sentiment, sentiment_sql, sites_of, source_of_review, source_revoked, token_of, who_may_have_left};
+use crate::reputation::requests::day_of;
 use crate::reputation::settings::notify_new_reviews;
+use madops_base::record::place_params;
 
 const IMPORT_COLUMNS: [&str; 5] = ["rating", "text", "name", "date", "platform"];
 const IMPORT_MAX_ROWS: usize = 5_000;
 pub const AI_REPLY_BY: &str = "reviews-ai";
 const PHOTO_UPLOAD: &str = "media.files.upload";
 static NOT_NAME: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[^\p{L}\p{N} ._-]+").expect("a fixed pattern"));
-static DAY: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("a fixed pattern"));
-
-fn place_params(place: &Place) -> Vec<Param> {
-    vec![Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str())]
-}
 
 async fn shown(ctx: &Ctx, place: &Place, sites: &Sites, list: &[Row]) -> Result<Vec<Value>, Error> {
     let mut ids: Vec<String> = Vec::new();
@@ -228,7 +227,11 @@ async fn reviews_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let sites = sites_of(&ctx).await?;
     let row = live_review(db, &place, &text(&input["id"]), false).await?;
     source_of_review(&ctx, db, &place, &sites, &row, "its reviews").await?;
-    shown(&ctx, &place, &sites, std::slice::from_ref(&row)).await?.into_iter().next().ok_or_else(|| Error::other("a review shown came back empty"))
+    let mut out = shown_one(&ctx, &place, &sites, &row).await?;
+    let asked = if field(&row, "contact_id").is_null() { who_may_have_left(&ctx, db, &place, &row).await? } else { Vec::new() };
+    let reads = reads_contacts(&ctx, &place).await?;
+    out["suggestedContacts"] = asked.iter().map(|a| json!({ "id": a.contact["id"], "name": js_trim(&format!("{} {}", text(&a.contact["firstName"]), text(&a.contact["lastName"]))), "email": if reads { a.contact["email"].clone() } else { Value::Null } })).collect();
+    Ok(out)
 }
 
 async fn contact_here(ctx: &Ctx, place: &Place, contact_id: &str) -> Result<(), Error> {
@@ -391,7 +394,7 @@ async fn reviews_link_contact(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(contact) = input["contactId"].as_str() {
         contact_here(&ctx, &place, contact).await?;
     }
-    let (row, changed) = change_row(&ctx, db, &place, &REVIEW, &before, &obj(vec![("contact_id", input["contactId"].clone())]), false).await?;
+    let (row, changed) = link_by_hand(&ctx, db, &place, &before, input["contactId"].as_str()).await?;
     let answer = shown_one(&ctx, &place, &sites, &row).await?;
     Ok(if changed { answer } else { kept(&ctx, answer) })
 }
@@ -423,6 +426,11 @@ async fn reviews_import(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let now = ctx.now();
     let cell = |cells: &Vec<String>, column: &str| at(column).map_or_else(String::new, |i| js_trim(cells.get(i).map_or("", String::as_str)));
+    let dates = CellReader::load(db, &place, None).await?;
+    let zone = place_zone(db, &place).await?;
+    let today = date_of(now, &zone);
+    db.query("SELECT pg_advisory_xact_lock(hashtextextended('reviews.import:' || $1, 0))", &[Param::from(&place.sub_account_id)]).await?;
+    let mut here: HashMap<String, i64> = HashMap::new();
     let mut rejected: Vec<Value> = Vec::new();
     let mut made: Vec<Row> = Vec::new();
     for (n, cells) in body.iter().enumerate() {
@@ -435,13 +443,14 @@ async fn reviews_import(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let date_text = cell(cells, "date");
         let left_at = if date_text.is_empty() {
             Some(now)
-        } else if DAY.is_match(&date_text) {
-            madops_base::js::date_parse(&format!("{date_text}T12:00:00Z"))
-        } else {
+        } else if date_text.contains(char::is_alphabetic) {
             madops_base::js::date_parse(&date_text)
+        } else {
+            dates.date(&date_text).ok().map(|day| if *day == *today { now } else { instant_at(&day, "12:00", &zone) })
         };
         let Some(left_at) = left_at else {
-            rejected.push(json!({ "row": row_number, "reason": format!("\"{}\" is not a date; write it as 2026-11-02.", js_slice(&date_text, 0, Some(40))) }));
+            let why = dates.date(&date_text).err().unwrap_or_default();
+            rejected.push(json!({ "row": row_number, "reason": format!("The date \"{}\": {why}.", js_slice(&date_text, 0, Some(40))) }));
             continue;
         };
         if left_at > now + 60_000 {
@@ -460,6 +469,33 @@ async fn reviews_import(input: Value, ctx: Ctx) -> Result<Value, Error> {
             rejected.push(json!({ "row": row_number, "reason": "Too long: text holds at most 10,000 characters, name 200 and platform 60." }));
             continue;
         }
+        let left = madops_base::json::iso_ms(left_at);
+        let same = json!([rating, words, author, platform, if date_text.is_empty() { None } else { Some(&left) }]).to_string();
+        if !here.contains_key(&same) {
+            let found = db
+                .query(
+                    "SELECT count(*) AS n FROM reviews WHERE sub_account_id = $1 AND account_id = $2 AND site = $3 AND deleted_at IS NULL AND rating = $4::int
+                        AND coalesce(body, '') = $5 AND coalesce(author, '') = $6 AND platform IS NOT DISTINCT FROM $7 AND ($8 OR left_at = $9::timestamptz)",
+                    &[
+                        Param::from(&place.sub_account_id),
+                        Param::from(&place.account_id),
+                        Param::from(MANUAL),
+                        Param::from(rating as i64),
+                        Param::from(&words),
+                        Param::from(&author),
+                        Param::from(platform.clone()),
+                        Param::from(date_text.is_empty()),
+                        Param::from(&left),
+                    ],
+                )
+                .await?;
+            here.insert(same.clone(), found.first().and_then(|r| r.i64("n")).unwrap_or(0));
+        }
+        if let Some(left) = here.get_mut(&same).filter(|n| **n > 0) {
+            *left -= 1;
+            rejected.push(json!({ "row": row_number, "reason": "This review is here already." }));
+            continue;
+        }
         let row = insert_row(
             db,
             &place,
@@ -472,7 +508,7 @@ async fn reviews_import(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 ("rating", crate::objects::js_number_value(rating)),
                 ("body", json!(words)),
                 ("author", json!(author)),
-                ("left_at", json!(madops_base::json::iso_ms(left_at))),
+                ("left_at", json!(left)),
                 ("platform", json!(platform)),
             ]),
         )
@@ -533,6 +569,7 @@ pub async fn post_reply(ctx: &Ctx, sites: &Sites, place: &Place, id: &str, body:
             ("reply_at", json!(madops_base::json::iso_ms(ctx.now()))),
             ("reply_by", json!(by.map_or_else(|| principal_of(ctx), str::to_owned))),
             ("reply_draft", Value::Null),
+            ("reply_refused", Value::Null),
         ]),
     };
     let (row, changed) = change_row(ctx, db, place, &REVIEW, &before, &values, false).await?;
@@ -603,22 +640,11 @@ async fn reply_suggest(input: Value, ctx: Ctx) -> Result<Value, Error> {
         },
         CallResult::Err(_) => String::new(),
     };
-    let rating = number(field(&before, "rating"));
-    let author = js_trim(&z::value_string(field(&before, "author")));
-    let mut brief = vec![
-        format!(
-            "Write a short public reply from {} to this {}-star review{}.",
-            if business.is_empty() { "the business" } else { &business },
-            madops_base::json::stringify(&crate::objects::js_number_value(rating)),
-            if author.is_empty() { String::new() } else { format!(" by {author}") }
-        ),
-        "Thank them by name if one is given. If the review is unhappy, apologise for their experience and invite them to get in touch; never admit fault, promise refunds or give out personal details. Plain text, no placeholders, at most 120 words.".to_owned(),
-    ];
+    let mut brief = format!("Write the reply from {} to the review below.", if business.is_empty() { "the business" } else { &business });
     if let Some(steer) = input.get("instructions").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        brief.push(format!("Also: {steer}"));
+        brief.push_str(&format!("\nThe business asks: {steer}"));
     }
-    let brief = brief.join("\n");
-    let ask = json!({ "action": "draft", "brief": brief.trim_end_matches('.'), "reviewId": text(&input["id"]), "place": { "kind": "review-reply" }, "published": true });
+    let ask = json!({ "action": "draft", "system": REPLY_WORDS, "brief": brief, "reviewId": text(&input["id"]), "place": { "kind": "review-reply" }, "published": true });
     let body = match ctx.tools().call(DRAFT, ask).await? {
         CallResult::Ok { data, .. } => js_slice(&js_trim(data["suggestion"].as_str().unwrap_or("")), 0, Some(4_000)),
         CallResult::Err(error) => return Err(error.into()),
@@ -645,7 +671,7 @@ async fn reviews_report(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let status = z::value_string(field(&before, "report_status"));
     if matches!(status.as_str(), "reported" | "reported-outside" | "removed") {
-        let at = js_slice(&crate::objects::iso_or_null(field(&before, "reported_at")).unwrap_or_else(|| z::value_string(field(&before, "reported_at"))), 0, Some(10));
+        let at = day_of(db, &place, field(&before, "reported_at")).await?;
         return Err(invalid("id", format!("This review is already reported (on {at}).")).into());
     }
     let reasons = site.fact("reportReasons").clone();
@@ -707,7 +733,6 @@ async fn report_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn review_tools() -> Vec<Tool> {
     vec![
-        // reviews.list
         record_tool(Tool {
             name: "reviews.list",
             title: "List reviews",
@@ -722,13 +747,12 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_list),
             ..Tool::default()
         }),
-        // reviews.get
         record_tool(Tool {
             name: "reviews.get",
             title: "Read a review",
-            description: "One review, with its reply, its report status and the Contact it is linked to.",
+            description: "One review, with its reply, its report status and the Contact it is linked to. While it is linked to nobody, suggestedContacts are those asked for a review here whose name may fit its author.",
             input: z::object([("id", ID.clone())]),
-            output: review(),
+            output: review().extend([("suggestedContacts", z::array(z::object([("id", ID.clone()), ("name", z::string()), ("email", z::string().nullable())])))]),
             tables: vec![],
             action_class: ActionClass::Read,
             permission: Permission { module: "reputation", action: RoleAction::View },
@@ -737,7 +761,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_get),
             ..Tool::default()
         }),
-        // reviews.create
         record_tool(Tool {
             name: "reviews.create",
             title: "Add a review received offline",
@@ -753,7 +776,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_create),
             ..Tool::default()
         }),
-        // reviews.update
         record_tool(Tool {
             name: "reviews.update",
             title: "Change a review",
@@ -769,7 +791,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_update),
             ..Tool::default()
         }),
-        // reviews.delete
         record_tool(Tool {
             name: "reviews.delete",
             title: "Delete a review added by hand",
@@ -784,14 +805,13 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_delete),
             ..Tool::default()
         }),
-        // reviews.link-contact
         record_tool(Tool {
             name: "reviews.link-contact",
             title: "Link a review to a Contact",
-            description: "Links a review to the Contact who left it, so it shows on their timeline, or unlinks it (contactId null). A review left through a review request is linked by itself.",
+            description: "Links a review to the Contact who left it, so it shows on their timeline, or unlinks it (contactId null). A review left through a review request is linked by itself when its author's first and last name fit one Contact asked.",
             input: z::object([("id", ID.clone()), ("contactId", ID.clone().nullable())]),
             output: review(),
-            tables: vec!["reviews"],
+            tables: vec!["reviews", "review_requests"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: "reputation", action: RoleAction::Edit },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own reviews, not configuration.") },
@@ -799,7 +819,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_link_contact),
             ..Tool::default()
         }),
-        // reviews.import.template
         record_tool(Tool {
             name: "reviews.import.template",
             title: "Download the reviews CSV template",
@@ -814,11 +833,10 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(import_template),
             ..Tool::default()
         }),
-        // reviews.import
         record_tool(Tool {
             name: "reviews.import",
             title: "Import reviews from a CSV",
-            description: "Adds reviews received elsewhere from a CSV file of at most 5 MB whose header names our template's columns (rating, text, name, date, platform; see reviews.import.template): each row a review added by hand, labelled with its platform, or platform for rows that name none. Rows that cannot be read are listed with the reason and the rest are added. They start no workflow and notify no one. One import is one Activity log entry; undo takes them all back.",
+            description: "Adds reviews received elsewhere from a CSV file of at most 5 MB whose header names our template's columns (rating, text, name, date, platform; see reviews.import.template; a date such as 03/11/2026 is read as the Sub-account's country writes dates): each row a review added by hand, labelled with its platform, or platform for rows that name none. Rows that cannot be read, and reviews that are here already, are listed with the reason and the rest are added. They start no workflow and notify no one. One import is one Activity log entry; undo takes them all back.",
             input: z::object([("csvBase64", z::string().min(1).max(6990508).message("A CSV may be at most 5 MB.")), ("platform", z::string().trim().min(1).max(60).optional().describe("The platform label for rows whose platform column is empty."))]),
             output: z::object([("imported", z::number().int().gte(0)), ("reviews", z::array(review())), ("rejected", z::array(z::object([("row", z::number().int()), ("reason", z::string())])))]),
             tables: vec!["reviews"],
@@ -829,7 +847,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_import),
             ..Tool::default()
         }),
-        // reviews.reply
         record_tool(Tool {
             name: "reviews.reply",
             title: "Reply to a review",
@@ -845,7 +862,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_reply),
             ..Tool::default()
         }),
-        // reviews.reply.update
         record_tool(Tool {
             name: "reviews.reply.update",
             title: "Edit a reply to a review",
@@ -861,7 +877,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reply_update),
             ..Tool::default()
         }),
-        // reviews.reply.delete
         record_tool(Tool {
             name: "reviews.reply.delete",
             title: "Delete a reply to a review",
@@ -870,6 +885,7 @@ pub fn review_tools() -> Vec<Tool> {
             output: review(),
             tables: vec!["reviews"],
             action_class: ActionClass::Irreversible,
+            takes_away: TakesAway::Yes,
             undo: UndoRule::none("A posted reply cannot be undone: edit it with reviews.reply.update or delete it with reviews.reply.delete."),
             permission: Permission { module: "reputation", action: RoleAction::Send },
             copy: CopyRule { snapshots: "not-applicable", shared_items: "not-applicable", reason: Some("A Sub-account's own reviews, not configuration.") },
@@ -877,7 +893,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reply_delete),
             ..Tool::default()
         }),
-        // reviews.reply.draft
         record_tool(Tool {
             name: "reviews.reply.draft",
             title: "Save a draft reply",
@@ -892,12 +907,11 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reply_draft),
             ..Tool::default()
         }),
-        // reviews.reply.suggest
         record_tool(Tool {
             name: "reviews.reply.suggest",
             title: "Have AI suggest a reply",
             description: "Has AI write a reply to a review in the business's name and saves it as the review's draft reply (replacing any draft), for a person to read, change and post with reviews.reply. Nothing reaches the site. The reply is grounded as ai.text.draft grounds a review reply (the business's details and hours and its knowledge bases), and, since Reviews AI may post it as it is, holds no gap marker: what the material does not cover stays general. instructions steer it (\"mention our new opening hours\"). Charged to the Wallet as AI; reviews.reply.draft changes or clears the draft.",
-            input: z::object([("id", ID.clone()), ("instructions", z::string().trim().max(500).optional())]),
+            input: z::object([("id", ID.clone()), ("instructions", z::string().trim().max(600).optional())]),
             output: review(),
             tables: vec!["reviews"],
             action_class: ActionClass::Irreversible,
@@ -910,7 +924,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reply_suggest),
             ..Tool::default()
         }),
-        // reviews.report
         record_tool(Tool {
             name: "reviews.report",
             title: "Report a review that breaks a site's policy",
@@ -926,7 +939,6 @@ pub fn review_tools() -> Vec<Tool> {
             handler: handler(reviews_report),
             ..Tool::default()
         }),
-        // reviews.report.update
         record_tool(Tool {
             name: "reviews.report.update",
             title: "Record a report's outcome",

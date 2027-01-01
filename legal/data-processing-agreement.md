@@ -1,6 +1,6 @@
 # Data processing agreement
 
-Effective 28 November 2026. Updated 21 December 2026.
+Effective 28 November 2026. Updated 24 December 2026.
 
 This agreement forms part of our terms of service. It applies whenever Hachly Limited processes personal data for you in the madOps™ (formerly madOS) hosted service. It is written to meet Article 28 of the UK GDPR and the EU GDPR.
 
@@ -9,7 +9,8 @@ This agreement forms part of our terms of service. It applies whenever Hachly Li
 - **"We", "us"**: Hachly Limited, as described in our terms of service.
 - **"You"**: the business that holds the Account.
 - **"Data protection law"**: the UK GDPR and the Data Protection Act 2018, the EU GDPR, and any other privacy law that applies to the processing, including the US state laws in section 15.
-- **"Customer Personal Data"**: personal data that you, your Sub-accounts or people acting for you put in or collect through madOps, which we process for you.
+- **"Customer Personal Data"**: personal data that you, your Sub-accounts or people acting for you put in or collect through madOps, which we process for you. It does not include Service Data.
+- **"Service Data"**: information about your Account and how madOps is set up, used and performing, which we collect or create to run our service and our business. Examples are Account, User, Role and sign-in records; Plan, Wallet, payment and billing records; setup and connection status; activity, usage and performance records; records of errors and failed actions or messages, and why they failed; and support, security and abuse records. It does not include the content of your Contacts, messages, calls or files.
 - **"Sub-processor"**: a provider we engage that processes Customer Personal Data.
 - **"Breach"**: a breach of security that leads to the accidental or unlawful destruction, loss, change, disclosure of, or access to, Customer Personal Data.
 - **"EU SCCs"**: the standard contractual clauses approved by the European Commission in Implementing Decision (EU) 2021/914.
@@ -32,7 +33,7 @@ Words such as controller, processor, data subject and processing have the meanin
 
 Any instruction from your client reaches us through you. You remain responsible to us for your clients.
 
-2.3. **Our own data.** We are a controller, not a processor, for our own account, billing, security and abuse records. Our privacy policy covers those.
+2.3. **Our own data.** We are an independent controller, not a processor, for Service Data. We use it to manage our relationship with you; to run, secure, support and improve the service; to prevent fraud and abuse; to run our business; and to meet our legal duties. Our privacy policy covers it. Nothing in this agreement limits how we use Service Data as that policy describes.
 
 2.4. **Each party's duties.** Each of us will meet its own duties under data protection law.
 
@@ -68,9 +69,9 @@ Everyone we allow to process Customer Personal Data is bound by a duty of confid
 
 6.1. **General authorisation.** You authorise us to engage the sub-processors listed in section 6 of our [privacy policy](privacy-policy.md). That list is the list for this agreement.
 
-6.2. **Notice of changes.** We will tell you about a new or replacement sub-processor at least 30 days before it processes Customer Personal Data. We will tell your Owners by email and update the list.
+6.2. **Notice of changes.** We may add or replace sub-processors. We tell you by updating the list before a new one processes Customer Personal Data. Picking an optional provider for a feature is your instruction to use it.
 
-6.3. **Objections.** You may object within those 30 days, on reasonable grounds relating to data protection, by writing to privacy@madops.ai. We will then work with you in good faith on a solution, such as not using that sub-processor for your data. If we cannot agree one, you may end the affected part of the service. We will refund any prepaid Plan fees for the period after it ends.
+6.3. **Objections.** You may object to a new sub-processor on reasonable grounds relating to data protection, by writing to privacy@madops.ai. We will then work with you in good faith on a solution, such as not using that sub-processor for your data. If we cannot agree one, you may end the affected part of the service. We will refund any prepaid Plan fees for the period after it ends.
 
 6.4. **Urgent changes.** If we must replace a sub-processor at short notice to keep the service running or secure, we will tell you as soon as we can, and your right to object still applies.
 
@@ -80,13 +81,9 @@ Everyone we allow to process Customer Personal Data is bound by a duty of confid
 
 ## 7. Our staff's access
 
-7.1. **Only with your approval.** Our support and on-call staff (Operators) can read or change Customer Personal Data only when you approve it. Each approval names its scope and an expiry. Every action an Operator takes is recorded in your Activity log under their name.
+7.1. **Who may access it.** Our staff may access or change Customer Personal Data as far as their work needs it: to provide, support, maintain, secure and fix the service, to deal with abuse, or to meet a legal duty. Section 4 binds them to confidentiality. For Google user data, the stricter rule in our privacy policy applies.
 
-7.2. **Three narrow exceptions.** Without your approval, Operators may:
-
-- see metadata, never content, to answer a legal request or an abuse report within the time it requires;
-- hide a community post reported to us, where we must act on the report;
-- see, for each Account and Sub-account, which setup steps are done, counts of activity and errors, and billing status, never content, to help you get set up and to offer support. Each such view is recorded in our own audit log.
+7.2. **Approvals in the app.** madOps may ask for your approval before support staff open your Account. That is a feature of the service, and does not limit section 7.1.
 
 ## 8. Requests from data subjects
 
@@ -109,7 +106,7 @@ We may charge reasonable costs for help beyond what the service's own tools and 
 
 ## 10. Breaches
 
-10.1. **We tell you fast.** We will tell you about a Breach without undue delay, and no later than 48 hours after we become aware of it. We will tell your Owners by email and in Needs attention.
+10.1. **We tell you fast.** We will tell you about a Breach without undue delay, and no later than 72 hours after we become aware of it. We will tell your Owners by email and in Needs attention.
 
 10.2. **What we tell you.** As far as we know it at the time:
 
@@ -146,7 +143,7 @@ If we do not know everything at once, we will send the rest in stages, without u
 
 12.1. **Information.** We will make available the information you reasonably need to show that we meet Article 28. This includes this agreement, our security summary, our sub-processor list, and our answers to one reasonable security questionnaire a year.
 
-12.2. **Certifications.** We do not yet hold our own third-party security certifications. Our hosting provider, Google Cloud, does, and its reports are available from Google.
+12.2. **Certifications.** Our hosting provider, Google Cloud, holds third-party security certifications, and its reports are available from Google.
 
 12.3. **Audits.** If the information is not enough, you, or an independent auditor bound by confidentiality, may audit our compliance with this agreement. You must:
 
@@ -208,9 +205,11 @@ Each party's liability under this agreement is subject to the limits in our term
 
 17.2. If documents conflict, this order wins: the EU SCCs and the UK Addendum, then this agreement, then our terms of service.
 
-17.3. We may update this agreement to follow changes in the law or in approved transfer safeguards, with notice. We will not make a change that lowers the protection of Customer Personal Data without your agreement, unless the law requires it.
+17.3. We may update this agreement from time to time, for example to reflect changes in the law, transfer safeguards, our service, our providers or how we work. Section 17 of our terms of service applies to an update. An update will not remove a protection that data protection law requires.
 
 ## Annex 1: Details of the processing
+
+This annex covers Customer Personal Data only. Service Data is outside it, even where one system, such as the Activity log, holds both.
 
 **Parties.** You, as the controller or processor (section 2), contactable at your Owners' email addresses. Us, as processor or sub-processor, contactable at privacy@madops.ai.
 
@@ -218,9 +217,9 @@ Each party's liability under this agreement is subject to the limits in our term
 
 **Nature of the processing.** Collecting, storing, organising, searching, analysing, sending, receiving, recording, transcribing, transforming with AI, backing up and deleting data, as the service's features require.
 
-**Purposes.** To provide the features you use: the CRM, conversations, texts, email, calls, AI features and Live AI agents, workflows, bookings, sites and forms, payments, the Client portal, reports, and the support you approve.
+**Purposes.** To provide the features you use: the CRM, conversations, texts, email, calls, AI features and Live AI agents, workflows, bookings, sites and forms, payments, the Client portal, reports, backups, security and support.
 
-**People the data is about.** Your Contacts, Members of your Client portal, visitors to your sites and forms, people who call or message you, your clients' staff, and your own Users.
+**People the data is about.** Your Contacts, Members of your Client portal, visitors to your sites and forms, people who call or message you, your clients' staff, and your own Users where their details are part of what you keep in madOps.
 
 **Kinds of personal data.**
 
@@ -241,10 +240,10 @@ Each party's liability under this agreement is subject to the limits in our term
 **How long data is kept.** You choose most retention periods, up to a platform maximum:
 
 - message bodies and attachments: kept by default; you can choose 90, 180, 365 or 730 days;
-- recordings and transcripts: 365 days by default; you can choose 30, 90, 180 or 365 days, or kept;
+- recordings and transcripts: kept by default; you can choose 30, 90, 180 or 365 days;
 - the Activity log, and delivery, open and click events: 365 days by default (730 days maximum); you can choose 90, 180, 365 or 730 days;
 - workflow history: 90 days by default (365 days maximum); you can choose 30, 90, 180 or 365 days;
-- trash: 30 days;
+- trash: 90 days;
 - backups and deleted files: up to 90 days;
 - consent evidence and opt-outs: for as long as they are relied on, and at least 6 years;
 - financial records: 6 years from the end of the financial year, or longer where the law requires.
@@ -255,7 +254,7 @@ Each party's liability under this agreement is subject to the limits in our term
 
 **Access for your people.** Roles set what each User may do in each module and Sub-account. Users can sign in with passkeys or a second factor. Agents act on Grants with a scope, a spending cap and an expiry. Sensitive actions by agents need a person's approval. Every change is recorded in the Activity log.
 
-**Access for our people.** Our staff sign in to a separate staff system with passkeys or a second factor. They reach customer data only with that customer's approval, for a set time, with every action logged (section 7). Access is limited to what each role needs.
+**Access for our people.** Our staff sign in to a separate staff system with passkeys or a second factor. Access is limited to what each role needs (section 7).
 
 **Encryption.** Data is encrypted in transit with TLS and at rest by our hosting provider. Stored secrets, such as provider keys and tokens, are encrypted under each Account's own key, and are never shown again after saving. Secrets and sensitive fields are kept out of logs and change records.
 
@@ -267,7 +266,7 @@ Each party's liability under this agreement is subject to the limits in our term
 
 **Monitoring.** We log and monitor the service, and alert on failures and unusual activity. Messages from providers are checked for their signatures before we act on them.
 
-**AI.** All AI calls pass through one gateway, with spending caps. Our managed AI (Google Gemini on Vertex AI) does not train on customer data. Optional web search grounding is off by default; when a business turns it on for an agent, Google may log derived search queries and supplied context for up to three days for service debugging, without associating them with the customer or end user.
+**AI.** All AI calls pass through one gateway, with spending caps. Our managed AI (Google Gemini) does not train on customer data. Optional web search grounding is off by default; when a business turns it on for an agent, Google may log derived search queries and supplied context for up to three days for service debugging, without associating them with the customer or end user.
 
 **Abuse prevention.** New senders are verified in proportion to risk, their content is checked, and their volume rises gradually. Each sender's reputation is kept separate where providers support it.
 

@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
+import { LinkField } from '../../shared/link-field.tsx';
 
 interface ItemField {
   name: string;
@@ -57,10 +58,11 @@ export function ItemsField({ label, type, fields, value, onChange, onPick }: { l
                   </div>
                 );
               }
+              if (f.type === 'url') return <LinkField key={f.name} id={id(i, f.name)} label={words} value={value} onChange={(url) => put(i, f.name, url)} testId={`item-${i}-${f.name}`} />;
               return LONG.has(f.name) ? (
                 <Textarea key={f.name} id={id(i, f.name)} aria-label={words} placeholder={words} rows={2} value={value} onChange={(e) => put(i, f.name, e.target.value)} data-testid={`item-${i}-${f.name}`} />
               ) : (
-                <Input key={f.name} id={id(i, f.name)} aria-label={words} placeholder={words} type={f.type === 'url' ? 'url' : 'text'} value={value} onChange={(e) => put(i, f.name, e.target.value)} data-testid={`item-${i}-${f.name}`} />
+                <Input key={f.name} id={id(i, f.name)} aria-label={words} placeholder={words} type="text" value={value} onChange={(e) => put(i, f.name, e.target.value)} data-testid={`item-${i}-${f.name}`} />
               );
             })}
           </div>
@@ -81,6 +83,7 @@ function FromCatalogue({ onPick }: { onPick: (item: Item) => void }) {
   const { t, format } = useApp();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const places = useToolQuery('sites.link-targets.list', open ? {} : null);
   const found = useToolQuery('payments.products.list', open ? { limit: 50, ...(query.trim() ? { query: query.trim() } : {}) } : null);
   return (
     <Menu open={open} onOpenChange={setOpen}>
@@ -96,8 +99,9 @@ function FromCatalogue({ onPick }: { onPick: (item: Item) => void }) {
         </div>
         {found.error ? <p className="p-2 text-small text-danger">{found.error.message}</p> : null}
         {found.data && found.data.products.length === 0 ? <MenuLabel>{t('money.email.item.noProducts')}</MenuLabel> : null}
-        {(found.data?.products ?? []).map((product) => {
-          const price = product.prices.find((x) => x.active) ?? product.prices[0];
+        {(places.data || places.error ? (found.data?.products ?? []) : []).map((product) => {
+          const price = product.prices.find((x) => x.active && x.inStore) ?? product.prices.find((x) => x.active) ?? product.prices[0];
+          const soldAt = places.data?.targets.find((x) => x.kind === 'product' && x.id === product.id)?.url;
           const priced = price ? format.micros(price.amount.amountMicros, price.amount.currency) : '';
           return (
             <MenuItem
@@ -109,6 +113,7 @@ function FromCatalogue({ onPick }: { onPick: (item: Item) => void }) {
                   ...(product.description ? { description: product.description } : {}),
                   ...(priced ? { price: priced } : {}),
                   ...(product.imageUrl ? { src: product.imageUrl } : {}),
+                  ...(soldAt ? { href: soldAt } : {}),
                 })
               }
               data-testid="catalogue-product"

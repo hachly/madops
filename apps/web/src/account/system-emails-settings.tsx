@@ -42,6 +42,7 @@ function Editor({ brandId, brandName, appHost, email }: { brandId: string; brand
     'role.name': t('agency.systemEmails.sample.role'),
     'user.name': t('agency.systemEmails.sample.userName'),
     'user.email': t('agency.systemEmails.sample.email'),
+    'accept.within': t('agency.plans.days', { count: 7 }),
     minutes: '15',
     link: `https://${appHost}/${kind === 'invitation' ? 'auth/invitations/open' : 'auth/password-reset/open'}?token=…`,
   };

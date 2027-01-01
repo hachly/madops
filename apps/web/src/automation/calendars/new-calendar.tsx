@@ -15,7 +15,6 @@ import { useSettingsChange } from '../../settings/access.tsx';
 import { PeoplePicker, PersonPicker } from '../../shared/people.tsx';
 import { REFRESH } from './parts.tsx';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
-import { useBusinessZone } from '../../shared/business-zone.ts';
 
 const KINDS = ['personal', 'round-robin', 'class', 'collective', 'menu'] as const;
 type Kind = (typeof KINDS)[number];
@@ -28,13 +27,13 @@ const WORDS = {
   menu: ['calendars.new.menu', 'calendars.new.menu.what'],
 } as const satisfies Record<Kind, readonly [MessageKey, MessageKey]>;
 
-export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: boolean; onClose: () => void; onCreated: (id: string) => void; onMenu: () => void }) {
+export function NewCalendarDialog({ open, service = false, onClose, onCreated, onMenu }: { open: boolean; service?: boolean; onClose: () => void; onCreated: (id: string) => void; onMenu?: () => void }) {
+  const first = service ? 'details' : 'kind';
   const { t } = useApp();
-  const { zone } = useBusinessZone();
   const api = useApi();
   const { change } = useSettingsChange();
   const [kind, setKind] = useState<Kind | null>(null);
-  const [step, setStep] = useState<'kind' | 'details'>('kind');
+  const [step, setStep] = useState<'kind' | 'details'>(first);
   const [name, setName] = useState('');
   const [minutes, setMinutes] = useState('30');
   const [userIds, setUserIds] = useState<string[]>([api.session.userId]);
@@ -42,7 +41,7 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
   const [busy, setBusy] = useState(false);
   const close = () => {
     setKind(null);
-    setStep('kind');
+    setStep(first);
     setName('');
     setMinutes('30');
     setUserIds([api.session.userId]);
@@ -53,21 +52,20 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
   const next = () => {
     if (kind === 'menu') {
       close();
-      onMenu();
+      onMenu?.();
     } else if (kind) setStep('details');
   };
-  const many = kind === 'round-robin' || kind === 'collective';
+  const many = service || kind === 'round-robin' || kind === 'collective';
   const create = async () => {
-    if (!kind || kind === 'menu') return;
+    if ((!kind && !service) || kind === 'menu') return;
     setBusy(true);
     setError(null);
     const people = many ? userIds : userIds.slice(0, 1);
     const input: ToolInput<'calendars.create'> = {
       name: name.trim(),
-      timeZone: zone,
       durationMinutes: Number(minutes) || 30,
       ...(kind === 'round-robin' || kind === 'class' ? { preset: kind } : {}),
-      assignment: { mode: kind === 'round-robin' ? 'round-robin' : kind === 'collective' ? 'collective' : 'one', userIds: people },
+      assignment: { mode: kind === 'round-robin' || (service && people.length > 1) ? 'round-robin' : kind === 'collective' ? 'collective' : 'one', userIds: people },
     };
     const result = await change({
       tool: 'calendars.create',
@@ -82,14 +80,14 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
     });
     setBusy(false);
     if (result.ok) {
-      track('calendar.created', { kind });
+      track('calendar.created', { kind: kind ?? 'service' });
       close();
       onCreated(result.value.id);
     }
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : close())}>
-      <DialogContent title={step === 'kind' ? t('calendars.settings.new') : t(WORDS[kind ?? 'personal'][0])} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="create-calendar-dialog">
+      <DialogContent title={service ? t('calendars.menu.newService') : step === 'kind' ? t('calendars.settings.new') : t(WORDS[kind ?? 'personal'][0])} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="create-calendar-dialog">
         {step === 'kind' ? (
           <div className="flex flex-col gap-4">
             <ChoiceCards label={t('calendars.new.kinds')} options={options} value={kind} onValueChange={(v) => setKind(v as Kind)} />
@@ -104,7 +102,7 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
             }}
           >
             {error && !error.fieldMessage('name') ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
-            <FieldRow label={t('calendars.settings.name')} htmlFor="calendar-name" error={error?.fieldMessage('name') ?? null}>
+            <FieldRow label={t(service ? 'calendars.menu.serviceName' : 'calendars.settings.name')} htmlFor="calendar-name" error={error?.fieldMessage('name') ?? null}>
               <Input id="calendar-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
             </FieldRow>
             <FieldRow label={t('calendars.settings.duration')} htmlFor="calendar-duration" error={error?.fieldMessage('durationMinutes') ?? null}>
@@ -117,7 +115,7 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
             ) : (
               <PersonPicker label={t('calendars.settings.teamMember')} value={userIds[0] ?? null} onChange={(id) => setUserIds(id ? [id] : [])} />
             )}
-            <CreateFooter onBack={() => setStep('kind')} onCancel={close} action={t('calendars.createSubmit')} disabled={!name.trim() || (many && userIds.length === 0)} busy={busy} testId="create-calendar-submit" />
+            <CreateFooter {...(service ? {} : { onBack: () => setStep('kind') })} onCancel={close} action={t(service ? 'calendars.menu.addService' : 'calendars.createSubmit')} disabled={!name.trim() || (many && userIds.length === 0)} busy={busy} testId="create-calendar-submit" />
           </form>
         )}
       </DialogContent>

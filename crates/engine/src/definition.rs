@@ -34,6 +34,7 @@ fn schema() -> z::Schema {
                 .nullable()
                 .default(Value::Null),
         ),
+        ("actsAtOnce", z::boolean().optional()),
     ]);
     let input = z::record(z::string(), z::unknown()).default(json!({}));
     let step = z::union(vec![

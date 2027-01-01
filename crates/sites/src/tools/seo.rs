@@ -15,7 +15,7 @@ use madops_base::record::{EXAMPLE_ID, db_of, one, place_of, record_tool};
 use madops_base::seams::code_runtime::{FetchRequest, Network, Reach, internet_network, reach_out};
 use madops_base::shared::js;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler, WhenPaused};
 use madops_base::z::{self, Schema};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -358,6 +358,7 @@ pub fn tools() -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             permission: view(),
             on_events: vec![PUBLISHED],
+            when_paused: Some(WhenPaused::Hold),
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": PUBLISHED, "recordKind": PROJECT_KIND, "recordId": EXAMPLE_ID })],
             handler: handler(index_now),
             ..Tool::default()

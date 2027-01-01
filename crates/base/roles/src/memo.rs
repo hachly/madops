@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base_core::db::Db;
 use madops_base_core::error::Error;
+use madops_base_core::memo::Memo;
 use madops_base_core::permission::{
     ApprovalSource, ApprovalStatus, ApprovedWallet, GrantHolds, GrantSpend, GrantSpends, ModuleSwitches, OperatorAccess, OperatorSource,
     PermissionRequest, PrincipalSources, SendLimitSource, Source, WriteHolds,
@@ -16,30 +16,9 @@ use madops_base_core::permission::{
 use madops_base_core::tenant::TenantContext;
 use madops_base_core::tool::CostEstimate;
 
-#[derive(Default)]
-pub(crate) struct Memo(Mutex<HashMap<String, Arc<dyn Any + Send + Sync>>>);
-
-impl Memo {
-    pub(crate) async fn once<T, F>(&self, key: String, run: F) -> Result<T, Error>
-    where
-        T: Clone + Send + Sync + 'static,
-        F: Future<Output = Result<T, Error>>,
-    {
-        let hit = self.0.lock().ok().and_then(|seen| seen.get(&key).and_then(|v| v.downcast_ref::<T>().cloned()));
-        if let Some(value) = hit {
-            return Ok(value);
-        }
-        let value = run.await?;
-        if let Ok(mut seen) = self.0.lock() {
-            seen.insert(key, Arc::new(value.clone()));
-        }
-        Ok(value)
-    }
-}
-
 pub(crate) fn request_key(r: &PermissionRequest) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         r.tenant,
         r.surface,
         r.tool,
@@ -62,6 +41,7 @@ pub(crate) fn request_key(r: &PermissionRequest) -> String {
         r.visitor_may_call,
         r.queued,
         r.for_another,
+        r.sight,
         r.under_grant,
         r.through_code,
         r.in_created_account,
@@ -236,6 +216,11 @@ impl ApprovalSource for OnceApprovals {
         let key = format!("approvals.decision({approval_id:?},{})", request_key(request));
         self.memo.once(key, self.inner.decision(approval_id, request)).await
     }
+
+    async fn standing(&self, approval_id: &str, request: &PermissionRequest) -> Result<Option<ApprovalStatus>, Error> {
+        let key = format!("approvals.standing({approval_id:?},{})", request_key(request));
+        self.memo.once(key, self.inner.standing(approval_id, request)).await
+    }
 }
 
 pub(crate) fn read_once(sources: &PrincipalSources, memo: &Arc<Memo>) -> PrincipalSources {
@@ -246,6 +231,7 @@ pub(crate) fn read_once(sources: &PrincipalSources, memo: &Arc<Memo>) -> Princip
             .send_limits
             .as_ref()
             .map(|inner| Arc::new(OnceSendLimits { inner: inner.clone(), memo: memo.clone() }) as Arc<dyn SendLimitSource>),
+        carried: sources.carried.clone(),
         grants: source(&sources.grants, memo, "grants"),
         grant_spends: sources.grant_spends.as_ref().map(|inner| Arc::new(OnceSpends { inner: inner.clone(), memo: memo.clone() }) as Arc<dyn GrantSpends>),
         apps: source(&sources.apps, memo, "apps"),

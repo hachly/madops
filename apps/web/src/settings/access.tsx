@@ -3,26 +3,26 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Notice } from '@mados/ui';
+import { useLocation } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ReadCache, useApi } from '../api/api-context.tsx';
 import type { ToolInput, ToolName, ToolOutput } from '../api/tools.generated.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { type ToolCallError, errorOf } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { undoEntry } from '../records/undo.ts';
-import type { Intent } from '../shared/act.tsx';
+import { useUndo, type Intent } from '../shared/act.tsx';
 import { plainOf } from '../shared/provider-text.tsx';
 import { useToast } from '../shell/toasts.tsx';
 
 export { SectionHeader } from './section.tsx';
 
-const REFUSED = ReadCache.key('settings.refused', {});
-
 export function useSettingsAccess(): { refused: string | null; refuse: (message: string) => void } {
   const api = useApi();
+  const page = useLocation({ select: (location) => location.pathname });
+  const key = ReadCache.key('settings.refused', { page });
   const [, rerender] = useState(0);
-  useEffect(() => api.cache.subscribe(REFUSED, () => rerender((n) => n + 1)), [api.cache]);
-  const refuse = useCallback((message: string) => api.cache.set(REFUSED, message), [api.cache]);
-  return { refused: api.cache.get<string>(REFUSED)?.data ?? null, refuse };
+  useEffect(() => api.cache.subscribe(key, () => rerender((n) => n + 1)), [api.cache, key]);
+  const refuse = useCallback((message: string) => api.cache.set(key, message), [api.cache, key]);
+  return { refused: api.cache.get<string>(key)?.data ?? null, refuse };
 }
 
 export function ReadOnlyNotice() {
@@ -46,29 +46,13 @@ export interface ChangeOptions<N extends ToolName> {
   intent?: Intent;
 }
 
-export function asToolError(error: unknown): ToolCallError {
-  return error instanceof ToolCallError ? error : new ToolCallError({ code: 'internal', message: String(error) });
-}
-
 export function useSettingsChange() {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
   const { refuse } = useSettingsAccess();
 
-  const undo = useCallback(
-    async (entryIds: readonly string[], refresh: readonly string[]) => {
-      try {
-        const conflicts: string[] = [];
-        for (const entryId of entryIds) for (const item of (await undoEntry(api, entryId)).conflicts.map((c) => c.reason)) conflicts.push(item);
-        api.cache.invalidate(...refresh);
-        toast({ message: conflicts.length ? t('records.undoConflict', { reason: conflicts.join(' ') }) : t('records.undone') });
-      } catch (error) {
-        toast({ message: asToolError(error).message, tone: 'danger' });
-      }
-    },
-    [api, t, toast],
-  );
+  const undo = useUndo();
 
   const change = useCallback(
     async <N extends ToolName>(options: ChangeOptions<N>): Promise<ChangeResult<ToolOutput<N>>> => {
@@ -78,13 +62,13 @@ export function useSettingsChange() {
         options.apply?.(value);
         api.cache.invalidate(...options.refresh);
         if (entryId === null || options.undoable === false) toast({ message: options.done(value) });
-        else toast({ message: options.done(value), actionLabel: t('records.undo'), onAction: () => void undo([entryId], options.refresh) });
+        else toast({ message: options.done(value), actionLabel: t('records.undo'), onAction: () => void undo([entryId], options.refresh, options.tool) });
         return { ok: true, value, entryId };
       } catch (caught) {
-        const error = asToolError(caught);
+        const error = errorOf(caught);
         options.intent?.after(error);
         if (error.code === 'forbidden' && options.manage !== false) refuse(error.message);
-        if (!options.onError?.(error)) toast({ message: plainOf(error.message), tone: 'danger' });
+        if (!options.onError?.(error)) toast({ message: plainOf(error.message), tone: 'danger', reason: error.body.reason });
         return { ok: false, error };
       }
     },

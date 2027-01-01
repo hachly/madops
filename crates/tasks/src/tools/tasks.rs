@@ -17,10 +17,11 @@ use madops_base::record::{
     check_operators, check_required, db_of, filter_fields, find_records, forbidden, hidden_keys,
     hold_records, invalid, json_object, json_param, list_counting, list_filter_env, list_key,
     list_param, list_viewer, load_fields, lock_records, may_do, not_found, one, place_of,
-    read_position, record_lines, record_tool, resolve_smart_list, rows, save_states, state_of,
+    place_zone, read_position, record_lines, record_tool, resolve_smart_list, rows, save_states, state_of,
     take_records, text, write_position,
 };
 use madops_base::seams::engine::{DueEvent, due_event, take_due};
+use madops_base::shared::wall_clock::{Clock, date_of, day_in_words, time_in_words};
 use madops_base::tenant::{INTERNAL_AGENTS, PrincipalKind, acting_user_of};
 use madops_base::tool::{
     ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, ToolNeed, UndoRule,
@@ -31,6 +32,7 @@ use serde_json::{Value, json};
 
 use super::{given, instant_text, owned, str_of, strings_of};
 use crate::due::{REMINDER_EVENT, REMINDER_TOOL, keep_reminders, reminder_timing_changed};
+use crate::objects::{SERIES, load_object};
 use crate::schemas::{PRIORITIES, instant, priority, reminder, task};
 use crate::statuses::{status_list, statuses_by_id};
 use crate::store::{
@@ -39,8 +41,8 @@ use crate::store::{
 };
 use crate::task::{
     NewRecordExtras, Source, add_task, check_records, check_status, check_taken, check_users,
-    first_status, hidden_own, join_private_project, notify_assigned, read_task, read_tasks,
-    task_event,
+    first_status, hidden_own, join_private_project, name_linked, notify_assigned, read_task,
+    read_tasks, task_event,
 };
 
 const MODULE: &str = "tasks";
@@ -166,9 +168,9 @@ async fn require_edit_or_assignee(ctx: &Ctx, place: &Place, t: &JsonObject) -> R
     {
         return Ok(());
     }
-    if user.is_none() || !may_do(ctx, place, MODULE, RoleAction::Edit).await? {
+    if !may_do(ctx, place, MODULE, RoleAction::Edit).await? {
         return Err(forbidden(
-            "Only an assignee, or a User who may edit Tasks, may complete or reopen this Task.",
+            "Only an assignee, or someone who may edit Tasks, may complete or reopen this Task.",
             None,
         )
         .into());
@@ -278,10 +280,12 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(pid) = &project_id {
         visible_project(&ctx, &place, pid, VisibleOptions::default()).await?;
     }
+    let user = acting_user(&ctx.tenant);
+    let nobody_named = || if ctx.tenant.principal.kind == PrincipalKind::User { Vec::new() } else { user.iter().cloned().collect() };
     let assignee_ids = check_users(
         db,
         &place,
-        &strings_of(&input, "assigneeIds").unwrap_or_default(),
+        &strings_of(&input, "assigneeIds").unwrap_or_else(nobody_named),
         "assigneeIds",
     )
     .await?;
@@ -297,7 +301,6 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None => first_status(db, &place, project_id.as_deref(), false).await?,
         Some(id) => check_status(db, &place, project_id.as_deref(), id, "statusId").await?,
     };
-    let user = acting_user(&ctx.tenant);
     let typed = json_object(&json!({
         "title": str_of(&input, "title").unwrap_or(""),
         "description": str_of(&input, "description").unwrap_or(""),
@@ -334,14 +337,23 @@ async fn get_task(input: Value, ctx: Ctx) -> Result<Value, Error> {
         VisibleOptions::default(),
     )
     .await?;
-    read_task(
-        db_of(&ctx)?,
+    let db = db_of(&ctx)?;
+    let mut out = read_task(
+        db,
         &place,
         Source::Loaded(found.record, found.row),
         &ctx.visibility,
         ctx.now(),
     )
-    .await
+    .await?;
+    name_linked(&ctx, &place, std::slice::from_mut(&mut out)).await?;
+    if let Some(series_id) = str_of(&out, "seriesId").map(str::to_owned) {
+        let series = load_object(db, &place, &SERIES, &series_id, false).await?;
+        out["series"] = series.filter(|s| s.deleted_at().is_none()).map_or(Value::Null, |s| {
+            json!({ "id": s.id, "recurrence": s.get("recurrence"), "endsOn": s.get("endsOn"), "active": s.get("active"), "nextAt": s.get("nextAt") })
+        });
+    }
+    Ok(out)
 }
 
 fn stale_version(input: &Value, version: i64, row: &JsonObject) -> Result<(), Error> {
@@ -985,6 +997,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let Some(resolved) = resolved.filter(|r| r.list.kind == TASK) else {
             return Err(not_found().into());
         };
+        let resolved = resolved.readable(&env)?;
         if !resolved.broken.is_empty() {
             return Ok(empty());
         }
@@ -1058,7 +1071,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !result.broken.is_empty() {
         return Ok(empty());
     }
-    let tasks = read_tasks(
+    let mut tasks = read_tasks(
         db,
         &place,
         Source::Ids(&result.ids),
@@ -1067,6 +1080,7 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(&env.defs),
     )
     .await?;
+    name_linked(&ctx, &place, &mut tasks).await?;
     let cursor = result.next.as_ref().map(|n| {
         write_position(
             n.offset,
@@ -1466,15 +1480,26 @@ async fn fire_reminder(input: Value, ctx: Ctx) -> Result<Value, Error> {
         (Some(a), Some(b)) => a == b,
         _ => false,
     };
-    let has = get(&t, "reminders").as_array().is_some_and(|rs| {
-        rs.iter()
-            .any(|r| r.get("minutesBefore").and_then(Value::as_f64) == Some(minutes))
-    });
+    let has = minutes == 0.0
+        || get(&t, "reminders").as_array().is_some_and(|rs| {
+            rs.iter()
+                .any(|r| r.get("minutesBefore").and_then(Value::as_f64) == Some(minutes))
+        });
     if !same_due || !has {
         return none(&ctx);
     }
     let title = s(&t, "title");
-    let hhmm: String = due_at.chars().skip(11).take(5).collect();
+    let mut notify = json!({ "userIds": assignees, "kind": "task.due", "title": format!("\"{title}\" is due now"), "recordId": task_id });
+    if minutes != 0.0
+        && let Some(at) = date_parse(&due_at)
+    {
+        let zone = place_zone(db, &place).await?;
+        let day = date_of(at, &zone);
+        let when = if day == date_of(ctx.now(), &zone) { "today".to_owned() } else { format!("on {}", day_in_words(day.as_str())) };
+        notify["title"] = json!(format!("\"{title}\" is due {when}"));
+        notify["body"] = json!(format!("At {}", time_in_words(at, &zone, Clock::H12)));
+        notify["body24h"] = json!(format!("At {}", time_in_words(at, &zone, Clock::H24)));
+    }
     ctx.activity.event(task_event(
         "tasks.reminded",
         &task_id,
@@ -1482,12 +1507,7 @@ async fn fire_reminder(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "taskId": task_id,
             "dueAt": due_at,
             "minutesBefore": minutes_before,
-            "notify": {
-                "userIds": assignees,
-                "kind": "task.due",
-                "title": format!("\"{title}\" is due at {hhmm} UTC"),
-                "recordId": task_id,
-            },
+            "notify": notify,
         }),
     ));
     Ok(json!({ "taskId": task_id, "userIds": assignees }))
@@ -1504,6 +1524,7 @@ pub fn tools() -> Vec<Tool> {
     let create = record_tool(Tool {
         name: "tasks.create",
         title: "Add a Task",
+        asked_as: vec!["remind me", "remind a teammate"],
         description: "Use this to add a Task with a title, a due date, assignees (ids from users.list) and the Records it is about, such as a Contact. Each assignee gets a Notification.",
         input: z::object([
             ("title", z::string().trim().min(1).max(500)),
@@ -1514,7 +1535,10 @@ pub fn tools() -> Vec<Tool> {
             ),
             (
                 "assigneeIds",
-                z::array(ID.clone()).max(50).default(json!([])),
+                z::array(ID.clone())
+                    .max(50)
+                    .optional()
+                    .describe("Who does it: they see it in their Tasks and are reminded of it. Left out by an assistant, the User it works for; [] for nobody."),
             ),
             ("dueAt", instant().optional()),
             ("priority", priority().optional()),
@@ -1556,7 +1580,7 @@ pub fn tools() -> Vec<Tool> {
     let get = record_tool(Tool {
         name: "tasks.get",
         title: "Read a Task",
-        description: "Use this to read one Task by its id (from tasks.list): its status, assignees, due date, subtasks, links and reminders.",
+        description: "Use this to read one Task by its id (from tasks.list): its status, assignees, due date, subtasks, links, reminders and how it repeats.",
         input: z::object([("id", ID.clone())]),
         output: task(),
         tables: vec![],
@@ -1644,7 +1668,7 @@ pub fn tools() -> Vec<Tool> {
     let remove = record_tool(Tool {
         name: "tasks.delete",
         title: "Delete a Task",
-        description: "Moves a Task and its subtasks to the trash for 30 days, where they can be restored together.",
+        description: "Moves a Task and its subtasks to the trash for 90 days, where they can be restored together.",
         input: z::object([("id", ID.clone())]),
         output: task(),
         tables: vec!["records"],
@@ -1748,7 +1772,7 @@ pub fn tools() -> Vec<Tool> {
     let reminders = record_tool(Tool {
         name: "tasks.reminders.set",
         title: "Set a Task's reminders",
-        description: "Replaces a Task's reminders, each some minutes before it is due. At each one, its assignees get a Notification unless it is done; reminders move with the due time.",
+        description: "Replaces a Task's reminders, each some minutes before it is due. At each one, and when it is due, its assignees get a Notification unless it is done; reminders move with the due time.",
         input: z::object([
             ("id", ID.clone()),
             ("reminders", z::array(reminder()).max(10)),
@@ -1764,7 +1788,7 @@ pub fn tools() -> Vec<Tool> {
     let remind = record_tool(Tool {
         name: REMINDER_TOOL,
         title: "Send a Task's reminder",
-        description: "For the platform's timers only: at a reminder's time, tells the Task's assignees it is coming due, unless the Task is done, gone, or its due time or reminders changed since.",
+        description: "For the platform's timers only: at a reminder's time, and when the Task is due, tells its assignees, unless the Task is done, gone, or its due time or reminders changed since.",
         input: due_event(),
         output: z::object([
             ("taskId", ID.clone().nullable()),

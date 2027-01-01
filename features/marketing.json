@@ -1,2994 +1,454 @@
 {
   "schema": 1,
   "module": "marketing",
-  "stage": 5,
   "features": [
     {
       "id": "marketing.calendar.view",
       "title": "See every Campaign on one calendar",
       "behaviour": "Every Campaign in a Sub-account (social posts, email campaigns, ads and business profile posts) sits on one calendar by day, week or month, and in one list with a type filter. Filters cover type, status (draft, waiting for approval, scheduled, sent, failed), Channel account and tag. Times show in the Sub-account's time zone. A scheduled Campaign moves by dragging or by editing its time; a time-only move keeps its approval, is logged and can be undone. A sent Campaign cannot be moved.",
-      "tools": ["campaigns.list", "campaigns.reschedule"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.draft"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has a draft social post on Monday and a scheduled one on Wednesday of next week",
-          "when": "they open next week on the calendar, then switch to the list with the type filter set to social posts",
-          "then": "both posts show on their days with their status, and the list holds the same two",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["marketing.email-campaign.create", "marketing.ads.create"],
-          "given": "Acme has a draft email Campaign and a draft ad for next Thursday",
-          "when": "they open next week on the calendar",
-          "then": "both show on Thursday beside the social posts, each labelled with its type",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "Acme has scheduled Campaigns",
-          "when": "they open the calendar",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "needs": ["marketing.social.schedule"],
-          "given": "a social post was published yesterday",
-          "when": "they move it to tomorrow",
-          "then": "refused: a sent Campaign cannot be moved; nothing changes",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["marketing.campaign.approval"],
-          "given": "an approved post is scheduled for Monday at 09:00",
-          "when": "they move it to Tuesday at 09:00 with the keyboard, without dragging",
-          "then": "it is scheduled for Tuesday at 09:00 and still approved, and the Activity log records the move",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they moved a draft post from Monday to Tuesday a minute ago",
-          "when": "they undo",
-          "then": "the post is back on Monday, and both changes stay in the Activity log",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a scheduled post",
-          "when": "they open Birch's calendar, then fetch Acme's post by id",
-          "then": "Birch's calendar holds none of Acme's Campaigns, and the fetch answers not found",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with view in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme has two Campaigns next week",
-          "when": "it lists next week's Campaigns",
-          "then": "it gets the same two, each with type, status and time, and nothing changes",
-          "test": "acceptance/marketing/calendar.spec.ts#marketing.calendar.view.ac8"
-        }
+      "tools": [
+        "campaigns.list",
+        "campaigns.reschedule"
       ]
     },
     {
       "id": "marketing.campaign.approval",
       "title": "Send a Campaign for client approval",
-      "behaviour": "A User sends a draft Campaign to chosen approvers: Users of the Sub-account who can view marketing, such as the client's Owner, or an outside reviewer through a review link that works for 7 days and opens only that Campaign. Approvers see each network's version and approve, or reject with a comment. A Campaign still waiting at its time is not sent, and Needs attention says so. A content change after approval asks for approval again. A workflow step can request approval. Agents can request approval but never give it.",
-      "tools": ["campaigns.approval.request", "campaigns.approval.decide", "campaigns.review-links.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.draft"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "a draft social post for two Channel accounts in Acme",
-          "when": "they send it to Acme's Owner for approval, and the Owner approves it",
-          "then": "the post becomes scheduled, and the Activity log names the Admin as requester and the Owner as approver",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Sam sent a draft post to Acme's Owner for approval",
-          "when": "the Owner rejects it with the comment 'too long'",
-          "then": "the post is a draft again with the comment on it, and Sam gets a Notification",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a draft social post in Acme",
-          "when": "they send it for approval",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role",
-          "given": "Kim's custom Role has no view in marketing",
-          "when": "they name Kim as the approver of a draft post",
-          "then": "refused, naming Kim as unable to see the Campaign; no request is sent",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Owner role",
-          "given": "a post was sent for approval, then Sam edited its text",
-          "when": "the Owner approves the version they were first shown",
-          "then": "refused with a conflict that shows the new text; the post is not approved",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a post scheduled for Monday at 09:00 is still waiting for approval",
-          "when": "Monday at 09:00 passes",
-          "then": "nothing is published, the post keeps its request open, and Needs attention lists it with a way to reschedule",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "an approved post scheduled for tomorrow",
-          "when": "Sam changes its image",
-          "then": "it goes back to needing approval and is not published at its time unless approved again",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "outside reviewer, a visitor with a review link", "principal": "visitor",
-          "given": "Sam sent a review link for a draft post to owner@acme.example",
-          "when": "the reviewer opens the link and approves",
-          "then": "the post becomes scheduled, the Activity log names the review link and its email, and the link opens no other Campaign",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "outside reviewer, a visitor with a review link", "principal": "visitor",
-          "given": "the link was sent 8 days ago",
-          "when": "they open it",
-          "then": "refused as expired; nothing changes",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "Connected assistant through MCP, with create and send in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "it drafted a post and requested approval",
-          "when": "it approves its own request",
-          "then": "refused: an agent never gives approval; the post stays waiting until a person decides",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "Admin role",
-          "approval": true,
-          "needs": ["workflows.action.approval"],
-          "given": "a workflow whose approval step names Acme's Owner",
-          "when": "a draft post tagged 'client-check' is enrolled in it",
-          "then": "the post waits for the Owner's decision, and the workflow takes its approve or reject branch once the Owner decides",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac11"
-        },
-        {
-          "id": "ac12", "kind": "isolation", "as": "User role",
-          "given": "Lee reaches Birch and Cedar but not Acme",
-          "when": "they name Lee as the approver of an Acme post",
-          "then": "refused as an unknown User; no request is sent",
-          "test": "acceptance/marketing/approval.spec.ts#marketing.campaign.approval.ac12"
-        }
+      "behaviour": "A User sends a draft Campaign to other Users who may publish or send it, such as the client's Owner, or to an outside reviewer through a review link that works for 7 days and opens only that Campaign. Approvers see each network's version and approve, or reject with a comment. What a User approves goes out in their name at the time its writer proposed. A Campaign still waiting at its time is not sent, and Needs attention says so. A content change after approval asks for approval again. A workflow step can request approval. Agents can request approval but never give it.",
+      "tools": [
+        "campaigns.approval.request",
+        "campaigns.approval.decide",
+        "campaigns.review-links.create"
       ]
     },
     {
       "id": "marketing.campaign.template",
       "title": "Save and reuse Campaign templates",
       "behaviour": "A User saves a Campaign as a template: its content per network, media, links and notes, without Channel accounts, audiences or dates. A Campaign started from a template is a draft. An Account can make a template a Shared item linked to chosen Sub-accounts, which follow its updates until they override it, unless the Account locks it. Snapshots carry templates. Templates never hold Contacts or connected accounts. Edits are logged and can be undone.",
-      "tools": ["campaign-templates.create", "campaign-templates.update", "campaign-templates.use"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.draft"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a draft post with text and one image",
-          "when": "they save it as the template 'weekly tip' and start a new post from it",
-          "then": "the new post is a draft with the same text and image, no Channel account and no date",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a draft post",
-          "when": "they save it as a template",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the template 'weekly tip' uses an image since deleted from the media library",
-          "when": "they start a post from it",
-          "then": "the error names the missing image; no draft is created",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Account-level Admin of Harbor",
-          "needs": ["shared-items.push"],
-          "given": "the template 'weekly tip' is linked to Acme and Birch as a Shared item",
-          "when": "they change its text",
-          "then": "Acme's and Birch's copies show the new text, and one grouped Activity log entry records the push",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin of Birch",
-          "needs": ["shared-items.override", "shared-items.push"],
-          "given": "the same Shared item, not locked",
-          "when": "they edit Birch's copy, and Harbor then changes the template again",
-          "then": "Birch keeps its own text and shows as overridden, while Acme follows the change",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Admin of Birch",
-          "needs": ["shared-items.override"],
-          "given": "Harbor locked the Shared item",
-          "when": "they edit Birch's copy",
-          "then": "refused, saying Harbor locked it; nothing changes",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has a template not shared with Birch",
-          "when": "they fetch it by id",
-          "then": "not found",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they changed a template's text a minute ago",
-          "when": "they undo",
-          "then": "the previous text is back",
-          "test": "acceptance/marketing/templates.spec.ts#marketing.campaign.template.ac8"
-        }
+      "tools": [
+        "campaign-templates.create",
+        "campaign-templates.update",
+        "campaign-templates.use"
       ]
     },
     {
       "id": "marketing.social.connect",
       "title": "Get social accounts ready for posting",
       "behaviour": "Social pages, profiles and business profiles connect as Channel accounts, through each network's own sign-in and never by sharing a password, so one connection serves posting and, where the network allows, comments and messages in Conversations. For posting, the connection asks for posting rights, also covers networks that only take posts, and lets an Admin group accounts to post to together. Access tokens are never returned. A connection that loses posting rights goes to Needs attention, and its scheduled posts wait.",
-      "tools": ["social-accounts.connect", "social-accounts.disconnect", "social-accounts.groups.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["conversations.channel-account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no social accounts",
-          "when": "they connect two pages on the fake social network",
-          "then": "two Channel accounts appear, ready for posting; the Activity log records each; no response or log entry holds an access token",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme",
-          "when": "they connect a page",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the fake social network's sign-in grants read rights only",
-          "when": "they finish connecting",
-          "then": "refused, naming the missing posting right; nothing is saved",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "needs": ["marketing.social.schedule"],
-          "given": "a connected page has 3 scheduled posts",
-          "when": "the network revokes the page's access",
-          "then": "Needs attention lists the page with a reconnect link, and the 3 posts are not attempted until it is reconnected",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Admin role",
-          "given": "Acme has three connected pages",
-          "when": "they group them as 'all pages' and pick the group in a new post",
-          "then": "the post has all three Channel accounts",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a connected page",
-          "when": "they add Acme's page id to a Birch post",
-          "then": "refused as not found",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme",
-          "when": "it asks to connect a page",
-          "then": "it gets a link for a person to finish the network's sign-in, and no account is connected until a person does",
-          "test": "acceptance/marketing/social-accounts.spec.ts#marketing.social.connect.ac7"
-        }
+      "tools": [
+        "social-accounts.connect",
+        "social-accounts.disconnect",
+        "social-accounts.groups.update"
       ]
     },
     {
       "id": "marketing.social.invite",
       "title": "Invite a client to connect its own social accounts",
       "behaviour": "A User sends the client a secure link to connect its own social accounts, so nobody shares a password and the client needs no sign-in to the app. The link works for 7 days, for one Sub-account, and only to connect accounts; it names who asked. Accounts the client connects appear in the Sub-account, and the requester gets a Notification. The requester or an Admin can revoke the link.",
-      "tools": ["social-accounts.invites.create", "social-accounts.invites.revoke"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has no social accounts",
-          "when": "they send an invite to owner@acme.example, and the client connects a page through it",
-          "then": "the page appears in Acme, the User gets a Notification, and the Activity log names the invite",
-          "test": "acceptance/marketing/social-invite.spec.ts#marketing.social.invite.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme",
-          "when": "they send an invite",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/marketing/social-invite.spec.ts#marketing.social.invite.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "client, a visitor with an invite link", "principal": "visitor",
-          "given": "the invite was sent 8 days ago",
-          "when": "they open it",
-          "then": "refused as expired; nothing is connected",
-          "test": "acceptance/marketing/social-invite.spec.ts#marketing.social.invite.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "client, a visitor with an invite link", "principal": "visitor",
-          "given": "the requester revoked the invite",
-          "when": "they open it",
-          "then": "refused; nothing is connected",
-          "test": "acceptance/marketing/social-invite.spec.ts#marketing.social.invite.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "client, a visitor with an invite link", "principal": "visitor",
-          "given": "an invite for Acme",
-          "when": "they change the link's Sub-account id to Birch's and connect a page",
-          "then": "refused; neither Sub-account gains an account",
-          "test": "acceptance/marketing/social-invite.spec.ts#marketing.social.invite.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has turned the Send limit on",
-          "when": "it sends an invite to owner@acme.example",
-          "then": "the invite waits for a person's approval, because the address is not a User of Acme",
-          "test": "acceptance/marketing/social-invite.spec.ts#marketing.social.invite.ac6"
-        }
+      "tools": [
+        "social-accounts.invites.create",
+        "social-accounts.invites.revoke"
       ]
     },
     {
       "id": "marketing.social.draft",
       "title": "Draft a social post and tailor it per network",
       "behaviour": "A User or any agent drafts a post for one or more Channel accounts with text, images or video, links and a first comment, and can tailor each network's version. Each version is checked against its network's rules, such as length, media type, size and count, before it can be scheduled. Internal notes stay on the post and are never published. Edits are versions that can be undone. AI drafting is charged to the Wallet as Live AI.",
-      "tools": ["social.posts.create", "social.posts.update", "social.posts.validate"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has a page on a network with a 280-character limit and one on a network with a 2,200-character limit",
-          "when": "they draft a 400-character text for both and shorten the first network's version to 270 characters",
-          "then": "both versions are saved and pass the checks, and the first network's version holds 270 characters",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "Acme has a connected page",
-          "when": "they draft a post",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a network that allows videos up to 3 minutes",
-          "when": "they attach a 12-minute video to that network's version",
-          "then": "the check names the Channel account and the 3-minute limit, and the post cannot be scheduled",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["marketing.social.schedule"],
-          "given": "a post with the internal note 'check price with client'",
-          "when": "it is published",
-          "then": "what the fake social network receives holds no note",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant",
-          "needs": ["ai.assistant.chat"],
-          "given": "Acme's Wallet is funded",
-          "when": "the User asks it to draft three posts about the new menu",
-          "then": "three drafts appear, none scheduled, and the AI cost is charged to Acme's Wallet and shown in the Activity log",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant",
-          "needs": ["ai.assistant.chat", "ai.gateway.call"],
-          "given": "Acme's Wallet cannot cover the AI cost",
-          "when": "the User asks it for a draft",
-          "then": "no draft is made, and Needs attention says the Wallet is empty, with a way to fund it",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they changed a draft's text a minute ago",
-          "when": "they undo",
-          "then": "the previous text is back, and both changes stay in the Activity log",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a draft post",
-          "when": "they open it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "Acme has connected pages",
-          "when": "a message asks it to post on the business's page",
-          "then": "it has no posting tool; nothing is drafted or published",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.draft.ac9"
-        }
+      "tools": [
+        "social.posts.create",
+        "social.posts.update",
+        "social.posts.validate"
       ]
     },
     {
       "id": "marketing.social.schedule",
       "title": "Publish or schedule a social post",
       "behaviour": "A User publishes a post now, schedules it, or repeats it on a schedule. At its time each Channel account's version is published separately, with its own result and link. A version the network rejects shows the reason on that account only, and Needs attention lists it with a fix. Publishing cannot be undone; deleting a published post asks the network to remove it and is logged. An internal agent's publish needs a person's approval. Some networks let outside agents only draft, and business profiles are closed to them.",
-      "tools": ["social.posts.schedule", "social.posts.publish", "social.posts.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.draft"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a draft for two Channel accounts on the fake social network",
-          "when": "they schedule it for Tuesday at 09:00",
-          "then": "at 09:00 each account's version reaches the fake network once, and the post shows as published with each account's link",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with edit but not publish in marketing",
-          "given": "a draft post",
-          "when": "they schedule it",
-          "then": "refused with the permission error; nothing is scheduled",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a post scheduled for two accounts, and the fake network will reject one account's image",
-          "when": "its time comes",
-          "then": "that account shows failed with the network's reason, the other is published, and Needs attention lists the failed account with a retry",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the fake network will accept a post but time out before answering",
-          "when": "the post's time comes",
-          "then": "the post exists once on the network, never twice, and shows as published",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "a draft post",
-          "when": "they repeat it every Monday at 09:00 for 4 weeks",
-          "then": "it is published 4 times, each shown on the calendar on its Monday",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "a post published a minute ago",
-          "when": "they try to undo the publish",
-          "then": "the tool says publishing cannot be undone; nothing changes",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "given": "a published post",
-          "when": "they delete it",
-          "then": "the fake network removes it, the post shows as deleted, and the Activity log names who deleted it",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with publish in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a draft post",
-          "when": "it schedules the post",
-          "then": "the post waits for a person's approval in the Approvals list and is not published until someone approves",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Connected assistant through MCP, with publish in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a draft for an account on the fake short-video network, whose rules let outside agents only draft",
-          "when": "it publishes the post",
-          "then": "the post stays a draft for a person to finish, and the response names the network's rule",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "Connected assistant through MCP, with publish in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a draft for Acme's business profile",
-          "when": "it publishes the post",
-          "then": "refused: the response says the provider closes this action to outside agents",
-          "test": "acceptance/marketing/social-posts.spec.ts#marketing.social.schedule.ac10"
-        }
+      "tools": [
+        "social.posts.schedule",
+        "social.posts.publish",
+        "social.posts.delete"
       ]
     },
     {
       "id": "marketing.social.bulk",
       "title": "Schedule many posts from a file or a queue",
       "behaviour": "Users schedule many posts at once from a CSV file, mapping columns to text, media links, Channel accounts and times, with a preview and a result per row. Category queues hold reusable posts by category and publish the next one at each weekly slot, starting again from the first when chosen. Every post is checked as a single post would be. An import is one Activity log entry, undone in one step while none of its posts is published.",
-      "tools": ["social.posts.import", "social.queues.create", "social.queues.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.schedule"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a CSV of 50 rows for Acme's two pages",
-          "when": "they import it",
-          "then": "50 posts are scheduled at their times, with a result per row and one Activity log entry",
-          "test": "acceptance/marketing/social-bulk.spec.ts#marketing.social.bulk.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a CSV of 50 rows",
-          "when": "they import it",
-          "then": "refused with the permission error; nothing is scheduled",
-          "test": "acceptance/marketing/social-bulk.spec.ts#marketing.social.bulk.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a CSV in which 3 rows have times in the past and 2 name an unknown account",
-          "when": "they import it",
-          "then": "45 posts are scheduled, and the 5 rejected rows are in a downloadable file, each with its reason",
-          "test": "acceptance/marketing/social-bulk.spec.ts#marketing.social.bulk.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "a queue 'tips' with 3 posts and slots on Monday and Thursday at 10:00, set to start again",
-          "when": "4 slots pass",
-          "then": "the posts go out in order, and the fourth slot publishes the first post again",
-          "test": "acceptance/marketing/social-bulk.spec.ts#marketing.social.bulk.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they imported 50 posts an hour ago and none is published yet",
-          "when": "they undo the import",
-          "then": "all 50 are removed in one step",
-          "test": "acceptance/marketing/social-bulk.spec.ts#marketing.social.bulk.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with publish in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a CSV of 50 rows",
-          "when": "it imports the file",
-          "then": "nothing is scheduled until a person approves the 50 posts, named in one approval",
-          "test": "acceptance/marketing/social-bulk.spec.ts#marketing.social.bulk.ac6"
-        }
+      "tools": [
+        "social.posts.import",
+        "social.queues.create",
+        "social.queues.update"
       ]
     },
     {
       "id": "marketing.social.rss",
       "title": "Turn a feed into social posts",
       "behaviour": "A User links an RSS feed to chosen Channel accounts. Each new item becomes a post from a template, as a draft or scheduled at the next free slot, with its title, link and image. An item is never posted twice, even when the feed republishes it with a new date. A feed that keeps failing goes to Needs attention. Feed fetches never reach private or internal addresses.",
-      "tools": ["social.feeds.create", "social.feeds.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.schedule"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a feed with 2 new items, linked to Acme's page and set to schedule",
-          "when": "the feed is next checked",
-          "then": "2 posts are scheduled at the next free slots, each with its item's title and link",
-          "test": "acceptance/marketing/social-rss.spec.ts#marketing.social.rss.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a feed URL",
-          "when": "they link it to Acme's page",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/social-rss.spec.ts#marketing.social.rss.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a URL that returns a web page, not a feed",
-          "when": "they add it",
-          "then": "refused, saying it is not a feed",
-          "test": "acceptance/marketing/social-rss.spec.ts#marketing.social.rss.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "an item was posted last week",
-          "when": "the feed republishes it with today's date",
-          "then": "no second post is made",
-          "test": "acceptance/marketing/social-rss.spec.ts#marketing.social.rss.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "a feed URL whose host resolves to a private address",
-          "when": "they add it",
-          "then": "refused; nothing is fetched from that address",
-          "test": "acceptance/marketing/social-rss.spec.ts#marketing.social.rss.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a linked feed has failed to load for 24 hours",
-          "when": "they open Needs attention",
-          "then": "the feed is listed with its error and a way to fix or remove it",
-          "test": "acceptance/marketing/social-rss.spec.ts#marketing.social.rss.ac6"
-        }
+      "tools": [
+        "social.feeds.create",
+        "social.feeds.update"
       ]
     },
     {
       "id": "marketing.social.sync",
       "title": "Capture posts made directly on the networks",
       "behaviour": "Posts made directly on a connected network appear on the calendar as published outside the app, with their figures, so the calendar shows everything that went out. They are read-only here, apart from internal notes and tags. A post removed on the network shows as removed. Posts published from the app are never captured twice.",
-      "tools": ["social.posts.sync", "social.posts.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's page on the fake social network",
-          "when": "a post is made directly on the network",
-          "then": "it appears on Acme's calendar within 15 minutes as published outside the app",
-          "test": "acceptance/marketing/social-sync.spec.ts#marketing.social.sync.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "Acme has captured posts",
-          "when": "they list Acme's posts",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/social-sync.spec.ts#marketing.social.sync.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a post made outside the app",
-          "when": "they edit its text",
-          "then": "refused: posts made outside the app are read-only here; nothing changes",
-          "test": "acceptance/marketing/social-sync.spec.ts#marketing.social.sync.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["marketing.social.schedule"],
-          "given": "a post published from the app",
-          "when": "the next sync runs",
-          "then": "the calendar still holds one copy of it",
-          "test": "acceptance/marketing/social-sync.spec.ts#marketing.social.sync.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a captured post",
-          "when": "it is deleted on the network",
-          "then": "it shows as removed after the next sync",
-          "test": "acceptance/marketing/social-sync.spec.ts#marketing.social.sync.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has captured posts",
-          "when": "they list Birch's posts",
-          "then": "none of Acme's posts appear",
-          "test": "acceptance/marketing/social-sync.spec.ts#marketing.social.sync.ac6"
-        }
+      "tools": [
+        "social.posts.sync",
+        "social.posts.list"
       ]
     },
     {
       "id": "marketing.social.analytics",
       "title": "See how posts and accounts perform",
-      "behaviour": "Figures from each network, such as reach, impressions, engagement, comments, link clicks and followers, are synced daily into Metrics and shown per post, per Channel account and over time. A best time to post is suggested from the account's own past engagement. Insights compare an account with chosen public accounts where the network's terms allow. A figure a network does not give shows as not available, never as zero.",
-      "tools": ["metrics.query", "social.insights.competitors.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.social.schedule", "reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "3 posts were published last week on Acme's page",
-          "when": "the daily sync has run and they open the page's figures",
-          "then": "each post's impressions match the fake network's, and the page's weekly impressions are their total",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "Acme's page has figures",
-          "when": "they open them",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a network whose terms forbid reading other accounts",
-          "when": "they add a public account on it to compare with",
-          "then": "refused, naming the network's rule; nothing is saved",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a network that gives no impressions for stories",
-          "when": "they open a story's figures",
-          "then": "impressions show as not available, not as zero",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "60 days of posts with the most engagement on Tuesdays at 18:00 in Acme's time zone",
-          "when": "they ask for the best time to post",
-          "then": "Tuesday at 18:00 is suggested",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's page has figures",
-          "when": "they ask for them with Acme's page id",
-          "then": "not found",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with view in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's page has last week's figures",
-          "when": "it reads last week's impressions for the page",
-          "then": "it gets the same figures as the web; nothing changes",
-          "test": "acceptance/marketing/social-analytics.spec.ts#marketing.social.analytics.ac7"
-        }
+      "behaviour": "Figures from each network, such as reach, impressions, engagement, comments, link clicks and followers, are synced daily into Metrics and shown per post, per Channel account and over time. A best time to post is suggested from the account's own past engagement. None of the networks lets us read other public accounts today, so comparing with one is refused with the network's rule. A figure a network does not give shows as not available, never as zero.",
+      "tools": [
+        "metrics.query",
+        "social.insights.competitors.update"
       ]
     },
     {
       "id": "marketing.ads.connect",
       "title": "Connect ad accounts",
-      "behaviour": "An Admin connects one or more ad accounts per ad network through the network's own sign-in, and picks the default page each ad runs as. Each ad account shows its currency and time zone. A connection that loses rights goes to Needs attention with a reconnect link. Where a network closes its ad tools to outside agents, those tools refuse them and say why, unless the customer connected its own developer credentials.",
-      "tools": ["ad-accounts.connect", "ad-accounts.disconnect", "ad-accounts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no ad accounts",
-          "when": "they connect two ad accounts on the fake ad network",
-          "then": "both appear with their currency and time zone, and the Activity log records each",
-          "test": "acceptance/marketing/ad-accounts.spec.ts#marketing.ads.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme",
-          "when": "they connect an ad account",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/marketing/ad-accounts.spec.ts#marketing.ads.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "the fake ad network's sign-in grants no ad rights",
-          "when": "they finish connecting",
-          "then": "refused, naming the missing right; nothing is saved",
-          "test": "acceptance/marketing/ad-accounts.spec.ts#marketing.ads.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "a connected ad account",
-          "when": "the network revokes its access",
-          "then": "Needs attention lists the ad account with a reconnect link, and its figures stop updating until it is reconnected",
-          "test": "acceptance/marketing/ad-accounts.spec.ts#marketing.ads.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with view in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "an ad account on a network that closes its ad tools to outside agents",
-          "when": "it lists that account's ads",
-          "then": "refused, and the response says the network does not allow outside agents",
-          "test": "acceptance/marketing/ad-accounts.spec.ts#marketing.ads.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a connected ad account",
-          "when": "they fetch it by id",
-          "then": "not found",
-          "test": "acceptance/marketing/ad-accounts.spec.ts#marketing.ads.connect.ac6"
-        }
+      "behaviour": "An Admin connects one or more ad accounts per ad network through the network's own sign-in, and picks the default page each ad runs as. Each ad account shows its currency and time zone. A connection that loses rights goes to Needs attention with a reconnect link. Where a network closes its ad tools to outside agents, those tools refuse them and say why, unless the customer connected its own developer credentials. Disconnecting an ad account lists the ads made here that still run in it and pauses them first, unless the person lets them go on.",
+      "tools": [
+        "ad-accounts.connect",
+        "ad-accounts.disconnect",
+        "ad-accounts.running",
+        "ad-accounts.update"
       ]
     },
     {
       "id": "marketing.ads.create",
       "title": "Build and publish an ad Campaign",
       "behaviour": "A User builds an ad Campaign on the calendar: objective, ad account, audience, budget, dates, creative for each placement, and a lead form where the objective needs one. It is checked against the network's rules, can go through client approval, and is then published, where the network may review it first. Budgets are spent on the customer's ad account. Pausing, editing and budget changes go to the network and are logged. An internal agent's publish, resume or budget rise needs a person's approval; Live AI agents have no ad tools.",
-      "tools": ["ads.create", "ads.update", "ads.publish", "ads.pause"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a draft ad with a budget of 20 a day for 7 days",
-          "when": "they publish it",
-          "then": "the fake ad network receives it once, it shows as in review and then active, and it sits on the calendar across its 7 days",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with edit but not publish in marketing",
-          "given": "a draft ad",
-          "when": "they publish it",
-          "then": "refused with the permission error; nothing reaches the network",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the fake ad network will reject the ad's text for a policy reason",
-          "when": "they publish it",
-          "then": "the ad shows as rejected with the network's reason, and Needs attention lists it with a way to edit it",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a draft ad with no creative for one of its placements",
-          "when": "they publish it",
-          "then": "the check names the placement; nothing is sent",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with publish in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a draft ad with a budget of 20 a day",
-          "when": "it publishes the ad",
-          "then": "nothing reaches the network until a person approves the ad with its budget and audience",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "an active ad approved at 20 a day",
-          "when": "it raises the budget to 50 a day",
-          "then": "the new budget waits for a person's approval, and the ad keeps running at 20 until then",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they paused an active ad a minute ago",
-          "when": "they undo",
-          "then": "the network shows the ad active again, and both changes are in the Activity log",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a connected ad account",
-          "when": "they publish a Birch ad with Acme's ad account id",
-          "then": "refused as not found; nothing reaches the network",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "Acme has a connected ad account",
-          "when": "a message asks it to start an ad",
-          "then": "it has no ad tool; nothing is created",
-          "test": "acceptance/marketing/ads.spec.ts#marketing.ads.create.ac9"
-        }
+      "tools": [
+        "ads.create",
+        "ads.update",
+        "ads.publish",
+        "ads.pause"
       ]
     },
     {
       "id": "marketing.ads.audience",
       "title": "Build ad audiences from smart lists",
       "behaviour": "A User builds a custom audience from a smart list. Only hashed emails and phone numbers leave the app. Contacts the User cannot see, Contacts who withdrew marketing consent on every Channel, and erased Contacts are left out. The audience updates daily as the smart list changes, and the network can build a lookalike audience from it. Sending Contacts to a network is a bulk export: it is logged with the count, and an internal agent needs a person's approval.",
-      "tools": ["ad-audiences.create", "ad-audiences.sync"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.connect", "records.smart-list.save"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a smart list of 120 Contacts",
-          "when": "they build an audience from it",
-          "then": "the fake ad network receives 120 hashed records and no plain email or phone, and the Activity log records a bulk export of 120",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without export in Contacts",
-          "given": "a smart list of 120 Contacts",
-          "when": "they build an audience from it",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "a smart list of all Contacts, of which they own or follow 5",
-          "when": "they build an audience from it",
-          "then": "only those 5 are sent",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the fake ad network needs at least 100 people in an audience",
-          "when": "they build one from a smart list of 40",
-          "then": "the error names the network's minimum; nothing is kept on the network",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "5 of the 120 Contacts withdrew marketing consent on every Channel",
-          "when": "they build an audience from the smart list",
-          "then": "115 hashed records are sent",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada is in an audience",
-          "when": "her tag is removed, so she leaves the smart list",
-          "then": "the next daily update removes her from the audience",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "needs": ["contacts.erase"],
-          "given": "Ada is in an audience",
-          "when": "she is erased",
-          "then": "the next update removes her hash from the audience",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with export in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a smart list of 120 Contacts",
-          "when": "it builds an audience from it",
-          "then": "nothing is sent until a person approves the export of exactly those 120",
-          "test": "acceptance/marketing/ad-audiences.spec.ts#marketing.ads.audience.ac8"
-        }
+      "tools": [
+        "ad-audiences.create",
+        "ad-audiences.sync"
       ]
     },
     {
       "id": "marketing.ads.sync",
       "title": "Keep ads in step with the network",
       "behaviour": "Ad Campaigns made or edited in the network's own ad manager appear here, and changes made here go to the network. When both sides changed since the last sync, the network's delivery settings are kept and the ad's page shows what changed on each side. Spend, impressions, clicks and results sync at least hourly into Metrics. An Admin can stop bringing in what is made in the network's own ad manager; the ad account's own ads keep their figures, and turning it back on brings in what was left out at the next sync.",
-      "tools": ["ads.sync", "ads.list", "ad-accounts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's ad account on the fake ad network",
-          "when": "an ad is made directly on the network",
-          "then": "it appears in Acme's ads and on the calendar within an hour",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "Acme has synced ads",
-          "when": "they list them",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the ad account's connection has expired",
-          "when": "the hourly sync runs",
-          "then": "nothing changes here, and Needs attention lists the ad account with a reconnect link",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role", "needs": ["marketing.ads.create"],
-          "given": "since the last sync, an ad's budget was raised to 30 on the network and to 40 here",
-          "when": "the sync runs",
-          "then": "the ad keeps the network's 30, and its page shows both changes",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "an active ad",
-          "when": "the network reports 1,000 impressions and 50 clicks for it",
-          "then": "the ad shows 1,000 impressions and 50 clicks after the next sync",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has synced ads",
-          "when": "they list Birch's ads",
-          "then": "none of Acme's ads appear",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Admin role", "needs": ["marketing.ads.create"],
-          "given": "Acme's ad account with a running ad of its own",
-          "when": "they turn off bringing in what is made at the network, then an Ad campaign 'Autumn sale' is made in the network's own ad manager and the network reports 1,000 impressions for their ad",
-          "then": "the next sync brings in neither the Ad campaign 'Autumn sale' nor its Ad set or ad, and their own ad shows the 1,000 impressions",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Admin role", "via": "cli",
-          "given": "bringing in what is made at the network is off, and 'Autumn sale' was made in the network's own ad manager and left out by a sync",
-          "when": "they turn it back on through the CLI",
-          "then": "the next sync brings in the Ad campaign 'Autumn sale' and its ad, each marked as made in the network",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "Admin role",
-          "given": "they turned off bringing in what is made at the network a minute ago",
-          "when": "they undo",
-          "then": "it is on again, and the next sync brings in an Ad campaign 'Winter sale' made in the network's own ad manager",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac9"
-        },
-        {
-          "id": "ac10", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme's ad account brings in what is made at the network",
-          "when": "they turn that off",
-          "then": "refused with the permission error; it stays on",
-          "test": "acceptance/marketing/ad-sync.spec.ts#marketing.ads.sync.ac10"
-        }
+      "tools": [
+        "ads.sync",
+        "ads.list",
+        "ad-accounts.update"
       ]
     },
     {
       "id": "marketing.ads.conversions",
       "title": "Send conversions back to ad networks",
-      "behaviour": "An Admin chooses which events, such as a new Contact from a form, a booking, an Opportunity won or a payment, go to an ad network as conversions, with hashed identifiers, the ad click id when known, and the value and currency. Each event goes once, with an event id the network uses to drop duplicates of its own pixel's events. Where the Contact's country requires consent for tracking, events go only with it. A workflow step can send a conversion. Lasting failures show in Needs attention.",
-      "tools": ["ad-conversions.configure", "ad-conversions.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["opportunities.status.set"],
-          "given": "won Opportunities are set to go to the fake ad network, and Ada came from an ad click",
-          "when": "Ada's Opportunity is won for 1,000",
-          "then": "the network receives one conversion with Ada's hashed email, the click id, 1,000 and the currency",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme sends won Opportunities as conversions",
-          "when": "they change which events are sent",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "needs": ["opportunities.status.set"],
-          "given": "the fake ad network rejects events older than 7 days",
-          "when": "an Opportunity won 10 days ago is sent",
-          "then": "it is recorded as rejected with the network's reason and is not retried",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["opportunities.status.set"],
-          "given": "the network will time out after receiving a conversion",
-          "when": "the conversion is retried",
-          "then": "the network holds one conversion, matched by its event id",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["consent.record", "opportunities.status.set"],
-          "given": "Ada's City is Paris, where tracking needs consent, and she has not given it",
-          "when": "her Opportunity is won",
-          "then": "no conversion is sent, and the event's record says why",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "needs": ["workflows.enrol"],
-          "given": "a workflow with a send-conversion step",
-          "when": "Bob is enrolled in it",
-          "then": "one conversion for Bob reaches the fake ad network",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme sends conversions to its ad account",
-          "when": "they set Birch's conversions to use Acme's ad account id",
-          "then": "refused as not found",
-          "test": "acceptance/marketing/ad-conversions.spec.ts#marketing.ads.conversions.ac7"
-        }
+      "behaviour": "An Admin chooses which events, such as a new Contact from a form, a booking, an Opportunity won or a payment, go to an ad network as conversions, with hashed identifiers, the ad click id when known, and the value and currency. Each event goes once, with an event id that lets the network drop its own pixel's duplicates. A won Opportunity and what its Contact pays are one sale, heard once. A Contact who said no to ad tracking is left out, whatever their country; consent is claimed only when on file or where none is needed. A workflow step can send one. Lasting failures show in Needs attention.",
+      "tools": [
+        "ad-conversions.configure",
+        "ad-conversions.send"
       ]
     },
     {
       "id": "marketing.ads.leads",
       "title": "Turn ad lead form answers into Contacts",
       "behaviour": "Answers to an ad's lead form become Contacts within a minute, matched by email or phone like any upsert, with the ad, ad account and form recorded as their source. Each form maps its questions to fields. Consent wording shown on the form is recorded in the consent ledger with the answer. Each answer starts workflows once, even when the network sends it twice.",
-      "tools": ["ad-leads.sync", "ad-leads.mapping.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.connect", "contacts.upsert"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an active lead form ad mapped to name, email and phone",
-          "when": "a new person answers it",
-          "then": "a Contact appears within a minute with the answers and the ad as its source",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Ada already exists with ada@example.com",
-          "when": "an answer arrives with that email",
-          "then": "Ada is updated, not duplicated, and her latest source is the ad",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "a lead form ad",
-          "when": "they change its field mapping",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a lead form ad",
-          "when": "an answer arrives with neither email nor phone",
-          "then": "no Contact is made, and the answer is kept in the form's rejected list with the reason",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.provider"],
-          "given": "a workflow that starts on a new lead form answer",
-          "when": "the network sends the same answer twice",
-          "then": "one Contact exists and the workflow starts once",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.record"],
-          "given": "the form shows marketing consent wording, and the person accepts it",
-          "when": "the answer arrives",
-          "then": "the consent ledger holds that wording, the time and the ad as evidence",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's lead form ad",
-          "when": "an answer arrives for it",
-          "then": "the Contact exists only in Acme, and Birch's Contacts are unchanged",
-          "test": "acceptance/marketing/ad-leads.spec.ts#marketing.ads.leads.ac7"
-        }
+      "tools": [
+        "ad-leads.sync",
+        "ad-leads.mapping.update"
       ]
     },
     {
       "id": "marketing.email-campaign.create",
       "title": "Create an email Campaign",
       "behaviour": "A User creates an email Campaign from a template: subject, preview text, a verified sender, replies to the Sub-account's Reply domain, an audience of smart lists, tags or chosen Contacts with exclusions, and a Purpose, marketing by default. Previews for a chosen Contact and test sends work as for any template. A User cannot use a merge field their Role hides. The spam check's findings show before scheduling and block only what the law requires. Drafts are versioned and can be undone.",
-      "tools": ["email-campaigns.create", "email-campaigns.update", "email-campaigns.preview"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.templates.preview", "email.spam-check"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a template and 150 Contacts tagged 'newsletter'",
-          "when": "they create a Campaign for that tag and preview it for Ada",
-          "then": "the draft counts 150 recipients, and the preview greets Ada by her first name",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a template",
-          "when": "they create an email Campaign",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a sender address on a domain that is not verified",
-          "when": "they set it as the Campaign's sender",
-          "then": "the error names the domain and says it is not verified; the sender is not saved",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a draft Campaign whose audience is a smart list that was since deleted",
-          "when": "they open the draft and count its recipients",
-          "then": "the error names the missing smart list, and no recipient count is given until the audience is fixed",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme's Sending business has no postal address",
-          "when": "they schedule a marketing Campaign",
-          "then": "refused, saying marketing email needs the business's postal address; nothing is scheduled",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a greeting merge field with the fallback 'there', and a Contact with no first name",
-          "when": "they preview the Campaign for that Contact",
-          "then": "the greeting reads 'Hi there'",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "a draft Campaign",
-          "when": "they insert the Budget merge field",
-          "then": "refused, naming the hidden field; the draft is unchanged",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they changed a draft's subject a minute ago",
-          "when": "they undo",
-          "then": "the previous subject is back",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Connected assistant through MCP, with create in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a template and a smart list",
-          "when": "it creates an email Campaign",
-          "then": "the draft is saved, nothing is sent, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a smart list",
-          "when": "they choose it by id as a Birch Campaign's audience",
-          "then": "refused as not found",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "User role",
-          "given": "a draft whose wording the spam check flags",
-          "when": "they schedule it",
-          "then": "the findings show, and the Campaign is scheduled anyway",
-          "test": "acceptance/marketing/email-campaigns.spec.ts#marketing.email-campaign.create.ac11"
-        }
+      "tools": [
+        "email-campaigns.create",
+        "email-campaigns.update",
+        "email-campaigns.preview"
       ]
     },
     {
       "id": "marketing.email-campaign.send",
       "title": "Send or schedule an email Campaign",
-      "behaviour": "A User sends an email Campaign now, at a set time, at a set hour in each recipient's time zone, or in batches over time. Recipients are fixed when sending starts. Consent and suppression are checked for each Contact right before each email goes, so opted-out, bounced and DND Contacts are skipped with the reason, and every email has a one-click unsubscribe. The Wallet is reserved first. Sending can be paused or cancelled, and repeated to Contacts who did not open. An internal agent's send always needs a person's approval.",
-      "tools": ["email-campaigns.schedule", "email-campaigns.cancel", "email-campaigns.resend"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.email-campaign.create", "email.unsubscribe"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["contacts.dnd.set"],
-          "given": "a Campaign for 150 Contacts, 3 of them with email DND on",
-          "when": "they send it now",
-          "then": "147 emails reach the fake email provider, each with a one-click unsubscribe header, and the 3 are skipped with the DND reason",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without send in marketing",
-          "given": "a Campaign for 150 Contacts",
-          "when": "they send it",
-          "then": "refused with the permission error; nothing is sent",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve.batch"],
-          "given": "Acme's Wallet cannot cover the send",
-          "when": "they send a Campaign for 150 Contacts",
-          "then": "nothing is sent, and Needs attention says the Wallet is empty, with a way to fund it",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with send in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a Campaign for 150 Contacts",
-          "when": "it sends the Campaign",
-          "then": "nothing is sent until a person approves; then exactly the 150 named in the approval are emailed",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "a Campaign for 150 Contacts",
-          "when": "they send it in batches of 50 every hour",
-          "then": "three batches of 50 go out an hour apart",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada is in the second of three batches",
-          "when": "she unsubscribes after the first batch goes",
-          "then": "she is skipped with the unsubscribe reason",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "given": "the first of three batches has gone",
-          "when": "they cancel the Campaign",
-          "then": "no more emails go, the 50 sent stay sent, and the Campaign shows as cancelled",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "a worker stops halfway through a batch",
-          "when": "sending resumes",
-          "then": "no Contact gets the email twice",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role",
-          "given": "a Campaign sent 3 days ago with open tracking on, opened by 40 of its 147 recipients",
-          "when": "they resend it with a new subject to those who did not open",
-          "then": "107 emails go, none of them to the 40",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac9"
-        },
-        {
-          "id": "ac10", "kind": "failure", "as": "User role",
-          "given": "a Campaign sent with open tracking off",
-          "when": "they resend it to those who did not open",
-          "then": "refused, saying opens were not tracked; nothing is sent",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "App whose install did not approve the bulk send scope",
-          "principal": "app", "via": "rest",
-          "given": "a Campaign for 150 Contacts in Acme",
-          "when": "it sends the Campaign through REST",
-          "then": "refused, naming the missing scope; nothing is sent",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac11"
-        },
-        {
-          "id": "ac12", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a scheduled Campaign",
-          "when": "they cancel it by id",
-          "then": "refused as not found; the Campaign stays scheduled",
-          "test": "acceptance/marketing/email-send.spec.ts#marketing.email-campaign.send.ac12"
-        }
+      "behaviour": "A User sends an email Campaign now, at a set time, at a set hour in each recipient's time zone, or in batches. Recipients are fixed when sending starts. Consent and suppression are checked for each Contact as each email goes; opted-out, bounced and DND Contacts are skipped with the reason. Every email has a one-click unsubscribe. The Wallet is reserved first. Sending can be paused, cancelled, or repeated to those who did not open. One that reached nobody says Not sent and can be sent again; failures show in Needs attention with why. An internal agent's send always needs a person's approval.",
+      "tools": [
+        "email-campaigns.schedule",
+        "email-campaigns.cancel",
+        "email-campaigns.resend"
       ]
     },
     {
       "id": "marketing.email-campaign.ab-test",
       "title": "Test two versions of an email Campaign",
-      "behaviour": "A User adds a second subject or body and sends both versions to a test share of the audience, such as 20%. After a chosen wait, the version with the higher open or click rate goes to the rest; on a tie, the first version goes. Picking a winner by opens or clicks needs that tracking on. Results show per version. The approval for an agent's send covers both versions and the whole audience.",
-      "tools": ["email-campaigns.ab-test.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.email-campaign.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a Campaign for 1,000 Contacts with two subjects, a 20% test and a 4-hour wait, judged by clicks",
-          "when": "the second subject gets more clicks in the test",
-          "then": "after 4 hours the remaining 800 Contacts get the second subject",
-          "test": "acceptance/marketing/email-ab.spec.ts#marketing.email-campaign.ab-test.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a draft Campaign",
-          "when": "they add a second version",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/email-ab.spec.ts#marketing.email-campaign.ab-test.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "open tracking is off for Acme",
-          "when": "they choose opens to pick the winner",
-          "then": "refused, saying opens are not tracked",
-          "test": "acceptance/marketing/email-ab.spec.ts#marketing.email-campaign.ab-test.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "both versions have the same click rate in the test",
-          "when": "the wait ends",
-          "then": "the first version goes to the rest",
-          "test": "acceptance/marketing/email-ab.spec.ts#marketing.email-campaign.ab-test.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["consent.opt-out"],
-          "given": "Bob is in the remainder and unsubscribes during the wait",
-          "when": "the winner goes out",
-          "then": "Bob is skipped with the unsubscribe reason",
-          "test": "acceptance/marketing/email-ab.spec.ts#marketing.email-campaign.ab-test.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a test with two versions for 1,000 Contacts",
-          "when": "it sends the Campaign",
-          "then": "one approval names both versions and all 1,000 Contacts, and nothing goes until a person approves",
-          "test": "acceptance/marketing/email-ab.spec.ts#marketing.email-campaign.ab-test.ac6"
-        }
+      "behaviour": "A User adds a second subject or body and sends both versions to a test share of the audience, such as 20%. After a chosen wait, the version with the higher open, click or reply rate goes to the rest; on a tie, the first version goes. Picking a winner by opens or clicks needs that tracking on and an email with HTML; a plain-text one goes by replies. Results show per version. The approval for an agent's send covers both versions and the whole audience.",
+      "tools": [
+        "email-campaigns.ab-test.set"
       ]
     },
     {
       "id": "marketing.email-campaign.rss",
       "title": "Send new feed items by email",
-      "behaviour": "An RSS email Campaign checks a feed on a schedule and emails its new items to its audience through a template, one email per item or a digest. Nothing is sent or charged when nothing is new, and an item is never sent twice. Each send is checked like any email Campaign. An agent's RSS Campaign waits for a person's approval before its first send.",
-      "tools": ["email-campaigns.rss.create", "email-campaigns.rss.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.email-campaign.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a weekly digest for 150 Contacts, and a feed with 3 new items",
-          "when": "Monday's check runs",
-          "then": "each Contact gets one email listing the 3 items",
-          "test": "acceptance/marketing/email-rss.spec.ts#marketing.email-campaign.rss.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a feed URL",
-          "when": "they create an RSS email Campaign",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/email-rss.spec.ts#marketing.email-campaign.rss.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the feed cannot be loaded",
-          "when": "the weekly check runs",
-          "then": "nothing is sent, and Needs attention lists the Campaign with the feed's error",
-          "test": "acceptance/marketing/email-rss.spec.ts#marketing.email-campaign.rss.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "no new items since last week",
-          "when": "the weekly check runs",
-          "then": "nothing is sent and nothing is charged",
-          "test": "acceptance/marketing/email-rss.spec.ts#marketing.email-campaign.rss.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "an item sent last week is republished with a new date",
-          "when": "the next check runs",
-          "then": "it is not sent again",
-          "test": "acceptance/marketing/email-rss.spec.ts#marketing.email-campaign.rss.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in marketing in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a feed and a smart list of 150 Contacts",
-          "when": "it creates a weekly RSS email Campaign",
-          "then": "the first send waits for a person's approval",
-          "test": "acceptance/marketing/email-rss.spec.ts#marketing.email-campaign.rss.ac6"
-        }
+      "behaviour": "An RSS email Campaign checks a feed on a schedule and emails its new items to its audience through a template, one email per item or a digest. Nothing is sent or charged when nothing is new, and an item is never sent twice. After missed checks, one email per item sends the newest only and staff see the rest. Each send is checked like any email Campaign. An agent's RSS Campaign waits for a person's approval before its first send.",
+      "tools": [
+        "email-campaigns.rss.create",
+        "email-campaigns.rss.update"
       ]
     },
     {
       "id": "marketing.email-campaign.results",
       "title": "See an email Campaign's results",
       "behaviour": "Each email Campaign shows delivered, opened, clicked, bounced, unsubscribed and complained counts and rates, per link and per version, from Metrics. Opens and clicks count only where tracking is on, and machine opens and clicks, such as from security scanners, count apart. Users list the Contacts behind a figure and tag them or add them to a workflow, while message events are kept; totals stay after that. Exporting those Contacts is a bulk export.",
-      "tools": ["email-campaigns.results.get", "email-campaigns.results.contacts", "contacts.export.start"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.email-campaign.send", "email.events.track", "reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a Campaign delivered to 147 Contacts, opened by 30 and clicked by 10 on the fake email provider",
-          "when": "they open its results",
-          "then": "they show 147 delivered, 30 opened and 10 clicked, with each link's clicks",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "a sent Campaign",
-          "when": "they open its results",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a sent Campaign",
-          "when": "they ask for the clicks of a link the Campaign does not contain",
-          "then": "the error names the link",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a link was clicked within 2 seconds of delivery by a security scanner",
-          "when": "they open the results",
-          "then": "the click counts as a machine click and not in the click rate",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "open tracking was off when the Campaign was sent",
-          "when": "they open the results",
-          "then": "opens show as not tracked, not as zero",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "User role",
-          "needs": ["records.bulk.tag"],
-          "given": "10 Contacts clicked",
-          "when": "they tag the clickers 'clicked-spring'",
-          "then": "the 10 get the tag in one Activity log entry",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "given": "Acme keeps message events for 3 months, and a Campaign was sent 4 months ago",
-          "when": "they open its results and ask for the Contacts who clicked",
-          "then": "the totals still show, and the list says its detail has expired",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with export in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "10 Contacts clicked a Campaign",
-          "when": "it exports the clickers",
-          "then": "no file exists until a person approves the export of those 10",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a sent Campaign",
-          "when": "they ask for its results by id",
-          "then": "not found",
-          "test": "acceptance/marketing/email-results.spec.ts#marketing.email-campaign.results.ac9"
-        }
+      "tools": [
+        "email-campaigns.results.get",
+        "email-campaigns.results.contacts",
+        "contacts.export.start"
       ]
     },
     {
       "id": "marketing.trigger-link.create",
       "title": "Create trigger links that start workflows",
       "behaviour": "A User creates a trigger link to an http or https address. Inserted in an SMS or email, it becomes a short link per Contact, so a click records who clicked and fires the link's workflow triggers. A trigger link is one Link record, shared with QR codes, with expiry and click figures. Clicks from link previews and security scanners count apart and fire nothing. An expired link opens a fallback page. Changes are logged and can be undone.",
-      "tools": ["links.create", "links.update", "links.resolve"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["conversations.send", "workflows.trigger.event"],
-          "given": "a trigger link 'menu' and a workflow that starts when it is clicked",
-          "when": "Ada gets it in an SMS and clicks it",
-          "then": "she reaches the menu page, her timeline shows the click, and the workflow starts once for Ada",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "Acme",
-          "when": "they create a trigger link",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme",
-          "when": "they create a trigger link to 'javascript:alert(1)'",
-          "then": "refused: only http and https addresses are allowed",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["conversations.send"],
-          "given": "Ada got the trigger link in an SMS",
-          "when": "her phone's link preview fetches it",
-          "then": "no click is recorded for Ada and no workflow starts",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "a trigger link that expired yesterday",
-          "when": "someone opens it",
-          "then": "the fallback page opens, and no workflow starts",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "User role",
-          "given": "a trigger link shared on a public page",
-          "when": "3 people with no known Contact click it",
-          "then": "the link's figures show 3 clicks, none tied to a Contact",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they changed the link's address a minute ago",
-          "when": "they undo",
-          "then": "clicks go to the previous address again",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has the trigger link 'menu'",
-          "when": "they add it to a Birch SMS by id",
-          "then": "refused as not found",
-          "test": "acceptance/marketing/trigger-links.spec.ts#marketing.trigger-link.create.ac8"
-        }
+      "tools": [
+        "links.create",
+        "links.update",
+        "links.resolve"
       ]
     },
     {
       "id": "marketing.affiliate.program",
       "title": "Set up an affiliate program",
       "behaviour": "An Admin sets up an affiliate program: the products or Offers it pays on, the commission as a percentage or a fixed amount per sale or per new Contact, how long commissions last (the first payment, a number of months, or as long as the customer pays), the referral window and the landing page. A Sub-account can run several programs. Changes apply only to new commissions, and are logged and can be undone.",
-      "tools": ["affiliate-programs.create", "affiliate-programs.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["payments.product.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme sells the product 'coaching'",
-          "when": "they create a program paying 20% on 'coaching' for 12 months with a 30-day referral window",
-          "then": "the program exists with those terms, and the Activity log records it",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.program.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme sells the product 'coaching'",
-          "when": "they create a program",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.program.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme sells the product 'coaching'",
-          "when": "they set a commission of 120%",
-          "then": "refused, saying a percentage commission is at most 100%",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.program.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["marketing.affiliate.attribution"],
-          "given": "the program paid 20% on earlier sales",
-          "when": "they raise it to 25%",
-          "then": "earlier commissions stay at 20%, and new ones are 25%",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.program.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they changed the referral window to 60 days a minute ago",
-          "when": "they undo",
-          "then": "the window is 30 days again",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.program.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a program",
-          "when": "they fetch it by id",
-          "then": "not found",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.program.ac6"
-        }
+      "tools": [
+        "affiliate-programs.create",
+        "affiliate-programs.update"
       ]
     },
     {
       "id": "marketing.affiliate.enrol",
       "title": "Add affiliates and give them a portal tab",
-      "behaviour": "Adding an affiliate makes a Contact an affiliate Record in a program, with a referral link, an optional coupon and payout details. When the Contact is a Member, the Client portal shows an affiliate tab with their link, referrals, commissions and payouts. Affiliates see a referred customer's first name and amounts, never their email or phone, and nothing about other affiliates. An affiliate can be paused or removed; earned commissions stay owed.",
-      "tools": ["affiliates.create", "affiliates.update", "affiliates.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.affiliate.program"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a program 'partners'",
-          "when": "they add Ada to it",
-          "then": "Ada is an affiliate with a referral link and a coupon code, shown on her record page",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.enrol.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in marketing",
-          "given": "a program 'partners'",
-          "when": "they add Ada to it",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.enrol.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Bob is an affiliate with the coupon 'BOB10'",
-          "when": "they give Ada the coupon 'BOB10'",
-          "then": "refused, saying the code is taken",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.enrol.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Member Ada in the Client portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Ada is an affiliate with 2 referred customers",
-          "when": "she opens her affiliate tab",
-          "then": "she sees her link, the 2 customers' first names and amounts, and her commissions, with no email or phone",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.enrol.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Member Ada in the Client portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Bob is also an affiliate, with his own referrals",
-          "when": "she asks for Bob's referrals by id",
-          "then": "not found; nothing about Bob shows",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.enrol.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada earned 40 in commissions",
-          "when": "they remove her as an affiliate",
-          "then": "her link no longer credits new referrals, and the 40 stays owed",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.enrol.ac6"
-        }
+      "behaviour": "Adding an affiliate makes a Contact an affiliate Record in a program, with a referral link, an optional coupon and payout details, and emails them their link. When the Contact is a Member, the Client portal shows an affiliate tab with their link, clicks, sales, what is owed, referrals, commissions and payouts. Affiliates see a referred customer's first name and amounts, never their email or phone, and nothing about other affiliates. An affiliate can be paused or removed; earned commissions stay owed.",
+      "tools": [
+        "affiliates.create",
+        "affiliates.update",
+        "affiliates.remove"
       ]
     },
     {
       "id": "marketing.affiliate.attribution",
       "title": "Credit affiliates for referred sales",
-      "behaviour": "A visit through a referral link records the affiliate in a first-party cookie for the referral window, only with consent where the visitor's country requires it, and on the Contact who signs up. Coupons credit sales without a link, and the latest affiliate wins. Payments from referred customers create commissions under the program; refunds and disputes reverse them. Users can add a sale by hand. Affiliates never earn on their own purchases.",
-      "tools": ["affiliates.referrals.record", "affiliates.sales.add"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.affiliate.enrol"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["payments.checkout.pay"],
-          "given": "Ada is an affiliate on a 20% program, and Bob visits through her link",
-          "when": "Bob pays 100 for 'coaching'",
-          "then": "Ada has a pending commission of 20 for Bob's payment",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in marketing",
-          "given": "Ada is an affiliate",
-          "when": "they add a sale by hand for Ada",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada is a paused affiliate",
-          "when": "they add a sale by hand for her",
-          "then": "refused, saying she is paused; no commission is made",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["payments.refund.issue"],
-          "given": "Ada has a pending commission of 20 for Bob's payment",
-          "when": "the payment is refunded",
-          "then": "the commission is reversed to 0, and the reversal is in the Activity log",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["payments.checkout.pay"],
-          "given": "Ada is an affiliate",
-          "when": "she pays for 'coaching' through her own link",
-          "then": "no commission is made",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["consent.record", "payments.checkout.pay"],
-          "given": "a visitor whose country requires consent for tracking declines it, arriving through Ada's link",
-          "when": "they later pay with Ada's coupon",
-          "then": "no cookie was set, and the sale still credits Ada through the coupon",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["payments.checkout.pay"],
-          "given": "a 12-month program, and Bob pays monthly after coming through Ada's link",
-          "when": "Bob's 13th monthly payment is taken",
-          "then": "no commission is made for it",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.attribution.ac7"
-        }
+      "behaviour": "A visit through a referral link records the affiliate in a first-party cookie for the referral window, only with consent where the visitor's country requires it, and on the Contact who signs up. Coupons credit sales without a link, and the latest affiliate wins. Payments from referred customers create commissions under the program; refunds and disputes reverse them, and a refund that fails gives them back. Users can add a sale by hand. Affiliates never earn on their own purchases.",
+      "tools": [
+        "affiliates.referrals.record",
+        "affiliates.sales.add"
       ]
     },
     {
       "id": "marketing.affiliate.tiers",
       "title": "Pay commissions across affiliate levels",
       "behaviour": "A program can pay more than one level: when a sub-affiliate earns, the affiliate who recruited them earns a set share too, up to the program's number of levels. Affiliates recruit sub-affiliates through their own recruiting link. Levels can rise automatically when an affiliate passes a set number of sales, raising their rate for new commissions. A chain can never loop.",
-      "tools": ["affiliate-programs.update", "affiliates.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.affiliate.attribution"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["payments.checkout.pay"],
-          "given": "a two-level program paying 20%, and 5% to the level above, with Bob as Ada's sub-affiliate",
-          "when": "a customer Bob referred pays 100",
-          "then": "Bob earns 20 and Ada earns 5",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.tiers.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "a one-level program",
-          "when": "they add a second level",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.tiers.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Bob is Ada's sub-affiliate",
-          "when": "they make Ada Bob's sub-affiliate",
-          "then": "refused, because the chain would loop",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.tiers.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.checkout.pay"],
-          "given": "the program raises an affiliate's rate from 20% to 25% after 10 sales",
-          "when": "Ada's 11th sale is paid",
-          "then": "it earns 25%, and her first 10 stay at 20%",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.tiers.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.checkout.pay"],
-          "given": "a two-level program and the chain Ada, Bob, Cy",
-          "when": "a customer Cy referred pays 100",
-          "then": "Cy and Bob earn, and Ada earns nothing",
-          "test": "acceptance/marketing/affiliates.spec.ts#marketing.affiliate.tiers.ac5"
-        }
+      "tools": [
+        "affiliate-programs.update",
+        "affiliates.update"
       ]
     },
     {
       "id": "marketing.affiliate.payout",
       "title": "Pay affiliates",
       "behaviour": "Commissions become payable after a waiting period longer than the refund window, 30 days by default. An Admin pays payable commissions in one batch through a Payment account that supports payouts, or records a payment made elsewhere. Each payout carries an operation id, so a retry never pays twice. A failed payout returns its commissions to payable and shows in Needs attention. An internal agent's payout above its Grant's spending cap needs a person's approval; Live AI agents can never pay.",
-      "tools": ["affiliate-payouts.create", "affiliate-payouts.record"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.affiliate.attribution", "payments.account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "3 payable commissions to Ada totalling 75",
-          "when": "they pay Ada",
-          "then": "fake-pay receives one payout of 75 to Ada, the commissions show as paid, and the ledger holds the postings",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Ada has 75 payable",
-          "when": "they pay Ada",
-          "then": "refused with the permission error; nothing is paid",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "fake-pay will fail the payout to Bob",
-          "when": "they pay Ada and Bob in one batch",
-          "then": "Ada is paid, Bob's commissions return to payable, and Needs attention lists Bob's payout with the provider's reason",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "a payout to Ada timed out with an unknown result",
-          "when": "it is retried with the same operation id",
-          "then": "Ada is paid once",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "one of Ada's commissions was earned 10 days ago",
-          "when": "they pay Ada",
-          "then": "that commission is left out, because its waiting period has not ended",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "given": "Ada was paid 75 by bank transfer outside the app",
-          "when": "they record the payment",
-          "then": "her commissions show as paid, and no money moves",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with a Grant spending cap of 50",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Ada has 75 payable",
-          "when": "it pays Ada",
-          "then": "nothing is paid until a person approves the payout of 75",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent",
-          "needs": ["ai.live-agent.create"],
-          "given": "Ada has 75 payable",
-          "when": "Ada asks it to pay her commissions",
-          "then": "it has no payout tool; nothing is paid",
-          "test": "acceptance/marketing/affiliate-payouts.spec.ts#marketing.affiliate.payout.ac8"
-        }
+      "tools": [
+        "affiliate-payouts.create",
+        "affiliate-payouts.record"
       ]
     },
     {
       "id": "marketing.affiliate.report",
       "title": "See affiliate results",
       "behaviour": "Figures per affiliate and per program (link clicks, new Contacts, sales, revenue, and commissions owed and paid) come from Metrics, by period. A refund lowers revenue and commissions on the day of the refund. Affiliates see only their own figures in the Client portal.",
-      "tools": ["metrics.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.affiliate.attribution", "reporting.metric.query"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["payments.checkout.pay"],
-          "given": "Ada's link had 40 clicks and 4 paid sales of 100 last month on a 20% program",
-          "when": "they open the program's figures for last month",
-          "then": "Ada shows 40 clicks, 4 sales, 400 in revenue and 80 in commissions",
-          "test": "acceptance/marketing/affiliate-report.spec.ts#marketing.affiliate.report.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "a program with figures",
-          "when": "they open its figures",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/affiliate-report.spec.ts#marketing.affiliate.report.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "a program with figures",
-          "when": "they ask for a period that ends before it starts",
-          "then": "the error says the period is not valid",
-          "test": "acceptance/marketing/affiliate-report.spec.ts#marketing.affiliate.report.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["payments.refund.issue"],
-          "given": "a referred sale of 100 in March was refunded in April",
-          "when": "they view March and April",
-          "then": "March keeps the sale, and April shows minus 100 in revenue and minus 20 in commissions",
-          "test": "acceptance/marketing/affiliate-report.spec.ts#marketing.affiliate.report.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Member Ada in the Client portal", "principal": "member",
-          "needs": ["memberships.member.add"],
-          "given": "Ada and Bob are affiliates with figures",
-          "when": "Ada opens her figures",
-          "then": "she sees only her own, with nothing about Bob",
-          "test": "acceptance/marketing/affiliate-report.spec.ts#marketing.affiliate.report.ac5"
-        }
+      "tools": [
+        "metrics.query"
       ]
     },
     {
       "id": "marketing.prospect.find",
       "title": "Find and add prospects",
       "behaviour": "Prospects are Records, so owners, tags, notes, Tasks and workflows work on them. Users add prospects by hand, or search a data provider for businesses by category and city and add chosen results with their public details and source; searches are charged to the Wallet. Marketing to them passes the consent check like any send. AI can draft outreach for each prospect, which a person sends.",
-      "tools": ["prospects.search", "prospects.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's Wallet is funded",
-          "when": "they search the fake data provider for bakeries in Lyon and add 3 of the 10 results",
-          "then": "3 prospect Records exist with their public details and the provider as source, and the search is charged to the Wallet",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "Acme's Wallet is funded",
-          "when": "they search for prospects",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the fake data provider is down",
-          "when": "they search for prospects",
-          "then": "the error says the provider is unavailable, and nothing is charged",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a bakery in Lyon is already a prospect",
-          "when": "they add it again from a search",
-          "then": "refused, naming the existing prospect",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant",
-          "needs": ["ai.assistant.chat"],
-          "given": "3 prospects",
-          "when": "the User asks it to write outreach to each",
-          "then": "three drafts are saved on the prospects, and nothing is sent unless the User sends it",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with edit in Workflows in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["records.bulk.enrol"],
-          "given": "50 prospects",
-          "when": "it enrols all 50 in a workflow that sends email",
-          "then": "nothing is sent until a person approves, because it counts as a bulk send",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has prospects",
-          "when": "they fetch one by id",
-          "then": "not found",
-          "test": "acceptance/marketing/prospects.spec.ts#marketing.prospect.find.ac7"
-        }
+      "tools": [
+        "prospects.search",
+        "prospects.create"
       ]
     },
     {
       "id": "marketing.prospect.audit",
       "title": "Run a marketing audit for a prospect",
       "behaviour": "A User runs a marketing audit for a prospect's business and website. A data provider supplies website checks, reviews, listings, social and ad presence, and how AI assistants describe the business, and the report scores each area with plain fixes. The audit is saved on the prospect and shared by a link on the Brand's domain or a custom domain; revoking the link ends it. Each audit is charged to the Wallet, and nothing is charged when the business is not found.",
-      "tools": ["prospects.audits.run", "prospects.audits.share", "prospects.audits.revoke"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.prospect.find"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a prospect for Northwind with its website",
-          "when": "they run an audit",
-          "then": "the report holds website, reviews, listings, social, ads and AI-answer sections, each scored; the cost is charged to Acme's Wallet; the audit is saved on the prospect",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a prospect for Northwind",
-          "when": "they run an audit",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover an audit",
-          "when": "they run one",
-          "then": "nothing runs, and Needs attention says the Wallet is empty, with a way to fund it",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the fake data provider finds no business with that name and website",
-          "when": "they run an audit",
-          "then": "the result says the business was not found, and nothing is charged",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "needs": ["sites.domain.connect"],
-          "given": "Acme has a connected custom domain and an audit for Northwind",
-          "when": "they share the audit on that domain",
-          "then": "the link opens the report on that domain without signing in, and shows nothing else from Acme",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "a shared audit link",
-          "when": "they revoke it, and someone then opens it",
-          "then": "the link shows no report",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has an audit for Northwind",
-          "when": "they open it by id",
-          "then": "not found",
-          "test": "acceptance/marketing/prospect-audits.spec.ts#marketing.prospect.audit.ac7"
-        }
+      "tools": [
+        "prospects.audits.run",
+        "prospects.audits.share",
+        "prospects.audits.revoke"
       ]
     },
     {
       "id": "marketing.ads.levels",
       "title": "Build ads in three levels",
       "behaviour": "Ads sit in three levels, as each network's own ad manager holds them: an Ad campaign with its goal and budget holds Ad sets with their audience, page and dates, which hold ads. A User builds level by level, or drafts one ad on its own, which makes an Ad campaign and an Ad set just for it. A level reaches its network only with the first ad of it published, once, under our own key, so a second ad joins the same Ad set there and an answer lost on the way never makes a second one that spends.",
-      "tools": ["ad-campaigns.create", "ad-sets.create", "ads.create", "ads.publish", "ad-campaigns.get", "ad-sets.get", "ads.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's ad account",
-          "when": "they draft one ad on its own with a goal, 20 a day and 7 days",
-          "then": "the ad names its own Ad campaign, with that goal and budget, and its own Ad set, with those dates, and it sits on the calendar across its 7 days",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Acme's ad account",
-          "when": "they make an Ad campaign, an Ad set in it and two ads in that Ad set, and publish both ads",
-          "then": "the network holds one campaign, one ad set and both ads in that one ad set",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "two draft ads in one new Ad set",
-          "when": "both are published at the same moment",
-          "then": "one goes and the other is refused, saying the Ad set is being sent and to try again shortly; the network holds one campaign",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "the network takes an ad but its answer is lost",
-          "when": "they publish the ad again",
-          "then": "the network still holds one campaign, one ad set and one ad, and the ad here names them",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme's ad account on a network that takes no country targeting",
-          "when": "they make an Ad set reaching only two countries",
-          "then": "refused, naming the countries field; nothing is made",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "an Ad campaign",
-          "when": "they make an Ad set in it that ends before it starts",
-          "then": "refused, naming the end; nothing is made",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "Acme's ad account",
-          "when": "they make an Ad campaign",
-          "then": "refused with the permission error; nothing is made",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's Ad campaign and Ad set",
-          "when": "they read each by id and make a Birch Ad set in Acme's Ad campaign",
-          "then": "each is refused as not found, and nothing is made",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "User role",
-          "given": "they drafted one ad on its own a minute ago",
-          "when": "they undo",
-          "then": "the ad, its Ad set and its Ad campaign are all gone",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "User role",
-          "given": "an ad made directly on the network",
-          "when": "the hourly read runs",
-          "then": "it shows here within an hour with an Ad campaign and an Ad set of its own, each marked as made outside",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Connected assistant through MCP, with view in marketing in its Grant", "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme has Ad campaigns on a network closed to outside agents",
-          "when": "it lists Ad campaigns",
-          "then": "none from that network show, and the answer names the network as closed",
-          "test": "acceptance/marketing/ad-levels.spec.ts#marketing.ads.levels.ac11"
-        }
+      "tools": [
+        "ad-campaigns.create",
+        "ad-sets.create",
+        "ads.create",
+        "ads.publish",
+        "ad-campaigns.get",
+        "ad-sets.get",
+        "ads.get"
       ]
     },
     {
       "id": "marketing.ads.level-changes",
       "title": "Change an Ad campaign or Ad set at its network",
       "behaviour": "Once at its network, an Ad campaign's name and budget and an Ad set's name and end change there at once, and every ad in it shows the change; what else is fixed there is refused, with the way to change it (duplicate it). A draft's changes stay here. When both sides changed a setting since the last read, the network's value is kept and both show, on the level and on each of its ads. An internal agent's budget rise asks a person first. Undoing a change sends the earlier value back to the network.",
-      "tools": ["ad-campaigns.update", "ad-sets.update", "ads.sync", "ad-campaigns.get", "ad-sets.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an Ad campaign at its network with two running ads at 20 a day",
-          "when": "they raise its budget to 30 a day",
-          "then": "the network's campaign spends 30 a day, and both ads show 30",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "an Ad set at its network ending in 7 days",
-          "when": "they move its end 3 days later",
-          "then": "the network's ad set ends 3 days later, and its ads sit on the calendar to the new end",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "an Ad set at its network",
-          "when": "they change its start",
-          "then": "refused, saying the start is fixed at the network and to duplicate the Ad set; nothing reaches the network",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "since the last read, the Ad campaign's budget was set to 30 at the network and to 40 here",
-          "when": "the read runs",
-          "then": "the Ad campaign keeps the network's 30, and both changes show on it and on each of its ads",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "a draft Ad campaign",
-          "when": "they change its budget",
-          "then": "the change is kept here and nothing reaches the network",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with send in marketing in its Grant", "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "an Ad campaign running at 20 a day",
-          "when": "it raises the budget to 50 a day",
-          "then": "the rise names both amounts and waits for a person's approval; the network keeps 20 until then",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role without edit in marketing",
-          "given": "an Ad campaign",
-          "when": "they change its budget",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they raised a running Ad campaign's budget from 20 to 30 a minute ago",
-          "when": "they undo",
-          "then": "the network's campaign spends 20 a day again",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "User role",
-          "given": "an Ad campaign at its network",
-          "when": "they set a daily budget below the network's least",
-          "then": "refused, naming the budget and the least the network takes; nothing changes",
-          "test": "acceptance/marketing/ad-level-changes.spec.ts#marketing.ads.level-changes.ac9"
-        }
+      "tools": [
+        "ad-campaigns.update",
+        "ad-sets.update",
+        "ads.sync",
+        "ad-campaigns.get",
+        "ad-sets.get"
       ]
     },
     {
       "id": "marketing.ads.level-pause",
       "title": "Pause or resume at any level",
       "behaviour": "A User pauses or resumes an Ad campaign, an Ad set or an ad at its network, each at its own level. An internal agent's resume asks a person first. A draft is refused, since only what is at its network can pause. Undoing a pause resumes it there.",
-      "tools": ["ad-campaigns.pause", "ad-sets.pause", "ads.pause"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a running Ad campaign, Ad set and ad",
-          "when": "they pause the Ad campaign, then the Ad set, then the ad",
-          "then": "the network shows each paused at its own level",
-          "test": "acceptance/marketing/ad-level-pause.spec.ts#marketing.ads.level-pause.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a draft Ad campaign",
-          "when": "they pause it",
-          "then": "refused, saying only what is at its network can pause",
-          "test": "acceptance/marketing/ad-level-pause.spec.ts#marketing.ads.level-pause.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Connected assistant through MCP, with publish in marketing in its Grant", "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a paused Ad set",
-          "when": "it resumes the Ad set",
-          "then": "nothing reaches the network until a person approves",
-          "test": "acceptance/marketing/ad-level-pause.spec.ts#marketing.ads.level-pause.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with edit but not publish in marketing",
-          "given": "a running Ad campaign",
-          "when": "they pause it",
-          "then": "refused with the permission error; it keeps running",
-          "test": "acceptance/marketing/ad-level-pause.spec.ts#marketing.ads.level-pause.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they paused a running Ad set a minute ago",
-          "when": "they undo",
-          "then": "the network shows the ad set running again",
-          "test": "acceptance/marketing/ad-level-pause.spec.ts#marketing.ads.level-pause.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's running Ad campaign",
-          "when": "they pause it by id",
-          "then": "refused as not found; it keeps running",
-          "test": "acceptance/marketing/ad-level-pause.spec.ts#marketing.ads.level-pause.ac6"
-        }
+      "tools": [
+        "ad-campaigns.pause",
+        "ad-sets.pause",
+        "ads.pause"
       ]
     },
     {
       "id": "marketing.ads.duplicate",
       "title": "Copy an Ad campaign, Ad set or ad",
       "behaviour": "Copying an Ad campaign copies its Ad sets and ads; copying an Ad set copies its ads, into the same Ad campaign or another of the same ad account; copying an ad copies it alone. Every copy is a draft named with '(copy)' unless given a name, and nothing reaches the network until it is published.",
-      "tools": ["ad-campaigns.duplicate", "ad-sets.duplicate", "ads.duplicate"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a running Ad campaign with two Ad sets of one ad each",
-          "when": "they copy it",
-          "then": "a draft Ad campaign named with '(copy)' holds two draft Ad sets and two draft ads with the same settings, and the network holds nothing new",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "two Ad campaigns of one ad account",
-          "when": "they copy an Ad set of the first into the second",
-          "then": "the second holds a draft copy with its ads",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "two ad accounts",
-          "when": "they copy an Ad set into an Ad campaign of the other ad account",
-          "then": "refused, naming the Ad campaign; nothing is made",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "an ad",
-          "when": "they copy it with the name 'Spring offer, photo 2'",
-          "then": "a draft ad of that name sits in the same Ad set with the same creatives",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "an Ad campaign",
-          "when": "they copy it",
-          "then": "refused with the permission error; nothing is made",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they copied an Ad campaign a minute ago",
-          "when": "they undo",
-          "then": "the copy, its Ad sets and its ads are gone, and the original is unchanged",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's Ad campaign",
-          "when": "they copy it by id",
-          "then": "refused as not found; nothing is made",
-          "test": "acceptance/marketing/ad-duplicate.spec.ts#marketing.ads.duplicate.ac7"
-        }
+      "tools": [
+        "ad-campaigns.duplicate",
+        "ad-sets.duplicate",
+        "ads.duplicate"
       ]
     },
     {
       "id": "marketing.ads.figures",
       "title": "See figures at every level",
       "behaviour": "Each Ad set's and Ad campaign's figures are the sums of its ads' days: spend, impressions, clicks, results, leads and conversions, with click rate, cost per click, cost per 1,000 impressions (CPM), cost per lead and cost per conversion worked out from those sums, and empty where there is nothing to divide by, never zero. Each ad shows the same figures for itself. Each level gives its figures day by day for a chosen period.",
-      "tools": ["ad-campaigns.get", "ad-campaigns.list", "ad-sets.get", "ad-sets.list", "ads.sync", "ads.get", "ads.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels", "marketing.ads.sync"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "two running ads in one Ad set; the first spent 30 with 1,000 impressions, 40 clicks and 2 leads, the second spent 10 with 1,000 impressions, 10 clicks and no lead",
-          "when": "the read runs and they open the Ad set and its Ad campaign",
-          "then": "each shows 40 spent, 2,000 impressions, 50 clicks, 2 leads, a click rate of 2.5%, 0.80 a click and 20 a lead",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "an ad that spent 10 with no click, lead or conversion",
-          "when": "they open its Ad set",
-          "then": "cost per click, per lead and per conversion are empty, not zero",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "an ad with figures on three days",
-          "when": "they open its Ad campaign for the last two of those days",
-          "then": "the figures and the day-by-day list cover only those two days",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "an Ad campaign",
-          "when": "they ask for a period that ends before it starts",
-          "then": "refused, naming the period",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "Acme's Ad campaigns with figures",
-          "when": "they list them",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's Ad campaigns with figures",
-          "when": "they list Ad campaigns and Ad sets",
-          "then": "none of Acme's show",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "given": "two running ads in one Ad set; the first spent 30 with 1,000 impressions, the second spent 10 with 1,000 impressions",
-          "when": "the read runs and they open and list the ads, the Ad set and the Ad campaign",
-          "then": "each shows its CPM, spend per 1,000 impressions: 30 and 10 for the two ads, 20 for the Ad set and for the Ad campaign",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "a running ad with no impressions yet",
-          "when": "the read runs and they open and list the ad, its Ad set and its Ad campaign",
-          "then": "CPM is empty at each level, not zero",
-          "test": "acceptance/marketing/ad-figures.spec.ts#marketing.ads.figures.ac8"
-        }
+      "tools": [
+        "ad-campaigns.get",
+        "ad-campaigns.list",
+        "ad-sets.get",
+        "ad-sets.list",
+        "ads.sync",
+        "ads.get",
+        "ads.list"
       ]
     },
     {
       "id": "marketing.ads.rules",
       "title": "Pause what costs too much, by rule",
       "behaviour": "A User sets rules on one ad account's Ad campaigns, Ad sets or ads, or chosen ones: when a figure over the last few days passes a value, such as cost per lead above 25 over 3 days, each one running is paused at its network, or the rule only tells. Rules are checked hourly; spend with nothing to divide by counts as above any value. A rule never raises spend. Whoever set it gets a Notification; a pause the network refuses shows in Needs attention. A rule switched off, in the trash or undone checks nothing.",
-      "tools": ["ad-rules.create", "ad-rules.update", "ad-rules.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.figures"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a rule 'cost per lead above 25 over 3 days' on ads, and a running ad that spent 100 with 2 leads over those days",
-          "when": "the hourly check runs",
-          "then": "the ad is paused at the network, shows it was paused by the rule, and Sam gets a Notification naming the ad",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the same rule set only to tell",
-          "when": "the hourly check runs",
-          "then": "the ad keeps running and Sam gets a Notification naming it",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "the rule on ads, and a running ad that spent 40 with no lead",
-          "when": "the hourly check runs",
-          "then": "the ad is paused, its cost per lead counted as above any value",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "a rule over Ad sets, and an Ad set whose ads spent 100 with 2 leads",
-          "when": "the hourly check runs",
-          "then": "the Ad set is paused at the network",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "the rule switched off, and an ad that passes it",
-          "when": "the hourly check runs",
-          "then": "the ad keeps running and no Notification is sent",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "the rule, and the network refuses to pause the ad",
-          "when": "the hourly check runs",
-          "then": "Needs attention lists the rule's failed pause with the network's reason",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "User role",
-          "given": "two ad accounts",
-          "when": "they set a rule on the first naming an ad of the second",
-          "then": "refused, naming that target; no rule is made",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "custom Role with edit but not publish in marketing",
-          "given": "Acme's ad account",
-          "when": "they set a rule",
-          "then": "refused with the permission error; no rule is made",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "User role",
-          "given": "they set a rule a minute ago, and an ad that passes it",
-          "when": "they undo and the hourly check runs",
-          "then": "the ad keeps running",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's rule",
-          "when": "they switch it off by id",
-          "then": "refused as not found; it stays on",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac10"
-        },
-        {
-          "id": "ac11", "kind": "edge", "as": "User role",
-          "given": "the rule, and the ad account's access was taken back at the network",
-          "when": "the hourly check runs",
-          "then": "nothing is paused, the ad account shows it needs reconnecting, and Needs attention lists it",
-          "test": "acceptance/marketing/ad-rules.spec.ts#marketing.ads.rules.ac11"
-        }
+      "tools": [
+        "ad-rules.create",
+        "ad-rules.update",
+        "ad-rules.list"
       ]
     },
     {
       "id": "marketing.ads.draft",
       "title": "Draft an ad with AI from the goal",
       "behaviour": "A User gives the goal, budget, dates, who it reaches and what is advertised, and AI drafts the Ad campaign, its Ad set and an ad: words for each of the network's placements within its lengths, saying nothing beyond what is advertised, and a picture saved in the media library. Nothing is published. Each AI call is charged to the Wallet as AI; an empty Wallet drafts nothing. A lead goal needs its form, so it is drafted by hand.",
-      "tools": ["ad-campaigns.draft", "ads.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's ad account and a funded Wallet",
-          "when": "they draft an ad for traffic, 20 a day for 7 days, advertising '20% off boiler servicing until 31 March'",
-          "then": "a draft Ad campaign, Ad set and ad exist, every placement has words within the network's lengths, the picture is in the media library and on each creative, and nothing reached the network",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "a funded Wallet",
-          "when": "they draft an ad advertising '20% off boiler servicing'",
-          "then": "the words name no price, date or claim beyond that offer",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "a funded Wallet",
-          "when": "they draft an ad without a picture",
-          "then": "the ad has words and no picture, and only the words are charged",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "an empty Wallet",
-          "when": "they draft an ad",
-          "then": "refused, Needs attention says to fund the Wallet, and nothing is drafted",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "a funded Wallet",
-          "when": "they draft an ad for leads",
-          "then": "refused, saying a lead ad needs its form and is drafted by hand; nothing is charged",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "a funded Wallet",
-          "when": "they draft an ad",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role with create in marketing but not in media",
-          "given": "a funded Wallet",
-          "when": "they draft an ad with a picture",
-          "then": "refused with the permission error for the picture; nothing is drafted",
-          "test": "acceptance/marketing/ad-draft.spec.ts#marketing.ads.draft.ac7"
-        }
+      "tools": [
+        "ad-campaigns.draft",
+        "ads.get"
       ]
     },
     {
       "id": "marketing.ads.datasets",
       "title": "Choose the dataset conversions go to",
-      "behaviour": "An ad account lists the datasets its network holds for conversions, such as a website's pixel, each with its ref, name and kind. An Admin picks the one its conversions go to; with none picked they go to the network's first. Only a dataset the network holds can be picked.",
-      "tools": ["ad-accounts.datasets", "ad-accounts.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.conversions"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "cli",
-          "given": "Acme's ad account on the fake ad network",
-          "when": "they list its datasets through the CLI",
-          "then": "the network's dataset 'Website visits' shows with its ref and its kind, 'pixel'",
-          "test": "acceptance/marketing/ad-datasets.spec.ts#marketing.ads.datasets.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Acme's ad account, whose conversion for Ada went to the network's first dataset, naming none",
-          "when": "they pick the dataset 'Website visits' and a conversion for Bob is then sent",
-          "then": "the network receives Bob's conversion for 'Website visits'",
-          "test": "acceptance/marketing/ad-datasets.spec.ts#marketing.ads.datasets.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "Acme's conversions go to the dataset 'Website visits'",
-          "when": "they pick none again and a conversion for Cy is then sent",
-          "then": "Cy's conversion names no dataset, so the network takes its first",
-          "test": "acceptance/marketing/ad-datasets.spec.ts#marketing.ads.datasets.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without manage settings in marketing",
-          "given": "Acme's ad account and its dataset 'Website visits'",
-          "when": "they pick that dataset",
-          "then": "refused with the permission error; the next conversion still names no dataset",
-          "test": "acceptance/marketing/ad-datasets.spec.ts#marketing.ads.datasets.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Acme's ad account, whose network holds only the dataset 'Website visits'",
-          "when": "they pick a dataset 'Old shop pixel' the network does not hold",
-          "then": "refused, naming the dataset; conversions still go to the network's first",
-          "test": "acceptance/marketing/ad-datasets.spec.ts#marketing.ads.datasets.ac5"
-        }
+      "behaviour": "An ad account lists the datasets its network holds for conversions, such as a website's pixel, each with its ref, name and kind. An Admin picks the one its conversions go to; with none picked no conversion is sent, and each is kept as skipped with the reason. Only a dataset the network holds can be picked. Where a Google Ads account holds none for conversions sent from here, one press makes one there, named after the Brand, and picks it.",
+      "tools": [
+        "ad-accounts.datasets",
+        "ad-accounts.update"
       ]
     },
     {
       "id": "marketing.ads.activity-audiences",
       "title": "Build ad audiences from what people did at the network",
       "behaviour": "A User makes an audience that the ad network fills itself from what people did there over the last 1 to 365 days: visited the website (through its dataset), engaged with a page, or opened a lead form. No Contact leaves the app, and nothing is sent to it or refreshed for it later. Making the same audience again keeps the first. An Ad set can use it. A network that makes no such audiences refuses it.",
-      "tools": ["ad-audiences.activity.create", "ad-audiences.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's ad account and its dataset 'Website visits'",
-          "when": "they make an audience 'Visited in the last 30 days' of the website's visitors over 30 days",
-          "then": "the network holds that audience, filled by the network itself, and no Contact is sent to it",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "the audience 'Engaged with the page' of the page's people over 90 days",
-          "when": "they make it again with the same name and source",
-          "then": "it is kept: the network still holds one such audience, and nothing is sent again",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "the audience 'Engaged with the page' of the page's people over 90 days",
-          "when": "they draft an Ad set using it and publish an ad in that Ad set",
-          "then": "the Ad set holds that audience, and the ad reaches the network aimed at it",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role", "needs": ["marketing.ads.audience"],
-          "given": "an audience 'Opened the form' of the people who opened the page's lead form 'Contact us' over 60 days",
-          "when": "a day passes and they ask to send it again",
-          "then": "nothing is sent to it, and the network's audience is left as it was",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "Acme's ad account on a network that makes no audiences from what people did there",
-          "when": "they make an audience of the page's people over 30 days",
-          "then": "refused, naming the source; nothing is made",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Acme's ad account",
-          "when": "they make an audience of the page's people over the last 400 days",
-          "then": "refused, naming the days; nothing is made at the network",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "Acme's ad account",
-          "when": "they make an audience of the page's people over 30 days",
-          "then": "refused with the permission error; nothing is made at the network",
-          "test": "acceptance/marketing/ad-activity-audiences.spec.ts#marketing.ads.activity-audiences.ac7"
-        }
+      "tools": [
+        "ad-audiences.activity.create",
+        "ad-audiences.list"
       ]
     },
     {
       "id": "marketing.ads.templates",
       "title": "Keep Ad campaigns as ad templates",
       "behaviour": "A User keeps an Ad campaign's whole tree, its Ad sets and their ads, as an ad template with a name, a category and tags, leaving out everything that names its ad account: audiences, pages, Instagram accounts and a page's existing lead forms. Starting from a template makes a draft Ad campaign on an ad account, every level filled and its Ad sets starting tomorrow for the lengths they had; nothing reaches the network until an ad is published. The list shows how often each was used. A template can be renamed, given a category, tags or a favourite mark, or deleted, and undo puts each back.",
-      "tools": ["ad-templates.create", "ad-templates.update", "ad-templates.list", "ad-templates.use"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "needs": ["marketing.ads.activity-audiences"],
-          "given": "an Ad campaign with two Ad sets of 7 days, each holding an ad; the first Ad set uses an audience, Acme's page and the Instagram account 'acmedental', and its ad uses the page's lead form 'Contact us'",
-          "when": "they keep it as the ad template 'New patient check-up' in the category 'Dentist' with the tag 'spring'",
-          "then": "the template holds both Ad sets and both ads with their words, with that name, category and tag, and nothing naming the ad account: no audience, page, Instagram account or existing lead form",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "the ad template 'New patient check-up', from an Ad campaign of two Ad sets of 7 days",
-          "when": "they start an Ad campaign from it on another of Acme's ad accounts",
-          "then": "a draft Ad campaign holds both Ad sets, each starting tomorrow for 7 days, and both ads with their words; nothing reaches the network",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "an ad template whose goal is 'sales', and an ad account on a network that takes no sales goal",
-          "when": "they start an Ad campaign from it on that ad account",
-          "then": "refused, naming the ad account; nothing is made",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "an ad template no one has used",
-          "when": "two Ad campaigns are started from it, and then the second start is undone",
-          "then": "the list shows it used twice, then once",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "given": "the ad template 'New patient check-up' in the category 'Dentist' with the tag 'spring'",
-          "when": "they rename it 'Check-up offer', move it to the category 'Dental care', tag it 'family' and mark it a favourite, and then undo",
-          "then": "the list shows it so, and after the undo with its earlier name, category and tag again, not a favourite",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "the ad template 'New patient check-up'",
-          "when": "they delete it, and then undo",
-          "then": "it leaves the list and starting from it is refused as not found; after the undo it is listed again",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role without create in marketing",
-          "given": "an Ad campaign 'Spring cleaning offer'",
-          "when": "they keep it as an ad template",
-          "then": "refused with the permission error; no template is kept",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's ad template 'New patient check-up'",
-          "when": "they list Birch's ad templates and start an Ad campaign from Acme's on Birch's ad account",
-          "then": "none of Acme's templates show, and the start is refused as not found",
-          "test": "acceptance/marketing/ad-templates.spec.ts#marketing.ads.templates.ac8"
-        }
+      "tools": [
+        "ad-templates.create",
+        "ad-templates.update",
+        "ad-templates.list",
+        "ad-templates.use"
       ]
     },
     {
       "id": "marketing.ads.score",
       "title": "Score an Ad campaign before it runs",
       "behaviour": "A User scores an Ad campaign out of 100 on its audience, its budget and its creative, as guidance at review. Each part scores 0 to 100 with a reason, an impact (high below 40, medium below 70, low otherwise) and, below 70, a fix naming the tool and the input to use. With no Ad set the audience scores 0, and with no ad the creative scores 0. A budget near the network's least scores low, and ten times the least or more scores 100. Scoring changes nothing and is not logged.",
-      "tools": ["ad-campaigns.score"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "cli",
-          "given": "an Ad campaign at 20 a day with an Ad set holding an ad",
-          "when": "they score it through the CLI",
-          "then": "it answers a total and three parts, audience, budget and creative, each from 0 to 100 with a reason and the impact its score gives, and a fix naming a tool and its input only when the part scores below 70",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "an Ad campaign with no Ad set yet",
-          "when": "they score it",
-          "then": "the audience and the creative each score 0 with a high impact; the audience's fix adds an Ad set to that Ad campaign (ad-sets.create naming it), and the creative's adds an ad (ads.create)",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "User role",
-          "given": "an Ad campaign whose one Ad set holds no ad",
-          "when": "they score it",
-          "then": "the creative scores 0 with a high impact, and its fix adds an ad to that Ad set (ads.create naming it)",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "given": "two Ad campaigns, each with an Ad set holding an ad: one at the network's least of 1 a day, the other at 10 a day",
-          "when": "they score both",
-          "then": "the first scores low on budget, below 40 with a high impact and a fix raising its budget; the second scores 100 on budget, with no fix",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "an Ad campaign with an Ad set holding an ad",
-          "when": "they score it",
-          "then": "nothing about the Ad campaign changes, and the Activity log records nothing",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without view in marketing",
-          "given": "an Ad campaign",
-          "when": "they score it",
-          "then": "refused with the permission error",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Connected assistant through MCP, with view in marketing in its Grant", "principal": "connected-assistant", "via": "mcp",
-          "given": "an Ad campaign on a network that closes its ad tools to outside agents",
-          "when": "it scores that Ad campaign",
-          "then": "refused, and the response says the network does not allow outside agents",
-          "test": "acceptance/marketing/ad-score.spec.ts#marketing.ads.score.ac7"
-        }
+      "tools": [
+        "ad-campaigns.score"
       ]
     },
     {
       "id": "marketing.ads.manager",
       "title": "Run ads from one Ad Manager",
       "behaviour": "Marketing's Ad Manager holds Campaigns, Statistics, Rules and Settings as tabs, the open one in the address. Settings is a tree per network: its ad accounts, each with a switch for bringing in what is made in the network's own ad manager, the default page, the dataset conversions go to, and audiences from a smart list, website visitors, page engagement or a lead form. Rules are made and changed in one dialog. Create campaign picks an ad account, then starts from scratch, from an ad template or with AI; nothing reaches the network until an ad is published. A Role sees only what it may do.",
-      "tools": ["ad-campaigns.list", "ad-accounts.update", "ad-audiences.activity.create", "ad-audiences.create", "ad-rules.create", "ad-rules.update", "ad-rules.list", "ad-campaigns.create", "ad-sets.create", "ads.create", "ad-templates.use", "ad-campaigns.draft"],
-      "surfaces": ["web", "rest"],
-      "dependsOn": ["marketing.ads.levels"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "web",
-          "given": "Acme's ad account",
-          "when": "they open 'Ad Manager' on the web, go to each of its tabs, then reload the page on 'Rules' and open 'Settings' by its address",
-          "then": "each tab shows at its own address, 'Campaigns' with no tab named and the others as '?tab=statistics', '?tab=rules' and '?tab=settings'; the reload keeps 'Rules' open, and the address opens 'Settings'",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role", "via": "web", "needs": ["marketing.ads.sync"],
-          "given": "an ad account that brings in what is made in the network's own ad manager",
-          "when": "they switch 'Sync campaigns' off in its 'Settings' on the web, then on again",
-          "then": "the switch shows off and the ad account no longer brings them in, then it shows on and brings them in again",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Admin role", "via": "web",
-          "given": "an ad account whose sign-in offered two pages, 'Acme Page' its default and 'Acme Dental'",
-          "when": "they make 'Acme Dental' the default page in 'Settings' on the web",
-          "then": "the ad account's default page is 'Acme Dental', shown as the default, and 'Acme Page' can be made the default again",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Admin role", "via": "web", "needs": ["marketing.ads.datasets"],
-          "given": "an ad account whose network holds two datasets, 'Website visits', where its conversions go now, and 'Online shop'",
-          "when": "they choose 'Online shop' in 'Settings' on the web",
-          "then": "the ad account's conversions go to 'Online shop', shown as where conversions go",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.activity-audiences", "marketing.ads.audience"],
-          "given": "an ad account with its page, its dataset 'Website visits' and the page's lead form 'Contact us', and a smart list of 120 Contacts",
-          "when": "they make four audiences in 'Settings' on the web: website visitors over 30 days, people who engaged with the page over 90 days, people who opened the lead form over 60 days, and the smart list",
-          "then": "the ad account's audiences hold all four, each with its source and days, the smart list's with 120 people sent, and the table lists each",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.rules"],
-          "given": "Acme's ad account",
-          "when": "they add the rule 'Pause costly leads' in 'Rules' on the web: ads, cost per lead above 25 over the last 3 days, pause",
-          "then": "the table shows it on, with that condition and action, and the ad account's rules hold it so",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.rules"],
-          "given": "the rule 'Pause costly leads'",
-          "when": "they change it on the web to cost per lead above 30, telling only",
-          "then": "the table and the ad account's rules show it at 30, telling only",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.rules"],
-          "given": "the rule 'Pause costly leads'",
-          "when": "they delete it on the web",
-          "then": "it leaves the table and the ad account's rules",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "User role", "via": "web",
-          "given": "Acme's ad account",
-          "when": "they press 'Create campaign' on the web, choose the ad account and start from scratch",
-          "then": "a draft Ad campaign is made with one Ad set 'Ad set 1' holding one ad 'Ad 1', its editor opens, and nothing reaches the network",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.templates"],
-          "given": "the ad template 'Boiler service offer', kept from an Ad campaign of one Ad set holding one ad",
-          "when": "they press 'Create campaign' on the web, choose an ad account and start from that template",
-          "then": "a draft Ad campaign holds its Ad set and its ad with the template's words, its editor opens, the template's use count goes up by one, and nothing reaches the network",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.draft"],
-          "given": "Acme's ad account and a funded Wallet",
-          "when": "they press 'Create campaign' on the web, start with AI and give the offer '20% off boiler servicing until 31 March', a link and 20 a day, with no picture",
-          "then": "the dialog says first that AI is charged to the Wallet; a draft Ad campaign is made whose ad holds the words the model wrote for each placement, its editor opens, and nothing reaches the network",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac11"
-        },
-        {
-          "id": "ac12", "kind": "happy", "as": "User role", "via": "rest", "needs": ["marketing.ads.sync"],
-          "given": "Ad campaigns on two networks, one of them made in the network's own ad manager",
-          "when": "they list Ad campaigns through REST by one network, by two, by where they were made, and by words in the name",
-          "then": "each list holds only the Ad campaigns that match, and each Ad campaign and Ad set answers when it was last changed, later after a rename",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac12"
-        },
-        {
-          "id": "ac13", "kind": "permission", "as": "custom Role with only view in marketing", "via": "web",
-          "given": "Acme's ad account and the rule 'Pause costly leads'",
-          "when": "they open 'Ad Manager' on the web, its 'Rules' and its 'Settings', and change 'Sync campaigns'",
-          "then": "no 'Create campaign', 'Sync campaigns' switch, new rule, rule change or audience making is offered, and a change of 'Sync campaigns' sent to the server is refused with the permission error, the ad account unchanged",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac13"
-        },
-        {
-          "id": "ac14", "kind": "failure", "as": "Admin role", "via": "web",
-          "given": "Birch, with no ad account connected",
-          "when": "they press 'Create campaign' on the web",
-          "then": "each network says no ad account is connected, with 'Connect', which opens that network's ad accounts in 'Settings'; 'Next' cannot be pressed, and no Ad campaign is made",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac14"
-        },
-        {
-          "id": "ac15", "kind": "edge", "as": "Admin role", "via": "web",
-          "given": "Birch, with no ad account, on a platform where no ad network is set up",
-          "when": "they open 'Settings' in 'Ad Manager' on the web, its connect dialog, and 'Create campaign'",
-          "then": "each says no ad network is set up on this platform yet and that whoever runs the platform sets one up; the connect dialog offers no sign-in, and 'Next' cannot be pressed",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac15"
-        },
-        {
-          "id": "ac16", "kind": "happy", "as": "Admin role", "via": "web",
-          "given": "Birch, with no ad account",
-          "when": "they open the connect dialog in 'Settings' on the web, then choose the fake ad network",
-          "then": "its button reads 'Sign in' and cannot be pressed until a network is chosen, then reads 'Sign in with Fake Ads'",
-          "test": "acceptance/marketing/ad-manager.spec.ts#marketing.ads.manager.ac16"
-        }
+      "tools": [
+        "ad-campaigns.list",
+        "ad-accounts.update",
+        "ad-audiences.activity.create",
+        "ad-audiences.create",
+        "ad-rules.create",
+        "ad-rules.update",
+        "ad-rules.list",
+        "ad-campaigns.create",
+        "ad-sets.create",
+        "ads.create",
+        "ad-templates.use",
+        "ad-campaigns.draft"
       ]
     },
     {
       "id": "marketing.ads.statistics",
       "title": "Read ad figures for a period in Ad Manager",
       "behaviour": "Ad Manager's Campaigns list and Statistics, and one Ad campaign's statistics, show their figures for a period chosen in the picker every report shares: a preset, or a custom range of two days, kept in the address so a reload or a link opens the same period, the last 30 days when none is chosen. Statistics' summary is eight tiles, spend, impressions, clicks, results, CPC, cost per result, CPM and CTR, each against the period before, and charts of impressions, clicks and conversions by day, all read from the ads Metrics. A period with no figures shows zeros and empty costs.",
-      "tools": ["ad-campaigns.list", "metrics.query"],
-      "surfaces": ["web"],
-      "dependsOn": ["marketing.ads.manager"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "web",
-          "given": "Acme's ad account",
-          "when": "they choose 'Last 7 days' for the 'Campaigns' list on the web and reload, then a custom range of two days and reload, then 'Last 30 days'",
-          "then": "the address keeps 'period=last-7-days', then the two days as 'from' and 'to', and after each reload the picker shows that period; 'Last 30 days' leaves no period in the address",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role", "via": "web",
-          "given": "Acme's ad account",
-          "when": "they choose 'Last 7 days' in 'Statistics' on the web and reload, then a custom range of two days and reload",
-          "then": "the address keeps 'period=last-7-days', then the two days as 'from' and 'to', and after each reload the picker shows that period",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.figures"],
-          "given": "an Ad campaign whose ad spent 40 with 2,000 impressions, 40 clicks and 4 results over the last 7 days, and 20 with 1,000 impressions, 20 clicks and 2 results the 7 days before",
-          "when": "they open that Ad campaign's statistics on the web for the last 7 days, and reload",
-          "then": "its eight tiles show spend 40, impressions 2,000, clicks 40, results 4, CPC 1, cost per result 10, CPM 20 and CTR 2%, each with the period before's figure, as the Metrics answer them for that Ad campaign; the reload keeps the period",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.figures"],
-          "given": "ads with figures over the last 7 days and the 7 days before",
-          "when": "they open 'Statistics' on the web for the last 7 days",
-          "then": "the summary shows eight tiles, spend, impressions, clicks, results, CPC, cost per result, CPM and CTR, each with the figure and the period before's figure that the Metrics answer for those days",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.figures"],
-          "given": "ads with figures over the last 7 days",
-          "when": "they open 'Statistics' on the web for the last 7 days",
-          "then": "the impressions, clicks and conversions charts each show the period's total as the Metrics answer it, and draw one point for each of the 7 days",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role", "via": "web",
-          "given": "a week with no ad figures",
-          "when": "they open 'Statistics' on the web for that week",
-          "then": "spend, impressions, clicks and results show 0, CPC, cost per result, CPM and CTR show as empty, nothing reads 'NaN', and each chart says there is nothing in the period",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "custom Role with only view in marketing", "via": "web", "needs": ["marketing.ads.figures"],
-          "given": "an Ad campaign with figures over the last 7 days",
-          "when": "they open 'Campaigns' and 'Statistics' on the web",
-          "then": "they see the Ad campaign and its figures, and no pause, resume, duplicate or save as an ad template is offered for it",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac7"
-        },
-        {
-          "id": "ac8", "kind": "failure", "as": "User role", "via": "web",
-          "given": "Acme's ad account",
-          "when": "they open 'Statistics' on the web with a period whose end is before its start",
-          "then": "it says the period is not valid, in plain words, and shows no figure; nothing reads 'NaN'",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "custom Role with publish but not create or edit in marketing", "via": "web", "needs": ["marketing.ads.level-pause"],
-          "given": "a running Ad campaign",
-          "when": "they open its row's menu in 'Campaigns' on the web and pause it",
-          "then": "the menu offers pause, and neither duplicate nor save as an ad template; the Ad campaign is paused, at its network too",
-          "test": "acceptance/marketing/ad-statistics.spec.ts#marketing.ads.statistics.ac9"
-        }
+      "tools": [
+        "ad-campaigns.list",
+        "metrics.query"
       ]
     },
     {
       "id": "marketing.ads.editor",
       "title": "Edit an Ad campaign in its editor",
       "behaviour": "An Ad campaign opens in its editor, filling the window: the Ad campaign, its Ad sets and their ads as a tree, the open level's form beside it, held to its network's rules. Save sends each changed level once; a refusal shows at its field and keeps the change unsaved. Review says each level's settings in plain words, where the budget sits included, and Publish sends the drafts. Once at the network, each level shows its figures with the same names and hints as the Ad Manager list. A Role that may not change an Ad campaign reads it with every field disabled and is offered no change it cannot make.",
-      "tools": ["ad-campaigns.update", "ad-sets.update", "ads.update", "ad-campaigns.pause"],
-      "surfaces": ["web"],
-      "dependsOn": ["marketing.ads.manager"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "web",
-          "given": "a draft Ad campaign with an Ad set holding an ad",
-          "when": "they change its notes, the Ad set's name and the ad's name in the editor on the web, save, and reload",
-          "then": "each change reads back through REST as saved, and after the reload the editor shows them with nothing unsaved",
-          "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role", "via": "web",
-          "given": "a draft Ad campaign whose budget sits on the Ad campaign",
-          "when": "they put the budget on each Ad set, shared, in the editor on the web, save, and open review",
-          "then": "review's budget reads 'Each Ad set keeps its own budget, and up to 20% can move between them to the ones doing best', review offers to publish, and the Ad campaign reads back through REST with its budget on its Ad sets, shared",
-          "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.figures"],
-          "given": "a running Ad campaign that spent 40 with 2,000 impressions",
-          "when": "they open it in the editor on the web",
-          "then": "its figure strip names each figure as the 'Campaigns' list does, CPM among them, and shows a CPM of 20",
-          "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role with only view in marketing", "via": "web",
-          "given": "a draft Ad campaign with an Ad set holding an ad",
-          "when": "they open it in the editor on the web, and its review",
-          "then": "every field is read only, and no save, rename, new Ad set, row menu, pause or publish is offered; a change sent to the server is refused with the permission error, nothing changed",
-          "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with publish but not create or edit in marketing", "via": "web", "needs": ["marketing.ads.level-pause"],
-          "given": "a running Ad campaign",
-          "when": "they open it in the editor on the web and pause it",
-          "then": "it is paused, at its network too, while every field stays read only and no save is offered",
-          "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role", "via": "web",
-          "given": "a draft Ad campaign at 20 a day",
-          "when": "they set its daily budget to 0.50 in the editor on the web and save",
-          "then": "the refusal shows at the budget, the change stays unsaved, and the Ad campaign still reads 20 a day through REST",
-          "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac6"
-        }
+      "tools": [
+        "ad-campaigns.update",
+        "ad-sets.update",
+        "ads.update",
+        "ad-campaigns.pause"
       ]
     }
   ]

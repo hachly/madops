@@ -16,11 +16,12 @@ use madops_base::Module;
 use madops_base::context::Ctx;
 use madops_base::db::Db;
 use madops_base::error::{Error, ToolError};
+use madops_base::front::erasing::{ERASE_EVERY_MS, Pass};
 use madops_base::record::{FilePut, Place, RecordUndoTarget, db_of, place_of};
 use madops_base::record::{list_key, read_cursor, write_cursor};
 use madops_base::seams::Seams;
 use madops_base::seams::declared::media::put_image_sizes;
-use madops_base::seams::declared::records::{FileLinks, FilePlace, FileReads, require_file_links, require_file_reads};
+use madops_base::seams::declared::records::{FileLinks, FileMedia, FilePlace, FileReads, file_media, require_file_links, require_file_reads};
 use madops_base::tool::{Handler, handler};
 use madops_base::z::{self, Schema};
 use serde_json::Value;
@@ -59,6 +60,7 @@ struct Library {
     put: Arc<dyn FilePut>,
     reads: Arc<dyn FileReads>,
     links: Arc<dyn FileLinks>,
+    media: Option<Arc<dyn FileMedia>>,
 }
 
 impl Library {
@@ -77,6 +79,7 @@ impl Library {
             put: seams.get::<dyn FilePut>()?,
             reads: require_file_reads(seams)?,
             links: require_file_links(seams)?,
+            media: file_media(seams),
         })
     }
 }
@@ -99,7 +102,13 @@ impl Media {
 
 pub fn module() -> Module {
     let media = Media::default();
-    Module::new("media").tools(tools::all(&media)).tools([usage::tool()]).provide(move |platform| {
+    let module = Module::new("media").worker(library::TRASH_WORKER, ERASE_EVERY_MS, |platform| library::purge_due(platform, Pass::Worker));
+    #[cfg(feature = "harness")]
+    let module = module.harness("advance", |platform, _input| async move {
+        library::purge_due(platform, Pass::Now).await?;
+        Ok(serde_json::json!({}))
+    });
+    module.tools(tools::all(&media)).tools([usage::tool()]).provide(move |platform| {
         let _ = media.0.set(platform.seams.clone());
         put_image_sizes(&platform.seams, Arc::new(images::Sizes));
         platform.add_keyed::<dyn RecordUndoTarget>(store::FILE, Arc::new(store::FileUndo(platform.clock.clone())));

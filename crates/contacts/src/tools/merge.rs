@@ -14,12 +14,12 @@ use madops_base::kit::uuidv7;
 use madops_base::record::visitor_fields::carry_visitor_fields;
 use madops_base::record::{
     AttachmentsOptions, EXAMPLE_ID, FieldDef, ID, LoadFields, LoadedRecord, Place, RECORD_ID, RecordInfo, RecordMerge, RecordUndoTarget, Restored, SaveOptions, SharedState,
-    StateChange, assignment_visibility, attached_across, attachments_of, bump_versions, check_merge, db_of, derived_id, follow_merge, hidden_keys, invalid, json_param, load_fields, lock_owner_change,
-    move_attachments, not_found, one, place_of, record_follow_ons, record_tool, row_iso, rows, save_states, state_of, tags_by_ids, text, values_by_key,
+    StateChange, assignment_visibility, attached_across, attachments_of, bump_versions, check_merge, db_of, derived_id, doubles_of, find_records, follow_merge, hidden_keys, invalid, json_param, load_fields, lock_owner_change,
+    merged_into, move_attachments, not_found, one, place_of, record_follow_ons, record_tool, row_iso, rows, save_states, state_of, tags_by_ids, text, values_by_key,
 };
 use madops_base::json::JsonObject;
 use madops_base::shared::js;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
+use madops_base::tool::{ActionClass, Exposure, Permission, RoleAction, Tool, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
@@ -28,11 +28,13 @@ use crate::rules::{limit_agent_deletes, limit_agent_removals};
 use crate::schemas::{contact, duplicate_group, duplicate_pair};
 use crate::score::{bounded_score, lock_scores, move_score_events, write_score};
 use crate::store::{ContactRow, ContactState, KIND, Typed, hidden_own, log_contact, name_of, read_contact, typed_of, without_hidden, write_typed};
+use crate::tools::privacy::{checked_channel, reached_by, set_by_staff};
+use crate::tools::same::{BUYERS_NEAR, typed_on_orders};
 use crate::values::ContactValue;
 
 pub const PAIR_KIND: &str = "contact-duplicate-pair";
 
-fn pair_id(place: &Place, a: &str, b: &str) -> String {
+pub fn pair_id(place: &Place, a: &str, b: &str) -> String {
     let (first, second) = if js::cmp16(a, b).is_lt() { (a, b) } else { (b, a) };
     derived_id(&["contact-duplicate-pair", &place.account_id, &place.sub_account_id, first, second])
 }
@@ -53,34 +55,45 @@ async fn candidates(ctx: &Ctx, db: &Db, place: &Place) -> Result<Vec<Candidate>,
     }
     let found = rows(
         db,
-        "WITH live AS (
-       SELECT r.id, r.created_at FROM records r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.kind = 'contact' AND r.deleted_at IS NULL
-         AND ($3::uuid IS NULL
+        r#"WITH alike AS (
+       SELECT NULL AS kind, name AS value, id FROM (
+         SELECT id, name, count(*) OVER (PARTITION BY name) AS n
+         FROM (SELECT c.id, nullif(lower(btrim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, ''))), '') COLLATE "C" AS name FROM contacts c
+               WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.erased_at IS NULL) named
+         WHERE name IS NOT NULL
+       ) x WHERE n > 1
+       UNION ALL
+       SELECT kind, value, contact_id FROM (
+         SELECT kind, value, contact_id, count(*) OVER (PARTITION BY kind, value) AS n FROM contact_values WHERE sub_account_id = $1 AND account_id = $2
+       ) x WHERE n > 1
+     ), sets AS (
+       SELECT x.kind, x.value, array_agg(x.id ORDER BY r.at DESC, x.id) AS ids, array_agg(r.at ORDER BY r.at DESC, x.id) AS made, count(*) AS size
+       FROM alike x CROSS JOIN LATERAL (
+         SELECT r.created_at AS at FROM records r WHERE r.sub_account_id = $1 AND r.account_id = $2 AND r.id = x.id AND r.kind = 'contact' AND r.deleted_at IS NULL AND ($3::uuid IS NULL
               OR EXISTS (SELECT 1 FROM record_state s WHERE s.sub_account_id = r.sub_account_id AND s.account_id = r.account_id AND s.record_id = r.id AND s.owner_id = $3::uuid)
               OR EXISTS (SELECT 1 FROM record_followers f WHERE f.sub_account_id = r.sub_account_id AND f.account_id = r.account_id AND f.record_id = r.id AND f.user_id = $3::uuid))
-     ), v AS (
-       SELECT cv.kind, cv.value, cv.contact_id FROM contact_values cv JOIN live ON live.id = cv.contact_id
-       WHERE cv.sub_account_id = $1 AND cv.account_id = $2
-     ), by_value AS (
-       SELECT a.contact_id AS first, b.contact_id AS second, json_agg(json_build_object('field', a.kind, 'value', a.value) ORDER BY a.kind, a.value) AS shared
-       FROM v a JOIN v b ON b.kind = a.kind AND b.value = a.value AND a.contact_id < b.contact_id
-       GROUP BY 1, 2
-     ), named AS (
-       SELECT c.id, nullif(lower(btrim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, ''))), '') AS name FROM contacts c JOIN live ON live.id = c.id
-       WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.erased_at IS NULL
-     ), by_name AS (
-       SELECT a.id AS first, b.id AS second FROM named a JOIN named b ON b.name = a.name AND a.id < b.id
+         OFFSET 0
+       ) r
+       GROUP BY x.kind, x.value HAVING count(*) > 1
+     ), newer AS (
+       SELECT s.kind, s.value, s.ids, s.made, a.id, a.at, a.n, row_number() OVER (PARTITION BY s.kind IS NULL ORDER BY a.at DESC) AS place
+       FROM sets s, unnest(s.ids, s.made) WITH ORDINALITY a(id, at, n)
+       WHERE a.n < s.size AND (s.kind IS NOT NULL OR (a.n - 1) * s.size - a.n * (a.n - 1) / 2 < (SELECT 1000 + count(*) FROM contact_duplicate_dismissals WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL))
      ), pairs AS (
-       SELECT coalesce(v.first, n.first) AS first, coalesce(v.second, n.second) AS second, v.shared, n.first IS NOT NULL AS same_name
-       FROM by_value v FULL JOIN by_name n ON n.first = v.first AND n.second = v.second
+       SELECT least(a.id, b.id) AS first, greatest(a.id, b.id) AS second, max(a.at) AS newest, max(b.at) AS oldest,
+              json_agg(json_build_object('field', a.kind, 'value', a.value) ORDER BY a.kind, a.value) FILTER (WHERE a.kind IS NOT NULL) AS shared
+       FROM newer a, unnest(a.ids[a.n + 1:], a.made[a.n + 1:]) b(id, at)
+       WHERE a.kind IS NOT NULL OR a.place <= (SELECT 1000 + count(*) FROM contact_duplicate_dismissals WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL)
+       GROUP BY 1, 2
      )
-     SELECT p.first, p.second, p.shared, p.same_name, greatest(a.created_at, b.created_at) AS newest
-     FROM pairs p JOIN live a ON a.id = p.first JOIN live b ON b.id = p.second
-     WHERE NOT EXISTS (SELECT 1 FROM contact_duplicate_dismissals d WHERE d.sub_account_id = $1 AND d.account_id = $2
-                         AND d.first_id = p.first AND d.second_id = p.second AND d.deleted_at IS NULL)
-     ORDER BY least(1, coalesce(json_array_length(p.shared), 0) * 0.45 + CASE WHEN p.same_name THEN 0.4 ELSE 0 END) DESC,
-              greatest(a.created_at, b.created_at) DESC, least(a.created_at, b.created_at) DESC
-     LIMIT 1000",
+     SELECT p.first, p.second, p.shared, p.same_name, p.newest FROM (
+       SELECT p.*, p.shared IS NULL OR coalesce(
+                (SELECT nullif(lower(btrim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, ''))), '') FROM contacts c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.id = p.first AND c.erased_at IS NULL)
+                = (SELECT nullif(lower(btrim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, ''))), '') FROM contacts c WHERE c.sub_account_id = $1 AND c.account_id = $2 AND c.id = p.second AND c.erased_at IS NULL), false) AS same_name FROM pairs p
+       WHERE (p.first, p.second) NOT IN (SELECT first_id, second_id FROM contact_duplicate_dismissals WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL)
+     ) p
+     ORDER BY least(1, coalesce(json_array_length(p.shared), 0) * 0.45 + CASE WHEN p.same_name THEN 0.4 ELSE 0 END) DESC, p.newest DESC, p.oldest DESC
+     LIMIT 1000"#,
         &[text(&place.sub_account_id), text(&place.account_id), Param::from(viewer)],
     )
     .await?;
@@ -114,10 +127,25 @@ impl Pair {
 }
 
 async fn visible_pairs(ctx: &Ctx, db: &Db, place: &Place) -> Result<Vec<Pair>, Error> {
-    let found = candidates(ctx, db, place).await?;
+    let unseen = hidden_own(&ctx.visibility.hidden_fields.iter().cloned().collect());
+    let mut found = candidates(ctx, db, place).await?;
+    if !unseen.contains("phone") {
+        let typed = typed_on_orders(ctx, db, place).await?;
+        let ids: Vec<String> = typed.iter().flat_map(|(a, b, _)| [a.clone(), b.clone()]).collect();
+        let (made, dismissed) = (find_records(db, place, &ids, false).await?, dismissed_among(db, place, &ids).await?);
+        for (a, b, phone) in typed {
+            let pair = if a < b { (a, b) } else { (b, a) };
+            let reason = json!({ "field": "order-phone", "value": phone });
+            if let Some(known) = found.iter_mut().find(|c| c.first == pair.0 && c.second == pair.1) {
+                known.shared.push(reason);
+            } else if !dismissed.contains(&pair) {
+                let newest = [&pair.0, &pair.1].into_iter().filter_map(|id| made.get(id)).map(|r| r.created_at.clone()).max().unwrap_or_default();
+                found.push(Candidate { first: pair.0, second: pair.1, shared: vec![reason], same_name: false, newest });
+            }
+        }
+    }
     let ids: Vec<String> = found.iter().flat_map(|c| [c.first.clone(), c.second.clone()]).collect();
     let seen = assignment_visibility(ctx, db, place, &ids).await?;
-    let unseen = hidden_own(&ctx.visibility.hidden_fields.iter().cloned().collect());
     let mut pairs: Vec<(Pair, String)> = found
         .iter()
         .filter(|c| seen.get(&c.first).copied().unwrap_or(false) && seen.get(&c.second).copied().unwrap_or(false))
@@ -159,6 +187,18 @@ fn drop_dismissed(ids: &[String], dismissed: &BTreeSet<(String, String)>) -> Vec
     }
 }
 
+async fn dismissed_among(db: &Db, place: &Place, ids: &[String]) -> Result<BTreeSet<(String, String)>, Error> {
+    Ok(rows(
+        db,
+        "SELECT first_id, second_id FROM contact_duplicate_dismissals WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND first_id = ANY ($3::uuid[]) AND second_id = ANY ($3::uuid[])",
+        &[text(&place.sub_account_id), text(&place.account_id), Param::array(ids)],
+    )
+    .await?
+    .iter()
+    .map(|r| (r.string("first_id"), r.string("second_id")))
+    .collect())
+}
+
 async fn visible_groups(ctx: &Ctx, db: &Db, place: &Place) -> Result<Vec<Group>, Error> {
     let visibility = &ctx.visibility;
     let viewer = if visibility.only_assigned { visibility.viewer_id.clone() } else { None };
@@ -196,15 +236,7 @@ async fn visible_groups(ctx: &Ctx, db: &Db, place: &Place) -> Result<Vec<Group>,
     let all: Vec<String> = grouped.values().flatten().cloned().collect();
     let seen = assignment_visibility(ctx, db, place, &all).await?;
     let unseen = hidden_own(&ctx.visibility.hidden_fields.iter().cloned().collect());
-    let dismissed: BTreeSet<(String, String)> = rows(
-        db,
-        "SELECT first_id, second_id FROM contact_duplicate_dismissals WHERE sub_account_id = $1 AND account_id = $2 AND deleted_at IS NULL AND first_id = ANY ($3::uuid[]) AND second_id = ANY ($3::uuid[])",
-        &[text(&place.sub_account_id), text(&place.account_id), Param::array(&all)],
-    )
-    .await?
-    .iter()
-    .map(|r| (r.string("first_id"), r.string("second_id")))
-    .collect();
+    let dismissed = dismissed_among(db, place, &all).await?;
     let mut groups: Vec<Group> = grouped
         .into_iter()
         .filter(|((field, _), _)| !unseen.contains(field))
@@ -322,7 +354,57 @@ fn standard_of(t: &Typed) -> Map<String, Value> {
     t.to_json().as_object().cloned().unwrap_or_default()
 }
 
-fn merge_values(keep: &LoadedRecord<ContactRow>, other: &LoadedRecord<ContactRow>, pick: &Picked, defs: &[FieldDef]) -> Merged {
+async fn owner_spoke(ctx: &Ctx, contact: &LoadedRecord<ContactRow>) -> Result<Option<String>, Error> {
+    let owner = json!(contact.record.owner_id);
+    let read = |tool: &'static str, input: Value| async move { Ok::<Value, Error>(ctx.tools().call(tool, input).await?.into_result().unwrap_or(Value::Null)) };
+    let listed = read("conversations.list", json!({ "filter": { "contactId": contact.row.id }, "limit": 5 })).await?;
+    let mut last: Option<String> = None;
+    for conversation in listed["conversations"].as_array().into_iter().flatten() {
+        let said = read("conversations.messages.list", json!({ "conversationId": conversation["id"], "sort": "newest", "limit": 50 })).await?;
+        let at = said["messages"].as_array().into_iter().flatten().find(|m| {
+            m["author"]["kind"] == "user" && m["author"]["id"] == owner && m["kind"] != "comment" && (m["call"].is_null() || m["call"]["result"] == "answered")
+        });
+        last = last.max(at.and_then(|m| m["at"].as_str()).map(str::to_owned));
+    }
+    Ok(last)
+}
+
+async fn owner_after(ctx: &Ctx, keep: &LoadedRecord<ContactRow>, other: &LoadedRecord<ContactRow>) -> Result<Option<String>, Error> {
+    let (Some(mine), Some(theirs)) = (&keep.record.owner_id, &other.record.owner_id) else {
+        return Ok(keep.record.owner_id.clone().or_else(|| other.record.owner_id.clone()));
+    };
+    Ok(Some(if mine != theirs && owner_spoke(ctx, other).await? > owner_spoke(ctx, keep).await? { theirs.clone() } else { mine.clone() }))
+}
+
+async fn dnd_brought(ctx: &Ctx, from: &LoadedRecord<ContactRow>, with: &LoadedRecord<ContactRow>) -> Result<Vec<String>, Error> {
+    let (own, others) = (typed_of(&from.row), typed_of(&with.row));
+    let more = |group: &str| reached_by(&others, group).iter().any(|held| !reached_by(&own, group).contains(held));
+    if !own.dnd.iter().any(|group| more(group)) {
+        return Ok(own.dnd);
+    }
+    let read = ctx.tools().call(BLOCKS, json!({ "contactId": from.row.id })).await?.answered_or(&[ErrorCode::NotFound, ErrorCode::Forbidden])?.unwrap_or_default();
+    let blocks = read["blocks"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut theirs = merged_into(db_of(ctx)?, &place_of(&ctx.tenant)?, &from.row.id).await?;
+    theirs.push(from.row.id.clone());
+    let mut out = Vec::new();
+    for group in &own.dnd {
+        let stopped = checked_channel(group).is_some_and(|c| blocks.iter().any(|b| b["channel"] == c && b["rule"] != "dnd" && b["every"] == true && b["aiOnly"] == false && b["onlyAt"].is_null()));
+        let mut stays = !(more(group) && stopped);
+        for id in &theirs {
+            stays = stays || set_by_staff(ctx, id, group).await?;
+        }
+        if stays {
+            out.push(group.clone());
+        }
+    }
+    Ok(out)
+}
+
+async fn dnd_after(ctx: &Ctx, keep: &LoadedRecord<ContactRow>, other: &LoadedRecord<ContactRow>) -> Result<Vec<String>, Error> {
+    Ok(sorted_unique(&dnd_brought(ctx, keep, other).await?, &dnd_brought(ctx, other, keep).await?))
+}
+
+fn merge_values(keep: &LoadedRecord<ContactRow>, other: &LoadedRecord<ContactRow>, owner_id: Option<String>, dnd: Vec<String>, pick: &Picked, defs: &[FieldDef]) -> Merged {
     let k = typed_of(&keep.row);
     let o = typed_of(&other.row);
     let (kj, oj) = (standard_of(&k), standard_of(&o));
@@ -348,7 +430,8 @@ fn merge_values(keep: &LoadedRecord<ContactRow>, other: &LoadedRecord<ContactRow
     typed.handles = handles;
     typed.email = typed.emails.iter().find(|v| v.primary).map(|v| v.value.clone());
     typed.phone = typed.phones.iter().find(|v| v.primary).map(|v| v.value.clone());
-    typed.dnd = sorted_unique(&k.dnd, &o.dnd);
+    typed.dnd = dnd;
+    typed.confirmed = sorted_unique(&k.confirmed, &o.confirmed);
     let mut fields: JsonObject = keep.record.fields.clone();
     for def in defs {
         if def.type_ == "calculated" {
@@ -362,7 +445,7 @@ fn merge_values(keep: &LoadedRecord<ContactRow>, other: &LoadedRecord<ContactRow
         }
     }
     let shared = SharedState {
-        owner_id: keep.record.owner_id.clone().or_else(|| other.record.owner_id.clone()),
+        owner_id,
         follower_ids: sorted_unique(&keep.record.follower_ids, &other.record.follower_ids),
         tag_ids: sorted_unique(&keep.record.tag_ids, &other.record.tag_ids),
         fields,
@@ -390,7 +473,8 @@ fn values_out(merged: &Merged, defs: &[FieldDef], hidden: &BTreeSet<String>) -> 
     Value::Object(out)
 }
 
-const BLOCKER_READS: [&str; 1] = ["memberships.members.get"];
+const BLOCKS: &str = "consent.blocks.list";
+const MERGE_READS: [&str; 4] = ["memberships.members.get", "conversations.list", "conversations.messages.list", BLOCKS];
 
 async fn is_member(ctx: &Ctx, contact_id: &str) -> Result<bool, Error> {
     let got = ctx.tools().call("memberships.members.get", json!({ "contactId": contact_id })).await?;
@@ -424,29 +508,55 @@ async fn merge_blockers(ctx: &Ctx, place: &Place, keep: &LoadedRecord<ContactRow
     Ok(Blockers { blockers, moves: checked.moves })
 }
 
-const LOGGED: AttachmentsOptions = AttachmentsOptions { trashed_notes: true };
+const MOVING: [(&str, &str); 25] = [
+    ("messages", "Its messages, but for mail you may not read."),
+    ("calls", "Its calls and voicemails."),
+    ("appointments", "Its appointments, past ones too."),
+    ("opportunities", ""),
+    ("tasks", ""),
+    ("invoices", "Its invoices and repeating invoices."),
+    ("payments", ""),
+    ("orders", ""),
+    ("subscriptions", ""),
+    ("cards", "Its saved cards."),
+    ("giftCards", ""),
+    ("documents", "Its signed and closed documents, listed on the kept Contact from then on."),
+    ("workflows", "The workflows it is in now."),
+    ("reviews", ""),
+    ("submissions", "The other Contact's form submissions, live and in the trash."),
+    ("checkouts", "Its form answers kept for a payment, waiting or paid."),
+    ("registrations", "Its webinar registrations."),
+    ("channels", "The community channels it is in."),
+    ("affiliates", "Its enrolments as an affiliate of a program, in the trash or not."),
+    (
+        "referrals",
+        "The affiliate referrals naming it as the customer, those of its affiliates the merge closes into the kept Contact's affiliate of the same program, and those of its affiliates naming the kept Contact as the customer, which the merge only marks as self-referrals (a mark alone counts).",
+    ),
+    ("commissions", "The affiliate commissions naming it as the customer, and those of its closed affiliates in no payout still waiting on the provider."),
+    ("notes", ""),
+    ("tags", ""),
+    ("links", ""),
+    ("files", ""),
+];
+
+const LOGGED: AttachmentsOptions = AttachmentsOptions { trashed_notes: true, folders_and_conversations: false };
 
 async fn move_counts(db: &Db, place: &Place, keep: &RecordInfo, other: &RecordInfo, moved: &madops_base::indexmap::IndexMap<String, i64>) -> Result<Value, Error> {
     let mine = attachments_of(db, place, &keep.id, AttachmentsOptions::default()).await?;
     let theirs = attachments_of(db, place, &other.id, AttachmentsOptions::default()).await?;
     let link_ids: BTreeSet<&String> = mine.links.iter().map(|l| &l.id).collect();
+    let doubles: Vec<String> = doubles_of(db, place, &other.id, &keep.id).await?.iter().map(|d| d.string("behind")).collect();
     let new_tags: Vec<String> = other.tag_ids.iter().filter(|t| !keep.tag_ids.contains(t)).cloned().collect();
     let tags = tags_by_ids(db, place, &new_tags, false).await?.iter().filter(|t| t.deleted_at.is_none()).count();
-    let count = |key: &str| moved.get(key).copied().unwrap_or(0);
-    Ok(json!({
-        "notes": theirs.notes.iter().filter(|n| !mine.notes.contains(n)).count(),
-        "tags": tags,
-        "links": theirs.links.iter().filter(|l| !link_ids.contains(&l.id)).count(),
-        "files": theirs.files.len(),
-        "tasks": count("tasks"),
-        "channels": count("channels"),
-        "submissions": count("submissions"),
-        "checkouts": count("checkouts"),
-        "registrations": count("registrations"),
-        "affiliates": count("affiliates"),
-        "referrals": count("referrals"),
-        "commissions": count("commissions"),
-    }))
+    let mut out = Map::new();
+    for (what, _) in MOVING {
+        out.insert(what.to_owned(), json!(moved.get(what).copied().unwrap_or(0)));
+    }
+    out.insert("notes".into(), json!(theirs.notes.iter().filter(|n| !mine.notes.contains(n)).count()));
+    out.insert("tags".into(), json!(tags));
+    out.insert("links".into(), json!(theirs.links.iter().filter(|l| !link_ids.contains(&l.id) && !doubles.contains(&l.id)).count()));
+    out.insert("files".into(), json!(theirs.files.len()));
+    Ok(Value::Object(out))
 }
 
 fn checked_pick(given: Option<&Value>, defs: &[FieldDef], hidden: &BTreeSet<String>) -> Result<Picked, Error> {
@@ -484,9 +594,16 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
 async fn dismiss(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let id = input["id"].as_str().unwrap_or("");
-    let pairs = visible_pairs(&ctx, db, &place).await?;
-    let Some(pair) = pairs.into_iter().find(|p| p.id == id) else { return Err(not_found().into()) };
+    let pair = match (input["id"].as_str(), ids_in(input.get("contactIds")).as_slice()) {
+        (Some(id), []) => visible_pairs(&ctx, db, &place).await?.into_iter().find(|p| p.id == id).ok_or_else(not_found)?,
+        (None, [a, b]) => {
+            for id in [a, b] {
+                visible_contact(&ctx, &place, id, false, false).await?;
+            }
+            Pair { id: pair_id(&place, a, b), contact_ids: (a.clone(), b.clone()), shared: Vec::new(), score: 0.0 }
+        }
+        _ => return Err(invalid("id", "Give a pair from contacts.duplicates.list (id), or the two different Contacts (contactIds), not both.").into()),
+    };
     let mut ids = [pair.contact_ids.0.clone(), pair.contact_ids.1.clone()];
     ids.sort_by(|a, b| js::cmp16(a, b));
     let [first, second] = ids;
@@ -525,7 +642,7 @@ async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let defs = load_fields(db, &place, Some(KIND), LoadFields::default()).await?;
     let hidden = hidden_keys(&defs, &ctx.visibility);
     let pick = checked_pick(input.get("pick").filter(|p| !p.is_null()), &defs, &hidden)?;
-    let merged = merge_values(&keep, &other, &pick, &defs);
+    let merged = merge_values(&keep, &other, owner_after(&ctx, &keep, &other).await?, dnd_after(&ctx, &keep, &other).await?, &pick, &defs);
     let blockers = merge_blockers(&ctx, &place, &keep, &other).await?;
     let moves = move_counts(db, &place, &keep.record, &other.record, &blockers.moves).await?;
     let id = uuidv7();
@@ -552,6 +669,27 @@ async fn preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
         })
     }));
     Ok(json!({ "id": id, "keepId": keep.record.id, "mergeId": other.record.id, "values": values_out(&merged, &defs, &hidden), "moves": moves, "blockers": blockers.blockers }))
+}
+
+async fn saved_preview(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let saved = one(
+        db,
+        "SELECT keep_id, merge_id, pick FROM contact_merge_previews WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        &[text(&place.sub_account_id), text(&place.account_id), text(input["id"].as_str().unwrap_or(""))],
+    )
+    .await?;
+    let Some(saved) = saved else { return Err(not_found().into()) };
+    let (keep_id, merge_id) = (saved.string("keep_id"), saved.string("merge_id"));
+    for id in [&keep_id, &merge_id] {
+        visible_contact(&ctx, &place, id, false, true).await?;
+    }
+    let hidden = hidden_keys(&load_fields(db, &place, Some(KIND), LoadFields::default()).await?, &ctx.visibility);
+    let own = hidden_own(&hidden);
+    let mut pick = saved.value("pick").as_object().cloned().unwrap_or_default();
+    pick.retain(|field, _| !hidden.contains(field) && !own.contains(field));
+    Ok(json!({ "keepId": keep_id, "mergeId": merge_id, "pick": pick }))
 }
 
 struct Target {
@@ -616,12 +754,12 @@ async fn apply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(blocked) = merge_blockers(&ctx, &place, &keep, &other).await?.blockers.into_iter().next() {
         return Err(invalid(refused_at, blocked).into());
     }
-    let merged = merge_values(&keep, &other, &pick, &defs);
+    let merged = merge_values(&keep, &other, owner_after(&ctx, &keep, &other).await?, dnd_after(&ctx, &keep, &other).await?, &pick, &defs);
     let keep_before = attachments_of(db, &place, &keep.record.id, LOGGED).await?;
     let other_before = attachments_of(db, &place, &other.record.id, LOGGED).await?;
     move_attachments(db, &place, &other.record.id, &keep.record.id).await?;
-    let keep_sides = attached_across(&keep_before, &attachments_of(db, &place, &keep.record.id, LOGGED).await?);
-    let other_sides = attached_across(&other_before, &attachments_of(db, &place, &other.record.id, LOGGED).await?);
+    let after = [attachments_of(db, &place, &keep.record.id, LOGGED).await?, attachments_of(db, &place, &other.record.id, LOGGED).await?];
+    let [keep_sides, other_sides] = attached_across([keep_before, other_before], after);
 
     follow_merge(
         &ctx,
@@ -732,9 +870,7 @@ async fn many(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     limit_agent_removals(&ctx, db, &place, merge_ids.len() as i64).await?;
     visible_contact(&ctx, &place, &keep_id, false, false).await?;
-    let wins = |id: &str| winners.values().any(|w| w.as_str() == Some(id));
-    let order: Vec<&String> = merge_ids.iter().filter(|id| wins(id)).chain(merge_ids.iter().filter(|id| !wins(id))).collect();
-    for merge_id in order {
+    for merge_id in &merge_ids {
         let pick: Map<String, Value> = winners.iter().filter(|(_, w)| w.as_str() == Some(merge_id.as_str())).map(|(field, _)| (field.clone(), json!("merge"))).collect();
         let done = ctx
             .tools()
@@ -773,10 +909,11 @@ pub fn merge_tools() -> Vec<Tool> {
     let list = record_tool(Tool {
         name: "contacts.duplicates.list",
         title: "List likely duplicates",
-        description: "Pairs of Contacts that share an email or phone, or have the same name, most likely first (up to 200), and groups: every Contact holding the same email, phone or handle, largest first (up to 200). Merge a group into one with contacts.merge.many. Only Contacts you may see; dismissed pairs are left out.",
+        description: "Pairs of Contacts that share an email or phone, or have the same name, or of whom one typed the other's phone on an order (order-phone), most likely first (up to 200), and groups: every Contact holding the same email, phone or handle, largest first (up to 200). Merge a group into one with contacts.merge.many. Only Contacts you may see; dismissed pairs are left out.",
         input: z::object([]),
         output: z::object([("pairs", z::array(duplicate_pair())), ("groups", z::array(duplicate_group()))]),
         tables: vec![],
+        includes: vec![BUYERS_NEAR],
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::View },
         examples: vec![json!({})],
@@ -787,10 +924,14 @@ pub fn merge_tools() -> Vec<Tool> {
     let dismiss = record_tool(Tool {
         name: "contacts.duplicates.dismiss",
         title: "Mark a pair as not duplicates",
-        description: "Takes a pair off the likely duplicates, for everyone in the Sub-account.",
-        input: z::object([("id", ID.clone())]),
+        description: "Takes a pair off the likely duplicates, for everyone in the Sub-account: they are different people, and it stays so.",
+        input: z::object([
+            ("id", ID.clone().optional().describe("A pair from contacts.duplicates.list.")),
+            ("contactIds", z::array(RECORD_ID.clone()).min(2).max(2).optional().describe("Or the two Contacts, such as those contacts.duplicates.maybe names.")),
+        ]),
         output: duplicate_pair(),
         tables: vec!["contact_duplicate_dismissals"],
+        includes: vec![BUYERS_NEAR],
         action_class: ActionClass::Reversible,
         permission: Permission { module: "contacts", action: RoleAction::Edit },
         examples: vec![json!({ "id": EXAMPLE_ID })],
@@ -801,7 +942,7 @@ pub fn merge_tools() -> Vec<Tool> {
     let preview = record_tool(Tool {
         name: "contacts.merge.preview",
         title: "Preview a merge",
-        description: "Shows what merging mergeId into keepId gives: the kept Contact's values (pick switches a field to the other's), and how many notes, tags, links, files, Tasks, community channels, form submissions, form checkouts (answers waiting for or past their payment), webinar registrations and affiliate enrolments, referrals and commissions move over, and what blocks the merge (blockers: two Members of the Client Portal, whose sign-ins are never combined; what another module keeps for the other Contact that cannot move, such as a card link still waiting for its card). Fields your Role hides keep the kept Contact's value, or the other's when that is empty. Apply it with contacts.merge.apply.",
+        description: "Shows what merging mergeId into keepId gives: the kept Contact's values (pick switches a field to the other's), and how many of everything move over (moves: messages, calls, appointments, Opportunities, Tasks, invoices, payments and the rest), and what blocks the merge (blockers: two Members of the Client Portal, whose sign-ins are never combined; what another module keeps for the other Contact that cannot move, such as a card link still waiting for its card). Fields your Role hides keep the kept Contact's value, or the other's when that is empty. Apply it with contacts.merge.apply.",
         input: z::object([("keepId", ID.clone()), ("mergeId", ID.clone()), ("pick", pick_input())]),
         output: z::object([
             ("id", ID.clone()),
@@ -810,41 +951,38 @@ pub fn merge_tools() -> Vec<Tool> {
             ("values", z::record(z::string(), z::unknown())),
             (
                 "moves",
-                z::object([
-                    ("notes", z::number().int()),
-                    ("tags", z::number().int()),
-                    ("links", z::number().int()),
-                    ("files", z::number().int()),
-                    ("tasks", z::number().int()),
-                    ("channels", z::number().int()),
-                    ("submissions", int_with("The other Contact's form submissions, live and in the trash.")),
-                    ("checkouts", int_with("Its form answers kept for a payment, waiting or paid.")),
-                    ("registrations", int_with("Its webinar registrations.")),
-                    ("affiliates", int_with("Its enrolments as an affiliate of a program, in the trash or not.")),
-                    (
-                        "referrals",
-                        int_with(
-                            "The affiliate referrals naming it as the customer, those of its affiliates the merge closes into the kept Contact's affiliate of the same program, and those of its affiliates naming the kept Contact as the customer, which the merge only marks as self-referrals (a mark alone counts).",
-                        ),
-                    ),
-                    ("commissions", int_with("The affiliate commissions naming it as the customer, and those of its closed affiliates in no payout still waiting on the provider.")),
-                ]),
+                z::object(MOVING.map(|(what, says)| (what, if says.is_empty() { z::number().int() } else { int_with(says) }))),
             ),
             ("blockers", z::array(z::string())),
         ]),
         tables: vec![],
         action_class: ActionClass::Read,
         permission: Permission { module: "contacts", action: RoleAction::Delete },
-        includes: BLOCKER_READS.to_vec(),
+        includes: MERGE_READS.to_vec(),
         examples: vec![json!({ "keepId": EXAMPLE_ID, "mergeId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c" })],
         handler: handler(preview),
+        ..Tool::default()
+    });
+
+    let saved = record_tool(Tool {
+        name: "contacts.merge.previews.get",
+        title: "Get a merge preview",
+        description: "Which Contact a preview from contacts.merge.preview keeps, which it merges into it, and whose value it picks for each field given.",
+        input: z::object([("id", ID.clone())]),
+        output: z::object([("keepId", ID.clone()), ("mergeId", ID.clone()), ("pick", z::record(z::string(), z::enumeration(&["keep", "merge"])))]),
+        tables: vec![],
+        action_class: ActionClass::Read,
+        permission: Permission { module: "contacts", action: RoleAction::View },
+        exposure: Exposure::Unlisted { reason: "Names the Contacts of a merge waiting for a person." },
+        examples: vec![json!({ "id": EXAMPLE_ID })],
+        handler: handler(saved_preview),
         ..Tool::default()
     });
 
     let apply = record_tool(Tool {
         name: "contacts.merge.apply",
         title: "Merge two Contacts",
-        description: "Applies a merge preview in one change, or merges mergeId into keepId at once (with pick) as their preview would show them now: notes, links, files and tags, and what other modules keep for the other Contact (its conversations, Opportunities, appointments, Tasks, invoices and payments, form submissions, reviews, workflow Enrollments), move to the kept Contact and the other is removed. Consent and opt-outs stay with each phone and email. Refused when either Contact changed since the preview, or while what blocks the merge still holds. It can be undone.",
+        description: "Applies a merge preview in one change, or merges mergeId into keepId at once (with pick) as their preview would show them now: notes, links, files and tags, and what other modules keep for the other Contact (its conversations, Opportunities, appointments, Tasks, invoices and payments, form submissions, reviews, workflow Enrollments), move to the kept Contact and the other is removed. Consent and opt-outs stay with each phone and email, but a stop to marketing by text, WhatsApp or call then holds for every number of the kept Contact. Refused when either Contact changed since the preview, or while what blocks the merge still holds. It can be undone.",
         input: z::object([
             ("previewId", ID.clone().optional().describe("A preview from contacts.merge.preview, applied as it showed. Or give keepId and mergeId instead.")),
             ("keepId", RECORD_ID.clone().optional().describe("Without a preview: the Contact that stays.")),
@@ -869,7 +1007,7 @@ pub fn merge_tools() -> Vec<Tool> {
         ],
         action_class: ActionClass::Reversible,
         permission: Permission { module: "contacts", action: RoleAction::Delete },
-        includes: BLOCKER_READS.to_vec(),
+        includes: MERGE_READS.to_vec(),
         examples: vec![json!({ "previewId": EXAMPLE_ID }), json!({ "keepId": EXAMPLE_ID, "mergeId": "0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1c" })],
         handler: handler(apply),
         ..Tool::default()
@@ -908,6 +1046,6 @@ pub fn merge_tools() -> Vec<Tool> {
         ..Tool::default()
     });
 
-    vec![list, dismiss, preview, apply, many]
+    vec![list, dismiss, preview, saved, apply, many]
 }
 

@@ -29,8 +29,10 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::calls::notice_said;
 use crate::relay_events::{PHONE_RECEIVE, deliver};
 use crate::telnyx::{E164, hmac_bytes, transport};
+use madops_base::json::string_of as s;
 
 pub(crate) mod events;
 
@@ -752,10 +754,6 @@ struct Routed<'a> {
     refused: Mutex<Option<String>>,
 }
 
-fn s(route: &Value, key: &str) -> Option<String> {
-    route.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
 impl Routed<'_> {
     async fn report(&self, line: &VoiceLine, fields: Map<String, Value>) -> Result<Reported, Error> {
         self.report_as(line, fields, self.report_id).await
@@ -813,7 +811,10 @@ impl Routed<'_> {
 
     async fn apply(&self, line: &VoiceLine, route: &Value, next: &Map<String, Value>, after_prompt: bool, fallback: bool) -> Result<u16, Error> {
         let action = s(route, "action").unwrap_or_default();
-        let notice = madops_base::js::truthy(route.get("notice").unwrap_or(&Value::Null));
+        let record = madops_base::js::truthy(route.get("record").unwrap_or(&Value::Null));
+        let words = notice_said(route.get("notice"));
+        let notice = words.is_some();
+        let (said, voice) = words.map_or(("", "Telnyx.KokoroTTS.af"), |words| (words.text, words.voice));
         let obj = |pairs: Vec<(&str, Value)>| pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<Map<String, Value>>();
         if matches!(action.as_str(), "reject" | "hangup" | "not-in-service") {
             return self.act(line, route, next, "hangup", Map::new(), None).await;
@@ -822,14 +823,14 @@ impl Routed<'_> {
             return Ok(204);
         }
         if matches!(action.as_str(), "menu" | "retry") {
-            let preface = [if notice { "This call is recorded." } else { "" }, if action == "retry" { "Sorry, that is not an option." } else { "" }].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
+            let preface = [said, if action == "retry" { "Sorry, that is not an option." } else { "" }].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
             if let Some(recording) = s(route, "greetingRecording").filter(|r| r.starts_with("https://")) {
                 let prompt_id = if after_prompt && next.get("stage") == Some(&json!("menu-preface")) { next.get("menuPrompt").and_then(Value::as_str).unwrap_or(self.event_id).to_owned() } else { self.event_id.to_owned() };
                 if !preface.is_empty() && !after_prompt {
                     let mut state = next.clone();
                     state.insert("stage".into(), json!("menu-preface"));
                     state.insert("menuPrompt".into(), json!(prompt_id));
-                    let data = obj(vec![("voice", json!("Telnyx.KokoroTTS.af")), ("payload", json!(preface)), ("client_state", json!(self.voice.pack(&state)?))]);
+                    let data = obj(vec![("voice", json!(voice)), ("payload", json!(preface)), ("client_state", json!(self.voice.pack(&state)?))]);
                     return self.act(line, route, next, "speak", data, None).await;
                 }
                 let data = obj(vec![("audio_url", json!(recording)), ("minimum_digits", json!(1)), ("maximum_digits", json!(1)), ("client_state", self.carry(next, "inbound")?)]);
@@ -837,7 +838,7 @@ impl Routed<'_> {
             }
             let greeting = s(route, "greeting").unwrap_or_else(|| "Please enter a digit.".to_owned());
             let prompt = [preface.as_str(), greeting.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
-            let data = obj(vec![("voice", json!("Telnyx.KokoroTTS.af")), ("payload", json!(prompt)), ("minimum_digits", json!(1)), ("maximum_digits", json!(1)), ("client_state", self.carry(next, "inbound")?)]);
+            let data = obj(vec![("voice", json!(voice)), ("payload", json!(prompt)), ("minimum_digits", json!(1)), ("maximum_digits", json!(1)), ("client_state", self.carry(next, "inbound")?)]);
             return self.act(line, route, next, "gather_using_speak", data, None).await;
         }
         if action == "voicemail" {
@@ -850,7 +851,7 @@ impl Routed<'_> {
             {
                 if notice && !after_prompt {
                     let mut pairs = interrupt.clone();
-                    pairs.extend([("voice", json!("Telnyx.KokoroTTS.af")), ("payload", json!("This call is recorded.")), ("client_state", self.carry(next, "voicemail-notice")?)]);
+                    pairs.extend([("voice", json!(voice)), ("payload", json!(said)), ("client_state", self.carry(next, "voicemail-notice")?)]);
                     return self.act(line, route, next, "speak", obj(pairs), Some(format!("{operation}:notice"))).await;
                 }
                 let mut pairs = interrupt.clone();
@@ -859,9 +860,9 @@ impl Routed<'_> {
             }
             if !after_prompt {
                 let text = s(route, "greeting").map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()).unwrap_or_else(|| "Please leave a message after the tone.".to_owned());
-                let prompt = [if notice { "This call is recorded." } else { "" }, text.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
+                let prompt = [said, text.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
                 let mut pairs = interrupt.clone();
-                pairs.extend([("voice", json!("Telnyx.KokoroTTS.af")), ("payload", json!(prompt)), ("client_state", self.carry(next, "voicemail-prompt")?)]);
+                pairs.extend([("voice", json!(voice)), ("payload", json!(prompt)), ("client_state", self.carry(next, "voicemail-prompt")?)]);
                 return self.act(line, route, next, "speak", obj(pairs), Some(format!("{operation}:text"))).await;
             }
             let call_id = next.get("callId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -875,7 +876,7 @@ impl Routed<'_> {
             return self.act(line, route, next, "record_start", obj(pairs), None).await;
         }
         if notice && !after_prompt {
-            let data = obj(vec![("payload", json!("This call is recorded.")), ("voice", json!("Telnyx.KokoroTTS.af")), ("client_state", self.carry(next, "notice")?)]);
+            let data = obj(vec![("payload", json!(said)), ("voice", json!(voice)), ("client_state", self.carry(next, "notice")?)]);
             return self.act(line, route, next, "speak", data, None).await;
         }
         let legs: Vec<String> = route.get("legs").and_then(Value::as_array).map(|l| l.iter().map(|x| x.as_str().unwrap_or("").to_owned()).collect()).unwrap_or_default();
@@ -896,7 +897,7 @@ impl Routed<'_> {
                 Reported::Report { .. } => return self.act(line, route, next, "hangup", Map::new(), None).await,
             }
         }
-        if madops_base::js::truthy(route.get("record").unwrap_or(&Value::Null)) || notice {
+        if record {
             let call_id = next.get("callId").and_then(Value::as_str).unwrap_or("").to_owned();
             let start = self.voice.start_routed_recording(line, self.reference, self.leg_id, &call_id).await?;
             if let Done::Not(not) = &start {
@@ -1091,7 +1092,7 @@ impl Carrier for TelnyxWrap {
         let op = if matches!(change, CallControl::Hangup) { format!("{reference}:hangup") } else { format!("{reference}:{}", new_id()) };
         match change {
             CallControl::Hangup => Ok(controlled(self.voice.act(&line, reference, "hangup", Map::new(), &op).await?)),
-            CallControl::Redirect { instructions, event_id: Some(event_id) } if !event_id.is_empty() => redirect(&self.voice, &line, reference, instructions, event_id).await,
+            CallControl::Redirect { instructions, event_id: Some(event_id), .. } if !event_id.is_empty() => redirect(&self.voice, &line, reference, instructions, event_id).await,
             CallControl::Digits { digits } if DIGITS.is_match(digits) => {
                 let mut data = Map::new();
                 data.insert("digits".into(), json!(digits));

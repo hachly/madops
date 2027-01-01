@@ -20,16 +20,13 @@ pub fn relay_secret() -> SigningSecret {
     Arc::new(|account| hmac_hex("harness-relay-payment-events", account.unwrap_or(PLATFORM_PAYMENT_ACCOUNT)))
 }
 
-pub fn provider(bridge: Arc<dyn HarnessBridge>, shape: ProviderShape) -> Arc<dyn PaymentProvider> {
-    if shape.id == RELAY_STRIPE {
-        Arc::new(BridgedPaymentProvider::with_signing_secret(bridge, shape, relay_secret()))
-    } else {
-        Arc::new(BridgedPaymentProvider::new(bridge, shape))
-    }
+pub fn provider(platform: &Platform, bridge: Arc<dyn HarnessBridge>, shape: ProviderShape) -> Arc<dyn PaymentProvider> {
+    if shape.id == RELAY_STRIPE { crate::relay::stripe_relay(platform) } else { Arc::new(BridgedPaymentProvider::new(bridge, shape)) }
 }
 
-const MOVES: [&str; 4] = [
+const MOVES: [&str; 5] = [
     "UPDATE payments.checkouts SET created_at = created_at - make_interval(secs => $1::double precision / 1000) WHERE status = 'open'",
+    "UPDATE payments.checkouts SET failed_at = failed_at - make_interval(secs => $1::double precision / 1000) WHERE failed_at IS NOT NULL",
     "UPDATE payments.charge_looks SET first_seen = first_seen - make_interval(secs => $1::double precision / 1000), next_at = next_at - make_interval(secs => $1::double precision / 1000)",
     "UPDATE payments.refund_looks SET first_seen = first_seen - make_interval(secs => $1::double precision / 1000), next_at = next_at - make_interval(secs => $1::double precision / 1000)",
     "UPDATE payments.cards SET detach_queued_at = detach_queued_at - make_interval(secs => $1::double precision / 1000), detach_next_at = detach_next_at - make_interval(secs => $1::double precision / 1000) WHERE detach_token IS NOT NULL",
@@ -59,5 +56,12 @@ pub async fn advance(platform: &Platform, input: &Value) -> Result<Value, Error>
             Ok::<_, Error>(())
         })
         .await?;
+    if total >= crate::standing::EVERY_MS as f64 {
+        crate::standing::look_at_all(platform.clone()).await?;
+    }
+    if total >= crate::catch_up::EVERY_MS as f64 {
+        crate::catch_up::catch_up(platform.clone()).await?;
+    }
+    crate::net_sales::count_once(platform.clone()).await?;
     Ok(json!({}))
 }

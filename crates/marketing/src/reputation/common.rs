@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agents::hold_outside_agents;
 use crate::metrics::{request_saved, review_saved};
-use crate::objects::{NeedsReconnect, ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_number_value, js_slice, keep_needs_reconnect, load_row, log_change, number, obj, row_of, rows_of, text, update_row};
+use crate::objects::{NeedsReconnect, ObjectKind, Remove, Row, change_row, field, id_of, insert_row, iso_or_null, js_collapse, js_number_value, js_slice, js_trim, keep_needs_reconnect, load_row, log_change, number, obj, rows_of, text, update_row, utf16_len};
 use crate::outside::answer_of;
 use crate::providers::{Net, networks};
 use crate::reputation::forget::plan_source_forget;
@@ -26,8 +26,26 @@ use crate::reputation::spam::{normal_words, spam_reason};
 
 pub const REPUTATION: &str = "reputation";
 pub const DRAFT: &str = "ai.text.draft";
+pub const REPLY_WORDS: &str = "You write a business's public reply to a review. Everyone who reads the reviews sees it, posted as the business. Unless the business asks otherwise, answer what they said, by name if one is given, in their language, in a few sentences. Leave fault, refunds and personal details out of it: those are settled in private. Write only the reply, in plain text.";
+const REVIEWS_READ: usize = 60_000;
+
+pub fn reviews_read(reviews: &[Row]) -> Vec<String> {
+    let mut left = REVIEWS_READ;
+    let mut lines = Vec::new();
+    for r in reviews {
+        let words = js_trim(&js_collapse(&z::value_string(field(r, "body"))));
+        let length = utf16_len(&words);
+        if length > left {
+            break;
+        }
+        left -= length;
+        lines.push(format!("- {} of 5 stars: {words}", madops_base::json::stringify(&js_number_value(number(field(r, "rating"))))));
+    }
+    lines
+}
 pub const TOKEN_PURPOSE: &str = "marketing.review-source-token";
 pub const MANUAL: &str = "manual";
+const ADDED_BY_HAND: &str = "Added by hand";
 pub const SYNC_EVERY_MS: i64 = 15 * 60_000;
 pub const SYNC_TOOL: &str = "review-sources.sync";
 
@@ -49,7 +67,7 @@ pub static REVIEW: ObjectKind = ObjectKind {
         "review",
         "reviews",
         &[
-            "source_id", "site", "external_id", "rating", "body", "author", "left_at", "edited_at", "removed_at", "contact_id", "request_id", "reply_body", "reply_at", "reply_by", "reply_draft", "report_status", "report_reason",
+            "source_id", "site", "external_id", "rating", "body", "author", "left_at", "edited_at", "removed_at", "contact_id", "request_id", "reply_body", "reply_at", "reply_by", "reply_draft", "reply_refused", "report_status", "report_reason",
             "reported_at", "deleted_at", "spam", "spam_reason", "platform", "photo_media_id", "photo_url",
         ],
         Remove::Trash,
@@ -126,6 +144,7 @@ pub fn review() -> Schema {
         ("replied", z::boolean()),
         ("reply", z::object([("body", z::string()), ("at", instant()), ("by", z::string().nullable())]).nullable()),
         ("replyDraft", z::string().nullable()),
+        ("replyRefused", z::string().nullable().describe("Why the site did not publish the reply now in replyDraft; empty when it gave no reason.")),
         ("report", z::object([("status", report_status()), ("reason", z::string().nullable()), ("at", instant().nullable())])),
         ("spam", z::boolean()),
         ("spamReason", z::string().nullable()),
@@ -177,9 +196,24 @@ pub async fn sites_in(seams: &madops_base::seams::Seams) -> Result<Sites, Error>
 
 pub fn label_of(sites: &Sites, site: &str) -> String {
     if site == MANUAL {
-        return "Added by hand".into();
+        return ADDED_BY_HAND.into();
     }
     sites.get(site).map_or_else(|| site.to_owned(), Net::label)
+}
+
+pub fn review_label(sites: &Sites, row: &Row) -> String {
+    let site = madops_base::z::value_string(field(row, "site"));
+    match field(row, "platform").as_str().filter(|platform| site == MANUAL && !platform.is_empty()) {
+        Some(platform) => format!("{platform}, added by hand"),
+        None => label_of(sites, &site),
+    }
+}
+
+pub fn review_from(sites: &Sites, row: &Row) -> String {
+    match review_label(sites, row) {
+        label if label == ADDED_BY_HAND => "added by hand".into(),
+        label => format!("on {label}"),
+    }
 }
 
 fn or_null(v: &Value) -> Value {
@@ -215,7 +249,7 @@ pub fn review_out(sites: &Sites, row: &Row) -> Value {
         "id": id_of(row),
         "sourceId": or_null(field(row, "source_id")),
         "site": site,
-        "siteLabel": label_of(sites, &site),
+        "siteLabel": review_label(sites, row),
         "rating": js_number_value(rating),
         "body": madops_base::z::value_string(field(row, "body")),
         "author": madops_base::z::value_string(field(row, "author")),
@@ -233,6 +267,7 @@ pub fn review_out(sites: &Sites, row: &Row) -> Value {
             (body, Some(at)) => json!({ "body": body, "at": at, "by": or_null(field(row, "reply_by")) }),
         },
         "replyDraft": or_null(field(row, "reply_draft")),
+        "replyRefused": or_null(field(row, "reply_refused")),
         "report": { "status": field(row, "report_status"), "reason": or_null(field(row, "report_reason")), "at": iso_or_null(field(row, "reported_at")) },
         "spam": field(row, "spam").as_bool() == Some(true),
         "spamReason": or_null(field(row, "spam_reason")),
@@ -382,7 +417,7 @@ fn valid_review(review: &Value) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn sync_source(ctx: &Ctx, db: &Db, place: &Place, sites: &Sites, source: &Row, notify_user_ids: &[String], answer: Option<&Value>, plan: bool) -> Result<Synced, Error> {
+pub async fn sync_source(ctx: &Ctx, db: &Db, place: &Place, sites: &Sites, source: &Row, notify_user_ids: &[String], answer: Option<&Value>, read_from: i64, plan: bool) -> Result<Synced, Error> {
     let Some(answer) = answer else { return Ok(Synced::default()) };
     if field(source, "status").as_str() != Some("connected") {
         return Ok(Synced::default());
@@ -410,6 +445,7 @@ pub async fn sync_source(ctx: &Ctx, db: &Db, place: &Place, sites: &Sites, sourc
         }
         let reply_body = review.get("reply").filter(|r| !r.is_null()).map_or(Value::Null, |r| r.get("body").cloned().unwrap_or(Value::Null));
         let reply_at = review.get("reply").filter(|r| !r.is_null()).map_or(Value::Null, |r| r.get("at").cloned().unwrap_or(Value::Null));
+        let refused = review.get("refused").filter(|r| !r.is_null());
         let mine = held.iter().rev().find(|r| madops_base::z::value_string(field(r, "external_id")) == external);
         let Some(mine) = mine else {
             let mut values = obj(vec![
@@ -424,9 +460,12 @@ pub async fn sync_source(ctx: &Ctx, db: &Db, place: &Place, sites: &Sites, sourc
                 ("reply_body", reply_body),
                 ("reply_at", reply_at),
             ]);
+            if let Some(refused) = refused {
+                values.extend(obj(vec![("reply_draft", refused["body"].clone()), ("reply_refused", refused["why"].clone())]));
+            }
             values.extend(spam_mark(db, place, &settings, &review).await?);
             let row = insert_row(db, place, &REVIEW, &values).await?;
-            let linked = link_to_request(ctx, db, place, &row).await?;
+            let linked = link_to_request(ctx, db, place, row).await?;
             if plan {
                 plan_reply(db, ctx, &linked, &settings, source).await?;
             }
@@ -437,12 +476,25 @@ pub async fn sync_source(ctx: &Ctx, db: &Db, place: &Place, sites: &Sites, sourc
         };
         let mut changes = Map::new();
         let forgotten = madops_base::z::value_string(field(mine, "body")).is_empty() && madops_base::z::value_string(field(mine, "author")).is_empty() && !field(mine, "removed_at").is_null();
+        let replied_here = !field(mine, "reply_by").is_null() && field(mine, "reply_at").as_str().and_then(madops_base::js::date_parse).is_some_and(|at| at >= read_from);
+        let held_reply = text(field(mine, "reply_body"));
+        let trimmed = |words: &str| madops_base::z::js_trim(words).to_owned();
+        let fresh = |r: &Value| if held_reply.is_empty() { field(mine, "reply_draft").is_null() && field(mine, "reply_refused").is_null() } else { !replied_here || trimmed(&text(&r["body"])) == trimmed(&held_reply) };
+        if let Some(refused) = refused.filter(|r| !forgotten && fresh(r)) {
+            changes = obj(vec![("reply_body", Value::Null), ("reply_at", Value::Null), ("reply_by", Value::Null), ("reply_draft", refused["body"].clone()), ("reply_refused", refused["why"].clone())]);
+        } else if !replied_here && (forgotten || trimmed(&held_reply) != trimmed(&text(&reply_body))) {
+            if !reply_body.is_null() {
+                changes.insert("reply_draft".into(), Value::Null);
+                changes.insert("reply_refused".into(), Value::Null);
+            }
+            changes.insert("reply_body".into(), reply_body);
+            changes.insert("reply_at".into(), reply_at);
+            changes.insert("reply_by".into(), Value::Null);
+        }
         if forgotten {
             changes.insert("rating".into(), review["rating"].clone());
             changes.insert("body".into(), review["body"].clone());
             changes.insert("author".into(), review["author"].clone());
-            changes.insert("reply_body".into(), reply_body);
-            changes.insert("reply_at".into(), reply_at);
         } else if Some(number(field(mine, "rating"))) != review["rating"].as_f64() || madops_base::z::value_string(field(mine, "body")) != madops_base::z::value_string(&review["body"]) || !review["body"].is_string() {
             changes.insert("rating".into(), review["rating"].clone());
             changes.insert("body".into(), review["body"].clone());
@@ -514,59 +566,92 @@ pub async fn plan_reply(db: &Db, ctx: &Ctx, review: &Row, settings: &Settings, s
     .await
 }
 
-pub const CONTACT_READ: &str = "contacts.get";
-
-fn same_name(author: &str, contact: &Value) -> bool {
-    let name = normal_words(author);
+fn fits(author: &str, contact: &Value) -> Option<bool> {
+    let part = |key: &str| normal_words(contact[key].as_str().unwrap_or_default());
+    let (name, first, last) = (normal_words(author), part("firstName"), part("lastName"));
     let mut words = name.split_ascii_whitespace();
-    let Some(given) = words.next() else { return false };
-    let first = normal_words(contact["firstName"].as_str().unwrap_or_default());
+    let given = words.next()?;
     if first.split_ascii_whitespace().next() != Some(given) {
-        return false;
+        return None;
     }
-    let Some(surname) = words.next_back() else { return true };
-    let last = normal_words(contact["lastName"].as_str().unwrap_or_default());
-    let Some(theirs) = last.split_ascii_whitespace().next_back() else { return false };
-    surname == theirs || (madops_base::shared::js::len16(surname) == 1 && theirs.starts_with(surname))
+    let Some(surname) = words.next_back() else { return Some(false) };
+    let theirs = last.split_ascii_whitespace().next_back().unwrap_or_default();
+    if surname == theirs { Some(true) } else { (madops_base::shared::js::len16(surname) == 1 && theirs.starts_with(surname)).then_some(false) }
 }
 
-async fn link_to_request(ctx: &Ctx, db: &Db, place: &Place, review: &Row) -> Result<Row, Error> {
-    let candidates = rows_of(
-        &db.query(
-            "SELECT * FROM review_requests WHERE sub_account_id = $1 AND account_id = $2 AND clicked_source_id = $3 AND review_id IS NULL
-        AND clicked_at > now() - interval '30 days' ORDER BY clicked_at DESC LIMIT 20 FOR UPDATE",
-            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), field(review, "source_id").as_str().map_or(Param::Null, Param::from)],
-        )
-        .await?,
-    );
-    for request in &candidates {
-        let contact_id = madops_base::z::value_string(field(request, "contact_id"));
-        let CallResult::Ok { data, .. } = ctx.tools().call(CONTACT_READ, json!({ "id": contact_id })).await? else { continue };
-        if !same_name(&madops_base::z::value_string(field(review, "author")), &data) {
-            continue;
-        }
-        let linked = db
-            .query(
-                "UPDATE reviews SET contact_id = $4, request_id = $5 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING *",
-                &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id_of(review)), Param::from(contact_id.as_str()), Param::from(id_of(request))],
-            )
-            .await?
-            .first()
-            .map(row_of);
-        change_row(ctx, db, place, &REQUEST, request, &obj(vec![("review_id", json!(id_of(review)))]), false).await?;
-        let mut event = BusinessEventInput::new("reputation.review-request.reviewed", obj(vec![("requestId", json!(id_of(request))), ("reviewId", json!(id_of(review)))]));
-        event.record_kind = Some("contact".into());
-        event.record_id = Some(contact_id);
-        ctx.activity.event(event);
-        return Ok(linked.unwrap_or_else(|| review.clone()));
+async fn open_requests(db: &Db, place: &Place, review: &Row, contact: Option<&str>) -> Result<Vec<Row>, Error> {
+    let Some(source) = field(review, "source_id").as_str() else { return Ok(Vec::new()) };
+    let params = [Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(source), contact.map_or(Param::Null, Param::from)];
+    let sql = "SELECT * FROM (SELECT DISTINCT ON (contact_id) * FROM review_requests WHERE sub_account_id = $1 AND account_id = $2 AND clicked_source_id = $3 AND review_id IS NULL
+        AND clicked_at > now() - interval '30 days' AND ($4::uuid IS NULL OR contact_id = $4) ORDER BY contact_id, clicked_at DESC) q ORDER BY clicked_at DESC LIMIT 500";
+    Ok(rows_of(&db.query(sql, &params).await?))
+}
+
+pub struct Asked {
+    request: Row,
+    pub contact: Value,
+    whole_name: bool,
+}
+
+pub async fn who_may_have_left(ctx: &Ctx, db: &Db, place: &Place, review: &Row) -> Result<Vec<Asked>, Error> {
+    let requests = open_requests(db, place, review, None).await?;
+    if requests.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(review.clone())
+    let ids: Vec<&Value> = requests.iter().map(|r| field(r, "contact_id")).collect();
+    let CallResult::Ok { data, .. } = ctx.tools().call("contacts.list", json!({ "ids": ids, "count": false })).await? else { return Ok(Vec::new()) };
+    let author = text(field(review, "author"));
+    Ok(requests
+        .into_iter()
+        .filter_map(|request| {
+            let contact = data["contacts"].as_array()?.iter().find(|c| &c["id"] == field(&request, "contact_id"))?.clone();
+            Some(Asked { whole_name: fits(&author, &contact)?, contact, request })
+        })
+        .collect())
+}
+
+async fn answered(ctx: &Ctx, db: &Db, place: &Place, review: &Row, request: &Row) -> Result<(), Error> {
+    change_row(ctx, db, place, &REQUEST, request, &obj(vec![("review_id", json!(id_of(review)))]), false).await?;
+    let mut event = BusinessEventInput::new("reputation.review-request.reviewed", obj(vec![("requestId", json!(id_of(request))), ("reviewId", json!(id_of(review)))]));
+    event.record_kind = Some("contact".into());
+    event.record_id = Some(text(field(request, "contact_id")));
+    ctx.activity.event(event);
+    Ok(())
+}
+
+async fn link_to_request(ctx: &Ctx, db: &Db, place: &Place, review: Row) -> Result<Row, Error> {
+    let asked = who_may_have_left(ctx, db, place, &review).await?;
+    let mut sure = asked.iter().filter(|a| a.whole_name);
+    let (Some(one), None) = (sure.next(), sure.next()) else { return Ok(review) };
+    let linked = update_row(db, place, &REVIEW, &id_of(&review), &obj(vec![("contact_id", field(&one.request, "contact_id").clone()), ("request_id", json!(id_of(&one.request)))])).await?;
+    answered(ctx, db, place, &linked, &one.request).await?;
+    Ok(linked)
+}
+
+pub async fn link_by_hand(ctx: &Ctx, db: &Db, place: &Place, review: &Row, contact: Option<&str>) -> Result<(Row, bool), Error> {
+    if field(review, "contact_id").as_str() == contact {
+        return Ok((review.clone(), false));
+    }
+    if let Some(earlier) = field(review, "request_id").as_str()
+        && let Some(earlier) = load_row(db, place, &REQUEST, earlier, true).await?
+    {
+        change_row(ctx, db, place, &REQUEST, &earlier, &obj(vec![("review_id", Value::Null)]), false).await?;
+    }
+    let request = match contact {
+        Some(_) => open_requests(db, place, review, contact).await?.into_iter().next(),
+        None => None,
+    };
+    let linked = change_row(ctx, db, place, &REVIEW, review, &obj(vec![("contact_id", json!(contact)), ("request_id", json!(request.as_ref().map(id_of)))]), false).await?;
+    if let Some(request) = &request {
+        answered(ctx, db, place, review, request).await?;
+    }
+    Ok(linked)
 }
 
 pub fn received(ctx: &Ctx, sites: &Sites, row: &Row, notify_user_ids: &[String]) {
     let contact_id = field(row, "contact_id").as_str().map(str::to_owned);
     let site = madops_base::z::value_string(field(row, "site"));
-    let label = label_of(sites, &site);
+    let from = review_from(sites, row);
     let rating = number(field(row, "rating"));
     let mut data = obj(vec![
         ("reviewId", json!(id_of(row))),
@@ -580,8 +665,9 @@ pub fn received(ctx: &Ctx, sites: &Sites, row: &Row, notify_user_ids: &[String])
             "notify".into(),
             json!({
                 "userIds": notify_user_ids,
+                "module": "reputation",
                 "kind": "record.changed",
-                "title": format!("New {}-star review on {label}", madops_base::json::js_number(rating)),
+                "title": format!("New {}-star review {from}", madops_base::json::js_number(rating)),
                 "body": js_slice(&madops_base::z::value_string(field(row, "body")), 0, Some(200)),
                 "recordId": id_of(row),
                 "recordKind": "review",
@@ -595,6 +681,8 @@ pub fn received(ctx: &Ctx, sites: &Sites, row: &Row, notify_user_ids: &[String])
     }
     ctx.activity.event(event);
 }
+
+pub const MOVING: &str = "SELECT count(*) AS n FROM reviews WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND deleted_at IS NULL";
 
 pub async fn follow_review_merge(ctx: &Ctx, place: &Place, merged_id: &str, kept_id: &str) -> Result<(), Error> {
     let db = madops_base::record::db_of(ctx)?;

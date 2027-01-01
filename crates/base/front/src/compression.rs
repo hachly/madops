@@ -4,6 +4,7 @@
 
 use std::io::{self, Read};
 
+use axum::body::Bytes;
 use cw_zlib::{Deflater, Flush, HashVariant};
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 
@@ -31,6 +32,35 @@ pub fn deflate(data: &[u8]) -> io::Result<Vec<u8>> {
 
 pub fn gzip(data: &[u8]) -> io::Result<Vec<u8>> {
     compress(data, 31)
+}
+
+pub struct GzipEnd {
+    deflated: Bytes,
+    crc: Crc,
+}
+
+impl GzipEnd {
+    pub fn new(end: &[u8]) -> io::Result<Self> {
+        let mut crc = Crc::new();
+        crc.update(end);
+        Ok(Self { deflated: deflate_raw(end)?.into(), crc })
+    }
+
+    pub fn after(&self, start: &[u8]) -> [Bytes; 3] {
+        let mut opening = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        for block in start.chunks(usize::from(u16::MAX)) {
+            let length = block.len() as u16;
+            opening.push(0);
+            opening.extend_from_slice(&length.to_le_bytes());
+            opening.extend_from_slice(&(!length).to_le_bytes());
+            opening.extend_from_slice(block);
+        }
+        let mut crc = Crc::new();
+        crc.update(start);
+        crc.combine(&self.crc);
+        let closing = [crc.sum().to_le_bytes(), crc.amount().to_le_bytes()].concat();
+        [opening.into(), self.deflated.clone(), closing.into()]
+    }
 }
 
 pub fn inflate_raw(data: &[u8], max_output_length: usize) -> io::Result<Vec<u8>> {

@@ -20,6 +20,11 @@ pub fn nfc(text: &str) -> String {
     text.nfc().collect()
 }
 
+pub fn name_words(name: &str) -> Vec<String> {
+    let folded = to_lower(&nfkd(name));
+    folded.split(|c: char| c.is_whitespace() || c == '-').map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>()).filter(|word| !word.is_empty()).collect()
+}
+
 pub fn is_space(c: char) -> bool {
     matches!(
         c,
@@ -173,7 +178,6 @@ pub fn to_fixed(value: f64, digits: impl Into<f64>) -> Result<String, &'static s
     }
     let value = if value == 0.0 { 0.0 } else { value };
     let mut out = format!("{:.*}", digits as usize, value);
-    // At an exact half, 5^digits is 1 mod 4, so a remainder of 1 means ties-to-even rounded down.
     if (value.abs() * 2f64.powi(digits + 1)) % 4.0 == 1.0 {
         let last = out.pop().unwrap() as u8;
         out.push(char::from(last + 1));

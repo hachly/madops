@@ -5,10 +5,13 @@
 use std::sync::LazyLock;
 
 use hmac::{Hmac, KeyInit, Mac};
-use madops_base::shared::js;
+use madops_base::context::{CallResult, Ctx};
+use madops_base::error::Error;
+use madops_base::record::place_of;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+use crate::html::trimmed as text;
 
 pub fn hmac_hex(key: &[u8], text: &str) -> String {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("any key length");
@@ -31,13 +34,6 @@ fn day_name(day: &str) -> Option<&'static str> {
         "sun" => "Sunday",
         _ => return None,
     })
-}
-
-fn text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(s)) => js::trim(s).to_owned(),
-        _ => String::new(),
-    }
 }
 
 pub fn business_data(client: &Value, hours: Option<&Value>) -> Option<Value> {
@@ -79,7 +75,7 @@ pub fn business_data(client: &Value, hours: Option<&Value>) -> Option<Value> {
                 "@type": "OpeningHoursSpecification",
                 "dayOfWeek": format!("https://schema.org/{day_name}"),
                 "opens": opens,
-                "closes": if closes == "24:00" { "23:59".to_owned() } else { closes },
+                "closes": if closes == "24:00" || closes == "00:00" { "23:59".to_owned() } else { closes },
             }));
         }
     }
@@ -93,6 +89,12 @@ pub fn business_data(client: &Value, hours: Option<&Value>) -> Option<Value> {
         out.insert("openingHoursSpecification".into(), Value::Array(opening));
     }
     Some(Value::Object(out))
+}
+
+pub async fn business_now(ctx: &Ctx) -> Result<Option<Value>, Error> {
+    let CallResult::Ok { data: client, .. } = ctx.tools().call("clients.get", json!({ "id": place_of(&ctx.tenant)?.sub_account_id })).await? else { return Ok(None) };
+    let hours = ctx.tools().call("settings.business-hours.get", json!({})).await?.into_result().ok();
+    Ok(business_data(&client, hours.as_ref()))
 }
 
 static HAS_ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""address"\s*:"#).expect("address"));

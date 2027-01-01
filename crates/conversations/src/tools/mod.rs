@@ -12,8 +12,11 @@ pub mod events;
 pub mod inbox;
 pub mod manual_actions;
 pub mod messages;
+pub mod moving;
+pub mod notices;
 pub mod portal;
 pub mod profiles;
+pub mod reactions;
 pub mod responses;
 pub mod retention;
 pub mod same_account;
@@ -32,9 +35,12 @@ pub fn all() -> Vec<Tool> {
     out.extend(channels::tools());
     out.extend(same_account::tools());
     out.extend(messages::tools());
+    out.extend(moving::tools());
+    out.extend(notices::tools());
     out.extend(dispatch::tools());
     out.extend(bulk::tools());
     out.extend(events::tools());
+    out.extend(reactions::tools());
     out.extend(profiles::tools());
     out.extend(inbox::tools());
     out.extend(responses::tools());
@@ -52,5 +58,6 @@ pub fn all() -> Vec<Tool> {
     out.extend(visitor::tools());
     out.extend(widgets::tools());
     out.extend(retention::tools());
+    out.extend(crate::history::tools());
     out
 }

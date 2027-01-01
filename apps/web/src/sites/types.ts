@@ -28,11 +28,6 @@ export interface ListItem {
   deletedAt: string | null;
 }
 
-export interface ProjectList {
-  projects: ListItem[];
-  cursor: string | null;
-}
-
 export interface PrincipalRef {
   kind: string;
   id: string;
@@ -82,22 +77,7 @@ export interface Project {
   purgeAt: string | null;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface Template {
-  id: string;
-  name: string;
-  type: ProjectType;
-  source: 'library' | 'shared-item';
-}
-
-export interface Version {
-  version: number;
-  at: string;
-  by: PrincipalRef;
-  onBehalfOf: string | null;
-  summary: string;
-  restoredFrom: number | null;
+  unheardForms: { page: string; form: string | null }[];
 }
 
 export interface EditorSession {
@@ -115,12 +95,6 @@ export interface PageWarning {
   pageId: string;
   kind: 'no-title' | 'shared-title' | 'several-main-headings' | 'untranslated' | 'never-shown' | 'parts-removed';
   message: string;
-}
-
-export interface Redirect {
-  from: string;
-  to: string;
-  permanent: boolean;
 }
 
 export interface LinkItem {

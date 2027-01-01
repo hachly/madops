@@ -12,16 +12,17 @@ use madops_base::error::Error;
 use madops_base::json::{JsonObject, iso_ms, same_value};
 use madops_base::params;
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
-use madops_base::record::{ACCOUNT_PLAN_LIMIT, Place, changed, json_object, not_found, one, refuse_undo_past_account_plan, rows};
+use madops_base::record::{ACCOUNT_PLAN_LIMIT, Place, TRASH_DAYS, changed, json_object, not_found, one, refuse_undo_past_account_plan, rows};
 use serde_json::{Value, json};
 
 use crate::format::{Files, SITE_TYPES};
+use crate::visitors::consent::{CONNECTED_SINCE, connected_since};
+use crate::webinars::tell_moved;
 
 pub const MODULE: &str = "sites";
 pub const PROJECT_KIND: &str = "sites-project";
 pub const LIVE_KIND: &str = "sites-project-live";
 pub const SETTINGS_KIND: &str = "sites-project-settings";
-pub const TRASH_DAYS: i64 = 30;
 const DAY: i64 = 86_400_000;
 
 #[derive(Clone, Debug)]
@@ -130,6 +131,7 @@ pub struct ListFilter {
     pub published: Option<bool>,
     pub search: Option<String>,
     pub trash: bool,
+    pub inserts: Option<String>,
 }
 
 pub async fn list_projects(db: &Db, place: &Place, now: &str, filter: &ListFilter, limit: i64, offset: i64) -> Result<Vec<ProjectRow>, Error> {
@@ -137,7 +139,8 @@ pub async fn list_projects(db: &Db, place: &Place, now: &str, filter: &ListFilte
         "SELECT * FROM ({SELECT} WHERE p.sub_account_id = $1 AND p.account_id = $2 AND {}
        AND (p.deleted_at IS NOT NULL) = $4
        AND ($5::text[] IS NULL OR p.type = ANY ($5::text[]))
-       AND ($7::text IS NULL OR coalesce(f.name, p.name) ILIKE '%' || $7 || '%')) AS p
+       AND ($7::text IS NULL OR coalesce(f.name, p.name) ILIKE '%' || $7 || '%')
+       AND ($8::text IS NULL OR f.draft::text ~* $8 OR f.live::text ~* $8)) AS p
      WHERE $6::boolean IS NULL OR p.published = $6
      ORDER BY {}, p.id DESC LIMIT {} OFFSET {offset}",
         present("$3::timestamptz"),
@@ -145,7 +148,7 @@ pub async fn list_projects(db: &Db, place: &Place, now: &str, filter: &ListFilte
         limit + 1
     );
     let types = filter.types.as_ref().map_or(Param::Null, |types| Param::array(types));
-    let found = rows(db, &sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(now), Param::from(filter.trash), types, Param::from(filter.published), Param::from(filter.search.clone())]).await?;
+    let found = rows(db, &sql, &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(now), Param::from(filter.trash), types, Param::from(filter.published), Param::from(filter.search.clone()), Param::from(filter.inserts.clone())]).await?;
     Ok(found.iter().map(ProjectRow::from_row).collect())
 }
 
@@ -326,7 +329,7 @@ pub async fn save_project(db: &Db, place: &Place, id: &str, state: &Value, now: 
     let row = one(
         db,
         "UPDATE sites_projects SET name = $4, type = $5, draft_version = $6, last_version = greatest(last_version, $7, $6), origin = $8,
-       deleted_at = $9, purge_at = $10, updated_at = greatest($11::timestamptz, updated_at + interval '1 millisecond'), version = version + 1
+       deleted_at = $9, purge_at = $10, updated_at = greatest($11::timestamptz, updated_at + interval '1 millisecond'), settings = coalesce($12, settings), version = version + 1
      WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
         &[
             Param::from(place.sub_account_id.as_str()),
@@ -340,6 +343,7 @@ pub async fn save_project(db: &Db, place: &Place, id: &str, state: &Value, now: 
             Param::from(&state["deletedAt"]),
             Param::from(&state["purgeAt"]),
             Param::from(now),
+            json_param(&state["settings"]),
         ],
     )
     .await?;
@@ -401,8 +405,12 @@ pub async fn save_live(db: &Db, place: &Place, id: &str, live: &Value, now: &str
 }
 
 pub async fn change_project(ctx: &Ctx, db: &Db, place: &Place, row: &ProjectRow, next: &Value, now: &str) -> Result<ProjectRow, Error> {
-    let was = draft_of(&state_of(row));
-    let draft = draft_of(next);
+    let mut was = draft_of(&state_of(row));
+    let mut draft = draft_of(next);
+    if let Some(settings) = next.get("settings") {
+        was["settings"] = row.settings.clone();
+        draft["settings"] = settings.clone();
+    }
     if !same_value(&was, &draft) {
         let version = save_project(db, place, &row.id, &draft, now).await?;
         changed(ctx, PROJECT_KIND, &row.id, Some((&was, row.row_version)), (&draft, version));
@@ -423,6 +431,15 @@ pub async fn set_settings(ctx: &Ctx, db: &Db, place: &Place, row: &ProjectRow, s
     )
     .await?;
     changed(ctx, SETTINGS_KIND, &row.id, Some((&row.settings, row.row_version)), (settings, saved.as_ref().map_or(0, |r| number(r, "version"))));
+    Ok(())
+}
+
+pub async fn start_settings(db: &Db, place: &Place, id: &str, settings: &Value) -> Result<(), Error> {
+    db.query(
+        "UPDATE sites_projects SET settings = $4 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3",
+        &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(id), Param::json(settings)],
+    )
+    .await?;
     Ok(())
 }
 
@@ -468,7 +485,7 @@ impl RecordUndoTarget for ProjectTarget {
         Ok(row.map(|r| r.row_version))
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let now = at(&self.0);
         let Some(row) = load_project(db, place, record_id, &now, LoadOptions { lock: true, trash: true }).await? else {
             return Err(Error::other(format!("sites project {record_id} is gone")));
@@ -479,12 +496,17 @@ impl RecordUndoTarget for ProjectTarget {
             draft["purgeAt"] = json!(row.purge_at.clone().unwrap_or_else(|| purge_at_from(self.0.now())));
             draft
         } else {
-            draft_of(state)
+            let mut draft = draft_of(state);
+            if let Some(settings) = state.get("settings") {
+                draft["settings"] = put_back(settings, ctx);
+            }
+            draft
         };
+        let last_kept = if state.is_null() { json!(0) } else { next["draftVersion"].clone() };
         db.query(
             "UPDATE sites_versions SET deleted_at = CASE WHEN version > $4 THEN coalesce(deleted_at, $5::timestamptz) ELSE NULL END
            WHERE sub_account_id = $1 AND account_id = $2 AND project_id = $3 AND (version > $4 OR version = $4)",
-            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(record_id), Param::from(&next["draftVersion"]), Param::from(now.as_str())],
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(record_id), Param::from(&last_kept), Param::from(now.as_str())],
         )
         .await?;
         let version = save_project(db, place, record_id, &next, &now).await?;
@@ -515,6 +537,21 @@ impl RecordUndoTarget for LiveTarget {
         }
         Ok(Restored { version: save_live(db, place, record_id, &live, &at(&self.0)).await?, ..Restored::default() })
     }
+
+    async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        for item in items {
+            tell_moved(ctx, place, &item.record_id).await?;
+        }
+        Ok(())
+    }
+}
+
+fn put_back(state: &Value, ctx: Option<&Ctx>) -> Value {
+    let mut settings = if state.is_null() { json!({}) } else { state.clone() };
+    if connected_since(&settings).is_some() {
+        settings[CONNECTED_SINCE] = json!(ctx.map(crate::deps::now_iso));
+    }
+    settings
 }
 
 #[async_trait]
@@ -524,8 +561,8 @@ impl RecordUndoTarget for SettingsTarget {
         Ok(row.map(|r| number(&r, "version")))
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
-        let settings = if state.is_null() { json!({}) } else { state.clone() };
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
+        let settings = put_back(state, ctx);
         let row = one(
             db,
             "UPDATE sites_projects SET settings = $4, version = version + 1 WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 RETURNING version::text AS version",
@@ -534,6 +571,13 @@ impl RecordUndoTarget for SettingsTarget {
         .await?;
         let Some(row) = row else { return Err(Error::other(format!("sites project {record_id} is gone"))) };
         Ok(Restored { version: number(&row, "version"), ..Restored::default() })
+    }
+
+    async fn after_undo(&self, ctx: &Ctx, place: &Place, items: &[UndoItem]) -> Result<(), Error> {
+        for item in items {
+            tell_moved(ctx, place, &item.record_id).await?;
+        }
+        Ok(())
     }
 }
 

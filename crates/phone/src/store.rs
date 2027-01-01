@@ -14,6 +14,7 @@ use madops_base::json::{JsonObject, canonical_json, stringify};
 use madops_base::record::{AfterProvider, Place, RecordUndoTarget, Restored, invalid};
 
 use crate::carrier::PhoneCarrier;
+use crate::numbers::hand_over;
 use madops_base::seams::declared::phone::{RestoreOptions, SenderNameOptions};
 use madops_base::tool::BoxFuture;
 use serde_json::{Value, json};
@@ -62,10 +63,6 @@ impl Where {
     pub fn new(account_id: impl Into<String>, sub_account_id: Option<String>) -> Self {
         Self { account_id: account_id.into(), sub_account_id }
     }
-
-    pub fn sub(&self) -> &str {
-        self.sub_account_id.as_deref().unwrap_or("")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +96,7 @@ impl Obj {
     }
 }
 
-pub const COLUMNS: &str = "account_id::text, id, kind, sub_account_id, key, data, version, created_at, deleted_at";
+pub const COLUMNS: &str = "account_id::text, id, kind, sub_account_id, key, CASE WHEN kind = 'number' THEN phone.answering(account_id, sub_account_id, id, data) ELSE data END AS data, version, created_at, deleted_at";
 
 pub fn jsonb(value: &Value) -> Param {
     Param::Text(stringify(value))
@@ -109,17 +106,47 @@ pub fn jsonb_object(value: &JsonObject) -> Param {
     Param::Text(stringify(&Value::Object(value.clone())))
 }
 
+const ANSWERING: [&str; 2] = ["ring", "outsideHours"];
+
+fn each_answering(data: &mut JsonObject, change: impl Fn(&mut JsonObject)) {
+    if let Some(routing) = data.get_mut("routing").and_then(Value::as_object_mut) {
+        for key in ANSWERING {
+            if let Some(target) = routing.get_mut(key).and_then(Value::as_object_mut) {
+                change(target);
+            }
+        }
+    }
+}
+
+fn stored(mut data: JsonObject) -> JsonObject {
+    each_answering(&mut data, |target| {
+        target.entry("first").or_insert_with(|| Value::Array(Vec::new()));
+    });
+    data
+}
+
+pub async fn keep_answering(db: &Db, number_id: &str) -> Result<(), Error> {
+    db.query("SELECT phone.keep_answering(ARRAY[$1::uuid])", &[Param::from(number_id)]).await?;
+    Ok(())
+}
+
 pub fn to_obj(row: &Row) -> Obj {
+    let mut data = match row.value("data") {
+        Value::Object(map) => map,
+        _ => JsonObject::new(),
+    };
+    each_answering(&mut data, |target| {
+        if target.get("first").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            target.remove("first");
+        }
+    });
     Obj {
         id: row.string("id"),
         account_id: row.string("account_id"),
         kind: row.string("kind"),
         sub_account_id: row.str("sub_account_id"),
         key: row.str("key"),
-        data: match row.value("data") {
-            Value::Object(map) => map,
-            _ => JsonObject::new(),
-        },
+        data,
         version: row.str("version").and_then(|v| v.parse::<i64>().ok()).or_else(|| row.i64("version")).unwrap_or(0),
         created_at: row.str("created_at").unwrap_or_default(),
         deleted_at: row.str("deleted_at"),
@@ -257,6 +284,19 @@ pub async fn newest(db: &Db, where_: &Where, kind: &str, limit: i64, offset: i64
     Ok(db.query(&sql, &params).await?.iter().map(to_obj).collect())
 }
 
+pub async fn newest_calls(db: &Db, where_: &Where, limit: i64, offset: i64, like: &[(&'static str, &'static str, String)]) -> Result<Vec<Obj>, Error> {
+    let (place, values) = place_clause(where_, 2);
+    let mut params = vec![Param::from(where_.account_id.as_str())];
+    params.extend(values);
+    let mut matched = String::new();
+    for (field, is, value) in like {
+        params.push(Param::from(value.as_str()));
+        matched.push_str(&format!(" AND data ->> '{field}' {is} ${}", params.len()));
+    }
+    let sql = format!("SELECT {COLUMNS} FROM phone.objects WHERE account_id = $1 AND kind = 'call' AND {place} AND deleted_at IS NULL{matched}\n     ORDER BY data ->> 'startedAt' DESC, id DESC LIMIT {limit} OFFSET {offset}");
+    Ok(db.query(&sql, &params).await?.iter().map(to_obj).collect())
+}
+
 pub async fn newest_each(db: &Db, where_: &Where, kind: &str, limit: i64, field: &str, values: &[&str]) -> Result<Vec<Obj>, Error> {
     let (place, place_values) = place_clause(where_, 3);
     let mut params = vec![Param::from(where_.account_id.as_str()), Param::from(kind)];
@@ -353,7 +393,7 @@ pub fn snapshot_of(sub_account_id: &Option<String>, key: &Option<String>, delete
     out.insert("subAccountId".into(), sub_account_id.clone().map_or(Value::Null, Value::String));
     out.insert("key".into(), key.clone().map_or(Value::Null, Value::String));
     out.insert("deletedAt".into(), deleted_at.clone().map_or(Value::Null, Value::String));
-    out.insert("data".into(), Value::Object(unmarked(data)));
+    out.insert("data".into(), Value::Object(stored(unmarked(data))));
     out
 }
 
@@ -372,6 +412,26 @@ pub async fn mark_asking(db: &Db, obj: &Obj, key: Option<&str>) -> Result<(), Er
     db.query(
         "UPDATE phone.objects SET data = jsonb_set(data - 'asked', '{asking}', to_jsonb($3::text)) WHERE account_id = $1 AND id = $2",
         &[Param::from(obj.account_id.as_str()), Param::from(obj.id.as_str()), Param::from(key)],
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn mark_ringing(db: &Db, call: &Obj, leg: &JsonObject) -> Result<(), Error> {
+    db.query(
+        "UPDATE phone.objects SET data = jsonb_set(data, '{legs}', coalesce(data -> 'legs', '[]') || jsonb_build_array($3::jsonb)) WHERE account_id = $1 AND id = $2",
+        &[Param::from(call.account_id.as_str()), Param::from(call.id.as_str()), jsonb_object(leg)],
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn mark_leaving(db: &Db, call: &Obj, to: &str, now: i64) -> Result<(), Error> {
+    db.query(
+        "UPDATE phone.objects o SET data = jsonb_set(o.data, '{legs}', (
+           SELECT jsonb_agg(CASE WHEN l ->> 'to' = $3 AND l ->> 'state' = 'connected' THEN l || jsonb_build_object('leaving', $4::bigint) ELSE l END ORDER BY n) FROM jsonb_array_elements(o.data -> 'legs') WITH ORDINALITY AS x(l, n)))
+         WHERE o.account_id = $1 AND o.id = $2",
+        &[Param::from(call.account_id.as_str()), Param::from(call.id.as_str()), Param::from(to), Param::from(now)],
     )
     .await?;
     Ok(())
@@ -426,6 +486,7 @@ pub async fn settle_ask(db: &Db, where_: &Where, id: &str, key: Option<&str>) ->
 pub enum Forget {
     Trash,
     Mark(Option<String>),
+    Ring(String),
 }
 
 pub fn forget_ask(ctx: &Ctx, where_: &Where, id: &str, how: Forget) {
@@ -438,6 +499,15 @@ pub fn forget_ask(ctx: &Ctx, where_: &Where, id: &str, how: Forget) {
                     db.query(
                         "UPDATE phone.objects SET deleted_at = now() WHERE account_id = $1 AND id = $2 AND deleted_at IS NULL",
                         &[Param::from(where_.account_id.as_str()), Param::from(id.as_str())],
+                    )
+                    .await?;
+                }
+                Forget::Ring(until) => {
+                    db.query(
+                        "UPDATE phone.objects o SET data = jsonb_set(o.data, '{legs}', (
+                           SELECT coalesce(jsonb_agg(l ORDER BY n), '[]') FROM jsonb_array_elements(o.data -> 'legs') WITH ORDINALITY AS x(l, n) WHERE l ->> 'ringsUntil' IS DISTINCT FROM $3))
+                         WHERE o.account_id = $1 AND o.id = $2",
+                        &[Param::from(where_.account_id.as_str()), Param::from(id.as_str()), Param::from(until.as_str())],
                     )
                     .await?;
                 }
@@ -474,7 +544,7 @@ pub async fn insert(ctx: &Ctx, db: &Db, where_: &Where, kind: &str, data: &JsonO
                 Param::from(where_.sub_account_id.clone()),
                 Param::from(kind),
                 Param::from(options.key.clone()),
-                jsonb_object(data),
+                jsonb_object(&stored(data.clone())),
             ],
         )
         .await;
@@ -535,7 +605,7 @@ pub async fn save(ctx: &Ctx, db: &Db, obj: &Obj, data: &JsonObject, options: Sav
             &[
                 Param::from(obj.account_id.as_str()),
                 Param::from(obj.id.as_str()),
-                jsonb_object(&unmarked(data)),
+                jsonb_object(&stored(unmarked(data))),
                 Param::from(key),
                 Param::from(deleted_at),
                 ask_fields(),
@@ -597,34 +667,16 @@ pub async fn reach_number(db: &Db, account_id: &str, id: &str) -> Result<Option<
     }))
 }
 
+pub async fn not_in_trash(db: &Db, from: &str, to: &str) -> Result<(), Error> {
+    let trashed = db.query("SELECT name, id::text = $1 AS leaves FROM sub_accounts WHERE account_id = tenancy.account_id() AND id IN ($1::uuid, $2::uuid) AND deleted_at IS NOT NULL", madops_base::params![from, to]).await?;
+    let Some(one) = trashed.first() else { return Ok(()) };
+    let field = if one.bool("leaves") == Some(true) { "id" } else { "toSubAccountId" };
+    Err(invalid(field, format!("{} is in the trash; restore it first, then move the number.", one.string("name"))).into())
+}
+
 pub async fn move_number(db: &Db, id: &str, to: &str, data: &Value) -> Result<Option<i64>, Error> {
     let rows = db.query("SELECT phone.move_number($1, $2, $3) AS version", &[Param::from(id), Param::from(to), jsonb(data)]).await?;
     Ok(rows.first().and_then(|row| row.str("version").and_then(|v| v.parse::<i64>().ok()).or_else(|| row.i64("version"))))
-}
-
-pub async fn within_number_cap(db: &Db, adding: i64) -> Result<(), Error> {
-    let rows = db.query("SELECT cap, held, lifts_at FROM phone.number_cap()", &[]).await?;
-    let Some(state) = rows.first() else { return Ok(()) };
-    let cap = state.f64("cap").unwrap_or(0.0) as i64;
-    let held = state.f64("held").unwrap_or(0.0) as i64;
-    if held + adding <= cap {
-        return Ok(());
-    }
-    let lifts = state.ms("lifts_at").map(en_gb_long_date).unwrap_or_default();
-    Err(ToolError::new(
-        ErrorCode::QuotaExceeded,
-        format!(
-            "This Account can hold {cap} numbers bought here, and it holds {held}. The cap lifts on {lifts}. Release a number you no longer use, or port in one you already have."
-        ),
-    )
-    .into())
-}
-
-pub fn en_gb_long_date(ms: i64) -> String {
-    match chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms) {
-        Some(at) => at.format("%-d %B %Y").to_string(),
-        None => "Invalid Date".to_owned(),
-    }
 }
 
 pub async fn number_service(db: &Db, id: &str, in_service: bool) -> Result<(), Error> {
@@ -840,8 +892,11 @@ impl RecordUndoTarget for ObjectUndo {
             return sender_name_undo(db, carrier, place, id, before).await;
         }
         if moved_away_from(here.as_ref(), before) {
-            let Some(reference) = before_data(before).and_then(|d| d.get("carrierRef")).and_then(Value::as_str).map(str::to_owned) else { return Ok(None) };
             let back = before.get("subAccountId").and_then(Value::as_str).map(str::to_owned).or_else(|| Some(place.sub_account_id.clone()).filter(|s| !s.is_empty()));
+            if let (Some(from), Some(back)) = (reach_number(db, &place.account_id, id).await?.and_then(|n| n.sub_account_id), &back) {
+                not_in_trash(db, &from, back).await?;
+            }
+            let Some(reference) = before_data(before).and_then(|d| d.get("carrierRef")).and_then(Value::as_str).map(str::to_owned) else { return Ok(None) };
             let carrier = Self::carrier_of(ctx).await?;
             let account = carrier_account_of_sub(db, carrier.provider(), back.as_deref()).await?;
             let moving = carrier_undo(carrier, reference, CarrierAsk::MoveTo(account));
@@ -875,9 +930,6 @@ impl RecordUndoTarget for ObjectUndo {
             return Ok(Some(carrier_undo(Self::carrier_of(ctx).await?, reference, CarrierAsk::Release)));
         }
         if !now && next {
-            if before_data(before).and_then(|d| d.get("source")).and_then(Value::as_str) == Some("bought") {
-                within_number_cap(db, 1).await?;
-            }
             if let (Some(bought_back), Some(ctx)) = (&self.bought_back, ctx)
                 && ours_billed(before_data(before))
             {
@@ -919,6 +971,9 @@ impl RecordUndoTarget for ObjectUndo {
             let Some(version) = move_number(db, id, &back, &Value::Object(data)).await? else {
                 return Err(ToolError::not_found("The number is out of your reach.").into());
             };
+            if let (Some(ctx), Some(from), Some(number)) = (ctx, here.and_then(|h| h.sub_account_id), reach_number(db, &place.account_id, id).await?) {
+                hand_over(ctx, &number, &from).await?;
+            }
             return Ok(Restored { version, ..Restored::default() });
         }
         let Some(here) = here else { return Err(Error::other("the undo row vanished")) };
@@ -927,9 +982,6 @@ impl RecordUndoTarget for ObjectUndo {
         }
         let in_service = here.status.as_deref() == Some("active") && here.deleted_at.is_none();
         let back_in_service = in_service_before(before);
-        if here.kind == "number" && here.reference.is_some() && !in_service && back_in_service && before_data(before).and_then(|d| d.get("source")).and_then(Value::as_str) == Some("bought") {
-            within_number_cap(db, 1).await?;
-        }
         if here.kind == "number" && !in_service && back_in_service {
             number_service(db, id, true).await?;
         }

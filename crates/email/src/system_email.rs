@@ -9,6 +9,7 @@ use madops_base::shared::email_layout::{
     EMAIL_ACTION_END, EMAIL_ACTION_MARK, EmailBlock, EmailBrand, EmailFooter, EmailLink, LaidOutEmail, LayoutEmail, SystemEmailInput, layout_email, system_email_allowed, system_email_input,
 };
 use madops_base::shared::js;
+use madops_base::shared::words::{labelled, language_of};
 use madops_base::z;
 use regex::Regex;
 
@@ -22,6 +23,7 @@ pub fn system_allowed(ctx: &Ctx) -> bool {
 
 pub struct SystemFrame {
     pub business: String,
+    pub logo: Option<String>,
     pub colour: Option<String>,
     pub from: Vec<String>,
     pub links: Vec<(String, String)>,
@@ -63,11 +65,11 @@ pub fn frame_system_email(system: &SystemEmailInput, email: FramedEmail<'_>, fra
         body
     } else {
         let url = action.map(|a| a.url.as_str()).unwrap_or_default();
-        let label = action.map(|a| format!("{}:", js::trim(&a.label))).unwrap_or_default();
+        let label = action.map(|a| labelled(language_of(system.lang.as_deref()), js::trim(&a.label), "")).unwrap_or_default();
         let at = email.text.find(url).unwrap_or(0);
         let tidy = |words: &str| TRAILING.replace_all(&words.split(url).collect::<Vec<_>>().join(""), "").into_owned();
         let before = tidy(&email.text[..at]);
-        let before = match js::trim_end(&before).strip_suffix(label.as_str()) {
+        let before = match js::trim_end(&before).strip_suffix(js::trim_end(&label)) {
             Some(lead) if !label.is_empty() => lead.to_owned(),
             _ => before,
         };
@@ -86,7 +88,7 @@ pub fn frame_system_email(system: &SystemEmailInput, email: FramedEmail<'_>, fra
         body = body.into_iter().map(|b| if let EmailBlock::Button { label, url } = b { EmailBlock::Link { label, url } } else { b }).collect();
     }
     layout_email(&LayoutEmail {
-        brand: EmailBrand { name: frame.business.clone(), logo_url: None, colour: frame.colour },
+        brand: EmailBrand { name: frame.business.clone(), logo_url: frame.logo, colour: frame.colour },
         subject: email.subject.to_owned(),
         preheader: None,
         lang: system.lang.clone(),

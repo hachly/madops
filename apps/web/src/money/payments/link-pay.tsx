@@ -5,7 +5,7 @@
 import { Notice } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { visitorForLink } from '../../api/visitor.ts';
+import { cameFrom, visitorForLink } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
 import { VisitorPage } from './visitor-page.tsx';
 
@@ -17,10 +17,17 @@ export function PaymentLinkScreen() {
   useEffect(() => {
     if (!token) return;
     let live = true;
-    void visitorForLink((client) => client.call('payments.checkouts.create', { linkToken: token })).then((found) => {
+    const asked = new URLSearchParams(window.location.search);
+    const linkMark = asked.get('c')?.slice(0, 60);
+    const ref = asked.get('ref');
+    void visitorForLink((client) => client.call('payments.checkouts.create', { linkToken: token, ...(linkMark ? { linkMark } : {}), cameFrom: cameFrom() })).then((found) => {
       if (!live) return;
       if (found.error) setRefused(found.error.code === 'not_found' ? t('money.checkout.notFoundDescription') : found.error.message);
-      else window.location.replace(found.data.payUrl);
+      else {
+        const to = new URL(found.data.payUrl);
+        if (ref) to.searchParams.set('ref', ref);
+        window.location.replace(to);
+      }
     });
     return () => {
       live = false;

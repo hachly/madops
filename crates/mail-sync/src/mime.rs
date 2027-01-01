@@ -8,8 +8,8 @@ use madops_base::error::Error;
 use madops_base::front::mime::{self, MailThread, MimeMessage, OutgoingAttachment, OutgoingMail};
 use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
-use madops_base::seams::mail_sync::{Bounce, BounceFailure, MailFolder, OrderedMailboxSend, SyncedMail};
-use madops_base::shared::email::{EmailVerdict, Header, SenderAuthentication, sent_by_machine};
+use madops_base::seams::mail_sync::{Bounce, BounceFailure, MOST_MAIL_FILE_BYTES, MailFile, MailFolder, OrderedMailboxSend, SyncedMail};
+use madops_base::shared::email::{Header, sender_authentication, sent_by_machine, sent_by_person};
 use madops_base::shared::html_text::{HtmlTextOptions, html_to_text};
 use madops_base::shared::js::{slice, trim, trim_start};
 use regex::Regex;
@@ -36,35 +36,6 @@ fn bracketed(id: Option<&str>) -> Option<String> {
     } else {
         Some(format!("<{id}>"))
     }
-}
-
-fn authentication(header: &str, from: &str) -> Option<SenderAuthentication> {
-    static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)").unwrap());
-    static METHOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*(spf|dkim|dmarc)\s*=\s*([a-z]+)").unwrap());
-    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:smtp\.mailfrom|header\.d|header\.i|header\.from)\s*=\s*([^\s;]+)").unwrap());
-    let domain = from.rsplit_once('@')?.1;
-    let mut found = SenderAuthentication::default();
-    for part in COMMENT.replace_all(header, " ").split(';') {
-        let Some(result) = METHOD.captures(part) else { continue };
-        let method = result[1].to_ascii_lowercase();
-        let field = match method.as_str() {
-            "spf" => &mut found.spf,
-            "dkim" => &mut found.dkim,
-            _ => &mut found.dmarc,
-        };
-        if *field == Some(EmailVerdict::Pass) {
-            continue;
-        }
-        let named = NAMED.captures(part).map(|m| m[1].to_lowercase()).unwrap_or_default();
-        let of = named.rsplit('@').next().unwrap_or_default();
-        let aligned = of == domain || if method == "dmarc" { of.is_empty() } else { of.strip_suffix(domain).is_some_and(|p| p.ends_with('.')) };
-        if result[2].eq_ignore_ascii_case("pass") && aligned {
-            *field = Some(EmailVerdict::Pass);
-        } else if result[2].eq_ignore_ascii_case("fail") {
-            *field = Some(EmailVerdict::Fail);
-        }
-    }
-    (found != SenderAuthentication::default()).then_some(found)
 }
 
 fn header<'a>(mail: &'a MimeMessage, name: &str) -> Option<&'a str> {
@@ -129,11 +100,27 @@ fn parsed(raw: &[u8]) -> Result<(MimeMessage, Option<Bounce>), Error> {
     Ok((mail, bounce))
 }
 
-pub fn read(raw: &[u8], folder: MailFolder, now: i64) -> SyncedMail {
+pub fn fits(taken: &mut usize, size: usize) -> bool {
+    let fits = *taken + size <= MOST_MAIL_FILE_BYTES;
+    if fits {
+        *taken += size;
+    }
+    fits
+}
+
+pub fn files(raw: &[u8]) -> Result<Vec<MailFile>, Error> {
+    let mut taken = 0;
+    let files = mime::parse(raw)?.sent_files().into_iter();
+    Ok(files.map(|a| MailFile { name: a.filename.unwrap_or_default(), content_type: a.mime_type, size: a.content.len(), content: fits(&mut taken, a.content.len()).then_some(a.content) }).collect())
+}
+
+pub fn read(raw: &[u8], folder: MailFolder, now: i64, files: impl FnOnce() -> String) -> SyncedMail {
     static IDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>\s\x{feff}]+>").unwrap());
-    let (mail, bounce) = parsed(raw).unwrap_or_default();
+    let (mut mail, bounce) = parsed(raw).unwrap_or_default();
+    let files = (!mail.sent_files().is_empty()).then(files);
     let from = addresses(mail.from.clone()).into_iter().next().unwrap_or_default();
-    let authentication = header(&mail, "authentication-results").and_then(|h| authentication(h, &from));
+    let authentication = header(&mail, "authentication-results").and_then(|h| sender_authentication(h, &from));
+    let from_name = header(&mail, "from").and_then(mime::sender_name);
     let headers: Vec<_> = mail.headers.into_iter().map(|(name, value)| Header { name, value }).collect();
     let references: Vec<_> = IDS.find_iter(mail.references.as_deref().unwrap_or_default()).map(|m| m.as_str().to_owned()).collect();
     let cc = addresses(mail.cc);
@@ -148,6 +135,8 @@ pub fn read(raw: &[u8], folder: MailFolder, now: i64) -> SyncedMail {
         authentication,
         bounce,
         automated: sent_by_machine(&headers).then_some(true),
+        personal: Some(sent_by_person(&headers)),
+        from_name,
         subject: mail.subject,
         text: mail.text.unwrap_or_default(),
         html: Some(mail.html),
@@ -157,6 +146,7 @@ pub fn read(raw: &[u8], folder: MailFolder, now: i64) -> SyncedMail {
         in_reply_to: bracketed(mail.in_reply_to.as_deref()),
         references: (!references.is_empty()).then_some(references),
         ours: None,
+        files,
     }
 }
 

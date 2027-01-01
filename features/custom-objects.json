@@ -6,595 +6,96 @@
       "id": "custom-objects.create",
       "title": "Create a custom object",
       "behaviour": "Admins create a custom object in a Sub-account with a singular and plural name, an icon, a text field that names its Records, and fields in folders. It gets a list, a record page, search and every Record feature: tags, notes, Tasks, files, followers, owners, links and workflows. Its key is fixed once set, so renaming changes only labels. Fields can be marked unique. Definitions are setup that Snapshots copy and Shared items link. We show no limit on how many objects a Sub-account has.",
-      "tools": ["custom-objects.create", "custom-objects.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no custom objects",
-          "when": "they create 'Property' and 'Properties' with the naming field 'Address' and a money field 'Price'",
-          "then": "'Properties' appears in the menu with an empty list and record page, and the Activity log names the Admin",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in custom objects",
-          "given": "Acme",
-          "when": "they create 'Property'",
-          "then": "refused with the permission error; nothing is created",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they create an object whose plural name is Contacts, then one with no naming field",
-          "then": "each is refused with an error naming the problem; nothing is created",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["workflows.trigger.record-event"],
-          "given": "'Properties' has 30 Records and a workflow that uses it",
-          "when": "they rename it 'Listings'",
-          "then": "the menu and pages say 'Listings', its key is unchanged, and the workflow still runs",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "'Properties' has Records",
-          "when": "they change its key",
-          "then": "refused, saying the key is fixed once set",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with manage settings in custom objects",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme",
-          "when": "it creates 'Property' with two fields",
-          "then": "the object exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "in-app assistant acting for Acme's Admin",
-          "principal": "in-app-assistant", "approval": true, "needs": ["ai.assistant.preview-card"],
-          "given": "Acme has no custom objects",
-          "when": "the Admin asks it to track properties",
-          "then": "a preview card shows the object and its fields, and nothing is created until the Admin confirms the card",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has 'Properties'",
-          "when": "they read 'Properties' by its key",
-          "then": "not found",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "Admin role",
-          "given": "they just created 'Property' with no Records",
-          "when": "they undo",
-          "then": "'Properties' moves to the trash and leaves the menu",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.create.ac9"
-        }
+      "tools": [
+        "custom-objects.create",
+        "custom-objects.update"
       ]
     },
     {
       "id": "custom-objects.delete",
       "title": "Delete a custom object",
-      "behaviour": "Deleting a custom object moves it, its Records and their links to the trash for 30 days, where they can be restored together. The preview counts its Records and lists the workflows, forms and Shared items that use it. Built-in kinds cannot be deleted. For assistants, deleting an object with more than 20 Records needs a person's approval.",
-      "tools": ["custom-objects.delete", "custom-objects.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["custom-objects.record.create"],
-          "given": "'Properties' has 50 Records",
-          "when": "they delete it after the preview counts 50 Records",
-          "then": "it leaves the menu, and the object and its 50 Records show in the trash",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "undo", "as": "Admin role",
-          "needs": ["custom-objects.record.create", "records.link.add"],
-          "given": "they deleted 'Properties', whose 50 Records were linked to Contacts",
-          "when": "they restore it",
-          "then": "the object, its 50 Records and their links are back",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in custom objects",
-          "given": "'Properties' exists",
-          "when": "they delete it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme",
-          "when": "they delete the Contacts kind",
-          "then": "refused; built-in kinds cannot be deleted",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in custom objects in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true, "needs": ["custom-objects.record.create"],
-          "given": "'Properties' has 50 Records",
-          "when": "it deletes 'Properties'",
-          "then": "the delete waits for a person's approval in the Approvals list, and 'Properties' stays until someone approves",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.delete.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["workflows.trigger.record-event"],
-          "given": "a workflow starts when a property is created",
-          "when": "they ask to delete 'Properties'",
-          "then": "the preview names that workflow before they confirm",
-          "test": "acceptance/custom-objects/define.spec.ts#custom-objects.delete.ac6"
-        }
+      "behaviour": "Deleting a custom object moves it, its Records and their links to the trash, where they can be restored together for 90 days. The preview counts its Records and lists the workflows, forms and Shared items that use it. Built-in kinds cannot be deleted. For assistants, deleting an object with more than 20 Records needs a person's approval.",
+      "tools": [
+        "custom-objects.delete",
+        "custom-objects.restore"
       ]
     },
     {
       "id": "custom-objects.record.create",
       "title": "Add a custom object Record",
       "behaviour": "Users add a Record of a custom object with its naming field and other fields. A field marked unique refuses a value another Record already has, without naming a Record the User cannot see. The new Record shows at once and is one Activity log entry. A custom object has no limit on its Records.",
-      "tools": ["custom-objects.records.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Properties' exists",
-          "when": "they add the property '12 Rue Royale' with 'Price' 400,000",
-          "then": "it shows at the top of the list without a reload, and one Activity log entry names the User",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in 'Properties'",
-          "given": "'Properties' exists",
-          "when": "they add '12 Rue Royale'",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Properties' exists",
-          "when": "they add a property with no 'Address'",
-          "then": "the error names the naming field; nothing is written",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Address' is unique, and '12 Rue Royale' exists",
-          "when": "they add another '12 Rue Royale'",
-          "then": "the error names the clash; nothing is written",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "'Address' is unique, and '12 Rue Royale' exists, owned by another User",
-          "when": "they add another '12 Rue Royale'",
-          "then": "refused, saying the value is taken, without naming or linking the other Record",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'12 Rue Royale' exists in Acme",
-          "when": "they fetch it by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with create in 'Properties'",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Properties' exists",
-          "when": "it adds '12 Rue Royale' with an operation id, loses the response, and retries with the same operation id",
-          "then": "one Record exists, and the Activity log names the assistant and its User",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they just added '12 Rue Royale'",
-          "when": "they undo",
-          "then": "it moves to the trash, and the undo is logged",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role",
-          "given": "'Properties' holds 1 million Records",
-          "when": "they add one more",
-          "then": "it is added within the speed budget, with no limit or upgrade message",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.create.ac9"
-        }
+      "tools": [
+        "custom-objects.records.create"
       ]
     },
     {
       "id": "custom-objects.record.view",
       "title": "Open a custom object Record's page",
       "behaviour": "A custom object Record's page shows its fields by folder, owner, followers, tags, linked Records with their labels, and a timeline of notes, Tasks, files, messages and changes. It is the same record page every kind of Record uses. Fields hidden from the viewer's Role appear on no surface, and a Record the viewer may not see is reported as not found. Live AI agents read a custom object Record only when it is linked to the Contact they are talking to and its author made the fields visible to customers.",
-      "tools": ["custom-objects.records.get", "records.timeline.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.record.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add", "records.note.add"],
-          "given": "'12 Rue Royale' is linked to Ada as seller and has a note",
-          "when": "they open it",
-          "then": "the page shows its fields by folder, Ada with her label and the note, within the 300 ms budget",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.view.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "'12 Rue Royale' is owned by another User, and they do not follow it",
-          "when": "they open its link",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.view.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "'Properties' has a Budget field with a value on '12 Rue Royale'",
-          "when": "they read it on the web, through REST and through MCP",
-          "then": "Budget and its value appear on none of them",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.view.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Properties' exists",
-          "when": "they open a property link whose id never existed",
-          "then": "a not-found page that links back to the list, never a server error",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.view.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Live AI agent talking to Ada",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create", "records.link.add"],
-          "given": "'12 Rue Royale' is linked to Bob, not to Ada",
-          "when": "Ada asks it about the price of '12 Rue Royale'",
-          "then": "it cannot read '12 Rue Royale'; nothing about it reaches the Live AI agent or Ada",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.view.ac5"
-        }
+      "tools": [
+        "custom-objects.records.get",
+        "records.timeline.list"
       ]
     },
     {
       "id": "custom-objects.record.update",
       "title": "Edit a custom object Record",
       "behaviour": "Users change a custom object Record's fields. Unique fields stay unique, and a save based on an older version is refused with a conflict. Changes are logged with before and after values, can be undone, and are events workflows can start from.",
-      "tools": ["custom-objects.records.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.record.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'12 Rue Royale' has 'Price' 400,000",
-          "when": "they change its 'Price' to 380,000",
-          "then": "the new price is saved, and the Activity log has the before and after values",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.update.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in 'Properties'",
-          "given": "'12 Rue Royale' exists",
-          "when": "they change its 'Price'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.update.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Address' is unique, and '12 Rue Royale' and '3 Quai Vert' exist",
-          "when": "they change '3 Quai Vert' to '12 Rue Royale'",
-          "then": "the error names the clash; nothing changes",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.update.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Kim saved a change to '12 Rue Royale' after they opened it",
-          "when": "they save their own change",
-          "then": "refused with a conflict that shows Kim's change; nothing is overwritten",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.update.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they changed the 'Price' of '12 Rue Royale'",
-          "when": "they undo",
-          "then": "the old price is back",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.update.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["workflows.trigger.record-event"],
-          "given": "a workflow starts when a property's 'Price' changes",
-          "when": "they change the 'Price' of '12 Rue Royale'",
-          "then": "the property is enrolled once",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.update.ac6"
-        }
+      "tools": [
+        "custom-objects.records.update"
       ]
     },
     {
       "id": "custom-objects.record.delete",
       "title": "Delete and restore a custom object Record",
-      "behaviour": "Deleting a custom object Record moves it to the trash for 30 days, where it can be restored with its links, notes and files. Linked Contacts and other Records stay. For assistants, deleting many follows the same approval rules as any Records, and Live AI agents never delete.",
-      "tools": ["custom-objects.records.delete", "custom-objects.records.restore"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.record.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add"],
-          "given": "'12 Rue Royale' is linked to Ada",
-          "when": "they delete it",
-          "then": "it leaves the list and search and shows in the trash, Ada stays, and her page no longer lists it",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.delete.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in 'Properties'",
-          "given": "'12 Rue Royale' exists",
-          "when": "they delete it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.delete.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "via": "rest",
-          "given": "'12 Rue Royale' is already in the trash",
-          "when": "they delete it again through REST",
-          "then": "it succeeds and changes nothing: it stays in the trash",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.delete.ac3"
-        },
-        {
-          "id": "ac4", "kind": "undo", "as": "User role",
-          "needs": ["records.link.add"],
-          "given": "they deleted '12 Rue Royale', which was linked to Ada",
-          "when": "they restore it",
-          "then": "it is back with its link to Ada",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.delete.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch",
-          "given": "'12 Rue Royale' exists in Acme",
-          "when": "they delete it by id",
-          "then": "not found; nothing changes",
-          "test": "acceptance/custom-objects/records.spec.ts#custom-objects.record.delete.ac5"
-        }
+      "behaviour": "Deleting a custom object Record moves it to the trash for 90 days, where it can be restored with its links, notes and files. Linked Contacts and other Records stay. For assistants, deleting many follows the same approval rules as any Records, and Live AI agents never delete.",
+      "tools": [
+        "custom-objects.records.delete",
+        "custom-objects.records.restore"
       ]
     },
     {
       "id": "custom-objects.record.history",
       "title": "See who changed a custom object Record, and undo it",
       "behaviour": "Each custom object Record has its own view of the Activity log: which principal acted and for whom, what changed and when, with before and after values. Reversible entries offer undo, which checks the Record's version and shows a conflict instead of overwriting a newer edit. Changes to the object's definition show in the Sub-account's Activity log.",
-      "tools": ["activity-log.list", "activity-log.undo"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.record.update"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "'12 Rue Royale' was edited by a User, by an App and by a Connected assistant",
-          "when": "they open its Activity log",
-          "then": "three entries each name the principal and on whose behalf it acted, with before and after values",
-          "test": "acceptance/custom-objects/history.spec.ts#custom-objects.record.history.ac1"
-        },
-        {
-          "id": "ac2", "kind": "undo", "as": "Admin role",
-          "given": "a User changed the 'Price' of '12 Rue Royale' an hour ago",
-          "when": "they undo that entry",
-          "then": "the old price returns, and a new entry records the undo",
-          "test": "acceptance/custom-objects/history.spec.ts#custom-objects.record.history.ac2"
-        },
-        {
-          "id": "ac3", "kind": "undo", "as": "Admin role",
-          "given": "a User changed the 'Price', and another User changed it again later",
-          "when": "they undo the first change",
-          "then": "a conflict shows the newer price, and it stays",
-          "test": "acceptance/custom-objects/history.spec.ts#custom-objects.record.history.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "the Budget of '12 Rue Royale' changed yesterday",
-          "when": "they open its Activity log",
-          "then": "the Budget change is not listed",
-          "test": "acceptance/custom-objects/history.spec.ts#custom-objects.record.history.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role with view but not edit in 'Properties'",
-          "given": "the 'Price' of '12 Rue Royale' changed an hour ago",
-          "when": "they undo that entry",
-          "then": "refused with the permission error; they can still read the log",
-          "test": "acceptance/custom-objects/history.spec.ts#custom-objects.record.history.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "via": "rest",
-          "given": "Acme",
-          "when": "they ask through REST for the Activity log of a Record id that never existed",
-          "then": "not found; no server error",
-          "test": "acceptance/custom-objects/history.spec.ts#custom-objects.record.history.ac6"
-        }
+      "tools": [
+        "activity-log.list",
+        "activity-log.undo"
       ]
     },
     {
       "id": "custom-objects.list",
       "title": "Browse, search and filter custom object Records",
       "behaviour": "Each custom object has a list with chosen columns, sorting, cursor paging, filters on its fields, tags, owner and dates, saved views as smart lists, and search on its naming field. Rows and counts include only Records the User may see, and columns only fields their Role shows. It renders from cache and keeps within the speed budget.",
-      "tools": ["custom-objects.records.list", "search.query"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.record.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Properties' has 30 Records, 8 of them with City Nice",
-          "when": "they filter City is Nice and sort by 'Price'",
-          "then": "exactly 8 show, sorted by price, and the count says 8",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.list.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "'12 Rue Royale' exists",
-          "when": "they search for 'Royale'",
-          "then": "'12 Rue Royale' is the first result",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.list.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own 3 properties and follow 1",
-          "when": "they open the 'Properties' list",
-          "then": "exactly those 4 show, and the count says 4",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.list.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "'Properties' has a Budget field",
-          "when": "they look for a Budget column on the web, then sort by Budget through REST",
-          "then": "no Budget column is offered, and the sort is refused as an unknown field",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.list.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "'Properties' exists",
-          "when": "they filter by a field that does not exist",
-          "then": "the error names the field; no server error",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.list.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Account-level User who reaches Acme and Birch",
-          "given": "both Sub-accounts have a 'Properties' object with Records",
-          "when": "they open Acme's 'Properties' list",
-          "then": "only Acme's Records show",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.list.ac6"
-        }
+      "tools": [
+        "custom-objects.records.list",
+        "search.query"
       ]
     },
     {
       "id": "custom-objects.filter.associated",
       "title": "Filter custom object Records by their linked Records",
       "behaviour": "Users filter a custom object's list by conditions on linked Records, such as a linked Contact's tag or a linked Company's city, and add linked Records' fields as columns. Conditions consider only linked Records the User may see, so a filter never reveals a hidden Record.",
-      "tools": ["custom-objects.records.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.list", "records.link.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "3 properties are linked to Contacts tagged 'vip'",
-          "when": "they filter by linked Contact tag is 'vip'",
-          "then": "exactly those 3 show",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.filter.associated.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "'12 Rue Royale' is linked to Ada and Bob",
-          "when": "they add the linked Contact name as a column",
-          "then": "its row shows both names",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.filter.associated.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "they own '12 Rue Royale', whose only linked Contact is tagged 'vip' and owned by a User whose Records they cannot see",
-          "when": "they filter by linked Contact tag is 'vip'",
-          "then": "'12 Rue Royale' does not match",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.filter.associated.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Properties' exists",
-          "when": "they filter by a link label that does not exist",
-          "then": "the error names the label",
-          "test": "acceptance/custom-objects/list.spec.ts#custom-objects.filter.associated.ac4"
-        }
+      "tools": [
+        "custom-objects.records.list"
       ]
     },
     {
       "id": "custom-objects.template",
       "title": "Create a custom object from a template",
       "behaviour": "Admins pick a ready-made custom object, such as properties, vehicles or pets, which creates the object with its fields, folders and links to Contacts or Companies in one step, after a preview. The result is an ordinary custom object they can change. Healthcare templates are not offered until health-data protections exist.",
-      "tools": ["custom-objects.templates.list", "custom-objects.create"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no custom objects",
-          "when": "they pick the properties template and confirm the preview",
-          "then": "'Properties' exists with the template's fields, folders and link to Contacts, and the Activity log names the Admin",
-          "test": "acceptance/custom-objects/templates.spec.ts#custom-objects.template.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User role without manage settings in custom objects",
-          "given": "Acme",
-          "when": "they pick the properties template",
-          "then": "refused with the permission error; nothing is created",
-          "test": "acceptance/custom-objects/templates.spec.ts#custom-objects.template.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme already has an object called 'Properties'",
-          "when": "they pick the properties template",
-          "then": "the preview names the clash, and nothing is created until they choose another name",
-          "test": "acceptance/custom-objects/templates.spec.ts#custom-objects.template.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "Acme",
-          "when": "they list the templates",
-          "then": "no healthcare template is listed",
-          "test": "acceptance/custom-objects/templates.spec.ts#custom-objects.template.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "Admin role",
-          "given": "they created 'Properties' from the template",
-          "when": "they undo",
-          "then": "'Properties' and its fields move to the trash",
-          "test": "acceptance/custom-objects/templates.spec.ts#custom-objects.template.ac5"
-        }
+      "tools": [
+        "custom-objects.templates.list",
+        "custom-objects.create"
       ]
     },
     {
       "id": "custom-objects.import.csv",
       "title": "Import custom object Records from a CSV file",
       "behaviour": "Users import Records of a custom object from a CSV, mapping columns to fields and to links with Contacts, Companies or other Records, matched by email, domain or a unique field. A row whose unique field matches an existing Record updates it when the User chooses, and is rejected otherwise. A link that cannot be matched is reported while the Record is still added. Imports run in the background, give a result per row, and are undone in one step.",
-      "tools": ["custom-objects.import.start", "custom-objects.import.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["custom-objects.record.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["records.link.add"],
-          "given": "a CSV of 100 properties with a column of seller emails, one of them 'ada@example.com'",
-          "when": "they map the columns, and the email column to a seller link with Contacts",
-          "then": "100 properties are added, and the one with Ada's email is linked to Ada as seller",
-          "test": "acceptance/custom-objects/import.spec.ts#custom-objects.import.csv.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "a CSV of 100 properties, 5 with a seller email that matches no Contact",
-          "when": "they import it",
-          "then": "100 are added, 95 are linked, and the result lists the 5 links that could not be made, each with its reason",
-          "test": "acceptance/custom-objects/import.spec.ts#custom-objects.import.csv.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Address' is unique, a CSV row repeats '12 Rue Royale', and updating existing Records is off",
-          "when": "they import it",
-          "then": "that row is rejected with the clash named, and the others are added",
-          "test": "acceptance/custom-objects/import.spec.ts#custom-objects.import.csv.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without create in 'Properties'",
-          "given": "a CSV of 100 properties",
-          "when": "they start the import",
-          "then": "refused with the permission error before anything is written",
-          "test": "acceptance/custom-objects/import.spec.ts#custom-objects.import.csv.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "a finished import added 100 properties with their links",
-          "when": "they undo it",
-          "then": "the 100 properties and their links move to the trash in one step",
-          "test": "acceptance/custom-objects/import.spec.ts#custom-objects.import.csv.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with create in 'Properties' in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a CSV of 50 properties",
-          "when": "it imports the file",
-          "then": "the 50 are added, and the Activity log names the assistant and its User",
-          "test": "acceptance/custom-objects/import.spec.ts#custom-objects.import.csv.ac6"
-        }
+      "tools": [
+        "custom-objects.import.start",
+        "custom-objects.import.get"
       ]
     }
   ]

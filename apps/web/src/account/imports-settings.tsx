@@ -5,8 +5,8 @@
 import { Badge, Button, EmptyState, FileDrop, Input, Notice, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { FileInput } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useState } from 'react';
+import { forgetUnobservedEverywhere, useApi, useToolQuery, useEvery } from '../api/api-context.tsx';
 import { useAllowed } from '../api/boot.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import type { ToolOutput } from '../api/tools.generated.ts';
@@ -16,12 +16,17 @@ import { SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsSection } from '../settings/section.tsx';
 import { CrmImportsCard } from './import-sources.tsx';
 import { errorOf, Loaded } from './parts.tsx';
+import { usePagedList } from '../shared/pages.tsx';
+import { base64Of } from '../shared/base64.ts';
 
 interface KindCount {
   made: number;
   updated: number;
+  unchanged: number;
   skipped: number;
 }
+
+const readOf = (c: KindCount | undefined) => (c ? c.made + c.updated + c.unchanged + c.skipped : 0);
 
 interface HistoryImport {
   id: string;
@@ -40,38 +45,22 @@ interface HistoryImport {
   removedAt: string | null;
   origin?: 'file' | 'api';
   phase?: string | null;
-  records?: Record<'company' | 'contact' | 'opportunity' | 'appointment' | 'note' | 'task', KindCount> | null;
+  records?: Record<'company' | 'contact' | 'opportunity' | 'appointment' | 'note' | 'task' | 'message' | 'call' | 'recording', KindCount> | null;
   notes?: string[];
   waiting?: { reason: string; until: string } | null;
 }
 
 const KINDS = ['message', 'call', 'booking', 'payment', 'optOut'] as const;
-const RECORD_KINDS = ['company', 'contact', 'opportunity', 'appointment', 'note', 'task'] as const;
+const RECORD_KINDS = ['company', 'contact', 'opportunity', 'appointment', 'note', 'task', 'message', 'call', 'recording'] as const;
 const STATUS_TONE = { running: 'accent', finished: 'success', removed: 'neutral', stopped: 'danger' } as const;
-
-function base64Of(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result.replace(/^data:[^,]*,/, '') : '');
-    reader.onerror = () => reject(reader.error ?? new Error('read'));
-    reader.readAsDataURL(file);
-  });
-}
 
 export function ImportsSection() {
   const { t } = useApp();
   const api = useApi();
   const [file, setFile] = useState<File | null>(null);
   const [source, setSource] = useState('');
-  const [limit, setLimit] = useState(20);
-  const history = useToolQuery('imports.list', { limit });
-  const refresh = history.refresh;
-  const running = history.data?.imports.some((i) => i.status === 'running') ?? false;
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => void refresh(), 2000);
-    return () => window.clearInterval(timer);
-  }, [running, refresh]);
+  const history = usePagedList('imports.list', { limit: 20 });
+  useEvery(history.data?.imports.some((i) => i.status === 'running') ?? false, history.refresh);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const { allowed } = useAllowed(['contacts.imports.list']);
@@ -131,17 +120,11 @@ export function ImportsSection() {
                   <ImportCard i={i} />
                 </li>
               ))}
-              {data.cursor !== null && limit < 50 ? (
-                <li>
-                  <Button size="sm" variant="ghost" onClick={() => setLimit(50)} data-testid="imports-more">
-                    {t('imports.more')}
-                  </Button>
-                </li>
-              ) : null}
             </ul>
           )
         }
       </Loaded>
+      {history.pager}
     </SettingsSection>
   );
 }
@@ -201,7 +184,7 @@ function ImportCard({ i }: { i: HistoryImport }) {
       }
       aside={
         (i.status === 'finished' && i.removableUntil) || (i.status === 'stopped' && i.origin === 'api') ? (
-          <Button size="sm" variant="ghost" onClick={() => void change({ tool: 'imports.remove', input: { id: i.id }, refresh: ['imports.list'], done: () => t('imports.removed') })} data-testid="import-remove">
+          <Button size="sm" variant="ghost" onClick={() => void change({ tool: 'imports.remove', input: { id: i.id }, refresh: ['imports.list'], done: () => (forgetUnobservedEverywhere('conversations.messages.list'), t('imports.removed')) })} data-testid="import-remove">
             {t('imports.remove')}
           </Button>
         ) : undefined
@@ -212,7 +195,7 @@ function ImportCard({ i }: { i: HistoryImport }) {
           <>
             {i.status === 'running' && i.phase ? (
               <p className="text-body text-text-secondary" data-testid="import-progress">
-                {t('imports.crm.reading', { kind: t(`imports.crm.kindName.${i.phase}` as MessageKey), written: format.number(i.written) })}
+                {t('imports.crm.reading', { kind: t(`imports.crm.kindName.${i.phase}` as MessageKey), written: format.number(readOf(i.records[i.phase as (typeof RECORD_KINDS)[number]])) })}
               </p>
             ) : null}
             {i.waiting ? <Notice tone="warning" title={t('imports.crm.waiting', { time: format.time(new Date(i.waiting.until)) })} description={i.waiting.reason} data-testid="import-waiting" /> : null}
@@ -220,8 +203,10 @@ function ImportCard({ i }: { i: HistoryImport }) {
             <ul className="flex flex-wrap gap-x-4 gap-y-1 text-small text-text-secondary" data-testid="import-records">
               {RECORD_KINDS.map((k) => {
                 const c = i.records?.[k];
-                return c && c.made + c.updated + c.skipped > 0 ? (
-                  <li key={k}>{t(`imports.crm.count.${k}` as MessageKey, { made: format.number(c.made), updated: format.number(c.updated), skipped: format.number(c.skipped) })}</li>
+                return c && readOf(c) > 0 ? (
+                  <li key={k}>
+                    {t(`imports.crm.count.${k}` as MessageKey, { made: format.number(c.made), updated: format.number(c.updated), unchanged: format.number(c.unchanged), skipped: format.number(c.skipped) })}
+                  </li>
                 ) : null;
               })}
             </ul>

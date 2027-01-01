@@ -10,14 +10,14 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use madops_base_schema::{self as z, Schema};
+
 use crate::js;
 use crate::locale_data;
 use crate::tz::zone_named;
 use crate::tz_data::TzZone;
 use crate::zone_names_data::{SHORT_NAMES_EN_GB, SHORT_NAMES_EN_US};
-use crate::zones_data::{ZONE_NAMES, ZONES};
-
-pub use crate::tz_data::TZ_VERSION;
+use crate::zones_data::ZONES;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -74,8 +74,6 @@ impl PartialEq<&str> for LocalDate {
     }
 }
 
-pub type LocalTime = String;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeError(pub String);
 
@@ -84,8 +82,6 @@ impl fmt::Display for RangeError {
         f.write_str(&self.0)
     }
 }
-
-impl std::error::Error for RangeError {}
 
 static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})$").expect("date pattern"));
 static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?$").expect("time pattern"));
@@ -165,19 +161,29 @@ pub fn is_time_zone(name: &str) -> bool {
     zone_of(name).is_some()
 }
 
+pub fn time_zone_named(name: &str) -> Option<&'static str> {
+    ZONES.binary_search_by(|(k, _)| (*k).cmp(name.to_ascii_lowercase().as_str())).ok().map(|i| ZONES[i].1)
+}
+
 static ZONE_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$").expect("zone name pattern"));
 
 pub fn is_named_time_zone(name: &str) -> bool {
     ZONE_NAME.is_match(name) && is_time_zone(name)
 }
 
-pub fn time_zone_names(current: Option<&str>) -> Vec<String> {
-    let mut names: Vec<String> = Vec::with_capacity(ZONE_NAMES.len() + 1);
-    if let Some(c) = current.filter(|c| !c.is_empty() && !ZONE_NAMES.contains(c)) {
-        names.push(c.to_owned());
-    }
-    names.extend(ZONE_NAMES.iter().map(|n| (*n).to_owned()));
-    names
+pub fn is_full_time_zone_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "utc" || (name.contains('/') && !lower.starts_with("systemv/") && is_named_time_zone(name))
+}
+
+pub const TIME_ZONE_WANTED: &str = "Give a full time zone name like Europe/London, not a short one like BST.";
+
+pub fn time_zone() -> Schema {
+    z::string().refine(|v| v.as_str().is_some_and(is_full_time_zone_name), TIME_ZONE_WANTED)
+}
+
+pub fn known_time_zone() -> Schema {
+    z::string().refine(|v| v.as_str().is_some_and(is_named_time_zone), TIME_ZONE_WANTED)
 }
 
 pub(crate) fn wall_at(at: i64, name: &str) -> i64 {
@@ -189,6 +195,11 @@ pub(crate) fn wall_at(at: i64, name: &str) -> i64 {
 
 const EARLIEST_OFFSET: i64 = -58_979_923_200_000;
 const LATEST_OFFSET: i64 = 253_402_214_400_000;
+
+pub fn moment_in_words(at: i64, zone: &str, country: Option<&str>) -> String {
+    let weekday = WEEKDAYS[js::parts(wall_at(at, zone)).weekday as usize % 7];
+    format!("{weekday}, {} at {}", long_day(date_of(at, zone).as_str(), country), time_in_words(at, zone, clock_of(country).unwrap_or(Clock::H24)))
+}
 
 fn gmt_name(offset_seconds: i64) -> String {
     if offset_seconds == 0 {
@@ -213,13 +224,19 @@ pub fn short_zone_name(at: i64, name: &str, locale: &str) -> Option<String> {
     let zone = zone_of(name)?;
     let offset = offset_at(at, name).div_euclid(1000);
     let Zone::Named(_) = zone else { return Some(if offset == 0 && at < 0 { "GMT+0".to_owned() } else { gmt_name(offset) }) };
-    let canonical = ZONES.binary_search_by(|(k, _)| (*k).cmp(name.to_ascii_lowercase().as_str())).ok().map(|i| ZONES[i].1)?;
+    let canonical = time_zone_named(name)?;
     let named = table
         .binary_search_by(|(zone, _)| (*zone).cmp(canonical))
         .ok()
         .and_then(|i| table[i].1.iter().rev().find(|(from, _)| *from <= at))
         .and_then(|(_, names)| names.iter().find(|(o, _)| i64::from(*o) == offset).map(|(_, n)| (*n).to_owned()));
     Some(named.unwrap_or_else(|| gmt_name(offset)))
+}
+
+pub fn usual_zone_name(at: i64, name: &str) -> String {
+    let named = |locale| short_zone_name(at, name, locale);
+    let by_offset = |said: &String| said.starts_with("GMT") && said.len() > 3;
+    named("en-US").filter(|said| !by_offset(said)).or_else(|| named("en-GB")).unwrap_or_else(|| name.to_owned())
 }
 
 pub fn offset_at(at: i64, name: &str) -> i64 {
@@ -379,6 +396,37 @@ pub struct OpenHours<'a> {
 
 pub const DEFAULT_SEND_HOURS: OpenHours<'static> = OpenHours { opens: "09:00", closes: "20:00" };
 
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+pub fn in_words(at: i64, zone: &str) -> String {
+    let p = js::parts(wall_at(at, zone));
+    format!("{} {} {} {} at {:02}:{:02} ({zone} time)", WEEKDAYS[p.weekday as usize % 7], p.day, MONTHS[(p.month as usize).saturating_sub(1) % 12], p.year, p.hour, p.minute)
+}
+
+pub fn day_in_words(date: &str) -> String {
+    let p = js::parts(start_of_day(date, "UTC"));
+    format!("{} {} {}", WEEKDAYS[p.weekday as usize % 7], p.day, MONTHS[(p.month as usize).saturating_sub(1) % 12])
+}
+
+pub fn time_in_words(at: i64, zone: &str, clock: Clock) -> String {
+    let p = js::parts(wall_at(at, zone));
+    match clock {
+        Clock::H12 => format!("{}:{:02} {}", (p.hour + 11) % 12 + 1, p.minute, if p.hour < 12 { "AM" } else { "PM" }),
+        Clock::H24 => format!("{:02}:{:02}", p.hour, p.minute),
+    }
+}
+
+pub fn long_day(date: &str, country: Option<&str>) -> String {
+    let day: String = date.chars().take(10).collect();
+    if !is_local_date(&day) {
+        return String::new();
+    }
+    let p = js::parts(utc_midnight(&day));
+    let month = MONTHS[(p.month as usize).saturating_sub(1) % 12];
+    if date_order_of(country) == Some(DateOrder::Mdy) { format!("{month} {}, {}", p.day, p.year) } else { format!("{} {month} {}", p.day, p.year) }
+}
+
 pub fn shut_until(window: Option<OpenHours<'_>>, quiet: &HashSet<String>, name: &str, now: i64, days: Option<&HashSet<i64>>) -> Option<i64> {
     let closed = |date: &LocalDate| quiet.contains(date.as_str()) || days.is_some_and(|d| !d.is_empty() && !weekday_of(date).is_some_and(|w| d.contains(&w)));
     let today = date_of(now, name);
@@ -474,10 +522,6 @@ pub fn clock_of(country: Option<&str>) -> Option<Clock> {
         24 => Some(Clock::H24),
         _ => None,
     })
-}
-
-pub fn week_start_of(country: Option<&str>) -> Option<i64> {
-    country_row(country).and_then(|r| (r.week_start >= 0).then_some(i64::from(r.week_start)))
 }
 
 pub fn date_order_of(country: Option<&str>) -> Option<DateOrder> {

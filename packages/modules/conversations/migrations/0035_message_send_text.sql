@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none this only adds two nullable columns and their plain_columns rows
-
 ALTER TABLE messages
   ADD COLUMN send_body text,
   ADD COLUMN send_html text;

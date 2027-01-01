@@ -34,7 +34,7 @@ export const AI = 'ai';
 export const AI_PRO = 'ai.pro';
 export const TOKEN_ITEMS: Readonly<Record<string, readonly [string, string]>> = { [AI]: ['ai.in', 'ai.out'], [AI_PRO]: ['ai.pro.in', 'ai.pro.out'] };
 
-export const REBILL_KINDS = ['texts', 'calls', 'email', 'ai', 'numbers'] as const;
+export const REBILL_KINDS = ['texts', 'calls', 'email', 'ai', 'numbers', 'registrations'] as const;
 export type RebillKind = (typeof REBILL_KINDS)[number];
 
 export type PlanMargins = { usage: number; ai: number };
@@ -42,7 +42,7 @@ export type PlanMargins = { usage: number; ai: number };
 export function planPrice(item: string, line: { price: Millionths; cost: Millionths }, margins: PlanMargins | null): Millionths {
   if (margins === null) return line.price;
   const kind = kindOf(item);
-  const bps = kind === 'ai' ? margins.ai : kind === 'texts' || kind === 'calls' || (kind === 'numbers' && !item.startsWith('a2p.')) ? margins.usage : null;
+  const bps = kind === 'ai' ? margins.ai : kind === 'texts' || kind === 'calls' || kind === 'numbers' ? margins.usage : null;
   return bps === null ? line.price : max(line.price, priceAt(line.cost, bps));
 }
 
@@ -51,9 +51,12 @@ export function kindOf(item: string): RebillKind | null {
   if (item.startsWith('voice.')) return 'calls';
   if (item === AI || item.startsWith('ai.')) return 'ai';
   if (item.startsWith('email.')) return 'email';
-  if (/^(number|a2p)\./.test(item)) return 'numbers';
+  if (item.startsWith('number.')) return 'numbers';
+  if (item.startsWith('a2p.')) return 'registrations';
   return null;
 }
+
+export const isPhoneFee = (item: string): boolean => /^(number|a2p)\./.test(item);
 
 export type RebillTerm = { markupBps: number; perUsd?: PerUsd | null } | 'account-price';
 

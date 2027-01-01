@@ -940,6 +940,10 @@ impl SupplierRates for Twilio {
         "twilio"
     }
 
+    fn expects(&self) -> Vec<String> {
+        own_fee_rates(&iso_ms(self.platform.now())[..10]).into_iter().map(|r| r.item).collect()
+    }
+
     async fn read(&self) -> Result<SupplierRead, Error> {
         let now = self.platform.now();
         let at = iso_ms(now);

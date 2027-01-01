@@ -10,6 +10,7 @@ export interface CheckoutTheme {
   background: string | null;
   logoUrl: string | null;
   buttonText: string | null;
+  country?: string | null;
 }
 
 export const THEME_SCOPE = 'data-checkout-theme';

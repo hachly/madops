@@ -1,0 +1,121 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Appointment ID"
+  },
+  {
+    "name": "title",
+    "type": "text",
+    "label": "Title"
+  },
+  {
+    "name": "status",
+    "type": "text",
+    "label": "Status"
+  },
+  {
+    "name": "start",
+    "type": "date",
+    "label": "Starts at"
+  },
+  {
+    "name": "end",
+    "type": "date",
+    "label": "Ends at"
+  },
+  {
+    "name": "timeZone",
+    "type": "text",
+    "label": "Time zone"
+  },
+  {
+    "name": "contactId",
+    "type": "text",
+    "label": "Contact ID"
+  },
+  {
+    "name": "calendarId",
+    "type": "text",
+    "label": "Calendar ID"
+  },
+  {
+    "name": "userIds",
+    "type": "array",
+    "label": "IDs of the Users it is with",
+    "spec": {
+      "type": "text"
+    }
+  },
+  {
+    "name": "seats",
+    "type": "number",
+    "label": "Seats"
+  },
+  {
+    "name": "guests",
+    "type": "array",
+    "label": "Guests",
+    "spec": [
+      {
+        "name": "name",
+        "type": "text",
+        "label": "Name"
+      },
+      {
+        "name": "email",
+        "type": "email",
+        "label": "Email"
+      }
+    ]
+  },
+  {
+    "name": "opportunityId",
+    "type": "text",
+    "label": "Opportunity ID"
+  },
+  {
+    "name": "createdAt",
+    "type": "date",
+    "label": "Booked at"
+  },
+  {
+    "name": "cancelledAt",
+    "type": "date",
+    "label": "Cancelled at"
+  },
+  {
+    "name": "display",
+    "type": "collection",
+    "label": "Local start",
+    "spec": [
+      {
+        "name": "timeZone",
+        "type": "text",
+        "label": "Time zone"
+      },
+      {
+        "name": "start",
+        "type": "collection",
+        "label": "Start",
+        "spec": [
+          {
+            "name": "date",
+            "type": "text",
+            "label": "Date"
+          },
+          {
+            "name": "time",
+            "type": "text",
+            "label": "Time"
+          },
+          {
+            "name": "offset",
+            "type": "text",
+            "label": "Offset from UTC"
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,5 +1,5 @@
 {
-  "about": "The SIP carriers a Sub-account may connect as its own (own-providers.connect, provider sip), and the addresses each sends its calls' signalling from, as the carrier documents them. Both the connect screen's carrier picker and our SIP service's firewall (infra/tofu/livekit.tf) read this list: a carrier is added here once, by us, never by a business. auth: password, the carrier signs each call with the username and password the business sets at both ends (the trunk takes only those, from these addresses); addresses, the carrier signs nothing, and its addresses alone know it.",
+  "about": "The SIP carriers a Sub-account may connect as its own (own-providers.connect, provider sip), and the addresses each sends its calls' signalling from, as the carrier documents them. The connect screen's carrier picker reads this list, and a SIP service's firewall can be made from it. auth: password, the carrier signs each call with the username and password the business sets at both ends (the trunk takes only those, from these addresses); addresses, the carrier signs nothing, and its addresses alone know it.",
   "carriers": [
     {
       "id": "zadarma",

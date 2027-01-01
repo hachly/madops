@@ -2,27 +2,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Mono, Notice, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tag, Textarea, cn } from '@mados/ui';
-import { CalendarClock, FileText, HardDrive, Images, LayoutTemplate, Lock, MessageSquareQuote, MessageSquareText, Paperclip, Plus, Send, Settings2, Smile, Sparkles, CircleDollarSign, MousePointerClick, X } from 'lucide-react';
-import { Link, useParams } from '@tanstack/react-router';
-import { Fragment, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type SyntheticEvent } from 'react';
+import { Avatar, Button, Icon, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Mono, Notice, Popover, PopoverAnchor, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tag, Textarea, cn } from '@mados/ui';
+import { CalendarClock, FileText, HardDrive, Images, LayoutTemplate, Lock, MessageSquareQuote, MessageSquareText, Paperclip, Plus, Send, Settings2, Smile, Sparkles, MousePointerClick, X } from 'lucide-react';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type SyntheticEvent } from 'react';
+import { DateTimeInput } from '../shared/date-input.tsx';
 import { MediaPicker } from '../money/media-picker.tsx';
 import type { PickedMedia } from '../shared/media.ts';
 import { MergeFieldPicker, UnknownMergeFields, useMergeCheck } from '../shared/merge-fields.tsx';
 import { textSegments } from '@mados/shared';
 import { track } from '../api/analytics.ts';
 import { useApi, useNamedToolQuery, useToolQuery } from '../api/api-context.tsx';
-import { ToolCallError, transportError } from '../api/tools.ts';
+import type { ToolInput } from '../api/tools.generated.ts';
+import { ToolCallError, transportError, errorOf, mayHaveGone, newOperationId } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { fromZonedInput } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { useToast } from '../shell/toasts.tsx';
+import { usePeople, type Person } from '../shared/people.tsx';
 import { TemplateLibrary } from '../shared/templates/template-library.tsx';
 import { PostThumb } from './thread.tsx';
 import { useConversationChange } from './change.ts';
-import { DIRECT_DAYS, META_COMMENT_CHANNELS, privateRoute } from './private-route.ts';
 import { droppedFiles, fileStamp, pastedFiles, type PickedFile } from './pasted-files.ts';
-import { channelText, CONVERSATION_READS, type Attachment, type ChannelAccount, type Conversation, type Message, type Snippet, type WhatsAppTemplate } from './types.ts';
+import { useThread } from './thread-read.ts';
+import { channelText, CONVERSATION_READS, EMOJI, META_COMMENT_CHANNELS, type Attachment, type ChannelAccount, type Message, type OpenedConversation, type Snippet, type WhatsAppTemplate } from './types.ts';
 import { numberLabel } from '../messaging/phone/types.ts';
 import { contactKind } from '../records/kinds.ts';
 import type { RecordRow } from '../records/types.ts';
@@ -31,10 +33,13 @@ import { WalletSendNotice } from './not-sent.tsx';
 import { ReconnectLine, channelConnection } from '../shared/reconnect.tsx';
 import { DictateButton } from '../shared/ai-box.tsx';
 import { EmailFromSelect, useEmailFrom } from './email-from.tsx';
+import { PaymentLinkPicker } from './payment-link.tsx';
 import { WriteWithAi, editorAdapter, textareaAdapter } from '../shared/write-with-ai.tsx';
 import { GAP_MARKER, UnfilledGaps } from '../shared/write-with-ai-sources.tsx';
-import { addresses, EmailEditor, type EmailEditorHandle } from './email-editor.tsx';
+import { EmailField } from '../shared/email-editor/email-field.tsx';
+import { addresses, EmailEditor, escapeText, htmlToSend, paragraphsOf, useMadeEmail, type EmailEditorHandle, type Made } from './email-editor.tsx';
 import { displayPhone } from '@mados/shared/phone';
+import { ListedPicker, TRIGGER_LINKS } from '../shared/listed-picker.tsx';
 
 type Mode = 'reply' | 'comment';
 const EMAIL = 'email';
@@ -43,16 +48,23 @@ const finePointer = (): boolean => window.matchMedia('(pointer: fine)').matches;
 const TAP = 'pointer-coarse:size-control';
 const TAP_H = 'pointer-coarse:h-control';
 
-const escapeText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const paragraphsOf = (text: string) => text.split('\n').map((line) => `<p>${escapeText(line)}</p>`).join('');
-
-
 const VIA_COMMENT: Readonly<Record<string, MessageKey>> = {
   facebook: 'conversations.composer.viaComment.facebook',
   instagram: 'conversations.composer.viaComment.instagram',
 };
 
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
+
+function mentionAt(area: HTMLTextAreaElement): { at: number; query: string } | null {
+  if (area.selectionStart !== area.selectionEnd) return null;
+  const found = /(?:^|[\s(])@([^@\n]*)$/.exec(area.value.slice(0, area.selectionStart));
+  return found ? { at: area.selectionStart - (found[1] ?? '').length - 1, query: (found[1] ?? '').toLocaleLowerCase() } : null;
+}
+
+function mentionedIn(body: string, people: readonly Person[], picked: ReadonlySet<string>): Person[] {
+  const named = people.filter((p) => body.split(`@${p.name}`).slice(1).some((after) => !/^[\p{L}\p{N}]/u.test(after)));
+  return named.filter((p) => picked.has(p.id) || !named.some((other) => other.name === p.name && picked.has(other.id)));
+}
 
 function replySubject(messages: readonly Message[]): string {
   const last = messages.filter((m) => m.channel === EMAIL && m.kind === 'message' && !m.deletedAt && (m.subject ?? '').trim() !== '').reduce<Message | null>((newest, m) => (newest === null || Date.parse(m.at) >= Date.parse(newest.at) ? m : newest), null);
@@ -68,7 +80,6 @@ function channelsOf(accounts: readonly ChannelAccount[], current: string): strin
   return [...seen];
 }
 
-
 export async function base64Of(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let text = '';
@@ -80,8 +91,6 @@ function templateVariables(template: WhatsAppTemplate): string[] {
   if (template.variables.length) return template.variables.map((v) => v.name);
   return [...new Set([...template.body.matchAll(/\{\{\s*([^}\s]+)\s*\}\}/g)].map((m) => m[1] ?? ''))].filter(Boolean);
 }
-
-const EMOJI = ['😀', '😊', '🙂', '😉', '😍', '🥰', '😂', '🤣', '😅', '😢', '😮', '🤔', '👍', '👎', '👏', '🙏', '💪', '👋', '🎉', '✅', '❌', '⭐', '❤️', '🔥', '📅', '📞', '📍', '💬', '✨', '🚗', '🏠', '☕'];
 
 function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
   const { t } = useApp();
@@ -110,51 +119,24 @@ function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
 
 function TriggerLinkPicker({ onPick }: { onPick: (link: { name: string; url: string }) => void }) {
   const { t } = useApp();
-  const list = useToolQuery('links.list', { kind: 'trigger', limit: 200 });
+  const list = useToolQuery('links.list', { limit: 200, kind: 'trigger' });
   if (!list.data) return null;
-  const links = (list.data.links ?? []).filter((l) => l.status === 'active');
   return (
-    <Menu modal={false}>
-      <MenuTrigger asChild>
+    <ListedPicker
+      of={TRIGGER_LINKS}
+      value={null}
+      onChange={(_, link) => (link ? onPick({ name: link.name, url: link.shortUrl }) : undefined)}
+      label={t('conversations.composer.triggerLink')}
+      empty={t('conversations.composer.noTriggerLinks')}
+      hint={(link) => link.target}
+      only={(link) => link.status === 'active'}
+      testId="trigger-link"
+      trigger={
         <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('conversations.composer.triggerLink')} title={t('conversations.composer.triggerLink')} data-testid="trigger-link-open">
           <Icon icon={MousePointerClick} size="sm" />
         </Button>
-      </MenuTrigger>
-      <MenuContent align="start" className="max-h-80 w-80 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
-        {links.length === 0 ? <p className="p-2 text-small text-text-muted">{t('conversations.composer.noTriggerLinks')}</p> : null}
-        {links.map((link) => (
-          <MenuItem key={link.id} className="flex flex-col items-start gap-0.5" onSelect={() => onPick({ name: link.name, url: link.shortUrl })} data-testid="trigger-link-option">
-            <span className="text-body-medium">{link.name}</span>
-            <span className="line-clamp-1 text-caption text-text-muted">{link.target}</span>
-          </MenuItem>
-        ))}
-      </MenuContent>
-    </Menu>
-  );
-}
-
-function PaymentLinkPicker({ onPick }: { onPick: (link: { name: string | null; url: string }) => void }) {
-  const { t } = useApp();
-  const list = useToolQuery('payments.links.list', { limit: 200 });
-  if (!list.data) return null;
-  const links = (list.data.links ?? []).filter((l) => l.active);
-  return (
-    <Menu modal={false}>
-      <MenuTrigger asChild>
-        <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('conversations.composer.paymentLink')} title={t('conversations.composer.paymentLink')} data-testid="payment-link-open">
-          <Icon icon={CircleDollarSign} size="sm" />
-        </Button>
-      </MenuTrigger>
-      <MenuContent align="start" className="max-h-80 w-80 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
-        {links.length === 0 ? <p className="p-2 text-small text-text-muted">{t('conversations.composer.noPaymentLinks')}</p> : null}
-        {links.map((link) => (
-          <MenuItem key={link.id} className="flex flex-col items-start gap-0.5" onSelect={() => onPick(link)} data-testid="payment-link-option">
-            <span className="text-body-medium">{link.name ?? t('conversations.composer.paymentLinkUnnamed')}</span>
-            <span className="line-clamp-1 text-caption text-text-muted">{link.url}</span>
-          </MenuItem>
-        ))}
-      </MenuContent>
-    </Menu>
+      }
+    />
   );
 }
 
@@ -304,34 +286,71 @@ function ConsentWarning({ contactId, channel }: { contactId: string; channel: st
   );
 }
 
-const NOT_SAID: ReadonlySet<string> = new Set(['scheduled', 'cancelled', 'blocked', 'failed']);
+const HOUR = 3_600_000;
+const NOT_SAID: ReadonlySet<string> = new Set(['scheduled', 'cancelled', 'blocked', 'failed', 'undelivered']);
 
-export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }: { conversation: Conversation; replyTo: Message | null; onReplyDone: () => void; onRepliesWanted?: (wanted: boolean) => void }) {
-  const { t, prefs, format } = useApp();
-  const { subAccountId } = useParams({ strict: false });
+type KeptSend = { input: ToolInput<'conversations.send'>; operationId: string; conversation: OpenedConversation; words: string; made: Made | null; after: string; by: object | null; arrived?: true };
+const keptSends = new Map<string, KeptSend>();
+const keptWatchers = new Set<() => void>();
+const watchKept = (watcher: () => void) => {
+  keptWatchers.add(watcher);
+  return () => void keptWatchers.delete(watcher);
+};
+const keepSend = (key: string, send: KeptSend | null) => {
+  if (send) keptSends.set(key, send);
+  else keptSends.delete(key);
+  for (const watcher of keptWatchers) watcher();
+};
+const newDraft = (ids: string[]) => [crypto.randomUUID(), ...ids].slice(0, 50);
+
+let lastAnswered = '';
+const answered = (id: string) => {
+  if (id > lastAnswered) lastAnswered = id;
+};
+
+export function Composer({ conversation: opened, replyTo, onReplyDone, onRepliesWanted }: { conversation: OpenedConversation; replyTo: Message | null; onReplyDone: () => void; onRepliesWanted?: (wanted: boolean) => void }) {
   const api = useApi();
+  const sending = useRef(false);
+  const keptKey = `${api.session.userId}:${opened.id}`;
+  const kept = useSyncExternalStore(watchKept, () => keptSends.get(keptKey));
+  const unclear = kept && !kept.arrived && kept.by !== sending ? kept : null;
+  const conversation = unclear?.conversation ?? opened;
+  const { t, prefs, format } = useApp();
+  const { subAccountId, conversationId } = useParams({ strict: false });
+  const navigate = useNavigate();
   const toast = useToast();
   const comment = useConversationChange();
-  const catalogue = useToolQuery('channels.list', {});
-  const thread = useToolQuery('conversations.messages.list', { conversationId: conversation.id, limit: 200 });
-  const nothingSaid = thread.data !== undefined && thread.data.cursor === null && !thread.data.messages.some((m) => m.kind !== 'comment' && !NOT_SAID.has(m.status) && m.body.trim() !== '');
+  const thread = useThread(conversation.id);
+  const nothingSaid = thread.loaded && thread.cursor === null && !thread.rows.some((m) => m.kind !== 'comment' && !NOT_SAID.has(m.status) && m.body.trim() !== '');
   const accounts = useToolQuery('channel-accounts.list', { includeDisconnected: true });
   const all = accounts.data?.channelAccounts ?? [];
-  const lastAccount = all.find((a) => a.id === conversation.channelAccountId) ?? null;
 
   const [mode, setMode] = useState<Mode>('reply');
-  const replyChannel = (c: string) => (c === 'mms' || c === 'call' ? 'sms' : c === 'social-comment' ? 'facebook' : c === 'feedback' ? EMAIL : c);
-  const [channel, setChannel] = useState(replyChannel(lastAccount?.channel ?? conversation.channel));
-  const [accountId, setAccountId] = useState<string | null>(conversation.channelAccountId);
-  const [fromPicked, setFromPicked] = useState(false);
-  const [body, setBody] = useState(conversation.draft?.body ?? '');
-  const bodyNow = useRef(body);
-  bodyNow.current = body;
-  const [typedSubject, setSubject] = useState<string | null>(null);
-  const subject = typedSubject ?? replySubject(thread.data?.messages ?? []);
-  const [pickedFrom, setFrom] = useState<string | null>(null);
-  const [copies, setCopies] = useState<{ cc: string | null; bcc: string | null }>({ cc: null, bcc: null });
-  const [when, setWhen] = useState('');
+  const locked = unclear !== null && mode === 'reply';
+  const draft = opened.draft?.body ?? '';
+  const [start] = useState(() => {
+    const id = opened.draft?.id;
+    const ids = [id ?? crypto.randomUUID()];
+    const taken = kept && (id && kept.input.draftIds ? kept.input.draftIds.includes(id) : unclear ? kept.words.startsWith(draft) : kept.words === draft);
+    if (!taken) return { words: draft, ids, addresses: opened.draftAddresses };
+    return unclear ? { words: unclear.words, ids: unclear.input.draftIds ?? ids, addresses: null } : { words: '', ids: newDraft(ids), addresses: null };
+  });
+  const drafted = start.addresses;
+  const draftSender = opened.senders.find((s) => s.channel === drafted?.channel);
+  const startChannel = draftSender?.channel ?? opened.answerChannel ?? EMAIL;
+  const startTo = drafted?.to ?? (drafted?.gone && draftSender?.to[0] !== 'hidden' ? (drafted.channel === EMAIL ? '@' : '+') : null);
+  const [channel, setChannel] = useState(unclear?.input.channel ?? startChannel);
+  const [accountId, setAccountId] = useState<string | null>(unclear?.input.channelAccountId ?? null);
+  const [reply, setReply] = useState(start.words);
+  const [note, setNote] = useState('');
+  const [body, setBody] = mode === 'reply' ? [reply, setReply] : [note, setNote];
+  const replyNow = useRef(reply);
+  replyNow.current = reply;
+  const [typedSubject, setSubject] = useState<string | null>(unclear?.input.channel === EMAIL ? (unclear.input.subject ?? '') : null);
+  const [pickedFrom, setFrom] = useState<string | null>(unclear?.input.from ?? null);
+  const [pickedTo, setTo] = useState<string | null>(unclear ? (unclear.input.to ?? null) : startTo);
+  const [copies, setCopies] = useState<{ cc: string | null; bcc: string | null }>({ cc: unclear?.input.cc?.join(', ') ?? null, bcc: unclear?.input.bcc?.join(', ') ?? null });
+  const [when, setWhen] = useState<string | null>(null);
   const [answering, setAnswering] = useState<Message | null>(null);
   const [tools, setTools] = useState(false);
   const tool = cn('contents', !tools && 'max-md:pointer-coarse:hidden');
@@ -339,6 +358,9 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
   const sendHint = !finePointer() ? undefined : channel === EMAIL ? t('conversations.composer.sendHint.email') : t('conversations.composer.sendHint.enter');
   const [refusal, setRefusal] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const emailing = channel === EMAIL && (busy || unclear !== null);
+  const held = mode === 'reply' && (emailing || locked);
+  const [sent, setSent] = useState(0);
   const [snippet, setSnippet] = useState<Snippet | null>(null);
   const [template, setTemplate] = useState<WhatsAppTemplate | null>(null);
   const [variables, setVariables] = useState<Record<string, string>>({});
@@ -350,30 +372,58 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
   const [picking, setPicking] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const noteArea = useRef<HTMLTextAreaElement>(null);
+  const { people } = usePeople(mode === 'comment' ? 'active' : 'none');
+  const colleagues = people.filter((p) => p.id !== api.session.userId && p.name !== '');
+  const [mention, setMention] = useState<{ at: number; query: string } | null>(null);
+  const [mentionOn, setMentionOn] = useState(0);
+  const mentioned = useRef(new Set<string>());
+  const mentionList = useId();
+  const offered = mode === 'comment' && mention ? colleagues.filter((p) => ` ${p.name.toLocaleLowerCase()}`.includes(` ${mention.query}`)) : [];
+  const offeredOn = offered[Math.min(mentionOn, offered.length - 1)];
+  const trackMention = (el: HTMLTextAreaElement) => {
+    const typed = mode === 'comment' ? mentionAt(el) : null;
+    const next = typed && colleagues.some((p) => mentioned.current.has(p.id) && typed.query.startsWith(`${p.name.toLocaleLowerCase()} `)) ? null : typed;
+    if (next?.at === mention?.at && next?.query === mention?.query) return;
+    setMention(next);
+    setMentionOn(0);
+  };
+  const pickMention = (person: Person) => {
+    const el = noteArea.current;
+    if (!el || !mention) return;
+    mentioned.current.add(person.id);
+    el.setRangeText(`@${person.name} `, mention.at, el.selectionStart, 'end');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.focus();
+    setMention(null);
+  };
   const merge = useMergeCheck();
   const pendingAt = useRef<string | null>(null);
   const [gapsHeld, setGapsHeld] = useState(false);
 
   useEffect(() => {
-    if (!replyTo) return;
+    if (!replyTo || emailing) return;
     setMode('reply');
+    if (keptSends.get(keptKey)?.by !== sending) keepSend(keptKey, null);
     setAnswering(replyTo);
     setChannel(replyTo.channel);
     setAccountId(replyTo.channelAccountId);
     setTemplate(null);
     onReplyDone();
-    area.current?.focus();
-  }, [replyTo, onReplyDone]);
+    requestAnimationFrame(() => area.current?.focus());
+  }, [replyTo, onReplyDone, keptKey, emailing]);
 
+  const sender = conversation.senders.find((s) => s.channel === channel);
   const onChannel = all.filter((a) => a.channel === channel || (channel === 'sms' && a.channel === 'mms'));
-  const account = channel === EMAIL ? null : (onChannel.find((a) => a.id === accountId) ?? onChannel.find((a) => a.status !== 'disconnected') ?? onChannel[0] ?? null);
+  const account = channel === EMAIL ? null : (onChannel.find((a) => a.id === (accountId ?? sender?.channelAccountId)) ?? null);
   const contact = useNamedToolQuery<RecordRow>(contactKind.tools.get, { id: conversation.contactId });
   const holds = (key: string) => {
     const value = contact.data?.[key];
     return typeof value === 'string' && value !== '';
   };
-  const heardOn = new Set((thread.data?.messages ?? []).filter((m) => m.direction === 'inbound').map((m) => (m.channel === 'mms' ? 'sms' : m.channel)));
-  const reachable = channelsOf(all, conversation.channel).filter((c) => c === channel || (c === EMAIL ? holds('email') : c === 'sms' || c === 'whatsapp' ? holds('phone') : heardOn.has(c)));
+  const texts = (c: string) => holds('phone') || conversation.senders.some((s) => s.channel === c && s.to.length > 0);
+  const heardOn = new Set(conversation.replies.map((r) => r.channel));
+  const reachable = channelsOf(all, conversation.channel).filter((c) => c === channel || (c === EMAIL ? holds('email') : c === 'sms' || c === 'whatsapp' ? texts(c) : heardOn.has(c)));
   const picksChannel = reachable.length > 1;
   const picksAccount = channel !== EMAIL && accounts.data !== undefined && onChannel.length !== 1;
   const accountName = (a: ChannelAccount) =>
@@ -382,24 +432,18 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       : BY_HANDLE.has(a.channel)
         ? a.address
         : numberLabel(a.name, displayPhone(a.address), (name) => t('conversations.composer.fromAccount', { name, address: displayPhone(a.address ?? '') }));
-  const lastHeard = (thread.data?.messages ?? []).filter((m) => m.direction === 'inbound' && m.channelAccountId === (account?.id ?? null)).at(-1) ?? null;
-  const onPost = answering !== null || (channel === 'tiktok' && lastHeard?.comment != null);
-  const waHours = catalogue.data?.channels.find((c) => c.channel === 'whatsapp')?.replyWindowHours ?? null;
-  const waOpenUntil = lastHeard === null ? null : Date.parse(lastHeard.at) + (waHours ?? 0) * 3_600_000;
-  const waWindow =
-    mode !== 'reply' || channel !== 'whatsapp' || account === null || waHours === null || thread.data === undefined
-      ? null
-      : waOpenUntil !== null && waOpenUntil > Date.now()
-        ? ({ open: true, until: waOpenUntil } as const)
-        : lastHeard === null && thread.data.cursor !== null
-          ? null
-          : ({ open: false, wrote: lastHeard !== null } as const);
-  const route = mode === 'reply' && !onPost && META_COMMENT_CHANNELS.has(channel) ? privateRoute(thread.data, account?.id ?? null, Date.now()) : null;
-  const viaComment = route?.kind === 'private-reply' ? route.comment : null;
-  const closed = route?.kind === 'closed' ? route : null;
+  const heard = thread.rows.filter((m) => m.direction === 'inbound' && m.channelAccountId === (account?.id ?? null));
+  const onPost = answering !== null || (channel === 'tiktok' && heard.at(-1)?.comment != null);
+  const wrote = conversation.replies.find((r) => r.channelAccountId === account?.id);
+  const open = wrote?.wroteAt != null && (wrote.openUntil === null || Date.parse(wrote.openUntil) >= Date.now());
+  const windowHours = wrote?.wroteAt && wrote.openUntil ? (Date.parse(wrote.openUntil) - Date.parse(wrote.wroteAt)) / HOUR : null;
+  const waWindow = mode === 'reply' && channel === 'whatsapp' && account !== null;
+  const lapsed = mode === 'reply' && !onPost && (META_COMMENT_CHANNELS.has(channel) || (channel === 'tiktok' && windowHours !== null)) && wrote !== undefined && !open;
+  const viaComment = lapsed ? wrote.privateReplyTo : null;
+  const noNumber = mode === 'reply' && channel === 'sms' && !texts('sms') && heard.at(-1)?.from?.startsWith('+') === false;
+  const closed = noNumber || (lapsed && viaComment === null);
   const toComment = onPost || viaComment !== null;
-  const held = route?.kind === 'unknown' || closed !== null;
-  const repliesWanted = closed !== null;
+  const repliesWanted = closed && heard.some((m) => m.comment !== null);
   useEffect(() => {
     onRepliesWanted?.(repliesWanted);
     return () => onRepliesWanted?.(false);
@@ -409,81 +453,220 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
     const timer = setTimeout(() => setCounting(body), 300);
     return () => clearTimeout(timer);
   }, [body]);
-  const counted = useToolQuery('conversations.texts.estimate', mode === 'reply' && channel === 'sms' && account && counting && counting === body ? { conversationId: conversation.id, channelAccountId: account.id, body: counting } : null).data;
   const rich = mode === 'reply' && channel === EMAIL && !template;
-  const emailFrom = useEmailFrom(thread.data?.messages ?? null, channel === EMAIL);
-  const from = pickedFrom ?? emailFrom.fallback ?? '';
+  const emailFrom = useEmailFrom(channel === EMAIL);
+  const from = pickedFrom ?? sender?.from ?? '';
   const fromSends = emailFrom.choices.find((c) => c.address === from)?.sends === true;
-  const [html, setHtml] = useState('');
+  const fits = (address: string) => (channel === EMAIL ? address.includes('@') : (channel === 'sms' || channel === 'whatsapp') && address.startsWith('+'));
+  const goesTo = (sender?.to ?? []).filter(fits);
+  const [begunFor, setBegunFor] = useState<{ on: string; to: string } | null>(null);
+  const picked = pickedTo !== null && fits(pickedTo) ? pickedTo : null;
+  const wantedTo = picked ?? (begunFor?.on === channel ? begunFor.to : null);
+  const chosenTo = goesTo.find((a) => a.toLowerCase() === wantedTo?.toLowerCase());
+  const asksTo = wantedTo !== null && !chosenTo && (picked !== null || sender?.to[0] !== 'hidden');
+  const to = asksTo ? undefined : (chosenTo ?? goesTo[0]);
+  const counted = useToolQuery('conversations.texts.estimate', mode === 'reply' && channel === 'sms' && account && counting && counting === body ? { conversationId: conversation.id, channelAccountId: account.id, body: counting, ...(to ? { to } : {}) } : null).data;
   const [emailEditor, setEmailEditor] = useState<EmailEditorHandle | null>(null);
+  const editorNow = useRef(emailEditor);
+  editorNow.current = emailEditor;
+  const editorReady = useCallback((editor: EmailEditorHandle | null) => {
+    editorNow.current = editor;
+    const again = keptSends.get(keptKey);
+    if (again && !again.arrived && !again.made && again.input.html && replyNow.current === again.words) editor?.commands.setContent(again.input.html, { emitUpdate: false });
+    setEmailEditor(editor);
+  }, [keptKey]);
+  const email = useMadeEmail(channel === EMAIL, emailEditor, reply, setSubject, unclear?.made);
+  const { made, byHand } = email;
+  const newest = thread.rows.reduce<string | null>((last, { id }) => (last && last > id ? last : id), null);
+  const [seen, setSeen] = useState<string | null>(unclear?.input.lastMessageId ?? opened.draft?.lastMessageId ?? null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const begun = reply !== '' || made !== null || Boolean(typedSubject?.trim()) || files.length > 0 || uploading || template !== null;
+  useEffect(() => {
+    if (begun) return setSeen((now) => (now === null || now === refused ? newest : now));
+    setSeen(null);
+  }, [begun, newest, refused]);
+  const firstTo = goesTo[0];
+  useEffect(() => {
+    if (!begun) {
+      setBegunFor(null);
+      setTo((now) => (now === startTo ? null : now));
+    } else if (firstTo) setBegunFor((now) => (now?.on === channel ? now : { on: channel, to: firstTo }));
+  }, [begun, channel, firstTo, startTo]);
+  const someoneElse = thread.rows.find((m) => m.otherAddress && m.otherAddress === to)?.otherAddress ?? null;
+  const subject = typedSubject ?? replySubject(thread.rows.filter((m) => (m.otherAddress ?? null) === someoneElse));
+  const namesTo = picked !== null && chosenTo !== undefined;
+  const showsTo = asksTo || goesTo.length > 1 || (channel === EMAIL && to !== undefined && contact.data !== undefined && !holds('email'));
+  const toRow = showsTo ? (
+    <div className="flex items-center gap-2 border-b border-border px-3 py-1">
+      <span className="w-10 shrink-0 text-small text-text-muted">{t('conversations.composer.emailTo')}</span>
+      <Select value={to ?? ''} disabled={!asksTo && goesTo.length < 2} onValueChange={setTo}>
+        <SelectTrigger
+          aria-label={t('conversations.composer.emailTo')}
+          className="h-control-sm w-auto max-w-80 min-w-0 border-0 bg-transparent px-1 text-control-sm shadow-none disabled:opacity-100 pointer-coarse:h-control"
+          data-testid="composer-to"
+        >
+          <SelectValue placeholder={t('automation.panel.choose')} />
+        </SelectTrigger>
+        <SelectContent>
+          {goesTo.map((address) => (
+            <SelectItem key={address} value={address}>
+              {channel === EMAIL ? address : displayPhone(address)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  ) : channel !== EMAIL && sender?.to[0] === 'hidden' ? (
+    <p className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-small" data-testid="composer-to-hidden">
+      <span className="w-10 shrink-0 text-text-muted">{t('conversations.composer.emailTo')}</span>
+      <span className="min-w-0 text-text-secondary">{t('conversations.composer.toHidden')}</span>
+    </p>
+  ) : null;
   const waitingForEditor = rich && emailEditor === null;
 
   const sentText = channel === EMAIL ? `${subject}\n${body}` : body;
-  const sending = useRef(false);
-  const htmlNow = useRef(html);
-  htmlNow.current = html;
-  const send = async (scheduledAt: string | null, anyway = false, gapsChecked = anyway) => {
-    if (sending.current || (mode === 'reply' && (held || uploading || waitingForEditor))) return;
+  const send = async (scheduledAt: string | null, anyway = false, gapsChecked = anyway, arrived?: Message) => {
+    if (sending.current || (mode === 'reply' && !unclear && (closed || uploading || waitingForEditor || email.choosing || asksTo || !thread.loaded))) return;
     sending.current = true;
+    const html = made ? '' : htmlToSend(editorNow.current);
+    const typing = editorNow.current?.isFocused;
+    const byTemplate = made !== null && 'emailTemplateId' in made;
+    const words = unclear ? unclear.words : byTemplate ? '' : body;
+    const ids = draftIds.current;
+    if (!unclear && mode === 'reply') still.current = words;
+    let input = unclear?.input;
+    const operationId = unclear?.operationId ?? newOperationId();
+    const after = newest !== null && newest > lastAnswered ? newest : lastAnswered;
+    const settle = (next: KeptSend | null) => {
+      if (keptSends.get(keptKey)?.operationId === operationId) keepSend(keptKey, next);
+    };
     setBusy(true);
     try {
       if (mode === 'comment') {
-        const added = await comment('conversations.comments.add', { conversationId: conversation.id, body }, t('conversations.comment.added'));
-        if (added) setBody((now) => now === body ? '' : now);
+        const added = await comment('conversations.comments.add', { conversationId: conversation.id, body, mentionIds: mentionedIn(body, colleagues, mentioned.current).map((p) => p.id) }, t('conversations.comment.added'), (made) => {
+          const names = colleagues.filter((p) => made.unreachedMentionIds.includes(p.id)).map((p) => p.name);
+          if (names.length) toast({ message: t('conversations.comment.unreached', { names: names.join(', ') }), tone: 'danger' });
+        });
+        if (added) {
+          setBody((now) => now === body ? '' : now);
+          mentioned.current.clear();
+          setSent((n) => n + 1);
+        }
         return;
       }
       setRefusal(null);
-      if (!gapsChecked && !template && GAP_MARKER.test(sentText)) {
+      if (!unclear && !gapsChecked && !template && GAP_MARKER.test(sentText)) {
         pendingAt.current = scheduledAt;
         setGapsHeld(true);
         return;
       }
       setGapsHeld(false);
-      if (!anyway && !template && (await merge.stops({ texts: [body, ...(channel === EMAIL ? [subject] : [])] }))) {
+      if (!unclear && !anyway && !template && (await merge.stops({ texts: [made ? email.value.html : body, ...(channel === EMAIL ? [subject] : [])] }))) {
         pendingAt.current = scheduledAt;
         return;
       }
       merge.clear();
       const usesSnippet = snippet !== null && body === snippet.body;
-      const sent = await api.call('conversations.send', {
+      const lastMessageId = seen ?? newest;
+      input ??= {
         conversationId: conversation.id,
         channel,
-        ...(account && (channel !== 'sms' || fromPicked) ? { channelAccountId: account.id } : {}),
-        ...(template ? { templateId: template.id, variables } : usesSnippet ? { snippetId: snippet.id } : { body }),
+        ...(account && accountId ? { channelAccountId: account.id } : {}),
+        ...(template ? { templateId: template.id, variables } : (made ?? (usesSnippet ? { snippetId: snippet.id } : { body }))),
+        ...(template || byTemplate ? {} : { draftIds: ids }),
         ...(files.length ? { attachmentIds: files.map((f) => f.id) } : {}),
         ...(channel === EMAIL && subject.trim() ? { subject } : {}),
         ...(rich && html ? { html } : {}),
-        ...(channel === EMAIL && fromSends ? { from } : {}),
+        ...(channel === EMAIL && pickedFrom && fromSends ? { from } : {}),
+        ...((showsTo || namesTo || refused) && to ? { to } : lastMessageId && !toComment ? { lastMessageId } : {}),
         ...(channel === EMAIL && addresses(copies.cc).length ? { cc: addresses(copies.cc) } : {}),
         ...(channel === EMAIL && addresses(copies.bcc).length ? { bcc: addresses(copies.bcc) } : {}),
-        ...(answering ? { reply: 'public', commentId: answering.id } : onPost ? { reply: 'public' } : viaComment ? { reply: 'private', commentId: viaComment.id } : {}),
+        ...(answering ? { reply: 'public', commentId: answering.id } : onPost ? { reply: 'public' } : viaComment ? { reply: 'private', commentId: viaComment } : {}),
         ...(scheduledAt ? { scheduledAt } : {}),
-      });
-      if (bodyNow.current === body && htmlNow.current === html) {
+      };
+      const asked = unclear ?? { input, operationId, conversation, words, made, after, by: sending };
+      if (!unclear) keepSend(keptKey, asked);
+      const message = arrived ?? (await api.call('conversations.send', input, { operationId }));
+      answered(message.id);
+      settle(onPage.current ? null : { ...asked, by: null, arrived: true });
+      const showsSent = input.draftIds !== undefined && draftIds.current === input.draftIds;
+      if (showsSent) draftIds.current = newDraft(draftIds.current);
+      const left = replyNow.current === words ? '' : replyNow.current;
+      if (lastSaved.current === words) lastSaved.current = null;
+      if (left === '') {
+        if (showsSent) lastSaved.current = '';
         setBody('');
-        setHtml('');
-        emailEditor?.commands.clearContent();
+        editorNow.current?.commands.clearContent();
       }
+      if (channel === EMAIL) email.clear();
+      setSent((n) => n + 1);
       setSubject((now) => (now === typedSubject ? null : now));
       setCopies((now) => now === copies ? { cc: null, bcc: null } : now);
-      setWhen((now) => now === when ? '' : now);
+      setTo((now) => (now === pickedTo ? null : now));
+      setWhen((now) => now === when ? null : now);
       setSnippet((now) => now === snippet ? null : now);
       setTemplate((now) => now === template ? null : now);
       setVariables((now) => now === variables ? {} : now);
       setFiles((now) => now.filter((f) => !files.includes(f)));
       setAnswering((now) => now === answering ? null : now);
+      const moves = subAccountId && conversationId === conversation.id && message.conversationId !== conversation.id;
       api.cache.invalidate(...CONVERSATION_READS);
-      if (sent.status !== 'blocked') track('message.sent', { channel });
+      if (moves && message.conversationId) {
+        void navigate({ to: '/s/$subAccountId/conversations/$conversationId', params: { subAccountId, conversationId: message.conversationId } });
+      }
+      if (message.status !== 'blocked') track('message.sent', { channel });
     } catch (error) {
-      setRefusal(error instanceof ToolCallError ? error.message : String(error));
+      if (input && mayHaveGone(error) && errorOf(error).code !== 'approval_required') return settle(unclear ?? { input, operationId, conversation, words, made, after, by: null });
+      settle(null);
+      const someoneElseWrote = errorOf(error).fieldMessage('lastMessageId') !== null;
+      setRefusal(someoneElseWrote ? t('conversations.send.someoneElseWrote') : errorOf(error).message);
+      if (someoneElseWrote) {
+        setRefused(input?.lastMessageId ?? null);
+        api.cache.invalidate(...CONVERSATION_READS);
+      }
     } finally {
       sending.current = false;
       setBusy(false);
+      if (typing) requestAnimationFrame(() => (document.activeElement === document.body ? editorNow.current?.commands.focus() : undefined));
     }
   };
 
-  const ready = !waitingForEditor && !held && (template ? templateVariables(template).every((v) => variables[v]?.trim()) : waWindow?.open !== false && (body.trim() !== '' || files.length > 0));
+  const sentFiles = unclear?.input.attachmentIds?.length ?? 0;
+  const arrived = locked
+    ? thread.rows.find((m) => (unclear.words.trim() !== '' || sentFiles > 0) && m.id > unclear.after && m.direction === 'outbound' && m.author?.id === api.session.userId && m.channel === unclear.input.channel && m.attachments.length === sentFiles && m.body.trim().startsWith(unclear.words.trim()))
+    : undefined;
+  useEffect(() => {
+    if (arrived) void send(null, true, true, arrived);
+  });
+  useEffect(() => {
+    if (!kept?.arrived) return;
+    setChannel(startChannel);
+    setAccountId(null);
+    setTo(startTo);
+    setFrom(null);
+    setSubject(null);
+    setCopies({ cc: null, bcc: null });
+    email.clear();
+    if (replyNow.current !== kept.words) return;
+    draftIds.current = newDraft(draftIds.current);
+    setReply('');
+    editorNow.current?.commands.clearContent();
+  }, [kept]);
+
+  const ready = !waitingForEditor && !email.choosing && !closed && !asksTo && thread.loaded && (template ? templateVariables(template).every((v) => variables[v]?.trim()) : (!waWindow || open) && (body.trim() !== '' || made !== null || files.length > 0));
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (offeredOn && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        setMentionOn((offered.indexOf(offeredOn) + (event.key === 'ArrowDown' ? 1 : -1) + offered.length) % offered.length);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        pickMention(offeredOn);
+        return;
+      }
+    }
     if (event.key === 'Escape' && answering && mode === 'reply') {
       event.preventDefault();
       setAnswering(null);
@@ -496,17 +679,49 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
     }
   };
 
-  const lastSaved = useRef(conversation.draft?.body ?? '');
+  const lastSaved = useRef<string | null>(draft);
+  const saving = useRef<Promise<unknown>>(null);
+  const onPage = useRef(false);
   useEffect(() => {
-    if (mode !== 'reply' || body === lastSaved.current) return;
-    const timer = window.setTimeout(() => {
-      lastSaved.current = body;
-      void api.call('conversations.drafts.save', { conversationId: conversation.id, body }).catch(() => undefined);
-    }, 1_500);
+    onPage.current = true;
+    return () => void (onPage.current = false);
+  }, []);
+  const goesNow = useRef<string | null | undefined>(null);
+  goesNow.current = asksTo ? wantedTo : to;
+  const chosen = `${channel} ${pickedTo ?? ''}`;
+  const savedChosen = useRef(chosen);
+  const draftIds = useRef(start.ids);
+  const still = useRef<string | null>(reply);
+  const unsaved = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    unsaved.current = null;
+    if (reply === lastSaved.current && (chosen === savedChosen.current || reply.trim() === '')) return;
+    if (reply !== still.current) {
+      if (still.current !== null) draftIds.current = newDraft(draftIds.current);
+      still.current = null;
+    }
+    const save = () => {
+      unsaved.current = null;
+      lastSaved.current = still.current = reply;
+      savedChosen.current = chosen;
+      const addresses = goesNow.current ? { addresses: { channel, to: goesNow.current, cc: null, bcc: null, from: null, subject: null } } : {};
+      const input = { conversationId: conversation.id, body: reply, draftIds: draftIds.current, ...addresses };
+      saving.current = Promise.race([saving.current, new Promise((go) => void setTimeout(go, 5_000))]).then(() => api.call('conversations.drafts.save', input)).then(() => {
+        if (keptSends.get(keptKey)?.arrived) keepSend(keptKey, null);
+      }, () => {
+        if (lastSaved.current !== reply) return;
+        lastSaved.current = null;
+        unsaved.current ??= save;
+      });
+    };
+    unsaved.current = save;
+    const timer = window.setTimeout(() => unsaved.current?.(), 1_500);
     return () => window.clearTimeout(timer);
-  }, [api, body, conversation.id, mode]);
+  }, [api, conversation.id, reply, keptKey, channel, chosen, sent]);
+  useEffect(() => () => unsaved.current?.(), []);
 
   const upload = async (blobs: PickedFile[] | Promise<PickedFile[]>) => {
+    if (held) return;
     setRefusal(null);
     setUploads((n) => n + 1);
     try {
@@ -593,7 +808,9 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       emailEditor.chain().focus().insertContent(`<a href="${escapeText(link.url).replace(/"/g, '&quot;')}">${escapeText(link.name ?? link.url)}</a> `).run();
       return;
     }
-    insertField(link.name ? `${link.name}: ${link.url}` : link.url);
+    const at = area.current?.selectionStart ?? body.length;
+    const words = link.name ? `${link.name}: ${link.url}` : link.url;
+    insertField(`${/\S$/.test(body.slice(0, at)) ? ' ' : ''}${words}${/^\S/.test(body.slice(at)) ? ' ' : ''}`);
   };
   const insertField = (field: string) => {
     if (rich && emailEditor) {
@@ -607,10 +824,9 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
     el.focus();
   };
 
-  const scheduledAt = when ? fromZonedInput(when, prefs.timeZone) : null;
-
   return (
-    <div className="flex shrink-0 flex-col gap-2 bg-surface px-3 pt-1 pb-3 md:px-6" data-testid="composer">
+    <div className="flex flex-col gap-2 overflow-y-auto bg-surface px-3 pt-1 pb-3 md:px-6" data-testid="composer">
+      {locked ? <Notice tone="warning" data-testid="send-unclear" title={t('conversations.send.unclear')} description={reply.startsWith(unclear.words) ? undefined : unclear.words} /> : null}
       {refusal ? <Notice tone="danger" data-testid="send-refused" title={t('conversations.send.refused')} description={refusal} /> : null}
       {gapsHeld && mode === 'reply' && !template && GAP_MARKER.test(sentText) ? (
         <UnfilledGaps
@@ -625,11 +841,13 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
             void send(pendingAt.current, false, true);
           }}
         />
-      ) : merge.unknown ? (
+      ) : merge.unknown && mode === 'reply' ? (
         <UnknownMergeFields
           fields={merge.unknown}
+          held={merge.held}
+          byHand
           goAhead={t('shared.mergeFields.sendAnyway')}
-          onGoAhead={() => {
+          onGoAhead={merge.held ? null : () => {
             merge.clear();
             void send(pendingAt.current, true);
           }}
@@ -641,7 +859,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       ) : null}
       {mode === 'reply' && account && account.status !== 'healthy' ? <ReconnectLine account={account} subAccountId={subAccountId} /> : null}
       {mode === 'reply' ? <ConsentWarning contactId={conversation.contactId} channel={channel} /> : null}
-      {mode === 'reply' ? <WalletSendNotice sends={[{ channel, ...(fromSends ? { from } : {}), byUser: true }]} /> : null}
+      {mode === 'reply' ? <WalletSendNotice sends={[{ channel, ...(fromSends ? { from } : {}) }]} /> : null}
       <div
         className={cn('flex flex-col rounded-lg border border-border transition-colors focus-within:border-border-strong', mode === 'comment' ? 'bg-warning-soft' : 'bg-surface', mode === 'reply' && dragging > 0 && 'border-accent bg-accent-soft shadow-focus focus-within:border-accent')}
         onPasteCapture={onPaste}
@@ -650,7 +868,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
         data-testid="composer-box"
       >
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-2 py-1.5">
-        <div role="tablist" aria-label={t('conversations.composer.mode')} className="flex gap-0.5 rounded-md bg-chip p-0.5">
+        <div role="tablist" aria-label={t('conversations.composer.mode')} className="flex gap-0.5 rounded-md bg-chip p-0.5" inert={held && emailing}>
           {(['reply', 'comment'] as const).map((value) => (
             <Button
               key={value}
@@ -668,7 +886,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
           ))}
         </div>
         {mode === 'reply' ? (
-          <>
+          <div className="contents" inert={held}>
             {picksChannel ? (
             <Select
               value={channel}
@@ -696,7 +914,6 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
                 value={account?.id ?? ''}
                 onValueChange={(next) => {
                   setAccountId(next);
-                  setFromPicked(true);
                   setAnswering(null);
                 }}
                 disabled={onChannel.length === 0}
@@ -723,9 +940,10 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
                 <span className="sr-only">{t(channelText(channel))}</span>
               </span>
             )}
-          </>
+          </div>
         ) : null}
       </div>
+      <div className={held ? 'flex flex-col opacity-60' : 'contents'} inert={held}>
       {mode === 'reply' && answering ? (
         <div className="flex min-w-0 items-center gap-2 border-b border-border py-1.5 ps-3 pe-2" data-testid="reply-to">
           <span aria-hidden className="w-0.5 self-stretch rounded-full bg-accent" />
@@ -746,19 +964,20 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
         </p>
       ) : null}
       {waWindow && !template ? (
-        <p className={cn('flex min-w-0 items-center gap-2 border-b border-border px-3 py-1.5 text-small', waWindow.open ? 'text-text-secondary' : 'text-warning')} role="status" data-testid="whatsapp-window" data-open={waWindow.open}>
-          <Icon icon={waWindow.open ? MessageSquareText : LayoutTemplate} size="sm" className="shrink-0" />
+        <p className={cn('flex min-w-0 items-center gap-2 border-b border-border px-3 py-1.5 text-small', open ? 'text-text-secondary' : 'text-warning')} role="status" data-testid="whatsapp-window" data-open={open}>
+          <Icon icon={open ? MessageSquareText : LayoutTemplate} size="sm" className="shrink-0" />
           <span className="min-w-0">
-            {waWindow.open ? t('conversations.composer.whatsappOpen', { time: format.dateTime(new Date(waWindow.until)) }) : waWindow.wrote ? t('conversations.composer.whatsappClosed', { hours: waHours ?? 24 }) : t('conversations.composer.whatsappNever')}
+            {windowHours === null ? t('conversations.composer.whatsappNever') : open ? t('conversations.composer.whatsappOpen', { time: format.dateTime(new Date(wrote?.openUntil ?? '')) }) : t('conversations.composer.whatsappClosed', { hours: windowHours })}
           </span>
         </p>
       ) : null}
       {closed ? (
         <p className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-1.5 text-small text-warning" role="status" data-testid="private-closed">
           <Icon icon={Lock} size="sm" className="shrink-0" />
-          <span className="min-w-0">{closed.wrote ? t('conversations.composer.closed.old', { days: DIRECT_DAYS }) : t('conversations.composer.closed.never')}</span>
+          <span className="min-w-0">{noNumber ? t('conversations.composer.closed.noNumber') : windowHours === null ? t('conversations.composer.closed.never') : t(repliesWanted ? 'conversations.composer.closed.old' : 'conversations.composer.closed.wait', { days: windowHours / 24 })}</span>
         </p>
       ) : null}
+      {mode === 'reply' && channel !== EMAIL ? toRow : null}
       {mode === 'reply' && channel === EMAIL ? (
         <>
           <div className="flex items-center gap-2 border-b border-border px-3 py-1">
@@ -781,6 +1000,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
               )}
             </span>
           </div>
+          {toRow}
           {(['cc', 'bcc'] as const).map((line) =>
             copies[line] === null ? null : (
               <label key={line} className="flex items-center gap-2 border-b border-border px-3">
@@ -840,35 +1060,96 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
           {t('conversations.composer.suggested')}
         </span>
       ) : null}
-      {rich ? (
-        <EmailEditor
-          toolbar={{ position: 'bottom', className: cn('border-t border-border px-2 py-1', !tools && 'max-md:pointer-coarse:hidden') }}
-          initialText={body}
+      {channel === EMAIL && !template ? (
+        <div className={rich ? 'contents' : 'hidden'}>
+        <EmailField
+          {...email.field}
+          readOnly={held}
+          value={{ ...email.value, subject }}
           label={t('conversations.composer.replyLabel')}
-          placeholder={placeholder}
-          onChange={(nextHtml, text) => {
-            setHtml(nextHtml);
-            setBody(text);
-          }}
-          onSend={() => {
-            if (ready) void send(null);
-          }}
-          onReady={setEmailEditor}
+          write={
+            <EmailEditor
+              testId={rich ? 'composer-body' : 'composer-email'}
+              toolbar={{ position: 'bottom', className: cn('border-t border-border px-2 py-1', !tools && 'max-md:pointer-coarse:hidden') }}
+              initialText={reply}
+              label={t('conversations.composer.replyLabel')}
+              placeholder={placeholder}
+              onChange={setReply}
+              onSend={() => {
+                if (ready) void send(null);
+              }}
+              onReady={editorReady}
+            />
+          }
         />
-      ) : template && mode === 'reply' ? null : (
-      <Textarea
-        aria-label={mode === 'reply' ? t('conversations.composer.replyLabel') : t('conversations.composer.commentLabel')}
-        placeholder={mode === 'reply' ? placeholder : t('conversations.composer.commentPlaceholder')}
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        onKeyDown={onKey}
-        className="min-h-16 resize-none rounded-none border-0 bg-transparent text-message shadow-none focus-visible:shadow-none"
-        ref={area}
-        data-testid="composer-body"
-      />
-      )}
+        </div>
+      ) : null}
+      {(['reply', 'comment'] as const).map((kind) => (kind === 'reply' && (channel === EMAIL || template) ? null : (
+      <div key={kind} className={mode === kind ? 'contents' : 'hidden'}>
+      <Popover open={mode === kind && offeredOn !== undefined} onOpenChange={(open) => (open ? undefined : setMention(null))}>
+        <PopoverAnchor asChild>
+          <Textarea
+            aria-label={kind === 'reply' ? t('conversations.composer.replyLabel') : t('conversations.composer.commentLabel')}
+            placeholder={kind === 'reply' ? placeholder : t('conversations.composer.commentPlaceholder')}
+            value={kind === 'reply' ? reply : note}
+            onChange={(e) => {
+              (kind === 'reply' ? setReply : setNote)(e.target.value);
+              trackMention(e.target);
+            }}
+            onSelect={(e) => trackMention(e.currentTarget)}
+            onBlur={() => setMention(null)}
+            onKeyDown={onKey}
+            {...(offeredOn ? { 'aria-controls': mentionList, 'aria-activedescendant': `${mentionList}-${offeredOn.id}` } : {})}
+            className="min-h-16 resize-none rounded-none border-0 bg-transparent text-message shadow-none focus-visible:shadow-none"
+            ref={kind === 'reply' ? area : noteArea}
+            data-testid={mode === kind ? 'composer-body' : `composer-${kind}`}
+          />
+        </PopoverAnchor>
+        <PopoverContent side="top" align="start" className="max-h-60 w-72 p-1" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+          <ul id={mentionList} role="listbox" aria-label={t('conversations.composer.mention')} data-testid="mention-list">
+            {offered.map((person) => (
+              <li
+                key={person.id}
+                id={`${mentionList}-${person.id}`}
+                ref={(el) => (person === offeredOn ? el?.scrollIntoView({ block: 'nearest' }) : undefined)}
+                role="option"
+                aria-selected={person === offeredOn}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pickMention(person)}
+                className={cn('flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover pointer-coarse:min-h-control', person === offeredOn && 'bg-hover')}
+                data-testid="mention-option"
+              >
+                <Avatar name={person.name} size={22} />
+                <span className="min-w-0 truncate text-body text-text">{person.name}</span>
+                <span className="ms-auto min-w-0 truncate text-small text-text-muted">{person.email}</span>
+              </li>
+            ))}
+          </ul>
+        </PopoverContent>
+      </Popover>
+      </div>
+      )))}
+      </div>
       <MediaPicker open={picking} onOpenChange={setPicking} onPick={fromMedia} multiple />
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-2 py-1.5" inert={waitingForEditor}>
+      {locked ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-2 py-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            className={TAP_H}
+            disabled={busy}
+            onClick={() => keepSend(keptKey, null)}
+            data-testid="send-new"
+          >
+            {t('conversations.send.writeNew')}
+          </Button>
+          <Button variant="primary" size="sm" className={TAP_H} disabled={busy} onClick={() => void send(null)} data-testid="send-again">
+            <Icon icon={Send} size="sm" />
+            {t('conversations.send.again')}
+          </Button>
+        </div>
+      ) : (
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-2 py-1.5" inert={waitingForEditor || held}>
         {mode === 'reply' ? (
           <div className={cn('me-auto flex min-w-0 flex-wrap items-center gap-0.5', !tools && 'max-md:pointer-coarse:flex-1 max-md:pointer-coarse:flex-nowrap')}>
             <Button
@@ -882,31 +1163,34 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
             >
               <Icon icon={Plus} size="sm" className={cn('transition-transform', tools && 'rotate-45')} />
             </Button>
-            <span className={tool}>
-              <SnippetPicker onPick={insertSnippet} />
-            </span>
-            {template ? null : (
+            {byHand ? (
+              <span className={tool}>
+                <SnippetPicker onPick={insertSnippet} />
+              </span>
+            ) : null}
+            {template || !byHand ? null : (
               <span className={tool}>
                 <MergeFieldPicker compact onPick={insertField} />
               </span>
             )}
-            {template ? null : (
+            {template || !byHand ? null : (
               <span className={tool}>
                 <EmojiPicker onPick={insertField} />
               </span>
             )}
-            {template ? null : (
+            {template || !byHand ? null : (
               <span className={tool}>
                 <WriteWithAi
+                  key={`${String(rich)}-${sent}`}
                   compact
                   adapter={
                     rich
                       ? editorAdapter(() => emailEditor)
                       : textareaAdapter(
                           () => area.current,
-                          () => bodyNow.current,
+                          () => replyNow.current,
                           (next) => {
-                            bodyNow.current = next;
+                            replyNow.current = next;
                             setBody(next);
                           },
                         )
@@ -918,12 +1202,12 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
                 />
               </span>
             )}
-            {template || toComment ? null : (
+            {template || toComment || !byHand ? null : (
               <span className={tool}>
-                <PaymentLinkPicker onPick={insertLink} />
+                <PaymentLinkPicker contactId={conversation.contactId} className={TAP} onPick={insertLink} />
               </span>
             )}
-            {template || toComment ? null : (
+            {template || toComment || !byHand ? null : (
               <span className={tool}>
                 <TriggerLinkPicker onPick={insertLink} />
               </span>
@@ -950,10 +1234,10 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
               <span className={tool}>
                 <DictateButton
                   testId="composer-dictate"
-                  read={() => bodyNow.current}
+                  read={() => replyNow.current}
                   field={() => area.current}
                   write={(next) => {
-                    bodyNow.current = next;
+                    replyNow.current = next;
                     setBody(next);
                   }}
                   onProblem={(message) => toast({ message, tone: 'danger' })}
@@ -987,10 +1271,10 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
             </PopoverTrigger>
             <PopoverContent className="flex w-72 flex-col gap-2" aria-label={t('conversations.schedule.button')}>
               <label className="flex flex-col gap-1 text-small text-text-secondary">
-                {t('conversations.schedule.when', { zone: prefs.timeZone })}
-                <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} data-testid="schedule-at" />
+                {t('conversations.schedule.when')}
+                <DateTimeInput zone={prefs.timeZone} value={when} onChange={setWhen} data-testid="schedule-at" />
               </label>
-              <Button variant="primary" size="sm" className={TAP_H} disabled={!scheduledAt || busy || held || waitingForEditor} onClick={() => void send(scheduledAt)} data-testid="schedule-send">
+              <Button variant="primary" size="sm" className={TAP_H} disabled={!when || busy || closed || waitingForEditor || asksTo} onClick={() => void send(when)} data-testid="schedule-send">
                 {t('conversations.schedule.send')}
               </Button>
             </PopoverContent>
@@ -1001,6 +1285,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
           {mode === 'reply' ? t(onPost ? 'conversations.composer.sendOnPost' : 'conversations.composer.send') : t('conversations.composer.addComment')}
         </Button>
       </div>
+      )}
       </div>
     </div>
   );

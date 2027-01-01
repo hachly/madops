@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApi } from '../../api/api-context.tsx';
-import { approvalOf, openSignInWindow, type SignInWindow } from '../../shared/sign-in-window.ts';
+import type { ToolOutput } from '../../api/tools.generated.ts';
+import { approvalOf } from '../../shared/sign-in-window.ts';
+import { useSignInWait, type SignInPhase } from '../../shared/sign-in-wait.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { googleProblemOf, type GoogleProblem } from './google-sign-in.ts';
@@ -13,6 +15,8 @@ import { googleProblemOf, type GoogleProblem } from './google-sign-in.ts';
 export type SignInProvider = 'gmail' | 'outlook';
 
 export const MAILBOX_READS = ['mailboxes.list'] as const;
+
+export type Mailbox = ToolOutput<'mailboxes.connect'>;
 
 export interface SignInWait {
   provider: SignInProvider;
@@ -24,7 +28,9 @@ class Unavailable extends Error {}
 
 export interface MailboxSignIn {
   waiting: SignInWait | null;
-  start: (provider: SignInProvider, onConnected?: () => void) => void;
+  phase: SignInPhase | null;
+  busy: boolean;
+  start: (provider: SignInProvider, onConnected: (mailbox: Mailbox, newest: boolean) => void) => void;
   cancel: () => void;
 }
 
@@ -33,13 +39,11 @@ export function useMailboxSignIn(): MailboxSignIn {
   const api = useApi();
   const { change } = useSettingsChange();
   const [waiting, setWaiting] = useState<SignInWait | null>(null);
-  const open = useRef<SignInWindow | null>(null);
-  useEffect(() => () => open.current?.cancel(), []);
-  const start = (provider: SignInProvider, onConnected?: () => void) => {
-    open.current?.cancel();
+  const wait = useSignInWait();
+  const begin = async (provider: SignInProvider, onConnected: (mailbox: Mailbox, newest: boolean) => void) => {
     const stopped = (problem: string | null, google: GoogleProblem | null = null) => setWaiting({ provider, problem, google });
     stopped(null);
-    const signIn = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-mailbox-sign-in',
       type: 'mailbox-sign-in',
       ask: async () => {
@@ -51,40 +55,36 @@ export function useMailboxSignIn(): MailboxSignIn {
       accept: (data) => data['network'] === provider,
       onBlocked: () => stopped(t('messaging.channels.popupBlocked')),
     });
-    open.current = signIn;
-    void signIn.result.then(async (outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      if (outcome.kind === 'closed') {
-        if (provider === 'gmail') return setWaiting((now) => (now?.problem ? now : { provider, problem: null, google: googleProblemOf(outcome) }));
-        return setWaiting((now) => (now?.problem ? now : null));
-      }
-      if (outcome.kind === 'failed') {
-        const problem = outcome.error instanceof Unavailable ? t('messaging.email.signInUnavailable') : outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error);
-        return stopped(problem);
-      }
-      if (outcome.kind === 'refused') return provider === 'gmail' ? stopped(null, googleProblemOf(outcome)) : stopped(t('messaging.channels.signInNotFinished'));
-      const done = await change({
-        tool: 'mailboxes.connect',
-        input: { provider, credentials: { code: outcome.code, state: outcome.state } },
-        done: (m) => t('messaging.email.mailboxConnected', { address: m.address }),
-        refresh: MAILBOX_READS,
-        manage: false,
-        onError: (error) => {
-          stopped(error.message);
-          return true;
-        },
-      });
-      if (done.ok) {
-        setWaiting(null);
-        onConnected?.();
-      }
+    if (outcome === null) return;
+    if (outcome.kind === 'closed') {
+      if (provider === 'gmail') return setWaiting((now) => (now?.problem ? now : { provider, problem: null, google: googleProblemOf(outcome) }));
+      return setWaiting((now) => (now?.problem ? now : null));
+    }
+    if (outcome.kind === 'failed') {
+      const problem = outcome.error instanceof Unavailable ? t('messaging.email.signInUnavailable') : outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error);
+      return stopped(problem);
+    }
+    if (outcome.kind === 'refused') return provider === 'gmail' ? stopped(null, googleProblemOf(outcome)) : stopped(t('messaging.channels.signInNotFinished'));
+    const live = wait.connect();
+    const done = await change({
+      tool: 'mailboxes.connect',
+      input: { provider, credentials: { code: outcome.code, state: outcome.state } },
+      done: (m) => t('messaging.email.mailboxConnected', { address: m.address }),
+      refresh: MAILBOX_READS,
+      manage: false,
+      onError: (error) => {
+        if (live()) stopped(error.message);
+        return live();
+      },
     });
+    const newest = live();
+    if (newest) wait.rest();
+    if (newest && done.ok) setWaiting(null);
+    if (done.ok) onConnected(done.value, newest);
   };
   const cancel = () => {
-    open.current?.cancel();
-    open.current = null;
+    wait.stop();
     setWaiting(null);
   };
-  return { waiting, start, cancel };
+  return { waiting, phase: wait.phase, busy: wait.busy, start: (provider, onConnected) => void begin(provider, onConnected), cancel };
 }

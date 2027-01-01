@@ -9,6 +9,14 @@ export interface CalendarSettingsSearch {
   show?: Shown;
 }
 
+export interface CalendarEditorSearch {
+  section?: string;
+}
+
+export function validateCalendarEditorSearch(search: Record<string, unknown>): CalendarEditorSearch {
+  return typeof search['section'] === 'string' ? { section: search['section'] } : {};
+}
+
 export function validateCalendarSettingsSearch(search: Record<string, unknown>): CalendarSettingsSearch {
   const show = SHOWN.find((s) => s === search['show']);
   return show && show !== 'calendars' ? { show } : {};

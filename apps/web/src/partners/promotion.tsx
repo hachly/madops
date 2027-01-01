@@ -4,12 +4,13 @@
 
 import { Button, Card, Notice } from '@mados/ui';
 import { useState } from 'react';
+import { today } from '../i18n/format.ts';
 import { useApp } from '../app-context.tsx';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { AccountSelect, PartnerSelect } from './agreements.tsx';
 import { useProgram } from './context.tsx';
 import { CopyButton, CopyLink, Field, fields, Grid, line, Notes, Pick, safeUrl, Toggle } from './shared.tsx';
-import { type Campaign, type Preferences as Preference, byCurrency, earned, shareUrl, shortUrl, today, trafficTotals } from './model.ts';
+import { type Campaign, type Preferences as Preference, byCurrency, earned, shareUrl, shortUrl, trafficTotals } from './model.ts';
 
 function LinkPreview({ campaign: c }: { campaign: Campaign }) {
   const { data, busy, save, allowed, admin } = useProgram();
@@ -424,7 +425,7 @@ export function Referrals() {
             }}
           >
             <Field label={t('partner.business')} name="name" required />
-            <Field label={t('partner.introduced')} type="date" max={today()} name="introducedAt" required />
+            <Field label={t('partner.introduced')} type="date" max={today('UTC')} name="introducedAt" required />
             <Notes name="details" required label={t('partner.details')} />
             <Button type="submit" disabled={busy} variant="primary" className="justify-self-start">
               {t('partner.submitClaim')}

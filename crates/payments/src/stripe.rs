@@ -5,7 +5,7 @@
 use std::sync::{Arc, LazyLock};
 
 use axum::body::Body;
-use axum::http::{Method, Request as HttpRequest};
+use axum::http::{Method, Request as HttpRequest, StatusCode};
 use hmac::{Hmac, KeyInit, Mac};
 use madops_base::Platform;
 use madops_base::error::Error;
@@ -19,12 +19,14 @@ use madops_base::front::{Answer, Incoming, Reply};
 use madops_base::kit::ingress::timestamped_signature_matches;
 use madops_base::params;
 use madops_base::seams::declared::payments::{StripeExtras, StripePage, StripeScope, stripe};
+use madops_base::seams::payment_providers::{PaymentProvider, ProviderEvent};
 use madops_base::urls;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-use crate::tools::events::event_payment_account;
+use crate::standing::{look_soon, read_and_hand_on};
+use crate::tools::events::{STILL_TO_RECORD, event_payment_account};
 
 pub const STRIPE_HOOKS: &str = "/hooks/stripe";
 
@@ -106,10 +108,26 @@ pub(crate) async fn deliver(platform: &Platform, envelope: String) -> Answer {
     let base = format!("{}/", hook_base(platform).trim_end_matches('/'));
     let Some(url) = urls::url_join(&base, "payments/events/receive") else { return failed() };
     let request = HttpRequest::builder().method(Method::POST).uri(url).header("content-type", "application/json").body(Body::from(envelope));
-    match request {
+    let answer = match request {
         Ok(request) => via_api(&platform.seams)(request).await,
-        Err(_) => failed(),
+        Err(_) => return failed(),
+    };
+    if answer.status() != StatusCode::CONFLICT {
+        return answer;
     }
+    let (mut parts, body) = answer.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else { return failed() };
+    if serde_json::from_slice::<Value>(&body).is_ok_and(|said| said["error"]["reason"] == STILL_TO_RECORD) {
+        parts.status = StatusCode::TOO_EARLY;
+    }
+    Answer::from_parts(parts, Body::from(body))
+}
+
+pub(crate) async fn hand_on(platform: &Platform, provider: &dyn PaymentProvider, payment_account_id: &str, provider_account_id: &str, event: &ProviderEvent) -> Result<Answer, Error> {
+    let payload = madops_base::json::stringify(&serde_json::to_value(event).map_err(|e| Error::other(e.to_string()))?);
+    let signature = hmac_hex(&provider.signing_secret(Some(provider_account_id)), &payload);
+    let envelope = json!({ "provider": provider.id(), "paymentAccountId": payment_account_id, "payload": payload, "signature": signature });
+    Ok(deliver(platform, madops_base::json::stringify(&envelope)).await)
 }
 
 async fn is_account_host(platform: &Platform, provider: &str, provider_account_id: &str, host: &str) -> Result<bool, Error> {
@@ -159,13 +177,24 @@ async fn event(platform: &Platform, extras: &Arc<dyn StripeExtras>, scope: Strip
         log(Severity::Warning, "stripe event for no Payment account", json!({ "eventId": inbound.event.id, "type": inbound.event.type_, "providerAccountId": inbound.provider_account_id }));
         return Ok(answer_json(200, json!({ "received": true, "applied": false })));
     };
-    let payload = madops_base::json::stringify(&serde_json::to_value(&inbound.event).map_err(|e| Error::other(e.to_string()))?);
-    let signature = hmac_hex(&provider.signing_secret(Some(&inbound.provider_account_id)), &payload);
-    let envelope = json!({ "provider": provider.id(), "paymentAccountId": payment_account_id, "payload": payload, "signature": signature });
-    let answer = deliver(platform, madops_base::json::stringify(&envelope)).await;
+    let answer = if inbound.event.type_ == "account.updated" {
+        match read_and_hand_on(platform, provider.as_ref(), &inbound.provider_account_id, Some(&inbound.event)).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => return Ok(answer_json(200, json!({ "received": true, "applied": false }))),
+            Err(error) => {
+                log(Severity::Warning, "stripe account not read", json!({ "eventId": inbound.event.id, "paymentAccountId": payment_account_id, "error": error.to_string() }));
+                return Ok(answer_json(503, json!({ "error": "Not applied yet; send it again." })));
+            }
+        }
+    } else {
+        hand_on(platform, provider.as_ref(), &payment_account_id, &inbound.provider_account_id, &inbound.event).await?
+    };
     let status = answer.status().as_u16();
     if (200..300).contains(&status) {
         return Ok(answer_json(200, json!({ "received": true })));
+    }
+    if status == 425 {
+        return Ok(answer_json(425, json!({ "error": "Not applied yet; send it again." })));
     }
     let said = axum::body::to_bytes(answer.into_body(), usize::MAX).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     if status == 401 || status == 404 {
@@ -239,6 +268,11 @@ async fn get(platform: Platform, request: Incoming) -> Answer {
     }
     if path == "/onboarded" || path.starts_with("/onboarded/") {
         let account = path.strip_prefix("/onboarded/").and_then(|token| extras.onboarding_account(&decode_uri_component(token)));
+        if let Some(account) = &account
+            && let Err(error) = look_soon(&platform, extras.provider().id(), account)
+        {
+            log(Severity::Warning, "Payment account not read again", json!({ "error": error.to_string() }));
+        }
         let to = back.as_deref().filter(|b| !b.is_empty()).and_then(whatwg_url);
         if let (Some(account), Some(to)) = (account, to)
             && to.protocol == "https:"

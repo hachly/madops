@@ -6,7 +6,7 @@ use madops_base::error::ToolError;
 use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
 use madops_base::record::invalid;
-use madops_base::shared::wall_clock::{LocalDate, LocalUnit, add_days, add_months, date_of, first_date_of, instant_at, next_first_date, offset_at, start_of_day};
+use madops_base::shared::wall_clock::{LocalDate, LocalUnit, add_days, add_months, date_of, first_date_of, instant_at, is_local_date, next_first_date, offset_at, start_of_day};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +60,9 @@ pub fn buckets(span: Span, zone: &str, interval: Interval) -> Vec<LocalDate> {
 
 pub fn resolve_period(period: &Value, zone: &str, now: i64, path: &str) -> Result<Span, ToolError> {
     if let Some(from) = period.get("from") {
-        let from = from.as_str().and_then(date_parse);
-        let to = period.get("to").and_then(Value::as_str).and_then(date_parse);
+        let edge = |at: &str, days: i64| if is_local_date(at) { Some(start_of_day(&add_days(at, days), zone)) } else { date_parse(at) };
+        let from = from.as_str().and_then(|at| edge(at, 0));
+        let to = period.get("to").and_then(Value::as_str).and_then(|at| edge(at, 1));
         return match (from, to) {
             (Some(from), Some(to)) if to > from => Ok(Span { from, to }),
             _ => Err(invalid(path, "The period is not valid: it ends before it starts.")),

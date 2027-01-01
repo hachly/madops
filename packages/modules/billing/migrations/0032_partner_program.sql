@@ -1,7 +1,6 @@
 -- Copyright (c) 2026 Hachly Limited and contributors
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
--- contract: none. Additive, installation-owned data. No application table access.
 CREATE SCHEMA partners;
 REVOKE ALL ON SCHEMA partners FROM PUBLIC;
 GRANT USAGE ON SCHEMA partners TO mados_app;
@@ -123,7 +122,6 @@ CREATE TABLE partners.history (
   action text NOT NULL, data jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- These tables span Accounts. The only application entry points are scoped functions.
 DO $$
 DECLARE r record;
 BEGIN

@@ -5,9 +5,8 @@
 import { appointmentPage, screens, workflowEditor } from '../routes/screens.ts';
 import { createRoute, lazyRouteComponent } from '@tanstack/react-router';
 import { rootRoute, subAccountRoute } from '../routes/base.tsx';
-import { validateCalendarSettingsSearch } from './calendars/settings-search.ts';
-import { validateAppointmentListSearch, validateAppointmentSearch, validateWorkflowSearch, validateWorkflowsSearch } from './search.ts';
-
+import { validateCalendarEditorSearch, validateCalendarSettingsSearch } from './calendars/settings-search.ts';
+import { validateAppointmentListSearch, validateAppointmentSearch, validateCalendarsSearch, validateWorkflowSearch, validateWorkflowsSearch } from './search.ts';
 
 const parent = () => subAccountRoute;
 
@@ -16,11 +15,11 @@ const workflowsOverview = createRoute({ getParentRoute: parent, path: 'automatio
 const workflowsSettings = createRoute({ getParentRoute: parent, path: 'automation/settings', component: lazyRouteComponent(() => import('./workflows/global-settings-page.tsx'), 'WorkflowsSettingsScreen') });
 const workflow = createRoute({ getParentRoute: parent, path: 'automation/workflows/$workflowId', validateSearch: validateWorkflowSearch, component: lazyRouteComponent(workflowEditor, 'WorkflowScreen') });
 
-const calendars = createRoute({ getParentRoute: parent, path: 'calendars', component: lazyRouteComponent(screens.calendars, 'CalendarsScreen') });
+const calendars = createRoute({ getParentRoute: parent, path: 'calendars', validateSearch: validateCalendarsSearch, component: lazyRouteComponent(screens.calendars, 'CalendarsScreen') });
 const calendarsList = createRoute({ getParentRoute: parent, path: 'calendars/list', validateSearch: validateAppointmentListSearch, component: lazyRouteComponent(screens.calendars, 'AppointmentListScreen') });
 const appointment = createRoute({ getParentRoute: parent, path: 'calendars/appointments/$bookingId', validateSearch: validateAppointmentSearch, component: lazyRouteComponent(appointmentPage, 'AppointmentScreen') });
 const calendarsSettings = createRoute({ getParentRoute: parent, path: 'calendars/settings', validateSearch: validateCalendarSettingsSearch, component: lazyRouteComponent(screens['calendars/settings'], 'CalendarSettingsScreen') });
-const calendarEditor = createRoute({ getParentRoute: parent, path: 'calendars/settings/$calendarId', component: lazyRouteComponent(() => import('./calendars/calendar-editor.tsx'), 'CalendarEditorScreen') });
+const calendarEditor = createRoute({ getParentRoute: parent, path: 'calendars/settings/$calendarId', validateSearch: validateCalendarEditorSearch, component: lazyRouteComponent(() => import('./calendars/calendar-editor.tsx'), 'CalendarEditorScreen') });
 
 const bookingPage = createRoute({ getParentRoute: () => rootRoute, path: '/book/$slug', component: lazyRouteComponent(() => import('./calendars/booking-page.tsx'), 'BookingPageScreen') });
 

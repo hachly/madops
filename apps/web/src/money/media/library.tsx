@@ -54,13 +54,16 @@ import { ModulePage } from '../../pages/module-page.tsx';
 import type { PickedMedia } from '../../shared/media.ts';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { useToast } from '../../shell/toasts.tsx';
+import type { ToolCallError } from '../../api/tools.ts';
 import { errorOf, useAct } from '../common.tsx';
+import { ConfirmDialog } from '../payments/list-parts.tsx';
 import { AiImageDialog } from './ai-image.tsx';
 import { MoveDialog, NameDialog, type Naming } from './dialogs.tsx';
 import { FileDetails } from './file-details.tsx';
 import { downloadFile, FileMenu, FileMeta, FileTable, FileTile, FolderChip, GRID, KIND_ICONS, type FileActions, type Pointer } from './parts.tsx';
 import { accepts, MEDIA_KINDS, MEDIA_READS, SORTS, sortFiles, sortFolders, type MediaFile, type MediaFolder, type MediaKind, type SortKey } from './types.ts';
 import { useUpload } from './upload.ts';
+import { useWholeList } from '../../shared/pages.tsx';
 
 export function useSize(): (bytes: number) => string {
   const { prefs } = useApp();
@@ -173,6 +176,7 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
   const [moving, setMoving] = useState<string[] | null>(null);
   const [open, setOpen] = useState<{ id: string; edit: boolean } | null>(null);
   const [making, setMaking] = useState(false);
+  const [inUse, setInUse] = useState<{ places: string[]; go: () => void } | null>(null);
   const [dragging, setDragging] = useState(0);
   const folder = path.at(-1) ?? null;
   const searching = query !== '' && !trash;
@@ -181,7 +185,7 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
   const listInput = searching ? null : trash ? { limit: 200, trash: true } : { limit: 200, folderId: folder?.id ?? null };
   const listed = useToolQuery('media.files.list', listInput);
   const rest = useRestOfFolder(listInput, listed.data);
-  const found = useToolQuery('media.files.search', searching ? { query, limit: 200, ...(kind === 'all' ? {} : { kind }) } : null);
+  const found = useWholeList('media.files.search', 'files', searching ? { query, ...(kind === 'all' ? {} : { kind }) } : null);
   const source = searching ? found : listed;
   const loaded: MediaFile[] | undefined = searching ? found.data?.files : listed.data ? [...listed.data.files, ...(rest?.files ?? [])] : undefined;
   const files = sortFiles((loaded ?? []).filter((f) => (kind === 'all' || f.kind === kind) && (!picking || accepts(accept, f))), sort);
@@ -224,15 +228,19 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
     else setOpen({ id: f.id, edit: false });
   };
 
-  const remove = (ids: string[]) => {
-    void act({ tool: 'media.files.delete', input: { ids }, done: () => t('money.media.deleted', { count: ids.length }), refresh: MEDIA_READS });
-    setSelected([]);
+  const askFirst = (go: () => void) => (error: ToolCallError) => {
+    const places = (error.body.fields ?? []).filter((f) => f.path === 'evenIfUsed').map((f) => f.message);
+    if (places.length > 0) setInUse({ places, go });
+    return places.length > 0;
   };
+  const remove = (ids: string[], evenIfUsed = false) =>
+    void act({ tool: 'media.files.delete', input: { ids, evenIfUsed }, done: () => t('money.media.deleted', { count: ids.length }), refresh: MEDIA_READS, onError: askFirst(() => remove(ids, true)) }).then((gone) => (gone ? setSelected([]) : undefined));
   const restore = (ids: string[]) => {
     void act({ tool: 'media.files.restore', input: { ids }, done: () => t('money.media.restored', { count: ids.length }), refresh: MEDIA_READS });
     setSelected([]);
   };
-  const removeFolder = (f: MediaFolder) => void act({ tool: 'media.folders.delete', input: { id: f.id }, done: () => t('money.media.folderDeleted', { name: f.name }), refresh: MEDIA_READS });
+  const removeFolder = (f: MediaFolder, evenIfUsed = false) =>
+    void act({ tool: 'media.folders.delete', input: { id: f.id, evenIfUsed }, done: () => t('money.media.folderDeleted', { name: f.name }), refresh: MEDIA_READS, onError: askFirst(() => removeFolder(f, true)) });
   const emptyTrash = () => void act({ tool: 'media.trash.empty', input: {}, done: (r) => t('money.media.purged', { count: r.purged }), refresh: MEDIA_READS, undoable: false });
   const download = (list: MediaFile[]) =>
     void (async () => {
@@ -714,6 +722,24 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
         }}
       />
       <MoveDialog ids={moving} from={path} onClose={() => setMoving(null)} onMoved={() => setSelected([])} />
+      <ConfirmDialog
+        open={inUse !== null}
+        title={t('money.media.inUse')}
+        description={t('money.media.inUseWhere')}
+        confirm={t('money.media.moveToTrash')}
+        keep={t('records.cancel')}
+        onConfirm={() => (inUse?.go(), setInUse(null))}
+        onClose={() => setInUse(null)}
+        testId="media-in-use"
+      >
+        <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto text-body text-text">
+          {(inUse?.places ?? []).map((place) => (
+            <li key={place} className="break-words">
+              {place}
+            </li>
+          ))}
+        </ul>
+      </ConfirmDialog>
       {making ? <AiImageDialog open folder={folder} onClose={() => setMaking(false)} /> : null}
       {open ? (
         <FileDetails

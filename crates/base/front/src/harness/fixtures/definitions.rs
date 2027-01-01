@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use madops_base_core::bearer::bearer_text;
 use madops_base_core::error::Error;
 use madops_base_core::tool::*;
 use madops_base_schema as z;
@@ -168,6 +169,7 @@ pub(super) fn build(v: &'static Value) -> Result<Tool, Error> {
                 tool: target,
                 restores_paused: undo.get("restoresPaused").map(|value| serde_json::from_value(value.clone())).transpose()?,
                 remade_as: undo.get("remadeAs").map(|value| serde_json::from_value(value.clone())).transpose()?,
+                leaves: undo.get("leaves").map(strings).unwrap_or_default(),
             }
         } else {
             UndoRule::None { none: text(&undo["none"]), leaves: strings(&undo["leaves"]) }
@@ -186,6 +188,7 @@ pub(super) fn build(v: &'static Value) -> Result<Tool, Error> {
         refuses_by_contract: v["refusesByContract"]["code"].as_str(),
         stands: v.get("stands").map(|s| (text(&s["kind"]), strings(&s["keeps"]))),
         on_events: strings(&v["onEvents"]),
+        when_paused: v.get("onEvents").map(|_| if v["whenPaused"] == "drop" { WhenPaused::Drop } else { WhenPaused::Hold }),
         ..Tool::default()
     };
     if let Some(r) = v.get("runsAs") {
@@ -200,5 +203,10 @@ pub(super) fn build(v: &'static Value) -> Result<Tool, Error> {
         tool.performs = Some(Arc::new(|input| vec![PerformedAction { tool: "fixture.remove".into(), input: input.clone() }]));
     }
     apply(&mut tool, v)?;
+    if let (Some(name), z::Def::Object { shape, .. }) = (v["token"]["value"].as_str(), &tool.input.0.def) {
+        for (_, field) in shape.iter().filter(|(key, _)| key == name) {
+            bearer_text(field.clone());
+        }
+    }
     Ok(tool)
 }

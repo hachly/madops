@@ -1,0 +1,105 @@
+[
+  {
+    "name": "id",
+    "type": "text",
+    "label": "Task ID"
+  },
+  {
+    "name": "title",
+    "type": "text",
+    "label": "Title"
+  },
+  {
+    "name": "description",
+    "type": "text",
+    "label": "Description"
+  },
+  {
+    "name": "dueAt",
+    "type": "date",
+    "label": "Due at"
+  },
+  {
+    "name": "priority",
+    "type": "text",
+    "label": "Priority"
+  },
+  {
+    "name": "done",
+    "type": "boolean",
+    "label": "Done"
+  },
+  {
+    "name": "completedAt",
+    "type": "date",
+    "label": "Completed at"
+  },
+  {
+    "name": "overdue",
+    "type": "boolean",
+    "label": "Overdue"
+  },
+  {
+    "name": "assigneeIds",
+    "type": "array",
+    "label": "Assignee IDs",
+    "spec": {
+      "type": "text"
+    }
+  },
+  {
+    "name": "recordIds",
+    "type": "array",
+    "label": "IDs of the Records it is about",
+    "spec": {
+      "type": "text"
+    }
+  },
+  {
+    "name": "projectId",
+    "type": "text",
+    "label": "Project ID"
+  },
+  {
+    "name": "parentId",
+    "type": "text",
+    "label": "Parent Task ID"
+  },
+  {
+    "name": "tags",
+    "type": "array",
+    "label": "Tags",
+    "spec": [
+      {
+        "name": "id",
+        "type": "text",
+        "label": "Tag ID"
+      },
+      {
+        "name": "name",
+        "type": "text",
+        "label": "Name"
+      },
+      {
+        "name": "color",
+        "type": "text",
+        "label": "Colour"
+      },
+      {
+        "name": "category",
+        "type": "text",
+        "label": "Category"
+      }
+    ]
+  },
+  {
+    "name": "fields",
+    "type": "collection",
+    "label": "Custom fields"
+  },
+  {
+    "name": "createdAt",
+    "type": "date",
+    "label": "Created at"
+  }
+]

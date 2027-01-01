@@ -127,21 +127,6 @@ pub enum Sender {
     SenderName(Obj),
 }
 
-impl Sender {
-    pub fn obj(&self) -> &Obj {
-        match self {
-            Sender::Number(obj) | Sender::SenderName(obj) => obj,
-        }
-    }
-
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Sender::Number(_) => "number",
-            Sender::SenderName(_) => "sender-name",
-        }
-    }
-}
-
 pub fn own_carrier_sender(sender: &Sender) -> bool {
     matches!(sender, Sender::Number(obj) if on_own_carrier(&obj.data))
 }

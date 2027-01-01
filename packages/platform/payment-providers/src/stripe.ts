@@ -1042,7 +1042,7 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
     },
     ...(options.tax
       ? {
-          async tax(o: { amountMicros: number; currency: string; address: TaxAddress | null; providerAccountId?: string | null }) {
+          async tax(o: { amountMicros: number; delivery?: boolean; currency: string; address: TaxAddress | null; providerAccountId?: string | null }) {
             if (o.address === null || o.amountMicros <= 0) return { amountMicros: 0, rateBps: 0 };
             const currency = o.currency.toUpperCase();
             const calculation = await request('POST', '/v1/tax/calculations', {
@@ -1050,12 +1050,17 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
               form: {
                 currency: currency.toLowerCase(),
                 line_items: [{ amount: toStripeAmount(o.amountMicros, currency), reference: 'plan', tax_behavior: 'exclusive' }],
+                ...(o.delivery ? { shipping_cost: { amount: toStripeAmount(o.amountMicros, currency), tax_behavior: 'exclusive', tax_code: 'txcd_92010001' } } : {}),
                 customer_details: {
                   address: { country: o.address.country, ...(o.address.region ? { state: o.address.region } : {}), ...(o.address.postalCode ? { postal_code: o.address.postalCode } : {}) },
                   address_source: 'billing',
                 },
               },
             });
+            if (o.delivery) {
+              const taxed = fromStripeAmount(rec(calculation['shipping_cost'])['amount_tax'], currency);
+              return { amountMicros: taxed, rateBps: Math.round((taxed * 10_000) / o.amountMicros), delivery: true };
+            }
             const amountMicros = fromStripeAmount(calculation['tax_amount_exclusive'], currency);
             let percent = 0;
             let stated = false;

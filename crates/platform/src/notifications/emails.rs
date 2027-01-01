@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use madops_base::shared::email_layout::{EmailBlock, EmailBrand, EmailFooter, EmailLink, LaidOutEmail, LayoutEmail, layout_email};
 use madops_base::shared::system_emails::{SystemEmailKind, SystemEmailOptions, SystemEmailText, render_system_email};
+use madops_base::shared::words::{counted, words};
 
 use crate::util::js_trim;
 
@@ -21,17 +22,21 @@ fn note(text: impl Into<String>) -> EmailBlock {
     EmailBlock::Note { text: text.into() }
 }
 
-pub fn email_confirm_email(look: &EmailBrand, link: &str, sign_in: &str) -> LaidOutEmail {
-    let subject = format!("Confirm your email for {}", look.name);
+fn said(language: &str, key: &str, look: &EmailBrand) -> String {
+    words(language, &format!("server.account.{key}"), &[("brand", &look.name)])
+}
+
+pub fn email_confirm_email(look: &EmailBrand, language: &str, link: &str, sign_in: &str) -> LaidOutEmail {
+    let subject = said(language, "confirmSubject", look);
     layout_email(&LayoutEmail {
         brand: look.clone(),
         preheader: Some(String::new()),
-        lang: None,
+        lang: Some(language.to_owned()),
         body: vec![
             EmailBlock::Heading { text: subject.clone() },
-            EmailBlock::Card { place: None, blocks: vec![EmailBlock::Field { label: "Your sign-in address".into(), value: shown_host(sign_in), url: Some(sign_in.to_owned()) }] },
-            button("Confirm your email", link),
-            note("If you did not sign up, ignore this email."),
+            EmailBlock::Card { place: None, blocks: vec![EmailBlock::Field { label: said(language, "signInAddress", look), value: shown_host(sign_in), url: Some(sign_in.to_owned()) }] },
+            button(said(language, "confirmAction", look), link),
+            note(said(language, "confirmNote", look)),
         ],
         subject,
         text: None,
@@ -39,14 +44,23 @@ pub fn email_confirm_email(look: &EmailBrand, link: &str, sign_in: &str) -> Laid
     })
 }
 
-pub fn signup_taken_email(look: &EmailBrand, sign_in: Option<&str>) -> LaidOutEmail {
-    let mut body = vec![text(format!("Someone tried to sign up for {} with this email.", look.name))];
+pub fn confirm_by_password_email(look: &EmailBrand, language: &str, link: &str) -> LaidOutEmail {
+    plain(
+        look,
+        language,
+        said(language, "confirmSubject", look),
+        vec![text(said(language, "confirmByPassword", look)), button(SystemEmailKind::PasswordReset.action(language), link), note(said(language, "confirmNote", look))],
+    )
+}
+
+pub fn signup_taken_email(look: &EmailBrand, language: &str, sign_in: Option<&str>) -> LaidOutEmail {
+    let mut body = vec![text(said(language, "taken", look))];
     match sign_in {
-        None => body.push(text("Use the address you normally sign in at, or ask whoever invited you for it.")),
-        Some(link) => body.push(button("Sign in to your Account", link)),
+        None => body.push(text(said(language, "takenNoLink", look))),
+        Some(link) => body.push(button(said(language, "takenAction", look), link)),
     }
-    body.push(note("If it was not you, ignore this email."));
-    plain(look, format!("You already have a {} Account", look.name), body)
+    body.push(note(said(language, "takenNote", look)));
+    plain(look, language, said(language, "takenSubject", look), body)
 }
 
 pub fn shown_host(link: &str) -> String {
@@ -63,47 +77,58 @@ pub fn signup_notify_email(look: &EmailBrand, business: &str, owner: (&str, &str
     if let Some(link) = operator {
         body.push(button("Open Operator", link));
     }
-    plain(look, format!("New sign-up: {business}"), body)
+    plain(look, "en", format!("New sign-up: {business}"), body)
 }
 
-fn plain(look: &EmailBrand, subject: String, body: Vec<EmailBlock>) -> LaidOutEmail {
+fn plain(look: &EmailBrand, language: &str, subject: String, body: Vec<EmailBlock>) -> LaidOutEmail {
     let body = std::iter::once(EmailBlock::Heading { text: subject.clone() }).chain(body).collect();
-    layout_email(&LayoutEmail { brand: look.clone(), subject, preheader: None, lang: None, body, text: None, footer: EmailFooter::default() })
+    layout_email(&LayoutEmail { brand: look.clone(), subject, preheader: None, lang: Some(language.to_owned()), body, text: None, footer: EmailFooter::default() })
 }
 
-pub fn invitation_email(look: &EmailBrand, place: Option<&str>, role: Option<&str>, inviter: Option<&str>, link: &str) -> LaidOutEmail {
-    let subject = match inviter {
-        Some(who) => format!("{who} invited you to {}", place.unwrap_or(&look.name)),
-        None => format!("You are invited to {}", place.unwrap_or(&look.name)),
-    };
-    let rows = role.map(|role| ("Role".to_owned(), role.to_owned())).into_iter().chain(std::iter::once(("Accept within".to_owned(), "7 days".to_owned()))).collect();
-    plain(look, subject, vec![EmailBlock::Rows { rows }, button(SystemEmailKind::Invitation.action(), link)])
+pub fn invitation_email(look: &EmailBrand, language: &str, place: Option<&str>, role: Option<&str>, inviter: Option<&str>, within: &str, link: &str) -> LaidOutEmail {
+    let subject = words(
+        language,
+        if inviter.is_some() { "server.account.invitedBy" } else { "server.account.invited" },
+        &[("inviter", inviter.unwrap_or_default()), ("place", place.unwrap_or(&look.name))],
+    );
+    let within = (said(language, "acceptWithin", look), within.to_owned());
+    let rows = role.map(|role| (said(language, "role", look), role.to_owned())).into_iter().chain(std::iter::once(within)).collect();
+    plain(look, language, subject, vec![EmailBlock::Rows { rows }, button(SystemEmailKind::Invitation.action(language), link)])
 }
 
-pub fn password_reset_email(look: &EmailBrand, link: &str) -> LaidOutEmail {
+pub fn handover_email(look: &EmailBrand, language: &str, business: &str, from: &str, asked: bool, link: &str) -> LaidOutEmail {
+    let subject = words(language, if asked { "server.account.handoverAsked" } else { "server.account.handover" }, &[("business", business), ("from", from)]);
+    let rows = vec![(said(language, "handoverGet", look), said(language, "handoverAll", look)), (said(language, "acceptWithin", look), said(language, "handoverDays", look))];
+    plain(look, language, subject, vec![EmailBlock::Rows { rows }, button(said(language, "handoverAction", look), link)])
+}
+
+pub fn handover_ended_email(look: &EmailBrand, language: &str, business: &str, from: &str) -> LaidOutEmail {
+    plain(look, language, words(language, "server.account.handoverEnded", &[("business", business), ("from", from)]), vec![text(said(language, "handoverEndedNote", look))])
+}
+
+pub fn password_reset_email(look: &EmailBrand, language: &str, link: &str) -> LaidOutEmail {
     plain(
         look,
-        format!("Reset your {} password", look.name),
-        vec![text("Choose a new password within an hour."), button(SystemEmailKind::PasswordReset.action(), link), note("If you did not ask for this, ignore this email.")],
+        language,
+        said(language, "resetSubject", look),
+        vec![text(said(language, "reset", look)), button(SystemEmailKind::PasswordReset.action(language), link), note(said(language, "resetNote", look))],
     )
 }
 
-pub fn sign_in_paused_email(look: &EmailBrand, minutes: &str, link: &str) -> LaidOutEmail {
+pub fn sign_in_paused_email(look: &EmailBrand, language: &str, minutes: u64, link: &str) -> LaidOutEmail {
     plain(
         look,
-        format!("Sign-in to {} is paused", look.name),
-        vec![
-            text(format!("After many wrong passwords, sign-in is paused for {minutes} minutes. If it was not you, choose a new password within an hour.")),
-            button(SystemEmailKind::SignInPaused.action(), link),
-        ],
+        language,
+        said(language, "pausedSubject", look),
+        vec![text(counted(language, "server.account.paused", minutes, &[])), button(SystemEmailKind::SignInPaused.action(language), link)],
     )
 }
 
-pub fn worded_sign_in_email(look: &EmailBrand, kind: SystemEmailKind, subject: &str, body: &str, values: &HashMap<String, String>) -> LaidOutEmail {
+pub fn worded_sign_in_email(look: &EmailBrand, language: &str, kind: SystemEmailKind, subject: &str, body: &str, values: &HashMap<String, String>) -> LaidOutEmail {
     render_system_email(
         &SystemEmailText { subject: String::new(), body: body.to_owned() },
         values,
-        &SystemEmailOptions { kind: Some(kind), brand: Some(look.clone()), lang: None, subject: Some(subject.to_owned()) },
+        &SystemEmailOptions { kind: Some(kind), brand: Some(look.clone()), lang: Some(language.to_owned()), subject: Some(subject.to_owned()) },
     )
 }
 
@@ -150,6 +175,7 @@ pub struct NoticeMail<'a> {
     pub lang: &'a str,
     pub rows: &'a [Row],
     pub card: &'a [EmailBlock],
+    pub blocks: &'a [EmailBlock],
     pub place: Option<&'a str>,
     pub action: Option<(&'a str, &'a str)>,
     pub settings: Option<&'a str>,
@@ -157,8 +183,9 @@ pub struct NoticeMail<'a> {
 }
 
 pub fn notification_email(look: &EmailBrand, notice: &NoticeMail<'_>) -> LaidOutEmail {
-    let mut body = vec![EmailBlock::Heading { text: notice.title.to_owned() }];
-    if !js_trim(notice.body).is_empty() {
+    let described = !notice.blocks.is_empty();
+    let mut body = if described { notice.blocks.to_vec() } else { vec![EmailBlock::Heading { text: notice.title.to_owned() }] };
+    if !described && !js_trim(notice.body).is_empty() {
         body.push(text(notice.body));
     }
     let mut details: Vec<EmailBlock> = notice.card.iter().filter(|b| b.is_card_detail()).cloned().collect();
@@ -170,10 +197,16 @@ pub fn notification_email(look: &EmailBrand, notice: &NoticeMail<'_>) -> LaidOut
         body.push(EmailBlock::Card { place: notice.place.map(str::to_owned), blocks: details });
     }
     if let Some((label, url)) = notice.action {
+        for block in &mut body {
+            if let EmailBlock::File { url: opens, .. } = block {
+                *opens = Some(url.to_owned());
+            }
+        }
         body.push(button(label, url));
     }
     let lead = js_trim(notice.body).split('\n').map(js_trim).find(|l| !l.is_empty()).unwrap_or("");
     let preheader = match (notice.place, lead.is_empty()) {
+        _ if described => lead.to_owned(),
         (Some(place), true) => format!("In {place}"),
         (Some(place), false) => format!("In {place}: {lead}"),
         (None, _) => lead.to_owned(),
@@ -187,23 +220,23 @@ pub fn notification_email(look: &EmailBrand, notice: &NoticeMail<'_>) -> LaidOut
         text: None,
         footer: EmailFooter {
             from: notice.place.filter(|_| !carded).map(|place| vec![place.to_owned()]),
-            links: notice.settings.filter(|_| notice.chosen).map(|url| vec![EmailLink { label: "Notification settings".into(), url: url.to_owned() }]),
+            links: notice.settings.filter(|_| notice.chosen).map(|url| vec![EmailLink { label: words(notice.lang, "server.email.notificationSettings", &[]), url: url.to_owned() }]),
             ..EmailFooter::default()
         },
     })
 }
 
-pub fn account_email(look: &EmailBrand, subject: &str, body_text: &str, _purpose: &str, unsubscribe: Option<&str>, action: Option<(&str, &str)>) -> LaidOutEmail {
+pub fn account_email(look: &EmailBrand, language: &str, subject: &str, body_text: &str, unsubscribe: Option<&str>, action: Option<(&str, &str)>) -> LaidOutEmail {
     layout_email(&LayoutEmail {
         brand: look.clone(),
         subject: subject.to_owned(),
         preheader: None,
-        lang: None,
+        lang: Some(language.to_owned()),
         body: std::iter::once(text(body_text)).chain(action.map(|(label, url)| button(label, url))).collect(),
         text: Some(match action {
             Some((label, url)) => format!("{}\n\n{label}: {url}", js_trim(body_text)),
             None => body_text.to_owned(),
         }),
-        footer: EmailFooter { links: unsubscribe.map(|url| vec![EmailLink { label: "Unsubscribe".into(), url: url.to_owned() }]), ..EmailFooter::default() },
+        footer: EmailFooter { links: unsubscribe.map(|url| vec![EmailLink { label: words(language, "server.email.unsubscribe", &[]), url: url.to_owned() }]), ..EmailFooter::default() },
     })
 }

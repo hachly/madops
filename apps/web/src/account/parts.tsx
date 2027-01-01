@@ -2,25 +2,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, Mono, Notice, Skeleton } from '@mados/ui';
+import { Button, Dialog, DialogContent, Icon, Mono, Notice, Skeleton } from '@mados/ui';
 import { useNavigate } from '@tanstack/react-router';
+import { LoaderCircle } from 'lucide-react';
 import { useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
-import { ToolCallError } from '../api/tools.ts';
+import type { ToolOutput } from '../api/tools.generated.ts';
+import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { addMicros } from '../i18n/format.ts';
 import { ReadError } from '../settings/access.tsx';
+
+export { errorOf } from '../api/tools.ts';
 
 export interface Money {
   amountMicros: number;
   currency: string;
 }
 
-export const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
-
 export function Amount({ value, className }: { value: Money | null | undefined; className?: string }) {
   const { format } = useApp();
   if (!value) return <Mono className={className}>—</Mono>;
   return <Mono className={className}>{format.micros(value.amountMicros, value.currency)}</Mono>;
+}
+
+type PlanTerms = Pick<ToolOutput<'client-plans.list'>['plans'][number], 'price' | 'interval' | 'perSeat' | 'setupFee' | 'trialDays'>;
+
+export function PlanStart({ plan, trialUsed = false }: { plan: PlanTerms | undefined; trialUsed?: boolean }) {
+  const { t, format } = useApp();
+  if (!plan) return null;
+  const money = (value: Money) => format.micros(value.amountMicros, value.currency);
+  const price = `${money(plan.price)}/${t(`agency.plans.per.${plan.interval}`)}`;
+  const seat = plan.perSeat ? t('agency.plans.perSeatText') : null;
+  const fee = plan.setupFee?.amountMicros ? t('agency.plans.setupFeeText', { amount: money(plan.setupFee) }) : null;
+  const trial = plan.trialDays === 0 ? null : trialUsed ? t('agency.plans.noTrial') : t('account.billing.choose.trialDays', { days: format.number(plan.trialDays) });
+  const said = [[price, seat, fee].filter(Boolean).join(' '), trial].filter(Boolean).join(' · ');
+  return <p className="pt-1 text-small text-text-secondary" data-testid="plan-start">{said}</p>;
 }
 
 export function sumByCurrency(amounts: readonly Money[]): Money[] {
@@ -96,7 +112,8 @@ export function FormDialog({ open, onClose, title, description, submit, onSubmit
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
             </Button>
-            <Button variant={tone === 'danger' ? 'danger' : 'primary'} type="submit" disabled={disabled || busy} data-testid={`${testId}-submit`}>
+            <Button variant={tone === 'danger' ? 'danger' : 'primary'} type="submit" disabled={disabled || busy} aria-busy={busy || undefined} data-testid={`${testId}-submit`}>
+              {busy ? <Icon icon={LoaderCircle} size="sm" className="animate-spin" /> : null}
               {submit}
             </Button>
           </div>

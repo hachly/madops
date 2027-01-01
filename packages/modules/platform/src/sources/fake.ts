@@ -10,19 +10,21 @@ import {
   type ImportSource,
   type ImportSources,
   type SourceAppointment,
-  type SourceBusiness,
   type SourceCalendar,
+  type SourceCall,
   type SourceCompany,
   type SourceContact,
   type SourceCredential,
   type SourceCustomValue,
   type SourceField,
   type SourceKind,
+  type SourceMessage,
   type SourceName,
   type SourceNote,
   type SourceObject,
   type SourceOpportunity,
   type SourcePipeline,
+  type SourceRecording,
   type SourceTask,
   type SourceUser,
 } from './port.ts';
@@ -42,23 +44,24 @@ export interface FakeBusiness {
   appointments: SourceAppointment[];
   notes: SourceNote[];
   tasks: SourceTask[];
+  messages: SourceMessage[];
+  calls: SourceCall[];
+  recordings: SourceRecording[];
 }
 
 export type FakeBusinessInput = Pick<FakeBusiness, 'id' | 'name'> & Partial<Omit<FakeBusiness, 'id' | 'name'>>;
-
-export type FakeAccess = { token: string } | { parentToken: string; parentId: string };
 
 export interface FakeImportSources {
   readonly sources: ImportSources;
   pageSize: number;
   readonly requests: { source: SourceName; what: 'connect' | 'setup' | SourceKind; cursor: string | null }[];
-  addBusiness(source: SourceName, business: FakeBusinessInput, access: FakeAccess): FakeBusiness;
+  addBusiness(source: SourceName, business: FakeBusinessInput, access: { token: string }): FakeBusiness;
   business(source: SourceName, id: string): FakeBusiness | undefined;
   revoke(source: SourceName, token: string): void;
   unavailableNext(source: SourceName, times?: number, retryAfterMs?: number): void;
 }
 
-const WITHOUT: Readonly<Partial<Record<SourceName, readonly SourceKind[]>>> = { hubspot: ['appointment'] };
+const WITHOUT: Readonly<Partial<Record<SourceName, readonly SourceKind[]>>> = { hubspot: ['appointment', 'message', 'call', 'recording'] };
 const kindsOf = (source: SourceName): SourceKind[] => SOURCE_KINDS.filter((kind) => !(WITHOUT[source] ?? []).includes(kind));
 
 const LISTS: Readonly<Record<SourceKind, keyof FakeBusiness>> = {
@@ -68,11 +71,14 @@ const LISTS: Readonly<Record<SourceKind, keyof FakeBusiness>> = {
   appointment: 'appointments',
   note: 'notes',
   task: 'tasks',
+  message: 'messages',
+  call: 'calls',
+  recording: 'recordings',
 };
 
 export function fakeImportSources(): FakeImportSources {
   const businesses = new Map<string, FakeBusiness>();
-  const keys = new Map<string, { businessIds: string[]; parentId: string | null }>();
+  const keys = new Map<string, string>();
   const revoked = new Set<string>();
   const failing = new Map<SourceName, { times: number; retryAfterMs: number }>();
   const requests: FakeImportSources['requests'] = [];
@@ -88,10 +94,8 @@ export function fakeImportSources(): FakeImportSources {
   }
 
   function read(source: SourceName, credential: SourceCredential): FakeBusiness {
-    const key = keys.get(at(source, credential.token));
-    if (!key || revoked.has(at(source, credential.token))) throw new SourceRefusal('The source does not accept this key.');
-    const id = key.businessIds.length === 1 && key.parentId === null ? key.businessIds[0] : credential.businessId;
-    if (id === undefined || !key.businessIds.includes(id)) throw new SourceRefusal('This key does not reach that business.');
+    const id = keys.get(at(source, credential.token));
+    if (id === undefined || revoked.has(at(source, credential.token))) throw new SourceRefusal('The source does not accept this key.');
     const business = businesses.get(at(source, id));
     if (!business) throw new SourceRefusal('This key does not reach that business.');
     return business;
@@ -105,18 +109,6 @@ export function fakeImportSources(): FakeImportSources {
           ask(name, 'connect', null);
         } catch (error) {
           return Promise.reject(error instanceof Error ? error : new Error(String(error)));
-        }
-        const key = keys.get(at(name, credential.token));
-        if (!key || revoked.has(at(name, credential.token))) return Promise.resolve({ ok: false as const, reason: 'The source does not accept this key.' });
-        if (key.parentId !== null) {
-          if (credential.parentId !== undefined && credential.parentId !== key.parentId) return Promise.resolve({ ok: false as const, reason: 'This key does not belong to that parent account.' });
-          if (credential.businessId === undefined) {
-            const choose = key.businessIds.flatMap((id): SourceBusiness[] => {
-              const b = businesses.get(at(name, id));
-              return b ? [{ id: b.id, name: b.name }] : [];
-            });
-            return Promise.resolve({ ok: true as const, choose });
-          }
         }
         try {
           const b = read(name, credential);
@@ -183,15 +175,13 @@ export function fakeImportSources(): FakeImportSources {
         appointments: [],
         notes: [],
         tasks: [],
+        messages: [],
+        calls: [],
+        recordings: [],
         ...input,
       };
       businesses.set(at(source, business.id), business);
-      if ('token' in access) keys.set(at(source, access.token), { businessIds: [business.id], parentId: null });
-      else {
-        const parent = keys.get(at(source, access.parentToken)) ?? { businessIds: [], parentId: access.parentId };
-        if (!parent.businessIds.includes(business.id)) parent.businessIds.push(business.id);
-        keys.set(at(source, access.parentToken), parent);
-      }
+      keys.set(at(source, access.token), business.id);
       return business;
     },
     business: (source, id) => businesses.get(at(source, id)),

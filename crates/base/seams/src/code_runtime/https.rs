@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::task::Poll;
+use std::time::Duration;
 
 use axum::body::Body;
 use futures::{FutureExt, StreamExt};
@@ -17,9 +19,12 @@ use madops_base_core::error::Error;
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 use url::Url;
 
 use super::{CONNECTION_HEADERS, NetworkIssue, NetworkRequest, NetworkResponse, ReachError, ReachFailure, bare, fetch_headers, host_of};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn failed(error: impl ToString) -> ReachFailure {
     NetworkIssue::new("Error", error.to_string()).into()
@@ -45,6 +50,25 @@ fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
+async fn open(tls: &TlsConnector, name: ServerName<'static>, socket: SocketAddr) -> Result<TlsStream<TcpStream>, NetworkIssue> {
+    let opening = async { tls.connect(name, TcpStream::connect(socket).await?).await };
+    let error = match tokio::time::timeout(CONNECT_TIMEOUT, opening).await {
+        Ok(Ok(secure)) => return Ok(secure),
+        Ok(Err(error)) => error,
+        Err(_) => ErrorKind::TimedOut.into(),
+    };
+    let (code, why) = match error.kind() {
+        ErrorKind::ConnectionRefused => ("ECONNREFUSED", String::new()),
+        ErrorKind::HostUnreachable => ("EHOSTUNREACH", String::new()),
+        ErrorKind::NetworkUnreachable => ("ENETUNREACH", String::new()),
+        ErrorKind::TimedOut => ("ETIMEDOUT", String::new()),
+        _ => ("EPROTO", format!(": {error}")),
+    };
+    let mut issue = NetworkIssue::new("Error", format!("connect {code} {socket}{why}"));
+    issue.code = Some(code.to_owned());
+    Err(issue)
+}
+
 async fn send(tls: &TlsConnector, address: &str, request: NetworkRequest) -> Result<NetworkResponse, ReachFailure> {
     let ip = address.parse::<IpAddr>().map_err(failed)?;
     let url = Url::parse(&request.url).map_err(failed)?;
@@ -68,20 +92,7 @@ async fn send(tls: &TlsConnector, address: &str, request: NetworkRequest) -> Res
         builder = builder.header("content-length", request.body.as_ref().map_or(0, Vec::len));
     }
     let outgoing = builder.body(Body::from(request.body.unwrap_or_default())).map_err(failed)?;
-    let socket = SocketAddr::new(ip, url.port().unwrap_or(443));
-    let tcp = TcpStream::connect(socket).await.map_err(|e| {
-        let code = match e.kind() {
-            std::io::ErrorKind::ConnectionRefused => "ECONNREFUSED",
-            std::io::ErrorKind::HostUnreachable => "EHOSTUNREACH",
-            std::io::ErrorKind::NetworkUnreachable => "ENETUNREACH",
-            std::io::ErrorKind::TimedOut => "ETIMEDOUT",
-            _ => return failed(e),
-        };
-        let mut issue = NetworkIssue::new("Error", format!("connect {code} {socket}"));
-        issue.code = Some(code.to_owned());
-        issue.into()
-    })?;
-    let secure = tls.connect(name, tcp).await.map_err(failed)?;
+    let secure = open(tls, name, SocketAddr::new(ip, url.port().unwrap_or(443))).await?;
     let (mut sender, connection) = http1::handshake(TokioIo::new(secure)).await.map_err(failed)?;
     let mut connection = Box::pin(connection.fuse());
     let mut response = std::pin::pin!(sender.send_request(outgoing));

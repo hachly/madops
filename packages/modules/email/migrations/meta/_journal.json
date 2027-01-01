@@ -302,6 +302,48 @@
       "when": 1798600201500,
       "tag": "0043_cloud_setup",
       "breakpoints": false
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798600802200,
+      "tag": "0044_mailbox_left_out",
+      "breakpoints": false
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798600802300,
+      "tag": "0045_cloud_email_detail",
+      "breakpoints": false
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1799308100000,
+      "tag": "0046_wallet_stop_reasons",
+      "breakpoints": false
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1799500000100,
+      "tag": "0047_mailboxes_of_people_who_left",
+      "breakpoints": false
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1799600200000,
+      "tag": "0048_sending_domains_checked_again",
+      "breakpoints": false
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1799700500000,
+      "tag": "0049_erase_rules",
+      "breakpoints": false
     }
   ]
 }

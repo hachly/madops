@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new column and function, which the release before neither writes nor reads
-
 ALTER TABLE approvals ADD COLUMN named_sub_accounts uuid[] NOT NULL DEFAULT '{}'::uuid[];
 
 CREATE FUNCTION approvals_named_guard() RETURNS trigger

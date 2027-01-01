@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the function keeps its signature and settings, and the release before runs the look it raises as before
-
 CREATE OR REPLACE FUNCTION payments.raise_charge_looks_due(p_limit integer) RETURNS integer
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp

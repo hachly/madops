@@ -10,6 +10,7 @@ use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
 use madops_base::front::hosts::{BrandHostsSeam, PageHosts};
 use madops_base::front::start::url_host;
+use madops_base::identity::APP_HOST_ORDER;
 use madops_base::seams::declared::brands::{Brands, SystemSender};
 use madops_base::seams::networks::{ConfirmationAsk, SignInConfirmation, SignInRecipient};
 use madops_base::shared::domain_name::UNSET_NEUTRAL_DOMAIN;
@@ -22,12 +23,17 @@ use crate::deps::{migrator, neutral_domain};
 use crate::hosts::HostsWorker;
 use crate::store::{neutral_host_for, system_sender};
 
-const APP_HOSTS: &str = "b.id, b.name, s.neutral_host AS neutral,
+fn app_hosts() -> String {
+    format!(
+        "b.id, b.name, s.neutral_host AS neutral,
               (SELECT d.host FROM brand_serving_domains d WHERE d.account_id = b.account_id AND d.brand_id = b.id AND d.purpose = 'app' AND d.status = 'verified' AND d.removed_at IS NULL LIMIT 1) AS app,
               (SELECT h.host FROM identity.hosts h WHERE h.account_id = b.account_id AND h.brand_id = b.id AND h.kind = 'app' AND h.removed_at IS NULL
                   AND EXISTS (SELECT 1 FROM identity.host_brand(h.host))
-                ORDER BY (h.host IS NOT DISTINCT FROM s.neutral_host), h.host
-                LIMIT 1) AS live";
+                ORDER BY EXISTS (SELECT 1 FROM brand_serving_domains d WHERE d.account_id = h.account_id AND d.brand_id = h.brand_id AND d.host = h.host
+                    AND d.purpose = 'app' AND d.status = 'verified' AND d.removed_at IS NULL) DESC, {APP_HOST_ORDER}
+                LIMIT 1) AS live"
+    )
+}
 
 fn app_host_of(neutral_domain: &str, brand: &Row) -> String {
     brand.str("live").or_else(|| brand.str("app")).or_else(|| brand.str("neutral")).unwrap_or_else(|| neutral_host_for(neutral_domain, &brand.string("id"), &brand.string("name")))
@@ -63,7 +69,6 @@ impl LinkHost for BrandLinkHost {
         match self.find(place).await {
             Ok(host) => host,
             Err(error) => {
-                // The runtime guard returns the error to the caller before a fallback host can be used.
                 let error = madops_base::money::refuse(error).await;
                 madops_base::front::log::report_error("brands.link-host", &error.to_string());
                 None
@@ -74,12 +79,13 @@ impl LinkHost for BrandLinkHost {
 
 async fn app_host(m: &Db, neutral_domain: &str, account_id: &str, sub_account_id: Option<&str>, live_only: bool) -> Result<Option<String>, Error> {
     let sql = format!(
-        "SELECT {APP_HOSTS}
+        "SELECT {}
          FROM public.brands b
          LEFT JOIN brand_settings s ON s.account_id = b.account_id AND s.brand_id = b.id AND s.deleted_at IS NULL
         WHERE b.account_id = $1
           AND CASE WHEN $2::uuid IS NOT NULL THEN b.id = (SELECT sa.brand_id FROM public.sub_accounts sa WHERE sa.id = $2 AND sa.account_id = $1)
-                   ELSE b.is_default END"
+                   ELSE b.is_default END",
+        app_hosts()
     );
     let Some(brand) = m.query_opt(&sql, &[Param::from(account_id), Param::from(sub_account_id)]).await? else { return Ok(None) };
     Ok(if live_only { brand.str("live") } else { Some(app_host_of(neutral_domain, &brand)) })
@@ -87,11 +93,12 @@ async fn app_host(m: &Db, neutral_domain: &str, account_id: &str, sub_account_id
 
 pub async fn link_domain_app_host(platform: &Platform, host: &str) -> Result<Option<String>, Error> {
     let sql = format!(
-        "SELECT {APP_HOSTS}
+        "SELECT {}
          FROM brand_serving_domains l
          JOIN public.brands b ON b.account_id = l.account_id AND b.id = l.brand_id
          LEFT JOIN brand_settings s ON s.account_id = b.account_id AND s.brand_id = b.id AND s.deleted_at IS NULL
-        WHERE l.host = $1 AND l.purpose = 'links' AND l.status = 'verified' AND l.removed_at IS NULL"
+        WHERE l.host = $1 AND l.purpose = 'links' AND l.status = 'verified' AND l.removed_at IS NULL",
+        app_hosts()
     );
     let m = migrator(platform).await?;
     let found = m.query_opt(&sql, &[Param::from(host)]).await?;

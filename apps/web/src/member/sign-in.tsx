@@ -3,36 +3,108 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { BrandMark, Button, Card, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
-import { useSearch } from '@tanstack/react-router';
+import { useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { devSignInAvailable } from '../api/dev-sign-in.ts';
 import { devMemberSignIn, type MemberSession } from '../api/member-session.ts';
 import { signInInfo, startSignIn } from '../api/oidc.ts';
-import { ToolCallError } from '../api/tools.ts';
+import { ToolCallError, errorOf } from '../api/tools.ts';
 import { visitorClient } from '../api/visitor.ts';
 import { useApp } from '../app-context.tsx';
+import { PaidNotice, type Bought } from '../money/payments/paid-notice.tsx';
+
+const client = visitorClient(null, undefined, true);
+
+interface PortalLook {
+  name: string;
+  logoUrl: string | null;
+  open: boolean;
+}
+
+export function usePortalLook(): PortalLook | null {
+  const { brand } = useApp();
+  const { slug } = useParams({ from: '/portal/$slug' });
+  const [look, setLook] = useState<PortalLook | null>(null);
+  useEffect(() => {
+    let live = true;
+    client
+      .call('memberships.portal.name.get', { portal: slug })
+      .then((portal) => live && setLook(portal))
+      .catch(() => live && setLook({ name: brand.name, logoUrl: null, open: true }));
+    return () => {
+      live = false;
+    };
+  }, [slug, brand.name]);
+  return look;
+}
+
+export function PortalMark({ name, logoUrl }: Pick<PortalLook, 'name' | 'logoUrl'>) {
+  const { brand } = useApp();
+  return (
+    <>
+      <BrandMark name={name} {...(logoUrl ? { logoUrl } : name === brand.name ? { logoUrl: brand.logoUrl, darkLogoUrl: brand.darkLogoUrl } : {})} />
+      <span className="truncate text-product-name text-text">{name}</span>
+    </>
+  );
+}
 
 function Frame({ children }: { children: ReactNode }) {
-  const { t, brand } = useApp();
-  const title = t('member.signIn.title', { name: brand.name });
+  const { t } = useApp();
+  const look = usePortalLook();
+  const title = look === null ? null : t(look.open ? 'member.signIn.title' : 'member.signIn.closed', { name: look.name });
   useEffect(() => {
-    document.title = title;
+    if (title !== null) document.title = title;
   }, [title]);
   return (
     <div className="flex min-h-dvh flex-col items-center bg-bg px-4 py-10 text-text md:py-20" data-testid="member-sign-in">
       <div className="flex w-full max-w-100 flex-col gap-4">
-        <div className="flex items-center gap-2" data-testid="member-sign-in-brand">
-          <BrandMark name={brand.name} logoUrl={brand.logoUrl} darkLogoUrl={brand.darkLogoUrl} />
-          <span className="text-product-name text-text">{brand.name}</span>
-        </div>
-        <h1 className="text-title-md text-text">{title}</h1>
-        {children}
+        {look === null || title === null ? (
+          <Skeleton className="h-8 w-1/2" />
+        ) : (
+          <>
+            <div className="flex items-center gap-2" data-testid="member-sign-in-brand">
+              <PortalMark {...look} />
+            </div>
+            <h1 className="text-title-md text-text">{title}</h1>
+          </>
+        )}
+        {look?.open === false ? <p className="text-body text-text-secondary" data-testid="member-portal-closed">{t('member.signIn.closedDescription')}</p> : children}
       </div>
     </div>
   );
 }
 
 type LinkPage = 'join' | 'reset' | 'sign-in';
+
+const OPENS: Record<string, string> = { course: 'courses', community: 'communities', page: 'pages' };
+
+const welcomed = (slug: string, checkoutId: string) => client.call('memberships.checkout.welcome', { portal: slug, checkoutId }).catch(() => null);
+
+function useBought(slug: string, checkoutId: string | null): Bought | null | undefined {
+  const [read, setRead] = useState<Bought | null | undefined>(checkoutId === null ? null : undefined);
+  useEffect(() => {
+    if (checkoutId === null) return;
+    let live = true;
+    void welcomed(slug, checkoutId).then((found) => live && setRead(found?.bought ?? null));
+    return () => {
+      live = false;
+    };
+  }, [slug, checkoutId]);
+  return read;
+}
+
+export async function afterPaying(slug: string, checkoutId: string): Promise<{ next: string | null; page: string; bought: Bought | null }> {
+  const signIn = `sign-in?${new URLSearchParams({ paid: checkoutId }).toString()}`;
+  let bought: Bought | null = null;
+  for (let tries = 0; tries < 20; tries += 1) {
+    const found = await welcomed(slug, checkoutId);
+    const next = found?.opens ? `/portal/${slug}/${OPENS[found.opens.kind] ?? ''}/${found.opens.id}` : null;
+    bought = found?.bought ?? bought;
+    if (found?.ready) return { next, bought, page: found.choosesPassword ? `join?${new URLSearchParams({ link: checkoutId, paid: checkoutId }).toString()}` : signIn };
+    await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+  }
+  return { next: null, bought, page: signIn };
+}
 
 export function isSignInPage(path: string): boolean {
   const page = path.split('/')[0] ?? '';
@@ -50,13 +122,14 @@ export function MemberSignIn({ slug, onSignedIn }: { slug: string; onSignedIn: (
   const search: Record<string, unknown> = useSearch({ strict: false });
   const authRequest = typeof search['authRequest'] === 'string' ? search['authRequest'] : null;
   const link = typeof search['link'] === 'string' ? search['link'] : null;
+  const checkoutId = typeof search['paid'] === 'string' ? search['paid'] : null;
   const { page } = pageOf(slug);
   const linkPage: LinkPage | null = link === null ? null : page === 'join' || page === 'reset' ? page : 'sign-in';
-  if (authRequest === null) return <StartPortalSignIn slug={slug} linkPage={linkPage} link={link} onSignedIn={onSignedIn} />;
-  return <PortalSignIn slug={slug} authRequest={authRequest} linkPage={linkPage} link={link} />;
+  if (authRequest === null) return <StartPortalSignIn slug={slug} linkPage={linkPage} link={link} checkoutId={checkoutId} onSignedIn={onSignedIn} />;
+  return <PortalSignIn slug={slug} authRequest={authRequest} linkPage={linkPage} link={link} checkoutId={checkoutId} />;
 }
 
-function StartPortalSignIn({ slug, linkPage, link, onSignedIn }: { slug: string; linkPage: LinkPage | null; link: string | null; onSignedIn: (session: MemberSession) => void }) {
+function StartPortalSignIn({ slug, linkPage, link, checkoutId, onSignedIn }: { slug: string; linkPage: LinkPage | null; link: string | null; checkoutId: string | null; onSignedIn: (session: MemberSession) => void }) {
   const { t } = useApp();
   const [problem, setProblem] = useState<'unavailable' | 'failed' | 'dev' | null>(null);
   useEffect(() => {
@@ -68,7 +141,10 @@ function StartPortalSignIn({ slug, linkPage, link, onSignedIn }: { slug: string;
       .then(async (info) => {
         if (!live) return;
         if (info === null) setProblem(devSignInAvailable ? 'dev' : 'unavailable');
-        else await startSignIn(info, next, { slug, page });
+        else {
+          const to = checkoutId === null ? { next, page } : await afterPaying(slug, checkoutId);
+          if (live) await startSignIn(info, to.next, { slug, page: to.page });
+        }
       })
       .catch(() => {
         if (live) setProblem('failed');
@@ -76,14 +152,14 @@ function StartPortalSignIn({ slug, linkPage, link, onSignedIn }: { slug: string;
     return () => {
       live = false;
     };
-  }, [slug, linkPage, link]);
+  }, [slug, linkPage, link, checkoutId]);
   if (problem === 'dev') return <DevMemberSignIn onSignedIn={onSignedIn} />;
   return (
     <Frame>
       {problem === null ? (
         <div className="flex flex-col gap-3" aria-busy="true" data-testid="member-sign-in-starting">
           <p className="text-body text-text-secondary" role="status">
-            {t('signIn.starting')}
+            {t(checkoutId === null ? 'signIn.starting' : 'member.signIn.gettingReady')}
           </p>
           <Skeleton className="w-1/2" />
         </div>
@@ -94,7 +170,7 @@ function StartPortalSignIn({ slug, linkPage, link, onSignedIn }: { slug: string;
   );
 }
 
-function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; authRequest: string; linkPage: LinkPage | null; link: string | null }) {
+function PortalSignIn({ slug, authRequest, linkPage, link, checkoutId }: { slug: string; authRequest: string; linkPage: LinkPage | null; link: string | null; checkoutId: string | null }) {
   const { t } = useApp();
   const id = useId();
   const [email, setEmail] = useState('');
@@ -102,37 +178,46 @@ function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; aut
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<'sign-in' | 'reset' | null>(null);
-  const [linkSpent, setLinkSpent] = useState(false);
+  const [checking, setChecking] = useState(link !== null);
+  const [choosing, setChoosing] = useState(false);
+  const [sells, setSells] = useState(false);
   const tried = useRef(false);
-  const choosing = link !== null && linkPage !== null && linkPage !== 'sign-in' && !linkSpent;
+  const bought = useBought(slug, checkoutId);
+
+  useEffect(() => {
+    if (link === null && checkoutId === null) client.call('memberships.catalogue.list', { portal: slug }).then((d) => setSells(d.offers.some((o) => o.canBuy)), () => undefined);
+  }, [slug, link, checkoutId]);
 
   const finish = useCallback(async (input: Record<string, string>) => {
     setBusy(true);
     setProblem(null);
     try {
-      const answer = await visitorClient(null).call('memberships.auth.sign-in', { portal: slug, authRequest, ...input });
-      if (answer.callbackUrl) window.location.assign(answer.callbackUrl);
-      else setProblem(t('member.signIn.noRequest'));
+      const answer = await client.call('memberships.auth.sign-in', { portal: slug, authRequest, ...input });
+      if (answer.callbackUrl) return window.location.assign(answer.callbackUrl);
+      setProblem(t('member.signIn.noRequest'));
     } catch (caught) {
-      setProblem(caught instanceof ToolCallError ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
+      const refusal = caught instanceof ToolCallError ? caught : null;
+      const asksPassword = refusal?.fieldMessage('newPassword') != null;
+      setChoosing((now) => asksPassword || (now && refusal?.code !== 'unauthenticated'));
+      if (!asksPassword || input['newPassword'] !== undefined) setProblem(refusal ? refusal.message : String(caught));
     }
+    setBusy(false);
+    setChecking(false);
   }, [slug, authRequest, t]);
 
   useEffect(() => {
-    if (link === null || linkPage !== 'sign-in' || tried.current) return;
+    if (link === null || tried.current) return;
     tried.current = true;
-    void finish({ link }).then(() => setLinkSpent(true));
-  }, [link, linkPage, finish]);
+    void finish({ link });
+  }, [link, finish]);
 
   const sendLink = async (kind: 'sign-in' | 'reset') => {
     setProblem(null);
     try {
-      await visitorClient(null).call(kind === 'sign-in' ? 'memberships.auth.magic-link' : 'memberships.auth.reset-password', { portal: slug, email: email.trim() });
+      await client.call(kind === 'sign-in' ? 'memberships.auth.magic-link' : 'memberships.auth.reset-password', { portal: slug, email: email.trim() });
       setSent(kind);
     } catch (caught) {
-      setProblem(caught instanceof ToolCallError ? caught.message : String(caught));
+      setProblem(errorOf(caught).message);
     }
   };
 
@@ -142,7 +227,7 @@ function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; aut
     else void finish({ email: email.trim(), password });
   };
 
-  if (link !== null && linkPage === 'sign-in' && !linkSpent)
+  if (checking || bought === undefined)
     return (
       <Frame>
         <div className="flex flex-col gap-3" aria-busy="true">
@@ -157,6 +242,8 @@ function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; aut
   return (
     <Frame>
       {problem ? <Notice tone="danger" title={problem} data-testid="member-sign-in-problem" /> : null}
+      {bought ? <PaidNotice page={bought} away /> : null}
+      {checkoutId !== null && !choosing && !sent ? <p className="text-body text-text-secondary" data-testid="member-paid">{t('portal.m.signIn.paidDescription')}</p> : null}
       {sent ? (
         <Notice
           tone="success"
@@ -165,7 +252,7 @@ function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; aut
           data-testid="member-link-sent"
         />
       ) : null}
-      {choosing ? <p className="text-body text-text-secondary">{t(linkPage === 'join' ? 'portal.m.signIn.join' : 'portal.m.signIn.reset')}</p> : null}
+      {choosing ? <p className="text-body text-text-secondary">{t(linkPage === 'reset' ? 'portal.m.signIn.reset' : 'portal.m.signIn.join')}</p> : null}
       <Card>
         <form className="flex flex-col gap-3 p-4" onSubmit={submit}>
           {choosing ? null : (
@@ -200,6 +287,11 @@ function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; aut
           )}
         </form>
       </Card>
+      {sells ? (
+        <a href={`/portal/${slug}/catalogue`} className="text-center text-body text-text-accent hover:underline" data-testid="member-shop">
+          {t('member.signIn.new')}
+        </a>
+      ) : null}
     </Frame>
   );
 }

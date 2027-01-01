@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::sync::LazyLock;
+
 use madops_base::json::JsonObject;
 use madops_base::shared::js::{len16, trim};
+use madops_base::shared::wall_clock::{Clock, clock_of};
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 pub const CAMPAIGN_STATUSES: [&str; 6] = ["draft", "pending", "approved", "rejected", "suspended", "expired"];
@@ -115,7 +119,7 @@ pub fn use_case_refusal(use_case: &str, listed: Option<&[String]>, brand_type: &
         return Some("A low-volume brand files texts of several kinds as low-volume mixed, at its lower month: choose that.");
     }
     let listed = listed?;
-    if listed.iter().any(|l| l == use_case) { None } else { Some("The carriers do not let this brand register it.") }
+    if listed.iter().any(|l| l == use_case) { None } else { Some("The carriers don't offer it to this business.") }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +193,7 @@ pub fn campaign_problem(fields: &JsonObject) -> Option<Problem> {
     for field in ["privacyPolicyUrl", "termsUrl"] {
         let link = fields.get(field).and_then(Value::as_str);
         let Some(link) = link.filter(|l| !trim(l).is_empty()) else {
-            return problem(field, format!("The carriers reject a campaign without {}: give the page's full https address.", link_words(field)));
+            return problem(field, format!("The carriers refuse a registration without {}: give the page's full https address.", link_words(field)));
         };
         if !is_public_link(trim(link)) {
             return problem(field, format!("The carriers open {} from the internet: give the full https address of a public page, not {link}.", link_words(field)));
@@ -219,7 +223,7 @@ pub fn campaign_problem(fields: &JsonObject) -> Option<Problem> {
     };
     let samples = texts(fields, "samples");
     if samples.len() < SAMPLES_LIMIT.min || samples.len() > SAMPLES_LIMIT.max {
-        return problem("samples", format!("The carriers need {} to {} sample messages; this campaign has {}.", SAMPLES_LIMIT.min, SAMPLES_LIMIT.max, samples.len()));
+        return problem("samples", format!("The carriers need {} to {} sample messages; there are {}.", SAMPLES_LIMIT.min, SAMPLES_LIMIT.max, samples.len()));
     }
     if let Some(short) = samples.iter().position(|m| len16(trim(m)) < SAMPLE_LIMIT.min || len16(trim(m)) > SAMPLE_LIMIT.max) {
         return problem(&format!("samples.{short}"), format!("Each sample message must be {} to {} characters, as a real message would be.", SAMPLE_LIMIT.min, SAMPLE_LIMIT.max));
@@ -236,41 +240,169 @@ fn fill(text: &str, name: &str) -> String {
     text.split(BUSINESS_NAME).collect::<Vec<_>>().join(name)
 }
 
-pub fn with_business_name(text: &JsonObject, name: &str) -> JsonObject {
+static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{1,2}):(\d{2}) (AM|PM)\b").expect("a pattern"));
+
+fn on_clock(text: &str, country: Option<&str>) -> String {
+    if clock_of(country) != Some(Clock::H24) {
+        return text.to_owned();
+    }
+    let said = |found: &Captures| {
+        let hour = found[1].parse::<u8>().unwrap_or(0) % 12 + if &found[3] == "PM" { 12 } else { 0 };
+        format!("{hour}:{}", &found[2])
+    };
+    TIME.replace_all(text, said).into_owned()
+}
+
+pub fn with_business(text: &JsonObject, name: &str, country: Option<&str>) -> JsonObject {
     let mut out = text.clone();
     for key in ["description", "optIn", "optOutReply", "helpReply"] {
         out.insert(key.into(), json!(fill(text_field(text, key), name)));
     }
-    out.insert("samples".into(), json!(texts(text, "samples").iter().map(|s| fill(s, name)).collect::<Vec<_>>()));
+    out.insert("samples".into(), json!(texts(text, "samples").iter().map(|s| fill(&on_clock(s, country), name)).collect::<Vec<_>>()));
     out
 }
 
 pub const OPT_OUT_REPLY: &str = "{business_name}: you will no longer receive texts from us. Reply START to opt back in.";
 pub const HELP_REPLY: &str = "{business_name}: for help, reply with your question and we will answer. Reply STOP to opt out.";
 
-pub fn starting_wording(use_case: &str, name: &str) -> Value {
-    let Some(starter) = starter(use_case) else {
-        return json!({ "description": null, "samples": [], "optIn": null, "optOutReply": fill(OPT_OUT_REPLY, name), "helpReply": fill(HELP_REPLY, name) });
-    };
-    let filled = with_business_name(&starter, name);
+pub fn starting_wording(use_case: &str, name: &str, country: Option<&str>) -> Value {
+    let Some(starter) = starter(use_case) else { return Value::Null };
+    let filled = with_business(&starter, name, country);
     json!({
         "description": filled.get("description"),
         "samples": filled.get("samples"),
-        "optIn": filled.get("optIn"),
+        "optIn": null,
         "optOutReply": filled.get("optOutReply"),
         "helpReply": filled.get("helpReply"),
     })
 }
 
-pub const STARTER_NAMES: [&str; 3] = ["appointment-reminders", "customer-care", "marketing"];
+pub const OPT_IN_WAYS: [(&str, &str); 5] = [
+    ("website-form", "Customers give their mobile number on a form on our website and tick an unticked box agreeing to receive our texts."),
+    ("booking", "Customers give their mobile number when they book online and tick an unticked box agreeing to receive our texts."),
+    ("in-person", "Customers give us their mobile number in person or on a call and tell us they agree to receive our texts."),
+    ("paper", "Customers write their mobile number on a paper form and sign that they agree to receive our texts."),
+    ("texts-first", "Customers text our number first, and we answer them in the same conversation."),
+];
+
+fn ready_wording(use_case: &str) -> Option<(&'static str, [&'static str; 2])> {
+    Some(match use_case {
+        "notifications" => (
+            "Updates about the work customers asked us to do and about their account with us.",
+            [
+                "{business_name}: hi {first_name}, our team is on the way and should be with you by 10:00 AM. Reply STOP to opt out.",
+                "{business_name}: hi {first_name}, the work is finished. Reply with any questions. Reply STOP to opt out.",
+            ],
+        ),
+        "delivery-notifications" => (
+            "Updates on orders customers placed with us: sent, on the way and delivered.",
+            [
+                "{business_name}: your order is on its way and should arrive tomorrow. Reply STOP to opt out.",
+                "{business_name}: your order was delivered today. Reply with any questions. Reply STOP to opt out.",
+            ],
+        ),
+        "two-factor" => (
+            "One-time codes customers ask for to sign in to their account with us.",
+            [
+                "{business_name}: your sign-in code is 123456. It works for 10 minutes. Reply STOP to opt out.",
+                "{business_name}: use 654321 to confirm your mobile number. Never share this code. Reply STOP to opt out.",
+            ],
+        ),
+        "security-alerts" => (
+            "Alerts about changes to a customer's account with us, such as a new sign-in or password.",
+            [
+                "{business_name}: your password was changed today. If this was not you, call us. Reply STOP to opt out.",
+                "{business_name}: new sign-in to your account. If this was not you, call us. Reply STOP to opt out.",
+            ],
+        ),
+        "fraud-alerts" => (
+            "Warnings to customers about payments or activity on their account that look wrong.",
+            [
+                "{business_name}: did you make a payment of $120.00 today? Reply YES or NO. Reply STOP to opt out.",
+                "{business_name}: we stopped a payment on your account that looked wrong. Call us to check it. Reply STOP to opt out.",
+            ],
+        ),
+        "higher-education" => (
+            "Messages from our college or university to its students and staff about classes, deadlines and events.",
+            [
+                "{business_name}: registration for spring classes opens on Monday at 9:00 AM. Reply STOP to opt out.",
+                "{business_name}: your library book is due on Friday. Reply with any questions. Reply STOP to opt out.",
+            ],
+        ),
+        "k12-education" => (
+            "Messages from our school to parents and staff about classes, closures and events.",
+            [
+                "{business_name}: school opens two hours late tomorrow because of snow. Reply STOP to opt out.",
+                "{business_name}: the parents' meeting is on Thursday at 6:00 PM in the main hall. Reply STOP to opt out.",
+            ],
+        ),
+        "polling-voting" => (
+            "Short surveys and polls we run with our customers and members.",
+            [
+                "{business_name}: how did we do, {first_name}? Reply with a number from 1 to 5. Reply STOP to opt out.",
+                "{business_name}: which evening suits you for the next meeting? Reply A for Tuesday or B for Thursday. Reply STOP to opt out.",
+            ],
+        ),
+        "public-service-announcements" => (
+            "Announcements to the public about local services, safety and events.",
+            [
+                "{business_name}: the library is closed on Monday for repairs. Reply STOP to opt out.",
+                "{business_name}: free flu shots this Saturday from 9:00 AM at the community center. Reply STOP to opt out.",
+            ],
+        ),
+        "mixed" | "low-volume-mixed" => (
+            "Appointment reminders, updates on work customers asked us to do, and answers to their questions.",
+            [
+                "{business_name}: hi {first_name}, this is a reminder of your appointment tomorrow at 10:00 AM. Reply C to confirm. Reply STOP to opt out.",
+                "{business_name}: hi {first_name}, your estimate is ready. Reply with any questions. Reply STOP to opt out.",
+            ],
+        ),
+        "charity" => (
+            "News and requests for donations from our charity to its supporters.",
+            [
+                "{business_name}: thank you for your donation, {first_name}. Your receipt is in your email. Reply STOP to opt out.",
+                "{business_name}: our food drive is on Saturday from 10:00 AM. Reply YES if you can help. Reply STOP to opt out.",
+            ],
+        ),
+        "emergency" => (
+            "Urgent warnings about danger to people, such as severe weather or an evacuation.",
+            [
+                "{business_name}: severe storm warning until 6:00 PM. Stay indoors and away from windows. Reply STOP to opt out.",
+                "{business_name}: the evacuation is over and the building is open again. Reply STOP to opt out.",
+            ],
+        ),
+        "proxy" => (
+            "Messages between two people who reach each other through us without seeing each other's number.",
+            [
+                "{business_name}: your driver is outside. Reply here to message them. Reply STOP to opt out.",
+                "{business_name}: {first_name} wrote: I can be there at 10:00 AM. Reply here to answer. Reply STOP to opt out.",
+            ],
+        ),
+        "social" => (
+            "Messages between members of our community, and notices about their own activity in it.",
+            [
+                "{business_name}: {first_name} sent you a message. Open the app to read it. Reply STOP to opt out.",
+                "{business_name}: your post has 3 new replies. Reply STOP to opt out.",
+            ],
+        ),
+        "agents-franchises" => (
+            "Messages from our local agents or branches to their own customers about appointments and requests.",
+            [
+                "{business_name}: hi {first_name}, your local agent will call you tomorrow at 10:00 AM. Reply STOP to opt out.",
+                "{business_name}: hi {first_name}, your branch has your request and will reply today. Reply STOP to opt out.",
+            ],
+        ),
+        _ => return None,
+    })
+}
 
 pub fn starter(use_case: &str) -> Option<JsonObject> {
     let (description, samples, opt_in, opt_out_reply, help_reply) = match use_case {
         "appointment-reminders" => (
             "Reminders and confirmations of appointments customers booked with us.",
             [
-                "{business_name}: hi {first_name}, this is a reminder of your appointment tomorrow at 10:00. Reply C to confirm. Reply STOP to opt out.",
-                "Hi {first_name}, your appointment on Friday at 14:30 is confirmed. Reply STOP to opt out.",
+                "{business_name}: hi {first_name}, this is a reminder of your appointment tomorrow at 10:00 AM. Reply C to confirm. Reply STOP to opt out.",
+                "Hi {first_name}, your appointment on Friday at 2:30 PM is confirmed. Reply STOP to opt out.",
             ],
             "Customers give their mobile number when they book online or by phone and tick a box agreeing to appointment texts.",
             "You will no longer receive texts from us. Reply START to opt back in.",
@@ -280,7 +412,7 @@ pub fn starter(use_case: &str) -> Option<JsonObject> {
             "Answers to questions customers send us and updates on their requests.",
             [
                 "Thanks for your message, {first_name}. Your request is with the {business_name} team and we will reply today. Reply STOP to opt out.",
-                "Hi {first_name}, your order is ready to collect from tomorrow at 9:00. Reply with any questions. Reply STOP to opt out.",
+                "Hi {first_name}, your order is ready to collect from tomorrow at 9:00 AM. Reply with any questions. Reply STOP to opt out.",
             ],
             "Customers text us first, or give their number on our contact form and agree to receive replies by text.",
             "You will no longer receive texts from us. Reply START to opt back in.",
@@ -296,7 +428,10 @@ pub fn starter(use_case: &str) -> Option<JsonObject> {
             "You will no longer receive marketing texts from us. Reply START to opt back in.",
             "For help, reply with your question. Reply STOP to opt out.",
         ),
-        _ => return None,
+        other => {
+            let (description, samples) = ready_wording(other)?;
+            (description, samples, "", OPT_OUT_REPLY, HELP_REPLY)
+        }
     };
     let Value::Object(out) = json!({
         "useCase": use_case,

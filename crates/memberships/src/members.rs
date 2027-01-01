@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use madops_base::context::{ChangeLine, Ctx};
 use madops_base::db::{Database, Db, Param, Row, database_now};
-use madops_base::error::Error;
+use madops_base::error::{Error, ToolError};
 use madops_base::identity::authenticate::{MemberLookup, MemberQuery, PortalMember};
+use madops_base::indexmap::IndexMap;
 use madops_base::permission::{MemberAccess, Source};
 use madops_base::record::state::Restored;
-use madops_base::record::{Place, RecordUndoTarget, db_of, find_records, json_object, kind_spec, not_found, one, record_names, rows, standard_values, text};
+use madops_base::record::{Place, RecordUndoTarget, confirmed_addresses, db_of, find_records, json_object, kind_spec, names_shown, not_found, one, rows, standard_values, text};
 use madops_base::tenant::{PrincipalKind, TenantContext};
 use madops_base::visibility::RecordVisibility;
 use serde_json::{Value, json};
@@ -30,6 +31,7 @@ pub struct MemberRow {
     pub removed_at: Option<i64>,
     pub subject: Option<String>,
     pub invited_email: Option<String>,
+    pub sign_in_email: Option<String>,
     pub profile: Value,
     pub permission_version: i64,
     pub version: i64,
@@ -48,6 +50,7 @@ impl MemberRow {
             removed_at: row.ms("removed_at"),
             subject: row.str("subject"),
             invited_email: row.str("invited_email"),
+            sign_in_email: row.str("sign_in_email"),
             profile: if profile.is_object() { profile } else { json!({}) },
             permission_version: big(row, "permission_version"),
             version: big(row, "version"),
@@ -56,7 +59,7 @@ impl MemberRow {
     }
 }
 
-const COLUMNS: &str = "m.contact_id, m.status, m.invited_at, m.invited_by, m.joined_at, m.removed_at, m.subject, m.invited_email, m.profile, m.permission_version, m.version, m.created_at";
+const COLUMNS: &str = "m.contact_id, m.status, m.invited_at, m.invited_by, m.joined_at, m.removed_at, m.subject, m.invited_email, m.sign_in_email, m.profile, m.permission_version, m.version, m.created_at";
 
 pub fn is_member(row: Option<&MemberRow>) -> bool {
     row.is_some_and(|r| r.status == "invited" || r.status == "active")
@@ -78,6 +81,7 @@ pub async fn member_row(db: &Db, place: &Place, contact_id: &str, lock: bool) ->
 pub struct HolderOptions {
     pub except: Option<String>,
     pub claimed_only: bool,
+    pub on_file: bool,
 }
 
 pub async fn email_holder(db: &Db, place: &Place, email: &str, options: HolderOptions) -> Result<Option<MemberRow>, Error> {
@@ -86,10 +90,17 @@ pub async fn email_holder(db: &Db, place: &Place, email: &str, options: HolderOp
         return Ok(None);
     }
     let sql = format!(
-        "SELECT {COLUMNS} FROM membership_members m\n       LEFT JOIN contacts c ON c.sub_account_id = m.sub_account_id AND c.account_id = m.account_id AND c.id = m.contact_id\n      WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.status IN ('invited', 'active') AND ($4::uuid IS NULL OR m.contact_id <> $4::uuid)\n        AND (m.sign_in_email = $3 OR (m.sign_in_email IS NULL AND lower(trim(c.email)) = $3 AND (m.subject IS NOT NULL OR ($5 = false AND m.invited_email = $3))))\n      ORDER BY (m.sign_in_email IS NOT NULL OR m.subject IS NOT NULL) DESC, m.created_at, m.contact_id\n      LIMIT 1"
+        "SELECT {COLUMNS} FROM membership_members m\n      WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.status IN ('invited', 'active') AND ($4::uuid IS NULL OR m.contact_id <> $4::uuid)\n        AND (m.sign_in_email = $3 OR (m.sign_in_email IS NULL AND ((SELECT lower(trim(c.email)) FROM contacts c WHERE c.sub_account_id = m.sub_account_id AND c.account_id = m.account_id AND c.id = m.contact_id) = $3 OR m.invited_email = $3) AND (m.subject IS NOT NULL OR $5 = false)))\n      ORDER BY (m.sign_in_email IS NOT NULL OR m.subject IS NOT NULL) DESC, m.created_at, m.contact_id"
     );
-    let row = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(&address), Param::from(options.except.clone()), Param::from(options.claimed_only)]).await?;
-    Ok(row.map(|r| MemberRow::from_row(&r)))
+    let found = rows(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(&address), Param::from(options.except.clone()), Param::from(options.claimed_only)]).await?;
+    let mut members = found.iter().map(MemberRow::from_row);
+    let first = members.next();
+    for member in first.clone().into_iter().chain(members) {
+        if member.sign_in_email.as_deref() == Some(&address) || confirmed_addresses(db, place, &member.contact_id).await?.contains(&address) {
+            return Ok(Some(member));
+        }
+    }
+    Ok(first.filter(|_| options.on_file))
 }
 
 pub async fn contact_email(db: &Db, place: &Place, contact_id: &str) -> Result<Option<Value>, Error> {
@@ -97,28 +108,36 @@ pub async fn contact_email(db: &Db, place: &Place, contact_id: &str) -> Result<O
     Ok(found.get(contact_id).and_then(|v| v.get("email")).cloned())
 }
 
-pub async fn keep_invited_email(db: &Db, place: &Place, contact_id: &str) -> Result<(), Error> {
-    let stored = contact_email(db, place, contact_id).await?;
-    let email = match stored {
-        Some(Value::String(s)) if !madops_base::shared::js::trim(&s).is_empty() => Some(madops_base::shared::js::to_lower(madops_base::shared::js::trim(&s))),
-        _ => None,
-    };
-    db.query(
-        "UPDATE membership_members SET invited_email = $4 WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3",
+pub async fn own_email(db: &Db, place: &Place, contact_id: &str) -> Result<Option<String>, Error> {
+    Ok(confirmed_addresses(db, place, contact_id).await?.into_iter().find(|a| a.contains('@')))
+}
+
+pub fn nobody_confirmed(address: &str) -> String {
+    format!("Nobody has confirmed that {address} is theirs.")
+}
+
+pub async fn keep_invited_email(db: &Db, place: &Place, contact_id: &str) -> Result<Option<String>, Error> {
+    let email = own_email(db, place, contact_id).await?;
+    let moved = one(
+        db,
+        "WITH ended AS (
+           UPDATE membership_links l SET used_at = now() FROM membership_members m
+            WHERE m.sub_account_id = $1 AND m.account_id = $2 AND m.contact_id = $3 AND m.invited_email IS DISTINCT FROM $4
+              AND l.sub_account_id = $1 AND l.account_id = $2 AND l.contact_id = $3 AND l.sent_at IS NOT NULL AND l.used_at IS NULL)
+         UPDATE membership_members SET invited_email = $4 WHERE sub_account_id = $1 AND account_id = $2 AND contact_id = $3 AND invited_email IS DISTINCT FROM $4 RETURNING invited_email",
         &[text(&place.sub_account_id), text(&place.account_id), text(contact_id), Param::from(email)],
     )
     .await?;
-    Ok(())
+    Ok(moved.and_then(|row| row.str("invited_email")))
 }
 
 pub async fn signs_in_as(db: &Db, place: &Place, contact_id: &str) -> Result<String, Error> {
     if is_member(member_row(db, place, contact_id, false).await?.as_ref()) {
         return Ok(contact_id.to_owned());
     }
-    let email = contact_email(db, place, contact_id).await?;
-    let holder = match email {
-        Some(Value::String(e)) => email_holder(db, place, &e, HolderOptions { except: Some(contact_id.to_owned()), claimed_only: false }).await?,
-        _ => None,
+    let holder = match own_email(db, place, contact_id).await? {
+        Some(e) => email_holder(db, place, &e, HolderOptions { except: Some(contact_id.to_owned()), ..HolderOptions::default() }).await?,
+        None => None,
     };
     Ok(holder.map_or_else(|| contact_id.to_owned(), |h| h.contact_id))
 }
@@ -127,7 +146,7 @@ pub async fn live_member(db: &Db, place: &Place, contact_id: &str, lock: bool) -
     let row = member_row(db, place, contact_id, lock).await?;
     match row {
         Some(r) if is_member_status(&r.status) => Ok(r),
-        _ => Err(not_found().into()),
+        _ => Err(ToolError::not_found("This person is not a Member of the portal.").into()),
     }
 }
 
@@ -252,15 +271,17 @@ impl RecordUndoTarget for MemberUndo {
 }
 
 pub async fn contact_name(ctx: &Ctx, place: &Place, contact_id: &str) -> Result<Option<String>, Error> {
+    Ok(contact_names(ctx, place, &[contact_id.to_owned()]).await?.swap_remove(contact_id))
+}
+
+pub async fn contact_names(ctx: &Ctx, place: &Place, contact_ids: &[String]) -> Result<IndexMap<String, String>, Error> {
     let db = db_of(ctx)?;
-    let found = find_records(db, place, &[contact_id.to_owned()], false).await?;
-    let Some(record) = found.get(contact_id) else { return Ok(None) };
-    if record.kind != "contact" || record.deleted_at.is_some() {
-        return Ok(None);
-    }
-    let names = record_names(db, &place.sub_account_id, &[contact_id.to_owned()], Some(&ctx.visibility)).await?;
+    let found = find_records(db, place, contact_ids, false).await?;
+    let live: Vec<String> = contact_ids.iter().filter(|id| found.get(id.as_str()).is_some_and(|r| r.kind == "contact" && r.deleted_at.is_none())).cloned().collect();
+    let mut names = names_shown(ctx, place, &live).await?;
     let unnamed = format!("this {}", kind_spec("contact").word);
-    Ok(names.get(contact_id).filter(|n| **n != unnamed).cloned())
+    names.retain(|_, name| *name != unnamed);
+    Ok(names)
 }
 
 pub async fn member_name(db: &Db, place: &Place, contact_id: &str) -> Result<Option<String>, Error> {

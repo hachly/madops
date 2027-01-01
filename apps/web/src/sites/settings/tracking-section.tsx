@@ -4,6 +4,7 @@
 
 import { Badge, Button, Card, Checkbox, EmptyState, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
+import { CONTACT_FIELDS } from '@mados/shared/form-fields';
 import { Activity, ClipboardList, Code2, Eye, EyeOff, KeyRound, Plus, RefreshCw, X } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
@@ -15,7 +16,6 @@ import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsChange } from '../
 import { contactKind } from '../../records/kinds.ts';
 import { useContactPage, type ListedContact } from '../../shared/contact-page.ts';
 import { RecordLinkText } from '../../records/page/side-cards.tsx';
-import { CONTACT_FIELDS } from '../forms/types.ts';
 import { CopyButton } from '../project/site-parts.tsx';
 
 interface Tracking {
@@ -31,6 +31,7 @@ interface CapturedForm {
   mapping: Record<string, string>;
   capturable: boolean;
   reason: string | null;
+  waiting: number;
   formId: string | null;
 }
 
@@ -50,7 +51,7 @@ const hostOf = (url: string) => {
 };
 
 export function ExternalTrackingSection() {
-  const { t } = useApp();
+  const { t, format } = useApp();
   const [capture, setCapture] = useState(false);
   const tracking = useToolQuery('sites.tracking.settings.get', capture ? { capture } : {});
   const forms = useToolQuery('sites.tracking.forms.list', {});
@@ -77,6 +78,7 @@ export function ExternalTrackingSection() {
                     <div className="flex min-w-0 flex-1 basis-48 flex-col">
                       <Mono className="truncate text-mono-meta text-text">{f.formKey}</Mono>
                       <span className="truncate text-caption text-text-muted">{t('sites.tracking.formOn', { host: hostOf(f.pageUrl), count: f.fields.length })}</span>
+                      {f.waiting > 0 ? <span className="text-caption text-text" data-testid="captured-form-waiting">{t('sites.tracking.waitingCount', { count: format.number(f.waiting) })}</span> : null}
                     </div>
                     {!f.capturable ? (
                       <Badge tone="warning">{t('sites.tracking.cannot')}</Badge>
@@ -274,11 +276,10 @@ function ConsentCard({ settings }: { settings: Settings }) {
         {error && !REGIONS.some((r) => error.fieldMessage(`consent.${r}`)) ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
           <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
             {REGIONS.map((region) => {
-              const held = settings.floor[region] === 'ask';
               return (
                 <FieldRow key={region} label={t(`sites.consent.region.${region}` as MessageKey)} htmlFor={`tracking-consent-${region}`} error={error?.fieldMessage(`consent.${region}`) ?? null}>
                   <div className="flex flex-col gap-1">
-                    <Select value={settings.consent[region]} disabled={held} onValueChange={(value) => void save(settings, region, value as (typeof MODES)[number])}>
+                    <Select value={settings.consent[region]} onValueChange={(value) => void save(settings, region, value as (typeof MODES)[number])}>
                       <SelectTrigger id={`tracking-consent-${region}`} data-testid={`tracking-consent-${region}`}>
                         <SelectValue />
                       </SelectTrigger>
@@ -466,7 +467,7 @@ function MappingForm({ form, onDone }: { form: CapturedForm; onDone: () => void 
   const [mapping, setMapping] = useState<Record<string, string>>(form.mapping);
   const [error, setError] = useState<ToolCallError | null>(null);
   if (!form.capturable) return <Notice tone="warning" title={t('sites.tracking.cannot')} description={form.reason} data-testid="captured-form-reason" />;
-  const choices = [...CONTACT_FIELDS.map((key) => ({ value: key, label: t(`sites.contactField.${key}` as MessageKey) })), ...(custom.data?.fields ?? []).map((f) => ({ value: f.key, label: f.name }))];
+  const choices = [...CONTACT_FIELDS.filter((key) => key !== 'address').map((key) => ({ value: key, label: t(`sites.contactField.${key}` as MessageKey) })), ...(custom.data?.fields ?? []).map((f) => ({ value: f.key, label: f.name }))];
   const save = async () => {
     const done = await change({
       tool: 'sites.tracking.forms.map',

@@ -15,7 +15,7 @@ use madops_base::seams::Seams;
 use madops_base::seams::declared::brands::brands;
 use madops_base::seams::declared::conversations::{ChannelProvider, ChannelSignIn, ChannelSignInPlace, channel_network};
 use madops_base::seams::declared::platform::{RelayProvider, relay_link};
-use madops_base::seams::declared::relay::RelayEventReceiver;
+use madops_base::seams::declared::relay::{RelayEventReceiver, refused_unless_relayed};
 use madops_base::seams::declared::twilio::number_secret;
 use madops_base::seams::engine::{RelaySendOptions, SEND_LAYER_RELAY_CHANNEL, add_send_layer, relay_send_provider, send_layer_inner};
 use madops_base::seams::networks::{RelayAuthorizeAsk, SignIn, SignInOptions, SignInPlace, create_sign_in, relay_authorize};
@@ -160,6 +160,9 @@ impl ChannelEvents {
         let Some(Value::String(number)) = number else {
             return Ok(deliver(&self.platform, CONVERSATIONS_RECEIVE, body.to_owned(), Vec::new()).await);
         };
+        if let Some(refused) = refused_unless_relayed(&self.platform.seams, RelayProvider::Phone) {
+            return Ok(refused);
+        }
         let secret = number_secret(&self.platform.key("twilio-numbers")?, number);
         let base = self.platform.settings()?.hook_base.trim_end_matches('/').to_owned();
         let values: Vec<(String, String)> = params.iter().map(|(k, v)| (k.clone(), js_text(v))).collect();

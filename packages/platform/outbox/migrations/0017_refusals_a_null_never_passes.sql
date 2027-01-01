@@ -69,7 +69,6 @@ BEGIN
     $body$
   $sql$, '@schema@', quote_ident(current_schema()));
 
-
   EXECUTE replace($sql$
     CREATE OR REPLACE FUNCTION @schema@.outbox_record_receipt(p_consumer text, p_event_id uuid) RETURNS boolean
       LANGUAGE plpgsql

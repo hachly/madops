@@ -15,7 +15,7 @@ function flag(args: readonly string[], name: string): string | undefined {
 
 function usage(): never {
   process.stderr.write(
-    'usage: DATABASE_MIGRATOR_URL=... node packages/platform/journal/src/cli.ts begin --lost-at <ISO> | replay (--bucket <name> [--third <name>] | --directory <path> [--third-directory <path>]) --cell <cell> [--lost-at <ISO>] | reopen --evidence <text> | clear --condition charging|marketing|sessions --evidence <text>\n',
+    'usage: DATABASE_MIGRATOR_URL=... node packages/platform/journal/src/cli.ts begin --lost-at <ISO> | replay (--bucket <name> [--third <name>] | --directory <path> [--third-directory <path>]) --cell <cell> [--lost-at <ISO> [--unproven <why>]] | reopen --evidence <text> | clear --condition charging|marketing|sessions --evidence <text>\n',
   );
   process.exit(2);
 }
@@ -76,7 +76,7 @@ try {
     let summary: Record<string, unknown> = { ...result };
     let proven = Object.keys(result.unapplied).length === 0;
     if (lostAt !== null) {
-      const proof = await proveJournal({ store, ...(fallback ? { fallback } : {}), cell, lostAt, replay: result });
+      const proof = await proveJournal({ store, ...(fallback ? { fallback } : {}), cell, lostAt, unproven: flag(args, 'unproven') ?? null, replay: result });
       const begun = await one<string | null>('SELECT id AS v FROM recovery.restores WHERE lost_at = $1 ORDER BY begun_at DESC LIMIT 1', [lostAt]);
       const id = begun ?? (await one<string>('SELECT recovery.restore_begin($1, $2) AS v', [lostAt, by]));
       const held = await one<Record<string, unknown>>('SELECT recovery.restore_replayed($1, $2, $3, $4) AS v', [id, proof.proven, proof.why, by]);

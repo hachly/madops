@@ -5,13 +5,13 @@
 import { Badge, Button, Checkbox, EmptyState, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tabs, TabsList, TabsTrigger, Textarea, fold } from '@mados/ui';
 import { Megaphone, MoreHorizontal, Plus } from 'lucide-react';
 import { useState } from 'react';
+import { DateTimeInput } from '../shared/date-input.tsx';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { fromZonedInput, toZonedInput } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
-import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
+import { Pager, useCursorPages } from '../shared/pages.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { AnnouncementButton } from './announcement-banners.tsx';
 import { FormDialog, Loaded } from './parts.tsx';
@@ -48,9 +48,9 @@ interface Draft {
   everyRole: boolean;
   roles: ReadonlyMap<string, RoleRef>;
   startNow: boolean;
-  startAt: string;
+  startAt: string | null;
   endNever: boolean;
-  endAt: string;
+  endAt: string | null;
   frequency: Frequency;
   publish: boolean;
 }
@@ -68,14 +68,14 @@ const EMPTY: Draft = {
   everyRole: true,
   roles: new Map(),
   startNow: true,
-  startAt: '',
+  startAt: null,
   endNever: true,
-  endAt: '',
+  endAt: null,
   frequency: 'once',
   publish: false,
 };
 
-function draftOf(a: Announcement, timeZone: string): Draft {
+function draftOf(a: Announcement): Draft {
   return {
     body: a.body,
     priority: a.priority,
@@ -89,9 +89,9 @@ function draftOf(a: Announcement, timeZone: string): Draft {
     everyRole: a.audience.roles === null,
     roles: new Map((a.audience.roles ?? []).map((r) => [roleKey(r), r])),
     startNow: a.startAt === null,
-    startAt: a.startAt === null ? '' : toZonedInput(a.startAt, timeZone),
+    startAt: a.startAt,
     endNever: a.endAt === null,
-    endAt: a.endAt === null ? '' : toZonedInput(a.endAt, timeZone),
+    endAt: a.endAt,
     frequency: a.frequency,
     publish: a.status === 'published',
   };
@@ -120,7 +120,7 @@ export function AnnouncementsSection() {
   const set = (patch: Partial<Draft>) => setDraft((was) => ({ ...was, ...patch }));
 
   const open = (target: Announcement | 'new') => {
-    const opened = target === 'new' ? EMPTY : draftOf(target, prefs.timeZone);
+    const opened = target === 'new' ? EMPTY : draftOf(target);
     setDraft(opened);
     setOriginal(opened);
     setClientFilter('');
@@ -164,8 +164,8 @@ export function AnnouncementsSection() {
     priority: draft.priority,
     button: draft.withButton ? { text: draft.buttonText.trim(), link: draft.buttonLink.trim() } : null,
     audience: audienceInput(),
-    startAt: draft.startNow ? null : fromZonedInput(draft.startAt, prefs.timeZone),
-    endAt: draft.endNever ? null : fromZonedInput(draft.endAt, prefs.timeZone),
+    startAt: draft.startNow ? null : draft.startAt,
+    endAt: draft.endNever ? null : draft.endAt,
     frequency: draft.frequency,
   });
 
@@ -386,11 +386,11 @@ export function AnnouncementsSection() {
             </FieldRow>
             <FieldRow label={t('announcements.field.start')} htmlFor="announcement-start" error={error?.fieldMessage('startAt')}>
               {choice('announcement-start', draft.startNow ? 'now' : 'at', ['now', 'at'] as const, (v) => t(v === 'now' ? 'announcements.start.now' : 'announcements.start.at'), (v) => set({ startNow: v === 'now' }))}
-              {draft.startNow ? null : <Input type="datetime-local" value={draft.startAt} onChange={(e) => set({ startAt: e.target.value })} aria-label={t('announcements.field.start')} data-testid="announcement-start-at" />}
+              {draft.startNow ? null : <DateTimeInput zone={prefs.timeZone} value={draft.startAt} onChange={(startAt) => set({ startAt })} aria-label={t('announcements.field.start')} data-testid="announcement-start-at" />}
             </FieldRow>
             <FieldRow label={t('announcements.field.end')} htmlFor="announcement-end" error={error?.fieldMessage('endAt')}>
               {choice('announcement-end', draft.endNever ? 'never' : 'at', ['never', 'at'] as const, (v) => t(v === 'never' ? 'announcements.end.never' : 'announcements.end.at'), (v) => set({ endNever: v === 'never' }))}
-              {draft.endNever ? null : <Input type="datetime-local" value={draft.endAt} onChange={(e) => set({ endAt: e.target.value })} aria-label={t('announcements.field.end')} data-testid="announcement-end-at" />}
+              {draft.endNever ? null : <DateTimeInput zone={prefs.timeZone} value={draft.endAt} onChange={(endAt) => set({ endAt })} aria-label={t('announcements.field.end')} data-testid="announcement-end-at" />}
             </FieldRow>
             <FieldRow label={t('announcements.field.frequency')} htmlFor="announcement-frequency" error={error?.fieldMessage('frequency')}>
               {choice('announcement-frequency', draft.frequency, FREQUENCIES, (f) => t(frequencyText(f)), (frequency) => set({ frequency }))}

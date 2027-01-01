@@ -40,7 +40,7 @@ function Balance({ subAccountId }: { subAccountId: string | null }) {
   const low = shown.paused || (shown.level != null && shown.amount.amountMicros < shown.level.amountMicros);
   const amount = format.micros(shown.amount.amountMicros, shown.amount.currency);
   return (
-    <Button asChild variant="ghost" className={cn('gap-1.5 rounded-full border px-3', low ? 'border-danger bg-danger-soft text-danger hover:bg-danger-soft' : 'border-accent-border bg-accent-soft text-text-accent hover:bg-selected hover:text-text-accent')}>
+    <Button asChild variant="ghost" className={cn('gap-1.5 rounded-full border px-3', low ? 'border-danger bg-danger-soft text-danger hover:bg-danger-soft' : 'border-accent-border bg-accent-soft text-text-accent hover:bg-selected hover:text-text-accent max-sm:border-transparent max-sm:bg-transparent max-sm:text-text-secondary')}>
       {subAccountId ? (
         <Link to="/s/$subAccountId/wallet" params={{ subAccountId }} aria-label={t('shell.wallet.label', { amount })} data-testid="top-bar-wallet" data-low={low ? 'true' : undefined}>
           <Icon icon={Wallet} size="sm" />

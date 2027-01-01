@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use madops_base::context::Ctx;
+use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::json::{js_cmp, stringify};
-use madops_base::record::{FilterEnv, KINDS, KindSpec, Place, acting_user, db_of, hidden_anywhere, hidden_field_matches, invalid, live_kinds, phone_query, recheck_records, record_names, rows, search_attributes, search_envs};
+use madops_base::record::{FilterEnv, KINDS, KindSpec, Place, acting_user, db_of, hidden_anywhere, hidden_field_matches, hidden_keys, invalid, list_param, live_kinds, match_reasons, phone_query, record_names, rows, search_attributes, search_envs, standard_values, still_seen};
+use madops_base::kit::RecordVisibility;
 use madops_base::roles::{Role, allows};
-use madops_base::seams::search::{IndexName, IndexQuery, quoted, search_index, search_index_of};
+use madops_base::shared::phone::display_phone;
+use madops_base::seams::search::{IndexQuery, SearchFilter, SourceIndex, search_index_of};
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Value, json};
@@ -21,23 +24,10 @@ struct Reader {
     reader: Ctx,
 }
 
-struct Group {
-    subs: Vec<String>,
-    q: String,
-    attributes: Vec<String>,
-    free: Vec<String>,
-    assigned: Vec<String>,
-    viewer: Option<String>,
-}
-
 struct Hit {
     sub: String,
     kind: String,
     id: String,
-}
-
-fn listed(values: &[String]) -> String {
-    format!("[{}]", values.iter().map(|v| quoted(v)).collect::<Vec<_>>().join(", "))
 }
 
 async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -49,6 +39,13 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(Error::other("search.query needs the text index (createPlatform search), which this composition does not give"));
     };
     let asked_kinds: Option<Vec<String>> = input.get("kinds").and_then(Value::as_array).map(|all| all.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    let asked_ids: Option<Vec<String>> = input.get("ids").and_then(Value::as_array).map(|all| all.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    if asked_ids.is_some() && asked_kinds.as_ref().is_none_or(|kinds| kinds.len() != 1) {
+        return Err(invalid("kinds", "Name the one kind these ids are of.").into());
+    }
+    if asked_ids.as_ref().is_some_and(|ids| ids.len() > 500) {
+        return Err(invalid("ids", "Ask for at most 500 ids at once, one page of the list.").into());
+    }
     let db = db_of(&ctx)?;
     let mut readers: Vec<(Reader, Role)> = Vec::new();
     match &ctx.tenant.sub_account_id {
@@ -79,7 +76,7 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let mut envs: Vec<(String, FilterEnv)> = Vec::new();
     let mut in_postgres: Vec<Hit> = Vec::new();
-    let mut groups: Vec<(String, Group)> = Vec::new();
+    let mut groups: Vec<(String, IndexQuery)> = Vec::new();
     for (Reader { place, reader }, role) in &readers {
         let live = live_kinds(db, place).await?;
         let mut kinds: Vec<String> = KINDS.iter().map(|(name, _)| name.clone()).collect();
@@ -105,7 +102,9 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
                     attributes.push(attribute);
                 }
             }
-            if !hidden.is_empty() {
+            if let Some(ids) = &asked_ids {
+                in_postgres.extend(ids.iter().map(|id| Hit { sub: place.sub_account_id.clone(), kind: kind.clone(), id: id.clone() }));
+            } else if !hidden.is_empty() {
                 for id in hidden_field_matches(db, &env, &q, &hidden, 20).await? {
                     in_postgres.push(Hit { sub: place.sub_account_id.clone(), kind: kind.clone(), id });
                 }
@@ -122,7 +121,7 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 None => envs.push((key, env)),
             }
         }
-        if free.len() + assigned.len() == 0 || attributes.is_empty() {
+        if asked_ids.is_some() || free.len() + assigned.len() == 0 || attributes.is_empty() {
             continue;
         }
         let viewer = if assigned.is_empty() { None } else { reader.visibility.viewer_id.clone() };
@@ -130,25 +129,19 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let searched = phone_query(&q).unwrap_or_else(|| q.clone());
         let key = stringify(&json!({ "query": { "q": searched, "attributesToSearchOn": attributes }, "free": free, "assigned": assigned, "viewer": viewer }));
         match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, group)) => group.subs.push(place.sub_account_id.clone()),
-            None => groups.push((key, Group { subs: vec![place.sub_account_id.clone()], q: searched, attributes, free, assigned, viewer })),
+            Some((_, group)) => group.filter.subs.push(place.sub_account_id.clone()),
+            None => groups.push((
+                key,
+                IndexQuery {
+                    q: searched,
+                    filter: SearchFilter { subs: vec![place.sub_account_id.clone()], free, assigned, viewer, ..SearchFilter::default() },
+                    attributes_to_search_on: attributes,
+                },
+            )),
         }
     }
-    let queries: Vec<IndexQuery> = groups
-        .iter()
-        .map(|(_, group)| {
-            let mut kinds: Vec<String> = Vec::new();
-            if !group.free.is_empty() {
-                kinds.push(format!("kind IN {}", listed(&group.free)));
-            }
-            if let Some(viewer) = group.viewer.as_ref().filter(|_| !group.assigned.is_empty()) {
-                kinds.push(format!("(kind IN {} AND seers = {})", listed(&group.assigned), quoted(viewer)));
-            }
-            IndexQuery { q: group.q.clone(), filter: format!("sub IN {} AND ({})", listed(&group.subs), kinds.join(" OR ")), attributes_to_search_on: group.attributes.clone() }
-        })
-        .collect();
-    let retrieve: Vec<String> = ["id", "kind", "sub"].iter().map(|s| (*s).to_owned()).collect();
-    let indexed = search_index(&*index, IndexName::Records, &queries, 50, &retrieve).await?;
+    let queries: Vec<IndexQuery> = groups.into_iter().map(|(_, query)| query).collect();
+    let indexed = index.search(SourceIndex::Records, &queries, 50, &["id", "kind", "sub"]).await?;
     let text = |hit: &serde_json::Map<String, Value>, key: &str| hit.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut found: Vec<Hit> = indexed.iter().map(|hit| Hit { sub: text(hit, "sub"), kind: text(hit, "kind"), id: text(hit, "id") }).collect();
     let indexed_ids: Vec<String> = found.iter().map(|hit| hit.id.clone()).collect();
@@ -166,11 +159,14 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let Some((_, env)) = envs.iter().find(|(k, _)| k == key) else { continue };
         let sub = key.split('/').next().unwrap_or_default();
         let Some((reader, _)) = readers.iter().find(|(r, _)| r.place.sub_account_id == sub) else { continue };
-        for id in recheck_records(db, env, &reader.reader.visibility, &q, ids).await? {
-            shown.insert(id);
-        }
+        shown.extend(still_seen(db, env, &reader.reader.visibility, ids).await?);
     }
-    let hits: Vec<&Hit> = found.iter().filter(|hit| shown.contains(&hit.id)).take(20).collect();
+    let hits: Vec<&Hit> = found.iter().filter(|hit| shown.contains(&hit.id)).take(asked_ids.as_ref().map_or(20, Vec::len)).collect();
+    let mut why = HashMap::new();
+    for (key, env) in &envs {
+        let ids: Vec<String> = hits.iter().filter(|hit| *key == format!("{}/{}", hit.sub, hit.kind)).map(|hit| hit.id.clone()).collect();
+        why.extend(match_reasons(db, env, &q, &ids).await?);
+    }
     let mut subs: Vec<&str> = Vec::new();
     for hit in &hits {
         if !subs.contains(&hit.sub.as_str()) {
@@ -188,14 +184,38 @@ async fn query(input: Value, ctx: Ctx) -> Result<Value, Error> {
             }
         }
     }
+    let mut about: HashMap<String, String> = HashMap::new();
+    for (Reader { place, reader }, _) in &readers {
+        let ids: Vec<String> = hits.iter().filter(|hit| hit.sub == place.sub_account_id && hit.kind == "contact").map(|hit| hit.id.clone()).collect();
+        about.extend(contacts_about(db, place, &ids, &reader.visibility).await?);
+    }
     let out: Vec<Value> = hits
         .iter()
         .map(|hit| {
             let name = names.iter().find(|(id, _)| *id == hit.id).map_or_else(String::new, |(_, name)| name.clone());
-            json!({ "kind": hit.kind, "id": hit.id, "name": name, "snippet": null })
+            let (field, snippet) = why.remove(&hit.id).unzip();
+            let about = about.remove(&hit.id).filter(|a| *a != name && !a.is_empty());
+            json!({ "kind": hit.kind, "id": hit.id, "name": name, "field": field, "snippet": snippet, "about": about })
         })
         .collect();
     Ok(json!({ "hits": out }))
+}
+
+async fn contacts_about(db: &Db, place: &Place, ids: &[String], visibility: &RecordVisibility) -> Result<Vec<(String, String)>, Error> {
+    let hidden = hidden_keys(&[], visibility);
+    let fields: Vec<String> = ["phone", "email", "address"].into_iter().filter(|f| !hidden.contains(*f)).map(str::to_owned).collect();
+    let found = standard_values(db, place, "contact", ids, &fields, false).await?;
+    Ok(found
+        .into_iter()
+        .map(|(id, values)| {
+            let said = |key: &str| values.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let phone = said("phone");
+            let address = values.get("address").cloned().unwrap_or(Value::Null);
+            let street: Vec<&str> = [address["lines"][0].as_str(), address["city"].as_str()].into_iter().flatten().filter(|p| !p.is_empty()).collect();
+            let parts = [if phone.is_empty() { phone } else { display_phone(&phone, None) }, said("email"), street.join(", ")];
+            (id, parts.into_iter().filter(|p| !p.is_empty()).take(2).collect::<Vec<_>>().join(" · "))
+        })
+        .collect())
 }
 
 fn kinds_param() -> z::Schema {
@@ -213,13 +233,14 @@ pub fn tools() -> Vec<Tool> {
     vec![platform_tool(Tool {
         name: "search.query",
         title: "Search Records",
-        description: "Searches live Records of every kind from the search box, by name, email, phone and other fields you may see, forgiving a typo, best first. At Account scope it searches every Sub-account you reach, by your Role in each.",
-        input: z::object([("q", z::string()), ("kinds", kinds_param())]),
-        output: z::object([("hits", z::array(z::object([("kind", z::string()), ("id", id()), ("name", z::string()), ("snippet", z::string().nullable())])))]),
+        description: "Searches live Records of every kind from the search box, by name, email, phone and other fields you may see, forgiving a typo, best first. When the name does not match, field and snippet say which field did, as in Spouse: Laura Benson. about tells people of one name apart: a Contact's phone, email and street, the first two it has. With ids, Records of one kind, it says that for just these. At Account scope it searches every Sub-account you reach, by your Role in each.",
+        input: z::object([("q", z::string()), ("kinds", kinds_param()), ("ids", list_param(id()).optional())]),
+        output: z::object([("hits", z::array(z::object([("kind", z::string()), ("id", id()), ("name", z::string()), ("field", z::string().nullable()), ("snippet", z::string().nullable()), ("about", z::string().nullable())])))]),
         tables: vec![],
         action_class: ActionClass::Read,
         scope: ToolScope::Either,
         permission: Permission { module: "contacts", action: RoleAction::View },
+        any_role: true,
         examples: vec![json!({ "q": "ada" })],
         handler: handler(query),
         ..defaults()

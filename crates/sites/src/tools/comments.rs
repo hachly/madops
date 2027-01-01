@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use super::canvas::{Source, stale, text};
+use super::canvas::{Source, require_same_page, stale, text};
 use super::editor::project_of_input;
 use crate::deps::now_iso;
 use crate::save::refuse_one;
@@ -48,9 +48,7 @@ async fn write(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .ok_or_else(stale)?;
         (id.to_owned(), row.value("thread"), row.i64("version").unwrap_or(0))
     } else {
-        if input["expectedVersion"] != project.draft_version {
-            return Err(stale());
-        }
+        require_same_page(db, &place, &project, &input, page, "").await?;
         let target = text(&input, "target");
         if Source::read(&project.files, page)?.find(target).is_err() {
             return Err(refuse_one("target", format!("This page has no element {target}. Read the canvas again and use one of its element ids.")));

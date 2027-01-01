@@ -45,9 +45,9 @@ export const area: Area = {
   ],
   commands: [
     { id: 'calls', path: 'conversations/calls', label: 'messaging.tab.calls', keywords: 'messaging.command.calls.keywords', icon: PhoneCall },
-    { id: 'tickets', path: 'conversations/tickets', label: 'messaging.tab.tickets', keywords: 'messaging.command.tickets.keywords', icon: LifeBuoy },
-    { id: 'help-articles', path: 'conversations/articles', label: 'messaging.tab.articles', keywords: 'messaging.command.articles.keywords', icon: BookOpen, under: 'tickets' },
-    { id: 'help-centre-settings', path: 'conversations/settings/help-centre', label: 'settings.section.help-centre', keywords: 'settings.section.help-centre.keywords', icon: BookOpen, under: 'tickets' },
+    { id: 'tickets', tool: 'tickets.list', path: 'conversations/tickets', label: 'messaging.tab.tickets', keywords: 'messaging.command.tickets.keywords', icon: LifeBuoy },
+    { id: 'help-articles', tool: 'help-articles.list', path: 'conversations/articles', label: 'messaging.tab.articles', keywords: 'messaging.command.articles.keywords', icon: BookOpen, under: 'tickets' },
+    { id: 'help-centre-settings', tool: 'help-centre.get', path: 'conversations/settings/help-centre', label: 'settings.section.help-centre', keywords: 'settings.section.help-centre.keywords', icon: BookOpen, under: 'tickets' },
     { id: 'conversations-manual-actions', path: 'conversations/manual-actions', label: 'messaging.tab.manualActions', keywords: 'messaging.command.manualActions.keywords', icon: ListTodo },
     { id: 'conversations-internal-chat', path: 'conversations/internal-chat', label: 'messaging.tab.internalChat', keywords: 'messaging.command.internalChat.keywords', icon: MessagesSquare },
     { id: 'conversations-snippets', path: 'conversations/snippets', label: 'messaging.tab.snippets', keywords: 'messaging.command.snippets.keywords', icon: MessageSquareQuote },

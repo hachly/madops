@@ -12,13 +12,14 @@ use madops_base::indexmap::IndexSet;
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::params;
 use madops_base::record::state::{RecordUndoTarget, Restored};
-use madops_base::record::{Place, json_object, one, row_snapshot, rows};
+use madops_base::record::{Place, json_object, live_reach, one, row_snapshot, rows};
 use madops_base::seams::engine::{JobItemStatus, JobStatus, read_job};
 use madops_base::tool::RoleAction;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::define::MODULE;
+use madops_base::json::string_of as text_of;
 
 pub const ITEM_KIND: &str = "shared-item";
 pub const COPY_KIND: &str = "shared-item-copy";
@@ -402,6 +403,11 @@ pub async fn load_push(db: &Db, id: &str, lock: bool) -> Result<Option<PushRow>,
     Ok(one(db, &sql, params![id]).await?.map(|r| to_push(&r)))
 }
 
+pub async fn latest_held_back(db: &Db, item: &ItemRow) -> Result<bool, Error> {
+    let sql = "SELECT status FROM shared_item_pushes WHERE account_id = tenancy.account_id() AND item_id = $1 AND version = $2 ORDER BY started_at DESC LIMIT 1";
+    Ok(one(db, sql, params![&item.id, item.version]).await?.is_some_and(|r| matches!(r.string("status").as_str(), "rolled-back" | "paused")))
+}
+
 pub async fn save_push(db: &Db, push: &PushRow) -> Result<PushRow, Error> {
     let row = one(
         db,
@@ -461,12 +467,8 @@ pub async fn with_job(db: &Db, push: PushRow) -> Result<PushRow, Error> {
 }
 
 pub async fn reach(db: &Db, with_trash: bool) -> Result<HashSet<String>, Error> {
-    let found = rows(
-        db,
-        "SELECT r.id::text AS id FROM (SELECT unnest(tenancy.sub_account_ids()) AS id) r WHERE $1::boolean OR tenancy.sub_account_live((SELECT tenancy.account_id()), r.id)",
-        params![with_trash],
-    )
-    .await?;
+    let ids = if with_trash { "tenancy.sub_account_ids()" } else { live_reach!() };
+    let found = rows(db, &format!("SELECT unnest({ids})::text AS id"), &[]).await?;
     Ok(found.iter().map(|r| r.string("id")).collect())
 }
 
@@ -566,10 +568,6 @@ async fn refuse_leaving_copies_ahead(db: &Db, item_id: &str, version: i64) -> Re
     )
     .with_next("Roll back the push for the copies you reach with shared-items.pushes.rollback, or ask someone who reaches every copy to undo this change.")
     .into())
-}
-
-fn text_of(state: &Value, key: &str) -> Option<String> {
-    state.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn int_of(state: &Value, key: &str) -> i64 {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays, addMonths, firstDateOf } from '@mados/shared/local-time';
 import {
   Badge,
   Button,
@@ -34,17 +35,16 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { track } from '../api/analytics.ts';
 import { ReadCache, useApi, useOptionalApi, useToolQuery, type Query } from '../api/api-context.tsx';
 import { useAllowed, useBoot } from '../api/boot.ts';
-import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
+import { Pager, useCursorPages, usePagedList } from '../shared/pages.tsx';
 import { useApp } from '../app-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
-import { addMicros } from '../i18n/format.ts';
+import { addMicros, today } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ModulePage } from '../pages/module-page.tsx';
 import { roundTicks } from '../money/reporting/charts.tsx';
 import { saveBlob } from '../money/common.tsx';
 import { useIntent, type Intent } from '../shared/act.tsx';
-import { useCountryName } from '../shared/country-picker.tsx';
 import { MoneyInput } from '../shared/money-input.tsx';
 import { AccountScope, useStaff } from '../shell/scope.tsx';
 import { useToast } from '../shell/toasts.tsx';
@@ -52,6 +52,7 @@ import { BILLING_HREF, BillingCardDialog } from './billing-settings.tsx';
 import { CardFields, KeepCardCountry, useCardStep } from './billing-card.tsx';
 import { AppLink, errorOf, FormDialog, Loaded, SkeletonRows, type Money } from './parts.tsx';
 import { type WalletSearch } from './search.ts';
+import { useItemWords } from './usage-items.tsx';
 
 interface AutoRecharge {
   subAccountId: string | null;
@@ -71,7 +72,7 @@ interface AccountWalletView {
   slices: { subAccountId: string; available: Money; reserved: Money }[];
   paused: boolean;
   promotional: { unspent: Money; writtenOff: boolean };
-  topUpLimit: { daily: Money; usedToday: Money; resetsAt: string };
+  topUpLimit: { daily: Money | null; usedToday: Money; resetsAt: string };
   topUpsWaiting: NonNullable<ToolOutput<'wallet.get'>['account']>['topUpsWaiting'];
   autoRecharge: AutoRecharge | null;
   alertLevel?: Money | null;
@@ -289,7 +290,37 @@ function TopUpCard({ back }: { back: string | undefined }) {
   );
 }
 
-function AutoRechargeDialog({ open, onClose, current, subAccountId }: { open: boolean; onClose: () => void; current: AutoRecharge | null; subAccountId?: string }) {
+function AutoRechargeCard({ current, onEdit }: { current: AutoRecharge | null; onEdit: (() => void) | undefined }) {
+  const { t, format } = useApp();
+  const shown = (money: Money) => format.micros(money.amountMicros, money.currency);
+  return (
+    <Card
+      title={t('wallet.autoRecharge.title')}
+      actions={
+        onEdit ? (
+          <Button size="sm" variant="ghost" onClick={onEdit} data-testid="auto-recharge-open">
+            {t('wallet.edit')}
+          </Button>
+        ) : undefined
+      }
+      data-testid="auto-recharge-card"
+    >
+      <div className="flex flex-col gap-1 p-4 text-body">
+        {current?.on ? (
+          <>
+            <span className="text-text">{t('wallet.autoRecharge.summary', { amount: shown(current.amount), threshold: shown(current.threshold) })}</span>
+            <span className="text-small text-text-muted">{t('wallet.autoRecharge.used', { used: shown(current.usedThisMonth), limit: shown(current.monthlyLimit) })}</span>
+            {current.stoppedReason ? <span className="text-small text-danger">{current.stoppedReason}</span> : null}
+          </>
+        ) : (
+          <span className="text-text-muted">{t('wallet.autoRecharge.offNote')}</span>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function AutoRechargeDialog({ open, onClose, current, currency, subAccountId }: { open: boolean; onClose: () => void; current: AutoRecharge | null; currency: string; subAccountId?: string }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
@@ -297,7 +328,6 @@ function AutoRechargeDialog({ open, onClose, current, subAccountId }: { open: bo
   const [threshold, setThreshold] = useState<number | null>(current?.threshold.amountMicros ?? 20_000_000);
   const [amount, setAmount] = useState<number | null>(current?.amount.amountMicros ?? 50_000_000);
   const [limit, setLimit] = useState<number | null>(current?.monthlyLimit.amountMicros ?? 500_000_000);
-  const currency = current?.amount.currency ?? 'USD';
   return (
     <FormDialog
       open={open}
@@ -465,15 +495,6 @@ function ClientWalletRow({ id, name, slice, onCaps, focused, rebills }: { id: st
   );
 }
 
-function itemWords(item: string, t: ReturnType<typeof useApp>['t'], countryName: (code: string) => string): string {
-  const own = t(`wallet.item.${item}` as MessageKey);
-  if (own) return own;
-  const abroad = /^sms\.out\.([a-z]{2})$/.exec(item)?.[1];
-  if (abroad !== undefined) return t('wallet.item.sms.out.country', { country: countryName(abroad.toUpperCase()) });
-  const kind = /^(sms|mms)\.|^lookup$/.test(item) ? 'texts' : item.startsWith('voice.') ? 'calls' : item === 'ai' || item.startsWith('ai.') ? 'ai' : item.startsWith('email.') ? 'email' : /^(number|a2p)\./.test(item) ? 'numbers' : 'other';
-  return t(`wallet.item.kind.${kind}` as MessageKey);
-}
-
 type UsageLine = ToolOutput<'wallet.usage.list'>['usage'][number];
 type Held = ToolOutput<'wallet.reservations.list'>['reservations'][number];
 
@@ -481,7 +502,7 @@ const heldOn = (r: Pick<Held, 'slice' | 'subAccountWallet'>, ourPrices: boolean)
 
 function HeldCard({ subAccountId, names, ourPrices }: { subAccountId: string | null; names: ReadonlyMap<string, string>; ourPrices: boolean }) {
   const { t, format } = useApp();
-  const countryName = useCountryName();
+  const itemWords = useItemWords();
   const held = useToolQuery('wallet.reservations.list', subAccountId ? { subAccountId } : {});
   const [open, setOpen] = useState<string | null>(null);
   if (held.error?.code === 'forbidden' || held.data?.reservations.length === 0) return null;
@@ -510,7 +531,7 @@ function HeldCard({ subAccountId, names, ourPrices }: { subAccountId: string | n
                       <TableCell className="whitespace-nowrap text-text-muted">{format.dateTime(new Date(r.createdAt))}</TableCell>
                       {subAccountId ? null : <TableCell>{names.get(r.subAccountId) ?? <span className="text-text-muted">{t('wallet.spend.removed')}</span>}</TableCell>}
                       <TableCell>
-                        <span data-item={r.item}>{itemWords(r.item, t, countryName)}</span>
+                        <span data-item={r.item}>{itemWords(r.item)}</span>
                         {r.state === 'unknown' ? <Badge className="ms-2">{t('wallet.held.unknown')}</Badge> : null}
                       </TableCell>
                       <TableCell>{on ? <WalletAmount value={on.reserved} /> : <span className="text-text-muted">—</span>}</TableCell>
@@ -534,7 +555,7 @@ function HeldCard({ subAccountId, names, ourPrices }: { subAccountId: string | n
 
 function HeldDialog({ id, ourPrices, onClose }: { id: string | null; ourPrices: boolean; onClose: () => void }) {
   const { t, format } = useApp();
-  const countryName = useCountryName();
+  const itemWords = useItemWords();
   const one = useToolQuery('wallet.reservations.get', id ? { id } : null);
   return (
     <Dialog open={id !== null} onOpenChange={(next) => (next ? null : onClose())}>
@@ -545,7 +566,7 @@ function HeldDialog({ id, ourPrices, onClose }: { id: string | null; ourPrices: 
             return (
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-body">
                 <dt className="text-text-muted">{t('wallet.usage.item')}</dt>
-                <dd className="text-text">{itemWords(r.item, t, countryName)}</dd>
+                <dd className="text-text">{itemWords(r.item)}</dd>
                 <dt className="text-text-muted">{t('wallet.usage.units')}</dt>
                 <dd className="font-mono text-text">{format.number(r.units)}</dd>
                 <dt className="text-text-muted">{t('wallet.held.state')}</dt>
@@ -579,7 +600,7 @@ function HeldDialog({ id, ourPrices, onClose }: { id: string | null; ourPrices: 
 
 function UsageTable({ subAccountId, names, ourPrices }: { subAccountId: string | null; names: ReadonlyMap<string, string>; ourPrices: boolean }) {
   const { t, format } = useApp();
-  const countryName = useCountryName();
+  const itemWords = useItemWords();
   const api = useApi();
   const toast = useToast();
   const input = { limit: 50, released: false, ...(subAccountId ? { subAccountId } : {}) };
@@ -630,7 +651,7 @@ function UsageTable({ subAccountId, names, ourPrices }: { subAccountId: string |
                     <TableCell className="whitespace-nowrap text-text-muted">{format.dateTime(new Date(u.happenedAt))}</TableCell>
                     {subAccountId ? null : <TableCell>{names.get(u.subAccountId) ?? <span className="text-text-muted">{t('wallet.spend.removed')}</span>}</TableCell>}
                     <TableCell>
-                      <span data-item={u.item}>{itemWords(u.item, t, countryName)}</span>
+                      <span data-item={u.item}>{itemWords(u.item)}</span>
                       {u.direction === 'inbound' ? <Badge className="ms-2">{t('wallet.usage.inbound')}</Badge> : null}
                     </TableCell>
                     <TableCell className="font-mono">{format.number(u.units)}</TableCell>
@@ -656,37 +677,34 @@ function UsageTable({ subAccountId, names, ourPrices }: { subAccountId: string |
   );
 }
 
-function spendMonths(now: Date) {
-  const day = (d: Date) => d.toISOString().slice(0, 10);
-  const y = now.getUTCFullYear();
-  const m = now.getUTCMonth();
-  const lastStart = new Date(Date.UTC(y, m - 1, 1));
-  const lastEnd = new Date(Date.UTC(y, m, 0));
-  const sameDay = new Date(Date.UTC(y, m - 1, Math.min(now.getUTCDate(), lastEnd.getUTCDate())));
+function spendMonths() {
+  const to = today('UTC');
+  const from = firstDateOf(to, 'month');
+  const last = addMonths(from, -1);
+  const sameDay = addMonths(to, -1);
   return {
-    month: new Date(Date.UTC(y, m, 15, 12)),
-    current: { from: day(new Date(Date.UTC(y, m, 1))), to: day(now) },
-    last: { from: day(lastStart), to: day(lastEnd) },
-    sameDays: { from: day(lastStart), to: day(sameDay) },
-    sameDaysRange: [lastStart, sameDay] as const,
+    month: new Date(from),
+    current: { from, to },
+    last: { from: last, to: addDays(from, -1) },
+    sameDays: { from: last, to: sameDay },
+    sameDaysRange: [new Date(last), new Date(sameDay)] as const,
   };
 }
 
 const CHART_MONTHS = 6;
 
-function chartMonths(now: Date) {
-  const y = now.getUTCFullYear();
-  const m = now.getUTCMonth();
-  const months = Array.from({ length: CHART_MONTHS }, (_, i) => new Date(Date.UTC(y, m - (CHART_MONTHS - 1) + i, 1)).toISOString().slice(0, 7));
-  return { months, from: `${months[0] ?? ''}-01`, to: now.toISOString().slice(0, 10) };
+function chartMonths() {
+  const to = today('UTC');
+  const from = addMonths(firstDateOf(to, 'month'), 1 - CHART_MONTHS);
+  return { months: Array.from({ length: CHART_MONTHS }, (_, i) => addMonths(from, i).slice(0, 7)), from, to };
 }
 
 const CHART_TICK = { fill: 'var(--text-muted)', fontSize: 11 };
 const CENT = 10_000;
 
 function SpendByMonth({ since, subAccountId }: { since: string | null; subAccountId: string | null }) {
-  const { t, format, prefs } = useApp();
-  const [range] = useState(() => chartMonths(new Date()));
+  const { t, format } = useApp();
+  const [range] = useState(chartMonths);
   const summary = useToolQuery('wallet.usage.summary', { from: range.from, to: range.to, by: 'month', ...(subAccountId ? { subAccountId } : {}) });
   return (
     <Card title={t('wallet.spend.months')} data-testid="wallet-spend-months">
@@ -696,7 +714,7 @@ function SpendByMonth({ since, subAccountId }: { since: string | null; subAccoun
           const made = since === null ? '' : since.slice(0, 7);
           const first = range.months.findIndex((month) => month >= made || (byMonth.get(month) ?? 0) !== 0);
           const shown = range.months.slice(first < 0 ? range.months.length - 1 : first);
-          const short = new Intl.DateTimeFormat(prefs.dateLocale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
+          const short = new Intl.DateTimeFormat(format.dateLocale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
           const series = shown.map((month) => {
             const date = new Date(`${month}-01T00:00:00Z`);
             return { month, label: format.month(date), tick: short.format(date), value: byMonth.get(month) ?? 0 };
@@ -771,13 +789,13 @@ function foldRemoved(current: readonly SummaryRow[], last: readonly SummaryRow[]
 type SummaryRow = ToolOutput<'wallet.usage.summary'>['rows'][number];
 
 function SpendOverview({ names, single, since, subAccountId, subAccountName }: { names: ReadonlyMap<string, string> | null; single: boolean; since: string | null; subAccountId: string | null; subAccountName: string | null }) {
-  const { t, format, prefs } = useApp();
+  const { t, format } = useApp();
   const percent = (value: number) => {
     if (value > 0 && value < 0.1) return t('wallet.spend.lessThan', { value: format.number(0.1) });
     if (value > 99.9 && value < 100) return t('wallet.spend.moreThan', { value: format.number(99.9) });
     return format.number(Math.round(value * 10) / 10);
   };
-  const [months] = useState(() => spendMonths(new Date()));
+  const [months] = useState(spendMonths);
   const scope = subAccountId ? { subAccountId } : {};
   const current = useToolQuery('wallet.usage.summary', { ...months.current, ...scope, by: 'sub-account' });
   const last = useToolQuery('wallet.usage.summary', { ...months.last, ...scope, by: 'sub-account' });
@@ -790,7 +808,7 @@ function SpendOverview({ names, single, since, subAccountId, subAccountName }: {
   const clientRows = folded.rows;
   const top = clientRows[0];
   const nameOf = (r: SpendRow): string | null => (r.key === REMOVED ? t('wallet.spend.removedGroup', { count: folded.removed }) : (names?.get(r.key) ?? null));
-  const days = new Intl.DateTimeFormat(prefs.dateLocale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).formatRange(...months.sameDaysRange);
+  const days = new Intl.DateTimeFormat(format.dateLocale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).formatRange(...months.sameDaysRange);
   const totalShown = amountOf(format, usd(total));
   return (
     <section className="flex flex-col gap-4" data-testid="wallet-spend" aria-label={t('wallet.spend.title')}>
@@ -900,45 +918,47 @@ function SpendOverview({ names, single, since, subAccountId, subAccountName }: {
 
 function Receipts() {
   const { t, format } = useApp();
-  const receipts = useToolQuery('wallet.receipts.list', { limit: 50 });
+  const receipts = usePagedList('wallet.receipts.list', { limit: 50 });
   return (
     <Loaded query={receipts}>
       {(data) =>
         data.receipts.length === 0 ? (
           <EmptyState icon={Receipt} title={t('wallet.receipts.empty')} />
         ) : (
-          <Table data-testid="wallet-receipts" className="max-md:[&_td]:px-2 max-md:[&_td]:py-2 max-md:[&_th]:px-2">
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('wallet.receipts.date')}</TableHead>
-                <TableHead>{t('wallet.receipts.kind')}</TableHead>
-                <TableHead>{t('wallet.amount')}</TableHead>
-                <TableHead>{t('wallet.receipts.tax')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.receipts.map((r) => {
-                // Closed statements are issued at the start of the next UTC month.
-                const live = r.kind === 'statement' && r.month === r.issuedAt.slice(0, 7);
-                return (
-                  <TableRow key={r.id}>
-                    <TableCell className="text-text-muted max-md:whitespace-normal">
-                      {live ? `${t('wallet.receipts.asOf')} ` : ''}{format.dateTime(new Date(r.issuedAt))}
-                    </TableCell>
-                    <TableCell className="max-md:whitespace-normal">
-                      {r.kind === 'statement' ? t('wallet.receipts.statement', { month: r.month ?? '' }) : r.kind === 'topup' ? t('wallet.receipts.topUp') : t('wallet.receipts.clientTopUp')}
-                    </TableCell>
-                    <TableCell>
-                      <WalletAmount value={r.amount} />
-                    </TableCell>
-                    <TableCell>
-                      <WalletAmount value={r.tax} />
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+          <>
+            <Table data-testid="wallet-receipts" className="max-md:[&_td]:px-2 max-md:[&_td]:py-2 max-md:[&_th]:px-2">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('wallet.receipts.date')}</TableHead>
+                  <TableHead>{t('wallet.receipts.kind')}</TableHead>
+                  <TableHead>{t('wallet.amount')}</TableHead>
+                  <TableHead>{t('wallet.receipts.tax')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.receipts.map((r) => {
+                  const live = r.kind === 'statement' && r.month === r.issuedAt.slice(0, 7);
+                  return (
+                    <TableRow key={r.id}>
+                      <TableCell className="text-text-muted max-md:whitespace-normal">
+                        {live ? `${t('wallet.receipts.asOf')} ` : ''}{format.dateTime(new Date(r.issuedAt))}
+                      </TableCell>
+                      <TableCell className="max-md:whitespace-normal">
+                        {r.kind === 'statement' ? t('wallet.receipts.statement', { month: r.month ?? '' }) : r.kind === 'topup' ? t('wallet.receipts.topUp') : t('wallet.receipts.clientTopUp')}
+                      </TableCell>
+                      <TableCell>
+                        <WalletAmount value={r.amount} />
+                      </TableCell>
+                      <TableCell>
+                        <WalletAmount value={r.tax} />
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+            {receipts.pager}
+          </>
         )
       }
     </Loaded>
@@ -1062,6 +1082,10 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
   const view = wallet.data?.account ?? null;
   const names = useMemo(() => new Map([...(view?.slices ?? []).map((s) => ({ id: s.subAccountId, name: s.name })), ...(trashed.data?.clients ?? []), ...active].map(c => [c.id, c.name])), [view?.slices, trashed.data, active]);
   const slices = useMemo(() => new Map(view?.slices.map(slice => [slice.subAccountId, slice.available])), [view?.slices]);
+  const asked = useToolQuery('wallet.caps.get', search.caps && focus ? { subAccountId: focus } : null);
+  useEffect(() => {
+    if (asked.data) setCaps({ cap: asked.data, name: names.get(asked.data.subAccountId) ?? '' });
+  }, [asked.data === undefined]);
   const single = boot.data?.session.account.kind === 'single-business';
   const scoped = focus !== null && !single;
   const namesReady = directory === undefined ? view !== null : trashed.data !== undefined || Boolean(trashed.error);
@@ -1121,36 +1145,7 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
                       ) : null}
                     </div>
                   </Card>
-                  <Card
-                    title={t('wallet.autoRecharge.title')}
-                    actions={
-                      <Button size="sm" variant="ghost" onClick={() => setAutoOpen(true)} data-testid="auto-recharge-open">
-                        {t('wallet.edit')}
-                      </Button>
-                    }
-                  >
-                    <div className="flex flex-col gap-1 p-4 text-body">
-                      {data.account.autoRecharge?.on ? (
-                        <>
-                          <span className="text-text">
-                            {t('wallet.autoRecharge.summary', {
-                              amount: format.micros(data.account.autoRecharge.amount.amountMicros, 'USD'),
-                              threshold: format.micros(data.account.autoRecharge.threshold.amountMicros, 'USD'),
-                            })}
-                          </span>
-                          <span className="text-small text-text-muted">
-                            {t('wallet.autoRecharge.used', {
-                              used: format.micros(data.account.autoRecharge.usedThisMonth.amountMicros, 'USD'),
-                              limit: format.micros(data.account.autoRecharge.monthlyLimit.amountMicros, 'USD'),
-                            })}
-                          </span>
-                          {data.account.autoRecharge.stoppedReason ? <span className="text-small text-danger">{data.account.autoRecharge.stoppedReason}</span> : null}
-                        </>
-                      ) : (
-                        <span className="text-text-muted">{t('wallet.autoRecharge.offNote')}</span>
-                      )}
-                    </div>
-                  </Card>
+                  <AutoRechargeCard current={data.account.autoRecharge} onEdit={() => setAutoOpen(true)} />
                   <Card
                     title={t('wallet.alert.title')}
                     actions={
@@ -1180,7 +1175,7 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
                   />
                 ) : null}
                 <TopUpDialog open={topUp && canTopUp && !needsCard} onClose={() => setTopUp(false)} wallet={data.account} back={search.back} intent={topUpIntent} />
-                <AutoRechargeDialog key={autoOpen ? 'open' : 'closed'} open={autoOpen} onClose={() => setAutoOpen(false)} current={data.account.autoRecharge} />
+                <AutoRechargeDialog key={autoOpen ? 'open' : 'closed'} open={autoOpen} onClose={() => setAutoOpen(false)} current={data.account.autoRecharge} currency="USD" />
                 <AlertDialog key={alertOpen ? 'a' : 'b'} open={alertOpen} onClose={() => setAlertOpen(false)} level={data.account.alertLevel ?? null} />
               </>
             )
@@ -1336,7 +1331,7 @@ function TopUpCardOnFile({ subAccountId, current, canSet, forTopUp, cancelTopUp 
 }
 
 function ClientWalletPage({ subAccountId }: { subAccountId: string }) {
-  const { allowed } = useAllowed(['wallet.client-topups.create', 'wallet.billing-card.set']);
+  const { allowed } = useAllowed(['wallet.client-topups.create', 'wallet.billing-card.set', 'wallet.auto-recharge.update']);
   const canTopUp = allowed?.has('wallet.client-topups.create') === true;
   const { t, format } = useApp();
   const api = useApi();
@@ -1344,6 +1339,7 @@ function ClientWalletPage({ subAccountId }: { subAccountId: string }) {
   const wallet = useToolQuery('wallet.get', {});
   const search: WalletSearch = useSearch({ strict: false });
   const [open, setOpen] = useState(Boolean(search.topUp));
+  const [autoOpen, setAutoOpen] = useState(false);
   const [amount, setAmount] = useState<number | null>(50_000_000);
   const topUpIntent = useIntent();
   const [another, setAnother] = useState(false);
@@ -1359,6 +1355,7 @@ function ClientWalletPage({ subAccountId }: { subAccountId: string }) {
   const canFund = canTopUp && (card.data !== undefined || card.error?.code === 'forbidden') && (!needsCard || canSetCard);
   const currency = own?.available.currency ?? 'USD';
   const topUpOpen = open && own !== null && canFund && !needsCard;
+  const autoNeedsCard = autoOpen && needsCard && canSetCard && own?.autoRecharge?.on !== true;
   useEffect(() => {
     if (topUpOpen) track('wallet-top-up.opened', { wallet: 'sub-account' });
   }, [topUpOpen]);
@@ -1401,7 +1398,31 @@ function ClientWalletPage({ subAccountId }: { subAccountId: string }) {
           intent={topUpIntent}
           refresh={['wallet.get', 'wallet.usage.list']}
         />
-        {own ? <TopUpCardOnFile subAccountId={subAccountId} current={card} canSet={canSetCard} forTopUp={open && needsCard && canFund} cancelTopUp={() => setOpen(false)} /> : null}
+        {own ? (
+          <TopUpCardOnFile
+            subAccountId={subAccountId}
+            current={card}
+            canSet={canSetCard}
+            forTopUp={(open && needsCard && canFund) || autoNeedsCard}
+            cancelTopUp={() => {
+              setOpen(false);
+              setAutoOpen(false);
+            }}
+          />
+        ) : null}
+        {own ? (
+          <>
+            <AutoRechargeCard current={own.autoRecharge ?? null} onEdit={allowed?.has('wallet.auto-recharge.update') ? () => setAutoOpen(true) : undefined} />
+            <AutoRechargeDialog
+              key={autoOpen ? 'open' : 'closed'}
+              open={autoOpen && !autoNeedsCard}
+              onClose={() => setAutoOpen(false)}
+              current={own.autoRecharge ?? null}
+              currency={currency}
+              subAccountId={subAccountId}
+            />
+          </>
+        ) : null}
         {own ? <HeldCard subAccountId={null} names={new Map()} ourPrices={false} /> : null}
         {wallet.error?.code === 'forbidden' ? null : (
           <Card data-flat className="-mx-4" title={t('wallet.tab.usage')}>

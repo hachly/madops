@@ -5,16 +5,20 @@
 use std::collections::BTreeMap;
 
 use madops_base::attention::fix_page;
-use madops_base::context::{ChangeLine, Ctx, kept};
+use madops_base::context::{ChangeLine, Ctx, NestedCallOptions, kept};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
+use madops_base::event_jobs::event_job_input;
 use madops_base::js::truthy;
 use madops_base::kit::uuidv7;
 use madops_base::record::access::{require_staff, user_in_sub_account};
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, forbidden, invalid, json_object, not_found, one, place_of, record_tool, rows, text};
+use madops_base::record::country::place_language;
+use madops_base::record::kinds::standard_values;
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, forbidden, hold_records, invalid, json_object, not_found, one, place_of, record_tool, rows, text};
 use madops_base::shared::js;
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, RoleAction, Tool, UndoRule, WhenPaused, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
@@ -23,9 +27,17 @@ use super::common::{ID, MEMBER, instant, require_contacts, visible_contacts};
 use super::portal::member_part;
 use crate::access::{held_member_here, member_here, opened_for};
 use crate::community::{GroupMemberRow, GroupWrite, blocked_by, community_data, group_member, in_group, joined, log_group_member, members_in, put_group_member, step};
-use crate::members::{Shown, contact_name, shown_key, shown_names};
+use crate::files::no_exports;
+use crate::members::{Shown, contact_name, is_member, member_row, shown_key, shown_names};
+use crate::portal::{PORTAL_URL_CALLS, portal_action, portal_of_place, portal_url};
 use crate::store::{Find, ListOptions, MEMBERSHIPS, ObjectPatch, ObjectRow, config_copy, get_object, list_objects, log_object, member_data, patch_holds, update_object};
 use crate::util::{at, iso, ms_of};
+use crate::store::permission;
+
+const DM_LINE: &str = "membership-dm";
+const DM_SENT: &str = "memberships.dm.sent";
+const MESSAGES_PURPOSE: &str = "informational:portal-messages";
+const HOUR_MS: i64 = 3_600_000;
 
 fn dm_out_schema() -> Schema {
     z::object([
@@ -215,6 +227,8 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if body.is_empty() {
         return Err(invalid("body", "The message needs text.").into());
     }
+    let attachments = input.get("attachments").cloned().unwrap_or(json!([]));
+    no_exports(db, &place, &attachments).await?;
     let to = require_contacts(&ctx, db, &place, std::slice::from_ref(&to_id)).await?.into_iter().next();
     let Some(to) = to.filter(|t| *t != me) else { return Err(invalid("toContactId", "Message another Member.").into()) };
     let shared = shared_groups(db, &place, &me, &to, ctx.now()).await?;
@@ -239,15 +253,67 @@ async fn send(input: Value, ctx: Ctx) -> Result<Value, Error> {
             text(&to),
             Param::from(shared.open.first().map(|g| g.id.clone())),
             text(&body),
-            Param::json(&input.get("attachments").cloned().unwrap_or(json!([]))),
+            Param::json(&attachments),
             Param::from(!blocked),
             at(ctx.now()),
         ],
     )
     .await?;
     let row = row.map(|r| DmRow::from_row(&r)).ok_or_else(|| Error::other("a new message came back empty"))?;
-    ctx.activity.change(ChangeLine::new("membership-dm", row.id.clone(), None, Some(json_object(&json!({ "from": me, "to": to }))), None, 1));
+    if !blocked {
+        crate::util::event(&ctx, DM_SENT, Some((DM_LINE, &row.id)), json!({}));
+    }
+    ctx.activity.change(ChangeLine::new(DM_LINE, row.id.clone(), None, Some(json_object(&json!({ "from": me, "to": to }))), None, 1));
     dms_out(db, &place, &[row]).await?.into_iter().next().ok_or_else(|| Error::other("a new message read back empty"))
+}
+
+async fn tell(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let place = place_of(&ctx.tenant)?;
+    let nothing = |skipped: &str| Ok(kept(&ctx, json!({ "sent": false, "skipped": skipped })));
+    let Some(id) = input.get("recordId").and_then(Value::as_str).filter(|_| input["recordKind"] == DM_LINE) else { return nothing("The event names no message.") };
+    let sql = format!("SELECT {DM_COLUMNS} FROM membership_dms WHERE sub_account_id = $1 AND account_id = $2 AND id = $3 AND from_kind = 'member' AND delivered AND deleted_at IS NULL");
+    let found = one(db, &sql, &[text(&place.sub_account_id), text(&place.account_id), text(id)]).await?;
+    let Some(dm) = found.map(|r| DmRow::from_row(&r)) else { return nothing("The message is gone.") };
+    let earlier = one(
+        db,
+        "SELECT id FROM membership_dms WHERE sub_account_id = $1 AND account_id = $2 AND from_kind = 'member' AND from_contact_id = $3 AND to_contact_id = $4 AND deleted_at IS NULL AND (created_at, id) < ($5, $6) AND created_at > $7 LIMIT 1",
+        &[text(&place.sub_account_id), text(&place.account_id), text(&dm.from_contact_id), text(&dm.to_contact_id), at(dm.created_at), text(&dm.id), at(dm.created_at - HOUR_MS)],
+    )
+    .await?;
+    if earlier.is_some() {
+        return nothing("They were told of this conversation within the hour.");
+    }
+    hold_records(db, &place, std::slice::from_ref(&dm.to_contact_id)).await?;
+    if !is_member(member_row(db, &place, &dm.to_contact_id, false).await?.as_ref()) {
+        return nothing("The Member left the portal.");
+    }
+    let portal = portal_of_place(db, &place, false).await?;
+    if !truthy(&portal.settings["enabled"]) || !portal.published || !truthy(&portal.settings["parts"]["communities"]) {
+        return nothing("The portal does not show groups.");
+    }
+    let reach = standard_values(db, &place, "contact", std::slice::from_ref(&dm.to_contact_id), &["email".to_owned()], false).await?;
+    if reach.get(&dm.to_contact_id).and_then(|r| r.get("email")).and_then(Value::as_str).unwrap_or("").is_empty() {
+        return nothing("The Member has no email.");
+    }
+    let names = shown_names(db, &place, &[Shown::member(&dm.from_contact_id)]).await?;
+    let language = place_language(db, &place).await?;
+    let from = names.get(&shown_key("member", &dm.from_contact_id)).cloned().flatten().unwrap_or_else(|| words::words(language, "server.portal.aMember", &[]));
+    let say = |key: &str| words::words(language, key, &[("name", &from)]);
+    let url = portal_url(&ctx, &portal).await?.unwrap_or_default();
+    let link = if url.is_empty() { url } else { format!("{}/messages/{}", url.strip_suffix('/').unwrap_or(&url), dm.from_contact_id) };
+    let result = ctx
+        .tools()
+        .call_with(
+            "conversations.send",
+            json!({ "contactId": dm.to_contact_id, "channel": "email", "subject": say("server.portal.messageSubject"), "body": format!("{}\n\n{}", say("server.portal.message"), words::words(language, "server.portal.messageLink", &[("link", &link)])), "purpose": MESSAGES_PURPOSE, "system": portal_action(language, &link, "server.portal.messageAction") }),
+            NestedCallOptions { key: Some(format!("dm-{}", dm.id)), ..NestedCallOptions::default() },
+        )
+        .await?;
+    match result.into_result() {
+        Ok(_) => Ok(json!({ "sent": true, "skipped": null })),
+        Err(error) => Ok(json!({ "sent": false, "skipped": error.message })),
+    }
 }
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -355,15 +421,11 @@ async fn onboarding(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "steps": shown, "members": members }))
 }
 
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
-}
-
 pub fn tools() -> Vec<Tool> {
     let send_tool = record_tool(Tool {
         name: "memberships.dms.send",
         title: "Message another Member",
-        description: "A Member messages a Member of a group they share, where the group allows messages, with text and attachments. A Member who blocked the sender gets nothing, and the sender is not told; a banned Member cannot message; a Member they share no group with is refused.",
+        description: "A Member messages a Member of a group they share, where the group allows messages, with text and attachments. They get an email that says who wrote, without the message, at most once an hour for each sender. A Member who blocked the sender gets nothing, and the sender is not told; a banned Member cannot message; a Member they share no group with is refused.",
         input: z::object([
             ("toContactId", ID.clone()),
             ("body", z::string().max(10_000)),
@@ -378,6 +440,25 @@ pub fn tools() -> Vec<Tool> {
         copy: member_data(),
         examples: vec![json!({ "toContactId": EXAMPLE_ID, "body": "Hi Bob" })],
         handler: handler(send),
+        ..Tool::default()
+    });
+    let tell_tool = record_tool(Tool {
+        name: "memberships.dms.tell",
+        title: "Tell a Member they have a message",
+        description: "The platform's own job: once a Member messages another, emails that Member who wrote and a link to the conversation, never the message itself, in its own informational category (portal messages) they can turn off. Further messages from the same Member within the hour send no more.",
+        input: event_job_input(),
+        output: z::object([("sent", z::boolean()), ("skipped", z::string().nullable())]),
+        tables: vec!["messages"],
+        action_class: ActionClass::Irreversible,
+        undo: UndoRule::none("A message sent cannot be taken back."),
+        principals: vec![PrincipalKind::System],
+        permission: permission(RoleAction::View),
+        copy: member_data(),
+        on_events: vec![DM_SENT],
+        when_paused: Some(WhenPaused::Drop),
+        platform_calls: [&["conversations.send"], PORTAL_URL_CALLS.as_slice()].concat(),
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": DM_SENT, "recordKind": DM_LINE, "recordId": EXAMPLE_ID })],
+        handler: handler(tell),
         ..Tool::default()
     });
     let list_tool = record_tool(Tool {
@@ -433,5 +514,5 @@ pub fn tools() -> Vec<Tool> {
         handler: handler(onboarding),
         ..Tool::default()
     });
-    vec![send_tool, list_tool, welcome_tool, onboarding_tool]
+    vec![send_tool, tell_tool, list_tool, welcome_tool, onboarding_tool]
 }

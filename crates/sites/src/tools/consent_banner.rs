@@ -12,38 +12,28 @@ use madops_base::db::Db;
 use madops_base::error::Error;
 use madops_base::ids::new_id;
 use madops_base::json::same_value;
+use madops_base::kit::bearer_text;
 use madops_base::params;
 use madops_base::record::schemas::ID;
 use madops_base::record::{EXAMPLE_ID, Place, db_of, one, place_of, record_tool};
+use madops_base::shared::words::words;
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, PublicToken, RoleAction, Tool, UndoRule, VisitorEntry, handler};
 use madops_base::z::{self, Schema};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::deps::{deps, now_iso};
 use crate::format::SCRIPT_PURPOSES;
-use crate::save::refuse;
-use crate::store::{LoadOptions, MODULE, require_project, set_settings};
-use crate::visitors::consent::{Banner, DEFAULT_WORDING, MODES, OUTSIDE_WORDING, REGIONS, banner_of, below_floor, legal_floor, loads_for, purpose_of, region_of, scripts_in};
+use crate::store::{LoadOptions, MODULE, ProjectRow, require_project, set_settings};
+use crate::visitors::consent::{Banner, CONNECTED_SINCE, CONNECTED_WORDING, DEFAULT_WORDING, MODES, OUTSIDE_WORDING, REGIONS, banner_of, connected_since, loads_for, may_track, purpose_of, region_of, scripts_in};
 use crate::visitors::limits::{count_tracking, tracking_limits};
 use crate::visitors::place::visitor_place;
 use crate::visitors::site::{Where, device_hash, visitor_hosts, visitor_token, where_is};
-use crate::format::Problem;
 
 pub const CONSENTED: &str = "sites.visitor.consented";
 
-fn region_name(region: &str) -> &str {
-    match region {
-        "eu" => "the EU",
-        "uk" => "the UK",
-        "us" => "the US",
-        "other" => "other countries",
-        _ => region,
-    }
-}
-
 fn visitor_token_in() -> Schema {
-    z::string().min(24).max(200)
+    bearer_text(z::string().min(24).max(200))
 }
 
 static SITES_DOMAIN: LazyLock<String> = LazyLock::new(|| std::env::var("MADOS_WEB_SITES_DOMAIN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "web.madops.localhost".to_owned()));
@@ -84,8 +74,20 @@ pub async fn choice_of(db: &Db, place: &Place, token: Option<&str>) -> Result<Op
     }
 }
 
-fn banner_out(project_id: &str, banner: &Banner) -> Value {
-    json!({ "projectId": project_id, "wording": banner.wording, "regions": banner.regions_json() })
+pub async fn connects_from(db: &Db, place: &Place, project: &ProjectRow, country: Option<&str>, hash: &str) -> Result<Option<String>, Error> {
+    let Some(since) = connected_since(&project.settings) else { return Ok(None) };
+    match banner_of(&project.settings).mode(region_of(country)) {
+        "ask" => {
+            let last = one(db, "SELECT choices, project_id, at, at >= $4::timestamptz AS fresh FROM sites_visitor_choices WHERE sub_account_id = $1 AND account_id = $2 AND visitor_hash = $3 ORDER BY at DESC, id DESC LIMIT 1", params![&place.sub_account_id, &place.account_id, hash, since]).await?;
+            Ok(last.filter(|c| c.bool("fresh") == Some(true) && c.str("project_id").as_deref() == Some(project.id.as_str()) && may_track("ask", Some(&c.value("choices")))).map(|c| c.string("at")))
+        }
+        mode => Ok(may_track(mode, choice_of_device(db, place, hash).await?.as_ref()).then(|| since.to_owned())),
+    }
+}
+
+fn banner_out(project_id: &str, settings: &Value) -> Value {
+    let banner = banner_of(settings);
+    json!({ "projectId": project_id, "wording": banner.wording, "regions": banner.regions_json(), "pagesOnContact": connected_since(settings).is_some() })
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -96,14 +98,6 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let project = require_project(db, &place, project_id, &now, LoadOptions { lock: true, ..LoadOptions::default() }).await?;
     let current = banner_of(&project.settings);
     let given: Vec<(String, String)> = input.get("regions").and_then(Value::as_object).map(|r| r.iter().filter_map(|(k, v)| v.as_str().map(|m| (k.clone(), m.to_owned()))).collect()).unwrap_or_default();
-    let problems: Vec<Problem> = given
-        .iter()
-        .filter(|(region, mode)| below_floor(region, mode))
-        .map(|(region, _)| Problem::new(&format!("regions.{region}"), format!("Visitors in {} must give consent before tracking that needs it; the banner stays at ask there.", region_name(region))))
-        .collect();
-    if !problems.is_empty() {
-        return Err(refuse(&problems));
-    }
     let mut regions = current.regions.clone();
     for (region, mode) in given {
         match regions.iter_mut().find(|(r, _)| *r == region) {
@@ -112,30 +106,40 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     }
     let next = Banner { wording: input.get("wording").and_then(Value::as_str).map_or_else(|| current.wording.clone(), str::to_owned), regions };
-    let answer = banner_out(&project.id, &next);
-    if same_value(&next.to_json(), &current.to_json()) && project.settings.get("consentBanner").is_some() {
-        return Ok(kept(&ctx, answer));
+    let connected = connected_since(&project.settings).is_some();
+    let connect = input.get("pagesOnContact").and_then(Value::as_bool).unwrap_or(connected);
+    if connect == connected && same_value(&next.to_json(), &current.to_json()) && project.settings.get("consentBanner").is_some() {
+        return Ok(kept(&ctx, banner_out(&project.id, &project.settings)));
     }
     let mut settings = project.settings.as_object().cloned().unwrap_or_default();
     settings.insert("consentBanner".into(), next.to_json());
-    set_settings(&ctx, db, &place, &project, &Value::Object(settings), &now).await?;
-    Ok(answer)
+    if !connect {
+        settings.shift_remove(CONNECTED_SINCE);
+    } else if !connected || current.regions != next.regions {
+        settings.insert(CONNECTED_SINCE.into(), json!(now));
+    }
+    let settings = Value::Object(settings);
+    set_settings(&ctx, db, &place, &project, &settings, &now).await?;
+    Ok(banner_out(&project.id, &settings))
 }
 
 async fn get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let project = require_project(db_of(&ctx)?, &place_of(&ctx.tenant)?, input["projectId"].as_str().unwrap_or(""), &now_iso(&ctx), LoadOptions::default()).await?;
     let current = banner_of(&project.settings);
-    let mut floor = Map::new();
-    for region in REGIONS {
-        if let Some(mode) = legal_floor(region) {
-            floor.insert(region.to_owned(), json!(mode));
-        }
-    }
     let scripts: Vec<Value> = scripts_in(&project.files)
         .iter()
         .map(|script| json!({ "name": script.get("name").cloned().unwrap_or(Value::Null), "purpose": purpose_of(script), "tracking": script.get("tracking") == Some(&Value::Bool(true)) }))
         .collect();
-    Ok(json!({ "projectId": project.id, "wording": current.wording, "regions": current.regions_json(), "floor": floor, "scripts": scripts }))
+    Ok(json!({ "projectId": project.id, "wording": current.wording, "regions": current.regions_json(), "pagesOnContact": connected_since(&project.settings).is_some(), "floor": {}, "scripts": scripts }))
+}
+
+async fn shown_wording(db: &Db, place: &Place, where_: &Where, wording: String) -> Result<String, Error> {
+    let key = match wording.as_str() {
+        DEFAULT_WORDING => "server.cookies.wording",
+        CONNECTED_WORDING => "server.cookies.connectedWording",
+        _ => return Ok(wording),
+    };
+    Ok(words(where_.language(db, place).await?, key, &[]))
 }
 
 async fn banner(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -151,13 +155,20 @@ async fn banner(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Vec::new()
         }
     };
-    let mode = settings.mode(region_of(visitor_place(&ctx).country.as_deref())).to_owned();
-    let choice = choice_of(db, &place, input.get("visitorToken").and_then(Value::as_str)).await?;
+    let country = visitor_place(&ctx).country;
+    let mode = settings.mode(region_of(country.as_deref())).to_owned();
+    let token = input.get("visitorToken").and_then(Value::as_str);
+    let choice = choice_of(db, &place, token).await?;
+    let ask_again = match (&where_, token) {
+        (Where::Site { project, .. }, Some(token)) if choice.is_some() && may_track(&mode, choice.as_ref()) && connected_since(&project.settings).is_some() => connects_from(db, &place, project, country.as_deref(), &device_hash(token)).await?.is_none(),
+        _ => false,
+    };
     let scripts: Vec<Value> = scripts
         .iter()
         .map(|s| json!({ "name": s.get("name").cloned().unwrap_or(Value::Null), "purpose": purpose_of(s), "loads": loads_for(s, &mode, choice.as_ref()) }))
         .collect();
-    Ok(json!({ "show": mode == "ask" && choice.is_none(), "wording": settings.wording, "scripts": scripts, "optOutLink": mode != "off", "choice": choice }))
+    let wording = shown_wording(db, &place, &where_, settings.wording).await?;
+    Ok(json!({ "show": mode == "ask" && (choice.is_none() || ask_again), "wording": wording, "scripts": scripts, "optOutLink": mode != "off", "choice": choice }))
 }
 
 async fn consent(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -174,6 +185,7 @@ async fn consent(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Where::Outside { .. } if input["banner"] == true => DEFAULT_WORDING.to_owned(),
         Where::Outside { .. } => OUTSIDE_WORDING.to_owned(),
     };
+    let wording = shown_wording(db, &place, &where_, wording).await?;
     let region = region_of(visitor_place(&ctx).country.as_deref());
     let given = |purpose: &str| input["choices"].get(purpose) == Some(&Value::Bool(true));
     let choices = json!({ "necessary": true, "preferences": given("preferences"), "analytics": given("analytics"), "marketing": given("marketing") });
@@ -202,12 +214,13 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.consent-banner.get",
             title: "Read a project's consent banner",
-            description: "A project's cookie and tracking consent banner: its wording, what it does per region of the visitor's country (ask, notice or off), the regions the law keeps at ask, and the draft's scripts with the purpose each waits for (a necessary one loads at once; one with no purpose is refused at publish if it tracks).",
+            description: "A project's cookie and tracking consent banner: whether the pages people open show on their Contact (pagesOnContact), its wording, what it does per region of the visitor's country (ask, notice or off), and the draft's scripts with the purpose each waits for (a necessary one loads at once; one that tracks and has no purpose counts as analytics).",
             input: z::object([("projectId", ID.clone())]),
             output: z::object([
                 ("projectId", ID.clone()),
                 ("wording", z::string()),
                 ("regions", regions_out()),
+                ("pagesOnContact", z::boolean()),
                 ("floor", regions_out()),
                 ("scripts", z::array(z::object([("name", z::string()), ("purpose", z::enumeration(&SCRIPT_PURPOSES).nullable()), ("tracking", z::boolean())]))),
             ]),
@@ -220,9 +233,9 @@ pub fn tools() -> Vec<Tool> {
         record_tool(Tool {
             name: "sites.consent-banner.update",
             title: "Change a project's consent banner",
-            description: "Sets the cookie and tracking consent banner's wording and, per region of the visitor's country (eu, uk, us, other), whether it asks before any script that needs consent (ask), loads them and offers a way to opt out (notice), or shows nothing (off). The EU and the UK stay at ask: the law requires consent there. Takes effect at once on the published site.",
-            input: z::object([("projectId", ID.clone()), ("wording", z::string().trim().min(1).max(2000).optional()), ("regions", z::partial_record(z::enumeration(&REGIONS), z::enumeration(&MODES)).optional())]),
-            output: z::object([("projectId", ID.clone()), ("wording", z::string()), ("regions", regions_out())]),
+            description: "Sets the cookie and tracking consent banner's wording and, per region of the visitor's country (eu, uk, us, other), whether it asks before any script that needs consent (ask), loads them and offers a way to opt out (notice), or shows nothing (off). Every region shows nothing until set. pagesOnContact (off unless turned on) shows the pages people open on this site on their Contact, from the moment they give details that make a new Contact (marked as an unverified visitor) or prove who they are: only visitors who allow analytics, and where the banner asks, only after a yes given since it was turned on. A banner with words of its own should then say that visits are connected with the details people give. Takes effect at once on the published site.",
+            input: z::object([("projectId", ID.clone()), ("wording", z::string().trim().min(1).max(2000).optional()), ("regions", z::partial_record(z::enumeration(&REGIONS), z::enumeration(&MODES)).optional()), ("pagesOnContact", z::boolean().optional())]),
+            output: z::object([("projectId", ID.clone()), ("wording", z::string()), ("regions", regions_out()), ("pagesOnContact", z::boolean())]),
             tables: vec!["sites_projects"],
             action_class: ActionClass::Reversible,
             permission: Permission { module: MODULE, action: RoleAction::Edit },

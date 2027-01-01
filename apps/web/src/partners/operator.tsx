@@ -5,11 +5,11 @@
 import { Button, Card, Notice } from '@mados/ui';
 import { useState } from 'react';
 import { useApp } from '../app-context.tsx';
-import { parseMicros } from '../i18n/format.ts';
+import { parseMicros, today } from '../i18n/format.ts';
 import { AccountSelect, PartnerSelect } from './agreements.tsx';
 import { useProgram } from './context.tsx';
 import { CopyButton, textField, Field, fields, Grid, line, Notes, Pick, Toggle } from './shared.tsx';
-import { pct, today } from './model.ts';
+import { pct } from './model.ts';
 
 export function Operators() {
   const { t } = useApp();
@@ -246,7 +246,7 @@ export function Discounts() {
             <Field name="planId" label={t('partner.eligiblePlan')} />
             <Field required name="months" type="number" defaultValue="1" min="0" max="1200" label={t('partner.discountDuration')} />
             <Field required name="uses" type="number" defaultValue="100" min="1" label={t('partner.maxUses')} />
-            <Field name="endsAt" type="date" min={today()} label={t('partner.expires')} />
+            <Field name="endsAt" type="date" min={today('UTC')} label={t('partner.expires')} />
             {invalid && <Notice tone="danger" title={t('partner.amountError')} />}
             <div className={line}>
               <Button type="submit" variant="primary" disabled={busy}>
@@ -306,7 +306,7 @@ export function Waivers() {
         >
           <AccountSelect value={accountId} onChange={setAccount} />
           <Field required name="percent" label={t('partner.waiverBps')} type="number" min={0} max={100} step="0.01" />
-          <Field name="endsAt" type="date" min={today()} label={t('partner.expires')} />
+          <Field name="endsAt" type="date" min={today('UTC')} label={t('partner.expires')} />
           <Toggle name="active" label={t('partner.partnerOnly')} />
           <Notes required name="reason" label={t('partner.reason')} />
           <div className={line}>

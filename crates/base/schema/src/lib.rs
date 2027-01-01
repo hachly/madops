@@ -9,15 +9,15 @@ mod json_schema;
 mod parse;
 mod rules;
 
-pub use dates::{SANE_YEAR_PATTERN, SANE_YEARS_FROM, SANE_YEARS_TO, bounded_instant, bounded_local_date, bounded_month, bounded_offset_instant, bounding_dates, in_sane_years, with_sane_years};
+pub use dates::{SANE_YEAR_PATTERN, bounded_instant, bounded_local_date, bounded_month, bounded_offset_instant, bounding_dates, in_sane_years, with_sane_years};
 pub use issue::{ErrorMap, Given, Issue, MONTH_WORDS, PathItem, format_of_pattern, locale, plain_words, prettify_error};
 pub use js::{JsRegex, number_string, number_value, string_to_number, trim as js_trim, value_string};
 pub use json_schema::Io;
 pub use parse::Ctx;
 pub use rules::{
-    BIG_INTEGER_FORMAT, FORMS_SAID, OBJECT_PROTOTYPE, EditDistance, FieldProblem, INTEGER_MAX, INTEGER_MIN, InputError, InternalField, PART_OF_REFUSED, big_whole_number, big_whole_number_in, field_problems, instants_in_utc, internal_field, internal_fields_of,
-    internal_given, model_call, names_part_of, nul_characters, parse_input, platform_field, platform_fields_of, query_boolean, unknown_fields, whole_number, whole_number_in, with_booleans_read, without_fields,
-    without_internal,
+    BIG_INTEGER_FORMAT, OBJECT_PROTOTYPE, EditDistance, FieldProblem, INTEGER_MAX, INTEGER_MIN, InputError, InternalField, PART_OF_REFUSED,
+    big_whole_number, big_whole_number_in, internal_field, internal_fields_of, internal_given, model_call, names_part_of, nul_characters, parse_input,
+    platform_field, platform_fields_of, query_boolean, unknown_fields, whole_number, whole_number_in, with_booleans_read, without_fields, without_internal,
 };
 pub use serde_json::Value;
 
@@ -100,7 +100,6 @@ pub struct Check {
 pub enum CheckKind {
     LessThan { value: f64, inclusive: bool },
     GreaterThan { value: f64, inclusive: bool },
-    MultipleOf(f64),
     NumberFormat(&'static str),
     MaxLength(usize),
     MinLength(usize),
@@ -124,8 +123,6 @@ pub enum FormatKind {
     Pattern,
     Url { protocol: Option<Arc<JsRegex>>, hostname: Option<Arc<JsRegex>>, normalize: bool },
     Includes { text: String, position: Option<usize> },
-    StartsWith(String),
-    EndsWith(String),
     Base64,
 }
 
@@ -182,10 +179,7 @@ fn string_format(format: &str, pattern: &str) -> Schema {
 pub(crate) const UUID_PATTERN: &str = "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$";
 const GUID_PATTERN: &str = "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$";
 const EMAIL_PATTERN: &str = r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$";
-const E164_PATTERN: &str = r"^\+[1-9]\d{6,14}$";
 const DATE_SOURCE: &str = r"(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))";
-const LOWERCASE_PATTERN: &str = "^[^A-Z]*$";
-const UPPERCASE_PATTERN: &str = "^[^a-z]*$";
 
 #[derive(Clone, Copy, Default)]
 pub struct IsoOptions {
@@ -219,10 +213,6 @@ pub fn string() -> Schema {
     node(Def::String { coerce: false })
 }
 
-pub fn coerce_string() -> Schema {
-    node(Def::String { coerce: true })
-}
-
 pub fn number() -> Schema {
     node(Def::Number { coerce: false })
 }
@@ -233,10 +223,6 @@ pub fn coerce_number() -> Schema {
 
 pub fn int() -> Schema {
     number().int()
-}
-
-pub fn int32() -> Schema {
-    number().with_check(CheckKind::NumberFormat("int32"))
 }
 
 pub fn boolean() -> Schema {
@@ -265,10 +251,6 @@ pub fn never() -> Schema {
 
 pub fn literal(value: impl Into<Value>) -> Schema {
     node(Def::Literal(vec![value.into()]))
-}
-
-pub fn literals<V: Into<Value>, I: IntoIterator<Item = V>>(values: I) -> Schema {
-    node(Def::Literal(values.into_iter().map(Into::into).collect()))
 }
 
 pub fn enumeration<S: AsRef<str>>(values: &[S]) -> Schema {
@@ -314,10 +296,6 @@ pub fn partial_record(key: Schema, value: Schema) -> Schema {
     node(Def::Record { key, value, partial: true, loose: false })
 }
 
-pub fn loose_record(key: Schema, value: Schema) -> Schema {
-    node(Def::Record { key, value, partial: false, loose: true })
-}
-
 pub fn union(options: Vec<Schema>) -> Schema {
     node(Def::Union(options))
 }
@@ -332,10 +310,6 @@ pub fn intersection(left: Schema, right: Schema) -> Schema {
 
 pub fn tuple(items: Vec<Schema>) -> Schema {
     node(Def::Tuple { items, rest: None })
-}
-
-pub fn tuple_rest(items: Vec<Schema>, rest: Schema) -> Schema {
-    node(Def::Tuple { items, rest: Some(rest) })
 }
 
 pub fn lazy(getter: impl Fn() -> Schema + Send + Sync + 'static) -> Schema {
@@ -368,10 +342,6 @@ pub fn guid() -> Schema {
 
 pub fn email() -> Schema {
     string_format("email", EMAIL_PATTERN)
-}
-
-pub fn e164() -> Schema {
-    string_format("e164", E164_PATTERN)
 }
 
 pub(crate) const BASE64_CHARSET: &str = "^[0-9a-zA-Z+/]*={0,2}$";
@@ -407,16 +377,6 @@ pub fn iso_date() -> Schema {
     string_format("date", &format!("^{DATE_SOURCE}$"))
 }
 
-pub fn iso_time(precision: Option<i32>) -> Schema {
-    let lax = precision == Some(-1);
-    string().with_check(CheckKind::StringFormat(StringFormat {
-        format: "time".into(),
-        pattern: Some(Arc::new(JsRegex::new(&format!("^{}$", time_source(precision, false))))),
-        kind: FormatKind::Pattern,
-        lax,
-    }))
-}
-
 impl Schema {
     fn edit(self, f: impl FnOnce(&mut Node)) -> Self {
         let mut next = (*self.0).clone();
@@ -431,16 +391,8 @@ impl Schema {
         node(def(self))
     }
 
-    pub fn node(&self) -> &Node {
-        &self.0
-    }
-
     pub fn def(&self) -> &Def {
         &self.0.def
-    }
-
-    pub fn same(&self, other: &Schema) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn with_check(self, kind: CheckKind) -> Self {
@@ -476,26 +428,8 @@ impl Schema {
         self.wrap(|s| Def::Default(s, value))
     }
 
-    pub fn prefault(self, value: impl Into<Value>) -> Self {
-        let value = value.into();
-        self.wrap(|s| Def::Prefault(s, value))
-    }
-
-    pub fn catch(self, value: impl Into<Value>) -> Self {
-        let value = value.into();
-        self.wrap(|s| Def::Catch(s, Arc::new(move |_, _| value.clone())))
-    }
-
-    pub fn catch_with(self, f: impl Fn(&[Issue], Option<&Value>) -> Value + Send + Sync + 'static) -> Self {
-        self.wrap(|s| Def::Catch(s, Arc::new(f)))
-    }
-
     pub fn nonoptional(self) -> Self {
         self.wrap(Def::NonOptional)
-    }
-
-    pub fn readonly(self) -> Self {
-        self.wrap(Def::Readonly)
     }
 
     pub fn pipe(self, next: Schema) -> Self {
@@ -504,14 +438,6 @@ impl Schema {
 
     pub fn array(self) -> Self {
         array(self)
-    }
-
-    pub fn or(self, other: Schema) -> Self {
-        union(vec![self, other])
-    }
-
-    pub fn and(self, other: Schema) -> Self {
-        intersection(self, other)
     }
 
     pub fn brand(self) -> Self {
@@ -541,10 +467,6 @@ impl Schema {
 
     pub fn error(self, message: &str) -> Self {
         let map = issue::fixed(message);
-        self.edit(|n| n.error = Some(map))
-    }
-
-    pub fn error_map(self, map: ErrorMap) -> Self {
         self.edit(|n| n.error = Some(map))
     }
 
@@ -582,20 +504,12 @@ impl Schema {
         self.with_check(CheckKind::LengthEquals(n))
     }
 
-    pub fn nonempty(self) -> Self {
-        self.with_check(CheckKind::MinLength(1))
-    }
-
     pub fn gt(self, n: impl Num) -> Self {
         self.with_check(CheckKind::GreaterThan { value: n.num(), inclusive: false })
     }
 
     pub fn gte(self, n: impl Num) -> Self {
         self.with_check(CheckKind::GreaterThan { value: n.num(), inclusive: true })
-    }
-
-    pub fn lt(self, n: impl Num) -> Self {
-        self.with_check(CheckKind::LessThan { value: n.num(), inclusive: false })
     }
 
     pub fn lte(self, n: impl Num) -> Self {
@@ -608,18 +522,6 @@ impl Schema {
 
     pub fn nonnegative(self) -> Self {
         self.gte(0)
-    }
-
-    pub fn negative(self) -> Self {
-        self.lt(0)
-    }
-
-    pub fn nonpositive(self) -> Self {
-        self.lte(0)
-    }
-
-    pub fn multiple_of(self, n: impl Num) -> Self {
-        self.with_check(CheckKind::MultipleOf(n.num()))
     }
 
     pub fn int(self) -> Self {
@@ -648,24 +550,6 @@ impl Schema {
             None => js::escape_regex(text),
         };
         self.with_check(CheckKind::StringFormat(StringFormat { format: "includes".into(), pattern: Some(Arc::new(JsRegex::new(&source))), kind: FormatKind::Includes { text: text.into(), position }, lax: false }))
-    }
-
-    pub fn starts_with(self, prefix: &str) -> Self {
-        let source = format!("^{}.*", js::escape_regex(prefix));
-        self.with_check(CheckKind::StringFormat(StringFormat { format: "starts_with".into(), pattern: Some(Arc::new(JsRegex::new(&source))), kind: FormatKind::StartsWith(prefix.into()), lax: false }))
-    }
-
-    pub fn ends_with(self, suffix: &str) -> Self {
-        let source = format!(".*{}$", js::escape_regex(suffix));
-        self.with_check(CheckKind::StringFormat(StringFormat { format: "ends_with".into(), pattern: Some(Arc::new(JsRegex::new(&source))), kind: FormatKind::EndsWith(suffix.into()), lax: false }))
-    }
-
-    pub fn lowercase(self) -> Self {
-        self.with_check_arc(format_check("lowercase", Some(LOWERCASE_PATTERN)))
-    }
-
-    pub fn uppercase(self) -> Self {
-        self.with_check_arc(format_check("uppercase", Some(UPPERCASE_PATTERN)))
     }
 
     pub fn email(self) -> Self {
@@ -807,20 +691,6 @@ impl Schema {
         self.derive_object(shape, catchall.cloned(), false)
     }
 
-    pub fn pick_ordered(self, keys: &[&str]) -> Self {
-        let (shape, catchall) = self.object_parts();
-        let mut picked = Vec::new();
-        for &key in keys {
-            if !picked.iter().any(|(k, _): &(String, Schema)| k == key)
-                && let Some(field) = shape.iter().find(|(k, _)| k == key)
-            {
-                picked.push(field.clone());
-            }
-        }
-        picked.sort_by_key(|(key, _)| key.parse::<u32>().ok().filter(|i| i.to_string() == *key).unwrap_or(u32::MAX));
-        self.derive_object(picked, catchall.cloned(), false)
-    }
-
     pub fn omit(self, keys: &[&str]) -> Self {
         let (shape, catchall) = self.object_parts();
         let shape = shape.iter().filter(|(k, _)| !keys.contains(&k.as_str())).cloned().collect();
@@ -843,14 +713,6 @@ impl Schema {
             Def::Optional(s) | Def::Nullable(s) | Def::Default(s, _) | Def::Prefault(s, _) | Def::Catch(s, _) | Def::NonOptional(s) | Def::Readonly(s) | Def::Array(s) => Some(s),
             _ => None,
         }
-    }
-
-    pub fn is_optional(&self) -> bool {
-        parse::run(self, None).issues.is_empty()
-    }
-
-    pub fn is_nullable(&self) -> bool {
-        parse::run(self, Some(Value::Null)).issues.is_empty()
     }
 
     pub fn parse(&self, value: &Value) -> Result<Value, Vec<Issue>> {

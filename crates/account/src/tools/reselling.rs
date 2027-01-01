@@ -2,21 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use madops_base::context::{BusinessEventInput, ChangeLine, Ctx, NestedCallOptions, Place as LinePlace};
 use madops_base::db::{Db, Param, Row};
-use madops_base::error::Error;
+use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::json::{iso_ms, same_value};
 use madops_base::kit::{cost_known, not_by_a_person};
 use madops_base::record::state::{RecordUndoTarget, Restored, UndoItem};
 use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, invalid, json_object, kept, not_found, one, rows, util::derived_id};
 use madops_base::seams::engine::{DueEvent, EventAt, ScheduledEventInput, cancel_events, due_event, schedule_event, take_due};
-use madops_base::shared::wall_clock::months_after;
+use madops_base::shared::money::format as money_format;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, Spends, Tool, ToolScope, UndoRule, handler};
+use madops_base::tool::{ActionClass, CostEstimate, Permission, RoleAction, Spends, TakesAway, Tool, ToolScope, UndoRule, handler};
 use madops_base::z::{self, Schema};
 use madops_base::{Module, Platform};
 use serde_json::{Map, Value, json};
@@ -25,9 +26,12 @@ use super::text;
 use crate::shapes::{account_tool, defaults, id, interval, money};
 use crate::store::{LoadOptions, PAYMENT_ACCOUNTS, load, load_client, require_brand, require_selling_currency};
 use crate::subscription_pages::{
-    ChangeOptions, HeldSubscription, Page, ProviderRefs, SUBSCRIPTION_CHANGE, SUBSCRIPTION_END, SUBSCRIPTION_PAGE, SUBSCRIPTION_RESUME, Terms, change_at_provider, end_at_provider,
+    HeldSubscription, Page, ProviderRefs, SUBSCRIPTION_CHANGE, SUBSCRIPTION_END, SUBSCRIPTION_PAGE, SUBSCRIPTION_RESUME, Terms, change_at_provider, has_paid_period,
     page_or_refuse, provider_page_on, resume_at_provider,
 };
+use super::plan_events::sub_account_event;
+use super::plans::{Ending, end_or_ask_again};
+use crate::plan_changes::kept_unless_recorded;
 
 pub const RESALE_PRICE_KIND: &str = "resale-price";
 pub const RESALE_KIND: &str = "resale-subscription";
@@ -35,8 +39,10 @@ pub const SUBSCRIPTION_CHANGED: &str = "reselling.subscription.changed";
 pub const END_TOOL: &str = "reselling.subscriptions.end";
 const END_DUE: &str = "reselling.subscription-end-due";
 const CANCEL: &str = "reselling.cancel";
+pub const CANCEL_FOR_CLIENT: &str = "reselling.subscriptions.cancel";
 const APP_PRODUCT: &str = "app:";
-const MONTH_MS: i64 = 30 * 86_400_000;
+const SEND_TOOL: &str = "reselling.price.send";
+const ASKED_AT_ONCE: usize = 20;
 
 fn end_key(id: &str) -> String {
     format!("reselling.subscription-end:{id}")
@@ -49,7 +55,7 @@ pub fn app_product_key(developer_app_id: &str) -> String {
 pub struct Product {
     pub key: &'static str,
     pub title: &'static str,
-    pub our_price_micros: i64,
+    our_price_micros: i64,
 }
 
 pub const PRODUCTS: [Product; 2] = [
@@ -57,8 +63,8 @@ pub const PRODUCTS: [Product; 2] = [
     Product { key: "workflow-ai", title: "AI workflow steps", our_price_micros: 19_000_000 },
 ];
 
-fn our_price(p: &Product) -> Value {
-    json!({ "amountMicros": p.our_price_micros, "currency": "USD" })
+pub fn our_price(p: &Product, interval: &str) -> Value {
+    json!({ "amountMicros": p.our_price_micros * if interval == "year" { 12 } else { 1 }, "currency": "USD" })
 }
 
 pub fn product_title(key: &str) -> Option<&'static str> {
@@ -107,6 +113,22 @@ impl PriceState {
     }
 }
 
+const PRICE_COLUMNS: &str = "product_key, brand_id, price, interval, title";
+
+fn price_state(row: &Row) -> PriceState {
+    PriceState { product_key: row.string("product_key"), brand_id: row.string("brand_id"), price: row.value("price"), interval: row.string("interval"), title: row.str("title") }
+}
+
+async fn offered(db: &Db, product_key: &str, brand_id: &str) -> Result<Option<PriceState>, Error> {
+    let row = one(
+        db,
+        &format!("SELECT {PRICE_COLUMNS} FROM resale_prices WHERE account_id = tenancy.account_id() AND product_key = $1 AND brand_id = $2 AND deleted_at IS NULL"),
+        &[Param::from(product_key), Param::from(brand_id)],
+    )
+    .await?;
+    Ok(row.as_ref().map(price_state))
+}
+
 async fn write_price(db: &Db, id: &str, s: &PriceState) -> Result<i64, Error> {
     let row = one(
         db,
@@ -126,36 +148,6 @@ async fn write_price(db: &Db, id: &str, s: &PriceState) -> Result<i64, Error> {
     Ok(version_of(row.as_ref()).unwrap_or(1))
 }
 
-struct Moved {
-    id: String,
-    sub_account_id: String,
-    checkout_id: Option<String>,
-    payment_account_id: Option<String>,
-    provider_subscription_id: Option<String>,
-}
-
-async fn move_to_next_price(db: &Db, product_key: &str, brand_id: &str, price: &Value) -> Result<Vec<Moved>, Error> {
-    let found = rows(
-        db,
-        "UPDATE resale_subscriptions r SET next_price = CASE WHEN r.price = $3::jsonb THEN NULL ELSE $3::jsonb END, version = r.version + 1
-      FROM sub_accounts s WHERE s.id = r.sub_account_id AND s.account_id = r.account_id AND s.brand_id = $2
-        AND r.account_id = tenancy.account_id() AND r.product_key = $1 AND r.status IN ('active', 'past-due')
-      RETURNING r.id, r.sub_account_id, r.checkout_id, r.payment_account_id, r.provider_subscription_id",
-        &[Param::from(product_key), Param::from(brand_id), Param::from(madops_base::json::stringify(price))],
-    )
-    .await?;
-    Ok(found
-        .iter()
-        .map(|r| Moved {
-            id: r.string("id"),
-            sub_account_id: r.string("sub_account_id"),
-            checkout_id: r.str("checkout_id"),
-            payment_account_id: r.str("payment_account_id"),
-            provider_subscription_id: r.str("provider_subscription_id"),
-        })
-        .collect())
-}
-
 pub fn resale_references(id: &str, checkout_id: Option<&str>, provider_subscription_id: Option<&str>) -> ProviderRefs {
     let mut references = vec![json!({ "kind": "subscription", "id": id })];
     if let Some(checkout) = checkout_id {
@@ -164,61 +156,121 @@ pub fn resale_references(id: &str, checkout_id: Option<&str>, provider_subscript
     ProviderRefs { references, provider_subscription_id: provider_subscription_id.map(str::to_owned) }
 }
 
-async fn next_price_at_provider(ctx: &Ctx, brand_id: &str, moved: &[Moved], name: &str, price: &Value, interval_: &str) -> Result<(), Error> {
-    if moved.is_empty() {
-        return Ok(());
-    }
-    let mut brand_account: Option<Option<String>> = None;
-    for s in moved {
-        if s.payment_account_id.is_none() && brand_account.is_none() {
-            brand_account = Some(brand_payment_account(ctx, brand_id).await?);
+const SUB_COLUMNS: &str = "r.id, r.sub_account_id, r.product_key, r.checkout_id, r.payment_account_id, r.provider_subscription_id";
+
+async fn send_prices(ctx: &Ctx, db: &Db, offer: &PriceState) -> Result<(), Error> {
+    let running = rows(
+        db,
+        &format!(
+            "SELECT {SUB_COLUMNS} FROM resale_subscriptions r JOIN sub_accounts s ON s.id = r.sub_account_id AND s.account_id = r.account_id
+      WHERE r.account_id = tenancy.account_id() AND s.brand_id = $2 AND r.product_key = $1 AND r.status IN ('active', 'past-due') ORDER BY r.id FOR UPDATE OF r"
+        ),
+        &[Param::from(offer.product_key.as_str()), Param::from(offer.brand_id.as_str())],
+    )
+    .await?;
+    let brand_account = if running.iter().any(|s| s.str("payment_account_id").is_none()) { brand_payment_account(ctx, &offer.brand_id).await? } else { None };
+    let mut answers = true;
+    for (n, sub) in running.iter().enumerate() {
+        if answers && n < ASKED_AT_ONCE {
+            answers = send_price(ctx, db, sub, brand_account.clone(), offer, 0).await?;
+        } else {
+            send_later(db, &sub.string("id"), 0, 0).await?;
         }
-        let Some(payment_account_id) = s.payment_account_id.clone().or_else(|| brand_account.clone().flatten()) else { continue };
-        change_at_provider(
-            ctx,
-            Some(&payment_account_id),
-            &resale_references(&s.id, s.checkout_id.as_deref(), s.provider_subscription_id.as_deref()),
-            &Terms { name: name.to_owned(), price: price.clone(), quantity: 1, interval: interval_.to_owned(), from: "renewal" },
-            ChangeOptions {
-                held: Some(HeldSubscription { kind: "resale-subscription", id: s.id.clone(), sub_account_id: Some(s.sub_account_id.clone()), name: name.to_owned() }),
-                ..ChangeOptions::default()
-            },
-        )
-        .await?;
     }
     Ok(())
+}
+
+async fn send_price(ctx: &Ctx, db: &Db, sub: &Row, brand_account: Option<String>, offer: &PriceState, tries: i64) -> Result<bool, Error> {
+    let (id, sub_account_id) = (sub.string("id"), sub.string("sub_account_id"));
+    let name = offer.title.clone().or_else(|| product_title(&offer.product_key).map(str::to_owned)).unwrap_or_else(|| offer.product_key.clone());
+    let client = load_client(db, &sub_account_id, LoadOptions { lock: false, trash: true }).await?;
+    let asked = change_at_provider(
+        ctx,
+        sub.str("payment_account_id").or(brand_account).as_deref(),
+        &resale_references(&id, sub.str("checkout_id").as_deref(), sub.str("provider_subscription_id").as_deref()),
+        &Terms { name: name.clone(), price: offer.price.clone(), quantity: 1, interval: offer.interval.clone(), from: "renewal", ends_coupon: false, proration_date: None },
+        Some(HeldSubscription { kind: RESALE_KIND, id: id.clone(), sub_account_id: Some(sub_account_id.clone()), name: name.clone() }),
+    )
+    .await;
+    if let Err(Error::Tool(error)) = &asked {
+        send_later(db, &id, tries + 1, (24 * 60).min(2_i64.pow(tries.clamp(0, 11) as u32))).await?;
+        if tries == 0 {
+            let price = money_format(super::plans::amount(&offer.price), &super::plans::currency_of(&offer.price));
+            let attention = json!({
+                "key": price_key(&id), "kind": "reselling", "title": format!("{}'s new price for {name} is not confirmed", client.name),
+                "detail": format!("{} We send {price} again until the payment provider confirms it. Until then the old price may still be charged.", error.message),
+                "about": { "kind": RESALE_KIND, "id": id }, "right": { "module": "reselling", "action": "manage-settings" },
+            });
+            ctx.activity.event(sub_account_event("reselling.price-unconfirmed", &sub_account_id, json!({ "subscriptionId": id, "attention": attention })));
+        }
+        return Ok(error.code == ErrorCode::InvalidInput);
+    }
+    asked?;
+    db.query(
+        "UPDATE resale_subscriptions SET next_price = nullif($2::jsonb, price), version = version + 1
+      WHERE account_id = tenancy.account_id() AND id = $1 AND next_price IS DISTINCT FROM nullif($2::jsonb, price)",
+        &[Param::from(id.as_str()), Param::json(&offer.price)],
+    )
+    .await?;
+    price_settled(ctx, sub);
+    Ok(true)
+}
+
+fn price_key(id: &str) -> String {
+    format!("reselling:price:{id}")
+}
+
+fn price_settled(ctx: &Ctx, sub: &Row) {
+    let id = sub.string("id");
+    ctx.activity.event(sub_account_event("reselling.price-settled", &sub.string("sub_account_id"), json!({ "subscriptionId": id, "attentionResolved": price_key(&id) })));
+}
+
+async fn send_later(db: &Db, id: &str, tries: i64, minutes: i64) -> Result<(), Error> {
+    db.query("SELECT account_send_resale_price_later($1, $2, $3)", &[Param::from(id), Param::from(tries), Param::from(minutes)]).await?;
+    Ok(())
+}
+
+async fn send_price_again(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let event: DueEvent = serde_json::from_value(input).map_err(|e| Error::other(e.to_string()))?;
+    let out = json!({ "id": event.record_id });
+    if !take_due(db, &event.event_id).await? {
+        return Ok(kept(&ctx, out));
+    }
+    let sub = one(db, &format!("SELECT {SUB_COLUMNS} FROM resale_subscriptions r WHERE r.account_id = tenancy.account_id() AND r.id = $1 AND r.status <> 'ended' FOR UPDATE"), &[Param::from(event.record_id)]).await?;
+    let Some(sub) = sub else { return Ok(kept(&ctx, out)) };
+    let client = load_client(db, &sub.string("sub_account_id"), LoadOptions { lock: false, trash: true }).await?;
+    match offered(db, &sub.string("product_key"), &client.brand_id).await? {
+        Some(offer) => send_price(&ctx, db, &sub, None, &offer, event.data.get("tries").and_then(Value::as_i64).unwrap_or(0)).await.map(|_| ())?,
+        None => price_settled(&ctx, &sub),
+    }
+    Ok(kept_unless_recorded(&ctx, out))
+}
+
+fn send_tool() -> Tool {
+    account_tool(Tool {
+        name: SEND_TOOL,
+        title: "Send a resold product's new price again",
+        description: "For the platform's timers only: a resold product's new price that the payment provider has not confirmed for a client is sent again, less often each time, until it does. Only then is it shown as the client's next price.",
+        input: due_event(),
+        output: z::object([("id", id().nullable())]),
+        scope: ToolScope::SubAccount,
+        principals: vec![PrincipalKind::System],
+        tables: vec!["resale_subscriptions"],
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("Setting the product's price again sends that one."),
+        permission: permission("reselling", RoleAction::ManageSettings),
+        platform_calls: vec![SUBSCRIPTION_CHANGE],
+        examples: vec![json!({ "eventId": EXAMPLE_ID, "type": "reselling.price-send-due", "recordKind": RESALE_KIND, "recordId": EXAMPLE_ID, "data": { "tries": 1 }, "activityId": null, "occurredAt": "2027-01-04T09:00:00.000Z" })],
+        handler: handler(send_price_again),
+        ..defaults()
+    })
 }
 
 pub async fn brand_payment_account(ctx: &Ctx, brand_id: &str) -> Result<Option<String>, Error> {
     let listed = ctx.tools().call("brands.list", json!({})).await?.into_result()?;
     let brands = listed.get("brands").and_then(Value::as_array).cloned().unwrap_or_default();
     Ok(brands.iter().find(|b| b.get("id").and_then(Value::as_str) == Some(brand_id)).and_then(|b| b.get("paymentAccountId")).and_then(Value::as_str).map(str::to_owned))
-}
-
-fn cancelled_now(status: &str, created: i64, interval_: &str, now: i64) -> (&'static str, Option<String>) {
-    if status == "pending" {
-        return ("ended", None);
-    }
-    if interval_ == "month" {
-        let periods = ((now - created + 1) as f64 / MONTH_MS as f64).ceil() as i64;
-        return ("cancelling", Some(iso_ms(created + periods * MONTH_MS)));
-    }
-    let mut years = 1;
-    while months_after(created, 12 * years) <= now {
-        years += 1;
-    }
-    ("cancelling", Some(iso_ms(months_after(created, 12 * years))))
-}
-
-async fn interval_of(db: &Db, sub_account_id: &str, product_key: &str) -> Result<String, Error> {
-    let priced = one(
-        db,
-        "SELECT p.interval FROM resale_prices p JOIN sub_accounts s ON s.brand_id = p.brand_id AND s.account_id = p.account_id
-      WHERE p.account_id = tenancy.account_id() AND s.id = $1 AND p.product_key = $2",
-        &[Param::from(sub_account_id), Param::from(product_key)],
-    )
-    .await?;
-    Ok(priced.and_then(|r| r.str("interval")).unwrap_or_else(|| "month".to_owned()))
 }
 
 pub fn subscription_changed(ctx: &Ctx, id: &str, product_key: &str, status: &str, sub_account_id: &str) {
@@ -333,7 +385,7 @@ impl RecordUndoTarget for ResaleSubscriptionUndo {
             }
             cancel_events(db, &end_key(&item.record_id)).await?;
             let refs = resale_references(&item.record_id, row.str("checkout_id").as_deref(), row.str("provider_subscription_id").as_deref());
-            let resumed = resume_at_provider(ctx, row.str("payment_account_id").as_deref(), &refs).await?;
+            let resumed = resume_at_provider(ctx, row.str("payment_account_id").as_deref(), &refs, false).await?.resumed;
             if resumed == Some(false) {
                 return Err(invalid("entryId", "The payment provider no longer runs this subscription, so its cancel cannot be taken back; buy the product again instead.").into());
             }
@@ -378,19 +430,9 @@ impl RecordUndoTarget for ResalePriceUndo {
     async fn after_undo(&self, ctx: &Ctx, _place: &Place, items: &[UndoItem]) -> Result<(), Error> {
         let db = db_of(ctx)?;
         for item in items {
-            let now = one(
-                db,
-                "SELECT product_key, brand_id, price, interval, title FROM resale_prices WHERE account_id = tenancy.account_id() AND id = $1 AND deleted_at IS NULL",
-                &[Param::from(item.record_id.as_str())],
-            )
-            .await?;
+            let now = one(db, &format!("SELECT {PRICE_COLUMNS} FROM resale_prices WHERE account_id = tenancy.account_id() AND id = $1 AND deleted_at IS NULL"), &[Param::from(item.record_id.as_str())]).await?;
             let Some(now) = now else { continue };
-            let product_key = now.string("product_key");
-            let brand_id = now.string("brand_id");
-            let price = now.value("price");
-            let moved = move_to_next_price(db, &product_key, &brand_id, &price).await?;
-            let name = now.str("title").or_else(|| product_title(&product_key).map(str::to_owned)).unwrap_or_else(|| product_key.clone());
-            next_price_at_provider(ctx, &brand_id, &moved, &name, &price, &now.string("interval")).await?;
+            send_prices(ctx, db, &price_state(&now)).await?;
         }
         Ok(())
     }
@@ -405,8 +447,20 @@ fn resale_product() -> Schema {
         ("key", z::string()),
         ("title", z::string()),
         ("ourPrice", money().nullable()),
-        ("prices", z::array(z::object([("brandId", id()), ("price", money()), ("interval", interval())]))),
+        ("prices", z::array(z::object([("brandId", id()), ("price", money()), ("interval", interval()), ("ourPrice", money().nullable())]))),
         ("clients", z::number().int().nullable()),
+        (
+            "holders",
+            z::array(z::object([
+                ("id", id()),
+                ("subAccountId", id()),
+                ("name", z::string()),
+                ("deleted", z::boolean()),
+                ("status", z::enumeration(&["pending", "active", "past-due", "cancelling"])),
+                ("cancelAt", z::bounded_instant().nullable()),
+            ]))
+            .nullable(),
+        ),
         (
             "subscription",
             z::object([
@@ -419,6 +473,20 @@ fn resale_product() -> Schema {
             .nullable(),
         ),
     ])
+}
+
+async fn holders(ctx: &Ctx, db: &Db) -> Result<Vec<Row>, Error> {
+    rows(
+        db,
+        "SELECT r.id, r.sub_account_id, r.product_key, r.status, r.cancel_at, s.name, c.deleted_at IS NOT NULL AS deleted
+           FROM resale_subscriptions r
+           JOIN sub_accounts s ON (s.account_id, s.id) = (r.account_id, r.sub_account_id)
+           JOIN client_settings c ON (c.account_id, c.sub_account_id) = (r.account_id, r.sub_account_id)
+          WHERE r.account_id = tenancy.account_id() AND r.status <> 'ended' AND ($1::uuid[] IS NULL OR r.sub_account_id = ANY ($1::uuid[]))
+          ORDER BY c.deleted_at IS NULL, lower(s.name), r.id",
+        &[ctx.visibility.sub_accounts.as_ref().map_or(Param::Null, |ids| Param::array(ids))],
+    )
+    .await
 }
 
 async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -453,39 +521,37 @@ async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
         &[Param::from(APP_PRODUCT)],
     )
     .await?;
-    let mut catalogue: Vec<(String, String, Value)> = PRODUCTS.iter().map(|p| (p.key.to_owned(), p.title.to_owned(), our_price(p))).collect();
+    let mut catalogue: Vec<(String, String, Value)> = PRODUCTS.iter().map(|p| (p.key.to_owned(), p.title.to_owned(), our_price(p, "month"))).collect();
     catalogue.extend(apps.iter().map(|a| (a.string("product_key"), a.string("title"), Value::Null)));
+    let held = if sub.is_some() { Vec::new() } else { holders(&ctx, db).await? };
     let offered = |key: &str| {
         let priced = prices.iter().any(|x| x.string("product_key") == key);
         if sub.is_none() {
-            return priced || !key.starts_with(APP_PRODUCT);
+            return priced || !key.starts_with(APP_PRODUCT) || held.iter().any(|h| h.string("product_key") == key);
         }
         priced || subs.iter().any(|s| s.string("product_key") == key)
-    };
-    let held: Vec<(String, i64)> = if sub.is_some() {
-        Vec::new()
-    } else {
-        rows(
-            db,
-            "SELECT product_key, count(DISTINCT sub_account_id)::int AS clients FROM resale_subscriptions WHERE account_id = tenancy.account_id() AND status <> 'ended' AND sub_account_id = ANY ((SELECT tenancy.sub_account_ids())::uuid[]) GROUP BY product_key",
-            &[],
-        )
-        .await?
-        .iter()
-        .map(|r| (r.string("product_key"), r.i64("clients").unwrap_or(0)))
-        .collect()
     };
     let products: Vec<Value> = catalogue
         .iter()
         .filter(|(key, _, _)| offered(key))
         .map(|(key, title, ours)| {
             let own = subs.iter().find(|s| s.string("product_key") == *key);
+            let holders: Vec<&Row> = held.iter().filter(|h| h.string("product_key") == *key).collect();
+            let ours_for = |every: &str| PRODUCTS.iter().find(|p| p.key == *key && sub.is_none()).map(|p| our_price(p, every));
             json!({
                 "key": key,
                 "title": title,
                 "ourPrice": if sub.is_none() { ours.clone() } else { Value::Null },
-                "clients": if sub.is_none() { json!(held.iter().rev().find(|(k, _)| k == key).map_or(0, |(_, n)| *n)) } else { Value::Null },
-                "prices": prices.iter().filter(|x| x.string("product_key") == *key).map(|x| json!({ "brandId": x.string("brand_id"), "price": x.value("price"), "interval": x.string("interval") })).collect::<Vec<_>>(),
+                "clients": if sub.is_none() { json!(holders.iter().map(|h| h.string("sub_account_id")).collect::<HashSet<_>>().len()) } else { Value::Null },
+                "holders": if sub.is_none() { json!(holders.iter().map(|h| json!({
+                    "id": h.string("id"),
+                    "subAccountId": h.string("sub_account_id"),
+                    "name": h.string("name"),
+                    "deleted": h.bool("deleted") == Some(true),
+                    "status": h.string("status"),
+                    "cancelAt": h.str("cancel_at"),
+                })).collect::<Vec<_>>()) } else { Value::Null },
+                "prices": prices.iter().filter(|x| x.string("product_key") == *key).map(|x| json!({ "brandId": x.string("brand_id"), "price": x.value("price"), "interval": x.string("interval"), "ourPrice": ours_for(&x.string("interval")) })).collect::<Vec<_>>(),
                 "subscription": own.map_or(Value::Null, |own| json!({
                     "id": own.string("id"),
                     "status": own.string("status"),
@@ -504,7 +570,7 @@ fn list_tool() -> Tool {
         name: "reselling.products.list",
         for_agencies: true,
         title: "List the products an Account can resell",
-        description: "Each product we sell that the Account may resell, with our price to the Account, and each marketplace app it resells, with the Account's price per Brand and how many Sub-accounts hold it (clients). From a Sub-account session: only its own Brand's offer and price, never ours, and its own subscription, also to a product no longer offered.",
+        description: "Each product we sell that the Account may resell, with our price to the Account for a month, and each marketplace app it resells, with the Account's price per Brand, our price for the same month or year beside it, how many Sub-accounts hold it (clients), and which (holders), also one in the trash that it still charges (deleted). From a Sub-account session: only its own Brand's offer and price, never ours, and its own subscription, also to a product no longer offered.",
         input: z::object([]),
         output: z::object([("products", z::array(resale_product()))]),
         scope: ToolScope::Either,
@@ -530,10 +596,10 @@ async fn price_before(db: &Db, product_key: &str, brand_id: &str, with_title: bo
 
 async fn set_price(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let product_key = text(&input, "productKey").unwrap_or_default().to_owned();
-    if !PRODUCTS.iter().any(|p| p.key == product_key) {
+    let Some(product) = PRODUCTS.iter().find(|p| p.key == product_key) else {
         let keys: Vec<&str> = PRODUCTS.iter().map(|p| p.key).collect();
         return Err(invalid("productKey", format!("{product_key} is not a product we sell, so it cannot be resold. Products that can be resold: {}.", keys.join(", "))).into());
-    }
+    };
     let price = input.get("price").cloned().unwrap_or(Value::Null);
     if super::plans::amount(&price) < 0 {
         return Err(invalid("price.amountMicros", "A price cannot be negative.").into());
@@ -545,19 +611,16 @@ async fn set_price(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let before = price_before(db, &product_key, &brand_id, false).await?;
     let interval_ = text(&input, "interval").unwrap_or("month").to_owned();
     let next = PriceState { product_key: product_key.clone(), brand_id: brand_id.clone(), price: price.clone(), interval: interval_.clone(), title: None };
-    if let Some(b) = &before {
-        if same_value(&b.value("price"), &price) && b.string("interval") == interval_ {
-            return Ok(kept(&ctx, next.to_json()));
-        }
+    if !before.as_ref().is_some_and(|b| same_value(&b.value("price"), &price) && b.string("interval") == interval_) {
+        let id = before.as_ref().map(|b| b.string("id")).unwrap_or_else(|| derived_id(&["resale-price", &ctx.tenant.account_id, &product_key, &brand_id]));
+        let version = write_price(db, &id, &next).await?;
+        let before_state = before.as_ref().map(|b| json!({ "productKey": product_key, "brandId": brand_id, "price": b.value("price"), "interval": b.string("interval") }));
+        ctx.activity.change(price_line(&id, before_state, Some(next.to_json()), before.as_ref().and_then(|b| b.i64("version")), version));
     }
-    let id = before.as_ref().map(|b| b.string("id")).unwrap_or_else(|| derived_id(&["resale-price", &ctx.tenant.account_id, &product_key, &brand_id]));
-    let version = write_price(db, &id, &next).await?;
-    let before_state = before.as_ref().map(|b| json!({ "productKey": product_key, "brandId": brand_id, "price": b.value("price"), "interval": b.string("interval") }));
-    ctx.activity.change(price_line(&id, before_state, Some(next.to_json()), before.as_ref().and_then(|b| b.i64("version")), version));
-    let moved = move_to_next_price(db, &product_key, &brand_id, &price).await?;
-    let title = product_title(&product_key).map_or_else(|| product_key.clone(), str::to_owned);
-    next_price_at_provider(&ctx, &brand_id, &moved, &title, &price, &interval_).await?;
-    Ok(next.to_json())
+    send_prices(&ctx, db, &next).await?;
+    let mut out = next.to_json();
+    out["ourPrice"] = our_price(product, &next.interval);
+    Ok(kept_unless_recorded(&ctx, out))
 }
 
 fn price_tool() -> Tool {
@@ -565,9 +628,9 @@ fn price_tool() -> Tool {
         name: "reselling.price.set",
         for_agencies: true,
         title: "Set the Account's price for a resold product",
-        description: "The Account's price for a product it resells, per Brand. A change applies from each client's next billing period, which the payment provider that runs their subscriptions charges from then. Wallet top-ups cannot be resold.",
+        description: "The Account's price for a product it resells, per Brand, by the month or the year. For each month or year a client pays, the Account pays our price (ourPrice in the answer); a year costs twelve of our monthly prices. A change applies from each client's next billing period, which the payment provider that runs their subscriptions charges from then. A client whose provider does not confirm it keeps the old price as shown, is named in Needs attention, and is sent the new one again until it does. Wallet top-ups cannot be resold.",
         input: z::object([("productKey", z::string()), ("brandId", id()), ("price", money()), ("interval", interval().default("month"))]),
-        output: z::object([("productKey", z::string()), ("brandId", id()), ("price", money()), ("interval", interval())]),
+        output: z::object([("productKey", z::string()), ("brandId", id()), ("price", money()), ("interval", interval()), ("ourPrice", money())]),
         tables: vec!["resale_prices", "resale_subscriptions"],
         action_class: ActionClass::Reversible,
         permission: permission("reselling", RoleAction::ManageSettings),
@@ -610,17 +673,13 @@ async fn set_app(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(out);
     }
     let next = PriceState { product_key: product_key.clone(), brand_id: brand_id.clone(), price: price.clone(), interval: interval_.clone(), title: Some(title.clone()) };
-    if let Some(b) = &before {
-        if same_value(&b.value("price"), &price) && b.string("interval") == interval_ && b.str("title").as_deref() == Some(title.as_str()) {
-            return Ok(kept(&ctx, out));
-        }
+    if !before.as_ref().is_some_and(|b| same_value(&b.value("price"), &price) && b.string("interval") == interval_ && b.str("title").as_deref() == Some(title.as_str())) {
+        let id = before.as_ref().map(|b| b.string("id")).unwrap_or_else(|| derived_id(&["resale-price", &ctx.tenant.account_id, &product_key, &brand_id]));
+        let version = write_price(db, &id, &next).await?;
+        ctx.activity.change(price_line(&id, before.as_ref().map(|b| state_of(b).to_json()), Some(next.to_json()), before.as_ref().and_then(|b| b.i64("version")), version));
     }
-    let id = before.as_ref().map(|b| b.string("id")).unwrap_or_else(|| derived_id(&["resale-price", &ctx.tenant.account_id, &product_key, &brand_id]));
-    let version = write_price(db, &id, &next).await?;
-    ctx.activity.change(price_line(&id, before.as_ref().map(|b| state_of(b).to_json()), Some(next.to_json()), before.as_ref().and_then(|b| b.i64("version")), version));
-    let moved = move_to_next_price(db, &product_key, &brand_id, &price).await?;
-    next_price_at_provider(&ctx, &brand_id, &moved, &title, &price, &interval_).await?;
-    Ok(out)
+    send_prices(&ctx, db, &next).await?;
+    Ok(kept_unless_recorded(&ctx, out))
 }
 
 fn app_tool() -> Tool {
@@ -777,8 +836,9 @@ fn subscribe_tool() -> Tool {
             ("status", z::enumeration(&["pending", "active"])),
             ("price", money()),
             ("checkoutId", z::string()),
-            ("checkoutUrl", z::url()),
+            ("checkoutUrl", madops_base::bearer::bearer_text(z::url())),
         ]),
+        not_shown_once: vec!["checkoutUrl"],
         scope: ToolScope::SubAccount,
         tables: vec!["resale_subscriptions"],
         action_class: ActionClass::Compensatable,
@@ -802,18 +862,26 @@ async fn cancel(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = text(&input, "id").unwrap_or_default().to_owned();
     let row = one(
         db,
-        "SELECT product_key, status, created_at, cancel_at, checkout_id, payment_account_id, provider_subscription_id, version::text AS version FROM resale_subscriptions WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND id = $2 FOR UPDATE",
+        "SELECT product_key, status, current_period_end, cancel_at, checkout_id, payment_account_id, provider_subscription_id, version::text AS version FROM resale_subscriptions WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND id = $2 FOR UPDATE",
         &[Param::from(sub.as_str()), Param::from(id.as_str())],
     )
     .await?;
     let Some(row) = row else { return Err(not_found().into()) };
     let was = row.string("status");
-    if was == "ended" || was == "cancelling" {
-        return Ok(kept(&ctx, json!({ "id": id, "status": if was == "ended" { "ended" } else { "cancelling" }, "cancelAt": row.str("cancel_at") })));
+    if was == "ended" {
+        return Ok(kept(&ctx, json!({ "id": id, "status": was, "cancelAt": row.str("cancel_at") })));
     }
     let product_key = row.string("product_key");
-    let interval_ = interval_of(db, &sub, &product_key).await?;
-    let (status, at) = cancelled_now(&was, row.ms("created_at").unwrap_or(0), &interval_, ctx.now());
+    let paid = has_paid_period(&was, row.str("current_period_end").as_deref(), ctx.now());
+    let refs = resale_references(&id, row.str("checkout_id").as_deref(), row.str("provider_subscription_id").as_deref());
+    let client = load(db, &sub).await?;
+    let end = Ending { kind: RESALE_KIND, id: &id, client: &client.name };
+    let said = end_or_ask_again(&ctx, &end, row.str("payment_account_id").as_deref(), &refs, paid).await?;
+    if was == "cancelling" {
+        return Ok(kept_unless_recorded(&ctx, json!({ "id": id, "status": was, "cancelAt": row.str("cancel_at") })));
+    }
+    let at = said.or_else(|| row.str("current_period_end")).filter(|_| paid);
+    let status = if at.is_some() { "cancelling" } else { "ended" };
     let updated = one(
         db,
         "UPDATE resale_subscriptions SET status = $3, cancel_at = $4, version = version + 1 WHERE sub_account_id = $1 AND account_id = tenancy.account_id() AND id = $2 RETURNING version::text AS version",
@@ -824,8 +892,6 @@ async fn cancel(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(at) = &at {
         end_at(&ctx, db, &id, at).await?;
     }
-    let refs = resale_references(&id, row.str("checkout_id").as_deref(), row.str("provider_subscription_id").as_deref());
-    end_at_provider(&ctx, row.str("payment_account_id").as_deref(), &refs, status == "cancelling").await?;
     subscription_changed(&ctx, &id, &product_key, status, &sub);
     Ok(json!({ "id": id, "status": status, "cancelAt": at }))
 }
@@ -840,12 +906,69 @@ fn cancel_tool() -> Tool {
         scope: ToolScope::SubAccount,
         tables: vec!["resale_subscriptions"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission("reselling", RoleAction::ManageSettings),
         includes: vec![SUBSCRIPTION_END],
         examples: vec![json!({ "id": EXAMPLE_ID })],
         handler: handler(cancel),
         ..defaults()
     })
+}
+
+async fn cancel_for_client(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let db = db_of(&ctx)?;
+    let id = text(&input, "id").unwrap_or_default();
+    let Some(held) = holders(&ctx, db).await?.into_iter().find(|h| h.string("id") == id) else { return Err(not_found().into()) };
+    let sub = held.string("sub_account_id");
+    if held.bool("deleted") != Some(true) {
+        let options = NestedCallOptions { sub_account_id: Some(sub), key: Some(id.to_owned()), ..NestedCallOptions::default() };
+        return Ok(ctx.tools().call_with(CANCEL, json!({ "id": id }), options).await?.into_result()?);
+    }
+    if held.string("status") == "cancelling" {
+        return Ok(kept(&ctx, json!({ "id": id, "status": "cancelling", "cancelAt": held.str("cancel_at") })));
+    }
+    let client = load_client(db, &sub, LoadOptions { lock: true, trash: true }).await?;
+    end_in_trash(&ctx, db, &client.brand_id, &sub, id).await?;
+    Ok(json!({ "id": id, "status": "ended", "cancelAt": iso_ms(ctx.now()) }))
+}
+
+fn cancel_for_client_tool() -> Tool {
+    account_tool(Tool {
+        name: CANCEL_FOR_CLIENT,
+        for_agencies: true,
+        title: "Cancel a resold product for a Sub-account",
+        description: "Cancels the resold product one of the Account's Sub-accounts holds, by the id reselling.products.list gives in holders: at the end of its billing period, or now when it is not paid yet. For a Sub-account in the trash it ends now, and nothing more is charged.",
+        scope: ToolScope::Account,
+        action_class: ActionClass::Compensatable,
+        undo: UndoRule::none("Buying the product again starts a new subscription."),
+        includes: vec![CANCEL, SUBSCRIPTION_END],
+        handler: handler(cancel_for_client),
+        ..cancel_tool()
+    })
+}
+
+pub async fn running_products(db: &Db, sub_account_id: Option<&str>) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let running = rows(
+        db,
+        "SELECT s.name, c.deleted_at IS NOT NULL AS deleted, r.product_key,
+                (SELECT p.title FROM resale_prices p WHERE p.account_id = r.account_id AND p.product_key = r.product_key AND p.title IS NOT NULL ORDER BY p.deleted_at IS NOT NULL, p.deleted_at DESC LIMIT 1) AS title
+           FROM resale_subscriptions r JOIN sub_accounts s ON s.id = r.sub_account_id AND s.account_id = r.account_id
+           JOIN client_settings c ON (c.account_id, c.sub_account_id) = (r.account_id, r.sub_account_id)
+          WHERE r.account_id = tenancy.account_id() AND ($1::uuid IS NULL OR r.sub_account_id = $1) AND r.status IN ('pending', 'active', 'past-due')
+          ORDER BY s.name, r.sub_account_id, r.product_key",
+        &[Param::from(sub_account_id.map(str::to_owned))],
+    )
+    .await?;
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for r in &running {
+        let (name, key) = (format!("{}{}", r.string("name"), if r.bool("deleted") == Some(true) { " (deleted)" } else { "" }), r.string("product_key"));
+        let title = r.str("title").or_else(|| product_title(&key).map(str::to_owned)).unwrap_or(key);
+        match out.last_mut() {
+            Some((last, titles)) if *last == name => titles.push(title),
+            _ => out.push((name, vec![title])),
+        }
+    }
+    Ok(out)
 }
 
 async fn stop_in_brand(ctx: &Ctx, db: &Db, product_key: &str, brand_id: &str) -> Result<(), Error> {
@@ -869,6 +992,15 @@ async fn stop_in_brand(ctx: &Ctx, db: &Db, product_key: &str, brand_id: &str) ->
         ctx.tools().call_with(CANCEL, json!({ "id": id }), options).await?.into_result()?;
     }
     Ok(())
+}
+
+pub async fn end_before_purge(ctx: &Ctx) -> Result<Vec<String>, Error> {
+    let ended = one(db_of(ctx)?, "SELECT account_end_sold_before_purge()::text[] AS ids", &[]).await?.map(|r| r.value("ids"));
+    let ids: Vec<String> = ended.and_then(|ids| serde_json::from_value(ids).ok()).unwrap_or_default();
+    if !ids.is_empty() {
+        ctx.activity.event(BusinessEventInput::new("clients.ended-before-purge", json_object(&json!({ "subAccountIds": ids }))));
+    }
+    Ok(ids)
 }
 
 async fn end_in_trash(ctx: &Ctx, db: &Db, brand_id: &str, sub_account_id: &str, id: &str) -> Result<(), Error> {
@@ -901,14 +1033,14 @@ async fn end_in_trash(ctx: &Ctx, db: &Db, brand_id: &str, sub_account_id: &str, 
     };
     if let Some(payment_account_id) = payment_account_id {
         let refs = resale_references(id, row.str("checkout_id").as_deref(), row.str("provider_subscription_id").as_deref());
-        end_at_provider(ctx, Some(&payment_account_id), &refs, false).await?;
+        end_or_ask_again(ctx, &Ending { kind: RESALE_KIND, id, client: &client.name }, Some(&payment_account_id), &refs, false).await?;
     }
     subscription_changed(ctx, id, &row.string("product_key"), "ended", &client.id);
     Ok(())
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![list_tool(), price_tool(), app_tool(), subscribe_tool(), cancel_tool(), end_tool()]
+    vec![list_tool(), price_tool(), send_tool(), app_tool(), subscribe_tool(), cancel_tool(), cancel_for_client_tool(), end_tool()]
 }
 
 pub fn register(module: Module) -> Module {

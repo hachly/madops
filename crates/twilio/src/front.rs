@@ -30,14 +30,13 @@ use serde_json::{Map, Value, json};
 use crate::{
     Twilio,
     messages::SENDER_REF,
-    params::{for_conversations, schema},
+    params::{for_conversations, lacking},
     paths::*,
 };
 
 pub struct Verified {
     pub params: Value,
     pub account: ProviderConnection,
-    pub url: String,
 }
 
 pub fn form_params(body: &str) -> Option<Value> {
@@ -90,16 +89,12 @@ impl Twilio {
         }
         let bytes = request.body.as_deref().unwrap_or_default();
         let body = String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes));
-        let Some(params) = form_params(&body) else {
+        let Some(mut params) = form_params(&body) else {
             return refuse("its form repeats a parameter or names no account");
         };
         let Some(sid) = params["AccountSid"].as_str() else {
             return refuse("its form repeats a parameter or names no account");
         };
-        let schema = schema(path);
-        if let Err(issues) = schema.parse(&params) {
-            return refuse(&issues.into_iter().map(|issue| issue.message).collect::<Vec<_>>().join("; "));
-        }
         let Some(account) = self.find_connection(sid).await? else {
             return refuse(&format!("no connection holds its account {sid}"));
         };
@@ -108,10 +103,13 @@ impl Twilio {
             url.push('?');
             url.push_str(query);
         }
-        let Some(params) = twilio_signature_matches(&params, &signature, &account.secrets, std::slice::from_ref(&url), &schema) else {
+        if !twilio_signature_matches(&params, &signature, &account.secrets, std::slice::from_ref(&url)) {
             return refuse("its signature does not match the URL we set with its account's token");
-        };
-        Ok(Some(Verified { params, account, url }))
+        }
+        if let Some(name) = lacking(&mut params, path) {
+            return refuse(&format!("it has no {name}"));
+        }
+        Ok(Some(Verified { params, account }))
     }
 
     async fn hand(&self, number: &str, params: Value, url: &str, connection: &ProviderConnection) -> Result<Response, Error> {
@@ -140,34 +138,49 @@ impl Twilio {
         Ok(StatusCode::FORBIDDEN.into_response())
     }
 
-    async fn with_media(&self, mut params: Value, account: &ProviderConnection) -> Result<Option<Value>, Error> {
-        let count = params["NumMedia"].as_str().and_then(|s| s.parse::<usize>().ok()).unwrap_or_default();
+    async fn with_media(&self, mut params: Value, account: &ProviderConnection) -> Value {
         let owner = params["AccountSid"].as_str().unwrap_or_default().to_owned();
         let token = account.secrets.first().map(String::as_str).unwrap_or_default();
-        if count > 0 && (owner.is_empty() || token.is_empty()) {
-            return Ok(None);
-        }
-        for i in 0..count {
+        for i in 0..10 {
             let key = format!("MediaUrl{i}");
-            let Some(link) = params[&key].as_str() else { return Ok(None) };
-            let file = match self.fetch_file(link, 5 * 1024 * 1024, &owner, token).await {
-                Ok(file) => file,
-                Err(error) if error.not_account_file => return Ok(None),
-                Err(error) => return Err(error.into()),
+            let Some(link) = params[&key].as_str().map(str::to_owned) else { break };
+            let mut file = self.fetch_file(&link, 5 * 1024 * 1024, &owner, token).await;
+            if file.as_ref().is_err_and(|e| !e.not_account_file) {
+                file = self.fetch_file(&link, 5 * 1024 * 1024, &owner, token).await;
+            }
+            params[&key] = match file {
+                Ok(file) => {
+                    let kind = params[format!("MediaContentType{i}")].as_str().unwrap_or(&file.content_type);
+                    Value::String(format!("data:{kind};base64,{}", STANDARD.encode(file.content)))
+                }
+                Err(error) => {
+                    report_error("twilio", &format!("twilio: a file of a text was not fetched: {error}"));
+                    Value::String(String::new())
+                }
             };
-            let kind = params[format!("MediaContentType{i}")].as_str().unwrap_or(&file.content_type);
-            params[&key] = Value::String(format!("data:{kind};base64,{}", STANDARD.encode(file.content)));
         }
-        Ok(Some(params))
+        params
+    }
+
+    async fn named_report(&self, params: Value, reference: Option<String>) -> Value {
+        let mut params = for_conversations(params, true);
+        if let Some(reference) = reference {
+            let named = |key: &str| params[key].as_str().unwrap_or_default();
+            self.sent(&reference, named("AccountSid"), named("MessageSid")).await;
+            params["Reference"] = Value::String(reference);
+        }
+        params
     }
 
     async fn text_route(&self, request: &Incoming) -> Result<Response, Error> {
         let path = request.url.path();
         let refused = || Ok(StatusCode::FORBIDDEN.into_response());
-        let Some(Verified { params, account, url }) = self.verified_post(request, path).await? else {
+        let Some(Verified { params, account }) = self.verified_post(request, path).await? else {
             return refused();
         };
+        let url = format!("{}{path}", self.hook_base);
         let status = path == TEXT_STATUS_PATH;
+        let reference = request.url.query_pairs().find(|(k, _)| status && k == "ref").map(|(_, v)| v.into_owned());
         let Some(number) = params[if status { "From" } else { "To" }].as_str().map(str::to_owned) else {
             return refused();
         };
@@ -184,11 +197,9 @@ impl Twilio {
                 if number.starts_with('+') || named.account_sid != sid || !same_place(&connection, &account) {
                     return refused();
                 }
-                let mut filtered = for_conversations(params, true);
+                let mut filtered = self.named_report(params, reference).await;
                 filtered["From"] = Value::String(sender.to_string());
-                return self
-                    .hand(&sender, filtered, &format!("{}{TEXT_STATUS_PATH}", self.hook_base), &connection)
-                    .await;
+                return self.hand(&sender, filtered, &url, &connection).await;
             }
             if !number.starts_with('+') {
                 return refused();
@@ -200,14 +211,15 @@ impl Twilio {
         if !same_place(&connection, &account) || self.number(&number).await?.is_some_and(|n| n.account_sid != sid) {
             return refused();
         }
-        let filtered = for_conversations(params, status);
-        let params = if status {
-            filtered
-        } else if let Some(params) = self.with_media(filtered, &account).await? {
-            params
-        } else {
-            return refused();
-        };
+        if status
+            && params["ErrorCode"] == "30034"
+            && let Some(held) = self.number(&number).await?
+            && let Some(secret) = account.secrets.first()
+        {
+            let key = format!("unregistered:{}", params["MessageSid"].as_str().unwrap_or_default());
+            self.phone_event(sid, secret, &key, "registration", json!({"numberRef":held.reference,"status":"unregistered"})).await?;
+        }
+        let params = if status { self.named_report(params, reference).await } else { self.with_media(for_conversations(params, false), &account).await };
         self.hand(&number, params, &url, &connection).await
     }
 }
@@ -227,6 +239,7 @@ pub fn register(platform: &Platform) -> axum::Router {
         RECORDING_PATH,
         TRANSCRIPTION_PATH,
         "/twilio/voice/tone",
+        "/twilio/voice/notice",
         REVIEWS_PATH,
     ] {
         let service = twilio.clone();
@@ -250,7 +263,10 @@ pub fn register(platform: &Platform) -> axum::Router {
             let service = twilio.clone();
             async move {
                 let token = request.url.path().get(MEDIA_PATH.len() + 1..).unwrap_or_default();
-                staged_media(service.store.media(token).await.unwrap_or_default())
+                service.store.media(token).await.map(staged_media).unwrap_or_else(|error| {
+                    report_error("twilio", &error.to_string());
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                })
             }
         })
         .done()

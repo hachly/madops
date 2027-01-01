@@ -12,15 +12,13 @@ use madops_base::identity::crypto::{hex, hmac_sha256};
 use madops_base::Platform;
 use madops_base::error::Error;
 use madops_base::front::routes::via_api;
-use madops_base::record::Place;
 use madops_base::seams::declared::brands::brands;
 use madops_base::seams::declared::platform::{RelayProvider, relay_link};
-use madops_base::seams::declared::relay::RelayEventReceiver;
-use madops_base::seams::edge::{DnsRecord, system_dns};
+use madops_base::seams::declared::relay::{RelayEventReceiver, refused_unless_relayed};
 use madops_base::seams::engine::{
     LookupOptions, LookupResult, RelaySendOptions, SEND_LAYER_ROUTE, SendOptions, SendProvider, SendRequest, SendResult, ThroughOptions, ThroughPart, relay_send_provider, send_layer_inner, send_through,
 };
-use madops_base::seams::mail_sync::{self, AuthorizeInput, MailSendOptions, MailSync, MailboxCredentials, MailboxProvider, OauthMailbox, find_mail_sync};
+use madops_base::seams::mail_sync::{self, AuthorizeInput, MailFile, MailSendOptions, MailSync, MailboxCredentials, MailboxProvider, OauthMailbox, find_mail_sync};
 use madops_base::seams::networks::{SignIn, SignInOptions, SignInPlace, create_sign_in};
 use madops_base::seams::relay::{
     NetworkOf, RelayConnector, RelayError, Seam, SeamHandles, SeamOptions, SeamRules, SignInFinish, SignInHandle, SignInStart, define_seam, handle_of, refusal_stands,
@@ -30,7 +28,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::platform_mail::{PLATFORM_MAIL_CONNECTION, platform_mail_notice};
-use crate::providers::{DnsResolver, GMAIL_SEND_NETWORK, MailboxService, SendingProvider, unreachable_domain};
+use crate::providers::{GMAIL_SEND_NETWORK, MailboxService, SendingProvider, unreachable_domain};
 use crate::tools::events::html_text_of;
 
 pub const MAILBOX_CALLBACK_PATH: &str = "/mailboxes/callback";
@@ -82,49 +80,20 @@ impl SendingProvider for LiveSending {
         Ok(relays(&self.platform, RelayProvider::Email) || self.platform.seams.find::<crate::ses::Ses>().is_some())
     }
 
-    async fn domain(&self, domain: &str, place: &Place) -> Result<Value, Error> {
+    async fn domain(&self, domain: &str, account_id: &str, sub_account_id: Option<&str>) -> Result<Value, Error> {
         if !relays(&self.platform, RelayProvider::Email) {
             if let Some(ses) = self.platform.seams.find::<crate::ses::Ses>() {
-                return Ok(ses.domain(domain, place).await);
+                return Ok(ses.domain(domain, sub_account_id).await);
             }
         }
         let sub_account = Arc::new(|_method: &str, args: &[Value]| args.get(1).and_then(|p| p.get("subAccountId")).and_then(Value::as_str).map(str::to_owned));
         let calls = relay_seam(&connector(&self.platform)?, &SENDING_SEAM, SeamOptions { sub_account: Some(sub_account), ..SeamOptions::default() });
-        match calls.call("domain", vec![json!(domain), json!({ "accountId": place.account_id, "subAccountId": place.sub_account_id })]).await {
+        match calls.call("domain", vec![json!(domain), json!({ "accountId": account_id, "subAccountId": sub_account_id })]).await {
             Ok(Value::Null) => Ok(unreachable_domain(domain)),
             Ok(found) => Ok(found),
-            Err(error @ RelayError::Refusal { .. }) => Ok(json!({ "ready": false, "reason": error.message() })),
+            Err(error @ RelayError::Refusal { .. }) => Ok(json!({ "ready": false, "reason": error.message(), "unreachable": true })),
             Err(RelayError::Uncertain { .. }) => Ok(unreachable_domain(domain)),
             Err(error) => Err(error.into()),
-        }
-    }
-}
-
-pub struct PublicDns {
-    platform: Platform,
-}
-
-impl PublicDns {
-    pub fn new(platform: Platform) -> Self {
-        Self { platform }
-    }
-}
-
-#[async_trait]
-impl DnsResolver for PublicDns {
-    async fn lookup(&self, type_: &str, host: &str) -> Vec<String> {
-        let dns = system_dns(&self.platform.seams);
-        if type_ == "MX" {
-            return match dns {
-                Ok(dns) => dns.resolve_mx(host).await,
-                Err(_) => madops_base::seams::edge::resolve_mx(host).await,
-            };
-        }
-        let Ok(dns) = dns else { return Vec::new() };
-        match type_ {
-            "TXT" => dns.resolve(DnsRecord::Txt, host).await,
-            "CNAME" => dns.resolve(DnsRecord::Cname, host).await,
-            _ => Vec::new(),
         }
     }
 }
@@ -151,6 +120,10 @@ impl EmailNotices {
         let notice: Value = serde_json::from_str(body).ok()?;
         let payload = notice.get("payload").and_then(Value::as_str).map(str::to_owned);
         let connection = notice.get("connection").and_then(Value::as_str).map(str::to_owned);
+        let ours = connection.as_deref() == Some(PLATFORM_MAIL_CONNECTION) || notice.get("provider").and_then(Value::as_str) == Some("ses");
+        if ours && let Some(refused) = refused_unless_relayed(&self.platform.seams, RelayProvider::Email) {
+            return Some(refused);
+        }
         if connection.as_deref() == Some(PLATFORM_MAIL_CONNECTION) {
             if let Some(payload) = payload.clone() {
                 let done = self
@@ -302,10 +275,6 @@ fn relay_mailbox(platform: &Platform) -> Option<Arc<dyn SendProvider>> {
 }
 
 fn gmail_through_relay(platform: &Platform) -> bool {
-    #[cfg(feature = "harness")]
-    if let Some(mail) = platform.seams.find::<crate::harness::Mailboxes>() {
-        return mail.via_relay;
-    }
     relay_link(&platform.seams).is_some_and(|link| link.serves(RelayProvider::Networks, MAILBOX_SEND_SEAM))
 }
 
@@ -432,10 +401,6 @@ impl LiveMailboxes {
     }
 
     fn relay_sign_in(&self) -> Result<Arc<dyn madops_base::seams::relay::RelaySignInPort>, Error> {
-        #[cfg(feature = "harness")]
-        if let Some(mail) = self.platform.seams.find::<crate::harness::Mailboxes>() {
-            return Ok(mail);
-        }
         Ok(relay_sign_in(&connector(&self.platform)?))
     }
 }
@@ -544,6 +509,18 @@ impl MailboxService for LiveMailboxes {
             Ok(changed) => serde_json::to_value(changed).map_err(|e| Error::other(e.to_string())),
             Err(error) => Err(error),
         })
+    }
+
+    async fn files(&self, reference: &str, at: &str) -> Result<Option<Vec<MailFile>>, Error> {
+        match self.own() {
+            Some(own) => own.files(reference, at).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn sync_again(&self, reference: &str) -> Option<Result<(), Error>> {
+        let own = self.own()?;
+        Some(own.sync_again(reference).await)
     }
 
     async fn reconcile(&self) -> Option<Result<(), Error>> {

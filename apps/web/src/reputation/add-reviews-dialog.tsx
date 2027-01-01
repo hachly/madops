@@ -241,7 +241,7 @@ function CsvReviews({ open, onDone }: { open: boolean; onDone: () => void }) {
         <Button variant="ghost" onClick={onDone}>
           {result ? t('shell.close') : t('records.cancel')}
         </Button>
-        <Button variant="primary" disabled={!file || busy} onClick={() => void upload()} data-testid="review-csv-upload">
+        <Button variant="primary" disabled={!file || busy || result !== null} onClick={() => void upload()} data-testid="review-csv-upload">
           {t('reputation.csv.upload')}
         </Button>
       </div>

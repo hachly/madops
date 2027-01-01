@@ -20,7 +20,9 @@ function parse(typed: string, exclusions: boolean): Word {
   return { text: phrase || exact ? word.slice(1, -1).trim() : word, matchType: phrase ? 'phrase' : exact ? 'exact' : 'broad', negative: exclusions || negative };
 }
 
-function label(word: Word) {
+export const keywordText = (k: Entry) => label(typeof k === 'string' ? { text: k, matchType: 'broad', negative: false } : k);
+
+function label(word: Pick<Word, 'text' | 'matchType' | 'negative'>) {
   const text = word.matchType === 'exact' ? `[${word.text}]` : word.matchType === 'phrase' ? `"${word.text}"` : word.text;
   return word.negative ? `-${text}` : text;
 }

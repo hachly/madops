@@ -3,26 +3,48 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Icon, Input, Popover, PopoverContent, PopoverTrigger, cn } from '@mados/ui';
-import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
+import { Editor, EditorContent, Mark, useEditor, useEditorState } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Bold, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, type LucideIcon } from 'lucide-react';
+import { Baseline, Bold, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 
 const PROSE =
-  'min-h-16 px-3 py-2 text-message text-text outline-none [&_a]:text-text-accent [&_a]:underline [&_blockquote]:border-s-2 [&_blockquote]:border-border-strong [&_blockquote]:ps-3 [&_blockquote]:text-text-secondary [&_li]:ms-5 [&_ol]:list-decimal [&_p]:my-0.5 [&_ul]:list-disc';
+  'min-h-16 contain-paint px-3 py-2 text-message text-text outline-none [&_a]:text-text-accent [&_a]:underline [&_blockquote]:border-s-2 [&_blockquote]:border-border-strong [&_blockquote]:ps-3 [&_blockquote]:text-text-secondary [&_li]:ms-5 [&_ol]:list-decimal [&_p]:my-0.5 [&_ul]:list-disc';
 
 export type EmailEditorHandle = Editor;
 
-function textOf(editor: Editor): string {
+const TextColour = Mark.create({
+  name: 'textColour',
+  addAttributes: () => ({ colour: { parseHTML: (el: HTMLElement) => el.dataset['colour'], renderHTML: ({ colour }: { colour?: string }) => ({ 'data-colour': colour, style: `color: ${colour ?? ''}` }) } }),
+  parseHTML: () => [{ tag: 'span[data-colour]', getAttrs: (el) => (/^#[0-9a-f]{6}$/i.test(el.dataset['colour'] ?? '') ? null : false) }],
+  renderHTML: ({ HTMLAttributes }) => ['span', HTMLAttributes, 0],
+});
+
+const EXTENSIONS = [StarterKit.configure({ heading: false, codeBlock: false, horizontalRule: false, link: { openOnClick: false, autolink: true } }), TextColour];
+
+export const linesHtml = (text: string): string =>
+  text
+    .split('\n')
+    .map((line) => `<p>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`)
+    .join('');
+
+export function asWritten(html: string): string {
+  const editor = new Editor({ extensions: EXTENSIONS, content: html });
+  const out = editor.getHTML();
+  editor.destroy();
+  return out;
+}
+
+export function textOf(editor: Editor): string {
   const lines: string[] = [];
   type Doc = Editor['state']['doc'];
   const walk = (node: Doc, first: string, rest: string) => {
     let lead = first;
     node.forEach((child) => {
       const name = child.type.name;
-      if (child.isTextblock) lines.push(`${lead}${child.textContent}`);
+      if (child.isTextblock) lines.push(`${lead}${child.textBetween(0, child.content.size, null, '\n')}`);
       else if (name === 'bulletList' || name === 'orderedList') {
         const start = Number(child.attrs['start'] ?? 1);
         child.forEach((item, _offset, i) => {
@@ -46,25 +68,27 @@ export function EmailEditor({
   onSend,
   onReady,
   toolbar,
+  initialHtml,
+  readOnly = false,
   testId = 'composer-body',
 }: {
   testId?: string;
+  initialHtml?: string;
+  readOnly?: boolean;
   toolbar: { position: 'top' | 'bottom'; className: string };
   initialText: string;
   label: string;
   placeholder: string;
-  onChange: (html: string, text: string) => void;
+  onChange: (text: string) => void;
   onSend: () => void;
   onReady: (editor: EmailEditorHandle | null) => void;
 }) {
   const latest = useRef({ onChange, onSend });
   latest.current = { onChange, onSend };
   const editor = useEditor({
-    extensions: [StarterKit.configure({ heading: false, codeBlock: false, horizontalRule: false, link: { openOnClick: false, autolink: true } })],
-    content: initialText
-      .split('\n')
-      .map((line) => `<p>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`)
-      .join(''),
+    extensions: EXTENSIONS,
+    editable: !readOnly,
+    content: initialHtml ?? linesHtml(initialText),
     editorProps: {
       attributes: { class: PROSE, 'aria-label': label, 'aria-multiline': 'true', role: 'textbox', 'data-testid': testId, 'data-editor': 'email' },
       handleKeyDown: (_view, event) => {
@@ -76,7 +100,7 @@ export function EmailEditor({
         return false;
       },
     },
-    onUpdate: ({ editor: e }) => latest.current.onChange(e.isEmpty ? '' : e.getHTML(), e.isEmpty ? '' : textOf(e)),
+    onUpdate: ({ editor: e }) => latest.current.onChange(e.isEmpty ? '' : textOf(e)),
     immediatelyRender: true,
   });
   useEffect(() => {
@@ -84,7 +108,7 @@ export function EmailEditor({
     return () => onReady(null);
   }, [editor, onReady]);
   const empty = useEditorState({ editor, selector: ({ editor: e }) => e?.isEmpty ?? true });
-  const tools = editor ? <EmailToolbar editor={editor} className={toolbar.className} /> : null;
+  const tools = editor && !readOnly ? <EmailToolbar editor={editor} className={toolbar.className} /> : null;
   return (
     <>
       {toolbar.position === 'top' ? tools : null}
@@ -117,7 +141,7 @@ function LinkButton({ editor }: { editor: Editor }) {
   const apply = () => {
     const url = href.trim();
     const chain = editor.chain().focus().extendMarkRange('link');
-    if (url) chain.setLink({ href: /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}` }).run();
+    if (url) chain.setLink({ href: /^([a-z][a-z0-9+.-]*:|\{\{)/i.test(url) ? url : `https://${url}` }).run();
     else chain.unsetLink().run();
     setOpen(false);
   };
@@ -158,6 +182,24 @@ function LinkButton({ editor }: { editor: Editor }) {
   );
 }
 
+function ColourButton({ editor }: { editor: Editor }) {
+  const { t } = useApp();
+  const colour = useEditorState({ editor, selector: ({ editor: e }) => String(e.getAttributes('textColour')['colour'] ?? '') });
+  return (
+    <span className="relative inline-flex size-control-sm items-center justify-center rounded-md text-text-secondary focus-within:outline-2 focus-within:outline-focus hover:bg-hover pointer-coarse:size-control" title={t('conversations.format.colour')}>
+      <Icon icon={Baseline} size="sm" {...(colour ? { style: { color: colour } } : {})} />
+      <input
+        type="color"
+        aria-label={t('conversations.format.colour')}
+        value={colour}
+        onChange={(e) => editor.chain().setMark('textColour', { colour: e.target.value }).run()}
+        className="absolute inset-0 size-full cursor-pointer opacity-0"
+        data-testid="format-colour"
+      />
+    </span>
+  );
+}
+
 function EmailToolbar({ editor, className }: { editor: Editor; className?: string }) {
   const { t } = useApp();
   const state = useEditorState({
@@ -182,6 +224,7 @@ function EmailToolbar({ editor, className }: { editor: Editor; className?: strin
       <ToolButton word="conversations.format.numbers" icon={ListOrdered} active={state.numbers} run={() => editor.chain().focus().toggleOrderedList().run()} />
       <ToolButton word="conversations.format.quote" icon={Quote} active={state.quote} run={() => editor.chain().focus().toggleBlockquote().run()} />
       <LinkButton editor={editor} />
+      <ColourButton editor={editor} />
       <ToolButton word="conversations.format.clear" icon={RemoveFormatting} active={false} run={() => editor.chain().focus().unsetAllMarks().clearNodes().run()} />
     </div>
   );

@@ -7,12 +7,13 @@ use std::sync::LazyLock;
 
 use madops_base::kit::tool_name;
 use madops_base::record::schemas::{FILTER, ID, PRINCIPAL_REF, RECORD_KIND, list_param};
-use madops_base::shared::is_named_time_zone;
+use madops_base::shared::MAX_EMAIL_HTML;
+use madops_base::shared::wall_clock::{TIME_ZONE_WANTED, known_time_zone, time_zone};
 use madops_base::z::{self, PathItem, RefineParams, Schema};
 use serde_json::{Value, json};
 
-pub const FORMAT: i64 = 1;
-pub const FORMATS_READ: [i64; 1] = [1];
+pub const FORMAT: i64 = 2;
+pub const FORMATS_READ: [i64; 2] = [1, 2];
 
 pub fn id() -> Schema {
     ID.clone()
@@ -44,9 +45,6 @@ pub fn currency() -> Schema {
 }
 pub fn money() -> Schema {
     z::object([("amountMicros", z::number().int()), ("currency", currency())])
-}
-pub fn time_zone() -> Schema {
-    z::string().refine(|v| v.as_str().is_some_and(is_named_time_zone), "a named IANA time zone, such as Europe/London")
 }
 pub const CHANNEL_KINDS: [&str; 11] = ["sms", "mms", "email", "call", "whatsapp", "facebook", "instagram", "telegram", "tiktok", "live-chat", "social-comment"];
 pub fn channel_kind() -> Schema {
@@ -123,7 +121,6 @@ fn review_request_schema(with_base: bool) -> Schema {
         ("channels", z::array(review_channel()).min(1).max(3).optional()),
         ("sourceId", id().optional()),
         ("collectorId", id().optional()),
-        ("channelAccountId", id().optional()),
     ]);
     z::loose_object(all)
         .refine_with(
@@ -149,11 +146,12 @@ fn step_schemas() -> Vec<Schema> {
                 ("to", target().optional()),
                 ("address", z::string().optional()),
                 ("body", z::string().optional()),
+                ("html", z::string().max(MAX_EMAIL_HTML).optional().describe("An email written in HTML, in place of body: a whole document or a part of one, sent as given without scripts, forms and frames. Merge fields fill in it, and its plain text is made from it.")),
                 ("subject", z::string().optional()),
                 ("emailTemplateId", id().optional()),
                 ("templateId", id().optional()),
+                ("fallbackTemplateId", id().optional()),
                 ("variables", z::record(z::string(), z::string()).optional()),
-                ("attachmentIds", z::array(id()).optional()),
                 ("mediaFileIds", z::array(id()).optional()),
                 ("cc", z::array(z::string()).optional()),
                 ("bcc", z::array(z::string()).optional()),
@@ -169,6 +167,8 @@ fn step_schemas() -> Vec<Schema> {
                 ("body", z::string().min(1)),
                 ("choices", z::array(z::string().min(1)).min(1)),
                 ("waitMinutes", z::number().int().positive()),
+                ("fallbackTemplateId", id().optional()),
+                ("variables", z::record(z::string(), z::string()).optional()),
                 ("branches", branches(vec![])),
             ],
         ),
@@ -218,7 +218,10 @@ fn step_schemas() -> Vec<Schema> {
                     "changes",
                     z::array(z::object([
                         ("field", z::string().min(1)),
-                        ("op", z::enumeration(&["set", "clear", "add", "copy"])),
+                        (
+                            "op",
+                            z::enumeration(&["set", "clear", "add", "copy"]).describe("\"set\" writes \"value\", \"clear\" empties the field, \"copy\" takes the value of the field in \"from\", and \"add\" counts: it adds \"value\" to what a number or money field holds, and takes away with a negative one (-1 for one session used)."),
+                        ),
                         ("value", z::unknown().optional()),
                         ("from", z::string().optional()),
                     ]))
@@ -241,7 +244,6 @@ fn step_schemas() -> Vec<Schema> {
             vec![
                 ("action", z::enumeration(&["owner", "clear-owner", "add-followers", "remove-followers"])),
                 ("userIds", z::array(id()).optional()),
-                ("turns", z::boolean().default(false)),
                 ("keepExisting", z::boolean().default(false)),
             ],
         ),
@@ -364,9 +366,10 @@ fn step_schemas() -> Vec<Schema> {
                 (
                     "event",
                     z::object([
-                        ("kind", z::enumeration(&["reply", "email-open", "task-completed", "appointment-booked", "user-reply", "link-click"])),
+                        ("kind", z::enumeration(&["reply", "email-open", "task-completed", "appointment-booked", "user-reply", "link-click", "visits-ended", "deposit-paid", "invoice-paid"])),
                         ("within", wait_within()),
                         ("linkId", id().optional()),
+                        ("offerId", id().optional()),
                     ])
                     .optional(),
                 ),
@@ -377,6 +380,10 @@ fn step_schemas() -> Vec<Schema> {
         ),
         step("if-else", vec![("branches", branches(vec![("condition", filter().optional())]))]),
         step("goto", vec![("target", key())]),
+        step(
+            crate::agent_tool::ANSWER,
+            vec![("worked", z::enumeration(&["yes", "no"])), ("rows", z::array(z::object([("name", z::string().trim().min(1).max(100)), ("value", z::string())])).default(json!([])))],
+        ),
         step("split", vec![("branches", branches(vec![("percent", z::number().int().min(0).max(100))]))]),
         step(
             "ab-test",
@@ -391,7 +398,9 @@ fn step_schemas() -> Vec<Schema> {
         step(
             "goal",
             vec![
-                ("condition", z::object([("tag", z::string().optional()), ("event", z::enumeration(&["booking", "click", "reply"]).optional())])),
+                ("condition", z::object([("tag", z::string().optional()), ("event", z::enumeration(&["booking", "click", "reply", "purchase"]).optional())])),
+                ("productId", id().optional()),
+                ("offerId", id().optional()),
                 ("whenUnmet", z::enumeration(&["wait", "continue", "end"])),
             ],
         ),
@@ -409,7 +418,7 @@ fn step_schemas() -> Vec<Schema> {
             "code",
             vec![
                 ("language", z::literal("javascript")),
-                ("source", z::string().min(1)),
+                ("source", z::string().min(1).describe(&format!("one script that defines {CODE_FORM}, which later steps read as {{{{steps.<the step's id>.total}}}}. inputs has the step's inputs by name, and await tools.call(\"contacts.get\", {{ id: inputs.contactId }}) calls a tool"))),
                 ("inputs", z::record(z::string(), z::string()).default(json!({}))),
                 ("allowHosts", z::array(z::string()).default(json!([]))),
                 ("secrets", z::record(z::string(), id()).default(json!({}))),
@@ -420,9 +429,13 @@ fn step_schemas() -> Vec<Schema> {
             "ai",
             vec![
                 ("task", z::enumeration(&["summarise", "translate", "classify", "extract", "decide", "write", "agent", "media"])),
-                ("model", z::string().optional()),
                 ("prompt", z::string().optional()),
-                ("source", z::string().optional()),
+                (
+                    "source",
+                    z::string().optional().describe(
+                        "What the model reads besides the Contact's details: \"latest-message\", \"latest-conversation\", a merge field such as {{trigger.body}}, or \"record\" for the details alone. Without it a decision reads the latest conversation too, and any other task only the details.",
+                    ),
+                ),
                 ("memory", z::boolean().default(false)),
                 (
                     "fields",
@@ -430,19 +443,19 @@ fn step_schemas() -> Vec<Schema> {
                 ),
                 (
                     "agent",
-                    z::object([
+                    z::loose_object([
                         ("liveAgentId", id().optional()),
                         ("tools", z::array(z::string()).default(json!([]))),
                         ("mcpServerIds", z::array(id()).default(json!([]))),
-                        ("webSearch", z::boolean().default(false)),
                         ("skillIds", z::array(id()).default(json!([]))),
-                        ("maxToolCalls", z::number().int().positive().default(20)),
+                        ("maxToolCalls", z::number().int().positive().default(100)),
                     ])
                     .optional(),
                 ),
                 ("media", z::object([("mode", z::enumeration(&["image", "video", "describe"])), ("seconds", z::number().int().positive().optional())]).optional()),
                 ("writeTo", z::string().optional()),
                 ("spendingCap", money().refine(|m| m.get("amountMicros").and_then(Value::as_f64).is_some_and(|n| n >= 0.0), "A spending cap is zero or more.").optional()),
+                ("approvals", z::enumeration(&["at-once", "ask"]).optional().describe("at-once (a new step's own way): what its agent does waits for no person's approval. ask: exports, deletes, sends to many and settings wait for one.")),
                 ("branches", branches(vec![]).optional()),
             ],
         ),
@@ -512,8 +525,11 @@ pub static STEP_OWN: LazyLock<BTreeMap<String, Schema>> = LazyLock::new(|| {
 
 pub fn settings_default() -> Value {
     json!({
-        "reentry": false,
+        "reentry": true,
         "endOnReply": false,
+        "endOnBooking": false,
+        "endOnPayment": false,
+        "endOnTeam": false,
         "timeZone": "contact",
         "senders": { "channelAccountIds": {}, "email": null, "fromName": null },
         "quietDates": [],
@@ -523,25 +539,32 @@ pub fn settings_default() -> Value {
     })
 }
 
-pub fn settings() -> Schema {
-    z::object([
-        ("reentry", z::boolean().default(false)),
-        ("endOnReply", z::boolean().default(false)),
-        ("timeZone", z::union(vec![z::literal("contact"), z::literal("sub-account"), time_zone()]).default("contact")),
+fn settings_fields() -> [(&'static str, Schema, Value); 11] {
+    [
+        ("reentry", z::boolean().describe("The same Contact can go through it again once its run has ended, and each appointment, estimate or invoice has its own run. Off: once per Contact, whatever starts it."), json!(true)),
+        ("endOnReply", z::boolean(), json!(false)),
+        ("endOnBooking", z::boolean(), json!(false)),
+        ("endOnPayment", z::boolean(), json!(false)),
+        ("endOnTeam", z::boolean(), json!(false)),
+        ("timeZone", z::union(vec![z::literal("contact"), z::literal("sub-account"), known_time_zone()]), json!("contact")),
         (
             "senders",
             z::object([
                 ("channelAccountIds", z::record(z::string(), id()).default(json!({}))),
                 ("email", z::string().nullable().default(Value::Null)),
                 ("fromName", z::string().trim().max(200).message("A From name is at most 200 characters.").nullable().default(Value::Null)),
-            ])
-            .default(json!({ "channelAccountIds": {}, "email": null, "fromName": null })),
+            ]),
+            json!({ "channelAccountIds": {}, "email": null, "fromName": null }),
         ),
-        ("quietDates", z::array(local_date()).default(json!([]))),
-        ("continueOnCancel", z::boolean().default(false)),
-        ("markAsRead", z::boolean().default(false)),
-        ("allowMultipleOpportunities", z::boolean().default(false)),
-    ])
+        ("quietDates", z::array(local_date()), json!([])),
+        ("continueOnCancel", z::boolean(), json!(false)),
+        ("markAsRead", z::boolean(), json!(false)),
+        ("allowMultipleOpportunities", z::boolean().describe("An Opportunity step that does not remove always adds another one, even with allowSeveral false."), json!(false)),
+    ]
+}
+
+pub fn settings() -> Schema {
+    z::object(settings_fields().map(|(name, schema, default)| (name, schema.default(default))))
 }
 
 pub static SETTINGS: LazyLock<Schema> = LazyLock::new(settings);
@@ -559,10 +582,12 @@ pub fn definition() -> Schema {
     DEFINITION.clone()
 }
 
+pub const CODE_FORM: &str = "async function main(inputs, tools, secrets) and returns an object from it, such as { total: 5 }";
+
 pub fn definition_example() -> Value {
     json!({
-        "format": 1,
-        "triggers": [{ "id": "t1", "kind": "tag.added", "options": { "tag": "new-enquiry" }, "filter": null, "start": "s1" }],
+        "format": FORMAT,
+        "triggers": [{ "id": "t1", "kind": "tag.added", "options": { "kind": "contact", "tag": "new-enquiry" }, "filter": null, "start": "s1" }],
         "steps": [
             { "id": "s1", "kind": "wait", "for": { "amount": 2, "unit": "days" }, "next": "s6" },
             { "id": "s6", "kind": "drip", "batchSize": 50, "every": { "amount": 1, "unit": "hours" }, "next": "s2" },
@@ -580,8 +605,14 @@ pub fn definition_input() -> Schema {
         ("format", z::number().int().optional()),
         ("triggers", z::array(z::record(z::string(), z::unknown())).optional()),
         ("steps", z::array(z::record(z::string(), z::unknown())).optional()),
-        ("settings", z::record(z::string(), z::unknown()).optional()),
+        ("settings", settings_input().optional()),
     ])
+}
+
+pub fn settings_input() -> Schema {
+    let zone = z::union(vec![z::literal("contact"), z::literal("sub-account"), time_zone()]).error(TIME_ZONE_WANTED);
+    let fields = settings_fields().map(|(name, schema, _)| (name, if name == "timeZone" { zone.clone().describe("What waits and their windows go by: \"contact\", \"sub-account\" or a zone such as \"Europe/London\".") } else { schema }.optional()));
+    z::loose_object(fields).describe("The hours messages go out in are not here: workflows.send-windows.update sets them for each Purpose, for every Workflow.")
 }
 
 pub const STICKY_COLOURS: [&str; 6] = ["yellow", "blue", "green", "orange", "teal", "pink"];
@@ -641,26 +672,45 @@ pub fn workflow() -> Schema {
         ("status", workflow_status()),
         ("liveVersion", z::number().int().nullable()),
         ("hasDraftChanges", z::boolean()),
+        ("publishedType", purpose().nullable().describe("The type of the live version, which workflows.drafts.discard puts back.")),
         ("revision", z::number().int()),
         ("draft", definition()),
         ("bindings", z::array(binding())),
         ("notes", notes()),
         ("lastPublished", version_summary().nullable()),
-        ("inboundWebhooks", z::array(z::object([("triggerId", key()), ("url", z::string().nullable())]))),
+        (
+            "inboundWebhooks",
+            z::array(z::object([
+                ("triggerId", key()),
+                ("url", z::string().nullable()),
+                ("fields", z::array(z::string()).describe("The names in the last request that came to it, to pick for options.mapping and options.keep; empty until one came, published or not.")),
+            ])),
+        ),
         ("shared", z::object([("itemId", id()), ("following", z::boolean()), ("locked", z::boolean())]).nullable()),
         ("counts", z::object([("active", z::number().int()), ("finished", z::number().int())])),
         ("createdAt", instant()),
         ("deletedAt", instant().nullable()),
+        (
+            "agentTool",
+            z::object([
+                ("name", z::string()),
+                ("when", z::string()),
+                ("looksUp", z::boolean()),
+                ("inputs", z::array(z::object([("name", z::string()), ("type", z::string()), ("required", z::boolean()), ("description", z::string()), ("options", z::array(z::string()))]))),
+            ])
+            .nullable()
+            .describe("What an AI agent is offered of the live version, where the workflow is a tool for agents (its trigger is agent-tool.used)."),
+        ),
     ])
 }
 
 pub fn problem() -> Schema {
-    z::object([("stepId", key().nullable()), ("triggerId", key().nullable()), ("path", z::string()), ("message", z::string())])
+    z::object([("stepId", key().nullable()), ("triggerId", key().nullable()), ("path", z::string()), ("message", z::string()), ("note", z::literal(true).optional())])
 }
 
 pub fn workflow_summary() -> Schema {
     let whole = workflow();
-    let picked: Vec<(&str, Schema)> = ["id", "name", "type", "status", "folderId", "folderPath", "liveVersion", "lastPublished", "counts", "createdAt", "deletedAt"]
+    let picked: Vec<(&str, Schema)> = ["id", "name", "type", "status", "folderId", "folderPath", "liveVersion", "lastPublished", "counts", "createdAt", "deletedAt", "agentTool"]
         .into_iter()
         .filter_map(|k| whole.field(k).map(|s| (k, s.clone())))
         .collect();
@@ -686,7 +736,9 @@ pub fn folder() -> Schema {
     z::object([("id", id()), ("name", z::string()), ("parentId", id().nullable()), ("path", z::array(z::string()))])
 }
 
-pub const LOG_OUTCOMES: [&str; 11] = ["started", "done", "skipped", "waiting", "branched", "stopped", "failed", "switched-off", "ended", "paused", "resumed"];
+pub const NOT_RUN: &str = "not-run";
+pub const LOG_OUTCOMES: [&str; 14] =
+    ["started", "done", "skipped", "waiting", "branched", "stopped", "failed", "switched-off", "ended", "paused", "resumed", "appointment", "date", crate::renew::NEW_VERSION];
 pub fn log_outcome() -> Schema {
     z::enumeration(&LOG_OUTCOMES)
 }
@@ -703,6 +755,8 @@ fn log_entry_fields() -> Vec<(&'static str, Schema)> {
         ("contract", z::number().int().nullable().optional()),
         ("visitorData", z::literal(true).optional()),
         ("printed", z::array(z::string()).optional()),
+        ("without", z::array(z::string()).optional()),
+        ("version", z::number().int().optional().describe("The version of the workflow that ran it, where the Enrollment follows a newer one now.")),
     ]
 }
 pub fn log_entry() -> Schema {
@@ -722,7 +776,7 @@ pub fn log_filter() -> Schema {
 }
 
 pub fn log_row() -> Schema {
-    log_entry().extend([("enrollmentId", id()), ("record", record_ref().nullable()), ("recordName", z::string().nullable())])
+    log_entry().extend([("enrollmentId", id()), ("version", z::number().int()), ("triggerId", key().nullable()), ("record", record_ref().nullable()), ("recordName", z::string().nullable())])
 }
 
 pub const STARTED_BY_KINDS: [&str; 9] = ["trigger", "user", "app", "workflow", "live-ai-agent", "connected-assistant", "shared-item", "schedule", "test"];
@@ -763,14 +817,18 @@ pub fn enrollment() -> Schema {
         ("endedAt", instant().nullable()),
         ("endReason", z::string().nullable()),
         ("endedBy", principal_ref().nullable()),
+        ("failed", z::boolean()),
         ("test", z::boolean()),
     ])
 }
 pub fn enrollment_detail() -> Schema {
     enrollment().extend([("log", z::array(log_entry()))])
 }
+pub fn listed_also() -> [(&'static str, Schema); 2] {
+    [("nextRunAt", instant().nullable()), ("recordName", z::string().nullable())]
+}
 pub fn enrollment_listed() -> Schema {
-    enrollment().extend([("nextRunAt", instant().nullable())])
+    enrollment().extend(listed_also())
 }
 
 pub fn message_stats() -> Schema {
@@ -800,8 +858,10 @@ pub fn workflow_problem() -> Schema {
     z::object([
         ("id", id()),
         ("workflowId", id()),
+        ("workflowName", z::string().nullable()),
         ("stepId", key().nullable()),
         ("message", z::string()),
+        ("stopped", z::boolean().describe("The step's tries are used up: it runs again only when someone retries it.")),
         ("fix", z::string()),
         ("waiting", z::number().int()),
         ("wallet", z::boolean()),
@@ -810,9 +870,10 @@ pub fn workflow_problem() -> Schema {
 }
 
 pub fn test_step_result() -> Schema {
+    let outcomes: Vec<&str> = LOG_OUTCOMES.into_iter().chain([NOT_RUN]).collect();
     z::object([
         ("stepId", key()),
-        ("outcome", log_outcome()),
+        ("outcome", z::enumeration(&outcomes)),
         ("branch", key().nullable()),
         ("reason", z::string().nullable()),
         ("reads", z::unknown()),
@@ -838,8 +899,8 @@ pub fn trigger_kind() -> Schema {
         ("kind", z::string()),
         ("module", z::string()),
         ("description", z::string()),
-        ("facts", z::array(z::object([("name", z::string()), ("type", z::string())]))),
-        ("options", z::array(z::object([("name", z::string()), ("type", z::string()), ("required", z::boolean())]))),
+        ("facts", z::array(z::object([("name", z::string()), ("type", z::string()), ("note", z::string().optional()), ("of", z::string().optional().describe("The only kind of Record this comes with"))]))),
+        ("options", z::array(z::object([("name", z::string()), ("type", z::string()), ("required", z::boolean()), ("of", z::string().optional().describe("What the id is of"))]))),
         ("noRecord", z::boolean()),
     ])
 }
@@ -875,7 +936,7 @@ pub const SIGNATURE_HEADER: &str = "x-mados-signature";
 pub fn use_schema() -> Schema {
     z::object([("workflowId", id()), ("workflowName", z::string()), ("stepId", key().nullable()), ("triggerId", key().nullable())])
 }
-pub const USE_KINDS: [&str; 12] = ["tag", "form", "calendar", "template", "field", "smart-list", "workflow", "channel-account", "connection", "custom-value", "pipeline", "record-kind"];
+pub const USE_KINDS: [&str; 16] = ["tag", "form", "calendar", "template", "field", "smart-list", "workflow", "channel-account", "connection", "custom-value", "pipeline", "stage", "record-kind", "trigger", "messages", "any-calendar"];
 pub fn use_kind() -> Schema {
     z::enumeration(&USE_KINDS)
 }

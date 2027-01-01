@@ -5,10 +5,8 @@
 use std::sync::Arc;
 
 use madops_base_core::context::Ctx;
-use madops_base_core::tool::{ActionClass, CostEstimate, GuidePrice, RoleAction, Surface, Tool, estimate_at};
+use madops_base_core::tool::{ActionClass, CostEstimate, GuidePrice, RoleAction, Tool, estimate_at};
 use serde_json::Value;
-
-pub const SURFACES: [Surface; 6] = [Surface::Web, Surface::Rest, Surface::Mcp, Surface::Cli, Surface::Workflow, Surface::InAppAssistant];
 
 pub type Estimate = Arc<dyn Fn(&Value, Option<&GuidePrice>) -> CostEstimate + Send + Sync>;
 

@@ -66,7 +66,7 @@ impl Pubsub {
         if let Some(body) = body {
             request = request.body(madops_base_core::json::stringify(&body));
         }
-        madops_base_core::outside::before(&url).await;
+        madops_base_core::outside::leave().await;
         let wait = Duration::from_millis(timeout_ms.or(self.timeout_ms).unwrap_or(5_000));
         let sent = async {
             let answer = request.send().await.map_err(|e| Error::other(format!("fetch failed: {e}")))?;
@@ -222,10 +222,6 @@ pub struct InboundReplayResult {
 }
 
 impl InboundReplayResult {
-    pub fn json(&self) -> Value {
-        json!({ "replayed": self.replayed, "skipped": self.skipped, "refused": self.refused, "rejected": self.rejected, "failed": self.failed, "newest": self.newest })
-    }
-
     fn count(&mut self, outcome: ReplayOutcome) {
         match outcome {
             ReplayOutcome::Replayed => self.replayed += 1,

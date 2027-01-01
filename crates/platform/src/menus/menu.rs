@@ -7,12 +7,13 @@ use madops_base::db::Param;
 use madops_base::error::Error;
 use madops_base::js::js_keys;
 use madops_base::record::{db_of, forbidden, invalid, not_found, rows};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Permission, RoleAction, TakesAway, Tool, ToolScope, handler};
 use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::store::{FindOptions, NewObject, PlatformObject, create, find, list, list_all, save, save_as};
 use crate::util::{EXAMPLE_ID, PEOPLE, defaults, derived_id, id, platform_tool, require_user, same};
+use madops_base::json::str_of as text_of;
 
 pub const MENU_LAYOUT: &str = "menu-layout";
 pub const MENU_PINS: &str = "menu-pins";
@@ -151,10 +152,6 @@ async fn refuse_name(ctx: &Ctx, name: &str, except: Option<&str>) -> Result<(), 
 
 fn pins_id(account_id: &str, user_id: &str) -> String {
     derived_id(&["menu-pins", account_id, user_id])
-}
-
-fn text_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str)
 }
 
 async fn layouts_list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -403,6 +400,7 @@ pub fn tools() -> Vec<Tool> {
             output: layout(),
             tables: vec!["platform_objects"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             scope: ToolScope::Account,
             permission: Permission { module: "brands", action: RoleAction::ManageSettings },
             examples: vec![json!({ "id": EXAMPLE_ID })],

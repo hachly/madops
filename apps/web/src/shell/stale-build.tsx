@@ -31,7 +31,6 @@ export function reloadOnce(): boolean {
   return true;
 }
 
-// Vite signals a failure before the view can handle it or finish closing.
 const failedImports = new WeakSet<Error>();
 
 export function recoverImport(error: unknown): void {
@@ -46,17 +45,46 @@ export function watchForUpdates(): void {
   window.addEventListener('unhandledrejection', (event) => recoverImport(event.reason));
 }
 
-export function BrokenPage({ error }: { error: unknown }) {
+let pageShape = (): string => '/';
+
+export function reportCrashes(page: () => string): void {
+  pageShape = page;
+}
+
+function caught(error: unknown, panel: boolean): void {
+  if (isLoadFailure(error)) reloadOnce();
+  else tellOfCrash(error, panel);
+}
+
+export function tellOfCrash(error: unknown, panel: boolean): void {
+  const { name, message, stack } = error instanceof Error ? error : new Error(String(error));
+  void fetch('/api/page-crashes', {
+    method: 'POST',
+    credentials: 'omit',
+    keepalive: true,
+    body: JSON.stringify({
+      name,
+      message: message.slice(0, 1000),
+      stack: Array.from((stack ?? '').matchAll(/\/assets\/([\w.-]+:\d+:\d+)/g), (frame) => frame[1]).slice(0, 8),
+      page: pageShape(),
+      version: document.querySelector<HTMLMetaElement>('meta[name="web-version"]')?.content ?? '',
+      panel,
+    }),
+  }).catch(() => undefined);
+}
+
+export function BrokenPage({ error, onReloadPart }: { error: unknown; onReloadPart?: () => void }) {
   const { t } = useApp();
   const updated = isLoadFailure(error);
+  const part = onReloadPart !== undefined && !updated;
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-bg p-6" data-testid="broken-page">
+    <div className={`flex items-center justify-center p-6 ${onReloadPart ? 'mx-auto w-full max-w-90 flex-1 bg-surface max-sm:min-w-full' : 'min-h-dvh bg-bg'}`} data-testid={onReloadPart ? 'broken-part' : 'broken-page'}>
       <EmptyState
-        size="page"
+        size={onReloadPart ? 'card' : 'page'}
         icon={updated ? RefreshCw : TriangleAlert}
-        title={t(updated ? 'shell.updated.title' : 'shell.broken.title')}
+        title={t(updated ? 'shell.updated.title' : part ? 'shell.broken.part' : 'shell.broken.title')}
         action={
-          <Button variant="primary" onClick={() => window.location.reload()} data-testid="broken-page-reload">
+          <Button variant="primary" onClick={() => (part ? onReloadPart() : window.location.reload())} data-testid="broken-page-reload">
             {t('shell.reload')}
           </Button>
         }
@@ -65,7 +93,7 @@ export function BrokenPage({ error }: { error: unknown }) {
   );
 }
 
-export class AppErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+export class AppErrorBoundary extends Component<{ children: ReactNode; part?: boolean }, { error: unknown }> {
   override state: { error: unknown } = { error: null };
 
   static getDerivedStateFromError(error: unknown): { error: unknown } {
@@ -73,18 +101,18 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { error
   }
 
   override componentDidCatch(error: unknown): void {
-    if (isLoadFailure(error)) reloadOnce();
+    caught(error, this.props.part === true);
   }
 
   override render(): ReactNode {
     if (this.state.error === null) return this.props.children;
-    return <BrokenPage error={this.state.error} />;
+    return <BrokenPage error={this.state.error} {...(this.props.part ? { onReloadPart: () => this.setState({ error: null }) } : {})} />;
   }
 }
 
 export function RouteError({ error }: { error: unknown }) {
   useEffect(() => {
-    if (isLoadFailure(error)) reloadOnce();
+    caught(error, false);
   }, [error]);
   return <BrokenPage error={error} />;
 }

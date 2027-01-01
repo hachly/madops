@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::collections::BTreeMap;
 
 use madops_base::shared::js;
-use regex::Regex;
+use madops_base::shared::local_time::length_in_words;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::library::Library;
+use crate::placeholders::placeholders_in;
+use crate::tools::languages::LANGUAGE_CODES;
 
 pub const PAGE_KINDS: [&str; 10] = ["opt-in", "sales", "webinar", "booking", "thank-you", "home", "services", "about", "contact", "landing"];
 const BODY_BLOCKS: [&str; 11] = ["hero", "features", "feature-row", "testimonials", "stats", "logos", "steps", "faq", "pricing", "guarantee", "cta"];
@@ -19,48 +20,36 @@ pub fn is_kind(value: &Value) -> bool {
     value.as_str().is_some_and(|v| PAGE_KINDS.contains(&v))
 }
 
-pub fn outline_for(kind: &str, count: i64) -> String {
-    if kind == "funnel" {
-        return [
-            "A funnel is steps a visitor goes through in order. Choose the steps from the description.".to_owned(),
-            if count >= 3 {
-                "A funnel that books a call, a visit or a consultation keeps the booking on a step of its own: an opt-in step that takes their name and email first, then the booking step, then a thank-you step.".to_owned()
-            } else {
-                "A funnel that books a call, a visit or a consultation with 2 steps: the booking step, then a thank-you step.".to_owned()
-            },
-            "Any other funnel: an opt-in (a free download, an app install or a newsletter) or a webinar sign-up or a sales page first, then a thank-you step that confirms and gives one next step.".to_owned(),
-            format!("With {count} steps, add only what the description asks for (an order or upsell step is a sales page)."),
-        ]
-        .join(" ");
-    }
-    format!("A {kind}'s pages: a home page first, then the services or products, about and contact pages, then any other the description asks for, {count} in all.")
-}
-
-fn order(kind: &str) -> &'static str {
+fn purpose(kind: &str, first: bool) -> &'static str {
     match kind {
-        "opt-in" => "hero (an outcome headline, what they get, the form to sign up in the hero itself), features or a feature-row on what is inside (3 to 5 points), proof only if the description gives any, who it is from only if the description says, then a cta repeating the offer. 80 to 250 words. One goal: no other links.",
-        "sales" => "hero (the promise and one button), the problem, the new way (feature-row), the offer and its benefits (features), steps (how it works), proof only if given, pricing (from the description only), guarantee (only if the description offers one), who it is for, faq, then a closing cta. 600 to 2,000 words.",
-        "webinar" => "hero (the title, the date and time with the time zone if given, the sign-up form in the hero), features on what they will learn (3 to 5), the host (feature-row) only if the description names them, proof only if given, who it is for, then a cta. 200 to 500 words.",
-        "booking" => "hero (who it is for, what the visit is, how long and the cost if given; the booking calendar in the hero itself), what to expect (steps), features or reasons to choose them, proof only if given, faq, then a cta to book. 100 to 300 words.",
-        "thank-you" => "hero (centered: a confirmation of what they just did and what happens next), steps (2 or 3 next steps, the first the one thing to do now), then a cta with one next action. Short.",
-        "home" => "hero (what the business does, for whom, where, one button), features (the main services as cards with icons), feature-row (why choose them), steps (how it works), proof only if given, faq, then a cta. 300 to 700 words.",
-        "services" => "hero (centered), features (each service with what it includes), feature-row (one service in depth), steps, faq, then a cta. 250 to 600 words.",
-        "about" => "hero (centered: the story in one line), feature-row (the story and who is behind it), features (values or what makes them different), stats only from given facts, then a cta. 200 to 500 words.",
-        "contact" => "hero (centered: how to reach them), features (the phone, email, address and hours the description gives, as cards; leave it out when it gives none), faq (practical questions), then a cta. 80 to 250 words.",
-        _ => "hero (the promise and one button), features, feature-row, steps, proof only if given, faq, then a closing cta. 250 to 600 words.",
+        "opt-in" => "Its visitor leaves their details to get what it offers.",
+        "sales" => "Its visitor decides whether to buy.",
+        "webinar" => "Its visitor saves their place.",
+        "booking" if !first => "Its visitor has decided to come and picks a time; a few lines settle their last doubts.",
+        "thank-you" => "Its visitor has just done what the page before asked: they see that it worked and what happens next.",
+        "home" => "Its visitor is new, and works out whether this business is for them and what to do next.",
+        "services" => "Its visitor looks for the one thing they need and what it includes.",
+        "about" => "Its visitor decides whether to trust the people behind the business.",
+        "contact" => "Its visitor wants to reach the business.",
+        _ => "Its visitor, often from an ad, decides whether to do the one thing it asks.",
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct PageGoal {
     pub href: String,
-    pub label: String,
+    pub action: String,
+    pub named: String,
     pub holds: Option<Value>,
     pub place: &'static str,
 }
 
 fn text() -> Value {
     json!({ "type": "string" })
+}
+
+fn said(description: &str) -> Value {
+    json!({ "type": "string", "description": description })
 }
 
 fn list(items: Value, least: i64, most: i64) -> Value {
@@ -80,17 +69,17 @@ fn shape(properties: Vec<(&str, Value)>, required: &[&str]) -> Value {
 }
 
 fn block_shapes(library: &Library) -> Vec<Value> {
-    let tone = || json!({ "type": "string", "enum": library.tones });
+    let tone = || json!({ "type": "string", "enum": library.tones, "description": "The section's background." });
     let block = |name: &str| json!({ "type": "string", "enum": [name] });
     let with_picture = |mut props: Vec<(&'static str, Value)>| {
-        props.push(("imagePrompt", text()));
-        props.push(("imageAlt", text()));
+        props.push(("imagePrompt", said("One photograph for the section, in a sentence or two, with no text or logos in it.")));
+        props.push(("imageAlt", said("What the photograph shows, honestly.")));
         props
     };
     vec![
         shape(
-            with_picture(vec![("block", block("hero")), ("eyebrow", text()), ("headline", text()), ("subheadline", text()), ("buttonText", text()), ("note", text()), ("layout", json!({ "type": "string", "enum": ["split", "centered", "cover"] })), ("tone", tone())]),
-            &["block", "headline", "subheadline", "buttonText", "layout", "imagePrompt", "imageAlt"],
+            with_picture(vec![("block", block("hero")), ("eyebrow", text()), ("headline", text()), ("subheadline", text()), ("note", text()), ("layout", json!({ "type": "string", "enum": ["split", "centered", "cover"], "description": "split puts the photograph beside the words, cover behind them, centered shows none." })), ("tone", tone())]),
+            &["block", "headline", "subheadline", "layout", "imagePrompt", "imageAlt"],
         ),
         shape(
             vec![
@@ -144,12 +133,20 @@ fn block_shapes(library: &Library) -> Vec<Value> {
             &["block", "title", "plans"],
         ),
         shape(vec![("block", block("guarantee")), ("title", text()), ("text", text()), ("badge", text()), ("tone", tone())], &["block", "title", "text"]),
-        shape(vec![("block", block("cta")), ("title", text()), ("text", text()), ("buttonText", text()), ("note", text()), ("tone", tone())], &["block", "title", "text", "buttonText"]),
+        shape(vec![("block", block("cta")), ("title", text()), ("text", text()), ("note", text()), ("tone", tone())], &["block", "title", "text"]),
     ]
 }
 
 pub fn sections_schema(library: &Library) -> Value {
-    shape(vec![("title", text()), ("description", text()), ("sections", list(json!({ "anyOf": block_shapes(library) }), 3, 14))], &["title", "description", "sections"])
+    shape(
+        vec![
+            ("title", said("The page's title in search results.")),
+            ("description", said("The line under it in search results.")),
+            ("button", said("The words on the page's button, which also sits in a phone's menu bar. Empty when it has none.")),
+            ("sections", list(json!({ "anyOf": block_shapes(library) }), 2, 14)),
+        ],
+        &["title", "description", "button", "sections"],
+    )
 }
 
 pub type Section = Map<String, Value>;
@@ -158,7 +155,15 @@ pub type Section = Map<String, Value>;
 pub struct Drafted {
     pub title: String,
     pub description: String,
+    #[serde(default)]
+    pub button: String,
     pub sections: Vec<Section>,
+}
+
+impl Drafted {
+    pub fn button_words(&self) -> String {
+        std::iter::once(self.button.clone()).chain(self.sections.iter().map(|s| cut(s.get("buttonText"), 60))).find(|words| !words.is_empty()).unwrap_or_default()
+    }
 }
 
 fn block_of(section: &Section) -> &str {
@@ -172,8 +177,11 @@ pub fn cut(value: Option<&Value>, most: i64) -> String {
     }
 }
 
-pub fn gaps_of(page: &Drafted) -> Vec<String> {
+pub fn gaps_of(page: &Drafted, asks: bool) -> Vec<String> {
     let mut gaps = Vec::new();
+    if asks && page.button_words().is_empty() {
+        gaps.push("the button has no words".to_owned());
+    }
     for (i, section) in page.sections.iter().enumerate() {
         let block = block_of(section);
         let at = format!("section {} ({block})", i + 1);
@@ -209,182 +217,25 @@ pub fn gaps_of(page: &Drafted) -> Vec<String> {
     gaps
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct Sends {
-    pub confirm: Vec<String>,
-    pub remind: Vec<String>,
-}
-
-pub fn sends_nothing() -> Sends {
-    Sends::default()
-}
-
-static PROMISE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)(?-u:\b)(?:e-?mails?|inbox|download link|text message|confirmation|reminder)(?-u:\b)[^.!?]*(?-u:\b)(?:sent|on (?:its|the) way|arriv(?-u:\w)*|coming|dispatched|deliver(?-u:\w)*|land(?-u:\w)*)(?-u:\b)",
-        r"|(?-u:\b)(?:on (?:its|the) way|sent|heading|going) to your (?:e-?mail|inbox|phone)(?-u:\b)",
-        r"|(?-u:\b)(?:check|look in|open) (?:your|the) (?:e-?mail|inbox|messages|phone)(?-u:\b)",
-        r"|(?-u:\b)(?:we(?:'ve| have| will|'ll)?|you(?:'ll| will)) (?:just |also |now |soon |then )?(?:sent|send|get|receive) (?:you )?(?:an? |your |the )?(?:e-?mail|confirmation|download|link|text|reminder|call|whatsapp)(?-u:\b)",
-        r"|(?-u:\b)we(?:'ll| will)? (?:also |then |soon )?(?:text|e-?mail|message|whatsapp|remind) you(?-u:\b)",
-        r"|(?-u:\b)we(?:'ll| will)? (?:also |then )?(?:call|ring|phone) you(?-u:\b)[^.!?]*(?-u:\b)(?:remind(?-u:\w)*|confirm(?-u:\w)*|before)(?-u:\b)",
-    ))
-    .expect("promise")
-});
-
-static CHANNEL_WORDS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    vec![
-        ("email", Regex::new(r"(?i)(?-u:\b)e-?mail(?:s|ed)?(?-u:\b)|(?-u:\b)inbox(?-u:\b)|(?-u:\b)download link(?-u:\b)").expect("email")),
-        ("sms", Regex::new(r"(?i)(?-u:\b)text(?:s|ed)?(?-u:\b)|(?-u:\b)sms(?-u:\b)|(?-u:\b)(?:check|look at) (?:your|the) (?:phone|messages)(?-u:\b)").expect("sms")),
-        ("call", Regex::new(r"(?i)(?-u:\b)(?:call|ring|phone) you(?-u:\b)|(?-u:\b)(?:a|the) (?:phone )?call(?-u:\b)").expect("call")),
-        ("whatsapp", Regex::new(r"(?i)(?-u:\b)whatsapp(?-u:\b)").expect("whatsapp")),
-    ]
-});
-
-static REMINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)remind|the day before|(?:hours?|minutes?|days?) before|beforehand").expect("reminds"));
-static CONFIRMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)confirm").expect("confirms"));
-
-pub fn sentences(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut chars = text.chars().peekable();
-    let mut last: Option<char> = None;
-    while let Some(c) = chars.next() {
-        if js::is_space(c) && matches!(last, Some('.' | '!' | '?')) {
-            while chars.peek().is_some_and(|n| js::is_space(*n)) {
-                chars.next();
-            }
-            out.push(std::mem::take(&mut current));
-            last = None;
-            continue;
-        }
-        current.push(c);
-        last = Some(c);
-    }
-    out.push(current);
-    out
-}
-
-fn covered(sentence: &str, sends: &Sends) -> bool {
-    let kind: &[String] = if REMINDS.is_match(sentence) {
-        &sends.remind
-    } else if CONFIRMS.is_match(sentence) {
-        &sends.confirm
-    } else {
-        &[]
-    };
-    let named: Vec<&str> = CHANNEL_WORDS.iter().filter(|(_, words)| words.is_match(sentence)).map(|(channel, _)| *channel).collect();
-    !kind.is_empty() && named.iter().all(|channel| kind.iter().any(|k| k == channel))
-}
-
-fn promised(value: &Value, sends: &Sends) -> Vec<String> {
-    let Some(text) = value.as_str() else { return Vec::new() };
-    sentences(text).into_iter().filter(|t| PROMISE.is_match(t) && !covered(t, sends)).collect()
-}
-
-pub fn promises_in(page: &Drafted, sends: &Sends) -> Vec<String> {
-    let mut out = Vec::new();
-    for section in &page.sections {
-        for value in section.values() {
-            match value {
-                Value::Array(items) => {
-                    for item in items {
-                        if let Value::Object(fields) = item {
-                            for v in fields.values() {
-                                out.extend(promised(v, sends));
-                            }
-                        }
-                    }
-                }
-                other => out.extend(promised(other, sends)),
-            }
-        }
-    }
-    out
-}
-
-pub fn without_promises(page: &Drafted, sends: &Sends) -> Drafted {
-    let clean = |value: &Value| -> Value {
+pub fn blanks_in(page: &Drafted) -> usize {
+    fn blanks(value: &Value) -> usize {
         match value {
-            Value::String(text) => Value::String(sentences(text).into_iter().filter(|t| promised(&Value::String(t.clone()), sends).is_empty()).collect::<Vec<_>>().join(" ")),
-            other => other.clone(),
+            Value::String(text) => placeholders_in(text).count(),
+            Value::Array(items) => items.iter().map(blanks).sum(),
+            Value::Object(items) => items.values().map(blanks).sum(),
+            _ => 0,
         }
-    };
-    let mut sections = Vec::new();
-    for section in &page.sections {
-        let mut out = section.clone();
-        for (name, value) in section {
-            if name == "block" {
-                continue;
-            }
-            let Value::Array(items) = value else {
-                out.insert(name.clone(), clean(value));
-                continue;
-            };
-            let mut kept_items = Vec::new();
-            for item in items {
-                let Value::Object(fields) = item else {
-                    let cleaned = clean(item);
-                    if cleaned != Value::String(String::new()) {
-                        kept_items.push(cleaned);
-                    }
-                    continue;
-                };
-                let kept: Map<String, Value> = fields.iter().map(|(k, v)| (k.clone(), clean(v))).collect();
-                let emptied = fields.iter().any(|(k, v)| v.as_str().is_some_and(|t| !js::trim(t).is_empty()) && kept.get(k) == Some(&Value::String(String::new())));
-                if !emptied {
-                    kept_items.push(Value::Object(kept));
-                }
-            }
-            out.insert(name.clone(), Value::Array(kept_items));
-        }
-        if block_of(section) == "hero" {
-            let headline = cut(out.get("headline"), 300);
-            out.insert("headline".into(), json!(if headline.is_empty() { "Thank you".to_owned() } else { headline }));
-            sections.push(out);
-            continue;
-        }
-        if !cut(section.get("title"), 300).is_empty() && cut(out.get("title"), 300).is_empty() {
-            continue;
-        }
-        sections.push(out);
     }
-    Drafted { title: page.title.clone(), description: page.description.clone(), sections }
+    page.sections.iter().flat_map(|section| section.values()).map(blanks).sum()
 }
 
-static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]\[]{2,60}\]").expect("placeholder"));
+pub const PAGE_SYSTEM: &str = "You write a web page for a small business, from what the business says about itself.
 
-pub fn placeholders_in(page: &Drafted) -> usize {
-    let sections = Value::Array(page.sections.iter().cloned().map(Value::Object).collect());
-    PLACEHOLDER.find_iter(&js::stringify(&sections)).count()
-}
+Think of the one person this page is for and what they need to know, in order, before they act. Each section answers one of those things with this business's own details, in the shape that suits it. They read nothing twice and nothing that any business in the trade could say, and the page ends once they know enough. They scan it on a phone, so headings carry the story and sentences are short. Write in the language of the description, or the one it asks for.
 
-static WORD3: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z0-9]{3,}").expect("word3"));
+Every button on the page asks for the same action and says what happens: a verb and the result.
 
-fn words_of(text: &str) -> BTreeSet<String> {
-    WORD3.find_iter(&js::to_lower(text)).map(|m| m.as_str().to_owned()).collect()
-}
-
-pub fn calendar_by_words<'a, T>(calendars: &'a [T], name_of: impl Fn(&T) -> &str, words: &str) -> Option<&'a T> {
-    let said = words_of(words);
-    let scored: Vec<(&T, usize)> = calendars.iter().map(|c| (c, words_of(name_of(c)).iter().filter(|w| said.contains(*w)).count())).collect();
-    let best = scored.iter().map(|(_, n)| *n).max().unwrap_or(0);
-    let top: Vec<&(&T, usize)> = scored.iter().filter(|(_, n)| *n == best).collect();
-    if best > 0 && top.len() == 1 { top.first().map(|(c, _)| *c) } else { None }
-}
-
-const RULES: [&str; 11] = [
-    "Build the opening around one detail from the description. Give each section a distinct job and a short heading that fits on a phone. Cut placeholder welcomes and repeated sales pitches. Plan photographs as a set with consistent light, a clear subject and different framing for each scene.",
-    "Write for this business only, in plain, specific, confident words a visitor scans: short sentences, subheads that tell the story on their own, no filler or hype.",
-    "One goal per page: every button asks for the same action. Button words are a verb and the result (\"Get the free guide\", \"Book my check-up\"), never \"Submit\" or \"Click here\".",
-    "Never invent facts: no testimonials, reviews, ratings, figures, client logos, awards, prices or guarantees unless the description gives them. Leave out testimonials, stats, logos and pricing sections when the description gives none. Never invent a brand name: use the business's own, or describe it plainly.",
-    "Never promise what nothing on the site does: no email, download, reminder, call or confirmation \"on its way\" or \"sent\" unless the description says one is sent. A thank-you page says what was received and the next step the visitor takes.",
-    "Never guess a fact. A detail a sentence needs that the description does not give (a phone number, an email address, an address, opening hours, a date and time) is written as a placeholder in square brackets for the owner to fill, such as [Your phone number] or [Date and time]. A section about a person or a team the description does not name (a host, who it is from, the team) is left out.",
-    "The hero says what it is, for whom, and the next step, within the first screen. Its headline is an outcome in 4 to 10 words.",
-    "Alternate section backgrounds: the hero light, then mostly light with one tint section between, and the closing cta on brand.",
-    "Use features for 3, 4 or 6 parallel points (each with an icon); feature-row for one idea with a picture; steps for 3 steps; faq for 4 to 6 real objections.",
-    "Every section is complete: a title that tells its point on its own (the hero a headline and a subheadline), and every item its words (each step and feature a sentence, each question its answer). Never a section with only a label.",
-    "imagePrompt: for a hero (layout split or cover) and at most one feature-row, describe one photograph for the section in 1 to 2 sentences (the scene, the people if any, natural light, no text or logos in it); leave it empty elsewhere. imageAlt says what the picture shows, honestly.",
-];
+The owner publishes this under their name, so facts come only from the description. The page raises no question the description leaves open; where it can't work without a missing fact, such as the number to call, write a placeholder like [Your phone number]. A detail the description gives as a merge field, such as {{business.phone}}, stays that field in the page and in its links. Leave out testimonials, figures, logos, guarantees and people it doesn't mention.";
 
 pub struct BriefPage<'a> {
     pub title: &'a str,
@@ -402,101 +253,103 @@ pub struct PageBrief<'a> {
     pub goal: &'a PageGoal,
     pub pages: Vec<BriefPage<'a>>,
     pub minutes: Option<i64>,
+    pub sent: &'a [String],
 }
 
-fn length_rule(minutes: i64) -> String {
-    format!("The booking calendar books {minutes}-minute visits: wherever the pages say how long a visit is, it is {minutes} minutes, whatever the description says.")
+fn sent_rule(sent: &[String]) -> String {
+    let said = if sent.is_empty() { "Nothing is sent to visitors".to_owned() } else { format!("Visitors are sent only this: {}", sent.join("; ")) };
+    format!("{said}. Promise no other email, text, call, download or reminder; what the business itself sells or does is no such promise.")
+}
+
+fn length_fact(minutes: i64) -> String {
+    format!("A booked visit lasts {}, whatever the description says.", length_in_words(minutes))
 }
 
 pub fn page_brief(input: &PageBrief<'_>) -> String {
-    let holds = match &input.goal.holds {
-        None => String::new(),
-        Some(holds) => format!(
-            "The {} holds the {} itself, so write it no button.",
-            if input.goal.place == "hero" { "hero" } else { "closing cta" },
-            if holds.get("type").and_then(Value::as_str) == Some("calendar") { "booking calendar" } else { "form (name, email, phone)" }
-        ),
-    };
-    let button = if input.goal.href.is_empty() {
-        "This page has no button and is the last step: leave every buttonText empty and write no cta section.".to_owned()
-    } else {
-        format!("Every button leads to one action: {}.", input.goal.label)
-    };
-    let pages = input.pages.iter().map(|p| format!("{} ({}, {})", p.title, p.path, p.kind)).collect::<Vec<_>>().join("; ");
-    let mut lines = vec![
-        format!("Write the {} page \"{}\" ({}) of a {} for {}, as page sections in order. Answer with JSON alone, no code fences, in the shape asked.", input.kind, input.title, input.path, input.kind_of_site, input.business),
-        format!("Its sections, in this order: {}", order(input.kind)),
-        holds,
-        button,
-        format!("The {}'s pages: {pages}.", input.kind_of_site),
-        input.minutes.map(length_rule).unwrap_or_default(),
-    ];
-    lines.extend(RULES.iter().map(|r| (*r).to_owned()));
-    lines.push(String::new());
-    lines.push("The description:".to_owned());
-    lines.push(input.prompt.to_owned());
-    lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
-}
-
-static VISIT_LENGTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?-u:\b)([0-9]{1,3})[-\s](?:minute|min)(?-u:\b)").expect("visit length"));
-
-pub fn minutes_said(prompt: &str) -> Option<i64> {
-    VISIT_LENGTH.captures(prompt).and_then(|c| c[1].parse().ok())
-}
-
-pub fn with_length(drafted: &Drafted, said: i64, minutes: i64) -> Drafted {
-    if said == minutes {
-        return drafted.clone();
-    }
-    let Ok(pattern) = Regex::new(&format!(r"(?i)(?-u:\b){said}([-\s](?:minute|min)(?-u:\b))")) else { return drafted.clone() };
-    fn fix(value: &Value, pattern: &Regex, minutes: i64) -> Value {
-        match value {
-            Value::String(text) => Value::String(pattern.replace_all(text, |c: &regex::Captures<'_>| format!("{minutes}{}", &c[1])).into_owned()),
-            Value::Array(items) => Value::Array(items.iter().map(|v| fix(v, pattern, minutes)).collect()),
-            Value::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), fix(v, pattern, minutes))).collect()),
-            other => other.clone(),
+    let holds = input.goal.holds.as_ref().map(|holds| {
+        let place = if input.goal.place == "hero" { "hero" } else { "closing cta" };
+        if holds.get("type").and_then(Value::as_str) == Some("calendar") {
+            format!("Its {place} shows the booking calendar.")
+        } else {
+            format!("Its {place} holds the form (name, email, phone), sent with the page's button.")
         }
-    }
-    let whole = serde_json::to_value(drafted).unwrap_or(Value::Null);
-    serde_json::from_value(fix(&whole, &pattern, minutes)).unwrap_or_else(|_| drafted.clone())
-}
-
-pub fn review_brief(kind: &str, prompt: &str, draft: &Value, gaps: &[String], minutes: Option<i64>) -> String {
-    let mut lines = vec![format!("Here is a drafted {kind} page as JSON. Review it as the best conversion copywriter and designer would, and answer the improved page as JSON alone, in the same shape.")];
-    if !gaps.is_empty() {
-        lines.push(format!("It is missing words: {}. Fill every one.", gaps.join("; ")));
-    }
-    if let Some(minutes) = minutes {
-        lines.push(length_rule(minutes));
-    }
-    lines.push(format!(
-        "Check: the section order ({}); the hero passes the five-second test; one goal; every button is a verb and the result; nothing is invented that the description does not say (remove such sections); words are specific to this business and short enough to scan; no section is thin or repeats another; backgrounds alternate; image prompts are photographs that fit.",
-        order(kind)
-    ));
-    lines.extend(RULES.iter().map(|r| (*r).to_owned()));
-    lines.extend([String::new(), "The description:".to_owned(), prompt.to_owned(), String::new(), "The draft:".to_owned(), js::stringify(draft)]);
+    });
+    let button = if input.goal.href.is_empty() { "This is the last step, so it has no button.".to_owned() } else { format!("Its button lets the visitor {}.", input.goal.action) };
+    let pages = input.pages.iter().map(|p| format!("{} ({}, {})", p.title, p.path, p.kind)).collect::<Vec<_>>().join("; ");
+    let mut lines = vec![format!("Write the page \"{}\" ({}) of the {} of {}. {} It opens with a hero.", input.title, input.path, input.kind_of_site, input.business, purpose(input.kind, input.path == "/"))];
+    lines.extend(holds);
+    lines.push(button);
+    lines.push(format!("The {}'s pages: {pages}.", input.kind_of_site));
+    lines.extend(input.minutes.map(length_fact));
+    lines.push(sent_rule(input.sent));
+    lines.push(format!("\nThe description:\n{}", input.prompt));
     lines.join("\n")
 }
 
-pub fn outline_schema(count: i64, calendars: &[String]) -> Value {
-    let page = json!({ "type": "object", "properties": { "path": text(), "title": text(), "kind": { "type": "string", "enum": PAGE_KINDS } }, "required": ["path", "title", "kind"], "additionalProperties": false });
-    let mut properties = Map::new();
-    properties.insert("name".into(), text());
-    properties.insert("business".into(), text());
-    let mut required = vec![json!("name"), json!("business")];
+pub fn gaps_brief(page: &str, draft: &Value, gaps: &[String]) -> String {
+    format!("{page}\n\nYour draft of this page is missing words: {}. Answer the whole page again with them written.\n{}", gaps.join("; "), js::stringify(draft))
+}
+
+pub const OUTLINE_SYSTEM: &str = "You plan websites and funnels for small businesses, from what the business says about itself. Every page you plan is written and published, so plan the pages this business's visitors need and no more.";
+
+pub struct Outline<'a> {
+    pub kind: &'a str,
+    pub least: i64,
+    pub most: i64,
+    pub prompt: &'a str,
+}
+
+pub fn outline_brief(input: &Outline<'_>) -> String {
+    let kind = input.kind;
+    let count = if input.least == input.most { format!("It has {} pages.", input.most) } else { format!("It has at most {} pages; when the description says how many, that many.", input.most) };
+    let shape = if kind == "funnel" {
+        "A funnel is steps a visitor goes through in order, each leading to the next, and its last page thanks them.".to_owned()
+    } else {
+        format!("The first page is the home page. Buttons across the {kind} lead to its booking page, or to its contact page when it has none.")
+    };
+    format!("Plan a {kind} for this business. {count} {shape}\n\nThe description:\n{}", input.prompt)
+}
+
+pub fn outline_schema(input: &Outline<'_>, calendars: &[(String, String)]) -> Value {
+    let kind = json!({ "type": "string", "enum": PAGE_KINDS, "description": "What the page is for. A booking page shows the booking calendar; a contact, opt-in or webinar page a form." });
+    let page = shape(vec![("title", said("Its name in the menu.")), ("kind", kind), ("path", said("Its address, from its name, such as /about-us. The first page's is /."))], &["title", "kind", "path"]);
+    let mut labels = shape(vec![("name", text()), ("email", text()), ("phone", text()), ("message", said("What they need help with.")), ("about", said("A little about them and what they want from this."))], &["name", "email", "phone", "message", "about"]);
+    labels["description"] = json!("The labels of the form's fields, as its visitor reads them, in the language of the pages.");
+    let mut properties = vec![
+        ("name", said("What it is, in 2 to 6 plain words, as the owner's list of projects shows it.")),
+        ("business", said("The business's own name as the description gives it, also when that is a merge field; without one, a few plain words for what it is.")),
+        ("language", json!({ "type": "string", "enum": LANGUAGE_CODES.as_slice(), "description": "The language the pages are written in: the description's own, unless it asks for another." })),
+        ("free", json!({ "type": "boolean", "description": "Whether the description offers the visit or session at no charge." })),
+        ("minutes", json!({ "type": "integer", "description": "How many minutes the description says the visit lasts; 0 when it doesn't say." })),
+        ("sends", {
+            let mut sends = list(text(), 0, 8);
+            sends["description"] = json!("Each message the description says a visitor is sent, with how it is sent, such as the guide by email. Empty when it names none.");
+            sends
+        }),
+        ("formLabels", labels),
+    ];
+    let mut required = vec!["name", "business", "language", "free", "minutes", "sends", "formLabels"];
     if calendars.len() > 1 {
-        let mut seen = Vec::new();
-        for c in calendars {
-            if !seen.contains(c) {
-                seen.push(c.clone());
+        let mut names: Vec<&str> = Vec::new();
+        for (name, _) in calendars {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
             }
         }
-        properties.insert("calendar".into(), json!({ "type": "string", "enum": seen }));
-        required.push(json!("calendar"));
+        let shown = calendars.iter().map(|(name, about)| format!("{} ({about})", js::json_string(name))).collect::<Vec<_>>().join(", ");
+        properties.push(("calendar", json!({ "type": "string", "enum": names, "description": format!("The Calendar a booking page shows, the one whose name, length and price best fit what the description books: {shown}.") })));
+        required.push("calendar");
     }
-    properties.insert("pages".into(), json!({ "type": "array", "items": page, "minItems": count, "maxItems": count }));
-    required.push(json!("pages"));
-    json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false })
+    properties.push(("pages", list(page, input.least, input.most)));
+    required.push("pages");
+    shape(properties, &required)
+}
+
+impl PageGoal {
+    pub fn words(&self, page: &Drafted) -> String {
+        let words = page.button_words();
+        if words.is_empty() { self.named.clone() } else { words }
+    }
 }
 
 pub fn kind_of(value: &Value, index: usize, kind_of_site: &str) -> String {
@@ -516,7 +369,7 @@ pub fn drafted_of(value: &Value) -> Option<Drafted> {
     if sections.is_empty() {
         return None;
     }
-    Some(Drafted { title: cut(value.get("title"), 120), description: cut(value.get("description"), 300), sections })
+    Some(Drafted { title: cut(value.get("title"), 120), description: cut(value.get("description"), 300), button: cut(value.get("button"), 60), sections })
 }
 
 pub fn shaped(page: &Drafted, goal: &PageGoal) -> Drafted {
@@ -531,13 +384,13 @@ pub fn shaped(page: &Drafted, goal: &PageGoal) -> Drafted {
     if goal.holds.is_some() && goal.place == "cta" && !sections.iter().any(|s| block_of(s) == "cta") {
         let mut cta = Map::new();
         cta.insert("block".into(), json!("cta"));
-        cta.insert("title".into(), json!(goal.label));
+        cta.insert("title".into(), json!(goal.words(page)));
         sections.push(cta);
     }
     if goal.href.is_empty() && goal.holds.is_none() {
         sections.retain(|s| block_of(s) != "cta");
     }
-    Drafted { title: page.title.clone(), description: page.description.clone(), sections }
+    Drafted { sections, ..page.clone() }
 }
 
 #[derive(Clone, Debug)]
@@ -602,7 +455,7 @@ pub fn page_nodes(library: &Library, page: &Drafted, goal: &PageGoal, images: &B
             return;
         }
         let text = s(v, 60);
-        out.insert("buttonText".into(), json!(if text.is_empty() { goal.label.clone() } else { text }));
+        out.insert("buttonText".into(), json!(if text.is_empty() { goal.words(page) } else { text }));
         out.insert("buttonHref".into(), json!(goal.href));
     };
     let holds_at: i64 = match &goal.holds {
@@ -720,7 +573,7 @@ pub fn page_nodes(library: &Library, page: &Drafted, goal: &PageGoal, images: &B
                     .map(|plan| {
                         let mut plan = plan.as_object().cloned().unwrap_or_default();
                         if !goal.href.is_empty() {
-                            let text = plan.get("buttonText").cloned().unwrap_or_else(|| json!(goal.label));
+                            let text = plan.get("buttonText").cloned().unwrap_or_else(|| json!(goal.words(page)));
                             plan.insert("buttonText".into(), text);
                             plan.insert("buttonHref".into(), json!(goal.href));
                         }

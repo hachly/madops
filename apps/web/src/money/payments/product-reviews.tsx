@@ -16,7 +16,9 @@ import { SettingsCard, SettingsCardBody, SettingsField, SettingsSection, Setting
 import { DictateButton } from '../../shared/ai-box.tsx';
 import { WriteWithAi, textareaAdapter } from '../../shared/write-with-ai.tsx';
 import { ContactName, ReadState, useAct } from '../common.tsx';
-import { ListBody, ListCard, Pager, SearchBox, Segments, useListState, type Segment } from './list-parts.tsx';
+import { ListBody, ListCard, SearchBox, Segments, useListState, type Segment } from './list-parts.tsx';
+import { Pager } from '../../shared/pages.tsx';
+import { ListedPicker, PRODUCTS } from '../../shared/listed-picker.tsx';
 
 type Review = ToolOutput<'payments.product-reviews.list'>['reviews'][number];
 type Status = Review['status'];
@@ -32,16 +34,15 @@ export function ProductReviewsList() {
   const { t } = useApp();
   const [status, setStatus] = useState<Status | typeof ALL>('pending');
   const [rating, setRating] = useState<string>(ALL);
-  const [product, setProduct] = useState<string>(ALL);
+  const [product, setProduct] = useState<string | null>(null);
   const [verified, setVerified] = useState<string>(ALL);
   const state = useListState(JSON.stringify([status, rating, product, verified]));
   const filters = {
     ...(rating === ALL ? {} : { minRating: Number(rating), maxRating: Number(rating) }),
-    ...(product === ALL ? {} : { productId: product }),
+    ...(product === null ? {} : { productId: product }),
     ...(verified === ALL ? {} : { verified: verified === 'yes' }),
   };
   const list = useToolQuery('payments.product-reviews.list', { ...state.input, ...filters, ...(status === ALL ? {} : { status }) });
-  const products = useToolQuery('payments.products.list', { limit: 200 });
   const settings = useToolQuery('payments.product-reviews.settings.get', {});
   const counts = list.data?.counts;
   const segments: Segment<Status | typeof ALL>[] = [
@@ -71,19 +72,7 @@ export function ProductReviewsList() {
                 ))}
               </SelectContent>
             </Select>
-            <Select value={product} onValueChange={setProduct}>
-              <SelectTrigger className="w-full sm:w-48" aria-label={t('money.reviews.product')} data-testid="reviews-product">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>{t('money.reviews.anyProduct')}</SelectItem>
-                {(products.data?.products ?? []).map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <ListedPicker of={PRODUCTS} value={product} onChange={setProduct} label={t('money.reviews.product')} none={t('money.reviews.anyProduct')} className="sm:w-48" testId="reviews-product" />
             <Select value={verified} onValueChange={setVerified}>
               <SelectTrigger className="w-full sm:w-44" aria-label={t('money.reviews.verifiedFilter')} data-testid="reviews-verified">
                 <SelectValue />
@@ -102,7 +91,7 @@ export function ProductReviewsList() {
           query={list}
           empty={(d) => d.reviews.length === 0}
           icon={Star}
-          emptyTitle={state.narrowed || rating !== ALL || product !== ALL || verified !== ALL ? t('money.payments.noMatch') : t(`money.reviews.empty.${status}` as MessageKey)}
+          emptyTitle={state.narrowed || rating !== ALL || product !== null || verified !== ALL ? t('money.payments.noMatch') : t(`money.reviews.empty.${status}` as MessageKey)}
           testId="reviews"
         >
           {(d) => (

@@ -2,12 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+use std::sync::LazyLock;
+
+use chrono::{TimeZone, Utc};
 use madops_base::db::Db;
 use madops_base::error::Error;
+use madops_base::identity::APP_HOST_ORDER;
+use madops_base::js::date_parse;
 use madops_base::json::{iso_ms, stringify};
 use madops_base::params;
+use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::blog_serve::esc;
+use crate::serve::decode_component;
 use crate::webinars::{next_occurrence, sessions_of};
 
 const PER_SESSION: usize = 6;
@@ -46,10 +54,10 @@ pub fn upcoming_times(settings: &Value, now: i64) -> Vec<Value> {
 async fn app_host_of(db: &Db, account_id: &str, sub_account_id: &str, scheme: &str) -> Result<Option<String>, Error> {
     let found = db
         .query(
-            "SELECT h.host FROM public.sub_accounts s
+            &format!("SELECT h.host FROM public.sub_accounts s
        JOIN identity.hosts h ON h.account_id = s.account_id AND h.brand_id = s.brand_id AND h.kind = 'app' AND h.removed_at IS NULL
       WHERE s.id = $1 AND s.account_id = $2 AND s.deleted_at IS NULL
-      ORDER BY h.created_at, h.host LIMIT 1",
+      ORDER BY {APP_HOST_ORDER} LIMIT 1"),
             params![sub_account_id, account_id],
         )
         .await?;
@@ -60,9 +68,31 @@ pub async fn served_webinar(db: &Db, id: &str, name: &str, settings: &Value, acc
     Ok(ServedWebinar { id: id.to_owned(), name: name.to_owned(), app: app_host_of(db, account_id, sub_account_id, scheme).await?, times: upcoming_times(settings, now) })
 }
 
+static TIMES_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<!--ps-webinar-times:([^>]*?)-->").unwrap_or_else(|_| unreachable!()));
+
+pub fn fill_times(html: &str, times: &[Value]) -> String {
+    TIMES_MARK
+        .replace_all(html, |caps: &regex::Captures<'_>| {
+            if times.is_empty() {
+                return esc(&decode_component(&caps[1]).unwrap_or_default());
+            }
+            times
+                .iter()
+                .enumerate()
+                .map(|(i, time)| {
+                    let at = time["at"].as_str().unwrap_or("");
+                    let shown = date_parse(at).and_then(|ms| Utc.timestamp_millis_opt(ms).single()).map(|at| at.format("%A, %B %-d, %Y at %H:%M UTC").to_string()).unwrap_or_default();
+                    format!("<label class=\"ps-webinar-slot\"><input type=\"radio\" name=\"ps-webinar-time\" value=\"{i}\"{}><span><time datetime=\"{}\">{shown}</time></span></label>", if i == 0 { " checked" } else { "" }, esc(at))
+                })
+                .collect()
+        })
+        .into_owned()
+}
+
 pub fn fill_webinar(html: &str, webinar: &ServedWebinar, webinar_part: &str) -> String {
+    let html = fill_times(html, &webinar.times);
     if webinar_part.is_empty() || !html.contains(webinar_part) {
-        return html.to_owned();
+        return html;
     }
     let data = json!({
         "id": webinar.id,

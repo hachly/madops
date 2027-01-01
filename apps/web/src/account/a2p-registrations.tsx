@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
+import { useCaseText } from '../messaging/settings/a2p-campaigns.tsx';
 import { StatusBadge, statusText } from '../messaging/settings/phone-status.tsx';
 import { ReadError, SectionHeader } from '../settings/access.tsx';
 import { AppLink, Loaded, SkeletonRows } from './parts.tsx';
@@ -97,7 +98,7 @@ function Rows({ page, status }: { page: Page; status: Status | 'all' }) {
       {page.registrations.map((r) => {
         const item = r.brand ?? r.campaign;
         if (!item) return null;
-        const name = r.brand ? r.brand.legalName : r.campaign ? r.campaign.useCase || r.campaign.description : '';
+        const name = r.brand ? r.brand.legalName : r.campaign?.useCase ? t(useCaseText(r.campaign.useCase)) : (r.campaign?.description ?? '');
         return (
           <TableRow key={`${r.kind}-${item.id}`} data-testid="a2p-registration" data-kind={r.kind} data-status={item.status}>
             <TableCell className="font-medium">{r.subAccount.name}</TableCell>

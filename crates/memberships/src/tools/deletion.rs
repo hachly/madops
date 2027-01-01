@@ -9,11 +9,13 @@ use madops_base::db::Db;
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::event_jobs::event_job_input;
 use madops_base::kit::visitor_sends::{VISITOR_SENDS, count_visitor_sends};
+use madops_base::record::country::place_language;
 use madops_base::record::kinds::standard_values;
-use madops_base::record::{EXAMPLE_ID, Place, db_of, forbidden, hold_records, invalid, one, place_of, record_tool, rows, text};
+use madops_base::record::{EXAMPLE_ID, Place, db_of, forbidden, hold_records, invalid, not_found, one, place_of, record_tool, rows, text};
 use madops_base::shared::js;
+use madops_base::shared::words;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Calls, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, Tool, UndoRule, VisitorEntry, handler};
+use madops_base::tool::{ActionClass, Calls, Permission, PublicToken, RoleAction, SensitiveKind, Sensitivity, TakesAway, Tool, UndoBy, UndoRule, VisitorEntry, handler, WhenPaused};
 use madops_base::typed_secrets::{not_a_guess, proof_secret};
 use madops_base::z;
 use madops_base::z::Schema;
@@ -21,9 +23,9 @@ use serde_json::{Value, json};
 
 use super::auth::{portal_sign_in, request_link, sign_in_email};
 use super::common::{ID, MEMBER, instant};
-use super::entitlements::end_offer;
+use super::entitlements::{PAYMENT_READ, close_all, payments_running};
 use super::portal::business_name;
-use crate::access::{EntitlementFilter, EntitlementRow, entitlements_of};
+use crate::access::EntitlementRow;
 use crate::deps::{MemberPasswords, deps};
 use crate::members::{MemberWrite, is_member, log_member, member_row, put_member};
 use crate::portal::{PORTAL_TOKEN, portal_by_slug, portal_of_place};
@@ -48,12 +50,8 @@ fn ending() -> Schema {
 
 async fn payments_of(db: &Db, place: &Place, held: &[EntitlementRow]) -> Result<Vec<Value>, Error> {
     let mut out: Vec<Value> = Vec::new();
-    for e in held {
-        let subscription = match e.surfaces.get("subscriptionId") {
-            Some(Value::String(s)) if e.source == "purchase" => s.clone(),
-            _ => continue,
-        };
-        if out.iter().any(|o| o["subscriptionId"].as_str() == Some(subscription.as_str())) {
+    for (e, subscription) in held.iter().filter_map(|e| Some((e, e.subscription_id()?))) {
+        if out.iter().any(|o| o["subscriptionId"].as_str() == Some(subscription)) {
             continue;
         }
         let offer = match &e.offer_id {
@@ -73,11 +71,7 @@ async fn delete_member(ctx: &Ctx, db: &Db, place: &Place, contact_id: &str, pass
     let at_ms = ctx.now();
     let before = member_row(db, place, contact_id, true).await?;
     let Some(before) = before.filter(|b| is_member(Some(b))) else { return Err(no_account()) };
-    let held = entitlements_of(db, place, &EntitlementFilter { contact_ids: Some(vec![contact_id.to_owned()]), unended_only: true, ..EntitlementFilter::default() }).await?;
-    let ending = payments_of(db, place, &held).await?;
-    for e in &held {
-        end_offer(ctx, db, place, e, "deleted").await?;
-    }
+    let ending = payments_of(db, place, &close_all(ctx, db, place, contact_id, None, "deleted").await?).await?;
     let posts = rows(
         db,
         &format!("SELECT {POST_COLUMNS} FROM membership_posts p WHERE p.sub_account_id = $1 AND p.account_id = $2 AND p.author_kind = 'member' AND p.author_id = $3 AND p.deleted_at IS NULL FOR UPDATE"),
@@ -136,7 +130,7 @@ async fn delete_self(input: Value, ctx: Ctx) -> Result<Value, Error> {
             ctx.services.count_attempt(sign_in_email().name, &key).await?;
         }
         let subject = match (password, &passwords) {
-            (Some(password), Some(service)) => service.check_password(&portal_sign_in(db, &place, &portal.id).await?, &email, password).await?,
+            (Some(password), Some(service)) => service.check_password(&portal_sign_in(db, &place, &portal.id).await?, &email, password).await?.map(|s| s.user_id),
             _ => None,
         };
         if subject.is_none() || subject != member.subject {
@@ -148,7 +142,7 @@ async fn delete_self(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let (Some(slug), Some(code)) = (input.get("portal").and_then(Value::as_str), input.get("code").and_then(Value::as_str)) else {
         return Err(ToolError::new(ErrorCode::Unauthenticated, "Confirm with the code sent to your email; nothing was deleted.").into());
     };
-    portal_by_slug(db, &place, slug).await?;
+    portal_by_slug(db, &place, slug).await?.ok_or_else(not_found)?;
     let link = one(
         db,
         "SELECT id, contact_id, expires_at, used_at FROM membership_links WHERE sub_account_id = $1 AND account_id = $2 AND link_sha256 = $3 AND purpose = 'delete' FOR UPDATE",
@@ -176,7 +170,7 @@ async fn delete_code(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !email.contains('@') || count_visitor_sends(&ctx, std::slice::from_ref(&email), None).await?.is_some() {
         return Ok(done());
     }
-    if portal_by_slug(db, &place, input["portal"].as_str().unwrap_or("")).await.is_err() {
+    if portal_by_slug(db, &place, input["portal"].as_str().unwrap_or("")).await?.is_none() {
         return Ok(done());
     }
     let found = rows(
@@ -199,8 +193,8 @@ async fn preview(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     if !is_member(member_row(db, &place, &contact_id, false).await?.as_ref()) {
         return Err(no_account());
     }
-    let held = entitlements_of(db, &place, &EntitlementFilter { contact_ids: Some(vec![contact_id]), unended_only: true, ..EntitlementFilter::default() }).await?;
-    Ok(json!({ "ending": payments_of(db, &place, &held).await?, "kept": KEPT_AFTER_DELETION }))
+    let ending: Vec<Value> = payments_running(&ctx, db, &place, &contact_id, None).await?.iter().map(|p| json!({ "subscriptionId": p["id"], "offerId": p["offerId"], "offerName": p["offerName"] })).collect();
+    Ok(json!({ "ending": ending, "kept": KEPT_AFTER_DELETION }))
 }
 
 async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -245,12 +239,12 @@ async fn has_email(db: &Db, place: &Place, contact_id: &str) -> Result<bool, Err
     Ok(matches!(reach.get(contact_id).and_then(|v| v.get("email")), Some(Value::String(s)) if !s.is_empty()))
 }
 
-async fn send(ctx: &Ctx, contact_id: &str, subject: String, body: String, key: String) -> Result<Value, Error> {
+async fn send(ctx: &Ctx, language: &str, contact_id: &str, subject: String, body: String, key: String) -> Result<Value, Error> {
     let sent = ctx
         .tools()
         .call_with(
             "conversations.send",
-            json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": ACCOUNT_PURPOSE, "system": {} }),
+            json!({ "contactId": contact_id, "channel": "email", "subject": subject, "body": body, "purpose": ACCOUNT_PURPOSE, "system": { "lang": language } }),
             NestedCallOptions { key: Some(key), ..NestedCallOptions::default() },
         )
         .await?;
@@ -275,11 +269,9 @@ async fn tell_declined(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(nothing("They have no email."));
     }
     let name = business_name(&ctx, &portal_of_place(db, &place, false).await?).await?;
-    let body = format!(
-        "{name} declined your request to erase your data:\n\n{}\n\nYour portal account stays deleted.",
-        request["reason"].as_str().unwrap_or("")
-    );
-    send(&ctx, &contact_id, format!("{name}: your request to erase your data"), body, format!("erasure-declined-{}", request["id"].as_str().unwrap_or(""))).await
+    let language = place_language(db, &place).await?;
+    let body = words::words(language, "server.portal.erasureDeclined", &[("business", &name), ("reason", request["reason"].as_str().unwrap_or(""))]);
+    send(&ctx, language, &contact_id, words::words(language, "server.portal.erasureSubject", &[("business", &name)]), body, format!("erasure-declined-{}", request["id"].as_str().unwrap_or(""))).await
 }
 
 async fn deleted_member(db: &Db, place: &Place, input: &Value) -> Result<Result<(String, i64), &'static str>, Error> {
@@ -306,11 +298,11 @@ async fn tell_deleted(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Ok(nothing("They have no email."));
     }
     let name = business_name(&ctx, &portal_of_place(db, &place, false).await?).await?;
-    let kept_lines = KEPT_AFTER_DELETION.iter().map(|k| format!("- {k}")).collect::<Vec<_>>().join("\n");
-    let body = format!(
-        "Your {name} portal account is deleted: your sign-in, access, profile and community posts are gone. {name} keeps only:\n\n{kept_lines}\n\nIf you did not ask for this, reply to this email."
-    );
-    send(&ctx, &contact_id, format!("Your {name} portal account was deleted"), body, format!("deleted-{contact_id}-{removed_at}")).await
+    let language = place_language(db, &place).await?;
+    let say = |key: &str| words::words(language, key, &[("name", &name)]);
+    let kept_lines = ["server.portal.keptContact", "server.portal.keptInvoices", "server.portal.keptChoice"].map(|key| format!("- {}", say(key))).join("\n");
+    let body = format!("{}\n\n{kept_lines}\n\n{}", say("server.portal.deleted"), say("server.portal.deletedNote"));
+    send(&ctx, language, &contact_id, say("server.portal.deletedSubject"), body, format!("deleted-{contact_id}-{removed_at}")).await
 }
 
 async fn file(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -345,21 +337,16 @@ async fn end_payments(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Ok(found) => found,
         Err(skipped) => return Ok(nothing(skipped)),
     };
-    let ended: Vec<EntitlementRow> = entitlements_of(db, &place, &EntitlementFilter { contact_ids: Some(vec![contact_id]), ..EntitlementFilter::default() })
-        .await?
-        .into_iter()
-        .filter(|e| e.ended_reason.as_deref() == Some("deleted"))
-        .collect();
     let mut cancelled = Vec::new();
-    for p in payments_of(db, &place, &ended).await? {
-        let done = ctx.tools().call("payments.subscriptions.cancel", json!({ "id": p["subscriptionId"], "at": "now" })).await?;
+    for p in payments_running(&ctx, db, &place, &contact_id, None).await? {
+        let done = ctx.tools().call("payments.subscriptions.cancel", json!({ "id": p["id"], "at": "now" })).await?;
         let data = match done.into_result() {
             Ok(data) => data,
             Err(error) if error.code == ErrorCode::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
         if data["status"] == "cancelled" {
-            cancelled.push(p["subscriptionId"].clone());
+            cancelled.push(p["id"].clone());
         }
     }
     if !ctx.activity.recorded() {
@@ -453,6 +440,7 @@ pub fn tools() -> Vec<Tool> {
         action_class: ActionClass::Read,
         permission: view(),
         principals: MEMBER.to_vec(),
+        includes: vec![PAYMENT_READ],
         copy: member_data(),
         examples: vec![json!({})],
         handler: handler(preview),
@@ -483,8 +471,9 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("id", ID.clone()), ("status", z::enumeration(&["completed", "declined"]))]),
         tables: vec!["platform_objects"],
         action_class: ActionClass::Irreversible,
+        takes_away: TakesAway::when(|input| input["action"] == "complete"),
         undo: UndoRule::none("An erasure cannot be undone; a declined request can be logged again."),
-        sensitive: Some(Sensitivity { applies_to: Some(Arc::new(|input: &Value| input["action"] == "complete")), ..Sensitivity::always(SensitiveKind::Permanent) }),
+        sensitive: Some(Sensitivity { applies_to: Some(Arc::new(|input: &Value| input["action"] == "complete")), agents_at_run_time: true, ..Sensitivity::always(SensitiveKind::Permanent) }),
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::Edit },
         calls: Some(Calls::Only(vec!["erasure-requests.complete", "erasure-requests.decline"])),
         copy: member_data(),
@@ -505,7 +494,8 @@ pub fn tools() -> Vec<Tool> {
         permission: view(),
         copy: member_data(),
         on_events: vec![ERASURE_DECLINED],
-        platform_calls: vec!["erasure-requests.list", "conversations.send", "brands.theme.get"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["erasure-requests.list", "conversations.send"],
         examples: vec![json!({ "eventId": EXAMPLE_ID, "type": ERASURE_DECLINED, "recordKind": ERASURE_KIND, "recordId": EXAMPLE_ID })],
         handler: handler(tell_declined),
         ..Tool::default()
@@ -523,7 +513,8 @@ pub fn tools() -> Vec<Tool> {
         permission: view(),
         copy: member_data(),
         on_events: vec![DELETED_SELF],
-        platform_calls: vec!["conversations.send", "brands.theme.get"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec!["conversations.send"],
         examples: deleted_example(),
         handler: handler(tell_deleted),
         ..Tool::default()
@@ -536,10 +527,12 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("contactId", ID.clone().nullable()), ("filed", z::boolean()), ("skipped", z::string().nullable())]),
         tables: vec!["platform_objects"],
         action_class: ActionClass::Reversible,
+        undo_by: UndoBy::Doer,
         principals: vec![PrincipalKind::System],
         permission: view(),
         copy: member_data(),
         on_events: vec![DELETED_SELF],
+        when_paused: Some(WhenPaused::Hold),
         platform_calls: vec!["erasure-requests.create"],
         examples: deleted_example(),
         handler: handler(file),
@@ -558,7 +551,8 @@ pub fn tools() -> Vec<Tool> {
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::Delete },
         copy: member_data(),
         on_events: vec![DELETED_SELF],
-        platform_calls: vec!["payments.subscriptions.cancel"],
+        when_paused: Some(WhenPaused::Hold),
+        platform_calls: vec![PAYMENT_READ, "payments.subscriptions.cancel"],
         examples: deleted_example(),
         handler: handler(end_payments),
         ..Tool::default()

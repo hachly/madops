@@ -41,6 +41,9 @@ try {
     objects = await restoreObjects({ pool: target, accountId, subAccountId: flag(args, 'sub-account') ?? null, bucket, token, ...(storage === undefined ? {} : { storage }) });
   }
   process.stdout.write(`${JSON.stringify(objects === null ? result : { ...result, objects })}\n`);
+  if (result.held.sends + result.held.steps + result.held.dues > 0) {
+    process.stderr.write('Held sends, workflow steps and timed jobs wait until somebody decides. restored-work.resume with all sends everything at once, late messages and those planned for later too, so name single ids from restored-work.list instead. restored-work.drop also removes recurring jobs, such as monthly renewals.\n');
+  }
   if (Object.keys(result.journal.unapplied).length > 0 || (objects?.missing.length ?? 0) > 0) process.exitCode = 3;
 } catch (error) {
   process.stderr.write(`not restored: ${error instanceof Error ? error.message : String(error)}\n`);

@@ -42,8 +42,9 @@ fn fields_script(config: Value) -> String {
     format!(
         r#"(() => {{
   const config = {config};
-  const stripe = Stripe(config.key, config.account ? {{ stripeAccount: config.account }} : {{}});
   const asked = new URLSearchParams(location.search);
+  const locale = /^(ar|de|en|es|fr|it|nl|pt|ru)$/.test(asked.get('locale') || '') ? asked.get('locale') : 'auto';
+  const stripe = Stripe(config.key, config.account ? {{ stripeAccount: config.account, locale }} : {{ locale }});
   const dark = asked.get('theme') === 'dark';
   const accent = /^#[0-9a-fA-F]{{6}}$/.test(asked.get('accent') || '') ? asked.get('accent') : dark ? '#84adff' : '#155eef';
   const ring = 'rgba(' + [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16)).join(', ') + ', ' + (dark ? 0.3 : 0.18) + ')';
@@ -225,7 +226,7 @@ impl StripeExtras for Stripe {
         let setup = intent_id.starts_with("seti_");
         let path = if setup { "setup_intents" } else { "payment_intents" };
         let intent = match self.read(&account, &format!("/v1/{path}/{intent_id}")).await {
-            Err(ProviderError::Refusal(_)) => return Ok(None),
+            Err(ProviderError::Refusal(refusal)) if !refusal.of_this_try() => return Ok(None),
             answer => answer?,
         };
         let error = if intent["last_payment_error"].is_null() { &intent["last_setup_error"] } else { &intent["last_payment_error"] };
@@ -250,7 +251,7 @@ impl StripeExtras for Stripe {
         } else if intent["status"] == "canceled" {
             Some("This payment was called off, so it can no longer be confirmed.")
         } else {
-            Some(text(&error["message"]).unwrap_or("This can no longer be confirmed."))
+            Some(why_failed(error, "This can no longer be confirmed."))
         };
         let nonce = Uuid::new_v4().simple().to_string();
         let script = check_script(json!({

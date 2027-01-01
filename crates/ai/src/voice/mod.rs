@@ -3,8 +3,8 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 pub mod catalogue;
-pub mod hours;
 pub(crate) mod livekit;
+pub mod parts;
 pub mod ports;
 pub mod provide;
 pub mod relay;

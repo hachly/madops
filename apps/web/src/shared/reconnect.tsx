@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Icon } from '@mados/ui';
+import { Badge, Button } from '@mados/ui';
 import { RefreshCw } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AppLink } from '../account/parts.tsx';
 import { useApi } from '../api/api-context.tsx';
+import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import type { MessageKey } from '../i18n/translator.ts';
+import type { MessageKey, Translate } from '../i18n/translator.ts';
 import { useSettingsChange } from '../settings/access.tsx';
 import { mayShow, useMay } from './may.tsx';
-import { approvalOf, openSignInWindow, type SignInWindow } from './sign-in-window.ts';
+import { approvalOf } from './sign-in-window.ts';
+import { BusyIcon, CONNECTING, useSignInWait, type SignInPhase } from './sign-in-wait.tsx';
 
 export type Connection = 'connected' | 'needs-reconnecting' | 'disconnected';
 
@@ -44,6 +46,11 @@ export class SignInUnavailable extends Error {}
 export interface Waiting {
   target: string;
   problem: string | null;
+  asksPin?: boolean;
+}
+
+export function signingInHint(t: Translate, phase: SignInPhase | null): string {
+  return t(phase === 'connecting' ? CONNECTING : 'messaging.channels.signingInHint');
 }
 
 export function useMetaSignIn(onUnavailable: (channel: string) => void) {
@@ -51,13 +58,11 @@ export function useMetaSignIn(onUnavailable: (channel: string) => void) {
   const api = useApi();
   const { change } = useSettingsChange();
   const [waiting, setWaiting] = useState<Waiting | null>(null);
-  const open = useRef<SignInWindow | null>(null);
-  useEffect(() => () => open.current?.cancel(), []);
+  const wait = useSignInWait();
 
-  const start = (channel: string) => {
-    open.current?.cancel();
+  const begin = async (channel: string, pin?: string) => {
     setWaiting({ target: channel, problem: null });
-    const signIn = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-meta-sign-in',
       type: 'meta-sign-in',
       ask: async () => {
@@ -69,43 +74,45 @@ export function useMetaSignIn(onUnavailable: (channel: string) => void) {
       accept: (data) => data['channel'] === channel,
       onBlocked: () => setWaiting({ target: channel, problem: t('messaging.channels.popupBlocked') }),
     });
-    open.current = signIn;
-    void signIn.result.then(async (outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      if (outcome.kind === 'closed') return setWaiting((now) => (now?.problem ? now : null));
-      if (outcome.kind === 'failed') {
-        if (outcome.error instanceof SignInUnavailable) {
-          setWaiting(null);
-          return onUnavailable(channel);
-        }
-        return setWaiting({ target: channel, problem: outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error) });
+    if (outcome === null) return;
+    if (outcome.kind === 'closed') return setWaiting((now) => (now?.problem ? now : null));
+    if (outcome.kind === 'failed') {
+      if (outcome.error instanceof SignInUnavailable) {
+        setWaiting(null);
+        return onUnavailable(channel);
       }
-      if (outcome.kind === 'refused') return setWaiting({ target: channel, problem: t('messaging.channels.signInNotFinished') });
-      const extra = (name: string): Record<string, string> => {
-        const value = outcome.data[name];
-        return typeof value === 'string' && value !== '' ? { [name]: value } : {};
-      };
-      const credentials: Record<string, string> = { code: outcome.code, state: outcome.state, ...extra('wabaId'), ...extra('phoneNumberId') };
-      const done = await change({
-        tool: 'channel-accounts.connect',
-        input: { channel, credentials, includeLinked: channel !== 'whatsapp' },
-        done: (r) => t('messaging.channels.connected', { count: r.connected.length }),
-        refresh: CHANNEL_READS,
-        onError: (error) => {
-          setWaiting({ target: channel, problem: error.message });
-          return true;
-        },
-      });
-      if (done.ok) setWaiting(null);
+      return setWaiting({ target: channel, problem: outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error) });
+    }
+    if (outcome.kind === 'refused') return setWaiting({ target: channel, problem: t('messaging.channels.signInNotFinished') });
+    const extra = (name: string): Record<string, string> => {
+      const value = outcome.data[name];
+      return typeof value === 'string' && value !== '' ? { [name]: value } : {};
+    };
+    const credentials: Record<string, string> = { code: outcome.code, state: outcome.state, ...extra('wabaId'), ...extra('phoneNumberId'), ...(pin ? { pin } : {}) };
+    const live = wait.connect();
+    const done = await change({
+      tool: 'channel-accounts.connect',
+      input: { channel, credentials, includeLinked: channel !== 'whatsapp' },
+      done: (r) => (r.connected.some((account) => account.standing?.pinSet) ? t('messaging.whatsapp.connectedWithPin') : t('messaging.channels.connected', { count: r.connected.length })),
+      apply: (r) =>
+        api.cache.update<ToolOutput<'channel-accounts.list'>>('channel-accounts.list', (data, input) =>
+          'channel' in input ? data : { ...data, channelAccounts: [...data.channelAccounts.filter((a) => !r.connected.some((c) => c.id === a.id)), ...r.connected] },
+        ),
+      refresh: CHANNEL_READS,
+      onError: (error) => {
+        if (live()) setWaiting({ target: channel, problem: error.message, asksPin: error.fieldMessage('credentials.pin') !== null });
+        return live();
+      },
     });
+    if (!live()) return;
+    wait.rest();
+    if (done.ok) setWaiting(null);
   };
   const cancel = () => {
-    open.current?.cancel();
-    open.current = null;
+    wait.stop();
     setWaiting(null);
   };
-  return { waiting, start, cancel };
+  return { waiting, phase: wait.phase, busy: wait.busy, start: (...asked: Parameters<typeof begin>) => void begin(...asked), cancel };
 }
 
 export function useSocialSignIn() {
@@ -113,13 +120,11 @@ export function useSocialSignIn() {
   const api = useApi();
   const { change } = useSettingsChange();
   const [waiting, setWaiting] = useState<Waiting | null>(null);
-  const open = useRef<SignInWindow | null>(null);
-  useEffect(() => () => open.current?.cancel(), []);
+  const wait = useSignInWait();
 
-  const start = (network: string, elsewhere?: () => void) => {
-    open.current?.cancel();
+  const begin = async (network: string, elsewhere?: () => void) => {
     setWaiting({ target: network, problem: null });
-    const signIn = openSignInWindow({
+    const outcome = await wait.signIn({
       name: 'mados-social-sign-in',
       type: 'social-sign-in',
       ask: async () => {
@@ -131,39 +136,37 @@ export function useSocialSignIn() {
       accept: (data) => data['network'] === network,
       onBlocked: () => setWaiting({ target: network, problem: t('messaging.channels.popupBlocked') }),
     });
-    open.current = signIn;
-    void signIn.result.then(async (outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      if (outcome.kind === 'closed') return setWaiting((now) => (now?.problem ? now : null));
-      if (outcome.kind === 'failed') {
-        if (outcome.error instanceof SignInUnavailable && elsewhere) {
-          setWaiting(null);
-          return elsewhere();
-        }
-        return setWaiting({ target: network, problem: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) });
+    if (outcome === null) return;
+    if (outcome.kind === 'closed') return setWaiting((now) => (now?.problem ? now : null));
+    if (outcome.kind === 'failed') {
+      if (outcome.error instanceof SignInUnavailable && elsewhere) {
+        setWaiting(null);
+        return elsewhere();
       }
-      if (outcome.kind === 'refused') return setWaiting({ target: network, problem: t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }) });
-      const done = await change({
-        tool: 'social-accounts.connect',
-        input: { network, code: outcome.code, state: outcome.state },
-        manage: true,
-        done: (r) => t('marketing.accounts.connected', { count: r.accounts.length }),
-        refresh: SOCIAL_READS,
-        onError: (error) => {
-          setWaiting({ target: network, problem: error.message });
-          return true;
-        },
-      });
-      if (done.ok) setWaiting(null);
+      return setWaiting({ target: network, problem: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) });
+    }
+    if (outcome.kind === 'refused') return setWaiting({ target: network, problem: t('marketing.accounts.signInFailed', { reason: outcome.reason ?? '' }) });
+    const live = wait.connect();
+    const done = await change({
+      tool: 'social-accounts.connect',
+      input: { network, code: outcome.code, state: outcome.state },
+      manage: true,
+      done: (r) => t('marketing.accounts.connected', { count: r.accounts.length }),
+      refresh: SOCIAL_READS,
+      onError: (error) => {
+        if (live()) setWaiting({ target: network, problem: error.message });
+        return live();
+      },
     });
+    if (!live()) return;
+    wait.rest();
+    if (done.ok) setWaiting(null);
   };
   const cancel = () => {
-    open.current?.cancel();
-    open.current = null;
+    wait.stop();
     setWaiting(null);
   };
-  return { waiting, start, cancel };
+  return { waiting, phase: wait.phase, busy: wait.busy, start: (...asked: Parameters<typeof begin>) => void begin(...asked), cancel };
 }
 
 const CONNECT = 'channel-accounts.connect';
@@ -193,8 +196,8 @@ export function ReconnectLine({ account, subAccountId }: { account: { id: string
         {may !== undefined && !allowed ? ` ${t('connections.askAdmin')}` : ''}
       </span>
       {allowed && META_SIGN_IN.has(account.channel) ? (
-        <Button size="sm" variant="secondary" disabled={meta.waiting !== null && meta.waiting.problem === null} onClick={() => meta.start(account.channel)} data-testid="account-reconnect">
-          <Icon icon={RefreshCw} size="sm" />
+        <Button size="sm" variant="secondary" disabled={meta.busy} onClick={() => meta.start(account.channel)} aria-busy={meta.busy || undefined} data-testid="account-reconnect">
+          <BusyIcon busy={meta.busy} icon={RefreshCw} />
           {t('connections.reconnect')}
         </Button>
       ) : allowed && subAccountId ? (
@@ -202,7 +205,7 @@ export function ReconnectLine({ account, subAccountId }: { account: { id: string
           {t('connections.reconnect')}
         </AppLink>
       ) : null}
-      {meta.waiting?.problem ? <span className="text-danger">{meta.waiting.problem}</span> : null}
+      {meta.waiting ? <span className={meta.waiting.problem ? 'text-danger' : 'text-text-muted'}>{meta.waiting.problem ?? signingInHint(t, meta.phase)}</span> : null}
     </div>
   );
 }

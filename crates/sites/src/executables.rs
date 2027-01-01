@@ -8,11 +8,12 @@ use std::sync::LazyLock;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::future::BoxFuture;
-use madops_base::context::{CallResult, Ctx, OutsideAgain, OutsideOptions};
+use madops_base::context::{Ctx, OutsideAgain, OutsideOptions};
 use madops_base::error::{Error, NeedsPerson};
 use madops_base::indexmap::{IndexMap, IndexSet};
 use madops_base::js::{js_keys, node_base64};
 use madops_base::seams::declared::sites::SiteDrawing;
+use madops_base::shared::FRAME_GROWS;
 use madops_base::shared::html_text::HtmlElement;
 use madops_base::shared::js;
 use madops_base::tenant::send_limit_may_hold;
@@ -26,7 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::drawing::Renderer;
 use crate::html::{Event, events};
 use crate::tools::chat_widgets::CHAT_LOADER;
-use crate::visitors::consent::{CONSENT_LOADER, PERSON_LOADER};
+use crate::visitors::consent::{CONSENT_LOADER, FRAME_LOADER, PERSON_LOADER};
 
 type Executables = IndexMap<String, IndexSet<String>>;
 
@@ -182,7 +183,7 @@ fn executables_of(files: &Map<String, Value>, form_base: &str, ours: &IndexSet<S
 }
 
 pub fn may_hold_code(ctx: &Ctx) -> bool {
-    !ctx.approved && send_limit_may_hold(&ctx.tenant, ctx.grant_id.as_deref())
+    !ctx.yes_of_a_person() && send_limit_may_hold(&ctx.tenant, ctx.grant_id.as_deref())
 }
 
 pub async fn build_outside<F>(ctx: &Ctx, work: F) -> Result<Value, Error>
@@ -205,7 +206,7 @@ pub async fn hold_new_code(ctx: &Ctx, renderer: &Renderer, form_base: &str, chan
         return Ok(());
     }
     let facts = renderer.facts().await?;
-    let ours = facts.library_scripts.iter().map(|(_, code)| code.as_str()).chain([CONSENT_LOADER, PERSON_LOADER, CHAT_LOADER]).map(hash).collect();
+    let ours = facts.library_scripts.iter().map(|(_, code)| code.as_str()).chain([CONSENT_LOADER, PERSON_LOADER, FRAME_LOADER, CHAT_LOADER, FRAME_GROWS]).map(hash).collect();
     let mut count = 0usize;
     let mut hosts = IndexSet::new();
     for change in changes {
@@ -224,22 +225,21 @@ pub async fn hold_new_code(ctx: &Ctx, renderer: &Renderer, form_base: &str, chan
     let named: Vec<String> = hosts.into_iter().take(50).collect();
     let mut to: Vec<Value> = named.iter().map(|h| json!(h)).collect();
     to.push(json!("any address code in visitors' browsers sends to"));
-    let checked = ctx.tools().call("send-limits.check", json!({ "to": to })).await?;
-    if let CallResult::Ok { data, .. } = checked
-        && data.get("holds") == Some(&Value::Bool(true))
-    {
-        let where_ = if named.is_empty() { String::new() } else { format!(" It names {}.", named.join(", ")) };
-        let n = count;
-        let s = if n == 1 { "" } else { "s" };
-        return Err(Error::NeedsPerson(NeedsPerson {
-            kind: SensitiveKind::SendOutsideLimit,
-            message: format!(
-                "The Send limit is on, and this puts code live that runs in visitors' browsers ({n} new script{s}, handler{s} or frame{s}), which can send what they type, and their cookies, anywhere.{where_} A person approves putting it live."
-            ),
-            count: None,
-            cost: None,
-            later: false,
-        }));
-    }
-    Ok(())
+    let limit = match ctx.tools().call("send-limits.check", json!({ "to": to })).await?.into_result() {
+        Ok(data) if data.get("holds") == Some(&Value::Bool(true)) => "The Send limit is on".to_owned(),
+        Ok(_) => return Ok(()),
+        Err(error) => format!("The Send limit could not be read ({})", error.message),
+    };
+    let where_ = if named.is_empty() { String::new() } else { format!(" It names {}.", named.join(", ")) };
+    let n = count;
+    let s = if n == 1 { "" } else { "s" };
+    Err(Error::NeedsPerson(NeedsPerson {
+        kind: SensitiveKind::SendOutsideLimit,
+        message: format!(
+            "{limit}, and this puts code live that runs in visitors' browsers ({n} new script{s}, handler{s} or frame{s}), which can send what they type, and their cookies, anywhere.{where_} A person approves putting it live."
+        ),
+        count: None,
+        cost: None,
+        later: false,
+    }))
 }

@@ -1,0 +1,21 @@
+{
+  "url": "/users/list",
+  "method": "GET",
+  "qs": {
+    "limit": 200
+  },
+  "response": {
+    "iterate": "{{body.data.users}}",
+    "output": {
+      "label": "{{ifempty(item.name, item.email)}}",
+      "value": "{{item.id}}"
+    },
+    "limit": 1000
+  },
+  "pagination": {
+    "condition": "{{body.data.cursor}}",
+    "qs": {
+      "cursor": "{{body.data.cursor}}"
+    }
+  }
+}

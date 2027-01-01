@@ -13,7 +13,6 @@ export const AGENT_OWN_TOOLS = [
   'ai.gateway.call',
   'live-ai-agents.turns.run',
   'live-ai-agents.tasks.run',
-  'live-ai-agents.http.call',
   'live-ai-agents.text.send',
   'live-ai-agents.handoff',
   'live-chat.details.save',

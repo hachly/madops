@@ -12,21 +12,24 @@ use madops_base::error::{Error, ErrorCode};
 use madops_base::ids::new_id;
 use madops_base::js::{date_parse, node_base64, truthy};
 use madops_base::json::{JsonObject, iso_ms};
-use madops_base::kit::{AttemptRule, Counted, define_attempt_limit};
+use madops_base::kit::{AttemptRule, CODE_MASK, Counted, define_attempt_limit, not_a_guess};
 use madops_base::record::access::{require_right, require_staff};
 use madops_base::record::attachments::{CreatedBy, OwnedFile, add_owned_file};
 use madops_base::record::util::contact_display_name;
-use madops_base::record::{EXAMPLE_ID, PRINCIPALS, phone_country};
+use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, phone_country, place_language, read_phones, typed_phone};
 use madops_base::secrets::{PutSecret, secrets};
 use madops_base::seams::declared::phone::{DropRequest, VerificationCall, VerificationFlow, VerificationOptions};
+use madops_base::seams::declared::records::FilePlace;
 use madops_base::seams::declared::{Done, Nothing};
 use madops_base::seams::engine::hold_outside_send_limit;
-use madops_base::shared::js::{to_lower, trim};
+use madops_base::shared::calling_hours::outside_calling_hours;
+use madops_base::shared::js::trim;
 use madops_base::shared::regions::region_name_or_code;
 use madops_base::shared::text_segments::{TEXT_ITEM, text_country_of, text_item, text_segments};
-use madops_base::shared::wallet_refusal::{UNPRICED, wallet_not_sent};
+use madops_base::shared::wallet_refusal::{UNPRICED, wallet_not_sent, wallet_stop};
+use madops_base::shared::words::{language_of, words};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, AttemptLimit, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, Tool, ToolNeed, ToolScope, handler};
+use madops_base::tool::{ActionClass, AttemptLimit, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, TakesAway, Tool, ToolNeed, ToolScope, handler};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -34,15 +37,16 @@ use sha2::{Digest, Sha256};
 
 use crate::calls::{CALLS_ADD, DETECTION, DropEntry, UNPRICED_CALL, block_guide_with, call_out_item, drop_in_conversation, quote, quote_with, settings_of};
 use crate::common::{
-    ADDRESSES, CONVERSATIONS_EDIT, CONVERSATIONS_VIEW, Deps, GREETING_AUDIO_TYPES, GREETING_FILE, HOLDERS, Here, LOOKUP_ITEM, PHONE_VIEW, PRICE_CALL_BLOCK_MINUTES, PRICE_LOOKUP, SEND, SETTINGS, USD, ask_of, call_tool,
-    charge, configuration, consent_for, contact_of, e164, event, guide_with, guided_at, here, hold_outside_leg, invalid, money_f, not_found, now_iso, number_at, phone_to_reach, phone_tool, priced_for, retry_key,
-    sending_business_of, shown_to, unanswered, user_of, wallet_block,
+    ADDRESSES, CONVERSATIONS_EDIT, CONVERSATIONS_VIEW, DROP_FILE, Deps, GREETING_FILE, HOLDERS, Here, LOOKUP_ITEM, PHONE_VIEW, PRICE_CALL_BLOCK_MINUTES, PRICE_LOOKUP, SEND, SETTINGS, USD, ask_of, call_tool,
+    charge, configuration, consent_for, contact_of, e164, event, guide_with, guided_at, here, hold_outside_leg, invalid, money_f, not_found, now_iso, number_at, phone_to_reach, phone_tool, playable_type, priced_for, retry_key,
+    sending_business_of, shown_to, unanswered, user_of,
 };
 use crate::numbers::{NUMBER, calling_number, can_call, is_whats_app, number_of, numbers_of, on_own_carrier};
 use crate::routes::{SENDER_NAME, Sender, country_name, own_carrier_sender, route_to, send_stop, takes_replies};
 use crate::schemas;
-use crate::store::{Forget, InsertOptions, LoadOptions, Obj, SaveOptions, Where, answer_kept, by_key, data_by_keys, forget_ask, insert, keep_answer, list, load, mark_asking, marked_by, newest_page, outside_carrier, same, save, settle_ask};
-use crate::tools::forwarding::{CODE_MASK, forwarding_user, text_mobile};
+use crate::store::{Forget, InsertOptions, LoadOptions, Obj, SaveOptions, Where, answer_kept, by_key, data_by_keys, forget_ask, insert, keep_answer, list, load, mark_asking, newest_page, outside_carrier, same, save, settle_ask};
+use crate::tools::brands::{ASKING_MS, asking_of};
+use crate::tools::forwarding::{forwarding_user, text_mobile};
 use crate::tools::numbers::from_carrier_account;
 
 const PHONE_EDIT: Permission = Permission { module: "phone", action: RoleAction::Edit };
@@ -98,14 +102,11 @@ async fn fresh_lookups(db: &Db, where_: &Where, phones: &[String], now: i64) -> 
 const JS_SPACE: &str = r"[\t\n\x0B\x0C\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]";
 
 static SAYS_HOW_TO_OPT_OUT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"(?-u:\b)(?i-u:reply|text|send|respond){JS_SPACE}+(?:(?i-u:with){JS_SPACE}+)?["'\x{{201c}}\x{{2018}}]?(?i-u:stop)(?-u:\b)"#)).expect("opt-out wording")
+    let quote = r#"["'\x{201c}\x{2018}\x{ab}\x{201e}]?"#;
+    let english = "reply|text|send|respond";
+    let others = "responde|responda|contesta|conteste|escribe|escriba|env[ií]a|env[ií]e|escreva|rispondi|risponda|invia|scrivi|antworte|antworten sie|sende|senden sie|mit|répondez|réponds|envoyez|envoie|antwoord|stuur|надішліть|напишіть|відповідайте|ответьте|отправьте|напишите|أرسل|اكتب";
+    Regex::new(&format!(r"\b(?:(?i:{english}){JS_SPACE}+(?i:with{JS_SPACE}+)?{quote}(?i:stop)|(?i:{others}){JS_SPACE}+(?:(?i:con|com|mit|par|avec|met){JS_SPACE}+)?{quote}STOP)\b")).expect("opt-out wording")
 });
-
-const OPT_OUT_LINE: &str = "Reply STOP to opt out.";
-
-fn one_way_line(business: &str) -> String {
-    format!("{business}: replies to this sender are not read. To stop these texts, contact {business}.")
-}
 
 async fn business_name(ctx: &Ctx) -> Result<String, Error> {
     let Here { db, place, .. } = here(ctx)?;
@@ -269,7 +270,9 @@ async fn settings_update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let current = settings_of(db, &where_).await?;
     let mut next = current.clone();
     for (k, v) in object(input.clone()) {
-        next.insert(k, v);
+        if k != "recordingRetentionDays" {
+            next.insert(k, v);
+        }
     }
     if input.get("highRiskCountries").is_some() {
         next.insert("highRiskCountries".into(), json!(sorted_unique(input.get("highRiskCountries"))));
@@ -323,7 +326,6 @@ async fn call_countries_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 serde_json::to_value(answer).map_err(|e| Error::other(e.to_string()))
             },
             None,
-            false,
         )
         .await?;
         if done.get("ok") != Some(&Value::Bool(true)) {
@@ -402,7 +404,7 @@ async fn user_settings(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let mut merged = match current.get("forwardCalls") {
                 Some(Value::Object(had)) => had.clone(),
                 Some(other) if !other.is_null() => JsonObject::new(),
-                _ => object(json!({ "when": "unanswered", "afterSeconds": 20 })),
+                _ => object(json!({ "when": "unanswered" })),
             };
             for (k, v) in object(forward.clone()) {
                 merged.insert(k, v);
@@ -413,8 +415,11 @@ async fn user_settings(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 Some(when) if !when.is_null() => when.clone(),
                 _ => json!("unanswered"),
             };
-            let after_seconds = merged.get("afterSeconds").cloned().unwrap_or(Value::Null);
-            next.insert("forwardCalls".into(), json!({ "to": number_at(db, &place, "forwardCalls.to", &to).await?, "when": when, "afterSeconds": after_seconds }));
+            let to = number_at(db, &place, "forwardCalls.to", &to).await?;
+            if by_key(db, &where_, NUMBER, &to, false).await?.is_some() {
+                return Err(invalid("forwardCalls.to", format!("{to} is one of your own numbers. Forward calls to an outside phone.")).into());
+            }
+            next.insert("forwardCalls".into(), json!({ "to": to, "when": when }));
         }
     }
     let mobile = d(&next, "forwardTextsTo").map(str::to_owned);
@@ -510,12 +515,19 @@ async fn greeting(input: Value, ctx: Ctx) -> Result<Value, Error> {
         },
     };
     let owner = json!({ "kind": owner_kind, "id": owner_id });
+    let key = format!("{owner_kind}:{owner_id}");
+    let found = by_key(db, &where_, "greeting", &key, true).await?;
     let audio = input.get("audio");
-    if let Some(audio) = audio {
-        let content_type = s(audio, "contentType").unwrap_or("");
-        if !GREETING_AUDIO_TYPES.contains(&to_lower(content_type).as_str()) {
-            return Err(invalid("audio.contentType", format!("A greeting recording must be MP3 or WAV, not {content_type}.")).into());
-        }
+    if audio.is_none() && input.get("text").is_some_and(Value::is_null) {
+        let none = greeting_out(&owner, &JsonObject::new());
+        let Some(found) = found else { return kept(&ctx, none) };
+        save(&ctx, db, &found, &found.data, SaveOptions { deleted_at: Some(Some(now_iso(&deps))), ..SaveOptions::default() }).await?;
+        return Ok(none);
+    }
+    if let Some(audio) = audio
+        && playable_type(&node_base64(s(audio, "contentBase64").unwrap_or(""))).is_none()
+    {
+        return Err(invalid("audio.contentType", "A greeting recording must be MP3 or WAV.").into());
     }
     let text = s(&input, "text");
     if audio.is_none() && text.is_none_or(|t| trim(t).is_empty()) {
@@ -539,8 +551,6 @@ async fn greeting(input: Value, ctx: Ctx) -> Result<Value, Error> {
             data.insert("contentBase64".into(), Value::Null);
         }
     }
-    let key = format!("{owner_kind}:{owner_id}");
-    let found = by_key(db, &where_, "greeting", &key, true).await?;
     let out = greeting_out(&owner, &data);
     let files = deps.file_put();
     if let Some(found) = &found {
@@ -555,10 +565,9 @@ async fn greeting(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let file_id = match (audio, files) {
         (Some(audio), Some(files)) => {
-            let content_type = to_lower(s(audio, "contentType").unwrap_or(""));
-            let mp3 = content_type == "audio/mpeg" || content_type == "audio/mp3";
             let principal = &ctx.tenant.principal;
             let bytes = node_base64(s(audio, "contentBase64").unwrap_or(""));
+            let mp3 = playable_type(&bytes) == Some("audio/mpeg");
             let stored = add_owned_file(
                 db,
                 &place,
@@ -590,17 +599,42 @@ async fn greeting(input: Value, ctx: Ctx) -> Result<Value, Error> {
 }
 
 async fn drop_recording(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let Here { db, where_, .. } = here(&ctx)?;
-    let business = business_name(&ctx).await?;
-    let script = s(&input, "script").unwrap_or("").to_owned();
-    if !to_lower(&script).contains(&to_lower(&business)) {
-        return Err(invalid("script", format!("A voicemail drop must name the Sending business, {business}, so the person knows who called.")).into());
-    }
+    let deps = Deps::of(&ctx).await?;
+    let Here { db, place, where_ } = here(&ctx)?;
+    let id = new_id();
     let mut data = JsonObject::new();
     data.insert("name".into(), field(&object(input.clone()), "name"));
-    data.insert("script".into(), json!(script));
+    data.insert("script".into(), field(&object(input.clone()), "script"));
     data.insert("hasAudio".into(), json!(input.get("audio").is_some()));
-    let made = insert(&ctx, db, &where_, "drop-recording", &data, InsertOptions::default()).await?;
+    if let Some(audio) = input.get("audio") {
+        let bytes = node_base64(s(audio, "contentBase64").unwrap_or(""));
+        if bytes.is_empty() {
+            return Err(invalid("audio.contentBase64", "This recording is empty.").into());
+        }
+        let Some(content_type) = playable_type(&bytes) else {
+            return Err(invalid("audio.contentType", "A voicemail drop recording must be MP3 or WAV.").into());
+        };
+        if let Some(files) = deps.file_put() {
+            let mp3 = content_type == "audio/mpeg";
+            let principal = &ctx.tenant.principal;
+            let stored = add_owned_file(
+                db,
+                &place,
+                files.as_ref(),
+                OwnedFile {
+                    owner_kind: DROP_FILE,
+                    owner_id: &id,
+                    name: if mp3 { "voicemail-drop.mp3" } else { "voicemail-drop.wav" },
+                    content_type,
+                    content: &bytes,
+                    created_by: CreatedBy { kind: principal.kind.as_str().to_owned(), id: principal.id.clone() },
+                },
+            )
+            .await?;
+            data.insert("fileId".into(), json!(stored.id));
+        }
+    }
+    let made = insert(&ctx, db, &where_, "drop-recording", &data, InsertOptions { id: Some(id), ..InsertOptions::default() }).await?;
     Ok(json!({ "id": made.id, "name": field(&made.data, "name"), "script": field(&made.data, "script") }))
 }
 
@@ -657,9 +691,25 @@ fn drop_estimate(_input: &Value, price: Option<&GuidePrice>) -> CostEstimate {
     CostEstimate { amount_micros: amount as i64, currency: USD.into(), description: "One voicemail drop: its first minutes, as a call out, and answering machine detection".into() }
 }
 
+async fn drop_file(deps: &Deps, db: &Db, place: &Place, recording: &Obj) -> Result<Option<String>, Error> {
+    let (Some(id), Some(files), Some(links)) = (recording.str("fileId"), deps.files(), deps.links()) else { return Ok(None) };
+    let rows = db
+        .query(
+            "SELECT storage_key FROM owned_files WHERE account_id = $1 AND sub_account_id = $2 AND id = $3 AND deleted_at IS NULL",
+            madops_base::params![place.account_id.as_str(), place.sub_account_id.as_str(), id],
+        )
+        .await?;
+    let Some(key) = rows.first().and_then(|row| row.str("storage_key")) else { return Ok(None) };
+    let at = FilePlace { account_id: place.account_id.clone(), sub_account_id: place.sub_account_id.clone() };
+    if !matches!(files.size(&at, &key).await, Ok(Some(_))) {
+        return Ok(None);
+    }
+    Ok(Some(links.public_url(&at, id).await?))
+}
+
 async fn drop_send(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, place, where_ } = here(&ctx)?;
     let mut holds: Vec<Hold> = Vec::new();
     let contact = contact_of(&ctx, s(&input, "contactId").unwrap_or("")).await?;
     let contact_id = s(&contact, "id").unwrap_or("").to_owned();
@@ -719,7 +769,7 @@ async fn drop_send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return release_holds(&ctx, &holds, &made);
     }
     if let Some(reason) = &refused {
-        let blocked = wallet_block(reason);
+        let blocked = wallet_stop(reason);
         let data = with(&base, json!({ "status": "blocked", "statusDetail": wallet_not_sent(reason, None), "blockedReason": blocked, "carrierRef": null }));
         let made = insert(&ctx, db, &where_, "drop", &data, InsertOptions::default()).await?;
         event(&ctx, "phone.drop.blocked", json!({ "dropId": made.id, "contactId": contact_id, "reason": blocked }), Some(&made.id));
@@ -738,6 +788,13 @@ async fn drop_send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(key) => by_key(db, &where_, "drop", key, true).await?,
         None => None,
     };
+    let outside = outside_calling_hours(&contact, ctx.now()).map_err(|e| Error::other(e.to_string()))?;
+    if let Some(outside) = outside.filter(|_| earlier.is_none()) {
+        let data = with(&base, json!({ "status": "blocked", "statusDetail": outside.words("Voicemail drops go"), "blockedReason": "outside-hours", "carrierRef": null }));
+        let made = insert(&ctx, db, &where_, "drop", &data, InsertOptions::default()).await?;
+        event(&ctx, "phone.drop.blocked", json!({ "dropId": made.id, "contactId": contact_id, "reason": "outside-hours" }), Some(&made.id));
+        return release_holds(&ctx, &holds, &made);
+    }
     let id = earlier.as_ref().map(|e| e.id.clone()).unwrap_or_else(new_id);
     let placed_by = user_of(&ctx);
     let pending = with(&base, json!({ "messageId": null, "status": "queued", "statusDetail": null, "blockedReason": null, "carrierRef": null, "from": from_number, "to": to, "placedBy": placed_by, "reservationId": null }));
@@ -748,7 +805,8 @@ async fn drop_send(input: Value, ctx: Ctx) -> Result<Value, Error> {
         None
     } else {
         let carrier = deps.carrier.clone();
-        let ask = DropRequest { from: from_number.clone(), to: to.clone(), script: d(&recording.data, "script").unwrap_or("").to_owned(), ask: ask_of(&ctx) };
+        let play = drop_file(&deps, db, &place, &recording).await?;
+        let ask = DropRequest { from: from_number.clone(), to: to.clone(), script: d(&recording.data, "script").unwrap_or("").to_owned(), play, ask: ask_of(&ctx) };
         Some(match outside_carrier(&ctx, move || async move { carrier.drop_message(&ask).await }).await {
             Ok(answer) => serde_json::to_value(answer).map_err(|e| Error::other(e.to_string()))?,
             Err(error) => unanswered(&error),
@@ -891,7 +949,8 @@ async fn lookup(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "phone": phone, "lineType": line_type, "carrier": found.carrier, "checkedAt": checked_at, "cost": cost }))
 }
 
-async fn verified_out(db: &Db, where_: &Where, id: &str, d: &JsonObject, code: Option<String>) -> Result<Value, Error> {
+async fn verified_out(db: &Db, where_: &Where, found: &Obj, code: Option<String>) -> Result<Value, Error> {
+    let (id, d) = (found.id.as_str(), &found.data);
     let flow = field(d, "flow");
     let attempts_left = if d.get("status").and_then(Value::as_str) == Some("pending") && flow.as_str() != Some("keypad") {
         (TRIES - wrong_so_far(db, where_, id, d.get("ref").and_then(Value::as_str).unwrap_or("")).await?).max(0)
@@ -904,6 +963,7 @@ async fn verified_out(db: &Db, where_: &Where, id: &str, d: &JsonObject, code: O
         "status": field(d, "status"),
         "attemptsLeft": attempts_left,
         "calls": calls_of(d),
+        "version": found.version,
         "flow": if flow.is_null() { json!("spoken") } else { flow },
         "code": code,
         "reason": field(d, "reason"),
@@ -913,36 +973,63 @@ async fn verified_out(db: &Db, where_: &Where, id: &str, d: &JsonObject, code: O
 async fn verification_retried(ctx: &Ctx, db: &Db, where_: &Where, found: &Obj) -> Result<Value, Error> {
     let asked = answer_kept(found);
     let made = found.str("ref") == Some("");
-    settle_ask(db, where_, &found.id, retry_key(ctx).as_deref()).await?;
+    settle_ask(db, where_, &found.id, found.str("asking")).await?;
     let Some(asked) = asked else {
         let mut data = found.data.clone();
         data.insert("status".into(), json!("failed"));
         data.insert("calls".into(), json!(calls_of(&found.data) + 1));
         data.insert("reason".into(), json!(NOT_CONFIRMED));
         let failed = save(ctx, db, found, &data, SaveOptions { made, ..SaveOptions::default() }).await?;
-        return verified_out(db, where_, &failed.id, &failed.data, None).await;
+        return verified_out(db, where_, &failed, None).await;
     };
-    let saved = save(ctx, db, found, &after_call(&found.data, s(&asked, "ref").unwrap_or(""), s(&asked, "flow").unwrap_or("")), SaveOptions { made, ..SaveOptions::default() }).await?;
-    let mut code = None;
-    if let Some(code_id) = s(&asked, "codeId") {
-        code = secrets::get(db, code_id, KEYPAD_CODE).await?;
-        secrets::delete(db, code_id).await?;
-    }
-    verified_out(db, where_, &saved.id, &saved.data, code).await
+    let mut data = after_call(&found.data, s(&asked, "ref").unwrap_or(""), s(&asked, "flow").unwrap_or(""));
+    data.insert("codeId".into(), asked["codeId"].clone());
+    data.insert("calledAt".into(), json!(asking_of(found).map(|(_, at)| at)));
+    let saved = save(ctx, db, found, &data, SaveOptions { made, ..SaveOptions::default() }).await?;
+    let code = kept_code(ctx, db, &saved).await?;
+    verified_out(db, where_, &saved, code).await
 }
 
-async fn verified_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
+fn lately(ctx: &Ctx, at: f64) -> bool {
+    (ctx.now() as f64) - at < ASKING_MS
+}
+
+async fn kept_code(ctx: &Ctx, db: &Db, found: &Obj) -> Result<Option<String>, Error> {
+    let running = found.str("status") == Some("pending") && found.get("calledAt").and_then(Value::as_f64).is_some_and(|at| lately(ctx, at));
+    match found.str("codeId").filter(|_| running) {
+        Some(id) => secrets::get(db, id, KEYPAD_CODE).await,
+        None => Ok(None),
+    }
+}
+
+async fn verified_create(mut input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, place, where_ } = here(&ctx)?;
+    read_phones(db, &place, &mut input, "number").await?;
     let number = s(&input, "number").unwrap_or("").to_owned();
     if by_key(db, &where_, NUMBER, &number, false).await?.is_some() {
         return Err(invalid("number", format!("{number} is already one of our numbers, so it needs no verifying.")).into());
     }
-    hold_outside_leg(&ctx, &number).await?;
-    let key = retry_key(&ctx);
+    let by = retry_key(&ctx).unwrap_or_else(new_id);
+    let key = Some(format!("{by}@{}", ctx.now()));
+    db.query("SELECT pg_advisory_xact_lock(hashtextextended('phone.verified-number:' || $1 || ':' || $2, 0))", &[Param::from(where_.sub_account_id.clone()), Param::from(number.as_str())]).await?;
     let found = by_key(db, &where_, "verified-number", &number, true).await?;
+    let asking = found.as_ref().and_then(asking_of);
+    let asks = asking.as_ref().is_some_and(|(_, at)| lately(&ctx, *at));
+    let retried = asking.is_some_and(|(asked_by, _)| asked_by == by) || (asks && found.as_ref().is_some_and(|f| answer_kept(f).is_some()));
+    if let Some(found) = found.as_ref().filter(|_| !retried) {
+        let code = kept_code(&ctx, db, found).await?;
+        if code.is_some() || asks {
+            let mut under_way = found.clone();
+            under_way.data.insert("status".into(), json!("pending"));
+            under_way.data.insert("reason".into(), Value::Null);
+            let out = verified_out(db, &where_, &under_way, code).await?;
+            return kept(&ctx, out);
+        }
+    }
+    hold_outside_leg(&ctx, &number, false).await?;
     if let Some(found) = &found
-        && marked_by(found, key.as_deref())
+        && retried
     {
         return verification_retried(&ctx, db, &where_, found).await;
     }
@@ -957,6 +1044,9 @@ async fn verified_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         }
     };
     if let Some(found) = &found {
+        for old in [found.get("codeId"), found.get("asked").and_then(|asked| asked.get("codeId"))].into_iter().flatten().filter_map(Value::as_str) {
+            secrets::delete(db, old).await?;
+        }
         mark_asking(db, found, key.as_deref()).await?;
     }
     let carrier = deps.carrier.clone();
@@ -970,7 +1060,6 @@ async fn verified_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             serde_json::to_value(call).map_err(|e| Error::other(e.to_string()))
         },
         None,
-        false,
     )
     .await;
     let answer = match answer {
@@ -1008,18 +1097,23 @@ async fn verified_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(Error::other("a kept verified number went missing while the carrier was asked"));
     };
     settle_ask(after, &where_, &now.id, key.as_deref()).await?;
-    let saved = save(&ctx, after, &now, &after_call(&now.data, &call.reference, flow), SaveOptions { made: found.is_none(), ..SaveOptions::default() }).await?;
+    let mut data = after_call(&now.data, &call.reference, flow);
+    if keypad {
+        data.insert("calledAt".into(), json!(ctx.now()));
+        data.insert("codeId".into(), json!(secrets::put(after, PutSecret { purpose: KEYPAD_CODE.to_owned(), value: call.code.clone(), sub_account_id: None }).await?));
+    }
+    let saved = save(&ctx, after, &now, &data, SaveOptions { made: found.is_none(), ..SaveOptions::default() }).await?;
     if !keypad {
         keep_code(after, &where_, &saved.id, &call.reference, &call.code).await?;
     }
-    verified_out(after, &where_, &saved.id, &saved.data, if keypad { Some(call.code.clone()) } else { None }).await
+    verified_out(after, &where_, &saved, if keypad { Some(call.code.clone()) } else { None }).await
 }
 
 async fn verified_verify(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Here { db, where_, .. } = here(&ctx)?;
     let Some(found) = load(db, &where_, "verified-number", s(&input, "id").unwrap_or(""), LoadOptions { lock: true, trash: false }).await? else { return Err(not_found().into()) };
     if found.str("status") == Some("verified") {
-        let out = verified_out(db, &where_, &found.id, &found.data, None).await?;
+        let out = verified_out(db, &where_, &found, None).await?;
         return kept(&ctx, out);
     }
     if found.str("flow") == Some("keypad") {
@@ -1029,12 +1123,12 @@ async fn verified_verify(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut data = found.data.clone();
     data.insert("status".into(), json!("verified"));
     let saved = save(&ctx, db, &found, &data, SaveOptions::default()).await?;
-    verified_out(db, &where_, &saved.id, &saved.data, None).await
+    verified_out(db, &where_, &saved, None).await
 }
 
 async fn estimate(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
-    let Here { db, where_, .. } = here(&ctx)?;
+    let Here { db, where_, place, .. } = here(&ctx)?;
     if let Some(id) = s(&input, "channelAccountId")
         && load(db, &where_, "verified-number", id, LoadOptions::default()).await?.is_some()
     {
@@ -1044,7 +1138,7 @@ async fn estimate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(id) => Some(sender_of(db, &where_, id).await?),
         None => None,
     };
-    let contact = match s(&input, "contactId") {
+    let contact = match s(&input, "contactId").filter(|_| s(&input, "to").is_none()) {
         Some(id) => Some(contact_of(&ctx, id).await?),
         None => None,
     };
@@ -1069,13 +1163,17 @@ async fn estimate(input: Value, ctx: Ctx) -> Result<Value, Error> {
         (Some(sender), None) => matches!(sender, Sender::SenderName(_)),
         (Some(sender), Some(to)) => !takes_replies(sender, to),
     };
-    let footed = contact.is_some() && !SAYS_HOW_TO_OPT_OUT.is_match(body);
+    let footed = s(&input, "contactId").is_some() && !SAYS_HOW_TO_OPT_OUT.is_match(body);
+    let language = match s(&input, "lang") {
+        Some(lang) => language_of(Some(lang)),
+        None => place_language(db, &place).await?,
+    };
     let footer = if !footed {
         Value::Null
     } else if one_way {
-        json!(one_way_line(&business_name(&ctx).await?))
+        json!(words(language, "server.text.oneWay", &[("business", &business_name(&ctx).await?)]))
     } else if truthy(&field(&settings, "optOutFooter")) {
-        json!(OPT_OUT_LINE)
+        json!(words(language, "server.text.optOut", &[]))
     } else {
         Value::Null
     };
@@ -1178,11 +1276,11 @@ async fn inbound(input: Value, ctx: Ctx) -> Result<Value, Error> {
     Ok(json!({ "blocked": blocked, "fromUser": forwarding_user(db, &where_, &from).await? }))
 }
 
-async fn settings_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
+async fn settings_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let Here { db, where_, .. } = here(&ctx)?;
     let me = user_of(&ctx);
-    let own = match &me {
-        Some(me) => by_key(db, &where_, "greeting", &format!("user:{me}"), false).await?,
+    let own = match s(&input, "numberId").map(|id| format!("number:{id}")).or_else(|| me.as_ref().map(|me| format!("user:{me}"))) {
+        Some(owner) => by_key(db, &where_, "greeting", &owner, false).await?,
         None => None,
     };
     let mine = match &me {
@@ -1194,6 +1292,14 @@ async fn settings_get(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     out.insert("forwardTextsTo".into(), mine.as_ref().map_or(Value::Null, |m| field(&m.data, "forwardTextsTo")));
     out.insert("forwardTextsVerified".into(), json!(mine.as_ref().is_some_and(|m| verified(&m.data))));
     Ok(Value::Object(out))
+}
+
+async fn mobiles(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let Here { db, where_, .. } = here(&ctx)?;
+    let user_ids: Vec<String> = input.get("userIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let found = data_by_keys(db, &where_, "user-settings", &user_ids).await?;
+    let confirmed = found.iter().filter(|(_, d)| verified(d)).filter_map(|(user_id, d)| Some(json!({ "userId": user_id, "mobile": d.get("forwardTextsTo")?.as_str()? })));
+    Ok(json!({ "mobiles": confirmed.collect::<Vec<Value>>() }))
 }
 
 async fn block_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1210,7 +1316,7 @@ async fn verified_list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let page = newest_page(db, &where_, "verified-number", &input, None).await?;
     let mut verified_numbers = Vec::new();
     for v in &page.items {
-        verified_numbers.push(verified_out(db, &where_, &v.id, &v.data, None).await?);
+        verified_numbers.push(verified_out(db, &where_, &v, None).await?);
     }
     Ok(json!({ "verifiedNumbers": verified_numbers, "cursor": page.cursor }))
 }
@@ -1222,15 +1328,15 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone-settings.update",
             title: "Change phone settings",
-            description: "The Sub-account's phone settings: local presence (calls go from the number nearest the person called), what happens to calls the carrier marks likely spam, whether an outcome is required after outbound calls, automatic lookups before a first text, whether the first text to each Contact from a number ends with \"Reply STOP to opt out.\" (optOutFooter, on by default: US carriers expect opt-out wording in a first message; a sender nobody can reply to keeps its line saying to contact the business either way), high-risk destinations turned on, and how long recordings are kept.",
-            input: schemas::phone_settings().omit(&["callCountries"]).partial(),
+            description: "The Sub-account's phone settings: local presence (calls go from the number nearest the person called), what happens to calls marked likely spam (likelySpam; only Telnyx marks them, on the business's own Telnyx numbers whose Inbound Call Screening is set to Flag Calls), whether an outcome is required after outbound calls, automatic lookups before a first text, whether the first text to each Contact from a number ends with \"Reply STOP to opt out.\" (optOutFooter, on by default: US carriers expect opt-out wording in a first message; a sender nobody can reply to keeps its line saying to contact the business either way), and high-risk destinations turned on. How long recordings are kept is chosen with retention.set.",
+            input: schemas::phone_settings().omit(&["callCountries"]).partial().extend([("recordingRetentionDays", z::number().int().positive().optional().describe("No longer used: retention.set chooses how long recordings are kept."))]),
             output: schemas::phone_settings(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
             permission: SETTINGS,
             copy: configuration(),
-            examples: vec![json!({ "likelySpam": "voicemail" }), json!({ "outcomeRequired": true }), json!({ "automaticLookups": false }), json!({ "optOutFooter": false }), json!({ "recordingRetentionDays": 30 })],
+            examples: vec![json!({ "likelySpam": "voicemail" }), json!({ "outcomeRequired": true }), json!({ "automaticLookups": false }), json!({ "optOutFooter": false })],
             handler: handler(settings_update),
             ..Tool::default()
         }),
@@ -1251,8 +1357,8 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone-settings.get",
             title: "Read phone settings",
-            description: "The Sub-account's phone settings as phone-settings.update sets them, your own voicemail greeting (null until you set one), and the mobile your texts are forwarded to with whether you verified it (users.phone-settings.update).",
-            input: z::object([]),
+            description: "The Sub-account's phone settings as phone-settings.update sets them, your own voicemail greeting or, with numberId, that number's (null until one is set), and the mobile your texts are forwarded to with whether you verified it (users.phone-settings.update).",
+            input: z::object([("numberId", schemas::id().optional())]),
             output: schemas::phone_settings().extend([("greeting", schemas::greeting().nullable()), ("forwardTextsTo", schemas::phone_number().nullable()), ("forwardTextsVerified", z::boolean())]),
             scope: ToolScope::SubAccount,
             tables: vec![],
@@ -1265,12 +1371,12 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "users.phone-settings.update",
             title: "Change a User's phone settings",
-            description: "Where a User's calls forward, and the mobile their inbound texts are copied to (replies from it reach the Contact from the business number, through the same consent check). A mobile saved is texted a code, charged as a text, and nothing is copied there, nor replies from it taken, until the code is entered (forwardTextsCode), within 10 minutes and 3 tries; forwardTextsNewCode texts a new one, at most one a minute, and a changed mobile needs its own. Your own by default; another User's needs the right to manage phone settings.",
+            description: "Where a User's calls forward, and the mobile their inbound texts are copied to (replies from it reach the Contact from the business number, through the same consent check). It is no list of what a User is texted about: that is notifications.preferences.set and their workflows. A User with no phone in their profile gets those texts on this mobile too. A mobile saved is texted a code, charged as a text, and nothing is copied there, nor replies from it taken, until the code is entered (forwardTextsCode), within 10 minutes and 3 tries; forwardTextsNewCode texts a new one, at most one a minute, and a changed mobile needs its own. Your own by default; another User's needs the right to manage phone settings.",
             input: z::object([
                 ("userId", schemas::id().optional()),
-                ("forwardCalls", schemas::forwarding().partial_keys(&["afterSeconds"]).nullable().optional()),
+                ("forwardCalls", schemas::forwarding().nullable().optional()),
                 ("forwardTextsTo", z::string().nullable().optional()),
-                ("forwardTextsCode", z::string().meta(json!({ "writeOnly": true })).optional()),
+                ("forwardTextsCode", not_a_guess(z::string().meta(json!({ "writeOnly": true }))).optional()),
                 ("forwardTextsNewCode", z::boolean().optional()),
             ]),
             output: schemas::user_phone_settings(),
@@ -1282,16 +1388,31 @@ pub fn tools() -> Vec<Tool> {
             includes: vec!["consent.check", madops_base::seams::engine::SEND_LIMIT_CHECK],
             spends: Some(Spends { estimate: Arc::new(user_settings_estimate), reserve: None, when_refused: None, named: None }),
             attempt_limits: vec![verify_codes()],
-            examples: vec![json!({ "forwardTextsTo": "+12025550188" }), json!({ "forwardTextsTo": null }), json!({ "forwardCalls": { "to": "+12025550188", "when": "unanswered", "afterSeconds": 20 } })],
+            examples: vec![json!({ "forwardTextsTo": "+12025550188" }), json!({ "forwardTextsTo": null }), json!({ "forwardCalls": { "to": "+12025550188", "when": "unanswered" } })],
             handler: handler(user_settings),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
+            name: "users.phone-settings.mobiles",
+            title: "Read the mobiles Users confirmed",
+            description: "The mobile each of these Users confirmed with a code (users.phone-settings.update). notifications.send asks it for Users with no phone in their profile; it runs only inside that tool.",
+            input: z::object([("userIds", z::array(schemas::id()).min(1))]),
+            output: z::object([("mobiles", z::array(z::object([("userId", schemas::id()), ("mobile", schemas::phone_number())])))]),
+            scope: ToolScope::SubAccount,
+            tables: vec![],
+            action_class: ActionClass::Read,
+            permission: PHONE_VIEW,
+            nested_in: Some(vec!["notifications.send"]),
+            examples: vec![json!({ "userIds": [EXAMPLE_ID] })],
+            handler: handler(mobiles),
             ..Tool::default()
         }),
         phone_tool(Tool {
             name: "voicemail.greeting.set",
             title: "Set a voicemail greeting",
-            description: "A number's voicemail greeting (numberId, which needs the right to manage phone settings) or your own: text read aloud, or an MP3 or WAV recording.",
-            input: z::object([("numberId", schemas::id().optional()), ("text", z::string().optional()), ("audio", schemas::upload().optional())]),
-            output: schemas::greeting(),
+            description: "A number's voicemail greeting (numberId, which needs the right to manage phone settings) or your own: text read aloud, or an MP3 or WAV recording. text null removes it, and callers hear the standard greeting.",
+            input: z::object([("numberId", schemas::id().optional()), ("text", z::string().nullable().optional()), ("audio", schemas::upload().optional())]),
+            output: schemas::greeting().extend([("kind", z::enumeration(&["text", "recording"]).nullable())]),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects", "owned_files"],
             action_class: ActionClass::Reversible,
@@ -1304,11 +1425,11 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "voicemail-drops.recordings.create",
             title: "Save a voicemail drop recording",
-            description: "A recorded message to leave in voicemail boxes. Its script is what it says, and it must name the Sending business.",
+            description: "A recorded message to leave in voicemail boxes: an MP3 or WAV file, or without one its script read aloud. The script is what it says, kept as the written record and read aloud when the file cannot be played.",
             input: z::object([("name", z::string().trim().min(1)), ("script", z::string().min(1)), ("audio", schemas::upload().optional())]),
             output: schemas::drop_recording(),
             scope: ToolScope::SubAccount,
-            tables: vec!["phone.objects"],
+            tables: vec!["phone.objects", "owned_files"],
             action_class: ActionClass::Reversible,
             permission: SETTINGS,
             copy: configuration(),
@@ -1319,7 +1440,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "voicemail-drops.recordings.list",
             title: "List voicemail drop recordings",
-            description: "The recorded messages to leave in voicemail boxes, newest first, each with its script. At most 100 a page.",
+            description: "The recorded messages to leave in voicemail boxes, newest first, each with its script. At most 200 a page.",
             input: z::object(schemas::list_page()),
             output: z::object([("recordings", z::array(schemas::drop_recording())), ("cursor", z::string().nullable())]),
             scope: ToolScope::SubAccount,
@@ -1333,7 +1454,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "voicemail-drops.send",
             title: "Leave a recording in a Contact's voicemail",
-            description: "Leaves a saved recording in the Contact's voicemail without ringing, where the carrier supports it. The consent check runs first: a refused drop comes back blocked with the reason. A drop that cannot be delivered fails; it never rings instead.",
+            description: "Calls the Contact and leaves a saved recording if voicemail picks up; if a person answers, it says nothing and hangs up. Their phone rings, so a drop goes only between 8 am and 9 pm where the Contact is. The consent check runs first; a refused drop comes back blocked with the reason. An answered call is charged, by a person too.",
             input: z::object([("contactId", schemas::id()), ("recordingId", schemas::id()), ("channelAccountId", schemas::id().optional()), ("purpose", schemas::purpose().default("marketing"))]),
             output: schemas::drop(),
             scope: ToolScope::SubAccount,
@@ -1371,6 +1492,7 @@ pub fn tools() -> Vec<Tool> {
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: CONVERSATIONS_EDIT,
             examples: vec![json!({ "id": EXAMPLE_ID })],
             handler: handler(block_delete),
@@ -1379,7 +1501,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone-blocks.list",
             title: "List blocked numbers",
-            description: "The numbers whose calls are rejected and whose texts are kept out of the inbox, newest first. At most 100 a page.",
+            description: "The numbers whose calls are rejected and whose texts are kept out of the inbox, newest first. At most 200 a page.",
             input: z::object(schemas::list_page()),
             output: z::object([("blocks", z::array(schemas::block())), ("cursor", z::string().nullable())]),
             scope: ToolScope::SubAccount,
@@ -1409,7 +1531,7 @@ pub fn tools() -> Vec<Tool> {
             name: "verified-numbers.create",
             title: "Verify a number for caller ID",
             description: "Starts verifying a number the business already has elsewhere, such as an office line: the carrier calls it and speaks a code. Once verified it can show on outbound calls, never on texts.",
-            input: z::object([("number", schemas::phone_number())]),
+            input: z::object([("number", typed_phone())]),
             output: schemas::verified_number(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
@@ -1425,7 +1547,7 @@ pub fn tools() -> Vec<Tool> {
             name: "verified-numbers.verify",
             title: "Enter the verification code",
             description: "Enters the code the carrier spoke in its call. Three wrong codes need a new call (verified-numbers.create again).",
-            input: z::object([("id", schemas::id()), ("code", z::string())]),
+            input: z::object([("id", schemas::id()), ("code", not_a_guess(z::string()))]),
             output: schemas::verified_number(),
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
@@ -1439,7 +1561,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "verified-numbers.list",
             title: "List verified caller IDs",
-            description: "The numbers the business verified (or is verifying) to show on outbound calls, newest first, with tries left for one still pending. At most 100 a page.",
+            description: "The numbers the business verified (or is verifying) to show on outbound calls, newest first, with tries left for one still pending. At most 200 a page.",
             input: z::object(schemas::list_page()),
             output: z::object([("verifiedNumbers", z::array(schemas::verified_number())), ("cursor", z::string().nullable())]),
             scope: ToolScope::SubAccount,
@@ -1453,7 +1575,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "phone.sms.estimate",
             title: "Estimate a text's segments and cost",
-            description: "How many segments a text needs and what it costs before sending, at the price of a segment to the Contact's phone (or to): a text to the UK, a country of the European Union or Georgia costs that country's price. Characters outside the GSM alphabet, such as emoji, shorten each segment. footer is the line the first text to a Contact from a number ends with (conversations.send adds it after the words and an empty line; segments and cost count the words alone): \"Reply STOP to opt out.\", or null when the text already says how to opt out or the Sub-account turned that line off (phone-settings.update's optOutFooter); from a sender the person cannot text back to (a sender name, or a number whose replies do not come back from their country), it names the Sending business and says to contact it instead, whatever the setting. stop says why a text from channelAccountId to the Contact's phone (or to) would stop before the carrier, such as a local number in no approved A2P campaign, a number of another country where the carriers take none, or a sender name waiting for its registration there, with the Needs attention item that offers the fix; conversations.send stops it so. replies: the text asks the person to reply (a double opt-in request, a code to answer), so it goes only from a sender they can text back to: from never names a sender name, and refuse says why channelAccountId cannot take their reply. mms: it goes as an MMS, priced as one (mms.out), so a country's text line without a price does not refuse it; nor does it refuse a text from a number on the Sub-account's own carrier account, whose bill has it.",
+            description: "How many segments a text needs and what it costs before sending, at the price of a segment to the Contact's phone (or to): a text to the UK, a country of the European Union or Georgia costs that country's price. Characters outside the GSM alphabet, such as emoji, shorten each segment. footer is the line the first text to a Contact from a number ends with (conversations.send adds it after the words and an empty line; segments and cost count the words alone), in lang, or else in the business's language: in English \"Reply STOP to opt out.\", or null when the text already says how to opt out or the Sub-account turned that line off (phone-settings.update's optOutFooter); from a sender the person cannot text back to (a sender name, or a number whose replies do not come back from their country), it names the Sending business and says to contact it instead, whatever the setting. stop says why a text from channelAccountId to the Contact's phone (or to) would stop before the carrier, such as a local number in no approved A2P campaign, a number of another country where the carriers take none, or a sender name waiting for its registration there, with the Needs attention item that offers the fix; conversations.send stops it so. replies: the text asks the person to reply (a double opt-in request, a code to answer), so it goes only from a sender they can text back to: from never names a sender name, and refuse says why channelAccountId cannot take their reply. mms: it goes as an MMS, priced as one (mms.out), so a country's text line without a price does not refuse it; nor does it refuse a text from a number on the Sub-account's own carrier account, whose bill has it.",
             input: z::object([
                 ("body", z::string()),
                 ("contactId", schemas::id().optional()),
@@ -1461,6 +1583,7 @@ pub fn tools() -> Vec<Tool> {
                 ("to", z::string().optional()),
                 ("replies", z::boolean().optional()),
                 ("mms", z::boolean().optional()),
+                ("lang", z::string().max(35).optional().describe("The language body is written in, such as es.")),
             ]),
             output: z::object([
                 ("segments", z::number().int().nonnegative()),

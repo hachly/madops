@@ -3,15 +3,18 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Dialog, DialogContent, FieldRow, Icon, Input, Mono, Notice, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { BarChart3, Link2, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { BarChart3, Copy, Link2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { DateTimeInput } from '../shared/date-input.tsx';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { fromZonedInput, toZonedInput } from '../i18n/format.ts';
 import { ReadState, useAct } from '../money/common.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
+import { useToast } from '../shell/toasts.tsx';
 import { CopyLine, StatusBadge, useZone } from './common.tsx';
+import { usePagedList } from '../shared/pages.tsx';
+import { LinkField } from '../shared/link-field.tsx';
 
 type Link = ToolOutput<'links.list'>['links'][number];
 
@@ -22,7 +25,8 @@ const READS = ['links.list', 'links.get', 'links.stats'];
 export function TriggerLinks() {
   const { t, format } = useApp();
   const act = useAct();
-  const list = useToolQuery('links.list', { kind: 'trigger', limit: 200 });
+  const toast = useToast();
+  const list = usePagedList('links.list', { kind: 'trigger', limit: 200 });
   const [editing, setEditing] = useState<Link | 'new' | null>(null);
   const [stats, setStats] = useState<Link | null>(null);
   return (
@@ -35,15 +39,15 @@ export function TriggerLinks() {
       </div>
       <ReadState query={list} empty={(d) => d.links.filter((l) => l.status !== 'deleted').length === 0} icon={Link2} emptyTitle={t('marketing.links.empty')} testId="trigger-links">
         {(d) => (
-          <Table data-testid="trigger-links-table">
+          <Table className="table-fixed max-md:min-w-160" data-testid="trigger-links-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('marketing.links.name')}</TableHead>
-                <TableHead>{t('marketing.links.url')}</TableHead>
+                <TableHead className="max-lg:hidden">{t('marketing.links.url')}</TableHead>
                 <TableHead>{t('marketing.links.short')}</TableHead>
-                <TableHead>{t('marketing.col.status')}</TableHead>
-                <TableHead>{t('marketing.links.made')}</TableHead>
-                <TableHead className="w-32">
+                <TableHead className="w-24">{t('marketing.col.status')}</TableHead>
+                <TableHead className="w-36 max-lg:hidden">{t('marketing.links.made')}</TableHead>
+                <TableHead className="w-40">
                   <span className="sr-only">{t('marketing.actions')}</span>
                 </TableHead>
               </TableRow>
@@ -54,15 +58,18 @@ export function TriggerLinks() {
                 .map((l) => (
                   <TableRow key={l.id} data-testid={`trigger-link-${l.name}`}>
                     <TableCell>{l.name}</TableCell>
-                    <TableCell className="text-text-muted">{urlOf(l)}</TableCell>
+                    <TableCell className="text-text-muted max-lg:hidden">{urlOf(l)}</TableCell>
                     <TableCell>
                       <Mono>{l.shortUrl}</Mono>
                     </TableCell>
                     <TableCell>
                       <StatusBadge status={l.status} />
                     </TableCell>
-                    <TableCell>{format.date(new Date(l.createdAt))}</TableCell>
+                    <TableCell className="max-lg:hidden">{format.date(new Date(l.createdAt))}</TableCell>
                     <TableCell className="text-end">
+                      <Button size="icon-sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(l.shortUrl).then(() => toast({ message: t('marketing.copied') }))} aria-label={t('marketing.links.copy')} title={t('marketing.links.copy')} data-testid="trigger-link-copy">
+                        <Icon icon={Copy} size="sm" />
+                      </Button>
                       <Button size="icon-sm" variant="ghost" onClick={() => setStats(l)} aria-label={t('marketing.links.stats')}>
                         <Icon icon={BarChart3} size="sm" />
                       </Button>
@@ -79,6 +86,7 @@ export function TriggerLinks() {
           </Table>
         )}
       </ReadState>
+      {list.pager}
       <LinkDialog link={editing} onClose={() => setEditing(null)} />
       <StatsDialog link={stats} onClose={() => setStats(null)} />
     </div>
@@ -91,24 +99,20 @@ function LinkDialog({ link, onClose }: { link: Link | 'new' | null; onClose: () 
   const zone = useZone();
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
-  const [expires, setExpires] = useState('');
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [fallback, setFallback] = useState('');
   const [made, setMade] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const zoneRef = useRef(zone);
-  zoneRef.current = zone;
   useEffect(() => {
     if (link === null) return;
-    const zone = zoneRef.current;
     setMade(null);
     setError(null);
     setName(link === 'new' ? '' : link.name);
     setUrl(link === 'new' ? '' : urlOf(link));
-    setExpires(link !== 'new' && link.expiresAt ? toZonedInput(link.expiresAt, zone) : '');
+    setExpiresAt(link === 'new' ? null : link.expiresAt);
     setFallback(link === 'new' ? '' : (link.fallbackUrl ?? ''));
   }, [link]);
   const save = async () => {
-    const expiresAt = expires ? fromZonedInput(expires, zone) : null;
     const onError = (e: { message: string }) => {
       setError(e.message);
       return true;
@@ -143,11 +147,11 @@ function LinkDialog({ link, onClose }: { link: Link | 'new' | null; onClose: () 
             <Input id="link-name" value={name} onChange={(e) => setName(e.target.value)} data-testid="trigger-link-name" />
           </FieldRow>
           <FieldRow label={t('marketing.links.url')} htmlFor="link-url">
-            <Input id="link-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('marketing.post.linkPlaceholder')} data-testid="trigger-link-url" />
+            <LinkField id="link-url" label={t('marketing.links.url')} value={url} onChange={setUrl} placeholder={t('marketing.post.linkPlaceholder')} testId="trigger-link-url" />
           </FieldRow>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FieldRow label={t('marketing.links.expires', { zone })} htmlFor="link-expires">
-              <Input id="link-expires" type="datetime-local" value={expires} onChange={(e) => setExpires(e.target.value)} />
+            <FieldRow label={t('marketing.links.expires')} htmlFor="link-expires">
+              <DateTimeInput id="link-expires" zone={zone} value={expiresAt} onChange={setExpiresAt} />
             </FieldRow>
             <FieldRow label={t('marketing.links.fallback')} htmlFor="link-fallback">
               <Input id="link-fallback" type="url" value={fallback} onChange={(e) => setFallback(e.target.value)} />

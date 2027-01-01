@@ -248,7 +248,7 @@ pub async fn switch_use(db: &Db, account_id: &str, sub_account_id: &str, busines
     let from_id = business_id_of(db, account_id, sub_account_id).await?;
     let carried = if from_id == business_id { Vec::new() } else { entries_to_carry(db, account_id, sub_account_id, &from_id, business_id).await? };
     let version = set_use(db, account_id, sub_account_id, business_id).await?;
-    append_copies(db, account_id, business_id, &carried).await?;
+    append_copies(db, account_id, sub_account_id, business_id, &carried).await?;
     Ok(version)
 }
 

@@ -13,11 +13,12 @@ use madops_base::params;
 use madops_base::seams::declared::twilio::CarrierMedia;
 use madops_base::seams::engine::{LookupOptions, LookupResult, SendOptions, SendProvider, SendRequest, SendResult, WriteFailure, failed_after_write};
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Twilio;
 use crate::client::{Call, TwilioError};
 use crate::paths::{ASKED_AGAIN, MEDIA_PATH, TEXT_STATUS_PATH};
+use crate::store::SENDS_KEPT_DAYS;
 
 pub static E164: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+[1-9][0-9]{6,14}$").unwrap());
 pub static SENDER_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^sender-name:[0-9a-f-]{36}$").unwrap());
@@ -27,7 +28,7 @@ fn outcome(error: TwilioError) -> SendResult {
     if error.not_written {
         return SendResult::NotWritten;
     }
-    if error.status == 429 || matches!(error.code.as_deref(), Some("20429" | "14107" | "30022")) {
+    if error.status == 429 || matches!(error.code.as_deref(), Some("20429" | "14107" | "21611" | "30022")) {
         return SendResult::Throttled {
             retry_after_seconds: error.retry_after_seconds,
         };
@@ -47,9 +48,9 @@ fn outcome(error: TwilioError) -> SendResult {
 }
 
 impl Twilio {
-    async fn sent(&self, reference: &str, sid: &str) {
+    pub(crate) async fn sent(&self, reference: &str, account: &str, sid: &str) {
         let _ = self
-            .execute("UPDATE twilio.sends SET provider_id = $2 WHERE ref = $1", params![reference, sid])
+            .execute("UPDATE twilio.sends SET provider_id = $3 WHERE ref = $1 AND account_sid = $2", params![reference, account, sid])
             .await;
     }
 
@@ -127,7 +128,8 @@ impl SendProvider for Twilio {
         )
         .await?;
         self.sweep().await?;
-        let query = named_ref.map(|r| format!("?sender={}", encode_uri_component(r))).unwrap_or_default();
+        let sender = named_ref.map(|r| format!("&sender={}", encode_uri_component(r))).unwrap_or_default();
+        let query = format!("?ref={}{sender}", encode_uri_component(&request.reference));
         let mut call = Call::new("POST", format!("/2010-04-01/Accounts/{account}/Messages.json"))
             .form(json!({
                 "MessagingServiceSid":named.map(|n|n.service_sid),
@@ -146,16 +148,19 @@ impl SendProvider for Twilio {
         let Some(sid) = answer["sid"].as_str().filter(|s| !s.is_empty()) else {
             return Ok(SendResult::Uncertain);
         };
-        self.sent(&request.reference, sid).await;
+        self.sent(&request.reference, &account, sid).await;
         Ok(SendResult::Sent {
             provider_id: Some(sid.to_owned()),
             recipient: None,
         })
     }
 
-    async fn lookup(&self, reference: &str, _options: Option<&LookupOptions>) -> Result<LookupResult, Error> {
+    async fn lookup(&self, reference: &str, options: Option<&LookupOptions>) -> Result<LookupResult, Error> {
         let rows = self.query("SELECT * FROM twilio.sends WHERE ref = $1", params![reference]).await?;
-        let Some(row) = rows.first() else { return Ok(LookupResult::Bool(false)) };
+        let Some(row) = rows.first() else {
+            let forgotten = options.is_some_and(|o| self.platform.now() - o.attempt_at > i64::from(SENDS_KEPT_DAYS - 1) * 86_400_000);
+            return Ok(if forgotten { LookupResult::Unknown } else { LookupResult::Bool(false) });
+        };
         if let Some(sid) = row.str("provider_id") {
             return Ok(LookupResult::ProviderId(sid));
         }
@@ -169,10 +174,11 @@ impl SendProvider for Twilio {
         let Some(messages) = page["messages"].as_array() else {
             return Ok(LookupResult::Unknown);
         };
-        let mut unknown = page.get("next_page_uri").map_or(messages.len() >= PAGE_SIZE, |next| !next.is_null());
-        let mut same = Vec::new();
+        let made = |message: &Value| message["date_created"].as_str().and_then(date_parse);
+        let mut unknown = !page["next_page_uri"].is_null() && !messages.iter().filter_map(made).any(|at| at < recorded - 6_000);
+        let mut near = Vec::new();
         for message in messages {
-            let Some(at) = message["date_created"].as_str().and_then(date_parse) else {
+            let Some(at) = made(message) else {
                 unknown = true;
                 continue;
             };
@@ -183,19 +189,17 @@ impl SendProvider for Twilio {
                 unknown = true;
                 continue;
             };
-            if sha256_hex(body) == hash {
-                same.push((sid, at));
-            }
+            near.push((sid, sha256_hex(body) == hash && at >= recorded.div_euclid(1000) * 1000));
         }
-        let Ok(others) = self.other_sends(same.iter().map(|(sid, _)| *sid).collect(), reference).await else {
+        let Ok(others) = self.other_sends(near.iter().map(|(sid, _)| *sid).collect(), reference).await else {
             return Ok(LookupResult::Null);
         };
-        for (sid, at) in same {
+        for (sid, this) in near {
             if others.contains(sid) {
                 continue;
             }
-            if at >= recorded.div_euclid(1000) * 1000 {
-                self.sent(reference, sid).await;
+            if this {
+                self.sent(reference, &row.string("account_sid"), sid).await;
                 return Ok(LookupResult::ProviderId(sid.to_owned()));
             }
             unknown = true;

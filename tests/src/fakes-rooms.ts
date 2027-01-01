@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import type { ModelMessage, ModelPort, ModelReply } from './fakes-ai.ts';
 import type { WebhookRequest, WebhookSender } from './fakes-channels.ts';
 
 export const ROOMS_PROVIDER = 'livekit';
@@ -58,12 +59,35 @@ export interface FakeRooms {
   said(room: string): string[];
   join(token: string): Promise<{ room: string; identity: string; result: RoomEventResult }>;
   speak(room: string, words: string, identity?: string): Promise<RoomEventResult>;
-  silence(room: string, seconds: number, identity?: string): Promise<RoomEventResult>;
+  silence(room: string, seconds: number): Promise<RoomEventResult>;
   accept(room: string, identity: string): Promise<RoomEventResult>;
   leave(room: string, identity: string): Promise<RoomEventResult>;
   readonly undelivered: { what: string; error: string }[];
   unreachable(on: boolean): void;
+  workerless(on: boolean): void;
   reset(): void;
+}
+
+interface CallSession {
+  instructions: string;
+  opening: string;
+  engine?: string;
+  tools: { name: string; description: string; parameters: Record<string, unknown> }[];
+  silence?: { seconds: number; prompt: string };
+}
+
+interface CallWorker {
+  session: CallSession;
+  heard: ModelMessage[];
+  quietSeconds: number;
+  prompted: boolean;
+}
+
+export interface LiveModel {
+  id: string;
+  name: string;
+  levels: string[];
+  vertex: boolean;
 }
 
 export interface RoomsPort {
@@ -77,7 +101,7 @@ export interface RoomsPort {
   remove(room: string, identity: string): Promise<void>;
   recording(room: string, on: boolean): Promise<void>;
   close(room: string): Promise<void>;
-  enginesOff(): Promise<{ engine: string; reason: string }[]>;
+  engines(): Promise<{ off: { engine: string; reason: string }[]; live: LiveModel[] }>;
 }
 
 export interface RoomsCarrierHooks {
@@ -87,16 +111,19 @@ export interface RoomsCarrierHooks {
 
 const hex = (secret: string, text: string) => createHmac('sha256', secret).update(text, 'utf8').digest('hex');
 
-export function createFakeRooms(sender: () => WebhookSender | null, carrier: () => RoomsCarrierHooks): { rooms: FakeRooms; provider: RoomsPort; bridge(input: { carrierCallId: string; sip: string; from: string; to: string; channel: string; direction: 'inbound' | 'outbound' }): void; hungUp(carrierCallId: string): void } {
+export function createFakeRooms(sender: () => WebhookSender | null, carrier: () => RoomsCarrierHooks, model: () => ModelPort, now: () => number): { rooms: FakeRooms; provider: RoomsPort; bridge(input: { carrierCallId: string; sip: string; from: string; to: string; channel: string; direction: 'inbound' | 'outbound' }): void; hungUp(carrierCallId: string): void } {
   const project = `p_${randomBytes(6).toString('hex')}`;
   const secret = randomBytes(24).toString('hex');
   const rooms: FakeRoom[] = [];
   const opened = new Map<string, number>();
   const tokens = new Map<string, RoomGrant>();
   const grants: RoomGrant[] = [];
-  const waiting = new Map<string, number>();
+  const starting = new Map<string, Promise<RoomEventResult>>();
+  const workers = new Map<string, CallWorker>();
+  const turns = new Map<string, Promise<unknown>>();
   const undelivered: { what: string; error: string }[] = [];
   let down = false;
+  let noWorker = false;
   const refused = (): Promise<never> => Promise.reject(new Error('connect ECONNREFUSED: the room service is unreachable'));
 
   const find = (name: string): FakeRoom => {
@@ -106,8 +133,11 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
   };
   const open = (name: string, metadata: Record<string, string> = {}): FakeRoom => {
     const known = rooms.find((r) => r.name === name && !r.closed);
-    if (known) return known;
-    const room: FakeRoom = { name, metadata, participants: [], transcript: [], recording: false, closed: false, sip: null, latenciesMs: [] };
+    if (known) {
+      Object.assign(known.metadata, metadata);
+      return known;
+    }
+    const room: FakeRoom = { name, metadata: { ...metadata }, participants: [], transcript: [], recording: false, closed: false, sip: null, latenciesMs: [] };
     rooms.push(room);
     opened.set(name, performance.now());
     return room;
@@ -122,8 +152,8 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
     const body = JSON.stringify({ provider: ROOMS_PROVIDER, connection: project, payload, signature: hex(secret, payload) });
     return send(ROOMS_PROVIDER, (): WebhookRequest => ({ body, headers: { 'content-type': 'application/json' } }));
   }
-  const later = (what: string, data: Record<string, unknown>) => {
-    void post(data).then(
+  const later = (what: string, sent: Promise<RoomEventResult>) => {
+    void sent.then(
       (result) => {
         if (result.status >= 300) undelivered.push({ what, error: `HTTP ${result.status}: ${result.body ?? ''}` });
       },
@@ -137,6 +167,96 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
     else room.participants.push(participant);
   };
 
+  const TAKEN: RoomEventResult = { status: 200 };
+  const answered = (result: RoomEventResult): Record<string, unknown> => {
+    if (result.status >= 300) return {};
+    const body = JSON.parse(result.body ?? '{}') as Record<string, unknown> & { data?: Record<string, unknown> };
+    return body.data ?? body;
+  };
+  const at = () => new Date(now()).toISOString();
+  const timeline = (room: FakeRoom, line: Record<string, unknown>) => post({ event: 'timeline', room: room.name, line: { at: at(), ...line } });
+
+  async function says(room: FakeRoom, worker: CallWorker, words: string): Promise<RoomEventResult> {
+    if (room.closed) return TAKEN;
+    worker.heard.push({ role: 'assistant', content: words });
+    const kept = await post({ event: 'said', room: room.name, from: 'agent', text: words, at: at() });
+    room.transcript.push({ ms: sinceOpen(room), identity: 'agent', words });
+    return kept;
+  }
+
+  async function takeCall(room: FakeRoom): Promise<RoomEventResult> {
+    let setup = await post({ event: 'setup', room: room.name, resume: false });
+    for (let tries = 0; setup.status === 404 && tries < 20; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      setup = await post({ event: 'setup', room: room.name, resume: false });
+    }
+    const session = answered(setup)['session'] as CallSession | null | undefined;
+    if (!session) return setup;
+    const worker: CallWorker = { session, heard: [], quietSeconds: 0, prompted: false };
+    workers.set(room.name, worker);
+    join(room, { identity: 'agent', kind: 'agent', state: 'joined', carrierCallId: null, phone: null, userId: null });
+    const live = await post({ event: 'live', room: room.name });
+    return live.status >= 300 ? live : says(room, worker, session.opening);
+  }
+
+  const callerJoined = (room: FakeRoom): Promise<RoomEventResult> => {
+    if (noWorker || room.metadata['agentId'] === undefined) return Promise.resolve(TAKEN);
+    const known = starting.get(room.name);
+    if (known) return known;
+    const started = takeCall(room);
+    starting.set(room.name, started);
+    turns.set(room.name, started.catch(() => undefined));
+    return started;
+  };
+  const callerLeft = async (room: FakeRoom, p: RoomParticipant): Promise<RoomEventResult> => {
+    await starting.get(room.name)?.catch(() => undefined);
+    return workers.has(room.name) ? post({ event: 'participant-left', room: room.name, identity: p.identity, kind: p.kind }) : TAKEN;
+  };
+
+  const inTurn = (room: FakeRoom, work: (worker: CallWorker) => Promise<RoomEventResult>): Promise<RoomEventResult> => {
+    const turn = (turns.get(room.name) ?? Promise.resolve()).then(() => {
+      const worker = workers.get(room.name);
+      return worker && !room.closed ? work(worker) : TAKEN;
+    });
+    turns.set(room.name, turn.catch(() => undefined));
+    return turn;
+  };
+
+  async function runTool(room: FakeRoom, name: string, input: unknown): Promise<Record<string, unknown>> {
+    const started = performance.now();
+    const answer = await post({ event: 'tool', room: room.name, name, input });
+    const result = (answered(answer)['result'] ?? { outcome: 'refused', error: `HTTP ${answer.status} ${answer.body ?? ''}` }) as Record<string, unknown>;
+    await timeline(room, { kind: 'tool', tool: name, ms: Math.round(performance.now() - started), outcome: result['outcome'] ?? null, ...(typeof result['error'] === 'string' ? { error: result['error'] } : {}) });
+    return result;
+  }
+
+  async function answers(room: FakeRoom, worker: CallWorker, asked: number): Promise<RoomEventResult> {
+    const { instructions, engine, tools } = worker.session;
+    for (;;) {
+      let reply: ModelReply;
+      try {
+        reply = await model().generate({
+          requestId: `call-${randomUUID()}`,
+          model: engine ?? 'pipeline',
+          region: 'global',
+          subAccountId: room.name.split('.')[0] ?? room.name,
+          messages: [{ role: 'system', content: instructions }, ...worker.heard],
+          tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
+        });
+      } catch (error) {
+        return timeline(room, { kind: 'error', error: (error instanceof Error ? error.message : String(error)).slice(0, 500) });
+      }
+      if (reply.kind === 'text') {
+        room.latenciesMs.push(Math.round(performance.now() - asked));
+        return says(room, worker, reply.text);
+      }
+      if (reply.kind !== 'tool-calls') throw new Error(`the model answered a call with ${reply.kind}`);
+      worker.heard.push({ role: 'assistant', content: JSON.stringify({ toolCalls: reply.calls }) });
+      for (const { id, tool, input } of reply.calls) worker.heard.push({ role: 'tool', content: JSON.stringify({ id, tool, ...(await runTool(room, tool, input)) }) });
+      if (room.closed) return TAKEN;
+    }
+  }
+
   const rooms_: FakeRooms = {
     rooms,
     grants,
@@ -149,7 +269,7 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
       if (!held) throw new Error('the fake rooms gave no such token');
       const room = find(held.room);
       join(room, { identity: held.identity, kind: 'web', state: 'joined', carrierCallId: null, phone: null, userId: null });
-      const result = await post({ event: 'participant-joined', room: room.name, identity: held.identity, kind: 'web' });
+      const result = held.access === 'watch' ? TAKEN : await callerJoined(room);
       return { room: room.name, identity: held.identity, result };
     },
     async speak(name, words, identity) {
@@ -157,38 +277,63 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
       const who = identity ?? caller(room)?.identity;
       if (!who) throw new Error(`nobody is on the call in room ${name}`);
       room.transcript.push({ ms: sinceOpen(room), identity: who, words });
-      waiting.set(name, performance.now());
-      return post({ event: 'speech', room: name, identity: who, words });
+      const asked = performance.now();
+      return inTurn(room, async (worker) => {
+        worker.quietSeconds = 0;
+        worker.prompted = false;
+        const heard = await post({ event: 'said', room: name, from: 'contact', text: words, at: at() });
+        if (heard.status >= 300) return heard;
+        worker.heard.push({ role: 'user', content: words });
+        return answers(room, worker, asked);
+      });
     },
-    async silence(name, seconds, identity) {
+    async silence(name, seconds) {
       const room = find(name);
-      const who = identity ?? caller(room)?.identity ?? null;
-      return post({ event: 'silence', room: name, identity: who, seconds });
+      return inTurn(room, async (worker) => {
+        const quiet = worker.session.silence;
+        worker.quietSeconds += seconds;
+        if (!quiet || worker.quietSeconds < quiet.seconds * (worker.prompted ? 2 : 1)) return TAKEN;
+        const ms = worker.quietSeconds * 1000;
+        worker.quietSeconds = 0;
+        await timeline(room, { kind: 'tool', tool: 'silence', ms, outcome: worker.prompted ? 'goodbye' : 'prompted' });
+        if (!worker.prompted) {
+          worker.prompted = true;
+          return says(room, worker, quiet.prompt);
+        }
+        await provider.close(name);
+        return TAKEN;
+      });
     },
-    async accept(name, identity) {
+    accept(name, identity) {
       const room = find(name);
       const p = room.participants.find((x) => x.identity === identity);
       if (!p || p.state !== 'ringing') throw new Error(`${identity} is not ringing in room ${name}`);
       p.state = 'joined';
-      return post({ event: 'participant-joined', room: name, identity, kind: p.kind, ...(p.userId ? { userId: p.userId } : {}) });
+      return Promise.resolve(TAKEN);
     },
     async leave(name, identity) {
       const room = find(name);
       const p = room.participants.find((x) => x.identity === identity);
       if (p) p.state = 'left';
       if (p?.carrierCallId) await carrier().end(p.carrierCallId);
-      return post({ event: 'participant-left', room: name, identity });
+      return p ? callerLeft(room, p) : TAKEN;
     },
     undelivered,
     unreachable(on) {
       down = on;
     },
+    workerless(on) {
+      noWorker = on;
+    },
     reset() {
       down = false;
+      noWorker = false;
       rooms.length = 0;
       tokens.clear();
       grants.length = 0;
-      waiting.clear();
+      starting.clear();
+      workers.clear();
+      turns.clear();
       opened.clear();
       undelivered.length = 0;
     },
@@ -216,13 +361,7 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
     say(name, words) {
       const room = find(name);
       if (room.closed) return Promise.reject(new Error(`room ${name} has ended`));
-      if (!room.participants.some((p) => p.kind === 'agent')) room.participants.push({ identity: 'agent', kind: 'agent', state: 'joined', carrierCallId: null, phone: null, userId: null });
       room.transcript.push({ ms: sinceOpen(room), identity: 'agent', words });
-      const started = waiting.get(name);
-      if (started !== undefined) {
-        room.latenciesMs.push(Math.round(performance.now() - started));
-        waiting.delete(name);
-      }
       return Promise.resolve();
     },
     async invite(name, who) {
@@ -259,10 +398,16 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
         p.state = 'left';
         if (p.carrierCallId) await carrier().end(p.carrierCallId);
       }
-      later(`room-finished ${name}`, { event: 'room-finished', room: name });
+      if (workers.has(name)) later(`room-finished ${name}`, post({ event: 'room-finished', room: name }));
     },
-    enginesOff() {
-      return Promise.resolve([{ engine: 'gpt-live', reason: 'Needs LiveKit Inference, which this voice server does not have.' }]);
+    engines() {
+      return Promise.resolve({
+        off: [{ engine: 'gpt-live', reason: 'Needs LiveKit Inference, which this voice server does not have.' }],
+        live: [
+          { id: 'gemini-live-1', name: 'Gemini Live 1', levels: ['minimal', 'low', 'medium', 'high'], vertex: false },
+          { id: 'gemini-3.8-live-extended-thinking', name: 'Gemini 3.8 Live Extended Thinking', levels: [], vertex: false },
+        ],
+      });
     },
   };
 
@@ -279,14 +424,14 @@ export function createFakeRooms(sender: () => WebhookSender | null, carrier: () 
       const phone = input.direction === 'inbound' ? input.from : input.to;
       const identity = `phone:${phone}`;
       join(room, { identity, kind: 'phone', state: 'joined', carrierCallId: input.carrierCallId, phone, userId: null });
-      later(`participant-joined ${identity} in ${name}`, { event: 'participant-joined', room: name, identity, kind: 'phone', carrierCallId: input.carrierCallId, from: input.from, to: input.to, channel: input.channel, direction: input.direction });
+      later(`the agent taking ${identity} in ${name}`, callerJoined(room));
     },
     hungUp(carrierCallId) {
       for (const room of rooms) {
         const p = room.participants.find((x) => x.carrierCallId === carrierCallId && x.state !== 'left');
         if (!p) continue;
         p.state = 'left';
-        later(`participant-left ${p.identity} in ${room.name}`, { event: 'participant-left', room: room.name, identity: p.identity });
+        later(`participant-left ${p.identity} in ${room.name}`, callerLeft(room, p));
       }
     },
   };

@@ -15,6 +15,7 @@ use madops_base::record::{
     record_tool, rows, state_of, take_records, text,
 };
 use madops_base::seams::engine::{DueEvent, due_event, take_due};
+use madops_base::shared::wall_clock::offset_at;
 use madops_base::shared::{RecurrenceBeside, parse_recurrence};
 use madops_base::tenant::PrincipalKind;
 use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, handler};
@@ -30,10 +31,11 @@ use crate::objects::{
     ObjectRow, SERIES, STATUS, insert_object, live_object, load_object, load_objects, log_object,
     save_object, state_of_object,
 };
+use madops_base::shared::wall_clock::time_zone;
 use crate::schemas::{local_date, recurrence, series, status_list as status_list_schema};
 use crate::statuses::{materialize_defaults, status_list, status_out};
 use crate::store::{
-    TASK, TASK_SPEC, VisibleOptions, load_typed, pick, save_record, strs, visible_project,
+    TASK, TASK_SPEC, VisibleOptions, load_typed, opt, pick, save_record, strs, visible_project,
     visible_task,
 };
 use crate::task::{
@@ -367,8 +369,14 @@ async fn series_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .into());
     };
-    let rule = input.get("recurrence").cloned().unwrap_or(Value::Null);
+    let mut rule = input.get("recurrence").cloned().unwrap_or(Value::Null);
     check_rule(&rule, "recurrence")?;
+    if rule.get("startsAt").is_none()
+        && let Some(due) = from.as_ref().and_then(|f| opt(f, "dueAt")).and_then(|d| date_parse(&d))
+        && let Some(zone) = rule.get("timeZone").and_then(Value::as_str)
+    {
+        rule["startsAt"] = json!(iso_ms(due + offset_at(due, zone))[11..16]);
+    }
     let ends_on = owned(&input, "endsOn");
     check_end(&rule, ends_on.as_deref())?;
     let assignee_ids = match strings_of(&input, "assigneeIds") {
@@ -419,6 +427,14 @@ async fn series_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let version = insert_object(db, &place, &SERIES, &id, &state).await?;
     log_object(&ctx, &SERIES, &id, None, (&state, version));
     keep_series(db, &id, next_at.as_deref(), ctx.now()).await?;
+    if let Some(task_id) = str_of(&input, "taskId") {
+        let options = VisibleOptions { lock: true, trash: false };
+        let task = visible_task(&ctx, &place, task_id, options).await?;
+        let mut linked = task.row.typed.clone();
+        linked.insert("seriesId".into(), json!(id));
+        let shared = state_of(&task.record.shared());
+        save_record(&ctx, db, &place, TASK, (&task.record, &task.row.typed), &linked, shared).await?;
+    }
     Ok(series_out(&id, &state))
 }
 
@@ -659,7 +675,7 @@ pub fn tools() -> Vec<Tool> {
     let create = record_tool(Tool {
         name: "tasks.recurrences.create",
         title: "Repeat a Task",
-        description: "Makes a Task repeat daily, on chosen weekdays, monthly or yearly (an RFC 5545 rule read in a named time zone), with an optional end date. Each occurrence is created at its time as its own Task with the same title, description, assignees and links. Give taskId to repeat an existing Task.",
+        description: "Makes a Task repeat daily, on chosen weekdays, monthly or yearly (an RFC 5545 rule read in a named time zone), with an optional end date. Each occurrence is created at its time as its own Task with the same title, description, assignees and links. Give taskId to repeat an existing Task, at the time of day it is due unless startsAt names another.",
         input: z::object([
             ("taskId", ID.clone().optional()),
             ("title", z::string().trim().min(1).max(500).optional()),
@@ -667,11 +683,11 @@ pub fn tools() -> Vec<Tool> {
             ("assigneeIds", z::array(ID.clone()).max(50).optional()),
             ("recordIds", z::array(ID.clone()).max(100).optional()),
             ("projectId", ID.clone().optional()),
-            ("recurrence", recurrence()),
+            ("recurrence", recurrence(time_zone())),
             ("endsOn", local_date().optional()),
         ]),
         output: series(),
-        tables: vec!["task_series"],
+        tables: vec!["records", "tasks", "task_series"],
         action_class: ActionClass::Reversible,
         permission: permission(RoleAction::Create),
         examples: vec![
@@ -689,7 +705,7 @@ pub fn tools() -> Vec<Tool> {
             ("title", z::string().trim().min(1).max(500).optional()),
             ("description", z::string().max(100_000).optional()),
             ("assigneeIds", z::array(ID.clone()).max(50).optional()),
-            ("recurrence", recurrence().optional()),
+            ("recurrence", recurrence(time_zone()).optional()),
             ("endsOn", local_date().nullable().optional()),
             ("active", z::boolean().optional()),
         ]),

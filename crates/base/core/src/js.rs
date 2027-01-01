@@ -14,7 +14,15 @@ pub fn truthy(value: &Value) -> bool {
     }
 }
 
+pub fn truthy_at(value: Option<&Value>) -> bool {
+    value.is_some_and(truthy)
+}
+
 pub fn date_parse(text: &str) -> Option<i64> {
+    date_read(text).map(|(at, _)| at)
+}
+
+pub fn date_read(text: &str) -> Option<(i64, bool)> {
     let out = date::parse(text)?;
     let day = date::make_day(out.year, out.month, out.day)?;
     let time = date::make_time(out.hour, out.minute, out.second, out.millisecond);
@@ -25,7 +33,7 @@ pub fn date_parse(text: &str) -> Option<i64> {
     if !at.is_finite() || at.abs() > date::MAX_TIME_MS {
         return None;
     }
-    Some(at.trunc() as i64)
+    Some((at.trunc() as i64, out.utc_offset.is_some()))
 }
 
 mod date {
@@ -809,7 +817,6 @@ pub fn node_base64(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let mut bits = 0u16;
     let mut available = 0;
-    // Node reads the low byte of each UTF-16 code unit.
     for byte in text.encode_utf16().map(|unit| unit as u8) {
         let value = match byte {
             b'A'..=b'Z' => byte - b'A',

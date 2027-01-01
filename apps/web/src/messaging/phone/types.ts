@@ -2,14 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import type { ToolOutput } from '../../api/tools.generated.ts';
+import type { Translate } from '../../i18n/translator.ts';
 
 export type CallStatus = 'blocked' | 'queued' | 'ringing' | 'in-progress' | 'completed' | 'missed' | 'voicemail' | 'forwarded' | 'rejected' | 'failed' | 'busy';
+
+export type NoticeWords = NonNullable<ToolOutput<'phone-numbers.update'>['recording']['noticeWords']>;
 
 export interface Call {
   id: string;
   conversationId: string | null;
   contactId: string | null;
+  contactName?: string | null;
   channel: 'call' | 'whatsapp';
   channelAccountId: string | null;
   direction: 'inbound' | 'outbound';
@@ -17,6 +22,7 @@ export interface Call {
   to: string;
   callerId: string;
   status: CallStatus;
+  result: ToolOutput<'calls.list'>['calls'][number]['result'];
   statusDetail: string | null;
   blockedReason: string | null;
   userId: string | null;
@@ -33,16 +39,12 @@ export interface Call {
   outcomeId: string | null;
   outcome: string | null;
   notes: string | null;
-  legs: { to: string; userId: string | null; state: string; kind: string }[];
+  legs: { to: string; userId: string | null; state: string; kind: string; muted?: boolean }[];
   recording: { state: 'off' | 'recording' | 'stopped' | 'expired' | 'not-consented' | 'failed'; noticePlayed: boolean; unavailable?: true };
   transcription: { state: 'off' | 'pending' | 'ready' | 'stopped' | 'skipped'; reason: string | null };
   byAiAgent: boolean;
+  aiAgentName: string | null;
   noVoicemail?: true;
-}
-
-export interface CallPage {
-  calls: Call[];
-  cursor: string | null;
 }
 
 export interface Address {
@@ -69,8 +71,10 @@ export interface PhoneNumber {
   monthlyPrice: { amountMicros: number; currency: string } | null;
   emergencyAddress: { address: Address; status: EmergencyAddressStatus; rejectionReason: string | null } | null;
   canCall: boolean;
-  forwarding: { to: string; when: 'unanswered' | 'always'; afterSeconds?: number | null } | null;
-  recording: { record: boolean; transcribe: boolean; notice: boolean };
+  routing: ToolOutput<'phone-numbers.list'>['numbers'][number]['routing'];
+  channel: 'call' | 'whatsapp';
+  cannotText: ToolOutput<'phone-numbers.list'>['numbers'][number]['cannotText'];
+  recording: { record: boolean; transcribe: boolean; noticeWords: NoticeWords | null };
   campaignId: string | null;
   displayName: { name: string; status: 'draft' | 'pending' | 'approved' | 'rejected' } | null;
   userIds: string[];
@@ -92,6 +96,13 @@ export function numberLabel(name: string, number: string, named: (name: string) 
   return own === null ? number : named(own);
 }
 
+export function accountLabel(account: { name: string; displayName?: string | null; address?: string | null }): string {
+  const name = account.displayName ?? account.name;
+  if (!account.address) return name;
+  const address = displayPhone(account.address);
+  return numberLabel(name, address, (own) => `${own} (${address})`);
+}
+
 export interface OfferedNumber {
   number: string;
   country: string;
@@ -102,8 +113,20 @@ export interface OfferedNumber {
   monthlyPrice: { amountMicros: number; currency: string } | null;
 }
 
-export function isLive(call: Call): boolean {
-  return call.endedAt === null && (call.status === 'queued' || call.status === 'ringing' || call.status === 'in-progress');
+const legOf = (call: Call, me: string | undefined) => call.legs.findLast((leg) => leg.userId !== null && leg.userId === me);
+
+export function leftBy(call: Call, me: string | undefined): boolean {
+  const own = call.legs.filter((leg) => leg.userId !== null && leg.userId === me).map((leg) => leg.state);
+  return !own.includes('connected') && ['ended', 'cancelled', 'no-answer'].includes(own.at(-1) ?? '');
+}
+
+export function mutedFor(call: Call, me: string | undefined): boolean {
+  const own = legOf(call, me);
+  return own && call.legs.some((leg) => leg.muted !== undefined) ? own.muted === true : call.muted;
+}
+
+export function isLive(call: Call, me: string | undefined): boolean {
+  return call.endedAt === null && !leftBy(call, me) && (call.status === 'queued' || call.status === 'ringing' || call.status === 'in-progress');
 }
 
 export function clock(seconds: number): string {
@@ -114,6 +137,16 @@ export function clock(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
 }
 
+export const isMissed = (call: { direction: string; result: string }) => call.direction === 'inbound' && !['answered', 'completed', 'forwarded', 'ringing', 'queued'].includes(call.result);
+
+export const resultOf = (call: { direction: string; result: string }) => (call.result === 'missed' && call.direction === 'outbound' ? 'no-answer' : call.result);
+
+export const shownStatus = (call: Call) => (call.result === 'missed' ? resultOf(call) : call.status);
+
 export const otherParty = (call: Call) => (call.direction === 'inbound' ? call.from : call.to);
+
+export const isAnonymous = (call: Call) => otherParty(call) === 'anonymous';
+
+export const shownParty = (call: Call, t: Translate) => (isAnonymous(call) ? t('phone.log.anonymous') : displayPhone(otherParty(call)));
 
 export const CALL_READS = ['calls.list', 'conversations.messages.list', 'conversations.list'] as const;

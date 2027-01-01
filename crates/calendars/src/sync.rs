@@ -7,22 +7,29 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use madops_base::Platform;
-use madops_base::db::{Database, Db, Param, Row};
+use madops_base::context::BusinessEventInput;
+use madops_base::db::{Database, Db, Param, Row, TxOptions};
 use madops_base::error::Error;
-use madops_base::ids::new_id;
 use madops_base::js::date_parse;
 use madops_base::json::iso_ms;
-use madops_base::seams::calendar_providers::{Again, BookedMeeting, MeetingBooking, MovedMeeting, Notice, OurEvent, OutsideError, OutsideEvent, OutsideKind, OutsideMethod, OutsideProvider, OutsideProviders, Pushed, CopyChange};
+use madops_base::outbox::{ActionInput, AppendOptions, append_action};
+use madops_base::record::country::{place_zone, user_time_zones};
+use madops_base::record::{Place as RecordPlace, derived_id, json_object};
+use madops_base::seams::calendar_providers::{Again, BookedMeeting, MeetingBooking, MovedMeeting, Notice, OurEvent, OutsideError, OutsideEvent, OutsideKind, OutsideMethod, OutsideProvider, OutsideProviders, Pushed, CopyChange, broken_calendar_words, outside_provider_title};
 use madops_base::seams::Seams;
 use madops_base::seams::declared::brands::require_brands;
 use madops_base::seams::networks::{SignIn, SignInOptions, TroubleKind, create_sign_in};
 use madops_base::seams::relay::{RelayError, refusal_passes, refusal_stands};
 use madops_base::shared::js::trim;
+use madops_base::shared::wall_clock::{is_time_zone, local_date, start_of_day, try_instant_at};
+use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
+use madops_base::tool::ActionClass;
 use serde_json::{Map, Value, json};
 
-use crate::availability::{OccurrenceRead, OccurrenceSource, SeriesException, SeriesRule, occurrences_between, occurrences_read};
+use crate::availability::{OccurrenceRead, OccurrenceSource, SeriesException, SeriesRule, hours_of, occurrences_between, occurrences_read};
 use crate::store::kinds;
 use crate::time::{day_words, local_of};
+use crate::tools::confirmations::{link_made, resume_confirmations};
 use crate::tools::elsewhere::sha256_hex;
 
 pub const PARKED: &str = "infinity";
@@ -134,12 +141,16 @@ fn passing(error: &OutsideError) -> bool {
     name_of(error).as_deref() == Some("Unreached") || matches!(kind.as_deref(), Some("throttled" | "unavailable")) || relay_waits(error)
 }
 
+fn sign_in_refused(error: &OutsideError) -> bool {
+    kind_of(error).as_deref() == Some(TroubleKind::Revoked.as_str())
+}
+
 pub fn failure_of(error: &OutsideError) -> Failure {
     if passing(error) {
         return Failure::Later;
     }
     let kind = kind_of(error);
-    if kind.as_deref() == Some(TroubleKind::Revoked.as_str()) || stands(error) {
+    if sign_in_refused(error) || stands(error) {
         return Failure::Broken;
     }
     match kind.as_deref() {
@@ -240,6 +251,55 @@ async fn sys_count(database: &Database, sql: String, params: Vec<Param>) -> Resu
     database.system(|db| async move { Ok(db.execute(&sql, &params).await?) }).await
 }
 
+const LINK_FROM: &str = "b.location->>'kind' = 'video' AND b.location->>'videoUrl' IS NULL AND b.status <> 'cancelled'
+       AND c.sub_account_id = b.sub_account_id AND c.account_id = b.account_id AND c.kind = 'calendar-connection' AND c.deleted_at IS NULL AND c.data->>'kind' = 'video'
+       AND c.data->>'userId' = b.user_ids[1]::text AND coalesce(b.location->>'provider', c.data->>'provider') = c.data->>'provider'";
+
+pub async fn link_coming(db: &Db, place: &RecordPlace, booking_id: &str) -> Result<bool, Error> {
+    let found = db
+        .query(
+            &format!(
+                "SELECT 1 FROM bookings b, calendar_objects c WHERE b.sub_account_id = $1 AND b.account_id = $2 AND b.id = $3 AND {LINK_FROM}
+       AND b.synced_at IS NULL AND c.data->>'status' = 'connected' AND b.outside_event_at->>('meeting:' || c.id) IS DISTINCT FROM 'failed' LIMIT 1 FOR SHARE OF b"
+            ),
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(booking_id)],
+        )
+        .await?;
+    Ok(!found.is_empty())
+}
+
+pub async fn without_link(db: &Db, place: &RecordPlace, user_id: &str, now: i64) -> Result<HashMap<String, Vec<Value>>, Error> {
+    let found = db
+        .query(
+            &format!(
+                "SELECT c.id AS connection, b.id, cal.data->>'name' AS calendar, b.start_at FROM bookings b JOIN calendar_objects cal ON cal.sub_account_id = b.sub_account_id AND cal.id = b.calendar_id, calendar_objects c
+       WHERE b.sub_account_id = $1 AND b.account_id = $2 AND b.user_ids[1] = $3::uuid AND {LINK_FROM} AND coalesce(b.series_end_at, b.end_at) > $4::timestamptz
+         AND (c.data->>'status' = 'broken' OR b.outside_event_at->>('meeting:' || c.id) = 'failed')
+         AND NOT EXISTS (SELECT 1 FROM records r WHERE r.sub_account_id = b.sub_account_id AND r.account_id = b.account_id AND r.kind = 'booking' AND r.id = b.id AND r.deleted_at IS NOT NULL)
+       ORDER BY b.start_at, b.id LIMIT 100"
+            ),
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(user_id), Param::from(iso_ms(now))],
+        )
+        .await?;
+    let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+    for row in &found {
+        out.entry(row.string("connection")).or_default().push(json!({ "bookingId": row.string("id"), "calendar": row.str("calendar").unwrap_or_default(), "start": iso_ms(row.ms("start_at").unwrap_or(0)) }));
+    }
+    Ok(out)
+}
+
+async fn stop_waiting(database: &Database, booking: Option<&(TenantContext, RecordPlace, String)>, made: bool) -> Result<(), Error> {
+    let Some((tenant, place, id)) = booking.cloned() else { return Ok(()) };
+    database
+        .with_tenant(&tenant, &TxOptions::default(), |db| async move {
+            if made {
+                link_made(&db, &place, &id).await?;
+            }
+            resume_confirmations(&db, &place, &[id]).await
+        })
+        .await
+}
+
 #[derive(Clone)]
 struct Conn {
     sub_account_id: String,
@@ -278,14 +338,41 @@ impl Conn {
     }
 }
 
-async fn mark_broken(database: &Database, sub_account_id: &str, id: &str) -> Result<(), Error> {
-    sys_count(
-        database,
-        r#"UPDATE calendar_objects SET data = data || '{"status": "broken"}'::jsonb, version = version + 1 WHERE sub_account_id = $1 AND id = $2"#.to_owned(),
-        vec![Param::from(sub_account_id), Param::from(id)],
-    )
-    .await?;
-    Ok(())
+async fn mark_broken(database: &Database, conn: &Conn, sign_in_refused: bool) -> Result<(), Error> {
+    let place = RecordPlace::new(conn.sub_account_id.clone(), conn.account_id.clone());
+    let (id, user) = (conn.id.clone(), conn.user_id().to_owned());
+    let told = sign_in_refused && conn.is_calendar();
+    let title = format!("{} needs to reconnect", outside_provider_title(conn.provider()));
+    let connection = conn.data.clone();
+    database
+        .system(|db| async move {
+            let marked = db
+                .execute(
+                    r#"UPDATE calendar_objects SET data = data || '{"status": "broken"}'::jsonb, version = version + 1 WHERE sub_account_id = $1 AND id = $2 AND data->>'status' = 'connected'"#,
+                    &[Param::from(place.sub_account_id.as_str()), Param::from(id.as_str())],
+                )
+                .await?;
+            if marked == 0 || !told {
+                return Ok(());
+            }
+            let zone = match user_time_zones(&db, &place.account_id, std::slice::from_ref(&user)).await?.remove(&user) {
+                Some(zone) => zone,
+                None => place_zone(&db, &place).await?,
+            };
+            let body = broken_calendar_words(&connection, &zone);
+            let data = json!({ "connectionId": id, "notify": { "userIds": [user], "title": title, "body": body, "recordId": id, "recordKind": "calendar-connection" } });
+            let tenant = TenantContext::new(place.account_id, Some(place.sub_account_id), Principal::new(PrincipalKind::System, "calendars.sync"), 1);
+            let action = ActionInput {
+                action: "calendars.connection.broken".into(),
+                action_class: Some(ActionClass::Irreversible),
+                events: vec![BusinessEventInput::new("calendars.connection.broken", json_object(&data))],
+                reason: Some(title),
+                ..ActionInput::default()
+            };
+            append_action(&db, &tenant, &action, &AppendOptions::default()).await?;
+            Ok(())
+        })
+        .await
 }
 
 #[derive(Clone, PartialEq)]
@@ -355,16 +442,15 @@ impl BookingAt {
     }
 }
 
-async fn users_bookings(database: &Database, conn: &Conn) -> Result<Vec<BookingAt>, Error> {
-    let found = sys(
-        database,
+async fn users_bookings(db: &Db, sub_account_id: &str, user_id: &str) -> Result<Vec<BookingAt>, Error> {
+    let found = db.query(
         "SELECT b.id, b.calendar_id, b.status, b.start_at, b.end_at, b.time_zone, b.recurrence, b.exceptions, b.user_ids, b.synced_at,
        b.outside_event_id, b.outside_event_ids, b.outside_event_at, b.outside_calendar, c.data->>'name' AS name
      FROM bookings b JOIN calendar_objects c ON c.sub_account_id = b.sub_account_id AND c.id = b.calendar_id
      WHERE b.sub_account_id = $1 AND $2 = ANY (b.user_ids) AND b.status <> 'cancelled' AND coalesce(b.series_end_at, b.end_at) > now() - interval '1 day'
-       AND NOT EXISTS (SELECT 1 FROM records r WHERE r.sub_account_id = b.sub_account_id AND r.account_id = b.account_id AND r.kind = 'booking' AND r.id = b.id AND r.deleted_at IS NOT NULL)"
-            .to_owned(),
-        vec![Param::from(conn.sub_account_id.as_str()), Param::from(conn.user_id())],
+       AND NOT EXISTS (SELECT 1 FROM records r WHERE r.sub_account_id = b.sub_account_id AND r.account_id = b.account_id AND r.kind = 'booking' AND r.id = b.id AND r.deleted_at IS NOT NULL)
+     ORDER BY b.start_at, b.id",
+        &[Param::from(sub_account_id), Param::from(user_id)],
     )
     .await?;
     Ok(found.iter().map(BookingAt::of).collect())
@@ -411,6 +497,25 @@ fn receiving_of(conns: &[Conn], providers: Option<&OutsideProviders>) -> Option<
         }
     }
     None
+}
+
+async fn zone_of(db: &Db, place: &RecordPlace, user_id: &str) -> Result<String, Error> {
+    let user = [user_id.to_owned()];
+    let hours = hours_of(db, place, &user, &[]).await?.users.remove(user_id);
+    if let Some(zone) = hours.map(|h| h.time_zone).filter(|zone| is_time_zone(zone)) {
+        return Ok(zone);
+    }
+    match user_time_zones(db, &place.account_id, &user).await?.remove(user_id) {
+        Some(zone) => Ok(zone),
+        None => place_zone(db, place).await,
+    }
+}
+
+fn moment(text: String, zone: &str) -> String {
+    let (day, time) = text.split_once('T').unwrap_or((&text, ""));
+    let Ok(day) = local_date(day) else { return text };
+    let at = if time.is_empty() { Ok(start_of_day(&day, zone)) } else { try_instant_at(&day, time, zone) };
+    at.map_or(text, iso_ms)
 }
 
 struct CopyChanged<'a> {
@@ -463,121 +568,72 @@ fn times_of(start: i64, end: i64) -> String {
     format!("{}/{}", iso_ms(start), iso_ms(end))
 }
 
-struct Found {
-    booking_id: String,
-    occurrence_date: Option<String>,
-    event_id: String,
-    message: String,
-    kind: Option<&'static str>,
-    at: Option<String>,
-    calendar: Option<String>,
-    when: Option<String>,
-}
-
 fn at_words(start: i64, zone: &str, single: bool) -> String {
     let time = local_of(start, zone).time;
     if single { format!("at {time}") } else { format!("on {} at {time}", day_words(start, zone, true)) }
 }
 
-async fn find_clashes(database: &Database, conn: &Conn, rows: &[BookingAt], busy: &[OutsideEvent], changed: &[CopyChanged<'_>], now: i64) -> Result<(), Error> {
-    let blocking: HashSet<String> = conn.calendars().into_iter().filter(|c| c.get("blocks") == Some(&Value::Bool(true))).filter_map(|c| str_at(c, "id").map(str::to_owned)).collect();
-    let mut found: Vec<Found> = Vec::new();
-    for b in rows {
-        let name = b.name.clone().unwrap_or_else(|| "An appointment".to_owned());
-        for o in live_occurrences(b, now)? {
+pub fn clash_id(clash: &Value) -> String {
+    derived_id(&["calendar-clash"].into_iter().chain(["bookingId", "occurrenceDate", "outsideEventId", "kind", "at"].map(|key| str_at(clash, key).unwrap_or(""))).collect::<Vec<_>>())
+}
+
+pub async fn clashes_now(db: &Db, place: &RecordPlace, user_id: &str, now: i64) -> Result<Vec<Value>, Error> {
+    let conns = db
+        .query(
+            &format!("SELECT sub_account_id, account_id, id, data FROM calendar_objects WHERE sub_account_id = $1 AND account_id = $2 AND {SYNC_CONNECTION} AND data->>'kind' = 'calendar' AND data->>'userId' = $3 ORDER BY created_at, id"),
+            &[Param::from(place.sub_account_id.as_str()), Param::from(place.account_id.as_str()), Param::from(user_id)],
+        )
+        .await?;
+    if conns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bookings = users_bookings(db, &place.sub_account_id, user_id).await?;
+    let mut out = Vec::new();
+    for conn in conns.iter().map(Conn::of) {
+        clashes_with(&conn, &bookings, now, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn clashes_with(conn: &Conn, bookings: &[BookingAt], now: i64, out: &mut Vec<Value>) -> Result<(), Error> {
+    let blocking: HashSet<&str> = conn.calendars().into_iter().filter(|c| c.get("blocks") == Some(&Value::Bool(true))).filter_map(|c| str_at(c, "id")).collect();
+    let busy: Vec<(i64, i64, &Value)> = list_at(&conn.data, "busy")
+        .into_iter()
+        .filter(|e| str_at(e, "bookingId").is_none() && blocking.contains(str_at(e, "calendarId").unwrap_or("")))
+        .filter_map(|e| Some((parsed(str_at(e, "start"))?, parsed(str_at(e, "end"))?, e)))
+        .collect();
+    let changed = list_at(&conn.data, "changed");
+    let calendar = calendar_words(conn.provider());
+    for b in bookings {
+        let changed: Vec<&&Value> = changed.iter().filter(|c| str_at(c, "bookingId") == Some(b.id.as_str())).collect();
+        for o in live_occurrences(b, now)?.into_iter().filter(|o| o.end > now) {
             let at = at_words(o.start, &b.time_zone, o.original_date.is_none());
-            for e in busy {
-                if !blocking.contains(&e.calendar_id) || o.event_id.as_deref() == Some(e.id.as_str()) {
+            let clash = |event_id: &str, at: String, message: String| json!({ "userId": conn.user_id(), "bookingId": b.id, "occurrenceDate": o.original_date, "outsideEventId": event_id, "at": at, "message": message, "status": "open", "fix": null });
+            for (start, end, e) in busy.iter().filter(|(start, end, _)| *start < o.end && *end > o.start) {
+                let event_id = str_at(e, "id").unwrap_or("");
+                if o.event_id.as_deref() == Some(event_id) {
                     continue;
                 }
-                if parsed(Some(&e.start)).is_some_and(|s| s < o.end) && parsed(Some(&e.end)).is_some_and(|end| end > o.start) {
-                    let title = e.title.clone().flatten().map(|t| trim(&t).to_owned()).filter(|t| !t.is_empty());
-                    let other = title.unwrap_or_else(|| "a busy event in the outside calendar".to_owned());
-                    found.push(Found { booking_id: b.id.clone(), occurrence_date: o.original_date.clone(), event_id: e.id.clone(), message: format!("{name} {at} clashes with {other}."), kind: None, at: None, calendar: None, when: None });
-                }
+                let message = format!("{} {at} clashes with {}.", b.name.as_deref().unwrap_or("An appointment"), str_at(e, "title").unwrap_or("a busy event in the outside calendar"));
+                out.push(clash(event_id, format!("{} {}", times_of(o.start, o.end), times_of(*start, *end)), message));
             }
+            let Some(c) = changed.iter().find(|c| str_at(c, "occurrenceDate") == o.original_date.as_deref() && str_at(c, "was") == Some(times_of(o.start, o.end).as_str())) else { continue };
+            let event_id = str_at(c, "id").unwrap_or("");
+            let mut found;
+            if let (Some(start), Some(end)) = (parsed(str_at(c, "start")), parsed(str_at(c, "end"))) {
+                let message = format!("{} {at}: its copy in the outside calendar was moved to {} at {}.", b.name.as_deref().unwrap_or("An appointment"), day_words(start, &b.time_zone, true), local_of(start, &b.time_zone).time);
+                found = clash(event_id, times_of(start, end), message);
+                found["kind"] = json!("moved");
+            } else {
+                let when = if o.original_date.is_none() { format!("on {} {at}", day_words(o.start, &b.time_zone, true)) } else { at.clone() };
+                let message = format!("Your {calendar} event for {} {when} was deleted; the appointment still stands.", b.name.as_deref().unwrap_or("an appointment"));
+                found = clash(event_id, times_of(o.start, o.end), message);
+                found["kind"] = json!("deleted");
+                found["calendar"] = json!(calendar);
+                found["when"] = json!(when);
+            }
+            out.push(found);
         }
-    }
-    let calendar = calendar_words(conn.provider());
-    for c in changed {
-        let b = c.booking;
-        let o = &c.occurrence;
-        let at = at_words(o.start, &b.time_zone, o.original_date.is_none());
-        if c.moved {
-            let to = parsed(Some(&c.event.start)).unwrap_or(0);
-            found.push(Found {
-                booking_id: b.id.clone(),
-                occurrence_date: o.original_date.clone(),
-                event_id: c.event.id.clone(),
-                kind: Some("moved"),
-                at: Some(times_of(to, parsed(Some(&c.event.end)).unwrap_or(0))),
-                message: format!(
-                    "{} {at}: its copy in the outside calendar was moved to {} at {}.",
-                    b.name.clone().unwrap_or_else(|| "An appointment".to_owned()),
-                    day_words(to, &b.time_zone, true),
-                    local_of(to, &b.time_zone).time
-                ),
-                calendar: None,
-                when: None,
-            });
-        } else {
-            let when = if o.original_date.is_none() { format!("on {} {at}", day_words(o.start, &b.time_zone, true)) } else { at.clone() };
-            found.push(Found {
-                booking_id: b.id.clone(),
-                occurrence_date: o.original_date.clone(),
-                event_id: c.event.id.clone(),
-                kind: Some("deleted"),
-                at: Some(times_of(o.start, o.end)),
-                calendar: Some(calendar.to_owned()),
-                message: format!("Your {calendar} event for {} {when} was deleted; the appointment still stands.", b.name.clone().unwrap_or_else(|| "an appointment".to_owned())),
-                when: Some(when),
-            });
-        }
-    }
-    for clash in &found {
-        let exists = sys(
-            database,
-            "SELECT 1 FROM calendar_objects WHERE sub_account_id = $1 AND kind = $2 AND data->>'bookingId' = $3 AND data->>'outsideEventId' = $4 AND data->>'occurrenceDate' IS NOT DISTINCT FROM $5
-         AND (data->>'status' = 'open' OR ($6::text IS NOT NULL AND data->>'kind' = $6 AND data->>'at' = $7))"
-                .to_owned(),
-            vec![
-                Param::from(conn.sub_account_id.as_str()),
-                Param::from(kinds::CLASH),
-                Param::from(clash.booking_id.as_str()),
-                Param::from(clash.event_id.as_str()),
-                Param::from(clash.occurrence_date.clone()),
-                Param::from(clash.kind.map(str::to_owned)),
-                Param::from(clash.at.clone()),
-            ],
-        )
-        .await?;
-        if !exists.is_empty() {
-            continue;
-        }
-        let mut data = Map::new();
-        data.insert("userId".into(), json!(conn.user_id()));
-        data.insert("bookingId".into(), json!(clash.booking_id));
-        if let Some(date) = &clash.occurrence_date {
-            data.insert("occurrenceDate".into(), json!(date));
-        }
-        data.insert("outsideEventId".into(), json!(clash.event_id));
-        if let Some(kind) = clash.kind {
-            data.insert("kind".into(), json!(kind));
-            data.insert("at".into(), json!(clash.at));
-        }
-        if let Some(calendar) = &clash.calendar {
-            data.insert("calendar".into(), json!(calendar));
-            data.insert("when".into(), json!(clash.when));
-        }
-        data.insert("message".into(), json!(clash.message));
-        data.insert("status".into(), json!("open"));
-        data.insert("fix".into(), Value::Null);
-        sys_count(
-            database,
-            "INSERT INTO calendar_objects (sub_account_id, account_id, kind, id, data) VALUES ($1, $2, $3, $4, $5::jsonb)".to_owned(),
-            vec![Param::from(conn.sub_account_id.as_str()), Param::from(conn.account_id.as_str()), Param::from(kinds::CLASH), Param::from(new_id()), Param::json(&Value::Object(data))],
-        )
-        .await?;
     }
     Ok(())
 }
@@ -611,9 +667,10 @@ pub async fn sync_account(platform: &Platform, name: &str, provider: &Arc<dyn Ou
     let database = &platform.database;
     let found = sys(
         database,
-        "SELECT sub_account_id, account_id, id, data, tenancy.sub_account_live(account_id, sub_account_id) AS live FROM calendar_objects
+        format!(
+            "SELECT sub_account_id, account_id, id, data, tenancy.sub_account_live(account_id, sub_account_id) AND {OWNER_WORKS_HERE} AS live FROM calendar_objects
      WHERE kind = $1 AND deleted_at IS NULL AND data->>'provider' = $2 AND data->>'account' = $3 AND data->>'status' <> 'disconnected'"
-            .to_owned(),
+        ),
         vec![Param::from(kinds::CONNECTION), Param::from(name), Param::from(account)],
     )
     .await?;
@@ -624,7 +681,7 @@ pub async fn sync_account(platform: &Platform, name: &str, provider: &Arc<dyn Ou
             continue;
         }
         if revoked {
-            mark_broken(database, &conn.sub_account_id, &conn.id).await?;
+            mark_broken(database, &conn, true).await?;
             continue;
         }
         let asked = acting_for(provider, &conn.sub_account_id);
@@ -639,7 +696,7 @@ pub async fn sync_account(platform: &Platform, name: &str, provider: &Arc<dyn Ou
             Some(Err(error)) => {
                 let failure = failure_of(&error);
                 if failure == Failure::Broken {
-                    mark_broken(database, &conn.sub_account_id, &conn.id).await?;
+                    mark_broken(database, &conn, sign_in_refused(&error)).await?;
                 } else if failure != Failure::Later {
                     on_error(&error);
                 }
@@ -647,18 +704,32 @@ pub async fn sync_account(platform: &Platform, name: &str, provider: &Arc<dyn Ou
             }
         };
         let now = platform.now();
-        let rows = users_bookings(database, &conn).await?;
+        let (place, user) = (RecordPlace::new(conn.sub_account_id.clone(), conn.account_id.clone()), conn.user_id().to_owned());
+        let (rows, zone) = database
+            .system(|db| async move { Ok((users_bookings(&db, &place.sub_account_id, &user).await?, zone_of(&db, &place, &user).await?)) })
+            .await?;
+        let read: Vec<OutsideEvent> = read.into_iter().map(|e| OutsideEvent { start: moment(e.start, &zone), end: moment(e.end, &zone), ..e }).collect();
         let changed = copies_changed(&conn, &rows, &read, now)?;
-        let mut busy: Vec<Value> = read.iter().filter(|e| e.copy.is_none()).map(|e| json!({ "id": e.id, "calendarId": e.calendar_id, "start": e.start, "end": e.end })).collect();
+        let mut busy: Vec<Value> = read.iter().filter(|e| e.copy.is_none()).map(|e| {
+            let title = e.title.as_ref().and_then(Option::as_deref).map(trim).filter(|t| !t.is_empty());
+            json!({ "id": e.id, "calendarId": e.calendar_id, "start": e.start, "end": e.end, "title": title })
+        }).collect();
         busy.extend(changed.iter().filter(|c| c.moved).map(|c| json!({ "id": c.event.id, "calendarId": c.event.calendar_id, "start": c.event.start, "end": c.event.end, "bookingId": c.booking.id })));
-        sys_count(
+        let changed: Vec<Value> = changed.iter().map(|c| {
+            let (o, to) = (&c.occurrence, Some(&c.event).filter(|_| c.moved));
+            json!({ "bookingId": c.booking.id, "occurrenceDate": o.original_date, "was": times_of(o.start, o.end), "id": c.event.id, "start": to.map(|e| &e.start), "end": to.map(|e| &e.end) })
+        }).collect();
+        let saved = sys_count(
             database,
-            "UPDATE calendar_objects SET data = data || jsonb_build_object('busy', $3::jsonb, 'lastSyncedAt', $4::text, 'status', 'connected'), version = version + 1
-       WHERE sub_account_id = $1 AND id = $2"
+            "UPDATE calendar_objects SET data = data || jsonb_build_object('busy', $3::jsonb, 'changed', $5::jsonb, 'lastSyncedAt', $4::text, 'status', 'connected'), version = version + 1
+       WHERE sub_account_id = $1 AND id = $2 AND data->>'status' IN ('connected', $6)"
                 .to_owned(),
-            vec![Param::from(conn.sub_account_id.as_str()), Param::from(conn.id.as_str()), Param::json(&Value::Array(busy.clone())), Param::from(iso_ms(platform.now()))],
+            vec![Param::from(conn.sub_account_id.as_str()), Param::from(conn.id.as_str()), Param::json(&Value::Array(busy.clone())), Param::from(iso_ms(platform.now())), Param::json(&Value::Array(changed)), Param::from(conn.get("status"))],
         )
         .await?;
+        if saved == 0 {
+            continue;
+        }
         if conn.get("status") == "broken" {
             let user = conn.user_id().to_owned();
             let sub = conn.sub_account_id.clone();
@@ -672,8 +743,6 @@ pub async fn sync_account(platform: &Platform, name: &str, provider: &Arc<dyn Ou
             )
             .await?;
         }
-        let outside: Vec<OutsideEvent> = read.iter().filter(|e| e.copy.is_none()).cloned().collect();
-        find_clashes(database, &conn, &rows, &outside, &changed, now).await?;
         if asked.offers(OutsideMethod::Push) {
             series_come_into_window(database, &conn, &rows, now).await?;
         }
@@ -878,6 +947,7 @@ struct SeriesOutside {
     later: bool,
     park: bool,
     refused: Option<usize>,
+    sign_in_refused: bool,
     retry_after: i64,
 }
 
@@ -891,7 +961,7 @@ async fn series_outside(database: &Database, providers: &OutsideProviders, b: &N
     let mut primary = b.outside_event_id.clone();
     let all: Vec<OccurrenceRead> = occurrences_read(&b.source(status), None)?;
     let first = all.first().and_then(|o| o.original_date.clone());
-    let mut out = SeriesOutside { ids: b.outside_event_ids.clone(), at: b.outside_event_at.clone(), primary: primary.clone(), home: b.outside_calendar.clone(), more: false, later: false, park: false, refused: None, retry_after: 0 };
+    let mut out = SeriesOutside { ids: b.outside_event_ids.clone(), at: b.outside_event_at.clone(), primary: primary.clone(), home: b.outside_calendar.clone(), more: false, later: false, park: false, refused: None, sign_in_refused: false, retry_after: 0 };
     if let (Some(p), true, Some(first)) = (&primary, out.ids.is_empty(), &first) {
         out.ids.insert(first.clone(), json!(p));
     }
@@ -996,10 +1066,14 @@ async fn series_outside(database: &Database, providers: &OutsideProviders, b: &N
             return Ok(out);
         }
         out.refused = writing;
+        out.sign_in_refused = sign_in_refused(&error);
         out.park = true;
     }
     Ok(out)
 }
+
+const OWNER_WORKS_HERE: &str = "EXISTS (SELECT 1 FROM users u WHERE u.account_id = calendar_objects.account_id AND u.id::text = calendar_objects.data->>'userId' AND u.deactivated_at IS NULL
+       AND (u.reach = 'all' OR (u.reach = 'chosen' AND EXISTS (SELECT 1 FROM user_reach r WHERE r.sub_account_id = calendar_objects.sub_account_id AND r.account_id = u.account_id AND r.user_id = u.id))))";
 
 const SYNC_CONNECTION: &str = "kind = 'calendar-connection' AND deleted_at IS NULL AND data->>'status' IN ('connected', 'broken')";
 
@@ -1007,13 +1081,26 @@ async fn connections_of(database: &Database, sub_account_id: &str, user_id: &str
     let found = sys(
         database,
         format!(
-            "SELECT sub_account_id, account_id, id, data FROM calendar_objects WHERE sub_account_id = $1 AND {SYNC_CONNECTION} AND data->>'userId' = $2
+            "SELECT sub_account_id, account_id, id, data FROM calendar_objects WHERE sub_account_id = $1 AND {SYNC_CONNECTION} AND data->>'userId' = $2 AND {OWNER_WORKS_HERE}
      ORDER BY (data->>'kind' = 'video') DESC, created_at, id"
         ),
         vec![Param::from(sub_account_id), Param::from(user_id)],
     )
     .await?;
     Ok(found.iter().map(Conn::of).collect())
+}
+
+async fn leave_calendar(database: &Database, providers: &OutsideProviders, b: &NewBooking, conns: &[Conn], round: &mut Round) -> Result<bool, Error> {
+    let Some(home) = b.outside_calendar.as_ref().filter(|h| !conns.iter().any(|c| c.id == h.connection)) else { return Ok(false) };
+    let sql = format!("SELECT sub_account_id, account_id, id, data FROM calendar_objects WHERE sub_account_id = $1 AND {SYNC_CONNECTION} AND id = $2::uuid");
+    let found = sys(database, sql, vec![Param::from(b.sub_account_id.as_str()), Param::from(home.connection.as_str())]).await?;
+    let Some(conn) = found.first().map(Conn::of).filter(|c| c.get("status") != "broken") else { return Ok(false) };
+    let Some(provider) = provider_for(providers, &conn).filter(|p| p.offers(OutsideMethod::Remove)) else { return Ok(false) };
+    if let Some(Err(error)) = provider.remove(conn.account(), &home.calendar, &b.id).await {
+        round.failed(database, &mut HashSet::new(), &conn, &error).await?;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 struct Round {
@@ -1038,7 +1125,7 @@ impl Round {
         }
         broken.insert(conn.id.clone());
         self.park = true;
-        mark_broken(database, &conn.sub_account_id, &conn.id).await
+        mark_broken(database, conn, sign_in_refused(error)).await
     }
 }
 
@@ -1054,14 +1141,17 @@ fn claim_sql() -> String {
                   AND {SYNC_CONNECTION} AND c.data->>'userId' = b.user_ids[1]::text
               ) AS quiet
        FROM bookings b
-       WHERE synced_at IS NULL AND (sync_claimed_until IS NULL OR sync_claimed_until < now())
-         AND tenancy.sub_account_live(account_id, sub_account_id)
-       ORDER BY created_at LIMIT 50 FOR UPDATE SKIP LOCKED
+       JOIN (SELECT t.* FROM (SELECT DISTINCT account_id, sub_account_id FROM bookings WHERE synced_at IS NULL) s, LATERAL (
+               SELECT ctid AS place, created_at, row_number() OVER (ORDER BY created_at) AS nth FROM bookings
+                WHERE sub_account_id = s.sub_account_id AND synced_at IS NULL AND (sync_claimed_until IS NULL OR sync_claimed_until < now()) ORDER BY created_at LIMIT 50) t
+              WHERE tenancy.sub_account_live(s.account_id, s.sub_account_id) ORDER BY nth, created_at LIMIT 50) turn ON turn.place = b.ctid
+       WHERE b.synced_at IS NULL AND (b.sync_claimed_until IS NULL OR b.sync_claimed_until < now())
+       ORDER BY turn.nth, b.created_at FOR UPDATE OF b SKIP LOCKED
      ), claimed AS (
        UPDATE bookings b SET sync_claimed_until = CASE WHEN NOT due.quiet THEN now() + make_interval(secs => {CLAIM_SECONDS}) END,
          synced_at = CASE WHEN due.quiet THEN now() END, sync_attempts = b.sync_attempts + 1
        FROM due WHERE b.sub_account_id = due.sub_account_id AND b.id = due.id
-       RETURNING due.quiet, b.sub_account_id, b.id, b.status, b.start_at, b.end_at, b.user_ids, b.location, b.calendar_id, b.created_at, b.sync_attempts, b.outside_event_id,
+       RETURNING due.quiet, b.account_id, b.sub_account_id, b.id, b.status, b.start_at, b.end_at, b.user_ids, b.location, b.calendar_id, b.created_at, b.sync_attempts, b.outside_event_id,
          b.recurrence, b.exceptions, b.outside_event_ids, b.outside_event_at, b.outside_calendar,
          EXISTS (SELECT 1 FROM records r WHERE r.sub_account_id = b.sub_account_id AND r.account_id = b.account_id AND r.kind = 'booking' AND r.id = b.id AND r.deleted_at IS NOT NULL) AS trashed
      )
@@ -1093,11 +1183,20 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
         let user = b.user_ids.first().cloned();
         let single = b.recurrence_raw.is_null();
         let gone = b.status == "cancelled" || b.trashed;
+        let waiting = (!gone && had.is_none() && str_at(&b.location, "kind") == Some("video")).then(|| {
+            let place = RecordPlace { account_id: row.string("account_id"), sub_account_id: b.sub_account_id.clone() };
+            (TenantContext::new(&place.account_id, Some(place.sub_account_id.clone()), Principal::new(PrincipalKind::System, "calendars.sync"), 1), place, b.id.clone())
+        });
         let conns = match &user {
             None => Vec::new(),
             Some(user) => connections_of(database, &b.sub_account_id, user).await?,
         };
         let mut broken: HashSet<String> = conns.iter().filter(|c| c.get("status") == "broken").map(|c| c.id.clone()).collect();
+        if single && leave_calendar(database, &providers, &b, &conns, &mut round).await? {
+            b.outside_calendar = None;
+            b.outside_event_id = None;
+            home = None;
+        }
         if user.is_some() && gone && ((single && b.outside_event_id.is_some()) || (had.is_some() && !b.trashed)) {
             if single && b.outside_event_id.is_some() {
                 let plan = copy_plan(&conns, &providers, b.outside_calendar.as_ref(), true);
@@ -1163,8 +1262,14 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
                             Ok(())
                         }
                         Some(Err(error)) => {
-                            if again || failure_of(&error) != Failure::Broken {
-                                b.outside_event_at.insert(key, json!("pending"));
+                            match failure_of(&error) {
+                                Failure::Broken if !again => {}
+                                Failure::Later if b.sync_attempts < 3 => {
+                                    b.outside_event_at.insert(key, json!("pending"));
+                                }
+                                _ => {
+                                    b.outside_event_at.insert(key, json!("failed"));
+                                }
                             }
                             Err(error)
                         }
@@ -1207,22 +1312,6 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
                     }
                 }
             }
-            if str_at(&b.location, "kind") == Some("video") && video_url.is_none() {
-                let missed = json!([{ "bookingId": b.id, "calendar": title, "start": start }]);
-                for conn in &conns {
-                    if !conn.is_video() || !broken.contains(&conn.id) {
-                        continue;
-                    }
-                    sys_count(
-                        database,
-                        "UPDATE calendar_objects SET data = data || jsonb_build_object('withoutLink', coalesce(data->'withoutLink', '[]'::jsonb) || $3::jsonb), version = version + 1
-             WHERE sub_account_id = $1 AND id = $2"
-                            .to_owned(),
-                        vec![Param::from(conn.sub_account_id.as_str()), Param::from(conn.id.as_str()), Param::json(&missed)],
-                    )
-                    .await?;
-                }
-            }
         }
         let series = if !single && user.is_some() {
             let status = if b.trashed { "cancelled" } else { b.status.as_str() };
@@ -1238,7 +1327,7 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
             round.park = round.park || series.park;
             home = series.home.clone();
             if let Some(refused) = series.refused {
-                mark_broken(database, &conns[refused].sub_account_id, &conns[refused].id).await?;
+                mark_broken(database, &conns[refused], series.sign_in_refused).await?;
             }
         }
         let (ids, at) = match &series {
@@ -1247,6 +1336,7 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
             None => (Param::Null, Param::Null),
         };
         let home_json = home.as_ref().map_or(Param::Null, |h| Param::json(&h.to_json()));
+        let linked = video_url.is_some();
         let sub = Param::from(b.sub_account_id.as_str());
         let id = Param::from(b.id.as_str());
         let outside = Param::from(outside_event_id.clone());
@@ -1263,6 +1353,7 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
                 vec![sub, id, outside, ids, at, video, home_json],
             )
             .await?;
+            stop_waiting(database, waiting.as_ref(), linked).await?;
             continue;
         }
         if round.later || round.park {
@@ -1278,6 +1369,7 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
                 vec![sub, id, outside, video, ids, at, home_json, Param::from(round.park && !round.later), Param::from(round.retry_after)],
             )
             .await?;
+            stop_waiting(database, waiting.as_ref(), linked).await?;
             continue;
         }
         sys_count(
@@ -1311,6 +1403,7 @@ async fn push_new(platform: &Platform) -> Result<(), Error> {
             ],
         )
         .await?;
+        stop_waiting(database, waiting.as_ref(), linked).await?;
     }
     Ok(())
 }

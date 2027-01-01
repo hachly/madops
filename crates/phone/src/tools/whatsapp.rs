@@ -11,7 +11,7 @@ use madops_base::record::{EXAMPLE_ID, Place};
 use madops_base::seams::declared::Done;
 use madops_base::seams::declared::phone::CarrierResult;
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, Tool, ToolScope, handler};
+use madops_base::tool::{ActionClass, Tool, ToolScope, handler, WhenPaused};
 use madops_base::z;
 use serde_json::{Value, json};
 
@@ -21,6 +21,7 @@ use crate::numbers::{NUMBER, answer, default_recording, is_whats_app};
 use crate::schemas;
 use crate::store::{InsertOptions, LoadOptions, Obj, SaveOptions, Where, by_key, insert, list, load, save};
 use crate::tools::numbers::from_carrier_account;
+use crate::common::kept_ok as kept;
 
 pub const WHATSAPP_ADD: &str = "phone.whatsapp-numbers.add";
 
@@ -60,7 +61,6 @@ pub async fn connected(ctx: &Ctx, channel_account_id: &str) -> Result<bool, Erro
     }
 }
 
-
 const WHATSAPP_ADDED: &str = "phone.whatsapp-number.added";
 
 async fn staff_of(db: &Db, place: &Place) -> Result<Vec<String>, Error> {
@@ -74,11 +74,6 @@ async fn staff_of(db: &Db, place: &Place) -> Result<Vec<String>, Error> {
         )
         .await?;
     Ok(rows.iter().map(|r| r.string("id")).collect())
-}
-
-fn kept(ctx: &Ctx, value: Value) -> Result<Value, Error> {
-    ctx.activity.keep();
-    Ok(value)
 }
 
 async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -100,8 +95,14 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
         closed.insert("status".into(), json!("closed"));
         save(&ctx, db, held, &closed, SaveOptions { deleted_at: Some(Some(now_iso(&deps))), ..SaveOptions::default() }).await?;
     }
-    let staff = staff_of(db, &place).await?;
-    let ring = if staff.is_empty() { json!({ "kind": "voicemail" }) } else { json!({ "kind": "users", "userIds": staff, "mode": "all-at-once" }) };
+    let routing = match held.as_ref().filter(|held| is_whats_app(&held.data)).and_then(|held| held.data.get("routing")) {
+        Some(routing) => routing.clone(),
+        None => {
+            let staff = staff_of(db, &place).await?;
+            let ring = if staff.is_empty() { json!({ "kind": "voicemail" }) } else { json!({ "kind": "users", "userIds": staff, "mode": "all-at-once" }) };
+            json!({ "ring": ring, "ringSeconds": 20, "unanswered": { "kind": "voicemail" }, "hours": null, "outsideHours": null })
+        }
+    };
     let mut data = JsonObject::new();
     data.insert("number".into(), json!(number));
     data.insert("name".into(), input.get("name").cloned().unwrap_or(Value::Null));
@@ -114,8 +115,7 @@ async fn add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("releasedAt".into(), Value::Null);
     data.insert("monthlyPriceMicros".into(), json!(0));
     data.insert("emergencyAddress".into(), Value::Null);
-    data.insert("routing".into(), json!({ "ring": ring, "ringSeconds": 20, "unanswered": { "kind": "voicemail" }, "hours": null, "outsideHours": null }));
-    data.insert("forwarding".into(), Value::Null);
+    data.insert("routing".into(), routing);
     data.insert("recording".into(), default_recording());
     data.insert("campaignId".into(), Value::Null);
     data.insert("displayName".into(), Value::Null);
@@ -167,7 +167,6 @@ async fn take(input: Value, ctx: Ctx) -> Result<Value, Error> {
             serde_json::to_value(taken).map_err(|e| Error::other(e.to_string()))
         },
         None,
-        true,
     )
     .await?;
     let taken: CarrierResult = serde_json::from_value(taken).map_err(|e| Error::other(e.to_string()))?;
@@ -219,6 +218,7 @@ pub fn tools() -> Vec<Tool> {
             permission: SETTINGS,
             principals: vec![PrincipalKind::System],
             on_events: vec![WHATSAPP_ADDED],
+            when_paused: Some(WhenPaused::Hold),
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": WHATSAPP_ADDED, "recordKind": "whatsapp-number", "recordId": EXAMPLE_ID })],
             handler: handler(take),
             ..Tool::default()

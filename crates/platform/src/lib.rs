@@ -68,6 +68,7 @@ pub fn module() -> Module {
         util::keep_platform(platform);
         app_seams::provide(platform);
         platform.seams.put::<dyn madops_base::seams::declared::platform::AccountTimeZone>(Arc::new(settings::AccountZone));
+        platform.seams.put::<dyn madops_base::seams::declared::platform::BusinessHoursOf>(Arc::new(setup::settings_tools::HoursOfBusiness));
         for kind in PRIVATE_KINDS {
             register_kind_hooks(&store::line_kind(kind), KindHooks { private: true, ..KindHooks::default() }, "platform");
         }
@@ -97,8 +98,4 @@ pub fn module() -> Module {
         module = module.keyed::<dyn RecordUndoTarget>(kind, target);
     }
     module
-}
-
-pub fn undo_target(kind: &str) -> Arc<dyn RecordUndoTarget> {
-    store::object_undo_target(kind)
 }

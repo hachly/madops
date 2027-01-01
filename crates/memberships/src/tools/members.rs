@@ -8,7 +8,7 @@ use madops_base::context::{Ctx, kept};
 use madops_base::db::Param;
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::record::kinds::standard_values;
-use madops_base::record::{EXAMPLE_ID, Place, db_of, invalid, place_of, record_tool, rows, text};
+use madops_base::record::{EXAMPLE_ID, Place, confirmed_addresses, db_of, invalid, place_of, record_tool, rows, text, unconfirmed_addresses};
 use madops_base::shared::js;
 use madops_base::tool::{ActionClass, Permission, RoleAction, SensitiveKind, Sensitivity, Tool, handler};
 use madops_base::z;
@@ -17,11 +17,14 @@ use serde_json::{Value, json};
 
 use super::auth::request_link;
 use super::common::{ID, actor, held_contacts, instant, require_contacts, visible_contacts};
-use super::entitlements::{GrantOptions, MEMBER_INVITED, MEMBER_REMOVED, end_offer, grant_offer};
+use super::entitlements::{GrantOptions, MEMBER_INVITED, MEMBER_REMOVED, PAYMENT_READ, cancel_payments, close_all, grant_offer, payments_ended_schema};
 use crate::access::{EntitlementFilter, entitlements_of};
-use crate::members::{HolderOptions, MemberRow, MemberWrite, contact_name, email_holder, is_member, keep_invited_email, live_member, log_member, member_out, member_row, put_member};
+use crate::members::{
+    HolderOptions, MemberRow, MemberWrite, contact_name, contact_names, email_holder, is_member, keep_invited_email, live_member, log_member, member_out, member_row, nobody_confirmed, put_member,
+};
 use crate::store::{Find, MEMBERSHIPS, get_object, member_data};
 use crate::util::{event, unique};
+use madops_base::json::strings_of as ids_of;
 
 pub fn member_out_schema() -> Schema {
     z::object([
@@ -36,10 +39,6 @@ pub fn member_out_schema() -> Schema {
 
 async fn out(ctx: &Ctx, place: &Place, row: &MemberRow) -> Result<Value, Error> {
     Ok(member_out(row, contact_name(ctx, place, &row.contact_id).await?))
-}
-
-fn ids_of(input: &Value, key: &str) -> Vec<String> {
-    input.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
 fn filled(values: Option<&serde_json::Map<String, Value>>, key: &str) -> bool {
@@ -76,11 +75,13 @@ async fn invite(input: Value, ctx: Ctx) -> Result<Value, Error> {
             already.push(b.clone());
             continue;
         }
-        let holder = if email {
-            let address = values.and_then(|v| v.get("email")).and_then(Value::as_str).unwrap_or("").to_owned();
-            email_holder(db, &place, &address, HolderOptions { except: Some(contact_id.clone()), claimed_only: false }).await?
-        } else {
-            None
+        let own = confirmed_addresses(db, &place, contact_id).await?;
+        if let (true, Some(address)) = (own.is_empty(), unconfirmed_addresses(db, &place, contact_id).await?.first()) {
+            return Err(invalid("contactIds", &format!("{} Confirm it on the Contact first. Nothing was written.", nobody_confirmed(address))).into());
+        }
+        let holder = match own.iter().find(|a| a.contains('@')) {
+            Some(address) => email_holder(db, &place, address, HolderOptions { except: Some(contact_id.clone()), ..HolderOptions::default() }).await?,
+            None => None,
         };
         if let Some(holder) = holder {
             if !already.iter().any(|m| m.contact_id == holder.contact_id) {
@@ -129,7 +130,7 @@ async fn invite(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let other = contact_name(&ctx, &place, holder).await?.unwrap_or_else(|| "A Contact".to_owned());
         sentences.push(format!("{one} has the email {other} signs in to this portal with, and one email is one Member: no second Member is made."));
     }
-    let message = if sentences.is_empty() { Value::Null } else { json!(format!("{} Resend a sign-in link with memberships.links.resend.", sentences.join(" "))) };
+    let message = if sentences.is_empty() { Value::Null } else { json!(format!("{} You can send them a new sign-in link instead.", sentences.join(" "))) };
     let mut shown = Vec::new();
     for m in made.iter().chain(already.iter()) {
         shown.push(out(&ctx, &place, m).await?);
@@ -168,10 +169,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     .await?;
     let found: Vec<MemberRow> = found.iter().map(MemberRow::from_row).collect();
     let seen = visible_contacts(&ctx, db, &place, &found.iter().map(|m| m.contact_id.clone()).collect::<Vec<_>>()).await?;
-    let mut members = Vec::new();
-    for m in found.iter().filter(|m| seen.contains(&m.contact_id)) {
-        members.push(out(&ctx, &place, m).await?);
-    }
+    let mut names = contact_names(&ctx, &place, &seen.iter().cloned().collect::<Vec<_>>()).await?;
+    let members: Vec<Value> = found.iter().filter(|m| seen.contains(&m.contact_id)).map(|m| member_out(m, names.swap_remove(&m.contact_id))).collect();
     Ok(json!({ "members": members }))
 }
 
@@ -190,25 +189,13 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let at_ms = ctx.now();
     let contacts = require_contacts(&ctx, db, &place, &ids_of(&input, "contactIds")).await?;
     let mut removed: Vec<MemberRow> = Vec::new();
-    let mut paying: Vec<(String, String, Option<String>)> = Vec::new();
     for contact_id in &contacts {
         let before = member_row(db, &place, contact_id, true).await?;
         let Some(before) = before.filter(|b| is_member(Some(b))) else {
             let name = contact_name(&ctx, &place, contact_id).await?.unwrap_or_else(|| "That Contact".to_owned());
             return Err(ToolError::new(ErrorCode::NotFound, format!("{name} is not a Member of this portal; nothing changed.")).into());
         };
-        for held in entitlements_of(db, &place, &EntitlementFilter { contact_ids: Some(vec![contact_id.clone()]), unended_only: true, ..EntitlementFilter::default() }).await? {
-            let subscription = match held.surfaces.get("subscriptionId") {
-                Some(Value::String(s)) if held.source == "purchase" => Some(s.clone()),
-                _ => None,
-            };
-            if let Some(subscription) = subscription {
-                if !paying.iter().any(|(id, _, _)| *id == subscription) {
-                    paying.push((subscription, contact_id.clone(), held.offer_id.clone()));
-                }
-            }
-            end_offer(&ctx, db, &place, &held, "removed").await?;
-        }
+        close_all(&ctx, db, &place, contact_id, None, "removed").await?;
         let after = put_member(
             db,
             &place,
@@ -228,23 +215,12 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
         event(&ctx, MEMBER_REMOVED, Some(("contact", contact_id)), json!({ "contactId": contact_id }));
         removed.push(after);
     }
-    let cancel = unique(&ids_of(&input, "cancelSubscriptionIds"));
-    for (i, id) in cancel.iter().enumerate() {
-        if !paying.iter().any(|(p, _, _)| p == id) {
-            return Err(invalid(&format!("cancelSubscriptionIds.{i}"), "That is not a recurring payment of these Members for this portal's Offers; nothing changed.").into());
-        }
-    }
-    for id in &cancel {
-        ctx.tools().call("payments.subscriptions.cancel", json!({ "id": id, "at": "now" })).await?.into_result()?;
-    }
+    let subscriptions = cancel_payments(&ctx, db, &place, &contacts, None, &unique(&ids_of(&input, "cancelSubscriptionIds"))).await?;
     let mut members = Vec::new();
     for m in &removed {
         members.push(out(&ctx, &place, m).await?);
     }
-    Ok(json!({
-        "members": members,
-        "subscriptions": paying.iter().map(|(id, contact, offer)| json!({ "id": id, "contactId": contact, "offerId": offer, "cancelled": cancel.contains(id) })).collect::<Vec<_>>(),
-    }))
+    Ok(json!({ "members": members, "subscriptions": subscriptions }))
 }
 
 fn bulk(kind: SensitiveKind) -> Option<Sensitivity> {
@@ -298,18 +274,15 @@ pub fn tools() -> Vec<Tool> {
     let remove_tool = record_tool(Tool {
         name: "memberships.members.remove",
         title: "Remove Members from the Client Portal",
-        description: "Removes Members from the portal: their sign-in stops at once, open sessions end and their entitlements are revoked, while the Contact, its payments and its history stay. The answer lists their recurring payments for the portal's Offers (subscriptions); those named in cancelSubscriptionIds (the payments left ticked) are cancelled with the removal, so nothing more is charged, and the rest keep running. Removing more than 20 at once needs a person's approval for an internal agent. A removed Member can be invited again; undo gives back their access and entitlements, charging and refunding nothing, unless the removal cancelled payments, which can only be corrected.",
+        description: "Removes Members from the portal: their sign-in stops at once, open sessions end and their entitlements are revoked, while the Contact, its payments and its history stay. The answer lists their recurring payments for the portal's Offers that still run (subscriptions), also for access that had already ended; those named in cancelSubscriptionIds (the payments left ticked) are cancelled with the removal; the rest are not charged again either, and end when their next payment comes due. Removing more than 20 at once needs a person's approval for an internal agent. A removed Member can be invited again; undo gives back their access and entitlements, charging and refunding nothing, unless the removal cancelled payments, which can only be corrected.",
         input: z::object([("contactIds", z::array(ID.clone()).min(1).max(5000)), ("cancelSubscriptionIds", z::array(ID.clone()).max(5000).optional())]),
-        output: z::object([
-            ("members", z::array(member_out_schema())),
-            ("subscriptions", z::array(z::object([("id", ID.clone()), ("contactId", ID.clone()), ("offerId", ID.clone().nullable()), ("cancelled", z::boolean())]))),
-        ]),
+        output: z::object([("members", z::array(member_out_schema())), ("subscriptions", payments_ended_schema())]),
         tables: vec!["membership_members", "membership_entitlements", "payments.subscriptions"],
         action_class: ActionClass::Reversible,
         permission: Permission { module: MEMBERSHIPS, action: RoleAction::Delete },
         ends_access: Some(("journaled", MEMBER_REMOVED)),
         sensitive: bulk(SensitiveKind::BulkDelete),
-        includes: vec!["payments.subscriptions.cancel"],
+        includes: vec![PAYMENT_READ, "payments.subscriptions.cancel"],
         copy: member_data(),
         examples: vec![json!({ "contactIds": [EXAMPLE_ID] })],
         handler: handler(remove),

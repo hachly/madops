@@ -206,7 +206,6 @@ async fn review_qr_render(input: Value, ctx: Ctx) -> Result<Value, Error> {
 
 pub fn qr_tools() -> Vec<Tool> {
     vec![
-        // review-qr.create
         record_tool(Tool {
             name: "review-qr.create",
             title: "Make a review QR code",
@@ -222,7 +221,6 @@ pub fn qr_tools() -> Vec<Tool> {
             handler: handler(review_qr_create),
             ..Tool::default()
         }),
-        // review-qr.update
         record_tool(Tool {
             name: "review-qr.update",
             title: "Change a review QR code",
@@ -238,7 +236,6 @@ pub fn qr_tools() -> Vec<Tool> {
             handler: handler(review_qr_update),
             ..Tool::default()
         }),
-        // review-qr.delete
         record_tool(Tool {
             name: "review-qr.delete",
             title: "Delete a review QR code",
@@ -254,7 +251,6 @@ pub fn qr_tools() -> Vec<Tool> {
             handler: handler(review_qr_delete),
             ..Tool::default()
         }),
-        // review-qr.list
         record_tool(Tool {
             name: "review-qr.list",
             title: "List review QR codes",
@@ -270,7 +266,6 @@ pub fn qr_tools() -> Vec<Tool> {
             handler: handler(review_qr_list),
             ..Tool::default()
         }),
-        // review-qr.render
         record_tool(Tool {
             name: "review-qr.render",
             title: "Download a review QR code",

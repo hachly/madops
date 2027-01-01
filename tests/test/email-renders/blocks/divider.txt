@@ -1,7 +1,0 @@
-Above the line.
-
----
-
-Between the lines.
-
----

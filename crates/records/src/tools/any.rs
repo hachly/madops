@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use madops_base::context::{CallResult, Ctx, NestedCallOptions};
 use madops_base::error::{ErrorCode, Error};
-use madops_base::record::{EXAMPLE_ID, FILTER, ID, RECORD_KIND, contact_display_name, invalid, json_param, record_tool};
+use madops_base::record::{EXAMPLE_ID, FILTER, ID, RECORD_KIND, ahead_choice, ahead_shown, contact_display_name, invalid, json_param, record_tool};
 use madops_base::shared::js;
 use madops_base::tool::{ActionClass, Calls, Permission, RoleAction, Tool, handler};
 use madops_base::z::{self, OBJECT_PROTOTYPE, Schema};
 use serde_json::{Map, Value, json};
 
 use crate::types::Records;
+use madops_base::json::text_of as str_of;
 
 fn any_record() -> Schema {
     z::object([("kind", RECORD_KIND.clone()), ("id", ID.clone()), ("name", z::string()), ("fields", z::record(z::string(), z::unknown()))])
@@ -31,7 +32,7 @@ fn is_custom(kind: &str) -> bool {
     kind.starts_with("custom:")
 }
 
-fn tool_of(kind: &str, action: &str) -> Result<String, Error> {
+pub(super) fn tool_of(kind: &str, action: &str) -> Result<String, Error> {
     if is_custom(kind) {
         return Ok(format!("custom-objects.records.{action}"));
     }
@@ -121,10 +122,6 @@ async fn call(ctx: &Ctx, tool: &str, input: Map<String, Value>, key: &str) -> Re
     data_of(result, tool)
 }
 
-fn str_of<'a>(input: &'a Value, key: &str) -> &'a str {
-    input.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
 fn values_of(input: &Value, key: &str) -> Map<String, Value> {
     match input.get(key) {
         Some(Value::Object(map)) => map.clone(),
@@ -190,6 +187,11 @@ async fn delete(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let tool = tool_of(kind, "delete")?;
     let mut body = Map::new();
     body.insert("id".into(), input.get("id").cloned().unwrap_or(Value::Null));
+    for key in ["appointments", "appointmentsShown"] {
+        if let Some(chosen) = input.get(key) {
+            body.insert(key.into(), chosen.clone());
+        }
+    }
     let gone = call(&ctx, &tool, body, "delete").await?;
     Ok(as_record(kind, &gone))
 }
@@ -252,7 +254,7 @@ pub fn tools(records: &Arc<Records>) -> Vec<Tool> {
         calls: Some(Calls::Any),
         title: "Delete a Record of any kind",
         description: "Moves a Record of one kind to the trash through that kind's own delete tool, with its rights and its approval for an agent deleting many Records.",
-        input: z::object([("kind", RECORD_KIND.clone()), ("id", ID.clone())]),
+        input: z::object([("kind", RECORD_KIND.clone()), ("id", ID.clone()), ("appointments", ahead_choice()), ("appointmentsShown", ahead_shown())]),
         output: any_record(),
         tables: vec!["records"],
         action_class: ActionClass::Reversible,

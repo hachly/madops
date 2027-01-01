@@ -6,9 +6,10 @@ import { Button, Notice, Skeleton } from '@mados/ui';
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { useApi, useNamedToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
-import { errorOf, useIntent } from '../shared/act.tsx';
+import { useIntent } from '../shared/act.tsx';
 import type { ToolInput } from '../api/tools.generated.ts';
 import { partnerLinks, type Data, type Partner } from './model.ts';
+import { errorOf } from '../api/tools.ts';
 
 type PartnerAction = ToolInput<'partners.update' | 'partners.manage'>['action'];
 interface Program {

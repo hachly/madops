@@ -22,7 +22,27 @@ pub fn field(rows: &[Value], key: &str) -> Param {
     column(rows, |r| r[key].clone())
 }
 
+pub fn away(account: &str, sub: &str) -> String {
+    stopped(account, sub, "c.closed_at IS NOT NULL")
+}
+
+fn steps_away(account: &str, sub: &str) -> String {
+    stopped(account, sub, "(c.closed_at IS NOT NULL OR c.suspended_at IS NOT NULL)")
+}
+
+fn stopped(account: &str, sub: &str, when: &str) -> String {
+    format!("coalesce(engine.place_frozen({account}, {sub}), (SELECT 'paused' FROM public.accounts c WHERE c.id = {account} AND {when}))")
+}
+
 pub async fn frozen(db: &Db, rows: &[Value]) -> Result<HashMap<String, String>, Error> {
+    held(db, rows, away("x.account", "x.sub")).await
+}
+
+pub async fn frozen_steps(db: &Db, rows: &[Value]) -> Result<HashMap<String, String>, Error> {
+    held(db, rows, steps_away("x.account", "x.sub")).await
+}
+
+async fn held(db: &Db, rows: &[Value], why: String) -> Result<HashMap<String, String>, Error> {
     let places: IndexMap<_, _> = rows
         .iter()
         .filter_map(|r| Some((r["sub_account_id"].as_str()?, r["account_id"].as_str()?)))
@@ -30,8 +50,8 @@ pub async fn frozen(db: &Db, rows: &[Value]) -> Result<HashMap<String, String>, 
     if places.is_empty() {
         return Ok(HashMap::new());
     }
-    let result=db.query(r#"SELECT x.sub::text AS sub, f.why FROM unnest($1::uuid[], $2::uuid[]) AS x(sub, account), LATERAL (SELECT engine.place_frozen(x.account, x.sub) AS why) f
-      WHERE f.why IS NOT NULL"#,params![Param::array(&places.keys().collect::<Vec<_>>()),Param::array(&places.values().collect::<Vec<_>>())]).await?;
+    let result=db.query(&format!("SELECT x.sub::text AS sub, f.why FROM unnest($1::uuid[], $2::uuid[]) AS x(sub, account), LATERAL (SELECT {why} AS why) f
+      WHERE f.why IS NOT NULL"),params![Param::array(&places.keys().collect::<Vec<_>>()),Param::array(&places.values().collect::<Vec<_>>())]).await?;
     Ok(result
         .into_iter()
         .map(|row| (row.string("sub"), row.string("why")))
@@ -39,22 +59,23 @@ pub async fn frozen(db: &Db, rows: &[Value]) -> Result<HashMap<String, String>, 
 }
 
 pub async fn thaw(p: &Platform) -> Result<usize, Error> {
-    Ok(system(p).await?.query_opt(r#"WITH back AS MATERIALIZED (
-       SELECT p.sub, p.account FROM (
+    let (away, steps_away) = (away("p.account", "p.sub"), steps_away("p.account", "p.sub"));
+    Ok(system(p).await?.query_opt(&format!(r#"WITH back AS MATERIALIZED (
+       SELECT p.sub, p.account, {steps_away} IS NULL AS steps FROM (
          SELECT sub_account_id AS sub, account_id AS account FROM engine.pending WHERE state = 0 AND run_at = 'infinity'
          UNION SELECT sub_account_id, account_id FROM engine.scheduled_event WHERE run_at = 'infinity' AND sub_account_id IS NOT NULL
          UNION SELECT sub_account_id, account_id FROM engine.dispatch WHERE state = 0 AND run_at = 'infinity') p
-        WHERE engine.place_frozen(p.account, p.sub) IS NULL),
+        WHERE {away} IS NULL),
      steps AS (
        UPDATE engine.pending p SET run_at = now() FROM back
-        WHERE p.sub_account_id = back.sub AND p.account_id = back.account AND p.state IN (0, 3) AND p.run_at = 'infinity' RETURNING 1),
+        WHERE back.steps AND p.sub_account_id = back.sub AND p.account_id = back.account AND p.state IN (0, 3) AND p.run_at = 'infinity' RETURNING 1),
      events AS (
        UPDATE engine.scheduled_event s SET run_at = s.missed_at FROM back
         WHERE s.sub_account_id = back.sub AND s.account_id = back.account AND s.run_at = 'infinity' AND s.missed_at IS NOT NULL RETURNING 1),
      sends AS (
        UPDATE engine.dispatch d SET run_at = now(), last_error = jsonb_build_object('code', 'missed', 'why', d.last_error ->> 'why') FROM back
         WHERE d.sub_account_id = back.sub AND d.account_id = back.account AND d.state = 0 AND d.run_at = 'infinity' RETURNING 1)
-     SELECT ((SELECT count(*) FROM steps) + (SELECT count(*) FROM events) + (SELECT count(*) FROM sends))::int AS n"#,&[]).await?.and_then(|r|r.i64("n")).unwrap_or_default() as usize)
+     SELECT ((SELECT count(*) FROM steps) + (SELECT count(*) FROM events) + (SELECT count(*) FROM sends))::int AS n"#),&[]).await?.and_then(|r|r.i64("n")).unwrap_or_default() as usize)
 }
 
 pub async fn tags(
@@ -114,7 +135,7 @@ pub async fn promote(p: &Platform) -> Result<usize, Error> {
         let mut rows:Vec<_>=db.query(r#"SELECT sub_account_id, account_id, enrollment_id FROM engine.pending
           WHERE state = 0 AND run_at <= now()
           ORDER BY run_at LIMIT $1 FOR UPDATE SKIP LOCKED"#,params![5000]).await?.iter().map(|r|r.to_json()).collect();
-        let held=frozen(&db,&rows).await?;
+        let held=frozen_steps(&db,&rows).await?;
         if !held.is_empty(){
             db.execute(r#"UPDATE engine.pending SET run_at = 'infinity', caused_at = coalesce(caused_at, run_at) WHERE sub_account_id = ANY ($1::uuid[]) AND state = 0 AND run_at <= now()"#,params![held.keys().cloned().collect::<Vec<_>>()]).await?;
             rows.retain(|r|!held.contains_key(r["sub_account_id"].as_str().unwrap_or_default()));

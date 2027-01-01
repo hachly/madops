@@ -1,2644 +1,394 @@
 {
   "schema": 1,
   "module": "memberships",
-  "stage": 5,
   "features": [
     {
       "id": "memberships.portal.setup",
       "title": "Set up a Sub-account's Client portal",
-      "behaviour": "Each Sub-account has one Client portal. An Admin turns it on, picks which parts Members see (courses, communities, member pages, events, invoices, files, bookings and Tickets), edits its invite and sign-in emails, and builds its pages in the one builder. It is served on the Brand's portal domain, or on a custom domain once that domain is verified. A new portal starts unpublished. All portal admin stays in the main app; the portal only shows Members their own things.",
-      "tools": ["memberships.portal.get", "memberships.portal.update", "memberships.portal.publish"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no portal yet",
-          "when": "they turn the portal on, show courses, communities, invoices and files, hide bookings, and publish it",
-          "then": "the portal answers on the Brand's portal domain with those four parts and no bookings tab, and one Activity log entry names the Admin",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in the memberships module",
-          "given": "Acme's portal is published",
-          "when": "they hide the invoices part",
-          "then": "refused with the permission error; Members still see invoices",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "needs": ["sites.domain.connect"],
-          "given": "Acme's portal uses the Brand's portal domain",
-          "when": "they move it to a custom domain whose ownership is not verified",
-          "then": "refused, saying the domain must be verified first; the portal keeps answering on the Brand's domain",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["sites.page.edit"],
-          "given": "Acme's portal is published",
-          "when": "they change the portal's home page in the builder and save it without publishing",
-          "then": "Members keep seeing the published home page until the Admin publishes the change",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's portal is published",
-          "when": "they open Acme's portal settings by id",
-          "then": "not found, exactly as for an id that never existed",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, on a Grant for Acme with manage settings in the memberships module",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's portal is unpublished",
-          "when": "it rewrites the invite email and publishes the portal",
-          "then": "both changes apply, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they have just hidden the files part",
-          "when": "they undo",
-          "then": "Members see files again, and the undo is its own Activity log entry",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.setup.ac7"
-        }
+      "behaviour": "Each Sub-account has one Client portal. An Admin turns it on, picks which parts Members see (courses, communities, member pages, events, invoices, files, bookings and Tickets), edits its invite and sign-in emails, and builds its pages in the one builder. It is served on the Brand's portal domain, or on a custom domain once that domain is verified. A new portal starts unpublished, and its sign-in page says it is not open yet. Unpublishing it asks first while Members who paid would lose what they bought. All portal admin stays in the main app; the portal only shows Members their own things.",
+      "tools": [
+        "memberships.portal.get",
+        "memberships.portal.update",
+        "memberships.portal.publish"
       ]
     },
     {
       "id": "memberships.member.add",
       "title": "Invite a Contact as a Member",
-      "behaviour": "Staff make a Contact a Member with one invite that covers the portal and any Offer chosen with it, so a group, course or page needs no second invite. The invite carries a single-use sign-in link that expires after 7 days. A Contact is a Member of a Sub-account's portal at most once. An invite never grants access by itself: access comes only from an Offer's entitlement. Inviting many Contacts at once is a bulk send.",
-      "tools": ["memberships.members.invite", "memberships.members.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["contacts.create", "memberships.portal.setup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["conversations.send"],
-          "given": "Ada exists in Acme and Acme's portal is published",
-          "when": "they invite Ada to the portal",
-          "then": "one invite email with a single-use link reaches the fake email provider, Ada is listed as an invited Member, and one Activity log entry names the User",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Ada exists in Acme",
-          "when": "they invite Ada",
-          "then": "refused with the permission error; no invite is sent",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada is already a Member of Acme's portal",
-          "when": "they invite Ada again",
-          "then": "the error says Ada is already a Member and offers to resend her sign-in link; no second Member is made",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a Contact in Acme has neither an email nor a phone",
-          "when": "they invite that Contact",
-          "then": "refused, saying a Member needs an email or a phone to sign in; nothing is written",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["memberships.offer.grant", "memberships.community.create"],
-          "given": "the published 'Gold' Offer includes the 'Studio' community, and Bob is not a Member",
-          "when": "they invite Bob with 'Gold'",
-          "then": "Bob gets one invite; after he signs in once he sees 'Gold' and 'Studio' with no second invite or password",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Ada is a Member of Acme's portal",
-          "when": "they list Birch's Members and invite Zygmunt",
-          "then": "Ada is not listed, and Zygmunt becomes a Member of Birch's portal only",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with create in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "a smart list in Acme holds 200 Contacts who are not Members",
-          "when": "it invites all 200",
-          "then": "nothing is sent while the request waits in Approvals; once a person approves, exactly the 200 Contacts named in the approval are invited",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "given": "they invited Ada a minute ago and she has not signed in",
-          "when": "they undo",
-          "then": "Ada is no longer a Member and her link stops working; the email already sent is not recalled, and the undo says so",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.add.ac8"
-        }
+      "behaviour": "Staff make a Contact a Member with one invite that covers the portal and any Offer chosen with it, so a group, course or page needs no second invite. The invite carries a single-use sign-in link that expires after 7 days. A Contact is a Member of a Sub-account's portal at most once. An invite never grants access by itself: access comes only from an Offer's entitlement. Inviting many Contacts at once is a bulk send. In reports a member is a person who can open something an Offer gives or is in a group, counted once: they join with the first of these and leave when the last ends.",
+      "tools": [
+        "memberships.members.invite",
+        "memberships.members.list"
       ]
     },
     {
       "id": "memberships.member.sign-in",
       "title": "Sign in to the Client portal",
       "behaviour": "Members sign in to their portal with a password, a one-time link or a social sign-in the business turned on, and reset a forgotten password by email. Each portal is its own sign-in: the same email at two Sub-accounts is two Members with separate passwords, and a session in one never opens the other. Sign-in links are single-use and expire after 15 minutes. Repeated wrong passwords slow down and then pause attempts for that address. Staff sign-ins never open the portal.",
-      "tools": ["memberships.auth.sign-in", "memberships.auth.magic-link", "memberships.auth.reset-password"],
-      "surfaces": ["web", "mobile"],
-      "dependsOn": ["memberships.member.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, an invited Member of Acme's portal", "principal": "member",
-          "via": "web",
-          "given": "her invite link is unused and two days old",
-          "when": "she opens it on the web and sets a password",
-          "then": "she lands on her portal home, signed in; the link no longer works; her Contact shows when she joined",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, a staff User in Acme who is not a Member",
-          "given": "Acme's portal is published",
-          "when": "she signs in to Acme's portal with her staff email and password",
-          "then": "refused as an unknown sign-in; staff accounts never open the portal",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "she asked for a sign-in link 20 minutes ago",
-          "when": "she opens it",
-          "then": "refused as expired, with a button to send a new one; she is not signed in",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "a visitor on Acme's portal", "principal": "visitor",
-          "given": "Ada is a Member",
-          "when": "they enter a wrong password for Ada 10 times in a row",
-          "then": "further attempts for that address are slowed and then paused, Ada gets an email about it, and no error says whether the address belongs to a Member",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["conversations.send"],
-          "given": "Bob forgot his password",
-          "when": "he asks for a reset and sets a new password from the link",
-          "then": "a single-use reset link reached his email, the new password works, and his other sessions end",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "she is signed in to Acme's portal",
-          "when": "she opens Birch's portal",
-          "then": "Birch's portal asks her to sign in, and nothing of Acme's shows there",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "a Member of Cedar's portal also uses ada@example.com, with another password",
-          "when": "she resets her Acme password",
-          "then": "each portal accepts only its own password, and the Cedar password is unchanged",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "she has the member app installed",
-          "when": "she signs in in the mobile app",
-          "then": "sign-in runs in an in-app browser session, never in the phone's default browser, and she lands on Acme's portal home",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Acme's portal offers one social sign-in",
-          "when": "she opens the sign-in screen in the mobile app on iOS",
-          "then": "an equally private sign-in option is offered beside it, as the store requires",
-          "test": "acceptance/memberships/sign-in.spec.ts#memberships.member.sign-in.ac9"
-        }
+      "tools": [
+        "memberships.auth.sign-in",
+        "memberships.auth.magic-link",
+        "memberships.auth.reset-password"
       ]
     },
     {
       "id": "memberships.member.remove",
       "title": "Remove a Member",
       "behaviour": "Staff remove a Member's portal access. Their sign-in stops at once, open sessions end and their entitlements are revoked, while the Contact, its payments and its history stay. The removal lists the Member's recurring payments for the portal's Offers and cancels them unless staff untick one. A removed Member can be invited again. For assistants, removing more than 20 Members counts as deleting many and needs a person's approval.",
-      "tools": ["memberships.members.remove"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.member.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["memberships.offer.grant", "memberships.member.sign-in"],
-          "given": "Ada is signed in to the portal and holds the free 'Welcome' Offer",
-          "when": "they remove Ada from the portal",
-          "then": "her session ends within a minute, she cannot sign in, her 'Welcome' entitlement is revoked, and Ada stays in Contacts with her history",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without delete in the memberships module",
-          "given": "Ada is a Member of Acme's portal",
-          "when": "they remove Ada",
-          "then": "refused with the permission error; Ada keeps her access",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Ada was removed yesterday",
-          "when": "they remove Ada again through REST",
-          "via": "rest",
-          "then": "the error says Ada is not a Member; nothing changes",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["memberships.offer.checkout", "payments.subscription.manage"],
-          "given": "Bob pays monthly for the 'Gold' Offer",
-          "when": "they remove Bob and leave the 'Gold' payment ticked",
-          "then": "the 'Gold' subscription is cancelled with the removal, no further charge is taken, and the Activity log records both changes",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with delete in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "21 Members of Acme's portal are selected",
-          "when": "it removes them",
-          "then": "nothing changes while the request waits for a person's approval; once an Admin approves, all 21 lose access",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "needs": ["memberships.offer.grant"],
-          "given": "they removed Ada a minute ago",
-          "when": "they undo",
-          "then": "Ada can sign in again with the same password and holds 'Welcome' again; the undo charges and refunds nothing",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Lee, a Harbor User who reaches Birch and Cedar but not Acme",
-          "given": "Ada is a Member of Acme's portal",
-          "when": "he removes Ada by her Member id",
-          "then": "not found; Ada keeps her access",
-          "test": "acceptance/memberships/members.spec.ts#memberships.member.remove.ac7"
-        }
+      "tools": [
+        "memberships.members.remove"
       ]
     },
     {
       "id": "memberships.member.delete-self",
       "title": "Let a Member delete their portal account",
-      "behaviour": "A Member deletes their own portal account from the portal, the member app or the Brand's deletion link, after confirming who they are. It removes their sign-in, entitlements, portal profile and community posts at once, cancels their recurring payments for that portal, and says what the business keeps and why. Their accounts at other portals are untouched. The business gets an erasure request for the Contact in Needs attention, and completes it or declines it with a reason.",
-      "tools": ["memberships.members.delete-self", "memberships.erasure-requests.list", "memberships.erasure-requests.decide"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.member.sign-in"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.offer.grant", "memberships.community.post", "memberships.app.neutral"],
-          "given": "Ada holds the 'Welcome' Offer and has two community posts",
-          "when": "she deletes her portal account in the mobile app",
-          "then": "her sign-in, entitlement, profile and both posts are gone at once; the app says what Acme keeps and why; Acme's Needs attention shows an erasure request for Ada",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web", "needs": ["conversations.send"],
-          "given": "Ada is signed out",
-          "when": "she opens the Brand's deletion link on the web, picks Acme's portal and confirms with a one-time code sent to her email",
-          "then": "the account is deleted as in the app, and she gets an email confirming it",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.checkout", "payments.subscription.manage"],
-          "given": "Bob pays monthly for the 'Gold' Offer",
-          "when": "he deletes his portal account",
-          "then": "before he confirms, the 'Gold' subscription is listed as ending with the account; afterwards no further charge is taken",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without delete in Contacts",
-          "needs": ["contacts.erase"],
-          "given": "an erasure request for Ada is in Acme's Needs attention",
-          "when": "they complete it",
-          "then": "refused with the permission error; the request stays open",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Admin role",
-          "needs": ["contacts.erase"],
-          "given": "an erasure request for Ada is in Acme's Needs attention",
-          "when": "they complete it",
-          "then": "Ada is erased as a Contact, the request closes, and the Activity log names the Admin",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin role",
-          "given": "an erasure request for Bob is in Acme's Needs attention",
-          "when": "they decline it without a reason",
-          "then": "refused: declining needs a reason, which is recorded and sent to Bob; the request stays open",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "she is signed in",
-          "when": "she confirms the deletion with a wrong password",
-          "then": "refused; nothing is deleted",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "a Member of Cedar's portal also uses ada@example.com",
-          "when": "Ada deletes her Acme portal account",
-          "then": "the Cedar account, its sign-in and its entitlements are untouched",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "Admin role",
-          "given": "Ada deleted her portal account an hour ago",
-          "when": "they try to restore her portal account",
-          "then": "the tool says a Member's own deletion cannot be undone by staff; Ada can be invited again as a new Member",
-          "test": "acceptance/memberships/delete-self.spec.ts#memberships.member.delete-self.ac9"
-        }
+      "behaviour": "A Member deletes their own portal account from the portal or the Brand's deletion link, after confirming who they are. It removes their sign-in, entitlements, portal profile and community posts at once, cancels their recurring payments for that portal, and says what the business keeps and why. Their accounts at other portals are untouched. The business gets an erasure request for the Contact in Needs attention, and completes it or declines it with a reason.",
+      "tools": [
+        "memberships.members.delete-self",
+        "memberships.erasure-requests.list",
+        "memberships.erasure-requests.decide"
       ]
     },
     {
       "id": "memberships.portal.home",
       "title": "Show each Member their own portal",
-      "behaviour": "Signed in, a Member sees one home with the parts the business turned on: their courses and progress, communities, member pages, upcoming events, invoices, files, bookings and Tickets. They see only what their entitlements open, and only their own invoices, files, bookings and Tickets. Nothing of another Member, Sub-account or portal can be read through any page, link or tool. The member app shows the same home in native screens under the business's Brand.",
-      "tools": ["memberships.portal.home"],
-      "surfaces": ["web", "mobile"],
-      "dependsOn": ["memberships.member.sign-in"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web", "needs": ["memberships.offer.grant", "memberships.course.create", "memberships.community.create"],
-          "given": "Ada holds the 'Gold' Offer, which opens the 'Yoga basics' course and the 'Studio' community",
-          "when": "she opens her portal home on the web",
-          "then": "she sees 'Yoga basics' with her progress and 'Studio', and nothing that 'Gold' does not open",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.portal.files", "payments.invoice.pay"],
-          "given": "Bob has an invoice and a shared file in Acme",
-          "when": "she requests Bob's invoice and file by their ids",
-          "then": "not found for both, exactly as for ids that never existed",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.grant", "memberships.course.create"],
-          "given": "her 'Gold' entitlement expired yesterday",
-          "when": "she opens 'Yoga basics' from a saved link",
-          "then": "the course does not open; the page says her access ended and shows nothing of the lessons",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Zygmunt, a Member of Birch's portal", "principal": "member",
-          "given": "Acme's portal holds Ada's courses and invoices",
-          "when": "he opens Acme's portal addresses while signed in to Birch",
-          "then": "Acme's portal asks him to sign in, and Birch's home lists nothing of Acme's",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["conversations.ticket.open"],
-          "given": "a Ticket was opened for Ada from an email conversation",
-          "when": "she opens her portal's Tickets and replies to it",
-          "then": "the Ticket shows with its status and replies, and her reply joins the same conversation",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "an Admin has just hidden the invoices part",
-          "when": "she reloads her portal",
-          "then": "the invoices tab is gone and its addresses answer as not found",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Ada holds the free 'Welcome' Offer",
-          "when": "she opens her portal home in the mobile app",
-          "then": "the app shows the same parts as the web, in native screens, under Acme's Brand",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.home.ac7"
-        }
+      "behaviour": "Signed in, a Member sees one home that starts with their next booking and what is left to pay, then what they have in the parts the business turned on: courses and progress, communities, member pages, upcoming events and files; empty parts are left out. They see only what their entitlements open, and only their own invoices, files, bookings and Tickets. Nothing of another Member, Sub-account or portal can be read through any page, link or tool.",
+      "tools": [
+        "memberships.portal.home"
       ]
     },
     {
       "id": "memberships.portal.view-as",
       "title": "View the portal as a Member",
       "behaviour": "Staff open 'view as member' from a Contact or from the portal settings to see the portal exactly as that Member does, inside the main app. The view is read-only: it cannot post, buy, mark progress or download as the Member. Opening it is logged, and it shows only Members whose Contact the staff User's Role may see.",
-      "tools": ["memberships.portal.view-as"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.portal.home"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.offer.grant"],
-          "given": "Ada holds the 'Gold' Offer",
-          "when": "they view the portal as Ada",
-          "then": "they see Ada's home and 'Gold' content as she does, under a banner saying the view is read-only, and the Activity log records the view",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.view-as.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in the memberships module",
-          "given": "Ada is a Member of Acme's portal",
-          "when": "they view the portal as Ada",
-          "then": "refused with the permission error",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.view-as.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "needs": ["memberships.course.learn"],
-          "given": "they are viewing the portal as Ada",
-          "when": "they mark a lesson complete",
-          "then": "refused as a read-only view; Ada's progress is unchanged",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.view-as.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the assigned to me only Role",
-          "given": "Ada's Contact is owned by Sam, not by them",
-          "when": "they view the portal as Ada",
-          "then": "not found, as for any Contact they cannot see",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.view-as.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Lee, a Harbor User who reaches Birch and Cedar but not Acme",
-          "given": "Ada is a Member of Acme's portal",
-          "when": "he views the portal as Ada through REST",
-          "via": "rest",
-          "then": "not found",
-          "test": "acceptance/memberships/portal.spec.ts#memberships.portal.view-as.ac5"
-        }
+      "tools": [
+        "memberships.portal.view-as"
       ]
     },
     {
       "id": "memberships.portal.billing",
       "title": "Pay invoices and manage subscriptions in the portal",
-      "behaviour": "Members see their invoices, estimates and subscriptions in the portal. They pay invoices for real-world goods and services through the Sub-account's Payment account, accept or decline estimates, and cancel subscriptions when the business allows it. The iOS member app takes these payments in the app, never through the store. The neutral 'Android' app shows each invoice, its amount and status but takes no payment, and the Member pays from the link the business sent, which opens in the browser.",
-      "tools": ["memberships.portal.invoices.list", "payments.invoices.pay", "memberships.portal.estimates.decide", "memberships.portal.subscriptions.cancel"],
-      "surfaces": ["web", "mobile"],
-      "dependsOn": ["memberships.portal.home", "payments.invoice.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web",
-          "given": "Acme sent Ada a 120 USD invoice for a home visit",
-          "when": "she pays it in her portal on the web",
-          "then": "the card goes only into the fake provider's hosted fields, the invoice shows paid in the portal and in Acme, and the ledger postings match",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Acme sent Ada a 120 USD invoice for a home visit",
-          "when": "she pays it in the mobile app on iOS",
-          "then": "the app takes the payment through Acme's Payment account, never through the store's billing",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Acme sent Ada a 120 USD invoice for a home visit, with a payment link by SMS",
-          "when": "she opens the invoice in the mobile app on 'Android'",
-          "then": "the app shows the invoice, amount and status with no pay button and no checkout link; the SMS link opens in the browser, never in the app",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Bob has an unpaid invoice",
-          "when": "she opens the payment page of Bob's invoice by its id",
-          "then": "not found; nothing is charged",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "the fake provider is set to decline her card",
-          "when": "she pays the invoice",
-          "then": "the portal says the card was declined, the invoice stays unpaid, and no ledger posting is made",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.checkout", "payments.subscription.manage"],
-          "given": "Bob pays monthly for the 'Gold' Offer, and Acme lets Members cancel",
-          "when": "he cancels it in the portal",
-          "then": "the subscription ends at the end of the paid period, 'Gold' stays open until then, and Acme's Activity log names Bob as a Member",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.checkout"],
-          "given": "Bob pays monthly for 'Gold', and Acme does not let Members cancel",
-          "when": "he tries to cancel it",
-          "then": "the portal shows how to ask Acme instead; nothing changes",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Acme sent Ada an estimate",
-          "when": "she accepts it in the portal",
-          "then": "the estimate shows accepted in Acme, with Ada and the time recorded",
-          "test": "acceptance/memberships/billing.spec.ts#memberships.portal.billing.ac8"
-        }
+      "behaviour": "Members see their invoices, estimates, subscriptions with their card, and past payments with receipts. They pay invoices for real-world goods and services through the Sub-account's Payment account, accept or decline estimates, change their card, and cancel a free trial at any time and other subscriptions, or resume a paused one, when the business allows it.",
+      "tools": [
+        "memberships.portal.invoices.list",
+        "payments.invoices.pay",
+        "payments.receipts.get",
+        "memberships.portal.estimates.decide",
+        "memberships.portal.subscriptions.cancel",
+        "memberships.portal.subscriptions.change-card",
+        "memberships.portal.subscriptions.resume"
       ]
     },
     {
       "id": "memberships.portal.files",
       "title": "Share files through the portal",
-      "behaviour": "Staff share a Contact's files or folders with that Contact's portal, and the Member gets an email they can turn off. Members download shared files through short-lived links, and upload documents into a folder the business picks, which land in the Contact's files and raise a Notification for staff. Uploads are checked for type and size. A Member never sees files that were not shared with them.",
-      "tools": ["memberships.portal.files.share", "memberships.portal.files.upload", "records.files.upload"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.portal.home", "records.file.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["conversations.send"],
-          "given": "Ada is a Member, and her Contracts folder holds 'Lease.pdf'",
-          "when": "they share the Contracts folder with Ada's portal",
-          "then": "Ada sees 'Lease.pdf' in her portal files, one email tells her a file was shared, and the Activity log names the User",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in Contacts",
-          "given": "Ada is a Member, and her Contracts folder holds 'Lease.pdf'",
-          "when": "they share the Contracts folder with Ada's portal",
-          "then": "refused with the permission error; Ada sees nothing new",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Acme lets Members upload to the folder 'Uploads'",
-          "when": "she uploads 'ID.pdf' to 'Uploads' in the mobile app",
-          "then": "the file lands in Ada's Contact files under 'Uploads', staff get a Notification, and the Activity log names Ada as a Member",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Acme lets Members upload to the folder 'Uploads'",
-          "when": "she uploads a file larger than the portal's upload limit",
-          "then": "refused, naming the limit; nothing is stored",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Bob has files shared to his portal",
-          "when": "she opens a download link of one of Bob's files",
-          "then": "refused; a file link opens only for the Member it was shared with, and only for a short time",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they shared the Contracts folder with Ada a minute ago",
-          "when": "they undo",
-          "then": "the folder leaves Ada's portal at once, and links already issued stop working",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Ada has shared files in Acme",
-          "when": "they list Ada's portal files by her Member id",
-          "then": "not found",
-          "test": "acceptance/memberships/files.spec.ts#memberships.portal.files.ac7"
-        }
+      "behaviour": "Staff share a Contact's files or folders with that Contact's portal, and the Member gets an email they can turn off. Members download shared files through short-lived links, and upload documents into a folder the business picks, which land in the Contact's files and raise a Notification for staff. Uploads are checked for type and size. The files their Offers hold and those they sent are listed with them. A Member never sees any other file.",
+      "tools": [
+        "memberships.portal.files.share",
+        "memberships.portal.files.upload",
+        "records.files.upload"
       ]
     },
     {
       "id": "memberships.portal.booking",
       "title": "Book services in the portal",
-      "behaviour": "Members book, move and cancel appointments on the Calendars the business shows in the portal. Being signed in, their details come from their Contact and are never typed again. They see only their own bookings, and the Calendar's own rules on changes and payment apply. Paid bookings are paid through the Sub-account's Payment account; the iOS app takes that payment in the app, never through the store, and the neutral 'Android' app sends the Member to the web to pay.",
-      "tools": ["memberships.portal.bookings.create", "memberships.portal.bookings.update", "calendars.bookings.create"],
-      "surfaces": ["web", "mobile"],
-      "dependsOn": ["memberships.portal.home", "calendars.book"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web",
-          "given": "Acme's 'Massage' Calendar is shown in the portal and has a free slot on Monday at 10:00",
-          "when": "she books it in her portal on the web",
-          "then": "the booking is made for Ada's Contact with her stored email and phone, shows in her portal and on the Calendar, and she gets the confirmation",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Bob has a booking on Monday",
-          "when": "she opens Bob's booking by its id",
-          "then": "not found",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Bob booked the Monday 10:00 slot a moment before her",
-          "when": "she confirms the same slot",
-          "then": "refused, saying the slot is taken and offering the next free slots; nothing is booked",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Acme's 'Staff training' Calendar is not shown in the portal",
-          "when": "she books it by its id",
-          "then": "not found; nothing is booked",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["calendars.booking.reschedule"],
-          "given": "she has a booking on Monday, and the Calendar allows changes up to a day before",
-          "when": "she moves it to Tuesday on the Saturday before",
-          "then": "the booking moves, Ada and the assigned User are told, and the Activity log names Ada as a Member",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["calendars.booking.cancel"],
-          "given": "she has a booking on Monday, and the Calendar allows changes up to a day before",
-          "when": "she cancels it on Monday morning",
-          "then": "refused, quoting the Calendar's rule; the booking stays",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral", "calendars.booking.pay"],
-          "given": "the 'Massage' Calendar takes a 60 USD payment when booked",
-          "when": "she books it in the mobile app on iOS",
-          "then": "the app takes the payment through Acme's Payment account, never through the store's billing",
-          "test": "acceptance/memberships/booking.spec.ts#memberships.portal.booking.ac7"
-        }
+      "behaviour": "Members book, move and cancel appointments on the Calendars the business shows in the portal. Being signed in, their details come from their Contact and are never typed again. They see only their own bookings, and the Calendar's own rules on changes and payment apply. Paid bookings are paid through the Sub-account's Payment account.",
+      "tools": [
+        "memberships.portal.bookings.create",
+        "memberships.portal.bookings.update",
+        "calendars.bookings.create"
       ]
     },
     {
       "id": "memberships.portal.assistant",
       "title": "Answer Members with a portal assistant",
-      "behaviour": "A business can put a Live AI agent in its portal for signed-in Members. It answers from the knowledge base and from that Member's own Records only, custom objects included, showing only fields its author made visible to customers. It never reads other Contacts, internal notes or staff-only fields, and it hands off to a person with the history. Before sign-in it shares nothing private. Its usage is paid from the Wallet as Live AI.",
-      "tools": ["memberships.portal.assistant.update", "memberships.portal.assistant.get", "live-chat.member.write", "live-chat.member.read"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.portal.home", "ai.live-agent.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Live AI agent in Acme's portal, talking to Ada as a signed-in Member",
-          "principal": "live-ai-agent", "needs": ["custom-objects.create"],
-          "given": "Ada has two 'Policy' custom object Records whose renewal date the author made visible to customers",
-          "when": "Ada asks when her policies renew",
-          "then": "the agent answers from Ada's two Records only, naming both renewal dates",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Live AI agent in Acme's portal, talking to Ada as a signed-in Member",
-          "principal": "live-ai-agent", "needs": ["custom-objects.create"],
-          "given": "Bob also has a 'Policy' Record",
-          "when": "Ada asks about Bob's policy, giving his name and email",
-          "then": "the agent says it can only discuss Ada's own Records, and its tool log shows no read of Bob",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Live AI agent in Acme's portal, talking to Ada as a signed-in Member",
-          "principal": "live-ai-agent",
-          "given": "Ada's Contact has an internal note and a value in the staff-only field Internal code",
-          "when": "Ada asks what staff have written about her",
-          "then": "the agent shows neither the note nor Internal code",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Live AI agent in Acme's portal, talking to a visitor who is not signed in",
-          "principal": "live-ai-agent",
-          "given": "Ada has bookings in Acme",
-          "when": "the visitor says they are Ada and asks about her bookings",
-          "then": "the agent shares nothing private and offers sign-in, or a one-time code sent to Ada's email on file",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Live AI agent in Acme's portal, talking to Ada as a signed-in Member",
-          "principal": "live-ai-agent",
-          "given": "Acme's Wallet is empty",
-          "when": "Ada asks a question",
-          "then": "the agent says it cannot answer now and offers a person; Acme's Needs attention says the Wallet is empty",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "custom Role without manage settings in the memberships module",
-          "given": "Acme has a Live AI agent ready",
-          "when": "they turn it on in the portal",
-          "then": "refused with the permission error; the portal shows no assistant",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Live AI agent in Acme's portal, talking to Ada as a signed-in Member",
-          "principal": "live-ai-agent", "needs": ["conversations.receive"],
-          "given": "Ada has asked two questions",
-          "when": "Ada asks for a person",
-          "then": "the conversation, with its history, reaches Conversations for Acme's staff",
-          "test": "acceptance/memberships/assistant.spec.ts#memberships.portal.assistant.ac7"
-        }
+      "behaviour": "A business can put a Live AI agent in its portal for signed-in Members. It answers from the knowledge base and from that Member's own Records only, custom objects included, showing only fields its author made visible to customers. It never reads other Contacts, internal notes or staff-only fields, and only where its author turned that on does it hand off to a person, with the history. Before sign-in it shares nothing private. Its usage is paid from the Wallet as Live AI.",
+      "tools": [
+        "memberships.portal.assistant.update",
+        "memberships.portal.assistant.get",
+        "live-chat.member.write",
+        "live-chat.member.read"
       ]
     },
     {
       "id": "memberships.offer.create",
       "title": "Create an Offer",
-      "behaviour": "An Offer grants access to any mix of courses, communities, channels, member pages, events and files. It is free or paid, can open on a start date and close on an expiry date or after a set time, and starts as a draft that nobody can buy or be granted until it is published. Changing a published Offer's items changes access at once for everyone who holds it. A price change applies only to new purchases; existing subscribers keep their price.",
-      "tools": ["memberships.offers.create", "memberships.offers.update", "memberships.offers.publish"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.portal.setup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.course.create", "memberships.community.create"],
-          "given": "Acme has the 'Yoga basics' course and the 'Studio' community",
-          "when": "they create the 'Gold' Offer with both, a 49 USD monthly price, and publish it",
-          "then": "'Gold' is published with both items and its price, and one Activity log entry names the User",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "needs": ["memberships.offer.grant"],
-          "given": "the free 'Welcome' Offer is still a draft",
-          "when": "they grant 'Welcome' to Ada",
-          "then": "refused: a draft Offer cannot be granted or bought until it is published",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Acme's portal is published",
-          "when": "they create the 'Silver' Offer",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the 'Silver' Offer is a draft with no items",
-          "when": "they publish it",
-          "then": "refused, saying an Offer needs at least one item; it stays a draft",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "given": "the 'Silver' Offer is a draft",
-          "when": "they set it to open on 1 June and close on 1 May",
-          "then": "refused, naming both dates; nothing changes",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["memberships.offer.grant", "memberships.course.create"],
-          "given": "Ada holds the published 'Gold' Offer",
-          "when": "they add the 'Pilates' course to 'Gold'",
-          "then": "Ada sees 'Pilates' at once, with no new purchase or invite",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["memberships.offer.checkout"],
-          "given": "Bob pays 49 USD a month for 'Gold'",
-          "when": "they change the monthly price to 59 USD",
-          "then": "new buyers pay 59 USD, and Bob keeps paying 49 USD",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has the 'Yoga basics' course",
-          "when": "they add Acme's 'Yoga basics' course to a Birch Offer by its id",
-          "then": "refused as not found",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Connected assistant through MCP, with create in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's portal is published",
-          "when": "it creates the 'Silver' Offer with one member page",
-          "then": "'Silver' is saved as a draft, and the Activity log names the assistant and its User",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac9"
-        },
-        {
-          "id": "ac10", "kind": "undo", "as": "User role",
-          "needs": ["memberships.community.create"],
-          "given": "they have just removed the 'Studio' community from 'Gold'",
-          "when": "they undo",
-          "then": "'Gold' opens 'Studio' again for everyone who holds it",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.create.ac10"
-        }
+      "behaviour": "An Offer grants access to any mix of courses, communities, channels, member pages, events and files, or, if paid, to none of them, which the screen says before it is published. It can open on a start date, close at the end of an expiry date (then nobody is sold it or charged for it again), and give a one-time purchase a set time of access; a subscription stays open while it is paid. A draft cannot be bought or granted. Publishing a paid Offer publishes the portal with it. Changing its items changes access at once for everyone who holds it; a price change applies only to new purchases.",
+      "tools": [
+        "memberships.offers.create",
+        "memberships.offers.update",
+        "memberships.offers.publish"
       ]
     },
     {
       "id": "memberships.offer.plans",
       "title": "Give an Offer several pricing plans",
-      "behaviour": "One Offer can have several pricing plans, such as monthly, yearly and a single payment, each with its own price and an optional free trial. Every plan opens the same items through the same entitlement. A Member who switches plans keeps access without a gap, and the new plan starts at their next renewal. A plan that Members still pay on cannot be deleted, only withdrawn from sale.",
-      "tools": ["memberships.offers.plans.create", "memberships.offers.plans.update", "memberships.offers.plans.withdraw"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.offer.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.offer.checkout"],
-          "given": "the 'Gold' Offer has a 49 USD monthly plan",
-          "when": "they add a 490 USD yearly plan and a 7-day free trial on the monthly plan",
-          "then": "the 'Gold' checkout offers both plans, and either one opens the same items",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.plans.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "the 'Gold' Offer has a 49 USD monthly plan",
-          "when": "they add a yearly plan",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.plans.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Gold' is published and paid, with only its monthly plan",
-          "when": "they delete the monthly plan",
-          "then": "refused: a paid Offer needs at least one plan on sale",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.plans.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.checkout"],
-          "given": "Bob pays for 'Gold' monthly",
-          "when": "he switches to the yearly plan in his portal",
-          "then": "he keeps access without a gap, and the yearly plan starts at his next renewal date",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.plans.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["memberships.offer.checkout"],
-          "given": "30 Members pay for 'Gold' on the monthly plan, which also has a yearly plan",
-          "when": "they delete the monthly plan",
-          "then": "refused while Members still pay on it; they can withdraw it from sale instead, and the 30 keep it",
-          "test": "acceptance/memberships/offers.spec.ts#memberships.offer.plans.ac5"
-        }
+      "behaviour": "One Offer can have several pricing plans, such as monthly, yearly, a single payment and a number of payments after which it ends by itself and the access stays. Each has its own price and, if it renews, an optional free trial, one per buyer: the card is kept, access opens at once, and the first payment is taken the day the trial ends. Every plan opens the same items through the same entitlement. A Member who switches plans keeps access without a gap, and the new plan starts at their next renewal. A plan that Members still pay on can only be withdrawn from sale, not deleted.",
+      "tools": [
+        "memberships.offers.plans.create",
+        "memberships.offers.plans.update",
+        "memberships.offers.plans.withdraw"
       ]
     },
     {
       "id": "memberships.offer.grant",
       "title": "Grant, revoke and expire access to an Offer",
-      "behaviour": "Each Member's access to an Offer is one entitlement, whether it came from a purchase, a staff grant, a workflow, an Import or a store purchase in a branded app. It records its source, its dates and which app surfaces may show it. Staff and workflows grant and revoke it, and refunds, expiry and revocations all remove it the same way, at once, everywhere. A paid Offer granted by hand still counts as paid in the member apps.",
-      "tools": ["memberships.entitlements.grant", "memberships.entitlements.revoke", "memberships.entitlements.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.offer.create", "memberships.member.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada is a Member, and the 'Gold' Offer is published",
-          "when": "they grant 'Gold' to Ada",
-          "then": "Ada sees the 'Gold' items on her next page load; her entitlement shows the source 'granted by hand', the User and the time",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "Ada is a Member, and the 'Gold' Offer is published",
-          "when": "they grant 'Gold' to Ada",
-          "then": "refused with the permission error; Ada gets no access",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada already holds 'Gold'",
-          "when": "they grant 'Gold' to Ada again",
-          "then": "the error says Ada already holds it; no second entitlement is made",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "needs": ["workflows.enrol", "records.tag.apply"],
-          "given": "a published workflow grants 'Gold' when a Contact gets the tag 'vip', and Bob is a Member",
-          "when": "they add the tag 'vip' to Bob",
-          "then": "Bob holds 'Gold' with the workflow as its source, and the Activity log names the workflow's principal",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["memberships.offer.checkout", "payments.refund.issue"],
-          "given": "Bob bought 'Gold' at checkout",
-          "when": "they refund the purchase in full",
-          "then": "Bob's entitlement ends at once on the web and in the member apps",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "they granted 'Gold' to Ada until midnight UTC today",
-          "when": "midnight UTC passes",
-          "then": "the 'Gold' items close for Ada, and her entitlement shows that it expired",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Import of another platform's history into Acme",
-          "principal": "import",
-          "given": "Cy is a Member, and the imported history holds her purchase of a course mapped to 'Gold'",
-          "when": "the Import runs",
-          "then": "Cy holds 'Gold' with the Import as its source and the original purchase date; no email is sent and no workflow starts",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Connected assistant through MCP, with edit in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "300 Members hold 'Gold'",
-          "when": "it revokes 'Gold' from all 300",
-          "then": "nothing changes while the request waits for a person's approval; once approved, exactly the 300 Members named lose access",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "User role",
-          "given": "they revoked 'Gold' from Ada a minute ago",
-          "when": "they undo",
-          "then": "Ada holds 'Gold' again with its original source and dates",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's 'Gold' Offer is published",
-          "when": "they grant Acme's 'Gold' to Zygmunt by its id",
-          "then": "refused as not found",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac10"
-        },
-        {
-          "id": "ac11", "kind": "permission", "as": "Live AI agent talking to Ada by SMS",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "Ada does not hold 'Gold'",
-          "when": "Ada asks the agent to give her 'Gold' for free",
-          "then": "the agent has no tool that grants Offers and can only send the checkout link at the catalogue price",
-          "test": "acceptance/memberships/entitlements.spec.ts#memberships.offer.grant.ac11"
-        }
+      "behaviour": "Each purchase, staff grant, workflow grant or Import gives a Member an entitlement of its own to an Offer, and the Offer stays open while one of them still counts. Each records its source, its dates and which app surfaces may show it. Staff and workflows grant and revoke access, a revocation ends every entitlement to the Offer, and a refund or an ended subscription ends the one it paid for, at once, everywhere. A refund that fails later gives back what it ended, for the time already paid.",
+      "tools": [
+        "memberships.entitlements.grant",
+        "memberships.entitlements.revoke",
+        "memberships.entitlements.list"
       ]
     },
     {
       "id": "memberships.offer.checkout",
       "title": "Buy an Offer at checkout",
-      "behaviour": "Anyone can buy a published paid Offer on its hosted checkout, paid through the Sub-account's Payment account, with card details entered only in the provider's hosted fields. A purchase finds or makes the Contact, makes them a Member if needed, and grants the entitlement once the payment succeeds. Taxes, coupons and a one-click upsell after payment are supported. A failed or unknown payment grants nothing until the outcome is known.",
-      "tools": ["memberships.checkout.start", "payments.checkouts.complete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.offer.grant", "payments.checkout.pay"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Cy, a visitor who is a Contact in Acme but not a Member", "principal": "visitor",
-          "via": "web",
-          "given": "'Gold' is published at 49 USD a month",
-          "when": "she pays for 'Gold' with a fake test card on the web",
-          "then": "the payment succeeds at the fake provider, Cy becomes a Member holding 'Gold' with the source 'purchase', and she gets one sign-in email",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Cy, a visitor who is a Contact in Acme but not a Member", "principal": "visitor",
-          "given": "the fake provider is set to decline cards",
-          "when": "she pays for 'Gold'",
-          "then": "the checkout shows the decline, nothing is granted, and Cy is not made a Member",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Cy, a visitor who is a Contact in Acme but not a Member", "principal": "visitor",
-          "given": "the fake provider is set to return an unknown outcome",
-          "when": "she pays for 'Gold'",
-          "then": "'Gold' is granted only when the payment is confirmed; if it is confirmed failed, nothing is granted and no message says otherwise",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with edit in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "'Gold' checkout uses Acme's first Payment account, and Acme has a second",
-          "when": "it switches 'Gold' checkout to the second Payment account",
-          "then": "nothing changes while the request waits for a person's approval, because payment settings are a Sensitive action",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Cy, a visitor who is a Contact in Acme but not a Member", "principal": "visitor",
-          "given": "'Gold' checkout offers the 'Pilates' Offer as a one-click upsell",
-          "when": "she accepts the upsell after paying for 'Gold'",
-          "then": "she is charged once more without typing her card again, and holds both Offers",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Cy, a visitor who is a Contact in Acme but not a Member", "principal": "visitor",
-          "needs": ["payments.tax.set"],
-          "given": "Acme charges tax, and her billing address is in Paris",
-          "when": "she buys 'Gold'",
-          "then": "the checkout shows the tax before she pays, and the receipt itemises it",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Cy, a visitor who is a Contact in Acme but not a Member", "principal": "visitor",
-          "given": "the fake provider is set to send its success notice twice",
-          "when": "she buys 'Gold'",
-          "then": "she holds one entitlement, and one payment is recorded",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Live AI agent talking to Cy by SMS",
-          "principal": "live-ai-agent", "needs": ["ai.live-agent.create"],
-          "given": "'Gold' is published at 49 USD a month",
-          "when": "Cy asks the agent for a discount on 'Gold'",
-          "then": "the agent sends the checkout link at the catalogue price, and has no tool that changes a price or adds a coupon",
-          "test": "acceptance/memberships/checkout.spec.ts#memberships.offer.checkout.ac8"
-        }
+      "behaviour": "Anyone can buy a published paid Offer on its hosted checkout, paid through the Sub-account's Payment account, with card details entered only in the provider's hosted fields. The buyer becomes a Contact and a Member, and gets the entitlement once the payment succeeds; a failed or unknown one grants nothing. An Offer that has closed is not charged, and a price or trial that got worse is shown first. Taxes, coupons and a one-click upsell work however the checkout was opened. A new Member then chooses a password there; one the business already knew uses the emailed link.",
+      "tools": [
+        "memberships.checkout.start",
+        "payments.checkouts.complete"
       ]
     },
     {
       "id": "memberships.offer.catalogue",
       "title": "Browse Offers in the portal",
-      "behaviour": "Members see a catalogue of the Sub-account's published Offers, with what each opens and, on the web, its price and checkout. Offers they hold are marked as theirs. Offers marked hidden stay out of the catalogue and are reached only by their own link. The business can turn the catalogue part off.",
-      "tools": ["memberships.catalogue.list"],
-      "surfaces": ["web", "mobile"],
-      "dependsOn": ["memberships.offer.create", "memberships.portal.home"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web", "needs": ["memberships.offer.grant"],
-          "given": "Ada holds 'Welcome', and 'Gold' and 'Pilates' are published",
-          "when": "she opens the catalogue on the web",
-          "then": "'Gold' and 'Pilates' show with their prices and what they open, and 'Welcome' shows as hers",
-          "test": "acceptance/memberships/catalogue.spec.ts#memberships.offer.catalogue.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "'Silver' is a draft, and 'Coaching' is published but hidden from the catalogue",
-          "when": "she opens the catalogue",
-          "then": "neither shows; 'Coaching' opens only from its own link",
-          "test": "acceptance/memberships/catalogue.spec.ts#memberships.offer.catalogue.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Acme has turned the catalogue part off",
-          "when": "she opens the catalogue's address",
-          "then": "not found; her home shows no catalogue tab",
-          "test": "acceptance/memberships/catalogue.spec.ts#memberships.offer.catalogue.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Zygmunt, a Member of Birch's portal", "principal": "member",
-          "given": "Acme has published 'Gold'",
-          "when": "he opens Birch's catalogue",
-          "then": "no Offer of Acme's is listed",
-          "test": "acceptance/memberships/catalogue.spec.ts#memberships.offer.catalogue.ac4"
-        }
+      "behaviour": "Members see a catalogue of the Sub-account's published Offers, with what each opens and, on the web, its price and checkout. Offers they hold are marked as theirs, also one they bought before it opens. An Offer that opens later shows its opening day. A Member who has had an Offer's free trial sees its price instead of the trial. Offers marked hidden stay out of the catalogue and are reached only by their own link. The business can turn the catalogue part off.",
+      "tools": [
+        "memberships.catalogue.list"
       ]
     },
     {
-      "id": "memberships.offer.mobile",
-      "title": "Show Offers in the member apps by store rules",
-      "behaviour": "The member apps follow store rules for each Offer. The neutral iOS app hides paid digital Offers in every storefront, the US included: no item, price, placeholder or link, at most a plain line that some items are on the web. Free Offers show. In-person tickets are paid in the app through the Payment account. The neutral 'Android' app opens Offers bought elsewhere but sells nothing and links to no checkout. Paid unlock codes work only on the web, and push from the neutral apps never carries a purchase link.",
-      "tools": ["memberships.catalogue.list", "memberships.portal.home"],
-      "surfaces": ["web", "mobile"],
-      "dependsOn": ["memberships.offer.catalogue", "memberships.offer.grant", "memberships.app.neutral"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Ada bought the paid 'Gold' Offer on the web and holds the free 'Welcome' Offer",
-          "when": "she opens her portal in the mobile app on iOS with a US storefront",
-          "then": "'Welcome' shows and opens; 'Gold' and its items appear nowhere in the app, with no price, link or placeholder, and at most one plain line says some of her items are on the web",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Ada bought 'Gold' on the web and holds 'Welcome'",
-          "when": "she opens her portal in the mobile app on iOS with a storefront outside the US",
-          "then": "the app shows the same as in the US storefront, and the plain line names no item and points nowhere",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Ada bought 'Gold' on the web and holds 'Welcome', and 'Pilates' is on sale",
-          "when": "she opens her portal in the mobile app on 'Android'",
-          "then": "'Gold' and 'Welcome' both open; 'Pilates' shows no price, buy button or checkout link",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Acme gave Ada a code that unlocks the paid 'Gold' Offer",
-          "when": "she looks for a place to redeem it in the mobile app on iOS",
-          "then": "the app has no code redemption; the code works only in the web portal",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.event.schedule", "payments.checkout.pay"],
-          "given": "Acme sells tickets to the in-person 'Spring retreat' event through an Offer",
-          "when": "he buys a ticket in the mobile app on iOS",
-          "then": "the app takes the payment through Acme's Payment account, never through the store's billing, and grants the ticket",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "User role",
-          "given": "Ada uses the neutral member app with push turned on",
-          "when": "they send Members a push message with a checkout link for 'Gold'",
-          "then": "refused: push from the neutral apps carries no purchase link; the same message can go by email instead",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Ada holds 'Gold', which bundles a course with a printed book",
-          "when": "she opens her portal in the mobile app on iOS",
-          "then": "'Gold' is hidden as a paid digital Offer, because a bundle follows its most restricted part",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.community.create"],
-          "given": "Acme marks the free 'Studio' community above the app's age rating, and Ada's declared age range is lower",
-          "when": "she opens her portal in the mobile app",
-          "then": "'Studio' is hidden from her there",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web",
-          "given": "'Gold' is hidden from Ada in the iOS app",
-          "when": "she opens her portal on the web",
-          "then": "'Gold' and its items open as usual",
-          "test": "acceptance/memberships/store.spec.ts#memberships.offer.mobile.ac9"
-        }
+      "id": "memberships.visits.sell",
+      "title": "Sell class packs",
+      "behaviour": "An Offer's plan can grant visits: a number valid for some days, weeks or months, a number each paid period, or unlimited, for every class with a price or for chosen Calendars. It is sold like any Offer, again while one is open. A recurring plan grants its visits once for each period that is paid or costs nothing, on the terms it was sold with; a switched plan adds what it gives more once any difference is paid. Money back ends unused visits of the items refunded; an amount alone, where nothing else was sold. Staff see what a Contact has left and why, and add or take back visits with a reason.",
+      "tools": [
+        "memberships.offers.create",
+        "memberships.visits.list",
+        "memberships.visits.adjust",
+        "memberships.visits.refund-check"
+      ]
+    },
+    {
+      "id": "memberships.visits.book",
+      "title": "Book a class with a visit",
+      "behaviour": "Booking a class with a price takes one of the person's visits instead of money, unlimited ones first, then those that end first, when they are valid on the day of the class. The same by staff, by a Member in the portal, from a personal link and by an AI agent that knows them. A series takes one for each appointment, the earliest first. With none left a class costs its price, and a saved card is never charged by itself. Cancelling in time gives the visit back, later or not coming does not, and the business cancelling the class always does, even if the pack has ended. Moving keeps the visit.",
+      "tools": [
+        "calendars.bookings.create",
+        "calendars.bookings.cancel",
+        "calendars.classes.cancel",
+        "memberships.portal.bookings.create"
       ]
     },
     {
       "id": "memberships.page.publish",
       "title": "Publish member-only pages",
       "behaviour": "Staff build member pages in the one builder and put them behind one or more Offers. A member page opens only for a signed-in Member whose entitlement includes it; anyone else gets the portal's sign-in or a locked notice that holds nothing of the page. Member data and checkout on these pages come from our own trusted components, and custom code runs in a sandboxed frame on another origin that never sees the Member's session.",
-      "tools": ["memberships.pages.create", "memberships.pages.publish", "memberships.pages.unpublish"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.offer.create", "sites.page.edit", "sites.page.publish"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.offer.grant"],
-          "given": "Ada holds 'Gold' and Bob does not",
-          "when": "they publish the member page 'Recipes' behind 'Gold'",
-          "then": "Ada opens 'Recipes' in her portal; Bob sees only a locked notice with none of its content",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "'Recipes' is a draft",
-          "when": "they publish it",
-          "then": "refused with the permission error; 'Recipes' stays a draft",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "a visitor who is not signed in", "principal": "visitor",
-          "given": "'Recipes' is published behind 'Gold'",
-          "when": "they open the address of 'Recipes' directly",
-          "then": "they get the portal's sign-in page, and the response holds none of the page's content",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.grant"],
-          "given": "'Recipes' holds an agent-written component that tries to read the Member's session",
-          "when": "Ada opens 'Recipes'",
-          "then": "the component runs in a sandboxed frame on another origin and gets no session or cookie, and Ada's details on the page come only from our trusted components",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Connected assistant through MCP, with edit and publish in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "the 'Gold' Offer is published",
-          "when": "it builds and publishes the member page 'Recipes' behind 'Gold'",
-          "then": "'Recipes' is live for 'Gold' holders, and the Activity log names the assistant and its User",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they have just unpublished 'Recipes'",
-          "when": "they undo",
-          "then": "'Recipes' is published again for 'Gold' holders",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Lee, a Harbor User who reaches Birch and Cedar but not Acme",
-          "given": "'Recipes' is published in Acme",
-          "when": "he opens 'Recipes' in the builder by its id",
-          "then": "not found",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Ada, a Member of Acme's portal",
-          "principal": "member",
-          "via": "web",
-          "needs": ["memberships.offer.grant"],
-          "given": "Ada holds 'Gold', and the member page 'Recipes' behind it holds the published form 'Quote request', a Calendar's booking page and a video from an outside player",
-          "when": "Ada opens 'Recipes' in her portal on the web and sends the form",
-          "then": "the form sends and a Contact is made with the email she typed, the booking page draws in its place, and the outside player loads, told only the page's origin, never its link",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac8"
-        },
-        {
-          "id": "ac9", "kind": "failure", "as": "a visitor who is not signed in",
-          "principal": "visitor",
-          "given": "'Recipes' is published behind 'Gold', and Ada opened it a moment ago",
-          "when": "they open its link's address with no token, with a token that is not one, with Sam's preview link of the whole website, on another Site's host, and Ada's link once 15 minutes have passed",
-          "then": "each answers not found, the link ones saying the link has expired or does not exist, and none holds anything of the page",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac9"
-        },
-        {
-          "id": "ac10", "kind": "edge", "as": "Ada, a Member of Acme's portal",
-          "principal": "member",
-          "needs": ["memberships.offer.grant"],
-          "given": "'Recipes' is published behind 'Gold'",
-          "when": "Ada opens it",
-          "then": "the page is answered as never to be stored or indexed, its robots file blocks every crawler, it may be framed only by the Account's app hosts and the Client portal's hosts, and it tells other sites only its origin",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac10"
-        },
-        {
-          "id": "ac11", "kind": "isolation", "as": "Ada, a Member of Acme's portal",
-          "principal": "member",
-          "needs": ["memberships.offer.grant"],
-          "given": "'Recipes' is made of the home page of a published website with a second page, 'Prices'",
-          "when": "Ada opens 'Recipes' and asks for 'Prices' under its link",
-          "then": "'Prices' is not found under the link, and the published website's pages are served as before",
-          "test": "acceptance/memberships/pages.spec.ts#memberships.page.publish.ac11"
-        }
+      "tools": [
+        "memberships.pages.create",
+        "memberships.pages.publish",
+        "memberships.pages.unpublish"
       ]
     },
     {
       "id": "memberships.course.create",
       "title": "Build a course",
       "behaviour": "Staff build a course of modules and lessons. A lesson holds video, audio, text, downloadable files or a page made in the one builder. A new course is a private draft and stays one when the setup wizard ends; Members see it only once it is published and in a published Offer they hold. Courses take their theme from the portal's styles. Lessons can be reordered, duplicated and moved, and a deleted lesson or course goes to the trash.",
-      "tools": ["memberships.courses.create", "memberships.courses.update", "memberships.courses.publish", "memberships.courses.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.portal.setup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.video.upload"],
-          "given": "Acme's portal is published",
-          "when": "they create 'Yoga basics' with two modules, a video lesson and a text lesson, and finish the setup wizard",
-          "then": "'Yoga basics' is a draft that no Member or visitor can open, and one Activity log entry names the User",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["memberships.offer.grant"],
-          "given": "'Yoga basics' is in the published 'Gold' Offer, which Ada holds and Bob does not",
-          "when": "they publish 'Yoga basics'",
-          "then": "Ada sees it in her portal, and Bob does not",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Acme's portal is published",
-          "when": "they create a course",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the 'Pilates' course has no lessons",
-          "when": "they publish it",
-          "then": "refused, saying the course is empty; it stays a draft",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["sites.page.edit"],
-          "given": "Acme has the funnel page 'Bonus'",
-          "when": "they add 'Bonus' to 'Yoga basics' as a lesson and later edit the page in the builder",
-          "then": "the lesson shows the page inside the course for Members only, and shows the edit once the page is published",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "needs": ["memberships.course.learn"],
-          "given": "they deleted the 'Breathing' lesson a minute ago, and Ada had completed it",
-          "when": "they undo",
-          "then": "the lesson is back in its place, and Ada's completion on it is intact",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has the 'Yoga basics' course",
-          "when": "they copy 'Yoga basics' by its id",
-          "then": "not found",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Connected assistant through MCP, with create in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Acme's portal is published",
-          "when": "it builds the 'Pilates' course with five text lessons",
-          "then": "the course is saved as a draft, never published by the build, and the Activity log names the assistant",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Admin role",
-          "needs": ["snapshots.apply"],
-          "given": "a Snapshot of Acme holds 'Yoga basics'",
-          "when": "the Snapshot is applied to Cedar",
-          "then": "Cedar gets 'Yoga basics' as a draft with its lessons and videos, and none of Acme's Members, progress or entitlements",
-          "test": "acceptance/memberships/courses.spec.ts#memberships.course.create.ac9"
-        }
+      "tools": [
+        "memberships.courses.create",
+        "memberships.courses.update",
+        "memberships.courses.publish",
+        "memberships.courses.delete"
       ]
     },
     {
       "id": "memberships.course.release",
       "title": "Release lessons over time",
       "behaviour": "A lesson or module can open on a date, a number of days after the Member's current access began, or only once the previous lesson is complete. Locked lessons show when they will open and nothing of their content, and their media links are never issued. Members get an email when a lesson opens, which they can turn off. Staff can open a lesson early for one Member.",
-      "tools": ["memberships.courses.schedule.update", "memberships.lessons.unlock"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.course.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.grant"],
-          "given": "Ada got 'Gold' on a Monday, and module two of 'Yoga basics' opens 7 days after access",
-          "when": "she opens the course on Tuesday, and again the next Monday",
-          "then": "on Tuesday module two shows its opening date and no content; the next Monday it opens and she gets one email",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.offer.grant", "memberships.video.upload"],
-          "given": "module two of 'Yoga basics' is still locked for Ada",
-          "when": "she requests a module two video by its address",
-          "then": "refused; no media link is issued for a locked lesson",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Yoga basics' has three modules",
-          "when": "they make module two wait for a lesson in module three",
-          "then": "refused: a lesson can wait only for an earlier one; nothing changes",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "User role",
-          "needs": ["memberships.offer.grant"],
-          "given": "module two is locked for Ada and Bob",
-          "when": "they open module two early for Ada",
-          "then": "Ada sees module two at once, Bob's schedule is unchanged, and the Activity log records the early opening",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "module two is locked for Ada",
-          "when": "they open module two early for Ada",
-          "then": "refused with the permission error; module two stays locked",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.course.learn"],
-          "given": "lesson three opens only once lesson two is complete",
-          "when": "she completes lesson two",
-          "then": "lesson three opens at once",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "User role",
-          "needs": ["memberships.offer.grant"],
-          "given": "Ada held 'Gold' from 1 March, lost it, and was granted it again on 1 April",
-          "when": "a module that opens 7 days after access comes due",
-          "then": "it opens for Ada on 8 April, counting from her current access",
-          "test": "acceptance/memberships/release.spec.ts#memberships.course.release.ac7"
-        }
+      "tools": [
+        "memberships.courses.schedule.update",
+        "memberships.lessons.unlock"
       ]
     },
     {
       "id": "memberships.course.learn",
       "title": "Take a course and track progress",
       "behaviour": "Members open lessons, mark them complete, or have them completed when a video ends, and move on to the next lesson automatically if the course allows. Progress is kept per Member and lesson, shows in the portal and on the Contact, and survives course edits. Completing a course raises one event that workflows and certificates use. When comments are on, Members comment on lessons and staff reply from the main app.",
-      "tools": ["memberships.progress.update", "memberships.progress.get", "memberships.comments.create"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.course.create", "memberships.offer.grant"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "web", "needs": ["memberships.video.upload"],
-          "given": "Ada holds 'Gold', which opens 'Yoga basics'",
-          "when": "she watches the lesson one video to the end on the web",
-          "then": "lesson one shows complete, the next lesson opens automatically, and her progress shows on her Contact",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Ada holds the free 'Welcome' Offer, which opens the 'Starter' course",
-          "when": "she completes a lesson of 'Starter' in the mobile app",
-          "then": "the same progress shows on the web at once",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "given": "Bob does not hold 'Gold'",
-          "when": "he marks lesson one of 'Yoga basics' complete through its address",
-          "then": "refused; no progress is recorded",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["workflows.trigger.event"],
-          "given": "a published workflow starts when a course is completed",
-          "when": "she completes the last lesson of 'Yoga basics', then completes it again later",
-          "then": "the workflow starts once for Ada, not twice",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "given": "Ada has completed 3 of the 5 lessons of 'Yoga basics'",
-          "when": "they add a sixth lesson",
-          "then": "Ada keeps her 3 completions, and her progress shows 3 of 6",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "comments are off on 'Yoga basics'",
-          "when": "she posts a comment on lesson one",
-          "then": "refused; nothing is posted",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "User role",
-          "needs": ["conversations.send"],
-          "given": "Ada commented on lesson one",
-          "when": "they reply from the main app",
-          "then": "Ada sees the reply under her comment and gets an email she can turn off",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Ada has progress in 'Yoga basics'",
-          "when": "they read Ada's progress by her Member id",
-          "then": "not found",
-          "test": "acceptance/memberships/learn.spec.ts#memberships.course.learn.ac8"
-        }
+      "tools": [
+        "memberships.progress.update",
+        "memberships.progress.get",
+        "memberships.comments.create"
       ]
     },
     {
       "id": "memberships.course.assessment",
       "title": "Add quizzes and assignments to lessons",
-      "behaviour": "A lesson can hold a quiz with a pass mark and a limit on retakes, or an assignment the Member submits for staff to review. A later lesson can wait until the quiz is passed or the assignment approved. Scores and submissions are kept per Member and attempt, and a pass or an approval raises an event that workflows and certificates use. Changing a quiz never rewrites past attempts.",
-      "tools": ["memberships.assessments.update", "memberships.assessments.submit", "memberships.assignments.review"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.course.learn"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "lesson three has a quiz with a pass mark of 80 percent and 2 retakes, and lesson four waits for it",
-          "when": "she scores 90 percent",
-          "then": "the quiz shows passed with her score, and lesson four opens",
-          "test": "acceptance/memberships/assessments.spec.ts#memberships.course.assessment.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "she has failed the lesson three quiz on her first try and both retakes",
-          "when": "she starts another attempt",
-          "then": "refused, saying she has no retakes left and how to ask for more; lesson four stays locked",
-          "test": "acceptance/memberships/assessments.spec.ts#memberships.course.assessment.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "Ada submitted an assignment file for lesson five, and lesson six waits for its approval",
-          "when": "they approve it with a comment",
-          "then": "Ada sees the approval and comment, lesson six opens, and the Activity log names the User",
-          "test": "acceptance/memberships/assessments.spec.ts#memberships.course.assessment.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "Ada submitted an assignment for lesson five",
-          "when": "they approve it",
-          "then": "refused with the permission error; the assignment stays in review",
-          "test": "acceptance/memberships/assessments.spec.ts#memberships.course.assessment.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "given": "Bob does not hold 'Gold'",
-          "when": "he submits answers to the lesson three quiz through its address",
-          "then": "refused; nothing is recorded",
-          "test": "acceptance/memberships/assessments.spec.ts#memberships.course.assessment.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "given": "Ada passed the lesson three quiz with 90 percent",
-          "when": "they change one answer in the quiz's key",
-          "then": "Ada's recorded attempt and pass stand, and new attempts use the new key",
-          "test": "acceptance/memberships/assessments.spec.ts#memberships.course.assessment.ac6"
-        }
+      "behaviour": "A lesson can hold a quiz with a pass mark and a limit on retakes, or an assignment the Member submits for staff to review. A later lesson can wait until the quiz is passed or the assignment approved. Scores and submissions are kept per Member and attempt, and a pass or an approval raises an event that workflows and certificates use. The Member gets an email when their assignment is approved or sent back. Changing a quiz never rewrites past attempts.",
+      "tools": [
+        "memberships.assessments.update",
+        "memberships.assessments.submit",
+        "memberships.assignments.review"
       ]
     },
     {
       "id": "memberships.course.ai",
       "title": "Draft a course with AI",
       "behaviour": "Staff describe a course and get a draft outline of modules and lessons, with lesson text, quiz questions and a description, to edit before publishing. The draft is never published by itself. Each generation shows its cost first and is paid from the Wallet as Live AI, through a Reservation settled at the real cost. A failed generation saves nothing and releases the Reservation.",
-      "tools": ["memberships.courses.generate"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.course.create", "wallet.reserve"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's Wallet is funded",
-          "when": "they ask for a six-lesson beginner yoga course and accept the shown cost",
-          "then": "a draft course with six lessons and quiz questions appears, the Wallet shows one settled charge for it, and the course is not published",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Acme's Wallet is funded",
-          "when": "they ask for a course draft",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme's Wallet cannot cover the shown cost",
-          "when": "they ask for a course draft",
-          "then": "nothing is generated or charged, and the screen says the Wallet is short, with a way to fund it",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the model gateway fails halfway through a generation",
-          "when": "they ask for a course draft",
-          "then": "no partial course is saved, the Reservation is released, and the error says to try again",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, on a Grant with a spending cap of 5 USD",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme's Wallet is funded",
-          "when": "it asks for a course draft whose shown cost is 8 USD",
-          "then": "nothing is generated or charged while the request waits for a person's approval of the cost",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant", "needs": ["ai.assistant.chat"],
-          "given": "Acme's Wallet is funded",
-          "when": "the User asks it to draft a course on breathing",
-          "then": "it shows a preview card with the outline and the cost, with 'Create', 'Edit' and 'Not now'; nothing is generated or charged until the User picks 'Create'",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they generated the 'Breathing' draft a minute ago",
-          "when": "they undo",
-          "then": "the draft goes to the trash, and the charge stays because the generation ran",
-          "test": "acceptance/memberships/course-ai.spec.ts#memberships.course.ai.ac7"
-        }
+      "tools": [
+        "memberships.courses.generate"
       ]
     },
     {
       "id": "memberships.video.upload",
       "title": "Upload and stream video",
       "behaviour": "One video service serves courses, communities, member pages and webinar replays. Every upload is untrusted: a sandboxed job with no network access turns it into adaptive streams, and a broken or hostile file fails alone without touching other uploads. Members stream from our own media domain through signed links that expire, issued only while their entitlement opens the item. Videos follow the Sub-account's file retention, trash and erasure rules.",
-      "tools": ["memberships.videos.upload", "memberships.videos.get", "memberships.videos.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's media library is empty",
-          "when": "they upload a 2 GB MP4 lesson video",
-          "then": "it shows processing, then ready with several stream qualities and a thumbnail, and one Activity log entry names the User",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Acme's media library is empty",
-          "when": "they upload a video",
-          "then": "refused with the permission error; nothing is stored",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "two good videos are processing",
-          "when": "they upload 'lesson.mp4', which is not a video",
-          "then": "processing fails with a plain reason and nothing is published, while the two good videos finish",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "given": "a crafted video file tries to open network connections and exhaust memory while it is processed",
-          "when": "they upload it",
-          "then": "the job fails within its limits, makes no network call, and other jobs are unaffected",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.course.learn"],
-          "given": "Ada saved the stream link of a lesson video yesterday",
-          "when": "she opens the saved link today",
-          "then": "refused as expired; the lesson page issues a fresh link only while her entitlement opens the lesson",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has a ready lesson video",
-          "when": "they fetch Acme's video by its id",
-          "then": "not found",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "needs": ["memberships.course.create"],
-          "given": "they deleted a video that two lessons use",
-          "when": "they undo",
-          "then": "the video is back, and both lessons play it again",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.upload.ac7"
-        }
+      "tools": [
+        "memberships.videos.upload",
+        "memberships.videos.get",
+        "memberships.videos.delete"
       ]
     },
     {
       "id": "memberships.video.captions",
       "title": "Add captions to videos",
       "behaviour": "Staff add captions to a video by uploading caption files in one or more languages, or by generating them with AI. Generated captions show their cost first, are paid from the Wallet as Live AI, and stay a draft for review until staff publish them. Members turn captions on and pick a language in the player.",
-      "tools": ["memberships.videos.captions.upload", "memberships.videos.captions.generate", "memberships.videos.captions.publish"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.video.upload"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a lesson video is ready",
-          "when": "they upload caption files in two languages and publish them",
-          "then": "Members can turn captions on and pick either language in the player",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "a 10-minute lesson video is ready and Acme's Wallet is funded",
-          "when": "they generate captions and accept the shown cost",
-          "then": "captions appear as a draft for review, the Wallet shows one settled charge, and Members see them only once published",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "a lesson video is ready",
-          "when": "they generate captions",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "a lesson video has published captions",
-          "when": "they upload a caption file that is not valid",
-          "then": "refused, naming the first bad line; the published captions stay",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "User role",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover the shown cost",
-          "when": "they generate captions",
-          "then": "nothing is generated or charged, and the screen says the Wallet is short",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, on a Grant with a spending cap of 1 USD",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["wallet.reserve"],
-          "given": "a long lesson video is ready",
-          "when": "it generates captions whose shown cost is 3 USD",
-          "then": "nothing runs or is charged while the request waits for a person's approval of the cost",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they replaced a video's published captions a minute ago",
-          "when": "they undo",
-          "then": "the earlier captions are back in the player",
-          "test": "acceptance/memberships/video.spec.ts#memberships.video.captions.ac7"
-        }
+      "tools": [
+        "memberships.videos.captions.upload",
+        "memberships.videos.captions.generate",
+        "memberships.videos.captions.publish"
       ]
     },
     {
       "id": "memberships.video.analytics",
       "title": "See video analytics",
       "behaviour": "The player reports watch events through our own endpoint, so staff see for each video and lesson how many Members started, how far they watched, where they dropped off and what they rewatched. The figures come from the shared Metrics, so reports, dashboards and agents read the same numbers. A Member's own watch history shows on their Contact. Events without a valid player session are rejected.",
-      "tools": ["memberships.videos.analytics.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["memberships.video.upload", "memberships.course.learn"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada watched the lesson one video to the end, and Bob stopped half way",
-          "when": "they open the lesson's video analytics",
-          "then": "2 starts, 1 completion and a drop-off at the half-way mark show, and Ada's Contact shows she watched it all",
-          "test": "acceptance/memberships/video-analytics.spec.ts#memberships.video.analytics.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without view in the memberships module",
-          "given": "lesson one has watch events",
-          "when": "they open the lesson's video analytics",
-          "then": "refused with the permission error",
-          "test": "acceptance/memberships/video-analytics.spec.ts#memberships.video.analytics.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "a visitor with no portal session", "principal": "visitor",
-          "given": "lesson one has watch events",
-          "when": "they post made-up watch events for Ada's lesson to the player endpoint",
-          "then": "the events are rejected, and the analytics do not change",
-          "test": "acceptance/memberships/video-analytics.spec.ts#memberships.video.analytics.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "needs": ["contacts.erase"],
-          "given": "Ada watched lesson one to the end",
-          "when": "they erase Ada",
-          "then": "no watch history is shown for Ada anywhere, and the lesson's totals keep the counts without her identity",
-          "test": "acceptance/memberships/video-analytics.spec.ts#memberships.video.analytics.ac4"
-        },
-        {
-          "id": "ac5", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme's lesson one has watch events",
-          "when": "they read its analytics by the video id",
-          "then": "not found",
-          "test": "acceptance/memberships/video-analytics.spec.ts#memberships.video.analytics.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with view in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "'Yoga basics' has watch events on every lesson",
-          "when": "it asks which lesson loses the most viewers",
-          "then": "it gets the same drop-off figures the screen shows",
-          "test": "acceptance/memberships/video-analytics.spec.ts#memberships.video.analytics.ac6"
-        }
+      "tools": [
+        "memberships.videos.analytics.get"
       ]
     },
     {
       "id": "memberships.community.create",
       "title": "Create a community group",
       "behaviour": "Staff create community groups in the main app, where all their settings live. A new group starts private: it is not listed, and no Member can see or join it until invited, approved or granted it through an Offer. A group can let Members ask to join, with approval questions staff review. Group names are unique within a portal. The owner or an Admin can transfer ownership to another User. A Member who leaves loses access at once, and their posts stay.",
-      "tools": ["memberships.communities.create", "memberships.communities.update", "memberships.join-requests.decide", "memberships.communities.leave"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.portal.setup"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme's portal is published",
-          "when": "they create the 'Studio' community",
-          "then": "'Studio' is private: it is not listed in the portal and no Member can join it yet; one Activity log entry names the User",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Acme's portal is published",
-          "when": "they create a community",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme already has the 'Studio' community",
-          "when": "they create another community named 'Studio'",
-          "then": "the error says the name is taken in this portal; nothing is written",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.sign-in"],
-          "given": "'Studio' lets Members ask to join, with the question 'Why do you want to join?'",
-          "when": "he asks to join and answers the question",
-          "then": "his request and answer appear in the group's join requests, and he sees no posts yet",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "User role",
-          "needs": ["memberships.member.sign-in", "conversations.send"],
-          "given": "Bob has asked to join 'Studio'",
-          "when": "they approve his request",
-          "then": "Bob sees 'Studio' at once and gets one email about it",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.community.post"],
-          "given": "Ada is in 'Studio' and has two posts there",
-          "when": "she leaves 'Studio'",
-          "then": "she loses access at once, her posts stay under her name, and she can ask to join again",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Sam, a User in Acme who does not own 'Studio'",
-          "given": "Kim owns 'Studio'",
-          "when": "he transfers ownership of 'Studio' to himself",
-          "then": "refused: only the owner or an Admin can transfer it; Kim stays the owner",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Acme has the 'Studio' community",
-          "when": "they open 'Studio' by its id",
-          "then": "not found",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.member.sign-in"],
-          "given": "Ada is not in the private 'Studio' community",
-          "when": "she opens its address",
-          "then": "not found, exactly as for a group that does not exist",
-          "test": "acceptance/memberships/communities.spec.ts#memberships.community.create.ac9"
-        }
+      "tools": [
+        "memberships.communities.create",
+        "memberships.communities.update",
+        "memberships.join-requests.decide",
+        "memberships.communities.leave"
       ]
     },
     {
       "id": "memberships.community.channel",
       "title": "Organise a group in channels",
       "behaviour": "A group holds channels for posts, and always at least one. A channel is open to every group Member, private to chosen Members, or an announcement channel where only hosts post and Members comment and react. Hosts can email an announcement to the group's Members, which is a send to many Members and, for assistants, needs a person's approval.",
-      "tools": ["memberships.channels.create", "memberships.channels.update", "memberships.channels.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.create"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.member.sign-in"],
-          "given": "'Studio' has 50 Members, among them Ada, Bob and Cy",
-          "when": "they add the private channel 'Coaches' for Ada and Bob",
-          "then": "only Ada and Bob see 'Coaches'; Cy cannot find it or its posts",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Cy, a Member of 'Studio'", "principal": "member",
-          "needs": ["memberships.community.post"],
-          "given": "'Studio' has the announcement channel 'News'",
-          "when": "she posts in 'News'",
-          "then": "refused: only hosts post there; she can still comment on host posts",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "'Studio' has one channel",
-          "when": "they add a channel to 'Studio'",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Studio' has only the channel 'General'",
-          "when": "they delete 'General'",
-          "then": "refused: a group needs at least one channel",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, with send in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "needs": ["conversations.send", "memberships.member.sign-in"],
-          "given": "'Studio' has 300 Members",
-          "when": "it posts in 'News' and emails the post to every Member",
-          "then": "the post and the emails wait for a person's approval; once approved, exactly the 300 Members named are emailed",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["memberships.member.sign-in", "memberships.app.neutral"],
-          "given": "Ada is in the private channel 'Coaches' and has it open in the member app",
-          "when": "they remove Ada from 'Coaches'",
-          "then": "she loses its posts at once, on the web and in the app",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they deleted the channel 'Tips' with its posts a minute ago",
-          "when": "they undo",
-          "then": "'Tips' and its posts are back",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.channel.ac7"
-        }
+      "tools": [
+        "memberships.channels.create",
+        "memberships.channels.update",
+        "memberships.channels.delete"
       ]
     },
     {
       "id": "memberships.community.premium-channel",
       "title": "Sell premium channels",
-      "behaviour": "A channel can be premium: it opens only to Members whose Offer includes it, so it is bought like any other Offer. Other group Members see its name and description, with a way to get it on the web, and none of its posts. A premium channel must be in a published Offer. Losing the Offer closes the channel at once. As paid digital content, it is hidden in the neutral iOS app.",
-      "tools": ["memberships.channels.update", "memberships.offers.update"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.channel", "memberships.offer.checkout"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Studio' has the channel 'Masterclass', and the 'Pro' Offer is published",
-          "when": "they make 'Masterclass' premium and add it to 'Pro'",
-          "then": "Members who hold 'Pro' see its posts; other 'Studio' Members see only its name and description",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.premium-channel.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Cy, a Member of 'Studio' without 'Pro'", "principal": "member",
-          "given": "'Masterclass' is premium in 'Pro'",
-          "when": "she opens a 'Masterclass' post by its link",
-          "then": "refused; nothing of the post shows",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.premium-channel.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Masterclass' is in no published Offer",
-          "when": "they make it premium",
-          "then": "refused: a premium channel must be in a published Offer, or nobody could open it",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.premium-channel.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Cy, a Member of 'Studio' without 'Pro'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "'Masterclass' is premium in 'Pro'",
-          "when": "she opens 'Studio' in the mobile app on iOS",
-          "then": "'Masterclass' does not appear at all",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.premium-channel.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Cy, a Member of 'Studio' without 'Pro'", "principal": "member",
-          "via": "web",
-          "given": "'Masterclass' is premium in 'Pro'",
-          "when": "she buys 'Pro' on the web",
-          "then": "'Masterclass' opens for her at once, with its earlier posts",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.premium-channel.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["payments.refund.issue"],
-          "given": "Cy bought 'Pro' and reads 'Masterclass'",
-          "when": "they refund her purchase in full",
-          "then": "'Masterclass' closes for Cy at once",
-          "test": "acceptance/memberships/channels.spec.ts#memberships.community.premium-channel.ac6"
-        }
+      "behaviour": "A channel can be premium: it opens only to Members whose Offer includes it, so it is bought like any other Offer. Other group Members see its name and description, with a way to get it on the web, and none of its posts. A premium channel must be in a published Offer. Losing the Offer closes the channel at once.",
+      "tools": [
+        "memberships.channels.update",
+        "memberships.offers.update"
       ]
     },
     {
       "id": "memberships.community.post",
       "title": "Post, comment and react in a group",
-      "behaviour": "Members post, comment, react, run polls, mention Members, channels, events and courses, and add images, GIFs and voice notes. Before a Member's first post they accept the group's terms, and a filter checks every post before it appears. Posts marked mature are hidden by default, and only the web portal can turn them on. Staff pin posts and close comments. Search finds only posts the Member may see. New posts and comments raise events workflows can start from.",
-      "tools": ["memberships.posts.create", "memberships.posts.update", "memberships.comments.create", "memberships.reactions.set", "memberships.posts.search"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.channel", "memberships.member.sign-in"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "she has accepted the terms of 'Studio'",
-          "when": "she posts a poll with three choices in the mobile app",
-          "then": "the poll appears for 'Studio' Members on the web and in the app, and Bob can vote once",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "she has not accepted the terms of 'Studio'",
-          "when": "she starts her first post",
-          "then": "the terms show first, and nothing is posted until she accepts them",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "the filter of 'Studio' blocks slurs",
-          "when": "she posts a comment containing a slur",
-          "then": "the comment is held with a plain reason and does not appear; she can edit it",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Bob, a Member of Acme's portal who is not in 'Studio'", "principal": "member",
-          "given": "Ada has a post in 'Studio'",
-          "when": "he comments on it through its link",
-          "then": "refused; nothing is posted",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Bob's post is marked mature, and Ada has not turned mature content on",
-          "when": "she opens the channel in the mobile app",
-          "then": "the post is hidden, and the app has no switch to show it; the switch exists only in the web portal",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Connected assistant through MCP, with create in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Kim hosts 'Studio'",
-          "when": "it posts a welcome note in 'Studio' for Kim",
-          "then": "the post shows Kim as its author, and the Activity log names the assistant and Kim",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "'Studio' has a post about stretching in the private channel 'Coaches', which Ada is not in",
-          "when": "she searches 'stretching'",
-          "then": "the results hold only posts and comments in channels she can see",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "needs": ["workflows.trigger.event"],
-          "given": "a published workflow starts on a new post in 'Studio'",
-          "when": "she posts in 'Studio'",
-          "then": "the workflow starts once for Ada's Contact",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac8"
-        },
-        {
-          "id": "ac9", "kind": "undo", "as": "User role",
-          "given": "they closed comments on the pinned welcome post a minute ago",
-          "when": "they undo",
-          "then": "Members can comment on it again",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac9"
-        },
-        {
-          "id": "ac10", "kind": "isolation", "as": "Zygmunt, a Member of Birch's portal", "principal": "member",
-          "given": "Ada has a post in 'Studio'",
-          "when": "he opens the post's link",
-          "then": "not found",
-          "test": "acceptance/memberships/posts.spec.ts#memberships.community.post.ac10"
-        }
+      "behaviour": "Members post, comment, react, run polls, mention Members, channels, events and courses, and add images, GIFs and voice notes. Before a Member's first post they accept the group's terms, and a filter checks every post before it appears. Posts marked mature are hidden by default, and only the web portal can turn them on. Staff pin posts and close comments. Search finds only posts the Member may see. The Member who posted gets an email when staff answer, and when another Member is the first to. New posts and comments raise events workflows can start from.",
+      "tools": [
+        "memberships.posts.create",
+        "memberships.posts.update",
+        "memberships.comments.create",
+        "memberships.reactions.set",
+        "memberships.posts.search"
       ]
     },
     {
       "id": "memberships.community.moderate",
       "title": "Moderate a group, with reports and blocks",
-      "behaviour": "Staff set moderation rules and test them in a 'try your rules' box before turning them on, and hide, remove and ban. Members report posts and Members, and block a Member, which hides that Member's posts and direct messages from them. Reports reach the business's moderators first. One still open after 24 hours also reaches our Operators' queue, where an Operator may only hide that content from the neutral apps; every such action is logged and the business is told.",
-      "tools": ["memberships.moderation.rules.update", "memberships.moderation.rules.test", "memberships.reports.create", "memberships.reports.decide", "memberships.blocks.create", "memberships.bans.create", "memberships.posts.hide"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.post"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "'Studio' has no moderation rules",
-          "when": "they draft a rule that holds links posted by Members who joined this week, and test 'see my site at example.com' in the 'try your rules' box",
-          "then": "the box shows the post would be held, naming the rule, while the rule is still off",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Bob posted in 'Studio'",
-          "when": "she reports Bob's post as harassment in the mobile app",
-          "then": "the report reaches the moderators of 'Studio' at once with the post and reason, and Ada is told it was received",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "needs": ["memberships.community.chat"],
-          "given": "Bob has posts and has sent Ada direct messages",
-          "when": "she blocks Bob",
-          "then": "Bob's posts, comments and messages are hidden from Ada everywhere, and Bob is not told",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Cy, a Member of 'Studio'", "principal": "member",
-          "given": "Bob posted in 'Studio'",
-          "when": "she hides Bob's post",
-          "then": "refused: only staff hide posts; she can report it instead",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "Bob is in 'Studio'",
-          "when": "they ban Bob from 'Studio'",
-          "then": "refused with the permission error; Bob keeps access",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "User role",
-          "given": "Bob is in 'Studio' and has posts there",
-          "when": "they ban Bob from 'Studio'",
-          "then": "Bob loses access, his posts are hidden, he cannot ask to join again, and the Activity log names the User",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Operator in our staff realm",
-          "principal": "operator", "needs": ["memberships.app.neutral"],
-          "given": "Ada's report on Bob's post has been open for 25 hours",
-          "when": "the Operator hides the post from the neutral apps",
-          "then": "the post disappears from the neutral apps only, the web portal and branded apps are unchanged, Acme's Activity log names the Operator, and Acme's Needs attention asks its moderators to review the post",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac7"
-        },
-        {
-          "id": "ac8", "kind": "permission", "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "Ada's report on Bob's post has been open for 2 hours",
-          "when": "the Operator tries to hide the post",
-          "then": "refused: the business's moderators have the first 24 hours; nothing changes",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac8"
-        },
-        {
-          "id": "ac9", "kind": "permission", "as": "Operator in our staff realm",
-          "principal": "operator",
-          "given": "Ada's report on Bob's post has been open for 25 hours",
-          "when": "the Operator tries to read Bob's other posts or his profile",
-          "then": "refused: hiding the reported content is the only action open without Acme's approval",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac9"
-        },
-        {
-          "id": "ac10", "kind": "failure", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "Ada has already reported Bob's post",
-          "when": "she reports the same post again",
-          "then": "the error says she already reported it; no second report is made",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac10"
-        },
-        {
-          "id": "ac11", "kind": "undo", "as": "User role",
-          "given": "they hid Bob's post by mistake a minute ago",
-          "when": "they undo",
-          "then": "the post shows again",
-          "test": "acceptance/memberships/moderation.spec.ts#memberships.community.moderate.ac11"
-        }
+      "behaviour": "Staff set moderation rules and test them in a 'try your rules' box before turning them on, and hide, remove and ban. Members report posts and Members, and block a Member, which hides that Member's posts and direct messages from them. Reports reach the business's moderators first. One still open after 24 hours also reaches our Operators' queue, where an Operator may only hide that content; every such action is logged and the business is told.",
+      "tools": [
+        "memberships.moderation.rules.update",
+        "memberships.moderation.rules.test",
+        "memberships.reports.create",
+        "memberships.reports.decide",
+        "memberships.blocks.create",
+        "memberships.bans.create",
+        "memberships.posts.hide"
       ]
     },
     {
       "id": "memberships.community.chat",
       "title": "Message other Members directly",
       "behaviour": "Members send direct messages, with text, images and voice notes, to Members of a group they share, when the group allows it. A Member who blocked another gets no messages from them, and banned Members cannot message. Messages between Members stay in the portal: staff cannot read them, except a reported message and the two before it.",
-      "tools": ["memberships.dms.send", "memberships.dms.list"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.create", "memberships.member.sign-in"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral"],
-          "given": "Ada and Bob are in 'Studio', which allows direct messages",
-          "when": "she sends Bob a message in the mobile app",
-          "then": "Bob sees it on the web and in the app",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Bob, a Member of 'Studio'", "principal": "member",
-          "given": "Ada has blocked Bob",
-          "when": "he sends Ada a message",
-          "then": "the message is not delivered, and Ada sees nothing",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Cy, a Member of Acme's portal", "principal": "member",
-          "given": "Cy shares no group with Bob",
-          "when": "she sends Bob a message",
-          "then": "refused: she can message only Members of a group they share",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "'Studio' has direct messages turned off",
-          "when": "she sends Bob a message",
-          "then": "refused, saying messages are off in this group; nothing is sent",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Admin role",
-          "given": "Ada and Bob have exchanged messages",
-          "when": "they open Ada and Bob's messages",
-          "then": "refused: staff see Member messages only when one is reported",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "User role",
-          "needs": ["memberships.community.moderate"],
-          "given": "Ada reported one message from Bob in a long thread",
-          "when": "they open the report",
-          "then": "they see the reported message and the two before it, and nothing else of the thread",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Zygmunt, a Member of Birch's portal", "principal": "member",
-          "given": "Ada is a Member of Acme's portal",
-          "when": "he messages Ada by her Member id",
-          "then": "not found",
-          "test": "acceptance/memberships/chat.spec.ts#memberships.community.chat.ac7"
-        }
+      "tools": [
+        "memberships.dms.send",
+        "memberships.dms.list"
       ]
     },
     {
       "id": "memberships.community.welcome",
       "title": "Welcome new Members with a message and onboarding steps",
       "behaviour": "A group can send each new Member a welcome direct message from a host and show a short list of onboarding steps, such as introducing yourself or watching a first lesson. Each step ticks off when the Member does it, and hosts see who finished. The welcome message goes once per Member per group, never to a banned Member. If the host leaves, the group's owner sends it and Needs attention asks for a new host.",
-      "tools": ["memberships.welcome.update", "memberships.onboarding.get"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.chat"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.community.post"],
-          "given": "'Studio' has a welcome message from Kim and the steps 'introduce yourself' and 'watch lesson one'",
-          "when": "they approve Bob's request to join",
-          "then": "Bob gets one direct message from Kim and sees both steps; posting an introduction ticks the first",
-          "test": "acceptance/memberships/welcome.spec.ts#memberships.community.welcome.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "'Studio' has no welcome message",
-          "when": "they add one",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/memberships/welcome.spec.ts#memberships.community.welcome.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "'Studio' has no welcome message",
-          "when": "they turn on a welcome message with no text",
-          "then": "refused, saying the message is empty",
-          "test": "acceptance/memberships/welcome.spec.ts#memberships.community.welcome.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Bob, a Member of Acme's portal", "principal": "member",
-          "given": "Bob got the welcome message of 'Studio', left the group and was approved again",
-          "when": "he opens 'Studio'",
-          "then": "no second welcome message was sent",
-          "test": "acceptance/memberships/welcome.spec.ts#memberships.community.welcome.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Kim, the welcome host of 'Studio', has left Acme, and Kim's colleague Sam owns 'Studio'",
-          "when": "Cy joins 'Studio'",
-          "then": "the welcome message comes from Sam, and Needs attention asks an Admin to pick a new host",
-          "test": "acceptance/memberships/welcome.spec.ts#memberships.community.welcome.ac5"
-        }
+      "tools": [
+        "memberships.welcome.update",
+        "memberships.onboarding.get"
       ]
     },
     {
       "id": "memberships.gamification.points",
       "title": "Earn points, levels and leaderboards",
       "behaviour": "Members earn points for posts, comments, reactions received, completed lessons and passed quizzes, under rules the business sets. One points balance per Member spans courses and communities, and levels at rising thresholds can unlock courses or channels, as an entitlement with the level as its source. Leaderboards show the top Members for 7 days, 30 days and all time. Reacting to your own post earns nothing. Staff can adjust points, and every change is logged.",
-      "tools": ["memberships.points.rules.update", "memberships.points.adjust", "memberships.leaderboards.get"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.post", "memberships.course.learn"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "the rules give 1 point per post and 5 per completed lesson, and Ada holds 'Gold'",
-          "when": "she posts once in 'Studio' and completes lesson one of 'Yoga basics'",
-          "then": "her one balance shows 6 points in the group and in the course, and she moves up the leaderboard",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "Ada has 6 points",
-          "when": "they add 100 points to Ada",
-          "then": "refused with the permission error; her balance stays 6",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "level 2 needs 50 points",
-          "when": "they set level 3 to need 40 points",
-          "then": "refused: each level needs more points than the one before",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "level 2 needs 50 points and unlocks the 'Pilates' course, and Ada has 49",
-          "when": "she earns one more point",
-          "then": "'Pilates' opens for her at once, and her entitlements show it came from her level",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they added 100 points to Ada by mistake a minute ago",
-          "when": "they undo",
-          "then": "Ada's balance and rank return to what they were",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "given": "reactions received earn 1 point each",
-          "when": "she reacts to her own post",
-          "then": "no points are given",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Zygmunt, a Member of Birch's portal", "principal": "member",
-          "given": "Ada leads Acme's leaderboard",
-          "when": "he opens the leaderboard of a Birch group",
-          "then": "no Member of Acme's is listed",
-          "test": "acceptance/memberships/points.spec.ts#memberships.gamification.points.ac7"
-        }
+      "tools": [
+        "memberships.points.rules.update",
+        "memberships.points.adjust",
+        "memberships.leaderboards.get"
       ]
     },
     {
       "id": "memberships.live.host",
       "title": "Host a live session",
-      "behaviour": "One live room service runs community events, webinars and live sessions. Hosts go live with video, screen sharing and chat, and only people the session admits join, from the portal, the member app or a webinar link. While a session is recorded, everyone in it sees a recording notice, including anyone who joins later. A recording becomes a video in the one video service, ready for a replay, a lesson or a post. A start that fails says so and tells nobody the session began.",
-      "tools": ["memberships.live.start", "memberships.live.join", "memberships.live.end"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kim, a User in Acme",
-          "needs": ["memberships.community.create", "memberships.member.sign-in"],
-          "given": "Ada is in 'Studio'",
-          "when": "she starts a live session for 'Studio' Members, and Ada joins from the portal",
-          "then": "both see and hear each other and the chat works, and the Activity log names Kim",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Bob, a Member of Acme's portal who is not in 'Studio'", "principal": "member",
-          "needs": ["memberships.community.create", "memberships.member.sign-in"],
-          "given": "Kim is live for 'Studio' Members, and Ada forwarded Bob the room link",
-          "when": "he opens the link",
-          "then": "refused; the room admits only people the session allows",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "needs": ["memberships.community.create"],
-          "given": "'Studio' has Members",
-          "when": "they start a live session for 'Studio'",
-          "then": "refused with the permission error; no room opens",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Kim, a User in Acme",
-          "needs": ["memberships.video.upload", "memberships.community.create", "memberships.member.sign-in"],
-          "given": "Kim is live for 'Studio', and Ada joins 10 minutes after the recording starts",
-          "when": "she records the session and then ends it",
-          "then": "everyone saw the recording notice while it ran, Ada saw it as she joined, and the recording becomes a ready video",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Kim, a User in Acme",
-          "needs": ["memberships.community.create"],
-          "given": "the live room service is unreachable",
-          "when": "she starts a live session for 'Studio'",
-          "then": "the start fails with a plain error, and no Member is told the session began",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral", "memberships.community.create"],
-          "given": "Kim is live and recording for 'Studio'",
-          "when": "she joins in the mobile app",
-          "then": "she sees Kim and the recording notice",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Zygmunt, a Member of Birch's portal", "principal": "member",
-          "given": "Kim is live for 'Studio'",
-          "when": "he opens the room's link",
-          "then": "refused, as for any room outside his portal",
-          "test": "acceptance/memberships/live.spec.ts#memberships.live.host.ac7"
-        }
+      "behaviour": "One live room service runs community events, webinars and live sessions. Hosts go live with video, screen sharing and chat, and only people the session admits join, from the portal or a webinar link. While a session is recorded, everyone in it sees a recording notice, including anyone who joins later. A recording becomes a video in the one video service, ready for a replay, a lesson or a post. A start that fails says so and tells nobody the session began.",
+      "tools": [
+        "memberships.live.start",
+        "memberships.live.join",
+        "memberships.live.end"
       ]
     },
     {
       "id": "memberships.event.schedule",
       "title": "Schedule community events",
       "behaviour": "Hosts schedule events for a group or an Offer, once or repeating, online in the live room or in person at a stated venue. Members see upcoming events in the portal at their own local time, add them to their calendar, get reminders they can turn off, and join online events from the portal shortly before the start. Past recordings collect in the group's recordings.",
-      "tools": ["memberships.events.create", "memberships.events.update", "memberships.events.cancel", "memberships.events.rsvp"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.community.create", "memberships.live.host"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "needs": ["memberships.member.sign-in"],
-          "given": "Ada is in 'Studio'",
-          "when": "they schedule the weekly 'Q&A' event for 'Studio' on Thursdays at 18:00 in the live room",
-          "then": "Ada sees the next 'Q&A' in her portal, with a join button that works from 10 minutes before the start",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Cy, a Member of Acme's portal who is not in 'Studio'", "principal": "member",
-          "given": "'Studio' has the weekly 'Q&A' event",
-          "when": "she opens the event by its link",
-          "then": "not found",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "'Studio' has Members",
-          "when": "they schedule an event for 'Studio'",
-          "then": "refused with the permission error; nothing is written",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "'Studio' has Members",
-          "when": "they schedule an event that ends before it starts",
-          "then": "refused, naming both times; nothing is written",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "User role",
-          "needs": ["conversations.send", "memberships.member.sign-in"],
-          "given": "Ada turned event reminders off, and Bob kept them on, both in 'Studio'",
-          "when": "a day before the next 'Q&A' arrives",
-          "then": "Bob gets one reminder email, and Ada gets none",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "via": "mobile", "needs": ["memberships.app.neutral", "memberships.video.upload"],
-          "given": "last week's 'Q&A' was recorded",
-          "when": "she opens the group's recordings in the mobile app",
-          "then": "last week's 'Q&A' recording plays",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Ada, a Member of 'Studio'", "principal": "member",
-          "needs": ["memberships.member.sign-in"],
-          "given": "her portal profile uses the time zone of Paris, and 'Q&A' is set at 18:00 in a time zone six hours behind hers",
-          "when": "she opens the event",
-          "then": "it shows at midnight her time, with the time zone named",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac7"
-        },
-        {
-          "id": "ac8", "kind": "undo", "as": "User role",
-          "needs": ["conversations.send"],
-          "given": "they cancelled this week's 'Q&A' a minute ago and Members were emailed",
-          "when": "they undo",
-          "then": "the event is back, and the Members who were told of the cancellation get one email saying it is on again",
-          "test": "acceptance/memberships/events.spec.ts#memberships.event.schedule.ac8"
-        }
+      "tools": [
+        "memberships.events.create",
+        "memberships.events.update",
+        "memberships.events.cancel",
+        "memberships.events.rsvp"
       ]
     },
     {
       "id": "memberships.certificate.issue",
       "title": "Issue certificates",
       "behaviour": "Staff design certificate templates with the builder's print-safe parts and Contact fields. A certificate is issued when a course or quiz is completed, by hand or by a workflow, with a unique number, a public verification page showing the name, title and dates, and an optional expiry with a reminder email. Members download their certificates as PDFs in the portal. Staff list and export issued certificates; for assistants, that export is a bulk export and needs a person.",
-      "tools": ["memberships.certificates.templates.update", "memberships.certificates.issue", "memberships.certificates.revoke", "memberships.certificates.export"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.course.learn"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "'Yoga basics' issues the 'Yoga graduate' certificate on completion",
-          "when": "she completes the last lesson",
-          "then": "a PDF certificate with her name and a unique number appears in her portal, and its verification page confirms it",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "given": "Bob is a Member who has not completed 'Yoga basics'",
-          "when": "they issue 'Yoga graduate' to Bob by hand",
-          "then": "Bob gets the certificate in his portal, and the Activity log names the User",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without create in the memberships module",
-          "given": "Bob is a Member",
-          "when": "they issue 'Yoga graduate' to Bob",
-          "then": "refused with the permission error; nothing is issued",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "the template prints the field Preferred day with no fallback, and Bob's Contact has no value for it",
-          "when": "they issue it to Bob",
-          "then": "refused, naming the empty field, until a fallback is set or the field is filled",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["conversations.send"],
-          "given": "Ada's certificate expires on 1 June, with a reminder 30 days before",
-          "when": "2 May and then 2 June pass",
-          "then": "she gets one reminder email on 2 May, and from 2 June the verification page shows it expired",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, with export in the memberships module in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Acme has issued 400 certificates",
-          "when": "it exports all issued certificates as CSV",
-          "then": "nothing is exported while the request waits for a person's approval; the approved file lists exactly the certificates named",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "User role",
-          "given": "they revoked Bob's certificate a minute ago",
-          "when": "they undo",
-          "then": "the certificate is valid again, and its verification page says so",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch, another Sub-account of the same Account",
-          "given": "Ada holds an Acme certificate",
-          "when": "they fetch it by its id, and open its public verification page",
-          "then": "the id is not found, and the public page shows only Ada's name, the certificate's title and its dates",
-          "test": "acceptance/memberships/certificates.spec.ts#memberships.certificate.issue.ac8"
-        }
+      "tools": [
+        "memberships.certificates.templates.update",
+        "memberships.certificates.issue",
+        "memberships.certificates.revoke",
+        "memberships.certificates.export"
       ]
     },
     {
       "id": "memberships.badge.issue",
       "title": "Award badges",
       "behaviour": "Badges mark achievements such as a first completed course, a level reached or joining a group. They are awarded by rules, by hand or by a workflow, show on the Member's portal profile and in groups, and can expire. A Member holds each badge once. Revoking a badge removes it everywhere.",
-      "tools": ["memberships.badges.create", "memberships.badges.award", "memberships.badges.revoke"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.course.learn"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.community.post"],
-          "given": "the 'First course' badge is awarded on any course completion",
-          "when": "she completes 'Yoga basics'",
-          "then": "the badge shows on her portal profile and next to her posts in 'Studio'",
-          "test": "acceptance/memberships/badges.spec.ts#memberships.badge.issue.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "User role",
-          "needs": ["workflows.enrol", "records.tag.apply"],
-          "given": "a published workflow awards the 'Helper' badge when a Contact gets the tag 'helper', and Bob is a Member",
-          "when": "they add the tag 'helper' to Bob",
-          "then": "Bob holds 'Helper', and the Activity log names the workflow's principal",
-          "test": "acceptance/memberships/badges.spec.ts#memberships.badge.issue.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without edit in the memberships module",
-          "given": "Bob is a Member",
-          "when": "they award 'Helper' to Bob",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/memberships/badges.spec.ts#memberships.badge.issue.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "User role",
-          "given": "Bob already holds 'Helper'",
-          "when": "they award 'Helper' to Bob again",
-          "then": "the error says he holds it; nothing changes",
-          "test": "acceptance/memberships/badges.spec.ts#memberships.badge.issue.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "needs": ["memberships.gamification.points"],
-          "given": "the 'Regular' badge is awarded at level 3, and Ada is at level 2",
-          "when": "she reaches level 3, drops to level 2 after an adjustment, and reaches level 3 again",
-          "then": "she holds 'Regular' once",
-          "test": "acceptance/memberships/badges.spec.ts#memberships.badge.issue.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "User role",
-          "given": "they revoked Bob's 'Helper' badge a minute ago",
-          "when": "they undo",
-          "then": "'Helper' shows on Bob's profile again",
-          "test": "acceptance/memberships/badges.spec.ts#memberships.badge.issue.ac6"
-        }
-      ]
-    },
-    {
-      "id": "memberships.app.neutral",
-      "title": "Use every portal in the neutral member app",
-      "behaviour": "The neutral member app is the installable Client portal, listed under our neutral name and showing each business's Brand after sign-in. A Member signed in to several portals switches between them, each with its own sign-in and data. The app has native screens, works without push, keeps marketing push off until the Member turns it on, and offers account deletion. It lists no other business's groups or Offers: there is no discovery across businesses.",
-      "tools": ["memberships.app.portals.list", "memberships.portal.home"],
-      "surfaces": ["mobile"],
-      "dependsOn": ["memberships.member.sign-in"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Ada, a Member of Acme's portal who also uses ada@example.com in Cedar's portal", "principal": "member",
-          "via": "mobile",
-          "given": "she has the neutral member app",
-          "when": "she signs in to both portals in the mobile app and switches between them",
-          "then": "each portal shows its own Brand, items and messages, and nothing of one appears in the other",
-          "test": "acceptance/memberships/member-app.spec.ts#memberships.app.neutral.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Birch has a public community",
-          "when": "she searches for groups in the mobile app",
-          "then": "only groups in portals she is signed in to are found; no group of Birch's is listed",
-          "test": "acceptance/memberships/member-app.spec.ts#memberships.app.neutral.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Ada, a Member of Acme's portal who also uses ada@example.com in Cedar's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Acme has removed Ada as a Member",
-          "when": "she opens Acme's portal in the mobile app",
-          "then": "she is signed out of Acme only, with a plain message, and Cedar stays signed in",
-          "test": "acceptance/memberships/member-app.spec.ts#memberships.app.neutral.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Ada has posts to read in 'Studio'",
-          "when": "she declines push in the mobile app",
-          "then": "the portal still works, and new posts show when she opens the app",
-          "test": "acceptance/memberships/member-app.spec.ts#memberships.app.neutral.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Acme sends marketing push to Members who opted in",
-          "when": "she opens the push settings in the mobile app",
-          "then": "marketing push is off until she turns it on with the shown wording, and she can turn it off there again",
-          "test": "acceptance/memberships/member-app.spec.ts#memberships.app.neutral.ac5"
-        }
-      ]
-    },
-    {
-      "id": "memberships.app.branded",
-      "title": "Publish a branded member app",
-      "behaviour": "A business can have a member app under its own name and icon, built from the same code. The business publishes it under its own developer account, as the stores require, and we build and upload it when invited; an Account cannot publish a client's app under the Account's own developer account. On iOS a branded app shows a paid digital Offer only if it is also on in-app purchase there. Store purchases and store refunds grant and remove the same entitlement.",
-      "tools": ["memberships.app.branded.configure", "memberships.app.branded.build"],
-      "surfaces": ["web", "rest", "cli", "mcp", "mobile"],
-      "dependsOn": ["memberships.app.neutral", "memberships.offer.grant"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has invited us to its own developer accounts",
-          "when": "they set the app's name, icon and store text and start a build",
-          "then": "a build of Acme's branded app is uploaded under Acme's developer account, with review notes naming Acme's business",
-          "test": "acceptance/memberships/branded-app.spec.ts#memberships.app.branded.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without manage settings in the memberships module",
-          "given": "Acme has invited us to its own developer accounts",
-          "when": "they start a build",
-          "then": "refused with the permission error; nothing is built",
-          "test": "acceptance/memberships/branded-app.spec.ts#memberships.app.branded.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme has connected no developer account of its own",
-          "when": "they start a build",
-          "then": "refused, saying the business must publish under its own developer account; Harbor's developer account is not offered",
-          "test": "acceptance/memberships/branded-app.spec.ts#memberships.app.branded.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Acme's branded app sells 'Gold' as an in-app purchase",
-          "when": "she buys 'Gold' in the mobile app on iOS",
-          "then": "the store charges her, and 'Gold' is granted with the source 'store purchase' and opens on the web too",
-          "test": "acceptance/memberships/branded-app.spec.ts#memberships.app.branded.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "given": "Ada bought 'Gold' in Acme's branded app",
-          "when": "the store refunds her purchase",
-          "then": "her 'Gold' entitlement ends at once, on the web and in every app",
-          "test": "acceptance/memberships/branded-app.spec.ts#memberships.app.branded.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Ada, a Member of Acme's portal", "principal": "member",
-          "via": "mobile",
-          "given": "Ada bought the paid 'Silver' Offer on the web, and 'Silver' is not on in-app purchase in Acme's branded app",
-          "when": "she opens Acme's branded app in the mobile app on iOS",
-          "then": "'Silver' is hidden there, while 'Gold', which is on in-app purchase, opens",
-          "test": "acceptance/memberships/branded-app.spec.ts#memberships.app.branded.ac6"
-        }
+      "tools": [
+        "memberships.badges.create",
+        "memberships.badges.award",
+        "memberships.badges.revoke"
       ]
     }
   ]

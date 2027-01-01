@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none the two-argument move_enrollments dropped here is still called by the release before, and that call resolves to the new one through its defaulted third argument
-
 DROP FUNCTION engine.move_enrollments(uuid[], text);
 
 CREATE FUNCTION engine.move_enrollments(p_ids uuid[], p_step text, p_caused_at timestamptz DEFAULT NULL) RETURNS SETOF uuid

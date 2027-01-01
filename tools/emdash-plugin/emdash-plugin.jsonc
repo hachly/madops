@@ -1,0 +1,37 @@
+{
+  "$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+  "slug": "madops",
+  "publisher": "madops.ai",
+
+  "name": "madOps",
+  "description": "Sends the entries of your website's contact form to madOps, where they become Contacts and start a Workflow.",
+  "keywords": ["crm", "forms", "contact form", "madops", "webhook"],
+  "license": "MIT",
+  "author": { "name": "Hachly Limited", "url": "https://madops.ai" },
+  "security": { "email": "security@madops.ai" },
+
+  "capabilities": ["network:request:unrestricted"],
+  "allowedHosts": [],
+  "storage": {
+    "entries": { "indexes": ["createdAt", ["status", "nextAt"], ["status", "createdAt"]] },
+    "limits": { "indexes": ["until"] }
+  },
+
+  "admin": {
+    "pages": [{ "path": "/settings", "label": "madOps", "icon": "send" }],
+    "settingsSchema": {
+      "address": { "type": "string", "label": "Webhook address" },
+      "secret": { "type": "secret", "label": "Signing secret" },
+      "thanks": { "type": "string", "label": "Thank-you page" }
+    }
+  },
+
+  "release": {
+    "requires": { "env:emdash": ">=1.8.0" },
+    "artifacts": {
+      "icon": { "file": "./icon.png" },
+      "screenshots": [{ "file": "./images/settings.png", "lang": "en" }]
+    }
+  }
+}

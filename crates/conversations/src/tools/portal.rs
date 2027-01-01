@@ -17,10 +17,11 @@ use madops_base::z;
 use serde_json::{Map, Value, json};
 
 use crate::deps::deps_of;
+use crate::hears::who_hears;
 use crate::objects::{CONVERSATION, MESSAGE, change_object, log_object, update_object};
 use crate::schemas::{id, instant, ticket_status};
 use crate::store::{NewMessage, TICKETS, everyone_sight_sql, insert_message};
-use crate::tickets::{NewTicket, TICKET_COLUMNS, TICKET_KIND, TicketRow, insert_ticket, log_ticket, ticket_on_inbound, ticket_row};
+use crate::tickets::{NewTicket, TICKET_COLUMNS, TICKET_KIND, TicketRow, insert_ticket, log_ticket, ticket_on_inbound};
 use crate::tools::channels::json_map;
 use crate::tools::visitor::member_contact;
 use crate::util::{arr, get, id_of, iso_at, ms, num, one_of, p, rows_of, s, text};
@@ -105,7 +106,7 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let ticket = insert_ticket(
         db,
         &place,
-        NewTicket { conversation_id: &id_of(&made), contact_id: &contact_id, subject: &subject, priority: "normal", assignee_id: None, opened_at: at },
+        NewTicket { conversation_id: &id_of(&made), contact_id: &contact_id, subject: &subject, priority: "normal", assignee_id: None, mailbox_ids: &[], opened_at: at },
     )
     .await?;
     let message = insert_message(
@@ -136,45 +137,51 @@ async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
     set.insert("last_message_id".into(), json!(id_of(&message)));
     set.insert("last_activity_at".into(), json!(iso_ms(at)));
     set.insert("unread_count".into(), json!(1));
-    set.insert("awaiting_reply_since".into(), json!(iso_ms(at)));
     let conversation = update_object(db, &place, &CONVERSATION, &id_of(&made), &set).await?;
     log_object(&ctx, &CONVERSATION, None, &conversation);
     log_object(&ctx, &MESSAGE, None, &message);
     log_ticket(&ctx, None, &ticket, None);
+    let told = who_hears(&ctx, db, &place, &conversation, None, None).await?;
+    let notify = json!({ "userIds": told.theirs, "others": told.others, "kind": "message.new", "title": "New Ticket", "body": slice(&subject, 0, Some(140)), "recordId": id_of(&made) });
     ctx.activity.event(BusinessEventInput {
         record_kind: Some(TICKET_KIND.to_owned()),
         record_id: Some(id_of(&ticket)),
         ..BusinessEventInput::new(
             "tickets.opened",
-            json_map(json!({ "ticketId": id_of(&ticket), "conversationId": id_of(&made), "contactId": contact_id, "priority": get(&ticket, "priority"), "from": "portal", "notify": [] })),
+            json_map(json!({ "ticketId": id_of(&ticket), "conversationId": id_of(&made), "contactId": contact_id, "status": get(&ticket, "status"), "priority": get(&ticket, "priority"), "assigneeId": get(&ticket, "assignee_id"), "from": "portal", "notify": notify })),
         )
     });
     portal_out(&ctx, db, &place, std::slice::from_ref(&ticket)).await?.into_iter().next().ok_or_else(|| Error::other("a new portal Ticket read back empty"))
+}
+
+async fn own_tickets(db: &Db, place: &Place, contact_id: &str, id: Option<&str>) -> Result<Vec<TicketRow>, Error> {
+    let mut params = place_ids(place);
+    params.extend([p(contact_id), p(id)]);
+    rows_of(
+        db,
+        &format!(
+            "SELECT {TICKET_COLUMNS} FROM tickets t JOIN records r ON r.sub_account_id = t.sub_account_id AND r.account_id = t.account_id AND r.id = t.id
+           JOIN conversations c ON c.sub_account_id = t.sub_account_id AND c.account_id = t.account_id AND c.id = t.conversation_id
+          WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.contact_id = $3 AND ($4::uuid IS NULL OR t.id = $4) AND r.deleted_at IS NULL
+            AND (c.contact_verified OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.sub_account_id = c.sub_account_id AND m.account_id = c.account_id
+                                                     AND m.conversation_id = c.id AND m.channel = 'live-chat' AND m.direction = 'inbound'))
+          ORDER BY t.created_at DESC, t.id DESC LIMIT 200"
+        ),
+        &params,
+    )
+    .await
 }
 
 async fn list(_input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let contact_id = member_contact(&ctx, db, &place).await?;
-    let mut params = place_ids(&place);
-    params.push(p(contact_id.as_str()));
-    let found = rows_of(
-        db,
-        &format!(
-            "SELECT {TICKET_COLUMNS} FROM tickets t JOIN records r ON r.sub_account_id = t.sub_account_id AND r.account_id = t.account_id AND r.id = t.id
-          WHERE t.sub_account_id = $1 AND t.account_id = $2 AND t.contact_id = $3 AND r.deleted_at IS NULL ORDER BY t.created_at DESC, t.id DESC LIMIT 200"
-        ),
-        &params,
-    )
-    .await?;
+    let found = own_tickets(db, &place, &contact_id, None).await?;
     Ok(json!({ "tickets": portal_out(&ctx, db, &place, &found).await? }))
 }
 
 async fn own_ticket(db: &Db, place: &Place, id: &str, contact_id: &str) -> Result<TicketRow, Error> {
-    match ticket_row(db, place, id, false).await? {
-        Some(row) if get(&row, "deleted_at").is_null() && text(&row, "contact_id").as_deref() == Some(contact_id) => Ok(row),
-        _ => Err(not_found().into()),
-    }
+    own_tickets(db, place, contact_id, Some(id)).await?.into_iter().next().ok_or_else(|| not_found().into())
 }
 
 async fn get_ticket(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -245,11 +252,9 @@ async fn reply(input: Value, ctx: Ctx) -> Result<Value, Error> {
     set.insert("last_message_id".into(), json!(id_of(&message)));
     set.insert("last_activity_at".into(), json!(iso_ms(at)));
     set.insert("unread_count".into(), z::number_value(num(&conversation, "unread_count") + 1.0));
-    let awaiting = get(&conversation, "awaiting_reply_since");
-    set.insert("awaiting_reply_since".into(), if awaiting.is_null() { json!(iso_ms(at)) } else { awaiting.clone() });
     set.insert("status".into(), json!(if spam { "spam" } else { "open" }));
     set.insert("snoozed_until".into(), Value::Null);
-    change_object(&ctx, db, &place, &CONVERSATION, &conversation, &set).await?;
+    let after = change_object(&ctx, db, &place, &CONVERSATION, &conversation, &set).await?;
     log_object(&ctx, &MESSAGE, None, &message);
     if !spam {
         let mut data = Map::new();
@@ -262,12 +267,8 @@ async fn reply(input: Value, ctx: Ctx) -> Result<Value, Error> {
             data.insert("at".into(), json!(at));
         }
         data.insert("body".into(), json!(slice(&body, 0, Some(4000))));
-        if let Some(assignee) = text(&conversation, "assignee_id") {
-            data.insert(
-                "notify".into(),
-                json!({ "userIds": [assignee], "kind": "message.new", "title": "New message", "body": slice(&body, 0, Some(140)), "recordId": id_of(&conversation) }),
-            );
-        }
+        let told = who_hears(&ctx, db, &place, &after, Some(&email), None).await?;
+        data.insert("notify".into(), json!({ "userIds": told.theirs, "others": told.others, "kind": "message.new", "title": "New message", "body": slice(&body, 0, Some(140)), "recordId": id_of(&conversation) }));
         ctx.activity.event(BusinessEventInput {
             record_kind: Some("contact".to_owned()),
             record_id: Some(contact_id.clone()),

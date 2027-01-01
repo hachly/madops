@@ -10,7 +10,8 @@ import { ReadCache, useApi, useToolQuery, type Query } from '../api/api-context.
 import type { ToolInput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
-import { DueValue, UserIdsValue } from '../records/values.tsx';
+import { DueValue } from '../records/values.tsx';
+import { TaskAssignees } from './task-cards.tsx';
 import { TASK_READS, TaskToggle, useTaskDone, type Task, type TaskPage } from './shared.tsx';
 
 interface Status {
@@ -169,7 +170,7 @@ export function TaskBoard({ projectId, subAccountId }: { projectId: string; subA
                           {task.dueAt ? <DueValue at={task.dueAt} overdue={task.overdue === true} /> : <span />}
                           <span className="flex items-center gap-1.5">
                             {task.priority === 'high' || task.priority === 'urgent' ? <Badge tone="warning">{t(`records.task.priority.${task.priority}`)}</Badge> : null}
-                            {task.assigneeIds?.length ? <UserIdsValue ids={task.assigneeIds} /> : null}
+                            <TaskAssignees task={task} />
                           </span>
                         </div>
                       </li>

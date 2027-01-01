@@ -2,25 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 
 use madops_base::context::{CallResult, Caller};
-use madops_base::error::Error;
+use madops_base::error::{Error, ToolError};
 use madops_base::ids::new_id;
 use madops_base::kit::{input_json_schema, search_tools, unlisted};
+use madops_base::roles::also_allowed_by;
 use madops_base::runtime::{CallOptions, Runtime};
 use madops_base::tenant::{Principal, PrincipalKind, TenantContext};
-use madops_base::tool::{RoleAction, Surface, Tool, ToolScope};
+use madops_base::tool::{CostEstimate, RoleAction, Surface, Tool, ToolScope};
 use serde_json::{Value, json};
 
-use crate::ports::ModelToolSpec;
-use crate::refusals::js_slice;
+use crate::files::{OPEN_FILE, content_by_name};
+use crate::ports::{ModelMessage, ModelToolSpec};
 
 pub const IN_APP_CLIENT: &str = "in-app-assistant";
 
-pub async fn grant_for(tools: &Caller, user_id: &str, sub_account_id: Option<&str>) -> Result<String, Error> {
+pub async fn grant_for(tools: &Caller, user_id: &str, sub_account_id: Option<&str>, asks_first: bool) -> Result<String, Error> {
     if let CallResult::Ok { data, .. } = tools.call("grants.list", json!({})).await? {
         let here = |g: &Value| match sub_account_id {
             None => g.get("accountScope") == Some(&Value::Bool(true)),
@@ -36,9 +37,10 @@ pub async fn grant_for(tools: &Caller, user_id: &str, sub_account_id: Option<&st
             return Ok(mine["id"].as_str().unwrap_or_default().to_owned());
         }
     }
+    let approvals = if asks_first { "ask" } else { "at-once" };
     let asked = match sub_account_id {
-        None => json!({ "clientId": IN_APP_CLIENT, "accountScope": true, "access": "full" }),
-        Some(sub) => json!({ "clientId": IN_APP_CLIENT, "subAccountIds": [sub], "access": "full" }),
+        None => json!({ "clientId": IN_APP_CLIENT, "accountScope": true, "access": "full", "approvals": approvals }),
+        Some(sub) => json!({ "clientId": IN_APP_CLIENT, "subAccountIds": [sub], "access": "full", "approvals": approvals }),
     };
     match tools.call("grants.create", asked).await? {
         CallResult::Ok { data, .. } => Ok(data["id"].as_str().unwrap_or_default().to_owned()),
@@ -56,6 +58,7 @@ pub fn assistant_tenant(tenant: &TenantContext, grant_id: &str, user_id: &str, p
         staff_mcp: false,
         workflow_contact_copy: None,
         talking_to: None,
+        answering: None,
         contact_proven: None,
         started_on: None,
         limited_to: None,
@@ -69,13 +72,24 @@ pub struct RunAs {
     pub approval_id: Option<String>,
     pub operation_id: Option<String>,
     pub auto: bool,
+    pub confirmed: bool,
 }
 
-pub async fn run_as(runtime: &Runtime, agent: &TenantContext, name: &str, input: Value, options: RunAs) -> CallResult {
+fn call_as(agent: &TenantContext, options: RunAs) -> CallOptions {
     let mut call = CallOptions::new(agent.clone(), Surface::InAppAssistant);
     call.operation_id = Some(json!(options.operation_id.unwrap_or_else(new_id)));
     call.approval_id = options.approval_id;
     call.auto = options.auto;
+    call.confirmed = options.confirmed;
+    call
+}
+
+pub async fn rehearsed(runtime: &Runtime, agent: &TenantContext, name: &str, input: Value) -> Result<Option<CostEstimate>, ToolError> {
+    runtime.rehearse(name, input, call_as(agent, RunAs { confirmed: true, ..RunAs::default() })).await
+}
+
+pub async fn run_as(runtime: &Runtime, agent: &TenantContext, name: &str, input: Value, options: RunAs) -> CallResult {
+    let call = call_as(agent, options);
     let (runtime, name) = (runtime.clone(), name.to_owned());
     carried_on(async move { runtime.run(&name, input, call).await }).await
 }
@@ -87,7 +101,7 @@ pub async fn carried_on<T: Send + 'static>(work: impl Future<Output = T> + Send 
     }
 }
 
-fn not_offered(name: &str) -> bool {
+pub(crate) fn not_offered(name: &str) -> bool {
     const PREFIXES: [&str; 14] = [
         "assistant.messages.",
         "assistant.chats.",
@@ -104,36 +118,35 @@ fn not_offered(name: &str) -> bool {
         "apps.",
         "tools.",
     ];
-    PREFIXES.iter().any(|p| name.starts_with(p)) || name == "approvals.decide" || name.starts_with("scripts.tools.")
+    PREFIXES.iter().any(|p| name.starts_with(p)) || matches!(name, "approvals.decide" | "approvals.describe") || name.starts_with("scripts.tools.")
 }
 
-const EVERYDAY: [&str; 20] = [
+pub(crate) const EVERYDAY: [&str; 19] = [
     "contacts.get",
     "contacts.list",
     "contacts.create",
     "contacts.update",
     "records.search",
     "records.notes.create",
-    "records.timeline.list",
-    "records.bulk.start",
-    "records.bulk.preview",
     "conversations.send",
-    "companies.list",
     "tasks.create",
     "tasks.list",
-    "tasks.complete",
     "opportunities.list",
     "opportunities.create",
     "opportunities.move",
     "pipelines.list",
+    "calendars.list",
     "calendars.slots.list",
+    "calendars.bookings.list",
     "calendars.bookings.create",
+    "help.search",
+    "assistant.memory.update",
 ];
 
-const MAX_OFFERED: usize = 150;
-const MATCHED: f64 = 40.0;
-const NAMED: usize = 40;
-const FOUND: usize = 30;
+const MAX_OFFERED: usize = 200;
+const FOUND: usize = 10;
+const RANKED: f64 = 50.0;
+pub const OPEN_SKILL: &str = "ai.skills.get";
 
 pub const FIND_TOOLS: &str = "find_tools";
 
@@ -142,6 +155,25 @@ pub fn offerable(tool: &Tool, at_account: bool) -> bool {
         return false;
     }
     if at_account { tool.scope != ToolScope::SubAccount } else { tool.scope != ToolScope::Account }
+}
+
+pub(crate) fn sign_in_page(name: &str, input: &Value) -> Option<String> {
+    if !input["code"].is_null() || !input["pending"].is_null() {
+        return None;
+    }
+    let section = match name {
+        "ad-accounts.connect" => "ad-accounts",
+        "social-accounts.connect" => "social-accounts",
+        "review-sources.connect" => "review-sites",
+        "channel-accounts.sign-in-link" => "channels",
+        "mailboxes.sign-in-link" => "email",
+        "calendars.connections.approval" => "calendar-sync",
+        "slack.connections.approval" => "slack",
+        "payments.accounts.connect" | "payments.accounts.onboarding" => "payment-accounts",
+        "sites.git.approval" => return input["projectId"].as_str().map(|id| format!("sites/{id}?view=git")),
+        _ => return None,
+    };
+    Some(format!("settings/{section}"))
 }
 
 pub fn area_of(name: &str) -> String {
@@ -182,14 +214,17 @@ where
 {
     let candidates: Vec<Arc<Tool>> = runtime.registry().tools().iter().filter(|tool| offerable(tool, at_account)).cloned().collect();
     let mut rights: HashMap<(String, String), bool> = HashMap::new();
+    let modules = |tool: &Tool| [Some(tool.permission.module), also_allowed_by(tool.name)].into_iter().flatten().collect::<Vec<_>>();
     for tool in &candidates {
-        let key = (tool.permission.module.to_owned(), tool.permission.action.as_str().to_owned());
-        if !rights.contains_key(&key) {
-            let allowed = may(tool.permission.module.to_owned(), tool.permission.action).await?;
-            rights.insert(key, allowed);
+        for module in modules(tool) {
+            let key = (module.to_owned(), tool.permission.action.as_str().to_owned());
+            if !rights.contains_key(&key) {
+                let allowed = may(module.to_owned(), tool.permission.action).await?;
+                rights.insert(key, allowed);
+            }
         }
     }
-    let allowed = |tool: &Tool| rights.get(&(tool.permission.module.to_owned(), tool.permission.action.as_str().to_owned())) == Some(&true);
+    let allowed = |tool: &Tool| modules(tool).iter().any(|module| rights.get(&((*module).to_owned(), tool.permission.action.as_str().to_owned())) == Some(&true));
     let callable: Vec<Arc<Tool>> = candidates.iter().filter(|t| allowed(t)).cloned().collect();
     let lacking: Vec<Arc<Tool>> = candidates.iter().filter(|t| !allowed(t)).cloned().collect();
     let tools: Vec<Arc<Tool>> = callable.iter().filter(|t| !unlisted(t)).cloned().collect();
@@ -200,28 +235,20 @@ where
 }
 
 pub fn spec_of(tool: &Tool) -> ModelToolSpec {
-    ModelToolSpec { name: tool.name.to_owned(), description: Some(js_slice(&format!("{}. {}", tool.title, tool.description), 2_500)), input_schema: Some(input_json_schema(tool)) }
+    let mut input = input_json_schema(tool);
+    content_by_name(&mut input);
+    ModelToolSpec { name: tool.name.to_owned(), description: Some(format!("{}. {}", tool.title, tool.description)), input_schema: Some(input) }
 }
 
-pub const READ_ANSWER: &str = "read_answer";
-
-pub fn read_answer_spec() -> ModelToolSpec {
-    ModelToolSpec {
-        name: READ_ANSWER.into(),
-        description: Some("Reads again, in full, a tool's answer this conversation now shows only in short (its digest names the id to give). Use it when you need a part of that answer the digest does not show.".into()),
-        input_schema: Some(json!({ "type": "object", "properties": { "id": { "type": "string", "description": "The id the digest names." } }, "required": ["id"] })),
-    }
-}
-
-pub fn find_spec() -> ModelToolSpec {
+pub fn find_spec(areas: &[String]) -> ModelToolSpec {
     ModelToolSpec {
         name: FIND_TOOLS.into(),
-        description: Some("Finds more of the tools you may use, when none offered does what the User asked: name one or more areas (the system prompt lists them) or say in a few words what you would do. The tools found are offered from your next step on; then call the one that fits. Look before telling the User something cannot be done.".into()),
+        description: Some("Finds more of the tools you may use, when none offered does what the User asked: name one or more areas or say in a few English words what you would do. The tools found can be called from your next step on. Look before telling the User something cannot be done.".into()),
         input_schema: Some(json!({
             "type": "object",
             "properties": {
-                "areas": { "type": "array", "items": { "type": "string" }, "description": "Areas to list the tools of, such as custom-objects or workflows." },
-                "words": { "type": "string", "description": "What you would do, in a few words, such as \"track properties\" or \"apply a starter\"." },
+                "areas": { "type": "array", "items": { "type": "string", "enum": areas }, "description": "Areas to list the tools of." },
+                "words": { "type": "string", "description": "What you would do, in a few English words, such as \"track properties\" or \"apply a starter\"." },
             },
         })),
     }
@@ -231,174 +258,89 @@ fn tool_refs(tools: &[Arc<Tool>]) -> Vec<&Tool> {
     tools.iter().map(|t| t.as_ref()).collect()
 }
 
-pub fn find_tools(catalog: &ToolCatalog, input: &Value) -> Vec<Arc<Tool>> {
-    let asked = if input.is_object() || input.is_array() { input.clone() } else { json!({}) };
-    let areas: Vec<String> = asked
+fn find_tools(catalog: &ToolCatalog, input: &Value) -> Vec<Arc<Tool>> {
+    let areas: Vec<String> = input
         .get("areas")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(|a| madops_base::shared::js::to_lower(crate::shapes::js_trim(a))).collect())
         .unwrap_or_default();
-    let words = asked.get("words").and_then(Value::as_str).unwrap_or_default();
-    let mut found: Vec<Arc<Tool>> = Vec::new();
-    let put = |found: &mut Vec<Arc<Tool>>, tool: Arc<Tool>| {
-        if let Some(i) = found.iter().position(|t| t.name == tool.name) {
-            found[i] = tool;
-        } else {
-            found.push(tool);
-        }
-    };
-    for tool in &catalog.tools {
-        if areas.contains(&area_of(tool.name)) {
-            put(&mut found, tool.clone());
+    let words = input.get("words").and_then(Value::as_str).unwrap_or_default();
+    let called: Vec<Arc<Tool>> = words.split(|c: char| c.is_whitespace() || ",;\"'`".contains(c)).filter_map(|word| catalog.get(word.trim_end_matches('.'))).collect();
+    if !called.is_empty() {
+        return called;
+    }
+    let all = tool_refs(&catalog.tools);
+    let in_areas: Vec<&Tool> = all.iter().copied().filter(|t| areas.contains(&area_of(t.name))).collect();
+    let both = [areas.clone(), vec![words.to_owned()]].concat().join(" ");
+    let best = search_tools(&in_areas, words, RANKED).into_iter().chain(in_areas.iter().copied()).chain(search_tools(&all, &both, RANKED));
+    let mut names: Vec<&str> = Vec::new();
+    for tool in best {
+        if !names.contains(&tool.name) {
+            names.push(tool.name);
         }
     }
-    let named = [areas.clone(), vec![words.to_owned()]].concat().join(" ");
-    let refs = tool_refs(&catalog.tools);
-    for tool in search_tools(&refs, &named, FOUND as f64) {
-        if let Some(t) = catalog.tools.iter().find(|t| t.name == tool.name) {
-            put(&mut found, t.clone());
-        }
-    }
-    found.truncate(FOUND);
-    found
+    names.into_iter().filter_map(|name| catalog.get(name)).collect()
 }
 
-fn plain(word: &str) -> String {
-    let w = madops_base::shared::js::to_lower(word);
-    let n = crate::refusals::js_len(&w);
-    if n > 4 && w.ends_with("ies") {
-        return format!("{}y", &w[..w.len() - 3]);
+pub fn found(catalog: &ToolCatalog, offered: &mut Offer, input: &Value) -> Value {
+    let mut tools = find_tools(catalog, input);
+    if tools.is_empty() {
+        return json!({ "tools": [], "note": "No tool you may use matches." });
     }
-    if n > 3 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_owned() } else { w }
+    let others = tools.split_off(tools.len().min(FOUND));
+    let opened: Vec<&Arc<Tool>> = tools.iter().filter(|tool| offered.add(tool)).collect();
+    let mut said = json!({ "tools": opened.iter().map(|tool| json!({ "name": tool.name, "title": tool.title })).collect::<Vec<_>>() });
+    if !others.is_empty() {
+        said["others"] = others.iter().map(|tool| tool.name).collect();
+    }
+    said["note"] = json!(match (opened.len() < tools.len(), others.is_empty()) {
+        (true, _) => "This chat holds as many tools as it can. For the rest, ask the User to start a new chat.",
+        (false, true) => "You can call these from your next step on.",
+        (false, false) => "You can call these from your next step on. The others match less: to call one, first put its name in words.",
+    });
+    said
 }
 
-fn thing_of(name: &str) -> String {
-    let parts: Vec<&str> = name.split('.').collect();
-    parts[..parts.len().saturating_sub(1)].join(".")
-}
-
-pub fn named_tools(catalog: &ToolCatalog, asked: &str) -> Vec<Arc<Tool>> {
-    let said: Vec<String> = asked.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(plain).collect();
-    let named_at = |thing: &str| -> i64 {
-        let last = thing.split('.').next_back().unwrap_or_default();
-        let words: Vec<String> = last.split('-').filter(|w| !w.is_empty()).map(plain).collect();
-        let at: Vec<i64> = words.iter().map(|word| said.iter().position(|s| s == word).map_or(-1, |i| i as i64)).collect();
-        if words.is_empty() || at.contains(&-1) { -1 } else { at.into_iter().fold(-1, i64::max) }
-    };
-    let mut things: HashMap<String, i64> = HashMap::new();
-    for tool in &catalog.tools {
-        let thing = thing_of(tool.name);
-        if !things.contains_key(&thing) {
-            let at = named_at(&thing);
-            things.insert(thing, at);
-        }
-    }
-    let at = |name: &str| -> i64 {
-        let own = things.get(&thing_of(name)).copied().unwrap_or(-1);
-        let parts: Vec<&str> = name.split('.').collect();
-        if own != -1 || parts.len() != 3 || parts[2] != "list" { own } else { things.get(&area_of(name)).copied().unwrap_or(-1) }
-    };
-    let mut entries: Vec<(Arc<Tool>, i64)> = catalog.tools.iter().map(|tool| (tool.clone(), at(tool.name))).filter(|(_, at)| *at != -1).collect();
-    entries.sort_by_key(|(_, at)| *at);
-    entries.into_iter().take(NAMED).map(|(tool, _)| tool).collect()
-}
-
-pub fn offered_tools(catalog: &ToolCatalog, asked: &str, screen: Option<&str>) -> Vec<ModelToolSpec> {
-    let mut names: Vec<String> = Vec::new();
-    let add = |names: &mut Vec<String>, name: &str| {
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_owned());
-        }
-    };
-    for name in EVERYDAY {
-        add(&mut names, name);
-    }
-    let area = screen.map(|s| madops_base::shared::js::to_lower(crate::shapes::js_trim(s))).filter(|a| !a.is_empty());
-    if let Some(area) = area {
-        for tool in &catalog.tools {
-            if area_of(tool.name) == area {
-                add(&mut names, tool.name);
-            }
-        }
-    }
-    for tool in named_tools(catalog, asked) {
-        add(&mut names, tool.name);
-    }
-    let refs = tool_refs(&catalog.tools);
-    for tool in search_tools(&refs, asked, MATCHED) {
-        add(&mut names, tool.name);
-    }
-    names.iter().filter_map(|name| catalog.get(name)).map(|tool| spec_of(&tool)).collect()
+pub fn offered_tools(catalog: &ToolCatalog, skills: bool, files: bool) -> Vec<ModelToolSpec> {
+    EVERYDAY.into_iter().chain(skills.then_some(OPEN_SKILL)).chain(files.then_some(OPEN_FILE)).filter_map(|name| catalog.get(name)).map(|tool| spec_of(&tool)).collect()
 }
 
 #[derive(Clone, Debug)]
 pub struct Offer {
-    registry: Vec<ModelToolSpec>,
+    tools: Vec<ModelToolSpec>,
     extra: Vec<ModelToolSpec>,
-    first: usize,
-    wanted: HashSet<String>,
 }
 
 impl Offer {
-    pub fn new(registry: Vec<ModelToolSpec>, extra: Vec<ModelToolSpec>, first: Option<i64>) -> Self {
-        let mut offer = Self { registry: Vec::new(), extra, first: 0, wanted: HashSet::new() };
-        let room = offer.room();
-        offer.registry = registry.into_iter().take(room).collect();
-        let len = offer.registry.len() as i64;
-        offer.first = len.min(first.unwrap_or(len).max(0)) as usize;
-        offer
+    pub fn new(tools: Vec<ModelToolSpec>, extra: Vec<ModelToolSpec>) -> Self {
+        Self { tools, extra }
     }
 
-    pub fn first_count(&self) -> usize {
-        self.first
+    pub fn reopen(&mut self, catalog: &ToolCatalog, messages: &[ModelMessage]) {
+        for said in messages.iter().filter(|m| m.role == "tool").filter_map(|m| serde_json::from_str::<Value>(&m.content).ok()) {
+            let found = said["result"]["tools"].as_array().filter(|_| said["tool"] == FIND_TOOLS).into_iter().flatten().map(|tool| &tool["name"]);
+            for tool in found.chain([&said["tool"]]).filter_map(|name| catalog.get(name.as_str()?)) {
+                self.add(&tool);
+            }
+        }
     }
 
-    fn room(&self) -> usize {
-        MAX_OFFERED.saturating_sub(self.extra.len() + 2)
-    }
-
-    pub fn list(&self) -> Vec<ModelToolSpec> {
-        let mut out = vec![find_spec(), read_answer_spec()];
-        out.extend(self.extra.iter().cloned());
-        out.extend(self.registry.iter().cloned());
-        out
+    pub fn list(&self, areas: &[String]) -> Vec<ModelToolSpec> {
+        std::iter::once(find_spec(areas)).chain(self.extra.iter().cloned()).chain(self.tools.iter().cloned()).collect()
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.registry.iter().map(|s| s.name.clone()).collect()
+        self.tools.iter().map(|s| s.name.clone()).collect()
     }
 
-    pub fn has(&self, name: &str) -> bool {
-        name == FIND_TOOLS || name == READ_ANSWER || self.registry.iter().any(|s| s.name == name) || self.extra.iter().any(|s| s.name == name)
-    }
-
-    pub fn add(&mut self, tools: &[Arc<Tool>]) {
-        for tool in tools {
-            self.wanted.insert(tool.name.to_owned());
+    pub fn add(&mut self, tool: &Tool) -> bool {
+        if self.tools.iter().any(|s| s.name == tool.name) {
+            return true;
         }
-        let fresh: Vec<ModelToolSpec> = tools.iter().filter(|t| !self.has(t.name)).map(|t| spec_of(t)).collect();
-        if fresh.is_empty() {
-            return;
+        let room = 1 + self.extra.len() + self.tools.len() < MAX_OFFERED;
+        if room {
+            self.tools.push(spec_of(tool));
         }
-        let room = self.room();
-        let mut over = self.registry.len() as i64 + fresh.len() as i64 - room as i64;
-        let mut start: Vec<ModelToolSpec> = self.registry[..self.first].to_vec();
-        let mut later: Vec<ModelToolSpec> = self.registry[self.first..].to_vec();
-        later.extend(fresh);
-        let mut i = start.len() as i64 - 1;
-        while i >= 0 && over > 0 {
-            let at = i as usize;
-            if !self.wanted.contains(&start[at].name) {
-                start.remove(at);
-                over -= 1;
-            }
-            i -= 1;
-        }
-        self.first = start.len();
-        let skip = over.max(0) as usize;
-        let mut registry = start;
-        registry.extend(later.into_iter().skip(skip));
-        registry.truncate(room);
-        self.registry = registry;
+        room
     }
 }

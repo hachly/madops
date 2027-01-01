@@ -2,8 +2,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
--- contract: none a new function, which the release before never calls
-
 CREATE FUNCTION workflows_paused_among(p_ids uuid[])
   RETURNS SETOF uuid
   LANGUAGE sql

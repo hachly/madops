@@ -85,7 +85,6 @@ export function approvalOf(address: string): Approval | null {
   return { url: url.href, state, callbackOrigin };
 }
 
-
 export function signInFromAddress(link: string | null, address: string): { code: string; state: string } | null {
   if (!link || !URL.canParse(address)) return null;
   const request = new URL(link);

@@ -45,13 +45,6 @@ impl Ctx<'_> {
     }
 }
 
-impl Issue {
-    pub fn fatal(mut self) -> Self {
-        self.keep_going = Some(false);
-        self
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum In {
     No,
@@ -808,14 +801,7 @@ fn length_of(value: &Opt) -> Option<(f64, &'static str)> {
     }
 }
 
-fn float_safe_remainder(value: f64, step: f64) -> f64 {
-    let ratio = value / step;
-    let rounded = ratio.round();
-    let tolerance = 4.0 * f64::EPSILON * ratio.abs().max(1.0);
-    if (ratio - rounded).abs() < tolerance { 0.0 } else { ratio - rounded }
-}
-
-fn number_range(format: &str) -> (f64, f64) {
+pub(crate) fn number_range(format: &str) -> (f64, f64) {
     match format {
         "safeint" => (crate::MIN_SAFE_INTEGER, crate::MAX_SAFE_INTEGER),
         "int32" => (-2_147_483_648.0, 2_147_483_647.0),
@@ -853,16 +839,6 @@ fn apply_check(check: &Check, p: &mut Payload) -> Vec<Issue> {
             issue.origin = Some("number".into());
             issue.minimum = Some(*value);
             issue.inclusive = Some(*inclusive);
-            out.push(issue.continuing(keep));
-        }
-        CheckKind::MultipleOf(step) => {
-            let Some(x) = p.value.as_ref().and_then(as_number) else { return out };
-            if float_safe_remainder(x, *step) == 0.0 {
-                return out;
-            }
-            let mut issue = check_issue("not_multiple_of", &p.value);
-            issue.origin = Some("number".into());
-            issue.divisor = Some(*step);
             out.push(issue.continuing(keep));
         }
         CheckKind::NumberFormat(format) => {
@@ -963,22 +939,6 @@ fn apply_check(check: &Check, p: &mut Payload) -> Vec<Issue> {
                     }
                     issue.origin = Some("string".into());
                     issue.includes = Some(needle.clone());
-                    out.push(issue.continuing(keep));
-                }
-                FormatKind::StartsWith(prefix) => {
-                    if text.starts_with(prefix.as_str()) {
-                        return out;
-                    }
-                    issue.origin = Some("string".into());
-                    issue.prefix = Some(prefix.clone());
-                    out.push(issue.continuing(keep));
-                }
-                FormatKind::EndsWith(suffix) => {
-                    if text.ends_with(suffix.as_str()) {
-                        return out;
-                    }
-                    issue.origin = Some("string".into());
-                    issue.suffix = Some(suffix.clone());
                     out.push(issue.continuing(keep));
                 }
                 FormatKind::Url { protocol, hostname, normalize } => {

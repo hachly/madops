@@ -1,0 +1,39 @@
+{
+  "url": "https://api.chtly.com/api/session/get",
+  "method": "GET",
+  "headers": {
+    "accept": "application/json",
+    "authorization": "Bearer {{trim(parameters.apiKey)}}",
+    "sub-account-id": "{{ifempty(trim(parameters.subAccountId), undefined)}}"
+  },
+  "followRedirects": false,
+  "response": {
+    "valid": {
+      "condition": "{{if(body.data.principal.kind, true, false)}}",
+      "message": "madOps did not answer as expected. Try again in a few minutes."
+    },
+    "error": {
+      "message": "{{ifempty(body.error.message, 'madOps answered with status ' + statusCode + '. Try again in a few minutes.')}}{{if(body.error.fields, ' Fields at fault: ' + join(map(body.error.fields, 'path'), ', ') + '. ' + join(map(body.error.fields, 'message'), ' '), '')}}{{if(body.error.next, ' ' + body.error.next, '')}}{{if(body.error.approval.id, ' Someone must approve this in madOps first. Then run it again with the Approval ID ' + body.error.approval.id + '.', '')}}",
+      "401": {
+        "message": "madOps refused the API key. {{body.error.message}}"
+      },
+      "404": {
+        "message": "{{if(parameters.subAccountId, ifempty(body.error.message, 'Nothing was found.') + ' Check the Sub-account ID.', 'This key works only in a Sub-account: give the ID of the Sub-account.')}}"
+      }
+    },
+    "data": {
+      "apiKey": "{{trim(parameters.apiKey)}}",
+      "subAccountId": "{{ifempty(trim(parameters.subAccountId), undefined)}}"
+    },
+    "metadata": {
+      "type": "text",
+      "value": "{{body.data.account.name}}{{if(body.data.subAccountId, '', ' (no Sub-account)')}}"
+    }
+  },
+  "log": {
+    "sanitize": [
+      "request.headers.authorization",
+      "request.headers.Authorization"
+    ]
+  }
+}

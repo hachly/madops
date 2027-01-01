@@ -1,0 +1,9 @@
+[
+  {
+    "name": "contactId",
+    "type": "text",
+    "label": "Contact ID",
+    "required": true,
+    "help": "The ID of the Contact, from another madOps module."
+  }
+]

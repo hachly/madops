@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::db::{Fail, LockKind, R, Tx, at, flag, int, m, nulls, opt, pm, text, with_tx};
 use crate::ledger::{USD, code};
 use crate::money::M;
-use crate::prices::{PlanMargins, RebillTerm, billed_items, kind_of, token_items};
+use crate::prices::{PlanMargins, RebillTerm, billed_items, phone_fee, token_items};
 use crate::wallet::{Group, Limit, LineSpec, SubInfo, Wallet, rate_of, refusal_with, term_of_reservation};
 
 #[derive(Clone, Debug)]
@@ -201,7 +201,7 @@ impl Wallet {
                 )
                 .await?;
             let owed = owed.map_or(0, |r| m(&r, "t"));
-            self.refill(&info.account_id, &sub_account_id, Some(owed), None).await?;
+            self.refill(&info.account_id, &sub_account_id, Some(owed), false).await?;
             self.apply_deferred(&sub_account_id, Some(&info.account_id)).await?;
             self.clear_arrears(None, Some((&info.account_id, &sub_account_id))).await?;
         }
@@ -371,7 +371,7 @@ impl Wallet {
         let permits: IndexMap<String, String> = permit_rows.iter().map(|p| (text(p, "op_id"), text(p, "status"))).collect();
 
         self.lock_sub(tx, info, false).await?;
-        if usages.iter().any(|(_, u)| kind_of(&u.item) == Some("numbers")) {
+        if usages.iter().any(|(_, u)| phone_fee(&u.item)) {
             self.clear_arrears(Some(tx), Some((a, sub))).await?;
         }
 
@@ -404,7 +404,7 @@ impl Wallet {
         let mut rate_missing: IndexSet<String> = IndexSet::new();
         let mut fee_rows: IndexSet<&'static str> = IndexSet::new();
         let fee_charged = |fee_rows: &mut IndexSet<&'static str>, item: &str, ours: &[LineSpec], theirs: &[LineSpec]| {
-            if kind_of(item) != Some("numbers") {
+            if !phone_fee(item) {
                 return;
             }
             if !ours.is_empty() {
@@ -822,7 +822,7 @@ impl Wallet {
             if attempt >= 10 {
                 return Ok(ReserveResult::Refused { reason: "wallet_empty", refills });
             }
-            let moved = self.refill(&info.account_id, &req.sub_account_id, Some(short.required), None).await?;
+            let moved = self.refill(&info.account_id, &req.sub_account_id, Some(short.required), false).await?;
             if moved.moved > 0 {
                 refills += 1;
             } else if !moved.covered {

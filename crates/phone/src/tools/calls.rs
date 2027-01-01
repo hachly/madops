@@ -10,46 +10,50 @@ use madops_base::context::{BusinessEventInput, CallResult, Ctx};
 use madops_base::db::{Db, Param};
 use madops_base::error::{Error, ErrorCode, ToolError};
 use madops_base::js::{date_parse, truthy};
+use madops_base::front::erasing::{CALL_RECORDINGS, is_on};
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::ids::is_uuid;
-use madops_base::kit::{event_job_input, fix_page, kept, sign_claims, uuidv7};
-use madops_base::record::{EXAMPLE_ID, hold_records, place_of, require_right, require_staff, user_in_sub_account};
-use madops_base::seams::declared::phone::{CallChannel, CallControl, CallLegKind, CallLegRequest, CallRequest, OwnNumberRef, RoomRing};
+use madops_base::kit::{event_job_input, fix_page, hide_secrets, kept, sign_claims, uuidv7};
+use madops_base::record::util::maker_of;
+use madops_base::visibility::RecordVisibility;
+use madops_base::record::{EXAMPLE_ID, Place, contact_sight, hold_records, place_of, reads_contacts, require_right, require_staff, user_in_sub_account};
+use madops_base::seams::declared::phone::{CallChannel, CallControl, CallLegKind, CallLegRequest, CallRequest, OwnNumberRef, RingApart, RoomRing};
 use madops_base::seams::engine::{SEND_LIMIT_CHECK, due_event, hold_outside_send_limit, take_due};
+use madops_base::shared::email_layout::{EmailBlock, FileTile};
+use madops_base::shared::hidden_addresses::{hides_any, unseen_addresses_of};
 use madops_base::shared::js::{SPACE_CLASS, is_space, number_string, stringify as js_stringify, to_lower, trim};
 use madops_base::shared::phone::{dialable_phone, display_phone};
-use madops_base::shared::wall_clock::{offset_at, short_zone_name};
-use madops_base::shared::{HIDDEN_ADDRESS, UNPRICED, hidden_addresses, wallet_cause, wallet_stopped, without_addresses};
+use madops_base::shared::wall_clock::{Clock, offset_at, short_zone_name, time_in_words};
+use madops_base::shared::words::words;
+use madops_base::shared::{HIDDEN_ADDRESS, UNPRICED, hidden_addresses, wallet_cause, wallet_stop, wallet_stopped};
 use madops_base::tenant::PrincipalKind;
-use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, Tool, ToolNeed, ToolScope, UndoRule, WhenRefused, handler};
+use madops_base::tool::{ActionClass, CostEstimate, GuidePrice, HeldReservation, Permission, ReserveRequest, RoleAction, Spends, TakesAway, Tool, ToolNeed, ToolScope, UndoRule, WhenRefused, handler, WhenPaused};
 use madops_base::z;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::calls::{
-    BLOCK_TOOL, CALL, UNCONFIRMED_MS, UNPRICED_CALL, block_guide_with, block_item, by_ai_agent, call_in_conversation, call_of, call_out, call_out_item, call_out_item_with, covered_seconds,
-    covered_until, end_patch, ended_event, high_risk_off, metered, new_call, pay_transcript, placed_legs, plan_block, recording_out, settings_of, settle_minutes, transcription_out, waits_until,
-    with_routes,
+use crate::calls::{CALLS_ADD, BLOCK_TOOL, CALL, UNCONFIRMED_MS, UNPRICED_CALL, agents_ring, block_guide_with, block_item, by_ai_agent, call_in_conversation, call_of, call_out, call_out_item, call_out_item_with,
+    covered_until, end_patch, ended_event, high_risk_off, left_by, left_words, metered, new_call, notice_twiml, only_agent_on, others_on, pay_transcript, placed_legs, plan_block, recording_out, settings_of, settle_minutes, transcript_at_end, transcription_out, waits_until,
+    with_audio, with_routes,
 };
 use crate::common::{
     ADDRESSES, CONVERSATIONS_EDIT, CONVERSATIONS_VIEW, Deps, HOLDERS, PRICE_CALL_BLOCK_MINUTES, SEND, SENDERS, SETTINGS, account_where, ask_of, call_seen_by, call_tool, charge, configuration, consent_for,
     contact_named, contact_of, dialable, event, guide_with, held_reservation, here, hold_outside_leg, holder_of_number, invalid, is_agent, must_call, not_found, now_iso, number_at, phone_to_reach,
-    phone_tool, release_held, retry_key, sees_call, sender_contact, unanswered, user_of, wallet_block,
+    phone_tool, release_held, retry_key, sees_call, sees_contact, sender_contact, takes_part, unanswered, user_of,
 };
 use crate::numbers::{NUMBER, calling_number, can_call, numbers_of, on_own_carrier};
 use crate::schemas;
-use crate::store::{Forget, InsertOptions, LoadOptions, Matching, Obj, SaveOptions, Where, by_key, forget_ask, insert, list, list_where, load, mark_asking, marked_by, newest, newest_each, outside_carrier, same, save, settle_ask, where_of};
+use crate::store::{Forget, InsertOptions, LoadOptions, Obj, SaveOptions, Where, by_key, forget_ask, insert, line_kind, list, list_where, load, mark_asking, mark_leaving, mark_ringing, marked_by, newest_calls, newest_each, outside_carrier, same, save, settle_ask, where_of};
 use crate::tools::own_carrier::{OwnCarrierAccount, own_carrier_account};
 use crate::tools::whatsapp::whats_app_line;
+use madops_base::json::object_of as object;
+use madops_base::json::str_in as s;
 
 const NATIVE_DIAL: &str = "phone.call.native-dial-ready";
 const PHONE_SEND: Permission = Permission { module: "phone", action: RoleAction::Send };
+const LEAVING_MS: f64 = 10_000.0;
 const ROOM_PLACERS: [&str; 2] = ["live-ai-agents.outbound.start", "live-ai-agents.test"];
 const BLOCK_UNITS: f64 = PRICE_CALL_BLOCK_MINUTES as f64;
-
-fn s<'a>(d: &'a JsonObject, k: &str) -> Option<&'a str> {
-    d.get(k).and_then(Value::as_str)
-}
 
 fn is_null(v: Option<&Value>) -> bool {
     matches!(v, Some(Value::Null))
@@ -96,13 +100,6 @@ fn js_round(x: f64) -> f64 {
 
 fn parse_ms(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_str).and_then(date_parse).map(|ms| ms as f64).unwrap_or(f64::NAN)
-}
-
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(map) => map,
-        _ => JsonObject::new(),
-    }
 }
 
 fn spread(out: &mut JsonObject, from: JsonObject) {
@@ -252,18 +249,34 @@ async fn answer_retried(ctx: &Ctx, db: &Db, earlier: Obj) -> Result<Value, Error
     if let Some((id, item)) = &anew {
         charge(ctx, &format!("call-retry:{}", earlier.id), usage(vec![("item", json!(item)), ("quantity", json!(0)), ("reservationId", json!(id))]), None)?;
     }
+    let shown_as = contact_sight(ctx, &place_of(&ctx.tenant)?).await?;
     if !waiting {
-        let answer = call_out(db, &earlier, &ctx.visibility).await?;
+        let answer = call_out(db, &earlier, &shown_as).await?;
         return Ok(if anew.is_none() { kept(ctx, answer) } else { answer });
     }
     let mut data = d.clone();
     data.insert("statusDetail".into(), json!(not_confirmed("no answer")));
     let saved = save(ctx, db, &earlier, &data, SaveOptions { made: true, ..SaveOptions::default() }).await?;
-    call_out(db, &saved, &ctx.visibility).await
+    call_out(db, &saved, &shown_as).await
 }
 
 async fn live_call(db: &Db, where_: &Where, id: &str) -> Result<Obj, Error> {
     call_of(db, where_, id, true).await
+}
+
+async fn call_shown(ctx: &Ctx, db: &Db, call: &Obj) -> Result<Value, Error> {
+    call_shown_as(ctx, db, call, &contact_sight(ctx, &place_of(&ctx.tenant)?).await?).await
+}
+
+async fn call_shown_as(ctx: &Ctx, db: &Db, call: &Obj, shown_as: &RecordVisibility) -> Result<Value, Error> {
+    let mut out = call_out(db, call, shown_as).await?;
+    let Some(contact_id) = s(&call.data, "contactId") else { return Ok(out) };
+    if !sees_contact(ctx, contact_id).await? {
+        out["contactName"] = json!(contact_named(db, &place_of(&ctx.tenant)?, contact_id, shown_as).await?);
+        out["contactId"] = Value::Null;
+        out["conversationId"] = Value::Null;
+    }
+    Ok(out)
 }
 
 async fn visible_call(ctx: &Ctx, db: &Db, where_: &Where, id: &str, lock: bool) -> Result<Obj, Error> {
@@ -292,6 +305,15 @@ async fn on_call(ctx: &Ctx, call: &JsonObject, what: &str) -> Result<(), Error> 
         return Ok(());
     }
     require_right(ctx, &place_of(&ctx.tenant)?, SETTINGS.module, SETTINGS.action, "taking control of a call you are not on").await
+}
+
+async fn not_ringing(ctx: &Ctx, call: &JsonObject) -> Result<(), Error> {
+    let Some(rung) = agents_ring(call, ctx.now()) else { return Ok(()) };
+    let who = match nn(rung.get("userId")) {
+        Some(user) => user_in_sub_account(here(ctx)?.db, &place_of(&ctx.tenant)?, &text(Some(user))).await?.name,
+        None => text(rung.get("to")),
+    };
+    Err(invalid("id", format!("The AI agent is ringing {who}. Try again once that is over.")).into())
 }
 
 async fn emergency_notice(ctx: &Ctx, db: &Db, call: &Obj, number: &Obj) -> Result<(), Error> {
@@ -352,7 +374,7 @@ async fn emergency_notice(ctx: &Ctx, db: &Db, call: &Obj, number: &Obj) -> Resul
                     "detail": format!("{caller} called 911 from {number_text} at {started}. {missed} cannot open {place_name}, so the email about it did not go to them; {reached}. Give them access to {place_name} in Staff, or choose other 911 email contacts."),
                     "about": { "kind": "call", "id": call.id },
                     "fix": { "label": "Open Staff", "tool": null, "input": null, "url": "/agency/settings/staff" },
-                    "deadline": null,
+                    "news": true,
                     "right": { "module": "phone", "action": "manage-settings" },
                 },
             }),
@@ -391,7 +413,7 @@ async fn emergency_notice(ctx: &Ctx, db: &Db, call: &Obj, number: &Obj) -> Resul
                     "detail": format!("{caller} called 911 from {number_text} at {started}, and the email to the 911 contacts failed: {}", error.message),
                     "about": { "kind": "call", "id": call.id },
                     "fix": { "label": "Check the 911 email contacts", "tool": null, "input": null, "url": null },
-                    "deadline": null,
+                    "news": true,
                     "right": { "module": "phone", "action": "manage-settings" },
                 },
             }),
@@ -529,12 +551,8 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         && let Some(earlier) = by_key(db, &where_, CALL, &format!("operation:{id}"), true).await?
     {
         let principal = &ctx.tenant.principal;
-        let owner = db.query_opt(
-            "SELECT a.principal_kind, a.principal_id FROM activity_log_lines l JOIN activity_log a ON a.account_id = l.account_id AND a.id = l.entry_id
-             WHERE l.account_id = $1 AND l.sub_account_id = $2 AND l.record_kind = 'phone-call' AND l.record_id = $3 AND l.version_before IS NULL LIMIT 1",
-            madops_base::params![&place.account_id, &place.sub_account_id, &earlier.id],
-        ).await?;
-        if owner.is_none_or(|a| a.string("principal_kind") != principal.kind.as_str() || a.string("principal_id") != principal.id)
+        let maker = maker_of(db, &place, &line_kind(CALL), &earlier.id).await?;
+        if maker != json!({ "kind": principal.kind.as_str(), "id": principal.id })
             || earlier.str("to") != Some(to.as_str())
             || earlier.str("contactId") != contact.as_ref().and_then(|c| c["id"].as_str())
             || earlier.str("channel") != Some(channel.as_str())
@@ -552,11 +570,10 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         hold_outside_send_limit(&ctx, std::slice::from_ref(&to), None).await?;
     }
     let settings = settings_of(db, &where_).await?;
-    let hides_phone = hidden_addresses(&ctx.visibility.hidden_fields).phone;
+    let hides_phone = hidden_addresses(&contact_sight(&ctx, &place_of(&ctx.tenant)?).await?.hidden_fields).phone;
+    let called = if input_to.is_some() || !hides_phone { to.clone() } else { "this Contact".to_owned() };
     if !emergency && let Some(risky) = high_risk_off(&to, &settings) {
-        let named = input_to.is_some() || !hides_phone;
-        let message = format!("Calls to {to} go to a high-risk destination ({risky}), which is off for this Sub-account. An Admin can turn it on in phone settings.");
-        return Err(invalid("to", if named { message } else { without_addresses(&message, &[Some(to.as_str())]) }).into());
+        return Err(invalid("to", format!("Calls to {called} go to a high-risk destination ({risky}), which is off for this Sub-account. An Admin can turn it on in phone settings.")).into());
     }
     let contact_id: Option<String> = contact.as_ref().map(|c| text(c.get("id")));
     let channel_account = input.get("channelAccountId").and_then(Value::as_str);
@@ -591,7 +608,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         )
         .await?;
         event(&ctx, "phone.call.failed", json!({ "callId": failed.id, "reason": "no-number", "fix": "Buy a voice number." }), Some(&failed.id));
-        return call_out(db, &failed, &ctx.visibility).await;
+        return call_shown(&ctx, db, &failed).await;
     };
     let own = on_own_carrier(&number.data);
     if !emergency
@@ -606,8 +623,10 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if let Some(mine) = mine
             && is_null(mine.data.get("outcomeId"))
             && is_null(mine.data.get("outcome"))
+            && (is_null(mine.data.get("contactId")) || takes_part(&ctx, &Value::Object(mine.data.clone())) || reads_contacts(&ctx, &place).await?)
+            && !list(db, &where_, "outcome", false).await?.is_empty()
         {
-            return Err(invalid("outcomeId", "Pick an outcome for your last call (calls.update with outcomeId) before dialling again.").into());
+            return Err(invalid("outcomeId", "Choose an outcome for your last call before you dial again.").into());
         }
     }
     let number_text = text(number.data.get("number"));
@@ -622,10 +641,10 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let recording_settings = number.data.get("recording");
     let records = recording_settings.and_then(|r| r.get("record")).is_some_and(truthy);
     let transcribes = recording_settings.and_then(|r| r.get("transcribe")).is_some_and(truthy);
-    let record = records || transcribes;
+    let words = crate::calls::notice_words(&number.data);
     let recording = match input.get("record").and_then(Value::as_bool) {
         Some(asked) if call_type == "ai" => json!({ "state": if asked { "recording" } else { "off" }, "noticePlayed": false }),
-        _ => json!({ "state": if records { "recording" } else { "off" }, "noticePlayed": record }),
+        _ => json!({ "state": if records { "recording" } else { "off" }, "noticePlayed": !words.is_null() }),
     };
     let transcribing = if call_type == "ai" {
         match nn(input.get("transcribe")) {
@@ -649,11 +668,17 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         ("purpose", input.get("purpose").cloned().unwrap_or(Value::Null)),
         ("callType", json!(call_type)),
         ("recording", recording),
+        ("noticeWords", words),
         ("transcription", json!({ "state": if transcribing { "pending" } else { "off" }, "reason": null })),
         ("ownCarrier", json!(own)),
     ]);
+    put(&mut asked_fields, "fromChatId", input.get("fromChatId"));
     if room.is_some() {
         asked_fields.insert("roomFirst".into(), json!(true));
+    }
+    if let Some(agent) = input.get("aiAgent") {
+        asked_fields.insert("aiAgentId".into(), agent["id"].clone());
+        asked_fields.insert("aiAgentName".into(), agent["name"].clone());
     }
     if !emergency {
         let item = if channel == "whatsapp" { "voice.out".to_owned() } else { call_out_item(&deps, &to, Some(&caller_id)) };
@@ -682,25 +707,23 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(item) = &item
         && (item == UNPRICED_CALL || refused_reason.as_deref() == Some(UNPRICED))
     {
-        let shown = input_to.is_some() || !hides_phone;
-        let detail = format!("Not dialled: calls to {to} have no price here yet, so they are not placed.");
         let mut data = fields.clone();
         data.insert("status".into(), json!("blocked"));
         data.insert("blockedReason".into(), json!("unpriced"));
-        data.insert("statusDetail".into(), json!(if shown { detail } else { without_addresses(&detail, &[Some(to.as_str())]) }));
+        data.insert("statusDetail".into(), json!(format!("Not dialled: calls to {called} have no price here yet, so they are not placed.")));
         let blocked = insert(&ctx, db, &where_, CALL, &data, InsertOptions::default()).await?;
         event(&ctx, "phone.call.blocked", json!({ "callId": blocked.id, "contactId": blocked.data.get("contactId"), "reason": "unpriced" }), Some(&blocked.id));
-        return call_out(db, &blocked, &ctx.visibility).await;
+        return call_shown(&ctx, db, &blocked).await;
     }
     if let Some(reason) = &refused_reason {
-        let blocked_reason = wallet_block(reason).to_owned();
+        let blocked_reason = wallet_stop(reason);
         let mut data = fields.clone();
         data.insert("status".into(), json!("blocked"));
         data.insert("blockedReason".into(), json!(blocked_reason));
         data.insert("statusDetail".into(), json!(wallet_stopped("Not dialled", reason, Some("call again"))));
         let blocked = insert(&ctx, db, &where_, CALL, &data, InsertOptions::default()).await?;
         event(&ctx, "phone.call.blocked", json!({ "callId": blocked.id, "contactId": blocked.data.get("contactId"), "reason": blocked_reason }), Some(&blocked.id));
-        return call_out(db, &blocked, &ctx.visibility).await;
+        return call_shown(&ctx, db, &blocked).await;
     }
     if !emergency {
         let purpose = input.get("purpose").and_then(Value::as_str).unwrap_or("informational:conversation");
@@ -721,7 +744,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             let blocked = insert(&ctx, db, &where_, CALL, &data, InsertOptions::default()).await?;
             event(&ctx, "phone.call.blocked", json!({ "callId": blocked.id, "contactId": blocked.data.get("contactId"), "reason": blocked.data.get("blockedReason") }), Some(&blocked.id));
             give_back(format!("call:{}", blocked.id))?;
-            return call_out(db, &blocked, &ctx.visibility).await;
+            return call_shown(&ctx, db, &blocked).await;
         }
     }
     let display = number.data.get("displayName");
@@ -795,6 +818,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if let Some(ring) = &ring_first {
         asking.insert("contactLeg".into(), json!("participant"));
         asking.insert("detectionAsked".into(), detect_voicemail.clone());
+        asking.insert("placedBy".into(), json!(me));
         asking.insert("userId".into(), json!(ring));
         asking.insert("ringFirst".into(), json!({ "userId": ring, "detectVoicemail": detect_voicemail }));
         asking.insert("contactRef".into(), Value::Null);
@@ -822,7 +846,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             json!({ "callId": id, "contactId": made.data.get("contactId"), "from": made.data.get("from"), "to": to, "direction": "outbound", "userId": me }),
             Some(&id),
         );
-        return call_out(db, &made, &ctx.visibility).await;
+        return call_shown(&ctx, db, &made).await;
     }
     let awaits = iso_ms(deps.now() + UNCONFIRMED_MS);
     let mut waiting_data = asking.clone();
@@ -862,7 +886,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .as_ref()
             .map(|c| [c.get("firstName"), c.get("lastName")].into_iter().flatten().filter(|v| truthy(v)).map(|v| text(Some(v))).collect())
             .unwrap_or_default();
-        let who = if names.is_empty() || names.join(" ").is_empty() { to.clone() } else { names.join(" ") };
+        let who = if names.is_empty() || names.join(" ").is_empty() { called } else { names.join(" ") };
         let sent = asked.get("sent").cloned().unwrap_or(Value::Null);
         let number_name = text(number.data.get("name"));
         if permission == "missing" || !ok(&sent) {
@@ -873,7 +897,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Err(invalid(
                 "channelAccountId",
                 format!(
-                    "{who} has not allowed WhatsApp calls from {number_name} yet. Send a call permission request first (requestPermission: true)."
+                    "Not called: {who} has not allowed WhatsApp calls from {number_name} yet. Send a call permission request first (requestPermission: true)."
                 ),
             )
             .into());
@@ -889,7 +913,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
         );
         let waiting = save(&ctx, after, &queued, &data, SaveOptions { made: true, ..SaveOptions::default() }).await?;
         give_back(format!("call:{}", waiting.id))?;
-        return call_out(after, &waiting, &ctx.visibility).await;
+        return call_shown(&ctx, after, &waiting).await;
     }
     let placed = asked.get("placed").cloned().unwrap_or(Value::Null);
     let placed_ok = ok(&placed);
@@ -942,7 +966,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
             json!({ "callId": made.id, "contactId": made.data.get("contactId"), "from": made.data.get("from"), "to": to, "direction": "outbound", "userId": ring }),
             Some(&made.id),
         );
-        return call_out(after, &made, &ctx.visibility).await;
+        return call_shown(&ctx, after, &made).await;
     }
     let made = if reported {
         queued
@@ -972,7 +996,7 @@ async fn start(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if emergency {
         emergency_notice(&ctx, after, &made, &number).await?;
     }
-    call_out(after, &made, &ctx.visibility).await
+    call_shown(&ctx, after, &made).await
 }
 
 async fn close_call(ctx: &Ctx, deps: &Deps, db: &Db, row: &Obj, detail: &str, reason: Option<&str>) -> Result<Value, Error> {
@@ -1231,17 +1255,20 @@ fn keep_conference(ctx: &Ctx, deps: &Deps, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn hold_leg(ctx: &Ctx, deps: &Deps, call: &Obj, to: &str) -> Result<JsonObject, Error> {
+fn leg_item(deps: &Deps, d: &JsonObject, to: &str) -> String {
+    call_out_item(deps, to, if s(d, "direction") == Some("inbound") { s(d, "to") } else { s(d, "callerId") })
+}
+
+pub(crate) async fn hold_leg(ctx: &Ctx, deps: &Deps, call: &Obj, to: &str) -> Result<JsonObject, Error> {
     let d = &call.data;
-    let from = if s(d, "direction") == Some("inbound") { s(d, "to") } else { s(d, "callerId") };
-    let item = call_out_item(deps, to, from);
+    let item = leg_item(deps, d, to);
     let at = now_iso(deps);
     if d.get("ownCarrier") == Some(&Value::Bool(true)) {
         return Ok(usage(vec![("item", json!(item)), ("reservationId", Value::Null), ("at", json!(at))]));
     }
     let held = ctx.services.reserve(ReserveRequest { item: item.clone(), units: BLOCK_UNITS, sub_account_id: None, hold_days: None }).await?;
     let reservation = match held {
-        Some(HeldReservation::Refused { message, .. }) => return Err(ToolError::new(ErrorCode::QuotaExceeded, format!("{to} was not dialled. {message}")).into()),
+        Some(HeldReservation::Refused { reason, message, .. }) => return Err(ToolError::wallet_refused(reason, format!("{to} was not dialled. {message}")).into()),
         Some(HeldReservation::Reserved { id, .. }) => json!(id),
         None => Value::Null,
     };
@@ -1250,7 +1277,7 @@ async fn hold_leg(ctx: &Ctx, deps: &Deps, call: &Obj, to: &str) -> Result<JsonOb
 
 async fn leg_at_carrier(ctx: &Ctx, deps: &Deps, db: &Db, call: &Obj, leg: CallLegRequest, outside_number: Option<&str>) -> Result<Option<String>, Error> {
     if let Some(number) = outside_number {
-        hold_outside_leg(ctx, number).await?;
+        hold_outside_leg(ctx, number, leg.apart.is_some()).await?;
     }
     let key = retry_key(ctx);
     let reference = match nn(call.data.get("carrierRef")) {
@@ -1356,14 +1383,15 @@ async fn contacts_seen(ctx: &Ctx, sight: &mut HashMap<String, bool>, calls: &[&O
 }
 
 async fn sees_cached(ctx: &Ctx, sight: &mut HashMap<String, bool>, call: &JsonObject) -> Result<bool, Error> {
-    if is_null(call.get("contactId")) {
-        return sees_call(ctx, &Value::Object(call.clone())).await;
+    let whole = Value::Object(call.clone());
+    if is_null(call.get("contactId")) || takes_part(ctx, &whole) {
+        return sees_call(ctx, &whole).await;
     }
     let key = text(call.get("contactId"));
     if let Some(known) = sight.get(&key) {
         return Ok(*known);
     }
-    let seen = sees_call(ctx, &Value::Object(call.clone())).await?;
+    let seen = sees_call(ctx, &whole).await?;
     sight.insert(key, seen);
     Ok(seen)
 }
@@ -1380,6 +1408,14 @@ async fn list_calls(input: Value, ctx: Ctx) -> Result<Value, Error> {
         Some(offset) if offset.is_finite() && offset.fract() == 0.0 && offset >= 0.0 => offset as i64,
         _ => return Err(invalid("cursor", "This cursor is not valid; ask for the first page again.").into()),
     };
+    if let Some(id) = input.get("id").and_then(Value::as_str) {
+        let call = call_of(db, &where_, id, false).await?;
+        let rang = |me: String| is_null(call.data.get("endedAt")) && legs_of(&call.data).iter().any(|leg| leg["userId"] == me.as_str());
+        if !sees_call(&ctx, &Value::Object(call.data.clone())).await? && !user_of(&ctx).is_some_and(rang) {
+            return Err(not_found().into());
+        }
+        return Ok(json!({ "calls": [call_shown(&ctx, db, &call).await?], "cursor": null }));
+    }
     let me = user_of(&ctx);
     let mut sight: HashMap<String, bool> = HashMap::new();
     let mut calls: Vec<Value> = Vec::new();
@@ -1389,29 +1425,95 @@ async fn list_calls(input: Value, ctx: Ctx) -> Result<Value, Error> {
         let mine_leg = |leg: &Value| leg.get("userId").and_then(Value::as_str) == Some(me.as_str()) && leg.get("state").and_then(Value::as_str) == Some("ringing");
         let mine: Vec<Obj> = ringing
             .into_iter()
-            .filter(|c| s(&c.data, "direction") == Some("inbound") && legs_of(&c.data).iter().any(mine_leg))
+            .filter(|c| legs_of(&c.data).iter().any(mine_leg))
             .chain(live.into_iter().filter(|c| legs_of(&c.data).iter().any(|leg| mine_leg(leg) && matches!(leg.get("kind").and_then(Value::as_str), Some("transfer" | "participant")))))
             .collect();
         contacts_seen(&ctx, &mut sight, &mine.iter().collect::<Vec<_>>()).await?;
         for c in &mine {
             if sees_cached(&ctx, &mut sight, &c.data).await? {
-                calls.push(call_out(db, c, &ctx.visibility).await?);
+                calls.push(call_shown(&ctx, db, c).await?);
             }
         }
         return Ok(json!({ "calls": calls, "cursor": null }));
     }
-    let matching = input.get("contactId").and_then(Value::as_str).map(|id| Matching { field: "contactId".into(), value: id.into() });
-    let page = newest(db, &where_, CALL, limit + 1, offset, matching.as_ref()).await?;
-    let direction = input.get("direction").and_then(Value::as_str);
-    let shown: Vec<&Obj> = page.iter().take(limit.max(0) as usize).filter(|c| direction.is_none_or(|direction| s(&c.data, "direction") == Some(direction))).collect();
+    let asked = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_owned);
+    let moment = |key: &str| asked(key).and_then(|at| date_parse(&at)).map(madops_base::json::iso_ms);
+    let like: Vec<(&str, &str, String)> = [("contactId", "=", asked("contactId")), ("direction", "=", asked("direction")), ("startedAt", ">=", moment("from")), ("startedAt", "<=", moment("to"))]
+        .into_iter()
+        .filter_map(|(field, is, value)| value.map(|value| (field, is, value)))
+        .collect();
+    let page = newest_calls(db, &where_, limit + 1, offset, &like).await?;
+    let shown: Vec<&Obj> = page.iter().take(limit.max(0) as usize).collect();
     contacts_seen(&ctx, &mut sight, &shown).await?;
+    let shown_as = contact_sight(&ctx, &here_.place).await?;
     for c in shown {
         if sees_cached(&ctx, &mut sight, &c.data).await? {
-            calls.push(call_out(db, c, &ctx.visibility).await?);
+            calls.push(if takes_part(&ctx, &Value::Object(c.data.clone())) { call_shown_as(&ctx, db, c, &shown_as).await? } else { call_out(db, c, &shown_as).await? });
         }
     }
     let cursor = if page.len() as i64 > limit { json!((offset + limit).to_string()) } else { Value::Null };
     Ok(json!({ "calls": calls, "cursor": cursor }))
+}
+
+struct CallMail<'a> {
+    what: &'a str,
+    who: Option<&'a str>,
+    number: Option<&'a str>,
+    line: &'a str,
+    call: &'a JsonObject,
+    hides: bool,
+    input: &'a Value,
+}
+
+impl CallMail<'_> {
+    async fn laid(&self, ctx: &Ctx, place: &Place) -> Result<Value, Error> {
+        let asked = |key: &str| self.input[key].as_str().unwrap_or_default();
+        let say = |key: &str, values: &[(&str, &str)]| words(asked("language"), &format!("server.notice.{key}"), values);
+        let voicemail = self.what == "voicemail";
+        let someone = words(asked("language"), "server.message.someone", &[]);
+        let started = self.call.get("startedAt").and_then(Value::as_str).and_then(date_parse).unwrap_or_else(|| ctx.now());
+        let picture = call_tool(ctx, "conversations.notification.picture", json!({ "userId": asked("userId"), "callId": asked("id") }), None).await?.into_result().ok().and_then(|found| found["picture"].as_str().map(str::to_owned));
+        let source = [Some(say(self.what, &[])), self.number.filter(|n| Some(*n) != self.who).map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let mut blocks = vec![EmailBlock::Sender { name: self.who.unwrap_or(&someone).to_owned(), at: time_in_words(started, asked("timeZone"), if asked("clock") == "24h" { Clock::H24 } else { Clock::H12 }), source, picture, mark: None }];
+        let mut said = String::new();
+        if voicemail {
+            let seconds = nn(self.call.get("voicemail")).and_then(|v| v["seconds"].as_f64()).unwrap_or(0.0);
+            blocks.push(EmailBlock::File { tile: FileTile::Play, label: say("voicemail", &[]), detail: length_said(seconds), url: None });
+            said = hide_secrets(&left_words(self.call));
+            if self.hides {
+                said = unseen_addresses_of(&said, &["from", "to"].map(|key| text(self.call.get(key))));
+            }
+            if !said.is_empty() {
+                blocks.push(EmailBlock::Message { text: said.clone(), label: None, quote: None, title: None });
+            }
+        } else {
+            blocks.push(EmailBlock::Text { text: say("nobodyAnswered", &[]) });
+        }
+        if !trim(self.line).is_empty() {
+            blocks.push(EmailBlock::Note { text: say("called", &[("account", self.line)]) });
+        }
+        let about = match self.who {
+            Some(who) => say(if voicemail { "voicemailFrom" } else { "missedFrom" }, &[("name", who)]),
+            None => say(self.what, &[]),
+        };
+        let one_line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        let short = |most: usize| if one_line.chars().count() > most { format!("{}…", one_line.chars().take(most).collect::<String>().trim_end()) } else { one_line.clone() };
+        let conversation = self.call.get("conversationId").and_then(Value::as_str);
+        Ok(json!({
+            "seen": true,
+            "title": if one_line.is_empty() { about } else { say("with", &[("about", &about), ("text", &short(80))]) },
+            "lead": if one_line.is_empty() { say("called", &[("account", self.line)]) } else { short(160) },
+            "rows": [],
+            "blocks": serde_json::to_value(&blocks)?,
+            "page": fix_page(Some(place.sub_account_id.as_str()), &conversation.map_or_else(|| "conversations/calls".to_owned(), |id| format!("conversations/{id}"))),
+            "action": if conversation.is_some() { words(asked("language"), "server.message.open", &[]) } else { say("openCalls", &[]) },
+        }))
+    }
+}
+
+fn length_said(seconds: f64) -> String {
+    let all = seconds.round().max(0.0) as u64;
+    format!("{}:{:02}", all / 60, all % 60)
 }
 
 async fn notification_describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1430,7 +1532,7 @@ async fn notification_describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
     } else {
         load(db, &where_, NUMBER, &text(call.data.get("channelAccountId")), LoadOptions { lock: false, trash: true }).await?
     };
-    let country = line.as_ref().and_then(|l| nn(l.data.get("country"))).map(|c| text(Some(c)));
+    let country = line.as_ref().filter(|_| input["what"].is_null()).and_then(|l| nn(l.data.get("country"))).map(|c| text(Some(c)));
     let written = |phone: &str| display_phone(phone, country.as_deref());
     let named = match shown.get("contactId") {
         Some(Value::Null) => None,
@@ -1438,6 +1540,7 @@ async fn notification_describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
     };
     let number = if theirs == HIDDEN_ADDRESS || theirs.is_empty() { None } else { Some(written(&theirs)) };
     let hides_phone = theirs == HIDDEN_ADDRESS;
+    let number_of_who = number.clone();
     let who = match named {
         Some(named) if !PHONE_WRITTEN.is_match(trim(&named)) && !(hides_phone && HOLDS_PHONE.is_match(&named)) => Some(named),
         _ => number,
@@ -1446,6 +1549,12 @@ async fn notification_describe(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let line_name = line.as_ref().map(|l| trim(&text(l.data.get("name"))).to_owned()).unwrap_or_default();
     let to_value_text = if line_name.is_empty() || Some(line_name.as_str()) == line.as_ref().and_then(|l| s(&l.data, "number")) { line_number } else { format!("{line_name}, {line_number}") };
     let from_value = who.clone().unwrap_or_else(|| "Someone whose number is hidden from you".to_owned());
+    if let Some(what) = input["what"].as_str() {
+        let known = |name: &Option<String>| name.clone().filter(|n| number_of_who.as_ref() != Some(n) || n.chars().any(|c| c.is_ascii_digit()));
+        let (caller, number) = (known(&who), known(&number_of_who));
+        let told = CallMail { what, who: caller.as_deref(), number: number.as_deref(), line: &to_value_text, call: &call.data, hides: hides_any(&hidden_addresses(&sight.hidden_fields)), input: &input };
+        return told.laid(&ctx, &place).await;
+    }
     let when = spoken_at(&text(shown.get("startedAt")), &text(input.get("timeZone")), &text(input.get("clock")))?;
     let page = match shown.get("conversationId") {
         Some(Value::Null) => "conversations/calls".to_owned(),
@@ -1473,7 +1582,7 @@ async fn answer(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let legs = legs_of(&call.data);
     let me_is = |leg: &Value| me.is_some() && leg.get("userId").and_then(Value::as_str) == me.as_deref();
     if !ended(&call.data) && legs.iter().any(|leg| me_is(leg) && leg.get("state").and_then(Value::as_str) == Some("connected")) {
-        return Ok(kept(&ctx, call_out(db, &call, &ctx.visibility).await?));
+        return Ok(kept(&ctx, call_shown(&ctx, db, &call).await?));
     }
     let mine_at = legs.iter().position(|leg| me_is(leg) && leg.get("state").and_then(Value::as_str) == Some("ringing"));
     let mine = mine_at.map(|n| legs[n].clone());
@@ -1485,17 +1594,21 @@ async fn answer(input: Value, ctx: Ctx) -> Result<Value, Error> {
         && nn(call.data.get("contactRef")).is_none()
         && s(&call.data, "status") == Some("ringing");
     let (Some(mine_at), Some(mine)) = (mine_at, mine) else { return Err(invalid("id", "This call is no longer ringing for you.").into()) };
+    if mine.get("ringsUntil").is_some() && agents_ring(&call.data, ctx.now()).is_none_or(|leg| leg.get("to") != mine.get("to")) {
+        return Err(invalid("id", "This call is no longer ringing for you.").into());
+    }
     if !joining && !dialling && (s(&call.data, "status") != Some("ringing") || s(&call.data, "direction") != Some("inbound")) {
         return Err(invalid("id", "This call is no longer ringing for you.").into());
     }
-    let leaving: Vec<Value> = if transfer {
+    let by = nn(mine.get("by"));
+    let leaving: Vec<Value> = if transfer && !mine.get("warm").is_some_and(truthy) {
         legs.iter()
             .enumerate()
             .filter(|(i, leg)| {
                 *i != mine_at
                     && !is_null(leg.get("userId"))
                     && leg.get("state").and_then(Value::as_str) == Some("connected")
-                    && leg.get("kind").and_then(Value::as_str) != Some("participant")
+                    && by.map_or(leg.get("kind").and_then(Value::as_str) != Some("participant"), |by| leg.get("userId") == Some(by))
             })
             .map(|(_, leg)| leg.clone())
             .collect()
@@ -1510,10 +1623,14 @@ async fn answer(input: Value, ctx: Ctx) -> Result<Value, Error> {
         forget_ask(&ctx, &where_, &now.id, Forget::Mark(retry_key(&ctx)));
         return Err(invalid("id", text(Some(refused))).into());
     }
+    if joining && !ended(&now.data) && !legs_of(&now.data).iter().any(|leg| leg.get("to") == Some(&mine_to) && (state_is(leg, "ringing") || state_is(leg, "connected"))) {
+        forget_ask(&ctx, &where_, &now.id, Forget::Mark(retry_key(&ctx)));
+        return Err(invalid("id", "This call is no longer ringing for you.").into());
+    }
     settle_ask(after, &where_, &now.id, retry_key(&ctx).as_deref()).await?;
     let gate = asked.get("gate").cloned().unwrap_or(Value::Null);
     if ended(&now.data) && !ended(&call.data) && gate.is_null() {
-        return Ok(kept(&ctx, call_out(after, &now, &ctx.visibility).await?));
+        return Ok(kept(&ctx, call_shown(&ctx, after, &now).await?));
     }
     let legs: Vec<Value> = legs_of(&now.data)
         .into_iter()
@@ -1528,7 +1645,7 @@ async fn answer(input: Value, ctx: Ctx) -> Result<Value, Error> {
                 with_state(leg, "connected")
             } else if leaving.iter().any(|l| l.get("to") == leg.get("to") && l.get("state") == state.as_ref()) {
                 with_state(leg, "ended")
-            } else if mine_kind != Some("participant") && !is_null(leg.get("userId")) && state.as_ref().and_then(Value::as_str) == Some("ringing") {
+            } else if mine_kind != Some("participant") && leg.get("kind").and_then(Value::as_str) != Some("participant") && !is_null(leg.get("userId")) && state.as_ref().and_then(Value::as_str) == Some("ringing") {
                 with_state(leg, "cancelled")
             } else {
                 leg
@@ -1536,19 +1653,15 @@ async fn answer(input: Value, ctx: Ctx) -> Result<Value, Error> {
         })
         .collect();
     if joining {
-        let left = transfer && s(&now.data, "direction") == Some("inbound") && leaving.iter().any(|l| l.get("userId") == now.data.get("answeredBy"));
-        let mut data = now.data.clone();
+        let mut data = leaving.iter().filter_map(|l| s(l.as_object()?, "to")).fold(now.data.clone(), |data, to| left_by(&data, to, &now_iso(&deps)));
         data.insert("legs".into(), Value::Array(legs));
-        if left {
-            data.insert("answererLeftAt".into(), nn(now.data.get("answererLeftAt")).cloned().unwrap_or_else(|| json!(now_iso(&deps))));
-        }
         let saved = save(&ctx, after, &now, &data, SaveOptions::default()).await?;
-        return call_out(after, &saved, &ctx.visibility).await;
+        return call_shown(&ctx, after, &saved).await;
     }
     if !gate.is_null() {
         let placed = asked.get("placed").cloned().unwrap_or(Value::Null);
         let called = contact_called(&ctx, &deps, after, &now, legs, &gate, &placed).await?;
-        return call_out(after, &called, &ctx.visibility).await;
+        return call_shown(&ctx, after, &called).await;
     }
     let mut next = now.data.clone();
     next.insert("status".into(), json!("in-progress"));
@@ -1559,7 +1672,7 @@ async fn answer(input: Value, ctx: Ctx) -> Result<Value, Error> {
     next.insert("conversationId".into(), json!(conversation));
     let saved = save(&ctx, after, &now, &next, SaveOptions::default()).await?;
     event(&ctx, "phone.call.answered", json!({ "callId": call.id, "answeredBy": me, "contactId": call.data.get("contactId") }), Some(&call.id));
-    call_out(after, &saved, &ctx.visibility).await
+    call_shown(&ctx, after, &saved).await
 }
 
 async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1576,16 +1689,21 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
         on_call(&ctx, &first.data, "press keys for").await?;
         changes.push(CallControl::Digits { digits: digits.to_owned() });
     }
+    let users: Vec<Value> = legs_of(&first.data).into_iter().filter(|leg| nn(leg.get("userId")).is_some() && state_is(leg, "connected")).collect();
+    let line = users.iter().find(|leg| leg.get("userId").and_then(Value::as_str) == user_of(&ctx).as_deref()).or(users.first());
+    let own = line.filter(|_| legs_of(&first.data).iter().any(|leg| leg.get("muted").is_some()));
     if let Some(muted) = input.get("muted").and_then(Value::as_bool)
-        && first.data.get("muted") != Some(&Value::Bool(muted))
+        && own.map_or(first.data.get("muted"), |leg| leg.get("muted")).is_some_and(truthy) != muted
     {
         on_call(&ctx, &first.data, "mute").await?;
-        changes.push(CallControl::Mute { on: muted });
+        not_ringing(&ctx, &first.data).await?;
+        changes.push(CallControl::Mute { on: muted, to: line.map(|leg| text(leg.get("to"))) });
     }
     if let Some(on_hold) = input.get("onHold").and_then(Value::as_bool)
         && first.data.get("onHold") != Some(&Value::Bool(on_hold))
     {
         on_call(&ctx, &first.data, "hold").await?;
+        not_ringing(&ctx, &first.data).await?;
         changes.push(CallControl::Hold { on: on_hold });
     }
     let reference = nn(first.data.get("carrierRef")).map(|r| text(Some(r)));
@@ -1617,8 +1735,14 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut next = call.data.clone();
     for change in &changes {
         match change {
-            CallControl::Mute { on } => {
-                next.insert("muted".into(), json!(on));
+            CallControl::Mute { on, to } => {
+                let mut legs = legs_of(&next);
+                for leg in legs.iter_mut().filter(|leg| to.is_some() && leg.get("to").and_then(Value::as_str) == to.as_deref() && state_is(leg, "connected")) {
+                    leg["muted"] = json!(on);
+                }
+                let anyone = *on || legs.iter().any(|leg| state_is(leg, "connected") && leg.get("muted").is_some_and(truthy));
+                next.insert("muted".into(), json!(anyone));
+                next.insert("legs".into(), Value::Array(legs));
             }
             CallControl::Hold { on } => {
                 next.insert("onHold".into(), json!(on));
@@ -1648,10 +1772,11 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     if same(&Value::Object(next.clone()), &Value::Object(call.data.clone())) {
         ctx.activity.keep();
-        return call_out(after, &call, &ctx.visibility).await;
+        return call_shown(&ctx, after, &call).await;
     }
     let outcome_changed = next.get("outcomeId") != call.data.get("outcomeId");
-    if outcome_changed && !is_null(call.data.get("conversationId")) {
+    let notes_changed = next.get("notes") != call.data.get("notes");
+    if (outcome_changed || notes_changed) && !is_null(call.data.get("conversationId")) {
         let conversation = call_in_conversation(&ctx, &call.id, &next).await?;
         next.insert("conversationId".into(), json!(conversation));
     }
@@ -1664,7 +1789,7 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
             Some(&call.id),
         );
     }
-    call_out(after, &saved, &ctx.visibility).await
+    call_shown(&ctx, after, &saved).await
 }
 
 fn conference_at(call: &Obj, now: &Obj, deps: &Deps) -> Value {
@@ -1675,6 +1800,32 @@ fn conference_at(call: &Obj, now: &Obj, deps: &Deps) -> Value {
     }
 }
 
+fn notice_to_joining(call: &JsonObject) -> Option<String> {
+    let runs = state_of(call, "recording") == "recording" || state_of(call, "transcription") == "pending";
+    let told = call.get("recording").and_then(|r| r.get("noticePlayed")).is_some_and(truthy);
+    let before = !call.contains_key("noticeWords") && !call.contains_key("agentNotice");
+    let words = nn(call.get("noticeWords")).or_else(|| nn(call.get("agentNotice"))).cloned().unwrap_or(json!(before));
+    notice_twiml(Some(&words)).filter(|_| runs && told)
+}
+
+async fn person_leg(ctx: &Ctx, db: &Db, target: &Value) -> Result<Option<JsonObject>, Error> {
+    let place = place_of(&ctx.tenant)?;
+    if let Some(user_id) = target.get("userId") {
+        let user_id = text(Some(user_id));
+        let user = user_in_sub_account(db, &place, &user_id).await?;
+        if !user.ok {
+            return Err(invalid("to", format!("{} cannot take this Sub-account's calls.", user.name)).into());
+        }
+        return Ok(Some(usage(vec![("to", json!(format!("user:{user_id}"))), ("userId", json!(user_id))])));
+    }
+    let Some(number) = target.get("number") else { return Ok(None) };
+    let number = number_at(db, &place, "to", &text(Some(number))).await?;
+    if let Some(risky) = high_risk_off(&number, &settings_of(db, &where_of(&place)).await?) {
+        return Err(invalid("to", format!("{number} is a high-risk destination ({risky}) that is off for this Sub-account.")).into());
+    }
+    Ok(Some(usage(vec![("to", json!(number)), ("userId", Value::Null)])))
+}
+
 async fn transfer(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
     let here_ = here(&ctx)?;
@@ -1682,23 +1833,15 @@ async fn transfer(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = text(input.get("id"));
     let call = visible_call(&ctx, db, &where_, &id, true).await?;
     on_call(&ctx, &call.data, "transfer").await?;
+    not_ringing(&ctx, &call.data).await?;
     let target = input.get("to").cloned().unwrap_or(Value::Null);
-    let mut leg: JsonObject;
     let outside_number = target.get("number").is_some();
-    if let Some(user_id) = target.get("userId") {
-        let user_id = text(Some(user_id));
-        let user = user_in_sub_account(db, &place, &user_id).await?;
-        if !user.ok {
-            return Err(invalid("to", format!("{} cannot take this Sub-account's calls.", user.name)).into());
+    let leg = if let Some(mut leg) = person_leg(&ctx, db, &target).await? {
+        if outside_number {
+            let number = text(leg.get("to"));
+            spread(&mut leg, hold_leg(&ctx, &deps, &call, &number).await?);
         }
-        leg = usage(vec![("to", json!(format!("user:{user_id}"))), ("userId", json!(user_id))]);
-    } else if let Some(number) = target.get("number") {
-        let number = number_at(db, &place, "to", &text(Some(number))).await?;
-        if let Some(risky) = high_risk_off(&number, &settings_of(db, &where_).await?) {
-            return Err(invalid("to", format!("{number} is a high-risk destination ({risky}) that is off for this Sub-account.")).into());
-        }
-        leg = usage(vec![("to", json!(number)), ("userId", Value::Null)]);
-        spread(&mut leg, hold_leg(&ctx, &deps, &call, &number).await?);
+        leg
     } else {
         let ivr = load(db, &where_, "ivr", &text(target.get("ivrId")), LoadOptions::default()).await?;
         let option = text(target.get("option"));
@@ -1709,10 +1852,10 @@ async fn transfer(input: Value, ctx: Ctx) -> Result<Value, Error> {
             .and_then(Value::as_array)
             .is_some_and(|options| options.iter().any(|o| o.get("key").and_then(Value::as_str) == Some(option.as_str())));
         let (Some(ivr), true) = (ivr, live) else { return Err(invalid("to", format!("That phone menu has no live option {option}.")).into()) };
-        leg = usage(vec![("to", json!(format!("ivr:{}:{option}", ivr.id))), ("userId", Value::Null)]);
-    }
+        usage(vec![("to", json!(format!("ivr:{}:{option}", ivr.id))), ("userId", Value::Null)])
+    };
     let leg_to = text(leg.get("to"));
-    let dialled = leg_at_carrier(&ctx, &deps, db, &call, CallLegRequest { to: leg_to.clone(), kind: CallLegKind::Transfer }, if outside_number { Some(leg_to.as_str()) } else { None }).await?;
+    let dialled = leg_at_carrier(&ctx, &deps, db, &call, CallLegRequest { to: leg_to.clone(), kind: CallLegKind::Transfer, call_id: Some(call.id.clone()), notice: notice_to_joining(&call.data), apart: None }, if outside_number { Some(leg_to.as_str()) } else { None }).await?;
     if let Some(reason) = dialled {
         return Err(invalid("to", format!("The carrier could not transfer the call: {reason}")).into());
     }
@@ -1725,11 +1868,70 @@ async fn transfer(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let mut added = leg.clone();
     added.insert("state".into(), json!("ringing"));
     added.insert("kind".into(), json!("transfer"));
+    if input.get("warm").is_some_and(truthy) {
+        added.insert("warm".into(), json!(true));
+    }
+    if let Some(me) = user_of(&ctx).filter(|me| legs_of(&call.data).iter().any(|leg| leg.get("userId").and_then(Value::as_str) == Some(me) && state_is(leg, "connected"))) {
+        added.insert("by".into(), json!(me));
+    }
     legs.push(Value::Object(added));
     data.insert("legs".into(), Value::Array(legs));
     let saved = save(&ctx, after, &now, &data, SaveOptions::default()).await?;
     event(&ctx, "phone.call.transferred", json!({ "callId": call.id, "to": leg_to, "warm": input.get("warm"), "by": user_of(&ctx) }), Some(&call.id));
-    call_out(after, &saved, &ctx.visibility).await
+    call_shown(&ctx, after, &saved).await
+}
+
+const RING_MS: i64 = 45_000;
+
+async fn agent_transfer(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = Deps::of(&ctx).await?;
+    let here_ = here(&ctx)?;
+    let (db, where_) = (here_.db, here_.where_);
+    let id = text(input.get("id"));
+    let call = call_of(db, &where_, &id, true).await?;
+    let d = &call.data;
+    let key = retry_key(&ctx);
+    let own = legs_of(d).into_iter().rfind(|leg| leg.get("ringsUntil").is_some() && marked_by(&call, key.as_deref()));
+    let agent_on = legs_of(d).iter().any(|leg| crate::calls::is_agent_leg(leg) && state_is(leg, "connected"));
+    if own.is_none() {
+        if s(d, "status") != Some("in-progress") || !agent_on || s(d, "aiAgentId") != Some(ctx.tenant.principal.id.as_str()) {
+            return Err(invalid("id", "You are not on this call.").into());
+        }
+        not_ringing(&ctx, d).await?;
+        if on(d, "asking") || nn(d.get("conferenceAt")).is_some() {
+            return Err(invalid("id", "Somebody else is on this call or being called for it, so it can't be transferred now.").into());
+        }
+    }
+    let line = nn(d.get("personRef")).or(nn(d.get("carrierRef")).filter(|_| d.get("roomFirst") != Some(&json!(true)))).map(|line| text(Some(line)));
+    let Some(line) = line.filter(|_| !crate::tools::events::off_softphone(d)) else { return Err(invalid("id", "This call can't be transferred.").into()) };
+    let target = input.get("to").cloned().unwrap_or(Value::Null);
+    let Some(mut leg) = person_leg(&ctx, db, &target).await? else { return Err(invalid("to", "Say who takes the call: a User or a number.").into()) };
+    let until = own.as_ref().map_or(deps.now() + RING_MS, |own| parse_ms(own.get("ringsUntil")) as i64);
+    spread(&mut leg, object(json!({ "state": "ringing", "kind": "transfer", "ringsUntil": iso_ms(until) })));
+    let to = text(leg.get("to"));
+    if target.get("number").is_some() {
+        let item = leg_item(&deps, d, &to);
+        if item == UNPRICED_CALL && d.get("ownCarrier") != Some(&json!(true)) {
+            return Err(invalid("to", format!("Calls to {to} have no price here yet, so they are not placed.")).into());
+        }
+        leg.insert("item".into(), json!(item));
+    }
+    if own.is_none() {
+        mark_ringing(db, &call, &leg).await?;
+    }
+    let request = CallLegRequest { to: to.clone(), kind: CallLegKind::Transfer, call_id: Some(call.id.clone()), notice: notice_to_joining(d), apart: Some(RingApart { until, line }) };
+    if let Some(reason) = leg_at_carrier(&ctx, &deps, db, &call, request, target.get("number").is_some().then_some(to.as_str())).await? {
+        forget_ask(&ctx, &where_, &call.id, Forget::Ring(iso_ms(until)));
+        return Err(invalid("to", format!("The carrier could not call them: {reason}")).into());
+    }
+    let after = here(&ctx)?.db;
+    let mut now = call_of(after, &where_, &id, true).await?;
+    settle_ask(after, &where_, &now.id, key.as_deref()).await?;
+    let data = now.data.clone();
+    now.data.insert("legs".into(), legs_of(&data).into_iter().filter(|leg| parse_ms(leg.get("ringsUntil")) as i64 != until).collect());
+    save(&ctx, after, &now, &data, SaveOptions::default()).await?;
+    event(&ctx, "phone.call.transferred", json!({ "callId": call.id, "to": to, "warm": false, "by": Value::Null }), Some(&call.id));
+    Ok(json!({ "id": call.id }))
 }
 
 async fn add_participant(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1739,6 +1941,7 @@ async fn add_participant(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = text(input.get("id"));
     let call = visible_call(&ctx, db, &where_, &id, true).await?;
     on_call(&ctx, &call.data, "add a person to").await?;
+    not_ringing(&ctx, &call.data).await?;
     let user_id = input.get("userId").and_then(Value::as_str);
     let mut leg: JsonObject;
     if let Some(user_id) = user_id {
@@ -1755,22 +1958,14 @@ async fn add_participant(input: Value, ctx: Ctx) -> Result<Value, Error> {
         return Err(invalid("number", "Say who to add: a number or a User.").into());
     }
     let leg_to = text(leg.get("to"));
-    let dialled = leg_at_carrier(&ctx, &deps, db, &call, CallLegRequest { to: leg_to.clone(), kind: CallLegKind::Participant }, if user_id.is_none() { Some(leg_to.as_str()) } else { None }).await?;
+    let dialled = leg_at_carrier(&ctx, &deps, db, &call, CallLegRequest { to: leg_to.clone(), kind: CallLegKind::Participant, call_id: Some(call.id.clone()), notice: notice_to_joining(&call.data), apart: None }, if user_id.is_none() { Some(leg_to.as_str()) } else { None }).await?;
     if let Some(reason) = dialled {
         return Err(invalid("number", format!("The carrier could not add them: {reason}")).into());
     }
     let after = here(&ctx)?.db;
     let now = visible_call(&ctx, after, &where_, &id, true).await?;
     settle_ask(after, &where_, &now.id, retry_key(&ctx).as_deref()).await?;
-    let recording = if state_of(&now.data, "recording") == "recording" || state_of(&now.data, "transcription") == "pending" {
-        let mut r = object(now.data.get("recording").cloned().unwrap_or(Value::Null));
-        r.insert("noticePlayed".into(), json!(true));
-        Value::Object(r)
-    } else {
-        now.data.get("recording").cloned().unwrap_or(Value::Null)
-    };
     let mut data = now.data.clone();
-    data.insert("recording".into(), recording);
     data.insert("conferenceAt".into(), conference_at(&call, &now, &deps));
     let mut legs = legs_of(&now.data);
     let mut added = leg.clone();
@@ -1780,7 +1975,19 @@ async fn add_participant(input: Value, ctx: Ctx) -> Result<Value, Error> {
     data.insert("legs".into(), Value::Array(legs));
     let saved = save(&ctx, after, &now, &data, SaveOptions::default()).await?;
     event(&ctx, "phone.call.participant-added", json!({ "callId": call.id, "to": leg_to }), Some(&call.id));
-    call_out(after, &saved, &ctx.visibility).await
+    call_shown(&ctx, after, &saved).await
+}
+
+fn state_is(leg: &Value, state: &str) -> bool {
+    leg.get("state").and_then(Value::as_str) == Some(state)
+}
+
+fn without_leaving(call: &JsonObject, now: i64) -> JsonObject {
+    let mut next = call.clone();
+    if let Some(legs) = next.get_mut("legs").and_then(Value::as_array_mut) {
+        legs.retain(|leg| leg.get("leaving").is_none_or(|at| now as f64 - num(Some(at)) > LEAVING_MS));
+    }
+    next
 }
 
 async fn hangup(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1790,26 +1997,51 @@ async fn hangup(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let id = text(input.get("id"));
     let first = visible_call(&ctx, db, &where_, &id, true).await?;
     if ended(&first.data) {
-        return Ok(kept(&ctx, call_out(db, &first, &ctx.visibility).await?));
+        return Ok(kept(&ctx, call_shown(&ctx, db, &first).await?));
     }
     if s(&first.data, "direction") == Some("inbound") && s(&first.data, "status") == Some("ringing") {
         return Err(invalid("id", "This call is still ringing; answer it first, or leave it to ring through to voicemail.").into());
     }
+    let me = user_of(&ctx);
+    let own: Vec<Value> = legs_of(&first.data).into_iter().filter(|leg| me.is_some() && leg.get("userId").and_then(Value::as_str) == me.as_deref()).collect();
+    let mine = own.iter().rfind(|leg| state_is(leg, "connected")).or(own.last()).cloned();
+    if mine.as_ref().is_some_and(|leg| state_is(leg, "ended")) {
+        return Ok(kept(&ctx, call_shown(&ctx, db, &first).await?));
+    }
+    let staying = without_leaving(&first.data, deps.now());
+    let placed_by_me = me.is_some() && s(&first.data, "placedBy").or(s(&first.data, "userId")) == me.as_deref() && (s(&first.data, "status") != Some("in-progress") || only_agent_on(&staying));
+    if !mine.as_ref().is_some_and(|leg| state_is(leg, "connected")) && !placed_by_me && others_on(&staying, None) {
+        require_right(&ctx, &place_of(&ctx.tenant)?, SETTINGS.module, SETTINGS.action, "hanging up a call you are not on").await?;
+    }
+    let mut leaving = mine.filter(|leg| state_is(leg, "connected")).map(|leg| text(leg.get("to"))).filter(|to| others_on(&staying, Some(to)));
     let reference = nn(first.data.get("carrierRef")).map(|r| text(Some(r)));
     if let Some(reference) = &reference {
+        if let Some(to) = &leaving {
+            mark_leaving(db, &first, to, deps.now()).await?;
+        }
         let carrier = deps.carrier.clone();
         let reference = reference.clone();
-        let done: Value = outside_carrier(&ctx, move || async move { to_value(carrier.control(&reference, &CallControl::Hangup).await?) }).await?;
-        if !ok(&done) {
-            return Err(invalid("id", format!("The carrier could not hang up: {}", text(done.get("reason")))).into());
+        let asked = leaving.clone();
+        let done: Value = outside_carrier(&ctx, move || async move {
+            let change = asked.clone().map_or(CallControl::Hangup, |to| CallControl::Leave { to });
+            Ok(json!({ "answer": to_value(carrier.control(&reference, &change).await?)?, "left": asked }))
+        })
+        .await?;
+        if !ok(&done["answer"]) {
+            return Err(invalid("id", format!("The carrier could not hang up: {}", text(done["answer"].get("reason")))).into());
         }
+        leaving = done["left"].as_str().map(str::to_owned);
     }
     let after = here(&ctx)?.db;
     let call = visible_call(&ctx, after, &where_, &id, true).await?;
     if ended(&call.data) && !ended(&first.data) {
-        return Ok(kept(&ctx, call_out(after, &call, &ctx.visibility).await?));
+        return Ok(kept(&ctx, call_shown(&ctx, after, &call).await?));
     }
     let now = now_iso(&deps);
+    if let Some(to) = &leaving {
+        let saved = save(&ctx, after, &call, &left_by(&call.data, to, &now), SaveOptions::default()).await?;
+        return call_shown(&ctx, after, &saved).await;
+    }
     let since_answer = if is_null(call.data.get("answeredAt")) { 0.0 } else { js_max(0.0, js_round((deps.now() as f64 - parse_ms(call.data.get("answeredAt"))) / 1000.0)) };
     let mut ending = call.data.clone();
     spread(&mut ending, end_patch(&call.data, &now, js_max(num(call.data.get("talkedSeconds")), since_answer)));
@@ -1822,11 +2054,25 @@ async fn hangup(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let conversation = call_in_conversation(&ctx, &call.id, &next).await?;
     next.insert("conversationId".into(), json!(conversation));
     let saved = save(&ctx, after, &call, &next, SaveOptions::default()).await?;
-    call_out(after, &saved, &ctx.visibility).await
+    call_shown(&ctx, after, &saved).await
 }
 
 fn recording_ended(call: &JsonObject) -> bool {
     if s(call, "direction") == Some("inbound") && s(call, "status") == Some("forwarded") { !is_null(call.get("endedAt")) } else { ended(call) }
+}
+
+async fn contact_set(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let here_ = here(&ctx)?;
+    let call = call_of(here_.db, &here_.where_, &text(input.get("id")), true).await?;
+    if !is_null(call.data.get("contactId")) && call.data.get("contactId") != input.get("contactId") {
+        return Err(invalid("id", "This call already has its Contact.").into());
+    }
+    let mut next = call.data.clone();
+    put(&mut next, "contactId", input.get("contactId"));
+    let conversation = call_in_conversation(&ctx, &call.id, &next).await?;
+    next.insert("conversationId".into(), json!(conversation));
+    save(&ctx, here_.db, &call, &next, SaveOptions::default()).await?;
+    Ok(json!({ "conversationId": conversation }))
 }
 
 async fn recording_stop(input: Value, ctx: Ctx) -> Result<Value, Error> {
@@ -1838,14 +2084,22 @@ async fn recording_stop(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let recording = state_of(&first.data, "recording") == "recording";
     let transcribing = state_of(&first.data, "transcription") == "pending";
     if (!recording && !transcribing) || recording_ended(&first.data) {
-        return Ok(kept(&ctx, call_out(db, &first, &ctx.visibility).await?));
+        return Ok(kept(&ctx, call_shown(&ctx, db, &first).await?));
     }
     if let Some(reference) = nn(first.data.get("carrierRef")).map(|r| text(Some(r)))
         && (recording || s(&first.data, "callType") != Some("ai"))
     {
         let carrier = deps.carrier.clone();
         let change = CallControl::StopRecording { transcript: first.data.contains_key("liveTranscript").then_some(true) };
-        let done: Value = outside_carrier(&ctx, move || async move { to_value(carrier.control(&reference, &change).await?) }).await?;
+        let contact = nn(first.data.get("contactRef")).map(|r| text(Some(r)));
+        let done: Value = outside_carrier(&ctx, move || async move {
+            let done = to_value(carrier.control(&reference, &change).await?)?;
+            match contact {
+                Some(contact) if ok(&done) => to_value(carrier.control(&contact, &change).await?),
+                _ => Ok(done),
+            }
+        })
+        .await?;
         if !ok(&done) {
             return Err(invalid("id", format!("The carrier could not stop the recording: {}", text(done.get("reason")))).into());
         }
@@ -1853,7 +2107,7 @@ async fn recording_stop(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let after = here(&ctx)?.db;
     let call = visible_call(&ctx, after, &where_, &id, true).await?;
     if recording_ended(&call.data) && !recording_ended(&first.data) {
-        return Ok(kept(&ctx, call_out(after, &call, &ctx.visibility).await?));
+        return Ok(kept(&ctx, call_shown(&ctx, after, &call).await?));
     }
     let talked = num(call.data.get("talkedSeconds"));
     let answered = if is_null(call.data.get("answeredAt")) { None } else { Some(parse_ms(call.data.get("answeredAt"))) };
@@ -1878,27 +2132,34 @@ async fn recording_stop(input: Value, ctx: Ctx) -> Result<Value, Error> {
     }
     let saved = save(&ctx, after, &call, &data, SaveOptions::default()).await?;
     event(&ctx, "phone.call.recording-stopped", json!({ "callId": call.id, "atSecond": at_second }), Some(&call.id));
-    call_out(after, &saved, &ctx.visibility).await
+    call_shown(&ctx, after, &saved).await
+}
+
+async fn imported_recording(ctx: &Ctx, db: &Db, where_: &Where, call_id: &str) -> Result<Option<Value>, Error> {
+    let sql = "SELECT f.id, coalesce((h.call ->> 'durationSeconds')::int, 0) AS seconds FROM conversation_history h
+       JOIN owned_files f ON f.sub_account_id = h.sub_account_id AND f.account_id = h.account_id AND f.owner_kind = 'imported-call' AND f.owner_id = h.id AND f.deleted_at IS NULL
+      WHERE h.sub_account_id = $1 AND h.account_id = $2 AND h.id = $3 AND (h.call ->> 'recordingState' = 'kept' OR $4)";
+    let found = db.query(sql, &[Param::from(where_.sub_account_id.clone()), Param::from(where_.account_id.as_str()), Param::from(call_id), Param::from(is_on(CALL_RECORDINGS))]).await?;
+    let Some(file) = found.first() else { return Ok(None) };
+    let link = ctx.tools().call("records.files.link", json!({ "fileId": file.string("id") })).await?.into_result()?;
+    Ok(Some(json!({ "callId": call_id, "url": link["url"], "expiresAt": link["expiresAt"], "ready": true, "durationSeconds": file.value("seconds"), "startsWithNotice": false, "stoppedAtSecond": null })))
 }
 
 async fn recording_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let deps = Deps::of(&ctx).await?;
     let here_ = here(&ctx)?;
     let (db, where_) = (here_.db, here_.where_);
+    if let Some(imported) = imported_recording(&ctx, db, &where_, &text(input.get("callId"))).await? {
+        return Ok(imported);
+    }
     let call = visible_call(&ctx, db, &where_, &text(input.get("callId")), false).await?;
-    let d = &call.data;
-    let keeps = matches!(state_of(d, "recording"), "recording" | "stopped");
+    let d = &with_audio(db, &where_, &call.data).await?;
+    let keeps = matches!(recording_out(d)["state"].as_str(), Some("recording" | "stopped" | "failed"));
     let voicemail_seconds = nn(d.get("voicemail")).and_then(|v| nn(v.get("seconds"))).cloned().unwrap_or(json!(0));
     let voicemail = s(d, "status") == Some("voicemail") && num(Some(&voicemail_seconds)) > 0.0 && state_of(d, "recording") != "expired";
     let file_id = nn(d.get("recordingFileId")).cloned();
     let unavailable = recording_out(d).get("unavailable").is_some_and(truthy);
     if !unavailable && !voicemail && (!keeps || (file_id.is_none() && num(d.get("talkedSeconds")) == 0.0)) {
-        return Err(not_found().into());
-    }
-    let settings = settings_of(db, &where_).await?;
-    let now = deps.now() as f64;
-    let ended_at = if is_null(d.get("endedAt")) { now } else { parse_ms(d.get("endedAt")) };
-    if now - ended_at > num(settings.get("recordingRetentionDays")) * 86_400_000.0 {
         return Err(not_found().into());
     }
     if unavailable {
@@ -1958,16 +2219,52 @@ async fn transcript_get(input: Value, ctx: Ctx) -> Result<Value, Error> {
         .collect();
     let reason = t.get("reason").cloned().unwrap_or(Value::Null);
     if state == "skipped" {
-        return Ok(json!({ "callId": call.id, "status": "skipped", "reason": reason, "segments": [], "summary": null, "coversUntilSecond": null }));
+        return Ok(json!({ "callId": call.id, "status": "skipped", "reason": reason, "segments": [], "summary": null, "coversUntilSecond": null, "agentLeftAtSecond": null }));
     }
     let ready = state == "ready" || (state == "stopped" && ended(d) && !(on(d, "nativeTranscript") && !by_ai_agent(d)));
+    let agent_left = crate::calls::agent_left_second(d).filter(|left| ready && nn(until.as_ref()).is_none_or(|stopped| num(Some(stopped)) > *left)).map(js_value);
     Ok(json!({
         "callId": call.id,
         "status": if ready { "ready" } else { "pending" },
         "reason": reason,
         "segments": if ready { segments } else { Vec::new() },
         "summary": if ready { d.get("summary").cloned().unwrap_or(Value::Null) } else { Value::Null },
-        "coversUntilSecond": until,
+        "coversUntilSecond": agent_left.clone().or(until),
+        "agentLeftAtSecond": agent_left,
+    }))
+}
+
+async fn agent_join(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let deps = Deps::of(&ctx).await?;
+    let here_ = here(&ctx)?;
+    let (db, where_) = (here_.db, here_.where_);
+    let call = call_of(db, &where_, &text(input.get("id")), true).await?;
+    let mut legs = legs_of(&call.data);
+    let leg = legs.iter_mut().find(|leg| crate::calls::agent_leg(leg) && matches!(leg["state"].as_str(), Some("ringing" | "connected")));
+    let Some(leg) = leg.filter(|_| !ended(&call.data) && s(&call.data, "direction") == Some("inbound") && call.data.get("aiAgentId") == input.get("agentId")) else {
+        return Ok(kept(&ctx, json!({ "id": call.id, "joined": false })));
+    };
+    if !is_null(call.data.get("answeredAt")) {
+        return Ok(kept(&ctx, json!({ "id": call.id, "joined": true })));
+    }
+    leg["state"] = json!("connected");
+    let mut next = call.data.clone();
+    next.insert("status".into(), json!("in-progress"));
+    next.insert("answeredAt".into(), json!(now_iso(&deps)));
+    next.insert("legs".into(), Value::Array(legs));
+    let conversation = call_in_conversation(&ctx, &call.id, &next).await?;
+    next.insert("conversationId".into(), json!(conversation));
+    save(&ctx, db, &call, &next, SaveOptions::default()).await?;
+    Ok(json!({ "id": call.id, "joined": true }))
+}
+
+async fn held(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    let here_ = here(&ctx)?;
+    let call = call_of(here_.db, &here_.where_, &text(input.get("id")), false).await?;
+    Ok(json!({
+        "held": !ended(&call.data) && call.data.get("onHold") == Some(&Value::Bool(true)),
+        "ringing": agents_ring(&call.data, ctx.now()).is_some() || legs_of(&call.data).iter().any(|leg| leg.get("ringsUntil").is_some() && leg.get("at").is_some() && state_is(leg, "connected")),
+        "transfers": !crate::tools::events::off_softphone(&call.data),
     }))
 }
 
@@ -1976,13 +2273,17 @@ async fn transcript_add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let here_ = here(&ctx)?;
     let (db, where_) = (here_.db, here_.where_);
     let call = call_of(db, &where_, &text(input.get("id")), true).await?;
-    let keeping = state_of(&call.data, "recording") == "recording" || state_of(&call.data, "transcription") == "pending";
-    if !keeping || ended(&call.data) {
+    let over = !is_null(call.data.get("endedAt"));
+    let keeping = state_of(&call.data, "recording") == "recording"
+        || state_of(&call.data, "transcription") == "pending"
+        || (over && state_of(&call.data, "transcription") == "ready" && is_null(call.data.get("recordingStoppedAt")));
+    if !keeping || on(&call.data, "voicemailWords") || (ended(&call.data) && !over) {
         return Ok(kept(&ctx, json!({ "id": call.id, "kept": 0 })));
     }
     let now = deps.now() as f64;
     let answered = if is_null(call.data.get("answeredAt")) { now } else { parse_ms(call.data.get("answeredAt")) };
-    let at_second = js_value(js_max(0.0, js_round((now - answered) / 1000.0)));
+    let until = if over { parse_ms(call.data.get("endedAt")) } else { now };
+    let at_second = js_value(js_max(0.0, js_round((until - answered) / 1000.0)));
     let had: Vec<Value> = call.data.get("segments").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut segments = had.clone();
     for segment in input.get("segments").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -1998,6 +2299,11 @@ async fn transcript_add(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let added = segments.len() - had.len();
     let mut data = call.data.clone();
     data.insert("segments".into(), Value::Array(segments));
+    if over {
+        for (key, value) in transcript_at_end(&data) {
+            data.insert(key, value);
+        }
+    }
     save(&ctx, db, &call, &data, SaveOptions::default()).await?;
     Ok(json!({ "id": call.id, "kept": added }))
 }
@@ -2102,7 +2408,7 @@ async fn log(input: Value, ctx: Ctx) -> Result<Value, Error> {
             save(&ctx, db, &made, &data, SaveOptions::default()).await?
         }
     };
-    call_out(db, &shown_call, &ctx.visibility).await
+    call_shown(&ctx, db, &shown_call).await
 }
 
 fn outcome_out(o: &Obj) -> Value {
@@ -2242,7 +2548,7 @@ async fn blocks_next(input: Value, ctx: Ctx) -> Result<Value, Error> {
             return Ok(json!({ "callId": call.id, "outcome": "ended" }));
         }
         let now = iso_ms(ctx.now());
-        let talked = js_max(num(call.data.get("talkedSeconds")), covered_seconds(&call.data, None) as f64);
+        let talked = js_max(num(call.data.get("talkedSeconds")), (covered - parse_ms(call.data.get("answeredAt"))) / 1000.0);
         let mut done = call.data.clone();
         spread(&mut done, end_patch(&call.data, &now, talked));
         done.insert("statusDetail".into(), json!(detail));
@@ -2294,7 +2600,7 @@ async fn blocks_next(input: Value, ctx: Ctx) -> Result<Value, Error> {
         event(
             &ctx,
             "phone.call.wallet-low",
-            json!({ "callId": call.id, "contactId": call.data.get("contactId"), "endsAt": ends_at, "reason": wallet_block(&reason) }),
+            json!({ "callId": call.id, "contactId": call.data.get("contactId"), "endsAt": ends_at, "reason": wallet_stop(&reason) }),
             Some(&call.id),
         );
     }
@@ -2311,11 +2617,14 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.list",
             title: "List calls",
-            description: "The Sub-account's calls, newest first, as the softphone's call log shows them: optionally only those ringing for you now (ringing), one Contact's, or one direction. Only calls whose Contact you see, as everywhere else. At most 100 a page.",
+            description: "The Sub-account's calls, newest first, as the softphone's call log shows them: optionally one call (id), only those ringing for you now (ringing), one Contact's, one direction, or those that started in a time span (from, to). Only calls whose Contact you see, as everywhere else, and those that ring you or you answered: of a Contact you don't see, such a call gives the name alone (contactName). At most 100 a page.",
             input: z::object([
+                ("id", schemas::id().optional()),
                 ("ringing", z::query_boolean().optional()),
                 ("contactId", schemas::id().optional()),
                 ("direction", z::enumeration(&["inbound", "outbound"]).optional()),
+                ("from", schemas::instant().optional()),
+                ("to", schemas::instant().optional()),
                 ("cursor", z::string().optional()),
                 ("limit", z::coerce_number().int().min(1).max(100).optional()),
             ]),
@@ -2331,19 +2640,24 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.notification.describe",
             title: "Describe a call for a Notification's email",
-            description: "For the Notifications mailer only: a call a Notification is about, as the User it goes to may see it now (their Role's sight of calls here, as calls.list shows them): who called (the Contact's name, else their number, which a Role that hides phone numbers never shows), the number they called with its name, and when, in the time zone and clock given; and the page that opens it. A call they do not see is answered as not seen, with its title alone.",
+            description: "For the Notifications mailer only: a call a Notification is about, as the User it goes to may see it now (their Role's sight of calls here, as calls.list shows them): who called (the Contact's name, else their number, which a Role that hides phone numbers never shows), the number they called with its name, and when, in the time zone and clock given; and the page that opens it. With what, a missed call or a voicemail is laid out in full, with the caller's picture, the length and the words left. A call they do not see is answered as not seen, with its title alone.",
             input: z::object([
                 ("userId", schemas::id()),
                 ("id", schemas::id()),
                 ("title", z::string().max(500)),
                 ("timeZone", z::string().min(1).max(100)),
                 ("clock", z::enumeration(&["12h", "24h"])),
+                ("what", z::enumeration(&["missed", "voicemail"]).optional()),
+                ("language", z::string().max(20).optional()),
             ]),
             output: z::object([
                 ("seen", z::boolean()),
                 ("title", z::string()),
                 ("rows", z::array(z::object([("label", z::string()), ("value", z::string())]))),
                 ("page", z::string().nullable()),
+                ("lead", z::string().optional()),
+                ("blocks", z::array(z::unknown()).optional()),
+                ("action", z::string().optional()),
             ]),
             scope: ToolScope::SubAccount,
             tables: vec![],
@@ -2383,6 +2697,7 @@ pub fn tools() -> Vec<Tool> {
             input: z::object([
                 ("contactId", schemas::id().optional()),
                 ("to", z::string().optional()),
+                ("fromChatId", schemas::id().optional().describe("The website chat it is placed from: once the Contact is reached, that chat counts as answered.")),
                 ("channelAccountId", schemas::id().optional()),
                 ("channel", z::enumeration(&["call", "whatsapp"]).default("call")),
                 ("purpose", schemas::purpose().optional()),
@@ -2403,6 +2718,7 @@ pub fn tools() -> Vec<Tool> {
                     )
                     .optional(),
                 ),
+                ("aiAgent", z::internal_field(z::object([("id", schemas::id()), ("name", z::string().max(200))]), &ROOM_PLACERS).optional()),
             ]),
             output: schemas::call(),
             scope: ToolScope::SubAccount,
@@ -2416,7 +2732,7 @@ pub fn tools() -> Vec<Tool> {
                 when: Some(Arc::new(|input: &Value| !dials_emergency(input.get("to").and_then(Value::as_str)))),
             }],
             consent: true,
-            includes: vec!["consent.check", SEND_LIMIT_CHECK, ADDRESSES, HOLDERS, SENDERS],
+            includes: vec!["consent.check", SEND_LIMIT_CHECK, ADDRESSES, HOLDERS, SENDERS, "contacts.get"],
             spends: Some(Spends { estimate: Arc::new(start_estimate), reserve: None, when_refused: None, named: None }),
             examples: vec![json!({ "to": "+12025550143" }), json!({ "contactId": EXAMPLE_ID }), json!({ "to": "+12025550143", "purpose": "informational:appointment" })],
             handler: handler(start),
@@ -2435,6 +2751,7 @@ pub fn tools() -> Vec<Tool> {
             principals: vec![PrincipalKind::System],
             platform_calls: vec!["consent.check", SEND_LIMIT_CHECK, ADDRESSES],
             on_events: vec![NATIVE_DIAL],
+            when_paused: Some(WhenPaused::Drop),
             examples: vec![json!({ "eventId": EXAMPLE_ID, "type": NATIVE_DIAL, "recordKind": CALL, "recordId": EXAMPLE_ID })],
             handler: handler(dial_committed),
             ..Tool::default()
@@ -2456,7 +2773,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.hangup",
             title: "Hang up a call",
-            description: "Ends a live call from the softphone, as the other side hanging up does: the carrier hangs up, and the call is kept ended with its length, charge, recording and transcript, and shows in the Contact's conversation. A call that has ended already stays as it is.",
+            description: "Hangs up your side of a live call. While someone else besides the Contact is still on it, such as a colleague you transferred it to, only you leave and they stay connected; otherwise the call ends, and is kept with its length, charge, recording and transcript, and shows in the Contact's conversation. A call that has ended, or that you have left, stays as it is. Only a Role that manages phone settings hangs up a call others are on without being on it, which ends it for everyone; whoever placed a call can also end it until it is answered, or while only its AI agent is on it.",
             input: id_only(),
             output: schemas::call(),
             scope: ToolScope::SubAccount,
@@ -2484,6 +2801,7 @@ pub fn tools() -> Vec<Tool> {
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
             permission: SEND,
+            includes: vec![CALLS_ADD],
             examples: vec![json!({ "id": EXAMPLE_ID, "notes": "Wants a quote" }), json!({ "id": EXAMPLE_ID, "outcomeId": null })],
             handler: handler(update),
             ..Tool::default()
@@ -2491,7 +2809,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.transfer",
             title: "Transfer a call",
-            description: "Sends a live call to another User, an outside number or a phone menu option, at once or after speaking to them first (warm). A transfer nobody answers comes back to you. Only someone on the call, or a Role that manages phone settings, transfers it; an outside number also needs the right to make calls.",
+            description: "Sends a live call to another User, an outside number or a phone menu option, at once or after speaking to them first (warm: you stay on the call with them until you hang up). A transfer nobody answers comes back to you. Only someone on the call, or a Role that manages phone settings, transfers it; an outside number also needs the right to make calls.",
             input: z::object([
                 ("id", schemas::id()),
                 (
@@ -2525,7 +2843,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.add-participant",
             title: "Add a third person to a call",
-            description: "Adds an outside number or another User to a live call; all hear each other. The recording notice plays again when they join, and the Wallet is charged for the added leg. Only someone on the call, or a Role that manages phone settings, adds to it; an outside number also needs the right to make calls.",
+            description: "Adds an outside number or another User to a live call; all hear each other. If the call has a recording notice, they hear it as they join, and the Wallet is charged for the added leg. Only someone on the call, or a Role that manages phone settings, adds to it; an outside number also needs the right to make calls.",
             input: z::object([("id", schemas::id()), ("number", z::string().optional()), ("userId", schemas::id().optional())]),
             output: schemas::call(),
             scope: ToolScope::SubAccount,
@@ -2546,6 +2864,24 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         phone_tool(Tool {
+            name: "calls.contact.set",
+            title: "Say whose call it is",
+            description: "For an AI agent's call only (live-ai-agents.voice.turn, and live-ai-agents.turns.run once it is over): a call from someone nobody was on file for gets its Contact, once they have said who they are, and shows in that Contact's conversation.",
+            input: z::object([("id", schemas::id()), ("contactId", schemas::id())]),
+            output: z::object([("conversationId", schemas::id().nullable())]),
+            scope: ToolScope::SubAccount,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("Whose call it was stays as they said on it."),
+            principals: vec![PrincipalKind::LiveAiAgent],
+            permission: Permission { module: "phone", action: RoleAction::Edit },
+            nested_in: Some(vec!["live-ai-agents.voice.turn", "live-ai-agents.turns.run"]),
+            includes: vec![CALLS_ADD],
+            examples: vec![json!({ "id": EXAMPLE_ID, "contactId": EXAMPLE_ID })],
+            handler: handler(contact_set),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
             name: "calls.recording.stop",
             title: "Stop recording a call",
             description: "Stops recording and transcription for the rest of the call, as anyone on it may ask. The saved recording and transcript end there.",
@@ -2562,7 +2898,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.recording.get",
             title: "Play a call's recording",
-            description: "A short-lived link to a call's recording, which starts with the recording notice, or to a voicemail's; ready is false until the carrier has sent the audio. It follows the Contact's visibility and the Sub-account's retention period.",
+            description: "A short-lived link to a call's recording, or to a voicemail's; ready is false until the carrier has sent the audio. It follows the Contact's visibility and the Sub-account's retention period.",
             input: z::object([("callId", schemas::id())]),
             output: schemas::recording_out(),
             scope: ToolScope::SubAccount,
@@ -2577,7 +2913,7 @@ pub fn tools() -> Vec<Tool> {
         phone_tool(Tool {
             name: "calls.transcript.get",
             title: "Read a call's transcript",
-            description: "A recorded call's or voicemail's transcript with speakers and a short summary. It stops where recording was stopped, and follows the Contact's visibility.",
+            description: "A recorded call's or voicemail's transcript with speakers and a short summary. It stops where recording was stopped, or where the AI agent that wrote it left a call others stayed on (agentLeftAtSecond), and follows the Contact's visibility.",
             input: z::object([("callId", schemas::id())]),
             output: schemas::transcript_out(),
             scope: ToolScope::SubAccount,
@@ -2589,9 +2925,61 @@ pub fn tools() -> Vec<Tool> {
             ..Tool::default()
         }),
         phone_tool(Tool {
+            name: "calls.agent.join",
+            title: "Say an AI agent is on a call",
+            description: "For an AI agent's call in its voice room only (live-ai-agents.voice.turn): the agent has come to a call in, which counts as answered from now. joined is false when the call has ended or gone on to somebody else.",
+            input: z::object([("id", schemas::id()), ("agentId", schemas::id())]),
+            output: z::object([("id", schemas::id()), ("joined", z::boolean())]),
+            scope: ToolScope::SubAccount,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("A call that was answered cannot be made unanswered."),
+            principals: vec![PrincipalKind::LiveAiAgent],
+            permission: Permission { module: "phone", action: RoleAction::Edit },
+            examples: vec![json!({ "id": EXAMPLE_ID, "agentId": EXAMPLE_ID })],
+            includes: vec![CALLS_ADD],
+            handler: handler(agent_join),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
+            name: "calls.agent.transfer",
+            title: "Transfer an AI agent's call to a person",
+            description: "For an AI agent's call in its voice room only (live-ai-agents.voice.turn): rings the User or number the agent is set up to transfer to, while the caller stays with the agent. Whoever answers has the call and the agent is off it; when nobody does, the agent carries on. An outside number is charged as in calls.transfer.",
+            input: z::object([("id", schemas::id()), ("to", z::union(vec![z::object([("userId", schemas::id())]), z::object([("number", z::string())])]))]),
+            output: z::object([("id", schemas::id())]),
+            scope: ToolScope::SubAccount,
+            tables: vec!["phone.objects"],
+            action_class: ActionClass::Irreversible,
+            undo: UndoRule::none("A phone that rang cannot be made not to have."),
+            principals: vec![PrincipalKind::LiveAiAgent],
+            nested_in: Some(vec!["live-ai-agents.voice.turn"]),
+            permission: Permission { module: "phone", action: RoleAction::Edit },
+            consent: true,
+            includes: vec!["consent.check", HOLDERS],
+            spends: Some(Spends { estimate: Arc::new(transfer_estimate), reserve: None, when_refused: None, named: None }),
+            examples: vec![json!({ "id": EXAMPLE_ID, "to": { "number": "+12025550188" } })],
+            handler: handler(agent_transfer),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
+            name: "calls.held",
+            title: "Read whether a call is on hold",
+            description: "For an AI agent's voice room only (live-ai-agents.rooms.receive, live-ai-agents.voice.turn): whether the call is on hold now, whether somebody is being rung to take it from the agent, and whether its carrier can hand it over at all, and nothing else of it.",
+            input: z::object([("id", schemas::id())]),
+            output: z::object([("held", z::boolean()), ("ringing", z::boolean()), ("transfers", z::boolean())]),
+            scope: ToolScope::SubAccount,
+            tables: vec![],
+            action_class: ActionClass::Read,
+            principals: vec![PrincipalKind::Provider, PrincipalKind::LiveAiAgent],
+            permission: Permission { module: "phone", action: RoleAction::View },
+            examples: vec![json!({ "id": EXAMPLE_ID })],
+            handler: handler(held),
+            ..Tool::default()
+        }),
+        phone_tool(Tool {
             name: "calls.transcript.add",
             title: "Add to a call's transcript",
-            description: "For an AI agent's call in its voice room only (live-ai-agents.voice.turn): what the caller and the agent said, kept in the call's transcript while the call is recorded or transcribed, as the carrier's own speech reports are. Once recording is stopped, or the call is over, nothing more is kept.",
+            description: "For an AI agent's call in its voice room only (live-ai-agents.voice.turn): what the caller and the agent said, kept in the call's transcript while the call is recorded or transcribed, as the carrier's own speech reports are. Last words that arrive just after the call ends are kept too; once recording is stopped, nothing more is.",
             input: z::object([
                 ("id", schemas::id()),
                 ("segments", z::array(z::object([("speaker", z::enumeration(&["contact", "other"])), ("text", z::string().max(10_000))])).min(1).max(20)),
@@ -2660,6 +3048,7 @@ pub fn tools() -> Vec<Tool> {
             scope: ToolScope::SubAccount,
             tables: vec!["phone.objects"],
             action_class: ActionClass::Reversible,
+            takes_away: TakesAway::Yes,
             permission: SETTINGS,
             copy: configuration(),
             examples: vec![json!({ "id": EXAMPLE_ID })],

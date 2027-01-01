@@ -19,7 +19,7 @@ export function validateHomeSearch(search: Record<string, unknown>): DashboardSt
   };
 }
 
-export const CLIENT_SORTS = ['name', 'createdAt', 'lastStaffSignInAt', 'billingState', 'nextChargeAt'] as const;
+export const CLIENT_SORTS = ['needsAttention', 'name', 'createdAt', 'lastStaffSignInAt', 'billingState', 'nextChargeAt'] as const;
 export const CLIENT_BILLING_STATES = ['past-due', 'awaiting-payment', 'paused', 'cancelling', 'trialing', 'active', 'none'] as const;
 export const CLIENT_PAGE_SIZES = [20, 50, 100] as const;
 
@@ -55,7 +55,7 @@ export function validateClientsSearch(search: Record<string, unknown>): ClientsS
   };
 }
 
-export const CLIENT_TABS = ['details', 'features', 'plan', 'rebilling', 'handover'] as const;
+export const CLIENT_TABS = ['details', 'features', 'plan', 'rebilling', 'team', 'handover'] as const;
 export type ClientTab = (typeof CLIENT_TABS)[number];
 
 export interface ClientSearch {
@@ -82,6 +82,7 @@ export function validateSnapshotsSearch(search: Record<string, unknown>): Snapsh
 
 export interface WalletSearch {
   topUp?: boolean;
+  caps?: boolean;
   clientWallet?: boolean;
   back?: string;
 }
@@ -91,13 +92,14 @@ export function validateWalletSearch(search: Record<string, unknown>): WalletSea
   return {
     ...(search['clientWallet'] === true || search['clientWallet'] === 'true' ? { clientWallet: true } : {}),
     ...(search['topUp'] === true || search['topUp'] === 'true' || search['topUp'] === 1 || search['topUp'] === '1' ? { topUp: true } : {}),
+    ...(search['caps'] === true || search['caps'] === 'true' ? { caps: true } : {}),
     ...(back === undefined ? {} : { back }),
   };
 }
 
 export function appPath(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 2000 || !value.startsWith('/') || value.startsWith('//')) return undefined;
-  // eslint-disable-next-line no-control-regex -- a control character is what this refuses
+  // eslint-disable-next-line no-control-regex
   if (/[\\\u0000-\u001f\u007f]/.test(value)) return undefined;
   try {
     const base = 'https://app.invalid';

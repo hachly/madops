@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addDays, firstDateOf } from '@mados/shared/local-time';
+import { today } from '../i18n/format.ts';
+
 export interface Settings {
   mode: 'disabled' | 'cloud' | 'both' | 'local';
   siteUrl: string;
@@ -174,11 +177,7 @@ export interface Data {
 }
 
 export const pct = (bps: number) => (bps / 100).toString() + '%';
-export const today = () => new Date().toISOString().slice(0, 10);
-export function previousMonthEnd() {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 10);
-}
+export const previousMonthEnd = (): string => addDays(firstDateOf(today('UTC'), 'month'), -1);
 
 export function shareUrl(settings: Pick<Settings, 'siteUrl'>, code: string, recruit = false, destination?: string, slug?: string) {
   try {
@@ -219,16 +218,6 @@ export function trafficTotals(visits: Pick<Visit, 'campaignId' | 'kind' | 'count
     byCampaign.set(campaignId, campaign);
   }
   return { total, byCampaign };
-}
-
-export function eligibleRevenue(entries: Pick<Entry, 'customerId' | 'eventKey' | 'invoiceId' | 'occurredAt' | 'revenue'>[]) {
-  const seen = new Set<string>();
-  return entries.reduce((sum, entry) => {
-    const key = entry.eventKey ? [entry.customerId, entry.eventKey].join('/') : [entry.customerId, entry.invoiceId, entry.occurredAt, entry.revenue].join('/');
-    if (seen.has(key)) return sum;
-    seen.add(key);
-    return sum + entry.revenue;
-  }, 0);
 }
 
 export const sum = <T>(rows: T[], amount: (r: T) => number) => rows.reduce((total, row) => total + (amount(row) || 0), 0);
@@ -284,7 +273,6 @@ export function partnerLinks(
 
 type ReviewFields = Pick<Entry, 'held' | 'rejected' | 'payoutId'>;
 
-// Refunds of settled sales arrive as separate eligible negative entries.
 export function commissionState(entry: ReviewFields) {
   if (entry.payoutId) return 'settled';
   if (entry.rejected) return 'rejected';

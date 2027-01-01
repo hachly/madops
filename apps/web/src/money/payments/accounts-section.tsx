@@ -8,10 +8,10 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import { ToolCallError } from '../../api/tools.ts';
+import { ToolCallError, errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { ReadOnlyNotice, SectionHeader, asToolError, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
+import { ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { SettingsList, SettingsSection } from '../../settings/section.tsx';
 import { CountryPicker, useCountryName } from '../../shared/country-picker.tsx';
@@ -30,6 +30,7 @@ export function PaymentAccountsSection() {
   const { refuse } = useSettingsAccess();
   const [connecting, setConnecting] = useState<string | null>(null);
   const [continuing, setContinuing] = useState<string | null>(null);
+  const [checking, setChecking] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<Listed | null>(null);
   const [showGone, setShowGone] = useState(false);
   const list = useToolQuery('payments.accounts.list', {});
@@ -56,6 +57,17 @@ export function PaymentAccountsSection() {
       const message = caught instanceof ToolCallError ? caught.message : t('money.accounts.continueFailed');
       if (caught instanceof ToolCallError && caught.code === 'forbidden') refuse(message);
       toast({ message, tone: 'danger' });
+    }
+  };
+  const checkAgain = async (account: Listed) => {
+    setChecking(account.id);
+    try {
+      await api.call('payments.accounts.list', { check: account.id });
+      api.cache.invalidate('payments.accounts.list');
+    } catch (caught) {
+      toast({ message: errorOf(caught).message, tone: 'danger' });
+    } finally {
+      setChecking(null);
     }
   };
   const readyTwin = (a: Listed, all: readonly Listed[]) => (a.status === 'onboarding' ? (all.find((o) => o.id !== a.id && o.provider === a.provider && o.status === 'ready') ?? null) : null);
@@ -97,6 +109,8 @@ export function PaymentAccountsSection() {
                   twinName={twin ? nameOf(twin) : null}
                   continuing={continuing === a.id}
                   onContinue={() => void continueSetup(a)}
+                  checking={checking === a.id}
+                  onCheck={() => void checkAgain(a)}
                   onMakeDefault={() => makeDefault(a)}
                   onDisconnect={() => setDisconnecting(a)}
                 />
@@ -136,7 +150,7 @@ export function PaymentAccountsSection() {
               key={p.id}
               provider={p}
               country={providers.data?.country ? countryName(providers.data.country) : ''}
-              connected={(list.data?.accounts ?? []).filter((a) => a.provider === p.id && a.status !== 'disconnected').length}
+              connected={(list.data?.accounts ?? []).filter((a) => a.provider === p.id && a.status === 'ready').length}
               onConnect={() => setConnecting(p.id)}
             />
           ))}
@@ -169,7 +183,7 @@ function standing(a: Listed, provider: string, twinName: string | null, t: Retur
   return { words: t('money.accounts.state.onboarding', { provider }), icon: CircleAlert, tone: 'text-warning' };
 }
 
-function AccountRow({ account: a, name, showId, provider, twinName, continuing, onContinue, onMakeDefault, onDisconnect }: {
+function AccountRow({ account: a, name, showId, provider, twinName, continuing, onContinue, checking, onCheck, onMakeDefault, onDisconnect }: {
   account: Listed;
   name: string;
   showId: boolean;
@@ -177,6 +191,8 @@ function AccountRow({ account: a, name, showId, provider, twinName, continuing, 
   twinName: string | null;
   continuing: boolean;
   onContinue: () => void;
+  checking: boolean;
+  onCheck: () => void;
   onMakeDefault: () => void;
   onDisconnect: () => void;
 }) {
@@ -224,6 +240,11 @@ function AccountRow({ account: a, name, showId, provider, twinName, continuing, 
       </div>
       {gone ? null : (
         <div className="ms-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {a.status === 'onboarding' && a.provider !== 'stripe-relay' ? (
+            <Button size="sm" disabled={checking} onClick={onCheck} data-testid="check-payment-account">
+              {t('money.accounts.checkAgain')}
+            </Button>
+          ) : null}
           {a.status === 'onboarding' && twinName !== null ? (
             <>
               <Button size="sm" variant="danger" onClick={onDisconnect} data-testid="payment-account-remove">
@@ -284,7 +305,7 @@ function ProviderRow({ provider, country, connected, onConnect }: { provider: Pr
   const outside = provider.servesCountry === false;
   const about = outside
     ? t('money.accounts.notInCountry', { provider: provider.title, country })
-    : t(`money.accounts.about.${provider.id}` as MessageKey) || t('money.accounts.aboutAny', { methods: provider.methods.map((m) => t(`money.method.${m}` as MessageKey) || m).join(', ') });
+    : t('money.accounts.aboutAny', { methods: provider.methods.map((m) => t(`money.method.${m}` as MessageKey) || m).join(', ') });
   return (
     <li className="flex flex-wrap items-center gap-3 border-b border-border py-3 last:border-b-0" data-testid={`payment-provider-${provider.id}`}>
       <span className="flex size-avatar-40 shrink-0 items-center justify-center rounded-md border border-border bg-surface-subtle text-text-secondary" aria-hidden>
@@ -359,6 +380,7 @@ function ConnectDialog({ open, initial, providers, homeCountry, accountScope, on
   const outsideIn = country !== '' ? (chosenProvider?.countries && !chosenProvider.countries.includes(country) ? country : null) : chosenProvider?.servesCountry === false ? homeCountry : null;
   const close = () => {
     setError(null);
+    setBusy(false);
     onClose();
   };
   const connect = async () => {
@@ -367,11 +389,10 @@ function ConnectDialog({ open, initial, providers, homeCountry, accountScope, on
     try {
       const { data } = await api.change('payments.accounts.connect', { provider: chosen, ...(country ? { country } : {}) });
       api.cache.invalidate(...PAYMENT_READS);
-      close();
-      setBusy(false);
+      window.addEventListener('pagehide', close, { once: true });
       window.location.assign(withBack(data.onboardingUrl));
     } catch (caught) {
-      const refused = asToolError(caught);
+      const refused = errorOf(caught);
       if (refused.code === 'forbidden') refuse(refused.message);
       setError(refused);
       setBusy(false);

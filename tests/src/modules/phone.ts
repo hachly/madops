@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { AREA_CODES, CALL_FALLBACK_ANSWER, CARRIER_SEAM, relayCarrier, type Carrier } from '@mados/phone';
+import { AREA_CODES, CALL_FALLBACK_ANSWER, CARRIER_SEAM, type Carrier } from '@mados/phone';
 import { bridgeMethods, bridged } from '../rust-server.ts';
+import { relays } from '../relay-link.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule, type ObjectMaker } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
@@ -16,7 +17,7 @@ export default defineHarnessModule({
   name: 'phone',
   after: ['contacts'],
   compose({ pools, sideDb, fakes, now, options, rust }) {
-    const relayed = options.relay?.phone === true;
+    const relayed = relays(options.relay, 'phone');
     const softphone = options.relay?.softphone === true;
     const keyOf = (account: string) => ({ id: `SK${account.slice(2)}`, secret: `softphone-secret-${account}` });
     const expires = () => new Date(now() + 3_600_000).toISOString();
@@ -43,12 +44,16 @@ export default defineHarnessModule({
         return Promise.resolve({ token: `softphone:${account}:${userId}:${key.id}:signed-at-the-relay`, identity: userId, expiresAt: expires() });
       },
     });
+    const ofTwilio = (body: string) => {
+      const event = JSON.parse(body) as { provider?: string };
+      return JSON.stringify(event.provider === fakes.carrierProvider.provider ? { ...event, provider: 'twilio' } : event);
+    };
     if (relayed) {
       fakes.relay.serve(CARRIER_SEAM, softphone ? atTheRelay(fakes.carrierProvider) : fakes.carrierProvider);
-      fakes.relay.events(fakes.carrierProvider.provider, { fallback: CALL_FALLBACK_ANSWER, live: (request) => !/\\?"event\\?":\\?"(drop-delivered|drop-failed|recording|completed)\\?"/.test(request.body) && /\\?"carrierCallId\\?"/.test(request.body) });
+      fakes.relay.events(fakes.carrierProvider.provider, { body: ofTwilio, fallback: CALL_FALLBACK_ANSWER, live: (request) => !/\\?"event\\?":\\?"(drop-delivered|drop-failed|recording|completed)\\?"/.test(request.body) && /\\?"carrierCallId\\?"/.test(request.body) });
     }
     const supplied = options.providers?.phone?.({ pools, sideDb, fakes });
-    const carrier = supplied?.carrier ?? (relayed ? relayCarrier(fakes.relay.connector, { provider: fakes.carrierProvider.provider, optional: ['joinCampaign', 'useCases', 'withdraw', 'senderName', ...(softphone ? (['softphoneToken'] as const) : [])] }) : softphone ? withSoftphone(fakes.carrierProvider) : fakes.carrierProvider);
+    const carrier = supplied?.carrier ?? (!relayed && softphone ? withSoftphone(fakes.carrierProvider) : fakes.carrierProvider);
     const settle = () => fakes.voice.endsReported();
     const reach = carrier as unknown as Record<string, unknown>;
     const optional = ['joinCampaign', 'useCases', 'withdraw', 'softphoneToken', 'callCountries', 'senderName'];
@@ -57,7 +62,6 @@ export default defineHarnessModule({
       if (!bound) {
         const server = rust.server();
         const each = server.each.bind(server);
-        // The voice fake detects its own callbacks through AsyncLocalStorage, which an HTTP round trip loses.
         server.each = async (name, input) => {
           const result = await each(name, input);
           if (name === 'settle') await settle();

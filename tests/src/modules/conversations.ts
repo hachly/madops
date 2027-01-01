@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { channelNetwork, channelSeam, channelSendEither, channelSendHandles, relayChannelProvider, type ChannelProvider } from '@mados/conversations';
-import { relaySendProvider, sendSeam, servedSendProvider, type SendProvider } from '@mados/engine';
-import { FILES_SEAM, relaySignIn, stageReleasable } from '@mados/relay';
+import { channelNetwork, channelSeam, channelSendHandles, type ChannelProvider } from '@mados/conversations';
+import { sendSeam, servedSendProvider, type SendProvider } from '@mados/engine';
 import type { FakeProviders } from '../fakes.ts';
-import { TEXTS_PATH, TEXT_STATUS_PATH } from '@mados/twilio';
 import type pg from 'pg';
-import { seededSenders } from '../seed.ts';
+import { relays } from '../relay-link.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
 import { moduleTools } from '../rust-tools.ts';
@@ -62,15 +60,15 @@ function stoppedMessage(context: ObjectMakerContext, migrator: pg.Pool, accountI
   return run;
 }
 
-async function comment({ call, fakes }: ObjectMakerContext): Promise<string> {
+async function received({ call, fakes }: ObjectMakerContext, kind: 'comment' | 'message'): Promise<string> {
   const n = ++made;
   const name = `Page ${n}`;
   const code = fakes.facebook.signIn({ name });
   const out = await call('channel-accounts.connect', { channel: 'facebook', name, credentials: { code } });
   const account = idOf((out['connected'] as Record<string, unknown>[] | undefined)?.[0] ?? {});
   const body = `Nice post ${n}`;
-  const sent = await fakes.facebook.receive({ account: name, from: `fan-${n}`, name: `Fan ${n}`, body, kind: 'comment', postId: `post-${n}` });
-  if (sent.status < 200 || sent.status >= 300) throw new Error(`the comment's webhook was refused (status ${sent.status})`);
+  const sent = await fakes.facebook.receive({ account: name, from: `fan-${n}`, name: `Fan ${n}`, body, ...(kind === 'comment' ? { kind, postId: `post-${n}` } : {}) });
+  if (sent.status < 200 || sent.status >= 300) throw new Error(`the ${kind}'s webhook was refused (status ${sent.status})`);
   const list = await call('conversations.list', { filter: { channelAccountId: account } });
   const seen: unknown[] = [];
   for (const conversation of (list['conversations'] as Record<string, unknown>[] | undefined) ?? []) {
@@ -79,30 +77,26 @@ async function comment({ call, fakes }: ObjectMakerContext): Promise<string> {
     const found = ((page['messages'] as Record<string, unknown>[] | undefined) ?? []).find((m) => m['body'] === body);
     if (found) return idOf(found);
   }
-  throw new Error(`the comment did not reach the inbox: webhook ${sent.status}, list ${JSON.stringify(list).slice(0, 800)}, messages ${JSON.stringify(seen).slice(0, 800)}`);
+  throw new Error(`the ${kind} did not reach the inbox: webhook ${sent.status}, list ${JSON.stringify(list).slice(0, 800)}, messages ${JSON.stringify(seen).slice(0, 800)}`);
+}
+
+async function receivedText(context: ObjectMakerContext, migrator: pg.Pool): Promise<string> {
+  const { call, fakes } = context;
+  const to = await textingNumber(context, migrator);
+  const phone = number();
+  const contact = await call('contacts.create', { firstName: `Pat ${++made}`, phone });
+  const sent = await fakes.sms.receive({ from: phone, to: to.number, body: 'Meant for someone else' });
+  const list = await call('conversations.list', { filter: { contactId: idOf(contact) } });
+  const [conversation] = (list['conversations'] as Record<string, unknown>[] | undefined) ?? [];
+  if (!conversation) throw new Error(`the text did not reach the inbox: webhook ${sent.status}`);
+  const page = await call('conversations.messages.list', { conversationId: idOf(conversation) });
+  return idOf((page['messages'] as Record<string, unknown>[] | undefined)?.[0] ?? {});
 }
 
 const RELAYED_CHANNELS = ['whatsapp', 'facebook', 'instagram'] as const;
 
-const playedCodes = new WeakMap<object, Set<string>>();
-
-const channelReturn = (channel: string) => `https://hooks.harness.example/relay/sign-in/channel/${channel}`;
-
-export async function relayChannelCode(fakes: FakeProviders, channel: string, ask: { code: string; subAccountId: string; state: string }): Promise<string> {
-  const { url } = await relaySignIn(fakes.relay.connector).start({ network: channelNetwork(channel), subAccountId: ask.subAccountId, returnTo: channelReturn(channel), state: ask.state });
-  const back = await fakes.relay.fetch(new Request(`${url}?code=${encodeURIComponent(ask.code)}`));
-  const code = new URL(back.headers.get('location') ?? 'https://none.invalid/').searchParams.get('code');
-  if (code === null) throw new Error('The sign-in was not finished at the relay.');
-  const played = playedCodes.get(fakes.relay) ?? new Set<string>();
-  playedCodes.set(fakes.relay, played.add(code));
-  return code;
-}
-
-function relayedChannels(fakes: FakeProviders, own: Readonly<Partial<Record<string, ChannelProvider>>>): { providers: Record<string, ChannelProvider>; sends: Record<string, SendProvider> } {
-  const signIn = relaySignIn(fakes.relay.connector);
+function serveChannels(fakes: FakeProviders, own: Readonly<Partial<Record<string, ChannelProvider>>>): void {
   const fakeSends = fakes.sendProviders();
-  const providers: Record<string, ChannelProvider> = {};
-  const sends: Record<string, SendProvider> = {};
   for (const channel of RELAYED_CHANNELS) {
     const fake = own[channel];
     const connect = fake?.connect?.bind(fake);
@@ -123,37 +117,14 @@ function relayedChannels(fakes: FakeProviders, own: Readonly<Partial<Record<stri
         };
       },
     });
-    const through = relayChannelProvider(fakes.relay.connector, channel, {
-      signIn: fake.signIn ?? { authorize: () => null, checkState: () => true, required: false },
-      finish: (code, state) => signIn.finish({ code, state }),
-      disconnect: (handle) => signIn.disconnect({ handle }),
-    });
-    providers[channel] = {
-      ...through,
-      async connect(credentials, given) {
-        const code = credentials['code'];
-        if (code === undefined || given.place === undefined || !through.connect) return (await through.connect?.(credentials, given)) ?? { ok: false, reason: 'No sign-in code.' };
-        if (playedCodes.get(fakes.relay)?.has(code) === true) return through.connect(credentials, given);
-        const state = credentials['state'] ?? 'harness-sign-in';
-        const { url } = await signIn.start({ network: channelNetwork(channel), subAccountId: given.place.subAccountId, returnTo: channelReturn(channel), state });
-        const back = await fakes.relay.fetch(new Request(`${url}?code=${encodeURIComponent(code)}`));
-        const returned = new URL(back.headers.get('location') ?? 'https://none.invalid/');
-        const relayCode = returned.searchParams.get('code');
-        if (relayCode === null) return { ok: false, reason: returned.searchParams.get('error_description') ?? 'The sign-in was not finished at the relay.' };
-        return through.connect({ ...credentials, code: relayCode, state }, given);
-      },
-    };
-    sends[channel] = channelSendEither(undefined, relaySendProvider(fakes.relay.connector, channel, channelSendHandles(channel)), () => true);
   }
   fakes.relay.events('meta');
-  return { providers, sends };
 }
 
 export default defineHarnessModule({
   name: 'conversations',
   after: ['contacts'],
   compose({ pools, fakes, options, harness, rust }) {
-    const senders = seededSenders();
     const inboxNumbers = new Map<string, ReturnType<typeof textingNumber>>();
     function inboxNumber(context: ObjectMakerContext): ReturnType<typeof textingNumber> {
       const place = context.subAccountId;
@@ -170,7 +141,7 @@ export default defineHarnessModule({
       return number;
     }
 
-    const texts = options.relay?.texts ? fakes.sendProviders()['sms'] : undefined;
+    const texts = relays(options.relay, 'phone') ? fakes.sendProviders()['sms'] : undefined;
     if (texts) {
       const fetching: SendProvider = {
         lookup: (ref) => texts.lookup(ref),
@@ -187,23 +158,16 @@ export default defineHarnessModule({
       fakes.relay.events('twilio');
     }
     const own = fakes.channelProviders();
-    const relayed = options.relay?.channels ? relayedChannels(fakes, own) : null;
-    const providers = relayed ? { ...own, ...relayed.providers } : own;
-    const textRamp = { newForDays: 30, perDay: [100_000] };
-    async function defaultSender(place: { subAccountId: string; accountId: string }): Promise<string | null> {
-      const { rows } = await pools.migrator.query<{ name: string }>('SELECT name FROM sub_accounts WHERE id = $1 AND account_id = $2', [place.subAccountId, place.accountId]);
-      const name = rows[0]?.name;
-      return name === undefined ? null : (senders.get(name) ?? null);
-    }
+    if (options.relay?.channels) serveChannels(fakes, own);
     const numbers = {
       secret: (n: string) => fakes.sms.account(n).authToken,
       async urls(path: string) {
         const { rows } = await pools.migrator.query<{ host: string }>("SELECT host FROM identity.hosts WHERE kind = 'app' ORDER BY host");
-        return rows.flatMap((row) => [`https://${row.host}${path}`, `https://${row.host}${TEXTS_PATH}`, `https://${row.host}${TEXT_STATUS_PATH}`]);
+        return rows.flatMap((row) => [path, '/twilio/messages', '/twilio/messages/status'].map((at) => `https://${row.host}${at}`));
       },
     };
     const shapes: Record<string, { methods: string[]; signInRequired: boolean | null }> = {};
-    for (const [channel, provider] of Object.entries<ChannelProvider>(providers)) {
+    for (const [channel, provider] of Object.entries<ChannelProvider>(own)) {
       if (!provider) continue;
       const methods = Object.entries(provider).filter(([, value]) => typeof value === 'function').map(([key]) => key);
       const prefix = `fakes/channels/${channel}`;
@@ -227,19 +191,19 @@ export default defineHarnessModule({
       }
       shapes[channel] = { methods, signInRequired: signIn ? signIn.required : null };
     }
-    rust.bridge('conversations/harness', bridged(() => ({ channels: shapes, textRamp })));
-    rust.bridge('conversations/defaultSender', bridged((place) => defaultSender(place as { subAccountId: string; accountId: string })));
+    rust.bridge('conversations/harness', bridged(() => ({ channels: shapes })));
     rust.bridge('conversations/numberSecret', bridged((n) => numbers.secret(n as string)));
     rust.bridge('conversations/numberUrls', bridged((path) => numbers.urls(path as string)));
     return {
       tools: moduleTools('conversations'),
-      sendProviders: { ...(texts ? { sms: relaySendProvider(fakes.relay.connector, 'sms'), mms: relaySendProvider(fakes.relay.connector, 'mms', undefined, { stage: (file, request) => stageReleasable(fakes.relay.connector.seam(FILES_SEAM), (asked) => fakes.relay.fetch(asked), { name: file.fileName, contentType: file.contentType, content: Buffer.from(file.contentBase64, 'base64'), ...(request.subAccountId === undefined ? {} : { subAccountId: request.subAccountId }) }) }) } : {}), ...relayed?.sends },
       webhooks: { twilio: 'conversations.events.receive', meta: 'conversations.events.receive', telegram: 'conversations.events.receive', tiktok: 'conversations.events.receive' },
       makers: {
         'conversations.dispatch:dispatch': async (context) => idOf(await message(context, pools.migrator)),
         '*:conversation': async (context) => idOf(await message(context, pools.migrator, { sender: inboxNumber(context) }), 'conversationId'),
         '*:message': async (context) => {
-          if (context.tool.startsWith('social-comments.')) return comment(context);
+          if (context.tool.startsWith('social-comments.')) return received(context, 'comment');
+          if (context.tool === 'conversations.messages.react') return received(context, 'message');
+          if (context.tool === 'conversations.messages.move') return receivedText(context, pools.migrator);
           if (context.tool === 'conversations.messages.retry') {
             const { rows } = await pools.migrator.query<{ account_id: string }>('SELECT account_id FROM sub_accounts WHERE id = $1', [context.subAccountId]);
             const accountId = rows[0]?.account_id ?? harness().world.account('Harbor').id;

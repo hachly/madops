@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use madops_base::db::{Database, Db, DbError, Param, Row};
@@ -151,13 +151,6 @@ impl Pool {
         Arc::as_ptr(&self.0) as *const () as usize
     }
 
-    pub fn database(&self) -> Option<&Database> {
-        match &*self.0 {
-            Kind::System(database) => Some(database),
-            Kind::On { .. } => None,
-        }
-    }
-
     pub async fn query(&self, sql: &str, params: &[Param]) -> R<Vec<Row>> {
         match &*self.0 {
             Kind::System(database) => {
@@ -237,10 +230,6 @@ impl Tx {
 
     pub async fn q(&self, sql: &str, params: &[Param]) -> R<Vec<Row>> {
         Ok(self.db.query(sql, params).await?)
-    }
-
-    pub async fn execute(&self, sql: &str, params: &[Param]) -> R<u64> {
-        Ok(self.db.execute(sql, params).await?)
     }
 
     pub async fn one(&self, sql: &str, params: &[Param]) -> R<Row> {
@@ -403,4 +392,8 @@ pub fn at(ms: i64) -> Param {
 
 pub fn nulls(items: &[Option<String>]) -> Param {
     Param::from(Value::Array(items.iter().map(|x| x.clone().map_or(Value::Null, Value::String)).collect()))
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

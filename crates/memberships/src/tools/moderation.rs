@@ -13,7 +13,7 @@ use madops_base::kit::uuidv7;
 use madops_base::record::{EXAMPLE_ID, PRINCIPALS, Place, db_of, forbidden, invalid, json_object, not_found, one, place_of, record_tool, rows, text};
 use madops_base::seams::engine::{OpenDuty, close_duty, open_duty};
 use madops_base::tenant::{PrincipalKind, operator_on_duty};
-use madops_base::tool::{ActionClass, Permission, RoleAction, Tool, UndoRule, handler};
+use madops_base::tool::{ActionClass, RoleAction, TakesAway, Tool, UndoRule, handler};
 use madops_base::z;
 use madops_base::z::Schema;
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ use crate::members::live_member;
 use crate::posts::{POST_COLUMNS, PostPatch, PostRow, log_post, post_row, update_post};
 use crate::store::{Find, MEMBERSHIPS, ObjectPatch, config_copy, get_object, log_object, member_data, patch_holds, update_object};
 use crate::util::{at, event, iso, ms_of, with};
+use crate::store::permission;
 
 pub const OPERATOR_AFTER_MS: i64 = 24 * 3_600_000;
 
@@ -202,7 +203,7 @@ async fn report_create(input: Value, ctx: Ctx) -> Result<Value, Error> {
             "communityId": community_id,
             "target": kind,
             "reason": reason,
-            "notify": { "userIds": hosts, "title": "A report needs a look", "body": format!("A Member reported a {kind} as {reason}."), "recordId": community_id, "recordKind": "community-reports" },
+            "notify": { "userIds": hosts, "module": MEMBERSHIPS, "title": "A report needs a look", "body": format!("A Member reported a {kind} as {reason}."), "recordId": community_id, "recordKind": "community-reports" },
         }),
     );
     Ok(json!({ "id": id, "received": true }))
@@ -491,7 +492,7 @@ async fn hide(input: Value, ctx: Ctx) -> Result<Value, Error> {
                         "deadline": null,
                         "right": { "module": MEMBERSHIPS, "action": "edit" },
                     },
-                    "notify": { "userIds": hosts, "title": "A reported post needs a review", "recordId": before.community_id, "recordKind": "community-reports" },
+                    "notify": { "userIds": hosts, "module": MEMBERSHIPS, "title": "A reported post needs a review", "recordId": before.community_id, "recordKind": "community-reports" },
                 }),
             );
         }
@@ -504,10 +505,6 @@ async fn hide(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let after = update_post(db, &place, &before, ctx.now(), PostPatch { status: Some(status.to_owned()), ..PostPatch::default() }).await?;
     log_post(&ctx, Some(&before), &after);
     Ok(hide_out(&after))
-}
-
-fn permission(action: RoleAction) -> Permission {
-    Permission { module: MEMBERSHIPS, action }
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -583,6 +580,7 @@ pub fn tools() -> Vec<Tool> {
         output: report_out().pick(&["id", "status"]),
         tables: vec!["membership_reports", "membership_posts", "membership_group_members", "operator_duties"],
         action_class: ActionClass::Compensatable,
+        takes_away: TakesAway::when(|input| input["action"] == "ban"),
         undo: UndoRule::none("Show the post again or lift the ban through their own tools."),
         permission: permission(RoleAction::Edit),
         copy: member_data(),
@@ -614,6 +612,7 @@ pub fn tools() -> Vec<Tool> {
         output: z::object([("communityId", ID.clone()), ("contactId", ID.clone()), ("status", z::literal(json!("banned")))]),
         tables: vec!["membership_group_members", "membership_posts"],
         action_class: ActionClass::Reversible,
+        takes_away: TakesAway::Yes,
         permission: permission(RoleAction::Edit),
         copy: member_data(),
         examples: vec![json!({ "communityId": EXAMPLE_ID, "contactId": EXAMPLE_ID })],

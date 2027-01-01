@@ -7,7 +7,6 @@ mod as_seen;
 mod source;
 mod tools;
 
-pub use approval::{APPROVAL_DECIDED, APPROVAL_KIND, APPROVAL_TTL_MS, APPROVAL_WORK_KIND, ApprovalRow, STATUSES, approval_schema, as_record, find_approval, status_of, summary_of, to_approval};
-pub use as_seen::{ApprovalReader, approval_as_seen, sees_records_of};
-pub use source::{ApprovalHost, ApprovalSourceOptions, ApprovalUrl, CountOf, Decision, REQUEST_ACTION, WAITING_CAP, count_from_input, create_approval_source, decision_of, waiting_request_of, withdraw_request};
-pub use tools::{ApprovalToolsOptions, create_approval_tools};
+pub use approval::{APPROVAL_DECIDED, APPROVAL_KIND, APPROVAL_TTL_MS, details_schema};
+pub use source::{ApprovalHost, ApprovalSourceOptions, ApprovalUrl, Decision, Shown, create_approval_source, decision_of, standing_request_input, waiting_request_of, withdraw_request};
+pub use tools::{ApprovalToolsOptions, approval_logged_as, create_approval_tools};

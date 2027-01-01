@@ -5,8 +5,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::response::Response;
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use madops_base_core::seams::Seams;
+use serde_json::json;
+
+use super::platform::{RelayProvider, relay_link};
 
 #[async_trait]
 pub trait RelayEventReceiver: Send + Sync {
@@ -24,4 +29,12 @@ pub fn relay_event_receivers(seams: &Seams) -> Vec<Arc<dyn RelayEventReceiver>> 
 
 pub fn relay_event_receiver(seams: &Seams, to: &str) -> Option<Arc<dyn RelayEventReceiver>> {
     relay_event_receivers(seams).into_iter().find(|receiver| receiver.to() == to)
+}
+
+pub fn refused_unless_relayed(seams: &Seams, provider: RelayProvider) -> Option<Response> {
+    if relay_link(seams).is_some_and(|link| link.uses(provider)) {
+        return None;
+    }
+    let what = if provider == RelayProvider::Email { "email does" } else { "texts do" };
+    Some((StatusCode::FORBIDDEN, Json(json!({ "reason": format!("This install's {what} not go through the relay.") }))).into_response())
 }

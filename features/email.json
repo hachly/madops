@@ -6,1310 +6,188 @@
       "id": "email.domain.add",
       "title": "Add and verify a sending domain",
       "behaviour": "Admins add a domain they own for sending. We give the DNS records to publish: SPF, DKIM records that point at our own signing key, DMARC, and an MX record for the domain's reply subdomain. A check confirms each record and names any that is missing or wrong. Records are checked again regularly; if one breaks, sending from the domain stops with that reason and Needs attention shows the fix. A Sub-account without its own domain sends from our neutral domain and gets replies on our neutral Reply domain.",
-      "tools": ["email-domains.create", "email-domains.verify", "email-domains.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme has no sending domain",
-          "when": "they add acme.example, publish the given records in the fake DNS and run the check",
-          "then": "SPF, DKIM, DMARC and the MX for reply.acme.example each show as verified, and the domain can send",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "acme.example is added, and its DKIM records are not published",
-          "when": "they run the check",
-          "then": "the result names the missing DKIM record and the value to publish, and the domain cannot send yet",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Email",
-          "given": "Acme has no sending domain",
-          "when": "they add acme.example",
-          "then": "refused with the permission error; nothing is added",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "acme.example is verified",
-          "when": "its DKIM record is removed and the regular check runs",
-          "then": "sending from acme.example stops with that reason, and Needs attention names the record to restore",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "needs": ["marketing.email-campaign.send"],
-          "given": "a scheduled Campaign sends from acme.example",
-          "when": "they delete the domain",
-          "then": "refused, naming the Campaign; nothing changes",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin of Birch",
-          "needs": ["email.send"],
-          "given": "Birch has no sending domain of its own",
-          "when": "an App emails a Birch Contact",
-          "then": "the email goes from our neutral domain with a Reply-To on our neutral Reply domain, and the Contact's reply reaches Birch's conversation",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac6"
-        },
-        {
-          "id": "ac7", "kind": "undo", "as": "Admin role",
-          "given": "they deleted acme.example a minute ago",
-          "when": "they undo",
-          "then": "the domain is back and verified with the same DKIM key, and its DNS records need no change",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "acme.example belongs to Acme",
-          "when": "they read acme.example's records by id",
-          "then": "not found",
-          "test": "acceptance/email/domains.spec.ts#email.domain.add.ac8"
-        }
+      "tools": [
+        "email-domains.create",
+        "email-domains.verify",
+        "email-domains.delete"
       ]
     },
     {
       "id": "email.sender.verify",
       "title": "Add sender addresses",
-      "behaviour": "Every email goes from a chosen verified sender address with a display name, reply-to and photo. Addresses on a verified domain are ready at once, and a connected mailbox's own address is a sender for its owner. Each User picks their own default sender, and the Sub-account has one default. Nobody, agents and workflows included, sends from an unverified address.",
-      "tools": ["email-senders.create", "email-senders.update", "email-senders.delete"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.domain.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "acme.example is verified",
-          "when": "they add support@acme.example with the display name 'Acme support' and a photo",
-          "then": "it can be chosen as a sender at once",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Sam, User role",
-          "given": "support@acme.example is a sender",
-          "when": "Sam sets it as his default sender",
-          "then": "new email Sam writes starts from support@acme.example, and Kim's default is unchanged",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Admin role",
-          "given": "Acme has not verified other.example",
-          "when": "they add sales@other.example as a sender",
-          "then": "the error says the domain must be verified first; nothing is saved",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in Email",
-          "given": "acme.example is verified",
-          "when": "they add a sender address",
-          "then": "refused with the permission error; they can still pick their own default from existing senders",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["workflows.action.send"],
-          "given": "a workflow sends from support@acme.example",
-          "when": "they delete that sender and the workflow's next email is due",
-          "then": "the email is stopped with that reason, and Needs attention points to the workflow",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac5"
-        },
-        {
-          "id": "ac6", "kind": "undo", "as": "Admin role",
-          "given": "they deleted support@acme.example a minute ago",
-          "when": "they undo",
-          "then": "the sender is back with its name and photo",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "hello@acme.example belongs to Acme",
-          "when": "they set hello@acme.example as Birch's default sender",
-          "then": "not found; nothing changes",
-          "test": "acceptance/email/senders.spec.ts#email.sender.verify.ac7"
-        }
+      "behaviour": "Every email goes from a chosen verified sender address with a display name, reply-to and photo. Addresses on a verified domain are ready at once, and a connected mailbox's own address is a sender for its owner, and for whoever answers mail that came to it once it is shared. Each User picks their own default sender, and the Sub-account has one default; a reply goes from the address the person last wrote to unless another is picked. Nobody, agents and workflows included, sends from an unverified address.",
+      "tools": [
+        "email-senders.create",
+        "email-senders.update",
+        "email-senders.delete"
       ]
     },
     {
       "id": "email.reply-domain",
       "title": "Receive replies on reply domains",
       "behaviour": "Every email we send carries a tracked reply address on its domain's reply subdomain, or on our neutral one, which ties a reply to its conversation without a connected mailbox. Replies thread into Conversations and emit one inbound email event; other addresses on the subdomain are accepted for the inbound email trigger. A sender's name on the subdomain is its forwarding address for new mail. Spam and virus checks, size limits and per-Sub-account rate limits run first, and the raw message is stored safely before we accept it. A copy can go to a chosen address.",
-      "tools": ["email-reply-settings.update", "conversations.messages.list", "email.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.domain.add", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Ada got an email from hello@acme.example with its tracked reply address, and nobody in Acme has a mailbox connected",
-          "when": "Ada replies",
-          "then": "the reply threads into Ada's conversation within 1 minute, and one inbound email event is emitted",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "no email Acme sent uses orders@reply.acme.example",
-          "when": "an email arrives at orders@reply.acme.example",
-          "then": "it is accepted, and one inbound email event names that address",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Ada's reply carries a file the virus check flags",
-          "when": "the reply arrives",
-          "then": "it shows in Ada's conversation with the file blocked, and no workflow receives the file",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "the safe store for raw messages is set to fail",
-          "when": "a reply to Acme arrives",
-          "then": "we refuse it with a temporary error, so the sending server tries again, and nothing is half-stored",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "Acme's inbound rate limit",
-          "when": "10,000 emails reach reply.acme.example within a minute",
-          "then": "Acme's limit holds the excess, Birch's inbound email is not slowed, and nothing is lost",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "User role without manage settings in Email",
-          "given": "replies are not copied anywhere",
-          "when": "they set a copy of every reply to go to owner@acme.example",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Admin role",
-          "given": "replies are not copied anywhere",
-          "when": "they set a copy of every reply to go to owner@acme.example, and Ada replies",
-          "then": "owner@acme.example also receives Ada's reply",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "User role",
-          "given": "a reply to Ada's tracked address comes from bob@example.com",
-          "when": "it arrives",
-          "then": "it threads into Ada's conversation and shows bob@example.com as its real sender",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac8"
-        },
-        {
-          "id": "ac9", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Birch and Juniper both use our neutral Reply domain",
-          "when": "a reply to a Juniper conversation arrives",
-          "then": "it lands only in Juniper's conversation, and Birch sees nothing",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "User role",
-          "given": "the workflow 'Welcome series' emailed Ada from hello@acme.example, the workflow 'Email replies' starts when a Contact writes in by email, and nobody in Acme has a mailbox connected",
-          "when": "Ada replies to the workflow's email",
-          "then": "within 1 minute the reply threads into the conversation that holds the workflow's email, and Ada is enrolled in 'Email replies' once",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac10"
-        },
-        {
-          "id": "ac11",
-          "kind": "happy",
-          "as": "Admin role",
-          "given": "hello@acme.example is a sender, and its business forwards new mail for it to the forwarding address the sender shows, hello@reply.acme.example",
-          "when": "someone@example.net writes a new email to hello@acme.example and it arrives forwarded",
-          "then": "it opens a conversation as mail to hello@acme.example, and one inbound email event names hello@acme.example",
-          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac11"
-        }
+      "tools": [
+        "email-reply-settings.update",
+        "conversations.messages.list",
+        "email.events.receive"
       ]
     },
     {
       "id": "email.send",
       "title": "Send email through our sending",
-      "behaviour": "Workflows, Campaigns, bookings and Apps send email through our sending from verified domains, each Sub-account in its own isolated sending group, with transactional and marketing mail kept apart. Each email carries a Sending business and a Purpose from its template or workflow. Marketing email carries a one-click unsubscribe and the business's postal address. Consent and suppression are checked right before each email, the Wallet is charged, and a retry with the same operation id sends once.",
-      "tools": ["email.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.sender.verify", "email.reply-domain"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "App with a scoped key for Acme, through REST",
-          "principal": "app", "via": "rest",
-          "given": "hello@acme.example is verified, and Acme's Sending business has a postal address",
-          "when": "it sends Ada a marketing email from hello@acme.example",
-          "then": "the fake email provider receives one email with one-click unsubscribe headers, Acme's postal address and a tracked Reply-To on reply.acme.example",
-          "test": "acceptance/email/send.spec.ts#email.send.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "App whose install did not approve the email send scope",
-          "principal": "app",
-          "given": "hello@acme.example is verified",
-          "when": "it sends Ada an email",
-          "then": "refused, naming the missing scope; nothing is sent",
-          "test": "acceptance/email/send.spec.ts#email.send.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "App with a scoped key for Acme",
-          "principal": "app",
-          "given": "sales@other.example is not verified",
-          "when": "it sends Ada an email from sales@other.example",
-          "then": "refused, naming the sender address; nothing is sent",
-          "test": "acceptance/email/send.spec.ts#email.send.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "App with a scoped key for Acme",
-          "principal": "app",
-          "needs": ["consent.opt-out"],
-          "given": "Ada unsubscribed from Acme's marketing email",
-          "when": "it sends Ada a marketing email and then an order receipt",
-          "then": "the marketing email is blocked before the provider with the unsubscribe reason, and the receipt goes",
-          "test": "acceptance/email/send.spec.ts#email.send.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "App with a scoped key for Acme",
-          "principal": "app",
-          "given": "Acme's Sending business has no postal address",
-          "when": "it sends Ada a marketing email",
-          "then": "it is sent, with the unsubscribe and preferences links and no address in the footer; nothing is refused",
-          "test": "acceptance/email/send.spec.ts#email.send.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "App with a scoped key for Acme",
-          "principal": "app",
-          "given": "the fake email provider is set to time out after accepting",
-          "when": "it sends Ada an email and retries with the same operation_id",
-          "then": "the provider received one email, and the retry returns the saved result",
-          "test": "acceptance/email/send.spec.ts#email.send.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "App with a scoped key for Acme",
-          "principal": "app",
-          "needs": ["wallet.reserve"],
-          "given": "Acme's Wallet cannot cover one email",
-          "when": "it sends Ada an email",
-          "then": "nothing is sent, and Needs attention says the Wallet is empty",
-          "test": "acceptance/email/send.spec.ts#email.send.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "App with a scoped key for Birch",
-          "principal": "app",
-          "given": "hello@acme.example belongs to Acme",
-          "when": "it sends an email from hello@acme.example",
-          "then": "refused exactly as for an address no Sub-account has: the error names hello@acme.example as not one of Birch's senders; nothing is sent",
-          "test": "acceptance/email/send.spec.ts#email.send.ac8"
-        }
+      "behaviour": "Workflows, Campaigns, bookings and Apps send email through our sending from verified domains, each Sub-account in its own isolated sending group, with transactional and marketing mail kept apart. Each email carries a Sending business and a Purpose from its template or workflow. Marketing email carries a one-click unsubscribe and, unless switched off, our unsubscribe link and the business's address; other bulk email the link once switched on. Consent and suppression are checked right before each email, the Wallet is charged, and a retry with the same operation id sends once.",
+      "tools": [
+        "email.send"
       ]
     },
     {
       "id": "email.unsubscribe",
       "title": "Let people unsubscribe in one click",
-      "behaviour": "Every marketing email has a one-click unsubscribe in its headers and a link in its footer, which keep working for at least 30 days. One click unsubscribes the address from that Sending business's marketing email at once; a preferences page lets the person keep some kinds instead. Only the person can subscribe again, by confirming from their own address. Staff and agents cannot lift an unsubscribe.",
-      "tools": ["email.unsubscribe", "email.preferences.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["consent.opt-out"],
-          "given": "Ada received a marketing email from Acme",
-          "when": "her mail app posts the one-click unsubscribe",
-          "then": "the next marketing email to Ada is blocked, transactional email still goes, and her consent history shows the unsubscribe and its time",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Ada received a marketing email from Acme",
-          "when": "she opens the preferences page from the footer and keeps only 'Newsletters'",
-          "then": "she gets newsletters and no other marketing email from Acme",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Admin role",
-          "given": "Ada unsubscribed from Acme's marketing email",
-          "when": "they subscribe her again",
-          "then": "refused, saying only Ada can subscribe again, from her own address",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Admin role",
-          "given": "Ada unsubscribed from Acme's marketing email",
-          "when": "she asks to subscribe again on the preferences page",
-          "then": "a confirmation email goes to ada@example.com, and marketing email resumes only after she confirms",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "an unsubscribe link whose signature was changed",
-          "when": "someone opens it",
-          "then": "the page says the link is not valid and to open it again from the email; nothing changes",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac5"
-        },
-        {
-          "id": "ac6", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada unsubscribed from Acme, and a Birch Contact has ada@example.com",
-          "when": "Birch sends that Contact a marketing email",
-          "then": "it goes, because the unsubscribe belongs to Acme's Sending business",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac6"
-        },
-        {
-          "id": "ac7", "kind": "permission", "as": "Connected assistant through MCP, with edit in Contacts in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Ada unsubscribed from Acme's marketing email",
-          "when": "it marks Ada subscribed again",
-          "then": "refused; only Ada can subscribe again",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac7"
-        },
-        {
-          "id": "ac8", "kind": "edge", "as": "Admin role",
-          "given": "Ada received a marketing email from Acme 40 days ago",
-          "when": "she clicks its unsubscribe link now",
-          "then": "the unsubscribe still works",
-          "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac8"
-        }
+      "behaviour": "Every marketing email through our sending has a one-click unsubscribe in its headers and, unless the business switches it off or put in a link of its own, a link in its footer, which keep working for at least 30 days. One click unsubscribes the address from that Sending business's marketing email at once; a preferences page lets the person keep some kinds instead. Only the person can subscribe again, by signing up on a form or confirming from their own address. Staff and agents cannot lift an unsubscribe.",
+      "tools": [
+        "email.unsubscribe",
+        "email.preferences.update"
       ]
     },
     {
       "id": "email.suppression",
       "title": "Handle bounces and complaints",
       "behaviour": "A hard bounce showing the mailbox does not exist suppresses that address for every Sub-account for 12 months. Other permanent bounces, and spam complaints, suppress it only for the Sending business that got them; temporary bounces are recorded but suppress nothing. Suppressed addresses are skipped before sending with the reason, and we never retry against a provider's block. The Contact shows each suppression. Admins may clear their own business's bounce record; nobody clears a complaint.",
-      "tools": ["email-suppressions.list", "email-suppressions.clear", "email.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "the fake email provider reported that bob@example.com does not exist",
-          "when": "Acme, and Birch for its own Contact with that address, each email bob@example.com",
-          "then": "both emails are skipped with the reason, and Bob's page in Acme shows the bounce and its date",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac1"
-        },
-        {
-          "id": "ac2", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Cy marked an Acme email as spam, and a Birch Contact has cy@example.com",
-          "when": "Birch emails that Contact",
-          "then": "it goes, because the complaint belongs to Acme's Sending business",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "the does-not-exist bounce for bob@example.com is 12 months old",
-          "when": "Acme emails Bob",
-          "then": "it goes, and the old bounce shows as expired",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User role without manage settings in Email",
-          "given": "a bounce of a kind that stays with Acme is on ada@example.com",
-          "when": "they clear it",
-          "then": "refused with the permission error; the address stays suppressed",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Cy marked an Acme email as spam",
-          "when": "they clear the complaint",
-          "then": "refused, saying complaints cannot be cleared",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac5"
-        },
-        {
-          "id": "ac6", "kind": "happy", "as": "Admin role",
-          "given": "a bounce of a kind that stays with Acme is on ada@example.com",
-          "when": "they clear it",
-          "then": "Acme can email Ada again, and the Activity log names the Admin",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac6"
-        },
-        {
-          "id": "ac7", "kind": "edge", "as": "Admin role",
-          "given": "the provider reports a temporary bounce for Ada",
-          "when": "the provider gives up on that email",
-          "then": "the bounce is recorded on Ada's email, nothing is suppressed, and we do not resend the email",
-          "test": "acceptance/email/suppression.spec.ts#email.suppression.ac7"
-        }
+      "tools": [
+        "email-suppressions.list",
+        "email-suppressions.clear",
+        "email.events.receive"
       ]
     },
     {
       "id": "email.sending-health",
       "title": "Keep sending healthy and contained",
-      "behaviour": "Each Sub-account sends in its own isolated group, and new Accounts send from a separate pool. A sending health page shows each domain's delivery, bounce and complaint rates against the limits. When a Sub-account passes a bounce or complaint limit, only its marketing email pauses, Needs attention explains the fix, transactional email continues, and other Sub-accounts carry on. Operators see rates and statuses, never content.",
-      "tools": ["email-health.get", "email-health.resume", "email.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "Acme sent 1,000 emails this week, and 3 bounced",
-          "when": "they open sending health",
-          "then": "it shows the delivery, bounce and complaint rates for acme.example against the limits",
-          "test": "acceptance/email/health.spec.ts#email.sending-health.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "Acme's complaint rate has passed the limit",
-          "when": "an App sends a marketing email and an order receipt from Acme, and Birch sends a marketing email",
-          "then": "Acme's marketing email is held, its receipt goes, Birch's email goes, and Needs attention in Acme explains why and how to recover",
-          "test": "acceptance/email/health.spec.ts#email.sending-health.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Email",
-          "given": "Acme has sent email",
-          "when": "they open sending health",
-          "then": "refused with the permission error",
-          "test": "acceptance/email/health.spec.ts#email.sending-health.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "Acme's marketing email is paused and its complaint rate is still over the limit",
-          "when": "they resume marketing email",
-          "then": "refused, naming the rate that is still over the limit",
-          "test": "acceptance/email/health.spec.ts#email.sending-health.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Operator",
-          "principal": "operator",
-          "given": "Acme's marketing email is paused",
-          "when": "they open the operations queue",
-          "then": "they see ids, rates and statuses, and no email content or addresses",
-          "test": "acceptance/email/health.spec.ts#email.sending-health.ac5"
-        }
+      "behaviour": "Each Sub-account sends in its own isolated group, and new Accounts send from a separate pool. A sending health page shows each domain's delivery, bounce and complaint rates against the limits. When a domain passes a bounce or complaint limit over enough email to judge by (at least 100 emails, 10 bounces or 3 complaints), only its marketing email pauses, Needs attention explains the fix, transactional email continues, and other Sub-accounts carry on. Resuming counts afresh from the email sent after it. Operators see rates and statuses, never content.",
+      "tools": [
+        "email-health.get",
+        "email-health.resume",
+        "email.events.receive"
       ]
     },
     {
       "id": "email.warm-up",
       "title": "Warm up a new sending domain",
-      "behaviour": "A newly verified domain sends a limited volume of marketing email each day, rising on a fixed schedule, so mailbox providers learn to trust it. Marketing email above the day's limit waits for the following days, and the Campaign shows when each part will go. Transactional email is never held. Admins see the schedule and the day's remaining volume.",
-      "tools": ["email-domains.get", "email-domains.warm-up.set"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "needs": ["marketing.email-campaign.send"],
-          "given": "acme.example was verified today, with a first-day limit of 500",
-          "when": "a Campaign is sent to 2,000 Contacts",
-          "then": "500 go today, the rest are scheduled over the following days, and the Campaign shows the plan",
-          "test": "acceptance/email/warm-up.spec.ts#email.warm-up.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "acme.example has used today's limit",
-          "when": "an App sends Ada an order receipt",
-          "then": "the receipt goes at once",
-          "test": "acceptance/email/warm-up.spec.ts#email.warm-up.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Email",
-          "given": "acme.example is warming up",
-          "when": "they open its schedule",
-          "then": "refused with the permission error",
-          "test": "acceptance/email/warm-up.spec.ts#email.warm-up.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "given": "acme.example is warming up",
-          "when": "they raise today's limit above the schedule",
-          "then": "refused, saying warm-up limits cannot be raised by hand",
-          "test": "acceptance/email/warm-up.spec.ts#email.warm-up.ac4"
-        }
+      "behaviour": "A new domain sends without a daily limit, and for its first 14 days its card in Settings advises starting with the people who open and sending more each day.",
+      "tools": [
+        "email-domains.get"
       ]
     },
     {
       "id": "email.events.track",
       "title": "Track delivery, opens and clicks",
       "behaviour": "Every email records its events: accepted, delivered, deferred, bounced with its kind, complained, unsubscribed, and opened or clicked where tracking is on. Provider reports are checked with the provider's method and deduplicated, and each event is emitted once for workflows and statistics. Opens and clicks by security scanners and bots are marked as automated and left out. Tracking follows the Sub-account's choice by Purpose and country, and email works without it.",
-      "tools": ["email-events.list", "email.events.receive"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme sent Ada an email with open and click tracking on",
-          "when": "the fake email provider reports it delivered, and Ada opens it and clicks its link",
-          "then": "the email shows delivered, opened and clicked with their times, and one event of each kind is emitted for workflows",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "a security scanner clicks every link in an email to Bob within 2 seconds of delivery",
-          "when": "they open the email's events",
-          "then": "the clicks are marked as automated, and no click event reaches workflows",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "given": "Acme turned open tracking off for marketing email to EU recipients",
-          "when": "a marketing email goes to a Contact whose country is FR",
-          "then": "the email has no open pixel, and its events show opens as not tracked",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "an email went to Bob, whom they do not own",
-          "when": "they open that email's events by id",
-          "then": "not found",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac4"
-        },
-        {
-          "id": "ac5", "kind": "failure", "as": "Admin role",
-          "given": "Acme sent Ada an email",
-          "when": "a report for it arrives with a wrong provider signature",
-          "then": "it is rejected; nothing is recorded or emitted",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "given": "Acme sent Ada an email",
-          "when": "the provider reports the same delivery twice",
-          "then": "one delivery is recorded, and one event is emitted",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme emailed Ada",
-          "when": "they open that email's events by id",
-          "then": "not found",
-          "test": "acceptance/email/events.spec.ts#email.events.track.ac7"
-        }
+      "tools": [
+        "email-events.list",
+        "email.events.receive"
       ]
     },
     {
       "id": "email.logs",
       "title": "Search the email log",
       "behaviour": "Users search every email the Sub-account sent or received by recipient, sender address, subject, status and date, and open any email to see its events. Results follow Roles: emails to Contacts the User may not see, and private mailbox mail, never show.",
-      "tools": ["email-logs.list", "email-logs.get"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.events.track"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "an email to Ada was delivered and opened",
-          "when": "they search the log for ada@example.com",
-          "then": "the email shows delivered and opened, with the times, the sender address and the subject",
-          "test": "acceptance/email/logs.spec.ts#email.logs.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "User with the seeded assigned-to-me-only Role",
-          "given": "an email went to Bob, whom they do not own",
-          "when": "they search the log for bob@example.com",
-          "then": "no results",
-          "test": "acceptance/email/logs.spec.ts#email.logs.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "Acme has sent email",
-          "when": "they search the log with a date range that ends before it starts",
-          "then": "the error names the date range; nothing is returned",
-          "test": "acceptance/email/logs.spec.ts#email.logs.ac3"
-        },
-        {
-          "id": "ac4", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme emailed Ada",
-          "when": "they search the log for ada@example.com",
-          "then": "no results",
-          "test": "acceptance/email/logs.spec.ts#email.logs.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Connected assistant through MCP, with view in Email in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "3 emails from Acme bounced this week",
-          "when": "it searches the log for this week's bounced emails",
-          "then": "it gets the 3 emails with their bounce kinds, and nothing from Birch",
-          "test": "acceptance/email/logs.spec.ts#email.logs.ac5"
-        }
+      "tools": [
+        "email-logs.list",
+        "email-logs.get"
       ]
     },
     {
       "id": "email.spam-check",
       "title": "Check an email for spam problems before sending",
-      "behaviour": "Before a bulk email goes, and on request in the editor, a spam check scores the email and lists what to fix: missing unsubscribe or postal address, wording that filters dislike, too many images for the text, broken links, and the sender domain's authentication. It warns and does not block, except where something is legally required.",
-      "tools": ["email.spam-check"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.templates.edit"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a template with a broken link and one large image with little text",
-          "when": "they run the spam check",
-          "then": "it gives a score and lists the broken link and the image-to-text balance, each with a fix",
-          "test": "acceptance/email/spam-check.spec.ts#email.spam-check.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "needs": ["email.domain.add"],
-          "given": "acme.example's DMARC record fails",
-          "when": "they run the spam check on a template sent from hello@acme.example",
-          "then": "the sender check fails, naming the DMARC record to fix",
-          "test": "acceptance/email/spam-check.spec.ts#email.spam-check.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "custom Role without view in Email",
-          "given": "a template",
-          "when": "they run the spam check",
-          "then": "refused with the permission error",
-          "test": "acceptance/email/spam-check.spec.ts#email.spam-check.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "User role",
-          "needs": ["email.send"],
-          "given": "a template whose subject is all capitals with three exclamation marks",
-          "when": "they run the check and then send it",
-          "then": "the check warns about the subject, and the email still goes",
-          "test": "acceptance/email/spam-check.spec.ts#email.spam-check.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Connected assistant through MCP, with edit in Email in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a template with a broken link",
-          "when": "it runs the spam check and fixes what it lists",
-          "then": "a new template version exists, and its check shows no warnings",
-          "test": "acceptance/email/spam-check.spec.ts#email.spam-check.ac5"
-        }
+      "behaviour": "Before a bulk email goes, and on request in the editor, a spam check scores the email and lists what to fix: missing unsubscribe or postal address, wording that filters dislike, too many images for the text, broken links, and the sender domain's authentication. It warns and does not block, except where something is legally required or a button has no address or still has the example one: an email Campaign with such a button does not go, and the refusal names the button.",
+      "tools": [
+        "email.spam-check"
       ]
     },
     {
       "id": "email.validation",
       "title": "Check addresses before bulk sends",
       "behaviour": "An Account can turn on address checks through a validation provider. Before a bulk send, addresses not checked in the last 30 days are checked; invalid ones are skipped with the reason, and risky ones follow the Sub-account's choice. Each check is charged to the Wallet, the result is kept on the Contact's email, and checks never run on one-to-one email.",
-      "tools": ["email-validation.settings.update", "email-validation.run"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "address checks are on, and Cy's email has never been checked",
-          "when": "a bulk email goes to Ada and Cy",
-          "then": "both addresses are checked first, and Cy's email shows the result and its date",
-          "test": "acceptance/email/validation.spec.ts#email.validation.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "Admin role",
-          "given": "address checks are on, and the fake validation provider reports bob@example.com as invalid",
-          "when": "a bulk email goes to Bob",
-          "then": "Bob is skipped with the reason, and the Wallet is charged for the check only",
-          "test": "acceptance/email/validation.spec.ts#email.validation.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Email",
-          "given": "address checks are off",
-          "when": "they turn them on",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/email/validation.spec.ts#email.validation.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Admin role",
-          "needs": ["wallet.reserve"],
-          "given": "address checks are on, and Acme's Wallet cannot cover them",
-          "when": "a bulk email is about to go to 200 Contacts",
-          "then": "the send waits, and Needs attention says the Wallet cannot cover the checks",
-          "test": "acceptance/email/validation.spec.ts#email.validation.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "given": "address checks are on, and Ada's email was checked 10 days ago",
-          "when": "a bulk email goes to Ada",
-          "then": "her address is not checked or charged again",
-          "test": "acceptance/email/validation.spec.ts#email.validation.ac5"
-        },
-        {
-          "id": "ac6", "kind": "failure", "as": "Admin of Acme",
-          "given": "address checks are on, and Acme's Wallet cannot cover three checks",
-          "when": "they check three addresses",
-          "then": "refused with the Wallet's reason; the validation provider is not asked and nothing is charged",
-          "test": "acceptance/email/validation.spec.ts#email.validation.ac6"
-        }
+      "tools": [
+        "email-validation.settings.update",
+        "email-validation.run"
       ]
     },
     {
       "id": "email.mailbox.connect",
       "title": "Connect your own mailbox",
-      "behaviour": "Users connect their own Gmail, Outlook or IMAP mailbox through each provider's official sign-in or, for IMAP, the server details; the sign-in must allow reading and sending mail. Mail with Contacts from the 30 days before connecting comes in, older mail never. A mailbox is private by default, and only its owner can share it. A reply to mail that came through it goes out through it; other email uses it only when its owner picks it. If the provider revokes access, the owner gets a Needs attention item to reconnect, and sends through the mailbox stop instead of silently taking another path.",
-      "tools": ["mailboxes.connect", "mailboxes.update", "mailboxes.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim has no mailbox connected",
-          "when": "she connects the Outlook mailbox kim@acme.example through the fake provider's sign-in",
-          "then": "it shows as connected and private, and only Kim sees it in her mailbox list",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Kim, User role",
-          "given": "Kim has no mailbox connected",
-          "when": "she connects an IMAP mailbox with a wrong password",
-          "then": "the error says the server refused the sign-in; nothing is stored",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Admin role",
-          "given": "Sam's Gmail mailbox is private",
-          "when": "they make it shared",
-          "then": "refused; only Sam can share his mailbox",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "edge", "as": "Sam, User role",
-          "given": "the fake Gmail provider revoked Sam's access",
-          "when": "Sam replies to Ada from her conversation",
-          "then": "the reply is refused, saying the mailbox needs reconnecting, with the option to send through our sending instead, and Needs attention has the item for Sam",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's Gmail mailbox is private",
-          "when": "he makes it shared",
-          "then": "Kim sees the synced conversations with Contacts, and the Activity log names Sam",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "permission", "as": "Connected assistant through MCP, for Sam",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "Sam has no Outlook mailbox connected",
-          "when": "it tries to connect a mailbox for Sam",
-          "then": "refused; a person must sign in to the mailbox provider",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac6"
-        },
-        {
-          "id": "ac7", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Sam's Gmail mailbox is connected in Acme",
-          "when": "they list mailboxes",
-          "then": "Sam's mailbox does not show",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac7"
-        },
-        {
-          "id": "ac8", "kind": "failure", "as": "Sam, User role",
-          "given": "on the fake Gmail provider's consent screen for sam.partial@acme.example, Sam leaves out reading mail",
-          "when": "he connects that Gmail mailbox",
-          "then": "refused, saying the mailbox must allow reading and sending mail; nothing is stored",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac8"
-        },
-        {
-          "id": "ac9", "kind": "edge", "as": "Kim, User role",
-          "given": "Kim's Outlook mailbox kim@acme.example is connected, and the fake Outlook provider withdraws our access with its reauthorization notice",
-          "when": "Ada then emails kim@acme.example",
-          "then": "within 1 minute the mailbox shows as needing reconnecting, Needs attention has the item for Kim, and her reply to Ada through it is refused saying it needs reconnecting",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Sam, User role",
-          "given": "the fake Gmail provider revoked Sam's access, and Ada emailed him while it was revoked",
-          "when": "Sam signs in to Gmail again",
-          "then": "within 1 minute Ada's email shows in her conversation once, the mailbox shows as connected, and the Needs attention item is gone",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim's new Gmail mailbox holds an email from Ada sent 10 days ago and one sent 45 days ago",
-          "when": "she connects it",
-          "then": "within 1 minute the 10-day-old email shows in Ada's conversation with its original date, and the 45-day-old one never does: only the 30 days before connecting come in",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "Kim, User role",
-          "given": "Kim's new Outlook mailbox holds 120 emails with Ada from the last 30 days, more than the provider returns on one page",
-          "when": "she connects it",
-          "then": "within 2 minutes each of the 120 shows in Ada's conversation exactly once",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac12"
-        },
-        {
-          "id": "ac13", "kind": "happy", "as": "Kim, User role",
-          "given": "the fake IMAP provider holds Kim's mailbox kim.imap@acme.example, which is not connected",
-          "when": "she connects it with its IMAP and SMTP server details and password",
-          "then": "it shows as connected and private, only Kim sees it in her mailbox list, and no answer or Activity log line holds the password",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac13"
-        },
-        {
-          "id": "ac14", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim's new IMAP mailbox holds an email from Ada sent 10 days ago and one sent 45 days ago",
-          "when": "she connects it with its server details",
-          "then": "within 1 minute the 10-day-old email shows in Ada's conversation with its original date, and the 45-day-old one never does",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.connect.ac14"
-        }
+      "behaviour": "Users connect their own Gmail, Outlook or IMAP mailbox through the provider's official sign-in or IMAP server details, which must allow reading and sending. Mail with Contacts from the 30 days before connecting comes in, older mail never. A mailbox is private by default, and only its owner can share it. A reply to mail that came through it goes out through it, whoever writes it once it is shared; other email uses it only when its owner picks it. If the provider revokes access, the owner gets a Needs attention item to reconnect, and sends through it stop instead of taking another path.",
+      "tools": [
+        "mailboxes.connect",
+        "mailboxes.update",
+        "mailboxes.list"
       ]
     },
     {
       "id": "email.mailbox.sync",
       "title": "Keep a mailbox in two-way sync",
-      "behaviour": "Mail between a connected mailbox and a Contact syncs into the Contact's conversation in near real time, and replies written in the inbox go out through the mailbox in its own thread and show in its sent mail. Private mailbox mail shows only to its owner; Admins cannot read it either. Mail with people who are not Contacts creates no Contact or conversation. Each message lands once, across redelivered notices and restarts; lost notices, expired sign-ins, lapsed push subscriptions and lost provider history are recovered without duplicates.",
-      "tools": ["mailboxes.sync-status", "conversations.send"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.mailbox.connect", "conversations.receive"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's Gmail mailbox is connected and private",
-          "when": "Ada emails sam@acme.example",
-          "then": "within 1 minute the email shows in Ada's conversation for Sam",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "Kim, User role",
-          "given": "Ada emailed Sam's private Gmail mailbox",
-          "when": "Kim opens Ada's conversation and timeline",
-          "then": "the email is not there, and nothing hints that it exists",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Admin role",
-          "given": "Ada emailed Sam's private Gmail mailbox",
-          "when": "they open Ada's conversation",
-          "then": "the email is not shown to them either",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's Gmail mailbox is connected",
-          "when": "Sam replies to Ada inside Gmail itself",
-          "then": "the reply shows in Ada's conversation as outbound",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Sam, User role",
-          "given": "the fake Gmail provider drops the push notice for one email from Ada",
-          "when": "the regular reconciliation runs",
-          "then": "the email appears in Ada's conversation, once",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Sam, User role",
-          "given": "no Contact has news@example.com",
-          "when": "a newsletter from news@example.com reaches Sam's mailbox",
-          "then": "no Contact or conversation is created",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac6"
-        },
-        {
-          "id": "ac7", "kind": "failure", "as": "Sam, User role",
-          "given": "the fake Gmail provider rate-limits the sync",
-          "when": "Ada emails Sam",
-          "then": "the email arrives late but once, and no retry is shown anywhere",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Ada emailed Sam's Gmail mailbox",
-          "when": "they search for the email's subject",
-          "then": "no hits",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac8"
-        },
-        {
-          "id": "ac9", "kind": "happy", "as": "Sam, User role",
-          "given": "Ada emailed Sam's Gmail mailbox 'Kitchen quote', and it shows in her conversation",
-          "when": "Sam replies from her conversation, and Ada answers his reply",
-          "then": "Sam's reply goes out through Gmail in the same Gmail thread and shows in his Gmail sent mail, and Ada's conversation shows the three emails once each, in order",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac9"
-        },
-        {
-          "id": "ac10", "kind": "happy", "as": "Kim, User role",
-          "given": "Ada emailed Kim's Outlook mailbox 'Bathroom quote', and it shows in her conversation",
-          "when": "Kim replies from her conversation, and Ada answers her reply",
-          "then": "Kim's reply goes out through Outlook in the same Outlook conversation and shows in her sent items, and Ada's conversation shows the three emails once each, in order",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac10"
-        },
-        {
-          "id": "ac11", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim's Outlook mailbox is connected",
-          "when": "Ada emails kim@acme.example, and Kim answers inside Outlook itself",
-          "then": "within 1 minute both show in Ada's conversation for Kim, the answer as outbound",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac11"
-        },
-        {
-          "id": "ac12", "kind": "edge", "as": "Sam, User role",
-          "given": "the fake Gmail provider's push service delivers the notice for one email from Ada to Sam three times, and the fake Outlook provider posts its notice for one email from Ada to Kim twice",
-          "when": "the notices arrive",
-          "then": "each email shows in Ada's conversation once",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac12"
-        },
-        {
-          "id": "ac13", "kind": "edge", "as": "Sam, User role",
-          "given": "emails from Ada to Sam's Gmail and Kim's Outlook have synced",
-          "when": "the mail-sync service restarts, the providers send those emails' notices again, and Ada emails both once more",
-          "then": "the new emails show once each, and the earlier ones are still there once each",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac13"
-        },
-        {
-          "id": "ac14", "kind": "edge", "as": "Sam, User role",
-          "given": "Ada emailed Sam's Gmail and Kim's Outlook during an outage, and the providers no longer keep the history from our last sync",
-          "when": "Ada emails both again",
-          "then": "within 1 minute every email from the outage and after it shows once, and no email synced before the outage shows twice",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac14"
-        },
-        {
-          "id": "ac15", "kind": "edge", "as": "Sam, User role",
-          "given": "Sam and Kim connected their mailboxes more than an hour ago, so the access the providers gave then has expired",
-          "when": "Ada emails both, and Sam replies from her conversation",
-          "then": "the emails show in Ada's conversations, Sam's reply goes out through Gmail, and neither mailbox asks to be reconnected",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac15"
-        },
-        {
-          "id": "ac16", "kind": "edge", "as": "Sam, User role",
-          "given": "Sam's Gmail mailbox and Kim's Outlook mailbox were connected 8 days ago, longer than either provider keeps a push subscription",
-          "when": "Ada emails both",
-          "then": "both providers still push the new mail to us, and both emails show within 1 minute",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac16"
-        },
-        {
-          "id": "ac17", "kind": "failure", "as": "Kim, User role",
-          "given": "the fake Outlook provider throttles the sync of Kim's Outlook mailbox, asking us to wait 30 seconds",
-          "when": "Ada emails Kim",
-          "then": "the email arrives late but once, and no retry is shown anywhere",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac17"
-        },
-        {
-          "id": "ac18", "kind": "permission", "as": "Kim, User role",
-          "given": "Ada emailed Sam's private Gmail mailbox and Kim's private Outlook mailbox",
-          "when": "Kim, Sam and the Admin each search for both subjects and list Ada's conversations",
-          "then": "each owner finds only the email of their own mailbox, and nobody else sees a hit, a preview or a count of the other",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac18"
-        },
-        {
-          "id": "ac19", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim's IMAP mailbox is connected, and the mail-sync service waits on its inbox with IMAP IDLE",
-          "when": "Ada emails it",
-          "then": "within 10 seconds the email shows in Ada's conversation for Kim",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac19"
-        },
-        {
-          "id": "ac20", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim's IMAP mailbox is connected",
-          "when": "Kim writes to Ada from her own mail app, which files the email in her sent folder",
-          "then": "within 5 minutes it shows in Ada's conversation as outbound, once",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac20"
-        },
-        {
-          "id": "ac21", "kind": "happy", "as": "Kim, User role",
-          "given": "Ada emailed Kim's IMAP mailbox 'Garden quote', and it shows in her conversation",
-          "when": "Kim replies from her conversation, and Ada answers her reply",
-          "then": "Kim's reply goes out through her mailbox's SMTP server answering Ada's email, a copy is filed in her sent folder, and Ada's conversation shows the three emails once each, in order",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac21"
-        },
-        {
-          "id": "ac22", "kind": "edge", "as": "Kim, User role",
-          "given": "Kim's IMAP mailbox is connected and an email from Ada has synced",
-          "when": "the IMAP server drops every connection of ours, and Ada emails again",
-          "then": "within 1 minute the new email shows once, and the earlier one is still there once",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac22"
-        },
-        {
-          "id": "ac23", "kind": "edge", "as": "Kim, User role",
-          "given": "the fake IMAP provider lets Kim's mailbox hold 2 connections at once and refuses more at sign-in, and the mailbox is connected",
-          "when": "Ada emails it twice, Kim writes to Ada from her own mail app, and Kim replies from Ada's conversation",
-          "then": "within 5 minutes the three emails and the reply show once each, the reply goes out through her SMTP server, and the provider refuses at most one connection of ours",
-          "test": "acceptance/email/sync.spec.ts#email.mailbox.sync.ac23"
-        }
+      "behaviour": "Mail between a connected mailbox and a Contact syncs into the Contact's conversation in near real time, with its photos and files (up to 50 MB an email, no signature logos; one that can't come says so). Replies from the inbox go out through the mailbox and show in its sent mail. Private mailbox mail shows only to its owner and the assignee of a ticket about it, not to Admins. Mail with others creates no Contact or conversation; the owner sees who was left out and can add them, which brings their mail in. Each message lands once, even after lost notices, an expired sign-in or lost history.",
+      "tools": [
+        "mailboxes.sync-status",
+        "mailboxes.add-sender",
+        "conversations.send"
       ]
     },
     {
       "id": "email.mailbox.disconnect",
       "title": "Disconnect a mailbox and choose what stays",
-      "behaviour": "When a mailbox is disconnected, by its owner or by an Admin removing them, emails sent from our inbox always stay. Synced mail in threads with Contacts is kept with the Contacts, the default, or deleted, as the person disconnecting chooses; kept mail becomes visible to staff by Role. All other synced mail is deleted. Deleting is permanent, so an internal agent's request to delete waits for a person.",
-      "tools": ["mailboxes.disconnect"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.mailbox.sync"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's private mailbox has synced 5 emails with Ada",
-          "when": "he disconnects it and keeps the default",
-          "then": "the 5 emails stay in Ada's conversation, and Kim can now see them",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac1"
-        },
-        {
-          "id": "ac2", "kind": "happy", "as": "Admin role",
-          "given": "Sam is being removed, his mailbox synced 5 emails with Ada, and he sent 2 from the inbox",
-          "when": "they disconnect Sam's mailbox and choose delete",
-          "then": "the 5 synced emails are gone, the 2 sent from the inbox stay, and the Activity log names the Admin",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "Kim, User role",
-          "given": "Sam's Gmail mailbox is connected",
-          "when": "she disconnects it",
-          "then": "refused; only Sam or an Admin can disconnect it",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac3"
-        },
-        {
-          "id": "ac4", "kind": "failure", "as": "Sam, User role",
-          "given": "Sam's mailbox is already disconnected",
-          "when": "he disconnects it again",
-          "then": "it succeeds and changes nothing: it stays disconnected",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, for Sam",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "Sam's mailbox has synced 5 emails with Ada",
-          "when": "it disconnects Sam's mailbox and chooses delete",
-          "then": "the disconnect waits for Sam's approval in the Approvals list, because deleting synced mail is permanent; nothing changes until he approves",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Sam, User role",
-          "given": "Sam's mailbox synced an email with his dentist, who is not a Contact",
-          "when": "he disconnects it and keeps the default",
-          "then": "that email is deleted from our side",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "Sam, User role",
-          "given": "Sam's Gmail mailbox and Kim's Outlook mailbox are connected",
-          "when": "each disconnects their own",
-          "then": "the fake Gmail provider holds no push subscription or sign-in of ours for Sam's mailbox, the fake Outlook provider holds no subscription for Kim's, and mail Ada sends to either afterwards never shows",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac7"
-        },
-        {
-          "id": "ac8", "kind": "happy", "as": "Kim, User role",
-          "given": "Kim's IMAP mailbox is connected",
-          "when": "she disconnects it",
-          "then": "within 1 minute our side keeps no copy of its password, the IMAP server holds no connection of ours, and mail Ada sends to it afterwards never shows",
-          "test": "acceptance/email/mailbox.spec.ts#email.mailbox.disconnect.ac8"
-        }
+      "behaviour": "When a mailbox is disconnected, by its owner or by an Admin removing them, emails sent from our inbox always stay. Synced mail with Contacts is kept, visible to staff by Role, or deleted, as the person chooses: a private mailbox is refused without a choice, a shared one keeps by default. All other synced mail is deleted. A private mailbox is also disconnected by itself when its owner is removed or stops working in the Sub-account: its mail stays, private, and nothing more comes in; a shared one stays connected. Deleting is permanent, so an internal agent's request to delete waits for a person.",
+      "tools": [
+        "mailboxes.disconnect"
       ]
     },
     {
       "id": "email.own-provider",
       "title": "Send through the Account's own email provider",
-      "behaviour": "In Settings, Advanced, an Admin connects the Account's own Amazon SES, Mailgun or SendGrid account by key, after a screen that says plainly what changes, offers to keep ours, and records the person, time and wording version. Email from domains on that connection goes through it, and consent, our suppression and spending caps still apply. Keys are never shown again, health is checked, problems go to Needs attention, and switching back is one click where the domain is verified with us.",
-      "tools": ["own-providers.connect", "own-providers.disconnect", "own-providers.check"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.domain.add"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Admin role",
-          "given": "acme.example is verified with us",
-          "when": "they connect Acme's own Mailgun account with valid test keys for acme.example and accept the screen",
-          "then": "email from acme.example goes through Mailgun, and the acceptance is stored with the Admin, the time and the wording version",
-          "test": "acceptance/email/own-provider.spec.ts#email.own-provider.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Admin role",
-          "given": "acme.example is verified with us",
-          "when": "they connect Mailgun with a wrong key",
-          "then": "the error says the provider rejected the key; nothing is stored",
-          "test": "acceptance/email/own-provider.spec.ts#email.own-provider.ac2"
-        },
-        {
-          "id": "ac3", "kind": "permission", "as": "User role without manage settings in Email",
-          "given": "acme.example is verified with us",
-          "when": "they connect Mailgun",
-          "then": "refused with the permission error; nothing is stored",
-          "test": "acceptance/email/own-provider.spec.ts#email.own-provider.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "Connected assistant through MCP, with manage settings in Email in its Grant",
-          "principal": "connected-assistant", "via": "mcp", "approval": true,
-          "given": "acme.example is verified with us",
-          "when": "it connects SendGrid keys",
-          "then": "the connection waits for a person's approval, because it changes keys; nothing is stored until someone approves",
-          "test": "acceptance/email/own-provider.spec.ts#email.own-provider.ac4"
-        },
-        {
-          "id": "ac5", "kind": "edge", "as": "Admin role",
-          "needs": ["consent.opt-out", "email.send"],
-          "given": "acme.example sends through Mailgun, and Ada unsubscribed from Acme's marketing email",
-          "when": "a marketing email to Ada is sent",
-          "then": "our check blocks it before Mailgun receives anything",
-          "test": "acceptance/email/own-provider.spec.ts#email.own-provider.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "needs": ["email.send"],
-          "given": "Acme's own Mailgun keys fail the health check",
-          "when": "they switch back to our sending",
-          "then": "email from acme.example goes through our sending at once, because the domain is verified with us",
-          "test": "acceptance/email/own-provider.spec.ts#email.own-provider.ac6"
-        }
+      "behaviour": "In Settings, Advanced, an Admin connects the Account's own Amazon SES, Mailgun or SendGrid account by key; who connected it, and when, is recorded. Email from domains on that connection goes through it, and consent, our suppression and spending caps still apply. Keys are never shown again, health is checked, problems go to Needs attention, and switching back is one click where the domain is verified with us.",
+      "tools": [
+        "own-providers.connect",
+        "own-providers.disconnect",
+        "own-providers.check"
       ]
     },
     {
       "id": "email.templates.edit",
       "title": "Build email templates in the builder",
       "behaviour": "Email templates are projects in the same builder as pages, made from email-safe components that render responsive, dark-mode-aware email for the main mail apps, and they use the Brand's styles. People and agents edit the same files. Drafts save automatically, each save is a version, and changes can be undone or an earlier version restored. Snapshots copy templates, and Shared items can link them.",
-      "tools": ["email-templates.create", "email-templates.update", "email-templates.versions.restore", "email-templates.list"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "Acme has no templates",
-          "when": "they create a template with a heading, text and a button, and save it",
-          "then": "version 1 exists, and its email passes the render checks for the main mail apps on desktop and mobile, in light and dark mode",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role without create in Email",
-          "given": "Acme has no templates",
-          "when": "they create a template",
-          "then": "refused with the permission error; nothing is saved",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "Connected assistant through MCP, with edit in Email in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a template at version 1",
-          "when": "it writes a component that is not in the email-safe set",
-          "then": "the save is refused, naming the component, and version 1 stays",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac3"
-        },
-        {
-          "id": "ac4", "kind": "happy", "as": "Connected assistant through MCP, with edit in Email in its Grant",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a template at version 1",
-          "when": "it changes the button text",
-          "then": "version 2 exists, and the Activity log names the assistant and the User who gave the Grant",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "version 2 changed the button text",
-          "when": "they restore version 1",
-          "then": "the template matches version 1, and version 3 records the restore",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac5"
-        },
-        {
-          "id": "ac6", "kind": "edge", "as": "Admin role",
-          "given": "a template uses the Brand's styles",
-          "when": "the Brand's main colour changes and they preview the template",
-          "then": "the button shows the new colour",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac6"
-        },
-        {
-          "id": "ac7", "kind": "happy", "as": "in-app assistant acting for a User",
-          "principal": "in-app-assistant",
-          "needs": ["ai.assistant.chat"],
-          "given": "the User has the templates list open",
-          "when": "the User asks it for a welcome email in the Brand's style",
-          "then": "a draft template appears for the User to review, and nothing is sent",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac7"
-        },
-        {
-          "id": "ac8", "kind": "isolation", "as": "Admin of Birch",
-          "given": "Acme has a template",
-          "when": "they open it by id",
-          "then": "not found",
-          "test": "acceptance/email/templates.spec.ts#email.templates.edit.ac8"
-        }
+      "tools": [
+        "email-templates.create",
+        "email-templates.update",
+        "email-templates.versions.restore",
+        "email-templates.list"
       ]
     },
     {
       "id": "email.templates.global-block",
       "title": "Reuse global blocks across emails",
       "behaviour": "A global block, such as a footer, is defined once and placed in many templates. Changing it updates every template that uses it, and the editor says how many that is before saving. A template can detach its copy to change it alone. Deleting a block that is in use leaves each template its own copy.",
-      "tools": ["email-blocks.create", "email-blocks.update", "email-blocks.delete", "email-templates.update"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.templates.edit"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "the footer block is in 12 templates",
-          "when": "they change its address line and save",
-          "then": "they were told 12 templates use it, and all 12 show the new line",
-          "test": "acceptance/email/blocks.spec.ts#email.templates.global-block.ac1"
-        },
-        {
-          "id": "ac2", "kind": "edge", "as": "User role",
-          "given": "one of the 12 templates detached its footer",
-          "when": "the footer block changes",
-          "then": "that template keeps its own footer, and the other 11 change",
-          "test": "acceptance/email/blocks.spec.ts#email.templates.global-block.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role",
-          "given": "the footer block is in 12 templates",
-          "when": "they delete the footer block",
-          "then": "it is deleted, and all 12 templates keep the footer as their own copy",
-          "test": "acceptance/email/blocks.spec.ts#email.templates.global-block.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without edit in Email",
-          "given": "the footer block is in 12 templates",
-          "when": "they change it",
-          "then": "refused with the permission error; nothing changes",
-          "test": "acceptance/email/blocks.spec.ts#email.templates.global-block.ac4"
-        },
-        {
-          "id": "ac5", "kind": "undo", "as": "User role",
-          "given": "they changed the footer block a minute ago",
-          "when": "they undo",
-          "then": "all 12 templates show the old footer again",
-          "test": "acceptance/email/blocks.spec.ts#email.templates.global-block.ac5"
-        }
+      "tools": [
+        "email-blocks.create",
+        "email-blocks.update",
+        "email-blocks.delete",
+        "email-templates.update"
       ]
     },
     {
       "id": "email.templates.merge-fields",
       "title": "Fill emails from Contact fields with fallbacks",
-      "behaviour": "Templates and subjects insert Contact, Sub-account and sender fields as merge fields, each with an optional fallback used when the value is empty. An unknown field is saved and renders as its fallback or nothing; the spam check warns about it. A field hidden from the Role an email is sent under renders as its fallback, never its value. The preview shows the result for a chosen Contact.",
-      "tools": ["email-templates.update", "email-templates.render"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.templates.edit"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role",
-          "given": "a template says 'Hi {{contact.first_name|there}}'",
-          "when": "they preview it for Ada and for a Contact with no first name",
-          "then": "the previews read 'Hi Ada' and 'Hi there'",
-          "test": "acceptance/email/merge-fields.spec.ts#email.templates.merge-fields.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "User role",
-          "given": "Acme has no field called shoe size",
-          "when": "they save a template with {{contact.shoe_size}}",
-          "then": "it is saved, the field renders empty in the preview, and the spam check warns about it",
-          "test": "acceptance/email/merge-fields.spec.ts#email.templates.merge-fields.ac2"
-        },
-        {
-          "id": "ac3", "kind": "edge", "as": "Admin role",
-          "needs": ["workflows.action.send"],
-          "given": "a template uses the Budget field with the fallback 'your budget', in a workflow published under the seeded assigned-to-me-only Role",
-          "when": "the workflow emails Ada",
-          "then": "the email says 'your budget', never Ada's Budget value",
-          "test": "acceptance/email/merge-fields.spec.ts#email.templates.merge-fields.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "User whose Role hides the Budget field",
-          "given": "a template uses the Budget field with the fallback 'your budget'",
-          "when": "they preview it for Ada",
-          "then": "the preview shows 'your budget', not Ada's Budget",
-          "test": "acceptance/email/merge-fields.spec.ts#email.templates.merge-fields.ac4"
-        }
+      "behaviour": "Templates and subjects insert Contact, Sub-account and sender fields as merge fields, and in a Workflow's email its trigger's and earlier steps', like {{trigger.start}}, each with an optional fallback used when the value is empty. An unknown field is saved and the spam check warns about it. A field with no value goes out as its fallback. Without one, a name is left out, an automatic email goes without that sentence, and one sent by hand is stopped. A field hidden from the Role an email is sent under renders as its fallback, never its value. The preview shows the result for a chosen Contact.",
+      "tools": [
+        "email-templates.update",
+        "email-templates.render"
       ]
     },
     {
       "id": "email.templates.preview",
       "title": "Preview and test an email",
       "behaviour": "The editor previews a template on desktop and mobile, in light and dark mode, with a chosen Contact's data. Users send a test to any address; tests are marked as tests and stay out of statistics and workflows.",
-      "tools": ["email-templates.render", "email-templates.send-test"],
-      "surfaces": ["web", "rest", "cli", "mcp"],
-      "dependsOn": ["email.templates.edit", "email.send"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "Sam, User role",
-          "given": "a welcome template",
-          "when": "he sends a test of it to sam@acme.example",
-          "then": "the fake email provider receives one email marked as a test, and no statistics or workflow events record it",
-          "test": "acceptance/email/preview.spec.ts#email.templates.preview.ac1"
-        },
-        {
-          "id": "ac2", "kind": "failure", "as": "Sam, User role",
-          "given": "a welcome template",
-          "when": "he sends a test of it to ada@example.com",
-          "then": "the fake email provider receives one email marked as a test",
-          "test": "acceptance/email/preview.spec.ts#email.templates.preview.ac2"
-        },
-        {
-          "id": "ac3", "kind": "happy", "as": "User role",
-          "given": "a welcome template that uses the Contact's first name",
-          "when": "they preview it on mobile in dark mode for Ada",
-          "then": "the preview shows Ada's name and the dark-mode colours",
-          "test": "acceptance/email/preview.spec.ts#email.templates.preview.ac3"
-        },
-        {
-          "id": "ac4", "kind": "permission", "as": "custom Role without view in Email",
-          "given": "a welcome template",
-          "when": "they preview it",
-          "then": "refused with the permission error",
-          "test": "acceptance/email/preview.spec.ts#email.templates.preview.ac4"
-        },
-        {
-          "id": "ac5", "kind": "permission", "as": "Connected assistant through MCP, for Sam",
-          "principal": "connected-assistant", "via": "mcp",
-          "given": "a welcome template",
-          "when": "it sends Sam a test of it",
-          "then": "the test goes without approval, because Sam is a User of Acme",
-          "test": "acceptance/email/preview.spec.ts#email.templates.preview.ac5"
-        }
+      "tools": [
+        "email-templates.render",
+        "email-templates.send-test"
       ]
     }
   ]

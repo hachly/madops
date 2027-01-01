@@ -19,15 +19,16 @@ use serde_json::Value;
 
 use crate::crypto::{hmac_sha256, random_b64url, same_bytes, sha256_hex};
 use crate::forwarded::{ProxyTrust, edge_place, request_origin};
-use crate::jwt::{JoseError, VerifyOptions, b64url, decode_jwt, jwt_verify};
-use crate::provider::{JsonObject, OidcProvider, issued_to, issuer_for_host};
+use crate::jwt::{JoseError, VerifyOptions, b64url, decode_jwt, jwt_verify, token_session};
+use crate::provider::{JsonObject, OidcProvider, issuer_for_host};
 use crate::request::Request;
-use crate::unassigned_staff::UNASSIGNED_STAFF_BRAND;
+use crate::brand_rules::ACCOUNT_STAFF_BRAND;
 
 pub const SUB_ACCOUNT_HEADER: &str = "Sub-Account-Id";
 pub const VISITOR_SESSION_HEADER: &str = "Visitor-Session";
 pub const FRONT_ACCESS_PREFIX: &str = "mfa_";
-pub const CREDENTIAL_PREFIXES: [&str; 2] = ["psk_", "psa_"];
+pub const KEY_PREFIX: &str = "psk_";
+pub const CREDENTIAL_PREFIXES: [&str; 2] = [KEY_PREFIX, "psa_"];
 pub const SCOPED_PREFIX: &str = "pss_";
 pub const PORTAL_VISITOR_KINDS: &[&str] = &["memberships.portal"];
 
@@ -98,6 +99,8 @@ pub struct GrantQuery {
     pub brand_id: String,
     pub user_id: String,
     pub client_id: String,
+    pub host: String,
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +220,12 @@ pub trait CredentialLookup: Send + Sync {
 }
 
 #[async_trait]
+pub trait KeyHomes: Send + Sync {
+    async fn of_key(&self, key: &str, sub_account_id: Option<&str>) -> Result<Option<String>, Error>;
+    async fn of_sub_account(&self, id: &str) -> Result<Option<String>, Error>;
+}
+
+#[async_trait]
 pub trait SessionsFrom: Send + Sync {
     async fn sessions_from(&self) -> Result<Option<i64>, Error>;
 }
@@ -327,6 +336,8 @@ fn told_of(reason: RefusalReason) -> SignedIn {
     match reason {
         RefusalReason::KeyRevoked => SignedIn::KeyEnded(KeyEnded::Revoked),
         RefusalReason::KeyExpired => SignedIn::KeyEnded(KeyEnded::Expired),
+        RefusalReason::Credential => SignedIn::KeyEnded(KeyEnded::Unknown),
+        RefusalReason::SubAccount => SignedIn::KeyEnded(KeyEnded::SubAccount),
         _ => SignedIn::Refused,
     }
 }
@@ -349,6 +360,18 @@ fn ended_before(claims: &JsonObject, sessions_from: Option<f64>) -> bool {
 fn bearer(request: &Request) -> Option<String> {
     let value = request.header("authorization").unwrap_or_default();
     BEARER.captures(&value).and_then(|c| c.get(1)).map(|m| m.as_str().to_owned())
+}
+
+pub fn carries_key(request: &Request) -> bool {
+    key_sent(request).is_some()
+}
+
+pub fn key_sent(request: &Request) -> Option<String> {
+    bearer(request).filter(|token| token.starts_with(KEY_PREFIX))
+}
+
+pub fn sub_account_named(request: &Request) -> Option<String> {
+    request.header(SUB_ACCOUNT_HEADER).filter(|id| is_uuid(id))
 }
 
 fn jose_refusal(error: JoseError) -> Stop {
@@ -500,6 +523,7 @@ struct Host {
 struct Standing {
     permission_version: i64,
     allowed: bool,
+    other_brand: bool,
     sessions_from: Option<f64>,
 }
 
@@ -632,7 +656,7 @@ impl Inner {
         let sql = format!(
             "SELECT u.permission_version, u.reach, u.sessions_ended_at, u.signed_in_at,
                         EXISTS (SELECT 1 FROM sub_accounts s WHERE s.brand_id = $1::uuid AND tenancy.sub_account_live(s.account_id, s.id))
-                          OR ($2::boolean AND $1::uuid IN ({UNASSIGNED_STAFF_BRAND})) AS reaches_brand,
+                          OR ($2::boolean AND $1::uuid IN ({ACCOUNT_STAFF_BRAND})) AS reaches_brand,
                         EXISTS (SELECT 1 FROM sub_accounts s WHERE s.id = $3::uuid AND s.brand_id <> $1::uuid) AS other_brand
                  FROM users u WHERE u.account_id = $4::uuid AND u.id = $5::uuid"
         );
@@ -653,9 +677,11 @@ impl Inner {
                     _ => f64::INFINITY,
                 });
                 let reach_all = row.str("reach").as_deref() == Some("all");
+                let other_brand = row.bool("other_brand") == Some(true);
                 Standing {
                     permission_version: row.i64("permission_version").unwrap_or(0),
-                    allowed: (reach_all || row.bool("reaches_brand") == Some(true)) && row.bool("other_brand") != Some(true),
+                    allowed: (reach_all || row.bool("reaches_brand") == Some(true)) && !other_brand,
+                    other_brand,
                     sessions_from,
                 }
             }))
@@ -748,6 +774,7 @@ impl Inner {
     }
 
     async fn act_as_app(&self, brand: &HostBrand, found: &Credential, named: Option<String>) -> Step<Authenticated> {
+        let chosen = named.is_some();
         let sub_account_id = named.or_else(|| match found.sub_account_ids.as_deref() {
             Some([only]) => Some(only.clone()),
             _ => None,
@@ -756,7 +783,7 @@ impl Inner {
         if let Some(sub) = &sub_account_id {
             let covered = found.sub_account_ids.as_ref().is_none_or(|ids| ids.contains(sub));
             if covered && self.brand_of_sub_account(&tenant, sub, &brand.brand_id).await? == Place::Other {
-                return refuse(RefusalReason::Brand);
+                return refuse(if chosen { RefusalReason::SubAccount } else { RefusalReason::Credential });
             }
         }
         Ok(Authenticated::signed_in(tenant, Surface::Rest))
@@ -792,7 +819,7 @@ impl Inner {
         if surface != "portal" {
             return refuse(RefusalReason::Host);
         }
-        if !issued_to(&claims, &client_id) {
+        if !audience_includes(&claims, &client_id)? {
             return refuse(RefusalReason::Client);
         }
         if !audience_includes(&claims, &audience)? {
@@ -935,7 +962,7 @@ impl Inner {
     async fn authenticate(&self, request: &Request) -> Step<Authenticated> {
         let Some(token) = bearer(request) else { return refuse(RefusalReason::NoToken) };
         let Some(origin) = request_origin(request, &self.options.trust) else { return refuse(RefusalReason::Host) };
-        let Some(host) = self.host_of(&origin.host).await? else { return refuse(RefusalReason::Host) };
+        let Some(host) = self.host_of(&origin.host).await? else { return refuse(if token.starts_with(KEY_PREFIX) { RefusalReason::Credential } else { RefusalReason::Host }) };
         let brand = host.brand.clone();
         let issuer = issuer_for_host(&origin.host);
         let Some(path) = routed_path(request) else { return refuse(RefusalReason::Path) };
@@ -1037,16 +1064,16 @@ impl Inner {
             return self.act_as_app(&brand, &found, named).await;
         }
         let standing = self.standing(&brand, &user_id, named.as_deref(), !on_mcp).await?;
-        if !standing.allowed {
-            return refuse(RefusalReason::Brand);
-        }
         if ended_before(&claims, standing.sessions_from) {
             return refuse(RefusalReason::Expired);
+        }
+        if !standing.allowed {
+            return refuse(if standing.other_brand { RefusalReason::SubAccount } else { RefusalReason::Brand });
         }
         if on_mcp {
             let grant = match &self.options.grants {
                 Some(grants) => {
-                    let query = GrantQuery { account_id: brand.account_id.clone(), brand_id: brand.brand_id.clone(), user_id: user_id.clone(), client_id: client_id.clone() };
+                    let query = GrantQuery { account_id: brand.account_id.clone(), brand_id: brand.brand_id.clone(), user_id: user_id.clone(), client_id: client_id.clone(), host: origin.host.clone(), session: token_session(&claims).map(str::to_owned) };
                     grants.find(&query).await?
                 }
                 None => None,

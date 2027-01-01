@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon } from '@mados/ui';
 import { Download } from 'lucide-react';
 import { useState } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { matchingIds } from '../records/list/bulk-actions.tsx';
+import { BulkButton } from '../records/list/bulk-bar.tsx';
 import { isLinkedKey } from '../records/list/linked-fields.ts';
 import type { BulkContext } from '../records/list/record-list.tsx';
 import type { RecordKindConfig } from '../records/types.ts';
@@ -64,9 +64,6 @@ export function ExportButton({ kind, bulk, lead, allowed }: ExportButtonProps) {
   };
 
   return (
-    <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run()} data-testid="bulk-export">
-      <Icon icon={Download} size="sm" />
-      {busy ? t('crm.export.running') : t('crm.export.button')}
-    </Button>
+    <BulkButton id="bulk-export" icon={Download} label={busy ? t('crm.export.running') : t('crm.export.button')} disabled={busy} onSelect={() => void run()} />
   );
 }

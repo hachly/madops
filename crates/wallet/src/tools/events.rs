@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::common::{failed, migrator, not_copied, say, service, sub_name, tool_handler};
-use super::topups::{TOPUP_COLUMNS, TopUpRow, ask_key_of, charge_client_top_up, charge_top_up, top_up_row};
+use super::topups::{RETRY_KEY, TOPUP_COLUMNS, TopUpRow, ask_key_of, charge_client_top_up, charge_top_up, top_up_row};
 use super::views::sub_wallet;
 use crate::close::Actor;
 use crate::db::{R, at, text};
@@ -352,7 +352,7 @@ async fn top_up_succeeded(deps: &Deps, event: &ProviderEvent, payment_ref: &str)
         .query(
             &format!(
                 "select {TOPUP_COLUMNS} from wallet.topup
-      where account_id = $1 and kind = $2 and state = 'charging' and payment_ref is null and ($3::boolean or target_payment_account = $4)
+      where account_id = $1 and kind = $2 and state in ('charging', 'declined') and payment_ref is null and ($3::boolean or target_payment_account = $4)
       order by created_at"
             ),
             &[Param::from(account_id.as_str()), Param::from(if platform { "topup" } else { "client-topup" }), Param::from(platform), Param::from(event.payment_account_id.as_str())],
@@ -362,6 +362,14 @@ async fn top_up_succeeded(deps: &Deps, event: &ProviderEvent, payment_ref: &str)
         let row = top_up_row(r);
         row.charge_ref.as_deref() == Some(payment_ref) || key.is_some_and(|k| ask_key_of(&row) == k)
     }) else {
+        if let Some(key) = key.filter(|k| ["topup:", "client-topup:", "auto:", RETRY_KEY].iter().any(|ours| k.starts_with(ours))) {
+            let held = pool
+                .query("select 1 from wallet.topup where account_id = $1 and payment_ref = $2 limit 1", &[Param::from(account_id.as_str()), Param::from(payment_ref)])
+                .await?;
+            if held.is_empty() {
+                alert(deps, "topup_payment_without_topup", event, &[("key", key.to_owned()), ("paymentRef", payment_ref.to_owned())]).await?;
+            }
+        }
         return Ok(Applied::default());
     };
     let row: TopUpRow = top_up_row(found);
@@ -374,7 +382,7 @@ async fn top_up_succeeded(deps: &Deps, event: &ProviderEvent, payment_ref: &str)
     let payment_account = if platform { "platform".to_owned() } else { event.payment_account_id.clone() };
     let kept = pool
         .execute(
-            "update wallet.topup set payment_account = $2, payment_ref = $3 where id = $1 and state = 'charging' and payment_ref is null and attempt = $4",
+            "update wallet.topup set state = 'charging', payment_account = $2, payment_ref = $3 where id = $1 and state in ('charging', 'declined') and payment_ref is null and attempt = $4",
             &[Param::from(row.id.as_str()), Param::from(payment_account.as_str()), Param::from(payment_ref), Param::from(row.attempt)],
         )
         .await?;

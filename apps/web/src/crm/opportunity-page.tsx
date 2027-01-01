@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { addressLines } from '@mados/shared';
+import { displayPhone } from '@mados/shared/phone';
 import { Button, Card, FieldRow, Icon, MenuItem, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
-import { Archive, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Archive, MapPin, X } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { LostDialog, StatusBadge, StatusButtons, useOpportunityChanges, usePipelines, type Opportunity, type Pipeline } from '../opportunities/shared.tsx';
@@ -15,14 +17,15 @@ import { RecordLinkText, useChange } from '../records/page/side-cards.tsx';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import type { RecordRow } from '../records/types.ts';
 import { IfMay } from '../shared/may.tsx';
-import { AppointmentsCard, PaymentsCard, useContactMay } from '../records/page/contact-parts.tsx';
+import { addressOf } from '../records/page/contact-general.tsx';
+import { FilesCard } from '../records/page/files-card.tsx';
+import { useCountryName } from '../shared/country-picker.tsx';
+import { AppointmentsCard, EstimatesCard, PaymentsCard, useContactMay } from '../records/page/contact-parts.tsx';
 import { mayShow } from '../shared/may.tsx';
 import { MessageButton, RecordTasksCard } from './record-cards.tsx';
 import { DocumentsCard } from '../money/payments/documents-card.tsx';
 import { BookDialog } from '../automation/calendars/book-dialog.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
-
-import { displayPhone } from '@mados/shared/phone';
 
 export function OpportunityScreen() {
   const { subAccountId, recordId } = useParams({ from: '/s/$subAccountId/opportunities/$recordId' });
@@ -59,12 +62,22 @@ export function OpportunityPage({ subAccountId, recordId }: { subAccountId: stri
           ) : null
         }
         main={(row) => <PipelineCard opportunity={row as Opportunity} pipelines={list} move={move} />}
-        side={(row) => <OpportunitySide opportunity={row as Opportunity} subAccountId={subAccountId} />}
+        side={(row) => {
+          const { id, contactId } = row as Opportunity;
+          return (
+            <WorkCards recordId={id} contactId={contactId ?? null} opportunityId={id} subAccountId={subAccountId}>
+              <FilesCard recordId={id} />
+              <AdditionalContactsCard opportunity={row as Opportunity} subAccountId={subAccountId} />
+            </WorkCards>
+          );
+        }}
       />
       <LostDialog opportunity={lost} onClose={() => setLost(null)} setStatus={setStatus} />
     </>
   );
 }
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 function PipelineCard({ opportunity, pipelines, move }: { opportunity: Opportunity; pipelines: readonly Pipeline[]; move: ReturnType<typeof useOpportunityChanges>['move'] }) {
   const { t, format } = useApp();
@@ -78,8 +91,9 @@ function PipelineCard({ opportunity, pipelines, move }: { opportunity: Opportuni
               value={opportunity.pipelineId}
               onValueChange={(pipelineId) => {
                 const to = pipelines.find((p) => p.id === pipelineId);
-                const first = to?.stages[0];
-                if (to && first) void move(opportunity, first, to.id);
+                const name = pipeline?.stages.find((s) => s.id === opportunity.stageId)?.name;
+                const stage = to?.stages.find((s) => name !== undefined && sameName(s.name, name)) ?? to?.stages[0];
+                if (to && stage) void move(opportunity, stage, to.id);
               }}
             >
               <SelectTrigger id="opportunity-pipeline-move" aria-label={t('opportunities.card.movePipeline')} data-testid="pipeline-move">
@@ -127,7 +141,7 @@ function PipelineCard({ opportunity, pipelines, move }: { opportunity: Opportuni
         </FieldRow>
         {opportunity.closedOn ? (
           <FieldRow label={t('records.opportunity.field.closedOn')}>
-            <span className="flex min-h-control items-center text-body text-text tabular-nums">{format.date(new Date(`${opportunity.closedOn}T12:00:00Z`))}</span>
+            <span className="flex min-h-control items-center text-body text-text tabular-nums">{format.calendarDate(new Date(`${opportunity.closedOn}T12:00:00Z`))}</span>
           </FieldRow>
         ) : null}
       </div>
@@ -135,20 +149,21 @@ function PipelineCard({ opportunity, pipelines, move }: { opportunity: Opportuni
   );
 }
 
-function OpportunitySide({ opportunity, subAccountId }: { opportunity: Opportunity; subAccountId: string }) {
+export function WorkCards({ recordId, contactId, opportunityId, subAccountId, children }: { recordId: string; contactId: string | null; opportunityId?: string; subAccountId: string; children?: ReactNode }) {
   const { may, probe } = useContactMay();
-  const contactId = opportunity.contactId;
   const [booking, setBooking] = useState(false);
+  const deal = opportunityId ? { opportunityId } : {};
   return (
     <>
       {probe}
       {contactId ? <ContactCard contactId={contactId} subAccountId={subAccountId} /> : null}
-      <AdditionalContactsCard opportunity={opportunity} subAccountId={subAccountId} />
-      <RecordTasksCard recordId={opportunity.id} subAccountId={subAccountId} />
-      {contactId && mayShow(may, 'calendars.bookings.list') ? <AppointmentsCard contactId={contactId} subAccountId={subAccountId} opportunityId={opportunity.id} onBook={() => setBooking(true)} /> : null}
+      {children}
+      <RecordTasksCard recordId={recordId} subAccountId={subAccountId} />
+      {contactId && mayShow(may, 'calendars.bookings.list') ? <AppointmentsCard contactId={contactId} subAccountId={subAccountId} {...deal} onBook={() => setBooking(true)} /> : null}
+      {opportunityId && mayShow(may, 'payments.estimates.list') ? <EstimatesCard opportunityId={opportunityId} contactId={contactId} subAccountId={subAccountId} canAdd={mayShow(may, 'payments.estimates.create')} /> : null}
       {contactId && mayShow(may, 'payments.invoices.list') ? <PaymentsCard contactId={contactId} subAccountId={subAccountId} /> : null}
-      <DocumentsCard contactId={contactId ?? null} recordId={opportunity.id} />
-      {booking ? <BookDialog open contactId={contactId ?? null} opportunityId={opportunity.id} onClose={() => setBooking(false)} /> : null}
+      {opportunityId || contactId ? <DocumentsCard contactId={contactId} {...(opportunityId ? { recordId: opportunityId } : {})} /> : null}
+      {booking ? <BookDialog open contactId={contactId} {...deal} onClose={() => setBooking(false)} /> : null}
     </>
   );
 }
@@ -156,7 +171,15 @@ function OpportunitySide({ opportunity, subAccountId }: { opportunity: Opportuni
 function ContactCard({ contactId, subAccountId }: { contactId: string; subAccountId: string }) {
   const { t } = useApp();
   const contact = useToolQuery('contacts.get', { id: contactId });
-  if (!contact.data) return null;
+  const countryName = useCountryName();
+  if (!contact.data) {
+    if (contact.error?.code !== 'not_found' && contact.error?.code !== 'forbidden') return null;
+    return (
+      <Card title={t('records.contact.one')} data-testid="for-card">
+        <p className="px-3 py-2 text-text-muted">{t('money.contactHidden')}</p>
+      </Card>
+    );
+  }
   const row = contact.data;
   const name = [row['firstName'], row['lastName']].filter((v): v is string => typeof v === 'string' && v !== '').join(' ') || t('records.unnamed');
   const first = (list: unknown): string | null => {
@@ -167,6 +190,8 @@ function ContactCard({ contactId, subAccountId }: { contactId: string; subAccoun
   };
   const email = first(row['emails']);
   const phone = first(row['phones']);
+  const at = addressOf(row);
+  const address = at && addressLines(at, countryName).join(', ');
   return (
     <Card title={t('records.contact.one')} data-testid="for-card">
       <div className="flex flex-col gap-1 px-3 py-2">
@@ -181,7 +206,20 @@ function ContactCard({ contactId, subAccountId }: { contactId: string; subAccoun
             {displayPhone(phone)}
           </a>
         ) : null}
-        <div className="pt-1">
+        {address ? (
+          <a
+            href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={t('records.contact.directionsTo', { address })}
+            className="flex min-h-control items-center gap-2 text-body text-text-accent hover:underline"
+            data-testid="for-card-directions"
+          >
+            <Icon icon={MapPin} size="sm" className="shrink-0" />
+            <span className="wrap-anywhere"><bdi>{address}</bdi></span>
+          </a>
+        ) : null}
+        <div className="flex flex-wrap gap-2 pt-1">
           <MessageButton contactId={row.id} subAccountId={subAccountId} />
         </div>
       </div>
@@ -243,7 +281,6 @@ function AdditionalContactsCard({ opportunity, subAccountId }: { opportunity: Op
               value={null}
               onChange={add}
               label={t('opportunities.contacts.add')}
-              hint={(row) => (typeof row['email'] === 'string' && row['email'] !== '' ? row['email'] : undefined)}
               id="additional-contact-add"
             />
           )}

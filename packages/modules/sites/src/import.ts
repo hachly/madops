@@ -3,40 +3,16 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Parser } from 'htmlparser2';
-import { Refused, reachOut, type Network } from '@mados/code-runtime';
+import { type Network } from '@mados/code-runtime';
 import type { SiteNode } from './format.ts';
 import type { StartPage } from './starters.ts';
 
 export type { Network };
 
-const PAGE_BYTES = 2_000_000;
 const MAX_COMPONENTS = 400;
 
 const DROPPED: Readonly<Record<string, string>> = { script: 'script', noscript: 'script', form: 'form', iframe: 'frame', object: 'embedded object', embed: 'embedded object', style: 'style sheet', template: 'template' };
 const SECTIONS = new Set(['section', 'header', 'footer', 'main', 'article', 'aside']);
-
-export async function importPage(network: Network, address: string): Promise<{ pages: StartPage[]; notes: string[] } | { problem: string }> {
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
-    return { problem: `"${address}" is not a web address.` };
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return { problem: 'Only http and https pages can be imported.' };
-  let html: string;
-  try {
-    const answer = await reachOut(
-      { network, allowHosts: new Set([url.hostname]), blocked: [], maxResponseBytes: PAGE_BYTES, signal: AbortSignal.timeout(20_000) },
-      { url: url.href.replace(/^http:/, 'https:'), method: 'GET', headers: [['accept', 'text/html']], body: null },
-    );
-    if (answer.status !== 200) return { problem: `The page could not be read: ${url.host} answered ${answer.status}.` };
-    html = Buffer.from(answer.body).toString('utf8');
-  } catch (error) {
-    if (error instanceof Refused) return { problem: `The page could not be read: ${error.message}` };
-    return { problem: `The page could not be read: ${error instanceof Error ? error.message : String(error)}.` };
-  }
-  return readPage(html, url);
-}
 
 export function readPage(html: string, base: URL): { pages: StartPage[]; notes: string[] } {
   const dropped = new Map<string, number>();

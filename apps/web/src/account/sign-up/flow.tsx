@@ -2,19 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { isEmail } from '@mados/shared';
 import { proveVisitor } from '@mados/shared/turnstile-widget';
 import { Button, Notice, Skeleton } from '@mados/ui';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { track } from '../../api/analytics.ts';
-import { keepConnect, withConnect } from '../../api/oidc.ts';
+import { forgetPage, keepConnect, keepNext, takingOver, withKept } from '../../api/oidc.ts';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import { newOperationId, ToolCallError } from '../../api/tools.ts';
+import { newOperationId, ToolCallError, errorOf } from '../../api/tools.ts';
 import { visitorClient } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
 import { deviceTimeZone } from '../../i18n/format.ts';
 import { pageTitle } from '../../index.ts';
 import { bankCheckOver } from '../../money/payments/bank-check.tsx';
 import { tokenizeCard } from '../../shared/card-fields.ts';
+import { SOURCE_LOCALE } from '../../i18n/translator.ts';
+import { askingFor, languageOwner } from '../../preferences.ts';
 import { useHostLegalLinks } from '../../shell/brand-look.tsx';
 import { browserRegion, withCountry } from '../billing-card.tsx';
 import { deviceCountry, deviceCurrency } from '../device-place.ts';
@@ -42,20 +45,21 @@ import {
   readPendingCode,
   readProven,
 } from './draft.ts';
+import { type CameFromSearch, cameFrom } from './came-from.ts';
 import { usePartnerAttribution } from './partner.ts';
 import { Shell, StepHead } from './parts.tsx';
 import { CardStep, CodeStep, IdentityStep, InUseStep, NameStep, PlanStep, VisitorLine, money } from './steps.tsx';
 
-export interface SignUpSearch {
+export interface SignUpSearch extends CameFromSearch {
   plan?: string;
   cycle?: string;
   identity?: string;
   id?: string;
   token?: string;
   failed?: string;
+  next?: string;
 }
 
-const EMAIL_SHAPE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
 const PROOF_KEPT_MS = 240_000;
 const RESEND_AFTER_S = 30;
 const SOCIAL: readonly Social[] = ['google', 'microsoft', 'apple'];
@@ -122,7 +126,7 @@ function useVisitorCheck(prompt: Prompt | null) {
 }
 
 export function GradualSignUp({ search }: { search: SignUpSearch }) {
-  const { t, format, brand } = useApp();
+  const { t, format, brand, prefs } = useApp();
   const client = useMemo(() => visitorClient(null, VISITOR_KEPT), []);
   const legal = useHostLegalLinks();
   const [open, setOpen] = useState<'checking' | 'open' | 'closed'>('checking');
@@ -130,6 +134,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
   const [referralCode, setReferralCode] = useState('');
   const [discountCode, setDiscountCode] = useState('');
   const attribution = usePartnerAttribution(partnerCodes);
+  const [from] = useState(() => cameFrom(search, search.identity !== undefined));
   const [plans, setPlans] = useState<SignupPlan[]>([]);
   const [fieldsUrl, setFieldsUrl] = useState<string | null | undefined>(undefined);
   const [wallets, setWallets] = useState<{ script: string; key: string } | null>(null);
@@ -140,6 +145,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
   const [proven, setProven] = useState<Proven | null>(() => readProven());
   const [pending, setPending] = useState<PendingCode | null>(() => readPendingCode());
   const [step, setStep] = useState<Step | 'loading'>('loading');
+  const [offer, setOffer] = useState<ToolOutput<'accounts.signup.identity.check'>['offer']>(null);
   const [inUse, setInUse] = useState<{ email: string; signInAt: string | null } | null>(null);
   const [email, setEmail] = useState(() => readDraft()?.email ?? '');
   const [emailTouched, setEmailTouched] = useState(false);
@@ -217,10 +223,17 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
       track('sign-up.failed', { plan: draft.planId ?? 'none', step: 'in-use' });
       return;
     }
+    if (checked.offer === null && takingOver()) {
+      forgetPage();
+      toIdentity();
+      setProblem({ message: t('signUpFlow.otherAddress'), fields: {}, until: null });
+      return;
+    }
+    setOffer(checked.offer);
     remember(who);
     awaitCode(null);
     setResumable(false);
-    const next: Draft = { ...draft, email: who.email, via: who.via, name: draft.name || who.name || '', card: draft.email === who.email ? draft.card : null };
+    const next: Draft = { ...draft, email: who.email, via: who.via, name: draft.name || who.name || '', business: draft.business || (checked.offer?.subAccount ?? ''), card: draft.email === who.email ? draft.card : null };
     keepDraft(next);
     setDraftState(next);
     setStep(nextAfterIdentity(listed, next, who));
@@ -230,6 +243,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
   useEffect(() => {
     let live = true;
     keepConnect(search.identity === undefined);
+    keepNext(search.identity === undefined);
     loaded.current ??= readPlans();
     loaded.current.then(
       (listed) => {
@@ -364,7 +378,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
     setBusy('social');
     setProblem(null);
     try {
-      const started = await client.call('auth.signup-identity.start', { provider });
+      const started = await client.call('auth.signup-identity.start', { provider, ...from });
       window.location.assign(started.url);
     } catch (error) {
       setProblem(problemOf(error, t('signUpPage.socialFailed')));
@@ -372,7 +386,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
     }
   };
 
-  const emailMissing = email.trim() === '' ? t('signUpPage.emailMissing') : EMAIL_SHAPE.test(email.trim()) ? null : t('signUpPage.emailInvalid');
+  const emailMissing = email.trim() === '' ? t('signUpPage.emailMissing') : isEmail(email) ? null : t('signUpPage.emailInvalid');
 
   const visitorRefused = (error: unknown): boolean => {
     if (!(error instanceof ToolCallError) || error.fieldMessage('turnstile') === null) return false;
@@ -388,7 +402,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
     try {
       const token = await visitor.take();
       if (token === undefined) return;
-      const sent = await client.call('accounts.signup.email-code.send', { email: to }, newOperationId(), token ?? undefined);
+      const sent = await client.call('accounts.signup.email-code.send', { email: to, language: prefs.locale }, newOperationId(), token ?? undefined);
       awaitCode({ email: sent.email, challenge: sent.challenge, sentAt: Date.now() });
       setNow(Date.now());
       setDraft((was) => ({ ...was, email: sent.email, via: 'email', card: was.email === sent.email ? was.card : null }));
@@ -498,7 +512,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
       setBusy('card');
       token = await tokenizeCard(frame.current, t('account.billing.card.silent'));
     } catch (caught) {
-      setCardProblem(caught instanceof Error ? caught.message : String(caught));
+      setCardProblem(errorOf(caught).message);
       setBusy(null);
       return;
     }
@@ -541,6 +555,8 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
       email: proven.email,
       identity: proven.proof,
       acceptTerms: true,
+      ...(offer === null ? {} : { kind: 'single-business' as const }),
+      ...from,
       ...(partnerCodes ? attribution : {}),
       ...(partnerCodes && referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
       ...(partnerCodes && discountCode.trim() ? { discountCode: discountCode.trim() } : {}),
@@ -550,6 +566,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
       currency,
       ...(isNamedTimeZone(zone) ? { timeZone: zone } : {}),
       ...(country ? { country } : {}),
+      language: languageOwner() === '' ? SOURCE_LOCALE : prefs.locale,
     };
     setBusy('create');
     setProblem(null);
@@ -570,7 +587,7 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
             }
           } catch {}
         }
-        window.location.assign(withConnect(made.next));
+        window.location.assign(askingFor(withKept(made.next), prefs.locale));
         return;
       }
       setInUse({ email: made.email, signInAt: null });
@@ -638,7 +655,6 @@ export function GradualSignUp({ search }: { search: SignUpSearch }) {
   }
 
   const steps: Step[] = ['identity', ...(billingOff || draft.fromSite ? [] : (['plan'] as Step[])), ...(paid || (plan === null && !billingOff) ? (['card'] as Step[]) : []), 'name'];
-
 
   if (open === 'checking' || step === 'loading') {
     return (

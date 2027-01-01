@@ -6,27 +6,30 @@ use std::collections::HashSet;
 
 use madops_base::context::{BusinessEventInput, Ctx, kept};
 use madops_base::db::Db;
-use madops_base::error::Error;
+use madops_base::error::{Error, ToolError};
 use madops_base::ids::new_id;
 use madops_base::json::iso_ms;
 use madops_base::record::access::require_staff;
-use madops_base::record::{Place, db_of, invalid, json_object, place_of, rows, text};
+use madops_base::record::{Place, db_of, invalid, json_object, not_found, place_of, place_zone, rows, text};
 use madops_base::tool::{Tool, handler};
 use madops_base::z::{self, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::availability::{Range, SeriesSource, block_occurrences, busy_elsewhere, live, occurrences_of};
+use crate::availability::{Range, SeriesSource, block_occurrences, busy_elsewhere, held_times, live};
 use crate::booking::{BOOKING_COLUMNS, BookingRow, visible_only};
 use crate::defs;
-use crate::schemas::{id, instant, local_date, local_time, recurrence, time_zone};
+use madops_base::shared::wall_clock::{known_time_zone, time_zone};
+use crate::schemas::{id, instant, local_date, local_time, recurrence};
+use crate::sight::hidden_calendars;
 use crate::store::{LOCK, Obj, get_object, insert_object, kinds, list_objects, lock_keys, log_object, same_value, save_object, save_object_at};
 use crate::time::{DAY, MINUTE, Rule, add_days, days_between, local_of, resolve_local, rule_problem};
 use crate::tools::calendars::live_calendar;
 use crate::tools::common::{start_of, str_of};
 use crate::tools::elsewhere::recheck_elsewhere;
 use crate::tools::trash::tell_restored_clashes;
+use crate::tools::waitlist::look_again;
 
-const MAX_LIST_DAYS: i64 = 62;
+pub const MAX_LIST_DAYS: i64 = 62;
 
 fn owner_fields() -> Vec<(&'static str, Schema)> {
     vec![
@@ -37,7 +40,7 @@ fn owner_fields() -> Vec<(&'static str, Schema)> {
 }
 
 fn block_recurrence() -> Schema {
-    recurrence().extend([("count", z::number().int().positive().max(500.0).optional()), ("until", local_date().optional())])
+    recurrence(time_zone()).extend([("count", z::number().int().positive().max(500.0).optional()), ("until", local_date().optional())])
 }
 
 fn local_at() -> Schema {
@@ -83,6 +86,21 @@ fn null_or(v: Option<&Value>) -> Value {
     v.cloned().unwrap_or(Value::Null)
 }
 
+pub fn own_time(ctx: &Ctx, block: &Value) -> bool {
+    !ctx.visibility.only_assigned || str_of(block, "userId").is_some_and(|user| ctx.visibility.viewer_id.as_deref() == Some(user))
+}
+
+pub fn require_own_time(ctx: &Ctx, block: &Value) -> Result<(), Error> {
+    if own_time(ctx, block) { Ok(()) } else { Err(ToolError::forbidden("Your Role covers your own time only, so you block off, change or free no one else's.").into()) }
+}
+
+pub fn block_seen(ctx: &Ctx, mut block: Value) -> Value {
+    if str_of(&block, "userId").is_some() && !own_time(ctx, &block) {
+        block["title"] = json!("Busy");
+    }
+    block
+}
+
 fn block_out(obj: &Obj) -> Value {
     let d = &obj.data;
     let recurrence = match d.get("recurrence") {
@@ -119,6 +137,15 @@ fn with_covers(mut out: Value, covers: Value) -> Value {
         map.insert("covers".into(), covers);
     }
     out
+}
+
+async fn require_seen(ctx: &Ctx, db: &Db, place: &Place, block: &Value) -> Result<(), Error> {
+    if let Some(calendar_id) = str_of(block, "calendarId") {
+        if hidden_calendars(ctx, db, place).await?.iter().any(|id| id == calendar_id) {
+            return Err(not_found().into());
+        }
+    }
+    Ok(())
 }
 
 async fn owner_of(db: &Db, place: &Place, input: &Value) -> Result<Map<String, Value>, Error> {
@@ -262,10 +289,7 @@ async fn covered(ctx: &Ctx, db: &Db, place: &Place, data: &Value) -> Result<Valu
     for row in found {
         let source = SeriesSource { start_at: row.start_at, end_at: row.end_at, recurrence: row.recurrence.as_ref(), exceptions: &row.exceptions };
         let mut hit: Option<(i64, i64)> = None;
-        for o in occurrences_of(&source, Some(range))? {
-            if o.state == "cancelled" {
-                continue;
-            }
+        for o in held_times(&source, Some(range))? {
             if occurrences.iter().any(|b| b.start < o.end && o.start < b.end) {
                 hit = Some((o.start, o.end));
                 break;
@@ -359,17 +383,24 @@ fn block_data(title: Value, owner: Map<String, Value>, times: Map<String, Value>
     Value::Object(data)
 }
 
-async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
-    let db = db_of(&ctx)?;
+pub async fn block_off(input: &Value, ctx: &Ctx) -> Result<Obj, Error> {
+    let db = db_of(ctx)?;
     let place = place_of(&ctx.tenant)?;
-    let owner = owner_of(db, &place, &input).await?;
-    let data = block_data(null_or(input.get("title")), owner, times_of(&input)?);
+    let owner = owner_of(db, &place, input).await?;
+    let data = block_data(null_or(input.get("title")), owner, times_of(input)?);
     lock_keys(db, &[owner_key(&data)]).await?;
     let made = insert_object(db, &place, kinds::BLOCK, &new_id(), &data, None).await?;
-    block_changed_elsewhere(&ctx, db, &[&made.data], ctx.now()).await?;
-    log_object(&ctx, None, &made);
-    block_event(&ctx, "created", &made);
-    let covers = covered(&ctx, db, &place, &made.data).await?;
+    block_changed_elsewhere(ctx, db, &[&made.data], ctx.now()).await?;
+    log_object(ctx, None, &made);
+    block_event(ctx, "created", &made);
+    Ok(made)
+}
+
+async fn create(input: Value, ctx: Ctx) -> Result<Value, Error> {
+    require_own_time(&ctx, &input)?;
+    require_seen(&ctx, db_of(&ctx)?, &place_of(&ctx.tenant)?, &input).await?;
+    let made = block_off(&input, &ctx).await?;
+    let covers = covered(&ctx, db_of(&ctx)?, &place_of(&ctx.tenant)?, &made.data).await?;
     Ok(with_covers(block_out(&made), covers))
 }
 
@@ -378,8 +409,12 @@ async fn update(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let place = place_of(&ctx.tenant)?;
     let current = get_object(db, &place, kinds::BLOCK, str_of(&input, "id").unwrap_or(""), LOCK).await?;
     let d = &current.data;
+    require_own_time(&ctx, d)?;
+    require_seen(&ctx, db, &place, d).await?;
     let owner_asked = ["userId", "calendarId", "resourceId"].iter().any(|k| input.get(*k).is_some());
     let owner = if owner_asked {
+        require_own_time(&ctx, &input)?;
+        require_seen(&ctx, db, &place, &input).await?;
         owner_of(db, &place, &input).await?
     } else {
         let mut out = Map::new();
@@ -472,8 +507,13 @@ async fn remove(input: Value, ctx: Ctx) -> Result<Value, Error> {
     let db = db_of(&ctx)?;
     let place = place_of(&ctx.tenant)?;
     let current = get_object(db, &place, kinds::BLOCK, str_of(&input, "id").unwrap_or(""), LOCK).await?;
+    require_own_time(&ctx, &current.data)?;
+    require_seen(&ctx, db, &place, &current.data).await?;
     let saved = save_object_at(db, &place, &current, &current.data, Some(&iso_ms(ctx.now()))).await?;
     block_changed_elsewhere(&ctx, db, &[&current.data], ctx.now()).await?;
+    if let Some(calendar_id) = str_of(&current.data, "calendarId") {
+        look_again(db, calendar_id, ctx.now()).await?;
+    }
     log_object(&ctx, Some(&current), &saved);
     block_event(&ctx, "deleted", &saved);
     Ok(block_out(&saved))
@@ -490,7 +530,8 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
     if days_between(from_day, to_day) > MAX_LIST_DAYS {
         return Err(invalid("to", format!("List at most {MAX_LIST_DAYS} days at a time.")).into());
     }
-    let zone = str_of(&input, "timeZone").unwrap_or("UTC");
+    let business = place_zone(db, &place).await?;
+    let zone = str_of(&input, "timeZone").unwrap_or(&business);
     let from = resolve_local(from_day, "00:00", zone, None).at;
     let to = resolve_local(&add_days(to_day, 1), "00:00", zone, None).at;
     let ids_of = |key: &str| -> Vec<String> { input.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
@@ -502,10 +543,11 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
             || str_of(d, "calendarId").is_some_and(|c| calendar_ids.iter().any(|x| x == c))
             || str_of(d, "resourceId").is_some_and(|r| resource_ids.iter().any(|x| x == r))
     };
+    let hidden = hidden_calendars(&ctx, db, &place).await?;
     let found: Vec<Obj> = list_objects(db, &place, kinds::BLOCK, Some(false), None)
         .await?
         .into_iter()
-        .filter(|b| wants(&b.data) && ms(str_of(&b.data, "start").unwrap_or("")).is_some_and(|s| s < to) && ms(str_of(&b.data, "lastEnd").unwrap_or("")).is_some_and(|l| l > from))
+        .filter(|b| wants(&b.data) && !str_of(&b.data, "calendarId").is_some_and(|c| hidden.iter().any(|h| h == c)) && ms(str_of(&b.data, "start").unwrap_or("")).is_some_and(|s| s < to) && ms(str_of(&b.data, "lastEnd").unwrap_or("")).is_some_and(|l| l > from))
         .collect();
     let mut blocks: Vec<Value> = Vec::new();
     for b in &found {
@@ -517,13 +559,13 @@ async fn list(input: Value, ctx: Ctx) -> Result<Value, Error> {
         if occurrences.is_empty() {
             continue;
         }
-        let mut out = block_out(b);
+        let mut out = block_seen(&ctx, block_out(b));
         if let Value::Object(map) = &mut out {
             map.insert("occurrences".into(), Value::Array(occurrences));
         }
         blocks.push(out);
     }
-    Ok(json!({ "blocks": blocks }))
+    Ok(json!({ "blocks": blocks, "ownOnly": ctx.visibility.only_assigned }))
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -552,12 +594,15 @@ pub fn tools() -> Vec<Tool> {
             input: z::object([
                 ("from", local_date()),
                 ("to", local_date()),
-                ("timeZone", time_zone().optional().describe("The zone the dates are days in; UTC when absent.")),
+                ("timeZone", known_time_zone().optional().describe("The zone the dates are days in; the Sub-account's own when absent.")),
                 ("userIds", z::array(id()).max(200).optional()),
                 ("calendarIds", z::array(id()).max(200).optional()),
                 ("resourceIds", z::array(id()).max(200).optional()),
             ]),
-            output: z::object([("blocks", z::array(block().extend([("occurrences", z::array(z::object([("start", instant()), ("end", instant())])))])))]),
+            output: z::object([
+                ("blocks", z::array(block().extend([("occurrences", z::array(z::object([("start", instant()), ("end", instant())])))]))),
+                ("ownOnly", z::boolean().describe("Whether the caller's Role covers their own time only.")),
+            ]),
             handler: handler(list),
             ..defs::calendars_blocks_list()
         },

@@ -12,10 +12,13 @@ use madops_base::error::Error;
 use madops_base::json::{JsonObject, iso_ms};
 use madops_base::kit::uuidv7;
 use madops_base::record::state::{Restored, UndoItem};
-use madops_base::record::{Place, RecordUndoTarget, db_of, forbidden, invalid, not_found};
+use madops_base::record::{Place, RecordUndoTarget, db_of, forbidden, holds_owner_role, invalid, not_found};
 use madops_base::tool::RoleAction;
 use serde_json::{Map, Value, json};
 
+use crate::access::may_undo_grant;
+use crate::auth::SIGN_IN;
+use crate::surfaces::{SCRIPT, may_put_back};
 use crate::util::{capitalised, request_host, same};
 
 pub const COLUMNS: &str = "id, kind, sub_account_id, user_id, data, version, created_at, updated_at, deleted_at";
@@ -70,10 +73,6 @@ pub fn to_object(row: &Row) -> PlatformObject {
 
 pub fn line_kind(kind: &str) -> String {
     format!("platform.{kind}")
-}
-
-fn opt(value: Option<&str>) -> Param {
-    value.map_or(Param::Null, Param::from)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -152,7 +151,7 @@ const ESCAPE: &str = "~";
 pub fn snapshot(object: &PlatformObject) -> JsonObject {
     let mut out = Map::new();
     if let Value::Object(data) = &object.data {
-        for (key, value) in data {
+        for (key, value) in data.iter().filter(|(key, _)| object.kind != INVITATION_KIND || *key != "sentBy") {
             let key = if ROW_KEYS.contains(&key.as_str()) || key.starts_with(ESCAPE) { format!("{ESCAPE}{key}") } else { key.clone() };
             out.insert(key, value.clone());
         }
@@ -282,13 +281,8 @@ fn made_of(row: Option<Row>, what: &str) -> Result<PlatformObject, Error> {
 
 fn line(object: &PlatformObject, before: Option<&PlatformObject>, sub_account_id: Option<String>) -> ChangeLine {
     ChangeLine {
-        record_kind: line_kind(&object.kind),
-        record_id: object.id.clone(),
         sub_account: LinePlace::of(sub_account_id),
-        before: before.map(snapshot),
-        after: Some(snapshot(object)),
-        version_before: before.map(|b| b.version),
-        version_after: object.version,
+        ..ChangeLine::new(line_kind(&object.kind), object.id.clone(), before.map(snapshot), Some(snapshot(object)), before.map(|b| b.version), object.version)
     }
 }
 
@@ -334,6 +328,14 @@ pub async fn save_as(ctx: &Ctx, before: &PlatformObject, data: Value, deleted: O
     Ok(log_saved(ctx, before, made_of(row, "platform_object_put")?))
 }
 
+pub async fn keep_progress(ctx: &Ctx, before: &PlatformObject, data: Value) -> Result<PlatformObject, Error> {
+    let put = Put { id: &before.id, kind: &before.kind, sub_account_id: before.sub_account_id.as_deref(), user_id: before.user_id.as_deref(), data: &data, deleted: false };
+    let after = made_of(put_generic(db_of(ctx)?, &put, "put").await?, "platform_object_put")?;
+    let far = |object: &PlatformObject| Some(Map::from_iter([("step".to_owned(), object.get("step").cloned().unwrap_or(Value::Null))]));
+    ctx.activity.change(ChangeLine { before: far(before), after: far(&after), ..line(&after, Some(before), after.sub_account_id.clone()) });
+    Ok(after)
+}
+
 pub async fn delete_on_migrator(ctx: &Ctx, migrator: &Db, kind: &str, filter: &str, values: &[Param]) -> Result<usize, Error> {
     let account_id = ctx.tenant.account_id.as_str();
     let mut params = vec![Param::from(account_id), Param::from(kind)];
@@ -366,7 +368,7 @@ pub async fn save_scheduled_provider_health(ctx: &Ctx, before: &PlatformObject, 
     Ok(log_saved(ctx, before, to_object(&row)))
 }
 
-fn log_saved(ctx: &Ctx, before: &PlatformObject, after: PlatformObject) -> PlatformObject {
+pub fn log_saved(ctx: &Ctx, before: &PlatformObject, after: PlatformObject) -> PlatformObject {
     let mut entry = line(&after, Some(before), after.sub_account_id.clone());
     entry.record_kind = line_kind(&before.kind);
     entry.record_id = before.id.clone();
@@ -386,6 +388,20 @@ pub async fn decide_operator_access(ctx: &Ctx, before: &PlatformObject, status: 
     Ok(if after.version == before.version { after } else { log_saved(ctx, before, after) })
 }
 
+async fn company_sign_in(ctx: &Ctx, before: &PlatformObject, call: &str, value: Param) -> Result<PlatformObject, Error> {
+    let row = one_row(db_of(ctx)?, &format!("SELECT {COLUMNS} FROM {call}($1, $2)"), &[Param::from(before.id.as_str()), value], "id").await?;
+    let Some(row) = row else { return Err(not_found().into()) };
+    Ok(log_saved(ctx, before, to_object(&row)))
+}
+
+pub async fn decide_company_sign_in(ctx: &Ctx, before: &PlatformObject, disconnect: bool) -> Result<PlatformObject, Error> {
+    company_sign_in(ctx, before, "platform_company_sign_in_decide", Param::from(disconnect)).await
+}
+
+pub async fn prove_company_sign_in(ctx: &Ctx, before: &PlatformObject, domains: &[String]) -> Result<PlatformObject, Error> {
+    company_sign_in(ctx, before, "platform_company_sign_in_proven", Param::array(domains)).await
+}
+
 pub async fn accept_owner_invitation(ctx: &Ctx, before: &PlatformObject, subject: &str, name: Option<&str>) -> Result<PlatformObject, Error> {
     let row = one_row(
         db_of(ctx)?,
@@ -397,7 +413,7 @@ pub async fn accept_owner_invitation(ctx: &Ctx, before: &PlatformObject, subject
     Ok(log_saved(ctx, before, made_of(row, "platform_owner_accept")?))
 }
 
-fn invitation_error(error: DbError) -> Error {
+pub fn invitation_error(error: DbError) -> Error {
     match error.code() {
         Some("P0002") | Some("42501") => not_found().into(),
         Some("22023") => invalid("token", capitalised(error.message())).into(),
@@ -461,8 +477,21 @@ impl RecordUndoTarget for ObjectUndo {
         USER_KINDS.contains(&self.kind.as_str()).then(|| owner_of_state(state))
     }
 
-    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, _ctx: Option<&Ctx>) -> Result<Restored, Error> {
+    async fn may_undo(&self, ctx: &Ctx, _place: &Place, record_id: &str) -> Result<(), Error> {
+        if self.kind == SIGN_IN {
+            let found = find(db_of(ctx)?, SIGN_IN, record_id, FindOptions { deleted: true, ..FindOptions::default() }).await?;
+            if found.is_some_and(|f| f.text("what") == Some("sso")) && !holds_owner_role(db_of(ctx)?, &ctx.tenant, None).await? {
+                return Err(forbidden("Only an Owner may do this.", None).into());
+            }
+        }
+        if self.kind == GRANT_KIND { may_undo_grant(ctx, record_id).await } else { Ok(()) }
+    }
+
+    async fn restore(&self, db: &Db, place: &Place, record_id: &str, state: &Value, _was: Option<&Value>, ctx: Option<&Ctx>) -> Result<Restored, Error> {
         let kind = self.kind.as_str();
+        if let Some(ctx) = ctx.filter(|_| kind == SCRIPT) {
+            may_put_back(ctx, record_id, state).await?;
+        }
         let account = Some(place.account_id.as_str());
         let restored = |row: Option<Row>| Restored { version: row.and_then(|r| r.i64("version")).unwrap_or(0), ..Restored::default() };
         let Value::Object(s) = state else {
@@ -536,4 +565,8 @@ pub fn object_undo_target(kind: &str) -> Arc<dyn RecordUndoTarget> {
 
 pub fn undo_targets_for(kinds: &[String]) -> Vec<(String, Arc<dyn RecordUndoTarget>)> {
     kinds.iter().map(|kind| (line_kind(kind), object_undo_target(kind))).collect()
+}
+
+pub(crate) fn opt(value: Option<&str>) -> Param {
+    value.map_or(Param::Null, Param::from)
 }

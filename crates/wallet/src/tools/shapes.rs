@@ -45,10 +45,6 @@ pub fn page_input() -> Schema {
     z::object([("cursor", z::string().optional()), ("limit", z::coerce_number().int().gte(1).lte(200).optional())])
 }
 
-pub fn row_view() -> Schema {
-    z::object([("available", money()), ("reserved", money())])
-}
-
 pub fn slice_view() -> Schema {
     z::object([("subAccountId", id()), ("name", z::string()), ("available", money()), ("reserved", money()), ("owed", money())])
 }
@@ -66,11 +62,7 @@ pub fn sub_account_wallet_view() -> Schema {
 }
 
 pub fn account_wallet_view() -> Schema {
-    z::object([("balance", money()), ("row", money()), ("reserved", money()), ("owed", money()), ("slices", z::array(slice_view())), ("purged", z::array(z::object([("subAccountId", id()), ("name", z::string()), ("available", money()), ("reserved", money()), ("topUps", z::array(z::object([("paymentId", z::string()), ("postedAt", instant()), ("amount", money())])))]))), ("paused", z::boolean()), ("promotional", z::object([("unspent", money()), ("writtenOff", z::boolean())])), ("topUpLimit", z::object([("daily", money()), ("usedToday", money()), ("resetsAt", instant())])), ("topUpsWaiting", z::array(z::object([("id", id()), ("amount", money()), ("since", instant()), ("operationId", z::string().nullable())]))), ("autoRecharge", auto_recharge().nullable()), ("alertLevel", alert_level())])
-}
-
-pub fn billing_card() -> Schema {
-    z::object([("subAccountId", id()), ("paymentAccountId", id().nullable()), ("card", z::object([("brand", z::string()), ("last4", z::string()), ("expMonth", z::number().int()), ("expYear", z::number().int())]))])
+    z::object([("balance", money()), ("row", money()), ("reserved", money()), ("owed", money()), ("slices", z::array(slice_view())), ("purged", z::array(z::object([("subAccountId", id()), ("name", z::string()), ("available", money()), ("reserved", money()), ("topUps", z::array(z::object([("paymentId", z::string()), ("postedAt", instant()), ("amount", money())])))]))), ("paused", z::boolean()), ("promotional", z::object([("unspent", money()), ("writtenOff", z::boolean())])), ("topUpLimit", z::object([("daily", money().nullable()), ("usedToday", money()), ("resetsAt", instant())])), ("topUpsWaiting", z::array(z::object([("id", id()), ("amount", money()), ("since", instant()), ("operationId", z::string().nullable())]))), ("autoRecharge", auto_recharge().nullable()), ("alertLevel", alert_level())])
 }
 
 pub fn amount() -> Schema {
@@ -122,7 +114,7 @@ pub fn export_job() -> Schema {
 }
 
 pub fn reconciliation_item() -> Schema {
-    z::object([("id", id()), ("day", local_date()), ("provider", z::string()), ("kind", z::enumeration(&["cost-adjust", "unattributed", "missing", "row-check", "below-cost"])), ("usageId", id().nullable()), ("providerRef", z::string().nullable()), ("amount", money()), ("providerStatus", z::string().nullable()), ("openSince", instant().nullable())])
+    z::object([("id", id()), ("day", local_date()), ("provider", z::string()), ("kind", z::enumeration(&["cost-adjust", "unattributed", "missing", "row-check", "below-cost", "never-priced"])), ("usageId", id().nullable()), ("providerRef", z::string().nullable()), ("amount", money()), ("providerStatus", z::string().nullable()), ("openSince", instant().nullable())])
 }
 
 pub fn page(key: &str, item: Schema) -> Schema {

@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-use madops_base::context::Ctx;
+use madops_base::context::{BusinessEventInput, Ctx};
 use madops_base::db::{Db, Param, Row};
 use madops_base::error::Error;
+use madops_base::ids::is_uuid;
 use madops_base::params;
 use madops_base::record::{Place, RecordUndoTarget, Restored, changed, not_found, one, rows};
 use madops_base::json::stringify;
 use serde_json::{Value, json};
 
-use crate::agents::definition::{read_definition, stable};
+use crate::agents::actions::handoff_attention_key;
+use crate::agents::definition::{hands_off, nothing_picked, read_definition, stable, stored_definition};
+use crate::agents::runtime::SWITCHED_ON;
 
 pub const AGENT_KIND: &str = "live-ai-agent";
 
@@ -43,6 +46,18 @@ pub fn ids_of(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
+fn by_place(mut needs: Value) -> Value {
+    for need in needs.as_array_mut().into_iter().flatten().filter(|need| need["name"].as_str().is_some_and(is_uuid)) {
+        need["name"] = json!(match need["kind"].as_str() {
+            Some("calendar") => "calendarIds",
+            Some("knowledge-base") => "knowledgeBaseIds",
+            _ if need["detail"].as_str().is_some_and(|said| said.contains("after a call")) => "afterCall.workflowId",
+            _ => "workflowIds",
+        });
+    }
+    needs
+}
+
 pub fn agent_of(row: &Row, model: &str) -> Agent {
     Agent {
         id: row.string("id"),
@@ -52,7 +67,7 @@ pub fn agent_of(row: &Row, model: &str) -> Agent {
         status: row.string("status"),
         live_version: int_of(row, "live_version"),
         latest_version: int_of(row, "latest_version"),
-        needs: row.value("needs"),
+        needs: by_place(row.value("needs")),
         shared_item_id: row.str("shared_item_id"),
         permission_version: int_of(row, "permission_version").unwrap_or(0),
         version: int_of(row, "version").unwrap_or(0),
@@ -103,6 +118,10 @@ pub async fn save_agent(ctx: &Ctx, db: &Db, place: &Place, before: Option<&Agent
         None => true,
         Some(b) => stable(&b.draft["tools"]) != stable(&next.draft["tools"]) || b.live_version != next.live_version || stable(&json!(b.channel_account_ids)) != stable(&json!(next.channel_account_ids)),
     };
+    let numbers: Vec<String> = before.iter().flat_map(|b| &b.channel_account_ids).chain(&next.channel_account_ids).cloned().collect();
+    if !numbers.is_empty() {
+        db.query("SELECT phone.keep_answering($1::uuid[])", params![Param::array(&numbers)]).await?;
+    }
     let version = before.map_or(0, |b| b.version) + 1;
     let permission_version = match before.map_or(0, |b| b.permission_version) + i64::from(tools_changed) {
         0 => 1,
@@ -121,7 +140,7 @@ pub async fn save_agent(ctx: &Ctx, db: &Db, place: &Place, before: Option<&Agent
             &place.account_id,
             &next.id,
             &next.name,
-            stringify(&next.draft),
+            stringify(&stored_definition(&next.draft)),
             Param::array(&next.channel_account_ids),
             &next.status,
             opt_int(next.live_version),
@@ -139,11 +158,30 @@ pub async fn save_agent(ctx: &Ctx, db: &Db, place: &Place, before: Option<&Agent
     let saved = agent_of(&row, next.draft["model"].as_str().unwrap_or_default());
     let before_snapshot = before.map(|b| (snapshot(b), b.version));
     changed(ctx, AGENT_KIND, &saved.id, before_snapshot.as_ref().map(|(s, v)| (s, *v)), (&snapshot(&saved), saved.version));
+    if saved.live_version.is_some() && before.is_some_and(|b| b.live_version.is_none() && b.latest_version.is_some()) {
+        ctx.activity.event(BusinessEventInput::new(SWITCHED_ON, serde_json::Map::from_iter([("agentId".to_owned(), json!(saved.id))])));
+    }
+    if saved.live_version.is_none() && before.is_some_and(|b| b.live_version.is_some()) {
+        let keys = json!([handoff_attention_key(&saved.id), format!("ai-channel:{}:", saved.id)]);
+        let gone = serde_json::Map::from_iter([("agentId".to_owned(), json!(saved.id)), ("attentionResolved".to_owned(), keys)]);
+        ctx.activity.event(BusinessEventInput::new("live-ai-agents.switched-off", gone));
+    }
+    if let Some(live) = saved.live_version.filter(|v| before.and_then(|b| b.live_version).is_some_and(|b| b != *v))
+        && version_of(db, place, &saved.id, live, saved.draft["model"].as_str().unwrap_or_default()).await?.is_some_and(|def| !hands_off(&def))
+    {
+        let settled = serde_json::Map::from_iter([("agentId".to_owned(), json!(saved.id)), ("attentionResolved".to_owned(), json!(handoff_attention_key(&saved.id)))]);
+        ctx.activity.event(BusinessEventInput::new("live-ai-agents.hand-off.settled", settled));
+    }
     Ok(saved)
 }
 
+pub fn no_calls_why(name: &str, status: &str, live: Option<&Value>) -> Option<String> {
+    let Some(live) = live.filter(|_| status == "live") else { return Some(format!("{name} is not live, so it cannot call anyone. Publish it first.")) };
+    (live["voice"]["on"] != true).then(|| format!("{name} has its voice turned off, so it cannot call anyone. Turn its voice on and publish it."))
+}
+
 pub async fn agent_out(db: &Db, place: &Place, agent: &Agent) -> Result<Value, Error> {
-    let latest = match agent.latest_version {
+    let published = match agent.live_version.or(agent.latest_version) {
         None => None,
         Some(v) => version_of(db, place, &agent.id, v, agent.draft["model"].as_str().unwrap_or_default()).await?,
     };
@@ -153,10 +191,15 @@ pub async fn agent_out(db: &Db, place: &Place, agent: &Agent) -> Result<Value, E
     out.insert("status".into(), json!(agent.status));
     out.insert("liveVersion".into(), json!(agent.live_version));
     out.insert("latestVersion".into(), json!(agent.latest_version));
-    out.insert("draftChanged".into(), json!(latest.as_ref().is_none_or(|l| stable(l) != stable(&agent.draft))));
+    out.insert("draftChanged".into(), json!(published.as_ref().is_none_or(|p| stable(p) != stable(&agent.draft))));
     for (k, v) in agent.draft.as_object().into_iter().flatten() {
         out.insert(k.clone(), v.clone());
     }
+    let idle: Vec<Value> = ids_of(&agent.draft["tools"]).iter().filter_map(|tool| Some(json!({ "tool": tool, "why": format!("{} names nothing for it, so in messages it can do nothing with this.", nothing_picked(&agent.draft, tool)?) }))).collect();
+    if !idle.is_empty() {
+        out.insert("idleTools".into(), json!(idle));
+    }
+    out.insert("noCallsWhy".into(), json!(no_calls_why(&agent.name, &agent.status, published.as_ref().filter(|_| agent.live_version.is_some()))));
     out.insert("channelAccountIds".into(), json!(agent.channel_account_ids));
     out.insert("needs".into(), agent.needs.clone());
     out.insert("sharedItemId".into(), json!(agent.shared_item_id));
@@ -222,7 +265,7 @@ impl RecordUndoTarget for AgentUndo {
                 &place.account_id,
                 record_id,
                 text("name"),
-                stringify(&s.get("definition").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({}))),
+                stringify(&s.get("definition").filter(|v| !v.is_null()).map_or_else(|| json!({}), stored_definition)),
                 Param::array(&ids_of(&or_null("channelAccountIds"))),
                 s.get("status").and_then(Value::as_str).unwrap_or("draft"),
                 text("liveVersion"),

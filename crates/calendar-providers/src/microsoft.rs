@@ -41,6 +41,10 @@ fn instant(value: &Value) -> Option<String> {
     if ZONE.is_match(at) { date_parse(at) } else { date_parse(&format!("{at}Z")) }.map(iso_ms)
 }
 
+fn day(value: &Value) -> Option<String> {
+    Some(str(&value["dateTime"])?.chars().take(10).collect())
+}
+
 fn property<'a>(event: &'a Value, id: &str) -> Option<&'a str> {
     let entry = list(&event["singleValueExtendedProperties"]).iter().find(|p| str(&p["id"]).is_some_and(|name| name.eq_ignore_ascii_case(id)))?;
     str(&entry["value"])
@@ -122,13 +126,19 @@ impl Driver {
 
     pub async fn outlook_calendars(&self, header: &str) -> Result<Vec<OutsideCalendar>> {
         let found = self
-            .json(graph(Get, format!("{GRAPH}/me/calendars?$select=id,name,isDefaultCalendar,canEdit&$top=100"), header), "Microsoft calendar list")
+            .json(graph(Get, format!("{GRAPH}/me/calendars?$select=id,name,isDefaultCalendar,canEdit,owner&$top=100"), header), "Microsoft calendar list")
             .await?;
         let mut items: Vec<_> = list(&found["value"]).iter().filter(|v| str(&v["id"]).is_some()).collect();
         items.sort_by_key(|v| v["isDefaultCalendar"] != true);
+        let owner = |v: &Value| str(&v["owner"]["address"]).map(str::to_lowercase);
+        let me = items.first().copied().and_then(owner);
         Ok(items
             .into_iter()
-            .map(|v| OutsideCalendar { id: str(&v["id"]).unwrap_or_default().into(), name: str(&v["name"]).unwrap_or("Calendar").into() })
+            .map(|v| OutsideCalendar {
+                id: str(&v["id"]).unwrap_or_default().into(),
+                name: str(&v["name"]).unwrap_or("Calendar").into(),
+                own: v["canEdit"] != false && owner(v) == me,
+            })
             .collect())
     }
 
@@ -137,7 +147,7 @@ impl Driver {
         let expand = encode(&format!("singleValueExtendedProperties($filter=id eq '{REF}' or id eq '{AT}')"));
         for cal in ids {
             let mut url = format!(
-                "{GRAPH}/me/calendars/{}/calendarView?startDateTime={}&endDateTime={}&$select=id,subject,start,end,showAs,isCancelled,responseStatus&$expand={expand}&$top=500",
+                "{GRAPH}/me/calendars/{}/calendarView?startDateTime={}&endDateTime={}&$select=id,subject,start,end,isAllDay,showAs,isCancelled,responseStatus&$expand={expand}&$top=500",
                 encode(cal),
                 encode(from),
                 encode(to)
@@ -149,7 +159,8 @@ impl Driver {
                 }
                 let found = answer.json();
                 for e in list(&found["value"]) {
-                    let (Some(id), Some(start), Some(end)) = (str(&e["id"]), instant(&e["start"]), instant(&e["end"])) else { continue };
+                    let at = if e["isAllDay"] == true { day } else { instant };
+                    let (Some(id), Some(start), Some(end)) = (str(&e["id"]), at(&e["start"]), at(&e["end"])) else { continue };
                     if e["isCancelled"] == true {
                         continue;
                     }

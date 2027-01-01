@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { walletCause, walletStop } from '@mados/shared';
+import { isWalletStop } from '@mados/shared';
 import {
   Badge,
   Button,
@@ -31,13 +31,14 @@ import { useRouterState } from '@tanstack/react-router';
 import { Bot, MailCheck, Play } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { errorOf } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
-import { SendAgainButton, TopUpLink } from '../../conversations/not-sent.tsx';
+import { NotSentWords, SendAgainButton, TopUpLink } from '../../conversations/not-sent.tsx';
 import { NOT_SENT } from '../../conversations/types.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadNotice, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsSearch, SettingsSection, SettingsToggle } from '../../settings/section.tsx';
+import { usePagedList } from '../../shared/pages.tsx';
 
 type EmailStatus = 'queued' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'blocked' | 'held' | 'failed';
 
@@ -58,9 +59,9 @@ function useSettled(text: string): string {
   return value;
 }
 
-function Rate({ value, limit }: { value: number; limit?: number }) {
+function Rate({ value, limit, paused }: { value: number; limit?: number; paused?: boolean }) {
   const { t, format } = useApp();
-  const over = limit !== undefined && value > limit;
+  const over = paused === true && limit !== undefined && value > limit;
   const percent = (n: number) => t('messaging.delivery.percent', { value: format.number(Math.round(n * 1000) / 10) });
   return (
     <Mono className={over ? 'text-mono-meta text-danger' : 'text-mono-meta text-text'}>
@@ -74,6 +75,7 @@ function Health({ readOnly }: { readOnly: boolean }) {
   const { change } = useSettingsChange();
   const read = useToolQuery('email-health.get', {});
   const domains = read.data?.domains ?? [];
+  const paused = domains.filter((d) => d.marketing === 'paused');
   return (
     <SettingsCard title={t('messaging.delivery.health')} data-testid="email-health">
       {read.error || !read.data || domains.length === 0 ? (
@@ -81,6 +83,29 @@ function Health({ readOnly }: { readOnly: boolean }) {
           {read.error ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
           {!read.data && !read.error ? <Skeleton className="h-16 w-full" /> : null}
           {read.data && domains.length === 0 ? <p className="text-small text-text-muted">{t('messaging.delivery.noDomains')}</p> : null}
+        </div>
+      ) : null}
+      {paused.length ? (
+        <div className="flex flex-col gap-2 py-3">
+          {paused.map((d) => (
+            <Notice
+              key={d.domainId ?? d.domain}
+              tone="danger"
+              title={t('messaging.delivery.pausedTitle', { domain: d.domain })}
+              description={d.pausedReason ?? ''}
+              action={
+                <Button
+                  size="sm"
+                  disabled={readOnly}
+                  onClick={() => void change({ tool: 'email-health.resume', input: d.domainId ? { domainId: d.domainId } : {}, done: () => t('messaging.delivery.resumed', { domain: d.domain }), refresh: ['email-health.get'] })}
+                  data-testid="health-resume"
+                >
+                  <Icon icon={Play} size="sm" />
+                  {t('messaging.delivery.resume')}
+                </Button>
+              }
+            />
+          ))}
         </div>
       ) : null}
       {domains.length ? (
@@ -108,29 +133,13 @@ function Health({ readOnly }: { readOnly: boolean }) {
                     <Rate value={d.deliveryRate} />
                   </TableCell>
                   <TableCell>
-                    <Rate value={d.bounceRate} limit={d.limits.bounceRate} />
+                    <Rate value={d.bounceRate} limit={d.limits.bounceRate} paused={d.marketing === 'paused'} />
                   </TableCell>
                   <TableCell>
-                    <Rate value={d.complaintRate} limit={d.limits.complaintRate} />
+                    <Rate value={d.complaintRate} limit={d.limits.complaintRate} paused={d.marketing === 'paused'} />
                   </TableCell>
                   <TableCell className="pe-6">
-                    {d.marketing === 'active' ? (
-                      <Badge tone="success">{t('messaging.delivery.active')}</Badge>
-                    ) : (
-                      <span className="flex flex-col items-start gap-1">
-                        <Badge tone="danger">{t('messaging.delivery.paused')}</Badge>
-                        {d.pausedReason ? <span className="text-caption text-text-muted">{d.pausedReason}</span> : null}
-                        <Button
-                          size="sm"
-                          disabled={readOnly}
-                          onClick={() => void change({ tool: 'email-health.resume', input: d.domainId ? { domainId: d.domainId } : {}, done: () => t('messaging.delivery.resumed', { domain: d.domain }), refresh: ['email-health.get'] })}
-                          data-testid="health-resume"
-                        >
-                          <Icon icon={Play} size="sm" />
-                          {t('messaging.delivery.resume')}
-                        </Button>
-                      </span>
-                    )}
+                    <Badge tone={d.marketing === 'active' ? 'success' : 'danger'}>{t(d.marketing === 'active' ? 'messaging.delivery.active' : 'messaging.delivery.paused')}</Badge>
                   </TableCell>
                 </TableRow>
               ))}
@@ -146,10 +155,8 @@ function EmailEvents({ id, onClose }: { id: string | null; onClose: () => void }
   const read = useToolQuery('email-logs.get', id ? { id } : null);
   const email = read.data;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const walletStopped = email?.status === 'blocked' && email.blockReason === 'wallet-empty';
-  const cause = ['daily_cap', 'monthly_cap', 'account_paused'].find(reason => email?.statusDetail?.includes(walletCause(reason)));
-  const reason = walletStop(cause ?? 'wallet_empty');
-  const notSent = NOT_SENT[reason];
+  const reason = email?.status === 'blocked' && isWalletStop(email.blockReason) ? email.blockReason : null;
+  const notSent = reason === null ? undefined : NOT_SENT[reason];
   return (
     <Dialog open={id !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent title={email?.subject || t('messaging.delivery.email')} description={email ? t('messaging.delivery.fromTo', { from: email.from, to: email.to.join(', ') }) : ''} closeLabel={t('shell.close')}>
@@ -159,17 +166,17 @@ function EmailEvents({ id, onClose }: { id: string | null; onClose: () => void }
           <div className="flex flex-col gap-3" data-testid="email-events">
             <span className="flex flex-wrap items-center gap-2">
               <Badge tone={TONE[email.status] ?? 'neutral'}>{t(`messaging.delivery.status.${email.status}` as MessageKey)}</Badge>
-              {email.statusDetail && !walletStopped ? <span className="text-small text-text-muted">{email.statusDetail}</span> : null}
+              {email.statusDetail && reason === null ? <span className="text-small text-text-muted">{email.statusDetail}</span> : null}
             </span>
-            {walletStopped ? (
+            {reason ? (
               <Notice
                 tone="danger"
                 title={t('conversations.state.blockedTitle')}
-                description={reason === 'spending-cap' && email.statusDetail ? email.statusDetail : notSent ? t(notSent) : email.statusDetail ?? ''}
+                description={reason === 'spending-cap' && email.statusDetail ? email.statusDetail : notSent ? <NotSentWords reason={reason} /> : email.statusDetail ?? ''}
                 data-testid="email-wallet-stopped"
                 action={
                   <span className="flex flex-wrap items-center gap-2">
-                    <TopUpLink reason={reason} detail={email.statusDetail} back={`${pathname}?${new URLSearchParams({ email: email.id }).toString()}`} testId="email-top-up" />
+                    <TopUpLink reason={reason} back={`${pathname}?${new URLSearchParams({ email: email.id }).toString()}`} testId="email-top-up" />
                     {email.messageId ? <SendAgainButton messageId={email.messageId} testId="email-send-again" /> : null}
                   </span>
                 }
@@ -207,7 +214,7 @@ function Log() {
   const q = useSettled(text);
   const asked = useRouterState({ select: (s) => (s.location.search as Record<string, unknown>)['email'] });
   const [open, setOpen] = useState<string | null>(typeof asked === 'string' && asked !== '' ? asked : null);
-  const list = useToolQuery('email-logs.list', { limit: 50, ...(q ? { q } : {}) });
+  const list = usePagedList('email-logs.list', { limit: 50, ...(q ? { q } : {}) });
   const emails = list.data?.emails ?? [];
   return (
     <SettingsCard
@@ -258,6 +265,7 @@ function Log() {
             </TableBody>
           </Table>
         ) : null}
+        {list.pager}
       <EmailEvents id={open} onClose={() => setOpen(null)} />
     </SettingsCard>
   );
@@ -268,7 +276,7 @@ function Suppressions({ readOnly }: { readOnly: boolean }) {
   const { change } = useSettingsChange();
   const [text, setText] = useState('');
   const address = useSettled(text);
-  const list = useToolQuery('email-suppressions.list', { limit: 50, ...(address ? { address } : {}) });
+  const list = usePagedList('email-suppressions.list', { limit: 50, ...(address ? { address } : {}) });
   const rows = list.data?.suppressions ?? [];
   return (
     <SettingsCard
@@ -299,7 +307,7 @@ function Suppressions({ readOnly }: { readOnly: boolean }) {
               {rows.map((s) => (
                 <TableRow key={s.id} data-testid="suppression">
                   <TableCell className="ps-6">
-                    <Mono className="text-mono-meta text-text">{s.address}</Mono>
+                    {s.address === null ? <span className="text-text-muted">{t('messaging.delivery.elsewhere')}</span> : <Mono className="text-mono-meta text-text">{s.address}</Mono>}
                   </TableCell>
                   <TableCell>
                     <Badge tone={s.reason === 'bounce' ? 'warning' : 'danger'}>{t(`messaging.delivery.reason.${s.reason}` as MessageKey)}</Badge>
@@ -310,7 +318,7 @@ function Suppressions({ readOnly }: { readOnly: boolean }) {
                   </TableCell>
                   <TableCell className="pe-6 text-end">
                     {s.clearable ? (
-                      <Button size="sm" variant="ghost" disabled={readOnly} onClick={() => void change({ tool: 'email-suppressions.clear', input: { id: s.id }, done: () => t('messaging.delivery.cleared', { address: s.address }), refresh: ['email-suppressions.list'] })} data-testid="suppression-clear">
+                      <Button size="sm" variant="ghost" disabled={readOnly} onClick={() => void change({ tool: 'email-suppressions.clear', input: { id: s.id }, done: () => t('messaging.delivery.cleared', { address: s.address ?? '' }), refresh: ['email-suppressions.list'] })} data-testid="suppression-clear">
                         {t('messaging.delivery.clear')}
                       </Button>
                     ) : null}
@@ -320,6 +328,7 @@ function Suppressions({ readOnly }: { readOnly: boolean }) {
             </TableBody>
           </Table>
         ) : null}
+        {list.pager}
     </SettingsCard>
   );
 }
@@ -350,7 +359,7 @@ function Validation({ readOnly }: { readOnly: boolean }) {
       const out = await api.call('email-validation.run', { addresses });
       setResults(out.results);
     } catch (error) {
-      setProblem(error instanceof ToolCallError ? error.message : String(error));
+      setProblem(errorOf(error).message);
     } finally {
       setBusy(false);
     }
